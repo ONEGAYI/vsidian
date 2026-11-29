@@ -45,6 +45,7 @@ import { renderMermaidIn } from './mermaidRender'
 import { GRAPHIC_LANG_ATTR, MERMAID_CODE_ATTR, MERMAID_STATE_ATTR } from '../shared/mermaid'
 import { graphicRendererFor } from './graphicRenderers'
 import { t } from '../shared/i18n'
+import type { MessageKey } from '../shared/locales/en'
 import type {
   PdfExportEmbedEntry,
   PdfExportFailureItem,
@@ -181,11 +182,46 @@ function buildRemotePathNotice(kindLabel: string, remotePath: string): HTMLEleme
 }
 
 /** 仅说明降级（无可表达真实目标：空 src / data: 等非路径非 http 形态） */
-function buildLabelOnlyNotice(kindLabel: string): HTMLElement {
+function buildLabelOnlyNotice(labelOnly: string): HTMLElement {
   const notice = document.createElement('div')
   notice.className = PDF_EXPORT_CLASS_NAMES.notice
-  notice.textContent = kindLabel
+  notice.textContent = labelOnly
   return notice
+}
+
+const MEDIA_NOTICE_KEYS = {
+  media: {
+    withTarget: 'pdfExport.mediaNotice.media',
+    labelOnly: 'pdfExport.mediaNotice.mediaOnly',
+  },
+  iframe: {
+    withTarget: 'pdfExport.mediaNotice.iframe',
+    labelOnly: 'pdfExport.mediaNotice.iframeOnly',
+  },
+  pdf: {
+    withTarget: 'pdfExport.mediaNotice.pdf',
+    labelOnly: 'pdfExport.mediaNotice.pdfOnly',
+  },
+  web: {
+    withTarget: 'pdfExport.mediaNotice.web',
+    labelOnly: 'pdfExport.mediaNotice.webOnly',
+  },
+} as const satisfies Record<string, { withTarget: MessageKey; labelOnly: MessageKey }>
+
+/** 媒体/PDF/网页嵌入降级节点：按目标决策分派带链接、远端纯文本或仅说明形态 */
+function buildDegradedNotice(
+  kind: keyof typeof MEDIA_NOTICE_KEYS,
+  target: PdfMediaNoticeTarget,
+  linkText: string,
+): HTMLElement {
+  const keys = MEDIA_NOTICE_KEYS[kind]
+  if (target.kind === 'link') {
+    return buildMediaNotice(t(keys.withTarget), target.href, linkText)
+  }
+  if (target.kind === 'remote-path') {
+    return buildRemotePathNotice(t(keys.withTarget), target.path)
+  }
+  return buildLabelOnlyNotice(t(keys.labelOnly))
 }
 
 /** 本地 fsPath → file:/// 真实路径链接（Windows 盘符与 POSIX 均归一） */
@@ -324,14 +360,9 @@ function degradeMediaElements(root: ParentNode, docFsPath: string, remoteFs: boo
       ?? sourceEl?.dataset['vsidianMediaSrc']
       ?? ''
     const tag = el.tagName.toLowerCase()
-    const label = t(`pdfExport.mediaNotice.${tag === 'iframe' ? 'iframe' : 'media'}`)
+    const kind = tag === 'iframe' ? 'iframe' : 'media'
     const target = mediaNoticeTargetOf(raw, docFsPath, remoteFs)
-    const notice = target.kind === 'link'
-      ? buildMediaNotice(label, target.href, raw)
-      : target.kind === 'remote-path'
-        ? buildRemotePathNotice(label, target.path)
-        : buildLabelOnlyNotice(label)
-    el.replaceWith(notice)
+    el.replaceWith(buildDegradedNotice(kind, target, raw))
   }
 }
 
@@ -447,19 +478,15 @@ export function mountExportDocument(
       }
       const media = mediaByInner.get(inner)
       if (media !== undefined) {
-        const label = t(`pdfExport.mediaNotice.${media.kind === 'pdf' ? 'pdf' : media.kind === 'web' ? 'web' : 'media'}`)
+        const kind = media.kind === 'pdf' ? 'pdf' : media.kind === 'web' ? 'web' : 'media'
         // 嵌入身份目标的链接决策与行内媒体同一事实源（mediaNoticeTargetOf）：
         // web = 远端 URL 真实链接；pdf/media = 宿主解析的绝对 fsPath——本地
         // 产 file:/// 真实路径，远端纯文本标注（不伪装本机地址）
         const target = media.kind === 'web'
           ? (media.url !== undefined && media.url !== '' ? { kind: 'link' as const, href: media.url } : { kind: 'none' as const })
           : media.fsPath !== undefined ? mediaNoticeTargetOf(media.fsPath, undefined, remoteFs) : { kind: 'none' as const }
-        const notice = target.kind === 'link'
-          ? buildMediaNotice(label, target.href, media.kind === 'web' ? media.url ?? inner : media.fsPath ?? inner)
-          : target.kind === 'remote-path'
-            ? buildRemotePathNotice(label, target.path)
-            : buildLabelOnlyNotice(label)
-        host.replaceWith(notice)
+        const linkText = media.kind === 'web' ? media.url ?? inner : media.fsPath ?? inner
+        host.replaceWith(buildDegradedNotice(kind, target, linkText))
         continue
       }
       if (failedInners.has(inner)) {

@@ -798,7 +798,7 @@ function notifyOf(log: RenameRefLogEntry): void {
         file: basenameOf(s.fsPath),
         reason: t(skipReasonKeyOf(s.reason)),
       }))
-      .join('、')
+      .join(t('host.renameRefsListSeparator'))
     const suffix = log.skipped.length > 3
       ? t('host.renameRefsSkipMore', { count: String(log.skipped.length) })
       : ''

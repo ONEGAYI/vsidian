@@ -28,6 +28,9 @@ import {
 
 installLocale('zh-cn', zhCn)
 
+const pageIndicatorText = (page: number, total: number): string =>
+  zhCn['addons.behaviorsPageIndicator'].replace('{page}', String(page)).replace('{total}', String(total))
+
 /** #474 toast stub：收集 show 调用（text + 可选撤销 action） */
 type ToastCall = { text: string; action?: { label: string; onClick: () => void } }
 function makeToast(): { toast: BehaviorManageToastChannel; calls: ToastCall[] } {
@@ -135,8 +138,8 @@ describe('输入行为管理分页：IA 注册与页面结构（#465/#466）', (
     const optionsSection = harness.parent.querySelector('.vsidian-settings-nav-section')!
     const items = [...optionsSection.querySelectorAll<HTMLButtonElement>('.vsidian-settings-nav-item')]
     const titles = items.map((button) => button.textContent)
-    const addonsIndex = titles.findIndex((text) => text === '附加组件')
-    const behaviorsIndex = titles.findIndex((text) => text === '输入行为管理')
+    const addonsIndex = titles.findIndex((text) => text === zhCn['settings.addonsSection'])
+    const behaviorsIndex = titles.findIndex((text) => text === zhCn['settings.addonsBehaviorsSection'])
     expect(addonsIndex).toBeGreaterThanOrEqual(0)
     expect(behaviorsIndex).toBeGreaterThan(addonsIndex)
     // 导航项带图标（aria-hidden 纯装饰不读屏）
@@ -158,32 +161,31 @@ describe('输入行为管理分页：IA 注册与页面结构（#465/#466）', (
     const harness = makeView()
     openBehaviorsPage(harness)
     const heading = harness.parent.querySelector('.vsidian-settings-heading')!
-    expect(heading.textContent).toBe('输入行为管理')
+    expect(heading.textContent).toBe(zhCn['settings.addonsBehaviorsSection'])
     const subtitle = harness.parent.querySelector('.vsidian-settings-subtitle')!
-    // #466 副题为管理语义：说明默认依次触发、可调序/逐项关闭，关闭单项
-    // 不停用整个组件
-    expect(subtitle.textContent).toContain('依次触发')
-    expect(subtitle.textContent).toContain('不会停用整个组件')
+    // #466 副题为管理语义：说明默认按列表顺序触发、可调序/逐项关闭，关闭单项
+    // 不影响组件其他功能
+    expect(subtitle.textContent).toBe(zhCn['settings.addonsBehaviorsSectionDescription'])
     // bare 装配（多组管理型分页先例）：组卡片直挂页面列表，不套大卡片
     expect(harness.parent.querySelector('.vsidian-settings-section-content')).toBeNull()
     expect(harness.parent.querySelector('.vsidian-settings-section-bare')).not.toBeNull()
     const area = harness.parent.querySelector('.vsidian-addons-behaviors')!
     const group = area.querySelector('.vsidian-settings-group')!
     expect(group.closest('.vsidian-settings-section-content')).toBeNull()
-    // 组卡片头：已注册行为 + 图标槽（挂卡片内，不游离）
+    // 组卡片头：列表标题 + 图标槽（挂卡片内，不游离）
     const title = area.querySelector('.vsidian-settings-group-title')!
     expect(title.parentElement?.classList.contains('vsidian-settings-group')).toBe(true)
-    expect(title.textContent).toContain('已注册行为')
+    expect(title.textContent).toContain(zhCn['addons.behaviorsListTitle'])
     expect(title.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
   })
 
   it('全局搜索条目命中本分页分组（页名可检索）并定位行为区', () => {
     const harness = makeView()
     const search = harness.parent.querySelector<HTMLInputElement>('input.vsidian-settings-search')!
-    search.value = '输入行为管理'
+    search.value = zhCn['settings.addonsBehaviorsSection']
     search.dispatchEvent(new Event('input', { bubbles: true }))
     const results = [...harness.parent.querySelectorAll<HTMLButtonElement>('.vsidian-settings-result')]
-    const hit = results.find((button) => button.querySelector('strong')?.textContent === '输入行为管理')
+    const hit = results.find((button) => button.querySelector('strong')?.textContent === zhCn['settings.addonsBehaviorsSection'])
     expect(hit).toBeTruthy()
     hit!.click()
     const area = harness.parent.querySelector('.vsidian-addons-behaviors')
@@ -194,11 +196,11 @@ describe('输入行为管理分页：IA 注册与页面结构（#465/#466）', (
     const harness = makeView()
     openBehaviorsPage(harness)
     const text = visibleText(harness.parent)
-    expect(text).toContain('正在读取行为注册')
-    expect(text).not.toContain('暂无已注册的输入行为')
+    expect(text).toContain(zhCn['addons.behaviorsLoading'])
+    expect(text).not.toContain(zhCn['addons.behaviorsEmpty'])
 
     harness.dispatch(behaviorsPayload({}))
-    expect(visibleText(harness.parent)).toContain('暂无已注册的输入行为')
+    expect(visibleText(harness.parent)).toContain(zhCn['addons.behaviorsEmpty'])
   })
 })
 
@@ -221,7 +223,8 @@ describe('输入行为管理分页：行为行呈现与交互（T08 契约延续
     expect(titles).toEqual(['波浪填充', '破折填充', '空格整理'])
     // 所属组件呈现显示名（用户不必掌握完整行为也能辨认调整对象）
     const owners = rows.map((row) => row.querySelector('.vsidian-addons-behaviors-owner')!.textContent)
-    expect(owners).toEqual(['所属组件：组件乙', '所属组件：组件甲', '所属组件：组件甲'])
+    const fmtOwner = (label: string) => zhCn['addons.behaviorsOwnerLabel'].replace('{label}', label)
+    expect(owners).toEqual([fmtOwner('组件乙'), fmtOwner('组件甲'), fmtOwner('组件甲')])
     // 说明/例子存在时按需展开（details 收起态）：内容在 DOM、默认不展开
     const dashDetails = rows[1]!.querySelector<HTMLDetailsElement>('details.vsidian-addons-behaviors-details')!
     expect(dashDetails.open).toBe(false)
@@ -304,13 +307,13 @@ describe('输入行为管理分页：行为行呈现与交互（T08 契约延续
     // 单项关闭：勾选态为假 + 「已关闭」徽章（区别于整组件停用）
     const dashToggle = rows[0]!.querySelector<HTMLInputElement>('input[type=checkbox][data-behavior-key]')!
     expect(dashToggle.checked).toBe(false)
-    expect(rows[0]!.textContent).toContain('已关闭')
-    expect(rows[0]!.textContent).not.toContain('组件已停用')
+    expect(rows[0]!.textContent).toContain(zhCn['addons.behaviorsItemDisabledBadge'])
+    expect(rows[0]!.textContent).not.toContain(zhCn['addons.behaviorsAddonDisabledBadge'])
     // 整组件停用：徽章标注组件已停用，行为行与单项配置仍在（配置不丢）
     const tildeToggle = rows[1]!.querySelector<HTMLInputElement>('input[type=checkbox][data-behavior-key]')!
     expect(tildeToggle.checked).toBe(true)
-    expect(rows[1]!.textContent).toContain('组件已停用')
-    expect(rows[1]!.textContent).not.toContain('已关闭')
+    expect(rows[1]!.textContent).toContain(zhCn['addons.behaviorsAddonDisabledBadge'])
+    expect(rows[1]!.textContent).not.toContain(zhCn['addons.behaviorsItemDisabledBadge'])
   })
 
   it('故障暂停徽章与单项关闭并存可辨（组件故障 ≠ 行为被关）', () => {
@@ -324,8 +327,8 @@ describe('输入行为管理分页：行为行呈现与交互（T08 契约延续
       state: { disabled: [`${ADDON_A}#dash-fill`] },
     }))
     const row = behaviorRows(harness)[0]!
-    expect(row.textContent).toContain('已关闭')
-    expect(row.textContent).toContain('故障暂停')
+    expect(row.textContent).toContain(zhCn['addons.behaviorsItemDisabledBadge'])
+    expect(row.textContent).toContain(zhCn['addons.behaviorsFaultedBadge'])
   })
 
   it('推送回显重排与徽章（宿主权威）：关闭项保位呈现', () => {
@@ -356,12 +359,12 @@ describe('输入行为管理分页：行为行呈现与交互（T08 契约延续
       { id: ADDON_A, label: '组件甲', official: false, status: 'registered', enabled: true },
     ]))
     harness.dispatch(behaviorsPayload({ behaviors: [INFO_DASH], notice: { kind: 'saved' } }))
-    expect(visibleText(harness.parent)).toContain('行为设置已保存')
+    expect(visibleText(harness.parent)).toContain(zhCn['addons.behaviorsSavedNotice'])
     harness.dispatch(behaviorsPayload({ behaviors: [INFO_DASH], notice: { kind: 'save-failed' } }))
-    expect(visibleText(harness.parent)).toContain('行为设置保存失败')
+    expect(visibleText(harness.parent)).toContain(zhCn['addons.behaviorsSaveFailedNotice'])
     harness.dispatch(behaviorsPayload({ behaviors: [INFO_DASH] }))
-    expect(visibleText(harness.parent)).not.toContain('行为设置已保存')
-    expect(visibleText(harness.parent)).not.toContain('行为设置保存失败')
+    expect(visibleText(harness.parent)).not.toContain(zhCn['addons.behaviorsSavedNotice'])
+    expect(visibleText(harness.parent)).not.toContain(zhCn['addons.behaviorsSaveFailedNotice'])
   })
 
   it('组件状态条目缺席时所属组件回退为组件 ID（目录滞后于 addons.state）', () => {
@@ -370,7 +373,7 @@ describe('输入行为管理分页：行为行呈现与交互（T08 契约延续
     harness.dispatch(addonsState([]))
     harness.dispatch(behaviorsPayload({ behaviors: [INFO_TILDE] }))
     const owner = harness.parent.querySelector('.vsidian-addons-behaviors-owner')!
-    expect(owner.textContent).toBe(`所属组件：${ADDON_B}`)
+    expect(owner.textContent).toBe(zhCn['addons.behaviorsOwnerLabel'].replace('{label}', ADDON_B))
   })
 
   it('#464 多语言 name 按当前页面语言渲染：标题与三处 aria 同幅，换包后重渲染跟随', () => {
@@ -512,10 +515,10 @@ describe('#474 行为列表分页（D1–D3）', () => {
     expect(buttons[1]!.disabled).toBe(true)
     expect(buttons[2]!.disabled).toBe(false)
     expect(buttons[3]!.disabled).toBe(false)
-    expect(pager.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe('第 1 / 3 页')
+    expect(pager.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe(pageIndicatorText(1, 3))
     // aria 可读（翻页控件全套）
-    expect(buttons[0]!.getAttribute('aria-label')).toBe('首页')
-    expect(buttons[2]!.getAttribute('aria-label')).toBe('下一页')
+    expect(buttons[0]!.getAttribute('aria-label')).toBe(zhCn['addons.behaviorsPageFirst'])
+    expect(buttons[2]!.getAttribute('aria-label')).toBe(zhCn['addons.behaviorsPageNext'])
   })
 
   it('翻页导航：下一页/末页跳转正确，末页按钮禁用；翻页上送视图持久', () => {
@@ -523,10 +526,10 @@ describe('#474 行为列表分页（D1–D3）', () => {
     const buttons = [...harness.parent.querySelectorAll<HTMLButtonElement>('.vsidian-addons-behaviors-pager-button')]
     buttons[2]!.click() // >
     expect(behaviorRows(harness)).toHaveLength(20)
-    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe('第 2 / 3 页')
+    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe(pageIndicatorText(2, 3))
     buttons[3]!.click() // >>
     expect(behaviorRows(harness)).toHaveLength(5)
-    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe('第 3 / 3 页')
+    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe(pageIndicatorText(3, 3))
     const refreshed = [...harness.parent.querySelectorAll<HTMLButtonElement>('.vsidian-addons-behaviors-pager-button')]
     expect(refreshed[2]!.disabled).toBe(true)
     expect(refreshed[3]!.disabled).toBe(true)
@@ -587,7 +590,7 @@ describe('#474 积木筛选与视图持久（D5–D7/D11）', () => {
       query: { version: 1, blocks: [{ kind: 'field', field: 'behaviorName', text: '行为' }] },
     }))
     expect(behaviorRows(harness)).toHaveLength(20)
-    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe('第 2 / 3 页')
+    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe(pageIndicatorText(2, 3))
   })
 
   it('会话内恢复优先于跨重启值：restoreState 后到达的 behaviorsView 不覆盖', () => {
@@ -599,7 +602,7 @@ describe('#474 积木筛选与视图持久（D5–D7/D11）', () => {
     harness.behaviors.restoreState({ page: 1 })
     harness.dispatch(behaviorsPayload({ behaviors: manyBehaviors(45) }))
     harness.dispatch(behaviorsViewPayload({ page: 3, query: null }))
-    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe('第 1 / 3 页')
+    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe(pageIndicatorText(1, 3))
   })
 
   it('查询编辑经构造器上抛：字段输入实时持久（query 变化整表写）', () => {
@@ -635,8 +638,8 @@ describe('#474 积木筛选与视图持久（D5–D7/D11）', () => {
     // 无选中单击垃圾桶 = 清空整个查询
     harness.parent.querySelector<HTMLButtonElement>('.vsidian-behavior-query-trash')!.click()
     expect(behaviorRows(harness)).toHaveLength(20)
-    expect(toastBox.calls.map((call) => call.text)).toEqual(['已清空筛选'])
-    expect(toastBox.calls[0]!.action!.label).toBe('撤销')
+    expect(toastBox.calls.map((call) => call.text)).toEqual([zhCn['addons.behaviorsQueryCleared']])
+    expect(toastBox.calls[0]!.action!.label).toBe(zhCn['addons.behaviorsQueryUndo'])
     // 撤销：恢复清空前的查询树
     toastBox.calls[0]!.action!.onClick()
     expect(behaviorRows(harness)).toHaveLength(5)
@@ -647,7 +650,7 @@ describe('#474 定位（D12–D15）', () => {
   it('row:完整键 定位：跳至行所在页并高亮该行（行优先，D12）', () => {
     const harness = setupPagedHarness(45)
     harness.view.selectSection(ADDONS_BEHAVIORS_SECTION_ID, `row:${ADDON_A}#behavior-42`)
-    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe('第 3 / 3 页')
+    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe(pageIndicatorText(3, 3))
     const row = harness.parent.querySelector(`[data-behavior-key="${ADDON_A}#behavior-42"]`)!
     expect(row.classList.contains('vsidian-settings-item-located')).toBe(true)
   })
@@ -655,18 +658,18 @@ describe('#474 定位（D12–D15）', () => {
   it('page:n 定位：跳至指定页（D12）', () => {
     const harness = setupPagedHarness(45)
     harness.view.selectSection(ADDONS_BEHAVIORS_SECTION_ID, 'page:2')
-    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe('第 2 / 3 页')
+    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe(pageIndicatorText(2, 3))
   })
 
   it('非法定位（页码越界 / 行键不在注册集）回落默认渲染 + toast（D13）', () => {
     const toastBox = makeToast()
     const harness = setupPagedHarness(45, toastBox.toast)
     harness.view.selectSection(ADDONS_BEHAVIORS_SECTION_ID, 'page:99')
-    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe('第 1 / 3 页')
+    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe(pageIndicatorText(1, 3))
     harness.view.selectSection(ADDONS_BEHAVIORS_SECTION_ID, 'row:unknown.addon#nope')
     expect(toastBox.calls.map((call) => call.text)).toEqual([
-      '未找到定位目标，已回到默认视图',
-      '未找到定位目标，已回到默认视图',
+      zhCn['addons.behaviorsFocusInvalid'],
+      zhCn['addons.behaviorsFocusInvalid'],
     ])
   })
 
@@ -687,10 +690,10 @@ describe('#474 定位（D12–D15）', () => {
     // 所在第 3 页呈现该行，非回第 1 页）
     harness.view.selectSection(ADDONS_BEHAVIORS_SECTION_ID, `row:${ADDON_A}#behavior-42`)
     expect(behaviorRows(harness)).toHaveLength(5) // 第 3 页（40–44）
-    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe('第 3 / 3 页')
+    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe(pageIndicatorText(3, 3))
     expect(harness.parent.querySelector(`[data-behavior-key="${ADDON_A}#behavior-42"]`)!.classList.contains('vsidian-settings-item-located')).toBe(true)
     expect(toastBox.calls).toHaveLength(1)
-    expect(toastBox.calls[0]!.text).toBe('目标行为被当前筛选隐藏，已清空筛选以显示该行为')
+    expect(toastBox.calls[0]!.text).toBe(zhCn['addons.behaviorsQueryClearedForFocus'])
     // 清空查询已持久（view query null）
     expect(harness.sent).toContainEqual({ kind: 'addons.behaviorsViewSet', view: { page: 1, query: null } })
     // 气泡撤销：恢复清空前的查询与页码
@@ -717,7 +720,7 @@ describe('#474 定位（D12–D15）', () => {
     // 视图状态到达：挂起定位统一求值（非法 → toast + 回落）
     harness.dispatch(behaviorsViewPayload(null))
     expect(toastBox.calls).toHaveLength(1)
-    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe('第 1 / 3 页')
+    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe(pageIndicatorText(1, 3))
   })
 })
 
@@ -727,7 +730,7 @@ describe('#474 跨页调序视图跟随（D10）', () => {
     // 跳到第 2 页
     const buttons = [...harness.parent.querySelectorAll<HTMLButtonElement>('.vsidian-addons-behaviors-pager-button')]
     buttons[2]!.click()
-    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe('第 2 / 3 页')
+    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe(pageIndicatorText(2, 3))
     // 第 2 页首行（全序第 20 项 behavior-20）上移：与 behavior-19 交换
     const up = harness.parent.querySelector<HTMLButtonElement>('[data-behavior-move=up]')!
     up.click()
@@ -740,7 +743,7 @@ describe('#474 跨页调序视图跟随（D10）', () => {
       state: { order: reordered.map((entry) => `${entry.addonId}#${entry.id}`) },
     }))
     // 视图跟随被移动行（behavior-20 现在全序第 19 位 = 第 1 页末尾）
-    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe('第 1 / 3 页')
+    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe(pageIndicatorText(1, 3))
     const rows = behaviorRows(harness)
     expect(rows[19]!.dataset.behaviorKey).toBe(`${ADDON_A}#behavior-20`)
   })

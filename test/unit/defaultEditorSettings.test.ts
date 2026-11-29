@@ -311,14 +311,14 @@ describe('手动「设为默认」按钮闭环', () => {
 })
 
 describe('全局搜索与定位（#323 常规页委托组归常规分组）', () => {
-  it('搜索「守护」命中守护开关条目归常规分组，点击进常规页并定位开关行', () => {
+  it('搜索「提醒」命中默认编辑器提醒开关条目归常规分组，点击进常规页并定位开关行', () => {
     const { parent } = makeProductionView()
     const search = parent.querySelector<HTMLInputElement>('input[type=search]')!
-    search.value = '守护'
+    search.value = '提醒'
     search.dispatchEvent(new Event('input'))
     const result = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-settings-result')]
       .find((b) => (b.textContent ?? '').includes(zhCn['setting.defaultEditorGuard.title']))
-    expect(result, '守护开关条目应命中搜索').toBeTruthy()
+    expect(result, '默认编辑器提醒开关条目应命中搜索').toBeTruthy()
     expect(result!.querySelector('.vsidian-settings-result-category')?.textContent)
       .toBe(zhCn['settings.generalSection'])
     result!.click()

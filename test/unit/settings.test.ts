@@ -66,12 +66,12 @@ describe('生产注册表（#34 起含实际设置项；#95 文案键化）', ()
     expect(isSettingDefinition(def)).toBe(true)
   })
 
-  it('注册「卡内行号」：键 codeblock.lineNumbers、boolean、默认开启（#80）', () => {
+  it('注册「代码块行号」：键 codeblock.lineNumbers、boolean、默认开启（#80）', () => {
     const def = byKey('codeblock.lineNumbers')
     expect(def.type).toBe('boolean')
     expect(def.default).toBe(true)
     expect(def.titleKey).toBe('setting.codeblockLineNumbers.title')
-    expect(zhCn[def.titleKey as keyof typeof zhCn]).toBe('卡内行号')
+    expect(zhCn[def.titleKey as keyof typeof zhCn]).toBe('代码块行号')
     expect(isSettingDefinition(def)).toBe(true)
   })
 
@@ -113,13 +113,13 @@ describe('生产注册表（#34 起含实际设置项；#95 文案键化）', ()
     expect(isSettingDefinition(def)).toBe(true)
   })
 
-  it('注册「符号 Tab 越界」：键 editor.symbolTabEscape、boolean、默认开启（#125）', () => {
+  it('注册「按 Tab 跳出成对符号」：键 editor.symbolTabEscape、boolean、默认开启（#125）', () => {
     const def = byKey('editor.symbolTabEscape')
     expect(def.type).toBe('boolean')
     expect(def.default).toBe(true)
     expect(def.titleKey).toBe('setting.symbolTabEscape.title')
     expect(def.descriptionKey).toBe('setting.symbolTabEscape.description')
-    expect(zhCn[def.titleKey as keyof typeof zhCn]).toBe('符号 Tab 越界')
+    expect(zhCn[def.titleKey as keyof typeof zhCn]).toBe('按 Tab 跳出成对符号')
     expect(isSettingDefinition(def)).toBe(true)
   })
 
@@ -621,10 +621,10 @@ describe('引用视图设置组（#298：总开关 + liveDirect 改名 + embed �
       .toBe(false)
   })
 
-  it('改名与描述重写（词条层契约）：liveDirect 标题改为「实时预览中直接悬停显示」，旧描述句不再成立', async () => {
+  it('改名与描述重写（词条层契约）：liveDirect 标题改为「实时预览中直接悬停预览」，旧描述句不再成立', async () => {
     const { zhCn } = await import('../../src/shared/locales/zh-cn')
     const { en } = await import('../../src/shared/locales/en')
-    expect(zhCn['setting.hoverLiveDirect.title']).toBe('实时预览中直接悬停显示')
+    expect(zhCn['setting.hoverLiveDirect.title']).toBe('实时预览中直接悬停预览')
     // 旧句「阅读模式与反链/出链面板不受影响，始终直接悬停」在总开关存在后
     // 不再成立（总开关关闭时全域悬停不弹），描述不得再含该断言
     expect(zhCn['setting.hoverLiveDirect.description']).not.toContain('不受影响')

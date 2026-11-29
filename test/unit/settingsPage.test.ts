@@ -593,7 +593,13 @@ describe('分组重组二轮还原（#163 验收反馈：侧栏只留常规/编�
       ])
     // #237 多光标（editor.multicursor 域落编辑组）
     expect(groupItemTitles(parent, zhCn['settings.groupEditing']))
-      .toEqual([zhCn['setting.pastePreserveFormatting.title'], '粘贴格式边界', zhCn['setting.pasteSplitUndo.title'], zhCn['setting.pasteAskBefore.title'], zhCn['setting.multicursor.title']])
+      .toEqual([
+        zhCn['setting.pastePreserveFormatting.title'],
+        zhCn['setting.pasteEmphasisBoundary.title'],
+        zhCn['setting.pasteSplitUndo.title'],
+        zhCn['setting.pasteAskBefore.title'],
+        zhCn['setting.multicursor.title'],
+      ])
     expect(groupItemTitles(parent, zhCn['settings.groupSymbols'])).toEqual([
       zhCn['setting.symbolAutocomplete.title'],
       zhCn['setting.symbolSelectionWrap.title'],
@@ -826,7 +832,7 @@ describe('可读行宽滑块（#175：number 型渲染为 range 控件）', () =
   /** 切到编辑器分组（可读行宽落编辑器组）并取滑块/值文本 */
   function slider(parent: HTMLElement) {
     const editorNav = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-settings-nav-item')]
-      .find((b) => b.textContent === '编辑器')!
+      .find((b) => b.textContent === zhCn['settings.editorCategory'])!
     editorNav.click()
     const input = parent.querySelector<HTMLInputElement>('input[type=range][data-setting-key="editor.readableLineWidth"]')!
     const readout = parent.querySelector('.vsidian-settings-range-value')!

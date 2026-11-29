@@ -24,9 +24,9 @@ Preview and edit one note from inside another, or export a document with equatio
 
 ![Typing bold text and a wikilink in live preview, then moving the cursor away to render it](docs/images/readme/live-preview-en.gif)
 
-- **Switch views**: edit in live preview, read without editing, or open the native source editor. Vsidian remembers your last mode and scroll position across windows.
+- **Switch views**: edit in live preview, read without editing in reading view, or switch to source mode. Vsidian remembers your last mode and scroll position across windows.
 - **Manage files in the left sidebar**: open it from the editor toolbar to browse the workspace, drag files to move them, or switch tabs. Hold `Ctrl` (or `⌘` on macOS) and hover to preview a file without opening a tab.
-- **Render what’s on screen**: live preview and reading mode render content around the viewport instead of drawing the whole document at once.
+- **Render what’s on screen**: live preview and reading view render content around the viewport instead of drawing the whole document at once.
 - **Keep familiar editing controls**: use multiple cursors, select the next match with `Ctrl+D`, find and replace with regex, or jump to a line with `Ctrl+G`.
 - **Write in Chinese or English**: the interface supports both languages. In Chinese text, `Ctrl+arrow` moves by word, with an optional jieba segmenter.
 
@@ -52,7 +52,7 @@ Preview and edit one note from inside another, or export a document with equatio
 
 ![A table selection, callout type previews, a code card, and a rendered equation and diagram](docs/images/readme/blocks-en.png)
 
-- **Tables**: in Live Preview, edit cells, drag to select and copy a rectangle, and add, delete, or reorder rows and columns, including in lists and quotes. You can also select and copy a rectangle in Reading mode.
+- **Tables**: in live preview, edit cells, drag to select and copy a rectangle, and add, delete, or reorder rows and columns, including in lists and quotes. You can also select and copy a rectangle in reading view.
 - **Callouts**: type `> [!note]` or preview the colors of 13 built-in types in the context menu. Callouts can fold or nest and render in hover previews, embeds, and PDF exports.
 - **Math and diagrams**: KaTeX and Mermaid render in both views. Zoom diagrams in a full-screen viewer or export them as SVG or PNG.
 - **Code cards**: get line numbers, a language badge, copy and fold buttons, and syntax colors from the VS Code theme.
@@ -79,7 +79,7 @@ Preview and edit one note from inside another, or export a document with equatio
 - **CSS snippets**: choose a folder in Appearance settings and toggle snippets one at a time. Snippets support `@import`, HTTPS stylesheets, and web fonts.
 - **Obsidian CSS**: selectors and variables marked as directly compatible in the style reference work under their original names.
 - **Style reference**: search the public styling reference offline or export it as JSON for other tools.
-- **Keybindings**: rebind actions in one place, including two-step chords. Check conflicts, clear bindings, or reset them to the defaults.
+- **Shortcuts**: rebind actions in one place, including two-step chords. Check conflicts, clear shortcuts, or reset them to the defaults.
 
 ## Add-ons
 

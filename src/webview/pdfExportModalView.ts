@@ -253,6 +253,11 @@ const ISSUE_REASON_KEYS: Record<string, string> = {
   'read-failed': 'pdfExport.issues.reason.readFailed',
 }
 
+/** 阶段标签 + 细节文案（拼接模板由字典词条托管，不按语言分支） */
+function phaseWithDetail(phaseKey: string, detailKey: string): string {
+  return t('pdfExport.phaseWithDetail', { phase: t(phaseKey), detail: t(detailKey) })
+}
+
 export class PdfExportModalView {
   private readonly options: PdfExportModalViewOptions
   private host: HTMLElement | null = null
@@ -995,7 +1000,7 @@ export class PdfExportModalView {
       this.statusDetailEl.textContent = t('pdfExport.phase.awaitingResources')
     } else if (phase === 'failed' && this.state?.failReason) {
       const key = FAIL_REASON_KEYS[this.state.failReason] ?? 'pdfExport.fail.internal'
-      this.statusDetailEl.textContent = `${t('pdfExport.phase.failed')} ${t(key)}`
+      this.statusDetailEl.textContent = phaseWithDetail('pdfExport.phase.failed', key)
       if (this.state.failReason === 'no-browser' || this.state.failReason === 'configured-path-missing') {
         this.openSettingsButton = el('button', CLASS.openSettings, t('pdfExport.openSettings')) as HTMLButtonElement
         this.openSettingsButton.addEventListener('click', () => {
@@ -1008,7 +1013,7 @@ export class PdfExportModalView {
       this.appendBookmarkNotice(side, this.state?.bookmarks)
     } else if (phase === 'cancelled') {
       const kindKey = this.state?.cancelKind === 'save-dialog' ? 'pdfExport.cancelKind.saveDialog' : 'pdfExport.cancelKind.user'
-      this.statusDetailEl.textContent = `${t('pdfExport.phase.cancelled')} ${t(kindKey)}`
+      this.statusDetailEl.textContent = phaseWithDetail('pdfExport.phase.cancelled', kindKey)
     } else {
       this.statusDetailEl.textContent = t(`pdfExport.phase.${phase}`)
     }
@@ -1478,7 +1483,7 @@ export class PdfExportModalView {
     if (batch.phase === 'cancelled') return t('pdfExport.phase.cancelled')
     if (batch.phase === 'failed' && batch.failReason) {
       const key = FAIL_REASON_KEYS[batch.failReason] ?? 'pdfExport.fail.internal'
-      return `${t('pdfExport.phase.failed')} ${t(key)}`
+      return phaseWithDetail('pdfExport.phase.failed', key)
     }
     return t('pdfExport.phase.failed')
   }
@@ -1508,7 +1513,7 @@ export class PdfExportModalView {
     const table = el('table', CLASS.batchTable)
     const head = el('thead', '')
     const headRow = el('tr', '')
-    for (const label of [t('pdfExport.batch.listTitle'), t('pdfExport.batch.confirmTitle')]) {
+    for (const label of [t('pdfExport.batch.listTitle'), t('pdfExport.batch.targetColumn')]) {
       headRow.appendChild(el('th', '', label))
     }
     head.appendChild(headRow)
@@ -1627,7 +1632,7 @@ export class PdfExportModalView {
     }
     if (batch.phase === 'failed' && batch.failReason) {
       const key = FAIL_REASON_KEYS[batch.failReason] ?? 'pdfExport.fail.internal'
-      return `${t('pdfExport.phase.failed')} ${t(key)}`
+      return phaseWithDetail('pdfExport.phase.failed', key)
     }
     if (batch.phase === 'cancelled') {
       return t('pdfExport.phase.cancelled')

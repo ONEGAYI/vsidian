@@ -80,7 +80,7 @@ try {
     await page.keyboard.type('not found')
     assert.match(await page.locator('.vsidian-settings-list').innerText(), new RegExp(escapeRegExp(zhCn['settings.searchEmpty'].slice(0, 5))))
     await page.keyboard.press('Escape')
-    await page.keyboard.insertText('留白带')
+    await page.keyboard.insertText('编辑区左侧')
     const result = page.locator('.vsidian-settings-result')
     assert.equal(await result.count(), 1)
     assert.match(await result.innerText(), new RegExp(escapeRegExp(zhCn['settings.editorCategory'])))

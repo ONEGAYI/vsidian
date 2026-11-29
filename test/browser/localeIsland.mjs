@@ -8,17 +8,20 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build, artifactPath } from './runtime.mjs'
 
-/** 构建 zh-cn 语言数据岛 HTML；返回 { islandHtml, zhCnMessages } */
+/** 构建 zh-cn 语言数据岛 HTML；返回 { islandHtml, zhCnMessages, enMessages } */
 export async function buildZhLocaleIsland(root) {
-  const outfile = artifactPath(root, 'locale-island.mjs')
+  const normRoot = path.resolve(root)
+  const outfile = artifactPath(normRoot, 'locale-island.mjs')
   // stdin 说明符须为相对路径 + resolveDir（盘符绝对路径会被当裸包名，解析失败）
   const entry = [
     `import { zhCn } from './src/shared/locales/zh-cn.ts'`,
+    `import { en } from './src/shared/locales/en.ts'`,
     `import { buildLocaleIslandHtml } from './src/shared/locales/island.ts'`,
     'export const islandHtml = buildLocaleIslandHtml("zh-cn", zhCn)',
     'export const zhCnMessages = zhCn',
+    'export const enMessages = en',
   ].join('\n')
-  await build({ stdin: { contents: entry, loader: 'ts', resolveDir: root }, bundle: true, format: 'esm',
+  await build({ stdin: { contents: entry, loader: 'ts', resolveDir: normRoot }, bundle: true, format: 'esm',
     outfile, platform: 'browser', logLevel: 'silent' })
   return await import(pathToFileURL(outfile).href)
 }

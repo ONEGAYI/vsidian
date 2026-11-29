@@ -2,8 +2,60 @@
 // URL 编码保留、显式扩展名语义、跨根跳过、区间漂移检测、同文档合并与
 // 批量映射（#200 接口就绪）。
 // #200 目录/批量移动：映射展开（目录 → 逐文件）与恒等替换滤除契约。
-// 被测模块不依赖 vscode/DOM（node 直驱）。
-import { describe, expect, it } from 'vitest'
+// 被测模块不依赖 vscode/DOM（node 直驱；末尾 notifyOf 装配段单独 stub vscode 驱动）。
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const renameWiringHost = vi.hoisted(() => ({
+  willHandlers: [] as Array<(event: { files: Array<{ oldUri: { fsPath: string }; newUri: { fsPath: string } }>; token: { isCancellationRequested: boolean }; waitUntil(p: Promise<unknown>): void }) => void>,
+  didHandlers: [] as Array<(event: { files: Array<{ oldUri: { fsPath: string }; newUri: { fsPath: string } }> }) => void>,
+  warnings: [] as string[],
+  infos: [] as string[],
+}))
+
+vi.mock('vscode', () => ({
+  FileType: { File: 1, Directory: 2 },
+  Uri: {
+    file: (fsPath: string) => ({ fsPath, scheme: 'file', toString: () => `file://${fsPath}` }),
+    joinPath: (base: { fsPath: string }, seg: string) => ({ fsPath: `${base.fsPath}/${seg}`, scheme: 'file', toString: () => `file://${base.fsPath}/${seg}` }),
+  },
+  WorkspaceEdit: class { replace() {} },
+  Range: class {},
+  workspace: {
+    workspaceFolders: [{ uri: { fsPath: '/vault', toString: () => 'file:///vault' } }],
+    textDocuments: [],
+    getWorkspaceFolder: () => ({ uri: { fsPath: '/vault', toString: () => 'file:///vault' } }),
+    fs: {
+      stat: async () => ({ type: 1 }),
+      readFile: async () => { throw new Error('unreadable') },
+      readDirectory: async () => [],
+    },
+    onWillRenameFiles: (cb: typeof renameWiringHost.willHandlers[number]) => {
+      renameWiringHost.willHandlers.push(cb)
+      return { dispose() {} }
+    },
+    onDidRenameFiles: (cb: typeof renameWiringHost.didHandlers[number]) => {
+      renameWiringHost.didHandlers.push(cb)
+      return { dispose() {} }
+    },
+  },
+  window: {
+    tabGroups: { all: [] },
+    showInformationMessage: (msg: string) => {
+      renameWiringHost.infos.push(msg)
+      return Promise.resolve(undefined)
+    },
+    showWarningMessage: (msg: string) => {
+      renameWiringHost.warnings.push(msg)
+      return Promise.resolve(undefined)
+    },
+  },
+  commands: { registerCommand: () => ({ dispose() {} }) },
+}))
+
+import { installLocale } from '../../src/shared/i18n'
+import { en } from '../../src/shared/locales/en'
+import { zhCn } from '../../src/shared/locales/zh-cn'
+import { installRenameRefUpdater } from '../../src/host/vaultRenameWiring'
 import {
   expandRenameMoves,
   lfOffsetToLineCol,
@@ -1569,5 +1621,61 @@ describe('#607 表格格内双链的改写（转义管道保真）', () => {
     ])]
     const result = planVaultRenameRewrites(winCtx(moves), docs)
     expect(applyEdits(text, result.docs[0]!.edits)).toBe('段 [[renamed|别名]] 段\n')
+  })
+})
+
+describe('vaultRenameWiring：跳过列表通知拼接（host.renameRefsListSeparator / renameRefsSkipMore）', () => {
+  afterEach(() => {
+    renameWiringHost.willHandlers.length = 0
+    renameWiringHost.didHandlers.length = 0
+    renameWiringHost.warnings.length = 0
+    renameWiringHost.infos.length = 0
+    installLocale('zh-cn', zhCn)
+  })
+
+  it.each([
+    ['zh-cn', zhCn, false],
+    ['en', en, true],
+  ] as const)('%s：>3 条跳过项用 host.renameRefsListSeparator 连接并按宿主语言拼 host.renameRefsSkipMore', async (code, dict, expectLeadingSpace) => {
+    installLocale(code, dict)
+    const incoming = ['r1.md', 'r2.md', 'r3.md', 'r4.md'].map((name) => ({
+      fsPath: `/vault/${name}`,
+      edgeRootFsPath: '/vault',
+      edges: [edge({ target: 'target', resolved: 'target.md', kind: 'wikilink', start: 0, end: 10 })],
+    }))
+    const fakeIndex = {
+      renameCandidatesOf: () => ({ status: 'ready' as const, rootFsPath: '/vault', outgoing: [], incoming }),
+      isExcludedDirDeep: () => false,
+      indexedFilesUnder: () => [],
+      refreshRenamedBatch: async () => {},
+      documentClosed: () => {},
+      shortnameLookup: () => null,
+      catalogHasFile: () => false,
+    }
+    installRenameRefUpdater(fakeIndex as never, false)
+    const files = [{
+      oldUri: { fsPath: '/vault/target.md' },
+      newUri: { fsPath: '/vault/renamed.md' },
+    }]
+    let pendingWill: Promise<unknown> | undefined
+    renameWiringHost.willHandlers.at(-1)!({
+      files,
+      token: { isCancellationRequested: false },
+      waitUntil: (p) => { pendingWill = p },
+    })
+    await pendingWill
+    renameWiringHost.didHandlers.at(-1)!({ files })
+    await vi.waitFor(() => {
+      expect(renameWiringHost.warnings).toHaveLength(1)
+    })
+
+    const reason = dict['host.renameRefsSkipEdgeStale']
+    const items = ['r1.md', 'r2.md', 'r3.md']
+      .map((file) => dict['host.renameRefsSkipItem'].replace('{file}', file).replace('{reason}', reason))
+      .join(dict['host.renameRefsListSeparator'])
+    const more = dict['host.renameRefsSkipMore'].replace('{count}', '4')
+    expect(more.startsWith(' ')).toBe(expectLeadingSpace)
+    const expectedDetail = dict['host.renameRefsSkippedDetail'].replace('{items}', `${items}${more}`)
+    expect(renameWiringHost.warnings[0]!).toContain(expectedDetail)
   })
 })

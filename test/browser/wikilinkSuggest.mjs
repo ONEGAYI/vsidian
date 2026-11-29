@@ -43,7 +43,12 @@ await build({ entryPoints: [path.join(root, 'test/browser/wikilinkSuggestFixture
   loader: { '.woff2': 'file', '.svg': 'file' }, assetNames: 'assets/[name]', plugins: [katexFontStrip, katexMinJs] })
 
 // #94：状态行文案经 t() 取词——注入 zh-cn 语言岛（与 webview 首帧同路径）
-const { islandHtml } = await buildZhLocaleIsland(root)
+const { islandHtml, zhCnMessages: zhCn, enMessages: en } = await buildZhLocaleIsland(root)
+const fmtMsg = (template, vars = {}) =>
+  Object.entries(vars).reduce((s, [k, v]) => s.replaceAll(`{${k}}`, String(v)), template)
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const localePattern = (key, vars = {}) =>
+  new RegExp(`(?:${escapeRe(fmtMsg(zhCn[key], vars))}|${escapeRe(fmtMsg(en[key], vars))})`)
 const browser = await chromium.launch({ headless: true,
   channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
 let passed = 0
@@ -261,7 +266,7 @@ try {
     const p = await popup(page)
     assert.equal(p.open, true)
     assert.equal(p.itemCount, 0)
-    assert.match(p.statusText, /没有匹配的文件|No matching files/)
+    assert.match(p.statusText, localePattern('wikilinkSuggest.status.empty'))
     const textBefore = (await read(page)).text
     await page.keyboard.press('Enter')
     assert.notEqual((await read(page)).text, textBefore, '无可确认项时 Enter 落穿默认换行')
@@ -273,7 +278,7 @@ try {
     await page.evaluate(() => window.respondUnavailable('not-ready'))
     const p = await popup(page)
     assert.equal(p.open, true)
-    assert.match(p.statusText, /索引准备中|Index is being prepared/)
+    assert.match(p.statusText, localePattern('wikilinkSuggest.status.notReady'))
     await page.keyboard.type('方案')
     assert.equal((await read(page)).text, '[[方案]]', '状态不阻塞手写')
   })
@@ -313,7 +318,7 @@ try {
     await page.evaluate((items) => window.respondQuery(items, { total: 51, catalogGen: 7 }), full)
     let p = await popup(page)
     assert.equal(p.itemCount, 50, '首屏满页 50 条')
-    assert.match(p.statusText, /还有 1 项|1 more/, 'more 状态行提示剩余数')
+    assert.match(p.statusText, localePattern('wikilinkSuggest.status.more', { count: 1 }), 'more 状态行提示剩余数')
     // 高亮移到末项后再 ↓：触发续页（offset=50 出站——已投递数）
     for (let i = 0; i < 49; i++) {
       await page.keyboard.press('ArrowDown')
@@ -335,7 +340,10 @@ try {
     assert.equal(p.itemCount, 51, '追加页拼接后 51 条')
     assert.equal(p.names[50], '翻新.md', '追加条目在末位')
     assert.equal(p.activeIndex, 49, '手动高亮保持在末项原位置（不跳首项）')
-    assert.equal(p.statusText === null || !/还有|more/.test(p.statusText ?? ''), true, '穷尽后无 more 行')
+    const anyMoreRe = new RegExp(
+      `(?:${escapeRe(fmtMsg(zhCn['wikilinkSuggest.status.more'], { count: '__N__' })).replace('__N__', '\\d+')}|${escapeRe(fmtMsg(en['wikilinkSuggest.status.more'], { count: '__N__' })).replace('__N__', '\\d+')})`,
+    )
+    assert.equal(p.statusText === null || !anyMoreRe.test(p.statusText ?? ''), true, '穷尽后无 more 行')
     await page.keyboard.press('ArrowDown')
     assert.equal((await popup(page)).activeIndex, 50, '后续 ↓ 恢复移动高亮')
   })
@@ -493,7 +501,14 @@ try {
     assert.equal(p.itemCount, 2)
     assert.equal(p.activeIndex, null, '空查询无高亮')
     assert.deepEqual(p.names, ['概述', '预算'])
-    assert.deepEqual(p.dirs, ['H1 · 行 1', 'H2 · 行 3'], '层级/行号元信息（i18n）')
+    assert.deepEqual(
+      p.dirs,
+      [
+        fmtMsg(zhCn['wikilinkSuggest.heading.meta'], { level: 1, line: 1 }),
+        fmtMsg(zhCn['wikilinkSuggest.heading.meta'], { level: 2, line: 3 }),
+      ],
+      '层级/行号元信息（i18n）',
+    )
   })
 
   await scenario('无高亮按 #：不补文件名，保留原输入并出站标题查询（目标=原输入）', { doc: '', cursor: 0 }, async (page) => {
@@ -508,7 +523,7 @@ try {
     // 宿主回灌不可定位：真实状态行（可继续手写）
     await page.evaluate((r) => window.respondHeadingUnavailable(r), 'target-not-found')
     const p2 = await popup(page)
-    assert.match(p2.statusText, /未找到目标文档|Target document not found/, '目标不可定位状态行（i18n）')
+    assert.match(p2.statusText, localePattern('wikilinkSuggest.status.headingNotFound'), '目标不可定位状态行（i18n）')
   })
 
   await scenario('高亮文件后 ^ 一次形成 #^ 转块占位；标题占位再按 ^ 不重复补 #', { doc: '', cursor: 0 }, async (page) => {
@@ -521,7 +536,7 @@ try {
     const p = await popup(page)
     // #380 T05：目标明确即出站块查询（空目标才占位）——fixture 未回灌时
     // 显示块读取中
-    assert.match(p.statusText, /正在读取块|Loading blocks/, '块查询出站（i18n）')
+    assert.match(p.statusText, localePattern('wikilinkSuggest.status.blockLoading'), '块查询出站（i18n）')
     await page.waitForFunction(() => window.lastBlockQuery() !== undefined)
     // 继续按 ^：块阶段不接管——真实键盘落穿会把 ^ 作为普通文本插入
     await page.keyboard.press('^')
@@ -537,7 +552,7 @@ try {
     assert.equal(after.text, '[[方案.md#^]]', '只补 ^ 不重复补 #')
     assert.equal(after.head, '[[方案.md#^'.length)
     // #380 T05：目标明确即出站块查询
-    assert.match((await popup(page)).statusText, /正在读取块|Loading blocks/)
+    assert.match((await popup(page)).statusText, localePattern('wikilinkSuggest.status.blockLoading'))
   })
 
   // ---- 2026-10-14 修复：省略文件名（空目标）按当前文档枚举标题/块候选，
@@ -619,7 +634,7 @@ try {
     await page.keyboard.type('x')
     await page.keyboard.press('Backspace')
     // #380 T05：目标明确出站块查询；未回灌候选无高亮，Tab 仍按无可确认项落穿
-    assert.match((await popup(page)).statusText, /正在读取块|Loading blocks/)
+    assert.match((await popup(page)).statusText, localePattern('wikilinkSuggest.status.blockLoading'))
     const textBefore = (await read(page)).text
     // Tab：块阶段无可确认项——落穿 fenceEscape 两步越界，纯选区移动零写回；
     // 第一步即移出锚点字段（光标进入闭围栏），候选随之关闭（移出目标字段）
@@ -691,7 +706,7 @@ try {
     assert.equal(after.text, '[[../资料/方案.md#预算|方案]]', '同名项选择被继续接受（不改跳转语义）')
     const toast = await page.evaluate(() => window.readToast())
     assert.ok(toast, 'toast 在场')
-    assert.match(toast.text, /同名标题|Duplicate headings/, '重名风险提示（i18n）')
+    assert.match(toast.text, localePattern('wikilinkSuggest.toast.duplicateHeading'), '重名风险提示（i18n）')
     assert.equal(toast.severity, 'warning')
   })
 
@@ -738,13 +753,13 @@ try {
     const hq = await page.evaluate(() => window.lastHeadingQuery())
     assert.equal(hq.target, '配图.png')
     await page.evaluate((r) => window.respondHeadingUnavailable(r), 'target-not-md')
-    assert.match((await popup(page)).statusText, /不是 Markdown|not a Markdown/, '非 Markdown 状态行（i18n）')
+    assert.match((await popup(page)).statusText, localePattern('wikilinkSuggest.status.headingNotMd'), '非 Markdown 状态行（i18n）')
     // 换回 Markdown 目标：空结果是空态而非失败
     await page.keyboard.press('Backspace')
     await page.keyboard.press('Backspace')
     await page.keyboard.type('方案.md#')
     await page.evaluate(() => window.respondHeadingQuery([]))
-    assert.match((await popup(page)).statusText, /没有匹配的标题|No matching headings/, '空态（i18n）')
+    assert.match((await popup(page)).statusText, localePattern('wikilinkSuggest.status.headingEmpty'), '空态（i18n）')
   })
 
   // ---- #378 T03：IME 组合期 # 不转阶段 ----
@@ -788,7 +803,14 @@ try {
     assert.equal(p.itemCount, 2)
     assert.equal(p.activeIndex, null, '空查询无高亮')
     assert.deepEqual(p.names, ['预算编制说明 ^keep01', '会议记录'], '已有 id 随行展示、无 id 块照常列出')
-    assert.deepEqual(p.dirs, ['行 2 · 1 行', '行 4 · 2 行'], '行号/行数元信息（i18n）')
+    assert.deepEqual(
+      p.dirs,
+      [
+        fmtMsg(zhCn['wikilinkSuggest.block.meta'], { line: 2, count: 1 }),
+        fmtMsg(zhCn['wikilinkSuggest.block.meta'], { line: 4, count: 2 }),
+      ],
+      '行号/行数元信息（i18n）',
+    )
   })
 
   await scenario('块前缀过滤：按已有 id 搜索（宿主过滤回灌）', { doc: '', cursor: 0 }, async (page) => {
@@ -824,7 +846,7 @@ try {
     await page.keyboard.press('Enter')
     // 在途：补写状态行（不可确认、正文未写）
     let p = await popup(page)
-    assert.match(p.statusText, /正在补写块 ID|Inserting block ID/, '补写状态行（i18n）')
+    assert.match(p.statusText, localePattern('wikilinkSuggest.status.blockAccepting'), '补写状态行（i18n）')
     const before = (await read(page)).text
     await page.waitForFunction(() => window.lastBlockAccept() !== undefined)
     const acc = await page.evaluate(() => window.lastBlockAccept())
@@ -852,7 +874,7 @@ try {
     await page.evaluate(() => window.respondBlockAccept({ ok: false, reason: 'apply-failed' }))
     const toast = await page.evaluate(() => window.readToast())
     assert.ok(toast, 'toast 在场')
-    assert.match(toast.text, /未能补写块 ID|Failed to insert the block ID/, '接受失败提示（i18n）')
+    assert.match(toast.text, localePattern('wikilinkSuggest.toast.blockAcceptFailed'), '接受失败提示（i18n）')
     const after = await read(page)
     assert.equal(after.text, '[[../资料/方案.md#^]]', '失败保留输入')
     const p = await popup(page)
@@ -988,7 +1010,7 @@ try {
     assert.equal(mid.head, headBefore, '正文光标不动（不落穿移动）')
     let p = await popup(page)
     assert.equal(p.open, true, '会话不销毁（在途结果不被弃）')
-    assert.match(p.statusText, /正在搜索|Searching/, 'loading 状态行（i18n）')
+    assert.match(p.statusText, localePattern('wikilinkSuggest.status.loading'), 'loading 状态行（i18n）')
     // 结果到达后方向键恢复移动语义：首帧高亮首项，↓ 移到第二项
     await page.evaluate((items) => window.respondQuery(items), [fangan(), tongzhi()])
     p = await popup(page)
