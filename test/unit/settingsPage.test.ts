@@ -14,6 +14,7 @@ import {
 } from '../../src/webview/settingsPageView'
 import { PRODUCTION_SETTING_DEFINITIONS, type SettingDefinition } from '../../src/shared/settings'
 import { installLocale } from '../../src/shared/i18n'
+import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 import { AppearanceSection } from '../../src/webview/appearanceSettings'
 import { AddonThemesStore, ThemeSelectionSection } from '../../src/webview/themeSettings'
@@ -593,7 +594,13 @@ describe('分组重组二轮还原（#163 验收反馈：侧栏只留常规/编�
       ])
     // #237 多光标（editor.multicursor 域落编辑组）
     expect(groupItemTitles(parent, zhCn['settings.groupEditing']))
-      .toEqual([zhCn['setting.pastePreserveFormatting.title'], '粘贴格式边界', zhCn['setting.pasteSplitUndo.title'], zhCn['setting.pasteAskBefore.title'], zhCn['setting.multicursor.title']])
+      .toEqual([
+        zhCn['setting.pastePreserveFormatting.title'],
+        zhCn['setting.pasteEmphasisBoundary.title'],
+        zhCn['setting.pasteSplitUndo.title'],
+        zhCn['setting.pasteAskBefore.title'],
+        zhCn['setting.multicursor.title'],
+      ])
     expect(groupItemTitles(parent, zhCn['settings.groupSymbols'])).toEqual([
       zhCn['setting.symbolAutocomplete.title'],
       zhCn['setting.symbolSelectionWrap.title'],
@@ -826,7 +833,7 @@ describe('可读行宽滑块（#175：number 型渲染为 range 控件）', () =
   /** 切到编辑器分组（可读行宽落编辑器组）并取滑块/值文本 */
   function slider(parent: HTMLElement) {
     const editorNav = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-settings-nav-item')]
-      .find((b) => b.textContent === '编辑器')!
+      .find((b) => b.textContent === zhCn['settings.editorCategory'])!
     editorNav.click()
     const input = parent.querySelector<HTMLInputElement>('input[type=range][data-setting-key="editor.readableLineWidth"]')!
     const readout = parent.querySelector('.vsidian-settings-range-value')!
@@ -1898,5 +1905,64 @@ describe('#596 恢复滚动补放：pending 状态机（异步内容未起高时
     geometry.scrollHeight = 2000
     rearmed.fire()
     expect(main.scrollTop).toBe(120)
+  })
+})
+
+describe('外链路径分工与 Tab 两步跳出说明的双语设置页回归（#723）', () => {
+  function itemDescByKey(parent: HTMLElement, settingKey: string): string {
+    const control = parent.querySelector<HTMLElement>(`[data-setting-key="${settingKey}"]`)
+    const item = control?.closest(`.${SETTINGS_PAGE_CLASS_NAMES.item}`)
+    return item?.querySelector(`.${SETTINGS_PAGE_CLASS_NAMES.itemDescription}`)?.textContent ?? ''
+  }
+
+  it('中英文设置页均明确区分外链摘要（远端请求）与原网页（本机加载＋第三方），且说明 Tab 先到闭合前再跳出', () => {
+    try {
+      const { parent } = makeViewWithFilesPage(PRODUCTION_SETTING_DEFINITIONS)
+
+      // 中文视图：文件与链接页（外链三项）+ 编辑器页（Tab 越界）
+      clickNav(parent, zhCn['settings.filesLinksSection'])
+      const zhEnabled = itemDescByKey(parent, 'hover.externalEnabled')
+      const zhShape = itemDescByKey(parent, 'hover.externalShape')
+      const zhCover = itemDescByKey(parent, 'hover.externalCover')
+      expect(zhEnabled).toBe(zhCn['setting.hoverExternalEnabled.description'])
+      expect(zhEnabled).toContain('其他站点')
+      expect(zhEnabled).toContain('远程主机')
+      expect(zhShape).toBe(zhCn['setting.hoverExternalShape.description'])
+      expect(zhShape).toContain('远程主机')
+      expect(zhShape).toContain('本机')
+      expect(zhShape).toContain('第三方服务')
+      expect(zhCover).toBe(zhCn['setting.hoverExternalCover.description'])
+      expect(zhCover).toContain('其他站点')
+
+      clickNav(parent, zhCn['settings.editorCategory'])
+      const zhTab = itemDescByKey(parent, 'editor.symbolTabEscape')
+      expect(zhTab).toBe(zhCn['setting.symbolTabEscape.description'])
+      expect(zhTab).toContain('闭合符号前')
+      expect(zhTab).toContain('再按一次跳出')
+
+      // 切换英文视图并检查相同设置项实际展示
+      installLocale('en', en)
+      clickNav(parent, en['settings.filesLinksSection'])
+      const enEnabled = itemDescByKey(parent, 'hover.externalEnabled')
+      const enShape = itemDescByKey(parent, 'hover.externalShape')
+      const enCover = itemDescByKey(parent, 'hover.externalCover')
+      expect(enEnabled).toBe(en['setting.hoverExternalEnabled.description'])
+      expect(enEnabled).toContain('another site')
+      expect(enEnabled).toContain('remote machine')
+      expect(enShape).toBe(en['setting.hoverExternalShape.description'])
+      expect(enShape).toContain('remote machine')
+      expect(enShape).toContain('locally')
+      expect(enShape).toContain('third-party')
+      expect(enCover).toBe(en['setting.hoverExternalCover.description'])
+      expect(enCover).toContain('another site')
+
+      clickNav(parent, en['settings.editorCategory'])
+      const enTab = itemDescByKey(parent, 'editor.symbolTabEscape')
+      expect(enTab).toBe(en['setting.symbolTabEscape.description'])
+      expect(enTab).toContain('before the closing symbol')
+      expect(enTab).toContain('again jumps outside')
+    } finally {
+      installLocale('zh-cn', zhCn)
+    }
   })
 })

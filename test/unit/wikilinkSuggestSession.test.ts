@@ -1220,7 +1220,9 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
       expect(names).toEqual(['预算编制说明 ^keep01', '会议记录'])
       const metas = [...document.querySelectorAll('.vsidian-wikilink-suggest .vsidian-wikilink-suggest-dir')]
         .map((n) => n.textContent)
-      expect(metas).toEqual(['行 2 · 1 行', '行 4 · 2 行'])
+      const fmtBlockMeta = (line: number, count: number) =>
+        zhCn['wikilinkSuggest.block.meta'].replace('{line}', String(line)).replace('{count}', String(count))
+      expect(metas).toEqual([fmtBlockMeta(2, 1), fmtBlockMeta(4, 2)])
     } finally {
       controller.dispose()
     }

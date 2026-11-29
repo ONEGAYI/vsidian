@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WebviewToHost } from '../../src/shared/protocol'
 import { installLocale } from '../../src/shared/i18n'
+import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 import {
   closeHoverPopup,
@@ -1689,8 +1690,25 @@ describe('#343 外链原网页形态（page iframe 与退回）', () => {
     expect(document.querySelector('.vsidian-hover-web-fallback'), '旧视图内按钮已撤除').toBeNull()
     const note = document.querySelector<HTMLElement>('.vsidian-hover-web-note')
     expect(note?.textContent).toBe(zhCn['hover.webPageNote'])
+    expect(note?.textContent).toContain('本机')
+    expect(note?.textContent).toContain('第三方')
     expect(hoverPopupProbe().state).toBe('content')
     closeHoverPopup()
+
+    installLocale('en', en)
+    try {
+      openWebPopup({
+        url: 'https://example.com/page', domain: 'example.com', title: 'Example', description: 'Summary',
+        frame: { embeddable: true },
+      })
+      const enNote = document.querySelector<HTMLElement>('.vsidian-hover-web-note')
+      expect(enNote?.textContent).toBe(en['hover.webPageNote'])
+      expect(enNote?.textContent).toContain('locally')
+      expect(enNote?.textContent).toContain('third-party')
+      closeHoverPopup()
+    } finally {
+      installLocale('zh-cn', zhCn)
+    }
   })
 
   it('已知拒绝（denied）：不挂 iframe，卡片 + 真实退回原因行；标题条退回按钮隐藏', () => {
@@ -1702,11 +1720,26 @@ describe('#343 外链原网页形态（page iframe 与退回）', () => {
     expect(document.querySelector('.vsidian-hover-web-card')).not.toBeNull()
     const reason = document.querySelector<HTMLElement>('.vsidian-hover-web-reason')
     expect(reason?.textContent).toBe(zhCn['hover.webFrameDenied'])
+    expect(reason?.textContent).toContain('X-Frame-Options')
     // 退回按钮仅 page 形态显示（装配常驻、卡片形态隐藏）
     const btn = document.querySelector<HTMLButtonElement>('button.vsidian-hover-popup-web-fallback')
     expect(btn).not.toBeNull()
     expect(btn!.style.display).toBe('none')
     closeHoverPopup()
+
+    installLocale('en', en)
+    try {
+      openWebPopup({
+        url: 'https://example.com/page', domain: 'example.com', title: 'Example', description: 'Summary',
+        frame: { embeddable: false, reason: 'denied' },
+      })
+      const enReason = document.querySelector<HTMLElement>('.vsidian-hover-web-reason')
+      expect(enReason?.textContent).toBe(en['hover.webFrameDenied'])
+      expect(enReason?.textContent).toContain('X-Frame-Options')
+      closeHoverPopup()
+    } finally {
+      installLocale('zh-cn', zhCn)
+    }
   })
 
   it('HTTP 混合内容（http）：卡片 + 混合内容原因行', () => {

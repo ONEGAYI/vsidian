@@ -158,18 +158,18 @@ describe('P2-12 冲突暂停现场的三项选择', () => {
     // 暂停前无选择条
     expect(document.querySelector('.vsidian-embed-card-conflict')).toBeNull()
     s.suspendPort()
-    expect(s.stateEl().textContent).toContain('编辑已暂停')
+    expect(s.stateEl().textContent).toContain(zhCn['embed.livePaused'])
     expect(s.btn('compare')).not.toBeNull()
     expect(s.btn('discard')).not.toBeNull()
     expect(s.btn('cancel')).not.toBeNull()
-    expect(s.btn('compare')!.textContent).toBe('对比并解决')
-    expect(s.btn('discard')!.textContent).toBe('放弃当前版本')
-    expect(s.btn('cancel')!.textContent).toBe('取消')
+    expect(s.btn('compare')!.textContent).toBe(zhCn['embed.conflictCompareLabel'])
+    expect(s.btn('discard')!.textContent).toBe(zhCn['embed.conflictDiscardLabel'])
+    expect(s.btn('cancel')!.textContent).toBe(zhCn['embed.conflictCancelLabel'])
     // hover 精确匹配（用户指定原文逐字）
     expect(s.btn('compare')!.getAttribute('data-tooltip'))
       .toBe('在临时副本和冲突版本的对比视图中处理冲突')
-    expect(s.btn('discard')!.getAttribute('data-tooltip')).toContain('放弃')
-    expect(s.btn('cancel')!.getAttribute('data-tooltip')).toContain('保持')
+    expect(s.btn('discard')!.getAttribute('data-tooltip')).toBe(zhCn['embed.conflictDiscardHint'])
+    expect(s.btn('cancel')!.getAttribute('data-tooltip')).toBe(zhCn['embed.conflictCancelHint'])
     expect(s.manager.probe()[0]!.conflictChoice).toBe('open')
     s.controller.dispose()
   })
@@ -250,7 +250,7 @@ describe('P2-12 对比并解决（refEdit.conflictCompare 出站与结果路由�
     expect(s.manager.probe()[0]!.conflictComparePending).toBe(false)
     const notice = s.stateEl().querySelector('.vsidian-embed-card-conflict-notice')
     expect(notice).not.toBeNull()
-    expect(notice!.textContent).toContain('对比')
+    expect(notice!.textContent).toBe(zhCn['embed.conflictCompareFailed'])
     expect(s.sent.some((m) => m.kind === 'refEdit.message' &&
       (m as { message?: { kind?: string } }).message?.kind === 'sync.request')).toBe(false)
     // 重试可再出站（pending 已清）

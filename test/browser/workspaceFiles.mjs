@@ -2,8 +2,11 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { artifactPath, build, chromium } from './runtime.mjs'
+import { buildZhLocaleIsland } from './localeIsland.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
+const { zhCnMessages: zhCn } = await buildZhLocaleIsland(root)
+const manageLabel = (name) => zhCn['workspaceFiles.manage'].replace('{name}', name)
 const output = artifactPath(root, 'workspaceFiles/main.js')
 await build({ entryPoints: [path.join(root, 'test/browser/workspaceFilesFixture.ts')],
   bundle: true, outfile: output, format: 'iife', loader: { '.svg': 'file' }, assetNames: 'assets/[name]' })
@@ -50,7 +53,7 @@ try {
 
   assert.equal(await leftToggle.count(), 1, '主顶栏左端必须有左侧栏开关')
   assert.equal(await leftToggle.getAttribute('aria-expanded'), 'false')
-  assert.equal(await leftToggle.getAttribute('aria-label'), '展开左侧栏')
+  assert.equal(await leftToggle.getAttribute('aria-label'), zhCn['workspaceFiles.expand'])
   assert.equal(await left.locator('button:visible').count(), 0, '收起的栏不能露出新建按钮')
   assert.equal((await main.boundingBox()).x, 0)
   const iconLine = (target) => target.locator('line').evaluate(el => ({
@@ -64,10 +67,10 @@ try {
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.toggle' })
   await state(true)
   const header = left.locator('.vsidian-file-sidebar-header')
-  const refresh = header.getByRole('button', { name: '刷新文件树' })
-  const collapseAll = header.getByRole('button', { name: '折叠所有文件夹' })
+  const refresh = header.getByRole('button', { name: zhCn['workspaceFiles.refresh'] })
+  const collapseAll = header.getByRole('button', { name: zhCn['workspaceFiles.collapseAll'] })
   assert.deepEqual(await header.getByRole('button').evaluateAll(buttons => buttons.map(el => el.getAttribute('aria-label'))),
-    ['新建文件', '新建文件夹', '刷新文件树', '折叠所有文件夹'], '栏头按钮顺序应与参考图一致')
+    [zhCn['workspaceFiles.createFile'], zhCn['workspaceFiles.createFolder'], zhCn['workspaceFiles.refresh'], zhCn['workspaceFiles.collapseAll']], '栏头按钮顺序应与参考图一致')
   for (const button of [refresh, collapseAll]) {
     assert.equal(await button.evaluate(el => {
       const svg = el.querySelector('svg')
@@ -76,10 +79,10 @@ try {
       return r.width === 16 && el.contains(hit) && getComputedStyle(svg).stroke !== 'none'
     }), true, '两个动作复用可命中的 16px 栏头图标槽')
   }
-  assert.equal(await leftToggle.getAttribute('aria-label'), '收起左侧栏')
+  assert.equal(await leftToggle.getAttribute('aria-label'), zhCn['workspaceFiles.collapse'])
   assert.deepEqual(await iconLine(leftToggle), { x: 5, width: '3px' })
-  assert.equal(await left.getByText('文件', { exact: true }).isVisible(), true)
-  assert.equal(await left.getByText('已打开', { exact: true }).isVisible(), true)
+  assert.equal(await left.getByText(zhCn['workspaceFiles.title'], { exact: true }).isVisible(), true)
+  assert.equal(await left.getByText(zhCn['workspaceFiles.opened'], { exact: true }).isVisible(), true)
   const tree = left.locator('.vsidian-file-tree')
   const current = tree.getByRole('button', { name: '随记.md', exact: true })
   assert.equal(await current.getAttribute('aria-current'), 'page')
@@ -104,19 +107,19 @@ try {
   await waitMessage({ kind: 'workspaceFiles.activate', id: 'child', mode: 'preview' })
   await left.getByRole('button', { name: /^草稿\.md/ }).click()
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.activate', id: 'tab-other' })
-  await left.getByRole('button', { name: '新建文件', exact: true }).click()
+  await left.getByRole('button', { name: zhCn['workspaceFiles.createFile'], exact: true }).click()
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.create', entry: 'file' })
   await current.hover()
-  await tree.getByRole('button', { name: '管理随记.md', exact: true }).click()
+  await tree.getByRole('button', { name: manageLabel('随记.md'), exact: true }).click()
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.manage', id: 'current' })
 
   const clickAt = await current.boundingBox()
   const menuX = Math.round(clickAt.x + 34), menuY = Math.round(clickAt.y + clickAt.height / 2)
   await page.mouse.click(menuX, menuY, { button: 'right' })
-  const fileMenu = page.getByRole('menu', { name: '管理随记.md' })
+  const fileMenu = page.getByRole('menu', { name: manageLabel('随记.md') })
   await fileMenu.waitFor({ state: 'visible', timeout: 1500 })
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.manage', id: 'current' }, '右键只开菜单，不激活文件')
-  assert.deepEqual(await fileMenu.getByRole('menuitem').allTextContents(), ['打开', '重命名', '移到回收站'])
+  assert.deepEqual(await fileMenu.getByRole('menuitem').allTextContents(), [zhCn['workspaceFiles.openFile'], zhCn['workspaceFiles.rename'], zhCn['workspaceFiles.trash']])
   assert.deepEqual(await fileMenu.evaluate(menu => {
     const box = menu.getBoundingClientRect()
     const item = menu.querySelector('[data-vsidian-command="activate"]')
@@ -128,13 +131,13 @@ try {
   await page.screenshot({ path: path.join(path.dirname(output), 'files-context-menu.png'),
     clip: { x: 0, y: 0, width: 850, height: 390 } })
   await page.keyboard.press('ArrowDown')
-  assert.equal(await fileMenu.getByRole('menuitem', { name: '打开' }).evaluate(el => el === document.activeElement), true)
+  assert.equal(await fileMenu.getByRole('menuitem', { name: zhCn['workspaceFiles.openFile'] }).evaluate(el => el === document.activeElement), true)
   await page.keyboard.press('Escape')
   assert.equal(await fileMenu.count(), 0)
   assert.equal(await current.evaluate(el => el === document.activeElement), true, 'Esc 把焦点还给触发文件')
   await send({ kind: 'keybindings.changed', overrides: { workspaceFilesToggle: ['shift+f10'] } })
   await page.keyboard.press('Shift+F10')
-  await fileMenu.getByRole('menuitem', { name: '重命名' }).click({ timeout: 1500 })
+  await fileMenu.getByRole('menuitem', { name: zhCn['workspaceFiles.rename'] }).click({ timeout: 1500 })
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.action', id: 'current', action: 'rename' })
   assert.equal(await fileMenu.count(), 0)
   await page.locator('.cm-content').focus()
@@ -144,16 +147,26 @@ try {
   await send({ kind: 'keybindings.changed', overrides: {} })
 
   await dir.click({ button: 'right' })
-  const dirMenu = page.getByRole('menu', { name: '管理资料', exact: true })
-  assert.deepEqual(await dirMenu.getByRole('menuitem').allTextContents(), ['折叠文件夹', '新建文件', '新建文件夹', '重命名', '移到回收站'])
-  await dirMenu.getByRole('menuitem', { name: '折叠文件夹' }).click()
+  const dirMenu = page.getByRole('menu', { name: manageLabel('资料'), exact: true })
+  assert.deepEqual(await dirMenu.getByRole('menuitem').allTextContents(), [
+    zhCn['workspaceFiles.collapseFolder'],
+    zhCn['workspaceFiles.createFile'],
+    zhCn['workspaceFiles.createFolder'],
+    zhCn['workspaceFiles.rename'],
+    zhCn['workspaceFiles.trash'],
+  ])
+  await dirMenu.getByRole('menuitem', { name: zhCn['workspaceFiles.collapseFolder'] }).click()
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.activate', id: 'folder', expanded: false })
   await dir.click({ button: 'right' })
-  await dirMenu.getByRole('menuitem', { name: '新建文件夹' }).click()
+  await dirMenu.getByRole('menuitem', { name: zhCn['workspaceFiles.createFolder'] }).click()
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.action', id: 'folder', action: 'createFolder' })
   await tree.getByRole('button', { name: '笔记工作区', exact: true }).click({ button: 'right' })
-  const rootMenu = page.getByRole('menu', { name: '管理笔记工作区' })
-  assert.deepEqual(await rootMenu.getByRole('menuitem').allTextContents(), ['折叠文件夹', '新建文件', '新建文件夹'])
+  const rootMenu = page.getByRole('menu', { name: manageLabel('笔记工作区') })
+  assert.deepEqual(await rootMenu.getByRole('menuitem').allTextContents(), [
+    zhCn['workspaceFiles.collapseFolder'],
+    zhCn['workspaceFiles.createFile'],
+    zhCn['workspaceFiles.createFolder'],
+  ])
   await page.mouse.click(600, 160)
   assert.equal(await rootMenu.count(), 0, '外点关闭菜单')
 
@@ -164,7 +177,7 @@ try {
   await state(true, [...withChild.slice(0, -1), { ...file, actions: ['rename'] }])
   assert.equal(await fileMenu.count(), 0, '过期操作快照关闭菜单')
   await current.click({ button: 'right' })
-  assert.deepEqual(await fileMenu.getByRole('menuitem').allTextContents(), ['打开', '重命名'], '不支持回收站时无该项')
+  assert.deepEqual(await fileMenu.getByRole('menuitem').allTextContents(), [zhCn['workspaceFiles.openFile'], zhCn['workspaceFiles.rename']], '不支持回收站时无该项')
   await state(true, withChild.slice(0, -1))
   assert.equal(await fileMenu.count(), 0, '目标删除后没有可执行菜单')
   await state(true, withChild)
@@ -196,7 +209,7 @@ try {
   assert.equal(await left.getByRole('button', { name: /^草稿\.md/ }).isVisible(), true)
 
   await page.setViewportSize({ width: 540, height: 230 })
-  assert.ok(await left.getByText('文件', { exact: true }).isVisible())
+  assert.ok(await left.getByText(zhCn['workspaceFiles.title'], { exact: true }).isVisible())
   await current.click({ button: 'right', position: { x: 110, y: 12 }, timeout: 3000 })
   assert.equal(await fileMenu.evaluate(menu => {
     const box = menu.getBoundingClientRect()
@@ -227,16 +240,16 @@ try {
   assert.equal(await landed(), true, '长文件树打开时应滚到当前文件')
   await state(true, longTree, [...tabs, { id: 'tab-third', name: '参考.md' }])
   assert.equal(await landed(), true, '已打开分组增高不能遮住当前文件')
-  assert.equal(await left.getByText('已打开', { exact: true }).isVisible(), true, '文件树滚动不带走已打开分组')
+  assert.equal(await left.getByText(zhCn['workspaceFiles.opened'], { exact: true }).isVisible(), true, '文件树滚动不带走已打开分组')
   await page.evaluate(() => document.body.style.setProperty('--vscode-list-activeSelectionBackground', '#bfdcff'))
   assert.equal(await current.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(191, 220, 255)')
 
   await send({ kind: 'workspaceFiles.snapshot', open: true, loading: false, canCreate: false, entries, tabs })
-  assert.equal(await header.getByRole('button', { name: '新建文件', exact: true }).isDisabled(), true)
+  assert.equal(await header.getByRole('button', { name: zhCn['workspaceFiles.createFile'], exact: true }).isDisabled(), true)
   assert.equal(await refresh.isEnabled(), true, '只读工作区仍可以刷新文件树')
   assert.equal(await collapseAll.isEnabled(), true, '只读工作区仍可以折叠文件夹')
   await state(true, [], [])
-  assert.equal(await left.getByText('未打开工作区文件夹').isVisible(), true)
+  assert.equal(await left.getByText(zhCn['workspaceFiles.noFolder']).isVisible(), true)
   assert.equal(await refresh.isDisabled(), true)
   assert.equal(await collapseAll.isDisabled(), true)
   console.log('[PASS] 镜像开关、双模式布局、绘制选中态与文件操作入口')
@@ -257,7 +270,7 @@ try {
   const modifier = process.platform === 'darwin' ? 'Meta' : 'Control'
   await target.focus()
   await page.keyboard.press('Shift+F10')
-  await page.getByRole('menu', { name: '管理参考文献.md' }).waitFor({ state: 'visible', timeout: 1500 })
+  await page.getByRole('menu', { name: manageLabel('参考文献.md') }).waitFor({ state: 'visible', timeout: 1500 })
   await page.keyboard.press('Escape')
   await page.keyboard.down(modifier)
   await popup.waitFor({ state: 'visible', timeout: 2500 }).catch(async error => {
@@ -312,7 +325,7 @@ try {
   await page.mouse.move(650, 60)
 
   await page.keyboard.down(modifier)
-  for (const noPreview of [dir, tree.getByRole('button', { name: '管理随记.md', exact: true }),
+  for (const noPreview of [dir, tree.getByRole('button', { name: manageLabel('随记.md'), exact: true }),
     left.getByRole('button', { name: '无标题-1', exact: true })]) {
     await noPreview.hover()
     await page.waitForTimeout(370)
@@ -397,9 +410,9 @@ try {
     const box = await locator.boundingBox({ timeout: 2000 })
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
   }
-  const widthHandle = left.getByRole('separator', { name: '调整文件侧栏宽度' })
-  const heightHandle = left.getByRole('separator', { name: '调整已打开列表高度' })
-  const opened = left.getByRole('list', { name: '已打开', exact: true })
+  const widthHandle = left.getByRole('separator', { name: zhCn['workspaceFiles.resizeWidth'] })
+  const heightHandle = left.getByRole('separator', { name: zhCn['workspaceFiles.resizeOpened'] })
+  const opened = left.getByRole('list', { name: zhCn['workspaceFiles.opened'], exact: true })
   const manyTabs = [...tabs, ...Array.from({ length: 22 }, (_, i) => ({ id: `tab-${i}`, name: `临时笔记 ${i}.md` }))]
   await state(true, [...entries, ...inserted], manyTabs)
   await layout()
@@ -532,7 +545,7 @@ try {
 
   await state(true, entries, [tabs[0], { ...tabs[1], isPreview: true }])
   const previewTab = opened.getByRole('button', { name: /^草稿\.md/ })
-  const closeTab = opened.getByRole('button', { name: '关闭草稿.md', exact: true })
+  const closeTab = opened.getByRole('button', { name: zhCn['workspaceFiles.closeTab'].replace('{name}', '草稿.md'), exact: true })
   await page.mouse.move(650, 55)
   assert.equal(await previewTab.locator('.vsidian-file-name').evaluate(el => getComputedStyle(el).fontStyle), 'italic')
   assert.equal(await opened.getByText('随记.md').evaluate(el => getComputedStyle(el).fontStyle), 'normal')

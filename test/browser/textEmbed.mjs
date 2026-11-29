@@ -53,7 +53,7 @@ const WINDOW_TEXT = Array.from({ length: 11 }, (_, i) => `const field${i + 10} =
 const BIG_WINDOW_TEXT = Array.from({ length: 51 }, (_, i) => `const field${i + 10} = ${i + 10};`).join('\n')
 const LINE_HEIGHT = 22.5 // 15px 字号 × 1.5 行高倍数（语言级字体生效值）
 
-const { islandHtml } = await buildZhLocaleIsland(root)
+const { islandHtml, zhCnMessages: zhCn } = await buildZhLocaleIsland(root)
 
 const browser = await chromium.launch({ headless: true,
   channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
@@ -329,11 +329,9 @@ try {
   }), badReq)
   await page.waitForTimeout(150)
   cards = await page.evaluate(() => window.readTextCards())
-  const badCard = cards.find((c) => c.stateVisible && c.stateText.includes('锚点冲突'))
+  const expectedAnchorOutside = zhCn['hover.errorTextAnchorOutside'].replace('{anchor}', 'line=9;range=10-20')
+  const badCard = cards.find((c) => c.stateVisible && c.stateText.includes(expectedAnchorOutside))
   assert.ok(badCard, `非法锚点卡就地错误态（得 ${cards.map((c) => c.stateText.slice(0, 12))}）`)
-  assert.ok(badCard.stateText.includes('line 不在 range 窗口内'),
-    `细分文案透传（line 越窗：得 "${badCard.stateText}"）`)
-  assert.ok(badCard.stateText.includes('#line=9;range=10-20'), '错误文案携带锚点原文')
   assert.equal(badCard.lineCount, 0, '非法锚点不渲染正文（不静默回顶）')
   passed++
   console.log('[文本嵌入][PASS] 锚点非法就地报错（anchorDetail 细分文案）')

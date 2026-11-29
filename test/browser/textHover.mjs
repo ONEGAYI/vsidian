@@ -250,7 +250,8 @@ try {
     await failResult(req.reqId, req.instanceId, 'anchor-invalid', 'line=10;range=3-5', 'line-outside-window')
     let view = await textView()
     assert.equal(view.stateVisible, true, '锚点非法呈就地错误态')
-    assert.ok(view.stateText.includes('line 不在 range 窗口内') && view.stateText.includes('#line=10;range=3-5'),
+    const expectedOutside = zhCn['hover.errorTextAnchorOutside'].replace('{anchor}', 'line=10;range=3-5')
+    assert.ok(view.stateText.includes(expectedOutside),
       `报错文案分态（line 越窗：得 "${view.stateText}"）`)
     passed++
     await page.keyboard.press('Escape')
@@ -260,7 +261,8 @@ try {
     req = await lastRequest(0) 
     await failResult(req.reqId, req.instanceId, 'anchor-invalid', 'line=0', 'format')
     view = await textView()
-    assert.ok(view.stateText.includes('行号为正整数') && view.stateText.includes('#line=0'), '0 值锚点报 format 分态')
+    const expectedFormat = zhCn['hover.errorTextAnchorFormat'].replace('{anchor}', 'line=0')
+    assert.ok(view.stateText.includes(expectedFormat), '0 值锚点报 format 分态')
     await page.keyboard.press('Escape')
     await page.waitForTimeout(450)
 
@@ -268,7 +270,8 @@ try {
     req = await lastRequest(0) 
     await failResult(req.reqId, req.instanceId, 'anchor-invalid', 'range=5-2', 'range-order')
     view = await textView()
-    assert.ok(view.stateText.includes('起始行不得大于结束行') && view.stateText.includes('#range=5-2'), 'B>E 报 range-order 分态')
+    const expectedOrder = zhCn['hover.errorTextAnchorOrder'].replace('{anchor}', 'range=5-2')
+    assert.ok(view.stateText.includes(expectedOrder), 'B>E 报 range-order 分态')
     passed++
     await page.keyboard.press('Escape')
     await page.waitForTimeout(450)
@@ -280,8 +283,7 @@ try {
     let req = await lastRequest(0) 
     await failResult(req.reqId, req.instanceId, 'binary-file')
     let view = await textView()
-    assert.ok(view.stateText.includes('二进制文件'), '二进制分态文案')
-    assert.ok(view.stateText.includes('bin.dat'), '错误文案携带目标原文')
+    assert.ok(view.stateText.includes(zhCn['hover.errorTextBinary'].replace('{target}', 'bin.dat')), '二进制分态文案与目标原文')
     passed++
     await page.keyboard.press('Escape')
     await page.waitForTimeout(450)

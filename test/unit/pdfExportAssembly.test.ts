@@ -5,6 +5,7 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { installLocale } from '../../src/shared/i18n'
+import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 import {
   evaluateExportReadiness,
@@ -623,6 +624,59 @@ describe('mountExportDocument：本地相对路径降级（P2）', () => {
     expect(root.querySelector(`a.${PDF_EXPORT_CLASS_NAMES.noticeLink}`)).toBeNull()
     expect(root.querySelector(`.${PDF_EXPORT_CLASS_NAMES.noticeRemotePath}`)).toBeNull()
     expect(root.querySelector(`.${PDF_EXPORT_CLASS_NAMES.notice}`)).not.toBeNull()
+  })
+
+  it('空地址或 data: 的 media / iframe / pdf / web 降级说明走 *Only 词条且末尾无冒号', () => {
+    for (const [code, dict] of [['zh-cn', zhCn], ['en', en]] as const) {
+      installLocale(code, dict)
+      try {
+        const payload = payloadOf({
+          embeds: [],
+          mediaEmbeds: [
+            { inner: '无路径文档.pdf', kind: 'pdf' },
+            { inner: '无地址网页', kind: 'web', url: '' },
+          ],
+          embedFailures: [],
+        })
+        payload.docs[0]!.text = [
+          '<video src="data:video/mp4;base64,AAAA"></video>',
+          '',
+          '<audio src=""></audio>',
+          '',
+          '<iframe src="data:text/html,hi"></iframe>',
+          '',
+          '<iframe src=""></iframe>',
+          '',
+          '![[无路径文档.pdf]]',
+          '',
+          '![[无地址网页]]',
+        ].join('\n')
+        const root = document.createElement('div')
+        document.body.appendChild(root)
+        mountExportDocument(root, payload, {
+          images: { resolve: async () => ({ ok: false, reason: 'blocked' }) },
+          channel: { send: async (m) => ({ reqId: m.reqId, ok: false, reason: 'blocked' }) },
+        })
+        expect(root.querySelector(`a.${PDF_EXPORT_CLASS_NAMES.noticeLink}`)).toBeNull()
+        expect(root.querySelector(`.${PDF_EXPORT_CLASS_NAMES.noticeRemotePath}`)).toBeNull()
+        const notices = Array.from(root.querySelectorAll<HTMLElement>(`.${PDF_EXPORT_CLASS_NAMES.notice}`))
+          .map((n) => n.textContent ?? '')
+        expect(notices).toEqual([
+          dict['pdfExport.mediaNotice.mediaOnly'],
+          dict['pdfExport.mediaNotice.mediaOnly'],
+          dict['pdfExport.mediaNotice.iframeOnly'],
+          dict['pdfExport.mediaNotice.iframeOnly'],
+          dict['pdfExport.mediaNotice.pdfOnly'],
+          dict['pdfExport.mediaNotice.webOnly'],
+        ])
+        for (const text of notices) {
+          expect(text.endsWith('：') || text.endsWith(':')).toBe(false)
+        }
+        root.remove()
+      } finally {
+        installLocale('zh-cn', zhCn)
+      }
+    }
   })
 })
 

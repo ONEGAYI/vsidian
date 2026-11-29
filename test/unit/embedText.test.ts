@@ -186,8 +186,7 @@ describe('嵌入卡片：text 失效与外观广播', () => {
     manager.notifyInvalidated({ fsPath: 'D:\\notes\\a.txt', status: 'deleted', generation: 1 })
     const stateEl = el.querySelector<HTMLElement>(`.${EMBED_CARD_CLASS_NAMES.state}`)!
     expect(stateEl.style.display).toBe('')
-    expect(stateEl.textContent).toContain('目标不存在')
-    expect(stateEl.textContent).toContain('a.txt')
+    expect(stateEl.textContent).toBe(zhCn['hover.errorNotFound'].replace('{target}', 'a.txt'))
     expect(el.querySelector(`.${TEXT_VIEW_CLASS_NAMES.view}`)).toBeNull()
     const probeAfterDelete = manager.probe().find((p) => p.inner.includes('a.txt'))
     expect(probeAfterDelete?.state).toBe('error')

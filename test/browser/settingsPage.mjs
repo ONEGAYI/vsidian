@@ -12,8 +12,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const output = await buildSettingsMain(root)
 const artifacts = artifactPath(root, 'screenshots/settingsPage')
 await mkdir(artifacts, { recursive: true })
-// 数据岛与宿主生成点同源；zhCn 为断言取词别名
-const { islandHtml, zhCnMessages: zhCn } = await buildZhLocaleIsland(root)
+// 数据岛与宿主生成点同源；zhCn / en 为断言取词别名
+const { islandHtml, zhCnMessages: zhCn, enMessages: en } = await buildZhLocaleIsland(root)
 const browser = await chromium.launch({ headless: true, channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
 try {
   for (const theme of ['light', 'dark']) {
@@ -80,7 +80,7 @@ try {
     await page.keyboard.type('not found')
     assert.match(await page.locator('.vsidian-settings-list').innerText(), new RegExp(escapeRegExp(zhCn['settings.searchEmpty'].slice(0, 5))))
     await page.keyboard.press('Escape')
-    await page.keyboard.insertText('留白带')
+    await page.keyboard.insertText('编辑区左侧')
     const result = page.locator('.vsidian-settings-result')
     assert.equal(await result.count(), 1)
     assert.match(await result.innerText(), new RegExp(escapeRegExp(zhCn['settings.editorCategory'])))
@@ -344,6 +344,10 @@ try {
     await page.getByRole('button', { name: zhCn['settings.generalSection'], exact: true }).click()
     await page.getByRole('button', { name: zhCn['settings.filesLinksSection'], exact: true }).click()
     assert.equal(await coverBox.isChecked(), true, '重新打开文件与链接分页时回显封面开关')
+    const shapeDescText = await settingDescText(refviewGroup, 'hover.externalShape')
+    assert.equal(shapeDescText, zhCn['setting.hoverExternalShape.description'], '设置页中文应展示完整外链预览路径说明')
+    assert.ok(shapeDescText.includes('远程主机') && shapeDescText.includes('本机') && shapeDescText.includes('第三方服务'),
+      '设置页中文外链说明应区分远程获取摘要与本机加载原网页/第三方范围')
     const pointerGlyph = page.locator(".vsidian-settings-group-title .vsidian-settings-generated-icon[data-icon='pointerLink']")
     assert.equal(await pointerGlyph.count(), 1, '引用视图组标题应挂 pointerLink 生图资产')
     assert.match(await pointerGlyph.evaluate(el => getComputedStyle(el).backgroundImage), /data:image\/svg\+xml/u)
@@ -645,6 +649,23 @@ try {
       getComputedStyle(document.querySelector('.vsidian-settings-main')).overflowY), 'auto',
     '窄屏下详细查询页签应恢复整页滚动')
     await page.screenshot({ path: path.join(artifacts, `settings-${theme}-narrow.png`) })
+    await page.setViewportSize({ width: 1100, height: 720 })
+    await page.getByRole('button', { name: zhCn['settings.editorCategory'], exact: true }).click()
+    const zhTabDesc = await settingDescText(page, 'editor.symbolTabEscape')
+    assert.equal(zhTabDesc, zhCn['setting.symbolTabEscape.description'])
+    assert.ok(zhTabDesc.includes('闭合符号前') && zhTabDesc.includes('再按一次跳出'), '中文设置页 Tab 说明应明确两步跳出')
+    await page.evaluate((messages) => window.dispatchEvent(new MessageEvent('message', {
+      source: window, data: { kind: 'locale.changed', lang: 'en', messages } })), en)
+    await page.getByRole('button', { name: en['settings.filesLinksSection'], exact: true }).click()
+    const enShapeDesc = await settingDescText(page, 'hover.externalShape')
+    assert.equal(enShapeDesc, en['setting.hoverExternalShape.description'])
+    assert.ok(enShapeDesc.includes('remote machine') && enShapeDesc.includes('locally') && enShapeDesc.includes('third-party'),
+      '英文设置页外链说明应区分远程获取摘要与本机加载原网页/第三方范围')
+    await page.getByRole('button', { name: en['settings.editorCategory'], exact: true }).click()
+    const enTabDesc = await settingDescText(page, 'editor.symbolTabEscape')
+    assert.equal(enTabDesc, en['setting.symbolTabEscape.description'])
+    assert.ok(enTabDesc.includes('before the closing symbol') && enTabDesc.includes('again jumps outside'),
+      '英文设置页 Tab 说明应明确两步跳出')
     assert.deepEqual(errors, [])
     console.log(`[设置页][PASS] ${theme}：主题绘制、图标、原生搜索、定位、保存、焦点与 360px 窄屏`)
     await page.close()
@@ -654,6 +675,12 @@ try {
 /** 断言用的最简正则转义（词条含（）等全角标点，仅 () 需转义） */
 function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+async function settingDescText(container, settingKey) {
+  const desc = container.locator(`[id="description-${settingKey}"]`)
+  assert.equal(await desc.isVisible(), true, `${settingKey} 说明应可见`)
+  return desc.innerText()
 }
 
 async function wordsegLocationPaint(locator) {

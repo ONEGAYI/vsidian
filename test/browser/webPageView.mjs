@@ -165,8 +165,9 @@ try {
   assert.equal(fb1.ariaLabel, zhCn['hover.webFallbackToCard'], '退回按钮 aria-label 为词典文案')
   assert.deepEqual(fb1.order, ['save', 'web-fallback', 'mode', 'close', 'open'],
     '退回按钮插在模式切换按钮左侧（[保存][退回][模式][关闭][打开]）')
-  assert.ok(view1.noteVisible && view1.noteText === zhCn['hover.webPageNote'],
-    '无法确认诚实说明可见且文案正确')
+  assert.ok(view1.noteVisible && view1.noteText === zhCn['hover.webPageNote'] &&
+    view1.noteText.includes('本机') && view1.noteText.includes('第三方'),
+    '无法确认诚实说明可见、文案正确且标明本机加载与第三方范围')
   passed++; console.log('[1] 沙箱 iframe 真实装载与标题条退回按钮可见 ✓')
 
   // ---- 场景 2：滚轮在 iframe 上滚动其内容（可滚动的真证据） ----
@@ -236,6 +237,7 @@ try {
   const card6 = await page.evaluate(() => window.readWebFallbackCard())
   assert.ok(card6, 'DENY 退回卡片在场')
   assert.equal(card6.reasonText, zhCn['hover.webFrameDenied'], '退回原因为真实文案（denied）')
+  assert.ok(card6.reasonText.includes('X-Frame-Options'), '退回原因含真实安全策略判据')
   assert.ok(card6.reasonVisible, '原因行实际可见（非透明/非隐藏）')
   assert.ok(card6.openEntryPresent, '标题条浏览器打开入口保留')
   const fb6 = await page.evaluate(() => window.readWebFallbackBtn())

@@ -74,6 +74,9 @@ vi.mock('../../src/webview/pdfRender', () => ({
   PDF_ZOOM_STEP: 1.25,
 }))
 
+import { installLocale } from '../../src/shared/i18n'
+import { en } from '../../src/shared/locales/en'
+import { zhCn } from '../../src/shared/locales/zh-cn'
 import { PDF_EXPORT_OPTIONS_DEFAULTS } from '../../src/shared/pdfExportOptions'
 import { pdfPreviewFingerprint } from '../../src/shared/pdfExportPreview'
 import { PdfExportModalView } from '../../src/webview/pdfExportModalView'
@@ -425,5 +428,89 @@ describe('PDF 导出模态视图：主题开关', () => {
       | { params: Record<string, unknown> }
       | undefined
     expect(refresh?.params['theme']).toBe('dark')
+  })
+})
+
+describe('PDF 导出模态视图：phaseWithDetail 与批量确认列标题（i18n）', () => {
+  it.each([
+    ['zh-cn', zhCn],
+    ['en', en],
+  ] as const)('%s：failed / cancelled / batch.failed 状态行走 pdfExport.phaseWithDetail', (code, dict) => {
+    installLocale(code, dict)
+    try {
+      const { view, host } = mount()
+      const formatPhaseDetail = (phaseKey: keyof typeof dict, detailKey: keyof typeof dict): string =>
+        dict['pdfExport.phaseWithDetail']
+          .replace('{phase}', dict[phaseKey])
+          .replace('{detail}', dict[detailKey])
+
+      view.applyState(stateWithPreview({ phase: 'failed', failReason: 'write-failed' }))
+      expect(host.querySelector('.vsidian-pdfexport-status-detail')?.textContent).toBe(
+        formatPhaseDetail('pdfExport.phase.failed', 'pdfExport.fail.writeFailed'),
+      )
+
+      view.applyState(stateWithPreview({ phase: 'cancelled', cancelKind: 'save-dialog' }))
+      expect(host.querySelector('.vsidian-pdfexport-status-detail')?.textContent).toBe(
+        formatPhaseDetail('pdfExport.phase.cancelled', 'pdfExport.cancelKind.saveDialog'),
+      )
+
+      view.applyState(stateWithPreview({
+        batch: {
+          mode: 'batch',
+          phase: 'failed',
+          items: [{ id: '1', fsPath: 'D:/ws/a.md', rootFsPath: 'D:/ws', relPath: 'a.md' }],
+          strategy: 'skip',
+          currentIndex: 0,
+          total: 1,
+          results: [],
+          failReason: 'print-failed',
+        },
+      }))
+      expect(host.querySelector('.vsidian-pdfexport-status-detail')?.textContent).toBe(
+        formatPhaseDetail('pdfExport.phase.failed', 'pdfExport.fail.printFailed'),
+      )
+    } finally {
+      installLocale('zh-cn', zhCn)
+    }
+  })
+
+  it.each([
+    ['zh-cn', zhCn],
+    ['en', en],
+  ] as const)('%s：buildBatchConfirm 第二列 th 用 pdfExport.batch.targetColumn 且与 h2 标题区分', (_code, dict) => {
+    installLocale(_code, dict)
+    try {
+      const { view, host } = mount()
+      view.applyState(stateWithPreview({
+        batch: {
+          mode: 'batch',
+          phase: 'confirm',
+          items: [{ id: '1', fsPath: 'D:/ws/a.md', rootFsPath: 'D:/ws', relPath: 'a.md' }],
+          targetDir: 'D:/out',
+          strategy: 'skip',
+          currentIndex: 0,
+          total: 1,
+          results: [],
+          mapping: [{
+            id: '1',
+            fsPath: 'D:/ws/a.md',
+            targetPath: 'D:/out/a.pdf',
+            nominalPath: 'D:/out/a.pdf',
+            action: 'export',
+            conflict: 'none',
+            renamed: false,
+            exclusive: true,
+          }],
+        },
+      }))
+
+      const heading = host.querySelector('.vsidian-pdfexport-batch-section-title')?.textContent
+      const headers = Array.from(host.querySelectorAll('.vsidian-pdfexport-batch-table thead th')).map((th) => th.textContent)
+      expect(heading).toBe(dict['pdfExport.batch.confirmTitle'])
+      expect(headers).toEqual([dict['pdfExport.batch.listTitle'], dict['pdfExport.batch.targetColumn']])
+      expect(headers[1]).not.toBe(heading)
+    } finally {
+      installLocale('zh-cn', zhCn)
+    }
   })
 })

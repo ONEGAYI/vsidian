@@ -59,10 +59,23 @@ describe('#474 构造器：加号下拉与新建（D4/D9）', () => {
     add.click()
     const menu = builder.ensureRendered().querySelector('.vsidian-bq-menu')!
     const groups = [...menu.querySelectorAll('.vsidian-bq-menu-group')].map((el) => el.textContent)
-    expect(groups).toEqual(['行为组件', '逻辑组件', '状态组件'])
+    expect(groups).toEqual([
+      zhCn['addons.behaviorQueryGroup.field'],
+      zhCn['addons.behaviorQueryGroup.logic'],
+      zhCn['addons.behaviorQueryGroup.status'],
+    ])
     const itemButtons = [...menu.querySelectorAll<HTMLButtonElement>('.vsidian-bq-menu-item')]
     const items = itemButtons.map((el) => el.textContent)
-    expect(items).toEqual(['行为显示名', '组件显示名', '行为 ID', '组件 ID', 'AND', 'OR', 'NOT', '启用状态'])
+    expect(items).toEqual([
+      zhCn['addons.behaviorQueryField.behaviorName'],
+      zhCn['addons.behaviorQueryField.addonName'],
+      zhCn['addons.behaviorQueryField.behaviorId'],
+      zhCn['addons.behaviorQueryField.addonId'],
+      zhCn['addons.behaviorQueryLogic.and'],
+      zhCn['addons.behaviorQueryLogic.or'],
+      zhCn['addons.behaviorQueryLogic.not'],
+      zhCn['addons.behaviorQueryStatusBlockLabel'],
+    ])
     // 逻辑组选 AND：新建双空槽菱形
     itemButtons[4]!.click()
     expect(lastQuery(changes)).toEqual({
@@ -109,8 +122,8 @@ describe('#474 构造器：加号下拉与新建（D4/D9）', () => {
     const add = root.querySelector<HTMLButtonElement>('.vsidian-behavior-query-add')!
     const wrap = root.querySelector<HTMLElement>('.vsidian-behavior-query-add-wrap')!
     // 常态：tooltip 与 aria-label 同为「添加」，menu 触发属性在位
-    expect(wrap.dataset.tooltip).toBe('添加筛选积木')
-    expect(add.getAttribute('aria-label')).toBe('添加筛选积木')
+    expect(wrap.dataset.tooltip).toBe(zhCn['addons.behaviorQueryAddTooltip'])
+    expect(add.getAttribute('aria-label')).toBe(zhCn['addons.behaviorQueryAddTooltip'])
     expect(add.getAttribute('aria-haspopup')).toBe('menu')
     expect(add.getAttribute('aria-expanded')).toBe('false')
     // 打开菜单：aria-expanded 翻转
@@ -126,8 +139,8 @@ describe('#474 构造器：加号下拉与新建（D4/D9）', () => {
     const wrapAtLimit = builder.ensureRendered().querySelector<HTMLElement>('.vsidian-behavior-query-add-wrap')!
     const addAtLimit = builder.ensureRendered().querySelector<HTMLButtonElement>('.vsidian-behavior-query-add')!
     expect(addAtLimit.disabled).toBe(true)
-    expect(wrapAtLimit.dataset.tooltip).toBe('积木数量已达上限（16）')
-    expect(addAtLimit.getAttribute('aria-label')).toBe('积木数量已达上限（16）')
+    expect(wrapAtLimit.dataset.tooltip).toBe(zhCn['addons.behaviorQueryLimitTooltip'])
+    expect(addAtLimit.getAttribute('aria-label')).toBe(zhCn['addons.behaviorQueryLimitTooltip'])
   })
 })
 
