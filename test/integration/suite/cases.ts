@@ -40,6 +40,7 @@ import * as nodeHttps from 'node:https'
 import * as nodePath from 'node:path'
 import { LOCALE_MESSAGES, resolveLocale } from '../../../src/shared/locales'
 import type { HoverPreviewPdfProbe, PaintProbe, ReadingEmbedPdfProbe } from '../../../src/shared/protocol'
+import { READING_TABLE_STICKY_HEADER_DEFAULT, READING_TABLE_STICKY_HEADER_KEY } from '../../../src/shared/settings'
 import type { DiagnosticSnapshot } from '../../../src/shared/testDiagnostics'
 import { ADDON_API_VERSION } from '../../../src/shared/addonIdentity'
 import { OBSIDIAN_ALIAS_PROBES } from '../../../src/shared/obsidianAlias'
@@ -839,35 +840,7 @@ interface ViewState {
     /** #237 绘制光标 .cm-cursor 的 borderLeftColor（多光标开时在场；不在场为 null） */
     drawnCursorColor?: string | null
     readingFindSource?: { visible: boolean; text: string; current: string; background: string | null }
-    table?: {
-      cellVisible: boolean
-      caretGridColumn?: number | null
-      delimiterDisplay?: string | null
-      headerCellBackgrounds?: string[]
-      caretDomColumn?: number | null
-      caretNativeRectHeight?: number | null
-      caretInputRectHeight?: number | null
-      cellBreakDisplay?: string | null
-      /** #213 数据行/分隔行行级 computed background-color（无表格为 null） */
-      dataRowLineBackground?: string | null
-      gridDisplay: string | null
-      cellBorderWidth: string | null
-      rowOutlineColor: string | null
-      rowOutlineWidth: string | null
-      rowBackgroundColor: string | null
-      columnBorderColor: string | null
-      columnBorderWidth: string | null
-      columnRightBorderWidth: string | null
-      columnTopBorderWidth: string | null
-      columnBottomBorderWidth: string | null
-      columnBackgroundColor: string | null
-      regionCellCount?: number
-      regionBackgroundColor?: string | null
-      regionTopBorderWidth?: string | null
-      regionLeftBorderWidth?: string | null
-      readingColumnWidths?: number[]
-      readingScrollbarAtBottom?: boolean
-    }
+    table?: PaintProbe['table']
     /** #59 公式绘制：当前激活视图内首个公式的实际可见性与计数 */
     math?: {
       visible: boolean
@@ -4622,6 +4595,42 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.mode.set', mode: 'live' })
     const liveAgain = await waitViewState('table.md', (v) => v.viewMode === 'live')
     assert(liveAgain.text === backText, '两种视图共用同一文本，切换不得改变内容')
+  }],
+
+  ['阅读视图长表格：冻结表头设置持久化与绘制', async () => {
+    const name = 'reading-sticky-table.md'
+    const key = READING_TABLE_STICKY_HEADER_KEY
+    const source = [
+      '# 长表格', '', '| 产品 | 仓库 | 状态 |', '| --- | --- | --- |',
+      ...Array.from({ length: 90 }, (_, n) => `| 样品 ${n + 1} | 北区 | 已入库 |`),
+      '', '表格后的正文',
+    ].join('\n')
+    await vscode.workspace.fs.writeFile(wsUri(name), Buffer.from(source))
+    await openWithEditor(name)
+    await waitSessionReady(name)
+    const uri = wsUri(name).toString()
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.mode.set', mode: 'reading' })
+    await waitViewState(name, (v) => v.viewMode === 'reading' && v.paint?.table?.readingStickyHeader?.active === false)
+    await vscode.commands.executeCommand(CMD.postToPanel, uri,
+      { kind: 'viewport.test.position', scrollNearLine: 3, scrollBiasPx: 300 })
+
+    const isPinned = (v: ViewState): boolean => {
+      const header = v.paint?.table?.readingStickyHeader
+      return !!header && header.active && Math.abs(header.topDeltaPx) < 2 && header.opaqueBg && header.hitIsHeader
+    }
+    try {
+      await waitViewState(name, isPinned)
+      for (const enabled of [false, true]) {
+        const saved = await vscode.commands.executeCommand<{ ok: boolean }>(CMD.setSettings, { [key]: enabled })
+        assert(saved.ok, `表头冻结设置应能保存为 ${enabled}`)
+        const snapshot = await vscode.commands.executeCommand<Record<string, unknown>>(CMD.getSettings)
+        assert(snapshot[key] === enabled, `保存后应从宿主回读 ${enabled}，实际 ${String(snapshot[key])}`)
+        await waitViewState(name, (v) => v.settings?.[key] === enabled && (enabled ? isPinned(v) :
+          v.paint?.table?.readingStickyHeader?.active === false && v.paint.table.readingStickyHeader.topDeltaPx < -100))
+      }
+    } finally {
+      await vscode.commands.executeCommand(CMD.setSettings, { [key]: READING_TABLE_STICKY_HEADER_DEFAULT })
+    }
   }],
 
   ['编辑区查找：文本模型全量匹配、无匹配反馈与只读契约（#14）', async () => {

@@ -38,6 +38,20 @@ describe('表格网格与选中轮廓 CSS 契约（#42/#43）', () => {
     expect(code).toMatch(/color:\s*inherit/)
   })
 
+  it('仅冻结表头使用不透明主题底色与随格移动的内嵌边线，保留片段覆盖', () => {
+    const stuck = `${anchoredReadingTable} > thead.vsidian-reading-table-header-stuck`
+    const header = rule(`:where(${stuck} > tr)`)
+    expect(header).toContain(`:where(${stuck}),`)
+    expect(header).toMatch(/background-color:\s*var\(--vscode-editor-background,\s*Canvas\)/)
+    const layer = rule(`:where(${stuck})`, /position:/)
+    expect(layer).toMatch(/position:\s*relative/)
+    expect(layer).toMatch(/z-index:\s*1;/)
+    expect(layer).toMatch(/will-change:\s*translate/)
+    const cells = cssRuleExact(css, `:where(${stuck} > tr > th)`)
+    expect(cells).toMatch(/box-shadow:/)
+    expect(cells.match(/inset[^;]+?var\(--vscode-panel-border/g)).toHaveLength(4)
+  })
+
   it('阅读表格按 colgroup 布局，长内容在格内折行', () => {
     const table = '#app .vsidian-view-reading table.vsidian-reading-table-planned'
     expect(rule(table)).toMatch(/table-layout:\s*fixed/)

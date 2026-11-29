@@ -82,6 +82,8 @@ export interface VirtualReadingViewOptions {
    *  重建前释放其内图片槽位（src 清空、条目回收） */
   onBlockMounted?: (el: HTMLElement, text: string) => void
   onBlockUnmounted?: (el: HTMLElement) => void
+  /** 窗口、块外高或占位变化后，读最终坐标；普通滚动仍用同步 scroll 入口。 */
+  onLayoutChanged?: () => void
   /** #419 阅读态折叠交互回调：翻转 Live 折叠键（toggleHeadingFoldAt 同
    *  链路——阅读与 Live 共享同一折叠状态集）；缺省无折叠交互（引用
    *  内容等只读场景）。 */
@@ -511,9 +513,9 @@ export class VirtualReadingView {
     if (windowChanged) {
       this.reorderChildren()
     }
-    this.measureAndStabilize(scrollTop, !this.skipStabilizeOnce)
+    const blockHeightsChanged = this.measureAndStabilize(scrollTop, !this.skipStabilizeOnce)
     this.skipStabilizeOnce = false
-    this.updateSpacers()
+    const spacersChanged = this.updateSpacers()
     if (atBottom) {
       // 尾部首次实测可能把估计总高增大；保持“滚到末尾”的意图，
       // 并让新坐标再触发一次有限窗口差分。
@@ -525,6 +527,7 @@ export class VirtualReadingView {
     }
     this.updateFindSource()
     if (locateSnap && this.locateSnap === locateSnap) locateSnap.top = this.scrollEl.scrollTop
+    if (windowChanged || blockHeightsChanged || spacersChanged) this.hooks.onLayoutChanged?.()
   }
 
   /** 视口顶锚点块的源 start（真实布局优先；无布局环境回退高度表模型） */
@@ -1182,7 +1185,7 @@ export class VirtualReadingView {
    * 行高标定漂移超阈值时重估未挂载块（远距离跳转的估计误差由此收敛），
    * 重估引起的上方内容位移同样被锚定补偿。
    */
-  private measureAndStabilize(prevScrollTop: number, allowStabilize: boolean): void {
+  private measureAndStabilize(prevScrollTop: number, allowStabilize: boolean): boolean {
     if (this.widthDriftPending) {
       // 容器横向宽度已显著变化：旧宽度的实测值不再可信，清空实测集——
       // 本轮窗口内块照常实测回填，回收块交由下方 drift 重估刷成新标定
@@ -1194,12 +1197,14 @@ export class VirtualReadingView {
     const refIdx = anchorIndexAtScroll(oldTops, this.heights, prevScrollTop)
     const samples: HeightSample[] = []
     let measuredAboveChanged = false
+    let blockHeightsChanged = false
     for (const [i, el] of this.elements) {
       const h = outerHeight(el)
       if (h > 0) {
         const blockStart = this.blocks[i]!.start
-        if (refIdx !== null && i < refIdx && this.measuredHeights.has(blockStart) && h !== this.heights[i]) {
-          measuredAboveChanged = true
+        if (h !== this.heights[i]) {
+          blockHeightsChanged = true
+          if (refIdx !== null && i < refIdx && this.measuredHeights.has(blockStart)) measuredAboveChanged = true
         }
         this.heights[i] = h
         this.measuredHeights.set(blockStart, h)
@@ -1241,24 +1246,24 @@ export class VirtualReadingView {
         this.setContentScrollTop(prevScrollTop + delta)
       }
     }
+    return blockHeightsChanged
   }
 
-  private updateSpacers(): void {
+  private updateSpacers(): boolean {
     if (this.mounted === null) {
-      return
+      return false
     }
     const n = this.heights.length
     const topPx = Math.max(0, this.tops[this.mounted.first] ?? 0)
     const bottomPx = Math.max(0, (this.tops[n] ?? 0) - (this.tops[this.mounted.last + 1] ?? 0))
     // 值未变化时不写 style：避免每帧无效布局失效（RO 反馈循环诱因之一）
     const topValue = `${topPx}px`
-    if (this.spacerTop.style.height !== topValue) {
-      this.spacerTop.style.height = topValue
-    }
     const bottomValue = `${bottomPx}px`
-    if (this.spacerBottom.style.height !== bottomValue) {
-      this.spacerBottom.style.height = bottomValue
-    }
+    const topChanged = this.spacerTop.style.height !== topValue
+    const bottomChanged = this.spacerBottom.style.height !== bottomValue
+    if (topChanged) this.spacerTop.style.height = topValue
+    if (bottomChanged) this.spacerBottom.style.height = bottomValue
+    return topChanged || bottomChanged
   }
 
   /**

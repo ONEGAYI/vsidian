@@ -143,6 +143,8 @@ import {
   READING_BREAKS_KEY,
   READING_TABLE_LAYOUT_DEFAULT,
   READING_TABLE_LAYOUT_KEY,
+  READING_TABLE_STICKY_HEADER_DEFAULT,
+  READING_TABLE_STICKY_HEADER_KEY,
   WORD_SEGMENT_ENGINE_DEFAULT,
   WORD_SEGMENT_ENGINE_KEY,
   type SettingsPayload,
@@ -288,6 +290,7 @@ import { runPerfProbe } from './perfProbe'
 import { runReadingPerfProbe } from './readingProbe'
 import { createReadingContainer, READING_CLASS_NAMES } from './readingView'
 import { ReadingTableLayout, READING_TABLE_SELECTOR } from './readingTable'
+import { ReadingTableStickyHeader, READING_TABLE_HEADER_STUCK_CLASS } from './readingTableStickyHeader'
 import { ReadingHorizontalScroll } from './readingHorizontalScroll'
 import { ReadingTableSelection } from './readingTableSelection'
 import { READING_MARKDOWN_CLASS_NAMES } from './readingMarkdown'
@@ -788,6 +791,7 @@ export class WebviewSyncController {
   private readingView: VirtualReadingView | undefined
   private readingTableSelection: ReadingTableSelection | undefined
   private readingTableLayout: ReadingTableLayout | undefined
+  private readingTableStickyHeader: ReadingTableStickyHeader | undefined
   private readingHorizontalScroll: ReadingHorizontalScroll | undefined
   /** #222 嵌入卡片管理器（Reading 正文嵌入：块挂载升级/回收，与 readingView
    *  同生命周期；live 侧嵌入属 #223，不在此装配） */
@@ -1496,6 +1500,8 @@ export class WebviewSyncController {
     this.readingHorizontalScroll = horizontalScroll
     const tableLayout = new ReadingTableLayout(horizontalScroll)
     this.readingTableLayout = tableLayout
+    const stickyHeader = new ReadingTableStickyHeader(this.readingContainer)
+    this.readingTableStickyHeader = stickyHeader
     this.readingView = new VirtualReadingView(this.readingContainer, {
       // #567（T02）主文档身份标记（T01 探针 b2 隔离基座）：html 块渲染根
       // 挂 data-vsidian-doc-scope="doc"（嵌入实例的目标身份键随 T04 装载
@@ -1520,6 +1526,7 @@ export class WebviewSyncController {
       // #60 Mermaid：挂载即渲染 pending 容器（DOM 随块卸载 el.remove 释放）
       onBlockMounted: (el, text) => {
         tableLayout.mountWithin(el, text)
+        stickyHeader.mountWithin(el)
         // #657/T06：callout 图标解析（块挂载时机——阅读容器计算值已就绪；
         // 视口回收重挂天然重解析）
         mountCalloutIcons(el)
@@ -1546,11 +1553,14 @@ export class WebviewSyncController {
       onBlockUnmounted: (el) => {
         tableSelection.releaseWithin(el)
         tableLayout.releaseWithin(el)
+        stickyHeader.releaseWithin(el)
         horizontalScroll.untrack(el)
         this.images?.detachWithin(el)
         disposeHtmlResourcesOf(el) // #570：块级资源订阅退订（迟到结果不回写）
         this.embedCards?.unmountBlock(el)
       },
+      // 回收或重挂上方块会改变表格位置，但自身尺寸、scrollTop 可都不变。
+      onLayoutChanged: () => stickyHeader.refresh(),
     })
     // 阅读滚动更新锚点（用户滚动即改变"当前位置"语义；短文档滚不动时
     // 锚点保持进入/定位时的值——视口读取无法表达目标，modeAnchor 是权威）。
@@ -2368,6 +2378,8 @@ export class WebviewSyncController {
     this.readingTableSelection = undefined
     this.readingTableLayout?.dispose()
     this.readingTableLayout = undefined
+    this.readingTableStickyHeader?.dispose()
+    this.readingTableStickyHeader = undefined
     this.readingHorizontalScroll?.dispose()
     this.readingHorizontalScroll = undefined
     this.readingContainer?.remove()
@@ -2807,6 +2819,11 @@ export class WebviewSyncController {
         this.applyReadableLineWidthSetting()
         this.readingTableLayout?.setMode(message.values[READING_TABLE_LAYOUT_KEY] === 'single-line'
           ? 'single-line' : READING_TABLE_LAYOUT_DEFAULT)
+        const nextSticky = (message.values[READING_TABLE_STICKY_HEADER_KEY] ?? READING_TABLE_STICKY_HEADER_DEFAULT) !== false
+        const stickyHeader = this.readingTableStickyHeader
+        if (stickyHeader && !stickyHeader.setEnabled(nextSticky) && nextSticky) {
+          stickyHeader.refresh()
+        }
         this.applyEmbedMaxHeightSetting()
         this.embedCards?.setMaxDepth(this.embedMaxDepth())
         this.applyWordSegmentEngineSetting()
@@ -3864,6 +3881,17 @@ export class WebviewSyncController {
       case 'viewport.test.position': {
         this.viewportProbeEnabled = true
         const view = this.view
+        if (view && this.viewMode === 'reading' && this.readingView && this.readingContainer &&
+            message.scrollNearLine !== undefined) {
+          // 阅读以块定位，偏移允许宿主用例进入一个长块（例如表格）的内部。
+          const line = Math.max(1, Math.min(view.state.doc.lines, message.scrollNearLine))
+          const start = this.readingView.anchorStartFor(view.state.doc.line(line).from)
+          if (start !== null) {
+            this.readingView.scrollToSrcStart(start)
+            this.readingContainer.scrollTop += message.scrollBiasPx ?? 0
+            this.readingTableStickyHeader?.refresh()
+          }
+        }
         if (view && this.viewMode === 'live') {
           if (message.cursorLine !== undefined) {
             const line = Math.max(1, Math.min(view.state.doc.lines, message.cursorLine))
@@ -4721,6 +4749,7 @@ export class WebviewSyncController {
         this.modeAnchor = start
         this.readingView.scrollToSrcStart(start)
       }
+      this.readingTableStickyHeader?.refresh()
       // #66：模式切换即时重算（reading 以视口顶块锚点换算；切换引发的
       // 滚动属程序性但目标即当前锚点，重算结果稳定，去抖吸收余波）
       this.updateOutlineLocated()
@@ -4843,6 +4872,7 @@ export class WebviewSyncController {
       this.readingView.scrollToSrcStart(keep)
       this.modeAnchor = keep
     }
+    this.readingTableStickyHeader?.refresh()
   }
 
   /**
@@ -10794,6 +10824,7 @@ export class WebviewSyncController {
         () => {
           this.scheduleSnippetMeasure()
           this.readingView?.updateNow()
+          this.readingTableStickyHeader?.refresh()
         },
       )
     }
@@ -11353,8 +11384,32 @@ export class WebviewSyncController {
       '.vsidian-table-grid-row > .vsidian-table-grid-cell.vsidian-table-column-selected',
     )
     const readingRegion = this.viewMode === 'reading'
-    const readingTable = readingRegion
-      ? this.readingContainer!.querySelector<HTMLTableElement>(READING_TABLE_SELECTOR) : null
+    const readingViewport = readingRegion ? this.readingContainer : undefined
+    const readingTables = readingViewport
+      ? [...readingViewport.querySelectorAll<HTMLTableElement>(READING_TABLE_SELECTOR)].filter(table =>
+        table.closest(`.${READING_CLASS_NAMES.view}`) === readingViewport &&
+        !table.closest(`.${READING_CLASS_NAMES.html}`))
+      : []
+    const readingTable = readingTables[0]
+    const stickyHeader = readingTables.find(table =>
+      table.tHead?.classList.contains(READING_TABLE_HEADER_STUCK_CLASS))?.tHead ?? readingTable?.tHead
+    let readingStickyHeader: NonNullable<PaintProbe['table']>['readingStickyHeader']
+    if (readingViewport && stickyHeader) {
+      const { left, right, top } = readingViewport.getBoundingClientRect()
+      const row = stickyHeader.rows[0]
+      const cells = row?.cells
+      const visibleCell = cells && [...cells].find(cell => {
+        const { left: cellLeft, width } = cell.getBoundingClientRect()
+        const x = cellLeft + width / 2
+        return x >= left && x < right
+      })
+      readingStickyHeader = {
+        active: stickyHeader.classList.contains(READING_TABLE_HEADER_STUCK_CLASS),
+        topDeltaPx: stickyHeader.getBoundingClientRect().top - top,
+        opaqueBg: hasOpaqueBackground(stickyHeader) || (!!row && hasOpaqueBackground(row)),
+        hitIsHeader: hitPaintedElement(visibleCell ?? cells?.[0], stickyHeader),
+      }
+    }
     const regionCells = readingRegion
       ? this.readingContainer!.querySelectorAll<HTMLElement>(`${READING_TABLE_SELECTOR} :is(th, td).vsidian-table-region-cell`)
       : view.contentDOM.querySelectorAll<HTMLElement>(
@@ -12292,6 +12347,7 @@ export class WebviewSyncController {
         ...(readingRegion && {
           readingScrollbarAtBottom: readingScrollbarAtBottom && readingScroll?.activeTarget?.localName === 'table',
         }),
+        ...(readingStickyHeader && { readingStickyHeader }),
       },
       math,
       mermaid,
@@ -13212,6 +13268,15 @@ function paintedWithVisibleBackground(el: HTMLElement): boolean {
   } catch {
     return false
   }
+}
+
+function hasOpaqueBackground(el: HTMLElement): boolean {
+  const color = getComputedStyle(el).backgroundColor
+  if (!color || color === 'transparent') return false
+  // Chromium 将传统带 alpha 颜色序列化为 rgba()，现代色域使用「/ alpha」。
+  const alpha = color.includes('/') ? color.split('/').at(-1)
+    : color.startsWith('rgba(') ? color.split(',').at(-1) : undefined
+  return alpha === undefined || Number.parseFloat(alpha) >= (alpha.includes('%') ? 99 : 0.99)
 }
 
 /** 齿轮设置图标（#53：lucide-cog 意象，内联 SVG，不引入图标库）。

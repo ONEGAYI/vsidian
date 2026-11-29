@@ -4828,6 +4828,27 @@ body.vsidian-mod-link #app .vsidian-view-reading a:hover {
   box-shadow: inset 0 -1px 0 var(--vscode-panel-border, rgba(128, 128, 128, 0.45));
 }
 
+/* 冻结态只提升原表头的绘制层；格底色仍由既有 --vsidian-table-background 叠加。 */
+:where(#app .vsidian-view-reading table[data-vsidian-table-from] > thead.vsidian-reading-table-header-stuck) {
+  position: relative;
+  z-index: 1;
+  will-change: translate;
+}
+
+:where(#app .vsidian-view-reading table[data-vsidian-table-from] > thead.vsidian-reading-table-header-stuck),
+:where(#app .vsidian-view-reading table[data-vsidian-table-from] > thead.vsidian-reading-table-header-stuck > tr) {
+  background-color: var(--vscode-editor-background, Canvas);
+}
+
+:where(#app .vsidian-view-reading table[data-vsidian-table-from] > thead.vsidian-reading-table-header-stuck > tr > th) {
+  /* Chromium 的折叠边框留在原位；内嵌阴影随格移动且不改表格尺寸。 */
+  box-shadow:
+    inset 0 1px 0 var(--vscode-panel-border, rgba(128, 128, 128, 0.45)),
+    inset 0 -2px 0 var(--vscode-panel-border, rgba(128, 128, 128, 0.45)),
+    inset 0.5px 0 0 var(--vscode-panel-border, rgba(128, 128, 128, 0.45)),
+    inset -0.5px 0 0 var(--vscode-panel-border, rgba(128, 128, 128, 0.45));
+}
+
 /* 混排表头保留原字色，避免让原生表格或嵌入正文继承系统强调色。 */
 :where(#app .vsidian-view-reading table[data-vsidian-table-from] > thead > tr > th:not(:has(table, .vsidian-reading-embed-mixed))) {
   color: var(--vscode-symbolIcon-fieldForeground, inherit);
