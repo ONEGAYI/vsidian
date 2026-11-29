@@ -15,9 +15,21 @@ Unreleased 段**——发布脚本与契约检查器提取/解析时均跳过 Un
 
 ## Unreleased - 开发中
 
+## 1.12.0 - 2026-11-29
+
+Vsidian 1.12.0 让长表格滚动时仍能看到列名，并统一了设置、菜单和通知里的中英文用词。
+
 ### 新增
 
-- 阅读模式纵向滚动长 Markdown 表格时，表头固定在视口顶部，并随表尾滚出。可在「设置 → 编辑器 → 显示」关闭「阅读模式冻结表头」。
+**阅读模式冻结表头**（[#722](https://github.com/ONEGAYI/vsidian/pull/722)）
+
+- 向下滚动长 Markdown 表格时，表头默认固定在阅读区域顶部，随表尾一起滚出。表格折行和保持单行时都适用。
+- 可在「设置 → 编辑器 → 显示」关闭「阅读模式冻结表头」，表头随正文正常滚动。
+
+### 改进
+
+- 设置中的「引用视图」改为「预览与嵌入」，大纲菜单明确区分「提升一级」和「降低一级」，冲突提示用「放弃我的修改」指明会丢弃哪一方的内容（[#723](https://github.com/ONEGAYI/vsidian/pull/723)）。
+- 批量导出 PDF 时，用「输出路径」标明文件保存位置，并更明确地说明导出失败或取消的结果（[#723](https://github.com/ONEGAYI/vsidian/pull/723)）。
 
 ## 1.11.0 - 2026-11-28
 
@@ -1244,4 +1256,5 @@ Vsidian 1.0.0：附加组件系统首版落地——声明附加组件身份的�
 1.9.1: https://github.com/ONEGAYI/vsidian/compare/v1.9.0...v1.9.1
 1.10.1: https://github.com/ONEGAYI/vsidian/compare/v1.10.0...v1.10.1
 1.11.0: https://github.com/ONEGAYI/vsidian/compare/v1.10.1...v1.11.0
+1.12.0: https://github.com/ONEGAYI/vsidian/compare/v1.11.0...v1.12.0
 -->
