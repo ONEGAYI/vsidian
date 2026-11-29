@@ -22,13 +22,62 @@ const check = (name, ok, detail) => {
   console.log(`[${ok ? 'PASS' : 'FAIL'}] ${name}: ${detail}`)
   if (!ok) failures.push(`${name}: ${detail}`)
 }
+
+async function openReading(page, text, fixtureCss) {
+  await page.setContent('<div id="app"></div>')
+  await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
+  if (fixtureCss) await page.addStyleTag({ content: fixtureCss })
+  await page.addScriptTag({ path: output })
+  await page.evaluate((doc) => window.initBottomReach(doc), text)
+  await page.evaluate(() => window.setBrMode('reading'))
+  await page.waitForSelector('.vsidian-reading-block p')
+}
+
+async function sampleNearBottom(page) {
+  const marker = 'NEAR_END_LAST'
+  // 让首块在离底 96px 时仍在挂载窗口，离底 30px 时已完全离窗。
+  // 固定夹具块高，避免字体和平台差异改变这两个位置跨过的窗口边界。
+  await openReading(page, `**Lead**\n\n*Long body*\n\n${marker}\n`, `
+    #app .vsidian-view-reading { flex: 0 0 600px; padding-block: 0 240px; }
+    #app .vsidian-view-reading .vsidian-reading-block { display: flow-root; margin-block: 0; }
+    #app .vsidian-view-reading .vsidian-reading-block:has(> p > strong) { height: 480px; }
+    #app .vsidian-view-reading .vsidian-reading-block:has(> p > em) { height: 1300px; }
+    #app .vsidian-view-reading p { margin: 0; }
+  `)
+  return page.evaluate(async (label) => {
+    const view = document.querySelector('.vsidian-view-reading')
+    const raf = () => new Promise(requestAnimationFrame)
+    const end = () => view.scrollHeight - view.clientHeight
+    function read() {
+      const tail = [...view.querySelectorAll('p')].find(p => p.textContent === label)
+      let tailPainted = false
+      if (tail) {
+        const range = document.createRange()
+        range.selectNodeContents(tail)
+        const rect = range.getBoundingClientRect()
+        tailPainted = tail.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
+      }
+      const leadMounted = view.querySelector('p > strong') !== null
+      return { top: view.scrollTop, gap: end() - view.scrollTop, tailPainted, leadMounted }
+    }
+    view.scrollTop = end() - 96
+    for (let i = 0; i < 4; i++) await raf()
+    const before = read()
+    view.scrollTop = end() - 30
+    const requested = read()
+    const frames = []
+    for (let i = 0; i < 6; i++) {
+      await raf()
+      frames.push(read())
+    }
+    return { before, requested, frames }
+  }, marker)
+}
+
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
-  await page.setContent('<div id="app"></div>')
-  await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-  await page.addScriptTag({ path: output })
 
   // 300 段异质长文：交替单行短段与多行（显式换行）长段，穿插标题——
   // 制造换行率的区域差异（标定中位数随窗口样本摆动的真实载体）；
@@ -43,10 +92,7 @@ try {
     }
   }
   paras.push('ZZLASTZZ 唯一末段标记')
-  const DOC = paras.join('\n\n') + '\n'
-  await page.evaluate((text) => window.initBottomReach(text), DOC)
-  await page.evaluate(() => window.setBrMode('reading'))
-  await page.waitForSelector('.vsidian-reading-block p')
+  await openReading(page, paras.join('\n\n') + '\n')
 
   // 滚轮式循环滚动到平衡点：每轮 +120px（约 3-4 格滚轮），双 rAF 等
   // scroll→rAF→updateNow 收敛；连续 5 轮 scrollTop 不变视为平衡点。
@@ -134,6 +180,15 @@ try {
       result.probe.every((p) => p.H - ch - p.st <= 2),
       `8 帧内最小 scrollTop=${probeMin.toFixed(1)}（末端 ${probeEnd.toFixed(1)}）`)
   }
+  const nearPage = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  nearPage.on('pageerror', (error) => errors.push(error.message))
+  const near = await sampleNearBottom(nearPage)
+  check('B5 向下滚近底部时不回跳，也不吸附到底',
+    near.before.top < near.requested.top && near.requested.gap >= 28 && near.requested.gap <= 32
+    && near.before.leadMounted && !near.frames.at(-1).leadMounted
+    && near.requested.tailPainted && near.frames.every(frame =>
+      Math.abs(frame.top - near.requested.top) <= 2 && frame.gap > 2 && frame.tailPainted),
+    JSON.stringify(near))
   check('页面无脚本错误', errors.length === 0, JSON.stringify(errors))
   if (failures.length > 0) {
     console.error(`readingBottomReach: ${failures.length} 条断言红`)

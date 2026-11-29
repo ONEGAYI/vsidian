@@ -488,14 +488,17 @@ export class VirtualReadingView {
     }
     const viewport = this.effectiveViewport()
     const scrollTop = this.contentScrollTop()
-    // 末尾意图保持（#259 起主视图同享）：进入本轮时已滚到滚动末端的，
-    // 尾部窗口推进中的回收-占位中间态会让布局短暂变矮、浏览器把
-    // scrollTop clamp 压低，之后 spacer 恢复总高但损失无人补回——主
-    // 视图与外部宿主（#243）同样需要把「滚到末尾」的意图顶回末端。
+    // 已经触底才保持末尾意图（#243 / #259）：新实测可能改变实际滚动范围，
+    // 但还没触底时应保留滚动位置，不应吸附到末尾。
     const atBottom = this.scrollEl.scrollHeight > this.scrollEl.clientHeight &&
       this.scrollEl.scrollTop >= this.scrollEl.scrollHeight - this.scrollEl.clientHeight - 2
     const next = computeMountWindow(this.heights, scrollTop, viewport, this.bufferPx())
     const { mount, recycle } = diffWindow(this.mounted, next)
+    if (recycle.length > 0) {
+      // 先为将回收的块补占位。否则卸载后的同步布局读取会让浏览器将
+      // scrollTop 夹到临时变矮的末端；另一端的占位等挂载、实测完再收缩。
+      this.updateSpacers(next, true)
+    }
     for (const i of recycle) {
       this.unmountBlock(i)
     }
@@ -1249,13 +1252,15 @@ export class VirtualReadingView {
     return blockHeightsChanged
   }
 
-  private updateSpacers(): boolean {
-    if (this.mounted === null) {
+  private updateSpacers(window = this.mounted, onlyGrow = false): boolean {
+    if (window === null) {
       return false
     }
     const n = this.heights.length
-    const topPx = Math.max(0, this.tops[this.mounted.first] ?? 0)
-    const bottomPx = Math.max(0, (this.tops[n] ?? 0) - (this.tops[this.mounted.last + 1] ?? 0))
+    const minTop = onlyGrow ? Number.parseFloat(this.spacerTop.style.height) || 0 : 0
+    const minBottom = onlyGrow ? Number.parseFloat(this.spacerBottom.style.height) || 0 : 0
+    const topPx = Math.max(minTop, this.tops[window.first] ?? 0)
+    const bottomPx = Math.max(minBottom, (this.tops[n] ?? 0) - (this.tops[window.last + 1] ?? 0))
     // 值未变化时不写 style：避免每帧无效布局失效（RO 反馈循环诱因之一）
     const topValue = `${topPx}px`
     const bottomValue = `${bottomPx}px`
