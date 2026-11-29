@@ -360,6 +360,8 @@ export const zhCn: Record<MessageKey, string> = {
   'setting.readingTableLayout.description': '折行时按正文可用宽度分配列宽；保持单行时，超宽表格可用阅读视口底部的横向滚动条。',
   'setting.readingTableLayout.wrap': '折行',
   'setting.readingTableLayout.singleLine': '保持单行',
+  'setting.readingTableStickyHeader.title': '阅读模式冻结表头',
+  'setting.readingTableStickyHeader.description': '在阅读模式下纵向滚动长表格时，将表头固定在视口顶部；关闭后表头随正文一起滚出。',
   'reading.horizontalScrollbar': '阅读内容横向滚动',
   'setting.readingBreaks.description': '阅读模式中段内单次换行是否直接显示为换行：默认关闭时按标准 Markdown 规则拼回同一段（行尾两空格或空行才换行）；开启后单次换行即换行显示，与实时预览的逐行呈现一致。仅影响阅读渲染（含嵌入卡片与悬停预览中的笔记内容），实时预览的编辑呈现不受影响；行尾两空格的显式换行在两种状态下始终生效。',
   /** #222 嵌入卡片限高（阅读模式嵌入内容超出后内部滚动） */

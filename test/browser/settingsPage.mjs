@@ -112,9 +112,16 @@ try {
       [zhCn['setting.readingTableLayout.wrap'], zhCn['setting.readingTableLayout.singleLine']])
     await tableLayout.selectOption('single-line')
     await page.waitForFunction(() => window.savedSettings['editor.readingTableLayout'] === 'single-line')
+    const stickyHeader = page.getByRole('checkbox', { name: zhCn['setting.readingTableStickyHeader.title'], exact: true })
+    assert.equal(await stickyHeader.isChecked(), true, '新安装默认冻结表头')
+    await stickyHeader.uncheck()
+    await page.waitForFunction(() => window.savedSettings['editor.readingTableStickyHeader'] === false)
     await page.getByRole('button', { name: zhCn['settings.generalSection'], exact: true }).click()
     await page.getByRole('button', { name: zhCn['settings.editorCategory'], exact: true }).click()
     assert.equal(await tableLayout.inputValue(), 'single-line', '重新进入设置页分组时回显保存档位')
+    assert.equal(await stickyHeader.isChecked(), false, '重新进入设置页分组时回显关闭状态')
+    await stickyHeader.check()
+    await page.waitForFunction(() => window.savedSettings['editor.readingTableStickyHeader'] === true)
     // #263/#265/#264/#332 组标题图标：三枚内联字形（显示/编辑/代码块；#332
     // 图片与引用视图两小节迁出编辑器页）+ 打字机/分词两枚生图资产，五组均
     // 占 16px（委托组经组对象 icon 槽走同一 h3 路径）。

@@ -550,6 +550,8 @@ export const READING_TABLE_LAYOUT_KEY = 'editor.readingTableLayout'
 export const READING_TABLE_LAYOUT_MODES = ['wrap', 'single-line'] as const
 export type ReadingTableLayoutMode = typeof READING_TABLE_LAYOUT_MODES[number]
 export const READING_TABLE_LAYOUT_DEFAULT: ReadingTableLayoutMode = 'wrap'
+export const READING_TABLE_STICKY_HEADER_KEY = 'editor.readingTableStickyHeader'
+export const READING_TABLE_STICKY_HEADER_DEFAULT = true
 
 /**
  * 生产设置定义注册表：#33 交付空状态页面与完整数据链路，#34 加入首个
@@ -1115,6 +1117,13 @@ export const PRODUCTION_SETTING_DEFINITIONS: readonly SettingDefinition[] = [
       wrap: 'setting.readingTableLayout.wrap',
       'single-line': 'setting.readingTableLayout.singleLine',
     },
+  },
+  {
+    key: READING_TABLE_STICKY_HEADER_KEY,
+    type: 'boolean',
+    default: READING_TABLE_STICKY_HEADER_DEFAULT,
+    titleKey: 'setting.readingTableStickyHeader.title',
+    descriptionKey: 'setting.readingTableStickyHeader.description',
   },
 ]
 

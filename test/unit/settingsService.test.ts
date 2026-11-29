@@ -118,6 +118,7 @@ describe('快照读取', () => {
       // VSCode markdown.preview.breaks 默认）
       'editor.readingBreaks': false,
       'editor.readingTableLayout': 'wrap',
+      'editor.readingTableStickyHeader': true,
     })
   })
 
@@ -131,6 +132,17 @@ describe('快照读取', () => {
 })
 
 describe('补丁保存（apply）', () => {
+  it('持久化阅读表头冻结开关，重建服务后回读保存值', async () => {
+    const key = 'editor.readingTableStickyHeader'
+    const storage = makeStorage()
+    const first = new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+    expect((await first.apply({ [key]: false })).ok).toBe(true)
+    const reopened = new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+    expect(reopened.getSnapshot()[key]).toBe(false)
+    expect((await reopened.apply({ [key]: true })).ok).toBe(true)
+    expect(new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS).getSnapshot()[key]).toBe(true)
+  })
+
   it('#535 后旧 Mermaid 主题键定义已删除：未知键被拒（任意值），新主题键走受限自由文本', async () => {
     const storage = makeStorage()
     const first = new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)

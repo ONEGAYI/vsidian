@@ -3154,6 +3154,13 @@ export interface PaintProbe {
     regionLeftBorderWidth?: string | null
     readingColumnWidths?: number[]
     readingScrollbarAtBottom?: boolean
+    /** 阅读表头相对主视口的绘制与命中（优先选取冻结表头）。 */
+    readingStickyHeader?: {
+      active: boolean
+      topDeltaPx: number
+      opaqueBg: boolean
+      hitIsHeader: boolean
+    }
   }
   /** #59 公式绘制：当前激活视图内首个公式的实际可见性与计数。
    *  jsdom 无布局（rect 恒 0），visible 恒 false，只作真宿主集成断言依据；
@@ -4254,7 +4261,12 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       (v.table.regionLeftBorderWidth === undefined || isNullOrString(v.table.regionLeftBorderWidth)) &&
       (v.table.readingColumnWidths === undefined || (Array.isArray(v.table.readingColumnWidths) &&
         v.table.readingColumnWidths.every(isNonNegativeNumber))) &&
-      (v.table.readingScrollbarAtBottom === undefined || typeof v.table.readingScrollbarAtBottom === 'boolean')
+      (v.table.readingScrollbarAtBottom === undefined || typeof v.table.readingScrollbarAtBottom === 'boolean') &&
+      (v.table.readingStickyHeader === undefined || (isObject(v.table.readingStickyHeader) &&
+        typeof v.table.readingStickyHeader.active === 'boolean' &&
+        typeof v.table.readingStickyHeader.topDeltaPx === 'number' && Number.isFinite(v.table.readingStickyHeader.topDeltaPx) &&
+        typeof v.table.readingStickyHeader.opaqueBg === 'boolean' &&
+        typeof v.table.readingStickyHeader.hitIsHeader === 'boolean'))
     )) &&
     (v.math === undefined || (
       isObject(v.math) &&

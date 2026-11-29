@@ -4,12 +4,14 @@
 // 布局层）。
 import { WebviewSyncController } from '../../src/webview/syncController'
 import { bootLocaleFromDocument } from '../../src/webview/localeBoot'
+import { isWebviewToHost } from '../../src/shared/protocol'
 import '../../src/webview/main.css'
 
 bootLocaleFromDocument()
 let saved: unknown
+let lastMessage: unknown
 const controller = new WebviewSyncController({
-  postMessage() {},
+  postMessage(message) { lastMessage = message },
   getState<T>() { return saved as T | undefined },
   setState(state) { saved = state },
 })
@@ -27,5 +29,12 @@ Object.assign(window, {
   },
   setRwSettings(values: Record<string, unknown>) {
     controller.handleHostMessage({ kind: 'settings.snapshot', values })
+  },
+  getRwStickyHeaderPaint() {
+    controller.handleHostMessage({ kind: 'view.state.request' })
+    if (!isWebviewToHost(lastMessage) || lastMessage.kind !== 'view.state') {
+      throw new Error('view.state 未通过协议校验')
+    }
+    return lastMessage.paint?.table?.readingStickyHeader
   },
 })

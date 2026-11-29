@@ -16,6 +16,8 @@
 
 两档保留原生 `table/thead/tbody/th/td` 与列对齐；折行计划由 `colgroup` 承载。原生 HTML 表格与属性卡不受该设置影响。
 
+同组「阅读模式冻结表头」默认开启，两档都生效。主阅读视口中有数据行的 Markdown 表格（包括引用、列表和 Callout 内）在纵向滚动时将原表头固定到视口顶部，遇到表尾时随表滚出；关闭后即时恢复自然位置。嵌入笔记和原生 HTML 表格不受此开关影响。
+
 ## 现状要点（勘察证实 2026-09-27）
 
 - Live 每行为独立 CSS grid：`repeat(var(--vsidian-table-columns), minmax(0,1fr))` 等分、总宽 `min(100%,880px)`、格内 `pre-wrap`（`src/webview/main.css:1503-1520`）；列数由行装饰内联写入（`src/webview/liveDecorations.ts:377-383`）。

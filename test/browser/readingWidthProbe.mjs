@@ -8,6 +8,7 @@
 //   A5 Live 行号列贴正文列左缘随列居中（Q5 共识）
 //   A6 优先序：0 档片段常规规则生效；非 0 档设置优先、片段 !important 可覆盖
 import path from 'node:path'
+import { mkdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { build, artifactPath, chromium } from './runtime.mjs'
 
@@ -702,12 +703,234 @@ try {
     await page.close()
   }
 
+  // 冻结表头：使用实际滚动、横向底栏拖动和矩形拖选验证绘制。
+  {
+    const screenshotDir = artifactPath(root, 'screenshots/readingStickyHeader')
+    await mkdir(screenshotDir, { recursive: true })
+    const stickyPage = await browser.newPage({ viewport: { width: 640, height: 480 } })
+    const stickyErrors = []
+    stickyPage.on('pageerror', error => stickyErrors.push(error.message))
+    await stickyPage.setContent('<body class="vscode-dark"><div id="app"></div></body>')
+    await stickyPage.addStyleTag({ path: output.replace(/\.js$/, '.css') })
+    await stickyPage.addStyleTag({ content: `:root {
+      --vscode-editor-background: rgb(31, 35, 44);
+      --vscode-editor-foreground: rgb(228, 233, 240);
+      --vscode-panel-border: rgb(72, 83, 103);
+      --vscode-focusBorder: rgb(88, 166, 255);
+    }
+    body { color: var(--vscode-editor-foreground); background: var(--vscode-editor-background); }
+    #app {
+      --vsidian-table-background: rgba(43, 90, 145, 0.18);
+    }` })
+    await stickyPage.addScriptTag({ path: output })
+    const view = stickyPage.locator('.vsidian-view-reading')
+    const table = view.locator('table[data-vsidian-table-from]')
+    const openTable = async (quote = false) => {
+      const rows = [
+        '| Product | Warehouse | Status |', '| --- | --- | --- |',
+        ...Array.from({ length: 46 }, (_, n) => `| Item ${n + 1} | ${'west-depot-'.repeat(12)} | Ready |`),
+      ]
+      const source = [
+        '# Sticky table', '', ...rows.map(row => quote ? `> ${row}` : row),
+        ...Array.from({ length: 48 }, (_, n) => `\nParagraph after table ${n + 1}`),
+      ].join('\n')
+      await stickyPage.evaluate(text => {
+        window.initReadingWidth(text)
+        window.setRwSettings({ 'editor.readingTableLayout': 'wrap' })
+        window.setRwMode('reading')
+      }, source)
+      await table.locator('thead').waitFor()
+      await view.evaluate(el => { el.scrollTop = 0 })
+    }
+    const scrollTable = (edge, offset) => view.evaluate((el, { edge, offset }) => {
+      const grid = el.querySelector('table[data-vsidian-table-from]')
+      el.scrollTop += grid.getBoundingClientRect()[edge] - el.getBoundingClientRect().top + offset
+    }, { edge, offset })
+    const sample = (setting) => table.evaluate(async (grid, setting) => {
+      const header = grid.tHead
+      let settingsHeaderReads
+      if (setting !== undefined) {
+        // 在同一任务内取样，开关不得等滚动事件或下一帧才生效。
+        settingsHeaderReads = 0
+        const readRect = header.getBoundingClientRect
+        header.getBoundingClientRect = () => {
+          settingsHeaderReads++
+          return readRect.call(header)
+        }
+        try {
+          window.setRwSettings({ 'editor.readingTableStickyHeader': setting })
+        } finally {
+          delete header.getBoundingClientRect
+        }
+      } else {
+        await new Promise(requestAnimationFrame)
+        await new Promise(requestAnimationFrame)
+      }
+      const view = grid.closest('.vsidian-view-reading')
+      const vr = view.getBoundingClientRect()
+      const hr = header.getBoundingClientRect()
+      const cells = Array.from(header.rows[0].cells)
+      const cell = cells[0]
+      const rect = cell.getBoundingClientRect()
+      // 首列可能已滚出；局部探针直接看行内是否还有单元格中心能命中表头。
+      const hitIsHeader = cells.some(th => {
+        const r = th === cell ? rect : th.getBoundingClientRect()
+        return header.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+      })
+      const style = getComputedStyle(cell)
+      return {
+        active: header.classList.contains('vsidian-reading-table-header-stuck'),
+        topDelta: hr.top - vr.top,
+        tableBottom: grid.getBoundingClientRect().bottom - vr.top,
+        tailGap: grid.getBoundingClientRect().bottom - hr.bottom,
+        transform: header.style.transform,
+        background: getComputedStyle(header).backgroundColor,
+        rowBackground: getComputedStyle(header.rows[0]).backgroundColor,
+        cellTint: style.backgroundColor,
+        gridLines: style.boxShadow.match(/inset/g)?.length ?? 0,
+        hitIsHeader,
+        firstCellCenterX: rect.left + rect.width / 2, viewportLeft: vr.left,
+        settingsHeaderReads,
+        leftDelta: Math.max(...cells.map((th, i) => Math.abs(
+          th.getBoundingClientRect().left - grid.tBodies[0].rows[0].cells[i].getBoundingClientRect().left))),
+        scrollHeight: grid.scrollHeight, clientHeight: grid.clientHeight,
+        scrollTop: grid.scrollTop, scrollLeft: grid.scrollLeft,
+        probe: window.getRwStickyHeaderPaint(),
+      }
+    }, setting)
+    const pinned = state => state.active && Math.abs(state.topDelta) < 2
+    const opaque = state => state.background === 'rgb(31, 35, 44)' && state.rowBackground === state.background
+    const noVerticalScroll = state => state.scrollHeight <= state.clientHeight && state.scrollTop === 0
+
+    await openTable()
+    const natural = await sample()
+    const ownership = await table.evaluate(grid => {
+      const viewport = grid.closest('.vsidian-view-reading')
+      const block = grid.closest('.vsidian-reading-block')
+      return ['vsidian-view-reading', 'vsidian-reading-html'].map(className => {
+        const decoy = document.createElement('div')
+        decoy.className = className
+        decoy.innerHTML = '<table data-vsidian-table-from="0"><thead><tr><th>Other</th></tr></thead></table>'
+        block.before(decoy)
+        const top = viewport.getBoundingClientRect().top
+        const mainTop = grid.tHead.getBoundingClientRect().top - top
+        const decoyTop = decoy.querySelector('thead').getBoundingClientRect().top - top
+        const probe = window.getRwStickyHeaderPaint()
+        decoy.remove()
+        return { className, mainTop, decoyTop, probe }
+      })
+    })
+    check('主表尚未冻结时，绘制探针不采集排在前面的嵌入表或原生 HTML 表',
+      ownership.every(({ mainTop, decoyTop, probe }) => Math.abs(mainTop - decoyTop) > 2 &&
+        probe?.active === false && Math.abs(probe.topDeltaPx - mainTop) < 2), JSON.stringify(ownership))
+    const positioned = await stickyPage.evaluate(() => {
+      window.controller.handleHostMessage({ kind: 'viewport.test.position', scrollNearLine: 3, scrollBiasPx: 180 })
+      return window.getRwStickyHeaderPaint()
+    })
+    check('阅读定位写入滚动偏移后，同步 view.state 已命中贴顶表头',
+      positioned?.active === true && Math.abs(positioned.topDeltaPx) < 2 && positioned.hitIsHeader,
+      JSON.stringify(positioned))
+    await scrollTable('top', 260)
+    const wrapped = await sample()
+    check('折行长表：贴顶、底色不透、补齐格线，保留片段表头色与命中', pinned(wrapped) &&
+      opaque(wrapped) && wrapped.gridLines === 4 && wrapped.cellTint === natural.cellTint &&
+      natural.cellTint === 'rgba(43, 90, 145, 0.18)' && wrapped.hitIsHeader, JSON.stringify(wrapped))
+    check('view.state 绘制探针：活动、贴顶、不透明、真实命中',
+      wrapped.probe?.active === true && Math.abs(wrapped.probe.topDeltaPx) < 2 &&
+        wrapped.probe.opaqueBg && wrapped.probe.hitIsHeader, JSON.stringify(wrapped.probe))
+    await stickyPage.screenshot({ path: path.join(screenshotDir, 'wrap.png') })
+
+    const disabled = await sample(false)
+    const enabled = await sample(true)
+    check('滚动中关闭即时还原自然位置，重开即时贴顶',
+      !disabled.active && disabled.transform === '' && disabled.topDelta < -100 &&
+        disabled.probe?.active === false && pinned(enabled), JSON.stringify({ disabled, enabled }))
+    const repeated = await sample(true)
+    check('设置快照关闭不测量，开启或保持开启都只测量一次',
+      disabled.settingsHeaderReads === 0 && enabled.settingsHeaderReads === 1 && repeated.settingsHeaderReads === 1,
+      `关闭=${disabled.settingsHeaderReads} 开启=${enabled.settingsHeaderReads} 保持开启=${repeated.settingsHeaderReads}`)
+    await scrollTable('bottom', 20)
+    const passed = await sample()
+    check('折行长表：表尾滚出后移除冻结和位移',
+      passed.tableBottom < 0 && !passed.active && passed.transform === '', JSON.stringify(passed))
+
+    await view.evaluate(el => { el.scrollTop = 0 })
+    await stickyPage.evaluate(() => window.setRwSettings({ 'editor.readingTableLayout': 'single-line' }))
+    await table.locator('thead').waitFor()
+    await scrollTable('top', 260)
+    const bar = stickyPage.locator('.vsidian-reading-scrollbar')
+    await bar.waitFor()
+    const barRect = await bar.boundingBox()
+    await stickyPage.mouse.move(barRect.x + 20, barRect.y + barRect.height / 2)
+    await stickyPage.mouse.down()
+    await stickyPage.mouse.move(barRect.x + 130, barRect.y + barRect.height / 2, { steps: 6 })
+    await stickyPage.mouse.up()
+    const wide = await sample()
+    const barLeft = await bar.evaluate(el => el.scrollLeft)
+    check('单行超宽长表：真实拖动底栏后仍贴顶、同列对齐、无表内纵滚',
+      pinned(wide) && wide.scrollLeft > 50 && wide.scrollLeft === barLeft &&
+        wide.leftDelta < 1 && noVerticalScroll(wide), JSON.stringify({ ...wide, barLeft }))
+    check('单行横滚后首列中心移出视口，局部与 view.state 探针均命中可见表头',
+      wide.firstCellCenterX < wide.viewportLeft && wide.hitIsHeader && wide.probe?.hitIsHeader === true,
+      JSON.stringify(wide))
+    await stickyPage.screenshot({ path: path.join(screenshotDir, 'single-line.png') })
+    await scrollTable('bottom', -12)
+    const tail = await sample()
+    check('单行长表：表尾托住表头且不撑高横滚容器',
+      tail.active && tail.topDelta < -2 && tail.tailGap >= 0 && tail.tailGap < 1 &&
+        noVerticalScroll(tail), JSON.stringify(tail))
+
+    await openTable(true)
+    await scrollTable('top', 180)
+    const quoted = await sample()
+    check('引用块内长表同样贴顶且遮住表体', pinned(quoted) && opaque(quoted) &&
+      quoted.hitIsHeader && await table.evaluate(grid => !!grid.closest('blockquote')), JSON.stringify(quoted))
+    const points = await table.evaluate(grid => {
+      const header = grid.tHead.rows[0].cells[0].getBoundingClientRect()
+      const row = Array.from(grid.tBodies[0].rows).find(row => row.getBoundingClientRect().top >= header.bottom + 8)
+      if (!row) return null
+      const cell = row.cells[1].getBoundingClientRect()
+      return { x1: header.left + header.width / 2, y1: header.top + header.height / 2,
+        x2: cell.left + cell.width / 2, y2: cell.top + cell.height / 2,
+        rowIndex: row.sectionRowIndex }
+    })
+    if (quoted.hitIsHeader && points) {
+      await stickyPage.mouse.move(points.x1, points.y1)
+      await stickyPage.mouse.down()
+      await stickyPage.mouse.move(points.x2, points.y2, { steps: 6 })
+      await stickyPage.mouse.up()
+    }
+    const selected = await table.evaluate((grid, points) => {
+      if (!points) return null
+      const { x1, y1, x2, y2, rowIndex } = points
+      const th = grid.tHead.rows[0].cells[0]
+      const td = grid.tBodies[0].rows[rowIndex].cells[1]
+      return {
+        top: getComputedStyle(th, '::after').borderTopWidth,
+        left: getComputedStyle(th, '::after').borderLeftWidth,
+        bottom: getComputedStyle(td, '::after').borderBottomWidth,
+        right: getComputedStyle(td, '::after').borderRightWidth,
+        fill: getComputedStyle(th).backgroundColor,
+        borderColor: getComputedStyle(th, '::after').borderTopColor,
+        headerHit: th.contains(document.elementFromPoint(x1, y1)),
+        bodyHit: td.contains(document.elementFromPoint(x2, y2)),
+      }
+    }, points)
+    check('从冻结引用表头拖至表体，仍绘制矩形选区的浅底与 2px 外框',
+      selected !== null && selected.headerHit && selected.bodyHit &&
+        selected.top === '2px' && selected.left === '2px' && selected.bottom === '2px' && selected.right === '2px' &&
+        selected.fill.endsWith('/ 0.14)') && selected.borderColor === 'rgb(88, 166, 255)', JSON.stringify(selected))
+    await stickyPage.screenshot({ path: path.join(screenshotDir, 'blockquote-selection.png') })
+    check('冻结表头页面无脚本错误', stickyErrors.length === 0, JSON.stringify(stickyErrors))
+    await stickyPage.close()
+  }
+
   check('页面无脚本错误', errors.length === 0, JSON.stringify(errors))
   if (failures.length > 0) {
     console.error(`readingWidthProbe: ${failures.length} 条断言红`)
     process.exitCode = 1
   } else {
-    console.log('readingWidthProbe: 全部断言通过（铺满/限宽居中/行号跟随/侧栏避让/优先序）')
+    console.log('readingWidthProbe: 全部断言通过（行宽、侧栏、横向底栏与冻结表头）')
   }
 } finally {
   await browser.close()

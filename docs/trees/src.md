@@ -340,6 +340,7 @@ vsidian/
         ├── readingStyleSnapshot.ts       # 阅读样式快照纯逻辑
         ├── readingTable.ts               # 阅读表格列宽与模式
         ├── readingTableSelection.ts      # 阅读表格矩形拖选与复制
+        ├── readingTableStickyHeader.ts   # 阅读表格冻结表头
         ├── readingView.ts                # 阅读视图 DOM 构建与锚点定位
         ├── readingViewport.ts            # 阅读视口挂载窗口纯函数
         ├── readingVirtualView.ts         # 阅读视图虚拟化装配层
