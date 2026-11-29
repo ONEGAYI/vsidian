@@ -921,6 +921,56 @@ try {
         selected.top === '2px' && selected.left === '2px' && selected.bottom === '2px' && selected.right === '2px' &&
         selected.fill.endsWith('/ 0.14)') && selected.borderColor === 'rgb(88, 166, 255)', JSON.stringify(selected))
     await stickyPage.screenshot({ path: path.join(screenshotDir, 'blockquote-selection.png') })
+
+    // 高表头 / 短视口降级保护：表头占满或几乎占满视口时不冻结，拉高窗口后恢复。
+    const tallHeaderLines = Array.from({ length: 12 }, (_, n) => `Header Line ${n + 1}`).join('<br>')
+    const tallHeaderDoc = [
+      '# Tall sticky header guard', '',
+      `| ${tallHeaderLines} | Details |`,
+      '| --- | --- |',
+      ...Array.from({ length: 60 }, (_, n) => `| Row ${n + 1} | ${'body-text-'.repeat(6)} |`),
+      ...Array.from({ length: 30 }, (_, n) => `\nAfter tall header ${n + 1}`),
+    ].join('\n')
+    await stickyPage.setViewportSize({ width: 640, height: 240 })
+    await stickyPage.evaluate(text => {
+      window.initReadingWidth(text)
+      window.setRwSettings({ 'editor.readingTableLayout': 'wrap', 'editor.readingTableStickyHeader': true })
+      window.setRwMode('reading')
+    }, tallHeaderDoc)
+    await table.locator('thead').waitFor()
+    await view.evaluate(el => { el.scrollTop = 0 })
+    await scrollTable('top', 520)
+    const shortViewport = await table.evaluate(async (grid) => {
+      await new Promise(requestAnimationFrame)
+      await new Promise(requestAnimationFrame)
+      const view = grid.closest('.vsidian-view-reading')
+      const vr = view.getBoundingClientRect()
+      const header = grid.tHead
+      const hr = header.getBoundingClientRect()
+      const midHit = document.elementFromPoint(vr.left + vr.width / 2, vr.top + vr.height / 2)
+      return {
+        active: header.classList.contains('vsidian-reading-table-header-stuck'),
+        transform: header.style.transform,
+        headerHeight: hr.height,
+        viewportHeight: vr.height,
+        midHitBody: !!midHit?.closest('tbody'),
+        midHitHeader: !!midHit?.closest('thead'),
+        probe: window.getRwStickyHeaderPaint(),
+      }
+    })
+    check('高表头在短视口下不冻结，中段滚动命中表体而非表头',
+      !shortViewport.active && shortViewport.transform === '' &&
+        shortViewport.headerHeight >= shortViewport.viewportHeight - 48 &&
+        shortViewport.midHitBody && !shortViewport.midHitHeader &&
+        shortViewport.probe?.active === false, JSON.stringify(shortViewport))
+
+    await stickyPage.setViewportSize({ width: 640, height: 560 })
+    await scrollTable('top', 520)
+    const tallViewport = await sample()
+    check('拉高窗口留出可读表体后自动恢复冻结并贴顶',
+      pinned(tallViewport) && opaque(tallViewport) && tallViewport.hitIsHeader &&
+        tallViewport.probe?.active === true, JSON.stringify(tallViewport))
+
     check('冻结表头页面无脚本错误', stickyErrors.length === 0, JSON.stringify(stickyErrors))
     await stickyPage.close()
   }

@@ -3,6 +3,8 @@ import { READING_TABLE_SELECTOR } from './readingTable'
 import { READING_CLASS_NAMES } from './readingView'
 
 export const READING_TABLE_HEADER_STUCK_CLASS = 'vsidian-reading-table-header-stuck'
+/** 冻结表头至少为表体保留的可读视口高度，避免高表头占满视口遮挡正文。 */
+export const MIN_STICKY_TABLE_BODY_VIEWPORT_PX = 48
 
 interface StickyTableHeaderGeometry {
   viewportTop: number
@@ -16,7 +18,9 @@ interface StickyTableHeaderGeometry {
 
 export function computeStickyTableHeaderOffset(input: StickyTableHeaderGeometry): { active: boolean; offsetPx: number } {
   const { viewportTop, viewportBottom, tableTop, tableBottom, naturalHeaderTop, headerHeight, hasBodyRows } = input
-  if (!hasBodyRows || headerHeight <= 0 || viewportBottom <= viewportTop ||
+  const viewportHeight = viewportBottom - viewportTop
+  if (!hasBodyRows || headerHeight <= 0 || viewportHeight <= 0 ||
+      viewportHeight - headerHeight < MIN_STICKY_TABLE_BODY_VIEWPORT_PX ||
       tableBottom <= viewportTop || tableTop >= viewportBottom) {
     return { active: false, offsetPx: 0 }
   }

@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { computeStickyTableHeaderOffset, ReadingTableStickyHeader } from '../../src/webview/readingTableStickyHeader'
+import {
+  computeStickyTableHeaderOffset,
+  MIN_STICKY_TABLE_BODY_VIEWPORT_PX,
+  ReadingTableStickyHeader,
+} from '../../src/webview/readingTableStickyHeader'
 
 const inTable = {
   viewportTop: 50, viewportBottom: 500, tableTop: -152,
@@ -19,8 +23,18 @@ describe('冻结表头的几何边界', () => {
     ['隐藏表头', { headerHeight: 0 }],
     ['空视口', { viewportBottom: 50 }],
     ['表不够高', { tableBottom: -125.5 }],
+    ['表头不小于视口', { headerHeight: 450 }],
+    ['表头高出视口', { headerHeight: 520 }],
+    ['表体剩余可读空间不足门槛', { headerHeight: 450 - MIN_STICKY_TABLE_BODY_VIEWPORT_PX + 1 }],
   ])('%s时不冻结', (_reason, input) => {
     expect(computeStickyTableHeaderOffset({ ...inTable, ...input })).toEqual(inactive)
+  })
+
+  it('刚好留出最小可读表体空间时仍可冻结', () => {
+    expect(computeStickyTableHeaderOffset({
+      ...inTable,
+      headerHeight: 450 - MIN_STICKY_TABLE_BODY_VIEWPORT_PX,
+    })).toEqual({ active: true, offsetPx: 200 })
   })
 
   it('表内滚动时贴顶，保留半像素的有效位移', () => {
@@ -202,5 +216,46 @@ describe('ReadingTableStickyHeader', () => {
     expect(viewportRect).not.toHaveBeenCalled()
     expect(second.tableRect).not.toHaveBeenCalled()
     expect(second.headerRect).not.toHaveBeenCalled()
+  })
+
+  it('视口变矮使高表头无可读空间时降级自然滚动，拉高后自动恢复冻结', () => {
+    let viewportHeight = 450
+    let resize!: () => void
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resize = callback }
+      observe = vi.fn()
+      unobserve = vi.fn()
+      disconnect = vi.fn()
+    })
+    const viewport = document.createElement('div')
+    viewport.className = 'vsidian-view-reading'
+    document.body.append(viewport)
+    vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(() => box(50, viewportHeight))
+    const block = document.createElement('div')
+    viewport.append(block)
+    block.insertAdjacentHTML('beforeend', `<table data-vsidian-table-from="0">
+      <thead><tr><th>Tall Header</th></tr></thead><tbody><tr><td>Body</td></tr></tbody>
+    </table>`)
+    const table = block.querySelector<HTMLTableElement>(':scope > table')!
+    const header = table.tHead!
+    vi.spyOn(table, 'getBoundingClientRect').mockImplementation(() => box(-152, 900))
+    vi.spyOn(header, 'getBoundingClientRect').mockImplementation(() => {
+      const offset = Number.parseFloat(header.style.transform.split(',')[1] ?? '') || 0
+      return box(-150 + offset, 220)
+    })
+
+    const sticky = new ReadingTableStickyHeader(viewport)
+    sticky.mountWithin(block)
+    sticky.refresh()
+    expectStuck(header, 200)
+
+    viewportHeight = 250 // 250 - 220 = 30 < 48：退回自然滚动
+    resize()
+    expectStuck(header, 0)
+
+    viewportHeight = 450 // 拉高恢复足够表体空间：自动重新冻结
+    resize()
+    expectStuck(header, 200)
+    sticky.dispose()
   })
 })
