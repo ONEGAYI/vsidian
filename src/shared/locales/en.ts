@@ -408,13 +408,13 @@ export const en = {
   /** #221 Live hover trigger (Ctrl+hover vs direct hover); #298 renamed + rewritten */
   /** #342 (P3-10) external link preview settings (hover.externalEnabled / hover.externalShape) */
   'setting.hoverExternalEnabled.title': 'Preview external links on hover',
-  'setting.hoverExternalEnabled.description': 'When hovering over an external link, fetch the page title, summary, and site icon (off by default). Requests do not include note content, file paths, or sign-in credentials. With Remote SSH, requests run on the remote machine.',
+  'setting.hoverExternalEnabled.description': 'When hovering over an external link, fetch the page title, summary, and site icon (the icon may come from another site; off by default). Requests do not include note content, file paths, or sign-in credentials. With Remote SSH, summary requests run on the remote machine.',
   'setting.hoverExternalShape.title': 'External link preview style',
-  'setting.hoverExternalShape.description': 'Summary card shows the site, title, and summary (with an optional cover image). Embedded web page loads the page inside the popup without your browser sign-in; if a site blocks embedding, it falls back to a summary card automatically.',
+  'setting.hoverExternalShape.description': 'Summary card shows the site, title, and summary (with an optional cover image; fetched on the remote machine with Remote SSH). Embedded web page loads the page locally in the editor and may connect to third-party services used by the site without your browser sign-in; if a site blocks embedding, it falls back to a summary card automatically.',
   'setting.hoverExternalShapeCard': 'Summary card',
   'setting.hoverExternalShapePage': 'Embedded web page',
   'setting.hoverExternalCover.title': 'Show cover images for external links',
-  'setting.hoverExternalCover.description': 'Display the page cover image on external link summary cards (off by default). Loading the cover requests its image URL without sending note info or sign-in credentials; cards show text only if unavailable.',
+  'setting.hoverExternalCover.description': 'Display the page cover image on external link summary cards (off by default). Loading the cover requests its image URL (which may come from another site such as an image CDN) without sending note info or sign-in credentials; cards show text only if unavailable.',
   'setting.hoverLiveDirect.title': 'Preview directly on hover in live preview',
   'setting.hoverLiveDirect.description': 'When enabled, hover directly over a link in live preview to open its preview popup; when off, hold Ctrl (Cmd on macOS) while hovering. Requires "Preview links on hover".',
   'setting.hoverOutlinePreview.title': 'Preview headings on Ctrl+hover in outline',
@@ -438,7 +438,7 @@ export const en = {
   /** 设置项「符号 Tab 越界」（#125 editor.symbolTabEscape） */
   'setting.symbolTabEscape.title': 'Jump out of paired symbols with Tab',
   'setting.symbolTabEscape.description':
-    'When the cursor is inside brackets, quotes, or inline formatting with no selection, press Tab to move outside the closing symbol (exiting nested pairs one by one). Outside pairs, Tab indents or moves between table cells as usual.',
+    'In live preview, when the cursor is inside brackets, quotes, or inline formatting with no selection, pressing Tab first moves before the closing symbol and pressing it again jumps outside (exiting nested pairs one by one). Outside pairs, Tab indents or moves between table cells as usual.',
   /** 设置项「多光标」（#237 editor.multicursor） */
   'setting.multicursor.title': 'Multiple cursors',
   'setting.multicursor.description':
@@ -784,9 +784,9 @@ export const en = {
   'hover.errorWebRedirects': 'The target page redirected too many times.',
   'hover.errorWebUnreachable': 'The target page could not be reached (network error or error status).',
   /** #343 (P3-11) live page shape: fallback reasons (real known causes) and the honest note */
-  'hover.webFrameDenied': 'Switched to summary card: this site does not allow embedding. You can open it in your browser.',
+  'hover.webFrameDenied': 'Switched to summary card: this site restricts embedding (X-Frame-Options / CSP frame-ancestors). You can open it in your browser.',
   'hover.webFrameHttp': 'Switched to summary card: unencrypted HTTP pages cannot be embedded. You can open it in your browser.',
-  'hover.webPageNote': 'The page loads inside this popup and connects to the target site without sharing your browser sign-in. Due to security restrictions, incomplete rendering cannot be detected — if it looks broken, switch to the summary card or open it in your browser.',
+  'hover.webPageNote': 'The page loads locally inside this popup and connects to the target site and its third-party services without sharing your browser sign-in. Due to security restrictions, incomplete rendering cannot be detected — if it looks broken, switch to the summary card or open it in your browser.',
   'hover.webFallbackToCard': 'Show summary card',
   'hover.webOpen': 'Open',
   'hover.loading': 'Loading preview…',

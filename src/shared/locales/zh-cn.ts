@@ -383,13 +383,13 @@ export const zhCn: Record<MessageKey, string> = {
   'setting.hoverTargetTip.description': '当悬停链接不会弹出预览浮窗时（如在实时预览中未按住 Ctrl，或已关闭悬停预览），短暂停留后显示目标路径提示。关闭悬停预览后仍可使用。',
   /** #342（P3-10）外链预览设置（hover.externalEnabled / hover.externalShape） */
   'setting.hoverExternalEnabled.title': '悬停预览外部链接',
-  'setting.hoverExternalEnabled.description': '鼠标悬停在网页链接上时，读取网页标题、摘要和网站图标（默认关闭）。请求不包含笔记内容、文件路径或登录凭据；使用 Remote SSH 时请求由远程主机发出。',
+  'setting.hoverExternalEnabled.description': '鼠标悬停在外部网页链接上时，读取网页标题、摘要和网站图标（图标可能来自其他站点；默认关闭）。请求不包含笔记内容、文件路径或登录凭据；使用 Remote SSH 时，摘要请求由远程主机发出。',
   'setting.hoverExternalShape.title': '外部链接预览方式',
-  'setting.hoverExternalShape.description': '「摘要卡片」显示网站、标题和摘要（可另行开启封面图）；「直接显示网页」会在浮窗中加载原网页（不共享浏览器登录状态），若目标网站禁止嵌入则自动显示摘要卡片。',
+  'setting.hoverExternalShape.description': '「摘要卡片」显示网站、标题和摘要（可另行开启封面图；使用 Remote SSH 时由远程主机获取）；「直接显示网页」由编辑器本机加载原网页，可能连接网站使用的第三方服务（不共享日常浏览器的登录状态），网站禁止内嵌时自动退回摘要卡片。',
   'setting.hoverExternalShapeCard': '摘要卡片',
   'setting.hoverExternalShapePage': '直接显示网页（浮窗内嵌）',
   'setting.hoverExternalCover.title': '显示外部链接封面图',
-  'setting.hoverExternalCover.description': '在外部链接摘要卡片中显示网页封面图（默认关闭）。加载封面时会请求对应的图片地址，不会发送来源页或登录凭据；没有封面或加载失败时仅显示文字。',
+  'setting.hoverExternalCover.description': '在外部链接摘要卡片中显示网页封面图（默认关闭）。加载封面时会请求对应的图片地址（可能来自图片 CDN 等其他站点），不会发送来源页或登录凭据；没有封面或加载失败时仅显示文字。',
   /** #221 Live 悬停触发方式（Ctrl+悬停 vs 直接悬停）；#298 改名并重写描述 */
   'setting.hoverLiveDirect.title': '实时预览中直接悬停预览',
   'setting.hoverLiveDirect.description': '开启后在实时预览中直接将鼠标移到链接上即可弹出预览浮窗；关闭时需按住 Ctrl（macOS 为 Cmd）再悬停。需开启「悬停预览链接目标」。',
@@ -415,7 +415,7 @@ export const zhCn: Record<MessageKey, string> = {
   /** 设置项「符号 Tab 越界」（#125 editor.symbolTabEscape） */
   'setting.symbolTabEscape.title': '按 Tab 跳出成对符号',
   'setting.symbolTabEscape.description':
-    '光标位于括号、引号或行内格式符号内且未选中文本时，按 Tab 键可将光标移至闭合符号外（多层嵌套时逐层退出）；在符号外按 Tab 仍用于缩进或切换表格单元格。',
+    '在实时预览中，光标位于成对符号（括号、引号或行内格式符号）内且未选中文本时，按一次 Tab 先移到闭合符号前，再按一次跳出闭合符号外（多层嵌套时逐层退出）；在符号外按 Tab 仍用于缩进或切换表格单元格。',
   /** 设置项「多光标」（#237 editor.multicursor） */
   'setting.multicursor.title': '多光标',
   'setting.multicursor.description':
@@ -743,9 +743,9 @@ export const zhCn: Record<MessageKey, string> = {
   'hover.errorWebRedirects': '目标网页重定向次数过多。',
   'hover.errorWebUnreachable': '无法访问目标网页（网络错误或服务器返回错误状态）。',
   /** #343（P3-11）原网页形态：退回原因（真实已知原因）与无法确认说明 */
-  'hover.webFrameDenied': '已切换为摘要卡片：该网站禁止在其他页面中内嵌，可在浏览器中打开。',
+  'hover.webFrameDenied': '已切换为摘要卡片：该网站限制在其他页面中内嵌（X-Frame-Options / CSP frame-ancestors），可在浏览器中打开。',
   'hover.webFrameHttp': '已切换为摘要卡片：不加密的 HTTP 网页无法内嵌显示，可在浏览器中打开。',
-  'hover.webPageNote': '网页将在浮窗内加载并连接目标网站（不共享日常浏览器的登录状态）。受安全限制，无法检测网页是否完整显示；若显示异常，可切换为摘要卡片或在浏览器中打开。',
+  'hover.webPageNote': '网页由编辑器本机在浮窗内加载，会连接目标网站及其第三方服务（不共享日常浏览器的登录状态）。受安全限制，无法检测网页是否完整显示；若显示异常，可切换为摘要卡片或在浏览器中打开。',
   'hover.webFallbackToCard': '查看摘要卡片',
   'hover.webOpen': '打开',
   'hover.loading': '正在加载预览…',
