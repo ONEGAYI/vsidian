@@ -15,6 +15,17 @@ Unreleased 段**——发布脚本与契约检查器提取/解析时均跳过 Un
 
 ## Unreleased - 开发中
 
+## 1.12.1 - 2026-11-29
+
+Vsidian 1.12.1 修复阅读模式向下滚动到接近文末时页面回跳的问题。
+
+### 修复
+
+**阅读模式滚动**（[#725](https://github.com/ONEGAYI/vsidian/pull/725)）
+
+- 在长文档中向下滚动、离文末还有一段距离时，页面不再突然向上回跳，末段内容保持可见。
+- 已经滚动到文末时，表现与之前一致，仍停在文末。
+
 ## 1.12.0 - 2026-11-29
 
 Vsidian 1.12.0 让长表格滚动时仍能看到列名，并统一了设置、菜单和通知里的中英文用词。
@@ -1257,4 +1268,5 @@ Vsidian 1.0.0：附加组件系统首版落地——声明附加组件身份的�
 1.10.1: https://github.com/ONEGAYI/vsidian/compare/v1.10.0...v1.10.1
 1.11.0: https://github.com/ONEGAYI/vsidian/compare/v1.10.1...v1.11.0
 1.12.0: https://github.com/ONEGAYI/vsidian/compare/v1.11.0...v1.12.0
+1.12.1: https://github.com/ONEGAYI/vsidian/compare/v1.12.0...v1.12.1
 -->
