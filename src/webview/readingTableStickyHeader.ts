@@ -128,7 +128,7 @@ export class ReadingTableStickyHeader {
   private setOffset(model: MountedHeader, offsetPx: number): void {
     if (offsetPx === model.currentOffset) return
     model.currentOffset = offsetPx
-    model.thead.style.transform = offsetPx > 0 ? `translate3d(0, ${offsetPx}px, 0)` : ''
+    model.thead.style.translate = offsetPx > 0 ? `0 ${offsetPx}px` : ''
     model.thead.classList.toggle(READING_TABLE_HEADER_STUCK_CLASS, offsetPx > 0)
   }
 }

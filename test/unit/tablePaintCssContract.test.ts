@@ -46,7 +46,7 @@ describe('表格网格与选中轮廓 CSS 契约（#42/#43）', () => {
     const layer = rule(`:where(${stuck})`, /position:/)
     expect(layer).toMatch(/position:\s*relative/)
     expect(layer).toMatch(/z-index:\s*1;/)
-    expect(layer).toMatch(/will-change:\s*transform/)
+    expect(layer).toMatch(/will-change:\s*translate/)
     const cells = cssRuleExact(css, `:where(${stuck} > tr > th)`)
     expect(cells).toMatch(/box-shadow:/)
     expect(cells.match(/inset[^;]+?var\(--vscode-panel-border/g)).toHaveLength(4)

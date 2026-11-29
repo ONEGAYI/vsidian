@@ -784,6 +784,7 @@ try {
         tableBottom: grid.getBoundingClientRect().bottom - vr.top,
         tailGap: grid.getBoundingClientRect().bottom - hr.bottom,
         transform: header.style.transform,
+        translate: header.style.translate,
         background: getComputedStyle(header).backgroundColor,
         rowBackground: getComputedStyle(header.rows[0]).backgroundColor,
         cellTint: style.backgroundColor,
@@ -843,7 +844,7 @@ try {
     const disabled = await sample(false)
     const enabled = await sample(true)
     check('滚动中关闭即时还原自然位置，重开即时贴顶',
-      !disabled.active && disabled.transform === '' && disabled.topDelta < -100 &&
+      !disabled.active && disabled.translate === '' && disabled.topDelta < -100 &&
         disabled.probe?.active === false && pinned(enabled), JSON.stringify({ disabled, enabled }))
     const repeated = await sample(true)
     check('设置快照关闭不测量，开启或保持开启都只测量一次',
@@ -852,7 +853,7 @@ try {
     await scrollTable('bottom', 20)
     const passed = await sample()
     check('折行长表：表尾滚出后移除冻结和位移',
-      passed.tableBottom < 0 && !passed.active && passed.transform === '', JSON.stringify(passed))
+      passed.tableBottom < 0 && !passed.active && passed.translate === '', JSON.stringify(passed))
 
     await view.evaluate(el => { el.scrollTop = 0 })
     await stickyPage.evaluate(() => window.setRwSettings({ 'editor.readingTableLayout': 'single-line' }))
@@ -951,6 +952,7 @@ try {
       return {
         active: header.classList.contains('vsidian-reading-table-header-stuck'),
         transform: header.style.transform,
+        translate: header.style.translate,
         headerHeight: hr.height,
         viewportHeight: vr.height,
         midHitBody: !!midHit?.closest('tbody'),
@@ -959,7 +961,7 @@ try {
       }
     })
     check('高表头在短视口下不冻结，中段滚动命中表体而非表头',
-      !shortViewport.active && shortViewport.transform === '' &&
+      !shortViewport.active && shortViewport.translate === '' && shortViewport.transform === '' &&
         shortViewport.headerHeight >= shortViewport.viewportHeight - 48 &&
         shortViewport.midHitBody && !shortViewport.midHitHeader &&
         shortViewport.probe?.active === false, JSON.stringify(shortViewport))
@@ -970,6 +972,37 @@ try {
     check('拉高窗口留出可读表体后自动恢复冻结并贴顶',
       pinned(tallViewport) && opaque(tallViewport) && tallViewport.hitIsHeader &&
         tallViewport.probe?.active === true, JSON.stringify(tallViewport))
+
+    // 样式片段兼容性：公开 .vsidian-reading-table thead 上的 transform 在自然/冻结/关闭三态均保留。
+    await stickyPage.setViewportSize({ width: 640, height: 480 })
+    await openTable()
+    await stickyPage.evaluate(() => {
+      const uri = URL.createObjectURL(new Blob(['.vsidian-reading-table thead { transform: translateX(4px); }'], { type: 'text/css' }))
+      window.controller.handleHostMessage({ kind: 'snippets.snapshot', version: 1, snippets: [{ name: 'thead-transform.css', uri }] })
+    })
+    await stickyPage.waitForFunction(() => {
+      const grid = document.querySelector('.vsidian-view-reading table[data-vsidian-table-from]')
+      return !!grid && Math.abs(grid.tHead.getBoundingClientRect().left - grid.tBodies[0].getBoundingClientRect().left - 4) < 0.5
+    })
+    const snippetNaturalState = await sample()
+    const snippetNaturalShiftX = await table.evaluate(grid =>
+      grid.tHead.getBoundingClientRect().left - grid.tBodies[0].getBoundingClientRect().left)
+    await scrollTable('top', 260)
+    const snippetStuck = await sample()
+    const snippetStuckShiftX = await table.evaluate(grid =>
+      grid.tHead.getBoundingClientRect().left - grid.tBodies[0].getBoundingClientRect().left)
+    const snippetDisabled = await sample(false)
+    const snippetDisabledShiftX = await table.evaluate(grid =>
+      grid.tHead.getBoundingClientRect().left - grid.tBodies[0].getBoundingClientRect().left)
+    await stickyPage.evaluate(() => {
+      window.setRwSettings({ 'editor.readingTableStickyHeader': true })
+      window.controller.handleHostMessage({ kind: 'snippets.snapshot', version: 2, snippets: [] })
+    })
+    check('保留 CSS 片段在 thead 上的 transform（自然/冻结/关闭三态横向偏移均保持 4px 且冻结贴顶）',
+      !snippetNaturalState.active && Math.abs(snippetNaturalShiftX - 4) < 0.5 &&
+        pinned(snippetStuck) && Math.abs(snippetStuckShiftX - 4) < 0.5 &&
+        !snippetDisabled.active && Math.abs(snippetDisabledShiftX - 4) < 0.5,
+      JSON.stringify({ snippetNaturalActive: snippetNaturalState.active, snippetNaturalShiftX, snippetStuckShiftX, snippetStuckTop: snippetStuck.topDelta, snippetDisabledShiftX }))
 
     check('冻结表头页面无脚本错误', stickyErrors.length === 0, JSON.stringify(stickyErrors))
     await stickyPage.close()

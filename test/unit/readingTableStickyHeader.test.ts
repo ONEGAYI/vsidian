@@ -71,7 +71,8 @@ function makeTable(block: HTMLElement, hasBodyRows = true) {
   let top = -150
   const tableRect = vi.spyOn(table, 'getBoundingClientRect').mockImplementation(() => box(top - 2, 852))
   const headerRect = vi.spyOn(header, 'getBoundingClientRect').mockImplementation(() => {
-    const offset = Number.parseFloat(header.style.transform.split(',')[1] ?? '') || 0
+    const [, y] = header.style.translate.split(/\s+/)
+    const offset = Number.parseFloat(y ?? '') || 0
     return box(top + offset, 24)
   })
   return { table, header, tableRect, headerRect, setTop: (value: number) => { top = value } }
@@ -79,7 +80,8 @@ function makeTable(block: HTMLElement, hasBodyRows = true) {
 
 function expectStuck(header: HTMLElement, offset: number) {
   expect(header.classList.contains(stuckClass)).toBe(offset > 0)
-  expect(header.style.transform).toBe(offset ? `translate3d(0, ${offset}px, 0)` : '')
+  expect(header.style.translate).toBe(offset ? `0 ${offset}px` : '')
+  expect(header.style.transform).toBe('')
 }
 
 afterEach(() => {
@@ -240,7 +242,8 @@ describe('ReadingTableStickyHeader', () => {
     const header = table.tHead!
     vi.spyOn(table, 'getBoundingClientRect').mockImplementation(() => box(-152, 900))
     vi.spyOn(header, 'getBoundingClientRect').mockImplementation(() => {
-      const offset = Number.parseFloat(header.style.transform.split(',')[1] ?? '') || 0
+      const [, y] = header.style.translate.split(/\s+/)
+      const offset = Number.parseFloat(y ?? '') || 0
       return box(-150 + offset, 220)
     })
 

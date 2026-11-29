@@ -4832,7 +4832,7 @@ body.vsidian-mod-link #app .vsidian-view-reading a:hover {
 :where(#app .vsidian-view-reading table[data-vsidian-table-from] > thead.vsidian-reading-table-header-stuck) {
   position: relative;
   z-index: 1;
-  will-change: transform;
+  will-change: translate;
 }
 
 :where(#app .vsidian-view-reading table[data-vsidian-table-from] > thead.vsidian-reading-table-header-stuck),
