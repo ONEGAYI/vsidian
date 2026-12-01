@@ -15,9 +15,17 @@ Unreleased 段**——发布脚本与契约检查器提取/解析时均跳过 Un
 
 ## Unreleased - 开发中
 
+## 1.13.0 - 2026-12-01
+
+Vsidian 1.13.0 可以把 Obsidian 风格的笔记另存为通用 Markdown，方便在其他编辑器中打开和分享。
+
 ### 新增
 
-- **导出为通用 Markdown**：将当前已保存的 Obsidian 风格 `.md` 笔记另存为 Markdown 副本，转换双链和嵌入，不覆盖原文或已有文件。适用于本地和 Remote SSH 工作区，不需要安装额外组件。
+**导出为通用 Markdown**（[#727](https://github.com/ONEGAYI/vsidian/pull/727)）
+
+- 在编辑器标题栏或命令面板选择「将当前笔记导出为通用 Markdown」，导出已保存的 `.md` 笔记。默认在原笔记旁生成 `<笔记名>.export.md`，不修改原文，也不覆盖已有文件。
+- 转换 Obsidian 双链并展开笔记嵌入，保留附件链接，不另行复制附件。
+- 在 Remote SSH 工作区中，转换和保存均在远端完成，无需安装附加组件。
 
 ## 1.12.1 - 2026-11-29
 
@@ -1273,4 +1281,5 @@ Vsidian 1.0.0：附加组件系统首版落地——声明附加组件身份的�
 1.11.0: https://github.com/ONEGAYI/vsidian/compare/v1.10.1...v1.11.0
 1.12.0: https://github.com/ONEGAYI/vsidian/compare/v1.11.0...v1.12.0
 1.12.1: https://github.com/ONEGAYI/vsidian/compare/v1.12.0...v1.12.1
+1.13.0: https://github.com/ONEGAYI/vsidian/compare/v1.12.1...v1.13.0
 -->
