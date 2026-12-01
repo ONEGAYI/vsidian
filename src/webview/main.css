@@ -1244,6 +1244,11 @@ body.vscode-high-contrast #app .vsidian-quick-actions [data-icon='horizontalRule
   white-space: nowrap;
 }
 
+.vsidian-toolbar .vsidian-pdf-export-menu-separator {
+  margin: 3px 0;
+  border-top: 1px solid var(--vscode-menu-separatorBackground, rgba(128, 128, 128, 0.25));
+}
+
 /* #360 T11 附加组件挂载点（平台容器与面板 chrome 样式归平台；组件按钮
    与面板内容根的内部样式归组件——组件经装载样式表自管。契约条目
    addon-toolbar-slot / addon-panel-dock，见 src/shared/styleContract.ts） */

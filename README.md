@@ -61,7 +61,13 @@
 
 ## 导出笔记
 
-从 Vsidian 将当前已保存的 `.md` 笔记[导出为通用 Markdown](docs/specs/markdown-export.md)，转换双链和嵌入，不改动原文。Remote SSH 会将 Markdown 副本保存到远端。
+### 通用 Markdown 导出
+
+**把带有双链和嵌入的笔记，另存为通用编辑器可读的标准 Markdown。**
+
+- 在编辑器顶栏「导出」菜单（或原生源码视图标题栏、命令面板）选择「将当前笔记导出为通用 Markdown」，导出已保存的 `.md` 笔记；默认在原笔记旁生成 `<笔记名>.export.md`，不改动原文，也不覆盖已有文件。
+- 将 Obsidian 双链转为标准 Markdown 链接并展开笔记嵌入，保留附件链接，不另行复制附件（详见[完整功能说明](https://github.com/ONEGAYI/vsidian/blob/main/docs/features.md#通用-markdown-导出)）。
+- 在 Remote SSH 会话中，转换和保存均在远端直接完成。
 
 ### PDF 导出
 
@@ -127,16 +133,16 @@
 
 ```bash
 git submodule update --init -- vendor/obsidian-export
-npm ci                   # 安装锁定的主项目依赖
+npm ci                        # 安装锁定的主项目依赖
 npm run setup:markdown-export # 安装导出引擎依赖
-npm run compile          # esbuild 构建 + tsc 类型检查
-npm run test:unit        # 单元测试（无 VSCode 宿主依赖）
-npm run test:browser     # Playwright 浏览器回归（首次需 npx playwright install chromium）
-npm run test:integration # 真实 VSCode 宿主集成测试
-npm run release:check    # 打包 VSIX 与发布前检查
+npm run compile               # esbuild 构建 + tsc 类型检查
+npm run test:unit             # 单元测试（无 VSCode 宿主依赖）
+npm run test:browser          # Playwright 浏览器回归（首次需 npx playwright install chromium）
+npm run test:integration      # 真实 VSCode 宿主集成测试
+npm run release:check         # 打包 VSIX 与发布前检查
 ```
 
-已链接共享 `node_modules` 的工作树跳过根目录的 `npm ci`，仍需安装导出引擎依赖。
+如果工作树已链接共享的 `node_modules`，可跳过根目录的 `npm ci`，但仍需执行 `npm run setup:markdown-export` 安装导出引擎依赖。
 
 Windows 上集成测试默认在独立桌面启动真实 VSCode 宿主，不干扰当前桌面；无人值守环境的前台模式与分片运行见 `test/integration/` 各启动器说明。发布流程、包体红线与样式契约门禁的约定见仓库内技能文档（`.agents/skills/release/` 与 `.agents/skills/style-contract/`）。
 

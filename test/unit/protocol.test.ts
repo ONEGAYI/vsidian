@@ -1894,9 +1894,11 @@ describe('设置消息协议（#33）', () => {
   it('接受合法 settings.open 与 settings.get，拒绝携带多余非法形态', () => {
     expect(isWebviewToHost({ kind: 'settings.open' })).toBe(true)
     expect(isWebviewToHost({ kind: 'settings.get' })).toBe(true)
+    expect(isWebviewToHost({ kind: 'markdownExport.currentDocument' })).toBe(true)
     // 方向校验：宿主方向不接受
     expect(isHostToWebview({ kind: 'settings.open' })).toBe(false)
     expect(isHostToWebview({ kind: 'settings.get' })).toBe(false)
+    expect(isHostToWebview({ kind: 'markdownExport.currentDocument' })).toBe(false)
   })
 
   it('接受合法 settings.set（标量键值对，含空对象），拒绝非对象 values 与非标量值', () => {

@@ -242,4 +242,4 @@
 
 ## 通用 Markdown 导出
 
-「将当前笔记导出为通用 Markdown」（`onegayi.vsidian.markdownExport.currentDocument`）登记为双模式只读操作，默认不绑定。设置页可自行分配或清空；标题栏、命令面板和快捷键执行同一宿主命令。它只从磁盘读取已保存的笔记并写入独立副本，不写权威文本或选区。命令面板也可在原生 Markdown 编辑器里执行。参见 [通用 Markdown 导出](markdown-export.md)。
+「将当前笔记导出为通用 Markdown」（`onegayi.vsidian.markdownExport.currentDocument`）登记为双模式只读操作，默认不绑定。设置页可自行分配或清空；编辑器顶栏导出菜单、原生源码编辑器标题栏、命令面板和快捷键执行同一宿主命令。它只从磁盘读取已保存的笔记并写入独立副本，不写权威文本或选区。命令面板也可在原生 Markdown 编辑器里执行。参见 [通用 Markdown 导出](markdown-export.md)。

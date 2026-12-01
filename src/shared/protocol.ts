@@ -2060,12 +2060,10 @@ export type WebviewToHost =
   /** T01（#621）PDF 导出模态状态拉取（装载/重载 ready 回填）：宿主以
    *  pdfExportModal.state 应答（阶段、默认参数与浏览器路径设置回显） */
   | { kind: 'pdfExportModal.get' }
-  /** 编辑器工具栏「导出为 PDF」按钮的下拉菜单入口：按 mode 打开同一导出
-   *  模态的对应模式（currentDocument/selection 复用命令入口的文档与选区
-   *  校验——无活动文档、无有效选区、阅读模式等分态在宿主侧给可见提示并
-   *  不打开模态；batch/merge 不依赖活动文档）。与命令面板四个命令同一实现，
-   *  菜单只是多入口之一（不新增第二套导出语义） */
+  /** 编辑器工具栏「导出」按钮的下拉菜单入口：按 mode 打开 PDF 导出模态 */
   | { kind: 'pdfExport.open'; mode: PdfExportEntryMode }
+  /** 编辑器工具栏「导出」下拉菜单：将当前笔记导出为通用 Markdown（复用同一宿主命令） */
+  | { kind: 'markdownExport.currentDocument' }
   /** T01（#621）发起导出：params 为模态当前参数（宿主 normalize 后使用） */
   | { kind: 'pdfExportModal.run'; params: unknown }
   /** T01（#621）取消进行中的导出任务 */
@@ -4801,6 +4799,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
       return true
     case 'pdfExport.open':
       return isPdfExportEntryMode(v.mode)
+    case 'markdownExport.currentDocument':
+      return true
     case 'pdfExportModal.cancel':
       return true
     case 'pdfExportModal.resume':

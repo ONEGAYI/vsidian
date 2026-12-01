@@ -193,10 +193,10 @@ export interface PanelPort {
   /** #33 打开 Vsidian 设置页（vscode 层注入：createWebviewPanel；设置页
    *  不依赖文档会话，与 link.activate 同为面板级 UI 意图端口） */
   openSettings?(): void
-  /** 工具栏导出按钮的菜单入口（vscode 层注入：与四个导出命令同一执行体
-   *  ——按 mode 校验活动文档/选区后打开对应模态模式）。面板级 UI 意图，
-   *  不依赖会话状态 */
+  /** 工具栏导出按钮的 PDF 菜单入口（vscode 层注入：与四个导出命令同一执行体） */
   openPdfExport?(mode: PdfExportEntryMode): void
+  /** 工具栏导出按钮的通用 Markdown 导出入口（vscode 层注入：与命令面板同一执行体） */
+  exportMarkdown?(): void
   /** #33 设置快照拉取（vscode 层注入：SettingsService.getSnapshot；面板
    *  init 后的 settings.get 以 settings.snapshot 响应） */
   requestSettings?(): SettingsPayload
@@ -855,6 +855,10 @@ export class DocumentSession {
         // 不在会话层重复）。只读交互（导出读固定输入快照，不写源文），
         // 暂停态同样放行，与其他面板级 UI 意图同口径
         panel.port.openPdfExport?.(message.mode)
+        return Promise.resolve()
+      case 'markdownExport.currentDocument':
+        // 工具栏导出菜单：通用 Markdown 导出，复用同一宿主命令（只读磁盘已保存笔记）
+        panel.port.exportMarkdown?.()
         return Promise.resolve()
       case 'settings.get':
         // #33 设置快照拉取：响应权威快照（webview 不持久化设置）

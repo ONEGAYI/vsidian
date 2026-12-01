@@ -1702,7 +1702,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(liveWhen.includes('!activeWebviewPanelId'), `toLive 的 when 应排除 webview panel（内置 Markdown 预览），实际 ${liveWhen}`)
     assert(liveWhen.includes('resourceExtname == .md') && liveWhen.includes('resourceExtname == .markdown'), `toLive 的 when 应限定 .md/.markdown，实际 ${liveWhen}`)
 
-    // 导出是与三态切换独立的操作，只对受支持的 .md 编辑器显示。
+    // 通用 Markdown 导出：Vsidian 编辑器页收敛到 webview 顶栏「导出」下拉菜单，
+    // 外部 editor/title 仅在原生源码编辑器（.md）保留，避免上下两层重复。
     const exportItems = items.filter((i) => i.command === 'onegayi.vsidian.markdownExport.currentDocument')
     assert(exportItems.length === 1, 'editor/title 应恰有一项通用 Markdown 导出')
     assert(exportItems[0]?.group === 'navigation@90', '导出应在 navigation@90 组')
@@ -1710,9 +1711,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
       'vsidianMarkdownExport.canExport',
       '!isInDiffEditor',
       'resourceExtname == .md',
-      `(activeCustomEditorId == ${VIEW_TYPE} || (!activeCustomEditorId && !activeWebviewPanelId))`,
+      '!activeCustomEditorId',
+      '!activeWebviewPanelId',
     ].join(' && ')
-    assert(exportItems[0]?.when === expectedExportWhen, `导出应仅对受支持的 .md 显示，实际 ${exportItems[0]?.when}`)
+    assert(exportItems[0]?.when === expectedExportWhen, `导出应仅对原生 .md 编辑器显示，实际 ${exportItems[0]?.when}`)
   }],
 
   ['默认关联打开 .md 进入 Vsidian 面板（#38 默认编辑器）', async () => {
