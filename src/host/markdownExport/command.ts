@@ -90,14 +90,15 @@ export function registerMarkdownExportCommand(context: vscode.ExtensionContext, 
     return false
   }
 
+  function warnOutsideVault(relativePath?: string): false {
+    return warn('host.markdownExport.outsideVault', { path: relativePath ?? '.' })
+  }
+
   function presentError(error: unknown): false {
     if (error instanceof DocumentRefusal) return warn('host.markdownExport.' + error.code)
-    if ((error instanceof MarkdownExportWorkflowError || error instanceof MarkdownExportEngineError) &&
-      error.code === 'outside-vault') {
-      return warn('host.markdownExport.outsideVault', { path: error.relativePath ?? '.' })
-    }
     if (error instanceof MarkdownExportWorkflowError) {
       if (error.code === 'cancelled') return false
+      if (error.code === 'outside-vault') return warnOutsideVault(error.relativePath)
       return warn({
         'invalid-source': 'host.markdownExport.sourceMissing',
         'unsupported-source': 'host.markdownExport.unsupportedSource',
@@ -105,7 +106,10 @@ export function registerMarkdownExportCommand(context: vscode.ExtensionContext, 
         'output-exists': 'host.markdownExport.destinationExists',
       }[error.code])
     }
-    if (error instanceof MarkdownExportEngineError && error.code === 'cancelled') return false
+    if (error instanceof MarkdownExportEngineError) {
+      if (error.code === 'cancelled') return false
+      if (error.code === 'outside-vault') return warnOutsideVault(error.relativePath)
+    }
     log(error)
     const showLog = t('host.markdownExport.showLog')
     const notice = error instanceof MarkdownExportEngineError && error.code === 'skipped'
