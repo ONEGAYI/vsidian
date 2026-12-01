@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
-import { resolve } from 'node:path'
-import type { ExportEvent, ExportOptions, exportVault as linkedExportVault } from '../../../vendor/obsidian-export/cli-ts/dist/index.js'
+import { basename, dirname, extname, resolve } from 'node:path'
+import { resolveVaultLinkFile } from '../../shared/vaultLink'
+import type { ExportEvent, ExportOptions, WikiTargetResolver, exportVault as linkedExportVault } from '../../../vendor/obsidian-export/cli-ts/dist/index.js'
 
 type ExportVault = typeof linkedExportVault
 type Progress = { completed: number; total: number }
@@ -78,6 +79,35 @@ function singleNoteOptions(input: ExportInput): ExportOptions {
   }
 }
 
+function wikiResolverForVault(rootDir: string, files: readonly string[]): WikiTargetResolver {
+  const isWindowsHost = process.platform === 'win32'
+  const fold = (text: string) => isWindowsHost ? text.toLowerCase() : text
+  const pathKey = (file: string) => fold(resolve(file))
+  const paths = new Map<string, string | null>()
+  const noteNames = new Map<string, string[]>()
+  // 使用导出引擎已经筛选的清单，只注入查找端口；不重复扫描，也不把
+  // 编辑器允许打开的库外绝对路径纳入导出。
+  for (const file of files) {
+    const key = pathKey(file)
+    paths.set(key, paths.has(key) ? null : file)
+    if (fold(extname(file)) !== '.md') continue
+    const name = fold(basename(file))
+    const matches = noteNames.get(name)
+    if (matches) matches.push(file)
+    else noteNames.set(name, [file])
+  }
+  return async (source, file) => {
+    const result = await resolveVaultLinkFile(
+      file, { docDir: dirname(source), rootDir, isWindowsHost, hasWorkspace: true },
+      candidate => paths.get(pathKey(candidate)) ?? null,
+      undefined,
+      name => ({ candidates: noteNames.get(fold(name)) ?? [], complete: true }),
+    )
+    if (result.kind === 'target') return { type: 'found', path: result.fsPath }
+    return { type: result.kind === 'ambiguous' ? 'ambiguous' : 'missing' }
+  }
+}
+
 type FileEvent = Extract<ExportEvent, { type: 'file-done' | 'file-skipped' | 'file-failed' }>
 
 async function exportStagedNote(exportVault: ExportVault, input: ExportInput) {
@@ -128,7 +158,10 @@ async function exportStagedNote(exportVault: ExportVault, input: ExportInput) {
   }
 
   try {
-    await exportVault(singleNoteOptions(input), { emit: observe, signal: input.signal })
+    await exportVault(singleNoteOptions(input), {
+      emit: observe, signal: input.signal,
+      createWikiTargetResolver: files => wikiResolverForVault(input.vaultRoot, files),
+    })
   } catch (error) {
     checkCancelled(input.signal)
     const relativePath = outsideVaultAlias(error)

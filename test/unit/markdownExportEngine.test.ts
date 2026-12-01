@@ -69,6 +69,42 @@ describe('内置 Markdown 导出引擎', () => {
     expect(progress).toEqual([{ completed: 0, total: 1 }, { completed: 1, total: 1 }])
   })
 
+  it('按来源目录解析双链，仅在没有相对命中时补查唯一库内 Markdown 短名', async () => {
+    const box = await sandbox()
+    const root = box.input.vaultRoot
+    const source = join(root, 'notes', 'Start.md')
+    const sameFolder = join(root, 'notes', 'Details.md')
+    const unique = join(root, 'reference', 'Unique.md')
+    const image = join(root, 'notes', 'assets', 'logo.png')
+    const rootImage = join(root, 'root-logo.png')
+    const drawing = join(root, 'notes', 'Drawing.excalidraw.md')
+    const indexedFiles = [
+      source, sameFolder, unique, image, rootImage, drawing, join(root, 'Details.md'),
+      join(root, 'a', 'Duplicate.md'), join(root, 'b', 'Duplicate.md'),
+      join(root, 'reference', 'archive', 'Other.md'),
+    ]
+    const queries = ['Details.md', 'Details', 'Unique', 'Duplicate', 'archive/Other.md',
+      './assets/logo.png', '../root-logo.png', 'logo.png', 'Drawing.excalidraw', join(box.root, 'Outside.md')]
+    await box.install([
+      "const { writeFile } = require('node:fs/promises');",
+      "exports.exportVault = async ({ startAt, destination }, { emit, createWikiTargetResolver }) => {",
+      "  emit({ type: 'start', total: 1 });",
+      "  const locate = createWikiTargetResolver(" + JSON.stringify(indexedFiles) + ");",
+      "  const results = await Promise.all(" + JSON.stringify(queries) + ".map(file => locate(startAt, file)));",
+      "  await writeFile(destination, JSON.stringify(results));",
+      "  emit({ type: 'file-done', path: startAt });",
+      "  emit({ type: 'end', failed: [] });",
+      "};",
+    ].join('\n'))
+    await createMarkdownExportRunner(box.root)({ ...box.input, source })
+    expect(JSON.parse(await readFile(box.input.destination, 'utf8'))).toEqual([
+      { type: 'found', path: sameFolder }, { type: 'found', path: sameFolder },
+      { type: 'found', path: unique }, { type: 'ambiguous' }, { type: 'missing' },
+      { type: 'found', path: image }, { type: 'found', path: rootImage },
+      { type: 'missing' }, { type: 'found', path: drawing }, { type: 'missing' },
+    ])
+  })
+
   it('缺失产物只在运行时报告，并保留载入失败的路径诊断', async () => {
     const box = await sandbox()
     const run = createMarkdownExportRunner(box.root)
