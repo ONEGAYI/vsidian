@@ -6171,8 +6171,8 @@ export class WebviewSyncController {
     this.closePdfExportMenu(true)
   }
 
-  /** 工具栏「导出为 PDF」下拉菜单：四个入口逐项真实 button（role=menuitem），
-   *  点击即发 pdfExport.open 并收起菜单。键盘语义沿快速操作标题菜单的既有
+  /** 工具栏「导出」下拉菜单：四个 PDF 入口 + 分隔线 + 通用 Markdown 导出，
+   *  点击即发对应出站消息并收起菜单。键盘语义沿快速操作标题菜单的既有
    *  形态——ArrowUp/Down 循环、Home/End 跳端、Esc 收起并回焦按钮。 */
   private buildPdfExportMenu(): HTMLElement {
     const menu = document.createElement('div')
@@ -6201,6 +6201,22 @@ export class WebviewSyncController {
       })
       menu.appendChild(el)
     }
+    const sep = document.createElement('div')
+    sep.className = 'vsidian-pdf-export-menu-separator'
+    sep.setAttribute('role', 'separator')
+    menu.appendChild(sep)
+    const mdItem = document.createElement('button')
+    mdItem.type = 'button'
+    mdItem.className = 'vsidian-pdf-export-menu-item'
+    mdItem.setAttribute('role', 'menuitem')
+    mdItem.dataset['exportKind'] = 'markdown'
+    bindLocale(mdItem, 'text', 'markdownExport.menu.currentDocument')
+    mdItem.addEventListener('mousedown', (event) => event.preventDefault())
+    mdItem.addEventListener('click', () => {
+      this.closePdfExportMenu(false)
+      this.bridge.postMessage({ kind: 'markdownExport.currentDocument' })
+    })
+    menu.appendChild(mdItem)
     menu.addEventListener('keydown', (event) => {
       const options = [...menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
       if (options.length === 0) return

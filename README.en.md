@@ -61,7 +61,13 @@ Preview and edit one note from inside another, or export a document with equatio
 
 ## Export notes
 
-[Export the current saved `.md` note as standard Markdown](docs/specs/markdown-export.md) to convert wikilinks and embeds without modifying the original. In Remote SSH sessions, the Markdown copy is saved on the remote machine.
+### Standard Markdown export
+
+**Save a note with wikilinks and embeds as portable Markdown for other editors.**
+
+- Open the **Export** menu in the editor toolbar (or use the source-mode title bar or Command Palette) and choose **Export current note as standard Markdown** to export a saved `.md` note. By default, Vsidian saves `<note>.export.md` beside the original without modifying it or overwriting existing files.
+- Converts Obsidian wikilinks to standard Markdown links, expands embedded notes, and keeps attachment links without copying attachments (see the [feature guide](https://github.com/ONEGAYI/vsidian/blob/main/docs/features.md#通用-markdown-导出) for full rules, in Chinese).
+- In Remote SSH sessions, conversion and saving both run directly on the remote host.
 
 ### PDF export
 
@@ -127,16 +133,16 @@ Now open a `.md` file to enter live preview.
 
 ```bash
 git submodule update --init -- vendor/obsidian-export
-npm ci                   # install pinned project dependencies
+npm ci                        # install pinned project dependencies
 npm run setup:markdown-export # install export engine dependencies
-npm run compile          # bundle with esbuild and type-check with tsc
-npm run test:unit        # unit tests, no VS Code host required
-npm run test:browser     # Playwright (first run: npx playwright install chromium)
-npm run test:integration # integration tests in a VS Code host
-npm run release:check    # package and check the VSIX
+npm run compile               # bundle with esbuild and type-check with tsc
+npm run test:unit             # unit tests, no VS Code host required
+npm run test:browser          # Playwright (first run: npx playwright install chromium)
+npm run test:integration      # integration tests in a VS Code host
+npm run release:check         # package and check the VSIX
 ```
 
-If your worktree links a shared `node_modules` directory, skip the root `npm ci` but still install the export engine dependencies.
+If your worktree links a shared `node_modules` directory, skip the root `npm ci` but still run `npm run setup:markdown-export` to install the export engine dependencies.
 
 On Windows, integration tests launch VS Code on a separate desktop by default. See the launchers under `test/integration/` for foreground and sharded runs. The in-repo skills describe the [release process](https://github.com/ONEGAYI/vsidian/tree/main/.agents/skills/release) and [styling compatibility checks](https://github.com/ONEGAYI/vsidian/tree/main/.agents/skills/style-contract).
 
