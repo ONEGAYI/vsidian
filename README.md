@@ -59,7 +59,11 @@
 - **原生 HTML**：块级与行内 HTML、文档内的 `<style>`、`<details>`、音视频、iframe、SVG 与 MathML 都能在两种视图中渲染，脚本与危险属性会被净化。
 - **frontmatter**：YAML 头显示为属性表，在浮层里增删改属性。
 
-## PDF 导出
+## 导出笔记
+
+从 Vsidian 将当前已保存的 `.md` 笔记[导出为通用 Markdown](docs/specs/markdown-export.md)，转换双链和嵌入，不改动原文。Remote SSH 会将 Markdown 副本保存到远端。
+
+### PDF 导出
 
 **导出之前，先在预览里看到真实的 PDF 页面。**
 
@@ -122,13 +126,17 @@
 ## 从源码构建
 
 ```bash
-npm install              # 安装锁定依赖
+git submodule update --init -- vendor/obsidian-export
+npm ci                   # 安装锁定的主项目依赖
+npm run setup:markdown-export # 安装导出引擎依赖
 npm run compile          # esbuild 构建 + tsc 类型检查
 npm run test:unit        # 单元测试（无 VSCode 宿主依赖）
 npm run test:browser     # Playwright 浏览器回归（首次需 npx playwright install chromium）
 npm run test:integration # 真实 VSCode 宿主集成测试
 npm run release:check    # 打包 VSIX 与发布前检查
 ```
+
+已链接共享 `node_modules` 的工作树跳过根目录的 `npm ci`，仍需安装导出引擎依赖。
 
 Windows 上集成测试默认在独立桌面启动真实 VSCode 宿主，不干扰当前桌面；无人值守环境的前台模式与分片运行见 `test/integration/` 各启动器说明。发布流程、包体红线与样式契约门禁的约定见仓库内技能文档（`.agents/skills/release/` 与 `.agents/skills/style-contract/`）。
 

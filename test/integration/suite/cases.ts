@@ -1665,8 +1665,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
     }).contributes
 
     const items = contributes?.menus?.['editor/title'] ?? []
-    assert(items.length === 3, `editor/title 应恰好三命令各一项，实际 ${items.length} 项`)
-    const byCommand = new Map(items.map((i) => [i.command, i]))
+    const modeItems = items.filter((i) => i.command?.startsWith('onegayi.vsidian.mode.'))
+    assert(modeItems.length === 3, `editor/title 应恰好有三项模式命令，实际 ${modeItems.length} 项`)
+    const byCommand = new Map(modeItems.map((i) => [i.command, i]))
     const iconByCommand = new Map((contributes?.commands ?? []).map((c) => [c.command, c.icon]))
 
     const tri: Array<[command: string, icon: string]> = [
@@ -1676,7 +1677,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     ]
     for (const [command, icon] of tri) {
       assert(
-        items.filter((i) => i.command === command).length === 1,
+        modeItems.filter((i) => i.command === command).length === 1,
         `${command} 在 editor/title 应恰一项`,
       )
       assert(byCommand.get(command)?.group === 'navigation', `${command} 应在 navigation 组，实际 ${byCommand.get(command)?.group}`)
@@ -1700,6 +1701,18 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(liveWhen.includes('!activeCustomEditorId'), `toLive 的 when 应限定非 custom 编辑器（与面板内两命令互斥），实际 ${liveWhen}`)
     assert(liveWhen.includes('!activeWebviewPanelId'), `toLive 的 when 应排除 webview panel（内置 Markdown 预览），实际 ${liveWhen}`)
     assert(liveWhen.includes('resourceExtname == .md') && liveWhen.includes('resourceExtname == .markdown'), `toLive 的 when 应限定 .md/.markdown，实际 ${liveWhen}`)
+
+    // 导出是与三态切换独立的操作，只对受支持的 .md 编辑器显示。
+    const exportItems = items.filter((i) => i.command === 'onegayi.vsidian.markdownExport.currentDocument')
+    assert(exportItems.length === 1, 'editor/title 应恰有一项通用 Markdown 导出')
+    assert(exportItems[0]?.group === 'navigation@90', '导出应在 navigation@90 组')
+    const expectedExportWhen = [
+      'vsidianMarkdownExport.canExport',
+      '!isInDiffEditor',
+      'resourceExtname == .md',
+      `(activeCustomEditorId == ${VIEW_TYPE} || (!activeCustomEditorId && !activeWebviewPanelId))`,
+    ].join(' && ')
+    assert(exportItems[0]?.when === expectedExportWhen, `导出应仅对受支持的 .md 显示，实际 ${exportItems[0]?.when}`)
   }],
 
   ['默认关联打开 .md 进入 Vsidian 面板（#38 默认编辑器）', async () => {

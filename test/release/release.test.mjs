@@ -61,6 +61,8 @@ function makeEntries() {
     { size: 3000, name: 'extension/CHANGELOG.md' },
     { size: 1100, name: 'extension/LICENSE.txt' },
     { size: 101482, name: 'extension/out/extension.js' },
+    { size: 230_000, name: 'extension/out/markdownExportEngine.cjs' },
+    { size: 80_000, name: 'extension/out/markdownExportEngine.LICENSE' },
     // #340 oniguruma WASM（vscode-textmate 引擎运行时资产，esbuild 复制到
     // out/；实测约 456KB，远低于 3MB 单文件警告线）
     { size: 466_610, name: 'extension/out/onig.wasm' },
@@ -385,6 +387,15 @@ test('VSIX 检查：顶层白名单目录内的资产不误伤（out/ 与 media/
   assert.ok(!result.errors.some((e) => e.includes('未知顶层条目')), 'media/ 顶层不应误报')
 })
 
+test('VSIX 检查：Markdown 导出引擎及许可证都必须随包', () => {
+  for (const name of ['markdownExportEngine.cjs', 'markdownExportEngine.LICENSE']) {
+    const result = inspectVsixEntries(makeEntries().filter(entry => !entry.name.endsWith(name)))
+    assert.equal(result.ok, false)
+    assert.ok(result.errors.some(error => error.includes('缺少运行时资产') &&
+      error.toLowerCase().includes(name.toLowerCase())))
+  }
+})
+
 test('VSIX 检查：缺少必需运行时资产报错（大小写不敏感匹配）', () => {
   const entries = makeEntries().map((e) =>
     e.name === 'extension/package.nls.json' ? { ...e, name: 'extension/other.json' } : e,
@@ -403,6 +414,8 @@ test('VSIX 检查：README 大小写形态变化仍被接受', () => {
 test('VSIX 检查：仓库管理与开发文件一律拒绝', () => {
   for (const [name, label] of [
     ['extension/.github/workflows/ci.yml', 'GitHub 平台配置'],
+    ['extension/.gitmodules', '子模块'],
+    ['extension/vendor/obsidian-export/cli-ts/dist/index.js', '子模块'],
     ['extension/out/webview/main.js.map', 'sourcemap'],
     ['extension/README.en.md', '英文 README'],
     ['extension/scripts/release.mjs', '构建脚本'],

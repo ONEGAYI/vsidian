@@ -279,8 +279,11 @@ export const addonT10Cases: Array<[string, () => Promise<void>]> = [
   ['附加组件 T10：统一快捷键管理——绑定/清空/恢复默认沿宿主权威存储、冲突拒绝（#359）', async () => {
     await ensureEnabled()
     const file = 't10-keybindings.md'
+    // 上一面板的注册回执不能证明本面板的命令已齐；先清收件箱再装载。
+    await vscode.commands.executeCommand(`${ADDON_ID}.reset`)
     await resetDocAndOpen(file, '正文\n')
-    await waitRegistrations()
+    const registrations = await waitRegistrations()
+    assert(registrations?.outcomes.greet?.ok === true, '当前面板应完成 greet 注册')
     // 基态：清空本用例涉及的键（防跨用例污染）
     await vscode.commands.executeCommand('onegayi.vsidian._test.resetKeybindings')
 
@@ -308,7 +311,9 @@ export const addonT10Cases: Array<[string, () => Promise<void>]> = [
     // 4) 恢复默认：单键 reset 语义经 set(默认绑定) 表达（宿主侧等价链），
     //    恢复后生效绑定回到 greet 的 ctrl+alt+g——注意 insertStamp 默认未绑定，
     //    此处改用 greet 验证「恢复默认」路径
-    await vscode.commands.executeCommand('onegayi.vsidian._test.setKeybindings', `${ADDON_ID}.greet`, [], false)
+    const cleared = (await vscode.commands.executeCommand('onegayi.vsidian._test.setKeybindings',
+      `${ADDON_ID}.greet`, [], false)) as { ok: boolean }
+    assert(cleared.ok === true, `greet 应支持显式清空（${JSON.stringify(cleared)}）`)
     snapshot = (await vscode.commands.executeCommand('onegayi.vsidian._test.getKeybindings')) as Record<string, string[]>
     assertSameJson(snapshot[`${ADDON_ID}.greet`], [], 'greet 显式清空落存储')
     // 恢复默认 = 移除覆盖键（缺省跟随注册默认——keybindings.reset 单键语义）

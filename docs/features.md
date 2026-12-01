@@ -194,8 +194,10 @@ Vsidian 向附加组件开放：在扩展清单声明附加组件身份的 VSCod
 ## 开发与测试
 
 ```bash
-npm install                     # 安装锁定依赖（版本全部精确锁定）
-npm run compile                 # esbuild 双产物 + tsc 类型检查
+git submodule update --init -- vendor/obsidian-export
+npm ci                          # 安装锁定的主项目依赖
+npm run setup:markdown-export   # 安装导出引擎依赖
+npm run compile                 # esbuild 构建 + tsc 类型检查
 npm run watch                   # esbuild watch
 npm run test:unit               # vitest 与启动器契约测试（无 VSCode 宿主依赖）
 npm run test:browser            # Playwright 原生键盘/IME 表格光标回归（首次需 npx playwright install chromium）
@@ -205,6 +207,8 @@ node test/perf/runPerf.mjs      # 性能档位测量（报告写 docs/perf/data/
 npm run release:check           # 打包 + 发布前包内容与体积检查
 npm run release                 # 以上 + 创建 GitHub Release 并上传 VSIX（需 v<version> 标签）
 ```
+
+已链接共享 `node_modules` 的工作树跳过根目录的 `npm ci`；子模块有独立锁文件，仍需执行 `npm run setup:markdown-export`。
 
 Windows 上两条集成测试路径默认将真实 VSCode 宿主启动在同一交互会话的独立桌面：测试窗口不遮挡当前桌面，宿主非零退出会使启动器失败，启动器会记录宿主 PID、独立桌面可见窗口数并每半秒采样前台 PID。独立桌面创建失败时测试直接失败，不会悄悄改为当前桌面启动。启动器将本次宿主及其子进程放入单独的 Job Object，宿主退出、启动器失败或中断时关闭该组；测试宿主默认限时 15 分钟，超时以非零退出，fixture 工作区由启动器清理。在不支持交互式桌面的环境（例如无人登录的 CI 服务）中，可在专用 Windows 会话内设置 `VSIDIAN_TEST_HOST_MODE=foreground` 显式选择前台模式。
 

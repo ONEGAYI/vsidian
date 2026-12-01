@@ -23,6 +23,7 @@
 //   产物专用——不随包即天然拒绝 PDF JavaScript）与 *_nowasm_fallback.js
 //   （#334 探针口径：wasm 失败降级路径未随包，属待验降级面）；分许可
 //   文件随包（Apache-2.0 的 Foxit/Liberation/OpenJPEG/QCMS/JBIG2 条款）。
+// - Markdown 导出引擎：子模块 TS 库的独立 node18/cjs 产物；宿主仅在导出时加载。
 // - 集成测试入口（仅开发构建）：test/integration/suite/index.ts -> out/test/integration/suite/index.js
 // 类型检查由 `tsc --noEmit`（npm run typecheck / compile）负责，esbuild 只做转译打包。
 //
@@ -32,6 +33,7 @@
 import * as esbuild from 'esbuild'
 import { cp, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
+import { markdownExportBuildTarget, prepareMarkdownExport } from './scripts/buildMarkdownExport.mjs'
 import { pdfBuildTargets } from './scripts/pdfBuildConfig.mjs'
 
 const production = process.argv.includes('--production')
@@ -196,6 +198,7 @@ const targets = [
     minify: production,
     logLevel: 'info',
   },
+  markdownExportBuildTarget(process.cwd(), { production }),
   // PDF.js 双产物（#337）：配置单一事实源在 scripts/pdfBuildConfig.mjs
   //（#346 修复轮 2 提取——浏览器测试侧 ensurePdfArtifacts 消费同一工厂，
   // 相同 outfile 逐字段一致；banner/iife/chrome114 语义注释在彼处）
@@ -432,6 +435,7 @@ if (!production) {
 }
 
 async function main() {
+  await prepareMarkdownExport(process.cwd())
   // 仅清理本构建负责的生成目录，避免开发/生产切换遗留旧散列块进入 VSIX。
   await rm(path.resolve('out/webview/mermaid-chunks'), { recursive: true, force: true })
   const contexts = await Promise.all(targets.map((t) => esbuild.context(t)))

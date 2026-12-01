@@ -41,12 +41,18 @@ jobs:
           # 与 refs/tags（v0.4.0 固定 SHA 等）
           fetch-depth: 0
           fetch-tags: true
+          submodules: true
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            vendor/obsidian-export/cli-ts/package-lock.json
       - name: 安装依赖
-        run: npm ci
+        run: |
+          npm ci
+          npm run setup:markdown-export
       - name: 发布前复验：历史基线与 git 锚定内容一致
         # #135：先证检查器可信（基线未被候选篡改），失败即中止发布
         run: npm run check:stylecontract:baseline

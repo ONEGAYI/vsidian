@@ -10,6 +10,9 @@
 .scratch/**
 scripts/**
 node_modules/**
+# Markdown 导出只发行 out/ 下的引擎 bundle 和法律通知。
+vendor/**
+.gitmodules
 src/**
 test/**
 docs/**
