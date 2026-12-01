@@ -14,19 +14,29 @@ type ExportInput = {
 
 export type MarkdownExportRunner = (input: ExportInput) => Promise<{ warnings: readonly string[] }>
 
-type ErrorCode = 'cancelled' | 'failed' | 'skipped' | 'engine-unavailable'
+type ErrorCode = 'cancelled' | 'failed' | 'skipped' | 'engine-unavailable' | 'outside-vault'
 
 export class MarkdownExportEngineError extends Error {
   readonly code: ErrorCode
+  readonly relativePath?: string
 
-  constructor(code: ErrorCode, message: string, options?: ErrorOptions) {
+  constructor(code: ErrorCode, message: string, options?: ErrorOptions & { relativePath?: string }) {
     super(message, options)
     this.name = 'MarkdownExportEngineError'
     this.code = code
+    this.relativePath = options?.relativePath
   }
 }
 
 const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error)
+
+function outsideVaultAlias(error: unknown): string | undefined {
+  // 宿主和引擎分别打包，不依赖对方的 Error 子类。
+  if (error && typeof error === 'object' && 'code' in error &&
+    error.code === 'VSIDIAN_NOTE_OUTSIDE_VAULT' && 'relativePath' in error && typeof error.relativePath === 'string') {
+    return error.relativePath
+  }
+}
 
 function checkCancelled(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new MarkdownExportEngineError('cancelled', 'Markdown export was cancelled', { cause: signal.reason })
@@ -121,6 +131,12 @@ async function exportStagedNote(exportVault: ExportVault, input: ExportInput) {
     await exportVault(singleNoteOptions(input), { emit: observe, signal: input.signal })
   } catch (error) {
     checkCancelled(input.signal)
+    const relativePath = outsideVaultAlias(error)
+    if (relativePath !== undefined) {
+      throw new MarkdownExportEngineError('outside-vault', 'Bundled engine refused a note outside the vault', {
+        cause: error, relativePath,
+      })
+    }
     throw new MarkdownExportEngineError('failed', errorMessage(error), { cause: error })
   }
   checkCancelled(input.signal)

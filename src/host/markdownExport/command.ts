@@ -92,11 +92,12 @@ export function registerMarkdownExportCommand(context: vscode.ExtensionContext, 
 
   function presentError(error: unknown): false {
     if (error instanceof DocumentRefusal) return warn('host.markdownExport.' + error.code)
+    if ((error instanceof MarkdownExportWorkflowError || error instanceof MarkdownExportEngineError) &&
+      error.code === 'outside-vault') {
+      return warn('host.markdownExport.outsideVault', { path: error.relativePath ?? '.' })
+    }
     if (error instanceof MarkdownExportWorkflowError) {
       if (error.code === 'cancelled') return false
-      if (error.code === 'outside-vault') {
-        return warn('host.markdownExport.outsideVault', { path: error.relativePath ?? '.' })
-      }
       return warn({
         'invalid-source': 'host.markdownExport.sourceMissing',
         'unsupported-source': 'host.markdownExport.unsupportedSource',

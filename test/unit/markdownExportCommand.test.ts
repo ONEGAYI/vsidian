@@ -96,12 +96,13 @@ vi.mock('vscode', () => {
   }
 })
 
-vi.mock('../../src/host/markdownExport/engine', () => ({
-  MarkdownExportEngineError: class extends Error {},
+vi.mock('../../src/host/markdownExport/engine', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/host/markdownExport/engine')>(),
   createMarkdownExportRunner: createRunner,
 }))
 
 import { registerMarkdownExportCommand } from '../../src/host/markdownExport/command'
+import { MarkdownExportEngineError } from '../../src/host/markdownExport/engine'
 import { MarkdownExportWorkflowError } from '../../src/host/markdownExport/workflow'
 import { installLocale } from '../../src/shared/i18n'
 
@@ -353,10 +354,13 @@ describe('registerMarkdownExportCommand', () => {
     expect(state.log).toHaveBeenCalledWith('Unresolved link [[Missing]]')
   })
 
-  it('identifies the vault-side path of a link refused by the filesystem boundary', async () => {
+  it.each([
+    new MarkdownExportWorkflowError('outside-vault', 'Linked.md'),
+    new MarkdownExportEngineError('outside-vault', 'Refused', { relativePath: 'Linked.md' }),
+  ])('identifies the vault-side path of a link refused by %s', async (error) => {
     const { command } = await setup()
     installLocale('test', { 'host.markdownExport.outsideVault': 'Refused {path}' })
-    run.mockRejectedValue(new MarkdownExportWorkflowError('outside-vault', 'Linked.md'))
+    run.mockRejectedValue(error)
     expect(await command()).toBe(false)
     expect(state.warn).toHaveBeenLastCalledWith('Refused Linked.md')
     expect(state.info).not.toHaveBeenCalled()

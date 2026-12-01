@@ -1,5 +1,5 @@
 import { constants, copyFileSync } from 'node:fs'
-import { lstat, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises'
+import { lstat, mkdtemp, realpath, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { isMarkdownFilePath } from '../../shared/pdfExportBatch'
 import type { MarkdownExportRunner } from './engine'
@@ -58,33 +58,6 @@ async function findVaultRoot(source: string, workspaceRoot: string, signal?: Abo
   }
 }
 
-/** 引擎不递归目录链接，但会索引链接到笔记的路径。先核对这些链接的真实归属，
- * 不复制引擎的忽略规则，也不读取任何笔记内容。 */
-async function verifyVaultLinks(vaultRoot: string, signal?: AbortSignal): Promise<void> {
-  const directories = [vaultRoot]
-  while (directories.length) {
-    throwIfCancelled(signal)
-    const directory = directories.pop()!
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
-      throwIfCancelled(signal)
-      const path = join(directory, entry.name)
-      if (entry.isSymbolicLink()) {
-        if (!isMarkdownExportSource(entry.name)) continue
-        const target = await realpath(path).catch(error => {
-          if (isMissingPath(error)) return undefined // 悬空链接没有可读取的目标。
-          throw error
-        })
-        throwIfCancelled(signal)
-        if (target !== undefined && !isWithinRoot(relative(vaultRoot, target))) {
-          throw new MarkdownExportWorkflowError('outside-vault', relative(vaultRoot, path))
-        }
-      } else if (entry.isDirectory()) {
-        directories.push(path)
-      }
-    }
-  }
-}
-
 async function requireNewDestination(destination: string): Promise<void> {
   try {
     await lstat(destination)
@@ -128,7 +101,6 @@ export async function exportSavedMarkdownNote(input: WorkflowInput, run: Markdow
   if (!sourceStat.isFile()) throw new MarkdownExportWorkflowError('invalid-source')
 
   await requireNewDestination(destination)
-  await verifyVaultLinks(canonicalVaultRoot, input.signal)
   throwIfCancelled(input.signal)
   const parent = dirname(destination)
   const staging = await mkdtemp(join(parent, '.vsidian-markdown-export-'))

@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 function paths(root) {
   const upstream = path.join(root, 'vendor', 'obsidian-export')
-  return { upstream, cli: path.join(upstream, 'cli-ts'), out: path.join(root, 'out') }
+  return { upstream, cli: path.join(upstream, 'cli-ts') }
 }
 
 /** 调用子模块自己的锁与构建；默认编译不安装依赖，不接触主工作树的依赖目录。 */
@@ -66,16 +66,25 @@ async function writeEngineLicense(root, vendor, outfile, outputs) {
     const terms = await Promise.all(files.map(file => readFile(path.join(dir, file), 'utf8')))
     sections.push(`${name}@${version} (${license})\n\n${terms.map(term => term.trimEnd()).join('\n\n')}`)
   }
-  await writeFile(path.join(vendor.out, 'markdownExportEngine.LICENSE'), sections.join('\n\n---\n\n') + '\n')
+  await writeFile(path.join(path.dirname(outfile), 'markdownExportEngine.LICENSE'), sections.join('\n\n---\n\n') + '\n')
 }
 
 /** 独立宿主 bundle；库的 CLI、链接检查入口和桌面、Rust 工件均不进包。 */
-export function markdownExportBuildTarget(root, { production }) {
+export function markdownExportBuildTarget(root, { production, outDir = path.join(root, 'out') }) {
   const vendor = paths(root)
-  const outfile = path.join(vendor.out, 'markdownExportEngine.cjs')
+  const outfile = path.join(outDir, 'markdownExportEngine.cjs')
+  const transform = path.join(vendor.cli, 'dist', 'export', 'transform.js')
+  const boundary = fileURLToPath(new URL('../src/host/markdownExport/bundleBoundary.ts', import.meta.url))
   return {
     absWorkingDir: root,
-    stdin: { contents: "export { exportVault } from './dist/index.js'", resolveDir: vendor.cli },
+    stdin: {
+      contents: [
+        'import { exportVault as run } from "./dist/index.js"',
+        `import { withVaultNoteReads } from ${JSON.stringify(boundary)}`,
+        'export const exportVault = (options, runtime) => withVaultNoteReads(options.source, () => run(options, runtime))',
+      ].join('\n'),
+      resolveDir: vendor.cli,
+    },
     outfile,
     bundle: true,
     platform: 'node',
@@ -86,10 +95,21 @@ export function markdownExportBuildTarget(root, { production }) {
     legalComments: 'eof',
     metafile: true,
     plugins: [{
-      name: 'markdown-export-engine-license',
+      name: 'markdown-export-engine',
       setup(build) {
+        // 锁定版本没有注入读取策略的公开参数，只替换 loadNote 所用的导入。
+        // 上游自己的遍历、忽略规则和 Markdown 转换仍原样执行。
+        build.onResolve({ filter: /^node:fs\/promises$/ }, ({ importer }) => {
+          if (importer === transform) return { path: boundary }
+        })
         build.onEnd(result => {
-          if (result.errors.length === 0) return writeEngineLicense(root, vendor, outfile, result.metafile.outputs)
+          if (result.errors.length !== 0) return
+          const inputs = Object.entries(result.metafile.inputs)
+          const noteModule = inputs.find(([file]) => path.resolve(root, file) === transform)?.[1]
+          if (!noteModule?.imports.some(entry => entry.original === 'node:fs/promises' && path.resolve(root, entry.path) === boundary)) {
+            return { errors: [{ text: 'Markdown 导出引擎笔记读取入口已变更，须重新核对库边界接入。' }] }
+          }
+          return writeEngineLicense(root, vendor, outfile, result.metafile.outputs)
         })
       },
     }],

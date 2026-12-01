@@ -111,6 +111,34 @@ describe('内置 Markdown 导出引擎', () => {
     })
   })
 
+  it('识别引擎的结构化库边界拒绝，只带出库内相对路径和原始错误', async () => {
+    const box = await sandbox()
+    const refusal = { code: 'VSIDIAN_NOTE_OUTSIDE_VAULT', relativePath: join('笔记', '别名.md') }
+    await box.install('exports.exportVault = async () => { throw ' + JSON.stringify(refusal) + '; };')
+    const failed = createMarkdownExportRunner(box.root)(box.input)
+
+    await expect(failed).rejects.toBeInstanceOf(MarkdownExportEngineError)
+    await expect(failed).rejects.toMatchObject({
+      code: 'outside-vault',
+      relativePath: refusal.relativePath,
+      cause: refusal,
+    })
+  })
+
+  it('取消优先于迟到的库边界拒绝', async () => {
+    const box = await sandbox()
+    await box.install(
+      "exports.exportVault = async (_options, { emit }) => {\n" +
+      "  emit({ type: 'start', total: 1 });\n" +
+      "  throw { code: 'VSIDIAN_NOTE_OUTSIDE_VAULT', relativePath: 'note.md' };\n" +
+      "};\n",
+    )
+    const controller = new AbortController()
+    await expect(createMarkdownExportRunner(box.root)({
+      ...box.input, signal: controller.signal, onProgress: () => controller.abort(),
+    })).rejects.toMatchObject({ code: 'cancelled' })
+  })
+
   it('库报告文件失败时，即使 Promise 正常结束也不发布成功', async () => {
     const box = await sandbox()
     await box.install(

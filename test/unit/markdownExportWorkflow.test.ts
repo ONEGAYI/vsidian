@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, rmdir, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -33,17 +33,6 @@ async function note() {
 
 const linkDirectory = (target: string, path: string) =>
   symlink(target, path, process.platform === 'win32' ? 'junction' : 'dir')
-
-async function linkWithMarkdownName(target: string, path: string): Promise<void> {
-  try {
-    await symlink(target, path, 'file')
-  } catch (error) {
-    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error
-    // A Windows runner without file-link privileges can still exercise the .md
-    // entry's link resolution using an identical lexical name on a junction.
-    await linkDirectory(dirname(target), path)
-  }
-}
 
 async function writeStagedCopy(input: { destination: string }) {
   await writeFile(input.destination, 'Export')
@@ -106,42 +95,6 @@ describe('exportSavedMarkdownNote', () => {
         relativePath: boundary === 'vault' ? aliasPath : join(basename(input.vaultRoot), aliasPath),
       })
     expect(runner).not.toHaveBeenCalled()
-  })
-
-  it('checks other Markdown link entries in the selected vault before creating staging', async () => {
-    const input = await note()
-    const other = join(input.workspaceRoot, 'Neighbor')
-    await mkdir(other)
-    const target = join(other, 'Note.md')
-    await writeFile(target, '# Fixture')
-    const relativePath = join('Topics', 'Alias.md')
-    await linkWithMarkdownName(target, join(input.vaultRoot, relativePath))
-    const destination = join(input.workspaceRoot, 'not-yet-created', 'Copy.md')
-    const runner = vi.fn()
-
-    await expect(exportSavedMarkdownNote({ ...input, destination }, runner))
-      .rejects.toMatchObject({ code: 'outside-vault', relativePath })
-    expect(runner).not.toHaveBeenCalled()
-  })
-
-  it('allows in-vault and dangling link entries, and does not recurse into linked directories', async () => {
-    const input = await note()
-    await linkWithMarkdownName(input.source, join(input.vaultRoot, 'In-vault.md'))
-    const gone = join(input.vaultRoot, 'Removed')
-    await mkdir(gone)
-    await linkWithMarkdownName(join(gone, 'Missing.md'), join(input.vaultRoot, 'Dangling.md'))
-    await rmdir(gone)
-    const other = join(input.workspaceRoot, 'Neighbor')
-    await mkdir(other)
-    const otherNote = join(other, 'Note.md')
-    await writeFile(otherNote, '# Fixture')
-    await linkWithMarkdownName(otherNote, join(other, 'Alias.md'))
-    await linkDirectory(other, join(input.vaultRoot, 'Linked directory'))
-
-    const runner = vi.fn(writeStagedCopy)
-    await expect(exportSavedMarkdownNote(input, runner)).resolves.toEqual({ warnings: [] })
-    expect(runner).toHaveBeenCalledOnce()
-    expect(await readFile(input.destination, 'utf8')).toBe('Export')
   })
 
   it('supports an explicitly opened linked workspace and preserves its lexical paths', async () => {
