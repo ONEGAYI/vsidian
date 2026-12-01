@@ -20,7 +20,9 @@ const { TestUri, TestFileTab, TestCustomTab, state, run, createRunner } = vi.hoi
   class TestCustomTab {
     constructor(readonly uri: TestUri, readonly viewType = 'onegayi.vsidian.editor') {}
   }
+  type TestTab = { input: TestFileTab | TestCustomTab }
   const state = {
+    otherGroups: [] as { activeTab: TestTab; tabs: TestTab[] }[],
     input: undefined as TestFileTab | TestCustomTab | undefined,
     documents: [] as { uri: TestUri; isDirty: boolean }[],
     workspace: undefined as TestUri | undefined,
@@ -53,9 +55,9 @@ vi.mock('vscode', () => {
   const noop = () => ({ dispose() {} })
   return {
     TabInputText: TestFileTab, TabInputCustom: TestCustomTab,
-    Uri: {
+    Uri: Object.assign(TestUri, {
       joinPath: (uri: InstanceType<typeof TestUri>, ...segments: string[]) => new TestUri(join(uri.fsPath, ...segments), uri.scheme, uri.authority),
-    },
+    }),
     ExtensionKind: { UI: 1, Workspace: 2 },
     ProgressLocation: { Notification: 15 },
     env: { get remoteName() { return state.remoteName } },
@@ -69,6 +71,7 @@ vi.mock('vscode', () => {
     window: {
       tabGroups: {
         get activeTabGroup() { return { activeTab: { input: state.input } } },
+        get all() { return [this.activeTabGroup, ...state.otherGroups] },
         onDidChangeTabGroups: noop,
         onDidChangeTabs: (listener: () => void) => { state.onTabs = listener; return noop() },
       },
@@ -99,6 +102,7 @@ vi.mock('../../src/host/markdownExport/engine', () => ({
 }))
 
 import { registerMarkdownExportCommand } from '../../src/host/markdownExport/command'
+import { MarkdownExportWorkflowError } from '../../src/host/markdownExport/workflow'
 import { installLocale } from '../../src/shared/i18n'
 
 const subscriptions: ExtensionContext['subscriptions'] = []
@@ -106,6 +110,7 @@ const tempDirs: string[] = []
 beforeEach(() => {
   vi.clearAllMocks()
   installLocale('test', {}, { fallback: {} })
+  state.otherGroups = []
   state.trusted = true
   state.remoteName = undefined
   state.warningAction = undefined
@@ -125,11 +130,11 @@ afterEach(async () => {
   for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
-async function setup(options?: { remote?: boolean; sourceScheme?: string; folderScheme?: string; uiHost?: boolean }) {
+async function setup(options?: { remote?: boolean; sourceScheme?: string; folderScheme?: string; uiHost?: boolean; sourceExtension?: '.md' | '.markdown' }) {
   const root = await mkdtemp(join(tmpdir(), 'vsidian-markdown-export-command-'))
   tempDirs.push(root)
   const scheme = options?.sourceScheme ?? 'file'
-  const source = new TestUri(join(root, 'Note.md'), scheme, scheme === 'vscode-remote' ? 'ssh-remote+test' : '')
+  const source = new TestUri(join(root, 'Note' + (options?.sourceExtension ?? '.md')), scheme, scheme === 'vscode-remote' ? 'ssh-remote+test' : '')
   const folderScheme = options?.folderScheme ?? scheme
   const remoteAuthority = folderScheme === 'vscode-remote' ? 'ssh-remote+test' : ''
   const dest = new TestUri(join(root, 'Note.export.md'), folderScheme, remoteAuthority)
@@ -146,12 +151,71 @@ async function setup(options?: { remote?: boolean; sourceScheme?: string; folder
     extensionPath: root, subscriptions,
   } as ExtensionContext, 'onegayi.vsidian.editor')
   expect(state.command).toHaveBeenCalledWith('onegayi.vsidian.markdownExport.currentDocument', expect.any(Function))
-  return { root, source, dest, doc, command: state.command.mock.calls[0]![1] as () => Promise<boolean> }
+  return { root, source, dest, doc, command: state.command.mock.calls[0]![1] as (...args: unknown[]) => Promise<boolean> }
 }
 
 const menuContext = 'vsidianMarkdownExport.canExport'
 
 describe('registerMarkdownExportCommand', () => {
+  it('uses the clicked split group’s active resource rather than the focused group’s note', async () => {
+    const { root, source, dest, command } = await setup()
+    const other = new TestUri(join(root, 'In other group.md'))
+    const otherDest = new TestUri(join(root, 'In other group.export.md'))
+    const tab = { input: new TestCustomTab(other) }
+    state.otherGroups = [{ activeTab: tab, tabs: [tab] }]
+    state.documents.push({ uri: other, isDirty: false })
+    await writeFile(other.fsPath, '[[Other]]')
+    state.pick.mockResolvedValue(otherDest)
+    expect(await command(new TestUri(other.fsPath))).toBe(true)
+    expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ source: other.fsPath }))
+    expect(state.pick).toHaveBeenLastCalledWith(expect.objectContaining({ defaultUri: otherDest }))
+    expect(await readFile(otherDest.fsPath, 'utf8')).toBe('[Link](Link.md)')
+
+    state.pick.mockResolvedValue(dest)
+    expect(await command()).toBe(true)
+    expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ source: source.fsPath }))
+  })
+
+  it('keeps a valid background title action reachable when the focused group is not Markdown', async () => {
+    const { root, source } = await setup()
+    const tab = { input: new TestCustomTab(source) }
+    state.otherGroups = [{ activeTab: tab, tabs: [tab] }]
+    state.input = new TestFileTab(new TestUri(join(root, 'Focused.txt')))
+    state.onTabs?.()
+    expect(state.context).toHaveBeenLastCalledWith('setContext', menuContext, true)
+  })
+
+  it('does not fall back to the focused note for malformed or inactive explicit resources', async () => {
+    const { root, command } = await setup()
+    const other = { input: new TestFileTab(new TestUri(join(root, 'Other active.md'))) }
+    const background = { input: new TestFileTab(new TestUri(join(root, 'Inactive.md'))) }
+    state.otherGroups = [{ activeTab: other, tabs: [other, background] }]
+    for (const resource of [undefined, 'not a Uri', background.input.uri, new TestUri(join(root, 'Closed.md'))]) {
+      expect(await command(resource)).toBe(false)
+    }
+    expect(state.warn).toHaveBeenLastCalledWith('host.markdownExport.noDocument')
+    expect(state.pick).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('does not expose a title action, choose a destination, or claim success for a .markdown source', async () => {
+    const { dest, command } = await setup({ sourceExtension: '.markdown' })
+    expect(await command()).toBe(false)
+    expect(state.context).toHaveBeenLastCalledWith('setContext', menuContext, false)
+    expect(state.warn).toHaveBeenLastCalledWith('host.markdownExport.unsupportedSource')
+    expect(state.pick).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
+    await expect(readFile(dest.fsPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('retains .markdown as a supported destination for a .md source', async () => {
+    const { root, command } = await setup()
+    const dest = new TestUri(join(root, 'Note.export.markdown'))
+    state.pick.mockResolvedValue(dest)
+    expect(await command()).toBe(true)
+    expect(await readFile(dest.fsPath, 'utf8')).toBe('[Link](Link.md)')
+  })
+
   it('exports a saved note from a Vsidian editor; the title context and save picker are ready', async () => {
     const { root, source, dest, command } = await setup()
     expect(state.context).toHaveBeenLastCalledWith('setContext', menuContext, true)
@@ -263,7 +327,7 @@ describe('registerMarkdownExportCommand', () => {
 
 
   it('does not run outside a workspace and does not use command arguments to bypass choosing a target', async () => {
-    const { dest, command } = await setup()
+    const { source, dest, command } = await setup()
     const workspace = state.workspace
     state.workspace = undefined
     expect(await command()).toBe(false)
@@ -271,8 +335,7 @@ describe('registerMarkdownExportCommand', () => {
     expect(state.pick).not.toHaveBeenCalled()
     state.workspace = workspace
     state.pick.mockResolvedValue(undefined)
-    const invoke = command as (argument: InstanceType<typeof TestUri>) => Promise<boolean>
-    expect(await invoke(dest)).toBe(false)
+    expect(await command(source, dest)).toBe(false)
     expect(state.pick).toHaveBeenCalled()
     expect(run).not.toHaveBeenCalled()
   })
@@ -288,5 +351,14 @@ describe('registerMarkdownExportCommand', () => {
       'host.markdownExport.openFile', 'host.markdownExport.showLog')
     expect(state.log).toHaveBeenCalledWith(dest.fsPath)
     expect(state.log).toHaveBeenCalledWith('Unresolved link [[Missing]]')
+  })
+
+  it('identifies the vault-side path of a link refused by the filesystem boundary', async () => {
+    const { command } = await setup()
+    installLocale('test', { 'host.markdownExport.outsideVault': 'Refused {path}' })
+    run.mockRejectedValue(new MarkdownExportWorkflowError('outside-vault', 'Linked.md'))
+    expect(await command()).toBe(false)
+    expect(state.warn).toHaveBeenLastCalledWith('Refused Linked.md')
+    expect(state.info).not.toHaveBeenCalled()
   })
 })

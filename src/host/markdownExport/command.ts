@@ -1,9 +1,9 @@
 import { basename, dirname, relative } from 'node:path'
 import * as vscode from 'vscode'
-import { t } from '../../shared/i18n'
+import { t, type MessageParams } from '../../shared/i18n'
 import { isMarkdownFilePath } from '../../shared/pdfExportBatch'
 import { createMarkdownExportRunner, MarkdownExportEngineError } from './engine'
-import { exportSavedMarkdownNote, MarkdownExportWorkflowError } from './workflow'
+import { exportSavedMarkdownNote, isMarkdownExportSource, MarkdownExportWorkflowError } from './workflow'
 
 const COMMAND = 'onegayi.vsidian.markdownExport.currentDocument'
 const CAN_EXPORT = 'vsidianMarkdownExport.canExport'
@@ -21,11 +21,25 @@ function isWorkspaceFile(uri: vscode.Uri, remoteHost: boolean): boolean {
   return uri.scheme === 'file' || (remoteHost && uri.scheme === 'vscode-remote' && !!uri.authority)
 }
 
-function activeNote(viewType: string, remoteHost: boolean): vscode.Uri | undefined {
-  const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input
+function noteFromTab(tab: vscode.Tab | undefined, viewType: string, remoteHost: boolean): vscode.Uri | undefined {
+  const input = tab?.input
   if (!(input instanceof vscode.TabInputText) &&
     !(input instanceof vscode.TabInputCustom && input.viewType === viewType)) return
   if (isWorkspaceFile(input.uri, remoteHost) && isMarkdownFilePath(input.uri.fsPath)) return input.uri
+}
+
+function requestedNote(args: unknown[], viewType: string, remoteHost: boolean): vscode.Uri | undefined {
+  const groups = vscode.window.tabGroups
+  if (args.length === 0) return noteFromTab(groups.activeTabGroup.activeTab, viewType, remoteHost)
+  // 原生标题栏会传被点组的资源 URI；它不保证先把焦点移到该组。
+  // 只用某组选中的真实 tab 查到的 URI，拒绝无匹配或类型错误的显式输入。
+  const resource = args[0]
+  if (!(resource instanceof vscode.Uri)) return
+  const target = resource.toString()
+  for (const group of groups.all) {
+    const note = noteFromTab(group.activeTab, viewType, remoteHost)
+    if (note?.toString() === target) return note
+  }
 }
 
 function belongsToSameHost(
@@ -56,7 +70,11 @@ export function registerMarkdownExportCommand(context: vscode.ExtensionContext, 
   let output: vscode.OutputChannel | undefined
 
   function syncMenu(): void {
-    void vscode.commands.executeCommand('setContext', CAN_EXPORT, vscode.workspace.isTrusted && !!activeNote(viewType, remoteHost))
+    const canExport = vscode.workspace.isTrusted && vscode.window.tabGroups.all.some(group => {
+      const note = noteFromTab(group.activeTab, viewType, remoteHost)
+      return note !== undefined && isMarkdownExportSource(note.fsPath)
+    })
+    void vscode.commands.executeCommand('setContext', CAN_EXPORT, canExport)
   }
 
   function getLog(): vscode.OutputChannel {
@@ -67,8 +85,8 @@ export function registerMarkdownExportCommand(context: vscode.ExtensionContext, 
     getLog().appendLine(error instanceof Error ? error.stack ?? error.message : String(error))
   }
 
-  function warn(key: string): false {
-    void vscode.window.showWarningMessage(t(key))
+  function warn(key: string, params?: MessageParams): false {
+    void vscode.window.showWarningMessage(t(key, params))
     return false
   }
 
@@ -76,8 +94,12 @@ export function registerMarkdownExportCommand(context: vscode.ExtensionContext, 
     if (error instanceof DocumentRefusal) return warn('host.markdownExport.' + error.code)
     if (error instanceof MarkdownExportWorkflowError) {
       if (error.code === 'cancelled') return false
+      if (error.code === 'outside-vault') {
+        return warn('host.markdownExport.outsideVault', { path: error.relativePath ?? '.' })
+      }
       return warn({
         'invalid-source': 'host.markdownExport.sourceMissing',
+        'unsupported-source': 'host.markdownExport.unsupportedSource',
         'invalid-destination': 'host.markdownExport.invalidDestination',
         'output-exists': 'host.markdownExport.destinationExists',
       }[error.code])
@@ -113,11 +135,12 @@ export function registerMarkdownExportCommand(context: vscode.ExtensionContext, 
     }).then(undefined, log)
   }
 
-  const command = vscode.commands.registerCommand(COMMAND, async (): Promise<boolean> => {
+  const command = vscode.commands.registerCommand(COMMAND, async (...args: unknown[]): Promise<boolean> => {
     if (!vscode.workspace.isTrusted) return warn('host.markdownExport.untrusted')
     if (operation) return warn('host.markdownExport.busy')
-    const source = activeNote(viewType, remoteHost)
+    const source = requestedNote(args, viewType, remoteHost)
     if (!source) return warn('host.markdownExport.noDocument')
+    if (!isMarkdownExportSource(source.fsPath)) return warn('host.markdownExport.unsupportedSource')
     const workspaceRoot = vscode.workspace.getWorkspaceFolder(source)?.uri
     if (!workspaceRoot || !belongsToSameHost(workspaceRoot, source, workspaceRoot, remoteHost)) {
       return warn('host.markdownExport.noWorkspace')
@@ -137,7 +160,7 @@ export function registerMarkdownExportCommand(context: vscode.ExtensionContext, 
         if ((currentDocument() ?? document).isDirty) throw new DocumentRefusal('dirty')
       }
       assertReady()
-      const name = basename(source.fsPath).replace(/\.(?:md|markdown)$/, '') + '.export.md'
+      const name = basename(source.fsPath).replace(/\.md$/, '') + '.export.md'
       const destination = await vscode.window.showSaveDialog({
         title: t(TITLE),
         saveLabel: t('host.markdownExport.saveLabel'),

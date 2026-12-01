@@ -22,8 +22,10 @@ describe('快捷键契约', () => {
       command, title: '%command.markdownExport.currentDocument.title%',
     }))
     expect(manifest.contributes.menus['editor/title']).toContainEqual(expect.objectContaining({
-      command, when: expect.stringContaining('vsidianMarkdownExport.canExport && !isInDiffEditor && (resourceExtname'),
+      command, when: expect.stringContaining('vsidianMarkdownExport.canExport && !isInDiffEditor && resourceExtname == .md'),
     }))
+    expect(manifest.contributes.menus['editor/title'].find((item: { command: string }) =>
+      item.command === command)?.when).not.toContain('resourceExtname == .markdown')
   })
 
   it('跳转到行默认 Ctrl+G，双模式可用并允许改绑或清空', () => {

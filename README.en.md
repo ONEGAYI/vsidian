@@ -61,7 +61,7 @@ Preview and edit one note from inside another, or export a document with equatio
 
 ## Export notes
 
-[Export the current saved note as standard Markdown](docs/specs/markdown-export.md) to convert wikilinks and embeds without modifying the original. In Remote SSH sessions, the Markdown copy is saved on the remote machine.
+[Export the current saved `.md` note as standard Markdown](docs/specs/markdown-export.md) to convert wikilinks and embeds without modifying the original. In Remote SSH sessions, the Markdown copy is saved on the remote machine.
 
 ### PDF export
 
@@ -126,13 +126,17 @@ Now open a `.md` file to enter live preview.
 ## Build from source
 
 ```bash
-npm install              # install pinned dependencies
+git submodule update --init -- vendor/obsidian-export
+npm ci                   # install pinned project dependencies
+npm run setup:markdown-export # install export engine dependencies
 npm run compile          # bundle with esbuild and type-check with tsc
 npm run test:unit        # unit tests, no VS Code host required
 npm run test:browser     # Playwright (first run: npx playwright install chromium)
 npm run test:integration # integration tests in a VS Code host
 npm run release:check    # package and check the VSIX
 ```
+
+If your worktree links a shared `node_modules` directory, skip the root `npm ci` but still install the export engine dependencies.
 
 On Windows, integration tests launch VS Code on a separate desktop by default. See the launchers under `test/integration/` for foreground and sharded runs. The in-repo skills describe the [release process](https://github.com/ONEGAYI/vsidian/tree/main/.agents/skills/release) and [styling compatibility checks](https://github.com/ONEGAYI/vsidian/tree/main/.agents/skills/style-contract).
 
