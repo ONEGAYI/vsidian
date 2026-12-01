@@ -89,6 +89,7 @@ vsidian/
         ├── keybindings.md                        # 快捷键清单与默认值
         ├── live-table-column-width.md            # Live 表格列宽规格
         ├── manual-verification.md                # 人工验证清单
+        ├── markdown-export.md                    # 通用 Markdown 导出规格
         ├── markdown-shortname-links.md           # 短名引用与链接类型规格
         ├── mvp-issues.md                         # MVP GitHub Issue 索引
         ├── mvp.md                                # MVP 规格主文档

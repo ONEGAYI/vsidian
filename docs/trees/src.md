@@ -53,6 +53,10 @@ vsidian/
     │   ├── jiebaTar.ts                   # npm tarball 最小提取器
     │   ├── keybindingService.ts          # 快捷键全局存储服务
     │   ├── linkTarget.ts                 # 宿主侧链接目标分类纯逻辑（#10）
+    │   ├── markdownExport/               # 通用 Markdown 导出宿主
+    │   │   ├── command.ts  # 导出命令与交互
+    │   │   ├── engine.ts   # 内置 TS 引擎适配
+    │   │   └── workflow.ts # 库根选择与独占输出
     │   ├── nativeDiffFallback.ts         # 旧版宿主 Git 对比视图退让
     │   ├── pasteHistoryTracker.ts        # 宿主粘贴阶段历史解释
     │   ├── pdfExport/                    # PDF 导出宿主端链路

@@ -79,6 +79,9 @@ const REQUIRED_EXTENSION = [
   'changelog.md',
   'license', // 实测形态为 LICENSE.txt，前缀匹配兜底
   'out/extension.js',
+  // Markdown 导出宿主按需加载的独立引擎，只发行 bundle 和法律通知。
+  'out/markdownExportEngine.cjs',
+  'out/markdownExportEngine.LICENSE',
   // #340（P3-08）oniguruma WASM（vscode-textmate 引擎的运行时二进制资产，
   // esbuild 复制到 out/；缺失时文本悬停语法层降级纯文本呈现）
   'out/onig.wasm',
@@ -189,6 +192,8 @@ const ALLOWED_OUT_PREFIXES = [
 const FORBIDDEN_PATTERNS = [
   [/^extension\/\.github\//, 'GitHub 平台配置'],
   [/\/\.git(\/|$)/, '.git 目录'],
+  [/^extension\/\.gitmodules$/, 'Git 子模块配置'],
+  [/^extension\/vendor(?:\/|$)/, '子模块制作源'],
   [/node_modules/, 'node_modules'],
   [/^extension\/src\//, 'TypeScript 源码'],
   [/^extension\/test\//, '测试'],

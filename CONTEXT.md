@@ -185,6 +185,8 @@
 
 **PDF 导出**（设计中，2026-10-21 已开票，未实施）：将文档内容按阅读样式排版并生成 PDF 文件。首期同时包含当前文档全文、选区、批量和多文档合并；准备阶段固定各文档与阅读样式，已打开文档和 Markdown 嵌入目标使用未保存内容。使用已安装的 Chrome／Edge 自动生成，默认跟随当前阅读样式；Remote SSH 的文档和资源在远端读取，PDF 在本机生成并保存。与「附件引用」中的 PDF 阅读、嵌入及页码导航是不同功能。见 [PDF 导出规格](docs/specs/pdf-export.md)、[总览 #618](https://github.com/ONEGAYI/vsidian/issues/618)与 [ADR-0021](docs/adr/0021-pdf-export-installed-browser.md)。
 
+**通用 Markdown 导出**：读取当前已保存的笔记，在库上下文中解析双链和嵌入，将转换结果写成新的 Markdown 副本，不改动原文或覆盖已有文件。不同于 PDF 导出，它不捕获未保存内容；Remote SSH 时在远端转换并保存。见 [通用 Markdown 导出规格](docs/specs/markdown-export.md)。
+
 **导出清单**（设计中，2026-10-21 访谈确认）：用户为批量或合并导出选择的 Markdown 文件列表。文件和目录都可加入，目录递归收集 Markdown；用户可在导出模态中增删文件并调整顺序。批量导出逐文件生成 PDF，保留所选目录的相对结构；合并导出按清单顺序生成一份 PDF，可选择每篇另起一页。
 
 ## 已确认的产品边界

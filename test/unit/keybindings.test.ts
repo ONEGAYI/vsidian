@@ -11,6 +11,21 @@ import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 
 describe('快捷键契约', () => {
+  it('通用 Markdown 导出是双模式只读操作，标题栏与命令面板使用同一命令', () => {
+    const command = 'onegayi.vsidian.markdownExport.currentDocument'
+    expect(KEYBINDING_OPERATIONS.find((op) => op.command === command)).toMatchObject({
+      id: 'markdownExportCurrentDocument', mode: 'both', writes: false, defaults: [],
+      titleKey: 'command.markdownExport.currentDocument.title',
+    })
+    const manifest = JSON.parse(readFileSync('package.json', 'utf8'))
+    expect(manifest.contributes.commands).toContainEqual(expect.objectContaining({
+      command, title: '%command.markdownExport.currentDocument.title%',
+    }))
+    expect(manifest.contributes.menus['editor/title']).toContainEqual(expect.objectContaining({
+      command, when: expect.stringContaining('vsidianMarkdownExport.canExport && !isInDiffEditor && (resourceExtname'),
+    }))
+  })
+
   it('跳转到行默认 Ctrl+G，双模式可用并允许改绑或清空', () => {
     expect(getEffectiveBindings({}, 'gotoLine')).toEqual(['ctrl+g'])
     for (const mode of ['live', 'reading'] as const) {

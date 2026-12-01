@@ -239,3 +239,7 @@
 同时补齐：`Alt+↑`/`Alt+↓` 此前是 CM6 内建裸绑定，不经注册表故设置页不可见、不可配。本批次登记为 `moveLineUp`/`moveLineDown` 并纳入接管 keymap（清空后内建不复活）。
 
 **验证**：单测覆盖纯函数计划、接管 keymap 的事实对照（裸 `defaultKeymap` 下 `Ctrl+Enter` 确实插入空行、`Alt+↓` 确实移动当前行）与控制器集成；浏览器套件用真实 Chromium 键盘断言滚动位移（首行相对滚动容器反向平移一个行高）与绘制结果（实际可见行号随视口变化）、光标不动、按键不透传到 window 冒泡层、顶部/底部钳制，以及两组插入的结果、缩进继承、光标落点与清空后不复活。
+
+## 通用 Markdown 导出
+
+「将当前笔记导出为通用 Markdown」（`onegayi.vsidian.markdownExport.currentDocument`）登记为双模式只读操作，默认不绑定。设置页可自行分配或清空；标题栏、命令面板和快捷键执行同一宿主命令。它只从磁盘读取已保存的笔记并写入独立副本，不写权威文本或选区。命令面板也可在原生 Markdown 编辑器里执行。参见 [通用 Markdown 导出](markdown-export.md)。

@@ -59,7 +59,11 @@
 - **原生 HTML**：块级与行内 HTML、文档内的 `<style>`、`<details>`、音视频、iframe、SVG 与 MathML 都能在两种视图中渲染，脚本与危险属性会被净化。
 - **frontmatter**：YAML 头显示为属性表，在浮层里增删改属性。
 
-## PDF 导出
+## 导出笔记
+
+从 Vsidian 将当前已保存的笔记[导出为通用 Markdown](docs/specs/markdown-export.md)，转换双链和嵌入，不改动原文。Remote SSH 会将 Markdown 副本保存到远端。
+
+### PDF 导出
 
 **导出之前，先在预览里看到真实的 PDF 页面。**
 

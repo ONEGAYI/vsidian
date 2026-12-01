@@ -1,0 +1,3 @@
+[submodule "obsidian-export"]
+	path = vendor/obsidian-export
+	url = https://github.com/ONEGAYI/obsidian-export-desktop.git

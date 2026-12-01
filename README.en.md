@@ -59,7 +59,11 @@ Preview and edit one note from inside another, or export a document with equatio
 - **Native HTML**: both views render supported inline and block HTML, including document styles, `<details>`, media, iframes, SVG, and MathML. Scripts and unsafe attributes are removed.
 - **Frontmatter**: view YAML as a property table and add, change, or remove properties in a popover.
 
-## PDF export
+## Export notes
+
+[Export the current saved note as standard Markdown](docs/specs/markdown-export.md) to convert wikilinks and embeds without modifying the original. In Remote SSH sessions, the Markdown copy is saved on the remote machine.
+
+### PDF export
 
 **See the actual PDF pages before you save.**
 

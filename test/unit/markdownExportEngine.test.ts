@@ -1,0 +1,175 @@
+import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { createMarkdownExportRunner, MarkdownExportEngineError } from '../../src/host/markdownExport/engine'
+
+const cleanups: (() => Promise<void>)[] = []
+
+async function sandbox() {
+  const root = await mkdtemp(join(tmpdir(), 'vsidian-md-export-engine-'))
+  const out = join(root, 'out')
+  const engine = join(out, 'markdownExportEngine.cjs')
+  const destination = join(root, 'staged.md')
+  await mkdir(out)
+  cleanups.push(async () => {
+    for (const file of [engine, destination]) await rm(file, { force: true })
+    await rmdir(out)
+    await rmdir(root)
+  })
+  return {
+    root,
+    input: { vaultRoot: join(root, '笔记 库'), source: join(root, '笔记 库', '单篇.md'), destination },
+    install: (code: string) => writeFile(engine, code),
+  }
+}
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0)) await cleanup()
+})
+
+describe('内置 Markdown 导出引擎', () => {
+  it('按需加载构建产物，以 CLI 缺省设置导出一篇并转发进度与警告', async () => {
+    const box = await sandbox()
+    const run = createMarkdownExportRunner(box.root)
+    await box.install(
+      "const { writeFile } = require('node:fs/promises');\n" +
+      "exports.exportVault = async (options, { emit }) => {\n" +
+      "  emit({ type: 'start', total: 1 });\n" +
+      "  await writeFile(options.destination, JSON.stringify({ ...options, diagramBins: [...options.diagramBins] }));\n" +
+      "  emit({ type: 'warning', path: options.startAt, message: '无法解析的链接' });\n" +
+      "  emit({ type: 'file-done', path: options.startAt });\n" +
+      "  emit({ type: 'end', failed: [] });\n" +
+      "};\n",
+    )
+    const progress: { completed: number; total: number }[] = []
+    const result = await run({ ...box.input, onProgress: event => progress.push(event) })
+
+    expect(JSON.parse(await readFile(box.input.destination, 'utf8'))).toEqual({
+      source: box.input.vaultRoot,
+      startAt: box.input.source,
+      destination: box.input.destination,
+      ignoreFile: '.export-ignore',
+      hidden: false,
+      noGit: false,
+      frontmatter: 'auto',
+      skipTags: [],
+      onlyTags: [],
+      noRecursiveEmbeds: false,
+      preserveMtime: false,
+      missingSection: 'skip',
+      comments: 'keep',
+      failFast: false,
+      hardLinebreaks: false,
+      renderers: [],
+      diagramFormat: 'svg',
+      diagramBins: [],
+    })
+    expect(result).toEqual({ warnings: ['无法解析的链接'] })
+    expect(progress).toEqual([{ completed: 0, total: 1 }, { completed: 1, total: 1 }])
+  })
+
+  it('缺失产物只在运行时报告，并保留载入失败的路径诊断', async () => {
+    const box = await sandbox()
+    const run = createMarkdownExportRunner(box.root)
+    const failure = run(box.input)
+    await expect(failure).rejects.toBeInstanceOf(MarkdownExportEngineError)
+    await expect(failure).rejects.toMatchObject({
+      code: 'engine-unavailable',
+      message: expect.stringContaining(join('out', 'markdownExportEngine.cjs')),
+    })
+  })
+
+  it('构建产物缺少库入口时提供可诊断错误', async () => {
+    const box = await sandbox()
+    await box.install('exports.checkVault = async () => {}')
+    await expect(createMarkdownExportRunner(box.root)(box.input)).rejects.toMatchObject({
+      code: 'engine-unavailable',
+      message: expect.stringContaining('Missing exportVault'),
+    })
+  })
+
+  it('文件跳过不算导出成功', async () => {
+    const box = await sandbox()
+    await box.install(
+      "exports.exportVault = async ({ startAt }, { emit }) => {\n" +
+      "  emit({ type: 'start', total: 1 });\n" +
+      "  emit({ type: 'file-skipped', path: startAt });\n" +
+      "  emit({ type: 'end', failed: [] });\n" +
+      "};\n",
+    )
+    await expect(createMarkdownExportRunner(box.root)(box.input)).rejects.toMatchObject({ code: 'skipped' })
+  })
+
+  it('库抛出的失败保留根因，预检错误也不依赖开始事件', async () => {
+    const box = await sandbox()
+    await box.install("exports.exportVault = async () => { throw new Error('找不到笔记库'); };")
+    await expect(createMarkdownExportRunner(box.root)(box.input)).rejects.toMatchObject({
+      code: 'failed',
+      message: '找不到笔记库',
+      cause: { message: '找不到笔记库' },
+    })
+  })
+
+  it('库报告文件失败时，即使 Promise 正常结束也不发布成功', async () => {
+    const box = await sandbox()
+    await box.install(
+      "exports.exportVault = async ({ startAt }, { emit }) => {\n" +
+      "  emit({ type: 'start', total: 1 });\n" +
+      "  emit({ type: 'file-failed', path: startAt, message: '无法解析 frontmatter' });\n" +
+      "  emit({ type: 'end', failed: [startAt] });\n" +
+      "};\n",
+    )
+    await expect(createMarkdownExportRunner(box.root)(box.input)).rejects.toMatchObject({
+      code: 'failed',
+      message: '无法解析 frontmatter',
+    })
+  })
+
+  it.each([
+    ["emit({ type: 'start', total: 2 });", 'single-note export'],
+    ["emit({ type: 'start', total: 1 }); emit({ type: 'file-done', path: startAt + '.other' });", 'requested note'],
+    ["emit({ type: 'start', total: 1 }); emit({ type: 'file-done', path: startAt });", 'did not confirm'],
+    ["emit({ type: 'start', total: 1 }); emit({ type: 'file-done', path: startAt }); emit({ type: 'end', failed: [startAt] });", 'completion did not match'],
+  ])('不将不完整或矛盾的导出事件报告成成功（%s）', async (events, message) => {
+    const box = await sandbox()
+    await box.install('exports.exportVault = async ({ startAt }, { emit }) => { ' + events + ' };')
+    await expect(createMarkdownExportRunner(box.root)(box.input)).rejects.toMatchObject({
+      code: 'failed',
+      message: expect.stringContaining(message),
+    })
+  })
+
+  it('提前取消不尝试加载引擎', async () => {
+    const box = await sandbox()
+    const controller = new AbortController()
+    controller.abort()
+    await expect(createMarkdownExportRunner(box.root)({ ...box.input, signal: controller.signal }))
+      .rejects.toMatchObject({ code: 'cancelled' })
+  })
+
+  it('把 AbortSignal 交给引擎，忽略取消后的结果和进度，并等待库返回', async () => {
+    const box = await sandbox()
+    await box.install(
+      "const { writeFile } = require('node:fs/promises');\n" +
+      "exports.exportVault = async ({ startAt, destination }, { emit, signal }) => {\n" +
+      "  emit({ type: 'start', total: 1 });\n" +
+      "  await writeFile(destination, String(signal?.aborted));\n" +
+      "  emit({ type: 'file-done', path: startAt });\n" +
+      "  emit({ type: 'end', failed: [] });\n" +
+      "};\n",
+    )
+    const controller = new AbortController()
+    const progress: number[] = []
+    await expect(createMarkdownExportRunner(box.root)({
+      ...box.input,
+      signal: controller.signal,
+      onProgress: event => {
+        progress.push(event.completed)
+        controller.abort()
+      },
+    })).rejects.toMatchObject({ code: 'cancelled' })
+    expect(progress).toEqual([0])
+    expect(await readFile(box.input.destination, 'utf8')).toBe('true')
+  })
+})

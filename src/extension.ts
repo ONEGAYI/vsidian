@@ -27,6 +27,7 @@ import { createJiebaWiring } from './host/jiebaResourceWiring'
 import { createEditorGuardWiring } from './host/editorGuardWiring'
 import { createFindOptionsStore } from './host/findOptionsStore'
 import { createAddonWiring, type VsidianAddonExports } from './host/addons/addonWiring'
+import { registerMarkdownExportCommand } from './host/markdownExport/command'
 import { t } from './shared/i18n'
 
 export function activate(context: vscode.ExtensionContext): VsidianAddonExports {
@@ -36,6 +37,7 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
   const settingsService = new SettingsService(context.globalState, PRODUCTION_SETTING_DEFINITIONS)
   // #93 语言装配（宿主路径）：en 包同时登记为运行时回退
   installHostLocale(hostLocale(settingsService.getSnapshot()))
+  registerMarkdownExportCommand(context, VIEW_TYPE)
   const keybindingService = new KeybindingService(context.globalState)
   // #128 CSS 片段：用户级目录 + 逐片段开关的宿主权威服务（globalState 独立
   // key；文件系统/监听经 vscode 层端口注入）。initialScan 在监听者（编辑器

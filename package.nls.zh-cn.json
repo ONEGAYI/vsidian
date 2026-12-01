@@ -58,6 +58,7 @@
   "format.htmlComment": "HTML 注释",
   "command.openStyleReference.title": "打开样式参考",
   "command.exportStyleReference.title": "导出样式参考 JSON",
+  "command.markdownExport.currentDocument.title": "将当前笔记导出为通用 Markdown",
   "command.pdfExport.currentDocument.title": "将当前文档导出为 PDF",
   "command.pdfExport.selection.title": "将当前选区导出为 PDF",
   "command.pdfExport.batch.title": "批量导出 Markdown 为 PDF",
