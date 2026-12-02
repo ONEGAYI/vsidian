@@ -4,6 +4,7 @@ import {
 } from './tableRegion'
 
 const REGION_CLASSES = Object.values(TABLE_REGION_CLASSES)
+const REGION_ACTIVE = 'vsidian-reading-table-region-active'
 
 /** 阅读正文的格区只消费真实 GFM 表格。原生选字继续跟随鼠标，以便拖回首格
  *  或拖出表格时无缝恢复；跨格时暂不绘制原生高亮，松手才移除原生范围。 */
@@ -43,9 +44,14 @@ export class ReadingTableSelection {
   }
 
   private clearPaint(): void {
+    this.selected?.table.classList.remove(REGION_ACTIVE)
+    this.selected = null
+    this.clearCellPaint()
+  }
+
+  private clearCellPaint(): void {
     for (const cell of this.painted) cell.classList.remove(...REGION_CLASSES)
     this.painted = []
-    this.selected = null
   }
 
   private readonly onDown = (event: PointerEvent): void => {
@@ -81,8 +87,10 @@ export class ReadingTableSelection {
     const previous = this.selected?.region
     if (previous && previous.rowFrom === region.rowFrom && previous.rowTo === region.rowTo &&
         previous.columnFrom === region.columnFrom && previous.columnTo === region.columnTo) return
-    this.clearPaint()
+    this.clearCellPaint()
     this.selected = { table, region }
+    // 扩缩矩形时仍是同一张表，不翻转原生选字的抑制状态。
+    if (!previous) table.classList.add(REGION_ACTIVE)
     for (let r = region.rowFrom; r <= region.rowTo; r++) {
       const row = table.rows[r]!
       for (let c = region.columnFrom; c <= region.columnTo; c++) {

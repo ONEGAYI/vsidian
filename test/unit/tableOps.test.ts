@@ -405,6 +405,31 @@ const settle = async (): Promise<void> => {
 }
 
 describe('表格点阵与悬停控件', () => {
+  it('首次绘制与格内键入都将边沿按钮作为完整批次挂载', async () => {
+    const view = makeEditView(TABLE_DOC, TABLE_DOC.indexOf('苹果') + 1)
+    const layer = view.dom.querySelector('.vsidian-table-controls')!
+    const records: MutationRecord[] = []
+    const observer = new MutationObserver(entries => records.push(...entries))
+    observer.observe(layer, { childList: true })
+    const addedCounts = () => [...records.splice(0), ...observer.takeRecords()]
+      .filter(record => record.addedNodes.length > 0)
+      .map(record => record.addedNodes.length)
+    try {
+      // 三行、两列、两个新增入口；同一个 DOM 提交中完整可用。
+      await Promise.resolve()
+      expect(addedCounts()).toEqual([7])
+      const at = view.state.selection.main.head
+      view.dispatch({ changes: { from: at, insert: 'x' }, selection: { anchor: at + 1 }, userEvent: 'input.type' })
+      await Promise.resolve()
+      expect(view.state.doc.toString()).toContain('苹x果')
+      expect(addedCounts()).toEqual([7])
+      expect(layer.children).toHaveLength(7)
+    } finally {
+      observer.disconnect()
+      view.destroy()
+    }
+  })
+
   it('新增带重建按当前边界恢复悬停，边界移开或指针离开后保持隐藏（#446 条目 13）', async () => {
     let right = 100
     const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
