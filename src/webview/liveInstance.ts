@@ -2169,13 +2169,17 @@ export class LiveEditorInstance {
       // classifyAddonEntry 归入栈顶组，见 addonHistoryCoordinator 正向
       // 钉住用例）
       const lastSegment = this.deferredSegments.length > 0 ? this.deferredSegments[this.deferredSegments.length - 1] : undefined
-      const mergeIntoPreviousSegment =
+      const lastOrigin = lastSegment?.origins?.[0]
+      const mergedChanges =
         origins !== undefined && origins.length === 1 && origins[0]!.undo === 'joinPrevious' &&
-        lastSegment?.origins !== undefined && lastSegment.origins.length > 0 &&
-        lastSegment.origins[0]!.addonId === origins[0]!.addonId
-      // SDK 修饰事务（带来源）不并入用户输入段（不同撤回单位）：atomic
-      // 强制开新段；joinPrevious 仅并入「同组队尾 SDK 段」（上方合并判定）
-      if (this.deferredLocal && (segmentBoundary || origins !== undefined) && !mergeIntoPreviousSegment) {
+        lastSegment !== undefined && lastOrigin?.undo === 'atomic' && lastOrigin.addonId === origins[0]!.addonId
+          ? lastSegment.changes.compose(changeSet) : undefined
+      // 抵消时逐笔落地，保留两笔来源与回执，仍由宿主归入同一组。
+      const mergeIntoPreviousSegment = mergedChanges !== undefined && !mergedChanges.empty
+      // SDK 修饰与用户输入是不同撤回单位，双向都不合并；joinPrevious
+      // 仅并入同组队尾 SDK 段（上方合并判定）。
+      const startsNewSegment = segmentBoundary || origins !== undefined || lastSegment?.origins !== undefined
+      if (this.deferredLocal && startsNewSegment && !mergeIntoPreviousSegment) {
         // #153：分段边界落地——本笔开新撤销段（切分点落在字符边界，两段
         // 定义域依次衔接，出站坐标由 sendDeferredLocal 依次映射）
         this.deferredSegments.push({ changes: changeSet, ...(paste ? { paste } : {}), ...(plainPasteFeedback ? { plainPasteFeedback } : {}), ...(origins ? { origins } : {}) })
@@ -2186,13 +2190,9 @@ export class LiveEditorInstance {
           // 并入：来源列表拼接（首项仍为组首 atomic）；变更复合
           this.deferredSegments[last] = {
             ...segment,
-            changes: segment.changes.compose(changeSet),
+            changes: mergedChanges,
             origins: [...segment.origins, ...origins!],
           }
-        } else if (mergeIntoPreviousSegment) {
-          // 队尾段无来源（用户输入段）：joinPrevious 无本地可并入前项——
-          // 逐笔出站（宿主闸门按真实栈顶判定归属）
-          this.deferredSegments.push({ changes: changeSet, ...(origins ? { origins } : {}) })
         } else {
           this.deferredSegments[last] = { ...segment, changes: segment.changes.compose(changeSet) }
         }

@@ -219,7 +219,7 @@ export class AddonHistoryCoordinator {
     if (head === undefined || head.groupId === undefined) {
       return { steps: 0 }
     }
-    return { steps: this.contiguousGroupCount(op) }
+    return { steps: this.contiguousGroupCount(op, head.groupId) }
   }
 
   /** 持久化快照：以当前权威全文指纹为对账锚（保存态 = 指针态——恢复
@@ -327,34 +327,23 @@ export class AddonHistoryCoordinator {
     this.considerCompletion('redo', redone.groupId)
   }
 
-  /** 组未完则补完：剩余 = 指针当前组在作用方向上的连续条目数（被撤/
-   *  重做的那条已由外部完成，指针已越过）；防重入链——上一次补完未落定
-   *  不叠发（其执行期间的外部回流由 F4 吸收/对账处理） */
-  private considerCompletion(op: 'undo' | 'redo', undoneGroupId: string | undefined): void {
-    if (undoneGroupId === undefined) {
-      return // 外来条目：恒单步撤回单位，无补完
-    }
-    const remaining = this.contiguousGroupCount(op)
-    if (remaining <= 0) {
+  /** 只补已被撤销/重做的组，不能从移动后的指针重新选择相邻组。 */
+  private considerCompletion(op: 'undo' | 'redo', groupId: string | undefined): void {
+    const next = op === 'undo' ? this.entries[this.applied - 1] : this.entries[this.applied]
+    if (groupId === undefined || next?.groupId !== groupId) {
       return
     }
-    // F2：计划在执行时点计算（此处即执行前一刻的当前栈状态）
-    this.completionChain = this.completionChain.then(() => this.runCompletion(op, remaining))
+    this.completionChain = this.completionChain.then(() => this.runCompletion(op, groupId))
   }
 
   /** 自驱补完执行（runHistorySteps 串行链；F3 前置检查 + F4 吸收） */
-  private async runCompletion(op: 'undo' | 'redo', steps: number): Promise<void> {
-    if (this.lostFlag || steps <= 0) {
+  private async runCompletion(op: 'undo' | 'redo', groupId: string): Promise<void> {
+    if (this.lostFlag) {
       return
     }
-    // F3 前置检查：下一个将被原生命令作用的条目 === 补完目标（undo 看已
-    // 应用栈顶 / redo 看可重做区底；外部写入若已插入即对象错位——明确
-    // 拒绝并 lost，绝不撤错条目）
-    const expect = op === 'undo' ? this.entries[this.applied - 1] : this.entries[this.applied]
-    if (expect === undefined) {
-      this.markLost(`补完前置检查失败：${op} 方向无目标条目`)
-      return
-    }
+    // F2/F3：执行时重算。其间若同组已被另一次历史操作完成，不再补撤。
+    const steps = this.contiguousGroupCount(op, groupId)
+    if (steps === 0) return
     const startVersion = this.expectedNextVersion - 1
     this.selfDriven = {
       op,
@@ -386,38 +375,13 @@ export class AddonHistoryCoordinator {
     }
   }
 
-  /** 指针起连续同组条目数（undo 向下数已应用栈；redo 向上数可重做区） */
-  private contiguousGroupCount(op: 'undo' | 'redo'): number {
-    if (op === 'undo') {
-      if (this.applied === 0) {
-        return 0
-      }
-      const group = this.entries[this.applied - 1]!.groupId
-      if (group === undefined) {
-        return 1
-      }
-      let count = 0
-      for (let i = this.applied - 1; i >= 0; i--) {
-        if (this.entries[i]!.groupId !== group) {
-          break
-        }
-        count += 1
-      }
-      return count
-    }
-    if (this.applied === this.entries.length) {
-      return 0
-    }
-    const group = this.entries[this.applied]!.groupId
-    if (group === undefined) {
-      return 1
-    }
+  /** 指针起属于指定组的连续条目数。指针落在别组或空栈时为零。 */
+  private contiguousGroupCount(op: 'undo' | 'redo', groupId: string): number {
     let count = 0
-    for (let i = this.applied; i < this.entries.length; i++) {
-      if (this.entries[i]!.groupId !== group) {
-        break
-      }
-      count += 1
+    if (op === 'undo') {
+      for (let i = this.applied - 1; this.entries[i]?.groupId === groupId; i--) count++
+    } else {
+      for (let i = this.applied; this.entries[i]?.groupId === groupId; i++) count++
     }
     return count
   }

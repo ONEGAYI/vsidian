@@ -22,15 +22,18 @@
 //   本组件贡献由宿主 faultRecord 后的 unload 指令整体回收。
 // - 观察者（onChanged）异常：只计数留痕不升级（通知面不是原操作的第二
 //   写入口，T07 通知分离口径保持）。
-// - 提交拒绝（stale-snapshot/conflict 等）：记轨迹，链继续（下一个行为
-//   重新取快照，适用条件重新判断）。
+// - 原子修饰、有本次本地原子前项的并组修饰按链序同步派发；回执独立结算。
+//   无本次原子前项的文本并组仍等待宿主确认归属，保留拒绝与回滚语义。
 // - 快照不可得（实例销毁）：终止整链。
-// - 链在途时新输入不重入：跳过并计数（避免对同一窗口交错修饰）。
+// - 行为链执行中不重入；仅等待原子修饰回执不占用驱动权。
 import type {
   AddonApplyEditsRequest,
   AddonApplyEditsResult,
+  AddonEditorSnapshot,
   AddonSnapshotResult,
 } from '../shared/addonEditApi'
+import { isAddonApplyEditsRequest } from '../shared/addonEditApi'
+import { hasNetTextChange } from '../shared/editOrigin'
 import {
   addonBehaviorExclusiveGroupKey,
   addonBehaviorFullKey,
@@ -64,7 +67,8 @@ export interface AddonBehaviorRuntimePorts {
   /** #407 实例的目标文档 URI（与 views 句柄 targetDocUri 同源；实例不在
    *  注册表时 undefined——该驱动按实例已释放处理，不投观察不调回调） */
   docUriOf(instanceId: string): string | undefined
-  /** 修饰提交（T06 applyEdits 管线；来源身份由本 runtime 注入） */
+  /** 修饰同步派发到本地视图（T06 applyEdits 管线）；Promise 等待宿主回执。
+   * 来源身份由本 runtime 注入。 */
   applyEdit(addonId: string, opId: string, instanceId: string, request: AddonApplyEditsRequest): Promise<AddonApplyEditsResult>
   /** 归因日志（阶段 + 组件 + 原因） */
   log(stage: string, addonId: string, detail: string): void
@@ -81,6 +85,11 @@ interface RegisteredBehavior {
   addonId: string
   generation: number
   registration: AddonBehaviorRegistration
+}
+
+function exclusiveGroupOf(entry: RegisteredBehavior): string | null {
+  const group = entry.registration.exclusiveGroup
+  return group === undefined ? null : addonBehaviorExclusiveGroupKey(entry.addonId, group)
 }
 
 const TRACE_LIMIT = 64
@@ -190,15 +199,16 @@ export class AddonBehaviorRuntime {
       this.counters.drivesSkippedWhileRunning++
       return
     }
+    const pendingReceipts: Promise<void>[] = []
+    let beforeAtomic: number | undefined
+    let hasLocalHistoryAnchor = false
     this.chainRunning = true
     try {
       const handledExclusiveGroups = new Set<string>()
       for (const key of order) {
         const entry = this.behaviors.get(key)
         if (!entry) continue
-        const groupKey = entry.registration.exclusiveGroup !== undefined
-          ? addonBehaviorExclusiveGroupKey(entry.addonId, entry.registration.exclusiveGroup)
-          : null
+        const groupKey = exclusiveGroupOf(entry)
         if (groupKey !== null && handledExclusiveGroups.has(groupKey)) {
           continue
         }
@@ -206,6 +216,12 @@ export class AddonBehaviorRuntime {
         if (!snapshotResult.ok) {
           // 实例销毁：整链终止（后续行为无作用目标）
           break
+        }
+        if (beforeAtomic !== undefined) {
+          // applyEdit 同步派发；文档修订推进才表示有原子文本前项。
+          // 只改选区、不改文本或被本地拒绝的计划不能充当并组锚点。
+          hasLocalHistoryAnchor ||= snapshotResult.snapshot.revision !== beforeAtomic
+          beforeAtomic = undefined
         }
         const context: AddonInputContext = {
           userEvent: input.userEvent,
@@ -234,6 +250,20 @@ export class AddonBehaviorRuntime {
           this.ports.log('behavior-plan-rejected', entry.addonId, `${entry.registration.id}: invalid shape`)
           continue
         }
+        const history = entry.registration.history
+        const request: AddonApplyEditsRequest = {
+          revision: snapshotResult.snapshot.revision,
+          changes: plan.changes,
+          ...(plan.selection !== undefined ? { selection: plan.selection } : {}),
+          ...(history !== undefined ? { history } : {}),
+        }
+        const needsHistoryAck = history === 'joinPrevious' && !hasLocalHistoryAnchor &&
+          isAddonApplyEditsRequest(request) && hasNetTextChange(request.changes)
+        if (needsHistoryAck && pendingReceipts.length > 0) {
+          await Promise.all(pendingReceipts.splice(0))
+          if (!this.isCurrentEditBase(instanceId, docUri, snapshotResult.snapshot)) break
+          if (this.behaviors.get(key) !== entry || this.hostState?.disabled.includes(key)) continue
+        }
         if (groupKey !== null) {
           handledExclusiveGroups.add(groupKey)
         }
@@ -243,32 +273,49 @@ export class AddonBehaviorRuntime {
           continue
         }
         const opId = allocate()
-        const request: AddonApplyEditsRequest = {
-          revision: snapshotResult.snapshot.revision,
-          changes: plan.changes,
-          ...(plan.selection !== undefined ? { selection: plan.selection } : {}),
-          ...(entry.registration.history !== undefined ? { history: entry.registration.history } : {}),
+        if (history !== 'joinPrevious') beforeAtomic = request.revision
+        const confirmation = this.submitPlan(entry, key, opId, instanceId, request)
+        if (needsHistoryAck) {
+          // 宿主可能因无有效历史前项回滚这笔修饰，后续行为需读取回滚后的快照。
+          await confirmation
+        } else {
+          pendingReceipts.push(confirmation)
         }
-        let outcome: 'ok' | string
-        try {
-          const result = await this.ports.applyEdit(entry.addonId, opId, instanceId, request)
-          outcome = result.ok ? 'ok' : result.reason
-          if (!result.ok) {
-            this.counters.submitsRejected++
-            this.ports.log('behavior-submit-rejected', entry.addonId, `${entry.registration.id}: ${result.reason}`)
-          }
-        } catch (err) {
-          outcome = 'error'
-          this.ports.log('behavior-submit-error', entry.addonId, `${entry.registration.id}: ${String(err)}`)
-        }
-        this.trace.push({ behaviorKey: key, opId, outcome })
-        if (this.trace.length > TRACE_LIMIT) {
-          this.trace.shift()
-        }
-        // 拒绝不终止链：下一行为重新取快照、适用条件重新判断
       }
     } finally {
       this.chainRunning = false
+    }
+    if (pendingReceipts.length > 0) await Promise.all(pendingReceipts)
+  }
+
+  private isCurrentEditBase(instanceId: string, docUri: string, snapshot: AddonEditorSnapshot): boolean {
+    if (this.ports.docUriOf(instanceId) !== docUri) return false
+    const current = this.ports.snapshotOf(instanceId)
+    // 回执会推进宿主 version，但只有文档修订或选区变化使已计算的计划失效。
+    return current.ok && current.snapshot.revision === snapshot.revision &&
+      current.snapshot.selections.length === snapshot.selections.length &&
+      current.snapshot.selections.every(({ anchor, head }, i) =>
+        anchor === snapshot.selections[i]!.anchor && head === snapshot.selections[i]!.head)
+  }
+
+  private async submitPlan(
+    entry: RegisteredBehavior, behaviorKey: string, opId: string, instanceId: string, request: AddonApplyEditsRequest,
+  ): Promise<void> {
+    let outcome: string
+    try {
+      const result = await this.ports.applyEdit(entry.addonId, opId, instanceId, request)
+      outcome = result.ok ? 'ok' : result.reason
+      if (!result.ok) {
+        this.counters.submitsRejected++
+        this.ports.log('behavior-submit-rejected', entry.addonId, `${entry.registration.id}: ${result.reason}`)
+      }
+    } catch (err) {
+      outcome = 'error'
+      this.ports.log('behavior-submit-error', entry.addonId, `${entry.registration.id}: ${String(err)}`)
+    }
+    this.trace.push({ behaviorKey, opId, outcome })
+    if (this.trace.length > TRACE_LIMIT) {
+      this.trace.shift()
     }
   }
 

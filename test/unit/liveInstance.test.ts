@@ -390,6 +390,45 @@ describe('T06 SDK 编辑面（#355）：快照/applyEdits/凭据结算', () => {
     expect((await promiseB).ok).toBe(true)
   })
 
+  it('合并笔会净抵消时拆笔写回，保留各自来源并按同组结算', async () => {
+    const sent: WebviewToHost[] = []
+    const { instance } = mountInstance(sent, 'sess-a', 'a')
+    try {
+      instance.view!.dispatch({ changes: { from: 1, insert: 'xy' } })
+      const rawEdit = editRequests(sent)[0]!
+      const added = instance.applyAddonEdit({
+        request: { revision: instance.snapshotForAddon()!.revision, changes: [{ offset: 2, length: 0, text: '-' }] },
+        origins: [{ addonId: 'pub.addon', opId: 'op-add', undo: 'atomic' }],
+      })
+      const removed = instance.applyAddonEdit({
+        request: { revision: instance.snapshotForAddon()!.revision, changes: [{ offset: 2, length: 1, text: '' }] },
+        origins: [{ addonId: 'pub.addon', opId: 'op-remove', undo: 'joinPrevious' }],
+      })
+      expect(editRequests(sent)).toHaveLength(1)
+      instance.handleEditAck({ kind: 'edit.ack', seq: rawEdit.seq, ok: true, version: 2 })
+      expect(editRequests(sent)).toHaveLength(2)
+      const add = editRequests(sent)[1]!
+      expect(add).toMatchObject({
+        changes: [{ offset: 2, length: 0, text: '-' }],
+        origin: { addonId: 'pub.addon', opId: 'op-add', undo: 'atomic' },
+      })
+      instance.handleEditAck({ kind: 'edit.ack', seq: add.seq, ok: true, version: 3 })
+      const remove = editRequests(sent)[2]!
+      expect(remove).toMatchObject({
+        changes: [{ offset: 2, length: 1, text: '' }],
+        origin: { addonId: 'pub.addon', opId: 'op-remove', undo: 'joinPrevious' },
+      })
+      instance.handleEditAck({ kind: 'edit.ack', seq: remove.seq, ok: true, version: 4 })
+      expect(instance.snapshotForAddon()).toMatchObject({ text: 'axy', version: 4 })
+      expect(await Promise.all([added, removed])).toEqual([
+        { ok: true, credential: { opId: 'op-add', version: 3 } },
+        { ok: true, credential: { opId: 'op-remove', version: 4 } },
+      ])
+    } finally {
+      instance.destroy()
+    }
+  })
+
   it('跨组件 joinPrevious 不并入他组段：逐段独立出站（同组件约束）', async () => {
     const sent: WebviewToHost[] = []
     const { instance } = mountInstance(sent, 'sess-a', 'alpha')
@@ -405,6 +444,10 @@ describe('T06 SDK 编辑面（#355）：快照/applyEdits/凭据结算', () => {
     const promiseB = instance.applyAddonEdit({
       request: { revision: revB, changes: [{ offset: 1, length: 0, text: 'B' }] },
       origins: [{ addonId: 'pub.other', opId: 'op-b', undo: 'joinPrevious' }],
+    })
+    const promiseC = instance.applyAddonEdit({
+      request: { revision: instance.snapshotForAddon()!.revision, changes: [{ offset: 2, length: 0, text: 'C' }] },
+      origins: [{ addonId: 'pub.other', opId: 'op-c', undo: 'joinPrevious' }],
     })
     instance.view!.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
     await new Promise((r) => setTimeout(r, 60))
@@ -422,8 +465,63 @@ describe('T06 SDK 编辑面（#355）：快照/applyEdits/凭据结算', () => {
     expect(second).toHaveLength(2)
     expect(second[1]!.origin).toEqual({ addonId: 'pub.other', opId: 'op-b', undo: 'joinPrevious' })
     instance.handleEditAck({ kind: 'edit.ack', seq: second[1]!.seq, ok: true, version: 4 })
+    // B 是跨组件的独立并组请求，不是可带数组 origin 的原子组首。
+    const third = editRequests(sent)[3]!
+    expect(third.origin).toEqual({ addonId: 'pub.other', opId: 'op-c', undo: 'joinPrevious' })
+    instance.handleEditAck({ kind: 'edit.ack', seq: third.seq, ok: true, version: 5 })
     expect((await promiseA).ok).toBe(true)
     expect((await promiseB).ok).toBe(true)
+    expect((await promiseC).ok).toBe(true)
+  })
+
+  it.each(['确认', '拒绝'] as const)('暂缓的原子修饰与随后键入分开写回：宿主%s首笔修饰', async (result) => {
+    const sent: WebviewToHost[] = []
+    const { instance } = mountInstance(sent, 'sess-a', '·')
+    const typeDot = () => instance.view!.dispatch({
+      changes: { from: 1, insert: '·' }, selection: { anchor: 2 }, userEvent: 'input.type',
+    })
+    const convert = (opId: string, length: number, text: string, head: number) => instance.applyAddonEdit({
+      request: {
+        revision: instance.snapshotForAddon()!.revision,
+        changes: [{ offset: 0, length, text }], selection: { anchor: head, head },
+      },
+      origins: [{ addonId: 'pub.addon', opId, undo: 'atomic' }],
+    })
+
+    typeDot()
+    const first = editRequests(sent)[0]!
+    const inline = convert('op-inline', 2, '``', 1)
+    typeDot()
+    const block = convert('op-block', 3, '```\n```', 3)
+    try {
+      expect(editRequests(sent)).toHaveLength(1)
+      instance.handleEditAck({ kind: 'edit.ack', seq: first.seq, ok: true, version: 2 })
+      const inlineEdit = editRequests(sent)[1]!
+      expect(inlineEdit.changes).toEqual([{ offset: 0, length: 2, text: '``' }])
+      expect(inlineEdit.origin).toMatchObject({ opId: 'op-inline', undo: 'atomic' })
+      if (result === '拒绝') {
+        instance.handleEditAck({ kind: 'edit.ack', seq: inlineEdit.seq, ok: false, reason: 'error', version: 2, text: '··' })
+        expect(await inline).toEqual({ ok: false, reason: 'error' })
+        expect(await block).toEqual({ ok: false, reason: 'suspended' })
+        expect(editRequests(sent)).toHaveLength(2)
+        expect(instance.snapshotForAddon()?.text).toBe('```\n```')
+        expect(sent.filter((m) => m.kind === 'conflict.report').at(-1)).toMatchObject({ text: '```\n```' })
+        return
+      }
+      instance.handleEditAck({ kind: 'edit.ack', seq: inlineEdit.seq, ok: true, version: 3 })
+      const rawDot = editRequests(sent)[2]!
+      expect(rawDot.changes).toEqual([{ offset: 1, length: 0, text: '·' }])
+      expect(rawDot.origin).toBeUndefined()
+      instance.handleEditAck({ kind: 'edit.ack', seq: rawDot.seq, ok: true, version: 4 })
+      const blockEdit = editRequests(sent)[3]!
+      expect(blockEdit.changes).toEqual([{ offset: 0, length: 3, text: '```\n```' }])
+      expect(blockEdit.origin).toMatchObject({ opId: 'op-block', undo: 'atomic' })
+      instance.handleEditAck({ kind: 'edit.ack', seq: blockEdit.seq, ok: true, version: 5 })
+      expect(await inline).toMatchObject({ ok: true, credential: { opId: 'op-inline', version: 3 } })
+      expect(await block).toMatchObject({ ok: true, credential: { opId: 'op-block', version: 5 } })
+    } finally {
+      instance.destroy()
+    }
   })
 })
 
