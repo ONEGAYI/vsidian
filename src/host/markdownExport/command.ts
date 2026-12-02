@@ -2,8 +2,9 @@ import { realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import * as vscode from 'vscode'
 import { t, type MessageParams } from '../../shared/i18n'
+import type { MessageKey } from '../../shared/locales/en'
 import { isMarkdownFilePath } from '../../shared/pdfExportBatch'
-import type { AddonExportConverterService } from '../addons/addonExportConverters'
+import type { AddonExportConverterService, AddonExportFaultPhase } from '../addons/addonExportConverters'
 import type { SettingsService } from '../settingsService'
 import {
   createMarkdownExportDirectoryRunner, createMarkdownExportRunner, MarkdownExportEngineError, readMarkdownExportSettings,
@@ -21,8 +22,14 @@ const DIRECTORY_COMMANDS = {
 } as const
 const CAN_EXPORT = 'vsidianMarkdownExport.canExport'
 const TITLE = 'command.markdownExport.currentDocument.title'
+const ADDON_FAULT_PHASE_KEYS: Record<AddonExportFaultPhase, MessageKey> = {
+  matches: 'host.markdownExport.addonFaultPhaseMatches',
+  createSession: 'host.markdownExport.addonFaultPhaseCreateSession',
+  convert: 'host.markdownExport.addonFaultPhaseConvert',
+  dispose: 'host.markdownExport.addonFaultPhaseDispose',
+}
 
-type Refusal = 'untrusted' | 'noWorkspace' | 'dirty'
+type Refusal = 'untrusted' | 'noWorkspace' | 'folderOutsideWorkspace' | 'dirty'
 
 class DocumentRefusal extends Error {
   constructor(readonly code: Refusal) {
@@ -113,7 +120,7 @@ export function registerMarkdownExportCommand(
       return kind === vscode.ColorThemeKind.Dark || kind === vscode.ColorThemeKind.HighContrast ? 'dark' : 'light'
     },
     reportAddonFault: (addon, phase, error) => {
-      getLog().appendLine(t('host.markdownExport.addonFault', { addon, phase }))
+      getLog().appendLine(t('host.markdownExport.addonFault', { addon, phase: t(ADDON_FAULT_PHASE_KEYS[phase]) }))
       log(error)
     },
   }
@@ -168,8 +175,8 @@ export function registerMarkdownExportCommand(
     const showLog = t('host.markdownExport.showLog')
     if (error instanceof MarkdownExportDirectoryFailure) {
       for (const warning of error.result.warnings) log(warning)
-      const { written, skipped, failed } = error.result
-      void vscode.window.showErrorMessage(t('host.markdownExport.directoryFailedFiles', { written, skipped, failed }), showLog)
+      const { skipped, failed } = error.result
+      void vscode.window.showErrorMessage(t('host.markdownExport.directoryFailedFiles', { skipped, failed }), showLog)
         .then(action => { if (action === showLog) getLog().show(true) })
       return false
     }
@@ -338,7 +345,7 @@ export function registerMarkdownExportCommand(
     }
     let source: vscode.Uri | undefined
     if (args.length) {
-      if (!(args[0] instanceof vscode.Uri)) throw new DocumentRefusal('noWorkspace')
+      if (!(args[0] instanceof vscode.Uri)) throw new DocumentRefusal('folderOutsideWorkspace')
       source = args[0]
     } else {
       const defaultUri = roots.find(folder => folder.uri.toString() === preferred)?.uri ?? roots[0].uri
@@ -350,7 +357,7 @@ export function registerMarkdownExportCommand(
     if (!source) return
     const workspaceRoot = vscode.workspace.getWorkspaceFolder(source)?.uri
     if (!workspaceRoot || !belongsToSameHost(source, workspaceRoot, workspaceRoot, remoteHost)) {
-      throw new DocumentRefusal('noWorkspace')
+      throw new DocumentRefusal('folderOutsideWorkspace')
     }
     const vaultRoot = await findVaultRoot(source.fsPath, workspaceRoot.fsPath, signal)
     return { source, workspaceRoot, vaultRoot }
@@ -372,7 +379,7 @@ export function registerMarkdownExportCommand(
           if (controller.signal.aborted) throw new MarkdownExportWorkflowError('cancelled')
           if (!vscode.workspace.isTrusted) throw new DocumentRefusal('untrusted')
           if (vscode.workspace.getWorkspaceFolder(workspaceMember)?.uri.toString() !== workspaceRoot.toString()) {
-            throw new DocumentRefusal('noWorkspace')
+            throw new DocumentRefusal(kind === 'folder' ? 'folderOutsideWorkspace' : 'noWorkspace')
           }
         }
         let acceptedSaved = false
@@ -387,8 +394,9 @@ export function registerMarkdownExportCommand(
           const count = paths.filter(path => containsPath(actualVault, path)).length
           if (count) {
             const proceed = t('host.markdownExport.confirmSavedVersions')
+            const dirtyKey = count === 1 ? 'host.markdownExport.directoryDirtyOne' : 'host.markdownExport.directoryDirty'
             acceptedSaved = await vscode.window.showWarningMessage(
-              t('host.markdownExport.directoryDirty', { count }), { modal: true }, proceed,
+              t(dirtyKey, count === 1 ? undefined : { count }), { modal: true }, proceed,
             ) === proceed
             if (!acceptedSaved) throw new MarkdownExportWorkflowError('cancelled')
           }

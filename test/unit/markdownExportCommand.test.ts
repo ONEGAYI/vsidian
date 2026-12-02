@@ -516,10 +516,10 @@ describe('workspace and folder Markdown export commands', () => {
     state.documents.push({ uri: note, isDirty: true }, { uri: new TestUri(join(root, 'Elsewhere.md')), isDirty: true })
     const dest = await outputFolder()
     state.pickFolder.mockResolvedValue([dest])
-    installLocale('test', { 'host.markdownExport.directoryDirty': 'Dirty documents: {count}' }, { fallback: {} })
+    installLocale('test', { 'host.markdownExport.directoryDirtyOne': 'Dirty document: 1' }, { fallback: {} })
     const command = directoryCommand('folder')
     expect(await command(folder)).toBe(false)
-    expect(state.warn).toHaveBeenCalledExactlyOnceWith('Dirty documents: 1', { modal: true }, 'host.markdownExport.confirmSavedVersions')
+    expect(state.warn).toHaveBeenCalledExactlyOnceWith('Dirty document: 1', { modal: true }, 'host.markdownExport.confirmSavedVersions')
     expect(state.pickFolder).not.toHaveBeenCalled()
     expect(runDirectory).not.toHaveBeenCalled()
     state.warningAction = 'host.markdownExport.confirmSavedVersions'
@@ -541,12 +541,12 @@ describe('workspace and folder Markdown export commands', () => {
     state.documents.push({ uri: note, isDirty: true })
     const dest = await outputFolder()
     state.pickFolder.mockResolvedValue([dest])
-    installLocale('test', { 'host.markdownExport.directoryDirty': 'Dirty documents: {count}' }, { fallback: {} })
+    installLocale('test', { 'host.markdownExport.directoryDirtyOne': 'Dirty document: 1' }, { fallback: {} })
     const command = directoryCommand('folder')
     const selected = new TestUri(join(alias, 'Topics'))
 
     expect(await command(selected)).toBe(false)
-    expect(state.warn).toHaveBeenCalledExactlyOnceWith('Dirty documents: 1', { modal: true }, 'host.markdownExport.confirmSavedVersions')
+    expect(state.warn).toHaveBeenCalledExactlyOnceWith('Dirty document: 1', { modal: true }, 'host.markdownExport.confirmSavedVersions')
     expect(state.pickFolder).not.toHaveBeenCalled()
     expect(runDirectory).not.toHaveBeenCalled()
     state.warningAction = 'host.markdownExport.confirmSavedVersions'
@@ -570,12 +570,42 @@ describe('workspace and folder Markdown export commands', () => {
     await rm(note.fsPath)
     await rmdir(shared)
     state.pickFolder.mockResolvedValue([await outputFolder()])
-    installLocale('test', { 'host.markdownExport.directoryDirty': 'Dirty documents: {count}' }, { fallback: {} })
+    installLocale('test', { 'host.markdownExport.directoryDirtyOne': 'Dirty document: 1' }, { fallback: {} })
 
     expect(await directoryCommand('folder')(folder)).toBe(false)
-    expect(state.warn).toHaveBeenCalledExactlyOnceWith('Dirty documents: 1', { modal: true }, 'host.markdownExport.confirmSavedVersions')
+    expect(state.warn).toHaveBeenCalledExactlyOnceWith('Dirty document: 1', { modal: true }, 'host.markdownExport.confirmSavedVersions')
     expect(state.pickFolder).not.toHaveBeenCalled()
     expect(runDirectory).not.toHaveBeenCalled()
+  })
+
+  it('uses plural dirty confirmation, distinguishes workspace refusal causes, and localizes addon fault phase', async () => {
+    const { root } = await setup()
+    const folder = new TestUri(join(root, 'Topics'))
+    await mkdir(folder.fsPath)
+    state.documents.push(
+      { uri: new TestUri(join(root, 'One.md')), isDirty: true },
+      { uri: new TestUri(join(root, 'Two.md')), isDirty: true },
+    )
+    installLocale('test', {
+      'host.markdownExport.directoryDirty': 'Dirty documents: {count}',
+      'host.markdownExport.addonFault': '{addon} failed while {phase}',
+      'host.markdownExport.addonFaultPhaseCreateSession': 'starting',
+    }, { fallback: {} })
+    expect(await directoryCommand('folder')(folder)).toBe(false)
+    expect(state.warn).toHaveBeenLastCalledWith('Dirty documents: 2', { modal: true }, 'host.markdownExport.confirmSavedVersions')
+
+    expect(await directoryCommand('folder')(new TestUri(join(root, '..', 'Outside')))).toBe(false)
+    expect(state.warn).toHaveBeenLastCalledWith('host.markdownExport.folderOutsideWorkspace')
+
+    state.workspace = undefined
+    expect(await directoryCommand('workspace')()).toBe(false)
+    expect(state.warn).toHaveBeenLastCalledWith('host.markdownExport.directoryNoWorkspace')
+
+    const services = (createRunner.mock.calls.at(-1) as unknown[] | undefined)?.[1] as {
+      reportAddonFault(addon: string, phase: 'createSession', error: unknown): void
+    }
+    services.reportAddonFault('test.addon', 'createSession', new Error('boom'))
+    expect(state.log).toHaveBeenCalledWith('test.addon failed while starting')
   })
 
   it.each([false, true])('offers to open the published folder only on the local host (remote: %s)', async remote => {
