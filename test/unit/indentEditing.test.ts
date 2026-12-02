@@ -289,6 +289,25 @@ describe('Tab 选区多行缩进', () => {
     }
   })
 
+  it.each(['>', '>>'])('父项紧贴 %s 时 Tab 取最小合法入列缩进，Shift+Tab 精确退出', outer => {
+    const parent = `${outer}10. parent\n${outer}`
+    const doc = `${parent}\n${outer} > first\n${outer} > second`
+    const nested = `${parent}\n${outer}     > first\n${outer}     > second`
+    const lifted = `${parent}\n${outer}> first\n${outer}> second`
+    const view = makeEditView(doc, { anchor: doc.indexOf('> first'), head: doc.length })
+    try {
+      pressTab(view)
+      expect(view.state.doc.toString()).toBe(nested)
+      pressTab(view, true)
+      expect(view.state.doc.toString()).toBe(lifted)
+      expect(view.state.selection.main.from).toBe(lifted.indexOf('> first'))
+      pressTab(view)
+      expect(view.state.doc.toString()).toBe(nested)
+    } finally {
+      view.destroy()
+    }
+  })
+
   it.each([
     [
       '保留外层引用、空引用行、引用内列表和更深的引用',

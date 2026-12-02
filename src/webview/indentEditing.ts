@@ -130,8 +130,11 @@ function quotePrefixAlignment(
   })
   const absoluteTarget = dir > 0 ? listContentCol(line.text, mark.to - line.from)
     : countColumn(line.text, MARKDOWN_TAB_SIZE, markStart)
-  // 保留一格分隔符和语法所需缩进（父项也可以使用无空格的外围标记）。
-  gaps.push(Math.max(absoluteTarget - after, 1 + targetColumn))
+  const physicalGap = absoluteTarget - after
+  // 入列时，续行的首格空白会作为引用分隔符被消耗。若父项紧贴 >，
+  // 按正文的物理列落位反而会脱出列表，须使用最小的合法子块缩进。
+  // 退层不再是列表的续行，直接对齐父项标记，允许两个 > 紧贴。
+  gaps.push(dir > 0 ? Math.max(physicalGap, 1 + targetColumn) : physicalGap)
   return gaps
 }
 
@@ -165,7 +168,8 @@ function alignQuoteGaps(line: Line, mark: number, gaps: readonly number[], chang
 function quoteBlockMove(
   state: EditorState, tree: Tree, line: Line, quotePrefix: string, dir: 1 | -1, selected: ReadonlySet<number>,
 ): ContainerMove | null {
-  const path = chainAt(tree, line.from + quotePrefix.lastIndexOf('>'))
+  // 用最后一个标记的右边界；紧贴的 >> 在左边界会命中上一个 QuoteMark。
+  const path = chainAt(tree, line.from + quotePrefix.lastIndexOf('>') + 1)
   let outside = 0
   for (const quote of path) {
     if (quote.name !== 'Blockquote') continue

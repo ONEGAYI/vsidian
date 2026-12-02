@@ -129,6 +129,24 @@ const scenarios = [
     range: [DEEP_QUOTE_IN_ITEM.indexOf('> 引用第一行'), DEEP_QUOTE_IN_ITEM.indexOf('\n\n后续正文')], keys: ['Shift+Tab'],
     text: DEEP_QUOTE_LIFTED, from: DEEP_QUOTE_LIFTED.indexOf('> 引用第一行'), to: DEEP_QUOTE_LIFTED.indexOf('\n\n后续正文'),
   },
+  ...['>', '>>'].flatMap(outer => {
+    const parent = `${outer}10. 项目\n${outer}`
+    const doc = `${parent}\n${outer} > 引用第一行\n${outer} > 引用第二行`
+    const nested = `${parent}\n${outer}     > 引用第一行\n${outer}     > 引用第二行`
+    const lifted = `${parent}\n${outer}> 引用第一行\n${outer}> 引用第二行`
+    const from = text => text.indexOf('> 引用第一行')
+    return [
+      {
+        name: `tab-quote-with-tight-parent-${outer.length}`, doc, range: [from(doc), doc.length],
+        keys: ['Tab', 'Shift+Tab', 'Tab'], text: nested, from: from(nested), to: nested.length,
+        listQuote: `quote-list-indent-tight-parent-${outer.length}`, outerQuoteDepth: outer.length,
+      },
+      {
+        name: `shift-tab-quote-with-tight-parent-${outer.length}`, doc: nested, range: [from(nested), nested.length],
+        keys: ['Shift+Tab'], text: lifted, from: from(lifted), to: lifted.length,
+      },
+    ]
+  }),
   {
     name: 'tab-selection-list-siblings', doc: SIBLINGS,
     range: [SIBLINGS.indexOf('- first'), SIBLINGS.indexOf('- untouched')], keys: ['Tab'],
