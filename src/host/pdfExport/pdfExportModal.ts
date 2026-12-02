@@ -58,6 +58,7 @@ import {
   type PdfBatchResultEntry,
 } from '../../shared/pdfExportBatch'
 import {
+  EXPORT_SETTINGS_SECTION_ID,
   PDF_EXPORT_BOOKMARKS_KEY,
   PDF_EXPORT_BROWSER_PATH_KEY,
   PDF_EXPORT_CUSTOM_HEIGHT_MM_KEY,
@@ -313,7 +314,7 @@ function defaultsFromSettings(snapshot: SettingsPayload): { defaults: PdfExportO
 export function createPdfExportModal(
   context: vscode.ExtensionContext,
   getSettingsSnapshot: () => SettingsPayload,
-  openSettingsCallback: () => void,
+  openSettingsCallback: (section: typeof EXPORT_SETTINGS_SECTION_ID) => void,
   sessionDeps: PdfExportModalSessionDeps,
 ): PdfExportModalHandle {
   let panel: vscode.WebviewPanel | undefined
@@ -1732,7 +1733,7 @@ export function createPdfExportModal(
         job.resolveResourceChoice(true)
         return
       case 'settings.open':
-        openSettingsCallback()
+        openSettingsCallback(EXPORT_SETTINGS_SECTION_ID)
         return
       case '_test.pdfExportModal.report':
         lastPaint = message.paint

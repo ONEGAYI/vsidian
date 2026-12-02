@@ -34,6 +34,7 @@ import * as esbuild from 'esbuild'
 import { cp, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { markdownExportBuildTarget, prepareMarkdownExport } from './scripts/buildMarkdownExport.mjs'
+import { mermaidBuildTargets } from './scripts/mermaidBuildConfig.mjs'
 import { pdfBuildTargets } from './scripts/pdfBuildConfig.mjs'
 
 const production = process.argv.includes('--production')
@@ -166,21 +167,7 @@ const targets = [
     outfile: 'out/webview/pdfExportPage.js',
     ...webviewBase,
   },
-  {
-    // Mermaid 独立产物（#60）：经 ESM 源打包（官方 UMD 的模块作用域下
-    // 全局自赋值会落空抛错，见 mermaidEntry.ts 头注释），入口显式挂
-    // globalThis.mermaid；图类型经 ESM 分块按需加载
-    //（#535 T08：ELK 引擎已随内核 Codex 退役删除，分块机制保留）
-    entryPoints: ['src/webview/mermaidEntry.ts'],
-    ...webviewBase,
-    // 图类型独立动态块：主入口与各图类型按需加载，保持单文件体积红线。
-    outfile: undefined,
-    outdir: 'out/webview',
-    entryNames: 'mermaid',
-    format: 'esm',
-    splitting: true,
-    chunkNames: 'mermaid-chunks/[name]-[hash]',
-  },
+  ...mermaidBuildTargets(process.cwd(), { production }),
   {
     // T08（#628）PDF 导出本机执行端扩展（双 VSIX 分发的第二个包）：
     // ui kind——remote 窗口跑在本机 ext host；浏览器发现/CDP 生成/书签

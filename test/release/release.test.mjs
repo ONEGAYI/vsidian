@@ -73,6 +73,7 @@ function makeEntries() {
     // #60 Mermaid 独立产物（minify 后实测 2,727,077 B 的代表值；低于 3MB
     // 单文件警告线与 4MB 上限）
     { size: 2727077, name: 'extension/out/webview/mermaid.js' },
+    { size: 3500, name: 'extension/out/webview/mermaidExportWorker.js' },
     { size: 12000, name: 'extension/out/webview/mermaid-chunks/flowDiagram-ABCD1234.js' },
     // #337 PDF 双产物（#334 探针 minified 实测代表值：主库约 480KB、
     // worker 约 1.23MB；均低于 3MB 单文件警告线）
@@ -473,6 +474,11 @@ test('VSIX 检查：缺少 mermaid.js 报错（#60 图表渲染器懒加载产�
   const result = inspectVsixEntries(missing, { iconPath: 'media/vsidian-icon-256.png' })
   assert.equal(result.ok, false)
   assert.ok(result.errors.some((e) => e.includes('out/webview/mermaid.js')))
+})
+
+test('VSIX 检查：缺少 Mermaid 导出 Worker 报错', () => {
+  const missing = makeEntries().filter((e) => e.name !== 'extension/out/webview/mermaidExportWorker.js')
+  assert.ok(inspectVsixEntries(missing).errors.some((e) => e.includes('out/webview/mermaidExportWorker.js')))
 })
 
 test('VSIX 检查：解压总体积与单文件双阈值（警告线与失败线）', () => {

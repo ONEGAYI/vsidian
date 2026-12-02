@@ -126,6 +126,55 @@ it('#543 导航代次只在组件启用且相同编辑器代次时有效', () =>
 })
 const SETTINGS_ENTRY = { entry: 'dist/settings.js', css: ['dist/settings.css'], resources: ['dist/assets'] }
 
+it('导出转换注册只在 enable 代次有效；故障暂停组件并由内置转换器接手当前及后续围栏', async () => {
+  const { register, registry, runtime, logs } = harness()
+  const request = {
+    target: { kind: 'code-fence', language: 'MERMAID', info: 'MERMAID', source: 'graph TD; A-->B', notePath: '/vault/a.md' },
+    format: 'svg', theme: 'light',
+  } as const
+  const declaration = {
+    id: 'mermaid', title: 'Mermaid', kind: 'code-fence', languages: ['mermaid'], formats: ['svg'],
+    createSession: () => ({ convert: async () => ({ ok: true, format: 'svg', bytes: new Uint8Array([1]) } as const), dispose() {} }),
+  } as const
+  const restored = {
+    ...declaration,
+    createSession: () => ({ convert: async () => ({ ok: true, format: 'svg', bytes: new Uint8Array([2]) } as const), dispose() {} }),
+  }
+  const contexts: import('../../src/host/addons/addonRegistry').AddonEnableContext[] = []
+  register({
+    enable(context) {
+      contexts.push(context)
+      context.pages.registerEditor(EDITOR_ENTRY)
+      context.exportConverters.register({ ...declaration, createSession() { throw new Error('bad renderer') } })
+    },
+  })
+  expect(contexts[0]?.exportConverters?.register).toBeTypeOf('function')
+  const service = runtime.exportConverters
+  service.registerBuiltinConverter(declaration)
+  const pool = service.createExecutionPool({ signal: new AbortController().signal })
+  try {
+    expect(await pool.convert(request)).toMatchObject({ ok: true, bytes: new Uint8Array([1]) })
+    expect(runtime.runtimeStatus('fixture.demo')).toMatchObject({ enabled: true, runState: 'faulted' })
+    expect(runtime.desiredEditorLoads()).toEqual([])
+    expect(logs).toContain('fault/export-converter/createSession:fixture.demo:Error: bad renderer')
+    expect(await pool.convert(request)).toMatchObject({ ok: true, bytes: new Uint8Array([1]) })
+
+    registry.release('fixture.demo')
+    register({ enable(context) { contexts.push(context); context.exportConverters.register(restored) } })
+    expect(await pool.convert(request)).toMatchObject({ ok: true, bytes: new Uint8Array([2]) })
+    const oldRequest = { ...request, target: { ...request.target, language: 'late' } }
+    const late = { ...declaration, id: 'late', languages: ['late'] }
+    contexts[0]!.exportConverters.register(late)
+    expect(await pool.convert(oldRequest)).toBeUndefined()
+    runtime.setUserEnabled('fixture.demo', false)
+    expect(await pool.convert(request)).toMatchObject({ ok: true, bytes: new Uint8Array([1]) })
+    contexts[1]!.exportConverters.register(late)
+    expect(await pool.convert(oldRequest)).toBeUndefined()
+  } finally {
+    await pool.dispose()
+  }
+})
+
 describe('T02 运行生命周期：注册与两阶段装配', () => {
   it('注册即调 setup（设置页入口 + 定义收集）；默认启用再调 enable（编辑器入口 + onDispose）', () => {
     const h = harness()

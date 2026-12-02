@@ -1,10 +1,10 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, rmdir, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import type { CancellationToken, ExtensionContext, Progress, SaveDialogOptions } from 'vscode'
+import { join, relative, isAbsolute, sep } from 'node:path'
+import { Uri, type CancellationToken, type ExtensionContext, type Progress, type SaveDialogOptions } from 'vscode'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { TestUri, TestFileTab, TestCustomTab, state, run, createRunner } = vi.hoisted(() => {
+const { TestUri, TestFileTab, TestCustomTab, state, run, createRunner, runDirectory, createDirectoryRunner } = vi.hoisted(() => {
   class TestUri {
     constructor(
       readonly fsPath: string,
@@ -24,14 +24,19 @@ const { TestUri, TestFileTab, TestCustomTab, state, run, createRunner } = vi.hoi
   const state = {
     otherGroups: [] as { activeTab: TestTab; tabs: TestTab[] }[],
     input: undefined as TestFileTab | TestCustomTab | undefined,
+    editorUri: undefined as TestUri | undefined,
     documents: [] as { uri: TestUri; isDirty: boolean }[],
     workspace: undefined as TestUri | undefined,
+    extraRoots: [] as TestUri[],
+    settings: {} as Record<string, string | number | boolean>,
     remoteName: undefined as string | undefined,
     trusted: true,
     warningAction: undefined as string | undefined,
     cancel: undefined as (() => void) | undefined,
     onTabs: undefined as (() => void) | undefined,
     pick: vi.fn<(_?: SaveDialogOptions) => Promise<TestUri | undefined>>(),
+    pickFolder: vi.fn<(_?: unknown) => Promise<TestUri[] | undefined>>(),
+    quickPick: vi.fn(),
     open: vi.fn(),
     command: vi.fn(),
     context: vi.fn(),
@@ -48,27 +53,39 @@ const { TestUri, TestFileTab, TestCustomTab, state, run, createRunner } = vi.hoi
     signal?: AbortSignal
     onProgress?(progress: { completed: number; total: number }): void
   }) => Promise<{ warnings: string[] }>>()
-  return { TestUri, TestFileTab, TestCustomTab, state, run, createRunner: vi.fn(() => run) }
+  const runDirectory = vi.fn<(input: { destination: string; startAt: string }) =>
+    Promise<{ total: number; written: number; skipped: number; failed: number; warnings: string[] }>>()
+  return { TestUri, TestFileTab, TestCustomTab, state, run, createRunner: vi.fn(() => run),
+    runDirectory, createDirectoryRunner: vi.fn(() => runDirectory) }
 })
 
 vi.mock('vscode', () => {
   const noop = () => ({ dispose() {} })
+  const folders = () => [state.workspace, ...state.extraRoots].filter(uri => uri !== undefined)
+    .map((uri, i) => ({ uri, name: 'Workspace ' + i, index: i }))
   return {
     TabInputText: TestFileTab, TabInputCustom: TestCustomTab,
     Uri: Object.assign(TestUri, {
+      file: (path: string) => new TestUri(path),
       joinPath: (uri: InstanceType<typeof TestUri>, ...segments: string[]) => new TestUri(join(uri.fsPath, ...segments), uri.scheme, uri.authority),
     }),
     ExtensionKind: { UI: 1, Workspace: 2 },
+    ColorThemeKind: { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 },
     ProgressLocation: { Notification: 15 },
     env: { get remoteName() { return state.remoteName } },
     workspace: {
       get isTrusted() { return state.trusted },
       get textDocuments() { return state.documents },
-      getWorkspaceFolder: () => state.workspace && { uri: state.workspace },
+      get workspaceFolders() { return folders() },
+      getWorkspaceFolder: (uri: InstanceType<typeof TestUri>) => folders().find(folder => {
+        const rel = relative(folder.uri.fsPath, uri.fsPath)
+        return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep)
+      }),
       openTextDocument: state.open,
       onDidGrantWorkspaceTrust: noop,
     },
     window: {
+      get activeTextEditor() { return state.editorUri ? { document: { uri: state.editorUri } } : undefined },
       tabGroups: {
         get activeTabGroup() { return { activeTab: { input: state.input } } },
         get all() { return [this.activeTabGroup, ...state.otherGroups] },
@@ -77,6 +94,9 @@ vi.mock('vscode', () => {
       },
       createOutputChannel: () => ({ appendLine: state.log, show: vi.fn(), ...noop() }),
       showSaveDialog: state.pick,
+      showOpenDialog: state.pickFolder,
+      showQuickPick: state.quickPick,
+      activeColorTheme: { kind: 2 },
       showWarningMessage: state.warn,
       showInformationMessage: state.info,
       showErrorMessage: state.error,
@@ -99,9 +119,12 @@ vi.mock('vscode', () => {
 vi.mock('../../src/host/markdownExport/engine', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/host/markdownExport/engine')>(),
   createMarkdownExportRunner: createRunner,
+  createMarkdownExportDirectoryRunner: createDirectoryRunner,
 }))
 
 import { registerMarkdownExportCommand } from '../../src/host/markdownExport/command'
+import { createMarkdownExportPort } from '../../src/host/textEditorProvider'
+import { AddonExportConverterService } from '../../src/host/addons/addonExportConverters'
 import { MarkdownExportEngineError } from '../../src/host/markdownExport/engine'
 import { MarkdownExportWorkflowError } from '../../src/host/markdownExport/workflow'
 import { installLocale } from '../../src/shared/i18n'
@@ -112,6 +135,9 @@ beforeEach(() => {
   vi.clearAllMocks()
   installLocale('test', {}, { fallback: {} })
   state.otherGroups = []
+  state.extraRoots = []
+  state.editorUri = undefined
+  state.settings = {}
   state.trusted = true
   state.remoteName = undefined
   state.warningAction = undefined
@@ -120,6 +146,12 @@ beforeEach(() => {
   state.error.mockResolvedValue(undefined)
   state.context.mockResolvedValue(undefined)
   state.command.mockReturnValue({ dispose() {} })
+  state.pickFolder.mockResolvedValue(undefined)
+  state.quickPick.mockResolvedValue(undefined)
+  runDirectory.mockImplementation(async input => {
+    await writeFile(join(input.destination, 'Start.md'), 'Directory export')
+    return { total: 1, written: 1, skipped: 0, failed: 0, warnings: [] }
+  })
   run.mockImplementation(async input => {
     input.onProgress?.({ completed: 1, total: 1 })
     await writeFile(input.destination, '[Link](Link.md)')
@@ -150,12 +182,27 @@ async function setup(options?: { remote?: boolean; sourceScheme?: string; folder
   registerMarkdownExportCommand({
     extension: { extensionKind: options?.uiHost ? 1 : 2 },
     extensionPath: root, subscriptions,
-  } as ExtensionContext, 'onegayi.vsidian.editor')
+  } as ExtensionContext, 'onegayi.vsidian.editor', {
+    getSnapshot: () => state.settings,
+  }, new AddonExportConverterService())
   expect(state.command).toHaveBeenCalledWith('onegayi.vsidian.markdownExport.currentDocument', expect.any(Function))
   return { root, source, dest, doc, command: state.command.mock.calls[0]![1] as (...args: unknown[]) => Promise<boolean> }
 }
 
 const menuContext = 'vsidianMarkdownExport.canExport'
+
+it('passes the panel note to note/workspace commands but no arguments to the folder command', () => {
+  const note = Uri.file('/vault/Note.md')
+  const exportMarkdown = createMarkdownExportPort(note)
+  exportMarkdown('currentDocument')
+  exportMarkdown('workspace')
+  exportMarkdown('folder')
+  expect(state.context.mock.calls).toEqual([
+    ['onegayi.vsidian.markdownExport.currentDocument', note],
+    ['onegayi.vsidian.markdownExport.workspace', note],
+    ['onegayi.vsidian.markdownExport.folder'],
+  ])
+})
 
 describe('registerMarkdownExportCommand', () => {
   it('uses the clicked split group’s active resource rather than the focused group’s note', async () => {
@@ -221,7 +268,7 @@ describe('registerMarkdownExportCommand', () => {
     const { root, source, dest, command } = await setup()
     expect(state.context).toHaveBeenLastCalledWith('setContext', menuContext, true)
     expect(await command()).toBe(true)
-    expect(createRunner).toHaveBeenCalledWith(root)
+    expect(createRunner).toHaveBeenCalledWith(root, expect.objectContaining({ converters: expect.any(AddonExportConverterService) }))
     expect(state.pick).toHaveBeenCalledWith(expect.objectContaining({
       defaultUri: dest, title: 'command.markdownExport.currentDocument.title',
     }))
@@ -229,6 +276,20 @@ describe('registerMarkdownExportCommand', () => {
     expect(await readFile(source.fsPath, 'utf8')).toBe('[[Link]]')
     expect(await readFile(dest.fsPath, 'utf8')).toBe('[Link](Link.md)')
     expect(state.progress).toHaveBeenLastCalledWith(expect.objectContaining({ increment: 100 }))
+  })
+
+  it('reads all six saved settings for the captured note', async () => {
+    const { command } = await setup()
+    state.settings = {
+      'markdownExport.comments': 'strip', 'markdownExport.frontmatter': 'never',
+      'markdownExport.convertEmbeddedDrawings': false, 'markdownExport.renderMermaid': true,
+      'markdownExport.diagramFormat': 'png', 'markdownExport.diagramTheme': 'follow',
+    }
+    expect(await command()).toBe(true)
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({
+      settings: { comments: 'strip', frontmatter: 'never', convertEmbeddedDrawings: false, renderMermaid: true,
+        diagramFormat: 'png', diagramTheme: 'follow' },
+    }))
   })
 
   it('captures the native Markdown document even if another tab is activated in the save dialog', async () => {
@@ -364,5 +425,233 @@ describe('registerMarkdownExportCommand', () => {
     expect(await command()).toBe(false)
     expect(state.warn).toHaveBeenLastCalledWith('Refused Linked.md')
     expect(state.info).not.toHaveBeenCalled()
+  })
+})
+
+function directoryCommand(kind: 'workspace' | 'folder'): (...args: unknown[]) => Promise<boolean> {
+  const registered = state.command.mock.calls.find(([id]) => id === 'onegayi.vsidian.markdownExport.' + kind)
+  expect(registered).toBeDefined()
+  return registered![1]
+}
+
+async function outputFolder() {
+  const folder = await mkdtemp(join(tmpdir(), 'vsidian-markdown-export-target-'))
+  tempDirs.push(folder)
+  return new TestUri(folder)
+}
+
+describe('workspace and folder Markdown export commands', () => {
+  it('asks before excluding unsaved changes; only confirmation opens the destination picker', async () => {
+    const { doc, root } = await setup()
+    const command = directoryCommand('workspace')
+    const dest = await outputFolder()
+    state.pickFolder.mockResolvedValue([dest])
+    doc.isDirty = true
+    expect(await command()).toBe(false)
+    expect(state.pickFolder).not.toHaveBeenCalled()
+    expect(runDirectory).not.toHaveBeenCalled()
+    state.warningAction = 'host.markdownExport.confirmSavedVersions'
+    expect(await command()).toBe(true)
+    expect(state.quickPick).not.toHaveBeenCalled()
+    expect(runDirectory).toHaveBeenCalledWith(expect.objectContaining({ startAt: root, vaultRoot: root }))
+    expect(await readFile(join(dest.fsPath, 'Start.md'), 'utf8')).toBe('Directory export')
+    expect(doc.isDirty).toBe(true)
+  })
+
+  it('puts the active document root first in the multi-root picker, and exports the chosen root', async () => {
+    const { root } = await setup()
+    const active = await outputFolder()
+    const dest = await outputFolder()
+    state.extraRoots.push(active)
+    state.input = new TestFileTab(new TestUri(join(active.fsPath, 'Active.md')))
+    state.pickFolder.mockResolvedValue([dest])
+    state.quickPick.mockImplementation(async (items: { uri: InstanceType<typeof TestUri>; description?: string }[]) => {
+      expect(items.map(item => item.uri.fsPath)).toEqual([active.fsPath, root])
+      expect(items[0].description).toBe('host.markdownExport.activeWorkspace')
+      return items[1]
+    })
+    expect(await directoryCommand('workspace')()).toBe(true)
+    expect(runDirectory).toHaveBeenCalledWith(expect.objectContaining({ startAt: root }))
+  })
+
+  it.each(['active tab', 'command URI', 'active text editor'] as const)(
+    'exports only the nested vault of the captured workspace invocation (%s)', async origin => {
+      const { root, source } = await setup()
+      const other = await outputFolder()
+      const dest = await outputFolder()
+      state.extraRoots.push(other)
+      const vault = join(root, 'subvault')
+      const topics = join(vault, 'topics')
+      const active = new TestUri(join(topics, 'Active.md'))
+      await mkdir(join(vault, '.obsidian'), { recursive: true })
+      await mkdir(topics)
+      await mkdir(join(root, 'sibling'))
+      await writeFile(active.fsPath, 'Active note')
+      state.input = origin === 'active tab' ? new TestFileTab(active) : origin === 'command URI'
+        ? new TestFileTab(new TestUri(join(other.fsPath, 'Other.md'))) : undefined
+      if (origin === 'active text editor') state.editorUri = active
+      state.quickPick.mockImplementation(async items => {
+        expect(items[0].uri.fsPath).toBe(root)
+        state.input = new TestFileTab(source)
+        state.editorUri = undefined
+        return items[0]
+      })
+      state.pickFolder.mockResolvedValue([dest])
+      const command = directoryCommand('workspace')
+      expect(await (origin === 'command URI' ? command(active) : command())).toBe(true)
+      expect(runDirectory).toHaveBeenCalledWith(expect.objectContaining({ startAt: vault, vaultRoot: vault }))
+    },
+  )
+
+  it('confirms the use of saved versions when a sibling folder within the vault has a dirty note', async () => {
+    const { root } = await setup()
+    const vault = join(root, 'vault')
+    const folder = new TestUri(join(vault, 'sub'))
+    const shared = join(vault, 'shared')
+    await mkdir(join(vault, '.obsidian'), { recursive: true })
+    await mkdir(folder.fsPath)
+    await mkdir(shared)
+    const note = new TestUri(join(shared, 'Note.md'))
+    await writeFile(note.fsPath, 'Saved version')
+    state.documents.push({ uri: note, isDirty: true }, { uri: new TestUri(join(root, 'Elsewhere.md')), isDirty: true })
+    const dest = await outputFolder()
+    state.pickFolder.mockResolvedValue([dest])
+    installLocale('test', { 'host.markdownExport.directoryDirtyOne': 'Dirty document: 1' }, { fallback: {} })
+    const command = directoryCommand('folder')
+    expect(await command(folder)).toBe(false)
+    expect(state.warn).toHaveBeenCalledExactlyOnceWith('Dirty document: 1', { modal: true }, 'host.markdownExport.confirmSavedVersions')
+    expect(state.pickFolder).not.toHaveBeenCalled()
+    expect(runDirectory).not.toHaveBeenCalled()
+    state.warningAction = 'host.markdownExport.confirmSavedVersions'
+    expect(await command(folder)).toBe(true)
+    expect(runDirectory).toHaveBeenCalledWith(expect.objectContaining({ startAt: folder.fsPath, vaultRoot: vault }))
+    expect(state.documents.find(doc => doc.uri === note)?.isDirty).toBe(true)
+  })
+
+  it('finds a dirty note opened at its real path when the source vault was selected through a directory alias', async () => {
+    const { root } = await setup()
+    const vault = join(root, 'vault')
+    const alias = join(root, 'vault-link')
+    const folder = join(vault, 'Topics')
+    const note = new TestUri(join(vault, 'Shared.md'))
+    await mkdir(join(vault, '.obsidian'), { recursive: true })
+    await mkdir(folder)
+    await writeFile(note.fsPath, 'Saved version')
+    await symlink(vault, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    state.documents.push({ uri: note, isDirty: true })
+    const dest = await outputFolder()
+    state.pickFolder.mockResolvedValue([dest])
+    installLocale('test', { 'host.markdownExport.directoryDirtyOne': 'Dirty document: 1' }, { fallback: {} })
+    const command = directoryCommand('folder')
+    const selected = new TestUri(join(alias, 'Topics'))
+
+    expect(await command(selected)).toBe(false)
+    expect(state.warn).toHaveBeenCalledExactlyOnceWith('Dirty document: 1', { modal: true }, 'host.markdownExport.confirmSavedVersions')
+    expect(state.pickFolder).not.toHaveBeenCalled()
+    expect(runDirectory).not.toHaveBeenCalled()
+    state.warningAction = 'host.markdownExport.confirmSavedVersions'
+    expect(await command(selected)).toBe(true)
+    expect(runDirectory).toHaveBeenCalledWith(expect.objectContaining({ startAt: folder, vaultRoot: vault }))
+  })
+
+  it('finds a dirty note opened through a vault alias after the note and its parent vanish from disk', async () => {
+    const { root } = await setup()
+    const vault = join(root, 'vault')
+    const alias = join(root, 'vault-link')
+    const folder = new TestUri(join(vault, 'Topics'))
+    const shared = join(vault, 'Shared')
+    const note = new TestUri(join(alias, 'Shared', 'Note.md'))
+    await mkdir(join(vault, '.obsidian'), { recursive: true })
+    await mkdir(folder.fsPath)
+    await mkdir(shared)
+    await symlink(vault, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    await writeFile(note.fsPath, 'Saved version')
+    state.documents.push({ uri: note, isDirty: true })
+    await rm(note.fsPath)
+    await rmdir(shared)
+    state.pickFolder.mockResolvedValue([await outputFolder()])
+    installLocale('test', { 'host.markdownExport.directoryDirtyOne': 'Dirty document: 1' }, { fallback: {} })
+
+    expect(await directoryCommand('folder')(folder)).toBe(false)
+    expect(state.warn).toHaveBeenCalledExactlyOnceWith('Dirty document: 1', { modal: true }, 'host.markdownExport.confirmSavedVersions')
+    expect(state.pickFolder).not.toHaveBeenCalled()
+    expect(runDirectory).not.toHaveBeenCalled()
+  })
+
+  it('uses plural dirty confirmation, distinguishes workspace refusal causes, and localizes addon fault phase', async () => {
+    const { root } = await setup()
+    const folder = new TestUri(join(root, 'Topics'))
+    await mkdir(folder.fsPath)
+    state.documents.push(
+      { uri: new TestUri(join(root, 'One.md')), isDirty: true },
+      { uri: new TestUri(join(root, 'Two.md')), isDirty: true },
+    )
+    installLocale('test', {
+      'host.markdownExport.directoryDirty': 'Dirty documents: {count}',
+      'host.markdownExport.addonFault': '{addon} failed while {phase}',
+      'host.markdownExport.addonFaultPhaseCreateSession': 'starting',
+    }, { fallback: {} })
+    expect(await directoryCommand('folder')(folder)).toBe(false)
+    expect(state.warn).toHaveBeenLastCalledWith('Dirty documents: 2', { modal: true }, 'host.markdownExport.confirmSavedVersions')
+
+    expect(await directoryCommand('folder')(new TestUri(join(root, '..', 'Outside')))).toBe(false)
+    expect(state.warn).toHaveBeenLastCalledWith('host.markdownExport.folderOutsideWorkspace')
+
+    state.workspace = undefined
+    expect(await directoryCommand('workspace')()).toBe(false)
+    expect(state.warn).toHaveBeenLastCalledWith('host.markdownExport.directoryNoWorkspace')
+
+    const services = (createRunner.mock.calls.at(-1) as unknown[] | undefined)?.[1] as {
+      reportAddonFault(addon: string, phase: 'createSession', error: unknown): void
+    }
+    services.reportAddonFault('test.addon', 'createSession', new Error('boom'))
+    expect(state.log).toHaveBeenCalledWith('test.addon failed while starting')
+  })
+
+  it.each([false, true])('offers to open the published folder only on the local host (remote: %s)', async remote => {
+    await setup({ remote })
+    const dest = await outputFolder()
+    state.pickFolder.mockResolvedValue([dest])
+    state.info.mockResolvedValue('host.markdownExport.openFolder')
+    expect(await directoryCommand('workspace')()).toBe(true)
+    const actions = remote ? ['host.markdownExport.showLog'] : ['host.markdownExport.openFolder', 'host.markdownExport.showLog']
+    expect(state.info).toHaveBeenCalledExactlyOnceWith('host.markdownExport.directoryCompleted', ...actions)
+    if (remote) expect(state.context).not.toHaveBeenCalledWith('revealFileInOS', expect.anything())
+    else expect(state.context).toHaveBeenCalledWith('revealFileInOS', dest)
+  })
+
+  it('takes a sidebar/explorer URI directly; otherwise picks the source folder before the destination', async () => {
+    const { root } = await setup()
+    const folder = new TestUri(join(root, 'Topics'))
+    await mkdir(folder.fsPath)
+    const dest = await outputFolder()
+    state.pickFolder.mockResolvedValue([dest])
+    const command = directoryCommand('folder')
+    expect(await command(folder)).toBe(true)
+    expect(state.pickFolder).toHaveBeenCalledTimes(1)
+    expect(runDirectory).toHaveBeenCalledWith(expect.objectContaining({ startAt: folder.fsPath }))
+    const other = await outputFolder()
+    state.pickFolder.mockResolvedValueOnce([folder]).mockResolvedValueOnce([other])
+    expect(await command()).toBe(true)
+    expect(state.pickFolder).toHaveBeenCalledTimes(3)
+    expect(state.pickFolder).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      defaultUri: state.workspace, canSelectFiles: false, canSelectFolders: true,
+    }))
+    expect(await readFile(join(other.fsPath, 'Start.md'), 'utf8')).toBe('Directory export')
+  })
+
+  it('blocks another export while the directory picker is open and rejects an inside-vault destination', async () => {
+    const { command, root } = await setup()
+    let picked!: (value: InstanceType<typeof TestUri>[]) => void
+    const picker = new Promise<InstanceType<typeof TestUri>[]>(resolve => { picked = resolve })
+    state.pickFolder.mockReturnValueOnce(picker)
+    const inFlight = directoryCommand('workspace')()
+    await vi.waitFor(() => expect(state.pickFolder).toHaveBeenCalled())
+    expect(await command()).toBe(false)
+    expect(state.warn).toHaveBeenLastCalledWith('host.markdownExport.busy')
+    picked([new TestUri(root)])
+    expect(await inFlight).toBe(false)
+    expect(state.warn).toHaveBeenLastCalledWith('host.markdownExport.destinationInsideSource')
+    expect(runDirectory).not.toHaveBeenCalled()
   })
 })

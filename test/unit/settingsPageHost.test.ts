@@ -164,8 +164,8 @@ describe('设置页异步回信与面板生命周期', () => {
     fresh.sent.length = 0
     page.openWithSection('appearance', 'overview')
     expect(fresh.sent).toContainEqual({ kind: 'settings.focusSection', section: 'appearance', entry: 'overview' })
-    page.openWithSection('appearance')
-    expect(fresh.sent).toContainEqual({ kind: 'settings.focusSection', section: 'appearance' })
+    page.openWithSection('export')
+    expect(fresh.sent).toContainEqual({ kind: 'settings.focusSection', section: 'export' })
     expect(fresh.sent.some((m) => (m as { entry?: unknown }).entry === undefined
       && (m as { kind?: string }).kind === 'settings.focusSection')).toBe(true)
   })

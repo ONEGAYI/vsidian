@@ -216,6 +216,31 @@ beforeEach(() => {
 })
 
 describe('PDF 导出模态预览竞态（#007 渲染期改选）', () => {
+  it('模态的打开设置消息请求直达「导出」分页', async () => {
+    const { panel } = makePanel()
+    const vscode = await import('vscode')
+    vi.mocked(vscode.window.createWebviewPanel).mockReturnValue(panel as never)
+    const openSettings = vi.fn()
+    const handle = createPdfExportModal(
+      { extensionUri: { fsPath: '/ext', path: '/ext' } } as never,
+      () => SETTINGS as never,
+      openSettings,
+      {
+        outWebviewDir: '/ext/out',
+        resolveResource: async () => ({ ok: false, reason: 'not-found' }),
+        capturePdfBatchDoc: async () => ({ ok: false, reason: 'not-found' }),
+        captureBatchWindowInput: async () => ({ style: null, snippets: [], breaks: false }),
+      },
+    )
+    handle.openBatch()
+    try {
+      handle.injectMessage({ kind: 'settings.open' })
+      expect(openSettings).toHaveBeenCalledExactlyOnceWith('export')
+    } finally {
+      handle.close()
+    }
+  })
+
   it('渲染在途改选后，迟到字节不以新选择发布，且最新选择补发一轮', async () => {
     const { panel, posts } = makePanel()
     const vscode = await import('vscode')

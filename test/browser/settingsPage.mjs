@@ -177,7 +177,7 @@ try {
     assert.equal(iconPaint[4].dataIcon, 'wordSegment')
     assert.match(iconPaint[4].backgroundImage, /data:image\/svg\+xml/u, '分词 SVG 应由样式真实加载')
     assert.equal(new Set(iconPaint.map((g) => g.rowHeight)).size, 1, '各组标题行高应一致（图标不撑行）')
-    const countInk = async (png) => page.evaluate(async (base64) => {
+    const countInk = async (png, fromRow = 0) => page.evaluate(async ({ base64, fromRow }) => {
       const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob())
       const canvas = document.createElement('canvas')
       canvas.width = bitmap.width
@@ -187,11 +187,11 @@ try {
       const data = context.getImageData(0, 0, bitmap.width, bitmap.height).data
       const background = [data[0], data[1], data[2]]
       let painted = 0
-      for (let at = 0; at < data.length; at += 4) {
+      for (let at = fromRow * bitmap.width * 4; at < data.length; at += 4) {
         if ([0, 1, 2].some((channel) => Math.abs(data[at + channel] - background[channel]) > 40)) painted++
       }
       return painted
-    }, png.toString('base64'))
+    }, { base64: png.toString('base64'), fromRow })
     const typewriterPng = await page.locator(".vsidian-settings-group-title .vsidian-settings-generated-icon[data-icon='typewriter']").screenshot()
     const typewriterInk = await countInk(typewriterPng)
     assert.ok(typewriterInk > 5, `打字机在${theme}主题下应真实绘制（命中${typewriterInk}像素）`)
@@ -381,7 +381,21 @@ try {
     await page.getByRole('status').filter({ hasText: zhCn['settings.saveDone'] }).waitFor()
     assert.equal(await page.evaluate(() => window.savedSettings['link.insertPathType']), 'relative',
       '切回默认档，持久化值随保存链路更新')
-    for (const key of ['settings.groupLink', 'settings.groupPdfExport']) {
+    assert.equal(await page.getByRole('heading', { level: 3, name: zhCn['settings.groupPdfExport'], exact: true }).count(), 0)
+    const exportPaths = []
+    for (const key of ['settings.groupLink', 'settings.groupMarkdownExport', 'settings.groupPdfExport']) {
+      if (key === 'settings.groupMarkdownExport') {
+        const exportNav = page.getByRole('button', { name: zhCn['settings.exportSection'], exact: true })
+        await exportNav.click()
+        const navGlyph = exportNav.locator('svg')
+        exportPaths.push(await navGlyph.locator('path').getAttribute('d'))
+        const navInk = await countInk(await navGlyph.screenshot())
+        assert.ok(navInk > 5, `导出侧栏图标在${theme}主题下应真实绘制（命中${navInk}像素）`)
+        assert.deepEqual(await page.getByRole('heading', { level: 3 }).allInnerTexts(),
+          [zhCn['settings.groupMarkdownExport'], zhCn['settings.groupPdfExport']])
+        assert.equal(await page.locator('.vsidian-settings-section-content').count(), 0, '导出页不绘制空大卡片')
+        await page.screenshot({ path: path.join(artifacts, `settings-${theme}-export.png`) })
+      }
       const heading = page.getByRole('heading', { level: 3, name: zhCn[key], exact: true })
       const glyph = heading.locator('svg')
       assert.ok(await glyph.isVisible(), `${zhCn[key]}组在${theme}主题下应显示图标`)
@@ -391,23 +405,48 @@ try {
         const iconBox = svg.getBoundingClientRect()
         const range = document.createRange()
         range.selectNodeContents([...h3.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()))
-        const { stroke, fill } = getComputedStyle(svg.querySelector('path'))
+        const path = svg.querySelector('path')
+        const { stroke, fill, strokeWidth, strokeLinecap, strokeLinejoin } = getComputedStyle(path)
         const { marginLeft, marginRight, borderBottomWidth } = getComputedStyle(h3)
-        return { stroke, fill, marginLeft, marginRight, borderBottomWidth,
+        return { pathData: path.getAttribute('d'), viewBox: svg.getAttribute('viewBox'),
+          stroke, fill, strokeWidth, strokeLinecap, strokeLinejoin, marginLeft, marginRight, borderBottomWidth,
           iconWidth: iconBox.width, iconHeight: iconBox.height,
           iconLeft: iconBox.left - headingBox.left,
           textLeft: range.getBoundingClientRect().left - headingBox.left }
       })
-      assert.deepEqual(glyphPaint, {
-        stroke: expectedFg, fill: 'none', marginLeft: '-20px', marginRight: '-20px', borderBottomWidth: '1px',
+      const { pathData, ...style } = glyphPaint
+      assert.deepEqual(style, {
+        viewBox: '0 0 24 24', stroke: expectedFg, fill: 'none', strokeWidth: '1.7px', strokeLinecap: 'round', strokeLinejoin: 'round',
+        marginLeft: '-20px', marginRight: '-20px', borderBottomWidth: '1px',
         iconWidth: 16, iconHeight: 16, iconLeft: 20, textLeft: 44,
       }, `${zhCn[key]}组图标应使用主题色和标准组标题布局`)
-      if (key === 'settings.groupPdfExport') {
-        const pdfInk = await countInk(await glyph.screenshot())
-        assert.ok(pdfInk > 5, `PDF 导出图标在${theme}主题下应真实绘制（命中${pdfInk}像素）`)
-        await heading.screenshot({ path: path.join(artifacts, `settings-${theme}-pdf-export.png`) })
+      if (key !== 'settings.groupLink') {
+        exportPaths.push(pathData)
+        // 16px 槽内第 10 行起是字母区；仅折角画出来不能算文件徽标绘制成功。
+        const letterInk = await countInk(await glyph.screenshot(), 10)
+        assert.ok(letterInk > 5, `${zhCn[key]}徽标字母在${theme}主题下应真实绘制（命中${letterInk}像素）`)
+        const format = key === 'settings.groupPdfExport' ? 'pdf' : 'markdown'
+        await heading.screenshot({ path: path.join(artifacts, `settings-${theme}-${format}-export.png`) })
       }
     }
+    assert.equal(new Set(exportPaths).size, 3, '侧栏、MD 组头、PDF 组头应各用不同的 SVG 路径')
+    const drawings = page.getByRole('checkbox', { name: zhCn['setting.markdownExportConvertEmbeddedDrawings.title'], exact: true })
+    const mermaid = page.getByRole('checkbox', { name: zhCn['setting.markdownExportRenderMermaid.title'], exact: true })
+    const format = page.getByRole('combobox', { name: zhCn['setting.markdownExportDiagramFormat.title'], exact: true })
+    const diagramTheme = page.getByRole('combobox', { name: zhCn['setting.markdownExportDiagramTheme.title'], exact: true })
+    await format.selectOption('png')
+    await page.waitForFunction(() => window.savedSettings['markdownExport.diagramFormat'] === 'png')
+    await drawings.uncheck()
+    for (const control of [format, diagramTheme]) {
+      await control.locator('xpath=ancestor::div[contains(@class,"vsidian-settings-item-disabled")]').waitFor()
+      assert.equal(await control.isDisabled(), true)
+      assert.equal(await control.evaluate((el) => getComputedStyle(el.closest('label')).opacity), '0.55')
+    }
+    await mermaid.check()
+    await format.locator('xpath=ancestor::div[contains(@class,"vsidian-settings-item-disabled")]').waitFor({ state: 'detached' })
+    assert.equal(await diagramTheme.isEnabled(), true)
+    assert.equal(await diagramTheme.evaluate((el) => getComputedStyle(el.closest('label')).opacity), '1')
+    assert.equal(await format.inputValue(), 'png', '灰化时保留已保存的图形格式')
     await search.focus()
     // 等待此前页面交互（页签滚动、切页复位）的在途 scroll handler 落地，
     // 避免其延迟上报污染清零后的全长断言
@@ -578,14 +617,14 @@ try {
     await page.screenshot({ path: path.join(artifacts, `settings-${theme}-css-snippets.png`) })
     // #264 中文分词并入编辑器页：侧栏不再有分词入口（#332 起「文件与链接」
     // 居实验性之前）；编辑器页尾二级组「中文分词」承载引擎/下载源与资源
-    // 管理（可见性断言落用户看到的东西）。#350 起尾项为「附加组件」分页；
+    // 管理（可见性断言落用户看到的东西）。「导出」紧跟「文件与链接」；
     // 「附加组件」之后为「输入行为管理」，组件设置仅从各组件条目进入
     assert.deepEqual(await page.locator('.vsidian-settings-nav-item').allInnerTexts(),
       [zhCn['settings.generalSection'], zhCn['settings.editorCategory'],
-        zhCn['settings.filesLinksSection'], zhCn['settings.experimentalSection'],
+        zhCn['settings.filesLinksSection'], zhCn['settings.exportSection'], zhCn['settings.experimentalSection'],
         zhCn['keybindingSettings.title'], zhCn['appearance.title'],
         zhCn['settings.addonsSection'], zhCn['settings.addonsBehaviorsSection']],
-      '侧栏应为八项，不再重复提供组件设置总入口，也无中文分词入口')
+      '导出独立入口位于文件与链接之后；不重复提供组件设置总入口，也无中文分词入口')
     await page.getByRole('button', { name: zhCn['settings.editorCategory'], exact: true }).click()
     const wordsegGroup = page.locator('.vsidian-settings-group').filter({
       has: page.locator('.vsidian-settings-group-title', { hasText: zhCn['wordSegment.title'] }) })

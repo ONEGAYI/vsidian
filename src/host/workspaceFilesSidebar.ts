@@ -315,6 +315,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
       watcher.onDidDelete(uri => this.invalidate(uri)),
       vscode.window.tabGroups.onDidChangeTabs(() => this.scheduleRefresh()),
       vscode.window.tabGroups.onDidChangeTabGroups(() => this.scheduleRefresh()),
+      vscode.workspace.onDidGrantWorkspaceTrust(() => this.scheduleRefresh()),
       vscode.workspace.onDidChangeWorkspaceFolders(() => {
         this.listings.clear()
         this.physicalSnapshot = undefined
@@ -643,8 +644,12 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
   }
 
   private fileActions(target: TreeTarget, physical?: PhysicalRoots): WorkspaceFileAction[] {
-    if (!isWritable(target.uri)) return []
+    const canExport = target.kind !== 'file' && vscode.workspace.isTrusted && !!vscode.workspace.getWorkspaceFolder(target.uri) &&
+      (target.uri.scheme === 'file' || (target.uri.scheme === 'vscode-remote' && !!target.uri.authority &&
+        !!vscode.env.remoteName && this.hostKind === vscode.ExtensionKind.Workspace))
+    if (!isWritable(target.uri)) return canExport ? ['exportMarkdown'] : []
     const actions: WorkspaceFileAction[] = target.kind === 'file' ? [] : ['createFile', 'createFolder']
+    if (canExport) actions.push('exportMarkdown')
     if (!containsWorkspaceRoot(target.uri, target.kind === 'folder' ? physical : undefined)) {
       actions.push('rename')
       if (this.canUseTrash(target.uri)) actions.push('trash')
@@ -664,12 +669,20 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     if (!this.open || !client.panel.active || this.clients.get(client.panel) !== client) return
     const target = client.targets.get(id)
     if (!target || target.kind === 'tab') return
-    const physical = target.kind === 'folder' && action !== 'createFile' && action !== 'createFolder'
+    const physical = target.kind === 'folder' && (action === 'rename' || action === 'trash')
       ? this.physicalRootsForSnapshot() : undefined
     if (!this.fileActions(target, physical).includes(action)) return
     switch (action) {
       case 'createFile': return this.create(client, target.uri, 'file')
       case 'createFolder': return this.create(client, target.uri, 'folder')
+      case 'exportMarkdown':
+        // 命令自持导出锁与取消；侧栏不必在导出期间冻结其他操作。
+        void Promise.resolve(vscode.commands.executeCommand('onegayi.vsidian.markdownExport.folder', target.uri)).catch(error => {
+          void vscode.window.showErrorMessage(t('workspaceFiles.operationFailed', {
+            reason: error instanceof Error ? error.message : String(error),
+          }))
+        })
+        return
       case 'rename': return this.rename(target)
       case 'trash': return this.trash(target)
     }

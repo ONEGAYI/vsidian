@@ -6,6 +6,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const vscodeMock = vi.hoisted(() => ({
+  getExtension: vi.fn(),
   commands: {
     registerCommand: vi.fn(() => ({ dispose: () => {} })),
     executeCommand: vi.fn((_command: string, _arg?: unknown) => Promise.resolve()),
@@ -52,7 +53,7 @@ vi.mock('vscode', () => {
       file: (path: string) => fakeUri(path),
     },
     extensions: {
-      getExtension: () => undefined,
+      getExtension: vscodeMock.getExtension,
       all: [],
       onDidChange: () => ({ dispose: () => {} }),
     },
@@ -85,6 +86,44 @@ function makeWiring() {
   }
   return createAddonWiring(context as never, new SettingsService(memoryStorage()))
 }
+
+it('宿主导出服务能使用公开 enable 上下文登记的同一批转换器', async () => {
+  const addonId = 'fixture.converter'
+  vscodeMock.getExtension.mockImplementation((id: string) => id === addonId ? {
+    id, extensionUri: { fsPath: '/addons/converter' },
+    packageJSON: { vsidianAddon: { manifestVersion: 1, api: '^1.7.0' } },
+  } : undefined)
+  const wiring = makeWiring()
+  try {
+    const result = wiring.exports.registerAddon({ id: addonId }, {
+      enable(context) {
+        context.exportConverters.register({
+          id: 'fixture', title: 'Fixture diagrams', kind: 'code-fence', languages: ['fixture'], formats: ['svg'],
+          createSession: () => ({
+            convert: async () => ({ ok: true, format: 'svg', bytes: new Uint8Array([1]) }),
+            dispose() {},
+          }),
+        })
+      },
+    })
+    expect(result.ok).toBe(true)
+    const pool = wiring.exportConverters.createExecutionPool({ signal: new AbortController().signal })
+    const request = {
+      target: { kind: 'code-fence', language: 'fixture', info: 'fixture', source: 'A--B', notePath: '/vault/a.md' },
+      format: 'svg', theme: 'light',
+    } as const
+    try {
+      expect(await pool.convert(request)).toEqual({ ok: true, format: 'svg', bytes: new Uint8Array([1]), converterId: 'fixture', providerKey: expect.any(String) })
+      result.dispose?.()
+      expect(await pool.convert(request)).toBeUndefined()
+    } finally {
+      await pool.dispose()
+    }
+  } finally {
+    wiring.dispose()
+    vscodeMock.getExtension.mockReset()
+  }
+})
 
 describe('附加组件设置页接线：市场搜索查询串（#579）', () => {
   beforeEach(() => vscodeMock.commands.executeCommand.mockClear())

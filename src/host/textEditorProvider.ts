@@ -9,7 +9,7 @@ import * as vscode from 'vscode'
 import { randomUUID } from 'node:crypto'
 import * as fsp from 'node:fs/promises'
 import * as path from 'node:path'
-import { DocumentSession, type AuthorizedHoverRead, type FilePreviewOrigin, type HostDocumentPort, type SessionNotice } from './documentSession'
+import { DocumentSession, type AuthorizedHoverRead, type FilePreviewOrigin, type HostDocumentPort, type PanelPort, type SessionNotice } from './documentSession'
 import { AddonHistoryCoordinator, type AddonHistorySnapshotData } from './addonHistoryCoordinator'
 import { isRefEditClientMessage, RefEditPortRegistry, wrapRefEditPush, type RefEditBinding } from './refEditPorts'
 import { AddonHistoryProbeHub } from './addonHistoryProbe'
@@ -412,6 +412,17 @@ function linkContextOfPath(fsPath: string): LinkContext {
     docDir: path.dirname(fsPath),
     rootDir: (folder ? folder.uri : vscode.Uri.joinPath(uri, '..')).fsPath,
     isWindowsHost: process.platform === 'win32',
+  }
+}
+
+export function createMarkdownExportPort(uri: vscode.Uri): NonNullable<PanelPort['exportMarkdown']> {
+  return (scope) => {
+    if (scope === 'folder') {
+      // 无参走源文件夹选择器；文件 URI 会被误当成右键传入的文件夹。
+      void vscode.commands.executeCommand('onegayi.vsidian.markdownExport.folder')
+    } else {
+      void vscode.commands.executeCommand('onegayi.vsidian.markdownExport.' + scope, uri)
+    }
   }
 }
 
@@ -3599,9 +3610,7 @@ export function createTextEditorProvider(
         // 体（openPdfExportEntry 在本文件后段定义并赋值到该 let——注入时
         // 尚未初始化，调用发生在用户点击时，闭包取值已就绪）
         openPdfExport: (mode) => { openPdfExportEntry?.(mode) },
-        exportMarkdown: () => {
-          void vscode.commands.executeCommand('onegayi.vsidian.markdownExport.currentDocument', document.uri)
-        },
+        exportMarkdown: createMarkdownExportPort(document.uri),
         requestSettings: () => settings?.service.getSnapshot() ?? {},
         // #128 CSS 片段端口：init 后 snippets.get 的面板级应答（清单 URI
         // 逐面板构造）与片段链装载结果回报（失败提示；只读交互）
@@ -5173,7 +5182,7 @@ export function createTextEditorProvider(
   const pdfExportModal = createPdfExportModal(
     context,
     () => settings?.service.getSnapshot() ?? {},
-    () => settings?.page.open(),
+    (section) => settings?.page.openWithSection(section),
     {
       outWebviewDir: path.join(context.extensionUri.fsPath, 'out', 'webview'),
       // T04（#624）批量条目捕获：provider capturePdfBatchDoc（已打开未保存

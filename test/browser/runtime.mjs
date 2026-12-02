@@ -36,6 +36,7 @@ async function requestBuild(options) {
 // 含函数的插件配置不能经 IPC 序列化，保留本进程构建并计时。
 export async function build(options) {
   const start = performance.now()
+  const output = options.outfile ?? options.outdir
   try {
     let timing
     if (process.env.VSIDIAN_BROWSER_BROKER === '1' && process.send && !options.plugins?.length) {
@@ -44,9 +45,9 @@ export async function build(options) {
       await esbuild(options)
       timing = { cacheHit: false, buildMs: performance.now() - start, waitMs: 0 }
     }
-    record({ kind: 'build', output: options.outfile, ...timing, durationMs: performance.now() - start, status: 'passed' })
+    record({ kind: 'build', output, ...timing, durationMs: performance.now() - start, status: 'passed' })
   } catch (error) {
-    record({ kind: 'build', output: options.outfile, durationMs: performance.now() - start, status: 'failed' })
+    record({ kind: 'build', output, durationMs: performance.now() - start, status: 'failed' })
     throw error
   }
 }

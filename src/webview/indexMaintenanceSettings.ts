@@ -1,5 +1,5 @@
 // 「文件与链接」设置分页（工单 #198 起为索引维护；#332 设置重组改名承接
-// 文件/链接域：页内由视图装配「图片」「引用视图」两个标准设置行组
+// 文件/链接域：页内由视图装配「内部链接」「图片」「引用视图」三个标准设置行组
 // （defsGroups），本类自有内容降为页内「索引维护」二级组——排除模式列表
 // 编辑（增删行/保存/恢复默认）与缓存清理、完整重建操作（进度/取消/结果
 // 反馈））。经 SettingsPageSection 注入设置页（与 CSS 片段分页同模式）；
@@ -36,7 +36,6 @@ export class IndexMaintenanceSection implements SettingsPageSection {
     { titleKey: 'settings.groupLink', icon: 'link' as const, prefixes: ['link.'] },
     { titleKey: 'settings.groupImage', icon: 'image' as const, prefixes: ['image.'] },
     { titleKey: 'settings.groupRefview', icon: 'pointerLink' as const, prefixes: ['hover.', 'embed.'] },
-    { titleKey: 'settings.groupPdfExport', icon: 'pdfExport' as const, prefixes: ['pdfExport.'] },
   ] as const
   // #332 改名：分页标题/描述走文件与链接词条；「索引维护」降为页内二级
   // 组标题（render 内 h3，indexMaintenance.title 词条沿用）

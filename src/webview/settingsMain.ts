@@ -11,6 +11,7 @@ import { StyleReferenceSection } from './styleReferenceSettings'
 import { AppearanceSection } from './appearanceSettings'
 import { AddonThemesStore, ThemeSelectionSection } from './themeSettings'
 import { IndexMaintenanceSection } from './indexMaintenanceSettings'
+import { ExportSettingsSection } from './exportSettings'
 import { WordSegmentSection } from './wordSegmentSettings'
 import { DefaultEditorSection } from './defaultEditorSettings'
 import { AddonSection } from './addonSettingsSection'
@@ -80,6 +81,7 @@ const appearance = new AppearanceSection(snippets, styleRef, themeSelection)
 // 推送回显）。#332 起分页改名「文件与链接」并承接图片/引用视图两组标准行
 // （defsGroups），本分页自有内容降为页内「索引维护」二级组
 const indexMaintenance = new IndexMaintenanceSection({ postMessage: (message) => vscode.postMessage(message) })
+const exportSection = new ExportSettingsSection()
 // #239 中文分词：引擎选择与 jieba 资源下载管理（设置值与资源状态权威
 // 都在宿主，settings.* / wordSegment.state 推送回显）。#264 起分词分页
 // 退役：以编辑器页尾二级组委托装配（侧栏无分词入口，focusSection
@@ -126,7 +128,7 @@ const addonSettingsArea = new AddonSettingsAreaSection(
 const view = new SettingsPageView(
   { postMessage: (message) => vscode.postMessage(message) },
   PRODUCTION_SETTING_DEFINITIONS,
-  [keybindings, appearance, indexMaintenance, addons, addonBehaviors, addonSettingsArea],
+  [keybindings, appearance, indexMaintenance, exportSection, addons, addonBehaviors, addonSettingsArea],
   [wordSegment],
   [defaultEditor],
   // #554 组件条目唯一选中：详情分页（addon-settings）下以「组件设置」

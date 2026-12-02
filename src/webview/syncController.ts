@@ -6106,9 +6106,7 @@ export class WebviewSyncController {
       })
     })
     this.viewToggleBtn = viewBtn
-    // PDF 导出按钮（右下端组、双态切换左侧）：点击展开四个导出入口菜单。
-    // 四个 mode 与命令面板四个命令一一对应——本按钮只发 pdfExport.open，
-    // 文档/选区校验与模态打开全在宿主命令实现内（不建第二套导出语义）。
+    // 导出按钮（双态切换左侧）：PDF 与通用 Markdown 菜单共用宿主命令。
     // 鼠标按下不抢正文焦点（与刷新/双态按钮同口径）
     const pdfExportBtn = document.createElement('button')
     pdfExportBtn.type = 'button'
@@ -6211,18 +6209,24 @@ export class WebviewSyncController {
     sep.className = 'vsidian-pdf-export-menu-separator'
     sep.setAttribute('role', 'separator')
     menu.appendChild(sep)
-    const mdItem = document.createElement('button')
-    mdItem.type = 'button'
-    mdItem.className = 'vsidian-pdf-export-menu-item'
-    mdItem.setAttribute('role', 'menuitem')
-    mdItem.dataset['exportKind'] = 'markdown'
-    bindLocale(mdItem, 'text', 'markdownExport.menu.currentDocument')
-    mdItem.addEventListener('mousedown', (event) => event.preventDefault())
-    mdItem.addEventListener('click', () => {
-      this.closePdfExportMenu(false)
-      this.bridge.postMessage({ kind: 'markdownExport.currentDocument' })
-    })
-    menu.appendChild(mdItem)
+    for (const [scope, dataKind] of [
+      ['currentDocument', 'markdown'],
+      ['workspace', 'markdown-workspace'],
+      ['folder', 'markdown-folder'],
+    ] as const) {
+      const el = document.createElement('button')
+      el.type = 'button'
+      el.className = 'vsidian-pdf-export-menu-item'
+      el.setAttribute('role', 'menuitem')
+      el.dataset['exportKind'] = dataKind
+      bindLocale(el, 'text', `markdownExport.menu.${scope}`)
+      el.addEventListener('mousedown', (event) => event.preventDefault())
+      el.addEventListener('click', () => {
+        this.closePdfExportMenu(false)
+        this.bridge.postMessage({ kind: `markdownExport.${scope}` })
+      })
+      menu.appendChild(el)
+    }
     menu.addEventListener('keydown', (event) => {
       const options = [...menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
       if (options.length === 0) return
@@ -11331,6 +11335,7 @@ export class WebviewSyncController {
   private collectPaint(): PaintProbe {
     const view = this.view
     const contentEl = view?.dom.querySelector<HTMLElement>('.cm-content')
+    const exportMenuFolderPainted = hitPaintedElement(this.pdfExportMenu?.querySelector<HTMLElement>('[data-export-kind="markdown-folder"]'))
     const files = this.workspaceFilesView
     const fileMenu = this.workspaceFilesMenuEntry ? this.contextMenuEl : undefined
     const previewTab = files?.previewTabName()
@@ -11340,6 +11345,7 @@ export class WebviewSyncController {
       currentFilePainted: hitPaintedElement(files?.currentFile()),
       treeActionsPainted: files?.treeActions.every(button => hitPaintedElement(button)) ?? false,
       menuPainted: hitPaintedElement(fileMenu, fileMenu),
+      menuExportPainted: hitPaintedElement(fileMenu?.querySelector<HTMLElement>('[data-vsidian-command="exportMarkdown"]')),
       widthHandlePainted: hitPaintedElement(files?.layout.widthHandle),
       heightHandlePainted: hitPaintedElement(files?.layout.heightHandle),
       previewTabPainted: !!previewTab && hitPaintedElement(previewTab) && getComputedStyle(previewTab).fontStyle === 'italic',
@@ -11347,6 +11353,7 @@ export class WebviewSyncController {
     if (!view || !contentEl) {
       return {
         textVisible: false,
+        exportMenuFolderPainted,
         workspaceFiles,
         scrollerDisplay: null,
         gutterUserSelect: null,
@@ -12338,6 +12345,7 @@ export class WebviewSyncController {
     }
     return {
       textVisible,
+      exportMenuFolderPainted,
       workspaceFiles,
       liveEnd,
       scrollerDisplay: view.scrollDOM ? getComputedStyle(view.scrollDOM).display : null,

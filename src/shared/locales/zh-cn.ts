@@ -122,7 +122,8 @@ export const zhCn: Record<MessageKey, string> = {
   /** 「文件与链接」分页内小节（#298 建组、#332 随分页迁移）：hover.* 悬停
    *  预览族与 embed.* 正文嵌入族 */
   'settings.groupRefview': '预览与嵌入',
-  /** 「文件与链接」分页内小节（T01/#621）：pdfExport.* 导出设置 */
+  /** 「导出」分页的两个标准设置组 */
+  'settings.groupMarkdownExport': '通用 Markdown 导出',
   'settings.groupPdfExport': 'PDF 导出',
   // ---- T01（#621）PDF 导出：模态、参数与失败分态 ----
   /** 导出模态面板标题 */
@@ -305,7 +306,9 @@ export const zhCn: Record<MessageKey, string> = {
    *  引用视图/索引维护三组，对齐 Obsidian 文件与链接分页心智） */
   'settings.filesLinksSection': '文件与链接',
   /** 设置页「文件与链接」分页副文案 */
-  'settings.filesLinksSectionDescription': '管理内部链接格式、图片粘贴、预览与嵌入、PDF 导出及工作区索引维护。更改会自动保存。',
+  'settings.filesLinksSectionDescription': '管理内部链接格式、图片粘贴、预览与嵌入及工作区索引维护。更改会自动保存。',
+  'settings.exportSection': '导出',
+  'settings.exportSectionDescription': '设置通用 Markdown 的转换方式，以及 PDF 导出的浏览器和默认参数。更改会自动保存。',
   /** 设置页「实验性功能」侧栏分组（experimental.* 设置项的归属分组；
    *  实验性开闭默认随功能落地状态，出问题可关闭回退稳定行为） */
   'settings.experimentalSection': '实验性功能',
@@ -661,7 +664,7 @@ export const zhCn: Record<MessageKey, string> = {
   'toolbar.switchToLive': '切换到实时预览',
   /** #208 工具栏刷新按钮（清嵌入资源缓存重渲染：图片/图表取新解析） */
   'toolbar.refresh': '刷新嵌入资源',
-  /** 导出工具栏按钮与菜单（PDF 导出四项与通用 Markdown 导出一项） */
+  /** 导出工具栏按钮与菜单（四项 PDF、三项通用 Markdown） */
   'toolbar.exportPdf': '导出',
   'toolbar.exportPdfMenu': '选择导出方式',
   'pdfExport.menu.currentDocument': '导出当前文档为 PDF',
@@ -669,6 +672,8 @@ export const zhCn: Record<MessageKey, string> = {
   'pdfExport.menu.batch': '批量导出 Markdown 为 PDF',
   'pdfExport.menu.merge': '合并多篇为一份 PDF',
   'markdownExport.menu.currentDocument': '将当前笔记导出为通用 Markdown',
+  'markdownExport.menu.workspace': '将当前工作区导出为通用 Markdown',
+  'markdownExport.menu.folder': '将文件夹导出为通用 Markdown',
   'sidebar.resize': '拖拽调整侧栏宽度',
 
   'find.placeholder': '查找',
@@ -1011,10 +1016,13 @@ export const zhCn: Record<MessageKey, string> = {
   'command.table.deleteColumn.title': '表格：删除列',
   'command.openSettings.title': '打开设置',
   'command.markdownExport.currentDocument.title': '将当前笔记导出为通用 Markdown',
+  'command.markdownExport.workspace.title': '将当前工作区导出为通用 Markdown',
+  'command.markdownExport.folder.title': '将文件夹导出为通用 Markdown',
   'host.markdownExport.outputChannel': 'Vsidian Markdown 导出',
   'host.markdownExport.markdownFilter': 'Markdown 文档',
   'host.markdownExport.saveLabel': '导出',
   'host.markdownExport.openFile': '打开导出文件',
+  'host.markdownExport.openFolder': '打开目录',
   'host.markdownExport.showLog': '查看日志',
   'host.markdownExport.untrusted': '请先信任当前工作区，再导出 Markdown 副本。',
   'host.markdownExport.noDocument': '请先打开一篇 .md 笔记，再导出。',
@@ -1035,6 +1043,45 @@ export const zhCn: Record<MessageKey, string> = {
   'host.markdownExport.completed': '已导出 {name}。',
   'host.markdownExport.completedWithWarnings': '已导出 {name}，有 {count} 条警告。',
   'host.markdownExport.progress': '已处理 {completed} / {total} 个文件',
+  'host.markdownExport.singleNoteEmbedDegraded': '单篇导出已将嵌入图稿保留为链接：{path}',
+  'host.markdownExport.embedConversionDisabled': '已关闭“转换嵌入图稿”：「{path}」。{fallback}',
+  'host.markdownExport.embedConverterUnavailable': '没有可转换嵌入图稿「{path}」的已启用附加组件。{fallback}',
+  'host.markdownExport.embedConversionFailed': '无法转换嵌入图稿「{path}」：{reason}。{fallback}',
+  'host.markdownExport.embedOutsideScope': '嵌入图稿「{path}」不在导出范围内：若被嵌入仅保留显示文本，不生成链接。',
+  'host.markdownExport.embedFallbackCompanion': '嵌入或双链引用将改指保留的伴生图「{companion}」。',
+  'host.markdownExport.embedFallbackText': '嵌入或双链引用仅保留显示文本，不生成链接。',
+  'host.markdownExport.diagramFormatFallback': '{path}：无法输出 {from}，已改用 {to}。',
+  'host.markdownExport.fenceConversionFailed': '{path}：无法渲染 {language} 代码块，已保留源码。{reason}',
+  'host.markdownExport.diagramAlt': '图表（{language}）',
+  'host.markdownExport.mermaidTitle': 'Mermaid 导出',
+  'host.markdownExport.mermaidRendering': '正在渲染导出图表…',
+  'host.markdownExport.mermaidWorkerUnavailable': 'Mermaid 导出渲染器不可用。',
+  'host.markdownExport.mermaidRenderFailed': '渲染出错：{reason}',
+  'host.markdownExport.directoryNoWorkspace': '请先打开一个工作区文件夹，再导出。',
+  'host.markdownExport.folderOutsideWorkspace': '请选择当前可信工作区内的文件夹进行导出。',
+  'host.markdownExport.directorySourceMissing': '无法访问要导出的源文件夹。',
+  'host.markdownExport.invalidDirectoryDestination': '请选择一个已存在且可访问的目标文件夹。',
+  'host.markdownExport.destinationInsideSource': '请选择源文件夹及当前工作区（或笔记库）以外的目标文件夹。',
+  'host.markdownExport.directoryOutputExists': '目标位置已存在同名导出文件夹，或所选目标目录在导出期间发生了变动。请另选目标，原有内容不会被覆盖。',
+  'host.markdownExport.directoryFailed': '无法导出文件夹，详情见日志。',
+  'host.markdownExport.directoryFailedFiles': '导出未完成，未生成任何输出文件（失败 {failed} 个，跳过 {skipped} 个）。详情见日志。',
+  'host.markdownExport.directoryCompleted': '已导出到 {name}。写入 {written}/{total} 个文件，跳过 {skipped} 个，有 {warnings} 条警告。',
+  'host.markdownExport.addonFault': '附加组件 {addon} 在{phase}时出错。',
+  'host.markdownExport.addonFaultPhaseMatches': '匹配文件',
+  'host.markdownExport.addonFaultPhaseCreateSession': '初始化转换器',
+  'host.markdownExport.addonFaultPhaseConvert': '转换图形',
+  'host.markdownExport.addonFaultPhaseDispose': '清理资源',
+  'host.markdownExport.diagramProgress': '正在扫描并转换图稿：{index} / {total}',
+  'host.markdownExport.activeWorkspace': '当前活动文档所在工作区',
+  'host.markdownExport.chooseWorkspace': '选择要导出的工作区文件夹',
+  'host.markdownExport.chooseSourceFolder': '选择要导出的文件夹',
+  'host.markdownExport.selectFolder': '选择文件夹',
+  'host.markdownExport.chooseDestination': '选择 Markdown 导出的目标文件夹',
+  'host.markdownExport.confirmSavedVersions': '导出已保存的版本',
+  'host.markdownExport.directoryDirtyOne': '当前范围或笔记库中有 1 个文件含未保存的修改。是否仅导出磁盘上已保存的版本（不会改动编辑器里未保存的内容）？',
+  'host.markdownExport.directoryDirty': '当前范围或笔记库中有 {count} 个文件含未保存的修改。是否仅导出磁盘上已保存的版本（不会改动编辑器里未保存的内容）？',
+  'host.markdownExport.confirmSubdirectory': '新建子目录并导出',
+  'host.markdownExport.createSubdirectory': '所选目标文件夹不为空。要新建子目录 {name} 并导出到其中吗？',
   /** T01（#621）PDF 导出：打开当前文档导出模态（只读操作，默认不绑定） */
   'command.pdfExport.currentDocument.title': '将当前文档导出为 PDF',
   /** T03（#623）选区导出：当前选区（支持多选区）导出为 PDF（只读操作，
@@ -1081,6 +1128,7 @@ export const zhCn: Record<MessageKey, string> = {
   'workspaceFiles.unreadable': '无法读取此文件夹',
   'workspaceFiles.createFile': '新建文件',
   'workspaceFiles.createFolder': '新建文件夹',
+  'workspaceFiles.exportMarkdown': '导出为通用 Markdown',
   'workspaceFiles.refresh': '刷新文件树',
   'workspaceFiles.collapseAll': '折叠所有文件夹',
   'workspaceFiles.manage': '{name} 的更多操作',
@@ -1162,7 +1210,31 @@ export const zhCn: Record<MessageKey, string> = {
   'setting.imagePasteLinkFormat.description': '粘贴图片后插入的语法格式。选择「双链嵌入」时将插入 ![[相对路径]]，并自动移除文件名中不支持的特殊字符（如 #^[]）。',
   'setting.imagePasteLinkFormatMarkdown': 'Markdown 直链',
   'setting.imagePasteLinkFormatWikilink': '双链嵌入',
-  // ---- T01（#621）PDF 导出设置（文件与链接分页「PDF 导出」组）----
+  // ---- 「导出」分页：通用 Markdown ----
+  'setting.markdownExportConvertEmbeddedDrawings.title': '转换嵌入图稿',
+  'setting.markdownExportConvertEmbeddedDrawings.description': '导出工作区或文件夹时，通过已启用的附加组件将支持的嵌入图稿（如 Excalidraw）转为图片；单篇导出时保留为链接。',
+  'setting.markdownExportRenderMermaid.title': '渲染 Mermaid',
+  'setting.markdownExportRenderMermaid.description': '导出工作区或文件夹时，将 Mermaid 代码块渲染为图片。关闭或单篇导出时保留代码块。',
+  'setting.markdownExportDiagramFormat.title': '图形格式',
+  'setting.markdownExportDiagramFormat.description': '选择目录或工作区导出时，转换后的图稿与 Mermaid 图片的首选格式。',
+  'setting.markdownExportDiagramFormatSvg': 'SVG',
+  'setting.markdownExportDiagramFormatPng': 'PNG',
+  'setting.markdownExportDiagramTheme.title': '图形主题',
+  'setting.markdownExportDiagramTheme.description': '选择目录或工作区导出时生成图片的配色，不改变编辑器主题。',
+  'setting.markdownExportDiagramThemeLight': '浅色',
+  'setting.markdownExportDiagramThemeDark': '深色',
+  'setting.markdownExportDiagramThemeFollow': '跟随当前主题',
+  'setting.markdownExportComments.title': 'Obsidian 注释',
+  'setting.markdownExportComments.description': '决定如何处理 %% 标记的注释。',
+  'setting.markdownExportCommentsKeep': '保留原样',
+  'setting.markdownExportCommentsConvert': '转为 HTML 注释',
+  'setting.markdownExportCommentsStrip': '移除注释',
+  'setting.markdownExportFrontmatter.title': 'YAML 属性',
+  'setting.markdownExportFrontmatter.description': '决定导出副本是否保留文档开头的 YAML 属性。“自动”会在属性非空时保留，空属性头不保留。',
+  'setting.markdownExportFrontmatterAuto': '自动',
+  'setting.markdownExportFrontmatterAlways': '始终保留',
+  'setting.markdownExportFrontmatterNever': '不保留',
+  // ---- 「导出」分页：PDF ----
   'setting.pdfExportBrowserPath.title': 'PDF 导出浏览器',
   'setting.pdfExportBrowserPath.description':
     '生成 PDF 使用的 Chrome 或 Edge 可执行文件路径。留空时自动检测已安装的浏览器。',
@@ -1527,4 +1599,10 @@ export const zhCn: Record<MessageKey, string> = {
   'addons.behaviorsQueryUndo': '撤销',
   /** #350 T01 附加组件：宿主输出通道名（安装态日志，标明组件 ID 与原因） */
   'host.addonsChannelName': 'Vsidian 附加组件',
+  'host.addonExportConverterCancelled': '图形转换已取消。',
+  'host.addonExportConverterTimeout': '图形转换超时。',
+  'host.addonExportConverterDisposeTimeout': '清理图形转换器超时。',
+  'host.addonExportConverterFailed': '图形转换器执行失败。',
+  'host.addonExportConverterInvalidResult': '图形转换器返回了无效结果。',
+  'host.addonExportConverterInvalidSession': '图形转换器返回了无效会话。',
 }

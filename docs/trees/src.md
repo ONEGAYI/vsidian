@@ -19,6 +19,7 @@ vsidian/
     │   │   ├── addonCommandService.ts         # 宿主命令目录服务与命令面板注册
     │   │   ├── addonCoordinator.ts            # 附加组件发现协调与唤醒
     │   │   ├── addonEditorPanelReconcile.ts   # 编辑器面板装载对账纯模块
+    │   │   ├── addonExportConverters.ts       # 宿主导出转换注册与调度
     │   │   ├── addonPageRegistry.ts           # 页面入口登记校验
     │   │   ├── addonPasteRuleService.ts       # 粘贴规则宿主服务
     │   │   ├── addonRealpathGuard.ts          # realpath 逃逸守卫
@@ -54,10 +55,12 @@ vsidian/
     │   ├── keybindingService.ts          # 快捷键全局存储服务
     │   ├── linkTarget.ts                 # 宿主侧链接目标分类纯逻辑（#10）
     │   ├── markdownExport/               # 通用 Markdown 导出宿主
-    │   │   ├── bundleBoundary.ts # 引擎笔记读取边界
-    │   │   ├── command.ts        # 导出命令与交互
-    │   │   ├── engine.ts         # 内置 TS 引擎适配
-    │   │   └── workflow.ts       # 库根选择与独占输出
+    │   │   ├── bundleBoundary.ts   # 引擎笔记读取边界
+    │   │   ├── command.ts          # 导出命令与交互
+    │   │   ├── converterSession.ts # Markdown 导出图表会话协调
+    │   │   ├── engine.ts           # 内置 TS 引擎适配
+    │   │   ├── mermaidConverter.ts # 内置 Mermaid 导出宿主桥
+    │   │   └── workflow.ts         # 库根选择与独占输出
     │   ├── nativeDiffFallback.ts         # 旧版宿主 Git 对比视图退让
     │   ├── pasteHistoryTracker.ts        # 宿主粘贴阶段历史解释
     │   ├── pdfExport/                    # PDF 导出宿主端链路
@@ -117,6 +120,7 @@ vsidian/
     │   ├── addonBehaviors.ts          # 输入行为共享契约事实源
     │   ├── addonCommands.ts           # 附加组件命令/菜单共享形状与校验
     │   ├── addonEditApi.ts            # 统一视图编辑API共享形状
+    │   ├── addonExportApi.ts          # 附加组件导出转换公开契约
     │   ├── addonFoldApi.ts            # 折叠 API 形状事实源
     │   ├── addonHistoryGrouping.ts    # V01历史分组纯逻辑状态机
     │   ├── addonHostSettingsApi.ts    # 宿主设置读取面白名单事实源
@@ -172,6 +176,7 @@ vsidian/
     │   ├── markdownDoc.ts             # Markdown 文档工具与树查询
     │   ├── math.ts                    # 公式形态学纯函数（#59）
     │   ├── mermaid.ts                 # Mermaid 围栏形态学（#60）
+    │   ├── mermaidExportProtocol.ts   # Mermaid 导出消息协议
     │   ├── newline.ts                 # CRLF/LF 换行协调器
     │   ├── obsidianAlias.ts           # Obsidian 别名桥实现同源表
     │   ├── officialAddons.ts          # 官方组件登记表事实源
@@ -259,6 +264,7 @@ vsidian/
         ├── docStyleLoader.ts             # 文档样式装载器（产物生命周期）
         ├── embedCard.ts                  # Reading 嵌入卡片管理器
         ├── embedSlots.ts                 # 混排嵌入识别配对与DOM提升纯逻辑
+        ├── exportSettings.ts             # 独立导出设置分页
         ├── fenceEscape.ts                # 围栏 Tab 越界适配层（#125）
         ├── findSession.ts                # 查找匹配纯函数（#14）
         ├── fontArrival.ts                # 字体晚到监听（#130）
@@ -310,6 +316,7 @@ vsidian/
         ├── main.ts                       # webview 启动入口
         ├── mathRenderCache.ts            # KaTeX 渲染 LRU 缓存共享模块
         ├── mermaidEntry.ts               # Mermaid模块与ELK入口
+        ├── mermaidExportWorker.ts        # 离线 Mermaid 导出渲染脚本
         ├── mermaidRender.ts              # Mermaid 渲染管线（#60）
         ├── mermaidTheme.ts               # Mermaid 主题与暗色链路
         ├── multicursor.ts                # 多光标扩展组单一事实源（#237）
