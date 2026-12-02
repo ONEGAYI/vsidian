@@ -5,8 +5,8 @@
     "mode": "bootstrap",
     "anchor": {
       "kind": "commit",
-      "sha": "9cb968dae898f9bb09d84f7019a59f69602f5e60",
-      "ref": "9cb968dae898f9bb09d84f7019a59f69602f5e60",
+      "sha": "f6cdb45b0c0476092689c2d077556b37de30e8a2",
+      "ref": "f6cdb45b0c0476092689c2d077556b37de30e8a2",
       "catalogPath": "src/shared/addonApiCatalog.ts"
     },
     "note": "bootstrap 显式初始基线：锚点是提交（不是发行标签），在首个真实发行前建立——不伪造已发布锚点。首个稳定 API 发行时应以 release 模式重新锚定。",
@@ -1134,6 +1134,55 @@
       "introduced": "#546（T07）"
     },
     {
+      "id": "export-converters",
+      "group": "renderers",
+      "title": "通用 Markdown 导出转换提供者",
+      "layer": "stable-candidate",
+      "endpoints": [
+        "host"
+      ],
+      "purpose": "在同一扩展宿主的 enable 生命周期中登记嵌入文件或围栏代码的图形转换器；归通用 Markdown 导出消费，独立于编辑器渲染和 PDF 导出。",
+      "semantics": {
+        "modes": "本能力为 API 1.8.0 草案，未随 1.7.0 发行；旧宿主须先检测 context.exportConverters 是否存在。",
+        "coordinates": "平台传入已解析的嵌入文件及其文本，或围栏语言、信息串、源码和来源笔记路径。请求为 SVG 或 PNG，配色已解析为 light 或 dark；成功结果须用实际请求格式返回非空 Uint8Array，可附替代文本。",
+        "lifecycle": "同一导出按需创建并复用每个转换器的会话。单次请求（含首次建会话）默认限时 30 秒。取消导出、停用、故障、注销或代次终结时中止对应信号并回收会话；dispose 默认限时 5 秒，显式释放登记句柄幂等。",
+        "autoRules": "围栏语言忽略大小写，最后登记的可用组件优先于内置。嵌入转换器可用 extensions 声明不重复的小写后缀（带点、无空白，支持多段），按文件名忽略大小写预筛；省略 extensions 时跳过常见非文本附件。进入匹配的文件由按登记顺序第一个 matches 返回 true 的可用组件处理。选中转换器不支持首选格式时使用其 formats 首项。",
+        "errors": "同组件重复 ID、无效声明或过期代次的登记返回 no-op 句柄。matches、createSession 或 convert 抛出异常时归因并暂停组件，由其他可用提供者处理当前目标与后续目标；在途停用或注销同样重新选择。显式局部失败、无效结果、单次超时和整次取消不改用其他提供者。dispose 抛错或超时按组件归因，不阻塞其他会话释放与导出收尾。"
+      },
+      "signatures": [
+        {
+          "module": "src/shared/addonExportApi.ts",
+          "symbols": [
+            "AddonExportFormat",
+            "AddonExportTheme",
+            "AddonExportEmbedTarget",
+            "AddonExportCodeFenceTarget",
+            "AddonExportTarget",
+            "AddonExportConvertRequest",
+            "AddonExportConvertResult",
+            "AddonExportConverterSession",
+            "AddonExportConverterDeclaration",
+            "AddonExportConvertersContextApi",
+            "isValidAddonExportConverterId",
+            "validateAddonExportConverterDeclaration"
+          ]
+        },
+        {
+          "module": "src/host/addons/addonRegistry.ts",
+          "symbols": [
+            "AddonEnableContext"
+          ]
+        }
+      ],
+      "verification": [
+        "test/unit/addonExportConverters.test.ts",
+        "test/unit/addonRuntime.test.ts",
+        "test/unit/addonWiring.test.ts",
+        "test/addonApi/publicApiConsumer.ts"
+      ],
+      "introduced": "通用 Markdown 导出 Phase 2A（Unreleased）"
+    },
+    {
       "id": "commands-register",
       "group": "commands-menus-ui",
       "title": "命令注册与统一快捷键",
@@ -1332,7 +1381,7 @@
     "src/host/addons/addonRegistry.ts": {
       "AddonDefinition": "/** 组件注册传入的定义（T02 形状：setup 轻量接入 + enable 运行装配） */\nexport interface AddonDefinition {\n  /** 轻量接入回调：注册成功时在本接入代次恰好调用一次 */\n  setup?(context: AddonSetupContext): void\n  /** 运行装配回调：按用户功能开关开启时调用；关闭或故障时释放所属注册 */\n  enable?(context: AddonEnableContext): void\n}",
       "AddonSetupContext": "/** 轻量接入上下文（setup 生命周期：设置定义 + 自己的设置入口 + 设置通信。\n *  普通功能停用后保留；故障暂停时回收组件代码——迟到注册被拒） */\nexport interface AddonSetupContext extends AddonRegistrationContext {\n  /** 设置能力面（T04 起含读写与事件；定义归组件隔离范围） */\n  readonly settings: AddonSettingsContextApi\n  /** #404 组件数据目录（globalStorage 语义的隔离可写目录 + 文件监听；\n   *  富结构数据（规则对象等）归本面，不并入设置存储的一层边界） */\n  readonly storage: AddonStorageFacet\n  /** 设置生命周期通道（归 setup 所在的生命周期） */\n  readonly channel: AddonChannelRegistry\n}",
-      "AddonEnableContext": "/** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +\n *  清理回调。开启时装配；关闭或故障时释放所属注册） */\nexport interface AddonEnableContext extends AddonRegistrationContext {\n  /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，\n   *  第二个登记拒绝） */\n  readonly pages: {\n    registerEditor(entry: AddonPageEntryInput): AddonRegistrationHandle\n  }\n  /** #546 T07 主题元数据登记（宿主运行功能阶段——不依赖先开编辑器页面；\n   *  登记只进目录与选择，实际渲染执行仍归页面 renderers 注册） */\n  readonly themes: AddonThemesRegistrationFacet\n  /** #404 组件数据目录（与 setup 上下文同一实例——数据能力与功能开关无关） */\n  readonly storage: AddonStorageFacet\n  /** 运行生命周期通道（停用即注销） */\n  readonly channel: AddonChannelRegistry\n  /** #541 T01 粘贴转换规则登记（有效规则广播到已开与新开编辑器页面，\n   *  在富文本粘贴的 HTML→Markdown 遍历中消费） */\n  readonly paste: AddonPasteRulesContextApi\n  /** 登记清理回调（停用/故障/代次终结时执行；重复释放无害） */\n  onDispose(callback: () => void): void\n}",
+      "AddonEnableContext": "/** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +\n *  清理回调。开启时装配；关闭或故障时释放所属注册） */\nexport interface AddonEnableContext extends AddonRegistrationContext {\n  /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，\n   *  第二个登记拒绝） */\n  readonly pages: {\n    registerEditor(entry: AddonPageEntryInput): AddonRegistrationHandle\n  }\n  /** #546 T07 主题元数据登记（宿主运行功能阶段——不依赖先开编辑器页面；\n   *  登记只进目录与选择，实际渲染执行仍归页面 renderers 注册） */\n  readonly themes: AddonThemesRegistrationFacet\n  /** #404 组件数据目录（与 setup 上下文同一实例——数据能力与功能开关无关） */\n  readonly storage: AddonStorageFacet\n  /** 运行生命周期通道（停用即注销） */\n  readonly channel: AddonChannelRegistry\n  /** #541 T01 粘贴转换规则登记（有效规则广播到已开与新开编辑器页面，\n   *  在富文本粘贴的 HTML→Markdown 遍历中消费） */\n  readonly paste: AddonPasteRulesContextApi\n  /** 通用 Markdown 导出的宿主转换提供者登记，随 enable 代次释放。 */\n  readonly exportConverters: AddonExportConvertersContextApi\n  /** 登记清理回调（停用/故障/代次终结时执行；重复释放无害） */\n  onDispose(callback: () => void): void\n}",
       "AddonRegistrationHandle": "/** 注册面返回的释放句柄（重复 dispose 无害；迟到登记被拒时为 no-op） */\nexport interface AddonRegistrationHandle {\n  dispose(): void\n}",
       "AddonChannelRegistry": "/** 通道注册面（setup/enable 上下文同形状；同名 topic 重复注册拒绝） */\nexport interface AddonChannelRegistry {\n  handle(topic: string, handler: AddonChannelHandler): AddonRegistrationHandle\n}",
       "AddonChannelHandler": "/** 通道处理器（宿主组件代码注册；载荷与结果都是 JSON 数据） */\nexport type AddonChannelHandler = (payload: unknown) => unknown | Promise<unknown>",
@@ -1520,6 +1569,20 @@
       "selectEffectiveRenderers": "/**\n * 确定性生效提供者选择（纯函数；技术方案 5.3 默认序 + 用户首选 + #546\n * T07 主题例外）：\n * - 每语言候选 = 可用附加组件候选 + 内置（仅内置图形语言）；\n * - 默认序：按 (批次升序, providerId 升序) 排列取末位生效——内置批次视作\n *   0（新安装默认接管内置语言）、同批末位 = 稳定 ID 最大者、新批次覆盖旧；\n * - 用户首选优先：首选提供者当前可用（含显式选内置）即生效且 source='user'；\n *   不可用则按默认序回退（source='auto'），首选记录不在此清除（Q30 恢复）；\n * - 主题例外（theme 输入在场）：主题关联提供者整体退出默认序与用户首选\n *   路径（安装只新增候选不切换）；仅 activeThemeProviderId（主题单选选中\n *   且可用）对其声明语言生效（source='user'）。声明语言的主题提供者不\n *   可用时回落内置 default 显示（无内置则普通代码块），不由同语言普通\n *   提供者接管；宿主层保留主题首选与本会话已知语言范围。\n */\nexport function selectEffectiveRenderers(input: RendererSelectionInput): { languages: AddonRendererLanguageSelection[] } {\n  const languageSet = new Set<string>()\n  for (const candidate of input.candidates) {\n    for (const language of candidate.languages) {\n      const normalized = normalizeRendererLanguage(language)\n      if (normalized !== '') {\n        languageSet.add(normalized)\n      }\n    }\n  }\n  for (const language of input.builtinLanguages) {\n    languageSet.add(normalizeRendererLanguage(language))\n  }\n  for (const language of [...(input.theme?.activeThemeLanguages ?? []), ...(input.theme?.unavailableThemeLanguages ?? [])]) {\n    languageSet.add(normalizeRendererLanguage(language))\n  }\n  const batchOf = (candidate: AddonRendererCandidate): number => input.batches[candidate.addonId] ?? 0\n  const themed = input.theme?.themedProviderIds\n  const activeThemeProvider = input.theme?.activeThemeProviderId\n  /** 主题提供者全部退出一般竞争；选中项仅在上方声明语言分支生效 */\n  const excludedByTheme = (candidate: AddonRendererCandidate): boolean =>\n    themed !== undefined && themed.has(candidate.providerId)\n  const languages: AddonRendererLanguageSelection[] = []\n  for (const language of [...languageSet].sort()) {\n    const available = input.candidates.filter(\n      (candidate) =>\n        candidate.languages.some((l) => normalizeRendererLanguage(l) === language) && input.isAvailable(candidate),\n    )\n    const builtinAvailable = input.builtinLanguages.some((l) => normalizeRendererLanguage(l) === language)\n    // #546 T07：已选主题的声明语言由主题/内置二选一；不可用时不进入\n    // 普通提供者竞争（其余语言继续下方一般规则）。\n    if (input.theme?.activeThemeLanguages?.includes(language) || input.theme?.unavailableThemeLanguages?.includes(language)) {\n      const activeThemeCandidate = activeThemeProvider === undefined ? undefined : available.find(\n        (c) => c.providerId === activeThemeProvider && c.languages.some((l) => normalizeRendererLanguage(l) === language),\n      )\n      languages.push({\n        language,\n        effective: activeThemeCandidate?.providerId ?? (builtinAvailable ? BUILTIN_RENDERER_PROVIDER_ID : 'none'),\n        source: activeThemeCandidate ? 'user' : 'auto',\n      })\n      continue\n    }\n    const preferred = input.preferred[language]\n    if (preferred === BUILTIN_RENDERER_PROVIDER_ID && builtinAvailable) {\n      languages.push({ language, effective: BUILTIN_RENDERER_PROVIDER_ID, source: 'user' })\n      continue\n    }\n    // #546 T07：renderer 显式首选不能指向主题关联提供者（绕过主题单选）\n    const preferredCandidate = preferred === undefined ? undefined : available.find((c) => c.providerId === preferred && !excludedByTheme(c))\n    if (preferredCandidate) {\n      languages.push({ language, effective: preferredCandidate.providerId, source: 'user' })\n      continue\n    }\n    // 确定性默认序：内置视作批次 0、ID 'builtin'，与组件候选合并排序取末位\n    // （主题关联提供者退出竞争——excludedByTheme 过滤）\n    const ordered = [...available.filter((c) => !excludedByTheme(c))].sort((a, b) => batchOf(a) - batchOf(b) || (a.providerId < b.providerId ? -1 : 1))\n    const last = ordered[ordered.length - 1]\n    if (last !== undefined && batchOf(last) > 0) {\n      languages.push({ language, effective: last.providerId, source: 'auto' })\n      continue\n    }\n    languages.push({\n      language,\n      effective: builtinAvailable ? BUILTIN_RENDERER_PROVIDER_ID : 'none',\n      source: 'auto',\n    })\n  }\n  return { languages }\n}",
       "assignDiscoveryBatches": "/**\n * 发现批次分配（幂等）：未见过的 addonId 依次取 nextBatch 起的递增批次；\n * 已记录的不改写（重启、重复注册与普通升级不产生新批次——新安装语义只\n * 认 Vsidian 自己的记录，不声称拿到真实安装时间）。无变化时原引用返回。\n */\nexport function assignDiscoveryBatches(\n  store: AddonRendererStoreV1,\n  addonIds: readonly string[],\n): { store: AddonRendererStoreV1; changed: boolean } {\n  const missing = addonIds.filter((addonId) => !(addonId in store.batches))\n  if (missing.length === 0) {\n    return { store, changed: false }\n  }\n  let nextBatch = store.nextBatch\n  const batches = { ...store.batches }\n  for (const addonId of missing) {\n    batches[addonId] = nextBatch\n    nextBatch += 1\n  }\n  return {\n    store: { version: store.version, batches, nextBatch, preferred: { ...store.preferred } },\n    changed: true,\n  }\n}",
       "AddonRendererStoreV1": "/** 发现批次与用户首选的持久化形状（v1 冻结 fail-safe） */\nexport interface AddonRendererStoreV1 {\n  version: 1\n  /** 已记录组件的发现批次（addonId → 批次号；一经记录不改写——重启/重复\n   *  注册/普通升级不重新分配，新安装语义据此识别） */\n  batches: Record<string, number>\n  /** 下一批次号（从 1 起单调递增） */\n  nextBatch: number\n  /** 用户按语言的显式首选（language → providerId，含 'builtin'）；\n   *  内置接管不清除——恢复后按原选择显示 */\n  preferred: Record<string, string>\n}"
+    },
+    "src/shared/addonExportApi.ts": {
+      "AddonExportFormat": "/** 同一扩展宿主中的导出转换提供者契约。 */\nexport type AddonExportFormat = 'svg' | 'png'",
+      "AddonExportTheme": "export type AddonExportTheme = 'light' | 'dark'",
+      "AddonExportEmbedTarget": "export interface AddonExportEmbedTarget {\n  readonly kind: 'embed-file'\n  readonly fsPath: string\n  readonly relPath: string\n  readonly ext: string\n  readonly text: string\n  /** 平台已知类型提示（例如 'excalidraw'）。 */\n  readonly detectedKind?: string\n}",
+      "AddonExportCodeFenceTarget": "export interface AddonExportCodeFenceTarget {\n  readonly kind: 'code-fence'\n  readonly language: string\n  readonly info: string\n  readonly source: string\n  readonly notePath: string\n}",
+      "AddonExportTarget": "export type AddonExportTarget = AddonExportEmbedTarget | AddonExportCodeFenceTarget",
+      "AddonExportConvertRequest": "export interface AddonExportConvertRequest {\n  readonly target: AddonExportTarget\n  readonly format: AddonExportFormat\n  readonly theme: AddonExportTheme\n}",
+      "AddonExportConvertResult": "export type AddonExportConvertResult =\n  | { readonly ok: true; readonly format: AddonExportFormat; readonly bytes: Uint8Array; readonly alt?: string }\n  | { readonly ok: false; readonly reason: string }",
+      "AddonExportConverterSession": "export interface AddonExportConverterSession {\n  convert(request: AddonExportConvertRequest, signal: AbortSignal): Promise<AddonExportConvertResult>\n  dispose(): void | Promise<void>\n}",
+      "AddonExportConverterDeclaration": "export interface AddonExportConverterDeclaration {\n  readonly id: string\n  readonly title: string\n  readonly kind: 'embed-file' | 'code-fence'\n  readonly languages?: readonly string[]\n  /** 仅供 embed-file：小写、带点的文件后缀，可包含多段（如 '.excalidraw.md'）。 */\n  readonly extensions?: readonly string[]\n  matches?(target: AddonExportEmbedTarget): boolean\n  readonly formats: readonly AddonExportFormat[]\n  createSession(signal: AbortSignal): Promise<AddonExportConverterSession> | AddonExportConverterSession\n}",
+      "AddonExportConvertersContextApi": "export interface AddonExportConvertersContextApi {\n  register(declaration: AddonExportConverterDeclaration): { dispose(): void }\n}",
+      "isValidAddonExportConverterId": "export function isValidAddonExportConverterId(id: string): boolean {\n  return /^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)\n}",
+      "validateAddonExportConverterDeclaration": "export function validateAddonExportConverterDeclaration(decl: unknown): decl is AddonExportConverterDeclaration {\n  if (typeof decl !== 'object' || decl === null || Array.isArray(decl)) return false\n  const { id, title, kind, languages, extensions, matches, formats, createSession } = decl as Record<string, unknown>\n  if (typeof id !== 'string' || !isValidAddonExportConverterId(id) ||\n      typeof title !== 'string' || title.trim() === '' ||\n      !isUniqueList(formats, (value) => value === 'svg' || value === 'png') ||\n      typeof createSession !== 'function') return false\n  if (kind === 'embed-file') {\n    return typeof matches === 'function' && (extensions === undefined || isUniqueList(extensions, value =>\n      typeof value === 'string' && value.toLowerCase() === value && /^\\.[^.\\s/\\\\]+(?:\\.[^.\\s/\\\\]+)*$/u.test(value)))\n  }\n  return kind === 'code-fence' && !('extensions' in decl) && isUniqueList(languages, (value) =>\n    typeof value === 'string' && value !== '' && value.trim() === value && value.toLowerCase() === value)\n}"
     },
     "src/shared/addonCommands.ts": {
       "AddonCommandDefinition": "/** 组件命令注册形状（sdk.commands.register 的入参；页面 SDK 专用——\n *  回调不进协议，宿主/设置页只消费 AddonCommandReport） */\nexport interface AddonCommandDefinition {\n  /** 组件内局部 ID（无点号；命名空间前缀由平台注入） */\n  id: string\n  /** 用户可见标题（自由文本——组件文案不进 Vsidian 内置字典，ADR 5.5；\n   *  封顶 ADDON_DISPLAY_TEXT_MAX，超限注册拒绝——#395 P3） */\n  title: string\n  /** 生效模式（由代码声明） */\n  mode: BindingMode\n  /** 是否写操作（缺省 false：写操作快捷键仅在 Live 正文接管宿主绑定，\n   *  源码模式与设置页输入不接管——沿键位注册表 writes 门控） */\n  writes?: boolean\n  /** 可选默认绑定（默认未绑定允许；Tab 拒绝——见模块头） */\n  defaultBindings?: readonly string[]\n}",
