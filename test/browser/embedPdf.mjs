@@ -38,8 +38,6 @@ const PARENT_DOC = [
 
 const CHILD_DOC = ['# 子文档', '', '内层 ![[资料.pdf]]', '', '结尾。', ''].join('\n')
 
-const RENDER_WAIT = 2500 // PDF.js 装载 + worker + 多卡绘制
-
 const { islandHtml } = await buildZhLocaleIsland(root)
 
 // 12 页样本（红绿蓝循环）与 3 页锚点页（1红/2绿/3蓝 一致）
@@ -71,8 +69,6 @@ try {
   await page.addStyleTag({ content: 'html, body { margin: 0; height: 100%; }' })
   await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
   await page.addScriptTag({ path: bundle })
-  await page.evaluate((text) => window.initEmbedPdfDoc(text), PARENT_DOC)
-  await page.locator('.vsidian-view-reading .vsidian-embed-card').first().waitFor({ timeout: 10000 })
   await page.evaluate(() => window.applyPdfAssets({
     mainJs: 'https://assets.local/pdfMain.js',
     workerJs: 'https://assets.local/pdfWorker.js',
@@ -81,29 +77,13 @@ try {
     wasmUrl: 'https://assets.local/wasm',
     iccUrl: 'https://assets.local/iccs',
   }))
+  await page.evaluate(input => window.initEmbedPdfDoc(input),
+    { text: PARENT_DOC, childText: CHILD_DOC, pdfUri: PDF_URI })
 
-  const sentMsgs = () => page.evaluate(() => window.embedPdfSent())
-  const hoverReqs = async () => (await sentMsgs()).filter((m) => m.kind === 'hover.request')
+  const hoverReqs = () => page.evaluate(() => window.embedPdfSent().filter((m) => m.kind === 'hover.request'))
   // 卡快照按 reading 子序列过滤（fixture 像素采样只查 reading 容器——
   // probe 数组 live 侧卡在前，下标与 reading 容器内 DOM 序不对应）
   const cards = () => page.evaluate(() => window.readEmbedCards()).then((all) => all.filter((c) => c.host === 'reading'))
-  /** 对所有在途的资料.pdf 请求回 pdf 载荷（按 target 锚点给初始页）。
-   *  仅回 pdf 目标（子文档 md 请求收到 pdf 载荷会整卡变 PDF 视图，递归
-   *  孙卡永不挂载）。注意参数名与 fixture 签名一致（pdfUri——传错名时
-   *  uri 缺失，消息被 isHostToWebview 的 pdf 载荷契约拒收，回包静默
-   *  丢弃、卡片永驻 loading） */
-  const respondAllPdf = async (version = 3) => {
-    const reqs = (await hoverReqs()).filter((r) => !r.target.includes('子文档'))
-    for (const req of reqs) {
-      await page.evaluate(({ reqId, instanceId, target, version, pdfUri }) => {
-        const m = target.match(/#page=(\d+)/)
-        window.respondEmbedPdf({
-          reqId, instanceId, pdfUri, bytes: 4096,
-          page: m ? Number(m[1]) : undefined, version,
-        })
-      }, { reqId: req.reqId, instanceId: req.instanceId, target: req.target, version, pdfUri: `${PDF_URI}?v=${version}` })
-    }
-  }
   const pixels = (index, pageNo) => page.evaluate(({ index, pageNo }) =>
     window.readCardPdfPixels(index, pageNo), { index, pageNo })
   /** 页色就绪采样：滚入窗口后渲染异步追上——轮询到画布非白取该帧采样
@@ -117,31 +97,15 @@ try {
       window.readCardPdfPixels(index, pageNo), { index, pageNo }))
 
   // ---- 场景 A：独占行卡装载与首页绘制（红） ----
-  await page.waitForFunction(() => window.embedPdfSent().filter((m) => m.kind === 'hover.request').length >= 5)
-  // 先回资料.pdf 族再回子文档：孙卡（子文档装载后挂载）与独占行/表格卡
-  // 共享 entry——先回子文档会让孙卡的新请求覆盖 entry.lastReq，PDF 族旧
-  // reqId 回包失配被静默丢弃（永驻 loading）。孙卡自己的请求在其出现后
-  // 由 respondAllPdf 补回
-  await respondAllPdf()
   await page.waitForFunction(() => {
     const cs = window.readEmbedCards().filter((c) => c.host === 'reading')
-    return cs.filter((c) => c.pdf && c.pdf.phase === 'content').length >= 4
-  }, { timeout: 15000 })
-  const reqs0 = await hoverReqs()
-  const childReq = reqs0.find((r) => r.target.includes('子文档'))
-  if (childReq) {
-    await page.evaluate(({ reqId, instanceId, text }) =>
-      window.respondEmbedMd({ reqId, instanceId, text }), { reqId: childReq.reqId, instanceId: childReq.instanceId, text: CHILD_DOC })
-  }
-  // 孙卡请求出现后补回（场景 D 的递归层）
-  await page.waitForFunction((before) =>
-    window.embedPdfSent().filter((m) => m.kind === 'hover.request').length > before, reqs0.length, { timeout: 10000 })
-  await respondAllPdf()
+    return cs.filter((c) => c.depth === 1 && c.pdf?.phase === 'content').length >= 4
+  }, null, { timeout: 15000 })
   let cs = await cards()
   assert.equal(cs[0].pdf.phase, 'content', '独占行卡进入绘制态')
   assert.equal(cs[0].pdf.page, 1, '无锚点从第一页开始')
   assert.equal(cs[0].pdf.totalPages, 12, '总页数来自真实 PDF.js 装载')
-  let px = await pixels(0)
+  let px = await pixelsWhen(0, 1)
   assert.ok(px, '独占行卡画布在场')
   assert.ok(px.nonWhiteRatio > 0.5, `非白比例过半（实测 ${px.nonWhiteRatio}）`)
   assert.ok(px.center[0] > 180 && px.center[1] < 100, `第一页中心应为红色（实测 ${px.center}）`)
@@ -173,19 +137,7 @@ try {
   assert.ok(px && px.nonWhiteRatio > 0.5, '表格格内卡非白比例过半（绘制层证据）')
   passed++
 
-  // ---- 场景 D：递归孙卡（子文档 md → 内层资料.pdf 卡） ----
-  // 前面的 12 页塔把递归段推出视口——阅读虚拟化已把子文档块回收；滚到
-  // 文档底部让块重新挂载（孙卡 DOM 回场），probe 驻留不受影响
-  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
-  await page.waitForTimeout(1200)
-  cs = await cards()
-  const grandchild = cs.find((c) => c.host === 'reading' && c.depth >= 2 && c.pdf != null)
-  assert.ok(grandchild && grandchild.pdf?.phase === 'content', '递归孙卡（depth≥2）PDF 绘制态')
-  assert.ok(grandchild.pdf.nonWhiteRatio > 0.5, `孙卡绘制层证据——probe 的 canvas 实际像素采样（实测 ${grandchild.pdf.nonWhiteRatio}）`)
-  assert.ok(grandchild.pdf.mountedPages < 12, `孙卡画布挂载有界（实测 ${grandchild.pdf.mountedPages}/12）`)
-  passed++
-
-  // ---- 场景 E：双 occurrence 独立滚动 + 共享文档 ----
+  // ---- 场景 D：双 occurrence 独立滚动 + 共享文档 ----
   const storeBefore = await page.evaluate(() => window.pdfDocumentStoreStats())
   assert.ok(storeBefore.length >= 1 && storeBefore[0].refs >= 4,
     `同 URI 多卡共享一份文档（refs=${storeBefore[0]?.refs}）`)
@@ -203,7 +155,7 @@ try {
   await page.waitForFunction(() => {
     const cs = window.readEmbedCards().filter((c) => c.host === 'reading')
     return cs[0]?.pdf?.page !== undefined && cs[0].pdf.page >= 4
-  }, { timeout: 10000 })
+  }, null, { timeout: 10000 })
   cs = await cards()
   assert.ok(cs[0].pdf.page >= 4, `卡 0 滚动到中段（实际第 ${cs[0].pdf.page} 页）`)
   assert.equal(cs[tableIndex].pdf.page, 1, `另一 occurrence 滚动独立（表格卡仍第 ${cs[tableIndex].pdf.page} 页）`)
@@ -219,7 +171,7 @@ try {
   }
   passed++
 
-  // ---- 场景 F：父 Live 源码显隐（切 Live 卡片在场、切回不炸） ----
+  // ---- 场景 E：父 Live 源码显隐（切 Live 卡片在场、切回不炸） ----
   await page.evaluate(() => window.setEmbedPdfMode('live'))
   await page.waitForTimeout(400)
   cs = await cards()
@@ -230,22 +182,47 @@ try {
   assert.ok(cs.some((c) => c.pdf?.phase === 'content'), '切回 Reading 后 PDF 卡恢复绘制态')
   passed++
 
-  // ---- 场景 G：changed 失效 → 静默重发 → 新版本 uri 重载 ----
+  // ---- 场景 F：changed 失效 → 静默重发 → 新版本 uri 重载 ----
   const reqCountBefore = (await hoverReqs()).length
   await page.evaluate(() => window.postEmbedInvalidated({
     fsPath: 'D:\\notes\\资料.pdf', status: 'changed', generation: 1,
-  }))
+  }, 4))
   await page.waitForFunction((before) =>
     window.embedPdfSent().filter((m) => m.kind === 'hover.request').length > before, reqCountBefore, { timeout: 8000 })
-  await respondAllPdf(4)
   await page.waitForFunction(() => {
     const cs = window.readEmbedCards().filter((c) => c.host === 'reading')
-    return cs[0]?.pdf?.phase === 'content'
-  }, { timeout: 10000 })
+    const store = window.pdfDocumentStoreStats()
+    return cs[0]?.pdf?.phase === 'content' && store.length > 0 && store.every(e => e.uri.includes('v=4'))
+  }, null, { timeout: 10000 })
   cs = await cards()
   assert.equal(cs[0].pdf.phase, 'content', 'changed 重载后恢复内容态')
   const storeAfter = await page.evaluate(() => window.pdfDocumentStoreStats())
   assert.ok(storeAfter.every((e) => e.uri.includes('v=4')), `新代次 URI 生效（实测 ${JSON.stringify(storeAfter)}）`)
+  passed++
+
+  // ---- 场景 G：递归孙卡（子文档 md → 内层资料.pdf 卡） ----
+  // 顶部卡片的断言先做完：滚动整篇文档会回收并重建卡片，探针索引随之变化。
+  const pane = page.locator('.vsidian-main > .vsidian-view-reading')
+  const waitForGrandchildUnmount = () => page.waitForFunction(() =>
+    !window.readEmbedCards().some(c => c.rootHost === 'reading' && c.depth >= 2),
+  null, { timeout: 10000 })
+  await pane.evaluate(el => { el.scrollTop = 0 })
+  await waitForGrandchildUnmount()
+  // 孙卡离屏释放；滚回真实阅读视口后必须发新请求并重新绘制。
+  const reqsBeforeScroll = (await hoverReqs()).length
+  await pane.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await page.waitForFunction(before => window.embedPdfSent().filter(m => m.kind === 'hover.request')
+    .slice(before).some(m => m.target === '资料.pdf' && m.source?.sourceDocUri.endsWith('子文档.md')),
+  reqsBeforeScroll, { timeout: 10000 })
+  await page.waitForFunction(() => window.readEmbedCards().some(c =>
+    c.rootHost === 'reading' && c.depth >= 2 && c.pdf?.phase === 'content' && c.pdf.nonWhiteRatio > 0.5),
+  null, { timeout: 10000 })
+  const grandchild = (await cards()).find((c) => c.rootHost === 'reading' && c.depth >= 2 && c.pdf != null)
+  assert.ok(grandchild?.pdf?.phase === 'content', '递归孙卡（depth≥2）PDF 绘制态')
+  assert.ok(grandchild.pdf.nonWhiteRatio > 0.5, `孙卡画布非白比例过半（实测 ${grandchild.pdf.nonWhiteRatio}）`)
+  assert.ok(grandchild.pdf.mountedPages < 12, `孙卡画布挂载有界（实测 ${grandchild.pdf.mountedPages}/12）`)
+  await pane.evaluate(el => { el.scrollTop = 0 })
+  await waitForGrandchildUnmount()
   passed++
 
   // ---- 场景 H：零写回与装配无页面错误 ----

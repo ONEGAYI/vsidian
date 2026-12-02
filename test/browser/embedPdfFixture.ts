@@ -5,7 +5,7 @@
 // 装配 + canvas 绘制）。容器矩阵（独占行/混排/引用/表格格内/递归孙卡）
 // 与双 occurrence 共享/独立滚动的断言面在此装配。
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
-import { isHostToWebview, type HostToWebview, type WebviewToHost } from '../../src/shared/protocol'
+import type { HoverPreviewRequestPayload, WebviewToHost } from '../../src/shared/protocol'
 import { bootLocaleFromDocument } from '../../src/webview/localeBoot'
 import { keymap } from '@codemirror/view'
 import { defaultKeymap } from '@codemirror/commands'
@@ -24,9 +24,37 @@ function liveReadingRoot(): ParentNode {
 
 /** 出站消息观测（hover.request 载荷断言 + 零写回断言） */
 const sent: WebviewToHost[] = []
+let childText: string
+let pdfUri: string
+let pdfVersion = 3
+const CHILD_NAME = '子文档.md'
+const PDF_NAME = '资料.pdf'
+
+/** 像宿主一样按每次请求回包，包括阅读虚拟化重挂后产生的新请求。 */
+function replyToEmbed({ reqId, instanceId, target }: HoverPreviewRequestPayload) {
+  const reply = { kind: 'hover.result', reqId, instanceId, ok: true } as const
+  if (target === CHILD_NAME) {
+    controller.handleHostMessage({
+      ...reply, target: { fsPath: 'D:\\notes\\' + CHILD_NAME, relPath: CHILD_NAME },
+      version: 2, text: childText, range: { start: 0, end: childText.length }, scope: { kind: 'full' },
+    })
+    return
+  }
+  const [name, anchor] = target.split('#')
+  if (name !== PDF_NAME) throw new Error('未配置嵌入目标：' + target)
+  controller.handleHostMessage({
+    ...reply, target: { fsPath: 'D:\\notes\\' + PDF_NAME, relPath: PDF_NAME },
+    contentKind: 'pdf', version: pdfVersion, text: '', range: { start: 0, end: 0 },
+    scope: { kind: 'pdf', ...(anchor ? { page: Number(anchor.slice('page='.length)) } : {}) },
+    pdf: { uri: pdfUri + '?v=' + pdfVersion, bytes: 4096 },
+  })
+}
+
 const bridge: VsCodeBridge = {
   postMessage(message) {
-    sent.push(message as WebviewToHost)
+    const msg = message as WebviewToHost
+    sent.push(msg)
+    if (msg.kind === 'hover.request') window.setTimeout(() => replyToEmbed(msg), 0)
   },
   getState() {
     return undefined
@@ -41,13 +69,15 @@ const DOC_URI = 'file:///d%3A/notes/parent.md'
 
 Object.assign(window, {
   /** 装配父文档（Reading 起步——正文嵌入的主场景） */
-  initEmbedPdfDoc(text: string) {
+  initEmbedPdfDoc(input: { text: string; childText: string; pdfUri: string }) {
+    childText = input.childText
+    pdfUri = input.pdfUri
     controller.handleHostMessage({
       kind: 'init',
       sessionId: 'embed-pdf',
       docUri: DOC_URI,
       version: 1,
-      text,
+      text: input.text,
     })
     controller.handleHostMessage({ kind: 'view.mode.set', mode: 'reading' })
   },
@@ -62,63 +92,25 @@ Object.assign(window, {
   embedPdfSent(): WebviewToHost[] {
     return [...sent]
   },
-  /** 宿主 pdf 载荷回包注入（与生产 handleHostMessage 同入口；最后一条
-   *  消息副本暴露为 __lastPdfReply 供驱动侧断言构造——回包被静默拒收
-   *  时的观测面） */
-  respondEmbedPdf(payload: {
-    reqId: number; instanceId: string; pdfUri: string; bytes: number
-    page?: number; version?: number
-  }): void {
-    const message = {
-      kind: 'hover.result',
-      reqId: payload.reqId,
-      instanceId: payload.instanceId,
-      ok: true,
-      contentKind: 'pdf',
-      target: { fsPath: 'D:\\notes\\资料.pdf', relPath: '资料.pdf' },
-      version: payload.version ?? 3,
-      text: '',
-      range: { start: 0, end: 0 },
-      scope: { kind: 'pdf', ...(payload.page !== undefined ? { page: payload.page } : {}) },
-      pdf: { uri: payload.pdfUri, bytes: payload.bytes },
-    } as HostToWebview
-    ;(window as unknown as { __lastPdfReply?: unknown }).__lastPdfReply = message
-    controller.handleHostMessage(message)
-  },
-  /** 宿主 markdown 回包注入（递归孙卡的中间文档；同返回消费观测） */
-  respondEmbedMd(payload: {
-    reqId: number; instanceId: string; text: string; version?: number
-  }): void {
-    controller.handleHostMessage({
-      kind: 'hover.result',
-      reqId: payload.reqId,
-      instanceId: payload.instanceId,
-      ok: true,
-      target: { fsPath: 'D:\\notes\\子文档.md', relPath: '子文档.md' },
-      version: payload.version ?? 2,
-      text: payload.text,
-      range: { start: 0, end: payload.text.length },
-      scope: { kind: 'full' },
-    } as HostToWebview)
-  },
   /** 宿主失效推送注入（changed/deleted/stale 链路驱动） */
-  postEmbedInvalidated(payload: { fsPath: string; status: 'changed' | 'deleted' | 'stale'; generation: number }) {
+  postEmbedInvalidated(payload: { fsPath: string; status: 'changed' | 'deleted' | 'stale'; generation: number }, version: number) {
+    pdfVersion = version
     controller.handleHostMessage({
       kind: 'hover.invalidated',
       ...payload,
-    } as HostToWebview)
+    })
   },
   /** 嵌入卡探针（view.state.readingEmbed——含 #338 pdf 字段；返回宽化为
    *  探针字段的可选取结构，驱动断言只取 inner/state/depth/pdf） */
   readEmbedCards(): Array<{
-    inner: string; state: string; host?: string; depth?: number
+    inner: string; state: string; host?: string; rootHost?: string; depth?: number
     pdf: { phase: string; page: number; totalPages: number; errorReason: string; mountedPages: number; canvasBytes: number; nonWhiteRatio: number } | null | undefined
   }> {
     const before = sent.length
     controller.handleHostMessage({ kind: 'view.state.request' })
     const state = sent.slice(before).find((message) => message.kind === 'view.state')
     return (state?.kind === 'view.state' ? (state.readingEmbed ?? []) : []) as Array<{
-      inner: string; state: string; host?: string; depth?: number
+      inner: string; state: string; host?: string; rootHost?: string; depth?: number
       pdf: { phase: string; page: number; totalPages: number; errorReason: string; mountedPages: number; canvasBytes: number; nonWhiteRatio: number } | null | undefined
     }>
   },
@@ -183,17 +175,5 @@ Object.assign(window, {
   /** 父容器切换 Reading/Live（父 Live 源码显隐与 widget 路径驱动） */
   setEmbedPdfMode(mode: 'reading' | 'live') {
     controller.handleHostMessage({ kind: 'view.mode.set', mode })
-  },
-  /** 开启消息诊断（view.state.diagnostics——hover.applied 消费观测） */
-  enableEmbedDiag(): void {
-    controller.handleHostMessage({ kind: 'diagnostics.test.set', enabled: true })
-  },
-  /** 协议校验探针：页内构造的回包被 handleHostMessage 拒收时定位字段 */
-  protoCheck(message: unknown): boolean {
-    return isHostToWebview(message)
-  },
-  /** 原始宿主消息注入（诊断旁路：绕过 respond* 的参数化构造直发） */
-  respondRaw(message: unknown): void {
-    controller.handleHostMessage(message)
   },
 })
