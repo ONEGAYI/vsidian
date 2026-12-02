@@ -1018,8 +1018,9 @@ try {
           range: bar.scrollWidth - bar.clientWidth,
           hit: box.height > 0 && document.elementFromPoint(box.left + 8, box.top + box.height / 2) === bar }
       })
-      return { bars, viewY: bottom(view), paneY: bottom(el), outerY: bottom(outer),
-        gutter: outer.getBoundingClientRect().bottom - bottom(outer),
+      const outerFrameY = outer.getBoundingClientRect().bottom
+      return { bars, viewY: bottom(view), paneY: bottom(el), outerY: bottom(outer), outerFrameY,
+        gutter: outerFrameY - bottom(outer),
         codeX: pre.scrollLeft, codeRange: pre.scrollWidth - pre.clientWidth,
         tableX: table.scrollLeft, tableRange: table.scrollWidth - table.clientWidth,
         outerX: outer.scrollLeft }
@@ -1049,11 +1050,19 @@ try {
     }
     await page.evaluate(() => window.setRwSettings({ 'editor.readingTableLayout': 'wrap' }))
     await view.locator('#rail-sizer').evaluate(el => { el.style.width = '600px' })
-    await alignWithViewBottom()
+    // 原生槽的验证只要求内外框底边重合。不要把高度绑定到上方表格的中间排版。
+    await pane.evaluate(el => { el.style.height = el.closest('#rail-outer').style.height = '165px' })
+    await page.waitForFunction(() => {
+      const outer = document.querySelector('.vsidian-view-reading #rail-outer')
+      const bars = document.querySelectorAll('.vsidian-reading-scrollbar:not([hidden])')
+      return bars.length === 1 && Math.abs(bars[0].getBoundingClientRect().bottom -
+        (outer.getBoundingClientRect().top + outer.clientTop + outer.clientHeight)) < 2
+    }, undefined, { timeout: 3000 })
     const native = await read()
     const nativeNeighbor = native.bars[0]
     check('外部 HTML 容器的原生横条高 21px 时，内框横条让出实际槽高（不写死 12px）',
-      Math.abs(native.paneY - native.viewY) < 1 && native.gutter === 21 && native.bars.length === 1 &&
+      Math.abs(native.paneY - native.outerFrameY) < 1 && native.viewY > native.outerFrameY &&
+        native.gutter === 21 && native.bars.length === 1 &&
         nativeNeighbor?.hit && Math.abs(nativeNeighbor.y - native.outerY) < 2,
       JSON.stringify(native))
     await page.close()
