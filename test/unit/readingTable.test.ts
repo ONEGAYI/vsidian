@@ -13,6 +13,9 @@ import {
   READING_CLASS_NAMES,
 } from '../../src/webview/readingView'
 import { VirtualReadingView } from '../../src/webview/readingVirtualView'
+import { ReadingHorizontalScroll } from '../../src/webview/readingHorizontalScroll'
+import { getReadingTableLayoutStats as layoutStats, ReadingTableLayout } from '../../src/webview/readingTable'
+import * as tableHeightPlan from '../../src/webview/tableHeightPlan'
 import { buildLivePreviewDecorations } from '../../src/webview/liveDecorations'
 import { EditorSelection, Text } from '@codemirror/state'
 import { LIVE_CLASS_NAMES } from '../../src/webview/liveDecorations'
@@ -171,6 +174,390 @@ describe('虚拟化下的表格块', () => {
     view.updateNow()
     expect(container.querySelector(`.${READING_CLASS_NAMES.tableBlock}`)).toBeNull()
     view.dispose()
+  })
+})
+
+const LONG_CELL = 'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda'
+const layoutDoc = (left: string, right: string) => `| 左 | 右 |\n| --- | --- |\n| ${left} | ${right} |`
+const LAYOUT_DOC = layoutDoc('短', LONG_CELL)
+const TABLE_WIDTH = 420
+const widthsOf = (table: HTMLTableElement) => Array.from(table.querySelectorAll('col'), col => col.style.width)
+
+class TableLayoutResizeObserver implements ResizeObserver {
+  readonly observe = vi.fn()
+  readonly unobserve = vi.fn()
+  readonly disconnect = vi.fn()
+
+  constructor(private readonly callback: ResizeObserverCallback) {}
+
+  emit(target: HTMLTableElement, width: number): void {
+    this.callback([{
+      target, contentRect: new DOMRect(0, 0, width, 0),
+      borderBoxSize: [], contentBoxSize: [], devicePixelContentBoxSize: [],
+    }], this)
+  }
+}
+
+function tableLayoutFixture() {
+  const viewport = document.createElement('div')
+  document.body.append(viewport)
+  const scroll = new ReadingHorizontalScroll(viewport)
+  const untrack = vi.spyOn(scroll, 'untrack')
+  let observer!: TableLayoutResizeObserver
+  vi.stubGlobal('ResizeObserver', class extends TableLayoutResizeObserver {
+    constructor(callback: ResizeObserverCallback) {
+      super(callback)
+      observer = this
+    }
+  })
+  const optimize = vi.spyOn(tableHeightPlan, 'optimizeTableHeight')
+  const layout = new ReadingTableLayout(scroll)
+
+  function mount(text = LAYOUT_DOC, source = splitReadingBlocks(text).find(b => b.kind === 'table')!, anchor?: string) {
+    const block = createReadingBlockElement(source, text)
+    const table = block.querySelector('table')!
+    if (anchor !== undefined) table.dataset.vsidianTableFrom = anchor
+    const firstCell = table.rows[0]!.cells[0]!
+    Object.assign(firstCell.style, { fontSize: '16px', padding: '4px 6px', border: '1px solid' })
+    viewport.append(block)
+    layout.mountWithin(block, text)
+    return {
+      table, firstCell,
+      resize: (width = TABLE_WIDTH) => observer.emit(table, width),
+      release: () => { layout.releaseWithin(block); block.remove() },
+    }
+  }
+
+  return { layout, viewport, scroll, untrack, observer, optimize, mount }
+}
+
+describe('阅读表格列宽缓存', () => {
+  let f: ReturnType<typeof tableLayoutFixture>
+
+  beforeEach(() => { f = tableLayoutFixture() })
+  afterEach(() => {
+    f.layout.dispose()
+    f.scroll.dispose()
+    f.viewport.remove()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('表格滚出后以新 DOM 滚回：同度量下零解析、零优化并复用原宽度', () => {
+    const first = f.mount()
+    first.resize()
+    expect(f.optimize).toHaveBeenCalledTimes(1)
+    const widths = widthsOf(first.table)
+    expect(widths.map(parseFloat)).toEqual([expect.any(Number), expect.any(Number)])
+    expect(widths.every(width => width.endsWith('%'))).toBe(true)
+
+    first.release()
+    expect(first.table.isConnected).toBe(false)
+    expect(f.observer.unobserve).toHaveBeenCalledWith(first.table)
+    expect(f.untrack).toHaveBeenCalledWith(first.table)
+    const before = layoutStats()
+    const next = f.mount()
+    expect(next.table).not.toBe(first.table)
+    expect(widthsOf(next.table)).toEqual(widths)
+    next.resize()
+    first.resize() // 已回收块的迟到通知不再参与计算。
+    expect(f.optimize).toHaveBeenCalledTimes(1)
+    expect(widthsOf(next.table)).toEqual(widths)
+    expect(layoutStats()).toEqual({
+      ...before, planCacheHits: before.planCacheHits + 1, widthCacheHits: before.widthCacheHits + 1,
+    })
+  })
+
+  it.each([
+    ['可用宽度', 280, {}],
+    ['字号', TABLE_WIDTH, { fontSize: '26px' }],
+    ['格边距', TABLE_WIDTH, { paddingLeft: '38px' }],
+  ])('滚回先预填旧宽度，%s变化后重新计算并更新缓存', (_label, width, style) => {
+    const first = f.mount()
+    first.resize()
+    const beforeWidths = widthsOf(first.table)
+    first.release()
+
+    const next = f.mount()
+    expect(widthsOf(next.table)).toEqual(beforeWidths)
+    Object.assign(next.firstCell.style, style)
+    const before = layoutStats()
+    next.resize(width)
+    expect(widthsOf(next.table)).not.toEqual(beforeWidths)
+    const updated = widthsOf(next.table)
+    next.resize(width)
+    expect(f.optimize).toHaveBeenCalledTimes(2)
+    expect(layoutStats()).toEqual({ ...before, optimizes: before.optimizes + 1 })
+    next.release()
+
+    const remounted = f.mount()
+    expect(widthsOf(remounted.table)).toEqual(updated)
+    Object.assign(remounted.firstCell.style, style)
+    remounted.resize(width)
+    expect(f.optimize).toHaveBeenCalledTimes(2)
+  })
+
+  it('折行切到单行再切回，已挂载表和单行期间重挂的表都沿用原布局', () => {
+    const first = f.mount()
+    first.resize()
+    const widths = widthsOf(first.table)
+    const before = layoutStats()
+    f.layout.setMode('single-line')
+    expect(widthsOf(first.table)).toEqual([])
+    f.layout.setMode('wrap')
+    first.resize()
+    expect(widthsOf(first.table)).toEqual(widths)
+    expect(f.optimize).toHaveBeenCalledTimes(1)
+    expect(layoutStats().parses).toBe(before.parses)
+
+    f.layout.setMode('single-line')
+    first.release()
+    const next = f.mount()
+    expect(widthsOf(next.table)).toEqual([])
+    f.layout.setMode('wrap')
+    expect(widthsOf(next.table)).toEqual(widths)
+    next.resize()
+    expect(f.optimize).toHaveBeenCalledTimes(1)
+    expect(layoutStats().parses).toBe(before.parses)
+  })
+
+  it('浮点宽度的表反复切回折行：不以整数 clientWidth 覆写，真正变宽才优化一次', () => {
+    const first = f.mount()
+    Object.defineProperty(first.table, 'clientWidth', { value: 420 })
+    first.resize(419.5)
+    const original = widthsOf(first.table)
+    f.layout.setMode('single-line')
+    f.layout.setMode('wrap')
+    expect(widthsOf(first.table)).toEqual(original)
+    first.resize(419.5)
+    expect(f.optimize).toHaveBeenCalledTimes(1)
+
+    f.layout.setMode('single-line')
+    f.layout.setMode('wrap')
+    expect(widthsOf(first.table)).toEqual(original)
+    first.resize(400.25)
+    first.resize(400.25)
+    expect(f.optimize).toHaveBeenCalledTimes(2)
+    expect(f.optimize.mock.lastCall?.[0].readability.availablePx).toBe(400.25)
+  })
+
+  it('折叠边框的冷表等 RO 精确宽度才优化一次，暖回切即时保留列宽', () => {
+    f.layout.setMode('single-line')
+    const first = f.mount()
+    Object.assign(first.table.style, { borderCollapse: 'collapse', border: '1px solid' })
+    Object.defineProperty(first.table, 'clientWidth', { value: 420 })
+    const measure = vi.spyOn(first.table, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 419.5, 50))
+    f.layout.setMode('wrap')
+    expect(f.optimize).not.toHaveBeenCalled()
+    expect(measure).not.toHaveBeenCalled()
+    expect(f.observer.observe).toHaveBeenCalledWith(first.table)
+    expect(widthsOf(first.table)).toEqual(['', ''])
+
+    first.resize(418.5)
+    expect(f.optimize).toHaveBeenCalledTimes(1)
+    expect(f.optimize.mock.lastCall?.[0].readability.availablePx).toBe(418.5)
+    const widths = widthsOf(first.table)
+    expect(widths.map(parseFloat)).toEqual([expect.any(Number), expect.any(Number)])
+    first.resize(418.5)
+    expect(f.optimize).toHaveBeenCalledTimes(1)
+
+    f.layout.setMode('single-line')
+    f.layout.setMode('wrap')
+    expect(widthsOf(first.table)).toEqual(widths)
+    first.resize(418.5)
+    expect(f.optimize).toHaveBeenCalledTimes(1)
+  })
+
+  it('同锚点的空表不命中列宽计划缓存，也不插入 colgroup', () => {
+    const first = f.mount()
+    first.resize()
+    first.release()
+    const empty = document.createElement('table')
+    empty.dataset.vsidianTableFrom = first.table.dataset.vsidianTableFrom!
+    empty.insertRow()
+    const block = f.viewport.appendChild(document.createElement('div'))
+    block.append(empty)
+
+    const before = layoutStats()
+    f.layout.mountWithin(block, LAYOUT_DOC)
+    expect({ colgroups: empty.querySelectorAll('colgroup').length, stats: layoutStats() })
+      .toEqual({ colgroups: 0, stats: before })
+    expect(f.observer.observe).not.toHaveBeenCalledWith(empty)
+  })
+
+  it('setDocument 清空时立即使旧规划失效，恢复同文本仍复用格折行指标', () => {
+    const first = f.mount()
+    first.resize()
+    const profile = f.optimize.mock.lastCall?.[1]?.tokenCache?.get(LONG_CELL)
+    expect(profile).toBeDefined()
+    first.release()
+    f.layout.setDocument('')
+
+    const before = layoutStats()
+    f.layout.setDocument(LAYOUT_DOC)
+    const restored = f.mount()
+    expect(widthsOf(restored.table)).toEqual(['', ''])
+    restored.resize()
+    expect(layoutStats()).toEqual({ ...before, parses: before.parses + 1, optimizes: before.optimizes + 1 })
+    expect(f.optimize.mock.lastCall?.[1]?.tokenCache?.get(LONG_CELL)).toBe(profile)
+  })
+
+  it('setDocument 收到等值的新全文串，滚回可直接预填列宽且零重算', () => {
+    const first = f.mount()
+    first.resize()
+    const original = widthsOf(first.table)
+    first.release()
+    const before = layoutStats()
+    const restoredText = Text.of(LAYOUT_DOC.split('\n')).toString()
+    expect(restoredText).toBe(LAYOUT_DOC)
+    f.layout.setDocument(restoredText)
+    const restored = f.mount(restoredText)
+    expect(widthsOf(restored.table)).toEqual(original)
+    restored.resize()
+    expect(layoutStats()).toEqual({
+      ...before, planCacheHits: before.planCacheHits + 1, widthCacheHits: before.widthCacheHits + 1,
+    })
+  })
+
+  it('缓存前复制规范化长格文本，不保留全文切片且内容含 CJK 和 Emoji', () => {
+    const normalized = '这一列的内容🙂与行内标记🌱完整保留'
+    const source = layoutDoc('短', `${normalized.slice(0, 8)}<!-- 注释 -->${normalized.slice(8)}`) +
+      `\n\n${'非表格正文'.repeat(4096)}`
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode')
+    f.mount(source).resize()
+    expect(encode).toHaveBeenCalledWith(normalized)
+    expect(encode).not.toHaveBeenCalledWith('短')
+    expect(f.optimize.mock.lastCall?.[0].rows[1]?.cells).toEqual(['短', normalized])
+    expect(f.optimize.mock.lastCall?.[1]?.tokenCache?.has(normalized)).toBe(true)
+  })
+
+  it('同一源偏移的新文本不复用旧列宽，但保留相同格文本的折行指标', () => {
+    const first = f.mount()
+    first.resize()
+    const widths = widthsOf(first.table).map(parseFloat)
+    expect(widths[0]).toBeLessThan(widths[1]!)
+    const tokens = f.optimize.mock.lastCall?.[1]?.tokenCache
+    const profile = tokens?.get(LONG_CELL)
+    first.release()
+
+    const before = layoutStats()
+    const next = f.mount(layoutDoc(LONG_CELL, '短'))
+    expect(next.table.getAttribute('data-vsidian-table-from'))
+      .toBe(first.table.getAttribute('data-vsidian-table-from'))
+    expect(widthsOf(next.table)).toEqual(['', ''])
+    next.resize()
+    const updated = widthsOf(next.table).map(parseFloat)
+    expect(updated[0]).toBeGreaterThan(updated[1]!)
+    expect(profile).toBeDefined()
+    expect(f.optimize.mock.lastCall?.[1]?.tokenCache?.get(LONG_CELL)).toBe(profile)
+    expect(layoutStats()).toEqual({ ...before, parses: before.parses + 1, optimizes: before.optimizes + 1 })
+  })
+
+  it('计划缓存满额时只淘汰一张最久未用的表，重访表刷新热序', () => {
+    const capacity = tableHeightPlan.TABLE_OPT_TRACKED_TABLES
+    const text = Array.from({ length: capacity + 1 }, (_, i) => `| ${i} | b |\n| --- | --- |`).join('\n\n')
+    const blocks = splitReadingBlocks(text)
+    const visit = (i: number, resize = false) => {
+      const mounted = f.mount(text, blocks[i]!)
+      if (resize) mounted.resize()
+      mounted.release()
+    }
+    for (let i = 0; i < capacity; i++) visit(i, i === 0)
+    const before = layoutStats()
+
+    visit(0, true)
+    visit(capacity)
+    visit(0, true)
+    visit(2)
+    expect(f.optimize).toHaveBeenCalledTimes(1)
+    expect(layoutStats()).toEqual({
+      ...before, parses: before.parses + 1, planCacheHits: before.planCacheHits + 3,
+      widthCacheHits: before.widthCacheHits + 2, evictions: before.evictions + 1,
+    })
+    visit(1)
+    expect(layoutStats().parses).toBe(before.parses + 2)
+    expect(layoutStats().evictions).toBe(before.evictions + 2)
+  })
+
+  it('折行指标缓存满额时只淘汰冷项，保留最近使用的格文本', () => {
+    const first = f.mount()
+    first.resize()
+    const tokens = f.optimize.mock.lastCall?.[1]?.tokenCache
+    const profile = tokens?.get('短')
+    expect(profile).toBeDefined()
+    // 从优化器的公开选项填到上限，后续由真实优化路径访问缓存。
+    for (let i = 0; tokens!.size < tableHeightPlan.TABLE_OPT_CACHE_ROWS; i++) {
+      tokens!.set(`占位${i}`, profile!)
+    }
+    // 普通读取不改变 Map 热序；由优化器真实重访格文本时才续热。
+    const oldest = tokens!.keys().next().value
+    tokens!.get(oldest!)
+    expect(tokens!.keys().next().value).toBe(oldest)
+    first.resize(TABLE_WIDTH - 1)
+    first.release()
+
+    f.mount(layoutDoc('新', LONG_CELL)).resize()
+    expect(tokens!.size).toBe(tableHeightPlan.TABLE_OPT_CACHE_ROWS)
+    expect(tokens!.has('占位0')).toBe(false)
+    expect(tokens!.has('占位1')).toBe(true)
+    expect(tokens!.get('短')).toBe(profile)
+  })
+
+  it('dispose 断开观察、解绑表格并清空两层缓存', () => {
+    const first = f.mount()
+    first.resize()
+    const tokens = f.optimize.mock.lastCall?.[1]?.tokenCache
+    f.layout.setMode('single-line')
+    f.untrack.mockClear()
+    f.layout.dispose()
+
+    expect(f.observer.disconnect).toHaveBeenCalledTimes(1)
+    expect(f.untrack).toHaveBeenCalledWith(first.table)
+    expect(tokens?.size).toBe(0)
+    f.layout.setMode('wrap')
+    expect(widthsOf(first.table)).toEqual([])
+    // 用同文档新 DOM 验证 dispose 已丢弃旧计划。
+    expect(widthsOf(f.mount().table)).toEqual(['', ''])
+  })
+
+  it('无源锚点的表格、没有行或没有列的空表不创建列宽计划', () => {
+    const block = document.createElement('div')
+    block.innerHTML = '<table><tr><th>原生表格</th></tr></table>' +
+      '<table data-vsidian-table-from="0"></table><table data-vsidian-table-from="1"><tr></tr></table>'
+    f.viewport.append(block)
+    f.layout.mountWithin(block, '')
+    expect(block.querySelectorAll('colgroup')).toHaveLength(0)
+    expect(f.observer.observe).not.toHaveBeenCalled()
+    f.layout.setMode('single-line')
+    f.layout.setMode('wrap')
+    expect(block.querySelectorAll('colgroup')).toHaveLength(0)
+    expect(f.observer.observe).not.toHaveBeenCalled()
+    f.layout.releaseWithin(block)
+  })
+
+  it('空锚点的不同表不共用计划', () => {
+    const text = `${LAYOUT_DOC}\n\n${layoutDoc(LONG_CELL, '短')}`
+    const [a, b] = splitReadingBlocks(text).filter(block => block.kind === 'table')
+    const first = f.mount(text, a, '')
+    first.resize()
+    const [short, long] = widthsOf(first.table).map(parseFloat)
+    expect(short).toBeLessThan(long!)
+    first.release()
+
+    const next = f.mount(text, b, '')
+    expect(widthsOf(next.table)).toEqual(['', ''])
+    next.resize()
+    const [left, right] = widthsOf(next.table).map(parseFloat)
+    expect(left).toBeGreaterThan(right!)
+  })
+
+  it('已观察的表失去首格后，迟到的尺寸通知不抛错也不再优化', () => {
+    const first = f.mount()
+    first.resize()
+    first.table.deleteRow(0)
+    first.table.deleteRow(0)
+    expect(() => first.resize(TABLE_WIDTH - 1)).not.toThrow()
+    expect(f.optimize).toHaveBeenCalledTimes(1)
   })
 })
 

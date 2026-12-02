@@ -13,14 +13,13 @@
 // - 触发：最后一个表内光标/选区离开后对有变化的表一次完整优化（同版本
 //   去重：内容指纹 + 度量签名 + 列数 + 表格身份）。初次挂载的非活动可见
 //   表允许一次；离屏表延至可见且非活动（viewportChanged 扫描）——纯滚动
-//   的连发扫描复用上次指纹（doc 未变即不重扫全表）。回表、
+//   的连发扫描复用上次指纹（表及邻行未变即不重扫全表）。回表、
 //   删表/区间迁移（docChanged）、模式切换（视图隐藏）、实例销毁取消待执行
 //   任务；迟到结果按载荷四元组在字段 update 复核丢弃。
 // - IME 组合期搜索与发布均为零（组合结束监听重排待执行任务）；格内引用
 //   编辑期间父表暂停（嵌入子编辑器持焦不算父表离开信号）。
-// - 缓存随视图释放：逐格折行指标缓存（TABLE_OPT_CACHE_ROWS 上限清空）与
-//   已优化签名登记（TABLE_OPT_TRACKED_TABLES 上限清空），无持久存储。
-import { type EditorState, type Extension, StateEffect, type Text } from '@codemirror/state'
+// - 缓存随视图释放：逐格折行指标、已优化签名与指纹均使用有界 LRU，无持久存储。
+import { type ChangeSet, type EditorState, type Extension, StateEffect, type Text } from '@codemirror/state'
 import { EditorView, ViewPlugin } from '@codemirror/view'
 import type { SyntaxNode, Tree } from '@lezer/common'
 import {
@@ -28,13 +27,13 @@ import {
   tableContainerRenderFacet,
   tableGridRowsInfo,
   tableNodeClosest,
+  type TableGridOverride,
 } from './liveDecorations'
 import { tableMetricsFacet } from './tableMetrics'
 import { tableRegionField } from './tableRegionField'
 import { blankContainerPrefix, tableRowCellsForColumns } from '../shared/tableCells'
 import { collectColumnSamples, type TableReadabilityInput } from './tableColumnWidth'
 import {
-  TABLE_OPT_CACHE_ROWS,
   TABLE_OPT_TRACKED_TABLES,
   applyTableHeightPlan,
   noteTableOptimizeDiscard,
@@ -42,6 +41,7 @@ import {
   noteTableSignatureScan,
   noteTableStructureScan,
   optimizeTableHeight,
+  resolveMappedTableIdentity,
   tableMetricsSig,
   type CellWrapProfile,
   type HeightRowInput,
@@ -56,6 +56,29 @@ import {
  *  通常继续在表内输入，立即重算会在空结构上定格） */
 export const requestTableReworkOptimize = StateEffect.define<number>()
 
+interface TableCacheRange {
+  to: number
+  guardFrom: number
+  guardTo: number
+}
+
+interface TableCacheEntry extends TableCacheRange {
+  sig: string
+  published: boolean
+  fingerprint?: { doc: Text; metricsSig: string }
+}
+
+/** 纳入表首上一行、表尾下一行，防止紧邻行的前缀或换行变更改变表格结构。 */
+function tableCacheRange(doc: Text, from: number, to: number): TableCacheRange {
+  const firstLine = doc.lineAt(from).number
+  const lastLine = doc.lineAt(to - 1).number
+  return {
+    to,
+    guardFrom: doc.line(Math.max(1, firstLine - 1)).from,
+    guardTo: doc.line(Math.min(doc.lines, lastLine + 1)).to,
+  }
+}
+
 const tableHeightSchedulerPlugin = ViewPlugin.fromClass(
   class {
     /** 上一事务的活动表集合（Table 节点 from；docChanged 时随变更映射） */
@@ -69,18 +92,18 @@ const tableHeightSchedulerPlugin = ViewPlugin.fromClass(
     private flushTimer: ReturnType<typeof setTimeout> | null = null
     /** 可见扫描请求（挂载/度量变化/viewport 非 doc 变更时置位） */
     private scanQueued = false
-    /** 已优化签名登记：表格身份 → 仲裁键（内容指纹+列数+度量签名） */
-    private tracked = new Map<number, { sig: string }>()
-    /** 内容指纹缓存：表格身份 → 上次仲裁键及其文档引用与度量签名——
-     *  doc 未变（Text 引用相等）且度量签名相同时复用上次指纹直接比对
-     *  tracked，跳过全行重扫（纯滚动的 viewportChanged 连发不重复构造
-     *  千行指纹；doc 变化/度量变化/容量上限自然或显式失效） */
-    private fingerCache = new Map<number, { doc: Text; metricsSig: string; sig: string }>()
-    /** 逐格折行指标缓存（行文本 → profile；随视图释放） */
+    /** 表格身份 → 优化签名与可复用指纹，按同一热序迁移和淘汰。 */
+    private cache = new Map<number, TableCacheEntry>()
+    /** 缓存坐标所在的文档，也是累积变更的起点。 */
+    private reconciledDoc: Text | null = null
+    /** 从缓存所在文档累积到当前文档的变更，仅在 flush 消费前结算坐标。 */
+    private pendingChanges: ChangeSet | null = null
+    /** 逐格折行指标缓存（格文本 → profile；随视图释放） */
     private profileCache = new Map<string, CellWrapProfile>()
     private destroyed = false
 
     constructor(private view: EditorView) {
+      this.reconciledDoc = view.state.doc
       this.prevActive = this.activeTables(view.state)
       // 初次挂载的非活动可见表允许一次（度量未就绪时本轮自然空转）
       this.queueScan()
@@ -93,8 +116,9 @@ const tableHeightSchedulerPlugin = ViewPlugin.fromClass(
       this.disarmFlush()
       this.pendingLeave.clear()
       this.pendingForce.clear()
-      this.tracked.clear()
-      this.fingerCache.clear()
+      this.cache.clear()
+      this.reconciledDoc = null
+      this.pendingChanges = null
       this.profileCache.clear()
       this.view.contentDOM.removeEventListener('compositionend', this.onCompositionEnd)
     }
@@ -112,11 +136,14 @@ const tableHeightSchedulerPlugin = ViewPlugin.fromClass(
       // 度量（字号/盒模型/容器净宽）变化：签名全部失效；合并到可见扫描
       // （活动表由离开事件处理——「活动表轻量适配、非活动可见表合并重算」）
       if (u.startState.facet(tableMetricsFacet) !== u.state.facet(tableMetricsFacet)) {
-        this.tracked.clear()
-        this.fingerCache.clear()
+        this.cache.clear()
+        this.pendingChanges = null
         this.queueScan()
       }
       if (u.docChanged) {
+        if (this.cache.size > 0) {
+          this.pendingChanges = this.pendingChanges ? this.pendingChanges.compose(u.changes) : u.changes
+        }
         // 区间迁移/删除/表前编辑：待执行任务全部取消（效果侧另有文档引用
         // 复核兜底）；不请求扫描——内容编辑后的重算由下一次离开/滚动/度量
         // 事件承接，避免每次键入全表指纹评估。结构操作自带的立即重算
@@ -271,14 +298,26 @@ const tableHeightSchedulerPlugin = ViewPlugin.fromClass(
         this.scanQueued = false
         return
       }
+      if (this.pendingLeave.size === 0 && this.pendingForce.size === 0 && !this.scanQueued) {
+        return
+      }
       const state = this.view.state
       const field = state.field(liveDecorationsField, false)
       if (!field) {
         return
       }
+      this.reconcilePendingChanges(state.doc, field.tree)
       const metrics = state.facet(tableMetricsFacet)
       const active = this.activeTables(state)
       const effects: Array<StateEffect<TableHeightPlanPayload>> = []
+      const attempted = new Set<number>()
+      const optimize = (table: SyntaxNode): void => {
+        // 同轮可同时命中离开、结构操作和可见扫描；发布前 field 还没接收覆盖。
+        if (attempted.has(table.from)) return
+        attempted.add(table.from)
+        const payload = this.optimizeTable(state, table, metrics, field.gridOverrides.get(table.from))
+        if (payload) effects.push(applyTableHeightPlan.of(payload))
+      }
       for (const from of [...this.pendingLeave]) {
         this.pendingLeave.delete(from)
         if (active.has(from)) {
@@ -289,14 +328,11 @@ const tableHeightSchedulerPlugin = ViewPlugin.fromClass(
           noteTableOptimizeDiscard()
           continue
         }
-        const payload = this.optimizeTable(state, table, metrics)
-        if (payload) {
-          effects.push(applyTableHeightPlan.of(payload))
-        }
+        optimize(table)
       }
       // 结构操作自带的立即重算：与离开触发的唯一差别是不因活动态取消
       // （三个操作离散且落定即结构终态）；表格身份/度量/指纹仲裁与发布
-      // 复核同一流程——同版本去重兜底 force 与 leave 对同表的重复入队
+      // 复核同一流程；与离开、可见扫描同轮命中时只处理一次。
       for (const from of [...this.pendingForce]) {
         this.pendingForce.delete(from)
         const table = tableNodeClosest(field.tree, from, 1)
@@ -304,22 +340,16 @@ const tableHeightSchedulerPlugin = ViewPlugin.fromClass(
           noteTableOptimizeDiscard()
           continue
         }
-        const payload = this.optimizeTable(state, table, metrics)
-        if (payload) {
-          effects.push(applyTableHeightPlan.of(payload))
-        }
+        optimize(table)
       }
       if (this.scanQueued) {
         this.scanQueued = false
         if (metrics) {
           for (const table of this.visibleTables(field.tree, field.gridSegments)) {
-            if (this.pendingLeave.has(table.from) || active.has(table.from)) {
+            if (active.has(table.from)) {
               continue
             }
-            const payload = this.optimizeTable(state, table, metrics)
-            if (payload) {
-              effects.push(applyTableHeightPlan.of(payload))
-            }
+            optimize(table)
           }
         }
       }
@@ -385,30 +415,86 @@ const tableHeightSchedulerPlugin = ViewPlugin.fromClass(
 
     // ---- 单表优化（含缓存仲裁与预算降级登记） ----
 
+    private reconcilePendingChanges(doc: Text, tree: Tree): void {
+      const changes = this.pendingChanges
+      if (!changes) {
+        this.reconciledDoc = doc
+        return
+      }
+      this.pendingChanges = null
+
+      const ranges: Array<{ fromA: number; toA: number; fromB: number; toB: number }> = []
+      changes.iterChangedRanges((fromA, toA, fromB, toB) => ranges.push({ fromA, toA, fromB, toB }))
+      if (ranges.length === 0) {
+        for (const { fingerprint } of this.cache.values()) {
+          if (fingerprint) fingerprint.doc = doc
+        }
+        this.reconciledDoc = doc
+        return
+      }
+
+      // 按原热序迁移；只有表和邻行未变且语法树范围吻合才沿用指纹。
+      const cache = new Map<number, TableCacheEntry>()
+      const resolveTable = (pos: number) => tableNodeClosest(tree, pos, 1)
+      for (const [from, entry] of this.cache) {
+        const mapped = resolveMappedTableIdentity(changes, ranges, resolveTable, from, entry.to, doc,
+          this.reconciledDoc ?? undefined)
+        if (!mapped) continue
+        const { sig, published, fingerprint } = entry
+        const next: TableCacheEntry = { ...tableCacheRange(doc, mapped.from, mapped.to), sig, published }
+        if (fingerprint && !mapped.rangeChanged &&
+            !ranges.some((r) => r.fromA <= entry.guardTo && r.toA >= entry.guardFrom)) {
+          next.fingerprint = { ...fingerprint, doc }
+        }
+        cache.set(mapped.from, next)
+      }
+      this.cache = cache
+      this.reconciledDoc = doc
+    }
+
+    private rememberTable(from: number, entry: TableCacheEntry): void {
+      this.cache.delete(from)
+      this.cache.set(from, entry)
+      if (this.cache.size > TABLE_OPT_TRACKED_TABLES) {
+        this.cache.delete(this.cache.keys().next().value!)
+      }
+    }
+
     private optimizeTable(
       state: EditorState,
       table: SyntaxNode,
       metrics: TableReadabilityInput | null,
+      override: TableGridOverride | undefined,
     ): TableHeightPlanPayload | null {
       // availablePx 未就绪（测量缺位/滞后）：不搜索也不登记，度量就绪后重评
       if (!metrics || !(metrics.availablePx && metrics.availablePx > 0)) {
         return null
       }
-      // 指纹缓存命中（零扫描早退，先于结构扫描）：doc 未变（Text 引用相等，
-      // 与发布载荷的文档复核同机制）且度量签名相同 → 上次仲裁键仍有效，
-      // tracked 同签名即零结构扫描零行重扫（纯滚动的 viewportChanged 连发
-      // 连 tableGridRowsInfo 的行身份提取都不必做——行身份随 doc/列数不变）
+      // 缓存已对拍到当前 doc，仍须核对表尾：远处的块结构变动可能改变表范围。
       const metricsSig = tableMetricsSig(metrics)
-      const cached = this.fingerCache.get(table.from)
-      if (cached && cached.doc === state.doc && cached.metricsSig === metricsSig) {
-        if (this.tracked.get(table.from)?.sig === cached.sig) {
-          return null
-        }
-      }
-      noteTableStructureScan()
-      const info = tableGridRowsInfo(state.doc, table, state.facet(tableContainerRenderFacet))
-      if (!info) {
+      const cached = this.cache.get(table.from)
+      const fingerprint = cached?.fingerprint
+      // 覆盖和调度独立淘汰。已发布的覆盖不在时，即使指纹命中也要恢复。
+      const needsRepublish = cached?.published && !override
+      if (cached && cached.to === table.to && fingerprint?.doc === state.doc &&
+          fingerprint.metricsSig === metricsSig && !needsRepublish) {
+        this.rememberTable(table.from, cached)
         return null
+      }
+      const containerRender = state.facet(tableContainerRenderFacet)
+      noteTableStructureScan()
+      const info = tableGridRowsInfo(state.doc, table, containerRender)
+      if (!info) {
+        if (!containerRender) {
+          // 设置只隐藏网格；结构完好时保留缓存和覆盖，恢复渲染后可继续优化。
+          noteTableStructureScan()
+          const structural = tableGridRowsInfo(state.doc, table, true)
+          if (structural && (!override || structural.columns === override.columns)) return null
+        }
+        this.cache.delete(table.from)
+        return override
+          ? { tableFrom: table.from, doc: state.doc, columns: 0, metricsSig, template: '', clearOverride: true }
+          : null
       }
       // 行数据与内容指纹（任一行内容/换行分布变化都改变指纹——不能仅凭
       // 逐列最大样本判缓存有效）
@@ -432,37 +518,35 @@ const tableHeightSchedulerPlugin = ViewPlugin.fromClass(
           }
         }
       }
-      // 仲裁键 = 列数 + 度量签名 + 内容指纹（表格身份 = Map 键）
-      const sig = `${info.columns}|${metricsSig}|${fingerParts.join('\u0001')}`
-      if (this.tracked.get(table.from)?.sig === sig) {
-        return null // 同版本去重：未变内容再次进出不重复搜索
+      // #372 评审 I-7 / PR731-001：availablePx 按表实测并纳入慢路径仲裁键——
+      // 顶层与引用/列表容器的网格行净宽可能不同（含按容器限宽的 CSS 片段），
+      // 表格编辑后离表须按当前行实测净宽重新仲裁；净宽不变时命中同版本去重
+      // （零搜索）；无关编辑与纯滚动走上方 fingerprint 快路径（零 DOM 测量）。
+      // 发往 liveDecorationsField 的 payload.metricsSig 仍用全局 facet 签名对拍。
+      const tableAvailPx = this.measureTableRowAreaPx(state, table) ?? metrics.availablePx!
+      const tableMetrics = { ...metrics, availablePx: tableAvailPx }
+      const sig = `${info.columns}|${tableMetricsSig(tableMetrics)}|${fingerParts.join('\u0001')}`
+      const entry = {
+        ...tableCacheRange(state.doc, table.from, table.to),
+        sig,
+        fingerprint: { doc: state.doc, metricsSig },
       }
-      if (this.tracked.size >= TABLE_OPT_TRACKED_TABLES) {
-        this.tracked.clear()
-      }
-      this.tracked.set(table.from, { sig })
-      if (this.fingerCache.size >= TABLE_OPT_TRACKED_TABLES) {
-        this.fingerCache.clear()
-      }
-      this.fingerCache.set(table.from, { doc: state.doc, metricsSig, sig })
-      if (this.profileCache.size >= TABLE_OPT_CACHE_ROWS) {
-        this.profileCache.clear()
+      if (cached?.sig === sig && !needsRepublish) {
+        this.rememberTable(table.from, { ...entry, published: cached.published })
+        return null // 同版本去重：内容与表级净宽均未变时不重复搜索
       }
       // #373 统一入口：两列走 #372 粗搜+细搜，三列及以上走多列有限候选 +
       // 阈值转移（超列数上限/超预算在纯层稳定降级——同源机制，无独立的
       // 多列调度口径）。
-      // #372 评审 I-7：availablePx 按表实测——视图级 facet 单值对引用/顶层
-      // 表错配（引用缩进/容器差异），优化前对该表首个网格行实测行区宽
-      // （一次优化一次查询；查不到回退 facet 值）。仲裁签名仍用 facet 纲：
-      // 表级宽差不触发重搜，随 facet 变化（resize/度量）统一重评
-      const tableAvailPx = this.measureTableRowAreaPx(state, table) ?? metrics.availablePx!
       const result = optimizeTableHeight(
-        { rows, samples, readability: { ...metrics, availablePx: tableAvailPx } },
+        { rows, samples, readability: tableMetrics },
         { tokenCache: this.profileCache },
       )
       noteTableOptimizeSearch(result.cellEvals, result.candidates)
-      if (result.origin !== 'optimized') {
-        return null // 无改进或降级：轻量计划保持（一次降级不反复重试）
+      const published = result.origin === 'optimized'
+      this.rememberTable(table.from, { ...entry, published })
+      if (!published && !override) {
+        return null // 已用轻量计划，无需再发效果。
       }
       return {
         tableFrom: table.from,
@@ -470,6 +554,7 @@ const tableHeightSchedulerPlugin = ViewPlugin.fromClass(
         columns: info.columns,
         metricsSig,
         template: result.template,
+        ...(!published ? { clearOverride: true } : {}),
       }
     }
 

@@ -714,6 +714,61 @@ try {
     console.error(`[引用表格绘制][FAIL] #372 整表高度优化: ${error.message}`)
   } finally { await page.close() }
 }
+// 表首编辑触发增量重建时，不能把已优化的轨道退回轻量模板。
+{
+  const page = await browser.newPage()
+  try {
+    await page.setContent('<div id="app"></div>')
+    await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
+    await page.addStyleTag({ content: '.vsidian-table-grid-row { width: 340px !important; }' })
+    await page.addScriptTag({ path: bundle })
+    const source = [
+      '前文', '', '| 功能 | 说明 |', '| --- | --- |',
+      `| ${'汉'.repeat(44)} | ${'汉'.repeat(5)} |`, `| 汉 | ${'汉'.repeat(8)} |`, '', '后文',
+    ].join('\n')
+    await page.evaluate(text => window.initTable(text), source)
+    await page.waitForFunction(() => window.tableOptimizeStats().publishes > 0, undefined, { timeout: 5000 })
+    const gridPaint = () => page.locator('.vsidian-table-grid-row').evaluateAll(rows => rows.map(row => ({
+      tracks: getComputedStyle(row).gridTemplateColumns.split(' ').map(Number.parseFloat),
+      cells: [...row.querySelectorAll(':scope > .vsidian-table-grid-cell')].map(cell => {
+        const { left, top, width, height } = cell.getBoundingClientRect()
+        return { left, top, width, visible: height > 0 && getComputedStyle(cell).visibility === 'visible' }
+      }),
+    })))
+    const optimized = await gridPaint()
+    const checkPaint = (paint, step) => {
+      assert.equal(paint.length, 3, step + '：应绘制表头和两条数据行')
+      for (const { tracks, cells } of paint) {
+        assert.equal(tracks.length, 2, step + '：应绘制两列轨道')
+        assert.equal(cells.length, 2, step + '：应绘制两个格盒')
+        for (const [col, box] of cells.entries()) {
+          const original = optimized[0].cells[col]
+          assert(box.visible && box.width > 0 && Math.abs(box.top - cells[0].top) < 0.5 &&
+            Math.abs(box.width - tracks[col]) < 0.5 && Math.abs(box.width - original.width) < 0.5 &&
+            Math.abs(box.left - original.left) < 0.5,
+          `${step}：格盒须与优化轨道和表头同列对齐: ${JSON.stringify({ paint, optimized })}`)
+        }
+      }
+    }
+    checkPaint(optimized, '优化后')
+    for (const [anchor, insert, step] of [['| 功能', '\n', '表首插入换行后'], ['前文', '追加', '表外编辑后']]) {
+      await page.evaluate(({ anchor, insert }) => {
+        const view = window.controller.getView()
+        const from = view.state.doc.toString().indexOf(anchor)
+        view.dispatch({ changes: { from, insert } })
+      }, { anchor, insert })
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      checkPaint(await gridPaint(), step)
+    }
+    await page.screenshot({ path: artifactPath(root, 'live-table-cache-migration.png') })
+    passed++
+    console.log('[绘制层][PASS] Live 表首与表外编辑后，各行格盒沿用优化轨道并逐列对齐')
+  } catch (error) {
+    failures.push(error)
+    console.error(`[绘制层][FAIL] Live 表格身份迁移: ${error.message}`)
+  } finally { await page.close() }
+}
+
 // ---- #373 多列表格高度优化（引用内三列：缩进口径 + 窄容器边界） ----
 // 断言落在用户可见物：引用内三列表退出编辑后可见总高度下降；轨道总宽不
 // 超引用行净宽（缩进扣除后的可用宽口径）；同行格子同水平带、列序不乱；
@@ -820,6 +875,108 @@ ${rows.join('\n')}
   } finally { await page.close() }
 }
 
+// ---- PR #731（vsidianPR731-001）：顶层表就地转入不同净宽引用容器应按表级净宽重算 ----
+{
+  const quotePrefix = '> '.repeat(6)
+  const tableLines = [
+    '| Head | Description |',
+    '| --- | --- |',
+    `| ${'汉'.repeat(44)} | ${'汉'.repeat(5)} |`,
+    `| 汉 | ${'汉'.repeat(8)} |`,
+  ]
+  const topSource = ['前文', '', ...tableLines, '', '后文'].join('\n')
+  const quotedSource = ['前文', '', ...tableLines.map((line) => `${quotePrefix}${line}`), '', '后文'].join('\n')
+  const narrowCss = [
+    '.vsidian-table-grid-row { width: 420px !important; padding-left: 0 !important; padding-right: 0 !important; }',
+    '.vsidian-table-grid-row.vsidian-quote-line { width: 330px !important; padding-left: 0 !important; padding-right: 0 !important; }',
+  ].join('\n')
+  const sameWidthCss = [
+    '.vsidian-table-grid-row { width: 420px !important; padding-left: 0 !important; padding-right: 0 !important; }',
+    '.vsidian-table-grid-row.vsidian-quote-line { width: 420px !important; padding-left: 0 !important; padding-right: 0 !important; }',
+  ].join('\n')
+  const readPaint = (page) => page.locator('.vsidian-table-grid-row').evaluateAll((rows) => {
+    const header = rows[0]
+    const tracks = getComputedStyle(header).gridTemplateColumns.split(' ').map(Number.parseFloat)
+    const headerRect = header.getBoundingClientRect()
+    return {
+      rowCount: rows.length,
+      tracks,
+      headerHeight: headerRect.height,
+      plan: header.style.getPropertyValue('--vsidian-table-col-widths'),
+    }
+  })
+
+  const coldPage = await browser.newPage()
+  const editPage = await browser.newPage()
+  const sameWidthPage = await browser.newPage()
+  try {
+    for (const [p, css, doc] of [
+      [coldPage, narrowCss, quotedSource],
+      [editPage, narrowCss, topSource],
+      [sameWidthPage, sameWidthCss, topSource],
+    ]) {
+      await p.setContent('<div id="app"></div>')
+      await p.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
+      await p.addStyleTag({ content: css })
+      await p.addScriptTag({ path: bundle })
+      await p.evaluate((text) => window.initTable(text), doc)
+      await p.waitForFunction(() => window.tableOptimizeStats().searches > 0, undefined, { timeout: 5000 })
+      await p.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    }
+
+    const coldPaint = await readPaint(coldPage)
+    const editBeforeStats = await editPage.evaluate(() => window.tableOptimizeStats())
+    await editPage.evaluate((prefix) => {
+      const view = window.controller.getView()
+      const start = view.state.doc.line(3).from
+      view.dispatch({ selection: { anchor: start + 2 } })
+      const changes = [3, 4, 5, 6].map((lineNo) => ({ from: view.state.doc.line(lineNo).from, insert: prefix }))
+      view.dispatch({ changes })
+    }, quotePrefix)
+    await editPage.evaluate(() => window.moveCaret(0))
+    await editPage.waitForFunction(
+      (n) => window.tableOptimizeStats().searches === n,
+      editBeforeStats.searches + 1,
+      { timeout: 5000 },
+    )
+    await editPage.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    const editedPaint = await readPaint(editPage)
+    assert.equal(editedPaint.plan, coldPaint.plan,
+      `就地转 330px 引用表后模板须与冷载一致: ${JSON.stringify({ editedPaint, coldPaint })}`)
+    for (let col = 0; col < coldPaint.tracks.length; col++) {
+      assert(Math.abs(editedPaint.tracks[col] - coldPaint.tracks[col]) < 1,
+        `就地转引用表第 ${col} 列实测轨道宽须与冷载一致: ${JSON.stringify({ editedPaint, coldPaint })}`)
+    }
+    assert(Math.abs(editedPaint.headerHeight - coldPaint.headerHeight) < 2,
+      `就地转引用表表头高度须与冷载一致（不多折行）: ${JSON.stringify({ editedPaint, coldPaint })}`)
+
+    // 对照：容器净宽维持 420px 不变时转引用，离表不重复搜索
+    const sameBeforeStats = await sameWidthPage.evaluate(() => window.tableOptimizeStats())
+    await sameWidthPage.evaluate((prefix) => {
+      const view = window.controller.getView()
+      const start = view.state.doc.line(3).from
+      view.dispatch({ selection: { anchor: start + 2 } })
+      const changes = [3, 4, 5, 6].map((lineNo) => ({ from: view.state.doc.line(lineNo).from, insert: prefix }))
+      view.dispatch({ changes })
+    }, quotePrefix)
+    await sameWidthPage.evaluate(() => window.moveCaret(0))
+    await sameWidthPage.waitForTimeout(100)
+    const sameAfterStats = await sameWidthPage.evaluate(() => window.tableOptimizeStats())
+    assert.equal(sameAfterStats.searches, sameBeforeStats.searches,
+      `容器净宽不变时转引用不应重复搜索: ${JSON.stringify({ sameBeforeStats, sameAfterStats })}`)
+
+    passed++
+    console.log('[绘制层][PASS] PR731-001 顶层表就地转不同净宽引用容器重算对齐冷载，净宽不变零搜索')
+  } catch (error) {
+    failures.push(error)
+    console.error(`[绘制层][FAIL] PR731-001 容器净宽变更重算: ${error.message}`)
+  } finally {
+    await coldPage.close()
+    await editPage.close()
+    await sameWidthPage.close()
+  }
+}
+
 await browser.close()
 if (failures.length) throw new AggregateError(failures, '引用块内表格绘制回归失败')
-console.log(`[引用表格绘制] ${passed}/${scenarios.length + 3} 场景通过`)
+console.log(`[引用表格绘制] ${passed} 场景通过`)

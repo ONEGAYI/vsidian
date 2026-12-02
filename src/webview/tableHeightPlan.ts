@@ -26,7 +26,7 @@
 // 引用、列数与度量签名，由 liveDecorations 的字段 update 验证后一次性
 // 应用（模板变化 → 行装饰键变 → CM6 重绘；不写回源文本、不新增宿主消息
 // 与撤销记录）。
-import { StateEffect, type Text } from '@codemirror/state'
+import { StateEffect, type ChangeSet, type Text } from '@codemirror/state'
 import {
   TABLE_WEIGHT_PADDING_UNITS,
   TABLE_WIDGET_FALLBACK_UNITS,
@@ -63,7 +63,7 @@ export const TABLE_OPT_MAX_CANDIDATES_MULTI = 32
 export const TABLE_OPT_MAX_COLUMNS = 12
 /** 单轮单元格评估量上限（行 × 列 × 候选的折行估算次数） */
 export const TABLE_OPT_MAX_CELL_EVALS = 20000
-/** 逐行折行指标缓存容量（条目；随视图释放，无持久存储） */
+/** 逐格折行指标缓存容量（条目；随视图释放，无持久存储） */
 export const TABLE_OPT_CACHE_ROWS = 4096
 /** 调度层已优化签名登记容量（表格数） */
 export const TABLE_OPT_TRACKED_TABLES = 256
@@ -240,7 +240,7 @@ export interface HeightCandidateScore {
   multi?: { baselineDistPx: number; widthsPx: readonly number[] }
 }
 
-/** 已 tokenize 的评分输入（调度层缓存逐行指标后零重 tokenize 评分） */
+/** 已 tokenize 的评分输入（缓存逐格指标后零重 tokenize 评分） */
 interface ProfiledRow {
   header: boolean
   profiles: CellWrapProfile[]
@@ -254,19 +254,15 @@ function profileRows(
   return rows.map((row) => ({
     header: row.header,
     profiles: row.cells.map((cell) => {
+      const profile = cache?.get(cell) ?? cellWrapProfile(cell, measure)
       if (cache) {
-        const hit = cache.get(cell)
-        if (hit) {
-          return hit
-        }
-        const profile = cellWrapProfile(cell, measure)
-        if (cache.size >= TABLE_OPT_CACHE_ROWS) {
-          cache.clear()
-        }
+        cache.delete(cell)
         cache.set(cell, profile)
-        return profile
+        while (cache.size > TABLE_OPT_CACHE_ROWS) {
+          cache.delete(cache.keys().next().value!)
+        }
       }
-      return cellWrapProfile(cell, measure)
+      return profile
     }),
   }))
 }
@@ -945,8 +941,8 @@ export function optimizeTableHeight(
  *  验证通过）；discards=迟到/无效载荷丢弃；cellEvals/candidates=预算记账；
  *  signatureScans=#373 调度层逐行构造内容指纹的全表扫描次数（doc 未变的
  *  纯滚动 flush 复用缓存指纹，不计入——观测滚动路径零重扫）；
- *  structureScans=调度层 tableGridRowsInfo 结构扫描次数（指纹缓存命中且
- *  tracked 同签名时零扫描早退，不计入——纯滚动路径零结构扫描） */
+ *  structureScans=调度层 tableGridRowsInfo 结构扫描次数（有效指纹命中可
+ *  早退，不计入——纯滚动路径零结构扫描） */
 const optimizeStats = { searches: 0, publishes: 0, discards: 0, cellEvals: 0, candidates: 0, signatureScans: 0, structureScans: 0 }
 
 export function getTableOptimizeStats(): Readonly<typeof optimizeStats> {
@@ -991,18 +987,71 @@ export function tableMetricsSig(metrics: TableReadabilityInput): string {
 
 // ---- 发布通道（效果定义；liveDecorations 字段验证后应用） ----
 
+/** 跟随存活的旧表头；有旧文档时，保留表头和分隔行的单表原地重写也延续身份。 */
+export function resolveMappedTableIdentity(
+  changes: ChangeSet,
+  changedRanges: ReadonlyArray<{ fromA: number; toA: number; fromB: number; toB: number }>,
+  resolveTable: (pos: number) => { from: number; to: number } | null,
+  from: number,
+  to: number,
+  doc: Text,
+  oldDoc?: Text,
+): { from: number; to: number; rangeChanged: boolean } | null {
+  const fullChange = changedRanges.find(r => r.fromA <= from && r.toA >= to)
+  if (fullChange) {
+    if (!oldDoc || fullChange.fromB >= fullChange.toB) return null
+    const oldHeaderLine = oldDoc.lineAt(from)
+    if (oldDoc.lineAt(fullChange.fromA).number !== oldHeaderLine.number ||
+        oldDoc.lineAt(fullChange.toA).number !== oldDoc.lineAt(to).number) return null
+
+    const newStartLine = doc.lineAt(fullChange.fromB)
+    // 粘贴重写从物理行首起，引用或列表的前缀可能不在 Table 节点内。
+    const node = resolveTable(fullChange.fromB) ?? resolveTable(newStartLine.to)
+    if (!node || node.from < fullChange.fromB || node.to > fullChange.toB) return null
+    const newHeaderLine = doc.lineAt(node.from)
+    if (newHeaderLine.number !== newStartLine.number) return null
+
+    const oldDelimLine = oldHeaderLine.number < oldDoc.lines ? oldDoc.line(oldHeaderLine.number + 1) : null
+    const newDelimLine = newHeaderLine.number < doc.lines ? doc.line(newHeaderLine.number + 1) : null
+    if (!oldDelimLine || !newDelimLine || oldHeaderLine.text !== newHeaderLine.text ||
+        oldDelimLine.text !== newDelimLine.text) return null
+    return { from: node.from, to: node.to, rangeChanged: true }
+  }
+  const headChange = changedRanges.find(r => r.fromA <= from && r.toA >= from)
+  // 从前一行吞入旧表头时，替换末端落在新表头行也不能认领旧身份。
+  if (oldDoc && headChange && headChange.fromA < oldDoc.lineAt(from).from && headChange.toA > from) return null
+  const startMin = changes.mapPos(from, -1)
+  const startMax = changes.mapPos(from, 1)
+  // 替换表首时 mapPos 可能停在左端；用替换后的右端追踪旧表头仍存活的部分。
+  const anchor = headChange ? headChange.toB : startMax
+  const mappedTo = changes.mapPos(to, -1)
+  if (anchor >= mappedTo) return null
+  const node = resolveTable(anchor)
+  // 同行的后半截（如剪接来的 B 表头）不能跨过自己的映射起点认领新表。
+  if (!node || node.from < startMin || node.from > anchor || node.to <= anchor) return null
+  // 在表首先插入新表头时，旧表头已被推到数据行，也不能继承。
+  if (anchor !== node.from && doc.lineAt(anchor).number !== doc.lineAt(node.from).number) return null
+  return {
+    from: node.from,
+    to: node.to,
+    rangeChanged: node.from !== anchor || node.to !== mappedTo,
+  }
+}
+
 /** 高度计划发布载荷：调度层验证后携带，字段 update 逐一复核（过期即丢弃） */
 export interface TableHeightPlanPayload {
   /** Table 树节点 from（文档位置——表格身份） */
   tableFrom: number
   /** 调度时的文档引用（应用前必须仍等于当前 doc——区间迁移即过期） */
   doc: Text
-  /** 列数（列数变化即过期） */
+  /** 列数（列数变化即过期；降级为源码时清理覆盖用 0） */
   columns: number
   /** 调度时的度量签名（contentPx/cellBoxPx/availablePx——度量变化即过期） */
   metricsSig: string
-  /** 优化后的 grid-template-columns 值 */
+  /** 规划得到的 grid-template-columns 值 */
   template: string
+  /** 撤销优化覆盖；网格表恢复轻量基线，源码表只清登记。 */
+  clearOverride?: boolean
 }
 
 /** 应用表格高度计划：liveDecorationsField 消费（验证身份/版本/列数/度量） */

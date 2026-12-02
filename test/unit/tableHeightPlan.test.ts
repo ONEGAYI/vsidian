@@ -6,16 +6,20 @@
 // - readability 采用 contentPx = 60（三个 CJK 汉字 × 2 单位 → unitPx = 10）、
 //   cellBoxPx = 0、availablePx = 340 的受控输入——内容宽度单位总量 34，
 //   便于手推折行数（下文各用例的期望值均由该组常量手算得出）。
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { ChangeSet, Text } from '@codemirror/state'
 import {
+  TABLE_OPT_CACHE_ROWS,
   TABLE_OPT_MAX_CANDIDATES,
   TABLE_OPT_MAX_CANDIDATES_MULTI,
   TABLE_OPT_MAX_CELL_EVALS,
   TABLE_OPT_MAX_COLUMNS,
+  cellWrapProfile,
   compareHeightScores,
   estimateCellLines,
   optimizeTableHeight,
   optimizeTwoColumnTable,
+  resolveMappedTableIdentity,
   scoreTwoColumnSplit,
   type HeightCandidateScore,
   type HeightRowInput,
@@ -28,6 +32,150 @@ const METRICS = { contentPx: 60, cellBoxPx: 0, availablePx: 340 }
 const S = 34
 /** CJK 重复器：n 个汉字 = 2n 单位 */
 const cjk = (n: number): string => '汉'.repeat(n)
+
+describe('表格身份区间迁移', () => {
+  const resolveRange = (
+    changes: ChangeSet,
+    resolveTable: Parameters<typeof resolveMappedTableIdentity>[2],
+    from: number,
+    to: number,
+    oldDoc?: Text,
+  ) => {
+    const ranges: Array<{ fromA: number; toA: number; fromB: number; toB: number }> = []
+    changes.iterChangedRanges((fromA, toA, fromB, toB) => ranges.push({ fromA, toA, fromB, toB }))
+    const doc = changes.apply(oldDoc ?? Text.of([' '.repeat(changes.length)]))
+    return resolveMappedTableIdentity(changes, ranges, resolveTable, from, to, doc, oldDoc)
+  }
+
+  it('表外的边界插入不计入表格范围，表内的插入计入', () => {
+    const changes = ChangeSet.of([
+      { from: 2, insert: '\n' }, { from: 4, insert: '字' }, { from: 7, insert: '\n' },
+    ], 10)
+    const resolveTable = vi.fn(() => ({ from: 3, to: 9 }))
+    expect(resolveRange(changes, resolveTable, 2, 7)).toEqual({ from: 3, to: 9, rangeChanged: false })
+    expect(resolveTable).toHaveBeenCalledWith(3)
+  })
+
+  it('没有旧文档时整表替换不继承身份', () => {
+    const resolveTable = vi.fn(() => ({ from: 2, to: 7 }))
+    expect(resolveRange(ChangeSet.of({ from: 2, to: 7, insert: '新表' }, 15), resolveTable, 2, 7)).toBeNull()
+    expect(resolveTable).not.toHaveBeenCalled()
+  })
+
+  const table = ['| a | b |', '| --- | --- |', '| 1 | 2 |']
+
+  it.each(['', '> '])('保留表头和分隔行的单表原地重写延续身份，容器前缀 %j', (prefix) => {
+    const oldDoc = Text.of(['前文', '', ...table.map(line => prefix + line), '', '后文'])
+    const start = oldDoc.line(3).from
+    const from = start + prefix.length
+    const to = oldDoc.line(5).to
+    const insert = [...table.slice(0, 2), '| 3 | 更长的数据 |'].map(line => prefix + line).join('\n')
+    const changes = ChangeSet.of({ from: start, to, insert }, oldDoc.length)
+    const node = { from, to: start + insert.length }
+    const resolveTable = (pos: number) => pos >= node.from && pos < node.to ? node : null
+    expect(resolveRange(changes, resolveTable, from, to, oldDoc)).toEqual({ ...node, rangeChanged: true })
+  })
+
+  it.each([
+    ['不同表头', 3, 5, ['| x | y |', ...table.slice(1)]],
+    ['仅分隔行不同', 3, 5, [table[0]!, '| :--- | ---: |', table[2]!]],
+    ['含前导段落', 1, 5, table],
+    ['跨两张表', 3, 9, table],
+  ] as const)('整块替换（%s）不继承身份', (_label, startLine, endLine, lines) => {
+    const oldDoc = Text.of(['前文', '', ...table, '', ...table])
+    const from = oldDoc.line(3).from
+    const to = oldDoc.line(5).to
+    const start = oldDoc.line(startLine).from
+    const insert = lines.join('\n')
+    const changes = ChangeSet.of({ from: start, to: oldDoc.line(endLine).to, insert }, oldDoc.length)
+    expect(resolveRange(changes, () => ({ from: start, to: start + insert.length }), from, to, oldDoc)).toBeNull()
+  })
+
+  it.each(['', '> '])('删除 A 留下同表头的 B：只迁移 B 的身份，容器前缀 %j', (prefix) => {
+    const rows = table.map(line => prefix + line)
+    const oldDoc = Text.of([...rows, '', ...rows])
+    const b = oldDoc.line(5)
+    const changes = ChangeSet.of({ from: 0, to: b.from }, oldDoc.length)
+    const node = { from: prefix.length, to: changes.newLength }
+    const resolveTable = vi.fn(() => node)
+    expect(resolveRange(changes, resolveTable, prefix.length, oldDoc.line(3).to, oldDoc)).toBeNull()
+    expect(resolveTable).not.toHaveBeenCalled()
+    expect(resolveRange(changes, resolveTable, b.from + prefix.length, oldDoc.length, oldDoc))
+      .toEqual({ ...node, rangeChanged: false })
+  })
+
+  it.each([
+    ['', true], ['> ', true], ['', false], ['> ', false],
+  ] as const)('跨表替换吞入 B 表头不继承身份（前缀 %j，吞掉整行 %s）', (prefix, fullHeader) => {
+    const rows = table.map(line => prefix + line)
+    const oldDoc = Text.of([...rows, '', ...rows])
+    const b = oldDoc.line(5)
+    const from = b.from + prefix.length
+    const changes = ChangeSet.of({
+      from: 0,
+      to: fullHeader ? b.to : from + 1,
+      insert: prefix + (fullHeader ? '| x | y |' : '| x'),
+    }, oldDoc.length)
+    const node = { from: prefix.length, to: changes.newLength }
+    const resolveTable = (pos: number) => pos >= node.from && pos < node.to ? node : null
+    expect(resolveRange(changes, resolveTable, from, oldDoc.length, oldDoc)).toBeNull()
+  })
+
+  it('探针仍在表头行时采用实际节点范围，并标记与映射区间的差异', () => {
+    const changes = ChangeSet.of({ from: 2, insert: 'a' }, 10)
+    expect(resolveRange(changes, () => ({ from: 2, to: 8 }), 2, 7))
+      .toEqual({ from: 2, to: 8, rangeChanged: true })
+    expect(resolveRange(changes, () => ({ from: 3, to: 6 }), 2, 7))
+      .toEqual({ from: 3, to: 6, rangeChanged: true })
+  })
+
+  it('删空行合并相邻表时仅保留仍在表头行上的身份', () => {
+    const rows = ['| a | b |', '| --- | --- |', '| 1 | 2 |']
+    const doc = Text.of([...rows, '', ...rows])
+    const aTo = doc.line(3).to
+    const bFrom = doc.line(5).from
+    const changes = ChangeSet.of({ from: bFrom - 1, to: bFrom }, doc.length)
+    const merged = { from: 0, to: doc.length - 1 }
+    const resolveTable = () => merged
+    expect(resolveRange(changes, resolveTable, 0, aTo, doc)).toEqual({ ...merged, rangeChanged: true })
+    expect(resolveRange(changes, resolveTable, bFrom, doc.length, doc)).toBeNull()
+  })
+
+  it('同一行剪接两个旧表头时，只有保留表头起点的 A 能继承身份', () => {
+    const doc = Text.of(['| a | b |', '| --- | --- |', '| 1 | 2 |', '',
+      '| c | d |', '| --- | --- |', '| 3 | 4 |'])
+    const bFrom = doc.line(5).from
+    const changes = ChangeSet.of({ from: 3, to: bFrom + 3 }, doc.length)
+    const spliced = changes.apply(doc)
+    const node = { from: 0, to: spliced.length }
+    const resolveTable = () => node
+    expect(spliced.line(1).text).toBe('| a | d |')
+    expect(resolveRange(changes, resolveTable, 0, doc.line(3).to, doc))
+      .toEqual({ ...node, rangeChanged: true })
+    expect(resolveRange(changes, resolveTable, bFrom, doc.length, doc)).toBeNull()
+  })
+
+  it('表首用纯插入或替换插入新表头和分隔行：旧表头变成数据行，不继承身份', () => {
+    const doc = Text.of(['| a | b |', '| --- | --- |', '| 1 | 2 |'])
+    const insert = '| x | y |\n| - | - |\n'
+    const insertion = ChangeSet.of({ from: 0, insert }, doc.length)
+    const replacement = ChangeSet.of({ from: 0, to: 1, insert: `${insert}|` }, doc.length)
+    expect(replacement.apply(doc).eq(insertion.apply(doc))).toBe(true)
+
+    const resolveTable = vi.fn(() => ({ from: 0, to: insertion.newLength }))
+    expect(resolveRange(insertion, resolveTable, 0, doc.length, doc)).toBeNull()
+    expect(resolveRange(replacement, resolveTable, 0, doc.length, doc)).toBeNull()
+    expect(resolveTable).toHaveBeenNthCalledWith(1, insert.length)
+    expect(resolveTable).toHaveBeenNthCalledWith(2, insert.length + 1)
+  })
+
+  it('没有表节点或只与旧映射区间边界相接时，不继承旧身份', () => {
+    const changes = ChangeSet.of({ from: 2, to: 4 }, 10)
+    expect(resolveRange(changes, () => null, 2, 7)).toBeNull()
+    expect(resolveRange(changes, () => ({ from: 5, to: 8 }), 2, 7)).toBeNull()
+    expect(resolveRange(changes, () => ({ from: 0, to: 2 }), 2, 7)).toBeNull()
+  })
+})
 
 describe('#372 折行估算（estimateCellLines）', () => {
   it('中文：任意字符间可断（贪心逐字装行，字符不可再分）', () => {
@@ -207,6 +355,33 @@ describe('#372 两列有界搜索（optimizeTwoColumnTable）', () => {
     expect(result.candidates).toBeLessThanOrEqual(TABLE_OPT_MAX_CANDIDATES)
     expect(result.candidates).toBeGreaterThanOrEqual(3) // 粗搜 + 锚点 + 基线
     expect(result.cellEvals).toBeLessThanOrEqual(TABLE_OPT_MAX_CELL_EVALS)
+  })
+
+  it('折行缓存满容量：命中刷新热序，新增只淘汰最久未用的单元格', () => {
+    const keys = Array.from({ length: TABLE_OPT_CACHE_ROWS }, (_, i) => `cell${i}`)
+    const tokenCache = new Map(keys.map((key) => [key, cellWrapProfile(key)]))
+    const measure = vi.fn(() => 1)
+    const optimize = (cell: string) => optimizeTwoColumnTable({
+      rows: [{ header: true, cells: [cell, cell] }],
+      samples: [cell.length, cell.length],
+      readability: METRICS,
+    }, { tokenCache, measure })
+
+    const [hot, cold, survivor] = keys
+    optimize(hot!)
+    expect(measure).not.toHaveBeenCalled()
+    const fresh = 'fresh'
+    optimize(fresh)
+    expect(tokenCache.size).toBe(TABLE_OPT_CACHE_ROWS)
+    expect(tokenCache.has(cold!)).toBe(false)
+    expect(tokenCache.has(fresh)).toBe(true)
+
+    measure.mockClear()
+    optimize(hot!)
+    optimize(survivor!)
+    expect(measure).not.toHaveBeenCalled()
+    optimize(cold!)
+    expect(measure).toHaveBeenCalled()
   })
 
   it('确定性：同输入产出逐字节相同的模板（两次调用一致）', () => {

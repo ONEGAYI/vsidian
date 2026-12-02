@@ -3,6 +3,7 @@
 // 与产线同消息；侧栏开关走 DOM 类，与产线按钮驱动等价——本套件测 CSS
 // 布局层）。
 import { WebviewSyncController } from '../../src/webview/syncController'
+import { getReadingTableLayoutStats } from '../../src/webview/readingTable'
 import { bootLocaleFromDocument } from '../../src/webview/localeBoot'
 import { isWebviewToHost } from '../../src/shared/protocol'
 import '../../src/webview/main.css'
@@ -30,6 +31,7 @@ Object.assign(window, {
   setRwSettings(values: Record<string, unknown>) {
     controller.handleHostMessage({ kind: 'settings.snapshot', values })
   },
+  getRwTableLayoutStats: getReadingTableLayoutStats,
   getRwStickyHeaderPaint() {
     controller.handleHostMessage({ kind: 'view.state.request' })
     if (!isWebviewToHost(lastMessage) || lastMessage.kind !== 'view.state') {
