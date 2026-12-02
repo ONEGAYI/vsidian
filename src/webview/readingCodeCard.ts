@@ -76,14 +76,26 @@ export const READING_CODE_LINE_CLASS = 'vsidian-reading-code-line'
 /** #191 阅读关闭折行的容器级状态类（挂在阅读容器上，仅关闭时添加；
  *  内部交互态类，不入公开样式契约——门控 pre 横向滚动） */
 export const READING_CODE_NOWRAP_CLASS = 'vsidian-reading-nowrap'
+const codeScrollDockClass = 'vsidian-reading-code-scroll-dock'
+
+/** 只有同一个围栏的末片有底部槽，内部分片接缝不是块底。 */
+export function readingCodeScrollDock(block: HTMLElement): HTMLElement | null {
+  const fence = codeContexts.get(block)?.slice.fence
+  for (let chunk: Element | null = block; chunk instanceof HTMLElement; chunk = chunk.nextElementSibling) {
+    const slice = codeContexts.get(chunk)?.slice
+    if (slice?.fence !== fence) break
+    if (!slice || slice.last) return chunk.querySelector<HTMLElement>(`:scope > .${codeScrollDockClass}`)
+  }
+  return null
+}
 
 export interface ReadingCodeCardOptions {
   config: Pick<CodeCardConfig, 'card' | 'copyButton' | 'highlight'>
   folded: boolean
   onCopy: (code: string) => void
   onFoldToggle: () => void
-  /** #191 当前折行态（默认 true 折行）；仅影响折行钮呈现（-off 修饰与
-   *  文案），pre 滚动行为由容器级 READING_CODE_NOWRAP_CLASS 承担 */
+  /** #191 当前折行态（默认 true 折行）；显式关闭时为围栏末尾留横条槽。
+   *  pre 滚动仍由容器级 READING_CODE_NOWRAP_CLASS 承担。 */
   wrap?: boolean
   /** #191 折行开关回调（提供即装配折行钮；点击由调用方翻转全局状态并
    *  联动重建全文头部——按钮仅是入口，不持有状态） */
@@ -122,6 +134,7 @@ export function decorateReadingCodeCard(block: HTMLElement, opts: ReadingCodeCar
 
   // 清旧结构（重增强幂等）
   block.querySelector(`:scope > .${CODE_CARD_CLASS_NAMES.header}`)?.remove()
+  block.querySelector(`:scope > .${codeScrollDockClass}`)?.remove()
   block.classList.remove(READING_CODE_CARD_CLASS, READING_CODE_CARD_FOLDED_CLASS)
 
   if (!opts.config.card) {
@@ -132,6 +145,12 @@ export function decorateReadingCodeCard(block: HTMLElement, opts: ReadingCodeCar
 
   // 卡片形态：头部 + 行结构（token；卡内行号已随 2026-10 阅读侧退场移除）
   block.classList.add(READING_CODE_CARD_CLASS)
+  if (opts.wrap === false && !opts.folded && !block.hasAttribute('data-vsidian-code-next-chunk')) {
+    const dock = block.ownerDocument.createElement('span')
+    dock.className = codeScrollDockClass
+    dock.setAttribute('aria-hidden', 'true')
+    block.append(dock)
+  }
   const chunk = block.getAttribute('data-vsidian-code-prev-chunk')
   const continuation = chunk !== null
   // 闭围栏恰好落在新片首行时，保留源锚点和卡片底边，但没有可操作的代码。

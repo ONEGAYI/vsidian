@@ -342,20 +342,57 @@ try {
   // 进卡即显（#190 决议）：未悬停隐藏，hover 卡片显现后方可点击
   const wrapBtn = page.locator('.vsidian-reading-block.vsidian-reading-code-card').first()
     .locator('button.vsidian-code-card-wrap')
-  // 先把指针移到正文段落（卡片横带贴近容器左缘，(8,8) 仍可能落在卡上）；
-  // 隐藏断言等 opacity 数值过渡（0.12s）归零——视觉上移出即隐（visibility
-  // 立即生效），数值经过渡稳定，不得在过渡起点立即断读
+  // 指针停在正文而不是卡上：透明按钮不接受鼠标命中，但不能从键盘顺序消失。
   await page.locator('.vsidian-reading-block', { hasText: '正文段落' }).first().hover()
   await page.waitForFunction(() => {
     const btn = document.querySelector('.vsidian-reading-code-card button.vsidian-code-card-wrap')
     return btn !== null && getComputedStyle(btn).opacity === '0'
   }, undefined, { timeout: 2000 })
   const firstReadCard = page.locator('.vsidian-reading-block.vsidian-reading-code-card').first()
+  assert.equal(await wrapBtn.evaluate(btn => {
+    const box = btn.getBoundingClientRect()
+    return btn.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
+  }), false, '未悬停也未聚焦的透明折行按钮不应截获鼠标')
+  await firstReadCard.locator('.vsidian-code-card-fold').focus()
+  await page.keyboard.press('Shift+Tab')
+  assert.ok(await firstReadCard.locator('.vsidian-code-card-copy').evaluate(btn => btn === document.activeElement),
+    '卡外无悬停时，Shift+Tab 从折叠钮进入复制钮')
+  await page.keyboard.press('Shift+Tab')
+  assert.ok(await wrapBtn.evaluate(btn => btn === document.activeElement), 'Shift+Tab 接着进入折行钮')
+  await page.waitForFunction(() => {
+    const btn = document.activeElement
+    return btn?.classList.contains('vsidian-code-card-wrap') && getComputedStyle(btn).opacity === '1'
+  })
+  for (const pressed of ['false', 'true']) {
+    await page.keyboard.press('Enter')
+    assert.deepEqual(await wrapBtn.evaluate(btn => [btn === document.activeElement, btn.getAttribute('aria-pressed')]),
+      [true, pressed], 'Enter 切换折行后应留在同一按钮，可继续用键盘切换')
+  }
+  await wrapBtn.evaluate(btn => btn.blur())
   await firstReadCard.hover()
   await page.waitForFunction(() => {
     const btn = document.querySelector('.vsidian-reading-code-card button.vsidian-code-card-wrap')
     return btn !== null && getComputedStyle(btn).opacity === '1'
   })
+  const paintTheme = await page.addStyleTag({ content: `#app {
+    --vscode-editor-foreground: rgb(216, 221, 225);
+    --vscode-descriptionForeground: rgb(131, 134, 140);
+    --vscode-toolbar-activeBackground: rgb(68, 73, 84);
+  }` })
+  const buttonPaint = () => wrapBtn.evaluate(async btn => {
+    await Promise.all(btn.getAnimations().map(animation => animation.finished))
+    const copy = btn.parentElement.querySelector('.vsidian-code-card-copy')
+    const box = btn.getBoundingClientRect()
+    const style = getComputedStyle(btn)
+    return {
+      hit: btn.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)),
+      stroke: getComputedStyle(btn.querySelector('svg')).stroke,
+      copyStroke: getComputedStyle(copy.querySelector('svg')).stroke,
+      opacity: style.opacity, copyOpacity: getComputedStyle(copy).opacity,
+      filter: style.filter, background: style.backgroundColor,
+    }
+  })
+  const wrapOnPaint = await buttonPaint()
   const longCardLineCount = () => page.evaluate(() => {
     const line = [...document.querySelectorAll('.vsidian-reading-code-line')]
       .find((el) => el.textContent.includes('wrapLongLine'))
@@ -370,6 +407,17 @@ try {
   await page.waitForFunction(() =>
     document.querySelector('.vsidian-reading-code-card button.vsidian-code-card-wrap')
       ?.classList.contains('vsidian-code-card-wrap-off') === true)
+  await firstReadCard.locator('pre').hover()
+  const wrapOffPaint = await buttonPaint()
+  assert.ok([wrapOnPaint, wrapOffPaint].every(paint => paint.hit &&
+    paint.stroke === paint.copyStroke && paint.opacity === paint.copyOpacity && paint.filter === 'none'),
+  `折行开关两态字形须与复制按钮同色、同透明度：${JSON.stringify({ wrapOnPaint, wrapOffPaint })}`)
+  assert.notEqual(wrapOffPaint.background, wrapOnPaint.background, '开关状态由底色区分，不压暗字形')
+  // v1.13.0 样式指南示例；旧片段仍可按原选择器自行压暗关闭态。
+  const wrapSnippet = await page.addStyleTag({ content: '.vsidian-code-card-wrap-off { filter: opacity(0.4); }' })
+  assert.equal((await buttonPaint()).filter, 'opacity(0.4)', '历史 -off 片段仍须命中关闭态按钮')
+  await wrapSnippet.evaluate(style => style.remove())
+  await paintTheme.evaluate(style => style.remove())
   const nowrapStates = await page.evaluate(() =>
     [...document.querySelectorAll('.vsidian-reading-code-card > pre')]
       .map((pre) => getComputedStyle(pre).whiteSpace))

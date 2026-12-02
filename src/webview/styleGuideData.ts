@@ -3147,11 +3147,11 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "code-card",
     "kind": "selector",
     "target": ".vsidian-code-card-wrap（+ -off 修饰，仅阅读侧发射）",
-    "purpose": "折行开关按钮（#191）：点击全文联动开/关阅读视图代码块自动折行——开启为现行 pre-wrap 折行，关闭为代码区横向滚动（头部横带在 pre 外固定不随滚动；行号列 sticky 钉左已随 2026-10 阅读侧卡内行号退场移除）；-off 为已关闭修饰（经 filter: opacity(0.4) 弱化，与显隐 opacity 正交）。仅阅读卡片头部装配：Live 恒折行（CM6 折行是编辑器级 facet 无法按块关）。状态为视图态，不持久化、不设设置项（与折叠 chevron 同语义）。",
+    "purpose": "折行开关按钮（#191）：点击切换阅读视图全部代码块的自动折行。开启时使用 pre-wrap，关闭时可横向滚动代码，卡头不随之滚动。两态字形同色，开启态使用工具栏选中底色。Live 恒折行，不提供此按钮。状态不持久化、不设设置项。",
     "views": [
       "reading"
     ],
-    "states": "折行开启（默认）/ 关闭（-off，title 提示开启）；与复制钮同口径进卡即显（默认隐藏、悬停卡片显现）；收起态不发射。",
+    "states": "开启（默认，aria-pressed=\"true\"）/ 关闭（-off）。提示显示点击后的动作。与复制按钮一样，悬停卡片或键盘聚焦时显现；卡片收起时不装配。",
     "dom": "常规头部按钮区最左（[折行] [复制] [折叠]）；阅读续片在右侧按钮区。",
     "example": ".vsidian-code-card-wrap-off {\n  filter: opacity(0.4);\n}",
     "obsidian": {
@@ -3159,8 +3159,8 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
       "support": "none"
     },
     "verification": [
-      "codeCardPaintCssContract：进卡即显显隐体系与 -off filter 弱化",
-      "浏览器 codeCardChrome：折行/nowrap 几何（横向滚动、头部不随滚动）与联动断言",
+      "codeCardPaintCssContract：显隐、字形同色及开启态主题底色",
+      "浏览器 codeCardChrome：两态实绘、历史 -off 片段、折行联动及不随代码横滚的卡头",
       "集成「界面域样式契约」（#133）：chromeSelectors[\"live-code-card-wrap-reading\"] 探针命中"
     ],
     "introduced": "#191（2026-09-28）"
@@ -6647,8 +6647,8 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
     }
   },
   "live-code-card-wrap": {
-    "purpose": "The word-wrap toggle (#191): one click toggles auto word wrap for all reading-view code blocks at once — on is the current pre-wrap wrapping, off makes the code area scroll horizontally (the header band sits outside the pre and never scrolls; the sticky line-number column was removed in 2026-10 together with reading-view in-card line numbers); -off is the wrapped-off modifier (weakened via filter: opacity(0.4), orthogonal to the show/hide opacity). Reading-card header only: live view always wraps (CM6 wrapping is an editor-level facet and cannot be turned off per block). A view state, not persisted and with no setting (same semantics as the fold chevron).",
-    "states": "Wrapping on (default) / off (-off, the title offers to turn it back on); revealed on card hover like the copy button (hidden by default); not emitted in the collapsed state.",
+    "purpose": "Toggles word wrap for all code blocks in reading view (#191). When on, code uses pre-wrap. When off, code scrolls horizontally while the card header stays put. The icon uses the same color in both states; the active toolbar background marks wrapping as on. Live Preview always wraps and has no toggle. This view state is not persisted and has no setting.",
+    "states": "On (default, aria-pressed=\"true\") or off (-off). The tooltip describes the next action. Like the copy button, it appears on card hover or keyboard focus and is omitted on collapsed cards.",
     "dom": "The leftmost slot in the regular header ([wrap] [copy] [fold]); in the right-hand controls on a reading continuation.",
     "obsidian": {
       "counterpart": "No counterpart (Obsidian code blocks have no per-block wrap toggle)"

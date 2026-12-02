@@ -60,12 +60,9 @@ describe('表格网格与选中轮廓 CSS 契约（#42/#43）', () => {
       .toMatch(/overflow-wrap:\s*anywhere/)
   })
 
-  it('阅读单行表格与不折行代码卡隐藏自身滚动条，共用不占正文高度的底栏', () => {
+  it('阅读单行表格隐藏自身滚动条，使用不占正文高度的视口底栏', () => {
     expect(rule('table.vsidian-reading-table-single-line')).toMatch(/scrollbar-width:\s*none/)
     expect(rule('table.vsidian-reading-table-single-line::-webkit-scrollbar')).toMatch(/display:\s*none/)
-    const code = '.vsidian-view-reading.vsidian-reading-nowrap > .vsidian-reading-block.vsidian-reading-code-card > pre'
-    expect(rule(code)).toMatch(/scrollbar-width:\s*none/)
-    expect(rule(`${code}::-webkit-scrollbar`)).toMatch(/display:\s*none/)
     const bar = rule('.vsidian-main > .vsidian-reading-scrollbar')
     expect(bar).toMatch(/overflow-x:\s*scroll/)
     expect(bar).toMatch(/margin-top:\s*-12px/)

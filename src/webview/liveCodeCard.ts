@@ -361,8 +361,8 @@ export function buildFoldButton(folded: boolean, onToggle: () => void): HTMLButt
   return btn
 }
 
-/** 折行开关钮（#191，仅阅读侧头部装配）：两态常驻（-off 为关闭折行修饰，
- *  CSS 降不透明度区分）；title/aria-label 取**将触发的动作**（开→提示关、
+/** 折行开关钮（#191，仅阅读侧头部装配）：-off 为关闭折行修饰，开启态
+ *  用选中底色区分；data-tooltip/aria-label 取**将触发的动作**（开→提示关、
  *  关→提示开），aria-pressed 反映当前折行态。点击经回调执行（阅读侧翻
  *  全局折行状态并联动重建）。word-wrap 形态图标：三条横线第三条收短、
  *  右端向下折返箭头（文字流到右缘折下行的观感）。 */

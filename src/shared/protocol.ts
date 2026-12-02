@@ -3460,6 +3460,10 @@ export interface PaintProbe {
     tokenPaint?: Array<{ text: string; classes: string; color: string; visible: boolean }>
     /** 阅读视口底栏画在底边且当前操作代码块。 */
     readingScrollbarAtBottom?: boolean
+    /** 横条真实绘制于当前代码块末尾。 */
+    readingScrollbarAtCodeBottom?: boolean
+    /** 嵌套代码横条真实绘制于其滚动容器底边。 */
+    readingScrollbarAtContainerBottom?: boolean
     /** 全部头部语言标签序列（DOM 顺序；渲染型围栏接入后断言 Mermaid 标签在场） */
     labels?: string[]
   }
@@ -4349,6 +4353,8 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       (v.code.foldedCount === undefined || isNonNegativeInt(v.code.foldedCount)) &&
       (v.code.tokenCount === undefined || isNonNegativeInt(v.code.tokenCount)) &&
       (v.code.readingScrollbarAtBottom === undefined || typeof v.code.readingScrollbarAtBottom === 'boolean') &&
+      (v.code.readingScrollbarAtCodeBottom === undefined || typeof v.code.readingScrollbarAtCodeBottom === 'boolean') &&
+      (v.code.readingScrollbarAtContainerBottom === undefined || typeof v.code.readingScrollbarAtContainerBottom === 'boolean') &&
       (v.code.tokenPaint === undefined || (
         Array.isArray(v.code.tokenPaint) && v.code.tokenPaint.length <= 64 &&
         v.code.tokenPaint.every((token) => isObject(token) &&

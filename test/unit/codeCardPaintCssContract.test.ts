@@ -50,6 +50,17 @@ describe('代码块卡片 CSS 契约（#79）', () => {
       .toMatch(/flex-flow:\s*row-reverse wrap\s*;/)
   })
 
+  it('阅读共享横条接管已登记的代码区，只有展开的末片为横条保留底部槽', () => {
+    const surface = '#app .vsidian-view-reading .vsidian-reading-code-card > pre.vsidian-reading-code-scroll-surface'
+    expect(rule(surface)).toMatch(/scrollbar-width:\s*none/)
+    expect(rule(`${surface}::-webkit-scrollbar`)).toMatch(/display:\s*none/)
+    const slot = '#app .vsidian-view-reading .vsidian-reading-code-card > .vsidian-reading-code-scroll-dock'
+    expect(rule(slot)).toMatch(/height:\s*12px/)
+    expect(rule(slot)).toMatch(/grid-column:\s*1\s*\/\s*-1/)
+    expect(rule('#app .vsidian-main > .vsidian-reading-scrollbar.vsidian-reading-scrollbar-docked'))
+      .toMatch(/background-color:\s*transparent/)
+  })
+
   it('首尾行圆角：尾行圆角承担底边，首行顶角必须是直角（顶边唯一由头部承担）', () => {
     expect(rule('#app .cm-editor .cm-scroller .cm-line.vsidian-code-card-line.vsidian-code-card-edge-bottom'))
       .toMatch(/border-bottom-left-radius:\s*6px/)
@@ -108,7 +119,8 @@ describe('代码块卡片 CSS 契约（#79）', () => {
   })
 
   it('复制按钮：悬停卡片显现、✓ 反馈态切换图标（#81）', () => {
-    const btn = rule('#app .vsidian-code-card-header .vsidian-code-card-copy')
+    const btn = rule('#app .vsidian-code-card-header .vsidian-code-card-wrap')
+    expect(btn).toContain('#app .vsidian-code-card-header .vsidian-code-card-copy,')
     expect(btn).toMatch(/opacity:\s*0/)
     // 悬停/focus 显现规则（组选择器，hover 段在块中部）
     const reveal = (css.match(/[^{}]+\{[^{}]*\}/g) ?? []).filter((b) =>
@@ -173,12 +185,12 @@ describe('代码块卡片 CSS 契约（#79）', () => {
     const reveal = blockHit('.vsidian-code-card-header.vsidian-code-card-reveal .vsidian-code-card-copy')
     expect(reveal, 'live reveal 显现规则组应存在').toHaveLength(1)
     expect(reveal[0]!.split('{')[1]!).toMatch(/opacity:\s*1/)
-    expect(reveal[0]!.split('{')[1]!).toMatch(/visibility:\s*visible/)
+    expect(reveal[0]!.split('{')[1]!).toMatch(/pointer-events:\s*auto/)
     // 阅读整卡显现：头部与代码同在块容器内，纯 CSS 可达
     const reading = blockHit('.vsidian-reading-block.vsidian-reading-code-card:hover .vsidian-code-card-copy')
     expect(reading, '阅读块容器 hover 显现规则组应存在').toHaveLength(1)
     expect(reading[0]!.split('{')[1]!).toMatch(/opacity:\s*1/)
-    expect(reading[0]!.split('{')[1]!).toMatch(/visibility:\s*visible/)
+    expect(reading[0]!.split('{')[1]!).toMatch(/pointer-events:\s*auto/)
   })
 
   it('头部横带整条折叠热区：cursor: pointer 视觉暗示（#190）', () => {
@@ -222,14 +234,15 @@ describe('折行窜行修复与折行开关（#191）', () => {
     }
   })
 
-  it('折行钮与复制钮同口径进卡即显：默认隐藏、三处显现组（header hover/focus、live reveal、阅读块容器 hover）；-off 经 filter 弱化（与显隐 opacity 正交）', () => {
+  it('折行钮与复制钮同口径进卡即显；字形同色，开启态用主题底色区分', () => {
     const btn = rule('#app .vsidian-code-card-header .vsidian-code-card-wrap')
     expect(btn).toMatch(/display:\s*inline-flex/)
     expect(btn).toMatch(/opacity:\s*0;/)
-    expect(btn).toMatch(/visibility:\s*hidden/)
-    expect(btn).toMatch(/transition:\s*opacity/)
-    expect(rule('#app .vsidian-code-card-header .vsidian-code-card-wrap-off'))
-      .toMatch(/filter:\s*opacity\(0\.4\)/)
+    expect(btn).toMatch(/pointer-events:\s*none/)
+    expect(btn).not.toMatch(/visibility:\s*hidden/)
+    expect(btn).toMatch(/color:\s*var\(--vscode-editor-foreground/)
+    expect(rule("#app .vsidian-code-card-header .vsidian-code-card-wrap[aria-pressed='true']"))
+      .toMatch(/background:\s*var\(--vscode-toolbar-activeBackground/)
     // 三处显现组各含 wrap 且给 opacity 1（组选择器块内命中）
     for (const sel of [
       '.vsidian-code-card-header:hover .vsidian-code-card-wrap',
@@ -240,6 +253,7 @@ describe('折行窜行修复与折行开关（#191）', () => {
         b.split('{')[0]!.includes(sel) &&
         /opacity:\s*1/.test(b.split('{')[1] ?? ''))
       expect(hits, `显现规则 ${sel}（opacity 1）应存在`).toHaveLength(1)
+      expect(hits[0]).toMatch(/transition:\s*opacity/)
     }
   })
   it('阅读卡片内边距横向加倍（左右 24px，上下 8px 保持；头部横带左右同步 24px）', () => {

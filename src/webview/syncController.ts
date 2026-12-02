@@ -97,7 +97,7 @@ import { CODE_CARD_CLASS_NAMES } from './liveCodeCard'
 import { externalSync, builtinEditOrigin, symbolRawInput, addonEditEpoch, LiveEditorInstance, type LiveEditorInstanceDeps } from './liveInstance'
 
 export { externalSync, builtinEditOrigin, symbolRawInput, addonEditEpoch }
-import { decorateReadingCodeCard, isReadingCodeBlock, READING_CODE_CARD_CLASS, READING_CODE_NOWRAP_CLASS } from './readingCodeCard'
+import { decorateReadingCodeCard, isReadingCodeBlock, readingCodeScrollDock, READING_CODE_CARD_CLASS, READING_CODE_NOWRAP_CLASS } from './readingCodeCard'
 import {
   isHostToWebview,
   type BacklinkItemPayload,
@@ -1563,8 +1563,11 @@ export class WebviewSyncController {
         disposeHtmlResourcesOf(el) // #570：块级资源订阅退订（迟到结果不回写）
         this.embedCards?.unmountBlock(el)
       },
-      // 回收或重挂上方块会改变表格位置，但自身尺寸、scrollTop 可都不变。
-      onLayoutChanged: () => stickyHeader.refresh(),
+      // 上方块变高或重新挂载会移动表头与横条的锚点，即使目标尺寸、scrollTop 不变。
+      onLayoutChanged: () => {
+        stickyHeader.refresh()
+        horizontalScroll.refresh()
+      },
     })
     // 阅读滚动更新锚点（用户滚动即改变"当前位置"语义；短文档滚不动时
     // 锚点保持进入/定位时的值——视口读取无法表达目标，modeAnchor 是权威）。
@@ -11228,13 +11231,17 @@ export class WebviewSyncController {
       // 类增删 + 全部已挂载块头部重建（各块按钮态同步，pre 行为由容器类承担）
       wrap: this.readingCodeWrapOn,
       onWrapToggle: () => {
+        const selector = `:scope > .${CODE_CARD_CLASS_NAMES.header} .${CODE_CARD_CLASS_NAMES.wrap}`
+        const restoreFocus = block.querySelector(selector) === block.ownerDocument.activeElement
         this.readingCodeWrapOn = !this.readingCodeWrapOn
-        this.applyReadingCodeWrap()
         this.decorateMountedReadingCodeCards()
+        // 头部重建不应让键盘用户丢失当前按钮。
+        if (restoreFocus) block.querySelector<HTMLButtonElement>(selector)?.focus({ preventScroll: true })
       },
     })
     if (!this.readingCodeWrapOn && block.classList.contains(READING_CODE_CARD_CLASS)) {
-      this.readingHorizontalScroll?.track(block, block.querySelector<HTMLPreElement>(':scope > pre')!)
+      this.readingHorizontalScroll?.track(block, block.querySelector<HTMLPreElement>(':scope > pre')!,
+        () => readingCodeScrollDock(block))
     } else {
       this.readingHorizontalScroll?.untrack(block)
     }
@@ -11565,11 +11572,22 @@ export class WebviewSyncController {
     const regionStyle = regionCell ? getComputedStyle(regionCell) : null
     const regionBorderStyle = readingRegion && regionCell ? getComputedStyle(regionCell, '::after') : regionStyle
     const readingScroll = readingRegion ? this.readingHorizontalScroll : undefined
-    const readingScrollbar = readingScroll?.scrollbar
-    const readingScrollbarRect = readingScrollbar?.getBoundingClientRect()
-    const readingScrollbarAtBottom = !!readingScrollbarRect && hitPaintedElement(readingScrollbar) &&
-      getComputedStyle(readingScrollbar!).overflowX === 'scroll' &&
-      Math.abs(readingScrollbarRect.bottom - this.readingContainer!.getBoundingClientRect().bottom) < 2
+    let readingTableScrollbarAtBottom = false
+    let readingCodeScrollbarAtBottom = false
+    let readingScrollbarAtCodeBottom = false
+    let readingScrollbarAtContainerBottom = false
+    for (const { scope, scrollbar, surface } of readingScroll?.activeRails ?? []) {
+      if (!hitPaintedElement(scrollbar) || getComputedStyle(scrollbar).overflowX !== 'scroll') continue
+      const bottom = scrollbar.getBoundingClientRect().bottom
+      const atScopeBottom = Math.abs(bottom - (scope.getBoundingClientRect().top + scope.clientTop + scope.clientHeight)) < 2
+      const inNote = scope === this.readingContainer
+      if (surface.localName === 'table' && inNote) readingTableScrollbarAtBottom = atScopeBottom
+      if (surface.localName !== 'pre' || !surface.parentElement) continue
+      if (inNote) readingCodeScrollbarAtBottom = atScopeBottom
+      else if (atScopeBottom) readingScrollbarAtContainerBottom = true
+      const dock = readingCodeScrollDock(surface.parentElement)
+      if (dock && Math.abs(bottom - dock.getBoundingClientRect().bottom) < 2) readingScrollbarAtCodeBottom = true
+    }
     // #55 标题行左缘绘制观测：视口内标题行（.vsidian-heading-inview）的
     // computed box-shadow / border-left-width distinct 集合——标题行不得
     // 绘制左缘竖线（真宿主应分别为 'none' / '0px'）；无挂载标题行为 null
@@ -12286,7 +12304,9 @@ export class WebviewSyncController {
         // #83 视口内 tok-* token 元素数
         tokenCount,
         ...(readingRegion && {
-          readingScrollbarAtBottom: readingScrollbarAtBottom && readingScroll?.activeTarget?.localName === 'pre',
+          readingScrollbarAtBottom: readingCodeScrollbarAtBottom,
+          readingScrollbarAtCodeBottom,
+          readingScrollbarAtContainerBottom,
         }),
         tokenPaint,
         // 全部头部语言标签序列（DOM 顺序；断言渲染型围栏的 Mermaid 标签）
@@ -12391,7 +12411,7 @@ export class WebviewSyncController {
         ...(readingTable && { readingColumnWidths: Array.from(readingTable.rows[0]!.cells,
           cell => cell.getBoundingClientRect().width) }),
         ...(readingRegion && {
-          readingScrollbarAtBottom: readingScrollbarAtBottom && readingScroll?.activeTarget?.localName === 'table',
+          readingScrollbarAtBottom: readingTableScrollbarAtBottom,
         }),
         ...(readingStickyHeader && { readingStickyHeader }),
       },
