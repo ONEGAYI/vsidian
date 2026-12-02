@@ -51,33 +51,39 @@ export function visibleMarkdownFences(
     if (seen.has(open.from)) return
     seen.add(open.from)
     const infoNode = node.firstChild?.nextSibling
+    if (infoNode?.name !== 'CodeInfo') return
     const mark = node.lastChild
-    if (infoNode?.name !== 'CodeInfo' || mark?.name !== 'CodeMark' || mark.from <= infoNode.to) return
-    const close = doc.lineAt(mark.from)
-    const bodyLines = close.number - open.number - 1
+    const closed = mark?.name === 'CodeMark'
+    let last = doc.lineAt(closed ? mark.from : node.to)
+    // Markdown-it does not count an unterminated whitespace-only EOF row.
+    if (!closed && node.to === doc.length && /^[ \t]*$/.test(last.text)) last = doc.line(last.number - 1)
+    const fenceLines = last.number - open.number + 1
+    const bodyLines = fenceLines - (closed ? 2 : 1)
     if (bodyLines <= 0 || bodyLines > maxLines) return
     const info = doc.sliceString(infoNode.from, infoNode.to)
-    if (resolveCodeLanguage(info)?.id !== 'markdown' || !isVisible(open.from, close.to, info)) return
+    if (resolveCodeLanguage(info)?.id !== 'markdown' || !isVisible(open.from, last.to, info)) return
     const cached = cache?.get(node.from)
     if (cached !== undefined) {
       rememberFence(cache!, node.from, cached)
       if (cached) out.push(cached)
       return
     }
-    const fragment = doc.sliceString(open.from, close.to)
+    const fragment = doc.sliceString(open.from, last.to)
     // Use the same CommonMark fence de-indent rule as Reading, including
     // tabs partially consumed by list or quote indentation.
     const parser = (fenceParser ??= new MarkdownIt('commonmark'))
     const normalized = (context: SyntaxNode | null) => {
       const prefix = listContextLines(doc, context, open.number)
-      const input = [...prefix, fragment].join('\n')
+      // Terminate the physical last line so removing the parser's final LF
+      // won't discard an empty body row at a container boundary.
+      const input = [...prefix, fragment, ''].join('\n')
       // The same fence can move in a new Text version after an unrelated edit.
       // Only the exact fragment and its container prefixes affect normalization.
       const key = `${prefix.length}\0${input}`
       let code = normalizedFences.get(key)
       if (code === undefined) {
         const target = parser.parse(input, {}).find((token) => token.type === 'fence' &&
-          token.map?.[0] === prefix.length && token.map[1] === prefix.length + bodyLines + 2)
+          token.map?.[0] === prefix.length && token.map[1] === prefix.length + fenceLines)
         code = target?.content.replace(/\n$/, '') ?? null
       }
       rememberFence(normalizedFences, key, code)
@@ -89,7 +95,8 @@ export function visibleMarkdownFences(
       if (item) code = normalized(item)
     }
     const start = open.to + 1
-    const source = code === null ? null : { code, raw: fragment.slice(start - open.from, close.from - open.from - 1), start }
+    const bodyEnd = closed ? last.from - 1 : last.to
+    const source = code === null ? null : { code, raw: fragment.slice(start - open.from, bodyEnd - open.from), start }
     if (!cache) {
       cache = new Map()
       fenceSources.set(doc, cache)

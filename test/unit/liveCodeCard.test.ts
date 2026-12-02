@@ -1035,6 +1035,27 @@ describe('Markdown 围栏语义缩进', () => {
   })
 
   it.each([
+    { name: 'EOF', lines: ['```md', '> **Marked**', 'lazy tail'], end: 3 },
+    { name: 'EOF 换行', lines: ['```md', '> **Marked**', 'lazy tail', ''], end: 3 },
+    { name: 'EOF 空白', lines: ['```md', '> **Marked**', 'lazy tail', ' \t'], end: 3 },
+    { name: '引用末行为空', lines: ['> ```md', '> > **Marked**', '> lazy tail', '>', '', '**Outside**'], end: 4 },
+    { name: '列表容器结束', lines: ['- ```md', '  > **Marked**', '  lazy tail', '', '**Outside**'], end: 4 },
+  ])('隐式结束的围栏不吞最后一行或外层正文（$name）', ({ lines, end }) => {
+    const source = lines.join('\n')
+    const doc = Text.of(lines)
+    const tree = markdownTreeParser.parse(source)
+    const project = (limit: number) => visibleMarkdownFences(doc, tree, [{ from: 0, to: doc.length }], 0, limit, () => true)
+    expect(project(end - 2)).toEqual([])
+    expect(project(end - 1)).toEqual([{
+      start: doc.line(2).from,
+      raw: lines.slice(1, end).join('\n'),
+      code: '> **Marked**\nlazy tail' + (end === 4 ? '\n' : ''),
+    }])
+    expect(bareMarkdownPaint(source, '.tok-md-strong')).toEqual(['Marked'])
+    expect(bareMarkdownPaint(source, '.vsidian-md-code-quote-line')).toHaveLength(2)
+  })
+
+  it.each([
     { lines: ['- ```md', '\t  # Literal code', '  ```'], headings: [] },
     { lines: ['- Parent', '', '     ```md', '\t# First heading', '', '       # Second heading', '     ```'],
       headings: ['First heading', 'Second heading'] },

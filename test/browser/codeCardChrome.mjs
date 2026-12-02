@@ -1244,6 +1244,34 @@ try {
       }
     }
   }
+  for (const [label, lines] of [
+    ['EOF', ['```md', '> **Marked**', 'lazy tail']],
+    ['quote end', ['> ```md', '> > **Marked**', '> lazy tail', '', '**Outside**']],
+  ]) {
+    const source = lines.join('\n')
+    await mdPage.evaluate((text) => window.initCode(text), source)
+    await setMdSettings({ 'codeblock.card': false, 'codeblock.highlight': true })
+    for (const mode of ['reading', 'live']) {
+      const scope = `.vsidian-view-${mode}`
+      await mdPage.evaluate((mode) => window.setCodeMode(mode), mode)
+      await assertBareMarked(mode, label)
+      if (label === 'quote end') {
+        assert.equal((await samplePaint(scope, mode === 'live' ? '.cm-line' : 'p', 'Outside'))?.visible, true)
+        assert.equal(await mdPage.locator(`${scope} .tok-md-strong`, { hasText: 'Outside' }).count(), 0)
+      }
+    }
+    if (label === 'EOF') {
+      await mdPage.evaluate(() => {
+        const view = window.controller.getView()
+        view.focus()
+        view.dispatch({ selection: { anchor: view.state.doc.length } })
+      })
+      await mdPage.keyboard.press('Enter')
+      await mdPage.keyboard.insertText('```')
+      assert.equal(await mdPage.evaluate(() => window.controller.getView().state.doc.toString()), source + '\n```')
+      await assertBareMarked('live', 'typed closing fence')
+    }
+  }
   const quoteFailures = []
   for (const outer of ['wrapper', 'list']) {
     const plain = ['> [!note]', '>', '> ```md', '> > **quoted text**', '> lazy quote line', '> ```']

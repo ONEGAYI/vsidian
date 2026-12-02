@@ -9175,9 +9175,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
 
   ['Markdown 代码块浅渲染：两视图保留符号并实际绘制强调和高亮', async () => {
     const file = 'markdown-code-paint.md'
-    const source = ['Before.', '', '  ```md', '    ## Indented heading', '',
+    const source = ['Before.', '', '> ```md', '> > **Implicit sample**', '> lazy tail', '',
+      '  ```md', '    ## Indented heading', '',
       '  ***Bold italic*** and ==Highlight sample==', '  ```', '',
-      '- ```markdown', '  > **Nested sample**', '  ```', '',
+      '10.  ', '    ```markdown', '    > **Nested sample**', '    ```', '',
       '>\t- List text', '>', '>\t  ```md', '>\t    ### Quoted tab list heading', '>\t  ```', '', 'After.'].join('\n')
     await vscode.workspace.fs.writeFile(wsUri(file), Buffer.from(source))
     await openWithEditor(file)
@@ -9193,9 +9194,11 @@ export const cases: Array<[string, () => Promise<void>]> = [
         const rawStar = samples.find((sample) => /^\*+$/.test(sample.text) && sample.visible)
         const heading = samples.find((sample) => sample.text.trim() === 'Indented heading' && sample.visible)
         const nested = samples.find((sample) => sample.text === 'Nested sample' && sample.visible)
+        const implicit = samples.find((sample) => sample.text === 'Implicit sample' && sample.visible)
         const tabHeading = samples.find((sample) => sample.text.trim() === 'Quoted tab list heading' && sample.visible)
         return !!rawStar && bold?.markdownStyle?.fontWeight === '700' && bold.markdownStyle.fontStyle === 'italic' &&
           heading?.markdownStyle?.fontWeight === '600' && nested?.markdownStyle?.fontWeight === '700' &&
+          implicit?.markdownStyle?.fontWeight === '700' &&
           tabHeading?.markdownStyle?.fontWeight === '600' &&
           !!mark?.markdownStyle?.backgroundColor && mark.markdownStyle.backgroundColor !== 'rgba(0, 0, 0, 0)'
       })
