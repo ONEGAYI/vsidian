@@ -78,6 +78,20 @@ export interface HtmlTagToken {
   kind: 'open' | 'close' | 'atomic'
 }
 
+/** 单独占行的闭标签只结束当前原生片段，不占用下一行。 */
+export function isStandaloneHtmlClosingLine(line: string): boolean {
+  if (!line.startsWith('</')) return false
+  let tail = line
+  do {
+    const tag = matchHtmlTagAt(tail, 0, tail.length)
+    const end = tag?.kind === 'close' ? tag.end
+      : tail.startsWith('<!--') ? matchRawHtmlNonElementAt(tail, 0, tail.length) : null
+    if (end === null) return false
+    tail = tail.slice(end).trimStart()
+  } while (tail !== '')
+  return true
+}
+
 /** HTML void 元素（无内容元素——HTML 标准清单）：不配对，单标签即片段 */
 export const HTML_VOID_TAG_NAMES: ReadonlySet<string> = new Set([
   'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',

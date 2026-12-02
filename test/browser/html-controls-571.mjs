@@ -41,6 +41,24 @@ const DOC = [
   '尾段。',
 ].join('\n')
 
+const MIXED_DETAILS = [
+  '<details id="t6-mixed" style="padding-left: 8px">',
+  '<summary>安装说明</summary>',
+  '',
+  '1. 下载 **离线包**',
+  '2. 阅读说明',
+  '',
+  '```text',
+  'install offline',
+  '```',
+  '',
+  '</details>',
+].join('\n')
+const MIXED_DOC = [
+  '前文', '', '<style>', '#t6-mixed li > strong { color: rgb(12, 120, 76); }', '</style>', '',
+  MIXED_DETAILS, '# 容器外标题',
+].join('\n')
+
 /** Reading 容器作用域内查询（断言不落隐藏的 Live 副本） */
 const R = (sel) => `.vsidian-view-reading ${sel}`
 
@@ -257,6 +275,199 @@ try {
   assert.equal(await editCount(), selBeforeLive, 'Live 点击交互零写回')
   passed++
   console.log('[T06 控件][PASS] J Live 媒体命中区点击 = 显形 + 释放 + 零写回')
+
+  // ---- K：跨空行的列表、围栏和 authored CSS 与原生折叠一同呈现 ----
+  await page.evaluate((text) => {
+    window.initT6Doc(text)
+    window.setT6Mode('reading')
+  }, MIXED_DOC)
+  const mixedSummary = page.locator(R('#t6-mixed > summary'))
+  const mixedCode = page.locator(R('#t6-mixed pre > code'))
+  const mixedItem = page.locator(R('#t6-mixed ol > li > strong'))
+  await mixedSummary.waitFor({ state: 'visible' })
+  assert.equal(await mixedItem.count(), 0, '收起时列表未挂载')
+  assert.equal(await mixedCode.count(), 0, '收起时围栏未挂载')
+  assert.equal(await page.locator(R('h1')).textContent(), '容器外标题', '闭标签后的标题正常分块')
+  await page.screenshot({ path: artifactPath(root, 'html-controls-571/details-closed.png') })
+  await mixedSummary.click()
+  assert.equal(await mixedItem.textContent(), '离线包', '列表实际挂在 details 内')
+  assert.equal(await mixedItem.evaluate((el) => el.checkVisibility()), true, '展开后列表可见')
+  assert.equal(await mixedCode.evaluate((el) => el.checkVisibility()), true, '展开后围栏可见')
+  assert.equal((await mixedCode.textContent())?.trim(), 'install offline', '围栏按 Markdown 渲染')
+  assert.equal(await page.locator(R('#t6-mixed .vsidian-reading-code-card')).count(), 1, '常规代码卡在容器内仍可用')
+  const mixedCodeHeader = page.locator(R('#t6-mixed .vsidian-code-card-header'))
+  await mixedCodeHeader.click({ position: { x: 40, y: 10 } })
+  assert.equal(await mixedCode.evaluate((el) => el.checkVisibility()), false, '围栏自身的折叠样式在原生容器内也生效')
+  await mixedCodeHeader.click({ position: { x: 40, y: 10 } })
+  assert.equal(await mixedCode.evaluate((el) => el.checkVisibility()), true, '代码卡能独立展开')
+  assert.equal(await mixedItem.evaluate((el) => getComputedStyle(el).color), 'rgb(12, 120, 76)', '容器后代选择器实际着色')
+  assert.equal(await mixedSummary.evaluate((el) => getComputedStyle(el.parentElement).paddingLeft), '8px', '容器保留行内样式')
+  await page.screenshot({ path: artifactPath(root, 'html-controls-571/details-open.png') })
+  await mixedSummary.click()
+  await mixedCode.waitFor({ state: 'detached', timeout: 4000 })
+
+  await page.evaluate(() => window.setT6Mode('live'))
+  const liveMixedSummary = page.locator('.vsidian-live-html #t6-mixed > summary')
+  await liveMixedSummary.waitFor({ state: 'visible' })
+  assert.equal(await page.locator('.vsidian-live-html #t6-mixed ol strong').count(), 0)
+  await liveMixedSummary.evaluate((el) => { el.parentElement.open = true })
+  assert.equal(await page.locator('.vsidian-live-html #t6-mixed ol strong').textContent({ timeout: 4000 }), '离线包')
+  const itemGap = await page.locator('.vsidian-live-html #t6-mixed ol > li').evaluateAll(([first, second]) =>
+    second.getBoundingClientRect().top - first.getBoundingClientRect().bottom)
+  assert.ok(Math.abs(itemGap) < 6, `HTML 内部的序列化换行不应画成空行，实测间隔 ${itemGap}px`)
+  await liveMixedSummary.click()
+  assert.equal(await page.evaluate(() => document.getSelection()?.toString()), MIXED_DETAILS, 'Live 点击显形整对标签及正文，不包含后文')
+  assert.equal(await editCount(), selBeforeLive, '折叠和进入源码均不改写文档')
+  passed++
+  console.log('[T06 控件][PASS] K 跨空行 details 的展开/收起、样式与精确显形')
+
+  // ---- L：比较同级 Markdown 标题，而不是把不同类型的文字强制拉平 ----
+  const typographyDoc = [
+    '前言', '', '### 容器外同级标题', '',
+    '<details open id="t6-typography">', '<summary>标题与代码</summary>', '',
+    '### 容器内同级标题', '', '```text', 'same editor font', '```', '',
+    '<h3 style="font-size: 23px">作者指定字号</h3>', '', '</details>',
+  ].join('\n')
+  await page.evaluate((text) => {
+    document.body.style.setProperty('--vscode-editor-font-family', 'Consolas, monospace')
+    document.body.style.setProperty('--vscode-editor-font-size', '16px')
+    document.getElementById('app').style.setProperty('--vsidian-content-font-family', 'sans-serif')
+    window.initT6Doc(text)
+    window.setT6Mode('reading')
+  }, typographyDoc)
+  const textMetrics = (locator) => locator.evaluate((el) => {
+    const { fontFamily, fontSize, fontWeight, lineHeight } = getComputedStyle(el)
+    return { fontFamily, fontSize, fontWeight, lineHeight }
+  })
+  const insideHeading = 'h3:has-text("容器内同级标题")'
+  const authoredHeading = 'h3:has-text("作者指定字号")'
+  assert.deepEqual(await textMetrics(page.locator(R(insideHeading))),
+    await textMetrics(page.locator(R('h3:has-text("容器外同级标题")'))), '阅读态内外同级标题排版一致')
+  assert.equal((await textMetrics(page.locator(R(authoredHeading)))).fontSize, '23px', '不归一化作者原生 HTML 标题')
+
+  await page.evaluate(() => window.setT6Mode('live'))
+  const liveTypography = (sel) => `.vsidian-live-html-content #t6-typography ${sel}`
+  assert.deepEqual(await textMetrics(page.locator(liveTypography(insideHeading))),
+    await textMetrics(page.locator('.cm-content .vsidian-heading-line-3')), 'Live 内外同级标题排版一致')
+  assert.equal((await textMetrics(page.locator(liveTypography('pre > code')))).fontFamily, 'Consolas, monospace',
+    'Live 中的 Markdown 围栏用编辑器代码字体，和正文设置互不影响')
+  assert.equal((await textMetrics(page.locator(liveTypography(authoredHeading)))).fontSize, '23px', 'Live 也保留作者指定字号')
+  passed++
+  console.log('[T06 控件][PASS] L 容器内外同级标题及设置字体保持一致')
+
+  const longDoc = [
+    '前言', '', '<details open id="t6-long"><summary>长代码</summary>', '', '```text',
+    ...Array.from({ length: 480 }, (_, i) => `chunk-line-${i + 1} sample`), '```', '', '</details>', '', '尾段',
+  ].join('\n')
+  await page.evaluate((text) => {
+    window.initT6Doc(text)
+    window.setT6Mode('reading')
+  }, longDoc)
+  const longCode = page.locator(R('#t6-long pre > code'))
+  const firstChunk = longCode.filter({ hasText: 'chunk-line-1 sample' })
+  const lastChunk = longCode.filter({ hasText: 'chunk-line-480 sample' })
+  await firstChunk.waitFor({ state: 'visible', timeout: 4000 })
+  assert.equal(await lastChunk.count(), 0, '长围栏尾片最初不挂载')
+  await page.locator('.vsidian-view-reading').evaluate((el) => { el.scrollTop = el.scrollHeight })
+  await lastChunk.waitFor({ state: 'visible', timeout: 4000 })
+  await firstChunk.waitFor({ state: 'detached', timeout: 4000 })
+  passed++
+  console.log('[T06 控件][PASS] M 折叠容器内的大围栏按视口挂载及回收分片')
+
+  const closedDoc = [
+    '前言', '', '<details id="t6-long-prose"><summary>长正文</summary>', '',
+    ...Array.from({ length: 240 }, (_, i) => [`段落 ${i + 1} 结束`, '']).flat(), '</details>',
+  ].join('\n')
+  await page.evaluate(text => window.initT6Doc(text), closedDoc)
+  const proseSummary = page.locator(R('#t6-long-prose > summary'))
+  const prose = page.locator(R('#t6-long-prose p'))
+  await proseSummary.waitFor({ state: 'visible', timeout: 4000 })
+  assert.equal(await prose.count(), 0, '原生折叠区关闭时不挂载 240 段正文')
+  await proseSummary.click()
+  await prose.filter({ hasText: '段落 1 结束' }).waitFor({ state: 'visible', timeout: 4000 })
+  assert.equal(await prose.filter({ hasText: '段落 240 结束' }).count(), 0, '长正文打开只挂载视口窗口')
+  passed++
+  console.log('[T06 控件][PASS] N 长正文折叠时不挂载，打开后按视口挂载')
+
+  await page.evaluate((text) => {
+    window.initT6Doc(text)
+    window.setT6Mode('live')
+  }, closedDoc)
+  const liveDetails = page.locator('.vsidian-live-html-content #t6-long-prose')
+  const liveLongSummary = liveDetails.locator('summary')
+  const liveProse = liveDetails.locator('p')
+  await liveLongSummary.waitFor({ state: 'visible', timeout: 4000 })
+  assert.equal(await liveProse.count(), 0, 'Live 的关闭容器不预建正文 DOM')
+  // Live 的普通鼠标点击仍显形源码；这里直接切换原生状态，检验挂载生命周期。
+  await liveDetails.evaluate((el) => { el.open = true })
+  const firstLiveProse = liveProse.filter({ hasText: '段落 1 结束' })
+  const lastLiveProse = liveProse.filter({ hasText: '段落 240 结束' })
+  await firstLiveProse.waitFor({ state: 'visible', timeout: 4000 })
+  assert.equal(await lastLiveProse.count(), 0, 'Live 展开后尾段仍按视口挂载')
+  await page.locator('.cm-scroller').evaluate((el) => { el.scrollTop = el.scrollHeight })
+  await lastLiveProse.waitFor({ state: 'visible', timeout: 4000 })
+  await firstLiveProse.waitFor({ state: 'detached', timeout: 4000 })
+  await liveDetails.evaluate((el) => { el.open = false })
+  await lastLiveProse.waitFor({ state: 'detached', timeout: 4000 })
+  passed++
+  console.log('[T06 控件][PASS] O Live 展开才创建正文，视口回收及关闭卸载')
+
+  const styledDoc = [
+    '前言', '', '<details open id="t6-nested-style"><summary>正文和样式</summary>', '',
+    '<style>', '#t6-nested-style strong { color: rgb(142, 12, 33); }', '</style>',
+    '', '**容器内样式颜色**', '', '</details>', '', '容器外仍可编辑',
+  ].join('\n')
+  await page.evaluate(text => window.initT6Doc(text), styledDoc)
+  const styledStrong = page.locator('.vsidian-live-html #t6-nested-style strong')
+  await styledStrong.waitFor({ state: 'visible', timeout: 4000 })
+  const oldCss = '#t6-nested-style strong { color: rgb(142, 12, 33); }'
+  const cssLine = page.locator('.cm-content > .cm-line').filter({ hasText: oldCss })
+  assert.equal(await cssLine.count(), 1, '嵌套纯 style 源文是当前编辑器的常显行')
+  await cssLine.click()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Shift+End')
+  await page.keyboard.insertText('#t6-nested-style strong { color: rgb(12, 96, 32); }')
+  await page.waitForFunction(() => {
+    const strong = document.querySelector('.vsidian-live-html #t6-nested-style strong')
+    return strong && getComputedStyle(strong).color === 'rgb(12, 96, 32)'
+  }, null, { timeout: 4000 })
+  await page.evaluate(() => window.setT6Mode('reading'))
+  const readingStyledText = page.locator(R('#t6-nested-style strong'))
+  assert.equal(await readingStyledText.evaluate(el => getComputedStyle(el).color), 'rgb(12, 96, 32)')
+  assert.equal(await page.locator(R('.vsidian-reading-block')).filter({ hasText: 'color: rgb(12, 96, 32)' }).count(), 0)
+  passed++
+  console.log('[T06 控件][PASS] P Live 直接编辑嵌套 style，双模式着色、不显示 CSS 源文于阅读态')
+
+  const foldDoc = [
+    '前言', '', '<details id="t6-heading-fold"><summary>原生容器</summary>', '',
+    '## 容器内第一节', '', '第一节普通段落', '',
+    '<section id="t6-native-section">第一节原生裸文本<p id="t6-native-fold">第一节原生段落</p>', '',
+    '## 容器内第二节', '', '第二节普通段落', '',
+    '<p id="t6-native-keep">第二节原生段落</p></section>', '', '</details>',
+    '## 容器外一节', '', '外部正文',
+  ].join('\n')
+  await page.evaluate(text => window.initT6Doc(text), foldDoc)
+  const foldDetailsSummary = page.locator(R('#t6-heading-fold > summary'))
+  await foldDetailsSummary.click()
+  const nativeFolded = page.locator(R('#t6-native-fold'))
+  const nativeKept = page.locator(R('#t6-native-keep'))
+  await nativeFolded.waitFor({ state: 'visible', timeout: 4000 })
+  const foldHeading = page.locator(R('#t6-heading-fold h2')).filter({ hasText: '容器内第一节' })
+  await foldHeading.hover()
+  await foldHeading.locator('.vsidian-reading-fold-arrow').click()
+  await nativeFolded.waitFor({ state: 'hidden', timeout: 4000 })
+  assert.equal(await page.locator(R('#t6-heading-fold[open]')).count(), 1, '折标题不关闭用户打开的原生容器')
+  await nativeKept.waitFor({ state: 'visible', timeout: 4000 })
+  const section = page.locator(R('#t6-native-section'))
+  assert.ok(!(await section.textContent()).includes('第一节原生裸文本'), '跨节外壳保留时也要收起该节裸文本')
+  assert.equal(await foldHeading.isVisible(), true)
+  assert.equal(await page.locator(R('#t6-heading-fold p')).filter({ hasText: '第一节普通段落' }).count(), 0)
+  await foldHeading.locator('.vsidian-reading-fold-ellipsis').click()
+  await nativeFolded.waitFor({ state: 'visible', timeout: 4000 })
+  assert.ok((await section.textContent()).includes('第一节原生裸文本'), '展开后恢复裸文本')
+  await page.screenshot({ path: artifactPath(root, 'html-controls-571/section-expanded.png') })
+  passed++
+  console.log('[T06 控件][PASS] Q 标题折叠与原生折叠独立，折叠章节同时收起原生和 Markdown 正文')
 
   assert.equal(errors.length, 0, `页面无未捕获异常（实际 ${JSON.stringify(errors)}）`)
   console.log(`[T06 控件] 全部 ${passed} 组断言通过`)

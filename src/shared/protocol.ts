@@ -3277,6 +3277,8 @@ export interface PaintProbe {
     readingHeadingColor: string | null
     /** 工具栏计算色（排除面基线对照——定向规则不得改写它） */
     toolbarColor: string | null
+    /** 原生 HTML 内嵌入卡首段的实际绘制与计算色。 */
+    nativeEmbed?: { visible: boolean; color: string; background: string }
   }
   /** #567（T02）块级原生 HTML 绘制观测：当前激活视图内 html 块渲染根的
    *  计数与真实可见性（elementFromPoint 命中——jsdom 无布局恒 false，
@@ -3340,6 +3342,8 @@ export interface PaintProbe {
       detailsTotal: number
       /** 展开（open 属性真实翻转）的 details 数 */
       detailsOpen: number
+      /** 至少一个非 summary 子元素实际绘制在视口内的 details 数 */
+      detailsBodiesPainted: number
       mediaTotal: number
       /** 未暂停且未结束的媒体数（真实播放中） */
       mediaPlaying: number

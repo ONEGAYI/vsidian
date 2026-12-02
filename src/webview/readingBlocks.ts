@@ -21,7 +21,7 @@
 // - 未支持语法（脚注 [^1]、定义列表等）由 markdown-it 按普通段落文本
 //   渲染——保留原文的局部源码降级，不触发整篇改写
 import { frontmatterRange, markdownTreeParser } from '../shared/markdownDoc'
-import { classifyHtmlDivBlock, htmlDivWrappersOf, isPureStyleHtmlBlock, standaloneHtmlDivTag, topLevelHtmlBlockSpansOfTree } from '../shared/htmlBlock'
+import { classifyHtmlDivBlock, htmlDivWrappersOf, isPureStyleHtmlBlock, nativeHtmlContentTokens, pairedHtmlBoundaryPlan, standaloneHtmlDivTag, topLevelHtmlBlockSpansOfTree, type PairedHtmlBlock } from '../shared/htmlBlock'
 import { htmlBlockRenderHtml } from './htmlSanitize'
 import { maskCodeSpanPipes, quoteTableRowsDegraded } from '../shared/tableCells'
 import { stripHtmlComments } from './htmlComment'
@@ -72,6 +72,13 @@ export interface ReadingBlock {
   end: number
   /** 该块的内部 HTML（markdown-it 渲染产物或转义源码；进 DOM 前再净化） */
   html: string
+  /** 已净化的原生外壳内预留的挂载点。Markdown 子块保留源锚点和常规块渲染。 */
+  htmlBody?: {
+    marker: string
+    blocks: ReadingBlock[]
+    nativeStarts: readonly number[]
+    hiddenStarts?: ReadonlySet<number>
+  }
   /** 配对的独立 div 外壳向内容块传递的对齐属性。块仍是独立的虚拟化单位。 */
   htmlAlign?: string
   /** heading 专用：1-6 */
@@ -265,9 +272,14 @@ function embedLinesOfParagraph(text: string, start: number, end: number): EmbedL
  * 把 LF 全文切分为阅读块序列（单调有序、互不重叠）。
  * 解析与渲染在切块时一次完成（块携带 html），#7 挂载路径不再解析。
  */
-export function splitReadingBlocks(text: string): ReadingBlock[] {
+export function splitReadingBlocks(text: string, referenceSource?: string): ReadingBlock[] {
   const blocks: ReadingBlock[] = []
   const env = buildLineBounds(text)
+  if (referenceSource) {
+    const refEnv = buildLineBounds(referenceSource)
+    md.parse(stripBlockIdMarks(stripHtmlComments(referenceSource)), refEnv as unknown as Env)
+    env.references = refEnv.references
+  }
   const fm = frontmatterRange(text)
 
   if (fm) {
@@ -293,12 +305,14 @@ export function splitReadingBlocks(text: string): ReadingBlock[] {
 
 /** offset → 0 基行号（env.lineEnds 上的线性定位；仅 frontmatter 边界用） */
 function lineNumberOfOffset(env: ReadingRenderEnv, offset: number): number {
-  for (let i = env.lineEnds.length - 1; i >= 0; i--) {
-    if ((env.lineEnds[i] ?? 0) <= offset) {
-      return i
-    }
+  let lo = 0
+  let hi = env.lineStarts.length
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >>> 1
+    if (env.lineStarts[mid]! <= offset) lo = mid
+    else hi = mid
   }
-  return 0
+  return lo
 }
 
 /** 记录删除点在处理后文本里的位置。查到删除点时右偏，定位仍在场的字符。 */
@@ -341,6 +355,19 @@ function splitBody(
   env.baseLine = baseLine
   if (body.trim() === '') {
     return blocks
+  }
+  // 没有开、闭标签之间的空行时无需为原生块额外解析 Lezer 树。
+  const firstTag = body.indexOf('<')
+  const lastClose = body.lastIndexOf('</')
+  const htmlPlan = firstTag >= 0 && lastClose > firstTag && /\n[ \t]*\n/.test(body.slice(firstTag, lastClose))
+    ? pairedHtmlBoundaryPlan(markdownTreeParser, text, markdownTreeParser.parse(text), bodyStart)
+    : undefined
+  const paired = htmlPlan?.pairs ?? []
+  if (htmlPlan && htmlPlan.ends.size > 0) {
+    env.htmlBlockEnds = new Map([...htmlPlan.ends].map(([from, to]) => [
+      lineNumberOfOffset(env, from) - baseLine,
+      lineNumberOfOffset(env, to) - baseLine + 1,
+    ]))
   }
   // 剥离注释和块 ID 保留行号，但会缩短行内偏移；表格格界需要回投到原文。
   const comments = readingOmissions()
@@ -391,6 +418,7 @@ function splitBody(
     }
     i += 1
   }
+  if (paired.length > 0) blocks = joinPairedHtmlBlocks(text, blocks, paired, env)
   // 已有阅读块提供廉价预筛；仅存在可能的首尾端点时，再以原文树确认边界。
   const htmlStarts = new Set<number>()
   let seenOpen = false
@@ -404,7 +432,7 @@ function splitBody(
     else if (tag.align !== null) seenOpen = true
   }
   if (hasPairCandidate) {
-    const divWrappers = htmlDivWrappersOf(topLevelHtmlBlockSpansOfTree(markdownTreeParser.parse(text))
+    const divWrappers = htmlDivWrappersOf(topLevelHtmlBlockSpansOfTree(htmlPlan?.tree ?? markdownTreeParser.parse(text))
       .filter(({ from }) => from >= bodyStart)
       .map(({ from, to }) => ({
         from: text.lastIndexOf('\n', from - 1) + 1,
@@ -431,6 +459,81 @@ function splitBody(
   }))
   if (definitions.length) for (const block of blocks) block.referenceDefinitions = definitions
   return blocks
+}
+
+export function nativeHtmlSourceAttr(marker: string): string {
+  // The temporary marker traverses the ordinary data-* allowlist and is removed at mount.
+  return `data-native-${marker}source`
+}
+
+export function nativeHtmlTextPrefix(marker: string): string {
+  return `\uE000${marker}:`
+}
+
+function joinPairedHtmlBlocks(
+  text: string, blocks: ReadingBlock[], pairs: PairedHtmlBlock[], env: ReadingRenderEnv,
+): ReadingBlock[] {
+  const out: ReadingBlock[] = []
+  let index = 0
+  for (const pair of pairs) {
+    const start = env.lineStarts[lineNumberOfOffset(env, pair.from)]!
+    while (index < blocks.length && blocks[index]!.start < start) out.push(blocks[index++]!)
+    if (blocks[index]?.start !== start || blocks[index]?.kind !== 'html' ||
+        blocks[index]?.end !== pair.openingChunk.to) continue
+    let endIndex = index
+    while (endIndex < blocks.length && blocks[endIndex]!.start < pair.to) endIndex++
+    if (blocks[endIndex - 1]?.end !== pair.to) continue
+    const source = text.slice(start, pair.to)
+    let marker = 'vsidian-html-body-slot-'
+    const lower = source.toLowerCase()
+    while (lower.includes(marker)) marker += '_'
+    const nativeAttr = nativeHtmlSourceAttr(marker)
+    const nativeStarts: number[] = []
+    const children: ReadingBlock[] = []
+    const chunks: string[] = []
+    const appendNative = (from: number, to: number): void => {
+      const html = text.slice(from, to)
+      let prev = 0
+      for (const tag of nativeHtmlContentTokens(html)) {
+        const pos = from + tag.from
+        if (tag.kind === 'text') {
+          chunks.push(html.slice(prev, tag.from), `${nativeHtmlTextPrefix(marker)}${pos}\uE001`)
+          nativeStarts.push(pos)
+          prev = tag.from
+          continue
+        }
+        if (tag.kind !== 'open' && tag.kind !== 'atomic') continue
+        // 插到标签名之后，不改写作者的引号、空白、自闭合和原生子元素关系。
+        const attrAt = tag.from + 1 + tag.name.length
+        chunks.push(html.slice(prev, attrAt), ` ${nativeAttr}="${pos}"`)
+        nativeStarts.push(pos)
+        prev = attrAt
+      }
+      chunks.push(html.slice(prev))
+    }
+    let at = start
+    let childIndex = index + 1
+    for (const gap of pair.markdownGaps) {
+      if (text.slice(gap.from, gap.to).trim() === '') continue
+      appendNative(at, gap.from)
+      chunks.push('\n')
+      while (childIndex < endIndex && blocks[childIndex]!.start < gap.from) childIndex++
+      while (childIndex < endIndex && blocks[childIndex]!.end <= gap.to) {
+        chunks.push(`<span id="${marker}${children.length}"></span>\n`)
+        children.push(blocks[childIndex++]!)
+      }
+      at = gap.to
+    }
+    appendNative(at, pair.to)
+    const html = htmlBlockRenderHtml(stripBlockIdMarks(stripHtmlComments(children.length > 0 ? chunks.join('') : source)))
+    const itemAnchors = children.flatMap((child) => [child.start, ...(child.itemAnchors ?? [])])
+    out.push({ kind: 'html', start, end: pair.to, html,
+      htmlBody: children.length > 0 ? { marker, blocks: children, nativeStarts } : undefined,
+      itemAnchors: itemAnchors.length > 0 ? itemAnchors : undefined })
+    index = endIndex
+  }
+  while (index < blocks.length) out.push(blocks[index++]!)
+  return out
 }
 
 /** 按块种类落块（围栏超过阈值时按行细分） */

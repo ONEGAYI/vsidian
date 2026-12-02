@@ -16,6 +16,42 @@ import { VirtualReadingView } from '../../src/webview/readingVirtualView'
 import { createReadingContainer, READING_CLASS_NAMES } from '../../src/webview/readingView'
 import { splitReadingBlocks } from '../../src/webview/readingBlocks'
 import { computeMountWindow } from '../../src/webview/readingViewport'
+import { Text } from '@codemirror/state'
+import { foldableSpansCached } from '../../src/webview/headingFold'
+import { markdownTreeParser } from '../../src/shared/markdownDoc'
+
+it('原生折叠区内的标题保留阅读定位锚点', () => {
+  const container = createReadingContainer()
+  const view = new VirtualReadingView(container)
+  const text = '前文\n\n<details><summary>展开</summary>\n\n### 内部标题\n\n正文\n\n</details>'
+  try {
+    view.setDocument(text)
+    const target = text.indexOf('### 内部标题')
+    expect(view.anchorStartFor(target + 4)).toBe(target)
+    view.scrollToOffset(target + 4)
+    expect(container.querySelector('details')?.open).toBe(true)
+  } finally {
+    view.dispose()
+  }
+})
+
+it('折叠原生容器内的标题只隐藏其正文，不移走 summary 或同级标题', () => {
+  const container = createReadingContainer()
+  const view = new VirtualReadingView(container)
+  const text = '<details open><summary>打开</summary>\n\n### 内部标题\n\n应隐藏\n\n### 下一节\n\n应显示\n\n</details>'
+  try {
+    view.setDocument(text)
+    const spans = foldableSpansCached(Text.of(text.split('\n')), markdownTreeParser.parse(text))
+    const target = spans.find(span => span.key === text.indexOf('### 内部标题'))!
+    expect(target).toBeDefined()
+    view.setFoldState(spans, new Set([target.key]))
+    expect([...container.querySelectorAll('details summary, details h3')].map(el => el.textContent)).toEqual(['打开', '内部标题', '下一节'])
+    expect(container.querySelector('details')?.textContent).not.toContain('应隐藏')
+    expect(container.querySelector('details')?.textContent).toContain('应显示')
+  } finally {
+    view.dispose()
+  }
+})
 
 describe('阅读查找：源区间映射到可见文字', () => {
   it('隐藏的表格分隔符以只读源码行显形，当前命中精确标记，清除与销毁释放浮层', () => {

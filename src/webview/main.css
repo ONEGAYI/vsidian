@@ -4463,11 +4463,19 @@ body.vsidian-mod-link #app .vsidian-view-reading a:hover {
   max-width: var(--vsidian-reading-max-width);
 }
 
+/* Live 的原生容器内，Markdown 子块复用阅读侧的标题形态；可信源锚点
+   让原生 h1..h6 仍按作者定义和浏览器默认样式显示。 */
+#app .vsidian-live-html-content .vsidian-reading-heading-1:where([data-vsidian-src-start]),
 #app .vsidian-view-reading .vsidian-reading-heading-1 { font-size: 1.55em; font-weight: 600; margin-block: 0.6em 0.4em; color: var(--vsidian-heading-color-1); }
+#app .vsidian-live-html-content .vsidian-reading-heading-2:where([data-vsidian-src-start]),
 #app .vsidian-view-reading .vsidian-reading-heading-2 { font-size: 1.35em; font-weight: 600; margin-block: 0.6em 0.4em; color: var(--vsidian-heading-color-2); }
+#app .vsidian-live-html-content .vsidian-reading-heading-3:where([data-vsidian-src-start]),
 #app .vsidian-view-reading .vsidian-reading-heading-3 { font-size: 1.2em; font-weight: 600; margin-block: 0.6em 0.4em; color: var(--vsidian-heading-color-3); }
+#app .vsidian-live-html-content .vsidian-reading-heading-4:where([data-vsidian-src-start]),
 #app .vsidian-view-reading .vsidian-reading-heading-4 { font-size: 1.1em; font-weight: 600; margin-block: 0.6em 0.4em; color: var(--vsidian-heading-color-4); }
+#app .vsidian-live-html-content .vsidian-reading-heading-5:where([data-vsidian-src-start]),
 #app .vsidian-view-reading .vsidian-reading-heading-5 { font-size: 1em; font-weight: 600; margin-block: 0.6em 0.4em; color: var(--vsidian-heading-color-5); }
+#app .vsidian-live-html-content .vsidian-reading-heading-6:where([data-vsidian-src-start]),
 #app .vsidian-view-reading .vsidian-reading-heading-6 { font-size: 1em; font-weight: 600; margin-block: 0.6em 0.4em; color: var(--vsidian-heading-color-6); }
 
 /* ---- #419 阅读态标题折叠：标题内箭头与省略号占位 ----
@@ -4562,6 +4570,7 @@ body.vsidian-mod-link #app .vsidian-view-reading a:hover {
    在后，垂直间距只能走 margin-block——margin 简写（或 margin-left/right）
    会覆盖限宽档块居中的 auto，使标题贴左而正文居中；此约束由
    readingHeadingMarginCssContract 契约测试钉住。 */
+:where(#app :is(.vsidian-reading-html, .vsidian-live-html-content) div[data-vsidian-src-start]) > :is(h1, h2, h3, h4, h5, h6),
 #app .vsidian-view-reading .vsidian-reading-block > :is(h1, h2, h3, h4, h5, h6) {
   font-size: inherit;
   font-weight: inherit;
@@ -7059,6 +7068,21 @@ body > .vsidian-ref-close-backdrop .vsidian-ref-close-actions button:focus-visib
      margin 折叠出行盒会漏记——live-embed 同款） */
   padding: 7px 0;
   border-radius: 6px;
+}
+
+/* 配对容器已是真实 HTML 流；编辑器源码的 break-spaces 不应把 DOM
+   序列化里的换行画出来。pre 和作者显式的 white-space 仍各自生效。 */
+#app .cm-content .vsidian-live-html-content[data-vsidian-html-paired] {
+  white-space: normal;
+}
+
+/* Live 原生容器内仅 Markdown 围栏复用编辑器代码字体；普通 HTML 不改。 */
+:where(#app .vsidian-live-html-content .vsidian-reading-code-block[data-vsidian-src-start]) > pre {
+  font-family: var(--vscode-editor-font-family, monospace);
+}
+
+:where(#app .vsidian-live-html-content .vsidian-reading-code-block[data-vsidian-src-start]) > pre > code {
+  font-family: inherit;
 }
 
 /* 悬停边框：辨识渲染区编辑范围（规格 U03）。outline 不占布局，悬停不
