@@ -196,7 +196,7 @@ export interface PanelPort {
   /** 工具栏导出按钮的 PDF 菜单入口（vscode 层注入：与四个导出命令同一执行体） */
   openPdfExport?(mode: PdfExportEntryMode): void
   /** 工具栏导出按钮的通用 Markdown 导出入口（vscode 层注入：与命令面板同一执行体） */
-  exportMarkdown?(): void
+  exportMarkdown?(scope: 'currentDocument' | 'workspace'): void
   /** #33 设置快照拉取（vscode 层注入：SettingsService.getSnapshot；面板
    *  init 后的 settings.get 以 settings.snapshot 响应） */
   requestSettings?(): SettingsPayload
@@ -857,8 +857,9 @@ export class DocumentSession {
         panel.port.openPdfExport?.(message.mode)
         return Promise.resolve()
       case 'markdownExport.currentDocument':
-        // 工具栏导出菜单：通用 Markdown 导出，复用同一宿主命令（只读磁盘已保存笔记）
-        panel.port.exportMarkdown?.()
+      case 'markdownExport.workspace':
+        // 工具栏与命令面板共用宿主校验和导出流程。
+        panel.port.exportMarkdown?.(message.kind === 'markdownExport.workspace' ? 'workspace' : 'currentDocument')
         return Promise.resolve()
       case 'settings.get':
         // #33 设置快照拉取：响应权威快照（webview 不持久化设置）

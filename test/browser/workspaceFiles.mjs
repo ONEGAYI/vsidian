@@ -12,10 +12,11 @@ await build({ entryPoints: [path.join(root, 'test/browser/workspaceFilesFixture.
   bundle: true, outfile: output, format: 'iife', loader: { '.svg': 'file' }, assetNames: 'assets/[name]' })
 
 const createActions = ['createFile', 'createFolder']
+const folderActions = [...createActions, 'exportMarkdown']
 const fileActions = ['rename', 'trash']
 const rootMove = { scope: 'file://', directory: 'root' }
 const folderMove = { ...rootMove, directory: 'folder' }
-const folder = { id: 'folder', name: '资料', level: 1, kind: 'folder', expanded: false, actions: [...createActions, ...fileActions], move: folderMove }
+const folder = { id: 'folder', name: '资料', level: 1, kind: 'folder', expanded: false, actions: [...folderActions, ...fileActions], move: folderMove }
 const file = { id: 'current', name: '随记.md', level: 1, kind: 'file', current: true, actions: fileActions, previewKind: 'markdown', move: rootMove }
 const child = { id: 'child', name: '参考文献.md', level: 2, kind: 'file', actions: fileActions, previewKind: 'markdown', move: folderMove }
 const entries = [{ id: 'root', name: '笔记工作区', level: 0, kind: 'root', expanded: true, actions: createActions, move: rootMove }, folder, file]
@@ -152,6 +153,7 @@ try {
     zhCn['workspaceFiles.collapseFolder'],
     zhCn['workspaceFiles.createFile'],
     zhCn['workspaceFiles.createFolder'],
+    zhCn['workspaceFiles.exportMarkdown'],
     zhCn['workspaceFiles.rename'],
     zhCn['workspaceFiles.trash'],
   ])
@@ -160,6 +162,14 @@ try {
   await dir.click({ button: 'right' })
   await dirMenu.getByRole('menuitem', { name: zhCn['workspaceFiles.createFolder'] }).click()
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.action', id: 'folder', action: 'createFolder' })
+  await dir.click({ button: 'right' })
+  const exportItem = dirMenu.getByRole('menuitem', { name: zhCn['workspaceFiles.exportMarkdown'] })
+  assert.equal(await exportItem.evaluate(el => {
+    const box = el.getBoundingClientRect()
+    return box.height > 0 && el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+  }), true, '目录导出项在绘制层可点击')
+  await exportItem.click()
+  assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.action', id: 'folder', action: 'exportMarkdown' })
   await tree.getByRole('button', { name: '笔记工作区', exact: true }).click({ button: 'right' })
   const rootMenu = page.getByRole('menu', { name: manageLabel('笔记工作区') })
   assert.deepEqual(await rootMenu.getByRole('menuitem').allTextContents(), [

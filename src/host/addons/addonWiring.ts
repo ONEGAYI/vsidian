@@ -34,6 +34,7 @@ import { isWebviewToHost } from '../../shared/protocol'
 import { AddonCoordinator, type AddonExtensionLike } from './addonCoordinator'
 import { AddonRegistry, createDefaultRegistryPorts, type AddonDefinition } from './addonRegistry'
 import { AddonRuntime, type AddonPreferenceStore } from './addonRuntime'
+import type { AddonExportConverterService } from './addonExportConverters'
 import {
   createEditorPanelRecord,
   pushEditorPanelDirectives,
@@ -178,6 +179,8 @@ export interface AddonWiring {
   page: AddonPageWiring
   /** 编辑器面板桥（extension.ts 传给 createTextEditorProvider；#351） */
   editorBridge: AddonEditorBridge
+  /** 通用 Markdown 导出使用的宿主注册表，和 enable 上下文共享实例。 */
+  readonly exportConverters: AddonExportConverterService
   /** 启动发现协调（activate 内调用；内部 fire-and-forget 不阻塞） */
   start(): void
   /** 发现/协调状态变化订阅（extension.ts 接 settingsPage.notifyAddonsChanged） */
@@ -1579,6 +1582,7 @@ export function createAddonWiring(context: vscode.ExtensionContext, hostSettings
     exports: exportsApi,
     page,
     editorBridge,
+    exportConverters: runtime.exportConverters,
     start: () => coordinator.start(),
     onStateChanged: (listener) => coordinator.onStateChanged(listener),
     onRuntimeChanged: (listener) => {

@@ -22,6 +22,7 @@ import { CssSnippetSettingsSection } from '../../src/webview/cssSnippetSettings'
 import { StyleReferenceSection } from '../../src/webview/styleReferenceSettings'
 import { KeybindingSettingsSection } from '../../src/webview/keybindingSettings'
 import { IndexMaintenanceSection } from '../../src/webview/indexMaintenanceSettings'
+import { ExportSettingsSection } from '../../src/webview/exportSettings'
 import { WordSegmentSection } from '../../src/webview/wordSegmentSettings'
 import { STYLE_GUIDE_ENTRIES } from '../../src/webview/styleGuideData'
 
@@ -74,6 +75,74 @@ function sectionByTitle(parent: HTMLElement, title: string): HTMLElement {
   expect(group, `应渲染「${title}」小节`).toBeTruthy()
   return group as HTMLElement
 }
+
+describe('导出设置分页', () => {
+  const makeExportView = () => makeView(PRODUCTION_SETTING_DEFINITIONS, [], [
+    new IndexMaintenanceSection({ postMessage() {} }),
+    new ExportSettingsSection(),
+  ])
+
+  it('独立侧栏页依次呈现通用 Markdown 和 PDF 卡片，没有空内容容器', () => {
+    const { parent, view } = makeExportView()
+    clickNav(parent, zhCn['settings.exportSection'])
+    expect(parent.querySelector('.vsidian-settings-heading')?.textContent).toBe(zhCn['settings.exportSection'])
+    expect(parent.querySelector('.vsidian-settings-subtitle')?.textContent).toBe(zhCn['settings.exportSectionDescription'])
+    expect([...parent.querySelectorAll('.vsidian-settings-group-title')].map((node) => node.textContent))
+      .toEqual([zhCn['settings.groupMarkdownExport'], zhCn['settings.groupPdfExport']])
+    expect(parent.querySelectorAll('.vsidian-settings-section-content, .vsidian-settings-section-bare')).toHaveLength(0)
+    expect(sectionByTitle(parent, zhCn['settings.groupMarkdownExport']).querySelectorAll('[data-setting-key^="markdownExport."]'))
+      .toHaveLength(6)
+    expect(sectionByTitle(parent, zhCn['settings.groupPdfExport']).querySelector('[data-setting-key="pdfExport.browserPath"]'))
+      .not.toBeNull()
+    view.dispose()
+  })
+
+  it('两项图形开关均关时灰化格式和主题，任一重开就地恢复并保留选值', () => {
+    const { parent, sent, view } = makeExportView()
+    clickNav(parent, zhCn['settings.exportSection'])
+    const format = parent.querySelector<HTMLSelectElement>('[data-setting-key="markdownExport.diagramFormat"]')!
+    const theme = parent.querySelector<HTMLSelectElement>('[data-setting-key="markdownExport.diagramTheme"]')!
+    const disabled = (control: HTMLSelectElement) => control.closest('.vsidian-settings-item-disabled') !== null
+    expect(format.disabled).toBe(false)
+    expect(theme.disabled).toBe(false)
+    const values = {
+      'markdownExport.convertEmbeddedDrawings': false,
+      'markdownExport.renderMermaid': false,
+      'markdownExport.diagramFormat': 'png', 'markdownExport.diagramTheme': 'follow',
+    }
+    view.handleHostMessage({ kind: 'settings.snapshot', values })
+    expect([format, theme].every((control) => control.disabled && disabled(control))).toBe(true)
+    expect([format.value, theme.value]).toEqual(['png', 'follow'])
+    for (const key of ['markdownExport.renderMermaid', 'markdownExport.convertEmbeddedDrawings']) {
+      view.handleHostMessage({ kind: 'settings.changed', values: { ...values, [key]: true } })
+      expect([format, theme].every((control) => !control.disabled && !disabled(control))).toBe(true)
+    }
+    expect([format.value, theme.value]).toEqual(['png', 'follow'])
+    format.value = 'svg'
+    format.dispatchEvent(new Event('change'))
+    expect(sent).toContainEqual({ kind: 'settings.set', values: { 'markdownExport.diagramFormat': 'svg' } })
+    view.dispose()
+  })
+
+  it('全局搜索的 Markdown 与 PDF 设置均只归属「导出」，点击命中能定位设置行', () => {
+    const { parent, view } = makeExportView()
+    const search = parent.querySelector<HTMLInputElement>('input[type=search]')!
+    for (const [title, key] of [
+      [zhCn['setting.markdownExportDiagramFormat.title'], 'markdownExport.diagramFormat'],
+      [zhCn['setting.pdfExportBrowserPath.title'], 'pdfExport.browserPath'],
+    ] as const) {
+      search.value = title
+      search.dispatchEvent(new Event('input'))
+      const results = parent.querySelectorAll<HTMLButtonElement>('.vsidian-settings-result')
+      expect(results).toHaveLength(1)
+      expect(results[0]!.querySelector('.vsidian-settings-result-category')?.textContent).toBe(zhCn['settings.exportSection'])
+      results[0]!.click()
+      expect(parent.querySelector('.vsidian-settings-heading')?.textContent).toBe(zhCn['settings.exportSection'])
+      expect(parent.querySelector(`.vsidian-settings-item-located [data-setting-key="${key}"]`)).not.toBeNull()
+    }
+    view.dispose()
+  })
+})
 
 describe('页面结构（#33 归属与空状态）', () => {
   it('标题经 t() 取词：与字典 settings.pageTitle 同源（#93）', () => {
@@ -1312,7 +1381,7 @@ describe('文件与链接分页（#332 设置重组：图片/引用视图迁入 
     [...sectionByTitle(parent, title).querySelectorAll(`.${SETTINGS_PAGE_CLASS_NAMES.item}`)]
       .map((el) => el.querySelector(`.${SETTINGS_PAGE_CLASS_NAMES.itemTitle}`)?.textContent ?? '')
 
-  it('页内五组：内部链接/图片/引用视图/PDF 导出标准行组在前，索引维护二级组（分页自有内容）收尾', () => {
+  it('页内四组：内部链接/图片/引用视图在前，索引维护收尾，不再呈现 PDF 导出', () => {
     const { parent } = makeFilesView()
     clickNav(parent, zhCn['settings.filesLinksSection'])
     expect(parent.querySelector('.vsidian-settings-heading')?.textContent)
@@ -1321,9 +1390,9 @@ describe('文件与链接分页（#332 设置重组：图片/引用视图迁入 
       zhCn['settings.groupLink'],
       zhCn['settings.groupImage'],
       zhCn['settings.groupRefview'],
-      zhCn['settings.groupPdfExport'],
       zhCn['indexMaintenance.title'],
     ])
+    expect(parent.querySelector('[data-setting-key^="pdfExport."]')).toBeNull()
     expect(itemTitlesOf(parent, zhCn['settings.groupImage'])).toEqual([
       zhCn['setting.imagePaste.title'],
       zhCn['setting.imagePasteLocation.title'],

@@ -130,7 +130,8 @@ export const en = {
   /** Files-and-links page section (#298 created, moved with the page in #332):
    *  hover.* preview family and embed.* family */
   'settings.groupRefview': 'Previews & embeds',
-  /** Files-and-links page section (T01/#621): pdfExport.* export settings */
+  /** Standard groups on the Export settings page */
+  'settings.groupMarkdownExport': 'Portable Markdown export',
   'settings.groupPdfExport': 'PDF export',
   // ---- T01（#621）PDF 导出：模态、参数与失败分态 ----
   /** Export modal panel title */
@@ -318,7 +319,10 @@ export const en = {
   'settings.filesLinksSection': 'Files and links',
   /** Settings "Files and links" page subtitle */
   'settings.filesLinksSectionDescription':
-    'Manage internal links, image pasting, previews & embeds, PDF export, and index maintenance. Changes save automatically.',
+    'Manage internal links, image pasting, previews and embeds, and index maintenance. Changes save automatically.',
+  'settings.exportSection': 'Export',
+  'settings.exportSectionDescription':
+    'Choose how to convert portable Markdown and set the browser and defaults for PDF export. Changes save automatically.',
   /** Settings-page "Experimental" sidebar category (home for experimental.*
    *  toggles; defaults follow the shipped behavior, disable to fall back) */
   'settings.experimentalSection': 'Experimental',
@@ -703,6 +707,7 @@ export const en = {
   'pdfExport.menu.batch': 'Batch export Markdown to PDF',
   'pdfExport.menu.merge': 'Merge Markdown files into one PDF',
   'markdownExport.menu.currentDocument': 'Export current note as standard Markdown',
+  'markdownExport.menu.workspace': 'Export current workspace as standard Markdown',
   'sidebar.resize': 'Drag to resize sidebar',
 
   /** 查找控件 */
@@ -1070,10 +1075,13 @@ export const en = {
   'command.table.deleteColumn.title': 'Table: delete column',
   'command.openSettings.title': 'Open settings',
   'command.markdownExport.currentDocument.title': 'Export current note as standard Markdown',
+  'command.markdownExport.workspace.title': 'Export current workspace as standard Markdown',
+  'command.markdownExport.folder.title': 'Export folder as standard Markdown',
   'host.markdownExport.outputChannel': 'Vsidian Markdown Export',
   'host.markdownExport.markdownFilter': 'Markdown',
   'host.markdownExport.saveLabel': 'Export',
   'host.markdownExport.openFile': 'Open export',
+  'host.markdownExport.openFolder': 'Open Folder',
   'host.markdownExport.showLog': 'Show log',
   'host.markdownExport.untrusted': 'Trust this workspace before exporting a Markdown copy.',
   'host.markdownExport.noDocument': 'Open a .md note before exporting.',
@@ -1094,6 +1102,37 @@ export const en = {
   'host.markdownExport.completed': 'Exported {name}.',
   'host.markdownExport.completedWithWarnings': 'Exported {name}. Warnings: {count}.',
   'host.markdownExport.progress': 'Files processed: {completed} / {total}',
+  'host.markdownExport.singleNoteEmbedDegraded': 'Embedded drawing kept as a link in the single-note export: {path}',
+  'host.markdownExport.embedConversionDisabled': 'Embedded drawing conversion is off: {path}',
+  'host.markdownExport.embedConverterUnavailable': 'No enabled export converter for embedded drawing: {path}',
+  'host.markdownExport.embedConversionFailed': 'Could not convert embedded drawing {path}: {reason}',
+  'host.markdownExport.embedOutsideScope': 'Embedded drawing is outside the export folder; kept as a link: {path}',
+  'host.markdownExport.diagramFormatFallback': '{path}: used {to} because {from} was unavailable.',
+  'host.markdownExport.fenceConversionFailed': '{path}: could not render the {language} code block; kept the source. {reason}',
+  'host.markdownExport.diagramAlt': 'Diagram ({language})',
+  'host.markdownExport.mermaidTitle': 'Mermaid export',
+  'host.markdownExport.mermaidRendering': 'Rendering diagrams for export…',
+  'host.markdownExport.mermaidWorkerUnavailable': 'The Mermaid export renderer is unavailable.',
+  'host.markdownExport.mermaidRenderFailed': 'Mermaid: {reason}',
+  'host.markdownExport.directoryNoWorkspace': 'Choose a folder in the trusted workspace to export.',
+  'host.markdownExport.directorySourceMissing': 'The export source is no longer an accessible folder.',
+  'host.markdownExport.invalidDirectoryDestination': 'Choose an existing destination folder.',
+  'host.markdownExport.destinationInsideSource': 'Choose a destination outside the source folder and its vault.',
+  'host.markdownExport.directoryOutputExists': 'The destination changed or the export subfolder already exists. Choose another folder. Nothing was overwritten.',
+  'host.markdownExport.directoryFailed': 'Could not export the folder. See the log for details.',
+  'host.markdownExport.directoryFailedFiles': 'No output published. Files staged: {written}; skipped: {skipped}; failed: {failed}.',
+  'host.markdownExport.directoryCompleted': 'Exported to {name}. Files written: {written}/{total}; skipped: {skipped}; warnings: {warnings}.',
+  'host.markdownExport.addonFault': 'Export converter from {addon} failed during {phase}.',
+  'host.markdownExport.diagramProgress': 'Processing drawing candidates: {index} / {total}',
+  'host.markdownExport.activeWorkspace': 'Active document workspace',
+  'host.markdownExport.chooseWorkspace': 'Choose the workspace folder to export',
+  'host.markdownExport.chooseSourceFolder': 'Choose a folder to export',
+  'host.markdownExport.selectFolder': 'Select folder',
+  'host.markdownExport.chooseDestination': 'Choose where to save the Markdown export',
+  'host.markdownExport.confirmSavedVersions': 'Export saved versions',
+  'host.markdownExport.directoryDirty': '{count} files in this folder have unsaved changes. Export the saved versions without changing these files?',
+  'host.markdownExport.confirmSubdirectory': 'Create subfolder and export',
+  'host.markdownExport.createSubdirectory': 'The destination is not empty. Export into a new subfolder named {name}?',
   /** T01（#621）PDF 导出：打开当前文档导出模态（只读操作，默认不绑定） */
   'command.pdfExport.currentDocument.title': 'Export current document to PDF',
   /** T03（#623）选区导出：当前选区（支持多选区）导出为 PDF（只读操作，
@@ -1140,6 +1179,7 @@ export const en = {
   'workspaceFiles.unreadable': 'Could not read this folder',
   'workspaceFiles.createFile': 'New file',
   'workspaceFiles.createFolder': 'New folder',
+  'workspaceFiles.exportMarkdown': 'Export as standard Markdown',
   'workspaceFiles.refresh': 'Refresh file tree',
   'workspaceFiles.collapseAll': 'Collapse all folders',
   'workspaceFiles.manage': 'More actions for {name}',
@@ -1221,7 +1261,31 @@ export const en = {
   'setting.imagePasteLinkFormat.description': 'Link syntax inserted after pasting an image. Wikilink embeds use ![[relative path]] and automatically remove unsupported characters (such as #^[]) from the saved file name.',
   'setting.imagePasteLinkFormatMarkdown': 'Markdown link',
   'setting.imagePasteLinkFormatWikilink': 'Wikilink embed',
-  // ---- T01（#621）PDF 导出设置（文件与链接分页「PDF 导出」组）----
+  // ---- Export settings: portable Markdown ----
+  'setting.markdownExportConvertEmbeddedDrawings.title': 'Convert embedded drawings',
+  'setting.markdownExportConvertEmbeddedDrawings.description': 'Turn supported embedded drawings, such as Excalidraw, into images.',
+  'setting.markdownExportRenderMermaid.title': 'Render Mermaid',
+  'setting.markdownExportRenderMermaid.description': 'Turn Mermaid code blocks into images. When off, keep the code blocks.',
+  'setting.markdownExportDiagramFormat.title': 'Diagram format',
+  'setting.markdownExportDiagramFormat.description': 'Choose the preferred format for converted images.',
+  'setting.markdownExportDiagramFormatSvg': 'SVG',
+  'setting.markdownExportDiagramFormatPng': 'PNG',
+  'setting.markdownExportDiagramTheme.title': 'Diagram theme',
+  'setting.markdownExportDiagramTheme.description': 'Choose the colors for generated images without changing the editor theme.',
+  'setting.markdownExportDiagramThemeLight': 'Light',
+  'setting.markdownExportDiagramThemeDark': 'Dark',
+  'setting.markdownExportDiagramThemeFollow': 'Match current theme',
+  'setting.markdownExportComments.title': 'Obsidian comments',
+  'setting.markdownExportComments.description': 'Choose how to handle comments marked with %%.',
+  'setting.markdownExportCommentsKeep': 'Keep as written',
+  'setting.markdownExportCommentsConvert': 'Convert to HTML comments',
+  'setting.markdownExportCommentsStrip': 'Remove comments',
+  'setting.markdownExportFrontmatter.title': 'YAML properties',
+  'setting.markdownExportFrontmatter.description': 'Choose whether the exported copy includes the YAML properties at the start of the document.',
+  'setting.markdownExportFrontmatterAuto': 'Automatic',
+  'setting.markdownExportFrontmatterAlways': 'Always keep',
+  'setting.markdownExportFrontmatterNever': 'Never keep',
+  // ---- Export settings: PDF ----
   'setting.pdfExportBrowserPath.title': 'Browser for PDF export',
   'setting.pdfExportBrowserPath.description':
     'Path of the Chrome or Edge executable used to generate PDFs. Leave empty to detect an installed browser automatically.',
@@ -1585,6 +1649,12 @@ export const en = {
   'addons.behaviorsQueryUndo': 'Undo',
   /** #350 T01 附加组件：宿主输出通道名（安装态日志，标明组件 ID 与原因） */
   'host.addonsChannelName': 'Vsidian Add-ons',
+  'host.addonExportConverterCancelled': 'Diagram conversion was cancelled.',
+  'host.addonExportConverterTimeout': 'Diagram conversion timed out.',
+  'host.addonExportConverterDisposeTimeout': 'Cleaning up the diagram converter timed out.',
+  'host.addonExportConverterFailed': 'The diagram converter failed.',
+  'host.addonExportConverterInvalidResult': 'The diagram converter returned an invalid result.',
+  'host.addonExportConverterInvalidSession': 'The diagram converter returned an invalid session.',
 } as const satisfies Record<string, string>
 
 /** 字典键：点分扁平键，以本包为类型基准（编译期检查 t() 取词键） */

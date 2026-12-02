@@ -32,6 +32,7 @@ import { resolveAddonPageEntry } from './addonPageRegistry'
 import type { AddonSettingsService } from './addonSettingsService'
 import { AddonStorageService } from './addonStorageService'
 import type { AddonPasteRuleService } from './addonPasteRuleService'
+import { AddonExportConverterService } from './addonExportConverters'
 import type { AddonThemeRegisterOutcome } from '../../shared/addonThemes'
 
 /** 登记成功的解析臂（settingsPages/editorPages 只收成功条目） */
@@ -126,6 +127,10 @@ const NOOP_HANDLE: AddonRegistrationHandle = { dispose: () => {} }
 
 export class AddonRuntime {
   private readonly records = new Map<string, RuntimeRecord>()
+  readonly exportConverters = new AddonExportConverterService((addonId, phase, error) => {
+    const record = this.records.get(addonId)
+    if (record?.run) this.faultRecord(record, String(error), `export-converter/${phase}`)
+  })
   /** 组件代次高水位（release 后保留）：重注册不回卷——代次在组件历史内
    *  单调，旧代次在途消息（fault/factory-error）不与新 record 撞号 */
   private readonly generationHighWater = new Map<string, { editor: number; settings: number }>()
@@ -672,6 +677,15 @@ export class AddonRuntime {
           return this.ports.pasteRules.registerRules(addonId, declarations)
         },
       },
+      exportConverters: {
+        register: (declaration) => {
+          if (!this.isLive(record, addonId) || record.run !== run) {
+            this.ports.log('late-registration-rejected', addonId, 'export-converters')
+            return NOOP_HANDLE
+          }
+          return this.exportConverters.registerAddonConverter(addonId, declaration)
+        },
+      },
       themes: {
         register: (declarations: readonly unknown[]): AddonThemeRegisterOutcome => {
           if (!this.isLive(record, addonId) || record.run !== run) {
@@ -776,6 +790,7 @@ export class AddonRuntime {
     const run = record.run
     if (!run) return
     record.run = null
+    this.exportConverters.clearAddon(this.entryOf(record))
     // #541 T01 粘贴规则随运行贡献释放整组件撤回（停用/故障/代次结束与
     // enable 半初始化回收共用本收口；幂等——releaseAddon 对无规则组件无操作）
     this.ports.pasteRules.releaseAddon(this.entryOf(record))

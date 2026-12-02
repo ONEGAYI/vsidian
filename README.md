@@ -67,6 +67,7 @@
 
 - 在编辑器顶栏「导出」菜单（或原生源码视图标题栏、命令面板）选择「将当前笔记导出为通用 Markdown」，导出已保存的 `.md` 笔记；默认在原笔记旁生成 `<笔记名>.export.md`，不改动原文，也不覆盖已有文件。
 - 将 Obsidian 双链转为标准 Markdown 链接并展开笔记嵌入，保留附件链接，不另行复制附件（详见[完整功能说明](https://github.com/ONEGAYI/vsidian/blob/main/docs/features.md#通用-markdown-导出)）。
+- 要一起分享附件和目录结构，可以从顶栏导出工作区，或右键导出一个文件夹。目录导出可选将 Mermaid 转为图片。
 - 在 Remote SSH 会话中，转换和保存均在远端直接完成。
 
 ### PDF 导出

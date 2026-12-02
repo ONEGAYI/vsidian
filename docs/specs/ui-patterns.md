@@ -81,6 +81,7 @@
 - 组件设置从「核心组件／第三方组件」中各自的条目进入；共用承载页声明 `hideFromNavigation`，只保留内部路由与搜索，不在「选项」中重复提供「组件设置」总入口（2026-10-14 用户验收修订）。导航条目的圆角、颜色与间距沿用既有档位。
 - 大组标签 12px/600、子组标签 11px 说明色、大组间分隔线（`hr` + panel-border）。
 - **分页容器语言两型**：表单型分页（快捷键/外观/索引维护）内容整体住进一张 `vsidian-settings-section-content` 大卡片（圆角 10px、padding 16px 20px，组头可直接作卡片全幅头部——索引维护先例）；多组管理型分页声明 `SettingsPageSection.bare`（附加组件页先例，2026-10-12 验收反馈；输入行为管理页与组件设置页沿用，#465）——内容不套大卡片，组卡片直挂页面列表，**不允许组卡片嵌套进大卡片（卡中卡）**。新分页按内容形态选型并在此登记。
+- 「导出」紧跟「文件与链接」，采用 `bare`：通用 Markdown、PDF 两组标准卡片按序直挂页面列表，无自绘内容或空占位容器。
 - **同页双态与跨分页导航**（#465 先例：组件设置分页）：一个分页内按宿主权威态整页切换两种视图（组件清单 hub ↔ 打开的组件详情），切换点是消息推送而非侧栏路由——侧栏导航项与 `h2` 页标题保持稳定，详情自带标题与「返回」类按钮回清单态；由分页自身 render 分流（不新增视图层机制）。跨分页导航经分页构造注入的回调（settingsMain 接 `view.selectSection`，微任务延迟——mount 内触发不嵌套重渲染）：源分页只发出「打开」类消息并导航，不在本页渲染目标内容（「附加组件」页对组件设置的渲染通道堵死，守护契约钉住——任何组件设置项不得在该页出现）。
 
 ### 2.2 二级组卡片与组标题（本轮契约核心）
@@ -98,14 +99,14 @@ div.vsidian-settings-group            ← 卡片：10px 圆角、1px 描边、�
 - **组头必须挂在卡片内**（负边距 + 通栏下边线由卡片承载）；标题游离卡片外即形态缺陷（#357 验收缺陷先例：行为管理组头 2026-10-12 修复）。
 - 图标两形态同一 16px 槽：内联 svg（24 viewBox 单 path、`stroke: currentColor`、1.7 圆角线帽，注册表 `ICON_PATHS` + `SettingsGroupIcon` 类型，`settingsPageView.ts` 单表装配）；生图资产（`span.vsidian-settings-generated-icon[data-icon]` + CSS 背景明暗两套，走 [ai-icon-sheet-to-svg](../../.agents/skills/ai-icon-sheet-to-svg/SKILL.md) 生图管线）。新字形先登记注册表再使用，`aria-hidden` 纯装饰。现役内联字形表见 `settingsPageView.ts` 的 `ICON_PATHS` 注释（#466 起 `inputCursor`＝输入框 + I 型光标，输入行为管理页组头与侧栏导航共用；`sliders`＝三档滑杆组，组件设置页同槽；原 `merge` 分流合流字形随更名退役；#556 起 `link`＝断链环两节，「文件与链接」分页首组「内部链接」组头——旧 links 字形原样再登记）。
 - 几何钉住：settingsPage 浏览器用例（编辑器页五组）与 T08 用例（输入行为管理组）断言图标 16px、贴左缘 20px、文字 44px、负边距与下边线——**新组头沿用同一断言口径**。
-- 「文件与链接」页的「PDF 导出」组头沿用工具栏的纸张和向下箭头，用同一 16px 内联字形槽；`settingsPage` 浏览器用例验证明暗主题下的描边颜色、对齐与实际绘制像素。
+- 「导出」分页及其「通用 Markdown 导出」「PDF 导出」组头沿用工具栏的纸张和向下箭头。组头用 16px 内联字形槽；`settingsPage` 浏览器用例验证明暗主题下的描边颜色、对齐与实际绘制像素。
 - 组内提示文案（组说明句）作卡片内首行（`margin-top 10px`、说明色），不悬在卡片外。整页单卡片的管理型分页（如输入行为管理页）可把说明句升为分页副题（`vsidian-settings-subtitle`）而不在卡内重复——副题即页级说明位，不算悬空。
 - #472 附加组件设置区分组沿用本节结构：组卡片直挂设置区（bare 分页同口径，组间 `20px` 档位——设置区容器为 flex column，实际间距 = flex gap 10px + 组卡 margin 10px 合成，#477 归位；此前 margin 20px 与 gap 叠加为 30px 偏离档位），组标题不配图标（组件声明的组无语义字形——不发明）；组描述即上一条「组说明句」模式（`.vsidian-addons-group-description`，卡片内首行说明色）。首容器（功能开关行 + 未分组定义）无组标题恒置顶，组容器按声明序随后。
 - #553 组件设置详情双视图页签（`vsidian-addons-detail-tabs` 容器 + `vsidian-addons-detail-tab` 页签，`role=tablist/tab` + `aria-selected`）：有自绘设置页的组件详情以自绘内容为主视图，基础设置表单转次级视图——两视图经页内页签切换，形态复用作用域标签（`.vsidian-addons-scope-*`）同款档位（容器 inline-flex + 8px 外壳描边，页签 6px 圆角 pill、选中态 activeSelection 前景/背景）。平台外壳（标题/返回、作用域标签、总开关组卡）恒在场不随页签切换隐藏；故障暂停与无自绘页组件退回整页基础表单（页签不渲染）。
 
 ### 2.3 设置行与控件
 
-- 设置行 `vsidian-settings-item`：`padding 18px 0`、行间分隔线、末行无线；label 两侧布局（文字 copy 左、控件右，gap 28px）；依赖灰化（opacity 0.55 + 控件禁用）由注册表 `dependsOn` 驱动。
+- 设置行 `vsidian-settings-item`：`padding 18px 0`、行间分隔线、末行无线；label 两侧布局（文字 copy 左、控件右，gap 28px）；依赖条件不满足时统一灰化（opacity 0.55 + 控件禁用）。图形格式和图形主题使用 `dependsOnAny`：关闭两个图形开关时灰化，有任一开关可用并开启时恢复，保留已选档位。
 - 控件：拨动开关 36×20 pill（`appearance:none` 纯 CSS，选中 focusBorder，120ms 过渡，保留 checkbox 语义）；select/text 圆角 2px（dropdown/input 变量族）；range 用 `accent-color` + 值文本 `tabular-nums`。**新控件类型先在本节登记形态再实现。**
 - 主题单选（#546）：原生 radio 保留键盘语义，16×16px、`accent-color: var(--vscode-focusBorder)`；选项行用 18px 上下留白、8px gap、前景 tint 8% 分隔线，11px pill 来源/不可用徽章沿用既有档位。组头由外观大卡片承载，不嵌套新卡片；浏览器 `addonThemes` 钉住行距、控件几何、单选/禁用及语言切换。
 - 多行文本（#475 附加组件设置区，内部类 `vsidian-addons-setting-item > textarea`）：圆角 2px + `--vscode-input-*` 变量族对齐 select/text 档位；`width 100%` / `min-height 72px`（rows=4 语义兜底）/ `resize: vertical` 可拖高；占定义行整行（label 行下方），不进右槽。
@@ -208,7 +209,7 @@ div.vsidian-pdfexport
 - 升格/缩回：单文档「添加文件/目录」在用户真正选中文件后才转为批量清单（当前文档成首条并保持选中），删到只剩该条时缩回单文档模式；仅由单文档升格来的清单可缩回（批量命令打开的清单保持清单语义）。
 - 绘制层断言：浏览器套件 `pdfExportPreview` 断言清单在侧栏且只有一行当前文档、选中态描边为实线、主区不含清单且工具栏无 `select`、点击条目上行带参数的 `preview.select`，以及 6 条目时清单容器高 206px / 行高 66px / 内部可滚 / 长路径不横向溢出；集成 T07 core 用例断言 `exportListVisible` / `exportListInSide` / `selectedItemRel` / `selectedItemOutlines` 与升格、缩回两条路径，T07 敏感真浏览器用例断言快速连点（先 A 后 B）最终呈现最后点击那一条。
 
-**编辑器工具栏导出入口（2026-10-22 首版，2026-12-01 收口为统一导出菜单）**：编辑器顶栏右端组、刷新按钮与双态切换之间，提供「导出」图标按钮（26×24 顶栏图标档，与刷新/双态/侧栏同档），点击展开统一导出下拉菜单（四项 PDF 导出 + 分隔线 + 通用 Markdown 导出）：
+**编辑器工具栏导出入口（2026-10-22 首版，2026-12-01 收口为统一导出菜单）**：编辑器顶栏右端组、刷新按钮与双态切换之间，提供「导出」图标按钮（26×24 顶栏图标档，与刷新/双态/侧栏同档），点击展开统一导出下拉菜单（四项 PDF 导出 + 分隔线 + 两项通用 Markdown 导出）：
 
 ```text
 div.vsidian-toolbar（position:relative 作菜单定位基准）
@@ -218,14 +219,14 @@ div.vsidian-toolbar（position:relative 作菜单定位基准）
           ├─ button.vsidian-pdf-export-menu-item[role=menuitem] × 4
           │    （导出当前文档为 PDF / 导出当前选区为 PDF / 批量导出 Markdown 为 PDF / 合并多篇为一份 PDF）
           ├─ div.vsidian-pdf-export-menu-separator[role=separator]
-          └─ button.vsidian-pdf-export-menu-item[role=menuitem]
-               （将当前笔记导出为通用 Markdown）
+          └─ button.vsidian-pdf-export-menu-item[role=menuitem] × 2
+               （将当前笔记导出为通用 Markdown / 将当前工作区导出为通用 Markdown）
 ```
 
 - 菜单形态沿既有**菜单族**档位：`--vscode-menu-*` 变量族（回落 editorWidget）、圆角 5px、padding 3px、阴影 `0 3px 10px var(--vscode-widget-shadow)`、z-index 5——与快速操作标题菜单同档，分隔线复用右键菜单的 `--vscode-menu-separatorBackground`（margin `3px 0`），不新增档位。
 - 菜单项是真实 `button` + `role=menuitem`，键盘 ArrowUp/Down 循环（自动跳过 `role=separator`）、Home/End 跳端、Esc 收起并回焦按钮、点外关闭；按钮 `aria-haspopup=menu` + `aria-expanded` 随开合翻转。
-- 五个入口与命令面板对应命令**共用同一宿主执行体**：webview 只发 `pdfExport.open`（mode 分派）或 `markdownExport.currentDocument`，文档/选区/可信区校验、模态与保存对话框全在宿主，不复制第二套校验。
-- 断言分层：单测钉住菜单 DOM 序（含分隔线与 5 个菜单项）、`pdfExport.open` 与 `markdownExport.currentDocument` 出站消息、开合/Esc/点外/语言刷新；浏览器套件在绘制层断言菜单与分隔线尺寸、工具栏边界不越出、5 个条目均可点击命中及点击后收起；样式契约由本档位与既有菜单族条目共同覆盖。
+- 六个入口与命令面板对应命令**共用同一宿主执行体**：webview 发 `pdfExport.open`（mode 分派）、`markdownExport.currentDocument` 或 `markdownExport.workspace`；来源校验与保存对话框在宿主处理。
+- 单测钉住菜单顺序、出站消息与开合；浏览器套件 `viewToggle` 在浅色和深色下检查六项可命中、分隔线可见、菜单不超出工具栏，以及点击后收起。文件夹右键的导出项沿用左侧文件树菜单形态，由 `workspaceFiles` 与宿主 `view.state.paint` 验证。
 
 **批量模式分区（T04/#624，2026-10-21；2026-10-22 统一页复核后清单移入侧栏）**：同一面板的批量清单形态（`onegayi.vsidian.pdfExport.batch` 命令打开），主区按阶段承载内容、侧区承载清单与参数——全部复用既有档位，零新档位：
 

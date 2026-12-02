@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { markdownExportBuildTarget, prepareMarkdownExport } from '../../scripts/buildMarkdownExport.mjs'
 
+const project = fileURLToPath(new URL('../../', import.meta.url))
+
 async function fixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'vsidian-md-export-build-'))
+  const parent = path.join(project, 'out', 'test')
+  await mkdir(parent, { recursive: true })
+  const root = await mkdtemp(path.join(parent, 'vsidian-md-export-build-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   return { root, upstream: path.join(root, 'vendor', 'obsidian-export') }
 }
@@ -33,14 +37,19 @@ async function libraryFixture(t, installedInVendor = true) {
   await writeFile(path.join(upstream, 'LICENSE'), 'Upstream BSD-2-Clause-Patent terms\n')
   await writeFile(path.join(cli, 'package.json'), JSON.stringify({ type: 'module' }))
   await writeFile(path.join(cli, 'dist', 'index.js'), [
-    'import { format } from "@fixture/runtime"',
-    'import { loadNote } from "./export/transform.js"',
-    'export const exportVault = async options => format(await loadNote(options.startAt))',
+    'export { exportVault } from "./export/index.js"',
     'export const checkVault = () => "CHECK_ONLY_MARKER"',
   ].join('\n'))
+  await writeFile(path.join(cli, 'dist', 'export', 'index.js'), [
+    'import { format } from "@fixture/runtime"',
+    'import { copyFile } from "node:fs/promises"',
+    'import { loadNote } from "./transform.js"',
+    'export const exportVault = async options => format(options.attachment',
+    '  ? (await copyFile(options.attachment, options.destination), "copied") : await loadNote(options.startAt))',
+  ].join('\n'))
   await writeFile(path.join(cli, 'dist', 'export', 'transform.js'), [
-    'import { readFile } from "node:fs/promises"',
-    'export const loadNote = async file => (await readFile(file)).toString()',
+    'import { readFile as readNote } from "node:fs/promises"',
+    'export const loadNote = async file => (await readNote(file)).toString()',
   ].join('\n'))
   await writeFile(path.join(dep, 'package.json'), JSON.stringify({
     name: '@fixture/runtime', type: 'module', version: '1.0.0', license: 'MIT', main: 'index.js',
@@ -83,6 +92,104 @@ test('锁定引擎变更笔记读取入口时，构建失败而不是丢失库�
   await assert.rejects(build(markdownExportBuildTarget(root, { production: true })), /引擎笔记读取入口/)
 })
 
+test('锁定引擎变更附件复制入口时，构建失败而不是丢失库边界', async (t) => {
+  const root = await libraryFixture(t)
+  const entry = path.join(root, 'vendor', 'obsidian-export', 'cli-ts', 'dist', 'export', 'index.js')
+  await writeFile(entry, 'export { loadNote as run } from "./transform.js"')
+  await assert.rejects(build(markdownExportBuildTarget(root, { production: true })), /引擎附件复制入口/)
+})
+
+test('笔记入口仅保留 promises.stat 而不绑定 readFile 时，构建失败', async t => {
+  const root = await libraryFixture(t)
+  const transform = path.join(root, 'vendor', 'obsidian-export', 'cli-ts', 'dist', 'export', 'transform.js')
+  await writeFile(transform, [
+    'import { stat } from "node:fs/promises"',
+    'export const loadNote = async file => (await stat(file)).size.toString()',
+  ].join('\n'))
+  await assert.rejects(build(markdownExportBuildTarget(root, { production: true })), /引擎笔记读取入口/)
+})
+
+test('附件入口仅保留 promises.mkdir 而不绑定 copyFile 时，构建失败', async t => {
+  const root = await libraryFixture(t)
+  const entry = path.join(root, 'vendor', 'obsidian-export', 'cli-ts', 'dist', 'export', 'index.js')
+  await writeFile(entry, [
+    'import { mkdir } from "node:fs/promises"',
+    'import { loadNote } from "./transform.js"',
+    'export const run = async options => options.attachment ? mkdir(options.destination) : loadNote(options.startAt)',
+  ].join('\n'))
+  await assert.rejects(build(markdownExportBuildTarget(root, { production: true })), /引擎附件复制入口/)
+})
+
+test('未受保护的 node:fs 别名不能从受保护的 readFile 旁路读入', async t => {
+  const root = await libraryFixture(t)
+  const transform = path.join(root, 'vendor', 'obsidian-export', 'cli-ts', 'dist', 'export', 'transform.js')
+  await writeFile(transform, [
+    'import { readFile as boundRead } from "node:fs/promises"',
+    'import { readFileSync as nativeRead } from "node:fs"',
+    'export const loadNote = async file => (file ? nativeRead(file) : await boundRead(file)).toString()',
+  ].join('\n'))
+  await assert.rejects(build(markdownExportBuildTarget(root, { production: true })), /引擎笔记读取入口/)
+})
+
+test('即使死代码调用了受保护的 readFile，实际 loadNote 未调用时构建也失败', async t => {
+  const root = await libraryFixture(t)
+  const transform = path.join(root, 'vendor', 'obsidian-export', 'cli-ts', 'dist', 'export', 'transform.js')
+  await writeFile(transform, [
+    'import { readFile as boundRead } from "node:fs/promises"',
+    'function unused(file) { return boundRead(file) }',
+    'export const loadNote = async () => "sample"',
+  ].join('\n'))
+  await assert.rejects(build(markdownExportBuildTarget(root, { production: true })), /引擎笔记读取入口/)
+})
+
+for (const [library, helperPath, binding] of [
+  ['node:fs/promises', './helper.js', 'readFile'],
+  ['fs/promises', '../vault/helper.js', 'copyFile'],
+]) {
+  test(`保留真实边界调用也不能通过间接 ${helperPath} 的 ${binding} 绕过`, async t => {
+    const root = await libraryFixture(t)
+    const exportDir = path.join(root, 'vendor', 'obsidian-export', 'cli-ts', 'dist', 'export')
+    const helper = path.join(exportDir, helperPath)
+    await mkdir(path.dirname(helper), { recursive: true })
+    await writeFile(helper, `import { ${binding} } from "${library}"; export const unguarded = ${binding}`)
+    const transform = path.join(exportDir, 'transform.js')
+    await writeFile(transform, [
+      'import { readFile as boundRead } from "node:fs/promises"',
+      'import { unguarded } from "./via.js"',
+      'export const loadNote = async file => (await (file.endsWith(".md") ? boundRead(file) : unguarded(file))).toString()',
+    ].join('\n'))
+    await writeFile(path.join(exportDir, 'via.js'), `export { unguarded } from "${helperPath}"`)
+    await assert.rejects(build(markdownExportBuildTarget(root, { production: true })), /helper\.js.*库边界/)
+  })
+}
+
+for (const [scenario, declaration, extra] of [
+  ['直接导出', 'export ', ''],
+  ['通过导出列表换名', '', 'export { readOptional as readArbitraryFile }'],
+  ['从非元数据 helper 调用', '', 'export const loadArbitraryFile = file => readOptional(file)'],
+  ['把读取函数传给其他逻辑', '', 'export const loadArbitraryFile = file => [file].map(readOptional)'],
+]) {
+  test(`walker 不能${scenario}来复用 readOptional`, async t => {
+    const root = await libraryFixture(t)
+    const dist = path.join(root, 'vendor', 'obsidian-export', 'cli-ts', 'dist')
+    await mkdir(path.join(dist, 'vault'))
+    await writeFile(path.join(dist, 'vault', 'walker.js'), [
+      'import { readFile as readMetadata } from "node:fs/promises"',
+      declaration + 'async function readOptional(file) { return (await readMetadata(file)).toString() }',
+      'async function readRules(file) { return (await readOptional(file)).split("\\n") }',
+      'export const walkVault = path => readRules(path)',
+      extra,
+    ].join('\n'))
+    const transform = path.join(dist, 'export', 'transform.js')
+    await writeFile(transform, [
+      'import { readFile as boundRead } from "node:fs/promises"',
+      'import { walkVault } from "../vault/walker.js"',
+      'export const loadNote = async file => (await boundRead(file)).toString() + await walkVault(".gitignore")',
+    ].join('\n'))
+    await assert.rejects(build(markdownExportBuildTarget(root, { production: true })), /walker\.js.*库边界/)
+  })
+}
+
 async function linkFixtureNote(target, alias) {
   try {
     await symlink(target, alias, 'file')
@@ -93,9 +200,8 @@ async function linkFixtureNote(target, alias) {
   }
 }
 
-test('真实锁定引擎只在读取笔记时检查库边界，不改变忽略规则', async (t) => {
+test('真实锁定引擎检查笔记和附件库边界，不改变忽略规则', async (t) => {
   const { root } = await fixture(t)
-  const project = fileURLToPath(new URL('../../', import.meta.url))
   const outDir = path.join(root, 'out')
   // 独立运行此测试只需完成 setup；不能依赖上次 compile 留下的 dist。
   await prepareMarkdownExport(project)
@@ -108,17 +214,46 @@ test('真实锁定引擎只在读取笔记时检查库边界，不改变忽略�
   await mkdir(sibling)
   await writeFile(sample, '# Neighbor fixture\n')
 
-  const exportNote = (startAt, destination) => exportVault({
-    source: vault, startAt, destination, ignoreFile: '.export-ignore', hidden: false, noGit: true,
+  const exportNote = (startAt, destination, vaultIdentity, source = vault) => exportVault({
+    source, startAt, destination, ignoreFile: '.export-ignore', hidden: false, noGit: true,
     frontmatter: 'auto', skipTags: [], onlyTags: [], noRecursiveEmbeds: false, preserveMtime: false,
     missingSection: 'skip', comments: 'keep', failFast: false, hardLinebreaks: false,
     renderers: [], diagramFormat: 'svg', diagramBins: new Map(),
+  }, undefined, vaultIdentity)
+
+  await t.test('真实 bundle 拒绝已预检但被同路径替换的库根', async () => {
+    const source = path.join(root, 'pinned')
+    const note = path.join(source, 'Note.md')
+    const output = path.join(root, 'pinned.export.md')
+    await mkdir(source)
+    const canonicalRoot = await realpath(source)
+    const { dev, ino } = await stat(source, { bigint: true })
+    await rename(source, source + '-original')
+    await mkdir(source)
+    await writeFile(note, 'Unrelated replacement vault\n')
+    await assert.rejects(exportNote(note, output, { canonicalRoot, dev, ino }, source), {
+      code: 'VSIDIAN_NOTE_OUTSIDE_VAULT', relativePath: '.',
+    })
+    await assert.rejects(readFile(output), { code: 'ENOENT' })
+  })
+
+  await t.test('真实 bundle 拒绝中间目录跳出库，诊断仍使用库内相对路径', async () => {
+    const parent = path.join(vault, 'Intermediate')
+    const alias = path.join(parent, 'Linked')
+    const note = path.join(alias, 'Sample.md')
+    const output = path.join(root, 'intermediate.export.md')
+    await mkdir(parent)
+    await symlink(sibling, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    await assert.rejects(exportNote(note, output), {
+      code: 'VSIDIAN_NOTE_OUTSIDE_VAULT', relativePath: path.relative(vault, note),
+    })
+    await assert.rejects(readFile(output), { code: 'ENOENT' })
   })
 
   await t.test('隐藏或明确排除的目录不阻断普通导出', async () => {
     const note = path.join(vault, 'Main.md')
     const output = path.join(root, 'main.export.md')
-    await writeFile(path.join(vault, '.export-ignore'), 'excluded/\n')
+    await writeFile(path.join(vault, '.export-ignore'), 'excluded/\n!Attachments/Outside.png\n')
     for (const ignored of ['.hidden', 'excluded']) {
       const folder = path.join(vault, ignored)
       await mkdir(folder)
@@ -143,5 +278,349 @@ test('真实锁定引擎只在读取笔记时检查库边界，不改变忽略�
       relativePath: path.relative(vault, alias),
     })
     await assert.rejects(readFile(output), { code: 'ENOENT' })
+  })
+
+  await t.test('目录导出复制库内附件，但不泄漏指向库外的非 Markdown 附件', async () => {
+    const source = path.join(vault, 'Attachments')
+    const output = path.join(root, 'attachments.export')
+    const alias = path.join(source, 'Outside.png')
+    await mkdir(source)
+    await mkdir(output)
+    await writeFile(path.join(source, 'Local.png'), Buffer.from([137, 80, 78, 71]))
+    await linkFixtureNote(sample, alias)
+    await assert.rejects(exportNote(source, output), {
+      code: 'VSIDIAN_NOTE_OUTSIDE_VAULT', relativePath: path.relative(vault, alias),
+    })
+    assert.deepEqual(await readFile(path.join(output, 'Local.png')), Buffer.from([137, 80, 78, 71]))
+    await assert.rejects(readFile(path.join(output, 'Outside.png')), { code: 'ENOENT' })
+  })
+
+  await t.test('宿主会话与真实引擎联合：单篇保留干净图稿链接，目录只导出新图及范围内文件', async t => {
+    const hostBundle = path.join(outDir, 'host-fixture.cjs')
+    await build({
+      absWorkingDir: project, bundle: true, platform: 'node', target: 'node18', format: 'cjs', outfile: hostBundle,
+      stdin: { resolveDir: project, contents: [
+        'export { createMarkdownExportRunner, createMarkdownExportDirectoryRunner, readMarkdownExportSettings } from "./src/host/markdownExport/engine.ts"',
+        'export { exportSavedMarkdownNote, exportSavedMarkdownDirectory } from "./src/host/markdownExport/workflow.ts"',
+        'export { AddonExportConverterService } from "./src/host/addons/addonExportConverters.ts"',
+        'export { installHostLocale } from "./src/shared/locales/index.ts"',
+      ].join('\n') },
+    })
+    const { createMarkdownExportRunner, createMarkdownExportDirectoryRunner, exportSavedMarkdownNote, exportSavedMarkdownDirectory,
+      readMarkdownExportSettings, AddonExportConverterService, installHostLocale } = createRequire(import.meta.url)(hostBundle)
+    installHostLocale('en')
+    const converters = new AddonExportConverterService()
+    const services = { converters, resolveTheme: theme => theme }
+    await t.test('宿主与预检使用同一个库根身份，不能改用临时换入的库', async () => {
+      const workspaceRoot = path.join(root, 'drift-workspace')
+      const vault = path.join(workspaceRoot, 'vault')
+      const source = path.join(vault, 'Note.md')
+      const destination = path.join(root, 'drift.export.md')
+      await mkdir(path.join(vault, '.obsidian'), { recursive: true })
+      await writeFile(source, 'Original vault note\n')
+      await assert.rejects(exportSavedMarkdownNote({
+        workspaceRoot, source, destination,
+        beforeRun() {
+          renameSync(vault, vault + '-original')
+          mkdirSync(vault)
+          writeFileSync(source, 'Unrelated vault note\n')
+        },
+      }, createMarkdownExportRunner(root, services)), { code: 'outside-vault', relativePath: '.' })
+      await assert.rejects(readFile(destination), { code: 'ENOENT' })
+    })
+    const library = path.join(root, 'host-vault')
+    const folder = path.join(library, 'Notes')
+    const source = path.join(folder, 'Main.md')
+    const record = '{"elements":[{"text":"RAW_DRAWING"}]}'
+    const legacySvg = '<svg><!-- stale --></svg>'
+    const legacyPng = Buffer.from([137, 80, 78, 71, 99])
+    const regularSvg = '<svg><!-- independent --></svg>'
+    const regularPng = Buffer.from([137, 80, 78, 71, 5])
+    await mkdir(folder, { recursive: true })
+    // 隔离测试库，使外层工作树的 Git 忽略规则不影响夹具清单。
+    await mkdir(path.join(library, '.git'))
+    await writeFile(source, [
+      '---', 'title: Example', '---', '# Main', '%%secret%%', '',
+      '![[Board.excalidraw|Custom label]]', '', '![[Plain|Other label]]', '',
+      '![Inline suffix](Board.excalidraw.md)', '', '![Inline marker](Plain.md)', '',
+      '![Reference suffix][board-ref]', '', '![Reference marker][plain-ref]', '',
+      '![PNG image](Picture.png)', '', '![SVG image][picture-svg]', '',
+      '![Raw twin](Twin.excalidraw)', '', '![Marked twin](Twin.md)', '',
+      '![[../Outside.excalidraw|Outside]]', '', '![[Regular]]', '',
+      '```mermaid', 'graph TD; A-->B', '```', '',
+      '[board-ref]: Board.excalidraw.md', '[plain-ref]: Plain.md', '[picture-svg]: Picture.svg', '',
+    ].join('\n'))
+    await writeFile(path.join(folder, 'Board.excalidraw.md'), '```json\n' + record + '\n```\n')
+    await writeFile(path.join(folder, 'Board.excalidraw.svg'), legacySvg)
+    await writeFile(path.join(folder, 'Board.excalidraw.png'), legacyPng)
+    await writeFile(path.join(folder, 'Plain.md'), '---\nexcalidraw-plugin: parsed\n---\n' + record)
+    await writeFile(path.join(folder, 'Twin.excalidraw'), record)
+    await writeFile(path.join(folder, 'Twin.md'), '---\n"excalidraw-plugin": parsed\n---\n' + record)
+    await writeFile(path.join(folder, 'NestedKey.md'), '---\nmeta:\n  excalidraw-plugin: parsed\n---\n\nNested key is ordinary.\n')
+    await writeFile(path.join(folder, 'BlockText.md'), '---\nmeta: |\n  excalidraw-plugin: parsed\n---\n\nBlock text is ordinary.\n')
+    await writeFile(path.join(folder, 'Regular.md'), 'Regular note body.\n')
+    await writeFile(path.join(folder, 'Attachment.txt'), 'Regular attachment.\n')
+    await writeFile(path.join(folder, 'Picture.png'), regularPng)
+    await writeFile(path.join(folder, 'Picture.svg'), regularSvg)
+    await writeFile(path.join(library, 'Outside.excalidraw'), record)
+
+    const settings = readMarkdownExportSettings({
+      'markdownExport.comments': 'strip', 'markdownExport.frontmatter': 'never', 'markdownExport.renderMermaid': true,
+    })
+    const single = path.join(root, 'clean-single.md')
+    const singleResult = await createMarkdownExportRunner(root, services)({
+      vaultRoot: library, source, destination: single, settings,
+    })
+    const note = await readFile(single, 'utf8')
+    assert.match(note, /\[Custom label\]\(Board\.excalidraw\.md\)/)
+    assert.match(note, /\[Other label\]\(Plain\.md\)/)
+    const nativeLinks = [
+      ['Inline suffix', 'Board.excalidraw.md', 'Board.excalidraw.svg'],
+      ['Reference suffix', 'Board.excalidraw.md', 'Board.excalidraw.svg'],
+      ['Inline marker', 'Plain.md', 'Plain.svg'],
+      ['Reference marker', 'Plain.md', 'Plain.svg'],
+    ]
+    for (const [alias, original] of nativeLinks) {
+      assert.ok(note.includes(`[${alias}](${original})`), note)
+      assert.ok(!note.includes(`![${alias}]`), note)
+      assert.ok(singleResult.warnings.some(warning => warning.includes(`Notes/${original}`) && warning.includes('kept as a link')))
+    }
+    assert.match(note, /!\[PNG image\]\(Picture\.png\)/)
+    assert.match(note, /!\[SVG image\]\[picture-svg\]/)
+    assert.match(note, /\[picture-svg\]: Picture\.svg/)
+    assert.match(note, /Regular note body\./)
+    assert.match(note, /graph TD; A-->B/)
+    assert.doesNotMatch(note, /RAW_DRAWING|not rendered|secret|title: Example/)
+    assert.equal(new Set(singleResult.warnings).size, 5)
+
+    const registerDrawing = (service, ok) => service.registerAddonConverter('fixture.drawing', {
+      id: 'drawing', title: 'Drawing', kind: 'embed-file', formats: ['svg'],
+      matches: target => target.detectedKind === 'excalidraw',
+      createSession: () => ({
+        convert: async ({ target }) => ok
+          ? { ok: true, format: 'svg', bytes: Buffer.from(`<svg><!-- converted ${path.basename(target.fsPath)} --></svg>`) }
+          : { ok: false, reason: 'Drawing fixture declined to render' },
+        dispose() {},
+      }),
+    })
+    registerDrawing(converters, true)
+    converters.registerBuiltinConverter({
+      id: 'fixture.mermaid', title: 'Mermaid', kind: 'code-fence', languages: ['mermaid'], formats: ['svg'],
+      createSession: () => ({
+        convert: async () => ({ ok: false, reason: 'Renderer rejected source' }), dispose() {},
+      }),
+    })
+    const directory = path.join(root, 'clean-directory')
+    await mkdir(directory)
+    const result = await createMarkdownExportDirectoryRunner(root, services)({
+      vaultRoot: library, startAt: folder, destination: directory, settings,
+    })
+    assert.deepEqual({ total: result.total, written: result.written, skipped: result.skipped, failed: result.failed },
+      { total: 13, written: 7, skipped: 6, failed: 0 })
+    const convertedNote = await readFile(path.join(directory, 'Main.md'), 'utf8')
+    assert.match(convertedNote, /!\[Custom label\]\(Board\.excalidraw\.svg\)/)
+    assert.match(convertedNote, /!\[Other label\]\(Plain\.svg\)/)
+    for (const [alias, original, asset] of nativeLinks) {
+      assert.ok(convertedNote.includes(`![${alias}](${asset})`), convertedNote)
+      assert.equal(await readFile(path.join(directory, asset), 'utf8'), `<svg><!-- converted ${original} --></svg>`)
+    }
+    const twinAssets = []
+    for (const [alias, original] of [['Raw twin', 'Twin.excalidraw'], ['Marked twin', 'Twin.md']]) {
+      const markup = convertedNote.match(new RegExp(`!\\[${alias}\\]\\(([^)]+\\.svg)\\)`))
+      assert.ok(markup, convertedNote)
+      twinAssets.push(markup[1])
+      assert.equal(await readFile(path.join(directory, markup[1]), 'utf8'), `<svg><!-- converted ${original} --></svg>`)
+    }
+    assert.notEqual(twinAssets[0].toLowerCase(), twinAssets[1].toLowerCase())
+    assert.match(convertedNote, /\[Outside\]\(\.\.\/Outside\.excalidraw\)/)
+    assert.match(convertedNote, /graph TD; A-->B/)
+    assert.doesNotMatch(convertedNote, /RAW_DRAWING|not rendered|Renderer rejected source/)
+    assert.ok(result.warnings.some(warning => warning.includes('outside the export folder')))
+    assert.ok(result.warnings.some(warning => warning.includes('Renderer rejected source')))
+    assert.match(await readFile(path.join(directory, 'Board.excalidraw.svg'), 'utf8'), /converted/)
+    assert.equal(await readFile(path.join(directory, 'Attachment.txt'), 'utf8'), 'Regular attachment.\n')
+    assert.match(await readFile(path.join(directory, 'NestedKey.md'), 'utf8'), /Nested key is ordinary\./)
+    assert.match(await readFile(path.join(directory, 'BlockText.md'), 'utf8'), /Block text is ordinary\./)
+    assert.deepEqual(await readFile(path.join(directory, 'Picture.png')), regularPng)
+    assert.equal(await readFile(path.join(directory, 'Picture.svg'), 'utf8'), regularSvg)
+    for (const file of ['Board.excalidraw.md', 'Plain.md', 'Twin.excalidraw', 'Twin.md', 'Board.excalidraw.png', 'Outside.excalidraw']) {
+      await assert.rejects(readFile(path.join(directory, file)), { code: 'ENOENT' })
+    }
+
+    await t.test('原生图片和 Wiki 嵌入直接引用旧伴生图时，指向真实发布的避让后 PNG', async () => {
+      const vault = path.join(root, 'companion-vault')
+      const output = path.join(root, 'companion-output')
+      const old = 'Board.excalidraw.svg'
+      const asset = 'Board.excalidraw.md.png'
+      await mkdir(path.join(vault, '.git'), { recursive: true })
+      await mkdir(path.join(vault, 'Board.excalidraw.png'))
+      await mkdir(output)
+      await writeFile(path.join(vault, 'Board.excalidraw.md'), '```json\n' + record + '\n```\n')
+      await writeFile(path.join(vault, old), legacySvg)
+      await writeFile(path.join(vault, 'Board.excalidraw.png', 'keep.txt'), 'Independent attachment')
+      await writeFile(path.join(vault, 'Other.md'), [
+        `![](${old})`, '', `![[${old}|Old diagram]]`, '',
+      ].join('\n'))
+      const converters = new AddonExportConverterService()
+      converters.registerAddonConverter('fixture.png', {
+        id: 'drawing', title: 'Drawing', kind: 'embed-file', formats: ['png'],
+        matches: target => target.detectedKind === 'excalidraw',
+        createSession: () => ({
+          convert: async () => ({ ok: true, format: 'png', bytes: regularPng }), dispose() {},
+        }),
+      })
+      const result = await exportSavedMarkdownDirectory({
+        workspaceRoot: vault, startAt: vault, destinationDir: output, settings: { ...settings, diagramFormat: 'png' },
+      }, createMarkdownExportDirectoryRunner(root, { ...services, converters }))
+      assert.equal(result.failed, 0)
+      const note = await readFile(path.join(output, 'Other.md'), 'utf8')
+      assert.ok(note.includes(`![](${asset})`), note)
+      assert.ok(note.includes(`![Old diagram](${asset})`), note)
+      assert.ok(!note.includes(old), note)
+      assert.deepEqual(await readFile(path.join(output, asset)), regularPng)
+      await assert.rejects(readFile(path.join(output, old)), { code: 'ENOENT' })
+      assert.equal(await readFile(path.join(output, 'Board.excalidraw.png', 'keep.txt'), 'utf8'), 'Independent attachment')
+    })
+
+    for (const [scenario, message] of [
+      ['disabled', 'Embedded drawing conversion is off'],
+      ['missing', 'No enabled export converter for embedded drawing'],
+      ['failed', 'Drawing fixture declined to render'],
+    ]) {
+      await t.test(`图稿转换${scenario}时保留原始伴生图和普通笔记`, async () => {
+        const service = new AddonExportConverterService()
+        if (scenario !== 'missing') registerDrawing(service, false)
+        const output = path.join(root, `degraded-${scenario}`)
+        await mkdir(output)
+        const result = await createMarkdownExportDirectoryRunner(root, { ...services, converters: service })({
+          vaultRoot: library, startAt: folder, destination: output,
+          settings: { ...settings, convertEmbeddedDrawings: scenario !== 'disabled' },
+        })
+        assert.equal(result.failed, 0)
+        assert.deepEqual((await readdir(output)).sort(), [
+          'Attachment.txt', 'BlockText.md', 'Board.excalidraw.png', 'Board.excalidraw.svg', 'Main.md',
+          'NestedKey.md', 'Picture.png', 'Picture.svg', 'Regular.md',
+        ])
+        assert.equal(await readFile(path.join(output, 'Board.excalidraw.svg'), 'utf8'), legacySvg)
+        assert.deepEqual(await readFile(path.join(output, 'Board.excalidraw.png')), legacyPng)
+        const note = await readFile(path.join(output, 'Main.md'), 'utf8')
+        assert.match(note, /\[Reference suffix\]\(Board\.excalidraw\.md\)/)
+        assert.doesNotMatch(note, /!\[Reference suffix\]|RAW_DRAWING/)
+        assert.ok(result.warnings.some(warning => warning.includes(message)))
+      })
+    }
+
+    await t.test('真实输出保留归属不明的伴生图，并分别避让目录和围栏同名附件', async () => {
+      const vault = path.join(root, 'asset-vault')
+      const output = path.join(root, 'asset-output')
+      const source = path.join(vault, 'Main.md')
+      const legacyFence = 'Main-dc323e87812ccdb1.svg' // pin 的 dot 默认命名：无附加 info
+      const oldFence = '<svg><!-- saved attachment --></svg>'
+      const dot = 'digraph { A -> B }'
+      await mkdir(path.join(vault, '.git'), { recursive: true })
+      await mkdir(path.join(vault, 'Collision.svg'))
+      await mkdir(path.join(vault, 'assets'))
+      await mkdir(output)
+      await writeFile(source, [
+        '![Raw Board](Board.excalidraw)', '', '![Marked Board](Board.md)', '',
+        '![Directory collision](Collision.md)', '',
+        '![Chart inline](chart.svg)', '', '![Chart reference][chart-ref]', '',
+        '[![Linked drawing](Wrapped.excalidraw.md)](https://example.com)', '',
+        ...['dot', 'dot theme=dark', 'dot theme=light'].flatMap(info => ['```' + info, dot, '```', '']),
+        '[chart-ref]: chart.svg', '',
+      ].join('\n'))
+      await writeFile(path.join(vault, 'Board.excalidraw'), record)
+      for (const file of ['Board.md', 'Collision.md']) {
+        await writeFile(path.join(vault, file), '---\nexcalidraw-plugin: parsed\n---\n' + record)
+      }
+      await writeFile(path.join(vault, 'Board.svg'), legacySvg)
+      await writeFile(path.join(vault, 'Board.png'), legacyPng)
+      await writeFile(path.join(vault, 'Collision.svg', 'cover.png'), regularPng)
+      await writeFile(path.join(vault, 'Wrapped.excalidraw.md'), '```json\n' + record + '\n```\n')
+      await writeFile(path.join(vault, 'chart.svg'), regularSvg)
+      await writeFile(path.join(vault, 'assets', legacyFence), oldFence)
+
+      const converters = new AddonExportConverterService()
+      converters.registerAddonConverter('fixture.mixed', {
+        id: 'drawing', title: 'Drawing', kind: 'embed-file', formats: ['svg'],
+        matches: target => target.detectedKind === 'excalidraw',
+        createSession: () => ({
+          convert: async ({ target }) => target.relPath === 'Board.md'
+            ? { ok: false, reason: 'Marked drawing failed' }
+            : { ok: true, format: 'svg', bytes: Buffer.from(`<svg><!-- ${target.relPath} --></svg>`) },
+          dispose() {},
+        }),
+      })
+      converters.registerAddonConverter('fixture.chart', {
+        id: 'chart', title: 'Chart', kind: 'embed-file', formats: ['png'], extensions: ['.svg'],
+        matches: target => target.relPath === 'chart.svg',
+        createSession: () => ({
+          convert: async () => ({ ok: true, format: 'png', bytes: regularPng }), dispose() {},
+        }),
+      })
+      converters.registerBuiltinConverter({
+        id: 'fixture.dot', title: 'Dot', kind: 'code-fence', languages: ['dot'], formats: ['svg'],
+        createSession: () => ({
+          convert: async ({ target }) => ({
+            ok: true, format: 'svg', bytes: Buffer.from(`<svg><!-- ${target.info.trim()} --></svg>`),
+          }),
+          dispose() {},
+        }),
+      })
+      const hostServices = { ...services, converters }
+      const single = path.join(root, 'outer-link.export.md')
+      await createMarkdownExportRunner(root, hostServices)({ vaultRoot: vault, source, destination: single, settings })
+      const singleNote = await readFile(single, 'utf8')
+      assert.match(singleNote, /\[Linked drawing\]\(https:\/\/example\.com\) \[Linked drawing\]\(Wrapped\.excalidraw\.md\)/)
+      assert.doesNotMatch(singleNote, /\[\[Linked drawing\]|RAW_DRAWING/)
+
+      const result = await createMarkdownExportDirectoryRunner(root, hostServices)({
+        vaultRoot: vault, startAt: vault, destination: output, settings,
+      })
+      assert.equal(result.failed, 0, JSON.stringify(result))
+      assert.ok(result.warnings.some(warning => warning.includes('Marked drawing failed')))
+      const note = await readFile(path.join(output, 'Main.md'), 'utf8')
+      assert.match(note, /!\[Raw Board\]\(Board\.excalidraw\.svg\)/)
+      assert.match(note, /\[Marked Board\]\(Board\.md\)/)
+      assert.doesNotMatch(note, /!\[Marked Board\]|RAW_DRAWING/)
+      assert.match(note, /!\[Directory collision\]\(Collision\.md\.svg\)/)
+      assert.match(note, /!\[Chart inline\]\(chart\.png\)/)
+      assert.match(note, /!\[Chart reference\]\(chart\.png\)/)
+      assert.match(note, /\[!\[Linked drawing\]\(Wrapped\.excalidraw\.svg\)\]\(https:\/\/example\.com\)/)
+      for (const file of ['Board.excalidraw', 'Board.md', 'Collision.md', 'Wrapped.excalidraw.md', 'chart.svg']) {
+        await assert.rejects(readFile(path.join(output, file)), { code: 'ENOENT' })
+      }
+      assert.equal(await readFile(path.join(output, 'Board.svg'), 'utf8'), legacySvg)
+      assert.deepEqual(await readFile(path.join(output, 'Board.png')), legacyPng)
+      assert.equal(await readFile(path.join(output, 'Board.excalidraw.svg'), 'utf8'), '<svg><!-- Board.excalidraw --></svg>')
+      assert.deepEqual(await readFile(path.join(output, 'Collision.svg', 'cover.png')), regularPng)
+      assert.deepEqual(await readFile(path.join(output, 'chart.png')), regularPng)
+      const fences = [...note.matchAll(/!\[[^\]]*\]\(assets\/([^/)]+\.svg)\)/g)].map(match => match[1])
+      assert.equal(fences.length, 3, note)
+      assert.equal(new Set(fences).size, 3, note)
+      assert.ok(!fences.includes(legacyFence), note)
+      assert.equal(await readFile(path.join(output, 'assets', legacyFence), 'utf8'), oldFence)
+      for (const [index, info] of ['dot', 'dot theme=dark', 'dot theme=light'].entries()) {
+        assert.equal(await readFile(path.join(output, 'assets', fences[index]), 'utf8'), `<svg><!-- ${info} --></svg>`)
+      }
+    })
+
+    // 宿主预先读取 .md 检查 frontmatter；上游会把其中的拒绝包装成文件失败，
+    // 单篇和目录仍须还原同一库内相对路径，不能回退到“未知导出失败”。
+    const escapedNote = path.join(library, 'Linked.md')
+    await linkFixtureNote(sample, escapedNote)
+    await writeFile(path.join(library, '.export-ignore'), '!Linked.md\n')
+    await writeFile(source, '![[../Linked]]\n')
+    const refused = { code: 'outside-vault', relativePath: 'Linked.md' }
+    const rejectedOutput = path.join(root, 'refused-host.md')
+    await assert.rejects(createMarkdownExportRunner(root, services)({
+      vaultRoot: library, source, destination: rejectedOutput, settings,
+    }), refused)
+    await assert.rejects(readFile(rejectedOutput), { code: 'ENOENT' })
+    const rejectedDirectory = path.join(root, 'refused-host-directory')
+    await mkdir(rejectedDirectory)
+    await assert.rejects(createMarkdownExportDirectoryRunner(root, services)({
+      vaultRoot: library, startAt: folder, destination: rejectedDirectory, settings,
+    }), refused)
   })
 })

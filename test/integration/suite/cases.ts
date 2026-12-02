@@ -6779,9 +6779,16 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await waitViewState('侧栏交互夹具.md', ({ paint }) => paint?.workspaceFiles?.menuPainted === false)
 
       assert(await vscode.commands.executeCommand(CMD.postToPanel, entry.toString(), {
+        kind: 'workspaceFiles.test.contextMenu', id: id(directory),
+      }), '为文件夹打开右键菜单')
+      await waitViewState('侧栏交互夹具.md', ({ paint }) => paint?.workspaceFiles?.menuExportPainted === true)
+      await vscode.commands.executeCommand(CMD.postToPanel, entry.toString(), { kind: 'contextMenu.test.menuClose' })
+
+      assert(await vscode.commands.executeCommand(CMD.postToPanel, entry.toString(), {
         kind: 'workspaceFiles.test.contextMenu', id: id(first),
       }), '为尚未打开的文件打开右键菜单')
-      await waitViewState('侧栏交互夹具.md', ({ paint }) => paint?.workspaceFiles?.menuPainted === true)
+      await waitViewState('侧栏交互夹具.md', ({ paint }) =>
+        paint?.workspaceFiles?.menuPainted === true && paint.workspaceFiles.menuExportPainted === false)
       assert(await vscode.commands.executeCommand(CMD.postToPanel, entry.toString(), {
         kind: 'contextMenu.test.menuClick', command: 'activate',
       }), '通过右键菜单的「打开」进入临时标签')

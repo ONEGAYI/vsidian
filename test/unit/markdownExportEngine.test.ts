@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createMarkdownExportRunner, MarkdownExportEngineError } from '../../src/host/markdownExport/engine'
+import { createMarkdownExportDirectoryRunner, createMarkdownExportRunner, MarkdownExportEngineError, readMarkdownExportSettings } from '../../src/host/markdownExport/engine'
 
 const cleanups: (() => Promise<void>)[] = []
 
@@ -29,6 +29,28 @@ afterEach(async () => {
 })
 
 describe('内置 Markdown 导出引擎', () => {
+  it('把单篇快照的注释、frontmatter 和自定义图表会话交给引擎', async () => {
+    const box = await sandbox()
+    await box.install([
+      "const { writeFile } = require('node:fs/promises');",
+      "exports.exportVault = async (options, { emit, createDiagramSession }) => {",
+      "  emit({ type: 'start', total: 1 });",
+      "  await createDiagramSession({ singleFile: true });",
+      "  await writeFile(options.destination, options.comments + ' ' + options.frontmatter);",
+      "  emit({ type: 'file-done', path: options.startAt });",
+      "  emit({ type: 'end', failed: [] });",
+      "};",
+    ].join('\n'))
+    const sessions: boolean[] = []
+    await createMarkdownExportRunner(box.root)({
+      ...box.input, settings: readMarkdownExportSettings({
+        'markdownExport.comments': 'convert', 'markdownExport.frontmatter': 'never',
+      }),
+      createDiagramSession: context => { sessions.push(context.singleFile); return undefined },
+    })
+    expect(sessions).toEqual([true])
+    expect(await readFile(box.input.destination, 'utf8')).toBe('convert never')
+  })
   it('按需加载构建产物，以 CLI 缺省设置导出一篇并转发进度与警告', async () => {
     const box = await sandbox()
     const run = createMarkdownExportRunner(box.root)
@@ -235,5 +257,48 @@ describe('内置 Markdown 导出引擎', () => {
     })).rejects.toMatchObject({ code: 'cancelled' })
     expect(progress).toEqual([0])
     expect(await readFile(box.input.destination, 'utf8')).toBe('true')
+  })
+})
+
+describe('Markdown 目录导出事件', () => {
+  it('正常汇总渲染前置事件、单文件失败、跳过和警告，保留真实失败诊断', async () => {
+    const box = await sandbox()
+    await box.install([
+      "const { join } = require('node:path');",
+      "exports.exportVault = async ({ startAt }, { emit }) => {",
+      "  emit({ type: 'diagram-render', index: 1, total: 1, language: 'excalidraw' });",
+      "  emit({ type: 'warning', path: null, message: 'Used SVG' });",
+      "  emit({ type: 'start', total: 3 });",
+      "  emit({ type: 'file-done', path: join(startAt, 'A.md') });",
+      "  emit({ type: 'file-skipped', path: join(startAt, 'Board.excalidraw.md') });",
+      "  emit({ type: 'file-failed', path: join(startAt, 'B.md'), message: 'Bad YAML' });",
+      "  emit({ type: 'end', failed: [join(startAt, 'B.md')] });",
+      "  throw new Error('Aggregate failure from engine');",
+      "};",
+    ].join('\n'))
+    const progress: unknown[] = []
+    const errors: string[] = []
+    const result = await createMarkdownExportDirectoryRunner(box.root)({
+      vaultRoot: box.input.vaultRoot, startAt: join(box.input.vaultRoot, 'Folder'),
+      destination: box.input.destination, onProgress: item => progress.push(item), onFileFailure: item => errors.push(item.message),
+    })
+    expect(result).toEqual({ total: 3, written: 1, skipped: 1, failed: 1, warnings: ['Used SVG'] })
+    expect(errors).toEqual(['Bad YAML'])
+    expect(progress).toEqual([
+      { completed: 0, total: 0, diagram: { language: 'excalidraw', index: 1, total: 1 } },
+      ...[0, 1, 2, 3].map(completed => ({ completed, total: 3 })),
+    ])
+  })
+
+  it.each([
+    "emit({ type: 'end', failed: [] });",
+    "emit({ type: 'start', total: 2 }); emit({ type: 'end', failed: [] });",
+    "emit({ type: 'start', total: 0 }); emit({ type: 'end', failed: ['bad'] });",
+  ])('拒绝不一致的目录事件（%s）', async events => {
+    const box = await sandbox()
+    await box.install("exports.exportVault = async (_options, { emit }) => { " + events + " };")
+    await expect(createMarkdownExportDirectoryRunner(box.root)({
+      vaultRoot: box.input.vaultRoot, startAt: box.input.vaultRoot, destination: box.input.destination,
+    })).rejects.toMatchObject({ code: 'failed' })
   })
 })

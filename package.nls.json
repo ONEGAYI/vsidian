@@ -59,6 +59,8 @@
   "command.openStyleReference.title": "Open style reference",
   "command.exportStyleReference.title": "Export style reference JSON",
   "command.markdownExport.currentDocument.title": "Export current note as standard Markdown",
+  "command.markdownExport.workspace.title": "Export current workspace as standard Markdown",
+  "command.markdownExport.folder.title": "Export folder as standard Markdown",
   "command.pdfExport.currentDocument.title": "Export current document to PDF",
   "command.pdfExport.selection.title": "Export current selection to PDF",
   "command.pdfExport.batch.title": "Batch export Markdown to PDF",

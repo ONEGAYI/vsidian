@@ -54,6 +54,8 @@ interface SettingDefinitionBase {
    * 单测钉住恒合法）；依赖链可传递（A 依赖 B、B 依赖 C 则逐级传导）。
    */
   dependsOn?: string
+  /** 至少一个前置布尔项开启且自身可用；与其他依赖条件同时生效。 */
+  dependsOnAny?: readonly string[]
   /**
    * 可选枚举值依赖（#163 验收反馈防呆）：依赖项（string 枚举型）当前值
    * ∈ values 时本项可用——语义为「仅这些取值下本设置才有意义」。依赖项
@@ -361,6 +363,20 @@ export const PDF_EXPORT_HEADER_DATE_KEY = 'pdfExport.headerDate'
 export const PDF_EXPORT_PAGE_NUMBER_KEY = 'pdfExport.pageNumberEnabled'
 export const PDF_EXPORT_PAGE_NUMBER_POSITION_KEY = 'pdfExport.pageNumberPosition'
 export const PDF_EXPORT_BOOKMARKS_KEY = 'pdfExport.bookmarksEnabled'
+
+/** 通用 Markdown 导出选项（与 PDF 模态默认值独立）。 */
+export const EXPORT_SETTINGS_SECTION_ID = 'export'
+export const MARKDOWN_EXPORT_CONVERT_EMBEDDED_DRAWINGS_KEY = 'markdownExport.convertEmbeddedDrawings'
+export const MARKDOWN_EXPORT_RENDER_MERMAID_KEY = 'markdownExport.renderMermaid'
+export const MARKDOWN_EXPORT_DIAGRAM_FORMAT_KEY = 'markdownExport.diagramFormat'
+export const MARKDOWN_EXPORT_DIAGRAM_THEME_KEY = 'markdownExport.diagramTheme'
+export const MARKDOWN_EXPORT_COMMENTS_KEY = 'markdownExport.comments'
+export const MARKDOWN_EXPORT_FRONTMATTER_KEY = 'markdownExport.frontmatter'
+
+const MARKDOWN_EXPORT_DIAGRAM_SWITCHES = [
+  MARKDOWN_EXPORT_CONVERT_EMBEDDED_DRAWINGS_KEY,
+  MARKDOWN_EXPORT_RENDER_MERMAID_KEY,
+] as const
 
 /**
  * #298「悬停预览引用文档」总开关：悬停触发引用视图浮层的全域启停。关闭后
@@ -1025,6 +1041,70 @@ export const PRODUCTION_SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     titleKey: 'setting.pdfExportBookmarks.title',
     descriptionKey: 'setting.pdfExportBookmarks.description',
   },
+  {
+    key: MARKDOWN_EXPORT_CONVERT_EMBEDDED_DRAWINGS_KEY,
+    type: 'boolean',
+    default: true,
+    titleKey: 'setting.markdownExportConvertEmbeddedDrawings.title',
+    descriptionKey: 'setting.markdownExportConvertEmbeddedDrawings.description',
+  },
+  {
+    key: MARKDOWN_EXPORT_RENDER_MERMAID_KEY,
+    type: 'boolean',
+    default: false,
+    titleKey: 'setting.markdownExportRenderMermaid.title',
+    descriptionKey: 'setting.markdownExportRenderMermaid.description',
+  },
+  {
+    key: MARKDOWN_EXPORT_DIAGRAM_FORMAT_KEY,
+    type: 'string',
+    enum: ['svg', 'png'],
+    default: 'svg',
+    titleKey: 'setting.markdownExportDiagramFormat.title',
+    descriptionKey: 'setting.markdownExportDiagramFormat.description',
+    optionLabelKeys: { svg: 'setting.markdownExportDiagramFormatSvg', png: 'setting.markdownExportDiagramFormatPng' },
+    dependsOnAny: MARKDOWN_EXPORT_DIAGRAM_SWITCHES,
+  },
+  {
+    key: MARKDOWN_EXPORT_DIAGRAM_THEME_KEY,
+    type: 'string',
+    enum: ['light', 'dark', 'follow'],
+    default: 'light',
+    titleKey: 'setting.markdownExportDiagramTheme.title',
+    descriptionKey: 'setting.markdownExportDiagramTheme.description',
+    optionLabelKeys: {
+      light: 'setting.markdownExportDiagramThemeLight',
+      dark: 'setting.markdownExportDiagramThemeDark',
+      follow: 'setting.markdownExportDiagramThemeFollow',
+    },
+    dependsOnAny: MARKDOWN_EXPORT_DIAGRAM_SWITCHES,
+  },
+  {
+    key: MARKDOWN_EXPORT_COMMENTS_KEY,
+    type: 'string',
+    enum: ['keep', 'convert', 'strip'],
+    default: 'keep',
+    titleKey: 'setting.markdownExportComments.title',
+    descriptionKey: 'setting.markdownExportComments.description',
+    optionLabelKeys: {
+      keep: 'setting.markdownExportCommentsKeep',
+      convert: 'setting.markdownExportCommentsConvert',
+      strip: 'setting.markdownExportCommentsStrip',
+    },
+  },
+  {
+    key: MARKDOWN_EXPORT_FRONTMATTER_KEY,
+    type: 'string',
+    enum: ['auto', 'always', 'never'],
+    default: 'auto',
+    titleKey: 'setting.markdownExportFrontmatter.title',
+    descriptionKey: 'setting.markdownExportFrontmatter.description',
+    optionLabelKeys: {
+      auto: 'setting.markdownExportFrontmatterAuto',
+      always: 'setting.markdownExportFrontmatterAlways',
+      never: 'setting.markdownExportFrontmatterNever',
+    },
+  },
   // #239 中文分词三件（引擎/下载源/自定义基址）：设置页呈现归编辑器页
   // 「中文分词」委托组（#264 起为编辑器页尾二级组，wordSegmentSettings
   // 同组渲染选择与下载管理），标准设置行与搜索内建分组按 editor.wordSegment
@@ -1132,13 +1212,8 @@ function isObject(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * 依赖可用性（#155 跟进；#163 验收反馈增枚举值依赖）：按 dependsOn /
- * dependsOnEnum 链递归解析本项当前是否可用。语义：无依赖恒可用；
- * dependsOn（boolean）依赖项开启才可用；dependsOnEnum 依赖项值 ∈ values
- * 才可用；链上传导（父不可用则子不可用）；快照缺值回退依赖项默认值
- * （与 sanitize 语义一致）；非布尔值不视为开启。成环时视为可用不死
- * 循环——环由 validateSettingDependencies 拦截（生产注册表单测钉住恒
- * 合法），此处只做渲染层兜底。
+ * 所有已声明的依赖条件都须满足，且命中的前置项自身须可用。
+ * 快照缺值回退默认值；注册表校验负责拒绝错引用和环。
  */
 export function isSettingEnabled(
   defs: readonly SettingDefinition[],
@@ -1146,61 +1221,52 @@ export function isSettingEnabled(
   def: SettingDefinition,
 ): boolean {
   const byKey = new Map(defs.map((d) => [d.key, d]))
-  const enabledOf = (current: SettingDefinition, visited: Set<string>): boolean => {
-    if (current.dependsOn !== undefined) {
-      if (visited.has(current.dependsOn)) {
-        return true // 环兜底（注册表校验另行拦截）
-      }
-      const dependency = byKey.get(current.dependsOn)
-      if (!dependency) {
-        return true // 引用缺失兜底（注册表校验另行拦截）
-      }
-      const raw = values[current.dependsOn]
-      if ((raw === undefined ? dependency.default : raw) !== true) {
-        return false
-      }
-      visited.add(current.dependsOn)
-      return enabledOf(dependency, visited)
-    }
-    if (current.dependsOnEnum !== undefined) {
-      const { key, values: allowed } = current.dependsOnEnum
-      if (visited.has(key)) {
-        return true // 环兜底
-      }
-      const dependency = byKey.get(key)
-      if (!dependency) {
-        return true // 引用缺失兜底
-      }
-      const raw = values[key]
-      if (!allowed.includes(raw === undefined ? String(dependency.default) : String(raw))) {
-        return false
-      }
-      // 依赖项自身不可用时传导灰化（链式语义与 dependsOn 一致）
-      visited.add(key)
-      return enabledOf(dependency, visited)
-    }
-    return true
+  const chain = new Set<string>()
+  const booleanOn = (key: string, ifMissing: boolean): boolean => {
+    const dependency = byKey.get(key)
+    if (!dependency) return ifMissing
+    return dependency.type === 'boolean' && (values[key] ?? dependency.default) === true && enabledOf(dependency)
   }
-  return enabledOf(def, new Set())
+  const enabledOf = (current: SettingDefinition): boolean => {
+    if (chain.has(current.key)) return true // 成环兜底：注册表校验另行拦截
+    chain.add(current.key)
+    try {
+      if (current.dependsOn !== undefined && !booleanOn(current.dependsOn, true)) return false
+      if (current.dependsOnAny !== undefined && !current.dependsOnAny.some((key) => booleanOn(key, false))) return false
+      if (current.dependsOnEnum !== undefined) {
+        const { key, values: allowed } = current.dependsOnEnum
+        const dependency = byKey.get(key)
+        if (dependency && (!allowed.includes(String(values[key] ?? dependency.default)) || !enabledOf(dependency))) return false
+      }
+      return true
+    } finally {
+      chain.delete(current.key)
+    }
+  }
+  return enabledOf(def)
 }
 
 /**
- * 依赖注册完整性校验（#155 跟进；#163 验收反馈增枚举值依赖）：每个
- * dependsOn / dependsOnEnum 引用必须存在于定义表，且依赖链无自环、无
- * 传递环；dependsOnEnum 的目标必须是 string 枚举型、values 不得越出其
- * 枚举。返回违规描述列表（空数组 = 合法）。生产注册表的合法性由单测钉
- * 住——新增依赖项时此函数保证错引用/成环/越界在测试期暴露。
+ * 校验所有依赖引用（布尔项或合法枚举档位），并在完整依赖图上检测环。
+ * 返回违规描述列表（空数组 = 合法）。
  */
 export function validateSettingDependencies(defs: readonly SettingDefinition[]): string[] {
   const byKey = new Map(defs.map((d) => [d.key, d]))
   const violations: string[] = []
+  const edges = new Map<string, string[]>()
   for (const def of defs) {
-    if (!def.dependsOn && !def.dependsOnEnum) continue
-    if (def.dependsOn && !byKey.has(def.dependsOn)) {
-      violations.push(`${def.key} dependsOn 未注册的 ${def.dependsOn}`)
+    const refs: string[] = []
+    const checkBoolean = (field: 'dependsOn' | 'dependsOnAny', key: string): void => {
+      refs.push(key)
+      const dependency = byKey.get(key)
+      if (!dependency) violations.push(`${def.key} ${field} 未注册的 ${key}`)
+      else if (dependency.type !== 'boolean') violations.push(`${def.key} ${field} 依赖非布尔型的 ${key}`)
     }
+    if (def.dependsOn !== undefined) checkBoolean('dependsOn', def.dependsOn)
+    for (const key of def.dependsOnAny ?? []) checkBoolean('dependsOnAny', key)
     if (def.dependsOnEnum) {
       const { key, values } = def.dependsOnEnum
+      refs.push(key)
       const dependency = byKey.get(key)
       if (!dependency) {
         violations.push(`${def.key} dependsOnEnum 未注册的 ${key}`)
@@ -1210,21 +1276,22 @@ export function validateSettingDependencies(defs: readonly SettingDefinition[]):
         violations.push(`${def.key} dependsOnEnum values 不在依赖项枚举内（${key}）`)
       }
     }
-    const chain = new Set<string>()
-    let cursor: SettingDefinition | undefined = def
-    for (;;) {
-      const nextKey = cursor?.dependsOn ?? cursor?.dependsOnEnum?.key
-      if (nextKey === undefined) {
-        break
-      }
-      if (chain.has(cursor!.key)) {
-        violations.push(`${def.key} 依赖链成环（${[...chain, cursor!.key].join(' -> ')}）`)
-        break
-      }
-      chain.add(cursor!.key)
-      cursor = byKey.get(nextKey)
-    }
+    edges.set(def.key, refs)
   }
+  const visiting = new Set<string>()
+  const visited = new Set<string>()
+  const visit = (key: string): void => {
+    if (visiting.has(key)) {
+      violations.push(`${key} 依赖链成环（${[...visiting, key].join(' -> ')}）`)
+      return
+    }
+    if (visited.has(key)) return
+    visiting.add(key)
+    for (const ref of edges.get(key) ?? []) visit(ref)
+    visiting.delete(key)
+    visited.add(key)
+  }
+  for (const def of defs) visit(def.key)
   return violations
 }
 
@@ -1239,6 +1306,11 @@ export function isSettingDefinition(v: unknown): v is SettingDefinition {
     typeof v.titleKey !== 'string' ||
     (v.descriptionKey !== undefined && typeof v.descriptionKey !== 'string') ||
     (v.dependsOn !== undefined && (typeof v.dependsOn !== 'string' || v.dependsOn.length === 0)) ||
+    (v.dependsOnAny !== undefined && (
+      !Array.isArray(v.dependsOnAny) ||
+      v.dependsOnAny.length === 0 ||
+      ![...v.dependsOnAny].every((key) => typeof key === 'string' && key.length > 0)
+    )) ||
     (v.dependsOnEnum !== undefined && (
       !isObject(v.dependsOnEnum) ||
       typeof v.dependsOnEnum.key !== 'string' ||

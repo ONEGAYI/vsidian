@@ -381,7 +381,15 @@ try {
     await page.getByRole('status').filter({ hasText: zhCn['settings.saveDone'] }).waitFor()
     assert.equal(await page.evaluate(() => window.savedSettings['link.insertPathType']), 'relative',
       '切回默认档，持久化值随保存链路更新')
-    for (const key of ['settings.groupLink', 'settings.groupPdfExport']) {
+    assert.equal(await page.getByRole('heading', { level: 3, name: zhCn['settings.groupPdfExport'], exact: true }).count(), 0)
+    for (const key of ['settings.groupLink', 'settings.groupMarkdownExport', 'settings.groupPdfExport']) {
+      if (key === 'settings.groupMarkdownExport') {
+        await page.getByRole('button', { name: zhCn['settings.exportSection'], exact: true }).click()
+        assert.deepEqual(await page.getByRole('heading', { level: 3 }).allInnerTexts(),
+          [zhCn['settings.groupMarkdownExport'], zhCn['settings.groupPdfExport']])
+        assert.equal(await page.locator('.vsidian-settings-section-content').count(), 0, '导出页不绘制空大卡片')
+        await page.screenshot({ path: path.join(artifacts, `settings-${theme}-export.png`) })
+      }
       const heading = page.getByRole('heading', { level: 3, name: zhCn[key], exact: true })
       const glyph = heading.locator('svg')
       assert.ok(await glyph.isVisible(), `${zhCn[key]}组在${theme}主题下应显示图标`)
@@ -402,12 +410,31 @@ try {
         stroke: expectedFg, fill: 'none', marginLeft: '-20px', marginRight: '-20px', borderBottomWidth: '1px',
         iconWidth: 16, iconHeight: 16, iconLeft: 20, textLeft: 44,
       }, `${zhCn[key]}组图标应使用主题色和标准组标题布局`)
+      if (key !== 'settings.groupLink') {
+        const ink = await countInk(await glyph.screenshot())
+        assert.ok(ink > 5, `${zhCn[key]}图标在${theme}主题下应真实绘制（命中${ink}像素）`)
+      }
       if (key === 'settings.groupPdfExport') {
-        const pdfInk = await countInk(await glyph.screenshot())
-        assert.ok(pdfInk > 5, `PDF 导出图标在${theme}主题下应真实绘制（命中${pdfInk}像素）`)
         await heading.screenshot({ path: path.join(artifacts, `settings-${theme}-pdf-export.png`) })
       }
     }
+    const drawings = page.getByRole('checkbox', { name: zhCn['setting.markdownExportConvertEmbeddedDrawings.title'], exact: true })
+    const mermaid = page.getByRole('checkbox', { name: zhCn['setting.markdownExportRenderMermaid.title'], exact: true })
+    const format = page.getByRole('combobox', { name: zhCn['setting.markdownExportDiagramFormat.title'], exact: true })
+    const diagramTheme = page.getByRole('combobox', { name: zhCn['setting.markdownExportDiagramTheme.title'], exact: true })
+    await format.selectOption('png')
+    await page.waitForFunction(() => window.savedSettings['markdownExport.diagramFormat'] === 'png')
+    await drawings.uncheck()
+    for (const control of [format, diagramTheme]) {
+      await control.locator('xpath=ancestor::div[contains(@class,"vsidian-settings-item-disabled")]').waitFor()
+      assert.equal(await control.isDisabled(), true)
+      assert.equal(await control.evaluate((el) => getComputedStyle(el.closest('label')).opacity), '0.55')
+    }
+    await mermaid.check()
+    await format.locator('xpath=ancestor::div[contains(@class,"vsidian-settings-item-disabled")]').waitFor({ state: 'detached' })
+    assert.equal(await diagramTheme.isEnabled(), true)
+    assert.equal(await diagramTheme.evaluate((el) => getComputedStyle(el.closest('label')).opacity), '1')
+    assert.equal(await format.inputValue(), 'png', '灰化时保留已保存的图形格式')
     await search.focus()
     // 等待此前页面交互（页签滚动、切页复位）的在途 scroll handler 落地，
     // 避免其延迟上报污染清零后的全长断言
@@ -578,14 +605,14 @@ try {
     await page.screenshot({ path: path.join(artifacts, `settings-${theme}-css-snippets.png`) })
     // #264 中文分词并入编辑器页：侧栏不再有分词入口（#332 起「文件与链接」
     // 居实验性之前）；编辑器页尾二级组「中文分词」承载引擎/下载源与资源
-    // 管理（可见性断言落用户看到的东西）。#350 起尾项为「附加组件」分页；
+    // 管理（可见性断言落用户看到的东西）。「导出」紧跟「文件与链接」；
     // 「附加组件」之后为「输入行为管理」，组件设置仅从各组件条目进入
     assert.deepEqual(await page.locator('.vsidian-settings-nav-item').allInnerTexts(),
       [zhCn['settings.generalSection'], zhCn['settings.editorCategory'],
-        zhCn['settings.filesLinksSection'], zhCn['settings.experimentalSection'],
+        zhCn['settings.filesLinksSection'], zhCn['settings.exportSection'], zhCn['settings.experimentalSection'],
         zhCn['keybindingSettings.title'], zhCn['appearance.title'],
         zhCn['settings.addonsSection'], zhCn['settings.addonsBehaviorsSection']],
-      '侧栏应为八项，不再重复提供组件设置总入口，也无中文分词入口')
+      '导出独立入口位于文件与链接之后；不重复提供组件设置总入口，也无中文分词入口')
     await page.getByRole('button', { name: zhCn['settings.editorCategory'], exact: true }).click()
     const wordsegGroup = page.locator('.vsidian-settings-group').filter({
       has: page.locator('.vsidian-settings-group-title', { hasText: zhCn['wordSegment.title'] }) })

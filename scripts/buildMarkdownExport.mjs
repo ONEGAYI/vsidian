@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { access, readdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import ts from 'typescript'
 
 function paths(root) {
   const upstream = path.join(root, 'vendor', 'obsidian-export')
@@ -69,19 +70,123 @@ async function writeEngineLicense(root, vendor, outfile, outputs) {
   await writeFile(path.join(path.dirname(outfile), 'markdownExportEngine.LICENSE'), sections.join('\n\n---\n\n') + '\n')
 }
 
+const FS_PROMISES = 'node:fs/promises'
+const FS_MODULE = /^(?:node:)?fs(?:\/promises)?$/
+
+const parseModule = (filename, contents) =>
+  ts.createSourceFile(filename.replaceAll('\\', '/'), contents, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+const importsFrom = (source, from) => source.statements.filter(statement => ts.isImportDeclaration(statement) &&
+  ts.isStringLiteral(statement.moduleSpecifier) && statement.moduleSpecifier.text === from)
+
+function localSymbols(source) {
+  // 只绑定交给 esbuild 的这份 JS，区分真实导入与同名局部变量。
+  const options = { allowJs: true, noLib: true, noResolve: true, types: [] }
+  const host = ts.createCompilerHost(options)
+  host.getSourceFile = file => file === source.fileName ? source : undefined
+  return ts.createProgram([source.fileName], options, host).getTypeChecker()
+}
+
+function callsImportedBinding(source, checker, entrypoint, from, expected) {
+  const symbols = new Set()
+  for (const statement of importsFrom(source, from)) {
+    const named = statement.importClause?.namedBindings
+    if (!named || !ts.isNamedImports(named)) continue
+    for (const binding of named.elements) {
+      if ((binding.propertyName ?? binding.name).text === expected) symbols.add(checker.getSymbolAtLocation(binding.name))
+    }
+  }
+  symbols.delete(undefined)
+  if (symbols.size === 0) return false
+  const visited = new Set()
+  function follow(declaration) {
+    if (!declaration) return false
+    const fn = ts.isVariableDeclaration(declaration) ? declaration.initializer : declaration
+    if (!fn || !ts.isFunctionLike(fn) || !fn.body || visited.has(fn)) return false
+    visited.add(fn)
+    return visit(fn.body) === true
+  }
+  function visit(node) {
+    if (ts.isFunctionLike(node)) return // 不扫描尚未被实际调用的声明
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression
+      if (ts.isIdentifier(callee)) {
+        const symbol = checker.getSymbolAtLocation(callee)
+        if (symbols.has(symbol) || follow(symbol?.valueDeclaration)) return true
+      }
+      // 上游通过 Array.from 的 mapper 启动并发文件任务，继续追踪其本地函数。
+      if (ts.isPropertyAccessExpression(callee) && callee.expression.getText(source) === 'Array' && callee.name.text === 'from') {
+        const mapper = node.arguments[1]
+        if (mapper && follow(ts.isIdentifier(mapper) ? checker.getSymbolAtLocation(mapper)?.valueDeclaration : mapper)) return true
+      }
+    }
+    return ts.forEachChild(node, visit)
+  }
+  const entry = checker.getSymbolsInScope(source, ts.SymbolFlags.Value).find(symbol => symbol.name === entrypoint)
+  return follow(entry?.declarations?.[0])
+}
+
+async function isVaultWalkerMetadata(file, imports) {
+  // 保留 walkVault 原有的 .gitignore / .export-ignore 和 Git 配置优先级。
+  // 只有锁定 walker 的 readOptional 可直接读取这些规则，不能把绑定挪给笔记/附件路径。
+  if (imports.length !== 1 || imports[0].kind !== 'import-statement' ||
+      (imports[0].original ?? imports[0].path) !== FS_PROMISES) return false
+  const source = parseModule(file, await readFile(file, 'utf8'))
+  const [statement] = importsFrom(source, FS_PROMISES)
+  const clause = statement?.importClause
+  if (clause?.name || !clause?.namedBindings || !ts.isNamedImports(clause.namedBindings)) return false
+  const bindings = clause.namedBindings.elements
+  const allowed = new Set(['readFile', 'readdir', 'realpath', 'stat'])
+  if (bindings.some(binding => !allowed.has((binding.propertyName ?? binding.name).text))) return false
+  const checker = localSymbols(source)
+  const readers = new Set(bindings.filter(binding => (binding.propertyName ?? binding.name).text === 'readFile')
+    .map(binding => checker.getSymbolAtLocation(binding.name)))
+  readers.delete(undefined)
+  const functions = source.statements.filter(ts.isFunctionDeclaration)
+  const optional = functions.find(fn => fn.name?.text === 'readOptional')
+  if (!optional) return readers.size === 0
+  const optionalSymbol = checker.getSymbolAtLocation(optional.name)
+  const moduleSymbol = checker.getSymbolAtLocation(source)
+  if (!optionalSymbol || !moduleSymbol || checker.getExportsOfModule(moduleSymbol).some(symbol =>
+    (symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol) === optionalSymbol)) return false
+  const metadataOwners = new Set(functions.filter(fn => ['readRules', 'gitInfo', 'globalGitRules'].includes(fn.name?.text)))
+  return ts.forEachChild(source, function hasOtherRead(node) {
+    if (ts.isImportDeclaration(node)) return
+    if (ts.isIdentifier(node) && node !== optional.name) {
+      const parent = node.parent
+      const binding = ts.isShorthandPropertyAssignment(parent) && parent.name === node
+        ? checker.getShorthandAssignmentValueSymbol(parent)
+        : checker.getSymbolAtLocation(node)
+      if (readers.has(binding) || binding === optionalSymbol) {
+        if (!ts.isCallExpression(parent) || parent.expression !== node) return true
+        let owner = parent.parent
+        while (owner && !ts.isFunctionLike(owner)) owner = owner.parent
+        if (binding === optionalSymbol ? !metadataOwners.has(owner) : owner !== optional) return true
+      }
+    }
+    return ts.forEachChild(node, hasOtherRead)
+  }) !== true
+}
+
 /** 独立宿主 bundle；库的 CLI、链接检查入口和桌面、Rust 工件均不进包。 */
 export function markdownExportBuildTarget(root, { production, outDir = path.join(root, 'out') }) {
   const vendor = paths(root)
   const outfile = path.join(outDir, 'markdownExportEngine.cjs')
-  const transform = path.join(vendor.cli, 'dist', 'export', 'transform.js')
+  const exportDir = path.join(vendor.cli, 'dist', 'export')
+  const exportEntry = path.join(exportDir, 'index.js')
+  const walker = path.join(vendor.cli, 'dist', 'vault', 'walker.js')
+  const entries = new Map([
+    [path.join(exportDir, 'transform.js'), { entrypoint: 'loadNote', binding: 'readFile', label: '笔记读取' }],
+    [exportEntry, { entrypoint: 'exportVault', binding: 'copyFile', label: '附件复制' }],
+  ])
+  const boundaryError = label => ({ errors: [{ text: `Markdown 导出引擎${label}入口已变更，须重新核对库边界接入。` }] })
   const boundary = fileURLToPath(new URL('../src/host/markdownExport/bundleBoundary.ts', import.meta.url))
   return {
     absWorkingDir: root,
     stdin: {
       contents: [
-        'import { exportVault as run } from "./dist/index.js"',
+        'import { exportVault as run } from "./dist/export/index.js"',
         `import { withVaultNoteReads } from ${JSON.stringify(boundary)}`,
-        'export const exportVault = (options, runtime) => withVaultNoteReads(options.source, () => run(options, runtime))',
+        'export const exportVault = (options, runtime, vaultIdentity, stagingWrites) => withVaultNoteReads(options.source, () => run(options, runtime), vaultIdentity, stagingWrites)',
       ].join('\n'),
       resolveDir: vendor.cli,
     },
@@ -97,17 +202,59 @@ export function markdownExportBuildTarget(root, { production, outDir = path.join
     plugins: [{
       name: 'markdown-export-engine',
       setup(build) {
-        // 锁定版本没有注入读取策略的公开参数，只替换 loadNote 所用的导入。
+        // 锁定版本没有注入文件访问策略的参数，只替换笔记读写和附件复制所用的导入。
         // 上游自己的遍历、忽略规则和 Markdown 转换仍原样执行。
         build.onResolve({ filter: /^node:fs\/promises$/ }, ({ importer }) => {
-          if (importer === transform) return { path: boundary }
+          if (entries.has(importer)) return { path: boundary }
         })
-        build.onEnd(result => {
+        // Vsidian 只走宿主图表会话，不能把会另行读文件和启动外部程序的 CLI 渲染路径留进 bundle。
+        build.onResolve({ filter: /^\.\.\/diagrams\/index\.js$/ }, ({ importer }) => {
+          if (importer === exportEntry) return { path: 'cli-renderers', namespace: 'vsidian-export' }
+        })
+        build.onLoad({ filter: /^cli-renderers$/, namespace: 'vsidian-export' }, () => ({
+          contents: 'export function prepareDiagrams() { throw new Error("Use the host diagram session for Markdown export") }',
+          loader: 'js',
+        }))
+        build.onLoad({ filter: /(?:transform|index)\.js$/ }, async ({ path: filename }) => {
+          const entry = entries.get(filename)
+          if (!entry) return
+          const contents = await readFile(filename, 'utf8')
+          const source = parseModule(filename, contents)
+          const checker = localSymbols(source)
+          if (!callsImportedBinding(source, checker, entry.entrypoint, FS_PROMISES, entry.binding)) return boundaryError(entry.label)
+          if (filename === exportEntry && !callsImportedBinding(source, checker, entry.entrypoint, './transform.js', 'loadNote')) {
+            return boundaryError('笔记读取')
+          }
+          return { contents, loader: 'js' }
+        })
+        build.onEnd(async result => {
           if (result.errors.length !== 0) return
-          const inputs = Object.entries(result.metafile.inputs)
-          const noteModule = inputs.find(([file]) => path.resolve(root, file) === transform)?.[1]
-          if (!noteModule?.imports.some(entry => entry.original === 'node:fs/promises' && path.resolve(root, entry.path) === boundary)) {
-            return { errors: [{ text: 'Markdown 导出引擎笔记读取入口已变更，须重新核对库边界接入。' }] }
+          const inputs = new Map(Object.entries(result.metafile.inputs).map(([file, info]) => [path.resolve(root, file), info]))
+          const redirected = entry => entry.original === FS_PROMISES && path.resolve(root, entry.path) === boundary
+          for (const [modulePath, { label }] of entries) {
+            const imports = inputs.get(modulePath)?.imports ?? []
+            if (!imports.some(redirected) || imports.some(entry =>
+              FS_MODULE.test(entry.original ?? entry.path) && !redirected(entry))) {
+              return boundaryError(label)
+            }
+          }
+          const modules = new Set(entries.keys())
+          for (const file of inputs.keys()) {
+            if (file.startsWith(exportDir + path.sep)) modules.add(file)
+          }
+          // Set 迭代会继续遍历新加入的依赖，包含 export/ 之外的本地间接模块。
+          for (const file of modules) {
+            const imports = inputs.get(file)?.imports ?? []
+            const rawFs = imports.filter(item => FS_MODULE.test(item.original ?? item.path) && !redirected(item))
+            if (rawFs.length && !(file === walker && await isVaultWalkerMetadata(file, rawFs))) {
+              return { errors: [{ text: `Markdown 导出引擎 ${path.relative(vendor.cli, file)} 的文件操作绕过库边界。` }] }
+            }
+            for (const item of imports) {
+              if (!item.external && !redirected(item) && bundledPackageDir(root, item.path) === null) {
+                const dependency = path.resolve(root, item.path)
+                if (inputs.has(dependency)) modules.add(dependency)
+              }
+            }
           }
           return writeEngineLicense(root, vendor, outfile, result.metafile.outputs)
         })

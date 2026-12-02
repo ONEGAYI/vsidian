@@ -83,9 +83,9 @@ try {
     })
     assert.ok(menuOpen.width > 100 && menuOpen.height > 100, `菜单展开后应有实际尺寸（${menuOpen.width}×${menuOpen.height}）`)
     assert.equal(menuOpen.withinBar, true, '菜单应完整落在工具栏水平范围内（右缘对齐按钮、不越界）')
-    assert.equal(menuOpen.itemCount, 5, '菜单应含四个 PDF 入口与一个通用 Markdown 导出入口')
+    assert.equal(menuOpen.itemCount, 6, '菜单应含四个 PDF 入口与两个通用 Markdown 导出入口')
     assert.equal(menuOpen.hasSeparator, true, 'PDF 入口与通用 Markdown 导出之间应有可见分隔线')
-    assert.equal(menuOpen.hitAll, true, '五个菜单项均应在绘制层可命中（未被遮挡）')
+    assert.equal(menuOpen.hitAll, true, '六个菜单项均应在绘制层可命中（未被遮挡）')
     const beforeMdClick = await page.evaluate(() => window.readHostMessages().length)
     await page.locator('[data-export-kind="markdown"]').click()
     const mdMessages = await page.evaluate((from) => window.readHostMessages().slice(from), beforeMdClick)
@@ -93,6 +93,13 @@ try {
       '点击通用 Markdown 导出应出站 markdownExport.currentDocument')
     assert.equal(await page.evaluate(() => document.querySelector('.vsidian-pdf-export-menu').hasAttribute('hidden')), true,
       '点击通用 Markdown 导出后菜单应收起')
+    await page.locator('.vsidian-pdf-export-toggle').click()
+    const workspaceItem = page.getByRole('menuitem', { name: zhCn['markdownExport.menu.workspace'] })
+    assert.equal(await workspaceItem.isVisible(), true)
+    const beforeWorkspaceClick = await page.evaluate(() => window.readHostMessages().length)
+    await workspaceItem.click()
+    assert.deepEqual(await page.evaluate(from => window.readHostMessages().slice(from).at(-1), beforeWorkspaceClick),
+      { kind: 'markdownExport.workspace' })
 
     // ---- 绘制层可见性与图标随态（live：edit 可见、book 隐藏）----
     await page.waitForSelector('.vsidian-view-toggle')

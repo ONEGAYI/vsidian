@@ -164,6 +164,13 @@ import type {
   AddonUiButtonDefinition,
   AddonUiPanelDefinition,
 } from '../../src/shared/addonUi'
+import {
+  validateAddonExportConverterDeclaration,
+  type AddonExportConverterDeclaration,
+  type AddonExportConvertersContextApi,
+  type AddonExportFormat,
+  type AddonExportTheme,
+} from '../../src/shared/addonExportApi'
 import type {
   AddonDefinition,
   AddonEnableContext,
@@ -738,6 +745,36 @@ export type UiShapes = { button: AddonUiButtonDefinition; panel: AddonUiPanelDef
 export type HostContextShapes = {
   setup: AddonSetupContext
   enable: AddonEnableContext
+}
+
+export const exportConvertersPinned: Equals<AddonEnableContext['exportConverters'], AddonExportConvertersContextApi> = true
+export const exportFormatsPinned: Equals<AddonExportFormat, 'svg' | 'png'> = true
+export const exportThemesPinned: Equals<AddonExportTheme, 'light' | 'dark'> = true
+export const exportEmbedExtensionsPinned: Equals<AddonExportConverterDeclaration['extensions'], readonly string[] | undefined> = true
+
+export function consumeExportConverters(
+  context: AddonEnableContext,
+  render: (source: string, theme: AddonExportTheme, signal: AbortSignal) => Promise<Uint8Array>,
+): { dispose(): void } {
+  const declaration: AddonExportConverterDeclaration = {
+    id: 'sample.mermaid',
+    title: 'Sample renderer',
+    kind: 'code-fence',
+    languages: ['mermaid'],
+    formats: ['svg'],
+    createSession(sessionSignal) {
+      sessionSignal.throwIfAborted()
+      return {
+        async convert({ target, format, theme }, signal) {
+          if (target.kind !== 'code-fence') return { ok: false, reason: 'unsupported target' }
+          return { ok: true, format, bytes: await render(target.source, theme, signal) }
+        },
+        dispose() {},
+      }
+    },
+  }
+  if (!validateAddonExportConverterDeclaration(declaration)) throw new Error('invalid declaration')
+  return context.exportConverters.register(declaration)
 }
 
 /** 语义清单与台账的公开数据形状（生成器消费的同一份） */

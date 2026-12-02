@@ -3599,8 +3599,8 @@ export function createTextEditorProvider(
         // 体（openPdfExportEntry 在本文件后段定义并赋值到该 let——注入时
         // 尚未初始化，调用发生在用户点击时，闭包取值已就绪）
         openPdfExport: (mode) => { openPdfExportEntry?.(mode) },
-        exportMarkdown: () => {
-          void vscode.commands.executeCommand('onegayi.vsidian.markdownExport.currentDocument', document.uri)
+        exportMarkdown: (scope) => {
+          void vscode.commands.executeCommand('onegayi.vsidian.markdownExport.' + scope, document.uri)
         },
         requestSettings: () => settings?.service.getSnapshot() ?? {},
         // #128 CSS 片段端口：init 后 snippets.get 的面板级应答（清单 URI
@@ -5173,7 +5173,7 @@ export function createTextEditorProvider(
   const pdfExportModal = createPdfExportModal(
     context,
     () => settings?.service.getSnapshot() ?? {},
-    () => settings?.page.open(),
+    (section) => settings?.page.openWithSection(section),
     {
       outWebviewDir: path.join(context.extensionUri.fsPath, 'out', 'webview'),
       // T04（#624）批量条目捕获：provider capturePdfBatchDoc（已打开未保存

@@ -80,7 +80,7 @@ export function buildWorkspaceFileMenu(entry: WorkspaceFileEntry, onAction: (act
   }, ...WORKSPACE_FILE_ACTIONS.map((action, order): MenuItemDescriptor => ({
     id: `workspaceFiles.${action}`, command: action, group: 'fileManagement', order,
     labelKey: `workspaceFiles.${action}`, danger: action === 'trash',
-    when: () => entry.actions.includes(action), enable: () => true,
+    when: () => entry.actions.includes(action) && (action !== 'exportMarkdown' || entry.kind !== 'file'), enable: () => true,
   }))]
   const menu = buildMenuDom(buildMenuModel(descriptors, {
     zone: 'normal', hasSelection: false, blockTarget: null, line: PLAIN_MENU_LINE,

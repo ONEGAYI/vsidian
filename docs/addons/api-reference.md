@@ -79,6 +79,7 @@
     - [`renderers-register` 渲染提供者注册](#renderers-register)
     - [`renderer-selection` 确定性选择、自动接管与首选恢复](#renderer-selection)
     - [`themes-register` 主题目录登记与唯一选择](#themes-register)
+    - [`export-converters` 通用 Markdown 导出转换提供者](#export-converters)
   - [6. 命令/菜单/界面](#6-命令菜单界面)
     - [`commands-register` 命令注册与统一快捷键](#commands-register)
     - [`menus-register` 菜单项注册](#menus-register)
@@ -284,6 +285,8 @@ export interface AddonEnableContext extends AddonRegistrationContext {
   /** #541 T01 粘贴转换规则登记（有效规则广播到已开与新开编辑器页面，
    *  在富文本粘贴的 HTML→Markdown 遍历中消费） */
   readonly paste: AddonPasteRulesContextApi
+  /** 通用 Markdown 导出的宿主转换提供者登记，随 enable 代次释放。 */
+  readonly exportConverters: AddonExportConvertersContextApi
   /** 登记清理回调（停用/故障/代次终结时执行；重复释放无害） */
   onDispose(callback: () => void): void
 }
@@ -2773,12 +2776,136 @@ export interface AddonEnableContext extends AddonRegistrationContext {
   /** #541 T01 粘贴转换规则登记（有效规则广播到已开与新开编辑器页面，
    *  在富文本粘贴的 HTML→Markdown 遍历中消费） */
   readonly paste: AddonPasteRulesContextApi
+  /** 通用 Markdown 导出的宿主转换提供者登记，随 enable 代次释放。 */
+  readonly exportConverters: AddonExportConvertersContextApi
   /** 登记清理回调（停用/故障/代次终结时执行；重复释放无害） */
   onDispose(callback: () => void): void
 }
 ```
 
 **验证**：`test/unit/addonThemes.test.ts`、`test/unit/addonThemeService.test.ts`、`test/unit/addonRuntime.test.ts`、`test/browser/addonThemes.mjs`、`test/integration/suite/addonThemeCases.ts`
+
+### `export-converters` 通用 Markdown 导出转换提供者
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码 · **引入**：通用 Markdown 导出 Phase 2A（Unreleased）
+
+**目标**：在同一扩展宿主的 enable 生命周期中登记嵌入文件或围栏代码的图形转换器；归通用 Markdown 导出消费，独立于编辑器渲染和 PDF 导出。
+
+语义要点：
+- **适用模式**：本能力为 API 1.8.0 草案，未随 1.7.0 发行；旧宿主须先检测 context.exportConverters 是否存在。
+- **坐标与数据形状**：平台传入已解析的嵌入文件及其文本，或围栏语言、信息串、源码和来源笔记路径。请求为 SVG 或 PNG，配色已解析为 light 或 dark；成功结果须用实际请求格式返回非空 Uint8Array，可附替代文本。
+- **生命周期**：同一导出按需创建并复用每个转换器的会话。单次请求（含首次建会话）默认限时 30 秒。取消导出、停用、故障、注销或代次终结时中止对应信号并回收会话；dispose 默认限时 5 秒，显式释放登记句柄幂等。
+- **错误与拒绝**：同组件重复 ID、无效声明或过期代次的登记返回 no-op 句柄。matches、createSession 或 convert 抛出异常时归因并暂停组件，由其他可用提供者处理当前目标与后续目标；在途停用或注销同样重新选择。显式局部失败、无效结果、单次超时和整次取消不改用其他提供者。dispose 抛错或超时按组件归因，不阻塞其他会话释放与导出收尾。
+- **自动规则**：围栏语言忽略大小写，最后登记的可用组件优先于内置。嵌入转换器可用 extensions 声明不重复的小写后缀（带点、无空白，支持多段），按文件名忽略大小写预筛；省略 extensions 时跳过常见非文本附件。进入匹配的文件由按登记顺序第一个 matches 返回 true 的可用组件处理。选中转换器不支持首选格式时使用其 formats 首项。
+
+签名事实源：`src/shared/addonExportApi.ts`
+
+```ts
+/** 同一扩展宿主中的导出转换提供者契约。 */
+export type AddonExportFormat = 'svg' | 'png'
+
+export type AddonExportTheme = 'light' | 'dark'
+
+export interface AddonExportEmbedTarget {
+  readonly kind: 'embed-file'
+  readonly fsPath: string
+  readonly relPath: string
+  readonly ext: string
+  readonly text: string
+  /** 平台已知类型提示（例如 'excalidraw'）。 */
+  readonly detectedKind?: string
+}
+
+export interface AddonExportCodeFenceTarget {
+  readonly kind: 'code-fence'
+  readonly language: string
+  readonly info: string
+  readonly source: string
+  readonly notePath: string
+}
+
+export type AddonExportTarget = AddonExportEmbedTarget | AddonExportCodeFenceTarget
+
+export interface AddonExportConvertRequest {
+  readonly target: AddonExportTarget
+  readonly format: AddonExportFormat
+  readonly theme: AddonExportTheme
+}
+
+export type AddonExportConvertResult =
+  | { readonly ok: true; readonly format: AddonExportFormat; readonly bytes: Uint8Array; readonly alt?: string }
+  | { readonly ok: false; readonly reason: string }
+
+export interface AddonExportConverterSession {
+  convert(request: AddonExportConvertRequest, signal: AbortSignal): Promise<AddonExportConvertResult>
+  dispose(): void | Promise<void>
+}
+
+export interface AddonExportConverterDeclaration {
+  readonly id: string
+  readonly title: string
+  readonly kind: 'embed-file' | 'code-fence'
+  readonly languages?: readonly string[]
+  /** 仅供 embed-file：小写、带点的文件后缀，可包含多段（如 '.excalidraw.md'）。 */
+  readonly extensions?: readonly string[]
+  matches?(target: AddonExportEmbedTarget): boolean
+  readonly formats: readonly AddonExportFormat[]
+  createSession(signal: AbortSignal): Promise<AddonExportConverterSession> | AddonExportConverterSession
+}
+
+export interface AddonExportConvertersContextApi {
+  register(declaration: AddonExportConverterDeclaration): { dispose(): void }
+}
+
+export function isValidAddonExportConverterId(id: string): boolean {
+  return /^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)
+}
+
+export function validateAddonExportConverterDeclaration(decl: unknown): decl is AddonExportConverterDeclaration {
+  if (typeof decl !== 'object' || decl === null || Array.isArray(decl)) return false
+  const { id, title, kind, languages, extensions, matches, formats, createSession } = decl as Record<string, unknown>
+  if (typeof id !== 'string' || !isValidAddonExportConverterId(id) ||
+      typeof title !== 'string' || title.trim() === '' ||
+      !isUniqueList(formats, (value) => value === 'svg' || value === 'png') ||
+      typeof createSession !== 'function') return false
+  if (kind === 'embed-file') {
+    return typeof matches === 'function' && (extensions === undefined || isUniqueList(extensions, value =>
+      typeof value === 'string' && value.toLowerCase() === value && /^\.[^.\s/\\]+(?:\.[^.\s/\\]+)*$/u.test(value)))
+  }
+  return kind === 'code-fence' && !('extensions' in decl) && isUniqueList(languages, (value) =>
+    typeof value === 'string' && value !== '' && value.trim() === value && value.toLowerCase() === value)
+}
+```
+
+签名事实源：`src/host/addons/addonRegistry.ts`
+
+```ts
+/** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +
+ *  清理回调。开启时装配；关闭或故障时释放所属注册） */
+export interface AddonEnableContext extends AddonRegistrationContext {
+  /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，
+   *  第二个登记拒绝） */
+  readonly pages: {
+    registerEditor(entry: AddonPageEntryInput): AddonRegistrationHandle
+  }
+  /** #546 T07 主题元数据登记（宿主运行功能阶段——不依赖先开编辑器页面；
+   *  登记只进目录与选择，实际渲染执行仍归页面 renderers 注册） */
+  readonly themes: AddonThemesRegistrationFacet
+  /** #404 组件数据目录（与 setup 上下文同一实例——数据能力与功能开关无关） */
+  readonly storage: AddonStorageFacet
+  /** 运行生命周期通道（停用即注销） */
+  readonly channel: AddonChannelRegistry
+  /** #541 T01 粘贴转换规则登记（有效规则广播到已开与新开编辑器页面，
+   *  在富文本粘贴的 HTML→Markdown 遍历中消费） */
+  readonly paste: AddonPasteRulesContextApi
+  /** 通用 Markdown 导出的宿主转换提供者登记，随 enable 代次释放。 */
+  readonly exportConverters: AddonExportConvertersContextApi
+  /** 登记清理回调（停用/故障/代次终结时执行；重复释放无害） */
+  onDispose(callback: () => void): void
+}
+```
+
+**验证**：`test/unit/addonExportConverters.test.ts`、`test/unit/addonRuntime.test.ts`、`test/unit/addonWiring.test.ts`、`test/addonApi/publicApiConsumer.ts`
 
 ## 6. 命令/菜单/界面
 

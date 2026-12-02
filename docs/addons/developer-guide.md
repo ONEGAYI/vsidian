@@ -142,6 +142,7 @@ function observePageLocale(
 | 页面 SDK（设置上下文） | 详情自绘页的作用域对齐与搜索定位承接 | `sdk.settingsContext.*` | 设置页 |
 | 设置 | 定义、读写、作用范围、设置页 | `ctx.settings.*` | 宿主 |
 | 渲染提供者 | 代码块渲染候选与自动接管 | `sdk.renderers.register` | 编辑器页 |
+| 渲染提供者（1.8.0 草案） | 通用 Markdown 导出的嵌入图稿和围栏图形转换 | `ctx.exportConverters.register` | 宿主 |
 | 命令/菜单/界面 | 命令、菜单项、按钮、面板 | `sdk.commands` / `sdk.menus` / `sdk.ui` | 编辑器页 |
 | 粘贴转换 | 声明式粘贴规则：来源特化元素恢复为 Markdown 结构 | `ctx.paste.registerRules`（enable 生命周期） | 宿主 |
 | 页面 SDK（引用） | 只读引用浮窗请求与本次请求关闭句柄 | `sdk.refViews.requestPopup` | 编辑器页 |
@@ -225,6 +226,42 @@ defineAddonPage(ADDON_ID, async (sdk) => {
 - **挂载仲裁与释放**：同一容器一次只属一次有效挂载（未释放前重复挂载 `duplicate-mount`）；句柄释放、容器或外层面板/渲染根卸载脱树、组件停用、页面结束都会整组释放（订阅、预算与内容实例彻底终结，迟到回包不重挂）。
 - **同目标多处挂载**：解析缓存共享，实例/滚动/属性状态各自独立——一处释放不影响另一处。
 - **只读与失效**：挂载的引用树及递归内容恒只读（无模式切换/保存/编辑入口）；目标更新沿既有 watch 通道刷新，删除/失效按现有分态就地显示，不生成写会话。
+
+## 3.3 通用 Markdown 导出的图形转换（API 1.8.0 草案）
+
+在宿主的 `enable` 回调中登记转换器。它只服务通用 Markdown 导出，不接管编辑器中的图形显示或 PDF 导出。API 1.7.0 未提供此能力；需要兼容旧宿主时，先检查 `context.exportConverters` 再调用。
+
+下面将 Mermaid 围栏转换为 SVG，`renderSvg` 代表组件自己的渲染函数（返回 `Uint8Array`）：
+
+```ts
+enable(context) {
+  if (!context.exportConverters) return
+  context.exportConverters.register({
+    id: 'my-mermaid',
+    title: 'My Mermaid exporter',
+    kind: 'code-fence',
+    languages: ['mermaid'],
+    formats: ['svg'],
+    createSession(sessionSignal) {
+      sessionSignal.throwIfAborted()
+      return {
+        async convert({ target, format, theme }, signal) {
+          if (target.kind !== 'code-fence') return { ok: false, reason: 'Unsupported target' }
+          return { ok: true, format, bytes: await renderSvg(target.source, theme, signal) }
+        },
+        dispose() {},
+      }
+    },
+  })
+}
+```
+
+- **匹配**：围栏语言按小写匹配，最近登记的可用组件优先于内置。为图稿声明 `kind: 'embed-file'` 并提供同步的 `matches(target)`；按登记顺序首个返回 `true` 的组件接管。建议同时声明 `extensions: ['.excalidraw', '.excalidraw.md']`：小写、以点开头、无空白、不重复，支持多段后缀。平台不区分大小写匹配文件名，命中后才为该转换器读取文本与调用 `matches`。未声明时，平台跳过常见图片、音视频、PDF 等非文本附件；围栏转换器不能声明 `extensions`。`detectedKind` 是平台提供的可选类型提示。
+- **格式**：按偏好排列 `formats`。不支持首选格式时平台改用第一项；请返回传入的 `format`、非空字节和可选 `alt`。主题已解析为 `light` 或 `dark`。
+- **会话**：在第一次请求时创建，同一导出复用。单次请求（含首次建会话）默认最多 30 秒；只需取消单次请求时，平台中止该次 `convert` 的信号。组件停用、故障或取消导出时，遵从会话信号停止工作，并在 `dispose` 中清理资源；平台默认最多等待 5 秒，清理抛错或超时按组件记录，不阻塞导出收尾。
+- **失败与接管**：无法转换某一目标时返回 `{ ok: false, reason }`，平台不会改用其他转换器。未捕获的匹配、建会话或转换异常会暂停组件，并重新选择提供者处理当前目标与后续目标；在途组件停用或注销也会重新选择。整次导出取消时不再尝试。无效、重复或已结束代次的注册返回空操作句柄，显式 `dispose()` 可提前注销。
+
+完整签名见生成参考中的 `export-converters` 条目。
 
 ## 4. 视图身份与扩展槽（契约）
 

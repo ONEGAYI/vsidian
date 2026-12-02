@@ -185,7 +185,7 @@ describe('工具栏导出下拉菜单', () => {
     expect(menu.hidden, '点击后应展开').toBe(false)
     const items = [...menu.querySelectorAll<HTMLButtonElement>('.vsidian-pdf-export-menu-item')]
     expect(items.map((el) => el.dataset['exportMode'] ?? el.dataset['exportKind'])).toEqual([
-      'currentDocument', 'selection', 'batch', 'merge', 'markdown',
+      'currentDocument', 'selection', 'batch', 'merge', 'markdown', 'markdown-workspace',
     ])
     const seps = [...menu.querySelectorAll<HTMLElement>('[role="separator"]')]
     expect(seps.length).toBe(1)
@@ -218,6 +218,11 @@ describe('工具栏导出下拉菜单', () => {
     menu.querySelector<HTMLButtonElement>('[data-export-kind="markdown"]')!.click()
     expect(sent.slice(beforeMd)).toEqual([{ kind: 'markdownExport.currentDocument' }])
     expect(menu.hidden, 'markdown 点击后应收起').toBe(true)
+    btn.click()
+    const beforeWorkspace = sent.length
+    menu.querySelector<HTMLButtonElement>('[data-export-kind="markdown-workspace"]')!.click()
+    expect(sent.slice(beforeWorkspace)).toEqual([{ kind: 'markdownExport.workspace' }])
+    expect(menu.hidden).toBe(true)
     c.dispose()
     parent.remove()
   })

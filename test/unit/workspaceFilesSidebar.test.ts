@@ -16,6 +16,7 @@ const mock = vi.hoisted(() => ({
   filesEnableTrash: true,
   tabGroups: [] as unknown[],
   showNotebook: vi.fn(), closeTab: vi.fn(),
+  trusted: false,
 }))
 
 vi.mock('node:fs/promises', async (original) => ({
@@ -55,6 +56,7 @@ vi.mock('vscode', async () => {
     TabInputCustom: class { constructor(readonly uri: unknown, readonly viewType: string) {} },
     TabInputNotebook: class { constructor(readonly uri: unknown, readonly notebookType: string) {} },
     workspace: {
+      get isTrusted() { return mock.trusted },
       get workspaceFolders() { return folders() },
       getWorkspaceFolder: ({ path, scheme, authority }: { path: string; scheme: string; authority: string }) => folders().reverse().find(folder =>
         scheme === folder.uri.scheme && authority === folder.uri.authority &&
@@ -69,6 +71,7 @@ vi.mock('vscode', async () => {
       textDocuments: mock.textDocuments,
       notebookDocuments: mock.notebookDocuments,
       onDidChangeWorkspaceFolders: disposable,
+      onDidGrantWorkspaceTrust: disposable,
       registerFileSystemProvider: mock.mediaProvider,
       createFileSystemWatcher: () => ({ ...disposable(), onDidCreate: mock.watchCreate, onDidDelete: mock.watchDelete }),
     },
@@ -111,6 +114,7 @@ beforeEach(() => {
   mock.rootScheme = 'file'
   mock.rootAuthority = ''
   mock.remoteName = undefined
+  mock.trusted = false
   mock.filesEnableTrash = true
   mock.tabGroups.length = 0
   files.clear()
@@ -786,6 +790,24 @@ it('文件树发布行级操作，右键命令用同一宿主流程直接新建�
     matchingUri('/notes/drafts/context-created'),
   ))
   expect(mock.showQuickPick).not.toHaveBeenCalled()
+})
+
+it('可信目录的导出动作只接受本面板条目 ID，并传递真正的文件夹 URI', async () => {
+  mock.trusted = true
+  const client = mount()
+  client.request({ kind: 'workspaceFiles.toggle' })
+  const entries = (await client.loaded()).entries
+  expect(entries.find(row => row.name === 'drafts')?.actions).toContain('exportMarkdown')
+  expect(entries.find(row => row.name === 'start.md')?.actions).not.toContain('exportMarkdown')
+  client.request({ kind: 'workspaceFiles.action', id: await client.id('drafts'), action: 'exportMarkdown' })
+  await vi.waitFor(() => expect(mock.open).toHaveBeenCalledWith(
+    'onegayi.vsidian.markdownExport.folder', matchingUri('/notes/drafts'),
+  ))
+  mock.trusted = false
+  client.request({ kind: 'workspaceFiles.action', id: await client.id('drafts'), action: 'exportMarkdown' })
+  client.request({ kind: 'workspaceFiles.action', id: await client.id('start.md'), action: 'exportMarkdown' })
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(mock.open).toHaveBeenCalledTimes(1)
 })
 
 it('操作由当前宿主重验；旧菜单不能回收新挂载根的父目录', async () => {

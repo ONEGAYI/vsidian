@@ -71,6 +71,12 @@ describe('快照读取', () => {
       'image.pasteLinkFormat': 'markdown',
       // #556 内部链接类型（默认 relative = 既有插入风格零变化）
       'link.insertPathType': 'relative',
+      'markdownExport.convertEmbeddedDrawings': true,
+      'markdownExport.renderMermaid': false,
+      'markdownExport.diagramFormat': 'svg',
+      'markdownExport.diagramTheme': 'light',
+      'markdownExport.comments': 'keep',
+      'markdownExport.frontmatter': 'auto',
     // T01（#621）PDF 导出默认参数（设置页持久值——浏览器路径与四项默认）
     'pdfExport.browserPath': '',
     'pdfExport.marginMm': 20,
@@ -120,6 +126,21 @@ describe('快照读取', () => {
       'editor.readingTableLayout': 'wrap',
       'editor.readingTableStickyHeader': true,
     })
+  })
+
+  it('导出选项持久化后重建服务仍回显，关闭图形转换不会清除格式和主题', async () => {
+    const storage = makeStorage()
+    const service = new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+    const patch = {
+      'markdownExport.convertEmbeddedDrawings': false,
+      'markdownExport.renderMermaid': false,
+      'markdownExport.diagramFormat': 'png',
+      'markdownExport.diagramTheme': 'follow',
+      'markdownExport.comments': 'convert',
+      'markdownExport.frontmatter': 'never',
+    }
+    expect(await service.apply(patch)).toMatchObject({ ok: true, values: patch })
+    expect(new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS).getSnapshot()).toMatchObject(patch)
   })
 
   it('fixture 定义下按默认值产出快照', () => {

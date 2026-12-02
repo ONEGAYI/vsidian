@@ -10,6 +10,7 @@ import { bindLocale } from './localeDom'
 import { isHostToWebview } from '../shared/protocol'
 import {
   DEFAULT_EDITOR_GUARD_KEY,
+  EXPORT_SETTINGS_SECTION_ID,
   isSettingEnabled,
   type SettingDefinition,
   type SettingsPayload,
@@ -59,7 +60,7 @@ export interface SettingsPageSection {
    *  'keyboard' 为快捷键分页的字形（#264 中文分词分页退役——其曾占位借
    *  用的 keyboard 槽位随之消失）；'inputCursor' 为「输入行为管理」分页
    *  字形（#466：输入框 + I 型光标，git 合并形 merge 随更名退役） */
-  icon: 'keyboard' | 'editor' | 'palette' | 'folderCog' | 'blocks' | 'inputCursor' | 'sliders'
+  icon: 'keyboard' | 'editor' | 'palette' | 'folderCog' | 'blocks' | 'inputCursor' | 'sliders' | 'export'
   entries: readonly { id: string; title: string; description?: string }[]
   /**
    * #354 T05 侧栏大组贡献（可选）：本分页向侧栏「选项」大组之外贡献
@@ -191,6 +192,8 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, tex
  *  book（#132 样式参考分页）随 #231 侧栏条目合并退役；
  *  #163 一轮曾为符号/代码块/图片三组新增 keyboard 复用与 code/image 形，
  *  二轮还原为页内小节后侧栏不再使用，已随分支退役。 */
+const FILE_EXPORT_PATH = 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z M14 2v6h6 M12 12v6 M9 15l3 3 3-3'
+
 const ICON_PATHS = {
   search: 'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
   keyboard: 'M3 5h18v14H3zM6 9h1m3 0h1m3 0h1m3 0h1m3 0h1M6 12h1m3 0h1m3 0h1m3 0h1M7 16h10',
@@ -231,8 +234,9 @@ const ICON_PATHS = {
   // links 字形原样再登记，组语义收敛到内部链接单一职责后重新启用）
   link:
     'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
-  // PDF 导出组沿用编辑器工具栏的纸张和向下箭头，合为一个 path。
-  pdfExport: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z M14 2v6h6 M12 12v6 M9 15l3 3 3-3',
+  // 导出分页和两个组共用编辑器工具栏的纸张和向下箭头。
+  export: FILE_EXPORT_PATH,
+  pdfExport: FILE_EXPORT_PATH,
 } as const
 
 function icon(kind: keyof typeof ICON_PATHS): SVGSVGElement {
@@ -259,7 +263,7 @@ function icon(kind: keyof typeof ICON_PATHS): SVGSVGElement {
  *  一并退役（全仓引用迁移至新字形）；link（#556）：「内部链接」组标题
  *  （文件与链接分页首组）——旧 links 断链环字形原样再登记（lucide link
  *  线性化），组语义收敛到内部链接生成单一职责。 */
-export type SettingsGroupIcon = 'display' | 'editing' | 'codeblock' | 'image' | 'typewriter' | 'wordSegment' | 'pointerLink' | 'table' | 'shield' | 'dbLink' | 'inputCursor' | 'sliders' | 'link' | 'pdfExport'
+export type SettingsGroupIcon = 'display' | 'editing' | 'codeblock' | 'image' | 'typewriter' | 'wordSegment' | 'pointerLink' | 'table' | 'shield' | 'dbLink' | 'inputCursor' | 'sliders' | 'link' | 'export' | 'pdfExport'
 
 /** 生图资产槽位：这些 kind 不走 ICON_PATHS 内联字形，装配为 generated
  *  span（CSS 按 data-icon 映射 media/quick-actions 明暗背景） */
@@ -561,12 +565,11 @@ export class SettingsPageView {
     // editorDefs 为基，一并排除）；#332 起图片（image.*）与引用视图
     // （hover.*/embed.*）两族迁至「文件与链接」分页（分页 defsGroups 按
     // 同一前缀收纳，搜索随该分页分组命中）；#556 起 link.*（内部链接类型）
-    // 随同分页收纳，同样排除防重复呈现；T01（#621）起 pdfExport.*（导出
-    // 浏览器路径与四项默认参数）随同分页「PDF 导出」组收纳，同样排除
+    // 随同分页收纳；markdownExport.* / pdfExport.* 归独立「导出」页。
     return this.defs.filter((d) => !d.key.startsWith('general.') && !d.key.startsWith('editor.wordSegment') &&
       !d.key.startsWith('experimental.') && !d.key.startsWith('image.') &&
       !d.key.startsWith('hover.') && !d.key.startsWith('embed.') && !d.key.startsWith('appearance.') &&
-      !d.key.startsWith('link.') && !d.key.startsWith('pdfExport.'))
+      !d.key.startsWith('link.') && !d.key.startsWith('markdownExport.') && !d.key.startsWith('pdfExport.'))
   }
   /** 编辑器页内小节（顺序即渲染顺序）；空小节由调用方跳过不渲染。
    *  icon 为二级组标题图标，注册表驱动（#263 内联字形 + #265 生图资产）。
@@ -592,9 +595,7 @@ export class SettingsPageView {
     ]
   }
   private categories() {
-    // #332 二轮：「文件与链接」附加分页提前进内建段——与「实验性功能」
-    // 槽位互换（2026-10-04 用户拍板），文件/链接域紧跟编辑器（Obsidian
-    // 相邻心智），实验性退居其后；其余附加分页仍排内建之后。
+    // 文件与链接、导出紧跟编辑器，实验性与其余附加分页排在后面。
     // icon 放宽到字形注册表全集（内建分组与提前分页同列表混排）
     const builtIn: Array<{ id: string; title: string; icon: keyof typeof ICON_PATHS }> = []
     // 空组不注册（fixture 可能只含部分前缀——空组不得占据默认激活位）；
@@ -605,9 +606,9 @@ export class SettingsPageView {
     if (this.editorDefs().length > 0) {
       builtIn.push({ id: 'editor', title: t('settings.editorCategory'), icon: 'editor' })
     }
-    const filesLinks = this.sections.filter((s) => s.id === 'index')
-    const trailingSections = this.sections.filter((s) => s.id !== 'index')
-    builtIn.push(...filesLinks)
+    const isFileSection = (s: SettingsPageSection) => s.id === 'index' || s.id === EXPORT_SETTINGS_SECTION_ID
+    builtIn.push(...this.sections.filter(isFileSection))
+    const trailingSections = this.sections.filter((s) => !isFileSection(s))
     // #296 三轮「实验性功能」侧栏分组（experimental.* 的独立归属页）
     if (this.experimentalDefs().length > 0) {
       builtIn.push({ id: 'experimental', title: t('settings.experimentalSection'), icon: 'experimental' })
@@ -988,6 +989,7 @@ export class SettingsPageView {
         if (!group.target) list.insertBefore(container, content)
         this.renderDefItems(container, defs, focusEntry)
       }
+      if (section.bare && !dispose && !content.hasChildNodes()) content.remove()
       return
     }
     // 常规分组：标准行直铺（无小节），#323 起标准行之后可挂二级委托组
@@ -1075,7 +1077,7 @@ export class SettingsPageView {
   }
 
   /** 设置项行渲染（editor / general 两组共用：标题、说明与控件装配）。
-   *  #155 跟进：dependsOn 依赖关闭时控件禁用 + 条目灰化类（注册表驱动，
+   *  依赖条件不满足时控件禁用 + 条目灰化类（注册表驱动，
    *  值不清除；回推同步点 syncControlEnabledState 就地联动） */
   private renderDefItems(list: HTMLElement, defs: readonly SettingDefinition[], focusEntry?: string): void {
     for (const def of defs) {

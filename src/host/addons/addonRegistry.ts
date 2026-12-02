@@ -25,6 +25,7 @@ import type { AddonSettingSource, AddonSettingValue } from '../../shared/addonSe
 import type { AddonStorageFacet } from '../../shared/addonStorage'
 import type { AddonPasteRulesRegisterResult } from '../../shared/addonPasteRules'
 import type { AddonThemesRegistrationFacet } from '../../shared/addonThemes'
+import type { AddonExportConvertersContextApi } from '../../shared/addonExportApi'
 
 /** 注册表宿主端口（vscode 层注入） */
 export interface AddonRegistryPorts {
@@ -115,6 +116,8 @@ export interface AddonEnableContext extends AddonRegistrationContext {
   /** #541 T01 粘贴转换规则登记（有效规则广播到已开与新开编辑器页面，
    *  在富文本粘贴的 HTML→Markdown 遍历中消费） */
   readonly paste: AddonPasteRulesContextApi
+  /** 通用 Markdown 导出的宿主转换提供者登记，随 enable 代次释放。 */
+  readonly exportConverters: AddonExportConvertersContextApi
   /** 登记清理回调（停用/故障/代次终结时执行；重复释放无害） */
   onDispose(callback: () => void): void
 }

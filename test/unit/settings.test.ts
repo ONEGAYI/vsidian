@@ -357,6 +357,33 @@ describe('设置项依赖（#155 跟进：dependsOn 注册表驱动）', () => {
     expect(isSettingEnabled(defaultOff, {}, defOf(defaultOff, 'c'))).toBe(false)
   })
 
+  it('dependsOnAny：至少一个为 true 且自身依赖可用，不把已灰化的开关当作开启', () => {
+    const dependent = { key: 'format', type: 'boolean', default: true, titleKey: 'k', dependsOnAny: ['child', 'independent'] } as const
+    const defs = [...DEP_DEFS, dependent]
+    expect(isSettingEnabled(defs, {}, dependent)).toBe(true)
+    expect(isSettingEnabled(defs, { parent: false }, dependent)).toBe(false)
+    expect(isSettingEnabled(defs, { parent: false, independent: true }, dependent)).toBe(true)
+    expect(isSettingEnabled(defs, { child: false, independent: 'true' }, dependent)).toBe(false)
+  })
+
+  it('dependsOnAny：逐一校验存在性和类型，检测含普通和枚举依赖的分支环', () => {
+    const defs: readonly SettingDefinition[] = [
+      { key: 'start', type: 'boolean', default: true, titleKey: 'k', dependsOnAny: ['first', 'other', 'enum', 'missing'] },
+      { key: 'first', type: 'boolean', default: true, titleKey: 'k' },
+      { key: 'other', type: 'boolean', default: true, titleKey: 'k', dependsOnEnum: { key: 'enum', values: ['a'] } },
+      { key: 'enum', type: 'string', enum: ['a'], default: 'a', titleKey: 'k', dependsOn: 'start' },
+      { key: 'wrong', type: 'boolean', default: true, titleKey: 'k', dependsOn: 'enum' },
+    ]
+    expect(validateSettingDependencies(defs)).toEqual(expect.arrayContaining([
+      expect.stringMatching(/start .*missing/),
+      expect.stringMatching(/start .*非布尔.*enum/),
+      expect.stringMatching(/wrong .*非布尔.*enum/),
+      expect.stringMatching(/成环.*start -> other -> enum -> start/),
+    ]))
+    expect(isSettingDefinition({ ...defs[0], dependsOnAny: [] })).toBe(false)
+    expect(isSettingDefinition({ ...defs[0], dependsOnAny: ['first', 1] })).toBe(false)
+  })
+
   it('非布尔依赖视为不可用（依赖语义只认布尔开关；枚举/异常值不开启）', () => {
     const defs: readonly SettingDefinition[] = [
       { key: 'p', type: 'boolean', default: true, titleKey: 'k' },
@@ -411,6 +438,36 @@ describe('设置项依赖（#155 跟进：dependsOn 注册表驱动）', () => {
     expect(isSettingEnabled(PRODUCTION_SETTING_DEFINITIONS, defaults, lineNumbers)).toBe(true)
     expect(isSettingEnabled(PRODUCTION_SETTING_DEFINITIONS, { ...defaults, [CODEBLOCK_CARD_KEY]: false }, lineNumbers)).toBe(false)
     expect(isSettingEnabled(PRODUCTION_SETTING_DEFINITIONS, { ...defaults, [CODEBLOCK_CARD_KEY]: false }, copyButton)).toBe(false)
+  })
+})
+
+describe('通用 Markdown 导出设置', () => {
+  it('六项出厂值及枚举值域进入设置持久化校验，不接受未知档位', () => {
+    const defs = PRODUCTION_SETTING_DEFINITIONS.filter(({ key }) => key.startsWith('markdownExport.'))
+    expect(settingsDefaults(defs)).toEqual({
+      'markdownExport.convertEmbeddedDrawings': true,
+      'markdownExport.renderMermaid': false,
+      'markdownExport.diagramFormat': 'svg',
+      'markdownExport.diagramTheme': 'light',
+      'markdownExport.comments': 'keep',
+      'markdownExport.frontmatter': 'auto',
+    })
+    expect(defs.flatMap((def) => 'enum' in def ? [[def.key, def.enum]] : [])).toEqual([
+      ['markdownExport.diagramFormat', ['svg', 'png']],
+      ['markdownExport.diagramTheme', ['light', 'dark', 'follow']],
+      ['markdownExport.comments', ['keep', 'convert', 'strip']],
+      ['markdownExport.frontmatter', ['auto', 'always', 'never']],
+    ])
+    const defaults = settingsDefaults(defs)
+    for (const def of defs) {
+      expect(isSettingDefinition(def)).toBe(true)
+      if (!('enum' in def)) continue
+      for (const value of def.enum) {
+        expect(applySettingsPatch(defs, defaults, { [def.key]: value })).toMatchObject({ ok: true, merged: { [def.key]: value } })
+      }
+      expect(applySettingsPatch(defs, defaults, { [def.key]: 'unknown' }).ok).toBe(false)
+      expect(sanitizeStoredSettings(defs, { [def.key]: 'unknown' })[def.key]).toBe(def.default)
+    }
   })
 })
 

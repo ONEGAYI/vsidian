@@ -11,6 +11,18 @@ import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 
 describe('快捷键契约', () => {
+  it.each(['workspace', 'folder'] as const)('目录 Markdown 导出 %s 双模式只读且默认没有绑定', scope => {
+    const command = 'onegayi.vsidian.markdownExport.' + scope
+    expect(KEYBINDING_OPERATIONS.find(op => op.command === command)).toMatchObject({
+      titleKey: 'command.markdownExport.' + scope + '.title', mode: 'both', writes: false, defaults: [],
+    })
+    if (scope === 'folder') {
+      const manifest = JSON.parse(readFileSync('package.json', 'utf8'))
+      expect(manifest.contributes.menus['explorer/context']).toContainEqual(expect.objectContaining({
+        command, when: 'explorerResourceIsFolder && workspaceTrusted',
+      }))
+    }
+  })
   it('通用 Markdown 导出是双模式只读操作，标题栏与命令面板使用同一命令', () => {
     const command = 'onegayi.vsidian.markdownExport.currentDocument'
     expect(KEYBINDING_OPERATIONS.find((op) => op.command === command)).toMatchObject({

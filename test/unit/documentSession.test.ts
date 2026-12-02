@@ -3188,23 +3188,21 @@ describe('T03 选区请求往返（pdfExport.selection.request / report）', () 
   })
 })
 
-describe('顶栏导出菜单：markdownExport.currentDocument 分派', () => {
+describe('顶栏导出菜单：通用 Markdown 分派', () => {
   it('就绪面板与暂停态面板均转发到 port.exportMarkdown', async () => {
     const doc = new FakeDoc('# note')
     const session = new DocumentSession(doc, { docUri: DOC_URI })
-    let calls = 0
+    const calls: string[] = []
     const id = session.attachPanel({
       send: () => undefined,
-      exportMarkdown: () => {
-        calls++
-      },
+      exportMarkdown: scope => { calls.push(scope) },
     })
     await session.handleWebviewMessage({ kind: 'ready' }, id)
     await session.handleWebviewMessage({ kind: 'markdownExport.currentDocument' }, id)
-    expect(calls).toBe(1)
+    expect(calls).toEqual(['currentDocument'])
 
     await session.handleDocChanged([], 2)
-    await session.handleWebviewMessage({ kind: 'markdownExport.currentDocument' }, id)
-    expect(calls).toBe(2)
+    await session.handleWebviewMessage({ kind: 'markdownExport.workspace' }, id)
+    expect(calls).toEqual(['currentDocument', 'workspace'])
   })
 })

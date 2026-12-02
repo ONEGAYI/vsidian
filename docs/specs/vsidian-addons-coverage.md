@@ -119,6 +119,10 @@ T03 自动化运行证据随票面实施回填，人工验收仍开放。内部�
 
 本表随批次收口建立，此后接口或验证变更时由触碰对应面的票顺带更新（同 `addonApiCatalog.ts` 的维护纪律：改接口必经语义清单与本文）。29 项全绿的口径以 T18 全矩阵回归报告为准（`out/test/t18-*.log`，矩阵结论见票面 t18.md 回填）。
 
+## 通用 Markdown 导出转换（Phase 2A）
+
+`export-converters` 是 API 1.8.0 草案条目。`addonExportConverters.test.ts` 覆盖后缀声明、当前目标重新仲裁、会话与释放时限；`addonRuntime.test.ts` 覆盖故障暂停和代次隔离；`addonWiring.test.ts` 验证导出方与公开登记共享同一注册表。`publicApiConsumer.ts` 校验公开调用可编译。`markdownExportBuild.test.mjs` 用真实引擎核对图稿成功与降级时的输出，`mermaidExportWorker.mjs` 在 Chromium 中验证内置 Worker 的出图、重建与本地化错误。
+
 ## 2026-10 扩展批次增补（#530–#533 规格）
 
 2026-10-15 起的扩展批次按各自规格另行登记覆盖（首版 29 项之外）。首条：

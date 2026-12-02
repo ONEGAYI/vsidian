@@ -98,6 +98,7 @@ const REQUIRED_EXTENSION = [
   'out/webview/pdfexportpage.css',
   // #60 Mermaid 独立产物（按需懒加载的渲染器；缺失时图表降级为错误态）
   'out/webview/mermaid.js',
+  'out/webview/mermaidExportWorker.js',
   // #337 PDF 双产物（pdfjs-dist@6.4.299 legacy 主库 + worker；缺失时 PDF
   // 悬停预览如实分态 load-failed，不静默空白）
   'out/webview/pdfmain.js',

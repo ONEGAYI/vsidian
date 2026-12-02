@@ -15,6 +15,12 @@ Unreleased 段**——发布脚本与契约检查器提取/解析时均跳过 Un
 
 ## Unreleased - 开发中
 
+### 新增
+
+- Vsidian 设置新增独立的「导出」分类，集中通用 Markdown 选项和 PDF 默认参数。PDF 导出窗口的「打开设置」直接进入该分类。
+- 通用 Markdown 支持导出整个工作区根或文件夹，保留目录结构与附件，不覆盖已有文件。
+- Markdown 导出可选择如何处理 Obsidian 注释和 YAML 属性。单篇导出将 Excalidraw 嵌入保留为链接；目录导出可以通过附加组件转换图稿，也可离线将 Mermaid 代码块转成 SVG 或 PNG。
+
 ### 修复
 
 - 配对的 HTML 容器不再被空行拆开。阅读模式下，`<details>` 可折叠其中的 Markdown 列表和代码块，容器样式也能作用于正文。

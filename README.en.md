@@ -67,6 +67,7 @@ Preview and edit one note from inside another, or export a document with equatio
 
 - Open the **Export** menu in the editor toolbar (or use the source-mode title bar or Command Palette) and choose **Export current note as standard Markdown** to export a saved `.md` note. By default, Vsidian saves `<note>.export.md` beside the original without modifying it or overwriting existing files.
 - Converts Obsidian wikilinks to standard Markdown links, expands embedded notes, and keeps attachment links without copying attachments (see the [feature guide](https://github.com/ONEGAYI/vsidian/blob/main/docs/features.md#通用-markdown-导出) for full rules, in Chinese).
+- To share attachments and folder structure together, export a workspace from the toolbar or right-click a folder to export it. Directory exports can also render Mermaid diagrams as images.
 - In Remote SSH sessions, conversion and saving both run directly on the remote host.
 
 ### PDF export
