@@ -5807,8 +5807,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
 
   ['多行引用 Tab 移入列表：CRLF 写回与一次撤销（#120）', async () => {
     const name = 'quote-list-indent.md'
-    const source = '> 10. 项目\n>\n>   > 引用第一行\n>\t> 引用第二行\n\n后续正文'
-    const nested = '> 10. 项目\n>\n>     > 引用第一行\n>     > 引用第二行\n\n后续正文'
+    const source = '> > 10. 项目\n> >\n> >   > 引用第一行\n>\t> > 引用第二行\n\n后续正文'
+    const nested = '> > 10. 项目\n> >\n> >     > 引用第一行\n> >     > 引用第二行\n\n后续正文'
     const crlf = (text: string) => text.replaceAll('\n', '\r\n')
     await vscode.workspace.fs.writeFile(wsUri(name), Buffer.from(crlf(source)))
     await openWithEditor(name)

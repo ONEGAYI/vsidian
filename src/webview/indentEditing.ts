@@ -48,9 +48,10 @@ const TABLE_NODES = new Set([
 /** 代码块节点：围栏/缩进代码块内同普通行语义（不做列表智能对齐） */
 const CODE_NODES = new Set(['FencedCode', 'CodeText', 'CodeBlock'])
 type IndentPlan = { offset: number; delta: number; restartNumber?: { from: number; to: number } }
+type IndentChange = { from: number; to?: number; insert?: string }
 type ContainerMove = { end: number; delta: number; quoteDepth: number } & (
   | { kind: 'list' }
-  | { kind: 'quote'; targetColumn: number | null }
+  | { kind: 'quote'; targetColumn: number | null; alignedPrefix?: readonly number[] }
 )
 
 /** 引用分隔符只占一列；跟在 > 后的 Tab 多出的列仍属可调整的缩进。 */
@@ -106,6 +107,60 @@ function quoteIndentDelta(line: Line, offset: number, mark: number, targetColumn
   return dir > 0 ? delta : Math.min(0, delta)
 }
 
+/** 用父项真实的各层引用标记列作为基准，亦保留外围列表所占的列。 */
+function quotePrefixAlignment(
+  state: EditorState, tree: Tree, mark: SyntaxNode, depth: number, targetColumn: number, dir: 1 | -1,
+): number[] | undefined {
+  if (!depth) return undefined
+  const line = state.doc.lineAt(mark.from)
+  const markStart = mark.from - line.from
+  const columns: number[] = []
+  let before = markStart
+  for (let layer = 0; layer < depth; layer++) {
+    const at = line.text.lastIndexOf('>', before - 1)
+    if (at < 0 || at >= before || tree.resolveInner(line.from + at, 1).name !== 'QuoteMark') return undefined
+    columns.push(countColumn(line.text, MARKDOWN_TAB_SIZE, at))
+    before = at
+  }
+  let after = 0
+  const gaps = columns.reverse().map(column => {
+    const spaces = column - after
+    after = column + 1
+    return spaces
+  })
+  const absoluteTarget = dir > 0 ? listContentCol(line.text, mark.to - line.from)
+    : countColumn(line.text, MARKDOWN_TAB_SIZE, markStart)
+  // 保留一格分隔符和语法所需缩进（父项也可以使用无空格的外围标记）。
+  gaps.push(Math.max(absoluteTarget - after, 1 + targetColumn))
+  return gaps
+}
+
+/** 只调整各层之间的空白，引用符号与正文留在原来的变更映射中。 */
+function alignQuoteGaps(line: Line, mark: number, gaps: readonly number[], changes: IndentChange[]): void {
+  let from = 0
+  let column = 0
+  gaps.forEach((width, i) => {
+    const to = i === gaps.length - 1 ? mark : line.text.indexOf('>', from)
+    const source = line.text.slice(from, to)
+    // Lezer 会吞掉分隔 Tab 的全部列。只保留移动前后都恰占一列的分隔 Tab。
+    const wideSeparator = i > 0 && source.startsWith('\t') && (column % MARKDOWN_TAB_SIZE !== MARKDOWN_TAB_SIZE - 1 ||
+      countColumn(line.text, MARKDOWN_TAB_SIZE, from) % MARKDOWN_TAB_SIZE !== MARKDOWN_TAB_SIZE - 1)
+    let kept = 0
+    let used = 0
+    while (!wideSeparator && kept < source.length) {
+      const step = source[kept] === '\t' ? MARKDOWN_TAB_SIZE - (column + used) % MARKDOWN_TAB_SIZE : 1
+      if (used + step > width) break
+      used += step
+      kept++
+    }
+    if (kept !== source.length || used !== width) {
+      changes.push({ from: line.from + from + kept, to: line.from + to, insert: ' '.repeat(width - used) })
+    }
+    from = to + 1
+    column += width + 1
+  })
+}
+
 /** 从选中的块首出发，只跨紧邻的列表边界；用真实的引用层保留外围容器。 */
 function quoteBlockMove(
   state: EditorState, tree: Tree, line: Line, quotePrefix: string, dir: 1 | -1, selected: ReadonlySet<number>,
@@ -129,7 +184,8 @@ function quoteBlockMove(
     if (offset < 0) continue
     const targetColumn = dir > 0 ? columns.contentCol : columns.markCol
     const delta = quoteIndentDelta(line, offset, quote.from - line.from, targetColumn, dir)
-    return { kind: 'quote', end: quote.to, delta, quoteDepth, targetColumn }
+    const alignedPrefix = mark ? quotePrefixAlignment(state, tree, mark, quoteDepth, targetColumn, dir) : undefined
+    return { kind: 'quote', end: quote.to, delta, quoteDepth, targetColumn, alignedPrefix }
   }
   return null
 }
@@ -212,7 +268,7 @@ function indentByDirection(view: EditorView, dir: 1 | -1): boolean {
       pos = line.to + 1
     }
   }
-  const changes: { from: number; to?: number; insert?: string }[] = []
+  const changes: IndentChange[] = []
   const promoted: SyntaxNode[] = []
   const batch = { lines: lineNumbers, targets: new Map<number, number | null>() }
   let moving: ContainerMove | null = null
@@ -258,16 +314,12 @@ function indentByDirection(view: EditorView, dir: 1 | -1): boolean {
       unit = { offset, delta: moving.delta }
       if (moving.kind === 'quote' && moving.targetColumn !== null && line.text[markOffset] === '>' &&
         field.tree.resolveInner(line.from + markOffset, 1).name === 'QuoteMark') {
-        const delta = quoteIndentDelta(line, offset, markOffset, moving.targetColumn, dir)
-        if (line.text[offset - 1] === '\t' && countColumn(line.text, MARKDOWN_TAB_SIZE, offset) > quoteIndentColumn(line.text, offset)) {
-          // Lezer 会吞掉续行分隔 Tab 的所有列。把它拆成一列分隔空格及其余缩进，
-          // 不然即使物理列已经对齐，Live 仍可能把这一行解析到列表项之外。
-          const width = countColumn(line.text, MARKDOWN_TAB_SIZE, markOffset) + delta -
-            countColumn(line.text, MARKDOWN_TAB_SIZE, offset - 1)
-          changes.push({ from: line.from + offset - 1, to: line.from + markOffset, insert: ' '.repeat(width) })
+        const prefix = moving.alignedPrefix
+        if (prefix) {
+          alignQuoteGaps(line, markOffset, prefix, changes)
           continue
         }
-        unit.delta = delta
+        unit.delta = quoteIndentDelta(line, offset, markOffset, moving.targetColumn, dir)
       }
     } else if (prefix?.mark) {
       unit = listUnitOf(state, line, listChain, prefix, dir, batch)

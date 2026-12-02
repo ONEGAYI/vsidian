@@ -267,6 +267,13 @@ describe('Tab 选区多行缩进', () => {
     ['父项的外围引用续行用制表符', '> Intro\n>\n>\t10. parent\n>\n> > first\n>\t> second',
       '> Intro\n>\n>\t10. parent\n>\n>       > first\n>       > second',
       '> Intro\n>\n>\t10. parent\n>\n>   > first\n>   > second'],
+    ['两层外围引用中的宽制表符按父项对齐，单列制表符保留',
+      '> > 10. parent\n> >\n> >   > first\n>\t> > second\n>  >\t> wider\n> >\t> one-column\n>   > > spaced',
+      '> > 10. parent\n> >\n> >     > first\n> >     > second\n> >     > wider\n> >\t    > one-column\n> >     > spaced',
+      '> > 10. parent\n> >\n> > > first\n> > > second\n> > > wider\n> >\t> one-column\n> > > spaced'],
+    ['父项较外层使用制表符且两行外围标记列不同', '> > Intro\n> >\n>\t> 10. parent\n> >\n> >   > first\n>\t> > second',
+      '> > Intro\n> >\n>\t> 10. parent\n> >\n>   >     > first\n>   >     > second',
+      '> > Intro\n> >\n>\t> 10. parent\n> >\n>   > > first\n>   > > second'],
   ])('外围引用混用空格与制表符时，按同一 Markdown 列进出列表项（%s）', (_, doc, nested, lifted) => {
     const view = makeEditView(doc, { anchor: doc.indexOf('> first'), head: doc.length })
     try {
