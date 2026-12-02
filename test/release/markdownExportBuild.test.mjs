@@ -483,8 +483,8 @@ test('真实锁定引擎检查笔记和附件库边界，不改变忽略规则',
     })
 
     for (const [scenario, message] of [
-      ['disabled', 'Embedded drawing conversion is off'],
-      ['missing', 'No enabled export converter for embedded drawing'],
+      ['disabled', 'Embedded drawing conversion is off; kept as a link'],
+      ['missing', 'No enabled add-on can convert this embedded drawing; kept as a link'],
       ['failed', 'Drawing fixture declined to render'],
     ]) {
       await t.test(`图稿转换${scenario}时保留原始伴生图和普通笔记`, async () => {
