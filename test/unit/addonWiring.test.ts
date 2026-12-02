@@ -113,7 +113,7 @@ it('宿主导出服务能使用公开 enable 上下文登记的同一批转换�
       format: 'svg', theme: 'light',
     } as const
     try {
-      expect(await pool.convert(request)).toEqual({ ok: true, format: 'svg', bytes: new Uint8Array([1]), converterId: 'fixture' })
+      expect(await pool.convert(request)).toEqual({ ok: true, format: 'svg', bytes: new Uint8Array([1]), converterId: 'fixture', providerKey: expect.any(String) })
       result.dispose?.()
       expect(await pool.convert(request)).toBeUndefined()
     } finally {
