@@ -26,7 +26,8 @@
 //   历史闸门的并组修饰先结算再运行后继行为，避免后继写入妨碍拒绝回滚。
 //   无本次原子前项的文本并组在派发前也等待前序回执。
 // - 快照不可得（实例销毁）：终止整链。
-// - 行为链执行中不重入；仅等待原子修饰回执不占用驱动权。
+// - 同步评估与派发不重入。等待宿主不占用驱动权；同文档有更新的输入时，
+//   旧链不再用新快照执行余下行为。
 import type {
   AddonApplyEditsRequest,
   AddonEditorSnapshot,
@@ -99,7 +100,8 @@ export class AddonBehaviorRuntime {
   private hostState: AddonBehaviorStateStore | null = null
   private readonly changeListeners = new Set<(event: AddonBehaviorChangeEvent) => void>()
   private readonly opIdAllocators = new Map<string, () => string>()
-  private chainRunning = false
+  private readonly latestInputByDoc = new Map<string, symbol>()
+  private evaluatingChain = false
   private readonly counters = {
     drives: 0,
     drivesSkippedWhileRunning: 0,
@@ -193,17 +195,29 @@ export class AddonBehaviorRuntime {
     }
     const order = this.effectiveOrder()
     if (order.length === 0) {
+      this.latestInputByDoc.delete(docUri)
       return
     }
-    if (this.chainRunning) {
+    if (this.evaluatingChain) {
       this.counters.drivesSkippedWhileRunning++
       return
     }
+    const inputToken = Symbol()
+    this.latestInputByDoc.set(docUri, inputToken)
+    const releaseWhile = (ready: Promise<unknown>) => {
+      this.evaluatingChain = false
+      return ready
+    }
+    const resume = () => {
+      if (this.latestInputByDoc.get(docUri) !== inputToken || this.ports.docUriOf(instanceId) !== docUri) return false
+      this.evaluatingChain = true
+      return true
+    }
     const pendingReceipts: Promise<void>[] = []
-    let beforeSuccessor: Promise<void> | undefined
+    let pendingHistoryAck: Promise<void> | undefined
     let beforeAtomic: number | undefined
     let hasLocalAtomicEdit = false
-    this.chainRunning = true
+    this.evaluatingChain = true
     try {
       const handledExclusiveGroups = new Set<string>()
       for (const key of order) {
@@ -213,12 +227,11 @@ export class AddonBehaviorRuntime {
         if (groupKey !== null && handledExclusiveGroups.has(groupKey)) {
           continue
         }
-        if (beforeSuccessor !== undefined) {
+        if (pendingHistoryAck !== undefined) {
           // 独立并组即使有本地原子前项，也可能被拒。回滚完成前不评估后继。
-          // 末项或余项均被独占组挡住时，不占用下一次输入的驱动权。
-          await beforeSuccessor
-          beforeSuccessor = undefined
-          if (this.ports.docUriOf(instanceId) !== docUri) break
+          await releaseWhile(pendingHistoryAck)
+          pendingHistoryAck = undefined
+          if (!resume()) break
           if (this.behaviors.get(key) !== entry || this.hostState?.disabled.includes(key)) continue
         }
         const snapshotResult = this.ports.snapshotOf(instanceId)
@@ -268,8 +281,8 @@ export class AddonBehaviorRuntime {
         const needsPriorReceipts = history === 'joinPrevious' && !hasLocalAtomicEdit &&
           isAddonApplyEditsRequest(request) && hasNetTextChange(request.changes)
         if (needsPriorReceipts && pendingReceipts.length > 0) {
-          await Promise.all(pendingReceipts.splice(0))
-          if (!this.isCurrentEditBase(instanceId, docUri, snapshotResult.snapshot)) break
+          await releaseWhile(Promise.all(pendingReceipts.splice(0)))
+          if (!resume() || !this.isCurrentEditBase(instanceId, docUri, snapshotResult.snapshot)) break
           if (this.behaviors.get(key) !== entry || this.hostState?.disabled.includes(key)) continue
         }
         if (groupKey !== null) {
@@ -283,16 +296,12 @@ export class AddonBehaviorRuntime {
         const opId = allocate()
         if (history !== 'joinPrevious') beforeAtomic = request.revision
         const { confirmation, needsHistoryAck } = this.submitPlan(entry, key, opId, instanceId, request)
-        if (needsPriorReceipts) {
-          // 没有本次原子前项，保留原有的串行确认路径。
-          await confirmation
-        } else {
-          pendingReceipts.push(confirmation)
-          if (needsHistoryAck) beforeSuccessor = confirmation
-        }
+        pendingReceipts.push(confirmation)
+        if (needsHistoryAck || needsPriorReceipts) pendingHistoryAck = confirmation
       }
     } finally {
-      this.chainRunning = false
+      this.evaluatingChain = false
+      if (this.latestInputByDoc.get(docUri) === inputToken) this.latestInputByDoc.delete(docUri)
     }
     if (pendingReceipts.length > 0) await Promise.all(pendingReceipts)
   }

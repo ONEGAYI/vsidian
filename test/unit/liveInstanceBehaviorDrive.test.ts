@@ -81,6 +81,26 @@ describe('T07 liveInstance 行为链驱动检测', () => {
     return { instance, drives, sent }
   }
 
+  function setupBehaviorChain(text: string, version = 1) {
+    const sent: WebviewToHost[] = []
+    const views = new AddonViewRegistry()
+    const runtime = new AddonBehaviorRuntime({
+      snapshotOf: (id) => views.snapshotOf(id),
+      docUriOf: (id) => views.infoOf(id)?.targetDocUri,
+      submitEdit: (addonId, opId, instanceId, request) => views.submitEdits({ addonId, opId, instanceId, request }),
+      log: () => {},
+    })
+    const chains: Promise<void>[] = []
+    const instance = mountInstance({
+      ...makeDeps(sent, []),
+      driveAddonBehaviors: ({ instanceId, ...input }) => { chains.push(runtime.driveInput(instanceId, input)) },
+    }, text, version)
+    cleanups.push(() => instance.destroy())
+    instance.setAddonBehaviorIdentity('main')
+    views.registerLive({ viewType: 'main', instanceId: 'main', targetDocUri: 'file:///doc.md', mode: () => 'live', instance })
+    return { instance, runtime, chains, edits: () => sent.filter((m) => m.kind === 'edit.request') }
+  }
+
   it('合格键入经微任务驱动：同步段零驱动，微任务后恰好一次且含输入文本', async () => {
     const { instance, drives } = setup('word\n')
     const view = instance.getView()!
@@ -491,27 +511,11 @@ describe('T07 liveInstance 行为链驱动检测', () => {
     { name: '同组件但因净抵消拆笔，并组被拒后仍继续', joinAddon: 'pub.a', cancels: true, merged: false },
     { name: '实际合批不必等待历史回执，后继立即读到合批结果', joinAddon: 'pub.a', cancels: false, merged: true },
   ])('历史映射失配时：$name', async ({ joinAddon, cancels, merged }) => {
-    const sent: WebviewToHost[] = []
-    const edits = () => sent.filter((m) => m.kind === 'edit.request')
     let version = 2
     let hostText = ''
+    const { edits, instance, runtime, chains } = setupBehaviorChain(hostText, version)
     const history = new AddonHistoryCoordinator({ originAt: () => undefined, runHistorySteps: vi.fn() }, { version: 0 })
     history.observeChange({ version }) // 制造版本缺口，用生产历史闸门裁决每笔请求
-    const views = new AddonViewRegistry()
-    const runtime = new AddonBehaviorRuntime({
-      snapshotOf: (id) => views.snapshotOf(id),
-      docUriOf: (id) => views.infoOf(id)?.targetDocUri,
-      submitEdit: (addonId, opId, instanceId, request) => views.submitEdits({ addonId, opId, instanceId, request }),
-      log: () => {},
-    })
-    let running: Promise<void> | undefined
-    const instance = mountInstance({
-      ...makeDeps(sent, []),
-      driveAddonBehaviors: ({ instanceId, ...input }) => { running = runtime.driveInput(instanceId, input) },
-    }, hostText, version)
-    cleanups.push(() => instance.destroy())
-    instance.setAddonBehaviorIdentity('main')
-    views.registerLive({ viewType: 'main', instanceId: 'main', targetDocUri: 'file:///doc.md', mode: () => 'live', instance })
 
     const observed: string[] = []
     let op = 0
@@ -568,11 +572,82 @@ describe('T07 liveInstance 行为链驱动检测', () => {
     expect(observed).toEqual([merged ? 'xAB' : 'xA'])
     expect(edits()[lastIndex]!.origin).toMatchObject({ addonId: 'pub.c', undo: 'atomic' })
     ack(lastIndex)
-    await running
+    await Promise.all(chains)
     expect(runtime.stats().trace.map(({ outcome }) => outcome)).toEqual(['ok', merged ? 'ok' : 'history-boundary', 'ok'])
     expect(instance.isSuspended).toBe(false)
     expect(hostText).toBe(merged ? 'xABC' : 'xAC')
     expect(instance.snapshotForAddon()!.text).toBe(hostText)
+  })
+
+  it('独立并组回执延迟、后置规则不匹配时，第三个间隔号仍立即升级围栏', async () => {
+    let hostText = '# title\n·'
+    let version = 1
+    const { edits, instance, runtime, chains } = setupBehaviorChain(hostText, version)
+    let op = 0
+    for (const addonId of ['pub.easy', 'pub.join', 'pub.trailing']) {
+      runtime.bindOpIdAllocator(addonId, () => `g1-op${++op}`)
+    }
+    const fence = '# title!\n```\n```'
+    runtime.register('pub.easy', 1, {
+      id: 'fence', name: '转换代码围栏',
+      onInput: ({ inputText, snapshot }: AddonInputContext) => {
+        if (inputText !== '·') return null
+        if (snapshot.text === '# title\n··') {
+          return { changes: [{ offset: 8, length: 2, text: '``' }], selection: { anchor: 9, head: 9 } }
+        }
+        if (snapshot.text === '# title!\n`·`') {
+          return { changes: [{ offset: 9, length: 3, text: '```\n```' }], selection: { anchor: 12, head: 12 } }
+        }
+        return null
+      },
+    })
+    runtime.register('pub.join', 1, {
+      id: 'title', name: '修改上一行', history: 'joinPrevious',
+      onInput: ({ snapshot }: AddonInputContext) => snapshot.text === '# title\n``'
+        ? { changes: [{ offset: 7, length: 0, text: '!' }] }
+        : null,
+    })
+    const trailingSnapshots: string[] = []
+    runtime.register('pub.trailing', 1, {
+      id: 'unmatched', name: '后置规则',
+      onInput: ({ snapshot }: AddonInputContext) => { trailingSnapshots.push(snapshot.text); return null },
+    })
+
+    const view = instance.getView()!
+    const typeDot = () => {
+      const pos = view.state.selection.main.head
+      view.dispatch({ changes: { from: pos, insert: '·' }, selection: { anchor: pos + 1 }, userEvent: 'input.type' })
+    }
+    view.dispatch({ selection: { anchor: hostText.length } })
+    typeDot() // 第二键：原子转换与独立并组已同步落地
+    await flushMicrotasks()
+    expect(view.state.doc.toString()).toBe('# title!\n``')
+    expect(trailingSnapshots).toEqual([]) // 尚未确认并组，旧链不能提前运行后继
+
+    typeDot() // 第三键：所有宿主回执仍未送达
+    await flushMicrotasks()
+    expect(view.state.doc.toString()).toBe(fence)
+    expect(view.state.selection.main.head).toBe(12)
+    expect(runtime.stats().counters.drivesSkippedWhileRunning).toBe(0)
+
+    // 按实际出站顺序成功确认：用户输入与各组件修饰仍各自成笔。
+    for (const [index, opId] of [undefined, 'g1-op1', 'g1-op2', undefined, 'g1-op3'].entries()) {
+      const { seq, baseVersion, changes, origin } = edits()[index]!
+      expect(baseVersion).toBe(version)
+      expect(origin).toEqual(opId === undefined ? undefined : {
+        addonId: opId === 'g1-op2' ? 'pub.join' : 'pub.easy', opId, undo: opId === 'g1-op2' ? 'joinPrevious' : 'atomic',
+      })
+      expect(changes).toHaveLength(1)
+      const { offset, length, text } = changes[0]!
+      hostText = hostText.slice(0, offset) + text + hostText.slice(offset + length)
+      instance.handleEditAck({ kind: 'edit.ack', seq, ok: true, version: ++version })
+    }
+    await Promise.all(chains)
+    expect(edits()).toHaveLength(5)
+    expect(trailingSnapshots).toEqual([fence]) // 旧输入的后继不在第三键快照上补跑
+    expect(instance.isSuspended).toBe(false)
+    expect(hostText).toBe(fence)
+    expect(view.state.doc.toString()).toBe(fence)
   })
 })
 
