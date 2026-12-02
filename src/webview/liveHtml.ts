@@ -23,7 +23,7 @@ import { inlineCompositionSelection, inlineSourceTouchesRange, liveDecorationsFi
 import { hitIntersectsRange, hitRangesOf, hitRevealField, type HitRange } from './hitReveal'
 import { classifyHtmlDivBlock, htmlBlockTagReader, htmlDivWrappersOf, isPureStyleHtmlBlock, pairedHtmlBlocksOf, topLevelHtmlBlockSpansOfTree, type HtmlBlockSpan, type HtmlDivBlock, type HtmlDivWrapper } from '../shared/htmlBlock'
 import { htmlBlockRenderHtml } from './htmlSanitize'
-import { splitReadingBlocks } from './readingBlocks'
+import { splitReadingFragment } from './readingBlocks'
 import { markNativeMarkdownBlock, populateReadingBlockContent } from './readingView'
 import { refreshNativeMarkdownPanes, VirtualReadingView, type NativeMarkdownPane } from './readingVirtualView'
 import { buildGraphicChrome, GRAPHIC_CHROME_CLASS_NAMES } from './graphicBlockChrome'
@@ -545,7 +545,7 @@ export class LiveHtmlWidget extends WidgetType {
       content.dataset['vsidianDocScope'] = this.docScope
     }
     if (this.paired) content.dataset['vsidianHtmlPaired'] = ''
-    const pairedBlock = this.paired ? splitReadingBlocks(this.source, this.referenceSource)[0] : undefined
+    const pairedBlock = this.paired ? splitReadingFragment(this.source, this.referenceSource)[0] : undefined
     if (pairedBlock?.kind === 'html' && pairedBlock.end === this.source.length) {
       if (view) {
         const panes: NativeMarkdownPane[] = []

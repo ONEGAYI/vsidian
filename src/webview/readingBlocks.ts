@@ -272,14 +272,22 @@ function embedLinesOfParagraph(text: string, start: number, end: number): EmbedL
  * 把 LF 全文切分为阅读块序列（单调有序、互不重叠）。
  * 解析与渲染在切块时一次完成（块携带 html），#7 挂载路径不再解析。
  */
-export function splitReadingBlocks(text: string, referenceSource?: string): ReadingBlock[] {
-  const blocks: ReadingBlock[] = []
+export function splitReadingBlocks(text: string): ReadingBlock[] {
+  return splitBlocks(text, buildLineBounds(text))
+}
+
+/** Live 的配对 HTML 只渲染文档片段，但仍可借用全文的 Markdown 引用定义。 */
+export function splitReadingFragment(text: string, referenceSource: string): ReadingBlock[] {
+  if (!referenceSource) return splitReadingBlocks(text)
   const env = buildLineBounds(text)
-  if (referenceSource) {
-    const refEnv = buildLineBounds(referenceSource)
-    md.parse(stripBlockIdMarks(stripHtmlComments(referenceSource)), refEnv as unknown as Env)
-    env.references = refEnv.references
-  }
+  const refEnv = buildLineBounds(referenceSource)
+  md.parse(stripBlockIdMarks(stripHtmlComments(referenceSource)), refEnv as unknown as Env)
+  env.references = refEnv.references
+  return splitBlocks(text, env)
+}
+
+function splitBlocks(text: string, env: ReadingRenderEnv): ReadingBlock[] {
+  const blocks: ReadingBlock[] = []
   const fm = frontmatterRange(text)
 
   if (fm) {
