@@ -409,9 +409,15 @@ try {
   await firstLiveProse.waitFor({ state: 'detached', timeout: 4000 })
   await liveDetails.evaluate((el) => { el.open = false })
   await lastLiveProse.waitFor({ state: 'detached', timeout: 4000 })
+  // 收起后回到容器顶部，避免下一份短文档继承长文档尾部的待恢复视口。
+  await page.locator('.cm-scroller').evaluate((el) => { el.scrollTop = 0 })
+  await liveLongSummary.scrollIntoViewIfNeeded()
   passed++
   console.log('[T06 控件][PASS] O Live 展开才创建正文，视口回收及关闭卸载')
 
+  // 窄窗口下 CSS 会换显示行，编辑行为不应取决于 Home/End 的视觉行边界。
+  const viewport = page.viewportSize()
+  await page.setViewportSize({ ...viewport, width: 380 })
   const styledDoc = [
     '前言', '', '<details open id="t6-nested-style"><summary>正文和样式</summary>', '',
     '<style>', '#t6-nested-style strong { color: rgb(142, 12, 33); }', '</style>',
@@ -423,10 +429,24 @@ try {
   const oldCss = '#t6-nested-style strong { color: rgb(142, 12, 33); }'
   const cssLine = page.locator('.cm-content > .cm-line').filter({ hasText: oldCss })
   assert.equal(await cssLine.count(), 1, '嵌套纯 style 源文是当前编辑器的常显行')
-  await cssLine.click()
-  await page.keyboard.press('Home')
-  await page.keyboard.press('Shift+End')
-  await page.keyboard.insertText('#t6-nested-style strong { color: rgb(12, 96, 32); }')
+  assert.ok(await cssLine.evaluate(el => el.offsetHeight > parseFloat(getComputedStyle(el).lineHeight)),
+    '窄窗口里的 CSS 源行折成多行显示')
+  const cssStart = styledDoc.indexOf(oldCss)
+  const oldColor = '142, 12, 33'
+  const newColor = '12, 96, 32'
+  const from = cssStart + oldCss.indexOf(oldColor)
+  await cssLine.scrollIntoViewIfNeeded()
+  const point = await page.evaluate(pos => window.t6SourcePoint(pos), from + 1)
+  assert.ok(point, '颜色值在 Live 中有可点击的源码坐标')
+  await page.mouse.click(point.x, point.y)
+  await page.waitForFunction(({ start, end }) => {
+    const source = window.readT6Source()
+    return source.focused && source.empty && source.from >= start && source.to <= end
+  }, { start: cssStart, end: cssStart + oldCss.length }, { timeout: 4000 })
+  await page.evaluate(({ from, to }) => window.selectT6Source(from, to), { from, to: from + oldColor.length })
+  await page.keyboard.insertText(newColor)
+  assert.equal(await page.evaluate(() => window.readT6Source().doc), styledDoc.replace(oldColor, newColor),
+    '只修改 CSS 颜色值，不改动容器和后文')
   await page.waitForFunction(() => {
     const strong = document.querySelector('.vsidian-live-html #t6-nested-style strong')
     return strong && getComputedStyle(strong).color === 'rgb(12, 96, 32)'
@@ -435,6 +455,7 @@ try {
   const readingStyledText = page.locator(R('#t6-nested-style strong'))
   assert.equal(await readingStyledText.evaluate(el => getComputedStyle(el).color), 'rgb(12, 96, 32)')
   assert.equal(await page.locator(R('.vsidian-reading-block')).filter({ hasText: 'color: rgb(12, 96, 32)' }).count(), 0)
+  await page.setViewportSize(viewport)
   passed++
   console.log('[T06 控件][PASS] P Live 直接编辑嵌套 style，双模式着色、不显示 CSS 源文于阅读态')
 
