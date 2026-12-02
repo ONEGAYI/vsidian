@@ -281,8 +281,8 @@ export interface DocumentSessionOptions {
    *  全等对账。生产暂不装配（T06 接线）；测试钩子经 VSIDIAN_TEST_HOOKS
    *  消费 */
   onEditAttributed?: (record: EditAttributionRecord) => void
-  /** T06（#355）来源提交业务闸门：携带 origin 的写回请求在进入权威写回
-   *  之前按来源逐项询问（队列内、applyChanges 前）。返回 false 时该请求
+  /** T06（#355）来源提交业务闸门：按独立来源或合法合并笔的组首判定
+   *  （队列内、applyChanges 前）。返回 false 时该请求
    *  以 conflict ack + originRejection: 'history-boundary' 拒绝——不写回、
    *  不留来源记录。生产由 provider 注入（历史协调器的 joinPrevious 归属
    *  判定）；未注入时不设闸（旧调用行为不变） */
@@ -2359,20 +2359,19 @@ export class DocumentSession {
       })
       return
     }
-    if (origins !== undefined && this.options.onOriginGate) {
-      const gate = this.options.onOriginGate
-      if (origins.some((origin) => !gate(origin))) {
-        this.sendAck(panel, {
-          kind: 'edit.ack',
-          seq: message.seq,
-          ok: false,
-          reason: 'conflict',
-          version: this.doc.version,
-          text: this.newline.toLfText(this.doc.getText()),
-          originRejection: 'history-boundary',
-        })
-        return
-      }
+    // 合法合并笔的组由本笔 atomic 建立，并入者不依赖之前的历史栈顶。
+    const originHead = origins?.[0]
+    if (originHead !== undefined && this.options.onOriginGate && !this.options.onOriginGate(originHead)) {
+      this.sendAck(panel, {
+        kind: 'edit.ack',
+        seq: message.seq,
+        ok: false,
+        reason: 'conflict',
+        version: this.doc.version,
+        text: this.newline.toLfText(this.doc.getText()),
+        originRejection: 'history-boundary',
+      })
+      return
     }
     let mapped: SerChange[] | null
     if (message.baseVersion === this.doc.version) {
