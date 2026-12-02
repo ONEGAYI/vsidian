@@ -22,8 +22,8 @@
 // - 设置经 codeCardConfigFacet（syncController 的 Compartment 热重配，
 //   #79 仅 card 生效；lineNumbers/copyButton 见 #80/#81，highlight 见 #83）
 import { RangeSet, StateField, type Extension, type Range, type Text } from '@codemirror/state'
-import type { EditorSelection } from '@codemirror/state'
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from '@codemirror/view'
+import type { EditorSelection, EditorState } from '@codemirror/state'
+import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { liveDecorationsField } from './liveDecorations'
 import { hitIntersectsRange, hitRangesOf, hitRevealField, type HitRange } from './hitReveal'
 import { mermaidFencesField } from './liveMermaid'
@@ -31,7 +31,8 @@ import { RENDERED_FENCE_LABELS, type FenceSpan } from '../shared/mermaid'
 import { mapContentOffsetToDoc } from '../shared/math'
 import { effectiveGraphicLabel, hasEffectiveGraphicRenderer } from './graphicRenderers'
 import { resolveCodeLanguage } from '../shared/codeLangs'
-import { hasHighlightEngine, highlightCodeRanges, splitRangeAtLineBreaks } from './codeHighlight'
+import { HIGHLIGHT_MAX_LINES, highlightCode, projectCodeHighlighting, splitRangeAtLineBreaks } from './codeHighlight'
+import { MARKDOWN_CODE_QUOTE_LINE, visibleMarkdownFences } from './codeLanguages/markdown'
 import { t } from '../shared/i18n'
 import {
   codeCardConfigFacet,
@@ -472,6 +473,7 @@ function linenumberDeco(value: number, widthCh: number): ReturnType<typeof Decor
 
 /** tok-* 高亮 mark 实例缓存（同类复用，RangeSet.eq 前提；#83） */
 const tokenMarkDecos = new Map<string, ReturnType<typeof Decoration.mark>>()
+const markdownQuoteLineDeco = Decoration.line({ class: MARKDOWN_CODE_QUOTE_LINE })
 function tokenMarkDeco(cls: string): ReturnType<typeof Decoration.mark> {
   let deco = tokenMarkDecos.get(cls)
   if (!deco) {
@@ -608,14 +610,14 @@ export function buildCodeCardDecorations(
     // token 区间经 FenceSpan.lineMap 逐段折算回原文坐标（#675 T07）——
     // 直加映射（openLine.to + 1 + tokenOffset）假设行首即裸内容起点，
     // 引用内每行有 `> ` 前缀，第二行起错位逐行累积（探针 §4.2）
-    if (config.highlight && !isFolded && lang && hasHighlightEngine(lang.id)) {
-      for (const token of highlightCodeRanges(lang.id, fence.code)) {
+    // Markdown needs container-aware de-indentation and gets paint from the
+    // visible syntax ranges below. The card and copy still use this fence.
+    if (config.highlight && !isFolded && lang && lang.id !== 'markdown') {
+      for (const token of highlightCode(lang.id, fence.code).tokens) {
         for (const seg of splitRangeAtLineBreaks(fence.code, token.from, token.to)) {
           const from = mapContentOffsetToDoc(fence.lineMap, seg.from)
           const to = mapContentOffsetToDoc(fence.lineMap, seg.to)
-          if (to > from && to <= closeLine.from) {
-            out.push(tokenMarkDeco(token.cls).range(from, to))
-          }
+          if (to > from && to <= closeLine.from) out.push(tokenMarkDeco(token.cls).range(from, to))
         }
       }
     }
@@ -667,24 +669,20 @@ export function buildCodeCardDecorations(
   return out
 }
 
+function buildStateCodeCardDecorations(state: EditorState, config: CodeCardConfig): DecorationSet {
+  const decoField = state.field(liveDecorationsField, false)
+  const fences = state.field(mermaidFencesField, false)
+  if ((!config.card && !config.highlight) || !decoField || !fences) return RangeSet.empty
+  const marks = buildCodeCardDecorations(
+    state.doc, state.selection, decoField.fm, fences.spans,
+    config, state.field(codeCardFoldField, false) ?? new Set<number>(), hitRangesOf(state),
+  )
+  return RangeSet.of(marks, true)
+}
+
 /** 卡片装饰 StateField：docChanged / 选区变化 / 配置或折叠状态变化时对围栏表全量重建 */
 export const codeCardDecorations = StateField.define<DecorationSet>({
-  create(state) {
-    const decoField = state.field(liveDecorationsField, false)
-    const fences = state.field(mermaidFencesField, false)
-    const config = state.facet(codeCardConfigFacet)
-    if ((!config.card && !config.highlight) || !decoField || !fences) {
-      return RangeSet.empty
-    }
-    return RangeSet.of(
-      buildCodeCardDecorations(
-        state.doc, state.selection, decoField.fm, fences.spans,
-        state.facet(codeCardConfigFacet), state.field(codeCardFoldField, false) ?? new Set<number>(),
-        hitRangesOf(state),
-      ),
-      true,
-    )
-  },
+  create: (state) => buildStateCodeCardDecorations(state, state.facet(codeCardConfigFacet)),
   update(value, tr) {
     const nextConfig = tr.state.facet(codeCardConfigFacet)
     if (!nextConfig.card && !nextConfig.highlight) {
@@ -697,25 +695,54 @@ export const codeCardDecorations = StateField.define<DecorationSet>({
         tr.startState.field(hitRevealField, false) === tr.state.field(hitRevealField, false)) {
       return value
     }
-    const decoField = tr.state.field(liveDecorationsField, false)
-    const fences = tr.state.field(mermaidFencesField, false)
-    if (!decoField || !fences) {
-      return RangeSet.empty
-    }
-    return RangeSet.of(
-      buildCodeCardDecorations(
-        tr.state.doc, tr.state.selection, decoField.fm, fences.spans,
-        tr.state.facet(codeCardConfigFacet), tr.state.field(codeCardFoldField, false) ?? new Set<number>(),
-        hitRangesOf(tr.state),
-      ),
-      true,
-    )
+    return buildStateCodeCardDecorations(tr.state, nextConfig)
   },
   provide: (f) => EditorView.decorations.from(f),
 })
 
-/** Live 代码块卡片扩展装配（随 codeCardConfigFacet 经 Compartment 装配） */
-export const liveCodeCard: Extension = codeCardDecorations
+/** Markdown paint is independent of the shell. It needs no block widgets, so
+ * it can use the document tree within the editor's visible ranges alone. */
+const markdownFencePaint = ViewPlugin.fromClass(class {
+  decorations: DecorationSet
+  constructor(view: EditorView) { this.decorations = this.build(view) }
+  update(update: ViewUpdate) {
+    if (update.docChanged || update.viewportChanged || update.selectionSet ||
+        update.startState.facet(codeCardConfigFacet) !== update.state.facet(codeCardConfigFacet) ||
+        update.startState.field(codeCardFoldField, false) !== update.state.field(codeCardFoldField, false) ||
+        update.startState.field(hitRevealField, false) !== update.state.field(hitRevealField, false) ||
+        update.startState.field(mermaidFencesField, false) !== update.state.field(mermaidFencesField, false)) {
+      this.decorations = this.build(update.view)
+    }
+  }
+  private build(view: EditorView): DecorationSet {
+    const { state, visibleRanges } = view
+    const config = state.facet(codeCardConfigFacet)
+    if (!config.highlight) return RangeSet.empty
+    const decoField = state.field(liveDecorationsField, false)
+    if (!decoField) return RangeSet.empty
+    const ranges: Array<Range<Decoration>> = []
+    const folded = state.field(codeCardFoldField, false)
+    const hits = hitRangesOf(state)
+    const isVisible = (from: number, to: number, info: string) =>
+      (!(config.card && folded?.has(from)) && !hasEffectiveGraphicRenderer(info.trim(), 'live')) ||
+      blockEditingTouches(state.selection, from, to, state.doc.length) || hitIntersectsRange(hits, from, to)
+    for (const { raw, code, start } of visibleMarkdownFences(
+      state.doc, decoField.tree, visibleRanges, decoField.fm?.end ?? 0, HIGHLIGHT_MAX_LINES, isVisible,
+    )) {
+      const { tokens, quoteLineStarts } = projectCodeHighlighting(raw, code, highlightCode('markdown', code))
+      for (const token of tokens) {
+        for (const seg of splitRangeAtLineBreaks(raw, token.from, token.to)) {
+          ranges.push(tokenMarkDeco(token.cls).range(start + seg.from, start + seg.to))
+        }
+      }
+      for (const offset of quoteLineStarts) ranges.push(markdownQuoteLineDeco.range(start + offset))
+    }
+    return RangeSet.of(ranges, true)
+  }
+}, { decorations: (paint) => paint.decorations })
+
+/** Live 代码块卡片与视口 Markdown 围栏着色。 */
+export const liveCodeCard: Extension = [codeCardDecorations, markdownFencePaint]
 
 /**
  * #190 整卡悬停显现类（内部交互态类，不入公开样式契约）：live 侧头部是

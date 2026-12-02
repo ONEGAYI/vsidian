@@ -77,6 +77,57 @@ describe('token 产出与词表（#83）', () => {
   })
 })
 
+describe('Markdown 围栏浅渲染', () => {
+  it('只给配对的内容叠加样式，保留嵌套标记、转义和代码字面量', () => {
+    const code = '***两种强调*** ==**叠加底色**== ~~删除文字~~ \\*字面星号* `**代码原文**`'
+    const ranges = highlightCodeRanges('markdown', code)
+    const stylesAt = (offset: number) => (ranges.find(({ from, to }) => from <= offset && offset < to)?.cls ?? '')
+      .split(' ').filter((cls) => cls.startsWith('tok-md-')).sort()
+    const expected: Array<[string, string[]]> = [
+      ['两种强调', ['tok-md-emphasis', 'tok-md-strong']],
+      ['叠加底色', ['tok-md-highlight', 'tok-md-strong']],
+      ['删除文字', ['tok-md-strike']],
+      ['字面星号', []],
+      ['**代码原文**', ['tok-md-inline-code']],
+    ]
+    for (const [word, styles] of expected) {
+      const at = code.indexOf(word)
+      expect(stylesAt(at), word).toEqual(styles)
+      expect(stylesAt(at + word.length - 1), word).toEqual(styles)
+    }
+    for (const marker of ['***', '==**', '**==', '~~', '`']) {
+      const start = code.indexOf(marker)
+      for (let i = start; i < start + marker.length; i++) expect(stylesAt(i), marker).toEqual([])
+    }
+    expect(ranges.some(({ from, to, cls }) => code.slice(from, to) === '两种强调' &&
+      cls.includes('tok-strong') && cls.includes('tok-emphasis'))).toBe(true)
+  })
+
+  it('区分标题、独立分隔线、列表标记和真实链接标签', () => {
+    const code = [
+      '# 一级标题 #', '', '二级标题', '---', '', '###### 六级标题', '', '***', '',
+      '- 无序条目', '', '3) 有序条目', '', '- [x] 完成', '- [ ] 待办', '- [X]', '',
+      '[内联标签](dest "标题") [引用文本][ id ] <https://example.test> [未定义]',
+      '', '[ID]: /path', '', '![**作品描述**](pic.png)', '',
+      '~~~md', '# 字面标题', '> **字面引用**', '~~~',
+    ].join('\n')
+    const ranges = highlightCodeRanges('markdown', code)
+    const stylesAt = (offset: number) => (ranges.find(({ from, to }) => from <= offset && offset < to)?.cls ?? '')
+      .split(' ').filter((cls) => cls.startsWith('tok-md-'))
+    for (const [word, style] of [
+      ['一级标题', 'heading-1'], ['二级标题', 'heading-2'], ['六级标题', 'heading-6'],
+      ['***', 'rule'], ['- 无序条目', 'list'], ['3)', 'list'], ['[x]', 'list'], ['[ ]', 'list'], ['[X]', 'list'],
+      ['内联标签', 'link'], ['引用文本', 'link'], ['https://example.test', 'link'],
+    ] as const) {
+      expect(stylesAt(code.indexOf(word)), word).toEqual([`tok-md-${style}`])
+    }
+    for (const raw of ['# ', '---', '无序条目', 'dest', ' id ', '未定义', '作品描述', '字面标题', '字面引用']) {
+      expect(stylesAt(code.indexOf(raw)), raw).toEqual([])
+    }
+    expect(highlightCodeRanges('text', code)).toEqual([])
+  })
+})
+
 describe('缓存与降级（#83）', () => {
   it('同 (语言, 源码) 命中缓存不重解析；新源码触发解析', () => {
     const before = getHighlightStats()

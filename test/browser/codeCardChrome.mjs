@@ -1086,8 +1086,235 @@ try {
       paintColors.dark[language.kind], `#391 Markdown reference/${language.id}`)
   }
 
+  // Markdown remains executable by neither the link handler nor the task
+  // widget. Observe actual glyphs and pixels, including a lazy quote row.
+  const mdPage = await browser.newPage({ viewport: { width: 760, height: 640 } })
+  mdPage.on('pageerror', (error) => errors.push(error.message))
+  await mdPage.setContent('<div id="app"></div>')
+  await mdPage.addStyleTag({ path: output.replace(/\.js$/, '.css') })
+  await mdPage.addScriptTag({ path: output })
+  const mdBody = [
+    '## Keep the source', '', '> Quote with **bold text**', 'Lazy quote line', '',
+    '***Combined style*** with ~~deletion~~ and ==highlight==.',
+    'Inline code: `**literal**`.', '', '- [x] Task example', '', '1. List example', '',
+    '[Link label](https://example.test) and <https://example.test/demo>', '', '---',
+  ].join('\n')
+  const mdSource = ['Before Markdown.', '', '```MD title=example', mdBody, '```', '', 'After Markdown.'].join('\n')
+  await mdPage.evaluate((source) => window.initCode(source), mdSource)
+  const samplePaint = (scope, sel, word) => mdPage.evaluate(({ selector, word }) =>
+    window.codePaint(selector, word), { selector: `${scope} ${sel}`, word })
+  const setMdSettings = (values) => mdPage.evaluate((values) =>
+    window.controller.handleHostMessage({ kind: 'settings.snapshot', values }), values)
+  const quotePaint = (data) => mdPage.evaluate(async (data) => {
+    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob())
+    const canvas = document.createElement('canvas')
+    canvas.width = bitmap.width
+    canvas.height = bitmap.height
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(bitmap, 0, 0)
+    return [...ctx.getImageData(bitmap.width - 12, Math.floor(bitmap.height / 2), 1, 1).data.slice(0, 3)]
+  }, data.toString('base64'))
+  for (const theme of ['dark', 'light']) {
+    const dark = theme === 'dark'
+    const tints = dark
+      ? { foreground: '#d4d4d4', background: '#1e1e1e', card: '32, 37, 45', quote: '54, 65, 82', heading: '134, 185, 241',
+        mark: '110, 88, 27', inline: '58, 66, 79', link: '129, 193, 255', list: '169, 180, 201', rule: '120, 128, 148' }
+      : { foreground: '#262b33', background: '#ffffff', card: '246, 248, 250', quote: '231, 238, 248', heading: '31, 85, 145',
+        mark: '255, 225, 137', inline: '224, 231, 240', link: '11, 92, 173', list: '77, 90, 111', rule: '105, 115, 134' }
+    await mdPage.evaluate(({ dark, tints }) => {
+      document.body.classList.toggle('vscode-dark', dark)
+      document.body.classList.toggle('vscode-light', !dark)
+      document.body.style.setProperty('--vscode-editor-background', tints.background)
+      document.body.style.setProperty('--vscode-editor-foreground', tints.foreground)
+    }, { dark, tints })
+    const snippet = await mdPage.addStyleTag({ content: `#app {
+      --vsidian-code-card-background: rgb(${tints.card});
+      --vscode-textBlockQuote-background: rgb(${tints.quote});
+      --h2-color: rgb(${tints.heading});
+      --text-highlight-bg: rgb(${tints.mark});
+      --vsidian-live-code-background: rgb(${tints.inline});
+      --vscode-textLink-foreground: rgb(${tints.link});
+      --vscode-descriptionForeground: rgb(${tints.list});
+      --vsidian-hr-color: rgb(${tints.rule});
+    }` })
+    for (const mode of ['live', 'reading']) {
+      const scope = `.vsidian-view-${mode}`
+      await mdPage.evaluate((mode) => window.setCodeMode(mode), mode)
+      await mdPage.waitForFunction((scope) => window.codePaint(`${scope} .tok-md-strong`, 'Combined style')?.visible, scope)
+      const assertPaint = async (kind, word, properties) => {
+        const paint = await samplePaint(scope, `.tok-md-${kind}`, word)
+        assert.ok(paint?.visible, `${mode}/${theme} should paint ${word}`)
+        for (const [prop, expected] of Object.entries(properties)) assert.equal(paint[prop], expected, `${mode}/${theme}: ${word} ${prop}`)
+        return paint
+      }
+      const heading = await assertPaint('heading-2', 'Keep the source', { color: `rgb(${tints.heading})`, fontWeight: '600' })
+      const emphasis = await assertPaint('emphasis', 'Combined style', { fontStyle: 'italic', fontWeight: '700' })
+      assert.equal(heading.fontSize, emphasis.fontSize)
+      await assertPaint('strike', 'deletion', { textDecorationLine: 'line-through' })
+      await assertPaint('highlight', 'highlight', { backgroundColor: `rgb(${tints.mark})` })
+      await assertPaint('inline-code', '**literal**', { backgroundColor: `rgb(${tints.inline})`, fontWeight: '400' })
+      await assertPaint('list', '[x]', { color: `rgb(${tints.list})` })
+      await assertPaint('list', '1.', { color: `rgb(${tints.list})` })
+      await assertPaint('link', 'Link label', { color: `rgb(${tints.link})` })
+      await assertPaint('link', 'https://example.test/demo', { color: `rgb(${tints.link})` })
+      await assertPaint('rule', '---', { color: `rgb(${tints.rule})` })
+      const row = mdPage.locator(`${scope} .vsidian-md-code-quote-line`, { hasText: 'Lazy quote line' })
+      assert.deepEqual(await quotePaint(await row.screenshot()), tints.quote.split(', ').map(Number))
+      if (mode === 'live') {
+        await mdPage.locator(`${scope} .tok-md-strong`, { hasText: 'Combined style' }).click()
+        assert.equal((await samplePaint(scope, '.vsidian-code-card-line', '=='))?.visible, true)
+        await assertPaint('strong', 'Combined style', { fontWeight: '700' })
+        await mdPage.locator(`${scope} .cm-line`, { hasText: 'Before Markdown.' }).click()
+        await assertPaint('strong', 'Combined style', { fontWeight: '700' })
+      } else {
+        const card = mdPage.locator(`${scope} .vsidian-reading-code-card`)
+        assert.equal(await card.locator('pre a, pre input, pre img, pre h2, pre blockquote').count(), 0)
+        await card.hover()
+        await card.locator('button.vsidian-code-card-copy').click()
+        assert.equal(await mdPage.evaluate(() => window.readCodeCopy()), mdBody)
+        await mdPage.mouse.move(0, 0)
+        await card.screenshot({ path: artifactPath(root, `codeCardChrome/markdown-${theme}.png`) })
+      }
+    }
+    await snippet.evaluate((node) => node.remove())
+  }
+  // Bare reading keeps the exact LF text and the same number of painted rows.
+  await setMdSettings({ 'codeblock.card': false, 'codeblock.highlight': true })
+  const mdCode = mdPage.locator('.vsidian-view-reading pre > code')
+  assert.equal(await mdCode.textContent(), mdBody)
+  const heights = await mdCode.locator('.vsidian-md-code-plain-line').evaluateAll((rows) =>
+    rows.map((row) => row.getBoundingClientRect().height))
+  assert.equal(heights.length, mdBody.split('\n').length)
+  assert.ok(heights[0] > 0 && heights.every((height) => Math.abs(height - heights[0]) < 1),
+    `Markdown bare row heights should agree, found ${heights}`)
+  await setMdSettings({ 'codeblock.card': false, 'codeblock.highlight': false })
+  assert.equal(await mdCode.textContent(), mdBody)
+  assert.equal(await mdCode.locator('[class*="tok-md-"], .vsidian-md-code-quote-line').count(), 0)
+
+  // A quote tint survives a containing Callout in bare Live mode, and
+  // paints the visible right end of its row when Reading scrolls horizontally.
+  await mdPage.addStyleTag({ content: '#app { --vscode-textBlockQuote-background: rgb(112, 73, 142); }' })
+  const expectedQuote = [112, 73, 142]
+  const assertBareMarked = async (mode, label) => {
+    const scope = `.vsidian-view-${mode}`
+    await mdPage.waitForFunction((scope) => window.codePaint(`${scope} .tok-md-strong`, 'Marked')?.visible, scope)
+    assert.equal((await samplePaint(scope, '.tok-md-strong', 'Marked'))?.fontWeight, '700', `${mode}/${label}`)
+    for (const phrase of ['Marked', 'lazy tail']) {
+      const row = mdPage.locator(`${scope} .vsidian-md-code-quote-line`, { hasText: phrase })
+      assert.deepEqual(await quotePaint(await row.screenshot()), expectedQuote, `${mode}/${label}/${phrase}`)
+    }
+  }
+  for (const [label, lines] of [
+    ['space', ['10.  ', '    ```md', '    > **Marked**', '    lazy tail', '    ```']],
+    ['tab', ['> 1.\t', '>     ```md', '>     > **Marked**', '>     lazy tail', '>     ```']],
+  ]) {
+    const source = lines.join('\n')
+    const raw = lines.slice(2, 4).join('\n')
+    const anchor = source.indexOf(raw)
+    await mdPage.evaluate((text) => window.initCode(text), source)
+    for (const mode of ['live', 'reading']) {
+      await mdPage.evaluate((mode) => window.setCodeMode(mode), mode)
+      for (const highlight of [true, false]) {
+        await setMdSettings({ 'codeblock.card': false, 'codeblock.highlight': highlight })
+        if (highlight) {
+          await assertBareMarked(mode, label)
+        } else {
+          assert.equal(await mdPage.locator(`.vsidian-view-${mode} .tok-md-strong, .vsidian-view-${mode} .vsidian-md-code-quote-line`).count(), 0)
+        }
+        const copied = await mdPage.evaluate(({ mode, anchor, head }) => {
+          if (mode === 'live') {
+            const view = window.controller.getView()
+            view.focus()
+            view.dispatch({ selection: { anchor, head } })
+            const clipboardData = new DataTransfer()
+            view.contentDOM.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }))
+            return clipboardData.getData('text/plain')
+          }
+          const code = document.querySelector('.vsidian-view-reading pre > code')
+          const range = document.createRange()
+          range.selectNodeContents(code)
+          const selection = window.getSelection()
+          selection.removeAllRanges()
+          selection.addRange(range)
+          const text = selection.toString()
+          selection.removeAllRanges()
+          return text
+        }, { mode, anchor, head: anchor + raw.length })
+        assert.equal(copied, mode === 'live' ? raw : '> **Marked**\nlazy tail', `${mode}/${label}/highlight=${highlight}`)
+      }
+    }
+  }
+  for (const [label, lines] of [
+    ['EOF', ['```md', '> **Marked**', 'lazy tail']],
+    ['quote end', ['> ```md', '> > **Marked**', '> lazy tail', '', '**Outside**']],
+  ]) {
+    const source = lines.join('\n')
+    await mdPage.evaluate((text) => window.initCode(text), source)
+    await setMdSettings({ 'codeblock.card': false, 'codeblock.highlight': true })
+    for (const mode of ['reading', 'live']) {
+      const scope = `.vsidian-view-${mode}`
+      await mdPage.evaluate((mode) => window.setCodeMode(mode), mode)
+      await assertBareMarked(mode, label)
+      if (label === 'quote end') {
+        assert.equal((await samplePaint(scope, mode === 'live' ? '.cm-line' : 'p', 'Outside'))?.visible, true)
+        assert.equal(await mdPage.locator(`${scope} .tok-md-strong`, { hasText: 'Outside' }).count(), 0)
+      }
+    }
+    if (label === 'EOF') {
+      await mdPage.evaluate(() => {
+        const view = window.controller.getView()
+        view.focus()
+        view.dispatch({ selection: { anchor: view.state.doc.length } })
+      })
+      await mdPage.keyboard.press('Enter')
+      await mdPage.keyboard.insertText('```')
+      assert.equal(await mdPage.evaluate(() => window.controller.getView().state.doc.toString()), source + '\n```')
+      await assertBareMarked('live', 'typed closing fence')
+    }
+  }
+  const quoteFailures = []
+  for (const outer of ['wrapper', 'list']) {
+    const plain = ['> [!note]', '>', '> ```md', '> > **quoted text**', '> lazy quote line', '> ```']
+    const lines = outer === 'wrapper' ? plain : plain.map((line, index) => `${index === 0 ? '- ' : '  '}${line}`)
+    await mdPage.evaluate((text) => {
+      window.initCode(text)
+      window.setCodeMode('live')
+    }, lines.join('\n'))
+    await setMdSettings({ 'codeblock.card': false, 'codeblock.highlight': true })
+    const selector = outer === 'wrapper'
+      ? '.vsidian-callout-wrap .vsidian-md-code-quote-line'
+      : '.callout.vsidian-md-code-quote-line'
+    const bareCallout = mdPage.locator(`.vsidian-view-live ${selector}`)
+    for (const phrase of ['quoted text', 'lazy quote line']) {
+      const row = bareCallout.filter({ hasText: phrase })
+      const pixel = await quotePaint(await row.screenshot())
+      if (pixel.join() !== expectedQuote.join()) quoteFailures.push(new Error(`bare Callout/${outer}/${phrase}: ${pixel}`))
+    }
+  }
+  const wideMd = ['```md', '> ' + 'long quote '.repeat(45) + ' '.repeat(12), '```'].join('\n')
+  await mdPage.evaluate((text) => {
+    window.initCode(text)
+    window.setCodeMode('reading')
+  }, wideMd)
+  await setMdSettings({ 'codeblock.card': true, 'codeblock.highlight': true })
+  const wideCard = mdPage.locator('.vsidian-view-reading .vsidian-reading-code-card')
+  await wideCard.hover()
+  await wideCard.locator('button.vsidian-code-card-wrap').click()
+  const preBox = await wideCard.locator('pre').evaluate((pre) => {
+    pre.scrollLeft = pre.scrollWidth
+    const rect = pre.getBoundingClientRect()
+    const row = pre.querySelector('.vsidian-md-code-quote-line').getBoundingClientRect()
+    return { x: rect.right - 29, y: row.bottom - 3, scroll: pre.scrollLeft }
+  })
+  assert.ok(preBox.scroll > 100, 'Markdown nowrap must horizontally overflow')
+  // The pixel reader samples twelve pixels from the right in this text-free strip.
+  const tail = await mdPage.screenshot({ clip: { x: preBox.x - 10, y: preBox.y, width: 18, height: 1 } })
+  const tailPixel = await quotePaint(tail)
+  if (tailPixel.join() !== expectedQuote.join()) quoteFailures.push(new Error(`quote tail: ${tailPixel}`))
+  if (quoteFailures.length) throw new AggregateError(quoteFailures, 'Markdown quote background must paint in every visible state')
+
   assert.deepEqual(errors, [], '页面不得有脚本错误')
-  console.log('codeCardChrome: 断言通过（围栏对齐、折叠与折行、文字着色、阅读长围栏跨片无接缝及末尾可达）')
+  console.log('codeCardChrome: 断言通过（围栏对齐、折叠与折行、文字着色、Markdown 浅渲染、长围栏跨片无接缝及末尾可达）')
 } finally {
   await browser.close()
 }

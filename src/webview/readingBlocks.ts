@@ -63,6 +63,8 @@ export interface ReadingCodeFence {
   from: number
   to: number
   totalLines: number
+  /** Markdown-it removes up to this opening indentation from each body line. */
+  openingIndent?: number
 }
 
 /** 一个阅读块：源文本的 [start, end) 区间、渲染身份与内部 HTML */
@@ -604,6 +606,8 @@ function pushBlock(
         to: hasClose ? Math.max(start, (env.lineStarts[endLine] ?? end) - 1) : (env.lineEnds[sourceEndLine] ?? end),
         totalLines: sourceEndLine - startLine - (hasClose ? 1 : 0),
       }
+      const indent = /^ {1,3}(?=[`~])/.exec(text.slice(start, env.lineEnds[startLine] ?? start))?.[0].length
+      if (indent) fence.openingIndent = indent
       for (let l = startLine; l <= endLine; l += FENCE_CHUNK_LINES) {
         const chunkEnd = Math.min(l + FENCE_CHUNK_LINES - 1, endLine)
         const cs = env.lineStarts[l] ?? start

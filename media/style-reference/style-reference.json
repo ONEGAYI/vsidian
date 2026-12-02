@@ -3287,6 +3287,7 @@
         "live",
         "reading"
       ],
+      "states": "md / markdown 围栏在语法高亮开启时附加 tok-md-heading-1 到 -6、tok-md-strong / tok-md-emphasis / tok-md-strike / tok-md-inline-code / tok-md-highlight / tok-md-link / tok-md-list / tok-md-rule；定界符原样显示，不替换为控件。主题变量与后载单类选择器可覆写。",
       "dom": "代码内容内 token span（live mark 装饰 / 阅读卡片行内 span）。",
       "example": ".tok-keyword {\n  color: #af00db;\n}",
       "obsidian": {
@@ -3296,7 +3297,8 @@
       "verification": [
         "codeHighlight 单元：词表契约（tok-* 两端共用）",
         "codeCardPaintCssContract 与 codeCardChrome（#389）：新增词类明暗颜色与真实可见 token",
-        "集成「界面域样式契约」（#133）：chromeSelectors[\"tok-tokens-live\"/\"tok-tokens-reading\"] 探针命中"
+        "集成「界面域样式契约」（#133）：chromeSelectors[\"tok-tokens-live\"/\"tok-tokens-reading\"] 探针命中",
+        "codeCardChrome 与集成「Markdown 代码块浅渲染」：双视图 glyph 可见、字重、倾斜、标记与主题底色"
       ],
       "introduced": "#83（2026-09-26）"
     },

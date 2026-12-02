@@ -54,7 +54,10 @@ function codePaint(selector: string, needle: string) {
         const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2)
         if (hit && el.contains(hit)) visible = true
       }
+      const token = getComputedStyle(node.parentElement ?? el)
       return { visible, color: getComputedStyle(el).color, classes: el.className,
+        fontStyle: token.fontStyle, fontWeight: token.fontWeight, fontSize: token.fontSize,
+        backgroundColor: token.backgroundColor, textDecorationLine: token.textDecorationLine,
         lineNumber: el.closest('.cm-line, .vsidian-reading-code-line')
           ?.querySelector('.vsidian-code-card-linenumber')?.textContent ?? null }
     }

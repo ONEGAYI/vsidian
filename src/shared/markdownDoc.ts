@@ -16,7 +16,7 @@
 //   体量线性增长（装饰增量维护的性能前提，见 ADR-0005）
 import type { Text } from '@codemirror/state'
 import { markdownLanguage } from '@codemirror/lang-markdown'
-import type { InlineContext, MarkdownParser } from '@lezer/markdown'
+import type { InlineContext, MarkdownConfig, MarkdownParser } from '@lezer/markdown'
 import type { Input, SyntaxNode, Tree } from '@lezer/common'
 import { scanMathInLine, type MathLinkLabel, type MathLinkRanges, type QuoteMarkAt } from './math'
 import { normalizeReferenceLabel } from './wikilink'
@@ -54,9 +54,8 @@ export function highlightFlankOk(inner: string): boolean {
 }
 
 /**
- * live 装饰使用的 Markdown 解析器（#105）：markdownLanguage 已含 GFM 扩展
- * （任务列表 / 表格 / 删除线），此处 configure 在既有扩展链上合并追加
- * `==高亮==` 行内标记——照 GFM Strikethrough 的 delimiter 机制，连续两个
+ * 正文与 Markdown 围栏共用的 `==高亮==` 行内扩展（#105）。
+ * 照 GFM Strikethrough 的 delimiter 机制，连续两个
  * `=` 按 highlightFlankOk 的宽松 flanking 判定 open/close（#149 起从
  * CommonMark 标点口径放宽为 Obsidian 基准：内侧紧贴空白禁配、标点不参
  * 与判定），配对产 Highlight 节点（首末 HighlightMark 夹内容区间）。残
@@ -66,19 +65,7 @@ export function highlightFlankOk(inner: string): boolean {
  * 的两态切换共用本语义来源（docs/specs/symbol-input.md 行内围栏扩展约定
  * 的 node 登记）。
  */
-export const markdownTreeParser: MarkdownParser =
-  (markdownLanguage.parser as MarkdownParser).configure({
-  parseBlock: [{
-    name: 'VsidianHtmlClosingLine',
-    before: 'HTMLBlock',
-    parse(cx, line) {
-      if (cx.parentType().name !== 'Document' || !isStandaloneHtmlClosingLine(line.text.slice(line.pos))) return false
-      const from = cx.lineStart + line.pos
-      cx.nextLine()
-      cx.addElement(cx.elt('HTMLBlock', from, cx.prevLineEnd()))
-      return true
-    },
-  }],
+export const markdownHighlightExtension: MarkdownConfig = {
   defineNodes: [
     { name: 'Highlight' },
     { name: 'HighlightMark' },
@@ -100,7 +87,22 @@ export const markdownTreeParser: MarkdownParser =
       after: 'Emphasis',
     },
   ],
-})
+}
+
+export const markdownTreeParser: MarkdownParser =
+  (markdownLanguage.parser as MarkdownParser).configure([markdownHighlightExtension, {
+    parseBlock: [{
+      name: 'VsidianHtmlClosingLine',
+      before: 'HTMLBlock',
+      parse(cx, line) {
+        if (cx.parentType().name !== 'Document' || !isStandaloneHtmlClosingLine(line.text.slice(line.pos))) return false
+        const from = cx.lineStart + line.pos
+        cx.nextLine()
+        cx.addElement(cx.elt('HTMLBlock', from, cx.prevLineEnd()))
+        return true
+      },
+    }],
+  }])
 
 /** frontmatter 判定的有界扫描长度（B-3 截断口径单一事实源：live 装饰与
  *  阅读切块共用——结束行落在界限外时不识别，两视图一致降级为普通 Markdown） */

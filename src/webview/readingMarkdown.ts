@@ -33,6 +33,7 @@ import { decodeCellView } from '../shared/tableCellEmbed'
 import { isStandaloneHtmlClosingLine, matchInlineHtmlFragmentAt } from '../shared/htmlInline'
 import { htmlInlineRenderHtml, HTML_SOURCE_FALLBACK_CLASS, IFRAME_APPROVED_ATTR } from './htmlSanitize'
 import { calloutDefaultTitle, parseCalloutDecl } from '../shared/calloutSyntax'
+import { resolveCodeLanguage } from '../shared/codeLangs'
 
 /** 渲染环境：行首/行尾 offset 表（lineStarts[i]/lineEnds[i] 为第 i 行界） */
 export interface ReadingRenderEnv {
@@ -48,6 +49,7 @@ export interface ReadingRenderEnv {
 }
 
 export const READING_TABLE_CELL_SOURCE = 'data-vsidian-table-cell-source'
+export const NESTED_MARKDOWN_FENCE_ATTR = 'data-vsidian-nested-markdown-fence'
 
 /** 读取 stock table 已接受的行。和它的 escapedSplit 同口径：紧邻反斜杠
  * 的 | 不切格；注释、块 id 和代码管道已由实际解析输入处理。 */
@@ -142,6 +144,11 @@ function installMermaidFenceRenderer(md: InstanceType<typeof MarkdownIt>): void 
   md.renderer.rules.fence = (tokens, idx, options, env, self) => {
     const token = tokens[idx]!
     if (!isRenderedFenceInfo(token.info ?? '')) {
+      // Nested list/quote fences keep their pre/code, rather than gaining a
+      // reading card. Mark only actual Markdown fence tokens for the mount hook.
+      if (token.level > 0 && resolveCodeLanguage(token.info)?.id === 'markdown') {
+        token.attrSet(NESTED_MARKDOWN_FENCE_ATTR, '')
+      }
       return defaultFence!(tokens, idx, options, env, self)
     }
     // 去掉尾部换行与 live 侧围栏内容口径对齐（缓存键一致）；属性内换行

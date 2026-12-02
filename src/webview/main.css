@@ -2851,6 +2851,10 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
   box-shadow: none;
   padding-left: 0;
   background-color: transparent;
+}
+
+/* 内层 Markdown 示例仍画自己的引用底色；外层 Callout 只接管原引用行视觉。 */
+#app .cm-editor .cm-scroller .vsidian-callout-wrap .vsidian-quote-line.vsidian-callout-quiet:not(.vsidian-code-card-line):not(.callout):where(:not(.vsidian-md-code-quote-line)) {
   background-image: none;
 }
 
@@ -5879,6 +5883,64 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
    （旧版即不分深浅），仅修正本批新增的函数色行 */
 :where(body.vscode-dark.vscode-high-contrast) .tok-function { color: #dcdcaa; }
 
+/* Markdown examples keep their source layout and delimiters. These token
+   rules have the same specificity as the existing snippet-overridable palette. */
+.tok-md-heading-1 { color: var(--vsidian-heading-color-1); font-weight: 600; }
+.tok-md-heading-2 { color: var(--vsidian-heading-color-2); font-weight: 600; }
+.tok-md-heading-3 { color: var(--vsidian-heading-color-3); font-weight: 600; }
+.tok-md-heading-4 { color: var(--vsidian-heading-color-4); font-weight: 600; }
+.tok-md-heading-5 { color: var(--vsidian-heading-color-5); font-weight: 600; }
+.tok-md-heading-6 { color: var(--vsidian-heading-color-6); font-weight: 600; }
+.tok-md-strong { font-weight: 700; }
+.tok-md-emphasis { font-style: italic; }
+.tok-md-strike { text-decoration: line-through; }
+.tok-md-highlight { background-color: var(--vsidian-highlight-background); border-radius: 2px; }
+.tok-md-inline-code {
+  background-color: var(--vsidian-live-code-background,
+    color-mix(in srgb, var(--vscode-editor-foreground, currentColor) 14%, transparent));
+  border-radius: 3px;
+}
+.tok-md-list { color: var(--vscode-descriptionForeground, var(--vscode-editor-foreground)); }
+.tok-md-link { color: var(--vscode-textLink-foreground, var(--vscode-editor-foreground)); }
+.tok-md-rule { color: var(--vsidian-hr-color); }
+
+/* Live paints selections above code backgrounds, including opaque user colors. */
+:where(.cm-editor:has(.cm-selectionLayer) .vsidian-code-selection) :is(.tok-md-highlight, .tok-md-inline-code) {
+  background-color: transparent;
+}
+
+/* The quote tint overlays the existing card or pre base; it changes neither
+   the card's edge nor the row's text origin. */
+:where(#app) .vsidian-md-code-quote-line {
+  --vsidian-md-code-quote-tint: var(--vscode-textBlockQuote-background,
+    color-mix(in srgb, var(--vscode-editor-foreground, currentColor) 9%, transparent));
+  --vsidian-md-code-quote-gradient: linear-gradient(var(--vsidian-md-code-quote-tint), var(--vsidian-md-code-quote-tint));
+  background-image: var(--vsidian-md-code-quote-gradient);
+}
+
+/* 列表内 Callout 直接在同一行绘制外层底色。独立涂层保留其 RGB / 标准色
+   两套底色机制，并把代码内引用色画在文字和选区下面。 */
+#app .cm-editor .cm-scroller .vsidian-quote-line.callout.vsidian-callout-quiet.vsidian-md-code-quote-line {
+  position: relative;
+  isolation: isolate;
+}
+
+#app .cm-editor .cm-scroller .vsidian-quote-line.callout.vsidian-callout-quiet.vsidian-md-code-quote-line::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  inset-inline-start: var(--callout-border-width, 0px);
+  border-radius: inherit;
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--vsidian-md-code-quote-gradient);
+}
+
+:where(#app) .vsidian-md-code-plain-line {
+  display: block;
+  min-height: 1lh;
+}
+
 /* ---- 阅读视图代码块卡片（#84）----
    与 Live 同类名（头部/行号/复制/折叠/徽标/tok 走上文泛化规则）；此处
    补块级外壳：卡片底色与圆角、pre 融入卡片、行结构与收起态。 */
@@ -6024,6 +6086,13 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
 #app .vsidian-view-reading.vsidian-reading-nowrap .vsidian-reading-block.vsidian-reading-code-card > pre {
   white-space: pre;
   overflow-x: auto;
+}
+
+/* 行盒随代码宽度一起滚动，不让引用底色在超过视口的部分中断。 */
+#app .vsidian-view-reading.vsidian-reading-nowrap .vsidian-reading-code-card > pre > code:has(> .vsidian-md-code-quote-line) {
+  display: block;
+  width: max-content;
+  min-width: 100%;
 }
 
 #app .vsidian-view-reading .vsidian-reading-code-card > pre.vsidian-reading-code-scroll-surface {

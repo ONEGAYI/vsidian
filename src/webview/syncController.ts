@@ -97,7 +97,10 @@ import { CODE_CARD_CLASS_NAMES } from './liveCodeCard'
 import { externalSync, builtinEditOrigin, symbolRawInput, addonEditEpoch, LiveEditorInstance, type LiveEditorInstanceDeps } from './liveInstance'
 
 export { externalSync, builtinEditOrigin, symbolRawInput, addonEditEpoch }
-import { decorateReadingCodeCard, isReadingCodeBlock, readingCodeScrollDock, READING_CODE_CARD_CLASS, READING_CODE_NOWRAP_CLASS } from './readingCodeCard'
+import {
+  decorateReadingCodeCard, isReadingCodeBlock, readingCodeScrollDock, refreshNestedMarkdownFences,
+  READING_CODE_CARD_CLASS, READING_CODE_NOWRAP_CLASS,
+} from './readingCodeCard'
 import {
   isHostToWebview,
   type BacklinkItemPayload,
@@ -1544,7 +1547,7 @@ export class WebviewSyncController {
         //（live 侧由 widget 装饰自带；阅读 img 不能有子元素，经 frame 包裹）
         this.decorateImageChromeBlock(el)
         // #84 阅读代码块卡片：挂载即增强（幂等；mermaid 块类不同不命中）
-        for (const code of this.readingCodeBlocksIn(el)) this.decorateReadingCodeCardBlock(code)
+        this.decorateReadingCodesIn(el)
         // frontmatter 折叠：标题栏热区 + chevron（幂等；非 FM 块安全不作为）
         this.decorateReadingFrontmatterBlock(el)
         // #222 嵌入卡片：embed 块升级为引用卡片（占位引用行在此替换；
@@ -11207,6 +11210,14 @@ export class WebviewSyncController {
       : []
   }
 
+  private decorateReadingCodesIn(block: HTMLElement): void {
+    for (const code of this.readingCodeBlocksIn(block)) this.decorateReadingCodeCardBlock(code)
+    if (refreshNestedMarkdownFences(block, this.live?.codeCardHighlightEnabled ?? true) &&
+        this.readingContainer?.contains(block)) {
+      this.readingView?.refreshFindHighlights(block)
+    }
+  }
+
   /** #84 增强单个阅读代码块（挂载钩子与重装饰共用入口） */
   private decorateReadingCodeCardBlock(block: HTMLElement): void {
     if (!isReadingCodeBlock(block)) {
@@ -11265,9 +11276,7 @@ export class WebviewSyncController {
     this.applyReadingCodeWrap()
     this.readingContainer
       ?.querySelectorAll<HTMLElement>(':scope > .vsidian-reading-block')
-      .forEach((el) => {
-        for (const code of this.readingCodeBlocksIn(el)) this.decorateReadingCodeCardBlock(code)
-      })
+      .forEach((el) => this.decorateReadingCodesIn(el))
   }
 
   /** #81/#84 复制出站（Live effect 转发与阅读直连共用） */
@@ -12234,13 +12243,14 @@ export class WebviewSyncController {
     // #389 passive view-state snapshot (also emitted on init/mode changes):
     // inspect mounted token elements, retaining at most 64 viewport observations
     // of 160 characters each. No whole-document parse; the scan is DOM-scoped.
-    const tokenPaint: Array<{ text: string; classes: string; color: string; visible: boolean }> = []
+    const tokenPaint: NonNullable<NonNullable<PaintProbe['code']>['tokenPaint']> = []
     for (const token of tokenElements) {
       if (tokenPaint.length >= 64) break
       const rect = token.getBoundingClientRect()
       if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.top >= window.innerHeight ||
         rect.right <= 0 || rect.left >= window.innerWidth) continue
-      const color = getComputedStyle(token).color
+      const tokenStyle = getComputedStyle(token)
+      const color = tokenStyle.color
       // 折行 token 的整体中心可能落在两行之间；实际命中按各片段判断。
       const hit = Array.from(token.getClientRects()).some(part => part.width > 0 && part.height > 0 &&
         token.contains(document.elementFromPoint(part.left + part.width / 2, part.top + part.height / 2)))
@@ -12251,7 +12261,15 @@ export class WebviewSyncController {
         visible = style.display !== 'none' && style.visibility !== 'hidden' &&
           style.visibility !== 'collapse' && style.opacity !== '0'
       }
-      tokenPaint.push({ text: (token.textContent ?? '').slice(0, 160), classes: token.className, color, visible })
+      tokenPaint.push({
+        text: (token.textContent ?? '').slice(0, 160), classes: token.className, color, visible,
+        ...(token.className.includes('tok-md-') && {
+          markdownStyle: {
+            fontWeight: tokenStyle.fontWeight, fontStyle: tokenStyle.fontStyle,
+            backgroundColor: tokenStyle.backgroundColor,
+          },
+        }),
+      })
     }
     // frontmatter 卡片绘制探针（折叠链路断言）：当前激活视图取卡片行数与
     // 折叠/编辑控件在场数（收起态 rowCount 归零、editCount 归零、collapsed

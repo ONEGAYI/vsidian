@@ -25,7 +25,6 @@ import { java } from '@codemirror/lang-java'
 import { go } from '@codemirror/lang-go'
 import { rust } from '@codemirror/lang-rust'
 import { sql, PostgreSQL, MySQL, SQLite, SQLDialect } from '@codemirror/lang-sql'
-import { markdown } from '@codemirror/lang-markdown'
 import { shell } from '@codemirror/legacy-modes/mode/shell'
 import { powerShell } from '@codemirror/legacy-modes/mode/powershell'
 import { yaml } from '@codemirror/legacy-modes/mode/yaml'
@@ -51,6 +50,7 @@ import { parsePhp, phpPlainParser } from './codeLanguages/php'
 import { graphql } from './codeLanguages/graphql'
 import { makefile } from './codeLanguages/makefile'
 import { spice } from './codeLanguages/spice'
+import { markdownCodeParser, markdownCodeStyles } from './codeLanguages/markdown'
 import { protobuf } from '@codemirror/legacy-modes/mode/protobuf'
 
 /** 超大围栏跳过着色的行数上限（降级纯文本；#85 性能文档记录） */
@@ -64,6 +64,12 @@ export interface CodeTokenRange {
   from: number
   to: number
   cls: string
+}
+
+/** Token and full-row paint, both in code-body coordinates. */
+export interface CodeHighlighting {
+  tokens: readonly CodeTokenRange[]
+  quoteLineStarts: readonly number[]
 }
 
 // legacy-modes 6.5.4 Tcl tokenBase labels ordinary double-quoted text as
@@ -127,7 +133,7 @@ const PARSERS: Readonly<Record<string, Parser>> = {
   // SQLite supports [quoted identifiers]; lang-sql 6.10.0 omits this one
   // quote form. Keep its actual SQLite vocabulary and all other options.
   sqlite: sql({ dialect: SQLDialect.define({ ...SQLite.spec, identifierQuotes: '`"[' }) }).language.parser,
-  markdown: markdown().language.parser,
+  markdown: markdownCodeParser,
   shell: StreamLanguage.define(shell).parser,
   powershell: StreamLanguage.define(powerShell).parser,
   yaml: StreamLanguage.define(yaml).parser,
@@ -177,7 +183,7 @@ export function hasHighlightEngine(languageId: string | null): boolean {
   return languageId !== null && languageId !== 'text' && languageId in PARSERS
 }
 
-const EMPTY_RANGES: readonly CodeTokenRange[] = []
+export const EMPTY_CODE_HIGHLIGHTING: CodeHighlighting = { tokens: [], quoteLineStarts: [] }
 
 const stats = { parserCalls: 0, cacheHits: 0 }
 /** 测试观测面：钉住缓存行为（键入路径不重解析未编辑块） */
@@ -185,26 +191,27 @@ export function getHighlightStats(): Readonly<typeof stats> {
   return { ...stats }
 }
 
-const rangeCache = new Map<string, readonly CodeTokenRange[]>()
+const rangeCache = new Map<string, CodeHighlighting>()
 
 /**
- * 代码体 → tok-* token 区间（code 内相对坐标；空数组 = 无着色）。
+ * 代码体 → tok-* token 区间与 Markdown 引用行首（code 内相对坐标）。
  * 纯文本/未识别/超大围栏返回空；结果按 (languageId, code) LRU 缓存。
  */
-export function highlightCodeRanges(languageId: string | null, code: string): readonly CodeTokenRange[] {
+export function highlightCode(languageId: string | null, code: string, openingIndent = 0): CodeHighlighting {
   if (!hasHighlightEngine(languageId)) {
-    return EMPTY_RANGES
+    return EMPTY_CODE_HIGHLIGHTING
   }
   let lineCount = 1
   for (let i = 0; i < code.length; i++) {
     if (code.charCodeAt(i) === 10) {
       lineCount += 1
       if (lineCount > HIGHLIGHT_MAX_LINES) {
-        return EMPTY_RANGES
+        return EMPTY_CODE_HIGHLIGHTING
       }
     }
   }
-  const key = `${languageId}\u0000${code}`
+  const indent = languageId === 'markdown' ? openingIndent : 0
+  const key = `${languageId}\u0000${indent}\u0000${code}`
   const hit = rangeCache.get(key)
   if (hit) {
     // LRU：命中移到末尾
@@ -214,14 +221,19 @@ export function highlightCodeRanges(languageId: string | null, code: string): re
     return hit
   }
   stats.parserCalls += 1
-  const tree = languageId === 'php' ? parsePhp(code) : PARSERS[languageId!]!.parse(code)
+  const source = indent > 0 ? unindentMarkdownBody(code, indent) : code
+  const tree = languageId === 'php' ? parsePhp(source) : PARSERS[languageId!]!.parse(source)
   const ranges: CodeTokenRange[] = []
   highlightTree(tree, [classHighlighter, functionClassHighlighter], (from, to, cls) => {
     if (to > from) {
       ranges.push({ from, to, cls })
     }
   })
-  rangeCache.set(key, ranges)
+  const plan = languageId === 'markdown'
+    ? markdownCodeStyles(tree, source, ranges)
+    : { tokens: ranges, quoteLineStarts: EMPTY_CODE_HIGHLIGHTING.quoteLineStarts }
+  const highlighting = projectCodeHighlighting(code, source, plan)
+  rangeCache.set(key, highlighting)
   while (rangeCache.size > HIGHLIGHT_CACHE_LIMIT) {
     const oldest = rangeCache.keys().next().value
     if (oldest === undefined) {
@@ -229,7 +241,65 @@ export function highlightCodeRanges(languageId: string | null, code: string): re
     }
     rangeCache.delete(oldest)
   }
-  return ranges
+  return highlighting
+}
+
+export function highlightCodeRanges(languageId: string | null, code: string): readonly CodeTokenRange[] {
+  return highlightCode(languageId, code).tokens
+}
+
+/** Remove the opening indent just for parsing; the displayed source is not changed. */
+function unindentMarkdownBody(raw: string, indent: number): string {
+  return raw.split('\n').map((line) => {
+    let col = 0
+    let cut = 0
+    while (col < indent) {
+      if (line[cut] === ' ') col++
+      else if (line[cut] === '\t') col += 4 - col % 4
+      else break
+      cut++
+    }
+    // A tab crossing the indentation boundary contributes its remaining columns.
+    return ' '.repeat(Math.max(0, col - indent)) + line.slice(cut)
+  }).join('\n')
+}
+
+/** Map a body that changed only in its line prefixes back to its source.
+ * The shared suffix is the real code; leftover Tab columns are virtual. */
+export function projectCodeHighlighting(raw: string, code: string, plan: CodeHighlighting): CodeHighlighting {
+  if (raw === code) return plan
+  const originalLines = raw.split('\n')
+  const parsedLines = code.split('\n')
+  const lineMap: Array<{ original: number; parsed: number; shift: number; floor: number }> = []
+  let original = 0
+  let parsed = 0
+  for (let i = 0; i < parsedLines.length; i++) {
+    const before = originalLines[i]!
+    const after = parsedLines[i]!
+    let suffix = 0
+    while (suffix < before.length && suffix < after.length &&
+      before[before.length - suffix - 1] === after[after.length - suffix - 1]) suffix++
+    lineMap.push({ original, parsed, shift: before.length - after.length, floor: before.length - suffix })
+    original += before.length + 1
+    parsed += after.length + 1
+  }
+  const tokens: CodeTokenRange[] = []
+  let row = 0
+  for (const token of plan.tokens) {
+    for (const seg of splitRangeAtLineBreaks(code, token.from, token.to)) {
+      while (row + 1 < lineMap.length && lineMap[row + 1]!.parsed <= seg.from) row++
+      const { original, parsed, shift, floor } = lineMap[row]!
+      const from = original + Math.max(floor, seg.from - parsed + shift)
+      const to = original + Math.max(floor, seg.to - parsed + shift)
+      if (to > from) tokens.push({ from, to, cls: token.cls })
+    }
+  }
+  row = 0
+  const quoteLineStarts = plan.quoteLineStarts.map((offset) => {
+    while (lineMap[row]!.parsed < offset) row++
+    return lineMap[row]!.original
+  })
+  return { tokens, quoteLineStarts }
 }
 
 /**

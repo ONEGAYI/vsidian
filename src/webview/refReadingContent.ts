@@ -19,7 +19,7 @@ import { prepareHtmlResources, type HtmlResourceBinding, type HtmlResourceSubscr
 import { READING_CLASS_NAMES } from './readingView'
 import { renderGraphicBlockInto } from './graphicRenderers'
 import { scheduleCalloutIconResolve } from './calloutIconMount'
-import { decorateReadingCodeCard, isReadingCodeBlock } from './readingCodeCard'
+import { decorateReadingCodeCard, isReadingCodeBlock, refreshNestedMarkdownFences } from './readingCodeCard'
 import { buildFrontmatterHeaderHtml, escapeHtml } from '../shared/frontmatterTable'
 import { t } from '../shared/i18n'
 import type { HoverPreviewFailReason, WebviewToHost } from '../shared/protocol'
@@ -163,6 +163,7 @@ export function refreshRefCodeHighlight(el: HTMLElement, highlight: boolean): vo
       onFoldToggle: () => undefined,
     })
   }
+  refreshNestedMarkdownFences(el, highlight)
 }
 
 /** #220 笔记属性区施加（幂等；虚拟化重挂载时按 controller.expanded()
