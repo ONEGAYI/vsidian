@@ -116,7 +116,7 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **1.7.0 发行重锚（2026-11-26）**：Vsidian 1.10.0 发行全文嵌入预览。发布提交 `9cb968dae898f9bb09d84f7019a59f69602f5e60` 将宿主 `ADDON_API_VERSION` 升至 1.7.0，并追加一条发行记录。因版本常量受声明校验，从该提交重新生成基线；保留既有接口签名、历史台账和检查规则。
 
-**通用 Markdown 导出转换器候选重锚（2026-12-02）**：功能提交 `f6cdb45b0c0476092689c2d077556b37de30e8a2` 在宿主 `AddonEnableContext` 追加只读 `exportConverters`（1.8.0 草案），并新增 `export-converters` 清单条目、`src/shared/addonExportApi.ts` 公开契约、开发者指南与消费样例。既有成员、语义与发行台账无删减；旧基线（锚 `9cb968d`）可信复验通过，重锚前候选检查 9/10 项通过，仅 `signatures` 如实报告 `AddonEnableContext` 签名文本变化 2 项（`addon-definition` 与 `themes-register` 两个入口共享该接口）。按字节冻结规则从已提交对象 `f6cdb45b0c0476092689c2d077556b37de30e8a2` 显式发射新基线（38 条目 / 7 组 / 8 条发行台账），基线与本说明另笔提交在其后；保持 `ADDON_API_VERSION` 为 `1.7.0`、能力记入 `CHANGELOG-API.md` Unreleased，不修改检查器或发行台账，待下次正式发行时按新增能力提升 API 次版本。
+**通用 Markdown 导出转换器候选重锚（2026-12-02）**：功能提交 `c85b181c01452ed29c5c401700b5d335abb5155e` 在宿主 `AddonEnableContext` 追加只读 `exportConverters`（1.8.0 草案），并新增 `export-converters` 清单条目、`src/shared/addonExportApi.ts` 公开契约、开发者指南与消费样例。既有成员、语义与发行台账无删减；旧基线（锚 `9cb968d`）可信复验通过，重锚前候选检查 9/10 项通过，仅 `signatures` 如实报告 `AddonEnableContext` 签名文本变化 2 项（`addon-definition` 与 `themes-register` 两个入口共享该接口）。按字节冻结规则从已提交并变基至分支可达祖先的对象 `c85b181c01452ed29c5c401700b5d335abb5155e` 显式发射新基线（38 条目 / 7 组 / 8 条发行台账），基线与本说明另笔提交在其后；保持 `ADDON_API_VERSION` 为 `1.7.0`、能力记入 `CHANGELOG-API.md` Unreleased，不修改检查器或发行台账，待下次正式发行时按新增能力提升 API 次版本。
 
 ## CI 接线（代码侧，已交付）
 
