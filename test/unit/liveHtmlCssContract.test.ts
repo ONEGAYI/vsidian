@@ -12,6 +12,17 @@ import { cssRule, readMainCss } from './cssContract'
 
 const css = readMainCss()
 
+it('只在配对容器中消化序列化空白，不改变原生源码显形和独立 pre 的规则', () => {
+  expect(cssRule(css, '#app .cm-content .vsidian-live-html-content[data-vsidian-html-paired]'))
+    .toMatch(/white-space:\s*normal/)
+})
+
+it('原生容器内的 Markdown 围栏跟随编辑器字体，只命中带源锚点的系统子块', () => {
+  const fence = ':where(#app .vsidian-live-html-content .vsidian-reading-code-block[data-vsidian-src-start]) > pre'
+  expect(cssRule(css, fence)).toMatch(/font-family:\s*var\(--vscode-editor-font-family, monospace\)/)
+  expect(cssRule(css, `${fence} > code`)).toMatch(/font-family:\s*inherit/)
+})
+
 describe('Live HTML 宿主绘制规则（live-html-widget 条目）', () => {
   it('宿主块级化 + 定位上下文（display:block + position:relative）', () => {
     const rule = cssRule(css, '#app .cm-editor .cm-content .vsidian-live-html')

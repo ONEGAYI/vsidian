@@ -92,6 +92,12 @@ const A_MARK_BG = 'rgb(222, 0, 111)'
 const EDITED_BLUE = 'rgb(0, 102, 51)'
 
 const { islandHtml } = await buildZhLocaleIsland(root)
+async function mountFixture(page) {
+  await page.setContent(`<html lang="zh-CN"><body>${islandHtml}<div id="app"></div></body></html>`)
+  await page.addStyleTag({ content: 'html, body { margin: 0; height: 100%; } #app { height: 100vh; }' })
+  await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
+  await page.addScriptTag({ path: bundle })
+}
 
 const browser = await chromium.launch({ headless: true,
   channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
@@ -100,10 +106,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 960, height: 700 } })
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
-  await page.setContent(`<html lang="zh-CN"><body>${islandHtml}<div id="app"></div></body></html>`)
-  await page.addStyleTag({ content: 'html, body { margin: 0; height: 100%; } #app { height: 100vh; }' })
-  await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-  await page.addScriptTag({ path: bundle })
+  await mountFixture(page)
 
   // ---- Reading 模式起步（Markdown 标签直中 + 层叠 + 排除面） ----
   await page.evaluate(([a, b, c]) => window.initDocStyleDoc(a, b, c), [A_DOC, B_DOC, C_DOC])
@@ -315,6 +318,77 @@ try {
     assert.notEqual(c, 'rgb(250, 0, 250)', 'B 内部 Live 源码行不被 A 定向规则污染')
   }
   passed += 5
+
+  // A container can hold B in its native DOM without styling B, even by inheritance.
+  const nativeA = [
+    '前言', '', '<style>',
+    '.native-note-shell { color: rgb(211, 13, 91); font-size: 27px; direction: rtl; --parent-only: rgb(211, 13, 91); }',
+    '.native-note-shell .ref-style-target { background: rgb(211, 13, 91) !important; }',
+    '</style>', '',
+    '<details open class="native-note-shell" style="--parent-inline: rgb(211, 13, 91)">',
+    '<summary>嵌入容器</summary>', '', '本篇正文', '', '![[目标B]]', '',
+    '</details>', '', '![[目标B]]',
+  ].join('\n')
+  const nativeB = [
+    '<style>', '.ref-style-target { background: rgb(0, 128, 128) !important; }',
+    '.native-note-shell .ref-style-target { border-top: 2px solid rgb(14, 88, 152); }',
+    ':is(.native-note-shell .ref-style-target) { border-right: 2px solid rgb(14, 88, 152); }',
+    '</style>', '',
+    '<p class="ref-style-target">独立的嵌入正文</p>', '',
+    '<p class="ref-style-variables" style="color: var(--parent-only, rgb(3, 4, 5)); border-left: 2px solid var(--parent-inline, rgb(6, 7, 8))">嵌入变量</p>',
+  ].join('\n')
+  // Independent document session: reusing the earlier B source cache would read its old text.
+  await page.goto('about:blank')
+  await mountFixture(page)
+  await page.evaluate(([a, b, c]) => {
+    window.initDocStyleDoc(a, b, c)
+    window.setDocStyleMode('reading')
+  }, [nativeA, nativeB, C_DOC])
+  const rootReading = '.vsidian-main > .vsidian-view-reading'
+  const nestedEmbed = page.locator(`${rootReading} details.native-note-shell .vsidian-embed-card`)
+  assert.equal(await nestedEmbed.count(), 1, '原生容器里的笔记必须是完整嵌入卡')
+  const nestedTarget = nestedEmbed.locator('.ref-style-target')
+  const siblingTarget = page.locator(`${rootReading} > .vsidian-reading-embed .ref-style-target`)
+  await nestedTarget.waitFor({ state: 'visible', timeout: 4000 })
+  const computed = (locator) => locator.evaluate(el => {
+    const { color, fontSize, backgroundColor, direction, borderTopWidth, borderRightWidth } = getComputedStyle(el)
+    return { color, fontSize, backgroundColor, direction, borderTopWidth, borderRightWidth }
+  })
+  assert.deepEqual(await computed(nestedTarget), await computed(siblingTarget), '卡片与脱离原生容器时的绘制完全一致')
+  assert.equal((await computed(nestedTarget)).backgroundColor, TEAL, 'B 规则生效但 A 的强规则也不能选中 B')
+  assert.equal((await computed(page.locator(`${rootReading} details.native-note-shell > summary`))).color, 'rgb(211, 13, 91)',
+    'A 的继承样式仍然作用于自己的原生容器')
+  const nestedVars = nestedEmbed.locator('.ref-style-variables')
+  assert.deepEqual(await nestedVars.evaluate(el => {
+    const { color, borderLeftColor } = getComputedStyle(el)
+    return [color, borderLeftColor]
+  }), ['rgb(3, 4, 5)', 'rgb(6, 7, 8)'], 'A 的文档 CSS 和行内定义均不得把变量继承进 B')
+  await page.evaluate(() => document.body.style.setProperty('--parent-only', 'rgb(9, 10, 11)'))
+  await page.waitForFunction(sel => {
+    const node = document.querySelector(sel)
+    return node && getComputedStyle(node).color === 'rgb(9, 10, 11)'
+  }, `${rootReading} details.native-note-shell .ref-style-variables`, { timeout: 4000 })
+  await page.evaluate(() => document.body.style.removeProperty('--parent-only'))
+  const embedSummary = page.locator(`${rootReading} details.native-note-shell > summary`)
+  await embedSummary.click()
+  await nestedTarget.waitFor({ state: 'detached', timeout: 4000 })
+  await embedSummary.click()
+  await nestedTarget.waitFor({ state: 'visible', timeout: 4000 })
+  await page.screenshot({ path: artifactPath(root, 'docStyle/native-embed-reading.png') })
+
+  await page.evaluate(() => window.setDocStyleMode('live'))
+  const nativeLiveCard = page.locator('.vsidian-live-html details.native-note-shell .vsidian-embed-card')
+  await nativeLiveCard.locator('.vsidian-embed-card-live .cm-content').waitFor({ state: 'visible', timeout: 4000 })
+  const bLiveTarget = nativeLiveCard.locator('.vsidian-embed-card-live .ref-style-target')
+  const livePaint = await computed(bLiveTarget)
+  assert.equal(livePaint.backgroundColor, TEAL, 'Live 中子文档样式也有独立边界')
+  assert.equal(livePaint.borderTopWidth, '0px', 'Live 子文档的后代选择器不借用外层 HTML')
+  assert.equal(livePaint.borderRightWidth, '0px', '函数里的复杂选择器同样不借用外层 HTML')
+  await bLiveTarget.click()
+  assert.equal(await nativeLiveCard.isVisible(), true, '在卡片内点击编辑 B，不选中 A 的整个 HTML 区间')
+  assert.equal(await page.evaluate(() => document.getSelection()?.toString()),
+    '<p class="ref-style-target">独立的嵌入正文</p>', '卡片内原生块仍选择被引用笔记的源码')
+  passed += 2
 
   assert.deepEqual(errors, [], '无页面错误')
   console.log(`docStyle: ${passed} 组断言通过`)

@@ -17,10 +17,11 @@
 // - 块内容来自 markdown-it 渲染（html:false）+ DOM 纵深净化 + 任务项转换
 //   （checkbox 启用，#9 点击/键盘切换走 syncController 的出站链路）
 // - 类名映射 Obsidian 同款选择器，见 docs/design/obsidian-selector-map.md
-import { splitReadingBlocks, type ReadingBlock } from './readingBlocks'
+import { nativeHtmlSourceAttr, nativeHtmlTextPrefix, splitReadingBlocks, type ReadingBlock } from './readingBlocks'
 import { bindReadingCodeContext } from './readingCodeCard'
 import { applyObsidianDomAlias } from '../shared/obsidianAlias'
 import { convertTaskItems, sanitizeReadingDom } from './readingMarkdown'
+import { htmlBlockRenderHtml } from './htmlSanitize'
 import type { ImageResourceManager } from './imageResource'
 
 /** 稳定类名常量：一期 CSS 契约入口（ADR-0004），风格沿 `vsidian-` 前缀 */
@@ -136,7 +137,72 @@ function blockClassNames(block: ReadingBlock): string[] {
  * 非后代，标记只挂文档自有内容根才能兑现排除语义；系统 chrome——卡壳/
  * 工具栏/gutter——不挂）。
  */
-export function createReadingBlockElement(block: ReadingBlock, text: string, docScope?: string): HTMLElement {
+type MountMarkdownChildren = (host: HTMLElement, blocks: readonly ReadingBlock[], owner: HTMLElement) => void
+const nativeDetailsStarts = new WeakMap<HTMLDetailsElement, number>()
+const nativeMarkdownBlocks = new WeakSet<Element>()
+
+export function nativeDetailsStart(details: HTMLDetailsElement): number | undefined {
+  return nativeDetailsStarts.get(details)
+}
+
+export function markNativeMarkdownBlock(block: HTMLElement): void {
+  nativeMarkdownBlocks.add(block)
+}
+
+export function belongsToNativeMarkdownBlock(el: HTMLElement): boolean {
+  const block = el.closest(`.${READING_CLASS_NAMES.block}`)
+  return block !== null && nativeMarkdownBlocks.has(block)
+}
+
+/** Consume private render-time markers without wrapping or changing the author's DOM. */
+function applyNativeHtmlFolds(root: HTMLElement, body: NonNullable<ReadingBlock['htmlBody']>, slots: HTMLElement[]): void {
+  const attr = nativeHtmlSourceAttr(body.marker)
+  const hidden = body.hiddenStarts
+  const toRemove: Element[] = []
+  const keep = new Set<Element>()
+  const keepParents = (item: Node): void => {
+    for (let parent = item.parentElement; parent && parent !== root && !keep.has(parent); parent = parent.parentElement) {
+      keep.add(parent)
+    }
+  }
+  for (const node of root.querySelectorAll(`[${attr}]`)) {
+    const pos = Number(node.getAttribute(attr))
+    node.removeAttribute(attr)
+    if (node instanceof HTMLDetailsElement) nativeDetailsStarts.set(node, pos)
+    if (hidden?.has(pos)) toRemove.push(node)
+    else if (hidden?.size) keepParents(node)
+  }
+  // A text anchor is temporary text, not a wrapping element; normal HTML parsing
+  // and native child selectors see exactly the same element structure.
+  const prefix = nativeHtmlTextPrefix(body.marker)
+  const pattern = new RegExp(`${prefix}(\\d+)\uE001`, 'g')
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    if (!node.data.includes(prefix)) continue
+    let prior = 0
+    let omit = false
+    let rendered = ''
+    for (const token of node.data.matchAll(pattern)) {
+      if (!omit) rendered += node.data.slice(prior, token.index)
+      prior = token.index + token[0].length
+      omit = hidden?.has(Number(token[1])) === true
+    }
+    if (!omit) rendered += node.data.slice(prior)
+    node.data = rendered
+    if (hidden?.size && rendered.trim() !== '') keepParents(node)
+  }
+  if (toRemove.length === 0) return
+  for (let i = 0; i < slots.length; i++) {
+    if (!hidden!.has(body.blocks[i]!.start)) keepParents(slots[i]!)
+  }
+  // A wrapper may start inside the folded section and also hold the next heading.
+  // Keep that wrapper, but still remove its hidden native children.
+  for (const node of toRemove) if (!keep.has(node)) node.remove()
+}
+
+export function createReadingBlockElement(
+  block: ReadingBlock, text: string, docScope?: string, mountChildren?: MountMarkdownChildren,
+): HTMLElement {
   const el = document.createElement('div')
   el.className = blockClassNames(block).join(' ')
   if (block.htmlAlign !== undefined) el.setAttribute('align', block.htmlAlign)
@@ -145,8 +211,7 @@ export function createReadingBlockElement(block: ReadingBlock, text: string, doc
   if (docScope !== undefined) {
     el.dataset['vsidianDocScope'] = docScope
   }
-  el.innerHTML = block.html
-  sanitizeReadingDom(el)
+  populateReadingBlockContent(el, block, text, mountChildren)
   bindReadingCodeContext(el, text, block.codeContext)
   if (block.kind === 'list') {
     convertTaskItems(el, text)
@@ -157,6 +222,63 @@ export function createReadingBlockElement(block: ReadingBlock, text: string, doc
     el.dataset['vsidianEmbedInner'] = block.embedInner
   }
   return el
+}
+
+/** 原生 HTML 外壳先净化，再填入系统已经解析的 Markdown，避免把源文
+ * 属性和内部源锚点混进同一次净化。Live 配对 widget 同样复用这条路径。 */
+export function populateReadingBlockContent(
+  el: HTMLElement, block: ReadingBlock, text: string, mountChildren?: MountMarkdownChildren,
+): void {
+  el.innerHTML = block.html
+  sanitizeReadingDom(el)
+  if (block.htmlBody) {
+    const { marker, blocks, hiddenStarts } = block.htmlBody
+    const slots = [...el.querySelectorAll<HTMLElement>(`span[id^="${marker}"]`)]
+    if (slots.length !== blocks.length || slots.some((slot, i) => slot.id !== marker + i)) {
+      // 浏览器修复不成型 HTML 时可能挪动或丢弃挂载点；保留原生呈现，
+      // 不把失去挂载点的 Markdown 送到折叠容器外。
+      el.innerHTML = htmlBlockRenderHtml(text.slice(block.start, block.end))
+      sanitizeReadingDom(el)
+      return
+    }
+    applyNativeHtmlFolds(el, block.htmlBody, slots)
+    for (let i = 0; i < blocks.length; i++) {
+      const slot = slots[i]!
+      if (!el.contains(slot)) continue
+      if (mountChildren) {
+        let end = i + 1
+        while (slots[end] && directlyFollowingSlot(slots[end - 1]!, slots[end]!)) end++
+        const host = document.createElement('div')
+        slot.replaceWith(host)
+        for (let j = i + 1; j < end; j++) slots[j]!.remove()
+        mountChildren(host, blocks.slice(i, end), el)
+        i = end - 1
+        continue
+      }
+      if (hiddenStarts?.has(blocks[i]!.start)) {
+        slot.remove()
+        continue
+      }
+      const child = createReadingBlockElement(blocks[i]!, text)
+      // 保留子块的公开样式类；阅读视口只把直属元素计作挂载单元。
+      retainNativeBodyEmbedPlaceholder(child)
+      slot.replaceWith(child)
+    }
+  }
+}
+
+/** 原生容器属于本篇 docScope。占位不跨文档挂载，避免 CSS 作用域泄漏。 */
+export function retainNativeBodyEmbedPlaceholder(child: HTMLElement): void {
+  child.removeAttribute('data-vsidian-embed-inner')
+  for (const embed of child.querySelectorAll('[data-vsidian-embed-inner]')) {
+    embed.removeAttribute('data-vsidian-embed-inner')
+  }
+}
+
+function directlyFollowingSlot(previous: HTMLElement, following: HTMLElement): boolean {
+  let next = previous.nextSibling
+  while (next?.nodeType === Node.TEXT_NODE && next.textContent?.trim() === '') next = next.nextSibling
+  return next === following
 }
 
 /**
@@ -208,7 +330,7 @@ export function prepareReadingImages(
  */
 export function findReadingAnchor(container: HTMLElement): number | null {
   const blocks = Array.from(
-    container.querySelectorAll<HTMLElement>(`.${READING_CLASS_NAMES.block}[data-vsidian-src-start]`),
+    container.querySelectorAll<HTMLElement>(`:scope > .${READING_CLASS_NAMES.block}[data-vsidian-src-start]`),
   )
   if (blocks.length === 0) {
     return null
@@ -229,7 +351,7 @@ export function findReadingAnchor(container: HTMLElement): number | null {
  */
 export function readingAnchorStartFor(container: HTMLElement, offset: number): number | null {
   const blocks = Array.from(
-    container.querySelectorAll<HTMLElement>(`.${READING_CLASS_NAMES.block}[data-vsidian-src-start]`),
+    container.querySelectorAll<HTMLElement>(`:scope > .${READING_CLASS_NAMES.block}[data-vsidian-src-start]`),
   )
   if (blocks.length === 0) {
     return null
@@ -251,7 +373,10 @@ export function readingAnchorStartFor(container: HTMLElement, offset: number): n
 
 /** 块内 li 子锚点：≤ offset 的最大 li start（无 li 返回 null） */
 function listItemAnchorFor(block: HTMLElement, offset: number): number | null {
-  const items = block.querySelectorAll<HTMLElement>('li[data-vsidian-src-start]')
+  const selector = block.classList.contains(READING_CLASS_NAMES.html)
+    ? `:is(li, .${READING_CLASS_NAMES.block})[data-vsidian-src-start]`
+    : 'li[data-vsidian-src-start]'
+  const items = block.querySelectorAll<HTMLElement>(selector)
   let prev: number | null = null
   for (const li of Array.from(items)) {
     const start = Number(li.dataset['vsidianSrcStart'])
@@ -274,10 +399,24 @@ export function scrollReadingToOffset(container: HTMLElement, offset: number): v
 
 /** 按源 start 滚动到对应块（锚点失效时不动作，不抛错） */
 export function scrollReadingToSrcStart(container: HTMLElement, srcStart: number): void {
-  const el = container.querySelector<HTMLElement>(
-    `.${READING_CLASS_NAMES.block}[data-vsidian-src-start="${srcStart}"]`,
-  )
+  const el = readingAnchorElement(container, srcStart)
   if (el) {
     container.scrollTop = el.offsetTop
+  }
+}
+
+/** 导航到原生折叠容器的子锚点时先展开其祖先，再消费真实布局。 */
+export function readingAnchorElement(container: HTMLElement, srcStart: number): HTMLElement | null {
+  const el = container.querySelector<HTMLElement>(
+    `:is(.${READING_CLASS_NAMES.block}, li)[data-vsidian-src-start="${srcStart}"]`,
+  )
+  if (el) revealReadingDetails(el, container)
+  return el
+}
+
+export function revealReadingDetails(el: HTMLElement, container: HTMLElement): void {
+  for (let details: HTMLDetailsElement | null | undefined = el.closest('details'); details && container.contains(details);
+    details = details.parentElement?.closest('details')) {
+    details.open = true
   }
 }

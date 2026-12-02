@@ -197,6 +197,7 @@ import {
 import { disposeHtmlResourcesOf, prepareHtmlResources } from './htmlResourceMount'
 import { installHtmlSubmitGuard, pauseHtmlMedia } from './htmlInteract'
 import { documentStyleRegistry } from './docStyleLoader'
+import { NATIVE_EMBED_SCOPE_ATTR } from '../shared/docStyle'
 import { revealInlineHtmlSourceAtCursor } from './liveInlineHtml'
 // #163 验收反馈：跳转目标高亮（view.locate 通道；半透黄经变量暴露，
 // 用户任意操作后消失）
@@ -1543,7 +1544,7 @@ export class WebviewSyncController {
         //（live 侧由 widget 装饰自带；阅读 img 不能有子元素，经 frame 包裹）
         this.decorateImageChromeBlock(el)
         // #84 阅读代码块卡片：挂载即增强（幂等；mermaid 块类不同不命中）
-        this.decorateReadingCodeCardBlock(el)
+        for (const code of this.readingCodeBlocksIn(el)) this.decorateReadingCodeCardBlock(code)
         // frontmatter 折叠：标题栏热区 + chevron（幂等；非 FM 块安全不作为）
         this.decorateReadingFrontmatterBlock(el)
         // #222 嵌入卡片：embed 块升级为引用卡片（占位引用行在此替换；
@@ -1555,6 +1556,9 @@ export class WebviewSyncController {
         tableLayout.releaseWithin(el)
         stickyHeader.releaseWithin(el)
         horizontalScroll.untrack(el)
+        if (el.classList.contains(READING_CLASS_NAMES.html)) {
+          for (const code of this.readingCodeBlocksIn(el)) horizontalScroll.untrack(code)
+        }
         this.images?.detachWithin(el)
         disposeHtmlResourcesOf(el) // #570：块级资源订阅退订（迟到结果不回写）
         this.embedCards?.unmountBlock(el)
@@ -11186,6 +11190,14 @@ export class WebviewSyncController {
     })
   }
 
+  /** 只承接带可信源锚点的 Markdown 子块，作者的原生 pre 不挂代码卡。 */
+  private readingCodeBlocksIn(block: HTMLElement): HTMLElement[] {
+    if (isReadingCodeBlock(block)) return [block]
+    return block.classList.contains(READING_CLASS_NAMES.html)
+      ? [...block.querySelectorAll<HTMLElement>('.vsidian-reading-code-block[data-vsidian-src-start]')]
+      : []
+  }
+
   /** #84 增强单个阅读代码块（挂载钩子与重装饰共用入口） */
   private decorateReadingCodeCardBlock(block: HTMLElement): void {
     if (!isReadingCodeBlock(block)) {
@@ -11240,7 +11252,9 @@ export class WebviewSyncController {
     this.applyReadingCodeWrap()
     this.readingContainer
       ?.querySelectorAll<HTMLElement>(':scope > .vsidian-reading-block')
-      .forEach((el) => this.decorateReadingCodeCardBlock(el))
+      .forEach((el) => {
+        for (const code of this.readingCodeBlocksIn(el)) this.decorateReadingCodeCardBlock(code)
+      })
   }
 
   /** #81/#84 复制出站（Live effect 转发与阅读直连共用） */
@@ -11881,16 +11895,15 @@ export class WebviewSyncController {
       ? [...htmlScope.querySelectorAll<HTMLMediaElement>('video, audio')]
       : []
     const firstInteractMedia = interactMediaEls[0] ?? null
+    const detailsEls = [...(htmlScope?.querySelectorAll<HTMLDetailsElement>('details') ?? [])]
     const htmlInteractPaint = {
       controls: htmlScope
         ? htmlScope.querySelectorAll('input, select, textarea, button').length
         : 0,
-      detailsTotal: htmlScope
-        ? htmlScope.querySelectorAll('details').length
-        : 0,
-      detailsOpen: htmlScope
-        ? [...htmlScope.querySelectorAll<HTMLDetailsElement>('details')].filter((d) => d.open).length
-        : 0,
+      detailsTotal: detailsEls.length,
+      detailsOpen: detailsEls.filter((d) => d.open).length,
+      detailsBodiesPainted: detailsEls.filter((d) => [...d.children].some((child) =>
+        child instanceof HTMLElement && child.localName !== 'summary' && hitPaintedElement(child))).length,
       mediaTotal: interactMediaEls.length,
       mediaPlaying: interactMediaEls.filter((m) => !m.paused && !m.ended).length,
       mediaPaused: interactMediaEls.filter((m) => m.paused).length,
@@ -11983,6 +11996,8 @@ export class WebviewSyncController {
     // 子块计算色（文档样式命中证据）+ 工具栏排除面基线。直接子块限定：
     // 嵌入卡内段落挂引用键不计入主文档读值
     const docStyleEls = [...document.querySelectorAll<HTMLStyleElement>('style[data-vsidian-doc-style]')]
+    const nativeEmbedParagraph = htmlScope?.querySelector<HTMLElement>(`[${NATIVE_EMBED_SCOPE_ATTR}] p`)
+    const nativeEmbedStyle = nativeEmbedParagraph ? getComputedStyle(nativeEmbedParagraph) : undefined
     const docStyleProbe = docStyleEls.length > 0
       ? {
           scopes: docStyleEls.map((el) => el.getAttribute('data-vsidian-doc-style') ?? ''),
@@ -11996,6 +12011,11 @@ export class WebviewSyncController {
           toolbarColor: this.toolbar
             ? getComputedStyle(this.toolbar).color
             : null,
+          ...(nativeEmbedParagraph && nativeEmbedStyle ? { nativeEmbed: {
+            visible: hitPaintedElement(nativeEmbedParagraph),
+            color: nativeEmbedStyle.color,
+            background: nativeEmbedStyle.backgroundColor,
+          } } : {}),
         }
       : undefined
     // #570（T05）HTML/CSS 资源绘制探针（并入 htmlPaint.resources；docStyleEls

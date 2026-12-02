@@ -40,7 +40,7 @@ import { PdfHoverView, pdfErrorText, type PdfRenderProbe } from './pdfRender'
 import type { AddonMarkdownPreviewProvider, AddonMarkdownPreviewTarget } from '../shared/addonRefViews'
 import { promoteEmbedSlotsInBlock, promotedHostsOf } from './embedSlots'
 import { applyObsidianDomAlias } from '../shared/obsidianAlias'
-import { createReadingContainer, READING_CLASS_NAMES } from './readingView'
+import { belongsToNativeMarkdownBlock, createReadingContainer, READING_CLASS_NAMES } from './readingView'
 import type { ReadingViewStats } from './readingVirtualView'
 import { refErrorText, releaseRefSourceLease } from './refReadingContent'
 import { WIKILINK_CLASS_NAMES } from '../shared/wikilink'
@@ -57,6 +57,7 @@ import {
 import { liveDocStyle, liveHtmlDocScope, liveHtmlResourceSource } from './liveHtml'
 import { hubResourcePort } from './htmlResourceHub'
 import { docScopeKeyOf } from '../shared/docStyle'
+import { mountNativeEmbedStyleBoundary } from './docStyleLoader'
 import { ImageResourceManager, isDirectImageSrc } from './imageResource'
 import { closeFmPopoverForView } from './frontmatterPopover'
 import type { SettingsPayload } from '../shared/settings'
@@ -876,7 +877,8 @@ export class EmbedCardManager {
     cardEl.appendChild(header)
     cardEl.appendChild(scrollEl)
     cardEl.appendChild(stateEl)
-    el.appendChild(cardEl)
+    const nativeStyles = belongsToNativeMarkdownBlock(el) ? mountNativeEmbedStyleBoundary(el) : null
+    ;(nativeStyles?.root ?? el).appendChild(cardEl)
     if (onSelectSource) {
       // 悬停提示（tooltip 规格接管机制：data-tooltip 唯一承载——块级 HTML
       // host 同款惯例，无 cursor 改动不动样式契约）
@@ -939,6 +941,7 @@ export class EmbedCardManager {
       entry.modeOverride = 'reading'
     }
     this.active.set(el, handle)
+    if (nativeStyles) handle.content.onDispose(nativeStyles.dispose)
     this.heightObserver?.observe(cardEl)
     handle.content.onDispose(() => this.heightObserver?.unobserve(cardEl))
     handle.content.onDispose(() => handle.markdownPreview?.stop())

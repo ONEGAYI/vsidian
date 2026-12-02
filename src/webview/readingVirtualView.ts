@@ -25,7 +25,11 @@ import {
   createReadingContainer,
   createReadingBlockElement,
   findReadingAnchor,
+  markNativeMarkdownBlock,
+  nativeDetailsStart,
+  readingAnchorElement,
   readingAnchorStartFor,
+  revealReadingDetails,
 } from './readingView'
 import {
   createHeadingFoldControlButton,
@@ -98,6 +102,26 @@ export interface VirtualReadingViewOptions {
   docScope?: string
 }
 
+export interface NativeMarkdownPane {
+  host: HTMLElement
+  blocks: readonly ReadingBlock[]
+  view?: VirtualReadingView
+}
+
+/** Native details owns visibility; neither editor mode mounts a hidden Markdown window. */
+export function refreshNativeMarkdownPanes(
+  panes: readonly NativeMarkdownPane[], open: (pane: NativeMarkdownPane) => VirtualReadingView,
+): void {
+  for (const pane of panes) {
+    if (!pane.host.isConnected || pane.host.closest('details:not([open])')) {
+      pane.view?.dispose()
+      pane.view = undefined
+    } else if (!pane.view) {
+      pane.view = open(pane)
+    }
+  }
+}
+
 /** 实测块外高：offsetHeight + 上下 margin（jsdom 无计算值时 margin 记 0） */
 function outerHeight(el: HTMLElement): number {
   const style = getComputedStyle(el)
@@ -158,6 +182,8 @@ export class VirtualReadingView {
   /** 当前挂载窗口与元素表（索引 → 元素） */
   private mounted: MountWindow | null = null
   private elements = new Map<number, HTMLElement>()
+  private nativeMarkdownPanes = new Map<HTMLElement, NativeMarkdownPane[]>()
+  private readonly nativeDetailsOpen = new Map<number, boolean>()
   /** #419 实测高度按块 start 保留（keyed by block.start——折叠过滤使可见
    *  序列索引漂移，按索引的实测集会失真；重建时先取实测再回估计。语义
    *  对象于旧 measured 索引集：heights 为实测 ⟺ 本表有记录） */
@@ -246,6 +272,7 @@ export class VirtualReadingView {
     if (opts?.parsedNow !== false) this.parseCount += 1
     this.text = text
     this.allBlocks = opts?.blocks ? [...opts.blocks] : splitReadingBlocks(text)
+    this.nativeDetailsOpen.clear()
     // 新文档：实测缓存按 start 键可能碰撞（不同文档同 start），保守清空
     this.measuredHeights.clear()
     this.rebuildBlocks(false)
@@ -306,6 +333,9 @@ export class VirtualReadingView {
     this.calloutFolds = folds
     if (same) {
       return
+    }
+    for (const panes of this.nativeMarkdownPanes.values()) {
+      for (const pane of panes) pane.view?.setCalloutFoldState(folds)
     }
     if (this.elements.size > 0) {
       for (const [i, el] of this.elements) {
@@ -378,7 +408,25 @@ export class VirtualReadingView {
     if (!effective) {
       return [...all]
     }
-    return all.filter((b) => !rangeFoldHidden(effective, b.start, b.end))
+    const folds = effective
+    return all.flatMap((block) => {
+      if (!block.htmlBody) {
+        return rangeFoldHidden(folds, block.start, block.end) ? [] : [block]
+      }
+      const hiddenStarts = new Set<number>()
+      let hasVisible = false
+      for (const child of block.htmlBody.blocks) {
+        if (rangeFoldHidden(folds, child.start, child.end)) hiddenStarts.add(child.start)
+        else hasVisible = true
+      }
+      for (const start of block.htmlBody.nativeStarts) {
+        if (rangeFoldHidden(folds, start, start + 1)) hiddenStarts.add(start)
+        else hasVisible = true
+      }
+      if (!hasVisible) return []
+      return [{ ...block, htmlBody: { ...block.htmlBody, hiddenStarts },
+        itemAnchors: block.itemAnchors?.filter(anchor => !rangeFoldHidden(folds, anchor, anchor + 1)) }]
+    })
   }
 
   /**
@@ -434,6 +482,7 @@ export class VirtualReadingView {
       this.virtualized = false
       for (const block of this.blocks) {
         const el = createReadingBlockElement(block, this.text, this.hooks.docScope)
+        if (block.htmlBody) this.restoreNativeDetails(el)
         this.decorateFoldControls(el, block)
         // #655（T04）callout 折叠装饰（挂载时消费当前折叠视图，评审修复
         // P2 补齐——此前仅虚拟化路径 mountBlock 消费，无布局回退漏挂）
@@ -461,6 +510,9 @@ export class VirtualReadingView {
   /** 滚动入口（scroll 事件）：rAF 合帧后重算窗口 */
   handleScroll(): void {
     this.onDiagnostic?.('reading.scroll', { top: this.scrollEl.scrollTop })
+    for (const panes of this.nativeMarkdownPanes.values()) {
+      for (const pane of panes) pane.view?.handleScroll()
+    }
     // 外部宿主刚发生滚动时，其 scrollTop 是用户意图；首次窗口实测
     // 的估计修正不应把该值平移。后续独立 RO（如图片晚到）仍会锚定。
     if (this.scrollEl !== this.container) this.skipStabilizeOnce = true
@@ -492,7 +544,10 @@ export class VirtualReadingView {
     // 但还没触底时应保留滚动位置，不应吸附到末尾。
     const atBottom = this.scrollEl.scrollHeight > this.scrollEl.clientHeight &&
       this.scrollEl.scrollTop >= this.scrollEl.scrollHeight - this.scrollEl.clientHeight - 2
-    const next = computeMountWindow(this.heights, scrollTop, viewport, this.bufferPx())
+    const buffer = this.bufferPx()
+    const entirelyOffscreen = this.scrollEl !== this.container &&
+      (scrollTop + viewport + buffer <= 0 || scrollTop - buffer >= this.tops.at(-1)!)
+    const next = entirelyOffscreen ? null : computeMountWindow(this.heights, scrollTop, viewport, buffer)
     const { mount, recycle } = diffWindow(this.mounted, next)
     if (recycle.length > 0) {
       // 先为将回收的块补占位。否则卸载后的同步布局读取会让浏览器将
@@ -516,6 +571,7 @@ export class VirtualReadingView {
     if (windowChanged) {
       this.reorderChildren()
     }
+    this.mountOpenNativeMarkdown()
     const blockHeightsChanged = this.measureAndStabilize(scrollTop, !this.skipStabilizeOnce)
     this.skipStabilizeOnce = false
     const spacersChanged = this.updateSpacers()
@@ -545,6 +601,12 @@ export class VirtualReadingView {
       for (let i = this.mounted.first; i <= this.mounted.last; i++) {
         const el = this.elements.get(i)
         if (el && el.getBoundingClientRect().bottom - cRect.top > 0.5) {
+          for (const pane of this.nativeMarkdownPanes.get(el) ?? []) {
+            const box = pane.host.getBoundingClientRect()
+            if (pane.view && box.top <= cRect.top && box.bottom - cRect.top > 0.5) {
+              return pane.view.currentAnchor() ?? this.blocks[i]!.start
+            }
+          }
           return this.blocks[i]!.start
         }
       }
@@ -584,9 +646,7 @@ export class VirtualReadingView {
   scrollToSrcStart(srcStart: number): void {
     this.locateSnap = null
     if (!this.virtualized) {
-      const el = this.container.querySelector<HTMLElement>(
-        `.${READING_CLASS_NAMES.block}[data-vsidian-src-start="${srcStart}"]`,
-      )
+      const el = readingAnchorElement(this.container, srcStart)
       if (el) {
         this.scrollEl.scrollTop += el.getBoundingClientRect().top - this.scrollEl.getBoundingClientRect().top
       }
@@ -606,24 +666,37 @@ export class VirtualReadingView {
       this.setContentScrollTop(corrected)
       this.updateNow()
     }
+    const root = this.elements.get(idx)
+    const nested = root && this.nativeMarkdownPanes.get(root)?.find(({ blocks }) =>
+      blocks[0]!.start <= srcStart && srcStart <= blocks.at(-1)!.end)
+    if (root && nested) {
+      revealReadingDetails(nested.host, root)
+      this.mountOpenNativeMarkdown()
+      if (nested.view) {
+        nested.view.scrollToSrcStart(srcStart)
+        return
+      }
+    }
     // 终校准：目标块已挂载时按其真实布局位置吸附（消除残余估计误差；
     // 吸附后目标块恰在视口顶，锚点判定稳定命中目标）
-    this.snapToBlockTop(idx)
+    this.snapToBlockTop(idx, srcStart)
     // 异步兜底（#14）：挂载窗口的后续重算（滚动事件/rAF/RO 触发的
     // updateNow）中，实测回填与滚动锚定补偿以模型 tops 为基准——与真实
     // 布局（容器 padding、边距合并）存在系统性残差，可能把同步校准好的
     // 位置再次拖偏且无人纠正（锚点监听随即读取错位视口）。帧+宏任务后
     // 按目标块真实位置再吸附，未命中（仍偏）则再补一轮
     const request = this.locateSnap = { top: this.scrollEl.scrollTop }
-    this.scheduleLocateSnap(idx, 2, request)
+    this.scheduleLocateSnap(idx, srcStart, 2, request)
   }
 
   /** 目标块真实布局位置吸附 scrollTop（返回是否发生了校正） */
-  private snapToBlockTop(idx: number): boolean {
-    const el = this.elements.get(idx)
-    if (!el || this.blocks[idx] === undefined) {
+  private snapToBlockTop(idx: number, srcStart: number): boolean {
+    const root = this.elements.get(idx)
+    const block = this.blocks[idx]
+    if (!root || !block) {
       return false
     }
+    const el = block.htmlBody && srcStart !== block.start ? readingAnchorElement(root, srcStart) ?? root : root
     const box = this.scrollEl.getBoundingClientRect()
     if (box.height <= 0) {
       return false
@@ -640,13 +713,13 @@ export class VirtualReadingView {
   }
 
   /** 定位后的异步吸附：等过滚动事件与 rAF 窗口重算的突发期再校准 */
-  private scheduleLocateSnap(idx: number, rounds: number, request: { top: number }): void {
+  private scheduleLocateSnap(idx: number, srcStart: number, rounds: number, request: { top: number }): void {
     scheduleFrame(() => {
       if (this.currentLocateSnap() !== request) return
       setTimeout(() => {
         if (this.currentLocateSnap() !== request) return
-        if (this.snapToBlockTop(idx) && rounds > 1) {
-          this.scheduleLocateSnap(idx, rounds - 1, request)
+        if (this.snapToBlockTop(idx, srcStart) && rounds > 1) {
+          this.scheduleLocateSnap(idx, srcStart, rounds - 1, request)
         } else if (this.locateSnap === request) {
           this.locateSnap = null
         }
@@ -687,11 +760,22 @@ export class VirtualReadingView {
     for (const el of this.container.querySelectorAll<HTMLElement>(`.${READING_CLASS_NAMES.block}`)) {
       this.paintFindBlock(el)
     }
+    for (const panes of this.nativeMarkdownPanes.values()) {
+      for (const pane of panes) this.refreshPaneFind(pane)
+    }
     this.updateFindSource()
   }
 
   /** 代码卡重绘等局部 DOM 更新后恢复字符标记，不触发全文解析。 */
   refreshFindHighlights(el: HTMLElement): void {
+    for (const panes of this.nativeMarkdownPanes.values()) {
+      for (const pane of panes) {
+        if (pane.view && pane.host.contains(el)) {
+          pane.view.refreshFindHighlights(el)
+          return
+        }
+      }
+    }
     this.paintFindBlock(el)
     this.updateFindSource()
   }
@@ -708,6 +792,12 @@ export class VirtualReadingView {
   private updateFindSource(): void {
     const current = this.findMatches[this.findIndex]
     if (!current || this.findCurrentVisible) { this.findSource.hide(); return }
+    for (const panes of this.nativeMarkdownPanes.values()) {
+      if (panes.some(({ view, blocks }) => view && blocks[0]!.start <= current.from && current.from < blocks.at(-1)!.end)) {
+        this.findSource.hide()
+        return
+      }
+    }
     if (!this.blocks.length) { this.findSource.show(this.container, this.text, this.findMatches, this.findIndex); return }
     const block = this.blocks[blockIndexForOffset(this.blocks, current.from) ?? -1]
     const el = block && this.container.querySelector<HTMLElement>(`.${READING_CLASS_NAMES.block}[data-vsidian-src-start="${block.start}"]`)
@@ -806,7 +896,7 @@ export class VirtualReadingView {
       totalBlocks: this.blocks.length,
       mountedBlocks: this.virtualized
         ? this.elements.size
-        : this.container.querySelectorAll(`.${READING_CLASS_NAMES.block}`).length,
+        : this.container.querySelectorAll(`:scope > .${READING_CLASS_NAMES.block}`).length,
       contentDomCount: this.container.querySelectorAll('*').length,
       parseCount: this.parseCount,
       virtualized: this.virtualized,
@@ -1017,7 +1107,7 @@ export class VirtualReadingView {
     const contentRect = this.container.getBoundingClientRect()
     // 真实布局中 contentRect.top 已随 scrollTop 移动，不能再叠加 scrollTop。
     // jsdom 的两个 rect 均为零时，以宿主 scrollTop 作无几何回退。
-    if (scrollRect.height <= 0 || contentRect.height <= 0) return this.scrollEl.scrollTop
+    if (scrollRect.height <= 0 || (contentRect.width <= 0 && contentRect.height <= 0)) return this.scrollEl.scrollTop
     return scrollRect.top + this.scrollEl.clientTop - contentRect.top
   }
 
@@ -1058,7 +1148,12 @@ export class VirtualReadingView {
 
   private mountBlock(i: number): void {
     const block = this.blocks[i]!
-    const el = createReadingBlockElement(block, this.text, this.hooks.docScope)
+    const el = createReadingBlockElement(block, this.text, this.hooks.docScope, (host, blocks, owner) => {
+      const panes = this.nativeMarkdownPanes.get(owner)
+      if (panes) panes.push({ host, blocks })
+      else this.nativeMarkdownPanes.set(owner, [{ host, blocks }])
+    })
+    if (block.htmlBody) this.restoreNativeDetails(el)
     this.decorateFoldControls(el, block)
     // #655（T04）callout 折叠装饰（挂载时消费当前折叠视图）
     this.decorateCalloutFoldControls(el, block)
@@ -1079,10 +1174,68 @@ export class VirtualReadingView {
     this.paintFindBlock(el)
   }
 
+  private restoreNativeDetails(el: HTMLElement): void {
+    const details = new Map<HTMLDetailsElement, number>()
+    for (const node of el.querySelectorAll('details')) {
+      const start = nativeDetailsStart(node)
+      if (start === undefined) continue
+      const previous = this.nativeDetailsOpen.get(start)
+      if (previous !== undefined && previous !== node.open) node.open = previous
+      details.set(node, start)
+    }
+    if (details.size === 0) return
+    el.addEventListener('toggle', (event) => {
+      if (!(event.target instanceof HTMLDetailsElement) || !this.container.contains(el)) return
+      const start = details.get(event.target)
+      if (start === undefined) return // not a native detail owned by this document/block
+      this.nativeDetailsOpen.set(start, event.target.open)
+      this.scheduleUpdate()
+    }, true)
+  }
+
+  /** 每组相邻 Markdown 子块共用外部滚动口；折叠时不挂载子 DOM。 */
+  private mountOpenNativeMarkdown(): void {
+    for (const panes of this.nativeMarkdownPanes.values()) {
+      refreshNativeMarkdownPanes(panes, (pane) => {
+        const view = new VirtualReadingView(pane.host, {
+          scrollEl: this.scrollEl,
+          bufferPx: this.fixedBufferPx,
+          onBlockMounted: (el, text) => {
+            markNativeMarkdownBlock(el)
+            this.hooks.onBlockMounted?.(el, text)
+          },
+          onBlockUnmounted: this.hooks.onBlockUnmounted,
+          onLayoutChanged: () => this.scheduleUpdate(),
+          onFoldToggle: this.onFoldToggle,
+          onCalloutFoldToggle: this.onCalloutFoldToggle,
+        })
+        view.setFoldState(this.foldSpans, this.foldedKeys, { rebuild: false })
+        view.setCalloutFoldState(this.calloutFolds)
+        view.setDocument(this.text, { blocks: pane.blocks, parsedNow: false })
+        this.refreshPaneFind(pane, view)
+        return view
+      })
+    }
+  }
+
+  private refreshPaneFind(pane: NativeMarkdownPane, view = pane.view): void {
+    if (!view) return
+    const from = pane.blocks[0]!.start
+    const to = pane.blocks.at(-1)!.end
+    const matches = this.findMatches.filter(match => from <= match.from && match.from < to)
+    view.highlightMatches(matches, matches.indexOf(this.findMatches[this.findIndex]!))
+  }
+
+  private releaseNativeMarkdown(el: HTMLElement): void {
+    for (const pane of this.nativeMarkdownPanes.get(el) ?? []) pane.view?.dispose()
+    this.nativeMarkdownPanes.delete(el)
+  }
+
   private unmountBlock(i: number): void {
     const el = this.elements.get(i)
     if (el) {
       // #10：卸载前释放块内图片槽位（src 清空、资源条目回收）
+      this.releaseNativeMarkdown(el)
       this.hooks.onBlockUnmounted?.(el)
       this.observer?.unobserve(el)
       el.remove()
@@ -1095,12 +1248,13 @@ export class VirtualReadingView {
   private releaseAllBlocks(): void {
     if (this.virtualized) {
       for (const el of this.elements.values()) {
+        this.releaseNativeMarkdown(el)
         this.hooks.onBlockUnmounted?.(el)
       }
       return
     }
     for (const el of Array.from(
-      this.container.querySelectorAll<HTMLElement>(`.${READING_CLASS_NAMES.block}`),
+      this.container.querySelectorAll<HTMLElement>(`:scope > .${READING_CLASS_NAMES.block}`),
     )) {
       this.hooks.onBlockUnmounted?.(el)
     }
@@ -1253,14 +1407,15 @@ export class VirtualReadingView {
   }
 
   private updateSpacers(window = this.mounted, onlyGrow = false): boolean {
-    if (window === null) {
+    if (window === null && (this.scrollEl === this.container || this.blocks.length === 0)) {
       return false
     }
+    if (!window && !this.container.contains(this.spacerTop)) this.container.append(this.spacerTop, this.spacerBottom)
     const n = this.heights.length
     const minTop = onlyGrow ? Number.parseFloat(this.spacerTop.style.height) || 0 : 0
     const minBottom = onlyGrow ? Number.parseFloat(this.spacerBottom.style.height) || 0 : 0
-    const topPx = Math.max(minTop, this.tops[window.first] ?? 0)
-    const bottomPx = Math.max(minBottom, (this.tops[n] ?? 0) - (this.tops[window.last + 1] ?? 0))
+    const topPx = Math.max(minTop, this.tops[window?.first ?? 0] ?? 0)
+    const bottomPx = Math.max(minBottom, (this.tops[n] ?? 0) - (this.tops[window ? window.last + 1 : 0] ?? 0))
     // 值未变化时不写 style：避免每帧无效布局失效（RO 反馈循环诱因之一）
     const topValue = `${topPx}px`
     const bottomValue = `${bottomPx}px`

@@ -892,6 +892,7 @@ interface ViewState {
         controls: number
         detailsTotal: number
         detailsOpen: number
+        detailsBodiesPainted: number
         mediaTotal: number
         mediaPlaying: number
         mediaPaused: number
@@ -938,6 +939,7 @@ interface ViewState {
       readingParagraphColor: string | null
       readingHeadingColor: string | null
       toolbarColor: string | null
+      nativeEmbed?: { visible: boolean; color: string; background: string }
     }
     /** #106 分割线绘制：当前激活视图内首个渲染态横线的可见性与计数 */
     hr?: {
@@ -20186,6 +20188,42 @@ export const cases: Array<[string, () => Promise<void>]> = [
     }
   }],
 
+  ['原生容器内嵌入卡的文档样式隔离', async () => {
+    const file = 'paired-html-style-a.md'
+    const child = 'paired-html-style-b.md'
+    const source = [
+      '# 原生容器嵌入',
+      '',
+      '<style>.compat-shell p { background-color: rgb(211, 13, 91) !important; }</style>',
+      '',
+      '<details open class="compat-shell" style="--compat-parent: rgb(211, 13, 91)">',
+      '<summary>原生容器</summary>',
+      '',
+      '![[paired-html-style-b]]',
+      '',
+      '</details>',
+    ].join('\n')
+    await writeFile(nodePath.join(wsDir!, file), source, 'utf8')
+    await writeFile(nodePath.join(wsDir!, child), [
+      '<style>p { background-color: rgb(0, 128, 128) !important; }</style>',
+      '',
+      '<p style="color: var(--compat-parent, rgb(3, 4, 5))">嵌入正文</p>',
+    ].join('\n'), 'utf8')
+    try {
+      await openWithEditor(file)
+      await waitSessionReady(file)
+      await vscode.commands.executeCommand('onegayi.vsidian.mode.toReading', wsUri(file))
+      const state = await waitViewState(file, (v) =>
+        v.viewMode === 'reading' && v.paint?.docStyle?.nativeEmbed?.visible === true, 0, 30000)
+      const paint = state.paint!.docStyle!.nativeEmbed!
+      assert(paint.background === 'rgb(0, 128, 128)', `嵌入保持自己的背景色（实际 ${paint.background}）`)
+      assert(paint.color === 'rgb(3, 4, 5)', `容器的行内变量不继承到嵌入（实际 ${paint.color}）`)
+      assert(await readDisk(file) === source, '装载嵌入不修改主文档')
+    } finally {
+      for (const filename of [file, child]) await rm(nodePath.join(wsDir!, filename), { force: true }).catch(() => undefined)
+    }
+  }],
+
   ['HTML 资源：链接图片与 CSS 的文档归属、失效刷新与释放（#570）', async () => {
     const fileA = 't5-res-570.md'
     const fileB = 't5-sub/t5-b-570.md'
@@ -20315,7 +20353,11 @@ export const cases: Array<[string, () => Promise<void>]> = [
       '# 表单与媒体',
       '',
       '<div id="t6-block">',
-      '  <details id="t6-details" open><summary>已展开</summary><p>折叠正文</p></details>',
+      '  <details id="t6-details" open><summary>已展开</summary>',
+      '',
+      '1. **展开后能看到的 Markdown 正文**',
+      '',
+      '  </details>',
       '  <form action="https://example.com/submit" method="get">',
       '    <input id="t6-text" type="text" value="初始">',
       '    <select id="t6-sel"><option value="a">甲</option><option value="b">乙</option></select>',
@@ -20324,6 +20366,12 @@ export const cases: Array<[string, () => Promise<void>]> = [
       '  <video id="t6-video" src="t6-tone.wav" controls muted autoplay></video>',
       '  <audio id="t6-audio" src="t6-tone.wav" controls></audio>',
       '</div>',
+      '',
+      '<details><summary>收起</summary>',
+      '',
+      '1. **收起时不能看到的 Markdown 正文**',
+      '',
+      '</details>',
       '',
       '尾段。',
     ].join('\n')
@@ -20364,13 +20412,14 @@ export const cases: Array<[string, () => Promise<void>]> = [
         const it = v.paint?.html?.interact
         const r = v.paint?.html?.resources
         return v.viewMode === 'reading' && it !== undefined &&
-          it.controls >= 4 && it.detailsTotal >= 1 && it.detailsOpen >= 1 &&
+          it.controls >= 4 && it.detailsTotal === 2 && it.detailsOpen === 1 &&
+          it.detailsBodiesPainted === 1 &&
           it.mediaTotal >= 2 && it.mediaReadyState !== null && it.mediaReadyState >= 2 &&
           (r?.mediaResolved ?? 0) >= 2
       }, 0, 45000)
       const it = reading.paint!.html!.interact!
       const res = reading.paint!.html!.resources!
-      assert(it.detailsOpen >= 1, `details 展开态经净化保留并呈现（真实 open 属性；实际 ${JSON.stringify(it)}）`)
+      assert(it.detailsBodiesPainted === 1, `仅展开的 details 绘制正文（实际 ${JSON.stringify(it)}）`)
       assert(it.controls >= 4, `表单控件族渲染（input/select/button 等；实际 ${it.controls}）`)
       assert(it.mediaReadyState! >= 2, `媒体取得当前数据（readyState≥2——CSP media-src 放行 cspSource 装载的实证；实际 ${it.mediaReadyState}）`)
       assert(it.mediaError === null, `媒体无错误（不可用格式不得伪装已支持；实际 ${it.mediaError}）`)

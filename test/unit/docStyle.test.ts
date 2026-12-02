@@ -124,51 +124,60 @@ describe('收集器：全文源码顺序与语法上下文排除', () => {
   })
 })
 
+// Both the scope prefix and nested-document exclusion must have zero specificity.
+const nestedBoundary = '[data-vsidian-doc-scope="doc"] [data-vsidian-native-embed]'
+const scope = '[data-vsidian-doc-scope="doc"]'
+const foreign = `[data-vsidian-doc-scope]:not(${scope})`
+const boundaryGuard = `:not(:where(${nestedBoundary}, ${nestedBoundary} *))`
+const contextGuard = `:where(${scope}, ${scope} *, :not(${foreign}, ${foreign} *))${boundaryGuard}`
+const scoped = (selector: string, pseudo = '') =>
+  `:where(${scope}) :is(${selector})${boundaryGuard}${pseudo}`
+
 describe('改写器：:where():is() 零特异性与矩阵', () => {
   const S = 'doc'
 
   it('基础选择器逐类：标签/类/ID/属性/后代/子/相邻', () => {
     expect(rewriteDocumentStyleCss('h1 { color: red }', S))
-      .toBe(`:where([data-vsidian-doc-scope="doc"]) :is(h1) { color: red; }`)
+      .toBe(`${scoped('h1')} { color: red; }`)
     expect(rewriteDocumentStyleCss('.cls { color: red }', S))
-      .toBe(`:where([data-vsidian-doc-scope="doc"]) :is(.cls) { color: red; }`)
+      .toBe(`${scoped('.cls')} { color: red; }`)
     expect(rewriteDocumentStyleCss('#main td { color: red }', S))
-      .toBe(`:where([data-vsidian-doc-scope="doc"]) :is(#main td) { color: red; }`)
+      .toBe(`${scoped(`#main${contextGuard} td`)} { color: red; }`)
     expect(rewriteDocumentStyleCss('.a > .b { color: red }', S))
-      .toBe(`:where([data-vsidian-doc-scope="doc"]) :is(.a > .b) { color: red; }`)
+      .toBe(`${scoped(`.a${contextGuard} > .b`)} { color: red; }`)
     expect(rewriteDocumentStyleCss('.sib + .tgt { color: red }', S))
-      .toBe(`:where([data-vsidian-doc-scope="doc"]) :is(.sib + .tgt) { color: red; }`)
+      .toBe(`${scoped(`.sib${contextGuard} + .tgt`)} { color: red; }`)
   })
 
   it('逗号列表拆项逐项改写', () => {
     expect(rewriteDocumentStyleCss('h1, .cls, #id { color: red }', S))
-      .toBe(`:where([data-vsidian-doc-scope="doc"]) :is(h1), :where([data-vsidian-doc-scope="doc"]) :is(.cls), :where([data-vsidian-doc-scope="doc"]) :is(#id) { color: red; }`)
+      .toBe(`${scoped('h1')}, ${scoped('.cls')}, ${scoped('#id')} { color: red; }`)
   })
 
   it('伪元素拆到 :is() 之外（:is 参数禁伪元素——T01 探针警示）', () => {
     expect(rewriteDocumentStyleCss('.pe::before { content: "x" }', S))
-      .toBe(`:where([data-vsidian-doc-scope="doc"]) :is(.pe)::before { content: "x"; }`)
+      .toBe(`${scoped('.pe', '::before')} { content: "x"; }`)
   })
 
   it('伪类保留在 :is() 内', () => {
     expect(rewriteDocumentStyleCss('a:hover { color: red }', S))
-      .toBe(`:where([data-vsidian-doc-scope="doc"]) :is(a:hover) { color: red; }`)
+      .toBe(`${scoped('a:hover')} { color: red; }`)
   })
 
   it('纯伪元素选择器（::selection）：拆分后主体为 *', () => {
     expect(rewriteDocumentStyleCss('::selection { color: red }', S))
-      .toBe(`:where([data-vsidian-doc-scope="doc"]) :is(*)::selection { color: red; }`)
+      .toBe(`${scoped('*', '::selection')} { color: red; }`)
   })
 
   it(':root/body/html 规则改写后失活（决策点 1：维持失活并文档化）', () => {
     // 改写产物 :where([doc]) :is(:root) —— 标记块不是根元素后代，永不命中
     const out = rewriteDocumentStyleCss(':root { --mark: 1 }', S)
-    expect(out).toBe(`:where([data-vsidian-doc-scope="doc"]) :is(:root) { --mark: 1; }`)
+    expect(out).toBe(`${scoped(':root')} { --mark: 1; }\n:where(${nestedBoundary} > [data-vsidian-native-embed-base]) { --mark: initial; }`)
   })
 
   it('@media 递归下钻改写内层', () => {
     expect(rewriteDocumentStyleCss('@media (min-width: 1px) { p { color: green } }', S))
-      .toBe(`@media (min-width: 1px) {\n:where([data-vsidian-doc-scope="doc"]) :is(p) { color: green; }\n}`)
+      .toBe(`@media (min-width: 1px) {\n${scoped('p')} { color: green; }\n}`)
   })
 
   it('@supports 递归下钻改写内层', () => {
@@ -196,50 +205,50 @@ describe('改写器：:where():is() 零特异性与矩阵', () => {
 
   it('CSS 嵌套 & 后代形态代换（& p → 父规则项 :is(parent) 组合）', () => {
     const out = rewriteDocumentStyleCss('.parent { color: red; & p { color: blue } }', S)
-    expect(out).toContain(`:where([data-vsidian-doc-scope="doc"]) :is(.parent) { color: red;`)
-    expect(out).toContain(`:where([data-vsidian-doc-scope="doc"]) :is(:is(.parent) p) { color: blue;`)
+    expect(out).toContain(`${scoped('.parent')} { color: red;`)
+    expect(out).toContain(`${scoped(`:is(.parent)${contextGuard} p`)} { color: blue;`)
   })
 
   it('CSS 嵌套 &.cls 自身复合形态', () => {
     const out = rewriteDocumentStyleCss('.parent { &.active { color: blue } }', S)
-    expect(out).toContain(`:is(:is(.parent).active) { color: blue;`)
+    expect(out).toContain(`${scoped(':is(.parent).active')} { color: blue;`)
   })
 
   it('CSS 嵌套 & > 子组合器形态', () => {
     const out = rewriteDocumentStyleCss('.parent { & > li { color: blue } }', S)
-    expect(out).toContain(`:is(:is(.parent) > li) { color: blue;`)
+    expect(out).toContain(`${scoped(`:is(.parent)${contextGuard} > li`)} { color: blue;`)
   })
 
   it('CSS 嵌套无 & 隐式后代形态', () => {
     const out = rewriteDocumentStyleCss('.parent { p { color: blue } }', S)
-    expect(out).toContain(`:is(:is(.parent) p) { color: blue;`)
+    expect(out).toContain(`${scoped(`:is(.parent)${contextGuard} p`)} { color: blue;`)
   })
 
   it('多层嵌套递归代换', () => {
     const out = rewriteDocumentStyleCss('.a { .b { .c { color: blue } } }', S)
-    expect(out).toContain(`:is(:is(:is(.a) .b) .c) { color: blue;`)
+    expect(out).toContain(`${scoped(`:is(:is(.a)${contextGuard} .b)${contextGuard} .c`)} { color: blue;`)
   })
 
   it('嵌套内 @media 递归下钻（裸声明归父选择器）', () => {
     const out = rewriteDocumentStyleCss('.a { @media (min-width: 1px) { color: blue } }', S)
     expect(out).toContain('@media (min-width: 1px)')
-    expect(out).toContain(`:where([data-vsidian-doc-scope="doc"]) :is(:is(.a)) { color: blue;`)
+    expect(out).toContain(`${scoped(':is(.a)')} { color: blue;`)
   })
 
   it('父选择器为逗号列表时嵌套逐项展开', () => {
     const out = rewriteDocumentStyleCss('.a, .b { p { color: blue } }', S)
-    expect(out).toContain(':is(:is(.a) p)')
-    expect(out).toContain(':is(:is(.b) p)')
+    expect(out).toContain(scoped(`:is(.a)${contextGuard} p`))
+    expect(out).toContain(scoped(`:is(.b)${contextGuard} p`))
   })
 
   it('父选择器为复杂链（.x .y）时 & 代换整体（:is 包裹保持后代语义）', () => {
     const out = rewriteDocumentStyleCss('.x .y { & p { color: blue } }', S)
-    expect(out).toContain(':is(:is(.x .y) p) { color: blue;')
+    expect(out).toContain(`${scoped(`:is(.x${contextGuard} .y)${contextGuard} p`)} { color: blue;`)
   })
 
   it('嵌套伪元素：&::before 拆分在代换后', () => {
     const out = rewriteDocumentStyleCss('.a { &::before { content: "x" } }', S)
-    expect(out).toContain(':is(:is(.a))::before { content: "x";')
+    expect(out).toContain(`${scoped(':is(.a)', '::before')} { content: "x";`)
   })
 
   it('未知 at-rule 不进隔离改写（CSSOM 原生容错：引擎丢弃或保留均不抛）', () => {
@@ -298,8 +307,8 @@ describe('改写核心直驱（DocStyleRule 数据树，纯逻辑）', () => {
     const lines = out.split('\n')
     expect(lines[0]).toBe('@font-face { font-family: X }')
     expect(lines[1]).toBe('@media (min-width: 1px) {')
-    expect(lines[2]).toBe(':where([data-vsidian-doc-scope="doc"]) :is(p) { color: green }')
-    expect(lines[4]).toBe(':where([data-vsidian-doc-scope="doc"]) :is(.a) { color: red }')
-    expect(lines[5]).toBe(':where([data-vsidian-doc-scope="doc"]) :is(:is(.a) .b) { color: blue }')
+    expect(lines[2]).toBe(`${scoped('p')} { color: green }`)
+    expect(lines[4]).toBe(`${scoped('.a')} { color: red }`)
+    expect(lines[5]).toBe(`${scoped(`:is(.a)${contextGuard} .b`)} { color: blue }`)
   })
 })

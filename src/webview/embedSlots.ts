@@ -317,6 +317,7 @@ export function promoteEmbedSlotsInBlock(
  * 其内容挂载的生命周期释放，不由本块重复卸载）。
  */
 export function promotedHostsOf(blockEl: HTMLElement): HTMLElement[] {
+  const ownCard = blockEl.closest('.vsidian-embed-card')
   return Array.from(blockEl.querySelectorAll<HTMLElement>('[data-vsidian-embed-promoted]'))
-    .filter((host) => host.closest('.vsidian-embed-card') === null)
+    .filter((host) => host.closest('.vsidian-embed-card') === ownCard)
 }
