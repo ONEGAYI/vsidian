@@ -6,6 +6,8 @@
 // - dash-fill：键入 ^ 后在光标处插入 - ——atomic，无组
 // - space-fill：键入 ^ 后在光标处插入空格 ——独占组 fill，joinPrevious
 //  （演示非原子修饰随上次原子操作撤回——Q29 撤销粒度验收载体）
+//   与 Easy Typing 联测时，空反引号对下的触发场景改写上一行标题，
+//   以独立的非原子修饰验证连续键入不丢失。
 // - tilde-fill：键入 ^ 后在光标处插入 ~ ——同独占组 fill，atomic
 // - locale-name：多语言 name 形态（#464）——恒不修饰（返回 null 且不经
 //   wrapReporter 上报），仅钉住多语言行为名在目录/设置页的端到端呈现；
@@ -66,6 +68,14 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
       changes: [{ offset: pos, length: 0, text: fill }],
       selection: { anchor: pos + 1, head: pos + 1 },
     }
+  }
+
+  const spaceAfterCaret = planFill(' ')
+  const planJoin = (ctx: AddonInputContext): AddonBehaviorInputPlan | null => {
+    if (ctx.inputText === '·' && ctx.snapshot.text === '# title\n``') {
+      return { changes: [{ offset: '# title'.length, length: 0, text: '!' }] }
+    }
+    return spaceAfterCaret(ctx)
   }
 
   /** #595 半角化计划：IME 定稿 '【' 替换选区时，把已落地的定稿字符改写为
@@ -157,7 +167,7 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
     { id: 'dash-fill', name: '短划填充', description: '键入 ^ 后插入短划', examples: ['^-^'], plan: planFill('-') },
     {
       id: 'space-fill', name: '空格整理', exclusiveGroup: 'fill', history: 'joinPrevious',
-      description: '键入 ^ 后插入空格', plan: planFill(' '),
+      description: '键入 ^ 后插入空格', plan: planJoin,
     },
     {
       id: 'tilde-fill', name: '波浪填充', exclusiveGroup: 'fill',

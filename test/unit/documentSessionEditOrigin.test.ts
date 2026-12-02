@@ -409,9 +409,12 @@ describe('T06 数组 origin 与业务闸门', () => {
     expect(isWebviewToHost(badArr)).toBe(false)
   })
 
-  it('合并笔归属：origin 为组首、joined 携带并入来源；editOriginAtVersion 返回组首', async () => {
+  it('合法合并笔由本笔 atomic 建组，不依赖已有历史，并保留所有来源', async () => {
     const attributed: AttributionRecord[] = []
-    const s = setup('abc\n', { onEditAttributed: (r) => attributed.push(r) })
+    const s = setup('abc\n', {
+      onEditAttributed: (r) => attributed.push(r),
+      onOriginGate: (origin) => origin.undo === 'atomic', // 独立 joinPrevious 在空历史时不合法
+    })
     await ready(s)
     const head = { addonId: 'pub.addon', opId: 'op-a', undo: 'atomic' as const }
     const joined = { addonId: 'pub.addon', opId: 'op-b', undo: 'joinPrevious' as const }

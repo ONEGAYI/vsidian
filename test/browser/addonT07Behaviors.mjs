@@ -223,7 +223,9 @@ try {
   ids = events.filter((e) => e.kind === 'behavior').map((e) => e.id)
   assert.ok(ids.includes('tilde-fill') && ids.includes('dash-fill') && !ids.includes('space-fill'), `调序后 tilde 与 dash 应共同运行、space 被组内跳过：${JSON.stringify(ids)}`)
   // 调序后 tilde/dash 均 atomic：三次 Ctrl+Z 逐笔回退
-  await undo(); await undo(); await undo()
+  await undo(); await waitText('word^~')
+  await undo(); await waitText('word^')
+  await undo()
   await waitText(T0)
   console.log('[PASS] 调序即时生效（tilde 前置与组外 dash 共同运行、space 跳过；atomic 逐笔回退）')
 
@@ -241,6 +243,8 @@ try {
   await waitText('word^~')
   events = await collectEvents()
   assert.ok(!events.some((e) => e.kind === 'behavior' && e.id === 'dash-fill'), `停用的 dash 不应被调用：${JSON.stringify(events)}`)
+  await undo()
+  await waitText('word^')
   await undo()
   await waitText(T0)
   // 恢复默认（管理面幂等写回）并验证默认链回归

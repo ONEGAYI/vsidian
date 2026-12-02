@@ -224,6 +224,35 @@ describe('外部回流补完（F2/F3/F4）', () => {
     expect(h.coord.lost).toBe(false)
   })
 
+  it('合并笔撤销、重做只作用于该组，不跨到相邻原子组或用户输入', async () => {
+    const h = harness({ version: 0 })
+    h.attribute(2, ORIGIN_A, [ORIGIN_B])
+    h.attribute(3, ORIGIN_C)
+    for (let v = 1; v <= 3; v++) forward(h, v)
+    backflow(h, 4, 'undo') // C 不能连带撤 A+B
+    await settle()
+    backflow(h, 5, 'undo') // A+B 已一笔撤完，不能连带撤用户输入
+    await settle()
+    backflow(h, 6, 'redo') // A+B 不能连带重做 C
+    await settle()
+    expect(h.runHistorySteps).not.toHaveBeenCalled()
+    expect(h.coord.observe().applied).toBe(2)
+    expect(h.coord.lost).toBe(false)
+  })
+
+  it('排队期间原生撤销已走完整组，不再补撤下一笔', async () => {
+    const h = harness({ version: 0 })
+    h.attribute(2, ORIGIN_A)
+    h.attribute(3, ORIGIN_B)
+    for (let v = 1; v <= 3; v++) forward(h, v)
+    backflow(h, 4, 'undo')
+    backflow(h, 5, 'undo')
+    await settle()
+    expect(h.runHistorySteps).not.toHaveBeenCalled()
+    expect(h.coord.observe().applied).toBe(1)
+    expect(h.coord.lost).toBe(false)
+  })
+
   it('连续非原子同组：外部撤组尾后补完余下全部（B1+B2+B3 各自成条）', async () => {
     const h = harness({ version: 0 })
     h.attribute(1, ORIGIN_A)

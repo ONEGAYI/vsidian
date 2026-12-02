@@ -14,7 +14,7 @@
 //   不发生任何提交（不能把 onChanged 变成第二写入口）。
 // - 回调异常不断链（记日志继续）；拒绝（stale-snapshot 等）不断链；
 //   快照不可得（实例销毁）终止整链。
-// - 链在途时新输入不重入（计数器可观察）。
+// - 执行中的行为链不重入；原子修饰在本地生效后不等回执，命中的 joinPrevious 保留确认顺序。
 import { describe, expect, it, vi } from 'vitest'
 import { AddonBehaviorRuntime } from '../../src/webview/addonBehaviors'
 import type {
@@ -31,6 +31,7 @@ interface RuntimeHarness {
   submits: Array<{ addonId: string; opId: string; request: AddonApplyEditsRequest }>
   /** 推进文档状态（模拟前序修饰落地） */
   advanceTo: (text: string) => void
+  setCursor: (head: number) => void
   /** 覆盖 docUriOf 端口返回（#407：模拟实例不在注册表） */
   setDocUri: (uri: string | undefined) => void
   rejectNext: (reason: 'stale-snapshot' | 'conflict' | 'suspended' | 'view-disposed' | 'read-only') => void
@@ -39,36 +40,45 @@ interface RuntimeHarness {
   faults: Array<{ addonId: string; stage: string; detail: string }>
 }
 
-function createHarness(initialText = 'x'): RuntimeHarness {
+function createHarness(
+  initialText = 'x', confirm: (result: AddonApplyEditsResult) => Promise<AddonApplyEditsResult> = async (result) => result,
+): RuntimeHarness {
   const snapshots: Array<{ text: string; revision: number }> = []
   const submits: RuntimeHarness['submits'] = []
   const logs: string[] = []
   const faults: RuntimeHarness['faults'] = []
   let text = initialText
   let revision = 1
+  let cursor: number | undefined
   let docUri: string | undefined = 'file:///vault/note.md'
   let nextRejection: AddonApplyEditsResult | null = null
   const opSeq: Record<string, number> = {}
   const harness: RuntimeHarness = {
     runtime: new AddonBehaviorRuntime({
       snapshotOf: (): AddonSnapshotResult => {
-        const snapshot = { text, selections: [{ anchor: text.length, head: text.length }], version: 3, revision }
+        const head = cursor ?? text.length
+        const snapshot = { text, selections: [{ anchor: head, head }], version: 3, revision }
         snapshots.push(snapshot)
         return { ok: true, snapshot }
       },
       docUriOf: () => docUri,
-      applyEdit: (addonId, opId, _instanceId, request) => {
+      submitEdit: (addonId, opId, _instanceId, request) => {
         submits.push({ addonId, opId, request })
         if (nextRejection !== null) {
           const rejection = nextRejection
           nextRejection = null
-          return Promise.resolve(rejection)
+          return { receipt: Promise.resolve(rejection), needsHistoryAck: false }
         }
         // 模拟提交落地：按第一笔变更重写文本并推进修订
-        const first = request.changes[0]!
-        text = text.slice(0, first.offset) + first.text + text.slice(first.offset + first.length)
-        revision += 1
-        return Promise.resolve({ ok: true, credential: { opId, version: 3 } })
+        const first = request.changes[0]
+        if (first) {
+          text = text.slice(0, first.offset) + first.text + text.slice(first.offset + first.length)
+          revision += 1
+        }
+        return {
+          receipt: confirm({ ok: true, credential: { opId, version: 3 } }),
+          needsHistoryAck: request.history === 'joinPrevious' && first !== undefined,
+        }
       },
       log: (stage, addonId, detail) => logs.push(`${stage}:${addonId}:${detail}`),
       reportFault: (addonId, stage, detail) => {
@@ -81,6 +91,7 @@ function createHarness(initialText = 'x'): RuntimeHarness {
       text = next
       revision += 1
     },
+    setCursor: (head) => { cursor = head },
     setDocUri: (uri) => {
       docUri = uri
     },
@@ -173,7 +184,6 @@ describe('T07 链执行：组合语义与前序结果', () => {
   })
 
   it('快照不可得（实例销毁）终止整链', async () => {
-    const h = createHarness('word')
     let broken = false
     let applyCalls = 0
     const runtime = new AddonBehaviorRuntime({
@@ -181,53 +191,174 @@ describe('T07 链执行：组合语义与前序结果', () => {
         ok: true, snapshot: { text: 'word', selections: [], version: 1, revision: 1 },
       }),
       docUriOf: () => 'file:///vault/note.md',
-      applyEdit: (_a, opId) => {
+      submitEdit: (_a, opId) => {
         applyCalls++
-        return Promise.resolve({ ok: true, credential: { opId, version: 1 } })
+        return { receipt: Promise.resolve({ ok: true, credential: { opId, version: 1 } }), needsHistoryAck: true }
       },
       log: () => {},
     })
     runtime.bindOpIdAllocator('pub.a', () => 'g1-op1')
-    runtime.register('pub.a', 1, registration({ id: 'a1', name: 'A1', onInput: () => plan('1') }))
+    runtime.register('pub.a', 1, registration({ id: 'a1', name: 'A1', history: 'joinPrevious', onInput: () => plan('1') }))
     runtime.register('pub.a', 1, registration({ id: 'a2', name: 'A2', onInput: () => plan('2') }))
     const driven = runtime.driveInput('main', { userEvent: 'input.type', inputText: 'k' })
     broken = true
     await driven
-    // 首行为已提交（销毁标志在其 await 之后生效不回滚），第二行为因快照
-    // 不可得不再执行
+    // 首行为等合并撤销回执时视图销毁，第二行为不能读取快照或提交。
     expect(applyCalls).toBe(1)
-    expect(h.submits.length).toBe(0)
   })
 
-  it('链在途时新输入不重入（跳过计数）', async () => {
-    // 提交端口延迟结算：制造「提交在途」窗口（行为回调是同步契约，链的
-    // 异步窗口来自 applyEdits 的宿主往返）
-    let releaseSubmit: (() => void) | undefined
-    let opSeq = 0
-    let submitted = 0
-    const slowRuntime = new AddonBehaviorRuntime({
-      snapshotOf: () => ({
-        ok: true,
-        snapshot: { text: 'word', selections: [], version: 1, revision: 1 },
-      }),
+  it('同步评估期间不重入', async () => {
+    const h = createHarness('word')
+    h.runtime.register('pub.a', 1, registration({
+      id: 'mark', name: '标记', onInput: ({ inputText }) => {
+        if (inputText === 'k') void h.runtime.driveInput('main', { userEvent: 'input.type', inputText: 'j' })
+        return plan('?')
+      },
+    }))
+    await h.runtime.driveInput('main', { userEvent: 'input.type', inputText: 'k' })
+    expect(h.runtime.stats().counters.drivesSkippedWhileRunning).toBe(1)
+    expect(h.submits).toHaveLength(1)
+  })
+
+  it.each([
+    { name: '仅同组', otherHistory: undefined, userEvent: 'input.type' },
+    { name: '后置不匹配的独立原子行为', otherHistory: 'atomic', userEvent: 'input.type' },
+    { name: '后置不匹配的合并行为（IME 定稿）', otherHistory: 'joinPrevious', userEvent: 'input.type.compose' },
+  ] as const)('$name：上一笔修饰已生效时，下一次输入不等待写回', async ({ otherHistory, userEvent }) => {
+    let text = '··'
+    let revision = 1
+    let head = 2
+    const acknowledgements: Array<() => void> = []
+    const runtime = new AddonBehaviorRuntime({
       docUriOf: () => 'file:///vault/note.md',
-      applyEdit: (_addonId, opId) => new Promise<{ ok: true; credential: { opId: string; version: number } }>((resolve) => {
-        releaseSubmit = () => resolve({ ok: true, credential: { opId, version: 1 } })
-      }),
+      snapshotOf: () => ({ ok: true, snapshot: { text, selections: [{ anchor: head, head }], version: 1, revision } }),
+      submitEdit: (_addonId, opId, _instanceId, request) => {
+        expect(request.revision).toBe(revision)
+        const change = request.changes[0]!
+        text = text.slice(0, change.offset) + change.text + text.slice(change.offset + change.length)
+        revision++
+        if (request.selection && !Array.isArray(request.selection)) head = request.selection.head
+        // 生产端口先同步派发本地事务，Promise 等的是这笔修饰的宿主回执。
+        const receipt = new Promise<AddonApplyEditsResult>((resolve) => {
+          acknowledgements.push(() => resolve({ ok: true, credential: { opId, version: 2 } }))
+        })
+        return { receipt, needsHistoryAck: request.history === 'joinPrevious' }
+      },
       log: () => {},
     })
-    slowRuntime.bindOpIdAllocator('pub.a', () => `g1-op${++opSeq}`)
-    slowRuntime.register('pub.a', 1, registration({
-      id: 'slow', name: '慢', onInput: () => { submitted++; return plan('?') },
+    let opSeq = 0
+    let fallbackCalls = 0
+    const otherInputs: string[] = []
+    runtime.bindOpIdAllocator('pub.a', () => `g1-op${++opSeq}`)
+    runtime.register('pub.a', 1, registration({
+      id: 'convert', name: '转换', exclusiveGroup: 'rules',
+      onInput: ({ inputText, snapshot }) => {
+        if (inputText !== '·') return null
+        if (snapshot.text === '··') return { ...plan('``', 0, 2), selection: { anchor: 1, head: 1 } }
+        if (snapshot.text === '`·`') return { ...plan('```\n```', 0, 3), selection: { anchor: 3, head: 3 } }
+        return null
+      },
     }))
-    const first = slowRuntime.driveInput('main', { userEvent: 'input.type', inputText: 'k' })
-    await vi.waitFor(() => expect(releaseSubmit).toBeDefined())
-    const second = slowRuntime.driveInput('main', { userEvent: 'input.type', inputText: 'j' })
-    await second
-    releaseSubmit!()
-    await first
-    expect(slowRuntime.stats().counters.drivesSkippedWhileRunning).toBe(1)
-    expect(submitted).toBe(1)
+    runtime.register('pub.a', 1, registration({
+      id: 'fallback', name: '后备规则', exclusiveGroup: 'rules',
+      onInput: () => { fallbackCalls++; return null },
+    }))
+    if (otherHistory !== undefined) {
+      runtime.register('pub.b', 1, registration({
+        id: 'fill-after-caret', name: '脱字符后填充', history: otherHistory,
+        onInput: ({ inputText }) => { otherInputs.push(inputText); return inputText === '^' ? plan('-') : null },
+      }))
+    }
+
+    const inline = runtime.driveInput('main', { userEvent: 'input.type', inputText: '·' })
+    expect(text).toBe('``')
+    text = text.slice(0, head) + '·' + text.slice(head)
+    revision++
+    head++
+    const block = runtime.driveInput('main', { userEvent, inputText: '·' })
+    try {
+      expect(text).toBe('```\n```')
+      expect(head).toBe(3)
+      expect(fallbackCalls).toBe(0)
+      expect(otherInputs).toEqual(otherHistory === undefined ? [] : ['·', '·'])
+      expect(runtime.stats().counters.drivesSkippedWhileRunning).toBe(0)
+    } finally {
+      for (const ack of acknowledgements) ack()
+      await Promise.all([inline, block])
+    }
+  })
+
+  it.each(['同组件', '跨组件'] as const)('同一次输入有原子前项时，%s的实际并组不挡下一键', async (scope) => {
+    const receipts: Array<() => void> = []
+    const h = createHarness('# title\n··', (result) => new Promise((resolve) => { receipts.push(() => resolve(result)) }))
+    h.runtime.register('pub.a', 1, registration({
+      id: 'convert', name: '转换',
+      onInput: ({ inputText, snapshot }) => {
+        if (inputText !== '·') return null
+        if (snapshot.text === '# title\n··') return plan('``', 8, 2)
+        if (snapshot.text === '# title!\n`·`') return plan('```\n```', 9, 3)
+        return null
+      },
+    }))
+    h.runtime.register(scope === '同组件' ? 'pub.a' : 'pub.b', 1, registration({
+      id: 'title', name: '并组修改上一行', history: 'joinPrevious',
+      onInput: ({ snapshot }) => snapshot.text === '# title\n``' ? plan('!', 7) : null,
+    }))
+    const inline = h.runtime.driveInput('main', { userEvent: 'input.type', inputText: '·' })
+    const titleWasUpdated = h.submits.length === 2
+    h.advanceTo(titleWasUpdated ? '# title!\n`·`' : '# title\n`·`')
+    const block = h.runtime.driveInput('main', { userEvent: 'input.type.compose', inputText: '·' })
+    try {
+      expect(h.submits.map((s) => s.request.changes[0]!.text)).toEqual(['``', '!', '```\n```'])
+      expect(h.submits[1]!.request.history).toBe('joinPrevious')
+      expect(h.runtime.stats().counters.drivesSkippedWhileRunning).toBe(0)
+    } finally {
+      for (const ack of receipts) ack()
+      await Promise.all([inline, block])
+    }
+  })
+
+  it('无本次原子文本前项的 joinPrevious，确认前不运行后续行为', async () => {
+    const receipts: Array<() => void> = []
+    const h = createHarness('word', (result) => new Promise((resolve) => { receipts.push(() => resolve(result)) }))
+    const after: string[] = []
+    h.runtime.register('pub.a', 1, registration({ id: 'cursor', name: '只改选区', onInput: () => ({ changes: [] }) }))
+    h.runtime.register('pub.a', 1, registration({
+      id: 'join', name: '并组', history: 'joinPrevious', onInput: () => plan(' ', 4),
+    }))
+    h.runtime.register('pub.a', 1, registration({
+      id: 'read', name: '后继', onInput: ({ snapshot }) => { after.push(snapshot.text); return null },
+    }))
+    const running = h.runtime.driveInput('main', { userEvent: 'input.type', inputText: '^' })
+    expect(h.submits).toHaveLength(1)
+    expect(after).toEqual([])
+    receipts[0]!()
+    await vi.waitFor(() => expect(h.submits).toHaveLength(2))
+    expect(after).toEqual([])
+    receipts[1]!()
+    await running
+    expect(after).toEqual(['word '])
+  })
+
+  it.each([
+    ['移动光标', (h: RuntimeHarness) => h.setCursor(0)],
+    ['文档变化', (h: RuntimeHarness) => h.advanceTo('word-new')],
+    ['停用行为', (h: RuntimeHarness) => h.runtime.applyHostState({ version: 1, order: [], disabled: ['pub.a#join'] })],
+  ] as const)('等待并组期间%s，不提交已经失效的计划', async (_name, invalidate) => {
+    let confirmFirst!: () => void
+    const h = createHarness('word', (result) => h.submits.length === 1
+      ? new Promise((resolve) => { confirmFirst = () => resolve(result) })
+      : Promise.resolve(result))
+    h.runtime.register('pub.a', 1, registration({ id: 'cursor', name: '只改选区', onInput: () => ({ changes: [] }) }))
+    const join = vi.fn(() => plan(' ', 4))
+    h.runtime.register('pub.a', 1, registration({ id: 'join', name: '已评估的并组', history: 'joinPrevious', onInput: join }))
+
+    const running = h.runtime.driveInput('main', { userEvent: 'input.type', inputText: '^' })
+    expect(join).toHaveBeenCalledTimes(1)
+    invalidate(h)
+    confirmFirst()
+    await running
+    expect(h.submits).toHaveLength(1)
   })
 })
 
@@ -401,7 +532,7 @@ describe('T08 注册表全量对账上报', () => {
     const reports: Array<{ addonId: string; generation: number; behaviors: unknown[] }> = []
     const runtime = new AddonBehaviorRuntime({
       snapshotOf: (): AddonSnapshotResult => ({ ok: false, reason: 'view-disposed' }),
-      applyEdit: () => Promise.resolve({ ok: false, reason: 'read-only' } as AddonApplyEditsResult),
+      submitEdit: () => ({ receipt: Promise.resolve({ ok: false, reason: 'read-only' }), needsHistoryAck: false }),
       log: () => {},
       report: (payload) => reports.push({ ...payload, behaviors: [...payload.behaviors] }),
       docUriOf: () => 'file:///vault/note.md',
@@ -449,7 +580,7 @@ describe('T08 注册表全量对账上报', () => {
   it('未注入 report 口（可选）时静默不报——旧装配不受影响', () => {
     const runtime = new AddonBehaviorRuntime({
       snapshotOf: (): AddonSnapshotResult => ({ ok: false, reason: 'view-disposed' }),
-      applyEdit: () => Promise.resolve({ ok: false, reason: 'read-only' } as AddonApplyEditsResult),
+      submitEdit: () => ({ receipt: Promise.resolve({ ok: false, reason: 'read-only' }), needsHistoryAck: false }),
       log: () => {},
       docUriOf: () => 'file:///vault/note.md',
     })
@@ -492,7 +623,7 @@ describe('T12 行为回调异常升级为全组件故障', () => {
   it('未注入 reportFault 口（可选）时异常仅留痕不升级——旧装配不受影响', async () => {
     const runtime = new AddonBehaviorRuntime({
       snapshotOf: (): AddonSnapshotResult => ({ ok: false, reason: 'view-disposed' }),
-      applyEdit: () => Promise.resolve({ ok: false, reason: 'read-only' } as AddonApplyEditsResult),
+      submitEdit: () => ({ receipt: Promise.resolve({ ok: false, reason: 'read-only' }), needsHistoryAck: false }),
       log: () => {},
       docUriOf: () => 'file:///vault/note.md',
     })
