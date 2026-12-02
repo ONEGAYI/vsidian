@@ -1004,6 +1004,8 @@ interface ViewState {
       /** #389 真实 token 文字绘制样本（有界；颜色与命中可见性独立断言） */
       tokenPaint?: Array<{ text: string; classes: string; color: string; visible: boolean }>
       readingScrollbarAtBottom?: boolean
+      readingScrollbarAtCodeBottom?: boolean
+      readingScrollbarAtContainerBottom?: boolean
       /** 全部头部语言标签序列（DOM 顺序；渲染型围栏的 Mermaid 标签断言） */
       labels?: string[]
     }
@@ -5803,6 +5805,34 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(doc.getText() === indentedText, '缩进写回后权威文本同步')
   }],
 
+  ['多行引用 Tab 移入列表：CRLF 写回与一次撤销（#120）', async () => {
+    const name = 'quote-list-indent.md'
+    const source = '10. 项目\n\n  > 引用第一行\n> 引用第二行\n\n后续正文'
+    const nested = '10. 项目\n\n    > 引用第一行\n    > 引用第二行\n\n后续正文'
+    const crlf = (text: string) => text.replaceAll('\n', '\r\n')
+    await vscode.workspace.fs.writeFile(wsUri(name), Buffer.from(crlf(source)))
+    await openWithEditor(name)
+    const before = await waitSessionReady(name)
+    const uri = wsUri(name).toString()
+    const doc = await vscode.workspace.openTextDocument(wsUri(name))
+    const head = source.indexOf('\n\n后续正文')
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, {
+      kind: 'table.test.crossSelect', anchor: source.indexOf('> 引用第一行'), head,
+    })
+    await waitViewState(name, (v) => v.selectionHead === head)
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.key', key: 'tab' })
+    await poll('两行引用一次写入列表项', async () => {
+      if (doc.getText() !== crlf(nested)) return undefined
+      const after = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+      return after.appliedEdits === before.appliedEdits + 1 ? true : undefined
+    })
+    assert(await doc.save(), '引用块缩进后应能保存')
+    assert(await readDisk(name) === crlf(nested), '两行引用按原有 CRLF 保存')
+    await vscode.commands.executeCommand(CMD.injectMessage, uri, { kind: 'history.request', op: 'undo' })
+    await poll('一次撤销还原原始 CRLF 正文', () => doc.getText() === crlf(source) ? true : undefined)
+    await waitViewState(name, (v) => v.text === source)
+  }],
+
   ['阅读模式表格操作忽略：只读语义零写回，宿主按模式缓存给可见反馈（#13）', async () => {
     await openWithEditor('table13.md')
     await waitSessionReady('table13.md')
@@ -9093,14 +9123,16 @@ export const cases: Array<[string, () => Promise<void>]> = [
     })
     await waitViewState('code-card.md', (v) =>
       v.paint?.code?.foldedCount === 0 && v.paint.code.cardLineCount === 7, 0, 60000)
-    // 按可读宽度压窄主文档；点击正式折行钮后，验证底栏真实绘制且命中。
+    // 窄列的短代码块底边可见；横条要真实命中块底，而不是吸在视口底边。
     await vscode.commands.executeCommand(CMD.postToPanel, uri, {
       kind: 'settings.snapshot', values: { 'editor.readableLineWidth': 100 },
     })
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'codecard.test.wrap', index: 0 })
-    await waitViewState('code-card.md', (v) => v.paint?.code?.readingScrollbarAtBottom === true)
+    await waitViewState('code-card.md', (v) =>
+      v.paint?.code?.readingScrollbarAtCodeBottom === true && v.paint.code.readingScrollbarAtBottom === false)
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'codecard.test.wrap', index: 0 })
-    await waitViewState('code-card.md', (v) => v.paint?.code?.readingScrollbarAtBottom === false)
+    await waitViewState('code-card.md', (v) =>
+      v.paint?.code?.readingScrollbarAtCodeBottom === false && v.paint.code.readingScrollbarAtBottom === false)
     await vscode.commands.executeCommand(CMD.postToPanel, uri, {
       kind: 'settings.snapshot', values: { 'editor.readableLineWidth': 0 },
     })
@@ -9120,6 +9152,22 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const continuation = await waitViewState(longFile, (v) =>
       v.paint?.code?.tokenPaint?.some((sample) => sample.text.includes(marker) && sample.visible) === true)
     assert(continuation.paint?.code?.visible === false, '定位到续片后代码应真实绘制，未悬停的续片不应绘制头部')
+
+    const nestedFile = 'code-card-in-scrollport.md'
+    const nestedSource = [
+      '容器上方正文。', '', '<div style="width: 300px; max-width: 100%; height: 135px; overflow-x: hidden; overflow-y: auto;">', '',
+      '```text', ...Array.from({ length: 12 }, (_, i) => `Line ${i + 1}: ${'scroll-code-'.repeat(14)}`), '```', '',
+      '</div>', '', '容器后面的正文。',
+    ].join('\n')
+    await vscode.workspace.fs.writeFile(wsUri(nestedFile), Buffer.from(nestedSource))
+    await openWithEditor(nestedFile)
+    await waitSessionReady(nestedFile)
+    const nestedUri = wsUri(nestedFile).toString()
+    await vscode.commands.executeCommand(CMD.postToPanel, nestedUri, { kind: 'view.mode.set', mode: 'reading' })
+    await waitViewState(nestedFile, (v) => v.viewMode === 'reading' && v.paint?.code?.visible === true)
+    await vscode.commands.executeCommand(CMD.postToPanel, nestedUri, { kind: 'codecard.test.wrap', index: 0 })
+    await waitViewState(nestedFile, (v) => v.paint?.code?.readingScrollbarAtContainerBottom === true &&
+      v.paint.code.readingScrollbarAtBottom === false && v.paint.code.readingScrollbarAtCodeBottom === false)
   }],
 
   ['新增围栏语言：现成与新增词法双模式文字真实着色（#389/#390）', async () => {

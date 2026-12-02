@@ -684,7 +684,9 @@ try {
     await page.close()
   }
 
-  // 分片长围栏：不必找到代码块尾端；用同一条底栏操作当前可见的代码区。
+  // 普通代码卡、分片长围栏与单行表格共用一条横条，定位随当前目标变化。
+  const codeScrollScreenshots = artifactPath(root, 'screenshots/readingCodeScrollbar')
+  await mkdir(codeScrollScreenshots, { recursive: true })
   {
     const page = await browser.newPage({ viewport: { width: 500, height: 520 } })
     const codeErrors = []
@@ -694,6 +696,7 @@ try {
     await page.addScriptTag({ path: output })
     const source = [
       '| Key | Value |', '| --- | --- |', `| 1 | ${'T'.repeat(90)} |`, '',
+      '```text', `short ${'Z'.repeat(120)}`, '```', '', '代码块后仍有正文。', '',
       '```js',
       ...Array.from({ length: 100 }, (_, n) => `const sample_${n} = "${'abcdefghijklmnopqrstuvwxyz'.repeat(n < 60 ? 4 : 7)}";`),
       '```',
@@ -708,6 +711,7 @@ try {
     const starts = [source.indexOf('```js'), source.indexOf('const sample_59 ')]
     const [card, nextCard] = starts.map(start => view.locator(`.vsidian-reading-code-card[data-vsidian-src-start="${start}"]`))
     const firstPre = card.locator('pre')
+    const shortPre = view.locator('.vsidian-reading-code-card > pre', { hasText: 'short Z' })
     const bar = page.locator('.vsidian-reading-scrollbar')
     const wrap = card.locator('button.vsidian-code-card-wrap')
     await firstPre.waitFor()
@@ -715,6 +719,54 @@ try {
     await card.locator('.vsidian-code-card-header').hover()
     await wrap.click()
     await page.evaluate(() => window.setRwSettings({ 'editor.readingTableLayout': 'single-line' }))
+    await shortPre.click({ position: { x: 40, y: 15 } })
+    const measureShort = () => shortPre.evaluate(async pre => {
+      await new Promise(requestAnimationFrame)
+      await new Promise(requestAnimationFrame)
+      const bar = document.querySelector('.vsidian-reading-scrollbar')
+      const box = bar.getBoundingClientRect()
+      const line = pre.querySelector('.vsidian-reading-code-line')
+      const lineBox = line.getBoundingClientRect()
+      const preBox = pre.getBoundingClientRect()
+      const visibleLineX = (Math.max(lineBox.left, preBox.left) + Math.min(lineBox.right, preBox.right)) / 2
+      return {
+        codeBottom: pre.parentElement.getBoundingClientRect().bottom,
+        viewportBottom: pre.closest('.vsidian-view-reading').getBoundingClientRect().bottom,
+        barBottom: box.bottom, barTop: box.top,
+        lineBottom: lineBox.bottom,
+        lineHit: line.contains(document.elementFromPoint(visibleLineX, lineBox.bottom - 3)),
+        hit: document.elementFromPoint(box.left + 10, box.bottom - 6) === bar,
+        codeWidth: pre.scrollWidth, barWidth: bar.scrollWidth,
+      }
+    })
+    const short = await measureShort()
+    check('短代码块底边已可见时，横条贴块底且不盖住代码，不吸到正文下方',
+      short.hit && short.viewportBottom - short.codeBottom > 40 &&
+        Math.abs(short.barBottom - short.codeBottom) < 2 && short.barTop >= short.lineBottom - 1 &&
+        short.barWidth === short.codeWidth,
+      JSON.stringify(short))
+    await page.screenshot({ path: path.join(codeScrollScreenshots, 'code-bottom.png') })
+    if (short.hit) {
+      const box = await bar.boundingBox()
+      await page.mouse.move(box.x + 20, box.y + box.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(box.x + 120, box.y + box.height / 2, { steps: 5 })
+      await page.mouse.up()
+      const left = await shortPre.evaluate(async pre => {
+        await new Promise(requestAnimationFrame)
+        return pre.scrollLeft
+      })
+      check('可直接拖动代码块底边的滑块', left > 50, String(left))
+    }
+    const legacySnippet = await page.addStyleTag({ content: '.vsidian-reading-code-card { padding: 0 !important; }' })
+    await view.locator('th').first().click()
+    await shortPre.click({ position: { x: 40, y: 15 } })
+    const withSnippet = await measureShort()
+    check('旧片段清空卡壳内边距后，横条仍贴块底且不遮住最后一行',
+      withSnippet.hit && withSnippet.lineHit && withSnippet.barTop >= withSnippet.lineBottom - 1 &&
+        Math.abs(withSnippet.barBottom - withSnippet.codeBottom) < 2,
+      JSON.stringify(withSnippet))
+    await legacySnippet.evaluate(node => node.remove())
     await firstPre.locator('.vsidian-reading-code-line').first().click()
     const current = () => page.evaluate(async (starts) => {
       await new Promise(requestAnimationFrame)
@@ -731,6 +783,9 @@ try {
         barW: bar.scrollWidth,
         firstW: first?.scrollWidth ?? 0, nextW: next?.scrollWidth ?? 0,
         firstY: first?.getBoundingClientRect().bottom ?? 0,
+        nextY: next?.parentElement.getBoundingClientRect().bottom ?? 0,
+        nextLineY: next?.querySelector('.vsidian-reading-code-line:last-child')?.getBoundingClientRect().bottom ?? 0,
+        nextLeft: next?.scrollLeft ?? 0, barLeft: bar.scrollLeft, barTop: box.top,
         visible: box.height > 0 && document.elementFromPoint(box.left + 10, box.bottom - 6) === bar,
         thumb: getComputedStyle(bar, '::-webkit-scrollbar-thumb').backgroundColor,
         nativeInset: first ? first.offsetHeight - first.clientHeight : null,
@@ -743,7 +798,8 @@ try {
     await view.locator('th').first().click()
     const clickedTable = await current()
     check('同一底栏可以切回可见的表格',
-      clickedTable.visible && clickedTable.barW === clickedTable.tableW, JSON.stringify(clickedTable))
+      clickedTable.visible && clickedTable.barW === clickedTable.tableW && Math.abs(clickedTable.barY - clickedTable.y) < 2,
+      JSON.stringify(clickedTable))
 
     await view.evaluate(el => { el.scrollTop = 420 })
     const middle = await current()
@@ -751,23 +807,43 @@ try {
       middle.visible && Math.abs(middle.barY - middle.y) < 2 && middle.firstY > middle.y + 100 &&
         middle.barW === middle.firstW && middle.nativeInset === 0 && middle.thumb === 'rgb(61, 102, 151)',
       JSON.stringify(middle))
+    await page.screenshot({ path: path.join(codeScrollScreenshots, 'viewport-bottom.png') })
     if (middle.visible) {
       const box = await bar.boundingBox()
       await page.mouse.move(box.x + 20, box.y + box.height / 2)
       await page.mouse.down()
       await page.mouse.move(box.x + 130, box.y + box.height / 2, { steps: 6 })
       await page.mouse.up()
-      const positions = await page.evaluate(() => [
+      const positions = await firstPre.evaluate(pre => [
         document.querySelector('.vsidian-reading-scrollbar').scrollLeft,
-        document.querySelector('.vsidian-reading-code-card > pre').scrollLeft,
+        pre.scrollLeft,
       ])
       check('拖动视口底栏移动长代码正文', positions[0] > 50 && positions[0] === positions[1], JSON.stringify(positions))
     }
-    await view.evaluate((el, distance) => { el.scrollTop += distance }, middle.firstY - middle.top + 20)
+    await view.evaluate((el, distance) => { el.scrollTop += distance }, middle.firstY - middle.y + 125)
+    const seam = await current()
+    check('内部分片接缝已可见但代码块实际末尾在屏外，横条仍在视口底部',
+      seam.visible && seam.firstY < seam.y - 100 && seam.nextY > seam.y &&
+        Math.abs(seam.barY - seam.y) < 2 && seam.barW === seam.firstW,
+      JSON.stringify(seam))
+    await view.evaluate((el, distance) => { el.scrollTop += distance }, seam.firstY - seam.top + 20)
     await nextCard.waitFor()
     const next = await current()
     check('滚到下一分片时，底栏跟随可见的代码区',
       next.visible && next.firstY <= next.top && next.barW === next.nextW, JSON.stringify(next))
+    await nextCard.locator('pre').evaluate(pre => { pre.scrollLeft = 86 })
+    await view.evaluate((el, distance) => { el.scrollTop += distance }, next.nextY - next.y + 100)
+    const end = await current()
+    check('真正的代码块末尾进入视口后横条贴回块底，不遮住最后一行且保持横向位置',
+      end.visible && end.y - end.nextY > 60 && Math.abs(end.barY - end.nextY) < 2 &&
+        end.nextLineY > end.top && end.barTop >= end.nextLineY - 1 && end.nextLeft === 86 && end.barLeft === end.nextLeft,
+      JSON.stringify(end))
+    await view.evaluate(el => { el.scrollTop -= 160 })
+    const pinnedAgain = await current()
+    check('往回滚，尾部越过视口后横条重新贴视口且保留横向位置',
+      pinnedAgain.visible && pinnedAgain.nextY > pinnedAgain.y && Math.abs(pinnedAgain.barY - pinnedAgain.y) < 2 &&
+        pinnedAgain.barLeft === end.barLeft,
+      JSON.stringify(pinnedAgain))
     await view.evaluate(el => { el.scrollTop = el.scrollHeight })
     const passed = await current()
     check('最后一片离开视口后隐藏底栏', !passed.visible && passed.barW === 0, JSON.stringify(passed))
@@ -778,6 +854,208 @@ try {
     const restored = await current()
     check('恢复代码和表格折行后隐藏底栏', !restored.visible && restored.barW === 0, JSON.stringify(restored))
     check('代码与表格切换无脚本错误', codeErrors.length === 0, JSON.stringify(codeErrors))
+    await page.close()
+  }
+
+  // 配对 HTML 容器有自己的滚动范围，只有实际露出的代码才可拥有横条。
+  {
+    const page = await browser.newPage({ viewport: { width: 500, height: 520 } })
+    await page.setContent('<div id="app"></div>')
+    await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
+    await page.addScriptTag({ path: output })
+    const source = [
+      '滚动容器上方的正文。', '', '另一段正文。', '',
+      '<div id="scrolling-fence" style="height: 100px; overflow-y: auto">', '',
+      '```text', ...Array.from({ length: 10 }, (_, n) => `Line ${n + 1}: ${'long-line-'.repeat(15)}`), '```',
+      ...Array.from({ length: 10 }, (_, n) => `\n容器内后续正文 ${n + 1}`), '', '</div>', '', '容器后的正文。',
+    ].join('\n')
+    await page.evaluate(text => {
+      window.initReadingWidth(text)
+      window.setRwMode('reading')
+    }, source)
+    const pane = page.locator('.vsidian-view-reading #scrolling-fence')
+    await pane.locator('.vsidian-code-card-header').hover()
+    await pane.locator('.vsidian-code-card-wrap').click()
+    const read = () => pane.evaluate(async el => {
+      await new Promise(requestAnimationFrame)
+      await new Promise(requestAnimationFrame)
+      const view = el.closest('.vsidian-view-reading')
+      const viewport = view.getBoundingClientRect()
+      const card = el.querySelector('.vsidian-reading-code-card')
+      const pre = card.querySelector('pre')
+      const bar = document.querySelector('.vsidian-reading-scrollbar:not([hidden])')
+      const box = bar?.getBoundingClientRect() ?? new DOMRect()
+      const paneBox = el.getBoundingClientRect()
+      const clipTop = paneBox.top + el.clientTop
+      const clipLeft = paneBox.left + el.clientLeft
+      const clipRight = clipLeft + el.clientWidth
+      const code = pre.getBoundingClientRect()
+      return {
+        clipTop, clipBottom: clipTop + el.clientHeight, clipLeft, clipRight,
+        codeBottom: card.getBoundingClientRect().bottom, viewTop: viewport.top, viewBottom: viewport.bottom,
+        codeLeft: code.left, codeRight: code.right, paneLeft: el.scrollLeft, paneTop: el.scrollTop,
+        barLeft: box.left, barRight: box.right,
+        codeScroll: pre.scrollLeft, codeRange: pre.scrollWidth - pre.clientWidth,
+        barScroll: bar?.scrollLeft ?? 0, barRange: bar ? bar.scrollWidth - bar.clientWidth : 0,
+        viewScroll: view.scrollTop, barBottom: box.bottom,
+        hit: box.height > 0 && document.elementFromPoint(box.left + 10, box.bottom - 6) === bar,
+        outsideHit: box.height > 0 && document.elementFromPoint(clipRight + 5, box.bottom - 6) === bar,
+      }
+    })
+    const clipped = await read()
+    check('内层滚动区裁掉代码块底边时，横条可操作且贴容器底部，不落在后续正文下',
+      clipped.hit && clipped.codeBottom > clipped.clipBottom && clipped.codeBottom < clipped.viewBottom &&
+        clipped.viewBottom > clipped.clipBottom + 20 && Math.abs(clipped.barBottom - clipped.clipBottom) < 2,
+      JSON.stringify(clipped))
+    await pane.evaluate((el, distance) => { el.scrollTop += distance }, clipped.codeBottom - clipped.clipBottom + 8)
+    const revealed = await read()
+    check('只滚动内层容器露出块尾后，横条贴回块底',
+      revealed.hit && revealed.viewScroll === clipped.viewScroll && revealed.codeBottom < revealed.clipBottom &&
+        revealed.codeBottom > revealed.clipTop + 12 && Math.abs(revealed.barBottom - revealed.codeBottom) < 2,
+      JSON.stringify(revealed))
+    await page.screenshot({ path: path.join(codeScrollScreenshots, 'clipped-code-bottom.png') })
+    await pane.evaluate((el, distance) => { el.scrollTop += distance }, revealed.codeBottom - revealed.clipTop + 4)
+    const hidden = await read()
+    check('代码完全被内层容器裁掉后不再显示横条',
+      hidden.viewScroll === revealed.viewScroll && hidden.codeBottom < hidden.clipTop &&
+        hidden.codeBottom > hidden.viewTop && !hidden.hit,
+      JSON.stringify(hidden))
+
+    await page.addStyleTag({ content: '.vsidian-view-reading #scrolling-fence .vsidian-reading-code-card { min-width: 380px; }' })
+    await pane.evaluate(el => { el.style.width = '220px'; el.scrollTop = 0 })
+    const narrow = await read()
+    await pane.evaluate((el, distance) => { el.scrollTop += distance }, narrow.codeBottom - narrow.clipBottom + 8)
+    const cropped = await read()
+    check('横向裁窄代码卡后，块底横条不伸出内层容器',
+      cropped.hit && cropped.codeRight > cropped.clipRight + 100 && Math.abs(cropped.barBottom - cropped.codeBottom) < 2 &&
+        cropped.barLeft >= cropped.clipLeft - 1 && cropped.barRight <= cropped.clipRight + 1 && !cropped.outsideHit,
+      JSON.stringify(cropped))
+    await page.screenshot({ path: path.join(codeScrollScreenshots, 'horizontally-clipped-code-bottom.png') })
+    await page.locator('.vsidian-reading-scrollbar:not([hidden])').evaluate(bar => { bar.scrollLeft = bar.scrollWidth })
+    const atRight = await read()
+    check('裁窄后的横条仍可滚到代码最右端',
+      atRight.codeRange > 0 && atRight.codeScroll === atRight.codeRange &&
+        atRight.barScroll === atRight.codeScroll && atRight.barRange === atRight.codeRange,
+      JSON.stringify(atRight))
+    await pane.evaluate(el => { el.style.resize = 'horizontal' })
+    const paneBounds = await pane.boundingBox()
+    const handleX = paneBounds.x + paneBounds.width - 6
+    const handleY = paneBounds.y + paneBounds.height - 6
+    await page.mouse.move(handleX, handleY)
+    await page.mouse.down()
+    await page.mouse.move(handleX - 50, handleY, { steps: 5 })
+    await page.mouse.up()
+    const resized = await read()
+    check('只拖窄内层容器、不滚动时，横条也立即匹配新裁切边界',
+      resized.hit && resized.clipRight < atRight.clipRight - 30 && resized.codeRight === atRight.codeRight &&
+        resized.paneLeft === atRight.paneLeft && resized.paneTop === atRight.paneTop && resized.viewScroll === atRight.viewScroll &&
+        Math.abs(resized.barRight - resized.clipRight) < 2 && !resized.outsideHit &&
+        resized.codeScroll === atRight.codeScroll && resized.barScroll === atRight.barScroll,
+      JSON.stringify(resized))
+    await page.screenshot({ path: path.join(codeScrollScreenshots, 'resized-code-container.png') })
+    await pane.evaluate(el => { el.scrollLeft = 70 })
+    const shifted = await read()
+    check('内层容器横滚后，横条随可见横向范围移动且保留代码横向位置',
+      shifted.hit && shifted.paneLeft > 0 && shifted.codeLeft < shifted.clipLeft &&
+        Math.abs(shifted.barLeft - shifted.clipLeft) < 2 && shifted.barRight <= shifted.clipRight + 1 &&
+        shifted.codeScroll === atRight.codeScroll && shifted.barScroll === atRight.barScroll,
+      JSON.stringify(shifted))
+    await pane.evaluate(el => {
+      el.querySelector('.vsidian-reading-code-card').style.marginLeft = '240px'
+      el.scrollLeft = 0
+    })
+    const offRight = await read()
+    check('代码横向完全被内层容器裁掉后，横条隐藏',
+      offRight.codeLeft > offRight.clipRight && offRight.codeBottom < offRight.clipBottom && !offRight.hit,
+      JSON.stringify(offRight))
+    await page.close()
+  }
+
+  // 笔记与 HTML 外框都可能在内框下面放横条；各横条须保持独立、可拖动。
+  {
+    const page = await browser.newPage({ viewport: { width: 520, height: 480 } })
+    await page.setContent('<body class="vscode-dark"><div id="app"></div></body>')
+    await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
+    await page.addStyleTag({ content: `
+      body { background: rgb(30, 30, 30); color: rgb(222, 222, 222); }
+      #app { --vscode-editor-background: rgb(30, 30, 30); --vscode-scrollbarSlider-background: rgb(102, 139, 176); }
+      #rail-outer::-webkit-scrollbar { width: 15px; height: 21px; }
+    ` })
+    await page.addScriptTag({ path: output })
+    const source = [
+      '| Note | Content |', '| --- | --- |', `| Document table | ${'table-data-'.repeat(18)} |`, '',
+      '<div id="rail-outer" style="width: 400px; height: 240px; overflow: auto;">', '',
+      '<div id="rail-inner" style="width: 360px; height: 240px; overflow-x: hidden; overflow-y: auto;">', '',
+      '```text', ...Array.from({ length: 25 }, (_, n) => `Nested ${n + 1}: ${'code-'.repeat(33)}`), '```', '',
+      '</div>', '', '<div id="rail-sizer" style="width: 0; height: 1px;"></div>', '', '</div>', '', 'Outside the panes.',
+    ].join('\n')
+    await page.evaluate(text => {
+      window.initReadingWidth(text)
+      window.setRwMode('reading')
+      window.setRwSettings({ 'editor.readingTableLayout': 'single-line' })
+    }, source)
+    const view = page.locator('.vsidian-view-reading')
+    const pane = view.locator('#rail-inner')
+    await pane.locator('.vsidian-code-card-header').hover()
+    await pane.locator('.vsidian-code-card-wrap').click()
+    const alignWithViewBottom = () => pane.evaluate(el => {
+      const view = el.closest('.vsidian-view-reading')
+      const height = Math.floor(view.getBoundingClientRect().top + view.clientTop + view.clientHeight - el.getBoundingClientRect().top)
+      el.style.height = el.closest('#rail-outer').style.height = `${height}px`
+    })
+    await alignWithViewBottom()
+    const read = () => pane.evaluate(async el => {
+      await new Promise(requestAnimationFrame)
+      await new Promise(requestAnimationFrame)
+      const view = el.closest('.vsidian-view-reading')
+      const outer = el.closest('#rail-outer')
+      const bottom = node => node.getBoundingClientRect().top + node.clientTop + node.clientHeight
+      const pre = el.querySelector('pre')
+      const table = view.querySelector('table')
+      const bars = [...document.querySelectorAll('.vsidian-reading-scrollbar:not([hidden])')].map(bar => {
+        const box = bar.getBoundingClientRect()
+        return { x: box.left, top: box.top, y: box.bottom, height: box.height,
+          range: bar.scrollWidth - bar.clientWidth,
+          hit: box.height > 0 && document.elementFromPoint(box.left + 8, box.top + box.height / 2) === bar }
+      })
+      return { bars, viewY: bottom(view), paneY: bottom(el), outerY: bottom(outer),
+        gutter: outer.getBoundingClientRect().bottom - bottom(outer),
+        codeX: pre.scrollLeft, codeRange: pre.scrollWidth - pre.clientWidth,
+        tableX: table.scrollLeft, tableRange: table.scrollWidth - table.clientWidth,
+        outerX: outer.scrollLeft }
+    })
+    const stacked = await read()
+    const noteRail = stacked.bars.find(bar => bar.range === stacked.tableRange)
+    const paneRail = stacked.bars.find(bar => bar.range === stacked.codeRange)
+    check('内框与笔记底边重合时，两条横条都可见，内框横条刚好上移笔记横条的一条高度',
+      Math.abs(stacked.paneY - stacked.viewY) < 1 && stacked.bars.length === 2 &&
+        noteRail?.hit && paneRail?.hit && Math.abs(noteRail.y - stacked.viewY) < 2 &&
+        Math.abs(stacked.paneY - paneRail.y - noteRail.height) < 2,
+      JSON.stringify(stacked))
+    await page.screenshot({ path: path.join(codeScrollScreenshots, 'stacked-note-and-pane.png') })
+    if (noteRail?.hit && paneRail?.hit) {
+      const drag = async bar => {
+        await page.mouse.move(bar.x + 16, bar.top + bar.height / 2)
+        await page.mouse.down()
+        await page.mouse.move(bar.x + 65, bar.top + bar.height / 2, { steps: 4 })
+        await page.mouse.up()
+        return read()
+      }
+      const codeMoved = await drag(paneRail)
+      const tableMoved = await drag(noteRail)
+      check('叠放在一起的横条拖动各自的正文，不改变另一层的横向位置',
+        codeMoved.codeX > 0 && codeMoved.tableX === 0 && tableMoved.tableX > 0 && tableMoved.codeX === codeMoved.codeX,
+        JSON.stringify([codeMoved.codeX, codeMoved.tableX, tableMoved.codeX, tableMoved.tableX]))
+    }
+    await page.evaluate(() => window.setRwSettings({ 'editor.readingTableLayout': 'wrap' }))
+    await view.locator('#rail-sizer').evaluate(el => { el.style.width = '600px' })
+    await alignWithViewBottom()
+    const native = await read()
+    const nativeNeighbor = native.bars[0]
+    check('外部 HTML 容器的原生横条高 21px 时，内框横条让出实际槽高（不写死 12px）',
+      Math.abs(native.paneY - native.viewY) < 1 && native.gutter === 21 && native.bars.length === 1 &&
+        nativeNeighbor?.hit && Math.abs(nativeNeighbor.y - native.outerY) < 2,
+      JSON.stringify(native))
     await page.close()
   }
 

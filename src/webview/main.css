@@ -3620,10 +3620,9 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
   user-select: none;
 }
 
-/* 复制按钮（#81）：悬停卡片显现（focus-visible 键盘可达）；编辑态同样
-   发射（常驻在场），可见性由 CSS 悬停承担，收起态不发射；✓ 反馈本地
-   切换约 1.2s */
-#app .vsidian-code-card-header .vsidian-code-card-copy {
+/* 复制与折行钮默认透明、不拦截鼠标，但留在 Tab 顺序中。 */
+#app .vsidian-code-card-header .vsidian-code-card-copy,
+#app .vsidian-code-card-header .vsidian-code-card-wrap {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3637,26 +3636,21 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
   background: transparent;
   color: var(--vscode-editor-foreground, inherit);
   opacity: 0;
-  visibility: hidden;
-  transition: opacity 0.12s ease;
+  pointer-events: none;
 }
 
+/* 阅读侧可直接检测整卡悬停；Live 的头部和代码行是兄弟节点，由 JS 挂 reveal 类。 */
 #app .vsidian-code-card-header:hover .vsidian-code-card-copy,
 #app .vsidian-code-card-header:hover .vsidian-code-card-wrap,
 #app .vsidian-code-card-header .vsidian-code-card-copy:focus-visible,
-#app .vsidian-code-card-header .vsidian-code-card-wrap:focus-visible {
-  opacity: 1;
-  visibility: visible;
-}
-
-/* #190 整卡悬停恒显（live）：头部 block widget 与卡片行是 .cm-content 下
-   兄弟节点、无公共 DOM 祖先，纯 CSS :hover 不可达——liveCodeCard 的 JS
-   指针追踪（mouseover 反查头部）给头部挂 reveal 类（内部交互态类，不入
-   公开样式契约）；header:hover 与 :focus-visible 显现规则保留 */
+#app .vsidian-code-card-header .vsidian-code-card-wrap:focus-visible,
 #app .vsidian-code-card-header.vsidian-code-card-reveal .vsidian-code-card-copy,
-#app .vsidian-code-card-header.vsidian-code-card-reveal .vsidian-code-card-wrap {
+#app .vsidian-code-card-header.vsidian-code-card-reveal .vsidian-code-card-wrap,
+#app .vsidian-view-reading .vsidian-reading-block.vsidian-reading-code-card:hover .vsidian-code-card-copy,
+#app .vsidian-view-reading .vsidian-reading-block.vsidian-reading-code-card:hover .vsidian-code-card-wrap {
   opacity: 1;
-  visibility: visible;
+  pointer-events: auto;
+  transition: opacity 0.12s ease;
 }
 
 #app .vsidian-code-card-header .vsidian-code-card-copy:hover {
@@ -3678,7 +3672,7 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
 
 #app .vsidian-code-card-header .vsidian-code-card-copy-done {
   opacity: 1;
-  visibility: visible;
+  pointer-events: auto;
 }
 
 /* 折叠 chevron（#82）：两态常驻（透明度低于复制按钮的常态呈现），收起态
@@ -3719,40 +3713,15 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
   border-bottom-color: transparent;
 }
 
-/* 折行开关（#191）：仅阅读侧头部装配（Live 恒折行——CM6 折行是编辑器级
-   facet 无法按块关，不放此钮）；点击全文联动开/关自动折行。显隐与复制钮
-   同口径（#190 决议：折叠钮常驻、其余进卡即显）——默认隐藏，三处显现
-   组（header hover/focus、live reveal、阅读块容器 hover）命中的选择器组
-   见下方显现规则（word-wrap 图标：三条横线第三条收短 + 右端折返箭头） */
-#app .vsidian-code-card-header .vsidian-code-card-wrap {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  box-sizing: border-box;
-  border: none;
-  border-radius: 4px;
-  cursor: pointer;
-  background: transparent;
-  color: var(--vscode-descriptionForeground, rgba(128, 128, 128, 0.9));
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity 0.12s ease;
-}
-
+/* 折行开关仅装配于阅读侧；Live 恒折行。 */
 #app .vsidian-code-card-header .vsidian-code-card-wrap:hover,
 #app .vsidian-code-card-header .vsidian-code-card-wrap:focus-visible {
   background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.16));
 }
 
-/* -off 修饰：折行已关闭（当前横向滚动），经 filter 弱化与关闭态区分（title
-   提示将触发的动作「开启自动折行」）；opacity/visibility 归显隐体系独占，
-   filter 与之正交——显现态仍保持弱化（若改用 opacity 会与显隐规则互相
-   覆盖，显现值被特异性更高的显现组压回 1，弱化失效） */
-#app .vsidian-code-card-header .vsidian-code-card-wrap-off {
-  filter: opacity(0.4);
+/* 开启态用工具栏选中底色，两态字形都保持与复制钮相同的前景色。 */
+#app .vsidian-code-card-header .vsidian-code-card-wrap[aria-pressed='true'] {
+  background: var(--vscode-toolbar-activeBackground, color-mix(in srgb, currentColor 16%, transparent));
 }
 
 /* 行内格式 span（mark 按各自范围显形；类名为稳定样式入口，Obsidian 对应
@@ -4785,7 +4754,7 @@ body.vsidian-mod-link #app .vsidian-view-reading a:hover {
   white-space: normal;
 }
 
-/* 与阅读滚动容器并列，负上边距抵消本身高度：固定在视口底部，不改变纵向滚动范围。 */
+/* 横条与主阅读区并列，负上边距抵消自身高度。各层从主视口底边向上平移至目标位置。 */
 #app .vsidian-main > .vsidian-reading-scrollbar {
   position: relative;
   z-index: 1;
@@ -4795,6 +4764,11 @@ body.vsidian-mod-link #app .vsidian-view-reading a:hover {
   overflow-x: scroll;
   overflow-y: hidden;
   background-color: var(--vscode-editor-background, Canvas);
+}
+
+#app .vsidian-main > .vsidian-reading-scrollbar.vsidian-reading-scrollbar-docked {
+  background-color: transparent;
+  border-radius: 0 0 6px 6px;
 }
 
 #app .vsidian-body:not(.vsidian-mode-reading) .vsidian-reading-scrollbar {
@@ -6032,10 +6006,10 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
   flex: none;
 }
 
-/* 由竖栏统一控制显隐；按钮保持可聚焦，Tab 进入即显。 */
+/* 由竖栏统一控制是否可见、可点击；Tab 聚焦按钮会使竖栏显现。 */
 #app .vsidian-view-reading .vsidian-reading-code-card[data-vsidian-code-prev-chunk]:not(.vsidian-code-card-folded) > .vsidian-code-card-header :is(.vsidian-code-card-copy, .vsidian-code-card-wrap) {
   opacity: 1;
-  visibility: visible;
+  pointer-events: inherit;
 }
 
 #app .vsidian-view-reading .vsidian-reading-block.vsidian-reading-code-card .vsidian-reading-code-line {
@@ -6045,32 +6019,31 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
 
 /* ---- #191 阅读关闭折行：容器级状态类（挂在阅读容器上，仅关闭时添加；
    内部交互态类，不入公开样式契约）——pre 横向滚动、头部横带不受滚动影响
-   （在 pre 外）。大围栏 60 行分片各有独立 pre；主文档用同一条视口底栏
-   操作当前分片。卡内行号 2026-10 起阅读侧不再发射。---- */
+   （在 pre 外）。大围栏 60 行分片各有独立 pre；横条操作当前分片但只贴
+   围栏真正的末尾。卡内行号 2026-10 起阅读侧不再发射。---- */
 #app .vsidian-view-reading.vsidian-reading-nowrap .vsidian-reading-block.vsidian-reading-code-card > pre {
   white-space: pre;
   overflow-x: auto;
 }
 
-#app .vsidian-view-reading.vsidian-reading-nowrap > .vsidian-reading-block.vsidian-reading-code-card > pre {
+#app .vsidian-view-reading .vsidian-reading-code-card > pre.vsidian-reading-code-scroll-surface {
   scrollbar-width: none;
 }
 
-#app .vsidian-view-reading.vsidian-reading-nowrap > .vsidian-reading-block.vsidian-reading-code-card > pre::-webkit-scrollbar {
+#app .vsidian-view-reading .vsidian-reading-code-card > pre.vsidian-reading-code-scroll-surface::-webkit-scrollbar {
   display: none;
+}
+
+/* 独立的块尾槽，不挪用公开卡壳或 pre 的内边距；尾片按钮换行也在槽上方。 */
+#app .vsidian-view-reading .vsidian-reading-code-card > .vsidian-reading-code-scroll-dock {
+  display: block;
+  grid-column: 1 / -1;
+  height: 12px;
 }
 
 /* 收起态：代码体隐藏，仅留头部横带（视图态，不持久化） */
 #app .vsidian-view-reading .vsidian-reading-block.vsidian-code-card-folded > pre {
   display: none;
-}
-
-/* #190 整卡悬停恒显（阅读）：头部与代码同在块容器内，纯 CSS 可达——
-   块容器 :hover 下显现复制/折行钮（折叠钮常驻不受影响） */
-#app .vsidian-view-reading .vsidian-reading-block.vsidian-reading-code-card:hover .vsidian-code-card-copy,
-#app .vsidian-view-reading .vsidian-reading-block.vsidian-reading-code-card:hover .vsidian-code-card-wrap {
-  opacity: 1;
-  visibility: visible;
 }
 
 /* ---- #218 悬停文档预览浮层（样式契约 chrome 域 hover-popup 条目；交互态

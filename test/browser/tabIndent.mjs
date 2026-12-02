@@ -6,9 +6,10 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
+import { artifactPath } from './runtime.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const bundle = path.join(root, 'out/test/browser/tabIndent.js')
@@ -44,6 +45,9 @@ const MISALIGNED = '- parent\n\n10. first\n   11. second\n       - owned'
 const ALIGNED = '- parent\n\n  10. first\n  11. second\n      - owned'
 const QUOTED_MISALIGNED = '> - parent\n> \n> 10. first\n>    11. second\n> \u00a0lazy\n> \u3000wide'
 const QUOTED_ALIGNED = '> - parent\n> \n>   10. first\n>   11. second\n> \u00a0lazy\n> \u3000wide'
+const QUOTE_LINES = '10. 项目\n\n> 引用第一行\n> 引用第二行\n\n后续正文'
+const QUOTE_IN_ITEM = '10. 项目\n\n    > 引用第一行\n    > 引用第二行\n\n后续正文'
+const UNEVEN_QUOTE_LINES = '10. 项目\n\n  > 引用第一行\n> 引用第二行\n\n后续正文'
 
 // #420 降级 frontmatter 文档对（嵌套 map 源码态；Tab 前后互为镜像）
 const DEGRADED_FM = '---\nperm:\n  bash: deny\n---\nbody'
@@ -79,6 +83,23 @@ const scenarios = [
   {
     name: 'tab-selection-mixed', doc: '- item\nplain', range: [0, 12], keys: ['Tab'],
     text: '  - item\n  plain', from: 2, to: 16,
+  },
+  {
+    name: 'tab-selection-quote-block-into-list', doc: QUOTE_LINES,
+    range: [QUOTE_LINES.indexOf('> 引用第一行'), QUOTE_LINES.indexOf('\n\n后续正文')], keys: ['Tab'],
+    text: QUOTE_IN_ITEM, from: QUOTE_IN_ITEM.indexOf('> 引用第一行'), to: QUOTE_IN_ITEM.indexOf('\n\n后续正文'),
+    listQuote: 'quote-list-indent',
+  },
+  {
+    name: 'tab-selection-uneven-quote-block-into-list', doc: UNEVEN_QUOTE_LINES,
+    range: [UNEVEN_QUOTE_LINES.indexOf('> 引用第一行'), UNEVEN_QUOTE_LINES.indexOf('\n\n后续正文')], keys: ['Tab'],
+    text: QUOTE_IN_ITEM, from: QUOTE_IN_ITEM.indexOf('> 引用第一行'), to: QUOTE_IN_ITEM.indexOf('\n\n后续正文'),
+    listQuote: 'quote-list-indent-uneven',
+  },
+  {
+    name: 'shift-tab-selection-quote-block-out-of-list', doc: QUOTE_IN_ITEM,
+    range: [QUOTE_IN_ITEM.indexOf('> 引用第一行'), QUOTE_IN_ITEM.indexOf('\n\n后续正文')], keys: ['Shift+Tab'],
+    text: QUOTE_LINES, from: QUOTE_LINES.indexOf('> 引用第一行'), to: QUOTE_LINES.indexOf('\n\n后续正文'),
   },
   {
     name: 'tab-selection-list-siblings', doc: SIBLINGS,
@@ -154,7 +175,7 @@ const browser = await chromium.launch({ headless: true,
 let passed = 0
 try {
   for (const s of scenarios) {
-    const page = await browser.newPage()
+    const page = await browser.newPage(s.listQuote ? { viewport: { width: 640, height: 340 } } : undefined)
     const errors = []
     page.on('pageerror', (error) => errors.push(error.message))
     try {
@@ -211,6 +232,21 @@ try {
         await page.keyboard.type(s.type.keys)
         const typedState = await page.evaluate(() => window.readEditor())
         assert.equal(typedState.text, s.type.text, `${s.name} 后续输入: ${JSON.stringify(typedState)}`)
+      }
+      if (s.listQuote) {
+        await page.evaluate(() => window.showReading())
+        const quote = page.locator('.vsidian-view-reading ol > li > blockquote')
+        await quote.waitFor({ state: 'visible' })
+        const painted = await quote.evaluate(el => {
+          const box = el.getBoundingClientRect()
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+          return { text: el.innerText, hit: el.contains(hit) }
+        })
+        assert.ok(painted.hit && painted.text.includes('引用第一行') && painted.text.includes('引用第二行'),
+          `${s.name} 两行必须实际绘制在同一列表项的引用块内：${JSON.stringify(painted)}`)
+        const screenshot = artifactPath(root, `screenshots/${s.listQuote}.png`)
+        await mkdir(path.dirname(screenshot), { recursive: true })
+        await page.screenshot({ path: screenshot })
       }
       assert.deepEqual(errors, [], `${s.name} 页面错误`)
       passed++

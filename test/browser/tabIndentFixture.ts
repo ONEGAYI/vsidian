@@ -31,6 +31,9 @@ Object.assign(window, {
     const view = EditorView.findFromDOM(document.querySelector('.cm-editor')!)!
     view.dispatch({ selection: { anchor: from, head: to } })
   },
+  showReading() {
+    controller.handleHostMessage({ kind: 'view.mode.set', mode: 'reading' })
+  },
   readEditor() {
     const view = EditorView.findFromDOM(document.querySelector('.cm-editor')!)!
     const main = view.state.selection.main

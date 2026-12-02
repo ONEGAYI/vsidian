@@ -4,8 +4,7 @@
 // 核心断言（用户可观察行为，非实现复述）：
 // - Tab：光标行（无选区）或选区覆盖的各行整行缩进一级，光标/选区随
 //   缩进平移；Shift+Tab 反向（至多删一级，不足全删）
-// - 列表行缩进量智能对齐父项内容起点（`- ` 2 格、`10. ` 4 格、任务
-//   6 格），落点在引用前缀右端；普通行（含纯引用行）单位 2 空格
+// - 列表与成组引用智能对齐列表项的内容列，保留外围引用；普通行缩进 2 空格
 // - 代码块围栏内同普通行语义（不做列表智能对齐）
 // - 表格上下文不接管（返回 false）：单元格导航归 tableEditing，表格
 //   边界放行也不缩进表格行（不破坏表格结构）
@@ -213,6 +212,99 @@ describe('Tab 选区多行缩进', () => {
     const doc = '- item\nplain'
     const out = typed(makeEditView(doc, { anchor: 0, head: 12 }))
     expect(out.text).toBe('  - item\n  plain')
+  })
+
+  it('多行引用对齐上方有序列表项的正文列，Shift+Tab 整块退出', () => {
+    const doc = '10. parent\n> first\n> second\n\noutside'
+    const nested = '10. parent\n    > first\n    > second\n\noutside'
+    const view = makeEditView(doc, { anchor: doc.indexOf('> first'), head: doc.indexOf('\n\noutside') })
+    try {
+      pressTab(view)
+      expect(view.state.doc.toString()).toBe(nested)
+      expect(view.state.selection.main.from).toBe(nested.indexOf('> first'))
+      expect(view.state.selection.main.to).toBe(nested.indexOf('\n\noutside'))
+      pressTab(view)
+      expect(view.state.doc.toString()).toBe(nested)
+
+      pressTab(view, true)
+      expect(view.state.doc.toString()).toBe(doc)
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it.each([
+    ['顶层', '10. parent\n\n  > first\n> second\n > > deeper',
+      '10. parent\n\n    > first\n    > second\n    > > deeper',
+      '10. parent\n\n> first\n> second\n> > deeper'],
+    ['外围引用内', '> 10. parent\n>\n>   > first\n> > second\n>  > > deeper',
+      '> 10. parent\n>\n>     > first\n>     > second\n>     > > deeper',
+      '> 10. parent\n>\n> > first\n> > second\n> > > deeper'],
+  ])('同一引用的标记有不同缩进时仍对齐同一列表正文列（%s）', (_, doc, nested, lifted) => {
+    const view = makeEditView(doc, { anchor: doc.indexOf('> first'), head: doc.length })
+    try {
+      pressTab(view)
+      expect(view.state.doc.toString()).toBe(nested)
+      expect(view.state.selection.main.from).toBe(nested.indexOf('> first'))
+      expect(view.state.selection.main.to).toBe(nested.length)
+      pressTab(view, true)
+      expect(view.state.doc.toString()).toBe(lifted)
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('引用行在列表项内有不同缩进时，Shift+Tab 都退到列表标记列', () => {
+    const doc = '10. parent\n\n    > first\n      > second'
+    expect(typed(makeEditView(doc, { anchor: doc.indexOf('> first'), head: doc.length }), true).text)
+      .toBe('10. parent\n\n> first\n> second')
+  })
+
+  it.each([
+    [
+      '保留外层引用、空引用行、引用内列表和更深的引用',
+      '> 10. parent\n>\n> > first\n> >\n> > - child\n> >   continued\n> > > deeper\n\noutside',
+      '> 10. parent\n>\n>     > first\n>     >\n>     > - child\n>     >   continued\n>     > > deeper\n\noutside',
+    ],
+    [
+      '保留惰性续行并以父项的真实制表列对齐',
+      '1.\tparent\n\n> first\nlazy continuation\n> second\n\noutside',
+      '1.\tparent\n\n    > first\n    lazy continuation\n    > second\n\noutside',
+    ],
+    [
+      '成为同层前置子列表项的内容，而不是再缩进外层列表',
+      '- outer\n  - parent\n  > first\n  > second\n\noutside',
+      '- outer\n  - parent\n    > first\n    > second\n\noutside',
+    ],
+  ])('多行引用一起移动：%s', (_, doc, nested) => {
+    const anchor = doc.indexOf('\n\noutside')
+    const head = doc.indexOf('first') + 1
+    const view = makeEditView(doc, { anchor, head })
+    try {
+      pressTab(view)
+      expect(view.state.doc.toString()).toBe(nested)
+      expect(view.state.selection.main.anchor).toBe(nested.indexOf('\n\noutside'))
+      expect(view.state.selection.main.head).toBe(nested.indexOf('first') + 1)
+
+      pressTab(view, true)
+      expect(view.state.doc.toString()).toBe(doc)
+      expect(view.state.selection.main.anchor).toBe(anchor)
+      expect(view.state.selection.main.head).toBe(head)
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('没有紧邻的列表项时仍是普通缩进，不跨过别的段落', () => {
+    const doc = '10. parent\n\nseparator\n\n> first\n> second'
+    const out = typed(makeEditView(doc, { anchor: doc.indexOf('> first'), head: doc.length }))
+    expect(out.text).toBe('10. parent\n\nseparator\n\n  > first\n  > second')
+  })
+
+  it('选区中的引用表格不缩进，前面的引用行也不单独移动', () => {
+    const doc = '10. parent\n\n> first\n>\n> | a | b |\n> | --- | --- |\n> | c | d |'
+    const out = typed(makeEditView(doc, { anchor: doc.indexOf('> first'), head: doc.length }))
+    expect(out.text).toBe(doc)
   })
 
   it('选中有序项下方的多个无序项：一次 Tab 整组嵌套，Shift+Tab 整组退出', () => {
