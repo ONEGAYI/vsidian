@@ -714,6 +714,61 @@ try {
     console.error(`[引用表格绘制][FAIL] #372 整表高度优化: ${error.message}`)
   } finally { await page.close() }
 }
+// 表首编辑触发增量重建时，不能把已优化的轨道退回轻量模板。
+{
+  const page = await browser.newPage()
+  try {
+    await page.setContent('<div id="app"></div>')
+    await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
+    await page.addStyleTag({ content: '.vsidian-table-grid-row { width: 340px !important; }' })
+    await page.addScriptTag({ path: bundle })
+    const source = [
+      '前文', '', '| 功能 | 说明 |', '| --- | --- |',
+      `| ${'汉'.repeat(44)} | ${'汉'.repeat(5)} |`, `| 汉 | ${'汉'.repeat(8)} |`, '', '后文',
+    ].join('\n')
+    await page.evaluate(text => window.initTable(text), source)
+    await page.waitForFunction(() => window.tableOptimizeStats().publishes > 0, undefined, { timeout: 5000 })
+    const gridPaint = () => page.locator('.vsidian-table-grid-row').evaluateAll(rows => rows.map(row => ({
+      tracks: getComputedStyle(row).gridTemplateColumns.split(' ').map(Number.parseFloat),
+      cells: [...row.querySelectorAll(':scope > .vsidian-table-grid-cell')].map(cell => {
+        const { left, top, width, height } = cell.getBoundingClientRect()
+        return { left, top, width, visible: height > 0 && getComputedStyle(cell).visibility === 'visible' }
+      }),
+    })))
+    const optimized = await gridPaint()
+    const checkPaint = (paint, step) => {
+      assert.equal(paint.length, 3, step + '：应绘制表头和两条数据行')
+      for (const { tracks, cells } of paint) {
+        assert.equal(tracks.length, 2, step + '：应绘制两列轨道')
+        assert.equal(cells.length, 2, step + '：应绘制两个格盒')
+        for (const [col, box] of cells.entries()) {
+          const original = optimized[0].cells[col]
+          assert(box.visible && box.width > 0 && Math.abs(box.top - cells[0].top) < 0.5 &&
+            Math.abs(box.width - tracks[col]) < 0.5 && Math.abs(box.width - original.width) < 0.5 &&
+            Math.abs(box.left - original.left) < 0.5,
+          `${step}：格盒须与优化轨道和表头同列对齐: ${JSON.stringify({ paint, optimized })}`)
+        }
+      }
+    }
+    checkPaint(optimized, '优化后')
+    for (const [anchor, insert, step] of [['| 功能', '\n', '表首插入换行后'], ['前文', '追加', '表外编辑后']]) {
+      await page.evaluate(({ anchor, insert }) => {
+        const view = window.controller.getView()
+        const from = view.state.doc.toString().indexOf(anchor)
+        view.dispatch({ changes: { from, insert } })
+      }, { anchor, insert })
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      checkPaint(await gridPaint(), step)
+    }
+    await page.screenshot({ path: artifactPath(root, 'live-table-cache-migration.png') })
+    passed++
+    console.log('[绘制层][PASS] Live 表首与表外编辑后，各行格盒沿用优化轨道并逐列对齐')
+  } catch (error) {
+    failures.push(error)
+    console.error(`[绘制层][FAIL] Live 表格身份迁移: ${error.message}`)
+  } finally { await page.close() }
+}
+
 // ---- #373 多列表格高度优化（引用内三列：缩进口径 + 窄容器边界） ----
 // 断言落在用户可见物：引用内三列表退出编辑后可见总高度下降；轨道总宽不
 // 超引用行净宽（缩进扣除后的可用宽口径）；同行格子同水平带、列序不乱；
@@ -822,4 +877,4 @@ ${rows.join('\n')}
 
 await browser.close()
 if (failures.length) throw new AggregateError(failures, '引用块内表格绘制回归失败')
-console.log(`[引用表格绘制] ${passed}/${scenarios.length + 3} 场景通过`)
+console.log(`[引用表格绘制] ${passed} 场景通过`)

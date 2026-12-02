@@ -19,7 +19,7 @@ installLocale('zh-cn', zhCn)
 // - 增量装饰与全量重建对拍一致（RangeSet.eq）
 // - 千行单表：装饰构建/单格编辑增量在宽松时限内完成且写回正确
 import { describe, it, expect, vi } from 'vitest'
-import { Compartment, EditorSelection, EditorState, RangeSet, StateEffect, Text } from '@codemirror/state'
+import { Compartment, EditorSelection, EditorState, RangeSet, StateEffect, Text, type Extension } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { defaultKeymap, deleteCharBackward, deleteCharForward } from '@codemirror/commands'
 import type { DecorationSet } from '@codemirror/view'
@@ -29,17 +29,23 @@ import {
   getTableGridStats,
   liveDecorationsField,
   livePreviewDecorations,
+  tableCompositionPreview,
+  tableCompositionSettled,
   tableContainerRenderFacet,
+  tableNodeClosest,
 } from '../../src/webview/liveDecorations'
 import { metricsCompartment, tableMetricsFacet } from '../../src/webview/tableMetrics'
 import {
+  TABLE_OPT_TRACKED_TABLES,
   applyTableHeightPlan,
   getTableOptimizeStats,
   tableMetricsSig,
   type TableHeightPlanPayload,
 } from '../../src/webview/tableHeightPlan'
+import { requestTableReworkOptimize } from '../../src/webview/tableHeightScheduler'
 import { setTableRegion, tableRegionField } from '../../src/webview/tableRegionSelection'
-import { blankRowInputPlan, tableEditing, tablePipeKeyHandler } from '../../src/webview/tableEditing'
+import { blankRowInputPlan, tableEditing, tablePipeKeyHandler, tableRowsAt } from '../../src/webview/tableEditing'
+import { planTableRegionPaste } from '../../src/webview/tableRegion'
 import { splitTableRowCells, tableRowCellsForColumns } from '../../src/shared/tableCells'
 import { splitReadingBlocks } from '../../src/webview/readingBlocks'
 import { createReadingBlockElement } from '../../src/webview/readingView'
@@ -1977,6 +1983,9 @@ describe('#372 离开编辑后的整表高度优化（调度层）', () => {
     `| ${cjk(1)} | ${cjk(8)} |`,
     '', '后文', '',
   ].join('\n')
+  const RIGHT_HEAVY_CELLS = [[` ${cjk(5)} `, ` ${cjk(26)} `], [` ${cjk(8)} `, ` ${cjk(1)} `]]
+  const RIGHT_HEAVY_ROWS = RIGHT_HEAVY_CELLS.map(cells => `|${cells.join('|')}|`).join('\n')
+  const QUOTED_OPT_TABLE = OPT_TABLE.replace(/^\|/gm, '> |')
   /** 度量注入（含 availablePx——确定性像素轨道输入；unitPx=10） */
   const OPT_METRICS = { contentPx: 60, cellBoxPx: 0, availablePx: 340 }
   /** 表头行号（OPT_TABLE 内）：3=表头 4=分隔 5/6=数据 */
@@ -1988,11 +1997,11 @@ describe('#372 离开编辑后的整表高度优化（调度层）', () => {
     return line.from + line.text.indexOf('|') + 2
   }
 
-  /** 就绪链路：光标先进表（活动态）再注入度量——挂载/度量扫描不对非活动表先优化 */
-  async function setupActive(text = OPT_TABLE): Promise<LinkedPanel & { view: EditorView }> {
+  /** 光标先进表再注入度量：扫描跳过活动表，仍可优化其他可见表。 */
+  async function setupActive(text = OPT_TABLE, activeLine = 5): Promise<LinkedPanel & { view: EditorView }> {
     const linked = await setupLinked(text)
     const view = linked.controller.getView()!
-    view.dispatch({ selection: EditorSelection.single(firstCellPos(view, 5)) })
+    view.dispatch({ selection: EditorSelection.single(firstCellPos(view, activeLine)) })
     view.dispatch({ effects: metricsCompartment.reconfigure(tableMetricsFacet.of(OPT_METRICS)) })
     await settle()
     return { ...linked, view }
@@ -2076,64 +2085,282 @@ describe('#372 离开编辑后的整表高度优化（调度层）', () => {
     expect(templateOf(view)).toBe(optimized)
   })
 
-  it('纯滚动（viewportChanged、doc 不变）的可见扫描 flush 复用指纹不重扫；doc 变化后重扫', async () => {
+  async function withPaddedTable(
+    run: (view: EditorView, headerLine: number, optimized: string) => Promise<void>,
+    extraTables = '',
+  ): Promise<void> {
     // 直连 body 的视图（setupLinked 的宿主挂在 detached div，CM6 无法测量，
     // viewport 恒全覆盖、scrollIntoView 恒 no-op——无法触达滚动路径）；长文
     // 档垫前后文使表居于中部，scrollIntoView 才有真实视口位移（jsdom 探针
     // 实证：连接态下 scrollIntoView 产生 viewportChanged=true 的 update）
     const pad = (n: number, tag: string): string =>
       Array.from({ length: n }, (_, i) => `${tag}垫行${i}`).join('\n')
-    const text = `${pad(150, '前')}\n${OPT_TABLE}\n${pad(150, '后')}\n`
+    const text = `${pad(150, '前')}\n${OPT_TABLE}\n${pad(150, '后')}\n${extraTables ? `\n${extraTables}` : ''}`
     const host = document.body.appendChild(document.createElement('div'))
     const view = new EditorView({
       parent: host,
       state: EditorState.create({ doc: text, extensions: [livePreviewDecorations] }),
     })
     try {
-      const tablePos = text.indexOf('| 功能') + 2
+      const headerLine = 150 + HEADER_LINE
       // 就绪链路（同 setupActive）：先进表（活动态）再注入度量——挂载/度量
       // 扫描不提前优化该表
-      view.dispatch({ selection: EditorSelection.single(tablePos) })
+      view.dispatch({ selection: EditorSelection.single(firstCellPos(view, headerLine)) })
       view.dispatch({ effects: metricsCompartment.reconfigure(tableMetricsFacet.of(OPT_METRICS)) })
       await settle()
+      const lightweight = templateOf(view)
       const before = getTableOptimizeStats()
-      // 离开表：一次完整优化 = 一次全表指纹扫描
       view.dispatch({ selection: EditorSelection.single(0) })
       await settle()
-      const left = getTableOptimizeStats()
-      expect(left.searches - before.searches).toBe(1)
-      expect(left.signatureScans - before.signatureScans).toBe(1)
-      // 纯滚动（滚到表 → 滚离 → 再滚回；viewportChanged、doc 不变）：
-      // 可见扫描 flush 复用缓存指纹，零重扫、零重复搜索、零重复发布
-      view.dispatch({ effects: EditorView.scrollIntoView(tablePos, { y: 'start' }) })
-      await settle()
-      view.dispatch({ effects: EditorView.scrollIntoView(0, { y: 'start' }) })
-      await settle()
-      view.dispatch({ effects: EditorView.scrollIntoView(tablePos, { y: 'center' }) })
-      await settle()
-      const scrolled = getTableOptimizeStats()
-      expect(scrolled.signatureScans - left.signatureScans).toBe(0)
-      // #372 评审 I-5：指纹缓存命中且 tracked 同签名 → 结构扫描（行身份
-      // 提取）也零计——纯滚动路径零结构扫描
-      expect(scrolled.structureScans - left.structureScans).toBe(0)
-      expect(scrolled.searches - left.searches).toBe(0)
-      expect(scrolled.publishes - left.publishes).toBe(0)
-      // doc 变化（表后正文键入，表身份不变而 doc 引用变化）：滚回表后指纹
-      // 缓存失效重扫；表内容指纹未变 → tracked 同签名不重复搜索
-      const tail = view.state.doc.line(view.state.doc.lines - 1)
-      view.dispatch({ changes: { from: tail.from, insert: '增' }, selection: EditorSelection.single(tail.from + 1) })
-      view.dispatch({ effects: EditorView.scrollIntoView(0, { y: 'start' }) })
-      await settle()
-      view.dispatch({ effects: EditorView.scrollIntoView(tablePos, { y: 'center' }) })
-      await settle()
-      const edited = getTableOptimizeStats()
-      expect(edited.signatureScans - scrolled.signatureScans).toBe(1)
-      expect(edited.structureScans - scrolled.structureScans).toBe(1)
-      expect(edited.searches - scrolled.searches).toBe(0)
+      expectOptimizeDelta(before, { scans: 1, searches: 1, publishes: 1 })
+      const optimized = templateOf(view)
+      expect(optimized).not.toBe(lightweight)
+      await run(view, headerLine, optimized)
     } finally {
       view.destroy()
       host.remove()
     }
+  }
+
+  async function scrollAwayAndBack(view: EditorView, pos: number): Promise<void> {
+    const visible = () => view.visibleRanges.some(({ from, to }) => from <= pos && pos <= to)
+    view.dispatch({ effects: EditorView.scrollIntoView(0, { y: 'start' }) })
+    await settle()
+    expect(visible()).toBe(false)
+    view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'center' }) })
+    await settle()
+    expect(visible()).toBe(true)
+  }
+
+  function expectOptimizeDelta(
+    before: ReturnType<typeof getTableOptimizeStats>,
+    { scans = 0, searches = 0, publishes = 0 } = {},
+  ): void {
+    const after = getTableOptimizeStats()
+    expect({
+      structureScans: after.structureScans - before.structureScans,
+      signatureScans: after.signatureScans - before.signatureScans,
+      searches: after.searches - before.searches,
+      publishes: after.publishes - before.publishes,
+    }).toEqual({ structureScans: scans, signatureScans: scans, searches, publishes })
+  }
+
+  it('纯滚动或表后正文编辑后多次滚回：零重扫、零搜索、零发布', async () => {
+    await withPaddedTable(async (view, headerLine) => {
+      const tablePos = firstCellPos(view, headerLine)
+      const before = getTableOptimizeStats()
+      await scrollAwayAndBack(view, tablePos)
+      expectOptimizeDelta(before)
+
+      const tail = view.state.doc.line(view.state.doc.lines - 1)
+      view.dispatch({ changes: { from: tail.from, insert: '增' }, selection: EditorSelection.single(tail.from + 1) })
+      await scrollAwayAndBack(view, tablePos)
+      await scrollAwayAndBack(view, tablePos)
+      expectOptimizeDelta(before)
+    })
+  })
+
+  it('表前正文增删迁移表格坐标：滚回不重扫，保留已优化轨道串', async () => {
+    await withPaddedTable(async (view, headerLine, optimized) => {
+      const tablePos = firstCellPos(view, headerLine)
+      const before = getTableOptimizeStats()
+      // 两次事务在同一轮 flush 前发生，净增一字并平移下方表格。
+      view.dispatch({ changes: { from: 0, insert: '插入' } })
+      view.dispatch({ changes: { from: 1, to: 2 } })
+      expect(firstCellPos(view, headerLine)).toBe(tablePos + 1)
+      await scrollAwayAndBack(view, tablePos + 1)
+      expectOptimizeDelta(before)
+      // 回表后局部重发行装饰也不得从优化模板回落为轻量模板。
+      view.dispatch({ selection: EditorSelection.single(tablePos + 1) })
+      expectUniformTracks(view, optimized)
+    })
+  })
+
+  it.each(['表内替换后恢复原文', '表尾邻行行尾插入空格'])('%s：离开时只核验一次指纹', async (edit) => {
+    await withPaddedTable(async (view, headerLine) => {
+      const tablePos = firstCellPos(view, headerLine)
+      const before = getTableOptimizeStats()
+      const cell = firstCellPos(view, headerLine + 2)
+      view.dispatch({ selection: EditorSelection.single(cell) })
+      if (edit === '表内替换后恢复原文') {
+        // 恢复的是原字符，合成的变更仍包含一次替换，必须核验内容指纹。
+        view.dispatch({ changes: { from: cell, to: cell + 1, insert: '山' } })
+        view.dispatch({ changes: { from: cell, to: cell + 1, insert: '汉' } })
+      } else {
+        const guardTo = view.state.doc.line(headerLine + 4).to
+        view.dispatch({ changes: { from: guardTo, insert: ' ' } })
+      }
+      view.dispatch({ selection: EditorSelection.single(0) })
+      await settle()
+      expectOptimizeDelta(before, { scans: 1 })
+      const checked = getTableOptimizeStats()
+
+      await scrollAwayAndBack(view, tablePos)
+      await scrollAwayAndBack(view, tablePos)
+      expectOptimizeDelta(checked)
+    })
+  })
+
+  it('同一 flush 窗口内插入再删除：净空变更，滚回仍零扫描', async () => {
+    await withPaddedTable(async (view, headerLine) => {
+      const cell = firstCellPos(view, headerLine + 2)
+      const before = getTableOptimizeStats()
+      view.dispatch({ changes: { from: cell, insert: '字' } })
+      view.dispatch({ changes: { from: cell, to: cell + 1 } })
+      await scrollAwayAndBack(view, firstCellPos(view, headerLine))
+      expectOptimizeDelta(before)
+    })
+  })
+
+  it('跨 flush 还原表内内容：离表只补一次指纹，之后滚回零扫描', async () => {
+    await withPaddedTable(async (view, headerLine) => {
+      const tablePos = firstCellPos(view, headerLine)
+      const cell = firstCellPos(view, headerLine + 2)
+      view.dispatch({ selection: EditorSelection.single(cell) })
+      const before = getTableOptimizeStats()
+      view.dispatch({ changes: { from: cell, insert: '字' } })
+      // 视口确实离开再进入，触发 flush 结算坐标；光标仍在表内，不搜也不重建指纹。
+      await scrollAwayAndBack(view, tablePos)
+      expectOptimizeDelta(before)
+      view.dispatch({ changes: { from: cell, to: cell + 1 } })
+      view.dispatch({ selection: EditorSelection.single(0) })
+      await settle()
+      expectOptimizeDelta(before, { scans: 1 })
+      const checked = getTableOptimizeStats()
+      await scrollAwayAndBack(view, tablePos)
+      expectOptimizeDelta(checked)
+    })
+  })
+
+  it('整表删除不保留旧签名：原位置重建同内容或不同内容都重新优化', async () => {
+    await withPaddedTable(async (view, headerLine, optimized) => {
+      const from = view.state.doc.line(headerLine).from
+      const to = view.state.doc.line(headerLine + 3).to
+      const original = view.state.sliceDoc(from, to)
+      const paragraph = '普通段落'
+      view.dispatch({ changes: { from, to, insert: paragraph } })
+      await scrollAwayAndBack(view, from)
+
+      const reinsert = async (insert: string, replacedLength = 0) => {
+        const before = getTableOptimizeStats()
+        view.dispatch({
+          changes: { from, to: from + replacedLength, insert },
+          selection: EditorSelection.single(from + 2),
+        })
+        view.dispatch({ selection: EditorSelection.single(0) })
+        await settle()
+        // 同内容也应重新搜索，不能命中已删除表格留下的旧签名。
+        expect(getTableOptimizeStats().searches - before.searches).toBe(1)
+        return templateOf(view)
+      }
+      expect(await reinsert(original, paragraph.length)).toBe(optimized)
+
+      view.dispatch({ changes: { from, to } })
+      await scrollAwayAndBack(view, from)
+      const mirrored = [
+        '| 功能 | 说明 |', '| --- | --- |',
+        `| ${cjk(5)} | ${cjk(44)} |`, `| ${cjk(8)} | ${cjk(1)} |`,
+      ].join('\n')
+      const template = await reinsert(mirrored)
+      expect(template).not.toBe(optimized)
+      expect(template).not.toBe(lightweightTemplate(view.state.doc.toString()))
+    })
+  })
+
+  // 小表的轻量模板已经最优，缓存淘汰可通过重扫/搜索次数独立观测。
+  const CACHE_TABLE = '| 甲 | 乙 |\n| --- | --- |\n| 一 | 二 |\n\n'
+  const cacheTableOffsets = Array.from({ length: TABLE_OPT_TRACKED_TABLES + 1 }, (_, i) => i * CACHE_TABLE.length)
+  const cacheTableState = (selectAll = false): EditorState => {
+    const doc = CACHE_TABLE.repeat(cacheTableOffsets.length)
+    return EditorState.create({
+      doc,
+      selection: EditorSelection.single(0, selectAll ? doc.length : 0),
+      extensions: [livePreviewDecorations],
+    }).update({ effects: metricsCompartment.reconfigure(tableMetricsFacet.of(OPT_METRICS)) }).state
+  }
+
+  it('调度缓存满容量：命中刷新热序，新增时只淘汰下一张最久未用的表', async () => {
+    // 全选让可见扫描跳过所有表；只通过结构重算效果控制缓存访问顺序。
+    const view = new EditorView({ state: cacheTableState(true), parent: document.createElement('div') })
+    try {
+      const request = async (offsets: readonly number[]) => {
+        view.dispatch({ effects: offsets.map((from) => requestTableReworkOptimize.of(from)) })
+        await settle()
+      }
+      const [hot, cold, survivor] = cacheTableOffsets
+      const before = getTableOptimizeStats()
+      await request(cacheTableOffsets.slice(0, TABLE_OPT_TRACKED_TABLES))
+      expectOptimizeDelta(before, { scans: TABLE_OPT_TRACKED_TABLES, searches: TABLE_OPT_TRACKED_TABLES })
+
+      const full = getTableOptimizeStats()
+      await request([hot!])
+      expectOptimizeDelta(full)
+      await request([cacheTableOffsets[TABLE_OPT_TRACKED_TABLES]!])
+      expectOptimizeDelta(full, { scans: 1, searches: 1 })
+
+      const evicted = getTableOptimizeStats()
+      await request([hot!, survivor!])
+      expectOptimizeDelta(evicted)
+      await request([cold!])
+      expectOptimizeDelta(evicted, { scans: 1, searches: 1 })
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it.each(['新模板', '同模板'])('优化模板登记满容量：%s续热，不淘汰刚发布的表', (mode) => {
+    const [hot, cold, survivor] = cacheTableOffsets
+    const first = 'minmax(min(60px, 50%), 220fr) minmax(min(60px, 50%), 120fr)'
+    const refreshed = mode === '同模板' ? first : 'minmax(min(60px, 50%), 120fr) minmax(min(60px, 50%), 220fr)'
+    let state = cacheTableState()
+    const publish = (offsets: readonly number[], template: string) => {
+      state = state.update({
+        effects: offsets.map((tableFrom) => applyTableHeightPlan.of({
+          doc: state.doc, tableFrom, columns: 2, metricsSig: tableMetricsSig(OPT_METRICS), template,
+        })),
+      }).state
+    }
+    publish(cacheTableOffsets.slice(0, TABLE_OPT_TRACKED_TABLES), first)
+    const before = getTableOptimizeStats()
+    publish([hot!], refreshed)
+    const after = getTableOptimizeStats()
+    expect(after.discards - before.discards).toBe(mode === '同模板' ? 1 : 0)
+    expect(after.publishes - before.publishes).toBe(mode === '同模板' ? 0 : 1)
+    expect(state.field(liveDecorationsField).gridOverrides.size).toBe(TABLE_OPT_TRACKED_TABLES)
+    const newest = cacheTableOffsets[TABLE_OPT_TRACKED_TABLES]!
+    publish([newest], first)
+
+    const overrides = state.field(liveDecorationsField).gridOverrides
+    expect(overrides.size).toBe(TABLE_OPT_TRACKED_TABLES)
+    expect(overrides.has(cold!)).toBe(false)
+    expect(overrides.get(hot!)?.template).toBe(refreshed)
+    expect(overrides.get(survivor!)?.template).toBe(first)
+    expect(overrides.get(newest)?.template).toBe(first)
+    const baseline = lightweightTemplate(CACHE_TABLE)
+    expect(inlineTrackTemplates(state, cold!, survivor! - 1)).toEqual([baseline, baseline])
+    state = state.update({ selection: EditorSelection.single(cold! + 2) }).state
+    expect(inlineTrackTemplates(state, cold!, survivor! - 1)).toEqual([baseline, baseline])
+  })
+
+  it('优化模板被独立淘汰时，滚回仍能重新优化并发布', async () => {
+    const tail = CACHE_TABLE.repeat(TABLE_OPT_TRACKED_TABLES)
+    await withPaddedTable(async (view, headerLine, optimized) => {
+      const { doc } = view.state
+      const tableFrom = doc.line(headerLine).from
+      const to = doc.line(headerLine + 3).to
+      view.dispatch({
+        effects: cacheTableOffsets.slice(0, TABLE_OPT_TRACKED_TABLES).map(offset => applyTableHeightPlan.of({
+          doc, tableFrom: doc.length - tail.length + offset, columns: 2, metricsSig: tableMetricsSig(OPT_METRICS),
+          template: 'minmax(min(60px, 50%), 220fr) minmax(min(60px, 50%), 120fr)',
+        })),
+      })
+      expect(view.state.field(liveDecorationsField).gridOverrides.has(tableFrom)).toBe(false)
+      const before = getTableOptimizeStats()
+      await scrollAwayAndBack(view, firstCellPos(view, headerLine))
+      expectOptimizeDelta(before, { scans: 1, searches: 1, publishes: 1 })
+      expect(view.state.field(liveDecorationsField).gridOverrides.get(tableFrom)?.template).toBe(optimized)
+      expect(inlineTrackTemplates(view.state, tableFrom, to)).toEqual([optimized, optimized, optimized])
+    }, tail)
   })
 
   it('待执行期间重新入表取消：同版本不触发搜索', async () => {
@@ -2313,9 +2540,9 @@ describe('#372 离开编辑后的整表高度优化（调度层）', () => {
   })
 
   /** 全部网格行装饰内联的列宽轨道串（--vsidian-table-col-widths 值，文档序） */
-  const inlineTrackTemplates = (view: EditorView): string[] => {
+  const inlineTrackTemplates = (state: EditorState, from = 0, to = state.doc.length): string[] => {
     const out: string[] = []
-    view.state.field(liveDecorationsField).decos.between(0, Infinity, (_from, _to, value) => {
+    state.field(liveDecorationsField).decos.between(from, to, (_from, _to, value) => {
       const cls = (value.spec as { class?: string }).class
       if (typeof cls === 'string' && cls.split(' ').includes(LIVE_CLASS_NAMES.tableGridRow)) {
         const style = (value.spec as { attributes?: Record<string, string> }).attributes?.style ?? ''
@@ -2328,11 +2555,723 @@ describe('#372 离开编辑后的整表高度优化（调度层）', () => {
 
   /** 断言全表各行内联轨道串非空、逐字节一致且等于期望模板 */
   const expectUniformTracks = (view: EditorView, expected: string): void => {
-    const tracks = inlineTrackTemplates(view)
+    const tracks = inlineTrackTemplates(view.state)
     expect(tracks.length).toBeGreaterThan(1)
     expect(new Set(tracks).size).toBe(1)
     expect(tracks[0]).toBe(expected)
   }
+
+  const measuredState = (doc: string, extensions: Extension = []): EditorState => EditorState.create({
+    doc, extensions: [livePreviewDecorations, extensions],
+  })
+    .update({ effects: metricsCompartment.reconfigure(tableMetricsFacet.of(OPT_METRICS)) }).state
+
+  const publishTemplate = (state: EditorState, tableFrom: number, template: string): EditorState =>
+    state.update({ effects: applyTableHeightPlan.of({
+      tableFrom, template, doc: state.doc, columns: 2, metricsSig: tableMetricsSig(OPT_METRICS),
+    }) }).state
+
+  async function withOptimizedActiveTable(
+    text: string,
+    run: (view: EditorView, optimized: string, setContainerRender: (enabled: boolean) => void) => Promise<void>,
+  ): Promise<void> {
+    const container = new Compartment()
+    const state = measuredState(text, container.of(tableContainerRenderFacet.of(true)))
+      .update({ selection: EditorSelection.single(text.indexOf(cjk(44)) + 1) }).state
+    const view = new EditorView({ state, parent: document.createElement('div') })
+    try {
+      view.dispatch({ selection: EditorSelection.single(0) })
+      await settle()
+      const optimized = templateOf(view)
+      expect(optimized).not.toBe(lightweightTemplate(text))
+      expectUniformTracks(view, optimized)
+      view.dispatch({ selection: EditorSelection.single(firstCellPos(view, 5)) })
+      await run(view, optimized, (enabled) =>
+        view.dispatch({ effects: container.reconfigure(tableContainerRenderFacet.of(enabled)) }))
+    } finally {
+      view.destroy()
+    }
+  }
+
+  const pasteIntoData = (state: EditorState, matrix: string[][]) => {
+    const header = state.doc.line(HEADER_LINE)
+    const rows = tableRowsAt(state, header.to, state.field(liveDecorationsField).tree)!
+    const plan = planTableRegionPaste(state.doc.toString(), rows, {
+      tableFrom: header.from, rowFrom: 1, rowTo: 1, columnFrom: 0, columnTo: 0,
+    }, matrix)!
+    return { changes: plan.changes, selection: EditorSelection.single(plan.selection) }
+  }
+
+  it.each([['顶层', OPT_TABLE], ['引用内', QUOTED_OPT_TABLE]] as const)(
+    '%s表格对格粘贴：整表原地重写后保留优化列宽，离表按新内容重算', async (_label, text) => {
+      await withOptimizedActiveTable(text, async (view, optimized) => {
+        const before = getTableOptimizeStats()
+        const header = view.state.doc.line(HEADER_LINE)
+        const from = header.from + header.text.indexOf('|')
+        const paste = pasteIntoData(view.state, RIGHT_HEAVY_CELLS)
+        expect(paste.changes).toEqual([expect.objectContaining({ from: header.from, to: view.state.doc.line(6).to })])
+        view.dispatch({ ...paste, userEvent: 'input.paste' })
+        expect(view.state.doc.line(5).text).toContain(RIGHT_HEAVY_ROWS.split('\n')[0]!)
+        const baseline = lightweightTemplate(view.state.doc.toString())
+        expect(baseline).not.toBe(optimized)
+        expect(inlineTrackTemplates(view.state)).toEqual([optimized, optimized, optimized])
+        expect(view.state.field(liveDecorationsField).gridOverrides.get(from)?.to).toBe(view.state.doc.line(6).to)
+        await settle()
+        expectOptimizeDelta(before)
+
+        view.dispatch({ selection: EditorSelection.single(0) })
+        await settle()
+        expectOptimizeDelta(before, { scans: 1, searches: 1, publishes: 1 })
+        const updated = templateOf(view)
+        expect([baseline, optimized]).not.toContain(updated)
+        expectUniformTracks(view, updated)
+      })
+    })
+
+  it('数据格原样格对格粘回：文本和优化列宽不变，离表不重新搜索或发布', async () => {
+    await withOptimizedActiveTable(OPT_TABLE, async (view, optimized) => {
+      const beforeText = view.state.doc.toString()
+      const before = getTableOptimizeStats()
+      view.dispatch({ ...pasteIntoData(view.state, [[` ${cjk(44)} `]]), userEvent: 'input.paste' })
+      expect(view.state.doc.toString()).toBe(beforeText)
+      expectUniformTracks(view, optimized)
+
+      view.dispatch({ selection: EditorSelection.single(0) })
+      await settle()
+      expectOptimizeDelta(before, { scans: 1 })
+      expectUniformTracks(view, optimized)
+    })
+  })
+
+  it.each(['更换表头', '格对格粘贴扩列'] as const)('整表重写（%s）后立即清除旧优化列宽', (kind) => {
+    const measured = measuredState(OPT_TABLE)
+    const { from } = measured.doc.line(HEADER_LINE)
+    const state = publishTemplate(measured, from, '220fr 120fr')
+    const expand = kind === '格对格粘贴扩列'
+    const next = state.update(expand ? pasteIntoData(state, [[' 新 ', ' 数据 ', ' 第三列 ']]) : {
+      changes: { from, to: state.doc.line(6).to, insert: `| 新表 | 列名 |\n| --- | --- |\n${RIGHT_HEAVY_ROWS}` },
+    }).state
+    const { gridPlans, gridOverrides } = next.field(liveDecorationsField)
+    expect(gridPlans.get(from)?.columns).toBe(expand ? 3 : 2)
+    expect(gridOverrides.has(from)).toBe(false)
+    const baseline = lightweightTemplate(next.doc.toString())
+    expect(inlineTrackTemplates(next)).toEqual([baseline, baseline, baseline])
+  })
+
+  it('在表首插入换行：表身份同向迁移，所有行保留优化模板', async () => {
+    await withPaddedTable(async (view, headerLine, optimized) => {
+      const from = view.state.doc.line(headerLine).from
+      view.dispatch({ changes: { from, insert: '\n' } })
+      const { gridOverrides } = view.state.field(liveDecorationsField)
+      expect(gridOverrides.get(from + 1)?.template).toBe(optimized)
+      expect(gridOverrides.has(from)).toBe(false)
+      expectUniformTracks(view, optimized)
+      const before = getTableOptimizeStats()
+      // 表首与邻行变了，只核验一遍指纹，不重新搜索或发布。
+      await scrollAwayAndBack(view, from + 3)
+      expectOptimizeDelta(before, { scans: 1 })
+      expectUniformTracks(view, optimized)
+    })
+  })
+
+  it('无首管道的表头在表首补字：覆盖仍挂在新表头起点，所有行保留优化模板', async () => {
+    const text = OPT_TABLE.replace('| 功能 | 说明 |', 'left | right')
+    const { view } = await setupActive(text)
+    view.dispatch({ selection: EditorSelection.single(0) })
+    await settle()
+    const optimized = templateOf(view)
+    expect(optimized).not.toBe(lightweightTemplate(text))
+
+    view.dispatch({ selection: EditorSelection.single(firstCellPos(view, 5)) })
+    const from = view.state.doc.line(HEADER_LINE).from
+    view.dispatch({ changes: { from, insert: 'a' } })
+    expect(view.state.doc.line(HEADER_LINE).text).toBe('aleft | right')
+    const { gridOverrides } = view.state.field(liveDecorationsField)
+    expect([...gridOverrides.keys()]).toEqual([from])
+    expectUniformTracks(view, optimized)
+  })
+
+  it('拆表后发布 B、用同模板续热 A 再删除 A：B 保留自己的优化模板', () => {
+    const delimiter = '| --- | --- |'
+    const state = measuredState(['| a | b |', delimiter, '| A | row |', '| B | row |'].join('\n'))
+    const planA = '220fr 120fr'
+    const planB = '120fr 220fr'
+    const original = publishTemplate(state, 0, planA)
+    const split = original.update({
+      changes: { from: original.doc.line(4).from, insert: `\n| c | d |\n${delimiter}\n` },
+    }).state
+    const bFrom = split.doc.line(5).from
+    const renewed = publishTemplate(publishTemplate(split, bFrom, planB), 0, planA)
+    expect(inlineTrackTemplates(renewed)).toEqual([planA, planA, planB, planB])
+
+    const remaining = renewed.update({ changes: { from: 0, to: bFrom } }).state
+    expect(inlineTrackTemplates(remaining)).toEqual([planB, planB])
+    expect(remaining.field(liveDecorationsField).gridOverrides.get(0)?.template).toBe(planB)
+    expect(renewed.field(liveDecorationsField).gridOverrides.get(0)?.to).toBe(split.doc.line(3).to)
+  })
+
+  it.each([['顶层', ''], ['引用内', '> ']] as const)('%s表：跨表替换吞掉 B 表头不继承覆盖，仅删除 A 则保留 B', (_label, prefix) => {
+    const table = CACHE_TABLE.trimEnd().replace(/^/gm, prefix)
+    const state = measuredState(`${table}\n\n${table}`)
+    const b = state.doc.line(5)
+    const planA = '220fr 120fr'
+    const planB = '120fr 220fr'
+    const optimized = publishTemplate(publishTemplate(state, prefix.length, planA), b.from + prefix.length, planB)
+    expect(inlineTrackTemplates(optimized)).toEqual([planA, planA, planB, planB])
+
+    const remaining = optimized.update({ changes: { from: 0, to: b.from } }).state
+    expect(remaining.doc.toString()).toBe(table)
+    expect(inlineTrackTemplates(remaining)).toEqual([planB, planB])
+
+    const header = `${prefix}| 新表 | 列名 |`
+    const replaced = optimized.update({ changes: { from: 0, to: b.to, insert: header } }).state
+    expect(replaced.doc.toString()).toBe(header + state.doc.sliceString(b.to))
+    const baseline = lightweightTemplate(replaced.doc.toString())
+    expect(baseline).not.toBe(planB)
+    expect(inlineTrackTemplates(replaced)).toEqual([baseline, baseline])
+    expect(replaced.field(liveDecorationsField).gridOverrides.size).toBe(0)
+  })
+
+  it('删空行合并两张优化表：较热的 B 不夺取表头，全部行沿用 A 的模板', () => {
+    const state = measuredState(CACHE_TABLE.repeat(2).trimEnd())
+    const bFrom = state.doc.line(5).from
+    const planA = '220fr 120fr'
+    const planB = '120fr 220fr'
+    const optimized = publishTemplate(publishTemplate(state, 0, planA), bFrom, planB)
+    expect([...optimized.field(liveDecorationsField).gridOverrides.keys()]).toEqual([0, bFrom])
+    expect(inlineTrackTemplates(optimized)).toEqual([planA, planA, planB, planB])
+
+    const merged = optimized.update({ changes: { from: bFrom - 1, to: bFrom } }).state
+    const { tree, gridOverrides } = merged.field(liveDecorationsField)
+    expect(tableNodeClosest(tree, bFrom - 1, 1)?.from).toBe(0)
+    expect([...gridOverrides]).toEqual([[0, expect.objectContaining({ to: merged.doc.length, template: planA })]])
+    expect(inlineTrackTemplates(merged)).toEqual(Array<string>(5).fill(planA))
+  })
+
+  it.each([
+    ['A 冷 B 热', false, true], ['A 热 B 热', true, true],
+    ['A 热 B 冷', true, false], ['A 冷 B 冷', false, false],
+  ] as const)('双表头剪接（%s）：只有 A 的覆盖可延续', (_label, warmA, warmB) => {
+    const state = measuredState(['| a | b |', '| --- | --- |', '| 1 | 2 |', '',
+      '| c | d |', '| --- | --- |', '| 3 | 4 |'].join('\n'))
+    const bFrom = state.doc.line(5).from
+    const planA = '220fr 120fr'
+    const planB = '120fr 220fr'
+    let optimized = warmA ? publishTemplate(state, 0, planA) : state
+    if (warmB) optimized = publishTemplate(optimized, bFrom, planB)
+    const spliced = optimized.update({ changes: { from: 3, to: bFrom + 3 } }).state
+    expect(spliced.doc.line(1).text).toBe('| a | d |')
+    const { gridOverrides, tree } = spliced.field(liveDecorationsField)
+    expect(tableNodeClosest(tree, 0, 1)?.to).toBe(spliced.doc.length)
+    expect([...gridOverrides]).toEqual(warmA
+      ? [[0, expect.objectContaining({ to: spliced.doc.length, template: planA })]] : [])
+    const expected = warmA ? planA : lightweightTemplate(spliced.doc.toString())
+    expect(inlineTrackTemplates(spliced)).toEqual([expected, expected])
+  })
+
+  it('表首用纯插入或替换插入新表头和分隔行：产物相同，均不继承旧覆盖', () => {
+    const state = publishTemplate(measuredState(CACHE_TABLE.trimEnd()), 0, '220fr 120fr')
+    const insert = '| x | y |\n| - | - |\n'
+    const inserted = state.update({ changes: { from: 0, insert } }).state
+    const replaced = state.update({ changes: { from: 0, to: 1, insert: `${insert}|` } }).state
+    expect(replaced.doc.eq(inserted.doc)).toBe(true)
+    const tracks = Array<string>(4).fill(lightweightTemplate(inserted.doc.toString()))
+    for (const next of [inserted, replaced]) {
+      const { tree, gridOverrides } = next.field(liveDecorationsField)
+      expect(tableNodeClosest(tree, insert.length, 1)?.from).toBe(0)
+      expect(tree.resolveInner(insert.length + 2, 1).parent?.name).toBe('TableRow')
+      expect(gridOverrides.size).toBe(0)
+      expect(inlineTrackTemplates(next)).toEqual(tracks)
+    }
+  })
+
+  it.each(['x', '  |'])('表首同一行替换首管道为 %j：保留原表覆盖', (insert) => {
+    const template = '220fr 120fr'
+    const state = publishTemplate(measuredState(CACHE_TABLE.trimEnd()), 0, template)
+    const next = state.update({ changes: { from: 0, to: 1, insert } }).state
+    expect([...next.field(liveDecorationsField).gridOverrides.keys()]).toEqual([insert === 'x' ? 0 : 2])
+    expect(inlineTrackTemplates(next)).toEqual([template, template])
+  })
+
+  it('双表头剪接后表内保留 A 的宽度，离表按新内容重做一次优化', async () => {
+    const text = [...OPT_TABLE.split('\n').slice(0, 7),
+      '| 次表 | 右列 |', '| --- | --- |', RIGHT_HEAVY_ROWS].join('\n')
+    const { view, controller } = await setupActive(text, 10)
+    try {
+      view.dispatch({ selection: EditorSelection.single(firstCellPos(view, 5)) })
+      await settle()
+      const a = view.state.doc.line(HEADER_LINE)
+      const b = view.state.doc.line(8)
+      const { gridOverrides } = view.state.field(liveDecorationsField)
+      expect([...gridOverrides.keys()]).toEqual([a.from, b.from])
+      const template = gridOverrides.get(a.from)!.template
+      const before = getTableOptimizeStats()
+      view.dispatch({ changes: { from: a.from + a.text.indexOf('|', 1), to: b.from + b.text.indexOf('|', 1) },
+        selection: EditorSelection.single(a.from + 2) })
+      expect(view.state.doc.line(HEADER_LINE).text).toBe('| 功能 | 右列 |')
+      await settle()
+      expectOptimizeDelta(before)
+      expectUniformTracks(view, template)
+
+      view.dispatch({ selection: EditorSelection.single(0) })
+      await settle()
+      expectOptimizeDelta(before, { scans: 1, searches: 1, publishes: 1 })
+      expect(templateOf(view)).not.toBe(template)
+      expectUniformTracks(view, templateOf(view))
+    } finally {
+      controller.dispose()
+    }
+  })
+
+  it.each([['冷表', false], ['已优化表', true]] as const)(
+    '%s吞并末尾优化表时整表采用同一计划，离表后按新范围重算', async (_label, warm) => {
+      const rows = OPT_TABLE.split('\n')
+      const text = [...rows.slice(0, 7), ...rows.slice(2, 4), RIGHT_HEAVY_ROWS].join('\n')
+      const { view } = await setupActive(text, warm ? 10 : 5)
+      const aFrom = view.state.doc.line(HEADER_LINE).from
+      const bFrom = view.state.doc.line(8).from
+      if (warm) {
+        view.dispatch({ selection: EditorSelection.single(firstCellPos(view, 5)) })
+        await settle()
+      }
+      const originalOverrides = view.state.field(liveDecorationsField).gridOverrides
+      expect([...originalOverrides.keys()]).toEqual(warm ? [aFrom, bFrom] : [bFrom])
+      const originalTemplate = inlineTrackTemplates(view.state)[0]
+      const before = getTableOptimizeStats()
+      view.dispatch({ changes: { from: bFrom - 1, to: bFrom } })
+
+      const merged = view.state.field(liveDecorationsField)
+      expect(tableNodeClosest(merged.tree, bFrom - 1, 1)?.from).toBe(aFrom)
+      const baseline = lightweightTemplate(view.state.doc.toString())
+      expect(baseline).not.toBe(originalTemplate)
+      const activeTemplate = originalOverrides.get(aFrom)?.template ?? baseline
+      expect(inlineTrackTemplates(view.state)).toEqual(Array<string>(7).fill(activeTemplate))
+      expect([...merged.gridOverrides.keys()]).toEqual(warm ? [aFrom] : [])
+      await settle()
+      expectOptimizeDelta(before)
+
+      view.dispatch({ selection: EditorSelection.single(0) })
+      await settle()
+      expectOptimizeDelta(before, { scans: 1, searches: 1, publishes: 1 })
+      const optimized = templateOf(view)
+      expect([baseline, activeTemplate, originalOverrides.get(bFrom)?.template]).not.toContain(optimized)
+      expect(inlineTrackTemplates(view.state)).toEqual(Array<string>(7).fill(optimized))
+    })
+
+  it('表内降级当下清除覆盖，原地恢复后先走新基线、离表再优化', async () => {
+    const { view } = await setupActive()
+    view.dispatch({ selection: EditorSelection.single(0) })
+    await settle()
+    const optimized = templateOf(view)
+    const from = view.state.doc.line(HEADER_LINE).from
+    expect(view.state.field(liveDecorationsField).gridOverrides.get(from)?.template).toBe(optimized)
+
+    view.dispatch({ selection: EditorSelection.single(firstCellPos(view, 5)) })
+    const before = getTableOptimizeStats()
+    const row = view.state.doc.line(6)
+    view.dispatch({ changes: { from: row.from, to: row.to, insert: '| 多 | 出 | 一列 |' } })
+    const degraded = view.state.field(liveDecorationsField)
+    expect(tableNodeClosest(degraded.tree, from, 1)?.from).toBe(from)
+    expect(degraded.gridPlans.get(from)).toBeNull()
+    expect(inlineTrackTemplates(view.state)).toEqual([])
+    expect(degraded.gridOverrides.has(from)).toBe(false)
+
+    const first = view.state.doc.line(5)
+    view.dispatch({
+      changes: { from: first.from, to: view.state.doc.line(6).to, insert: RIGHT_HEAVY_ROWS },
+      selection: EditorSelection.single(first.from + 2),
+    })
+    const baseline = lightweightTemplate(view.state.doc.toString())
+    expect(baseline).not.toBe(optimized)
+    expectUniformTracks(view, baseline)
+    expect(view.state.field(liveDecorationsField).gridOverrides.has(from)).toBe(false)
+    await settle()
+    expectOptimizeDelta(before)
+
+    view.dispatch({ selection: EditorSelection.single(0) })
+    await settle()
+    expectOptimizeDelta(before, { scans: 1, searches: 1, publishes: 1 })
+    const updated = templateOf(view)
+    expect(updated).not.toBe(optimized)
+    expect(updated).not.toBe(baseline)
+    expectUniformTracks(view, updated)
+  })
+
+  it('合法的列数变化也即时失效旧覆盖', () => {
+    const state = publishTemplate(measuredState(CACHE_TABLE.trimEnd()), 0, '220fr 120fr')
+    const threeColumns = state.update({ changes: [1, 2, 3].map(line => ({
+      from: state.doc.line(line).to, insert: line === 2 ? ' --- |' : ' 三 |',
+    })) }).state.field(liveDecorationsField)
+    expect(threeColumns.gridPlans.get(0)?.columns).toBe(3)
+    expect(threeColumns.gridOverrides.has(0)).toBe(false)
+    expect(state.field(liveDecorationsField).gridOverrides.get(0)?.template).toBe('220fr 120fr')
+  })
+
+  it('IME 预览暂时破坏列数时只平移装饰，不清优化覆盖', () => {
+    const template = '220fr 120fr'
+    const state = publishTemplate(measuredState(CACHE_TABLE.trimEnd()), 0, template)
+    const row = state.doc.line(3)
+    const changes = { from: row.to, insert: ' 三 |' }
+    expect(state.update({ changes }).state.field(liveDecorationsField).gridPlans.get(0)).toBeNull()
+
+    const preview = state.update({ changes, annotations: tableCompositionPreview.of(true) }).state
+    const { compositionPreview, gridOverrides } = preview.field(liveDecorationsField)
+    expect(compositionPreview).toBe(true)
+    expect(gridOverrides.get(0)?.template).toBe(template)
+    expect(inlineTrackTemplates(preview)).toEqual([template, template])
+  })
+
+  const quotedCacheTable = CACHE_TABLE.trimEnd().replace(/^/gm, '> ')
+
+  it('IME 候选整表重写后热切块内渲染：按候选前文档保留同一张表的优化列宽', () => {
+    const compartment = new Compartment()
+    const measured = measuredState(QUOTED_OPT_TABLE, compartment.of(tableContainerRenderFacet.of(true)))
+    const from = measured.doc.line(HEADER_LINE).from + 2
+    const template = '220fr 120fr'
+    const state = publishTemplate(measured, from, template)
+    const preview = state.update({ ...pasteIntoData(state, RIGHT_HEAVY_CELLS),
+      annotations: tableCompositionPreview.of(true) }).state
+    const off = preview.update({ effects: compartment.reconfigure(tableContainerRenderFacet.of(false)) }).state
+    expect(inlineTrackTemplates(off)).toEqual([])
+    expect(off.field(liveDecorationsField).gridOverrides.get(from)?.template).toBe(template)
+    const on = off.update({ effects: compartment.reconfigure(tableContainerRenderFacet.of(true)) }).state
+    expect(inlineTrackTemplates(on)).toEqual([template, template, template])
+  })
+
+  it.each(['分隔行损坏', '列数不齐'] as const)(
+    'IME 候选期热切块内表格渲染（%s）：只清除损坏表的覆盖，恢复后采用新基线', (kind) => {
+      const compartment = new Compartment()
+      const template = '220fr 120fr'
+      const measured = measuredState(`${CACHE_TABLE}${quotedCacheTable}`, compartment.of(tableContainerRenderFacet.of(true)))
+      const state = publishTemplate(publishTemplate(measured, 0, template), measured.doc.line(5).from + 2, template)
+      const delimiterBroken = kind === '分隔行损坏'
+      const changes = delimiterBroken ? { from: state.doc.line(2).from + 2, insert: '候选' }
+        : { from: state.doc.line(3).to, insert: ' 三 |' }
+      const preview = state.update({ changes, annotations: tableCompositionPreview.of(true) }).state
+      const candidate = preview.field(liveDecorationsField)
+      expect(candidate.compositionPreview).toBe(true)
+      expect(candidate.gridOverrides.get(0)?.template).toBe(template)
+      expect(tableNodeClosest(candidate.tree, 0, 1)?.from ?? null).toBe(delimiterBroken ? null : 0)
+
+      const off = preview.update({ effects: compartment.reconfigure(tableContainerRenderFacet.of(false)) }).state
+      const rebuilt = off.field(liveDecorationsField)
+      expect(rebuilt.compositionPreview).toBe(false)
+      expect(rebuilt.compositionBase).toBeNull()
+      expect([...rebuilt.gridOverrides.keys()]).toEqual([off.doc.line(5).from + 2])
+      expect(inlineTrackTemplates(off)).toEqual([])
+
+      const settled = off.update({ annotations: tableCompositionSettled.of(true) }).state
+      const restored = settled.update({ changes: {
+        from: settled.doc.line(2).from, to: settled.doc.line(3).to, insert: `| --- | --- |\n${RIGHT_HEAVY_ROWS}`,
+      } }).state
+      const baseline = lightweightTemplate(restored.doc.toString())
+      expect(baseline).not.toBe(template)
+      expect(restored.field(liveDecorationsField).gridOverrides.has(0)).toBe(false)
+      expect(inlineTrackTemplates(restored)).toEqual([baseline, baseline, baseline])
+    })
+
+  it('非候选期热切块内表格渲染：引用内表格关闭再开启后保留原优化覆盖', () => {
+    const compartment = new Compartment()
+    const template = '220fr 120fr'
+    const state = publishTemplate(measuredState(quotedCacheTable, compartment.of(tableContainerRenderFacet.of(true))), 2, template)
+    expect(inlineTrackTemplates(state)).toEqual([template, template])
+
+    const off = state.update({ effects: compartment.reconfigure(tableContainerRenderFacet.of(false)) }).state
+    expect(off.field(liveDecorationsField).gridOverrides.get(2)?.template).toBe(template)
+    expect(inlineTrackTemplates(off)).toEqual([])
+
+    const on = off.update({ effects: compartment.reconfigure(tableContainerRenderFacet.of(true)) }).state
+    expect(inlineTrackTemplates(on)).toEqual([template, template])
+  })
+
+  it('同一事务关闭块内渲染并破坏引用表列数：立即清除覆盖，修复重开后不复活', () => {
+    const compartment = new Compartment()
+    const template = '220fr 120fr'
+    const state = publishTemplate(measuredState(quotedCacheTable, compartment.of(tableContainerRenderFacet.of(true))), 2, template)
+    expect(inlineTrackTemplates(state)).toEqual([template, template])
+
+    const { to } = state.doc.line(3)
+    const off = state.update({
+      changes: { from: to, insert: ' 三 |' },
+      effects: compartment.reconfigure(tableContainerRenderFacet.of(false)),
+    }).state
+    expect(inlineTrackTemplates(off)).toEqual([])
+    expect(off.field(liveDecorationsField).gridOverrides.size).toBe(0)
+
+    const on = off.update({
+      changes: { from: to, to: off.doc.line(3).to },
+      effects: compartment.reconfigure(tableContainerRenderFacet.of(true)),
+    }).state
+    expect(on.doc.eq(state.doc)).toBe(true)
+    const baseline = lightweightTemplate(on.doc.toString())
+    expect(baseline).not.toBe(template)
+    expect(inlineTrackTemplates(on)).toEqual([baseline, baseline])
+    expect(on.field(liveDecorationsField).gridOverrides.size).toBe(0)
+  })
+
+  it.each(['普通编辑', 'IME 定稿'] as const)('关闭块内渲染期间%s：引用表结构完好则保留优化列宽', (kind) => {
+    const compartment = new Compartment()
+    const template = '220fr 120fr'
+    const state = publishTemplate(measuredState(quotedCacheTable, compartment.of(tableContainerRenderFacet.of(true))), 2, template)
+    const cell = state.doc.line(3).from + state.doc.line(3).text.indexOf('一')
+    const off = state.update({ effects: compartment.reconfigure(tableContainerRenderFacet.of(false)),
+      selection: EditorSelection.single(cell) }).state
+    const edit = { changes: { from: cell, to: cell + 1, insert: '改写的数据' } }
+    const edited = kind === '普通编辑' ? off.update(edit).state
+      : off.update({ ...edit, annotations: tableCompositionPreview.of(true) }).state
+        .update({ annotations: tableCompositionSettled.of(true) }).state
+    expect(inlineTrackTemplates(edited)).toEqual([])
+    expect(edited.field(liveDecorationsField).gridOverrides.get(2)?.template).toBe(template)
+
+    const on = edited.update({ effects: compartment.reconfigure(tableContainerRenderFacet.of(true)) }).state
+    expect(lightweightTemplate(on.doc.toString())).not.toBe(template)
+    expect(inlineTrackTemplates(on)).toEqual([template, template])
+  })
+
+  it('指纹失效后关闭块内渲染再离表：保留引用表优化列宽，重新开启后可再次优化', async () => {
+    await withOptimizedActiveTable(QUOTED_OPT_TABLE, async (view, optimized, setContainerRender) => {
+      const cell = firstCellPos(view, 5)
+      view.dispatch({ changes: { from: cell, to: cell + 1, insert: '字' } })
+      expectUniformTracks(view, optimized)
+      const before = getTableOptimizeStats()
+      setContainerRender(false)
+      view.dispatch({ selection: EditorSelection.single(0) })
+      await settle()
+      const off = getTableOptimizeStats()
+      expect(off.structureScans).toBeGreaterThan(before.structureScans) // 确实经过离表调度
+      expect(off.searches).toBe(before.searches)
+
+      setContainerRender(true)
+      expect(inlineTrackTemplates(view.state)).toEqual([optimized, optimized, optimized])
+      expect(off.publishes).toBe(before.publishes)
+      const first = view.state.doc.line(5)
+      view.dispatch({ changes: { from: first.from, to: view.state.doc.line(6).to, insert: RIGHT_HEAVY_ROWS.replace(/^/gm, '> ') },
+        selection: EditorSelection.single(first.from + 4) })
+      expectUniformTracks(view, optimized)
+      view.dispatch({ selection: EditorSelection.single(0) })
+      await settle()
+      expectOptimizeDelta(off, { scans: 1, searches: 1, publishes: 1 })
+      const updated = templateOf(view)
+      expect([optimized, lightweightTemplate(view.state.doc.toString())]).not.toContain(updated)
+      expectUniformTracks(view, updated)
+    })
+  })
+
+  it.each(['分隔行损坏', '列数不齐'] as const)('关闭块内渲染期间%s：立即清除覆盖，修复后采用新轻量基线', (kind) => {
+    const compartment = new Compartment()
+    const template = '220fr 120fr'
+    const state = publishTemplate(measuredState(quotedCacheTable, compartment.of(tableContainerRenderFacet.of(true))), 2, template)
+    const off = state.update({ effects: compartment.reconfigure(tableContainerRenderFacet.of(false)) }).state
+    expect(off.field(liveDecorationsField).gridOverrides.get(2)?.template).toBe(template)
+    const broken = off.update({ changes: kind === '分隔行损坏'
+      ? { from: off.doc.line(2).from + 2, insert: '损坏' }
+      : { from: off.doc.line(3).to, insert: ' 三 |' } }).state
+    expect(broken.field(liveDecorationsField).gridOverrides.size).toBe(0)
+
+    const restored = broken.update({ changes: { from: broken.doc.line(2).from, to: broken.doc.line(3).to,
+      insert: `> | --- | --- |\n${RIGHT_HEAVY_ROWS.replace(/^/gm, '> ')}` } }).state
+    const on = restored.update({ effects: compartment.reconfigure(tableContainerRenderFacet.of(true)) }).state
+    const baseline = lightweightTemplate(on.doc.toString())
+    expect(baseline).not.toBe(template)
+    expect(inlineTrackTemplates(on)).toEqual([baseline, baseline, baseline])
+  })
+
+  async function startOptimizedComposition() {
+    // 表尾的无边界空白格走真实 compositionstart → preview → compositionend 通道。
+    const text = `${OPT_TABLE.split('\n').slice(0, 6).join('\n')}\n | | `
+    const linked = await setupActive(text, 7)
+    const { view } = linked
+    view.dispatch({ selection: EditorSelection.single(0) })
+    await settle()
+    const template = templateOf(view)
+    expect(template).not.toBe(lightweightTemplate(text))
+    const row = view.state.doc.line(view.state.doc.lines)
+    const cell = tableRowCellsForColumns(row.text, row.from, 2)![1]!
+    view.dispatch({ selection: EditorSelection.single(cell.contentFrom) })
+    view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart'))
+    return { ...linked, template }
+  }
+
+  it('IME 预览使 Table 节点暂时消失：撤回候选并定稿后保留原优化列宽', async () => {
+    const { view, template, controller } = await startOptimizedComposition()
+    try {
+      const original = view.state.doc
+      const from = original.line(HEADER_LINE).from
+      const delimiter = original.line(HEADER_LINE + 1).from + 2
+      const candidate = '候选'
+      // 模拟结构受损的原始候选事务，不经键盘的格内裁剪；仍由真实组合扩展标注预览。
+      view.dispatch({ changes: { from: delimiter, insert: candidate }, userEvent: 'input.type.compose', filter: false })
+      const preview = view.state.field(liveDecorationsField)
+      expect(preview.compositionPreview).toBe(true)
+      expect(tableNodeClosest(preview.tree, from, 1)).toBeNull()
+      expect(preview.gridOverrides.get(from)).toMatchObject({ template, to: view.state.doc.length })
+
+      view.dispatch({ changes: { from: delimiter, to: delimiter + candidate.length },
+        userEvent: 'input.type.compose', filter: false })
+      view.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
+      await settle()
+      const settled = view.state.field(liveDecorationsField)
+      expect(view.state.doc.eq(original)).toBe(true)
+      expect(settled.compositionPreview).toBe(false)
+      expect(settled.gridOverrides.get(from)).toMatchObject({ template, to: original.length })
+      expectUniformTracks(view, template)
+    } finally {
+      controller.dispose()
+    }
+  })
+
+  it.each(['列数不齐', 'Table 节点消失'] as const)(
+    'IME 定稿降级（%s）：当下清除覆盖，原地恢复不同内容时用新基线', async (kind) => {
+      const { view, template, controller } = await startOptimizedComposition()
+      try {
+        const doc = view.state.doc
+        const header = doc.line(HEADER_LINE)
+        const last = doc.line(doc.lines)
+        const noTable = kind === 'Table 节点消失'
+        const prefix = '新行\n'
+        const changes = noTable ? [
+          { from: 0, insert: prefix }, { from: header.to, to: last.to, insert: '候选' },
+        ] : [{ from: last.from, to: last.to, insert: '| 多 | 出 | 一列 |' }]
+        const from = header.from + (noTable ? prefix.length : 0)
+        view.dispatch({ changes, userEvent: 'input.type.compose', filter: false,
+          selection: EditorSelection.single((noTable ? from : last.from) + 2) })
+        const preview = view.state.field(liveDecorationsField)
+        expect(preview.compositionPreview).toBe(true)
+        expect(tableNodeClosest(preview.tree, from, 1)?.from ?? null).toBe(noTable ? null : from)
+        expect(preview.gridOverrides.get(from)).toMatchObject({ template, to: view.state.doc.length })
+
+        view.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
+        await settle()
+        const settled = view.state.field(liveDecorationsField)
+        expect(settled.compositionPreview).toBe(false)
+        expect(settled.gridPlans.get(from)).toBe(noTable ? undefined : null)
+        expect(settled.gridOverrides.size).toBe(0)
+        expect(inlineTrackTemplates(view.state)).toEqual([])
+
+        const bodyFrom = noTable ? header.to + prefix.length : view.state.doc.line(HEADER_LINE + 2).from
+        const insert = noTable ? `\n| --- | --- |\n${RIGHT_HEAVY_ROWS}` : RIGHT_HEAVY_ROWS
+        view.dispatch({ changes: { from: bodyFrom, to: view.state.doc.length, insert },
+          selection: EditorSelection.single(bodyFrom + insert.length - 2) })
+        const baseline = lightweightTemplate(view.state.doc.toString())
+        expect(baseline).not.toBe(template)
+        expectUniformTracks(view, baseline)
+      } finally {
+        controller.dispose()
+      }
+    })
+
+  it('IME 定稿变成合法三列表时清除原两列覆盖，即使光标所在行原来的格数仍可切分', async () => {
+    const { view, template, controller } = await startOptimizedComposition()
+    try {
+      const doc = view.state.doc
+      const from = doc.line(HEADER_LINE).from
+      const last = doc.line(doc.lines)
+      // 其他行改成三列；末行全空，仍可按旧列数解释，不能仅凭末行复用旧计划。
+      const changes = [3, 4, 5, 6].map((line) => ({
+        from: doc.line(line).to, insert: line === 4 ? ' --- |' : ' 新列 |',
+      }))
+      view.dispatch({ changes, userEvent: 'input.type.compose', filter: false })
+      const preview = view.state.field(liveDecorationsField)
+      expect(preview.compositionPreview).toBe(true)
+      expect(preview.gridOverrides.get(from)?.template).toBe(template)
+      expect(tableRowCellsForColumns(last.text, last.from, 2)).not.toBeNull()
+      expect(tableRowCellsForColumns(last.text, last.from, 3)).not.toBeNull()
+      view.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
+      await settle()
+      const settled = view.state.field(liveDecorationsField)
+      expect(settled.compositionPreview).toBe(false)
+      expect(settled.gridPlans.get(from)?.columns).toBe(3)
+      expect(settled.gridOverrides.size).toBe(0)
+      expectUniformTracks(view, lightweightTemplate(view.state.doc.toString()))
+    } finally {
+      controller.dispose()
+    }
+  })
+
+  it('删表 A 到表 B 首部：即使 A 较热，留下的全部行仍使用 B 的模板', () => {
+    const [a, b] = cacheTableOffsets
+    const state = EditorState.create({
+      doc: CACHE_TABLE.repeat(2), extensions: [livePreviewDecorations],
+    }).update({ effects: metricsCompartment.reconfigure(tableMetricsFacet.of(OPT_METRICS)) }).state
+    const planA = 'minmax(min(60px, 50%), 220fr) minmax(min(60px, 50%), 120fr)'
+    const planB = 'minmax(min(60px, 50%), 120fr) minmax(min(60px, 50%), 220fr)'
+    const withOverrides = state.update({
+      effects: [{ tableFrom: b!, template: planB }, { tableFrom: a!, template: planA }].map(plan => applyTableHeightPlan.of({
+        ...plan,
+        doc: state.doc, columns: 2, metricsSig: tableMetricsSig(OPT_METRICS),
+      })),
+    }).state
+    const after = withOverrides.update({ changes: { from: a!, to: b! } }).state
+    expect([...after.field(liveDecorationsField).gridOverrides.keys()]).toEqual([0])
+    expect(inlineTrackTemplates(after)).toEqual([planB, planB])
+  })
+
+  it.each([2, 420])('同位同列替换为 %i 条均衡数据行：离表撤销优化覆盖，全部行恢复轻量模板', async (rows) => {
+    const { view } = await setupActive()
+    view.dispatch({ selection: EditorSelection.single(0) })
+    await settle()
+    const from = view.state.doc.line(HEADER_LINE).from
+    const optimized = templateOf(view)
+    expect(optimized).not.toBe(lightweightTemplate(OPT_TABLE))
+    view.dispatch({ selection: EditorSelection.single(firstCellPos(view, HEADER_LINE)) })
+    view.dispatch({ changes: {
+      from: view.state.doc.line(5).from, to: view.state.doc.line(6).to,
+      insert: Array<string>(rows).fill('| 甲 | 乙 |').join('\n'),
+    } })
+    expectUniformTracks(view, optimized)
+    const before = getTableOptimizeStats()
+    view.dispatch({ selection: EditorSelection.single(0) })
+    await settle()
+    expectOptimizeDelta(before, { scans: 1, searches: 1, publishes: 1 })
+    expect(view.state.field(liveDecorationsField).gridOverrides.has(from)).toBe(false)
+    expectUniformTracks(view, lightweightTemplate(view.state.doc.toString()))
+    const cleared = getTableOptimizeStats()
+    view.dispatch({ effects: requestTableReworkOptimize.of(from) })
+    await settle()
+    expectOptimizeDelta(cleared)
+  })
+
+  it.each(['合并', '转为围栏'])('当前语法树变动（%s）结算后，恢复的表不复用消失表的签名', async (edit) => {
+    const block = CACHE_TABLE.trimEnd()
+    const text = `${block}\n\n${block}`
+    const b = block.length + 2
+    const state = EditorState.create({
+      doc: text, selection: EditorSelection.single(0, text.length), extensions: [livePreviewDecorations],
+    }).update({ effects: metricsCompartment.reconfigure(tableMetricsFacet.of(OPT_METRICS)) }).state
+    const view = new EditorView({ state, parent: document.createElement('div') })
+    const lookup = (pos: number) => tableNodeClosest(view.state.field(liveDecorationsField).tree, pos, 1)?.from
+    const request = async (from: number) => {
+      view.dispatch({ effects: requestTableReworkOptimize.of(from) })
+      await settle()
+    }
+    try {
+      await request(b)
+      const before = getTableOptimizeStats()
+      await request(b)
+      expectOptimizeDelta(before)
+      if (edit === '合并') {
+        view.dispatch({ changes: { from: b - 1, to: b } })
+        expect(lookup(b - 1)).toBe(0)
+        await request(0) // 结算合并后的语法树，B 的原起点已是 A 内部行。
+        view.dispatch({ changes: { from: b - 1, insert: '\n' } })
+      } else {
+        view.dispatch({ changes: { from: b, insert: '```\n' } })
+        expect(lookup(b + 4)).toBeUndefined()
+        await request(0) // 利用 A 的合法任务结算 B 已不再是表格。
+        view.dispatch({ changes: { from: b, to: b + 4 } })
+      }
+      expect(view.state.doc.toString()).toBe(text)
+      expect(lookup(b)).toBe(b)
+      const restored = getTableOptimizeStats()
+      await request(b)
+      expectOptimizeDelta(restored, { scans: 1, searches: 1 })
+      const checked = getTableOptimizeStats()
+      await request(b)
+      expectOptimizeDelta(checked)
+    } finally {
+      view.destroy()
+    }
+  })
 
   it('优化发布后表外编辑再回表：全表各行内联轨道串逐字节一致（优化模板不因局部重建丢失）', async () => {
     const linked = await setupActive()

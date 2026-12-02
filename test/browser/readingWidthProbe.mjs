@@ -328,6 +328,84 @@ try {
     await tablePage.close()
   }
 
+  // 折叠边框的冷切只优化一次，虚拟化重挂与暖回切保留首次绘制列宽。
+  {
+    const tablePage = await browser.newPage({ viewport: { width: 700, height: 500 } })
+    try {
+      await tablePage.setContent('<div id="app"></div>')
+      await tablePage.addStyleTag({ path: output.replace(/\.js$/, '.css') })
+      await tablePage.addStyleTag({ content: `.vsidian-view-reading table[data-vsidian-table-from="0"] {
+        width: 419.5px; border-collapse: collapse; border-inline: 1px solid;
+      }` })
+      await tablePage.addScriptTag({ path: output })
+      const source = [
+        '| 编号 | 说明 |', '| --- | --- |', `| 1 | ${LONG.slice(0, 100)} |`, '| 2 | 第二条说明 |',
+        ...Array.from({ length: 180 }, (_, i) => `\n阅读正文段落 ${i + 1}`),
+      ].join('\n')
+      await tablePage.evaluate(text => {
+        window.setRwSettings({ 'editor.readingTableLayout': 'single-line' })
+        window.initReadingWidth(text)
+        window.setRwMode('reading')
+      }, source)
+      const reading = tablePage.locator('.vsidian-view-reading')
+      const table = reading.locator('table[data-vsidian-table-from="0"]')
+      const settle = () => tablePage.evaluate(() =>
+        new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      const measure = () => table.evaluate(el => ({
+        box: el.getBoundingClientRect().width,
+        borderCollapse: getComputedStyle(el).borderCollapse,
+        borders: [getComputedStyle(el).borderLeftWidth, getComputedStyle(el).borderRightWidth],
+        rows: [...el.rows].map(row => [...row.cells].map(cell => {
+          const { width, height, left } = cell.getBoundingClientRect()
+          return { width, left, visible: height > 0 && getComputedStyle(cell).visibility === 'visible' }
+        })),
+        stats: window.getRwTableLayoutStats(),
+      }))
+      await table.waitFor()
+      await settle()
+      const cold = await tablePage.evaluate(() => window.getRwTableLayoutStats())
+      const whiteSpace = await table.locator('td').first().evaluate(cell => getComputedStyle(cell).whiteSpace)
+      check('冷启动的单行表尚未优化', cold.optimizes === 0 && whiteSpace === 'nowrap',
+        JSON.stringify({ ...cold, whiteSpace }))
+      await tablePage.evaluate(() => window.setRwSettings({ 'editor.readingTableLayout': 'wrap' }))
+      await tablePage.waitForFunction(() => window.getRwTableLayoutStats().optimizes > 0)
+      await settle()
+      const first = await measure()
+      const samePaint = sample => sample.rows.length === 3 && sample.rows.every(row => row.length === 2 &&
+        row.every((cell, col) => cell.visible && cell.width > 0 &&
+          Math.abs(cell.width - first.rows[0][col].width) < 0.5 &&
+          Math.abs(cell.left - first.rows[0][col].left) < 0.5))
+      check('冷切折行只优化一次', first.stats.optimizes - cold.optimizes === 1,
+        JSON.stringify({ before: cold.optimizes, after: first.stats.optimizes }))
+      check('419.5px 折叠边框表格切到折行后左窄右宽且逐行对齐',
+        Math.abs(first.box - 419.5) < 0.1 && first.borderCollapse === 'collapse' &&
+        first.borders.every(width => width === '1px') && samePaint(first) &&
+        first.rows[0][1].width > first.rows[0][0].width + 20, JSON.stringify(first))
+
+      await reading.evaluate(el => { el.scrollTop = el.scrollHeight })
+      await table.waitFor({ state: 'detached' })
+      await reading.evaluate(el => { el.scrollTop = 0 })
+      await table.waitFor()
+      await settle()
+      const remounted = await measure()
+      check('滚出窗口卸载再滚回：实际列宽保留且缓存零重算',
+        samePaint(remounted) && remounted.stats.parses === first.stats.parses &&
+        remounted.stats.planCacheHits > first.stats.planCacheHits &&
+        remounted.stats.optimizes === first.stats.optimizes, JSON.stringify(remounted))
+
+      await tablePage.evaluate(() => window.setRwSettings({ 'editor.readingTableLayout': 'single-line' }))
+      check('单行模式实际取消折行',
+        await table.locator('td').last().evaluate(cell => getComputedStyle(cell).whiteSpace) === 'nowrap', 'nowrap')
+      await tablePage.evaluate(() => window.setRwSettings({ 'editor.readingTableLayout': 'wrap' }))
+      await settle()
+      const wrapped = await measure()
+      check('从单行回切到浮点宽度折行：实际列宽一致且不重复优化',
+        samePaint(wrapped) && wrapped.stats.optimizes === first.stats.optimizes,
+        JSON.stringify({ first: first.stats, wrapped }))
+      await table.screenshot({ path: artifactPath(root, 'reading-table-cache-remount.png') })
+    } finally { await tablePage.close() }
+  }
+
   // 阅读表格（列表项内和独立块）继承同一主题下 Live 表格的色彩与线条。
   {
     const tablePage = await browser.newPage({ viewport: { width: 800, height: 480 } })

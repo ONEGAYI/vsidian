@@ -4867,7 +4867,9 @@ export class WebviewSyncController {
     this.syncReadingFolds(false)
     // #655（T04）callout 折叠态先行更新（状态集供随后的重建统一装饰）
     this.syncReadingCalloutFolds()
-    this.readingView.setDocument(this.view.state.doc.toString())
+    const text = this.view.state.doc.toString()
+    this.readingTableLayout?.setDocument(text)
+    this.readingView.setDocument(text)
     if (keep !== null) {
       this.readingView.scrollToSrcStart(keep)
       this.modeAnchor = keep
