@@ -42,7 +42,7 @@ import {
   tableMetricsSig,
   type TableHeightPlanPayload,
 } from '../../src/webview/tableHeightPlan'
-import { requestTableReworkOptimize } from '../../src/webview/tableHeightScheduler'
+import { requestTableReworkOptimize, tableHeightScheduler } from '../../src/webview/tableHeightScheduler'
 import { setTableRegion, tableRegionField } from '../../src/webview/tableRegionSelection'
 import { blankRowInputPlan, tableEditing, tablePipeKeyHandler, tableRowsAt } from '../../src/webview/tableEditing'
 import { planTableRegionPaste } from '../../src/webview/tableRegion'
@@ -3896,5 +3896,108 @@ describe('#372 评审 I-7：availablePx 按表实测行区宽', () => {
         vi.useRealTimers()
       }
     })
+  })
+
+  it.each([
+    ['容器收窄到 330px 时离表重算并与冷载一致', 330, 1],
+    ['容器净宽维持 420px 不变时离表零重搜', 420, 0],
+  ] as const)('顶层表就地转引用：%s（vsidianPR731-001）', async (_label, quoteAvailPx, extraSearches) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const topLines = [
+      '前文',
+      '',
+      '| Head | Description |',
+      '| --- | --- |',
+      `| ${cjk(44)} | ${cjk(5)} |`,
+      `| ${cjk(1)} | ${cjk(8)} |`,
+      '',
+    ]
+    const topDoc = topLines.join('\n')
+    const quotePrefix = '> '.repeat(6)
+    const quotedDoc = topLines.map((line, index) => (index >= 2 && index <= 5 ? `${quotePrefix}${line}` : line)).join('\n')
+    const TOP_METRICS = { contentPx: 60, cellBoxPx: 0, availablePx: 420 }
+    let rowRectCalls = 0
+    const makeGbcr = () => vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const isRow = this.classList.contains('vsidian-table-grid-row')
+      if (isRow) rowRectCalls += 1
+      const width = this.classList.contains('vsidian-table-metrics-probe') ? 60
+        : isRow
+          ? (this.classList.contains('vsidian-quote-line') ? quoteAvailPx + 8 : 428) : 0
+      return { width, height: 0, x: 0, y: 0, top: 0, left: 0, right: width, bottom: 0 } as DOMRect
+    })
+
+    // 保持全局 tableMetricsFacet 恒定 420px（与真实浏览器中 scroller/字体不变时
+    // tableMetrics 不因容器变化重配一致），独立验证 tableHeightScheduler 的表级净宽仲裁。
+    const makeExtensions = () => [liveDecorationsField, tableRegionField, tableHeightScheduler, tableMetricsFacet.of(TOP_METRICS)]
+
+    // 冷载引用表对照基线
+    const coldHost = document.body.appendChild(document.createElement('div'))
+    const gbcr = makeGbcr()
+    let coldTemplate: string | undefined
+    const coldView = new EditorView({
+      parent: coldHost,
+      state: EditorState.create({ doc: quotedDoc, selection: { anchor: 0 }, extensions: makeExtensions() }),
+    })
+    try {
+      await vi.advanceTimersByTimeAsync(200)
+      const coldFrom = coldView.state.doc.line(3).from + quotePrefix.length
+      coldTemplate = coldView.state.field(liveDecorationsField).gridOverrides.get(coldFrom)?.template
+    } finally {
+      coldView.destroy()
+      coldHost.remove()
+    }
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const view = new EditorView({
+      parent: host,
+      state: EditorState.create({ doc: topDoc, selection: { anchor: 0 }, extensions: makeExtensions() }),
+    })
+    try {
+      const s0 = getTableOptimizeStats()
+      await vi.advanceTimersByTimeAsync(200)
+      const s1 = getTableOptimizeStats()
+      expect(s1.searches - s0.searches).toBe(1)
+      expect(view.state.facet(tableMetricsFacet)?.availablePx).toBe(420)
+      const topTemplate = view.state.field(liveDecorationsField).gridOverrides.get(view.state.doc.line(3).from)?.template
+      expect(topTemplate).toBeTruthy()
+
+      // 表外无关编辑：走 fingerprint 快路径，零网格行测量、零结构扫描、零指纹扫描、零搜索
+      rowRectCalls = 0
+      view.dispatch({ changes: { from: 0, insert: '补' } })
+      await vi.advanceTimersByTimeAsync(200)
+      const sUnrelated = getTableOptimizeStats()
+      expect(sUnrelated.searches).toBe(s1.searches)
+      expect(sUnrelated.structureScans).toBe(s1.structureScans)
+      expect(sUnrelated.signatureScans).toBe(s1.signatureScans)
+      expect(rowRectCalls).toBe(0)
+
+      // 进表将每行转为 6 层引用（单元格文本与全局 facet 度量均不变），再离表
+      const tableStart = view.state.doc.line(3).from
+      view.dispatch({ selection: { anchor: tableStart + 2 } })
+      const changes = [3, 4, 5, 6].map((lineNo) => ({ from: view.state.doc.line(lineNo).from, insert: quotePrefix }))
+      view.dispatch({ changes })
+      await vi.advanceTimersByTimeAsync(200)
+      expect(getTableOptimizeStats().searches).toBe(s1.searches)
+
+      view.dispatch({ selection: { anchor: 0 } })
+      await vi.advanceTimersByTimeAsync(200)
+      expect(view.state.facet(tableMetricsFacet)?.availablePx).toBe(420)
+      const s2 = getTableOptimizeStats()
+      expect(s2.searches - s1.searches).toBe(extraSearches)
+      const quotedFrom = view.state.doc.line(3).from + quotePrefix.length
+      const afterTemplate = view.state.field(liveDecorationsField).gridOverrides.get(quotedFrom)?.template
+      expect(afterTemplate).toBeTruthy()
+      if (quoteAvailPx !== 420) {
+        expect(afterTemplate).toBe(coldTemplate)
+        expect(afterTemplate).not.toBe(topTemplate)
+      } else {
+        expect(afterTemplate).toBe(topTemplate)
+      }
+    } finally {
+      view.destroy()
+      host.remove()
+      gbcr.mockRestore()
+      vi.useRealTimers()
+    }
   })
 })

@@ -518,8 +518,14 @@ const tableHeightSchedulerPlugin = ViewPlugin.fromClass(
           }
         }
       }
-      // 仲裁键 = 列数 + 度量签名 + 内容指纹（表格身份 = Map 键）
-      const sig = `${info.columns}|${metricsSig}|${fingerParts.join('\u0001')}`
+      // #372 评审 I-7 / PR731-001：availablePx 按表实测并纳入慢路径仲裁键——
+      // 顶层与引用/列表容器的网格行净宽可能不同（含按容器限宽的 CSS 片段），
+      // 表格编辑后离表须按当前行实测净宽重新仲裁；净宽不变时命中同版本去重
+      // （零搜索）；无关编辑与纯滚动走上方 fingerprint 快路径（零 DOM 测量）。
+      // 发往 liveDecorationsField 的 payload.metricsSig 仍用全局 facet 签名对拍。
+      const tableAvailPx = this.measureTableRowAreaPx(state, table) ?? metrics.availablePx!
+      const tableMetrics = { ...metrics, availablePx: tableAvailPx }
+      const sig = `${info.columns}|${tableMetricsSig(tableMetrics)}|${fingerParts.join('\u0001')}`
       const entry = {
         ...tableCacheRange(state.doc, table.from, table.to),
         sig,
@@ -527,18 +533,13 @@ const tableHeightSchedulerPlugin = ViewPlugin.fromClass(
       }
       if (cached?.sig === sig && !needsRepublish) {
         this.rememberTable(table.from, { ...entry, published: cached.published })
-        return null // 同版本去重：未变内容再次进出不重复搜索
+        return null // 同版本去重：内容与表级净宽均未变时不重复搜索
       }
       // #373 统一入口：两列走 #372 粗搜+细搜，三列及以上走多列有限候选 +
       // 阈值转移（超列数上限/超预算在纯层稳定降级——同源机制，无独立的
       // 多列调度口径）。
-      // #372 评审 I-7：availablePx 按表实测——视图级 facet 单值对引用/顶层
-      // 表错配（引用缩进/容器差异），优化前对该表首个网格行实测行区宽
-      // （一次优化一次查询；查不到回退 facet 值）。仲裁签名仍用 facet 纲：
-      // 表级宽差不触发重搜，随 facet 变化（resize/度量）统一重评
-      const tableAvailPx = this.measureTableRowAreaPx(state, table) ?? metrics.availablePx!
       const result = optimizeTableHeight(
-        { rows, samples, readability: { ...metrics, availablePx: tableAvailPx } },
+        { rows, samples, readability: tableMetrics },
         { tokenCache: this.profileCache },
       )
       noteTableOptimizeSearch(result.cellEvals, result.candidates)

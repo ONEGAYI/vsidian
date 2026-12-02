@@ -875,6 +875,108 @@ ${rows.join('\n')}
   } finally { await page.close() }
 }
 
+// ---- PR #731（vsidianPR731-001）：顶层表就地转入不同净宽引用容器应按表级净宽重算 ----
+{
+  const quotePrefix = '> '.repeat(6)
+  const tableLines = [
+    '| Head | Description |',
+    '| --- | --- |',
+    `| ${'汉'.repeat(44)} | ${'汉'.repeat(5)} |`,
+    `| 汉 | ${'汉'.repeat(8)} |`,
+  ]
+  const topSource = ['前文', '', ...tableLines, '', '后文'].join('\n')
+  const quotedSource = ['前文', '', ...tableLines.map((line) => `${quotePrefix}${line}`), '', '后文'].join('\n')
+  const narrowCss = [
+    '.vsidian-table-grid-row { width: 420px !important; padding-left: 0 !important; padding-right: 0 !important; }',
+    '.vsidian-table-grid-row.vsidian-quote-line { width: 330px !important; padding-left: 0 !important; padding-right: 0 !important; }',
+  ].join('\n')
+  const sameWidthCss = [
+    '.vsidian-table-grid-row { width: 420px !important; padding-left: 0 !important; padding-right: 0 !important; }',
+    '.vsidian-table-grid-row.vsidian-quote-line { width: 420px !important; padding-left: 0 !important; padding-right: 0 !important; }',
+  ].join('\n')
+  const readPaint = (page) => page.locator('.vsidian-table-grid-row').evaluateAll((rows) => {
+    const header = rows[0]
+    const tracks = getComputedStyle(header).gridTemplateColumns.split(' ').map(Number.parseFloat)
+    const headerRect = header.getBoundingClientRect()
+    return {
+      rowCount: rows.length,
+      tracks,
+      headerHeight: headerRect.height,
+      plan: header.style.getPropertyValue('--vsidian-table-col-widths'),
+    }
+  })
+
+  const coldPage = await browser.newPage()
+  const editPage = await browser.newPage()
+  const sameWidthPage = await browser.newPage()
+  try {
+    for (const [p, css, doc] of [
+      [coldPage, narrowCss, quotedSource],
+      [editPage, narrowCss, topSource],
+      [sameWidthPage, sameWidthCss, topSource],
+    ]) {
+      await p.setContent('<div id="app"></div>')
+      await p.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
+      await p.addStyleTag({ content: css })
+      await p.addScriptTag({ path: bundle })
+      await p.evaluate((text) => window.initTable(text), doc)
+      await p.waitForFunction(() => window.tableOptimizeStats().searches > 0, undefined, { timeout: 5000 })
+      await p.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    }
+
+    const coldPaint = await readPaint(coldPage)
+    const editBeforeStats = await editPage.evaluate(() => window.tableOptimizeStats())
+    await editPage.evaluate((prefix) => {
+      const view = window.controller.getView()
+      const start = view.state.doc.line(3).from
+      view.dispatch({ selection: { anchor: start + 2 } })
+      const changes = [3, 4, 5, 6].map((lineNo) => ({ from: view.state.doc.line(lineNo).from, insert: prefix }))
+      view.dispatch({ changes })
+    }, quotePrefix)
+    await editPage.evaluate(() => window.moveCaret(0))
+    await editPage.waitForFunction(
+      (n) => window.tableOptimizeStats().searches === n,
+      editBeforeStats.searches + 1,
+      { timeout: 5000 },
+    )
+    await editPage.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    const editedPaint = await readPaint(editPage)
+    assert.equal(editedPaint.plan, coldPaint.plan,
+      `就地转 330px 引用表后模板须与冷载一致: ${JSON.stringify({ editedPaint, coldPaint })}`)
+    for (let col = 0; col < coldPaint.tracks.length; col++) {
+      assert(Math.abs(editedPaint.tracks[col] - coldPaint.tracks[col]) < 1,
+        `就地转引用表第 ${col} 列实测轨道宽须与冷载一致: ${JSON.stringify({ editedPaint, coldPaint })}`)
+    }
+    assert(Math.abs(editedPaint.headerHeight - coldPaint.headerHeight) < 2,
+      `就地转引用表表头高度须与冷载一致（不多折行）: ${JSON.stringify({ editedPaint, coldPaint })}`)
+
+    // 对照：容器净宽维持 420px 不变时转引用，离表不重复搜索
+    const sameBeforeStats = await sameWidthPage.evaluate(() => window.tableOptimizeStats())
+    await sameWidthPage.evaluate((prefix) => {
+      const view = window.controller.getView()
+      const start = view.state.doc.line(3).from
+      view.dispatch({ selection: { anchor: start + 2 } })
+      const changes = [3, 4, 5, 6].map((lineNo) => ({ from: view.state.doc.line(lineNo).from, insert: prefix }))
+      view.dispatch({ changes })
+    }, quotePrefix)
+    await sameWidthPage.evaluate(() => window.moveCaret(0))
+    await sameWidthPage.waitForTimeout(100)
+    const sameAfterStats = await sameWidthPage.evaluate(() => window.tableOptimizeStats())
+    assert.equal(sameAfterStats.searches, sameBeforeStats.searches,
+      `容器净宽不变时转引用不应重复搜索: ${JSON.stringify({ sameBeforeStats, sameAfterStats })}`)
+
+    passed++
+    console.log('[绘制层][PASS] PR731-001 顶层表就地转不同净宽引用容器重算对齐冷载，净宽不变零搜索')
+  } catch (error) {
+    failures.push(error)
+    console.error(`[绘制层][FAIL] PR731-001 容器净宽变更重算: ${error.message}`)
+  } finally {
+    await coldPage.close()
+    await editPage.close()
+    await sameWidthPage.close()
+  }
+}
+
 await browser.close()
 if (failures.length) throw new AggregateError(failures, '引用块内表格绘制回归失败')
 console.log(`[引用表格绘制] ${passed} 场景通过`)
