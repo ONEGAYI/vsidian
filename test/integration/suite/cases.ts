@@ -11549,6 +11549,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const diskSource = await readDisk('links.md')
     const diskTarget = await readDisk('目标笔记.md')
 
+    // 会话就绪不代表活动标签已切换；模式命令只作用于当前活动标签（同 #11）。
+    await waitActiveCustomTab('目标笔记.md')
     await vscode.commands.executeCommand('onegayi.vsidian.toggleViewMode')
     await poll('目标进入阅读模式', async () => {
       const v = (await vscode.commands.executeCommand(CMD.viewState, targetUri, 0)) as ViewState | undefined
