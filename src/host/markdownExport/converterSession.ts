@@ -29,8 +29,16 @@ const inScope = (root: string, path: string) => {
   const suffix = relative(root, path)
   return suffix !== '..' && !suffix.startsWith('..' + sep) && !isAbsolute(suffix)
 }
-const degraded = (warning: string): ExportDrawingStatus => ({ kind: 'degraded-link', warning })
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
+
+function retainedCompanion(companions: ReadonlySet<string> | undefined, preferred: AddonExportFormat): string | undefined {
+  if (!companions?.size) return undefined
+  const paths = [...companions]
+  for (const format of [preferred, preferred === 'svg' ? 'png' : 'svg']) {
+    const matches = paths.filter(path => extname(path).toLowerCase() === '.' + format)
+    if (matches.length) return matches.length === 1 ? matches[0] : undefined
+  }
+}
 
 function hasExcalidrawFrontmatter(text: string): boolean {
   const opening = /^\uFEFF?---[ \t]*\r?\n/u.exec(text)
@@ -173,20 +181,23 @@ async function openSession(
         covered.add(file)
         const { relPath: path, detectedKind, ext } = match
         context.emit?.({ type: 'diagram-render', language: detectedKind ?? ext.slice(1), index: offset + 1, total: candidates.length })
-        let warning: string
+        const companions = stems.get(assetKey(stemOf(file))) === 1 ? outputs.companions(file) : undefined
+        const companion = retainedCompanion(companions, settings.diagramFormat)
+        let degradation:
+          | { key: 'embedConversionDisabled' | 'embedConverterUnavailable'; reason?: never }
+          | { key: 'embedConversionFailed'; reason: string }
         if (!settings.convertEmbeddedDrawings) {
-          warning = t('host.markdownExport.embedConversionDisabled', { path })
+          degradation = { key: 'embedConversionDisabled' }
         } else if (!converters.mightMatchEmbedPath(file)) {
-          warning = t('host.markdownExport.embedConverterUnavailable', { path })
+          degradation = { key: 'embedConverterUnavailable' }
         } else {
           const read = await readEmbed(file)
           if ('readError' in read) {
-            warning = t('host.markdownExport.embedConversionFailed', { path, reason: read.readError })
+            degradation = { key: 'embedConversionFailed', reason: read.readError }
           } else {
             const result = await pool.convert({ target: embedTarget(match, read.text), format: settings.diagramFormat, theme })
             signal.throwIfAborted()
             if (result?.ok) {
-              const companions = stems.get(assetKey(stemOf(file))) === 1 ? outputs.companions(file) : undefined
               const plain = withExtension(file, result.format)
               const qualified = `${file}.${result.format}`
               const asset = outputs.reserve(relative(context.startAt, companions ? plain : qualified), {
@@ -204,14 +215,23 @@ async function openSession(
               if (result.fellBackFrom) fallback(file, result.fellBackFrom, result.format)
               continue
             }
-            warning = result
-              ? t('host.markdownExport.embedConversionFailed', { path, reason: result.reason })
-              : t('host.markdownExport.embedConverterUnavailable', { path })
+            degradation = result
+              ? { key: 'embedConversionFailed', reason: result.reason }
+              : { key: 'embedConverterUnavailable' }
           }
         }
+        // 转换期间可能切换语言；确定结果后在同一个同步段取词。
+        const warning = t(`host.markdownExport.${degradation.key}`, {
+          path, reason: degradation.reason ?? '',
+          fallback: companion
+            ? t('host.markdownExport.embedFallbackCompanion', { companion: relPath(companion) })
+            : t('host.markdownExport.embedFallbackText'),
+        })
         // 画板可能未被任何笔记嵌入；日志仍需交代为什么没有产物。
         context.warn(file, warning)
-        drawings.set(file, degraded(warning))
+        drawings.set(file, companion
+          ? { kind: 'degraded-link', assetPath: companion, warning }
+          : { kind: 'degraded-text', warning })
       }
     }
 
@@ -225,8 +245,10 @@ async function openSession(
       async resolveEmbeddedFile({ path }) {
         if (!context.singleFile && inScope(context.startAt, path)) return undefined
         if (!await identify(path)) return undefined
-        return degraded(t(context.singleFile ? 'host.markdownExport.singleNoteEmbedDegraded' : 'host.markdownExport.embedOutsideScope',
-          { path: relPath(path) }))
+        const params = { path: relPath(path) }
+        return context.singleFile
+          ? { kind: 'degraded-link', warning: t('host.markdownExport.singleNoteEmbedDegraded', params) }
+          : { kind: 'degraded-text', warning: t('host.markdownExport.embedOutsideScope', params) }
       },
       async renderFence(fence, { source, destination }) {
         if (theme === undefined) return undefined

@@ -383,7 +383,7 @@ test('真实锁定引擎检查笔记和附件库边界，不改变忽略规则',
     for (const [alias, original] of nativeLinks) {
       assert.ok(note.includes(`[${alias}](${original})`), note)
       assert.ok(!note.includes(`![${alias}]`), note)
-      assert.ok(singleResult.warnings.some(warning => warning.includes(`Notes/${original}`) && warning.includes('kept as a link')))
+      assert.ok(singleResult.warnings.includes(`Embedded drawing kept as a link in the single-note export: Notes/${original}`))
     }
     assert.match(note, /!\[PNG image\]\(Picture\.png\)/)
     assert.match(note, /!\[SVG image\]\[picture-svg\]/)
@@ -432,10 +432,12 @@ test('真实锁定引擎检查笔记和附件库边界，不改变忽略规则',
       assert.equal(await readFile(path.join(directory, markup[1]), 'utf8'), `<svg><!-- converted ${original} --></svg>`)
     }
     assert.notEqual(twinAssets[0].toLowerCase(), twinAssets[1].toLowerCase())
-    assert.match(convertedNote, /\[Outside\]\(\.\.\/Outside\.excalidraw\)/)
+    assert.match(convertedNote, /^Outside$/m)
     assert.match(convertedNote, /graph TD; A-->B/)
     assert.doesNotMatch(convertedNote, /RAW_DRAWING|not rendered|Renderer rejected source/)
-    assert.ok(result.warnings.some(warning => warning.includes('outside the export folder')))
+    assert.ok(result.warnings.includes(
+      'Embedded drawing "Outside.excalidraw" is outside the export folder; embeds keep display text only, without a link.',
+    ), result.warnings.join('\n'))
     assert.ok(result.warnings.some(warning => warning.includes('Renderer rejected source')))
     assert.match(await readFile(path.join(directory, 'Board.excalidraw.svg'), 'utf8'), /converted/)
     assert.equal(await readFile(path.join(directory, 'Attachment.txt'), 'utf8'), 'Regular attachment.\n')
@@ -482,33 +484,101 @@ test('真实锁定引擎检查笔记和附件库边界，不改变忽略规则',
       assert.equal(await readFile(path.join(output, 'Board.excalidraw.png', 'keep.txt'), 'utf8'), 'Independent attachment')
     })
 
-    for (const [scenario, message] of [
-      ['disabled', 'Embedded drawing conversion is off; kept as a link'],
-      ['missing', 'No enabled add-on can convert this embedded drawing; kept as a link'],
-      ['failed', 'Drawing fixture declined to render'],
+    for (const [scenario, prefix, diagramFormat] of [
+      ['disabled', 'Embedded drawing conversion is off: "Notes/Board.excalidraw.md".', 'png'],
+      ['missing', 'No enabled add-on can convert "Notes/Board.excalidraw.md".', 'svg'],
+      ['failed', 'Could not convert "Notes/Board.excalidraw.md": Drawing fixture declined to render.', 'svg'],
     ]) {
-      await t.test(`图稿转换${scenario}时保留原始伴生图和普通笔记`, async () => {
+      await t.test(`图稿转换${scenario}时，落盘链接指向实际复制的 ${diagramFormat.toUpperCase()} 伴生图`, async () => {
         const service = new AddonExportConverterService()
         if (scenario !== 'missing') registerDrawing(service, false)
         const output = path.join(root, `degraded-${scenario}`)
         await mkdir(output)
-        const result = await createMarkdownExportDirectoryRunner(root, { ...services, converters: service })({
-          vaultRoot: library, startAt: folder, destination: output,
-          settings: { ...settings, convertEmbeddedDrawings: scenario !== 'disabled' },
-        })
+        const result = await exportSavedMarkdownDirectory({
+          workspaceRoot: library, startAt: folder, destinationDir: output,
+          settings: { ...settings, diagramFormat, convertEmbeddedDrawings: scenario !== 'disabled' },
+        }, createMarkdownExportDirectoryRunner(root, { ...services, converters: service }))
         assert.equal(result.failed, 0)
         assert.deepEqual((await readdir(output)).sort(), [
           'Attachment.txt', 'BlockText.md', 'Board.excalidraw.png', 'Board.excalidraw.svg', 'Main.md',
           'NestedKey.md', 'Picture.png', 'Picture.svg', 'Regular.md',
         ])
-        assert.equal(await readFile(path.join(output, 'Board.excalidraw.svg'), 'utf8'), legacySvg)
-        assert.deepEqual(await readFile(path.join(output, 'Board.excalidraw.png')), legacyPng)
-        const note = await readFile(path.join(output, 'Main.md'), 'utf8')
-        assert.match(note, /\[Reference suffix\]\(Board\.excalidraw\.md\)/)
+        const notePath = path.join(output, 'Main.md')
+        const note = await readFile(notePath, 'utf8')
+        const link = /^\[Reference suffix\]\(([^)]+)\)$/m.exec(note)
+        const companion = `Board.excalidraw.${diagramFormat}`
+        assert.ok(link, note)
+        assert.equal(link[1], companion)
+        assert.deepEqual(await readFile(path.resolve(path.dirname(notePath), decodeURIComponent(link[1]))),
+          diagramFormat === 'svg' ? Buffer.from(legacySvg) : legacyPng)
         assert.doesNotMatch(note, /!\[Reference suffix\]|RAW_DRAWING/)
-        assert.ok(result.warnings.some(warning => warning.includes(message)))
+        const warning = `${prefix} Embeds and wikilinks fall back to the retained companion "Notes/${companion}".`
+        assert.ok(result.warnings.includes(warning), result.warnings.join('\n'))
       })
     }
+
+    await t.test('未被引用的图稿读取失败时，日志保留原因且不声称创建了链接', async () => {
+      const vault = path.join(root, 'unreadable-drawing-vault')
+      const output = path.join(root, 'unreadable-drawing-output')
+      const drawing = path.join(vault, 'Unreferenced.excalidraw.md')
+      const companion = 'Unreferenced.excalidraw.svg'
+      await mkdir(path.join(vault, '.git'), { recursive: true })
+      await mkdir(output)
+      await writeFile(drawing, record)
+      await writeFile(path.join(vault, companion), legacySvg)
+      await writeFile(path.join(vault, 'Main.md'), '# Ordinary note\n')
+      const result = await createMarkdownExportDirectoryRunner(root, services)({
+        vaultRoot: vault, startAt: vault, destination: output, settings,
+        onProgress({ diagram }) {
+          if (diagram?.language !== 'excalidraw') return
+          // 扫描已识别图稿，随后读取时以目录替代文件，避免依赖平台权限设置。
+          renameSync(drawing, drawing + '.bak')
+          mkdirSync(drawing)
+        },
+      })
+      assert.equal(result.failed, 0)
+      assert.deepEqual(result.warnings, [
+        'Could not convert "Unreferenced.excalidraw.md": Export source is not a regular file. ' +
+        'Embeds and wikilinks fall back to the retained companion "Unreferenced.excalidraw.svg".',
+      ])
+      assert.deepEqual((await readdir(output)).sort(), ['Main.md', companion])
+      assert.equal((await readFile(path.join(output, 'Main.md'), 'utf8')).trim(), '# Ordinary note')
+      assert.equal(await readFile(path.join(output, companion), 'utf8'), legacySvg)
+    })
+
+    await t.test('图稿降级时嵌入与双链只保留显示文本，原生链接不改写', async () => {
+      const vault = path.join(root, 'text-fallback-vault')
+      const startAt = path.join(vault, 'Notes')
+      const output = path.join(root, 'text-fallback-output')
+      await mkdir(path.join(vault, '.git'), { recursive: true })
+      await mkdir(startAt)
+      await mkdir(output)
+      await writeFile(path.join(startAt, 'Main.md'), [
+        '![[Unrendered.excalidraw.md|Drawing without a companion]]', '',
+        '[[Unrendered.excalidraw.md|Wikilink without a companion]]', '',
+        '[Link](Unrendered.excalidraw.md)', '',
+        '![Drawing outside the folder](../Outside.excalidraw.md)', '',
+      ].join('\n'))
+      await writeFile(path.join(startAt, 'Unrendered.excalidraw.md'), record)
+      await writeFile(path.join(vault, 'Outside.excalidraw.md'), record)
+      await writeFile(path.join(vault, 'Outside.excalidraw.svg'), legacySvg)
+
+      const result = await exportSavedMarkdownDirectory({
+        workspaceRoot: vault, startAt, destinationDir: output, settings,
+      }, createMarkdownExportDirectoryRunner(root, { ...services, converters: new AddonExportConverterService() }))
+      assert.equal(result.failed, 0)
+      assert.deepEqual(await readdir(output), ['Main.md'])
+      const note = await readFile(path.join(output, 'Main.md'), 'utf8')
+      assert.deepEqual(note.trim().split(/\n\n+/), [
+        'Drawing without a companion', 'Wikilink without a companion', '[Link](Unrendered.excalidraw.md)', 'Drawing outside the folder',
+      ])
+      assert.ok(result.warnings.includes(
+        'No enabled add-on can convert "Notes/Unrendered.excalidraw.md". Embeds and wikilinks keep display text only, without a link.',
+      ), result.warnings.join('\n'))
+      assert.ok(result.warnings.includes(
+        'Embedded drawing "Outside.excalidraw.md" is outside the export folder; embeds keep display text only, without a link.',
+      ), result.warnings.join('\n'))
+    })
 
     await t.test('真实输出保留归属不明的伴生图，并分别避让目录和围栏同名附件', async () => {
       const vault = path.join(root, 'asset-vault')
@@ -578,10 +648,12 @@ test('真实锁定引擎检查笔记和附件库边界，不改变忽略规则',
         vaultRoot: vault, startAt: vault, destination: output, settings,
       })
       assert.equal(result.failed, 0, JSON.stringify(result))
-      assert.ok(result.warnings.some(warning => warning.includes('Marked drawing failed')))
+      assert.ok(result.warnings.includes(
+        'Could not convert "Board.md": Marked drawing failed. Embeds and wikilinks keep display text only, without a link.',
+      ), result.warnings.join('\n'))
       const note = await readFile(path.join(output, 'Main.md'), 'utf8')
       assert.match(note, /!\[Raw Board\]\(Board\.excalidraw\.svg\)/)
-      assert.match(note, /\[Marked Board\]\(Board\.md\)/)
+      assert.match(note, /^Marked Board$/m)
       assert.doesNotMatch(note, /!\[Marked Board\]|RAW_DRAWING/)
       assert.match(note, /!\[Directory collision\]\(Collision\.md\.svg\)/)
       assert.match(note, /!\[Chart inline\]\(chart\.png\)/)

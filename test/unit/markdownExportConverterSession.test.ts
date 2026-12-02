@@ -20,6 +20,8 @@ const noteDestination = join(destination, 'Note.md')
 const scene = '{"elements":[]}'
 const png = new Uint8Array([137, 80, 78, 71])
 const svg = new TextEncoder().encode('<svg/>')
+const drawingConversionOff = 'Embedded drawing conversion is off: "in/Board.excalidraw.md".'
+const displayTextFallback = 'Embeds and wikilinks keep display text only, without a link.'
 
 beforeEach(() => installHostLocale('en'))
 
@@ -68,12 +70,12 @@ const paths = { source: note, destination: noteDestination }
 
 describe('Markdown export diagram session', () => {
   it('single note identifies both Excalidraw spellings without the addon and does not render fences', async () => {
-    const f = fixture({ singleFile: true })
+    const f = fixture({ singleFile: true, files: [board, frontmatterBoard, note, ...boardCompanions] })
     const session = await f.start()
     expect(f.readFileText).not.toHaveBeenCalled()
     for (const [file, path] of [[board, 'in/Board.excalidraw.md'], [frontmatterBoard, 'in/Plain.md']]) {
       expect(session.drawing(file)).toBeUndefined()
-      expect(await session.resolveEmbeddedFile?.(target(file))).toEqual({
+      expect(await session.resolveEmbeddedFile?.(target(file))).toStrictEqual({
         kind: 'degraded-link', warning: t('host.markdownExport.singleNoteEmbedDegraded', { path }),
       })
     }
@@ -190,7 +192,8 @@ describe('Markdown export diagram session', () => {
     })))
     expect(f.warn).toHaveBeenCalledTimes(variant === 'fallback' ? 3 : 0)
     expect(await session.resolveEmbeddedFile?.(target(outside))).toEqual({
-      kind: 'degraded-link', warning: t('host.markdownExport.embedOutsideScope', { path: 'inside-other/Other.excalidraw' }),
+      kind: 'degraded-text',
+      warning: 'Embedded drawing "inside-other/Other.excalidraw" is outside the export folder; embeds keep display text only, without a link.',
     })
     expect(session.covers(outside)).toBe(false)
     await session.close()
@@ -198,22 +201,81 @@ describe('Markdown export diagram session', () => {
   })
 
   it.each([
-    ['disabled', 'embedConversionDisabled'],
-    ['missing', 'embedConverterUnavailable'],
-    ['failed', 'embedConversionFailed'],
-  ] as const)('records a clean degraded link for a %s drawing conversion', async (scenario, key) => {
-    const f = fixture({ convertEmbeddedDrawings: scenario !== 'disabled', files: [board, ...boardCompanions] })
+    ['disabled', drawingConversionOff, ''],
+    ['missing', 'No enabled add-on can convert "in/Board.excalidraw.md".', ''],
+    ['unreadable', 'Could not convert "in/Board.excalidraw.md": drawing could not be read.', 'drawing could not be read'],
+    ['failed', 'Could not convert "in/Board.excalidraw.md": invalid drawing.', 'invalid drawing'],
+  ] as const)('keeps only the display text when drawing conversion is %s and no companion exists', async (scenario, prefix, reason) => {
+    const f = fixture({ convertEmbeddedDrawings: scenario !== 'disabled', files: [board] })
     const m = embedConverter()
     if (scenario !== 'missing') f.converters.registerAddonConverter('test.draw', m.declaration)
-    m.convert.mockResolvedValue({ ok: false, reason: 'invalid drawing' })
+    if (scenario === 'unreadable') f.readFileText.mockRejectedValueOnce(new Error(reason))
+    m.convert.mockResolvedValue({ ok: false, reason })
     const session = await f.start()
-    const warning = t('host.markdownExport.' + key, { path: 'in/Board.excalidraw.md', reason: 'invalid drawing' })
-    expect(session.drawing(board)).toEqual({ kind: 'degraded-link', warning })
+    const warning = `${prefix} ${displayTextFallback}`
+    expect(session.drawing(board)).toStrictEqual({ kind: 'degraded-text', warning })
     expect(session.covers(board)).toBe(true)
-    for (const file of boardCompanions) expect(session.covers(file)).toBe(false)
     expect(f.writeBytes).not.toHaveBeenCalled()
     expect(f.warn).toHaveBeenCalledWith(board, warning)
     if (scenario === 'disabled') expect(m.createSession).not.toHaveBeenCalled()
+    await session.close()
+  })
+
+  it.each([
+    [false, '嵌入或双链引用仅保留显示文本，不生成链接。'],
+    [true, '嵌入或双链引用将改指保留的伴生图「in/Board.excalidraw.svg」。'],
+  ] as const)('formats the entire warning after the locale changes during a failing conversion (companion=%s)', async (hasCompanion, fallback) => {
+    const f = fixture({ files: hasCompanion ? [board, ...boardCompanions] : [board] })
+    const m = embedConverter()
+    let entered!: () => void
+    let finish!: () => void
+    const started = new Promise<void>(resolve => { entered = resolve })
+    const waitForFinish = new Promise<void>(resolve => { finish = resolve })
+    m.convert.mockImplementationOnce(async () => {
+      entered()
+      await waitForFinish
+      return { ok: false, reason: '图稿数据无效' }
+    })
+    f.converters.registerAddonConverter('test.draw', m.declaration)
+    const pending = f.start()
+    await started
+    installHostLocale('zh-cn')
+    finish()
+    const session = await pending
+    try {
+      const warning = '无法转换嵌入图稿「in/Board.excalidraw.md」：图稿数据无效。' + fallback
+      expect(f.warn).toHaveBeenCalledExactlyOnceWith(board, warning)
+      expect(session.drawing(board)).toMatchObject({ warning })
+    } finally {
+      await session.close()
+    }
+  })
+
+  it.each([
+    ['svg', boardCompanions, 'Board.excalidraw.svg'],
+    ['png', boardCompanions, 'Board.excalidraw.png'],
+    ['svg', [join(startAt, 'Board.excalidraw.PNG')], 'Board.excalidraw.PNG'],
+  ] as const)('links a retained companion with %s preferred and %s available', async (diagramFormat, companions, linkedFile) => {
+    const f = fixture({ diagramFormat, files: [board, ...companions], convertEmbeddedDrawings: false })
+    const session = await f.start()
+    const warning = `${drawingConversionOff} Embeds and wikilinks fall back to the retained companion "in/${linkedFile}".`
+    expect(session.drawing(board)).toStrictEqual({ kind: 'degraded-link', assetPath: join(startAt, linkedFile), warning })
+    expect(session.covers(board)).toBe(true)
+    for (const companion of companions) expect(session.covers(companion)).toBe(false)
+    expect(f.writeBytes).not.toHaveBeenCalled()
+    expect(f.warn).toHaveBeenCalledWith(board, warning)
+    await session.close()
+  })
+
+  it('does not select an arbitrary companion when files differ only by extension case', async () => {
+    const companions = [...boardCompanions, join(startAt, 'Board.excalidraw.SVG')]
+    const f = fixture({ files: [board, ...companions], convertEmbeddedDrawings: false })
+    const session = await f.start()
+    expect(session.drawing(board)).toStrictEqual({
+      kind: 'degraded-text', warning: `${drawingConversionOff} ${displayTextFallback}`,
+    })
+    expect(session.covers(board)).toBe(true)
+    for (const companion of companions) expect(session.covers(companion)).toBe(false)
     await session.close()
   })
 
@@ -253,7 +315,9 @@ describe('Markdown export diagram session', () => {
     f.converters.registerAddonConverter('test.draw', m.declaration)
     const session = await f.start()
     expect(session.drawing(raw)).toEqual({ kind: 'converted', assetPath: join(startAt, 'Board.excalidraw.svg') })
-    expect(session.drawing(marked)).toMatchObject({ kind: 'degraded-link' })
+    const warning = `Could not convert "in/Board.md": Fixture marked drawing failed. ${displayTextFallback}`
+    expect(session.drawing(marked)).toStrictEqual({ kind: 'degraded-text', warning })
+    expect(session.covers(marked)).toBe(true)
     expect(old.map(file => session.covers(file))).toEqual([false, false])
     expect(f.writeBytes).toHaveBeenCalledExactlyOnceWith(join(destination, 'Board.excalidraw.svg'), svg, f.controller.signal)
     await session.close()
