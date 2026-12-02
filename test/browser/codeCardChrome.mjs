@@ -1195,6 +1195,55 @@ try {
   // paints the visible right end of its row when Reading scrolls horizontally.
   await mdPage.addStyleTag({ content: '#app { --vscode-textBlockQuote-background: rgb(112, 73, 142); }' })
   const expectedQuote = [112, 73, 142]
+  const assertBareMarked = async (mode, label) => {
+    const scope = `.vsidian-view-${mode}`
+    await mdPage.waitForFunction((scope) => window.codePaint(`${scope} .tok-md-strong`, 'Marked')?.visible, scope)
+    assert.equal((await samplePaint(scope, '.tok-md-strong', 'Marked'))?.fontWeight, '700', `${mode}/${label}`)
+    for (const phrase of ['Marked', 'lazy tail']) {
+      const row = mdPage.locator(`${scope} .vsidian-md-code-quote-line`, { hasText: phrase })
+      assert.deepEqual(await quotePaint(await row.screenshot()), expectedQuote, `${mode}/${label}/${phrase}`)
+    }
+  }
+  for (const [label, lines] of [
+    ['space', ['10.  ', '    ```md', '    > **Marked**', '    lazy tail', '    ```']],
+    ['tab', ['> 1.\t', '>     ```md', '>     > **Marked**', '>     lazy tail', '>     ```']],
+  ]) {
+    const source = lines.join('\n')
+    const raw = lines.slice(2, 4).join('\n')
+    const anchor = source.indexOf(raw)
+    await mdPage.evaluate((text) => window.initCode(text), source)
+    for (const mode of ['live', 'reading']) {
+      await mdPage.evaluate((mode) => window.setCodeMode(mode), mode)
+      for (const highlight of [true, false]) {
+        await setMdSettings({ 'codeblock.card': false, 'codeblock.highlight': highlight })
+        if (highlight) {
+          await assertBareMarked(mode, label)
+        } else {
+          assert.equal(await mdPage.locator(`.vsidian-view-${mode} .tok-md-strong, .vsidian-view-${mode} .vsidian-md-code-quote-line`).count(), 0)
+        }
+        const copied = await mdPage.evaluate(({ mode, anchor, head }) => {
+          if (mode === 'live') {
+            const view = window.controller.getView()
+            view.focus()
+            view.dispatch({ selection: { anchor, head } })
+            const clipboardData = new DataTransfer()
+            view.contentDOM.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }))
+            return clipboardData.getData('text/plain')
+          }
+          const code = document.querySelector('.vsidian-view-reading pre > code')
+          const range = document.createRange()
+          range.selectNodeContents(code)
+          const selection = window.getSelection()
+          selection.removeAllRanges()
+          selection.addRange(range)
+          const text = selection.toString()
+          selection.removeAllRanges()
+          return text
+        }, { mode, anchor, head: anchor + raw.length })
+        assert.equal(copied, mode === 'live' ? raw : '> **Marked**\nlazy tail', `${mode}/${label}/highlight=${highlight}`)
+      }
+    }
+  }
   const quoteFailures = []
   for (const outer of ['wrapper', 'list']) {
     const plain = ['> [!note]', '>', '> ```md', '> > **quoted text**', '> lazy quote line', '> ```']

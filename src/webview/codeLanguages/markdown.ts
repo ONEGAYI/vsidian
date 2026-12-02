@@ -117,7 +117,7 @@ function quotedPreviousListItem(fence: SyntaxNode): SyntaxNode | null {
  * prose or earlier code is unnecessary; the parser gets the actual list
  * numbers, padding and quote prefixes without scanning sibling content. */
 function listContextLines(doc: Text, outer: SyntaxNode | null, openingLine: number): string[] {
-  const byLine = new Map<number, [opener: string, blank: string]>()
+  const byLine = new Map<number, string[]>()
   for (let parent = outer; parent; parent = parent.parent) {
     if (parent.name !== 'ListItem') continue
     const mark = parent.firstChild
@@ -125,7 +125,14 @@ function listContextLines(doc: Text, outer: SyntaxNode | null, openingLine: numb
     const line = doc.lineAt(mark.from)
     if (line.number === openingLine || byLine.has(line.number)) continue
     const markerEnd = mark.to - line.from
-    const space = /^[ \t]*/.exec(line.text.slice(markerEnd))![0]
+    const tail = line.text.slice(markerEnd)
+    const space = /^[ \t]*/.exec(tail)![0]
+    if (space.length === tail.length) {
+      // An empty item has one column of padding regardless of its trailing
+      // whitespace. A placeholder changes that, and a blank can end the list.
+      byLine.set(line.number, [line.text])
+      continue
+    }
     const before = line.text.slice(0, markerEnd)
     const quote = before.lastIndexOf('>')
     // A synthetic blank separates ordered sublists without breaking a

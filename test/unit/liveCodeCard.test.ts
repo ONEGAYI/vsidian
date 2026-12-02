@@ -1026,6 +1026,15 @@ describe('Markdown 围栏语义缩进', () => {
   })
 
   it.each([
+    { name: '双空格', lines: ['10.  ', '    ```md', '    > **Marked**', '    lazy tail', '    ```'] },
+    { name: '引用内 Tab', lines: ['> 1.\t', '>     ```md', '>     > **Marked**', '>     lazy tail', '>     ```'] },
+  ])('空列表项后的围栏保留浅渲染（$name）', ({ lines }) => {
+    const source = lines.join('\n')
+    expect(bareMarkdownPaint(source, '.tok-md-strong')).toEqual(['Marked'])
+    expect(bareMarkdownPaint(source, '.vsidian-md-code-quote-line')).toHaveLength(2)
+  })
+
+  it.each([
     { lines: ['- ```md', '\t  # Literal code', '  ```'], headings: [] },
     { lines: ['- Parent', '', '     ```md', '\t# First heading', '', '       # Second heading', '     ```'],
       headings: ['First heading', 'Second heading'] },
