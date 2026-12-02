@@ -52,8 +52,7 @@ try {
       'vsidian-pdf-export-menu',
     ], '按钮序应为 左侧栏、齿轮、快速操作、附加组件槽、刷新、PDF 导出、双态切换、右侧栏（+导出菜单浮层）')
 
-    // ---- PDF 导出菜单绘制层：默认不占位，点击后真实展开于工具栏内、右缘
-    //      不越出工具栏，四个菜单项均可命中（样式注入失效时此断言失败）----
+    // ---- 导出菜单绘制层：默认不占位，展开后不超出工具栏水平范围，七项均可命中 ----
     const menuClosed = await page.evaluate(() => {
       const menu = document.querySelector('.vsidian-pdf-export-menu')
       return { hidden: menu.hasAttribute('hidden'), box: menu.getBoundingClientRect().width }
@@ -83,9 +82,9 @@ try {
     })
     assert.ok(menuOpen.width > 100 && menuOpen.height > 100, `菜单展开后应有实际尺寸（${menuOpen.width}×${menuOpen.height}）`)
     assert.equal(menuOpen.withinBar, true, '菜单应完整落在工具栏水平范围内（右缘对齐按钮、不越界）')
-    assert.equal(menuOpen.itemCount, 6, '菜单应含四个 PDF 入口与两个通用 Markdown 导出入口')
+    assert.equal(menuOpen.itemCount, 7, '菜单应含四个 PDF 入口与三个通用 Markdown 导出入口')
     assert.equal(menuOpen.hasSeparator, true, 'PDF 入口与通用 Markdown 导出之间应有可见分隔线')
-    assert.equal(menuOpen.hitAll, true, '六个菜单项均应在绘制层可命中（未被遮挡）')
+    assert.equal(menuOpen.hitAll, true, '七个菜单项均应在绘制层可命中（未被遮挡）')
     const beforeMdClick = await page.evaluate(() => window.readHostMessages().length)
     await page.locator('[data-export-kind="markdown"]').click()
     const mdMessages = await page.evaluate((from) => window.readHostMessages().slice(from), beforeMdClick)
@@ -100,6 +99,24 @@ try {
     await workspaceItem.click()
     assert.deepEqual(await page.evaluate(from => window.readHostMessages().slice(from).at(-1), beforeWorkspaceClick),
       { kind: 'markdownExport.workspace' })
+
+    const exportToggle = page.locator('.vsidian-pdf-export-toggle')
+    await exportToggle.press('Enter')
+    const folderItem = page.getByRole('menuitem', { name: zhCn['markdownExport.menu.folder'], exact: true })
+    assert.equal(await folderItem.isVisible(), true, '展开后应显示文件夹导出项')
+    assert.equal(await page.evaluate(() => window.requestViewState().paint.exportMenuFolderPainted), true)
+    await page.keyboard.press('End')
+    assert.equal(await folderItem.evaluate(el => el === document.activeElement), true, 'End 应到达末项文件夹导出')
+    await page.keyboard.press('ArrowUp')
+    assert.equal(await workspaceItem.evaluate(el => el === document.activeElement), true, '工作区项应在文件夹项之前')
+    await page.keyboard.press('ArrowDown')
+    assert.equal(await folderItem.evaluate(el => el === document.activeElement), true)
+    const beforeFolderClick = await page.evaluate(() => window.readHostMessages().length)
+    await folderItem.click()
+    assert.deepEqual(await page.evaluate(from => window.readHostMessages().slice(from).at(-1), beforeFolderClick),
+      { kind: 'markdownExport.folder' })
+    assert.equal(await exportToggle.getAttribute('aria-expanded'), 'false')
+    assert.equal(await page.evaluate(() => window.requestViewState().paint.exportMenuFolderPainted), false)
 
     // ---- 绘制层可见性与图标随态（live：edit 可见、book 隐藏）----
     await page.waitForSelector('.vsidian-view-toggle')
@@ -145,6 +162,10 @@ try {
     assert.notEqual(paint.bookDisplay, 'none', 'reading 态应显示书本图标')
     assert.equal(paint.editDisplay, 'none', 'reading 态应隐藏编辑图标')
     assert.equal(paint.aria, zhCn['toolbar.switchToLive'], 'reading 态 aria 随态换词')
+    await exportToggle.click()
+    assert.equal(await page.evaluate(() => window.requestViewState().paint.exportMenuFolderPainted), true,
+      '阅读态也应绘制文件夹导出项')
+    await page.keyboard.press('Escape')
 
     // ---- Ctrl+Q 真实按键（reading 视图聚焦）→ keybindings.execute 出站 ----
     await page.evaluate(() => window.focusReading())

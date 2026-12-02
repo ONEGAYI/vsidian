@@ -193,6 +193,7 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, tex
  *  #163 一轮曾为符号/代码块/图片三组新增 keyboard 复用与 code/image 形，
  *  二轮还原为页内小节后侧栏不再使用，已随分支退役。 */
 const FILE_EXPORT_PATH = 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z M14 2v6h6 M12 12v6 M9 15l3 3 3-3'
+const EXPORT_FILE_TOP_PATH = 'M14 3v4a1 1 0 0 0 1 1h4 M5 12V5a2 2 0 0 1 2-2h7l5 5v4'
 
 const ICON_PATHS = {
   search: 'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
@@ -234,9 +235,10 @@ const ICON_PATHS = {
   // links 字形原样再登记，组语义收敛到内部链接单一职责后重新启用）
   link:
     'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
-  // 导出分页和两个组共用编辑器工具栏的纸张和向下箭头。
+  // 导出分页保留纸张和向下箭头；两个组头共用折角顶盖，下方用字母区分格式。
   export: FILE_EXPORT_PATH,
-  pdfExport: FILE_EXPORT_PATH,
+  markdownExport: `${EXPORT_FILE_TOP_PATH} M5 21v-6l3 3.5 3-3.5v6 M14.5 15v6H16a3 3 0 0 0 3-3 3 3 0 0 0-3-3h-1.5Z`,
+  pdfExport: `${EXPORT_FILE_TOP_PATH} M4 18h1.5a1.5 1.5 0 0 0 0-3H4v6 M10 15v6h1.5a2.5 2.5 0 0 0 2.5-2.5v-1A2.5 2.5 0 0 0 11.5 15H10Z M17 18h2.5 M20 15h-3v6`,
 } as const
 
 function icon(kind: keyof typeof ICON_PATHS): SVGSVGElement {
@@ -263,7 +265,7 @@ function icon(kind: keyof typeof ICON_PATHS): SVGSVGElement {
  *  一并退役（全仓引用迁移至新字形）；link（#556）：「内部链接」组标题
  *  （文件与链接分页首组）——旧 links 断链环字形原样再登记（lucide link
  *  线性化），组语义收敛到内部链接生成单一职责。 */
-export type SettingsGroupIcon = 'display' | 'editing' | 'codeblock' | 'image' | 'typewriter' | 'wordSegment' | 'pointerLink' | 'table' | 'shield' | 'dbLink' | 'inputCursor' | 'sliders' | 'link' | 'export' | 'pdfExport'
+export type SettingsGroupIcon = 'display' | 'editing' | 'codeblock' | 'image' | 'typewriter' | 'wordSegment' | 'pointerLink' | 'table' | 'shield' | 'dbLink' | 'inputCursor' | 'sliders' | 'link' | 'export' | 'markdownExport' | 'pdfExport'
 
 /** 生图资产槽位：这些 kind 不走 ICON_PATHS 内联字形，装配为 generated
  *  span（CSS 按 data-icon 映射 media/quick-actions 明暗背景） */

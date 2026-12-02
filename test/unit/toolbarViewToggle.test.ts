@@ -174,8 +174,8 @@ describe('工具栏双态视图切换按钮（#141）', () => {
   })
 })
 
-// 工具栏导出下拉菜单：四个 PDF 入口（pdfExport.open）+ 分隔线 + 通用 Markdown
-// 导出（markdownExport.currentDocument），菜单只做入口分派，校验语义留在宿主
+// 工具栏导出下拉菜单：四个 PDF 入口 + 分隔线 + 三个通用 Markdown 入口，
+// 菜单只做入口分派，校验留给宿主。
 describe('工具栏导出下拉菜单', () => {
   it('默认收起；点击按钮展开、四项 PDF 入口 + 分隔线 + Markdown 导出按固定顺序可见', () => {
     const { c, parent } = setup()
@@ -185,7 +185,7 @@ describe('工具栏导出下拉菜单', () => {
     expect(menu.hidden, '点击后应展开').toBe(false)
     const items = [...menu.querySelectorAll<HTMLButtonElement>('.vsidian-pdf-export-menu-item')]
     expect(items.map((el) => el.dataset['exportMode'] ?? el.dataset['exportKind'])).toEqual([
-      'currentDocument', 'selection', 'batch', 'merge', 'markdown', 'markdown-workspace',
+      'currentDocument', 'selection', 'batch', 'merge', 'markdown', 'markdown-workspace', 'markdown-folder',
     ])
     const seps = [...menu.querySelectorAll<HTMLElement>('[role="separator"]')]
     expect(seps.length).toBe(1)
@@ -200,7 +200,7 @@ describe('工具栏导出下拉菜单', () => {
     parent.remove()
   })
 
-  it('点击菜单项分别发 pdfExport.open 或 markdownExport.currentDocument 并收起菜单', () => {
+  it('点击菜单项发出对应的 PDF 或 Markdown 导出消息并收起菜单', () => {
     const { c, parent, sent } = setup()
     const btn = parent.querySelector<HTMLButtonElement>('.vsidian-pdf-export-toggle')!
     const menu = parent.querySelector<HTMLElement>('.vsidian-pdf-export-menu')!
@@ -212,17 +212,18 @@ describe('工具栏导出下拉菜单', () => {
       expect(sent.slice(before)).toEqual([{ kind: 'pdfExport.open', mode }])
       expect(menu.hidden, `${mode} 点击后应收起`).toBe(true)
     }
-    btn.click()
-    expect(menu.hidden).toBe(false)
-    const beforeMd = sent.length
-    menu.querySelector<HTMLButtonElement>('[data-export-kind="markdown"]')!.click()
-    expect(sent.slice(beforeMd)).toEqual([{ kind: 'markdownExport.currentDocument' }])
-    expect(menu.hidden, 'markdown 点击后应收起').toBe(true)
-    btn.click()
-    const beforeWorkspace = sent.length
-    menu.querySelector<HTMLButtonElement>('[data-export-kind="markdown-workspace"]')!.click()
-    expect(sent.slice(beforeWorkspace)).toEqual([{ kind: 'markdownExport.workspace' }])
-    expect(menu.hidden).toBe(true)
+    for (const [dataKind, kind] of [
+      ['markdown', 'markdownExport.currentDocument'],
+      ['markdown-workspace', 'markdownExport.workspace'],
+      ['markdown-folder', 'markdownExport.folder'],
+    ] as const) {
+      btn.click()
+      expect(menu.hidden).toBe(false)
+      const before = sent.length
+      menu.querySelector<HTMLButtonElement>(`[data-export-kind="${dataKind}"]`)!.click()
+      expect(sent.slice(before)).toEqual([{ kind }])
+      expect(menu.hidden, `${dataKind} 点击后应收起`).toBe(true)
+    }
     c.dispose()
     parent.remove()
   })
@@ -294,8 +295,10 @@ describe('工具栏导出下拉菜单', () => {
     const btn = parent.querySelector<HTMLButtonElement>('.vsidian-pdf-export-toggle')!
     const first = parent.querySelector<HTMLButtonElement>('[data-export-mode="currentDocument"]')!.textContent
     const firstMd = parent.querySelector<HTMLButtonElement>('[data-export-kind="markdown"]')!.textContent
+    const folder = parent.querySelector<HTMLButtonElement>('[data-export-kind="markdown-folder"]')
     expect(btn.getAttribute('aria-label')).toBe(zhCn['toolbar.exportPdf'])
     expect(firstMd).toBe(zhCn['markdownExport.menu.currentDocument'])
+    expect(folder?.textContent).toBe('将文件夹导出为通用 Markdown')
     installLocale('en', en)
     // localeDom 按 isConnected 刷存活项——菜单项仍在树内，换包即重算
     const after = parent.querySelector<HTMLButtonElement>('[data-export-mode="currentDocument"]')!.textContent
@@ -304,6 +307,7 @@ describe('工具栏导出下拉菜单', () => {
     expect(after).not.toBe(first)
     expect(after).toBe('Export current document as PDF')
     expect(afterMd).toBe('Export current note as standard Markdown')
+    expect(folder?.textContent).toBe('Export folder as standard Markdown')
     installLocale('zh-cn', zhCn)
     c.dispose()
     parent.remove()

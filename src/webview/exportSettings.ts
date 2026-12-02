@@ -8,7 +8,7 @@ export class ExportSettingsSection implements SettingsPageSection {
   readonly icon = 'export' as const
   readonly bare = true
   readonly defsGroups = [
-    { titleKey: 'settings.groupMarkdownExport', icon: 'export', prefixes: ['markdownExport.'] },
+    { titleKey: 'settings.groupMarkdownExport', icon: 'markdownExport', prefixes: ['markdownExport.'] },
     { titleKey: 'settings.groupPdfExport', icon: 'pdfExport', prefixes: ['pdfExport.'] },
   ] as const
   readonly entries = []

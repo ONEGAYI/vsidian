@@ -2062,9 +2062,10 @@ export type WebviewToHost =
   | { kind: 'pdfExportModal.get' }
   /** 编辑器工具栏「导出」按钮的下拉菜单入口：按 mode 打开 PDF 导出模态 */
   | { kind: 'pdfExport.open'; mode: PdfExportEntryMode }
-  /** 编辑器工具栏「导出」下拉菜单：将当前笔记导出为通用 Markdown（复用同一宿主命令） */
+  /** 编辑器工具栏「导出」下拉菜单：通用 Markdown 导出（复用对应宿主命令） */
   | { kind: 'markdownExport.currentDocument' }
   | { kind: 'markdownExport.workspace' }
+  | { kind: 'markdownExport.folder' }
   /** T01（#621）发起导出：params 为模态当前参数（宿主 normalize 后使用） */
   | { kind: 'pdfExportModal.run'; params: unknown }
   /** T01（#621）取消进行中的导出任务 */
@@ -3035,6 +3036,8 @@ export interface ReadingFoldPaintProbe {
 }
 
 export interface PaintProbe {
+  /** 工具栏文件夹导出项在菜单打开时可命中，关闭时不可见。 */
+  exportMenuFolderPainted?: boolean
   /** 左侧栏的交互面命中与临时标签斜体。 */
   workspaceFiles?: {
     togglePainted: boolean; panelPainted: boolean; currentFilePainted: boolean; treeActionsPainted?: boolean; menuPainted?: boolean
@@ -4808,6 +4811,7 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
       return isPdfExportEntryMode(v.mode)
     case 'markdownExport.currentDocument':
     case 'markdownExport.workspace':
+    case 'markdownExport.folder':
       return true
     case 'pdfExportModal.cancel':
       return true

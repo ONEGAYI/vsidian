@@ -664,7 +664,7 @@ export const zhCn: Record<MessageKey, string> = {
   'toolbar.switchToLive': '切换到实时预览',
   /** #208 工具栏刷新按钮（清嵌入资源缓存重渲染：图片/图表取新解析） */
   'toolbar.refresh': '刷新嵌入资源',
-  /** 导出工具栏按钮与菜单（PDF 导出四项与通用 Markdown 导出一项） */
+  /** 导出工具栏按钮与菜单（四项 PDF、三项通用 Markdown） */
   'toolbar.exportPdf': '导出',
   'toolbar.exportPdfMenu': '选择导出方式',
   'pdfExport.menu.currentDocument': '导出当前文档为 PDF',
@@ -673,6 +673,7 @@ export const zhCn: Record<MessageKey, string> = {
   'pdfExport.menu.merge': '合并多篇为一份 PDF',
   'markdownExport.menu.currentDocument': '将当前笔记导出为通用 Markdown',
   'markdownExport.menu.workspace': '将当前工作区导出为通用 Markdown',
+  'markdownExport.menu.folder': '将文件夹导出为通用 Markdown',
   'sidebar.resize': '拖拽调整侧栏宽度',
 
   'find.placeholder': '查找',

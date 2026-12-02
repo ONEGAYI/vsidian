@@ -86,6 +86,10 @@ Object.assign(window, {
   readHostMessages() {
     return hostMessages
   },
+  requestViewState() {
+    controller.handleHostMessage({ kind: 'view.state.request' })
+    return hostMessages.at(-1)
+  },
   /** 绘制层探针：按钮可见性（尺寸/元素命中）与图标随态（computed display）；
    * #158 起附右端组几何字段：按钮中心/工具栏中心水平坐标、与侧栏开关的
    * 水平间距；#208 起右端组首按钮换为刷新嵌入资源（推靠规则迁移），附

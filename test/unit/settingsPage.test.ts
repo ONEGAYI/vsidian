@@ -97,6 +97,20 @@ describe('导出设置分页', () => {
     view.dispose()
   })
 
+  it('导出侧栏保留纸张箭头，两组标题分别绘制 MD 和 PDF 徽标', () => {
+    const { parent, view } = makeExportView()
+    clickNav(parent, zhCn['settings.exportSection'])
+    const glyphs = [...parent.querySelectorAll('button[aria-current="page"] svg, .vsidian-settings-group-title svg')]
+    const fileTop = 'M14 3v4a1 1 0 0 0 1 1h4 M5 12V5a2 2 0 0 1 2-2h7l5 5v4'
+    expect(glyphs.map(glyph => glyph.getAttribute('viewBox'))).toEqual(Array(3).fill('0 0 24 24'))
+    expect(glyphs.map(glyph => glyph.querySelector('path')?.getAttribute('d'))).toEqual([
+      'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z M14 2v6h6 M12 12v6 M9 15l3 3 3-3',
+      `${fileTop} M5 21v-6l3 3.5 3-3.5v6 M14.5 15v6H16a3 3 0 0 0 3-3 3 3 0 0 0-3-3h-1.5Z`,
+      `${fileTop} M4 18h1.5a1.5 1.5 0 0 0 0-3H4v6 M10 15v6h1.5a2.5 2.5 0 0 0 2.5-2.5v-1A2.5 2.5 0 0 0 11.5 15H10Z M17 18h2.5 M20 15h-3v6`,
+    ])
+    view.dispose()
+  })
+
   it('两项图形开关均关时灰化格式和主题，任一重开就地恢复并保留选值', () => {
     const { parent, sent, view } = makeExportView()
     clickNav(parent, zhCn['settings.exportSection'])

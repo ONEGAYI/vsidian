@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, rmdir, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative, isAbsolute, sep } from 'node:path'
-import type { CancellationToken, ExtensionContext, Progress, SaveDialogOptions } from 'vscode'
+import { Uri, type CancellationToken, type ExtensionContext, type Progress, type SaveDialogOptions } from 'vscode'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { TestUri, TestFileTab, TestCustomTab, state, run, createRunner, runDirectory, createDirectoryRunner } = vi.hoisted(() => {
@@ -123,6 +123,7 @@ vi.mock('../../src/host/markdownExport/engine', async (importOriginal) => ({
 }))
 
 import { registerMarkdownExportCommand } from '../../src/host/markdownExport/command'
+import { createMarkdownExportPort } from '../../src/host/textEditorProvider'
 import { AddonExportConverterService } from '../../src/host/addons/addonExportConverters'
 import { MarkdownExportEngineError } from '../../src/host/markdownExport/engine'
 import { MarkdownExportWorkflowError } from '../../src/host/markdownExport/workflow'
@@ -189,6 +190,19 @@ async function setup(options?: { remote?: boolean; sourceScheme?: string; folder
 }
 
 const menuContext = 'vsidianMarkdownExport.canExport'
+
+it('passes the panel note to note/workspace commands but no arguments to the folder command', () => {
+  const note = Uri.file('/vault/Note.md')
+  const exportMarkdown = createMarkdownExportPort(note)
+  exportMarkdown('currentDocument')
+  exportMarkdown('workspace')
+  exportMarkdown('folder')
+  expect(state.context.mock.calls).toEqual([
+    ['onegayi.vsidian.markdownExport.currentDocument', note],
+    ['onegayi.vsidian.markdownExport.workspace', note],
+    ['onegayi.vsidian.markdownExport.folder'],
+  ])
+})
 
 describe('registerMarkdownExportCommand', () => {
   it('uses the clicked split group’s active resource rather than the focused group’s note', async () => {
@@ -590,6 +604,9 @@ describe('workspace and folder Markdown export commands', () => {
     state.pickFolder.mockResolvedValueOnce([folder]).mockResolvedValueOnce([other])
     expect(await command()).toBe(true)
     expect(state.pickFolder).toHaveBeenCalledTimes(3)
+    expect(state.pickFolder).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      defaultUri: state.workspace, canSelectFiles: false, canSelectFolders: true,
+    }))
     expect(await readFile(join(other.fsPath, 'Start.md'), 'utf8')).toBe('Directory export')
   })
 

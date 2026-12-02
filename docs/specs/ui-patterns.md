@@ -99,7 +99,7 @@ div.vsidian-settings-group            ← 卡片：10px 圆角、1px 描边、�
 - **组头必须挂在卡片内**（负边距 + 通栏下边线由卡片承载）；标题游离卡片外即形态缺陷（#357 验收缺陷先例：行为管理组头 2026-10-12 修复）。
 - 图标两形态同一 16px 槽：内联 svg（24 viewBox 单 path、`stroke: currentColor`、1.7 圆角线帽，注册表 `ICON_PATHS` + `SettingsGroupIcon` 类型，`settingsPageView.ts` 单表装配）；生图资产（`span.vsidian-settings-generated-icon[data-icon]` + CSS 背景明暗两套，走 [ai-icon-sheet-to-svg](../../.agents/skills/ai-icon-sheet-to-svg/SKILL.md) 生图管线）。新字形先登记注册表再使用，`aria-hidden` 纯装饰。现役内联字形表见 `settingsPageView.ts` 的 `ICON_PATHS` 注释（#466 起 `inputCursor`＝输入框 + I 型光标，输入行为管理页组头与侧栏导航共用；`sliders`＝三档滑杆组，组件设置页同槽；原 `merge` 分流合流字形随更名退役；#556 起 `link`＝断链环两节，「文件与链接」分页首组「内部链接」组头——旧 links 字形原样再登记）。
 - 几何钉住：settingsPage 浏览器用例（编辑器页五组）与 T08 用例（输入行为管理组）断言图标 16px、贴左缘 20px、文字 44px、负边距与下边线——**新组头沿用同一断言口径**。
-- 「导出」分页及其「通用 Markdown 导出」「PDF 导出」组头沿用工具栏的纸张和向下箭头。组头用 16px 内联字形槽；`settingsPage` 浏览器用例验证明暗主题下的描边颜色、对齐与实际绘制像素。
+- 「导出」侧栏分页保留纸张和向下箭头；「通用 Markdown 导出」「PDF 导出」组头分别用折角文件加 `MD`、`PDF` 字母徽标。组头沿用 16px 内联字形槽；`settingsPage` 浏览器用例核对三枚路径互异、明暗主题下的像素，以及组头对齐和描边颜色。
 - 组内提示文案（组说明句）作卡片内首行（`margin-top 10px`、说明色），不悬在卡片外。整页单卡片的管理型分页（如输入行为管理页）可把说明句升为分页副题（`vsidian-settings-subtitle`）而不在卡内重复——副题即页级说明位，不算悬空。
 - #472 附加组件设置区分组沿用本节结构：组卡片直挂设置区（bare 分页同口径，组间 `20px` 档位——设置区容器为 flex column，实际间距 = flex gap 10px + 组卡 margin 10px 合成，#477 归位；此前 margin 20px 与 gap 叠加为 30px 偏离档位），组标题不配图标（组件声明的组无语义字形——不发明）；组描述即上一条「组说明句」模式（`.vsidian-addons-group-description`，卡片内首行说明色）。首容器（功能开关行 + 未分组定义）无组标题恒置顶，组容器按声明序随后。
 - #553 组件设置详情双视图页签（`vsidian-addons-detail-tabs` 容器 + `vsidian-addons-detail-tab` 页签，`role=tablist/tab` + `aria-selected`）：有自绘设置页的组件详情以自绘内容为主视图，基础设置表单转次级视图——两视图经页内页签切换，形态复用作用域标签（`.vsidian-addons-scope-*`）同款档位（容器 inline-flex + 8px 外壳描边，页签 6px 圆角 pill、选中态 activeSelection 前景/背景）。平台外壳（标题/返回、作用域标签、总开关组卡）恒在场不随页签切换隐藏；故障暂停与无自绘页组件退回整页基础表单（页签不渲染）。
@@ -209,7 +209,7 @@ div.vsidian-pdfexport
 - 升格/缩回：单文档「添加文件/目录」在用户真正选中文件后才转为批量清单（当前文档成首条并保持选中），删到只剩该条时缩回单文档模式；仅由单文档升格来的清单可缩回（批量命令打开的清单保持清单语义）。
 - 绘制层断言：浏览器套件 `pdfExportPreview` 断言清单在侧栏且只有一行当前文档、选中态描边为实线、主区不含清单且工具栏无 `select`、点击条目上行带参数的 `preview.select`，以及 6 条目时清单容器高 206px / 行高 66px / 内部可滚 / 长路径不横向溢出；集成 T07 core 用例断言 `exportListVisible` / `exportListInSide` / `selectedItemRel` / `selectedItemOutlines` 与升格、缩回两条路径，T07 敏感真浏览器用例断言快速连点（先 A 后 B）最终呈现最后点击那一条。
 
-**编辑器工具栏导出入口（2026-10-22 首版，2026-12-01 收口为统一导出菜单）**：编辑器顶栏右端组、刷新按钮与双态切换之间，提供「导出」图标按钮（26×24 顶栏图标档，与刷新/双态/侧栏同档），点击展开统一导出下拉菜单（四项 PDF 导出 + 分隔线 + 两项通用 Markdown 导出）：
+**编辑器工具栏导出入口（2026-10-22 首版，2026-12-01 收口为统一导出菜单）**：编辑器顶栏右端组、刷新按钮与双态切换之间，提供「导出」图标按钮（26×24 顶栏图标档，与刷新/双态/侧栏同档），点击展开统一导出下拉菜单（四项 PDF 导出 + 分隔线 + 三项通用 Markdown 导出）：
 
 ```text
 div.vsidian-toolbar（position:relative 作菜单定位基准）
@@ -219,14 +219,14 @@ div.vsidian-toolbar（position:relative 作菜单定位基准）
           ├─ button.vsidian-pdf-export-menu-item[role=menuitem] × 4
           │    （导出当前文档为 PDF / 导出当前选区为 PDF / 批量导出 Markdown 为 PDF / 合并多篇为一份 PDF）
           ├─ div.vsidian-pdf-export-menu-separator[role=separator]
-          └─ button.vsidian-pdf-export-menu-item[role=menuitem] × 2
-               （将当前笔记导出为通用 Markdown / 将当前工作区导出为通用 Markdown）
+          └─ button.vsidian-pdf-export-menu-item[role=menuitem] × 3
+               （将当前笔记 / 当前工作区 / 文件夹导出为通用 Markdown）
 ```
 
 - 菜单形态沿既有**菜单族**档位：`--vscode-menu-*` 变量族（回落 editorWidget）、圆角 5px、padding 3px、阴影 `0 3px 10px var(--vscode-widget-shadow)`、z-index 5——与快速操作标题菜单同档，分隔线复用右键菜单的 `--vscode-menu-separatorBackground`（margin `3px 0`），不新增档位。
 - 菜单项是真实 `button` + `role=menuitem`，键盘 ArrowUp/Down 循环（自动跳过 `role=separator`）、Home/End 跳端、Esc 收起并回焦按钮、点外关闭；按钮 `aria-haspopup=menu` + `aria-expanded` 随开合翻转。
-- 六个入口与命令面板对应命令**共用同一宿主执行体**：webview 发 `pdfExport.open`（mode 分派）、`markdownExport.currentDocument` 或 `markdownExport.workspace`；来源校验与保存对话框在宿主处理。
-- 单测钉住菜单顺序、出站消息与开合；浏览器套件 `viewToggle` 在浅色和深色下检查六项可命中、分隔线可见、菜单不超出工具栏，以及点击后收起。文件夹右键的导出项沿用左侧文件树菜单形态，由 `workspaceFiles` 与宿主 `view.state.paint` 验证。
+- 七个入口复用命令面板的宿主命令：webview 发 `pdfExport.open`（按 mode 分派）、`markdownExport.currentDocument`、`markdownExport.workspace` 或 `markdownExport.folder`。文件夹项由宿主无参调用命令，先选择源文件夹，再选择导出位置。
+- 单测钉住菜单顺序、出站消息与开合；`viewToggle` 在明暗主题下检查七项可命中、分隔线可见、菜单不超出工具栏、键盘可到达文件夹项，以及点击后收起；`view.state.paint.exportMenuFolderPainted` 验证该项在实时预览和阅读模式下实际可命中。文件夹右键的导出项仍沿用左侧文件树菜单形态。
 
 **批量模式分区（T04/#624，2026-10-21；2026-10-22 统一页复核后清单移入侧栏）**：同一面板的批量清单形态（`onegayi.vsidian.pdfExport.batch` 命令打开），主区按阶段承载内容、侧区承载清单与参数——全部复用既有档位，零新档位：
 

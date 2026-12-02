@@ -708,6 +708,7 @@ export const en = {
   'pdfExport.menu.merge': 'Merge Markdown files into one PDF',
   'markdownExport.menu.currentDocument': 'Export current note as standard Markdown',
   'markdownExport.menu.workspace': 'Export current workspace as standard Markdown',
+  'markdownExport.menu.folder': 'Export folder as standard Markdown',
   'sidebar.resize': 'Drag to resize sidebar',
 
   /** 查找控件 */

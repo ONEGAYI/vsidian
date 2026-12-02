@@ -6209,7 +6209,11 @@ export class WebviewSyncController {
     sep.className = 'vsidian-pdf-export-menu-separator'
     sep.setAttribute('role', 'separator')
     menu.appendChild(sep)
-    for (const [scope, dataKind] of [['currentDocument', 'markdown'], ['workspace', 'markdown-workspace']] as const) {
+    for (const [scope, dataKind] of [
+      ['currentDocument', 'markdown'],
+      ['workspace', 'markdown-workspace'],
+      ['folder', 'markdown-folder'],
+    ] as const) {
       const el = document.createElement('button')
       el.type = 'button'
       el.className = 'vsidian-pdf-export-menu-item'
@@ -11331,6 +11335,7 @@ export class WebviewSyncController {
   private collectPaint(): PaintProbe {
     const view = this.view
     const contentEl = view?.dom.querySelector<HTMLElement>('.cm-content')
+    const exportMenuFolderPainted = hitPaintedElement(this.pdfExportMenu?.querySelector<HTMLElement>('[data-export-kind="markdown-folder"]'))
     const files = this.workspaceFilesView
     const fileMenu = this.workspaceFilesMenuEntry ? this.contextMenuEl : undefined
     const previewTab = files?.previewTabName()
@@ -11348,6 +11353,7 @@ export class WebviewSyncController {
     if (!view || !contentEl) {
       return {
         textVisible: false,
+        exportMenuFolderPainted,
         workspaceFiles,
         scrollerDisplay: null,
         gutterUserSelect: null,
@@ -12339,6 +12345,7 @@ export class WebviewSyncController {
     }
     return {
       textVisible,
+      exportMenuFolderPainted,
       workspaceFiles,
       liveEnd,
       scrollerDisplay: view.scrollDOM ? getComputedStyle(view.scrollDOM).display : null,
