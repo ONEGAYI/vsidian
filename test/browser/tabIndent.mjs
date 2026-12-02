@@ -48,6 +48,9 @@ const QUOTED_ALIGNED = '> - parent\n> \n>   10. first\n>   11. second\n> \u00a0l
 const QUOTE_LINES = '10. 项目\n\n> 引用第一行\n> 引用第二行\n\n后续正文'
 const QUOTE_IN_ITEM = '10. 项目\n\n    > 引用第一行\n    > 引用第二行\n\n后续正文'
 const UNEVEN_QUOTE_LINES = '10. 项目\n\n  > 引用第一行\n> 引用第二行\n\n后续正文'
+const MIXED_QUOTE_LINES = '> 10. 项目\n>\n>   > 引用第一行\n>\t> 引用第二行\n\n后续正文'
+const MIXED_QUOTE_IN_ITEM = '> 10. 项目\n>\n>     > 引用第一行\n>     > 引用第二行\n\n后续正文'
+const MIXED_QUOTE_LIFTED = '> 10. 项目\n>\n> > 引用第一行\n> > 引用第二行\n\n后续正文'
 
 // #420 降级 frontmatter 文档对（嵌套 map 源码态；Tab 前后互为镜像）
 const DEGRADED_FM = '---\nperm:\n  bash: deny\n---\nbody'
@@ -100,6 +103,17 @@ const scenarios = [
     name: 'shift-tab-selection-quote-block-out-of-list', doc: QUOTE_IN_ITEM,
     range: [QUOTE_IN_ITEM.indexOf('> 引用第一行'), QUOTE_IN_ITEM.indexOf('\n\n后续正文')], keys: ['Shift+Tab'],
     text: QUOTE_LINES, from: QUOTE_LINES.indexOf('> 引用第一行'), to: QUOTE_LINES.indexOf('\n\n后续正文'),
+  },
+  {
+    name: 'tab-selection-quote-with-mixed-outer-prefix', doc: MIXED_QUOTE_LINES,
+    range: [MIXED_QUOTE_LINES.indexOf('> 引用第一行'), MIXED_QUOTE_LINES.indexOf('\n\n后续正文')], keys: ['Tab'],
+    text: MIXED_QUOTE_IN_ITEM, from: MIXED_QUOTE_IN_ITEM.indexOf('> 引用第一行'), to: MIXED_QUOTE_IN_ITEM.indexOf('\n\n后续正文'),
+    listQuote: 'quote-list-indent-mixed-prefix', outerQuote: true,
+  },
+  {
+    name: 'shift-tab-selection-quote-with-mixed-outer-prefix', doc: MIXED_QUOTE_IN_ITEM,
+    range: [MIXED_QUOTE_IN_ITEM.indexOf('> 引用第一行'), MIXED_QUOTE_IN_ITEM.indexOf('\n\n后续正文')], keys: ['Shift+Tab'],
+    text: MIXED_QUOTE_LIFTED, from: MIXED_QUOTE_LIFTED.indexOf('> 引用第一行'), to: MIXED_QUOTE_LIFTED.indexOf('\n\n后续正文'),
   },
   {
     name: 'tab-selection-list-siblings', doc: SIBLINGS,
@@ -235,7 +249,7 @@ try {
       }
       if (s.listQuote) {
         await page.evaluate(() => window.showReading())
-        const quote = page.locator('.vsidian-view-reading ol > li > blockquote')
+        const quote = page.locator(`.vsidian-view-reading ${s.outerQuote ? 'blockquote > ' : ''}ol > li > blockquote`)
         await quote.waitFor({ state: 'visible' })
         const painted = await quote.evaluate(el => {
           const box = el.getBoundingClientRect()

@@ -53,15 +53,24 @@ type ContainerMove = { end: number; delta: number; quoteDepth: number } & (
   | { kind: 'quote'; targetColumn: number | null }
 )
 
+/** 引用分隔符只占一列；跟在 > 后的 Tab 多出的列仍属可调整的缩进。 */
+function quoteIndentColumn(text: string, offset: number): number {
+  return text[offset - 1] === '\t' ? countColumn(text, MARKDOWN_TAB_SIZE, offset - 1) + 1
+    : countColumn(text, MARKDOWN_TAB_SIZE, offset)
+}
+
 /** 使用实际的语法树标记；一行可以同时容纳外层和内层标记。 */
 function listMarkCols(
   state: EditorState,
   mark: SyntaxNode | null,
+  basis: 'prefix' | 'quote-indent' = 'prefix',
 ): { markCol: number; contentCol: number } | null {
   if (!mark) return null
   const line = state.doc.lineAt(mark.from)
   const start = mark.from - line.from
-  const quoteCol = countColumn(line.text, MARKDOWN_TAB_SIZE, quoteContentEdge(line, mark))
+  const edge = quoteContentEdge(line, mark)
+  const quoteCol = basis === 'quote-indent' ? quoteIndentColumn(line.text, edge)
+    : countColumn(line.text, MARKDOWN_TAB_SIZE, edge)
   return {
     markCol: countColumn(line.text, MARKDOWN_TAB_SIZE, start) - quoteCol,
     contentCol: listContentCol(line.text, mark.to - line.from) - quoteCol,
@@ -92,7 +101,7 @@ function precedingQuoteListItem(quote: SyntaxNode): SyntaxNode | null {
 }
 
 function quoteIndentDelta(line: Line, offset: number, mark: number, targetColumn: number, dir: 1 | -1): number {
-  const column = countColumn(line.text, MARKDOWN_TAB_SIZE, mark) - countColumn(line.text, MARKDOWN_TAB_SIZE, offset)
+  const column = countColumn(line.text, MARKDOWN_TAB_SIZE, mark) - quoteIndentColumn(line.text, offset)
   const delta = targetColumn - column
   return dir > 0 ? delta : Math.min(0, delta)
 }
@@ -111,7 +120,7 @@ function quoteBlockMove(
     const target = dir > 0 ? precedingQuoteListItem(quote) : owner
     const mark = target?.getChild('ListMark') ?? null
     if (mark && selected.has(state.doc.lineAt(mark.from).number)) continue
-    const columns = listMarkCols(state, mark)
+    const columns = listMarkCols(state, mark, 'quote-indent')
     if (!columns) {
       if (dir > 0 && owner) return { kind: 'quote', end: quote.to, delta: 0, quoteDepth, targetColumn: null }
       continue
@@ -246,10 +255,20 @@ function indentByDirection(view: EditorView, dir: 1 | -1): boolean {
       // 空行和省略外层引用前缀的惰性续行不必补缩进。
       if (markOffset === line.length) continue
       // 同一引用的显式标记可以不在同一列。只对齐该层标记；无标记的续行随首行平移。
-      const delta = moving.kind === 'quote' && moving.targetColumn !== null && line.text[markOffset] === '>' &&
-        field.tree.resolveInner(line.from + markOffset, 1).name === 'QuoteMark'
-        ? quoteIndentDelta(line, offset, markOffset, moving.targetColumn, dir) : moving.delta
-      unit = { offset, delta }
+      unit = { offset, delta: moving.delta }
+      if (moving.kind === 'quote' && moving.targetColumn !== null && line.text[markOffset] === '>' &&
+        field.tree.resolveInner(line.from + markOffset, 1).name === 'QuoteMark') {
+        const delta = quoteIndentDelta(line, offset, markOffset, moving.targetColumn, dir)
+        if (line.text[offset - 1] === '\t' && countColumn(line.text, MARKDOWN_TAB_SIZE, offset) > quoteIndentColumn(line.text, offset)) {
+          // Lezer 会吞掉续行分隔 Tab 的所有列。把它拆成一列分隔空格及其余缩进，
+          // 不然即使物理列已经对齐，Live 仍可能把这一行解析到列表项之外。
+          const width = countColumn(line.text, MARKDOWN_TAB_SIZE, markOffset) + delta -
+            countColumn(line.text, MARKDOWN_TAB_SIZE, offset - 1)
+          changes.push({ from: line.from + offset - 1, to: line.from + markOffset, insert: ' '.repeat(width) })
+          continue
+        }
+        unit.delta = delta
+      }
     } else if (prefix?.mark) {
       unit = listUnitOf(state, line, listChain, prefix, dir, batch)
       if (dir < 0 && unit.delta && item?.parent?.parent?.name === 'ListItem') promoted.push(item)

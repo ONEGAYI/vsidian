@@ -261,6 +261,28 @@ describe('Tab 选区多行缩进', () => {
   })
 
   it.each([
+    ['父项用空格', '> 10. parent\n>\n>   > first\n>\t> second',
+      '> 10. parent\n>\n>     > first\n>     > second',
+      '> 10. parent\n>\n> > first\n> > second'],
+    ['父项的外围引用续行用制表符', '> Intro\n>\n>\t10. parent\n>\n> > first\n>\t> second',
+      '> Intro\n>\n>\t10. parent\n>\n>       > first\n>       > second',
+      '> Intro\n>\n>\t10. parent\n>\n>   > first\n>   > second'],
+  ])('外围引用混用空格与制表符时，按同一 Markdown 列进出列表项（%s）', (_, doc, nested, lifted) => {
+    const view = makeEditView(doc, { anchor: doc.indexOf('> first'), head: doc.length })
+    try {
+      pressTab(view)
+      expect(view.state.doc.toString()).toBe(nested)
+      expect(view.state.selection.main.from).toBe(nested.indexOf('> first'))
+      expect(view.state.selection.main.to).toBe(nested.length)
+
+      pressTab(view, true)
+      expect(view.state.doc.toString()).toBe(lifted)
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it.each([
     [
       '保留外层引用、空引用行、引用内列表和更深的引用',
       '> 10. parent\n>\n> > first\n> >\n> > - child\n> >   continued\n> > > deeper\n\noutside',
