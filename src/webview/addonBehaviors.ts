@@ -22,18 +22,19 @@
 //   本组件贡献由宿主 faultRecord 后的 unload 指令整体回收。
 // - 观察者（onChanged）异常：只计数留痕不升级（通知面不是原操作的第二
 //   写入口，T07 通知分离口径保持）。
-// - 原子修饰、有本次本地原子前项的并组修饰按链序同步派发；回执独立结算。
-//   无本次原子前项的文本并组仍等待宿主确认归属，保留拒绝与回滚语义。
+// - 原子修饰、有本次本地原子前项的并组修饰按链序同步派发。独立过宿主
+//   历史闸门的并组修饰先结算再运行后继行为，避免后继写入妨碍拒绝回滚。
+//   无本次原子前项的文本并组在派发前也等待前序回执。
 // - 快照不可得（实例销毁）：终止整链。
 // - 行为链执行中不重入；仅等待原子修饰回执不占用驱动权。
 import type {
   AddonApplyEditsRequest,
-  AddonApplyEditsResult,
   AddonEditorSnapshot,
   AddonSnapshotResult,
 } from '../shared/addonEditApi'
 import { isAddonApplyEditsRequest } from '../shared/addonEditApi'
 import { hasNetTextChange } from '../shared/editOrigin'
+import type { AddonEditSubmission } from './liveInstance'
 import {
   addonBehaviorExclusiveGroupKey,
   addonBehaviorFullKey,
@@ -67,9 +68,8 @@ export interface AddonBehaviorRuntimePorts {
   /** #407 实例的目标文档 URI（与 views 句柄 targetDocUri 同源；实例不在
    *  注册表时 undefined——该驱动按实例已释放处理，不投观察不调回调） */
   docUriOf(instanceId: string): string | undefined
-  /** 修饰同步派发到本地视图（T06 applyEdits 管线）；Promise 等待宿主回执。
-   * 来源身份由本 runtime 注入。 */
-  applyEdit(addonId: string, opId: string, instanceId: string, request: AddonApplyEditsRequest): Promise<AddonApplyEditsResult>
+  /** 修饰同步派发到本地视图（T06 applyEdits 管线），并返回写回状态与宿主回执。 */
+  submitEdit(addonId: string, opId: string, instanceId: string, request: AddonApplyEditsRequest): AddonEditSubmission
   /** 归因日志（阶段 + 组件 + 原因） */
   log(stage: string, addonId: string, detail: string): void
   /** T12（#361）可归因回调异常升级上报（main.ts 注入装载器的
@@ -200,8 +200,9 @@ export class AddonBehaviorRuntime {
       return
     }
     const pendingReceipts: Promise<void>[] = []
+    let beforeSuccessor: Promise<void> | undefined
     let beforeAtomic: number | undefined
-    let hasLocalHistoryAnchor = false
+    let hasLocalAtomicEdit = false
     this.chainRunning = true
     try {
       const handledExclusiveGroups = new Set<string>()
@@ -212,15 +213,22 @@ export class AddonBehaviorRuntime {
         if (groupKey !== null && handledExclusiveGroups.has(groupKey)) {
           continue
         }
+        if (beforeSuccessor !== undefined) {
+          // 独立并组即使有本地原子前项，也可能被拒。回滚完成前不评估后继。
+          // 末项或余项均被独占组挡住时，不占用下一次输入的驱动权。
+          await beforeSuccessor
+          beforeSuccessor = undefined
+          if (this.ports.docUriOf(instanceId) !== docUri) break
+          if (this.behaviors.get(key) !== entry || this.hostState?.disabled.includes(key)) continue
+        }
         const snapshotResult = this.ports.snapshotOf(instanceId)
         if (!snapshotResult.ok) {
           // 实例销毁：整链终止（后续行为无作用目标）
           break
         }
         if (beforeAtomic !== undefined) {
-          // applyEdit 同步派发；文档修订推进才表示有原子文本前项。
-          // 只改选区、不改文本或被本地拒绝的计划不能充当并组锚点。
-          hasLocalHistoryAnchor ||= snapshotResult.snapshot.revision !== beforeAtomic
+          // 本地原子前项只决定能否立即派发并组，不保证宿主认可并组。
+          hasLocalAtomicEdit ||= snapshotResult.snapshot.revision !== beforeAtomic
           beforeAtomic = undefined
         }
         const context: AddonInputContext = {
@@ -257,9 +265,9 @@ export class AddonBehaviorRuntime {
           ...(plan.selection !== undefined ? { selection: plan.selection } : {}),
           ...(history !== undefined ? { history } : {}),
         }
-        const needsHistoryAck = history === 'joinPrevious' && !hasLocalHistoryAnchor &&
+        const needsPriorReceipts = history === 'joinPrevious' && !hasLocalAtomicEdit &&
           isAddonApplyEditsRequest(request) && hasNetTextChange(request.changes)
-        if (needsHistoryAck && pendingReceipts.length > 0) {
+        if (needsPriorReceipts && pendingReceipts.length > 0) {
           await Promise.all(pendingReceipts.splice(0))
           if (!this.isCurrentEditBase(instanceId, docUri, snapshotResult.snapshot)) break
           if (this.behaviors.get(key) !== entry || this.hostState?.disabled.includes(key)) continue
@@ -274,12 +282,13 @@ export class AddonBehaviorRuntime {
         }
         const opId = allocate()
         if (history !== 'joinPrevious') beforeAtomic = request.revision
-        const confirmation = this.submitPlan(entry, key, opId, instanceId, request)
-        if (needsHistoryAck) {
-          // 宿主可能因无有效历史前项回滚这笔修饰，后续行为需读取回滚后的快照。
+        const { confirmation, needsHistoryAck } = this.submitPlan(entry, key, opId, instanceId, request)
+        if (needsPriorReceipts) {
+          // 没有本次原子前项，保留原有的串行确认路径。
           await confirmation
         } else {
           pendingReceipts.push(confirmation)
+          if (needsHistoryAck) beforeSuccessor = confirmation
         }
       }
     } finally {
@@ -298,12 +307,24 @@ export class AddonBehaviorRuntime {
         anchor === snapshot.selections[i]!.anchor && head === snapshot.selections[i]!.head)
   }
 
-  private async submitPlan(
+  private submitPlan(
     entry: RegisteredBehavior, behaviorKey: string, opId: string, instanceId: string, request: AddonApplyEditsRequest,
+  ): { confirmation: Promise<void>; needsHistoryAck: boolean } {
+    let submission: AddonEditSubmission
+    try {
+      submission = this.ports.submitEdit(entry.addonId, opId, instanceId, request)
+    } catch (err) {
+      submission = { receipt: Promise.reject(err), needsHistoryAck: false }
+    }
+    return { confirmation: this.recordReceipt(entry, behaviorKey, opId, submission.receipt), needsHistoryAck: submission.needsHistoryAck }
+  }
+
+  private async recordReceipt(
+    entry: RegisteredBehavior, behaviorKey: string, opId: string, receipt: AddonEditSubmission['receipt'],
   ): Promise<void> {
     let outcome: string
     try {
-      const result = await this.ports.applyEdit(entry.addonId, opId, instanceId, request)
+      const result = await receipt
       outcome = result.ok ? 'ok' : result.reason
       if (!result.ok) {
         this.counters.submitsRejected++

@@ -29,7 +29,7 @@ import { isAddonHeadingFoldApplyOptions, isAddonHeadingFoldKeyList, isAddonHeadi
 import type { AddonSyntaxInlineResult, AddonSyntaxLineTypeResult } from '../shared/addonSyntaxApi'
 import { isAddonSyntaxPos } from '../shared/addonSyntaxApi'
 import type { EditOriginMeta } from '../shared/editOrigin'
-import type { LiveEditorInstance } from './liveInstance'
+import type { AddonEditSubmission, LiveEditorInstance } from './liveInstance'
 
 /** 可写视图（main 主正文 / embed 嵌入内部 Live）：LiveEditorInstance 承载 */
 export interface AddonLiveViewEntry {
@@ -77,17 +77,19 @@ interface DocNavPending {
  *  定位送达；超窗按 delivery-failed 终结——有界终态兜底） */
 const ADDON_DOC_NAV_TIMEOUT_MS = 15_000
 
+interface AddonEditTarget {
+  addonId: string
+  opId: string
+  instanceId: string
+  request: AddonApplyEditsRequest
+}
+
 /** SDK → 注册表的操作面（装载器 buildSdk 消费；opId 由装载器生成注入） */
 export interface AddonViewsRuntime {
   list(): readonly AddonViewInfo[]
   infoOf(instanceId: string): AddonViewInfo | undefined
   snapshotOf(instanceId: string): AddonSnapshotResult
-  applyEdits(input: {
-    addonId: string
-    opId: string
-    instanceId: string
-    request: AddonApplyEditsRequest
-  }): Promise<AddonApplyEditsResult>
+  applyEdits(input: AddonEditTarget): Promise<AddonApplyEditsResult>
   setSelectionOf(instanceId: string, ranges: AddonSelectionRange[]): boolean
   revealOf(instanceId: string, offset: number): boolean
   /** #410 折叠查询（Live-only：非 Live 视图拒绝，实例侧消费 headingFold
@@ -237,28 +239,30 @@ export class AddonViewRegistry implements AddonViewsRuntime {
     return { ok: false, reason: 'view-disposed' }
   }
 
-  /** 编辑提交：来源注入（addonId/opId 由装载器层生成），请求形状与快照
-   *  校验在实例侧（liveInstance.applyAddonEdit） */
-  async applyEdits(input: {
-    addonId: string
-    opId: string
-    instanceId: string
-    request: AddonApplyEditsRequest
-  }): Promise<AddonApplyEditsResult> {
+  /** SDK 等待宿主确认；内部行为链另用实际的写回分段状态。 */
+  async applyEdits(input: AddonEditTarget): Promise<AddonApplyEditsResult> {
+    return this.submitEdits(input).receipt
+  }
+
+  /** 校验目标与形状，注入平台生成的来源后同步派发到 Live。 */
+  submitEdits(input: AddonEditTarget): AddonEditSubmission {
+    const reject = (reason: 'read-only' | 'view-disposed' | 'invalid-request'): AddonEditSubmission => ({
+      receipt: Promise.resolve({ ok: false, reason }), needsHistoryAck: false,
+    })
     const live = this.liveViews.get(input.instanceId)
     if (!live) {
       const readonly = this.readonlyViews.has(input.instanceId)
-      return { ok: false, reason: readonly ? 'read-only' : 'view-disposed' }
+      return reject(readonly ? 'read-only' : 'view-disposed')
     }
     if (live.mode() !== 'live') {
-      return { ok: false, reason: 'read-only' }
+      return reject('read-only')
     }
     if (!isAddonApplyEditsRequest(input.request)) {
-      return { ok: false, reason: 'invalid-request' }
+      return reject('invalid-request')
     }
     const undo: AddonEditHistory = input.request.history ?? 'atomic'
     const origins: EditOriginMeta[] = [{ addonId: input.addonId, opId: input.opId, undo }]
-    return live.instance.applyAddonEdit({
+    return live.instance.submitAddonEdit({
       request: {
         revision: input.request.revision,
         changes: input.request.changes,

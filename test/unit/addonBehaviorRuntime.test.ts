@@ -62,12 +62,12 @@ function createHarness(
         return { ok: true, snapshot }
       },
       docUriOf: () => docUri,
-      applyEdit: (addonId, opId, _instanceId, request) => {
+      submitEdit: (addonId, opId, _instanceId, request) => {
         submits.push({ addonId, opId, request })
         if (nextRejection !== null) {
           const rejection = nextRejection
           nextRejection = null
-          return Promise.resolve(rejection)
+          return { receipt: Promise.resolve(rejection), needsHistoryAck: false }
         }
         // 模拟提交落地：按第一笔变更重写文本并推进修订
         const first = request.changes[0]
@@ -75,7 +75,10 @@ function createHarness(
           text = text.slice(0, first.offset) + first.text + text.slice(first.offset + first.length)
           revision += 1
         }
-        return confirm({ ok: true, credential: { opId, version: 3 } })
+        return {
+          receipt: confirm({ ok: true, credential: { opId, version: 3 } }),
+          needsHistoryAck: request.history === 'joinPrevious' && first !== undefined,
+        }
       },
       log: (stage, addonId, detail) => logs.push(`${stage}:${addonId}:${detail}`),
       reportFault: (addonId, stage, detail) => {
@@ -188,9 +191,9 @@ describe('T07 链执行：组合语义与前序结果', () => {
         ok: true, snapshot: { text: 'word', selections: [], version: 1, revision: 1 },
       }),
       docUriOf: () => 'file:///vault/note.md',
-      applyEdit: (_a, opId) => {
+      submitEdit: (_a, opId) => {
         applyCalls++
-        return Promise.resolve({ ok: true, credential: { opId, version: 1 } })
+        return { receipt: Promise.resolve({ ok: true, credential: { opId, version: 1 } }), needsHistoryAck: true }
       },
       log: () => {},
     })
@@ -229,16 +232,17 @@ describe('T07 链执行：组合语义与前序结果', () => {
     const runtime = new AddonBehaviorRuntime({
       docUriOf: () => 'file:///vault/note.md',
       snapshotOf: () => ({ ok: true, snapshot: { text, selections: [{ anchor: head, head }], version: 1, revision } }),
-      applyEdit: (_addonId, opId, _instanceId, request) => {
+      submitEdit: (_addonId, opId, _instanceId, request) => {
         expect(request.revision).toBe(revision)
         const change = request.changes[0]!
         text = text.slice(0, change.offset) + change.text + text.slice(change.offset + change.length)
         revision++
         if (request.selection && !Array.isArray(request.selection)) head = request.selection.head
         // 生产端口先同步派发本地事务，Promise 等的是这笔修饰的宿主回执。
-        return new Promise<AddonApplyEditsResult>((resolve) => {
+        const receipt = new Promise<AddonApplyEditsResult>((resolve) => {
           acknowledgements.push(() => resolve({ ok: true, credential: { opId, version: 2 } }))
         })
+        return { receipt, needsHistoryAck: request.history === 'joinPrevious' }
       },
       log: () => {},
     })
@@ -528,7 +532,7 @@ describe('T08 注册表全量对账上报', () => {
     const reports: Array<{ addonId: string; generation: number; behaviors: unknown[] }> = []
     const runtime = new AddonBehaviorRuntime({
       snapshotOf: (): AddonSnapshotResult => ({ ok: false, reason: 'view-disposed' }),
-      applyEdit: () => Promise.resolve({ ok: false, reason: 'read-only' } as AddonApplyEditsResult),
+      submitEdit: () => ({ receipt: Promise.resolve({ ok: false, reason: 'read-only' }), needsHistoryAck: false }),
       log: () => {},
       report: (payload) => reports.push({ ...payload, behaviors: [...payload.behaviors] }),
       docUriOf: () => 'file:///vault/note.md',
@@ -576,7 +580,7 @@ describe('T08 注册表全量对账上报', () => {
   it('未注入 report 口（可选）时静默不报——旧装配不受影响', () => {
     const runtime = new AddonBehaviorRuntime({
       snapshotOf: (): AddonSnapshotResult => ({ ok: false, reason: 'view-disposed' }),
-      applyEdit: () => Promise.resolve({ ok: false, reason: 'read-only' } as AddonApplyEditsResult),
+      submitEdit: () => ({ receipt: Promise.resolve({ ok: false, reason: 'read-only' }), needsHistoryAck: false }),
       log: () => {},
       docUriOf: () => 'file:///vault/note.md',
     })
@@ -619,7 +623,7 @@ describe('T12 行为回调异常升级为全组件故障', () => {
   it('未注入 reportFault 口（可选）时异常仅留痕不升级——旧装配不受影响', async () => {
     const runtime = new AddonBehaviorRuntime({
       snapshotOf: (): AddonSnapshotResult => ({ ok: false, reason: 'view-disposed' }),
-      applyEdit: () => Promise.resolve({ ok: false, reason: 'read-only' } as AddonApplyEditsResult),
+      submitEdit: () => ({ receipt: Promise.resolve({ ok: false, reason: 'read-only' }), needsHistoryAck: false }),
       log: () => {},
       docUriOf: () => 'file:///vault/note.md',
     })

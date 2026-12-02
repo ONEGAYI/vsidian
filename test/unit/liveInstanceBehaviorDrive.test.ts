@@ -21,9 +21,13 @@
 //   时零驱动。
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EditorSelection, Transaction } from '@codemirror/state'
+import { AddonHistoryCoordinator } from '../../src/host/addonHistoryCoordinator'
+import { AddonBehaviorRuntime } from '../../src/webview/addonBehaviors'
+import { AddonViewRegistry } from '../../src/webview/addonViews'
 import { LiveEditorInstance, externalSync, addonEditOriginTag, builtinEditOrigin, type LiveEditorInstanceDeps } from '../../src/webview/liveInstance'
 import { setTableRegion } from '../../src/webview/tableRegionSelection'
 import { ImageResourceManager } from '../../src/webview/imageResource'
+import type { AddonInputContext } from '../../src/shared/addonBehaviors'
 import type { WebviewToHost } from '../../src/shared/protocol'
 
 if (typeof Range !== 'undefined' && Range.prototype.getClientRects === undefined) {
@@ -48,12 +52,12 @@ function makeDeps(sent: WebviewToHost[], drives: DriveCall[]): LiveEditorInstanc
   }
 }
 
-function mountInstance(deps: LiveEditorInstanceDeps, text: string): LiveEditorInstance {
+function mountInstance(deps: LiveEditorInstanceDeps, text: string, version = 1): LiveEditorInstance {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const instance = new LiveEditorInstance(host, deps)
   instance.setSession('s1', 'file:///doc.md')
-  instance.handleFullSync(1, text, {})
+  instance.handleFullSync(version, text, {})
   return instance
 }
 
@@ -481,7 +485,95 @@ describe('T07 liveInstance 行为链驱动检测', () => {
     // 键入出站在驱动之前完成（updateListener 同步段先记账出站）
     expect(sent.filter((m) => m.kind === 'edit.request').length).toBeGreaterThanOrEqual(1)
   })
+
+  it.each([
+    { name: '跨组件独立并组被拒，后继从回滚后的快照继续', joinAddon: 'pub.b', cancels: false, merged: false },
+    { name: '同组件但因净抵消拆笔，并组被拒后仍继续', joinAddon: 'pub.a', cancels: true, merged: false },
+    { name: '实际合批不必等待历史回执，后继立即读到合批结果', joinAddon: 'pub.a', cancels: false, merged: true },
+  ])('历史映射失配时：$name', async ({ joinAddon, cancels, merged }) => {
+    const sent: WebviewToHost[] = []
+    const edits = () => sent.filter((m) => m.kind === 'edit.request')
+    let version = 2
+    let hostText = ''
+    const history = new AddonHistoryCoordinator({ originAt: () => undefined, runHistorySteps: vi.fn() }, { version: 0 })
+    history.observeChange({ version }) // 制造版本缺口，用生产历史闸门裁决每笔请求
+    const views = new AddonViewRegistry()
+    const runtime = new AddonBehaviorRuntime({
+      snapshotOf: (id) => views.snapshotOf(id),
+      docUriOf: (id) => views.infoOf(id)?.targetDocUri,
+      submitEdit: (addonId, opId, instanceId, request) => views.submitEdits({ addonId, opId, instanceId, request }),
+      log: () => {},
+    })
+    let running: Promise<void> | undefined
+    const instance = mountInstance({
+      ...makeDeps(sent, []),
+      driveAddonBehaviors: ({ instanceId, ...input }) => { running = runtime.driveInput(instanceId, input) },
+    }, hostText, version)
+    cleanups.push(() => instance.destroy())
+    instance.setAddonBehaviorIdentity('main')
+    views.registerLive({ viewType: 'main', instanceId: 'main', targetDocUri: 'file:///doc.md', mode: () => 'live', instance })
+
+    const observed: string[] = []
+    let op = 0
+    for (const [addonId, id, insert, undo] of [
+      ['pub.a', 'first', 'A', 'atomic'], [joinAddon, 'join', 'B', 'joinPrevious'], ['pub.c', 'last', 'C', 'atomic'],
+    ] as const) {
+      runtime.bindOpIdAllocator(addonId, () => `g1-op${++op}`)
+      runtime.register(addonId, 1, {
+        id, name: insert, history: undo,
+        onInput: ({ snapshot }: AddonInputContext) => {
+          if (insert === 'C') observed.push(snapshot.text)
+          const end = snapshot.text.length
+          return { changes: cancels && insert === 'B'
+            ? [{ offset: end - 1, length: 1, text: '' }]
+            : [{ offset: end, length: 0, text: insert }] }
+        },
+      })
+    }
+
+    const ack = (index: number) => {
+      const { seq, baseVersion, changes, origin } = edits()[index]!
+      expect(baseVersion).toBe(version)
+      const head = Array.isArray(origin) ? origin[0] : origin
+      if (head && !history.gateSubmit(head)) {
+        instance.handleEditAck({ kind: 'edit.ack', seq, ok: false, reason: 'conflict', originRejection: 'history-boundary', version, text: hostText })
+        return
+      }
+      expect(changes).toHaveLength(1)
+      const { offset, length, text } = changes[0]!
+      hostText = hostText.slice(0, offset) + text + hostText.slice(offset + length)
+      instance.handleEditAck({ kind: 'edit.ack', seq, ok: true, version: ++version })
+    }
+
+    instance.getView()!.dispatch({ changes: { from: 0, insert: 'x' }, userEvent: 'input.type' })
+    await flushMicrotasks()
+    if (merged) expect(observed).toEqual(['xAB'])
+    ack(0) // 用户键入
+    const first = { addonId: 'pub.a', opId: 'g1-op1', undo: 'atomic' }
+    const join = { addonId: joinAddon, opId: 'g1-op2', undo: 'joinPrevious' }
+    if (merged) {
+      expect(edits()[1]!.origin).toEqual([first, join])
+      ack(1)
+    } else {
+      expect(edits()[1]!.origin).toEqual(first)
+      ack(1)
+      expect(edits()[2]!.origin).toEqual(join)
+      ack(2)
+      expect(instance.isSuspended).toBe(false)
+      expect(instance.snapshotForAddon()!.text).toBe('xA')
+    }
+
+    const lastIndex = merged ? 2 : 3
+    await vi.waitFor(() => expect(edits()).toHaveLength(lastIndex + 1), { interval: 1 })
+    expect(observed).toEqual([merged ? 'xAB' : 'xA'])
+    expect(edits()[lastIndex]!.origin).toMatchObject({ addonId: 'pub.c', undo: 'atomic' })
+    ack(lastIndex)
+    await running
+    expect(runtime.stats().trace.map(({ outcome }) => outcome)).toEqual(['ok', merged ? 'ok' : 'history-boundary', 'ok'])
+    expect(instance.isSuspended).toBe(false)
+    expect(hostText).toBe(merged ? 'xABC' : 'xAC')
+    expect(instance.snapshotForAddon()!.text).toBe(hostText)
+  })
 })
 
-void vi
 void Transaction

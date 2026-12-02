@@ -192,6 +192,18 @@ function totalInserted(changes: readonly { text: string }[]): number {
  *  确认（ack ok / 业务拒绝 / 失败 / 释放）时逐 opId 恰好结算一次 */
 type AddonPendingResolver = (result: AddonApplyEditsResult) => void
 
+interface AddonEditInput {
+  request: { revision: number; changes: SerChange[]; selection?: AddonSelectionRange | AddonSelectionRange[] }
+  origins: EditOriginMeta[]
+}
+
+/** 内部写回状态；公开 SDK 只接收宿主确认后的凭据。 */
+export interface AddonEditSubmission {
+  receipt: Promise<AddonApplyEditsResult>
+  /** 这笔文本并组独立过宿主历史闸门，可能因 history-boundary 被回滚。 */
+  needsHistoryAck: boolean
+}
+
 /** #153 撤销分段停顿阈值（ms）：连续输入停顿达到该时长，或用户主动移
  *  光标（点击 / 方向键选区移动），下一笔输入即开新撤销段——每段独立一笔
  *  edit.request = 一条宿主 undo 记录，对齐 VSCode 原生「停顿数百毫秒或
@@ -910,10 +922,7 @@ export class LiveEditorInstance {
    *  selection + 来源标记）→ 出站管线携带 origin → 凭据在 ack 终态结算。
    *  来源列表由 SDK 层构造注入（首项 = 本次提交声明：atomic 或单笔
    *  joinPrevious；合并并入发生在暂缓窗口的段拼接）。 */
-  applyAddonEdit(input: {
-    request: { revision: number; changes: SerChange[]; selection?: AddonSelectionRange | AddonSelectionRange[] }
-    origins: EditOriginMeta[]
-  }): Promise<AddonApplyEditsResult> {
+  applyAddonEdit(input: AddonEditInput): Promise<AddonApplyEditsResult> {
     const view = this.view
     if (!view) {
       return Promise.resolve({ ok: false, reason: 'view-disposed' })
@@ -985,6 +994,18 @@ export class LiveEditorInstance {
         annotations: addonEditOriginTag.of({ origins: input.origins }),
       })
     })
+  }
+
+  /** 派发完成后读取实际出站分段，不用本地修订或组件 ID 猜测是否合批。 */
+  submitAddonEdit(input: AddonEditInput): AddonEditSubmission {
+    const receipt = this.applyAddonEdit(input)
+    const origin = input.origins[0]!
+    const tail = this.deferredSegments.at(-1)?.origins
+    const joinedAtomicSegment = tail?.[0]?.undo === 'atomic' && tail.at(-1) === origin
+    return {
+      receipt,
+      needsHistoryAck: origin.undo === 'joinPrevious' && this.addonPending.has(origin.opId) && !joinedAtomicSegment,
+    }
   }
 
   /** SDK setSelection：本地选区事务（零文本变更，不出发站、不造撤销项）；

@@ -944,7 +944,7 @@ describe('#395 P3 追加：SDK 守卫记录身份统一收紧（旧代次句柄�
   it('其余面·behaviors/menus/ui/channel：旧代次调用被拒且下游无副作用，新代次照常', async () => {
     const behaviors = new AddonBehaviorRuntime({
       snapshotOf: () => ({ ok: false, reason: 'view-disposed' }),
-      applyEdit: async () => ({ ok: false, reason: 'view-disposed' }),
+      submitEdit: () => ({ receipt: Promise.resolve({ ok: false, reason: 'view-disposed' }), needsHistoryAck: false }),
       log: () => {},
       docUriOf: () => 'file:///vault/note.md',
     })
