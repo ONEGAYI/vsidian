@@ -13,7 +13,9 @@
 // 与引用内容先例统一——行号/悬挂缩进/sticky 列一并退场）。
 // 折叠（card 开启时）：块级类切换隐藏 pre（视图态由调用方持有集合）。
 import { resolveCodeLanguage } from '../shared/codeLangs'
-import { HIGHLIGHT_CACHE_LIMIT, HIGHLIGHT_MAX_LINES, hasHighlightEngine, highlightCodeRanges, splitRangeAtLineBreaks, type CodeTokenRange } from './codeHighlight'
+import { EMPTY_CODE_HIGHLIGHTING, HIGHLIGHT_CACHE_LIMIT, HIGHLIGHT_MAX_LINES, hasHighlightEngine, highlightCode, splitRangeAtLineBreaks, type CodeHighlighting, type CodeTokenRange } from './codeHighlight'
+import { MARKDOWN_CODE_QUOTE_LINE } from './codeLanguages/markdown'
+import { NESTED_MARKDOWN_FENCE_ATTR } from './readingMarkdown'
 import type { ReadingBlock, ReadingCodeFence } from './readingBlocks'
 import {
   CODE_CARD_CLASS_NAMES,
@@ -41,13 +43,13 @@ export function bindReadingCodeContext(block: HTMLElement, text: string, slice: 
   block.toggleAttribute('data-vsidian-code-next-chunk', !slice.last)
 }
 
-function readingTokenRanges(block: HTMLElement, languageId: string, code: string): readonly CodeTokenRange[] {
+function readingCodeHighlighting(block: HTMLElement, languageId: string, code: string): CodeHighlighting {
   const context = codeContexts.get(block)
-  if (!context) return highlightCodeRanges(languageId, code)
+  if (!context) return highlightCode(languageId, code)
   const { text, slice } = context
   const { fence } = slice
   // Check the complete fence before allocating its body, including later-first mounts.
-  if (fence.totalLines > HIGHLIGHT_MAX_LINES) return []
+  if (fence.totalLines > HIGHLIGHT_MAX_LINES) return EMPTY_CODE_HIGHLIGHTING
   let source = fenceSources.get(fence)
   if (source === undefined) source = text.slice(fence.from, fence.to)
   fenceSources.delete(fence)
@@ -57,9 +59,12 @@ function readingTokenRanges(block: HTMLElement, languageId: string, code: string
   }
   const offset = slice.from - fence.from
   const end = offset + code.length
-  return highlightCodeRanges(languageId, source)
-    .filter((token) => token.to > offset && token.from < end)
-    .map((token) => ({ from: Math.max(token.from, offset) - offset, to: Math.min(token.to, end) - offset, cls: token.cls }))
+  const { tokens, quoteLineStarts } = highlightCode(languageId, source, fence.openingIndent)
+  return {
+    tokens: tokens.filter((token) => token.to > offset && token.from < end)
+      .map((token) => ({ from: Math.max(token.from, offset) - offset, to: Math.min(token.to, end) - offset, cls: token.cls })),
+    quoteLineStarts: quoteLineStarts.filter((at) => at >= offset && at < end).map((at) => at - offset),
+  }
 }
 
 /** 首次增强时记录源码原文与 info string（重增强从 data 属性取，避免读
@@ -107,6 +112,31 @@ export function isReadingCodeBlock(block: HTMLElement): boolean {
   return block.classList.contains('vsidian-reading-code-block') && block.querySelector('pre > code') !== null
 }
 
+const paintedNestedFences = new WeakSet<HTMLElement>()
+
+/** A nested Markdown fence is enhanced in place, without taking over its parent block. */
+export function refreshNestedMarkdownFences(block: HTMLElement, highlight: boolean): boolean {
+  let changed = false
+  for (const codeEl of block.querySelectorAll<HTMLElement>(`pre > code[${NESTED_MARKDOWN_FENCE_ATTR}]`)) {
+    if (paintedNestedFences.has(codeEl) === highlight) continue
+    const raw = codeEl.textContent ?? ''
+    if (highlight) {
+      const code = raw.replace(/\n$/, '')
+      const highlighting = highlightCode('markdown', code)
+      rebuildPlainCode(codeEl, code, highlighting)
+      // The stock renderer includes a terminal newline; keep it in the DOM
+      // without painting a new blank row after the code.
+      if (code.length < raw.length) (highlighting.quoteLineStarts.length ? codeEl.lastElementChild! : codeEl).append('\n')
+      paintedNestedFences.add(codeEl)
+    } else {
+      codeEl.textContent = raw
+      paintedNestedFences.delete(codeEl)
+    }
+    changed = true
+  }
+  return changed
+}
+
 /**
  * 增强单个阅读代码块（幂等：重复调用先清旧结构再按当前配置重建）。
  * 纯 DOM 操作 + 回调，node/jsdom 单测直驱；不依赖 CM6。
@@ -128,9 +158,9 @@ export function decorateReadingCodeCard(block: HTMLElement, opts: ReadingCodeCar
   const lang = resolveCodeLanguage(info)
   const trimmed = info.trim()
   const label = lang?.displayName ?? (trimmed === '' ? 'Plain text' : trimmed)
-  const tokens = opts.config.highlight && lang && hasHighlightEngine(lang.id)
-    ? readingTokenRanges(block, lang.id, code)
-    : []
+  const highlighting = opts.config.highlight && lang && hasHighlightEngine(lang.id)
+    ? readingCodeHighlighting(block, lang.id, code)
+    : EMPTY_CODE_HIGHLIGHTING
 
   // 清旧结构（重增强幂等）
   block.querySelector(`:scope > .${CODE_CARD_CLASS_NAMES.header}`)?.remove()
@@ -138,8 +168,7 @@ export function decorateReadingCodeCard(block: HTMLElement, opts: ReadingCodeCar
   block.classList.remove(READING_CODE_CARD_CLASS, READING_CODE_CARD_FOLDED_CLASS)
 
   if (!opts.config.card) {
-    // 朴素形态：仅高亮（token span 直接注入 code，不做行结构）
-    rebuildCodeText(codeEl, tokens, code)
+    rebuildPlainCode(codeEl, code, highlighting)
     return
   }
 
@@ -196,45 +225,59 @@ export function decorateReadingCodeCard(block: HTMLElement, opts: ReadingCodeCar
   header.append(labelEl, actions)
   block.insertBefore(header, block.firstChild)
 
-  codeEl.textContent = ''
   if (opts.folded) {
     // 收起态：代码体不产出行结构（与 Live 的整块收起同语义——行从 DOM
     // 消失而非 CSS 隐藏，探针计数与视觉一致）；展开时从源码快照重建
+    codeEl.textContent = ''
     return
   }
+  rebuildCodeRows(codeEl, code, highlighting, true)
+}
+
+function rebuildPlainCode(codeEl: HTMLElement, code: string, highlighting: CodeHighlighting): void {
+  // 朴素形态保留真实换行；只有 Markdown 引用底色需要整行盒。
+  if (highlighting.quoteLineStarts.length) rebuildCodeRows(codeEl, code, highlighting, false)
+  else rebuildCodeText(codeEl, highlighting.tokens, code)
+}
+
+function rebuildCodeRows(
+  codeEl: HTMLElement, code: string, highlighting: CodeHighlighting, card: boolean,
+): void {
+  codeEl.textContent = ''
+  const quotes = new Set(highlighting.quoteLineStarts)
   const lines = code === '' ? [] : code.split('\n')
+  let from = 0
+  let nextToken = 0
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
+    const to = from + line.length
     const row = document.createElement('span')
     // 行类与 Live 同名（paint 探针 cardLineCount 跨视图同口径）
-    row.className = `${READING_CODE_LINE_CLASS} ${CODE_CARD_CLASS_NAMES.line}`
-    const text = document.createElement('span')
-    appendTokenizedText(text, tokens, lineOffsets(lines, i), line)
-    row.appendChild(text)
+    row.className = card ? `${READING_CODE_LINE_CLASS} ${CODE_CARD_CLASS_NAMES.line}` : 'vsidian-md-code-plain-line'
+    if (quotes.has(from)) row.classList.add(MARKDOWN_CODE_QUOTE_LINE)
+    const text = card ? row.appendChild(document.createElement('span')) : row
+    nextToken = appendTokenizedText(text, highlighting.tokens, nextToken, { from, to }, line)
+    if (!card && i < lines.length - 1) row.append('\n')
     codeEl.appendChild(row)
+    from = to + 1
   }
 }
 
-/** 各行在 code 中的 [from, to) 区间（首行 0 起，含换行归属前一行之后） */
-function lineOffsets(lines: readonly string[], index: number): { from: number; to: number } {
-  let from = 0
-  for (let i = 0; i < index; i++) {
-    from += lines[i]!.length + 1
-  }
-  return { from, to: from + lines[index]!.length }
-}
-
-/** 按行区间裁剪 token 并以 span + 文本节点填充（XSS 安全：textContent） */
+/** 沿有序 token 单向裁剪；留住尚与下行相交的多行 token。 */
 function appendTokenizedText(
   target: HTMLElement,
-  tokens: readonly { from: number; to: number; cls: string }[],
+  tokens: readonly CodeTokenRange[],
+  nextToken: number,
   line: { from: number; to: number },
   lineText: string,
-): void {
+): number {
   const pieces: Array<{ text: string; cls: string | null }> = []
   let cursor = line.from
-  for (const token of tokens) {
-    if (token.to <= line.from || token.from >= line.to) {
+  while (nextToken < tokens.length) {
+    const token = tokens[nextToken]!
+    if (token.from >= line.to) break
+    if (token.to <= line.from) {
+      nextToken++
       continue
     }
     const from = Math.max(token.from, line.from)
@@ -244,6 +287,8 @@ function appendTokenizedText(
     }
     pieces.push({ text: lineText.slice(from - line.from, to - line.from), cls: token.cls })
     cursor = to
+    if (token.to > line.to) break
+    nextToken++
   }
   if (cursor < line.to) {
     pieces.push({ text: lineText.slice(cursor - line.from), cls: null })
@@ -260,12 +305,13 @@ function appendTokenizedText(
     span.textContent = piece.text
     target.appendChild(span)
   }
+  return nextToken
 }
 
 /** 朴素形态的 token 注入（不分行；跨行 token 逐行切段拼接保持文本逐字节一致） */
 function rebuildCodeText(
   codeEl: HTMLElement,
-  tokens: readonly { from: number; to: number; cls: string }[],
+  tokens: readonly CodeTokenRange[],
   code: string,
 ): void {
   codeEl.textContent = ''

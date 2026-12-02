@@ -10,7 +10,10 @@ import { zhCn } from '../../src/shared/locales/zh-cn'
 
 // #94 起文案经 t() 取词：装配生产中文包，断言与字典同源
 installLocale('zh-cn', zhCn)
-import { Compartment, EditorSelection, EditorState } from '@codemirror/state'
+import { Compartment, EditorSelection, EditorState, Text } from '@codemirror/state'
+import { EditorView } from '@codemirror/view'
+import { TreeCursor } from '@lezer/common'
+import MarkdownIt from 'markdown-it'
 import {
   CODE_CARD_CLASS_NAMES,
   CODE_HEADER_DECO_CACHE_LIMIT,
@@ -24,6 +27,7 @@ import {
   codeCardFoldToggle,
   codeHeaderDecoCacheSize,
   headerDeco,
+  liveCodeCard,
 } from '../../src/webview/liveCodeCard'
 import { liveDecorationsField } from '../../src/webview/liveDecorations'
 import { mermaidFencesField } from '../../src/webview/liveMermaid'
@@ -32,6 +36,8 @@ import { resolveCodeLanguage, codeInfoFirstWord } from '../../src/shared/codeLan
 import { READY_CODE_LANGUAGE_FIXTURES } from '../fixtures/readyCodeLanguages'
 import { DIALECT_CODE_FIXTURES } from '../fixtures/codeDialects'
 import { SPECIAL_CODE_LANGUAGE_FIXTURES, SPECIAL_CONTEXT_FIXTURES } from '../fixtures/specialCodeLanguages'
+import { markdownTreeParser } from '../../src/shared/markdownDoc'
+import { visibleMarkdownFences } from '../../src/webview/codeLanguages/markdown'
 
 interface Item {
   from: number
@@ -906,6 +912,137 @@ describe('引用内代码卡 token 逐行前缀映射（#675 T07）', () => {
     const toks = tokenSlices(doc)
     expect(toks.filter((t) => t.cls.includes('tok-keyword')).map((t) => t.text)).toEqual(['const', 'const'])
     expect(toks.filter((t) => t.cls.includes('tok-number')).map((t) => t.text).sort()).toEqual(['1', '2'])
+  })
+})
+
+describe('Markdown 围栏语义缩进', () => {
+  it('朴素围栏查询只取视口相交块，非可视代码不读入解析', () => {
+    const text = ['- ```md', '  first fence', '  ```', '',
+      ...Array.from({ length: 200 }, (_, i) => `paragraph ${i}\n`),
+      '- ```md', '  last fence', '  ```'].join('\n')
+    const doc = Text.of(text.split('\n'))
+    const tree = markdownTreeParser.parse(text)
+    const slice = vi.spyOn(doc, 'sliceString')
+    const from = text.indexOf('last fence')
+    try {
+      const plans = visibleMarkdownFences(doc, tree, [{ from, to: from + 1 }], 0, 4096, () => true)
+      expect(plans.map(({ code }) => code)).toEqual(['last fence'])
+      expect(slice.mock.calls.every(([start]) => start > text.indexOf('first fence'))).toBe(true)
+    } finally {
+      slice.mockRestore()
+    }
+  })
+
+  it.each([
+    { lines: ['> ```md', ...Array(4200).fill('> fenced content'), '> ```'], result: 0 },
+    { lines: ['- Parent', '', ...Array.from({ length: 4200 }, (_, i) => `  paragraph ${i}\n`),
+      '  ```md', '  fenced content', '  ```'], result: 1 },
+  ])('围栏元数据读取不遍历正文或父列表的子块', ({ lines, result }) => {
+    const source = lines.join('\n')
+    const doc = Text.of(lines.flatMap((line) => line.split('\n')))
+    const tree = markdownTreeParser.parse(source)
+    const from = source.lastIndexOf('fenced content')
+    const spy = vi.spyOn(TreeCursor.prototype, 'nextSibling')
+    try {
+      expect(visibleMarkdownFences(doc, tree, [{ from, to: from + 1 }], 0, 4096, () => true)).toHaveLength(result)
+      expect(spy.mock.calls.length).toBeLessThan(100)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('视口仍在同一围栏内时复用规范化结果，不重读代码体', () => {
+    const source = ['> ```md', '> first row', '> second row', '> ```'].join('\n')
+    const doc = Text.of(source.split('\n'))
+    const tree = markdownTreeParser.parse(source)
+    const start = source.indexOf('first row')
+    const end = source.indexOf('second row') + 1
+    expect(visibleMarkdownFences(doc, tree, [{ from: start, to: end }], 0, 4096, () => true)[0]?.code)
+      .toBe('first row\nsecond row')
+    const slice = vi.spyOn(doc, 'sliceString')
+    try {
+      expect(visibleMarkdownFences(doc, tree, [{ from: end - 1, to: end }], 0, 4096, () => true)[0]?.code)
+        .toBe('first row\nsecond row')
+      expect(slice.mock.calls.every(([from, to]) => (to ?? doc.length) - from <= 2)).toBe(true)
+    } finally {
+      slice.mockRestore()
+    }
+  })
+
+  it('围栏外的编辑不重新解析未变化的规范化输入', () => {
+    const source = ['Intro', '', '> ```md', '> - **unchanged fence**', '> ```'].join('\n')
+    const edited = source.replace('Intro', 'Edited outside the fence')
+    const project = (text: string) => {
+      const doc = Text.of(text.split('\n'))
+      const from = text.indexOf('unchanged fence')
+      return visibleMarkdownFences(doc, markdownTreeParser.parse(text), [{ from, to: from + 1 }], 0, 4096, () => true)[0]
+    }
+    expect(project(source)?.code).toBe('- **unchanged fence**')
+    const parse = vi.spyOn(MarkdownIt.prototype, 'parse')
+    try {
+      const plan = project(edited)
+      expect(plan?.code).toBe('- **unchanged fence**')
+      expect(plan?.start).toBe(edited.indexOf('> - **'))
+      expect(parse).not.toHaveBeenCalled()
+    } finally {
+      parse.mockRestore()
+    }
+  })
+
+  function bareMarkdownPaint(source: string, selector: string, highlight = true): string[] {
+    const view = new EditorView({
+      doc: source, parent: document.body,
+      extensions: [liveDecorationsField, mermaidFencesField, liveCodeCard,
+        codeCardConfigFacet.of({ card: false, lineNumbers: false, copyButton: false, highlight })],
+    })
+    try {
+      return [...view.contentDOM.querySelectorAll(selector)].map((el) => el.textContent!.trim())
+    } finally {
+      view.destroy()
+    }
+  }
+
+  it('按开围栏缩进解析标题与 Tab，并把着色和复制保留在原文坐标', () => {
+    const raw = '    # Heading after spaces\n\t## Heading after tab\n\n      # Literal code'
+    const source = ['正文', '', '  ```md', raw, '  ```'].join('\n')
+    const found = decos(source, 0)
+    const headings = bareMarkdownPaint(source, '[class*="tok-md-heading-"]')
+    expect(headings).toEqual(['Heading after spaces', 'Heading after tab'])
+    expect(found.find((item) => item.widget)?.widget?.code).toBe(raw)
+  })
+
+  it.each([
+    ['- ```md', '  > **inside**', '  continued', '  ```'],
+    ['100. Parent', '', '     ```markdown', '     > **inside**', '     continued', '     ```'],
+    ['> - ```md', '>   > **inside**', '>   continued', '>   ```'],
+  ])('列表中的合法围栏 %j 也应着色，外层标记不参与解析', (...lines) => {
+    const source = ['正文', '', ...lines].join('\n')
+    expect(bareMarkdownPaint(source, '.tok-md-strong')).toEqual(['inside'])
+    // Live hides structural quote marks outside the edited line; the inner
+    // Markdown delimiter stays visible in the code sample.
+    expect(bareMarkdownPaint(source, '.vsidian-md-code-quote-line').map((line) => line.replace(/^>\s+(?=>)/, '')))
+      .toEqual(['> **inside**', 'continued'])
+    expect(bareMarkdownPaint(source, '.tok-md-strong', false)).toEqual([])
+  })
+
+  it.each([
+    { lines: ['- ```md', '\t  # Literal code', '  ```'], headings: [] },
+    { lines: ['- Parent', '', '     ```md', '\t# First heading', '', '       # Second heading', '     ```'],
+      headings: ['First heading', 'Second heading'] },
+  ])('列表边界被 Tab 跨过时仍与阅读解析一致', ({ lines, headings }) => {
+    const source = ['正文', '', ...lines].join('\n')
+    expect(bareMarkdownPaint(source, '.tok-md-heading-1')).toEqual(headings)
+  })
+
+  it('普通引用内的围栏也按物理 Tab 列去缩进', () => {
+    const source = ['正文', '', '>   ```md', '> \t  ## Quoted tab heading', '>   ```'].join('\n')
+    expect(bareMarkdownPaint(source, '.tok-md-heading-2')).toEqual(['Quoted tab heading'])
+  })
+
+  it('引用 Tab 使列表在两种解析器中归属不同时，仍沿用阅读的围栏语义', () => {
+    const source = ['正文', '', '>\t- List text', '>', '>\t  ```md', '>\t    # Heading after quoted list',
+      '>\t  ```', '', '结尾'].join('\n')
+    expect(bareMarkdownPaint(source, '.tok-md-heading-1')).toEqual(['Heading after quoted list'])
   })
 })
 

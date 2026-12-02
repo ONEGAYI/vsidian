@@ -166,6 +166,32 @@ describe('代码块卡片 CSS 契约（#79）', () => {
     expect(css.includes('body.vscode-dark #app .tok-')).toBe(false)
   })
 
+  it('Markdown 围栏复用正文与主题色，不调整字号、缩进或行高', () => {
+    for (const level of [1, 2, 3, 4, 5, 6]) {
+      const style = rule(`.tok-md-heading-${level}`)
+      expect(style).toContain(`color: var(--vsidian-heading-color-${level})`)
+      expect(style).not.toMatch(/font-size|line-height|padding|margin/)
+    }
+    expect(rule('.tok-md-strong')).toMatch(/font-weight:\s*700/)
+    expect(rule('.tok-md-emphasis')).toMatch(/font-style:\s*italic/)
+    expect(rule('.tok-md-strike')).toMatch(/text-decoration:\s*line-through/)
+    expect(rule('.tok-md-highlight')).toContain('var(--vsidian-highlight-background)')
+    expect(rule('.tok-md-inline-code')).toContain('var(--vsidian-live-code-background,')
+    expect(rule('.tok-md-rule')).toContain('var(--vsidian-hr-color)')
+    expect(rule('.tok-md-link')).toContain('var(--vscode-textLink-foreground,')
+    const quote = rule(':where(#app) .vsidian-md-code-quote-line')
+    expect(quote).toContain('var(--vscode-textBlockQuote-background,')
+    expect(quote).toContain('--vsidian-md-code-quote-gradient: linear-gradient(')
+    expect(quote).toContain('background-image: var(--vsidian-md-code-quote-gradient)')
+    expect(quote).not.toMatch(/padding|margin|border:|line-height/)
+    const unwrapped = rule('.vsidian-reading-code-card > pre > code:has(> .vsidian-md-code-quote-line)')
+    expect(unwrapped).toMatch(/width:\s*max-content/)
+    expect(unwrapped).toMatch(/min-width:\s*100%/)
+    const inCallout = rule('.vsidian-quote-line.callout.vsidian-callout-quiet.vsidian-md-code-quote-line::before')
+    expect(inCallout).toContain('background-image: var(--vsidian-md-code-quote-gradient)')
+    expect(inCallout).toMatch(/pointer-events:\s*none/)
+  })
+
   it('语言徽标：头部标签左侧字形徽标（#83）', () => {
     expect(rule('.vsidian-code-card-header .vsidian-code-card-header-icon'))
       .toMatch(/font-weight:\s*700/)

@@ -4,7 +4,8 @@
 // #191：折行开关（仅阅读侧头部按钮，[折行] [复制] [折叠]）与行内联
 // --vsidian-code-indent 注入（悬挂缩进的列宽基准，与行号列宽同源）。
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import * as codeHighlight from '../../src/webview/codeHighlight'
 import { installLocale } from '../../src/shared/i18n'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 
@@ -309,11 +310,112 @@ describe('complete-fence highlighting across reading chunks (#389)', () => {
       expect(el.querySelector(`.${CODE_CARD_CLASS_NAMES.linenumber}`)).toBeNull()
     }
   })
+
+  it('后续片按开围栏缩进解析，而显示和分片复制仍保留原文', () => {
+    const code = [...Array.from({ length: 65 }, () => '  body'), '', '    # Heading after seam',
+      '\t## Tab after seam', '', '      # Literal code']
+    const source = ['  ```md', ...code, '  ```'].join('\n')
+    const blocks = splitReadingBlocks(source)
+    const el = createReadingBlockElement(blocks[1]!, source)
+    const raw = el.querySelector('code')!.textContent!.replace(/\n$/, '')
+    let copied = ''
+    decorate(el, { onCopy: (text) => { copied = text } })
+    expect(el.querySelector('.tok-md-heading-1')?.textContent?.trim()).toBe('Heading after seam')
+    expect(el.querySelector('.tok-md-heading-2')?.textContent?.trim()).toBe('Tab after seam')
+    expect(el.querySelectorAll('.tok-md-heading-1')).toHaveLength(1)
+    ;(el.querySelector(`.${CODE_CARD_CLASS_NAMES.copy}`) as HTMLButtonElement).click()
+    expect(copied).toBe(raw)
+    expect([...el.querySelectorAll('.vsidian-reading-code-line')].map((row) => row.textContent).join('\n')).toBe(raw)
+  })
 })
 
 
 describe('complete-fence guards and reference reuse (#389)', () => {
   const mountReference = (el: HTMLElement) => mountRefContentBlock(el, { images: null, codeHighlight: true, fm: null })
+
+  it('嵌套 Markdown 长块单向消费 token，保留跨行强调与原始换行', () => {
+    const lines = ['> **开始', ...Array.from({ length: 190 }, (_, i) => `续行 ${i}`), '结束**',
+      ...Array.from({ length: 192 }, (_, i) => `> **标题 ${i}** 和 *斜体* 与 \`代码\``)]
+    const source = ['- ```md', ...lines.map((line) => `  ${line}`), '  ```'].join('\n')
+    const el = createReadingBlockElement(splitReadingBlocks(source)[0]!, source)
+    const code = el.querySelector('code')!
+    const raw = lines.join('\n')
+    const plan = codeHighlight.highlightCode('markdown', raw)
+    let tokenReads = 0
+    const tokens = new Proxy(plan.tokens, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) tokenReads++
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+    const spy = vi.spyOn(codeHighlight, 'highlightCode').mockReturnValue({ ...plan, tokens })
+    try {
+      mountReference(el)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(code.textContent).toBe(raw + '\n')
+    expect([...code.querySelectorAll('.tok-md-strong')].some((node) => node.textContent === '续行 189')).toBe(true)
+    expect(tokenReads).toBeGreaterThan(0)
+    expect(tokenReads).toBeLessThan(3 * (plan.tokens.length + lines.length))
+  })
+
+  it.each(['text', ''])('普通文本 %s 挂载后续片不提取完整代码体', (info) => {
+    const source = ['```' + info, ...Array.from({ length: 120 }, (_, i) => `plain line ${i}`), '```'].join('\n')
+    const chunk = splitReadingBlocks(source)[1]!
+    const el = createReadingBlockElement(chunk, source)
+    const fence = chunk.codeContext!.fence
+    const slice = String.prototype.slice
+    let fullReads = 0
+    const spy = vi.spyOn(String.prototype, 'slice').mockImplementation(function (this: string, from, to) {
+      if (from === fence.from && to === fence.to && String(this) === source) fullReads++
+      return slice.call(this, from, to)
+    })
+    try {
+      mountReference(el)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(el.querySelector('code')!.textContent).toContain('plain line 59')
+    expect(fullReads).toBe(0)
+  })
+
+  it('嵌在列表或引用里的 Markdown 围栏只着色，保留已有 pre 和换行', () => {
+    for (const source of [
+      '> ```markdown\n> > **内容**\n> ```',
+      '- 列表项\n\n  ```md\n  > **内容**\n  ```',
+    ]) {
+      const el = createReadingBlockElement(splitReadingBlocks(source)[0]!, source)
+      const code = el.querySelector('pre > code')!
+      expect(code.textContent).toBe('> **内容**\n')
+      mountReference(el)
+      expect(code.querySelector('.vsidian-md-code-quote-line .tok-md-strong')?.textContent).toBe('内容')
+      expect(code.textContent).toBe('> **内容**\n')
+      expect(el.querySelector(`.${CODE_CARD_CLASS_NAMES.header}`)).toBeNull()
+    }
+  })
+
+  it('Markdown 后续片先挂载也保留引用续行底色，关闭高亮后还原朴素源码', () => {
+    const code = ['> **引用开头**', ...Array.from({ length: 70 }, (_, i) => `续行 ${i}`),
+      '', '普通段落', '', '> **第二处引用**'].join('\n')
+    const source = ['```md', code, '```'].join('\n')
+    const chunk = splitReadingBlocks(source)[1]!
+    const rows = (element: HTMLElement) => [...element.querySelectorAll('.vsidian-md-code-quote-line')]
+      .map((line) => line.textContent?.trimEnd())
+    for (const mount of [decorate, mountReference]) {
+      const el = createReadingBlockElement(chunk, source)
+      const raw = el.querySelector('code')!.textContent!.replace(/\n$/, '')
+      mount(el)
+      expect(rows(el)).toContain('续行 58')
+      expect(rows(el)).toContain('> **第二处引用**')
+      expect(rows(el)).not.toContain('普通段落')
+      expect(el.querySelector('blockquote, a, input')).toBeNull()
+      if (mount === mountReference) expect(el.querySelector('code')!.textContent).toBe(raw)
+      decorate(el, { config: { card: false, highlight: false, copyButton: false } })
+      expect(rows(el)).toEqual([])
+      expect(el.querySelector('code')!.textContent).toBe(raw)
+    }
+  })
 
   it.each([4096, 4097])('%i full code lines use the same guard in reading and Markdown hover/embed', (count) => {
     const source = ['```js', ...Array.from({ length: count }, (_, i) => `const guard${count}_${i} = ${i}`), '```'].join('\n')

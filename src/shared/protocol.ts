@@ -3457,7 +3457,10 @@ export interface PaintProbe {
     /** #83 视口内 tok-* token 元素数（高亮关闭或无引擎语言为 0） */
     tokenCount?: number
     /** #389 bounded paint observation on the existing passive view-state snapshot. */
-    tokenPaint?: Array<{ text: string; classes: string; color: string; visible: boolean }>
+    tokenPaint?: Array<{
+      text: string; classes: string; color: string; visible: boolean
+      markdownStyle?: { fontWeight: string; fontStyle: string; backgroundColor: string }
+    }>
     /** 阅读视口底栏画在底边且当前操作代码块。 */
     readingScrollbarAtBottom?: boolean
     /** 横条真实绘制于当前代码块末尾。 */

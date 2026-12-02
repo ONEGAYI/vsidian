@@ -252,6 +252,7 @@ vsidian/
         ├── codeLanguages/                # 原创与适配语言词法
         │   ├── graphql.ts  # GraphQL查询与SDL词法
         │   ├── makefile.ts # GNU Makefile词法
+        │   ├── markdown.ts # Markdown 围栏浅渲染区间
         │   ├── php.ts      # PHP顶层选择与标签适配
         │   └── spice.ts    # SPICE网表词法
         ├── contextMenuDom.ts             # 统一菜单 DOM 装配与子菜单翻转

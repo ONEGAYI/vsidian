@@ -1002,7 +1002,10 @@ interface ViewState {
       /** #83 视口内 tok-* token 元素数 */
       tokenCount?: number
       /** #389 真实 token 文字绘制样本（有界；颜色与命中可见性独立断言） */
-      tokenPaint?: Array<{ text: string; classes: string; color: string; visible: boolean }>
+      tokenPaint?: Array<{
+        text: string; classes: string; color: string; visible: boolean
+        markdownStyle?: { fontWeight: string; fontStyle: string; backgroundColor: string }
+      }>
       readingScrollbarAtBottom?: boolean
       readingScrollbarAtCodeBottom?: boolean
       readingScrollbarAtContainerBottom?: boolean
@@ -9168,6 +9171,36 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand(CMD.postToPanel, nestedUri, { kind: 'codecard.test.wrap', index: 0 })
     await waitViewState(nestedFile, (v) => v.paint?.code?.readingScrollbarAtContainerBottom === true &&
       v.paint.code.readingScrollbarAtBottom === false && v.paint.code.readingScrollbarAtCodeBottom === false)
+  }],
+
+  ['Markdown 代码块浅渲染：两视图保留符号并实际绘制强调和高亮', async () => {
+    const file = 'markdown-code-paint.md'
+    const source = ['Before.', '', '  ```md', '    ## Indented heading', '',
+      '  ***Bold italic*** and ==Highlight sample==', '  ```', '',
+      '- ```markdown', '  > **Nested sample**', '  ```', '',
+      '>\t- List text', '>', '>\t  ```md', '>\t    ### Quoted tab list heading', '>\t  ```', '', 'After.'].join('\n')
+    await vscode.workspace.fs.writeFile(wsUri(file), Buffer.from(source))
+    await openWithEditor(file)
+    await waitSessionReady(file)
+    const uri = wsUri(file).toString()
+    for (const mode of ['live', 'reading', 'live'] as const) {
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.mode.set', mode })
+      await waitViewState(file, (v) => {
+        if (v.viewMode !== mode) return false
+        const samples = v.paint?.code?.tokenPaint ?? []
+        const bold = samples.find((sample) => sample.text === 'Bold italic' && sample.visible)
+        const mark = samples.find((sample) => sample.text === 'Highlight sample' && sample.visible)
+        const rawStar = samples.find((sample) => /^\*+$/.test(sample.text) && sample.visible)
+        const heading = samples.find((sample) => sample.text.trim() === 'Indented heading' && sample.visible)
+        const nested = samples.find((sample) => sample.text === 'Nested sample' && sample.visible)
+        const tabHeading = samples.find((sample) => sample.text.trim() === 'Quoted tab list heading' && sample.visible)
+        return !!rawStar && bold?.markdownStyle?.fontWeight === '700' && bold.markdownStyle.fontStyle === 'italic' &&
+          heading?.markdownStyle?.fontWeight === '600' && nested?.markdownStyle?.fontWeight === '700' &&
+          tabHeading?.markdownStyle?.fontWeight === '600' &&
+          !!mark?.markdownStyle?.backgroundColor && mark.markdownStyle.backgroundColor !== 'rgba(0, 0, 0, 0)'
+      })
+    }
+    assert(await readDisk(file) === source, '仅改变绘制，不写回 Markdown 代码源码')
   }],
 
   ['新增围栏语言：现成与新增词法双模式文字真实着色（#389/#390）', async () => {
