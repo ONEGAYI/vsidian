@@ -410,13 +410,20 @@ export class VirtualReadingView {
     }
     const folds = effective
     return all.flatMap((block) => {
-      if (rangeFoldHidden(folds, block.start, block.htmlBody ? block.start + 1 : block.end)) return []
-      if (!block.htmlBody) return [block]
-      const hiddenStarts = new Set(block.htmlBody.blocks
-        .filter(child => rangeFoldHidden(folds, child.start, child.end)).map(child => child.start))
+      if (!block.htmlBody) {
+        return rangeFoldHidden(folds, block.start, block.end) ? [] : [block]
+      }
+      const hiddenStarts = new Set<number>()
+      let hasVisible = false
+      for (const child of block.htmlBody.blocks) {
+        if (rangeFoldHidden(folds, child.start, child.end)) hiddenStarts.add(child.start)
+        else hasVisible = true
+      }
       for (const start of block.htmlBody.nativeStarts) {
         if (rangeFoldHidden(folds, start, start + 1)) hiddenStarts.add(start)
+        else hasVisible = true
       }
+      if (!hasVisible) return []
       return [{ ...block, htmlBody: { ...block.htmlBody, hiddenStarts },
         itemAnchors: block.itemAnchors?.filter(anchor => !rangeFoldHidden(folds, anchor, anchor + 1)) }]
     })

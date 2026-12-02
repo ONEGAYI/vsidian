@@ -490,6 +490,42 @@ try {
   passed++
   console.log('[T06 控件][PASS] Q 标题折叠与原生折叠独立，折叠章节同时收起原生和 Markdown 正文')
 
+  // R（vsidianPR730-001）：外壳起点落在被折叠首节内时，保留同一 details 内的下一同级节与 open 状态
+  const reverseFoldDoc = [
+    '## First section', '',
+    '<details open id="t6-shared-shell"><summary>Shared shell</summary>', '',
+    'First body', '',
+    '## Next section', '',
+    'Next body', '',
+    '</details>', '',
+    'Outside body',
+  ].join('\n')
+  await page.evaluate(text => window.initT6Doc(text), reverseFoldDoc)
+  const sharedDetails = page.locator(R('#t6-shared-shell'))
+  const sharedSummary = page.locator(R('#t6-shared-shell > summary'))
+  const firstHeading = page.locator(R('h2')).filter({ hasText: 'First section' })
+  const firstBody = page.locator(R('#t6-shared-shell p')).filter({ hasText: 'First body' })
+  const nextHeading = page.locator(R('#t6-shared-shell h2')).filter({ hasText: 'Next section' })
+  const nextBody = page.locator(R('#t6-shared-shell p')).filter({ hasText: 'Next body' })
+  const outsideBody = page.locator(R('p')).filter({ hasText: 'Outside body' })
+  await nextHeading.waitFor({ state: 'visible', timeout: 4000 })
+  await firstBody.waitFor({ state: 'visible', timeout: 4000 })
+  await firstHeading.hover()
+  await firstHeading.locator('.vsidian-reading-fold-arrow').click()
+  await firstBody.waitFor({ state: 'hidden', timeout: 4000 })
+  assert.equal(await page.locator(R('#t6-shared-shell[open]')).count(), 1, '外壳起点在首节内时仍保留打开的 details')
+  await nextHeading.waitFor({ state: 'visible', timeout: 4000 })
+  await nextBody.waitFor({ state: 'visible', timeout: 4000 })
+  await outsideBody.waitFor({ state: 'visible', timeout: 4000 })
+  assert.equal(await sharedSummary.count(), 0, '首节内 summary 随首节隐藏')
+  assert.equal(await firstBody.count(), 0, '首节正文已移除')
+  await firstHeading.locator('.vsidian-reading-fold-ellipsis').click()
+  await firstBody.waitFor({ state: 'visible', timeout: 4000 })
+  await sharedSummary.waitFor({ state: 'visible', timeout: 4000 })
+  assert.equal(await sharedDetails.evaluate(el => el.open), true, '展开首节后 details 保持打开')
+  passed++
+  console.log('[T06 控件][PASS] R 跨节外壳起点在被折叠首节内时保留下一同级节与 open 状态，展开可恢复')
+
   assert.equal(errors.length, 0, `页面无未捕获异常（实际 ${JSON.stringify(errors)}）`)
   console.log(`[T06 控件] 全部 ${passed} 组断言通过`)
 } finally {

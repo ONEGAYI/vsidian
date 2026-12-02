@@ -53,6 +53,98 @@ it('折叠原生容器内的标题只隐藏其正文，不移走 summary 或同�
   }
 })
 
+it('外壳起点落在被折叠首节内时保留同一 details 内的下一同级节与 open 状态', () => {
+  const container = createReadingContainer()
+  const view = new VirtualReadingView(container)
+  const text = [
+    '## First section',
+    '',
+    '<details open><summary>Shared shell</summary>',
+    '',
+    'First body',
+    '',
+    '## Next section',
+    '',
+    'Next body',
+    '',
+    '</details>',
+    '',
+    'Outside body',
+  ].join('\n')
+  try {
+    view.setDocument(text)
+    const spans = foldableSpansCached(Text.of(text.split('\n')), markdownTreeParser.parse(text))
+    const first = spans.find(span => span.key === text.indexOf('## First section'))!
+    expect(first).toBeDefined()
+    view.setFoldState(spans, new Set([first.key]))
+    const details = container.querySelector('details')
+    expect(details).not.toBeNull()
+    expect(details?.open).toBe(true)
+    expect(details?.textContent).not.toContain('First body')
+    expect(details?.textContent).not.toContain('Shared shell')
+    expect(details?.querySelector('h2')?.textContent).toBe('Next section')
+    expect(details?.textContent).toContain('Next body')
+    expect(container.textContent).toContain('Outside body')
+    // 展开首节后 summary 与首节正文恢复
+    view.setFoldState(spans, new Set())
+    const restored = container.querySelector('details')
+    expect(restored?.open).toBe(true)
+    expect(restored?.querySelector('summary')?.textContent).toBe('Shared shell')
+    expect(restored?.textContent).toContain('First body')
+    expect(restored?.textContent).toContain('Next body')
+
+    // 无源码 open 属性但被用户手动展开的 details，折起首节后仍保留 open 状态
+    const closedSource = text.replace('<details open>', '<details>')
+    view.setDocument(closedSource)
+    const closedSpans = foldableSpansCached(Text.of(closedSource.split('\n')), markdownTreeParser.parse(closedSource))
+    const closedFirst = closedSpans.find(span => span.key === closedSource.indexOf('## First section'))!
+    const manualDetails = container.querySelector('details')!
+    manualDetails.open = true
+    manualDetails.dispatchEvent(new Event('toggle'))
+    view.setFoldState(closedSpans, new Set([closedFirst.key]))
+    const keptManual = container.querySelector('details')
+    expect(keptManual?.open).toBe(true)
+    expect(keptManual?.querySelector('h2')?.textContent).toBe('Next section')
+    expect(keptManual?.textContent).not.toContain('First body')
+  } finally {
+    view.dispose()
+  }
+})
+
+it('整个配对 details 落在被折叠节内且无可见后继时整块移除，展开后恢复', () => {
+  const container = createReadingContainer()
+  const view = new VirtualReadingView(container)
+  const text = [
+    '## First section',
+    '',
+    '<details open><summary>Only first</summary>',
+    '',
+    'First body',
+    '',
+    '</details>',
+    '',
+    '## Next section',
+    '',
+    'Next body',
+  ].join('\n')
+  try {
+    view.setDocument(text)
+    const spans = foldableSpansCached(Text.of(text.split('\n')), markdownTreeParser.parse(text))
+    const first = spans.find(span => span.key === text.indexOf('## First section'))!
+    expect(first).toBeDefined()
+    view.setFoldState(spans, new Set([first.key]))
+    expect(container.querySelectorAll('details')).toHaveLength(0)
+    expect(container.textContent).not.toContain('First body')
+    expect(container.textContent).toContain('Next section')
+    expect(container.textContent).toContain('Next body')
+    view.setFoldState(spans, new Set())
+    expect(container.querySelectorAll('details')).toHaveLength(1)
+    expect(container.textContent).toContain('First body')
+  } finally {
+    view.dispose()
+  }
+})
+
 describe('阅读查找：源区间映射到可见文字', () => {
   it('隐藏的表格分隔符以只读源码行显形，当前命中精确标记，清除与销毁释放浮层', () => {
     const root = document.createElement('div')
