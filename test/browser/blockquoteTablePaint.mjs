@@ -75,6 +75,18 @@ for (const quoted of [false, true]) {
     const table = reading.locator('table').first()
     await table.waitFor()
     const cells = table.locator('th, td')
+    // 模拟更具体的主题片段：非矩形状态正常选字，拖选时仍由表格遮罩接管。
+    await page.addStyleTag({ content: `
+      #app .vsidian-view-reading ::selection,
+      #app .vsidian-view-reading table :is(th, td).vsidian-table-region-cell ::selection {
+        background-color: rgb(0, 104, 255);
+      }
+    ` })
+    const ordinarySelection = 'rgb(0, 104, 255)'
+    const selectionBg = locator => locator.evaluate(el => getComputedStyle(el, '::selection').backgroundColor)
+    const strong = cells.nth(1).locator('strong')
+    const paragraph = reading.getByText('后文', { exact: true })
+    assert.equal(await selectionBg(strong), ordinarySelection)
     const colors = () => cells.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundColor))
     const base = await colors()
     const center = async index => {
@@ -99,7 +111,10 @@ for (const quoted of [false, true]) {
     })
     assert.deepEqual(edge, ['2px', 'rgb(40, 98, 181)', '0px', '6px', 'rgba(0, 0, 0, 0)'],
       '绘制主题色圆角外框，内侧不加粗，拖动中不叠加原生选字高亮')
-    const glyph = await cells.nth(1).locator('strong').boundingBox()
+    assert.equal(await selectionBg(strong), 'rgba(0, 0, 0, 0)', '行内样式不能恢复矩形内的原生高亮')
+    assert.equal(await selectionBg(cells.nth(2)), 'rgba(0, 0, 0, 0)', '同表非矩形格不绘制线性选区残余')
+    assert.equal(await selectionBg(paragraph), ordinarySelection, '不影响表外正文选字')
+    const glyph = await strong.boundingBox()
     const clip = { x: Math.floor(glyph.x + 2), y: Math.floor(glyph.y + 1), width: 1, height: 1 }
     const draggingPixel = await page.screenshot({ clip })
     await page.mouse.up()
@@ -126,6 +141,7 @@ for (const quoted of [false, true]) {
     await reading.evaluate(el => { el.scrollTop = 0 })
     await table.waitFor()
     assert.deepEqual(await colors(), base, '选区不跨模式保留')
+    assert.equal(await selectionBg(strong), ordinarySelection, '切回阅读时应恢复原生选字色')
 
     if (!quoted) {
       // 先跨格，再拖回起点格；原生选字应接着同一次按下的位置。
@@ -143,8 +159,8 @@ for (const quoted of [false, true]) {
       await page.mouse.move(...end, { steps: 4 })
       assert.deepEqual(await colors(), base, '拖回起点格撤去矩形')
       assert.equal(await page.evaluate(() => getSelection().toString()), '一列文', '格内仍保留原生选字')
+      assert.equal(await selectionBg(cells.first()), ordinarySelection, '拖回起点格应即时恢复原生选字色')
       await page.mouse.move(...otherCell, { steps: 4 })
-      const paragraph = reading.getByText('后文', { exact: true })
       const after = await paragraph.boundingBox()
       await page.mouse.move(after.x + 10, after.y + after.height / 2, { steps: 4 })
       await page.mouse.up()
@@ -160,6 +176,7 @@ for (const quoted of [false, true]) {
       await reading.evaluate(el => { el.scrollTop = 0 })
       await table.waitFor()
       assert.deepEqual(await colors(), base, '离屏回收再挂载时不复活旧选区')
+      assert.equal(await selectionBg(strong), ordinarySelection, '离屏回收也会撤销原生选字抑制')
     }
 
     assert.equal(await page.evaluate(() => window.readEditor().text), source, '选取与复制均不改写源文')

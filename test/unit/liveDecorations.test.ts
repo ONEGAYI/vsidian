@@ -20,6 +20,7 @@ import {
   buildLivePreviewDecorations,
   buildViewportLiveDecorations,
   getHeadingStats,
+  getTableGridStats,
   liveDecorationsField,
   livePreviewDecorations,
 } from '../../src/webview/liveDecorations'
@@ -824,6 +825,44 @@ describe('liveDecorationsField：增量维护与全量对拍', () => {
     state = state.update({ changes: { from: pos, insert: '字' } }).state
     expect(setsEqual(state, buildLivePreviewDecorations(state.doc, state.selection))).toBe(true)
     expect(getHeadingStats().lastUpdateScannedLines).toBe(1)
+  })
+
+  it.each(['', '> '])('600 行表格（前缀 %j）列宽不变时只重绘改字的一行', (prefix) => {
+    const table = ['| 第一列 | 第二列 |', '| --- | --- |',
+      '| 提供两列宽度上限的比较基准文本 | 较长的列宽基准文本 |',
+      ...Array.from({ length: 599 }, (_, i) => `| 编辑目标${i} | 就绪 |`)]
+    const text = ['正文', '', ...table.map(line => prefix + line), '', '后文'].join('\n')
+    const at = text.indexOf('编辑目标298') + '编辑'.length
+    const before = stateWithDoc(text, { anchor: at })
+    const stats = getTableGridStats()
+    const after = before.update({ changes: { from: at, insert: '字' }, selection: { anchor: at + 1 }, userEvent: 'input.type' }).state
+    expect(after.doc.sliceString(at, at + 1)).toBe('字')
+    expect(getHeadingStats().lastUpdateScannedLines).toBe(1)
+    expect(getTableGridStats()).toEqual(stats)
+    expect(setsEqual(after, buildLivePreviewDecorations(after.doc, after.selection))).toBe(true)
+  })
+
+  it('最宽格缩短后按最新的次宽样本更新整表轨道；缺列时回退源码', () => {
+    const text = ['| 左 | 右 |', '| --- | --- |', '| 第一列里最长的宽度样本 | 等待确认的状态 |',
+      '| 比较文本 | 状态 |', '| 空 | 待定 |'].join('\n')
+    let state = stateWithDoc(text)
+    const editedCell = state.doc.toString().indexOf('比较文本')
+    state = state.update({ changes: { from: editedCell, insert: '新加' }, selection: { anchor: editedCell + 2 } }).state
+    // 前一次选区在表头，切换行时表头显隐也允许重新发射，不能重算整表。
+    expect(getHeadingStats().lastUpdateScannedLines).toBeLessThan(state.doc.lines)
+
+    const peak = '第一列里最长的宽度样本'
+    const from = state.doc.toString().indexOf(peak)
+    const before = getTableGridStats()
+    state = state.update({ changes: { from, to: from + peak.length, insert: '短' }, selection: { anchor: from + 1 } }).state
+    expect(getHeadingStats().lastUpdateScannedLines).toBe(state.doc.lines)
+    expect(getTableGridStats()).toEqual(before)
+    expect(setsEqual(state, buildLivePreviewDecorations(state.doc, state.selection))).toBe(true)
+
+    const separator = state.doc.toString().indexOf('|', from + 1)
+    state = state.update({ changes: { from: separator, to: separator + 1 } }).state
+    expect(byClass(state.field(liveDecorationsField).decos).has(LIVE_CLASS_NAMES.tableGridCell)).toBe(false)
+    expect(setsEqual(state, buildLivePreviewDecorations(state.doc, state.selection))).toBe(true)
   })
 
   it('需要裁短 HTML 闭标签时，块外键入仍复用远端解析片段', () => {

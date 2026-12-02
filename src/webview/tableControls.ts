@@ -160,7 +160,8 @@ class TableControlsView {
       button.classList.remove('vsidian-table-control-hover'))
   }
 
-  private makeButton(cls: string, label: string, left: number, top: number, onClick: () => void): HTMLButtonElement {
+  private makeButton(batch: DocumentFragment, cls: string, label: string, left: number, top: number,
+    onClick: () => void): HTMLButtonElement {
     const button = document.createElement('button')
     button.type = 'button'
     button.className = cls
@@ -175,7 +176,7 @@ class TableControlsView {
       event.stopPropagation()
       if (!this.destroyed && this.layer.contains(button)) onClick()
     })
-    this.layer.appendChild(button)
+    batch.appendChild(button)
     return button
   }
 
@@ -187,15 +188,17 @@ class TableControlsView {
         'vsidian-table-drop-before', 'vsidian-table-drop-after')
     }
     this.visible = []
-    this.layer.replaceChildren()
     const field = this.view.state.field(liveDecorationsField, false)
     if (!field) {
+      this.layer.replaceChildren()
       return
     }
     if (this.rowsCacheTree !== field.tree) {
       this.rowsCacheTree = field.tree
       this.rowsCache = []
     }
+    // 先量完行格坐标，再一次挂载按钮，避免几何读取与 DOM 写入交替。
+    const batch = this.layer.ownerDocument.createDocumentFragment()
     const editorRect = this.view.dom.getBoundingClientRect()
     for (const element of this.view.contentDOM.querySelectorAll<HTMLElement>('.vsidian-table-grid-row')) {
       let pos: number
@@ -220,7 +223,7 @@ class TableControlsView {
       const rect = element.getBoundingClientRect()
       const top = rect.top - editorRect.top
       const handleLeft = rect.left - editorRect.left - 9
-        const handle = this.makeButton('vsidian-table-row-handle', t('table.selectRow', { n: index + 1 }),
+      const handle = this.makeButton(batch, 'vsidian-table-row-handle', t('table.selectRow', { n: index + 1 }),
         handleLeft, top + rect.height / 2, () => {
           if (this.suppressNextClick) { this.suppressNextClick = false; return }
           // 表头行解析：前缀感知切分（#296 审查轮），坐标零偏移
@@ -256,7 +259,7 @@ class TableControlsView {
         const cells = [...anchor.element.querySelectorAll<HTMLElement>(':scope > .vsidian-table-grid-cell')]
         cells.forEach((cell, column) => {
           const cellRect = cell.getBoundingClientRect()
-          const button = this.makeButton('vsidian-table-column-handle', t('table.selectColumn', { n: column + 1 }),
+          const button = this.makeButton(batch, 'vsidian-table-column-handle', t('table.selectColumn', { n: column + 1 }),
             cellRect.left - editorRect.left + cellRect.width / 2, rect.top - editorRect.top - 9,
             () => {
               if (this.suppressNextClick) { this.suppressNextClick = false; return }
@@ -275,7 +278,7 @@ class TableControlsView {
           })
         })
         const lastVisible = group[group.length - 1]!.element.getBoundingClientRect()
-        const insertCol = this.makeButton('vsidian-table-insert-column', t('table.insertColumnRight'),
+        const insertCol = this.makeButton(batch, 'vsidian-table-insert-column', t('table.insertColumnRight'),
           rect.right - editorRect.left + 6, (rect.top + lastVisible.bottom) / 2 - editorRect.top, () => {
             // 可见锚点只负责几何定位；结构命令始终取真实表头末列。
             const line = this.view.state.doc.lineAt(anchor.rows[0]!.lineFrom)
@@ -292,7 +295,7 @@ class TableControlsView {
       const last = group.find((item) => item.lineFrom === lastLineFrom)
       if (last) {
         const rect = last.element.getBoundingClientRect()
-        const addRow = this.makeButton('vsidian-table-insert-row', t('table.insertRowBelow'),
+        const addRow = this.makeButton(batch, 'vsidian-table-insert-row', t('table.insertRowBelow'),
           rect.left - editorRect.left + rect.width / 2, rect.bottom - editorRect.top + 6,
           () => { this.actions.runTableEditAt(this.view, last.lineFrom, 'insertRowBelow') })
         addRow.textContent = '+'
@@ -300,6 +303,7 @@ class TableControlsView {
         addRow.style.width = `${rect.width}px`
       }
     }
+    this.layer.replaceChildren(batch)
     if (this.dragging?.moved) this.paintDrag(this.dragging.lastX, this.dragging.lastY)
     else if (!this.dragging && this.insertHover) this.paintInsertHover(this.insertHover.x, this.insertHover.y)
   }

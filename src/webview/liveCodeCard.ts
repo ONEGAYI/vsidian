@@ -5,9 +5,9 @@
 //   string，增量维护在 mermaid 侧）；本模块不另建扫描器
 // - 共享状态（配置 facet / 复制与折叠 effects / 折叠 field）在
 //   codeCardState（中立模块，经本模块 re-export 保持单一入口）
-// - codeCardDecorations（StateField）：对围栏表全量重建（成本 = 围栏数
-//   × 块行数发射，远低于全树扫描；CM6 约束：跨行 replace 必须来自
-//   StateField）。装饰实例全部缓存（同类名/同标签复用），RangeSet.eq 成立
+// - codeCardDecorations（StateField）：先映射旧装饰，再按受影响的围栏更新；
+//   普通块仅显隐切换时只更新两条围栏行。跨行 replace 仍由 StateField
+//   提供，不改变 CM6 测量或样式契约。
 // - 呈现态（光标/选区不触及围栏区间）：两条围栏行内容清空（replace 覆盖
 //   行文本、不含换行——行槽保留， Decoration.replace 无 widget 即零宽）；
 //   块首行上方插头部横带（block widget，标签 + 按钮区）；全部块行（含
@@ -21,17 +21,16 @@
 //   出）；缩进代码块不是围栏，天然不参与
 // - 设置经 codeCardConfigFacet（syncController 的 Compartment 热重配，
 //   #79 仅 card 生效；lineNumbers/copyButton 见 #80/#81，highlight 见 #83）
-import { RangeSet, StateField, type Extension, type Range, type Text } from '@codemirror/state'
-import type { EditorSelection, EditorState } from '@codemirror/state'
+import { RangeSet, StateField, type EditorSelection, type EditorState, type Extension, type Range, type Text, type Transaction } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { liveDecorationsField } from './liveDecorations'
 import { hitIntersectsRange, hitRangesOf, hitRevealField, type HitRange } from './hitReveal'
-import { mermaidFencesField } from './liveMermaid'
+import { mermaidFencesField, rendererLanguagesChanged } from './liveMermaid'
 import { RENDERED_FENCE_LABELS, type FenceSpan } from '../shared/mermaid'
 import { mapContentOffsetToDoc } from '../shared/math'
 import { effectiveGraphicLabel, hasEffectiveGraphicRenderer } from './graphicRenderers'
 import { resolveCodeLanguage } from '../shared/codeLangs'
-import { HIGHLIGHT_MAX_LINES, highlightCode, projectCodeHighlighting, splitRangeAtLineBreaks } from './codeHighlight'
+import { HIGHLIGHT_MAX_LINES, hasHighlightEngine, highlightCode, projectCodeHighlighting, splitRangeAtLineBreaks } from './codeHighlight'
 import { MARKDOWN_CODE_QUOTE_LINE, visibleMarkdownFences } from './codeLanguages/markdown'
 import { t } from '../shared/i18n'
 import {
@@ -159,16 +158,14 @@ const CODE_LANG_ICONS: Readonly<Record<string, { text: string; color: string }>>
 /**
  * 头部横带 widget：语言标签 + 右侧按钮区（复制按钮 #81；折叠 chevron #82）。
  * ignoreEvent=false 交给 CM6 定位；复制按钮自行拦截 mousedown 防 CM6 落选区
- * 进块。copy=false（收起态或设置关闭）时不渲染按钮——eq 含 copy/code，
- * 状态切换时 CM6 重建 DOM。编辑态同样常驻按钮（渲染型围栏只有编辑态
- * 卡片，复制不能有死角）。
+ * 进块。copy=false（收起态或设置关闭）时不渲染按钮。复制时现读围栏表，
+ * 编辑块内代码不重挂头部，也不在装饰缓存中保留正文的旧版本。
  */
 export class CodeCardHeaderWidget extends WidgetType {
   constructor(
     readonly label: string,
     readonly languageId: string | null,
     readonly copy: boolean,
-    readonly code: string,
     readonly folded = false,
   ) {
     super()
@@ -179,7 +176,6 @@ export class CodeCardHeaderWidget extends WidgetType {
       other.label === this.label &&
       other.languageId === this.languageId &&
       other.copy === this.copy &&
-      other.code === this.code &&
       other.folded === this.folded
     )
   }
@@ -204,15 +200,15 @@ export class CodeCardHeaderWidget extends WidgetType {
     // #190 按钮区顺序 [复制] [折叠]：折叠钮固定最右——收起态复制不渲染
     //（现有行为保留），折叠/展开按钮位置恒定，不挪鼠标可连续开合。
     // 折行钮（#191 交付）届时插在复制钮左侧
+    // CM6 通过挂载层的 tile 查询当前位置；复制和折叠都以当前围栏为准。
+    const fenceAt = (view: EditorView, pos: number) =>
+      view.state.field(mermaidFencesField, false)?.spans.find((f) => f.from <= pos && pos <= f.to)
     if (this.copy) {
-      actions.appendChild(buildCopyButton(this.code, (code) => {
-        // findFromDOM 只认携带 cmTile 的节点（本版本 CM6 的 Tile.get 语义，
-        // 不向上遍历）：按钮与横带本体都是 widget 子孙无标记，须从挂载层
-        // 根查找；块 widget 的 posAtDOM 即其挂点位置 = 围栏起始 offset
+      actions.appendChild(createCopyButton(() => {
         const view = EditorView.findFromDOM(mount)
-        if (view) {
-          view.dispatch({ effects: codeCardCopyRequest.of(code) })
-        }
+        if (!view) return
+        const fence = fenceAt(view, view.posAtDOM(mount))
+        if (fence) view.dispatch({ effects: codeCardCopyRequest.of(fence.code) })
       }))
     }
     // 折叠切换闭包：按钮与整条热区共用同一入口（#190）。A87 三轮起事务
@@ -225,8 +221,7 @@ export class CodeCardHeaderWidget extends WidgetType {
         return
       }
       const pos = view.posAtDOM(mount)
-      const fence = view.state.field(mermaidFencesField, false)?.spans
-        .find((f) => f.from <= pos && pos <= f.to)
+      const fence = fenceAt(view, pos)
       if (!fence) {
         view.dispatch({ effects: codeCardFoldToggle.of(pos) })
         return
@@ -291,6 +286,10 @@ export function appendLanguageBadge(target: HTMLElement, languageId: string | nu
  * 场景；阅读侧无副作用）。
  */
 export function buildCopyButton(code: string, onCopy: (code: string) => void): HTMLButtonElement {
+  return createCopyButton(() => onCopy(code))
+}
+
+function createCopyButton(onCopy: () => void): HTMLButtonElement {
   const btn = document.createElement('button')
   btn.type = 'button'
   btn.className = CODE_CARD_CLASS_NAMES.copy
@@ -322,7 +321,7 @@ export function buildCopyButton(code: string, onCopy: (code: string) => void): H
   })
   btn.addEventListener('click', (event) => {
     event.stopPropagation()
-    onCopy(code)
+    onCopy()
     btn.classList.add(CODE_CARD_CLASS_NAMES.copyDone)
     if (restoreTimer !== undefined) {
       clearTimeout(restoreTimer)
@@ -417,8 +416,7 @@ function cardLineDeco(cls: string, indent: string): ReturnType<typeof Decoration
   return deco
 }
 
-/** 头部装饰缓存上限（key 含代码体全文——块内击键即新增条目，须有界；
- *  照 liveMermaid 的 MERMAID_DECO_CACHE_LIMIT 形态） */
+/** 未识别语言的 info string 可任意变化，头部装饰缓存仍保持有界。 */
 export const CODE_HEADER_DECO_CACHE_LIMIT = 128
 
 const headerDecos = new Map<string, ReturnType<typeof Decoration.widget>>()
@@ -433,10 +431,9 @@ export function headerDeco(
   label: string,
   languageId: string | null,
   copy: boolean,
-  code: string,
   folded: boolean,
 ): ReturnType<typeof Decoration.widget> {
-  const key = `${label}\u0000${languageId ?? ''}\u0000${copy ? 1 : 0}\u0000${code}\u0000${folded ? 1 : 0}`
+  const key = `${label}\u0000${languageId ?? ''}\u0000${copy ? 1 : 0}\u0000${folded ? 1 : 0}`
   const hit = headerDecos.get(key)
   if (hit) {
     // LRU 位置维护：Map 迭代序即插入序，命中条目先删再插移到最新端
@@ -445,7 +442,7 @@ export function headerDeco(
     return hit
   }
   const deco = Decoration.widget({
-    widget: new CodeCardHeaderWidget(label, languageId, copy, code, folded),
+    widget: new CodeCardHeaderWidget(label, languageId, copy, folded),
     block: true,
     side: -1,
   })
@@ -474,6 +471,12 @@ function linenumberDeco(value: number, widthCh: number): ReturnType<typeof Decor
 /** tok-* 高亮 mark 实例缓存（同类复用，RangeSet.eq 前提；#83） */
 const tokenMarkDecos = new Map<string, ReturnType<typeof Decoration.mark>>()
 const markdownQuoteLineDeco = Decoration.line({ class: MARKDOWN_CODE_QUOTE_LINE })
+
+/** Markdown 围栏由视口插件着色，不随卡片外壳重建。 */
+function hasCardHighlight(languageId: string): boolean {
+  return languageId !== 'markdown' && hasHighlightEngine(languageId)
+}
+
 function tokenMarkDeco(cls: string): ReturnType<typeof Decoration.mark> {
   let deco = tokenMarkDecos.get(cls)
   if (!deco) {
@@ -612,7 +615,7 @@ export function buildCodeCardDecorations(
     // 引用内每行有 `> ` 前缀，第二行起错位逐行累积（探针 §4.2）
     // Markdown needs container-aware de-indentation and gets paint from the
     // visible syntax ranges below. The card and copy still use this fence.
-    if (config.highlight && !isFolded && lang && lang.id !== 'markdown') {
+    if (config.highlight && !isFolded && lang && hasCardHighlight(lang.id)) {
       for (const token of highlightCode(lang.id, fence.code).tokens) {
         for (const seg of splitRangeAtLineBreaks(fence.code, token.from, token.to)) {
           const from = mapContentOffsetToDoc(fence.lineMap, seg.from)
@@ -633,7 +636,7 @@ export function buildCodeCardDecorations(
     // 复制按钮两态常驻（编辑态同样发射——渲染型围栏只有编辑态卡片）；
     // 收起态不发射（规格）
     const copy = config.copyButton && !isFolded
-    out.push(headerDeco(label, lang?.id ?? null, copy, fence.code, isFolded).range(fence.from, fence.from))
+    out.push(headerDeco(label, lang?.id ?? null, copy, isFolded).range(fence.from, fence.from))
     if (isFolded) {
       // 整块收起：replace 覆盖开围栏行行首到闭围栏行行尾含换行（行完全
       // 消失，仅留上方头部横带）；行类/行号/围栏清空装饰均不再发射
@@ -680,7 +683,128 @@ function buildStateCodeCardDecorations(state: EditorState, config: CodeCardConfi
   return RangeSet.of(marks, true)
 }
 
-/** 卡片装饰 StateField：docChanged / 选区变化 / 配置或折叠状态变化时对围栏表全量重建 */
+type CardPatch = { kind: 'rebuild'; fence: FenceSpan } |
+  { kind: 'visibility'; fence: FenceSpan; hide: boolean }
+
+/** 围栏边界能一一映射时，仅更新有变化的卡片；null 交由结构重建。 */
+function patchMappedCardDecorations(
+  value: DecorationSet,
+  tr: Transaction,
+  before: readonly FenceSpan[],
+  after: readonly FenceSpan[],
+  oldFmEnd: number,
+  fm: { end: number } | null,
+  config: CodeCardConfig,
+  hits: readonly HitRange[],
+): DecorationSet | null {
+  if (before.length !== after.length || tr.effects.some(e => e.is(rendererLanguagesChanged))) return null
+
+  const old = tr.startState
+  const next = tr.state
+  const oldFolded = old.field(codeCardFoldField, false)
+  const newFolded = next.field(codeCardFoldField, false)
+  const newFmEnd = fm?.end ?? 0
+  const edits: Array<{ from: number; to: number; sameLine: boolean }> = []
+  tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
+    edits.push({ from, to, sameLine: inserted.lines === 1 && old.doc.lineAt(from).number === old.doc.lineAt(to).number })
+  })
+
+  const hasCodeSelection = (selection: EditorSelection, fence: FenceSpan) => selection.ranges.some(
+    range => !range.empty && range.from < fence.to && range.to > fence.from,
+  )
+  const patches: CardPatch[] = []
+  for (let i = 0; i < before.length; i++) {
+    const prev = before[i]!
+    const fence = after[i]!
+    if (tr.changes.mapPos(prev.from, 1) !== fence.from || tr.changes.mapPos(prev.to, -1) !== fence.to ||
+        prev.info !== fence.info || prev.rendered !== fence.rendered ||
+        (prev.from < oldFmEnd) !== (fence.from < newFmEnd)) return null
+    if (fence.from < newFmEnd) continue
+
+    if (tr.changes.touchesRange(prev.from, prev.to)) {
+      const openEnd = old.doc.lineAt(prev.from).to
+      const closeStart = old.doc.lineAt(prev.to).from
+      let changedRows = false
+      for (const edit of edits) {
+        if (edit.to < prev.from || edit.from > prev.to) continue
+        // 围栏行被改写时，左黏的旧行/挂件锚点不保证映射进新区间。
+        if (edit.from <= openEnd || edit.to >= closeStart) return null
+        changedRows ||= !edit.sameLine
+      }
+      const lang = config.highlight ? resolveCodeLanguage(fence.info) : null
+      if (changedRows || (lang && hasCardHighlight(lang.id))) {
+        patches.push({ kind: 'rebuild', fence })
+        continue
+      }
+    }
+
+    const folded = newFolded?.has(fence.from) ?? false
+    if ((oldFolded?.has(prev.from) ?? false) !== folded ||
+        hasCodeSelection(old.selection, prev) || hasCodeSelection(next.selection, fence)) {
+      patches.push({ kind: 'rebuild', fence })
+      continue
+    }
+    let wasEditing = blockEditingTouches(old.selection, prev.from, prev.to, old.doc.length)
+    let isEditing = blockEditingTouches(next.selection, fence.from, fence.to, next.doc.length)
+    if (prev.from === fence.from && prev.to === fence.to) {
+      // 坐标和命中集没变：只有光标触及状态不同，才需要确认是否已被命中显形。
+      if (wasEditing === isEditing || hitIntersectsRange(hits, fence.from, fence.to)) continue
+    } else {
+      wasEditing ||= hitIntersectsRange(hits, prev.from, prev.to)
+      isEditing ||= hitIntersectsRange(hits, fence.from, fence.to)
+      if (wasEditing === isEditing) continue
+    }
+    if (folded || fence.rendered) {
+      patches.push({ kind: 'rebuild', fence })
+    } else if (config.card) {
+      patches.push({ kind: 'visibility', fence, hide: !isEditing })
+    }
+  }
+
+  if (patches.length === 0) return value.map(tr.changes)
+  // 全部卡片都失效时没有可复用范围，直接一次构建比先扫旧集合更省。
+  if (patches.length === after.length && patches.every(patch => patch.kind === 'rebuild')) return null
+
+  const add: Array<Range<Decoration>> = []
+  // patches 按围栏起点有序；各删除区间按装饰起点匹配，不跨到相邻围栏。
+  const remove: Array<{ from: number; to: number; hideOnly: boolean }> = []
+  for (const patch of patches) {
+    const { fence } = patch
+    if (patch.kind === 'rebuild') {
+      remove.push({ from: fence.from, to: fence.to, hideOnly: false })
+      for (const range of buildCodeCardDecorations(next.doc, next.selection, fm, [fence], config, newFolded, hits)) {
+        add.push(range)
+      }
+    } else {
+      for (const pos of [fence.from, fence.to]) {
+        const { from, to } = next.doc.lineAt(pos)
+        if (patch.hide) add.push(fenceHideDeco.range(from, to))
+        else remove.push({ from, to, hideOnly: true })
+      }
+    }
+  }
+  const mapped = value.map(tr.changes)
+  if (remove.length === 0) return mapped.update({ add, sort: true })
+  return mapped.update({
+    filterFrom: remove[0]!.from,
+    filterTo: remove[remove.length - 1]!.to,
+    filter: (from, to, deco) => {
+      let lo = 0, hi = remove.length
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1
+        const target = remove[mid]!
+        if (from < target.from) hi = mid
+        else if (from > target.to) lo = mid + 1
+        else return target.hideOnly && (deco !== fenceHideDeco || from !== target.from || to !== target.to)
+      }
+      return true
+    },
+    add,
+    sort: true,
+  })
+}
+
+/** 仅在行结构、显隐、选区着色或高亮变化时重建卡片装饰。 */
 export const codeCardDecorations = StateField.define<DecorationSet>({
   create: (state) => buildStateCodeCardDecorations(state, state.facet(codeCardConfigFacet)),
   update(value, tr) {
@@ -690,10 +814,23 @@ export const codeCardDecorations = StateField.define<DecorationSet>({
     }
     const configChanged = tr.startState.facet(codeCardConfigFacet) !== tr.state.facet(codeCardConfigFacet)
     const foldChanged = tr.startState.field(codeCardFoldField, false) !== tr.state.field(codeCardFoldField, false)
-    // #251 命中集变化（hitRevealField 值引用）同列重建触发
-    if (!tr.docChanged && tr.selection === undefined && !configChanged && !foldChanged &&
-        tr.startState.field(hitRevealField, false) === tr.state.field(hitRevealField, false)) {
+    const oldFences = tr.startState.field(mermaidFencesField, false)
+    const fences = tr.state.field(mermaidFencesField, false)
+    // #251 卡片只消费命中集；行停驻等状态变化不是重建输入。
+    const hits = hitRangesOf(tr.state)
+    const hitsChanged = hitRangesOf(tr.startState) !== hits
+    if (!tr.docChanged && tr.selection === undefined && !configChanged && !foldChanged && !hitsChanged && oldFences === fences) {
       return value
+    }
+    const decoField = tr.state.field(liveDecorationsField, false)
+    if (!decoField || !fences) {
+      return RangeSet.empty
+    }
+    const oldDecoField = tr.startState.field(liveDecorationsField, false)
+    if (!configChanged && !hitsChanged && oldFences && oldDecoField) {
+      const patched = patchMappedCardDecorations(value, tr, oldFences.spans, fences.spans, oldDecoField.fm?.end ?? 0,
+        decoField.fm, nextConfig, hits)
+      if (patched !== null) return patched
     }
     return buildStateCodeCardDecorations(tr.state, nextConfig)
   },

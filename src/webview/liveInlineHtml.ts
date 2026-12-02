@@ -187,17 +187,13 @@ export const liveInlineHtmlSpansField = StateField.define<readonly LiveInlineHtm
     return scanAllInlineHtmlSpans(state.doc, state.field(liveDecorationsField, false)?.tree ?? null)
   },
   update(value, tr) {
-    const treeChanged =
-      tr.startState.field(liveDecorationsField, false) !== tr.state.field(liveDecorationsField, false)
-    if (!tr.docChanged && !treeChanged) {
-      return value
+    const before = tr.startState.field(liveDecorationsField, false)?.tree ?? null
+    const tree = tr.state.field(liveDecorationsField, false)?.tree ?? null
+    if (!tr.docChanged) {
+      // 选区显隐会换装饰对象，但不改变片段识别所依赖的语法树。
+      return before === tree ? value : scanAllInlineHtmlSpans(tr.state.doc, tree)
     }
-    if (!tr.docChanged && treeChanged) {
-      return scanAllInlineHtmlSpans(tr.state.doc, tr.state.field(liveDecorationsField, false)?.tree ?? null)
-    }
-    return rebuildInlineHtmlSpans(tr.state.doc, tr, value,
-      tr.state.field(liveDecorationsField, false)?.tree ?? null,
-      tr.startState.field(liveDecorationsField, false)?.tree ?? null)
+    return rebuildInlineHtmlSpans(tr.state.doc, tr, value, tree, before)
   },
 })
 

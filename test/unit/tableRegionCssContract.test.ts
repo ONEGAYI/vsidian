@@ -29,6 +29,15 @@ describe('矩形格区绘制契约（#72–#74）', () => {
     expect(rule(`${reading} table[data-vsidian-table-from] :is(th, td).vsidian-table-region-cell`)).toBe(fill)
   })
 
+  it('阅读态只用当前表格的选区状态抑制原生选字，避免后代变更使编辑器整树样式失效', () => {
+    const suppressSelection = rule(
+      `${reading} table.vsidian-reading-table-region-active > :is(thead, tbody) > tr ::selection`,
+    )
+    expect(suppressSelection).toMatch(/background-color:\s*transparent;/)
+    expect(suppressSelection).toMatch(/color:\s*currentColor;/)
+    expect(css).not.toMatch(/:has\([^{}]*\.vsidian-table-region-cell[^{}]*::selection/)
+  })
+
   it('只在矩形外围绘制四条主题色边与四个圆角', () => {
     for (const edge of ['top', 'bottom', 'left', 'right']) {
       const selector = `.vsidian-table-region-${edge}`

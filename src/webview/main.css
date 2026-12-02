@@ -4177,8 +4177,9 @@ body.vsidian-mod-link #app .vsidian-view-reading a:hover {
 #app .cm-editor .cm-scroller .vsidian-table-grid-row > .vsidian-table-grid-cell.vsidian-table-region-bottom.vsidian-table-region-right,
 #app .vsidian-view-reading .vsidian-table-region-bottom.vsidian-table-region-right::after { border-bottom-right-radius: 6px; }
 
-/* 拖选中保留浏览器的选字锚，隐藏原生高亮；回到首格或表外即可续选文字。 */
-#app .vsidian-view-reading table:has(> :is(thead, tbody) > tr > .vsidian-table-region-cell) ::selection {
+/* 拖选中保留浏览器的选字锚；回到首格或表外即可续选文字。
+   从当前表格的状态直接限定行内文字，保留特异性，不从后代反查格区。 */
+#app .vsidian-view-reading table.vsidian-reading-table-region-active > :is(thead, tbody) > tr ::selection {
   background-color: transparent;
   color: currentColor;
 }
