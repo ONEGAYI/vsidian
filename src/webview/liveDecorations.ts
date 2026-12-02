@@ -35,6 +35,7 @@ import {
   type ChangeSet,
   type EditorState,
   type Extension,
+  type Line,
   type Range,
   type Transaction,
 } from '@codemirror/state'
@@ -647,9 +648,9 @@ interface TableGridPlan {
    *  供 IME 定稿快路径做同口径对拍（折叠串与轻量基线比较，不与优化串比）；
    *  纯轻量计划不设（template 即基线） */
   baselineTemplate?: string
-  /** #142 逐行内容宽度样本缓存（行号 → 各列宽度）：IME 组合定稿时单行重折
-   *  叠出新计划，计划未变即可走单行恢复快路径（千行表性能契约） */
+  /** #142 缓存逐行样本和逐列最大值；普通输入与 IME 定稿共用单行更新。 */
   rowSamples: Map<number, number[]>
+  maxSamples: readonly number[]
 }
 
 /** #372 优化模板登记（评审 I-1/I-2/I-4）：表格身份 → 最近一次发布的优化
@@ -766,6 +767,19 @@ export function tableGridRowsInfo(
   return { columns, delimiterLine, rows }
 }
 
+function tableGridTracks(
+  samples: readonly number[],
+  metrics: TableReadabilityInput | null,
+  override: TableGridOverride | null,
+): Pick<TableGridPlan, 'template' | 'baselineTemplate'> {
+  const baseline = tableGridTemplate(samples, metrics ? { readability: metrics } : undefined)
+  // #372 表内编辑仍沿用最近一次发布的轨道；重新搜索由离表时机承接。
+  if (override && metrics && override.columns === samples.length && override.metricsSig === tableMetricsSig(metrics)) {
+    return { template: override.template, baselineTemplate: baseline }
+  }
+  return { template: baseline, baselineTemplate: undefined }
+}
+
 function tableGridPlan(
   doc: Text,
   table: SyntaxNode,
@@ -803,20 +817,13 @@ function tableGridPlan(
   // #142 列宽计划：表头与数据行的内容宽度样本（分隔行的对齐标记不参与）；
   // #371 可读度量注入时下限随字号/盒模型变化（tableMetricsFacet，缺省回落
   // 静态 48px——两态行为都由 tableColumnWidth 契约测试钉住）
-  const template = tableGridTemplate(samples, metrics ? { readability: metrics } : undefined)
-  // #372 优化模板采用：列数与度量签名与发布时一致即沿用优化轨道串——
-  // plan miss 的重算（表外编辑/表内键入/facet 重建）不弹回轻量（表内稳定，
-  // issue372）；内容变化不失效（重排由下一次离开触发的完整优化承接）。
-  // 轻量串存 baselineTemplate 供 IME 定稿快路径做同口径对拍
-  const applies = override !== null && metrics !== null &&
-    override.columns === info.columns && override.metricsSig === tableMetricsSig(metrics)
   return {
     columns: info.columns,
     rows,
     delimiterLine: info.delimiterLine,
-    template: applies ? override.template : template,
-    baselineTemplate: applies ? template : undefined,
+    ...tableGridTracks(samples, metrics, override),
     rowSamples,
+    maxSamples: samples,
   }
 }
 
@@ -2193,6 +2200,7 @@ function planRebuildSpans(
   fmDirty: boolean,
   spans: LineSpan[],
   htmlChanges: readonly HtmlBlockSpan[],
+  unchangedTableFrom?: number,
 ): LineSpan[] {
   const { doc: oldDoc, tree: oldTree, fm: oldFm } = before
   const { doc, tree: newTree, fm: newFm } = after
@@ -2213,13 +2221,13 @@ function planRebuildSpans(
     const oldFrom = oldDoc.lineAt(Math.min(c.fromA, oldDoc.length)).from
     const oldTo = oldDoc.lineAt(Math.min(c.toA, oldDoc.length)).to
     visitRange(oldTree, oldFrom, oldTo, (node) => {
-      if (SEED_NODE_NAMES.has(node.name)) {
+      if (SEED_NODE_NAMES.has(node.name) && !(node.name === 'Table' && node.from === unchangedTableFrom)) {
         pushSpan(changes.mapPos(node.from, -1), changes.mapPos(node.to, 1))
       }
     })
-    // 合并后的表可向上越过旧种子；整张新表必须共享一套轨道。
+    // 结构或轨道变更的新表可能向上越过旧种子，必须整表更新。
     visitRange(newTree, newFirst.from, newLast.to, (node) => {
-      if (node.name === 'Table') pushSpan(node.from, node.to)
+      if (node.name === 'Table' && node.from !== unchangedTableFrom) pushSpan(node.from, node.to)
     })
   }
   for (const { from, to } of htmlChanges) pushSpan(from, to)
@@ -2574,26 +2582,37 @@ function applyHeightPlans(
   return next
 }
 
-/** #142/#372：只有净变更限于同一数据行、表格范围和轻量计划均未变时，才只恢复这一行。 */
-function settleTableCompositionRow(
+interface EditedTableRowPlan {
+  line: Line
+  tableFrom: number
+  previous: TableGridPlan
+  plan: TableGridPlan
+}
+
+/** 同一表的一行数据变了：复用行身份，只重新采样这一行。 */
+function planEditedTableRow(
   value: LiveDecoState,
   tr: Transaction,
-  base: LiveCompositionBase,
+  before: LiveRebuildDoc,
+  tree: Tree,
+  changes: ChangeSet,
   changed: readonly ChangedRange4[],
   gridOverrides: ReadonlyMap<number, TableGridOverride>,
-): LiveDecoState | null {
+): EditedTableRowPlan | null {
+  if (value.gridPlans.size === 0) return null
   const state = tr.state
   const doc = state.doc
-  const line = doc.lineAt(state.selection.main.head)
+  const pos = tr.docChanged ? changed[0]?.fromB ?? state.selection.main.head : state.selection.main.head
+  const line = doc.lineAt(pos)
   const lineNo = line.number
-  if (lineNo > base.doc.lines) return null
-  const oldLine = base.doc.line(lineNo)
+  if (lineNo > before.doc.lines) return null
+  const oldLine = before.doc.line(lineNo)
   if (changed.some((c) => c.fromA < oldLine.from || c.toA > oldLine.to ||
       c.fromB < line.from || c.toB > line.to)) return null
 
   const pipe = line.text.indexOf('|')
   if (pipe < 0) return null
-  const path = chainAt(value.tree, line.from + pipe + 1)
+  const path = chainAt(tree, line.from + pipe + 1)
   const table = path.find((node) => node.name === 'Table')
   const row = path.find((node) => node.name === 'TableRow')
   if (!table || !row) return null
@@ -2602,26 +2621,53 @@ function settleTableCompositionRow(
   if (!oldPlan || oldRow?.kind !== 'row' || row.from - line.from !== oldRow.prefixLen ||
       quoteDepthOfLine(oldLine.text) !== quoteDepthOfLine(line.text) ||
       !tableRowCellsForColumns(line.text, line.from, oldPlan.columns, oldRow.prefixLen)) return null
-  const oldTable = tableNodeClosest(base.tree, table.from)
-  if (!oldTable || table.to !== base.changes.mapPos(oldTable.to, 1)) return null
+  const oldTable = tableNodeClosest(before.tree, table.from)
+  if (oldTable?.from !== table.from || table.to !== changes.mapPos(oldTable.to, 1)) return null
 
-  // 用新行样本折叠缓存：不重扫其他行。比较轻量串，而不是优化覆盖后的模板。
-  const metrics = state.facet(tableMetricsFacet)
+  const oldWidths = oldPlan.rowSamples.get(lineNo)
+  if (!oldWidths) return null
   const freshRow = collectColumnSamples([blankContainerPrefix(line.text, oldRow.prefixLen)], oldPlan.columns)
-  const merged = new Array<number>(oldPlan.columns).fill(0)
-  for (const [rowNo, widths] of oldPlan.rowSamples) {
-    const samples = rowNo === lineNo ? freshRow : widths
-    for (let col = 0; col < oldPlan.columns; col++) {
-      merged[col] = Math.max(merged[col]!, samples[col]!)
+  const maxSamples = oldPlan.maxSamples.map((max, col) => {
+    const width = freshRow[col]!
+    if (width >= max) return width
+    if (oldWidths[col] !== max) return max
+    // 只有当前最大样本缩小时才遍历这一列的缓存；遇到同宽样本便可停止。
+    let remaining = width
+    for (const [n, samples] of oldPlan.rowSamples) {
+      if (n === lineNo) continue
+      remaining = Math.max(remaining, samples[col]!)
+      if (remaining === max) break
     }
-  }
-  if (tableGridTemplate(merged, metrics ? { readability: metrics } : undefined) !==
-      (oldPlan.baselineTemplate ?? oldPlan.template)) return null
-
-  const gridPlans = new Map(value.gridPlans).set(table.from, {
-    ...oldPlan,
-    rowSamples: new Map(oldPlan.rowSamples).set(lineNo, freshRow),
+    return remaining
   })
+  return {
+    line, tableFrom: table.from, previous: oldPlan,
+    plan: {
+      ...oldPlan,
+      ...tableGridTracks(maxSamples, state.facet(tableMetricsFacet), gridOverrides.get(table.from) ?? null),
+      maxSamples,
+      rowSamples: freshRow.some((width, col) => width !== oldWidths[col])
+        ? new Map(oldPlan.rowSamples).set(lineNo, freshRow) : oldPlan.rowSamples,
+    },
+  }
+}
+
+/** #142/#372：IME 定稿也复用新行样本，但仅轻量轨道和当前轨道均未变时单行恢复。 */
+function settleTableCompositionRow(
+  value: LiveDecoState,
+  tr: Transaction,
+  update: EditedTableRowPlan,
+  gridOverrides: ReadonlyMap<number, TableGridOverride>,
+): LiveDecoState | null {
+  const { line, tableFrom, previous, plan } = update
+  if (plan.template !== previous.template ||
+      (plan.baselineTemplate ?? plan.template) !== (previous.baselineTemplate ?? previous.template)) return null
+
+  const state = tr.state
+  const doc = state.doc
+  const lineNo = line.number
+  const metrics = state.facet(tableMetricsFacet)
+  const gridPlans = new Map(value.gridPlans).set(tableFrom, plan)
   const decos = value.decos.update({
     filterFrom: line.from,
     filterTo: line.to,
@@ -2841,18 +2887,25 @@ export const liveDecorationsField = StateField.define<LiveDecoState>({
     const gridOverrides = mapGridOverrides(prevOverrides, changes, tree, doc, before.doc)
     const oldEnds = mapHtmlEnds(before.htmlEnds, changes)
     const htmlChanges = htmlBoundaryRebuildRanges(before.rawTree, raw, oldEnds, htmlEnds, changes)
-    if (!tr.docChanged && base && htmlChanges.length === 0) {
-      const fast = settleTableCompositionRow(value, tr, base, changed, gridOverrides)
+    const rowPlan = (!base || !tr.docChanged) && htmlChanges.length === 0 && sameRange(before.fm, fm)
+      ? planEditedTableRow(value, tr, before, tree, changes, changed, gridOverrides) : null
+    if (!tr.docChanged && base && rowPlan) {
+      const fast = settleTableCompositionRow(value, tr, rowPlan, gridOverrides)
       if (fast) return fast
     }
     // 定稿慢路径和正文变更共用重建。旧表范围先经净变更映射再取行号，
     // 即使候选删行、表头移位或 Table 消失，也不使用冻结计划里的旧行号。
     const selected = tr.selection !== undefined || base ? selectionSpans(tr, value.tree, tree) : []
-    const spans = [...planRebuildSpans(before, { doc, tree, rawTree: raw, htmlEnds, fm }, changes, changed, fmTouched, selected, htmlChanges),
+    const editedRow = base ? null : rowPlan
+    const stableTableFrom = editedRow && editedRow.previous.template === editedRow.plan.template
+      ? editedRow.tableFrom : undefined
+    const spans = [...planRebuildSpans(before, { doc, tree, rawTree: raw, htmlEnds, fm }, changes, changed, fmTouched, selected, htmlChanges,
+      stableTableFrom),
       ...regionSpans(tr, doc), ...hitRevealSpans(tr, doc)]
     // #140：头区有净变更才重析成型模型，候选期间仍沿用旧模型。
     const fmModel = fmTouched ? frontmatterModelOf(doc, fm) : value.fmModel
     const gridPlans = new Map<number, TableGridPlan | null>()
+    if (editedRow) gridPlans.set(editedRow.tableFrom, editedRow.plan)
     // 优化登记随变更映射键（表格身份迁移），随新值返回——增量路径的局部
     // gridPlans 不含未重建表，plan miss 重算经登记沿用优化轨道串（I-1/I-2）
     let decos = value.decos.map(tr.changes)

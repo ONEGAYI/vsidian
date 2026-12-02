@@ -194,6 +194,21 @@ try {
   await page.waitForTimeout(150)
   assert.equal(await collapsedCount(), 0, '#190 Live 点击复制钮不得触发折叠')
 
+  // Live 块内键入：标题无需因代码正文变化而重挂，复制仍取当前文档。
+  const semicolon = DOC.indexOf(';', DOC.indexOf('const a = 1;'))
+  await page.evaluate((offset) => window.locateCode(offset), semicolon)
+  await smallHeader.evaluate((el) => { window.headerBeforeCodeEdit = el })
+  await page.keyboard.insertText('1')
+  await page.waitForFunction(() => window.codePaint('.cm-line .tok-number', '11')?.visible === true)
+  await smallHeader.hover()
+  await smallHeader.locator('button.vsidian-code-card-copy').click()
+  assert.equal(await page.evaluate(() => window.readCodeCopy()), 'const a = 11;\nlet b = 2;',
+    'Live 复制必须取键入后的代码体')
+  assert.ok(await smallHeader.evaluate((el) => el === window.headerBeforeCodeEdit),
+    '行内编辑不应重新挂载语言标签和按钮')
+  await page.keyboard.press('Backspace')
+  await page.waitForFunction((text) => window.controller.getView().state.doc.toString() === text, DOC)
+
   // (e-live) A87 三轮（2026-11-01）：光标在卡内点击折叠 → 收起真实呈现
   // （editing 判定不再压住收起形态）+ 光标旁落块外（与 calloutFold 折叠
   // 旁落一致）

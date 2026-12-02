@@ -274,8 +274,8 @@ describe('按需控件换包后就地重刷（#101 第三部分契约）', () =>
       c.mount(parent)
       c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
       host.append(
-        new CodeCardHeaderWidget('ts', 'ts', true, 'const x = 1', false).toDOM(),
-        new CodeCardHeaderWidget('ts', 'ts', true, 'const x = 1', true).toDOM(),
+        new CodeCardHeaderWidget('ts', 'ts', true).toDOM(),
+        new CodeCardHeaderWidget('ts', 'ts', true, true).toDOM(),
         new FmCardHeaderWidget(false).toDOM(),
         new FmCardHeaderWidget(true).toDOM(),
         buildGraphicChrome({ onEdit: () => {}, onPopup: () => {} }),

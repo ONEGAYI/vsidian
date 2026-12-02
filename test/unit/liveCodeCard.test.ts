@@ -10,7 +10,7 @@ import { zhCn } from '../../src/shared/locales/zh-cn'
 
 // #94 起文案经 t() 取词：装配生产中文包，断言与字典同源
 installLocale('zh-cn', zhCn)
-import { Compartment, EditorSelection, EditorState, Text } from '@codemirror/state'
+import { Compartment, EditorSelection, EditorState, RangeSet, Text, type RangeValue } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { TreeCursor } from '@lezer/common'
 import MarkdownIt from 'markdown-it'
@@ -22,6 +22,7 @@ import {
   buildCodeCardDecorations,
   buildCopyButton,
   codeCardConfigFacet,
+  codeCardCopyRequest,
   codeCardDecorations,
   codeCardFoldField,
   codeCardFoldToggle,
@@ -31,6 +32,8 @@ import {
 } from '../../src/webview/liveCodeCard'
 import { liveDecorationsField } from '../../src/webview/liveDecorations'
 import { mermaidFencesField } from '../../src/webview/liveMermaid'
+import { findStateField, setFindMatches } from '../../src/webview/findSession'
+import { hitRevealField } from '../../src/webview/hitReveal'
 import { migrateSelectionForCodeCardFold } from '../../src/webview/codeCardState'
 import { resolveCodeLanguage, codeInfoFirstWord } from '../../src/shared/codeLangs'
 import { READY_CODE_LANGUAGE_FIXTURES } from '../fixtures/readyCodeLanguages'
@@ -336,6 +339,121 @@ describe('卡片装饰：增量一致性', () => {
     return EditorState.create({ doc: text, extensions: base, selection: EditorSelection.single(anchor) })
   }
 
+  it('长围栏在块外落光标或块内移动时，不重建未变的整块装饰', () => {
+    const body = Array.from({ length: 600 }, (_, i) => `代码行 ${i}`).join('\n')
+    const text = `正文段落\n\n\`\`\`text\n${body}\n\`\`\`\n\n另一段正文`
+    const outside = makeState(text, 0)
+    const outro = text.indexOf('另一段正文')
+    expect(outside.update({ selection: { anchor: outro } }).state.field(codeCardDecorations))
+      .toBe(outside.field(codeCardDecorations))
+
+    const firstCode = text.indexOf('代码行 0')
+    const inside = outside.update({ selection: { anchor: firstCode } }).state
+    expect(itemsOf(inside.field(codeCardDecorations)).filter(i => i.hide)).toHaveLength(0)
+    expect(inside.update({ selection: { anchor: firstCode + 3 } }).state.field(codeCardDecorations))
+      .toBe(inside.field(codeCardDecorations))
+  })
+
+  it('查找命中不变时，正文落光标不扫描与围栏无关的命中', () => {
+    const text = '前面的正文\n\n~~~text\n代码体\n~~~\n\n外部 needle'
+    const state = EditorState.create({ doc: text, extensions: [
+      findStateField, hitRevealField, liveDecorationsField, mermaidFencesField, codeCardDecorations,
+      codeCardConfigFacet.of({ card: true, lineNumbers: true, copyButton: true, highlight: true }),
+    ] })
+    const from = text.indexOf('needle')
+    const readFrom = vi.fn(() => from)
+    const hit = { get from() { return readFrom() }, to: from + 'needle'.length }
+    const before = state.update({ effects: setFindMatches.of({ matches: [hit], index: 0 }) }).state
+    const beforeDecos = before.field(codeCardDecorations)
+    readFrom.mockClear()
+
+    const after = before.update({ selection: { anchor: 1 } }).state
+    expect(after.field(codeCardDecorations)).toBe(beforeDecos)
+    expect(readFrom).not.toHaveBeenCalled()
+  })
+
+  it('在正文与短围栏间落光标、编辑短围栏时，不逐行重建无关长块', () => {
+    const rows = Array.from({ length: 600 }, (_, i) => `远处的代码 ${i}`)
+    const prefix = ['正文段落', '', '~~~js', 'const n = 1', '~~~', '', '~~~text']
+    const text = [...prefix, ...rows, '~~~', '', '尾部正文'].join('\n')
+    const shortStart = text.indexOf('~~~js')
+    const shortClose = text.indexOf('\n~~~\n') + 1
+    const longStart = text.indexOf('~~~text')
+    const longClose = text.lastIndexOf('~~~')
+    const shortCaret = text.indexOf('const n') + 'const n = '.length
+    let state = makeState(text, 0)
+    const readLine = vi.spyOn(Text.prototype, 'line')
+    const expectUnrelatedRowsUntouched = () => {
+      expect(readLine.mock.calls.filter(([n]) => n > prefix.length && n <= prefix.length + rows.length)).toHaveLength(0)
+      readLine.mockClear()
+    }
+    const hiddenStarts = () => itemsOf(state.field(codeCardDecorations)).filter(i => i.hide).map(i => i.from)
+    try {
+      state = state.update({ selection: { anchor: shortCaret } }).state
+      expect(hiddenStarts()).toEqual([longStart, longClose])
+      expectUnrelatedRowsUntouched()
+
+      state = state.update({ changes: { from: shortCaret, to: shortCaret + 1, insert: '9' } }).state
+      expect(itemsOf(state.field(codeCardDecorations)).some(i => i.cls?.includes('tok-number') &&
+        state.doc.sliceString(i.from, i.to) === '9')).toBe(true)
+      expectUnrelatedRowsUntouched()
+
+      state = state.update({ selection: { anchor: 1 } }).state
+      expect(hiddenStarts()).toEqual([shortStart, shortClose, longStart, longClose])
+      expectUnrelatedRowsUntouched()
+    } finally {
+      readLine.mockRestore()
+    }
+  })
+
+  it('一次选中多个围栏时，合并装饰更新并保留选区外的围栏', () => {
+    const near = '正文\n\n' + Array.from({ length: 24 }, (_, i) => `~~~text\n代码 ${i}\n~~~\n\n`).join('')
+    const text = near + '~~~text\n未选中的末尾围栏\n~~~\n\n正文'
+    const state = makeState(text, 0)
+    const cardSets = new Set<unknown>([state.field(codeCardDecorations)])
+    const originalUpdate = RangeSet.prototype.update
+    let updates = 0
+    const spy = vi.spyOn(RangeSet.prototype, 'update').mockImplementation(function (this: RangeSet<RangeValue>, spec) {
+      const next = originalUpdate.call(this, spec)
+      if (cardSets.has(this)) {
+        updates++
+        cardSets.add(next)
+      }
+      return next
+    })
+    try {
+      const selected = state.update({ selection: EditorSelection.range(0, near.length - 1) }).state
+      const items = itemsOf(selected.field(codeCardDecorations))
+      expect(items.filter(i => i.hide).map(i => i.from)).toEqual([near.length, text.lastIndexOf('~~~')])
+      expect(items.some(i => i.cls === CODE_CARD_CLASS_NAMES.selection)).toBe(true)
+      expect(updates).toBeLessThanOrEqual(1)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('正文插行和纯文本块内单行增删后，行号、边框与围栏显隐等于重新打开', () => {
+    let state = makeState('一段正文\n\n```text\n甲\n乙\n```\n\n尾部正文', 0)
+    const checkFresh = () => {
+      const fresh = makeState(state.doc.toString(), state.selection.main.head)
+      expect(itemsOf(state.field(codeCardDecorations))).toEqual(itemsOf(fresh.field(codeCardDecorations)))
+    }
+    state = state.update({ changes: { from: 1, insert: '\n新增正文' } }).state
+    checkFresh()
+
+    const codeFrom = state.doc.toString().indexOf('甲')
+    state = state.update({ selection: { anchor: codeFrom } }).state
+    state = state.update({ changes: { from: codeFrom, insert: '前缀' }, selection: { anchor: codeFrom + 2 } }).state
+    checkFresh()
+    state = state.update({ changes: { from: codeFrom, to: codeFrom + 3 }, selection: { anchor: codeFrom } }).state
+    checkFresh()
+
+    // 换行改变行号序列，不能沿用旧的行锚点。
+    state = state.update({ changes: { from: codeFrom, insert: '新行\n' } }).state
+    expect(itemsOf(state.field(codeCardDecorations)).flatMap(i => i.ln?.value ?? [])).toEqual([1, 2, 3])
+    checkFresh()
+  })
+
   it('块内编辑后字段值 == 全量重建（增量 == 全量对拍）', () => {
     let state = makeState(DOC, 0)
     const inside = lineOf(DOC, 4).from + 4
@@ -411,10 +529,24 @@ describe('卡内行号（#80）', () => {
 })
 
 describe('复制按钮（#81）', () => {
-  it('呈现态：头部携带复制按钮与代码体原文', () => {
-    const w = decos(DOC, 0).find((i) => i.widget)!.widget!
-    expect(w.copy).toBe(true)
-    expect(w.code).toBe('let a = 1\n\nconst b = 2')
+  it('呈现态点击复制只发代码体原文，保留空行', () => {
+    const copy = vi.fn()
+    const view = new EditorView({ doc: DOC, extensions: [
+      liveDecorationsField, mermaidFencesField, codeCardDecorations,
+      codeCardConfigFacet.of({ card: true, lineNumbers: true, copyButton: true, highlight: true }),
+      EditorView.updateListener.of(update => {
+        for (const tr of update.transactions) {
+          for (const effect of tr.effects) if (effect.is(codeCardCopyRequest)) copy(effect.value)
+        }
+      }),
+    ] })
+    try {
+      view.dom.querySelector<HTMLButtonElement>(`.${CODE_CARD_CLASS_NAMES.copy}`)!.click()
+      expect(copy).toHaveBeenCalledExactlyOnceWith('let a = 1\n\nconst b = 2')
+      expect(view.state.doc.toString()).toBe(DOC)
+    } finally {
+      view.destroy()
+    }
   })
 
   it('编辑态（光标在块内）：按钮同样发射（渲染型围栏只有编辑态卡片，复制不能有死角）', () => {
@@ -709,8 +841,8 @@ describe('折叠（#82）', () => {
   })
 
   it('折叠 chevron：toDOM 常驻按钮、收起态类与 aria', () => {
-    const expanded = new CodeCardHeaderWidget('JavaScript', 'javascript', false, 'let a')
-    const collapsed = new CodeCardHeaderWidget('JavaScript', 'javascript', false, 'let a', true)
+    const expanded = new CodeCardHeaderWidget('JavaScript', 'javascript', false)
+    const collapsed = new CodeCardHeaderWidget('JavaScript', 'javascript', false, true)
     expect(expanded.eq(collapsed)).toBe(false)
     const dom = collapsed.toDOM()
     const chevron = dom.querySelector(`button.${CODE_CARD_CLASS_NAMES.fold}`)!
@@ -1005,10 +1137,25 @@ describe('Markdown 围栏语义缩进', () => {
   it('按开围栏缩进解析标题与 Tab，并把着色和复制保留在原文坐标', () => {
     const raw = '    # Heading after spaces\n\t## Heading after tab\n\n      # Literal code'
     const source = ['正文', '', '  ```md', raw, '  ```'].join('\n')
-    const found = decos(source, 0)
-    const headings = bareMarkdownPaint(source, '[class*="tok-md-heading-"]')
-    expect(headings).toEqual(['Heading after spaces', 'Heading after tab'])
-    expect(found.find((item) => item.widget)?.widget?.code).toBe(raw)
+    const copy = vi.fn()
+    const view = new EditorView({ doc: source, parent: document.body, extensions: [
+      liveDecorationsField, mermaidFencesField, liveCodeCard,
+      codeCardConfigFacet.of({ card: true, lineNumbers: true, copyButton: true, highlight: true }),
+      EditorView.updateListener.of(update => {
+        for (const tr of update.transactions) {
+          for (const effect of tr.effects) if (effect.is(codeCardCopyRequest)) copy(effect.value)
+        }
+      }),
+    ] })
+    try {
+      const headings = [...view.contentDOM.querySelectorAll('[class*="tok-md-heading-"]')]
+        .map(el => el.textContent!.trim())
+      expect(headings).toEqual(['Heading after spaces', 'Heading after tab'])
+      view.dom.querySelector<HTMLButtonElement>(`.${CODE_CARD_CLASS_NAMES.copy}`)!.click()
+      expect(copy).toHaveBeenCalledExactlyOnceWith(raw)
+    } finally {
+      view.destroy()
+    }
   })
 
   it.each([
@@ -1078,37 +1225,37 @@ describe('Markdown 围栏语义缩进', () => {
 
 describe('头部装饰缓存有界（LRU，照 mermaidWidgetDeco 形态）', () => {
   it('同 key 复用装饰实例（RangeSet.eq 前提）', () => {
-    const a = headerDeco('JavaScript', 'javascript', true, 'let a', false)
-    expect(headerDeco('JavaScript', 'javascript', true, 'let a', false)).toBe(a)
+    const a = headerDeco('JavaScript', 'javascript', true, false)
+    expect(headerDeco('JavaScript', 'javascript', true, false)).toBe(a)
   })
 
   it('缓存条目 ≤ CODE_HEADER_DECO_CACHE_LIMIT：超出后最旧被逐出', () => {
-    const first = headerDeco('JavaScript', 'javascript', true, 'evict-first', false)
-    // 插入远超上限的不同 code（块内击键即新增 key 的场景）
+    const first = headerDeco('evict-first', null, true, false)
+    // 未识别语言的 info string 可任意变化。
     for (let i = 0; i < CODE_HEADER_DECO_CACHE_LIMIT + 8; i++) {
-      headerDeco('JavaScript', 'javascript', true, `evict-${i}`, false)
+      headerDeco(`evict-${i}`, null, true, false)
     }
     expect(codeHeaderDecoCacheSize()).toBeLessThanOrEqual(CODE_HEADER_DECO_CACHE_LIMIT)
     // 最旧条目被逐出：重建产出新实例（ Decoration.widget 每次新建对象）
-    expect(headerDeco('JavaScript', 'javascript', true, 'evict-first', false)).not.toBe(first)
+    expect(headerDeco('evict-first', null, true, false)).not.toBe(first)
     // 最近插入的仍在缓存（命中复用）
     const lastKey = `evict-${CODE_HEADER_DECO_CACHE_LIMIT + 7}`
-    const last = headerDeco('JavaScript', 'javascript', true, lastKey, false)
-    expect(headerDeco('JavaScript', 'javascript', true, lastKey, false)).toBe(last)
+    const last = headerDeco(lastKey, null, true, false)
+    expect(headerDeco(lastKey, null, true, false)).toBe(last)
   })
 
   it('命中刷新 LRU 位置：刚访问的条目不被后续插入逐出', () => {
-    const anchor = headerDeco('JavaScript', 'javascript', true, 'lru-anchor', false)
+    const anchor = headerDeco('lru-anchor', null, true, false)
     // 比 anchor 晚插入的键（FIFO 语义下 anchor 会先于它被逐出）
-    headerDeco('JavaScript', 'javascript', true, 'lru-after-anchor', false)
+    headerDeco('lru-after-anchor', null, true, false)
     // 命中 anchor → 移至最新端
-    expect(headerDeco('JavaScript', 'javascript', true, 'lru-anchor', false)).toBe(anchor)
+    expect(headerDeco('lru-anchor', null, true, false)).toBe(anchor)
     // 再插入 LIMIT-1 个新键：总逐出数 = 旧容量-1，FIFO 语义下 anchor 会先于
     // lru-after-anchor 被逐出；LRU 刷新后 anchor 是旧条目中最新的，得以保留
     for (let i = 0; i < CODE_HEADER_DECO_CACHE_LIMIT - 1; i++) {
-      headerDeco('JavaScript', 'javascript', true, `lru-fresh-${i}`, false)
+      headerDeco(`lru-fresh-${i}`, null, true, false)
     }
-    expect(headerDeco('JavaScript', 'javascript', true, 'lru-anchor', false)).toBe(anchor)
+    expect(headerDeco('lru-anchor', null, true, false)).toBe(anchor)
   })
 })
 
@@ -1134,11 +1281,12 @@ describe('复制按钮 ✓ 反馈（#81）', () => {
 })
 
 describe('头部 widget 形态', () => {
-  it('eq 按标签/语言/copy/code 比较；toDOM 产出头部结构与复制按钮', () => {
-    const w = new CodeCardHeaderWidget('JavaScript', 'javascript', true, 'let a')
-    expect(w.eq(new CodeCardHeaderWidget('JavaScript', 'javascript', true, 'let a'))).toBe(true)
-    expect(w.eq(new CodeCardHeaderWidget('JavaScript', 'javascript', false, 'let a'))).toBe(false)
-    expect(w.eq(new CodeCardHeaderWidget('JavaScript', 'javascript', true, 'other'))).toBe(false)
+  it('eq 按标签、语言、复制与折叠形态比较；toDOM 保持头部结构与复制按钮', () => {
+    const w = new CodeCardHeaderWidget('JavaScript', 'javascript', true)
+    expect(w.eq(new CodeCardHeaderWidget('JavaScript', 'javascript', true))).toBe(true)
+    expect(w.eq(new CodeCardHeaderWidget('JavaScript', 'javascript', false))).toBe(false)
+    expect(w.eq(new CodeCardHeaderWidget('JavaScript', 'javascript', true, true))).toBe(false)
+    expect(w.eq(new CodeCardHeaderWidget('Python', 'python', true))).toBe(false)
     const dom = w.toDOM()
     // 2026-10-30 偏移修复：widget 根是挂载层（块顶间距由其 padding 承担，
     // margin 折叠出行盒不进 CM6 高度记账），横带本体是挂载层直接子层
@@ -1154,7 +1302,7 @@ describe('头部 widget 形态', () => {
     expect(btn).not.toBeNull()
     expect(btn.getAttribute('aria-label')).toBe(zhCn['codeblock.copy'])
     // copy=false 时按钮不渲染
-    const noCopy = new CodeCardHeaderWidget('JavaScript', 'javascript', false, 'let a').toDOM()
+    const noCopy = new CodeCardHeaderWidget('JavaScript', 'javascript', false).toDOM()
     expect(noCopy.querySelector(`.${CODE_CARD_CLASS_NAMES.copy}`)).toBeNull()
   })
 
@@ -1176,7 +1324,7 @@ describe('头部 widget 形态', () => {
 
 describe('头部按钮区与热区（#190）', () => {
   it('按钮区顺序 [复制] [折叠]：折叠钮固定最右（收起/展开位置恒定，不挪鼠标可连续开合）', () => {
-    const dom = new CodeCardHeaderWidget('JavaScript', 'javascript', true, 'let a').toDOM()
+    const dom = new CodeCardHeaderWidget('JavaScript', 'javascript', true).toDOM()
     const actions = dom.querySelector(`.${CODE_CARD_CLASS_NAMES.headerActions}`)!
     const kids = [...actions.children]
     expect(kids[0]!.classList.contains(CODE_CARD_CLASS_NAMES.copy)).toBe(true)
@@ -1185,14 +1333,14 @@ describe('头部按钮区与热区（#190）', () => {
   })
 
   it('收起态（copy=false）仅渲染折叠钮且仍在最右', () => {
-    const dom = new CodeCardHeaderWidget('JavaScript', 'javascript', false, 'let a', true).toDOM()
+    const dom = new CodeCardHeaderWidget('JavaScript', 'javascript', false, true).toDOM()
     const actions = dom.querySelector(`.${CODE_CARD_CLASS_NAMES.headerActions}`)!
     expect(actions.children).toHaveLength(1)
     expect(actions.children[0]!.classList.contains(CODE_CARD_CLASS_NAMES.fold)).toBe(true)
   })
 
   it('头部热区：对 header 根 dispatch click 不抛错（折叠派发真实链路交浏览器测试）', () => {
-    const dom = new CodeCardHeaderWidget('JavaScript', 'javascript', true, 'let a').toDOM()
+    const dom = new CodeCardHeaderWidget('JavaScript', 'javascript', true).toDOM()
     expect(() => {
       dom.dispatchEvent(new MouseEvent('click', { bubbles: true }))
       dom.querySelector(`.${CODE_CARD_CLASS_NAMES.headerLabel}`)!
@@ -1201,7 +1349,7 @@ describe('头部按钮区与热区（#190）', () => {
   })
 
   it('按钮事件不冒泡到头部热区：click/mousedown 在按钮内被 stopPropagation（折叠仅由按钮自身触发一次）', () => {
-    const dom = new CodeCardHeaderWidget('JavaScript', 'javascript', true, 'let a').toDOM()
+    const dom = new CodeCardHeaderWidget('JavaScript', 'javascript', true).toDOM()
     const clicks = vi.fn()
     const mousedowns = vi.fn()
     dom.addEventListener('click', clicks)

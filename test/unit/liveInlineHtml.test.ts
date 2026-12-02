@@ -68,6 +68,26 @@ const NESTED_FROM = DOC.indexOf('<span style="color:red">a<b>bi</b>c</span>')
 const NESTED_TO = NESTED_FROM + '<span style="color:red">a<b>bi</b>c</span>'.length
 
 describe('Live 行内片段表（Lezer HTMLTag 派生）', () => {
+  it('移动光标复用片段索引，进出 HTML 时只切换显隐', () => {
+    const fragment = '<u>可编辑</u>'
+    const text = ['一段正文。', '', `另一段 ${fragment}。`, '', '| A | B |', '| --- | --- |',
+      ...Array.from({ length: 60 }, (_, i) => `| 数据 ${i} | 纯文本 |`)].join('\n')
+    const start = buildState(text, EditorSelection.single(0))
+    const spans = start.field(liveInlineHtmlSpansField)
+    expect(spans.map(span => span.source)).toEqual([fragment])
+    expect(start.field(liveInlineHtmlDecorations).size).toBe(1)
+
+    const inside = start.update({ selection: { anchor: text.indexOf('可编辑') } }).state
+    expect(inside.field(liveDecorationsField).tree).toBe(start.field(liveDecorationsField).tree)
+    expect(inside.field(liveInlineHtmlSpansField)).toBe(spans)
+    expect(inside.field(liveInlineHtmlDecorations).size).toBe(0)
+
+    const outside = inside.update({ selection: { anchor: 2 } }).state
+    expect(outside.field(liveInlineHtmlSpansField)).toBe(spans)
+    expect(outside.field(liveInlineHtmlDecorations).size).toBe(1)
+    expect(outside.doc).toBe(start.doc)
+  })
+
   it('成对片段进入表（from/to 为源文精确区间，含完整开闭标签）', () => {
     const spans = buildState(DOC, EditorSelection.single(0)).field(liveInlineHtmlSpansField)
     const red = spans.find((s) => s.from === RED_FROM)
