@@ -100,6 +100,18 @@ Object.assign(window, {
   setT6Mode(mode: 'live' | 'reading') {
     controller.handleHostMessage({ kind: 'view.mode.set', mode })
   },
+  t6SourcePoint(pos: number) {
+    const caret = controller.getView()!.coordsAtPos(pos)
+    return caret && { x: caret.left, y: (caret.top + caret.bottom) / 2 }
+  },
+  selectT6Source(from: number, to: number) {
+    controller.getView()!.dispatch({ selection: { anchor: from, head: to } })
+  },
+  readT6Source() {
+    const view = controller.getView()!
+    const { from, to, empty } = view.state.selection.main
+    return { doc: view.state.doc.toString(), from, to, empty, focused: view.hasFocus }
+  },
   sentT6(): WebviewToHost[] {
     return [...sent]
   },

@@ -20,6 +20,7 @@ import type { InlineContext, MarkdownParser } from '@lezer/markdown'
 import type { Input, SyntaxNode, Tree } from '@lezer/common'
 import { scanMathInLine, type MathLinkLabel, type MathLinkRanges, type QuoteMarkAt } from './math'
 import { normalizeReferenceLabel } from './wikilink'
+import { isStandaloneHtmlClosingLine } from './htmlInline'
 
 /** 源文本区间（UTF-16 offset，end 不含）——与协议 SerChange 坐标同构 */
 export interface SourceRange {
@@ -67,6 +68,17 @@ export function highlightFlankOk(inner: string): boolean {
  */
 export const markdownTreeParser: MarkdownParser =
   (markdownLanguage.parser as MarkdownParser).configure({
+  parseBlock: [{
+    name: 'VsidianHtmlClosingLine',
+    before: 'HTMLBlock',
+    parse(cx, line) {
+      if (cx.parentType().name !== 'Document' || !isStandaloneHtmlClosingLine(line.text.slice(line.pos))) return false
+      const from = cx.lineStart + line.pos
+      cx.nextLine()
+      cx.addElement(cx.elt('HTMLBlock', from, cx.prevLineEnd()))
+      return true
+    },
+  }],
   defineNodes: [
     { name: 'Highlight' },
     { name: 'HighlightMark' },

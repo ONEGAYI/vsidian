@@ -10,9 +10,10 @@
 // - 间接装饰（ViewPlugin 纯数据输入）：视口内标题行强调与活动提示
 // - 未支持语法（脚注等）保留原文：无装饰即局部源码降级，不触发整篇重写
 // 依据：docs/adr/0005-viewport-rendering.md、docs/specs/mvp.md「MVP 性能契约」。
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { EditorSelection, EditorState, RangeSet, Text, type Transaction } from '@codemirror/state'
 import type { DecorationSet } from '@codemirror/view'
+import { markdownTreeParser } from '../../src/shared/markdownDoc'
 import {
   HEADING_CLASS_NAMES,
   LIVE_CLASS_NAMES,
@@ -823,6 +824,36 @@ describe('liveDecorationsField：增量维护与全量对拍', () => {
     state = state.update({ changes: { from: pos, insert: '字' } }).state
     expect(setsEqual(state, buildLivePreviewDecorations(state.doc, state.selection))).toBe(true)
     expect(getHeadingStats().lastUpdateScannedLines).toBe(1)
+  })
+
+  it('需要裁短 HTML 闭标签时，块外键入仍复用远端解析片段', () => {
+    const text = '前文正文\n\n<details><summary>展开</summary>\n\n正文\n\n<p>原生</p>\n</details>\n### 后文\n\n' +
+      '远端普通段落。\n\n'.repeat(350) + '## 远端标题'
+    const state = stateWithDoc(text)
+    const parse = vi.spyOn(Object.getPrototypeOf(markdownTreeParser) as typeof markdownTreeParser, 'parse')
+    try {
+      const edited = state.update({ changes: { from: 2, insert: '字' } }).state
+      const far = text.indexOf('## 远端标题') + 1
+      expect(parse.mock.calls.length).toBeGreaterThan(0)
+      for (const [, fragments] of parse.mock.calls) {
+        expect(fragments?.some(({ from, to }) => from <= far && to > far)).toBe(true)
+      }
+      expect(coveredTexts(edited.field(liveDecorationsField).decos, HEADING_CLASS_NAMES.line, edited.doc.toString()))
+        .toEqual(['### 后文', '## 远端标题'])
+    } finally {
+      parse.mockRestore()
+    }
+  })
+
+  it('远端开标签改变配对时同步增删闭标签之后的 Markdown 装饰', () => {
+    const text = `前文\n\n<details><summary>展开</summary>\n\n${'一段说明。\n\n'.repeat(80)}<p>原生</p>\n</details>\n### 后文`
+    let state = stateWithDoc(text)
+    const tag = text.indexOf('<details>') + 1
+    for (const insert of ['article', 'details']) {
+      state = state.update({ changes: { from: tag, to: tag + 7, insert } }).state
+      expect(coveredTexts(state.field(liveDecorationsField).decos, HEADING_CLASS_NAMES.line, state.doc.toString()))
+        .toEqual(insert === 'details' ? ['### 后文'] : [])
+    }
   })
 
   it('普通行改标题 / 标题改普通行：装饰增删且对拍一致', () => {

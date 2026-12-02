@@ -120,6 +120,60 @@ describe('Live HTML 块表（Lezer HTMLBlock 派生）', () => {
 })
 
 describe('Live HTML 片段替换装饰：显隐切换', () => {
+  it.each(['', ' <!-- 尾注 -->'])('闭标签后的相邻折叠区、原生块和 Markdown 标题各自呈现：%j', (tail) => {
+    const source = (name: string) => `<details><summary>${name}</summary>\n\n1. **${name}正文**\n\n</details>`
+    const text = `前文\n\n${source('甲')}${tail}\n${source('乙')}${tail}\n### 外部标题\n\n<hr>`
+    const items = buildDecos(text, EditorSelection.single(0))
+    expect(items.map(item => text.slice(item.from, item.to))).toEqual([source('甲') + tail, source('乙') + tail, '<hr>'])
+    const tree = buildState(text, EditorSelection.single(0)).field(liveDecorationsField).tree
+    expect(tree.topNode.getChild('ATXHeading3')?.from).toBe(text.indexOf('### 外部标题'))
+  })
+
+  it('闭标签所在的原生余块即使含前置 HTML，也不吞掉紧随的 Markdown 标题', () => {
+    const source = '<details><summary>展开</summary>\n\n1. 正文\n\n<p>原生段落</p>\n</details>'
+    const text = `前文\n\n${source}\n### 外部标题`
+    const state = buildState(text, EditorSelection.single(0))
+    expect(state.field(liveDecorationsField).tree.topNode.getChild('ATXHeading3')?.from).toBe(text.indexOf('### 外部标题'))
+    const [item] = buildDecos(text, EditorSelection.single(0))
+    expect(text.slice(item!.from, item!.to)).toBe(source)
+    expect(item!.widget.toDOM().querySelector('details p')?.textContent).toBe('原生段落')
+  })
+
+  it('闭标签同行的原生横线保留，下一行独立成 Markdown 标题', () => {
+    const source = '<details><summary>展开</summary>\n\n1. 正文\n\n</details><hr>'
+    const text = `前文\n\n${source}\n### 外部标题\n<hr>`
+    const state = buildState(text, EditorSelection.single(0))
+    expect(state.field(liveDecorationsField).tree.topNode.getChild('ATXHeading3')?.from).toBe(text.indexOf('### 外部标题'))
+    expect(buildDecos(text, EditorSelection.single(0)).map(item => text.slice(item.from, item.to))).toEqual([source, '<hr>'])
+  })
+
+  it('修改远处开标签使配对失效时，增量解析与重新打开同文一致', () => {
+    const text = `前文\n\n<details><summary>展开</summary>\n\n${'一段说明。\n\n'.repeat(80)}<p>原生</p>\n</details>\n### 后文`
+    const state = buildState(text, EditorSelection.single(0))
+    const start = text.indexOf('<details>')
+    const edited = state.update({ changes: { from: start + 1, to: start + 8, insert: 'article' } }).state
+    const reopened = buildState(edited.doc.toString(), EditorSelection.single(0))
+    expect(edited.field(liveDecorationsField).tree.toString()).toBe(reopened.field(liveDecorationsField).tree.toString())
+  })
+
+  it('跨空行的 details 作为一个含 Markdown 正文的片段进入源码', () => {
+    const source = '<details>\n<summary>标题</summary>\n\n1. **内容**\n\n</details>'
+    const text = `前文\n\n${source}\n后文`
+    const [item, ...others] = buildDecos(text, EditorSelection.single(0))
+    expect(others).toHaveLength(0)
+    expect(text.slice(item!.from, item!.to)).toBe(source)
+    expect(item!.widget.toDOM().querySelector('details ol strong')?.textContent).toBe('内容')
+    expect(buildDecos(text, EditorSelection.single(text.indexOf('内容')))).toHaveLength(0)
+  })
+
+  it.each(['[ref]: guide.md "说明"', '> [ref]:\n> guide.md\n> "说明"'])('配对容器解析文档级引用，任务锚点是全文坐标：%j', (definition) => {
+    const source = '<details><summary>展开</summary>\n\n- [ ] [读说明][ref]\n\n</details>'
+    const text = `前文 😀\n\n${source}\n\n${definition}`
+    const element = buildDecos(text, EditorSelection.single(0))[0]!.widget.toDOM()
+    expect(element.querySelector('details li a')?.getAttribute('href')).toBe('guide.md')
+    expect(element.querySelector('details li input')?.getAttribute('data-vsidian-src-start')).toBe(String(text.indexOf('[ ]')))
+  })
+
   it('光标在块外 → inline replace widget 覆盖精确区间', () => {
     const items = buildDecos(DOC, EditorSelection.single(0))
     expect(items[0]!.from).toBe(HTML_FROM)

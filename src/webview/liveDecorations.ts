@@ -58,6 +58,7 @@ import {
   type SourceRange,
 } from '../shared/markdownDoc'
 import { resolveTaskToggleAtMarker } from './taskToggle'
+import { changedHtmlBoundaries, pairedHtmlBoundaryPlan, type HtmlBlockSpan, type PairedHtmlParseSeed } from '../shared/htmlBlock'
 import { t } from '../shared/i18n'
 import { applyObsidianDomAlias } from '../shared/obsidianAlias'
 import { hitRevealContextOf, hitRevealField, hitRevealTouchesLine, type HitRevealContext } from './hitReveal'
@@ -1898,6 +1899,8 @@ function updateGridSegments(
 interface LiveRebuildDoc {
   doc: Text
   tree: Tree
+  rawTree: Tree
+  htmlEnds: ReadonlyMap<number, number>
   fm: SourceRange | null
 }
 
@@ -1909,7 +1912,9 @@ interface LiveCompositionBase extends LiveRebuildDoc {
 interface LiveDecoState {
   decos: DecorationSet
   tree: Tree
-  fragments: readonly TreeFragment[]
+  /** 原树的片段永不带 HTML 裁短；呈现树仅在相同边界下重用。 */
+  rawTree: Tree
+  htmlEnds: ReadonlyMap<number, number>
   fm: SourceRange | null
   /** #140 成型头区模型（降级 null）；仅 fmTouched 时重析，装饰与 widget 共读 */
   fmModel: FmTableModel | null
@@ -1922,8 +1927,37 @@ interface LiveDecoState {
   compositionBase: LiveCompositionBase | null
 }
 
-function parseTree(doc: Text, fragments?: readonly TreeFragment[]): Tree {
-  return markdownTreeParser.parse(docInput(doc), fragments)
+function parseTree(doc: Text, fm: SourceRange | null, fragments?: readonly TreeFragment[], htmlSeed?: PairedHtmlParseSeed) {
+  const input = docInput(doc)
+  const raw = markdownTreeParser.parse(input, fragments)
+  const { tree, ends } = pairedHtmlBoundaryPlan(markdownTreeParser, input, raw, fm?.end ?? 0, true, htmlSeed)
+  return { tree, raw, htmlEnds: ends }
+}
+
+function mapHtmlEnds(ends: ReadonlyMap<number, number>, changes: ChangeSet): ReadonlyMap<number, number> {
+  if (ends.size === 0) return ends
+  const mapped = new Map<number, number>()
+  for (const [from, to] of ends) {
+    const start = changes.mapPos(from, 1)
+    const end = changes.mapPos(to, -1)
+    if (end > start) mapped.set(start, end)
+  }
+  return mapped
+}
+
+/** 裁短变化可能在远离编辑点的闭标签处露出（或吞回）Markdown。重绘范围
+ * 覆盖旧、新原树中受影响的整个 HTML 块，不只裁短后的前缀。 */
+function htmlBoundaryRebuildRanges(
+  previous: Tree, raw: Tree, oldEnds: ReadonlyMap<number, number>, nextEnds: ReadonlyMap<number, number>,
+  changes: ChangeSet,
+): HtmlBlockSpan[] {
+  const inverse = changes.invertedDesc
+  return changedHtmlBoundaries(oldEnds, nextEnds).map(({ from, to }) => {
+    const old = previous.resolve(inverse.mapPos(from, 1), 1)
+    const next = raw.resolve(from, 1)
+    return { from, to: Math.max(to, old.name === 'HTMLBlock' ? changes.mapPos(old.to, 1) : to,
+      next.name === 'HTMLBlock' ? next.to : to) }
+  })
 }
 
 function frontmatterOf(doc: Text): SourceRange | null {
@@ -1949,8 +1983,8 @@ function headText(doc: Text): string {
 export function buildLivePreviewDecorations(doc: Text, selection: EditorSelection,
   region: TableRegion | null = null, hitReveal: HitRevealContext | null = null, fmFolded = false,
   containerRender = true, metrics: TableReadabilityInput | null = null, calloutWrapped = false): DecorationSet {
-  const tree = parseTree(doc)
   const fm = frontmatterOf(doc)
+  const { tree } = parseTree(doc, fm)
   stats.fullBuildLines = doc.lines
   return RangeSet.of(
     emitForRange(tree, doc, selection, fm, 1, doc.lines, new Map(), frontmatterModelOf(doc, fm), region, hitReveal, fmFolded,
@@ -2158,6 +2192,7 @@ function planRebuildSpans(
   changed: readonly ChangedRange4[],
   fmDirty: boolean,
   spans: LineSpan[],
+  htmlChanges: readonly HtmlBlockSpan[],
 ): LineSpan[] {
   const { doc: oldDoc, tree: oldTree, fm: oldFm } = before
   const { doc, tree: newTree, fm: newFm } = after
@@ -2187,6 +2222,7 @@ function planRebuildSpans(
       if (node.name === 'Table') pushSpan(node.from, node.to)
     })
   }
+  for (const { from, to } of htmlChanges) pushSpan(from, to)
   // callout 身份翻转扩展（#653/T02）：首行声明区间的编辑可翻转容器的
   // callout 身份，容器**全部行**的行类与 data-callout 随之变化——变更
   // 种子只覆盖声明行时其余行会残留旧类。比较受变更影响的 Blockquote 在
@@ -2616,7 +2652,8 @@ function buildLiveDecoState(
   prevOverrides: ReadonlyMap<number, TableGridOverride> = new Map(),
   remap?: { changes: ChangeSet; oldDoc: Text },
 ): LiveDecoState {
-  const tree = parseTree(state.doc)
+  const fm = frontmatterOf(state.doc)
+  const { tree, raw, htmlEnds } = parseTree(state.doc, fm)
   let gridOverrides = remap
     ? mapGridOverrides(prevOverrides, remap.changes, tree, state.doc, remap.oldDoc) : prevOverrides
   if (remap && !remap.changes.empty) {
@@ -2629,7 +2666,6 @@ function buildLiveDecoState(
     }
     gridOverrides = valid
   }
-  const fm = frontmatterOf(state.doc)
   const fmModel = frontmatterModelOf(state.doc, fm)
   stats.fullBuildLines = state.doc.lines
   const gridPlans = new Map<number, TableGridPlan | null>()
@@ -2641,7 +2677,8 @@ function buildLiveDecoState(
   return {
     decos,
     tree,
-    fragments: TreeFragment.addTree(tree),
+    rawTree: raw,
+    htmlEnds,
     fm,
     fmModel,
     gridPlans,
@@ -2756,9 +2793,13 @@ export const liveDecorationsField = StateField.define<LiveDecoState>({
 
     const doc = tr.state.doc
     const stepChanged = rebuildChangedRanges(tr.changes)
-    const tree = tr.docChanged ? parseTree(doc, TreeFragment.applyChanges(value.fragments, stepChanged)) : value.tree
-    const fragments = tr.docChanged ? TreeFragment.addTree(tree) : value.fragments
-    const before = base ?? { doc: tr.startState.doc, tree: value.tree, fm: value.fm }
+    const before: LiveRebuildDoc = base ?? {
+      doc: tr.startState.doc,
+      tree: value.tree,
+      rawTree: value.rawTree,
+      htmlEnds: value.htmlEnds,
+      fm: value.fm,
+    }
     const changes = base ? base.changes.compose(tr.changes) : tr.changes
     const changed = base ? rebuildChangedRanges(changes) : stepChanged
     const prevOverrides = base?.gridOverrides ?? value.gridOverrides
@@ -2768,6 +2809,17 @@ export const liveDecorationsField = StateField.define<LiveDecoState>({
     // 重析；fm 尚未识别时头部 8192 内的变更都要检测（构造头区场景）
     const fmTouched = changed.some((c) => c.fromA <= (before.fm ? before.fm.end : FM_SCAN_LIMIT))
     const fm = fmTouched ? frontmatterOf(doc) : before.fm
+    const parsed = tr.docChanged
+      ? parseTree(
+        doc,
+        fm,
+        TreeFragment.applyChanges(TreeFragment.addTree(value.rawTree), stepChanged),
+        value.htmlEnds.size > 0
+          ? { ends: mapHtmlEnds(value.htmlEnds, tr.changes), fragments: TreeFragment.applyChanges(TreeFragment.addTree(value.tree), stepChanged) }
+          : undefined,
+      )
+      : { tree: value.tree, raw: value.rawTree, htmlEnds: value.htmlEnds }
+    const { tree, raw, htmlEnds } = parsed
     if (tr.annotation(tableCompositionPreview)) {
       // 候选文字由 CM6 原生 DOM 管理；只平移网格装饰，避免解析暂态列数
       // 导致整表闪退源码。结束后正常事务或 settled 选区事务重新计算。
@@ -2776,7 +2828,8 @@ export const liveDecorationsField = StateField.define<LiveDecoState>({
         ...value,
         decos: value.decos.map(tr.changes),
         tree,
-        fragments,
+        rawTree: raw,
+        htmlEnds,
         fm,
         fmModel: value.fmModel,
         gridSegments: mapGridSegments(value.gridSegments, tr.changes),
@@ -2786,14 +2839,16 @@ export const liveDecorationsField = StateField.define<LiveDecoState>({
       }
     }
     const gridOverrides = mapGridOverrides(prevOverrides, changes, tree, doc, before.doc)
-    if (!tr.docChanged && base) {
+    const oldEnds = mapHtmlEnds(before.htmlEnds, changes)
+    const htmlChanges = htmlBoundaryRebuildRanges(before.rawTree, raw, oldEnds, htmlEnds, changes)
+    if (!tr.docChanged && base && htmlChanges.length === 0) {
       const fast = settleTableCompositionRow(value, tr, base, changed, gridOverrides)
       if (fast) return fast
     }
     // 定稿慢路径和正文变更共用重建。旧表范围先经净变更映射再取行号，
     // 即使候选删行、表头移位或 Table 消失，也不使用冻结计划里的旧行号。
     const selected = tr.selection !== undefined || base ? selectionSpans(tr, value.tree, tree) : []
-    const spans = [...planRebuildSpans(before, { doc, tree, fm }, changes, changed, fmTouched, selected),
+    const spans = [...planRebuildSpans(before, { doc, tree, rawTree: raw, htmlEnds, fm }, changes, changed, fmTouched, selected, htmlChanges),
       ...regionSpans(tr, doc), ...hitRevealSpans(tr, doc)]
     // #140：头区有净变更才重析成型模型，候选期间仍沿用旧模型。
     const fmModel = fmTouched ? frontmatterModelOf(doc, fm) : value.fmModel
@@ -2828,7 +2883,8 @@ export const liveDecorationsField = StateField.define<LiveDecoState>({
     return {
       decos,
       tree,
-      fragments,
+      rawTree: raw,
+      htmlEnds,
       fm,
       fmModel,
       gridPlans,

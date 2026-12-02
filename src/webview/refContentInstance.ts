@@ -67,7 +67,9 @@ function parsedBlocksFor(loaded: RefLoadedContent): { blocks: ReadingBlock[]; pa
   sharedParses++
   discardCached(loaded.fsPath)
   // UTF-16 字符与每块元数据的保守近似；显式限制已渲染 HTML 驻留量。
-  const bytes = 2 * (loaded.text.length + blocks.reduce((sum, block) => sum + block.html.length, 0)) + blocks.length * 128
+  const htmlChars = blocks.reduce((sum, block) => sum + block.html.length +
+    (block.htmlBody?.blocks.reduce((total, child) => total + child.html.length, 0) ?? 0), 0)
+  const bytes = 2 * (loaded.text.length + htmlChars) + blocks.length * 128
   if (bytes > CACHE_MAX_ENTRY_BYTES) {
     oversizeSkips++
     return { blocks, parsedNow: true, bytes }

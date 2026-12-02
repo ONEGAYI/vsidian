@@ -21,12 +21,17 @@ import { BlockWrapper, Decoration, EditorView, WidgetType, type DecorationSet } 
 import { ViewPlugin, ViewUpdate } from '@codemirror/view'
 import { inlineCompositionSelection, inlineSourceTouchesRange, liveDecorationsField, type InlineCompositionSelection } from './liveDecorations'
 import { hitIntersectsRange, hitRangesOf, hitRevealField, type HitRange } from './hitReveal'
-import { classifyHtmlDivBlock, htmlDivWrappersOf, isPureStyleHtmlBlock, topLevelHtmlBlockSpansOfTree, type HtmlBlockSpan, type HtmlDivBlock, type HtmlDivWrapper } from '../shared/htmlBlock'
+import { classifyHtmlDivBlock, htmlBlockTagReader, htmlDivWrappersOf, isPureStyleHtmlBlock, pairedHtmlBlocksOf, topLevelHtmlBlockSpansOfTree, type HtmlBlockSpan, type HtmlDivBlock, type HtmlDivWrapper } from '../shared/htmlBlock'
 import { htmlBlockRenderHtml } from './htmlSanitize'
+import { splitReadingFragment } from './readingBlocks'
+import { markNativeMarkdownBlock, populateReadingBlockContent } from './readingView'
+import { refreshNativeMarkdownPanes, VirtualReadingView, type NativeMarkdownPane } from './readingVirtualView'
 import { buildGraphicChrome, GRAPHIC_CHROME_CLASS_NAMES } from './graphicBlockChrome'
 import { DocumentStyleBinding, type DocStyleResourcePort } from './docStyleLoader'
 import { disposeHtmlResourcesOf, prepareHtmlResources } from './htmlResourceMount'
 import { liveImagesOfView } from './liveLinks'
+import { mountLiveHtmlEmbedBlock, unmountLiveHtmlEmbedBlock } from './liveEmbed'
+import { NATIVE_EMBED_SCOPE_ATTR } from '../shared/docStyle'
 import { t } from '../shared/i18n'
 import type { SyntaxNode, Tree } from '@lezer/common'
 
@@ -76,6 +81,7 @@ export const liveHtmlDecoCacheLimit = 64
 export interface LiveHtmlSpan extends HtmlBlockSpan {
   source: string
   div: HtmlDivBlock
+  tags: ReturnType<typeof htmlBlockTagReader>
 }
 
 /** 树窗口内顶层 HTMLBlock 扫描（表构建/增量重建共用） */
@@ -85,11 +91,11 @@ function scanHtmlSpans(
   if (!tree) return []
   const spans = topLevelHtmlBlockSpansOfTree(tree).filter((span) => span.to > from && span.from < to)
   if (spans.length === 0) return []
-  const known = previous && new Map(previous.map((span) => [span.source, span.div]))
+  const known = previous && new Map(previous.map((span) => [span.source, span]))
   return spans.map((span) => {
     const source = doc.sliceString(span.from, span.to)
-    const div = known?.get(source)
-    return { ...span, source, div: div === undefined ? classifyHtmlDivBlock(source) : div }
+    const prior = known?.get(source)
+    return prior ? { ...prior, ...span } : { ...span, source, div: classifyHtmlDivBlock(source), tags: htmlBlockTagReader(source) }
   })
 }
 
@@ -237,20 +243,69 @@ export const liveHtmlSpansField = StateField.define<readonly LiveHtmlSpan[]>({
   },
 })
 
-function divWrappersIn(state: EditorState): ReadonlyMap<number, HtmlDivWrapper> {
-  const from = state.field(liveDecorationsField, false)?.fm?.end ?? 0
-  return htmlDivWrappersOf(state.field(liveHtmlSpansField).filter((span) => span.from >= from))
+type LiveHtmlRenderSpan = HtmlBlockSpan & {
+  source: string
+  paired?: true
+  referenceSource?: string
+  styleSources?: readonly HtmlBlockSpan[]
 }
 
-const liveHtmlDivs = StateField.define<ReadonlyMap<number, HtmlDivWrapper>>({
-  create: divWrappersIn,
+function referenceSourceOf(state: EditorState, from: number): string {
+  const definitions: string[] = []
+  const seen = new Set<number>()
+  state.field(liveDecorationsField, false)?.tree.iterate({ enter(node) {
+    if (node.to <= from) return false
+    if (node.name === 'LinkReference') {
+      // 保留定义所在的完整 Markdown 容器。截取 LinkReference 本身会丢掉
+      // 首行的列表/引用前缀，却保留续行前缀，导致跨行定义重解析失败。
+      let owner = node.node
+      while (owner.parent && owner.parent.name !== 'Document') owner = owner.parent
+      if (owner.from >= from && !seen.has(owner.from)) {
+        definitions.push(state.doc.sliceString(owner.from, owner.to))
+        seen.add(owner.from)
+      }
+      return false
+    }
+  } })
+  return definitions.join('\n\n')
+}
+
+function htmlPresentationOf(state: EditorState) {
+  const from = state.field(liveDecorationsField, false)?.fm?.end ?? 0
+  const chunks = state.field(liveHtmlSpansField).filter((span) => span.from >= from)
+  const pairs = pairedHtmlBlocksOf(chunks)
+  const spans: LiveHtmlRenderSpan[] = []
+  let referenceSource: string | undefined
+  let index = 0
+  for (const pair of pairs) {
+    while (chunks[index] && chunks[index]!.from < pair.from) spans.push(chunks[index++]!)
+    const source = state.doc.sliceString(pair.from, pair.to)
+    const styleSources: HtmlBlockSpan[] = []
+    while (chunks[index] && chunks[index]!.from < pair.to) {
+      const chunk = chunks[index++]!
+      if (isPureStyleHtmlBlock(chunk.source)) {
+        styleSources.push({ from: state.doc.lineAt(chunk.from).from, to: state.doc.lineAt(chunk.to).to })
+      }
+    }
+    spans.push({ from: pair.from, to: pair.to, source, paired: true,
+      referenceSource: source.includes('[') ? (referenceSource ??= referenceSourceOf(state, from)) : undefined,
+      styleSources })
+  }
+  spans.push(...chunks.slice(index))
+  const looseStarts = new Set(spans.filter(span => !span.paired).map(span => span.from))
+  const divs = htmlDivWrappersOf(chunks)
+  return { spans, divs: new Map([...divs].filter(([, pair]) => looseStarts.has(pair.open) && looseStarts.has(pair.close))) }
+}
+
+const liveHtmlPresentation = StateField.define<ReturnType<typeof htmlPresentationOf>>({
+  create: htmlPresentationOf,
   update(value, tr) {
     return tr.startState.field(liveHtmlSpansField) === tr.state.field(liveHtmlSpansField)
-      ? value : divWrappersIn(tr.state)
+      ? value : htmlPresentationOf(tr.state)
   },
   provide: (field) => EditorView.blockWrappers.compute([field, 'doc'], (state) => {
     const ranges: Array<Range<BlockWrapper>> = []
-    for (const [pos, wrapper] of state.field(field)) {
+    for (const [pos, wrapper] of state.field(field).divs) {
       if (pos === wrapper.open && wrapper.align !== undefined) {
         ranges.push(BlockWrapper.create({ tagName: 'div', attributes: { align: wrapper.align } }).range(
           state.doc.lineAt(pos).to + 1,
@@ -309,7 +364,7 @@ export function liveHtmlResourceSourceOf(state: import('@codemirror/state').Edit
  */
 export function buildLiveHtmlDecorationRanges(
   selection: import('@codemirror/state').EditorSelection,
-  spans: readonly LiveHtmlSpan[],
+  spans: readonly LiveHtmlRenderSpan[],
   fm: { end: number } | null,
   docScope: string | null,
   hits: readonly HitRange[] = [],
@@ -317,6 +372,8 @@ export function buildLiveHtmlDecorationRanges(
   composition?: InlineCompositionSelection | null,
 ): Array<Range<Decoration>> {
   const out: Array<Range<Decoration>> = []
+  const touched = (from: number, to: number): boolean =>
+    inlineSourceTouchesRange(selection, from, to, composition) || hitIntersectsRange(hits, from, to)
   for (const span of spans) {
     if (fm && span.from < fm.end) {
       continue
@@ -324,11 +381,22 @@ export function buildLiveHtmlDecorationRanges(
     if (isPureStyleHtmlBlock(span.source)) {
       continue // Q6A：纯 style 块源码常显，不占位
     }
-    const touched = inlineSourceTouchesRange(selection, span.from, span.to, composition) ||
-      hitIntersectsRange(hits, span.from, span.to)
-    if (!touched) {
-      const deco = divs?.has(span.from) ? hideHtmlDivTag : liveHtmlWidgetDeco(span.source, span.from, span.to, docScope)
-      out.push(deco.range(span.from, span.to))
+    // 纯样式块留在原编辑器，不另建编辑实例。预览只挂到第一个替换区，
+    // 其他替换区折去原生源码，留下每个 style 的原行和真实编辑坐标。
+    const parts: HtmlBlockSpan[] = []
+    let from = span.from
+    for (const style of span.styleSources ?? []) {
+      if (style.from - 1 > from) parts.push({ from, to: style.from - 1 })
+      from = style.to
+    }
+    if (span.to > from) parts.push({ from, to: span.to })
+    // 后续替换会吃掉紧挨 style 的换行；style 行尾光标仍属于该源文。
+    if (!parts.some((part, i) => touched(part.from + (i > 0 ? 1 : 0), part.to))) {
+      const deco = divs?.has(span.from) ? hideHtmlDivTag
+        : liveHtmlWidgetDeco(span.source, span.from, span.to, docScope, span.paired, span.referenceSource)
+      for (const [i, part] of parts.entries()) {
+        out.push((i === 0 ? deco : hideHtmlDivTag).range(part.from, part.to))
+      }
     }
   }
   return out
@@ -349,7 +417,7 @@ export function buildLiveHtmlDecorationRanges(
  * - #572（T07）iframe 命中区接管：shield 盖帧（帧事件不冒泡到父文档——
  *   外层命中机制，见 LIVE_HTML_FRAME_CLASS_NAMES 头注释）。
  */
-export function prepareHtmlWidgetContent(
+function prepareHtmlWidgetResources(
   content: HTMLElement,
   view: import('@codemirror/view').EditorView | undefined,
 ): void {
@@ -371,12 +439,69 @@ export function prepareHtmlWidgetContent(
   // LIVE_HTML_FRAME_CLASS_NAMES 头注释）；mousedown 冒泡到 CM6 拦截器
   // → 选中完整源码（与内容点击同一执行体）
   shieldLiveIframes(content)
+}
+
+export function prepareHtmlWidgetContent(content: HTMLElement, view: EditorView | undefined): void {
+  prepareHtmlWidgetResources(content, view)
   content.addEventListener('click', (event) => {
     const target = event.target
     if (target instanceof Element && target.closest('a[href]') !== null) {
+      const embed = target.closest(`[${NATIVE_EMBED_SCOPE_ATTR}]`)
+      if (embed && content.contains(embed)) return
       event.preventDefault() // 不意外跳转（规格「Live 的状态与选区」红线）
     }
   })
+}
+
+const nativeMarkdownDisposers = new WeakMap<HTMLElement, () => void>()
+
+function attachLiveMarkdownPanes(
+  content: HTMLElement, panes: NativeMarkdownPane[], source: string, from: number, view: EditorView,
+): void {
+  const refresh = (): void => {
+    if (!nativeMarkdownDisposers.has(content)) return
+    refreshNativeMarkdownPanes(panes, (pane) => {
+      const reading = new VirtualReadingView(pane.host, {
+        scrollEl: view.scrollDOM,
+        onLayoutChanged: () => view.requestMeasure(),
+        onBlockMounted: (el) => {
+          offsetReadingAnchors(el, from)
+          prepareHtmlWidgetResources(el, view)
+          markNativeMarkdownBlock(el)
+          mountLiveHtmlEmbedBlock(el, view)
+        },
+        onBlockUnmounted: (el) => {
+          unmountLiveHtmlEmbedBlock(el)
+          disposeHtmlResourcesOf(el)
+        },
+      })
+      reading.setDocument(source, { blocks: pane.blocks, parsedNow: false })
+      return reading
+    })
+    view.requestMeasure()
+  }
+  const scroll = (): void => {
+    for (const pane of panes) pane.view?.handleScroll()
+  }
+  content.addEventListener('toggle', refresh, true)
+  view.scrollDOM.addEventListener('scroll', scroll, { passive: true })
+  nativeMarkdownDisposers.set(content, () => {
+    nativeMarkdownDisposers.delete(content)
+    content.removeEventListener('toggle', refresh, true)
+    view.scrollDOM.removeEventListener('scroll', scroll)
+    for (const pane of panes) pane.view?.dispose()
+  })
+  // CM6 attaches the widget after toDOM returns; local scroll geometry is then available.
+  queueMicrotask(refresh)
+}
+
+function offsetReadingAnchors(root: HTMLElement, from: number): void {
+  for (const attr of ['data-vsidian-src-start', 'data-vsidian-src-end']) {
+    for (const node of [root, ...root.querySelectorAll(`[${attr}]`)]) {
+      const pos = node.getAttribute(attr)
+      if (pos !== null) node.setAttribute(attr, String(Number(pos) + from))
+    }
+  }
 }
 
 /**
@@ -393,13 +518,16 @@ export class LiveHtmlWidget extends WidgetType {
     readonly from: number,
     readonly to: number,
     readonly docScope: string | null,
+    readonly paired = false,
+    readonly referenceSource = '',
   ) {
     super()
   }
 
   eq(other: LiveHtmlWidget): boolean {
     return other.source === this.source && other.from === this.from &&
-      other.to === this.to && other.docScope === this.docScope
+      other.to === this.to && other.docScope === this.docScope && other.paired === this.paired &&
+      other.referenceSource === this.referenceSource
   }
 
   get lineBreaks(): number {
@@ -416,7 +544,20 @@ export class LiveHtmlWidget extends WidgetType {
     if (this.docScope !== null) {
       content.dataset['vsidianDocScope'] = this.docScope
     }
-    content.innerHTML = htmlBlockRenderHtml(this.source)
+    if (this.paired) content.dataset['vsidianHtmlPaired'] = ''
+    const pairedBlock = this.paired ? splitReadingFragment(this.source, this.referenceSource)[0] : undefined
+    if (pairedBlock?.kind === 'html' && pairedBlock.end === this.source.length) {
+      if (view) {
+        const panes: NativeMarkdownPane[] = []
+        populateReadingBlockContent(content, pairedBlock, this.source, (host, blocks) => panes.push({ host, blocks }))
+        if (panes.length > 0) attachLiveMarkdownPanes(content, panes, this.source, this.from, view)
+      } else {
+        populateReadingBlockContent(content, pairedBlock, this.source)
+        offsetReadingAnchors(content, this.from)
+      }
+    } else {
+      content.innerHTML = htmlBlockRenderHtml(this.source)
+    }
     prepareHtmlWidgetContent(content, view)
     const chrome = buildGraphicChrome({
       // 编辑源码：与内容点击/键位操作同一执行体——选中完整源码区间
@@ -435,8 +576,12 @@ export class LiveHtmlWidget extends WidgetType {
     return host
   }
 
-  ignoreEvent(): boolean {
-    return false // 点击不吞——普通点击进入源码（规格红线）
+  ignoreEvent(event?: Event): boolean {
+    const target = event?.target
+    if (!(target instanceof Element)) return false
+    const embed = target.closest(`[${NATIVE_EMBED_SCOPE_ATTR}]`)
+    const html = target.closest(`.${LIVE_HTML_CLASS_NAMES.host}`)
+    return embed !== null && html?.contains(embed) === true
   }
 
   /**
@@ -448,6 +593,7 @@ export class LiveHtmlWidget extends WidgetType {
   destroy(dom: HTMLElement): void {
     const content = dom.querySelector(`.${LIVE_HTML_CLASS_NAMES.content}`)
     if (content instanceof HTMLElement) {
+      nativeMarkdownDisposers.get(content)?.()
       disposeHtmlResourcesOf(content)
     }
   }
@@ -461,15 +607,17 @@ export function liveHtmlWidgetDeco(
   from: number,
   to: number,
   docScope: string | null,
+  paired = false,
+  referenceSource = '',
 ): ReturnType<typeof Decoration.replace> {
-  const key = `${docScope ?? ''}::${from}::${to}::${source}`
+  const key = `${docScope ?? ''}::${from}::${to}::${paired}::${referenceSource.length}:${referenceSource}${source}`
   const hit = decoCache.get(key)
   if (hit) {
     decoCache.delete(key)
     decoCache.set(key, hit)
     return hit
   }
-  const deco = Decoration.replace({ widget: new LiveHtmlWidget(source, from, to, docScope) })
+  const deco = Decoration.replace({ widget: new LiveHtmlWidget(source, from, to, docScope, paired, referenceSource) })
   decoCache.set(key, deco)
   while (decoCache.size > liveHtmlDecoCacheLimit) {
     const oldest = decoCache.keys().next().value
@@ -492,11 +640,11 @@ export const liveHtmlDecorations = StateField.define<DecorationSet>({
     return RangeSet.of(
       buildLiveHtmlDecorationRanges(
         state.selection,
-        state.field(liveHtmlSpansField, false) ?? [],
+        state.field(liveHtmlPresentation).spans,
         deco.fm,
         state.facet(liveHtmlDocScopeFacet),
         hitRangesOf(state),
-        state.field(liveHtmlDivs, false),
+        state.field(liveHtmlPresentation).divs,
         state.field(inlineCompositionSelection, false),
       ),
       true,
@@ -521,11 +669,11 @@ export const liveHtmlDecorations = StateField.define<DecorationSet>({
     return RangeSet.of(
       buildLiveHtmlDecorationRanges(
         tr.state.selection,
-        tr.state.field(liveHtmlSpansField, false) ?? [],
+        tr.state.field(liveHtmlPresentation).spans,
         deco.fm,
         tr.state.facet(liveHtmlDocScopeFacet),
         hitRangesOf(tr.state),
-        tr.state.field(liveHtmlDivs, false),
+        tr.state.field(liveHtmlPresentation).divs,
         composition,
       ),
       true,
@@ -557,9 +705,11 @@ export function makeHtmlWidgetMousedown(
       return false // 编辑按钮自有处理（onEdit 同一执行体）
     }
     const host = target.closest<HTMLElement>(`.${hostClass}`)
-    if (host === null) {
+    if (host === null || EditorView.findFromDOM(host) !== view) {
       return false
     }
+    const embed = target.closest(`[${NATIVE_EMBED_SCOPE_ATTR}]`)
+    if (embed && host.contains(embed)) return false // a nested card owns its events
     const from = Number(host.dataset['vsidianHtmlFrom'])
     const to = Number(host.dataset['vsidianHtmlTo'])
     if (!Number.isInteger(from) || !Number.isInteger(to) || to <= from || to > view.state.doc.length) {
@@ -580,7 +730,7 @@ const htmlWidgetMousedown = makeHtmlWidgetMousedown(LIVE_HTML_CLASS_NAMES.host)
  * 源码；无命中静默不动作（选区不变）。
  */
 export function revealHtmlSourceAtCursor(view: EditorView): boolean {
-  const spans = view.state.field(liveHtmlSpansField, false)
+  const spans = view.state.field(liveHtmlPresentation, false)?.spans
   if (!spans || spans.length === 0) {
     return false
   }
@@ -597,7 +747,7 @@ export function revealHtmlSourceAtCursor(view: EditorView): boolean {
  *  liveEmbed 之后同组；docScope 由视图装配层经 liveHtmlDocScope 注入） */
 export const liveHtml: Extension = [
   liveHtmlSpansField,
-  liveHtmlDivs,
+  liveHtmlPresentation,
   liveHtmlDecorations,
   EditorView.domEventHandlers({ mousedown: htmlWidgetMousedown }),
 ]

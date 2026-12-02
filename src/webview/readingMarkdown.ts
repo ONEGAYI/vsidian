@@ -30,7 +30,7 @@ import { renderMathHtml } from './mathRenderCache'
 import { highlightFlankOk, mathLinkRanges } from '../shared/markdownDoc'
 import { tableCellBreakLength } from '../shared/tableCells'
 import { decodeCellView } from '../shared/tableCellEmbed'
-import { matchInlineHtmlFragmentAt } from '../shared/htmlInline'
+import { isStandaloneHtmlClosingLine, matchInlineHtmlFragmentAt } from '../shared/htmlInline'
 import { htmlInlineRenderHtml, HTML_SOURCE_FALLBACK_CLASS, IFRAME_APPROVED_ATTR } from './htmlSanitize'
 import { calloutDefaultTitle, parseCalloutDecl } from '../shared/calloutSyntax'
 
@@ -40,6 +40,8 @@ export interface ReadingRenderEnv {
   lineEnds: number[]
   /** 渲染相对 body 的 token 时：token.map 行号加上该基值（0 基全文行号） */
   baseLine?: number
+  /** 跨空行配对块的末段：相对 body 行号 → 闭标签后的首行。 */
+  htmlBlockEnds?: ReadonlyMap<number, number>
   /** 核心解析输入中的字符位置 → 预处理前的全文位置，供表格格界记录。 */
   tableSourceOffset?: (offset: number) => number
   references?: Record<string, unknown>
@@ -630,6 +632,22 @@ export function createMarkdownRenderer(opts?: { breaks?: boolean }): InstanceTyp
     typographer: false,
     breaks: opts?.breaks === true,
   })
+  // 带闭标签的 HTML 末段只消费到闭标签所在行。普通 HTML 块仍由 stock 规则判断。
+  md.block.ruler.before('html_block', 'vsidian_paired_html_end', (state, start, end, silent) => {
+    if (state.level !== 0) return false
+    const planned = (state.env as unknown as ReadingRenderEnv).htmlBlockEnds?.get(start)
+    const next = planned ?? (!silent && isStandaloneHtmlClosingLine(
+      state.src.slice(state.bMarks[start]! + state.tShift[start]!, state.eMarks[start]!),
+    ) ? start + 1 : undefined)
+    if (next === undefined || next > end) return false
+    if (!silent) {
+      state.line = next
+      const token = state.push('html_block', '', 0)
+      token.map = [start, next]
+      token.content = state.getLines(start, next, state.blkIndent, true)
+    }
+    return true
+  }, { alt: ['paragraph', 'reference', 'blockquote'] })
   const imageAltParse = Symbol('imageAltParse')
   const linkRangesByInlineState = new WeakMap<StateInline, MathLinkRanges>()
   // 三连强调的判定与最终输出共用同一片段；按 token 复用，不重复净化或渲染。

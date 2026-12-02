@@ -44,6 +44,9 @@ export const MAIN_DOC_SCOPE = 'doc'
 
 /** docScope 属性名（Live widget / Reading 块根 / 嵌入实例内容块统一携带） */
 export const DOC_SCOPE_ATTR = 'data-vsidian-doc-scope'
+/** Renderer-owned boundary for a card physically inside another document's native HTML. */
+export const NATIVE_EMBED_SCOPE_ATTR = 'data-vsidian-native-embed'
+export const NATIVE_EMBED_BASE_ATTR = 'data-vsidian-native-embed-base'
 
 /**
  * 嵌入视图的 docScope 键：canonicalRefTargetKey 单向派生（#556 落档的
@@ -204,7 +207,69 @@ export function scopeDocStyleSelector(selector: string, docScope: string): strin
   const head = pe === null ? selector.trim() : pe.head || '*'
   const suffix = pe === null ? '' : pe.suffix
   const scopedHead = scopeSelectorIdTokens(head, htmlIdScopePrefix(docScope))
-  return `:where([${DOC_SCOPE_ATTR}="${docScope}"]) :is(${scopedHead})${suffix}`
+  const scope = `[${DOC_SCOPE_ATTR}="${docScope}"]`
+  const boundary = `${scope} [${NATIVE_EMBED_SCOPE_ATTR}]`
+  const outsideEmbeds = `:not(:where(${boundary}, ${boundary} *))`
+  const foreign = `[${DOC_SCOPE_ATTR}]:not(${scope})`
+  const ownedContext = `:where(${scope}, ${scope} *, :not(${foreign}, ${foreign} *))${outsideEmbeds}`
+  return `:where(${scope}) :is(${isolateSelectorContext(scopedHead, ownedContext)})${outsideEmbeds}${suffix}`
+}
+
+/** 取义不透明的 CSS 单元末端：字符串、转义、属性和函数内的组合符不是外层组合符。 */
+function selectorTokenEnd(text: string, at: number): number {
+  const ch = text[at]
+  if (ch === '\\') return at + (/^\\(?:[a-f\d]{1,6}[ \t\r\n\f]?|[^\r\n\f])/i.exec(text.slice(at))?.[0].length ?? 1)
+  if (text.startsWith('/*', at)) {
+    const end = text.indexOf('*/', at + 2)
+    return end < 0 ? text.length : end + 2
+  }
+  const close = ch === '(' ? ')' : ch === '[' ? ']' : ch === '"' || ch === "'" ? ch : null
+  if (close === null) return at
+  const quoted = close === ch
+  for (let i = at + 1; i < text.length;) {
+    if (text[i] === close) return i + 1
+    const end = !quoted || text[i] === '\\' ? selectorTokenEnd(text, i) : i
+    i = end > i ? end : i + 1
+  }
+  return text.length
+}
+
+/** 匹配目标之外，参与组合符和选择器函数判定的元素也不得来自其他文档。
+ *  保留无文档身份的编辑器外壳：普通的主题祖先选择器仍按真实 DOM 匹配。 */
+function isolateSelectorContext(selector: string, guard: string, guardSubject = false): string {
+  const text = selector.trim()
+  let out = ''
+  let compound = ''
+  for (let at = 0; at < text.length;) {
+    const ch = text[at]!
+    const end = selectorTokenEnd(text, at)
+    if (end > at) {
+      const name = ch === '(' ? /:(is|where|not|has|nth-child|nth-last-child)$/i.exec(compound)?.[1]?.toLowerCase() : undefined
+      if (name && text[end - 1] === ')') {
+        const input = text.slice(at + 1, end - 1)
+        const nth = name.startsWith('nth-')
+        const of = nth ? /^([\s\S]*?\s+of\s+)([\s\S]+)$/i.exec(input) : null
+        if (!nth || of) {
+          const branches = splitSelectorList(of?.[2] ?? input)
+          const restrictSubject = name === 'has' || nth
+          compound += `(${of?.[1] ?? ''}${branches.map(part => isolateSelectorContext(part, guard, restrictSubject)).join(', ')})`
+        } else compound += text.slice(at, end)
+      } else compound += text.slice(at, end)
+      at = end
+    } else if (/[\t\r\n\f >+~]/.test(ch) || text.startsWith('||', at)) {
+      if (compound) {
+        out += compound + guard
+        compound = ''
+      }
+      const width = text.startsWith('||', at) ? 2 : 1
+      out += text.slice(at, at + width)
+      at += width
+    } else {
+      compound += ch
+      at++
+    }
+  }
+  return out + compound + (guardSubject && compound ? guard : '')
 }
 
 /** 伪元素后缀拆分（双冒号任意名 + 单冒号遗留四名；带参数形态兼容） */

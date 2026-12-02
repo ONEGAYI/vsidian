@@ -121,6 +121,75 @@ describe('isPureStyleHtmlBlock：纯 <style> 块判定（Q6A——Live 源码常
   })
 })
 
+describe('配对 HTML 跨空行呈现', () => {
+  it('闭标签后不需空行：相邻两个折叠区各有正文，之后的标题正常分块', () => {
+    const source = (name: string) => `<details><summary>${name}</summary>\n\n1. **${name}正文**\n\n</details>`
+    const container = document.createElement('div')
+    renderReadingBlocks(container, `${source('甲')}\n${source('乙')}\n### 外部标题`)
+    expect([...container.querySelectorAll('details li strong')].map(el => el.textContent)).toEqual(['甲正文', '乙正文'])
+    expect(container.querySelector('h3')?.textContent).toBe('外部标题')
+    expect(container.querySelector('.vsidian-html-source-fallback')).toBeNull()
+  })
+
+  it('原生段落与闭标签共处一个原始块，两段相邻的折叠各自成型', () => {
+    const source = (name: string) => `<details><summary>${name}</summary>\n\n1. **${name}正文**\n\n<p>原生段落</p></details>`
+    const container = document.createElement('div')
+    renderReadingBlocks(container, `${source('甲')}\n${source('乙')}\n### 外部标题`)
+    expect([...container.querySelectorAll('details li strong')].map(el => el.textContent)).toEqual(['甲正文', '乙正文'])
+    expect(container.querySelector('h3')?.textContent).toBe('外部标题')
+  })
+
+  it('跨空行的原生 iframe 不截断外层折叠容器', () => {
+    const text = '<details><summary>展开</summary>\n<iframe title="示例">\n\n</iframe>\n\n1. **正文**\n\n</details>'
+    const container = document.createElement('div')
+    renderReadingBlocks(container, text)
+    expect(container.querySelector('details iframe')?.getAttribute('title')).toBe('示例')
+    expect(container.querySelector('details li strong')?.textContent).toBe('正文')
+  })
+
+  it('details 真正包住 Markdown 列表和围栏，围栏中的同名闭标签不结束折叠区', () => {
+    const text = [
+      '<details class="install">', '<summary>离线安装</summary>', '',
+      '1. 下载 **离线包**', '', '```text', '</details>', '```', '',
+      '</details>', '# 外部标题',
+    ].join('\n')
+    const container = document.createElement('div')
+    renderReadingBlocks(container, text)
+
+    const details = container.querySelector('details.install')
+    expect(details?.querySelector(':scope > summary')?.textContent).toBe('离线安装')
+    expect(details?.querySelector('ol > li > strong')?.textContent).toBe('离线包')
+    expect(details?.querySelector('pre > code')?.textContent?.trim()).toBe('</details>')
+    expect(container.querySelector('h1')?.closest('details')).toBeNull()
+    expect(container.querySelector('h1')?.textContent).toBe('外部标题')
+    expect(container.querySelector('.vsidian-html-source-fallback')).toBeNull()
+  })
+
+  it('不带折叠控件的外壳也跨空行；原生表格内的 HTML 不被重新解释为缩进代码', () => {
+    const text = [
+      '<section class="panel" style="text-align: center">', '',
+      '正文 **强调**', '', '<table>', '', '    <tr><td>原生单元格</td></tr>', '',
+      '</table>', '', '</section>', '', '外部段落',
+    ].join('\n')
+    const container = document.createElement('div')
+    renderReadingBlocks(container, text)
+
+    const section = container.querySelector<HTMLElement>('section.panel')
+    expect(section?.style.textAlign).toBe('center')
+    expect(section?.querySelector('p strong')?.textContent).toBe('强调')
+    expect(section?.querySelector('table td')?.textContent).toBe('原生单元格')
+    expect(container.lastElementChild?.textContent?.trim()).toBe('外部段落')
+  })
+
+  it('没有匹配的闭标签时不延伸到后文', () => {
+    const text = '<details>\n<summary>离线安装</summary>\n\n# 外部标题\n\n</section>'
+    const container = document.createElement('div')
+    renderReadingBlocks(container, text)
+    expect(container.querySelector('details h1')).toBeNull()
+    expect(container.querySelector('h1')?.textContent).toBe('外部标题')
+  })
+})
+
 describe('空行分隔的 div 包裹', () => {
   it('只消费顶层配对标记，内层对齐覆盖外层，围栏里的闭标签不参与配对', () => {
     const text = [

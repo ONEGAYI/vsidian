@@ -18,6 +18,9 @@
 //   真抛异常（理论不可达）时同样拒收该批产物。
 import {
   collectDocumentStyles,
+  DOC_SCOPE_ATTR,
+  NATIVE_EMBED_BASE_ATTR,
+  NATIVE_EMBED_SCOPE_ATTR,
   rewriteDocStyleRuleTree,
   type DocStyleRule,
   type DocStyleSource,
@@ -85,14 +88,25 @@ function adaptCssRules(rules: CSSRuleList | undefined): DocStyleRule[] | undefin
 }
 
 /** CSSOM 解析能力探测（缺 DOM/CSSOM 环境按不可装载降级） */
-function parseSheet(cssText: string): readonly DocStyleRule[] | null {
+function parseSheet(cssText: string): { rules: readonly DocStyleRule[]; custom: CSSStyleDeclaration } | null {
   if (typeof CSSStyleSheet !== 'function' || typeof document !== 'object' || document === null) {
     return null
   }
   try {
     const sheet = new CSSStyleSheet()
     sheet.replaceSync(cssText)
-    return adaptCssRules(sheet.cssRules) ?? []
+    const custom = document.createElement('span').style
+    const visit = (rules: CSSRuleList): void => {
+      for (const rule of rules) {
+        const { style, cssRules } = rule as CSSStyleRule
+        if (style) for (const name of Array.from(style)) {
+          if (name.startsWith('--')) custom.setProperty(name, 'initial')
+        }
+        if (cssRules) visit(cssRules)
+      }
+    }
+    visit(sheet.cssRules)
+    return { rules: adaptCssRules(sheet.cssRules) ?? [], custom }
   } catch {
     return null // 拒收（理论不可达：replaceSync 对非法 CSS 容错不抛）
   }
@@ -110,18 +124,30 @@ export function rewriteDocumentStyleCss(
   docScope: string,
   resources?: { get(raw: string): string | null },
 ): string {
+  return compileDocumentStyle(cssText, docScope, resources).css
+}
+
+function compileDocumentStyle(
+  cssText: string, docScope: string, resources?: { get(raw: string): string | null },
+): { css: string; customNames: readonly string[] } {
   if (cssText.trim() === '') {
-    return ''
+    return { css: '', customNames: [] }
   }
-  const rules = parseSheet(cssText)
-  if (rules === null || rules.length === 0) {
-    return ''
+  const parsed = parseSheet(cssText)
+  if (parsed === null || parsed.rules.length === 0) {
+    return { css: '', customNames: [] }
   }
-  const scoped = rewriteDocStyleRuleTree(rules, docScope)
+  const customNames = Array.from(parsed.custom)
+  let scoped = rewriteDocStyleRuleTree(parsed.rules, docScope)
+  if (parsed.custom.length > 0) {
+    // `all` does not reset custom properties. Clear every name declared by this
+    // document, including conditional rules that need not match at mount time.
+    scoped += `\n:where([${DOC_SCOPE_ATTR}="${docScope}"] [${NATIVE_EMBED_SCOPE_ATTR}] > [${NATIVE_EMBED_BASE_ATTR}]) { ${parsed.custom.cssText} }`
+  }
   if (resources === undefined) {
-    return scoped
+    return { css: scoped, customNames }
   }
-  return rewriteCssUrls(scoped, (token) => {
+  const css = rewriteCssUrls(scoped, (token) => {
     if (!needsDocumentBaseResolution(token.url)) {
       return null // 直连/自足/片段：保持原文
     }
@@ -132,6 +158,78 @@ export function rewriteDocumentStyleCss(
     // 重装为引号形态（解析地址可能含 '?' 等——引号形态最稳）
     return token.form === 'import-string' ? `"${resolved}"` : `url("${resolved}")`
   })
+  return { css, customNames }
+}
+
+/** A boxless inheritance boundary. Keep editor/theme styles from outside the
+ * native block, not author styles inherited through that block's DOM. */
+export function mountNativeEmbedStyleBoundary(host: HTMLElement): { root: HTMLElement; dispose(): void } {
+  const root = document.createElement('div')
+  host.setAttribute(NATIVE_EMBED_SCOPE_ATTR, '')
+  root.setAttribute(NATIVE_EMBED_BASE_ATTR, '')
+  const reset = 'all: initial; display: contents;'
+  root.setAttribute('style', reset)
+  host.append(root)
+  let disposed = false
+  let frame = 0
+  let observer: MutationObserver | undefined
+  const refresh = (): void => {
+    frame = 0
+    const owner = host.parentElement?.closest(`[${DOC_SCOPE_ATTR}]`)
+    const base = owner?.parentElement
+    if (!owner || !base || !host.isConnected) return
+    const probe = document.createElement('span')
+    base.append(probe)
+    try {
+      // Native CSS computes the inherited subset; no hand-maintained property
+      // list. Both probes have no box and force their non-inherited CSS to initial.
+      probe.style.cssText = 'all: initial !important; display: none !important; direction: ltr !important;'
+      const css = getComputedStyle(probe)
+      const names = Array.from(css)
+      const initial = new Map(names.map(name => [name, css.getPropertyValue(name)]))
+      probe.style.cssText = 'all: unset !important; display: none !important; direction: inherit !important;'
+      const inherited = getComputedStyle(probe)
+      const next = document.createElement('span').style
+      const scope = owner.getAttribute(DOC_SCOPE_ATTR)!
+      const customNames = new Set(documentStyleRegistry.customPropertyNames(scope))
+      for (let node = host.parentElement; node && node !== base; node = node.parentElement) {
+        for (const name of Array.from(node.style)) {
+          if (name.startsWith('--')) customNames.add(name)
+        }
+      }
+      for (const name of Array.from(inherited)) {
+        const value = inherited.getPropertyValue(name)
+        if (!name.startsWith('--') && value !== initial.get(name)) next.setProperty(name, value)
+      }
+      // `all` expressly excludes direction, even when the baseline computes to ltr.
+      next.setProperty('direction', inherited.direction)
+      for (const name of customNames) next.setProperty(name, inherited.getPropertyValue(name) || 'initial')
+      const style = `${reset} ${next.cssText}`
+      if (root.getAttribute('style') !== style) root.setAttribute('style', style)
+    } finally {
+      probe.remove()
+    }
+  }
+  const schedule = (): void => {
+    if (!disposed && frame === 0) frame = requestAnimationFrame(refresh)
+  }
+  queueMicrotask(() => {
+    if (disposed || !host.isConnected) return
+    refresh()
+    observer = new MutationObserver(schedule)
+    observer.observe(document.head, { subtree: true, childList: true, characterData: true, attributes: true })
+    const base = host.parentElement?.closest(`[${DOC_SCOPE_ATTR}]`)?.parentElement
+    for (let node = base; node; node = node.parentElement) observer.observe(node, { attributes: true })
+    document.head.addEventListener('load', schedule, true)
+    window.addEventListener('resize', schedule)
+  })
+  return { root, dispose: () => {
+    disposed = true
+    if (frame !== 0) cancelAnimationFrame(frame)
+    observer?.disconnect()
+    document.head.removeEventListener('load', schedule, true)
+    window.removeEventListener('resize', schedule)
+  } }
 }
 
 interface RegistryEntry {
@@ -141,6 +239,7 @@ interface RegistryEntry {
   /** 改写 memo（同源文重挂免重复改写——多实例/滚动回收的重复 sync） */
   lastInput: string
   lastOutput: string
+  customNames: readonly string[]
   /** #570（T05）资源状态（按 docScope 共享——同一 B 多实例共享产物与解析） */
   resourceMap: Map<string, string>
   resourceFailed: Set<string>
@@ -176,6 +275,7 @@ class DocStyleRegistry {
       styleEl: null,
       lastInput: '',
       lastOutput: '',
+      customNames: [],
       resourceMap: new Map(),
       resourceFailed: new Set(),
       resourceSubs: new Map(),
@@ -183,6 +283,10 @@ class DocStyleRegistry {
       renderedGen: 0,
       resourcePort: null,
     })
+  }
+
+  customPropertyNames(docScope: string): readonly string[] {
+    return this.entries.get(docScope)?.customNames ?? []
   }
 
   release(docScope: string): void {
@@ -216,11 +320,12 @@ class DocStyleRegistry {
     const input = sources.map((s) => s.css).join('\n')
     if (input !== entry.lastInput || entry.resourceGen !== entry.renderedGen) {
       // memo 命中判定含资源代次：映射变化触发重渲染（产物文本依赖映射）
-      const output = rewriteDocumentStyleCss(input, docScope, {
+      const { css: output, customNames } = compileDocumentStyle(input, docScope, {
         get: (raw) => entry.resourceMap.get(raw) ?? null,
       })
       entry.lastInput = input
       entry.lastOutput = output
+      entry.customNames = customNames
       entry.renderedGen = entry.resourceGen
       if (output === '') {
         entry.styleEl?.remove()
@@ -280,10 +385,11 @@ class DocStyleRegistry {
 
   /** 按当前输入与映射重渲染产物（资源结果/失效驱动） */
   private render(entry: RegistryEntry): void {
-    const output = rewriteDocumentStyleCss(entry.lastInput, entry.docScope, {
+    const { css: output, customNames } = compileDocumentStyle(entry.lastInput, entry.docScope, {
       get: (raw) => entry.resourceMap.get(raw) ?? null,
     })
     entry.lastOutput = output
+    entry.customNames = customNames
     entry.renderedGen = entry.resourceGen
     if (output === '') {
       entry.styleEl?.remove()

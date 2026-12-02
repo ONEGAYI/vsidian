@@ -52,6 +52,7 @@ import { linkLabelRangesInLine, parseWikilinkInner, scanEmbedsInLine, soleEmbedO
 import { imageWidgetDeco } from './liveLinks'
 import { hitIntersectsRange, hitRangesOf, hitRevealField, type HitRange } from './hitReveal'
 import type { EmbedCardManager } from './embedCard'
+import { EMBED_SLOT_CLASS, promoteEmbedSlotsInBlock } from './embedSlots'
 
 /** #223 Live 嵌入宿主稳定类名（样式契约 content 域 live-embed-widget 条目同源） */
 export const LIVE_EMBED_CLASS_NAMES = {
@@ -331,6 +332,47 @@ export function setLiveEmbedCards(manager: EmbedCardManager | null): void {
   cards = manager
 }
 
+/** A native HTML widget's virtual Markdown children use the same occurrence and source ports. */
+export function mountLiveHtmlEmbedBlock(block: HTMLElement, view: EditorView): void {
+  const child = view.state.facet(liveEmbedChildCardsFacet)
+  if (!cards || (!child && !view.state.facet(embedCardsHostView))) return
+  const start = Number(block.dataset['vsidianSrcStart'])
+  const end = Number(block.dataset['vsidianSrcEnd'])
+  const mount = (host: HTMLElement): void => {
+    const from = Number(host.dataset['vsidianSrcStart'])
+    const to = Number(host.dataset['vsidianSrcEnd'])
+    const inner = host.dataset['vsidianEmbedInner']!
+    mountLiveCard(host, inner, from, to, child, () => {
+      view.dispatch({ selection: { anchor: from, head: to } })
+      view.focus()
+    })
+  }
+  if (block.dataset['vsidianEmbedInner'] !== undefined) {
+    mount(block)
+  } else if (block.querySelector(`.${EMBED_SLOT_CLASS}`)) {
+    for (const host of promoteEmbedSlotsInBlock(block, view.state.doc.toString(), start, end)) mount(host)
+  }
+}
+
+export function unmountLiveHtmlEmbedBlock(block: HTMLElement): void {
+  cards?.unmountBlock(block)
+}
+
+function mountLiveCard(
+  host: HTMLElement, inner: string, from: number, to: number, child: LiveEmbedChildContext | null | undefined,
+  selectSource: () => void,
+): void {
+  cards?.mountCardInto(host, inner, from, to, 'live', child ? {
+    panelDocUri: child.panelDocUri,
+    sourceDocUri: child.sourceDocUri,
+    range: { start: from, end: to },
+    occurrence: `${child.parentHostId}/${from}::${inner}`,
+    parentInstanceId: child.parentHostId,
+    depth: child.parentDepth + 1,
+    treeId: child.treeId,
+  } : undefined, undefined, selectSource)
+}
+
 /**
  * Live 嵌入卡片 widget：toDOM 经 EmbedCardManager 挂载共用卡片（容器无关
  * 语义键——与 Reading 侧同一 entry 状态库），destroy 随装饰退场卸载（实例
@@ -393,22 +435,7 @@ export class LiveEmbedWidget extends WidgetType {
         view.focus()
       }
     }
-    if (this.child) {
-      // P2-09 孙卡：经直接父来源身份挂载（occurrence 键与 mountChildFrom
-      // 同源——B 的 Reading 侧与 Live 编辑器侧命中同一 entry 实例）
-      cards?.mountCardInto(host, this.inner, this.keyFrom, this.keyTo, 'live', {
-        panelDocUri: this.child.panelDocUri,
-        sourceDocUri: this.child.sourceDocUri,
-        range: { start: this.keyFrom, end: this.keyTo },
-        occurrence: `${this.child.parentHostId}/${this.keyFrom}::${this.inner}`,
-        parentInstanceId: this.child.parentHostId,
-        depth: this.child.parentDepth + 1,
-        treeId: this.child.treeId,
-      }, undefined, selectSource)
-    } else {
-      cards?.mountCardInto(host, this.inner, this.keyFrom, this.keyTo, 'live',
-        undefined, undefined, selectSource)
-    }
+    mountLiveCard(host, this.inner, this.keyFrom, this.keyTo, this.child, selectSource)
     return host
   }
 
