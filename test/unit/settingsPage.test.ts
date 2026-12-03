@@ -640,18 +640,24 @@ describe('分组重组二轮还原（#163 验收反馈：侧栏只留常规/编�
     ])
   })
 
-  it('实验性页首个小节为「表格行为」，收纳块内表格渲染开关（#296 三轮）', () => {
+  it('实验性页按表格行为、后台标签页保活分组，不在编辑器页重复呈现', () => {
     const { parent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
     clickNav(parent, zhCn['settings.experimentalSection'])
     expect(parent.querySelector('.vsidian-settings-heading')?.textContent)
       .toBe(zhCn['settings.experimentalSection'])
-    expect(sectionTitles(parent)).toEqual([zhCn['settings.groupExperimentalTable']])
+    expect(sectionTitles(parent)).toEqual([
+      zhCn['settings.groupExperimentalTable'], zhCn['settings.groupExperimentalTabRetention'],
+    ])
     expect(groupItemTitles(parent, zhCn['settings.groupExperimentalTable']))
       .toEqual([zhCn['setting.experimentalTableRender.title']])
-    // 编辑器页「显示」小节不重复收纳 experimental.*（上游 editorDefs 排除）
+    expect(groupItemTitles(parent, zhCn['settings.groupExperimentalTabRetention'])).toEqual([
+      zhCn['setting.experimentalTabRetentionEnabled.title'],
+      zhCn['setting.experimentalTabRetentionTtl.title'],
+      zhCn['setting.experimentalTabRetentionMaxPanels.title'],
+      zhCn['setting.experimentalTabRetentionMaxMemory.title'],
+    ])
     clickNav(parent, zhCn['settings.editorCategory'])
-    expect(groupItemTitles(parent, zhCn['settings.groupDisplay']))
-      .not.toContain(zhCn['setting.experimentalTableRender.title'])
+    expect(parent.querySelector('[data-setting-key^="experimental."]')).toBeNull()
   })
 
   it('编辑器页内小节为显示/编辑/符号输入/代码块（#332 图片/引用视图迁出至文件与链接页）', () => {
@@ -908,6 +914,72 @@ describe('可读行宽定义（#175）', () => {
       expect(def.unit).toBe('px')
     } else {
       expect.unreachable('可读行宽应为 number 定义')
+    }
+  })
+})
+
+describe('后台标签页保活滑块', () => {
+  const prefix = 'experimental.tabRetention.'
+  const enabledKey = prefix + 'enabled'
+  const ttlKey = prefix + 'ttlMinutes'
+  const budgetKeys = [ttlKey, prefix + 'maxPanels', prefix + 'maxMemoryMB']
+  const control = (parent: HTMLElement, key: string) =>
+    parent.querySelector<HTMLInputElement>(`input[data-setting-key="${key}"]`)!
+
+  it('总开关默认关，三项预算灰化；保存应答后就地解灰和回显', () => {
+    const { view, parent, sent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
+    try {
+      clickNav(parent, zhCn['settings.experimentalSection'])
+      const toggle = control(parent, enabledKey)
+      const sliders = budgetKeys.map((key) => control(parent, key))
+      expect(toggle.checked).toBe(false)
+      expect(sliders.map((slider) => slider.value)).toEqual(['5', '4', '24'])
+      for (const slider of sliders) {
+        expect(slider.disabled).toBe(true)
+        expect(slider.closest('.vsidian-settings-item-disabled')).not.toBeNull()
+      }
+      toggle.checked = true
+      toggle.dispatchEvent(new Event('change'))
+      expect(sent).toContainEqual({ kind: 'settings.set', values: { [enabledKey]: true } })
+      view.handleHostMessage({ kind: 'settings.changed', values: { [enabledKey]: true, [ttlKey]: 0 } })
+      for (const [i, slider] of sliders.entries()) {
+        expect(control(parent, budgetKeys[i])).toBe(slider)
+        expect(slider.disabled).toBe(false)
+        expect(slider.closest('.vsidian-settings-item-disabled')).toBeNull()
+      }
+      expect(sliders[0].value).toBe('0')
+      expect(sliders[0].getAttribute('aria-valuetext')).toBe('不限时')
+    } finally {
+      view.dispose()
+    }
+  })
+
+  it('换包同步更新显示值和无障碍读数：零档词优先，其次本地化单位、静态单位', () => {
+    const defs = PRODUCTION_SETTING_DEFINITIONS.map((def) =>
+      def.key === ttlKey && def.type === 'number' ? { ...def, unit: ' px' } : def)
+    const { view, parent } = makeView(defs)
+    const expectReadout = (key: string, expected: string) => {
+      const slider = control(parent, key)
+      expect(slider.parentElement?.querySelector(`.${SETTINGS_PAGE_CLASS_NAMES.rangeValue}`)?.textContent).toBe(expected)
+      expect(slider.getAttribute('aria-valuetext')).toBe(expected)
+    }
+    try {
+      clickNav(parent, zhCn['settings.experimentalSection'])
+      expectReadout(ttlKey, '5 分钟')
+      expectReadout(budgetKeys[1], '4 个')
+      expectReadout(budgetKeys[2], '24 MB')
+      installLocale('en', en)
+      expect(sectionByTitle(parent, 'Background tab retention')).toBeTruthy()
+      expectReadout(ttlKey, '5 min')
+      expectReadout(budgetKeys[1], '4 tabs')
+      expectReadout(budgetKeys[2], '24 MB')
+      view.handleHostMessage({ kind: 'settings.snapshot', values: { [ttlKey]: 0 } })
+      expectReadout(ttlKey, 'No limit')
+      installLocale('zh-cn', zhCn)
+      expectReadout(ttlKey, '不限时')
+    } finally {
+      view.dispose()
+      installLocale('zh-cn', zhCn)
     }
   })
 })

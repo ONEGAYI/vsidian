@@ -6,11 +6,11 @@
 // - ready 握手：webview 脚本加载完成前宿主不发送任何消息，ready 后发 init
 // - edit.request：结构校验（协议层）+ sessionId/docUri 校验 + seq 幂等去重
 //   + baseVersion 过期重定位（可平移则应用）；不可安全应用（区间被覆盖、
-//   版本超前、versionLog 截断缺口）或 applyEdit 失败时进入面板级暂停：
+//   版本超前、versionLog 截断缺口）或 applyEdit 失败时，发起页仍在则暂停：
 //   保留输入片段（conflictFragments / conflict.report 快照）、拒绝后续
 //   写回、经 onNotice 提示，恢复走 resumePanel（doc.resync 重置，#4）
-// - 自家编辑的 onDidChangeTextDocument 回流识别为确认（edit.ack），其余
-//   一切文档变更广播给面板（doc.changed），避免回显死循环；面板存在
+// - 自家编辑的 onDidChangeTextDocument 回流只确认原启动（edit.ack）；
+//   其他页面（含同面板重载的新页）收到权威增量（doc.changed）。面板存在
 //   「已应用未确认」pending 时外部广播先暂存、确认后有序补发（#48，
 //   保证 webview 收到 ack(E) → doc.changed(X) 的参考系一致序列）
 // - 请求串行处理：同一时刻只有一个 applyEdit 在途，后续请求基于推进后的
@@ -177,6 +177,8 @@ export interface PanelPort {
     payload: ImagePastePayload,
     report: (result: ImagePasteOutcome) => void,
   ): void
+  /** 当前页面启动了完成后可能出站编辑的请求；返回的回调在回包之后释放保护。 */
+  beginAsyncPageWrite?(): () => void
   /** #111 图表导出（vscode 层注入：载荷校验 + showSaveDialog + writeFile）；
    *  report 回报取消/校验失败/写盘失败/成功 */
   exportDiagram?(
@@ -227,6 +229,21 @@ export interface PanelPort {
  *  用户感知的事件；由 vscode 层注入回调呈现（警告通知 + 取回按钮） */
 export type SessionNotice =
   | { type: 'conflict'; sessionId: string; docUri: string }
+  | {
+      type: 'retired-edit-failed'
+      reason: 'conflict' | 'write-error'
+      sessionId: string
+      docUri: string
+      /** 旧启动这笔请求的 LF 输入快照，与当前面板的暂停现场无关。 */
+      fragments: string[]
+    }
+  | {
+      type: 'retired-composition'
+      sessionId: string
+      docUri: string
+      /** 退役页面最后上报的 LF 全文快照，不回查新页面。 */
+      webviewText: string
+    }
   | { type: 'copy-request'; sessionId: string; docUri: string }
   | {
       type: 'panel-closed-with-input'
@@ -270,6 +287,8 @@ export interface DocumentSessionOptions {
    *  查不到旧端口直接注册新端口，等价自愈）。会话保持纯逻辑：释放动作在
    *  provider 域；未注入时无行为变化 */
   onPanelReload?: (sessionId: string) => void
+  /** 面板不再有在途写回或暂停输入，宿主可重新检查后台保活预算。 */
+  onPanelIdle?: (sessionId: string) => void
   /** #380 T05：本会话文档一次 undo/redo 实际执行后的回调（provider 据此
    *  驱动块 ID 撤回协调——来源撤销撤链接时尽力撤回目标新增标记，V01
    *  放行路径）。仅在权威端口返回已执行（true）时触发；排在 queue 串行
@@ -303,8 +322,16 @@ export interface DocumentSessionOptions {
   }
 }
 
+type EditAck = Extract<HostToWebview, { kind: 'edit.ack' }>
+
+interface QueuedEdit {
+  message: Extract<WebviewToHost, { kind: 'edit.request' }>
+  originReadyCount: number
+}
+
 interface PendingEdit {
   seq: number
+  originReadyCount: number
   changes: SerChange[]
   confirmed: boolean
   paste?: PasteHistory
@@ -318,14 +345,20 @@ interface PanelEntry {
   sessionId: string
   port: PanelPort
   ready: boolean
+  hibernated: boolean
+  readyCount: number
+  /** 当前启动的 LF 同步基线；暂停后不随权威文档的增量变化。 */
+  syncedLfDoc?: Text
+  syncedLfVersion: number
   /** P2-04（#281）目标编辑端口的来源面板身份（attachPanel 注入）：宿主
    *  undo/redo 路由据此恢复来源面板活动态；根面板为 undefined */
   refOrigin?: { docUri: string }
   pending: PendingEdit[]
   /** 已收但仍在全局 queue 中等待执行的请求；关闭检查须同步看见。 */
-  queued: Map<number, SerChange[]>
-  /** seq → 已发送的 ack（幂等去重：重复消息重发同一 ack） */
-  ackCache: Map<number, HostToWebview>
+  queued: Map<number, QueuedEdit>
+  pendingHistoryCount: number
+  /** seq → 已结算的 ack；保持幂等，但只向原启动代次重发。 */
+  ackCache: Map<number, { ack: EditAck; originReadyCount: number }>
   lastViewState?: Extract<WebviewToHost, { kind: 'view.state' }>
   /** 暂停写回状态（#4）：不可安全应用外部更新或写回失败时置位 */
   suspended: boolean
@@ -336,6 +369,8 @@ interface PanelEntry {
   /** webview 冲突上报的本地全文快照（conflict.report） */
   conflictWebviewText?: string
   conflictWebviewVersion?: number
+  /** 暂停期间按启动顺序留存各代输入；新启动的全文不含这些输入。 */
+  retiredConflictTexts: string[]
   /** 特殊空白格 IME 在写回前的候选快照；普通冲突快照不参与此判定。 */
   compositionPending?: boolean
   /** 候选快照用 CM6 Text 增量维护；全文只在关闭/复制时生成。 */
@@ -391,6 +426,7 @@ interface HoverSourceGrant {
 
 const ACK_CACHE_LIMIT = 64
 const VERSION_LOG_LIMIT = 256
+const LOCATE_TTL_MS = 5000
 /** #222 悬停来源记录集合上限（面板级；嵌入卡片 + 浮层并存的会话内目标数
  * 量级上界，超出按插入序淘汰）。修 4（review 第二轮）：与
  * HOVER_REFRESH_DEFAULTS.embedEntryLimit（webview 嵌入实例状态库上限 64）
@@ -441,6 +477,21 @@ function changesEqual(a: readonly SerChange[], b: readonly SerChange[]): boolean
   )
 }
 
+/** 同一旧版坐标系的增量从后往前应用；越界或重叠时整组不更新。 */
+function applySerChanges(doc: Text, changes: readonly SerChange[]): Text | undefined {
+  const sorted = [...changes].sort((a, b) => a.offset - b.offset)
+  let next = doc
+  let nextStart = doc.length
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const { offset, length, text } = sorted[i]!
+    const end = offset + length
+    if (offset < 0 || length < 0 || end > nextStart) return undefined
+    next = next.replace(offset, end, Text.of(text.split('\n')))
+    nextStart = offset
+  }
+  return next
+}
+
 export class DocumentSession {
   private readonly panels = new Map<string, PanelEntry>()
   /** versionLog 同时保存宿主与 LF 两种形态：重定位在 LF 空间进行（C-1），
@@ -472,14 +523,23 @@ export class DocumentSession {
   private hoverSourceLeaseSeq = 0
 
   /**
-   * 等待本会话在途 edit.request 全部应用到权威 TextDocument（#379 T04
-   * 未保存正文协调）：queue 是 edit.request 的串行应用链，await 它即读到
-   * 「webview 已出站编辑全部落地」后的当前有效版本。webview 组合期暂缓
-   * 未出站的输入不在协调范围（宿主不可见，规格已知边界）。只读等待，
-   * 不触发任何编辑或广播。
+   * 等待队列排空后读取权威 TextDocument（#379 T04 未保存正文协调）。
+   * 等待期间另一面板可能继续入队；队尾不再变化才说明已出站请求均落地。
+   * webview 尚未出站的输入对宿主不可见，不在协调范围。
    */
-  whenEditsSettled(): Promise<void> {
-    return this.queue.then(() => undefined)
+  async whenEditsSettled(): Promise<void> {
+    let tail: Promise<void>
+    do {
+      tail = this.queue
+      await tail
+    } while (tail !== this.queue)
+  }
+
+  /** 在会话编辑之间串行执行回调；失败只传给调用方，不截断队列。 */
+  runAfterEdits<T>(fn: () => Promise<T> | T): Promise<T> {
+    const task = this.queue.then(fn)
+    this.queue = task.then(() => undefined, () => undefined)
+    return task
   }
   /** #10 图片解析：同 src 在途去重与成功结果缓存（失败不缓存，重试重解析） */
   private readonly imageInFlight = new Map<string, Promise<ImageResolution>>()
@@ -549,13 +609,18 @@ export class DocumentSession {
       sessionId,
       port,
       ready: false,
+      hibernated: false,
+      readyCount: 0,
+      syncedLfVersion: 0,
       refOrigin: opts?.refOrigin,
       pending: [],
       queued: new Map(),
+      pendingHistoryCount: 0,
       ackCache: new Map(),
       suspended: false,
       suspendedReason: 'conflict',
       conflictFragments: [],
+      retiredConflictTexts: [],
       compositionPending: false,
       lastConflictRevision: 0,
       conflictNotified: false,
@@ -570,6 +635,88 @@ export class DocumentSession {
     return sessionId
   }
 
+  canHibernatePanel(sessionId: string): boolean {
+    const panel = this.panels.get(sessionId)
+    // 排队的编辑、历史请求和已上报的组合输入都需要活着的面板或引用端口。
+    return panel !== undefined && panel.pending.length === 0 && panel.queued.size === 0 &&
+      panel.pendingHistoryCount === 0 &&
+      !panel.suspended && !panel.conflictNotified && !panel.compositionPending
+  }
+
+  /** 卸下页面而不注销宿主面板；下次 ready 仍用同一身份同步权威全文。 */
+  hibernatePanel(sessionId: string): boolean {
+    const panel = this.panels.get(sessionId)
+    if (!panel) return false
+    panel.ready = false
+    panel.hibernated = true
+    panel.syncedLfDoc = undefined
+    if (this.pendingSelection?.sessionId === sessionId) this.pendingSelection.finish(undefined)
+    panel.hoverSourceFsPaths.clear()
+    panel.hoverSourcePins.clear()
+    panel.hoverSourceLeases.clear()
+    panel.hoverLeaseGrants.clear()
+    panel.hoverParentGrants.clear()
+    panel.hoverSourceFsPath = undefined
+    panel.expansionBudget = new RefExpansionBudget()
+    return true
+  }
+
+  private notifyPanelIdle(panel: PanelEntry): void {
+    if (this.panels.get(panel.sessionId) !== panel || !this.canHibernatePanel(panel.sessionId)) return
+    try {
+      this.options.onPanelIdle?.(panel.sessionId)
+    } catch (error) {
+      console.warn('[vsidian] 面板空闲回调失败', error)
+    }
+  }
+
+  /** readyCount 在同一会话重握手后变化，旧页面的请求号不得命中新页面。 */
+  isPanelReady(sessionId: string, readyCount?: number): boolean {
+    const panel = this.panels.get(sessionId)
+    return panel?.ready === true && (readyCount === undefined || panel.readyCount === readyCount)
+  }
+
+  getPanelReadyCount(sessionId: string): number | undefined {
+    return this.panels.get(sessionId)?.readyCount
+  }
+
+  private currentConflictText(panel: PanelEntry): string | undefined {
+    return panel.compositionSnapshot?.toString() ?? panel.conflictWebviewText
+  }
+
+  private appendConflictSnapshot(panel: PanelEntry, snapshots: string[], text: string | undefined, skipUnchanged: boolean): void {
+    if (text === undefined || snapshots.includes(text)) return
+    if (skipUnchanged && text === (panel.syncedLfDoc?.toString() ?? this.newline.toLfText(this.doc.getText()))) return
+    snapshots.push(text)
+  }
+
+  private recoverableConflictText(panel: PanelEntry): string | undefined {
+    const snapshots = [...panel.retiredConflictTexts]
+    this.appendConflictSnapshot(panel, snapshots, this.currentConflictText(panel), snapshots.length > 0)
+    return snapshots.length > 0 ? snapshots.join('\n\n') : undefined
+  }
+
+  private retireConflictReport(panel: PanelEntry): void {
+    const current = this.currentConflictText(panel)
+    const snapshot = current ?? (panel.retiredConflictTexts.length === 0 && panel.conflictFragments.length > 0
+      ? panel.conflictFragments.join('\n') : undefined)
+    this.appendConflictSnapshot(panel, panel.retiredConflictTexts, snapshot, current !== undefined)
+    panel.lastConflictRevision = 0
+    this.clearConflictReport(panel)
+  }
+
+  private clearConflictReport(panel: PanelEntry): void {
+    panel.compositionPending = false
+    panel.compositionSnapshot = undefined
+    panel.conflictWebviewText = undefined
+    panel.conflictWebviewVersion = undefined
+  }
+
+  private hasUnwrittenComposition(panel: PanelEntry, snapshotText: string | undefined): boolean {
+    return panel.compositionPending === true && snapshotText !== undefined &&
+      snapshotText !== this.newline.toLfText(this.doc.getText())
+  }
+
   /**
    * 注销面板。存在未确认输入（暂停快照或在途请求）时必须通知——
    * 面板关闭与 SSH 断连（dispose）都走这里，不得静默丢弃用户输入。
@@ -581,7 +728,7 @@ export class DocumentSession {
     if (panel) {
       const fragments = [...panel.conflictFragments]
       let queuedChanges = false
-      for (const changes of panel.queued.values()) {
+      for (const { message: { changes } } of panel.queued.values()) {
         queuedChanges ||= changes.length > 0
         for (const change of changes) {
           if (change.text) fragments.push(change.text) // 入队请求本身已是 LF 坐标与文本
@@ -592,10 +739,8 @@ export class DocumentSession {
           this.collectFragments(fragments, p.changes)
         }
       }
-      const snapshotText = panel.compositionSnapshot?.toString() ?? panel.conflictWebviewText
-      const pendingComposition = panel.compositionPending && snapshotText !== undefined &&
-        snapshotText !== this.newline.toLfText(this.doc.getText())
-      if (panel.suspended || fragments.length > 0 || queuedChanges || pendingComposition) {
+      const snapshotText = this.recoverableConflictText(panel)
+      if (panel.suspended || fragments.length > 0 || queuedChanges || this.hasUnwrittenComposition(panel, snapshotText)) {
         this.notify({
           type: 'panel-closed-with-input',
           sessionId,
@@ -696,14 +841,19 @@ export class DocumentSession {
   }
 
   /** webview 消息入口（provider 接到 webview.onDidReceiveMessage 后调用） */
-  async handleWebviewMessage(message: unknown, sessionId: string): Promise<void> {
+  async handleWebviewMessage(
+    message: unknown,
+    sessionId: string,
+    opts?: { initialViewMode?: 'live' | 'reading' },
+  ): Promise<void> {
     if (this.disposed) {
       return Promise.resolve()
     }
     const panel = this.panels.get(sessionId)
-    if (!panel || !isWebviewToHost(message)) {
+    if (!panel || !isWebviewToHost(message) || (panel.hibernated && message.kind !== 'ready')) {
       return Promise.resolve()
     }
+    const readyCount = panel.readyCount
     switch (message.kind) {
       case 'sync.test.close':
         // 仅由测试模式的 provider 消费；若绕过面板入口则无副作用。
@@ -770,7 +920,7 @@ export class DocumentSession {
         tokenPort(
           { fsPath: message.fsPath, version: message.version, beginLine: message.beginLine, endLine: message.endLine },
           (result) => {
-            if (this.disposed || this.panels.get(sessionId) !== panel) {
+            if (!this.isPanelReady(sessionId, readyCount)) {
               return
             }
             panel.port.send(
@@ -819,7 +969,7 @@ export class DocumentSession {
             ...(message.directTarget !== undefined ? { directTarget: message.directTarget } : {}),
           },
           (result) => {
-            if (this.disposed || this.panels.get(sessionId) !== panel) return
+            if (!this.isPanelReady(sessionId, readyCount)) return
             panel.port.send(
               result.ok
                 ? { kind: 'hover.target.resolved', reqId: message.reqId, ok: true, relPath: result.relPath,
@@ -870,6 +1020,13 @@ export class DocumentSession {
           panel.port.send({ kind: 'settings.snapshot', values: panel.port.requestSettings() })
         }
         return Promise.resolve()
+      case 'panel.hibernate.probe.ack':
+      case 'panel.hibernate.commit.ack':
+      case 'panel.hibernate.cancel.ack':
+      case 'panel.input.busy':
+      case 'panel.input.idle':
+        // 页面级排空握手由 provider 核对探针和代次。
+        return Promise.resolve()
       case 'findOptions.get':
       case 'findOptions.set':
         // #236 查找选项：provider 层拦截消费（持久化与广播在 provider
@@ -883,6 +1040,7 @@ export class DocumentSession {
           return Promise.resolve()
         }
         const report = (result: { ok: boolean; reason?: DiagramExportFailReason }): void => {
+          if (!this.isPanelReady(sessionId, readyCount)) return
           panel.port.send({
             kind: 'diagram.export.result',
             reqId: message.reqId,
@@ -912,6 +1070,7 @@ export class DocumentSession {
           return Promise.resolve()
         }
         const report = (result: { ok: boolean; reason?: ImageExportFailReason }): void => {
+          if (!this.isPanelReady(sessionId, readyCount)) return
           panel.port.send({
             kind: 'image.export.result',
             reqId: message.reqId,
@@ -1007,6 +1166,7 @@ export class DocumentSession {
         // 暂停态同样放行）；端口未接线/读失败回报 read-failed（webview 放弃
         // 粘贴并记告警日志，不弹窗）
         const report = (result: { ok: true; text: string } | { ok: false; reason: 'read-failed' }): void => {
+          if (panel.hibernated || this.panels.get(sessionId) !== panel || panel.readyCount !== readyCount) return
           panel.port.send(result.ok
             ? { kind: 'clipboard.read.result', reqId: message.reqId, ok: true, text: result.text }
             : { kind: 'clipboard.read.result', reqId: message.reqId, ok: false, reason: result.reason })
@@ -1015,13 +1175,27 @@ export class DocumentSession {
           report({ ok: false, reason: 'read-failed' })
           return Promise.resolve()
         }
+        const finish = panel.port.beginAsyncPageWrite?.()
         return panel.port.readClipboard().then((text) => {
           report(text === null ? { ok: false, reason: 'read-failed' } : { ok: true, text })
-        })
+        }).finally(finish)
       }
       case 'ready': {
-        const wasReady = panel.ready
-        this.sendInit(panel)
+        const wasReady = panel.readyCount++ > 0
+        if (wasReady && this.pendingSelection?.sessionId === sessionId) this.pendingSelection.finish(undefined)
+        const retireConflict = wasReady && panel.suspended
+        const retireComposition = wasReady && !panel.suspended && panel.compositionPending
+        let retiredCompositionText: string | undefined
+        if (retireConflict) {
+          // 已暂停页面由恢复的冲突横幅取回旧输入，新启动的报告另记。
+          this.retireConflictReport(panel)
+        } else if (retireComposition) {
+          // 新启动不会收到旧页的组合结束消息，未写入的候选随通知退役。
+          const snapshotText = this.currentConflictText(panel)
+          if (this.hasUnwrittenComposition(panel, snapshotText)) retiredCompositionText = snapshotText
+          this.clearConflictReport(panel)
+        }
+        this.sendInit(panel, opts?.initialViewMode)
         if (wasReady) {
           // 重复 ready = webview 重载（B-2）：init 已重发权威全文，此后暂停
           // 面板的 view.state 不再代表冲突前的未确认输入
@@ -1043,7 +1217,7 @@ export class DocumentSession {
           })
         }
         if (panel.suspended) {
-          // webview 重载（retainContextWhenHidden 关闭）后恢复暂停提示：
+          // 显式重载 webview 后恢复暂停提示：
           // 快照保留在宿主侧，取回途径不受重载影响；reason 透传真实暂停
           // 原因（conflict / host-error），不硬编码
           panel.port.send({
@@ -1052,6 +1226,10 @@ export class DocumentSession {
             reason: panel.suspendedReason,
           })
         }
+        if (retiredCompositionText !== undefined) {
+          this.notify({ type: 'retired-composition', sessionId, docUri: this.docUri, webviewText: retiredCompositionText })
+        }
+        if (retireComposition) this.notifyPanelIdle(panel)
         return Promise.resolve()
       }
       case 'edit.request': {
@@ -1060,18 +1238,10 @@ export class DocumentSession {
         }
         // 已确认 seq 的重传直接回复原 ack；其他面板可能占住全局队列，
         // 若先登记 queued，关闭本面板时会把已经保存的输入误报为未确认。
-        const cached = panel.ackCache.get(message.seq)
-        if (cached) {
-          panel.port.send(cached)
-          return Promise.resolve()
-        }
-        if (!panel.queued.has(message.seq)) panel.queued.set(message.seq, message.changes)
-        const task = this.queue.then(() => {
-          // 同一个微任务中从 queued 移入 processEditRequest 的 pending；
-          // 关闭面板不会观察到两者都为空的中间窗口。
-          panel.queued.delete(message.seq)
-          return this.processEditRequest(panel, message)
-        })
+        if (this.replayEditAck(panel, message.seq, readyCount)) return Promise.resolve()
+        const queued = { message, originReadyCount: readyCount }
+        if (!panel.queued.has(message.seq)) panel.queued.set(message.seq, queued)
+        const task = this.queue.then(() => this.processEditRequest(panel, queued))
         this.queue = task.catch(() => undefined)
         return task
       }
@@ -1085,12 +1255,11 @@ export class DocumentSession {
           panel.lastConflictRevision = message.revision
           panel.conflictWebviewText = message.text
           panel.conflictWebviewVersion = message.version
-          if (message.compositionPending !== undefined) {
-            panel.compositionPending = message.compositionPending
-            panel.compositionSnapshot = message.compositionPending
-              ? Text.of(message.text.split('\n'))
-              : undefined
-          }
+          const wasComposing = panel.compositionPending
+          panel.compositionPending = message.compositionPending ?? wasComposing
+          // 普通上报不结束组合保护；取回和后续组合增量都以这份最新全文为基线。
+          panel.compositionSnapshot = panel.compositionPending ? Text.of(message.text.split('\n')) : undefined
+          if (wasComposing && !panel.compositionPending) this.notifyPanelIdle(panel)
         }
         return Promise.resolve()
       }
@@ -1099,14 +1268,8 @@ export class DocumentSession {
             !panel.compositionSnapshot || message.revision <= panel.lastConflictRevision) {
           return Promise.resolve()
         }
-        let snapshot = panel.compositionSnapshot
-        let nextStart = snapshot.length
-        for (const change of [...message.changes].sort((a, b) => b.offset - a.offset)) {
-          if (change.offset + change.length > nextStart) return Promise.resolve()
-          snapshot = snapshot.replace(change.offset, change.offset + change.length,
-            Text.of(change.text.split('\n')))
-          nextStart = change.offset
-        }
+        const snapshot = applySerChanges(panel.compositionSnapshot, message.changes)
+        if (snapshot === undefined) return Promise.resolve()
         panel.compositionSnapshot = snapshot
         panel.lastConflictRevision = message.revision
         return Promise.resolve()
@@ -1140,17 +1303,17 @@ export class DocumentSession {
         // undo/redo 实现据此走 P2-01 验证的激活路由；根面板（无 refOrigin）
         // 传 undefined，既有语义不变
         const origin = panel.refOrigin
-        const task = this.queue.then(() =>
-          op === 'undo' ? this.doc.undo(origin) : this.doc.redo(origin))
-        this.queue = task.then(() => undefined, () => undefined)
-        // #380 T05：实际执行的历史操作落定后通知 provider（块 ID 撤回协调
-        //  的观察点——undo 撤掉来源链接时尽力撤回目标新增标记）
-        void task.then((executed) => {
-          if (executed) {
-            this.options.onHistoryApplied?.(op)
+        panel.pendingHistoryCount++
+        return this.runAfterEdits(async () => {
+          try {
+            const executed = await (op === 'undo' ? this.doc.undo(origin) : this.doc.redo(origin))
+            // #380 T05：只在历史实际执行后触发块 ID 撤回协调。
+            if (executed) this.options.onHistoryApplied?.(op)
+          } finally {
+            panel.pendingHistoryCount = Math.max(0, panel.pendingHistoryCount - 1)
+            this.notifyPanelIdle(panel)
           }
         })
-        return task.then(() => undefined)
       }
       case 'sync.request': {
         if (!panel.ready) {
@@ -1164,11 +1327,7 @@ export class DocumentSession {
           this.resumePanel(sessionId)
           return Promise.resolve()
         }
-        panel.port.send({
-          kind: 'doc.resync',
-          version: this.doc.version,
-          text: this.newline.toLfText(this.doc.getText()),
-        })
+        this.sendFullSync(panel, 'doc.resync')
         return Promise.resolve()
       }
       case 'view.state':
@@ -1176,14 +1335,10 @@ export class DocumentSession {
         this.options.onViewState?.(sessionId, message)
         return Promise.resolve()
       case 'view.locate.ack':
-        // 定位送达确认（#163 验收反馈）：offset 对账后清除待送达意图——
-        // 陈旧 ack（连续跳转中前一次的迟到回执）不得误清后一次的意图
-        if (message.locateId !== undefined && message.locateId === this.pendingLocate?.locateId &&
-          this.pendingLocate.sessionId === sessionId && message.offset === this.lastLocate?.offset) {
-          this.pendingLocate.finish(this.pendingLocate.version === this.doc.version)
-        } else if (message.locateId === undefined && this.lastLocate?.locateId === undefined &&
-          message.offset === this.lastLocate?.offset) {
-          this.lastLocate = null
+        this.invalidateStaleLocate()
+        if (this.pendingLocate?.sessionId === sessionId && this.pendingLocate.message.locateId === message.locateId &&
+          this.pendingLocate.message.offset === message.offset) {
+          this.pendingLocate.finish(true)
         }
         return Promise.resolve()
       case 'pdfExport.selection.report': {
@@ -1275,6 +1430,7 @@ export class DocumentSession {
           return Promise.resolve() // 来源守卫：静默丢弃
         }
         const resolution = await this.resolvePanelImage(panel, message.url, message.sourceDocUri)
+        if (!this.isPanelReady(sessionId, readyCount)) return
         if (resolution.fsPath) {
           this.registerImageSrcTarget(message.url, resolution.fsPath)
         }
@@ -1306,17 +1462,21 @@ export class DocumentSession {
         if (!panel.ready || message.docUri !== this.docUri) {
           return Promise.resolve()
         }
+        const finish = panel.port.beginAsyncPageWrite?.()
         const report = (result: ImagePasteOutcome): void => {
-          panel.port.send(
-            result.ok
-              ? { kind: 'image.paste.result', reqId: message.reqId, ok: true, markdown: result.markdown! }
-              : {
-                  kind: 'image.paste.result',
-                  reqId: message.reqId,
-                  ok: false,
-                  reason: result.reason ?? 'invalid',
-                },
-          )
+          try {
+            if (!this.isPanelReady(sessionId, readyCount)) return
+            panel.port.send(
+              result.ok
+                ? { kind: 'image.paste.result', reqId: message.reqId, ok: true, markdown: result.markdown! }
+                : {
+                    kind: 'image.paste.result',
+                    reqId: message.reqId,
+                    ok: false,
+                    reason: result.reason ?? 'invalid',
+                  },
+            )
+          } finally { finish?.() }
         }
         if (panel.port.pasteImage) {
           panel.port.pasteImage(message, report)
@@ -1361,9 +1521,10 @@ export class DocumentSession {
         if (!panel.ready || message.docUri !== this.docUri) {
           return Promise.resolve()
         }
-        const reject = (reason: HoverPreviewFailReason): void => panel.port.send({
-          kind: 'hover.result', reqId: message.reqId, instanceId: message.instanceId, ok: false, reason,
-        })
+        const reject = (reason: HoverPreviewFailReason): void => {
+          if (!this.isPanelReady(sessionId, readyCount)) return
+          panel.port.send({ kind: 'hover.result', reqId: message.reqId, instanceId: message.instanceId, ok: false, reason })
+        }
         let workspaceFilePath: string | undefined
         if (message.workspaceFileId !== undefined) {
           try {
@@ -1373,7 +1534,7 @@ export class DocumentSession {
             return
           }
         }
-        if (this.disposed || this.panels.get(sessionId) !== panel || !panel.ready) return
+        if (!this.isPanelReady(sessionId, readyCount)) return
         if (message.workspaceFileId !== undefined && workspaceFilePath === undefined) {
           reject('not-found')
           return
@@ -1416,6 +1577,7 @@ export class DocumentSession {
           }
           addonResolvedSource = { fsPath: message.addonSource.sourceFsPath, version: current.version }
         }
+        if (!this.isPanelReady(sessionId, readyCount)) return
         const depth = parent ? parent.depth + 1 : 1
         const treeId = parent?.treeId ?? message.occurrenceId ?? message.instanceId
         const occurrenceId = message.occurrenceId
@@ -1432,7 +1594,7 @@ export class DocumentSession {
           const currentRead = occurrenceId === undefined ||
             panel.expansionBudget.isCurrentRead(occurrenceId, readToken)
           if (occurrenceId !== undefined) panel.expansionBudget.finishRead(occurrenceId, readToken)
-          if (this.disposed || this.panels.get(sessionId) !== panel) return
+          if (!this.isPanelReady(sessionId, readyCount)) return
           if (!currentRead) result = { ok: false, reason: 'source-expired' }
           if (message.source !== undefined && panel.hoverParentGrants.get(message.source.parentInstanceId) !== parent) {
             result = { ok: false, reason: 'source-expired' }
@@ -1712,7 +1874,7 @@ export class DocumentSession {
 
   /**
    * 宿主文档变更事件入口（provider 接到 onDidChangeTextDocument 后调用）。
-   * 自家 applyEdit 的回流在此被识别为确认并发 ack；其余视为外部变更广播。
+   * 自家 applyEdit 的回流交由 confirmPending 按发起代次确认与广播；其余视为外部变更广播。
    */
   handleDocChanged(changes: SerChange[], version: number, reason?: DocumentChangeReason): void {
     // VSCode 的 dirty 状态变化也触发 onDidChangeTextDocument：没有内容变更，
@@ -1721,6 +1883,7 @@ export class DocumentSession {
     if (this.disposed || changes.length === 0) {
       return
     }
+    this.invalidateStaleLocate()
     // 一切 LF 转换都基于变更前的行尾位置表（changes/pending 坐标均指变更前
     // 文档），全部发送完成后再以变更后的全文重建位置表
     const lfChanges = this.newline.hostChangesToLf(changes)
@@ -1810,7 +1973,9 @@ export class DocumentSession {
     reqId: number,
     src: string,
   ): Promise<void> {
+    const readyCount = panel.readyCount
     const send = (resolution: ImageResolution): void => {
+      if (!this.isPanelReady(panel.sessionId, readyCount)) return
       if (resolution.ok) {
         panel.port.send({ kind: 'image.result', reqId, ok: true, src: resolution.src })
       } else {
@@ -1923,7 +2088,9 @@ export class DocumentSession {
     if (!panel.hoverSourceFsPaths.has(sourceDocUri)) {
       return // 来源守卫：非本面板读取过的悬停/嵌入目标，静默丢弃（不信任前端任意 URI）
     }
+    const readyCount = panel.readyCount
     const resolution = await this.resolvePanelImage(panel, src, sourceDocUri)
+    if (!this.isPanelReady(panel.sessionId, readyCount)) return
     if (resolution.fsPath) {
       this.registerImageSrcTarget(src, resolution.fsPath)
     }
@@ -2018,7 +2185,7 @@ export class DocumentSession {
     }
     const message: HostToWebview = { kind: 'image.invalidate', srcs }
     for (const panel of this.panels.values()) {
-      panel.port.send(message)
+      if (!panel.hibernated) panel.port.send(message)
     }
   }
 
@@ -2195,11 +2362,12 @@ export class DocumentSession {
   }
 
   /** 会话观测信息（测试钩子与调试用） */
-  getInfo(): { panels: Array<{ sessionId: string; ready: boolean }> } {
+  getInfo(): { panels: Array<{ sessionId: string; ready: boolean; readyCount: number }> } {
     return {
       panels: [...this.panels.values()].map((p) => ({
         sessionId: p.sessionId,
         ready: p.ready,
+        readyCount: p.readyCount,
       })),
     }
   }
@@ -2208,37 +2376,51 @@ export class DocumentSession {
    *  为「待送达定位意图」（webview LF 坐标原样）——送达确认（ack）到达前
    *  面板重握手时补发兜底 */
   postToPanel(sessionId: string, message: HostToWebview): void {
+    const panel = this.panels.get(sessionId)
     if (message.kind === 'view.locate') {
-      if (this.pendingLocate?.locateId !== message.locateId) this.pendingLocate?.finish(false)
-      // head（#318）随定位意图一并留存——补发不降级为单点
-      this.lastLocate = { offset: message.offset, head: message.head, locateId: message.locateId }
+      if (panel) this.startLocate(panel, message.offset, message.head)
+      return
     }
-    this.panels.get(sessionId)?.port.send(message)
+    if (panel && !panel.hibernated) panel.port.send(message)
   }
 
   /** 组件导航须等页面处理定位并确认；关闭、取消、后续定位和超时均终结旧意图。 */
   locateAndWait(sessionId: string, offset: number, signal: AbortSignal): Promise<boolean> {
     this.pendingLocate?.finish(false)
-    if (!this.panels.get(sessionId)?.ready || signal.aborted) return Promise.resolve(false)
-    const locateId = ++this.nextLocateId
-    return new Promise((resolve) => {
-      const cancel = () => finish(false)
-      const timer = setTimeout(cancel, 5000)
-      const finish = (delivered: boolean) => {
-        clearTimeout(timer)
-        signal.removeEventListener('abort', cancel)
-        if (this.lastLocate?.locateId === locateId) this.lastLocate = null
-        this.pendingLocate = undefined
-        resolve(delivered)
-      }
-      this.pendingLocate = { sessionId, locateId, version: this.doc.version, finish }
-      signal.addEventListener('abort', cancel, { once: true })
-      this.postToPanel(sessionId, { kind: 'view.locate', offset, locateId })
-    })
+    const panel = this.panels.get(sessionId)
+    if (!panel?.ready || signal.aborted) return Promise.resolve(false)
+    return new Promise((resolve) => this.startLocate(panel, offset, undefined, { signal, resolve }))
   }
 
   private nextLocateId = 0
-  private pendingLocate?: { sessionId: string; locateId: number; version: number; finish(delivered: boolean): void }
+  /** 普通定位与可等待定位共用同一个意图；相同 offset 的迟到 ACK 也不能串单。 */
+  private pendingLocate?: {
+    sessionId: string
+    version: number
+    expiresAt: number
+    message: Extract<HostToWebview, { kind: 'view.locate' }>
+    finish(delivered: boolean): void
+  }
+
+  private startLocate(panel: PanelEntry, offset: number, head?: number,
+    wait?: { signal: AbortSignal; resolve(delivered: boolean): void }): void {
+    this.pendingLocate?.finish(false)
+    const message = { kind: 'view.locate' as const, offset, locateId: ++this.nextLocateId,
+      ...(head === undefined ? {} : { head }) }
+    const cancel = () => finish(false)
+    const expiresAt = Date.now() + LOCATE_TTL_MS
+    const timer = setTimeout(cancel, LOCATE_TTL_MS)
+    const finish = (delivered: boolean): void => {
+      if (this.pendingLocate?.message !== message) return
+      this.pendingLocate = undefined
+      clearTimeout(timer)
+      wait?.signal.removeEventListener('abort', cancel)
+      wait?.resolve(delivered)
+    }
+    this.pendingLocate = { sessionId: panel.sessionId, version: this.doc.version, expiresAt, message, finish }
+    wait?.signal.addEventListener('abort', cancel, { once: true })
+    if (!panel.hibernated) panel.port.send(message)
+  }
 
   /** T03（#623）选区请求往返：向指定面板请求当前选区（locateAndWait 同
    *  模式——挂起意图 + 超时兜底 + requestId 对账）。只读观测：面板未就绪
@@ -2271,54 +2453,79 @@ export class DocumentSession {
     finish(value: { viewMode: 'live' | 'reading'; ranges: Array<{ from: number; to: number }> } | undefined): void
   }
 
-  /** 待送达定位意图（null=无未送达意图）。面板重载（retainContextWhenHidden
-   *  关闭，隐藏即销毁）可能让 view.locate 随旧 webview 实例丢失——重握手
-   *  sendInit 后补发兜住这个竞态窗口。**已送达**的定位经 view.locate.ack
-   *  对账清除（#163 验收反馈）：此后不再补发，重载恢复交给 webview 持久化
-   *  锚点（定位点随 locateOffset 落盘）——用户送达后的手动移位不被历史
-   *  程序定位重播 */
-  private lastLocate: { offset: number; head?: number; locateId?: number } | null = null
+  private invalidateStaleLocate(): void {
+    const pending = this.pendingLocate
+    if (pending && (pending.version !== this.doc.version || Date.now() >= pending.expiresAt)) pending.finish(false)
+  }
 
-  private sendInit(panel: PanelEntry): void {
-    if (this.pendingLocate && this.pendingLocate.version !== this.doc.version) this.pendingLocate.finish(false)
+  private sendInit(panel: PanelEntry, initialViewMode?: 'live' | 'reading'): void {
+    this.invalidateStaleLocate()
+    panel.hibernated = false
     panel.ready = true
+    this.sendFullSync(panel, 'init', initialViewMode)
+    if (this.pendingLocate?.sessionId === panel.sessionId) {
+      // 只补发尚未确认、仍有效的定位；重载不重置有效期。
+      panel.port.send(this.pendingLocate.message)
+    }
+  }
+
+  private sendFullSync(
+    panel: PanelEntry,
+    kind: 'init' | 'doc.resync',
+    initialViewMode?: 'live' | 'reading',
+  ): void {
+    const version = this.doc.version
+    const text = this.newline.toLfText(this.doc.getText())
+    panel.syncedLfDoc = Text.of(text.split('\n'))
+    panel.syncedLfVersion = version
+    if (kind === 'doc.resync') {
+      panel.port.send({ kind, version, text })
+      return
+    }
     panel.port.send({
-      kind: 'init',
+      kind,
       sessionId: panel.sessionId,
       docUri: this.docUri,
       // #577 当前文档宿主权威 fsPath：面板条目组装悬停预览 directTarget 用
       //（webview 不自行从 docUri 转换——盘符/UNC 平台形态只有宿主知道；
       // 可选字段，旧 webview 忽略；未注入不下发）
       ...(this.options.docFsPath !== undefined ? { fsPath: this.options.docFsPath } : {}),
-      version: this.doc.version,
-      text: this.newline.toLfText(this.doc.getText()),
+      ...(initialViewMode !== undefined ? { viewMode: initialViewMode } : {}),
+      version,
+      text,
     })
-    if (this.lastLocate !== null) {
-      // 仅补发「从未送达」的定位（送达即被 ack 清除）——竞态兜底窗口之外的
-      // 重载恢复一律走 webview 持久化锚点
-      panel.port.send({
-        kind: 'view.locate',
-        offset: this.lastLocate.offset,
-        ...(this.lastLocate.locateId !== undefined ? { locateId: this.lastLocate.locateId } : {}),
-        ...(this.lastLocate.head !== undefined ? { head: this.lastLocate.head } : {}),
-      })
-    }
+  }
+
+  private advanceSyncedLfDoc(panel: PanelEntry, version: number, changes: readonly SerChange[]): void {
+    const base = panel.syncedLfDoc
+    // 全文同步可能已包含因在途写回而暂存的增量，不能再应用一次。
+    if (panel.suspended || base === undefined || version <= panel.syncedLfVersion) return
+    const next = applySerChanges(base, changes)
+    if (next === undefined) return
+    panel.syncedLfDoc = next
+    panel.syncedLfVersion = version
   }
 
   private async processEditRequest(
     panel: PanelEntry,
-    message: Extract<WebviewToHost, { kind: 'edit.request' }>,
+    { message, originReadyCount }: QueuedEdit,
   ): Promise<void> {
-    const cached = panel.ackCache.get(message.seq)
-    if (cached) {
-      panel.port.send(cached)
+    // 同一个微任务内从 queued 转入 pending / 暂停，或不写回直接确认。
+    const wasQueued = panel.queued.delete(message.seq)
+    const ackWithoutApply = (ack: EditAck): void => {
+      this.sendAck(panel, originReadyCount, ack)
+      if (wasQueued) this.notifyPanelIdle(panel)
+    }
+    if (this.replayEditAck(panel, message.seq, originReadyCount)) {
+      if (wasQueued) this.notifyPanelIdle(panel)
       return
     }
     if (panel.suspended) {
-      // 暂停写回：请求不写入权威文档，输入片段留存到快照（不丢字）。
-      // collectFragments 以宿主系为入参口径（B-6 统一 LF 入库）
-      this.collectFragments(panel.conflictFragments, this.newline.lfChangesToHost(message.changes))
-      this.sendAck(panel, {
+      // 当前启动的输入并入暂停快照；旧页仍须单独取回。
+      const isOriginPage = originReadyCount === panel.readyCount
+      const changes = this.newline.lfChangesToHost(message.changes)
+      if (isOriginPage) this.collectFragments(panel.conflictFragments, changes)
+      ackWithoutApply({
         kind: 'edit.ack',
         seq: message.seq,
         ok: false,
@@ -2326,6 +2533,7 @@ export class DocumentSession {
         version: this.doc.version,
         text: this.newline.toLfText(this.doc.getText()),
       })
+      if (!isOriginPage) this.notifyRetiredEditFailure(panel, changes, 'conflict')
       return
     }
     // T03（#352）纯选区事务：携带 origin 且无净文本变更（选区设置类）的
@@ -2337,7 +2545,7 @@ export class DocumentSession {
     const origins: EditOriginList | undefined =
       parsedOrigin.status === 'ok' ? parsedOrigin.origins : undefined
     if (origins !== undefined && !hasNetTextChange(message.changes)) {
-      this.sendAck(panel, { kind: 'edit.ack', seq: message.seq, ok: true, version: this.doc.version })
+      ackWithoutApply({ kind: 'edit.ack', seq: message.seq, ok: true, version: this.doc.version })
       return
     }
     // T06（#355）来源业务闸门（队列内、写回前）：joinPrevious 无可确认前项
@@ -2348,7 +2556,7 @@ export class DocumentSession {
     // 伪造——非法整条拒绝（不写回、不留来源；通道复用 origin 业务拒绝
     //  的 conflict ack + history-boundary，webview 侧映射为可辨认拒绝）
     if (origins !== undefined && origins.length >= 2 && !isValidMergedOriginList(origins)) {
-      this.sendAck(panel, {
+      ackWithoutApply({
         kind: 'edit.ack',
         seq: message.seq,
         ok: false,
@@ -2362,7 +2570,7 @@ export class DocumentSession {
     // 合法合并笔的组由本笔 atomic 建立，并入者不依赖之前的历史栈顶。
     const originHead = origins?.[0]
     if (originHead !== undefined && this.options.onOriginGate && !this.options.onOriginGate(originHead)) {
-      this.sendAck(panel, {
+      ackWithoutApply({
         kind: 'edit.ack',
         seq: message.seq,
         ok: false,
@@ -2372,6 +2580,27 @@ export class DocumentSession {
         originRejection: 'history-boundary',
       })
       return
+    }
+    const rejectWrite = (changes: SerChange[], reason: 'conflict' | 'error'): void => {
+      // 重载后的页面不持有这笔输入；旧页留存单独通知，不暂停新页。
+      const isOriginPage = originReadyCount === panel.readyCount
+      if (isOriginPage) {
+        this.suspendPanel(panel, reason === 'error' ? 'host-error' : 'conflict')
+        this.collectFragments(panel.conflictFragments, changes)
+      }
+      this.sendAck(panel, originReadyCount, {
+        kind: 'edit.ack',
+        seq: message.seq,
+        ok: false,
+        reason,
+        version: this.doc.version,
+        text: this.newline.toLfText(this.doc.getText()),
+      })
+      if (isOriginPage) this.notifyConflict(panel)
+      else this.notifyRetiredEditFailure(panel, changes, reason === 'error' ? 'write-error' : 'conflict')
+      // #48：失败没有回流；在回执之后补发暂存的外部增量。
+      this.flushPendingExternal()
+      this.notifyPanelIdle(panel)
     }
     let mapped: SerChange[] | null
     if (message.baseVersion === this.doc.version) {
@@ -2388,25 +2617,10 @@ export class DocumentSession {
       mapped = null
     }
     if (!mapped) {
-      // 不可安全应用：保留输入、暂停写回、提示——不再以全文覆盖 webview
-      this.suspendPanel(panel)
-      this.collectFragments(panel.conflictFragments, this.newline.lfChangesToHost(message.changes))
-      this.sendAck(panel, {
-        kind: 'edit.ack',
-        seq: message.seq,
-        ok: false,
-        reason: 'conflict',
-        version: this.doc.version,
-        text: this.newline.toLfText(this.doc.getText()),
-      })
-      this.notifyConflict(panel)
-      // #48 收口：与写回失败分支保持同一收口语义。请求串行化（全局队列）
-      // 下本分支运行时不可能是任何 apply 窗口，暂存队列为空，此调用为
-      // 防御性补发
-      this.flushPendingExternal()
+      rejectWrite(this.newline.lfChangesToHost(message.changes), 'conflict')
       return
     }
-    const pending: PendingEdit = { seq: message.seq, changes: mapped, confirmed: false,
+    const pending: PendingEdit = { seq: message.seq, originReadyCount, changes: mapped, confirmed: false,
       ...(message.paste ? { paste: { ...message.paste, sessionId: panel.sessionId } } : {}),
       ...(origins !== undefined ? { origin: origins } : {}) }
     panel.pending.push(pending)
@@ -2431,23 +2645,8 @@ export class DocumentSession {
       return
     }
     if (!ok) {
-      // 写回通道失败：编辑未进入权威文档，同样保留输入并暂停（不虚报成功）
       panel.pending.splice(panel.pending.indexOf(entry), 1)
-      this.suspendPanel(panel, 'host-error')
-      this.collectFragments(panel.conflictFragments, mapped)
-      this.sendAck(panel, {
-        kind: 'edit.ack',
-        seq: message.seq,
-        ok: false,
-        reason: 'error',
-        version: this.doc.version,
-        text: this.newline.toLfText(this.doc.getText()),
-      })
-      this.notifyConflict(panel)
-      // #48 收口：失败 ack 已发（本面板将进入暂停、忽略后续外部增量），
-      // 暂存的外部增量立即可见给其余面板——不会有回流事件来触发补发，
-      // 不在此收口将滞留至下一次外部变更或任意 confirmPending
-      this.flushPendingExternal()
+      rejectWrite(mapped, 'error')
       return
     }
     if (!entry.confirmed) {
@@ -2523,7 +2722,7 @@ export class DocumentSession {
 
   /** 暂停面板写回：在途未确认请求一并拒绝并留存输入（reason 记录真实
    *  暂停原因，供 webview 重载后的 session.suspended 透传） */
-  private suspendPanel(panel: PanelEntry, reason: 'conflict' | 'host-error' = 'conflict'): void {
+  private suspendPanel(panel: PanelEntry, reason: 'conflict' | 'host-error'): void {
     if (panel.suspended) {
       return
     }
@@ -2531,8 +2730,8 @@ export class DocumentSession {
     panel.suspendedReason = reason
     for (const p of panel.pending) {
       if (!p.confirmed) {
-        this.collectFragments(panel.conflictFragments, p.changes)
-        this.sendAck(panel, {
+        if (p.originReadyCount === panel.readyCount) this.collectFragments(panel.conflictFragments, p.changes)
+        this.sendAck(panel, p.originReadyCount, {
           kind: 'edit.ack',
           seq: p.seq,
           ok: false,
@@ -2543,10 +2742,8 @@ export class DocumentSession {
       }
     }
     panel.pending.length = 0
-    // #48 收口说明：暂存外部增量的补发不在此处统一执行——两个调用点的
-    // 失败 ack 在 suspendPanel 返回后才发出，先补发会让失败面板以含失败
-    // 编辑的未确认参考系应用外部增量（短暂错位）；由调用点在 ack 发出后
-    // 收口（见 processEditRequest）
+    // #48：由 processEditRequest 先给失败的请求回执，再补发暂存增量，
+    // 避免失败面板以仍含该笔编辑的未确认参考系应用增量。
   }
 
   /** 恢复面板写回：清空快照并以权威全文重置 webview（doc.resync 兼作恢复信号） */
@@ -2555,22 +2752,16 @@ export class DocumentSession {
     if (!panel) {
       return false
     }
+    const wasBusy = !this.canHibernatePanel(sessionId)
     panel.suspended = false
     panel.conflictFragments = []
-    panel.conflictWebviewText = undefined
-    panel.conflictWebviewVersion = undefined
-    panel.compositionPending = false
-    panel.compositionSnapshot = undefined
+    panel.retiredConflictTexts = []
+    this.clearConflictReport(panel)
     panel.conflictNotified = false
     panel.reloaded = false
     panel.pending.length = 0
-    if (panel.ready) {
-      panel.port.send({
-        kind: 'doc.resync',
-        version: this.doc.version,
-        text: this.newline.toLfText(this.doc.getText()),
-      })
-    }
+    if (panel.ready) this.sendFullSync(panel, 'doc.resync')
+    if (wasBusy) this.notifyPanelIdle(panel)
     return true
   }
 
@@ -2581,6 +2772,7 @@ export class DocumentSession {
     suspended: boolean
     fragments: string[]
     webviewText: string | undefined
+    /** 当前启动的上报版本，不代表退役快照的版本。 */
     webviewVersion: number | undefined
     /** webview 曾重载（B-2）：暂停面板的 view.state 是重载装载的权威全文，
      *  复制未确认输入时应跳过面板查询、直接用宿主快照 */
@@ -2593,7 +2785,7 @@ export class DocumentSession {
     return {
       suspended: panel.suspended,
       fragments: [...panel.conflictFragments],
-      webviewText: panel.compositionSnapshot?.toString() ?? panel.conflictWebviewText,
+      webviewText: this.recoverableConflictText(panel),
       webviewVersion: panel.conflictWebviewVersion,
       reloaded: panel.reloaded,
     }
@@ -2617,6 +2809,14 @@ export class DocumentSession {
     this.notify({ type: 'conflict', sessionId: panel.sessionId, docUri: this.docUri })
   }
 
+  private notifyRetiredEditFailure(
+    panel: PanelEntry, hostChanges: SerChange[], reason: 'conflict' | 'write-error',
+  ): void {
+    const fragments: string[] = []
+    this.collectFragments(fragments, hostChanges)
+    this.notify({ type: 'retired-edit-failed', reason, sessionId: panel.sessionId, docUri: this.docUri, fragments })
+  }
+
   private notify(notice: SessionNotice): void {
     this.options.onNotice?.(notice)
   }
@@ -2627,18 +2827,21 @@ export class DocumentSession {
     if (index >= 0) {
       panel.pending.splice(index, 1)
     }
-    this.sendAck(panel, { kind: 'edit.ack', seq: pending.seq, ok: true, version })
     // 其他面板需要看到这次变更（split 多实例广播），坐标转换为 LF 形态
     const lfChanges = this.newline.hostChangesToLf(pending.changes)
+    if (pending.originReadyCount === panel.readyCount) this.advanceSyncedLfDoc(panel, version, lfChanges)
+    this.sendAck(panel, pending.originReadyCount, { kind: 'edit.ack', seq: pending.seq, ok: true, version })
     // T03（#352）来源归属：确认成功的单一汇合点（回流匹配与兜底确认都在
     // 此触发）；每笔 pending 恰好一次，失败/重放路径不经过此处
     if (pending.origin !== undefined) {
       this.noteAttribution(panel, pending, version, lfChanges)
     }
-    this.broadcastExternal(version, lfChanges, panel)
-    // #48：确认后参考系一致（本面板 ack 已发、其他面板已见本笔广播），
+    // 重载后的新页没有这笔本地编辑，须同其他面板一起接收权威增量。
+    this.broadcastExternal(version, lfChanges, pending.originReadyCount === panel.readyCount ? panel : undefined)
+    // #48：各面板收到本笔的回执或增量后参考系一致，
     // 暂存的外部增量可按序补发
     this.flushPendingExternal()
+    if (index >= 0) this.notifyPanelIdle(panel)
   }
 
   /** T03（#352）/T06（#355）归属记账：回调通知（origin 为组首，合并笔
@@ -2706,6 +2909,7 @@ export class DocumentSession {
   private broadcastExternal(version: number, changes: SerChange[], exclude?: PanelEntry, history?: { reason?: DocumentChangeReason; paste?: PasteHistory }): void {
     for (const other of this.panels.values()) {
       if (other !== exclude && other.ready) {
+        this.advanceSyncedLfDoc(other, version, changes)
         other.port.send({
           kind: 'doc.changed',
           version,
@@ -2753,17 +2957,25 @@ export class DocumentSession {
     }
   }
 
-  private sendAck(panel: PanelEntry, ack: HostToWebview): void {
-    if (ack.kind === 'edit.ack') {
-      panel.ackCache.set(ack.seq, ack)
-      while (panel.ackCache.size > ACK_CACHE_LIMIT) {
-        const oldest = panel.ackCache.keys().next().value
-        if (oldest === undefined) {
-          break
-        }
-        panel.ackCache.delete(oldest)
-      }
+  /** 已结算的 seq 一律去重，即使当前启动代次不能收到该回执。 */
+  private replayEditAck(panel: PanelEntry, seq: number, originReadyCount: number): boolean {
+    const cached = panel.ackCache.get(seq)
+    if (!cached) return false
+    if (cached.originReadyCount === originReadyCount && originReadyCount === panel.readyCount) {
+      panel.port.send(cached.ack)
     }
-    panel.port.send(ack)
+    return true
+  }
+
+  private sendAck(panel: PanelEntry, originReadyCount: number, ack: EditAck): void {
+    panel.ackCache.set(ack.seq, { ack, originReadyCount })
+    while (panel.ackCache.size > ACK_CACHE_LIMIT) {
+      const oldest = panel.ackCache.keys().next().value
+      if (oldest === undefined) {
+        break
+      }
+      panel.ackCache.delete(oldest)
+    }
+    this.replayEditAck(panel, ack.seq, originReadyCount)
   }
 }

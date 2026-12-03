@@ -62,6 +62,7 @@ vsidian/
     │   │   ├── mermaidConverter.ts # 内置 Mermaid 导出宿主桥
     │   │   └── workflow.ts         # 库根选择与独占输出
     │   ├── nativeDiffFallback.ts         # 旧版宿主 Git 对比视图退让
+    │   ├── panelRetentionBudget.ts       # 编辑器后台保活调度器
     │   ├── pasteHistoryTracker.ts        # 宿主粘贴阶段历史解释
     │   ├── pdfExport/                    # PDF 导出宿主端链路
     │   │   ├── browserFind.ts          # 导出浏览器发现三通道

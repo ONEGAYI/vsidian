@@ -642,6 +642,10 @@ export class WikilinkSuggestController {
     return this.session !== null
   }
 
+  hasPendingBlockAccept(): boolean {
+    return this.pendingBlockAccept !== null
+  }
+
   // ---- 事务观测 ----
 
   private onUpdate(update: ViewUpdate): void {

@@ -133,6 +133,28 @@ export class RefEditPortRegistry {
     return [...this.byPort.values()].filter((b) => b.fsPath === fsPath)
   }
 
+  /** 来源面板的活跃端口；不含已释放端口的编辑记账。 */
+  panelBindings(panelSessionId: string, panelDocUri: string): RefEditBinding[] {
+    const bindings: RefEditBinding[] = []
+    for (const portId of this.byPanel.get(`${panelDocUri}\n${panelSessionId}`) ?? []) {
+      const binding = this.byPort.get(portId)
+      if (binding) bindings.push(binding)
+    }
+    return bindings
+  }
+
+  panelBindingCount(panelSessionId: string, panelDocUri: string): number {
+    return this.byPanel.get(`${panelDocUri}\n${panelSessionId}`)?.size ?? 0
+  }
+
+  /** B 会话的虚拟面板写回落定时，反查需复核休眠门禁的来源面板。 */
+  findByVirtualSession(targetUri: string, virtualSessionId: string): RefEditBinding | null {
+    for (const binding of this.byPort.values()) {
+      if (binding.targetUri === targetUri && binding.virtualSessionId === virtualSessionId) return binding
+    }
+    return null
+  }
+
   /** 释放端口；返回被释放的绑定（调用方据此 detach B 会话面板） */
   release(portId: string): RefEditBinding | undefined {
     const binding = this.byPort.get(portId)

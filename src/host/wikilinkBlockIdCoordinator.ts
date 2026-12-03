@@ -32,10 +32,9 @@ import { parseWikilinkInner, scanWikilinksInLine } from '../shared/wikilink'
 import { scanWikilinksInTableRow } from '../shared/tableCellEmbed'
 import { planTargetBlockId, withdrawalGuard, type BlockIdWithdrawRecord } from '../shared/wikilinkBlock'
 
-/** 目标文档访问端口（vscode 层注入：openTextDocument 装载 + WorkspaceEdit）。
- *  text/version 为装载时刻快照；insertAt/deleteRange 后版本推进由调用方
- *  重新装载读取 */
+/** 目标文档访问端口（vscode 层注入：openTextDocument 装载 + WorkspaceEdit）。 */
 export interface BlockIdTargetPort {
+  /** 活文档状态；撤回在最后一次 await 后读取，守卫与派发删除同一同步段。 */
   readonly text: string
   readonly version: number
   /** 目标文档行尾形态（标记写回的 EOL 归一） */
@@ -47,28 +46,31 @@ export interface BlockIdTargetPort {
 export interface BlockIdCoordinatorPorts {
   /** 来源文档当前 LF 全文（引用消长判定）；来源不可得 null */
   getOriginText(docUri: string): string | null
+  /** 按来源会话编辑顺序串行执行最终复核和目标删除。 */
+  runWithOriginEditOrder?<T>(originDocUri: string, fn: () => Promise<T>): Promise<T>
   /** 装载目标文档访问端口；失败 null（真实状态不吞错） */
   openTarget(fsPath: string): Promise<BlockIdTargetPort | null>
   /** 「已观测新使用」检查：工作区引用索引中是否存在**其他来源**对该 id
-   *  的引用（originDocUri 自身不算——刚被 undo）。索引不可用返回 null
-   *  （跳过该关，不阻塞撤回——「已观测」限定为可观测事实） */
-  hasOtherReferences?(fsPath: string, blockId: string, originDocUri: string): Promise<boolean | null>
+   *  的引用（originDocUri 自身不算——刚被 undo）。同步结果直接用于撤回守卫；
+   *  兼容异步端口用 null 表示索引不可用，不阻塞撤回。 */
+  hasOtherReferences?(fsPath: string, blockId: string, originDocUri: string): boolean | Promise<boolean | null>
   /** 撤回保留提示（结构化 reason → i18n 文案归 vscode 层） */
   notifyKept(reason: 'version-changed' | 'marker-changed' | 'new-use' | 'apply-failed' | 'not-found', blockId: string): void
   /** 重建失败提示（id 被挪用等——链接悬空留待用户处置） */
   notifyRebuildFailed(blockId: string): void
 }
 
-/** 撤回结果（V01 WithdrawOutcome 对应 + new-use/not-found 扩展；toast 数据源） */
+/** 撤回结果；同来源仍在使用时保留历史协调，不发警告。 */
 export type WithdrawOutcome = {
   kept: boolean
-  reason: 'withdrawn' | 'version-changed' | 'marker-changed' | 'new-use' | 'apply-failed' | 'not-found'
+  reason: 'withdrawn' | 'version-changed' | 'marker-changed' | 'new-use' | 'apply-failed' | 'not-found' | 'origin-referenced'
 }
 
 /** 登记记录（V01 AddedIdRecord + 因果与观察态） */
 interface BlockIdRecord extends BlockIdWithdrawRecord {
-  /** accept 请求配对（linked/cancel 与之匹配） */
+  /** accept 请求配对；同一文档的不同页面或引用端口可以复用请求号。 */
   reqId: number
+  requestOwner?: symbol | string
   originDocUri: string
   targetFsPath: string
   /** accept 时块首行（1-based；redo 重建的块锚） */
@@ -126,8 +128,7 @@ export class WikilinkBlockIdCoordinator {
   }
 
   /**
-   * per-origin 串行执行（F1 修复）：onHistoryApplied / cancelAccept /
-   * disposeOrigin / registerPending 的 records 读写全部入队——同一来源的
+   * per-origin 串行执行：登记、确认、取消、退役与历史协调全部入队——同一来源的
    * 操作链式排队，前一任务完成（含失败）后下一个才开始，records 读写天然
    * 互斥。队列尾完成时清 entry（空队列不留泄漏）。不同来源互不阻塞。
    */
@@ -154,6 +155,7 @@ export class WikilinkBlockIdCoordinator {
    */
   registerPending(input: {
     reqId: number
+    requestOwner?: symbol | string
     originDocUri: string
     targetFsPath: string
     id: string
@@ -166,14 +168,12 @@ export class WikilinkBlockIdCoordinator {
     /** accept 时块首行（1-based） */
     blockFirstLine: number
     targetCrlf: boolean
-  }): void {
-    // F1：写点入 per-origin 串行队列（fire-and-forget）——异步入口挂起
-    //（读盘 await）期间到达的新登记不被其后的 records.set 陈旧快照覆盖
-    // 丢失；调用方无需等待（后续 cancel/undo 消息经消息桥，晚于本微任务）
-    void this.runExclusive(input.originDocUri, () => {
+  }): Promise<void> {
+    return this.runExclusive(input.originDocUri, () => {
       const list = this.records.get(input.originDocUri) ?? []
       list.push({
         reqId: input.reqId,
+        requestOwner: input.requestOwner,
         originDocUri: input.originDocUri,
         targetFsPath: input.targetFsPath,
         blockFirstLine: input.blockFirstLine,
@@ -190,12 +190,14 @@ export class WikilinkBlockIdCoordinator {
   }
 
   /** 链接落地确认（wikilink.block.linked）：因果成立，历史协调激活 */
-  confirmLinked(originDocUri: string, reqId: number): void {
-    for (const record of this.recordsOf(originDocUri)) {
-      if (record.reqId === reqId) {
-        record.confirmed = true
+  confirmLinked(originDocUri: string, reqId: number, requestOwner?: symbol | string): Promise<void> {
+    return this.runExclusive(originDocUri, () => {
+      for (const record of this.recordsOf(originDocUri)) {
+        if (record.reqId === reqId && record.requestOwner === requestOwner) {
+          record.confirmed = true
+        }
       }
-    }
+    })
   }
 
   /** 来源权威文本变更观察（回流广播点）：单调刷新 everReferenced */
@@ -219,19 +221,49 @@ export class WikilinkBlockIdCoordinator {
    * 接受放弃（wikilink.block.cancel）：宿主补 ID 成功但来源侧最终未插入
    * 链接——尽力收尾撤回（V01 场景 6），风险时保留并提示；记录移除。
    */
-  async cancelAccept(originDocUri: string, reqId: number): Promise<void> {
+  async cancelAccept(originDocUri: string, reqId: number, requestOwner?: symbol | string): Promise<void> {
     // F1：records 读写入 per-origin 串行队列
     await this.runExclusive(originDocUri, async () => {
       const list = this.recordsOf(originDocUri)
       const keep: BlockIdRecord[] = []
       for (const record of list) {
-        if (record.reqId === reqId && !record.confirmed) {
-          await this.withdraw(record)
+        if (record.reqId === reqId && record.requestOwner === requestOwner && !record.confirmed) {
+          const outcome = await this.withdraw(record)
+          if (outcome.reason === 'origin-referenced') keep.push(record)
         } else {
           keep.push(record)
         }
       }
       this.records.set(originDocUri, keep)
+    })
+  }
+
+  /** 页面/端口退役不等于来源文档关闭：已落地的链接仍参与 undo/redo。 */
+  retireOwner(
+    originDocUri: string,
+    requestOwner: symbol | string,
+    readOriginText: () => string | null | Promise<string | null> = () => this.ports.getOriginText(originDocUri),
+  ): Promise<void> {
+    return this.runExclusive(originDocUri, async () => {
+      const list = this.records.get(originDocUri)
+      const belongsToOwner = (record: BlockIdRecord) => !record.confirmed && record.requestOwner === requestOwner
+      if (!list?.some(belongsToOwner)) return
+      const text = await readOriginText()
+      const keep: BlockIdRecord[] = []
+      for (const record of list) {
+        if (!belongsToOwner(record)) {
+          keep.push(record)
+        } else if (text !== null && originTextReferencesBlockId(text, record.id)) {
+          record.confirmed = true
+          record.everReferenced = true
+          keep.push(record)
+        } else {
+          const outcome = await this.withdraw(record)
+          if (outcome.reason === 'origin-referenced') keep.push(record)
+        }
+      }
+      if (keep.length > 0) this.records.set(originDocUri, keep)
+      else this.records.delete(originDocUri)
     })
   }
 
@@ -267,7 +299,7 @@ export class WikilinkBlockIdCoordinator {
           const outcome = await this.withdraw(record)
           if (outcome.kept) {
             // 保留（风险/失败）：标记在场，后续 redo 重核可复用
-            record.everReferenced = false
+            record.everReferenced = outcome.reason === 'origin-referenced'
             keep.push(record)
           } else {
             // 撤回成功：记录留存待 redo 重核重建（标记已不在，版本守卫换轨）
@@ -333,46 +365,60 @@ export class WikilinkBlockIdCoordinator {
   }
 
   /** 尽力撤回（V01 双守卫 + 新使用检查；正向 delete，绝不 undo）。
-   *  F2 修复：openTarget 快照经 hasOtherReferences 读盘 await 后守卫仍用
-   *  旧快照——deleteRange 执行前以活文档重读复核双守卫（版本不等或标记
-   *  不在记录 offset 逐字在场即放弃并走保留分支），不按陈旧 offset
-   *  positionAt 删错正文；复核读与 WorkspaceEdit 构造在同一同步段。 */
+   *  等待装载、异步检查或来源队列后，以活文档重读复核双守卫（目标版本和
+   *  标记原位）。重读与 WorkspaceEdit 构造在同一同步段，不按陈旧坐标删除。 */
   private async withdraw(record: BlockIdRecord): Promise<WithdrawOutcome> {
     const target = await this.ports.openTarget(record.targetFsPath)
     if (target === null) {
       this.ports.notifyKept('not-found', record.id)
       return { kept: true, reason: 'not-found' }
     }
-    if (this.ports.hasOtherReferences !== undefined) {
-      const otherUse = await this.ports.hasOtherReferences(
-        record.targetFsPath, record.id, record.originDocUri)
-      if (otherUse === true) {
-        this.ports.notifyKept('new-use', record.id)
-        return { kept: true, reason: 'new-use' }
-      }
+    const checkOtherReferences = () => this.ports.hasOtherReferences?.(
+      record.targetFsPath, record.id, record.originDocUri) ?? false
+    const initialCheck = checkOtherReferences()
+    if ((typeof initialCheck === 'boolean' ? initialCheck : await initialCheck) === true) {
+      this.ports.notifyKept('new-use', record.id)
+      return { kept: true, reason: 'new-use' }
     }
     const verdict = withdrawalGuard(record, { text: target.text, version: target.version })
     if (verdict.action === 'keep') {
       this.ports.notifyKept(verdict.reason, record.id)
       return { kept: true, reason: verdict.reason }
     }
-    // F2 TOCTOU 复核：读盘窗口内目标可能已变——重新装载活文档复核双守卫
+    // 等待期间目标或来源可能已变，最终复核须使用活文档。
     const live = await this.ports.openTarget(record.targetFsPath)
-    if (live === null) {
-      this.ports.notifyKept('not-found', record.id)
-      return { kept: true, reason: 'not-found' }
+    const decideAndApply = async (): Promise<WithdrawOutcome> => {
+      // 他源不受来源队列约束；同步查索引后到派发删除之间不能让出微任务。
+      const referenceCheck = checkOtherReferences()
+      const otherUse = typeof referenceCheck === 'boolean' ? referenceCheck : await referenceCheck
+      const latestOrigin = this.ports.getOriginText(record.originDocUri)
+      if (latestOrigin !== null && originTextReferencesBlockId(latestOrigin, record.id)) {
+        record.confirmed = true
+        record.everReferenced = true
+        return { kept: true, reason: 'origin-referenced' }
+      }
+      if (otherUse === true) {
+        this.ports.notifyKept('new-use', record.id)
+        return { kept: true, reason: 'new-use' }
+      }
+      if (live === null) {
+        this.ports.notifyKept('not-found', record.id)
+        return { kept: true, reason: 'not-found' }
+      }
+      const liveVerdict = withdrawalGuard(record, { text: live.text, version: live.version })
+      if (liveVerdict.action === 'keep') {
+        this.ports.notifyKept(liveVerdict.reason, record.id)
+        return { kept: true, reason: liveVerdict.reason }
+      }
+      const ok = await live.deleteRange(liveVerdict.offset, liveVerdict.length)
+      if (!ok) {
+        this.ports.notifyKept('apply-failed', record.id)
+        return { kept: true, reason: 'apply-failed' }
+      }
+      return { kept: false, reason: 'withdrawn' }
     }
-    const liveVerdict = withdrawalGuard(record, { text: live.text, version: live.version })
-    if (liveVerdict.action === 'keep') {
-      this.ports.notifyKept(liveVerdict.reason, record.id)
-      return { kept: true, reason: liveVerdict.reason }
-    }
-    const ok = await live.deleteRange(liveVerdict.offset, liveVerdict.length)
-    if (!ok) {
-      this.ports.notifyKept('apply-failed', record.id)
-      return { kept: true, reason: 'apply-failed' }
-    }
-    return { kept: false, reason: 'withdrawn' }
+    // 只有跨文档补写才登记。deleteRange 直走目标 WorkspaceEdit，不重入来源会话。
+    return this.ports.runWithOriginEditOrder?.(record.originDocUri, decideAndApply) ?? decideAndApply()
   }
 
   /**

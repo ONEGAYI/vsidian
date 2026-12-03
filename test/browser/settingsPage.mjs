@@ -647,6 +647,57 @@ try {
     assert.equal(await blockRenderToggle.isChecked(), true, '块内表格渲染默认开启')
     assert.equal(await tableGroup.locator(`text=${zhCn['setting.experimentalTableRender.title']}`).isVisible(),
       true, '开关行标题应可见')
+    const retentionHeading = page.getByRole('heading', { level: 3, name: '后台标签页保活', exact: true })
+    const layers = retentionHeading.locator('svg')
+    assert.ok(await layers.isVisible(), '后台保活组应绘制叠层图标')
+    assert.deepEqual(await inlineGroupGlyphPaint(layers), {
+      stroke: expectedFg, fill: 'none', marginLeft: '-20px', marginRight: '-20px', borderBottomWidth: '1px',
+      iconWidth: 16, iconHeight: 16, iconLeft: 20, textLeft: 44,
+    })
+    assert.deepEqual(await retentionHeading.evaluate((h3) => {
+      const heading = h3.getBoundingClientRect()
+      const group = h3.parentElement.getBoundingClientRect()
+      const { borderBottomStyle, borderBottomColor } = getComputedStyle(h3)
+      return { leftInset: heading.left - group.left, rightInset: group.right - heading.right,
+        borderStyle: borderBottomStyle, visibleLine: borderBottomColor !== 'rgba(0, 0, 0, 0)' }
+    }), { leftInset: 1, rightInset: 1, borderStyle: 'solid', visibleLine: true },
+    '下边线应贯穿组卡片内宽，只留卡片描边')
+    const layersInk = await countInk(await layers.screenshot())
+    assert.ok(layersInk > 5, `叠层图标在${theme}主题下应真实绘制（命中${layersInk}像素）`)
+
+    const retentionToggle = page.getByRole('checkbox', { name: zhCn['setting.experimentalTabRetentionEnabled.title'], exact: true })
+    const retentionSliders = (locale) => ['Ttl', 'MaxPanels', 'MaxMemory'].map((name) =>
+      page.getByRole('slider', { name: locale[`setting.experimentalTabRetention${name}.title`], exact: true }))
+    const zhSliders = retentionSliders(zhCn)
+    assert.ok(await retentionToggle.isVisible())
+    assert.equal(await retentionToggle.isChecked(), false, '后台保活默认关闭')
+    for (const [i, expected] of ['5 分钟', '4 个', '24 MB'].entries()) {
+      const slider = zhSliders[i]
+      await assertSliderReadout(slider, expected)
+      const { disabled, opacity } = await retentionSliderPaint(slider)
+      assert.equal(disabled, true)
+      assert.ok(opacity > 0 && opacity < 1, '总开关关闭时滑块行应可见但灰化')
+    }
+    await retentionHeading.locator('..').screenshot({ path: path.join(artifacts, `settings-${theme}-retention-off.png`) })
+
+    await retentionToggle.check()
+    await page.getByRole('status').filter({ hasText: zhCn['settings.saveDone'] }).waitFor()
+    for (const slider of zhSliders) {
+      assert.deepEqual(await retentionSliderPaint(slider), { disabled: false, opacity: 1 }, '保存应答后应立即解灰')
+    }
+    await zhSliders[0].press('Home')
+    await zhSliders[1].press('ArrowRight')
+    await zhSliders[2].press('ArrowRight')
+    await page.waitForFunction(() => window.savedSettings['experimental.tabRetention.enabled'] === true &&
+      window.savedSettings['experimental.tabRetention.ttlMinutes'] === 0 &&
+      window.savedSettings['experimental.tabRetention.maxPanels'] === 5 &&
+      window.savedSettings['experimental.tabRetention.maxMemoryMB'] === 32)
+    await page.getByRole('button', { name: zhCn['settings.generalSection'], exact: true }).click()
+    await page.getByRole('button', { name: zhCn['settings.experimentalSection'], exact: true }).click()
+    assert.equal(await retentionToggle.isChecked(), true, '重进分页后应回显保存的总开关')
+    for (const [i, expected] of ['不限时', '5 个', '32 MB'].entries()) {
+      await assertSliderReadout(zhSliders[i], expected)
+    }
     // 兼容路由：宿主按退役分页 id 定位（focusSection wordSegment）打开编辑器
     // 页分词组：外框只容忍原生滚动的亚像素取整，文字/控件必须完整可见。
     await page.evaluate(() => window.dispatchEvent(new MessageEvent('message', {
@@ -693,8 +744,22 @@ try {
     const zhTabDesc = await settingDescText(page, 'editor.symbolTabEscape')
     assert.equal(zhTabDesc, zhCn['setting.symbolTabEscape.description'])
     assert.ok(zhTabDesc.includes('闭合符号前') && zhTabDesc.includes('再按一次跳出'), '中文设置页 Tab 说明应明确两步跳出')
+    await page.getByRole('button', { name: zhCn['settings.experimentalSection'], exact: true }).click()
     await page.evaluate((messages) => window.dispatchEvent(new MessageEvent('message', {
       source: window, data: { kind: 'locale.changed', lang: 'en', messages } })), en)
+    const enRetentionHeading = page.getByRole('heading', { level: 3, name: 'Background tab retention', exact: true })
+    assert.ok(await enRetentionHeading.isVisible(), '换包时当前组标题应就地切换为英文')
+    assert.ok(await page.getByRole('checkbox', { name: en['setting.experimentalTabRetentionEnabled.title'], exact: true }).isChecked())
+    assert.equal(await settingDescText(page, 'experimental.tabRetention.enabled'), en['setting.experimentalTabRetentionEnabled.description'])
+    const enSliders = retentionSliders(en)
+    for (const [i, expected] of ['No limit', '5 tabs', '32 MB'].entries()) {
+      await assertSliderReadout(enSliders[i], expected)
+    }
+    await enSliders[0].press('ArrowRight')
+    await page.waitForFunction(() => window.savedSettings['experimental.tabRetention.ttlMinutes'] === 1)
+    await assertSliderReadout(enSliders[0], '1 min')
+    await enRetentionHeading.locator('..')
+      .screenshot({ path: path.join(artifacts, `settings-${theme}-retention-en.png`) })
     await page.getByRole('button', { name: en['settings.filesLinksSection'], exact: true }).click()
     const enShapeDesc = await settingDescText(page, 'hover.externalShape')
     assert.equal(enShapeDesc, en['setting.hoverExternalShape.description'])
@@ -710,6 +775,37 @@ try {
     await page.close()
   }
 } finally { await browser.close() }
+
+async function inlineGroupGlyphPaint(glyph) {
+  return glyph.evaluate((svg) => {
+    const h3 = svg.parentElement
+    const headingBox = h3.getBoundingClientRect()
+    const iconBox = svg.getBoundingClientRect()
+    const range = document.createRange()
+    range.selectNodeContents([...h3.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()))
+    const { stroke, fill } = getComputedStyle(svg.querySelector('path'))
+    const { marginLeft, marginRight, borderBottomWidth } = getComputedStyle(h3)
+    return { stroke, fill, marginLeft, marginRight, borderBottomWidth,
+      iconWidth: iconBox.width, iconHeight: iconBox.height,
+      iconLeft: iconBox.left - headingBox.left,
+      textLeft: range.getBoundingClientRect().left - headingBox.left }
+  })
+}
+
+async function retentionSliderPaint(slider) {
+  return slider.evaluate(el => ({
+    disabled: el.disabled,
+    opacity: Number(getComputedStyle(el.closest('.vsidian-settings-item-label')).opacity),
+  }))
+}
+
+async function assertSliderReadout(slider, expected) {
+  assert.ok(await slider.isVisible(), `滑块应可见：${expected}`)
+  const valueText = slider.locator('..').locator('.vsidian-settings-range-value')
+  assert.ok(await valueText.isVisible(), `值文本应可见：${expected}`)
+  assert.equal(await valueText.innerText(), expected)
+  assert.equal(await slider.getAttribute('aria-valuetext'), expected)
+}
 
 /** 断言用的最简正则转义（词条含（）等全角标点，仅 () 需转义） */
 function escapeRegExp(text) {

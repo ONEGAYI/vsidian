@@ -30,8 +30,7 @@
 // - 冲突暂停（#4）：ok:false ack（conflict/error）且本地有未确认输入时保留
 //   本地文本（不重置）、上报 conflict.report 快照、显示横幅、暂停写回
 //   （不再发送 edit.request、忽略 doc.changed）；doc.resync 兼作恢复信号
-// - seq 持久化：经 bridge.setState 保存，webview 重载（retainContextWhenHidden
-//   关闭导致的状态重建）后继续编号，宿主按 seq 幂等去重
+// - seq 持久化：经 bridge.setState 保存，webview 重载后继续编号，宿主按 seq 幂等去重
 import { Annotation, EditorSelection, EditorState, type Extension, type Text } from '@codemirror/state'
 import { BlockType, EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { inlineInsertSelectionWarning, isInlineFormatOp, planFormatOperation, planFormatOperationRanges } from './formatOperations'
@@ -103,6 +102,8 @@ import {
 } from './readingCodeCard'
 import {
   isHostToWebview,
+  isAsyncPageWriteRequest,
+  isAsyncPageWriteReply,
   type BacklinkItemPayload,
   type BacklinksProbe,
   type CssProbeReport,
@@ -605,6 +606,8 @@ interface PersistedState {
   viewMode?: ViewMode
   /** 最近一次模式锚点（UTF-16 offset）：live=光标主位，reading=锚点块 start */
   anchor?: number
+  /** Live 重载恢复完整选区；与阅读锚点、滚动视口分开。 */
+  liveSelection?: { ranges: Array<{ anchor: number; head: number }>; mainIndex: number }
   /** 标签页重载时恢复可见视口：Live 同存中心源码偏移或距文末的滚动距离；
    *  独立于模式切换使用的 anchor。 */
   viewport?: { mode: ViewMode; top: number; centerOffset?: number; endGap?: number }
@@ -696,6 +699,8 @@ export class WebviewSyncController {
   private driveAddonBehaviors: import('./liveInstance').LiveEditorInstanceDeps['driveAddonBehaviors']
   private sessionId = ''
   private docUri = ''
+  private hibernateProbe?: { id: number; busy: boolean; held?: Array<() => void>; committed?: true }
+  private readonly isHibernateWriteBlocked = (): boolean => this.hibernateProbe?.committed === true
   /** #577 当前文档宿主权威 fsPath（init.fsPath；空串 = 未知——大纲悬停降级） */
   private docFsPath = ''
   /** 实例存在前的持久化初值兜底（persistState 在 mount 前被调用时使用） */
@@ -746,7 +751,7 @@ export class WebviewSyncController {
   /** 目标可编辑门控（A/B 统一）：CM6 只读态共享；A 走宿主 Live + 根暂停，
    *  嵌入走实例暂停（内部 Live 与宿主模式正交） */
   private targetEditable(view: EditorView, embed: LiveEditorInstance | null): boolean {
-    if (view.state.readOnly || !view.state.facet(EditorView.editable)) {
+    if (this.isHibernateWriteBlocked() || view.state.readOnly || !view.state.facet(EditorView.editable)) {
       return false
     }
     if (embed) {
@@ -771,6 +776,7 @@ export class WebviewSyncController {
   private viewMode: ViewMode
   /** 最近模式锚点：live=光标主位；reading=锚点块 src-start（源码位置锚点） */
   private modeAnchor: number | null
+  private initialLiveSelection: PersistedState['liveSelection']
   /** 当前模式的滚动像素位置；与 modeAnchor 分开，避免纯滚动移动编辑光标。 */
   private viewport: NonNullable<PersistedState['viewport']> | null
   private viewportSaveFrame: number | undefined
@@ -779,6 +785,10 @@ export class WebviewSyncController {
   private viewportProbeEnabled = false
   private readonly flushViewportOnHide = (): void => {
     if (document.visibilityState === 'hidden') this.flushPendingViewState()
+    else if (document.visibilityState === 'visible' && !this.isHibernateWriteBlocked()) {
+      // 重显可以提前解冻，但宿主可能仍在等这轮探针的 idle。
+      this.thawHibernateProbe(true)
+    }
   }
   private readonly flushViewportOnPageHide = (): void => this.flushPendingViewState()
   /** live 容器（稳定类名 vsidian-view-live，内含 CM6 编辑器） */
@@ -1307,6 +1317,7 @@ export class WebviewSyncController {
       ? Math.floor(saved.conflictRevision) : 0
     this.viewMode = saved?.viewMode === 'reading' ? 'reading' : 'live'
     this.modeAnchor = typeof saved?.anchor === 'number' && saved.anchor >= 0 ? Math.floor(saved.anchor) : null
+    this.initialLiveSelection = saved?.liveSelection
     this.viewport = saved?.viewport &&
       (saved.viewport.mode === 'live' || saved.viewport.mode === 'reading') &&
       Number.isFinite(saved.viewport.top) && saved.viewport.top >= 0
@@ -1456,7 +1467,7 @@ export class WebviewSyncController {
       session: () => ({ sessionId: this.sessionId, docUri: this.docUri }),
       send: (message) => {
         recordDiagnosticMessage(this.diagnostics, 'webview.send', message)
-        this.bridge.postMessage(message)
+        this.sendPanelInput(message)
       },
       codeHighlight: () => this.live?.codeCardHighlightEnabled ?? true,
       maxHeightPx: () => this.embedMaxHeightPx(),
@@ -1472,6 +1483,8 @@ export class WebviewSyncController {
           queueMicrotask(() => this.refreshQuickActions())
         }
       },
+      onHibernateInputChanged: () => this.onHibernateInputChanged(),
+      isHibernateWriteBlocked: this.isHibernateWriteBlocked,
       // #246 混排占位提升的父文档全文（主文档 Reading 块挂载路径；与
       // readingView.setDocument 同源——CM6 文档即权威文本，LF 坐标一致）
       sourceText: () => this.view?.state.doc.toString() ?? null,
@@ -1798,7 +1811,7 @@ export class WebviewSyncController {
       const pdfRoot = embedFocused ? null : hoverPdfShortcutRoot()
       const inPdfHover = pdfRoot !== null && (inEditor || pdfRoot.contains(target))
       if (this.keybindingRouter.handle(e, embedFocused ? 'live' : this.viewMode,
-        inEditor, liveFocused || embedFocused,
+        inEditor, !this.isHibernateWriteBlocked() && (liveFocused || embedFocused),
         { context: inPdfHover ? 'pdfHover' : undefined, nativePaste: liveFocused })) return
 
       if (this.findOpen && e.key === 'Escape') {
@@ -1989,14 +2002,14 @@ export class WebviewSyncController {
    *  模式锚点恢复、事务旁路观测）经可选 hook 随实例内部时机回调 */
   private liveInstanceDeps(): LiveEditorInstanceDeps {
     return {
-      send: (message) => {
-        this.bridge.postMessage(message)
-      },
+      send: (message) => this.sendPanelInput(message),
       // #354 T05 热切换安全收尾：本地输入落定（IME 组合结束/提交 ack/暂缓
       // 发出）后冲刷挂起的组件扩展重配意图
       onLocalInputSettled: () => {
         this.flushPendingAddonExtensions()
       },
+      onHibernateInputChanged: () => this.onHibernateInputChanged(),
+      isHibernateWriteBlocked: this.isHibernateWriteBlocked,
       persistState: () => this.persistState(),
       images: this.images!,
       isLiveActive: () => this.viewMode === 'live',
@@ -2074,13 +2087,10 @@ export class WebviewSyncController {
           queueMicrotask(() => this.refreshQuickActions())
         }
         if (update.selectionSet && !update.docChanged && this.viewMode === 'live') {
-          const anchor = update.state.selection.main.from
-          if (anchor !== this.modeAnchor) {
-            this.modeAnchor = anchor
-            // VSCode 隐藏时会销毁 iframe，pagehide 发出的异步状态可能来不及接收。
-            // 光标锚点不依赖布局，随选区立即保存；视口测量仍走滚动去抖。
-            this.persistState()
-          }
+          const selection = update.state.selection
+          this.modeAnchor = selection.main.from
+          // 锚点相同也可能扩展选区或添加副光标。不能靠 pagehide 补发来恢复。
+          this.persistState(selection)
         }
         if (!update.docChanged) {
           return
@@ -2260,15 +2270,22 @@ export class WebviewSyncController {
     ]
   }
 
-  /** init 全文装载后的模式锚点恢复（原 handleFullSync 的 restoreAnchor
-   *  分支等价搬运；reading 滚到锚点块，live 恢复光标 + 视口） */
+  /** init 全文装载后恢复模式锚点、Live 选区及视口。 */
   private restoreModeAnchorAfterSync(): void {
+    const saved = this.initialLiveSelection
+    this.initialLiveSelection = undefined
     if (this.viewMode === 'reading') {
       if (this.modeAnchor !== null && this.readingView && this.viewport?.mode !== 'reading') {
         this.readingView.scrollToOffset(this.clampToDoc(this.modeAnchor))
       }
+    } else if (saved && Array.isArray(saved.ranges) && Number.isInteger(saved.mainIndex) &&
+      saved.mainIndex >= 0 && saved.mainIndex < saved.ranges.length &&
+      saved.ranges.every((range) => Number.isInteger(range?.anchor) && Number.isInteger(range?.head))) {
+      const ranges = saved.ranges.map(({ anchor, head }) =>
+        EditorSelection.range(this.clampToDoc(anchor), this.clampToDoc(head)))
+      this.view?.dispatch({ selection: EditorSelection.create(ranges, saved.mainIndex) })
     } else if (this.modeAnchor !== null && this.modeAnchor > 0) {
-      // 恢复光标：不带 changes 的事务，不产生编辑历史
+      // 旧版状态只有光标锚点；同样不带 changes，不产生编辑历史。
       const pos = this.clampToDoc(this.modeAnchor)
       this.view?.dispatch({ selection: { anchor: pos } })
     }
@@ -2278,6 +2295,7 @@ export class WebviewSyncController {
   }
 
   dispose(): void {
+    this.hibernateProbe = undefined
     this.toast?.dispose()
     this.richPasteDialog?.dispose()
     this.richPasteDialog = undefined
@@ -2619,7 +2637,7 @@ export class WebviewSyncController {
    *  回调异常由注册表吞掉留痕（键路由与宿主回发不因组件代码断链）。 */
   runAddonCommand(commandId: string): boolean {
     const registry = this.addonCommands
-    if (!registry) {
+    if (!registry || (this.isHibernateWriteBlocked() && registry.commandWrites(commandId))) {
       return false
     }
     const mode = registry.commandMode(commandId)
@@ -2699,10 +2717,85 @@ export class WebviewSyncController {
     live.setAddonBehaviorIdentity('main')
   }
 
+  private hasHibernateInput(): boolean {
+    return this.clipboardReadTarget !== undefined || this.pendingCalloutInput !== null ||
+      this.live?.hasHibernateInput() === true || this.embedCards?.hasHibernateInput() === true ||
+      this.embedCards?.hasPendingClose() === true
+  }
+
+  /** ACK(true) 后先保留新增业务消息；宿主确认取消或页面重显后按原序交接。 */
+  private holdHibernateInput(resume: () => void): void {
+    this.hibernateProbe?.held?.push(resume)
+    this.onHibernateInputChanged()
+  }
+
+  private sendPanelInput(message: WebviewToHost): void {
+    const probe = this.hibernateProbe
+    if (probe?.held) {
+      const input = message.kind === 'refEdit.message' ? message.message : message
+      if (isAsyncPageWriteRequest(input.kind) || input.kind === 'edit.request' || input.kind === 'history.request' ||
+        input.kind === 'composition.changed' || input.kind === 'conflict.report' ||
+        input.kind === 'wikilink.block.linked' || input.kind === 'wikilink.block.cancel' ||
+        input.kind === 'refEdit.save' || input.kind === 'refEdit.unbind') {
+        if (!probe.committed) this.holdHibernateInput(() => this.bridge.postMessage(message))
+        else if (input.kind === 'refEdit.unbind') this.bridge.postMessage(message) // 释放端口不写旧页正文。
+        return
+      }
+    }
+    this.bridge.postMessage(message)
+  }
+
+  private thawHibernateProbe(watchIdle = false): void {
+    const probe = this.hibernateProbe
+    if (!probe) return
+    const held = probe.held
+    probe.held = undefined
+    this.hibernateProbe = watchIdle && probe.busy ? probe : undefined
+    for (const resume of held ?? []) resume()
+    this.onHibernateInputChanged()
+  }
+
+  private onHibernateInputChanged(): void {
+    const probe = this.hibernateProbe
+    if (!probe || probe.committed) return
+    if (this.hasHibernateInput() || (probe.held?.length ?? 0) > 0) {
+      if (!probe.busy) {
+        probe.busy = true
+        this.bridge.postMessage({ kind: 'panel.input.busy', probeId: probe.id })
+      }
+    } else if (probe.busy && probe.held === undefined) {
+      this.notifyLocalInputIdle(probe)
+    }
+  }
+
+  private notifyLocalInputIdle(probe: NonNullable<WebviewSyncController['hibernateProbe']>): void {
+    // 同一轮可能继续提交组合定稿、出站下一笔或重放引用删除，再读一次所有实例。
+    queueMicrotask(() => {
+      if (this.hibernateProbe !== probe || this.hasHibernateInput()) return
+      this.hibernateProbe = undefined
+      this.bridge.postMessage({ kind: 'panel.input.idle', probeId: probe.id })
+    })
+  }
+
   /** 宿主消息入口（window message 事件转发） */
   handleHostMessage(message: unknown): void {
     if (!isHostToWebview(message)) {
       return
+    }
+    const probe = this.hibernateProbe
+    if (probe?.held) {
+      const update = message.kind === 'refEdit.push' ? message.message : message
+      if (probe.committed && (update.kind === 'doc.changed' || update.kind === 'doc.resync' ||
+          update.kind === 'edit.ack' || (update.kind === 'init' && message.kind === 'refEdit.push') ||
+          isAsyncPageWriteReply(message))) {
+        // 权威回流不是旧页输入。只在取消休眠时消费，不能越过最终 ACK 改正文。
+        probe.held.push(() => this.handleHostMessage(message))
+        return
+      }
+      if (isAsyncPageWriteReply(message)) {
+        this.holdHibernateInput(() => this.handleHostMessage(message))
+        return
+      }
     }
     recordDiagnosticMessage(this.diagnostics, 'webview.receive', message)
     switch (message.kind) {
@@ -2711,7 +2804,10 @@ export class WebviewSyncController {
         this.readingView?.setDiagnosticSink(message.enabled
           ? (stage, data) => this.diagnostics.record(stage, data) : undefined)
         break
-      case 'init':
+      case 'init': {
+        const thawingCurrentPage = this.hibernateProbe?.held !== undefined &&
+          this.sessionId === message.sessionId && this.docUri === message.docUri
+        this.thawHibernateProbe()
         this.sessionId = message.sessionId
         this.docUri = message.docUri
         // #577 当前文档宿主权威 fsPath（可选字段）：大纲条目 directTarget
@@ -2720,15 +2816,27 @@ export class WebviewSyncController {
         // 目标会话身份同步注入实例（出站消息的实例目标戳记；根 chrome
         // 的会话消费面继续读根持有的同值字段）
         this.live?.setSession(message.sessionId, message.docUri)
-        this.live?.handleFullSync(message.version, message.text, {
-          restoreAnchor: true,
-          source: 'init',
-        })
+        if (message.viewMode === 'live' || message.viewMode === 'reading') {
+          // 显式模式命令唤醒休眠标签时优先于旧页面 getState()；在首份全文装载
+          // 与 reportViewState 前对齐视图模式，避免首帧闪回旧模式或误上报旧态。
+          if (this.viewMode !== message.viewMode) {
+            this.applyModeDom(message.viewMode, false)
+          } else {
+            this.persistState()
+          }
+        }
+        // 同一实例解冻时，刚交接的本地编辑应走常规 ACK/冲突路径，不用发送前的全文盖掉。
+        if (!thawingCurrentPage || !this.live?.hasPendingLocalInput()) {
+          this.live?.handleFullSync(message.version, message.text, {
+            restoreAnchor: true,
+            source: 'init',
+          })
+        }
         // T06（#355）：主正文句柄注册（init 即目标就绪；重载后的重复 init
         // 以新代旧——旧条目 onDisposed 后新条目 onCreated）
         this.registerMainAddonView()
         // init 后主动回报一次视图状态（含持久化恢复的模式）：宿主的模式
-        // 缓存尽早建立，重载场景（retainContextWhenHidden 关闭）不留窗口
+        // 缓存尽早建立，重载或唤醒场景不留窗口
         this.reportViewState()
         // 拉取当前设置快照（#33）：权威在宿主，webview 不持久化——每次
         // 装载（含重载）都拉取；宿主以 settings.snapshot 响应
@@ -2750,6 +2858,35 @@ export class WebviewSyncController {
           this.bridge.postMessage({ kind: 'outlinks.get', sessionId: this.sessionId!, docUri: this.docUri })
         }
         break
+      }
+      case 'panel.hibernate.probe': {
+        if (this.isHibernateWriteBlocked()) break
+        this.thawHibernateProbe()
+        const busy = this.hasHibernateInput()
+        this.hibernateProbe = { id: message.probeId, busy, held: busy ? undefined : [] }
+        if (!busy) {
+          if (this.viewportSaveFrame !== undefined) cancelAnimationFrame(this.viewportSaveFrame)
+          this.viewportSaveFrame = undefined
+          if (!this.restoringViewport) this.captureViewport()
+          this.persistState()
+        }
+        this.bridge.postMessage({ kind: 'panel.hibernate.probe.ack', probeId: message.probeId, canHibernate: !busy })
+        break
+      }
+      case 'panel.hibernate.commit': {
+        const probe = this.hibernateProbe
+        if (probe?.id === message.probeId && probe.held && !probe.committed && !probe.busy && !this.hasHibernateInput()) {
+          // 先同步关闭所有 Live 入口，再让宿主取得换壳许可。
+          probe.committed = true
+          this.bridge.postMessage({ kind: 'panel.hibernate.commit.ack', probeId: probe.id })
+        }
+        break
+      }
+      case 'panel.hibernate.cancel':
+        if (this.hibernateProbe?.id === message.probeId) this.thawHibernateProbe(true)
+        // 上一条确认可能丢失；即使需要取消的探针已退役，也确认收到重发。
+        this.bridge.postMessage({ kind: 'panel.hibernate.cancel.ack', probeId: message.probeId })
+        break
       case '_test.skeleton.release':
         // #292 测试钩子：解除 HTML 嵌入的撤除冻结并立即撤除
         this.skeletonHoldReleased = true
@@ -2762,6 +2899,7 @@ export class WebviewSyncController {
         if (snapshot !== null) {
           this.bridge.postMessage({
             kind: 'pdfExport.styleSnapshot.report',
+            requestId: message.requestId,
             dark: snapshot.dark,
             vars: snapshot.vars,
             ...(snapshot.reading.fontFamily !== undefined ? { fontFamily: snapshot.reading.fontFamily } : {}),
@@ -3842,9 +3980,8 @@ export class WebviewSyncController {
         if (message.reqId !== this.clipboardReadReqId) {
           break
         }
-        this.clipboardReadReqId += 1
         const target = this.clipboardReadTarget
-        this.clipboardReadTarget = undefined
+        this.finishClipboardRead(message.reqId)
         if (!message.ok) {
           // 只读失败告警不弹窗（与未知命令的 console.warn 同口径——
           // review-loops 修复：此前零日志，粘贴无反应无从定位）
@@ -4719,7 +4856,7 @@ export class WebviewSyncController {
       return
     }
     this.pasteModeRevision += 1
-    this.clipboardReadReqId += 1
+    this.finishClipboardRead(this.clipboardReadReqId)
     this.richPasteDialog?.cancel(false)
     // review-loops B3：命令面板切模式不经鼠标路径（无 pointercancel），
     // 拖拽会话若残留会跨模式存活（落点判定随视图重算漂移）——统一取消
@@ -4819,7 +4956,7 @@ export class WebviewSyncController {
   }
 
   /** 容器显隐（稳定类名 vsidian-view-live / vsidian-view-reading） */
-  private applyModeDom(mode: ViewMode): void {
+  private applyModeDom(mode: ViewMode, report = true): void {
     if (mode !== this.viewMode) {
       this.clearViewport()
     }
@@ -4858,7 +4995,7 @@ export class WebviewSyncController {
     // 模式变化主动回报（宿主缓存常新：表格结构命令在 reading 面板上据此
     // 给出可见反馈，不再静默丢弃）。握手前（无 sessionId）不回报——宿主
     // 尚不认识此面板，mount 阶段的 DOM 初始化不算模式变化
-    if (this.sessionId) {
+    if (report && this.sessionId) {
       this.reportViewState()
     }
   }
@@ -5670,7 +5807,7 @@ export class WebviewSyncController {
   /** 持久化（合并写入）：seq、viewMode、anchor、viewport、sidebarOpen、outlineActive、
    *  outlineExpandLevel（#67 档位全局记忆）、sidebarWidth（拖宽记忆）共存
    *  互不覆盖 */
-  private persistState(): void {
+  private persistState(selection = this.view?.state.selection): void {
     const saved = this.bridge.getState<PersistedState>() ?? {}
     this.bridge.setState({
       ...saved,
@@ -5680,6 +5817,10 @@ export class WebviewSyncController {
       conflictRevision: this.live?.conflictRevisionNow ?? this.initialConflictRevision,
       viewMode: this.viewMode,
       anchor: this.modeAnchor ?? undefined,
+      liveSelection: this.viewMode === 'live' && selection && this.sessionId ? {
+        ranges: selection.ranges.map(({ anchor, head }) => ({ anchor, head })),
+        mainIndex: selection.mainIndex,
+      } : undefined,
       viewport: this.viewport ?? undefined,
       sidebarOpen: this.sidebarOpen,
       outlineActive: this.outlineActive,
@@ -9032,19 +9173,18 @@ export class WebviewSyncController {
     const target = { view, doc: view.state.doc, selection: view.state.selection,
       ...this.pasteTargetIdentity(view, instance), modeRevision: this.pasteModeRevision }
     this.clipboardReadTarget = target
+    this.onHibernateInputChanged()
     const valid = () => reqId === this.clipboardReadReqId && this.clipboardTargetValid(target)
     if (!navigator.clipboard?.read) {
-      this.bridge.postMessage({ kind: 'clipboard.read', reqId })
+      this.sendPanelInput({ kind: 'clipboard.read', reqId })
       return
     }
     void readClipboardSnapshot(navigator.clipboard).then((snapshot) => {
-      if (!valid()) return
+      if (!valid()) { this.finishClipboardRead(reqId); return }
       if (!plain && snapshot.images.length === 0) {
-        void this.processRichPaste(snapshot, target, reqId)
-        return
+        return this.processRichPaste(snapshot, target, reqId).finally(() => this.finishClipboardRead(reqId))
       }
-      this.clipboardReadReqId += 1
-      this.clipboardReadTarget = undefined
+      this.finishClipboardRead(reqId)
       const text = clipboardPlainText(snapshot)
       const hasImages = clipboardHasImages(snapshot)
       if (plain && !text) {
@@ -9056,11 +9196,20 @@ export class WebviewSyncController {
       view.focus()
     }).catch(() => {
       // 权限受限时仅回退宿主 text/plain；未读取图片类型，不伪报遇到图片。
-      if (valid()) this.bridge.postMessage({ kind: 'clipboard.read', reqId })
+      if (valid()) this.sendPanelInput({ kind: 'clipboard.read', reqId })
+      else this.finishClipboardRead(reqId)
     })
   }
 
+  private finishClipboardRead(reqId: number): void {
+    if (reqId !== this.clipboardReadReqId) return
+    this.clipboardReadReqId += 1
+    this.clipboardReadTarget = undefined
+    this.onHibernateInputChanged()
+  }
+
   private clipboardTargetValid(target: NonNullable<WebviewSyncController['clipboardReadTarget']>): boolean {
+    if (this.isHibernateWriteBlocked()) return false
     const instance = this.pasteOwnerInstance(target.view)
     if (!instance || instance.getView() !== target.view) {
       return false
@@ -9093,8 +9242,10 @@ export class WebviewSyncController {
     const target = { view, doc: view.state.doc, selection: view.state.selection,
       ...this.pasteTargetIdentity(view, instance), modeRevision: this.pasteModeRevision }
     this.clipboardReadTarget = target
+    this.onHibernateInputChanged()
     this.richPasteDialog?.cancel(false)
     void this.processRichPaste({ html, images: [], ...(text !== undefined ? { text } : {}) }, target, reqId)
+      .finally(() => this.finishClipboardRead(reqId))
     return true
   }
 
@@ -9139,8 +9290,6 @@ export class WebviewSyncController {
       return
     }
     if (!distributionMatches) {
-      this.clipboardReadReqId += 1
-      this.clipboardReadTarget = undefined
       if (plain) this.applyRichPaste(plain, plain, 'fallback', target.view)
       else this.toast?.show(t('toast.pasteNoText'), 'error')
       return
@@ -9155,8 +9304,6 @@ export class WebviewSyncController {
       }
     }
     if (!valid()) return
-    this.clipboardReadReqId += 1
-    this.clipboardReadTarget = undefined
     if (keep) this.applyRichPaste(plain, converted.markdown, 'rich', target.view, rich?.insertions)
     else if (plain) dispatchClipboardPaste(target.view.contentDOM, { text: plain, images: [] }, true)
   }
@@ -9325,6 +9472,7 @@ export class WebviewSyncController {
       })
       return
     }
+    if (this.isHibernateWriteBlocked()) return
     const id = generateBlockId(collectBlockIds(lines))
     const insert = planBlockIdInsertion(id)
     const lineInfo = doc.line(lastLine + 1)
@@ -10360,7 +10508,7 @@ export class WebviewSyncController {
    *  live 输入同语义）；仅 live（阅读只读）；无效 query 不执行 */
   private runFindReplace(op: 'next' | 'all'): void {
     const view = this.view
-    if (!this.findOpen || !view || this.viewMode !== 'live') {
+    if (this.isHibernateWriteBlocked() || !this.findOpen || !view || this.viewMode !== 'live') {
       return
     }
     if (!this.findValid) {
@@ -11054,7 +11202,7 @@ export class WebviewSyncController {
   /** 发起宿主输入框架（现有 showInputBox 通道）：保存执行上下文，回流
    *  （callout.typeInput.result）后重验执行。取消（type=null）零编辑。 */
   private requestCalloutTypeInput(view: EditorView, embed: LiveEditorInstance | null, pos: number): void {
-    if (!this.sessionId) {
+    if (!this.sessionId || !this.targetEditable(view, embed)) {
       return
     }
     const tree = view.state.field(liveDecorationsField, false)?.tree
@@ -11062,7 +11210,8 @@ export class WebviewSyncController {
     this.calloutTypeInputSeq += 1
     const reqId = this.calloutTypeInputSeq
     this.pendingCalloutInput = { reqId, view, doc: view.state.doc, pos: this.clampToViewDoc(view, pos), embed }
-    this.bridge.postMessage({
+    this.onHibernateInputChanged()
+    this.sendPanelInput({
       kind: 'callout.typeInput.request',
       sessionId: this.sessionId,
       docUri: this.docUri,
@@ -11077,10 +11226,11 @@ export class WebviewSyncController {
    *  包裹）；取消或重验失败零编辑。 */
   private handleCalloutTypeInputResult(reqId: number, type: string | null): void {
     const pending = this.pendingCalloutInput
-    this.pendingCalloutInput = null
     if (!pending || pending.reqId !== reqId) {
       return
     }
+    this.pendingCalloutInput = null
+    this.onHibernateInputChanged()
     if (type === null || !isValidCalloutTypeInput(type)) {
       return // 取消输入不改文档（宿主已拦非法形态，双保险）
     }

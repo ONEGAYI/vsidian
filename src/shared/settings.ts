@@ -128,8 +128,10 @@ export interface NumberSettingDefinition extends SettingDefinitionBase {
    * （schema 不特判 0），显示归渲染层经本键取词（注册表驱动，无逐项特判）。
    */
   zeroLabelKey?: MessageKey
-  /** 可选：非 0 值的单位后缀（如 'px'），缺省无单位 */
+  /** 可选：静态单位后缀（如 'px'） */
   unit?: string
+  /** 可选：随界面语言变化的单位后缀，优先于 unit */
+  unitKey?: MessageKey
 }
 
 export type SettingDefinition =
@@ -155,6 +157,31 @@ export const SHOW_LINE_NUMBERS_DEFAULT = true
  */
 export const TABLE_BLOCK_RENDER_KEY = 'experimental.table.blockRender'
 export const TABLE_BLOCK_RENDER_DEFAULT = true
+
+/** 后台标签页保活：仅隐藏的编辑器计入预算；时长 0 表示仅按空间预算回收。 */
+export const TAB_RETENTION_ENABLED_KEY = 'experimental.tabRetention.enabled'
+export const TAB_RETENTION_ENABLED_DEFAULT = false
+export const TAB_RETENTION_TTL_MINUTES_KEY = 'experimental.tabRetention.ttlMinutes'
+export const TAB_RETENTION_TTL_MINUTES_DEFAULT = 5
+export const TAB_RETENTION_MAX_PANELS_KEY = 'experimental.tabRetention.maxPanels'
+export const TAB_RETENTION_MAX_PANELS_DEFAULT = 4
+export const TAB_RETENTION_MAX_MEMORY_MB_KEY = 'experimental.tabRetention.maxMemoryMB'
+export const TAB_RETENTION_MAX_MEMORY_MB_DEFAULT = 24
+
+const TAB_RETENTION_SLIDERS = {
+  [TAB_RETENTION_TTL_MINUTES_KEY]: { default: TAB_RETENTION_TTL_MINUTES_DEFAULT, min: 0, max: 60, step: 1 },
+  [TAB_RETENTION_MAX_PANELS_KEY]: { default: TAB_RETENTION_MAX_PANELS_DEFAULT, min: 1, max: 20, step: 1 },
+  [TAB_RETENTION_MAX_MEMORY_MB_KEY]: { default: TAB_RETENTION_MAX_MEMORY_MB_DEFAULT, min: 8, max: 256, step: 8 },
+} as const
+
+type TabRetentionSliderKey = keyof typeof TAB_RETENTION_SLIDERS
+
+/** 范围内的值按从 min 起算的最近一档归一；越界不钳制，交给读写方处理。 */
+export function normalizeTabRetentionNumber(key: TabRetentionSliderKey, value: unknown): number | undefined {
+  const { min, max, step } = TAB_RETENTION_SLIDERS[key]
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
+    ? min + Math.round((value - min) / step) * step : undefined
+}
 
 /**
  * #79「代码块卡片」总开关：围栏代码块呈现态收起为卡片（隐藏围栏标记、
@@ -610,6 +637,41 @@ export const PRODUCTION_SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     default: TABLE_BLOCK_RENDER_DEFAULT,
     titleKey: 'setting.experimentalTableRender.title',
     descriptionKey: 'setting.experimentalTableRender.description',
+  },
+  {
+    key: TAB_RETENTION_ENABLED_KEY,
+    type: 'boolean',
+    default: TAB_RETENTION_ENABLED_DEFAULT,
+    titleKey: 'setting.experimentalTabRetentionEnabled.title',
+    descriptionKey: 'setting.experimentalTabRetentionEnabled.description',
+  },
+  {
+    key: TAB_RETENTION_TTL_MINUTES_KEY,
+    type: 'number',
+    ...TAB_RETENTION_SLIDERS[TAB_RETENTION_TTL_MINUTES_KEY],
+    zeroLabelKey: 'setting.experimentalTabRetentionNoTtl',
+    unitKey: 'setting.unitMinutes',
+    dependsOn: TAB_RETENTION_ENABLED_KEY,
+    titleKey: 'setting.experimentalTabRetentionTtl.title',
+    descriptionKey: 'setting.experimentalTabRetentionTtl.description',
+  },
+  {
+    key: TAB_RETENTION_MAX_PANELS_KEY,
+    type: 'number',
+    ...TAB_RETENTION_SLIDERS[TAB_RETENTION_MAX_PANELS_KEY],
+    unitKey: 'setting.unitTabs',
+    dependsOn: TAB_RETENTION_ENABLED_KEY,
+    titleKey: 'setting.experimentalTabRetentionMaxPanels.title',
+    descriptionKey: 'setting.experimentalTabRetentionMaxPanels.description',
+  },
+  {
+    key: TAB_RETENTION_MAX_MEMORY_MB_KEY,
+    type: 'number',
+    ...TAB_RETENTION_SLIDERS[TAB_RETENTION_MAX_MEMORY_MB_KEY],
+    unitKey: 'setting.unitMegabytes',
+    dependsOn: TAB_RETENTION_ENABLED_KEY,
+    titleKey: 'setting.experimentalTabRetentionMaxMemory.title',
+    descriptionKey: 'setting.experimentalTabRetentionMaxMemory.description',
   },
   {
     key: CODEBLOCK_CARD_KEY,
@@ -1327,7 +1389,7 @@ export function isSettingDefinition(v: unknown): v is SettingDefinition {
   }
   if (v.type === 'number') {
     // #175 number 型：min/max/step 有限、min ≤ max、step 正数、default 在范围内；
-    // zeroLabelKey/unit 可选显示字段存在时须为字符串
+    // 可选显示字段须为字符串，本地化单位键不能为无意义的空串。
     return (
       typeof v.default === 'number' && Number.isFinite(v.default) &&
       typeof v.min === 'number' && Number.isFinite(v.min) &&
@@ -1335,7 +1397,8 @@ export function isSettingDefinition(v: unknown): v is SettingDefinition {
       typeof v.step === 'number' && Number.isFinite(v.step) &&
       v.min <= v.max && v.step > 0 && v.default >= v.min && v.default <= v.max &&
       (v.zeroLabelKey === undefined || typeof v.zeroLabelKey === 'string') &&
-      (v.unit === undefined || typeof v.unit === 'string')
+      (v.unit === undefined || typeof v.unit === 'string') &&
+      (v.unitKey === undefined || (typeof v.unitKey === 'string' && v.unitKey.length > 0))
     )
   }
   if (v.type === 'string') {
@@ -1379,20 +1442,19 @@ export function isSettingDefinition(v: unknown): v is SettingDefinition {
   return false
 }
 
-/** 值是否符合定义的类型（boolean 布尔；string 枚举值域内 / 自由文本不超
- *  上限的字符串——按 enum 有无分型，与 isSettingDefinition 同判据；number
- *  范围内有限数） */
-function valueMatchesType(def: SettingDefinition, value: unknown): boolean {
+/** 返回符合定义的值；undefined 表示非法。保活设置同时按滑块档位归一。 */
+function normalizeSettingValue(def: SettingDefinition, value: unknown): SettingsPayloadValue | undefined {
   if (def.type === 'boolean') {
-    return typeof value === 'boolean'
+    return typeof value === 'boolean' ? value : undefined
   }
   if (def.type === 'number') {
-    return typeof value === 'number' && Number.isFinite(value) && value >= def.min && value <= def.max
+    if (Object.hasOwn(TAB_RETENTION_SLIDERS, def.key)) {
+      return normalizeTabRetentionNumber(def.key as TabRetentionSliderKey, value)
+    }
+    return typeof value === 'number' && Number.isFinite(value) && value >= def.min && value <= def.max ? value : undefined
   }
-  if ('enum' in def) {
-    return typeof value === 'string' && def.enum.includes(value)
-  }
-  return typeof value === 'string' && value.length <= def.maxLength
+  return typeof value === 'string' && ('enum' in def ? def.enum.includes(value) : value.length <= def.maxLength)
+    ? value : undefined
 }
 
 /** 按定义表产出默认值快照 */
@@ -1418,11 +1480,7 @@ export function sanitizeStoredSettings(
     return out
   }
   for (const def of defs) {
-    const value = stored[def.key]
-    if (valueMatchesType(def, value)) {
-      // valueMatchesType 已按定义类型校验；TS 无法对依赖 def 的谓词收窄
-      out[def.key] = value as SettingsPayloadValue
-    }
+    out[def.key] = normalizeSettingValue(def, stored[def.key]) ?? def.default
   }
   return out
 }
@@ -1447,15 +1505,18 @@ export function applySettingsPatch(
   }
   const byKey = new Map(defs.map((d) => [d.key, d]))
   const rejected: string[] = []
+  const merged = { ...current }
   for (const key of Object.keys(patch)) {
     const def = byKey.get(key)
-    if (!def || !valueMatchesType(def, patch[key])) {
+    const value = def && normalizeSettingValue(def, patch[key])
+    if (value === undefined) {
       rejected.push(key)
+    } else {
+      merged[key] = value
     }
   }
   if (rejected.length > 0) {
     return { ok: false, rejected }
   }
-  // 上方已验证 patch 为对象、键全部已定义且值匹配类型（收窄安全）
-  return { ok: true, merged: { ...current, ...(patch as SettingsPayload) } }
+  return { ok: true, merged }
 }

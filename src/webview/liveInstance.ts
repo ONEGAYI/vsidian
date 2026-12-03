@@ -493,6 +493,10 @@ export interface LiveEditorInstanceDeps {
    *  （关闭/退出意图的输入保护：挂起的意图在此时重新检查最新 dirty）。
    *  只在 pending → idle 翻转时触发；持续 idle 不重复通知 */
   onLocalInputSettled?(): void
+  /** 页面排空观察：进入、结束输入或冲突暂停时重读当前实例状态。 */
+  onHibernateInputChanged?(): void
+  /** 最终休眠 ACK 已发出。本页所有 Live 实例共用同一个同步写入门禁。 */
+  isHibernateWriteBlocked?(): boolean
   /** P2-11（#288）图片弹窗实例上下文：编辑器内图片弹窗打开时捕获实例
    *  资源身份（B 管理器 / B 全文 / B 来源导出）。生命周期随实例——
    *  构造注册、destroy 注销；缺省不注册（主正文回落全局上下文） */
@@ -587,6 +591,7 @@ export class LiveEditorInstance {
    *  快照（handler 每次事件自取，无需 Compartment——未命中直接放行） */
   private imagePasteReqId = 0
   private readonly imagePastePending = new Set<number>()
+  private pendingImageReads = 0
   /** #314 粘贴元数据通道（随实例）：withPasteMeta 包裹的同步执行期间，
    *  实例内 dispatch 触发的出站（recordLocalChangeSet 直发与暂缓段）附上
    *  这份元数据——edit.request 的 paste 协议字段、sentTxns/deferredSegments
@@ -714,10 +719,15 @@ export class LiveEditorInstance {
     this.hostDarkApplied = deps.initialDark
     this.wikilinkSuggest = deps.enableWikilinkSuggest === true
       ? createWikilinkSuggest({
-        send: (message) => this.deps.send(message),
+        send: (message) => {
+          this.deps.send(message)
+          if (message.kind === 'wikilink.block.accept' || message.kind === 'wikilink.block.cancel') {
+            this.deps.onHibernateInputChanged?.()
+          }
+        },
         getSession: () => this.sessionId ? { sessionId: this.sessionId, docUri: this.docUri } : null,
         isLiveActive: () => this.deps.isLiveActive(),
-        isSuspended: () => this.suspended,
+        isSuspended: () => this.suspended || this.isHibernateWriteBlocked(),
         isExternal: (tr) => tr.annotation(externalSync) === true,
         // #379 T04 重复标题风险提示（根 toast 面经 deps 注入；缺省静默）
         showToast: (text, severity) => this.deps.notifyToast?.(text, severity),
@@ -730,6 +740,12 @@ export class LiveEditorInstance {
     this.view = new EditorView({
       parent,
       state: EditorState.create({ doc: '', extensions: this.extensions(extraExtensions) }),
+      dispatchTransactions: (transactions, view) => {
+        // 已构造的 Transaction 或 filter:false 不经过 state 的过滤器。
+        if (!this.isHibernateWriteBlocked() || !transactions.some((tr) => tr.docChanged)) {
+          view.update(transactions)
+        }
+      },
     })
     this.wikilinkSuggest?.attach(this.view)
     // P2-11：图片弹窗实例上下文随实例注册（按 EditorView 反查——widget
@@ -773,10 +789,21 @@ export class LiveEditorInstance {
       this.inFlight.size > 0 || this.deferredLocal !== null
   }
 
+  hasHibernateInput(): boolean {
+    return this.suspended || this.hasPendingLocalInput() || this.view?.composing === true ||
+      this.composeNetChanges?.ending === true || this.pendingImageReads > 0 ||
+      this.imagePastePending.size > 0 || this.wikilinkSuggest?.hasPendingBlockAccept() === true
+  }
+
+  private isHibernateWriteBlocked(): boolean {
+    return this.deps.isHibernateWriteBlocked?.() === true
+  }
+
   /** P2-05：pending → idle 翻转检测（翻转时一次性通知 deps） */
   private pendingInputNotified = false
 
   private notifyInputSettle(): void {
+    this.deps.onHibernateInputChanged?.()
     if (this.hasPendingLocalInput()) {
       this.pendingInputNotified = true
       return
@@ -820,7 +847,9 @@ export class LiveEditorInstance {
   /** #161 测试钩子配套：宿主注入 image.paste 绕过拦截侧登记时补记在途
    *  reqId（协议注释；webview 侧测试消息不做二次门控属既定分层设计） */
   noteImagePastePending(reqId: number): void {
+    if (this.isHibernateWriteBlocked()) return
     this.imagePastePending.add(reqId)
+    this.deps.onHibernateInputChanged?.()
   }
 
   /** #161 粘贴总开关 + Live 激活 + 非暂停（createImagePaste 的 isEnabled
@@ -829,7 +858,7 @@ export class LiveEditorInstance {
   private imagePasteEnabledNow(): boolean {
     const raw = this.settings?.[IMAGE_PASTE_KEY]
     const enabled = typeof raw === 'boolean' ? raw : IMAGE_PASTE_DEFAULT
-    return enabled && this.deps.isLiveActive() && !this.suspended
+    return enabled && this.deps.isLiveActive() && !this.suspended && !this.isHibernateWriteBlocked()
   }
 
   /** P2-11（#288）测试钩子配套：以实例真实管线注入粘贴载荷（宿主测试无法
@@ -842,7 +871,7 @@ export class LiveEditorInstance {
       return false
     }
     const reqId = ++this.imagePasteReqId
-    this.imagePastePending.add(reqId)
+    this.noteImagePastePending(reqId)
     this.deps.send({
       kind: 'image.paste',
       sessionId: this.sessionId,
@@ -926,6 +955,9 @@ export class LiveEditorInstance {
     const view = this.view
     if (!view) {
       return Promise.resolve({ ok: false, reason: 'view-disposed' })
+    }
+    if (this.isHibernateWriteBlocked()) {
+      return Promise.resolve({ ok: false, reason: 'read-only' })
     }
     if (this.suspended) {
       return Promise.resolve({ ok: false, reason: 'suspended' })
@@ -1417,6 +1449,7 @@ export class LiveEditorInstance {
     message: Extract<HostToWebview, { kind: 'wikilink.block.accept.result' }>,
   ): void {
     this.wikilinkSuggest?.handleBlockAcceptResult(message)
+    this.deps.onHibernateInputChanged?.()
   }
 
   /** 候选失效信号（#377 T02）：索引/清单变更——控制器去抖后重发当前查询 */
@@ -1602,10 +1635,10 @@ export class LiveEditorInstance {
     this.notifyInputSettle()
   }
 
-  /** edit.ack（ok 推进基线；fail 保留文本进暂停，干净时以附文重置） */
+  /** edit.ack 只结算在途事务；孤儿 ACK 既不能推进基线，也不能覆盖正文。 */
   handleEditAck(message: Extract<HostToWebview, { kind: 'edit.ack' }>): void {
-    // T06（#355）SDK 凭据结算先行：暂停态的迟到 ack 也须终结 pending
-    // Promise（出站在暂停前已发生；宿主可能已发出失败 ack）
+    if (this.suspended || !this.inFlight.has(message.seq)) return
+    // T06（#355）SDK 凭据按 ACK 的失败原因结算，再处理其他输入的暂停。
     if (!message.ok) {
       const originsOfSeq = this.originsOfSeq(message.seq)
       if (originsOfSeq !== undefined) {
@@ -1617,12 +1650,9 @@ export class LiveEditorInstance {
         }
       }
     }
-    if (this.suspended) {
-      // 暂停态：写回已停，任何 ack 结果都不再改变本地状态
-      return
-    }
     if (message.ok) {
-      const txn = this.inFlight.delete(message.seq) ? this.sentTxns.find((t) => t.seq === message.seq) : undefined
+      this.inFlight.delete(message.seq)
+      const txn = this.sentTxns.find((t) => t.seq === message.seq)
       // T06（#355）SDK 凭据结算：version 与 ack 同源（宿主确认后的凭据）
       for (const o of txn?.origins ?? []) {
         this.settleAddonOrigin(o.opId, { ok: true, credential: { opId: o.opId, version: message.version } })
@@ -1691,12 +1721,7 @@ export class LiveEditorInstance {
       this.enterSuspended()
       return
     }
-    // ok:false（conflict/error）：本地有未确认输入时保留文本并暂停；
-    // 无未确认输入时以附带全文重置（干净恢复），随后同样进入暂停
-    const hasUnconfirmed = this.unconfirmed !== null || this.inFlight.size > 0
-    if (!hasUnconfirmed && typeof message.text === 'string') {
-      this.handleFullSync(message.version, message.text, { source: 'ack-fail' })
-    }
+    // ok:false（conflict/error）：保留仍在途的输入并暂停，恢复走 doc.resync。
     this.enterSuspended()
   }
 
@@ -1771,6 +1796,7 @@ export class LiveEditorInstance {
     if (!this.imagePastePending.delete(message.reqId)) {
       return
     }
+    this.deps.onHibernateInputChanged?.() // idle 在微任务复核；下方插入产生的编辑同样须 ACK。
     if (!message.ok) {
       return
     }
@@ -1806,6 +1832,7 @@ export class LiveEditorInstance {
     const hasUnconfirmed =
       this.unconfirmed !== null || this.inFlight.size > 0 || this.deferredLocal !== null || this.composing
     this.suspended = true
+    this.deps.onHibernateInputChanged?.()
     // T06（#355）在途 SDK 凭据以 suspended 终结（暂停后 ack 结果不再改变
     // 本地状态；宿主的拒绝 ack 到达时幂等不重复结算）
     this.settleAllAddonPending('suspended')
@@ -1848,6 +1875,7 @@ export class LiveEditorInstance {
     this.pendingFull = undefined
     this.pendingVersionAck = undefined
     this.deps.onSuspendedChange?.(false)
+    this.deps.onHibernateInputChanged?.()
   }
 
   private hasBufferedSync(): boolean {
@@ -2257,14 +2285,13 @@ export class LiveEditorInstance {
     const originField = origins === undefined ? {} :
       origins.length === 1 ? { origin: origins[0] } : { origin: origins }
     this.sentTxns.push({ seq: this.seq, changes: baseChanges, ...(paste ? { paste } : {}), ...(plainPasteFeedback ? { plainPasteFeedback } : {}), ...(origins ? { origins } : {}) })
+    this.notifyInputSettle()
     this.deps.send({
       kind: 'edit.request', sessionId: this.sessionId, docUri: this.docUri,
       seq: this.seq, baseVersion: this.baseVersion, changes: baseChanges,
       ...(paste ? { paste } : {}),
       ...originField,
     })
-    // P2-05：在途请求 = 输入挂起态——置位 settle 检测（ack 收敛时翻转通知）
-    this.notifyInputSettle()
   }
 
   private reportBlankCompositionSnapshot(pending: boolean): void {
@@ -2411,18 +2438,21 @@ export class LiveEditorInstance {
     this.reportBlankCompositionSnapshot(true)
   }
 
+  private cancelBlankComposition(view: EditorView): false {
+    this.blankComposition = null
+    view.dispatch({ selection: view.state.selection, annotations: tableCompositionSettled.of(true) })
+    // 本轮取消不等于之前的暂停输入已写回；宿主可能只靠快照保护它。
+    this.reportBlankCompositionSnapshot(this.suspended)
+    return false
+  }
+
   /** 仅空白网格组合：结束后取净输入，一笔规范化并沿既有出站链提交。 */
   private finishBlankComposition(): boolean {
     const pending = this.blankComposition
     const view = this.view
     if (!pending || !view) return false
     let net = pending.changes
-    if (!net) {
-      this.blankComposition = null
-      view.dispatch({ selection: view.state.selection, annotations: tableCompositionSettled.of(true) })
-      this.reportBlankCompositionSnapshot(false)
-      return false
-    }
+    if (!net) return this.cancelBlankComposition(view)
     const initial: SerChange[] = []
     net.iterChanges((from, to, _fromB, _toB, inserted) => {
       initial.push({ offset: from, length: to - from, text: inserted.sliceString(0, inserted.length) })
@@ -2482,7 +2512,6 @@ export class LiveEditorInstance {
         normalized = true
       }
     }
-    this.blankComposition = null
     this.compositionCommittedText = null
     const changes: SerChange[] = []
     net!.iterChanges((from, to, _fromB, _toB, inserted) => {
@@ -2491,11 +2520,8 @@ export class LiveEditorInstance {
     // 组合取消可能先插后删；ChangeSet 仍可包含文本相同的替换。
     const effective = changes.some((change) =>
       pending.startState.doc.sliceString(change.offset, change.offset + change.length) !== change.text)
-    if (!effective) {
-      view.dispatch({ selection: view.state.selection, annotations: tableCompositionSettled.of(true) })
-      this.reportBlankCompositionSnapshot(false)
-      return false
-    }
+    if (!effective) return this.cancelBlankComposition(view)
+    this.blankComposition = null
     if (!normalized) {
       view.dispatch({ selection: view.state.selection, annotations: tableCompositionSettled.of(true) })
     }
@@ -2639,6 +2665,7 @@ export class LiveEditorInstance {
    *  意图按下序暂存，待全部落地后由 releasePendingHistory 发出；暂停面板
    *  不持有（B-4 口径不变：照发由宿主忽略）。 */
   requestHistory(op: 'undo' | 'redo'): boolean {
+    if (this.isHibernateWriteBlocked()) return true // 消费按键，不交给宿主撤销。
     if (!this.sessionId) {
       return false // 未初始化：让事件继续传播（defaultKeymap 的本地 no-op undo）
     }
@@ -2779,6 +2806,7 @@ export class LiveEditorInstance {
       if (this.composeNetChanges) this.composeNetChanges.selectionTaken = true
     }
     const captureCompositionStart = () => {
+      if (this.isHibernateWriteBlocked()) return
       // #153：组合开始时刻（捕获阶段、置组合态之前）回看与上一笔本地
       // 输入的停顿——组合间分段的唯一判定点。必须在 composing 置 true 前
       // 判定（ViewPlugin 捕获阶段先于 domEventHandlers 冒泡运行）；组合
@@ -2812,6 +2840,9 @@ export class LiveEditorInstance {
       if (this.composeNetChanges) this.composeNetChanges.ending = true
     }
     return [
+      // 事务过滤器逆序运行；最高优先级在装饰/编辑扩展改写后拒绝整笔变更。
+      Prec.highest(EditorState.transactionFilter.of((tr) =>
+        tr.docChanged && this.isHibernateWriteBlocked() ? [] : tr)),
       EditorView.lineWrapping,
       // #426 实例身份 field（view → instanceId 反查基座）：注册进 addonViews
       // 时经 setAddonBehaviorIdentity 写入值（main / embed:<hostId>）——
@@ -2993,7 +3024,7 @@ export class LiveEditorInstance {
       // 边界）放行默认粘贴链。无 keymap/filter 顺序语义（paste 与其他
       // DOM handler 互不竞争），置于 createImagePaste 之前仅作分组
       EditorView.domEventHandlers({ paste: (event, view) => {
-        if (!this.deps.isLiveActive() || this.suspended || view.compositionStarted ||
+        if (!this.deps.isLiveActive() || this.suspended || this.isHibernateWriteBlocked() || view.compositionStarted ||
             view.state.readOnly || !view.state.facet(EditorView.editable)) return false
         const data = event.clipboardData
         if (!data || Array.from(data.items).some((item) => item.kind === 'file' && item.type.startsWith('image/'))) return false
@@ -3011,11 +3042,19 @@ export class LiveEditorInstance {
       // 仅作分组；命中 image/* 剪贴板项即出站宿主落盘，未命中放行默认粘贴
       createImagePaste({
         isEnabled: () => this.imagePasteEnabledNow(),
-        getSession: () => (this.sessionId ? { sessionId: this.sessionId, docUri: this.docUri } : null),
+        getSession: () => (this.view && this.sessionId ? { sessionId: this.sessionId, docUri: this.docUri } : null),
         nextReqId: () => ++this.imagePasteReqId,
+        beginRead: () => {
+          this.pendingImageReads += 1
+          this.deps.onHibernateInputChanged?.()
+          return () => {
+            this.pendingImageReads -= 1
+            this.deps.onHibernateInputChanged?.()
+          }
+        },
         post: (message) => {
           if (message.kind === 'image.paste') {
-            this.imagePastePending.add(message.reqId)
+            this.noteImagePastePending(message.reqId)
           }
           this.deps.send(message)
         },
@@ -3172,6 +3211,7 @@ export class LiveEditorInstance {
       // IME 组合状态跟踪：compositionend 后调度缓冲 flush
       Prec.highest(EditorView.domEventHandlers({
         compositionstart: () => {
+          if (this.isHibernateWriteBlocked()) return true
           // 停顿回看在 captureCompositionStart（捕获阶段）已完成——到达
           // 冒泡 handler 时 composing 已置 true，此处只保留既有标记逻辑
           this.composing = true
@@ -3197,6 +3237,7 @@ export class LiveEditorInstance {
           this.beginBlankComposition()
         },
         compositionupdate: () => {
+          if (this.isHibernateWriteBlocked()) return true
           // 未观察到 start 的迟入组合（missed start 兜底）：捕获阶段未回看
           // 停顿，这里在置组合态前补判；组合中的候选更新不再回看（原子性）。
           // #495 补偿不覆盖迟入组合：快照须在组合起点建立，迟入时组合前
@@ -3213,6 +3254,7 @@ export class LiveEditorInstance {
           this.notifyInputSettle()
         },
         compositionend: (event, view) => {
+          if (this.isHibernateWriteBlocked()) return true
           const data = event.data
           this.compositionCommittedText = data || null
           this.composing = false
@@ -3230,8 +3272,9 @@ export class LiveEditorInstance {
           queueMicrotask(() => {
             if (this.view !== view || this.composing || this.composeNetChanges !== compose) return
             this.composeNetChanges = null
-            if (!data || fromTable) return
-            this.finishComposeCommit(view, data, compose, multi)
+            if (data && !fromTable) this.finishComposeCommit(view, data, compose, multi)
+            // 普通正文取消组合时可能没有编辑或 flush；也要回报输入收尾。
+            this.notifyInputSettle()
           })
         },
         // #153：用户主动移光标开新撤销段（点击 / 导航键选区移动）；纯输入

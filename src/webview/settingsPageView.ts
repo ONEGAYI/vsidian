@@ -217,6 +217,8 @@ const ICON_PATHS = {
   experimental:
     'M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2 M8.5 2h7 M7 15h10',
   table: 'M3 5h18v14H3zM12 5v14M3 12h18',
+  // layers：实验页「后台标签页保活」组头，叠层线框。
+  layers: 'M12 3l9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5',
   // blocks（#350 T01「附加组件」分页）：2×2 四块圆角方块——独立扩展模块
   // 组合成整体的意象（与 VSCode 扩展图标同构，纯几何零认知风险）
   blocks:
@@ -265,7 +267,7 @@ function icon(kind: keyof typeof ICON_PATHS): SVGSVGElement {
  *  一并退役（全仓引用迁移至新字形）；link（#556）：「内部链接」组标题
  *  （文件与链接分页首组）——旧 links 断链环字形原样再登记（lucide link
  *  线性化），组语义收敛到内部链接生成单一职责。 */
-export type SettingsGroupIcon = 'display' | 'editing' | 'codeblock' | 'image' | 'typewriter' | 'wordSegment' | 'pointerLink' | 'table' | 'shield' | 'dbLink' | 'inputCursor' | 'sliders' | 'link' | 'export' | 'markdownExport' | 'pdfExport'
+export type SettingsGroupIcon = 'display' | 'editing' | 'codeblock' | 'image' | 'typewriter' | 'wordSegment' | 'pointerLink' | 'table' | 'layers' | 'shield' | 'dbLink' | 'inputCursor' | 'sliders' | 'link' | 'export' | 'markdownExport' | 'pdfExport'
 
 /** 生图资产槽位：这些 kind 不走 ICON_PATHS 内联字形，装配为 generated
  *  span（CSS 按 data-icon 映射 media/quick-actions 明暗背景） */
@@ -550,6 +552,9 @@ export class SettingsPageView {
   private experimentalTableDefs(): readonly SettingDefinition[] {
     return this.defs.filter((d) => d.key.startsWith('experimental.table.'))
   }
+  private experimentalTabRetentionDefs(): readonly SettingDefinition[] {
+    return this.defs.filter((d) => d.key.startsWith('experimental.tabRetention.'))
+  }
   /** 编辑器页「显示」小节：非 general 且不属其他小节的 editor.* 定义
    *  （#296 三轮起 experimental.* 归「实验性功能」侧栏分组，上游 editorDefs
    *  一并排除） */
@@ -594,6 +599,7 @@ export class SettingsPageView {
   private experimentalSectionDefs(): EditorSection[] {
     return [
       { titleKey: 'settings.groupExperimentalTable', icon: 'table', defs: () => this.experimentalTableDefs() },
+      { titleKey: 'settings.groupExperimentalTabRetention', icon: 'layers', defs: () => this.experimentalTabRetentionDefs() },
     ]
   }
   private categories() {
@@ -1237,7 +1243,8 @@ export class SettingsPageView {
     if (value === 0 && def.zeroLabelKey) {
       return t(def.zeroLabelKey)
     }
-    return def.unit ? `${value}${def.unit}` : String(value)
+    const unit = def.unitKey ? t(def.unitKey) : def.unit ?? ''
+    return `${value}${unit}`
   }
 
   /** 滑块显示态同步：值文本与 aria-valuetext（快照回推与拖动共用） */

@@ -31,14 +31,15 @@ import type { HostToWebview, SerChange, WebviewToHost } from '../shared/protocol
 
 /** 探针依赖（provider 闭包注入，避免探针耦合其内部结构） */
 export interface AddonHistoryProbeDeps {
-  /** 自定义编辑器 viewType（恢复来源面板用） */
-  viewType: string
   /** 目标会话与权威文档；B 目标由该回调按需 openTextDocument + openEntry */
   ensureSession: (uriStr: string) => Promise<{ session: DocumentSession; doc: vscode.TextDocument } | undefined>
   /** 活动 tab 是否为目标文档的 custom editor（C-5 守卫复用） */
   isActiveCustomEditor: (uriStr: string) => boolean
-  /** 来源面板是否仍在（恢复 A 前检查；refOrigin 场景） */
-  hasSourcePanels: (uriStr: string) => boolean
+  isActiveNativeEditor: (doc: vscode.TextDocument) => boolean
+  /** 复用生产激活和失焦守卫；外部原生入口不传 origin，完成后留在原生标签。 */
+  runNativeHistory: <T>(
+    doc: vscode.TextDocument, run: (ownsRoute: () => boolean) => Promise<T>, origin?: vscode.Uri,
+  ) => Promise<T | undefined>
 }
 
 export interface AddonHistorySubmitInput {
@@ -174,55 +175,45 @@ class AddonHistoryProbe {
     return report.executedSteps > 0
   }
 
-  /** 目标当前可用的单步执行上下文（绝不作用于其他文档） */
-  private executionContext(origin: { docUri: string } | undefined): 'custom-editor' | 'native-editor' | 'origin-route' | 'none' {
-    if (this.deps.isActiveCustomEditor(this.uriStr)) {
-      return 'custom-editor'
-    }
-    const active = vscode.window.activeTextEditor
-    if (active && active.document.uri.toString() === this.uriStr) {
-      return 'native-editor'
-    }
-    if (origin !== undefined) {
-      return 'origin-route'
-    }
-    return 'none'
-  }
-
-  /** 步骤执行器：路由（root 活动守卫 / B 批量临时激活）+ 每步版本/文本核对 */
+  /** V01 独自对账文本/版本，活动原生 B 与生产路径共用同一个临时激活守卫。 */
   private async runSteps(
     op: 'undo' | 'redo',
     steps: AddonHistoryStep[],
     origin: { docUri: string } | undefined,
   ): Promise<AddonHistoryExecReport> {
-    const plan: AddonHistoryPlan = { kind: 'execute', op, steps }
     const doc = this.doc
-    const context = this.executionContext(origin)
-    if (context === 'none') {
-      // C-5 守卫：目标既非活动 custom editor 也非活动文本编辑器、又无来源路由
-      // ——明确拒绝，不撤销其他文档
-      this.lastRejection = 'guard-inactive-tab'
-      return { plan, executedSteps: 0, aborted: 'guard-inactive-tab', finalVersion: doc.version, finalText: doc.getText() }
-    }
-
-    let executed = 0
-    let aborted: AddonHistoryExecReport['aborted'] | undefined
-    // B 批量路由：一次临时激活执行整组，结束后才恢复来源 A（票面口径）
-    let tabsBefore: Set<vscode.Tab> | undefined
-    if (context === 'origin-route') {
-      tabsBefore = new Set(
-        vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) =>
-          t.input instanceof vscode.TabInputText &&
-          t.input.uri.toString() === this.uriStr))
-      try {
-        await vscode.window.showTextDocument(doc, { preview: true })
-      } catch {
-        this.lastRejection = 'guard-inactive-tab'
-        return { plan, executedSteps: 0, aborted: 'guard-inactive-tab', finalVersion: doc.version, finalText: doc.getText() }
+    const customActive = () => this.deps.isActiveCustomEditor(this.uriStr)
+    const nativeActive = () => this.deps.isActiveNativeEditor(doc)
+    if (customActive()) return this.executeSteps(op, steps, customActive)
+    if (nativeActive()) return this.executeSteps(op, steps, nativeActive)
+    if (origin) {
+      const report = await this.deps.runNativeHistory(doc, (ownsRoute) =>
+        this.executeSteps(op, steps, ownsRoute), vscode.Uri.parse(origin.docUri))
+      if (report) {
+        if (doc.isDirty) {
+          this.evidence.push({ source: 'route', version: doc.version, text: doc.getText(), note: 'kept-temp-tabs(dirty)' })
+        }
+        return report
       }
     }
+    return this.executeSteps(op, steps, () => false)
+  }
 
+  private async executeSteps(
+    op: 'undo' | 'redo',
+    steps: AddonHistoryStep[],
+    canExecute: () => boolean,
+  ): Promise<AddonHistoryExecReport> {
+    const plan: AddonHistoryPlan = { kind: 'execute', op, steps }
+    const doc = this.doc
+    let executed = 0
+    let aborted: AddonHistoryExecReport['aborted'] | undefined
     for (const step of steps) {
+      if (!canExecute()) {
+        aborted = 'guard-inactive-tab'
+        this.lastRejection = aborted
+        break
+      }
       const beforeVersion = doc.version
       // 预期终态先压栈（回流事件可能早于命令 promise resolve 到达）
       this.recentSelfSteps.push({ op, version: beforeVersion + 1, text: step.expectText })
@@ -242,48 +233,13 @@ class AddonHistoryProbe {
         break
       }
     }
-
-    const stepLog = steps.map((st) => ({ expect: st.expectText }))
-    if (context === 'origin-route' && origin) {
-      // 整组完成后恢复来源 A（面板仍在一侧时）；失败不回滚 B（与既有路由同语义）
-      if (this.deps.hasSourcePanels(origin.docUri)) {
-        try {
-          await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.parse(origin.docUri), this.deps.viewType)
-        } catch {
-          // 来源面板关闭竞态：保留当前激活态
-        }
-      }
-      // 收口差分关临时标签——**仅限目标模型非脏**：1.82.3 实测关闭脏文本
-      // 标签会静默丢弃未保存修改（版本 +1 回落盘面，重做结果全失）。脏态
-      // 保留临时标签（激活态已在 A），生产协议须同样避免脏态收口丢弃——
-      // 这是 T03 接入点必须处理的边界
-      let keptTempTabs = false
-      if (!doc.isDirty) {
-        for (const group of vscode.window.tabGroups.all) {
-          for (const tab of group.tabs) {
-            if (
-              tab.input instanceof vscode.TabInputText &&
-              tab.input.uri.toString() === this.uriStr &&
-              !tabsBefore!.has(tab)
-            ) {
-              await vscode.window.tabGroups.close(tab).then(undefined, () => undefined)
-            }
-          }
-        }
-      } else {
-        keptTempTabs = true
-      }
-      if (keptTempTabs) {
-        this.evidence.push({ source: 'route', version: doc.version, text: doc.getText(), note: 'kept-temp-tabs(dirty)' })
-      }
-    }
     return {
       plan,
       executedSteps: executed,
       ...(aborted !== undefined ? { aborted } : {}),
       finalVersion: doc.version,
       finalText: doc.getText(),
-      stepLog,
+      stepLog: steps.map((step) => ({ expect: step.expectText })),
     }
   }
 
@@ -457,11 +413,11 @@ class AddonHistoryProbe {
         this.lastRejection = 'completion-precondition'
         return
       }
-      const origin = [...this.panels.values()].find((p) => p.refOrigin !== undefined)?.refOrigin
-      void this.chain.then(async () => {
-        const report = await this.runSteps(op, result.completion, origin)
-        this.lastExec = report
+      const completion = this.chain.then(async () => {
+        // 外部单步的剩余操作只在当前目标上补完，不重新抢占活动标签。
+        this.lastExec = await this.runSteps(op, result.completion, undefined)
       })
+      this.chain = completion.then(() => undefined, () => undefined)
     }
   }
 
@@ -758,10 +714,18 @@ export class AddonHistoryProbeHub {
     if (!entry) {
       throw new Error(`无可用会话：${uriStr}`)
     }
-    await vscode.window.showTextDocument(entry.doc, { preview: true })
-    await vscode.commands.executeCommand(op)
-    await sleep(200) // 回流对账 + 组补完窗口
-    return { version: entry.doc.version, text: entry.doc.getText() }
+    const { doc } = entry
+    const result = await this.deps.runNativeHistory(doc, async () => {
+      const before = doc.version
+      await vscode.commands.executeCommand(op)
+      const deadline = Date.now() + 4000
+      while (doc.version === before && Date.now() < deadline) await sleep(40)
+      if (doc.version === before) throw new Error(`原生 ${op} 未推进版本：${uriStr}`)
+      await this.probes.get(uriStr)?.chain
+      return { version: doc.version, text: doc.getText() }
+    })
+    if (!result) throw new Error(`原生历史路由已失效：${uriStr}`)
+    return result
   }
 }
 

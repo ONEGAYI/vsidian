@@ -53,13 +53,18 @@ declare function acquireVsCodeApi(): {
 bootLocaleFromDocument()
 
 const vscode = acquireVsCodeApi()
+// 换壳会改变 HTML 身份，显式重载却复用 HTML；每次执行脚本都要有自己的身份。
+const pageId = document.querySelector('meta[name="vsidian-page-id"]')?.getAttribute('content') ?? undefined
+const bootId = crypto.getRandomValues(new Uint32Array(4)).join('-')
+const postMessage = (message: unknown): void =>
+  vscode.postMessage({ ...(message as object), pageId, bootId })
 
 // #300 统一自绘悬停提示：document 级委托监听 [data-tooltip]，独立于
 // 控制器生命周期（webview 存续期常驻）
 installTooltipCard()
 
 const controller = new WebviewSyncController({
-  postMessage: (message) => vscode.postMessage(message),
+  postMessage,
   getState: <T,>() => vscode.getState<T>(),
   setState: (state) => vscode.setState(state),
 })
@@ -92,14 +97,14 @@ const addonBehaviors = new AddonBehaviorRuntime({
   docUriOf: (instanceId) => addonViews.infoOf(instanceId)?.targetDocUri,
   submitEdit: (addonId, opId, instanceId, request) => addonViews.submitEdits({ addonId, opId, instanceId, request }),
   log: (stage, addonId, detail) => console.warn(`[vsidian-addon-behavior] ${stage} ${addonId}: ${detail}`),
-  report: (payload) => vscode.postMessage({ kind: 'addon.behaviors.report', ...payload }),
+  report: (payload) => postMessage({ kind: 'addon.behaviors.report', ...payload }),
   reportFault: (addonId, stage, detail) => reportAddonRuntimeFault(addonId, stage, detail),
 })
 
 // #359 T10 组件命令/菜单注册表（页面级一份）：SDK commands/menus 面的操作
 // 后端；注册/撤销后全量对账上报宿主（宿主注册命令面板命令并推设置页目录）
 const addonCommands = new AddonCommandsRuntime({
-  report: (payload) => vscode.postMessage({ kind: 'addonCommands.report', ...payload }),
+  report: (payload) => postMessage({ kind: 'addonCommands.report', ...payload }),
   reportFault: (addonId, stage, detail) => reportAddonRuntimeFault(addonId, stage, detail),
 })
 
@@ -107,7 +112,7 @@ const addonCommands = new AddonCommandsRuntime({
 // 上报与控制器热切换订阅同一桥实例
 const addonRenderers = setAddonRenderersBridge((message) => {
   if (isWebviewToHost(message)) {
-    vscode.postMessage(message)
+    postMessage(message)
   }
 })
 // #546 T07 页面明暗环境 hub（SDK themeEnvironment 面的数据源）：初始值
@@ -181,7 +186,7 @@ const addonLoader = installAddonPageLoader({
   hostSettingsSnapshot: () => controller.settingsSnapshotNow(),
   // #546 T07 主题环境面：SDK themeEnvironment 的后端（hub 页面级一份）
   themeEnvironment,
-  send: (outbound) => vscode.postMessage({ kind: 'addonPage.outbound', outbound }),
+  send: (outbound) => postMessage({ kind: 'addonPage.outbound', outbound }),
 })
 // T12（#361）：故障上报槽接线（装载器在场后升级生效）——各 runtime 与
 // 渲染提供者挂载异常统一经装载器上报宿主裁决
@@ -200,7 +205,7 @@ controller.attachAddonViews(addonViews)
 // #543 T03 导航出站端口：面板身份取控制器 init 握手后的会话（未握手时
 // 注册表侧按来源无法归属拒绝）；回执经下方消息监听路由进注册表
 addonViews.attachDocNavPort({
-  send: (message) => vscode.postMessage(message),
+  send: postMessage,
   panelIdentity: () => controller.sessionIdentityNow(),
 })
 controller.attachAddonBehaviorDrive((input) => {
@@ -221,7 +226,7 @@ controller.attachAddonPageProbe(() => addonLoader.stats())
 // 状态/链执行轨迹与计数；与装载器探针同面并列返回）
 controller.attachAddonBehaviorProbe(() => addonBehaviors.stats())
 // 就绪上报（webview 重载后亦发）：宿主按期望装载清单幂等推送指令
-vscode.postMessage({ kind: 'addonPage.ready' })
+postMessage({ kind: 'addonPage.ready' })
 
 window.addEventListener('message', (event) => {
   // #343（P3-11）消息桥隔离：允许清单——来源非真宿主桥的 message 一律

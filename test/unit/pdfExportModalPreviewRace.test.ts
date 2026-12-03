@@ -241,6 +241,28 @@ describe('PDF 导出模态预览竞态（#007 渲染期改选）', () => {
     }
   })
 
+  it('固定输入读取在途时保护来源面板，读取落定后释放', async () => {
+    const { panel } = makePanel()
+    const vscode = await import('vscode')
+    vi.mocked(vscode.window.createWebviewPanel).mockReturnValue(panel as never)
+    const release = vi.fn()
+    let finishStyle!: (style: null) => void
+    const source = { ...makeSource('/ws/a.md', '正文'), protectPanel: vi.fn(() => release),
+      requestStyleSnapshot: vi.fn(() => new Promise<null>((resolve) => { finishStyle = resolve })) }
+    const handle = createPdfExportModal({ extensionUri: { fsPath: '/ext', path: '/ext' } } as never,
+      () => SETTINGS as never, () => undefined, {
+        outWebviewDir: '/ext/out', resolveResource: async () => ({ ok: false, reason: 'not-found' }),
+        capturePdfBatchDoc: async () => ({ ok: false, reason: 'not-found' }),
+        captureBatchWindowInput: async () => ({ style: null, snippets: [], breaks: false }),
+      })
+    handle.open(source)
+    await vi.waitFor(() => expect(source.requestStyleSnapshot).toHaveBeenCalledTimes(1))
+    expect(source.protectPanel).toHaveBeenCalledTimes(1)
+    expect(release).not.toHaveBeenCalled()
+    finishStyle(null)
+    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1))
+  })
+
   it('渲染在途改选后，迟到字节不以新选择发布，且最新选择补发一轮', async () => {
     const { panel, posts } = makePanel()
     const vscode = await import('vscode')

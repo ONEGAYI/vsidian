@@ -61,7 +61,9 @@ vi.mock('vscode', () => {
 })
 
 import { createAddonWiring } from '../../src/host/addons/addonWiring'
+import { AddonRuntime } from '../../src/host/addons/addonRuntime'
 import { SettingsService, type SettingsStorage } from '../../src/host/settingsService'
+import type { AddonChannelOutcome, AddonPageDirective } from '../../src/shared/addonPage'
 
 function memoryStorage(): SettingsStorage {
   const map = new Map<string, unknown>()
@@ -144,5 +146,59 @@ describe('附加组件设置页接线：市场搜索查询串（#579）', () => 
     expect(query).toBeDefined()
     expect(query.startsWith('@tag:')).toBe(true)
     expect(query.includes('@keyword')).toBe(false)
+  })
+})
+
+describe('编辑器组件通道按页面代次投递', () => {
+  it.each(['休眠唤醒', '显式重载', '原页未换代'] as const)('%s：同组件代次、同首个请求号只结算发起页', async (lifecycle) => {
+    const finish: Array<(result: AddonChannelOutcome) => void> = []
+    const dispatch = vi.spyOn(AddonRuntime.prototype, 'dispatchChannelRequest')
+      .mockImplementation(() => new Promise((resolve) => finish.push(resolve)))
+    const wiring = makeWiring()
+    const requestId = 'fixture.demo#1#0'
+    let token = Symbol()
+    let consumeReply: (directive: AddonPageDirective) => void
+    const post = vi.fn(async ({ directive }: { directive?: AddonPageDirective }) => {
+      if (directive) consumeReply(directive)
+      return true
+    })
+    const webview = { postMessage: post } as never
+    const open = () => {
+      const owner = token
+      const route = (message: unknown) =>
+        wiring.editorBridge.handlePanelMessage('panel-1', webview, message, () => owner === token)
+      route({ kind: 'addonPage.ready' })
+      return { route, request: () => {
+        const result = new Promise<AddonChannelOutcome>((resolve) => {
+          consumeReply = (directive) => {
+            if (directive.type === 'addon.channel.reply' && directive.requestId === requestId) resolve(directive.outcome)
+          }
+        })
+        route({ kind: 'addonPage.outbound', outbound: { type: 'addon.channel.request', page: 'editor',
+          addonId: 'fixture.demo', generation: 1, requestId, topic: 'test', payload: null } })
+        return result
+      } }
+    }
+    const old = { ok: true, result: 'old' } as const
+    const fresh = { ok: true, result: 'fresh' } as const
+    try {
+      const first = open()
+      const original = first.request()
+      if (lifecycle === '原页未换代') {
+        finish[0]!(old)
+        await expect(original).resolves.toEqual(old)
+        return
+      }
+      token = Symbol()
+      if (lifecycle === '休眠唤醒') wiring.editorBridge.panelDisposed('panel-1')
+      const next = open().request()
+      finish[0]!(old)
+      finish[1]!(fresh)
+      await expect(next).resolves.toEqual(fresh)
+      expect(post.mock.calls.flatMap(([m]) => m.directive?.type === 'addon.channel.reply' ? [m.directive.outcome] : [])).toEqual([fresh])
+      first.route({ kind: 'addonPage.outbound', outbound: { type: 'addon.channel.request', page: 'editor',
+        addonId: 'fixture.demo', generation: 1, requestId, topic: 'test', payload: null } })
+      expect(dispatch).toHaveBeenCalledTimes(2)
+    } finally { wiring.dispose(); dispatch.mockRestore() }
   })
 })

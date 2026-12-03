@@ -347,6 +347,50 @@ describe('VaultIndexService：反链查询', () => {
 })
 
 describe('VaultIndexService：覆盖层与保存', () => {
+  it('R6-S1：D 的反链片段读盘期间，同步查到 C 刚写入覆盖层的块引用并排除来源自身', async () => {
+    const target = 'C:/vault/B.md'
+    const origin = 'C:/vault/A.md'
+    const other = 'C:/vault/C.md'
+    const plain = 'C:/vault/D.md'
+    const { service, scan } = makeService(makeFs({
+      [target]: 'Block\n\n^abc123',
+      [origin]: '',
+      [other]: '',
+      [plain]: '[[B]]',
+    }))
+    await service.initialize([{ fsPath: 'C:/vault', uri: 'file:///c%3A/vault' }])
+    service.applyUnsaved(origin, 2, '[[B#^abc123]]')
+    await vi.advanceTimersByTimeAsync(700)
+
+    let releaseRead!: () => void
+    const reading = new Promise<void>((resolve) => { releaseRead = resolve })
+    const read = scan.readFileText.bind(scan)
+    const snippetReads = vi.spyOn(scan, 'readFileText').mockImplementation(async (fsPath) => {
+      await reading
+      return read(fsPath)
+    })
+    const queriedTarget = 'c:\\VAULT\\b.md'
+    const excludedOrigin = 'c:/VAULT/a.MD'
+    expect(service.hasOtherBlockBacklink(queriedTarget, 'abc123')).toBe(true)
+    expect(service.hasOtherBlockBacklink(queriedTarget, 'abc123', excludedOrigin)).toBe(false)
+    expect(snippetReads).not.toHaveBeenCalled()
+
+    const panel = service.backlinksOf(queriedTarget)
+    try {
+      expect(snippetReads.mock.calls.map(([p]) => normalizeSeparators(p))).toEqual([plain])
+      service.applyUnsaved(other, 2, '[[B#^abc123]]')
+      await vi.advanceTimersByTimeAsync(700)
+
+      expect(service.hasOtherBlockBacklink(queriedTarget, ' abc123 ', excludedOrigin)).toBe(true)
+      expect(service.hasOtherBlockBacklink(queriedTarget, 'ABC123', excludedOrigin)).toBe(false)
+      expect(snippetReads).toHaveBeenCalledTimes(1)
+    } finally {
+      releaseRead()
+      await panel
+      service.dispose()
+    }
+  })
+
   it('未保存内容即时反映（去抖窗口内的最新版本胜出），不写磁盘基线', async () => {
     const { service, fs, storage } = makeService(makeFs({
       'C:/vault/a.md': '# A\n\n引用 [[目标]]。\n',

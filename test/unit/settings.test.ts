@@ -66,6 +66,54 @@ describe('生产注册表（#34 起含实际设置项；#95 文案键化）', ()
     expect(isSettingDefinition(def)).toBe(true)
   })
 
+  it('后台标签页保活紧随表格行为：总开关默认关，三项预算按值域与总开关联动', () => {
+    const start = PRODUCTION_SETTING_DEFINITIONS.findIndex((def) => def.key === 'experimental.table.blockRender') + 1
+    const prefix = 'experimental.tabRetention.'
+    expect(PRODUCTION_SETTING_DEFINITIONS.slice(start, start + 4)).toEqual([
+      {
+        key: prefix + 'enabled', type: 'boolean', default: false,
+        titleKey: 'setting.experimentalTabRetentionEnabled.title',
+        descriptionKey: 'setting.experimentalTabRetentionEnabled.description',
+      },
+      {
+        key: prefix + 'ttlMinutes', type: 'number', default: 5, min: 0, max: 60, step: 1,
+        unitKey: 'setting.unitMinutes', zeroLabelKey: 'setting.experimentalTabRetentionNoTtl',
+        dependsOn: prefix + 'enabled', titleKey: 'setting.experimentalTabRetentionTtl.title',
+        descriptionKey: 'setting.experimentalTabRetentionTtl.description',
+      },
+      {
+        key: prefix + 'maxPanels', type: 'number', default: 4, min: 1, max: 20, step: 1,
+        unitKey: 'setting.unitTabs', dependsOn: prefix + 'enabled',
+        titleKey: 'setting.experimentalTabRetentionMaxPanels.title',
+        descriptionKey: 'setting.experimentalTabRetentionMaxPanels.description',
+      },
+      {
+        key: prefix + 'maxMemoryMB', type: 'number', default: 24, min: 8, max: 256, step: 8,
+        unitKey: 'setting.unitMegabytes', dependsOn: prefix + 'enabled',
+        titleKey: 'setting.experimentalTabRetentionMaxMemory.title',
+        descriptionKey: 'setting.experimentalTabRetentionMaxMemory.description',
+      },
+    ])
+  })
+
+  it('保活滑块读写都将合法范围内的值归到最近档，越界仍拒绝或回默认', () => {
+    const defs = PRODUCTION_SETTING_DEFINITIONS.filter((def) => def.key.startsWith('experimental.tabRetention.'))
+    const values = {
+      'experimental.tabRetention.ttlMinutes': 2.6,
+      'experimental.tabRetention.maxPanels': 1.9,
+      'experimental.tabRetention.maxMemoryMB': 19,
+    }
+    const expected = { 'experimental.tabRetention.enabled': false,
+      'experimental.tabRetention.ttlMinutes': 3, 'experimental.tabRetention.maxPanels': 2,
+      'experimental.tabRetention.maxMemoryMB': 16 }
+    expect(sanitizeStoredSettings(defs, values)).toEqual(expected)
+    expect(applySettingsPatch(defs, settingsDefaults(defs), values)).toEqual({ ok: true, merged: expected })
+    const invalid = { ...values, 'experimental.tabRetention.maxMemoryMB': 7.9 }
+    expect(applySettingsPatch(defs, settingsDefaults(defs), invalid)).toEqual({ ok: false,
+      rejected: ['experimental.tabRetention.maxMemoryMB'] })
+    expect(sanitizeStoredSettings(defs, invalid)).toEqual({ ...expected, 'experimental.tabRetention.maxMemoryMB': 24 })
+  })
+
   it('注册「代码块行号」：键 codeblock.lineNumbers、boolean、默认开启（#80）', () => {
     const def = byKey('codeblock.lineNumbers')
     expect(def.type).toBe('boolean')
@@ -323,6 +371,15 @@ describe('isSettingDefinition（定义自校验：注册入口防线）', () => 
   it('descriptionKey 可选：缺省合法，存在时须为字符串', () => {
     expect(isSettingDefinition({ key: 'a', type: 'boolean', default: false, titleKey: 'k', descriptionKey: 'kd' })).toBe(true)
     expect(isSettingDefinition({ key: 'a', type: 'boolean', default: false, titleKey: 'k', descriptionKey: 1 })).toBe(false)
+  })
+
+  it('number 的 unitKey 可省略或与静态单位并存，拒绝空串及非字符串', () => {
+    const def = { key: 'a', type: 'number', default: 1, min: 0, max: 10, step: 1, titleKey: 'k', unit: ' px' }
+    expect(isSettingDefinition(def)).toBe(true)
+    expect(isSettingDefinition({ ...def, unitKey: 'setting.unitMinutes' })).toBe(true)
+    for (const unitKey of ['', 1, null]) {
+      expect(isSettingDefinition({ ...def, unitKey })).toBe(false)
+    }
   })
 })
 

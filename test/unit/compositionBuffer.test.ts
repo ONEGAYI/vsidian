@@ -7,7 +7,7 @@
 // - flush 时依次应用外部增量并推进已确认编辑的坐标；映射有歧义时暂停并
 //   上报本地快照，不静默丢字
 // - 组合取消（无文本变化）时缓冲仍被应用（flush 兜底）
-// - 组合期间到达的全文消息（doc.resync / ack 失败附全文）以全文形态缓冲，
+// - 组合期间到达的全文消息（doc.resync / init）以全文形态缓冲，
 //   flush 时直接采用全文
 import { describe, it, expect } from 'vitest'
 import { selectTableRegion } from '../../src/webview/tableRegionSelection'
@@ -519,10 +519,12 @@ describe('组合期间外部增量缓冲', () => {
     expect(sent.filter((m) => m.kind === 'edit.request')).toHaveLength(1)
   })
 
-  it('组合中 ack 失败附全文时不打断组合，结束后重置', async () => {
-    const { bridge } = makeBridge()
+  it('组合中在途编辑收到失败 ACK，结束后仍保留本地输入', async () => {
+    const { bridge, sent } = makeBridge()
     const c = mount(bridge)
     init(c, '草稿', 1)
+    const view = c.getView()!
+    view.dispatch({ changes: { from: 2, insert: '输入' } })
     startComposition(c)
     c.handleHostMessage({
       kind: 'edit.ack',
@@ -532,10 +534,11 @@ describe('组合期间外部增量缓冲', () => {
       version: 9,
       text: '权威全文',
     })
-    expect(c.getView()!.state.doc.toString()).toBe('草稿')
+    expect(view.state.doc.toString()).toBe('草稿输入')
     endComposition(c)
     await waitFlush()
-    expect(c.getView()!.state.doc.toString()).toBe('权威全文')
+    expect(view.state.doc.toString()).toBe('草稿输入')
+    expect(sent.find((m) => m.kind === 'conflict.report')).toMatchObject({ text: '草稿输入' })
   })
 
   it('组合结束后立即开始下一轮组合时，缓冲推迟到下一轮结束', async () => {
@@ -626,8 +629,7 @@ describe('B-1：暂停 + 组合中收到 doc.resync 的恢复', () => {
     const { bridge, sent } = makeBridge()
     const c = mount(bridge)
     init(c, '草稿', 1)
-    // 进入暂停（无未确认输入：ack 失败附全文重置 + 暂停）
-    c.handleHostMessage({ kind: 'edit.ack', seq: 9, ok: false, reason: 'conflict', version: 2, text: '权威' })
+    c.handleHostMessage({ kind: 'session.suspended', version: 1, reason: 'conflict' })
     // 组合中收到 doc.resync（协议明文：resync 对暂停面板兼作恢复信号）
     startComposition(c)
     c.handleHostMessage({ kind: 'doc.resync', version: 5, text: '恢复全文' })
@@ -646,17 +648,19 @@ describe('B-1：暂停 + 组合中收到 doc.resync 的恢复', () => {
     expect(req.baseVersion).toBe(5)
   })
 
-  it('对照：暂停前组合中缓冲的 ack 失败附文不解除暂停（仅 resync 来源恢复）', async () => {
+  it('对照：组合中缓冲的 init 随后落地，但不解除已收到的暂停', async () => {
     const { bridge, sent } = makeBridge()
     const c = mount(bridge)
     init(c, '草稿', 1)
     startComposition(c)
-    // 组合中 ack 失败附全文：缓冲为全文形态（来源非 resync），并进入暂停
-    c.handleHostMessage({ kind: 'edit.ack', seq: 9, ok: false, reason: 'conflict', version: 2, text: '权威' })
+    // 重握手的 init 仍在缓冲；紧随其后的通知恢复宿主暂停态。
+    init(c, '权威', 2)
+    c.handleHostMessage({ kind: 'session.suspended', version: 2, reason: 'conflict' })
+    expect(c.getView()!.state.doc.toString()).toBe('草稿')
     endComposition(c)
     await waitFlush()
     expect(c.getView()!.state.doc.toString()).toBe('权威')
-    // 仍处暂停：输入不发送（ack 附文不兼作恢复信号）
+    // 仍处暂停：输入不发送（缓冲的 init 不兼作恢复信号）。
     const before = sent.filter((m) => m.kind === 'edit.request').length
     c.getView()!.dispatch({ changes: { from: 0, insert: 'x' } })
     expect(sent.filter((m) => m.kind === 'edit.request').length).toBe(before)

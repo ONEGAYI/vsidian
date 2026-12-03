@@ -1025,25 +1025,39 @@ try {
         tableX: table.scrollLeft, tableRange: table.scrollWidth - table.clientWidth,
         outerX: outer.scrollLeft }
     })
-    const stacked = await read()
-    const noteRail = stacked.bars.find(bar => bar.range === stacked.tableRange)
-    const paneRail = stacked.bars.find(bar => bar.range === stacked.codeRange)
+    const waitForRails = async predicate => {
+      const deadline = performance.now() + 3000
+      let state = await read()
+      while (!predicate(state) && performance.now() < deadline) state = await read()
+      return state
+    }
+    const stackedRails = state => {
+      const noteRail = state.bars.find(bar => bar.range === state.tableRange)
+      const paneRail = state.bars.find(bar => bar.range === state.codeRange)
+      if (Math.abs(state.paneY - state.viewY) < 1 && state.bars.length === 2 &&
+          noteRail?.hit && paneRail?.hit && noteRail !== paneRail &&
+          Math.abs(noteRail.y - state.viewY) < 2 && Math.abs(state.paneY - paneRail.y - noteRail.height) < 2) {
+        return { noteRail, paneRail }
+      }
+    }
+    // 容器高度先进入布局，ResizeObserver 通知后的 rAF 才移动横条。
+    // 两帧可能仍读到旧槽；以实测底边和命中为准，再按该坐标操作。
+    const stacked = await waitForRails(stackedRails)
+    const rails = stackedRails(stacked)
     check('内框与笔记底边重合时，两条横条都可见，内框横条刚好上移笔记横条的一条高度',
-      Math.abs(stacked.paneY - stacked.viewY) < 1 && stacked.bars.length === 2 &&
-        noteRail?.hit && paneRail?.hit && Math.abs(noteRail.y - stacked.viewY) < 2 &&
-        Math.abs(stacked.paneY - paneRail.y - noteRail.height) < 2,
-      JSON.stringify(stacked))
+      !!rails, JSON.stringify(stacked))
     await page.screenshot({ path: path.join(codeScrollScreenshots, 'stacked-note-and-pane.png') })
-    if (noteRail?.hit && paneRail?.hit) {
+    if (rails) {
       const drag = async bar => {
         await page.mouse.move(bar.x + 16, bar.top + bar.height / 2)
         await page.mouse.down()
         await page.mouse.move(bar.x + 65, bar.top + bar.height / 2, { steps: 4 })
         await page.mouse.up()
-        return read()
       }
-      const codeMoved = await drag(paneRail)
-      const tableMoved = await drag(noteRail)
+      await drag(rails.paneRail)
+      const codeMoved = await waitForRails(state => state.codeX > 0)
+      await drag(rails.noteRail)
+      const tableMoved = await waitForRails(state => state.tableX > 0)
       check('叠放在一起的横条拖动各自的正文，不改变另一层的横向位置',
         codeMoved.codeX > 0 && codeMoved.tableX === 0 && tableMoved.tableX > 0 && tableMoved.codeX === codeMoved.codeX,
         JSON.stringify([codeMoved.codeX, codeMoved.tableX, tableMoved.codeX, tableMoved.tableX]))

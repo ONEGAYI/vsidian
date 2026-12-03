@@ -327,9 +327,10 @@ export const en = {
    *  toggles; defaults follow the shipped behavior, disable to fall back) */
   'settings.experimentalSection': 'Experimental',
   'settings.experimentalSectionDescription':
-    'Toggles for features still being refined. Enabled by default; turn off to revert to standard behavior if needed.',
+    'These features are still being refined. Some are on by default; you can turn the others on as needed. Turn a feature off if it causes problems.',
   /** Experimental-page section: experimental.table.* table behaviors */
   'settings.groupExperimentalTable': 'Table behavior',
+  'settings.groupExperimentalTabRetention': 'Background tab retention',
 
   // ---- keybindingSettings.（快捷键分页：标题、模式标签、状态、搜索、按钮）----
   'keybindingSettings.title': 'Shortcuts',
@@ -382,6 +383,18 @@ export const en = {
   'setting.experimentalTableRender.title': 'Render tables in quotes and lists',
   'setting.experimentalTableRender.description':
     'Render tables inside blockquotes and lists as editable tables in live preview; turn off to show raw Markdown text instead. Reading view always renders tables.',
+  'setting.experimentalTabRetentionEnabled.title': 'Keep background tabs active',
+  'setting.experimentalTabRetentionEnabled.description': 'Keep background editors ready so you can switch back quickly. Turning this off hibernates background tabs as soon as it is safe to do so. Changes take effect without restarting.',
+  'setting.experimentalTabRetentionTtl.title': 'Background retention time',
+  'setting.experimentalTabRetentionTtl.description': 'A tab hibernates after this long in the background. With "No limit", only the tab count and memory limits apply.',
+  'setting.experimentalTabRetentionNoTtl': 'No limit',
+  'setting.experimentalTabRetentionMaxPanels.title': 'Background tab limit',
+  'setting.experimentalTabRetentionMaxPanels.description': 'If this limit is exceeded, the oldest background tabs that can safely hibernate go first.',
+  'setting.experimentalTabRetentionMaxMemory.title': 'Background memory limit',
+  'setting.experimentalTabRetentionMaxMemory.description': 'Uses the estimated memory of retained background tabs. If this limit is exceeded, the oldest background tabs that can safely hibernate go first.',
+  'setting.unitMinutes': ' min',
+  'setting.unitTabs': ' tabs',
+  'setting.unitMegabytes': ' MB',
   'setting.readableLineWidth.title': 'Readable line width',
   'setting.readableLineWidth.description': 'Maximum width of note text in live preview and reading view (set to "Fill" or 0 to use the full width). Setting a specific value centers the text and adjusts automatically when sidebars are open.',
   'setting.readableLineWidthFill': 'Fill',
@@ -557,6 +570,8 @@ export const en = {
   'host.discardAndResync': 'Discard my edits and reload',
   'host.confirmResume': 'This will discard your unsynced edits in "{name}" and restore the current document content. Consider copying your edits first.',
   'host.conflictPaused': 'Syncing for "{name}" is paused: external changes conflict with your recent edits and cannot be merged safely. Your edits are preserved and can be copied at any time.',
+  'host.retiredEditFailed': 'Edits made to "{name}" before the editor reloaded could not be written.',
+  'host.retiredCompositionInput': 'The editor reloaded with unsaved input in "{name}".',
   /** P2-12 (#289) title of the native diff editor opened by "Compare and
    *  Resolve" (left: temporary copy of the uncommitted input; right: the real
    *  target document) */

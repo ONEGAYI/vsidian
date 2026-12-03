@@ -42,7 +42,12 @@ const fixture = vi.hoisted(() => {
   ]
   const executed: string[] = []
   const cases: Array<[string, () => Promise<void>]> = names.map((name) => [name, async () => { executed.push(name) }])
-  return { cssImportRefresh, sensitive, names, cases, executed }
+  const overrides = vi.fn()
+  const cleanupReads = vi.fn()
+  const cleanupWrites = vi.fn()
+  const store: Record<string, unknown> = {}
+  const reset = { write: true, staleReads: 0, finishing: false }
+  return { cssImportRefresh, sensitive, names, cases, executed, overrides, cleanupReads, cleanupWrites, store, reset }
 })
 
 vi.mock('../integration/suite/cases', () => ({ cases: fixture.cases }))
@@ -51,12 +56,25 @@ vi.mock('vscode', () => ({
   commands: {
     // #365 T16：suite 入口以 getCommands 探测 _test 钩子在场（发行态会话
     // 跳过测试前置重置）——mock 与开发会话同判（钩子在场）
-    getCommands: async () => ['onegayi.vsidian._test.resetLastMode'],
-    executeCommand: async (command: string) => {
+    getCommands: async () => ['onegayi.vsidian._test.resetLastMode', 'onegayi.vsidian._test.setRetentionBudgetOverride'],
+    executeCommand: async (command: string, arg?: Record<string, unknown>) => {
       if (command.endsWith('.getLastMode')) return 'live'
-      if (command.endsWith('.getSettings')) return {
-        'editor.lineNumbers': true, 'general.language': 'auto',
-        'image.pasteLocation': 'same-dir', 'image.pasteSubpath': 'assets',
+      if (command.endsWith('.setRetentionBudgetOverride')) return fixture.overrides(arg)
+      if (command.endsWith('.retentionBudgetStats')) return {
+        config: { enabled: false, ttlMs: 300_000, maxRetainedPanels: 4, maxRetainedBytes: 24 * 1024 * 1024 },
+      }
+      if (command.endsWith('.setSettings')) {
+        if (fixture.reset.finishing) fixture.cleanupWrites(arg)
+        if (fixture.reset.finishing && !fixture.reset.write) return { ok: false }
+        Object.assign(fixture.store, arg)
+        return { ok: true }
+      }
+      if (command.endsWith('.getSettings')) {
+        if (fixture.reset.finishing) fixture.cleanupReads()
+        if (fixture.reset.finishing && fixture.cleanupWrites.mock.calls.length > 0 && fixture.reset.staleReads-- > 0) {
+          return { ...fixture.store, 'experimental.tabRetention.maxPanels': 9 }
+        }
+        return { ...fixture.store }
       }
       if (command.endsWith('.getSnippetState')) return { directory: null, entries: [] }
       // #322 守护面重置（suite/index.ts 每用例前读回校验）：mock 已清空态
@@ -74,6 +92,10 @@ import { CLIPBOARD_CASE_NAMES } from '../integration/suite/clipboardLock'
 
 beforeEach(() => {
   fixture.executed.length = 0
+  fixture.overrides.mockClear()
+  fixture.cleanupReads.mockClear()
+  fixture.cleanupWrites.mockClear()
+  Object.assign(fixture.reset, { write: true, staleReads: 0, finishing: false })
   vi.useFakeTimers()
   vi.stubEnv('VSIDIAN_TEST_GROUP', '')
   vi.stubEnv('VSIDIAN_TEST_CASES', '')
@@ -176,6 +198,64 @@ it('第五组用例失败仍记录 FAIL、继续收集其余结果并返回失�
   }
 })
 
+it('R4-5：保活设置未变时清掉预算 override、照常校验，但不写设置', async () => {
+  vi.stubEnv('VSIDIAN_TEST_CASES', '普通甲')
+  const original = fixture.cases[0]![1]
+  fixture.cases[0]![1] = async () => {
+    fixture.reset.finishing = true
+    fixture.overrides.mockClear()
+  }
+  try {
+    await runSuite()
+    expect(fixture.overrides.mock.calls).toEqual([[null]])
+    expect(fixture.cleanupReads).toHaveBeenCalledOnce()
+    expect(fixture.cleanupWrites).not.toHaveBeenCalled()
+    expect(console.log).toHaveBeenCalledWith('[集成测试][PASS] 普通甲')
+  } finally { fixture.cases[0]![1] = original }
+})
+
+it.each([false, true])('定向只跑一例时最后也复位保活、校验并重试（正文失败=%s）', async (failBody) => {
+  vi.stubEnv('VSIDIAN_TEST_CASES', '普通甲')
+  const original = fixture.cases[0]![1]
+  fixture.cases[0]![1] = async () => {
+    fixture.reset.finishing = true
+    fixture.reset.staleReads = 1
+    fixture.overrides.mockClear()
+    Object.assign(fixture.store, {
+      'experimental.tabRetention.enabled': true, 'experimental.tabRetention.ttlMinutes': 10,
+      'experimental.tabRetention.maxPanels': 9, 'experimental.tabRetention.maxMemoryMB': 88,
+    })
+    if (failBody) throw new Error('正文失败')
+  }
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    if (failBody) await expect(runSuite()).rejects.toThrow(/集成测试失败 1 项.*普通甲/)
+    else await runSuite()
+    expect(fixture.overrides.mock.calls).toEqual([[null], [null]])
+    expect(fixture.cleanupWrites).toHaveBeenCalledOnce()
+    expect(fixture.store).toMatchObject({
+      'experimental.tabRetention.enabled': false, 'experimental.tabRetention.ttlMinutes': 5,
+      'experimental.tabRetention.maxPanels': 4, 'experimental.tabRetention.maxMemoryMB': 24,
+    })
+  } finally { fixture.cases[0]![1] = original }
+})
+
+it('保活复位不能持久化或读回时，这一例不记 PASS', async () => {
+  vi.stubEnv('VSIDIAN_TEST_CASES', '普通甲')
+  const original = fixture.cases[0]![1]
+  fixture.cases[0]![1] = async () => {
+    fixture.reset.finishing = true
+    fixture.reset.write = false
+    fixture.store['experimental.tabRetention.maxPanels'] = 9
+  }
+  const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    await expect(runSuite()).rejects.toThrow(/集成测试失败 1 项.*普通甲/)
+    expect(errorLog).toHaveBeenCalledWith('[集成测试][FAIL] 普通甲', expect.any(Error))
+    expect(console.log).not.toHaveBeenCalledWith('[集成测试][PASS] 普通甲')
+  } finally { fixture.cases[0]![1] = original }
+})
+
 /** 只读真实 cases 声明的名称；不加载 vscode，也不执行任何用例正文。 */
 function parseCaseArray(fileName: string, varName: string): Array<[string, null]> {
   const source = ts.createSourceFile(fileName,
@@ -237,6 +317,7 @@ function productionCases(): Array<[string, null]> {
     ['addonT15UiCases', parseCaseArray('addonT15Cases.ts', 'addonT15UiCases')],
     ['addonT16InstalledCases', parseCaseArray('addonT16InstalledCases.ts', 'addonT16InstalledCases')],
     ['addonT17RemoteSshCases', parseCaseArray('addonT17RemoteSshCases.ts', 'addonT17RemoteSshCases')],
+    ['tabRetentionCases', parseCaseArray('tabRetentionCases.ts', 'tabRetentionCases')],
   ])
   const source = ts.createSourceFile('cases.ts', readFileSync('test/integration/suite/cases.ts', 'utf8'),
     ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
@@ -266,6 +347,11 @@ function productionCases(): Array<[string, null]> {
   if (!names.length) throw new Error('未读取到生产用例清单')
   return names
 }
+
+it('保活用例只追加到总表末尾，不移动存量四分片索引', () => {
+  const retention = parseCaseArray('tabRetentionCases.ts', 'tabRetentionCases')
+  expect(productionCases().slice(-retention.length)).toEqual(retention)
+})
 
 it('剪贴板互斥清单登记真实用例且全部保持 core 归属', () => {
   const cases = productionCases()

@@ -298,6 +298,8 @@ export interface EmbedCardContext {
   /** P2-10 实例事务/选区更新旁路观测（快速操作条等根 chrome 随焦点嵌入
    *  的编辑联动刷新；轻量回调，重活由根自行调度） */
   onLiveUpdate?(update: { docChanged: boolean; selectionSet: boolean }): void
+  onHibernateInputChanged?(): void
+  isHibernateWriteBlocked?(): boolean
   /** P2-05（#282）主编辑器（A 的 Live 视图）：删除活跃引用的拦截重放在
    *  确认后派发到主编辑器（生产由 syncController 注入；缺省时删除意图
    *  确认后不重放——引用保留，保守路径） */
@@ -2066,6 +2068,8 @@ export class EmbedCardManager {
       },
       // P2-10：根 chrome 联动（快速操作条状态刷新）——轻量转发，根自行调度
       onViewUpdate: (update) => this.context.onLiveUpdate?.(update),
+      onHibernateInputChanged: () => this.context.onHibernateInputChanged?.(),
+      isHibernateWriteBlocked: this.context.isHibernateWriteBlocked,
       // P2-05（#282）输入落定回调：挂起的退出意图重入（检查最新 dirty）；
       // P2-06（#283）兼作保活重估信号（在途落定后 dirty 语义重算——浮窗
       // 侧 reevaluateLiveKeepAlive 恢复常规关闭）
@@ -2108,7 +2112,8 @@ export class EmbedCardManager {
       // 更静默同步是既有契约——拦截会把宿主同步当本地删除（dirty 弹张冠
       // 李戴的确认），clean 路径重放还会以旧基线把同步变更当本地编辑回声
       // 出站。A 层主 view 的宿主同步由 mainDocChangeFilter 同样放行。
-      if (!tr.docChanged || tr.annotation(refCloseReplay) === true || tr.annotation(externalSync) === true) {
+      if (this.context.isHibernateWriteBlocked?.() || !tr.docChanged ||
+          tr.annotation(refCloseReplay) === true || tr.annotation(externalSync) === true) {
         return true
       }
       const doc = tr.startState.doc
@@ -2542,6 +2547,7 @@ export class EmbedCardManager {
     entry.live = null
     entry.pendingMarkdownPreview = undefined
     if (live.portId) this.unbindLivePort(live.portId, live.fsPath)
+    this.context.onHibernateInputChanged?.()
     if (!keepContentBudget) this.budget.clearContent(entry.hostId)
     for (const handle of this.active.values()) {
       if (handle.entry !== entry) {
@@ -2765,6 +2771,7 @@ export class EmbedCardManager {
 
   /** P2-04 保存目标（头部入口 / Ctrl+S 焦点路由共用出站） */
   private saveLive(entry: EmbedEntry): void {
+    if (this.context.isHibernateWriteBlocked?.()) return
     const live = entry.live
     const session = this.context.session()
     if (!live?.portId || !session.sessionId || !session.docUri) {
@@ -2795,6 +2802,19 @@ export class EmbedCardManager {
   focusedLive(): LiveEditorInstance | null {
     const entry = this.focusedLiveEntry()
     return entry?.live?.instance ?? null
+  }
+
+  hasHibernateInput(): boolean {
+    for (const entry of this.entries.values()) {
+      if (entry.live?.instance?.hasHibernateInput()) return true
+    }
+    return false
+  }
+
+  /** 等输入、目标状态或保存结果；失败后的模态仍可重试，但不再占用门禁。 */
+  hasPendingClose(): boolean {
+    return this.closePendingQuery !== null || (this.closeDialog?.reqId ?? 0) > 0 ||
+      this.closeDialog?.awaitingDeleteDecision === true || this.closePendingDelete?.entry.pendingCloseIntent === 'delete'
   }
 
   /** P2-10 view → 嵌入实例目标配对（菜单执行前重验：view 仍属于在场端口
@@ -2886,6 +2906,8 @@ export class EmbedCardManager {
     version: number
     relPath: string
     reqId: number
+    /** 首次确认前删除仍挂起；失败后保留重试现场但释放休眠门禁。 */
+    awaitingDeleteDecision: boolean
     /** 确认期间目标被修改（重新确认提示在场） */
     stale: boolean
     /** DOM 根（backdrop） */
@@ -2921,11 +2943,16 @@ export class EmbedCardManager {
   private clearDeadDeleteIntent(entry: EmbedEntry): void {
     if (this.closePendingDelete?.entry === entry) {
       this.closePendingDelete = null
+      this.context.onHibernateInputChanged?.()
     }
   }
 
   /** 显式退出意图统一入口 */
   requestClose(entry: EmbedEntry, intent: CloseIntent): void {
+    if (this.context.isHibernateWriteBlocked?.()) {
+      this.clearDeadDeleteIntent(entry)
+      return
+    }
     const live = entry.live
     if (!live || live.status !== 'bound' || !live.portId) {
       this.clearDeadDeleteIntent(entry) // 意图死亡：删除拦截账不滞留
@@ -2959,6 +2986,7 @@ export class EmbedCardManager {
     const reqId = ++this.closeReqSeq
     entry.pendingCloseIntent = null
     this.closePendingQuery = { entry, intent, reqId }
+    this.context.onHibernateInputChanged?.()
     this.context.send({
       kind: 'refEdit.close.query',
       panelSessionId: session.sessionId,
@@ -2997,14 +3025,17 @@ export class EmbedCardManager {
       // 干净目标：无未保存修改，直接完成退出（不弹模态）
       entry.pendingCloseIntent = null
       this.finishClose(entry, intent)
+      this.context.onHibernateInputChanged?.()
       return
     }
     if (!this.isPopupRootOpen(entry) && entry.popupRoot) {
       // P2-06：浮窗已关（query 在途回包迟到）——退出意图无承载现场，
       // 不弹模态（端口已随 session.close 销毁）
+      this.context.onHibernateInputChanged?.()
       return
     }
     this.openCloseDialog(entry, intent, message.version, message.relPath)
+    this.context.onHibernateInputChanged?.()
   }
 
   /** refEdit.close.result 路由：closed 完成退出；失败保留现场；stale 重新确认。
@@ -3025,13 +3056,17 @@ export class EmbedCardManager {
     if (message.outcome === 'stale') {
       this.markCloseStale()
       dialog.reqId = 0 // 模态保持（重新确认）：防重门复位，允许再次 execute
+      dialog.awaitingDeleteDecision = false
+      this.context.onHibernateInputChanged?.()
       return
     }
     // save-failed / discard-failed：保留现场（模态在场 + 提示行）
     dialog.reqId = 0 // 失败可重试：防重门复位
+    dialog.awaitingDeleteDecision = false
     dialog.noticeEl.style.display = ''
     dialog.noticeEl.textContent = t(message.outcome === 'save-failed'
       ? 'embed.closeSaveFailed' : 'embed.closeDiscardFailed')
+    this.context.onHibernateInputChanged?.()
   }
 
   /** 打开三项模态（自绘；默认焦点取消——回车/Enter 不会误触保存或丢弃） */
@@ -3089,6 +3124,7 @@ export class EmbedCardManager {
     this.closeDialog = {
       entry, intent, version, relPath,
       reqId: 0, // execute 动作时分配并写回（notifyCloseResult 按 reqId 配对）
+      awaitingDeleteDecision: intent === 'delete',
       stale: false,
       root,
       noticeEl: notice,
@@ -3103,6 +3139,7 @@ export class EmbedCardManager {
     }
     this.closeDialog.root.remove()
     this.closeDialog = null
+    this.context.onHibernateInputChanged?.()
   }
 
   /** 确认期间目标被修改：stale 提示在场（重新确认；旧确认不丢弃新修改） */
@@ -3134,7 +3171,7 @@ export class EmbedCardManager {
       this.closeCloseDialog()
       return
     }
-    if (dialog.reqId !== 0) {
+    if (this.context.isHibernateWriteBlocked?.() || dialog.reqId !== 0) {
       // execute 在途（结果未回）：忽略再次动作——若放行会覆写 reqId，使
       // 首次 closed 回包按配对被丢、第二次 execute 撞版本前移回 stale，
       // 退化为一轮多余的重新确认（取消路径不受此门限制）
@@ -3143,11 +3180,13 @@ export class EmbedCardManager {
     const live = dialog.entry.live
     const session = this.context.session()
     if (!live?.portId || !session.sessionId || !session.docUri) {
+      this.clearDeadDeleteIntent(dialog.entry)
       this.closeCloseDialog()
       return
     }
     const reqId = ++this.closeReqSeq
     dialog.reqId = reqId // #319 回包配对：迟到结果按此比对（未确认模态保持 0）
+    this.context.onHibernateInputChanged?.()
     this.context.send({
       kind: 'refEdit.close.execute',
       panelSessionId: session.sessionId,
@@ -3217,7 +3256,10 @@ export class EmbedCardManager {
    *  pendingDelete——先确认后写入 A。重放事务与宿主外部同步均放行。 */
   mainDocChangeFilter(): Extension {
     return EditorState.changeFilter.of((tr: Transaction): boolean => {
-      if (!tr.docChanged || tr.annotation(refCloseReplay) === true || tr.annotation(externalSync) === true) {
+      // changeFilter 先于 Live 的 transactionFilter。最终提交态不发起关闭，
+      // 由后者把原事务整笔拒绝。
+      if (this.context.isHibernateWriteBlocked?.() || !tr.docChanged ||
+          tr.annotation(refCloseReplay) === true || tr.annotation(externalSync) === true) {
         return true
       }
       // 活跃端口区间（端口在场 = 引用正在编辑；区间即挂载时的源区间）。
