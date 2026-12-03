@@ -168,6 +168,17 @@ async function waitActiveCustomTab(file: string): Promise<void> {
   })
 }
 
+/** 活动 tab 不代表外层 webview 已装好焦点轮询。冷开即隐藏可能漏掉 did-blur，
+ *  等 320ms 也不能补上；走原生历史前先让源面板的真实 ready 到达宿主。 */
+async function waitHistorySourceReady(file: string): Promise<void> {
+  const uri = wsUri(file).toString()
+  await poll(`原生历史的来源面板就绪：${file}`, async () => {
+    const state = await vscode.commands.executeCommand<{ panels?: { ready: boolean }[] }>(
+      'onegayi.vsidian._test.getSessionState', uri)
+    return state?.panels?.some((panel) => panel.ready) ? true : undefined
+  })
+}
+
 async function waitActiveTextDoc(doc: vscode.TextDocument): Promise<vscode.TextEditor> {
   const target = norm(doc.uri.toString())
   return poll(`活动文本编辑器为 ${doc.uri.fsPath}`, () => {
@@ -315,6 +326,7 @@ export const probe278Cases: Array<[string, () => Promise<void>]> = [
     })
     // 候选路线：临时把 B 激活为普通文本编辑器（preview 标签）→ 全局 undo
     // → 重做断言 → 回 A → 收掉 B 预览标签。逐步记录可见变化。
+    await waitHistorySourceReady('p201-route-a.md')
     await vscode.window.showTextDocument(bDoc, { preview: true })
     await waitActiveTextDoc(bDoc)
     logEv('route-activated', {
@@ -338,6 +350,7 @@ export const probe278Cases: Array<[string, () => Promise<void>]> = [
     // 回 A：对已开面板 openWith 是重显（不新建面板）
     await openWith('p201-route-a.md')
     await waitActiveCustomTab('p201-route-a.md')
+    await waitHistorySourceReady('p201-route-a.md')
     logEv('route-back-to-a', { ...visibleBrief() })
     await closeTabsOfFile('p201-route-b.md', 'text')
     logEv('route-final', {
@@ -357,6 +370,7 @@ export const probe278Cases: Array<[string, () => Promise<void>]> = [
     assert(await insertAt(bDoc, 0, '乙改 '), 'B 编辑应成功')
     // preserveFocus: true 只显示 B 不夺取焦点——undo 命令按焦点/活动编辑器
     // 路由，预期落回 A。实际落点如实记录（A/B/none 三态都是证据）。
+    await waitHistorySourceReady('p201-pf-a.md')
     await vscode.window.showTextDocument(bDoc, { preview: true, preserveFocus: true })
     await new Promise((r) => setTimeout(r, 500))
     logEv('pf-shown', { ...visibleBrief(), activeTextEditorIsB: visibleBrief().activeTextEditor === bDoc.uri.toString() })
@@ -386,6 +400,7 @@ export const probe278Cases: Array<[string, () => Promise<void>]> = [
     const B3 = `乙视图二改 ${B2}`
     await openWith('p201-share-a.md')
     await waitActiveCustomTab('p201-share-a.md')
+    await waitHistorySourceReady('p201-share-a.md')
     // B 以两列两个文本视图打开（产品场景：引用编辑视图 + B 独立标签）
     const ed1 = await vscode.window.showTextDocument(bDoc, vscode.ViewColumn.One)
     const ed2 = await vscode.window.showTextDocument(bDoc, vscode.ViewColumn.Beside)
@@ -442,6 +457,7 @@ export const probe278Cases: Array<[string, () => Promise<void>]> = [
     assert(aDoc.isDirty && bDoc.isDirty, 'A、B 均应为未保存')
     // 激活 B 后单次 undo：跨资源元素整体回退（宿主合法语义，单独记录，
     // 不与「只操作 B」的单文档路由混同）
+    await waitHistorySourceReady('p201-atomic-a.md')
     await vscode.window.showTextDocument(bDoc, { preview: true })
     await waitActiveTextDoc(bDoc)
     await new Promise((r) => setTimeout(r, 320))
