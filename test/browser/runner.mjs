@@ -4,24 +4,26 @@ import { mkdir, writeFile, readFile, rename } from 'node:fs/promises'
 import path from 'node:path'
 import { build } from 'esbuild'
 import { createBuildBroker } from './buildBroker.mjs'
+import { parseShard } from '../shardPlan.mjs'
 
 export function parseBrowserRunOptions(args, names) {
-  let workers = 3, reuseBuilds = true, selected = names
+  let workers = 3, reuseBuilds = true, selected = names, shard
   for (const arg of args) {
     if (/^--workers=\d+$/.test(arg)) workers = Number(arg.slice('--workers='.length))
     else if (arg === '--no-reuse') reuseBuilds = false
     else if (arg.startsWith('--suite=')) selected = arg.slice('--suite='.length).split(',')
+    else if (arg.startsWith('--shard=')) shard = parseShard(arg.slice('--shard='.length), '--shard')
     else throw new Error(`未知参数: ${arg}`)
   }
   if (!Number.isInteger(workers) || workers < 1 || workers > 16) throw new Error('--workers 范围为 1..16')
   if (new Set(selected).size !== selected.length || selected.some(name => !names.includes(name))) {
     throw new Error(`--suite 必须是不重复的套件名，可选: ${names.join(',')}`)
   }
-  return { workers, reuseBuilds, selected }
+  return { workers, reuseBuilds, selected, ...(shard ? { shard } : {}) }
 }
 
 // 每个脚本保留独立进程/浏览器；一个失败仍收集其他脚本的结果。
-export async function runSuites({ suites, workers, reportDir, root, timeoutMs = 120000, reuseBuilds = true, signal }) {
+export async function runSuites({ suites, workers, reportDir, root, timeoutMs = 120000, reuseBuilds = true, signal, shard }) {
   if (!Number.isInteger(workers) || workers < 1) throw new Error('workers 必须为正整数')
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('timeoutMs 必须为正数')
   if (new Set(suites.map(s => s.name)).size !== suites.length || suites.some(s => !/^[\w-]+$/.test(s.name))) {
@@ -33,7 +35,8 @@ export async function runSuites({ suites, workers, reportDir, root, timeoutMs = 
   const report = { startedAt: new Date().toISOString(), workers, reuseBuilds,
     environment: { platform: process.platform, arch: process.arch, node: process.version,
       browserChannel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || 'chromium',
-      browserGroup: process.env.VSIDIAN_TEST_BROWSER_GROUP || 'all' },
+      browserGroup: process.env.VSIDIAN_TEST_BROWSER_GROUP || 'all',
+      ...(shard ? { browserShard: `${shard.index}/${shard.total}` } : {}) },
     durationMs: 0, exitCode: null, suites: [] }
   let writing = Promise.resolve()
   const save = () => {
@@ -58,7 +61,7 @@ export async function runSuites({ suites, workers, reportDir, root, timeoutMs = 
     report.suites[index] = result
     await save()
     return await new Promise((resolve, reject) => {
-      const child = fork(suite.script, [], { cwd: root, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      const child = fork(suite.script, suite.args ?? [], { cwd: root, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
         detached: process.platform !== 'win32', windowsHide: true, execArgv: [], env: { ...process.env,
           VSIDIAN_BROWSER_BROKER: '1', VSIDIAN_BROWSER_PHASES: phasesPath,
           VSIDIAN_BROWSER_ARTIFACTS: path.join(reportDir, 'artifacts', ...(reuseBuilds ? [] : [suite.name])) } })

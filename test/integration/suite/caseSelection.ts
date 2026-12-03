@@ -3,6 +3,8 @@
 import { readFileSync } from 'node:fs'
 import * as path from 'node:path'
 import * as vscode from 'vscode'
+import { parseShard, selectDurationShard } from '../../shardPlan.mjs'
+import timings from '../../ciShardTimings.json'
 
 export const SENSITIVE_CASES = [
   {
@@ -139,6 +141,7 @@ export interface CaseSelectionOptions {
   group?: string
   filter?: string
   shard?: string
+  shardStrategy?: string
 }
 
 /** #366 T17：SSH 远端会话的用例筛选兜底通道。远端 ext host 不继承本地
@@ -163,11 +166,18 @@ export function sshMarkerCaseFilter(readFile: (p: string) => string = (p) => rea
   return typeof filter === 'string' && filter !== '' ? filter : undefined
 }
 
-/** 保留既有筛选与切片语义，分组只决定用例是否执行，不修改断言。 */
+/** 显式选择 duration 才替换既有位置取模；两种模式均保持片内登记序。 */
 export function selectIntegrationCases<T>(cases: Array<[string, T]>, options: CaseSelectionOptions = {}) {
   const group = options.group || 'all'
   if (group !== 'all' && group !== 'core' && group !== 'sensitive') {
     throw new Error(`VSIDIAN_TEST_GROUP 须为 all/core/sensitive，收到 ${JSON.stringify(options.group)}`)
+  }
+  const strategy = options.shardStrategy || 'position'
+  if (strategy !== 'position' && strategy !== 'duration') {
+    throw new Error(`VSIDIAN_TEST_SHARD_STRATEGY 须为 position/duration，收到 ${JSON.stringify(strategy)}`)
+  }
+  if (strategy === 'duration' && !options.shard) {
+    throw new Error('VSIDIAN_TEST_SHARD_STRATEGY=duration 需要同时指定 VSIDIAN_TEST_SHARD')
   }
   const sensitiveNames = new Set<string>(SENSITIVE_CASES.map((entry) => entry.name))
   for (const name of sensitiveNames) {
@@ -181,7 +191,7 @@ export function selectIntegrationCases<T>(cases: Array<[string, T]>, options: Ca
   if (filter && (!parts.length || !filtered.length)) {
     throw new Error(`VSIDIAN_TEST_CASES 未命中用例：${JSON.stringify(filter)}`)
   }
-  // 先固定既有筛选结果的位置，再排除另一组。移出用例不改变后续分片归属。
+  // 先固定筛选结果的位置再排除另一组，以保留原位置取模的用例归属。
   let indexed = filtered.map((entry, index) => ({ entry, index }))
   if (group === 'core') indexed = indexed.filter(({ entry: [name] }) => !sensitiveNames.has(name))
   if (group === 'sensitive') indexed = indexed.filter(({ entry: [name] }) => sensitiveNames.has(name))
@@ -190,13 +200,14 @@ export function selectIntegrationCases<T>(cases: Array<[string, T]>, options: Ca
   }
   let shardLabel = ''
   if (options.shard) {
-    const match = /^(\d+)\/(\d+)$/.exec(options.shard)
-    if (!match) throw new Error(`VSIDIAN_TEST_SHARD 形如 k/N，收到 ${JSON.stringify(options.shard)}`)
-    const shard = Number(match[1])
-    const total = Number(match[2])
-    if (total < 1 || shard < 1 || shard > total) throw new Error(`VSIDIAN_TEST_SHARD 越界：${options.shard}`)
-    indexed = indexed.filter(({ index }) => index % total === shard - 1)
-    shardLabel = `（分片 ${shard}/${total}，本片 ${indexed.length} 项）`
+    const shard = parseShard(options.shard, 'VSIDIAN_TEST_SHARD')
+    if (strategy === 'duration') {
+      const assigned = new Set(selectDurationShard(indexed.map(({ entry: [name] }) => name), timings.integration, shard))
+      indexed = indexed.filter(({ entry: [name] }) => assigned.has(name))
+    } else {
+      indexed = indexed.filter(({ index }) => index % shard.total === shard.index - 1)
+    }
+    shardLabel = `（分片 ${shard.index}/${shard.total}${strategy === 'duration' ? '，按耗时' : ''}，本片 ${indexed.length} 项）`
   }
   const selected = indexed.map(({ entry }) => entry)
   return { selected, group, shardLabel }

@@ -14,6 +14,33 @@ test('浏览器入口默认三并发，显式参数仍可覆盖并发与套件',
   assert.throws(() => parseBrowserRunOptions(['--workers=17'], names), /范围/)
 })
 
+test('浏览器分片参数仅接受合法的 k/N，未指定时保留原入口', () => {
+  const names = ['alpha', 'beta', 'gamma']
+  assert.deepEqual(parseBrowserRunOptions(['--shard=2/3'], names).shard, { index: 2, total: 3 })
+  for (const arg of ['--shard=0/3', '--shard=4/3', '--shard=1/0', '--shard=1', '--shard=1/9007199254740992']) {
+    assert.throws(() => parseBrowserRunOptions([arg], names), /--shard/)
+  }
+  assert.equal(parseBrowserRunOptions([], names).shard, undefined)
+})
+
+test('夹具脚本供多个页面读取同一份本轮产物，不开放输出目录', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'vsidian-browser-fixture-'))
+  let fixture
+  try {
+    const file = path.join(dir, 'entry.js')
+    await writeFile(file, 'window.fixtureVersion = 1')
+    const { startFixtureScriptServer } = await import('./runtime.mjs')
+    fixture = await startFixtureScriptServer(file)
+    assert.equal(await (await fetch(fixture.url)).text(), 'window.fixtureVersion = 1')
+    await writeFile(file, 'window.fixtureVersion = 2')
+    assert.equal(await (await fetch(fixture.url)).text(), 'window.fixtureVersion = 1')
+    assert.equal((await fetch(new URL('/other.js', fixture.url))).status, 404)
+  } finally {
+    await fixture?.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('有限并行继续收集失败，完整输出与退出码写入报告', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'vsidian-browser-runner-'))
   try {

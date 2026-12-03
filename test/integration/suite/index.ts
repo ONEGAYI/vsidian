@@ -26,6 +26,7 @@ export async function run(): Promise<void> {
     group: process.env['VSIDIAN_TEST_GROUP'],
     filter,
     shard: process.env['VSIDIAN_TEST_SHARD'],
+    shardStrategy: process.env['VSIDIAN_TEST_SHARD_STRATEGY'],
   })
   // _test 钩子命令随扩展 activate 注册：runner 每用例前要调 resetLastMode，
   // 须先显式激活（首个用例自身的 activate 断言在其后执行）
