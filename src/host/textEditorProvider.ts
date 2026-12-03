@@ -1444,6 +1444,12 @@ export function createTextEditorProvider(
     return true
   }
 
+  // VS Code 1.82.3 开启 retainContextWhenHidden: true 时，隐藏 webview 的
+  // pre/index.html 仅每 250ms 轮询一次 document.hasFocus() 补发 did-blur；
+  // 窗口期内 IWebviewService.activeWebview.isFocused 仍为真，优先级 100 的
+  // webview undo/redo 会吞掉发往临时文本编辑器的命令。等一个轮询周期后再执行。
+  const WEBVIEW_BLUR_POLL_SETTLE_MS = 320
+
   const historyViaTempActivation = async (
     bDoc: vscode.TextDocument,
     op: 'undo' | 'redo',
@@ -1451,6 +1457,7 @@ export function createTextEditorProvider(
     try {
       const { activeTab, viewColumn } = vscode.window.tabGroups.activeTabGroup
       const previous = activeTab?.input
+      const previousWasVsidian = previous instanceof vscode.TabInputCustom && previous.viewType === VIEW_TYPE
       // 打开前快照 B 的既有文本标签：收口只关本次激活新增的差集——
       // 1.82.3 实测 Tab.isPreview 对 showTextDocument({preview:true}) 不可靠
       // （恒 false），按差分关标签既收掉临时标签，也不动用户已开的 B 标签
@@ -1459,6 +1466,9 @@ export function createTextEditorProvider(
           t.input instanceof vscode.TabInputText &&
           t.input.uri.toString() === bDoc.uri.toString()))
       await vscode.window.showTextDocument(bDoc, { preview: true })
+      if (previousWasVsidian) {
+        await new Promise((r) => setTimeout(r, WEBVIEW_BLUR_POLL_SETTLE_MS))
+      }
       const executed = await vscode.commands
         .executeCommand(op)
         .then(() => true, () => false)
@@ -1520,11 +1530,16 @@ export function createTextEditorProvider(
     steps: number,
   ): Promise<{ executedSteps: number; aborted?: 'version-mismatch' }> => {
     try {
+      const previous = vscode.window.tabGroups.activeTabGroup.activeTab?.input
+      const previousWasVsidian = previous instanceof vscode.TabInputCustom && previous.viewType === VIEW_TYPE
       const tabsBefore = new Set(
         vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) =>
           t.input instanceof vscode.TabInputText &&
           t.input.uri.toString() === bDoc.uri.toString()))
       await vscode.window.showTextDocument(bDoc, { preview: true })
+      if (previousWasVsidian) {
+        await new Promise((r) => setTimeout(r, WEBVIEW_BLUR_POLL_SETTLE_MS))
+      }
       const result = await runHistoryStepsCore(bDoc, op, steps)
       if (sessions.get(originUri.toString())?.panels.size) {
         try {

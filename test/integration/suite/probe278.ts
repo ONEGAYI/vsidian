@@ -320,6 +320,10 @@ export const probe278Cases: Array<[string, () => Promise<void>]> = [
     logEv('route-activated', {
       bTabs: tabsOfFile('p201-route-b.md').map((t) => t.kind), ...visibleBrief(),
     })
+    // VS Code 1.82.3 开启 retainContextWhenHidden: true 后，隐藏自定义面板的
+    // pre/index.html 仅每 250ms 轮询补发 did-blur；等待一个周期，避免优先级
+    // 100 的 webview undo 拦截发往刚激活 B 文本编辑器的全局 undo。
+    await new Promise((r) => setTimeout(r, 320))
     await vscode.commands.executeCommand('undo')
     await poll('undo 撤销 B 最近一笔', () => (bDoc.getText() === B1 ? true : undefined))
     await vscode.commands.executeCommand('undo')
@@ -440,6 +444,7 @@ export const probe278Cases: Array<[string, () => Promise<void>]> = [
     // 不与「只操作 B」的单文档路由混同）
     await vscode.window.showTextDocument(bDoc, { preview: true })
     await waitActiveTextDoc(bDoc)
+    await new Promise((r) => setTimeout(r, 320))
     await vscode.commands.executeCommand('undo')
     await poll('A 与 B 同时回退', () =>
       aDoc.getText() === A0 && bDoc.getText() === B0 ? true : undefined)
