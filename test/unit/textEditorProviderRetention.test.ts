@@ -1,4 +1,5 @@
 // 走真实 provider 的消息入口、DocumentSession 和预算器；只替换 VS Code IO。
+import path from 'node:path'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { builtinEnvironments } from 'vitest/runtime'
 import * as vscode from 'vscode'
@@ -40,7 +41,8 @@ vi.mock('../../src/host/pdfExport/pdfExportModal', () => ({
 }))
 
 vi.mock('vscode', async () => {
-  const { URI, Utils } = await import('vscode-uri')
+  const [{ URI, Utils }, nodePath] = await Promise.all([import('vscode-uri'), import('node:path')])
+  const notesRoot = nodePath.resolve(nodePath.sep, 'vsidian-test', 'notes')
   const event = () => ({ dispose() {} })
   return {
     Uri: Object.assign(URI, { joinPath: Utils.joinPath }),
@@ -75,13 +77,14 @@ vi.mock('vscode', async () => {
         readDirectory: async () => [], isWritableFileSystem: () => true },
       applyEdit: async (edit: { changes: Array<{ uri: URI; rangeOffset: number; rangeLength: number; text: string }> }) => {
         for (const { uri, ...change } of edit.changes) {
-          const doc = io.documents.find((d) => (d as vscode.TextDocument).uri.toString() === uri.toString()) as ReturnType<typeof document>
+          const doc = io.documents.find((d) => (d as vscode.TextDocument).uri.toString() === uri.toString()) as ReturnType<typeof document> | undefined
+          if (!doc) throw new Error(`Document not found for applyEdit: ${uri.toString()}`)
           doc.apply(change)
           for (const receive of io.documentChanges) receive({ document: doc, contentChanges: [change] })
         }
         return true
       },
-      openTextDocument: io.openDocument, getWorkspaceFolder: () => ({ uri: URI.file('D:/notes') }),
+      openTextDocument: io.openDocument, getWorkspaceFolder: () => ({ uri: URI.file(notesRoot) }),
       asRelativePath: (uri: URI) => uri.path.split('/').at(-1),
       textDocuments: io.documents, getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }),
       onDidChangeWorkspaceFolders: event, onDidSaveTextDocument: event, onDidChangeConfiguration: event,
@@ -93,9 +96,19 @@ vi.mock('vscode', async () => {
   }
 })
 
+const NOTES_ROOT = path.resolve(path.sep, 'vsidian-test', 'notes')
+const EXT_ROOT = path.resolve(path.sep, 'vsidian-test', 'ext')
+const STORE_ROOT = path.resolve(path.sep, 'vsidian-test', 'store')
+
+function findRegisteredDocument(uri: vscode.Uri): vscode.TextDocument {
+  const found = io.documents.find((d) => (d as vscode.TextDocument).uri.toString() === uri.toString())
+  if (!found) throw new Error(`Document not found: ${uri.toString()}`)
+  return found as vscode.TextDocument
+}
+
 function document(name: string, body = '# Source\n') {
   let version = 1
-  return { uri: vscode.Uri.file(`D:/notes/${name}.md`), getText: vi.fn(() => body), get version() { return version },
+  return { uri: vscode.Uri.file(path.join(NOTES_ROOT, `${name}.md`)), getText: vi.fn(() => body), get version() { return version },
     positionAt: (offset: number) => offset, eol: vscode.EndOfLine.LF, isDirty: false, save: vi.fn(async () => true),
     apply({ rangeOffset, rangeLength, text }: { rangeOffset: number; rangeLength: number; text: string }) {
       body = body.slice(0, rangeOffset) + text + body.slice(rangeOffset + rangeLength)
@@ -154,7 +167,7 @@ type AddonPanelHandler = NonNullable<Parameters<typeof createTextEditorProvider>
 function fixture(withAddons: boolean | AddonPanelHandler = false) {
   const memento = { get: () => undefined, update: async () => {} }
   const context = { workspaceState: memento, globalState: memento, subscriptions: [],
-    extensionUri: vscode.Uri.file('D:/ext'), globalStorageUri: vscode.Uri.file('D:/store'),
+    extensionUri: vscode.Uri.file(EXT_ROOT), globalStorageUri: vscode.Uri.file(STORE_ROOT),
     extension: { extensionKind: vscode.ExtensionKind.Workspace } } as unknown as vscode.ExtensionContext
   provider = createTextEditorProvider(context, undefined, undefined, undefined, undefined, undefined, withAddons ? {
     editorResourceRoots: () => [], onPanelsChanged: () => () => {},
@@ -264,7 +277,7 @@ beforeEach(() => {
   io.closeTab.mockReset().mockResolvedValue(true)
   Object.assign(vscode.window.tabGroups, { all: [] })
   Object.assign(vscode.window.tabGroups.activeTabGroup, { activeTab: undefined, viewColumn: undefined, tabs: [] })
-  io.openDocument.mockReset()
+  io.openDocument.mockReset().mockImplementation(async (uri: vscode.Uri) => findRegisteredDocument(uri))
 })
 
 afterEach(async () => {
@@ -2684,8 +2697,7 @@ describe('编辑器保活的代次边界', () => {
       const target = document('target', '# Target\n\nBlock\n')
       const parent = reason === 'unbind' ? document('parent') : origin
       io.documents.push(origin, target, parent)
-      io.openDocument.mockImplementation(async (uri: vscode.Uri) => io.documents.find(
-        (doc) => (doc as vscode.TextDocument).uri.toString() === uri.toString()))
+      io.openDocument.mockImplementation(async (uri: vscode.Uri) => findRegisteredDocument(uri))
       const open = fixture()
       const page = open(parent)
       // 保留来源文档的另一面板，避免会话整体退役代替 owner 退役。
@@ -2833,7 +2845,7 @@ describe('编辑器保活的代次边界', () => {
         ioStarted.resolve()
         await release.promise
       }
-      return uri.toString() === targetA.uri.toString() ? targetA : targetB
+      return findRegisteredDocument(uri)
     })
     blockAccept(a, source, targetA)
     await vi.waitFor(() => expect(blockReply(a)).toBeDefined())
