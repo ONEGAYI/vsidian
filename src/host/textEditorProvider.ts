@@ -225,6 +225,28 @@ const imagePasteTestLog = new Map<string, ImagePastePayload[]>()
  *  URI 分桶，查询即取走） */
 const imageExportTestLog = new Map<string, ImageExportPayload[]>()
 
+/** 链接/双链跳转有界测试日志（仅 VSIDIAN_TEST_HOOKS 启用）：独立于面板与
+ *  会话生命周期保存最近记录，来源页休眠释放引用会话后仍可观测，不为此阻止
+ *  正常休眠；随 resetLastMode 与 provider.dispose 清空。 */
+const LINK_TEST_LOG_MAX_DOCS = 64
+const linkTestLog = new Map<string, Array<LinkLogEntry | WikilinkLogEntry>>()
+function recordLinkTestLog(uriStr: string, entry: LinkLogEntry | WikilinkLogEntry): void {
+  if (process.env.VSIDIAN_TEST_HOOKS !== '1') return
+  let list = linkTestLog.get(uriStr)
+  if (!list) {
+    list = []
+    linkTestLog.set(uriStr, list)
+    if (linkTestLog.size > LINK_TEST_LOG_MAX_DOCS) {
+      const oldest = linkTestLog.keys().next().value
+      if (oldest !== undefined) linkTestLog.delete(oldest)
+    }
+  }
+  list.push(entry)
+  while (list.length > 64) {
+    list.shift()
+  }
+}
+
 /** 链接跳转执行日志（#10 测试钩子观测：VSIDIAN_TEST_HOOKS 下集成测试断言
  *  宿主收到的跳转意图与处置结果） */
 export interface LinkLogEntry {
@@ -3445,12 +3467,14 @@ export function createTextEditorProvider(
     document: vscode.TextDocument,
     intent: { target: string; srcStart: number; srcEnd: number },
     log: Array<LinkLogEntry | WikilinkLogEntry>,
+    onRecord?: (entry: WikilinkLogEntry) => void,
   ): Promise<void> => {
     const pushLog = (entry: WikilinkLogEntry): void => {
       log.push(entry)
       while (log.length > 64) {
         log.shift()
       }
+      onRecord?.(entry)
     }
     const parsed = parseWikilinkInner(intent.target.trim())
     if (!parsed) {
@@ -4051,6 +4075,7 @@ export function createTextEditorProvider(
                 entry.linkLog,
                 { waitForReadyPanel },
                 shortnameLookupOf(sourceDoc.uri.fsPath),
+                (e) => recordLinkTestLog(entry.doc.uri.toString(), e),
               )
             } catch {
               // 来源文档不可装载：跳转意图无从解析，丢弃（不回退到面板
@@ -4061,7 +4086,7 @@ export function createTextEditorProvider(
         }
         void executeLinkIntent(document, linkCtx, intent, entry.linkLog, {
           waitForReadyPanel,
-        }, shortnameLookupOf(document.uri.fsPath))
+        }, shortnameLookupOf(document.uri.fsPath), (e) => recordLinkTestLog(entry.doc.uri.toString(), e))
       }
       // #11 双链跳转执行端口（按需 findFiles 解析 + 打开/定位/反馈）。
       // #220 来源双链（悬停浮层内）：以 B 文档为解析基准（[[#锚点]] 自
@@ -4076,14 +4101,14 @@ export function createTextEditorProvider(
               const sourceDoc = await vscode.workspace.openTextDocument(
                 vscode.Uri.file(sourceFsPath),
               )
-              await executeWikilinkIntent(sourceDoc, intent, entry.linkLog)
+              await executeWikilinkIntent(sourceDoc, intent, entry.linkLog, (e) => recordLinkTestLog(entry.doc.uri.toString(), e))
             } catch {
               // 来源文档不可装载：同 openLink 的丢弃语义
             }
           })()
           return
         }
-        void executeWikilinkIntent(document, intent, entry.linkLog)
+        void executeWikilinkIntent(document, intent, entry.linkLog, (e) => recordLinkTestLog(entry.doc.uri.toString(), e))
       }
       // #218 悬停预览文档读取端口：hoverDocAccess 无副作用路径（目标解析 +
       // openTextDocument 只装载不显示 + LF 转换）；报告回 hover.result（经
@@ -4997,10 +5022,10 @@ export function createTextEditorProvider(
                   openLink: (intent) => {
                     void executeLinkIntent(bDoc, bLinkCtx, intent, bEntry.linkLog, {
                       waitForReadyPanel,
-                    }, shortnameLookupOf(bDoc.uri.fsPath))
+                    }, shortnameLookupOf(bDoc.uri.fsPath), (e) => recordLinkTestLog(bEntry.doc.uri.toString(), e))
                   },
                   openWikilink: (intent) => {
-                    void executeWikilinkIntent(bDoc, intent, bEntry.linkLog)
+                    void executeWikilinkIntent(bDoc, intent, bEntry.linkLog, (e) => recordLinkTestLog(bEntry.doc.uri.toString(), e))
                   },
                   // P2-14（#291）#81 复制端口随虚拟面板注入：嵌入内代码卡
                   // 复制经端口进 B 会话（codeblock.copy 按自身 docUri 守卫
@@ -5393,6 +5418,7 @@ export function createTextEditorProvider(
       inFlightExplicitMode.clear()
       latestExplicitModeSeq.clear()
       exportProtectedPanels.clear()
+      linkTestLog.clear()
       for (const pending of pendingPdfStyleProbes.values()) pending.finish(null)
       return blockIdCoordinator.disposeAll()
     },
@@ -6990,11 +7016,15 @@ export function createTextEditorProvider(
     ),
     vscode.commands.registerCommand(
       // 链接跳转执行日志（#10）：集成测试经注入 link.observe 消息断言宿主
-      // 收到的意图与处置（external/blocked/doc/not-found）
+      // 收到的意图与处置（external/blocked/doc/not-found）；会话随休眠回收后
+      // 回退读取独立于会话生命周期的有界测试日志，不为此阻止正常休眠。
       'onegayi.vsidian._test.getLinkLog',
       (uriStr: string) => {
-        const entry = getEntry(vscode.Uri.parse(uriStr))
-        return { found: !!entry, log: entry ? [...entry.linkLog] : [] }
+        const parsed = vscode.Uri.parse(uriStr)
+        const entry = getEntry(parsed)
+        const retained = linkTestLog.get(parsed.toString()) ?? linkTestLog.get(uriStr)
+        const log = entry ? [...entry.linkLog] : retained ? [...retained] : []
+        return { found: !!entry || retained !== undefined, log }
       },
     ),
     vscode.commands.registerCommand(
@@ -7067,6 +7097,7 @@ export function createTextEditorProvider(
       // 等价且无竞态
       'onegayi.vsidian._test.resetLastMode',
       async () => {
+        linkTestLog.clear()
         await writeRemembered('live')
         return true
       },
@@ -7289,12 +7320,14 @@ async function executeLinkIntent(
    *  时补查不存在——模块级函数无工作区判定语境，doc 候选探测行为与现状
    *  逐字节一致，普链在无工作区下同目录相对目标照常可开） */
   shortname?: VaultLinkShortnamePort,
+  onRecord?: (entry: LinkLogEntry) => void,
 ): Promise<void> {
   const pushLog = (entry: LinkLogEntry): void => {
     log.push(entry)
     while (log.length > 64) {
       log.shift()
     }
+    onRecord?.(entry)
   }
   // fragment 定位失败的用户提示（anchor 与 doc 两分支共用）：块引用缺失
   // 复用双链的块 id 词条、标题缺失用链接锚点词条——两分支语义一致不分写

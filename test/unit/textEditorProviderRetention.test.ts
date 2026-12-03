@@ -3395,4 +3395,78 @@ describe('编辑器保活的代次边界', () => {
       ed2Wake?.dispose()
     }
   })
+
+  it('vsidianPR738-002：嵌入 B 跳转打开第三文档后允许来源页休眠与 B 会话回收，保留有界测试日志且错误来源路径不通过', async () => {
+    vi.stubEnv('VSIDIAN_TEST_HOOKS', '1')
+    const parent = document('p211-parent', '![[embed-assets/b]]\n')
+    const embedded = document('embed-assets/b', '[B 链](only-in-b-link.md) [[only-in-b-wiki]]\n')
+    const bWikiTarget = document('embed-assets/only-in-b-wiki', '# B Target\n')
+    const bLinkTarget = document('embed-assets/only-in-b-link', '# B Link\n')
+    io.documents.push(parent, embedded, bWikiTarget, bLinkTarget)
+    // stat 只承认真实存在的目标文档（按 A 根目录解析 embed-assets 内文件名必失败）
+    io.stat.mockImplementation(async (uri: vscode.Uri) => {
+      if (io.documents.some((d) => (d as vscode.TextDocument).uri.toString() === uri.toString())) {
+        return { type: 1 }
+      }
+      throw new Error(`ENOENT: ${uri.fsPath}`)
+    })
+    vi.spyOn(DocumentSession.prototype, 'hasHoverSourcePin').mockReturnValue(true)
+    const open = fixture()
+    const page = open(parent)
+    const ref = { panelSessionId: page.sessionId, panelDocUri: parent.uri.toString(), fsPath: embedded.uri.fsPath }
+    page.send({ kind: 'refEdit.bind', ...ref, occurrence: 'occ-288', reqId: 1 })
+    const pushed = await vi.waitFor(() => {
+      const m = page.sent.find((x) => x.kind === 'refEdit.push' && x.message.kind === 'init')
+      expect(m).toBeDefined()
+      return m!
+    })
+    if (pushed.kind !== 'refEdit.push' || pushed.message.kind !== 'init') throw new Error('缺少引用会话 init')
+    const { portId } = pushed
+
+    const openedUris: string[] = []
+    io.execute.mockImplementation(async (command: string, uri?: vscode.Uri) => {
+      if (command === 'vscode.openWith' && uri) {
+        openedUris.push(uri.toString())
+        // 打开第三文档后来源页隐藏，默认关闭保活令来源页正常休眠并释放 B 最后端口
+        page.show(false)
+        page.ack()
+      }
+    })
+
+    // 负向对照 1：以 A（根目录）自身身份点击仅在 embed-assets/ 下的相对普通链接 → not-found、不打开
+    page.send({ kind: 'link.activate', sessionId: page.sessionId!, docUri: parent.uri.toString(),
+      href: 'only-in-b-link.md', srcStart: 0, srcEnd: 6 })
+    // 负向对照 2：向 B 端口错传 A 的 docUri 发送双链激活 → B 会话守卫拒收、不打开
+    page.send({ kind: 'refEdit.message', ...ref, portId, message: {
+      kind: 'wikilink.activate', sessionId: portId, docUri: parent.uri.toString(),
+      target: 'only-in-b-wiki', srcStart: 0, srcEnd: 8,
+    } })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(openedUris).toEqual([])
+    expect(stat(parent)?.state).toBe('visible')
+
+    // 正向：以 B 规范身份从 B 端口跳转 → 按 B 目录打开第三文档，来源页正常休眠且 B 会话回收
+    page.send({ kind: 'refEdit.message', ...ref, portId, message: {
+      kind: 'wikilink.activate', sessionId: portId, docUri: embedded.uri.toString(),
+      target: 'only-in-b-wiki', srcStart: 0, srcEnd: 8,
+    } })
+    await vi.waitFor(() => expect(openedUris).toEqual([bWikiTarget.uri.toString()]))
+    await vi.waitFor(() => expect(stat(parent)?.state).toBe('hibernated'))
+    const bSessionState = io.commands.get('onegayi.vsidian._test.getSessionState')!(embedded.uri.toString()) as { found: boolean }
+    expect(bSessionState.found).toBe(false)
+
+    // B 会话已随来源页休眠回收，独立有界测试日志仍可观测到 B 目录解析记录，且源和 B 零写回
+    const logData = io.commands.get('onegayi.vsidian._test.getLinkLog')!(embedded.uri.toString()) as {
+      found: boolean
+      log: Array<{ kind: string; target?: string; path?: string }>
+    }
+    expect(logData.found).toBe(true)
+    expect(logData.log).toContainEqual(expect.objectContaining({
+      kind: 'wikilink-doc', target: 'only-in-b-wiki', path: bWikiTarget.uri.fsPath,
+    }))
+    expect(parent.isDirty).toBe(false)
+    expect(embedded.isDirty).toBe(false)
+    expect(parent.save).not.toHaveBeenCalled()
+    expect(embedded.save).not.toHaveBeenCalled()
+  })
 })

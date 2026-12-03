@@ -17545,16 +17545,41 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const state0 = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
     assert(state0.appliedEdits === 0, `图片解析零 applyEdit（实际 ${state0.appliedEdits}）`)
 
-    // 来源双链跳转（跳转会打开新标签——注入放在末尾，其后不再轮询本面板）：
-    // 注入与浮层内点击同一信封形态（refEdit.message 内 wikilink.activate 携带
-    // B 身份）——宿主经端口绑定路由到 B 会话的 openWikilink（按 B 目录解析）。
-    // B内双链目标只在 embed-assets/ 内：按 B 目录解析打开子目录目标；按 A
-    // 目录解析则 not-found（不打开）
-    // 经真实 webview 消息处理入口注入（injectWebviewReceived——provider 层
-    // 拦截 refEdit.* 的同一校验与路由；injectWebviewMessage 走会话入口触达不了）
+    // 负向对照（错误来源路径）：
+    // 1) 以 A（根目录）身份点仅存在于 embed-assets/ 的普通相对链接 → not-found、不开目标；
+    // 2) 向 B 端口伪造 A 的 docUri 发送 wikilink.activate → B 会话守卫拒收、不开目标。
+    await vscode.commands.executeCommand(CMD.injectMessage, uri, {
+      kind: 'link.activate', sessionId: '', docUri: uri,
+      href: '内链目标.md', srcStart: 0, srcEnd: 8,
+    })
+    await waitLinkLog(uri, (e) => e.kind === 'not-found' && e.href === '内链目标.md')
+    assert(tabsOf('embed-assets/内链目标.md', 'vsidian') === 0, '按 A 根目录解析不得命中 embed-assets 内链目标')
+
+    const panelSessionId = session.panels.find((p) => p.ready)?.sessionId ?? ''
     assert(await vscode.commands.executeCommand(CMD.injectWebviewReceived, uri, {
       kind: 'refEdit.message',
-      panelSessionId: session.panels.find((p) => p.ready)?.sessionId ?? '',
+      panelSessionId,
+      panelDocUri: uri,
+      portId: card.livePortId!,
+      fsPath: targetUri.fsPath,
+      message: {
+        kind: 'wikilink.activate',
+        sessionId: card.livePortId!,
+        docUri: uri,
+        target: 'B内双链目标',
+        srcStart: 0,
+        srcEnd: 8,
+      },
+    }), '错误 docUri 注入应触达面板处理器并由 B 会话守卫拒收')
+    await new Promise((r) => setTimeout(r, 150))
+    assert(tabsOf('embed-assets/B内双链目标.md', 'vsidian') === 0, '错误来源身份不得打开 B 目录双链目标')
+
+    // 正向来源双链跳转（跳转会打开新标签——注入放在末尾，其后不再轮询本面板）：
+    // 注入与浮层内点击同一信封形态（refEdit.message 内 wikilink.activate 携带
+    // B 身份）——宿主经端口绑定路由到 B 会话的 openWikilink（按 B 目录解析）。
+    assert(await vscode.commands.executeCommand(CMD.injectWebviewReceived, uri, {
+      kind: 'refEdit.message',
+      panelSessionId,
       panelDocUri: uri,
       portId: card.livePortId!,
       fsPath: targetUri.fsPath,
@@ -17567,15 +17592,29 @@ export const cases: Array<[string, () => Promise<void>]> = [
         srcEnd: 8,
       },
     }), '注入应命中真实面板处理器')
-    // 双链执行经 B 会话端口注入（bEntry 的 linkLog）——日志按 B 的 URI 查
+    // 直接断言实际目标标签与精确 URI（按 B 目录打开 embed-assets/B内双链目标.md）
+    await waitActiveCustomTab('embed-assets/B内双链目标.md')
+    const activeInput = vscode.window.tabGroups.activeTabGroup.activeTab?.input
+    assert(activeInput instanceof vscode.TabInputCustom && activeInput.viewType === VIEW_TYPE &&
+      activeInput.uri.fsPath === wsUri('embed-assets/B内双链目标.md').fsPath,
+      '实际打开的活动标签应归属 B 目录下的目标文档')
+    // 默认关闭保活下允许来源页正常休眠（不因测试观测阻塞休眠），独立有界测试日志仍可查到 B 记录
+    await poll('来源页允许正常休眠', async () => {
+      const stats = (await vscode.commands.executeCommand('onegayi.vsidian._test.retentionBudgetStats')) as
+        | { panels: Array<{ id: string; state: string }> }
+        | undefined
+      return stats?.panels.some((p) => p.id.startsWith(`${uri}::`) && p.state === 'hibernated') ? true : undefined
+    })
     const entry = await waitWikilinkLog(targetUri.toString(), (e) =>
       e.target === 'B内双链目标')
     assert(entry.path === wsUri('embed-assets/B内双链目标.md').fsPath,
       `来源双链应按 B 目录解析到子目录目标（实际 ${entry.path}）`)
     assert(await readDisk('p211-资源嵌入.md') === parentBefore, '双链跳转不得改写父文档')
+    assert(await readDisk('embed-assets/嵌入资源目标.md') === targetBefore, '双链跳转不得改写目标文档')
+    assert(parentDoc?.isDirty === false && targetDoc?.isDirty === false, '跳转后父/目标文档双零 dirty')
     const state1 = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
     assert(state1.appliedEdits === 0, `全程零 applyEdit（实际 ${state1.appliedEdits}）`)
-    console.log('[P2-11] 嵌入 B 目录资源（图片解析 + 双链跳转）通过')
+    console.log('[P2-11] 嵌入 B 目录资源（图片解析 + 双链跳转 + 允许来源页休眠）通过')
   }],
 
   ['P2-11 嵌入内部 Live：图片粘贴按 B 配置落盘且只插 B（#288）', async () => {
