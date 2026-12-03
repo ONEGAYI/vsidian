@@ -148,7 +148,7 @@ export type HostToWebview =
    *  宿主权威 fsPath——webview 无法从 docUri 自行无歧义转换（盘符/UNC 的
    *  平台形态只有宿主知道），面板条目组装 directTarget（悬停预览直接目标）
    *  时取用；缺省（旧宿主/测试装配）时消费方安全降级不弹 */
-  | { kind: 'init'; sessionId: string; docUri: string; fsPath?: string; version: number; text: string }
+  | { kind: 'init'; sessionId: string; docUri: string; fsPath?: string; viewMode?: 'live' | 'reading'; version: number; text: string }
   | { kind: 'panel.hibernate.probe'; probeId: number }
   | { kind: 'panel.hibernate.commit'; probeId: number }
   | { kind: 'panel.hibernate.cancel'; probeId: number }
@@ -5677,6 +5677,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
         isString(v.docUri) &&
         // #577 可选 fsPath（宿主权威的当前文档身份；缺省向后兼容）
         (v.fsPath === undefined || isString(v.fsPath)) &&
+        (v.viewMode === undefined || v.viewMode === 'live' || v.viewMode === 'reading') &&
         isNonNegativeInt(v.version) &&
         isString(v.text)
       )

@@ -3178,4 +3178,221 @@ describe('编辑器保活的代次边界', () => {
       expect(pushedReplies).toContainEqual(expect.objectContaining({ kind: 'wikilink.block.query.result', sessionId: portId, reqId: 4, status: 'ready' }))
     })
   })
+
+  it.each(['ready-after-openWith', 'ready-before-openWith'] as const)(
+    'vsidianPR738-003：源码态执行 toLive 重显休眠阅读态 dirty 标签（%s），首次稳定状态即为 Live 且零写盘',
+    async (timing) => {
+      const body = '# Dirty Note\n\n未保存内容\n'
+      const doc = document('mode', body)
+      doc.isDirty = true
+      io.documents.push(doc)
+      const open = fixture()
+      const page = open(doc, false)
+      page.panel.active = true
+      const state: { value?: unknown } = {}
+      const customTab = { input: new vscode.TabInputCustom(doc.uri, 'onegayi.vsidian.editor') }
+      const textTab = { input: new vscode.TabInputText(doc.uri) }
+      const tabs = [customTab]
+      Object.assign(vscode.window.tabGroups.activeTabGroup, { activeTab: customTab, tabs })
+      Object.assign(vscode.window.tabGroups, { all: [vscode.window.tabGroups.activeTabGroup] })
+      const first = connectEditor(page, state)
+      let woken: ReturnType<typeof connectEditor> | undefined
+      try {
+        // 先经显式命令进入阅读态并持久化 viewMode: 'reading'
+        expect(await io.commands.get('onegayi.vsidian.mode.toReading')!(doc.uri)).toBe(true)
+        first.flushToPage()
+        first.flushToHost()
+        expect(first.editor['viewMode']).toBe('reading')
+        expect(state.value).toMatchObject({ viewMode: 'reading' })
+
+        // 切源码态：dirty 旧自定义标签保留并隐藏，默认关闭保活令其休眠
+        io.showTextDocument.mockImplementation(async () => {
+          if (!tabs.includes(textTab)) tabs.push(textTab)
+          Object.assign(vscode.window.tabGroups.activeTabGroup, { activeTab: textTab })
+          page.panel.active = false
+          page.show(false)
+          first.flushToPage()
+          first.flushToHost()
+          first.flushToPage()
+          first.flushToHost()
+          first.dispose()
+        })
+        expect(await io.commands.get('onegayi.vsidian.mode.toSource')!(doc.uri)).toBe(true)
+        expect(stat(doc)?.state).toBe('hibernated')
+        expect(doc.isDirty).toBe(true)
+
+        // 记录唤醒后新页面向宿主发送的全部 view.state，验证首份稳定态即为 live
+        const wokenViewStates: Array<Extract<WebviewToHost, { kind: 'view.state' }>> = []
+        const attachWoken = () => {
+          const origSend = page.send
+          page.send = ((message: Record<string, unknown>) => {
+            if (message.kind === 'view.state') {
+              wokenViewStates.push(message as unknown as Extract<WebviewToHost, { kind: 'view.state' }>)
+            }
+            origSend(message)
+          }) as typeof page.send
+          try {
+            return connectEditor(page, state)
+          } finally {
+            page.send = origSend
+          }
+        }
+
+        // 从源码态显式执行 toLive：控制 openWith 返回与新页面 ready 的到达顺序
+        io.execute.mockImplementation(async (command: string) => {
+          if (command === 'vscode.openWith') {
+            Object.assign(vscode.window.tabGroups.activeTabGroup, { activeTab: customTab })
+            page.panel.active = true
+            page.show(true)
+            if (timing === 'ready-before-openWith') {
+              woken = attachWoken()
+            }
+          }
+        })
+        expect(await io.commands.get('onegayi.vsidian.mode.toLive')!(doc.uri)).toBe(true)
+        if (timing === 'ready-after-openWith') {
+          woken = attachWoken()
+        }
+        woken!.flushToPage()
+        for (const msg of woken!.queued) {
+          if (msg.kind === 'view.state') wokenViewStates.push(msg)
+        }
+        woken!.flushToHost()
+        // 验证首次稳定上报状态即为 live（无首帧停留在 reading 的窗口），且零写盘、保留 dirty
+        expect(woken!.editor['viewMode']).toBe('live')
+        expect(woken!.editor.getView()?.state.doc.toString()).toBe(body)
+        expect(wokenViewStates.length).toBeGreaterThan(0)
+        expect(wokenViewStates[0]?.viewMode).toBe('live')
+        expect(wokenViewStates.every((m) => m.viewMode === 'live')).toBe(true)
+        expect(doc.save).not.toHaveBeenCalled()
+        expect(io.writeFile).not.toHaveBeenCalled()
+        expect(doc.isDirty).toBe(true)
+        expect(state.value).toMatchObject({ viewMode: 'live' })
+      } finally {
+        first.dispose()
+        woken?.dispose()
+      }
+    },
+  )
+
+  it('vsidianPR738-003 对照：普通唤醒保留旧状态；重复/取消/再休眠清理旧意图；后台分列不受影响', async () => {
+    const doc = document('mode-ctrl', '# Control\n\nBody\n')
+    doc.isDirty = true
+    io.documents.push(doc)
+    const open = fixture()
+    const col1 = open(doc, false)
+    col1.panel.viewColumn = 1
+    col1.panel.active = true
+    const col2 = open(doc, false)
+    col2.panel.viewColumn = 2
+    col2.panel.active = false
+    const state1: { value?: unknown } = {}
+    const state2: { value?: unknown } = {}
+    const customTab = { input: new vscode.TabInputCustom(doc.uri, 'onegayi.vsidian.editor') }
+    const textTab = { input: new vscode.TabInputText(doc.uri) }
+    const tabs = [customTab, textTab]
+    Object.assign(vscode.window.tabGroups.activeTabGroup, { activeTab: customTab, tabs })
+    Object.assign(vscode.window.tabGroups, { all: [vscode.window.tabGroups.activeTabGroup] })
+    const ed1 = connectEditor(col1, state1)
+    const ed2 = connectEditor(col2, state2)
+    let ed1Wake1: ReturnType<typeof connectEditor> | undefined
+    let ed1Wake2: ReturnType<typeof connectEditor> | undefined
+    let ed2Wake: ReturnType<typeof connectEditor> | undefined
+    try {
+      // 两列均进入 reading 并休眠
+      expect(await io.commands.get('onegayi.vsidian.mode.toReading')!(doc.uri)).toBe(true)
+      ed1.flushToPage(); ed1.flushToHost()
+      ed2.flushToPage(); ed2.flushToHost()
+      expect(ed1.editor['viewMode']).toBe('reading')
+      expect(ed2.editor['viewMode']).toBe('reading')
+
+      col1.panel.active = false
+      col1.show(false)
+      ed1.flushToPage(); ed1.flushToHost(); ed1.flushToPage(); ed1.flushToHost()
+      ed1.dispose()
+      col2.show(false)
+      ed2.flushToPage(); ed2.flushToHost(); ed2.flushToPage(); ed2.flushToHost()
+      ed2.dispose()
+
+      // 1) 普通点击唤醒 col1：不走显式命令，应保留旧 reading 状态
+      col1.panel.active = true
+      col1.show(true)
+      ed1Wake1 = connectEditor(col1, state1)
+      expect(ed1Wake1.editor['viewMode']).toBe('reading')
+
+      // 再次休眠 col1，切到源码态
+      Object.assign(vscode.window.tabGroups.activeTabGroup, { activeTab: textTab })
+      col1.panel.active = false
+      col1.show(false)
+      ed1Wake1.flushToPage(); ed1Wake1.flushToHost(); ed1Wake1.flushToPage(); ed1Wake1.flushToHost()
+      ed1Wake1.dispose()
+
+      // 2) 源码态先发 toLive 唤醒 col1（尚未 ready），再被 toSource 取消并再次休眠；
+      //    此后普通点击 col1，旧 toLive 意图必须已被清理，仍恢复 reading。
+      io.execute.mockImplementation(async (command: string) => {
+        if (command === 'vscode.openWith') {
+          Object.assign(vscode.window.tabGroups.activeTabGroup, { activeTab: customTab })
+          col1.panel.active = true
+          col1.show(true)
+        }
+      })
+      io.showTextDocument.mockImplementation(async () => {
+        Object.assign(vscode.window.tabGroups.activeTabGroup, { activeTab: textTab })
+        col1.panel.active = false
+        col1.show(false)
+      })
+      expect(await io.commands.get('onegayi.vsidian.mode.toLive')!(doc.uri)).toBe(true)
+      // 在 col1 ready 前切回源码态（取消待交付意图，同时 col1 未就绪隐藏即直接休眠）
+      expect(await io.commands.get('onegayi.vsidian.mode.toSource')!(doc.uri)).toBe(true)
+      // 普通点击唤醒 col1：应恢复旧 reading，不能吃到已取消的 toLive
+      col1.panel.active = true
+      col1.show(true)
+      ed1Wake2 = connectEditor(col1, state1)
+      expect(ed1Wake2.editor['viewMode']).toBe('reading')
+
+      // 3) 重复命令：从源码态先触发 toLive（openWith 挂起中），紧接着触发 toReading 覆盖；
+      //    早发晚归的 toLive 不能把后发的 toReading 翻回 live。
+      Object.assign(vscode.window.tabGroups.activeTabGroup, { activeTab: textTab })
+      col1.panel.active = false
+      col1.show(false)
+      ed1Wake2.flushToPage(); ed1Wake2.flushToHost(); ed1Wake2.flushToPage(); ed1Wake2.flushToHost()
+      ed1Wake2.dispose()
+      const firstOpenGate = gate()
+      let openCount = 0
+      io.execute.mockImplementation(async (command: string) => {
+        if (command === 'vscode.openWith') {
+          const n = ++openCount
+          if (n === 1) {
+            await firstOpenGate.promise
+          } else {
+            Object.assign(vscode.window.tabGroups.activeTabGroup, { activeTab: customTab })
+            col1.panel.active = true
+            col1.show(true)
+          }
+        }
+      })
+      const liveCmd = io.commands.get('onegayi.vsidian.mode.toLive')!(doc.uri)
+      const readingCmd = io.commands.get('onegayi.vsidian.mode.toReading')!(doc.uri)
+      expect(await readingCmd).toBe(true)
+      firstOpenGate.resolve()
+      expect(await liveCmd).toBe(true)
+      const ed1Wake3 = connectEditor(col1, state1)
+      try {
+        expect(ed1Wake3.editor['viewMode']).toBe('reading')
+      } finally {
+        ed1Wake3.dispose()
+      }
+
+      // 4) 后台未唤醒的 col2 不受 col1 的显式命令污染，普通唤醒仍恢复自身旧 reading
+      col2.show(true)
+      ed2Wake = connectEditor(col2, state2)
+      expect(ed2Wake.editor['viewMode']).toBe('reading')
+    } finally {
+      ed1.dispose()
+      ed2.dispose()
+      ed1Wake1?.dispose()
+      ed1Wake2?.dispose()
+      ed2Wake?.dispose()
+    }
+  })
 })

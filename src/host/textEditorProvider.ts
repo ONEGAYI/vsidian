@@ -322,6 +322,10 @@ interface PanelRetentionHandle {
   staleCancelTimer?: ReturnType<typeof setTimeout>
   hibernateRetry?: { id: number; timer: ReturnType<typeof setTimeout> }
   hibernateFailures: number
+  /** 绑定到当前唤醒代次（htmlPageId）的显式模式意图；仅对目标可见面板生效。 */
+  pendingExplicitMode?: { mode: 'live' | 'reading'; pageId: string; seq: number }
+  /** 最近一次已送达本面板的显式模式命令序号，用于同次唤醒首包已送达时避免重复补发。 */
+  deliveredExplicitModeSeq?: number
 }
 
 type StaleFrozenCancel = {
@@ -529,6 +533,9 @@ export function createTextEditorProvider(
 } {
   const sessions = new Map<string, SessionEntry>()
   const panelRetentionHandles = new Map<string, PanelRetentionHandle>()
+  let nextExplicitModeSeq = 0
+  const latestExplicitModeSeq = new Map<string, number>()
+  const inFlightExplicitMode = new Map<string, { mode: 'live' | 'reading'; seq: number }>()
   const exportProtectedPanels = new Map<string, number>()
   const workspaceFiles = new WorkspaceFilesSidebar(context.workspaceState, context.extension.extensionKind)
   context.subscriptions.push(workspaceFiles, workspaceFiles.registerMediaResources())
@@ -881,6 +888,7 @@ export function createTextEditorProvider(
     const token = ctx.pageToken
     ctx.pageToken = undefined
     ctx.pageReady = false
+    ctx.pendingExplicitMode = undefined
     ctx.asyncPageWrites.clear()
     clearTimeout(ctx.staleCancelTimer)
     ctx.staleCancelTimer = undefined
@@ -3878,6 +3886,12 @@ export function createTextEditorProvider(
     ctx.retiredBootIds.clear()
     ctx.pageToken = Symbol()
     ctx.pageReady = false
+    ctx.pendingExplicitMode = undefined
+    const inflightMode = inFlightExplicitMode.get(ctx.docUri)
+    if (inflightMode && panel.visible) {
+      ctx.pendingExplicitMode = { mode: inflightMode.mode, pageId, seq: inflightMode.seq }
+      pendingReadingRestore.delete(panelStateKey(ctx.docUri, ctx.sessionId))
+    }
     // 资源许可面在页面装载前取新快照：包括片段目录、附加组件和绝对资源。
     entry.extraResourceRoots = absoluteGrantRootsOf(document)
     const addonRoots = addons?.editorResourceRoots() ?? []
@@ -4552,15 +4566,24 @@ export function createTextEditorProvider(
           panelRetentionHandles.get(panelKey) === retentionHandle && entry.panels.has(sessionId)
         const send: SendPageReply = (reply) => { if (isCurrentPage()) sendToWebview(reply) }
         recordDiagnosticMessage(diagnostics, 'host.receive', message)
+        let readyInitialViewMode: 'live' | 'reading' | undefined
         if (valid) {
           if (handleHibernateControlMessage(retentionHandle, panelKey, message, isCurrentPage)) return
           switch (message.kind) {
-            case 'ready':
+            case 'ready': {
               retentionHandle.pageReady = true
+              const pendingMode = retentionHandle.pendingExplicitMode
+              retentionHandle.pendingExplicitMode = undefined
+              if (pendingMode && pendingMode.pageId === htmlPageId) {
+                readyInitialViewMode = pendingMode.mode
+                retentionHandle.deliveredExplicitModeSeq = pendingMode.seq
+                pendingReadingRestore.delete(panelKey)
+              }
               cancelDocNavRequests()
               fileSidebar.ready()
               queueMicrotask(recheckHidden) // 会话先发 init，之后再决定是否探测新页。
               break
+            }
             case 'workspaceFiles.toggle':
             case 'workspaceFiles.refresh':
             case 'workspaceFiles.collapseAll':
@@ -5270,7 +5293,11 @@ export function createTextEditorProvider(
         if (addons?.handlePanelMessage(panelKey, webviewPanel.webview, message, isCurrentPage)) {
           return
         }
-        void entry.session.handleWebviewMessage(message, sessionId)
+        void entry.session.handleWebviewMessage(
+          message,
+          sessionId,
+          readyInitialViewMode !== undefined ? { initialViewMode: readyInitialViewMode } : undefined,
+        )
       }
       const messageSub = webviewPanel.webview.onDidReceiveMessage(panelMessageHandler)
       // P2-11（#288）测试钩子配套：按会话面板登记处理器——refEdit.* 在
@@ -5363,6 +5390,8 @@ export function createTextEditorProvider(
         ctx.cancelDocNavRequests()
       }
       panelRetentionHandles.clear()
+      inFlightExplicitMode.clear()
+      latestExplicitModeSeq.clear()
       exportProtectedPanels.clear()
       for (const pending of pendingPdfStyleProbes.values()) pending.finish(null)
       return blockIdCoordinator.disposeAll()
@@ -5858,18 +5887,63 @@ export function createTextEditorProvider(
     }
   }
 
-  /** 向该文档全部就绪面板下发 view.mode.set（open-in-vsidian 与
-   *  switch-panel-mode 共用）。openWith 对已存在的同 viewType 面板是重显
-   *  （不重置模式）：显式目标命令须把重显面板也切到目标模式（全新面板经
-   *  resolve 恢复链路落到目标模式，open-in-vsidian 分支的补发为同值幂等） */
-  const postModeToReadyPanels = (uri: vscode.Uri, mode: 'live' | 'reading'): void => {
+  /** 选取目标可见但尚未就绪的面板（优先活动面板，绝不触碰不可见后台面板）。 */
+  const visibleUnreadyPanelsOf = (uri: vscode.Uri): PanelRetentionHandle[] => {
     const entry = getEntry(uri)
-    const panels = entry?.session.getInfo().panels.filter((p) => p.ready) ?? []
-    for (const panel of panels) {
-      entry!.session.postToPanel(panel.sessionId, {
-        kind: 'view.mode.set',
-        mode,
-      })
+    if (!entry) return []
+    const readyIds = new Set(entry.session.getInfo().panels.filter((p) => p.ready).map((p) => p.sessionId))
+    const unreadyVisible: PanelRetentionHandle[] = []
+    for (const sessionId of entry.panels.keys()) {
+      if (readyIds.has(sessionId)) continue
+      const ctx = panelRetentionHandles.get(panelStateKey(entry.doc.uri.toString(), sessionId))
+      if (ctx && ctx.webviewPanel.visible && !ctx.pageReady && ctx.htmlPageId !== undefined) {
+        unreadyVisible.push(ctx)
+      }
+    }
+    const activeUnready = unreadyVisible.filter((ctx) => ctx.webviewPanel.active)
+    return activeUnready.length > 0 ? activeUnready : unreadyVisible
+  }
+
+  const clearPendingExplicitMode = (uri: vscode.Uri, onlySeq?: number): void => {
+    const entry = getEntry(uri)
+    if (!entry) return
+    for (const sessionId of entry.panels.keys()) {
+      const ctx = panelRetentionHandles.get(panelStateKey(entry.doc.uri.toString(), sessionId))
+      if (!ctx?.pendingExplicitMode) continue
+      if (onlySeq === undefined || ctx.pendingExplicitMode.seq === onlySeq) {
+        ctx.pendingExplicitMode = undefined
+      }
+    }
+  }
+
+  /** 向该文档全部就绪面板下发 view.mode.set，并将最新显式模式意图绑定到
+   *  目标可见未就绪面板的当前唤醒代次（open-in-vsidian 与 switch-panel-mode
+   *  共用）。openWith 重显休眠旧面板时 ready 可能晚于命令返回：已就绪面板
+   *  立即补发（若同序号已在 init 原子送达则跳过），未就绪可见面板在匹配
+   *  ready 时随 init 原子送达；后台不可见面板不受影响。 */
+  const applyExplicitPanelMode = (
+    uri: vscode.Uri,
+    mode: 'live' | 'reading',
+    seq: number,
+  ): void => {
+    const entry = getEntry(uri)
+    if (!entry) return
+    const readyIds = new Set(entry.session.getInfo().panels.filter((p) => p.ready).map((p) => p.sessionId))
+    for (const sessionId of entry.panels.keys()) {
+      if (!readyIds.has(sessionId)) continue
+      const panelKey = panelStateKey(entry.doc.uri.toString(), sessionId)
+      const ctx = panelRetentionHandles.get(panelKey)
+      if (ctx) ctx.pendingExplicitMode = undefined
+      pendingReadingRestore.delete(panelKey)
+      if (ctx?.deliveredExplicitModeSeq !== seq) {
+        entry.session.postToPanel(sessionId, { kind: 'view.mode.set', mode })
+        if (ctx) ctx.deliveredExplicitModeSeq = seq
+      }
+    }
+    for (const ctx of visibleUnreadyPanelsOf(uri)) {
+      const panelKey = panelStateKey(ctx.docUri, ctx.sessionId)
+      ctx.pendingExplicitMode = { mode, pageId: ctx.htmlPageId!, seq }
+      pendingReadingRestore.delete(panelKey)
     }
   }
 
@@ -5892,22 +5966,50 @@ export function createTextEditorProvider(
   const applyViewSwitch = async (uri: vscode.Uri, plan: ViewSwitchPlan): Promise<boolean> => {
     switch (plan.kind) {
       case 'open-in-vsidian': {
-        await writeRemembered(plan.mode)
-        await vscode.commands.executeCommand('vscode.openWith', uri, VIEW_TYPE)
-        // #38 单标签：关闭被替换的旧原生 tab（dirty 保留，见 closeStaleTabs
-        // 注释）
-        await closeStaleTabs(uri, 'custom')
-        // 重显面板的模式补发语义见 postModeToReadyPanels
-        postModeToReadyPanels(uri, plan.mode)
+        const uriKey = uri.toString()
+        const seq = ++nextExplicitModeSeq
+        latestExplicitModeSeq.set(uriKey, seq)
+        inFlightExplicitMode.set(uriKey, { mode: plan.mode, seq })
+        for (const ctx of visibleUnreadyPanelsOf(uri)) {
+          ctx.pendingExplicitMode = { mode: plan.mode, pageId: ctx.htmlPageId!, seq }
+          pendingReadingRestore.delete(panelStateKey(ctx.docUri, ctx.sessionId))
+        }
+        let opened = false
+        try {
+          await writeRemembered(plan.mode)
+          await vscode.commands.executeCommand('vscode.openWith', uri, VIEW_TYPE)
+          // #38 单标签：关闭被替换的旧原生 tab（dirty 保留，见 closeStaleTabs
+          // 注释）
+          await closeStaleTabs(uri, 'custom')
+          opened = true
+        } finally {
+          if (inFlightExplicitMode.get(uriKey)?.seq === seq) {
+            inFlightExplicitMode.delete(uriKey)
+          }
+          if (!opened) {
+            clearPendingExplicitMode(uri, seq)
+          }
+        }
+        if (latestExplicitModeSeq.get(uriKey) === seq) {
+          applyExplicitPanelMode(uri, plan.mode, seq)
+        }
         return true
       }
       case 'open-in-source-editor': {
+        const uriKey = uri.toString()
+        latestExplicitModeSeq.set(uriKey, ++nextExplicitModeSeq)
+        inFlightExplicitMode.delete(uriKey)
+        clearPendingExplicitMode(uri)
         await ensureSourceEditor(uri)
         await writeRemembered('source')
         return true
       }
       case 'switch-panel-mode': {
-        postModeToReadyPanels(uri, plan.mode)
+        const uriKey = uri.toString()
+        const seq = ++nextExplicitModeSeq
+        latestExplicitModeSeq.set(uriKey, seq)
+        inFlightExplicitMode.delete(uriKey)
+        applyExplicitPanelMode(uri, plan.mode, seq)
         await writeRemembered(plan.mode)
         return true
       }

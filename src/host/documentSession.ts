@@ -841,7 +841,11 @@ export class DocumentSession {
   }
 
   /** webview 消息入口（provider 接到 webview.onDidReceiveMessage 后调用） */
-  async handleWebviewMessage(message: unknown, sessionId: string): Promise<void> {
+  async handleWebviewMessage(
+    message: unknown,
+    sessionId: string,
+    opts?: { initialViewMode?: 'live' | 'reading' },
+  ): Promise<void> {
     if (this.disposed) {
       return Promise.resolve()
     }
@@ -1191,7 +1195,7 @@ export class DocumentSession {
           if (this.hasUnwrittenComposition(panel, snapshotText)) retiredCompositionText = snapshotText
           this.clearConflictReport(panel)
         }
-        this.sendInit(panel)
+        this.sendInit(panel, opts?.initialViewMode)
         if (wasReady) {
           // 重复 ready = webview 重载（B-2）：init 已重发权威全文，此后暂停
           // 面板的 view.state 不再代表冲突前的未确认输入
@@ -2454,18 +2458,22 @@ export class DocumentSession {
     if (pending && (pending.version !== this.doc.version || Date.now() >= pending.expiresAt)) pending.finish(false)
   }
 
-  private sendInit(panel: PanelEntry): void {
+  private sendInit(panel: PanelEntry, initialViewMode?: 'live' | 'reading'): void {
     this.invalidateStaleLocate()
     panel.hibernated = false
     panel.ready = true
-    this.sendFullSync(panel, 'init')
+    this.sendFullSync(panel, 'init', initialViewMode)
     if (this.pendingLocate?.sessionId === panel.sessionId) {
       // 只补发尚未确认、仍有效的定位；重载不重置有效期。
       panel.port.send(this.pendingLocate.message)
     }
   }
 
-  private sendFullSync(panel: PanelEntry, kind: 'init' | 'doc.resync'): void {
+  private sendFullSync(
+    panel: PanelEntry,
+    kind: 'init' | 'doc.resync',
+    initialViewMode?: 'live' | 'reading',
+  ): void {
     const version = this.doc.version
     const text = this.newline.toLfText(this.doc.getText())
     panel.syncedLfDoc = Text.of(text.split('\n'))
@@ -2482,6 +2490,7 @@ export class DocumentSession {
       //（webview 不自行从 docUri 转换——盘符/UNC 平台形态只有宿主知道；
       // 可选字段，旧 webview 忽略；未注入不下发）
       ...(this.options.docFsPath !== undefined ? { fsPath: this.options.docFsPath } : {}),
+      ...(initialViewMode !== undefined ? { viewMode: initialViewMode } : {}),
       version,
       text,
     })

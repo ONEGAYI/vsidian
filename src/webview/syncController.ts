@@ -2816,6 +2816,15 @@ export class WebviewSyncController {
         // 目标会话身份同步注入实例（出站消息的实例目标戳记；根 chrome
         // 的会话消费面继续读根持有的同值字段）
         this.live?.setSession(message.sessionId, message.docUri)
+        if (message.viewMode === 'live' || message.viewMode === 'reading') {
+          // 显式模式命令唤醒休眠标签时优先于旧页面 getState()；在首份全文装载
+          // 与 reportViewState 前对齐视图模式，避免首帧闪回旧模式或误上报旧态。
+          if (this.viewMode !== message.viewMode) {
+            this.applyModeDom(message.viewMode, false)
+          } else {
+            this.persistState()
+          }
+        }
         // 同一实例解冻时，刚交接的本地编辑应走常规 ACK/冲突路径，不用发送前的全文盖掉。
         if (!thawingCurrentPage || !this.live?.hasPendingLocalInput()) {
           this.live?.handleFullSync(message.version, message.text, {
@@ -4945,7 +4954,7 @@ export class WebviewSyncController {
   }
 
   /** 容器显隐（稳定类名 vsidian-view-live / vsidian-view-reading） */
-  private applyModeDom(mode: ViewMode): void {
+  private applyModeDom(mode: ViewMode, report = true): void {
     if (mode !== this.viewMode) {
       this.clearViewport()
     }
@@ -4984,7 +4993,7 @@ export class WebviewSyncController {
     // 模式变化主动回报（宿主缓存常新：表格结构命令在 reading 面板上据此
     // 给出可见反馈，不再静默丢弃）。握手前（无 sessionId）不回报——宿主
     // 尚不认识此面板，mount 阶段的 DOM 初始化不算模式变化
-    if (this.sessionId) {
+    if (report && this.sessionId) {
       this.reportViewState()
     }
   }
