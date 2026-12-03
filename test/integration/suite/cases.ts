@@ -3727,7 +3727,11 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(lf.viewMode === 'live', '首次打开默认 live')
     await waitWikilinkLog(uri, (e) => e.kind === 'doc' && e.line === 5 && e.locate === 'custom-panel')
 
-    // 折叠隐藏区：foldAll 折起后行号定位到隐藏行——#412 落点展开管线展开路径
+    // 折叠隐藏区：把 nav-target.md 移至右侧列，使来源页 line-links.md 在左列
+    // 保持可见就绪（默认关闭保活下不被隐藏休眠），同时 nav-target.md 在右列
+    // 保留内存折叠态；foldAll 折起后行号定位到隐藏行——#412 落点展开管线展开路径
+    await vscode.commands.executeCommand('workbench.action.moveEditorToNextGroup')
+    await waitSessionReady('line-links.md')
     await vscode.commands.executeCommand('onegayi.vsidian.heading.foldAll')
     await waitViewState('nav-target.md', (v) => (v.renderedLines ?? Infinity) < navLines.length)
     await vscode.commands.executeCommand(CMD.injectMessage, uri, {
@@ -3741,6 +3745,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     // CRLF：行号换算落点（LF 系行 3 首 = 14；与 T03 行号定位同口径）。
     // 放在切阅读之前——无模式记忆的文档继承最近全局模式，此刻仍 live，
     // selection 断言才有意义
+    await waitSessionReady('line-links.md')
     await vscode.commands.executeCommand(CMD.injectMessage, uri, {
       kind: 'link.activate', sessionId: '', docUri: uri,
       href: 'nav-target-crlf.md:3', srcStart: 0, srcEnd: 5,
@@ -3755,6 +3760,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await waitSessionReady('nav-target.md')
     await vscode.commands.executeCommand('onegayi.vsidian.toggleViewMode')
     await waitViewState('nav-target.md', (v) => v.viewMode === 'reading')
+    await waitSessionReady('line-links.md')
     await vscode.commands.executeCommand(CMD.injectMessage, uri, {
       kind: 'link.activate', sessionId: '', docUri: uri,
       href: 'nav-target.md:5', srcStart: 0, srcEnd: 5,
@@ -3786,7 +3792,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await waitWikilinkLog(uri, (e) => e.kind === 'doc' && e.line === 2 && e.locate === 'native')
 
     // 混合定位（行号 + fragment）：整次语法非法——blocked 且不执行打开
-    //（断言止于执行日志；跨用例标签状态不在此重复断言）
+    //（默认关闭保活下上一步打开 nav-target.ts 会令来源页休眠，先切回唤醒再注入）
+    await openWithEditor('line-links.md')
+    await waitSessionReady('line-links.md')
     await vscode.commands.executeCommand(CMD.injectMessage, uri, {
       kind: 'link.activate', sessionId: '', docUri: uri,
       href: 'nav-target.md:3#无效', srcStart: 0, srcEnd: 5,
@@ -3837,26 +3845,32 @@ export const cases: Array<[string, () => Promise<void>]> = [
     // 首行锚点矩阵（#616 复审 001）：line=1 与 range 首行形态（1-3 定界 /
     // -3 开放端）解析成功并执行 revealRange(0,0)——定位落在第 1 行也须
     // 如实记 native-line，「是否定位」不以其行号 > 1 代替（无锚点/非法
-    // 锚点维持 none，见下方失败侧）
-    await injectWikilink(uri, 'nav-target.ts#line=1')
+    // 锚点维持 none，见下方失败侧）。每次打开 nav-target.ts 会令来源页隐藏
+    // 休眠，再次点击前先切回来源页等待唤醒就绪。
+    const activateFromSource = async (target: string): Promise<void> => {
+      await openWithEditor('line-links.md')
+      await waitSessionReady('line-links.md')
+      await injectWikilink(uri, target)
+    }
+    await activateFromSource('nav-target.ts#line=1')
     await waitWikilinkLog(uri, (e) => e.kind === 'wikilink-doc' && e.target === 'nav-target.ts' &&
       e.heading === 'line=1' && e.locate === 'native-line')
-    await injectWikilink(uri, 'nav-target.ts#range=1-3')
+    await activateFromSource('nav-target.ts#range=1-3')
     await waitWikilinkLog(uri, (e) => e.kind === 'wikilink-doc' && e.target === 'nav-target.ts' &&
       e.heading === 'range=1-3' && e.locate === 'native-line')
-    await injectWikilink(uri, 'nav-target.ts#range=-3')
+    await activateFromSource('nav-target.ts#range=-3')
     await waitWikilinkLog(uri, (e) => e.kind === 'wikilink-doc' && e.target === 'nav-target.ts' &&
       e.heading === 'range=-3' && e.locate === 'native-line')
 
     // 越界：目标可打开但定位失败——打开照常（顶部）+ locate none（无效
     // 锚点 toast 为宿主通知，集成以执行日志断言——同 #534 口径）
-    await injectWikilink(uri, 'nav-target.ts#line=9999')
+    await activateFromSource('nav-target.ts#line=9999')
     await waitWikilinkLog(uri, (e) => e.kind === 'wikilink-doc' && e.target === 'nav-target.ts' &&
       e.heading === 'line=9999' && e.locate === 'none')
 
     // 锚点形态非法（非 line=/range= 键值形态）：parseTextAnchorSpec 判
     // format 失败——打开照常 + locate none（与越界同一失败侧语义）
-    await injectWikilink(uri, 'nav-target.ts#二行')
+    await activateFromSource('nav-target.ts#二行')
     await waitWikilinkLog(uri, (e) => e.kind === 'wikilink-doc' && e.target === 'nav-target.ts' &&
       e.heading === '二行' && e.locate === 'none')
   }],
@@ -5159,6 +5173,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await waitActiveCustomTab('目标笔记.md')
 
     // 越出所属根：../../ 被拦截，与不存在分开反馈（outside-root）
+    // 上一步打开 目标笔记.md 使来源页休眠，先切回唤醒就绪再注入后续双链
+    await openWithEditor('子 目录/目标 二.md')
+    await waitSessionReady('子 目录/目标 二.md')
     await injectWikilink(uri, '../../目标笔记')
     await waitWikilinkLog(uri, (e) => e.kind === 'wikilink-outside-root' && e.target === '../../目标笔记')
 
@@ -5498,7 +5515,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await waitNativeDefaultTab('附件图片.png')
     assert(tabsOf('附件图片.png', 'vsidian') === 0, '图片目标不得进 Vsidian 面板')
 
-    // 普链跳图片：普链执行体同一 native-default 通道
+    // 普链跳图片：普链执行体同一 native-default 通道（先切回来源页唤醒就绪）
+    await openWithEditor('跳转附件.md')
+    await waitSessionReady('跳转附件.md')
     await vscode.commands.executeCommand(CMD.injectMessage, uri, {
       kind: 'link.activate', sessionId: '', docUri: uri,
       href: '附件图片.png', srcStart: 0, srcEnd: 10,
@@ -5507,6 +5526,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(linkImgLog!.locate === 'native', `普链图片目标应交原生打开，实际 ${linkImgLog!.locate}`)
 
     // 普链跳 PDF：image 与 pdf 两桶各验一枚（修复前同样强制进面板）
+    await openWithEditor('跳转附件.md')
+    await waitSessionReady('跳转附件.md')
     await vscode.commands.executeCommand(CMD.injectMessage, uri, {
       kind: 'link.activate', sessionId: '', docUri: uri,
       href: '资料.pdf', srcStart: 0, srcEnd: 8,
@@ -6169,8 +6190,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
     })
     assert(doc.getText() === editedText, '关闭设置页不得修改当前文档')
     // 设置页关闭后焦点回落的目标不受控（C-5：undo 守卫要求活动 tab 为本
-    // 文档的 custom editor），先 reveal 再请求撤销
+    // 文档的 custom editor）；默认关闭保活下文档面板在切到设置页时已休眠，
+    // 先 reveal 并等待唤醒就绪后再请求撤销
     await vscode.commands.executeCommand('vscode.openWith', wsUri('lf.md'), VIEW_TYPE)
+    await waitSessionReady('lf.md')
     await vscode.commands.executeCommand(CMD.injectMessage, uri, { kind: 'history.request', op: 'undo' })
     await poll('撤销历史保留', () => (doc.getText() === original ? true : undefined))
     await doc.save()
@@ -17546,13 +17569,14 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(state0.appliedEdits === 0, `图片解析零 applyEdit（实际 ${state0.appliedEdits}）`)
 
     // 负向对照（错误来源路径）：
-    // 1) 以 A（根目录）身份点仅存在于 embed-assets/ 的普通相对链接 → not-found、不开目标；
+    // 1) 以 A（根目录）身份点显式同目录相对链接 ./内链目标.md（不走短名补查，仅在
+    //    embed-assets/ 存在）→ not-found、不开目标；
     // 2) 向 B 端口伪造 A 的 docUri 发送 wikilink.activate → B 会话守卫拒收、不开目标。
     await vscode.commands.executeCommand(CMD.injectMessage, uri, {
       kind: 'link.activate', sessionId: '', docUri: uri,
-      href: '内链目标.md', srcStart: 0, srcEnd: 8,
+      href: './内链目标.md', srcStart: 0, srcEnd: 10,
     })
-    await waitLinkLog(uri, (e) => e.kind === 'not-found' && e.href === '内链目标.md')
+    await waitLinkLog(uri, (e) => e.kind === 'not-found' && e.href === './内链目标.md')
     assert(tabsOf('embed-assets/内链目标.md', 'vsidian') === 0, '按 A 根目录解析不得命中 embed-assets 内链目标')
 
     const panelSessionId = session.panels.find((p) => p.ready)?.sessionId ?? ''

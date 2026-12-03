@@ -3192,7 +3192,7 @@ describe('编辑器保活的代次边界', () => {
       const state: { value?: unknown } = {}
       const customTab = { input: new vscode.TabInputCustom(doc.uri, 'onegayi.vsidian.editor') }
       const textTab = { input: new vscode.TabInputText(doc.uri) }
-      const tabs = [customTab]
+      const tabs: Array<{ input: vscode.TabInputCustom | vscode.TabInputText }> = [customTab]
       Object.assign(vscode.window.tabGroups.activeTabGroup, { activeTab: customTab, tabs })
       Object.assign(vscode.window.tabGroups, { all: [vscode.window.tabGroups.activeTabGroup] })
       const first = connectEditor(page, state)
