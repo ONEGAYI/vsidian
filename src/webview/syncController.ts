@@ -3943,17 +3943,19 @@ export class WebviewSyncController {
         const view = this.view
         if (!view) break
         const classes = WIKILINK_SUGGEST_CLASS_NAMES
-        const enterWhenFresh = () => {
+        const pressWhenFresh = () => {
           if (this.view !== view || this.viewMode !== 'live' || Date.now() >= message.deadline) return
           const popup = document.querySelector<HTMLElement>(`.${classes.popup}`)
           const name = popup?.querySelector(`.${classes.itemActive} .${classes.name}`)?.textContent
           if (popup && name === message.name && wikilinkFileResultFresh(popup)) {
-            view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+            view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', {
+              key: message.key ?? 'Enter', bubbles: true, cancelable: true,
+            }))
             return // 只等就绪；一旦派发，不重试按键。
           }
-          setTimeout(enterWhenFresh, 25)
+          setTimeout(pressWhenFresh, 25)
         }
-        enterWhenFresh()
+        pressWhenFresh()
         break
       }
       case 'table.test.cellClick': {
