@@ -5,8 +5,8 @@
     "mode": "bootstrap",
     "anchor": {
       "kind": "commit",
-      "sha": "c85b181c01452ed29c5c401700b5d335abb5155e",
-      "ref": "c85b181c01452ed29c5c401700b5d335abb5155e",
+      "sha": "05d44c8f02d98563f22b51c49e6f0d0e4a6a61b0",
+      "ref": "05d44c8f02d98563f22b51c49e6f0d0e4a6a61b0",
       "catalogPath": "src/shared/addonApiCatalog.ts"
     },
     "note": "bootstrap 显式初始基线：锚点是提交（不是发行标签），在首个真实发行前建立——不伪造已发布锚点。首个稳定 API 发行时应以 release 模式重新锚定。",
@@ -1143,7 +1143,7 @@
       ],
       "purpose": "在同一扩展宿主的 enable 生命周期中登记嵌入文件或围栏代码的图形转换器；归通用 Markdown 导出消费，独立于编辑器渲染和 PDF 导出。",
       "semantics": {
-        "modes": "本能力为 API 1.8.0 草案，未随 1.7.0 发行；旧宿主须先检测 context.exportConverters 是否存在。",
+        "modes": "通用 Markdown 导出在宿主的 enable 阶段可用；1.7.0 及更早宿主没有此接口，调用前先检查 context.exportConverters 是否存在。",
         "coordinates": "平台传入已解析的嵌入文件及其文本，或围栏语言、信息串、源码和来源笔记路径。请求为 SVG 或 PNG，配色已解析为 light 或 dark；成功结果须用实际请求格式返回非空 Uint8Array，可附替代文本。",
         "lifecycle": "同一导出按需创建并复用每个转换器的会话。单次请求（含首次建会话）默认限时 30 秒。取消导出、停用、故障、注销或代次终结时中止对应信号并回收会话；dispose 默认限时 5 秒，显式释放登记句柄幂等。",
         "autoRules": "围栏语言忽略大小写，最后登记的可用组件优先于内置。嵌入转换器可用 extensions 声明不重复的小写后缀（带点、无空白，支持多段），按文件名忽略大小写预筛；省略 extensions 时跳过常见非文本附件。进入匹配的文件由按登记顺序第一个 matches 返回 true 的可用组件处理。选中转换器不支持首选格式时使用其 formats 首项。",
@@ -1180,7 +1180,7 @@
         "test/unit/addonWiring.test.ts",
         "test/addonApi/publicApiConsumer.ts"
       ],
-      "introduced": "通用 Markdown 导出 Phase 2A（Unreleased）"
+      "introduced": "#732（API 1.8.0）"
     },
     {
       "id": "commands-register",
@@ -1367,7 +1367,7 @@
       "ADDON_IDENTITY_MANIFEST_VERSION": "/** 身份声明格式版本（与公开 API 版本分开） */\nexport const ADDON_IDENTITY_MANIFEST_VERSION = 1",
       "AddonIdentityDeclaration": "/** 合法身份声明形状 */\nexport interface AddonIdentityDeclaration {\n  /** 声明格式版本（当前仅支持 1） */\n  manifestVersion: number\n  /** 支持的稳定 API 范围（semver range 子集，如 '^1.0.0'） */\n  api: string\n  /** 确有使用时才声明的实验入口兼容范围（入口名 → 版本范围） */\n  experimental?: Readonly<Record<string, string>>\n}",
       "AddonDeclarationParseResult": "/** 声明解析结果：none = 普通扩展（无声明，不入组件列表） */\nexport type AddonDeclarationParseResult =\n  | { kind: 'none' }\n  | {\n      kind: 'invalid'\n      /** 拒绝原因（呈现层组句用） */\n      reason: 'field-not-object' | 'manifest-version-unsupported' | 'api-invalid' | 'experimental-invalid'\n    }\n  | { kind: 'ok'; declaration: AddonIdentityDeclaration }",
-      "ADDON_API_VERSION": "/**\n * 宿主当前稳定 API 版本（`^1.0.0` 语义的基准）。自 1.1.0\n * （2026-10-16）起随 Vsidian 本体发行并产生兼容承诺——附加组件声明的\n * api 范围须包含该版本才判兼容；API 版本独立于 Vsidian 本体版本号， 随\n * 携带 API 变更的本体发布同笔升版。\n */\nexport const ADDON_API_VERSION = '1.7.0'",
+      "ADDON_API_VERSION": "/**\n * 宿主当前稳定 API 版本（`^1.0.0` 语义的基准）。自 1.1.0\n * （2026-10-16）起随 Vsidian 本体发行并产生兼容承诺——附加组件声明的\n * api 范围须包含该版本才判兼容；API 版本独立于 Vsidian 本体版本号， 随\n * 携带 API 变更的本体发布同笔升版。\n */\nexport const ADDON_API_VERSION = '1.8.0'",
       "AddonCompatibilityHost": "/** 兼容判定的宿主侧输入 */\nexport interface AddonCompatibilityHost {\n  /** 宿主当前提供的稳定 API 版本 */\n  apiVersion: string\n  /** 宿主当前支持的实验入口表（入口名 → 宿主侧版本范围；未发布的入口不在表内） */\n  experimental: Readonly<Record<string, string>>\n}",
       "AddonCompatibility": "export type AddonCompatibility =\n  | { compatible: true }\n  | {\n      compatible: false\n      reason: 'api-range' | 'experimental-unsupported' | 'experimental-incompatible'\n      /** experimental 拒绝时点名入口名 */\n      entry?: string\n    }",
       "checkAddonCompatibility": "/** 兼容判定：声明范围须包含宿主稳定 API 版本；声明的实验入口须宿主已提供\n *  且版本匹配。当前宿主实验入口表为空——任何 experimental 声明都会被判\n *  experimental-unsupported（如实反映「实验入口未发布」）。 */\nexport function checkAddonCompatibility(\n  declaration: AddonIdentityDeclaration,\n  host: AddonCompatibilityHost,\n): AddonCompatibility {\n  if (!satisfiesSemverRange(declaration.api, host.apiVersion)) {\n    return { compatible: false, reason: 'api-range' }\n  }\n  for (const [entry, range] of Object.entries(declaration.experimental ?? {})) {\n    const hosted = host.experimental[entry]\n    if (hosted === undefined) {\n      return { compatible: false, reason: 'experimental-unsupported', entry }\n    }\n    if (!satisfiesSemverRange(range, hosted)) {\n      return { compatible: false, reason: 'experimental-incompatible', entry }\n    }\n  }\n  return { compatible: true }\n}",
@@ -1695,6 +1695,12 @@
       "version": "1.7.0",
       "status": "released",
       "releasedAt": "2026-11-26",
+      "experimental": []
+    },
+    {
+      "version": "1.8.0",
+      "status": "released",
+      "releasedAt": "2026-12-03",
       "experimental": []
     }
   ],
