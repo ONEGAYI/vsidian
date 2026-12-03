@@ -1521,6 +1521,7 @@ async function waitViewState(
         html: paint?.['html'],
         docStyle: paint?.['docStyle'],
         workspaceFiles: paint?.['workspaceFiles'],
+        sidebar: s['sidebar'],
         hoverPopupPaint: paint?.['hoverPopup'],
         table: paint?.['table'],
         tableGrid: s['tableGrid'],
@@ -1536,6 +1537,12 @@ async function waitViewState(
     }
     throw err
   }
+}
+
+/** 新 webview 在收到文件栏快照前也不绘制文件栏；收起须同时确认宿主状态。 */
+function workspaceFilesPaintMatches(view: ViewState, open: boolean): boolean {
+  const files = view.paint?.workspaceFiles
+  return files?.snapshotOpen === open && files.panelPainted === open
 }
 
 /** #128 CSS 片段宿主权威状态（_test 观测钩子） */
@@ -6778,8 +6785,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const root = vscode.workspace.getWorkspaceFolder(first)!.uri
     await vscode.commands.executeCommand('vscode.openWith', first, VIEW_TYPE, { preview: false })
     const before = await waitSessionReady('lf.md')
-    const initial = await waitViewState('lf.md', v => v.paint?.workspaceFiles?.togglePainted === true)
-    assert(!initial.paint?.workspaceFiles?.panelPainted, '左侧栏缺省收起')
+    const initial = await waitViewState('lf.md', v => v.paint?.workspaceFiles?.snapshotOpen !== undefined &&
+      v.paint.workspaceFiles.togglePainted)
+    assert(workspaceFilesPaintMatches(initial, false), '左侧栏缺省收起')
     assert(await vscode.commands.executeCommand(toggle), '左侧栏命令应注册到活动编辑器')
     try {
       await waitViewState('lf.md', v => v.paint?.workspaceFiles?.panelPainted === true &&
@@ -6815,7 +6823,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     } finally {
       await vscode.commands.executeCommand(toggle)
     }
-    await waitViewState('lf.md', v => v.paint?.workspaceFiles?.panelPainted === false)
+    await waitViewState('lf.md', v => workspaceFilesPaintMatches(v, false))
   }],
 
   ['左侧文件栏：分隔条绘制、原生临时标签与文件移动', async () => {
@@ -6906,7 +6914,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       if (opened) {
         if (!tab(entry)?.isActive) await vscode.commands.executeCommand('vscode.openWith', entry, VIEW_TYPE, { preview: false })
         await poll('还原侧栏开合', async () => await vscode.commands.executeCommand<boolean>(toggle) || undefined)
-        await waitViewState('侧栏交互夹具.md', v => v.paint?.workspaceFiles?.panelPainted === false)
+        await waitViewState('侧栏交互夹具.md', v => workspaceFilesPaintMatches(v, false))
       }
       const tabs = vscode.window.tabGroups.all.flatMap(group => group.tabs).filter(({ input }) =>
         input instanceof vscode.TabInputCustom && fixtureUris.some(uri => input.uri.toString() === uri.toString()))
@@ -6945,9 +6953,12 @@ export const cases: Array<[string, () => Promise<void>]> = [
       })
       await vscode.commands.executeCommand('vscode.openWith', parent, VIEW_TYPE, { viewColumn: column, preview: false })
       await waitSessionReady(hostFile)
-      assert(await vscode.commands.executeCommand(toggle), '打开专用测试面板的文件栏')
-      opened = true
-      await waitViewState(hostFile, v => v.paint?.workspaceFiles?.panelPainted === true)
+      const initial = await waitViewState(hostFile, v => v.paint?.workspaceFiles?.snapshotOpen !== undefined)
+      if (initial.paint?.workspaceFiles?.snapshotOpen === false) {
+        assert(await vscode.commands.executeCommand(toggle), '打开专用测试面板的文件栏')
+        opened = true
+      }
+      await waitViewState(hostFile, v => workspaceFilesPaintMatches(v, true))
       const id = `tab:notebook:${original.notebookType}|${original.uri.toString()}`
       assert(await vscode.commands.executeCommand(CMD.postToPanel, parent.toString(), {
         kind: 'workspaceFiles.test.tab', id, action: 'activate',
@@ -6964,9 +6975,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
         if (!(input instanceof vscode.TabInputCustom) || normFsPath(input.uri.fsPath) !== normFsPath(parent.fsPath)) {
           await vscode.commands.executeCommand('vscode.openWith', parent, VIEW_TYPE, { viewColumn: column, preview: false })
         }
+        await waitViewState(hostFile, v => workspaceFilesPaintMatches(v, true))
         await poll('还原窗口侧栏开合', async () => await vscode.commands.executeCommand<boolean>(toggle) || undefined)
-        // 命令只确认投递；等面板收到收起快照后才能关闭它，否则下一用例会继承展开态。
-        await waitViewState(hostFile, v => v.paint?.workspaceFiles?.panelPainted === false)
+        // 命令只确认投递；刚唤醒的面板未绘制，不代表工作区已收起。
+        await waitViewState(hostFile, v => workspaceFilesPaintMatches(v, false))
       }
       await closeFixtureTabs(parent)
       await vscode.workspace.fs.delete(notebook)
@@ -7048,9 +7060,12 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await poll('悬停测试面板已激活', async () => activeParent())
       await waitSessionReady(hostFile)
       await vscode.commands.executeCommand(CMD.postToPanel, parentId, { kind: 'view.mode.set', mode: 'live' })
-      await waitViewState(hostFile, v => v.viewMode === 'live' && v.paint?.workspaceFiles?.panelPainted === false)
-      assert(await toggle(), '通过工具栏消息打开左侧文件栏')
-      opened = true
+      const initial = await waitViewState(hostFile, v => v.viewMode === 'live' &&
+        v.paint?.workspaceFiles?.snapshotOpen !== undefined)
+      if (initial.paint?.workspaceFiles?.snapshotOpen === false) {
+        assert(await toggle(), '通过工具栏消息打开左侧文件栏')
+        opened = true
+      }
       await waitViewState(hostFile, v => v.paint?.workspaceFiles?.currentFilePainted === true)
       assert(await received({ kind: 'workspaceFiles.activate', id: treeId(second) }), '展开第二工作区根')
       const tabExists = (uri: vscode.Uri) => vscode.window.tabGroups.activeTabGroup.tabs.some(tab =>
@@ -7101,7 +7116,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await setDiagnostics(false)
       if (opened) {
         await toggle()
-        await waitViewState(hostFile, v => !v.paint?.hoverPopup && v.paint?.workspaceFiles?.panelPainted === false)
+        await waitViewState(hostFile, v => !v.paint?.hoverPopup && workspaceFilesPaintMatches(v, false))
       }
       // 仅清理本用例临时文档与工作区根。
       for (const doc of dirtyReads) if (doc.isDirty) await doc.save()
@@ -7198,54 +7213,61 @@ export const cases: Array<[string, () => Promise<void>]> = [
     // 侧栏元素实宽——CSS 变量或样式失效时不呈现目标宽度）；句柄真实可见经
     // elementFromPoint 命中（resizerPainted，收起态热区被裁切时命中失败）。
     // DOM 存在性与逻辑坐标不能替代这些证据。
-    await openWithEditor('lf.md')
-    await waitSessionReady('lf.md')
-    const uri = wsUri('lf.md').toString()
+    const file = 'lf.md'
+    const uri = wsUri(file).toString()
+    const toggleLeft = () => vscode.commands.executeCommand('onegayi.vsidian.ui.workspaceFilesToggle')
+    const defaultWidth = 280
+    await openWithEditor(file)
+    await waitSessionReady(file)
+    const initial = await waitViewState(file, v => v.paint?.workspaceFiles?.snapshotOpen !== undefined)
+    const leftWasOpen = initial.paint?.workspaceFiles?.snapshotOpen === true
 
-    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.click' })
-    const opened = await waitViewState('lf.md', (v) => v.sidebar?.open === true &&
-      v.sidebar.sidebarToolbarPainted === true && (v.sidebar.sidebarWidthPx ?? 0) > 200)
-    const baseWidth = opened.sidebar!.sidebarWidthPx ?? 0
-    assert(baseWidth > 200, `初始侧栏宽度应约 280px，实际 ${baseWidth}`)
-    assert(opened.sidebar!.resizerPainted === true,
-      `拖宽句柄应真实可见（命中测试失败：${JSON.stringify(opened.sidebar)}`)
+    // 两栏同开时 CSS 会为正文留宽，测右栏自己的钳制和记忆时先收起左栏。
+    if (leftWasOpen) assert(await toggleLeft(), '临时收起左侧文件栏')
+    try {
+      await waitViewState(file, v => workspaceFilesPaintMatches(v, false))
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.click' })
+      const opened = await waitViewState(file, (v) => v.sidebar?.open === true &&
+        v.sidebar.sidebarToolbarPainted === true && Math.abs((v.sidebar.sidebarWidthPx ?? 0) - defaultWidth) < 1)
+      const baseWidth = opened.sidebar!.sidebarWidthPx ?? 0
+      assert(opened.sidebar!.resizerPainted === true,
+        `拖宽句柄应真实可见（命中测试失败：${JSON.stringify(opened.sidebar)}）`)
 
-    // 向左拖 120px：宽度增加且主编辑区相应收缩（宽度真实参与布局）
-    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.resize', delta: 120 })
-    const widened = await waitViewState('lf.md', (v) =>
-      Math.abs((v.sidebar?.sidebarWidthPx ?? -1) - (baseWidth + 120)) < 3)
-    const widenedWidth = widened.sidebar!.sidebarWidthPx ?? 0
-    assert(Math.abs(widenedWidth - (baseWidth + 120)) < 3,
-      `左拖 120px 后宽度应约 ${baseWidth + 120}，实际 ${widenedWidth}`)
-    assert((widened.sidebar!.mainWidthPx ?? 0) < (opened.sidebar!.mainWidthPx ?? Infinity) - 100,
-      `主编辑区应随侧栏增宽收缩（${opened.sidebar!.mainWidthPx} → ${widened.sidebar!.mainWidthPx}）`)
+      // 向左拖 120px：宽度增加且主编辑区相应收缩（宽度真实参与布局）
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.resize', delta: 120 })
+      const widened = await waitViewState(file, (v) =>
+        Math.abs((v.sidebar?.sidebarWidthPx ?? -1) - (baseWidth + 120)) < 3)
+      const widenedWidth = widened.sidebar!.sidebarWidthPx ?? 0
+      assert((widened.sidebar!.mainWidthPx ?? 0) < (opened.sidebar!.mainWidthPx ?? Infinity) - 100,
+        `主编辑区应随侧栏增宽收缩（${opened.sidebar!.mainWidthPx} → ${widened.sidebar!.mainWidthPx}）`)
 
-    // 向右拖回 60px：收窄走同一链路
-    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.resize', delta: -60 })
-    await waitViewState('lf.md', (v) =>
-      Math.abs((v.sidebar?.sidebarWidthPx ?? -1) - (widenedWidth - 60)) < 3)
+      // 向右拖回 60px：收窄走同一链路
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.resize', delta: -60 })
+      await waitViewState(file, (v) =>
+        Math.abs((v.sidebar?.sidebarWidthPx ?? -1) - (widenedWidth - 60)) < 3)
 
-    // 大力左拖钳到上限 720（再大力不越界）
-    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.resize', delta: 5000 })
-    const capped = await waitViewState('lf.md', (v) => Math.abs((v.sidebar?.sidebarWidthPx ?? -1) - 720) < 3)
-    assert(Math.abs((capped.sidebar!.sidebarWidthPx ?? 0) - 720) < 3,
-      `钳制上限应为 720，实际 ${capped.sidebar!.sidebarWidthPx}`)
+      // 大力左拖钳到上限 720（再大力不越界）
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.resize', delta: 5000 })
+      await waitViewState(file, (v) => Math.abs((v.sidebar?.sidebarWidthPx ?? -1) - 720) < 3)
 
-    // 收起再展开：宽度记忆保持（PersistedState 链路）
-    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.click' })
-    await waitViewState('lf.md', (v) => v.sidebar?.open === false)
-    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.click' })
-    const reopened = await waitViewState('lf.md', (v) => v.sidebar?.open === true &&
-      v.sidebar.sidebarToolbarPainted === true &&
-      Math.abs((v.sidebar.sidebarWidthPx ?? -1) - 720) < 3)
-    assert(Math.abs((reopened.sidebar!.sidebarWidthPx ?? 0) - 720) < 3,
-      `收起再展开后宽度应保持 720，实际 ${reopened.sidebar!.sidebarWidthPx}`)
+      // 收起再展开：宽度记忆保持（PersistedState 链路）
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.click' })
+      await waitViewState(file, (v) => v.sidebar?.open === false)
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.click' })
+      await waitViewState(file, (v) => v.sidebar?.open === true &&
+        v.sidebar.sidebarToolbarPainted === true && Math.abs((v.sidebar.sidebarWidthPx ?? -1) - 720) < 3)
 
-    // 清理：拖回默认宽度并收起侧栏，恢复后续用例的基线布局
-    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.resize', delta: -(720 - 280) })
-    await waitViewState('lf.md', (v) => Math.abs((v.sidebar?.sidebarWidthPx ?? -1) - 280) < 3)
-    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.click' })
-    await waitViewState('lf.md', (v) => v.sidebar?.open === false)
+      // 清理：把右栏拖回默认宽度并收起。
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.resize', delta: -(720 - defaultWidth) })
+      await waitViewState(file, (v) => Math.abs((v.sidebar?.sidebarWidthPx ?? -1) - defaultWidth) < 3)
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.click' })
+      await waitViewState(file, (v) => v.sidebar?.open === false)
+    } finally {
+      if (leftWasOpen) {
+        assert(await toggleLeft(), '恢复左侧文件栏原来的展开态')
+        await waitViewState(file, v => workspaceFilesPaintMatches(v, true))
+      }
+    }
   }],
 
   ['右侧栏与模式切换正交：两模式共用布局、零撤销记录、正文可编辑（#53）', async () => {

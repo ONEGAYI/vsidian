@@ -3052,6 +3052,8 @@ export interface PaintProbe {
   exportMenuFolderPainted?: boolean
   /** 左侧栏的交互面命中与临时标签斜体。 */
   workspaceFiles?: {
+    /** 最近应用的宿主开合快照；首次快照到达前缺省，不能视为已收起。 */
+    snapshotOpen?: boolean
     togglePainted: boolean; panelPainted: boolean; currentFilePainted: boolean; treeActionsPainted?: boolean; menuPainted?: boolean
     menuExportPainted?: boolean
     widthHandlePainted?: boolean; heightHandlePainted?: boolean; previewTabPainted?: boolean
