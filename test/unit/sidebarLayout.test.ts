@@ -317,6 +317,22 @@ describe('持久化与 webview 重载恢复', () => {
 })
 
 describe('view.state 的 sidebar 观测（jsdom 无布局的容错口径）', () => {
+  it('区分左侧文件栏尚未收到快照、已展开和已收起', () => {
+    const h = makeBridge()
+    const { c } = mountSidebar(h)
+    const files = () => viewState(c, h).paint?.workspaceFiles
+    expect(files()?.snapshotOpen).toBeUndefined()
+    expect(files()?.panelPainted).toBe(false)
+
+    const snapshot = {
+      kind: 'workspaceFiles.snapshot' as const, loading: false, canCreate: false, entries: [], tabs: [],
+    }
+    c.handleHostMessage({ ...snapshot, open: true })
+    expect(files()?.snapshotOpen).toBe(true)
+    c.handleHostMessage({ ...snapshot, open: false })
+    expect(files()?.snapshotOpen).toBe(false)
+  })
+
   it('sidebar 字段回报：open 布尔、名称字符串、绘制字段容错（null/false 不抛错）', () => {
     const h = makeBridge()
     const { c } = mountSidebar(h)

@@ -11508,6 +11508,7 @@ export class WebviewSyncController {
     const fileMenu = this.workspaceFilesMenuEntry ? this.contextMenuEl : undefined
     const previewTab = files?.previewTabName()
     const workspaceFiles: PaintProbe['workspaceFiles'] = {
+      snapshotOpen: files?.snapshotOpen,
       togglePainted: hitPaintedElement(this.workspaceFilesToggleBtn),
       panelPainted: hitPaintedElement(files?.header),
       currentFilePainted: hitPaintedElement(files?.currentFile()),
