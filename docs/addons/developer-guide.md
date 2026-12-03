@@ -1,6 +1,6 @@
 # Vsidian 附加组件开发指南
 
-状态：**公开 API 开发指南（2026-10-08 随 T13 #362 建立；当前发行 1.2.0）**。稳定 API 自 1.1.0（2026-10-16）起随 Vsidian 本体发行并提供兼容承诺（变更记录见仓库根 [CHANGELOG-API.md](../../CHANGELOG-API.md)）；SDK 包与独立示例仓库尚未提供。接口签名与逐条语义以[公开 API 参考](api-reference.md)为准（该文档从事实源生成，不手改）。
+状态：**公开 API 开发指南（2026-10-08 随 T13 #362 建立；当前发行 1.8.0）**。稳定 API 自 1.1.0（2026-10-16）起随 Vsidian 本体发行并提供兼容承诺（变更记录见仓库根 [CHANGELOG-API.md](../../CHANGELOG-API.md)）；SDK 包与独立示例仓库尚未提供。接口签名与逐条语义以[公开 API 参考](api-reference.md)为准（该文档从事实源生成，不手改）。
 
 本文回答「一个附加组件从零到跑起来要做什么」：接入流程、两端代码形态、六组能力怎么用、去哪抄样例、怎么调试、版本怎么算。规则依据是 [ADR-0012](../adr/0012-vsidian-addons-distribution-api-governance.md) 与[规格](../specs/vsidian-addons.md)；技术路线见[技术方案](../design/vsidian-addon-api.md)。
 
@@ -142,7 +142,7 @@ function observePageLocale(
 | 页面 SDK（设置上下文） | 详情自绘页的作用域对齐与搜索定位承接 | `sdk.settingsContext.*` | 设置页 |
 | 设置 | 定义、读写、作用范围、设置页 | `ctx.settings.*` | 宿主 |
 | 渲染提供者 | 代码块渲染候选与自动接管 | `sdk.renderers.register` | 编辑器页 |
-| 渲染提供者（1.8.0 草案） | 通用 Markdown 导出的嵌入图稿和围栏图形转换 | `ctx.exportConverters.register` | 宿主 |
+| 渲染提供者（1.8.0） | 通用 Markdown 导出的嵌入图稿和围栏图形转换 | `ctx.exportConverters.register` | 宿主 |
 | 命令/菜单/界面 | 命令、菜单项、按钮、面板 | `sdk.commands` / `sdk.menus` / `sdk.ui` | 编辑器页 |
 | 粘贴转换 | 声明式粘贴规则：来源特化元素恢复为 Markdown 结构 | `ctx.paste.registerRules`（enable 生命周期） | 宿主 |
 | 页面 SDK（引用） | 只读引用浮窗请求与本次请求关闭句柄 | `sdk.refViews.requestPopup` | 编辑器页 |
@@ -227,9 +227,9 @@ defineAddonPage(ADDON_ID, async (sdk) => {
 - **同目标多处挂载**：解析缓存共享，实例/滚动/属性状态各自独立——一处释放不影响另一处。
 - **只读与失效**：挂载的引用树及递归内容恒只读（无模式切换/保存/编辑入口）；目标更新沿既有 watch 通道刷新，删除/失效按现有分态就地显示，不生成写会话。
 
-## 3.3 通用 Markdown 导出的图形转换（API 1.8.0 草案）
+## 3.3 通用 Markdown 导出的图形转换（API 1.8.0）
 
-在宿主的 `enable` 回调中登记转换器。它只服务通用 Markdown 导出，不接管编辑器中的图形显示或 PDF 导出。API 1.7.0 未提供此能力；需要兼容旧宿主时，先检查 `context.exportConverters` 再调用。
+在宿主的 `enable` 回调中登记转换器。它只服务通用 Markdown 导出，不接管编辑器中的图形显示或 PDF 导出。1.7.0 及更早宿主未提供此能力；需要兼容旧宿主时，先检查 `context.exportConverters` 再调用。
 
 下面将 Mermaid 围栏转换为 SVG，`renderSvg` 代表组件自己的渲染函数（返回 `Uint8Array`）：
 
@@ -428,7 +428,7 @@ const result = await sdk.views?.openDocument({
 
 ## 7. 版本、兼容与迁移
 
-- **API 版本独立于 Vsidian 本体版本**：兼容判定看清单 `api` 范围与宿主稳定 API 版本（当前 1.7.0，随 Vsidian 1.10.0 发行；兼容承诺自 1.1.0 起）。`inlineMath` 自 1.5.0 可用，`blockMath` 自 1.6.0 可用，`registerMarkdownPreview` 自 1.7.0 可用。组件的核心功能依赖某个入口时，可声明相应的最低版本；可选能力可以先检测宿主是否提供。
+- **API 版本独立于 Vsidian 本体版本**：兼容判定看清单 `api` 范围与宿主稳定 API 版本（当前 1.8.0，随 Vsidian 1.14.0 发行；兼容承诺自 1.1.0 起）。`inlineMath` 自 1.5.0 可用，`blockMath` 自 1.6.0 可用，`registerMarkdownPreview` 自 1.7.0 可用，`exportConverters` 自 1.8.0 可用。组件的核心功能依赖某个入口时，可声明相应的最低版本；可选能力可以先检测宿主是否提供。
 - **实验入口另行声明**：`experimental.cm6`、`experimental.headingFold` 等入口可能随版本调整，不随稳定 API 弃用期限承诺；使用前必须在清单声明兼容范围。
 - **稳定移除规则**：稳定 API 确需移除时，先发布弃用说明与替代方案；从弃用版本实际发布日起，同时满足两个后续 API 次版本和 30 天才允许移除。
 - **发行记录**：稳定 API 自 1.1.0 起随本体发行，各版日期见 [API 变更记录](../../CHANGELOG-API.md)。experimental 实验入口维持候选状态。迁移内容在出现破坏性变更时补充。

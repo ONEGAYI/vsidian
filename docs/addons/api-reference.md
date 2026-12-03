@@ -18,6 +18,7 @@
 | 1.5.0 | 已发布 | 2026-11-22 | 新增能力（随 Vsidian 1.8.0 发布）：声明式粘贴模板的可选 inlineMath 文本槽从非块级 MathML 注解提取 TeX 并还原行内公式（#694）。已有规则与无规则时的粘贴行为不变；无新增实验入口。 |
 | 1.6.0 | 已发布 | 2026-11-23 | 新增能力（随 Vsidian 1.9.0 发布）：声明式粘贴模板的可选 blockMath 文本槽从块级 MathML 注解提取 TeX，保留公式内部换行并还原独立公式块（#707）。组件可分批登记以保留旧宿主支持的规则；无新增实验入口。 |
 | 1.7.0 | 已发布 | 2026-11-26 | 新增能力（随 Vsidian 1.10.0 发布）：页面 SDK 的可选 refViews.registerMarkdownPreview 为特定 Markdown 文件格式提供只读的全文嵌入预览（#714）。既有引用接口保持兼容，无新增实验入口。 |
+| 1.8.0 | 已发布 | 2026-12-03 | 新增能力（随 Vsidian 1.14.0 发布）：宿主 enable 上下文新增可选 exportConverters.register，为通用 Markdown 目录导出提供嵌入图稿与代码围栏转换（#732）。既有接口保持兼容，无新增实验入口。 |
 
 **实验入口兼容清单**（使用须在清单 `experimental` 声明对应入口与兼容范围；实验入口可能随版本调整，不随稳定 API 弃用期限承诺）：
 
@@ -152,7 +153,7 @@ export type AddonDeclarationParseResult =
  * api 范围须包含该版本才判兼容；API 版本独立于 Vsidian 本体版本号， 随
  * 携带 API 变更的本体发布同笔升版。
  */
-export const ADDON_API_VERSION = '1.7.0'
+export const ADDON_API_VERSION = '1.8.0'
 
 /** 兼容判定的宿主侧输入 */
 export interface AddonCompatibilityHost {
@@ -2787,12 +2788,12 @@ export interface AddonEnableContext extends AddonRegistrationContext {
 
 ### `export-converters` 通用 Markdown 导出转换提供者
 
-**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码 · **引入**：通用 Markdown 导出 Phase 2A（Unreleased）
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码 · **引入**：#732（API 1.8.0）
 
 **目标**：在同一扩展宿主的 enable 生命周期中登记嵌入文件或围栏代码的图形转换器；归通用 Markdown 导出消费，独立于编辑器渲染和 PDF 导出。
 
 语义要点：
-- **适用模式**：本能力为 API 1.8.0 草案，未随 1.7.0 发行；旧宿主须先检测 context.exportConverters 是否存在。
+- **适用模式**：通用 Markdown 导出在宿主的 enable 阶段可用；1.7.0 及更早宿主没有此接口，调用前先检查 context.exportConverters 是否存在。
 - **坐标与数据形状**：平台传入已解析的嵌入文件及其文本，或围栏语言、信息串、源码和来源笔记路径。请求为 SVG 或 PNG，配色已解析为 light 或 dark；成功结果须用实际请求格式返回非空 Uint8Array，可附替代文本。
 - **生命周期**：同一导出按需创建并复用每个转换器的会话。单次请求（含首次建会话）默认限时 30 秒。取消导出、停用、故障、注销或代次终结时中止对应信号并回收会话；dispose 默认限时 5 秒，显式释放登记句柄幂等。
 - **错误与拒绝**：同组件重复 ID、无效声明或过期代次的登记返回 no-op 句柄。matches、createSession 或 convert 抛出异常时归因并暂停组件，由其他可用提供者处理当前目标与后续目标；在途停用或注销同样重新选择。显式局部失败、无效结果、单次超时和整次取消不改用其他提供者。dispose 抛错或超时按组件归因，不阻塞其他会话释放与导出收尾。

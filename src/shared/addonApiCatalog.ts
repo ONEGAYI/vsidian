@@ -1135,14 +1135,14 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     ],
     purpose: '在同一扩展宿主的 enable 生命周期中登记嵌入文件或围栏代码的图形转换器；归通用 Markdown 导出消费，独立于编辑器渲染和 PDF 导出。',
     semantics: {
-      modes: '本能力为 API 1.8.0 草案，未随 1.7.0 发行；旧宿主须先检测 context.exportConverters 是否存在。',
+      modes: '通用 Markdown 导出在宿主的 enable 阶段可用；1.7.0 及更早宿主没有此接口，调用前先检查 context.exportConverters 是否存在。',
       coordinates: '平台传入已解析的嵌入文件及其文本，或围栏语言、信息串、源码和来源笔记路径。请求为 SVG 或 PNG，配色已解析为 light 或 dark；成功结果须用实际请求格式返回非空 Uint8Array，可附替代文本。',
       lifecycle: '同一导出按需创建并复用每个转换器的会话。单次请求（含首次建会话）默认限时 30 秒。取消导出、停用、故障、注销或代次终结时中止对应信号并回收会话；dispose 默认限时 5 秒，显式释放登记句柄幂等。',
       autoRules: '围栏语言忽略大小写，最后登记的可用组件优先于内置。嵌入转换器可用 extensions 声明不重复的小写后缀（带点、无空白，支持多段），按文件名忽略大小写预筛；省略 extensions 时跳过常见非文本附件。进入匹配的文件由按登记顺序第一个 matches 返回 true 的可用组件处理。选中转换器不支持首选格式时使用其 formats 首项。',
       errors: '同组件重复 ID、无效声明或过期代次的登记返回 no-op 句柄。matches、createSession 或 convert 抛出异常时归因并暂停组件，由其他可用提供者处理当前目标与后续目标；在途停用或注销同样重新选择。显式局部失败、无效结果、单次超时和整次取消不改用其他提供者。dispose 抛错或超时按组件归因，不阻塞其他会话释放与导出收尾。',
     },
     verification: ['test/unit/addonExportConverters.test.ts', 'test/unit/addonRuntime.test.ts', 'test/unit/addonWiring.test.ts', 'test/addonApi/publicApiConsumer.ts'],
-    introduced: '通用 Markdown 导出 Phase 2A（Unreleased）',
+    introduced: '#732（API 1.8.0）',
   },
   // ---- ⑥ 命令/菜单/界面 ----
   {
@@ -1391,6 +1391,14 @@ export const ADDON_API_RELEASES: readonly AddonApiReleaseRecord[] = [
     releasedAt: '2026-11-26',
     summary:
       '新增能力（随 Vsidian 1.10.0 发布）：页面 SDK 的可选 refViews.registerMarkdownPreview 为特定 Markdown 文件格式提供只读的全文嵌入预览（#714）。既有引用接口保持兼容，无新增实验入口。',
+    experimental: [],
+  },
+  {
+    version: '1.8.0',
+    status: 'released',
+    releasedAt: '2026-12-03',
+    summary:
+      '新增能力（随 Vsidian 1.14.0 发布）：宿主 enable 上下文新增可选 exportConverters.register，为通用 Markdown 目录导出提供嵌入图稿与代码围栏转换（#732）。既有接口保持兼容，无新增实验入口。',
     experimental: [],
   },
 ]
