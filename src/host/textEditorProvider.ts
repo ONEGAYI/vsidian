@@ -5042,7 +5042,10 @@ export function createTextEditorProvider(
               if (inner.kind === 'wikilink.query' || inner.kind === 'wikilink.heading.query' ||
                   inner.kind === 'wikilink.block.query' || inner.kind === 'wikilink.block.accept' ||
                   inner.kind === 'wikilink.block.linked' || inner.kind === 'wikilink.block.cancel') {
-                if (inner.docUri !== bEntry.doc.uri.toString() || inner.sessionId !== binding.virtualSessionId) {
+                // 嵌入内部 Live 的实例 sessionId 为端口身份 binding.portId（由
+                // embedCard 经 LiveEditorInstance.setSession(live.portId, live.docUri)
+                // 绑定），与宿主内部分配的 binding.virtualSessionId 分开建模
+                if (inner.docUri !== bEntry.doc.uri.toString() || inner.sessionId !== binding.portId) {
                   console.debug('[vsidian] refEdit.message 双链联想来源身份不符拒收', {
                     portId: message.portId,
                     innerKind: inner.kind,

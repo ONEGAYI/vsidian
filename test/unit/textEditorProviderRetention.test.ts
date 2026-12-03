@@ -2715,7 +2715,7 @@ describe('编辑器保活的代次边界', () => {
         })
         if (pushed.kind !== 'refEdit.push' || pushed.message.kind !== 'init') throw new Error('缺少引用会话 init')
         portId = pushed.portId
-        requestSessionId = pushed.message.sessionId
+        requestSessionId = portId
       }
       const accept = { kind: 'wikilink.block.accept', sessionId: requestSessionId, docUri: origin.uri.toString(),
         reqId: 1, generation: 1, target: 'target.md', line: 3, targetVersion: target.version }
@@ -3128,5 +3128,54 @@ describe('编辑器保活的代次边界', () => {
       result: expect.objectContaining({ ok: true }) }))
     page.ack()
     expect(stat(source)?.state).toBe('hibernated')
+  })
+
+  it('refEdit.message 双链联想按端口身份 portId 校验，拒收误传 virtualSessionId 或伪造身份', async () => {
+    const parent = document('parent')
+    const origin = document('origin', '# Origin\n')
+    const target = document('target', '# Target\n\nBlock\n')
+    io.documents.push(parent, origin, target)
+    vi.spyOn(DocumentSession.prototype, 'hasHoverSourcePin').mockReturnValue(true)
+    const open = fixture()
+    const page = open(parent)
+    const ref = { panelSessionId: page.sessionId, panelDocUri: parent.uri.toString(), fsPath: origin.uri.fsPath }
+    page.send({ kind: 'refEdit.bind', ...ref, occurrence: 'occ-wl', reqId: 1 })
+    const pushed = await vi.waitFor(() => {
+      const message = page.sent.find((m) => m.kind === 'refEdit.push' && m.message.kind === 'init')
+      expect(message).toBeDefined()
+      return message!
+    })
+    if (pushed.kind !== 'refEdit.push' || pushed.message.kind !== 'init') throw new Error('缺少引用会话 init')
+    const { portId } = pushed
+    const virtualSessionId = pushed.message.sessionId
+    expect(virtualSessionId).not.toBe(portId)
+
+    // 错传宿主内部 virtualSessionId 与无关 sessionId 均须静默拒收，且不写目标文档
+    for (const badSessionId of [virtualSessionId, 'refport-wrong']) {
+      page.send({ kind: 'refEdit.message', ...ref, portId, message: {
+        kind: 'wikilink.query', sessionId: badSessionId, docUri: origin.uri.toString(), reqId: 1, generation: 1, query: 't',
+      } })
+      page.send({ kind: 'refEdit.message', ...ref, portId, message: {
+        kind: 'wikilink.block.accept', sessionId: badSessionId, docUri: origin.uri.toString(),
+        reqId: 2, generation: 1, target: 'target.md', line: 3, targetVersion: target.version,
+      } })
+    }
+    await new Promise((r) => setTimeout(r, 20))
+    expect(page.sent.filter((m) => m.kind === 'refEdit.push' &&
+      (m.message.kind === 'wikilink.query.result' || m.message.kind === 'wikilink.block.accept.result'))).toHaveLength(0)
+    expect(target.getText()).toBe('# Target\n\nBlock\n')
+
+    // 真实嵌入 Live 携带 portId 正常通过，回包仍携带 portId 以对齐前端 wikilinkSuggest 校验
+    page.send({ kind: 'refEdit.message', ...ref, portId, message: {
+      kind: 'wikilink.query', sessionId: portId, docUri: origin.uri.toString(), reqId: 3, generation: 1, query: 't',
+    } })
+    page.send({ kind: 'refEdit.message', ...ref, portId, message: {
+      kind: 'wikilink.block.query', sessionId: portId, docUri: origin.uri.toString(), reqId: 4, generation: 1, target: 'target.md', query: '',
+    } })
+    await vi.waitFor(() => {
+      const pushedReplies = page.sent.filter((m) => m.kind === 'refEdit.push').map((m) => m.message)
+      expect(pushedReplies).toContainEqual(expect.objectContaining({ kind: 'wikilink.query.result', sessionId: portId, reqId: 3 }))
+      expect(pushedReplies).toContainEqual(expect.objectContaining({ kind: 'wikilink.block.query.result', sessionId: portId, reqId: 4, status: 'ready' }))
+    })
   })
 })
