@@ -1,11 +1,45 @@
 import { build as esbuild } from 'esbuild'
 import { chromium as playwrightChromium } from 'playwright'
 import { appendFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import http from 'node:http'
 import path from 'node:path'
 import { pdfBuildTargets } from '../../scripts/pdfBuildConfig.mjs'
 
 export function artifactPath(root, ...parts) {
   return path.join(process.env.VSIDIAN_BROWSER_ARTIFACTS || path.join(root, 'out/test/browser'), ...parts)
+}
+
+// 每个场景仍有独立页面和上下文；通过本机 HTTP 读取同一份构建产物，
+// 省去逐页读盘和经 Playwright 协议搬运整段内联 JS。只开放单一固定路径。
+export async function startFixtureScriptServer(file) {
+  const data = await readFile(file)
+  const route = '/fixture.js'
+  const server = http.createServer((req, res) => {
+    if (req.method !== 'GET' || req.url !== route) {
+      res.writeHead(404).end()
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' }).end(data)
+  })
+  let closing
+  const close = () => closing ??= new Promise((resolve) => {
+    server.close(() => resolve())
+    server.closeAllConnections()
+  })
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => {
+        server.off('error', reject)
+        resolve()
+      })
+    })
+  } catch (error) {
+    await close()
+    throw error
+  }
+  return { url: `http://127.0.0.1:${server.address().port}${route}`, close }
 }
 
 function record(phase) {

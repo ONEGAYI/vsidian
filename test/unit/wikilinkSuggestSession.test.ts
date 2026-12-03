@@ -680,7 +680,10 @@ describe('确认与光标位置（文件字段整体替换）', () => {
 })
 
 describe('异步列表更新按候选身份保留手动高亮', () => {
-  it('真宿主确认夹具只在精确目标的新鲜候选就绪时按一次 Enter', () => {
+  it.each([
+    { key: undefined, label: '默认 Enter', expected: '[[../资料/方案.md|方案]]' },
+    { key: '#' as const, label: '转标题的 #', expected: '[[../资料/方案.md#]]' },
+  ])('真宿主确认夹具只在精确目标的新鲜候选就绪时按一次 $label', ({ key, expected }) => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     const { controller, sent, view } = setup('[[Aa]]')
     try {
@@ -691,6 +694,7 @@ describe('异步列表更新按候选身份保留手动高亮', () => {
       controller.handleHostMessage({ kind: 'wikilink.invalidate' })
       controller.handleHostMessage({
         kind: 'wikilink.test.confirmFile', name: '方案.md', deadline: Date.now() + 1000,
+        ...(key === undefined ? {} : { key }),
       })
       expect(view.state.doc.toString()).toBe('[[Aa]]')
 
@@ -703,8 +707,13 @@ describe('异步列表更新按候选身份保留手动高亮', () => {
       vi.advanceTimersByTime(300)
       respond(controller, sent, [FANGAN])
       vi.advanceTimersByTime(50)
-      expect(view.state.doc.toString()).toBe('[[../资料/方案.md|方案]]')
-      expect(popupState().open).toBe(false)
+      expect(view.state.doc.toString()).toBe(expected)
+      if (key === '#') {
+        expect(view.state.selection.main.head).toBe(expected.length - 2)
+        expect(lastHeadingQuery(sent)?.target).toBe('../资料/方案.md')
+      } else {
+        expect(popupState().open).toBe(false)
+      }
     } finally {
       controller.dispose()
       vi.useRealTimers()

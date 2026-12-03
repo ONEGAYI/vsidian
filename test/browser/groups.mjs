@@ -20,8 +20,13 @@
 // keyup 前的原生落点；纯布局回投先接回原生选区，新增按住导航键期间重配的
 // 回归。2026-10-30 用户要求恢复 core；候选合并前仍按同提交多轮 CI 口径核对。
 
+import { selectDurationShard } from '../shardPlan.mjs'
+import timings from '../ciShardTimings.json' with { type: 'json' }
+
 /** 敏感名单（单一事实源；增删须同步文档台账、#552/#446 条目与契约测试钉住项） */
 export const BROWSER_SENSITIVE_SUITES = ['addonT10Commands', 'addonRendererTakeover']
+
+export const TABLE_CARET_PARTS = ['input', 'mermaid', 'selection', 'code-card']
 
 /**
  * 解析分组环境变量：缺省（未设或空串）为 'all'；只接受 all/core/sensitive，
@@ -36,9 +41,10 @@ export function parseBrowserGroupEnv(value) {
 /**
  * 组别过滤：`allNames` 是 run.mjs 的全量清单（用于校验名单不漂移），
  * `requested` 是 `--suite` 已选定的子集（缺省即全量），`group` 为组别。
- * 结果 = 组别基集 ∩ requested，保持文档序；空集抛错（不静默跑空）。
+ * 不分片时保持原定向顺序。显式分片先取同一交集，再把表格回归的独立
+ * 阶段分发给 runner；不改变 tableCaret 的本地单脚本入口。
  */
-export function selectBrowserSuites(allNames, requested, group) {
+export function selectBrowserSuites(allNames, requested, group, shard) {
   const missing = BROWSER_SENSITIVE_SUITES.filter((name) => !allNames.includes(name))
   if (missing.length > 0) {
     throw new Error(`[run] 敏感名单引用了未知套件: ${missing.join(',')}（名单与 run.mjs 的 names 失配，须显式维护）`)
@@ -51,5 +57,9 @@ export function selectBrowserSuites(allNames, requested, group) {
   if (selected.length === 0) {
     throw new Error(`[run] 当前组 ${group} 与定向套件的交集为空（${JSON.stringify(requested)}）`)
   }
-  return selected
+  if (!shard) return selected
+  const tasks = selected.flatMap(name => name === 'tableCaret'
+    ? TABLE_CARET_PARTS.map(part => `tableCaret-${part}`)
+    : [name])
+  return selectDurationShard(tasks, timings.browser, shard)
 }

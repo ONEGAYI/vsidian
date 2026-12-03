@@ -34,10 +34,7 @@ const PARENT_DOC = [
   '',
 ].join('\n')
 
-const OPEN_WAIT = 700
-const RENDER_WAIT = 2500 // PDF.js 首次装载 + worker 启动 + 绘制
-
-const { islandHtml, zhCnMessages: zhCn } = await buildZhLocaleIsland(root)
+const { islandHtml } = await buildZhLocaleIsland(root)
 
 // 真实 PDF 样本（三页红/绿/蓝；长文 12 页红绿蓝循环）——经 page.route fulfill 虚拟 URL
 const samplePdf = await buildThreePageColorPdf()
@@ -70,8 +67,15 @@ try {
     route.fulfill({ body: pdfMainJs, contentType: 'application/javascript' }))
   await page.route('https://assets.local/pdfWorker.js', (route) =>
     route.fulfill({ body: pdfWorkerJs, contentType: 'application/javascript' }))
-  await page.route('https://files.local/%E8%B5%84%E6%96%99.pdf**', (route) =>
-    route.fulfill({ body: samplePdf, contentType: 'application/pdf' }))
+  let coldPdf = true
+  await page.route('https://files.local/%E8%B5%84%E6%96%99.pdf**', async (route) => {
+    // 首次文件交付有意晚于旧的 2.5 秒等待；断言必须由真实绘制唤醒。
+    if (coldPdf) {
+      coldPdf = false
+      await new Promise(resolve => setTimeout(resolve, 2700))
+    }
+    await route.fulfill({ body: samplePdf, contentType: 'application/pdf' })
+  })
   await page.route(`${LONG_PDF_URI}**`, (route) =>
     route.fulfill({ body: longPdf, contentType: 'application/pdf' }))
 
@@ -95,31 +99,42 @@ try {
     iccUrl: 'https://assets.local/iccs',
   }))
 
-  const hoverRequests = () => page.evaluate(() =>
-    window.hoverPdfSent().filter((m) => m.kind === 'hover.request'))
-  const lastRequest = async () => (await hoverRequests()).at(-1)
   const editRequestCount = () => page.evaluate(() =>
     window.hoverPdfSent().filter((m) => m.kind === 'edit.request').length)
-  const readPopup = () => page.evaluate(() => window.readHoverPdf())
-  // 页参必须显式转发进 evaluate（缺省取文档序首个画布——页池模式下那是
-  // 窗口首页而非当前页，#338 断言一律按页号采样）
-  const pixels = (pageNo) => page.evaluate((p) => window.readPdfCanvasPixels(p), pageNo)
-  /** 命中帧采样：waitForFunction 等谓词通过后仍可能落入重渲染间隙的白帧——
-   *  Node 侧短轮询直到采样本身满足校验（绘制确实发生，交替白是过渡帧） */
-  const pixelsUntil = async (pageNo, ok) => {
-    await page.waitForFunction((p) => {
-      const px = window.readPdfCanvasPixels(p)
-      return px !== null && px.center.some((v) => v < 245)
-    }, pageNo, { timeout: 10000 })
-    let last = null
-    for (let i = 0; i < 60; i++) {
-      const px = await pixels(pageNo)
-      last = px
-      if (px && ok(px)) return px
-      await page.waitForTimeout(100)
-    }
-    return pixels(pageNo)
+  const waitForValue = async (predicate, argument) => {
+    const ready = await page.waitForFunction(predicate, argument, { polling: 50, timeout: 10000 })
+    try { return await ready.jsonValue() } finally { await ready.dispose() }
   }
+  const openHover = async (activate) => {
+    // 压测会重复悬停同一位置；旧请求的 target 相同，必须看到一次新出站。
+    const before = await page.evaluate(() => window.hoverPdfSent().filter(m => m.kind === 'hover.request').length)
+    await activate()
+    return waitForValue((count) => {
+      const requests = window.hoverPdfSent().filter(m => m.kind === 'hover.request')
+      const probe = window.readHoverPdf()
+      return requests.length > count && probe.open && probe.state === 'loading'
+        ? { req: requests.at(-1), probe }
+        : false
+    }, before)
+  }
+  // 在通过的那一帧同时读取指定页、浮层状态和像素，避免重新采样遇到临时白帧。
+  // 只在渲染器已进入内容态后才读像素，不在每个加载帧复制整块画布。
+  const waitForPaint = (pageNo, minNonWhite = 0) => waitForValue(({ pageNo, minNonWhite }) => {
+    const probe = window.readHoverPdf()
+    if (!probe.open || probe.state !== 'content' || probe.pdf.phase !== 'content' || probe.pdf.page !== pageNo) return false
+    const px = window.readPdfCanvasPixels(pageNo)
+    const channel = (pageNo - 1) % 3
+    const contrast = channel === 0 ? 1 : 0
+    return px && px.nonWhiteRatio > minNonWhite && px.center[channel] > 180 && px.center[contrast] < 100
+      ? { probe, px }
+      : false
+  }, { pageNo, minNonWhite })
+  const waitForError = (reason) => waitForValue((expected) => {
+    const probe = window.readHoverPdf()
+    return probe.open && probe.state === 'error' && (expected === undefined || probe.pdf.errorReason === expected)
+      ? probe
+      : false
+  }, reason)
   const respondPdf = async (req, { page: pageNo, version = 3 } = {}) => {
     await page.evaluate(({ reqId, instanceId, pageNo, version }) =>
       window.respondHoverPdfResult({
@@ -129,28 +144,25 @@ try {
   }
   const escClose = async () => {
     await page.keyboard.press('Escape')
-    await page.waitForTimeout(80)
+    await waitForValue(() => !window.readHoverPdf().open)
   }
 
   // ---- 场景 A：双链 PDF 悬停 → pdf 载荷 → 第一页（红）实际绘制 ----
   const wikilink = page.locator('.vsidian-view-reading .vsidian-wikilink').filter({ hasText: '资料.pdf' }).first()
-  await wikilink.hover()
-  await page.waitForTimeout(OPEN_WAIT)
-  let probe = await readPopup()
+  let { probe, req } = await openHover(() => wikilink.hover())
   assert.ok(probe.open, '双链 PDF 悬停后浮层应打开')
   assert.equal(probe.state, 'loading', '打开即呈 loading')
-  let req = await lastRequest()
   assert.equal(req.target, '资料.pdf', '双链 target 为 `|` 前原文')
   await respondPdf(req)
-  await page.waitForTimeout(RENDER_WAIT)
-  probe = await readPopup()
+  let paint = await waitForPaint(1, 0.5)
+  probe = paint.probe
   assert.equal(probe.state, 'content', 'pdf 载荷应用后浮层呈内容态')
   assert.equal(probe.scope, 'pdf', 'scope 标记 pdf 形态')
   assert.equal(probe.pdf.phase, 'content', '渲染器进入绘制完成态')
   assert.equal(probe.pdf.page, 1, '无页码从第一页开始')
   assert.equal(probe.pdf.totalPages, 3, '总页数来自真实 PDF.js 装载')
   assert.ok(probe.pdf.canvasWidth > 0 && probe.pdf.canvasHeight > 0, 'canvas 实际尺寸入观测面')
-  let px = await pixels(1)
+  let px = paint.px
   assert.ok(px, 'canvas 在场')
   assert.ok(px.nonWhiteRatio > 0.5, `非白像素比例应过半（实测 ${px.nonWhiteRatio}）`)
   assert.ok(px.center[0] > 180 && px.center[1] < 100, `第一页中心应为红色（实测 ${px.center}）`)
@@ -168,29 +180,30 @@ try {
 
   // ---- 场景 B：换到指定页双链 #page=2 → 旧次段释放 → 绿页绘制 ----
   const pageLink = page.locator('.vsidian-view-reading .vsidian-wikilink').filter({ hasText: '资料.pdf#page=2' }).first()
-  await pageLink.focus()
-  await page.evaluate(() => window.previewFocusedLink())
-  req = await lastRequest()
+  req = (await openHover(async () => {
+    await pageLink.focus()
+    await page.evaluate(() => window.previewFocusedLink())
+  })).req
   await page.keyboard.press('Alt+ArrowDown')
   assert.equal(await page.evaluate(() => window.forwardedPdfSuffixes), 1,
     '换到另一个 PDF 后，旧次段不应被浮层消费')
   assert.equal(req.target, '资料.pdf#page=2', '指定页双链 target 原文携带锚点')
   await respondPdf(req, { page: 2 })
-  await page.waitForTimeout(RENDER_WAIT)
-  probe = await readPopup()
+  paint = await waitForPaint(2)
+  probe = paint.probe
   assert.equal(probe.pdf.phase, 'content', '指定页绘制完成')
   assert.equal(probe.pdf.page, 2, '初始定位第 2 页')
-  px = await pixels(2)
+  px = paint.px
   assert.ok(px.center[1] > 180 && px.center[0] < 100, `第二页中心应为绿色（实测 ${px.center}）`)
 
   // 同一快捷键在编辑器默认用于移动行；PDF 浮层获得焦点后用于翻页。
   await page.evaluate(() => window.setHoverPdfBindings({ pdfPageNext: ['alt+down'] }))
   await page.locator('.vsidian-hover-popup').focus()
   await page.keyboard.press('Alt+ArrowDown')
-  await page.waitForTimeout(RENDER_WAIT)
-  probe = await readPopup()
+  paint = await waitForPaint(3)
+  probe = paint.probe
   assert.equal(probe.pdf.page, 3, '翻页推进到第 3 页')
-  px = await pixels(3)
+  px = paint.px
   assert.ok(px.center[2] > 180 && px.center[1] < 100, `第三页中心应为蓝色（实测 ${px.center}）`)
   assert.equal(await page.evaluate(() => window.turnPdfPage(1)), false, '末页再翻出界为无操作')
   await escClose()
@@ -198,36 +211,28 @@ try {
 
   // ---- 场景 C：页码越界（#page=9 越出总页数）→ page-range 就地报错，不静默跳第一页 ----
   await page.mouse.move(5, 5)
-  await page.waitForTimeout(80)
   const overflowLink = page.locator('.vsidian-view-reading .vsidian-wikilink').filter({ hasText: '资料.pdf#page=2' }).first()
-  await overflowLink.hover()
-  await page.waitForTimeout(OPEN_WAIT)
-  req = await lastRequest()
+  req = (await openHover(() => overflowLink.hover())).req
   await respondPdf(req, { page: 9 })
-  await page.waitForTimeout(RENDER_WAIT)
-  probe = await readPopup()
+  probe = await waitForError('page-range')
   assert.equal(probe.state, 'error', '页码越界呈错误分态')
   assert.equal(probe.pdf.phase, 'error', '渲染器错误态')
   assert.equal(probe.pdf.errorReason, 'page-range', '分态为页码越界')
   assert.equal(probe.pdf.requestedPage, 9, '请求页码保留（修正后重试的指引）')
   const stateText = await page.locator('.vsidian-hover-popup-state').textContent()
   assert.ok(stateText.includes('9') && stateText.includes('3'), '错误文案携带请求页与总页数')
-  assert.ok((await pixels()) === null, '错误态 canvas 清零（无旧内容冒充）')
+  assert.equal(await page.evaluate(() => window.readPdfCanvasPixels()), null, '错误态 canvas 清零（无旧内容冒充）')
   await escClose()
   passed++
 
   // ---- 场景 D：宿主 anchor-invalid 分态（page=0 非法格式）就地报错 ----
   await page.mouse.move(5, 5)
-  await page.waitForTimeout(80)
   const badAnchor = page.locator('.vsidian-view-reading .vsidian-wikilink').filter({ hasText: '资料.pdf#page=0' }).first()
-  await badAnchor.hover()
-  await page.waitForTimeout(OPEN_WAIT)
-  req = await lastRequest()
+  req = (await openHover(() => badAnchor.hover())).req
   await page.evaluate(({ reqId, instanceId }) => window.respondHoverPdfFail({
     reqId, instanceId, reason: 'anchor-invalid', anchor: 'page=0',
   }), { reqId: req.reqId, instanceId: req.instanceId })
-  await page.waitForTimeout(120)
-  probe = await readPopup()
+  probe = await waitForError()
   assert.equal(probe.state, 'error', '非法锚点呈错误分态')
   const badText = await page.locator('.vsidian-hover-popup-state').textContent()
   assert.ok(badText.includes('page=0'), '错误文案附锚点原文')
@@ -236,18 +241,15 @@ try {
 
   // ---- 场景 E：普通链接 fragment 不解析（宿主回包无 page → 第一页红）----
   await page.mouse.move(5, 5)
-  await page.waitForTimeout(80)
   const mdLink = page.locator('a').filter({ hasText: '本地 PDF' })
-  await mdLink.hover()
-  await page.waitForTimeout(OPEN_WAIT)
-  req = await lastRequest()
+  req = (await openHover(() => mdLink.hover())).req
   const mdHref = await mdLink.evaluate((el) => el.getAttribute('href'))
   assert.equal(req.linkHref, mdHref, '普通链接以 linkHref 形态请求（DOM href 原样——编码形态由宿主容错解码）')
   await respondPdf(req)
-  await page.waitForTimeout(RENDER_WAIT)
-  probe = await readPopup()
+  paint = await waitForPaint(1)
+  probe = paint.probe
   assert.equal(probe.pdf.page, 1, '普通链接 fragment 不解析——从第一页开始')
-  px = await pixels(1)
+  px = paint.px
   assert.ok(px.center[0] > 180 && px.center[1] < 100, `第一页中心应为红色（实测 ${px.center}）`)
   await escClose()
   passed++
@@ -255,17 +257,13 @@ try {
   // ---- 场景 G（#338）：长文 12 页全文滚动——首到末可达、中/末段绘制层
   // 证明、画布挂载有界与离屏回收、翻页=滚动定位互通 ----
   await page.mouse.move(5, 5)
-  await page.waitForTimeout(80)
   const longLink = page.locator('.vsidian-view-reading .vsidian-wikilink').filter({ hasText: '长文.pdf' }).first()
-  await longLink.hover()
-  await page.waitForTimeout(OPEN_WAIT)
-  req = await lastRequest()
+  req = (await openHover(() => longLink.hover())).req
   assert.equal(req.target, '长文.pdf', '长文双链 target 原文')
   await page.evaluate(({ reqId, instanceId, pdfUri }) => window.respondHoverPdfResult({
     reqId, instanceId, pdfUri, bytes: 8192, version: 1,
   }), { reqId: req.reqId, instanceId: req.instanceId, pdfUri: `${LONG_PDF_URI}?v=1` })
-  await page.waitForTimeout(RENDER_WAIT)
-  probe = await readPopup()
+  probe = (await waitForPaint(1)).probe
   assert.equal(probe.pdf.phase, 'content', '长文装载绘制完成')
   assert.equal(probe.pdf.totalPages, 12, '总页数 12（真实 PDF.js）')
   assert.ok(probe.pdf.mountedPages < 12, `画布挂载有界（实测 ${probe.pdf.mountedPages}/12）`)
@@ -277,11 +275,10 @@ try {
     return scroll ? scroll.scrollHeight - scroll.clientHeight : 0
   })
   await page.evaluate((top) => window.scrollPdfTo(top), Math.round(longScrollMax * 6 / 11))
-  await page.waitForFunction(() => {
+  probe = await waitForValue(() => {
     const probe = window.readHoverPdf()
-    return probe.pdf.page >= 7 && probe.pdf.mountedPages < 12
-  }, { timeout: 10000 })
-  probe = await readPopup()
+    return probe.pdf.page >= 7 && probe.pdf.mountedPages < 12 ? probe : false
+  })
   assert.ok(probe.pdf.page >= 7, `滚动到中段（实际第 ${probe.pdf.page} 页）`)
   // 首页画布回收（离屏页不占画布）
   assert.equal(await page.evaluate(() =>
@@ -292,7 +289,7 @@ try {
   // 未到的帧——取通过帧本身）
   {
     const midPage = probe.pdf.page
-    px = await pixelsUntil(midPage, (p) => p.center.some((v) => v < 245))
+    px = (await waitForPaint(midPage)).px
     assert.ok(px, '中段页画布在场且非白')
     const expectGreen = (midPage - 1) % 3 === 1
     const okColor = expectGreen
@@ -304,24 +301,20 @@ try {
   }
   // 滚到末页（第 12 页 = 蓝）
   await page.evaluate((top) => window.scrollPdfTo(top), longScrollMax)
-  await page.waitForFunction(() => {
-    const probe = window.readHoverPdf()
-    return probe.pdf.page === 12
-  }, { timeout: 10000 })
-  probe = await readPopup()
+  paint = await waitForPaint(12)
+  probe = paint.probe
   assert.equal(probe.pdf.page, 12, '滚到末页')
-  px = await pixelsUntil(12, (p) => p.center[2] > 180)
+  px = paint.px
   assert.ok(px && px.center[2] > 180 && px.center[1] < 100,
     `末页中心应为蓝色（实测 ${px?.center}）——末段确实呈现的绘制层证明`)
-  probe = await readPopup()
   assert.ok(probe.pdf.mountedPages < 12, `末段画布挂载仍有界（实测 ${probe.pdf.mountedPages}/12）`)
   // 翻页=滚动定位互通：上一页（第 11 页 = 绿）落回页顶偏移
   assert.ok(await page.evaluate(() => window.turnPdfPage(-1)), '翻页操作生效')
-  await page.waitForTimeout(400)
-  probe = await readPopup()
+  paint = await waitForPaint(11)
+  probe = paint.probe
   assert.equal(probe.pdf.page, 11, '翻页推进到第 11 页')
   assert.ok(probe.pdf.scrollTop > 0 && probe.pdf.scrollTop < longScrollMax, '翻页落点为滚动定位（页顶偏移）')
-  px = await pixelsUntil(11, (p) => p.center[1] > 180)
+  px = paint.px
   assert.ok(px && px.center[1] > 180 && px.center[0] < 100, `第 11 页中心应为绿色（实测 ${px?.center}）`)
   // 共享文档存储观测：本浮层持有 1 份引用
   const store = await page.evaluate(() => window.pdfDocumentStoreStats())
@@ -337,21 +330,19 @@ try {
   const stressRounds = 20
   for (let round = 0; round < stressRounds; round++) {
     await page.mouse.move(5, 5)
-    await page.waitForTimeout(60)
-    await wikilink.hover()
-    await page.waitForTimeout(OPEN_WAIT)
-    req = await lastRequest()
+    req = (await openHover(() => wikilink.hover())).req
     await respondPdf(req, { version: 100 + round })
-    await page.waitForTimeout(RENDER_WAIT)
-    const opened = await readPopup()
+    const { probe: opened } = await waitForPaint(1)
     assert.ok(opened.open && opened.pdf.phase === 'content',
       `压测轮 ${round}：装载绘制完成（实际 ${JSON.stringify(opened.pdf?.phase)}）`)
     await escClose()
-    const store = await page.evaluate(() => window.pdfDocumentStoreStats())
+    const { store, canvasCount } = await waitForValue(() => {
+      const store = window.pdfDocumentStoreStats()
+      const canvasCount = document.querySelectorAll('.vsidian-hover-pdf-canvas').length
+      return store.length === 0 && canvasCount === 0 ? { store, canvasCount } : false
+    })
     assert.deepEqual(store, [],
       `压测轮 ${round}：关闭后共享文档存储应回落为空（实际 ${JSON.stringify(store)}）`)
-    const canvasCount = await page.evaluate(() =>
-      document.querySelectorAll('.vsidian-hover-pdf-canvas').length)
     assert.equal(canvasCount, 0, `压测轮 ${round}：浮层销毁后 PDF 画布不残留（实际 ${canvasCount}）`)
   }
   passed++

@@ -6,11 +6,10 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFile } from 'node:fs/promises'
-import { build } from 'esbuild'
-import { chromium } from 'playwright'
+import { build, artifactPath, chromium, startFixtureScriptServer } from './runtime.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-const bundle = path.join(root, 'out/test/browser/listEditing.js')
+const bundle = artifactPath(root, 'listEditing/listEditing.js')
 // 与 tableCaret.mjs 同口径：katex 裸导入重定向官方 UMD；css 裁掉 woff/ttf
 const katexFontStrip = {
   name: 'katex-font-fallback-strip',
@@ -98,7 +97,9 @@ const scenarios = [
 const browser = await chromium.launch({ headless: true,
   channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
 let passed = 0
+let fixture
 try {
+  fixture = await startFixtureScriptServer(bundle)
   for (const s of scenarios) {
     const page = await browser.newPage()
     const errors = []
@@ -106,7 +107,7 @@ try {
     try {
       await page.setContent('<div id="app"></div>')
       await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-      await page.addScriptTag({ path: bundle })
+      await page.addScriptTag({ url: fixture.url })
       await page.evaluate((text) => {
         window.initDoc(text)
       }, s.doc)
@@ -138,7 +139,7 @@ try {
     }
   }
 } finally {
-  await browser.close()
+  try { await browser.close() } finally { await fixture?.close() }
 }
 console.log(`[列表键位] ${passed}/${scenarios.length} 通过`)
 if (passed !== scenarios.length) process.exit(1)

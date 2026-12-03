@@ -23,14 +23,16 @@
 
 #318 搜索定位恢复用例处置（2026-10-03）：原型验证带入的五个用例按裁定收口——显式命令矩阵转正进 core 组（「搜索定位恢复（#318）：显式命令矩阵——首次/重复/多匹配/CRLF/剪贴板恢复」，`integrationCaseGroups.test.ts` 有 `core` 包含断言钉住），自动捕获歧义矩阵、搜索跳转反馈回路（官方 API 落地前必然失败的红测试）、信号盘点与命令面探针（纯观测无断言）四个删除，实证与探针留档于 [#318 原型验证结论评论](https://github.com/ONEGAYI/vsidian/issues/318)与原型分支 `dev/diag-search-reveal`。2026-10-10 的 Windows 诊断与加固见下节；后续新失败仍须按独立证据归因，不自动调入 sensitive。
 
-保持原始切片位置：先应用既有 `VSIDIAN_TEST_CASES` 多子串筛选，记录筛选结果中的位置，再按组选择和 `k/N` 取模。移入第五组的用例不占执行项，但其位置不被压缩；后续普通用例不会因本次分组迁移到其他宿主。
+本地默认保留原始切片位置：先应用 `VSIDIAN_TEST_CASES` 多子串筛选，记录筛选结果中的位置，再按组选择和 `k/N` 取模。移入第五组的用例不占执行项，但其位置不被压缩。
+
+从 2026-12-03 起，CI core 显式指定 `VSIDIAN_TEST_SHARD_STRATEGY=duration`。在筛选及分组后，按历史预估时长从大到小将用例分给累计最轻的一片；同权重保持登记顺序，同负载优先片号小者。片内仍按登记顺序在真实宿主中执行，计划不改变用例或断言。新用例按典型时长估算，不需先登记报表才能进入 core。
 
 基线清单的四片 core 数量为 **60 / 60 / 59 / 61**，第五组为 **4**。此数字仅是基线快照；自动契约按实时清单验证覆盖完整、互不重复，不以固定总数限制未来新增用例。登记成员消失或重复时立即失败，要求显式维护名单。
 
 ## CI 语义
 
-- `integration_shard` 仍是四个独立 runner，各设置 `VSIDIAN_TEST_GROUP=core` 与 `VSIDIAN_TEST_SHARD=k/4`。
-- 新 job `integration-sensitive` 是第五组，设置 `VSIDIAN_TEST_GROUP=sensitive`，不注入 shard；单独创建 fixture、便携目录及真实 1.86.2 宿主。
+- `integration_shard` 仍是四个独立 runner，各设置 `VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_SHARD=k/4` 和 `VSIDIAN_TEST_SHARD_STRATEGY=duration`。
+- `integration-sensitive` 是第五组，设置 `VSIDIAN_TEST_GROUP=sensitive`，不注入 shard；单独创建 fixture、便携目录及真实 1.82.3 宿主。
 - 必需检查 `integration` 只汇总 `integration_shard`，不依赖敏感组。保留远端现有 `unit / integration / style-contract` 名称和保护配置。
 - 第五组不用 `continue-on-error`，不自动重试，不放宽断言。失败保留 job 红灯、完整逐项结果和非零退出码，整轮 workflow 可为 failure；第五组不在必需名单，故不阻断上述必需检查已通过的 PR。
 - 核心分片上传 `integration-core-s<片号>-a<attempt>`，第五组上传 `integration-sensitive-a<attempt>`。无论成败均尝试上传，重跑不覆盖旧 attempt 的证据。
@@ -39,7 +41,7 @@
 
 ## 本地入口与报告
 
-默认 `npm run test:integration` 仍跑全部用例。`VSIDIAN_ITEST_SHARDS=4` 仍可把默认全量分为四个本地宿主，安装态与设置激活入口不改变。
+默认 `npm run test:integration` 仍跑全部用例。`VSIDIAN_ITEST_SHARDS=4` 仍可把默认全量分为四个本地宿主；若要复用 CI 的分配计划，同时指定 `VSIDIAN_TEST_GROUP=core` 与 `VSIDIAN_TEST_SHARD_STRATEGY=duration`。安装态与设置激活入口不改变。
 
 PowerShell 单跑第五组：
 
@@ -78,9 +80,12 @@ tableInput 曾因 PR #650 / run40656739949 两次边沿 IME 超时由 #660 移�
 
 ### CI 语义
 
-- `browser` job 保持既有 job 名与非必需地位不变，改设 `VSIDIAN_TEST_BROWSER_GROUP=core`（全量减敏感名单）；报告 artifact 更名 `browser-core-reports-a<attempt>`。
-- 新 job `browser-sensitive` 设 `VSIDIAN_TEST_BROWSER_GROUP=sensitive`，不在任何 needs 链上：不用 continue-on-error、不自动重试、不放宽断言——失败保留红灯、逐套件报告与非零退出码，整轮 workflow 可为 failure，但不阻断必需检查。
-- 本地默认（不设环境变量）仍是全量，回归习惯与全量验证口径不变；`VSIDIAN_TEST_BROWSER_GROUP=sensitive npm run test:browser` 单跑敏感组（Git Bash），PowerShell 用 `$env:VSIDIAN_TEST_BROWSER_GROUP='sensitive'` 后清除。
+- `browser_shard` 将 core（全量减敏感名单）按估时分配到两台 runner，每片仍是三个执行槽。两片全跑并上传 `browser-core-s<片号>-a<attempt>`；`browser` 只汇总这两片，沿用原检查名和非必需地位。
+- `browser-sensitive` 单独串行执行，不进入任何汇总，不吞失败或重试，继续上传 `browser-sensitive-reports-a<attempt>`。
+- 两组都使用与锁文件中的 Playwright 同版本、固定 digest 的预装镜像；升级依赖时一起更新两处镜像引用。浏览器、字体与系统库随镜像交付，不在 job 里在线安装。纯文档豁免仍然适用。
+- 本地默认仍跑全部逻辑套件；`--suite=tableCaret` 包含原生输入/公式、Mermaid、选区绘制和代码卡。加 `--shard=k/N` 时四个阶段作为独立任务分配和计时。PowerShell 可用 `node test/browser/run.mjs '--shard=1/2'` 转发参数；选 core 时同时设置 `$env:VSIDIAN_TEST_BROWSER_GROUP='core'`，使用后清除。
+
+两种分片使用 [ciShardTimings.json](../../test/ciShardTimings.json) 的固定快照，不在 CI 启动时下载旧报告。维护时从成功的同环境运行提取浏览器 `report.json` 的 `durationMs`、真宿主的 `[TIME] <毫秒> <完整用例名>`，取多轮代表值并保留来源 run ID；名称缺测时使用同组典型时长。实际对比应看两片或四片里最迟完成的一片，并将镜像拉取和排队计入整轮耗时。
 
 此处「敏感」与集成第五组同义：基于证据的临时隔离，不是豁免归因，不能用来自动归类未来的新失败。移入须有独立日志与明确决定；移回 core（恢复 browser 强制面）须同提交多次 CI 验证通过。分组本身不修复产品行为、不修改套件断言；名单内两套件的共享构建互删已由 PR #520 初步修复，敏感分组仍保留，历史归因与处置见 #446 条目5/9。#446、#552 均已归档，后续新增未定性失败统一记录于[跟踪集合 #684](https://github.com/ONEGAYI/vsidian/issues/684)。
 

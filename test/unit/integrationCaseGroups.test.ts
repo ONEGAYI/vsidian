@@ -413,18 +413,36 @@ it('四个 core 分片与第五组无交集、无漏项，其他同领域用例�
   }
 })
 
+it('按耗时分片恰好覆盖 core，片内仍按登记顺序执行', () => {
+  const all = productionCases()
+  const core = selectIntegrationCases(all, { group: 'core' }).selected
+  const slices = [1, 2, 3, 4].map(index =>
+    selectIntegrationCases(all, { group: 'core', shard: `${index}/4`, shardStrategy: 'duration' }))
+  expect(slices.flatMap(({ selected }) => selected.map(([name]) => name)).sort())
+    .toEqual(core.map(([name]) => name).sort())
+  for (const slice of slices) {
+    const members = new Set(slice.selected.map(([name]) => name))
+    expect(slice.selected).toEqual(core.filter(([name]) => members.has(name)))
+    expect(slice.shardLabel).toContain('按耗时')
+  }
+  expect(slices[0]!.selected).not.toEqual(selectIntegrationCases(all, { group: 'core', shard: '1/4' }).selected)
+  expect(() => selectIntegrationCases(all, { shardStrategy: 'typo' })).toThrow(/VSIDIAN_TEST_SHARD_STRATEGY/)
+})
+
 it('CI 分开运行四个强制分片和第五组，敏感失败不被汇总或吞掉，双方留报告', () => {
   const workflow = parse(readFileSync('.github/workflows/ci.yml', 'utf8'))
   const jobs = workflow.jobs
   expect(jobs.integration_shard.strategy.matrix.shard).toEqual([1, 2, 3, 4])
   const coreRun = jobs.integration_shard.steps.find((step: { run?: string }) => step.run === 'xvfb-run -a npm run test:integration')
   expect(coreRun.env.VSIDIAN_TEST_GROUP).toBe('core')
+  expect(coreRun.env.VSIDIAN_TEST_SHARD_STRATEGY).toBe('duration')
   expect(jobs.integration.needs).toEqual(['changes', 'integration_shard'])
   const sensitive = jobs['integration-sensitive']
   expect(sensitive).toBeDefined()
   const sensitiveRun = sensitive.steps.find((step: { run?: string }) => step.run === 'xvfb-run -a npm run test:integration')
   expect(sensitiveRun.env.VSIDIAN_TEST_GROUP).toBe('sensitive')
   expect(sensitiveRun.env.VSIDIAN_TEST_SHARD).toBeUndefined()
+  expect(sensitiveRun.env.VSIDIAN_TEST_SHARD_STRATEGY).toBeUndefined()
   expect(sensitive['continue-on-error']).toBeUndefined()
   expect(sensitiveRun['continue-on-error']).toBeUndefined()
   for (const job of [jobs.integration_shard, sensitive]) {
