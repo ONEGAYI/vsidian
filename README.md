@@ -100,7 +100,7 @@
 
 安装 [Vsidian Excalidraw](https://github.com/ONEGAYI/vsidian-excalidraw) 后，可以在 VS Code 和 Obsidian 中接着编辑同一份图档。搭配 Vsidian 1.10.0 或更新版本，笔记里的 `![[图档]]` 还能直接显示只读画板。
 
-开发文档见 [附加组件开发指南](https://github.com/ONEGAYI/vsidian/blob/main/docs/addons/developer-guide.md)。当前稳定 API 为 1.7.0，兼容承诺自 1.1.0 起生效。
+开发文档见 [附加组件开发指南](https://github.com/ONEGAYI/vsidian/blob/main/docs/addons/developer-guide.md)。当前稳定 API 为 1.8.0，兼容承诺自 1.1.0 起生效。
 
 ## 更多功能
 

@@ -118,6 +118,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **通用 Markdown 导出转换器候选重锚（2026-12-02）**：功能提交 `c85b181c01452ed29c5c401700b5d335abb5155e` 在宿主 `AddonEnableContext` 追加只读 `exportConverters`（1.8.0 草案），并新增 `export-converters` 清单条目、`src/shared/addonExportApi.ts` 公开契约、开发者指南与消费样例。既有成员、语义与发行台账无删减；旧基线（锚 `9cb968d`）可信复验通过，重锚前候选检查 9/10 项通过，仅 `signatures` 如实报告 `AddonEnableContext` 签名文本变化 2 项（`addon-definition` 与 `themes-register` 两个入口共享该接口）。按字节冻结规则从已提交并变基至分支可达祖先的对象 `c85b181c01452ed29c5c401700b5d335abb5155e` 显式发射新基线（38 条目 / 7 组 / 8 条发行台账），基线与本说明另笔提交在其后；保持 `ADDON_API_VERSION` 为 `1.7.0`、能力记入 `CHANGELOG-API.md` Unreleased，不修改检查器或发行台账，待下次正式发行时按新增能力提升 API 次版本。
 
+**1.8.0 发行重锚（2026-12-03）**：Vsidian 1.14.0 发行通用 Markdown 导出转换器（`exportConverters`）。发布提交 `05d44c8f02d98563f22b51c49e6f0d0e4a6a61b0` 将宿主 `ADDON_API_VERSION` 升至 1.8.0，更新 `export-converters` 条目发行口径与 `introduced`，并追加 1.8.0 发行记录。重锚前检查如实报告 `ADDON_API_VERSION` 声明变更与 `export-converters` `modes` 语义改写两项（`out/test/1.8.0-pre-reanchor.log`）。从该提交重新发射基线（38 条目 / 7 组 / 9 条发行台账 / 23 签名模块）；保留既有接口签名、历史台账和检查规则。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：

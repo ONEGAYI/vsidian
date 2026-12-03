@@ -8,9 +8,14 @@
 
 ## Unreleased - 开发中
 
+## 1.8.0 - 2026-12-03
+
+随 Vsidian 1.14.0 发行，既有接口保持兼容。无新增实验入口。
+
 ### 新增
 
-- API 1.8.0 草案：宿主 `enable` 上下文可通过 `context.exportConverters.register` 登记通用 Markdown 的嵌入图稿和代码围栏转换器。嵌入转换器可声明 `extensions` 预筛路径。平台按需创建会话并协商 SVG/PNG，会话清理有时限；提供者异常或在途停用时，当前目标可由下一家接管。当前已发行版本仍为 1.7.0。
+- 宿主 `enable` 上下文可通过可选的 `context.exportConverters.register`（[#732](https://github.com/ONEGAYI/vsidian/pull/732)）登记通用 Markdown 的嵌入图稿和代码围栏转换器。嵌入转换器可声明 `extensions` 预筛路径。
+- 平台按需创建会话并协商 SVG/PNG，会话清理有时限；提供者异常或在途停用时，当前目标可由下一家接管。需要兼容旧宿主的组件，可先检测 `context.exportConverters` 是否存在。
 
 ## 1.7.0 - 2026-11-26
 

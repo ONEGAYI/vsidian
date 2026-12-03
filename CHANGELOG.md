@@ -15,26 +15,37 @@ Unreleased 段**——发布脚本与契约检查器提取/解析时均跳过 Un
 
 ## Unreleased - 开发中
 
+## 1.14.0 - 2026-12-03
+
+Vsidian 1.14.0 支持将整个工作区或指定文件夹导出为通用 Markdown 并把图表与嵌入图稿转为图片，新增 `md`／`markdown` 代码块浅渲染与实验性后台标签页保活。附加组件公开 API 升至 1.8.0，见 [API 变更记录](https://github.com/ONEGAYI/vsidian/blob/v1.14.0/CHANGELOG-API.md)。
+
 ### 新增
 
-- Vsidian 设置新增独立的「导出」分类，集中通用 Markdown 导出选项和 PDF 默认参数，并用 MD、PDF 文件图标区分两组。PDF 导出窗口的「打开设置」直接进入该分类。
+**导出工作区与文件夹为通用 Markdown**（[#732](https://github.com/ONEGAYI/vsidian/pull/732)）
+
 - 从编辑器顶栏「导出」菜单、命令面板或文件夹右键菜单，可将当前工作区或指定文件夹导出为通用 Markdown，保留目录结构与附件，不覆盖已有文件。
-- 通用 Markdown 导出可选择如何处理 Obsidian 注释和 YAML 属性。单篇导出已将 Excalidraw 嵌入保留为链接；目录导出可以通过附加组件转换图稿，也可离线将 Mermaid 代码块转成 SVG 或 PNG。
-- 在「设置 → 实验性功能」中新增「后台标签页保活」设置组，可调整保活时长、后台标签页数和内存上限。总开关默认关闭。
+- 通用 Markdown 导出支持选择如何处理 Obsidian 注释和 YAML 属性。目录导出可以通过已启用的附加组件转换嵌入图稿，也可离线将 Mermaid 代码块转成 SVG 或 PNG；单篇导出将 Excalidraw 等嵌入图稿保留为链接，不再展开原始数据。
+- Vsidian 设置新增独立的「导出」分类，集中通用 Markdown 导出选项和 PDF 默认参数，并用 MD、PDF 文件图标区分两组；PDF 导出窗口的「打开设置」直接进入该分类。
+
+**后台标签页保活（实验性功能）**（[#738](https://github.com/ONEGAYI/vsidian/pull/738)）
+
+- 在「设置 → 实验性功能」中新增「后台标签页保活」设置组（总开关默认关闭），可调整保活时长、后台标签页数和内存上限。
+- 开启后，切到后台的笔记标签页在预算范围内保持就绪，切回时无需重新加载；超过预算上限后自动休眠释放。
 
 ### 改进
 
-- `md`／`markdown` 代码块在实时预览和阅读模式中保留原始标记，同时显示粗斜体、删除线、行内代码、`==高亮==`、标题和引用底色，并区分列表标记、链接文字和分隔符的颜色。复制仍得到原始代码。
+- `md`／`markdown` 代码块在实时预览和阅读模式中保留原始标记，同时显示粗斜体、删除线、行内代码、`==高亮==`、标题和引用底色，并区分列表标记、链接文字和分隔符的颜色；复制仍得到原始代码（[#735](https://github.com/ONEGAYI/vsidian/pull/735)）。
+- 优化长代码块、大表格和行内 HTML 文档的编辑与阅读模式表格滚动响应，减少重复排版带来的卡顿（[#731](https://github.com/ONEGAYI/vsidian/pull/731)、[#737](https://github.com/ONEGAYI/vsidian/pull/737)）。
 
 ### 修复
 
-- Easy Typing 在空行快速连按三个 `·` 时，即使同时启用了其他输入行为，也可以从空的行内代码升级为围栏代码块。
-- 修复撤销或重做附加组件修饰时可能连带相邻普通输入的问题。
-- 配对的 HTML 容器不再被空行拆开。阅读模式下，`<details>` 可折叠其中的 Markdown 列表和代码块，容器样式也能作用于正文。
-- 容器内的笔记嵌入保留独立样式；阅读模式折叠标题时，原生 HTML 正文也会随之收起。实时预览可直接编辑容器内的独立 `<style>`。
-- 阅读模式下，超宽代码块的横条优先贴块底。块底未露出时，横条贴所在滚动容器的底边；遇到外层横条会向上让位，两条仍可独立拖动。
-- 阅读模式下，自动折行按钮的字形与复制按钮同色，开启态用底色区分；可用键盘聚焦和切换。
-- 实时预览中，选中紧邻列表项的多行引用，按一次 Tab 即可将整段对齐到列表项的正文列；Shift+Tab 可将引用移出该项。
+- Easy Typing 在空行快速连按三个 `·` 时，即使同时启用了其他输入行为，也可以从空的行内代码升级为围栏代码块（[#736](https://github.com/ONEGAYI/vsidian/pull/736)）。
+- 修复撤销或重做附加组件修饰时可能连带相邻普通输入的问题（[#736](https://github.com/ONEGAYI/vsidian/pull/736)）。
+- 配对的 HTML 容器不再被空行拆开；阅读模式下，`<details>` 可折叠其中的 Markdown 列表和代码块，容器样式也能作用于正文（[#730](https://github.com/ONEGAYI/vsidian/pull/730)）。
+- 容器内的笔记嵌入保留独立样式；阅读模式折叠标题时，原生 HTML 正文也会随之收起；实时预览可直接编辑容器内的独立 `<style>`（[#730](https://github.com/ONEGAYI/vsidian/pull/730)）。
+- 阅读模式下，超宽代码块的横条优先贴块底；块底未露出时，横条贴所在滚动区域的底边；遇到外层横条会向上让位，两条仍可独立拖动（[#733](https://github.com/ONEGAYI/vsidian/pull/733)）。
+- 阅读模式下，自动折行按钮的图标与复制按钮同色，开启态用底色区分，并支持键盘聚焦和切换（[#733](https://github.com/ONEGAYI/vsidian/pull/733)）。
+- 实时预览中，选中紧邻列表项的多行引用，按一次 Tab 即可将整段对齐到列表项的正文列；Shift+Tab 可将引用移出该项（[#733](https://github.com/ONEGAYI/vsidian/pull/733)）。
 
 ## 1.13.0 - 2026-12-01
 
@@ -1307,4 +1318,5 @@ Vsidian 1.0.0：附加组件系统首版落地——声明附加组件身份的�
 1.12.0: https://github.com/ONEGAYI/vsidian/compare/v1.11.0...v1.12.0
 1.12.1: https://github.com/ONEGAYI/vsidian/compare/v1.12.0...v1.12.1
 1.13.0: https://github.com/ONEGAYI/vsidian/compare/v1.12.1...v1.13.0
+1.14.0: https://github.com/ONEGAYI/vsidian/compare/v1.13.0...v1.14.0
 -->
