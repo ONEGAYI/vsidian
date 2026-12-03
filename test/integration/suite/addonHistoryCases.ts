@@ -346,9 +346,9 @@ export const addonHistoryCases: Array<[string, () => Promise<void>]> = [
     assert(r.executedSteps === 2, `B 整组两步撤回：${JSON.stringify(r)}`)
     assert(bDoc.getText() === B_T0, `B 回基态：${JSON.stringify(bDoc.getText())}`)
     assert(aDoc.getText() === A_T0 && aDoc.version === aVersionBefore, '撤 B 不得撤销 A 的任何内容')
-    // 恢复来源 A：活动文本编辑器不应是 B（A custom editor 激活时无活动文本编辑器）
-    assert(vscode.window.activeTextEditor === undefined ||
-      vscode.window.activeTextEditor.document.uri.toString() !== bUri, '整组完成后应恢复来源 A 而非停留在 B')
+    const active = vscode.window.tabGroups.activeTabGroup.activeTab?.input
+    assert(active instanceof vscode.TabInputCustom && active.viewType === VIEW_TYPE && active.uri.toString() === aUri,
+      '整组完成后应恢复来源 A 的自定义标签')
     // B 临时文本标签已收（差分收口）
     const bTextTabs = vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) =>
       t.input instanceof vscode.TabInputText && t.input.uri.toString() === bUri)
@@ -360,8 +360,10 @@ export const addonHistoryCases: Array<[string, () => Promise<void>]> = [
     assert(aDoc.version === aVersionBefore, '重做 B 仍不得动 A')
 
     // 原生源码编辑器入口：在 B 的原生编辑器单步撤销 → 协调器补完整组
-    const native = (await vscode.commands.executeCommand(AH.nativeHistory, bUri, 'undo')) as { text: string }
+    const beforeNative = bDoc.version
+    const native = (await vscode.commands.executeCommand(AH.nativeHistory, bUri, 'undo')) as { text: string; version: number }
     assert(native.text === B_T0, `原生入口一步 + 组完成撤回整组：${JSON.stringify(native.text)}`)
+    assert(native.version === beforeNative + 2, `原生一步与组补完各推进一版：${native.version} vs ${beforeNative}`)
     assert(aDoc.version === aVersionBefore, '原生入口补完仍不得动 A')
     // 收尾恢复 A 面板激活
     await vscode.commands.executeCommand('vscode.openWith', wsUri('v01-ref-a.md'), VIEW_TYPE)
@@ -489,16 +491,19 @@ export const addonHistoryCases: Array<[string, () => Promise<void>]> = [
   ['T03 引用 B 组历史：临时激活整组执行与 F1 脏态收口不丢未保存修改', async () => {
     const A_T0 = '# T03 引用 A\n\n![[v01-t03-ref-b]]\n'
     const B_T0 = 'T03引用B基\n'
+    const portIds = async (): Promise<string[]> => {
+      const stats = await vscode.commands.executeCommand<{ portIds: string[] }>('onegayi.vsidian._test.refPortStats')
+      return stats.portIds
+    }
+    const beforeOpen = new Set(await portIds())
     await openWithEditor('v01-t03-ref-a.md')
     await waitSessionReady('v01-t03-ref-a.md')
     const aUri = wsUri('v01-t03-ref-a.md').toString()
     const bUri = wsUri('v01-t03-ref-b.md').toString()
     const aDoc = await vscode.workspace.openTextDocument(wsUri('v01-t03-ref-a.md'))
     // 嵌入内部 Live 真实 bind（生产端口绑定在场 = refOrigin 路由前置）
-    await poll('嵌入卡片绑定目标编辑端口', async () => {
-      const stats = (await vscode.commands.executeCommand('onegayi.vsidian._test.refPortStats')) as { size: number }
-      return stats.size >= 1 ? true : undefined
-    })
+    const sourcePort = await poll('嵌入卡片绑定目标编辑端口', async () =>
+      (await portIds()).find((id) => !beforeOpen.has(id)))
     await vscode.commands.executeCommand(AH.attach, bUri)
     const bDoc = await vscode.workspace.openTextDocument(wsUri('v01-t03-ref-b.md'))
     assert(bDoc.getText() === B_T0, 'B 初始基态')
@@ -522,6 +527,7 @@ export const addonHistoryCases: Array<[string, () => Promise<void>]> = [
     assert(bDoc.getText() === B_T0 && !bDoc.isDirty, '撤回回盘面基态（clean）')
     await poll('clean 收口关闭 B 临时标签', () => (bTextTabs() === 0 ? true : undefined))
     assert(aDoc.getText() === A_T0 && aDoc.version === aVersionBefore, 'B 的组历史不得触碰父文档 A')
+    assert((await portIds()).includes(sourcePort), '临时切走和恢复来源 A 不应使嵌入端口休眠重绑')
 
     // 场景二（F1 脏态收口）：提交 → 保存（盘面前移）→ 撤回 ≠ 盘面 → dirty
     // → 收口必须保留临时标签（关闭会静默丢弃修改，V01 F1 实测）

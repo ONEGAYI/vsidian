@@ -9,7 +9,7 @@ import * as vscode from 'vscode'
 import { randomUUID } from 'node:crypto'
 import * as fsp from 'node:fs/promises'
 import * as path from 'node:path'
-import { DocumentSession, type AuthorizedHoverRead, type FilePreviewOrigin, type HostDocumentPort, type PanelPort, type SessionNotice } from './documentSession'
+import { DocumentSession, type AuthorizedHoverRead, type FilePreviewOrigin, type HostDocumentPort, type HostHistoryGroupResult, type PanelPort, type SessionNotice } from './documentSession'
 import { AddonHistoryCoordinator, type AddonHistorySnapshotData } from './addonHistoryCoordinator'
 import { isRefEditClientMessage, RefEditPortRegistry, wrapRefEditPush, type RefEditBinding } from './refEditPorts'
 import { estimatePanelRetentionBytes, PanelRetentionBudget, retentionBudgetFromSettings, type RetentionBudgetConfig } from './panelRetentionBudget'
@@ -1255,7 +1255,6 @@ export function createTextEditorProvider(
   // _test.addonHistory.* 块）----
   const addonHistoryHub = process.env.VSIDIAN_TEST_HOOKS === '1'
     ? new AddonHistoryProbeHub({
-      viewType: VIEW_TYPE,
       ensureSession: async (uriStr) => {
         const uri = vscode.Uri.parse(uriStr)
         let entry = sessions.get(uriStr)
@@ -1272,7 +1271,9 @@ export function createTextEditorProvider(
       },
       isActiveCustomEditor: (uriStr) =>
         isActiveTabCustomEditorOf(vscode.window.tabGroups.activeTabGroup.activeTab, VIEW_TYPE, uriStr),
-      hasSourcePanels: (uriStr) => (sessions.get(uriStr)?.panels.size ?? 0) > 0,
+      isActiveNativeEditor: (doc) => isActiveNativeTextTabOf(doc),
+      runNativeHistory: (doc, run, originUri) => withNativeHistoryEditor(doc, run,
+        originUri ? { originUri, restore: 'origin' } : undefined),
     })
     : undefined
 
@@ -1414,105 +1415,147 @@ export function createTextEditorProvider(
       })
   }
 
-  /** P2-01 验证路由（用户已确认取舍）：为 B 撤销/重做的唯一公开路线是临时
-   *  激活 B 为文本编辑器（showTextDocument 恒开文本编辑器——默认编辑器解析
-   *  .md 会落回本扩展 custom editor）→ 全局 undo/redo → 恢复原活动标签 →
-   *  收掉本次新增且干净的 B 文本标签，用户原有的标签不动。
-   *  标签栏短暂切换与键盘焦点离开 A 是已接受的可见代价。 */
-  /** T03（#352，V01 F1 实测）：1.82.3 的 tabGroups.close 关闭**脏**文本标签
-   *  会静默丢弃未保存修改（版本 +1、文本回落盘面，无提示）。收口只允许在
-   *  目标非脏时执行；脏态保留临时标签（激活态已恢复原标签），否则引用 B 的
-   *  撤销/重做会静默丢用户可见内容。 */
-  const closeTempTextTabsIfClean = async (
-    bDoc: vscode.TextDocument,
-    tabsBefore: Set<vscode.Tab>,
-  ): Promise<boolean> => {
-    if (bDoc.isDirty) {
-      return false // 脏态不关（F1）：标签留给用户，不丢弃未保存修改
-    }
-    for (const group of vscode.window.tabGroups.all) {
-      for (const tab of group.tabs) {
-        if (
-          tab.input instanceof vscode.TabInputText &&
-          tab.input.uri.toString() === bDoc.uri.toString() &&
-          !tabsBefore.has(tab)
-        ) {
-          await vscode.window.tabGroups.close(tab)
-        }
-      }
-    }
-    return true
+  // 1.82.3 的保活 webview 只在 250ms 轮询发现焦点变化后释放 undo/redo；
+  // 仅在从已就绪 Vsidian 面板切入原生编辑器时等一个轮询周期。
+  const settleHistoryWebviewBlur = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 320))
+
+  const isActiveNativeTextTabOf = (doc: vscode.TextDocument, expected?: vscode.TextEditor): boolean => {
+    const { activeTab, viewColumn } = vscode.window.tabGroups.activeTabGroup
+    const editor = vscode.window.activeTextEditor
+    return editor !== undefined && (!expected || editor === expected) &&
+      editor.viewColumn !== undefined && editor.viewColumn === viewColumn && isSameDocUri(editor.document.uri, doc.uri) &&
+      activeTab?.input instanceof vscode.TabInputText && isSameDocUri(activeTab.input.uri, doc.uri)
   }
 
-  // VS Code 1.82.3 开启 retainContextWhenHidden: true 时，隐藏 webview 的
-  // pre/index.html 仅每 250ms 轮询一次 document.hasFocus() 补发 did-blur；
-  // 窗口期内 IWebviewService.activeWebview.isFocused 仍为真，优先级 100 的
-  // webview undo/redo 会吞掉发往临时文本编辑器的命令。等一个轮询周期后再执行。
-  const WEBVIEW_BLUR_POLL_SETTLE_MS = 320
+  /** 临时切走前保护来源和待恢复的面板；默认后台休眠会释放引用端口。 */
+  const protectDocPanelsForAsyncOp = (uri: vscode.Uri): (() => void) => {
+    const entry = findEntry(uri)
+    const releases: Array<() => void> = []
+    if (entry) {
+      for (const sessionId of entry.panels.keys()) {
+        const ctx = panelRetentionHandles.get(panelStateKey(entry.doc.uri.toString(), sessionId))
+        if (ctx) releases.push(beginAsyncPageWrite(ctx))
+      }
+    }
+    return () => { for (const release of releases) release() }
+  }
+
+  /** P2-01 / T03：只激活一次 B，使用其原生历史（含跨资源原子历史）。
+   *  命令前失去路由即中止，不再次激活；收尾只能关本次新增的干净标签。 */
+  const withNativeHistoryEditor = async <T>(
+    doc: vscode.TextDocument,
+    run: (ownsRoute: () => boolean) => Promise<T>,
+    returnPath?: { originUri: vscode.Uri; restore: 'previous' | 'origin' },
+  ): Promise<T | undefined> => {
+    const { activeTab, viewColumn } = vscode.window.tabGroups.activeTabGroup
+    const previous = activeTab?.input
+    const previousCustom = previous instanceof vscode.TabInputCustom && previous.viewType === VIEW_TYPE
+      ? previous : undefined
+    if (previousCustom) {
+      // pre/index.html 尚未安装焦点观察器时切走，可能根本没有 did-blur；
+      // 此时等待 320ms 也无效。不要主动切走一个尚未 ready 的活动 Vsidian 页。
+      const entry = findEntry(previousCustom.uri)
+      if (!entry || ![...entry.panels].some(([id, panel]) =>
+        panel.visible && panel.viewColumn === viewColumn &&
+        panelRetentionHandles.get(panelStateKey(entry.doc.uri.toString(), id))?.pageReady)) return undefined
+    }
+    const originUri = returnPath?.originUri
+    const releaseOrigin = originUri && protectDocPanelsForAsyncOp(originUri)
+    const releasePrevious = previousCustom && (!originUri || !isSameDocUri(previousCustom.uri, originUri))
+      ? protectDocPanelsForAsyncOp(previousCustom.uri) : undefined
+    const matchesTarget = (tab: vscode.Tab): boolean =>
+      tab.input instanceof vscode.TabInputText && isSameDocUri(tab.input.uri, doc.uri)
+    let tempTab: vscode.Tab | undefined
+    let ownsRoute = (): boolean => false
+    try {
+      // showTextDocument({preview:true}) 的 Tab.isPreview 在 1.82.3 不可靠。
+      // 用激活前快照与激活后返回的列识别这次打开的唯一标签，不能事后扫同 URI。
+      const oldTabs = new Set<vscode.Tab>()
+      const oldColumns = new Set<vscode.ViewColumn>()
+      if (returnPath) {
+        for (const group of vscode.window.tabGroups.all) {
+          for (const tab of group.tabs.filter(matchesTarget)) {
+            oldTabs.add(tab)
+            oldColumns.add(group.viewColumn)
+          }
+        }
+      }
+      const editor = await vscode.window.showTextDocument(doc, { preview: true })
+      const newGroup = vscode.window.tabGroups.activeTabGroup
+      const tab = newGroup.activeTab
+      if (returnPath && editor.viewColumn === newGroup.viewColumn && tab && matchesTarget(tab) &&
+          !oldTabs.has(tab) && !oldColumns.has(newGroup.viewColumn)) tempTab = tab
+      let routeLost = false
+      ownsRoute = () => {
+        if (!isActiveNativeTextTabOf(doc, editor)) routeLost = true
+        return !routeLost
+      }
+      if (previousCustom) await settleHistoryWebviewBlur()
+      if (!ownsRoute()) return undefined
+      const result = await run(ownsRoute)
+      if (returnPath && ownsRoute()) {
+        try {
+          if (returnPath.restore === 'origin' && findEntry(returnPath.originUri)?.panels.size) {
+            const column = previousCustom && isSameDocUri(previousCustom.uri, returnPath.originUri) ? viewColumn : undefined
+            await vscode.commands.executeCommand('vscode.openWith', returnPath.originUri, VIEW_TYPE, column)
+          } else if (returnPath.restore === 'previous') {
+            if (previousCustom && findEntry(previousCustom.uri)?.panels.size) {
+              await vscode.commands.executeCommand('vscode.openWith', previousCustom.uri, VIEW_TYPE, viewColumn)
+            } else if (previous instanceof vscode.TabInputText && !isSameDocUri(previous.uri, doc.uri)) {
+              await vscode.window.showTextDocument(previous.uri, { viewColumn, preserveFocus: false })
+            }
+          }
+        } catch {
+          // 原标签恢复失败不回滚已完成的历史。
+        }
+      }
+      return result
+    } finally {
+      try {
+        // F1：1.82.3 编程关闭脏标签可能静默丢弃未保存修改。
+        // 活动态不明时也不关闭；后台收口不改变用户当前焦点。
+        const tab = tempTab
+        if (tab && !doc.isDirty &&
+            (vscode.window.tabGroups.activeTabGroup.activeTab !== tab || ownsRoute()) &&
+            vscode.window.tabGroups.all.some((group) => group.tabs.includes(tab))) {
+          await vscode.window.tabGroups.close(tab, true)
+        }
+      } catch {
+        // 标签已离场或宿主拒绝关闭，不覆盖历史结果。
+      } finally {
+        releasePrevious?.()
+        releaseOrigin?.()
+      }
+    }
+  }
 
   const historyViaTempActivation = async (
-    bDoc: vscode.TextDocument,
+    doc: vscode.TextDocument,
+    originUri: vscode.Uri,
     op: 'undo' | 'redo',
   ): Promise<boolean> => {
     try {
-      const { activeTab, viewColumn } = vscode.window.tabGroups.activeTabGroup
-      const previous = activeTab?.input
-      const previousWasVsidian = previous instanceof vscode.TabInputCustom && previous.viewType === VIEW_TYPE
-      // 打开前快照 B 的既有文本标签：收口只关本次激活新增的差集——
-      // 1.82.3 实测 Tab.isPreview 对 showTextDocument({preview:true}) 不可靠
-      // （恒 false），按差分关标签既收掉临时标签，也不动用户已开的 B 标签
-      const tabsBefore = new Set(
-        vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) =>
-          t.input instanceof vscode.TabInputText &&
-          t.input.uri.toString() === bDoc.uri.toString()))
-      await vscode.window.showTextDocument(bDoc, { preview: true })
-      if (previousWasVsidian) {
-        await new Promise((r) => setTimeout(r, WEBVIEW_BLUR_POLL_SETTLE_MS))
-      }
-      const executed = await vscode.commands
-        .executeCommand(op)
-        .then(() => true, () => false)
-      // 正常情况回到触发历史的来源。若排队期间已切到 C，则回到 C；
-      // 不重新显示 A，否则已完成历史且仍在后台的 A 无法补休眠。
-      try {
-        if (previous instanceof vscode.TabInputCustom && previous.viewType === VIEW_TYPE &&
-            findEntry(previous.uri)?.panels.size) {
-          await vscode.commands.executeCommand('vscode.openWith', previous.uri, VIEW_TYPE, viewColumn)
-        } else if (previous instanceof vscode.TabInputText && !isSameDocUri(previous.uri, bDoc.uri)) {
-          await vscode.window.showTextDocument(previous.uri, { viewColumn, preserveFocus: false })
-        }
-      } catch {
-        // 原标签恢复失败不回滚 B 的历史。
-      }
-      // F1 修复（V01 实测）：撤销/重做后 B 仍 dirty（撤回未到保存点、或重做
-      // 恢复了修改）时关闭临时标签会静默丢弃修改——脏态跳过收口
-      await closeTempTextTabsIfClean(bDoc, tabsBefore)
-      return executed
+      return await withNativeHistoryEditor(doc, async () =>
+        vscode.commands.executeCommand(op).then(() => true, () => false), { originUri, restore: 'previous' }) ?? false
     } catch {
       return false
     }
   }
 
-  /** T03（#352）组历史核心执行器：连续执行 steps 个原生 undo/redo 步骤，
-   *  每步执行前快照版本、执行后核对版本恰 +1（V01 F2「计划在执行时点计算」
-   *  与 F4「预期版本对位」的生产形态——不依赖文本全等对账）；命令失败或
-   *  版本失配即中止剩余步骤（V01 探针 runSteps 的生产迁移，核对口径收敛为
-   *  版本推进）。 */
+  /** T03（#352）：每步发原生命令前重验归属，之后核对目标版本恰 +1。 */
   const runHistoryStepsCore = async (
     doc: vscode.TextDocument,
     op: 'undo' | 'redo',
     steps: number,
-  ): Promise<{ executedSteps: number; aborted?: 'version-mismatch' }> => {
+    canExecuteStep: () => boolean,
+  ): Promise<HostHistoryGroupResult> => {
     let executed = 0
     for (let i = 0; i < steps; i++) {
+      if (!canExecuteStep()) return { executedSteps: executed, aborted: 'route-unavailable' }
       const beforeVersion = doc.version
       const ran = await vscode.commands.executeCommand(op).then(() => true, () => false)
-      if (!ran) {
-        break
-      }
-      // 等待该步回流落定（版本恰 +1；超时视为失配——栈空/命令无效果）
-      const settled = await waitForDocVersion(doc, beforeVersion + 1, 4000)
-      if (!settled) {
+      if (!ran) break
+      if (!await waitForDocVersion(doc, beforeVersion + 1, 4000)) {
         return { executedSteps: executed, aborted: 'version-mismatch' }
       }
       executed += 1
@@ -1520,39 +1563,18 @@ export function createTextEditorProvider(
     return { executedSteps: executed }
   }
 
-  /** T03（#352）引用 B 的组历史路由（窄适配点）：一次临时激活执行整组、
-   *  结束后才恢复来源 A（票面口径），叠加 F1 的脏态收口禁丢边界。失败不
-   *  回滚 B（与既有单步路由同语义）。 */
   const historyGroupViaTempActivation = async (
-    bDoc: vscode.TextDocument,
+    doc: vscode.TextDocument,
     originUri: vscode.Uri,
     op: 'undo' | 'redo',
     steps: number,
-  ): Promise<{ executedSteps: number; aborted?: 'version-mismatch' }> => {
+  ): Promise<HostHistoryGroupResult> => {
     try {
-      const previous = vscode.window.tabGroups.activeTabGroup.activeTab?.input
-      const previousWasVsidian = previous instanceof vscode.TabInputCustom && previous.viewType === VIEW_TYPE
-      const tabsBefore = new Set(
-        vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) =>
-          t.input instanceof vscode.TabInputText &&
-          t.input.uri.toString() === bDoc.uri.toString()))
-      await vscode.window.showTextDocument(bDoc, { preview: true })
-      if (previousWasVsidian) {
-        await new Promise((r) => setTimeout(r, WEBVIEW_BLUR_POLL_SETTLE_MS))
-      }
-      const result = await runHistoryStepsCore(bDoc, op, steps)
-      if (sessions.get(originUri.toString())?.panels.size) {
-        try {
-          await vscode.commands.executeCommand('vscode.openWith', originUri, VIEW_TYPE)
-        } catch {
-          // 来源面板关闭竞态：保留当前激活态
-        }
-      }
-      // F1：整组完成后 B 仍 dirty 时保留临时标签（收口禁丢）
-      await closeTempTextTabsIfClean(bDoc, tabsBefore)
-      return result
+      return await withNativeHistoryEditor(doc, (ownsRoute) =>
+        runHistoryStepsCore(doc, op, steps, ownsRoute), { originUri, restore: 'origin' }) ??
+        { executedSteps: 0, aborted: 'route-unavailable' }
     } catch {
-      return { executedSteps: 0 }
+      return { executedSteps: 0, aborted: 'route-unavailable' }
     }
   }
 
@@ -2455,7 +2477,7 @@ export function createTextEditorProvider(
         if (origin === undefined || refPorts.byTarget(doc.uri.fsPath).length === 0) {
           return false
         }
-        return historyViaTempActivation(doc, 'undo')
+        return historyViaTempActivation(doc, vscode.Uri.parse(origin.docUri), 'undo')
       },
       redo: async (origin?: { docUri: string }) => {
         if (isActiveTabCustomEditorOf(vscode.window.tabGroups.activeTabGroup.activeTab, VIEW_TYPE, doc.uri.toString())) {
@@ -2464,7 +2486,7 @@ export function createTextEditorProvider(
         if (origin === undefined || refPorts.byTarget(doc.uri.fsPath).length === 0) {
           return false
         }
-        return historyViaTempActivation(doc, 'redo')
+        return historyViaTempActivation(doc, vscode.Uri.parse(origin.docUri), 'redo')
       },
       // T03（#352）组历史入口（窄适配点）：活动 custom editor 场景直接整组
       // 执行（每步版本核对）；引用 B 场景走组临时激活路由（一次激活执行
@@ -2472,7 +2494,8 @@ export function createTextEditorProvider(
       // （不撤销其他文档、不降级语义）
       undoGroup: async (steps: number, origin?: { docUri: string }) => {
         if (isActiveTabCustomEditorOf(vscode.window.tabGroups.activeTabGroup.activeTab, VIEW_TYPE, doc.uri.toString())) {
-          return runHistoryStepsCore(doc, 'undo', steps)
+          return runHistoryStepsCore(doc, 'undo', steps, () =>
+            isActiveTabCustomEditorOf(vscode.window.tabGroups.activeTabGroup.activeTab, VIEW_TYPE, doc.uri.toString()))
         }
         if (origin === undefined || refPorts.byTarget(doc.uri.fsPath).length === 0) {
           return { executedSteps: 0, aborted: 'route-unavailable' as const }
@@ -2481,7 +2504,8 @@ export function createTextEditorProvider(
       },
       redoGroup: async (steps: number, origin?: { docUri: string }) => {
         if (isActiveTabCustomEditorOf(vscode.window.tabGroups.activeTabGroup.activeTab, VIEW_TYPE, doc.uri.toString())) {
-          return runHistoryStepsCore(doc, 'redo', steps)
+          return runHistoryStepsCore(doc, 'redo', steps, () =>
+            isActiveTabCustomEditorOf(vscode.window.tabGroups.activeTabGroup.activeTab, VIEW_TYPE, doc.uri.toString()))
         }
         if (origin === undefined || refPorts.byTarget(doc.uri.fsPath).length === 0) {
           return { executedSteps: 0, aborted: 'route-unavailable' as const }

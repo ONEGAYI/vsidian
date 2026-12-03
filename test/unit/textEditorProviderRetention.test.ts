@@ -275,15 +275,20 @@ beforeEach(() => {
   io.openPdf.mockReset()
   io.showTextDocument.mockReset()
   io.closeTab.mockReset().mockResolvedValue(true)
+  Object.assign(vscode.window, { activeTextEditor: undefined })
   Object.assign(vscode.window.tabGroups, { all: [] })
   Object.assign(vscode.window.tabGroups.activeTabGroup, { activeTab: undefined, viewColumn: undefined, tabs: [] })
   io.openDocument.mockReset().mockImplementation(async (uri: vscode.Uri) => findRegisteredDocument(uri))
 })
 
 afterEach(async () => {
-  await provider?.dispose()
-  vi.unstubAllEnvs()
-  vi.restoreAllMocks()
+  try {
+    await provider?.dispose()
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  }
 })
 
 describe('编辑器保活的代次边界', () => {
@@ -2992,7 +2997,7 @@ describe('编辑器保活的代次边界', () => {
       const cTab = { input: new vscode.TabInputText(c.uri), isPinned: true, isPreview: false }
       const bTab = { input: new vscode.TabInputText(b.uri) }
       const tabs: Array<{ input: vscode.TabInputText }> = native ? [cTab] : []
-      Object.assign(activeTabGroup, { tabs })
+      Object.assign(activeTabGroup, { tabs, viewColumn: 1 })
       Object.assign(vscode.window.tabGroups, { all: [activeTabGroup] })
       const apply = vscode.workspace.applyEdit
       vi.spyOn(vscode.workspace, 'applyEdit').mockImplementationOnce(async (edit) => {
@@ -3004,6 +3009,9 @@ describe('编辑器保活的代次边界', () => {
         if (doc === b) {
           tabs.push(bTab)
           Object.assign(activeTabGroup, { activeTab: bTab })
+          const editor = { document: b, viewColumn: activeTabGroup.viewColumn }
+          Object.assign(vscode.window, { activeTextEditor: editor })
+          return editor
         } else if (doc === c.uri) {
           Object.assign(activeTabGroup, { activeTab: cTab, viewColumn: options.viewColumn })
         }
@@ -3029,8 +3037,8 @@ describe('编辑器保活的代次边界', () => {
       if (native) {
         Object.assign(activeTabGroup, { activeTab: cTab, viewColumn: cColumn })
       } else {
-        open(c)
-        setActiveTab(c)
+        open(c).panel.viewColumn = 1
+        setActiveTab(c, 1)
       }
       page.show(false)
       link.flushToPage()
@@ -3469,4 +3477,238 @@ describe('编辑器保活的代次边界', () => {
     expect(parent.save).not.toHaveBeenCalled()
     expect(embedded.save).not.toHaveBeenCalled()
   })
+
+  it.each(['undo', 'redo'] as const)(
+    'vsidianPR738-004：嵌入单步 %s 等待失焦期切到 C 时取消命令且不抢回焦点，稳定停在 B 时正常执行',
+    async (op) => {
+      vi.useFakeTimers()
+      const a = document('ref-a', '![[ref-b]]\n')
+      const b = document('ref-b', 'B-now\n')
+      const c = document('other-c', 'C-now\n')
+      io.documents.push(a, b, c)
+      vi.spyOn(DocumentSession.prototype, 'hasHoverSourcePin').mockReturnValue(true)
+      const open = fixture()
+      const page = open(a)
+      const ref = { panelSessionId: page.sessionId, panelDocUri: a.uri.toString(), fsPath: b.uri.fsPath }
+      page.send({ kind: 'refEdit.bind', ...ref, occurrence: 'occ-hist', reqId: 1 })
+      await vi.waitFor(() => expect(page.sent.some((m) => m.kind === 'refEdit.push' && m.message.kind === 'init')).toBe(true))
+      const pushed = page.sent.find((m) => m.kind === 'refEdit.push' && m.message.kind === 'init')!
+      if (pushed.kind !== 'refEdit.push') throw new Error('缺少 init')
+
+      const aTab = { input: new vscode.TabInputCustom(a.uri, 'onegayi.vsidian.editor') }
+      const bTab = { input: new vscode.TabInputText(b.uri) }
+      const cTab = { input: new vscode.TabInputText(c.uri) }
+      const otherBTab = { input: new vscode.TabInputText(b.uri) }
+      const tabs: Array<{ input: vscode.TabInputCustom | vscode.TabInputText }> = [aTab, cTab]
+      const { activeTabGroup } = vscode.window.tabGroups
+      const bEditor = { document: b, viewColumn: 1 }
+      const cEditor = { document: c, viewColumn: 1 }
+      page.panel.viewColumn = 1
+      Object.assign(activeTabGroup, { tabs, activeTab: aTab, viewColumn: 1 })
+      Object.assign(vscode.window.tabGroups, { all: [activeTabGroup] })
+      io.showTextDocument.mockImplementation(async (doc: vscode.TextDocument) => {
+        if (doc === b) {
+          if (!tabs.includes(bTab)) tabs.push(bTab)
+          Object.assign(activeTabGroup, { activeTab: bTab })
+          Object.assign(vscode.window, { activeTextEditor: bEditor })
+          page.show(false)
+          return bEditor
+        }
+      })
+      io.closeTab.mockImplementation(async (tab: typeof bTab) => {
+        if (tab === bTab) tabs.splice(tabs.indexOf(bTab), 1)
+        return true
+      })
+      const executedOn: string[] = []
+      io.execute.mockImplementation(async (command: string, uri?: vscode.Uri) => {
+        if (command === op) {
+          const cur = activeTabGroup.activeTab?.input
+          const targetUri = cur instanceof vscode.TabInputText ? cur.uri.toString() : 'other'
+          executedOn.push(targetUri)
+          if (targetUri === c.uri.toString()) applyDocChange(c, { rangeOffset: 0, rangeLength: 5, text: 'C-bad' })
+          if (targetUri === b.uri.toString()) {
+            // 一笔 B 原生历史可以合法地同时撤回/重做另一个资源。
+            applyDocChange(b, { rangeOffset: 0, rangeLength: 5, text: `B-${op}` })
+            applyDocChange(a, { rangeOffset: a.getText().length, rangeLength: 0, text: '原子\n' })
+          }
+        } else if (command === 'vscode.openWith' && uri?.toString() === a.uri.toString()) {
+          Object.assign(activeTabGroup, { activeTab: aTab })
+          Object.assign(vscode.window, { activeTextEditor: undefined })
+          page.show(true)
+        }
+      })
+      const request = () => page.send({ kind: 'refEdit.message', ...ref, portId: pushed.portId,
+        message: { kind: 'history.request', op } })
+
+      // 1) 负向：等待失焦期间（40ms）用户切到 C → 不执行全局 undo/redo、C 与 B 均不变、焦点停留在 C 不被抢回
+      request()
+      await vi.advanceTimersByTimeAsync(40)
+      expect(activeTabGroup.activeTab).toBe(bTab)
+      Object.assign(activeTabGroup, { activeTab: cTab })
+      Object.assign(vscode.window, { activeTextEditor: cEditor })
+      // 等待期间新增的 B 副本不属于本次激活，不能因同 URI 被扫掉。
+      Object.assign(vscode.window.tabGroups, { all: [activeTabGroup, { viewColumn: 2, tabs: [otherBTab] }] })
+      await vi.advanceTimersByTimeAsync(400)
+      expect(executedOn).toEqual([])
+      expect(c.getText()).toBe('C-now\n')
+      expect(b.getText()).toBe('B-now\n')
+      expect(activeTabGroup.activeTab).toBe(cTab)
+      expect(io.execute).not.toHaveBeenCalledWith('vscode.openWith', a.uri, 'onegayi.vsidian.editor', 1)
+      expect(io.execute).not.toHaveBeenCalledWith('workbench.action.closeActiveEditor')
+      expect(io.closeTab.mock.calls).toEqual([[bTab, true]])
+
+      // 活动 tab 与活动文本编辑器可能分开同步，不能从其一推断另一个的归属。
+      for (const activeTextEditor of [undefined, { document: b, viewColumn: 2 }]) {
+        Object.assign(activeTabGroup, { activeTab: aTab })
+        page.show(true)
+        request()
+        await vi.advanceTimersByTimeAsync(40)
+        Object.assign(vscode.window, { activeTextEditor })
+        await vi.advanceTimersByTimeAsync(400)
+        expect(executedOn).toEqual([])
+        expect(activeTabGroup.activeTab).toBe(bTab)
+        expect(io.closeTab.mock.calls).toEqual([[bTab, true]]) // 不关闭归属不明的活动 B
+      }
+
+      // 2) 正向对照：回到 A 且 B 稳定停在前台 → 正常路由到 B 并回到 A
+      Object.assign(activeTabGroup, { activeTab: aTab })
+      page.show(true)
+      request()
+      await vi.advanceTimersByTimeAsync(400)
+      expect(executedOn).toEqual([b.uri.toString()])
+      expect(b.getText()).toBe(`B-${op}\n`)
+      expect(a.getText()).toBe('![[ref-b]]\n原子\n')
+      expect(c.getText()).toBe('C-now\n')
+      expect(activeTabGroup.activeTab).toBe(aTab)
+    },
+  )
+
+  it.each(['undo', 'redo'] as const)(
+    'vsidianPR738-004：嵌入组历史 %s 等待期/步间切 C 立即中止不误改不抢焦点，正常执行时保护 A 不休眠',
+    async (op) => {
+      vi.useFakeTimers()
+      const a = document('grp-a', '![[grp-b]]\n')
+      const b = document('grp-b', 'B2\n')
+      const c = document('grp-c', 'C0\n')
+      const d = document('grp-unready')
+      io.documents.push(a, b, c, d)
+      vi.spyOn(DocumentSession.prototype, 'hasHoverSourcePin').mockReturnValue(true)
+      const open = fixture()
+      const page = open(a)
+      const ref = { panelSessionId: page.sessionId, panelDocUri: a.uri.toString(), fsPath: b.uri.fsPath }
+      page.send({ kind: 'refEdit.bind', ...ref, occurrence: 'occ-grp', reqId: 1 })
+      await vi.waitFor(() => expect(page.sent.some((m) => m.kind === 'refEdit.push' && m.message.kind === 'init')).toBe(true))
+
+      const aTab = { input: new vscode.TabInputCustom(a.uri, 'onegayi.vsidian.editor') }
+      const bTab = { input: new vscode.TabInputText(b.uri) }
+      const cTab = { input: new vscode.TabInputText(c.uri) }
+      const bEditor = { document: b, viewColumn: 1 }
+      const cEditor = { document: c, viewColumn: 1 }
+      page.panel.viewColumn = 1
+      const tabs: Array<{ input: vscode.TabInputCustom | vscode.TabInputText }> = [aTab, cTab]
+      const { activeTabGroup } = vscode.window.tabGroups
+      Object.assign(activeTabGroup, { tabs, activeTab: aTab, viewColumn: 1 })
+      Object.assign(vscode.window.tabGroups, { all: [activeTabGroup] })
+      let previousPage: ReturnType<typeof fakePanel> | undefined
+      io.showTextDocument.mockImplementation(async (doc: vscode.TextDocument) => {
+        if (doc === b) {
+          if (!tabs.includes(bTab)) tabs.push(bTab)
+          Object.assign(activeTabGroup, { activeTab: bTab })
+          Object.assign(vscode.window, { activeTextEditor: bEditor })
+          page.show(false)
+          // 若 A 未受组历史宿主保护，默认关闭保活会在隐藏时发探针并休眠释放 refPorts
+          page.ack()
+          previousPage?.show(false)
+          previousPage?.ack()
+          return bEditor
+        }
+      })
+      let switchAfterFirstStep = false
+      const executedOn: string[] = []
+      io.execute.mockImplementation(async (command: string, uri?: vscode.Uri) => {
+        if (command === op) {
+          const cur = activeTabGroup.activeTab?.input
+          const targetUri = cur instanceof vscode.TabInputText ? cur.uri.toString() : 'other'
+          executedOn.push(targetUri)
+          if (targetUri === c.uri.toString()) {
+            applyDocChange(c, { rangeOffset: 0, rangeLength: 2, text: 'CX' })
+          } else if (targetUri === b.uri.toString()) {
+            applyDocChange(b, { rangeOffset: 0, rangeLength: 0, text: `${op[0]}:` })
+            if (switchAfterFirstStep) {
+              switchAfterFirstStep = false
+              Object.assign(activeTabGroup, { activeTab: cTab })
+              Object.assign(vscode.window, { activeTextEditor: cEditor })
+            }
+          }
+        } else if (command === 'vscode.openWith' && uri?.toString() === a.uri.toString()) {
+          Object.assign(activeTabGroup, { activeTab: aTab })
+          Object.assign(vscode.window, { activeTextEditor: undefined })
+          page.show(true)
+        }
+      })
+      const runGroup = io.commands.get('onegayi.vsidian._test.addonHistory.t03GroupHistory')!
+
+      // 1) 等待失焦期间切到 C → 中止（0 步、route-unavailable）、不改 C、不抢焦点、A 全程受保护未休眠
+      const pWaitCut = runGroup(b.uri.toString(), op, 2, a.uri.toString()) as Promise<{ executedSteps: number; aborted?: string }>
+      await vi.advanceTimersByTimeAsync(40)
+      expect(stat(a)?.state).toBe('retained')
+      expect(page.probe()).toBeUndefined()
+      Object.assign(activeTabGroup, { activeTab: cTab })
+      Object.assign(vscode.window, { activeTextEditor: cEditor })
+      await vi.advanceTimersByTimeAsync(400)
+      expect(await pWaitCut).toEqual({ executedSteps: 0, aborted: 'route-unavailable' })
+      expect(executedOn).toEqual([])
+      expect(c.getText()).toBe('C0\n')
+      expect(activeTabGroup.activeTab).toBe(cTab)
+      expect(io.execute).not.toHaveBeenCalledWith('workbench.action.closeActiveEditor')
+
+      // 2) 回到 A，第 1 步落定后切到 C → 第 2 步开始前检出失配中止，不改 C、不抢回焦点
+      Object.assign(activeTabGroup, { activeTab: aTab })
+      page.show(true)
+      switchAfterFirstStep = true
+      const pMidCut = runGroup(b.uri.toString(), op, 2, a.uri.toString()) as Promise<{ executedSteps: number; aborted?: string }>
+      await vi.advanceTimersByTimeAsync(500)
+      expect(await pMidCut).toEqual({ executedSteps: 1, aborted: 'route-unavailable' })
+      expect(executedOn).toEqual([b.uri.toString()])
+      expect(c.getText()).toBe('C0\n')
+      expect(activeTabGroup.activeTab).toBe(cTab)
+
+      // 3) 正向对照：回到 A 且 B 稳定在前台 → 保护 A 不休眠、两步全成、回到 A 后端口仍在
+      Object.assign(activeTabGroup, { activeTab: aTab })
+      page.show(true)
+      executedOn.length = 0
+      const pOk = runGroup(b.uri.toString(), op, 2, a.uri.toString()) as Promise<{ executedSteps: number; aborted?: string }>
+      await vi.advanceTimersByTimeAsync(500)
+      expect(await pOk).toEqual({ executedSteps: 2 })
+      expect(executedOn).toEqual([b.uri.toString(), b.uri.toString()])
+      expect(activeTabGroup.activeTab).toBe(aTab)
+      expect(stat(a)?.state).toBe('visible')
+      const portStats = io.commands.get('onegayi.vsidian._test.refPortStats')!() as { size: number }
+      expect(portStats.size).toBe(1)
+
+      // 来自 A 的排队操作若遇到尚未 ready 的活动面板 D，不应主动将其隐藏。
+      previousPage = open(d, false)
+      previousPage.panel.viewColumn = 1
+      setActiveTab(d, 1)
+      const dTab = activeTabGroup.activeTab
+      io.showTextDocument.mockClear()
+      const cold = runGroup(b.uri.toString(), op, 2, a.uri.toString())
+      await vi.advanceTimersByTimeAsync(500)
+      expect(await cold).toEqual({ executedSteps: 0, aborted: 'route-unavailable' })
+      expect(io.showTextDocument).not.toHaveBeenCalled()
+      expect(activeTabGroup.activeTab).toBe(dTab)
+
+      // D 就绪后允许正常切换；实际隐藏的 D 和持有 B 端口的 A 都受保护。
+      previousPage.ready()
+      const distinct = runGroup(b.uri.toString(), op, 2, a.uri.toString())
+      await vi.advanceTimersByTimeAsync(40)
+      expect(stat(a)?.state).toBe('retained')
+      expect(stat(d)?.state).toBe('retained')
+      expect(previousPage.probe()).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(await distinct).toEqual({ executedSteps: 2 })
+      expect(activeTabGroup.activeTab).toBe(aTab)
+      expect(previousPage.probe()).toBeDefined() // D 留在后台，路由结束后恢复预算判断
+    },
+  )
 })
