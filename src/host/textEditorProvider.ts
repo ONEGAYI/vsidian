@@ -12,6 +12,7 @@ import * as path from 'node:path'
 import { DocumentSession, type AuthorizedHoverRead, type FilePreviewOrigin, type HostDocumentPort, type PanelPort, type SessionNotice } from './documentSession'
 import { AddonHistoryCoordinator, type AddonHistorySnapshotData } from './addonHistoryCoordinator'
 import { isRefEditClientMessage, RefEditPortRegistry, wrapRefEditPush, type RefEditBinding } from './refEditPorts'
+import { estimatePanelRetentionBytes, PanelRetentionBudget, retentionBudgetFromSettings, type RetentionBudgetConfig } from './panelRetentionBudget'
 import { AddonHistoryProbeHub } from './addonHistoryProbe'
 import { WebLinkMetaService } from './webLinkMetaService'
 import { resolveProxyConfig, type ProxyDecision } from './proxyAgent'
@@ -22,6 +23,7 @@ import {
   LINK_INSERT_PATH_TYPE_DEFAULT,
   LINK_INSERT_PATH_TYPE_KEY,
   type HoverExternalShapeMode,
+  type SettingsPayload,
 } from '../shared/settings'
 import {
   appendImageVersionStamp,
@@ -68,6 +70,8 @@ import { FORMAT_OPERATIONS } from '../shared/formatOperations'
 import { KEYBINDING_OPERATIONS, UI_OPERATIONS } from '../shared/keybindings'
 import {
   isWebviewToHost,
+  isAsyncPageWriteRequest,
+  isAsyncPageWriteReply,
   type DiagramExportPayload,
   type HostToWebview,
   type ImageExportPayload,
@@ -292,6 +296,79 @@ interface SessionEntry {
   flushHistorySnapshot?: () => void
 }
 
+let nextEditorPageId = 0
+
+interface PanelRetentionHandle {
+  docUri: string
+  sessionId: string
+  document: vscode.TextDocument
+  webviewPanel: vscode.WebviewPanel
+  entry: SessionEntry
+  docNavRequests: Map<number, AbortController>
+  cancelDocNavRequests(): void
+  unloadSidebarPage(): void
+  /** 每次启动独立；休眠空壳不接收或发出旧页面请求。 */
+  pageToken: symbol | undefined
+  /** 换壳时更新 HTML 身份，同一 HTML 内的重载则由 ready 锁定启动身份。 */
+  htmlPageId?: string
+  activeBootId?: string
+  retiredBootIds: Set<string>
+  pageReady: boolean
+  asyncPageWrites: Set<symbol>
+  estimateDirty: boolean
+  hibernateProbe?: HibernateProbe
+  /** 已退出当前握手、但原页可能仍冻结或立有输入屏障的探针；只在本次启动内有效。 */
+  staleFrozenCancels: Map<number, StaleFrozenCancel>
+  staleCancelTimer?: ReturnType<typeof setTimeout>
+  hibernateRetry?: { id: number; timer: ReturnType<typeof setTimeout> }
+  hibernateFailures: number
+}
+
+type StaleFrozenCancel = {
+  pageToken: symbol
+  attempts: number
+  frozen: boolean
+  hasPendingInput?: boolean
+  blockReprobe?: boolean
+  retryRound?: symbol
+  nextAt?: number
+}
+
+type ActiveHibernateProbe = {
+  id: number
+  state: 'pending' | 'committing'
+  timer: ReturnType<typeof setTimeout>
+  delivered?: boolean
+  finishManual?: (hibernated: boolean) => void
+}
+type CancellingHibernateProbe = {
+  id: number
+  state: 'cancelling'
+  pageToken: symbol
+  waitForIdle: boolean
+  commitAcknowledged: boolean
+  cancelDelivered: boolean
+  attempts: number
+  resolvedDeliveries: number
+  timedOut: boolean
+  pendingRecovery?: boolean
+  timer?: ReturnType<typeof setTimeout>
+}
+type HibernateProbe =
+  | ActiveHibernateProbe
+  | CancellingHibernateProbe
+  | { id: number; state: 'busy' }
+  | { id: number; state: 'approved' }
+
+const isActiveHibernateProbe = (probe: HibernateProbe | undefined): probe is ActiveHibernateProbe =>
+  probe?.state === 'pending' || probe?.state === 'committing'
+const HIBERNATE_CANCEL_MAX_ATTEMPTS = 3
+const HIBERNATE_CANCEL_ACK_TIMEOUT_MS = 200
+const HIBERNATE_CANCEL_RETRY_MS = 25
+const STALE_HIBERNATE_CANCEL_MAX_ATTEMPTS = 8
+
+type SendPageReply = (message: HostToWebview) => void
+
 /** 文档的资源根（#10）：图片 webview 资源许可面 = 工作区文件夹根
  *  （无工作区时为文档所在目录）——与链接/图片路径不得越过工作区边界的
  *  白名单口径一致 */
@@ -451,6 +528,8 @@ export function createTextEditorProvider(
   capturePdfBatchDoc(fsPath: string): Promise<PdfBatchDocCaptureOutcome>
 } {
   const sessions = new Map<string, SessionEntry>()
+  const panelRetentionHandles = new Map<string, PanelRetentionHandle>()
+  const exportProtectedPanels = new Map<string, number>()
   const workspaceFiles = new WorkspaceFilesSidebar(context.workspaceState, context.extension.extensionKind)
   context.subscriptions.push(workspaceFiles, workspaceFiles.registerMediaResources())
   const trackNativeDiff = createNativeDiffFallback(context)
@@ -477,6 +556,8 @@ export function createTextEditorProvider(
       }
       for (const entry of sessions.values()) {
         for (const [sessionId, panel] of entry.panels) {
+          const panelKey = panelStateKey(entry.doc.uri.toString(), sessionId)
+          if (panelRetentionHandles.get(panelKey)?.pageToken === undefined) continue
           if (rootsExpanded) {
             try {
               panel.webview.options = {
@@ -495,7 +576,7 @@ export function createTextEditorProvider(
               // 的装载器已随 webview 消亡，指令对账不再需要
             }
           }
-          addons.pushDirectives(panelStateKey(entry.doc.uri.toString(), sessionId), panel.webview)
+          addons.pushDirectives(panelKey, panel.webview)
         }
       }
     }
@@ -568,6 +649,564 @@ export function createTextEditorProvider(
   // 同一会话——「宿主每个 B 只有一个权威 DocumentSession」），虚拟面板的
   // send 把编辑通道事件包成 refEdit.push 回来源面板（白名单见 refEditPorts）。
   const refPorts = new RefEditPortRegistry()
+  let retentionBudgetOverride: Partial<RetentionBudgetConfig> | null = null
+  const effectiveRetentionConfig = (values: SettingsPayload | undefined = settings?.service.getSnapshot()): RetentionBudgetConfig => {
+    const config = retentionBudgetFromSettings(values)
+    return {
+      enabled: retentionBudgetOverride?.enabled ?? config.enabled,
+      ttlMs: retentionBudgetOverride?.ttlMs ?? config.ttlMs,
+      maxRetainedPanels: retentionBudgetOverride?.maxRetainedPanels ?? config.maxRetainedPanels,
+      maxRetainedBytes: retentionBudgetOverride?.maxRetainedBytes ?? config.maxRetainedBytes,
+    }
+  }
+  const estimatePanelBytes = ({ document, docUri, sessionId }: PanelRetentionHandle,
+    docBytes = Buffer.byteLength(document.getText(), 'utf8')): number =>
+    estimatePanelRetentionBytes(docBytes, refPorts.panelBindingCount(sessionId, docUri))
+  let nextHibernateProbeId = 0
+  let hibernateAckGate: { docUri: string; deliver?: () => void } | undefined
+  const sendHibernateControl = (ctx: PanelRetentionHandle, message: HostToWebview,
+    onDelivery?: (delivered: boolean) => void): void => {
+    const failed = () => onDelivery?.(false)
+    try {
+      void ctx.webviewPanel.webview.postMessage(message).then(onDelivery, failed)
+    } catch {
+      if (onDelivery) queueMicrotask(failed)
+    }
+  }
+  const rescheduleStaleCancels = (ctx: PanelRetentionHandle, panelKey: string): void => {
+    clearTimeout(ctx.staleCancelTimer)
+    ctx.staleCancelTimer = undefined
+    if (ctx.pageToken === undefined || panelRetentionHandles.get(panelKey) !== ctx) return
+    let earliest: number | undefined
+    for (const stale of ctx.staleFrozenCancels.values()) {
+      if (stale.pageToken === ctx.pageToken && stale.nextAt !== undefined &&
+        (earliest === undefined || stale.nextAt < earliest)) {
+        earliest = stale.nextAt
+      }
+    }
+    if (earliest === undefined) return
+    ctx.staleCancelTimer = setTimeout(() => flushStaleCancels(ctx, panelKey), Math.max(0, earliest - Date.now()))
+  }
+  const sendStaleCancelAttempt = (ctx: PanelRetentionHandle, panelKey: string, probeId: number,
+    stale: StaleFrozenCancel, reschedule = true): void => {
+    const round = stale.retryRound
+    const isCurrent = () => ctx.pageToken === stale.pageToken && panelRetentionHandles.get(panelKey) === ctx &&
+      ctx.staleFrozenCancels.get(probeId) === stale && stale.retryRound === round
+    if (!isCurrent()) return
+    const attempt = ++stale.attempts
+    const sentAt = Date.now()
+    // 独立于投递 Promise 结算先挂 200ms 兜底，避免未决 postMessage 停住后续有界续试。
+    stale.nextAt = attempt < STALE_HIBERNATE_CANCEL_MAX_ATTEMPTS ? sentAt + HIBERNATE_CANCEL_ACK_TIMEOUT_MS : undefined
+    if (reschedule) rescheduleStaleCancels(ctx, panelKey)
+    sendHibernateControl(ctx, { kind: 'panel.hibernate.cancel', probeId }, (delivered) => {
+      if (!delivered && attempt < STALE_HIBERNATE_CANCEL_MAX_ATTEMPTS && isCurrent() && stale.attempts === attempt) {
+        stale.nextAt = sentAt + HIBERNATE_CANCEL_RETRY_MS * 2 ** (attempt - 1)
+        rescheduleStaleCancels(ctx, panelKey)
+      }
+    })
+  }
+  const flushStaleCancels = (ctx: PanelRetentionHandle, panelKey: string): void => {
+    ctx.staleCancelTimer = undefined
+    if (ctx.pageToken === undefined || panelRetentionHandles.get(panelKey) !== ctx) return
+    const now = Date.now()
+    const due: Array<[number, StaleFrozenCancel]> = []
+    for (const [probeId, stale] of ctx.staleFrozenCancels) {
+      if (stale.pageToken === ctx.pageToken && stale.nextAt !== undefined && stale.nextAt <= now) {
+        due.push([probeId, stale])
+      }
+    }
+    for (const [probeId, stale] of due) {
+      sendStaleCancelAttempt(ctx, panelKey, probeId, stale, false)
+    }
+    rescheduleStaleCancels(ctx, panelKey)
+  }
+  const scheduleStaleFrozenCancel = (ctx: PanelRetentionHandle, panelKey: string, probeId: number): void => {
+    const stale = ctx.staleFrozenCancels.get(probeId)
+    if (!stale || stale.attempts !== 0) return
+    stale.retryRound = Symbol()
+    stale.nextAt = undefined
+    sendStaleCancelAttempt(ctx, panelKey, probeId, stale)
+  }
+  const restartStaleFrozenCancel = (ctx: PanelRetentionHandle, panelKey: string, probeId: number): void => {
+    const stale = ctx.staleFrozenCancels.get(probeId)
+    if (!stale || stale.pageToken !== ctx.pageToken) return
+    stale.attempts = 0
+    scheduleStaleFrozenCancel(ctx, panelKey, probeId)
+  }
+  const clearStaleFrozenCancel = (ctx: PanelRetentionHandle, panelKey: string, probeId: number): boolean => {
+    const stale = ctx.staleFrozenCancels.get(probeId)
+    if (!stale || stale.pageToken !== ctx.pageToken) return false
+    ctx.staleFrozenCancels.delete(probeId)
+    rescheduleStaleCancels(ctx, panelKey)
+    return true
+  }
+  const retireSupersededPendingCancels = (ctx: PanelRetentionHandle, panelKey: string, newerProbeId: number): void => {
+    let removed = false
+    for (const [probeId, stale] of [...ctx.staleFrozenCancels]) {
+      if (probeId < newerProbeId && stale.pageToken === ctx.pageToken &&
+        !stale.frozen && !stale.hasPendingInput && !stale.blockReprobe && stale.nextAt === undefined) {
+        ctx.staleFrozenCancels.delete(probeId)
+        removed = true
+      }
+    }
+    if (removed) rescheduleStaleCancels(ctx, panelKey)
+  }
+  const isCurrentHibernateCancellation = (ctx: PanelRetentionHandle, probe: CancellingHibernateProbe): boolean =>
+    ctx.hibernateProbe === probe && ctx.pageToken === probe.pageToken
+  const sendHibernateCancel = (ctx: PanelRetentionHandle, probe: CancellingHibernateProbe, onReveal = false): void => {
+    if (!isCurrentHibernateCancellation(ctx, probe)) return
+    if (probe.attempts >= HIBERNATE_CANCEL_MAX_ATTEMPTS &&
+      (!onReveal || probe.cancelDelivered)) return
+    const attempt = ++probe.attempts
+    const isCurrentAttempt = () => isCurrentHibernateCancellation(ctx, probe) && probe.attempts === attempt
+    const advance = () => {
+      if (!isCurrentAttempt()) return
+      probe.timer = undefined
+      if (attempt < HIBERNATE_CANCEL_MAX_ATTEMPTS) {
+        sendHibernateCancel(ctx, probe)
+        return
+      }
+      probe.timedOut = true
+      recoverHibernateCancellation(ctx, probe)
+    }
+    const schedule = (delay: number) => {
+      clearTimeout(probe.timer)
+      probe.timer = setTimeout(advance, delay)
+    }
+    // 传输成功并不等于页面解冻，两种失败都消耗同一份重试额度。
+    // 宽限内因重显补发时计入投递确认并保留原时限；保护挂起期间补发则补挂宽限兜底。
+    if (!probe.timedOut) schedule(HIBERNATE_CANCEL_ACK_TIMEOUT_MS)
+    else ensureCancellationGraceTimer(ctx, panelStateKey(ctx.docUri, ctx.sessionId), probe)
+    sendHibernateControl(ctx, { kind: 'panel.hibernate.cancel', probeId: probe.id }, (delivered) => {
+      probe.resolvedDeliveries++
+      probe.cancelDelivered ||= delivered
+      if (probe.timedOut) {
+        recoverHibernateCancellation(ctx, probe)
+      } else if (!delivered && isCurrentAttempt()) {
+        schedule(HIBERNATE_CANCEL_RETRY_MS)
+      }
+    })
+  }
+  const beginHibernateCancellation = (ctx: PanelRetentionHandle, id: number, pageToken: symbol,
+    commitAcknowledged: boolean, waitForIdle = false): void => {
+    const probe: CancellingHibernateProbe = { id, state: 'cancelling', pageToken, waitForIdle, commitAcknowledged,
+      cancelDelivered: false, attempts: 0, resolvedDeliveries: 0, timedOut: false }
+    ctx.hibernateProbe = probe
+    sendHibernateCancel(ctx, probe)
+  }
+  const invalidateHibernateProbe = (ctx: PanelRetentionHandle, opts?: { waitForIdle?: boolean; notify?: boolean }): void => {
+    const probe = ctx.hibernateProbe
+    if (!probe) return
+    const pageToken = opts?.notify === false ? undefined : ctx.pageToken
+    if (probe.state === 'cancelling') {
+      if (pageToken !== undefined) {
+        probe.waitForIdle ||= opts?.waitForIdle === true
+        return
+      }
+      clearTimeout(probe.timer)
+    }
+    if (isActiveHibernateProbe(probe)) {
+      clearTimeout(probe.timer)
+      probe.finishManual?.(false)
+    }
+    if (pageToken !== undefined && (probe.state === 'committing' || probe.state === 'approved')) {
+      beginHibernateCancellation(ctx, probe.id, pageToken, probe.state === 'approved', opts?.waitForIdle)
+      return
+    }
+    ctx.hibernateProbe = opts?.waitForIdle ? { id: probe.id, state: 'busy' } : undefined
+    if (pageToken !== undefined && !ctx.staleFrozenCancels.has(probe.id)) {
+      if (probe.state === 'pending') {
+        // 可能已到达网页的 pending 探针也会建立输入屏障，纳入可确认的同页有界取消。
+        if (probe.delivered !== false) {
+          const panelKey = panelStateKey(ctx.docUri, ctx.sessionId)
+          if (probe.delivered === true) retireSupersededPendingCancels(ctx, panelKey, probe.id)
+          ctx.staleFrozenCancels.set(probe.id, { pageToken, attempts: 0, frozen: false, hasPendingInput: opts?.waitForIdle === true })
+          scheduleStaleFrozenCancel(ctx, panelKey, probe.id)
+        }
+      } else {
+        sendHibernateControl(ctx, { kind: 'panel.hibernate.cancel', probeId: probe.id })
+      }
+    }
+  }
+  const clearHibernateRetry = (ctx: PanelRetentionHandle): void => {
+    if (ctx.hibernateRetry) clearTimeout(ctx.hibernateRetry.timer)
+    ctx.hibernateRetry = undefined
+    ctx.hibernateFailures = 0
+  }
+  const failHibernateProbe = (ctx: PanelRetentionHandle, key: string, probe: ActiveHibernateProbe): void => {
+    if (ctx.hibernateProbe !== probe) return
+    invalidateHibernateProbe(ctx)
+    if (ctx.webviewPanel.visible) return
+    // 失联页不挡住后面的淘汰候选，也不在同一轮反复 post。
+    const delay = 1000 * 2 ** Math.min(ctx.hibernateFailures++, 3)
+    const retry = { id: probe.id, timer: setTimeout(() => {
+      ctx.hibernateRetry = undefined
+      retentionBudget.recheck(key)
+    }, delay) }
+    ctx.hibernateRetry = retry
+    retentionBudget.recheck(key)
+  }
+  const requestHibernateProbe = (ctx: PanelRetentionHandle, panelKey: string): 'pending' => {
+    const id = ++nextHibernateProbeId
+    const pageToken = ctx.pageToken
+    const failed = () => failHibernateProbe(ctx, panelKey, probe)
+    const probe: ActiveHibernateProbe = { id, state: 'pending', timer: setTimeout(failed, 5000) }
+    ctx.hibernateProbe = probe
+    // postMessage 只确认传输，真正的准入由当前页面回执决定。
+    sendHibernateControl(ctx, { kind: 'panel.hibernate.probe', probeId: id }, (delivered) => {
+      probe.delivered = delivered
+      if (delivered) {
+        if (ctx.pageToken === pageToken && panelRetentionHandles.get(panelKey) === ctx) {
+          retireSupersededPendingCancels(ctx, panelKey, id)
+        }
+        return
+      }
+      if (probe.state !== 'pending') return
+      if (ctx.hibernateProbe === probe) failed()
+      else if (ctx.pageToken === pageToken && panelRetentionHandles.get(panelKey) === ctx) {
+        clearStaleFrozenCancel(ctx, panelKey, id)
+      }
+    })
+    return 'pending'
+  }
+  const retireBlockOwner = (entry: SessionEntry, owner: symbol | string): Promise<void> => {
+    const settled = entry.session.whenEditsSettled()
+    return blockIdCoordinator.retireOwner(entry.doc.uri.toString(), owner, async () => {
+      await settled
+      // 关闭时会话可能已从表中摘除，仍读这个权威 TextDocument。
+      return new NewlineCoordinator().toLfText(entry.doc.getText())
+    })
+  }
+  const retirePanelPage = (ctx: PanelRetentionHandle): void => {
+    const token = ctx.pageToken
+    ctx.pageToken = undefined
+    ctx.pageReady = false
+    ctx.asyncPageWrites.clear()
+    clearTimeout(ctx.staleCancelTimer)
+    ctx.staleCancelTimer = undefined
+    ctx.staleFrozenCancels.clear()
+    invalidateHibernateProbe(ctx, { notify: false })
+    clearHibernateRetry(ctx)
+    if (token !== undefined) void retireBlockOwner(ctx.entry, token)
+  }
+  const unloadPanelPage = (ctx: PanelRetentionHandle, panelKey: string): void => {
+    retirePanelPage(ctx)
+    ctx.cancelDocNavRequests()
+    pendingPdfStyleProbes.get(panelKey)?.finish(null)
+    ctx.unloadSidebarPage()
+    addons?.panelDisposed(panelKey)
+    hoverRefresh.releaseSession(hoverSessionKeyOf(ctx.docUri, ctx.sessionId))
+    releaseRefPortsOnWebviewReload(ctx.docUri, ctx.sessionId)
+    ctx.entry.session.hibernatePanel(ctx.sessionId)
+  }
+  const wakePanelPage = (ctx: PanelRetentionHandle): void => {
+    mountWebviewHtml(ctx)
+    diagnostics.record('panel.woken', { docUri: ctx.docUri, sessionId: ctx.sessionId })
+  }
+  const isPanelHostProtected = (ctx: PanelRetentionHandle, panelKey: string): boolean =>
+    ctx.docNavRequests.size > 0 || ctx.asyncPageWrites.size > 0 ||
+    (exportProtectedPanels.get(panelKey) ?? 0) > 0 || !ctx.entry.session.canHibernatePanel(ctx.sessionId) ||
+    refPorts.panelBindings(ctx.sessionId, ctx.docUri).some(({ targetUri, virtualSessionId }) => {
+      const target = sessions.get(targetUri)
+      return target !== undefined && !target.session.canHibernatePanel(virtualSessionId)
+    })
+  const beginAsyncPageWrite = (ctx: PanelRetentionHandle): (() => void) => {
+    const operation = Symbol()
+    ctx.asyncPageWrites.add(operation)
+    if (isActiveHibernateProbe(ctx.hibernateProbe)) invalidateHibernateProbe(ctx)
+    return () => {
+      if (!ctx.asyncPageWrites.delete(operation) || ctx.asyncPageWrites.size > 0) return
+      const key = panelStateKey(ctx.docUri, ctx.sessionId)
+      // 结果先出站；下一次探针排在回包后，让页面检查由此产生的编辑。
+      queueMicrotask(() => onPanelHostProtectionReleased(ctx, key))
+    }
+  }
+  const drainPendingStaleCancels = (ctx: PanelRetentionHandle, panelKey: string, busyProbeId?: number): boolean => {
+    let blocksReprobe = false
+    for (const [probeId, stale] of [...ctx.staleFrozenCancels]) {
+      if (stale.pageToken !== ctx.pageToken) continue
+      const shouldBlock = stale.frozen || stale.blockReprobe === true
+      if (shouldBlock) blocksReprobe = true
+      if ((shouldBlock || stale.hasPendingInput === true || (busyProbeId !== undefined && probeId === busyProbeId)) &&
+        stale.attempts === 0) {
+        scheduleStaleFrozenCancel(ctx, panelKey, probeId)
+      }
+    }
+    return blocksReprobe
+  }
+  const retentionBudget = new PanelRetentionBudget({
+    config: effectiveRetentionConfig(),
+    canHibernate: (panelKey) => {
+      const ctx = panelRetentionHandles.get(panelKey)
+      if (!ctx || ctx.pageToken === undefined || !ctx.entry.panels.has(ctx.sessionId) || ctx.webviewPanel.visible ||
+        isPanelHostProtected(ctx, panelKey)) return false
+      if (!ctx.pageReady) return true
+      const probe = ctx.hibernateProbe
+      if (probe) {
+        if (probe.state === 'busy') drainPendingStaleCancels(ctx, panelKey, probe.id)
+        return isActiveHibernateProbe(probe) ? 'pending' : probe.state === 'approved'
+      }
+      if (drainPendingStaleCancels(ctx, panelKey)) return false
+      if (ctx.hibernateRetry) return false
+      return requestHibernateProbe(ctx, panelKey)
+    },
+    onHibernate: (panelKey, reason) => {
+      const ctx = panelRetentionHandles.get(panelKey)
+      if (!ctx) return
+      if (ctx.webviewPanel.visible) {
+        retentionBudget.markVisible(panelKey)
+        return
+      }
+      unloadPanelPage(ctx, panelKey)
+      ctx.webviewPanel.webview.html = buildHibernatedShellHtml()
+      diagnostics.record('panel.hibernated', { docUri: ctx.docUri, sessionId: ctx.sessionId, reason })
+    },
+  })
+  const recheckHiddenPanel = (ctx: PanelRetentionHandle, panelKey: string): void => {
+    if (!ctx.webviewPanel.visible && panelRetentionHandles.get(panelKey) === ctx) retentionBudget.recheck(panelKey)
+  }
+  const finishHibernateCancellation = (ctx: PanelRetentionHandle, panelKey: string, probe: CancellingHibernateProbe): void => {
+    clearTimeout(probe.timer)
+    ctx.hibernateProbe = probe.waitForIdle ? { id: probe.id, state: 'busy' } : undefined
+    recheckHiddenPanel(ctx, panelKey)
+  }
+  const retireUnackedCancellation = (ctx: PanelRetentionHandle, panelKey: string, probe: CancellingHibernateProbe): void => {
+    // 无取消回执退出握手时统一转入同页有界续试，避免原页停留在已冻结态。
+    ctx.staleFrozenCancels.set(probe.id, { pageToken: probe.pageToken, attempts: 0, frozen: true, hasPendingInput: probe.waitForIdle })
+    finishHibernateCancellation(ctx, panelKey, probe)
+    if ((ctx.webviewPanel.visible || probe.waitForIdle) && ctx.pageToken === probe.pageToken) {
+      scheduleStaleFrozenCancel(ctx, panelKey, probe.id)
+    }
+  }
+  const ensureCancellationGraceTimer = (ctx: PanelRetentionHandle, panelKey: string, probe: CancellingHibernateProbe): void => {
+    if (probe.timer !== undefined) return
+    probe.timer = setTimeout(() => {
+      if (isCurrentHibernateCancellation(ctx, probe)) {
+        retireUnackedCancellation(ctx, panelKey, probe)
+      }
+    }, HIBERNATE_CANCEL_ACK_TIMEOUT_MS)
+  }
+  const recoverHibernateCancellation = (ctx: PanelRetentionHandle, probe: CancellingHibernateProbe): void => {
+    const panelKey = panelStateKey(ctx.docUri, ctx.sessionId)
+    if (!isCurrentHibernateCancellation(ctx, probe) || panelRetentionHandles.get(panelKey) !== ctx) return
+    // 提交 ACK 可以先于取消 ACK 到达，不能截断仍在进行的取消握手。
+    if (!probe.timedOut) return
+    // 页面报告忙碌或取消已送达时，原页仍可能持有本地输入。
+    if (probe.cancelDelivered || probe.waitForIdle) {
+      retireUnackedCancellation(ctx, panelKey, probe)
+      return
+    }
+    // 末次等待窗到期不代表投递失败，确认全部未送达且收到提交 ACK 才允许重建；
+    // 任一条件未齐备时以非空宽限定时器兜底，到期仍未齐备则转入同页续试而不换壳。
+    if (probe.resolvedDeliveries < probe.attempts || !probe.commitAcknowledged) {
+      ensureCancellationGraceTimer(ctx, panelKey, probe)
+      return
+    }
+    clearTimeout(probe.timer)
+    probe.timer = undefined
+    if (isPanelHostProtected(ctx, panelKey)) {
+      probe.pendingRecovery = true
+      return
+    }
+    if (!ctx.webviewPanel.visible) {
+      // 只用仍冻结的提交许可重新过预算和宿主门禁。
+      ctx.hibernateProbe = { id: probe.id, state: 'approved' }
+      clearHibernateRetry(ctx)
+      retentionBudget.recheck(panelKey)
+      if (ctx.pageToken !== probe.pageToken) return // 已正常换壳。
+    }
+    unloadPanelPage(ctx, panelKey)
+    wakePanelPage(ctx)
+  }
+  const onPanelHostProtectionReleased = (ctx: PanelRetentionHandle, panelKey: string): void => {
+    const probe = ctx.hibernateProbe
+    if (probe?.state === 'cancelling' && probe.pendingRecovery) {
+      recoverHibernateCancellation(ctx, probe)
+      return
+    }
+    recheckHiddenPanel(ctx, panelKey)
+  }
+  const handleHibernateProbeAck = (ctx: PanelRetentionHandle, panelKey: string,
+    { probeId, canHibernate }: Extract<WebviewToHost, { kind: 'panel.hibernate.probe.ack' }>,
+    isCurrentPage: () => boolean): void => {
+    if (!isCurrentPage()) return
+    const stale = ctx.staleFrozenCancels.get(probeId)
+    if (canHibernate && stale && stale.pageToken === ctx.pageToken) {
+      if (stale.nextAt === undefined) restartStaleFrozenCancel(ctx, panelKey, probeId)
+      return
+    }
+    const probe = ctx.hibernateProbe
+    if (probe?.state !== 'pending' || probe.id !== probeId) return
+    const deliver = (): void => {
+      if (!isCurrentPage() || ctx.hibernateProbe !== probe || probe.state !== 'pending') return
+      if (!canHibernate) {
+        clearTimeout(probe.timer)
+        ctx.hibernateProbe = { id: probe.id, state: 'busy' }
+        probe.finishManual?.(false)
+        recheckHiddenPanel(ctx, panelKey)
+        return
+      }
+      // 第一条 ACK 只说明页面立了提交屏障。再走一趟消息，屏障前后
+      // 已出站的 busy/编辑/新操作有机会在换壳前作废本次提交。
+      probe.state = 'committing'
+      sendHibernateControl(ctx, { kind: 'panel.hibernate.commit', probeId }, (delivered) => {
+        if (!delivered) failHibernateProbe(ctx, panelKey, probe)
+      })
+    }
+    if (canHibernate && hibernateAckGate?.docUri === ctx.docUri) hibernateAckGate.deliver = deliver
+    else deliver()
+  }
+  const handleHibernateCommitAck = (ctx: PanelRetentionHandle, panelKey: string, probeId: number,
+    isCurrentPage: () => boolean): void => {
+    if (!isCurrentPage()) return
+    const { pageToken, staleFrozenCancels, hibernateProbe: probe } = ctx
+    if (pageToken === undefined) return
+    const stale = staleFrozenCancels.get(probeId)
+    if (stale) {
+      // 原页可能已解冻并接受输入；旧提交回执只能触发同页安全续试。
+      restartStaleFrozenCancel(ctx, panelKey, probeId)
+      return
+    }
+    if (probe?.id !== probeId) return
+    if (probe.state === 'cancelling') {
+      probe.commitAcknowledged = true
+      recoverHibernateCancellation(ctx, probe)
+      return
+    }
+    if (probe.state !== 'committing') return
+    clearTimeout(probe.timer)
+    clearHibernateRetry(ctx)
+    // 准入只在这一轮有效：最终门禁、可见性及预算均按此刻重算。
+    const approved: HibernateProbe = { id: probe.id, state: 'approved' }
+    ctx.hibernateProbe = approved
+    if (probe.finishManual) probe.finishManual(retentionBudget.hibernateNow(panelKey))
+    recheckHiddenPanel(ctx, panelKey)
+    if (ctx.hibernateProbe === approved) invalidateHibernateProbe(ctx)
+  }
+  const handleHibernateControlMessage = (ctx: PanelRetentionHandle, panelKey: string, message: WebviewToHost,
+    isCurrentPage: () => boolean): boolean => {
+    const probe = ctx.hibernateProbe
+    switch (message.kind) {
+      case 'panel.hibernate.probe.ack':
+        handleHibernateProbeAck(ctx, panelKey, message, isCurrentPage)
+        return true
+      case 'panel.hibernate.commit.ack':
+        handleHibernateCommitAck(ctx, panelKey, message.probeId, isCurrentPage)
+        return true
+      case 'panel.hibernate.cancel.ack': {
+        if (!isCurrentPage()) return true
+        const { probeId } = message
+        if (clearStaleFrozenCancel(ctx, panelKey, probeId)) {
+          if (ctx.hibernateRetry?.id === probeId) clearHibernateRetry(ctx)
+          if (probe === undefined) recheckHiddenPanel(ctx, panelKey)
+        } else if (probe?.state === 'cancelling' && probe.id === probeId && isCurrentHibernateCancellation(ctx, probe)) {
+          if (ctx.hibernateRetry?.id === probeId) clearHibernateRetry(ctx)
+          finishHibernateCancellation(ctx, panelKey, probe)
+        }
+        return true
+      }
+      case 'panel.input.busy': {
+        if (probe?.id === message.probeId && (probe.state === 'cancelling' || isActiveHibernateProbe(probe))) {
+          invalidateHibernateProbe(ctx, { waitForIdle: true })
+          recheckHiddenPanel(ctx, panelKey)
+        } else if (isCurrentPage()) {
+          const stale = ctx.staleFrozenCancels.get(message.probeId)
+          if (stale && stale.pageToken === ctx.pageToken) {
+            stale.hasPendingInput = true
+            restartStaleFrozenCancel(ctx, panelKey, message.probeId)
+          }
+        }
+        return true
+      }
+      case 'panel.input.idle': {
+        let changed = false
+        if (probe?.id === message.probeId && probe.state === 'cancelling') {
+          probe.waitForIdle = false
+          changed = true
+        } else if (probe?.id === message.probeId && probe.state === 'busy') {
+          ctx.hibernateProbe = undefined
+          changed = true
+        }
+        if (ctx.hibernateRetry?.id === message.probeId) {
+          clearHibernateRetry(ctx)
+          changed = true
+        }
+        const stale = isCurrentPage() ? ctx.staleFrozenCancels.get(message.probeId) : undefined
+        if (stale && stale.pageToken === ctx.pageToken) {
+          stale.hasPendingInput = false
+          if (stale.nextAt === undefined) {
+            stale.blockReprobe = true
+            restartStaleFrozenCancel(ctx, panelKey, message.probeId)
+            return true
+          }
+        }
+        if (changed) recheckHiddenPanel(ctx, panelKey)
+        return true
+      }
+      default:
+        return false
+    }
+  }
+  const unregisterPanelRetention = (panelKey: string): void => {
+    const ctx = panelRetentionHandles.get(panelKey)
+    if (ctx) retirePanelPage(ctx)
+    panelRetentionHandles.delete(panelKey)
+    exportProtectedPanels.delete(panelKey)
+    retentionBudget.unregister(panelKey)
+  }
+  const protectPanelForExport = (ctx: PanelRetentionHandle | undefined): (() => void) | undefined => {
+    if (ctx?.pageToken === undefined) return undefined
+    const key = panelStateKey(ctx.docUri, ctx.sessionId)
+    if (panelRetentionHandles.get(key) !== ctx) return undefined
+    exportProtectedPanels.set(key, (exportProtectedPanels.get(key) ?? 0) + 1)
+    return () => {
+      if (panelRetentionHandles.get(key) !== ctx) return // 中途关页或已换会话。
+      const count = exportProtectedPanels.get(key) ?? 0
+      if (count > 1) exportProtectedPanels.set(key, count - 1)
+      else exportProtectedPanels.delete(key)
+      onPanelHostProtectionReleased(ctx, key)
+    }
+  }
+  const estimateOnHide = (ctx: PanelRetentionHandle): number | undefined => {
+    ctx.estimateDirty = !retentionBudget.isEnabled()
+    return ctx.estimateDirty ? undefined : estimatePanelBytes(ctx)
+  }
+  const updateRetentionConfig = (config: RetentionBudgetConfig): void => {
+    const docBytes = new Map<vscode.TextDocument, number>()
+    for (const [key, ctx] of panelRetentionHandles) {
+      clearHibernateRetry(ctx)
+      const busyId = ctx.hibernateProbe?.state === 'busy' ? ctx.hibernateProbe.id : undefined
+      for (const [probeId, stale] of [...ctx.staleFrozenCancels]) {
+        if (stale.pageToken !== ctx.pageToken || stale.nextAt !== undefined) continue
+        if (stale.hasPendingInput || probeId === busyId) restartStaleFrozenCancel(ctx, key, probeId)
+        else if (stale.frozen || stale.blockReprobe) stale.attempts = 0
+      }
+      if (!config.enabled || !ctx.estimateDirty || !retentionBudget.isRetained(key)) continue
+      let bytes = docBytes.get(ctx.document)
+      if (bytes === undefined) {
+        bytes = Buffer.byteLength(ctx.document.getText(), 'utf8')
+        docBytes.set(ctx.document, bytes)
+      }
+      ctx.estimateDirty = false
+      retentionBudget.updateEstimate(key, estimatePanelBytes(ctx, bytes))
+    }
+    // 启用前先刷新停用期间积累的脏估算，本轮淘汰只使用真实占用。
+    retentionBudget.updateConfig(config)
+  }
+  /** 重绑先删旧端口再加新端口，同一轮结束后按最终绑定数估算和复核。 */
+  const recheckAfterRefPortsChanged = (docUri: string, sessionId: string): void => {
+    const key = panelStateKey(docUri, sessionId)
+    const ctx = panelRetentionHandles.get(key)
+    if (!ctx) return
+    queueMicrotask(() => {
+      if (panelRetentionHandles.get(key) !== ctx || ctx.pageToken === undefined) return
+      if (retentionBudget.isRetained(key)) {
+        const estimate = estimateOnHide(ctx)
+        if (estimate !== undefined) retentionBudget.updateEstimate(key, estimate)
+      }
+      onPanelHostProtectionReleased(ctx, key)
+    })
+  }
   /** P2-11（#288）测试钩子配套：会话面板 → 真实 webview 消息处理器（与
    *  onDidReceiveMessage 同一函数；refEdit.* 在 provider 层拦截，会话入口
    *  注入无法触达——injectWebviewReceived 经此以完全一致的处理入口注入） */
@@ -607,17 +1246,21 @@ export function createTextEditorProvider(
     })
     : undefined
 
-  /** 释放一个目标端口：B 会话 detach 虚拟面板；B 无面板时释放会话 */
+  /** 释放一个目标端口：按 portId 结算块接受，再解绑 B 的虚拟面板。 */
+  const detachRefPort = (binding: RefEditBinding): void => {
+    const bEntry = sessions.get(binding.targetUri)
+    if (!bEntry) return
+    void retireBlockOwner(bEntry, binding.portId)
+    bEntry.session.detachPanel(binding.virtualSessionId)
+    releaseEntryIfIdle(vscode.Uri.parse(binding.targetUri))
+  }
   const releaseRefPort = (portId: string): void => {
     const binding = refPorts.release(portId)
     if (!binding) {
       return
     }
-    const bEntry = sessions.get(binding.targetUri)
-    bEntry?.session.detachPanel(binding.virtualSessionId)
-    if (bEntry) {
-      releaseEntryIfIdle(vscode.Uri.parse(binding.targetUri))
-    }
+    detachRefPort(binding)
+    recheckAfterRefPortsChanged(binding.panelDocUri, binding.panelSessionId)
   }
 
   /** #316（b2）webview 重建时整体释放该面板名下的目标编辑端口：webview
@@ -628,13 +1271,9 @@ export function createTextEditorProvider(
    *  释放后可见 occurrence 的 re-bind 经 findOccurrence 查不到旧端口，
    *  直接注册新端口（等价自愈）；B 会话无其他面板时随之回收（re-bind 重建） */
   const releaseRefPortsOnWebviewReload = (panelDocUri: string, panelSessionId: string): void => {
-    for (const binding of refPorts.releasePanelKeepAck(panelSessionId, panelDocUri)) {
-      const bEntry = sessions.get(binding.targetUri)
-      bEntry?.session.detachPanel(binding.virtualSessionId)
-      if (bEntry) {
-        releaseEntryIfIdle(vscode.Uri.parse(binding.targetUri))
-      }
-    }
+    const released = refPorts.releasePanelKeepAck(panelSessionId, panelDocUri)
+    for (const binding of released) detachRefPort(binding)
+    if (released.length > 0) recheckAfterRefPortsChanged(panelDocUri, panelSessionId)
   }
 
   /** P2-04 dirty 推送：B 文档 dirty 变化时按目标路由到全部绑定来源面板
@@ -747,12 +1386,12 @@ export function createTextEditorProvider(
 
   /** P2-01 验证路由（用户已确认取舍）：为 B 撤销/重做的唯一公开路线是临时
    *  激活 B 为文本编辑器（showTextDocument 恒开文本编辑器——默认编辑器解析
-   *  .md 会落回本扩展 custom editor）→ 全局 undo/redo → 重显来源面板 A →
-   *  收掉 B 预览标签（只收 isPreview 的——用户已开的钉住文本标签不动）。
+   *  .md 会落回本扩展 custom editor）→ 全局 undo/redo → 恢复原活动标签 →
+   *  收掉本次新增且干净的 B 文本标签，用户原有的标签不动。
    *  标签栏短暂切换与键盘焦点离开 A 是已接受的可见代价。 */
   /** T03（#352，V01 F1 实测）：1.82.3 的 tabGroups.close 关闭**脏**文本标签
    *  会静默丢弃未保存修改（版本 +1、文本回落盘面，无提示）。收口只允许在
-   *  目标非脏时执行；脏态保留临时标签（激活态已恢复来源 A），否则引用 B 的
+   *  目标非脏时执行；脏态保留临时标签（激活态已恢复原标签），否则引用 B 的
    *  撤销/重做会静默丢用户可见内容。 */
   const closeTempTextTabsIfClean = async (
     bDoc: vscode.TextDocument,
@@ -777,10 +1416,11 @@ export function createTextEditorProvider(
 
   const historyViaTempActivation = async (
     bDoc: vscode.TextDocument,
-    originUri: vscode.Uri,
     op: 'undo' | 'redo',
   ): Promise<boolean> => {
     try {
+      const { activeTab, viewColumn } = vscode.window.tabGroups.activeTabGroup
+      const previous = activeTab?.input
       // 打开前快照 B 的既有文本标签：收口只关本次激活新增的差集——
       // 1.82.3 实测 Tab.isPreview 对 showTextDocument({preview:true}) 不可靠
       // （恒 false），按差分关标签既收掉临时标签，也不动用户已开的 B 标签
@@ -792,14 +1432,17 @@ export function createTextEditorProvider(
       const executed = await vscode.commands
         .executeCommand(op)
         .then(() => true, () => false)
-      // 重显来源面板：openWith 对已开 custom editor 是重显（不新建）；来源
-      // 面板可能已关闭（绑定随面板销毁释放，此处为防御）——失败不回滚 B
-      if (sessions.get(originUri.toString())?.panels.size) {
-        try {
-          await vscode.commands.executeCommand('vscode.openWith', originUri, VIEW_TYPE)
-        } catch {
-          // 来源面板关闭竞态：保留当前激活态
+      // 正常情况回到触发历史的来源。若排队期间已切到 C，则回到 C；
+      // 不重新显示 A，否则已完成历史且仍在后台的 A 无法补休眠。
+      try {
+        if (previous instanceof vscode.TabInputCustom && previous.viewType === VIEW_TYPE &&
+            findEntry(previous.uri)?.panels.size) {
+          await vscode.commands.executeCommand('vscode.openWith', previous.uri, VIEW_TYPE, viewColumn)
+        } else if (previous instanceof vscode.TabInputText && !isSameDocUri(previous.uri, bDoc.uri)) {
+          await vscode.window.showTextDocument(previous.uri, { viewColumn, preserveFocus: false })
         }
+      } catch {
+        // 原标签恢复失败不回滚 B 的历史。
       }
       // F1 修复（V01 实测）：撤销/重做后 B 仍 dirty（撤回未到保存点、或重做
       // 恢复了修改）时关闭临时标签会静默丢弃修改——脏态跳过收口
@@ -1358,17 +2001,26 @@ export function createTextEditorProvider(
     sessionId: string,
     timeoutMs = 3000,
   ): Promise<string | undefined> => {
+    const originReadyCount = entry.session.getPanelReadyCount(sessionId)
+    const isOriginReady = () => entry.session.isPanelReady(sessionId, originReadyCount)
+    if (!isOriginReady()) return undefined
     const before = entry.session.getViewState(sessionId)
     entry.session.postToPanel(sessionId, { kind: 'view.state.request' })
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
+      if (!isOriginReady()) return undefined
       const state = entry.session.getViewState(sessionId)
       if (state && state !== before) {
         return state.text
       }
       await new Promise((r) => setTimeout(r, 100))
     }
-    return entry.session.getViewState(sessionId)?.text
+    return isOriginReady() ? entry.session.getViewState(sessionId)?.text : undefined
+  }
+
+  const copyPreservedInput = async (text: string): Promise<void> => {
+    await vscode.env.clipboard.writeText(text)
+    void vscode.window.showInformationMessage(t('host.conflictInputCopied'))
   }
 
   /** 复制未确认输入：优先面板最新文本，回退宿主快照（fragments / report 全文） */
@@ -1382,10 +2034,10 @@ export function createTextEditorProvider(
     // 不再代表冲突前的未确认输入——跳过面板查询，直接用宿主留存的快照
     const live =
       state?.suspended && state.reloaded ? undefined : await fetchPanelText(entry, sessionId)
-    const text = live ?? state?.webviewText ?? state?.fragments.join('\n') ?? ''
+    const latestState = live === undefined ? entry.session.getConflictState(sessionId) : undefined
+    const text = live ?? latestState?.webviewText ?? latestState?.fragments.join('\n') ?? ''
     if (text) {
-      await vscode.env.clipboard.writeText(text)
-      void vscode.window.showInformationMessage(t('host.conflictInputCopied'))
+      await copyPreservedInput(text)
     } else {
       void vscode.window.showWarningMessage(t('host.noConflictInputToCopy'))
     }
@@ -1408,11 +2060,24 @@ export function createTextEditorProvider(
     }
   }
 
-  /** 会话通知呈现（#4）：冲突暂停、复制请求、面板关闭/断连时的未确认输入提醒 */
+  /** 会话通知呈现（#4）：暂停、复制请求、旧页退役或面板关闭时的取回提醒 */
   const handleNotice = (uriStr: string, notice: SessionNotice): void => {
     const entry = sessions.get(uriStr)
     const name = entry ? vscode.workspace.asRelativePath(entry.doc.uri) : uriStr
     const copyLabel = t('host.copyConflictInput')
+    if (notice.type === 'retired-edit-failed' || notice.type === 'retired-composition') {
+      // 复制动作只读取这次通知自带的旧输入，不向重新就绪的页面索取正文。
+      const text = notice.type === 'retired-composition' ? notice.webviewText : notice.fragments.join('\n')
+      const message = notice.type === 'retired-composition'
+        ? t('host.retiredCompositionInput', { name })
+        : t('host.retiredEditFailed', { name })
+      void vscode.window
+        .showWarningMessage(message, ...(text ? [copyLabel] : []))
+        .then((pick) => {
+          if (pick === copyLabel) void copyPreservedInput(text)
+        })
+      return
+    }
     const discardLabel = t('host.discardAndResync')
     if (notice.type === 'conflict') {
       void vscode.window
@@ -1745,7 +2410,7 @@ export function createTextEditorProvider(
         if (origin === undefined || refPorts.byTarget(doc.uri.fsPath).length === 0) {
           return false
         }
-        return historyViaTempActivation(doc, vscode.Uri.parse(origin.docUri), 'undo')
+        return historyViaTempActivation(doc, 'undo')
       },
       redo: async (origin?: { docUri: string }) => {
         if (isActiveTabCustomEditorOf(vscode.window.tabGroups.activeTabGroup.activeTab, VIEW_TYPE, doc.uri.toString())) {
@@ -1754,7 +2419,7 @@ export function createTextEditorProvider(
         if (origin === undefined || refPorts.byTarget(doc.uri.fsPath).length === 0) {
           return false
         }
-        return historyViaTempActivation(doc, vscode.Uri.parse(origin.docUri), 'redo')
+        return historyViaTempActivation(doc, 'redo')
       },
       // T03（#352）组历史入口（窄适配点）：活动 custom editor 场景直接整组
       // 执行（每步版本核对）；引用 B 场景走组临时激活路由（一次激活执行
@@ -1828,6 +2493,15 @@ export function createTextEditorProvider(
       // 虚拟面板的重复 ready 以 virtualSessionId 调用，注册表按面板键查不到
       // 为无害 no-op
       onPanelReload: (sessionId) => releaseRefPortsOnWebviewReload(key, sessionId),
+      onPanelIdle: (sessionId) => {
+        const panelKey = panelStateKey(key, sessionId)
+        const binding = panelRetentionHandles.has(panelKey) ? null : refPorts.findByVirtualSession(key, sessionId)
+        const parentKey = binding ? panelStateKey(binding.panelDocUri, binding.panelSessionId) : panelKey
+        const owner = panelRetentionHandles.get(parentKey)
+        if (!owner) return
+        // 等同一轮确认/广播和文档估算完成，再按当前门禁回收页面。
+        queueMicrotask(() => onPanelHostProtectionReleased(owner, parentKey))
+      },
       // #380 T05：来源 undo/redo 落定后驱动块 ID 撤回协调（尽力撤回本次
       // 自动新增标记/重做重核重建——V01 放行路径，best-effort 不阻塞撤销）
       onHistoryApplied: (op) => {
@@ -1850,6 +2524,7 @@ export function createTextEditorProvider(
           fsPath: binding.fsPath,
           message: { kind: 'session.suspended', version: entry.doc.version, reason: 'host-error' },
         })
+        recheckAfterRefPortsChanged(binding.panelDocUri, binding.panelSessionId)
       }
       entry.session.dispose()
       // T06（#355）：会话退役——快照立即落盘后清 key（文档关闭即宿主撤销
@@ -1904,7 +2579,7 @@ export function createTextEditorProvider(
    *  时 view.state.request / sidebar.test.click 等 UI 消息无处理者等于
    *  丢失（CI 回归实证：嵌入样例面板先开、其目标面板的 panels[0] 全为
    *  虚拟面板，反链面板指令从未到达真实面板）。 */
-  const realPanelsOf = (entry: SessionEntry | undefined): Array<{ sessionId: string; ready: boolean }> =>
+  const realPanelsOf = (entry: SessionEntry | undefined) =>
     entry?.session.getInfo().panels.filter((p) => entry.panels.has(p.sessionId)) ?? []
 
   // ---- #318 外部搜索导航定位恢复（显式命令路径） ----
@@ -2195,9 +2870,9 @@ export function createTextEditorProvider(
    *  原样回显，迟到/乱序由 webview 侧守卫拒收 */
   const respondWikilinkHeadingQuery = async (
     entry: SessionEntry,
-    sessionId: string,
     doc: vscode.TextDocument,
     message: Extract<WebviewToHost, { kind: 'wikilink.heading.query' }>,
+    send: SendPageReply,
   ): Promise<void> => {
     await entry.session.whenEditsSettled()
     const folder = vscode.workspace.getWorkspaceFolder(doc.uri)
@@ -2237,7 +2912,7 @@ export function createTextEditorProvider(
       reqId: message.reqId,
       generation: message.generation,
     }
-    await entry.session.postToPanel(sessionId, result.status === 'unavailable'
+    send(result.status === 'unavailable'
       ? { ...base, status: 'unavailable', reason: result.reason }
       : { ...base, status: 'ready', targetVersion: result.targetVersion, items: result.items })
   }
@@ -2249,16 +2924,24 @@ export function createTextEditorProvider(
    *  withdrawalGuard 双守卫的正向 WorkspaceEdit，绝不借目标 undo */
   const blockIdCoordinator = new WikilinkBlockIdCoordinator({
     getOriginText: (docUri) => {
-      const entry = findEntry(vscode.Uri.parse(docUri))
-      return entry ? new NewlineCoordinator().toLfText(entry.doc.getText()) : null
+      const uri = vscode.Uri.parse(docUri)
+      const doc = findEntry(uri)?.doc ?? vscode.workspace.textDocuments.find((d) => isSameDocUri(d.uri, uri))
+      return doc ? new NewlineCoordinator().toLfText(doc.getText()) : null
+    },
+    runWithOriginEditOrder: async (docUri, fn) => {
+      const session = findEntry(vscode.Uri.parse(docUri))?.session
+      if (!session) return fn()
+      // 先纳入等待期间追加的编辑，再把复核与删除按一笔任务入队。
+      await session.whenEditsSettled()
+      return session.runAfterEdits(fn)
     },
     openTarget: async (fsPath) => {
       try {
         const target = await vscode.workspace.openTextDocument(vscode.Uri.file(fsPath))
         return {
-          text: target.getText(),
-          version: target.version,
-          crlf: target.eol === vscode.EndOfLine.CRLF,
+          get text() { return target.getText() },
+          get version() { return target.version },
+          get crlf() { return target.eol === vscode.EndOfLine.CRLF },
           insertAt: async (offset, text) => {
             const edit = new vscode.WorkspaceEdit()
             edit.insert(target.uri, target.positionAt(offset), text)
@@ -2275,21 +2958,8 @@ export function createTextEditorProvider(
         return null
       }
     },
-    hasOtherReferences: async (fsPath, blockId, originDocUri) => {
-      if (!vaultIndex) {
-        return null // 索引不可用：跳过该关（不阻塞撤回——「已观测」限定为可观测事实）
-      }
-      const backlinks = await vaultIndex.backlinksOf(fsPath)
-      if (backlinks.status !== 'ready') {
-        return null
-      }
-      const originFsPath = vscode.Uri.parse(originDocUri).fsPath
-      const fold = process.platform === 'win32'
-        ? (p: string) => p.toLowerCase()
-        : (p: string) => p
-      return backlinks.items.some((item) => item.anchor === `^${blockId}` &&
-        fold(item.sourceFsPath) !== fold(originFsPath))
-    },
+    hasOtherReferences: (fsPath, blockId, originDocUri) =>
+      vaultIndex?.hasOtherBlockBacklink(fsPath, blockId, vscode.Uri.parse(originDocUri).fsPath) ?? false,
     notifyKept: (reason, blockId) => {
       const reasonKey: Record<string, MessageKey> = {
         'version-changed': 'host.wikilinkBlockIdKeptReason.versionChanged',
@@ -2333,9 +3003,9 @@ export function createTextEditorProvider(
    *  generation 原样回显，迟到/乱序由 webview 侧守卫拒收 */
   const respondWikilinkBlockQuery = async (
     entry: SessionEntry,
-    sessionId: string,
     doc: vscode.TextDocument,
     message: Extract<WebviewToHost, { kind: 'wikilink.block.query' }>,
+    send: SendPageReply,
   ): Promise<void> => {
     await entry.session.whenEditsSettled()
     // sameDocFsPath（2026-10-14）：空目标（省略文件名 `[[#^`）按当前文档枚举
@@ -2360,7 +3030,7 @@ export function createTextEditorProvider(
       reqId: message.reqId,
       generation: message.generation,
     }
-    await entry.session.postToPanel(sessionId, result.status === 'unavailable'
+    send(result.status === 'unavailable'
       ? { ...base, status: 'unavailable', reason: result.reason }
       : { ...base, status: 'ready', targetVersion: result.targetVersion, items: result.items })
   }
@@ -2371,14 +3041,17 @@ export function createTextEditorProvider(
    *  计划。绝不先写虚构 ID：所有失败分支保留来源输入并回真实原因 */
   const respondWikilinkBlockAccept = async (
     entry: SessionEntry,
-    sessionId: string,
     doc: vscode.TextDocument,
     message: Extract<WebviewToHost, { kind: 'wikilink.block.accept' }>,
+    requestOwner: symbol | string,
+    isCurrentPage: () => boolean,
+    send: SendPageReply,
   ): Promise<void> => {
     await entry.session.whenEditsSettled()
+    if (!isCurrentPage()) return
     const fail = (reason: 'no-workspace' | 'target-not-found' | 'target-not-md' | 'read-error' |
       'target-changed' | 'apply-failed' | 'target-ambiguous' | 'target-pending'): void => {
-      entry.session.postToPanel(sessionId, {
+      send({
         kind: 'wikilink.block.accept.result',
         sessionId: message.sessionId,
         docUri: message.docUri,
@@ -2402,6 +3075,7 @@ export function createTextEditorProvider(
         undefined,
         shortnameLookupOf(doc.uri.fsPath),
       )
+      if (!isCurrentPage()) return
       if (resolution.kind === 'no-workspace') {
         return fail('no-workspace')
       }
@@ -2432,6 +3106,7 @@ export function createTextEditorProvider(
         return fail('read-error')
       }
     }
+    if (!isCurrentPage()) return
     // 目标写入守卫 1：版本核对——查询后目标正文有改动即淘汰本次接受
     //（磁盘读取目标两次装载为同一实例，版本连续可比）
     if (target.version !== message.targetVersion) {
@@ -2453,7 +3128,7 @@ export function createTextEditorProvider(
       : defaultAliasOf(path.basename(targetFsPath), 'markdown')
     if (plan.kind === 'reused') {
       // 防御分支：版本未变时不应出现（查询时无 id 现在有）；复用零写入
-      return entry.session.postToPanel(sessionId, {
+      return send({
         kind: 'wikilink.block.accept.result',
         sessionId: message.sessionId, docUri: message.docUri,
         reqId: message.reqId, generation: message.generation,
@@ -2467,7 +3142,7 @@ export function createTextEditorProvider(
       // webview LF 坐标随包返回，由 webview 并入同一笔确认编辑（V01 场景
       // 2 验证的一笔受控操作路径）
       const markerLfOffset = new NewlineCoordinator(target.getText()).hostOffsetToLf(plan.insertOffset)
-      return entry.session.postToPanel(sessionId, {
+      return send({
         kind: 'wikilink.block.accept.result',
         sessionId: message.sessionId, docUri: message.docUri,
         reqId: message.reqId, generation: message.generation,
@@ -2482,8 +3157,9 @@ export function createTextEditorProvider(
     if (!ok) {
       return fail('apply-failed')
     }
-    blockIdCoordinator.registerPending({
+    await blockIdCoordinator.registerPending({
       reqId: message.reqId,
+      requestOwner,
       originDocUri: message.docUri,
       targetFsPath,
       id: plan.id,
@@ -2493,7 +3169,12 @@ export function createTextEditorProvider(
       blockFirstLine: message.line,
       targetCrlf,
     })
-    return entry.session.postToPanel(sessionId, {
+    if (!isCurrentPage()) {
+      // 补写已提交但来源页在等待期间离开：走既有安全撤回，只处理这个旧请求。
+      await retireBlockOwner(entry, requestOwner)
+      return
+    }
+    return send({
       kind: 'wikilink.block.accept.result',
       sessionId: message.sessionId, docUri: message.docUri,
       reqId: message.reqId, generation: message.generation,
@@ -2510,15 +3191,14 @@ export function createTextEditorProvider(
   /** 反链快照（backlinks.get 应答与 onChange 广播共用）：结果形态与
    *  backlinks.snapshot 协议一致（items 为空数组兜底） */
   const sendBacklinksSnapshot = async (
-    entry: SessionEntry,
-    sessionId: string,
     docUri: vscode.Uri,
+    send: SendPageReply,
   ): Promise<void> => {
     const docUriStr = docUri.toString()
     const seq = (backlinksSeqByDoc.get(docUriStr) ?? 0) + 1
     backlinksSeqByDoc.set(docUriStr, seq)
     if (!vaultIndex) {
-      entry.session.postToPanel(sessionId, {
+      send({
         kind: 'backlinks.snapshot',
         docUri: docUriStr,
         state: 'error',
@@ -2529,7 +3209,7 @@ export function createTextEditorProvider(
       return
     }
     const result = await vaultIndex.backlinksOf(docUri.fsPath)
-    entry.session.postToPanel(sessionId, {
+    send({
       kind: 'backlinks.snapshot',
       docUri: docUriStr,
       state: result.status,
@@ -2565,15 +3245,14 @@ export function createTextEditorProvider(
 
   /** 出链快照（outlinks.get 应答与 onChange 广播共用） */
   const sendOutlinksSnapshot = async (
-    entry: SessionEntry,
-    sessionId: string,
     docUri: vscode.Uri,
+    send: SendPageReply,
   ): Promise<void> => {
     const docUriStr = docUri.toString()
     const seq = (outlinksSeqByDoc.get(docUriStr) ?? 0) + 1
     outlinksSeqByDoc.set(docUriStr, seq)
     if (!vaultIndex) {
-      entry.session.postToPanel(sessionId, {
+      send({
         kind: 'outlinks.snapshot',
         docUri: docUriStr,
         state: 'error',
@@ -2584,7 +3263,7 @@ export function createTextEditorProvider(
       return
     }
     const result = await vaultIndex.outlinksOf(docUri.fsPath)
-    entry.session.postToPanel(sessionId, {
+    send({
       kind: 'outlinks.snapshot',
       docUri: docUriStr,
       state: result.status,
@@ -2646,9 +3325,12 @@ export function createTextEditorProvider(
     sessionId: string,
     message: Extract<WebviewToHost, { kind: 'addonDocNav.request' }>,
     signal: AbortSignal,
+    isCurrentPage: () => boolean,
+    send: SendPageReply,
   ): Promise<void> => {
     const reply = (result: AddonDocNavResult): void => {
-      entry.session.postToPanel(sessionId, {
+      if (signal.aborted) return
+      send({
         kind: 'addonDocNav.result',
         reqId: message.reqId,
         addonId: message.addonId,
@@ -2662,8 +3344,8 @@ export function createTextEditorProvider(
       return
     }
     const sourceUri = vscode.Uri.parse(message.sourceDocUri)
-    const sourceIsLive = (): boolean => !signal.aborted &&
-      sessions.get(entry.doc.uri.toString()) === entry && entry.panels.has(sessionId) &&
+    const sourceIsLive = (): boolean => !signal.aborted && isCurrentPage() &&
+      sessions.get(entry.doc.uri.toString()) === entry &&
       sourceUri.scheme === 'file' && (message.sourceInstanceId === 'main'
         ? sourceUri.toString() === entry.doc.uri.toString()
         : /^(?:embed|hover):/.test(message.sourceInstanceId) && entry.session.hasHoverSource(sessionId, sourceUri.fsPath))
@@ -2971,7 +3653,15 @@ export function createTextEditorProvider(
   // ---- T02（#622）PDF 导出固定输入能力（模态 source 扩展）----
   /** PDF 导出面板级样式快照等待者（docUri 键；request 发起登记、回包或
    *  超时清空——面板消息处理器顶部拦截 pdfExport.styleSnapshot.report） */
-  const pendingPdfStyleProbes = new Map<string, (snapshot: PdfExportStyleSnapshot) => void>()
+  const pendingPdfStyleProbes = new Map<string, {
+    requestId: number
+    pageToken: symbol
+    result: Promise<PdfExportStyleSnapshot | null>
+    finish(snapshot: PdfExportStyleSnapshot | null): void
+  }>()
+  let nextPdfStyleRequestId = 0
+  // 集成测试只延迟真实页面回执的消费，不代造样式，也不跳过固定输入通道。
+  let pdfStyleReplyGate: { deliver?: () => void } | undefined
 
   /** 嵌入目标读取端口（readRefContentTarget 窄化投影——解析规则与悬停
    *  预览同源）。与悬停路径的端口面差异（本通道只产出**导出身份**，不装载
@@ -3085,26 +3775,79 @@ export function createTextEditorProvider(
     return { ok: false, reason: outcome.reason }
   }
 
-  /** 面板样式快照请求（3s 超时 null——面板未就绪/消息丢失降级空快照） */
-  const requestPdfStyleSnapshot = async (document: vscode.TextDocument): Promise<PdfExportStyleSnapshot | null> => {
-    const entry = sessions.get(document.uri.toString())
-    const panel = entry && entry.panels.size > 0 ? [...entry.panels.values()][0]! : undefined
-    if (!panel) {
-      return null
+  /** 批量样式是窗口级快照，可向任一就绪面板读取。 */
+  const batchExportPanelOf = (entry: SessionEntry): PanelRetentionHandle | undefined => {
+    const docUri = entry.doc.uri.toString()
+    const ready = realPanelsOf(entry).filter((panel) => panel.ready)
+      .map((panel) => panelRetentionHandles.get(panelStateKey(docUri, panel.sessionId)))
+      .filter((ctx) => ctx !== undefined)
+    return ready.find((ctx) => ctx.webviewPanel.active) ?? ready.find((ctx) => ctx.webviewPanel.visible) ?? ready[0]
+  }
+
+  /** 全文用权威文档；选区和样式只向当前列的就绪页面代次读取。 */
+  const activePdfExportContext = () => {
+    const { activeTab, viewColumn: expectedColumn } = vscode.window.tabGroups.activeTabGroup
+    const active = deriveActiveTabMode(activeTab)
+    if (!active || active.mode === 'source') return undefined
+    const entry = sessions.get(active.uri.toString()) ??
+      [...sessions.values()].find((candidate) => isSameDocUri(candidate.doc.uri, active.uri))
+    if (!entry) return undefined
+    const docUri = entry.doc.uri.toString()
+    const panels = [...entry.panels].filter(([, panel]) =>
+      expectedColumn === undefined || panel.viewColumn === expectedColumn)
+    const visible = panels.filter(([, panel]) => panel.visible)
+    const chosen = panels.find(([, panel]) => panel.active) ??
+      (expectedColumn !== undefined || visible.length === 1 ? visible[0] : undefined)
+    const panel = chosen ? panelRetentionHandles.get(panelStateKey(docUri, chosen[0])) : undefined
+    const pageToken = panel?.pageToken
+    const readyPanel = () => pageToken !== undefined && panel?.pageToken === pageToken && panel.pageReady &&
+      (expectedColumn === undefined || panel.webviewPanel.viewColumn === expectedColumn) &&
+      entry.session.isPanelReady(panel.sessionId) ? panel : undefined
+    const source: PdfExportDocumentSource = {
+      uri: entry.doc.uri,
+      document: entry.doc,
+      session: entry.session,
+      readEmbedTarget: (inner) => readPdfEmbedTarget(entry.doc, inner),
+      requestStyleSnapshot: () => requestPdfStyleSnapshot(readyPanel()),
+      protectPanel: () => protectPanelForExport(readyPanel()),
+      snippetEntries: () => pdfSnippetEntries(),
+      readingBreaks: () => settings?.service.getSnapshot()[READING_BREAKS_KEY] === true,
     }
-    const key = document.uri.toString()
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        pendingPdfStyleProbes.delete(key)
-        resolve(null)
-      }, 3000)
-      pendingPdfStyleProbes.set(key, (snapshot) => {
+    return { source, requestSelection: async () => {
+      const ready = readyPanel()
+      if (!ready) return undefined
+      const selection = await entry.session.requestSelection(ready.sessionId)
+      return readyPanel() === ready ? selection : undefined
+    } }
+  }
+
+  /** 样式请求按实际来源面板配对；同一面板上同时发生的读取共享一次回包。 */
+  const requestPdfStyleSnapshot = async (ctx: PanelRetentionHandle | undefined): Promise<PdfExportStyleSnapshot | null> => {
+    if (ctx?.pageToken === undefined || !ctx.entry.session.isPanelReady(ctx.sessionId)) return null
+    const key = panelStateKey(ctx.docUri, ctx.sessionId)
+    const pending = pendingPdfStyleProbes.get(key)
+    if (pending) return pending.result
+    const requestId = ++nextPdfStyleRequestId
+    const release = protectPanelForExport(ctx)
+    let finish!: (snapshot: PdfExportStyleSnapshot | null) => void
+    const result = new Promise<PdfExportStyleSnapshot | null>((resolve) => {
+      const timer = setTimeout(() => finish(null), 3000)
+      finish = (snapshot) => {
+        if (pendingPdfStyleProbes.get(key)?.finish !== finish) return
         clearTimeout(timer)
         pendingPdfStyleProbes.delete(key)
         resolve(snapshot)
-      })
-      void panel.webview.postMessage({ kind: 'pdfExport.styleSnapshot.request' })
+      }
     })
+    pendingPdfStyleProbes.set(key, { requestId, pageToken: ctx.pageToken, result, finish })
+    try {
+      void ctx.webviewPanel.webview.postMessage({ kind: 'pdfExport.styleSnapshot.request', requestId }).then(
+        (delivered) => { if (!delivered) finish(null) }, () => finish(null))
+      return await result
+    } finally {
+      finish(null)
+      release?.()
+    }
   }
 
   /** CSS 片段固定文本（启用清单；单文件读取失败跳过不阻塞捕获） */
@@ -3122,6 +3865,39 @@ export function createTextEditorProvider(
       }
     }
     return out
+  }
+
+  const mountWebviewHtml = (
+    ctx: PanelRetentionHandle,
+    opts?: { holdSkeleton?: boolean },
+  ): void => {
+    const { webviewPanel: panel, document, entry } = ctx
+    const pageId = String(++nextEditorPageId)
+    ctx.htmlPageId = pageId
+    ctx.activeBootId = undefined
+    ctx.retiredBootIds.clear()
+    ctx.pageToken = Symbol()
+    ctx.pageReady = false
+    // 资源许可面在页面装载前取新快照：包括片段目录、附加组件和绝对资源。
+    entry.extraResourceRoots = absoluteGrantRootsOf(document)
+    const addonRoots = addons?.editorResourceRoots() ?? []
+    for (const root of addonRoots) {
+      if (!grantedAddonRoots.some((existing) => existing.toString() === root.toString())) grantedAddonRoots.push(root)
+    }
+    panel.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [
+        ...editorResourceRoots(context, document, snippets?.getState().directory ?? null),
+        ...workspaceFiles.mediaRoots(panel),
+        ...addonRoots,
+        ...entry.extraResourceRoots,
+      ],
+    }
+    const snapshot = settings?.service.getSnapshot()
+    panel.webview.html = buildWebviewHtml(panel.webview, context.extensionUri, hostLocale(snapshot), pageId, {
+      readableLineWidthPx: readableLineWidthPreset(snapshot?.[READABLE_LINE_WIDTH_KEY]),
+      holdSkeleton: opts?.holdSkeleton,
+    })
   }
 
   // F13：provider 公开停用收尾——blockIdCoordinator.disposeAll 对未落地
@@ -3194,6 +3970,7 @@ export function createTextEditorProvider(
         return
       }
       const entry = openEntry(document)
+      const docUri = document.uri.toString()
       // #316（b2 形态 2）：重显 re-resolve 收编。retainContextWhenHidden 关闭
       // 时 tab 隐藏卸载、重显会再次 resolve 同一 webviewPanel 并分配新
       // sessionId——旧 sessionId 的会话面板条目、entry.panels 条目与
@@ -3213,14 +3990,23 @@ export function createTextEditorProvider(
         if (stalePanel !== webviewPanel) {
           continue
         }
-        releaseRefPortsOnWebviewReload(document.uri.toString(), staleSessionId)
+        const staleKey = panelStateKey(docUri, staleSessionId)
+        panelRetentionHandles.get(staleKey)?.cancelDocNavRequests()
+        unregisterPanelRetention(staleKey)
+        pendingPdfStyleProbes.get(staleKey)?.finish(null)
+        addons?.panelDisposed(staleKey)
+        releaseRefPortsOnWebviewReload(docUri, staleSessionId)
         entry.session.detachPanel(staleSessionId)
         entry.panels.delete(staleSessionId)
-        panelMessageHandlers.delete(staleSessionId)
-        pendingReadingRestore.delete(panelStateKey(document.uri.toString(), staleSessionId))
-        hoverRefresh.releaseSession(hoverSessionKeyOf(document.uri.toString(), staleSessionId))
+        panelMessageHandlers.delete(staleKey)
+        pendingReadingRestore.delete(staleKey)
+        hoverRefresh.releaseSession(hoverSessionKeyOf(docUri, staleSessionId))
       }
-      const send = (message: HostToWebview): void => {
+      const sendToWebview = (message: HostToWebview): void => {
+        if (isAsyncPageWriteReply(message) && isActiveHibernateProbe(retentionHandle.hibernateProbe)) {
+          invalidateHibernateProbe(retentionHandle)
+          queueMicrotask(recheckHidden)
+        }
         if (message.kind === 'init' && diagnostics.enabled) {
           void webviewPanel.webview.postMessage({ kind: 'diagnostics.test.set', enabled: true })
         }
@@ -3543,7 +4329,8 @@ export function createTextEditorProvider(
         )
       }
       const sessionId = entry.session.attachPanel({
-        send,
+        send: sendToWebview,
+        beginAsyncPageWrite: () => beginAsyncPageWrite(retentionHandle),
         openLink,
         openWikilink,
         readHoverTarget: readHoverTargetPort,
@@ -3715,11 +4502,12 @@ export function createTextEditorProvider(
           )
         },
       })
+      const panelKey = panelStateKey(docUri, sessionId)
       entry.panels.set(sessionId, webviewPanel)
       // #38：记忆为 reading 的面板登记待恢复——就绪后首份 view.state 到达
       // 时按「面板自身状态优先」决定是否下发 view.mode.set: reading
       if (resolveBehavior === 'restore-reading') {
-        pendingReadingRestore.add(panelStateKey(document.uri.toString(), sessionId))
+        pendingReadingRestore.add(panelKey)
       }
 
       const docNavRequests = new Map<number, AbortController>()
@@ -3727,13 +4515,51 @@ export function createTextEditorProvider(
         for (const controller of docNavRequests.values()) controller.abort()
         docNavRequests.clear()
       }
+      const retentionHandle: PanelRetentionHandle = {
+        docUri, sessionId, document, webviewPanel, entry, docNavRequests, cancelDocNavRequests,
+        unloadSidebarPage: fileSidebar.unloadPage, pageToken: undefined, pageReady: false, retiredBootIds: new Set(),
+        asyncPageWrites: new Set(), staleFrozenCancels: new Map(), hibernateFailures: 0, estimateDirty: true,
+      }
+      const recheckHidden = (): void => recheckHiddenPanel(retentionHandle, panelKey)
+      const finishDocNav = (reqId: number, controller: AbortController): void => {
+        if (docNavRequests.get(reqId) !== controller) return
+        docNavRequests.delete(reqId)
+        if (docNavRequests.size === 0) onPanelHostProtectionReleased(retentionHandle, panelKey)
+      }
       const panelMessageHandler = (message: unknown): void => {
+        const { htmlPageId, activeBootId, retiredBootIds } = retentionHandle
+        if (htmlPageId === undefined || typeof message !== 'object' || message === null ||
+          !('pageId' in message) || message.pageId !== htmlPageId) return
+        if (retentionHandle.pageToken === undefined || !entry.panels.has(sessionId)) return
+        const valid = isWebviewToHost(message)
+        if (valid && message.kind === 'ready') {
+          const bootId = message.bootId
+          // 同一启动的重复 ready 幂等；退役的启动无权再次取得活动代次。
+          if (bootId === undefined || bootId === activeBootId || retiredBootIds.has(bootId)) return
+          if (activeBootId !== undefined) {
+            retiredBootIds.add(activeBootId)
+            retirePanelPage(retentionHandle)
+            addons?.panelDisposed(panelKey)
+            pendingPdfStyleProbes.get(panelKey)?.finish(null)
+          }
+          retentionHandle.activeBootId = bootId
+          retentionHandle.pageToken = Symbol()
+        } else if (activeBootId !== undefined && (!valid || message.bootId !== activeBootId)) {
+          return
+        }
+        const token = retentionHandle.pageToken
+        const isCurrentPage = (): boolean => retentionHandle.pageToken === token &&
+          panelRetentionHandles.get(panelKey) === retentionHandle && entry.panels.has(sessionId)
+        const send: SendPageReply = (reply) => { if (isCurrentPage()) sendToWebview(reply) }
         recordDiagnosticMessage(diagnostics, 'host.receive', message)
-        if (isWebviewToHost(message)) {
+        if (valid) {
+          if (handleHibernateControlMessage(retentionHandle, panelKey, message, isCurrentPage)) return
           switch (message.kind) {
             case 'ready':
+              retentionHandle.pageReady = true
               cancelDocNavRequests()
               fileSidebar.ready()
+              queueMicrotask(recheckHidden) // 会话先发 init，之后再决定是否探测新页。
               break
             case 'workspaceFiles.toggle':
             case 'workspaceFiles.refresh':
@@ -3748,26 +4574,32 @@ export function createTextEditorProvider(
               fileSidebar.request(message)
               return
           }
+          const input = message.kind === 'refEdit.message' ? message.message : message
+          if (isActiveHibernateProbe(retentionHandle.hibernateProbe) &&
+            (isAsyncPageWriteRequest(input.kind) || input.kind === 'edit.request' || input.kind === 'history.request' ||
+              input.kind === 'composition.changed' || input.kind === 'conflict.report')) {
+            invalidateHibernateProbe(retentionHandle)
+            queueMicrotask(recheckHidden) // 等本轮输入进宿主队列，再读宿主门禁。
+          }
         }
         // T02（#622）PDF 导出样式快照回包：面板级只读交互——provider 层拦截
         //（不进文档会话消息管线），分发给固定输入捕获的等待者
-        if (isWebviewToHost(message) && message.kind === 'pdfExport.styleSnapshot.report') {
-          pendingPdfStyleProbes.get(document.uri.toString())?.({
-            dark: message.dark,
-            vars: message.vars,
-            reading: {
-              fontFamily: message.fontFamily,
-              fontSize: message.fontSize,
-              lineHeight: message.lineHeight,
-            },
+        if (valid && message.kind === 'pdfExport.styleSnapshot.report') {
+          const pending = pendingPdfStyleProbes.get(panelKey)
+          if (pending?.requestId !== message.requestId || pending.pageToken !== token) return
+          const deliver = (): void => pending.finish({
+            dark: message.dark, vars: message.vars,
+            reading: { fontFamily: message.fontFamily, fontSize: message.fontSize, lineHeight: message.lineHeight },
           })
+          if (pdfStyleReplyGate) pdfStyleReplyGate.deliver = deliver
+          else deliver()
           return
         }
         // 粘贴模态记忆只允许更新两个既定偏好，复用现有持久化与广播。
         if (isWebviewToHost(message) && message.kind === 'paste.preferences.set') {
           void (settings?.service.apply({ [PASTE_PRESERVE_FORMATTING_KEY]: message.preserveFormatting,
             [PASTE_ASK_BEFORE_KEY]: false }) ?? Promise.resolve({ ok: false })).then((result) => {
-            void webviewPanel.webview.postMessage({ kind: 'paste.preferences.result', reqId: message.reqId, ok: result.ok })
+            send({ kind: 'paste.preferences.result', reqId: message.reqId, ok: result.ok })
           })
           return
         }
@@ -3780,6 +4612,7 @@ export function createTextEditorProvider(
           if (message.sessionId !== sessionId || message.docUri !== document.uri.toString()) {
             return
           }
+          const finish = beginAsyncPageWrite(retentionHandle)
           void (async (): Promise<void> => {
             const input = await vscode.window.showInputBox({
               prompt: t('host.calloutTypePrompt'),
@@ -3789,10 +4622,10 @@ export function createTextEditorProvider(
                 isValidCalloutTypeInput(value) ? null : t('host.calloutTypeInvalid'),
             })
             const type = input === undefined ? null : input.trim().toLowerCase()
-            void webviewPanel.webview.postMessage({
+            send({
               kind: 'callout.typeInput.result', sessionId: message.sessionId, reqId: message.reqId, type,
             })
-          })()
+          })().finally(finish)
           return
         }
         if (isWebviewToHost(message) && message.kind === 'keybindings.get') {
@@ -3815,12 +4648,14 @@ export function createTextEditorProvider(
           if (settings) {
             const options: FindOptions = sanitizeFindOptions(message.options)
             void settings.findOptions.save(options).then(() => {
+              // 保存产生的是共享状态变更；广播现值，不把旧页的请求快照当回包。
+              const current = sanitizeFindOptions(settings.findOptions.load())
               for (const entry of sessions.values()) {
                 for (const panel of entry.session.getInfo().panels) {
                   if (panel.ready) {
                     void entry.session.postToPanel(panel.sessionId, {
                       kind: 'findOptions.snapshot',
-                      options: { ...options },
+                      options: { ...current },
                     })
                   }
                 }
@@ -3866,7 +4701,7 @@ export function createTextEditorProvider(
         // 执行都在 provider 域；session 对这两类消息显式 return 保持穷尽）
         if (vaultIndex && isWebviewToHost(message) && message.kind === 'backlinks.get' &&
           message.docUri === document.uri.toString()) {
-          void sendBacklinksSnapshot(entry, sessionId, document.uri)
+          void sendBacklinksSnapshot(document.uri, send)
           return
         }
         if (isWebviewToHost(message) && message.kind === 'backlink.activate') {
@@ -3880,22 +4715,25 @@ export function createTextEditorProvider(
         if (isWebviewToHost(message) && message.kind === 'addonDocNav.request' &&
           message.sessionId === sessionId && message.docUri === document.uri.toString()) {
           const controller = new AbortController()
+          docNavRequests.get(message.reqId)?.abort()
           docNavRequests.set(message.reqId, controller)
-          void respondAddonDocNav(entry, sessionId, message, controller.signal).finally(() => {
-            if (docNavRequests.get(message.reqId) === controller) docNavRequests.delete(message.reqId)
-          })
+          void respondAddonDocNav(entry, sessionId, message, controller.signal, isCurrentPage, send)
+            .finally(() => finishDocNav(message.reqId, controller))
           return
         }
         if (isWebviewToHost(message) && message.kind === 'addonDocNav.cancel' &&
           message.sessionId === sessionId && message.docUri === document.uri.toString()) {
-          docNavRequests.get(message.reqId)?.abort()
-          docNavRequests.delete(message.reqId)
+          const controller = docNavRequests.get(message.reqId)
+          if (controller) {
+            controller.abort()
+            finishDocNav(message.reqId, controller)
+          }
           return
         }
         // 出链面板（与反链镜像）：快照拉取应答与条目跳转意图
         if (vaultIndex && isWebviewToHost(message) && message.kind === 'outlinks.get' &&
           message.docUri === document.uri.toString()) {
-          void sendOutlinksSnapshot(entry, sessionId, document.uri)
+          void sendOutlinksSnapshot(document.uri, send)
           return
         }
         if (isWebviewToHost(message) && message.kind === 'outlink.activate') {
@@ -3916,33 +4754,34 @@ export function createTextEditorProvider(
         // webview 侧 reqId+generation 守卫拒收
         if (isWebviewToHost(message) && message.kind === 'wikilink.heading.query' &&
           message.docUri === document.uri.toString()) {
-          void respondWikilinkHeadingQuery(entry, sessionId, document, message)
+          void respondWikilinkHeadingQuery(entry, document, message, send)
           return
         }
         // #380 T05 块联想查询：主正文经原会话（同标题查询边界——异步执行，
         // 先等在途编辑应用；reqId/generation 原样回显，迟到由 webview 拒收）
         if (isWebviewToHost(message) && message.kind === 'wikilink.block.query' &&
           message.docUri === document.uri.toString()) {
-          void respondWikilinkBlockQuery(entry, sessionId, document, message)
+          void respondWikilinkBlockQuery(entry, document, message, send)
           return
         }
         // #380 T05 无 ID 块接受：宿主先按目标写入守卫补写 ^id（V01 放行
         // 路径）再回包；失败分支保留来源输入并回真实原因
         if (isWebviewToHost(message) && message.kind === 'wikilink.block.accept' &&
-          message.docUri === document.uri.toString()) {
-          void respondWikilinkBlockAccept(entry, sessionId, document, message)
+          message.docUri === docUri && message.sessionId === sessionId) {
+          const finish = beginAsyncPageWrite(retentionHandle)
+          void respondWikilinkBlockAccept(entry, document, message, token, isCurrentPage, send).finally(finish)
           return
         }
         // #380 T05 块链接落地确认/接受放弃：撤回协调的因果面（linked 激活
         // 历史协调；cancel 尽力收尾撤回未落地标记）
         if (isWebviewToHost(message) && message.kind === 'wikilink.block.linked' &&
-          message.docUri === document.uri.toString()) {
-          blockIdCoordinator.confirmLinked(message.docUri, message.reqId)
+          message.docUri === docUri && message.sessionId === sessionId) {
+          void blockIdCoordinator.confirmLinked(message.docUri, message.reqId, token)
           return
         }
         if (isWebviewToHost(message) && message.kind === 'wikilink.block.cancel' &&
-          message.docUri === document.uri.toString()) {
-          void blockIdCoordinator.cancelAccept(message.docUri, message.reqId)
+          message.docUri === docUri && message.sessionId === sessionId) {
+          void blockIdCoordinator.cancelAccept(message.docUri, message.reqId, token)
           return
         }
         // #224 引用视图订阅：provider 层拦截（协调器与订阅表在 provider 域，
@@ -4050,7 +4889,7 @@ export function createTextEditorProvider(
                 // 捕获的 entry 对象即使已被 releaseEntryIfIdle 从 sessions 移除，
                 // Map.delete 只删映射不动对象内容，判定依然正确。回包不发——
                 // 面板已死收不到
-                if (!entry.panels.has(sessionId)) {
+                if (!isCurrentPage()) {
                   // #319 拒收观测面：回包不发（面板已死收不到），日志留痕
                   console.debug('[vsidian] refEdit.bind 来源面板已释放，放弃注册端口', {
                     fsPath: message.fsPath,
@@ -4090,6 +4929,7 @@ export function createTextEditorProvider(
                 //   静默不动作，与 #220 来源路径同语义）
                 const bLinkCtx = linkContextOf(bDoc)
                 binding.virtualSessionId = bEntry.session.attachPanel({
+                  beginAsyncPageWrite: () => beginAsyncPageWrite(retentionHandle),
                   send: (m) => {
                     if (!refPorts.lookup(portId, sessionId, document.uri.toString())) {
                       return
@@ -4161,6 +5001,7 @@ export function createTextEditorProvider(
                 })
                 // 注入 ready 握手：B 会话发 init（经虚拟面板 → refEdit.push）
                 void bEntry.session.handleWebviewMessage({ kind: 'ready' }, binding.virtualSessionId)
+                recheckAfterRefPortsChanged(docUri, sessionId)
               })()
               return
             }
@@ -4201,7 +5042,7 @@ export function createTextEditorProvider(
               if (inner.kind === 'wikilink.query' || inner.kind === 'wikilink.heading.query' ||
                   inner.kind === 'wikilink.block.query' || inner.kind === 'wikilink.block.accept' ||
                   inner.kind === 'wikilink.block.linked' || inner.kind === 'wikilink.block.cancel') {
-                if (inner.docUri !== bEntry.doc.uri.toString()) {
+                if (inner.docUri !== bEntry.doc.uri.toString() || inner.sessionId !== binding.virtualSessionId) {
                   console.debug('[vsidian] refEdit.message 双链联想来源身份不符拒收', {
                     portId: message.portId,
                     innerKind: inner.kind,
@@ -4209,25 +5050,31 @@ export function createTextEditorProvider(
                   })
                   return
                 }
+                const isCurrentBinding = (): boolean => isCurrentPage() &&
+                  refPorts.lookup(binding.portId, sessionId, docUri) === binding
+                const sendRefReply: SendPageReply = (reply) => {
+                  if (isCurrentBinding()) bEntry.session.postToPanel(binding.virtualSessionId, reply)
+                }
                 switch (inner.kind) {
                   case 'wikilink.query':
-                    bEntry.session.postToPanel(binding.virtualSessionId,
-                      respondWikilinkQuery(bEntry.doc, inner))
+                    sendRefReply(respondWikilinkQuery(bEntry.doc, inner))
                     return
                   case 'wikilink.heading.query':
-                    void respondWikilinkHeadingQuery(bEntry, binding.virtualSessionId, bEntry.doc, inner)
+                    void respondWikilinkHeadingQuery(bEntry, bEntry.doc, inner, sendRefReply)
                     return
                   case 'wikilink.block.query':
-                    void respondWikilinkBlockQuery(bEntry, binding.virtualSessionId, bEntry.doc, inner)
+                    void respondWikilinkBlockQuery(bEntry, bEntry.doc, inner, sendRefReply)
                     return
-                  case 'wikilink.block.accept':
-                    void respondWikilinkBlockAccept(bEntry, binding.virtualSessionId, bEntry.doc, inner)
+                  case 'wikilink.block.accept': {
+                    const finish = beginAsyncPageWrite(retentionHandle)
+                    void respondWikilinkBlockAccept(bEntry, bEntry.doc, inner, binding.portId, isCurrentBinding, sendRefReply).finally(finish)
                     return
+                  }
                   case 'wikilink.block.linked':
-                    blockIdCoordinator.confirmLinked(inner.docUri, inner.reqId)
+                    void blockIdCoordinator.confirmLinked(inner.docUri, inner.reqId, binding.portId)
                     return
                   case 'wikilink.block.cancel':
-                    void blockIdCoordinator.cancelAccept(inner.docUri, inner.reqId)
+                    void blockIdCoordinator.cancelAccept(inner.docUri, inner.reqId, binding.portId)
                     return
                 }
                 return
@@ -4279,6 +5126,7 @@ export function createTextEditorProvider(
                 })
                 return
               }
+              const finish = beginAsyncPageWrite(retentionHandle)
               void (async (): Promise<void> => {
                 let bDoc: vscode.TextDocument | undefined = sessions.get(binding.targetUri)?.doc
                 if (!bDoc) {
@@ -4312,7 +5160,7 @@ export function createTextEditorProvider(
                   version: bDoc.version,
                   relPath: vscode.workspace.asRelativePath(bDoc.uri, false),
                 })
-              })()
+              })().finally(finish)
               return
             }
             case 'refEdit.close.execute': {
@@ -4334,6 +5182,7 @@ export function createTextEditorProvider(
                 })
                 return
               }
+              const finish = beginAsyncPageWrite(retentionHandle)
               void (async (): Promise<void> => {
                 const reply = (outcome: 'closed' | 'save-failed' | 'discard-failed' | 'stale'): void => {
                   send({ kind: 'refEdit.close.result', reqId: message.reqId, fsPath: message.fsPath, outcome })
@@ -4384,7 +5233,7 @@ export function createTextEditorProvider(
                 }
                 binding.lastDirty = false
                 reply('closed')
-              })()
+              })().finally(finish)
               return
             }
             case 'refEdit.conflictCompare': {
@@ -4415,7 +5264,7 @@ export function createTextEditorProvider(
         }
         // #351 T02 附加组件页面消息（装载器就绪/出站）：桥消费即终止下发
         //（addon 指令不走会话消息管线——装载器是独立于控制器的页面级设施）
-        if (addons?.handlePanelMessage(panelStateKey(document.uri.toString(), sessionId), webviewPanel.webview, message)) {
+        if (addons?.handlePanelMessage(panelKey, webviewPanel.webview, message, isCurrentPage)) {
           return
         }
         void entry.session.handleWebviewMessage(message, sessionId)
@@ -4425,7 +5274,7 @@ export function createTextEditorProvider(
       // provider 层拦截（进会话之前），injectWebviewMessage 走会话入口
       // 无法触达；本登记供 injectWebviewReceived 以真实 webview 消息的
       // 同一处理入口注入（校验与路由完全一致）
-      panelMessageHandlers.set(sessionId, panelMessageHandler)
+      panelMessageHandlers.set(panelKey, panelMessageHandler)
       // #38：面板激活（tab 切换/分组聚焦）时刷新活动模式 context——
       // custom editor 不触发 onDidChangeActiveTextEditor，靠此事件覆盖；
       // #318 打开提示：同一激活分支顺带做提示判定（门控不通过时零动作）。
@@ -4436,7 +5285,26 @@ export function createTextEditorProvider(
       if (webviewPanel.active) {
         maybeShowSearchRevealHint(document.uri)
       }
+      let wasVisible = webviewPanel.visible
       const viewStateSub = webviewPanel.onDidChangeViewState((e) => {
+        if (panelRetentionHandles.get(panelKey) !== retentionHandle) return
+        const visible = e.webviewPanel.visible
+        if (visible) {
+          const existingStaleIds = !wasVisible ? [...retentionHandle.staleFrozenCancels.keys()] : []
+          const probe = retentionHandle.hibernateProbe
+          if (!wasVisible && probe?.state === 'cancelling') sendHibernateCancel(retentionHandle, probe, true)
+          else invalidateHibernateProbe(retentionHandle)
+          for (const probeId of existingStaleIds) {
+            restartStaleFrozenCancel(retentionHandle, panelKey, probeId)
+          }
+          clearHibernateRetry(retentionHandle)
+          const { shouldWake } = retentionBudget.markVisible(panelKey)
+          if (shouldWake) wakePanelPage(retentionHandle)
+        } else if (wasVisible) {
+          // 分组或焦点变化不算重新隐藏，不延长 TTL 或改变 LRU 顺序。
+          retentionBudget.markHidden(panelKey, estimateOnHide(retentionHandle))
+        }
+        wasVisible = visible
         fileSidebar.viewChanged()
         if (e.webviewPanel.active) {
           refreshActiveModeContext()
@@ -4444,14 +5312,16 @@ export function createTextEditorProvider(
         }
       })
       const closeSub = webviewPanel.onDidDispose(() => {
+        unregisterPanelRetention(panelKey)
+        pendingPdfStyleProbes.get(panelKey)?.finish(null)
         fileSidebar.dispose()
         cancelDocNavRequests()
         entry.session.detachPanel(sessionId)
         entry.panels.delete(sessionId)
         // #351 T02：附加组件面板路由回收（视图关闭——页面装载器随 webview
         // 消亡，宿主侧不再向该面板投递指令）
-        addons?.panelDisposed(panelStateKey(document.uri.toString(), sessionId))
-        pendingReadingRestore.delete(panelStateKey(document.uri.toString(), sessionId))
+        addons?.panelDisposed(panelKey)
+        pendingReadingRestore.delete(panelKey)
         // #224 引用视图订阅随面板销毁整体释放（订阅计数回落）
         hoverRefresh.releaseSession(hoverSessionKeyOf(document.uri.toString(), sessionId))
         // P2-04：本面板的目标编辑端口簿记立即释放（来源 webview 已销毁，
@@ -4461,65 +5331,37 @@ export function createTextEditorProvider(
         // 旧状态）；先取「曾成功写入」记账再 releasePanel（其内部清账）
         const editTargets = refPorts.panelEditTargets(sessionId, document.uri.toString())
         const releasedBindings = refPorts.releasePanel(sessionId, document.uri.toString())
+        for (const binding of releasedBindings) {
+          const owner = sessions.get(binding.targetUri)
+          if (owner) void retireBlockOwner(owner, binding.portId)
+        }
         void handoffDirtyTargetsOnClose({ editTargets, releasedBindings })
         messageSub.dispose()
-        panelMessageHandlers.delete(sessionId)
+        panelMessageHandlers.delete(panelKey)
         viewStateSub.dispose()
         closeSub.dispose()
         releaseEntryIfIdle(document.uri)
       })
 
-      // C-7：显式收紧资源根到扩展产物与样式目录（脚本/CSS 均在其内），
-      // 不留整个扩展目录的默认可读面；#10 增补图片资源根（工作区文件
-      // 经夹带 asWebviewUri 的地址需在许可面内——口径与路径白名单一致）；
-      // #128 增补 CSS 片段目录（须在 html 赋值前设置——webview.options
-      // 是 html 装载时的资源许可面快照）；#351 T02 增补附加组件页面目录
-      //（期望装载组件的入口/样式/资源子目录——隔离由资源服务按请求面板
-      // 的 localResourceRoots 包含性实现，V02 实测）。
-      // #556 T3（R8 探针结论）：增补文档绝对资源目标（image/pdf 类跨根/
-      // 工作区外目标）所在目录——资源服务对根外目标 401，扩根重赋会整页
-      // 重载，故只在装配点一次性授予（数据源：索引出链绝对身份快照，
-      // resolvedOutlinkTargetsOf 同步纯模型读取）；运行中新增的绝对目标
-      // 待面板下次重建生效（边界见 absoluteResourceRoots.ts 头注释）
-      entry.extraResourceRoots = absoluteGrantRootsOf(document)
-      webviewPanel.webview.options = {
-        enableScripts: true,
-        localResourceRoots: [
-          ...editorResourceRoots(context, document, snippets?.getState().directory ?? null),
-          ...workspaceFiles.mediaRoots(webviewPanel),
-          ...addons?.editorResourceRoots() ?? [],
-          ...entry.extraResourceRoots,
-        ],
-      }
-      // #351 T02 新面板初次授权即计入「已授面」：后续状态变化的许可面
-      // 刷新按只增不减口径（见 refreshAddonPanels 注释）
-      if (addons) {
-        for (const root of addons.editorResourceRoots()) {
-          if (!grantedAddonRoots.some((existing) => existing.toString() === root.toString())) {
-            grantedAddonRoots.push(root)
-          }
-        }
-      }
-      // 快照取一次（#93 语言与 #292 可读行宽预注入共用）
-      const settingsSnapshot = settings?.service.getSnapshot()
-      webviewPanel.webview.html = buildWebviewHtml(
-        webviewPanel.webview,
-        context.extensionUri,
-        // #93 生效语言：读语言设置（#4 注册 general.language 前缺省 auto）
-        // 按宿主显示语言解析；数据岛注入当前语言包（webview 零字典字节）
-        hostLocale(settingsSnapshot),
-        {
-          // #292 非 0 档可读行宽预写 #app 内联变量（消除骨架期宽度回跳）；
-          // 后续 applyReadableLineWidthSetting 的 0 档移除/非 0 覆写语义不变
-          readableLineWidthPx: readableLineWidthPreset(settingsSnapshot?.[READABLE_LINE_WIDTH_KEY]),
-          holdSkeleton: pendingSkeletonHolds.delete(document.uri.toString()),
-        },
-      )
+      panelRetentionHandles.set(panelKey, retentionHandle)
+      mountWebviewHtml(retentionHandle, { holdSkeleton: pendingSkeletonHolds.delete(docUri) })
+      retentionBudget.register(panelKey, {
+        visible: wasVisible,
+        estimatedBytes: (wasVisible ? undefined : estimateOnHide(retentionHandle)) ?? estimatePanelRetentionBytes(0, 0),
+      })
     },
 
     // F13：扩展停用收尾——协调器全量退役（未落地 pending 尽力撤回；linked
     // 在途的记录按权威文本核对，见 disposeOrigin 的 F7 语义）
     dispose(): Promise<void> {
+      retentionBudget.dispose()
+      for (const ctx of panelRetentionHandles.values()) {
+        retirePanelPage(ctx)
+        ctx.cancelDocNavRequests()
+      }
+      panelRetentionHandles.clear()
+      exportProtectedPanels.clear()
+      for (const pending of pendingPdfStyleProbes.values()) pending.finish(null)
       return blockIdCoordinator.disposeAll()
     },
 
@@ -4528,23 +5370,7 @@ export function createTextEditorProvider(
      *  whenEditsSettled 后 getText 即「webview 已出站编辑全部落地」的当前
      *  有效版本）；源码模式或非 Markdown 活动时 undefined（命令层提示） */
     getActivePdfExportSource(): PdfExportDocumentSource | undefined {
-      const active = deriveActiveTabMode()
-      if (!active || active.mode === 'source') return undefined
-      for (const entry of sessions.values()) {
-        if (isSameDocUri(entry.doc.uri, active.uri)) {
-          return {
-            uri: entry.doc.uri,
-            document: entry.doc,
-            session: entry.session,
-            // T02（#622）固定输入能力（见上方实现块注释）
-            readEmbedTarget: (inner) => readPdfEmbedTarget(entry.doc, inner),
-            requestStyleSnapshot: () => requestPdfStyleSnapshot(entry.doc),
-            snippetEntries: () => pdfSnippetEntries(),
-            readingBreaks: () => settings?.service.getSnapshot()[READING_BREAKS_KEY] === true,
-          }
-        }
-      }
-      return undefined
+      return activePdfExportContext()?.source
     },
 
     /** T04（#624）批量导出条目捕获（准备阶段固定输入，规格 §2.1/§2.2）：
@@ -4684,6 +5510,22 @@ export function createTextEditorProvider(
         event.document.version,
         event.reason === vscode.TextDocumentChangeReason.Undo ? 'undo' : event.reason === vscode.TextDocumentChangeReason.Redo ? 'redo' : undefined,
       )
+      if (event.contentChanges.length > 0 && entry.panels.size > 0) {
+        const docUri = event.document.uri.toString()
+        let docBytes: number | undefined
+        for (const sessionId of entry.panels.keys()) {
+          const panelKey = panelStateKey(docUri, sessionId)
+          if (!retentionBudget.isRetained(panelKey)) continue
+          const ctx = panelRetentionHandles.get(panelKey)
+          if (ctx) {
+            ctx.estimateDirty = !retentionBudget.isEnabled()
+            if (!ctx.estimateDirty) {
+              docBytes ??= Buffer.byteLength(event.document.getText(), 'utf8')
+              retentionBudget.updateEstimate(panelKey, estimatePanelBytes(ctx, docBytes))
+            }
+          }
+        }
+      }
       // T06（#355）历史协调器回流观察（在会话回流匹配之后——归属登记已
       // 就位；contentChanges 为空的 dirty-state 事件不喂）+ 快照防抖保存
       if (event.contentChanges.length > 0 && entry.historyCoordinator) {
@@ -4754,6 +5596,7 @@ export function createTextEditorProvider(
     // 不触发换包——界面语言实际未变
     let lastLocale = hostLocale(settings.service.getSnapshot())
     const offSettings = settings.service.onChange((values) => {
+      updateRetentionConfig(effectiveRetentionConfig(values))
       for (const entry of sessions.values()) {
         for (const panel of entry.session.getInfo().panels) {
           if (panel.ready) {
@@ -4847,7 +5690,7 @@ export function createTextEditorProvider(
           // 「换目录后旧面板能加载新目录资源」）。附加组件授权根一并拼
           // 回——与建面板/refreshAddonPanels 两处同口径，否则换目录后
           // 面板重载时组件脚本被资源服务拒绝且不会自动恢复
-          if (directoryChanged) {
+          if (directoryChanged && panelRetentionHandles.get(panelStateKey(entry.doc.uri.toString(), sessionId))?.pageToken !== undefined) {
             try {
               panel.webview.options = {
                 enableScripts: true,
@@ -4887,8 +5730,11 @@ export function createTextEditorProvider(
       for (const entry of sessions.values()) {
         for (const panel of entry.session.getInfo().panels) {
           if (panel.ready) {
-            void sendBacklinksSnapshot(entry, panel.sessionId, entry.doc.uri)
-            void sendOutlinksSnapshot(entry, panel.sessionId, entry.doc.uri)
+            const send: SendPageReply = (message) => {
+              if (entry.session.isPanelReady(panel.sessionId, panel.readyCount)) entry.session.postToPanel(panel.sessionId, message)
+            }
+            void sendBacklinksSnapshot(entry.doc.uri, send)
+            void sendOutlinksSnapshot(entry.doc.uri, send)
             // #377 T02：索引/全文件清单变更——候选会话在场的 webview 自行
             // 重发当前查询（控制器侧去抖；无会话时零动作）
             void entry.session.postToPanel(panel.sessionId, { kind: 'wikilink.invalidate' })
@@ -4907,8 +5753,7 @@ export function createTextEditorProvider(
    *  .md/.markdown 文本编辑器为 source（优先读活动 tab 的 TabInputText——
    *  activeTextEditor 在 1.86.2 双标签脏态保存后可为空（保存会把活动位翻
    *  到原生 tab 而不物化控件，实测），不能作为唯一依据）；其余语境不可切换 */
-  const deriveActiveTabMode = (): { mode: TriViewMode; uri: vscode.Uri } | undefined => {
-    const tab = vscode.window.tabGroups.activeTabGroup.activeTab
+  const deriveActiveTabMode = (tab = vscode.window.tabGroups.activeTabGroup.activeTab): { mode: TriViewMode; uri: vscode.Uri } | undefined => {
     const input = tab?.input
     if (input instanceof vscode.TabInputCustom && input.viewType === VIEW_TYPE) {
       return { mode: activePanelMode(input.uri.toString()) ?? 'live', uri: input.uri }
@@ -5192,8 +6037,8 @@ export function createTextEditorProvider(
       // 批量模态占据活动 tab，活动源不可得；样式是窗口级件，任一面板同值）、
       // CSS 片段与阅读宽松换行——批开始时刻一次捕获全批共享
       captureBatchWindowInput: async () => {
-        const entry = [...sessions.values()].find((e) => e.panels.size > 0)
-        const style = entry ? await requestPdfStyleSnapshot(entry.doc).catch(() => null) : null
+        const panel = [...sessions.values()].map(batchExportPanelOf).find((ctx) => ctx !== undefined)
+        const style = await requestPdfStyleSnapshot(panel).catch(() => null)
         const snippets = await pdfSnippetEntries().catch(() => [] as PdfExportSnippetEntry[])
         return {
           style,
@@ -5247,11 +6092,12 @@ export function createTextEditorProvider(
       pdfExportModal.openMerge()
       return true
     }
-    const source = provider.getActivePdfExportSource()
-    if (!source) {
+    const active = activePdfExportContext()
+    if (!active) {
       void vscode.window.showWarningMessage(t('host.pdfExportNoActiveDocument'))
       return false
     }
+    const { source } = active
     if (mode === 'currentDocument') {
       pdfExportModal.open(source)
       return true
@@ -5261,26 +6107,22 @@ export function createTextEditorProvider(
     // （选区读取与导出均不写文档、不改选区、不产生编辑历史）；阅读模式无
     // 选区交互语义（隐藏 CM6 的陈旧选区不冒充）——提示切实时预览；无有效
     // 选区不开模态（不误触发全文导出）
-    const entry = getEntry(source.uri)
-    // 活动面板优先（同文档分屏多面板时选区在用户正看的那块），退而取
-    // 可见面板/首个就绪面板
-    const byActivity =
-      [...(entry?.panels.entries() ?? [])].find(([, panel]) => panel.active)?.[0] ??
-      [...(entry?.panels.entries() ?? [])].find(([, panel]) => panel.visible)?.[0] ??
-      entry?.session.getInfo().panels.find((p) => p.ready)?.sessionId
-    const selection = byActivity !== undefined && entry !== undefined
-      ? await entry.session.requestSelection(byActivity)
-      : undefined
-    if (selection === undefined || selection.ranges.length === 0) {
-      void vscode.window.showWarningMessage(t('host.pdfExportSelectionEmpty'))
-      return false
+    const release = source.protectPanel?.()
+    try {
+      const selection = await active.requestSelection()
+      if (selection === undefined || selection.ranges.length === 0) {
+        void vscode.window.showWarningMessage(t('host.pdfExportSelectionEmpty'))
+        return false
+      }
+      if (selection.viewMode !== 'live') {
+        void vscode.window.showWarningMessage(t('host.pdfExportSelectionLiveOnly'))
+        return false
+      }
+      pdfExportModal.open(source, selection.ranges)
+      return true
+    } finally {
+      release?.()
     }
-    if (selection.viewMode !== 'live') {
-      void vscode.window.showWarningMessage(t('host.pdfExportSelectionLiveOnly'))
-      return false
-    }
-    pdfExportModal.open(source, selection.ranges)
-    return true
   }
   context.subscriptions.push(
     vscode.commands.registerCommand('onegayi.vsidian.pdfExport.currentDocument',
@@ -5592,6 +6434,51 @@ export function createTextEditorProvider(
   // 时同样启用（远端会话的模态观测/消息注入断言面；写盘与生成仍走真实链路） ----
   if (process.env.VSIDIAN_TEST_HOOKS === '1'
     || readPdfRemoteTestHooks(undefined, vscode.workspace.workspaceFolders?.[0]?.uri.fsPath) !== undefined) {
+    if (process.env.VSIDIAN_TEST_HOOKS === '1') {
+      context.subscriptions.push(
+        vscode.commands.registerCommand('onegayi.vsidian._test.retentionBudgetStats', () => retentionBudget.stats()),
+        vscode.commands.registerCommand('onegayi.vsidian._test.pdfStyleReplyGate', (action: 'arm' | 'pending' | 'release') => {
+          if (action === 'arm') pdfStyleReplyGate = {}
+          if (action === 'pending') return pdfStyleReplyGate?.deliver !== undefined
+          if (action === 'release') {
+            const gate = pdfStyleReplyGate
+            pdfStyleReplyGate = undefined
+            gate?.deliver?.()
+          }
+        }),
+        vscode.commands.registerCommand('onegayi.vsidian._test.hibernatePanel', async (uriStr: string): Promise<boolean> => {
+          const entry = findEntry(vscode.Uri.parse(uriStr))
+          if (!entry) return false
+          for (const panel of retentionBudget.stats().panels) {
+            const ctx = panelRetentionHandles.get(panel.id)
+            if (ctx?.entry !== entry || ctx.webviewPanel.visible || panel.state !== 'retained') continue
+            if (retentionBudget.hibernateNow(panel.id)) return true
+            const probe = ctx.hibernateProbe
+            if (!isActiveHibernateProbe(probe)) continue
+            if (await new Promise<boolean>((resolve) => {
+              const previous = probe.finishManual
+              probe.finishManual = (hibernated) => { previous?.(hibernated); resolve(hibernated) }
+            })) return true
+          }
+          return false
+        }),
+        vscode.commands.registerCommand('onegayi.vsidian._test.setRetentionBudgetOverride',
+          (override: Partial<RetentionBudgetConfig> | null): void => {
+            retentionBudgetOverride = override
+            updateRetentionConfig(effectiveRetentionConfig())
+          }),
+        vscode.commands.registerCommand('onegayi.vsidian._test.hibernateAckGate',
+          (action: 'arm' | 'pending' | 'release', docUri?: string) => {
+            if (action === 'arm' && docUri !== undefined) hibernateAckGate = { docUri }
+            if (action === 'pending') return hibernateAckGate?.deliver !== undefined
+            if (action === 'release') {
+              const gate = hibernateAckGate
+              hibernateAckGate = undefined
+              gate?.deliver?.()
+            }
+          }),
+      )
+    }
     // V01（#348）历史分组探针：文档事件路由启动 + 随 context 释放
     addonHistoryHub?.start()
     context.subscriptions.push({ dispose: () => addonHistoryHub?.dispose() })
@@ -5679,11 +6566,14 @@ export function createTextEditorProvider(
       (uriStr: string, message: Record<string, unknown>, panelIndex = 0): boolean => {
         const entry = getEntry(vscode.Uri.parse(uriStr))
         const panel = realPanelsOf(entry).filter((p) => p.ready)[panelIndex]
-        const handler = panel ? panelMessageHandlers.get(panel.sessionId) : undefined
-        if (!entry || !panel || !handler) {
+        if (!entry || !panel) return false
+        const panelKey = panelStateKey(entry.doc.uri.toString(), panel.sessionId)
+        const handler = panelMessageHandlers.get(panelKey)
+        if (!handler) {
           return false
         }
-        handler(message)
+        const ctx = panelRetentionHandles.get(panelKey)
+        handler({ pageId: ctx?.htmlPageId, bootId: ctx?.activeBootId, ...message })
         return true
       },
     ),
@@ -6599,10 +7489,16 @@ async function resolveWorkspaceImage(
   }
 }
 
+/** 不带任何编辑器资源；改写 HTML 会卸载原页面而不关闭标签。 */
+function buildHibernatedShellHtml(): string {
+  return `<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none';"></head><body></body></html>`
+}
+
 function buildWebviewHtml(
   webview: vscode.Webview,
   extensionUri: vscode.Uri,
   locale: LocaleCode,
+  pageId: string,
   // #292 装配参数：readableLineWidthPx = 非 0 档可读行宽预写 #app 内联变量
   // （消除骨架期宽度回跳）；holdSkeleton 只为显式预约的测试面板冻结撤除
   initial: { readableLineWidthPx?: number | null; holdSkeleton?: boolean } = {},
@@ -6648,6 +7544,7 @@ function buildWebviewHtml(
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
+<meta name="vsidian-page-id" content="${pageId}">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 ${buildSkeletonStyleHtml()}
 <link href="${styleUri}" rel="stylesheet">

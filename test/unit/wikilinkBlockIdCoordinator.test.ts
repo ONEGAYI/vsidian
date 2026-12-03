@@ -11,7 +11,7 @@
 // - F13：disposeAll 跨多来源全量收尾。
 // 桩与被测协调器同构（openTarget 每次调用返回当时目标状态——活文档模拟；
 // hasOtherReferences 首调支持受控挂起与副作用注入，模拟读盘窗口行为）。
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   WikilinkBlockIdCoordinator,
   type BlockIdCoordinatorPorts,
@@ -43,7 +43,7 @@ const TARGET2 = 'D:\\vault\\c.md'
 const MARKER_ABC = '\n\n^abc123'
 const MARKER_DEF = '\n\n^def456'
 
-function makeHarness() {
+function makeHarness(extraPorts: Partial<BlockIdCoordinatorPorts> = {}) {
   const targets = new Map<string, StubTarget>()
   let originText: string | null = null
   const log: string[] = []
@@ -62,8 +62,8 @@ function makeHarness() {
       }
       log.push(`open:${fsPath.split('\\').pop()}:${t.version}`)
       return {
-        text: t.text,
-        version: t.version,
+        get text() { return t.text },
+        get version() { return t.version },
         crlf: false,
         insertAt: async (offset, text) => {
           insertCalls.push({ fsPath, offset, text })
@@ -93,6 +93,7 @@ function makeHarness() {
       kept.push({ reason, id })
     },
     notifyRebuildFailed: () => {},
+    ...extraPorts,
   }
   return {
     coordinator: new WikilinkBlockIdCoordinator(ports),
@@ -116,7 +117,7 @@ function makeHarness() {
 }
 
 /** 登记一条 pending 并等入队写落定 */
-async function register(
+function register(
   h: ReturnType<typeof makeHarness>,
   input: {
     reqId: number
@@ -126,10 +127,12 @@ async function register(
     targetFsPath?: string
     originDocUri?: string
     markerLf?: string
+    requestOwner?: symbol | string
   },
 ): Promise<void> {
-  h.coordinator.registerPending({
+  return h.coordinator.registerPending({
     reqId: input.reqId,
+    requestOwner: input.requestOwner,
     originDocUri: input.originDocUri ?? ORIGIN,
     targetFsPath: input.targetFsPath ?? TARGET,
     id: input.id,
@@ -139,15 +142,193 @@ async function register(
     blockFirstLine: 1,
     targetCrlf: false,
   })
-  await flush()
 }
+
+describe('页面与端口退役', () => {
+  it('R3-4：同来源退役、登记、确认排同一队列，即使确认紧跟登记入队也不丢', async () => {
+    const h = makeHarness()
+    const a = Symbol('A')
+    const b = Symbol('B')
+    const gate = makeGate()
+    h.targets.set(TARGET, { text: `A${MARKER_ABC}`, version: 2 })
+    h.targets.set(TARGET2, { text: `B${MARKER_DEF}`, version: 2 })
+    await register(h, { reqId: 1, id: 'abc123', offset: 1, versionAfterInsert: 2, requestOwner: a })
+    h.stallFirstOtherReferencesCheck(gate.promise)
+    const retired = h.coordinator.retireOwner(ORIGIN, a)
+    await flush()
+    expect(h.log).toContain('open:b.md:2')
+    const registered = h.coordinator.registerPending({
+      reqId: 1, requestOwner: b, originDocUri: ORIGIN, targetFsPath: TARGET2,
+      id: 'def456', markerLf: MARKER_DEF, offset: 1, versionAfterInsert: 2, blockFirstLine: 1, targetCrlf: false,
+    })
+    const confirmed = h.coordinator.confirmLinked(ORIGIN, 1, b)
+    gate.resolve()
+    await Promise.all([retired, registered, confirmed])
+    h.setOriginText('[[c#^def456]]')
+    h.coordinator.observeOriginText(ORIGIN)
+    h.setOriginText('')
+    await h.coordinator.onHistoryApplied(ORIGIN, 'undo')
+    expect(h.targets.get(TARGET)?.text).toBe('A')
+    expect(h.targets.get(TARGET2)?.text).toBe('B') // 仅 confirmed 才参与来源撤销
+  })
+
+  it('R3-5：最后一次读目标之后等待来源队列，队列内刚落定的链接阻止撤回', async () => {
+    const edits = makeGate()
+    let settling = false
+    const h = makeHarness({ runWithOriginEditOrder: async (_uri, fn) => {
+      settling = true
+      await edits.promise
+      return fn()
+    } })
+    const owner = Symbol('A')
+    h.targets.set(TARGET, { text: `A${MARKER_ABC}`, version: 2 })
+    await register(h, { reqId: 1, id: 'abc123', offset: 1, versionAfterInsert: 2, requestOwner: owner })
+    h.setOriginText('')
+    const retired = h.coordinator.retireOwner(ORIGIN, owner)
+    try {
+      await flush()
+      expect(h.log).toEqual(['open:b.md:2', 'open:b.md:2'])
+      expect(settling).toBe(true)
+      expect(h.deleteCalls).toEqual([])
+      h.setOriginText('[[b#^abc123]]') // B 的同文档编辑刚应用到权威文本
+    } finally { edits.resolve() }
+    await retired
+    expect(h.targets.get(TARGET)?.text).toBe(`A${MARKER_ABC}`)
+    h.setOriginText('')
+    await h.coordinator.onHistoryApplied(ORIGIN, 'undo')
+    expect(h.targets.get(TARGET)?.text).toBe('A')
+  })
+
+  it('R5-S1：等待来源队列期间索引出现他源反链，退役保留目标块 ID', async () => {
+    const q1 = makeGate()
+    const waitingForQ1 = makeGate()
+    let indexedLinkFromC = ''
+    const hasOtherReferences = vi.fn(async () => indexedLinkFromC === '[[B#^abc123]]')
+    const h = makeHarness({
+      hasOtherReferences,
+      runWithOriginEditOrder: async (_uri, fn) => {
+        waitingForQ1.resolve()
+        await q1.promise
+        return fn()
+      },
+    })
+    const owner = Symbol('A')
+    const target = { text: `Target${MARKER_ABC}`, version: 2 }
+    h.targets.set(TARGET, target)
+    h.setOriginText('')
+    await register(h, { reqId: 1, id: 'abc123', offset: 6, versionAfterInsert: 2, requestOwner: owner })
+    const retired = h.coordinator.retireOwner(ORIGIN, owner)
+    try {
+      await waitingForQ1.promise
+      expect(hasOtherReferences.mock.calls).toEqual([[TARGET, 'abc123', ORIGIN]])
+      indexedLinkFromC = '[[B#^abc123]]'
+    } finally { q1.resolve() }
+    await retired
+    expect(h.deleteCalls).toEqual([])
+    expect(target).toEqual({ text: `Target${MARKER_ABC}`, version: 2 })
+    expect(h.kept).toEqual([{ reason: 'new-use', id: 'abc123' }])
+  })
+
+  it('R6-S1：同步索引检查、来源重读、目标守卫与删除派发在同一调用栈', async () => {
+    const steps: string[] = []
+    let synchronousSteps: string[] | undefined
+    const deleteRange = vi.fn<BlockIdTargetPort['deleteRange']>(async () => {
+      steps.push('delete')
+      return true
+    })
+    const h = makeHarness({
+      hasOtherReferences: () => {
+        steps.push('index')
+        return false
+      },
+      getOriginText: () => {
+        steps.push('origin')
+        return ''
+      },
+      openTarget: async () => ({
+        get text() { steps.push('target-text'); return `Target${MARKER_ABC}` },
+        get version() { steps.push('target-version'); return 2 },
+        crlf: false,
+        insertAt: async () => true,
+        deleteRange,
+      }),
+      runWithOriginEditOrder: (_uri, fn) => {
+        const start = steps.length
+        const result = fn()
+        synchronousSteps = steps.slice(start)
+        return result
+      },
+    })
+    const owner = Symbol('A')
+    await register(h, { reqId: 1, id: 'abc123', offset: 6, versionAfterInsert: 2, requestOwner: owner })
+    await h.coordinator.retireOwner(ORIGIN, owner)
+
+    expect(synchronousSteps).toEqual(['index', 'origin', 'target-text', 'target-version', 'delete'])
+    expect(deleteRange.mock.calls).toEqual([[6, MARKER_ABC.length]])
+  })
+
+  it('目标在等待来源队列时改变，仍以删除时的目标版本为准', async () => {
+    const edits = makeGate()
+    const h = makeHarness({ runWithOriginEditOrder: async (_uri, fn) => {
+      await edits.promise
+      return fn()
+    } })
+    const owner = Symbol('A')
+    const target = { text: `A${MARKER_ABC}`, version: 2 }
+    h.targets.set(TARGET, target)
+    await register(h, { reqId: 1, id: 'abc123', offset: 1, versionAfterInsert: 2, requestOwner: owner })
+    const retired = h.coordinator.retireOwner(ORIGIN, owner)
+    try {
+      await flush()
+      expect(h.log).toHaveLength(2)
+      target.text = `Moved${MARKER_ABC}`
+      target.version++
+    } finally { edits.resolve() }
+    await retired
+    expect(h.deleteCalls).toEqual([])
+    expect(h.kept).toContainEqual({ reason: 'version-changed', id: 'abc123' })
+  })
+
+  it.each([false, true])('只结算指定 owner，按权威文本保留或撤回（linked 已落地=%s）', async (landed) => {
+    const h = makeHarness()
+    const owner = Symbol('旧页面')
+    h.targets.set(TARGET, { text: `A${MARKER_ABC}`, version: 2 })
+    h.targets.set(TARGET2, { text: `B${MARKER_DEF}`, version: 2 })
+    await register(h, { reqId: 0, id: 'abc123', offset: 1, versionAfterInsert: 2, requestOwner: owner })
+    await register(h, { reqId: 0, id: 'def456', offset: 1, versionAfterInsert: 2, targetFsPath: TARGET2, requestOwner: 'other-port' })
+    h.setOriginText(landed ? '[[b#^abc123|块]]' : '[[b#^abc123extra]]')
+    await h.coordinator.retireOwner(ORIGIN, owner)
+    expect(h.targets.get(TARGET)?.text).toBe(landed ? `A${MARKER_ABC}` : 'A')
+    expect(h.targets.get(TARGET2)?.text).toBe(`B${MARKER_DEF}`)
+    if (landed) {
+      h.setOriginText('')
+      await h.coordinator.onHistoryApplied(ORIGIN, 'undo')
+      expect(h.targets.get(TARGET)?.text).toBe('A')
+    }
+  })
+})
+
+it('相同来源和请求号的旧页面与新页面分别确认、撤回', async () => {
+  const h = makeHarness()
+  const old = Symbol('old-page')
+  const current = Symbol('current-page')
+  h.targets.set(TARGET, { text: `old${MARKER_ABC}`, version: 2 })
+  h.targets.set(TARGET2, { text: `new${MARKER_DEF}`, version: 2 })
+  h.setOriginText('[[c.md#^def456]]')
+  await register(h, { reqId: 1, requestOwner: old, id: 'abc123', offset: 3, versionAfterInsert: 2 })
+  await register(h, { reqId: 1, requestOwner: current, id: 'def456', offset: 3, versionAfterInsert: 2, targetFsPath: TARGET2 })
+  await h.coordinator.confirmLinked(ORIGIN, 1, current)
+  await h.coordinator.cancelAccept(ORIGIN, 1, old)
+  expect(h.targets.get(TARGET)?.text).toBe('old')
+  expect(h.targets.get(TARGET2)?.text).toBe(`new${MARKER_DEF}`)
+})
 
 /** 登记一条 confirmed + everReferenced 的记录（undo 撤回路径就绪态） */
 async function registerConfirmed(h: ReturnType<typeof makeHarness>): Promise<void> {
   h.targets.set(TARGET, { text: `para1${MARKER_ABC}`, version: 5 })
   h.setOriginText('[[b.md#^abc123]]')
   await register(h, { reqId: 1, id: 'abc123', offset: 5, versionAfterInsert: 5 })
-  h.coordinator.confirmLinked(ORIGIN, 1)
+  await h.coordinator.confirmLinked(ORIGIN, 1)
   h.coordinator.observeOriginText(ORIGIN)
   h.setOriginText('')
 }
@@ -198,11 +379,11 @@ describe('WikilinkBlockIdCoordinator code-review 修复（F1/F2/F7/F13）', () =
     const p1 = h.coordinator.onHistoryApplied(ORIGIN, 'undo')
     await flush()
     // p1 挂起（读盘慢）期间来源发起新的补 ID 接受（另一目标文档）
-    await register(h, {
+    const registered = register(h, {
       reqId: 2, id: 'def456', offset: 5, versionAfterInsert: 3, targetFsPath: TARGET2,
     })
     gate.resolve()
-    await p1
+    await Promise.all([p1, registered])
     // r1 已撤回；r2 必须仍在场（disposeOrigin 的收尾撤回可观测到它）
     expect(h.deleteCalls).toEqual([{ fsPath: TARGET, offset: 5, length: MARKER_ABC.length }])
     h.setOriginText('')

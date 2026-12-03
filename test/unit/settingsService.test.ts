@@ -5,7 +5,7 @@
 // 人工验证条目）。#95 i18n：注册拒绝原因经 t() 取词——装配 zh-cn 包，
 // 断言与字典同源。
 import { describe, it, expect } from 'vitest'
-import { SettingsService, type SettingsStorage } from '../../src/host/settingsService'
+import { SettingsService, SETTINGS_STORAGE_KEY, type SettingsStorage } from '../../src/host/settingsService'
 import {
   PRODUCTION_SETTING_DEFINITIONS,
   type SettingDefinition,
@@ -116,6 +116,10 @@ describe('快照读取', () => {
       'editor.wordSegmentJiebaLocalPath': '',
       // #296 三轮 块内表格渲染（实验性，默认开 = 容器内表格网格化）
       'experimental.table.blockRender': true,
+      'experimental.tabRetention.enabled': false,
+      'experimental.tabRetention.ttlMinutes': 5,
+      'experimental.tabRetention.maxPanels': 4,
+      'experimental.tabRetention.maxMemoryMB': 24,
       // #322 默认编辑器守护（默认开 = 抢占提示可用；呈现归 #323 委托组）
       'general.defaultEditorGuard': true,
       // #318 搜索定位打开提示（默认关 = 2026-10-04 用户裁定，需在设置页显式开启）
@@ -303,6 +307,46 @@ describe('运行时定义注册（addDefinitions）', () => {
 })
 
 describe('重启回读等价验证（同一 storage 重建服务）', () => {
+  it('R4-6：内存预算 19 写成 16，原始 overlay 不固化未提交的默认值', async () => {
+    const storage = makeStorage()
+    const previous = { 'editor.lineNumbers': false, 'experimental.tabRetention.ttlMinutes': 10 }
+    await storage.update(SETTINGS_STORAGE_KEY, previous)
+    const svc = new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+    const normalized = { 'experimental.tabRetention.maxMemoryMB': 16 }
+    expect(await svc.apply({ 'experimental.tabRetention.maxMemoryMB': 19 }))
+      .toMatchObject({ ok: true, values: normalized })
+    expect(storage.get(SETTINGS_STORAGE_KEY)).toEqual({ ...previous, ...normalized })
+    expect(new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS).getSnapshot()).toMatchObject(normalized)
+  })
+
+  it('后台保活四项保存后重开回显，关闭不清预算，越界补丁整批拒绝', async () => {
+    const storage = makeStorage()
+    const first = new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+    const saved = {
+      'experimental.tabRetention.enabled': true,
+      'experimental.tabRetention.ttlMinutes': 0,
+      'experimental.tabRetention.maxPanels': 7,
+      'experimental.tabRetention.maxMemoryMB': 40,
+    }
+    expect(await first.apply(saved)).toMatchObject({ ok: true, values: saved })
+
+    const reopened = new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+    expect(reopened.getSnapshot()).toMatchObject(saved)
+    const invalid = {
+      'experimental.tabRetention.ttlMinutes': 61,
+      'experimental.tabRetention.maxPanels': 0,
+      'experimental.tabRetention.maxMemoryMB': 264,
+    }
+    expect(await reopened.apply({ 'experimental.tabRetention.enabled': false, ...invalid }))
+      .toEqual({ ok: false, reason: 'invalid', rejected: Object.keys(invalid) })
+    expect(storage.writes).toHaveLength(1)
+    expect(reopened.getSnapshot()).toMatchObject(saved)
+
+    expect((await reopened.apply({ 'experimental.tabRetention.enabled': false })).ok).toBe(true)
+    expect(new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS).getSnapshot())
+      .toMatchObject({ ...saved, 'experimental.tabRetention.enabled': false })
+  })
+
   it('保存后以同一 storage 构造新服务：显式值恢复、未设置的键回默认', async () => {
     const storage = makeStorage()
     const first = new SettingsService(storage, FIXTURE_DEFS)

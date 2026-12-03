@@ -101,7 +101,7 @@ export interface AddonEditorBridge {
   /** 期望装载组件的资源根（编辑器面板 localResourceRoots 增量；目录去重） */
   editorResourceRoots(): vscode.Uri[]
   /** 面板消息路由（addonPage.* 与 addonCommands.report）；返回是否消费（消费后 provider 不再下发会话） */
-  handlePanelMessage(sessionId: string, webview: vscode.Webview, message: unknown): boolean
+  handlePanelMessage(sessionId: string, webview: vscode.Webview, message: unknown, isCurrentPage: () => boolean): boolean
   /** 面板销毁（视图关闭——装载器随 webview 消亡，宿主侧路由回收） */
   panelDisposed(sessionId: string): void
   /** runtime 状态变化订阅（provider 刷新资源根并推送指令 diff） */
@@ -1017,7 +1017,7 @@ export function createAddonWiring(context: vscode.ExtensionContext, hostSettings
 
   pasteRuleService.onChanged(() => refreshPasteRulesSnapshot())
 
-  const handleEditorPanelMessage = (record: EditorPanelRecord, message: unknown): boolean => {
+  const handleEditorPanelMessage = (record: EditorPanelRecord, message: unknown, isCurrentPage: () => boolean): boolean => {
     if (!isWebviewToHost(message)) {
       return false
     }
@@ -1041,7 +1041,7 @@ export function createAddonWiring(context: vscode.ExtensionContext, hostSettings
     }
     if (message.kind === 'addonPage.outbound') {
       handleOutboundFor('editor', (directive) => {
-        postDirective(record.webview, directive)
+        if (isCurrentPage()) postDirective(record.webview, directive)
       })(message)
       return true
     }
@@ -1074,18 +1074,19 @@ export function createAddonWiring(context: vscode.ExtensionContext, hostSettings
 
   const editorBridge: AddonEditorBridge = {
     editorResourceRoots: () => directiveRootsOf(runtime.desiredEditorLoads()),
-    handlePanelMessage: (sessionId, webview, message) => {
+    handlePanelMessage: (sessionId, webview, message, isCurrentPage) => {
+      if (!isCurrentPage()) return false
       const record = editorPanels.get(sessionId)
       if (!record) {
         // 未注册面板（首条消息即 addonPage.ready 时就地登记）
         if (isWebviewToHost(message) && message.kind === 'addonPage.ready') {
           const fresh: EditorPanelRecord = { webview, ...createEditorPanelRecord() }
           editorPanels.set(sessionId, fresh)
-          return handleEditorPanelMessage(fresh, message)
+          return handleEditorPanelMessage(fresh, message, isCurrentPage)
         }
         return false
       }
-      return handleEditorPanelMessage(record, message)
+      return handleEditorPanelMessage(record, message, isCurrentPage)
     },
     panelDisposed: (sessionId) => {
       editorPanels.delete(sessionId)

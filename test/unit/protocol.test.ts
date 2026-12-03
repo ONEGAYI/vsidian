@@ -9,6 +9,26 @@ import {
 
 const validChange: SerChange = { offset: 3, length: 0, text: '中文' }
 
+it('R4-1：编辑页和脚本启动身份可随上行消息携带，字段在场时必须是字符串', () => {
+  expect(isWebviewToHost({ kind: 'ready' })).toBe(true)
+  expect(isWebviewToHost({ kind: 'ready', pageId: '1' })).toBe(true)
+  expect(isWebviewToHost({ kind: 'ready', pageId: 1 })).toBe(false)
+  expect(isWebviewToHost({ kind: 'ready', pageId: '1', bootId: 'b1' })).toBe(true)
+  expect(isWebviewToHost({ kind: 'ready', pageId: '1', bootId: 1 })).toBe(false)
+  expect(isWebviewToHost({ kind: 'addonPage.ready', pageId: '1', bootId: null })).toBe(false)
+})
+
+it('休眠探针、确认和输入状态带可核对的同一请求号', () => {
+  expect(isHostToWebview({ kind: 'panel.hibernate.probe', probeId: 1 })).toBe(true)
+  expect(isHostToWebview({ kind: 'panel.hibernate.probe', probeId: -1 })).toBe(false)
+  expect(isWebviewToHost({ kind: 'panel.hibernate.probe.ack', probeId: 1, canHibernate: false })).toBe(true)
+  expect(isWebviewToHost({ kind: 'panel.hibernate.probe.ack', probeId: 1, canHibernate: 'true' })).toBe(false)
+  for (const kind of ['panel.input.idle', 'panel.input.busy']) {
+    expect(isWebviewToHost({ kind, probeId: 1 })).toBe(true)
+    expect(isWebviewToHost({ kind })).toBe(false)
+  }
+})
+
 it('DOM 组合测试钩子只接受明确阶段和字符串候选', () => {
   for (const phase of ['start', 'update', 'end']) {
     expect(isHostToWebview({ kind: 'sync.test.composition', phase, text: '中文' })).toBe(true)
@@ -115,6 +135,25 @@ describe('isWebviewToHost', () => {
 
   it('接受合法 ready', () => {
     expect(isWebviewToHost({ kind: 'ready' })).toBe(true)
+  })
+
+  it('休眠提交与取消仅接受正整数探针代次', () => {
+    for (const kind of ['panel.hibernate.commit', 'panel.hibernate.cancel']) {
+      expect(isHostToWebview({ kind, probeId: 2 })).toBe(true)
+      expect(isHostToWebview({ kind, probeId: 0 })).toBe(false)
+      expect(isHostToWebview({ kind, probeId: '2' })).toBe(false)
+    }
+    expect(isWebviewToHost({ kind: 'panel.hibernate.commit.ack', probeId: 2 })).toBe(true)
+    expect(isWebviewToHost({ kind: 'panel.hibernate.commit.ack' })).toBe(false)
+  })
+
+  it('R11-S3：取消确认只接受正整数 probeId', () => {
+    const kind = 'panel.hibernate.cancel.ack'
+    expect(isWebviewToHost({ kind, probeId: 2 })).toBe(true)
+    expect(isWebviewToHost({ kind })).toBe(false)
+    for (const probeId of [0, -1, 1.5, NaN, Infinity, '2', null]) {
+      expect(isWebviewToHost({ kind, probeId })).toBe(false)
+    }
   })
 
   it('接受合法 edit.request', () => {

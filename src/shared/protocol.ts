@@ -149,10 +149,14 @@ export type HostToWebview =
    *  平台形态只有宿主知道），面板条目组装 directTarget（悬停预览直接目标）
    *  时取用；缺省（旧宿主/测试装配）时消费方安全降级不弹 */
   | { kind: 'init'; sessionId: string; docUri: string; fsPath?: string; version: number; text: string }
-  /** 编辑请求已应用（或被拒绝）。
-   *  失败语义（#4 起）：conflict = 不可安全应用（重定位失败/版本异常/日志缺口），
-   *  宿主已保留该请求的输入并暂停面板写回；error = 写回通道失败（applyEdit）。
-   *  两者均附权威全文：webview 无未确认输入时重置装载，有则保留本地输入。 */
+  | { kind: 'panel.hibernate.probe'; probeId: number }
+  | { kind: 'panel.hibernate.commit'; probeId: number }
+  | { kind: 'panel.hibernate.cancel'; probeId: number }
+  /** 编辑请求的结算。没有匹配在途事务的孤儿 ACK 会被忽略，不改变正文、同步基线版本或暂停态。
+   *  匹配的失败 ACK（conflict = 无法安全应用，error = 写回失败）保留本地未确认输入并暂停。
+   *  重载后已无本地输入时，由 init 装载权威全文，再由 session.suspended 恢复暂停。
+   *  history-boundary 是业务拒绝：无其他未确认输入时按附带的权威全文回滚、不暂停；
+   *  仍有叠加输入时保留现场并暂停。 */
   | { kind: 'edit.ack'; seq: number; ok: true; version: number }
   | { kind: 'edit.ack'; seq: number; ok: false; reason: 'conflict' | 'error'; version: number; text?: string
       /** T06（#355）来源提交的业务拒绝标记：origin 携带 joinPrevious 但宿主
@@ -812,7 +816,7 @@ export type HostToWebview =
   /** T02（#622）阅读样式快照请求（面板级只读交互）：编辑器 webview 枚举
    *  主题变量计算值回包 pdfExport.styleSnapshot.report（PDF 导出准备阶段
    *  的主题跟随数据源；模态经 provider 发起，超时降级空快照） */
-  | { kind: 'pdfExport.styleSnapshot.request' }
+  | { kind: 'pdfExport.styleSnapshot.request'; requestId: number }
   /**
    * #132 样式参考：打开设置页后定位到指定附加分页（section id）。
    * 面板未加载完成时由宿主在 ready 握手后补发；未知分页 id 时 webview 忽略。
@@ -1382,8 +1386,10 @@ export type RefEditHostEvent = Extract<
   | { kind: 'wikilink.invalidate' }
 >
 
-/** webview → 宿主消息 */
-export type WebviewToHost =
+/** webview → 宿主消息；真实编辑器的页面桥填入 HTML 装载和脚本启动身份。 */
+export type WebviewToHost = WebviewMessage & { pageId?: string; bootId?: string }
+
+type WebviewMessage =
   | { kind: 'paste.preferences.set'; reqId: number; preserveFormatting: boolean }
   | WorkspaceFilesRequest
   /** #543 T03 附加组件文档打开与定位请求（页面级——views 面 openDocument
@@ -1415,6 +1421,11 @@ export type WebviewToHost =
    *  会被未 ready 面板丢弃——装载以 init 全文为准，内容不丢；仅当窗口内
    *  版本推进且 init 竞态落后时理论可见，宿主按事件序串行发送可缓解 */
   | { kind: 'ready' }
+  | { kind: 'panel.hibernate.probe.ack'; probeId: number; canHibernate: boolean }
+  | { kind: 'panel.hibernate.commit.ack'; probeId: number }
+  | { kind: 'panel.hibernate.cancel.ack'; probeId: number }
+  | { kind: 'panel.input.busy'; probeId: number }
+  | { kind: 'panel.input.idle'; probeId: number }
   | { kind: 'keybindings.get' }
   | { kind: 'keybindings.set'; id: string; bindings: string[]; replaceConflicts: boolean; requestId: number }
   | { kind: 'keybindings.reset'; id: string; replaceConflicts: boolean; requestId: number }
@@ -2121,6 +2132,7 @@ export type WebviewToHost =
    *  主题跟随；不进文档会话消息管线，provider 层拦截分发） */
   | {
       kind: 'pdfExport.styleSnapshot.report'
+      requestId: number
       dark: boolean
       vars: Record<string, string>
       fontFamily?: string
@@ -4708,6 +4720,20 @@ export const IMAGE_PASTE_LIMITS = {
 /** #161 图片粘贴请求载荷（宿主侧消费形态） */
 export type ImagePastePayload = Extract<WebviewToHost, { kind: 'image.paste' }>
 
+/** 这些异步应答能转成新的页面编辑；主正文与引用端口用同一口径。 */
+export function isAsyncPageWriteRequest(kind: WebviewToHost['kind']): boolean {
+  return kind === 'image.paste' || kind === 'clipboard.read' ||
+    kind === 'callout.typeInput.request' || kind === 'wikilink.block.accept' ||
+    kind === 'refEdit.close.query' || kind === 'refEdit.close.execute'
+}
+
+export function isAsyncPageWriteReply(message: HostToWebview): boolean {
+  const { kind } = message.kind === 'refEdit.push' ? message.message : message
+  return kind === 'image.paste.result' || kind === 'clipboard.read.result' ||
+    kind === 'callout.typeInput.result' || kind === 'wikilink.block.accept.result' ||
+    kind === 'refEdit.close.state' || kind === 'refEdit.close.result'
+}
+
 /** #161 图片粘贴失败原因（invalid-location=目录非法；write-failed=写盘；invalid=载荷） */
 export type ImagePasteFailReason = 'invalid-location' | 'write-failed' | 'invalid'
 
@@ -4720,10 +4746,18 @@ export type ImageExportFailReason =
   'cancelled' | 'invalid' | 'not-found' | 'read-failed' | 'writeFailed'
 
 export function isWebviewToHost(v: unknown): v is WebviewToHost {
-  if (!isObject(v)) {
+  if (!isObject(v) || (v.pageId !== undefined && typeof v.pageId !== 'string') ||
+      (v.bootId !== undefined && typeof v.bootId !== 'string')) {
     return false
   }
   switch (v.kind) {
+    case 'panel.hibernate.probe.ack':
+      return isPositiveInt(v.probeId) && typeof v.canHibernate === 'boolean'
+    case 'panel.hibernate.commit.ack':
+    case 'panel.hibernate.cancel.ack':
+    case 'panel.input.busy':
+    case 'panel.input.idle':
+      return isPositiveInt(v.probeId)
     case 'ready':
     case 'workspaceFiles.toggle':
     case 'workspaceFiles.refresh':
@@ -4827,7 +4861,7 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
     case 'pdfExportModal.resume':
       return true
     case 'pdfExport.styleSnapshot.report':
-      return typeof v.dark === 'boolean' && isObject(v.vars) &&
+      return isPositiveInt(v.requestId) && typeof v.dark === 'boolean' && isObject(v.vars) &&
         Object.entries(v.vars).every(([key, value]) => key.startsWith('--') && isString(value)) &&
         (v.fontFamily === undefined || isString(v.fontFamily)) &&
         (v.fontSize === undefined || isString(v.fontSize)) &&
@@ -5592,6 +5626,10 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
     return false
   }
   switch (v.kind) {
+    case 'panel.hibernate.probe':
+    case 'panel.hibernate.commit':
+    case 'panel.hibernate.cancel':
+      return isPositiveInt(v.probeId)
     case '_test.skeleton.release':
       // #292 骨架测试钩子：无字段的触发型消息
       return true
@@ -6206,7 +6244,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       // T07（#627）测试钩子转发（宿主 VSIDIAN_TEST_HOOKS 门控链路）
       return isString(v.field)
     case 'pdfExport.styleSnapshot.request':
-      return true
+      return isPositiveInt(v.requestId)
     case 'settings.focusSection':
       // #231：entry 可选字符串（缺省 = 无分页内定位，向后兼容）；
       // scroll（会话内恢复）可选非负数——恢复滚动位置，与 entry 不同时使用；

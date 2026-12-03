@@ -98,7 +98,9 @@ export const pdfExportT01Cases: Array<[string, () => Promise<void>]> = [
       const info = await modalState()
       if (info.open && info.docName === 'pdf-export.md' && info.lastPaint !== undefined) {
         const paint = info.lastPaint as PaintReport
-        if (paint.paperSelect && paint.runButton) return info
+        // 宿主捕获状态和 webview 绘制报告异步到达；不能拿上一帧的禁用按钮
+        // 搭配当前帧的 docName。等待按钮在固定输入可用后的实际绘制状态。
+        if (paint.paperSelect && paint.runButton && paint.runButtonDisabled === false) return info
       }
       return undefined
     })
@@ -115,7 +117,7 @@ export const pdfExportT01Cases: Array<[string, () => Promise<void>]> = [
     assert.equal(paint.themeSelect?.visible, true, '导出主题控件应可见（绘制层）')
     assert.equal(paint.themeValue, 'follow', '导出主题默认跟随编辑器')
     assert.equal(paint.runButton?.visible, true, '导出按钮应可见')
-    assert.notEqual(paint.runButtonDisabled, true, '导出按钮初始可用')
+    assert.equal(paint.runButtonDisabled, false, '固定输入就绪后导出按钮可用')
     assert.ok(paint.statusText.length > 0, '状态区应有阶段文案')
 
     // 关闭 → 重复打开：资源回收（面板态健康、代次归零重开）

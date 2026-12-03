@@ -3,8 +3,8 @@
 // - 在途未确认编辑存在时收到外部增量：可映射则平移应用（不静默错位）；
 //   区间重叠无法安全映射 → 进入暂停：保留本地文本、上报 conflict.report、
 //   显示横幅，不再发 edit.request，忽略后续 doc.changed
-// - ok:false ack 且本地有未确认输入 → 不重置文本（保留），进入暂停并上报
-// - ok:false ack 且本地无未确认输入 → 附全文时重置后进入暂停（干净基线）
+// - ok:false ack 命中在途编辑 → 不重置文本（保留），进入暂停并上报
+// - ok:false ack 不命中在途编辑 → 忽略，不能影响其他在途输入
 // - doc.resync 恢复：重置文本、解除暂停、清未确认集，后续输入正常发送
 // - session.suspended 消息：重载后的 webview 恢复暂停态（横幅提示）
 // - 横幅提供 copy / resume 按钮 → conflict.action 消息（宿主执行剪贴板与恢复）
@@ -179,7 +179,7 @@ describe('在途未确认编辑 + 外部增量', () => {
   })
 })
 
-describe('ok:false ack 的保留与重置', () => {
+describe('ok:false ack 的暂停与代次隔离', () => {
   it('有未确认输入时 conflict ack 保留本地文本并进入暂停（不覆盖）', async () => {
     const { bridge, sent } = makeBridge()
     const { c } = mount(bridge)
@@ -198,11 +198,12 @@ describe('ok:false ack 的保留与重置', () => {
     expect(conflictReports(sent).at(-1)).toMatchObject({ text: '草稿我的未确认内容' })
   })
 
-  it('无未确认输入时 conflict ack 以附带的权威全文重置后进入暂停', async () => {
+  it('不匹配在途序号的 conflict ack 不暂停当前编辑', () => {
     const { bridge, sent } = makeBridge()
     const { c, parent } = mount(bridge)
-    init(c, '旧内容', 1)
-    // 无本地编辑：收到冲突（如宿主检测到面板状态可疑）
+    init(c, '草稿', 1)
+    const view = c.getView()!
+    view.dispatch({ changes: { from: 2, insert: 'X' } })
     c.handleHostMessage({
       kind: 'edit.ack',
       seq: 7,
@@ -211,12 +212,13 @@ describe('ok:false ack 的保留与重置', () => {
       version: 4,
       text: '权威全文',
     })
-    expect(c.getView()!.state.doc.toString()).toBe('权威全文')
+    expect(view.state.doc.toString()).toBe('草稿X')
     const banner = parent.querySelector('.vsidian-suspend-banner') as HTMLElement
-    expect(banner).not.toBeNull()
-    // 暂停态：后续输入不再发送
-    c.getView()!.dispatch({ changes: { from: 0, insert: 'x' } })
-    expect(editRequests(sent)).toHaveLength(0)
+    expect(banner.style.display).toBe('none')
+    expect(conflictReports(sent)).toHaveLength(0)
+    c.handleHostMessage({ kind: 'edit.ack', seq: 1, ok: true, version: 2 })
+    view.dispatch({ changes: { from: 3, insert: 'Y' } })
+    expect(editRequests(sent).at(-1)).toMatchObject({ seq: 2, baseVersion: 2 })
   })
 
   it('error ack（applyEdit 失败）同样保留本地输入并暂停', async () => {
@@ -282,15 +284,15 @@ describe('doc.resync 恢复与 session.suspended', () => {
 })
 
 describe('横幅按钮 → conflict.action', () => {
-  function suspendByAck(c: WebviewSyncController) {
-    c.handleHostMessage({ kind: 'edit.ack', seq: 9, ok: false, reason: 'conflict', version: 2, text: '权威' })
+  function suspendAfterReload(c: WebviewSyncController) {
+    c.handleHostMessage({ kind: 'session.suspended', version: 1, reason: 'conflict' })
   }
 
   it('复制按钮发送 copy 动作', () => {
     const { bridge, sent } = makeBridge()
     const { c, parent } = mount(bridge)
     init(c, 'a', 1)
-    suspendByAck(c)
+    suspendAfterReload(c)
     ;(parent.querySelector('.vsidian-suspend-banner button[data-action="copy"]') as HTMLElement).click()
     const action = sent.find((m): m is Extract<WebviewToHost, { kind: 'conflict.action' }> => m.kind === 'conflict.action')
     expect(action).toMatchObject({ sessionId: 's1', docUri: DOC_URI, action: 'copy' })
@@ -300,7 +302,7 @@ describe('横幅按钮 → conflict.action', () => {
     const { bridge, sent } = makeBridge()
     const { c, parent } = mount(bridge)
     init(c, 'a', 1)
-    suspendByAck(c)
+    suspendAfterReload(c)
     ;(parent.querySelector('.vsidian-suspend-banner button[data-action="resume"]') as HTMLElement).click()
     const action = sent.find((m): m is Extract<WebviewToHost, { kind: 'conflict.action' }> => m.kind === 'conflict.action')
     expect(action).toMatchObject({ action: 'resume' })
@@ -344,7 +346,7 @@ describe('view.state 暂停标记', () => {
     const normal = sent.find((m) => m.kind === 'view.state') as Extract<WebviewToHost, { kind: 'view.state' }>
     expect(normal.suspended).toBeFalsy()
 
-    c.handleHostMessage({ kind: 'edit.ack', seq: 9, ok: false, reason: 'conflict', version: 2, text: '权威' })
+    c.handleHostMessage({ kind: 'session.suspended', version: 1, reason: 'conflict' })
     sent.length = 0
     c.handleHostMessage({ kind: 'view.state.request' })
     const suspendedState = sent.find((m) => m.kind === 'view.state') as Extract<WebviewToHost, { kind: 'view.state' }>

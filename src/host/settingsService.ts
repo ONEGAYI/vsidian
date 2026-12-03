@@ -15,7 +15,6 @@ import {
   sanitizeStoredSettings,
   type SettingDefinition,
   type SettingsPayload,
-  type SettingsPayloadValue,
 } from '../shared/settings'
 import { t } from '../shared/i18n'
 
@@ -117,14 +116,17 @@ export class SettingsService {
     if (!result.ok) {
       return { ok: false, rejected: result.rejected, reason: 'invalid' }
     }
+    // 只持久化本次已验证的键，使用定义表归一后的值，不把其余默认值固化进 overlay。
+    const normalizedPatch = Object.fromEntries(
+      Object.keys(patch as Record<string, unknown>).map((key) => [key, result.merged[key]]),
+    )
     try {
       // 读-合并-写经串行链执行：并发保存都在最新 overlay 上合并，
       // 不各自基于旧读全量写互相覆盖
       await this.enqueueOverlayWrite(async () => {
         const overlay = {
           ...this.storage.get<Record<string, unknown>>(this.storageKey),
-          // applySettingsPatch 已验证 patch 为对象且键全部已定义（收窄安全）
-          ...(patch as Record<string, SettingsPayloadValue>),
+          ...normalizedPatch,
         }
         await this.storage.update(this.storageKey, overlay)
       })

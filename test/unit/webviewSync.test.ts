@@ -3,15 +3,19 @@
 // - mount 后发 ready；init 后装载全文
 // - 本地用户事务 → edit.request（seq 递增、baseVersion 为最近权威版本）
 // - 外部 doc.changed → 单事务应用且不再回发 edit.request（防回环）
-// - edit.ack ok 推进 baseVersion；fail 附全文时重置文档
+// - 在途事务的 edit.ack ok 推进 baseVersion；写回失败保留本地输入并暂停
 // - seq 经 bridge.setState 持久化，webview 重载后继续编号（宿主按 seq 去重）
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
 import { EditorSelection, StateField, type Extension } from '@codemirror/state'
+import { EditorView } from '@codemirror/view'
 import { __resetMermaidRenderStateForTest, mermaidDarkTheme } from '../../src/webview/mermaidRender'
 import { DocumentSession, type HostDocumentPort } from '../../src/host/documentSession'
 import type { HostToWebview, SerChange, WebviewToHost } from '../../src/shared/protocol'
 import { closeHoverPopup, hoverPopupProbe, openHoverPopupForKeyboard } from '../../src/webview/hoverPopup'
+import { EMBED_CARD_CLASS_NAMES } from '../../src/webview/embedCard'
+import { splitReadingBlocks } from '../../src/webview/readingBlocks'
+import { createReadingBlockElement } from '../../src/webview/readingView'
 
 const DOC_URI = 'file:///d%3A/notes/a.md'
 
@@ -216,12 +220,20 @@ describe('外部变更与重同步', () => {
     expect(report).toMatchObject({ text: '本地草稿更多' })
   })
 
-  it('ack 失败且本地无未确认输入时以全文重置（干净恢复路径）', () => {
-    const { bridge } = makeBridge()
+  it.each([true, false])('R7-S1：没有在途事务的 edit.ack（ok=%s）不改变正文和出站版本', (ok) => {
+    const { bridge, sent } = makeBridge()
     const c = mount(bridge)
-    init(c, '旧文本', 1)
-    c.handleHostMessage({ kind: 'edit.ack', seq: 3, ok: false, reason: 'conflict', version: 9, text: '权威文本' })
-    expect(c.getView()!.state.doc.toString()).toBe('权威文本')
+    try {
+      init(c, 'abcd', 1)
+      c.handleHostMessage(ok
+        ? { kind: 'edit.ack', seq: 3, ok: true, version: 2 }
+        : { kind: 'edit.ack', seq: 3, ok: false, reason: 'conflict', version: 2, text: 'Xabcd' })
+      const view = c.getView()!
+      expect(view.state.doc.toString()).toBe('abcd')
+      view.dispatch({ changes: { from: 1, to: 2, insert: 'Z' } })
+      expect(sent.find((m) => m.kind === 'edit.request')).toMatchObject({ baseVersion: 1,
+        changes: [{ offset: 1, length: 1, text: 'Z' }] })
+    } finally { c.dispose() }
   })
 
   it('非法宿主消息被忽略且不抛错', () => {
@@ -268,6 +280,42 @@ describe('seq 持久化', () => {
     second.getView()!.dispatch({ changes: { from: 0, insert: 'y' } })
     const req = sent2.find((m) => m.kind === 'edit.request') as { seq: number }
     expect(req.seq).toBe(2)
+  })
+})
+
+describe('页面重载的选区恢复', () => {
+  it('即使选区起点不变，也立即保存完整区间、方向和主选区', () => {
+    const { bridge, sent } = makeBridge()
+    const first = mount(bridge)
+    init(first, 'abcdefghij')
+    first.getView()!.dispatch({ selection: EditorSelection.single(2) })
+    const selection = EditorSelection.create([EditorSelection.range(4, 2), EditorSelection.range(7, 8)], 0)
+    first.getView()!.dispatch({ selection })
+
+    // 保留切走前已写入 bridge 的状态；不能依赖旧页销毁时发出的最后一包。
+    const next = makeBridge()
+    next.bridge.setState(bridge.getState())
+    first.dispose()
+    const woke = mount(next.bridge)
+    try {
+      init(woke, 'abcdefghij')
+      expect(woke.getView()!.state.selection.eq(selection)).toBe(true)
+      expect([...sent, ...next.sent].some((m) => m.kind === 'edit.request')).toBe(false)
+    } finally {
+      woke.dispose()
+    }
+  })
+
+  it('以唤醒时的最新文本为准，超出全文的选区端点钳到文末', () => {
+    const { bridge } = makeBridge()
+    bridge.setState({ anchor: 2, liveSelection: { ranges: [{ anchor: 2, head: 9 }], mainIndex: 0 } })
+    const woke = mount(bridge)
+    try {
+      init(woke, 'abcd', 2)
+      expect(woke.getView()!.state.selection.main).toMatchObject({ anchor: 2, head: 4 })
+    } finally {
+      woke.dispose()
+    }
   })
 })
 
@@ -559,7 +607,7 @@ class InlineDoc implements HostDocumentPort {
 }
 
 /** Controller ↔ DocumentSession 配对（C-2 与文档边角用例共用的端到端基建） */
-function setupPair(text: string, dirtyStateEvent = false) {
+function setupPair(text: string, dirtyStateEvent = false, observe?: (m: WebviewToHost) => void) {
   const doc = new InlineDoc(text, dirtyStateEvent)
   const toWebview: HostToWebview[] = []
   const session = new DocumentSession(doc, { docUri: DOC_URI })
@@ -567,6 +615,7 @@ function setupPair(text: string, dirtyStateEvent = false) {
   const sessionId = session.attachPanel({ send: (m) => toWebview.push(m) })
   const bridge: VsCodeBridge = {
     postMessage: (m) => {
+      observe?.(m as WebviewToHost)
       void session.handleWebviewMessage(m, sessionId)
     },
     getState: <T,>() => undefined as T | undefined,
@@ -586,8 +635,210 @@ function setupPair(text: string, dirtyStateEvent = false) {
       idle = messages.length === 0 ? idle + 1 : 0
     }
   }
-  return { doc, controller, session, sessionId, settle }
+  return { doc, controller, session, sessionId, settle, toWebview }
 }
+
+describe('休眠前页面排空', () => {
+  function probe(controller: WebviewSyncController, probeId: number) {
+    controller.handleHostMessage({ kind: 'panel.hibernate.probe', probeId })
+  }
+
+  it('空闲 ACK 建立提交屏障，取消匹配探针才出站在此期间产生的编辑', async () => {
+    const sent: WebviewToHost[] = []
+    const { doc, controller, settle } = setupPair('abc', false, (m) => sent.push(m))
+    try {
+      probe(controller, 10)
+      expect(sent.at(-1)).toEqual({ kind: 'panel.hibernate.probe.ack', probeId: 10, canHibernate: true })
+      const view = controller.getView()!
+      view.dispatch({ changes: { from: 3, insert: '!' } })
+      expect(sent.at(-1)).toEqual({ kind: 'panel.input.busy', probeId: 10 })
+      expect(sent.some((m) => m.kind === 'edit.request')).toBe(false)
+      expect(view.state.doc.toString()).toBe('abc!')
+      controller.handleHostMessage({ kind: 'panel.hibernate.commit', probeId: 10 })
+      controller.handleHostMessage({ kind: 'panel.hibernate.cancel', probeId: 9 })
+      expect(sent.some((m) => m.kind === 'edit.request' || m.kind === 'panel.hibernate.commit.ack')).toBe(false)
+      controller.handleHostMessage({ kind: 'panel.hibernate.cancel', probeId: 10 })
+      await settle()
+      expect(doc.content).toBe('abc!')
+      expect(sent.filter((m) => m.kind === 'edit.request')).toHaveLength(1)
+      expect(sent).toContainEqual({ kind: 'panel.input.idle', probeId: 10 })
+      probe(controller, 11)
+      controller.handleHostMessage({ kind: 'panel.hibernate.commit', probeId: 11 })
+      expect(sent.at(-1)).toEqual({ kind: 'panel.hibernate.commit.ack', probeId: 11 })
+    } finally { controller.dispose() }
+  })
+
+  it('R11-S3：取消已提交的屏障可解冻，重发仍确认且不误解冻新探针', () => {
+    const { bridge, sent } = makeBridge()
+    const controller = mount(bridge)
+    try {
+      init(controller, 'abc')
+      const view = controller.getView()!
+      const cancel = (probeId: number) => controller.handleHostMessage({ kind: 'panel.hibernate.cancel', probeId })
+      const cancelAcks = () => sent.filter((m) => m.kind === 'panel.hibernate.cancel.ack')
+      probe(controller, 71)
+      controller.handleHostMessage({ kind: 'panel.hibernate.commit', probeId: 71 })
+      expect(sent.at(-1)).toEqual({ kind: 'panel.hibernate.commit.ack', probeId: 71 })
+      cancel(0)
+      expect(cancelAcks()).toEqual([])
+      cancel(71)
+      cancel(71)
+
+      probe(controller, 72)
+      controller.handleHostMessage({ kind: 'panel.hibernate.commit', probeId: 72 })
+      expect(sent.at(-1)).toEqual({ kind: 'panel.hibernate.commit.ack', probeId: 72 })
+      cancel(71)
+      view.dispatch({ changes: { from: 3, insert: '?' }, userEvent: 'input.type' })
+      expect(view.state.doc.toString()).toBe('abc')
+      cancel(72)
+      view.dispatch({ changes: { from: 3, insert: '!' }, userEvent: 'input.type' })
+      expect(view.state.doc.toString()).toBe('abc!')
+      expect(sent.at(-1)).toMatchObject({ kind: 'edit.request', changes: [{ offset: 3, length: 0, text: '!' }] })
+      expect(cancelAcks()).toEqual([71, 71, 71, 72].map((probeId) => ({ kind: 'panel.hibernate.cancel.ack', probeId })))
+    } finally { controller.dispose() }
+  })
+
+  it('图片回包在途时拒绝探针，引用编辑 ACK 后才回报 idle', async () => {
+    const { bridge, sent } = makeBridge()
+    const c = mount(bridge)
+    try {
+      init(c, 'abc')
+      c.handleHostMessage({ kind: 'image.test.pending', reqId: 1 })
+      probe(c, 21)
+      expect(sent.at(-1)).toEqual({ kind: 'panel.hibernate.probe.ack', probeId: 21, canHibernate: false })
+      c.handleHostMessage({ kind: 'image.paste.result', reqId: 1, ok: true, markdown: '![[image.png]]' })
+      expect(sent.at(-1)).toMatchObject({ kind: 'edit.request', seq: 1 })
+      await Promise.resolve()
+      expect(sent).not.toContainEqual({ kind: 'panel.input.idle', probeId: 21 })
+      c.handleHostMessage({ kind: 'edit.ack', seq: 1, ok: true, version: 2 })
+      await vi.waitFor(() => expect(sent).toContainEqual({ kind: 'panel.input.idle', probeId: 21 }))
+      expect(c.getView()!.state.doc.toString()).toBe('![[image.png]]abc')
+    } finally { c.dispose() }
+  })
+
+  it.each(['visible', 'init'] as const)('屏障内的编辑在 %s 解冻后交接而不覆盖', async (thaw) => {
+    const sent: WebviewToHost[] = []
+    const { doc, controller, sessionId, settle } = setupPair('abc', false, (m) => sent.push(m))
+    try {
+      probe(controller, 31)
+      const view = controller.getView()!
+      view.dispatch({ changes: { from: 3, insert: '!' } })
+      expect(sent.some((m) => m.kind === 'edit.request')).toBe(false)
+      if (thaw === 'init') init(controller, 'abc', 1, sessionId)
+      else {
+        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+        try { document.dispatchEvent(new Event('visibilitychange')) } finally { visibility.mockRestore() }
+      }
+      await settle()
+      expect(doc.content).toBe('abc!')
+      expect(view.state.doc.toString()).toBe('abc!')
+    } finally { controller.dispose() }
+  })
+
+  it('放行首笔写回后仍等待尚未出站的第二笔，再补休眠', async () => {
+    const sent: WebviewToHost[] = []
+    const { doc, controller, session, sessionId, settle, toWebview } = setupPair('abc', false, (m) => sent.push(m))
+    const view = controller.getView()!
+    const apply = doc.applyChanges.bind(doc)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    let started!: () => void
+    const startedApply = new Promise<void>((resolve) => { started = resolve })
+    vi.spyOn(doc, 'applyChanges').mockImplementationOnce(async (changes) => {
+      started()
+      await gate
+      return apply(changes)
+    })
+    try {
+      view.dispatch({ changes: { from: 0, insert: 'ZZ' } })
+      await startedApply
+      view.dispatch({ changes: { from: 1, insert: 'X' } })
+      expect(sent.filter((m) => m.kind === 'edit.request')).toHaveLength(1)
+      // 切走后宿主先等写回；首笔完成时，ACK 已出站但页面尚未消费。
+      expect(session.canHibernatePanel(sessionId)).toBe(false)
+      release()
+      await session.whenEditsSettled()
+      expect(session.canHibernatePanel(sessionId)).toBe(true)
+      expect(toWebview).toContainEqual(expect.objectContaining({ kind: 'edit.ack', seq: 1 }))
+      probe(controller, 41)
+      expect(sent.at(-1)).toEqual({ kind: 'panel.hibernate.probe.ack', probeId: 41, canHibernate: false })
+      expect(doc.content).toBe('ZZabc')
+      await settle()
+      expect(doc.content).toBe('ZXZabc')
+      expect(sent.filter((m) => m.kind === 'edit.request')).toHaveLength(2)
+      expect(sent.at(-1)).toEqual({ kind: 'panel.input.idle', probeId: 41 })
+      probe(controller, 42)
+      expect(sent.at(-1)).toEqual({ kind: 'panel.hibernate.probe.ack', probeId: 42, canHibernate: true })
+      expect(session.hibernatePanel(sessionId)).toBe(true)
+    } finally { release(); controller.dispose() }
+  })
+
+  it('普通正文 IME 在无写请求时也保护页面，结束后回报空闲并同步保存视图', async () => {
+    const { bridge, sent, getSavedState } = makeBridge()
+    const c = mount(bridge)
+    try {
+      init(c, '正文')
+      const view = c.getView()!
+      view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+      expect(sent.some((m) => m.kind === 'edit.request' || m.kind === 'conflict.report')).toBe(false)
+      probe(c, 1)
+      expect(sent.at(-1)).toEqual({ kind: 'panel.hibernate.probe.ack', probeId: 1, canHibernate: false })
+      view.contentDOM.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+      await vi.waitFor(() => expect(sent).toContainEqual({ kind: 'panel.input.idle', probeId: 1 }))
+      view.dispatch({ selection: { anchor: 0, head: 2 } })
+      view.scrollDOM.scrollTop = 70
+      bridge.setState({}) // 探针必须同步重存，不依赖上一次选择/滚动事件。
+      probe(c, 2)
+      expect(getSavedState()).toMatchObject({ liveSelection: { ranges: [{ anchor: 0, head: 2 }] }, viewport: { top: 70 } })
+      expect(sent.at(-1)).toEqual({ kind: 'panel.hibernate.probe.ack', probeId: 2, canHibernate: true })
+      view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+      expect(sent.at(-1)).toEqual({ kind: 'panel.input.busy', probeId: 2 })
+    } finally { c.dispose() }
+  })
+
+  it('等待实际挂载的引用内编辑器出站与确认，而非只检查主正文', async () => {
+    const { bridge, sent } = makeBridge()
+    const c = mount(bridge)
+    const embed = '![[target]]\n'
+    const text = '# Target\n\nText\n'
+    const fsPath = 'D:\\notes\\target.md'
+    const docUri = 'file:///d%3A/notes/target.md'
+    const portId = 'target-port'
+    const el = createReadingBlockElement(splitReadingBlocks(embed).find((block) => block.kind === 'embed')!, embed)
+    document.body.append(el)
+    try {
+      init(c, '正文')
+      c.handleHostMessage({ kind: 'view.mode.set', mode: 'reading' })
+      c['embedCards']!.mountBlock(el)
+      const request = [...sent].reverse().find((m) => m.kind === 'hover.request')!
+      expect(request.kind).toBe('hover.request')
+      c.handleHostMessage({ kind: 'hover.result', reqId: request.reqId, instanceId: request.instanceId, ok: true,
+        target: { fsPath, relPath: 'target.md' }, text, version: 1, range: { start: 0, end: text.length },
+        scope: { kind: 'full' }, depth: 1, expansionPath: [], sourceLeaseId: 's1:source-1' })
+      el.querySelector<HTMLButtonElement>(`.${EMBED_CARD_CLASS_NAMES.mode}`)!.click()
+      const bind = [...sent].reverse().find((m) => m.kind === 'refEdit.bind')!
+      expect(bind?.kind).toBe('refEdit.bind')
+      c.handleHostMessage({ kind: 'refEdit.bound', reqId: bind.reqId, ok: true, portId, fsPath, docUri, version: 1, dirty: false })
+      const push = (message: HostToWebview) => c.handleHostMessage({ kind: 'refEdit.push', portId, fsPath, message })
+      push({ kind: 'init', sessionId: 'virtual-1', docUri, version: 1, text })
+      const view = EditorView.findFromDOM(el.querySelector('.cm-editor') as HTMLElement)!
+      view.dispatch({ changes: { from: 0, insert: 'ZZ' } })
+      view.dispatch({ changes: { from: 1, insert: 'X' } })
+      const nestedEdits = () => sent.filter((m) => m.kind === 'refEdit.message' && m.message.kind === 'edit.request')
+      expect(nestedEdits()).toHaveLength(1)
+      probe(c, 7)
+      expect(sent.at(-1)).toEqual({ kind: 'panel.hibernate.probe.ack', probeId: 7, canHibernate: false })
+      push({ kind: 'edit.ack', seq: 1, ok: true, version: 2 })
+      expect(nestedEdits()).toHaveLength(2)
+      expect(sent).not.toContainEqual({ kind: 'panel.input.idle', probeId: 7 })
+      push({ kind: 'edit.ack', seq: 2, ok: true, version: 3 })
+      await vi.waitFor(() => expect(sent).toContainEqual({ kind: 'panel.input.idle', probeId: 7 }))
+      expect(view.state.doc.toString()).toBe('ZXZ' + text)
+      probe(c, 8)
+      expect(sent.at(-1)).toEqual({ kind: 'panel.hibernate.probe.ack', probeId: 8, canHibernate: true })
+    } finally { c.dispose(); el.remove() }
+  })
+})
 
 describe('C-2 端到端：未确认期间连续输入经宿主重定位后与本地一致', () => {
   it('空白表头 DOM 候选确认后保存中文', async () => {

@@ -6,12 +6,9 @@
 // 回宿主断言；落点断言用 _test.requestViewState（selectionOffset /
 // readingAnchorStart）与 vscode.window.activeTextEditor（原生编辑器行）。
 //
-// 结构性边界（retainContextWhenHidden 关闭——隐藏即销毁）：跨文档导航会
-// 把来源面板切到后台，来源面板里的组件实例随 webview 销毁，其未回报的
-// openDocument 结局随之终结（N-U12「请求被关闭或重载后迟到结果失效」的
-// 真实形态；导航本身的打开与定位不受影响）。因此用例编排为：
-// - 跨文档打开以**目标落点**为断言面（不 await 组件结局）；目标面板装载
-//   新组件实例后，经同文件锚点（空 target）继续验证结局回报闭环；
+// 跨文档导航把来源切到后台；保活预算让来源等到导航送达或取消才休眠。
+// 首例断言来源收到成功回执和目标真实落点，其余跨文档场景侧重落点；
+// 收件箱按请求号取结局，先前跨文档请求的回执不得抢占下一条指令。
 // - 纯拒绝（not-found/escape/invalid，不执行打开）与同文件用例直接验证
 //   组件结局；跨文档 out-of-bounds 的 opened 状态由目标面板在场与未钳末
 //   行佐证（结果回报面由单测/浏览器承载——两者组件不随标签切换销毁）。
@@ -79,16 +76,11 @@ async function queue(op: string, args?: Record<string, unknown>): Promise<number
 }
 
 async function collectOne(seq: number, timeoutMs = 20000): Promise<Record<string, unknown>> {
-  const results = await poll(`指令 ${seq} 结局`, async () => {
-    const all = (await vscode.commands.executeCommand(`${ADDON_ID}.collect`, timeoutMs)) as DocNavResult[]
-    const hit = all.find((r) => r.seq === seq)
-    return hit ? [hit] : (all.length > 0 ? all : undefined)
-  }, timeoutMs + 5000)
-  const hit = results.find((r) => r.seq === seq)
-  if (!hit) {
-    throw new Error(`指令 ${seq} 无结局（收到 ${JSON.stringify(results)}）`)
-  }
-  return hit.outcome
+  const deadline = Date.now() + timeoutMs
+  return poll(`指令 ${seq} 结局`, async () => {
+    const all = await vscode.commands.executeCommand<DocNavResult[]>(`${ADDON_ID}.collect`, Math.max(0, deadline - Date.now()))
+    return all.find((result) => result.seq === seq)?.outcome
+  }, timeoutMs)
 }
 
 /** 执行一条导航指令并等待结局（组件经公开 SDK 调用 → 宿主执行 → 回执） */
@@ -183,10 +175,10 @@ export const addonDocNavCases: Array<[string, () => Promise<void>]> = [
     await closeAllEditors()
     await openEditorAndWait('nav-opener.md')
     await probePageReady('nav-opener.md')
-    // 未开目标：标题定位（跨文档——以目标落点为断言面；来源面板切后台其
-    // 组件实例随 webview 销毁，openDocument 结局按 N-U12 形态终结）
+    // 未开目标：跨文档标题定位。切换同组标签后，来源 SDK 须收到成功而非被卸载取消。
     const headingOffset = await lfOffsetOf('nav-target.md', '## 深处标题')
-    await queue('open', { target: 'nav-target.md', locateHeading: '深处标题' })
+    assertNav(await runNav('open', { target: 'nav-target.md', locateHeading: '深处标题' }),
+      { ok: true, opened: true, located: true }, '来源在后台仍收到跨文档定位回执')
     const state = await poll('标题落点', async () => {
       const v = await viewStateOf('nav-target.md')
       return v?.selectionOffset === headingOffset ? v : undefined

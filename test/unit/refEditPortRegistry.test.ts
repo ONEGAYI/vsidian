@@ -35,6 +35,36 @@ function registryWithTwoTargets(): RefEditPortRegistry {
   return registry
 }
 
+describe('面板休眠的引用端口查询', () => {
+  it('按来源文档与会话隔离，只统计活跃绑定，不消费编辑记账', () => {
+    const registry = registryWithTwoTargets()
+    const sibling = bindingOf(registry.allocate(), TARGET_B, { ...PANEL_A, panelDocUri: TARGET_C })
+    registry.register(sibling)
+    registry.noteEditAck(PANEL_A.panelSessionId, PANEL_A.panelDocUri, TARGET_B)
+    const bindings = registry.panelBindings(PANEL_A.panelSessionId, PANEL_A.panelDocUri)
+    expect(bindings.map((binding) => binding.targetUri)).toEqual([TARGET_B, TARGET_C])
+    expect(registry.panelBindingCount(PANEL_A.panelSessionId, PANEL_A.panelDocUri)).toBe(2)
+    expect(registry.panelBindings(PANEL_A.panelSessionId, TARGET_C)).toEqual([sibling])
+    expect(registry.panelBindingCount('absent', PANEL_A.panelDocUri)).toBe(0)
+    registry.release(bindings[0]!.portId)
+    expect(registry.panelBindingCount(PANEL_A.panelSessionId, PANEL_A.panelDocUri)).toBe(1)
+    expect(registry.panelEditTargets(PANEL_A.panelSessionId, PANEL_A.panelDocUri)).toEqual([TARGET_B])
+  })
+
+  it('按目标与虚拟会话反查父面板；释放后不会命中同名会话', () => {
+    const registry = new RefEditPortRegistry()
+    const b = { ...bindingOf(registry.allocate(), TARGET_B), virtualSessionId: 'panel-1' }
+    const c = { ...bindingOf(registry.allocate(), TARGET_C), virtualSessionId: b.virtualSessionId }
+    registry.register(b)
+    registry.register(c)
+    expect(registry.findByVirtualSession(TARGET_B, b.virtualSessionId)).toBe(b)
+    expect(registry.findByVirtualSession(TARGET_C, c.virtualSessionId)).toBe(c)
+    registry.release(b.portId)
+    expect(registry.findByVirtualSession(TARGET_B, b.virtualSessionId)).toBeNull()
+    expect(registry.findByVirtualSession(TARGET_C, c.virtualSessionId)).toBe(c)
+  })
+})
+
 describe('P2-13 noteEditAck：面板级「曾成功写入」记账', () => {
   it('登记后 panelEditTargets 返回该面板写入过的目标集合（去重）', () => {
     const registry = new RefEditPortRegistry()

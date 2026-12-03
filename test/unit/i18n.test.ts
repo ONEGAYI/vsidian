@@ -8,6 +8,26 @@ import {
   currentLocaleLang,
   onLocaleChanged,
 } from '../../src/shared/i18n'
+import { en } from '../../src/shared/locales/en'
+import { zhCn } from '../../src/shared/locales/zh-cn'
+
+describe('生产字典键集', () => {
+  it('后台保活组、四项标题和说明、单位及不限时档在两包中齐全', () => {
+    expect(Object.keys(zhCn).sort()).toEqual(Object.keys(en).sort())
+    const keys = [
+      'settings.groupExperimentalTabRetention',
+      'setting.experimentalTabRetentionNoTtl',
+      'setting.unitMinutes',
+      'setting.unitTabs',
+      'setting.unitMegabytes',
+      ...['Enabled', 'Ttl', 'MaxPanels', 'MaxMemory'].flatMap((part) =>
+        ['title', 'description'].map((field) => `setting.experimentalTabRetention${part}.${field}`)),
+    ]
+    for (const dict of [en, zhCn] as Readonly<Record<string, string>>[]) {
+      for (const key of keys) expect(dict[key], key).toMatch(/\S/)
+    }
+  })
+})
 
 describe('t() 插值（{x} 简单占位，无复数语法）', () => {
   it('单占位符与多占位符替换；数值参数转字符串', () => {

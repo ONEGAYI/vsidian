@@ -159,14 +159,19 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     const client: Client = { uri, panel, ready: false, generation: 0, loaded: false, targets: new Map(), mediaRoot, assets: new Map() }
     this.clients.set(panel, client)
     this.mediaClients.set(mediaRoot.path, client)
+    const resetPage = (ready: boolean): void => {
+      client.generation++
+      client.ready = ready
+      client.loaded = false
+      client.targets.clear()
+      client.assets.clear()
+    }
     return {
       ready: (): void => {
-        client.ready = true
-        client.loaded = false
-        client.targets.clear()
-        client.assets.clear()
+        resetPage(true)
         this.viewChanged(client)
       },
+      unloadPage: (): void => resetPage(false),
       viewChanged: (): void => this.viewChanged(client),
       request: (request: WorkspaceFilesRequest): void => this.request(client, request),
       previewTarget: async (id: string): Promise<string | undefined> => (await this.verifyPreviewTarget(client, id))?.fsPath,

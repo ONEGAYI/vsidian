@@ -7,6 +7,7 @@ import { probe278Cases } from './probe278'
 import { probe375Cases } from './probe375'
 import { wikilinkBlockCases } from './wikilinkBlock'
 import { wikilinkEmbedCases } from './wikilinkEmbed'
+import { tabRetentionCases } from './tabRetentionCases'
 import { pdfExportT01Cases } from './pdfExportT01Cases'
 import { pdfExportT02Cases } from './pdfExportT02Cases'
 import { pdfExportT03Cases } from './pdfExportT03Cases'
@@ -636,7 +637,7 @@ function tabsOf(file: string, kind: 'native' | 'vsidian'): number {
 
 interface SessionState {
   found: boolean
-  panels: Array<{ sessionId: string; ready: boolean }>
+  panels: Array<{ sessionId: string; ready: boolean; readyCount: number }>
   version: number
   appliedEdits: number
   /** #208 资源代次（0 = 未刷新；每次手动刷新 +1） */
@@ -1399,6 +1400,22 @@ async function waitSessionReady(file: string): Promise<SessionState> {
   })
 }
 
+/** 直接注入的写回没有对应的 Live 事务；确认宿主已拒绝后，按重握手协议通知视图。 */
+async function reportInjectedConflict(
+  doc: vscode.TextDocument,
+  ref?: { panelUri: string; portId: string },
+): Promise<void> {
+  const docUri = doc.uri.toString()
+  await poll('注入的过期写回使宿主暂停', async () => {
+    const state = await vscode.commands.executeCommand<ConflictState>(CMD.conflictState, docUri)
+    return state?.suspended === true ? state : undefined
+  })
+  const message = { kind: 'session.suspended', version: doc.version, reason: 'conflict' }
+  await vscode.commands.executeCommand(CMD.postToPanel, ref?.panelUri ?? docUri, ref
+    ? { kind: 'refEdit.push', portId: ref.portId, fsPath: doc.uri.fsPath, message }
+    : message)
+}
+
 /** 等视口布局稳定：滚动触发围栏/图表懒渲染，容器从折叠态长高会推走
  *  下方行。#215 加固为状态谓词（不依赖时间窗）：稳定 = 连续两次采样
  *  中心行与 scrollTop 均一致，且视口内 Mermaid 围栏全部到达终态
@@ -1869,8 +1886,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const modeText = (await vscode.workspace.openTextDocument(wsUri('mode.md'))).getText()
 
     // 并存一个原生 .md 标签并使其活动（syntax 面板变非活动）：
-    // 非活动面板保留自身状态可查询。retainContextWhenHidden 关闭，tab
-    // 不可见期间 webview 可能被卸载（view.state.request 无人应答），
+    // 非活动面板保留自身状态可查询。默认关闭保活，tab 不可见期间
+    // webview 会进入休眠（view.state.request 无人应答），
     // 故先在面板可见时让宿主模式缓存就位，变非活动后以宿主缓存为
     // 观测面断言保留（CI 慢环境的 Linux 宿主曾因该竞速必超时）
     await waitViewState('syntax.md', (v) => v.viewMode === 'live')
@@ -2586,7 +2603,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
       `未确认输入片段应被保留：${JSON.stringify(conflict.fragments)}`,
     )
 
-    // 真实 webview 收到 conflict ack：装载权威全文并进入暂停（横幅状态可观测）
+    // 权威正文来自外部增量；注入请求的孤儿 ACK 不负责同步或暂停。
+    await reportInjectedConflict(doc)
     const suspendedView = await waitViewState('conflict.md', (v) => v.suspended === true && v.text === afterExternal)
     assert(suspendedView.text === afterExternal, `webview 应装载权威全文：${JSON.stringify(suspendedView.text)}`)
 
@@ -2663,6 +2681,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(doc.getText() === authoritative, '过期的同区间删除不得覆盖外部修改')
     const conflict = (await vscode.commands.executeCommand(CMD.conflictState, uri)) as ConflictState
     assert(conflict.found && conflict.suspended === true, `同区间真实重叠应暂停：${JSON.stringify(conflict)}`)
+    await reportInjectedConflict(doc)
     await waitViewState('ime-escape.md', (v) => v.suspended === true && v.text === authoritative)
   }],
 
@@ -2682,6 +2701,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       baseVersion: 1,
       changes: [{ offset: 2, length: 2, text: '未确认输入' }],
     })
+    await reportInjectedConflict(doc)
     const suspended = await waitViewState('conflict.md', (v) => v.suspended === true)
     const latest = `最后一笔${suspended.text}`
     await vscode.commands.executeCommand(CMD.postToPanel, uri, {
@@ -2727,6 +2747,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const p1 = (await vscode.commands.executeCommand(CMD.conflictState, uri, 0)) as ConflictState
     assert(p1.found && p1.suspended === true, `面板 1 应暂停：${JSON.stringify(p1)}`)
     assert(doc.getText() === afterExternal, '权威文本不被过期请求污染')
+    await reportInjectedConflict(doc)
+    await waitViewState('splitconflict.md', (v) => v.suspended === true && v.text === afterExternal)
 
     // 面板 2 的正常编辑仍可应用（广播同步面板 1，其暂停期忽略增量属预期）
     const versionNow = ((await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState).version
@@ -16193,6 +16215,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.portWrite', portId: port, fsPath, seq: 9003,
       baseVersion: versionAtPause, offset: 0, length: 6, text: '嵌入旧版',
     })
+    await reportInjectedConflict(bDocNow, { panelUri: uri, portId: port })
     await waitViewState('p204-CRLF嵌入.md', (v) =>
       (v.readingEmbed ?? []).some((c) => c.inner === 'p204-CRLF目标' && c.liveSuspended === true)
         ? true : false)
@@ -16631,6 +16654,15 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const uri = wsUri('p212-冲突嵌入.md').toString()
     const targetUri = wsUri('p212-冲突目标.md')
     const parentDisk = await readDisk('p212-冲突嵌入.md')
+    const transferSettled = async (previousPort: string): Promise<true | undefined> => {
+      const state = await vscode.commands.executeCommand<ConflictState>(CMD.conflictState, targetUri.toString())
+      if (state.found) return state.suspended === false ? true : undefined
+      // 默认关态：B 恢复写回会解除 A 的保护，紧接着休眠并回收 B 虚拟面板。
+      // 不能只用 found=false 放行：同时验证来源仍在且已休眠、旧端口确实释放。
+      const parent = await vscode.commands.executeCommand<SessionState>(CMD.sessionState, uri)
+      const ports = await vscode.commands.executeCommand<{ portIds: string[] }>('onegayi.vsidian._test.refPortStats')
+      return parent.panels.some((p) => !p.ready && p.readyCount > 0) && !ports.portIds.includes(previousPort) ? true : undefined
+    }
 
     const bound = await waitViewState('p212-冲突嵌入.md', (v) =>
       (v.readingEmbed ?? []).some((c) => c.inner === 'p212-冲突目标' && c.liveBound === true &&
@@ -16654,6 +16686,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.portWrite', portId: port, fsPath, seq: 9101,
       baseVersion: versionAtPause, offset: HEAD, length: 5, text: '嵌入旧版',
     })
+    await reportInjectedConflict(bDoc, { panelUri: uri, portId: port })
     const suspended1 = await waitViewState('p212-冲突嵌入.md', (v) =>
       (v.readingEmbed ?? []).some((c) => c.inner === 'p212-冲突目标' &&
         c.liveSuspended === true && c.conflictChoice === 'open')
@@ -16691,9 +16724,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const tempUriStr = diffInput.original.toString()
     const tempDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === tempUriStr)
     assert(tempDoc, '临时副本已在 textDocuments（承载未提交输入）')
-    // 伪造请求路径无在途未确认输入：实例按 ack-fail 干净恢复装载权威全文
-    // 后暂停（#4 契约），「最新尚未提交输入」= 暂停后的继续输入——临时副
-    // 本完整承载实例当前全文（右侧同基线 + 左侧独有的未提交输入）
+    // 直接注入请求不改变视图的权威基线；临时副本承载该基线与暂停后的「继续输入」。
     const bTextAtCompare = bDoc.getText()
     assert(tempDoc!.getText().startsWith('# p212 冲突目标') &&
       tempDoc!.getText().includes('继续输入'),
@@ -16704,10 +16735,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
 
     // 转交后恢复：宿主直驱（对比页激活会隐藏来源面板 webview，恢复不经
     // webview）——B 会话暂停已清、旧输入不重放
-    await poll('宿主侧恢复（B 会话暂停解除）', async () => {
-      const s = (await vscode.commands.executeCommand(CMD.conflictState, targetUri.toString())) as ConflictState
-      return s.suspended === false ? true : undefined
-    })
+    await poll('宿主侧恢复（B 解除暂停或已随 A 休眠释放）', () => transferSettled(port))
     assert(!bDoc.getText().includes('继续输入') && !bDoc.getText().includes('嵌入旧版'),
       '成功转交后旧未提交输入不再次写入 B（打开对比不误报已合并）')
 
@@ -16752,6 +16780,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.portWrite', portId: port2, fsPath, seq: 9102,
       baseVersion: versionAtPause2, offset: HEAD, length: 5, text: '嵌入旧版二',
     })
+    await reportInjectedConflict(bDoc, { panelUri: uri, portId: port2 })
     await waitViewState('p212-冲突嵌入.md', (v) =>
       (v.readingEmbed ?? []).some((c) => c.inner === 'p212-冲突目标' &&
         c.liveSuspended === true && c.conflictChoice === 'open')
@@ -16801,6 +16830,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.portWrite', portId: port2, fsPath, seq: 9103,
       baseVersion: versionAtPause3, offset: HEAD, length: 5, text: '嵌入旧版三',
     })
+    await reportInjectedConflict(bDoc, { panelUri: uri, portId: port2 })
     await waitViewState('p212-冲突嵌入.md', (v) =>
       (v.readingEmbed ?? []).some((c) => c.inner === 'p212-冲突目标' &&
         c.liveSuspended === true && c.conflictChoice === 'open')
@@ -16827,10 +16857,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const diffInput2 = diffTab2.input as vscode.TabInputTextDiff
     assert(diffInput2.modified.toString() === targetUri.toString() &&
       diffInput2.original.scheme === 'untitled', '重试对比页左 untitled 右真实 B')
-    await poll('重试转交后宿主侧恢复', async () => {
-      const s = (await vscode.commands.executeCommand(CMD.conflictState, targetUri.toString())) as ConflictState
-      return s.suspended === false ? true : undefined
-    })
+    await poll('重试转交后宿主侧恢复', () => transferSettled(port2))
     // 关闭重试的对比页（同第 3 步：编程关闭 diff tab，untitled 随宿主释放）
     assert(await vscode.window.tabGroups.close(diffTab2) === true, '重试对比页 tab 关闭成功')
     // 1.82.3 宿主怪癖：关闭含未保存 untitled 的 diff tab 时模型短暂释放后
@@ -17006,6 +17033,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.portWrite', portId: port, fsPath: targetUri.fsPath, seq: 9201,
       baseVersion: versionAtPause, offset: HEAD, length: 5, text: '未提交旧版',
     })
+    await reportInjectedConflict(bDoc, { panelUri: uri, portId: port })
     await waitViewState('p213-冲突嵌入.md', (v) =>
       (v.readingEmbed ?? []).some((c) => c.inner === 'p213-冲突目标' && c.liveSuspended === true)
         ? true : false)
@@ -18294,8 +18322,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const before = bound.readingEmbed!.filter((c) => c.inner === 'p204-编辑目标')
       .map((c) => c.livePortId as string)
     const sessionBefore = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
-    // 激活 B 文本编辑器 → A 隐藏卸载（retainContextWhenHidden 关闭，P2-04
-    // 撤销路由同型路径）
+    // 激活 B 文本编辑器 → A 按默认预算隐藏卸载（P2-04 撤销路由同型路径）
     const bDoc = await vscode.workspace.openTextDocument(targetUri)
     await vscode.window.showTextDocument(bDoc, { preview: true })
     await new Promise((r) => setTimeout(r, 1000))
@@ -20826,4 +20853,6 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(!doc.isDirty && doc.getText() === text && await readDisk(file) === text,
       '滚动与重建不得使宿主文档变脏或写回源文')
   }],
+  // 新增用例追加在末尾，保留存量用例的四分片编号。
+  ...tabRetentionCases,
 ]

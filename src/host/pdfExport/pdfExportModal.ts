@@ -104,6 +104,8 @@ export interface PdfExportDocumentSource {
   readEmbedTarget(inner: string): Promise<PdfExportEmbedReadOutcome>
   /** T02（#622）阅读样式快照（面板 styleProbe；超时/不可得 null） */
   requestStyleSnapshot(): Promise<PdfExportStyleSnapshot | null>
+  /** 固定输入在读源页面期间，暂缓后台休眠。 */
+  protectPanel?(): (() => void) | undefined
   /** T02（#622）CSS 片段固定文本（启用清单；读取失败项由实现方跳过） */
   snippetEntries(): Promise<PdfExportSnippetEntry[]>
   /** T02（#622）阅读宽松换行当前值（#423 渲染器同值） */
@@ -1375,6 +1377,15 @@ export function createPdfExportModal(
    *  钳制为最后防线）；选区在归一化后为空（全部纯光标）则按无有效选区
    *  报错（命令层已拦截，防御兜底） */
   const captureInput = async (source: PdfExportDocumentSource, selection?: readonly PdfSelectionRange[]): Promise<PdfExportInput> => {
+    const release = source.protectPanel?.()
+    try {
+      return await readFixedInput(source, selection)
+    } finally {
+      release?.()
+    }
+  }
+
+  const readFixedInput = async (source: PdfExportDocumentSource, selection?: readonly PdfSelectionRange[]): Promise<PdfExportInput> => {
     await source.session.whenEditsSettled()
     const lfText = source.document.getText().replace(/\r\n?/g, '\n')
     const docName = path.basename(source.uri.fsPath || 'document.md')

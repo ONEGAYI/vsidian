@@ -312,9 +312,10 @@ export const zhCn: Record<MessageKey, string> = {
   /** 设置页「实验性功能」侧栏分组（experimental.* 设置项的归属分组；
    *  实验性开闭默认随功能落地状态，出问题可关闭回退稳定行为） */
   'settings.experimentalSection': '实验性功能',
-  'settings.experimentalSectionDescription': '仍在完善中的功能开关。默认已开启，如遇问题可关闭以恢复常规显示。',
+  'settings.experimentalSectionDescription': '这些功能仍在完善。部分功能默认开启，其余可按需开启；遇到问题时可关闭。',
   /** 实验性页内小节：experimental.table.* 表格行为类 */
   'settings.groupExperimentalTable': '表格行为',
+  'settings.groupExperimentalTabRetention': '后台标签页保活',
 
   // ---- keybindingSettings.（快捷键分页）----
   'keybindingSettings.title': '快捷键',
@@ -357,6 +358,18 @@ export const zhCn: Record<MessageKey, string> = {
   /** #296 块内表格渲染：引用块/列表等容器内的表格是否网格化渲染（仅实时预览） */
   'setting.experimentalTableRender.title': '引用块与列表内的表格渲染',
   'setting.experimentalTableRender.description': '在实时预览中将引用块、列表内的表格渲染为可编辑表格，关闭后以原始 Markdown 文本显示。阅读模式始终渲染表格，不受影响。',
+  'setting.experimentalTabRetentionEnabled.title': '启用后台标签页保活',
+  'setting.experimentalTabRetentionEnabled.description': '切到后台的编辑器保持就绪，方便快速切回。关闭后自动休眠，更改即时生效。',
+  'setting.experimentalTabRetentionTtl.title': '后台保活时长',
+  'setting.experimentalTabRetentionTtl.description': '达到设定时长后，后台标签页自动休眠。「不限时」只按数量和内存上限回收。',
+  'setting.experimentalTabRetentionNoTtl': '不限时',
+  'setting.experimentalTabRetentionMaxPanels.title': '后台保活标签页数上限',
+  'setting.experimentalTabRetentionMaxPanels.description': '超过上限时，最早切到后台且可以休眠的标签页先休眠。',
+  'setting.experimentalTabRetentionMaxMemory.title': '后台保活内存上限',
+  'setting.experimentalTabRetentionMaxMemory.description': '按估算值统计后台保活标签页的内存。超过上限时，最早切到后台且可以休眠的标签页先休眠。',
+  'setting.unitMinutes': ' 分钟',
+  'setting.unitTabs': ' 个',
+  'setting.unitMegabytes': ' MB',
   'setting.readableLineWidth.title': '可读行宽',
   'setting.readableLineWidth.description': '限制实时预览与阅读模式下正文的最大宽度（设为「铺满」或 0 则占满全宽）。设置具体数值后正文会居中显示，并在侧栏展开时自动适应剩余宽度。',
   'setting.readableLineWidthFill': '铺满',
@@ -532,6 +545,8 @@ export const zhCn: Record<MessageKey, string> = {
   'host.discardAndResync': '放弃我的修改并重新加载',
   'host.confirmResume': '这将放弃“{name}”中尚未同步的输入，并恢复为当前文档内容。建议先复制你的修改。',
   'host.conflictPaused': '“{name}”的同步已暂停：外部修改与你当前的输入冲突，无法安全合并。你的输入已保留，可随时复制取回。',
+  'host.retiredEditFailed': '编辑器重新加载前对“{name}”所做的修改未能写入。',
+  'host.retiredCompositionInput': '编辑器重新加载时，“{name}”中仍有未保存的输入。',
   /** P2-12（#289）冲突三项「对比并解决」打开的原生对比页标题（左：未提交
    *  输入临时副本；右：真实目标文档） */
   'host.conflictDiffTitle': '编辑冲突：{name}（左侧：你当前输入的内容 / 右侧：目标文件当前版本）',

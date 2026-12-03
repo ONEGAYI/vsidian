@@ -1521,6 +1521,107 @@ describe('单元格编辑权威链路', () => {
     expect(linked.notices).toMatchObject([{ type: 'panel-closed-with-input', webviewText: view.state.doc.toString() }])
   })
 
+  it.each(['doc.resync', 'suspendPanel'] as const)(
+    'R10-S1：%s 挂起后，空白格 IME 提交及后续普通输入均可取回', async (trigger) => {
+      const source = '原稿\n\na|b|c\n---|---|---\n | | \n'
+      const linked = await setupLinked(source)
+      const { controller, doc, session, sessionId } = linked
+      const hostSuspends = trigger === 'suspendPanel'
+      try {
+        const view = controller.getView()!
+        if (hostSuspends) {
+          // 先入队本地写回，再让外部写入覆盖同一区间，走真实的冲突 ACK。
+          view.dispatch({ changes: { from: 0, to: 1, insert: '新' }, userEvent: 'input.type' })
+        }
+        const pos = source.indexOf(' | | ') + 5
+        view.dispatch({ selection: EditorSelection.single(pos) })
+        view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart'))
+        view.dispatch({ changes: { from: pos, insert: '你' }, userEvent: 'input.type.compose' })
+        await doc.applyChanges([{ offset: 0, length: 1, text: '远' }])
+        if (hostSuspends) {
+          await session.settleEdits()
+        } else {
+          await session.handleWebviewMessage({ kind: 'sync.request' }, sessionId)
+        }
+        expect(session.getConflictState(sessionId)?.suspended).toBe(hostSuspends)
+        view.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
+        await settle()
+
+        const committed = `${hostSuspends ? '新' : '原'}稿\n\na|b|c\n---|---|---\n| | | 你|\n`
+        expect(view.state.doc.toString()).toBe(committed)
+        expect(session.getConflictState(sessionId)?.webviewText).toBe(committed)
+
+        const at = view.state.selection.main.head
+        view.dispatch({ changes: { from: at, insert: 'x' }, selection: { anchor: at + 1 }, userEvent: 'input.type' })
+        const latest = committed.replace('你|', '你x|')
+        expect(view.state.doc.toString()).toBe(latest)
+        const report = linked.hostSent.filter((msg) => msg.kind === 'conflict.report').at(-1)
+        expect(report?.text).toBe(latest)
+        expect(report).not.toHaveProperty('compositionPending')
+        expect(session.canHibernatePanel(sessionId)).toBe(false)
+
+        expect.soft(session.getConflictState(sessionId)?.webviewText).toBe(latest)
+        session.detachPanel(sessionId)
+        expect(linked.notices.filter((notice) => notice.type === 'panel-closed-with-input'))
+          .toMatchObject([{ sessionId, webviewText: latest }])
+      } finally {
+        controller.dispose()
+      }
+    },
+  )
+
+  it.each([
+    ['!net', 'panel-closed-with-input'],
+    ['!net', 'retired-composition'],
+    ['!effective', 'panel-closed-with-input'],
+    ['!effective', 'retired-composition'],
+  ] as const)('R11-S1：仅页面挂起时，取消下一格 IME（%s）后仍可从 %s 取回', async (cancel, outcome) => {
+    const source = '原稿\n\na|b|c\n---|---|---\n | | \n | | \n'
+    const { controller, doc, session, sessionId, hostSent, notices } = await setupLinked(source)
+    try {
+      const view = controller.getView()!
+      const pos = source.indexOf(' | | ') + 5
+      view.dispatch({ selection: { anchor: pos } })
+      view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart'))
+      view.dispatch({ changes: { from: pos, insert: '你' }, userEvent: 'input.type.compose' })
+      await doc.applyChanges([{ offset: 0, length: 1, text: '远' }])
+      await session.handleWebviewMessage({ kind: 'sync.request' }, sessionId)
+      view.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
+      await settle()
+
+      const at = view.state.selection.main.head
+      view.dispatch({ changes: { from: at, insert: 'x' }, selection: { anchor: at + 1 }, userEvent: 'input.type' })
+      const latest = '原稿\n\na|b|c\n---|---|---\n| | | 你x|\n | | \n'
+      expect(session.getConflictState(sessionId)).toMatchObject({ suspended: false, webviewText: latest })
+      expect(session.canHibernatePanel(sessionId)).toBe(false)
+
+      const other = latest.lastIndexOf(' | | ') + 5
+      const beforeCancel = hostSent.length
+      view.dispatch({ selection: { anchor: other } })
+      view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart'))
+      if (cancel === '!effective') {
+        view.dispatch({ changes: { from: other, insert: 'n' }, userEvent: 'input.type.compose' })
+        view.dispatch({ changes: { from: other, to: other + 1 }, userEvent: 'input.type.compose' })
+      }
+      view.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
+      await settle()
+
+      expect(view.state.doc.toString()).toBe(latest)
+      const cancelMessages = hostSent.slice(beforeCancel)
+      expect(cancelMessages.filter((m) => m.kind === 'composition.changed')).toHaveLength(cancel === '!net' ? 0 : 2)
+      const reports = cancelMessages.filter((m) => m.kind === 'conflict.report')
+      expect(reports).toHaveLength(2)
+      expect.soft(reports.at(-1)).toMatchObject({ text: latest, compositionPending: true })
+      expect.soft(session.canHibernatePanel(sessionId)).toBe(false)
+
+      if (outcome === 'panel-closed-with-input') session.detachPanel(sessionId)
+      else await session.handleWebviewMessage({ kind: 'ready' }, sessionId)
+      expect(notices).toMatchObject([{ type: outcome, sessionId, webviewText: latest }])
+    } finally {
+      controller.dispose()
+    }
+  })
+
   it('特殊空白格组合净结果替换了原空白时重建装饰，不保留预编辑旧格位', async () => {
     const source = 'a|b|c\n---|---|---\n | | \n'
     const linked = await setupLinked(source)

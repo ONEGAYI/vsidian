@@ -2,8 +2,10 @@
 // ready 握手、edit.request 的校验与写回（seq 去重、baseVersion 过期重定位或
 // 拒绝）、自家编辑确认（edit.ack）与外部变更广播（doc.changed）。
 // 权威文档通过 HostDocumentPort 注入（vscode 层实现），此处用假文档驱动。
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
+import { Text } from '@codemirror/state'
 import { DocumentSession, type HostDocumentPort, type PanelPort, type SessionNotice } from '../../src/host/documentSession'
+import { PasteHistoryTracker } from '../../src/host/pasteHistoryTracker'
 import type { RefReadOutcome } from '../../src/host/hoverDocAccess'
 import { HOVER_REFRESH_DEFAULTS } from '../../src/shared/hoverRefresh'
 import type { HostToWebview, SerChange, WebviewToHost } from '../../src/shared/protocol'
@@ -151,6 +153,7 @@ function setup(
   text = '# 标题\n正文内容',
   opts?: {
     onNotice?: (notice: SessionNotice) => void
+    onPanelIdle?: (sessionId: string) => void
     onViewState?: (
       sessionId: string,
       state: Extract<WebviewToHost, { kind: 'view.state' }>,
@@ -166,6 +169,7 @@ function setup(
   const session = new DocumentSession(doc, {
     docUri: DOC_URI,
     onNotice: opts?.onNotice,
+    onPanelIdle: opts?.onPanelIdle,
     onViewState: opts?.onViewState,
     requestLocale: opts?.requestLocale,
     isWindowsHost: opts?.isWindowsHost ?? true,
@@ -191,6 +195,388 @@ async function readyPanel(s: ReturnType<typeof setup>, sessionId: string): Promi
   expect(init.kind).toBe('init')
   return init
 }
+
+describe('面板休眠', () => {
+  it('保留会话身份，终结选区请求及版本已变的定位，唤醒时恢复最新全文、语言与同步', async () => {
+    const notices: SessionNotice[] = []
+    let lang = 'en'
+    const s = setup('abc', { onNotice: (notice) => notices.push(notice), requestLocale: () => ({ lang, messages: {} }) })
+    const id = s.attach()
+    const peer = s.attach()
+    await s.send(id, { kind: 'ready' })
+    await s.send(peer, { kind: 'ready' })
+    expect(s.session.canHibernatePanel('absent')).toBe(false)
+    expect(s.session.hibernatePanel('absent')).toBe(false)
+    expect(s.session.canHibernatePanel(id)).toBe(true)
+    const locate = s.session.locateAndWait(id, 1, new AbortController().signal)
+    const selection = s.session.requestSelection(id)
+    const out = s.sent.get(id)!
+    out.length = 0
+    const panels = s.session['panels']
+    expect(panels.get(id)!.syncedLfDoc).toBeDefined()
+    expect(panels.get(id)!.syncedLfDoc?.toString()).toBe('abc')
+
+    expect(s.session.hibernatePanel(id)).toBe(true)
+    expect(s.session.getInfo().panels[0]).toEqual({ sessionId: id, ready: false, readyCount: 1 })
+    expect(panels.get(id)!.syncedLfDoc).toBeUndefined()
+    await expect(selection).resolves.toBeUndefined()
+    expect(notices).toEqual([])
+    await s.doc.applyChanges([{ offset: 3, length: 0, text: ' 外部修改' }])
+    await s.send(id, { kind: 'sync.request' })
+    s.session.postToPanel(id, { kind: 'findOptions.snapshot', options: { matchCase: true, wholeWord: false, regexp: false } })
+    expect(out).toEqual([])
+    expect(s.sent.get(peer)?.at(-1)?.kind).toBe('doc.changed')
+
+    lang = 'zh-cn'
+    await s.send(id, { kind: 'ready' })
+    await expect(locate).resolves.toBe(false)
+    expect(s.session.getInfo().panels[0]).toEqual({ sessionId: id, ready: true, readyCount: 2 })
+    expect(out).toMatchObject([{ kind: 'init', sessionId: id, text: 'abc 外部修改', version: 2 },
+      { kind: 'locale.changed', lang: 'zh-cn' }])
+    await s.doc.applyChanges([{ offset: 0, length: 0, text: '!' }])
+    expect(out.at(-1)).toMatchObject({ kind: 'doc.changed', version: 3 })
+  })
+
+  it('同一版本休眠保留待确认定位，只向目标面板在唤醒时补发并完成确认', async () => {
+    const s = setup('abc')
+    const id = s.attach()
+    const peer = s.attach()
+    await readyPanel(s, id)
+    const locate = s.session.locateAndWait(id, 1, new AbortController().signal)
+    const original = s.sent.get(id)!.at(-1)!
+    expect(original.kind).toBe('view.locate')
+    if (original.kind !== 'view.locate') return
+    let outcome: boolean | undefined
+    void locate.then((result) => { outcome = result })
+    s.session.hibernatePanel(id)
+    await Promise.resolve()
+    expect(outcome).toBeUndefined()
+    await readyPanel(s, peer)
+    await s.send(id, { kind: 'ready' })
+    expect(s.sent.get(id)!.slice(-2)).toEqual([expect.objectContaining({ kind: 'init' }), original])
+    await s.send(id, { kind: 'view.locate.ack', offset: 1, locateId: original.locateId })
+    await expect(locate).resolves.toBe(true)
+  })
+
+  it('旧页面在途的图片回包不会送到已休眠或已重新就绪的面板', async () => {
+    const s = setup('abc')
+    const out: HostToWebview[] = []
+    const resolutions: Array<(value: { ok: true; src: string }) => void> = []
+    const id = s.session.attachPanel({ send: (message) => out.push(message),
+      resolveImage: () => new Promise((resolve) => resolutions.push(resolve)) })
+    await s.send(id, { kind: 'ready' })
+    const request = (src: string, reqId = 1) => s.send(id, { kind: 'image.request', sessionId: id, docUri: DOC_URI, src, reqId })
+    const duringSleep = request('a.png')
+    const afterWake = request('b.png')
+
+    s.session.hibernatePanel(id)
+    resolutions[0]!({ ok: true, src: 'old-a' })
+    await duringSleep
+    await s.send(id, { kind: 'ready' })
+    resolutions[1]!({ ok: true, src: 'old-b' })
+    await afterWake
+    expect(out).not.toContainEqual(expect.objectContaining({ kind: 'image.result' }))
+
+    const fresh = request('c.png')
+    resolutions[2]!({ ok: true, src: 'new-c' })
+    await fresh
+    expect(out.at(-1)).toMatchObject({ kind: 'image.result', reqId: 1, src: 'new-c' })
+  })
+
+  it('排队及写回在途时禁止休眠，确认后只通知一次，回调抛错不打断确认', async () => {
+    const idles: string[] = []
+    const s = setup('abc', { onPanelIdle: (id) => { idles.push(id); throw new Error('observer') } })
+    const id = s.attach()
+    const peer = s.attach()
+    await readyPanel(s, id)
+    await readyPanel(s, peer)
+    const apply = s.doc.applyChanges.bind(s.doc)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    s.doc.applyChanges = async (changes) => { await gate; return apply(changes) }
+    const edit = s.send(id, { kind: 'edit.request', sessionId: id, docUri: DOC_URI,
+      seq: 1, baseVersion: 1, changes: [{ offset: 3, length: 0, text: 'd' }] })
+    expect(s.session.canHibernatePanel(id)).toBe(false) // 已入队，apply 尚未开始
+    await Promise.resolve()
+    expect(s.session.canHibernatePanel(id)).toBe(false) // apply 在途
+    expect(s.session.canHibernatePanel(peer)).toBe(true)
+    expect(idles).toEqual([])
+    release()
+    await edit
+    expect(s.session.canHibernatePanel(id)).toBe(true)
+    expect(idles).toEqual([id])
+    expect(s.sent.get(id)?.at(-1)).toMatchObject({ kind: 'edit.ack', ok: true })
+    expect(s.sent.get(peer)?.at(-1)).toMatchObject({ kind: 'doc.changed', version: 2 })
+  })
+
+  it('R7-S1：旧页的排队编辑经兜底确认后只广播一次，不向新页重放 ACK', async () => {
+    const onPanelIdle = vi.fn()
+    const s = setup('abcd', { onPanelIdle })
+    const id = s.attach()
+    await readyPanel(s, id)
+    const out = s.sent.get(id)!
+    out.length = 0
+    s.doc.fireChangeOnApply = false
+    const changes = [{ offset: 0, length: 0, text: 'X' }]
+    const request = { kind: 'edit.request', sessionId: id, docUri: DOC_URI,
+      seq: 1, baseVersion: 1, changes } as const
+    const edit = s.send(id, request)
+    const duplicate = s.send(id, request)
+    const reload = s.send(id, { kind: 'ready' }) // 全局队列尚未开始执行旧请求
+    expect(out).toMatchObject([{ kind: 'init', text: 'abcd', version: 1 }])
+    expect(s.session.canHibernatePanel(id)).toBe(false)
+    await Promise.all([edit, duplicate, reload])
+
+    s.session.handleDocChanged(changes, 2) // 迟到回流不重复广播
+    await s.send(id, request) // seq 已结算，不能再写回或将旧回执投给当前页
+    expect(s.doc.getText()).toBe('Xabcd')
+    expect(out.slice(1)).toEqual([{ kind: 'doc.changed', version: 2, origin: 'external', changes }])
+    expect(s.session.canHibernatePanel(id)).toBe(true)
+    expect(onPanelIdle.mock.calls).toEqual([[id]])
+  })
+
+  it.each(['conflict', 'write-error'] as const)('R8-S1：旧页编辑 %s 独立取回，新页可继续编辑并通知空闲', async (failure) => {
+    const onNotice = vi.fn(), onPanelIdle = vi.fn()
+    const s = setup('abcd', { onNotice, onPanelIdle })
+    const id = s.attach()
+    await readyPanel(s, id)
+    let failWrite: ((ok: boolean) => void) | undefined
+    if (failure === 'write-error') {
+      vi.spyOn(s.doc, 'applyChanges').mockReturnValueOnce(new Promise((resolve) => { failWrite = resolve }))
+    }
+    const edit = s.send(id, { kind: 'edit.request', sessionId: id, docUri: DOC_URI,
+      seq: 1, baseVersion: 1, changes: [
+        { offset: 0, length: 1, text: 'X' },
+        { offset: 2, length: 0, text: '第二段\n继续' },
+        { offset: 3, length: 1, text: '' },
+      ] })
+    if (failWrite) {
+      await Promise.resolve() // 已进入 applyChanges，等待宿主裁决
+    } else {
+      void s.doc.applyChanges([{ offset: 0, length: 1, text: 'Y' }]) // 排队期间同一区间被覆盖
+    }
+    const out = s.sent.get(id)!
+    out.length = 0
+    const reload = s.send(id, { kind: 'ready' })
+    failWrite?.(false)
+    await Promise.all([edit, reload])
+
+    expect(s.session.getConflictState(id)).toMatchObject({ suspended: false, fragments: [] })
+    expect(out).toMatchObject([{ kind: 'init', text: failure === 'conflict' ? 'Ybcd' : 'abcd' }])
+    expect(s.session.canHibernatePanel(id)).toBe(true)
+    expect(onPanelIdle.mock.calls).toEqual([[id]])
+
+    await s.send(id, { kind: 'edit.request', sessionId: id, docUri: DOC_URI,
+      seq: 2, baseVersion: s.doc.version, changes: [{ offset: 1, length: 1, text: 'Z' }] })
+    expect(s.doc.getText()).toBe(failure === 'conflict' ? 'YZcd' : 'aZcd')
+    expect(out.filter((m) => m.kind === 'edit.ack')).toEqual([
+      { kind: 'edit.ack', seq: 2, ok: true, version: s.doc.version },
+    ])
+    expect(onNotice.mock.calls).toEqual([[{
+      type: 'retired-edit-failed', reason: failure, sessionId: id, docUri: DOC_URI, fragments: ['X', '第二段\n继续'],
+    }]])
+  })
+
+  it('R8-S1：旧页排队输入不能混入已存在的冲突现场', async () => {
+    const onNotice = vi.fn()
+    const s = setup('abcd', { onNotice })
+    const id = s.attach()
+    await readyPanel(s, id)
+    await s.send(id, { kind: 'edit.request', sessionId: id, docUri: DOC_URI,
+      seq: 1, baseVersion: 9, changes: [{ offset: 0, length: 1, text: '原冲突' }] })
+    const queued = s.send(id, { kind: 'edit.request', sessionId: id, docUri: DOC_URI,
+      seq: 2, baseVersion: 1, changes: [{ offset: 2, length: 1, text: 'X' }] })
+    await Promise.all([queued, s.send(id, { kind: 'ready' })])
+
+    expect(s.session.getConflictState(id)).toMatchObject({ suspended: true, fragments: ['原冲突'] })
+    expect(s.sent.get(id)?.some((m) => m.kind === 'edit.ack' && m.seq === 2)).toBe(false)
+    expect(onNotice.mock.calls).toEqual([
+      [{ type: 'conflict', sessionId: id, docUri: DOC_URI }],
+      [{ type: 'retired-edit-failed', reason: 'conflict', sessionId: id, docUri: DOC_URI, fragments: ['X'] }],
+    ])
+  })
+
+  it('R9-S1：旧页在途写回失败与空白格候选分别取回，新页 ACK 后可以休眠', async () => {
+    const source = 'a|b|c\n---|---|---\n | | \n'
+    const failedInput = '旧页写回\n\n'
+    const compositionBase = failedInput + source
+    const offset = compositionBase.indexOf(' | | ') + 5
+    const onNotice = vi.fn(), onPanelIdle = vi.fn()
+    const s = setup(source, { onNotice, onPanelIdle })
+    const id = s.attach()
+    await readyPanel(s, id)
+    const out = s.sent.get(id)!
+    let finishWrite!: (ok: boolean) => void
+    const apply = vi.spyOn(s.doc, 'applyChanges')
+      .mockReturnValueOnce(new Promise<boolean>((resolve) => { finishWrite = resolve }))
+    const oldEdit = s.send(id, { kind: 'edit.request', sessionId: id, docUri: DOC_URI,
+      seq: 1, baseVersion: 1, changes: [{ offset: 0, length: 0, text: failedInput }] })
+    try {
+      await Promise.resolve()
+      expect(apply).toHaveBeenCalledTimes(1)
+      await s.send(id, { kind: 'conflict.report', sessionId: id, docUri: DOC_URI,
+        version: 1, revision: 1, text: compositionBase, compositionPending: true })
+      await s.send(id, { kind: 'composition.changed', sessionId: id, docUri: DOC_URI,
+        revision: 2, changes: [{ offset, length: 0, text: '候选' }] })
+
+      out.length = 0
+      await s.send(id, { kind: 'ready' })
+      expect(s.session.getInfo().panels[0]?.readyCount).toBe(2)
+      expect(out).toMatchObject([{ kind: 'init', text: source, version: 1 }])
+      expect(s.session.canHibernatePanel(id)).toBe(false) // A 的真实写回仍在途。
+      expect(onPanelIdle).not.toHaveBeenCalled()
+    } finally {
+      finishWrite(false)
+      await oldEdit
+    }
+
+    await s.send(id, { kind: 'edit.request', sessionId: id, docUri: DOC_URI,
+      seq: 2, baseVersion: 1, changes: [{ offset: 0, length: 0, text: '新页\n\n' }] })
+    expect(s.doc.getText()).toBe('新页\n\n' + source)
+    expect(out.slice(1)).toEqual([{ kind: 'edit.ack', seq: 2, ok: true, version: 2 }])
+    expect.soft(s.session.canHibernatePanel(id)).toBe(true)
+    expect.soft(onPanelIdle.mock.calls).toEqual([[id], [id]]) // A 失败和 B 确认各解除一次真实占用。
+    expect.soft(s.session.getConflictState(id)).toMatchObject({ suspended: false, fragments: [], webviewText: undefined })
+    expect(onNotice.mock.calls).toEqual([
+      [{ type: 'retired-composition', sessionId: id, docUri: DOC_URI,
+        webviewText: compositionBase.slice(0, offset) + '候选' + compositionBase.slice(offset) }],
+      [{ type: 'retired-edit-failed', reason: 'write-error', sessionId: id, docUri: DOC_URI, fragments: [failedInput] }],
+    ])
+  })
+
+  it('R9-S1：组合基线仍等于权威 LF 全文时，重载解除保护但不误报取回', async () => {
+    const onNotice = vi.fn(), onPanelIdle = vi.fn()
+    const s = setup('a\r\nb', { onNotice, onPanelIdle })
+    const id = s.attach()
+    await readyPanel(s, id)
+    await s.send(id, { kind: 'conflict.report', sessionId: id, docUri: DOC_URI,
+      version: 1, revision: 1, text: 'a\nb', compositionPending: true })
+    expect(s.session.canHibernatePanel(id)).toBe(false)
+
+    await s.send(id, { kind: 'ready' })
+    expect(s.session.canHibernatePanel(id)).toBe(true)
+    expect(onPanelIdle.mock.calls).toEqual([[id]])
+    expect(onNotice).not.toHaveBeenCalled()
+  })
+
+  it('冲突暂停与组合输入期间不休眠；权威 resync 或组合结束后才通知空闲', async () => {
+    const idles: string[] = []
+    const s = setup('abc', { onPanelIdle: (id) => idles.push(id) })
+    const id = s.attach()
+    await readyPanel(s, id)
+    await s.send(id, { kind: 'edit.request', sessionId: id, docUri: DOC_URI,
+      seq: 1, baseVersion: 9, changes: [{ offset: 0, length: 1, text: '待取回' }] })
+    expect(s.session.getConflictState(id)).toMatchObject({ suspended: true, fragments: ['待取回'] })
+    expect(s.session.canHibernatePanel(id)).toBe(false)
+    expect(idles).toEqual([])
+    expect(s.session.resumePanel(id)).toBe(true)
+    expect(s.sent.get(id)?.at(-1)).toMatchObject({ kind: 'doc.resync', text: 'abc' })
+    expect(s.session.canHibernatePanel(id)).toBe(true)
+    expect(idles).toEqual([id])
+
+    await s.send(id, { kind: 'conflict.report', sessionId: id, docUri: DOC_URI,
+      version: 1, revision: 1, text: 'abc候选', compositionPending: true })
+    expect(s.session.canHibernatePanel(id)).toBe(false)
+    await s.send(id, { kind: 'conflict.report', sessionId: id, docUri: DOC_URI,
+      version: 1, revision: 2, text: 'abc', compositionPending: false })
+    expect(s.session.canHibernatePanel(id)).toBe(true)
+    s.session.resumePanel(id) // 已空闲，不重复通知
+    expect(idles).toEqual([id, id])
+  })
+})
+
+describe('R10-S1：组合保护期间的冲突快照', () => {
+  const source = '标题\n正文'
+  const latest = source + '候选\n后续键入'
+
+  async function setupPendingComposition() {
+    const notices: SessionNotice[] = []
+    const onPanelIdle = vi.fn()
+    const s = setup(source, { onNotice: (notice) => notices.push(notice), onPanelIdle })
+    const id = s.attach()
+    await readyPanel(s, id)
+    const report = { kind: 'conflict.report', sessionId: id, docUri: DOC_URI, version: 1 } as const
+    await s.send(id, { ...report, revision: 1, text: source + '候选', compositionPending: true })
+    return { s, id, report, notices, onPanelIdle }
+  }
+
+  it('普通快照立即可取回，后续组合增量从最新全文叠加，关窗不丢字', async () => {
+    const { s, id, report, notices } = await setupPendingComposition()
+    await s.send(id, { ...report, revision: 2, text: latest })
+
+    expect.soft(s.session.getConflictState(id)?.webviewText).toBe(latest)
+    expect(s.session.canHibernatePanel(id)).toBe(false)
+
+    // 追加坐标已超出旧组合快照，必须基于刚收到的全文应用。
+    await s.send(id, { kind: 'composition.changed', sessionId: id, docUri: DOC_URI,
+      revision: 3, changes: [{ offset: latest.length, length: 0, text: '再组合' }] })
+    const expected = latest + '再组合'
+    expect.soft(s.session.getConflictState(id)?.webviewText).toBe(expected)
+    s.session.detachPanel(id)
+    expect(notices).toEqual([{
+      type: 'panel-closed-with-input', sessionId: id, docUri: DOC_URI, fragments: [], webviewText: expected,
+    }])
+  })
+
+  it('仅 webview 挂起时，重载用最新全文退役候选并解除组合保护', async () => {
+    const { s, id, report, notices, onPanelIdle } = await setupPendingComposition()
+    await s.send(id, { ...report, revision: 2, text: latest })
+    expect(s.session.getConflictState(id)?.suspended).toBe(false)
+    expect(s.session.canHibernatePanel(id)).toBe(false)
+
+    await s.send(id, { kind: 'ready' })
+
+    expect(s.session.getConflictState(id)).toMatchObject({ reloaded: true, webviewText: undefined })
+    expect(s.session.canHibernatePanel(id)).toBe(true)
+    expect(onPanelIdle.mock.calls).toEqual([[id]])
+    expect(notices).toEqual([{
+      type: 'retired-composition', sessionId: id, docUri: DOC_URI, webviewText: latest,
+    }])
+  })
+
+  it('显式结束组合后，普通上报只保存全文，不重建组合快照或接受组合增量', async () => {
+    const { s, id, report, onPanelIdle } = await setupPendingComposition()
+    await s.send(id, { ...report, revision: 2, text: source, compositionPending: false })
+
+    const buildSnapshot = vi.spyOn(Text, 'of')
+    try {
+      await s.send(id, { ...report, revision: 3, text: latest })
+      expect(buildSnapshot).not.toHaveBeenCalled()
+    } finally {
+      buildSnapshot.mockRestore()
+    }
+    await s.send(id, { kind: 'composition.changed', sessionId: id, docUri: DOC_URI,
+      revision: 4, changes: [{ offset: latest.length, length: 0, text: '迟到候选' }] })
+
+    expect(s.session.getConflictState(id)?.webviewText).toBe(latest)
+    expect(s.session.canHibernatePanel(id)).toBe(true)
+    expect(onPanelIdle.mock.calls).toEqual([[id]])
+  })
+
+  it('同一启动的复制请求使用最新候选，恢复清空输入但不接受迟到的同代报告', async () => {
+    const { s, id, report, notices, onPanelIdle } = await setupPendingComposition()
+    await s.send(id, { ...report, revision: 3, text: latest })
+    const delta = { kind: 'composition.changed', sessionId: id, docUri: DOC_URI,
+      changes: [{ offset: latest.length, length: 0, text: '!' }] } as const
+    await s.send(id, { ...delta, changes: [...delta.changes], revision: 4 })
+    for (const revision of [4, 3]) {
+      await s.send(id, { ...report, revision, text: '迟到全文', compositionPending: false })
+      await s.send(id, { ...delta, changes: [...delta.changes], revision })
+      expect(s.session.getConflictState(id)?.webviewText).toBe(latest + '!')
+    }
+
+    await s.send(id, { kind: 'conflict.action', sessionId: id, docUri: DOC_URI, action: 'copy' })
+    expect(notices).toEqual([{ type: 'copy-request', sessionId: id, docUri: DOC_URI }])
+    expect(s.session.getConflictState(id)).toMatchObject({ reloaded: false, webviewText: latest + '!' })
+    expect(s.session.resumePanel(id)).toBe(true)
+    expect(s.sent.get(id)?.at(-1)).toMatchObject({ kind: 'doc.resync', text: source })
+    await s.send(id, { ...report, revision: 4, text: '恢复前的重发', compositionPending: true })
+    expect(s.session.getConflictState(id)).toEqual({ suspended: false, reloaded: false,
+      fragments: [], webviewText: undefined, webviewVersion: undefined })
+    expect(s.session.canHibernatePanel(id)).toBe(true)
+    expect(onPanelIdle.mock.calls).toEqual([[id]])
+  })
+})
 
 describe('ready 握手与 init', () => {
   it('dirty 状态的空内容事件不广播，也不挤掉内容版本日志', async () => {
@@ -793,6 +1179,38 @@ describe('外部变更广播与不写回保证', () => {
     }
   })
 
+  it('R15-Standards：外部增量和本页确认只构造插入片段，不拆分或展开整份同步文档', async () => {
+    const initial = '标题\n正文\n页尾'
+    const external = '标题\n外部\n正文\n页尾'
+    const s = setup(initial)
+    const origin = s.attach(), peer = s.attach()
+    await readyPanel(s, origin)
+    await readyPanel(s, peer)
+    // 粘贴历史另有权威全文核对；这里仅统计各面板同步基线的分配和展开。
+    const observePasteHistory = vi.spyOn(PasteHistoryTracker.prototype, 'observe').mockReturnValue(undefined)
+    const buildText = vi.spyOn(Text, 'of')
+    const flattenText = vi.spyOn(Text.prototype, 'toString')
+    try {
+      const externalChanges = [{ offset: 3, length: 0, text: '外部\n' }]
+      await s.doc.applyChanges(externalChanges)
+      for (const id of [origin, peer]) {
+        expect(s.sent.get(id)?.at(-1)).toMatchObject({ kind: 'doc.changed', version: 2, changes: externalChanges })
+      }
+      const ownChanges = [{ offset: external.length, length: 0, text: '!' }]
+      await s.send(origin, { kind: 'edit.request', sessionId: origin, docUri: DOC_URI,
+        seq: 1, baseVersion: 2, changes: ownChanges })
+      expect(s.sent.get(origin)?.at(-1)).toMatchObject({ kind: 'edit.ack', version: 3, ok: true })
+      expect(s.sent.get(peer)?.at(-1)).toMatchObject({ kind: 'doc.changed', version: 3, changes: ownChanges })
+      expect(s.doc.getText()).toBe(external + '!')
+      expect.soft(buildText.mock.calls.filter(([lines]) => lines.length > 2)).toEqual([])
+      expect(flattenText).not.toHaveBeenCalled()
+    } finally {
+      buildText.mockRestore()
+      flattenText.mockRestore()
+      observePasteHistory.mockRestore()
+    }
+  })
+
   it('只发生 ready/init 期间从不写回文档（未编辑不产生内容变化）', async () => {
     const s = setup()
     const id = s.attach()
@@ -1103,6 +1521,65 @@ describe('view.state 回报回调（#38 模式编排数据源）', () => {
   })
 })
 
+describe('来源编辑队列的读写边界', () => {
+  const edit = (s: ReturnType<typeof setup>, id: string, seq: number, offset: number, text: string) =>
+    s.send(id, { kind: 'edit.request', sessionId: id, docUri: DOC_URI, seq, baseVersion: s.doc.ver,
+      changes: [{ offset, length: 0, text }] })
+
+  it('whenEditsSettled 等待期间新入队的编辑也必须落到权威正文', async () => {
+    const s = setup('abc')
+    const a = s.attach(), b = s.attach()
+    await readyPanel(s, a)
+    await readyPanel(s, b)
+    let releaseFirst!: () => void, releaseSecond!: () => void
+    const first = new Promise<void>((resolve) => { releaseFirst = resolve })
+    const second = new Promise<void>((resolve) => { releaseSecond = resolve })
+    const apply = s.doc.applyChanges.bind(s.doc)
+    vi.spyOn(s.doc, 'applyChanges')
+      .mockImplementationOnce(async (changes) => { await first; return apply(changes) })
+      .mockImplementationOnce(async (changes) => { await second; return apply(changes) })
+    const q1 = edit(s, a, 1, 3, '1')
+    let settled = false
+    const drained = s.session.whenEditsSettled().then(() => { settled = true })
+    const q2 = edit(s, b, 1, 0, '2')
+    try {
+      releaseFirst()
+      await q1
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(s.doc.content).toBe('abc1')
+      expect(settled).toBe(false)
+    } finally { releaseFirst(); releaseSecond() }
+    await Promise.all([q2, drained])
+    expect(s.doc.content).toBe('2abc1')
+  })
+
+  it('runAfterEdits 独占到异步回调结束，回调失败不截断后续编辑', async () => {
+    const s = setup('abc')
+    const id = s.attach()
+    await readyPanel(s, id)
+    const earlier = edit(s, id, 1, 0, '1')
+    let release!: () => void
+    const approved = new Promise<void>((resolve) => { release = resolve })
+    const check = vi.fn(async () => {
+      const textAtDecision = s.doc.content
+      await approved
+      throw new Error(textAtDecision)
+    })
+    const decision = s.session.runAfterEdits(check)
+    const failed = expect(decision).rejects.toThrow('1abc')
+    const later = edit(s, id, 2, 3, '2')
+    try {
+      await earlier
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(check).toHaveBeenCalledOnce()
+      expect(s.doc.content).toBe('1abc')
+    } finally { release() }
+    await failed
+    await later
+    expect(s.doc.content).toBe('1abc2')
+  })
+})
+
 describe('history.request（撤销/重做转发到权威栈）', () => {
   async function editOnce(s: ReturnType<typeof setup>, id: string, seq: number, text: string) {
     await s.send(id, {
@@ -1161,6 +1638,27 @@ describe('history.request（撤销/重做转发到权威栈）', () => {
     expect(s.doc.content).toBe('abc')
   })
 
+  it('多个已入队的历史请求全部结束（含拒绝）才通知一次面板可休眠', async () => {
+    const onPanelIdle = vi.fn()
+    const s = setup('abc', { onPanelIdle })
+    const id = s.attach()
+    await readyPanel(s, id)
+    let finishUndo!: (value: boolean) => void
+    vi.spyOn(s.doc, 'undo').mockReturnValueOnce(new Promise((resolve) => { finishUndo = resolve }))
+    vi.spyOn(s.doc, 'redo').mockResolvedValueOnce(false)
+    const undo = s.send(id, { kind: 'history.request', op: 'undo' })
+    const redo = s.send(id, { kind: 'history.request', op: 'redo' })
+    try {
+      expect(s.session.canHibernatePanel(id)).toBe(false)
+      expect(onPanelIdle).not.toHaveBeenCalled()
+    } finally {
+      finishUndo(true)
+      await Promise.all([undo, redo])
+    }
+    expect(s.session.canHibernatePanel(id)).toBe(true)
+    expect(onPanelIdle.mock.calls).toEqual([[id]])
+  })
+
   it('非法 op 的 history.request 被协议校验整体丢弃', async () => {
     const s = setup('abc')
     const id = s.attach()
@@ -1216,6 +1714,227 @@ describe('B-2：暂停面板重载后的冲突快照来源', () => {
     await readyPanel(s, id)
     expect(s.session.getConflictState(id)?.reloaded).toBe(false)
   })
+
+  it('R9-S1：已暂停时重载仍恢复横幅和组合候选，由原冲突入口取回', async () => {
+    const onNotice = vi.fn()
+    const s = setup('a\nb', { onNotice })
+    const id = s.attach()
+    await readyPanel(s, id)
+    await s.send(id, { kind: 'conflict.report', sessionId: id, docUri: DOC_URI,
+      version: 1, revision: 1, text: 'a\nb', compositionPending: true })
+    await s.send(id, { kind: 'composition.changed', sessionId: id, docUri: DOC_URI,
+      revision: 2, changes: [{ offset: 3, length: 0, text: '候选' }] })
+    s.doc.applyResult = false
+    await s.send(id, { kind: 'edit.request', sessionId: id, docUri: DOC_URI,
+      seq: 1, baseVersion: 1, changes: [{ offset: 0, length: 0, text: '未写入' }] })
+
+    await s.send(id, { kind: 'ready' })
+    expect(s.sent.get(id)!.slice(-2)).toMatchObject([
+      { kind: 'init', text: 'a\nb' },
+      { kind: 'session.suspended', reason: 'host-error' },
+    ])
+    expect(s.session.getConflictState(id)).toMatchObject({ suspended: true, reloaded: true,
+      fragments: ['未写入'], webviewText: 'a\nb候选' })
+    expect(s.session.canHibernatePanel(id)).toBe(false)
+    expect(onNotice.mock.calls).toEqual([[{ type: 'conflict', sessionId: id, docUri: DOC_URI }]])
+  })
+
+  it.each(['IME 快照', '仅 fragments'] as const)(
+    'R11-S2：宿主暂停并重载后，新启动报告不能覆盖旧启动的%s', async (input) => {
+      const source = '正文\n'
+      const hasSnapshot = input === 'IME 快照'
+      const notices: SessionNotice[] = []
+      const s = setup(source, { onNotice: (notice) => notices.push(notice) })
+      const report = { kind: 'conflict.report', sessionId: s.attach(), docUri: DOC_URI, version: 1 } as const
+      const id = report.sessionId
+      await readyPanel(s, id)
+      if (hasSnapshot) {
+        await s.send(id, { ...report, revision: 8, text: source, compositionPending: true })
+        await s.send(id, { kind: 'composition.changed', sessionId: id, docUri: DOC_URI,
+          revision: 9, changes: [{ offset: source.length, length: 0, text: 'IMEx' }] })
+      }
+      s.doc.applyResult = false
+      await s.send(id, { kind: 'edit.request', sessionId: id, docUri: DOC_URI, seq: 1, baseVersion: 1,
+        changes: [{ offset: 0, length: 0, text: hasSnapshot ? '写回失败' : 'IMEx' }] })
+      const preserved = hasSnapshot ? source + 'IMEx' : 'IMEx'
+      expect(s.session.getConflictState(id)).toMatchObject({ suspended: true, reloaded: false,
+        webviewText: hasSnapshot ? preserved : undefined, fragments: [hasSnapshot ? '写回失败' : 'IMEx'] })
+
+      await s.send(id, { kind: 'ready' })
+      expect(s.sent.get(id)?.slice(-2)).toMatchObject([{ kind: 'init', text: source }, { kind: 'session.suspended' }])
+      expect.soft(s.session.getConflictState(id)).toMatchObject({ suspended: true, reloaded: true,
+        webviewText: preserved, webviewVersion: undefined })
+
+      await s.send(id, { ...report, revision: 3, text: source + 'B' })
+      const combined = [preserved, source + 'B'].join('\n\n')
+      expect.soft(s.session.getConflictState(id)).toMatchObject({ webviewText: combined, webviewVersion: 1 })
+      for (const revision of [3, 2]) {
+        await s.send(id, { ...report, version: 0, revision, text: '迟到的新启动快照' })
+        expect.soft(s.session.getConflictState(id)).toMatchObject({ webviewText: combined, webviewVersion: 1 })
+      }
+      expect(s.session.canHibernatePanel(id)).toBe(false)
+
+      s.session.detachPanel(id)
+      expect(notices).toEqual([
+        { type: 'conflict', sessionId: id, docUri: DOC_URI },
+        { type: 'panel-closed-with-input', sessionId: id, docUri: DOC_URI,
+          fragments: [hasSnapshot ? '写回失败' : 'IMEx'], webviewText: combined },
+      ])
+    },
+  )
+
+  it.each(['关闭', '恢复'] as const)('R12-Spec-2：多代重载保留两代输入直至%s，未改的组合不混入旧稿', async (action) => {
+    const source = '正文\n'
+    const onNotice = vi.fn()
+    const s = setup('正文\r\n', { onNotice })
+    const id = s.attach()
+    const report = (revision: number, text: string, compositionPending?: boolean) => s.send(id, {
+      kind: 'conflict.report', sessionId: id, docUri: DOC_URI, version: 1, revision, text, compositionPending,
+    })
+    await readyPanel(s, id)
+    await report(8, source, true)
+    await s.send(id, { kind: 'composition.changed', sessionId: id, docUri: DOC_URI,
+      revision: 9, changes: [{ offset: source.length, length: 0, text: 'IMEx' }] })
+    s.doc.applyResult = false
+    await s.send(id, { kind: 'edit.request', sessionId: id, docUri: DOC_URI, seq: 1, baseVersion: 1,
+      changes: [{ offset: 0, length: 0, text: '写回失败' }] })
+
+    await s.send(id, { kind: 'ready' })
+    await report(1, 'B' + source)
+    await s.send(id, { kind: 'ready' })
+    const combined = [source + 'IMEx', 'B' + source].join('\n\n')
+    expect.soft(s.session.getConflictState(id)).toMatchObject({ suspended: true, reloaded: true,
+      webviewText: combined, webviewVersion: undefined })
+
+    await report(1, 'B' + source) // 内容与已退役的一代相同，不重复拼接。
+    expect.soft(s.session.getConflictState(id)?.webviewText).toBe(combined)
+    await report(2, source, true)
+    await report(3, source, false)
+    expect.soft(s.session.getConflictState(id)?.webviewText).toBe(combined)
+    await s.send(id, { kind: 'ready' })
+    expect.soft(s.session.getConflictState(id)?.webviewText).toBe(combined)
+
+    if (action === '关闭') {
+      s.session.detachPanel(id)
+      expect(onNotice).toHaveBeenLastCalledWith({ type: 'panel-closed-with-input', sessionId: id, docUri: DOC_URI,
+        fragments: ['写回失败'], webviewText: combined })
+    } else {
+      expect(s.session.resumePanel(id)).toBe(true)
+      expect(s.session.getConflictState(id)).toEqual({ suspended: false, reloaded: false, fragments: [],
+        webviewText: undefined, webviewVersion: undefined })
+      s.session.detachPanel(id)
+      expect(onNotice).toHaveBeenCalledExactlyOnceWith({ type: 'conflict', sessionId: id, docUri: DOC_URI })
+    }
+  })
+
+  it.each(['不再编辑', '再输入 C'] as const)('R13-Spec-3：暂停期间外改不将旧基线混入草稿（取消组合后%s）', async (action) => {
+    const v1 = '正文\n'
+    const onNotice = vi.fn()
+    const s = setup('正文\r\n', { onNotice })
+    s.doc.eol = 2
+    const id = s.attach()
+    const report = (revision: number, text: string, compositionPending?: boolean) => s.send(id, {
+      kind: 'conflict.report', sessionId: id, docUri: DOC_URI, version: 1, revision, text, compositionPending,
+    })
+    await readyPanel(s, id)
+    await report(8, v1, true)
+    await s.send(id, { kind: 'composition.changed', sessionId: id, docUri: DOC_URI,
+      revision: 9, changes: [{ offset: v1.length, length: 0, text: 'IMEx' }] })
+    s.doc.applyResult = false
+    await s.send(id, { kind: 'edit.request', sessionId: id, docUri: DOC_URI,
+      seq: 1, baseVersion: 1, changes: [{ offset: 0, length: 0, text: '写回失败' }] })
+    await s.send(id, { kind: 'ready' })
+    await report(1, 'B' + v1)
+    await s.send(id, { kind: 'ready' })
+    expect(s.sent.get(id)?.slice(-2)).toMatchObject([
+      { kind: 'init', version: 1, text: v1 }, { kind: 'session.suspended' },
+    ])
+
+    await report(1, v1, true)
+    const peer = s.attach()
+    await readyPanel(s, peer)
+    s.doc.applyResult = true
+    await s.send(peer, { kind: 'edit.request', sessionId: peer, docUri: DOC_URI,
+      seq: 1, baseVersion: 1, changes: [{ offset: 0, length: 2, text: '外改' }] })
+    expect(s.doc.version).toBe(2)
+    expect(s.doc.getText()).toBe('外改\r\n')
+    expect(s.sent.get(id)).toContainEqual(expect.objectContaining({ kind: 'doc.changed', version: 2 }))
+    // 暂停页收到增量但不应用，取消空白格时仍回报第 3 代装载的 v1。
+    await report(2, v1, false)
+    const combined = [v1 + 'IMEx', 'B' + v1].join('\n\n')
+    expect.soft(s.session.getConflictState(id)).toMatchObject({ suspended: true, webviewText: combined })
+    const edited = action === '再输入 C'
+    if (edited) await report(3, v1 + 'C')
+    const expected = edited ? combined + '\n\n' + v1 + 'C' : combined
+    await s.send(id, { kind: 'ready' })
+    expect(s.sent.get(id)?.slice(-2)).toMatchObject([
+      { kind: 'init', version: 2, text: '外改\n' }, { kind: 'session.suspended' },
+    ])
+    expect.soft(s.session.getConflictState(id)).toMatchObject({ suspended: true, webviewText: expected })
+    s.session.detachPanel(id)
+    expect(onNotice).toHaveBeenLastCalledWith({ type: 'panel-closed-with-input', sessionId: id, docUri: DOC_URI,
+      fragments: ['写回失败'], webviewText: expected })
+  })
+
+  it.each([
+    ['外部增量', '回改 v1'],
+    ['外部增量', '取消未改的空白格'],
+    ['本页确认', '回改 v1'],
+  ] as const)('R14-Spec-2：应用 v2 的%s后暂停，%s按暂停前的正文基线取回', async (syncBy, draft) => {
+    const v1 = '起点\n正文', v2 = '外部起点\n重写', v3 = '第三版\n存档'
+    const onNotice = vi.fn()
+    const s = setup('起点\r\n正文', { onNotice })
+    s.doc.eol = 2
+    const id = s.attach()
+    const edit = (seq: number, baseVersion: number, changes: SerChange[]) => s.send(id, {
+      kind: 'edit.request', sessionId: id, docUri: DOC_URI, seq, baseVersion, changes,
+    })
+    const report = (version: number, revision: number, text: string, compositionPending?: boolean) => s.send(id, {
+      kind: 'conflict.report', sessionId: id, docUri: DOC_URI, version, revision, text, compositionPending,
+    })
+    expect(await readyPanel(s, id)).toMatchObject({ version: 1, text: v1 })
+    const out = s.sent.get(id)!
+    const toV2 = [{ offset: 3, length: 2, text: '重写' }, { offset: 0, length: 0, text: '外部' }]
+    if (syncBy === '外部增量') {
+      await s.doc.applyChanges([{ ...toV2[0]!, offset: 4 }, toV2[1]!])
+      expect(out.at(-1)).toMatchObject({ kind: 'doc.changed', version: 2, changes: toV2 })
+    } else {
+      await edit(1, 1, toV2)
+      expect(out.at(-1)).toMatchObject({ kind: 'edit.ack', version: 2, ok: true })
+    }
+    expect(s.doc.getText()).toBe('外部起点\r\n重写')
+
+    s.doc.applyResult = false
+    await edit(2, 2, [{ offset: v2.length, length: 0, text: '写回失败' }])
+    expect(out.at(-1)).toMatchObject({ kind: 'edit.ack', ok: false, reason: 'error', version: 2 })
+    expect(s.session.getConflictState(id)?.suspended).toBe(true)
+    s.doc.applyResult = true
+    await s.doc.applyChanges([{ offset: 0, length: s.doc.getText().length, text: '第三版\r\n存档' }])
+    expect(out.at(-1)).toMatchObject({ kind: 'doc.changed', version: 3 })
+
+    // 暂停页未应用 v3。回到 v1 是新草稿，而空白格取消后回到 v2 不是。
+    const revised = draft === '回改 v1'
+    await report(2, 1, v2, true)
+    await report(2, 2, revised ? v1 : v2, false)
+    await s.send(id, { kind: 'ready' })
+    expect(out.slice(-2)).toMatchObject([{ kind: 'init', version: 3, text: v3 }, { kind: 'session.suspended' }])
+    expect.soft(s.session.getConflictState(id)).toMatchObject({ suspended: true, reloaded: true,
+      webviewText: revised ? v1 : undefined })
+    await report(3, 1, v3 + 'B')
+    const expected = revised ? v1 + '\n\n' + v3 + 'B' : v3 + 'B'
+    expect.soft(s.session.getConflictState(id)?.webviewText).toBe(expected)
+    if (syncBy === '本页确认') {
+      // 取回旧草稿后，显式恢复同一面板，新的 B 可以正常写入权威文档。
+      expect(s.session.resumePanel(id)).toBe(true)
+      await edit(3, 3, [{ offset: v3.length, length: 0, text: 'B' }])
+      expect(out.at(-1)).toMatchObject({ kind: 'edit.ack', seq: 3, ok: true, version: 4 })
+      expect(s.doc.getText()).toBe('第三版\r\n存档B')
+      return
+    }
+    s.session.detachPanel(id)
+    expect(onNotice).toHaveBeenLastCalledWith({ type: 'panel-closed-with-input', sessionId: id, docUri: DOC_URI,
+      fragments: ['写回失败'], webviewText: expected })
+  })
 })
 
 describe('sync.request（webview 发起的全文重同步）', () => {
@@ -1229,6 +1948,36 @@ describe('sync.request（webview 发起的全文重同步）', () => {
     await s.send(id, { kind: 'sync.request' })
     const resync = s.sent.get(id)!.at(-1)
     expect(resync).toMatchObject({ kind: 'doc.resync', version: 2, text: '# 标题\n外部改写' })
+  })
+
+  it('R14-Spec-2：全文已包含暂存增量，迟到的同版本广播不重复推进基线', async () => {
+    const s = setup('abc')
+    const slow = s.attach(), id = s.attach()
+    await readyPanel(s, slow)
+    await readyPanel(s, id)
+    let failWrite!: () => void
+    const heldWrite = new Promise<boolean>((resolve) => { failWrite = () => resolve(false) })
+    const apply = vi.spyOn(s.doc, 'applyChanges').mockReturnValueOnce(heldWrite)
+    const edit = (sessionId: string, seq: number, baseVersion: number) => s.send(sessionId, {
+      kind: 'edit.request', sessionId, docUri: DOC_URI, seq, baseVersion,
+      changes: [{ offset: 0, length: 0, text: '写回失败' }],
+    })
+    const pending = edit(slow, 1, 1)
+    try {
+      await Promise.resolve()
+      expect(apply).toHaveBeenCalledTimes(1)
+      await s.doc.applyChanges([{ offset: 3, length: 0, text: 'Z' }])
+      expect(s.sent.get(id)).not.toContainEqual(expect.objectContaining({ kind: 'doc.changed' }))
+      await s.send(id, { kind: 'sync.request' })
+      expect(s.sent.get(id)?.at(-1)).toMatchObject({ kind: 'doc.resync', version: 2, text: 'abcZ' })
+    } finally { failWrite(); await pending }
+    expect(s.sent.get(id)?.at(-1)).toMatchObject({ kind: 'doc.changed', version: 2 })
+
+    s.doc.applyResult = false
+    await edit(id, 1, 2)
+    await s.send(id, { kind: 'conflict.report', sessionId: id, docUri: DOC_URI, version: 2, revision: 1, text: 'abcZ' })
+    await s.send(id, { kind: 'ready' })
+    expect(s.session.getConflictState(id)).toMatchObject({ suspended: true, webviewText: undefined })
   })
 
   it('未 ready 面板的 sync.request 被忽略', async () => {
@@ -2116,11 +2865,31 @@ describe('定位意图送达确认与补发边界（#163 验收反馈：已送�
   /** postToPanel 发出的 view.locate 计入 sent；重握手（再次 ready）后
    *  出现的 view.locate 即补发。ack 送达确认前补发兜底，送达后由 webview
    *  持久化锚点接管恢复，宿主不再重播——用户手动移位不被历史程序定位拉回 */
-  const locateOffsets = (s: ReturnType<typeof setup>, id: string): number[] =>
+  const locatesOf = (s: ReturnType<typeof setup>, id: string) =>
     s.sent
       .get(id)!
       .filter((m): m is Extract<HostToWebview, { kind: 'view.locate' }> => m.kind === 'view.locate')
-      .map((m) => m.offset)
+  const locateOffsets = (s: ReturnType<typeof setup>, id: string) => locatesOf(s, id).map((m) => m.offset)
+  const ackLocate = (s: ReturnType<typeof setup>, id: string) => {
+    const locate = locatesOf(s, id).at(-1)!
+    return s.send(id, { kind: 'view.locate.ack', offset: locate.offset, locateId: locate.locateId })
+  }
+
+  it.each([[4999, [7, 7]], [5000, [7]]] as const)(
+    '普通定位休眠后经过 %dms：只在 5 秒内重放', async (elapsed, expected) => {
+      vi.useFakeTimers()
+      const s = setup('# 标题\n\n正文段落\n')
+      try {
+        const id = s.attach()
+        await readyPanel(s, id)
+        s.session.postToPanel(id, { kind: 'view.locate', offset: 7, head: 9 })
+        s.session.hibernatePanel(id)
+        await vi.advanceTimersByTimeAsync(elapsed)
+        await s.send(id, { kind: 'ready' })
+        expect(locateOffsets(s, id)).toEqual(expected)
+      } finally { s.session.dispose(); vi.useRealTimers() }
+    },
+  )
 
   it('定位未送达（面板重载竞态）：重握手补发兜底保持', async () => {
     const s = setup('# 标题\n\n正文段落\n')
@@ -2138,7 +2907,7 @@ describe('定位意图送达确认与补发边界（#163 验收反馈：已送�
     const id = s.attach()
     await readyPanel(s, id)
     s.session.postToPanel(id, { kind: 'view.locate', offset: 7 })
-    await s.send(id, { kind: 'view.locate.ack', offset: 7 })
+    await ackLocate(s, id)
     await s.send(id, { kind: 'ready' })
     expect(locateOffsets(s, id)).toEqual([7])
   })
@@ -2149,7 +2918,7 @@ describe('定位意图送达确认与补发边界（#163 验收反馈：已送�
     await readyPanel(s, id)
     s.session.postToPanel(id, { kind: 'view.locate', offset: 7 })
     // 连续两次跳转中前一次的 ack 迟到：不得误清后一次的待送达意图
-    await s.send(id, { kind: 'view.locate.ack', offset: 3 })
+    await s.send(id, { kind: 'view.locate.ack', offset: 3, locateId: locatesOf(s, id).at(-1)!.locateId })
     await s.send(id, { kind: 'ready' })
     expect(locateOffsets(s, id)).toEqual([7, 7])
   })
@@ -2159,10 +2928,26 @@ describe('定位意图送达确认与补发边界（#163 验收反馈：已送�
     const id = s.attach()
     await readyPanel(s, id)
     s.session.postToPanel(id, { kind: 'view.locate', offset: 7 })
-    await s.send(id, { kind: 'view.locate.ack', offset: 7 })
+    await ackLocate(s, id)
     s.session.postToPanel(id, { kind: 'view.locate', offset: 12 })
     await s.send(id, { kind: 'ready' })
     expect(locateOffsets(s, id)).toEqual([7, 12, 12])
+  })
+
+  it('同 offset 的旧定位 ACK 不能清理更新的普通定位', async () => {
+    const s = setup('正文段落')
+    const id = s.attach()
+    await readyPanel(s, id)
+    s.session.postToPanel(id, { kind: 'view.locate', offset: 1, head: 2 })
+    const previous = locatesOf(s, id).at(-1)!
+    s.session.postToPanel(id, { kind: 'view.locate', offset: 1, head: 3 })
+    const latest = locatesOf(s, id).at(-1)!
+    expect(latest.locateId).not.toBe(previous.locateId)
+    await s.send(id, { kind: 'view.locate.ack', offset: previous.offset, locateId: previous.locateId })
+    await s.send(id, { kind: 'ready' })
+    expect(locatesOf(s, id).at(-1)).toEqual(latest)
+    expect(locatesOf(s, id)).toHaveLength(3)
+    await ackLocate(s, id)
   })
 
   it('带 head 的定位（#318）：重握手补发仍带同 head，不降级为单点', async () => {
@@ -2178,14 +2963,14 @@ describe('定位意图送达确认与补发边界（#163 验收反馈：已送�
     expect(locates[1], '补发不得丢弃 head（区间选区降级为单点）').toMatchObject({ head: 10 })
   })
 
-  it('带 head 的定位 ack 对账：ack 只对 offset，区间意图同样被清除', async () => {
+  it('带 head 的定位 ACK 对账：以 locateId 和 offset 确认区间意图', async () => {
     const s = setup('# 标题\n\n正文段落\n')
     const id = s.attach()
     await readyPanel(s, id)
     s.session.postToPanel(id, { kind: 'view.locate', offset: 7, head: 10 })
-    await s.send(id, { kind: 'view.locate.ack', offset: 7 })
+    await ackLocate(s, id)
     await s.send(id, { kind: 'ready' })
-    // 送达确认后不再补发：head 不参与对账键（协议 ack 仅携带 offset）
+    // 送达确认后不再补发：head 由 locateId 绑定，不需在 ACK 回传。
     expect(locateOffsets(s, id)).toEqual([7])
   })
 })

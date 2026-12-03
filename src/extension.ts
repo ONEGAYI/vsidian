@@ -159,9 +159,10 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
     )
   }
   context.subscriptions.push(
-    // enableScripts 在每个面板的 webview.options 上设置（provider 内）；
-    // 注册选项仅接受 retainContextWhenHidden 等（1.86 类型契约）
-    vscode.window.registerCustomEditorProvider(VIEW_TYPE, provider),
+    // 由 provider 的预算器决定隐藏编辑器何时释放页面；设置页独立创建。
+    vscode.window.registerCustomEditorProvider(VIEW_TYPE, provider, {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
     // #33 设置页入口：打开（或 reveal 已有）Vsidian 设置面板
     // #231 外观合并：打开外观分页并定位「样式参考」页签（entry 用总表
     // overview；分页 id 随合并改为 appearance，命令 id 与标题不变）

@@ -3339,67 +3339,81 @@ export class VaultIndexService {
 
   /** 查询文档的反链（面板数据源；items 按来源路径/位置稳定排序） */
   async backlinksOf(fsPath: string): Promise<BacklinksResult> {
-    const state = this.rootOf(fsPath)
-    if (!state) {
-      // #556 T2：工作区外目标身份无所属根——某根登记过该外部目标时按各根
-      // 的绝对身份桶合并查询（登记根各自贡献来源）；无任何登记维持
-      // no-workspace（与「无工作区文档」的面板契约不分叉）
-      const absKey = this.normKey(fsPath)
-      const registered = [...this.roots.values()].some((s) => this.filesHasIdentity(s, absKey))
-      if (!registered) {
-        return { status: 'error', reason: 'no-workspace' }
+    const query = this.backlinkEdgesOf(fsPath)
+    if (query.status !== 'ready') return query
+
+    let items: BacklinkItem[] = []
+    let updating = false
+    for (const { state, edges, identityOnly } of query.groups) {
+      if (identityOnly) {
+        updating = updating || state.scanning
+        items.push(...await this.assembleBacklinkItems(state, edges))
+      } else {
+        items = await this.assembleBacklinkItems(state, edges)
+        updating = state.scanning
       }
-      const items: BacklinkItem[] = []
-      let updating = false
-      for (const s of this.roots.values()) {
-        if (!s.hasData || !s.model || !s.backlinks) {
-          continue
-        }
-        updating = updating || s.scanning
-        items.push(...await this.collectBacklinkItems(s, fsPath, { identityOnly: true }))
-      }
-      return { status: 'ready', items, updating }
-    }
-    if (!state.hasData || !state.model || !state.backlinks) {
-      return state.scanning ? { status: 'loading' } : { status: 'error', reason: 'read-error' }
-    }
-    const items = await this.collectBacklinkItems(state, fsPath)
-    let updating = state.scanning
-    // #556 T3 跨根合并（T2 移交）：目标位于本根分区，但**他根来源**以显式
-    // 绝对路径登记了指向本目标的边（边在他根的 backlinks 身份桶里，本根
-    // 分区查不到）——规格「已索引来源对跨根目标的反链覆盖」。凡 files 表
-    // 登记了该目标绝对身份的他根分区，其身份桶贡献并入（identityOnly——
-    // 断链 basename 兜底不跨根，见下）。分区不串：身份桶按规范绝对身份
-    // 聚合，不同根同名相对路径天然不撞桶
-    const absKey = this.normKey(fsPath)
-    for (const s of this.roots.values()) {
-      if (s === state || !s.hasData || !s.model || !s.backlinks) {
-        continue
-      }
-      if (!this.filesHasIdentity(s, absKey)) {
-        continue
-      }
-      updating = updating || s.scanning
-      items.push(...await this.collectBacklinkItems(s, fsPath, { identityOnly: true }))
     }
     return { status: 'ready', items, updating }
   }
 
-  /** 单根内的反链条目收集（桶匹配 + 断链兜底 + 片段与行号装配）。
-   *  identityOnly（#556 T3 跨根/外部合并查询专用）：只取绝对身份桶，跳过
-   *  basename/stem 断链兜底——断链兜底的语义是「同根内短名本可命中该
-   *  目标」（补查限来源所属根），跨根/跨边界按名匹配恰是「不同根的同名
-   *  路径不串反链」要拦的形态；目标所属根自身的查询保持兜底不变 */
-  private async collectBacklinkItems(
-    state: RootIndexState,
-    fsPath: string,
-    opts: { identityOnly?: boolean } = {},
-  ): Promise<BacklinkItem[]> {
+  /** 撤回守卫：只查当前反链边（含覆盖层），不读取来源片段。blockId 不含 ^。 */
+  hasOtherBlockBacklink(targetFsPath: string, blockId: string, excludeOriginFsPath?: string): boolean {
+    const id = blockId.trim()
+    if (id === '') return false
+    const query = this.backlinkEdgesOf(targetFsPath)
+    if (query.status !== 'ready') return false
+
+    const anchor = `^${id}`
+    const originKey = excludeOriginFsPath === undefined ? undefined : this.foldKey(this.normKey(excludeOriginFsPath))
+    for (const { state, edges } of query.groups) {
+      if (edges.some((e) => e.anchor === anchor &&
+        (originKey === undefined || this.foldKey(this.identityOf(state, e.source)) !== originKey))) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /** 面板与撤回守卫共用的内存查询入口。 */
+  private backlinkEdgesOf(fsPath: string):
+    | { status: 'ready'; groups: Iterable<{ state: RootIndexState; edges: VaultEdge[]; identityOnly: boolean }> }
+    | Exclude<BacklinksResult, { status: 'ready' }> {
+    const localRoot = this.rootOf(fsPath)
+    const absKey = this.normKey(fsPath)
+    if (!localRoot) {
+      // #556 T2：外部目标须至少有一个根登记过其绝对身份，否则仍为 no-workspace。
+      if (![...this.roots.values()].some((s) => this.filesHasIdentity(s, absKey))) {
+        return { status: 'error', reason: 'no-workspace' }
+      }
+    } else if (!localRoot.hasData || !localRoot.model || !localRoot.backlinks) {
+      return localRoot.scanning ? { status: 'loading' } : { status: 'error', reason: 'read-error' }
+    }
+    return { status: 'ready', groups: this.backlinkEdgeGroups(absKey, localRoot) }
+  }
+
+  private *backlinkEdgeGroups(absKey: string, localRoot: RootIndexState | undefined) {
+    if (localRoot) {
+      yield { state: localRoot, edges: this.collectBacklinkEdges(localRoot, absKey), identityOnly: false }
+    }
+    for (const state of this.roots.values()) {
+      if (state === localRoot || !state.hasData || !state.model || !state.backlinks) {
+        continue
+      }
+      // #556 T3：目标在本根时，仅并入登记其绝对身份的他根分区。
+      // 他根及外部目标均只查询绝对身份桶，断链 basename 兜底不跨根。
+      if (localRoot && !this.filesHasIdentity(state, absKey)) {
+        continue
+      }
+      yield { state, edges: this.collectBacklinkEdges(state, absKey, true), identityOnly: true }
+    }
+  }
+
+  /** 单根内的反链边：绝对身份桶 + 本根 basename/stem 断链兜底。 */
+  private collectBacklinkEdges(state: RootIndexState, absKey: string, identityOnly = false): VaultEdge[] {
     // 反链桶按规范绝对身份聚合（#556 T2——resolvedTarget 身份域）；查询
     // fsPath 的大小写可能漂移——fold 匹配桶键后按 fold 查询（与
     // renameCandidatesOf 同口径；POSIX 宿主 fold 为 identity，大小写敏感
     // 语义保持）
-    const absKey = this.normKey(fsPath)
     let bucketKey: string | null = null
     for (const key of state.backlinks!.keys()) {
       if (this.foldKey(key) === this.foldKey(absKey)) {
@@ -3407,7 +3421,7 @@ export class VaultIndexService {
         break
       }
     }
-    let edges = queryBacklinks(
+    const edges = queryBacklinks(
       state.backlinks!, state.overlay, bucketKey ?? absKey,
       (p) => this.foldKey(p),
     )
@@ -3416,8 +3430,8 @@ export class VaultIndexService {
     // （省略扩展名断链）兜底命中——「哪些文件断链指向 X」对短名边保持
     // 可见（桶键为裸名的必为断链边，解析边恒在身份桶，无双计）。
     // identityOnly（#556 T3 跨根合并）：兜底不跨根（见函数头注释）
-    if (opts.identityOnly === true) {
-      return this.assembleBacklinkItems(state, edges)
+    if (identityOnly) {
+      return edges
     }
     const basename = this.basenameOfRel(absKey)
     const fallbackKeys = basename.toLowerCase().endsWith('.md') && basename.length > 3
@@ -3444,12 +3458,11 @@ export class VaultIndexService {
         }
       }
     }
-    // 片段与行号：来源有未保存内容优先取其文本（覆盖层边对齐覆盖层文本），
-    // 其余读盘一次（OS 缓存；CRLF 归一与抽取同口径）
-    return this.assembleBacklinkItems(state, edges)
+    return edges
   }
 
-  /** 反链条目装配（片段/行号/长片段与文件元数据；读来源正文一次） */
+  /** 反链条目装配（片段/行号/长片段与文件元数据）；有未保存全文时优先使用，
+   *  否则每个来源读盘一次。 */
   private async assembleBacklinkItems(state: RootIndexState, edges: VaultEdge[]): Promise<BacklinkItem[]> {
     const textBySource = new Map<string, string | null>()
     for (const e of edges) {

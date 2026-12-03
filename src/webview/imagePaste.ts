@@ -23,6 +23,8 @@ export interface ImagePasteDeps {
   getSession(): { sessionId: string; docUri: string } | null
   /** 面板内自增 reqId（与 image.paste.result 配对路由） */
   nextReqId(): number
+  /** 从事件被接管起保护异步读图，直到放弃或把保护交给已出站请求。 */
+  beginRead?(): () => void
   post(message: WebviewToHost): void
 }
 
@@ -97,6 +99,7 @@ export function createImagePaste(deps: ImagePasteDeps): Extension {
       // 忽略同剪贴板文本（图片优先，规格已确认决策 3）
       event.preventDefault()
       // base64 读取异步进行（File 引用独立于事件生命周期）
+      const finish = deps.beginRead?.()
       void file
         .arrayBuffer()
         .then((buffer) => {
@@ -117,6 +120,7 @@ export function createImagePaste(deps: ImagePasteDeps): Extension {
         .catch(() => {
           // 读取失败：静默放弃（剪贴板数据不可用时无用户可行动的提示面）
         })
+        .finally(finish)
       return true
     },
   })

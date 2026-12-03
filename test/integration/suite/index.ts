@@ -8,14 +8,63 @@
 // @vscode/test-electron 中模拟，"webview -> 宿主"链路经 injectWebviewMessage
 // 注入（与真实 webview.onDidReceiveMessage 同一入口），宿主侧行为全部真实。
 import * as vscode from 'vscode'
+import { retentionBudgetFromSettings, type RetentionBudgetStats } from '../../../src/host/panelRetentionBudget'
 import {
   READABLE_LINE_WIDTH_DEFAULT, READABLE_LINE_WIDTH_KEY,
   READING_TABLE_LAYOUT_DEFAULT, READING_TABLE_LAYOUT_KEY,
   READING_TABLE_STICKY_HEADER_DEFAULT, READING_TABLE_STICKY_HEADER_KEY,
+  TAB_RETENTION_ENABLED_DEFAULT, TAB_RETENTION_ENABLED_KEY,
+  TAB_RETENTION_TTL_MINUTES_DEFAULT, TAB_RETENTION_TTL_MINUTES_KEY,
+  TAB_RETENTION_MAX_PANELS_DEFAULT, TAB_RETENTION_MAX_PANELS_KEY,
+  TAB_RETENTION_MAX_MEMORY_MB_DEFAULT, TAB_RETENTION_MAX_MEMORY_MB_KEY,
 } from '../../../src/shared/settings'
 import { cases } from './cases'
 import { selectIntegrationCases, SENSITIVE_CASES, sshMarkerCaseFilter } from './caseSelection'
 import { CLIPBOARD_CASE_NAMES, withClipboardLock } from './clipboardLock'
+
+const RETENTION_DEFAULTS = {
+  [TAB_RETENTION_ENABLED_KEY]: TAB_RETENTION_ENABLED_DEFAULT,
+  [TAB_RETENTION_TTL_MINUTES_KEY]: TAB_RETENTION_TTL_MINUTES_DEFAULT,
+  [TAB_RETENTION_MAX_PANELS_KEY]: TAB_RETENTION_MAX_PANELS_DEFAULT,
+  [TAB_RETENTION_MAX_MEMORY_MB_KEY]: TAB_RETENTION_MAX_MEMORY_MB_DEFAULT,
+}
+const RETENTION_OVERRIDE = 'onegayi.vsidian._test.setRetentionBudgetOverride'
+
+async function resetRetention(hasOverride: boolean): Promise<void> {
+  const expected = retentionBudgetFromSettings(RETENTION_DEFAULTS)
+  const defaults = Object.entries(RETENTION_DEFAULTS)
+  const matchesDefaults = (values: Record<string, unknown> | undefined): boolean =>
+    defaults.every(([key, value]) => values?.[key] === value)
+  const getSettings = () => vscode.commands.executeCommand<Record<string, unknown>>('onegayi.vsidian._test.getSettings')
+  let error: unknown
+  for (let attempt = 0; attempt <= 10; attempt++) {
+    try {
+      let values: Record<string, unknown> | undefined
+      let writeOk = true
+      try {
+        if (hasOverride) await vscode.commands.executeCommand(RETENTION_OVERRIDE, null)
+      } finally {
+        values = await getSettings()
+        if (!matchesDefaults(values)) {
+          const result = await vscode.commands.executeCommand<{ ok: boolean }>('onegayi.vsidian._test.setSettings', RETENTION_DEFAULTS)
+          writeOk = result?.ok === true
+          values = await getSettings()
+        }
+      }
+      const effective = hasOverride
+        ? (await vscode.commands.executeCommand<RetentionBudgetStats>('onegayi.vsidian._test.retentionBudgetStats'))?.config
+        : expected
+      if (writeOk && matchesDefaults(values) &&
+        Object.entries(expected).every(([key, value]) => effective?.[key as keyof typeof expected] === value)) return
+      const readBack = Object.fromEntries(defaults.map(([key]) => [key, values?.[key]]))
+      error = new Error(`保活设置复位未生效：写入成功或无需写入=${writeOk}，设置=${JSON.stringify(readBack)}，预算=${JSON.stringify(effective)}`)
+    } catch (failure) {
+      error = failure
+    }
+    if (attempt < 10) await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  throw error
+}
 
 export async function run(): Promise<void> {
   const failures: string[] = []
@@ -39,6 +88,7 @@ export async function run(): Promise<void> {
   // 有意义），finally 的 closeAllEditors 是宿主内置命令，不受影响。
   const availableCommands = ext !== undefined ? await vscode.commands.getCommands() : []
   const hooksReady = availableCommands.includes('onegayi.vsidian._test.resetLastMode')
+  const hasRetentionOverride = availableCommands.includes(RETENTION_OVERRIDE)
   console.log(`[集成测试] 执行 ${sharded.length}/${cases.length} 项（分组 ${group}）${filter ? `（筛选 ${JSON.stringify(filter)}）` : ''}${shardLabel}${hooksReady ? '' : '（_test 钩子缺席——跳过测试前置重置）'}`)
   let done = 0
   for (const [name, fn] of sharded) {
@@ -50,6 +100,7 @@ export async function run(): Promise<void> {
     console.log(`[集成测试][START] ${name}`)
     const caseStarted = Date.now()
     done++
+    let failed = false
     try {
       if (hooksReady) {
         // #38：全局模式记忆（globalState）在同一集成进程内跨用例共享——
@@ -89,6 +140,7 @@ export async function run(): Promise<void> {
         }
       }
       if (hooksReady) {
+        if (hasRetentionOverride) await vscode.commands.executeCommand(RETENTION_OVERRIDE, null)
         // #38 合并 main 后新增：每用例前重置设置键到默认（lineNumbers 开、
         // fixture 键清理）。设置 globalState 与模式记忆同层，同样存在 1.86.2
         // storage 迟到回翻（见 cases.ts 的 waitSettings 注释）——用例中断会在
@@ -112,6 +164,7 @@ export async function run(): Promise<void> {
             [READABLE_LINE_WIDTH_KEY]: READABLE_LINE_WIDTH_DEFAULT,
             [READING_TABLE_LAYOUT_KEY]: READING_TABLE_LAYOUT_DEFAULT,
             [READING_TABLE_STICKY_HEADER_KEY]: READING_TABLE_STICKY_HEADER_DEFAULT,
+            ...RETENTION_DEFAULTS,
             // #161 图片粘贴三键并入重置面：pasteLocation/pasteSubpath 残留会
             // 让后续粘贴用例落盘到错误位置（paste 总开关残留 false 则整链
             // 静默失效）
@@ -125,6 +178,7 @@ export async function run(): Promise<void> {
             readBack[READABLE_LINE_WIDTH_KEY] === READABLE_LINE_WIDTH_DEFAULT &&
             readBack[READING_TABLE_LAYOUT_KEY] === READING_TABLE_LAYOUT_DEFAULT &&
             readBack[READING_TABLE_STICKY_HEADER_KEY] === READING_TABLE_STICKY_HEADER_DEFAULT &&
+            Object.entries(RETENTION_DEFAULTS).every(([key, value]) => readBack[key] === value) &&
             readBack['image.pasteLocation'] === 'same-dir' && readBack['image.pasteSubpath'] === 'assets') || attempt >= 10) {
             if (attempt >= 10) {
               console.warn(
@@ -179,8 +233,8 @@ export async function run(): Promise<void> {
       } else {
         await fn()
       }
-      console.log(`[集成测试][PASS] ${name}`)
     } catch (err) {
+      failed = true
       failures.push(name)
       console.error(`[集成测试][FAIL] ${name}`, err)
       if (diagnose) {
@@ -218,6 +272,17 @@ export async function run(): Promise<void> {
       } catch {
         // 忽略清理失败
       }
+      if (hooksReady) {
+        try {
+          await resetRetention(hasRetentionOverride)
+        } catch (error) {
+          if (!failed) failures.push(name)
+          console.error(`[集成测试][${failed ? 'CLEANUP-FAIL' : 'FAIL'}] ${name}`,
+            new Error('保活设置复位或读回校验失败', { cause: error }))
+          failed = true
+        }
+      }
+      if (!failed) console.log(`[集成测试][PASS] ${name}`)
       console.log(`[集成测试][TIME] ${Date.now() - caseStarted}ms ${name}`)
     }
   }
