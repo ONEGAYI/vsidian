@@ -1378,6 +1378,19 @@ async function waitWikilinkLog(
   })
 }
 
+/** 在 webview 内等指定文件候选新鲜且高亮，再经真实 keymap 确认一次。 */
+async function confirmFreshWikilinkFile(
+  doc: vscode.TextDocument,
+  label: string,
+  { name, expectedText, key }: { name: string; expectedText: string; key?: '#' },
+): Promise<void> {
+  const timeoutMs = 20000
+  await vscode.commands.executeCommand(CMD.postToPanel, doc.uri.toString(), {
+    kind: 'wikilink.test.confirmFile', name, deadline: Date.now() + timeoutMs, key,
+  })
+  await poll(label, () => doc.getText() === expectedText ? true : undefined, timeoutMs)
+}
+
 /** 等待普链执行日志中出现匹配条目（#10；与 waitWikilinkLog 同一 linkLog 通道） */
 async function waitLinkLog(
   uri: string,
@@ -19185,13 +19198,6 @@ export const cases: Array<[string, () => Promise<void>]> = [
       const pressKey = async (key: 'down' | 'up' | 'escape' | 'backspace') => {
         await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.key', key })
       }
-      const confirmFile = async (name: string, expected: string, label: string) => {
-        const timeoutMs = 20000 // 沿用插入断言的等待预算。
-        await vscode.commands.executeCommand(CMD.postToPanel, uri, {
-          kind: 'wikilink.test.confirmFile', name, deadline: Date.now() + timeoutMs,
-        })
-        await poll(label, () => doc.getText() === expected ? true : undefined, timeoutMs)
-      }
       const suggestPaint = async (): Promise<
         NonNullable<NonNullable<ViewState['paint']>['wikilinkSuggest']> | undefined
       > => {
@@ -19248,7 +19254,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
       })
       // 在宿主读完就绪快照后插入真实失效消息，固定读回与 Enter 之间的竞争窗口。
       await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'wikilink.invalidate' })
-      await confirmFile('同目录目标.md', '来源正文\n[[同目录目标.md|同目录目标]]', '同目录目标按相对路径插入')
+      await confirmFreshWikilinkFile(doc, '同目录目标按相对路径插入', {
+        name: '同目录目标.md', expectedText: '来源正文\n[[同目录目标.md|同目录目标]]',
+      })
       assert(doc.isDirty, '确认插入后文档应 dirty')
       await poll('确认后候选关闭', async () => (await suggestPaint()) === undefined ? true : undefined)
 
@@ -19267,7 +19275,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
         return s?.fileResultFresh === true && s.activeIndex === 0 &&
           s.names?.[0] === '子目录目标.md' ? s : undefined
       })
-      await confirmFile('子目录目标.md', '来源正文\n[[../子目录目标.md|子目录目标]]', '子目录目标按 .. 上行相对路径插入')
+      await confirmFreshWikilinkFile(doc, '子目录目标按 .. 上行相对路径插入', {
+        name: '子目录目标.md', expectedText: '来源正文\n[[../子目录目标.md|子目录目标]]',
+      })
       assert(doc.isDirty, '第二次确认后文档仍应 dirty')
       await doc.save()
     } catch (error) {
@@ -19321,9 +19331,6 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const typeText = async (text: string) => {
       await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.domType', text })
     }
-    const pressKey = async (key: 'down' | 'up' | 'escape' | 'enter' | 'backspace') => {
-      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.key', key })
-    }
     const suggestPaint = async (): Promise<
       NonNullable<NonNullable<ViewState['paint']>['wikilinkSuggest']> | undefined
     > => {
@@ -19339,13 +19346,15 @@ export const cases: Array<[string, () => Promise<void>]> = [
     // 目录/」两条路径重复入清单；恰一条 = 不跟随 + 真实路径归属
     const s = await poll('链接内文件查询就绪', async () => {
       const p = await suggestPaint()
-      return p && p.itemCount >= 1 ? p : undefined
+      return p?.fileResultFresh && p.activeIndex === 0 ? p : undefined
     })
     assert(s.itemCount === 1, `链接目录下文件应恰一条真实路径候选（不跟随目录链接），实际 ${s.itemCount}`)
-    await pressKey('enter')
+    // 和 T01 一样，固定宿主读回就绪到派发按键之间的失效窗口。
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'wikilink.invalidate' })
     // 插入路径走真实目录（来源与目标同在联想目录——下行相对路径）
-    await poll('按真实路径插入', () =>
-      doc.getText() === '来源正文\n[[链接目标目录/链接内文件.md|链接内文件]]' ? true : undefined)
+    await confirmFreshWikilinkFile(doc, '按真实路径插入', {
+      name: '链接内文件.md', expectedText: '来源正文\n[[链接目标目录/链接内文件.md|链接内文件]]',
+    })
     assert(!doc.getText().includes('目录链接/'), '插入路径不应经目录链接')
     await vscode.commands.executeCommand(CMD.injectMessage, uri, { kind: 'history.request', op: 'undo' })
     await poll('撤销恢复确认前文本', () =>
@@ -19568,14 +19577,16 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await typeText('目')
     await poll('同目查询自动高亮首项', async () => {
       const s = await suggestPaint()
-      return s && s.itemCount >= 1 && s.activeIndex === 0 ? s : undefined
+      return s?.fileResultFresh && s.activeIndex === 0 && s.names?.[0] === '同目录目标.md' ? s : undefined
     })
 
     // # 直接转标题阶段：补全高亮文件、光标在 # 后、真实标题候选可见
     //（#379 T04 起目标明确即出站标题查询——同目录目标.md 含标题）
-    await pressKey('#')
     const afterHash = '来源正文\n[[同目录目标.md#]]'
-    await poll('# 转阶段补全文件并加 #', () => doc.getText() === afterHash ? true : undefined)
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'wikilink.invalidate' })
+    await confirmFreshWikilinkFile(doc, '# 转阶段补全文件并加 #', {
+      name: '同目录目标.md', expectedText: afterHash, key: '#',
+    })
     const headingPaint = await poll('# 后标题候选浮层（绘制层可见）', async () => {
       const s = await suggestPaint()
       return s && s.itemCount >= 1 && s.visible && s.names !== null &&

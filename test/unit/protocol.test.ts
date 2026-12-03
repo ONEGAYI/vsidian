@@ -1447,6 +1447,14 @@ describe('isHostToWebview', () => {
     expect(isHostToWebview({ kind: 'table.test.key' })).toBe(false)
   })
 
+  it('双链文件候选确认钩子只接受默认 Enter 或转标题的 #', () => {
+    const message = { kind: 'wikilink.test.confirmFile', name: '方案.md', deadline: 1000 }
+    expect(isHostToWebview(message)).toBe(true)
+    expect(isHostToWebview({ ...message, key: 'Enter' })).toBe(true)
+    expect(isHostToWebview({ ...message, key: '#' })).toBe(true)
+    expect(isHostToWebview({ ...message, key: '^' })).toBe(false)
+  })
+
   it('table.test.history 只接受 undo/redo 操作（#148 测试钩子）', () => {
     expect(isHostToWebview({ kind: 'table.test.history', op: 'undo' })).toBe(true)
     expect(isHostToWebview({ kind: 'table.test.history', op: 'redo' })).toBe(true)

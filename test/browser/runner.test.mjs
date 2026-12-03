@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
+import { get } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -12,6 +13,44 @@ test('浏览器入口默认三并发，显式参数仍可覆盖并发与套件',
   assert.deepEqual(parseBrowserRunOptions(['--workers=2', '--suite=beta,alpha', '--no-reuse'], names),
     { workers: 2, reuseBuilds: false, selected: ['beta', 'alpha'] })
   assert.throws(() => parseBrowserRunOptions(['--workers=17'], names), /范围/)
+})
+
+test('浏览器分片参数仅接受合法的 k/N，未指定时保留原入口', () => {
+  const names = ['alpha', 'beta', 'gamma']
+  assert.deepEqual(parseBrowserRunOptions(['--shard=2/3'], names).shard, { index: 2, total: 3 })
+  for (const arg of ['--shard=0/3', '--shard=4/3', '--shard=1/0', '--shard=1', '--shard=1/9007199254740992']) {
+    assert.throws(() => parseBrowserRunOptions([arg], names), /--shard/)
+  }
+  assert.equal(parseBrowserRunOptions([], names).shard, undefined)
+})
+
+test('夹具脚本供多个页面读取同一份本轮产物，不开放输出目录', async () => {
+  const readLoopback = async (url) => {
+    // 本机夹具不应使用 Node 的全局环境代理。
+    const response = await new Promise((resolve, reject) => {
+      get(url, { agent: false }, resolve).once('error', reject)
+    })
+    response.setEncoding('utf8')
+    let body = ''
+    for await (const chunk of response) body += chunk
+    return { status: response.statusCode, body }
+  }
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'vsidian-browser-fixture-'))
+  let fixture
+  try {
+    const file = path.join(dir, 'entry.js')
+    const snapshot = { status: 200, body: 'window.fixtureVersion = 1' }
+    await writeFile(file, snapshot.body)
+    const { startFixtureScriptServer } = await import('./runtime.mjs')
+    fixture = await startFixtureScriptServer(file)
+    assert.deepEqual(await readLoopback(fixture.url), snapshot)
+    await writeFile(file, 'window.fixtureVersion = 2')
+    assert.deepEqual(await readLoopback(fixture.url), snapshot)
+    assert.equal((await readLoopback(new URL('/other.js', fixture.url))).status, 404)
+  } finally {
+    await fixture?.close()
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 test('有限并行继续收集失败，完整输出与退出码写入报告', async () => {

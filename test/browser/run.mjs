@@ -2,7 +2,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mkdir, mkdtemp } from 'node:fs/promises'
 import { parseBrowserRunOptions, runSuites } from './runner.mjs'
-import { parseBrowserGroupEnv, selectBrowserSuites } from './groups.mjs'
+import { parseBrowserGroupEnv, selectBrowserSuites, TABLE_CARET_PARTS } from './groups.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 // 保留原 test:browser 的全部脚本；长套件优先启动。
@@ -242,19 +242,26 @@ const names = ['textHover', 'tableCaret', 'tableInput', 'blockquoteTablePaint', 
 // browser job 跑 core，独立非必需的 browser-sensitive job 跑敏感名单。
 // 名单与维护口径见 test/browser/groups.mjs 与 docs/specs/integration-test-groups.md。
 const group = parseBrowserGroupEnv(process.env.VSIDIAN_TEST_BROWSER_GROUP)
-const { workers, reuseBuilds, selected } = parseBrowserRunOptions(process.argv.slice(2), names)
-const grouped = selectBrowserSuites(names, selected, group)
+const { workers, reuseBuilds, selected, shard } = parseBrowserRunOptions(process.argv.slice(2), names)
+const grouped = selectBrowserSuites(names, selected, group, shard)
 const parent = path.join(root, 'out/test/browser-runs')
 await mkdir(parent, { recursive: true })
 const reportDir = await mkdtemp(path.join(parent, 'run-'))
-console.log(`浏览器报告: ${reportDir}（组别 ${group}，${grouped.length}/${names.length} 套件）`)
+const label = shard ? `分片 ${shard.index}/${shard.total}，本片 ${grouped.length} 项`
+  : `${grouped.length}/${names.length} 套件`
+console.log(`浏览器报告: ${reportDir}（组别 ${group}，${label}）`)
 const abort = new AbortController()
 const cancel = () => abort.abort()
 process.once('SIGINT', cancel)
 process.once('SIGTERM', cancel)
-const report = await runSuites({ root, workers, reuseBuilds, reportDir,
+const report = await runSuites({ root, workers, reuseBuilds, reportDir, shard,
   signal: abort.signal,
-  suites: grouped.map(name => ({ name, script: path.join(root, 'test/browser', `${name}.mjs`) })) })
+  suites: grouped.map(name => {
+    const part = shard && TABLE_CARET_PARTS.find(part => name === `tableCaret-${part}`)
+    return { name, script: path.join(root, 'test/browser', `${part ? 'tableCaret' : name}.mjs`),
+      ...(part ? { args: [`--part=${part}`] } : {}) }
+  }),
+})
 process.off('SIGINT', cancel)
 process.off('SIGTERM', cancel)
 for (const suite of report.suites) console.log(`[${suite.status}] ${suite.name}: ${(suite.durationMs / 1000).toFixed(2)}s`)

@@ -14,12 +14,11 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFile } from 'node:fs/promises'
-import { build } from 'esbuild'
-import { chromium } from 'playwright'
+import { build, artifactPath, chromium, startFixtureScriptServer } from './runtime.mjs'
 import { buildZhLocaleIsland } from './localeIsland.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-const bundle = path.join(root, 'out/test/browser/wikilinkSuggest.js')
+const bundle = artifactPath(root, 'wikilinkSuggest/wikilinkSuggest.js')
 const katexFontStrip = {
   name: 'katex-font-fallback-strip',
   setup(b) {
@@ -53,6 +52,7 @@ const browser = await chromium.launch({ headless: true,
   channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
 let passed = 0
 let total = 0
+let fixture
 
 const fangan = (over = {}) => ({
   id: 'C:\\vault\\资料\\方案.md', name: '方案.md', dir: '资料', relPath: '资料/方案.md',
@@ -71,7 +71,7 @@ async function newPage() {
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
   await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-  await page.addScriptTag({ path: bundle })
+  await page.addScriptTag({ url: fixture.url })
   return { page, errors }
 }
 
@@ -120,6 +120,7 @@ const awaitTypedOutbound = async (page) => {
 }
 
 try {
+  fixture = await startFixtureScriptServer(bundle)
   // ---- 触发与初始高亮 ----
   await scenario('连续两个 [ 出现候选；空查询无高亮', { doc: '', cursor: 0 }, async (page) => {
     await page.keyboard.type('[')
@@ -1075,7 +1076,7 @@ try {
     assert.equal(cancels.length, 1, '放弃接受出站 cancel')
   })
 } finally {
-  await browser.close()
+  try { await browser.close() } finally { await fixture?.close() }
 }
 
 console.log(`双链联想浏览器回归：${passed}/${total} 通过`)
