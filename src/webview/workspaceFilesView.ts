@@ -111,6 +111,7 @@ export class WorkspaceFilesView {
   private dropTarget: FileRow | undefined
   private loading = false
   private revealedFile: string | undefined
+  private lastSnapshotOpen: boolean | undefined
 
   constructor(body: HTMLElement, private readonly send: (request: WorkspaceFilesRequest) => void, private readonly menu: FileMenuHost) {
     this.element = document.createElement('aside')
@@ -166,6 +167,7 @@ export class WorkspaceFilesView {
   }
 
   apply(snapshot: WorkspaceFilesSnapshot): void {
+    this.lastSnapshotOpen = snapshot.open
     this.element.inert = !snapshot.open
     if (!snapshot.open) {
       this.cancelFileClick()
@@ -219,6 +221,10 @@ export class WorkspaceFilesView {
     this.clearFileDrag()
     this.layout.dispose()
     this.element.remove()
+  }
+
+  get snapshotOpen(): boolean | undefined {
+    return this.lastSnapshotOpen
   }
 
   currentFile(): HTMLButtonElement | null {
