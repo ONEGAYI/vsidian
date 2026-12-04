@@ -52,8 +52,14 @@ export const SIZE_LIMITS = {
   // 16.0→17.0 MiB；单文件与图标线不动。包体构成探查（PDF 能力族
   // 约 6.0 MiB 占 38.8%，为本轮增量全部来源）见 out/test/
   // vsix-size-probe/report-final.txt。
-  totalWarnBytes: 16.5 * 1024 * 1024,
-  totalMaxBytes: 17.0 * 1024 * 1024,
+  // v1.15.0 后包体瘦身批次（解耦 markdownDoc/settings CM6、导出页复用
+  // main.css、全局共享 katex.min.js、main/pdfExportPage ESM 拆包、设置页
+  // 样式参考按需读取）实测解压总量 14,051 KB ≈ 13.72 MiB（425 文件，较
+  // v1.15.0 16,907 KB 净减 2,856 KB），2026-12-04 用户裁决将总量两线回调
+  // 至警告 15.0 MiB / 上限 15.5 MiB（距警告线留约 1.28 MiB 余量）；单文件
+  // 与图标线不动。
+  totalWarnBytes: 15.0 * 1024 * 1024,
+  totalMaxBytes: 15.5 * 1024 * 1024,
   // 一般单文件：最大单项为 main.js（T08 后实测 2,573,352 B ≈ 2.46 MB，
   // 含 CM6 + KaTeX、Lezer 语言表、查找引擎、悬停/嵌入与分词），警告线
   // 3 MB 在其上留余量、失败线 4 MB 拦截意外超大文件（如误升 mermaid
