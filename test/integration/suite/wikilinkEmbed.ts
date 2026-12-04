@@ -59,6 +59,7 @@ interface SuggestPaint {
   itemCount?: number
   activeIndex?: number | null
   activeText?: string | null
+  fileResultFresh?: boolean
   statusText?: string | null
   names?: string[] | null
 }
@@ -141,7 +142,7 @@ export const wikilinkEmbedCases: Array<[string, () => Promise<void>]> = [
     try {
       await openWithEditor(A_FILE)
       await waitSessionReady(A_FILE)
-      await waitEmbedLiveBound(B0)
+      const portId = await waitEmbedLiveBound(B0)
       // 光标进 B 第三行表格格内的预置闭合围栏（[[]] 中间）
       const cellAt = B0.indexOf('| [[ ]] | t |') + 4
       await post({ kind: 'embed.test.focus', inner: B_INNER, pos: cellAt })
@@ -173,15 +174,19 @@ export const wikilinkEmbedCases: Array<[string, () => Promise<void>]> = [
       await post({ kind: 'embed.test.domType', inner: B_INNER, text: '.' })
       await poll('候选重开', async () => {
         const s = await suggestPaint()
-        return s && s.visible === true && (s.itemCount ?? 0) >= 2 && s.activeIndex === 0 ? s : undefined
+        return s?.visible === true && (s.itemCount ?? 0) >= 2 && s.activeIndex === 0 && s.fileResultFresh === true
+          ? s : undefined
       })
-      await post({ kind: 'embed.test.key', inner: B_INNER, key: 'enter' })
+      // 真实目录失效消息进入 B 的端口，不是 A 的正文候选会话。
+      await post({ kind: 'refEdit.push', portId, fsPath: bDoc.uri.fsPath, message: { kind: 'wikilink.invalidate' } })
+      const timeoutMs = 20000
+      await post({ kind: 'wikilink.test.confirmFile', embedInner: B_INNER, name: 't06-c.md', deadline: Date.now() + timeoutMs })
       // B 权威正文收到确认链接（插入路径以 B 所在目录解析——sub 内裸名或
       // 根目录项为 ../t06-c.md；表格格内别名写转义竖线）
       const linked = await poll('B 确认链接写入', () => {
         const m = /\[\[((?:\.\.\/)?t06-c\.md)\\|t06-c\]\]/.exec(bDoc.getText())
         return m ? m[1]! : undefined
-      })
+      }, timeoutMs)
       // 格内别名按表格转义（\| 两字符——网格不被裸管破坏）
       assert(bDoc.getText().includes(`[[${linked}\\|t06-c]]`),
         `格内确认写转义竖线（实际片段见链接 ${linked}）`)

@@ -257,6 +257,24 @@ export class WikilinkSuggestController {
     this.view = view
   }
 
+  /** 测试钩子：等本实例的高亮文件候选变新，再走真实 keymap 派发一次。 */
+  testConfirmFile({ name, deadline, key = 'Enter' }: { name: string; deadline: number; key?: 'Enter' | '#' }): void {
+    const view = this.view
+    if (!view) return
+    const classes = WIKILINK_SUGGEST_CLASS_NAMES
+    const pressWhenFresh = () => {
+      if (this.view !== view || !this.deps.isLiveActive() || Date.now() >= deadline) return
+      const popup = this.popup
+      const activeName = popup?.querySelector(`.${classes.itemActive} .${classes.name}`)?.textContent
+      if (activeName === name && this.result?.stage === 'file' && !this.resultStale) {
+        view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+        return
+      }
+      setTimeout(pressWhenFresh, 25)
+    }
+    pressWhenFresh()
+  }
+
   /** 实例释放（视图销毁随调用方；浮层 DOM 移除归本模块） */
   destroy(): void {
     if (this.invalidateTimer !== undefined) {

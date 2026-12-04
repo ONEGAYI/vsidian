@@ -3640,6 +3640,10 @@ export class EmbedCardManager {
     return true
   }
 
+  testConfirmWikilinkFile(inner: string, message: Extract<HostToWebview, { kind: 'wikilink.test.confirmFile' }>): void {
+    this.entryOfInner(inner, 0)?.live?.instance?.testConfirmWikilinkFile(message)
+  }
+
   /** P2-11（#288）手动刷新广播：向全部活跃目标端口发 refresh.request（经
    *  refEdit.message 信封进 B 会话——宿主清 B 解析缓存并推进资源代次后，
    *  refresh.invalidated 经信封回推驱动 live.images 全量失效重挂）。与 A
