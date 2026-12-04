@@ -1,8 +1,8 @@
 {
   "meta": {
     "schemaVersion": 1,
-    "vsidianVersion": "1.14.0",
-    "generatedAt": "2026-12-03",
+    "vsidianVersion": "1.15.0",
+    "generatedAt": "2026-12-04",
     "entryCount": 235,
     "source": "src/shared/styleContract.ts",
     "generator": "scripts/genStyleGuide.mjs",
