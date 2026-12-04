@@ -9,6 +9,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, beforeAll } from 'vitest'
 import { installLocale } from '../../src/shared/i18n'
+import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 import { StyleReferenceSection, categoryEntryCounts } from '../../src/webview/styleReferenceSettings'
 import {
@@ -279,5 +280,53 @@ describe('按需数据拉取与加载状态', () => {
     expect(retry.textContent).toBe(zhCn['styleRef.retry'])
     retry.click()
     expect(sent).toHaveLength(2)
+  })
+
+  it('中文缓存后切英文且英文资产持续失败：不自动无限重读，保留中文数据并展示手动重试，重试成功后切为英文', () => {
+    const sent: unknown[] = []
+    const section = new StyleReferenceSection({ postMessage: (m) => sent.push(m) })
+    const parent = document.createElement('div')
+    section.mount(parent, 'container-live')
+    expect(sent).toEqual([{ kind: 'styleRef.get', includeEn: false }])
+
+    // 1. 中文成功加载（hasEnOverrides=false）
+    section.handleHostMessage({ kind: 'styleRef.data', data: { ...FIXTURE_DATA, enOverrides: {}, hasEnOverrides: false } })
+    expect(parent.querySelector('[data-entry="container-live"]')?.textContent).toContain('实时预览）视图容器')
+
+    // 2. 切到英文并重新挂载（壳层 applyLocale 重建路径）：自动补拉一次英文覆盖
+    installLocale('en', en)
+    try {
+      section.mount(parent, 'container-live')
+      expect(sent).toEqual([
+        { kind: 'styleRef.get', includeEn: false },
+        { kind: 'styleRef.get', includeEn: true },
+      ])
+
+      // 3. 英文资产持久读失败：宿主回 null 后不得触发额外自动重读，保留中文缓存并展示失败提示与手动重试按钮
+      section.handleHostMessage({ kind: 'styleRef.data', data: null })
+      expect(sent).toHaveLength(2)
+      // 再次模拟意外迟到 null 也不触发自动重读
+      section.handleHostMessage({ kind: 'styleRef.data', data: null })
+      expect(sent).toHaveLength(2)
+      const detailBanner = parent.querySelector('.vsidian-style-ref-detail .vsidian-style-ref-load-error')!
+      expect(detailBanner).not.toBeNull()
+      expect(detailBanner.textContent).toContain(en['styleRef.loadFailed'])
+      expect(parent.querySelector('[data-entry="container-live"]')?.textContent).toContain('实时预览）视图容器')
+
+      // 4. 点击手动重试 → 发出一次新请求；宿主成功回传英文覆盖后切为英文且移除失败横幅
+      const retry = detailBanner.querySelector<HTMLButtonElement>('button')!
+      expect(retry.textContent).toBe(en['styleRef.retry'])
+      retry.click()
+      expect(sent).toHaveLength(3)
+      expect(sent[2]).toEqual({ kind: 'styleRef.get', includeEn: true })
+
+      section.handleHostMessage({ kind: 'styleRef.data', data: FIXTURE_DATA })
+      expect(parent.querySelector('.vsidian-style-ref-load-error')).toBeNull()
+      expect(parent.querySelector('[data-entry="container-live"]')?.textContent).toContain(
+        STYLE_GUIDE_EN_OVERRIDES['container-live']!.purpose!,
+      )
+    } finally {
+      installLocale('zh-cn', zhCn)
+    }
   })
 })

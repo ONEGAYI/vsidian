@@ -57,7 +57,10 @@ export interface StyleReferenceBridge { postMessage(message: unknown): void }
 export class StyleReferenceSection {
   private data: StyleReferenceDataPayload | null
   private loading = false
-  private loadFailed = false
+  /** 正在请求的语言维度：区分首次基础数据拉取失败（'base'）与已有中文缓存后
+   *  切英文补拉英文覆盖失败（'en'），避免响应到达时在已有缓存上循环重试。 */
+  private inflightKind: 'base' | 'en' | null = null
+  private failedKind: 'base' | 'en' | null = null
   private mounted: {
     overviewPanel: HTMLElement
     detailPanel: HTMLElement
@@ -73,26 +76,36 @@ export class StyleReferenceSection {
   }
 
   /** 按需向宿主请求样式参考数据（同源读取 media/style-reference/*.json，
-   *  避免 650 KB 文档数据静态打进 settings.js）。已加载且语言覆盖齐备时幂等。 */
+   *  避免 650 KB 文档数据静态打进 settings.js）。已加载且语言覆盖齐备时幂等；
+   *  同维度请求失败后阻断自动重试，仅允许用户经手动重试（force=true）重新发起。 */
   ensureLoaded(force = false): void {
     const needEn = currentLocaleLang() === 'en'
+    const targetKind: 'base' | 'en' = this.data === null ? 'base' : 'en'
     if (!force && this.loading) return
     if (!force && this.data !== null && (!needEn || this.data.hasEnOverrides)) return
+    if (!force && this.failedKind === targetKind) return
     if (!this.bridge) return
     this.loading = true
-    this.loadFailed = false
+    this.inflightKind = targetKind
+    this.failedKind = null
     this.bridge.postMessage({ kind: 'styleRef.get', includeEn: needEn })
   }
 
   /** 消费宿主下发的 styleRef.data 响应：缓存数据、就地重绘已挂载面板并通知搜索刷新。 */
   handleHostMessage(message: unknown): void {
     if (!isHostToWebview(message) || message.kind !== 'styleRef.data') return
+    const finishedKind = this.inflightKind ?? (this.data === null ? 'base' : 'en')
     this.loading = false
+    this.inflightKind = null
     if (message.data === null) {
-      this.loadFailed = true
+      const alreadyFailedSame = this.failedKind === finishedKind && this.data !== null
+      this.failedKind = finishedKind
+      if (alreadyFailedSame) {
+        return
+      }
     } else {
       this.data = message.data
-      this.loadFailed = false
+      this.failedKind = null
     }
     if (this.mounted) {
       this.renderMountedPanels()
@@ -188,11 +201,12 @@ export class StyleReferenceSection {
 
   private renderPlaceholder(panel: HTMLElement): void {
     panel.replaceChildren()
+    const failed = this.failedKind === 'base'
     const note = document.createElement('p')
     note.className = 'vsidian-settings-empty'
-    note.textContent = this.loadFailed ? t('styleRef.loadFailed') : t('styleRef.loading')
+    note.textContent = failed ? t('styleRef.loadFailed') : t('styleRef.loading')
     panel.append(note)
-    if (this.loadFailed) {
+    if (failed) {
       const retry = document.createElement('button')
       retry.type = 'button'
       retry.className = 'vsidian-style-ref-export'
@@ -205,6 +219,24 @@ export class StyleReferenceSection {
     }
   }
 
+  private renderEnLoadFailureBanner(): HTMLElement {
+    const banner = document.createElement('div')
+    banner.className = 'vsidian-style-ref-load-error vsidian-settings-callout'
+    banner.setAttribute('role', 'alert')
+    const text = document.createElement('span')
+    text.textContent = t('styleRef.loadFailed')
+    const retry = document.createElement('button')
+    retry.type = 'button'
+    retry.className = 'vsidian-style-ref-export'
+    retry.textContent = t('styleRef.retry')
+    retry.addEventListener('click', () => {
+      this.ensureLoaded(true)
+      this.renderMountedPanels()
+    })
+    banner.append(text, document.createTextNode(' '), retry)
+    return banner
+  }
+
   private renderMountedPanels(): void {
     if (!this.mounted) return
     const { overviewPanel, detailPanel, focusEntry } = this.mounted
@@ -214,11 +246,16 @@ export class StyleReferenceSection {
       this.renderPlaceholder(detailPanel)
       return
     }
-    if (currentLocaleLang() === 'en' && !data.hasEnOverrides && !this.loading) {
+    const needEn = currentLocaleLang() === 'en'
+    if (needEn && !data.hasEnOverrides && !this.loading && this.failedKind !== 'en') {
       this.ensureLoaded()
     }
     overviewPanel.replaceChildren()
     detailPanel.replaceChildren()
+    if (needEn && !data.hasEnOverrides && this.failedKind === 'en') {
+      overviewPanel.append(this.renderEnLoadFailureBanner())
+      detailPanel.append(this.renderEnLoadFailureBanner())
+    }
 
     // 总表面板：版本配套说明 + 别名桥要点（callout 形态，文档内容直接呈现）。
     // 分页标题由设置页壳层呈现，此处不再重复 h2。
