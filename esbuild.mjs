@@ -137,11 +137,12 @@ const targets = [
     // 主编辑器与 PDF 导出页共用 ESM 拆包：语法高亮表（Lezer + legacy-modes）、
     // markdown-it、DOMPurify、YAML 与阅读渲染管线抽出到 out/webview/chunks/
     // 共享块，消除两入口间 ~1.5 MB 重复代码；KaTeX 经 katexGlobalShimPlugin
-    // 共享单一 out/webview/katex.min.js；pdfExportPage.css 仅含导出增量样式
-    //（导出页先外链 main.css 再附加 pdfExportPage.css）。
+    // 共享单一 out/webview/katex.min.js；导出页产物命名为 pdfExportPage.esm.js/css
+    // 以与旧版 IIFE 形态（v1.15.0 pdfExportPage.js/css）显式隔离，避免旧版
+    // Remote SSH PDF 执行端误把 ESM 产物当作经典 <script> 加载。
     entryPoints: {
       main: 'src/webview/main.ts',
-      pdfExportPage: 'src/webview/pdfExportPageMain.ts',
+      'pdfExportPage.esm': 'src/webview/pdfExportPageMain.ts',
     },
     outdir: 'out/webview',
     format: 'esm',
@@ -418,9 +419,13 @@ if (!production) {
 
 async function main() {
   await prepareMarkdownExport(process.cwd())
-  // 仅清理本构建负责的生成目录，避免开发/生产切换遗留旧散列块进入 VSIX。
+  // 仅清理本构建负责的生成目录与已退役的旧导出页文件名，避免切换残留进入 VSIX。
   await rm(path.resolve('out/webview/chunks'), { recursive: true, force: true })
   await rm(path.resolve('out/webview/mermaid-chunks'), { recursive: true, force: true })
+  await rm(path.resolve('out/webview/pdfExportPage.js'), { force: true })
+  await rm(path.resolve('out/webview/pdfExportPage.js.map'), { force: true })
+  await rm(path.resolve('out/webview/pdfExportPage.css'), { force: true })
+  await rm(path.resolve('out/webview/pdfExportPage.css.map'), { force: true })
   await copyKatexRuntime(process.cwd())
   const contexts = await Promise.all(targets.map((t) => esbuild.context(t)))
   if (watch) {

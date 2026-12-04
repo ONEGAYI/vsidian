@@ -100,9 +100,9 @@ const REQUIRED_EXTENSION = [
   'out/webview/pdfexport.js',
   'out/webview/pdfexport.css',
   // #622 T02 PDF 导出页产物（跑在被测浏览器里的完整 Reading 装配——
-  // 缺失时导出页装载失败，任务如实分态 not-ready）
-  'out/webview/pdfexportpage.js',
-  'out/webview/pdfexportpage.css',
+  // 改用 .esm.js/css 与旧版 IIFE 形态显式隔离，避免旧 PDF 执行端误当经典脚本）
+  'out/webview/pdfexportpage.esm.js',
+  'out/webview/pdfexportpage.esm.css',
   // #60 Mermaid 独立产物（按需懒加载的渲染器；缺失时图表降级为错误态）
   'out/webview/mermaid.js',
   'out/webview/mermaidExportWorker.js',

@@ -25,12 +25,51 @@ export type PdfRemoteExec = (command: string, arg?: unknown) => PromiseLike<unkn
 /** 执行端扩展 id（双 VSIX 分发的第二个包；主包 onegayi.vsidian 不动） */
 export const PDF_EXECUTOR_EXTENSION_ID = 'onegayi.vsidian-pdf-executor'
 
-/** 协议版本（ping 返回；不匹配时远端按 executor-unreachable 收口——执行端
+/** 协议版本（ping 返回；不匹配时远端按 executor-missing 收口——执行端
  *  旧版与主扩展新版间的形态漂移不冒充可用）。
  *  v2（#624 P2-003 复核）：writeFileAtomic 增 overwrite 标志 + 新增
  *  listDirectory——批量自动更名要在本机侧枚举目标目录真实占用并做无覆盖
- *  提交，不能靠固定编号候选猜。两包同版分发，旧执行端按缺失收口。 */
-export const PDF_EXECUTOR_PROTOCOL_VERSION = 2
+ *  提交，不能靠固定编号候选猜。
+ *  v3（包体瘦身 ESM 拆包）：导出页入口升级为 pdfExportPage.esm.js/css +
+ *  共享 main.css / katex.min.js / chunks/*.js，与旧版 IIFE 形态显式隔离；
+ *  旧执行端（v2）在 ping 阶段按协议代差与旧文件名缺失双向拦截，避免把 ESM
+ *  产物当作经典脚本执行。两包同版分发，不匹配按缺失收口。 */
+export const PDF_EXECUTOR_PROTOCOL_VERSION = 3
+
+/** 新版执行端（v3）要求本机主扩展 out/webview 目录在场的运行时资产清单。 */
+export const PDF_EXECUTOR_REQUIRED_MAIN_ASSETS = [
+  'main.css',
+  'katex.min.js',
+  'pdfExportPage.esm.js',
+  'pdfExportPage.esm.css',
+  'pdfMain.js',
+  'pdfWorker.js',
+  'mermaid.js',
+  'pdfjs/cmaps',
+] as const
+
+export interface MainAssetsProbeFs {
+  exists(relPath: string): boolean
+  listDir(relPath: string): readonly string[]
+}
+
+/** 校验单个本机主扩展 out/webview 目录是否具备 v3 全部运行时资产（含至少一个
+ *  chunks/*.js 共享拆包）。纯函数——生产执行端与交叉配对单测共用单一事实源。 */
+export function probeMainAssetsDir(fsOps: MainAssetsProbeFs): { present: boolean; missing: string[] } {
+  const missing: string[] = []
+  for (const rel of PDF_EXECUTOR_REQUIRED_MAIN_ASSETS) {
+    if (!fsOps.exists(rel)) {
+      missing.push(rel)
+    }
+  }
+  const chunkFiles = fsOps.exists('chunks')
+    ? fsOps.listDir('chunks').filter((name) => name.endsWith('.js'))
+    : []
+  if (chunkFiles.length === 0) {
+    missing.push('chunks/*.js')
+  }
+  return { present: missing.length === 0, missing }
+}
 
 /** 命令族（全部在执行端注册；远端经 executeCommand 跨 ext host 调用） */
 export const PDF_EXECUTOR_COMMANDS = {

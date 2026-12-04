@@ -23,7 +23,7 @@ import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 
 function webviewBundles(): string[] {
-  const base = ['out/webview/main.js', 'out/webview/pdfExportPage.js', 'out/webview/settings.js']
+  const base = ['out/webview/main.js', 'out/webview/pdfExportPage.esm.js', 'out/webview/settings.js']
   const chunksDir = path.resolve(process.cwd(), 'out/webview/chunks')
   try {
     for (const name of readdirSync(chunksDir)) {

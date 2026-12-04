@@ -81,12 +81,12 @@ function makeEntries() {
     // worker 约 1.23MB；均低于 3MB 单文件警告线）
     { size: 491520, name: 'extension/out/webview/pdfMain.js' },
     { size: 1287168, name: 'extension/out/webview/pdfWorker.js' },
-    // #621/#622 PDF 导出模态与导出页产物（拆包后 pdfexportpage.js 仅保留导出壳、
-    // pdfexportpage.css 仅保留导出增量样式，公共阅读与语法高亮在 chunks/ 共享）
+    // #621/#622 PDF 导出模态与导出页产物（拆包后 pdfexportpage.esm.js 仅保留导出壳、
+    // pdfexportpage.esm.css 仅保留导出增量样式，公共阅读与语法高亮在 chunks/ 共享）
     { size: 245805, name: 'extension/out/webview/pdfexport.js' },
     { size: 16333, name: 'extension/out/webview/pdfexport.css' },
-    { size: 9200, name: 'extension/out/webview/pdfexportpage.js' },
-    { size: 1200, name: 'extension/out/webview/pdfexportpage.css' },
+    { size: 9200, name: 'extension/out/webview/pdfexportpage.esm.js' },
+    { size: 1200, name: 'extension/out/webview/pdfexportpage.esm.css' },
     { size: 3898, name: 'extension/media/css-contract-probe.css' },
     // #145 契约 JSON 与英文覆盖按需数据（设置页按需读取 + 导出 JSON 同源）
     { size: 113123, name: 'extension/media/style-reference/style-reference.json' },

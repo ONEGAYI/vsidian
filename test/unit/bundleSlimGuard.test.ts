@@ -28,9 +28,11 @@ describe('包体瘦身防回归契约', () => {
     expect(settings).not.toContain('outline-search-hit')
   })
 
-  it('PDF 导出页样式 out/webview/pdfExportPage.css 仅保留导出增量样式（不重复打入 main.css / katex.min.css）', () => {
-    const size = statSync(path.join(root, 'out/webview/pdfExportPage.css')).size
+  it('PDF 导出页样式 out/webview/pdfExportPage.esm.css 仅保留导出增量样式，且不再残留旧 IIFE 入口名 pdfExportPage.js', () => {
+    const size = statSync(path.join(root, 'out/webview/pdfExportPage.esm.css')).size
     expect(size).toBeLessThan(16 * 1024)
+    expect(existsSync(path.join(root, 'out/webview/pdfExportPage.js'))).toBe(false)
+    expect(existsSync(path.join(root, 'out/webview/pdfExportPage.css'))).toBe(false)
   })
 
   it('共享 KaTeX 与主编辑器/PDF 导出页 ESM chunks 产物在场，Mermaid 不再重复打包 KaTeX 本体', () => {

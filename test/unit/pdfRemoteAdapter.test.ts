@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import { createPdfRemoteAdapter, type PdfRemoteAdapterDeps } from '../../src/host/pdfExport/pdfRemoteAdapter'
 import { PdfExportBrowserError } from '../../src/host/pdfExport/pdfExportJob'
-import { PDF_EXECUTOR_COMMANDS, PDF_EXECUTOR_PROTOCOL_VERSION, encodePdfRemoteError } from '../../src/shared/pdfRemote'
+import { PDF_EXECUTOR_COMMANDS, PDF_EXECUTOR_PROTOCOL_VERSION, encodePdfRemoteError, probeMainAssetsDir } from '../../src/shared/pdfRemote'
 import type { PdfRemotePingResult, PdfRemoteQueryTaskResult, PdfRemoteRenderPageRequest } from '../../src/shared/pdfRemote'
 import type { PdfExportPagePayload, PdfExportReadyState } from '../../src/shared/pdfExportPayload'
 
@@ -91,11 +91,44 @@ describe('resolveBrowser（ping 分态）', () => {
     expect(result).toEqual({ ok: false, reason: 'executor-missing' })
   })
 
-  it('协议版本不一致 → executor-missing（代差不冒充可用）', async () => {
+  it('协议版本不一致 → executor-missing（旧 v2 执行端与新 v3 主扩展在 ping 探测阶段拦截）', async () => {
     const h = makeHarness()
-    h.setHandler(PDF_EXECUTOR_COMMANDS.ping, () => ({ ...okPing({ ok: true, kind: 'chrome', executablePath: 'x' }), protocolVersion: 999 }))
+    h.setHandler(PDF_EXECUTOR_COMMANDS.ping, () => ({ ...okPing({ ok: true, kind: 'chrome', executablePath: 'x' }), protocolVersion: 2 }))
     const adapter = createPdfRemoteAdapter(h.deps)
+    expect(PDF_EXECUTOR_PROTOCOL_VERSION).toBe(3)
     expect(await adapter.resolveBrowser(undefined)).toEqual({ ok: false, reason: 'executor-missing' })
+  })
+
+  it('新旧资产交叉配对矩阵：同版通过，旧资产↔新执行端与新资产↔旧执行端均在探测阶段拦截', () => {
+    // 模拟 v1.15.0 旧版主包资产目录（IIFE pdfExportPage.js/css，无 katex.min.js / chunks）
+    const v115Files = new Set([
+      'main.css', 'pdfExportPage.js', 'pdfExportPage.css',
+      'pdfMain.js', 'pdfWorker.js', 'mermaid.js', 'pdfjs/cmaps',
+    ])
+    // 模拟新版主包资产目录（ESM pdfExportPage.esm.js/css + 共享 katex.min.js + chunks/）
+    const newFiles = new Set([
+      'main.css', 'katex.min.js', 'pdfExportPage.esm.js', 'pdfExportPage.esm.css',
+      'pdfMain.js', 'pdfWorker.js', 'mermaid.js', 'pdfjs/cmaps', 'chunks',
+    ])
+    const makeFs = (files: ReadonlySet<string>, chunkList: readonly string[]) => ({
+      exists: (rel: string) => files.has(rel),
+      listDir: (rel: string) => (rel === 'chunks' ? chunkList : []),
+    })
+    // 1. 新执行端 + 新资产（同版对照）→ 通过
+    expect(probeMainAssetsDir(makeFs(newFiles, ['chunk-ABCD1234.js']))).toEqual({ present: true, missing: [] })
+    // 2. 新执行端 + 旧资产（交叉错配：缺 ESM 入口、共享 KaTeX 与 chunks）→ 拒绝
+    const newExecOldAssets = probeMainAssetsDir(makeFs(v115Files, []))
+    expect(newExecOldAssets.present).toBe(false)
+    expect(newExecOldAssets.missing).toEqual(
+      expect.arrayContaining(['katex.min.js', 'pdfExportPage.esm.js', 'pdfExportPage.esm.css', 'chunks/*.js']),
+    )
+    // 3. 新执行端 + 缺 chunks/*.js 的残缺新目录 → 拒绝
+    const missingChunks = probeMainAssetsDir(makeFs(newFiles, []))
+    expect(missingChunks).toEqual({ present: false, missing: ['chunks/*.js'] })
+    // 4. 旧执行端（v1.15.0 探针清单）+ 新资产（交叉错配）→ 旧探针拒绝，不再误把 ESM 当经典脚本
+    const LEGACY_V115_MAIN_ASSETS = ['pdfExportPage.js', 'pdfExportPage.css', 'pdfMain.js', 'pdfWorker.js', 'mermaid.js', 'pdfjs/cmaps']
+    expect(LEGACY_V115_MAIN_ASSETS.filter((rel) => !v115Files.has(rel))).toEqual([])
+    expect(LEGACY_V115_MAIN_ASSETS.filter((rel) => !newFiles.has(rel))).toEqual(['pdfExportPage.js', 'pdfExportPage.css'])
   })
 
   it('主扩展本机资产缺失 → executor-missing', async () => {

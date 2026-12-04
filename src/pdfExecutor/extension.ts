@@ -29,7 +29,9 @@ import { RemoteResourceQueue } from './resourceQueue'
 import {
   PDF_EXECUTOR_COMMANDS,
   PDF_EXECUTOR_PROTOCOL_VERSION,
+  PDF_EXECUTOR_REQUIRED_MAIN_ASSETS,
   encodePdfRemoteError,
+  probeMainAssetsDir,
   type PdfRemoteFinalizePrintRequest,
   type PdfRemoteFinalizePrintResult,
   type PdfRemoteListDirectoryRequest,
@@ -57,16 +59,7 @@ function isFileExistsError(error: unknown): boolean {
 }
 
 /** 主扩展本机资产目录（out/webview）须在场的运行时产物（缺失 = 执行端不可用） */
-const MAIN_ASSET_FILES = [
-  'main.css',
-  'katex.min.js',
-  'pdfExportPage.js',
-  'pdfExportPage.css',
-  'pdfMain.js',
-  'pdfWorker.js',
-  'mermaid.js',
-  path.join('pdfjs', 'cmaps'),
-]
+const DEFAULT_MISSING_MAIN_ASSETS = [...PDF_EXECUTOR_REQUIRED_MAIN_ASSETS, 'chunks/*.js']
 
 /**
  * 定位本机安装的主扩展产物目录。**不能**用 `vscode.extensions.getExtension`
@@ -78,7 +71,7 @@ const MAIN_ASSET_FILES = [
 const mainAssetsProbe = (): { dir: string | undefined; missing: string[]; mainVersion: string | undefined } => {
   const self = vscode.extensions.getExtension('onegayi.vsidian-pdf-executor')
   if (self === undefined) {
-    return { dir: undefined, missing: [...MAIN_ASSET_FILES], mainVersion: undefined }
+    return { dir: undefined, missing: [...DEFAULT_MISSING_MAIN_ASSETS], mainVersion: undefined }
   }
   const extensionsDir = path.dirname(self.extensionPath)
   let candidates: string[] = []
@@ -88,20 +81,31 @@ const mainAssetsProbe = (): { dir: string | undefined; missing: string[]; mainVe
       .sort()
       .reverse()
   } catch {
-    return { dir: undefined, missing: [...MAIN_ASSET_FILES], mainVersion: undefined }
+    return { dir: undefined, missing: [...DEFAULT_MISSING_MAIN_ASSETS], mainVersion: undefined }
   }
+  let lastMissing: string[] = [...DEFAULT_MISSING_MAIN_ASSETS]
   for (const name of candidates) {
     const dir = path.join(extensionsDir, name, 'out', 'webview')
-    const missing = MAIN_ASSET_FILES.filter((rel) => !existsSync(path.join(dir, rel)))
-    if (missing.length === 0) {
+    const check = probeMainAssetsDir({
+      exists: (rel) => existsSync(path.join(dir, ...rel.split('/'))),
+      listDir: (rel) => {
+        try {
+          return readdirSync(path.join(dir, ...rel.split('/')))
+        } catch {
+          return []
+        }
+      },
+    })
+    if (check.present) {
       let mainVersion: string | undefined
       try {
         mainVersion = (JSON.parse(readFileSync(path.join(extensionsDir, name, 'package.json'), 'utf8')) as { version?: string }).version
       } catch { /* 诊断面缺席不阻塞 */ }
       return { dir, missing: [], mainVersion }
     }
+    lastMissing = check.missing
   }
-  return { dir: undefined, missing: [...MAIN_ASSET_FILES], mainVersion: undefined }
+  return { dir: undefined, missing: lastMissing, mainVersion: undefined }
 }
 
 /** 任务的浏览器会话 + 挂起资源队列（registry 数据面） */

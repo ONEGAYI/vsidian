@@ -223,7 +223,7 @@ export const en = {
   'pdfExport.fail.busy': 'An export is already running.',
   'pdfExport.fail.internal': 'Unexpected error during export.',
   'pdfExport.fail.executorMissing':
-    'Exporting PDFs in remote sessions requires the "Vsidian PDF Export Executor" extension installed and enabled locally. Install and enable it on your local machine, then retry.',
+    'Exporting PDFs in remote sessions requires matching versions of "Vsidian PDF Export Executor" and the local Vsidian extension installed and enabled locally. Install or update both to matching versions, then retry.',
   'pdfExport.fail.executorUnreachable':
     'Could not reach the local PDF export executor (the connection may have dropped or timed out). Check your connection and retry.',
   /** Cancel kinds */
