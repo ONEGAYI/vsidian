@@ -23,6 +23,104 @@ await build({ entryPoints: [path.join(root, 'src/shared/chromeContract.ts')],
   bundle: true, outfile: tableOut, format: 'esm', platform: 'node' })
 const { CHROME_CONTRACT_PROBES } = await import(pathToFileURL(tableOut).href)
 
+async function checkStartupStyles(browser) {
+  const entry = artifactPath(root, 'chrome-contract/editor-startup.js')
+  await build({ entryPoints: [path.join(root, 'src/webview/main.ts')], bundle: true,
+    outfile: entry, format: 'esm', target: 'chrome114',
+    loader: { '.svg': 'file', '.woff2': 'file', '.woff': 'file', '.ttf': 'file' } })
+  const assets = new Map([
+    ['/main.css', ['text/css', readFileSync(entry.replace(/\.js$/, '.css'))]],
+    ['/css-contract-probe.css', ['text/css', readFileSync(path.join(root, 'media/css-contract-probe.css'))]],
+    ['/main.js', ['text/javascript', readFileSync(entry)]],
+  ])
+  const html = `<!doctype html><html><head><meta charset="utf-8">
+    <style>body { color: rgb(204, 204, 204); --vscode-editorLineNumber-foreground: rgb(110, 118, 129); }</style>
+    <link href="/main.css" rel="preload" as="style" data-vsidian-startup-style>
+    <link href="/css-contract-probe.css" rel="preload" as="style" data-vsidian-startup-style></head>
+    <body><div id="app"></div><script type="module" src="/main.js"></script></body></html>`
+  const text = '# 样式启动\n\n| 列一 | 列二 |\n| --- | --- |\n| 乙\\|丙 | 数据 |\n'
+  const probePath = '/css-contract-probe.css'
+  const stylePaths = ['/main.css', probePath]
+  const readPaint = (page) => page.evaluate(() => {
+    const pipe = document.querySelector('.vsidian-table-pipe')
+    const row = document.querySelector('.vsidian-table-grid-row:not(.vsidian-table-header-line)')
+    const cell = row?.querySelectorAll('.vsidian-table-grid-cell')[1]
+    return {
+      pipeColor: getComputedStyle(pipe).textDecorationColor,
+      grid: row ? getComputedStyle(row).display : null,
+      cellVisible: !!cell?.getBoundingClientRect().height,
+      cellText: cell?.textContent.trim(),
+      styles: [...document.querySelectorAll('link[rel="stylesheet"]')].map(link => new URL(link.href).pathname),
+    }
+  })
+  for (const { firstFailures, probeRetry = 'ok' } of [
+    { firstFailures: [] },
+    { firstFailures: stylePaths },
+    { firstFailures: [probePath] },
+    { firstFailures: [probePath], probeRetry: 'error' },
+    { firstFailures: [probePath], probeRetry: 'held' },
+  ]) {
+    const page = await browser.newPage({ viewport: { width: 760, height: 620 } })
+    try {
+      const requests = new Map()
+      let releaseProbe
+      await page.route('https://startup.vsidian.test/**', async (route) => {
+        const { pathname } = new URL(route.request().url())
+        if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: html })
+        const count = (requests.get(pathname) ?? 0) + 1
+        requests.set(pathname, count)
+        if (count === 1 && firstFailures.includes(pathname)) return route.fulfill({ status: 404 })
+        const asset = assets.get(pathname)
+        if (pathname === probePath && count === 2) {
+          if (probeRetry === 'error') return route.fulfill({ status: 404 })
+          if (probeRetry === 'held') {
+            // 在正文就绪之前不返回。用例不靠长时间 sleep 制造网络竞态。
+            releaseProbe = () => route.fulfill({ contentType: asset[0], body: asset[1] })
+            return
+          }
+        }
+        return asset ? route.fulfill({ contentType: asset[0], body: asset[1] }) : route.fulfill({ status: 404 })
+      })
+      await page.addInitScript((docText) => {
+        window.acquireVsCodeApi = () => ({
+          getState: () => undefined,
+          setState: () => {},
+          postMessage(message) {
+            if (message.kind === 'ready') {
+              window.startupStylesAtReady = [...document.querySelectorAll('link[rel="stylesheet"]')]
+                .filter(link => link.sheet?.cssRules.length > 0).map(link => new URL(link.href).pathname)
+              window.postMessage({ kind: 'init', sessionId: 'startup', docUri: 'file:///startup.md', version: 1, text: docText }, '*')
+            }
+          },
+        })
+      }, text)
+      await page.goto('https://startup.vsidian.test/', { waitUntil: 'commit' })
+      await page.locator('.vsidian-table-pipe').first().waitFor({ state: 'attached', timeout: 4000 })
+      const paint = await readPaint(page)
+      const expectedStyles = probeRetry === 'ok' ? stylePaths : ['/main.css']
+      const expectedColor = probeRetry === 'ok' ? 'rgb(19, 20, 21)' : 'rgb(110, 118, 129)'
+      assert.equal(paint.pipeColor, expectedColor, `首个表格绘制色；首读失败 ${JSON.stringify(firstFailures)}，探针重试 ${probeRetry}`)
+      assert.deepEqual(await page.evaluate(() => window.startupStylesAtReady), expectedStyles, '报告正文就绪时的有效样式与层叠顺序')
+      assert.deepEqual(paint.styles, expectedStyles, '未装载的样式表不得留在页面上')
+      assert.equal(paint.grid, 'grid', '启动样式必须让 Live 表格画成网格')
+      assert(paint.cellVisible, 'Live 网格中的表格单元格必须可见')
+      assert.equal(paint.cellText, '数据', '样式失败时正文仍须完成初始化')
+      for (const stylesheet of stylePaths) {
+        assert.equal(requests.get(stylesheet), firstFailures.includes(stylesheet) ? 2 : 1,
+          `${stylesheet} 只在首次装载失败时重取一次`)
+      }
+      if (probeRetry === 'held') {
+        assert(releaseProbe, '必须已发起探针重试才进入超时降级')
+        await releaseProbe()
+        await page.waitForLoadState('load', { timeout: 5000 })
+        assert.deepEqual(await readPaint(page), paint, '迟到的样式响应不得改变已显示的正文')
+      }
+    } finally {
+      await page.close()
+    }
+  }
+}
+
 const browser = await chromium.launch({ headless: true,
   channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
 try {
@@ -170,7 +268,8 @@ try {
   const popupIdle = await page.evaluate(() => window.chromeProbe()?.chromePopup ?? null)
   assert.equal(popupIdle, null, '未打开图表弹窗时 chromePopup 应为 null（无浮层 DOM）')
 
-  console.log('chromeContract: 全部断言通过（双视图 × 明暗主题 × 重挂载 + 片段可见色）')
+  await checkStartupStyles(browser)
+  console.log('chromeContract: 全部断言通过（双视图 × 明暗主题 × 重挂载 + 片段可见色 + 启动样式）')
 } finally {
   await browser.close()
 }
