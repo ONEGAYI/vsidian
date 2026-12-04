@@ -30,7 +30,7 @@ import { markNativeMarkdownBlock, populateReadingBlockContent } from './readingV
 import { refreshNativeMarkdownPanes, VirtualReadingView, type NativeMarkdownPane } from './readingVirtualView'
 import { buildGraphicChrome, isGraphicChromeTarget } from './graphicBlockChrome'
 import { DocumentStyleBinding, type DocStyleResourcePort } from './docStyleLoader'
-import { disposeHtmlResourcesOf, prepareHtmlResources } from './htmlResourceMount'
+import { disposeHtmlResourcesOf, htmlLinkNavigationHref, prepareHtmlResources } from './htmlResourceMount'
 import { linkClickIsClean, liveImagesOfView } from './liveLinks'
 import {
   htmlFragmentIsInvisible,
@@ -671,7 +671,7 @@ export function prepareHtmlWidgetContent(
     const embed = target.closest(`[${NATIVE_EMBED_SCOPE_ATTR}]`)
     if (embed && content.contains(embed)) return
     event.preventDefault() // 不意外跳转（任何情形都不让 webview 原生导航接管）
-    const href = anchor.getAttribute('href')
+    const href = htmlLinkNavigationHref(anchor)
     // Alt+单击是编辑器手势（添加光标），不作链接激活
     if (opts.activateLink && href !== null && !event.altKey && htmlLinkClickIsClean(press, event)) {
       opts.activateLink(href)

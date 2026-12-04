@@ -20,6 +20,7 @@ import {
   isHtmlGuardLinkTarget,
   liveHtml,
   liveHtmlDecorations,
+  liveHtmlDocScope,
   liveHtmlSpansField,
   liveHtmlWidgetDeco,
   prepareHtmlWidgetContent,
@@ -677,6 +678,27 @@ describe('#742 渲染区点击保护：判定矩阵', () => {
     expect(down(10)).toBe(true)
     expect(click(12, { altKey: true })).toBe(true)
     expect(activated, 'Alt+单击是编辑器手势，不激活').toHaveLength(2)
+  })
+
+  it('#742 卡内页内链接把原锚点交给宿主，DOM 仍保留文档作用域', () => {
+    const view = new EditorView({ extensions: [liveHtmlDocScope('ref:test')] })
+    const content = document.createElement('div')
+    content.innerHTML = '<p id="heading"><a href="#heading">本篇</a><a href="./other.md#heading">邻篇</a></p>'
+    const activated: string[] = []
+    try {
+      prepareHtmlWidgetContent(content, view, { protected: true, activateLink: href => activated.push(href) })
+      const [sameDoc, relative] = [...content.querySelectorAll('a')]
+      const scopedId = content.querySelector('p')!.id
+      expect(scopedId).toMatch(/^vsref_.+--heading$/)
+      expect(sameDoc!.getAttribute('href')).toBe(`#${scopedId}`)
+      for (const link of [sameDoc!, relative!]) {
+        link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 10 }))
+        link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: 10 }))
+      }
+      expect(activated).toEqual(['#heading', './other.md#heading'])
+    } finally {
+      view.destroy()
+    }
   })
 
   it('#742 受保护渲染区内的链接与图片不可拖拽：按下拖动只走文字选区（原生拖拽会把地址落进正文）', () => {

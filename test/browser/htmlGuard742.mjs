@@ -716,7 +716,9 @@ try {
     '', '![[目标B]]', '', '尾段正文。'].join('\n')
   const N_EMBED_TAIL = '目标B 结尾。'
   const N_EMBED = ['目标B 开头。', '', '<div id="n-embed-block">',
-    '  <p id="n-embed-text">卡内<b>加粗</b>渲染文字</p>', '</div>', '', N_EMBED_TAIL].join('\n')
+    '  <p id="n-embed-text">卡内<b>加粗</b>渲染文字</p>',
+    '  <a id="n-embed-link" href="#card-heading">跳到卡内标题</a>',
+    '</div>', '', '## card-heading', '', N_EMBED_TAIL].join('\n')
   await page.evaluate(([a, b]) => window.initGuardEmbedDoc(a, b), [N_OUTER, N_EMBED])
   await page.evaluate(() => window.setGuardCursor(0))
   await settle(1500)
@@ -807,6 +809,13 @@ try {
   assert.equal(await menuItem('copy').isEnabled(), false, '外层菜单不认卡内渲染选区')
   assert.equal(await menuItem('cut').isEnabled(), false, '外层菜单不允许剪切卡内选区')
   await page.keyboard.press('Escape')
+  const cardLink = cardHost.locator('[id$="--n-embed-link"]')
+  assert.match(await cardLink.getAttribute('href'), /^#vsref_[^#]+--card-heading$/, 'DOM 锚点仍按 B 文档隔离')
+  await cardLink.click()
+  const cardActivation = await page.evaluate(() => window.sentGuard()
+    .find((m) => m.kind === 'refEdit.message' && m.message.kind === 'link.activate'))
+  assert.ok(cardActivation?.fsPath.endsWith('目标B.md'), '页内跳转经 B 笔记的端口发送')
+  assert.equal(cardActivation.message.href, '#card-heading', '宿主收到 B 源文中的锚点，不含 DOM 前缀')
   assert.equal(await cardBlocks.count(), 1, '卡内块全程不显形')
   passed++
   console.log('[HTML 守卫][PASS] N 卡内 Live 的 HTML 块独立受保护：首按交焦、Shift+点击不扩选、右键复制/粘贴与还焦同口径，外层菜单不消费卡内选区')
