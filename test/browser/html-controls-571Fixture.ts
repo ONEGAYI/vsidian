@@ -131,11 +131,13 @@ Object.assign(window, {
     }))
   },
   /** 抓媒体元素原引用（脱离查询树的转世元素仍可观测——释放断言用） */
-  keepT6MediaRefs(): number {
+  /** selector 缺省抓全部媒体；Live 段块级 widget 退场断言只抓块级宿主内的媒体
+   *  （行内片段的媒体随行内 widget，不随块级显形退场） */
+  keepT6MediaRefs(selector: string = 'video, audio'): number {
     const scope = document.querySelector('.vsidian-view-reading')?.getClientRects().length
       ? (document.querySelector('.vsidian-view-reading') as ParentNode)
       : (document.querySelector('.cm-content') as ParentNode)
-    const els = scope ? Array.from(scope.querySelectorAll<HTMLMediaElement>('video, audio')) : []
+    const els = scope ? Array.from(scope.querySelectorAll<HTMLMediaElement>(selector)) : []
     ;(window as unknown as { __t6MediaRefs: HTMLMediaElement[] }).__t6MediaRefs = els
     return els.length
   },

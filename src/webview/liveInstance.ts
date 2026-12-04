@@ -52,6 +52,8 @@ import {
   SYMBOL_TAB_ESCAPE_KEY,
   TABLE_BLOCK_RENDER_DEFAULT,
   TABLE_BLOCK_RENDER_KEY,
+  HTML_FADED_SOURCE_DEFAULT,
+  HTML_FADED_SOURCE_KEY,
   type SettingsPayload,
 } from '../shared/settings'
 import { liveDecorationsField, livePreviewDecorations, tableCompositionSettled, tableContainerRenderFacet } from './liveDecorations'
@@ -70,7 +72,8 @@ import {
 } from './headingFold'
 import { calloutFoldExtension, clampSelectionOutOfCalloutFolds } from './calloutFold'
 import { liveEmbed } from './liveEmbed'
-import { liveHtml } from './liveHtml'
+import { liveHtml, liveHtmlLinkActivate } from './liveHtml'
+import { liveHtmlFadedSource } from './htmlFadedSource'
 import { liveInlineHtml } from './liveInlineHtml'
 import { liveBlockId } from './liveBlockId'
 import { anchorFlash } from './anchorFlash'
@@ -560,6 +563,9 @@ export class LiveEditorInstance {
   private readonly lineNumbersCompartment = new Compartment()
   private tableBlockRenderOn = TABLE_BLOCK_RENDER_DEFAULT
   private readonly tableRenderCompartment = new Compartment()
+  /** #743 源码淡显开关（editor.htmlFadedSource；隐身 HTML 片段原位显示淡色只读源码） */
+  private htmlFadedSourceOn = HTML_FADED_SOURCE_DEFAULT
+  private readonly htmlFadedSourceCompartment = new Compartment()
   private codeCardConfig: CodeCardConfig = {
     card: CODEBLOCK_CARD_DEFAULT,
     lineNumbers: true,
@@ -1472,9 +1478,23 @@ export class LiveEditorInstance {
     this.wikilinkSuggest?.close()
   }
 
+  /** 链接激活意图上报（#10：执行归宿主）——正文链接（createLinkInteractions）
+   *  与受保护 HTML 渲染区内的链接（#742）同一出口 */
+  private sendLinkActivate(href: string, srcStart: number, srcEnd: number): void {
+    if (!this.sessionId) return
+    this.deps.send({
+      kind: 'link.activate',
+      sessionId: this.sessionId,
+      docUri: this.docUri,
+      href,
+      srcStart,
+      srcEnd,
+    })
+  }
+
   // ---- 设置热重配（Live 扩展组；快照由根在 settings 消息到达时传入）----
 
-  /** 应用 Live 侧设置（行号/表格网格/代码卡片/符号三组/多光标）：
+  /** 应用 Live 侧设置（行号/表格网格/代码卡片/符号三组/多光标/HTML 源码淡显）：
    *  缺键回定义默认（向后兼容）；非布尔形态忽略（协议是宽标量容器，
    *  类型语义校验归宿主，webview 侧防御）。经 Compartment.reconfigure
    *  增删扩展组，EditorView 不重建 */
@@ -1487,6 +1507,7 @@ export class LiveEditorInstance {
     this.applySymbolSelectionWrapSetting()
     this.applyMulticursorSetting()
     this.applyTabEscapeSetting()
+    this.applyHtmlFadedSourceSetting()
   }
 
   /** 宿主明暗热跟随（body class 判定在根；等值跳过——初始值取装配时刻） */
@@ -1587,6 +1608,18 @@ export class LiveEditorInstance {
     this.multicursorOn = on
     this.view?.dispatch({
       effects: this.multicursorCompartment.reconfigure(on ? multicursorExtensions : []),
+    })
+  }
+
+  private applyHtmlFadedSourceSetting(): void {
+    const raw = this.settings?.[HTML_FADED_SOURCE_KEY]
+    const on = typeof raw === 'boolean' ? raw : HTML_FADED_SOURCE_DEFAULT
+    if (on === this.htmlFadedSourceOn) {
+      return
+    }
+    this.htmlFadedSourceOn = on
+    this.view?.dispatch({
+      effects: this.htmlFadedSourceCompartment.reconfigure(liveHtmlFadedSource(on)),
     })
   }
 
@@ -2863,6 +2896,8 @@ export class LiveEditorInstance {
       // #296 三轮「块内表格渲染」：容器内表格网格化开关（默认开，设置
       // 快照/变更到达后热重配；liveDecorationsField 检测 facet 变化全量重建）
       this.tableRenderCompartment.of(tableContainerRenderFacet.of(this.tableBlockRenderOn)),
+      // #743 源码淡显开关（块级与行内 HTML 装饰共用同一 facet；设置热重配）
+      this.htmlFadedSourceCompartment.of(liveHtmlFadedSource(this.htmlFadedSourceOn)),
       // 标题实时预览装饰（#5 切片）：直接装饰（StateField）+ 间接装饰
       // （ViewPlugin 按 visibleRanges），见 liveDecorations.ts 头注释
       livePreviewDecorations,
@@ -2871,18 +2906,7 @@ export class LiveEditorInstance {
       // #10 链接/图片：视口间接装饰（链接 span、图片 widget）+ Ctrl/Cmd
       // 单击跳转意图上报（执行归宿主）；#11 双链同通道（原始 target 上报）
       createLinkInteractions({
-        postActivate: (href, srcStart, srcEnd) => {
-          if (this.sessionId) {
-            this.deps.send({
-              kind: 'link.activate',
-              sessionId: this.sessionId,
-              docUri: this.docUri,
-              href,
-              srcStart,
-              srcEnd,
-            })
-          }
-        },
+        postActivate: (href, srcStart, srcEnd) => this.sendLinkActivate(href, srcStart, srcEnd),
         postActivateWikilink: (target, srcStart, srcEnd) => {
           if (this.sessionId) {
             this.deps.send({
@@ -2925,12 +2949,16 @@ export class LiveEditorInstance {
       liveEmbed,
       // #567（T02）块级原生 HTML：块表（Lezer HTMLBlock 派生）+ 片段替换
       // 装饰（未触及 = 精确区间 inline replace 渲染净化 HTML；触及 =
-      // 源码显形，selectionTouchesRange 语义）+ 无修饰左键点击转完整
-      // 源码选区（普通点击进入源码）。纯 <style> 块恒源码常显不占位
+      // 源码显形，selectionTouchesRange 语义）。纯 <style> 块恒源码常显不占位
       // （Q6A）；净化经 htmlSanitize（与 Reading 同一规则）。主文/嵌入
       // 实例统一装配（B 的 html 块同渲染）；docScope 标记由视图装配层
-      // 注入（T04 隔离基座）
+      // 注入（T04 隔离基座）。#742：块级渲染内容受点击保护（点击不落选区、
+      // 承载原生交互；进入源码经编辑按钮或键盘移入），其内链接的干净单击经
+      // 下方激活通道上报
       liveHtml,
+      // #742 受保护渲染区内的链接点击：与正文链接同一出口（link.activate——
+      // 执行归宿主，内部文档与外链由宿主分流）
+      liveHtmlLinkActivate((href, srcStart, srcEnd) => this.sendLinkActivate(href, srcStart, srcEnd)),
       // #568（T03）行内原生 HTML 混排：片段表（Lezer HTMLTag 树派生 +
       // shared/htmlInline 配对）+ 行内片段替换装饰（未触及 = 行内
       // inline replace 渲染净化 HTML——前后正文同行流不断行；触及 =

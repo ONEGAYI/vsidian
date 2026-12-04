@@ -1,8 +1,8 @@
 // #571（T06）表单 details 与音视频双模式行为的原生浏览器回归（真实
 // Chromium + 生产控制器 + 合成真实 WAV）：Reading 承载原生交互（表单
 // 真实输入/选择/勾选、details 真实展开、媒体真实播放——readyState/
-// currentTime 推进），提交不导航、零写回；Live 控件/媒体命中区普通点击 =
-// 完整源码选区（不因控件例外）；释放与模式切换后无持续播放。
+// currentTime 推进），提交不导航、零写回；Live 渲染区受点击保护（#742）——
+// 控件与媒体点击为原生交互、不显形，进入源码经编辑按钮；释放与模式切换后无持续播放。
 // 选择器纪律：双容器常驻并存（另一侧 display:none），同 id 在两侧各有一
 // 份——一切 DOM 断言按活跃容器作用域查询（.vsidian-view-reading /
 // .vsidian-live-html），不用 document 级 id 查询。
@@ -218,63 +218,102 @@ try {
   passed++
   console.log('[T06 控件][PASS] G 模式切换双向暂停（隐藏面媒体即停）')
 
-  // ============ Live 模式：控件命中区点击 = 源码显形全选 ============
+  // ============ Live 模式（#742 改判）：渲染区受点击保护——控件原生交互、点击不显形 ============
   await page.evaluate(() => window.setT6Mode('live'))
   await settle(600)
-  const selBeforeLive = await editCount()
+  const editsBeforeLive = await editCount()
+  // 贴近真实使用：先把焦点与光标放进正文（尾段），再操作渲染区
+  await page.locator('.cm-line').filter({ hasText: '尾段。' }).click()
+  await settle(150)
+  const liveSel = () => page.evaluate(() => {
+    const { from, to, empty } = window.readT6Source()
+    return { from, to, empty }
+  })
+  const liveRendered = () => page.locator('.vsidian-live-html').count()
+  /** 渲染区可能被前面的正文点击滚出视口：页面级坐标点击前先滚入 */
+  const boxInView = async (locator) => {
+    await locator.scrollIntoViewIfNeeded()
+    return locator.boundingBox()
+  }
+  const selBeforeClick = await liveSel()
+  assert.equal(await liveRendered(), 1, 'Live 块级 widget 在场')
 
-  // ---- H：点击 Live widget 内 select 控件 → 完整源码选区（不先触发控件）----
-  const liveSelect = await page.locator('.vsidian-live-html #t6-sel').first().boundingBox()
+  // ---- H：点击 Live widget 内 select 控件 → 原生聚焦（不显形、选区不变）----
+  const liveSelect = await boxInView(page.locator('.vsidian-live-html #t6-sel').first())
   assert.ok(liveSelect, 'Live widget 内 select 在场')
   await page.mouse.click(liveSelect.x + liveSelect.width / 2, liveSelect.y + liveSelect.height / 2)
   await settle(200)
-  const selText = await page.evaluate(() => document.getSelection()?.toString() ?? '')
-  assert.ok(selText.includes('t6-details') && selText.includes('t6-video'),
-    `点击控件命中区选中完整源码（实际 ${JSON.stringify(selText.slice(0, 90))}）`)
-  assert.equal(await page.evaluate(() => document.activeElement?.id ?? ''), '',
-    'select 未获得焦点（不先触发控件——源码显形优先）')
-  assert.equal((await page.locator('.vsidian-live-html').count()), 0,
-    'widget 已撤下（源码显形）')
+  assert.equal(await page.evaluate(() => document.activeElement?.id ?? ''), 't6-sel',
+    '点击聚焦 select（原生控件交互——受点击保护）')
+  assert.deepEqual(await liveSel(), selBeforeClick, '编辑器选区不变')
+  assert.equal(await liveRendered(), 1, 'widget 仍在场（不显形）')
   passed++
-  console.log('[T06 控件][PASS] H Live 点击 select 控件 = 完整源码选区（无控件例外）')
+  console.log('[T06 控件][PASS] H Live 点击 select 控件 = 原生聚焦（不显形）')
 
-  // ---- I：点击 Live widget 内 details summary → 同一规则（无 details 例外）----
-  // 选区 [from,to] 非空：首按 ArrowRight 塌缩到 to（端点仍触及——含边界），
-  // 次按离开区间 → widget 恢复
-  await page.keyboard.press('ArrowRight')
-  await page.keyboard.press('ArrowRight')
-  await settle(400)
-  const liveSummary = await page.locator('.vsidian-live-html #t6-details summary').first().boundingBox()
-  assert.ok(liveSummary, 'widget 恢复（光标移开），summary 在场')
+  // ---- I：点击 Live widget 内 details summary → 原生展开；输入框真实键入、checkbox 勾选 ----
+  const liveSummary = await boxInView(page.locator('.vsidian-live-html #t6-details summary').first())
+  assert.ok(liveSummary, 'summary 在场')
   await page.mouse.click(liveSummary.x + liveSummary.width / 2, liveSummary.y + liveSummary.height / 2)
   await settle(200)
-  const selText2 = await page.evaluate(() => document.getSelection()?.toString() ?? '')
-  assert.ok(selText2.includes('t6-details'), '点击 summary 同样选中完整源码（details 无例外）')
-  assert.equal(await page.locator('.vsidian-live-html #t6-details').count(), 0,
-    'widget 已撤下（details 元素随显形退场——不残留可点控件）')
+  assert.equal(await page.evaluate(() => document.querySelector('.vsidian-live-html #t6-details')?.open ?? null), true,
+    '点击 summary 原生展开')
+  assert.equal(await page.locator('.vsidian-live-html #t6-details').count(), 1, 'details 元素仍在场（不显形）')
+  assert.deepEqual(await liveSel(), selBeforeClick, '编辑器选区不变')
+  const liveInput = await boxInView(page.locator('.vsidian-live-html #t6-text').first())
+  await page.mouse.click(liveInput.x + liveInput.width / 2, liveInput.y + liveInput.height / 2)
+  await page.keyboard.press('End')
+  await page.keyboard.type('编辑')
+  await settle(150)
+  const liveTyped = await page.evaluate(() => document.querySelector('.vsidian-live-html #t6-text')?.value ?? '')
+  assert.ok(liveTyped.includes('编辑'), `Live 输入框真实键入（实际 ${liveTyped}）`)
+  const liveCheck = await boxInView(page.locator('.vsidian-live-html #t6-check').first())
+  await page.mouse.click(liveCheck.x + liveCheck.width / 2, liveCheck.y + liveCheck.height / 2)
+  await settle(150)
+  assert.equal(await page.evaluate(() => document.querySelector('.vsidian-live-html #t6-check')?.checked), true,
+    'Live checkbox 真实勾选')
+  assert.equal(await liveRendered(), 1, '控件交互全程 widget 在场')
   passed++
-  console.log('[T06 控件][PASS] I Live 点击 details summary = 完整源码选区（无例外）')
+  console.log('[T06 控件][PASS] I Live details 展开、输入框键入、勾选均为原生交互（不显形）')
 
-  // ---- J：点击 Live widget 内 video 命中区 → 显形 + 媒体释放 + 零写回 + 不导航 ----
-  await page.keyboard.press('ArrowRight') // 塌缩到 to
-  await page.keyboard.press('ArrowRight') // 离开区间 → widget 恢复
-  await settle(400)
-  const videoRefCount = await page.evaluate(() => window.keepT6MediaRefs())
+  // ---- J：点击 Live widget 内 video → 原生命中区不显形；零写回 + 不导航；显形后才释放 ----
+  const videoRefCount = await page.evaluate(() => window.keepT6MediaRefs('.vsidian-live-html video, .vsidian-live-html audio'))
   assert.ok(videoRefCount >= 1, 'Live 媒体引用已抓取')
-  const liveVideo = await page.locator('.vsidian-live-html #t6-video').first().boundingBox()
-  assert.ok(liveVideo, 'widget 恢复，video 命中区在场')
+  const liveVideo = await boxInView(page.locator('.vsidian-live-html #t6-video').first())
+  assert.ok(liveVideo, 'video 命中区在场')
+  const liveVideoPaused = () => page.evaluate(() => {
+    const el = document.querySelector('.vsidian-live-html #t6-video')
+    return el ? el.paused : null
+  })
   await page.mouse.click(liveVideo.x + liveVideo.width / 2, Math.min(liveVideo.y + liveVideo.height - 8, liveVideo.y + 30))
+  // 媒体控件的原生键盘交互：视频获得焦点后空格切换播放/暂停——渲染区内的媒体可被
+  // 用户触发（自动播放见 G 组）。headless 下合成鼠标点击不触发视频画面的切换
+  // （Chromium 媒体控件对真实手势的依赖，探针实证），鼠标路径列入人工验证
+  await page.locator('.vsidian-live-html #t6-video').first().focus()
+  const pausedBefore = await liveVideoPaused()
+  assert.notEqual(pausedBefore, null, 'Live video 元素在场')
+  await page.keyboard.press('Space')
+  await page.waitForFunction((before) => {
+    const el = document.querySelector('.vsidian-live-html #t6-video')
+    return el ? el.paused !== before : false
+  }, pausedBefore, { timeout: 3000 }).catch(() => {})
+  assert.notEqual(await liveVideoPaused(), pausedBefore, '焦点在视频上时空格原生切换播放/暂停（媒体播放交互归渲染区）')
+  assert.equal(await liveRendered(), 1, '点击媒体命中区不显形')
+  assert.equal(await page.evaluate(() => window.readT6MediaRefs().filter((m) => m.connected).length), videoRefCount,
+    'widget 未退场，媒体未释放')
+  assert.equal(navigated, 0, '全程零导航')
+  assert.equal(await editCount(), editsBeforeLive, 'Live 控件交互零写回')
+  // 进入源码（编辑按钮）→ widget 退场 → 媒体释放
+  await page.locator('.vsidian-live-html .vsidian-graphic-chrome-edit').first().click()
   await settle(200)
   const selText3 = await page.evaluate(() => document.getSelection()?.toString() ?? '')
-  assert.ok(selText3.includes('t6-video'), '点击媒体命中区选中完整源码（含媒体命中区——规格红线）')
+  assert.ok(selText3.includes('t6-video'), '编辑按钮选中完整源码（含媒体行）')
+  assert.equal(await liveRendered(), 0, '显形后 widget 撤下')
   const liveRefs = await page.evaluate(() => window.readT6MediaRefs())
-  const blockWidgetVideo = liveRefs.find((m) => !m.connected)
-  assert.ok(blockWidgetVideo !== undefined && blockWidgetVideo.paused && blockWidgetVideo.src === null,
+  assert.ok(liveRefs.length > 0 && liveRefs.every((m) => !m.connected && m.paused && m.src === null),
     `widget 退场媒体已释放（paused + 断流；实际 ${JSON.stringify(liveRefs)}）`)
-  assert.equal(navigated, 0, '全程零导航')
-  assert.equal(await editCount(), selBeforeLive, 'Live 点击交互零写回')
+  assert.equal(await editCount(), editsBeforeLive, '进入源码零写回')
   passed++
-  console.log('[T06 控件][PASS] J Live 媒体命中区点击 = 显形 + 释放 + 零写回')
+  console.log('[T06 控件][PASS] J Live 媒体命中区点击不显形、聚焦后空格原生切换播放；显形后释放 + 零写回')
 
   // ---- K：跨空行的列表、围栏和 authored CSS 与原生折叠一同呈现 ----
   await page.evaluate((text) => {
@@ -310,16 +349,20 @@ try {
   const liveMixedSummary = page.locator('.vsidian-live-html #t6-mixed > summary')
   await liveMixedSummary.waitFor({ state: 'visible' })
   assert.equal(await page.locator('.vsidian-live-html #t6-mixed ol strong').count(), 0)
-  await liveMixedSummary.evaluate((el) => { el.parentElement.open = true })
+  // #742：点击 summary 原生展开（受点击保护，不再显形）
+  await liveMixedSummary.click()
   assert.equal(await page.locator('.vsidian-live-html #t6-mixed ol strong').textContent({ timeout: 4000 }), '离线包')
   const itemGap = await page.locator('.vsidian-live-html #t6-mixed ol > li').evaluateAll(([first, second]) =>
     second.getBoundingClientRect().top - first.getBoundingClientRect().bottom)
   assert.ok(Math.abs(itemGap) < 6, `HTML 内部的序列化换行不应画成空行，实测间隔 ${itemGap}px`)
   await liveMixedSummary.click()
-  assert.equal(await page.evaluate(() => document.getSelection()?.toString()), MIXED_DETAILS, 'Live 点击显形整对标签及正文，不包含后文')
-  assert.equal(await editCount(), selBeforeLive, '折叠和进入源码均不改写文档')
+  await page.locator('.vsidian-live-html #t6-mixed ol strong').waitFor({ state: 'detached', timeout: 4000 })
+  // 进入源码：编辑按钮显形整对标签及正文，不包含后文
+  await page.locator('.vsidian-live-html .vsidian-graphic-chrome-edit').first().click()
+  assert.equal(await page.evaluate(() => document.getSelection()?.toString()), MIXED_DETAILS, '编辑按钮显形整对标签及正文，不包含后文')
+  assert.equal(await editCount(), editsBeforeLive, '折叠和进入源码均不改写文档')
   passed++
-  console.log('[T06 控件][PASS] K 跨空行 details 的展开/收起、样式与精确显形')
+  console.log('[T06 控件][PASS] K 跨空行 details 的原生展开/收起、样式与编辑按钮精确显形')
 
   // ---- L：比较同级 Markdown 标题，而不是把不同类型的文字强制拉平 ----
   const typographyDoc = [

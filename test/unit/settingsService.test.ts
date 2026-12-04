@@ -129,6 +129,8 @@ describe('快照读取', () => {
       'editor.readingBreaks': false,
       'editor.readingTableLayout': 'wrap',
       'editor.readingTableStickyHeader': true,
+      // #743 HTML 源码淡显（默认关 = 隐身片段整行不可见的现状）
+      'editor.htmlFadedSource': false,
     })
   })
 
@@ -166,6 +168,16 @@ describe('补丁保存（apply）', () => {
     expect(reopened.getSnapshot()[key]).toBe(false)
     expect((await reopened.apply({ [key]: true })).ok).toBe(true)
     expect(new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS).getSnapshot()[key]).toBe(true)
+  })
+
+  it('#743 持久化 HTML 源码淡显开关，重建服务后回读保存值', async () => {
+    const key = 'editor.htmlFadedSource'
+    const storage = makeStorage()
+    expect(new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS).getSnapshot()[key], '默认关闭').toBe(false)
+    expect((await new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS).apply({ [key]: true })).ok).toBe(true)
+    expect(new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS).getSnapshot()[key], '重建服务回读保存值').toBe(true)
+    expect((await new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS).apply({ [key]: false })).ok).toBe(true)
+    expect(new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS).getSnapshot()[key]).toBe(false)
   })
 
   it('#535 后旧 Mermaid 主题键定义已删除：未知键被拒（任意值），新主题键走受限自由文本', async () => {

@@ -3,7 +3,7 @@
     "schemaVersion": 1,
     "vsidianVersion": "1.14.0",
     "generatedAt": "2026-12-03",
-    "entryCount": 234,
+    "entryCount": 235,
     "source": "src/shared/styleContract.ts",
     "generator": "scripts/genStyleGuide.mjs",
     "determinism": "generatedAt 取当前版本在 CHANGELOG.md 的发布日期（无段落时取最新已发布版本日期），同源再生成字节一致。",
@@ -132,7 +132,7 @@
       "title": "阅读块级结构",
       "titleKey": "styleRef.category.readingStructure",
       "order": 7,
-      "count": 17
+      "count": 18
     },
     {
       "id": "link-image-wikilink",
@@ -4167,13 +4167,13 @@
       "domain": "content",
       "category": "reading-structure",
       "kind": "container",
-      "target": ".vsidian-live-html（Live HTML 块宿主 widget；.vsidian-live-html-content 为净化内容根；.vsidian-live-html-frame 与 .vsidian-live-html-frame-shield 为 #572 iframe 命中接管结构——行内宿主 .vsidian-live-inline-html 同款复用）",
-      "purpose": "Live 视图的块级原生 HTML 片段替换宿主（#567/T02）：Lezer HTMLBlock 派生的顶层 html 块在光标/选区未触及源码区间时以**精确区间 [from, to] inline replace widget** 呈现净化后的原生语义 DOM（合并单元格表格等）；触及（selectionTouchesRange 语义：折叠光标含两端、非空选区严格相交、任一选区命中；查找/锚点命中同列）时撤下 widget 源码显形可编辑，完全离开恢复渲染——显隐只作用于视觉呈现，零写回零独立撤销项（宿主吞事件反向于嵌入卡片：ignoreEvent=false，点击落父编辑器选区管线）。悬停显示边框（focusBorder outline）与右上角编辑按钮（复用 graphic-chrome 按钮族 DOM/CSS，仅 edit 钮）；普通点击渲染内容或按钮 = 选中该片段完整源码；键盘进入保留原落点（inline replace 是垂直导航可进入该行的前提——块级 replace 会被 CM6 跳过整行）。纯 <style> 块恒源码常显不占位（Q6A）。#572（T07）起 iframe 经净化白名单放行（sandbox 系统强制：https 远端帧仅 allow-scripts、其余形态零 token），Live widget 内以透明 shield 盖帧兑现「单击 iframe 可视区域 → 选中完整源码」——沙箱/跨域子文档是独立 document，帧内指针事件不冒泡到父文档，外层命中机制是结构载体而非事件自监听；Reading 侧不接管（U13 原生交互归阅读态）。内容根携带 data-vsidian-doc-scope 文档身份标记（隔离基座，源文 data-vsidian-* 被净化剥离不可伪造）；净化后为空的片段回退转义源码（.vsidian-html-source-fallback，与 reading-html-block 的降级态同类名）。",
+      "target": ".vsidian-live-html（Live HTML 块宿主 widget；.vsidian-live-html-content 为净化内容根；.vsidian-live-html-frame 为 #572 iframe 定位包裹层（两种宿主形态都装配——已公开的样式入口），.vsidian-live-html-frame-shield 为 iframe 命中压顶层——#742 起只在行内宿主 .vsidian-live-inline-html 内装配，块级宿主不再装）",
+      "purpose": "Live 视图的块级原生 HTML 片段替换宿主（#567/T02）：Lezer HTMLBlock 派生的顶层 html 块在光标/选区未触及源码区间时以**精确区间 [from, to] inline replace widget** 呈现净化后的原生语义 DOM（合并单元格表格等）；触及（selectionTouchesRange 语义：折叠光标含两端、非空选区严格相交、任一选区命中；查找/锚点命中同列）时撤下 widget 源码显形可编辑，完全离开恢复渲染——显隐只作用于视觉呈现，零写回零独立撤销项。#742（2026-12-03）起渲染区受**点击保护**（配对容器及其中的 Markdown 子块同）：渲染内容 ignoreEvent=true（宿主内的嵌入卡片内部不进外层管线——卡片自持交互，宿主守卫不介入，卡内 Live 自己渲染的 HTML 块由那个 Live 实例自行保护；编辑按钮组 ignoreEvent=false 交给编辑器管线），点击、双击、内部拖选与带修饰键点击都不显形也不动正文选区，渲染内容承载原生交互（details 开合、表单控件键入、帧内按钮、Ctrl+C 复制选中的渲染文字——剪贴板同时有纯文本与 HTML；右键菜单的复制/剪切/粘贴与键位同一口径（只单击未选中文字时复制、剪切置灰），判定取自菜单关闭之前——关闭还焦经编辑器同步回正文选区，之后编辑器回到常规态）；DOM 选区落在渲染区时键入/剪切/粘贴/删除不作用于文档，点回正文恢复；编辑器未聚焦时的首次按下只交还焦点；受保护区内链接的干净单击经激活通道上报宿主、编辑器保持焦点（链接与图片置为不可拖拽——按下拖动不激活，原生拖拽会把地址落进正文；Chromium 不在链接上起文字选区，选中链接文字需从其他文字起拖；任何情形不被 webview 原生导航接管）；从正文起拖经过渲染区仍相交即显形。源码显形的入口收为两个：右上角编辑按钮（复用 graphic-chrome 按钮族 DOM/CSS，仅 edit 钮）= 选中该片段完整源码；光标移入（键盘进入保留原落点——inline replace 是垂直导航可进入该行的前提，块级 replace 会被 CM6 跳过整行）。悬停显示边框（focusBorder outline）。纯 <style> 块恒源码常显不占位（Q6A）。#572（T07）起 iframe 经净化白名单放行（sandbox 系统强制：https 远端帧仅 allow-scripts、其余形态零 token）；#742 后块级渲染区内的帧直接交互、不再装 shield，shield 仅行内宿主保留——沙箱/跨域子文档是独立 document，帧内指针事件不冒泡到父文档，行内帧的外层命中结构是结构载体而非事件自监听。#743 源码淡显：开关开且片段隐身时宿主内另有只读源码副本（.vsidian-html-faded-source，见 html-faded-source 条目），副本不归点击保护。内容根携带 data-vsidian-doc-scope 文档身份标记（隔离基座，源文 data-vsidian-* 被净化剥离不可伪造）；净化后为空的片段回退转义源码（.vsidian-html-source-fallback，与 reading-html-block 的降级态同类名）。",
       "views": [
         "live"
       ],
-      "states": "隐藏态（未触及：inline 替换 widget，前后 cm-widgetBuffer 零高块级化——观感等同隐藏、布局盒保留作坐标锚）/ 显形态（触及：无 widget，源文在场）；悬停边框与按钮显隐由 CSS :hover 承担（按钮另有 :focus-visible 键盘可达态）；shield 常驻（iframe 在场即覆盖，透明零观感、无状态切换）。",
-      "dom": "Live 视图 .cm-content 内 .cm-line 中的块级化宿主 div（position:relative 承担按钮定位上下文）；内部 .vsidian-live-html-content 挂净化后的原生 HTML，按钮组 .vsidian-graphic-chrome 为后置子级（仅 edit）。#572 起内容内的 iframe 各包一层 .vsidian-live-html-frame（position:relative；行内宿主内 display:inline-block 不断行），后置子级 .vsidian-live-html-frame-shield（absolute + inset:0 + z-index:1 透明压顶）。主文与嵌入内部 Live 统一装配（B 的 html 块同渲染）。",
+      "states": "隐藏态（未触及：inline 替换 widget，前后 cm-widgetBuffer 零高块级化——观感等同隐藏、布局盒保留作坐标锚）/ 显形态（触及：无 widget，源文在场）；悬停边框与按钮显隐由 CSS :hover 承担（按钮另有 :focus-visible 键盘可达态）。#742 起块级宿主无 shield 态（帧内直接交互）；shield 仅行内宿主常驻（行内 iframe 在场即覆盖，透明零观感、无状态切换）。",
+      "dom": "Live 视图 .cm-content 内 .cm-line 中的块级化宿主 div（position:relative 承担按钮定位上下文）；内部 .vsidian-live-html-content 挂净化后的原生 HTML，按钮组 .vsidian-graphic-chrome 为后置子级（仅 edit）；#743 起开关开且片段隐身时内容之后另有淡显副本 .vsidian-html-faded-source（可缺）。#572 起内容内的 iframe 各包一层 .vsidian-live-html-frame（position:relative；两种宿主形态都装配，块级不受 #742 影响）；#742 起块级宿主（含配对容器内的 Markdown 子块）不再挂 .vsidian-live-html-frame-shield，该压顶层只在行内宿主 .vsidian-live-inline-html 内保留（行内形态 inline-block 不断行）。主文与嵌入内部 Live 统一装配（B 的 html 块同渲染）。",
       "example": "#app .cm-editor .cm-content .vsidian-live-html {\n  /* 宿主是片段定位入口（悬停边框与间距在此） */\n}",
       "obsidian": {
         "counterpart": "无专用类（Obsidian Live 的 HTML 块按源文/渲染切换，内部结构闭源不作承诺）",
@@ -4181,9 +4181,14 @@
       },
       "verification": [
         "单元 liveHtml（#567）：块表派生（容器/代码/frontmatter 排除）、显隐谓词矩阵（端点/内部/相交/跨块/多选区）、纯 style 恒显、widget DOM 净化负向、revealHtmlSourceAtCursor 选区契约",
-        "浏览器 liveHtml（#567）：真实点击（内容与按钮两入口 = 完整源码选区）、方向键进出保留落点、正反向跨块选择不扩选、多选区不坍缩、零写回、悬停边框绘制",
+        "单元 liveHtml（#742）：ignoreEvent 语义（渲染内容、嵌入卡内部与编辑按钮分路，三层嵌套——卡内 Live 自己渲染的块同样受保护）、iframe 包裹层去留（两种形态都保留）与 shield 去留（块级无、行内有）、宿主按下守卫（修饰键与未聚焦首按）、键入守卫矩阵（复制放行含 Ctrl+Insert，剪切/粘贴及其替代键位拦下）、链接干净单击判定",
+        "单元 contextMenuPanel（#742）：菜单还焦同步正文选区（渲染区留有 DOM 选区时经编辑器 focus()，正文选区不动），常规还焦路径不变",
+        "浏览器 liveHtml（#567，#742 改判）：编辑按钮 = 完整源码选区、方向键进出保留落点、正反向跨块选择不扩选、多选区不坍缩、零写回、悬停边框绘制；渲染内容点击受保护不显形",
+        "浏览器 htmlGuard742（#742）：未聚焦首按只交还焦点、点击与修饰键点击不显形不动选区、双击选词、内部拖选 + Ctrl+C 双份格式、右键菜单的复制/剪切/粘贴与键位同一口径（复制类断言先写入哨兵剪贴板）、键入守卫与点回正文复位、原生控件交互与 widget 退场后状态丢失、块级帧无遮挡且帧内可点可滚动、链接激活通道、配对容器、HTML 块内与配对容器内的嵌入卡自持交互、卡内 Live 的 HTML 块同样受保护、菜单关闭还焦不动正文选区（挂起渲染帧的次序回归）、行内片段维持点击显形",
+        "浏览器 html-controls-571（#742）：Live 媒体命中区点击不显形；视频聚焦后空格原生切换播放（headless 下合成鼠标点击不触发视频控件，鼠标路径列入人工验证）",
+        "集成「HTML 渲染区点击保护」（#742）：paint.html.guard（宿主内控件与帧的可视区中心命中自身、宿主 contenteditable=false、零命中层）",
         "单元 liveHtmlCssContract（#572）：wrapper 定位上下文、行内 inline-block、shield 全覆盖压顶（absolute + inset:0 + z-index）三规则钉住",
-        "浏览器 htmlIframe572（#572）：iframe 内容真实可见（CDP 帧读取）、srcdoc 脚本零执行、Live 单击帧区选中完整源码（shield 命中）、释放无残留",
+        "浏览器 htmlIframe572（#572）：iframe 内容真实可见（CDP 帧读取）、srcdoc 脚本零执行、块级帧内可交互零 shield、行内帧单击选中完整源码（shield 命中）、释放无残留",
         "集成「块级 HTML 双模式渲染」（#567）：paint.html（live 侧 widget 渲染根命中）；#572 起 paint.html.iframes（帧装配面 + sandbox 面 + shield 计数）"
       ],
       "introduced": "#567（2026-10-16）"
@@ -4194,12 +4199,12 @@
       "category": "reading-structure",
       "kind": "container",
       "target": ".vsidian-live-inline-html（Live 行内 HTML 宿主 widget；.vsidian-live-inline-html-content 为净化内容根）",
-      "purpose": "Live 视图的行内原生 HTML 片段替换宿主（#568/T03）：Lezer HTMLTag 树派生的完整行内片段（shared/htmlInline 配对——同行、最外层；成对嵌套取最外层，void/自闭合单标签即片段）在光标/选区未触及源码区间时以**精确区间 [from, to] inline replace widget** 呈现净化后的原生语义 DOM（span 内联颜色、br 换行等）；宿主 display:inline——前后正文同行流不断行，不隐藏前后正文。触及（selectionTouchesRange 语义：折叠光标含两端、非空选区严格相交、任一选区命中；查找/锚点命中同列）时撤下 widget 源码显形可编辑，完全离开恢复渲染——显隐只作用于视觉呈现，零写回零独立撤销项。普通点击渲染内容 = 选中该片段完整源码（与块级共用 mousedown 拦截器工厂，修饰键放行默认链——跨片段选择不扩选）；键盘进入保留原落点。嵌套片段的点击/显形粒度为最外层完整源码（确定性区间）。无悬停边框与编辑按钮（规格悬停 chrome 行只对块级渲染区——行内是正文文字流）。内容根携带 data-vsidian-doc-scope 文档身份标记（消费 #567 已挂通道）；净化后为空的片段（行内 script 等）回退转义源码 span（.vsidian-html-source-fallback）。",
+      "purpose": "Live 视图的行内原生 HTML 片段替换宿主（#568/T03）：Lezer HTMLTag 树派生的完整行内片段（shared/htmlInline 配对——同行、最外层；成对嵌套取最外层，void/自闭合单标签即片段）在光标/选区未触及源码区间时以**精确区间 [from, to] inline replace widget** 呈现净化后的原生语义 DOM（span 内联颜色、br 换行等）；宿主 display:inline——前后正文同行流不断行，不隐藏前后正文。触及（selectionTouchesRange 语义：折叠光标含两端、非空选区严格相交、任一选区命中；查找/锚点命中同列）时撤下 widget 源码显形可编辑，完全离开恢复渲染——显隐只作用于视觉呈现，零写回零独立撤销项。普通点击渲染内容 = 选中该片段完整源码（与块级共用 mousedown 拦截器工厂，修饰键放行默认链——跨片段选择不扩选）；#742 的渲染区点击保护只覆盖块级宿主与配对容器，行内片段不在范围内（行内是正文文字流，点击即显形）；键盘进入保留原落点。嵌套片段的点击/显形粒度为最外层完整源码（确定性区间）。无悬停边框与编辑按钮（规格悬停 chrome 行只对块级渲染区——行内是正文文字流）。#743 源码淡显：开关开且片段隐身时行内宿主内另有只读源码副本（.vsidian-html-faded-source，随正文流，见 html-faded-source 条目），点击走同一拦截器。内容根携带 data-vsidian-doc-scope 文档身份标记（消费 #567 已挂通道）；净化后为空的片段（行内 script 等）回退转义源码 span（.vsidian-html-source-fallback）。",
       "views": [
         "live"
       ],
-      "states": "隐藏态（未触及：inline 替换 widget，行内流呈现）/ 显形态（触及：无 widget，源文在场）；无悬停态（chrome 仅块级）。",
-      "dom": "Live 视图 .cm-content 内 .cm-line 中的行内宿主 span（display:inline）；内部 .vsidian-live-inline-html-content 挂净化后的原生 HTML；#572 起内容内 iframe 同款包 .vsidian-live-html-frame + shield（live-html-widget 条目的命中接管结构，行内形态 inline-block）。主文与嵌入内部 Live 统一装配。",
+      "states": "隐藏态（未触及：inline 替换 widget，行内流呈现）/ 显形态（触及：无 widget，源文在场）；无悬停态（chrome 仅块级）；行内 iframe 的 shield 常驻（#742 后仅此保留）。",
+      "dom": "Live 视图 .cm-content 内 .cm-line 中的行内宿主 span（display:inline）；内部 .vsidian-live-inline-html-content 挂净化后的原生 HTML；#572 起内容内 iframe 同款包 .vsidian-live-html-frame（行内形态 inline-block 不断行）+ .vsidian-live-html-frame-shield（absolute + inset:0 + z-index:1 透明压顶，#742 后 shield 只在行内宿主装配——兑现「单击行内帧 → 选中完整源码」）。主文与嵌入内部 Live 统一装配。",
       "example": "#app .cm-editor .cm-content .vsidian-live-inline-html {\n  /* 宿主行内化是前后正文不断行的前提 */\n}",
       "obsidian": {
         "counterpart": "无专用类（Obsidian 行内 HTML 按源文/渲染切换，内部结构闭源不作承诺）",
@@ -4211,6 +4216,33 @@
         "集成「行内 HTML 双模式内联颜色与换行绘制」（#568）：paint.html.inline（live 宿主命中 + computed color + br 计数）"
       ],
       "introduced": "#568（2026-10-16）"
+    },
+    {
+      "id": "html-faded-source",
+      "domain": "content",
+      "category": "reading-structure",
+      "kind": "selector",
+      "target": ".vsidian-html-faded-source（淡显源码副本——块级宿主 .vsidian-live-html 与行内宿主 .vsidian-live-inline-html 内的同名 code 元素）",
+      "purpose": "Live 视图的源码淡显副本（#743，设置 editor.htmlFadedSource 默认关）：隐身 HTML 片段——渲染后没有任何可见输出（没有非空白的可渲染文字，且没有自带形状的元素；文字不计的子树与行内隐藏的元素不计；配对容器另看 Markdown 窗格源文）——在原位以淡色只读显示片段源码：纯文本 code 元素（源码按文本写入，不解析标签）、编辑器字体、保留缩进、按可读行宽折行；弱化档与显形的 > 语法标记同为 opacity 0.55（随正文前景自动适配明暗主题）。渲染结果本身不变（空锚点的元素照旧在）；源码显形后副本随 widget 退场。副本不归渲染区点击保护——点击与编辑按钮同源（选中该片段完整源码并显形）。关闭时与此前一致：隐身片段整行不可见。按源码形态判定：靠类名在 CSS 里隐藏的内容不淡显。",
+      "views": [
+        "live"
+      ],
+      "states": "开关开且片段隐身时在场（无悬停态、无底色边框）；块级宿主内块级呈现，行内宿主内随正文流；源码显形（光标移入或点击副本/编辑按钮）后随 widget 撤下。",
+      "dom": "Live 视图 .cm-content 内：块级为 .vsidian-live-html 的子级（内容之后、按钮组之前）；行内为 .vsidian-live-inline-html 的末尾子级（内容 span 之后）。元素为 code.vsidian-html-faded-source。",
+      "example": "#app .cm-editor .cm-content .vsidian-html-faded-source {\n  /* 弱化档与显形的 > 语法标记相同 */\n  opacity: 0.55;\n}",
+      "obsidian": {
+        "counterpart": "无（Obsidian Live 的空锚点不显示源码占位）",
+        "support": "none"
+      },
+      "verification": [
+        "单元 htmlFadedSource（#743）：隐身判定矩阵（空锚点/空白/br、可见文字、形状元素、文字不计子树、行内隐藏、配对容器窗格、link/meta 源码回退）、开关 facet 与副本元素纯文本",
+        "单元 liveHtml/liveInlineHtml（#743）：开关 facet 缺省关、块级与行内 widget 的副本装配、eq 与缓存键随开关区分、点击副本选中完整源码、Compartment 热重配后装饰重建",
+        "单元 liveHtmlCssContract（#743）：副本规则钉住（opacity 0.55、编辑器字体、pre-wrap、块级宿主内 display:block）",
+        "单元 settingsService（#743）：开关默认关、持久化后重建服务回读保存值",
+        "浏览器 htmlFadedSource（#743）：计算透明度、编辑器字体、white-space 的绘制断言；点击副本显形；设置热切换；嵌入卡片内部 Live 与主正文一致生效、开关切换零写回",
+        "集成「HTML 源码淡显」（#743）：paint.html.faded（行内与块级分形态：副本命中 + computed opacity + white-space）"
+      ],
+      "introduced": "#743（2026-12-03）"
     },
     {
       "id": "reading-inline-html",
@@ -4242,7 +4274,7 @@
       "category": "reading-structure",
       "kind": "selector",
       "target": "HTML 内容内的 video 元素（.vsidian-live-html / .vsidian-live-inline-html / .vsidian-reading-block 三面；无自有类）",
-      "purpose": "原生 HTML 片段内 video 的列宽约束（#571/T06）：超宽视频钳制在正文列内不溢出（与图片槽位 max-width:100% 同族语义；作者 width/height 属性保留，仅钳制溢出）。audio 控件条无溢出面，不加规则。媒体装载面：本地资源经来源文档归属解析（asWebviewUri 产物）、远端 https 直连，CSP media-src 放行（#571）；Reading 承载原生播放/暂停交互，Live 普通点击命中区仍优先源码显形（不因控件例外），块卸载/widget 退场/模式切换即停（DOM 移除不自动暂停）。",
+      "purpose": "原生 HTML 片段内 video 的列宽约束（#571/T06）：超宽视频钳制在正文列内不溢出（与图片槽位 max-width:100% 同族语义；作者 width/height 属性保留，仅钳制溢出）。audio 控件条无溢出面，不加规则。媒体装载面：本地资源经来源文档归属解析（asWebviewUri 产物）、远端 https 直连，CSP media-src 放行（#571）；Reading 与 Live 都承载原生播放/暂停交互（#742 起块级 Live 渲染区受点击保护——此前为普通点击命中区优先源码显形；行内片段仍点击显形），块卸载/widget 退场/模式切换即停（DOM 移除不自动暂停）。",
       "views": [
         "live",
         "reading"
@@ -4257,7 +4289,8 @@
       "verification": [
         "单元 liveHtmlCssContract（#571）：video max-width 三面规则形态钉住（Live 块级/行内宿主 + Reading 内容块）",
         "单元 htmlInteract/htmlResourceMount（#571）：媒体释放（pause + 断流 + 记忆清理）与幂等、装载剥离语义",
-        "浏览器 html-controls-571（#571）：Reading 媒体真实播放观测（readyState/currentTime）、释放后无持续播放、模式切换暂停"
+        "浏览器 html-controls-571（#571）：Reading 媒体真实播放观测（readyState/currentTime）、释放后无持续播放、模式切换暂停",
+        "浏览器 html-controls-571（#742）：Live 块级媒体点击不显形（受点击保护），视频聚焦后空格原生切换播放"
       ],
       "introduced": "#571（2026-10-16）"
     },

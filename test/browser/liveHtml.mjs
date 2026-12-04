@@ -1,9 +1,9 @@
 // 块级原生 HTML 的原生浏览器回归（#567/T02）：真实布局（Chromium）下经
 // 生产控制器装配验证——Live 片段替换装饰（悬停边框 + 编辑按钮、净化 HTML
-// 绘制）、普通点击与编辑按钮两入口选中完整源码、方向键进出保留落点、
-// 正反向跨块选择不扩选、多选区不坍缩、纯 <style> 块常显不占位、畸形
-// 边界不吞邻接、净化负向（脚本/事件/伪造锚点不进场不执行）、阅读态
-// 渲染与 docScope 标记、显隐切换零写回。
+// 绘制）、点击渲染内容受点击保护（#742：不显形、选区不变）、编辑按钮
+// 入口选中完整源码、方向键进出保留落点、正反向跨块选择不扩选、多选区
+// 不坍缩、纯 <style> 块常显不占位、畸形边界不吞邻接、净化负向（脚本/
+// 事件/伪造锚点不进场不执行）、阅读态渲染与 docScope 标记、显隐切换零写回。
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -147,7 +147,7 @@ try {
   passed++
   console.log('[LiveHTML][PASS] 隐形态挂载 + 净化绘制 + 边界矩阵（纯 style/恶意/未闭合）')
 
-  // ---- 场景 B：真实点击渲染内容 → 选中完整源码 ----
+  // ---- 场景 B（#742 改判）：真实点击渲染内容 → 受渲染区点击保护（不显形、选区不变）----
   await page.evaluate(() => window.setLiveHtmlCursor(2))
   await page.evaluate(() => window.focusLiveHtml())
   const cellBox = await page.locator('.vsidian-live-html td').first().boundingBox()
@@ -156,27 +156,31 @@ try {
   await page.waitForTimeout(120)
   let sel = await selection()
   assert.equal(sel.length, 1, '单选区')
-  assert.equal(Math.min(sel[0].anchor, sel[0].head), HTML_FROM, '点击后选区起点 = 片段起点')
-  assert.equal(Math.max(sel[0].anchor, sel[0].head), HTML_TO, '点击后选区终点 = 片段终点')
-  assert.equal(await linePainted('<table>'), true, '源码显形绘制（首行）')
+  assert.equal(sel[0].head, 2, `点击渲染内容后光标保持原位（实际 head ${sel[0].head}）`)
+  assert.equal(await page.evaluate(() => document.getSelection()?.toString() ?? ''), '', '点击没有选中源码')
   hosts = await reads()
-  assert.equal(hosts.filter((h) => h.from === HTML_FROM).length, 0, '触及后 widget 撤下')
+  assert.equal(hosts.filter((h) => h.from === HTML_FROM).length, 1, '渲染内容仍挂 widget（不显形）')
+  assert.equal(await linePainted('<table>'), false, '源码未显形（首行源文不绘制）')
   passed++
-  console.log('[LiveHTML][PASS] 点击渲染内容 → 选中完整源码并显形')
+  console.log('[LiveHTML][PASS] 点击渲染内容受点击保护（不显形、选区不变）')
 
-  // ---- 场景 C：离开恢复渲染 + 编辑按钮入口 ----
-  await page.evaluate((p2) => window.setLiveHtmlCursor(p2), 2)
-  await page.waitForTimeout(120)
-  hosts = await reads()
-  assert.equal(hosts.filter((h) => h.from === HTML_FROM).length, 1, '离开后恢复渲染')
+  // ---- 场景 C：编辑按钮入口选中完整源码 + 离开恢复渲染（#742 起与键盘
+  // 移入并列为进入源码的两个入口）----
   const btn = page.locator('.vsidian-live-html .vsidian-graphic-chrome-edit').first()
   await btn.click()
   await page.waitForTimeout(120)
   sel = await selection()
   assert.equal(Math.min(sel[0].anchor, sel[0].head), HTML_FROM, '编辑按钮入口同源：起点 = 片段起点')
   assert.equal(Math.max(sel[0].anchor, sel[0].head), HTML_TO, '编辑按钮入口同源：终点 = 片段终点')
+  assert.equal(await linePainted('<table>'), true, '源码显形绘制（首行）')
+  hosts = await reads()
+  assert.equal(hosts.filter((h) => h.from === HTML_FROM).length, 0, '显形后 widget 撤下')
+  await page.evaluate((p2) => window.setLiveHtmlCursor(p2), 2)
+  await page.waitForTimeout(120)
+  hosts = await reads()
+  assert.equal(hosts.filter((h) => h.from === HTML_FROM).length, 1, '离开后恢复渲染')
   passed++
-  console.log('[LiveHTML][PASS] 离开恢复渲染 + 编辑按钮入口选中完整源码')
+  console.log('[LiveHTML][PASS] 编辑按钮入口选中完整源码 + 离开恢复渲染')
 
   // ---- 场景 D：真实方向键进出（键盘落点保留） ----
   await page.evaluate((p2) => window.setLiveHtmlCursor(p2), DOC.indexOf('中间段落。'))

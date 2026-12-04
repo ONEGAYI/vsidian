@@ -31,7 +31,17 @@ import {
   type HtmlInlineFragment,
 } from '../shared/htmlInline'
 import { htmlInlineRenderHtml } from './htmlSanitize'
-import { makeHtmlWidgetMousedown, liveHtmlDocScopeOf, prepareHtmlWidgetContent, topLevelStructureStable } from './liveHtml'
+import {
+  makeHtmlWidgetMousedown,
+  liveHtmlDocScopeOf,
+  prepareHtmlWidgetContent,
+  topLevelStructureStable,
+} from './liveHtml'
+import {
+  htmlFragmentIsInvisible,
+  liveHtmlFadedSourceOf,
+  syncFadedSource,
+} from './htmlFadedSource'
 import { disposeHtmlResourcesOf } from './htmlResourceMount'
 import type { Tree } from '@lezer/common'
 
@@ -208,6 +218,7 @@ export function buildLiveInlineHtmlDecorationRanges(
   fm: { end: number } | null,
   docScope: string | null,
   hits: readonly HitRange[] = [],
+  faded = false,
 ): Array<Range<Decoration>> {
   const out: Array<Range<Decoration>> = []
   for (const span of spans) {
@@ -217,7 +228,7 @@ export function buildLiveInlineHtmlDecorationRanges(
     const touched = selectionTouchesRange(selection, span.from, span.to) ||
       hitIntersectsRange(hits, span.from, span.to)
     if (!touched) {
-      out.push(liveInlineHtmlWidgetDeco(span.source, span.from, span.to, docScope)
+      out.push(liveInlineHtmlWidgetDeco(span.source, span.from, span.to, docScope, faded)
         .range(span.from, span.to))
     }
   }
@@ -241,13 +252,31 @@ export class LiveInlineHtmlWidget extends WidgetType {
     readonly from: number,
     readonly to: number,
     readonly docScope: string | null,
+    /** #743 源码淡显开关（随装饰传入——eq 与缓存键的一部分） */
+    readonly faded = false,
   ) {
     super()
   }
 
   eq(other: LiveInlineHtmlWidget): boolean {
+    return this.sameRenderSource(other) && other.faded === this.faded
+  }
+
+  private sameRenderSource(other: LiveInlineHtmlWidget): boolean {
     return other.source === this.source && other.from === this.from &&
       other.to === this.to && other.docScope === this.docScope
+  }
+
+  updateDOM(host: HTMLElement, _view: EditorView, previous: this): boolean {
+    if (!this.sameRenderSource(previous)) return false
+    const content = host.firstElementChild
+    if (!(content instanceof HTMLElement)) return false
+    this.syncFadedCopy(content)
+    return true
+  }
+
+  private syncFadedCopy(content: HTMLElement): void {
+    syncFadedSource(content, this.faded && htmlFragmentIsInvisible(content) ? this.source : null)
   }
 
   toDOM(view?: import('@codemirror/view').EditorView): HTMLElement {
@@ -265,6 +294,9 @@ export class LiveInlineHtmlWidget extends WidgetType {
     //（行内 img/srcset/媒体属性按视图身份解析；a 点击不意外跳转）
     prepareHtmlWidgetContent(content, view)
     host.append(content)
+    // #743 源码淡显：开关开且渲染后没有任何可见输出时，行内宿主内追加只读源码
+    // 副本（随正文流排版）；副本随行内宿主走同一点击拦截器（点击 = 选中完整源码）
+    this.syncFadedCopy(content)
     return host
   }
 
@@ -292,15 +324,16 @@ export function liveInlineHtmlWidgetDeco(
   from: number,
   to: number,
   docScope: string | null,
+  faded = false,
 ): ReturnType<typeof Decoration.replace> {
-  const key = `${docScope ?? ''}::${from}::${to}::${source}`
+  const key = `${docScope ?? ''}::${from}::${to}::${faded ? 1 : 0}${source}`
   const hit = decoCache.get(key)
   if (hit) {
     decoCache.delete(key)
     decoCache.set(key, hit)
     return hit
   }
-  const deco = Decoration.replace({ widget: new LiveInlineHtmlWidget(source, from, to, docScope) })
+  const deco = Decoration.replace({ widget: new LiveInlineHtmlWidget(source, from, to, docScope, faded) })
   decoCache.set(key, deco)
   while (decoCache.size > liveInlineHtmlDecoCacheLimit) {
     const oldest = decoCache.keys().next().value
@@ -327,6 +360,7 @@ export const liveInlineHtmlDecorations = StateField.define<DecorationSet>({
         deco.fm,
         liveHtmlDocScopeOf(state),
         hitRangesOf(state),
+        liveHtmlFadedSourceOf(state),
       ),
       true,
     )
@@ -338,7 +372,9 @@ export const liveInlineHtmlDecorations = StateField.define<DecorationSet>({
       tr.startState.field(liveDecorationsField, false) !== tr.state.field(liveDecorationsField, false)
     const hitsChanged =
       tr.startState.field(hitRevealField, false) !== tr.state.field(hitRevealField, false)
-    if (!tr.docChanged && tr.selection === undefined && !spansChanged && !liveDecoChanged && !hitsChanged) {
+    // #743：淡显开关（Compartment 热重配）变化同样触发重建
+    const fadedChanged = liveHtmlFadedSourceOf(tr.startState) !== liveHtmlFadedSourceOf(tr.state)
+    if (!tr.docChanged && tr.selection === undefined && !spansChanged && !liveDecoChanged && !hitsChanged && !fadedChanged) {
       return value
     }
     const deco = tr.state.field(liveDecorationsField, false)
@@ -352,6 +388,7 @@ export const liveInlineHtmlDecorations = StateField.define<DecorationSet>({
         deco.fm,
         liveHtmlDocScopeOf(tr.state),
         hitRangesOf(tr.state),
+        liveHtmlFadedSourceOf(tr.state),
       ),
       true,
     )

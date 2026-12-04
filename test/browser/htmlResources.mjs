@@ -6,7 +6,8 @@
 // - 文档样式 url() 背景绘制（产物改写后 computed backgroundImage）与
 //   @font-face 字体装载（document.fonts）
 // - 媒体 source/poster 归属改写（成功解析后属性为解析地址）
-// - Live 链接点击源码显形不意外跳转；Reading 链接 link.activate 意图上报
+// - Live 链接点击经激活通道上报 link.activate、不显形、零意外导航（#742）；
+//   Reading 链接同一出口的意图上报
 // - 失效重取（image.invalidate → 新 URL 重应用）与释放后迟到不污染
 import assert from 'node:assert/strict'
 import path from 'node:path'
@@ -133,23 +134,22 @@ try {
   passed++
   console.log('[HTML 资源][PASS] D 媒体 source/poster 归属改写（语法矩阵；装载语义归 T06）')
 
-  // ---- 场景 E：Live 链接普通点击 → 源码显形，不意外跳转 ----
+  // ---- 场景 E（#742 改判）：Live 块内链接点击 → 经激活通道上报，不意外跳转、不显形 ----
   const linkBox = await page.locator('.vsidian-live-html a[href="https://example.com/target"]').first()
     .boundingBox()
   assert.ok(linkBox, 'Live 块内外链在场')
-  const selBefore = await page.evaluate(() => document.querySelector('.cm-content')?.getAttribute('style') ?? '')
+  const sentBeforeE = await page.evaluate(() => window.htmlResSent().length)
   await page.mouse.click(linkBox.x + linkBox.width / 2, linkBox.y + linkBox.height / 2)
   await settle(200)
   assert.equal(navigated, 0, `webview 未被链接导航（framenavigated 计数 0；实际 ${navigated}）`)
-  const linkText = await page.evaluate(() => {
-    const sel = document.getSelection()
-    return sel ? sel.toString() : ''
-  })
-  assert.ok(linkText.includes('example.com/target') || linkText.includes('外部链接'),
-    `普通点击选中 HTML 片段源码（实际选中文本 ${JSON.stringify(linkText.slice(0, 80))}）`)
-  assert.equal(selBefore !== undefined, true)
+  const sentE = await page.evaluate(() => window.htmlResSent())
+  const liveLink = sentE.slice(sentBeforeE).find((m) => m.kind === 'link.activate')
+  assert.ok(liveLink, 'Live 块内链接的干净单击经激活通道上报 link.activate（与正文链接同一出口）')
+  assert.equal(liveLink.href, 'https://example.com/target', 'href 原文上报（资源装配层不改写）')
+  assert.equal(await page.locator('.vsidian-live-html a[href="https://example.com/target"]').count(), 1,
+    '点击链接后渲染区仍在场（受点击保护，不显形）')
   passed++
-  console.log('[HTML 资源][PASS] E Live 链接点击源码显形 + 零意外跳转')
+  console.log('[HTML 资源][PASS] E Live 链接点击经激活通道上报 + 不显形 + 零意外跳转')
 
   // ---- 场景 F：Reading 链接经既有导航机制（link.activate 意图上报）----
   await page.evaluate(() => window.setHtmlResMode('reading'))
@@ -162,7 +162,8 @@ try {
   const logF = await page.evaluate(() => window.htmlResLog())
   void markF
   const sentF = await page.evaluate(() => window.htmlResSent())
-  const linkMsg = sentF.find((m) => m.kind === 'link.activate')
+  // #742 起 Live 块内链接也走激活通道（场景 E 已上报一条外链）——只看 Reading 段新增的
+  const linkMsg = sentF.slice(sentE.length).find((m) => m.kind === 'link.activate')
   assert.ok(linkMsg, '点击经容器委托上报 link.activate（宿主分类是单一权威）')
   assert.equal(linkMsg.href, 'note.md', 'href 原文上报（资源装配层不改写）')
   void logF

@@ -18,6 +18,14 @@ export const GRAPHIC_CHROME_CLASS_NAMES = {
   popup: 'vsidian-graphic-chrome-popup',
 } as const
 
+const mountedGraphicChrome = new WeakSet<Element>()
+
+/** 样式类可在正文中复用，只有组件实际创建的按钮组参与编辑分流。 */
+export function isGraphicChromeTarget(target: Element): boolean {
+  const chrome = target.closest(`.${GRAPHIC_CHROME_CLASS_NAMES.chrome}`)
+  return chrome !== null && mountedGraphicChrome.has(chrome)
+}
+
 export interface GraphicChromeActions {
   /** 编辑源码（仅实时预览装配——派发选区进围栏触发源码显形；阅读视图
    *  不提供该按钮） */
@@ -71,6 +79,7 @@ const POPUP_ICON =
 export function buildGraphicChrome(actions: GraphicChromeActions): HTMLElement {
   const chrome = document.createElement('div')
   chrome.className = GRAPHIC_CHROME_CLASS_NAMES.chrome
+  mountedGraphicChrome.add(chrome)
   chrome.setAttribute('role', 'group')
   if (actions.onEdit) {
     chrome.appendChild(

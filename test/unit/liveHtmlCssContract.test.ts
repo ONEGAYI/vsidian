@@ -7,6 +7,8 @@
 // - 前后 cm-widgetBuffer 零高块级化（键盘垂直导航坐标锚）
 // - 按钮组常驻 flex + 宿主悬停/键盘焦点显隐
 // - Reading 纯 <style> 块零占位（Q6A）
+// - 淡显源码副本（#743，html-faded-source 条目）：弱化档 0.55 + 编辑器字体 +
+//   pre-wrap（保留缩进并折行）+ 块级宿主内块级呈现
 import { describe, expect, it } from 'vitest'
 import { cssRule, readMainCss } from './cssContract'
 
@@ -75,7 +77,7 @@ describe('#571（T06）原生媒体列宽约束（html-native-media 条目）', 
   })
 })
 
-describe('#572（T07）Live iframe 命中接管（live-html-widget 条目的 frame/shield 子结构）', () => {
+describe('#572（T07）Live iframe 命中接管（live-html-widget 条目的 frame/shield 子结构——#742 后 shield 只在行内宿主装配，规则不变）', () => {
   it('wrapper 定位上下文（position:relative——shield 的 inset 参照）', () => {
     const rule = cssRule(css, '#app .cm-editor .cm-content .vsidian-live-html-frame')
     expect(rule).toMatch(/position:\s*relative/)
@@ -91,5 +93,24 @@ describe('#572（T07）Live iframe 命中接管（live-html-widget 条目的 fra
     expect(rule).toMatch(/position:\s*absolute/)
     expect(rule).toMatch(/inset:\s*0/)
     expect(rule).toMatch(/z-index:\s*1/)
+  })
+})
+
+describe('淡显源码副本绘制规则（html-faded-source 条目，#743）', () => {
+  const copy = '#app .cm-editor .cm-content .vsidian-html-faded-source'
+
+  it('弱化档 0.55 + 编辑器字体 + 保留缩进并折行（pre-wrap）+ 文字可选中', () => {
+    const rule = cssRule(css, copy)
+    expect(rule).toMatch(/opacity:\s*0\.55/)
+    expect(rule).toMatch(/font-family:\s*var\(--vscode-editor-font-family, monospace\)/)
+    expect(rule).toMatch(/white-space:\s*pre-wrap/)
+    expect(rule).toMatch(/overflow-wrap:\s*anywhere/)
+    expect(rule).toMatch(/user-select:\s*text/)
+    expect(rule.includes('display:'), '行内宿主内随正文流——基础规则不写 display').toBe(false)
+  })
+
+  it('块级宿主内的副本块级呈现', () => {
+    expect(cssRule(css, '#app .cm-editor .cm-content .vsidian-live-html > .vsidian-html-faded-source'))
+      .toMatch(/display:\s*block/)
   })
 })

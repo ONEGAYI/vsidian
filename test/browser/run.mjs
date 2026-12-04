@@ -135,20 +135,29 @@ const names = ['textHover', 'tableCaret', 'tableInput', 'blockquoteTablePaint', 
   'htmlResources',
   // #571（T06）表单 details 与音视频双模式行为：紧随 htmlResources（同
   // HTML 族——Reading 表单真实输入/选择、details 展开、媒体真实播放、
-  // 提交不导航、零写回；Live 控件/媒体命中区点击 = 完整源码选区；释放
-  // 与模式切换无持续播放）
+  // 提交不导航、零写回；#742 后 Live 控件原生交互、媒体点击受保护、
+  // 编辑按钮显形后媒体释放；释放与模式切换无持续播放）
   'html-controls-571',
   // #572（T07）文档内 iframe：紧随 htmlResources（同 HTML 族——sandbox 矩阵
-  // /srcdoc 脚本零执行/本地页装载/Live 外层命中选源码/拒绝嵌入真实状态/释放无残留）
+  // /srcdoc 脚本零执行/本地页装载/#742 后块级帧内可交互、行内帧外层
+  // 命中选源码/拒绝嵌入真实状态/释放无残留）
   'htmlIframe572',
   // #573（T08）SVG/MathML 与混合命名空间：紧随 htmlResources（同 HTML
   // 族——SVG 几何/文字/渐变/foreignObject 实际绘制、MathML 结构、行内
-  // 混排不吞正文、点击选区精确、净化负向、A/B 相同 ID 不串目标）
+  // 混排不吞正文、点击受保护与编辑按钮选区精确、净化负向、A/B 相同 ID 不串目标）
   'svgMathml-573',
   // #574（T09）交叉场景收口：紧随 HTML 族（查找面板定位命中 HTML 源码
   // 范围、标题折叠区间含 HTML 块的隐藏与落点展开恢复、悬停浮层内 HTML
   // 渲染与 B 身份隔离、块级源文内真实 IME 组合定稿）
   'htmlCross574',
+  // #742 渲染区点击保护：紧随 HTML 族（未聚焦首按只交还焦点、点击与修饰键
+  // 点击不显形、内部拖选与双份格式复制（Ctrl+C 与右键菜单同源）、键入守卫、
+  // 原生控件与帧内交互、链接激活通道、配对容器、行内片段维持点击显形）
+  'htmlGuard742',
+  // #743 源码淡显：紧随 HTML 族（开关关零副本、开后隐身片段副本的绘制层属性——
+  // 透明度/编辑器字体/pre-wrap/缩进/可读行宽折行、点击与编辑按钮同源、键盘移入、
+  // 设置热切换、阅读模式无副本）
+  'htmlFadedSource',
   'dropCursorPaint', 'mixedEmbed', 'liveEmbedMixed', 'tableEmbed', 'refCombination', 'embedLive', 'embedLiveActions', 'embedLiveMixed', 'hoverLive', 'tableCellLive', 'embedLiveResources', 'recursiveLive', 'embedLiveCloseout',
   // #337（P3-05）PDF 悬停首条闭环：紧随 hoverLive（同悬停族——真实 pdfjs 装配与 canvas 绘制层断言）
   'hoverPdf',

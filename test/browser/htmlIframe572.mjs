@@ -11,8 +11,9 @@
 // - 站点拒绝嵌入（X-Frame-Options: DENY）：请求真实到达服务器、帧内容
 //   不可见——空白帧是真实状态，不编造原因
 // - 无效地址：解析失败保持原文（不编造地址）
-// - Live 外层命中机制：单击帧可视区（shield 覆盖）→ 选中该片段完整源码
-//   （正确片段：命中哪个块选哪个块）
+// - Live（#742 改判）：块级渲染区受点击保护——帧内可交互、不装 shield、
+//   点击帧区不显形；进入源码经编辑按钮（选中所在块完整源码）。行内帧仍走
+//   外层命中机制（shield 覆盖，单击 = 该行内片段显形）
 // - Reading 原生交互：帧内按钮真实可点、零父文档写回、无 shield
 // - 生命周期：触及显形撤 widget、离开恢复；换文档后无残留帧
 import assert from 'node:assert/strict'
@@ -175,13 +176,15 @@ try {
   assert.equal(fHttps.src, embedUrl, 'https 直连不改写')
   assert.equal(fMissing.src, 'missing.html', '解析失败保持原文（不编造地址）')
   assert.ok(fSrcdoc.srcdoc, 'srcdoc 帧携带内容属性')
-  assert.ok(probe1.frames.every((f) => f.shield), 'Live 帧全部被 shield 覆盖（外层命中机制）')
-  assert.equal(probe1.shields, 6, 'shield 计数与帧一致')
+  assert.equal(fInline.shield, true, '行内帧仍被 shield 覆盖（行内 HTML 点击显形不变——外层命中机制保留）')
+  assert.ok([fLocal, fHttps, fDeny, fMissing, fSrcdoc].every((f) => !f.shield),
+    `Live 块级帧不再装 shield（#742：渲染区受点击保护，帧内可交互；实际 ${JSON.stringify(probe1.frames.map((f) => f.shield))}）`)
+  assert.equal(probe1.shields, 1, 'shield 计数 = 行内帧数')
   const log1 = await page.evaluate(() => window.iframeResourceLog())
   assert.ok(log1.includes('page.html') && log1.includes('missing.html'),
     `iframe src 经资源归属通道解析（实际 ${JSON.stringify(log1)}）`)
   passed++
-  console.log('[HTML iframe][PASS] 1 Live 装配面：sandbox 矩阵 + src 归属改写 + shield 全覆盖')
+  console.log('[HTML iframe][PASS] 1 Live 装配面：sandbox 矩阵 + src 归属改写 + shield 只留行内帧')
 
   // ---- 场景 2：srcdoc 内容真实可见 + 帧内脚本零执行 + 帧样式生效 ----
   const srcdocFrame = await frameOf('.cm-content iframe#f-srcdoc')
@@ -234,36 +237,49 @@ try {
   passed++
   console.log('[HTML iframe][PASS] 5 拒绝嵌入：请求到达 + 内容不可见（真实状态，不伪装成功）')
 
-  // ---- 场景 6：Live 单击帧可视区 → 选中正确片段完整源码（外层命中） ----
+  // ---- 场景 6（#742 改判）：Live 帧内可交互、点击帧区不显形；进入源码经编辑
+  // 按钮（选中所在块完整源码）；行内帧仍走外层命中；显隐生命周期 ----
   const divFrom = DOC.indexOf('<div>')
   const divTo = divFrom + DIV_BLOCK.length
-  const srcdocFrom = DOC.indexOf('<iframe id="f-srcdoc"')
-  const srcdocTo = srcdocFrom + SRCDOC_BLOCK.length
   const httpsBox = await page.locator('.cm-content iframe#f-https').boundingBox()
   assert.ok(httpsBox, 'https 帧有可视盒')
   await page.mouse.click(httpsBox.x + httpsBox.width / 2, httpsBox.y + 12)
+  await settle(250)
   let sel = await page.evaluate(() => window.iframeSelection())
-  assert.equal(sel.length, 1, `单选区（实际 ${JSON.stringify(sel)}）`)
-  assert.equal(sel[0].anchor, divFrom, `点击帧区选中所在块完整源码 from（实际 ${sel[0].anchor} 期望 ${divFrom}）`)
-  assert.equal(sel[0].head, divTo, `选中至块尾 to（实际 ${sel[0].head} 期望 ${divTo}）`)
-  // 显隐生命周期：触及显形撤 widget（div 块四帧离场）
+  assert.equal(sel.length === 1 && sel[0].anchor === sel[0].head, true,
+    `点击帧区后编辑器选区仍是折叠光标（受点击保护；实际 ${JSON.stringify(sel)}）`)
   let probe6 = await framesProbe()
-  assert.equal(probe6.frames.length, 2, `触及显形撤 widget——div 块四帧离场（实际 ${probe6.frames.length}）`)
-  // 点击 srcdoc 帧（另一片段）→ 选区切到该块（正确片段，不扩到整篇）
-  const srcdocBox = await page.locator('.cm-content iframe#f-srcdoc').boundingBox()
-  assert.ok(srcdocBox, 'srcdoc 帧有可视盒')
-  await page.mouse.click(srcdocBox.x + srcdocBox.width / 2, srcdocBox.y + 8)
+  assert.equal(probe6.frames.length, 6, `点击帧区不显形（六帧仍在场；实际 ${probe6.frames.length}）`)
+  // 帧内原生交互：https 帧按钮真实可点（shield 不再遮挡）
+  const liveHttps = await frameOf('.cm-content iframe#f-https')
+  await liveHttps.locator('#btn').click()
+  assert.equal(await liveHttps.locator('#count').textContent(), '1',
+    'Live 帧内按钮真实可点（渲染区点击保护放行帧内交互）')
+  probe6 = await framesProbe()
+  assert.equal(probe6.frames.length, 6, '帧内交互后六帧仍在场（不显形）')
+  // 进入源码：编辑按钮选中 div 块完整源码 → 显形撤 widget（div 块四帧离场）
+  await page.locator('.vsidian-live-html .vsidian-graphic-chrome-edit').first().click()
+  await settle(250)
   sel = await page.evaluate(() => window.iframeSelection())
-  assert.equal(sel[0].anchor, srcdocFrom, '第二片段命中不扩到前一/后块（srcdoc 块起点）')
-  assert.equal(sel[0].head, srcdocTo, 'srcdoc 块终点')
+  assert.equal(sel.length, 1, `单选区（实际 ${JSON.stringify(sel)}）`)
+  assert.equal(sel[0].anchor, divFrom, `编辑按钮选中所在块完整源码 from（实际 ${sel[0].anchor} 期望 ${divFrom}）`)
+  assert.equal(sel[0].head, divTo, `选中至块尾 to（实际 ${sel[0].head} 期望 ${divTo}）`)
+  probe6 = await framesProbe()
+  assert.equal(probe6.frames.length, 2, `显形撤 widget——div 块四帧离场（实际 ${probe6.frames.length}）`)
   // 离开 → 恢复渲染（widget 回场）
   await page.locator('.cm-content .cm-line').first().click()
   await settle(250)
   probe6 = await framesProbe()
   assert.equal(probe6.frames.length, 6, `完全离开恢复渲染（六帧回场；实际 ${probe6.frames.length}）`)
+  // 行内帧仍走外层命中：单击 shield → 该行内片段显形（帧随 widget 退场）
+  const inlineShield = page.locator('.vsidian-live-inline-html .vsidian-live-html-frame-shield').first()
+  assert.equal(await inlineShield.count(), 1, '行内帧的 shield 在场（行内 HTML 点击显形不变）')
+  await inlineShield.click()
+  await settle(250)
+  assert.equal((await framesProbe()).frames.length, 5, '单击行内帧 shield → 行内片段显形（该帧随 widget 退场）')
   assert.equal(await mainUrl(), urlBefore, '点击全程主帧零导航')
   passed++
-  console.log('[HTML iframe][PASS] 6 Live 外层命中：单击帧区选完整源码（正确片段）+ 显隐生命周期')
+  console.log('[HTML iframe][PASS] 6 Live 帧内可交互 + 点击不显形 + 编辑按钮选源码 + 行内 shield 命中 + 显隐生命周期')
 
   // ---- 场景 7：Reading 原生交互 + 无 shield + 零父文档写回 ----
   await page.evaluate(() => window.setIframeMode('reading'))

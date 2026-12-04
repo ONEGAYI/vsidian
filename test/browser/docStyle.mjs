@@ -384,11 +384,20 @@ try {
   assert.equal(livePaint.backgroundColor, TEAL, 'Live 中子文档样式也有独立边界')
   assert.equal(livePaint.borderTopWidth, '0px', 'Live 子文档的后代选择器不借用外层 HTML')
   assert.equal(livePaint.borderRightWidth, '0px', '函数里的复杂选择器同样不借用外层 HTML')
+  // #742 起块级渲染区受点击保护：在卡片内单击 B 的原生块不选中任何源码
+  // （更不会选中 A 的整个 HTML 区间）；进入 B 的片段源码经该块的编辑按钮
   await bLiveTarget.click()
-  assert.equal(await nativeLiveCard.isVisible(), true, '在卡片内点击编辑 B，不选中 A 的整个 HTML 区间')
+  assert.equal(await nativeLiveCard.isVisible(), true, '在卡片内点击 B，不选中 A 的整个 HTML 区间')
+  assert.equal(await page.evaluate(() => document.getSelection()?.toString()), '',
+    '卡片内原生块受点击保护：单击不选中源码')
+  const bNativeHost = nativeLiveCard.locator('.vsidian-embed-card-live .vsidian-live-html')
+    .filter({ has: page.locator('.ref-style-target') })
+  await bNativeHost.hover()
+  await bNativeHost.locator('.vsidian-graphic-chrome-edit').click()
+  assert.equal(await nativeLiveCard.isVisible(), true, '经编辑按钮进入 B 的片段源码：A 的容器渲染不受影响')
   assert.equal(await page.evaluate(() => document.getSelection()?.toString()),
     '<p class="ref-style-target">独立的嵌入正文</p>', '卡片内原生块仍选择被引用笔记的源码')
-  passed += 2
+  passed += 4
 
   assert.deepEqual(errors, [], '无页面错误')
   console.log(`docStyle: ${passed} 组断言通过`)
