@@ -15,6 +15,10 @@ Unreleased 段**——发布脚本与契约检查器提取/解析时均跳过 Un
 
 ## Unreleased - 开发中
 
+### 修复
+
+- 实时预览中带 `srcset` 的 HTML 图片，在资源此前已解析过的情况下（如从渲染态切到阅读模式、源码显形后重新渲染）被误标为「找不到图片」的问题。
+
 ## 1.14.0 - 2026-12-03
 
 Vsidian 1.14.0 支持将整个工作区或指定文件夹导出为通用 Markdown 并把图表与嵌入图稿转为图片，新增 `md`／`markdown` 代码块浅渲染与实验性后台标签页保活。附加组件公开 API 升至 1.8.0，见 [API 变更记录](https://github.com/ONEGAYI/vsidian/blob/v1.14.0/CHANGELOG-API.md)。

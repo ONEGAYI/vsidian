@@ -252,6 +252,11 @@ export function prepareHtmlResources(root: HTMLElement, deps: HtmlResourceMountD
   }
 
   // ---- srcset 管线（img 与 picture source）----
+  // 管理器逻辑图源记忆：候选同步落定（缓存命中）时 srcset 会被即刻重组回写、
+  // 原文记忆属性随之清除——下方管理器绑定必须拿到首个候选的**原文**。解析后的
+  // 地址不是宿主可解析的资源键（data: 地址会被判成「找不到图片」）。既有缺陷：
+  // Live 渲染块存活时切阅读模式、源码显形后再渲染，都走同步落定分支
+  const srcsetLogicalSrc = new Map<Element, string>()
   for (const el of Array.from(root.querySelectorAll<HTMLElement>('img[srcset], source[srcset]'))) {
     if (!owns(el)) {
       continue
@@ -265,6 +270,9 @@ export function prepareHtmlResources(root: HTMLElement, deps: HtmlResourceMountD
       continue
     }
     el.setAttribute(SRCSET_MEMO_ATTR, raw)
+    if (el instanceof HTMLImageElement) {
+      srcsetLogicalSrc.set(el, candidates[0]!.url)
+    }
     owners.push(el)
     const settled: Array<string | null> = candidates.map(() => null)
     let pending = 0
@@ -304,9 +312,8 @@ export function prepareHtmlResources(root: HTMLElement, deps: HtmlResourceMountD
       }
       const srcsetRaw = img.getAttribute(SRCSET_MEMO_ATTR) ?? img.getAttribute('srcset')
       const candidates = srcsetRaw !== null ? parseSrcsetCandidates(srcsetRaw) : []
-      const logicalSrc = candidates.length > 0
-        ? candidates[0]!.url
-        : img.getAttribute('src') ?? ''
+      const logicalSrc = srcsetLogicalSrc.get(img)
+        ?? (candidates.length > 0 ? candidates[0]!.url : img.getAttribute('src') ?? '')
       if (logicalSrc === '' && img.getAttribute('src') === null) {
         // 无任何图源语义：交给既有 prepareReadingImages 同款口径（空串绑定）
       }
