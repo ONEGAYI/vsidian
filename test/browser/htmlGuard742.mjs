@@ -160,6 +160,35 @@ try {
     await settle(150)
   }
 
+  // ---- 0：刚获焦，测量先于 selectionchange 到达 ----
+  const focusDoc = ['开篇。', '', '<table><tr><td><span id="focus-cell">合并格渲染文字</span></td></tr></table>',
+    '', '尾段。'].join('\n')
+  await page.evaluate((text) => window.initGuardDoc(text), focusDoc)
+  const focusCell = page.locator('.vsidian-live-html #focus-cell')
+  await focusCell.waitFor({ state: 'visible', timeout: 5000 })
+  const focusBox = await focusCell.boundingBox()
+  assert.ok(focusBox, '合并格可点击')
+  await page.evaluate(() => {
+    window.holdGuardRaf(true)
+    window.blurGuardEditor()
+    window.setGuardCursor(2)
+    window.measureGuardBeforeSelectionChange()
+  })
+  try {
+    assert.equal((await sel()).focused, true, '前置：正文刚获焦')
+    await page.mouse.click(focusBox.x + focusBox.width / 2, focusBox.y + focusBox.height / 2)
+    assert.deepEqual(range(await sel()), [2, 2], '测量不能把渲染区点击映射为源码选区')
+    assert.equal(await focusCell.count(), 1, '刚获焦点击后原生表格仍在渲染')
+  } finally {
+    await page.evaluate(() => window.holdGuardRaf(false))
+  }
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)))
+  await dragAcross(focusCell)
+  assert.equal(await domSelection(), '合并格渲染文字', '首次测量后仍支持原生拖选')
+  assert.deepEqual(range(await sel()), [2, 2], '稳态拖选不修改正文光标')
+  passed++
+  console.log('[HTML 守卫][PASS] 0 刚获焦时的测量不使表格显形，测量后仍可原生拖选')
+
   // ---- A：编辑器未聚焦时，渲染区上的首次按下只交还焦点 ----
   await initDoc()
   await page.evaluate(() => window.blurGuardEditor())

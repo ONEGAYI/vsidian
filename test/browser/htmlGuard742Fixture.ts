@@ -103,6 +103,30 @@ Object.assign(window, {
     view.dispatch({ selection: { anchor: pos, head: pos } })
     view.focus()
   },
+  /** 复现获焦一拍的真实竞态：mouseup 时让 CM6 先测量，再让浏览器发选区通知。 */
+  measureGuardBeforeSelectionChange() {
+    const view = controller.getView()!
+    const pending = new AbortController()
+    document.addEventListener('selectionchange', (event) => event.stopImmediatePropagation(), {
+      capture: true, signal: pending.signal,
+    })
+    view.contentDOM.addEventListener('mouseup', () => {
+      try {
+        view.requestMeasure()
+        const held = heldRaf
+        if (held === null) throw new Error('要先挂起帧，才能控制测量与选区通知的先后')
+        // 几何查询内部用 measure(false)，不会下刷 DOM 选区。这里推进原本
+        // 排队的真实帧，在 mouseup 中完成测量且不提前放行 selectionchange。
+        for (const handle of [...held.keys()]) {
+          const callback = held.get(handle)
+          held.delete(handle)
+          callback?.(performance.now())
+        }
+      } finally {
+        pending.abort()
+      }
+    }, { once: true, signal: pending.signal })
+  },
   domSelection() {
     return window.getSelection()?.toString() ?? ''
   },

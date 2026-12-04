@@ -45,6 +45,11 @@ function buildState(text: string, selection: EditorSelection) {
   })
 }
 
+/** 等待一次实际测量，不把 DOM 已获焦当作布局交接结束。 */
+function afterEditorMeasure(view: EditorView): Promise<void> {
+  return new Promise<void>((resolve) => view.requestMeasure({ read: () => null, write: () => resolve() }))
+}
+
 /** 装饰观测：StateField 直驱（跨行 replace 只能来自 StateField 的 CM6 约束）；
  *  便捷接受单 range（EditorSelection.range 产物——内部包成单 range 选区） */
 function buildDecos(
@@ -494,7 +499,7 @@ describe('Live HTML 片段替换装饰：显隐切换', () => {
     }
   })
 
-  it('#742 宿主按下守卫：编辑器未聚焦时首次按下只交还焦点（非控件目标），已聚焦后放行', () => {
+  it('#742 宿主按下守卫：焦点交接期间只交还焦点，首轮测量后放行普通按下', async () => {
     const view = new EditorView({ state: buildState(DOC, EditorSelection.single(0)), parent: document.body })
     try {
       const target = view.dom.querySelector(`.${LIVE_HTML_CLASS_NAMES.host} td`)!
@@ -502,15 +507,19 @@ describe('Live HTML 片段替换装饰：显隐切换', () => {
       target.dispatchEvent(first)
       expect(view.hasFocus, '首次按下把焦点交还编辑器').toBe(true)
       expect(view.state.selection.main.head, '选区不变').toBe(0)
-      const second = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
-      target.dispatchEvent(second)
-      expect(second.defaultPrevented, '已聚焦后的普通按下放行（原生拖选的前提）').toBe(false)
+      const pending = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+      target.dispatchEvent(pending)
+      expect(pending.defaultPrevented, 'DOM 已获焦但布局尚未测量').toBe(true)
+      await afterEditorMeasure(view)
+      const ready = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+      target.dispatchEvent(ready)
+      expect(ready.defaultPrevented, '首轮测量后放行原生拖选').toBe(false)
     } finally {
       view.destroy()
     }
   })
 
-  it('#742 第4轮：无 href 的占位锚按普通渲染文字处理，失焦时首按只交还焦点', () => {
+  it('#742 无 href 的占位锚按普通渲染文字处理，失焦时首按只交还焦点', async () => {
     const text = '前文\n\n<div>\n  <a id="spot">占位锚文字</a>\n</div>\n\n后文'
     const view = new EditorView({ state: buildState(text, EditorSelection.single(0)), parent: document.body })
     try {
@@ -524,7 +533,8 @@ describe('Live HTML 片段替换装饰：显隐切换', () => {
       expect(press(), '首次按下不允许起拖').toBe(true)
       expect(view.hasFocus).toBe(true)
       expect(view.state.selection.main.head).toBe(0)
-      expect(press(), '聚焦后的普通按下放行').toBe(false)
+      await afterEditorMeasure(view)
+      expect(press(), '焦点交接完成后的普通按下放行').toBe(false)
     } finally {
       view.destroy()
     }

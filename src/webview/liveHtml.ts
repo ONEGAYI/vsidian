@@ -496,17 +496,32 @@ function nodeInHtmlGuard(view: EditorView, node: Node | null): boolean {
  * 晚于编辑器注册的监听拦不住第一下 Backspace）。事件目标不是本视图正文（焦点在
  * 渲染区内的控件上、或在别的编辑器里）时不生效——按键归控件或那个编辑器。
  *
+ * 焦点交接以首轮测量为界：CM6 的布局测量可能在浏览器 selectionchange 之前读取
+ * DOM 选区，此时 ignoreEvent 尚无机会拦截。交接完成前，渲染区的普通按下只同步正文
+ * 焦点与选区，不产生新的原生选区；之后照常拖选。
+ *
  * 同一插件兼管**点回正文复位**：DOM 选区还留在渲染区时在正文上普通按下，若点中
  * 的正是光标原位，编辑器的鼠标选区处理因选区未变而不派发（且阻止了 mousedown
  * 默认行为），DOM 选区不会被重写，之后的按键仍会被上面的守卫拦下。此时派发一笔
  * select.pointer 事务，让编辑器把 DOM 选区同步回正文选区（点中别处时编辑器自己
  * 会派发，这里不介入）。
  */
-const liveHtmlKeyboardGuard = ViewPlugin.fromClass(class {
+const liveHtmlInputGuard = ViewPlugin.fromClass(class {
+  awaitingFocusMeasure = false
+  private readonly focusMeasure = {
+    read: () => null,
+    write: () => { this.awaitingFocusMeasure = false },
+  }
+
   constructor(readonly view: EditorView) {
+    view.contentDOM.addEventListener('focus', this.onFocus)
     view.dom.addEventListener('mousedown', this.onMousedown, true)
     view.dom.addEventListener('keydown', this.onKeydown, true)
     view.dom.addEventListener('paste', this.onPaste, true)
+  }
+  private onFocus = (): void => {
+    this.awaitingFocusMeasure = true
+    this.view.requestMeasure(this.focusMeasure)
   }
   private guarded(event: Event): boolean {
     return event.target === this.view.contentDOM && domSelectionInHtmlGuard(this.view)
@@ -532,6 +547,7 @@ const liveHtmlKeyboardGuard = ViewPlugin.fromClass(class {
     event.stopImmediatePropagation()
   }
   destroy(): void {
+    this.view.contentDOM.removeEventListener('focus', this.onFocus)
     this.view.dom.removeEventListener('mousedown', this.onMousedown, true)
     this.view.dom.removeEventListener('keydown', this.onKeydown, true)
     this.view.dom.removeEventListener('paste', this.onPaste, true)
@@ -859,9 +875,9 @@ export class LiveHtmlWidget extends WidgetType {
     host.setAttribute('data-tooltip', t('html.blockTooltip'))
     // #742 宿主按下守卫（真实 Chromium 实证的三处缺口，仅 ignoreEvent 不够）：
     // ①带修饰键的按下会把编辑器选区扩到块边缘而触发显形——阻止默认行为；
-    // ②编辑器未聚焦时首次按下会把光标落到块边缘——阻止默认行为并交还焦点
-    // （目标为表单控件、summary、label 时不拦：原生按下只聚焦控件；被拦的这次
-    // 按下不开始拖选，再拖即正常）；
+    // ②未聚焦或刚获焦尚未测量时，首次按下可能把光标映射到块边缘——只交还
+    // 焦点、同步正文选区，不开始拖选。表单控件、summary、label 不拦；测量后
+    // 的普通按下仍由浏览器处理；
     // ③链接上的按下会被浏览器把焦点移到链接上，编辑器就此失焦（之后渲染区里的
     // 拖选与键入都落空）——阻止默认行为（click 照常触发，激活不受影响），未聚焦
     // 时顺带交还焦点。
@@ -891,7 +907,8 @@ export class LiveHtmlWidget extends WidgetType {
         if (!owner.hasFocus) owner.focus()
         return
       }
-      if (!owner.hasFocus && !isHtmlGuardControlTarget(target)) {
+      if (!isHtmlGuardControlTarget(target) &&
+          (!owner.hasFocus || owner.plugin(liveHtmlInputGuard)?.awaitingFocusMeasure)) {
         event.preventDefault()
         owner.focus()
       }
@@ -1107,7 +1124,7 @@ export const liveHtml: Extension = [
   liveHtmlPresentation,
   liveHtmlDecorations,
   EditorView.domEventHandlers({ mousedown: htmlWidgetMousedown }),
-  liveHtmlKeyboardGuard,
+  liveHtmlInputGuard,
 ]
 
 /**
