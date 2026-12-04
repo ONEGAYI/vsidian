@@ -26,9 +26,8 @@
 // - #576 评审 P2-4 style 属性：值是 CSS 声明列表——url() 产按 CSS 词法
 //   扫描（引号形态同产），相对目标沿媒体同款订阅改写（成功重装为解析
 //   地址、失败保持原文）；片段 url(#id) 归 ID 作用域管线。
-// - a[href]：**不改写**（导航归 Reading 点击委托/宿主 linkTarget 分类
-//   ——单一权威，Live 侧点击显形优先）；唯一例外是 B 域内 `#frag` 锚点
-//   经 ID 作用域前缀化（锚点归属 B——不伪造宿主 A 的锚跳目标）。
+// - a[href]：不参与相对资源解析。引用文档的页内 href 在 DOM 中按 ID
+//   作用域改写；向宿主发起文档跳转时使用改写前的 href。
 // - 失败语义：失败候选/属性保持原文（浏览器按原生语义回退/失败，不编造
 //   地址）；危险协议在净化层已拒，本层不越权。
 //
@@ -112,6 +111,12 @@ const activeBindings = new Set<{ dispose(): void; sweep(): void }>()
 const bindingsByRoot = new Map<HTMLElement, { dispose(): void; sweep(): void }>()
 
 const XLINK_NS = 'http://www.w3.org/1999/xlink'
+const sourceLinkHrefs = new WeakMap<Element, string>()
+
+/** 取文档跳转地址，不把渲染 DOM 的 ID 隔离前缀传给宿主。 */
+export function htmlLinkNavigationHref(anchor: Element): string | null {
+  return sourceLinkHrefs.get(anchor) ?? anchor.getAttribute('href')
+}
 
 /**
  * #573（T08）ID 文档作用域（B/C 单侧前缀化，模块头注释）：产物内全部
@@ -156,7 +161,9 @@ function applyHtmlIdScope(
         continue
       }
       if (attr.name === 'href') {
-        el.setAttribute('href', rewriteHrefFragmentValue(value, prefix))
+        const scoped = rewriteHrefFragmentValue(value, prefix)
+        if (el.localName === 'a' && scoped !== value) sourceLinkHrefs.set(el, value)
+        el.setAttribute('href', scoped)
         continue
       }
       if (attr.name === 'style' || attr.name.startsWith('fill') ||
@@ -252,6 +259,11 @@ export function prepareHtmlResources(root: HTMLElement, deps: HtmlResourceMountD
   }
 
   // ---- srcset 管线（img 与 picture source）----
+  // 管理器逻辑图源记忆：候选同步落定（缓存命中）时 srcset 会被即刻重组回写、
+  // 原文记忆属性随之清除——下方管理器绑定必须拿到首个候选的**原文**。解析后的
+  // 地址不是宿主可解析的资源键（data: 地址会被判成「找不到图片」）。既有缺陷：
+  // Live 渲染块存活时切阅读模式、源码显形后再渲染，都走同步落定分支
+  const srcsetLogicalSrc = new Map<Element, string>()
   for (const el of Array.from(root.querySelectorAll<HTMLElement>('img[srcset], source[srcset]'))) {
     if (!owns(el)) {
       continue
@@ -265,6 +277,9 @@ export function prepareHtmlResources(root: HTMLElement, deps: HtmlResourceMountD
       continue
     }
     el.setAttribute(SRCSET_MEMO_ATTR, raw)
+    if (el instanceof HTMLImageElement) {
+      srcsetLogicalSrc.set(el, candidates[0]!.url)
+    }
     owners.push(el)
     const settled: Array<string | null> = candidates.map(() => null)
     let pending = 0
@@ -304,9 +319,8 @@ export function prepareHtmlResources(root: HTMLElement, deps: HtmlResourceMountD
       }
       const srcsetRaw = img.getAttribute(SRCSET_MEMO_ATTR) ?? img.getAttribute('srcset')
       const candidates = srcsetRaw !== null ? parseSrcsetCandidates(srcsetRaw) : []
-      const logicalSrc = candidates.length > 0
-        ? candidates[0]!.url
-        : img.getAttribute('src') ?? ''
+      const logicalSrc = srcsetLogicalSrc.get(img)
+        ?? (candidates.length > 0 ? candidates[0]!.url : img.getAttribute('src') ?? '')
       if (logicalSrc === '' && img.getAttribute('src') === null) {
         // 无任何图源语义：交给既有 prepareReadingImages 同款口径（空串绑定）
       }

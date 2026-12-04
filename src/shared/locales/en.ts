@@ -409,6 +409,9 @@ export const en = {
   'setting.readingTableLayout.singleLine': 'Keep on one line',
   'setting.readingTableStickyHeader.title': 'Freeze table headers in reading view',
   'setting.readingTableStickyHeader.description': 'Keep table headers pinned to the top while scrolling long tables in reading view. Turn off to let headers scroll with the table.',
+  /** #743 HTML 源码淡显（editor.htmlFadedSource）——copy confirmed in the 2026-12-03 interview */
+  'setting.htmlFadedSource.title': 'Faded HTML source',
+  'setting.htmlFadedSource.description': 'In Live Preview, HTML fragments that render nothing visible (such as empty anchors) show their source in a faded color. Moving the cursor into the fragment restores the editable source.',
   'reading.horizontalScrollbar': 'Scroll reading content horizontally',
   'setting.readingBreaks.description': 'When enabled, a single line break inside a paragraph creates a line break in reading view (including embeds and hover previews), matching live preview. When off, standard Markdown rules join lines into one paragraph unless you end a line with two spaces or add a blank line.',
   /** #222 embed card height cap (embeds scroll internally past it) */
@@ -1382,8 +1385,8 @@ export const en = {
   'contextMenu.graphicExportSvg': 'Export as SVG',
   'contextMenu.graphicExportPng': 'Export as PNG',
   'contextMenu.graphicCopySource': 'Copy source',
-  /** 块级原生 HTML（#567/T02） */
-  'html.blockTooltip': 'HTML block — click to edit source',
+  /** 块级原生 HTML（#567/T02；#742 起渲染区受点击保护，入口只剩按钮与光标移入） */
+  'html.blockTooltip': 'HTML block — move the cursor in or use the button to edit source',
   /** 命令面板/快捷键页操作名（keybindings 注册表 titleKey） */
   'command.block.copyLink.title': 'Copy link to current block',
   // ---- #438 图形块场景簇四操作（右键菜单项的键位评估记录；默认未绑定） ----

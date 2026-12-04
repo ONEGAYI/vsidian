@@ -271,6 +271,25 @@ describe('页面结构（#33 归属与空状态）', () => {
     box.dispatchEvent(new Event('change'))
     expect(sent).toContainEqual({ kind: 'settings.set', values: { 'editor.readingBreaks': true } })
   })
+
+  it('HTML 源码淡显（#743）渲染于编辑器页显示小节末位：默认关闭、快照回显、切换上送 settings.set', () => {
+    const { view, parent, sent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
+    clickNav(parent, zhCn['settings.editorCategory'])
+    const items = [...sectionByTitle(parent, zhCn['settings.groupDisplay'])
+      .querySelectorAll<HTMLElement>(`.${SETTINGS_PAGE_CLASS_NAMES.item}`)]
+    const titles = items.map((el) => el.querySelector(`.${SETTINGS_PAGE_CLASS_NAMES.itemTitle}`)?.textContent)
+    expect(titles.indexOf(zhCn['setting.htmlFadedSource.title']), '落「显示」组末位').toBe(titles.length - 1)
+    const item = items[items.length - 1]
+    expect(item.querySelector(`.${SETTINGS_PAGE_CLASS_NAMES.itemDescription}`)?.textContent)
+      .toBe(zhCn['setting.htmlFadedSource.description'])
+    const box = item.querySelector<HTMLInputElement>(`input.${SETTINGS_PAGE_CLASS_NAMES.checkbox}`)!
+    expect(box.checked).toBe(false) // 默认关闭（与现状一致：隐身片段整行不可见）
+    view.handleHostMessage({ kind: 'settings.snapshot', values: { 'editor.htmlFadedSource': true } })
+    expect(box.checked, '回显宿主已保存的非默认值').toBe(true)
+    box.checked = false
+    box.dispatchEvent(new Event('change'))
+    expect(sent).toContainEqual({ kind: 'settings.set', values: { 'editor.htmlFadedSource': false } })
+  })
 })
 
 describe('定义渲染与快照回显', () => {
@@ -671,7 +690,7 @@ describe('分组重组二轮还原（#163 验收反馈：侧栏只留常规/编�
     ])
     // #298 迁组后「显示」小节不再收录 embed.* / hover.* 条目；#318 打开
     // 提示（editor.searchRevealHint）随注册表顺序追加在末位，#423 阅读宽松
-    // 换行（editor.readingBreaks）同规则追加
+    // 换行（editor.readingBreaks）同规则追加，#743 HTML 源码淡显同规则
     expect(groupItemTitles(parent, zhCn['settings.groupDisplay']))
       .toEqual([
         zhCn['setting.editorLineNumbers.title'],
@@ -680,6 +699,7 @@ describe('分组重组二轮还原（#163 验收反馈：侧栏只留常规/编�
         zhCn['setting.readingBreaks.title'],
         zhCn['setting.readingTableLayout.title'],
         zhCn['setting.readingTableStickyHeader.title'],
+        zhCn['setting.htmlFadedSource.title'],
       ])
     // #237 多光标（editor.multicursor 域落编辑组）
     expect(groupItemTitles(parent, zhCn['settings.groupEditing']))

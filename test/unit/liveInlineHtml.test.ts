@@ -6,7 +6,7 @@
 // 与集成层。
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
-import { EditorSelection, EditorState, type SelectionRange } from '@codemirror/state'
+import { Compartment, EditorSelection, EditorState, type SelectionRange } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import {
   LIVE_INLINE_HTML_CLASS_NAMES,
@@ -19,6 +19,7 @@ import {
 } from '../../src/webview/liveInlineHtml'
 import { liveDecorationsField } from '../../src/webview/liveDecorations'
 import { liveHtml, liveHtmlSpansField } from '../../src/webview/liveHtml'
+import { HTML_FADED_SOURCE_CLASS, liveHtmlFadedSource } from '../../src/webview/htmlFadedSource'
 
 function buildState(text: string, selection: EditorSelection) {
   return EditorState.create({
@@ -457,5 +458,94 @@ describe('#576 五轮复审 P2-3：围栏范围扩张（祖先链名同构但块
     expect(state.field(liveInlineHtmlSpansField)).toHaveLength(0)
     const next = state.update({ changes: { from: 3, to: 4 } }).state
     expect(next.field(liveInlineHtmlSpansField)).toHaveLength(1)
+  })
+})
+
+describe('#743 源码淡显（行内片段）', () => {
+  const ANCHOR = '<a id="x"></a>'
+
+  it('开关开且片段隐身 → 行内宿主内有纯文本副本；开关关或有可见输出 → 无副本；eq 随开关区分', () => {
+    expect(new LiveInlineHtmlWidget(ANCHOR, 0, ANCHOR.length, 'doc').toDOM()
+      .querySelector(`.${HTML_FADED_SOURCE_CLASS}`), '开关关：与现状一致').toBeNull()
+    const on = new LiveInlineHtmlWidget(ANCHOR, 0, ANCHOR.length, 'doc', true).toDOM()
+    const copy = on.querySelector(`.${HTML_FADED_SOURCE_CLASS}`)!
+    expect(copy, '隐身片段有淡显副本').not.toBeNull()
+    expect(copy.textContent, '副本即片段源码原文').toBe(ANCHOR)
+    expect(copy.closest(`.${LIVE_INLINE_HTML_CLASS_NAMES.host}`), '副本在行内宿主内').toBe(on)
+    expect(on.querySelector('#x'), '渲染结果本身不变（空锚点照旧在）').not.toBeNull()
+    const visible = '<span>文字</span>'
+    expect(new LiveInlineHtmlWidget(visible, 0, visible.length, 'doc', true).toDOM()
+      .querySelector(`.${HTML_FADED_SOURCE_CLASS}`), '有可见输出不淡显').toBeNull()
+    expect(new LiveInlineHtmlWidget(ANCHOR, 0, ANCHOR.length, 'doc', true)
+      .eq(new LiveInlineHtmlWidget(ANCHOR, 0, ANCHOR.length, 'doc'))).toBe(false)
+    expect(new LiveInlineHtmlWidget(ANCHOR, 0, ANCHOR.length, 'doc', true)
+      .eq(new LiveInlineHtmlWidget(ANCHOR, 0, ANCHOR.length, 'doc', true))).toBe(true)
+  })
+
+  it('点击行内淡显副本 = 选中完整源码并显形（与行内片段普通点击同一执行体）', () => {
+    const text = `前文 ${ANCHOR} 后文`
+    const from = text.indexOf(ANCHOR)
+    const state = EditorState.create({
+      doc: text,
+      extensions: [liveDecorationsField, liveHtml, liveInlineHtml, liveHtmlFadedSource(true)],
+      selection: EditorSelection.single(0),
+    })
+    const view = new EditorView({ state, parent: document.body })
+    try {
+      const copy = view.dom.querySelector(`.${HTML_FADED_SOURCE_CLASS}`)!
+      expect(copy, '淡显副本在场').toBeTruthy()
+      copy.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
+      expect(view.state.selection.main.from).toBe(from)
+      expect(view.state.selection.main.to).toBe(from + ANCHOR.length)
+      expect(view.dom.querySelector(`.${LIVE_INLINE_HTML_CLASS_NAMES.host}`), '显形后行内 widget 撤下').toBeNull()
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('#743 第4轮：行内热切换保留可见与隐身片段的原生内容', () => {
+    const compartment = new Compartment()
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: `前文 <span id="inline-visible">可见</span> 与 ${ANCHOR} 后文`,
+        extensions: [liveDecorationsField, liveHtml, liveInlineHtml, compartment.of(liveHtmlFadedSource(false))],
+      }),
+      parent: document.body,
+    })
+    try {
+      const visible = view.dom.querySelector('#inline-visible')!
+      const anchor = view.dom.querySelector('#x')!
+      for (const on of [true, false]) {
+        view.dispatch({ effects: compartment.reconfigure(liveHtmlFadedSource(on)) })
+        expect(view.dom.querySelector('#inline-visible')).toBe(visible)
+        expect(view.dom.querySelector('#x')).toBe(anchor)
+        expect(view.dom.querySelectorAll(`.${HTML_FADED_SOURCE_CLASS}`)).toHaveLength(on ? 1 : 0)
+      }
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('行内装饰随开关 facet 重建（Compartment 热重配）：关 → 无，开 → 有带淡显的 widget，再关 → 撤下', () => {
+    const text = `前文 ${ANCHOR} 后文`
+    const compartment = new Compartment()
+    const make = (on: boolean) => EditorState.create({
+      doc: text,
+      extensions: [liveDecorationsField, liveHtml, liveInlineHtml, compartment.of(liveHtmlFadedSource(on))],
+      selection: EditorSelection.single(0),
+    })
+    const fadedCount = (state: EditorState) => {
+      let count = 0
+      state.field(liveInlineHtmlDecorations).between(0, text.length, (_from, _to, value) => {
+        if ((value.spec as { widget?: LiveInlineHtmlWidget }).widget?.faded) count += 1
+      })
+      return count
+    }
+    const off = make(false)
+    expect(fadedCount(off)).toBe(0)
+    const on = off.update({ effects: compartment.reconfigure(liveHtmlFadedSource(true)) }).state
+    expect(fadedCount(on), '开后装饰重建出带淡显的 widget').toBe(1)
+    const offAgain = on.update({ effects: compartment.reconfigure(liveHtmlFadedSource(false)) }).state
+    expect(fadedCount(offAgain), '再关后撤下').toBe(0)
   })
 })

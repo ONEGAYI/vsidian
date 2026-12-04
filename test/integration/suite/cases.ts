@@ -40,7 +40,7 @@ import { execFileSync } from 'node:child_process'
 import * as nodeHttps from 'node:https'
 import * as nodePath from 'node:path'
 import { LOCALE_MESSAGES, resolveLocale } from '../../../src/shared/locales'
-import type { HoverPreviewPdfProbe, PaintProbe, ReadingEmbedPdfProbe } from '../../../src/shared/protocol'
+import type { HtmlFadedPaint, HoverPreviewPdfProbe, PaintProbe, ReadingEmbedPdfProbe } from '../../../src/shared/protocol'
 import { READING_TABLE_STICKY_HEADER_DEFAULT, READING_TABLE_STICKY_HEADER_KEY } from '../../../src/shared/settings'
 import type { DiagnosticSnapshot } from '../../../src/shared/testDiagnostics'
 import { ADDON_API_VERSION } from '../../../src/shared/addonIdentity'
@@ -930,6 +930,24 @@ interface ViewState {
         srcdocFrames: number
         shields: number
         visible: boolean
+      }
+      /** #742 渲染区点击保护面：恒产出（Reading 下没有块级 Live 宿主，不构成断言
+       *  依据）。可交互面在最上层、宿主不可键入——命中观测（集成绘制层断言依据） */
+      guard?: {
+        hosts: number
+        interactive: boolean
+        uneditable: boolean
+        shields: number
+        misses: string[]
+      }
+      /** #743 源码淡显绘制面：当前激活内容域内淡显副本的在场数与首个副本的
+       *  计算呈现（设置开且片段隐身时 Live 侧 > 0，Reading 恒 0）；
+       *  inline / block 分形态各取首个副本 */
+      faded?: {
+        copies: number
+        visible: boolean
+        inline: HtmlFadedPaint
+        block: HtmlFadedPaint
       }
     }
     /** #569（T04）文档样式绘制：产物键集 + Reading 直接子块计算色 +
@@ -2339,24 +2357,27 @@ export const cases: Array<[string, () => Promise<void>]> = [
 
 
   ['注入编辑写回 TextDocument 并保存后磁盘回读一致（中文/emoji）', async () => {
-    await openWithEditor('lf.md')
-    await waitSessionReady('lf.md')
-    // LF 文档中在 offset 33（组合 emoji 行后）插入新段落：模拟 webview 用户输入
+    const file = 'lf.md'
+    const uri = wsUri(file)
+    await openWithEditor(file)
+    const { version } = await waitSessionReady(file)
+    // 前序 diff 用例会编辑并还原这份文档；文本恢复了，宿主版本仍可能大于 1。
+    // 像真实 webview 一样以会话当前版本为基线，在组合 emoji 后插入新段落。
     const insertAt = LF_DOC.indexOf('- 列表项一')
-    await vscode.commands.executeCommand(CMD.injectMessage, wsUri('lf.md').toString(), {
+    await vscode.commands.executeCommand(CMD.injectMessage, uri.toString(), {
       kind: 'edit.request',
-      sessionId: '', // 由钩子按面板填充校验，此处留空由扩展侧测试钩子替换
-      docUri: wsUri('lf.md').toString(),
+      sessionId: '', // 由钩子按目标面板填充
+      docUri: uri.toString(),
       seq: 1,
-      baseVersion: 1,
+      baseVersion: version,
       changes: [{ offset: insertAt, length: 0, text: '插入的新段落\n' }],
     })
-    const doc = await vscode.workspace.openTextDocument(wsUri('lf.md'))
-    await poll('文档内容更新', () => (doc.getText() === LF_DOC_AFTER_EDIT ? true : undefined))
+    const doc = await vscode.workspace.openTextDocument(uri)
+    await poll(`文档内容更新（基线版本 ${version}）`, () => doc.getText() === LF_DOC_AFTER_EDIT ? true : undefined)
     assert(doc.isDirty, '编辑后文档应处于 dirty 状态')
     const saved = await doc.save()
     assert(saved, '保存失败')
-    const disk = await readDisk('lf.md')
+    const disk = await readDisk(file)
     assert(disk === LF_DOC_AFTER_EDIT, `保存后磁盘回读不一致：${JSON.stringify(disk)}`)
   }],
 
@@ -20849,12 +20870,14 @@ export const cases: Array<[string, () => Promise<void>]> = [
       ])
       await openWithEditor(file)
       await waitSessionReady(file)
-      // Live：三帧装配（sandbox 矩阵 + 本地 src 归属改写 + shield 全覆盖）。
+      // Live：三帧装配（sandbox 矩阵 + 本地 src 归属改写）。#742 起块级渲染区
+      // 受点击保护、帧内直接交互——不再装 shield（三帧皆块级，Live 与 Reading
+      // 同为 0；行内帧的 shield 由浏览器套件 htmlIframe572 覆盖）。
       // 等待谓词含本地 src 已改写（相对地址首跳会被资源服务拒绝——同 img
       // 的坏相对候选问题，改写落地前的帧导航属既有语义，断言只看终态）
       const live = await waitViewState(file, (v) =>
         v.viewMode === 'live' && v.paint?.html?.iframes !== undefined &&
-        v.paint.html.iframes.frames === 3 && v.paint.html.iframes.shields === 3 &&
+        v.paint.html.iframes.frames === 3 && v.paint.html.iframes.shields === 0 &&
         (v.paint.html.iframes.srcs[0] ?? '').includes('iframe-page-572.html') &&
         /vscode-webview|vscode-resource/.test(v.paint.html.iframes.srcs[0] ?? ''), 0, 45000)
       const liveFrames = live.paint!.html!.iframes!
@@ -20906,6 +20929,88 @@ export const cases: Array<[string, () => Promise<void>]> = [
         rm(nodePath.join(wsDir!, plainFile), { force: true }).catch(() => undefined),
       ])
       tlsServer.close()
+    }
+  }],
+
+  ['HTML 源码淡显：隐身片段的淡显副本绘制与开关热应用（#743）', async () => {
+    // 文档：行内空锚点 + 块级空元素（两段隐身片段）+ 可见文字片段（不淡显）
+    const file = 'html-faded-743.md'
+    const doc = ['开篇', '', '<a id="anchor"></a>', '', '<div id="empty"></div>', '', '<span>可见文字</span>', '', '尾段'].join('\n')
+    try {
+      await writeFile(nodePath.join(wsDir!, file), doc, 'utf8')
+      // 默认关（设置重置面已含默认值——显式再钉一次，防前序用例残留）
+      await vscode.commands.executeCommand('onegayi.vsidian._test.setSettings', { 'editor.htmlFadedSource': false })
+      await openWithEditor(file)
+      await waitSessionReady(file)
+      const off = await waitViewState(file, (v) =>
+        v.viewMode === 'live' && v.paint?.html?.faded !== undefined && v.paint.html.inline !== undefined, 0, 30000)
+      assert(off.paint!.html!.faded!.copies === 0,
+        `默认关闭：零淡显副本（实际 ${JSON.stringify(off.paint!.html!.faded)}）`)
+      // 开：宿主设置变更经 settings.changed 热应用到面板——两段隐身片段淡显，
+      // 可见文字片段不淡显。绘制层证据：命中绘制 + 计算透明度 + white-space
+      await vscode.commands.executeCommand('onegayi.vsidian._test.setSettings', { 'editor.htmlFadedSource': true })
+      const on = await waitViewState(file, (v) =>
+        v.viewMode === 'live' && (v.paint?.html?.faded?.copies ?? 0) === 2, 0, 30000)
+      const faded = on.paint!.html!.faded!
+      assert(faded.visible === true, `副本实际绘制（elementFromPoint 命中；实际 ${JSON.stringify(faded)}）`)
+      // 行内与块级各一条绘制层断言：命中绘制 + 计算透明度 + white-space + 副本即片段源码
+      for (const [shape, source] of [
+        ['inline', '<a id="anchor"></a>'], ['block', '<div id="empty"></div>'],
+      ] as const) {
+        const paint = faded[shape]
+        assert(paint.visible === true, `${shape} 副本实际绘制（elementFromPoint 命中；实际 ${JSON.stringify(paint)}）`)
+        assert(paint.opacity === '0.55', `${shape} 副本计算透明度 0.55（实际 ${paint.opacity}）`)
+        assert(paint.whiteSpace === 'pre-wrap', `${shape} 副本 white-space: pre-wrap（实际 ${paint.whiteSpace}）`)
+        assert(paint.text === source, `${shape} 副本即片段源码（实际 ${JSON.stringify(paint.text)}）`)
+      }
+      // Reading：阅读容器不产副本
+      await vscode.commands.executeCommand('onegayi.vsidian.mode.toReading', wsUri(file))
+      const reading = await waitViewState(file, (v) =>
+        v.viewMode === 'reading' && v.paint?.html?.faded !== undefined && v.paint.html.faded.copies === 0, 0, 30000)
+      assert(reading.paint!.html!.faded!.copies === 0, '阅读模式零副本（设置只辖实时预览）')
+      // 关：切回 Live 后副本撤下（热切换，文档不动）
+      await vscode.commands.executeCommand('onegayi.vsidian.mode.toLive', wsUri(file))
+      await vscode.commands.executeCommand('onegayi.vsidian._test.setSettings', { 'editor.htmlFadedSource': false })
+      const offAgain = await waitViewState(file, (v) =>
+        v.viewMode === 'live' && v.paint?.html?.faded?.copies === 0, 0, 30000)
+      assert(offAgain.text === doc, '热切换不动文档')
+    } finally {
+      await vscode.commands.executeCommand('onegayi.vsidian._test.setSettings', { 'editor.htmlFadedSource': false })
+      await rm(nodePath.join(wsDir!, file), { force: true }).catch(() => undefined)
+    }
+  }],
+
+  ['HTML 渲染区点击保护：可交互面绘制与不可键入装配（#742）', async () => {
+    // 文档：块级 HTML（折叠标题 / 勾选框 / 输入框 / srcdoc 帧）+ 尾段；光标在块外
+    const file = 'html-guard-742.md'
+    const doc = [
+      '开篇', '',
+      '<div id="g742">',
+      '<details><summary>折叠标题</summary><p>折叠正文</p></details>',
+      '<input id="g742-check" type="checkbox">',
+      '<input id="g742-text" type="text" value="初始">',
+      '<iframe id="g742-frame" srcdoc="<b>帧内</b>" height="40"></iframe>',
+      '</div>', '',
+      '尾段',
+    ].join('\n')
+    try {
+      await writeFile(nodePath.join(wsDir!, file), doc, 'utf8')
+      await openWithEditor(file)
+      await waitSessionReady(file)
+      // 绘制层断言（view.state.paint）：渲染根命中绘制；宿主内控件与帧的可视区中心
+      // 命中自身（可交互面在最上层、无遮挡层）；宿主 contenteditable=false（渲染
+      // 内容不是键入目标）；块级宿主内零命中层
+      const live = await waitViewState(file, (v) =>
+        v.viewMode === 'live' && v.paint?.html?.guard !== undefined && v.paint.html.guard.hosts >= 1, 0, 30000)
+      const html = live.paint!.html!
+      assert(html.visible === true, `渲染根实际绘制（实际 roots=${html.roots} visible=${html.visible}）`)
+      const guard = html.guard!
+      assert(guard.interactive === true,
+        `可交互面在最上层——控件与帧的可视区中心命中自身（实际 ${JSON.stringify(guard)}）`)
+      assert(guard.uneditable === true, `宿主不是键入目标（实际 ${JSON.stringify(guard)}）`)
+      assert(guard.shields === 0, `块级渲染区不装命中层（实际 ${guard.shields}）`)
+    } finally {
+      await rm(nodePath.join(wsDir!, file), { force: true }).catch(() => undefined)
     }
   }],
 

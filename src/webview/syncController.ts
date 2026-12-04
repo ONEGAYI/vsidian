@@ -190,7 +190,7 @@ import { setOccurrenceHitActive } from './hitReveal'
 import { LINK_MOD_CLASS, LINK_CLASS_NAMES, WIKILINK_CLASS_NAMES, activateLinkAtPos, activateLooseLinkAtPos, activateWikilinkAtPos, menuLinkHitAtPos } from './liveLinks'
 import { MATH_CLASS_NAMES } from '../shared/math'
 import { liveEmbedCardsHostMark, liveEmbedSpansField, setLiveEmbedCards } from './liveEmbed'
-import { liveDocStyle, liveHtmlDocScope, liveHtmlDocScopeOf, revealHtmlSourceAtCursor, ROOT_DOC_SCOPE } from './liveHtml'
+import { domSelectionInHtmlGuard, htmlGuardSelection, liveDocStyle, liveHtmlDocScope, liveHtmlDocScopeOf, liveViewAtDom, revealHtmlSourceAtCursor, ROOT_DOC_SCOPE } from './liveHtml'
 import {
   hubResourcePort,
   invalidateAllHtmlResources,
@@ -600,6 +600,9 @@ const liveEndSpace = ViewPlugin.fromClass(class {
   }
 })
 
+/** 正文菜单启用态与执行目标来自同一次观察。DOM 选区本身可能先于菜单失效。 */
+type LiveContextMenuSnapshot = MenuContextSnapshot & { renderedSelectionAtOpen: boolean }
+
 /** webview 持久化状态（retainContextWhenHidden 关闭时重载恢复） */
 interface PersistedState {
   seq?: number
@@ -981,7 +984,7 @@ export class WebviewSyncController {
    *  分支须在 closeContextMenu 之前捕获局部变量（close 先于分派清理本字段，
    *  分支执行期读字段恒 null——错误模式已有注释在 getContextMenuSnapshot）；
    *  锚点过期重验沿 contextMenuDoc 既有模式） */
-  private contextMenuSnapshot: MenuContextSnapshot | null = null
+  private contextMenuSnapshot: LiveContextMenuSnapshot | null = null
   /** 菜单打开时的文档快照（命令执行时 doc 已变则放弃——锚点过期防御） */
   private contextMenuDoc: Text | null = null
   /** #658（T07）Callout 类型页取色预览生命周期（探针 + 观察器；菜单打开
@@ -8411,7 +8414,7 @@ export class WebviewSyncController {
    *  （table/graphic/link 与安全降级矩阵对齐——结构敏感区不采链接，嵌入
    *  与代码上下文由链接查询内核排除）；表格树解析失败负载缺省不阻塞打开。
    *  P2-10：view 参数化（嵌入实例与主正文同判定族） */
-  private contextSnapshotAt(view: EditorView, pos: number): MenuContextSnapshot | null {
+  private contextSnapshotAt(view: EditorView, pos: number): LiveContextMenuSnapshot | null {
     if (pos < 0 || pos > view.state.doc.length) {
       return null
     }
@@ -8440,9 +8443,12 @@ export class WebviewSyncController {
       }
       selectionLines = collected
     }
+    const rendered = htmlGuardSelection(view)
     return {
       zone,
-      hasSelection: !selection.empty,
+      // #742 剪切/复制跟随本实例的当前选区：渲染区只单击时，即使正文留有旧选区也置灰。
+      hasSelection: rendered === null ? !selection.empty : !rendered.isCollapsed,
+      renderedSelectionAtOpen: rendered !== null,
       blockTarget: contextMenuBlockTargetAt(lines, lineIndex, fmEndLine),
       line: zone === 'normal' ? menuLineStructureOf(lines[lineIndex] ?? '') : PLAIN_MENU_LINE,
       ...(selectionLines !== undefined ? { selectionLines } : {}),
@@ -8573,7 +8579,7 @@ export class WebviewSyncController {
    *  视口系 fixed clamp + 底部上翻（jsdom 无布局时退化为点击点）；子菜单
    *  右缘放不下装配期翻左（applySubmenuFlip）。P2-10：targetView 为菜单
    *  命令的目标（缺省主正文）；打开时捕获，执行前重验 */
-  private openContextMenu(snapshot: MenuContextSnapshot, clientX: number, clientY: number,
+  private openContextMenu(snapshot: LiveContextMenuSnapshot, clientX: number, clientY: number,
     targetView?: EditorView): void {
     const view = targetView ?? this.view
     if (!view) {
@@ -8693,15 +8699,28 @@ export class WebviewSyncController {
 
   /** 菜单还焦：还回打开前的焦点宿主（已移出文档时回落编辑器）。仅在焦点
    *  仍在菜单内时被调用（关闭路径已有 contains 判定）。P2-10：回落目标 =
-   *  菜单捕获的目标视图（嵌入打开则回嵌入选区，不误落主正文） */
+   *  菜单捕获的目标视图（嵌入打开则回嵌入选区，不落主正文）
+   *
+   *  #742 渲染区点击保护：实际还焦目标是 Live 内容区、而该实例的渲染区留有 DOM
+   *  选区时，经它的 focus() 聚焦并同步正文选区。命令目标可能是不同的实例。
+   *  直接聚焦内容区的话，浏览器会把渲染区里的 DOM 选区挪到正文开头，而这个挪动
+   *  只在 CodeMirror 没有挂起的「选区已变」记录时才被识别成聚焦引起；菜单夺焦期间
+   *  这份记录恰好挂着（要等下一渲染帧的度量才清），此时关闭菜单（命令、Esc、外点
+   *  同一路径）正文选区会跳到文档开头。机制事实见 html-rendering 规格 */
   private restoreMenuFocus(): void {
     const prev = this.menuPrevFocus
     this.menuPrevFocus = null
+    const menuView = this.contextMenuView
     if (prev && prev.isConnected) {
-      prev.focus()
+      const previousView = liveViewAtDom(prev)
+      if (previousView !== null && prev === previousView.contentDOM && domSelectionInHtmlGuard(previousView)) {
+        previousView.focus()
+      } else {
+        prev.focus()
+      }
       return
     }
-    ;(this.contextMenuView ?? this.view)?.focus()
+    ;(menuView ?? this.view)?.focus()
   }
 
   /** 菜单命令分派：锚点过期防御后按命令执行——先查运行期 handler（覆写
@@ -8739,9 +8758,20 @@ export class WebviewSyncController {
     }
     const view = menuView
     const embed = embedTarget?.instance ?? null
-    this.closeContextMenu()
-    // 运行期 handler 优先（含覆写内置 id——替换内置执行体）
+    // 运行期 handler 优先（含覆写内置 id——替换内置执行体）；下面的 #742 判定只管内置执行体
     const handler = contextMenuHandlerForCommand(command)
+    // #742：菜单打开时已选定渲染区，则不能因滚动卸载或还焦改变 DOM 选区而改用旧正文。
+    // 关闭前只重验有没有本实例的渲染文字可原生复制；即使已失效，粘贴仍在入口拦下。
+    const clipboardCommand =
+      command === 'cut' || command === 'copy' || command === 'paste' || command === 'pastePlain'
+    const builtinClipboard = clipboardCommand && handler === undefined && this.targetEditable(view, embed)
+    const currentRendered = builtinClipboard ? htmlGuardSelection(view) : null
+    const renderedSelection = builtinClipboard &&
+      (menuSnapshot?.renderedSelectionAtOpen === true || currentRendered !== null)
+    if (currentRendered !== null && !currentRendered.isCollapsed && (command === 'copy' || command === 'cut')) {
+      document.execCommand('copy')
+    }
+    this.closeContextMenu()
     if (handler !== undefined) {
       handler()
       return
@@ -8789,11 +8819,12 @@ export class WebviewSyncController {
       return
     }
     if (command === 'cut' || command === 'copy') {
-      this.copySelectionToClipboard(command === 'cut', { view, embed })
+      // 渲染区选区已在关闭前处理；失效时没有可复制文字，不得回落到正文。
+      if (!renderedSelection) this.copySelectionToClipboard(command === 'cut', { view, embed })
       return
     }
     if (command === 'paste' || command === 'pastePlain') {
-      this.requestClipboardPaste({ view, embed, plain: command === 'pastePlain' })
+      this.requestClipboardPaste({ view, embed, plain: command === 'pastePlain', renderedSelection })
       return
     }
     if (command === 'selectAll') {
@@ -9140,8 +9171,12 @@ export class WebviewSyncController {
    *  两路径均固定本次目标并进入既有 paste 处理链。P2-10：发起时捕获目标
    *  视图（嵌入菜单的粘贴经端口写 B；回包重验实例在场）；plain 走纯文本
    *  桥（#314 pastePlain 命令）。#314 移植：目标身份（sessionId/docUri）
-   *  按目标实例——嵌入粘贴的 reqId 校验与组身份对齐实例会话，不再取根 */
-  private requestClipboardPaste(requestTarget?: { view?: EditorView; embed?: LiveEditorInstance | null; plain?: boolean }): void {
+   *  按目标实例——嵌入粘贴的 reqId 校验与组身份对齐实例会话，不再取根。
+   *  renderedSelection（#742）：菜单快照或关闭菜单前确认的「操作属于
+   *  渲染区」判定——关闭还焦时选区已被重写，执行期再取恒为否 */
+  private requestClipboardPaste(requestTarget?: {
+    view?: EditorView; embed?: LiveEditorInstance | null; plain?: boolean; renderedSelection?: boolean
+  }): void {
     const plain = requestTarget?.plain === true
     const resolved = requestTarget?.view !== undefined
       ? { view: requestTarget.view, embed: requestTarget.embed ?? null }
@@ -9150,6 +9185,12 @@ export class WebviewSyncController {
       return
     }
     const view = resolved.view
+    // #742 渲染区点击保护：DOM 选区落在受保护渲染内容内时，渲染内容不是键入目标——
+    // 菜单/改绑/命令面板的粘贴与 Ctrl+V 同样不作用于文档（多格式快照路径由转换
+    // 管线直接派发事务、不经 paste 事件，须在入口拦截）
+    if (requestTarget?.renderedSelection || domSelectionInHtmlGuard(view)) {
+      return
+    }
     if (!this.targetEditable(view, resolved.embed)) {
       return
     }
@@ -11237,7 +11278,8 @@ export class WebviewSyncController {
   }
 
   /** #567（T02）「编辑当前 HTML 源码」：光标所在 html 块 → 选中完整源码
-   *  区间（与渲染内容点击、编辑按钮三入口同一执行体；纯选区事务零写
+   *  区间（与编辑按钮、行内片段内容点击、#743 淡显副本点击各入口同一执行体；
+   *  块级渲染内容的点击自 #742 起受保护，不再进入源码；纯选区事务零写
    *  回——显形由既有装饰管线按选区触及接管）。无命中静默不动作。
    *  #568（T03）行内片段同源：块级无命中时按行内片段表解析（同一命令
    *  覆盖两种片段形态） */
@@ -12052,6 +12094,38 @@ export class WebviewSyncController {
           .reduce((m, el) => m + [...el.attributes].filter((a) => a.name.toLowerCase().startsWith('on')).length, 0),
         0),
     }
+    // #742 渲染区点击保护探针（live 侧）：可交互面在最上层——块级宿主内的控件
+    // 与帧可视区中心命中其自身或内部（遮挡层在场时命中落到遮挡层）；宿主不是键入
+    // 目标（widget DOM 被 CM6 自动置 contenteditable=false）；宿主内命中层数期望 0
+    const guardHosts = this.viewMode !== 'reading'
+      ? htmlRootEls.filter((root) => root.classList.contains('vsidian-live-html'))
+      : []
+    const centerHit = (el: HTMLElement): Element | null => {
+      const r = el.getBoundingClientRect()
+      return r.width > 0 && r.height > 0
+        ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+        : null
+    }
+    // 目标只取渲染内容根之内（右上角编辑按钮组是 chrome，不属可交互面）
+    const guardTargets = guardHosts.flatMap((host) => {
+      const content = host.querySelector('.vsidian-live-html-content')
+      return content ? [...content.querySelectorAll<HTMLElement>('input, select, textarea, button, summary, iframe')] : []
+    })
+    const guardPaint = {
+      hosts: guardHosts.length,
+      interactive: guardTargets.length > 0 && guardTargets.every((el) => hitPaintedElement(el)),
+      // 未命中的目标（诊断面：标签#id → 实际命中元素）——为空即全部命中
+      misses: guardTargets.filter((el) => !hitPaintedElement(el)).map((el) => {
+        const r = el.getBoundingClientRect()
+        const hit = centerHit(el)
+        return `${el.localName}#${el.id || '-'}@${Math.round(r.width)}x${Math.round(r.height)}→` +
+          (hit ? `${hit.localName}.${hit.className || '-'}` : 'null')
+      }),
+      uneditable: guardHosts.length > 0 &&
+        guardHosts.every((host) => host.getAttribute('contenteditable') === 'false'),
+      shields: guardHosts.reduce(
+        (n, host) => n + host.querySelectorAll('.vsidian-live-html-frame-shield').length, 0),
+    }
     const htmlPaint = {
       roots: htmlRoots,
       visible: htmlVisible,
@@ -12064,6 +12138,7 @@ export class WebviewSyncController {
           .reduce((m, el) => m + [...el.attributes].filter((a) => a.name.toLowerCase().startsWith('on')).length, 0),
         0),
       inline: inlinePaint,
+      guard: guardPaint,
     }
     // #571（T06）表单与媒体交互探针：控件计数、details 展开态（真实 open
     // 属性）、媒体真实装载与播放态（readyState/currentTime/paused/network
@@ -12251,6 +12326,25 @@ export class WebviewSyncController {
         ? htmlScope.querySelectorAll('.vsidian-live-html-frame-shield').length
         : 0,
       visible: iframeVisible,
+    }
+    // #743 源码淡显绘制探针：淡显副本在场数与首个副本的计算呈现（opacity/
+    // 字体/white-space）+ 命中绘制——集成绘制层断言面（非 DOM 存在性）。
+    // inline / block 分形态各取首个副本的呈现（集成断言「行内与块级各至少一条」）
+    const fadedEls = htmlScope
+      ? [...htmlScope.querySelectorAll<HTMLElement>('.vsidian-html-faded-source')]
+      : []
+    const fadedShape = (el: HTMLElement | undefined) => ({
+      visible: el !== undefined && hitPaintedElement(el),
+      opacity: el ? getComputedStyle(el).opacity : null,
+      fontFamily: el ? getComputedStyle(el).fontFamily : null,
+      whiteSpace: el ? getComputedStyle(el).whiteSpace : null,
+      text: el?.textContent ?? null,
+    })
+    const fadedPaint = {
+      copies: fadedEls.length,
+      visible: fadedEls.some((el) => hitPaintedElement(el)),
+      inline: fadedShape(fadedEls.find((el) => el.closest('.vsidian-live-inline-html') !== null)),
+      block: fadedShape(fadedEls.find((el) => el.closest('.vsidian-live-html') !== null)),
     }
     // #183 统一右键菜单绘制探针：浮层在场（瞬态挂载）时的实际可见性
     // （elementFromPoint 命中——样式注入失效时 DOM 在场但命中失败）、分组
@@ -12596,9 +12690,10 @@ export class WebviewSyncController {
       // #573（T08）起附 SVG/MathML 面 svgMath（绘制证据/foreignObject/渐变
       // 引用/作用域前缀——真宿主与浏览器断言面，jsdom 恒计数）
       // #572（T07）起附 iframe 面（白名单帧在场即产出——块/行内归并采集）
-      // #571（T06）interact 面与上述三面并存于同一 html 探针对象
+      // #743 起附 faded 面（源码淡显副本的在场数与计算呈现）
+      // #571（T06）interact 面与上述各面并存于同一 html 探针对象
       ...(htmlRoots > 0 || inlinePaint.roots > 0 || iframePaint.frames > 0
-        ? { html: { ...htmlPaint, resources: htmlResourcesPaint, interact: htmlInteractPaint, svgMath: svgMathPaint, iframes: iframePaint } }
+        ? { html: { ...htmlPaint, resources: htmlResourcesPaint, interact: htmlInteractPaint, svgMath: svgMathPaint, iframes: iframePaint, faded: fadedPaint } }
         : {}),
       // #569（T04）文档样式隔离观测（无产物缺省）
       ...(docStyleProbe ? { docStyle: docStyleProbe } : {}),

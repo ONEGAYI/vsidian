@@ -384,6 +384,9 @@ export const zhCn: Record<MessageKey, string> = {
   'setting.readingTableLayout.singleLine': '保持单行',
   'setting.readingTableStickyHeader.title': '阅读模式冻结表头',
   'setting.readingTableStickyHeader.description': '在阅读模式下滚动长表格时，将表头固定在页面顶部；关闭后表头随正文正常滚动。',
+  /** #743 HTML 源码淡显（editor.htmlFadedSource）——文案经 2026-12-03 访谈确认 */
+  'setting.htmlFadedSource.title': 'HTML 源码淡显',
+  'setting.htmlFadedSource.description': '实时预览中，渲染后没有任何可见内容的 HTML 片段（如空锚点、空元素）以淡色显示源码，光标移入即恢复为可编辑源码。',
   'reading.horizontalScrollbar': '阅读内容横向滚动',
   'setting.readingBreaks.description': '开启后，阅读模式（含嵌入卡片与悬停预览）中段落内的单个回车会直接换行，与实时预览一致；关闭则按标准 Markdown 规则合并段落（需行尾两个空格或空行才换行）。',
   /** #222 嵌入卡片限高（嵌入内容超出后内部滚动） */
@@ -1323,8 +1326,8 @@ export const zhCn: Record<MessageKey, string> = {
   'contextMenu.graphicExportSvg': '导出 SVG',
   'contextMenu.graphicExportPng': '导出 PNG',
   'contextMenu.graphicCopySource': '复制源码',
-  /** 块级原生 HTML（#567/T02） */
-  'html.blockTooltip': 'HTML 区块——点击编辑源码',
+  /** 块级原生 HTML（#567/T02；#742 起渲染区受点击保护，入口只剩按钮与光标移入） */
+  'html.blockTooltip': 'HTML 区块——移入光标或点按钮编辑源码',
   /** 命令面板/快捷键页操作名（keybindings 注册表 titleKey） */
   'command.block.copyLink.title': '复制当前块链接',
   // ---- #438 图形块场景簇四操作（右键菜单项的键位评估记录；默认未绑定） ----

@@ -7167,6 +7167,27 @@ body > .vsidian-ref-close-backdrop .vsidian-ref-close-actions button:focus-visib
   font-family: var(--vscode-editor-font-family, monospace);
 }
 
+/* #743 源码淡显副本（样式契约 content 域 html-faded-source 条目）：隐身 HTML
+   片段（渲染后没有任何可见输出，如空锚点）在原位以淡色只读显示源码——
+   编辑器字体、保留缩进（pre-wrap）、按可读行宽折行；弱化档与显形的 > 语法
+   标记（.vsidian-syntax-mark）同为 opacity 0.55，随正文前景自动适配明暗主题。
+   块级宿主内块级呈现（下一规则），行内宿主内随正文流。副本不归点击保护，
+   点击与编辑按钮同源（选中完整源码并显形）。 */
+#app .cm-editor .cm-content .vsidian-html-faded-source {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: inherit;
+  opacity: 0.55;
+  cursor: text;
+  user-select: text;
+}
+
+#app .cm-editor .cm-content .vsidian-live-html > .vsidian-html-faded-source {
+  display: block;
+}
+
 /* Reading：纯 <style> 块隐藏（html 为空——Q6A 源码常显不占位的 Reading
    对偶：样式装载归 T04，阅读区零占位） */
 #app .vsidian-view-reading .vsidian-reading-html:empty {

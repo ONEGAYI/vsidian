@@ -9,14 +9,15 @@
 //   源码显形，**不扩大到相邻文字/整行**，兄弟块独立显隐；命中显形
 //   （hitIntersectsRange，查找定位/锚点导航抵达源码区间）同列触发。
 // - 纯 <style> 块（Q6A）：恒不发射装饰——源码常显可直接编辑，不占位。
-// - 普通点击进入源码：widget ignoreEvent=false（点击落父编辑器选区管
-//   线），另有 mousedown 拦截器把**无修饰左键**点击转成「选中该片段完整
-//   源码」（规格「普通点击渲染内容或编辑按钮 → 选中完整源码」）；修饰
-//   键点击（shift 扩选等）放行默认链——正反向跨块选择不扩选。
+// - 渲染区点击保护（#742）：渲染内容 ignoreEvent=true——其上的 mousedown、keydown、
+//   copy 不进编辑器管线，内部选区变化被编辑器忽略；渲染内容承载原生交互（折叠、
+//   勾选、输入、播放、帧内交互），零写回。进入源码只经两个入口：右上角编辑按钮
+//   （onEdit 选中完整源码）与键盘光标移入。宿主按下、键入守卫与选区事务过滤补齐
+//   ignoreEvent 的缺口。行内 HTML（liveInlineHtml）不在保护范围，仍点击即选中完整源码。
 // - 显隐切换不产生文档修改或独立撤销历史（纯装饰派生，零写回）。
 // - IME：复用组合起点的源码显形保护。原生光标回退到 HTML 前的缩进时，
 //   不能把仍在定稿的多行源码替换成 widget；定稿后恢复通常的显隐规则。
-import { Facet, RangeSet, StateField, type ChangeSet, type EditorState, type Extension, type Range, type Text, type Transaction } from '@codemirror/state'
+import { Facet, RangeSet, StateField, Transaction, type ChangeSet, type EditorState, type Extension, type Range, type Text } from '@codemirror/state'
 import { BlockWrapper, Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
 import { ViewPlugin, ViewUpdate } from '@codemirror/view'
 import { inlineCompositionSelection, inlineSourceTouchesRange, liveDecorationsField, type InlineCompositionSelection } from './liveDecorations'
@@ -26,10 +27,17 @@ import { htmlBlockRenderHtml } from './htmlSanitize'
 import { splitReadingFragment } from './readingBlocks'
 import { markNativeMarkdownBlock, populateReadingBlockContent } from './readingView'
 import { refreshNativeMarkdownPanes, VirtualReadingView, type NativeMarkdownPane } from './readingVirtualView'
-import { buildGraphicChrome, GRAPHIC_CHROME_CLASS_NAMES } from './graphicBlockChrome'
+import { buildGraphicChrome, isGraphicChromeTarget } from './graphicBlockChrome'
 import { DocumentStyleBinding, type DocStyleResourcePort } from './docStyleLoader'
-import { disposeHtmlResourcesOf, prepareHtmlResources } from './htmlResourceMount'
-import { liveImagesOfView } from './liveLinks'
+import { disposeHtmlResourcesOf, htmlLinkNavigationHref, prepareHtmlResources } from './htmlResourceMount'
+import { linkClickIsClean, liveImagesOfView } from './liveLinks'
+import {
+  htmlFragmentIsInvisible,
+  isFadedSourceCopy,
+  liveHtmlFadedSourceOf,
+  pairedContainerIsInvisible,
+  syncFadedSource,
+} from './htmlFadedSource'
 import { mountLiveHtmlEmbedBlock, unmountLiveHtmlEmbedBlock } from './liveEmbed'
 import { NATIVE_EMBED_SCOPE_ATTR } from '../shared/docStyle'
 import { t } from '../shared/i18n'
@@ -51,7 +59,9 @@ export const LIVE_HTML_CLASS_NAMES = {
  *  选中完整源码」。以透明覆盖层（shield）盖住帧可视区，指针事件落在
  *  父文档元素上、正常冒泡到拦截器（结构载体而非事件自监听——「跨域
  *  iframe 不能冒充可直接监听的子 DOM」的落档形态）。Reading 侧不接管
- *  （规格 U13：承载受支持的原生交互）。 */
+ *  （规格 U13：承载受支持的原生交互）。#742 起 shield 只用于行内 HTML 片段
+ *  （行内仍点击显形）；块级渲染区受点击保护、帧内直接交互，不装 shield——定位
+ *  包裹层（.vsidian-live-html-frame，已公开的样式入口）两种形态照常装配。 */
 export const LIVE_HTML_FRAME_CLASS_NAMES = {
   /** iframe 定位包裹层（shield 的定位上下文；行内宿主内 inline-block） */
   frame: 'vsidian-live-html-frame',
@@ -59,18 +69,22 @@ export const LIVE_HTML_FRAME_CLASS_NAMES = {
   shield: 'vsidian-live-html-frame-shield',
 } as const
 
-/** Live widget 内 iframe 装配 shield（幂等——已包裹的帧跳过） */
-function shieldLiveIframes(content: HTMLElement): void {
+/** Live widget 内 iframe 装配定位包裹层（幂等——已包裹的帧跳过）；shield 为真时
+ *  包裹层内再加透明命中层（仅行内片段） */
+function wrapLiveIframes(content: HTMLElement, shield: boolean): void {
   for (const iframe of Array.from(content.querySelectorAll('iframe'))) {
     if (iframe.parentElement?.classList.contains(LIVE_HTML_FRAME_CLASS_NAMES.frame) === true) {
       continue
     }
     const frame = document.createElement('div')
     frame.className = LIVE_HTML_FRAME_CLASS_NAMES.frame
-    const shield = document.createElement('div')
-    shield.className = LIVE_HTML_FRAME_CLASS_NAMES.shield
     iframe.replaceWith(frame)
-    frame.append(iframe, shield)
+    frame.append(iframe)
+    if (shield) {
+      const layer = document.createElement('div')
+      layer.className = LIVE_HTML_FRAME_CLASS_NAMES.shield
+      frame.append(layer)
+    }
   }
 }
 
@@ -357,6 +371,228 @@ export function liveHtmlResourceSourceOf(state: import('@codemirror/state').Edit
   return state.facet(liveHtmlResourceSourceFacet)
 }
 
+// ---- #742 渲染区点击保护：链接激活通道与三道守卫 ----
+
+type HtmlLinkActivate = (href: string, srcStart: number, srcEnd: number) => void
+
+/** #742 受保护渲染区内的链接激活通道——Live 正文链接同一出口（liveInstance 装配
+ *  为 link.activate 上报，内部文档与外链由宿主分流）。缺省不激活：单测直驱与无
+ *  宿主桥的视图只阻断导航 */
+const liveHtmlLinkActivateFacet = Facet.define<HtmlLinkActivate, HtmlLinkActivate>({
+  combine: (values) => values[values.length - 1] ?? (() => {}),
+})
+
+/** 链接激活通道装配（liveInstance 与 createLinkInteractions 同点注入同一执行体） */
+export function liveHtmlLinkActivate(activate: HtmlLinkActivate): Extension {
+  return liveHtmlLinkActivateFacet.of(activate)
+}
+
+const HTML_GUARD_CONTROL_SELECTOR = 'input, textarea, select, button, a[href], summary, label'
+
+/** 未聚焦首次按下时可作原生交互的目标（含内部子元素）。带 href 的链接走专门的
+ *  保焦分支；无 href 的占位锚与普通渲染文字相同，不属于豁免。 */
+export function isHtmlGuardControlTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(HTML_GUARD_CONTROL_SELECTOR) !== null
+}
+
+/** 渲染宿主内不归点击保护的目标：右上角编辑按钮组（自有 mousedown 处理）与 #743
+ *  淡显副本（交给编辑器管线的 mousedown 拦截器——与编辑按钮同源） */
+function isHtmlGuardExceptTarget(target: Element): boolean {
+  return isGraphicChromeTarget(target) || isFadedSourceCopy(target)
+}
+
+/** 目标是否嵌在 host 内的嵌入卡里（卡片自持交互：事件不进 host 所属编辑器的管线、
+ *  宿主按下守卫不介入）。host 自身处在更外层的卡片内时不算——那张卡的 Live 自己
+ *  渲染的块级 HTML 照常受保护 */
+function embedCardWithin(target: Element, host: Element): boolean {
+  const embed = target.closest(`[${NATIVE_EMBED_SCOPE_ATTR}]`)
+  return embed !== null && host.contains(embed)
+}
+
+/** 目标是否落在受保护的块级 HTML 渲染内容内：在块级宿主内，且不在该宿主内嵌的
+ *  嵌入卡里（嵌入卡沿用自身交互归属）。链接目标判定与 DOM 选区归属同一判定 */
+function htmlGuardHost(target: Element): Element | null {
+  const host = target.closest(`.${LIVE_HTML_CLASS_NAMES.host}`)
+  return host !== null && !embedCardWithin(target, host) ? host : null
+}
+
+function inHtmlGuardProtected(target: Element): boolean {
+  return htmlGuardHost(target) !== null
+}
+
+/** 目标（含其内部子元素）是否是受保护渲染内容内的链接 */
+export function isHtmlGuardLinkTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  const link = target.closest('a[href]')
+  return link !== null && inHtmlGuardProtected(link)
+}
+
+/** 落在渲染区选区内会被拦下的编辑导航键（可打印键另按单字符判定） */
+const HTML_GUARD_EDITING_KEYS: ReadonlySet<string> = new Set([
+  'Backspace', 'Delete', 'Enter', 'Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+  'Home', 'End', 'PageUp', 'PageDown', 'Insert',
+])
+
+/** 键盘事件的修饰键状态（键入守卫判定入参） */
+export interface HtmlGuardKeyMods {
+  ctrl: boolean
+  meta: boolean
+  alt: boolean
+  shift: boolean
+}
+
+/**
+ * 键入守卫判定（DOM 选区落在受保护渲染内容内、事件目标为正文时）：
+ * - 普通按键与编辑键一律拦——此时编辑器选区停在看不见的旧光标处，键入会改到别处；
+ * - 复制放行：Ctrl/Cmd+C 与 Ctrl+Insert（Windows 的复制替代键位）；
+ * - 剪切与粘贴拦下：Ctrl/Cmd+X、V 与 Shift+Delete、Shift+Insert（Windows 替代键位）；
+ * - 其余 Ctrl、Alt 组合与功能键照常（撤销、查找、AltGr 输入、F 键、Escape）。
+ */
+export function htmlKeyboardGuardAction(key: string, mods: HtmlGuardKeyMods): 'pass' | 'guard' {
+  const combo = mods.ctrl || mods.meta
+  const lower = key.toLowerCase()
+  if (combo) {
+    if (lower === 'c' || (lower === 'insert' && !mods.shift)) return 'pass'
+    return lower === 'v' || lower === 'x' || lower === 'insert' ? 'guard' : 'pass'
+  }
+  if (mods.alt) return 'pass'
+  return key.length === 1 || HTML_GUARD_EDITING_KEYS.has(key) ? 'guard' : 'pass'
+}
+
+/** 最近的真实 Live 编辑器。用编辑器根找实例，不能从任意宿主向下找：
+ *  块中若有嵌入编辑器，findFromDOM(宿主) 会先命中内层 .cm-content。 */
+export function liveViewAtDom(target: Element): EditorView | null {
+  for (let root = target.closest('.cm-editor'); root !== null; root = root.parentElement?.closest('.cm-editor') ?? null) {
+    const view = root instanceof HTMLElement ? EditorView.findFromDOM(root) : null
+    if (view?.dom === root) return view
+  }
+  return null
+}
+
+function viewOwnsContent(view: EditorView, target: Element): boolean {
+  return view.contentDOM.contains(target) &&
+    !embedCardWithin(target, view.contentDOM) && liveViewAtDom(target) === view
+}
+
+/** 读取本实例受保护块里的 DOM 选区。折叠选区仍受键入保护，但没有可复制文字。 */
+export function htmlGuardSelection(view: EditorView): Selection | null {
+  const selection = (view.root as Document).getSelection?.() ?? null
+  if (selection === null) return null
+  return nodeInHtmlGuard(view, selection.anchorNode) || nodeInHtmlGuard(view, selection.focusNode)
+    ? selection
+    : null
+}
+
+export function domSelectionInHtmlGuard(view: EditorView): boolean {
+  return htmlGuardSelection(view) !== null
+}
+
+function nodeInHtmlGuard(view: EditorView, node: Node | null): boolean {
+  return htmlGuardHostOfNode(view, node) !== null
+}
+
+function htmlGuardHostOfNode(view: EditorView, node: Node | null): Element | null {
+  if (!node) return null
+  const element = node.nodeType === 1 ? (node as Element) : node.parentElement
+  const host = element && htmlGuardHost(element)
+  return host !== null && element !== null && viewOwnsContent(view, element) ? host : null
+}
+
+/**
+ * CM6 测量也会读取 DOM 选区，不必经过被 widget 忽略的 selectionchange。只有
+ * 同一受保护块的原生选区被折叠映射为块首时，才不让这笔选区写进正文模型；正文
+ * 起拖、键盘/按钮显形、编辑事务都照常派发。
+ */
+export function keepNativeHtmlSelection(view: EditorView, transactions: readonly Transaction[]): boolean {
+  if (transactions.length !== 1) return false
+  const tr = transactions[0]!
+  const next = tr.selection
+  if (!next || next.ranges.length !== 1 || !next.main.empty ||
+      tr.docChanged || tr.effects.length) return false
+  const event = tr.annotation(Transaction.userEvent)
+  if (event !== 'select' && event !== 'select.pointer') return false
+  const selection = (view.root as Document).getSelection?.()
+  if (!selection) return false
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection
+  if (!anchorNode || !focusNode) return false
+  const host = htmlGuardHostOfNode(view, anchorNode)
+  if (host === null || htmlGuardHostOfNode(view, focusNode) !== host ||
+      view.posAtDOM(anchorNode, anchorOffset) !== next.main.head ||
+      view.posAtDOM(focusNode, focusOffset) !== next.main.head) return false
+
+  // 近期按键也会让 DOM 回读带 scrollIntoView，不能凭它区分动作来源。只有
+  // 仍在执行的编辑器键位命令拥有这笔选区（如从文首表格按 Ctrl+Home）。
+  if (view.plugin(liveHtmlInputGuard)?.editorKeydown?.currentTarget === view.contentDOM) return false
+
+  // 给 CM6 一笔空更新收下本次 DOM 观测；只丢弃事务会触发 CM6 回写正文选区。
+  // 空更新本身也可能回写选区，只在原端点仍在本视图内时恢复原生方向与范围。
+  view.update([tr.startState.update()])
+  if ((selection.anchorNode !== anchorNode || selection.anchorOffset !== anchorOffset ||
+       selection.focusNode !== focusNode || selection.focusOffset !== focusOffset) &&
+      view.contentDOM.contains(anchorNode) && view.contentDOM.contains(focusNode)) {
+    selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset)
+  }
+  return true
+}
+
+/**
+ * 键入守卫（#742）：DOM 选区落在受保护渲染内容内时，键入与粘贴不触及文档。挂在
+ * 编辑器根的**捕获阶段**——先于编辑器自身的按键与粘贴处理（真实 Chromium 实证：
+ * 晚于编辑器注册的监听拦不住第一下 Backspace）。事件目标不是本视图正文（焦点在
+ * 渲染区内的控件上、或在别的编辑器里）时不生效——按键归控件或那个编辑器。
+ *
+ * 同一插件兼管**点回正文复位**：DOM 选区还留在渲染区时在正文上普通按下，若点中
+ * 的正是光标原位，编辑器的鼠标选区处理因选区未变而不派发（且阻止了 mousedown
+ * 默认行为），DOM 选区不会被重写，之后的按键仍会被上面的守卫拦下。此时派发一笔
+ * select.pointer 事务，让编辑器把 DOM 选区同步回正文选区（点中别处时编辑器自己
+ * 会派发，这里不介入）。
+ */
+const liveHtmlInputGuard = ViewPlugin.fromClass(class {
+  editorKeydown?: KeyboardEvent
+
+  constructor(readonly view: EditorView) {
+    view.dom.addEventListener('mousedown', this.onMousedown, true)
+    view.dom.addEventListener('keydown', this.onKeydown, true)
+    view.dom.addEventListener('paste', this.onPaste, true)
+  }
+  private guarded(event: Event): boolean {
+    return event.target === this.view.contentDOM && domSelectionInHtmlGuard(this.view)
+  }
+  private onMousedown = (event: MouseEvent): void => {
+    if (event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
+    const target = event.target
+    if (!(target instanceof Element) || !viewOwnsContent(this.view, target)) return
+    if (inHtmlGuardProtected(target) || !domSelectionInHtmlGuard(this.view)) return
+    this.view.dispatch({ selection: this.view.state.selection, userEvent: 'select.pointer' })
+  }
+  private onKeydown = (event: KeyboardEvent): void => {
+    if (!this.guarded(event)) return
+    if (htmlKeyboardGuardAction(event.key, {
+      ctrl: event.ctrlKey, meta: event.metaKey, alt: event.altKey, shift: event.shiftKey,
+    }) === 'guard') {
+      event.preventDefault()
+    }
+  }
+  private onPaste = (event: ClipboardEvent): void => {
+    if (!this.guarded(event)) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+  }
+  destroy(): void {
+    this.view.dom.removeEventListener('mousedown', this.onMousedown, true)
+    this.view.dom.removeEventListener('keydown', this.onKeydown, true)
+    this.view.dom.removeEventListener('paste', this.onPaste, true)
+  }
+}, {
+  eventObservers: {
+    keydown(event) {
+      // CM6 自己的 DOM 回读已结束，接下来才是键盘处理器。事件离开内容区监听器后
+      // currentTarget 不再是 contentDOM，后续帧不会继承命令的豁免。
+      this.editorKeydown = event
+    },
+  },
+})
+
 /**
  * 装饰构建（纯数据输入，可单测直驱）：逐块发射——未触及且非纯 style →
  * 精确区间 inline replace widget；触及（选区或命中显形）或纯 style →
@@ -370,6 +606,7 @@ export function buildLiveHtmlDecorationRanges(
   hits: readonly HitRange[] = [],
   divs?: ReadonlyMap<number, HtmlDivWrapper>,
   composition?: InlineCompositionSelection | null,
+  faded = false,
 ): Array<Range<Decoration>> {
   const out: Array<Range<Decoration>> = []
   const touched = (from: number, to: number): boolean =>
@@ -393,7 +630,7 @@ export function buildLiveHtmlDecorationRanges(
     // 后续替换会吃掉紧挨 style 的换行；style 行尾光标仍属于该源文。
     if (!parts.some((part, i) => touched(part.from + (i > 0 ? 1 : 0), part.to))) {
       const deco = divs?.has(span.from) ? hideHtmlDivTag
-        : liveHtmlWidgetDeco(span.source, span.from, span.to, docScope, span.paired, span.referenceSource)
+        : liveHtmlWidgetDeco(span.source, span.from, span.to, docScope, span.paired, span.referenceSource, faded)
       for (const [i, part] of parts.entries()) {
         out.push((i === 0 ? deco : hideHtmlDivTag).range(part.from, part.to))
       }
@@ -410,16 +647,22 @@ export function buildLiveHtmlDecorationRanges(
  * - img/srcset/媒体属性按**所属视图**的资源身份装配（liveImagesOfView——
  *   根正文 = A 面板管理器、嵌入内部 Live = B 实例管理器；srcset/媒体属性
  *   经 hub 订阅，sourceDocUri 取视图的资源来源 facet）。
- * - `<a>` 点击一律 preventDefault：Live 普通点击优先源码显形（mousedown
- *   拦截器已转完整源码选区），修饰键点击保持选区语义——任何情形都不让
- *   webview 原生导航接管（相对路径在本 origin 必坏 + https 会整页跳走，
- *   均为「意外跳转」）。
- * - #572（T07）iframe 命中区接管：shield 盖帧（帧事件不冒泡到父文档——
- *   外层命中机制，见 LIVE_HTML_FRAME_CLASS_NAMES 头注释）。
+ * - `<a>` 点击一律 preventDefault：任何情形都不让 webview 原生导航接管（相对
+ *   路径在本 origin 必坏 + https 会整页跳走，均为「意外跳转」）。受保护的块级
+ *   渲染区（#742）另接激活通道——无拖动的左键单击与 Ctrl+单击走 Live 正文
+ *   链接同一出口；行内片段点击显形，不接。
+ * - #572（T07）iframe 包裹层与命中区接管：帧各包一层 .vsidian-live-html-frame
+ *   （公开样式入口，两种形态都装配）；shield 盖帧（帧事件不冒泡到父文档——外层
+ *   命中机制，见 LIVE_HTML_FRAME_CLASS_NAMES 头注释）只在不受点击保护时装配
+ *   （行内片段「单击帧 = 显形」；块级渲染区受保护后不装——#742）。
+ * - 受点击保护（protectedRegion）时链接与图片置为不可拖拽：原生拖拽会把地址当作
+ *   文本落进正文（drop 不经键入守卫），且链接上的按下拖动形成的是拖链接而非文字
+ *   选区——按下只走文字选区，单击激活由内容上的 click 监听判定。
  */
 function prepareHtmlWidgetResources(
   content: HTMLElement,
   view: import('@codemirror/view').EditorView | undefined,
+  protectedRegion: boolean,
 ): void {
   if (view !== undefined) {
     const sourceDocUri = liveHtmlResourceSourceOf(view.state)
@@ -435,21 +678,60 @@ function prepareHtmlWidgetResources(
     // 裸构造（单测直驱无视图）：仅图片管理器绑定面缺席，属性资源照走 hub
     prepareHtmlResources(content, { images: null, live: true })
   }
-  // #572（T07）iframe 命中区接管：shield 盖帧（帧事件不冒泡——见
-  // LIVE_HTML_FRAME_CLASS_NAMES 头注释）；mousedown 冒泡到 CM6 拦截器
-  // → 选中完整源码（与内容点击同一执行体）
-  shieldLiveIframes(content)
+  // #572（T07）iframe 包裹层：帧各包一层 .vsidian-live-html-frame（公开样式入口，
+  // 两种形态都装配）；不受点击保护时包裹层内加透明命中层——mousedown 冒泡到 CM6
+  // 拦截器 → 选中完整源码（与内容点击同一执行体）。受点击保护的块级渲染区不装
+  // （#742——留着会挡住帧内交互）
+  wrapLiveIframes(content, !protectedRegion)
+  if (protectedRegion) {
+    for (const element of content.querySelectorAll('a[href], img')) {
+      element.setAttribute('draggable', 'false')
+    }
+  }
 }
 
-export function prepareHtmlWidgetContent(content: HTMLElement, view: EditorView | undefined): void {
-  prepareHtmlWidgetResources(content, view)
+export interface HtmlWidgetContentOptions {
+  /** #742 受点击保护（块级宿主与配对容器内的 Markdown 子块；行内 HTML 不受保护）：
+   *  帧内直接交互（不装 #572 的 iframe 透明命中层）、链接与图片不可拖拽。缺省不受保护 */
+  protected?: boolean
+  /** #742 受保护渲染区内的链接激活通道（无拖动的左键单击与 Ctrl+单击） */
+  activateLink?: (href: string) => void
+}
+
+/** 链接点击是否「干净」：按下点到抬起点位移不超过阈值（与正文链接共用同一判定
+ *  linkClickIsClean）。没有记录到左键按下（如键盘触发的 click）不算——键盘激活
+ *  链接不经过本通道 */
+export function htmlLinkClickIsClean(
+  press: { x: number; y: number } | null, click: { clientX: number; clientY: number },
+): boolean {
+  return press !== null && linkClickIsClean(press, click)
+}
+
+export function prepareHtmlWidgetContent(
+  content: HTMLElement,
+  view: EditorView | undefined,
+  opts: HtmlWidgetContentOptions = {},
+): void {
+  prepareHtmlWidgetResources(content, view, opts.protected === true)
+  // #742 干净单击判定：记下左键按下点，抬起点位移超过阈值即为拖选（只选中文字，不跳转）
+  let press: { x: number; y: number } | null = null
+  content.addEventListener('mousedown', (event) => {
+    press = event.button === 0 && !event.altKey ? { x: event.clientX, y: event.clientY } : null
+  })
   content.addEventListener('click', (event) => {
     const target = event.target
-    if (target instanceof Element && target.closest('a[href]') !== null) {
-      const embed = target.closest(`[${NATIVE_EMBED_SCOPE_ATTR}]`)
-      if (embed && content.contains(embed)) return
-      event.preventDefault() // 不意外跳转（规格「Live 的状态与选区」红线）
+    if (!(target instanceof Element)) return
+    const anchor = target.closest('a[href]')
+    if (anchor === null) return
+    const embed = target.closest(`[${NATIVE_EMBED_SCOPE_ATTR}]`)
+    if (embed && content.contains(embed)) return
+    event.preventDefault() // 不意外跳转（任何情形都不让 webview 原生导航接管）
+    const href = htmlLinkNavigationHref(anchor)
+    // Alt+单击是编辑器手势（添加光标），不作链接激活
+    if (opts.activateLink && href !== null && !event.altKey && htmlLinkClickIsClean(press, event)) {
+      opts.activateLink(href)
     }
+    press = null
   })
 }
 
@@ -466,7 +748,8 @@ function attachLiveMarkdownPanes(
         onLayoutChanged: () => view.requestMeasure(),
         onBlockMounted: (el) => {
           offsetReadingAnchors(el, from)
-          prepareHtmlWidgetResources(el, view)
+          // 容器内的 Markdown 子块同样位于受保护的渲染区（#742）：帧内可交互，不装 shield
+          prepareHtmlWidgetResources(el, view, true)
           markNativeMarkdownBlock(el)
           mountLiveHtmlEmbedBlock(el, view)
         },
@@ -504,13 +787,25 @@ function offsetReadingAnchors(root: HTMLElement, from: number): void {
   }
 }
 
+/** 配对容器的窗格事实随内容根存活，热切换只需复用，不重新挂载窗格。 */
+const fadedMarkdownPanes = new WeakMap<HTMLElement, {
+  blocks: readonly { start: number; end: number }[]
+  hosts: readonly Element[]
+}>()
+
 /**
  * Live HTML 块 widget：宿主 div（块级呈现 + hover 边框 + 右上角编辑按钮
  * ——复用图形块按钮族 DOM/CSS，仅 edit 钮）内挂净化后的原生语义 DOM。
- * ignoreEvent=false：点击落父编辑器选区管线（规格「HTML 内部普通点击仍
- * 优先进入源码」）；无修饰左键由 mousedown 拦截器转完整源码选区。
- * 宿主携带源码区间 dataset（拦截器与编辑按钮的目标面）与 docScope
- * 标记（T04 隔离基座——挂在内容语义根上，系统 chrome 不挂）。
+ * #742 渲染区点击保护：渲染内容 ignoreEvent=true（不落父编辑器选区管线、
+ * 承载原生交互），进入源码只经编辑按钮与键盘光标移入；宿主上的按下守卫
+ * 与编辑器根的键入守卫补齐仅 ignoreEvent 不够的缺口。保护对每个 Live 实例
+ * 各自成立——嵌入卡内部 Live 自己渲染的 HTML 块同样受保护。
+ * 宿主携带源码区间 dataset（#743 淡显副本的按下拦截器据此定位片段；编辑按钮
+ * 走闭包）与 docScope 标记（T04 隔离基座——挂在内容语义根上，系统 chrome 不挂）。
+ * #743 源码淡显：开关开且片段隐身（渲染后没有任何可见输出——判定见
+ * htmlFadedSource）时，在内容根之后、按钮组之前插入只读源码副本
+ * （.vsidian-html-faded-source）；副本不归点击保护，点击与编辑按钮同源（选中完整
+ * 源码并显形）。
  */
 export class LiveHtmlWidget extends WidgetType {
   constructor(
@@ -520,14 +815,41 @@ export class LiveHtmlWidget extends WidgetType {
     readonly docScope: string | null,
     readonly paired = false,
     readonly referenceSource = '',
+    /** #743 源码淡显开关（随装饰传入，热切换时只更新已挂载宿主的副本） */
+    readonly faded = false,
   ) {
     super()
   }
 
+  /** 本 widget 已渲染出的宿主（toDOM 登记）：ignoreEvent 判定「嵌在本宿主内的嵌入卡」
+   *  的参照——目标沿祖先链最近的宿主，可能是嵌在卡里的别的块，而不是本 widget 的 */
+  private readonly renderedHosts = new WeakSet<HTMLElement>()
+
   eq(other: LiveHtmlWidget): boolean {
+    return this.sameRenderSource(other) && other.faded === this.faded
+  }
+
+  private sameRenderSource(other: LiveHtmlWidget): boolean {
     return other.source === this.source && other.from === this.from &&
       other.to === this.to && other.docScope === this.docScope && other.paired === this.paired &&
       other.referenceSource === this.referenceSource
+  }
+
+  updateDOM(host: HTMLElement, _view: EditorView, previous: this): boolean {
+    if (!this.sameRenderSource(previous)) return false
+    const content = host.firstElementChild
+    if (!(content instanceof HTMLElement)) return false
+    this.renderedHosts.add(host)
+    this.syncFadedCopy(content)
+    return true
+  }
+
+  private syncFadedCopy(content: HTMLElement): void {
+    const panes = fadedMarkdownPanes.get(content)
+    const visibleSource = this.faded && (panes
+      ? pairedContainerIsInvisible(content, this.source, panes.blocks, panes.hosts)
+      : htmlFragmentIsInvisible(content))
+    syncFadedSource(content, visibleSource ? this.source : null)
   }
 
   get lineBreaks(): number {
@@ -537,6 +859,7 @@ export class LiveHtmlWidget extends WidgetType {
   toDOM(view?: import('@codemirror/view').EditorView): HTMLElement {
     const host = document.createElement('div')
     host.className = LIVE_HTML_CLASS_NAMES.host
+    this.renderedHosts.add(host)
     host.dataset['vsidianHtmlFrom'] = String(this.from)
     host.dataset['vsidianHtmlTo'] = String(this.to)
     const content = document.createElement('div')
@@ -546,42 +869,121 @@ export class LiveHtmlWidget extends WidgetType {
     }
     if (this.paired) content.dataset['vsidianHtmlPaired'] = ''
     const pairedBlock = this.paired ? splitReadingFragment(this.source, this.referenceSource)[0] : undefined
+    // 配对容器内的 Markdown 窗格（#743 隐身判定的排除面）
+    const panes: NativeMarkdownPane[] = []
     if (pairedBlock?.kind === 'html' && pairedBlock.end === this.source.length) {
       if (view) {
-        const panes: NativeMarkdownPane[] = []
         populateReadingBlockContent(content, pairedBlock, this.source, (host, blocks) => panes.push({ host, blocks }))
         if (panes.length > 0) attachLiveMarkdownPanes(content, panes, this.source, this.from, view)
       } else {
         populateReadingBlockContent(content, pairedBlock, this.source)
         offsetReadingAnchors(content, this.from)
       }
+      fadedMarkdownPanes.set(content, {
+        blocks: pairedBlock.htmlBody?.blocks ?? [],
+        hosts: panes.map(pane => pane.host),
+      })
     } else {
       content.innerHTML = htmlBlockRenderHtml(this.source)
     }
-    prepareHtmlWidgetContent(content, view)
+    prepareHtmlWidgetContent(content, view, {
+      // #742：块级渲染区受点击保护——帧内可交互（不装 shield）、链接与图片不可拖拽；
+      // 链接的干净单击经激活通道（Live 正文链接同一出口），区间坐标与本编辑按钮同源
+      protected: true,
+      activateLink: (href) => {
+        const owner = view ?? liveViewAtDom(host)
+        owner?.state.facet(liveHtmlLinkActivateFacet)(href, this.from, this.to)
+      },
+    })
     const chrome = buildGraphicChrome({
-      // 编辑源码：与内容点击/键位操作同一执行体——选中完整源码区间
-      // （selectionTouchesRange 命中 → 既有源码显形管线接管）
+      // 编辑源码：与键位操作同一执行体——选中完整源码区间（块级内容点击不再
+      // 是入口——#742 渲染区点击保护）
       onEdit: () => {
-        const editorView = EditorView.findFromDOM(host)
+        const editorView = view ?? liveViewAtDom(host)
         if (editorView) {
           editorView.dispatch({ selection: { anchor: this.from, head: this.to } })
           editorView.focus()
         }
       },
     })
+    // 子级顺序是样式契约（html-faded-source 条目）承诺的 DOM 关系：
+    // 内容根 → 淡显副本（内容之后）→ 按钮组
     host.append(content, chrome)
+    this.syncFadedCopy(content)
     // 悬停提示（tooltip 规格接管机制：data-tooltip 唯一承载）
     host.setAttribute('data-tooltip', t('html.blockTooltip'))
+    // #742 宿主按下守卫（真实 Chromium 实证的三处缺口，仅 ignoreEvent 不够）：
+    // ①带修饰键的按下会把编辑器选区扩到块边缘而触发显形——阻止默认行为；
+    // ②未聚焦时普通按下只交还焦点、同步正文选区，不开始拖选；已聚焦时由
+    // 浏览器处理。表单控件、summary、label 不拦；
+    // ③链接上的按下会被浏览器把焦点移到链接上，编辑器就此失焦（之后渲染区里的
+    // 拖选与键入都落空）——阻止默认行为（click 照常触发，激活不受影响），未聚焦
+    // 时顺带交还焦点。
+    // 右键在渲染区选区在场时保选区（与正文右键保选区同款，contextmenu 照常触发）。
+    // 编辑按钮组与 #743 淡显副本有各自归宿（自有 mousedown 处理/编辑器管线）。
+    host.addEventListener('mousedown', (event) => {
+      const target = event.target
+      // 本宿主内嵌的嵌入卡由卡片自持交互（与 ignoreEvent 同口径）：守卫不介入——否则
+      // 外层未聚焦时卡片内的首次按下会把焦点交给外层编辑器，卡内编辑器再也拿不到焦点。
+      // 宿主自身处在更外层卡片内的情况不算：卡内 Live 自己渲染的 HTML 块照常受保护
+      if (!(target instanceof Element) || embedCardWithin(target, host) || isHtmlGuardExceptTarget(target)) {
+        return
+      }
+      const owner = view ?? liveViewAtDom(host)
+      if (!owner) return
+      if (event.button === 2) {
+        if (domSelectionInHtmlGuard(owner)) event.preventDefault()
+        return
+      }
+      if (event.button !== 0) return
+      if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) {
+        event.preventDefault()
+        return
+      }
+      if (isHtmlGuardLinkTarget(target)) {
+        event.preventDefault()
+        if (!owner.hasFocus) owner.focus()
+        return
+      }
+      if (!owner.hasFocus && !isHtmlGuardControlTarget(target)) {
+        event.preventDefault()
+        owner.focus()
+      }
+    })
     return host
   }
 
+  /**
+   * #742 渲染区点击保护：渲染内容上的事件一概不进编辑器管线（widget 由 CM6
+   * 自动置 contenteditable=false——原生拖选、双击选词、控件交互照常）。
+   * 返回 false（交给编辑器管线）的只有两类目标：右上角编辑按钮组（编辑按钮的
+   * mousedown 自有处理）与 #743 淡显副本（编辑器管线的 mousedown 拦截器——与
+   * 编辑按钮同源：选中完整源码并显形）。
+   * 嵌在**本宿主内**的嵌入卡整体返回 true：事件不进**外层**编辑器管线，由卡片自持
+   * 交互（#567 起的口径，#742 不改）——进了外层管线，卡片内的按下会移动外层选区、
+   * 拆掉容器。反过来，本宿主自身处在更外层的卡片里时（卡内 Live 渲染的 HTML 块）
+   * 照常按上面的规则判定：保护对每个 Live 实例各自成立。
+   * 目标不是 Element 的事件（selectionchange 的 target 是 document）在锚点落在
+   * 本 widget 内时由编辑器询问——同样返回 true，内部选区不被映射成正文选区。
+   */
   ignoreEvent(event?: Event): boolean {
     const target = event?.target
-    if (!(target instanceof Element)) return false
-    const embed = target.closest(`[${NATIVE_EMBED_SCOPE_ATTR}]`)
-    const html = target.closest(`.${LIVE_HTML_CLASS_NAMES.host}`)
-    return embed !== null && html?.contains(embed) === true
+    if (!(target instanceof Element)) return true
+    const host = this.ownHostOf(target)
+    if (host !== null && embedCardWithin(target, host)) return true
+    if (isHtmlGuardExceptTarget(target)) return false
+    return inHtmlGuardProtected(target)
+  }
+
+  /** 目标沿祖先链属于本 widget 的宿主——跳过嵌在嵌入卡里的其他块的宿主（CM6 沿
+   *  目标到 contentDOM 的路径逐个询问，问到本 widget 时目标可能在卡内更深的块里）。
+   *  本 widget 尚未渲染或目标不在其中时，退回最近的块级宿主 */
+  private ownHostOf(target: Element): Element | null {
+    const hostClass = `.${LIVE_HTML_CLASS_NAMES.host}`
+    for (let host = target.closest(hostClass); host !== null; host = host.parentElement?.closest(hostClass) ?? null) {
+      if (this.renderedHosts.has(host as HTMLElement)) return host
+    }
+    return target.closest(hostClass)
   }
 
   /**
@@ -609,15 +1011,16 @@ export function liveHtmlWidgetDeco(
   docScope: string | null,
   paired = false,
   referenceSource = '',
+  faded = false,
 ): ReturnType<typeof Decoration.replace> {
-  const key = `${docScope ?? ''}::${from}::${to}::${paired}::${referenceSource.length}:${referenceSource}${source}`
+  const key = `${docScope ?? ''}::${from}::${to}::${paired}::${referenceSource.length}:${referenceSource}${faded ? 1 : 0}${source}`
   const hit = decoCache.get(key)
   if (hit) {
     decoCache.delete(key)
     decoCache.set(key, hit)
     return hit
   }
-  const deco = Decoration.replace({ widget: new LiveHtmlWidget(source, from, to, docScope, paired, referenceSource) })
+  const deco = Decoration.replace({ widget: new LiveHtmlWidget(source, from, to, docScope, paired, referenceSource, faded) })
   decoCache.set(key, deco)
   while (decoCache.size > liveHtmlDecoCacheLimit) {
     const oldest = decoCache.keys().next().value
@@ -630,7 +1033,7 @@ export function liveHtmlWidgetDeco(
 }
 
 /** HTML 块装饰（StateField，CM6 硬约束——跨行 replace 只能来自
- *  StateField）；块表/树/选区/命中集任一变化时重建 */
+ *  StateField）；块表/树/选区/命中集/淡显开关任一变化时重建 */
 export const liveHtmlDecorations = StateField.define<DecorationSet>({
   create(state) {
     const deco = state.field(liveDecorationsField, false)
@@ -646,6 +1049,7 @@ export const liveHtmlDecorations = StateField.define<DecorationSet>({
         hitRangesOf(state),
         state.field(liveHtmlPresentation).divs,
         state.field(inlineCompositionSelection, false),
+        liveHtmlFadedSourceOf(state),
       ),
       true,
     )
@@ -659,7 +1063,9 @@ export const liveHtmlDecorations = StateField.define<DecorationSet>({
       tr.startState.field(hitRevealField, false) !== tr.state.field(hitRevealField, false)
     const composition = tr.state.field(inlineCompositionSelection, false)
     const compositionChanged = tr.startState.field(inlineCompositionSelection, false) !== composition
-    if (!tr.docChanged && tr.selection === undefined && !spansChanged && !liveDecoChanged && !hitsChanged && !compositionChanged) {
+    const faded = liveHtmlFadedSourceOf(tr.state)
+    const fadedChanged = liveHtmlFadedSourceOf(tr.startState) !== faded
+    if (!tr.docChanged && tr.selection === undefined && !spansChanged && !liveDecoChanged && !hitsChanged && !compositionChanged && !fadedChanged) {
       return value
     }
     const deco = tr.state.field(liveDecorationsField, false)
@@ -675,6 +1081,7 @@ export const liveHtmlDecorations = StateField.define<DecorationSet>({
         hitRangesOf(tr.state),
         tr.state.field(liveHtmlPresentation).divs,
         composition,
+        faded,
       ),
       true,
     )
@@ -683,12 +1090,13 @@ export const liveHtmlDecorations = StateField.define<DecorationSet>({
 })
 
 /**
- * HTML widget 普通点击拦截器工厂（#568/T03 起块级与行内共用同一执行体
- * 形状）：无修饰左键落在指定宿主类的 widget 渲染内容上 → 选中该片段
- * 完整源码并显形（返回 true 吞掉 CM6 默认光标落位）。修饰键（shift
- * 扩选/ctrl/alt/meta）与右键放行默认链——正反向跨片段选择不扩选、上下
- * 文菜单不受影响；按钮组自有 mousedown（preventDefault），先排除避免
- * 双发。
+ * HTML widget 的按下拦截器工厂（#568/T03 起块级与行内共用同一执行体形状）：
+ * 无修饰左键落在指定宿主类的 widget 内、且事件进了编辑器管线（ignoreEvent 为假）
+ * 时 → 选中该片段完整源码并显形（返回 true 吞掉 CM6 默认光标落位）。行内片段的
+ * 渲染内容点击即走这里；块级宿主自 #742 起渲染内容受点击保护、事件不进管线，能
+ * 走到这里的只剩 #743 淡显副本（与编辑按钮同源）。修饰键（shift 扩选/ctrl/alt/
+ * meta）与右键放行默认链——正反向跨片段选择不扩选、上下文菜单不受影响；按钮组
+ * 自有 mousedown（preventDefault），先排除避免双发；嵌在本宿主内的嵌入卡归卡片。
  */
 export function makeHtmlWidgetMousedown(
   hostClass: string,
@@ -701,11 +1109,11 @@ export function makeHtmlWidgetMousedown(
     if (!(target instanceof Element)) {
       return false
     }
-    if (target.closest(`.${GRAPHIC_CHROME_CLASS_NAMES.chrome}`) !== null) {
+    if (isGraphicChromeTarget(target)) {
       return false // 编辑按钮自有处理（onEdit 同一执行体）
     }
     const host = target.closest<HTMLElement>(`.${hostClass}`)
-    if (host === null || EditorView.findFromDOM(host) !== view) {
+    if (host === null || liveViewAtDom(host) !== view) {
       return false
     }
     const embed = target.closest(`[${NATIVE_EMBED_SCOPE_ATTR}]`)
@@ -725,7 +1133,8 @@ export function makeHtmlWidgetMousedown(
 const htmlWidgetMousedown = makeHtmlWidgetMousedown(LIVE_HTML_CLASS_NAMES.host)
 
 /**
- * 「编辑当前 HTML 源码」执行体（键位操作/编辑按钮/内容点击三入口同源）：
+ * 「编辑当前 HTML 源码」执行体（键位操作、编辑按钮、行内片段内容点击与 #743 淡显
+ * 副本点击各入口同源；块级渲染内容的点击自 #742 起受保护，不再进此执行体）：
  * 光标（主 range head）落在任一 html 块区间内（含边界）→ 选中该片段完整
  * 源码；无命中静默不动作（选区不变）。
  */
@@ -743,13 +1152,16 @@ export function revealHtmlSourceAtCursor(view: EditorView): boolean {
   return true
 }
 
-/** Live HTML 扩展装配：块表 + 装饰 + 点击拦截（纯装饰无键位语义，装配于
- *  liveEmbed 之后同组；docScope 由视图装配层经 liveHtmlDocScope 注入） */
+/** Live HTML 扩展装配：块表 + 装饰 + 点击拦截 + 键入守卫（纯装饰无键位语义，
+ *  装配于 liveEmbed 之后同组；docScope 由视图装配层经 liveHtmlDocScope 注入）。
+ *  #742 起块级渲染内容不进点击拦截器（ignoreEvent=true）——拦截器只对不归
+ *  编辑器管线管的目标生效（行内片段经 liveInlineHtml 装配同一工厂） */
 export const liveHtml: Extension = [
   liveHtmlSpansField,
   liveHtmlPresentation,
   liveHtmlDecorations,
   EditorView.domEventHandlers({ mousedown: htmlWidgetMousedown }),
+  liveHtmlInputGuard,
 ]
 
 /**

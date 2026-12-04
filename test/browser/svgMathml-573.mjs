@@ -2,7 +2,8 @@
 // Chromium 布局 + 生产控制器 / 生产装配链直驱）：SVG 几何/文字/渐变/
 // foreignObject 实际绘制（rect 面积 + computed fill + elementFromPoint，
 // 非 DOM 存在性）、MathML 结构绘制（Chromium MathML Core）、行内 SVG
-// 混排不吞前后 Markdown、Live 点击 SVG 选区精确与零写回、净化负向
+// 混排不吞前后 Markdown、Live 点击 SVG 受点击保护（#742）与编辑按钮选中
+// 完整源码的零写回、净化负向
 //（svg onload/script/animate 劫持不进场不执行）、本篇 style 类选择器
 // 命中 SVG、SVG image href 资源通道装载、A/B 相同 ID 不串目标（B 前缀
 // 化 + CSS #id/url(#id) 协同命中）、释放无残留。
@@ -111,7 +112,8 @@ try {
   passed++
   console.log('[SVG/MathML][PASS] A Live 净化负向：svg script/事件/动画劫持零进场零执行')
 
-  // ---- 场景 B：点击 SVG 渲染区 → 选中完整源码（选区精确 + 零写回）----
+  // ---- 场景 B（#742 改判）：点击 SVG 渲染区受点击保护；编辑按钮选中完整源码
+  // （选区精确 + 零写回）----
   const svgHostBox = await page.evaluate(() => {
     const hosts = Array.from(document.querySelectorAll('.vsidian-live-html'))
     const hit = hosts.find((h) => h.querySelector('svg rect[fill], svg circle') !== null)
@@ -121,10 +123,17 @@ try {
   await page.mouse.click(svgHostBox.x + 40, svgHostBox.y + 20)
   await settle(200)
   let sel = await page.evaluate(() => window.svgMathSelection())
-  assert.equal(sel.length > 0 ? Math.min(sel[0].anchor, sel[0].head) : -1, SVG_FROM, '点击 SVG 后选区起点 = 片段起点')
-  assert.equal(sel.length > 0 ? Math.max(sel[0].anchor, sel[0].head) : -1, SVG_TO, '点击 SVG 后选区终点 = 片段终点')
+  assert.equal(sel.length === 1 && sel[0].anchor === sel[0].head, true,
+    `点击 SVG 后编辑器选区仍是折叠光标（受点击保护；实际 ${JSON.stringify(sel)}）`)
+  assert.equal(await page.evaluate((from) => Array.from(document.querySelectorAll('.vsidian-live-html'))
+    .some((h) => Number(h.dataset['vsidianHtmlFrom']) === from), SVG_FROM), true, '点击 SVG 后渲染区仍在场（不显形）')
+  await page.locator(`.vsidian-live-html[data-vsidian-html-from="${SVG_FROM}"] .vsidian-graphic-chrome-edit`).click()
+  await settle(200)
+  sel = await page.evaluate(() => window.svgMathSelection())
+  assert.equal(sel.length > 0 ? Math.min(sel[0].anchor, sel[0].head) : -1, SVG_FROM, '编辑按钮后选区起点 = 片段起点')
+  assert.equal(sel.length > 0 ? Math.max(sel[0].anchor, sel[0].head) : -1, SVG_TO, '编辑按钮后选区终点 = 片段终点')
   const editCount1 = await page.evaluate(() => window.svgMathSent().filter((m) => m.kind === 'edit.request').length)
-  assert.equal(editCount1, editCount0, '点击显形零写回（edit.request 计数不变）')
+  assert.equal(editCount1, editCount0, '点击与进入源码零写回（edit.request 计数不变）')
   // 离开恢复渲染（块级按区间精确匹配——单行 HTML 片段在 Lezer 侧为行内
   // 装饰，块级 widget 的期望数以多行块为准）
   await page.evaluate(() => window.setSvgMathCursor(0))
@@ -136,7 +145,7 @@ try {
   }, SVG_FROM)
   assert.equal(recovered, true, '光标离开后块级 SVG 恢复渲染（按区间精确匹配）')
   passed++
-  console.log('[SVG/MathML][PASS] B 点击 SVG 选中完整源码、离开恢复渲染、零写回')
+  console.log('[SVG/MathML][PASS] B 点击 SVG 受点击保护、编辑按钮选中完整源码、离开恢复渲染、零写回')
 
   // ---- 场景 C：行内 SVG 混排不吞前后 Markdown ----
   await page.evaluate((p) => window.setSvgMathCursor(p), DOC.indexOf('开篇段落。'))

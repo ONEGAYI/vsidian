@@ -3047,6 +3047,21 @@ export interface ReadingFoldPaintProbe {
   hiddenLinePainted: boolean | null
 }
 
+/** #743 单个淡显副本（.vsidian-html-faded-source）的计算呈现：命中绘制 + computed
+ *  值。无副本时 visible=false、其余 null */
+export interface HtmlFadedPaint {
+  /** rect 有面积且 elementFromPoint 命中（真宿主集成断言依据） */
+  visible: boolean
+  /** computed opacity（弱化档 0.55） */
+  opacity: string | null
+  /** computed font-family（编辑器字体） */
+  fontFamily: string | null
+  /** computed white-space（pre-wrap——保留缩进并折行） */
+  whiteSpace: string | null
+  /** 副本文本（= 片段源码原文） */
+  text: string | null
+}
+
 export interface PaintProbe {
   /** 工具栏文件夹导出项在菜单打开时可命中，关闭时不可见。 */
   exportMenuFolderPainted?: boolean
@@ -3434,6 +3449,35 @@ export interface PaintProbe {
       /** 任一帧（或其 wrapper）rect 有面积且 elementFromPoint 命中
        *  （jsdom 无布局恒 false，真宿主集成断言依据） */
       visible: boolean
+    }
+    /** #742 渲染区点击保护面：恒产出（Reading 下没有块级 Live 宿主——hosts 与
+     *  shields 为 0、interactive 与 uneditable 为 false，不构成断言依据）。
+     *  可交互面是否在最上层、宿主是否不可键入——集成绘制层断言依据（命中观测，
+     *  非 DOM 存在性） */
+    guard?: {
+      /** 块级 Live 宿主数 */
+      hosts: number
+      /** 宿主内全部控件与帧的可视区中心命中其自身（遮挡层在场时命中落到遮挡层） */
+      interactive: boolean
+      /** 全部宿主 contenteditable=false（CM6 对 widget DOM 的自动置位——渲染内容不是键入目标） */
+      uneditable: boolean
+      /** 块级宿主内的命中层数（#742 后期望 0） */
+      shields: number
+      /** 未命中自身的目标清单（诊断面；为空即全部命中） */
+      misses: string[]
+    }
+    /** #743 源码淡显绘制面：当前激活内容域内淡显副本（.vsidian-html-faded-source）
+     *  的在场数与各形态首个副本的计算呈现——设置开且片段隐身时 Live 侧 > 0，Reading
+     *  恒 0。绘制层证据（computed opacity + 命中），非 DOM 存在性。 */
+    faded?: {
+      /** 淡显副本数 */
+      copies: number
+      /** 任一副本 rect 有面积且 elementFromPoint 命中（真宿主集成断言依据） */
+      visible: boolean
+      /** 行内宿主内首个副本的呈现 */
+      inline: HtmlFadedPaint
+      /** 块级宿主内首个副本的呈现 */
+      block: HtmlFadedPaint
     }
   }
   /** #89 快速操作条的真实绘制、流内布局与已应用态。 */

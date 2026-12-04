@@ -597,6 +597,16 @@ export const READING_TABLE_STICKY_HEADER_KEY = 'editor.readingTableStickyHeader'
 export const READING_TABLE_STICKY_HEADER_DEFAULT = true
 
 /**
+ * #743 HTML 源码淡显：实时预览中渲染后没有任何可见输出的 HTML 片段（隐身
+ * 片段，如空锚点 `<a id="x"></a>`）在原位以淡色只读显示源码；光标移入即恢复
+ * 为可编辑源码。默认 false——关闭时与现状一致（隐身片段整行不可见）。键与
+ * 消费方（liveInstance 的 applyHtmlFadedSourceSetting → htmlFadedSource 的
+ * liveHtmlFadedSource facet）成对导出，避免字面量漂移。
+ */
+export const HTML_FADED_SOURCE_KEY = 'editor.htmlFadedSource'
+export const HTML_FADED_SOURCE_DEFAULT = false
+
+/**
  * 生产设置定义注册表：#33 交付空状态页面与完整数据链路，#34 加入首个
  * 实际设置项「显示行号」（设置页自此渲染真实开关），#79 加入「代码块卡片」，
  * #80 加入「卡内行号」，#81 加入「复制按钮」，#83 加入「语法高亮」，#96
@@ -1266,6 +1276,15 @@ export const PRODUCTION_SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     default: READING_TABLE_STICKY_HEADER_DEFAULT,
     titleKey: 'setting.readingTableStickyHeader.title',
     descriptionKey: 'setting.readingTableStickyHeader.description',
+  },
+  // #743 HTML 源码淡显（editor.* 域非排除前缀 → 编辑器页「显示」小节组内
+  // 末位）：隐身 HTML 片段在实时预览原位显示淡色只读源码
+  {
+    key: HTML_FADED_SOURCE_KEY,
+    type: 'boolean',
+    default: HTML_FADED_SOURCE_DEFAULT,
+    titleKey: 'setting.htmlFadedSource.title',
+    descriptionKey: 'setting.htmlFadedSource.description',
   },
 ]
 

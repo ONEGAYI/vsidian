@@ -6,17 +6,33 @@
 // 集成层。
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
-import { EditorSelection, EditorState, type SelectionRange } from '@codemirror/state'
+import { Compartment, EditorSelection, EditorState, type SelectionRange } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import {
   LIVE_HTML_CLASS_NAMES,
   LIVE_HTML_FRAME_CLASS_NAMES,
   LiveHtmlWidget,
+  domSelectionInHtmlGuard,
+  htmlGuardSelection,
+  htmlKeyboardGuardAction,
+  htmlLinkClickIsClean,
+  isHtmlGuardControlTarget,
+  isHtmlGuardLinkTarget,
   liveHtml,
   liveHtmlDecorations,
+  liveHtmlDocScope,
   liveHtmlSpansField,
+  liveHtmlWidgetDeco,
+  prepareHtmlWidgetContent,
   revealHtmlSourceAtCursor,
 } from '../../src/webview/liveHtml'
+import { LiveInlineHtmlWidget } from '../../src/webview/liveInlineHtml'
+import {
+  HTML_FADED_SOURCE_CLASS,
+  liveHtmlFadedSource,
+  liveHtmlFadedSourceOf,
+} from '../../src/webview/htmlFadedSource'
+import { NATIVE_EMBED_SCOPE_ATTR } from '../../src/shared/docStyle'
 import { liveDecorationsField } from '../../src/webview/liveDecorations'
 import { isPureStyleHtmlBlock } from '../../src/shared/htmlBlock'
 import * as htmlLex from '../../src/shared/htmlInline'
@@ -27,6 +43,11 @@ function buildState(text: string, selection: EditorSelection) {
     extensions: [liveDecorationsField, liveHtml],
     selection,
   })
+}
+
+/** 等待一次实际测量，不把 DOM 已获焦当作布局交接结束。 */
+function afterEditorMeasure(view: EditorView): Promise<void> {
+  return new Promise<void>((resolve) => view.requestMeasure({ read: () => null, write: () => resolve() }))
 }
 
 /** 装饰观测：StateField 直驱（跨行 replace 只能来自 StateField 的 CM6 约束）；
@@ -249,9 +270,167 @@ describe('Live HTML 片段替换装饰：显隐切换', () => {
     }
   })
 
-  it('widget 不吞事件（ignoreEvent=false——点击进入源码的规格前提）', () => {
-    const w = new LiveHtmlWidget('<div>x</div>', 0, 5, 'doc')
-    expect(w.ignoreEvent()).toBe(false)
+  it('#742 渲染区点击保护：渲染内容上的事件一律不进编辑器管线（ignoreEvent=true）', () => {
+    const w = new LiveHtmlWidget('<div><details open><summary>标题</summary><p id="p">正文</p></details></div>', 0, 60, 'doc')
+    const dom = w.toDOM()
+    const on = (el: EventTarget | null): Event => ({ target: el }) as unknown as Event
+    expect(w.ignoreEvent(on(dom.querySelector('#p')))).toBe(true)
+    expect(w.ignoreEvent(on(dom.querySelector('summary')))).toBe(true)
+    // selectionchange 等目标为 document 的事件：锚点落在本 widget 内时同样不进管线
+    expect(w.ignoreEvent(on(document))).toBe(true)
+    expect(w.ignoreEvent(on(null))).toBe(true)
+    expect(w.ignoreEvent()).toBe(true)
+  })
+
+  it('#742 编辑按钮组交给编辑器管线（ignoreEvent=false）；嵌入卡内部不进外层管线（ignoreEvent=true——卡片自持交互，#567 起口径）', () => {
+    const w = new LiveHtmlWidget('<div>x</div>', 0, 11, 'doc')
+    const dom = w.toDOM()
+    const on = (el: EventTarget | null): Event => ({ target: el }) as unknown as Event
+    expect(w.ignoreEvent(on(dom.querySelector('.vsidian-graphic-chrome-edit')))).toBe(false)
+    const embed = document.createElement('div')
+    embed.setAttribute(NATIVE_EMBED_SCOPE_ATTR, '')
+    embed.innerHTML = '<span>卡片内</span>'
+    dom.querySelector(`.${LIVE_HTML_CLASS_NAMES.content}`)!.append(embed)
+    expect(w.ignoreEvent(on(embed)), '嵌入卡根元素：事件不进外层编辑器管线').toBe(true)
+    expect(w.ignoreEvent(on(embed.firstElementChild)), '嵌入卡内部子元素同样不进').toBe(true)
+  })
+
+  it('#742 嵌套三层（块 → 嵌入卡 → 卡内 Live 的块）：卡内块的事件不进外层管线（含卡内块的编辑按钮与淡显副本），后者归卡内自己的编辑器', () => {
+    const view = new EditorView({ state: buildState(DOC, EditorSelection.single(0)), parent: document.body })
+    try {
+      let outer: LiveHtmlWidget | undefined
+      view.state.field(liveHtmlDecorations).between(0, view.state.doc.length, (_from, _to, value) => {
+        const spec = value.spec as { widget?: LiveHtmlWidget }
+        if (spec.widget) outer = spec.widget
+      })
+      const card = document.createElement('div')
+      card.setAttribute(NATIVE_EMBED_SCOPE_ATTR, '')
+      // 卡内块取隐身片段（空锚点）且开关开——带淡显副本，编辑按钮组照常在场
+      const inner = new LiveHtmlWidget('<a id="fx"></a>', 0, 14, 'doc', false, '', true)
+      const innerDom = inner.toDOM()
+      card.append(innerDom)
+      view.dom.querySelector(`.${LIVE_HTML_CLASS_NAMES.content}`)!.append(card)
+      const on = (target: EventTarget | null): Event => ({ target }) as unknown as Event
+      const innerChrome = innerDom.querySelector('.vsidian-graphic-chrome-edit')
+      const innerFaded = innerDom.querySelector(`.${HTML_FADED_SOURCE_CLASS}`)
+      expect(innerFaded, '卡内块（隐身片段、开关开）带淡显副本').not.toBeNull()
+      expect(outer!.ignoreEvent(on(innerDom.querySelector('#fx'))), '外层块：卡内渲染内容不进外层管线').toBe(true)
+      expect(outer!.ignoreEvent(on(innerChrome)), '外层块：卡内块的编辑按钮同样不进外层管线').toBe(true)
+      expect(outer!.ignoreEvent(on(innerFaded)), '外层块：卡内块的淡显副本同样不进外层管线').toBe(true)
+      expect(inner.ignoreEvent(on(innerChrome)), '卡内块：自己的编辑按钮交给卡内编辑器管线').toBe(false)
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('#742 卡内 Live 自己渲染的块级 HTML 同样受保护：宿主所在编辑器整体位于嵌入卡内时，按下守卫不豁免', () => {
+    const view = new EditorView({ state: buildState(DOC, EditorSelection.single(0)), parent: document.body })
+    try {
+      // 卡片宿主带嵌入作用域标记、卡内 Live 是它的后代——把编辑器正文整体标成嵌入
+      // 作用域即模拟这层包含关系（宿主在卡内，卡不是嵌在宿主里的）
+      view.contentDOM.setAttribute(NATIVE_EMBED_SCOPE_ATTR, '')
+      const cell = view.dom.querySelector(`.${LIVE_HTML_CLASS_NAMES.host} td`)!
+      const modified = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, shiftKey: true })
+      cell.dispatchEvent(modified)
+      expect(modified.defaultPrevented, '带修饰键的按下被拦（不扩选、不显形）').toBe(true)
+      view.contentDOM.blur()
+      const first = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+      cell.dispatchEvent(first)
+      expect(first.defaultPrevented, '未聚焦首次按下被拦并交还焦点').toBe(true)
+      expect(view.hasFocus, '焦点交给本（卡内）编辑器').toBe(true)
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('#742 右键菜单剪切/复制项的可用态：渲染区里的折叠 DOM 选区没有可复制的对象（单击之后不算有选区），选中文字才算', () => {
+    const view = new EditorView({ state: buildState(DOC, EditorSelection.single(0)), parent: document.body })
+    try {
+      const cell = view.dom.querySelector(`.${LIVE_HTML_CLASS_NAMES.host} td`)!
+      const selection = window.getSelection()!
+      selection.removeAllRanges()
+      selection.collapse(cell.firstChild!, 0)
+      expect(domSelectionInHtmlGuard(view), '折叠在渲染区：键入守卫照常生效').toBe(true)
+      expect(htmlGuardSelection(view)?.isCollapsed, '折叠选区没有可复制的对象').toBe(true)
+      selection.selectAllChildren(cell)
+      expect(htmlGuardSelection(view)?.isCollapsed, '选中渲染文字').toBe(false)
+      selection.collapse(view.contentDOM.querySelector('.cm-line')!.firstChild!, 0)
+      expect(htmlGuardSelection(view), '正文选区不算渲染区选区').toBeNull()
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('#742 第4轮：右键保选区只认当前 Live，不保留卡内编辑器的渲染选区', () => {
+    const outer = new EditorView({ state: buildState(DOC, EditorSelection.single(0)), parent: document.body })
+    const card = document.createElement('div')
+    outer.dom.querySelector(`.${LIVE_HTML_CLASS_NAMES.content}`)!.append(card)
+    const inner = new EditorView({ state: buildState(DOC, EditorSelection.single(0)), parent: card })
+    const selection = window.getSelection()!
+    try {
+      const innerCell = inner.dom.querySelector('td')!
+      const outerCell = outer.dom.querySelector('td')!
+      selection.selectAllChildren(innerCell)
+      expect(selection.toString()).toBe('合并')
+      const press = (target: Element) => {
+        const event = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2 })
+        target.dispatchEvent(event)
+        return event.defaultPrevented
+      }
+      expect(press(innerCell), '卡内块右键保留本实例选区').toBe(true)
+      expect(press(outerCell), '外层块右键不保留卡内实例的选区').toBe(false)
+    } finally {
+      selection.removeAllRanges()
+      inner.destroy()
+      outer.destroy()
+    }
+  })
+
+  it('#742 第4轮：外层块的编辑按钮不把源码选区派发给嵌入实例', () => {
+    const outer = new EditorView({ state: buildState(DOC, EditorSelection.single(0)), parent: document.body })
+    const edit = outer.dom.querySelector<HTMLButtonElement>('.vsidian-graphic-chrome-edit')!
+    const card = document.createElement('div')
+    card.setAttribute(NATIVE_EMBED_SCOPE_ATTR, '')
+    outer.dom.querySelector(`.${LIVE_HTML_CLASS_NAMES.content}`)!.append(card)
+    const inner = new EditorView({ state: buildState(DOC, EditorSelection.single(0)), parent: card })
+    try {
+      edit.click()
+      expect([outer.state.selection.main.from, outer.state.selection.main.to]).toEqual([HTML_FROM, HTML_TO])
+      expect(inner.state.selection.main.head).toBe(0)
+    } finally {
+      inner.destroy()
+      outer.destroy()
+    }
+  })
+
+  it('#742 第4轮：点击卡内正文字段不触发外层的点回正文复位', () => {
+    let outerPointerUpdates = 0
+    const outer = new EditorView({
+      state: EditorState.create({
+        doc: DOC,
+        extensions: [liveDecorationsField, liveHtml, EditorView.updateListener.of(update => {
+          outerPointerUpdates += update.transactions.filter(tr => tr.isUserEvent('select.pointer')).length
+        })],
+      }),
+      parent: document.body,
+    })
+    const card = document.createElement('div')
+    card.setAttribute(NATIVE_EMBED_SCOPE_ATTR, '')
+    outer.dom.querySelector(`.${LIVE_HTML_CLASS_NAMES.content}`)!.append(card)
+    const inner = new EditorView({ state: buildState(DOC, EditorSelection.single(0)), parent: card })
+    const selection = window.getSelection()!
+    try {
+      outer.focus()
+      selection.selectAllChildren(outer.dom.querySelector('td')!)
+      expect(domSelectionInHtmlGuard(outer)).toBe(true)
+      inner.contentDOM.querySelector('.cm-line')!.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
+      expect(outerPointerUpdates, '点击不属于外层正文，不派发外层选区事务').toBe(0)
+    } finally {
+      selection.removeAllRanges()
+      inner.destroy()
+      outer.destroy()
+    }
   })
 
   it('危险内容在 widget DOM 中被净化（负向：script/事件/伪造锚点不进场）', () => {
@@ -278,29 +457,280 @@ describe('Live HTML 片段替换装饰：显隐切换', () => {
     expect(video.getAttribute('src')).toBe(null)
   })
 
-  it('#572（T07）iframe 命中区接管：wrapper + 透明 shield 装配（外层命中机制——帧事件不冒泡到父文档）', () => {
+  it('#572→#742 块级 iframe 只去掉命中层：包裹层保留（已公开的样式入口），帧内可交互，沙箱照旧强制', () => {
     const src = '<iframe src="https://example.com/embed"></iframe>'
     const w = new LiveHtmlWidget(src, 0, src.length, 'doc')
     const dom = w.toDOM()
     const iframe = dom.querySelector('iframe')
     expect(iframe, 'iframe 在场（白名单放行）').not.toBeNull()
     expect(iframe!.getAttribute('sandbox')).toBe('allow-scripts')
-    const shield = dom.querySelector(`.${LIVE_HTML_FRAME_CLASS_NAMES.shield}`)
-    expect(shield, '透明覆盖层在场').not.toBeNull()
-    const wrapper = dom.querySelector(`.${LIVE_HTML_FRAME_CLASS_NAMES.frame}`)
-    expect(wrapper, '定位包裹层在场').not.toBeNull()
-    // 结构契约：iframe 与 shield 同为 wrapper 子级、shield 后置（覆盖帧）
-    expect(iframe!.parentElement).toBe(wrapper)
-    expect(shield!.parentElement).toBe(wrapper)
-    expect(wrapper!.lastElementChild).toBe(shield)
+    expect(dom.querySelector(`.${LIVE_HTML_FRAME_CLASS_NAMES.shield}`), '透明覆盖层不再装配（帧内直接交互）').toBeNull()
+    const frame = dom.querySelector(`.${LIVE_HTML_FRAME_CLASS_NAMES.frame}`)
+    expect(frame, '定位包裹层保留（.vsidian-live-html-frame 是 #572 起公开的样式入口）').not.toBeNull()
+    expect(iframe!.parentElement, '帧是包裹层的子级').toBe(frame)
+    expect(frame!.childElementCount, '包裹层内只有帧，没有压顶层').toBe(1)
   })
 
-  it('#572（T07）srcdoc iframe 同样接管（内容形态不影响命中区机制）', () => {
+  it('#572（T07）行内 iframe 仍接管命中（行内 HTML 点击显形不变——外层命中机制保留）', () => {
     const src = '<iframe srcdoc="<b>内嵌文档</b>"></iframe>'
-    const w = new LiveHtmlWidget(src, 0, src.length, 'doc')
-    const dom = w.toDOM()
+    const dom = new LiveInlineHtmlWidget(src, 0, src.length, 'doc').toDOM()
     expect(dom.querySelector('iframe')!.getAttribute('sandbox')).toBe('')
-    expect(dom.querySelector(`.${LIVE_HTML_FRAME_CLASS_NAMES.shield}`)).not.toBeNull()
+    const shield = dom.querySelector(`.${LIVE_HTML_FRAME_CLASS_NAMES.shield}`)
+    expect(shield, '行内宿主的透明覆盖层在场').not.toBeNull()
+    expect(shield!.parentElement!.lastElementChild).toBe(shield)
+    expect(shield!.previousElementSibling!.tagName).toBe('IFRAME')
+  })
+
+  it('#742 宿主按下守卫：带修饰键的左键按下阻止默认行为（不扩选、不显形）', () => {
+    const view = new EditorView({ state: buildState(DOC, EditorSelection.single(0)), parent: document.body })
+    try {
+      const target = view.dom.querySelector(`.${LIVE_HTML_CLASS_NAMES.host} td`)!
+      for (const mods of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true }, { metaKey: true }]) {
+        const event = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, ...mods })
+        target.dispatchEvent(event)
+        expect(event.defaultPrevented, JSON.stringify(mods)).toBe(true)
+      }
+      // 编辑按钮组不归守卫管（自有 mousedown 处理——以编辑按钮的语义为准）
+      view.dom.querySelector('.vsidian-graphic-chrome-edit')!.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, shiftKey: true }))
+      expect(view.state.selection.main.head, '守卫不触碰编辑按钮组的按下').toBe(0)
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('#742 宿主按下守卫：失焦时首按只交还焦点，已聚焦则放行普通按下', () => {
+    const view = new EditorView({ state: buildState(DOC, EditorSelection.single(0)), parent: document.body })
+    try {
+      const target = view.dom.querySelector(`.${LIVE_HTML_CLASS_NAMES.host} td`)!
+      const first = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+      target.dispatchEvent(first)
+      expect(first.defaultPrevented, '失焦时首按不开始拖选').toBe(true)
+      expect(view.hasFocus, '首次按下把焦点交还编辑器').toBe(true)
+      expect(view.state.selection.main.head, '选区不变').toBe(0)
+      const focused = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+      target.dispatchEvent(focused)
+      expect(focused.defaultPrevented, '已获焦即可原生拖选').toBe(false)
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('#742 无 href 的占位锚按普通渲染文字处理，失焦时首按只交还焦点', async () => {
+    const text = '前文\n\n<div>\n  <a id="spot">占位锚文字</a>\n</div>\n\n后文'
+    const view = new EditorView({ state: buildState(text, EditorSelection.single(0)), parent: document.body })
+    try {
+      const anchor = view.dom.querySelector('#spot')!
+      expect(view.hasFocus).toBe(false)
+      const press = () => {
+        const event = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+        anchor.dispatchEvent(event)
+        return event.defaultPrevented
+      }
+      expect(press(), '首次按下不允许起拖').toBe(true)
+      expect(view.hasFocus).toBe(true)
+      expect(view.state.selection.main.head).toBe(0)
+      await afterEditorMeasure(view)
+      expect(press(), '焦点交接完成后的普通按下放行').toBe(false)
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('#742 宿主按下守卫：链接上的普通按下不把焦点移到链接上（编辑器保持/获得焦点，激活不受影响）', () => {
+    const linkDoc = ['前文', '', '<div>', '  <a id="lnk" href="https://example.com/a">链接</a>', '</div>', '', '后文'].join('\n')
+    const view = new EditorView({ state: buildState(linkDoc, EditorSelection.single(0)), parent: document.body })
+    try {
+      const link = view.dom.querySelector(`.${LIVE_HTML_CLASS_NAMES.host} a#lnk`)!
+      expect(link, '链接经净化后在渲染宿主内').not.toBeNull()
+      // 未聚焦：首次按下同样只交还焦点（不让浏览器把焦点放到链接上）
+      const first = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+      link.dispatchEvent(first)
+      expect(first.defaultPrevented, '未聚焦时链接上的按下被拦').toBe(true)
+      expect(view.hasFocus, '编辑器获得焦点').toBe(true)
+      // 已聚焦：阻止默认行为——否则浏览器把焦点移到链接上，编辑器失焦
+      const second = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+      link.dispatchEvent(second)
+      expect(second.defaultPrevented, '已聚焦时链接上的按下仍阻止默认行为').toBe(true)
+      expect(view.hasFocus, '编辑器保持焦点').toBe(true)
+      expect(view.state.selection.main.head, '选区不变').toBe(0)
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('#742 键入守卫：DOM 选区落在渲染内容内时，编辑键与粘贴不作用于文档，Ctrl+C 放行', () => {
+    const view = new EditorView({ state: buildState(DOC, EditorSelection.single(0)), parent: document.body })
+    try {
+      const cell = view.dom.querySelector(`.${LIVE_HTML_CLASS_NAMES.host} td`)!
+      const selection = window.getSelection()!
+      selection.removeAllRanges()
+      selection.selectAllChildren(cell)
+      const key = (init: KeyboardEventInit) => {
+        const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+        view.contentDOM.dispatchEvent(event)
+        return event.defaultPrevented
+      }
+      expect(key({ key: 'Backspace' }), 'Backspace 拦下').toBe(true)
+      expect(key({ key: 'Enter' }), 'Enter 拦下').toBe(true)
+      expect(key({ key: 'ArrowLeft' }), '方向键拦下').toBe(true)
+      expect(key({ key: 'v', ctrlKey: true }), 'Ctrl+V 拦下').toBe(true)
+      expect(key({ key: 'x', ctrlKey: true }), 'Ctrl+X 拦下').toBe(true)
+      expect(key({ key: 'c', ctrlKey: true }), 'Ctrl+C 放行（复制选中的渲染文字）').toBe(false)
+      expect(key({ key: 'z', ctrlKey: true }), '其余 Ctrl 组合照常').toBe(false)
+      expect(key({ key: 'F5' }), '功能键不拦').toBe(false)
+      const paste = new Event('paste', { bubbles: true, cancelable: true })
+      view.contentDOM.dispatchEvent(paste)
+      expect(paste.defaultPrevented, '粘贴拦下').toBe(true)
+      expect(view.state.doc.toString(), '文档不变').toBe(DOC)
+      // 选区回到正文：守卫不生效
+      selection.removeAllRanges()
+      selection.collapse(view.contentDOM.querySelector('.cm-line')!.firstChild!, 0)
+      expect(key({ key: 'Backspace' }), '选区回到正文后不再拦').toBe(false)
+    } finally {
+      view.destroy()
+    }
+  })
+})
+
+describe('#742 渲染区点击保护：判定矩阵', () => {
+  const act = (key: string, mods: { ctrl?: boolean; meta?: boolean; alt?: boolean; shift?: boolean } = {}): string =>
+    htmlKeyboardGuardAction(key, {
+      ctrl: mods.ctrl ?? false, meta: mods.meta ?? false, alt: mods.alt ?? false, shift: mods.shift ?? false,
+    })
+  const el = (html: string): Element => {
+    const holder = document.createElement('div')
+    holder.innerHTML = html
+    return holder.firstElementChild!
+  }
+
+  it('键入守卫：普通按键与编辑键拦下；复制放行；剪切与粘贴拦下；其余组合与功能键照常', () => {
+    for (const key of ['a', 'A', ' ', 'Backspace', 'Delete', 'Enter', 'Tab', 'ArrowLeft', 'ArrowDown', 'Home', 'End', 'PageUp', 'Insert']) {
+      expect(act(key), key).toBe('guard')
+    }
+    // 复制：Ctrl/Cmd+C 与 Windows 的 Ctrl+Insert
+    expect(act('c', { ctrl: true })).toBe('pass')
+    expect(act('C', { meta: true })).toBe('pass')
+    expect(act('Insert', { ctrl: true }), 'Ctrl+Insert 是复制的替代键位').toBe('pass')
+    expect(act('Insert', { meta: true }), 'Cmd+Insert 无标准编辑含义，照常').toBe('pass')
+    // 剪切与粘贴：Ctrl/Cmd+X、V 与 Windows 的 Shift+Delete、Shift+Insert
+    for (const key of ['v', 'x']) {
+      expect(act(key, { ctrl: true }), `ctrl+${key}`).toBe('guard')
+      expect(act(key, { meta: true }), `meta+${key}`).toBe('guard')
+    }
+    expect(act('Delete', { shift: true }), 'Shift+Delete 是剪切的替代键位').toBe('guard')
+    expect(act('Insert', { shift: true }), 'Shift+Insert 是粘贴的替代键位').toBe('guard')
+    expect(act('Insert', { ctrl: true, shift: true }), 'Ctrl+Shift+Insert 无标准含义，保守拦下').toBe('guard')
+    expect(act('z', { ctrl: true })).toBe('pass')
+    expect(act('f', { ctrl: true })).toBe('pass')
+    expect(act('q', { ctrl: true, alt: true }), 'AltGr 组合放行').toBe('pass')
+    expect(act('ArrowLeft', { alt: true })).toBe('pass')
+    expect(act('F5')).toBe('pass')
+    expect(act('Escape')).toBe('pass')
+    expect(act('Shift')).toBe('pass')
+  })
+
+  it('未聚焦首次按下的控件豁免：表单控件、链接、summary、label 不拦，普通内容拦', () => {
+    for (const html of ['<input>', '<textarea></textarea>', '<select></select>', '<button>b</button>', '<a href="#">l</a>', '<summary>s</summary>', '<label>x</label>']) {
+      expect(isHtmlGuardControlTarget(el(html)), html).toBe(true)
+    }
+    for (const html of ['<span>文字</span>', '<p>段落</p>', '<div></div>', '<img src="a.png">']) {
+      expect(isHtmlGuardControlTarget(el(html)), html).toBe(false)
+    }
+    const link = el('<a href="#">l</a>')
+    link.append(el('<b>x</b>'))
+    expect(isHtmlGuardControlTarget(link.firstElementChild), '链接内部的子元素同样算控件目标').toBe(true)
+    expect(isHtmlGuardControlTarget(null)).toBe(false)
+    expect(isHtmlGuardControlTarget(document.createTextNode('文本节点'))).toBe(false)
+  })
+
+  it('链接目标判定：受保护渲染内容内的链接算，嵌入卡内部的链接不算', () => {
+    const host = el(`<div class="${LIVE_HTML_CLASS_NAMES.host}"><a id="lnk" href="/a">链接<b>粗</b></a>` +
+      `<div data-vsidian-native-embed="x"><a id="in" href="/b">内</a></div></div>`)
+    expect(isHtmlGuardLinkTarget(host.querySelector('#lnk'))).toBe(true)
+    expect(isHtmlGuardLinkTarget(host.querySelector('#lnk b')), '链接内部子元素同样算').toBe(true)
+    expect(isHtmlGuardLinkTarget(host.querySelector('#in')), '嵌入卡内部不算').toBe(false)
+    expect(isHtmlGuardLinkTarget(host), '链接外的宿主本身不算').toBe(false)
+    expect(isHtmlGuardLinkTarget(null)).toBe(false)
+  })
+
+  it('链接的干净单击判定：按下到抬起位移不超过 5px 才算点击（拖选不跳转）', () => {
+    expect(htmlLinkClickIsClean({ x: 10, y: 10 }, { clientX: 12, clientY: 14 })).toBe(true)
+    expect(htmlLinkClickIsClean({ x: 10, y: 10 }, { clientX: 16, clientY: 10 })).toBe(false)
+    expect(htmlLinkClickIsClean({ x: 10, y: 10 }, { clientX: 4, clientY: 10 })).toBe(false)
+    expect(htmlLinkClickIsClean(null, { clientX: 10, clientY: 10 })).toBe(false)
+  })
+
+  it('受保护渲染区内的链接：无拖动的左键单击经激活通道上报，且始终阻断 webview 原生导航', () => {
+    const content = document.createElement('div')
+    content.innerHTML = '<p><a id="lnk" href="https://example.com/a">链接</a></p>'
+    const activated: string[] = []
+    prepareHtmlWidgetContent(content, undefined, { protected: true, activateLink: (href) => activated.push(href) })
+    const link = content.querySelector('a')!
+    const down = (x: number) => link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: 10 }))
+    const click = (x: number, init: MouseEventInit = {}) => {
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: 11, ...init })
+      link.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    expect(down(10)).toBe(true)
+    expect(click(13)).toBe(true)
+    expect(activated, '干净单击激活一次').toEqual(['https://example.com/a'])
+    expect(down(10)).toBe(true)
+    expect(click(140)).toBe(true)
+    expect(activated, '拖动后落回同一链接不激活').toHaveLength(1)
+    expect(down(10)).toBe(true)
+    expect(click(12, { ctrlKey: true })).toBe(true)
+    expect(activated, 'Ctrl+单击同样激活').toHaveLength(2)
+    expect(down(10)).toBe(true)
+    expect(click(12, { altKey: true })).toBe(true)
+    expect(activated, 'Alt+单击是编辑器手势，不激活').toHaveLength(2)
+  })
+
+  it('#742 卡内页内链接把原锚点交给宿主，DOM 仍保留文档作用域', () => {
+    const view = new EditorView({ extensions: [liveHtmlDocScope('ref:test')] })
+    const content = document.createElement('div')
+    content.innerHTML = '<p id="heading"><a href="#heading">本篇</a><a href="./other.md#heading">邻篇</a></p>'
+    const activated: string[] = []
+    try {
+      prepareHtmlWidgetContent(content, view, { protected: true, activateLink: href => activated.push(href) })
+      const [sameDoc, relative] = [...content.querySelectorAll('a')]
+      const scopedId = content.querySelector('p')!.id
+      expect(scopedId).toMatch(/^vsref_.+--heading$/)
+      expect(sameDoc!.getAttribute('href')).toBe(`#${scopedId}`)
+      for (const link of [sameDoc!, relative!]) {
+        link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 10 }))
+        link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: 10 }))
+      }
+      expect(activated).toEqual(['#heading', './other.md#heading'])
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('#742 受保护渲染区内的链接与图片不可拖拽：按下拖动只走文字选区（原生拖拽会把地址落进正文）', () => {
+    const content = document.createElement('div')
+    content.innerHTML = '<p><a id="lnk" href="https://example.com/a">链接</a><img src="x.png"><span>文字</span></p>'
+    prepareHtmlWidgetContent(content, undefined, { protected: true })
+    expect(content.querySelector('a')!.getAttribute('draggable')).toBe('false')
+    expect(content.querySelector('img')!.getAttribute('draggable')).toBe('false')
+    expect(content.querySelector('span')!.hasAttribute('draggable'), '普通元素不置').toBe(false)
+    // 行内片段（点击显形）不在保护范围：不置
+    const inline = document.createElement('span')
+    inline.innerHTML = '<a id="lnk" href="https://example.com/a">链接</a>'
+    prepareHtmlWidgetContent(inline, undefined)
+    expect(inline.querySelector('a')!.hasAttribute('draggable')).toBe(false)
+  })
+
+  it('行内 HTML 片段（点击显形不变）：链接点击只阻断导航，不走激活通道', () => {
+    const content = document.createElement('div')
+    content.innerHTML = '<a id="lnk" href="https://example.com/a">链接</a>'
+    prepareHtmlWidgetContent(content, undefined)
+    const link = content.querySelector('a')!
+    link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 10, clientY: 10 }))
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, clientX: 11, clientY: 10 })
+    link.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
   })
 })
 
@@ -373,5 +803,143 @@ describe('#576 评审 P2-5：前文语法变化（围栏开闭）使后文块重
     const spans = next.field(liveHtmlSpansField)
     expect(spans).toHaveLength(2)
     expect(next.doc.sliceString(spans[1].from, spans[1].to)).toBe('<div>b</div>')
+  })
+})
+
+describe('#743 源码淡显：淡显副本装配', () => {
+  const ANCHOR_BLOCK = '<div id="x"></div>'
+  const buildFadedState = (text: string, selection: EditorSelection) =>
+    EditorState.create({ doc: text, extensions: [liveDecorationsField, liveHtml, liveHtmlFadedSource(true)], selection })
+
+  it('开关 facet：缺省关；装配后读回开', () => {
+    expect(liveHtmlFadedSourceOf(buildState('x', EditorSelection.single(0)))).toBe(false)
+    expect(liveHtmlFadedSourceOf(buildFadedState('x', EditorSelection.single(0)))).toBe(true)
+  })
+
+  it('块级 widget：开关开且片段隐身 → 宿主内有纯文本副本；开关关或有可见输出 → 无副本', () => {
+    const off = new LiveHtmlWidget(ANCHOR_BLOCK, 0, ANCHOR_BLOCK.length, 'doc').toDOM()
+    expect(off.querySelector(`.${HTML_FADED_SOURCE_CLASS}`), '开关关：与现状一致').toBeNull()
+    const on = new LiveHtmlWidget(ANCHOR_BLOCK, 0, ANCHOR_BLOCK.length, 'doc', false, '', true).toDOM()
+    const copy = on.querySelector(`.${HTML_FADED_SOURCE_CLASS}`)!
+    expect(copy, '隐身片段有淡显副本').not.toBeNull()
+    expect(copy.textContent, '副本即片段源码原文').toBe(ANCHOR_BLOCK)
+    expect(copy.closest(`.${LIVE_HTML_CLASS_NAMES.host}`), '副本在渲染宿主内').toBe(on)
+    // DOM 关系与样式契约 html-faded-source 条目一致：内容根 → 副本（内容之后）→ 按钮组
+    const children = [...on.children]
+    expect(children.length, '宿主恰有内容根、副本、按钮组三个子级').toBe(3)
+    expect(children[0], '首子级是内容根').toBe(on.querySelector(`.${LIVE_HTML_CLASS_NAMES.content}`))
+    expect(children[1], '次子级是淡显副本').toBe(copy)
+    expect(children[2]?.classList.contains('vsidian-graphic-chrome'), '末子级是按钮组').toBe(true)
+    expect(on.querySelector(`.${LIVE_HTML_CLASS_NAMES.content} #x`), '渲染结果本身不变（空元素照旧在）').not.toBeNull()
+    const visible = '<div>文字</div>'
+    expect(new LiveHtmlWidget(visible, 0, visible.length, 'doc', false, '', true).toDOM()
+      .querySelector(`.${HTML_FADED_SOURCE_CLASS}`), '有可见输出不淡显').toBeNull()
+    // eq 与装饰缓存键随开关区分（保证热切换能更新已挂载副本）
+    expect(new LiveHtmlWidget(ANCHOR_BLOCK, 0, ANCHOR_BLOCK.length, 'doc', false, '', true)
+      .eq(new LiveHtmlWidget(ANCHOR_BLOCK, 0, ANCHOR_BLOCK.length, 'doc', false, '', false))).toBe(false)
+    expect(liveHtmlWidgetDeco(ANCHOR_BLOCK, 0, ANCHOR_BLOCK.length, 'doc', false, '', true))
+      .not.toBe(liveHtmlWidgetDeco(ANCHOR_BLOCK, 0, ANCHOR_BLOCK.length, 'doc'))
+  })
+
+  it('配对容器：Markdown 窗格源文全空白且外壳无可见输出才淡显', () => {
+    const withText = ['<details>', '<summary> </summary>', '', '- 列表项', '', '</details>'].join('\n')
+    expect(new LiveHtmlWidget(withText, 0, withText.length, 'doc', true, '', true).toDOM()
+      .querySelector(`.${HTML_FADED_SOURCE_CLASS}`), '窗格有内容不淡显').toBeNull()
+    const blank = ['<details>', '<summary> </summary>', '', '   ', '', '</details>'].join('\n')
+    const paired = new LiveHtmlWidget(blank, 0, blank.length, 'doc', true, '', true).toDOM()
+    expect(paired.querySelector(`.${HTML_FADED_SOURCE_CLASS}`)?.textContent, '窗格全空白且外壳无输出 → 淡显').toBe(blank)
+  })
+
+  it('点击淡显副本与编辑按钮同源：选中完整源码并显形（副本不归点击保护）', () => {
+    const text = `前文\n\n${ANCHOR_BLOCK}\n\n后文`
+    const from = text.indexOf(ANCHOR_BLOCK)
+    const view = new EditorView({ state: buildFadedState(text, EditorSelection.single(0)), parent: document.body })
+    try {
+      const copy = view.dom.querySelector(`.${HTML_FADED_SOURCE_CLASS}`)!
+      expect(copy, '淡显副本在场').toBeTruthy()
+      const event = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+      copy.dispatchEvent(event)
+      expect(view.state.selection.main.from, '选区起点 = 片段起点').toBe(from)
+      expect(view.state.selection.main.to, '选区终点 = 片段终点').toBe(from + ANCHOR_BLOCK.length)
+      expect(view.dom.querySelector(`.${LIVE_HTML_CLASS_NAMES.host}`), '显形后 widget 撤下（副本随之退场）').toBeNull()
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('#742 第4轮：笔记内容上的淡显样式类不授予编辑入口', () => {
+    const source = '前文\n\n<div class="vsidian-html-faded-source">渲染文字</div>\n\n后文'
+    const view = new EditorView({ state: buildState(source, EditorSelection.single(0)), parent: document.body })
+    try {
+      const text = view.dom.querySelector(`.${LIVE_HTML_CLASS_NAMES.content} .${HTML_FADED_SOURCE_CLASS}`)!
+      expect(text.textContent).toBe('渲染文字')
+      view.focus()
+      text.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
+      expect(view.state.selection.main.head, '普通渲染内容不显形').toBe(0)
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('#743 第4轮：热切换只增删淡显副本，保留块级内容节点与控件状态', () => {
+    const compartment = new Compartment()
+    const text = ['前文', '', '<div>', '  <details><summary>标题</summary>正文</details>',
+      '  <input value="初始">', '</div>', '', ANCHOR_BLOCK, '', '后文'].join('\n')
+    const view = new EditorView({
+      state: EditorState.create({ doc: text, extensions: [liveDecorationsField, liveHtml,
+        compartment.of(liveHtmlFadedSource(false))] }),
+      parent: document.body,
+    })
+    try {
+      const details = view.dom.querySelector('details')!
+      const input = view.dom.querySelector('input')!
+      const anchor = view.dom.querySelector('#x')!
+      details.open = true
+      input.value = '已输入'
+      for (const on of [true, false]) {
+        view.dispatch({ effects: compartment.reconfigure(liveHtmlFadedSource(on)) })
+        expect(view.dom.querySelector('details'), '当前视图内仍是已展开的 details').toBe(details)
+        expect(details.open).toBe(true)
+        expect(view.dom.querySelector('input')).toBe(input)
+        expect(input.value).toBe('已输入')
+        expect(view.dom.querySelector('#x'), '淡显片段的原生节点也就地保留').toBe(anchor)
+        expect(view.dom.querySelectorAll(`.${HTML_FADED_SOURCE_CLASS}`)).toHaveLength(on ? 1 : 0)
+      }
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('#742 第5轮：只有实际的按钮组进入编辑管线，笔记中的同名样式类不改变事件归属', () => {
+    const source = '<div><span id="authored-chrome" class="vsidian-graphic-chrome">渲染文字</span></div>'
+    const widget = new LiveHtmlWidget(source, 0, source.length, 'doc')
+    const host = widget.toDOM()
+    const decide = (target: Element | null) => widget.ignoreEvent({ target } as unknown as Event)
+    expect(decide(host.querySelector('#authored-chrome')), '笔记内容受点击保护').toBe(true)
+    expect(decide(host.querySelector('.vsidian-graphic-chrome-edit')), '真实编辑按钮仍由编辑器管线处理').toBe(false)
+  })
+
+  it('开关 facet 变化（Compartment 热重配）时块级装饰重建：关 → 无副本，开 → 有副本，再关 → 撤下', () => {
+    const text = `前文\n\n${ANCHOR_BLOCK}\n\n后文`
+    const compartment = new Compartment()
+    const make = (on: boolean) => EditorState.create({
+      doc: text,
+      extensions: [liveDecorationsField, liveHtml, compartment.of(liveHtmlFadedSource(on))],
+      selection: EditorSelection.single(0),
+    })
+    const fadedWidgets = (state: EditorState) => {
+      let count = 0
+      state.field(liveHtmlDecorations).between(0, text.length, (_from, _to, value) => {
+        if ((value.spec as { widget?: LiveHtmlWidget }).widget?.faded) count += 1
+      })
+      return count
+    }
+    const off = make(false)
+    expect(fadedWidgets(off)).toBe(0)
+    const on = off.update({ effects: compartment.reconfigure(liveHtmlFadedSource(true)) }).state
+    expect(liveHtmlFadedSourceOf(on)).toBe(true)
+    expect(fadedWidgets(on), '开后装饰重建出带淡显的 widget').toBe(1)
+    const offAgain = on.update({ effects: compartment.reconfigure(liveHtmlFadedSource(false)) }).state
+    expect(fadedWidgets(offAgain), '再关后撤下').toBe(0)
   })
 })

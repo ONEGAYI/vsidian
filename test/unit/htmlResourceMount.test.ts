@@ -149,6 +149,24 @@ describe('img：src 绑定管理器 + srcset 剥离重解析', () => {
     prepareHtmlResources(root, { images, subscribe: sub.subscribe })
     expect(sub.requests).toEqual([])
   })
+
+  it('srcset 候选同步落定（缓存命中）时，管理器仍绑定首个候选的原文，不绑定解析后的地址', () => {
+    const { images, srcs } = managerRecorder()
+    // 缓存命中形态：订阅即同步回调（同一资源此前已解析过——Live 渲染块存活时切
+    // 阅读模式、源码显形后再渲染都会走到这里）
+    const syncSubscribe: HtmlResourceSubscribe = (url, apply) => {
+      apply({ ok: true, url: `https://resolved/${url}` })
+      return () => {}
+    }
+    const root = document.createElement('div')
+    root.innerHTML = '<img srcset="a.png 1x, b.png 2x">'
+    prepareHtmlResources(root, { images, subscribe: syncSubscribe })
+    const img = root.querySelector('img')!
+    expect(img.getAttribute('srcset')).toBe('https://resolved/a.png 1x, https://resolved/b.png 2x')
+    // 解析后的地址不是宿主可解析的资源键——当资源键请求会被判成「找不到图片」
+    expect(srcs, '管理器逻辑图源是首个候选的原文').toEqual(['a.png'])
+    expect(img.dataset['vsidianImgSrc']).toBe('a.png')
+  })
 })
 
 describe('媒体 source/src 与 poster：归属改写 + T06 装载语义（相对目标先剥离）', () => {

@@ -16,6 +16,7 @@ import {
   registerContextMenuItem,
 } from '../../src/shared/contextMenu'
 import { activateLinkAtPos, activateLooseLinkAtPos, activateWikilinkAtPos } from '../../src/webview/liveLinks'
+import { domSelectionInHtmlGuard } from '../../src/webview/liveHtml'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 
 if (typeof Range !== 'undefined' && Range.prototype.getClientRects === undefined) {
@@ -342,6 +343,41 @@ describe('菜单开合（Esc / 外点 / 命令后 / 钩子关闭 / 模式切换�
     expect(document.activeElement, '关闭应还焦打开前的控件').toBe(outside)
   })
 
+  it.each([false, true])('#742 第4轮：关闭菜单按还焦目标同步渲染选区；菜单打开在另一个编辑器：%s', (otherView) => {
+    const h = makeBridge()
+    const text = ['段落甲', '', '<div id="u-guard-sync">',
+      '  <p id="u-guard-sync-text"><b>加粗</b>渲染文字</p>', '</div>', '', '尾段正文。'].join('\n')
+    const { c } = mountPanel(h, text)
+    const view = c.getView()!
+    const tail = text.length
+    view.dispatch({ selection: { anchor: tail, head: tail } })
+    const rendered = view.contentDOM.querySelector<HTMLElement>('#u-guard-sync-text')!
+    expect(rendered.closest('.vsidian-live-html'), '前置：渲染内容在 Live 宿主内').not.toBeNull()
+    const menuOwner = otherView ? mountPanel(makeBridge()).c : c
+    // 先聚焦真正的还焦目标，再开菜单；菜单目标与还焦目标不必是同一实例
+    view.contentDOM.focus()
+    menuOwner.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: otherView ? POS.para : tail })
+    expect(menuEl(), '菜单已打开').toBeTruthy()
+    expect(document.activeElement, '前置：菜单已夺焦').not.toBe(view.contentDOM)
+    // jsdom 的约定是每次焦点变化都把选区折叠到新焦点元素的开头；浏览器里菜单夺焦时
+    // 渲染区选区仍在场（htmlGuard742「右键保住渲染区选区」实证），这里在菜单打开后重放
+    const selection = document.getSelection()!
+    const range = document.createRange()
+    range.selectNodeContents(rendered)
+    selection.removeAllRanges()
+    selection.addRange(range)
+    expect(selection.toString(), '前置：DOM 选区落在渲染区').toBe('加粗渲染文字')
+    expect(domSelectionInHtmlGuard(view), '前置：渲染区选区判定成立').toBe(true)
+    menuOwner.handleHostMessage({ kind: 'contextMenu.test.menuClose' })
+    expect(menuEl(), '菜单已关闭').toBeNull()
+    expect(document.activeElement, '关闭后焦点回到编辑器内容区').toBe(view.contentDOM)
+    expect([view.state.selection.main.from, view.state.selection.main.to], '正文选区不动').toEqual([tail, tail])
+    // 直接聚焦内容区只会把选区挪到内容区开头；同步成正文选区才是修复后的结果
+    expect([selection.anchorNode?.textContent, selection.anchorOffset, selection.focusNode?.textContent, selection.focusOffset],
+      '关闭后 DOM 选区经编辑器 focus() 同步成正文选区（文末光标），不再留在渲染区、也不是内容区开头')
+      .toEqual(['尾段正文。', 5, '尾段正文。', 5])
+  })
+
   it('menuClick command 含选择器元字符时不抛异常（CSS.escape 拼接安全，review-loops 修复）', () => {
     const h = makeBridge()
     const { c } = mountPanel(h)
@@ -380,6 +416,46 @@ describe('剪贴板四项（宿主桥链路）', () => {
     }
     return undefined
   }
+
+  it('#742 第4轮：渲染区只单击时，剪切与复制置灰，不取旧正文选区', () => {
+    const h = makeBridge()
+    const text = ['前文', '', '<div><b id="guard-menu-word">渲染文字</b></div>', '', '尾段正文。'].join('\n')
+    const { c } = mountPanel(h, text)
+    const view = c.getView()!
+    view.dispatch({ selection: { anchor: text.length - 2, head: text.length } })
+    view.focus()
+    const selection = window.getSelection()!
+    selection.collapse(view.dom.querySelector('#guard-menu-word')!.firstChild, 1)
+    expect(domSelectionInHtmlGuard(view)).toBe(true)
+    expect(view.state.selection.main.empty).toBe(false)
+    c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: text.indexOf('渲染文字') })
+    expect(buttonOf('copy')!.disabled, '没有可复制的渲染文字').toBe(true)
+    expect(buttonOf('cut')!.disabled, '没有可剪切的渲染文字').toBe(true)
+  })
+
+  it.each(['copy', 'cut', 'paste', 'pastePlain'])('#742 第5轮：渲染区选区在菜单打开后失效，%s 不回落旧正文', (command) => {
+    const h = makeBridge()
+    const text = ['保留这段正文。', '', '<div><b id="stale-rendered-word">渲染文字</b></div>', '', '尾段。'].join('\n')
+    const { c } = mountPanel(h, text)
+    const view = c.getView()!
+    view.dispatch({ selection: { anchor: 0, head: '保留这段正文。'.length } })
+    view.focus()
+    const selection = window.getSelection()!
+    selection.selectAllChildren(view.dom.querySelector('#stale-rendered-word')!)
+    expect(selection.toString()).toBe('渲染文字')
+    expect(domSelectionInHtmlGuard(view)).toBe(true)
+    c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: text.indexOf('渲染文字') })
+    expect(buttonOf(command)!.disabled).toBe(false)
+    // 模拟滚出视口的 widget 卸载：渲染 DOM 选区失效，正文模型的非空选区仍在。
+    selection.removeAllRanges()
+    expect(view.state.selection.main.empty).toBe(false)
+    h.sent.length = 0
+    c.handleHostMessage({ kind: 'contextMenu.test.menuClick', command })
+    expect(view.state.doc.toString(), '命令不能写到旧正文选区').toBe(text)
+    expect(h.sent.filter(m => m.kind === 'clipboard.read' || m.kind === 'clipboard.write' || m.kind === 'edit.request'),
+      '失效渲染选区不读写剪贴板，也不发出文档改动').toEqual([])
+    expect(menuEl()).toBeNull()
+  })
 
   it('copy：选区文本经 clipboard.write 直写，零写回', () => {
     const h = makeBridge()

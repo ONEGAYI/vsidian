@@ -373,7 +373,8 @@ const CATEGORY_COUNT_SNAPSHOT: Record<string, number> = {
   // #653 增 callout 容器家族条目
   'line-syntax': 6,
   table: 12,
-  'reading-structure': 17,
+  // #743 增 html-faded-source（淡显源码副本）
+  'reading-structure': 18,
   'link-image-wikilink': 18,
   // #653 增 callout 变量族条目
   'content-variables': 13,

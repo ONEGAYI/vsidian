@@ -58,6 +58,17 @@ export const LINK_CLASS_NAMES = {
  *  keydown/keyup/blur 维护） */
 export const LINK_MOD_CLASS = 'vsidian-mod-link'
 
+/** 链接「干净单击」的位移阈值（px）：按下到抬起超过即视为拖选、不激活。正文
+ *  链接的 mouseup 确认与块级 HTML 受保护渲染区的链接单击（liveHtml，#742）共用 */
+export const LINK_CLICK_SLOP = 5
+
+/** 按下到抬起是否仍在干净单击阈值内（同一份判定，两处链接点击共用） */
+export function linkClickIsClean(
+  press: { x: number; y: number }, at: { clientX: number; clientY: number },
+): boolean {
+  return Math.hypot(at.clientX - press.x, at.clientY - press.y) <= LINK_CLICK_SLOP
+}
+
 export { WIKILINK_CLASS_NAMES }
 
 // #132 别名桥：链接/双链装饰类经别名表加工（vsidian 名 + Obsidian 原名同挂）
@@ -1145,8 +1156,7 @@ export function createLinkInteractions(opts: {
         mouseup(event: MouseEvent, view: EditorView) {
           const pending = pendingClick
           pendingClick = null
-          if (!pending || event.button !== 0 || event.altKey ||
-            Math.hypot(event.clientX - pending.x, event.clientY - pending.y) > 5) return false
+          if (!pending || event.button !== 0 || event.altKey || !linkClickIsClean(pending, event)) return false
           // #152：树驱动链接未命中再试宽松链接（行扫描；含 pos-1 边界重试）。
           // 嵌入（#217）与双链共享 wikilink 渲染类——渲染态点击目标同族，
           // 双链未命中再试嵌入激活
