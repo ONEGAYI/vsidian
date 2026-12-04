@@ -57,10 +57,11 @@ export interface StyleReferenceBridge { postMessage(message: unknown): void }
 export class StyleReferenceSection {
   private data: StyleReferenceDataPayload | null
   private loading = false
-  /** 正在请求的语言维度：区分首次基础数据拉取失败（'base'）与已有中文缓存后
-   *  切英文补拉英文覆盖失败（'en'），避免响应到达时在已有缓存上循环重试。 */
-  private inflightKind: 'base' | 'en' | null = null
-  private failedKind: 'base' | 'en' | null = null
+  /** 正在请求与已失败的目标语言维度（'zh' | 'en'）：首次英文打开仅英文资产失败时
+   *  仅锁定 'en'，不阻断切回中文后的健康请求；已有中文缓存后切英文失败同理仅锁定 'en'，
+   *  避免响应到达时自动循环重试。 */
+  private inflightKind: 'zh' | 'en' | null = null
+  private readonly failedKinds = new Set<'zh' | 'en'>()
   private mounted: {
     overviewPanel: HTMLElement
     detailPanel: HTMLElement
@@ -75,37 +76,48 @@ export class StyleReferenceSection {
     this.data = initialData ?? null
   }
 
+  private currentRequestLang(): 'zh' | 'en' {
+    return currentLocaleLang() === 'en' ? 'en' : 'zh'
+  }
+
   /** 按需向宿主请求样式参考数据（同源读取 media/style-reference/*.json，
    *  避免 650 KB 文档数据静态打进 settings.js）。已加载且语言覆盖齐备时幂等；
-   *  同维度请求失败后阻断自动重试，仅允许用户经手动重试（force=true）重新发起。 */
+   *  同语言维度请求失败后阻断自动重试，仅允许用户经手动重试（force=true）重新发起。 */
   ensureLoaded(force = false): void {
-    const needEn = currentLocaleLang() === 'en'
-    const targetKind: 'base' | 'en' = this.data === null ? 'base' : 'en'
+    const targetKind = this.currentRequestLang()
+    const needEn = targetKind === 'en'
     if (!force && this.loading) return
     if (!force && this.data !== null && (!needEn || this.data.hasEnOverrides)) return
-    if (!force && this.failedKind === targetKind) return
+    if (!force && this.failedKinds.has(targetKind)) return
     if (!this.bridge) return
     this.loading = true
     this.inflightKind = targetKind
-    this.failedKind = null
+    this.failedKinds.delete(targetKind)
     this.bridge.postMessage({ kind: 'styleRef.get', includeEn: needEn })
   }
 
   /** 消费宿主下发的 styleRef.data 响应：缓存数据、就地重绘已挂载面板并通知搜索刷新。 */
   handleHostMessage(message: unknown): void {
     if (!isHostToWebview(message) || message.kind !== 'styleRef.data') return
-    const finishedKind = this.inflightKind ?? (this.data === null ? 'base' : 'en')
+    const finishedKind = this.inflightKind ?? this.currentRequestLang()
     this.loading = false
     this.inflightKind = null
     if (message.data === null) {
-      const alreadyFailedSame = this.failedKind === finishedKind && this.data !== null
-      this.failedKind = finishedKind
-      if (alreadyFailedSame) {
+      const alreadyFailedSame = this.failedKinds.has(finishedKind) && this.data !== null
+      this.failedKinds.add(finishedKind)
+      const currentKind = this.currentRequestLang()
+      if (this.mounted && finishedKind !== currentKind && !this.failedKinds.has(currentKind)) {
+        // 在途请求失败期间界面语言已切换：补发新语言请求，不阻断健康语言加载
+        this.ensureLoaded()
+      } else if (alreadyFailedSame) {
         return
       }
     } else {
       this.data = message.data
-      this.failedKind = null
+      this.failedKinds.delete('zh')
+      if (message.data.hasEnOverrides) {
+        this.failedKinds.delete('en')
+      }
     }
     if (this.mounted) {
       this.renderMountedPanels()
@@ -201,7 +213,7 @@ export class StyleReferenceSection {
 
   private renderPlaceholder(panel: HTMLElement): void {
     panel.replaceChildren()
-    const failed = this.failedKind === 'base'
+    const failed = this.failedKinds.has(this.currentRequestLang())
     const note = document.createElement('p')
     note.className = 'vsidian-settings-empty'
     note.textContent = failed ? t('styleRef.loadFailed') : t('styleRef.loading')
@@ -247,12 +259,12 @@ export class StyleReferenceSection {
       return
     }
     const needEn = currentLocaleLang() === 'en'
-    if (needEn && !data.hasEnOverrides && !this.loading && this.failedKind !== 'en') {
+    if (needEn && !data.hasEnOverrides && !this.loading && !this.failedKinds.has('en')) {
       this.ensureLoaded()
     }
     overviewPanel.replaceChildren()
     detailPanel.replaceChildren()
-    if (needEn && !data.hasEnOverrides && this.failedKind === 'en') {
+    if (needEn && !data.hasEnOverrides && this.failedKinds.has('en')) {
       overviewPanel.append(this.renderEnLoadFailureBanner())
       detailPanel.append(this.renderEnLoadFailureBanner())
     }
