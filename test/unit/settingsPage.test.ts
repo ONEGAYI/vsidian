@@ -24,7 +24,23 @@ import { KeybindingSettingsSection } from '../../src/webview/keybindingSettings'
 import { IndexMaintenanceSection } from '../../src/webview/indexMaintenanceSettings'
 import { ExportSettingsSection } from '../../src/webview/exportSettings'
 import { WordSegmentSection } from '../../src/webview/wordSegmentSettings'
-import { STYLE_GUIDE_ENTRIES } from '../../src/webview/styleGuideData'
+import {
+  STYLE_GUIDE_CATEGORIES,
+  STYLE_GUIDE_EN_OVERRIDES,
+  STYLE_GUIDE_ENTRIES,
+  STYLE_GUIDE_VARIABLE_ALIASES,
+  STYLE_GUIDE_VERSION,
+} from '../../src/webview/styleGuideData'
+import type { StyleReferenceDataPayload } from '../../src/shared/protocol'
+
+const FIXTURE_STYLE_DATA: StyleReferenceDataPayload = {
+  version: STYLE_GUIDE_VERSION,
+  variableAliases: STYLE_GUIDE_VARIABLE_ALIASES,
+  categories: STYLE_GUIDE_CATEGORIES,
+  entries: STYLE_GUIDE_ENTRIES,
+  enOverrides: STYLE_GUIDE_EN_OVERRIDES,
+  hasEnOverrides: true,
+}
 
 installLocale('zh-cn', zhCn)
 
@@ -1109,7 +1125,7 @@ describe('外观合并分页（#231）', () => {
   } {
     const snippets = new CssSnippetSettingsSection({ postMessage() {} })
     const appearance = new AppearanceSection(
-      snippets, new StyleReferenceSection({ postMessage() {} }),
+      snippets, new StyleReferenceSection({ postMessage() {} }, FIXTURE_STYLE_DATA),
       new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }))
     const view = new SettingsPageView({ postMessage() {} }, PRODUCTION_SETTING_DEFINITIONS, [
       new KeybindingSettingsSection({ postMessage() {} }),
@@ -1267,7 +1283,7 @@ describe('会话内恢复：uiState 上报与 focusSection.scroll 应用（面�
     const sent: unknown[] = []
     const snippets = new CssSnippetSettingsSection({ postMessage() {} })
     const appearance = new AppearanceSection(
-      snippets, new StyleReferenceSection({ postMessage() {} }),
+      snippets, new StyleReferenceSection({ postMessage() {} }, FIXTURE_STYLE_DATA),
       new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }))
     const view = new SettingsPageView(
       { postMessage: (m) => sent.push(m) },
@@ -1372,7 +1388,7 @@ describe('会话内恢复：state 载荷（分页内输入态上报与恢复，�
     const sent: unknown[] = []
     const snippets = new CssSnippetSettingsSection({ postMessage() {} })
     const appearance = new AppearanceSection(
-      snippets, new StyleReferenceSection({ postMessage() {} }),
+      snippets, new StyleReferenceSection({ postMessage() {} }, FIXTURE_STYLE_DATA),
       new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }))
     const view = new SettingsPageView(
       { postMessage: (m) => sent.push(m) },
@@ -1646,7 +1662,7 @@ describe('#596 恢复滚动补放：pending 状态机（异步内容未起高时
     const sent: unknown[] = []
     const snippets = new CssSnippetSettingsSection({ postMessage() {} })
     const appearance = new AppearanceSection(
-      snippets, new StyleReferenceSection({ postMessage() {} }),
+      snippets, new StyleReferenceSection({ postMessage() {} }, FIXTURE_STYLE_DATA),
       new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }))
     const view = new SettingsPageView(
       { postMessage: (m) => sent.push(m) },

@@ -508,6 +508,9 @@ export const en = {
   'styleRef.deprecated': 'Deprecated',
   'styleRef.removed': 'Removed',
   'styleRef.empty': 'No entries match the current filters.',
+  'styleRef.loading': 'Loading style reference...',
+  'styleRef.loadFailed': 'Unable to load style reference data. Reopen settings or verify the extension installation.',
+  'styleRef.retry': 'Retry',
   // ---- #145 类目分栏分页与契约 JSON 导出 ----
   'styleRef.categoryNav': 'Browse by category',
   // #155 小改：总分页签（总表/详细查询两态）

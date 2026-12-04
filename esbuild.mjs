@@ -34,6 +34,7 @@ import * as esbuild from 'esbuild'
 import { cp, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { markdownExportBuildTarget, prepareMarkdownExport } from './scripts/buildMarkdownExport.mjs'
+import { copyKatexRuntime, katexGlobalShimPlugin } from './scripts/katexBuildConfig.mjs'
 import { mermaidBuildTargets } from './scripts/mermaidBuildConfig.mjs'
 import { pdfBuildTargets } from './scripts/pdfBuildConfig.mjs'
 
@@ -55,19 +56,6 @@ const katexFontPlugin = {
   },
 }
 
-/** 裸导入 `katex` 重定向到官方预压缩 UMD（#59）：从 ESM 源打包经 esbuild
- *  压缩约 800KB，直用 dist/katex.min.js（约 272KB）省 500KB+；tsc 的类型
- *  解析不受影响（仍读 katex 包自带类型）。子路径导入（katex/dist/*.css）
- *  不匹配，走原解析。 */
-const katexMinJsPlugin = {
-  name: 'katex-min-js',
-  setup(build) {
-    build.onResolve({ filter: /^katex$/ }, () => ({
-      path: path.resolve('node_modules/katex/dist/katex.min.js'),
-    }))
-  },
-}
-
 /** #340（P3-08）oniguruma WASM 复制：vscode-oniguruma 的 onig.wasm 是
  *  运行时按路径读取的二进制资产（vscode-textmate 引擎初始化 loadWASM
  *  需要），不能进 JS bundle——复制到 out/onig.wasm（VSIX 打包 out/ 目录
@@ -84,11 +72,10 @@ const onigWasmCopyPlugin = {
   },
 }
 
-/** webview 产物共用配置（browser/iife/chrome118 + KaTeX 字体装载） */
-const webviewBase = {
+/** webview 产物共用基础配置（browser/chrome118 + KaTeX 字体裁剪与全局 shim） */
+const webviewCommon = {
   bundle: true,
   platform: 'browser',
-  format: 'iife',
   target: 'chrome118',
   sourcemap: !production,
   minify: production,
@@ -98,7 +85,13 @@ const webviewBase = {
   // 预知）。代价是同名资产会互相覆盖——引入新 file-loader 资产时须确认
   // 文件名全局唯一（评审 C6 记录的约束）。
   assetNames: 'assets/[name]',
-  plugins: [katexFontPlugin, katexMinJsPlugin],
+  plugins: [katexFontPlugin, katexGlobalShimPlugin],
+}
+
+/** 独立 IIFE webview 产物共用配置（settings / pdfExport 模态） */
+const webviewBase = {
+  ...webviewCommon,
+  format: 'iife',
 }
 
 /** #337 PDF 资产复制（pdfjs-dist 运行时必要集，#334 探针生产候选布局）：
@@ -141,9 +134,20 @@ const targets = [
     plugins: [onigWasmCopyPlugin],
   },
   {
-    entryPoints: ['src/webview/main.ts'],
-    outfile: 'out/webview/main.js',
-    ...webviewBase,
+    // 主编辑器与 PDF 导出页共用 ESM 拆包：语法高亮表（Lezer + legacy-modes）、
+    // markdown-it、DOMPurify、YAML 与阅读渲染管线抽出到 out/webview/chunks/
+    // 共享块，消除两入口间 ~1.5 MB 重复代码；KaTeX 经 katexGlobalShimPlugin
+    // 共享单一 out/webview/katex.min.js；pdfExportPage.css 仅含导出增量样式
+    //（导出页先外链 main.css 再附加 pdfExportPage.css）。
+    entryPoints: {
+      main: 'src/webview/main.ts',
+      pdfExportPage: 'src/webview/pdfExportPageMain.ts',
+    },
+    outdir: 'out/webview',
+    format: 'esm',
+    splitting: true,
+    chunkNames: 'chunks/[name]-[hash]',
+    ...webviewCommon,
   },
   {
     // 设置页 webview 产物（#33）：独立入口，样式经 import 产出 settings.css
@@ -156,15 +160,6 @@ const targets = [
     // 侧区参数），样式经 import 产出 pdfExport.css
     entryPoints: ['src/webview/pdfExportMain.ts'],
     outfile: 'out/webview/pdfExport.js',
-    ...webviewBase,
-  },
-  {
-    // PDF 导出页产物（#622 T02）：跑在被测浏览器里的完整 Reading 管线
-    //（解析/DOM 构建/图片/文档样式/图形渲染复用 webview 模块），样式
-    // 复用 main.css + katex + 导出限定观感，产出 pdfExportPage.js|css
-    //（宿主微型资源服务静态供给——http origin 是 V01 §10.1 的结构性要求）
-    entryPoints: ['src/webview/pdfExportPageMain.ts'],
-    outfile: 'out/webview/pdfExportPage.js',
     ...webviewBase,
   },
   ...mermaidBuildTargets(process.cwd(), { production }),
@@ -424,7 +419,9 @@ if (!production) {
 async function main() {
   await prepareMarkdownExport(process.cwd())
   // 仅清理本构建负责的生成目录，避免开发/生产切换遗留旧散列块进入 VSIX。
+  await rm(path.resolve('out/webview/chunks'), { recursive: true, force: true })
   await rm(path.resolve('out/webview/mermaid-chunks'), { recursive: true, force: true })
+  await copyKatexRuntime(process.cwd())
   const contexts = await Promise.all(targets.map((t) => esbuild.context(t)))
   if (watch) {
     await Promise.all(contexts.map((ctx) => ctx.watch()))

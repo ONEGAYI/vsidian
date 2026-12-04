@@ -1,16 +1,24 @@
-import { markdown } from '@codemirror/lang-markdown'
+import { html } from '@codemirror/lang-html'
 import type { Text } from '@codemirror/state'
 import type { SyntaxNode, Tree } from '@lezer/common'
-import { Strikethrough, Table, TaskList } from '@lezer/markdown'
+import { parseCode, parser as baseMarkdownParser, Strikethrough, Table, TaskList } from '@lezer/markdown'
 import MarkdownIt from 'markdown-it'
 import { resolveCodeLanguage } from '../../shared/codeLangs'
 import { markdownHighlightExtension } from '../../shared/markdownDoc'
 import { normalizeReferenceLabel } from '../../shared/wikilink'
 import type { CodeHighlighting, CodeTokenRange } from '../codeHighlight'
 
-export const markdownCodeParser = markdown({
-  extensions: [Strikethrough, TaskList, Table, markdownHighlightExtension],
-}).language.parser
+// 与 @codemirror/lang-markdown 的 markdown({ extensions }) 解析文法等价
+//（CommonMark + 内嵌 HTML 标签解析 + GFM/Highlight 扩展），避免引入
+// @codemirror/lang-markdown 对 @codemirror/autocomplete 等编辑依赖。
+const htmlTagParser = html({ matchClosingTags: false }).language.parser
+export const markdownCodeParser = baseMarkdownParser.configure([
+  Strikethrough,
+  TaskList,
+  Table,
+  markdownHighlightExtension,
+  parseCode({ htmlParser: htmlTagParser }),
+])
 export const MARKDOWN_CODE_QUOTE_LINE = 'vsidian-md-code-quote-line'
 
 interface MarkdownFencePaintSource {

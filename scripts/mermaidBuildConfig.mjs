@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { katexGlobalShimPlugin } from './katexBuildConfig.mjs'
 
 /** 通用编辑器与导出 Worker 共享 Mermaid ESM 库；独立 Worker 不打入 Mermaid。 */
 export function mermaidBuildTargets(root, { production, outDir = path.join(root, 'out', 'webview') }) {
@@ -14,6 +15,7 @@ export function mermaidBuildTargets(root, { production, outDir = path.join(root,
       format: 'esm',
       splitting: true,
       chunkNames: 'mermaid-chunks/[name]-[hash]',
+      plugins: [katexGlobalShimPlugin],
     },
     {
       ...common,

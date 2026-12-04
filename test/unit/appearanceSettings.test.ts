@@ -14,7 +14,23 @@ import { AppearanceSection, routeAppearanceTab } from '../../src/webview/appeara
 import { AddonThemesStore, ThemeSelectionSection } from '../../src/webview/themeSettings'
 import { CssSnippetSettingsSection } from '../../src/webview/cssSnippetSettings'
 import { StyleReferenceSection } from '../../src/webview/styleReferenceSettings'
-import { STYLE_GUIDE_VERSION } from '../../src/webview/styleGuideData'
+import {
+  STYLE_GUIDE_CATEGORIES,
+  STYLE_GUIDE_EN_OVERRIDES,
+  STYLE_GUIDE_ENTRIES,
+  STYLE_GUIDE_VARIABLE_ALIASES,
+  STYLE_GUIDE_VERSION,
+} from '../../src/webview/styleGuideData'
+import type { StyleReferenceDataPayload } from '../../src/shared/protocol'
+
+const FIXTURE_STYLE_DATA: StyleReferenceDataPayload = {
+  version: STYLE_GUIDE_VERSION,
+  variableAliases: STYLE_GUIDE_VARIABLE_ALIASES,
+  categories: STYLE_GUIDE_CATEGORIES,
+  entries: STYLE_GUIDE_ENTRIES,
+  enOverrides: STYLE_GUIDE_EN_OVERRIDES,
+  hasEnOverrides: true,
+}
 
 beforeAll(() => {
   installLocale('zh-cn', zhCn)
@@ -25,7 +41,7 @@ function makeAppearance(focusEntry?: string) {
   const sent: unknown[] = []
   const bridge = { postMessage: (m: unknown) => { sent.push(m) } }
   const snippets = new CssSnippetSettingsSection(bridge)
-  const styleRef = new StyleReferenceSection(bridge)
+  const styleRef = new StyleReferenceSection(bridge, FIXTURE_STYLE_DATA)
   const appearance = new AppearanceSection(snippets, styleRef, new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }))
   const parent = document.createElement('div')
   const dispose = appearance.mount(parent, focusEntry)

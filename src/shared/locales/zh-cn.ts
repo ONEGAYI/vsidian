@@ -483,6 +483,9 @@ export const zhCn: Record<MessageKey, string> = {
   'styleRef.deprecated': '弃用',
   'styleRef.removed': '移除',
   'styleRef.empty': '当前筛选条件下没有条目。',
+  'styleRef.loading': '正在加载样式参考…',
+  'styleRef.loadFailed': '无法加载样式参考数据，请重新打开设置页或检查扩展安装是否完整。',
+  'styleRef.retry': '重试',
   // ---- #145 类目分栏分页与契约 JSON 导出 ----
   'styleRef.categoryNav': '按类目浏览',
   // #155 小改：总分页签（总表/详细查询两态）

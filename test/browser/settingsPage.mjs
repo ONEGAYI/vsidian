@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { artifactPath, chromium } from './runtime.mjs'
 import { buildZhLocaleIsland } from './localeIsland.mjs'
 import { buildSettingsMain } from './settingsBundle.mjs'
@@ -14,6 +14,17 @@ const artifacts = artifactPath(root, 'screenshots/settingsPage')
 await mkdir(artifacts, { recursive: true })
 // 数据岛与宿主生成点同源；zhCn / en 为断言取词别名
 const { islandHtml, zhCnMessages: zhCn, enMessages: en } = await buildZhLocaleIsland(root)
+// 样式参考按需数据与生产宿主同源：从随包的 style-reference.json / style-reference-en.json 读取
+const styleRefBaseDoc = JSON.parse(await readFile(path.join(root, 'media/style-reference/style-reference.json'), 'utf8'))
+const styleRefEnDoc = JSON.parse(await readFile(path.join(root, 'media/style-reference/style-reference-en.json'), 'utf8'))
+const styleRefPayload = (includeEn) => ({
+  version: styleRefBaseDoc.meta.vsidianVersion,
+  variableAliases: styleRefBaseDoc.variableAliases,
+  categories: styleRefBaseDoc.categories,
+  entries: styleRefBaseDoc.entries,
+  enOverrides: includeEn ? styleRefEnDoc : {},
+  hasEnOverrides: Boolean(includeEn),
+})
 const browser = await chromium.launch({ headless: true, channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
 try {
   for (const theme of ['light', 'dark']) {
@@ -24,13 +35,23 @@ try {
     const palette = theme === 'light' ? ['#ffffff','#30343b','#f5f6f8','#59616d','#e0e4eb','#26313e','#ffffff','#d7dce3'] : ['#1e1e1e','#dddddd','#252526','#aaaaaa','#373d49','#ffffff','#313136','#474750']
     await page.addStyleTag({ content: `:root { --vscode-font-family: "Segoe UI", "Microsoft YaHei", sans-serif; --vscode-editor-background:${palette[0]}; --vscode-editor-foreground:${palette[1]}; --vscode-sideBar-background:${palette[2]}; --vscode-descriptionForeground:${palette[3]}; --vscode-list-activeSelectionBackground:${palette[4]}; --vscode-list-activeSelectionForeground:${palette[5]}; --vscode-input-background:${palette[6]}; --vscode-input-foreground:${palette[1]}; --vscode-panel-border:${palette[7]}; --vscode-focusBorder:#2687d4; }` })
     await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-    await page.evaluate(() => {
+    await page.evaluate((payloads) => {
       window.savedSettings = { 'editor.lineNumbers': true }
       window.sentMessages = []
+      window.styleRefRequests = 0
       window.acquireVsCodeApi = () => ({ postMessage(message) {
         window.sentMessages.push(message)
         setTimeout(() => {
           if (message.kind === 'settings.set') Object.assign(window.savedSettings, message.values)
+          // 样式参考按需数据应答：仅在 webview 显式发起 styleRef.get 后由 stub 按同源 JSON 回发
+          if (message.kind === 'styleRef.get') {
+            window.styleRefRequests += 1
+            window.dispatchEvent(new MessageEvent('message', { source: window, data: {
+              kind: 'styleRef.data',
+              data: message.includeEn ? payloads.en : payloads.zh,
+            } }))
+            return
+          }
           // #602 分层口径：浏览器层没有真宿主，stub 模拟宿主应答本身必要；
           // 但 themesState 应答只允许发生在「请求已先经 postMessage 记入
           // sentMessages」之后（上方 push 先于本 setTimeout），并由装载后
@@ -52,7 +73,7 @@ try {
           window.dispatchEvent(new MessageEvent('message', { source: window, data: { kind: message.kind === 'settings.set' ? 'settings.changed' : 'settings.snapshot', values: window.savedSettings } }))
         }, 0)
       } })
-    })
+    }, { zh: styleRefPayload(false), en: styleRefPayload(true) })
     await page.addScriptTag({ path: output })
     // #96 默认选中分组为「常规」（首个分类）——选中态绘制断言取第一个
     // 导航按钮；「编辑器」按钮仍存在（下一行 exact 匹配保证）
@@ -526,6 +547,8 @@ try {
     const tabPaint = await refTabs.nth(1).evaluate(el => ({ radius: getComputedStyle(el).borderRadius }))
     assert.equal(tabPaint.radius, '999px')
     await refTabs.nth(1).click()
+    await page.waitForFunction(() => window.styleRefRequests >= 1, null, { timeout: 8000 })
+    await page.locator('.vsidian-style-ref-vars').waitFor()
     assert.equal(await refTabs.nth(1).getAttribute('aria-selected'), 'true')
     assert.equal(await refTabs.nth(0).getAttribute('aria-selected'), 'false')
     assert.equal(await page.locator('.vsidian-style-ref-overview').isVisible(), true)

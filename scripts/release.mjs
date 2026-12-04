@@ -87,6 +87,7 @@ const REQUIRED_EXTENSION = [
   'out/onig.wasm',
   'out/webview/main.js',
   'out/webview/main.css',
+  'out/webview/katex.min.js',
   'out/webview/settings.js',
   'out/webview/settings.css',
   // #621 T01 PDF 导出模态产物（缺失时导出命令打开的模态不可用）
@@ -105,11 +106,11 @@ const REQUIRED_EXTENSION = [
   'out/webview/pdfworker.js',
   'media/css-contract-probe.css',
   // #145 契约 JSON（AI 可读的机器清单，与 HTML/数据模块同源生成）：
-  // 设置页「导出 JSON」与命令面板导出的即此文件字节——缺失时导出报
-  // 「安装不完整」。（同目录的 style-reference.html 自 2026-09 起不再
-  // 随包：无运行时加载方，设置页走 settings.js 内置数据模块，仓库产物
-  // 继续生成供契约检查器 guide-consistency 校验。）
+  // 设置页「样式参考」按需读取中文基准与「导出 JSON」均复用此文件字节——
+  // 缺失时导出与样式参考均报缺资产。（同目录的 style-reference.html 仅
+  // 仓库生成供契约检查器校验；style-reference-en.json 承载英文覆盖按需数据）
   'media/style-reference/style-reference.json',
+  'media/style-reference/style-reference-en.json',
 ]
 
 // #59 KaTeX 字体（仅 woff2，esbuild assetNames 稳定命名无 hash）：缺失任一
@@ -355,6 +356,11 @@ export function inspectVsixEntries(entries, options = {}) {
       errors.push(`缺少运行时资产 extension/${rel}`)
     }
   }
+  // 主编辑器与 PDF 导出页共享 ESM 拆包：目录只接纳 esbuild 的散列 JS；缺整组视为安装不完整。
+  const webviewChunks = /^extension\/out\/webview\/chunks\/[\w.-]+-[a-z0-9]{8}\.js$/
+  if (!lowerNames.some(name => webviewChunks.test(name))) {
+    errors.push('缺少运行时资产 extension/out/webview/chunks/*.js')
+  }
   // Mermaid ESM：目录只接纳 esbuild 的散列 JS；缺整组仍视为安装不完整。
   const mermaidChunks = /^extension\/out\/webview\/mermaid-chunks\/[\w.-]+-[a-z0-9]{8}\.js$/
   if (!lowerNames.some(name => mermaidChunks.test(name))) {
@@ -370,6 +376,7 @@ export function inspectVsixEntries(entries, options = {}) {
   for (const e of entries) {
     const lower = e.name.toLowerCase()
     if (lower.startsWith('extension/out/') && !allowedOut.has(lower) &&
+      !webviewChunks.test(lower) &&
       !mermaidChunks.test(lower) &&
       !ALLOWED_OUT_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
       errors.push(`out/ 未登记产物 ${e.name}（新资产须登记 REQUIRED_EXTENSION）`)

@@ -74,6 +74,11 @@ export class AppearanceSection implements SettingsPageSection {
     return [...this.snippets.entries, ...this.styleRef.entries, ...this.themes.entries]
   }
 
+  /** 设置页顶部搜索输入时按需触发样式参考数据拉取 */
+  prepareSearchEntries(): void {
+    this.styleRef.ensureLoaded()
+  }
+
   mount(parent: HTMLElement, focusEntry?: string): () => void {
     parent.replaceChildren()
     // 定位路由优先（显式定位语义）：无定位时按记忆页签呈现（会话内恢复）
@@ -115,6 +120,9 @@ export class AppearanceSection implements SettingsPageSection {
       for (const [id, panel] of Object.entries(panels) as Array<[AppearanceTab, HTMLElement]>) {
         panel.toggleAttribute('hidden', id !== selected)
       }
+      if (selected === 'overview' || selected === 'detail') {
+        this.styleRef.ensureLoaded()
+      }
       // 会话内恢复（PR #346）：页签选择变化时入捕获态并通知上报——同值
       // 的重渲染（mount 初始 setTab、换包重建）不重复上报
       if (this.activeTab !== selected) {
@@ -139,13 +147,16 @@ export class AppearanceSection implements SettingsPageSection {
     // 重叠（directory/snippet:* 仅片段侧命中；overview 与契约 id 仅契约侧
     // 命中），不匹配的一侧按「无定位」处理，与全局搜索行为一致
     const disposeSnippets = this.snippets.mount(snippetPanel, focusEntry)
-    this.styleRef.mountPanels(overviewPanel, detailPanel, focusEntry)
+    const disposeStyleRef = this.styleRef.mountPanels(overviewPanel, detailPanel, focusEntry, {
+      deferLoad: tab !== 'overview' && tab !== 'detail',
+    })
     // #546 T07：第四页签体为统一主题单选列表（原预设主题标准行退役）
     const disposeThemes = this.themes.mount(presetPanel, focusEntry)
     parent.append(snippetPanel, overviewPanel, detailPanel, presetPanel)
     setTab(tab)
     return () => {
       disposeSnippets?.()
+      disposeStyleRef?.()
       disposeThemes?.()
     }
   }

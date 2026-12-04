@@ -58,6 +58,8 @@ function isFileExistsError(error: unknown): boolean {
 
 /** 主扩展本机资产目录（out/webview）须在场的运行时产物（缺失 = 执行端不可用） */
 const MAIN_ASSET_FILES = [
+  'main.css',
+  'katex.min.js',
   'pdfExportPage.js',
   'pdfExportPage.css',
   'pdfMain.js',

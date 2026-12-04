@@ -64,9 +64,15 @@ const addonLoader: AddonPageLoaderHandle = installAddonPageLoader({
 
 const keybindings = new KeybindingSettingsSection({ postMessage: (message) => vscode.postMessage(message) })
 const snippets = new CssSnippetSettingsSection({ postMessage: (message) => vscode.postMessage(message) })
-// #132 样式参考：离线渲染公开样式契约指南（数据模块随版本生成）；
+let refreshSearch: () => void = () => {}
+// #132 样式参考：按需经宿主读取 media/style-reference/*.json（避免 650 KB
+// 文档数据静态打进 settings.js）；数据到达后若处于搜索态则刷新搜索结果。
 // #145 契约 JSON 导出：工具区按钮经消息桥请求宿主另存
-const styleRef = new StyleReferenceSection({ postMessage: (message) => vscode.postMessage(message) })
+const styleRef = new StyleReferenceSection(
+  { postMessage: (message) => vscode.postMessage(message) },
+  undefined,
+  () => refreshSearch(),
+)
 // #546 T07 主题目录 store + 主题单选页签体（目录权威在宿主，装载即拉取
 // addons.themesGet；addons.themesState 推送对账）
 const themesStore = new AddonThemesStore()
@@ -137,6 +143,7 @@ const view = new SettingsPageView(
   (activeId) => (activeId === ADDON_SETTINGS_SECTION_ID ? addonSettingsArea.currentSidebarEntryId() : undefined),
 )
 refreshSidebar = () => view.refreshSidebar()
+refreshSearch = () => view.refreshSearch()
 // 微任务延迟与 ui-patterns §2.1 契约及单测 harness 同口径：AddonSection.mount
 // 内触发导航时避免在外层 renderContent 调用栈里嵌套 view.render
 navigateToAddonSettings = () => queueMicrotask(() => view.selectSection(ADDON_SETTINGS_SECTION_ID))
@@ -226,6 +233,7 @@ window.addEventListener('message', (event) => {
   view.handleHostMessage(event.data)
   keybindings.handleHostMessage(event.data)
   snippets.handleHostMessage(event.data)
+  styleRef.handleHostMessage(event.data)
   indexMaintenance.handleHostMessage(event.data)
   wordSegment.handleHostMessage(event.data)
   defaultEditor.handleHostMessage(event.data)

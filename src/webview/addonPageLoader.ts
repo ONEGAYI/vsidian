@@ -44,7 +44,6 @@ import type { AddonSdkRefViewsFacet } from '../shared/addonRefViews'
 import type { AddonRenderersBridgeHandle } from './addonRenderers'
 import type { AddonRefViewsRuntime } from './addonRefViews'
 import type { AddonViewsRuntime } from './addonViews'
-import { addonInstanceIdField } from './addonViewIdentity'
 import type { AddonBehaviorRuntime } from './addonBehaviors'
 import type { AddonBehaviorEnabledStateRuntime } from './addonBehaviorEnabledState'
 import type { AddonSettingsContextRuntime } from './addonSettingsContext'
@@ -113,6 +112,9 @@ export interface AddonPageLoaderEnv {
   page: AddonPageKind
   /** 编辑器页共享运行时（与生产控制器同一实例；设置页省略） */
   cm6?: AddonCm6Runtime
+  /** #426 视图身份反查面（编辑器页由 main.ts 按需注入，避免设置页经本模块
+   *  静态拉入 @codemirror/state；设置页省略） */
+  viewIdentity?: AddonViewIdentityFacet
   /** T06（#355）统一视图注册表的操作面（编辑器页由 main.ts 构造注入；
    *  省略时 SDK 不提供 views 面） */
   addonViews?: AddonViewsRuntime
@@ -447,15 +449,10 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
               : { ok: false, reason: 'view-disposed' }),
           }
         : undefined
-    // #426 视图身份反查面（仅编辑器页提供；与 headingFold 同款「入口键
-    // 恒在、内容按页给」形态）。闭包实现无 this 依赖——解构裸传安全
-    // （#426 第 4 条实现形态契约，单测钉住）
+    // #426 视图身份反查面（仅编辑器页且注入方提供；由编辑器入口按需注入，
+    // 避免设置页 bundle 静态拉入 @codemirror/state）。闭包实现无 this 依赖
     const viewIdentityFacet: AddonViewIdentityFacet | undefined =
-      page === 'editor'
-        ? {
-            instanceIdOf: (view) => view.state.field(addonInstanceIdField, false) ?? null,
-          }
-        : undefined
+      page === 'editor' ? env.viewIdentity : undefined
     // #433 行类型/行内标记查询面（仅编辑器页 + 视图注册表在场提供；对齐
     // headingFold 的 instanceId 寻址与三值拒绝）。方法过 isLoadActive 守卫：
     // 已终结代次的迟到查询拒绝 view-disposed（僵尸调用不落视图）

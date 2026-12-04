@@ -62,6 +62,8 @@ export interface SettingsPageSection {
    *  字形（#466：输入框 + I 型光标，git 合并形 merge 随更名退役） */
   icon: 'keyboard' | 'editor' | 'palette' | 'folderCog' | 'blocks' | 'inputCursor' | 'sliders' | 'export'
   entries: readonly { id: string; title: string; description?: string }[]
+  /** 可选：搜索输入时按需预热外部/延迟条目数据（如样式参考按需拉取） */
+  prepareSearchEntries?(): void
   /**
    * #354 T05 侧栏大组贡献（可选）：本分页向侧栏「选项」大组之外贡献
    *  大组。视图渲染侧栏时拉取；贡献数据变化后由分页经构造注入的
@@ -379,7 +381,14 @@ export class SettingsPageView {
       this.search.type = 'search'
       bindLocale(this.search, 'placeholder', 'settings.searchPlaceholder')
       bindLocale(this.search, 'aria-label', 'settings.searchAriaLabel')
-      this.search.addEventListener('input', () => this.render())
+      this.search.addEventListener('input', () => {
+        if (this.search!.value.trim()) {
+          for (const section of this.sections) {
+            section.prepareSearchEntries?.()
+          }
+        }
+        this.render()
+      })
       this.search.addEventListener('keydown', (event) => {
         if (event.key === 'Escape') { this.search!.value = ''; this.render() }
       })
@@ -411,6 +420,13 @@ export class SettingsPageView {
   /** 语言换包后的重渲染：列表与分页整体重建（骨架文案经 localeDom 重刷） */
   private applyLocale(): void {
     this.render()
+  }
+
+  /** 延迟条目数据（如样式参考）到达后刷新当前搜索结果；无搜索词时 no-op */
+  refreshSearch(): void {
+    if (this.search?.value.trim()) {
+      this.render()
+    }
   }
 
   /**

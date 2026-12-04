@@ -19,15 +19,9 @@
 // #178 起按 UI 语言取词——英文环境应用条目英文覆盖（字段级，未覆盖字段
 // 回退中文基准；换包跟随经壳层 applyLocale → render → mount 重建）。
 import { currentLocaleLang, t } from '../shared/i18n'
+import { isHostToWebview, type StyleReferenceDataPayload } from '../shared/protocol'
 import { applyStyleContractEntryOverride } from '../shared/styleContractEn'
 import type { StyleContractCategory, StyleContractEntry } from '../shared/styleContract'
-import {
-  STYLE_GUIDE_CATEGORIES,
-  STYLE_GUIDE_EN_OVERRIDES,
-  STYLE_GUIDE_ENTRIES,
-  STYLE_GUIDE_VARIABLE_ALIASES,
-  STYLE_GUIDE_VERSION,
-} from './styleGuideData'
 
 type SupportFilter = 'all' | 'direct' | 'semantic' | 'native' | 'none'
 
@@ -61,13 +55,58 @@ function orderedCategories(categories: readonly StyleContractCategory[]): StyleC
 export interface StyleReferenceBridge { postMessage(message: unknown): void }
 
 export class StyleReferenceSection {
-  constructor(private readonly bridge?: StyleReferenceBridge) {}
+  private data: StyleReferenceDataPayload | null
+  private loading = false
+  private loadFailed = false
+  private mounted: {
+    overviewPanel: HTMLElement
+    detailPanel: HTMLElement
+    focusEntry?: string
+  } | null = null
+
+  constructor(
+    private readonly bridge?: StyleReferenceBridge,
+    initialData?: StyleReferenceDataPayload,
+    private readonly onDataLoaded?: () => void,
+  ) {
+    this.data = initialData ?? null
+  }
+
+  /** 按需向宿主请求样式参考数据（同源读取 media/style-reference/*.json，
+   *  避免 650 KB 文档数据静态打进 settings.js）。已加载且语言覆盖齐备时幂等。 */
+  ensureLoaded(force = false): void {
+    const needEn = currentLocaleLang() === 'en'
+    if (!force && this.loading) return
+    if (!force && this.data !== null && (!needEn || this.data.hasEnOverrides)) return
+    if (!this.bridge) return
+    this.loading = true
+    this.loadFailed = false
+    this.bridge.postMessage({ kind: 'styleRef.get', includeEn: needEn })
+  }
+
+  /** 消费宿主下发的 styleRef.data 响应：缓存数据、就地重绘已挂载面板并通知搜索刷新。 */
+  handleHostMessage(message: unknown): void {
+    if (!isHostToWebview(message) || message.kind !== 'styleRef.data') return
+    this.loading = false
+    if (message.data === null) {
+      this.loadFailed = true
+    } else {
+      this.data = message.data
+      this.loadFailed = false
+    }
+    if (this.mounted) {
+      this.renderMountedPanels()
+    }
+    this.onDataLoaded?.()
+  }
 
   get entries() {
-    // 全局搜索可定位到具体条目（按 id；过滤不进搜索索引）
+    // 全局搜索可定位到具体条目（按 id；过滤不进搜索索引）；数据尚未按需拉取时
+    // 先保留总览入口，拉取完成后经 onDataLoaded 刷新搜索结果。
+    const items = this.data?.entries ?? []
     return [
       { id: 'overview', title: t('styleRef.title'), description: t('styleRef.description') },
-      ...STYLE_GUIDE_ENTRIES.map((entry) => ({ id: entry.id, title: entry.target })),
+      ...items.map((entry) => ({ id: entry.id, title: entry.target })),
     ]
   }
 
@@ -113,25 +152,79 @@ export class StyleReferenceSection {
       tabbar.append(button)
     }
     parent.append(tabbar)
-    this.mountPanels(overviewPanel, detailPanel, focusEntry)
+    const disposePanels = this.mountPanels(overviewPanel, detailPanel, focusEntry)
     parent.append(overviewPanel, detailPanel)
     setTab(initialTab)
-    return () => undefined
+    this.ensureLoaded()
+    return disposePanels
   }
 
   /**
    * 页签体形态（#231 外观合并）：把总表/详细查询两面板内容构建进外部提供
-   * 的容器，不创建页签条、不接管面板显隐（外观外壳的三页签 tablist 统一
+   * 的容器，不创建页签条、不接管面板显隐（外观外壳的四页签 tablist 统一
    * 控制 hidden）——条目数据、类目分栏、等级过滤、跨类目搜索、分页导航、
    * focusEntry 跳页定位与独立形态同源，不重写。
+   * deferLoad=true 时仅先挂载占位（供外观页默认落在「CSS 片段」页签时延迟到
+   * 用户点开样式参考页签再向宿主拉取数据）。
    */
-  mountPanels(overviewPanel: HTMLElement, detailPanel: HTMLElement, focusEntry?: string): void {
+  mountPanels(
+    overviewPanel: HTMLElement,
+    detailPanel: HTMLElement,
+    focusEntry?: string,
+    opts?: { deferLoad?: boolean },
+  ): () => void {
+    const slot = { overviewPanel, detailPanel, focusEntry }
+    this.mounted = slot
+    if (!opts?.deferLoad) {
+      this.ensureLoaded()
+    }
+    this.renderMountedPanels()
+    return () => {
+      if (this.mounted === slot) {
+        this.mounted = null
+      }
+    }
+  }
+
+  private renderPlaceholder(panel: HTMLElement): void {
+    panel.replaceChildren()
+    const note = document.createElement('p')
+    note.className = 'vsidian-settings-empty'
+    note.textContent = this.loadFailed ? t('styleRef.loadFailed') : t('styleRef.loading')
+    panel.append(note)
+    if (this.loadFailed) {
+      const retry = document.createElement('button')
+      retry.type = 'button'
+      retry.className = 'vsidian-style-ref-export'
+      retry.textContent = t('styleRef.retry')
+      retry.addEventListener('click', () => {
+        this.ensureLoaded(true)
+        this.renderMountedPanels()
+      })
+      panel.append(retry)
+    }
+  }
+
+  private renderMountedPanels(): void {
+    if (!this.mounted) return
+    const { overviewPanel, detailPanel, focusEntry } = this.mounted
+    const data = this.data
+    if (!data) {
+      this.renderPlaceholder(overviewPanel)
+      this.renderPlaceholder(detailPanel)
+      return
+    }
+    if (currentLocaleLang() === 'en' && !data.hasEnOverrides && !this.loading) {
+      this.ensureLoaded()
+    }
+    overviewPanel.replaceChildren()
+    detailPanel.replaceChildren()
 
     // 总表面板：版本配套说明 + 别名桥要点（callout 形态，文档内容直接呈现）。
     // 分页标题由设置页壳层呈现，此处不再重复 h2。
     const ver = document.createElement('p')
     ver.className = 'vsidian-style-ref-version'
-    ver.textContent = t('styleRef.versionNote', { version: STYLE_GUIDE_VERSION })
+    ver.textContent = t('styleRef.versionNote', { version: data.version })
     const bridge = document.createElement('p')
     bridge.className = 'vsidian-style-ref-bridge vsidian-settings-callout'
     bridge.textContent = t('styleRef.bridgeNote')
@@ -151,7 +244,7 @@ export class StyleReferenceSection {
     }
     thead.append(hrow)
     const tbody = document.createElement('tbody')
-    for (const alias of STYLE_GUIDE_VARIABLE_ALIASES) {
+    for (const alias of data.variableAliases) {
       const row = document.createElement('tr')
       for (const value of [alias.obsidian, alias.vsidian, alias.fallback]) {
         const td = document.createElement('td')
@@ -166,16 +259,16 @@ export class StyleReferenceSection {
     overviewPanel.append(varTitle, varTable)
 
     // ---- 小类分栏布局：左侧类目栏（按域分组），右侧条目表 + 分页 ----
-    const categories = orderedCategories(STYLE_GUIDE_CATEGORIES)
-    const counts = categoryEntryCounts(STYLE_GUIDE_ENTRIES)
+    const categories = orderedCategories(data.categories)
+    const counts = categoryEntryCounts(data.entries)
     // #178：条目文档字段按 UI 语言取词（英文优先、条目/字段缺失回退中文
     // 基准）；换包跟随走设置页壳层重刷路径（applyLocale → render → 本
     // mount 重建），此处按当时语言计算一次。搜索与卡片渲染共用该列表。
-    const localizedEntries = STYLE_GUIDE_ENTRIES.map((entry) =>
-      applyStyleContractEntryOverride(entry, currentLocaleLang(), STYLE_GUIDE_EN_OVERRIDES))
+    const localizedEntries = data.entries.map((entry) =>
+      applyStyleContractEntryOverride(entry, currentLocaleLang(), data.enOverrides))
     // focusEntry 定位：目标条目所在类目成为初始类目（无目标时首个类目）
     const focusTarget = focusEntry && focusEntry !== 'overview'
-      ? STYLE_GUIDE_ENTRIES.find((entry) => entry.id === focusEntry)
+      ? data.entries.find((entry) => entry.id === focusEntry)
       : undefined
     let activeCategory = focusTarget?.category ?? categories[0]!.id
     let page = 1
@@ -348,7 +441,7 @@ export class StyleReferenceSection {
       const support = supportSel.value as SupportFilter
       const matchesSupport = support === 'all' || focusTarget.obsidian.support === support
       if (matchesSupport) {
-        const pool = STYLE_GUIDE_ENTRIES.filter((e) => e.category === focusTarget.category)
+        const pool = data.entries.filter((e) => e.category === focusTarget.category)
         const index = pool.indexOf(focusTarget)
         page = Math.floor(index / PAGE_SIZE) + 1
         render()
@@ -376,7 +469,7 @@ export class StyleReferenceSection {
 
     // 跨类目聚合（搜索模式）时标注来源类目
     if (opts.withCategory) {
-      const cat = STYLE_GUIDE_CATEGORIES.find((c) => c.id === entry.category)
+      const cat = this.data?.categories.find((c) => c.id === entry.category)
       if (cat) {
         const chip = document.createElement('span')
         chip.className = 'vsidian-style-ref-cat-chip'

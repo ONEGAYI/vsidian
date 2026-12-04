@@ -27,7 +27,9 @@ function payloadOf(overrides: Partial<PdfExportPagePayload> = {}): PdfExportPage
 }
 
 const ADDRESSES = {
+  katexSrc: '/t/katex.min.js',
   scriptSrc: '/t/pdfExportPage.js',
+  baseStyleHref: '/t/main.css',
   styleHref: '/t/pdfExportPage.css',
 }
 
@@ -36,8 +38,13 @@ describe('buildPdfExportPageHtml：骨架装配', () => {
     const html = buildPdfExportPageHtml({ payload: payloadOf(), options: PDF_EXPORT_OPTIONS_DEFAULTS, ...ADDRESSES })
     expect(html.startsWith('<!DOCTYPE html>')).toBe(true)
     expect(html).toContain('http-equiv="Content-Security-Policy"')
+    expect(html).toContain(`href="${ADDRESSES.baseStyleHref}"`)
     expect(html).toContain(`href="${ADDRESSES.styleHref}"`)
+    expect(html.indexOf(ADDRESSES.baseStyleHref)).toBeLessThan(html.indexOf(ADDRESSES.styleHref))
+    expect(html).toContain(`src="${ADDRESSES.katexSrc}"`)
+    expect(html).toContain(`<script type="module"`)
     expect(html).toContain(`src="${ADDRESSES.scriptSrc}"`)
+    expect(html.indexOf(ADDRESSES.katexSrc)).toBeLessThan(html.indexOf(ADDRESSES.scriptSrc))
     expect(html).toContain('<div id="app"')
     expect(html).toContain('window.__vsidianPdfExportInput =')
     expect(html).toContain('"docName":"笔记甲.md"')

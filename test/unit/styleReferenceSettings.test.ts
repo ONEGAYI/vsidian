@@ -13,9 +13,21 @@ import { zhCn } from '../../src/shared/locales/zh-cn'
 import { StyleReferenceSection, categoryEntryCounts } from '../../src/webview/styleReferenceSettings'
 import {
   STYLE_GUIDE_CATEGORIES,
+  STYLE_GUIDE_EN_OVERRIDES,
   STYLE_GUIDE_ENTRIES,
+  STYLE_GUIDE_VARIABLE_ALIASES,
   STYLE_GUIDE_VERSION,
 } from '../../src/webview/styleGuideData'
+import type { StyleReferenceDataPayload } from '../../src/shared/protocol'
+
+const FIXTURE_DATA: StyleReferenceDataPayload = {
+  version: STYLE_GUIDE_VERSION,
+  variableAliases: STYLE_GUIDE_VARIABLE_ALIASES,
+  categories: STYLE_GUIDE_CATEGORIES,
+  entries: STYLE_GUIDE_ENTRIES,
+  enOverrides: STYLE_GUIDE_EN_OVERRIDES,
+  hasEnOverrides: true,
+}
 
 beforeAll(() => {
   installLocale('zh-cn', zhCn)
@@ -26,7 +38,7 @@ interface Sent { messages: unknown[] }
 function mount(focusEntry?: string): { parent: HTMLElement; section: StyleReferenceSection; sent: Sent } {
   const parent = document.createElement('div')
   const sent: Sent = { messages: [] }
-  const section = new StyleReferenceSection({ postMessage: (message) => sent.messages.push(message) })
+  const section = new StyleReferenceSection({ postMessage: (message) => sent.messages.push(message) }, FIXTURE_DATA)
   section.mount(parent, focusEntry)
   return { parent, section, sent }
 }
@@ -143,7 +155,7 @@ describe('样式参考分页（#145 小类分栏与分页）', () => {
     expect(parent.querySelector('.vsidian-settings-empty')!.textContent).toContain('没有条目')
 
     const parent2 = document.createElement('div')
-    const section2 = new StyleReferenceSection({ postMessage: () => undefined })
+    const section2 = new StyleReferenceSection({ postMessage: () => undefined }, FIXTURE_DATA)
     // outline-search-hit 落在 outline 类目（19 条）内，跨页目标按类目内序号定位
     const target = STYLE_GUIDE_ENTRIES.find((e) => e.id === 'outline-search-hit')!
     const categorySize = STYLE_GUIDE_ENTRIES.filter((e) => e.category === target.category).length
@@ -166,7 +178,7 @@ describe('样式参考分页（#145 小类分栏与分页）', () => {
   })
 
   it('全局搜索 entries 覆盖全部条目（设置页搜索可定位）', () => {
-    const section = new StyleReferenceSection({ postMessage: () => undefined })
+    const section = new StyleReferenceSection({ postMessage: () => undefined }, FIXTURE_DATA)
     expect(section.entries.length).toBe(STYLE_GUIDE_ENTRIES.length + 1)
   })
 })
@@ -209,7 +221,7 @@ describe('总分页签与 callout（#155 小改）', () => {
 
   it('focusEntry 路由页签：条目定位落详细查询并跳页，overview 落总表', () => {
     const parent2 = document.createElement('div')
-    const section2 = new StyleReferenceSection({ postMessage: () => undefined })
+    const section2 = new StyleReferenceSection({ postMessage: () => undefined }, FIXTURE_DATA)
     section2.mount(parent2, 'outline-search-hit')
     const tabOf = (root: HTMLElement, id: string) =>
       root.querySelector<HTMLButtonElement>(`.vsidian-style-ref-tab[data-tab="${id}"]`)!
@@ -218,7 +230,7 @@ describe('总分页签与 callout（#155 小改）', () => {
     expect(parent2.querySelector('[data-entry="outline-search-hit"]')).not.toBeNull()
 
     const parent3 = document.createElement('div')
-    const section3 = new StyleReferenceSection({ postMessage: () => undefined })
+    const section3 = new StyleReferenceSection({ postMessage: () => undefined }, FIXTURE_DATA)
     section3.mount(parent3, 'overview')
     expect(tabOf(parent3, 'overview').getAttribute('aria-selected')).toBe('true')
     expect(parent3.querySelector('.vsidian-style-ref-overview')!.hasAttribute('hidden')).toBe(false)
@@ -229,5 +241,43 @@ describe('总分页签与 callout（#155 小改）', () => {
     const bridge = parent.querySelector('.vsidian-style-ref-bridge')!
     expect(bridge.classList.contains('vsidian-settings-callout')).toBe(true)
     expect(bridge.textContent).toBe(zhCn['styleRef.bridgeNote'])
+  })
+})
+
+describe('按需数据拉取与加载状态', () => {
+  it('无初始数据时先渲染加载态并发出 styleRef.get，数据到达后就地重绘并完成延迟 focusEntry 定位', () => {
+    const sent: unknown[] = []
+    let loadedCallbacks = 0
+    const section = new StyleReferenceSection(
+      { postMessage: (m) => sent.push(m) },
+      undefined,
+      () => { loadedCallbacks += 1 },
+    )
+    const parent = document.createElement('div')
+    section.mount(parent, 'outline-search-hit')
+    expect(sent).toEqual([{ kind: 'styleRef.get', includeEn: false }])
+    expect(parent.textContent).toContain(zhCn['styleRef.loading'])
+    expect(section.entries.length).toBe(1)
+
+    section.handleHostMessage({ kind: 'styleRef.data', data: { ...FIXTURE_DATA, enOverrides: {}, hasEnOverrides: false } })
+    expect(loadedCallbacks).toBe(1)
+    expect(section.entries.length).toBe(STYLE_GUIDE_ENTRIES.length + 1)
+    const card = parent.querySelector('[data-entry="outline-search-hit"]')
+    expect(card).not.toBeNull()
+    expect(card!.classList.contains('vsidian-settings-item-located')).toBe(true)
+  })
+
+  it('宿主返回 null 时展示失败提示与重试按钮，点击重试再次请求 styleRef.get', () => {
+    const sent: unknown[] = []
+    const section = new StyleReferenceSection({ postMessage: (m) => sent.push(m) })
+    const parent = document.createElement('div')
+    section.mount(parent)
+    expect(sent).toHaveLength(1)
+    section.handleHostMessage({ kind: 'styleRef.data', data: null })
+    expect(parent.textContent).toContain(zhCn['styleRef.loadFailed'])
+    const retry = parent.querySelector<HTMLButtonElement>('.vsidian-style-ref-overview button')!
+    expect(retry.textContent).toBe(zhCn['styleRef.retry'])
+    retry.click()
+    expect(sent).toHaveLength(2)
   })
 })

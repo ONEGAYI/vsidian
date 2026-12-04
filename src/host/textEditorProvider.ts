@@ -7681,6 +7681,9 @@ function buildWebviewHtml(
   initial: { readableLineWidthPx?: number | null; holdSkeleton?: boolean } = {},
 ): string {
   const nonce = randomUUID()
+  const katexUri = webview.asWebviewUri(
+    vscode.Uri.joinPath(extensionUri, 'out', 'webview', 'katex.min.js'),
+  )
   const scriptUri = webview.asWebviewUri(
     vscode.Uri.joinPath(extensionUri, 'out', 'webview', 'main.js'),
   )
@@ -7732,7 +7735,8 @@ ${buildSkeletonStyleHtml()}
 ${buildAppOpenTag(initial.readableLineWidthPx)}
 ${buildLocaleIslandHtml(locale, LOCALE_MESSAGES[locale])}
 <script nonce="${nonce}">window.__vsidianMermaidUri = "${mermaidUri}";window.__vsidianPdfAssets = ${JSON.stringify(pdfAssets)};${initial.holdSkeleton ? `window.${SKELETON_HOLD_GLOBAL} = true;` : ''}window.${SKELETON_SHOWN_AT_GLOBAL} = performance.now();</script>
-<script nonce="${nonce}" src="${scriptUri}"></script>
+<script nonce="${nonce}" src="${katexUri}"></script>
+<script type="module" nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`
 }

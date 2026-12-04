@@ -25,6 +25,21 @@ import { ADDON_DEFAULT_BINDINGS_MAX } from './addonCommands'
 import { isAddonDocNavLocate, isAddonDocNavResult, type AddonDocNavLocate, type AddonDocNavResult } from './addonNavApi'
 import type { PdfExportOptions } from './pdfExportOptions'
 import { isWebPreviewImageSrc } from './webLink'
+import type { StyleContractCategory, StyleContractEntry } from './styleContract'
+import type { StyleContractEntryOverride } from './styleContractEn'
+import type { ObsidianVariableAlias } from './obsidianAlias'
+
+/** 设置页「样式参考」按需读取载荷：宿主从随包的 style-reference.json（中文基准）
+ *  与按需读取的 style-reference-en.json（英文覆盖）装配，避免 650 KB 文档数据
+ *  静态打进 settings.js。 */
+export interface StyleReferenceDataPayload {
+  version: string
+  variableAliases: readonly ObsidianVariableAlias[]
+  categories: readonly StyleContractCategory[]
+  entries: readonly StyleContractEntry[]
+  enOverrides: Readonly<Record<string, StyleContractEntryOverride>>
+  hasEnOverrides: boolean
+}
 
 /** 工具栏导出菜单的四个入口：与命令面板四个 PDF 命令一一对应（同一实现，
  *  不新增导出语义）。currentDocument/selection 需活动文档与有效选区，
@@ -880,6 +895,9 @@ export type HostToWebview =
       entries: Array<{ name: string; enabled: boolean }>
       rejections?: Record<string, { reason: 'path-escape' | 'symlink-escape'; path: string }>
     }
+  /** 设置页「样式参考」按需数据应答：宿主从 media/style-reference/ 读入并下发；
+   *  data 为 null 表示资产读取失败（前端展示可重试降级提示）。 */
+  | { kind: 'styleRef.data'; data: StyleReferenceDataPayload | null }
   /** 反链快照（#197，请求-响应与推送共用形态）：面板经 backlinks.get 拉取，
    *  宿主索引变更（覆盖层更新/重扫/重建完成）后按面板文档广播。state 四态：
    *  loading（索引未就绪/首扫中）、ready（items 为反链列表，空列表=无引用；
@@ -2243,6 +2261,9 @@ type WebviewMessage =
    *  清单同一字节），经 showSaveDialog 另存到用户路径；成功/失败以宿主
    *  通知回报，不逐次应答（命令面板 exportStyleReference 同一实现） */
   | { kind: 'styleRef.export' }
+  /** 设置页「样式参考」按需拉取数据（进入总览/详细查询或发起全局搜索时触发；
+   *  includeEn=true 时附带英文条目覆盖） */
+  | { kind: 'styleRef.get'; includeEn?: boolean }
   /** 反链快照拉取（#197）：面板 init 后与文档切换后请求当前文档的反链；
    *  宿主以 backlinks.snapshot 响应（索引变更后主动推送，不逐次应答） */
   | { kind: 'backlinks.get'; sessionId: string; docUri: string }
@@ -5506,6 +5527,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
       return true
     case 'styleRef.export':
       return true
+    case 'styleRef.get':
+      return v.includeEn === undefined || typeof v.includeEn === 'boolean'
     case 'backlinks.get':
       return isString(v.sessionId) && isString(v.docUri)
     case 'wikilink.query':
@@ -6338,6 +6361,17 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
           (item) => isObject(item) && isString(item.name) && typeof item.enabled === 'boolean',
         ) &&
         (v.rejections === undefined || isCssSnippetRejectionMap(v.rejections))
+      )
+    case 'styleRef.data':
+      return (
+        v.data === null ||
+        (isObject(v.data) &&
+          isString(v.data.version) &&
+          Array.isArray(v.data.variableAliases) &&
+          Array.isArray(v.data.categories) &&
+          Array.isArray(v.data.entries) &&
+          isObject(v.data.enOverrides) &&
+          typeof v.data.hasEnOverrides === 'boolean')
       )
     case 'backlinks.snapshot':
       return (
