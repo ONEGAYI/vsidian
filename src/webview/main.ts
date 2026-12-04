@@ -57,6 +57,36 @@ const vscode = acquireVsCodeApi()
 // 换壳会改变 HTML 身份，显式重载却复用 HTML；每次执行脚本都要有自己的身份。
 const pageId = document.querySelector('meta[name="vsidian-page-id"]')?.getAttribute('content') ?? undefined
 const bootId = crypto.getRandomValues(new Uint32Array(4)).join('-')
+
+// HTML 头部并行预取，正文挂载前以 link 的 load/error 为准。Chromium
+// 在请求失败时也可能留下空的 sheet，跨源 sheet 又不能读取规则。
+const startupStyles = [...document.head.querySelectorAll<HTMLLinkElement>('link[data-vsidian-startup-style]')]
+if (startupStyles.length > 0) {
+  const loadStyle = (preload: HTMLLinkElement, href: string): Promise<boolean> => new Promise((resolve) => {
+    const link = document.createElement('link')
+    link.rel = 'stylesheet'
+    link.href = href
+    link.addEventListener('load', () => resolve(true), { once: true })
+    link.addEventListener('error', () => {
+      link.remove()
+      resolve(false)
+    }, { once: true })
+    // 每张表都留在原预取声明的位置，加载完成顺序不改变层叠顺序。
+    preload.before(link)
+  })
+  await Promise.all(startupStyles.map(async (preload) => {
+    const url = new URL(preload.href)
+    if (!(await loadStyle(preload, url.href))) {
+      url.searchParams.set('vsidian-style-retry', bootId)
+      if (!(await loadStyle(preload, url.href))) {
+        // 持续失败时保留编辑入口，不让面板一直停在骨架。
+        console.error('[vsidian] editor stylesheet failed to load:', url.pathname.split('/').pop())
+      }
+    }
+    preload.remove()
+  }))
+}
+
 const postMessage = (message: unknown): void =>
   vscode.postMessage({ ...(message as object), pageId, bootId })
 

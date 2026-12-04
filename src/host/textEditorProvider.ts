@@ -7727,8 +7727,8 @@ function buildWebviewHtml(
 <meta name="vsidian-page-id" content="${pageId}">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 ${buildSkeletonStyleHtml()}
-<link href="${styleUri}" rel="stylesheet">
-<link href="${probeCssUri}" rel="stylesheet">
+<link href="${styleUri}" rel="preload" as="style" data-vsidian-startup-style>
+<link href="${probeCssUri}" rel="preload" as="style" data-vsidian-startup-style>
 <title>Vsidian</title>
 </head>
 <body>
