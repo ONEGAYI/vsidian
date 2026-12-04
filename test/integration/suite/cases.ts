@@ -2357,24 +2357,27 @@ export const cases: Array<[string, () => Promise<void>]> = [
 
 
   ['注入编辑写回 TextDocument 并保存后磁盘回读一致（中文/emoji）', async () => {
-    await openWithEditor('lf.md')
-    await waitSessionReady('lf.md')
-    // LF 文档中在 offset 33（组合 emoji 行后）插入新段落：模拟 webview 用户输入
+    const file = 'lf.md'
+    const uri = wsUri(file)
+    await openWithEditor(file)
+    const { version } = await waitSessionReady(file)
+    // 前序 diff 用例会编辑并还原这份文档；文本恢复了，宿主版本仍可能大于 1。
+    // 像真实 webview 一样以会话当前版本为基线，在组合 emoji 后插入新段落。
     const insertAt = LF_DOC.indexOf('- 列表项一')
-    await vscode.commands.executeCommand(CMD.injectMessage, wsUri('lf.md').toString(), {
+    await vscode.commands.executeCommand(CMD.injectMessage, uri.toString(), {
       kind: 'edit.request',
-      sessionId: '', // 由钩子按面板填充校验，此处留空由扩展侧测试钩子替换
-      docUri: wsUri('lf.md').toString(),
+      sessionId: '', // 由钩子按目标面板填充
+      docUri: uri.toString(),
       seq: 1,
-      baseVersion: 1,
+      baseVersion: version,
       changes: [{ offset: insertAt, length: 0, text: '插入的新段落\n' }],
     })
-    const doc = await vscode.workspace.openTextDocument(wsUri('lf.md'))
-    await poll('文档内容更新', () => (doc.getText() === LF_DOC_AFTER_EDIT ? true : undefined))
+    const doc = await vscode.workspace.openTextDocument(uri)
+    await poll(`文档内容更新（基线版本 ${version}）`, () => doc.getText() === LF_DOC_AFTER_EDIT ? true : undefined)
     assert(doc.isDirty, '编辑后文档应处于 dirty 状态')
     const saved = await doc.save()
     assert(saved, '保存失败')
-    const disk = await readDisk('lf.md')
+    const disk = await readDisk(file)
     assert(disk === LF_DOC_AFTER_EDIT, `保存后磁盘回读不一致：${JSON.stringify(disk)}`)
   }],
 
