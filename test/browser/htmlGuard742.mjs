@@ -160,9 +160,10 @@ try {
     await settle(150)
   }
 
-  // ---- 0：刚获焦，测量先于 selectionchange 到达 ----
+  // ---- 0：编辑器刚获焦或已经稳定，测量都可能先于 selectionchange ----
   const focusDoc = ['开篇。', '', '<table><tr><td><span id="focus-cell">合并格渲染文字</span></td></tr></table>',
     '', '尾段。'].join('\n')
+  await seedClipboard('抢先测量前的剪贴板哨兵')
   await page.evaluate((text) => window.initGuardDoc(text), focusDoc)
   const focusCell = page.locator('.vsidian-live-html #focus-cell')
   await focusCell.waitFor({ state: 'visible', timeout: 5000 })
@@ -183,11 +184,31 @@ try {
     await page.evaluate(() => window.holdGuardRaf(false))
   }
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)))
-  await dragAcross(focusCell)
-  assert.equal(await domSelection(), '合并格渲染文字', '首次测量后仍支持原生拖选')
+  const withEarlyMeasure = async (gesture) => {
+    await page.evaluate(() => {
+      window.holdGuardRaf(true)
+      window.measureGuardBeforeSelectionChange()
+    })
+    try {
+      await gesture()
+    } finally {
+      await page.evaluate(() => window.holdGuardRaf(false))
+    }
+  }
+  await withEarlyMeasure(() => page.mouse.click(focusBox.x + focusBox.width / 2, focusBox.y + focusBox.height / 2))
+  assert.deepEqual(range(await sel()), [2, 2], '已完成首轮测量：后续测量也不能把点击映射为源码选区')
+  assert.equal(await hostPainted(focusCell), true, '已获焦点击后原生表格仍绘制')
+  await page.keyboard.type('Q')
+  assert.equal((await sel()).doc, focusDoc, '后续测量不能让点击后的键入落到旧光标')
+  await withEarlyMeasure(() => dragAcross(focusCell))
+  assert.equal(await domSelection(), '合并格渲染文字', '测量早于通知也保留原生拖选')
   assert.deepEqual(range(await sel()), [2, 2], '稳态拖选不修改正文光标')
+  await page.keyboard.press('Control+C')
+  const earlyMeasureCopy = await readClipboardByPaste()
+  assert.equal(earlyMeasureCopy.text, '合并格渲染文字', '稳态拖选后可原生复制纯文本')
+  assert.match(earlyMeasureCopy.html, /合并格渲染文字/, '稳态拖选后可原生复制 HTML')
   passed++
-  console.log('[HTML 守卫][PASS] 0 刚获焦时的测量不使表格显形，测量后仍可原生拖选')
+  console.log('[HTML 守卫][PASS] 0 测量先于通知时，刚获焦和稳态点击均不显形，稳态拖选仍可复制双格式')
 
   // ---- A：编辑器未聚焦时，渲染区上的首次按下只交还焦点 ----
   await initDoc()

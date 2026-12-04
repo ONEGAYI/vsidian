@@ -499,21 +499,18 @@ describe('Live HTML 片段替换装饰：显隐切换', () => {
     }
   })
 
-  it('#742 宿主按下守卫：焦点交接期间只交还焦点，首轮测量后放行普通按下', async () => {
+  it('#742 宿主按下守卫：失焦时首按只交还焦点，已聚焦则放行普通按下', () => {
     const view = new EditorView({ state: buildState(DOC, EditorSelection.single(0)), parent: document.body })
     try {
       const target = view.dom.querySelector(`.${LIVE_HTML_CLASS_NAMES.host} td`)!
       const first = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
       target.dispatchEvent(first)
+      expect(first.defaultPrevented, '失焦时首按不开始拖选').toBe(true)
       expect(view.hasFocus, '首次按下把焦点交还编辑器').toBe(true)
       expect(view.state.selection.main.head, '选区不变').toBe(0)
-      const pending = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
-      target.dispatchEvent(pending)
-      expect(pending.defaultPrevented, 'DOM 已获焦但布局尚未测量').toBe(true)
-      await afterEditorMeasure(view)
-      const ready = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
-      target.dispatchEvent(ready)
-      expect(ready.defaultPrevented, '首轮测量后放行原生拖选').toBe(false)
+      const focused = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+      target.dispatchEvent(focused)
+      expect(focused.defaultPrevented, '已获焦即可原生拖选').toBe(false)
     } finally {
       view.destroy()
     }

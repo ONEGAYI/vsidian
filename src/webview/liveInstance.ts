@@ -72,7 +72,7 @@ import {
 } from './headingFold'
 import { calloutFoldExtension, clampSelectionOutOfCalloutFolds } from './calloutFold'
 import { liveEmbed } from './liveEmbed'
-import { liveHtml, liveHtmlLinkActivate } from './liveHtml'
+import { keepNativeHtmlSelection, liveHtml, liveHtmlLinkActivate } from './liveHtml'
 import { liveHtmlFadedSource } from './htmlFadedSource'
 import { liveInlineHtml } from './liveInlineHtml'
 import { liveBlockId } from './liveBlockId'
@@ -747,6 +747,7 @@ export class LiveEditorInstance {
       parent,
       state: EditorState.create({ doc: '', extensions: this.extensions(extraExtensions) }),
       dispatchTransactions: (transactions, view) => {
+        if (keepNativeHtmlSelection(view, transactions)) return
         // 已构造的 Transaction 或 filter:false 不经过 state 的过滤器。
         if (!this.isHibernateWriteBlocked() || !transactions.some((tr) => tr.docChanged)) {
           view.update(transactions)

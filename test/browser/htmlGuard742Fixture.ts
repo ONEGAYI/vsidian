@@ -103,7 +103,7 @@ Object.assign(window, {
     view.dispatch({ selection: { anchor: pos, head: pos } })
     view.focus()
   },
-  /** 复现获焦一拍的真实竞态：mouseup 时让 CM6 先测量，再让浏览器发选区通知。 */
+  /** 复现真实竞态：mouseup 时让 CM6 先测量，再让浏览器发选区通知。 */
   measureGuardBeforeSelectionChange() {
     const view = controller.getView()!
     const pending = new AbortController()

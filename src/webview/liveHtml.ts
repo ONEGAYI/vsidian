@@ -12,13 +12,12 @@
 // - 渲染区点击保护（#742）：渲染内容 ignoreEvent=true——其上的 mousedown、keydown、
 //   copy 不进编辑器管线，内部选区变化被编辑器忽略；渲染内容承载原生交互（折叠、
 //   勾选、输入、播放、帧内交互），零写回。进入源码只经两个入口：右上角编辑按钮
-//   （onEdit 选中完整源码）与键盘光标移入。仅 ignoreEvent 不够的三处缺口由守卫
-//   补齐（宿主按下守卫 + 编辑器根捕获阶段的键入守卫，见各自注释）。行内 HTML
-//   （liveInlineHtml）不在保护范围，仍点击即选中完整源码。
+//   （onEdit 选中完整源码）与键盘光标移入。宿主按下、键入守卫与选区事务过滤补齐
+//   ignoreEvent 的缺口。行内 HTML（liveInlineHtml）不在保护范围，仍点击即选中完整源码。
 // - 显隐切换不产生文档修改或独立撤销历史（纯装饰派生，零写回）。
 // - IME：复用组合起点的源码显形保护。原生光标回退到 HTML 前的缩进时，
 //   不能把仍在定稿的多行源码替换成 widget；定稿后恢复通常的显隐规则。
-import { Facet, RangeSet, StateField, type ChangeSet, type EditorState, type Extension, type Range, type Text, type Transaction } from '@codemirror/state'
+import { Facet, RangeSet, StateField, Transaction, type ChangeSet, type EditorState, type Extension, type Range, type Text } from '@codemirror/state'
 import { BlockWrapper, Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
 import { ViewPlugin, ViewUpdate } from '@codemirror/view'
 import { inlineCompositionSelection, inlineSourceTouchesRange, liveDecorationsField, type InlineCompositionSelection } from './liveDecorations'
@@ -412,9 +411,13 @@ function embedCardWithin(target: Element, host: Element): boolean {
 
 /** 目标是否落在受保护的块级 HTML 渲染内容内：在块级宿主内，且不在该宿主内嵌的
  *  嵌入卡里（嵌入卡沿用自身交互归属）。链接目标判定与 DOM 选区归属同一判定 */
-function inHtmlGuardProtected(target: Element): boolean {
+function htmlGuardHost(target: Element): Element | null {
   const host = target.closest(`.${LIVE_HTML_CLASS_NAMES.host}`)
-  return host !== null && !embedCardWithin(target, host)
+  return host !== null && !embedCardWithin(target, host) ? host : null
+}
+
+function inHtmlGuardProtected(target: Element): boolean {
+  return htmlGuardHost(target) !== null
 }
 
 /** 目标（含其内部子元素）是否是受保护渲染内容内的链接 */
@@ -485,9 +488,47 @@ export function domSelectionInHtmlGuard(view: EditorView): boolean {
 }
 
 function nodeInHtmlGuard(view: EditorView, node: Node | null): boolean {
-  if (!node) return false
+  return htmlGuardHostOfNode(view, node) !== null
+}
+
+function htmlGuardHostOfNode(view: EditorView, node: Node | null): Element | null {
+  if (!node) return null
   const element = node.nodeType === 1 ? (node as Element) : node.parentElement
-  return element !== null && inHtmlGuardProtected(element) && viewOwnsContent(view, element)
+  const host = element && htmlGuardHost(element)
+  return host !== null && element !== null && viewOwnsContent(view, element) ? host : null
+}
+
+/**
+ * CM6 测量也会读取 DOM 选区，不必经过被 widget 忽略的 selectionchange。只有
+ * 同一受保护块的原生选区被折叠映射为块首时，才不让这笔选区写进正文模型；正文
+ * 起拖、键盘/按钮显形、编辑事务都照常派发。
+ */
+export function keepNativeHtmlSelection(view: EditorView, transactions: readonly Transaction[]): boolean {
+  if (transactions.length !== 1) return false
+  const tr = transactions[0]!
+  const next = tr.selection
+  if (!next || next.ranges.length !== 1 || !next.main.empty ||
+      tr.docChanged || tr.effects.length || tr.scrollIntoView) return false
+  const event = tr.annotation(Transaction.userEvent)
+  if (event !== 'select' && event !== 'select.pointer') return false
+  const selection = (view.root as Document).getSelection?.()
+  if (!selection) return false
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection
+  if (!anchorNode || !focusNode) return false
+  const host = htmlGuardHostOfNode(view, anchorNode)
+  if (host === null || htmlGuardHostOfNode(view, focusNode) !== host ||
+      view.posAtDOM(anchorNode, anchorOffset) !== next.main.head ||
+      view.posAtDOM(focusNode, focusOffset) !== next.main.head) return false
+
+  // 给 CM6 一笔空更新收下本次 DOM 观测；只丢弃事务会触发 CM6 回写正文选区。
+  // 空更新本身也可能回写选区，只在原端点仍在本视图内时恢复原生方向与范围。
+  view.update([tr.startState.update()])
+  if ((selection.anchorNode !== anchorNode || selection.anchorOffset !== anchorOffset ||
+       selection.focusNode !== focusNode || selection.focusOffset !== focusOffset) &&
+      view.contentDOM.contains(anchorNode) && view.contentDOM.contains(focusNode)) {
+    selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset)
+  }
+  return true
 }
 
 /**
@@ -496,10 +537,6 @@ function nodeInHtmlGuard(view: EditorView, node: Node | null): boolean {
  * 晚于编辑器注册的监听拦不住第一下 Backspace）。事件目标不是本视图正文（焦点在
  * 渲染区内的控件上、或在别的编辑器里）时不生效——按键归控件或那个编辑器。
  *
- * 焦点交接以首轮测量为界：CM6 的布局测量可能在浏览器 selectionchange 之前读取
- * DOM 选区，此时 ignoreEvent 尚无机会拦截。交接完成前，渲染区的普通按下只同步正文
- * 焦点与选区，不产生新的原生选区；之后照常拖选。
- *
  * 同一插件兼管**点回正文复位**：DOM 选区还留在渲染区时在正文上普通按下，若点中
  * 的正是光标原位，编辑器的鼠标选区处理因选区未变而不派发（且阻止了 mousedown
  * 默认行为），DOM 选区不会被重写，之后的按键仍会被上面的守卫拦下。此时派发一笔
@@ -507,21 +544,10 @@ function nodeInHtmlGuard(view: EditorView, node: Node | null): boolean {
  * 会派发，这里不介入）。
  */
 const liveHtmlInputGuard = ViewPlugin.fromClass(class {
-  awaitingFocusMeasure = false
-  private readonly focusMeasure = {
-    read: () => null,
-    write: () => { this.awaitingFocusMeasure = false },
-  }
-
   constructor(readonly view: EditorView) {
-    view.contentDOM.addEventListener('focus', this.onFocus)
     view.dom.addEventListener('mousedown', this.onMousedown, true)
     view.dom.addEventListener('keydown', this.onKeydown, true)
     view.dom.addEventListener('paste', this.onPaste, true)
-  }
-  private onFocus = (): void => {
-    this.awaitingFocusMeasure = true
-    this.view.requestMeasure(this.focusMeasure)
   }
   private guarded(event: Event): boolean {
     return event.target === this.view.contentDOM && domSelectionInHtmlGuard(this.view)
@@ -547,7 +573,6 @@ const liveHtmlInputGuard = ViewPlugin.fromClass(class {
     event.stopImmediatePropagation()
   }
   destroy(): void {
-    this.view.contentDOM.removeEventListener('focus', this.onFocus)
     this.view.dom.removeEventListener('mousedown', this.onMousedown, true)
     this.view.dom.removeEventListener('keydown', this.onKeydown, true)
     this.view.dom.removeEventListener('paste', this.onPaste, true)
@@ -875,9 +900,8 @@ export class LiveHtmlWidget extends WidgetType {
     host.setAttribute('data-tooltip', t('html.blockTooltip'))
     // #742 宿主按下守卫（真实 Chromium 实证的三处缺口，仅 ignoreEvent 不够）：
     // ①带修饰键的按下会把编辑器选区扩到块边缘而触发显形——阻止默认行为；
-    // ②未聚焦或刚获焦尚未测量时，首次按下可能把光标映射到块边缘——只交还
-    // 焦点、同步正文选区，不开始拖选。表单控件、summary、label 不拦；测量后
-    // 的普通按下仍由浏览器处理；
+    // ②未聚焦时普通按下只交还焦点、同步正文选区，不开始拖选；已聚焦时由
+    // 浏览器处理。表单控件、summary、label 不拦；
     // ③链接上的按下会被浏览器把焦点移到链接上，编辑器就此失焦（之后渲染区里的
     // 拖选与键入都落空）——阻止默认行为（click 照常触发，激活不受影响），未聚焦
     // 时顺带交还焦点。
@@ -907,8 +931,7 @@ export class LiveHtmlWidget extends WidgetType {
         if (!owner.hasFocus) owner.focus()
         return
       }
-      if (!isHtmlGuardControlTarget(target) &&
-          (!owner.hasFocus || owner.plugin(liveHtmlInputGuard)?.awaitingFocusMeasure)) {
+      if (!owner.hasFocus && !isHtmlGuardControlTarget(target)) {
         event.preventDefault()
         owner.focus()
       }
