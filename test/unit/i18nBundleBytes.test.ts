@@ -22,7 +22,19 @@ import { describe, it, expect } from 'vitest'
 import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 
-const WEBVIEW_BUNDLES = ['out/webview/main.js', 'out/webview/settings.js'] as const
+function webviewBundles(): string[] {
+  const base = ['out/webview/main.js', 'out/webview/pdfExportPage.esm.js', 'out/webview/settings.js']
+  const chunksDir = path.resolve(process.cwd(), 'out/webview/chunks')
+  try {
+    for (const name of readdirSync(chunksDir)) {
+      if (name.endsWith('.js')) base.push(`out/webview/chunks/${name}`)
+    }
+  } catch {
+    // 缺失时由后续 readBundle 或发布测试报错
+  }
+  return base
+}
+const WEBVIEW_BUNDLES = webviewBundles()
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 

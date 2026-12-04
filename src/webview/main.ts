@@ -24,6 +24,7 @@ import { AddonCommandsRuntime } from './addonCommands'
 import { AddonUiRuntime } from './addonUi'
 import { AddonRefViewsRuntime } from './addonRefViews'
 import { addonCm6LanguageSubset, installAddonPageLoader } from './addonPageLoader'
+import { createAddonViewIdentityFacet } from './addonViewIdentity'
 import { setAddonRenderersBridge } from './addonRenderers'
 import { setThemeEnvironmentHub } from './addonThemeEnvironment'
 import { isVscodeDarkBody } from './syncController'
@@ -168,6 +169,7 @@ addonViews.onDisposed((info) => addonRefViews.releaseSource(info.instanceId))
 const addonLoader = installAddonPageLoader({
   page: 'editor',
   cm6: { state: cmState, view: cmView, language: addonCm6LanguageSubset(cmLanguage) },
+  viewIdentity: createAddonViewIdentityFacet(),
   attachExtensions: (extensions) => controller.reconfigureAddonExtensions(extensions),
   addonViews,
   addonBehaviors,

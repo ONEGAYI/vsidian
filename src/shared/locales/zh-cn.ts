@@ -213,7 +213,7 @@ export const zhCn: Record<MessageKey, string> = {
   'pdfExport.fail.busy': '已有导出任务在进行。',
   'pdfExport.fail.internal': '导出过程中出现意外错误。',
   'pdfExport.fail.executorMissing':
-    '在远程会话中导出 PDF 需要在本地安装并启用「Vsidian PDF 导出执行端」扩展，请在本机安装启用后重试。',
+    '在远程会话中导出 PDF 需要在本地安装并启用与当前 Vsidian 版本匹配的「Vsidian PDF 导出执行端」扩展及本机主扩展，请同步安装或升级后重试。',
   'pdfExport.fail.executorUnreachable':
     '无法连接到本地 PDF 导出执行端（可能已断开或响应超时）。请检查连接后重试。',
   /** 取消细分 */
@@ -483,6 +483,9 @@ export const zhCn: Record<MessageKey, string> = {
   'styleRef.deprecated': '弃用',
   'styleRef.removed': '移除',
   'styleRef.empty': '当前筛选条件下没有条目。',
+  'styleRef.loading': '正在加载样式参考…',
+  'styleRef.loadFailed': '无法加载样式参考数据，请重新打开设置页或检查扩展安装是否完整。',
+  'styleRef.retry': '重试',
   // ---- #145 类目分栏分页与契约 JSON 导出 ----
   'styleRef.categoryNav': '按类目浏览',
   // #155 小改：总分页签（总表/详细查询两态）

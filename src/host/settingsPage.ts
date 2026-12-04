@@ -13,7 +13,10 @@
 // HTML 生成点同步注入语言数据岛与 <html lang>（首帧文案即就绪）。
 import * as vscode from 'vscode'
 import { randomUUID } from 'node:crypto'
-import { isWebviewToHost } from '../shared/protocol'
+import { isWebviewToHost, type StyleReferenceDataPayload } from '../shared/protocol'
+import type { StyleContractCategory, StyleContractEntry } from '../shared/styleContract'
+import type { StyleContractEntryOverride } from '../shared/styleContractEn'
+import type { ObsidianVariableAlias } from '../shared/obsidianAlias'
 import { t } from '../shared/i18n'
 import { LOCALE_MESSAGES, type LocaleCode } from '../shared/locales'
 import { buildLocaleIslandHtml } from '../shared/locales/island'
@@ -148,9 +151,53 @@ export function createSettingsPage(
   /** #350 T01 附加组件接线（extension.ts 注入 createAddonWiring 产物）：
    *  设置页「附加组件」分页的状态拉取与 VSCode 管理入口 */
   addons?: AddonPageWiring,
+  /** 设置页「样式参考」按需数据读取器（缺省从随包 media/style-reference/ 读取；
+   *  测试可注入短路） */
+  loadStyleRefData?: (includeEn: boolean) => Promise<StyleReferenceDataPayload | null>,
 ): SettingsPageHandle {
   let panel: vscode.WebviewPanel | undefined
   let ready = false
+  let cachedStyleRefBase: Omit<StyleReferenceDataPayload, 'enOverrides' | 'hasEnOverrides'> | undefined
+  let cachedStyleRefEn: Readonly<Record<string, StyleContractEntryOverride>> | undefined
+
+  const readStyleRefData = async (includeEn: boolean): Promise<StyleReferenceDataPayload | null> => {
+    if (loadStyleRefData) {
+      return loadStyleRefData(includeEn)
+    }
+    try {
+      if (!cachedStyleRefBase) {
+        const baseUri = vscode.Uri.joinPath(context.extensionUri, 'media', 'style-reference', 'style-reference.json')
+        const raw = Buffer.from(await vscode.workspace.fs.readFile(baseUri)).toString('utf8')
+        const doc = JSON.parse(raw) as {
+          meta?: { vsidianVersion?: string }
+          variableAliases?: readonly ObsidianVariableAlias[]
+          categories?: readonly StyleContractCategory[]
+          entries?: readonly StyleContractEntry[]
+        }
+        if (!doc.meta?.vsidianVersion || !Array.isArray(doc.variableAliases) || !Array.isArray(doc.categories) || !Array.isArray(doc.entries)) {
+          return null
+        }
+        cachedStyleRefBase = {
+          version: doc.meta.vsidianVersion,
+          variableAliases: doc.variableAliases,
+          categories: doc.categories,
+          entries: doc.entries,
+        }
+      }
+      if (includeEn && !cachedStyleRefEn) {
+        const enUri = vscode.Uri.joinPath(context.extensionUri, 'media', 'style-reference', 'style-reference-en.json')
+        const rawEn = Buffer.from(await vscode.workspace.fs.readFile(enUri)).toString('utf8')
+        cachedStyleRefEn = JSON.parse(rawEn) as Readonly<Record<string, StyleContractEntryOverride>>
+      }
+      return {
+        ...cachedStyleRefBase,
+        enOverrides: includeEn && cachedStyleRefEn ? cachedStyleRefEn : {},
+        hasEnOverrides: Boolean(includeEn && cachedStyleRefEn),
+      }
+    } catch {
+      return null
+    }
+  }
   // #132：ready 前收到的分页定位请求（settings.get 应答后补发）；
   // #231：定位携带可选 entry（外观分页内页签/条目路由），挂起与补发同形态
   let pendingSection: { section: string; entry?: string } | undefined
@@ -265,6 +312,14 @@ export function createSettingsPage(
         // #145 契约 JSON 导出：结果以宿主通知回报，不逐次应答
         void styleRefExport?.()
         return
+      case 'styleRef.get': {
+        const includeEn = message.includeEn === true || hostLocale(service.getSnapshot()) === 'en'
+        void readStyleRefData(includeEn).then((data) => {
+          if (!current || panel !== current) return
+          void current.webview.postMessage({ kind: 'styleRef.data', data })
+        })
+        return
+      }
       case 'index.get':
         // #198 索引维护状态拉取（设置页装载/重载的 ready 回填）
         if (index) {

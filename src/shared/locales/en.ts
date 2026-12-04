@@ -223,7 +223,7 @@ export const en = {
   'pdfExport.fail.busy': 'An export is already running.',
   'pdfExport.fail.internal': 'Unexpected error during export.',
   'pdfExport.fail.executorMissing':
-    'Exporting PDFs in remote sessions requires the "Vsidian PDF Export Executor" extension installed and enabled locally. Install and enable it on your local machine, then retry.',
+    'Exporting PDFs in remote sessions requires matching versions of "Vsidian PDF Export Executor" and the local Vsidian extension installed and enabled locally. Install or update both to matching versions, then retry.',
   'pdfExport.fail.executorUnreachable':
     'Could not reach the local PDF export executor (the connection may have dropped or timed out). Check your connection and retry.',
   /** Cancel kinds */
@@ -508,6 +508,9 @@ export const en = {
   'styleRef.deprecated': 'Deprecated',
   'styleRef.removed': 'Removed',
   'styleRef.empty': 'No entries match the current filters.',
+  'styleRef.loading': 'Loading style reference...',
+  'styleRef.loadFailed': 'Unable to load style reference data. Reopen settings or verify the extension installation.',
+  'styleRef.retry': 'Retry',
   // ---- #145 类目分栏分页与契约 JSON 导出 ----
   'styleRef.categoryNav': 'Browse by category',
   // #155 小改：总分页签（总表/详细查询两态）

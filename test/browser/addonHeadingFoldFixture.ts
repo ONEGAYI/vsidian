@@ -15,6 +15,7 @@ import { EditorView, keymap } from '@codemirror/view'
 import { defaultKeymap } from '@codemirror/commands'
 import { WebviewSyncController } from '../../src/webview/syncController'
 import { addonCm6LanguageSubset, installAddonPageLoader, type AddonPageLoaderHandle } from '../../src/webview/addonPageLoader'
+import { createAddonViewIdentityFacet } from '../../src/webview/addonViewIdentity'
 import { AddonViewRegistry } from '../../src/webview/addonViews'
 import { collectHeadingFoldPaint, headingFoldField } from '../../src/webview/headingFold'
 import type { AddonChannelOutcome, AddonLoadOutcome, AddonPageOutbound, AddonUnloadOutcome } from '../../src/shared/addonPage'
@@ -37,6 +38,7 @@ const addonViews = new AddonViewRegistry()
 const loader: AddonPageLoaderHandle = installAddonPageLoader({
   page: 'editor',
   cm6: { state: cmState, view: cmView, language: addonCm6LanguageSubset(cmLanguage) },
+  viewIdentity: createAddonViewIdentityFacet(),
   attachExtensions: (extension) => {
     controller.reconfigureAddonExtensions(extension)
   },

@@ -2,8 +2,9 @@
 //
 // 页面职责：读骨架页注入的固定输入 payload → 复用 webview Reading 管线
 // 装配正文（pdfExportAssembly）→ 暴露完成信号谓词（宿主 CDP 轮询读取）。
-// 样式复用：main.css（阅读样式与 #app 变量族）+ katex.min.css（公式字体）
-// + pdfExportPage.css（导出限定观感——嵌入展开/降级说明）。
+// 样式复用：导出页骨架先外链同源 main.css（含阅读样式、#app 变量族与
+// KaTeX 字体样式，与编辑器共用同一份 CSS 产物），再附加本入口产出的增量
+// pdfExportPage.css（导出限定观感——打印流覆写、嵌入展开与降级说明）。
 //
 // 资源通道（http 同源）：
 // - 图片：先探后装（/res 探测分态 not-found/inaccessible/blocked，成功把
@@ -11,8 +12,6 @@
 //   分态语义保留）；
 // - htmlResource.request：POST /resource（reqId 路由），回包经
 //   notifyHtmlResourceResult 进 hub。
-import './main.css'
-import 'katex/dist/katex.min.css'
 import './pdfExportPage.css'
 import { bootLocaleFromDocument } from './localeBoot'
 import { setMermaidDarkTheme } from './mermaidRender'

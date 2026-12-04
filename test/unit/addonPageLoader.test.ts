@@ -14,7 +14,7 @@ import { ensureSyntaxTree, syntaxTree, syntaxTreeAvailable } from '@codemirror/l
 import { AddonBehaviorRuntime } from '../../src/webview/addonBehaviors'
 import { AddonBehaviorEnabledStateRuntime } from '../../src/webview/addonBehaviorEnabledState'
 import { AddonSettingsContextRuntime } from '../../src/webview/addonSettingsContext'
-import { addonInstanceIdField, setAddonInstanceId } from '../../src/webview/addonViewIdentity'
+import { addonInstanceIdField, createAddonViewIdentityFacet, setAddonInstanceId } from '../../src/webview/addonViewIdentity'
 import { AddonCommandsRuntime } from '../../src/webview/addonCommands'
 import { AddonUiRuntime } from '../../src/webview/addonUi'
 import { installAddonRenderersBridge } from '../../src/webview/addonRenderers'
@@ -79,6 +79,7 @@ function harness(overrides: Partial<AddonPageLoaderEnv> = {}): Harness {
   const handle = installAddonPageLoader({
     page: 'editor',
     cm6,
+    viewIdentity: createAddonViewIdentityFacet(),
     attachExtensions: (extension) => attached.push(extension),
     send: (message) => sent.push(message),
     loadScript: (uri) => Promise.resolve(scripts.get(uri) ?? { ok: false, error: `no script fixture: ${uri}` }),

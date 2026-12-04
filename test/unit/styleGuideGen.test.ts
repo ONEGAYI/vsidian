@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { readFileSync } from 'node:fs'
 // @ts-expect-error mjs 无类型声明（运行时由 vitest ESM 加载；类型面不消费）
-import { buildStyleGuideDataModule, buildStyleGuideHtml, buildStyleReferenceJson, renderEntryCard, resolveGuideGeneratedAt, SUPPORT_LEGEND } from '../../scripts/genStyleGuide.mjs'
+import { buildStyleGuideDataModule, buildStyleGuideHtml, buildStyleReferenceEnJson, buildStyleReferenceJson, renderEntryCard, resolveGuideGeneratedAt, SUPPORT_LEGEND } from '../../scripts/genStyleGuide.mjs'
 
 const root = path.resolve(process.cwd())
 
@@ -116,6 +116,8 @@ describe('styleGuideGen 生成器纯函数', () => {
     expect(doc.entries[0].obsidian.support).toBe('direct')
     // 同一 data 再生成字节一致（确定性）
     expect(buildStyleReferenceJson(sampleData())).toBe(json)
+    const enJson = buildStyleReferenceEnJson(sampleData({ enOverrides: { 'sample-strong': { purpose: 'Bold.' } } }))
+    expect(JSON.parse(enJson)).toEqual({ 'sample-strong': { purpose: 'Bold.' } })
   })
 
   it('resolveGuideGeneratedAt 取版本发布日期；未发布版本回落最新发布日期', () => {
@@ -171,5 +173,7 @@ describe('styleGuideGen 产物一致性（--check）', () => {
     const dataTs = readFileSync(path.join(root, 'src/webview/styleGuideData.ts'), 'utf8')
     expect(dataTs.includes('"category"')).toBe(true)
     expect((dataTs.match(/"id": "/g) ?? []).length).toBeGreaterThanOrEqual(doc.entries.length)
+    const enDoc = JSON.parse(readFileSync(path.join(root, 'media/style-reference/style-reference-en.json'), 'utf8'))
+    expect(Object.keys(enDoc).length).toBe(doc.entries.length)
   })
 })

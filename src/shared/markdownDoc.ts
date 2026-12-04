@@ -5,18 +5,26 @@
 // - frontmatterRange：`---` 头块的边界判定。live 装饰与阅读切块必须用同
 //   一判定——frontmatter 内的 `#`、列表等不作为 Markdown 语法呈现（两视
 //   图语义一致的边界来源），frontmatter 本体按源码呈现（局部降级语义）
-// - markdownTreeParser：@codemirror/lang-markdown 的 markdownLanguage 解析
-//   器（GFM 默认启用：任务列表 TaskMarker / 表格 / 删除线），live 装饰的
-//   唯一语义来源（#5 行级正则判定由此取代，代码围栏内的伪标题不再误判）；
-//   #105 起追加 Highlight 扩展（`==高亮==`，lezer 默认不产该节点）
+// - markdownTreeParser：直接基于 @lezer/markdown 的 GFM/Subscript/Superscript/
+//   Emoji 解析器配置（与 @codemirror/lang-markdown 的 markdownLanguage.parser
+//   文法等价，但不拉入 @codemirror/view 等 DOM 视图库），live 装饰与宿主解析
+//   的唯一语义来源；#105 起追加 Highlight 扩展（`==高亮==`）
 // - docInput：CM6 Text → @lezer Input（lineChunks 形态）。解析直接读
 //   Text 的行结构，不为每次解析复制整篇字符串
 // - visitRange / chainAt：语法树区间查询，基于 childAfter（TreeBuffer 上
 //   为二分查找）的下降遍历——查询成本与区间大小和树深度相关，不随文档
 //   体量线性增长（装饰增量维护的性能前提，见 ADR-0005）
 import type { Text } from '@codemirror/state'
-import { markdownLanguage } from '@codemirror/lang-markdown'
-import type { InlineContext, MarkdownConfig, MarkdownParser } from '@lezer/markdown'
+import {
+  Emoji,
+  GFM,
+  parser as baseMarkdownParser,
+  Subscript,
+  Superscript,
+  type InlineContext,
+  type MarkdownConfig,
+  type MarkdownParser,
+} from '@lezer/markdown'
 import type { Input, SyntaxNode, Tree } from '@lezer/common'
 import { scanMathInLine, type MathLinkLabel, type MathLinkRanges, type QuoteMarkAt } from './math'
 import { normalizeReferenceLabel } from './wikilink'
@@ -89,8 +97,13 @@ export const markdownHighlightExtension: MarkdownConfig = {
   ],
 }
 
-export const markdownTreeParser: MarkdownParser =
-  (markdownLanguage.parser as MarkdownParser).configure([markdownHighlightExtension, {
+export const markdownTreeParser: MarkdownParser = baseMarkdownParser.configure([
+  GFM,
+  Subscript,
+  Superscript,
+  Emoji,
+  markdownHighlightExtension,
+  {
     parseBlock: [{
       name: 'VsidianHtmlClosingLine',
       before: 'HTMLBlock',
@@ -102,7 +115,8 @@ export const markdownTreeParser: MarkdownParser =
         return true
       },
     }],
-  }])
+  },
+])
 
 /** frontmatter 判定的有界扫描长度（B-3 截断口径单一事实源：live 装饰与
  *  阅读切块共用——结束行落在界限外时不识别，两视图一致降级为普通 Markdown） */

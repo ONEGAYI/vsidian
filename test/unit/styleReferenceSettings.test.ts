@@ -9,13 +9,26 @@
 // @vitest-environment jsdom
 import { describe, expect, it, beforeAll } from 'vitest'
 import { installLocale } from '../../src/shared/i18n'
+import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 import { StyleReferenceSection, categoryEntryCounts } from '../../src/webview/styleReferenceSettings'
 import {
   STYLE_GUIDE_CATEGORIES,
+  STYLE_GUIDE_EN_OVERRIDES,
   STYLE_GUIDE_ENTRIES,
+  STYLE_GUIDE_VARIABLE_ALIASES,
   STYLE_GUIDE_VERSION,
 } from '../../src/webview/styleGuideData'
+import type { StyleReferenceDataPayload } from '../../src/shared/protocol'
+
+const FIXTURE_DATA: StyleReferenceDataPayload = {
+  version: STYLE_GUIDE_VERSION,
+  variableAliases: STYLE_GUIDE_VARIABLE_ALIASES,
+  categories: STYLE_GUIDE_CATEGORIES,
+  entries: STYLE_GUIDE_ENTRIES,
+  enOverrides: STYLE_GUIDE_EN_OVERRIDES,
+  hasEnOverrides: true,
+}
 
 beforeAll(() => {
   installLocale('zh-cn', zhCn)
@@ -26,7 +39,7 @@ interface Sent { messages: unknown[] }
 function mount(focusEntry?: string): { parent: HTMLElement; section: StyleReferenceSection; sent: Sent } {
   const parent = document.createElement('div')
   const sent: Sent = { messages: [] }
-  const section = new StyleReferenceSection({ postMessage: (message) => sent.messages.push(message) })
+  const section = new StyleReferenceSection({ postMessage: (message) => sent.messages.push(message) }, FIXTURE_DATA)
   section.mount(parent, focusEntry)
   return { parent, section, sent }
 }
@@ -143,7 +156,7 @@ describe('样式参考分页（#145 小类分栏与分页）', () => {
     expect(parent.querySelector('.vsidian-settings-empty')!.textContent).toContain('没有条目')
 
     const parent2 = document.createElement('div')
-    const section2 = new StyleReferenceSection({ postMessage: () => undefined })
+    const section2 = new StyleReferenceSection({ postMessage: () => undefined }, FIXTURE_DATA)
     // outline-search-hit 落在 outline 类目（19 条）内，跨页目标按类目内序号定位
     const target = STYLE_GUIDE_ENTRIES.find((e) => e.id === 'outline-search-hit')!
     const categorySize = STYLE_GUIDE_ENTRIES.filter((e) => e.category === target.category).length
@@ -166,7 +179,7 @@ describe('样式参考分页（#145 小类分栏与分页）', () => {
   })
 
   it('全局搜索 entries 覆盖全部条目（设置页搜索可定位）', () => {
-    const section = new StyleReferenceSection({ postMessage: () => undefined })
+    const section = new StyleReferenceSection({ postMessage: () => undefined }, FIXTURE_DATA)
     expect(section.entries.length).toBe(STYLE_GUIDE_ENTRIES.length + 1)
   })
 })
@@ -209,7 +222,7 @@ describe('总分页签与 callout（#155 小改）', () => {
 
   it('focusEntry 路由页签：条目定位落详细查询并跳页，overview 落总表', () => {
     const parent2 = document.createElement('div')
-    const section2 = new StyleReferenceSection({ postMessage: () => undefined })
+    const section2 = new StyleReferenceSection({ postMessage: () => undefined }, FIXTURE_DATA)
     section2.mount(parent2, 'outline-search-hit')
     const tabOf = (root: HTMLElement, id: string) =>
       root.querySelector<HTMLButtonElement>(`.vsidian-style-ref-tab[data-tab="${id}"]`)!
@@ -218,7 +231,7 @@ describe('总分页签与 callout（#155 小改）', () => {
     expect(parent2.querySelector('[data-entry="outline-search-hit"]')).not.toBeNull()
 
     const parent3 = document.createElement('div')
-    const section3 = new StyleReferenceSection({ postMessage: () => undefined })
+    const section3 = new StyleReferenceSection({ postMessage: () => undefined }, FIXTURE_DATA)
     section3.mount(parent3, 'overview')
     expect(tabOf(parent3, 'overview').getAttribute('aria-selected')).toBe('true')
     expect(parent3.querySelector('.vsidian-style-ref-overview')!.hasAttribute('hidden')).toBe(false)
@@ -229,5 +242,170 @@ describe('总分页签与 callout（#155 小改）', () => {
     const bridge = parent.querySelector('.vsidian-style-ref-bridge')!
     expect(bridge.classList.contains('vsidian-settings-callout')).toBe(true)
     expect(bridge.textContent).toBe(zhCn['styleRef.bridgeNote'])
+  })
+})
+
+describe('按需数据拉取与加载状态', () => {
+  it('无初始数据时先渲染加载态并发出 styleRef.get，数据到达后就地重绘并完成延迟 focusEntry 定位', () => {
+    const sent: unknown[] = []
+    let loadedCallbacks = 0
+    const section = new StyleReferenceSection(
+      { postMessage: (m) => sent.push(m) },
+      undefined,
+      () => { loadedCallbacks += 1 },
+    )
+    const parent = document.createElement('div')
+    section.mount(parent, 'outline-search-hit')
+    expect(sent).toEqual([{ kind: 'styleRef.get', includeEn: false }])
+    expect(parent.textContent).toContain(zhCn['styleRef.loading'])
+    expect(section.entries.length).toBe(1)
+
+    section.handleHostMessage({ kind: 'styleRef.data', data: { ...FIXTURE_DATA, enOverrides: {}, hasEnOverrides: false } })
+    expect(loadedCallbacks).toBe(1)
+    expect(section.entries.length).toBe(STYLE_GUIDE_ENTRIES.length + 1)
+    const card = parent.querySelector('[data-entry="outline-search-hit"]')
+    expect(card).not.toBeNull()
+    expect(card!.classList.contains('vsidian-settings-item-located')).toBe(true)
+  })
+
+  it('宿主返回 null 时展示失败提示与重试按钮，点击重试再次请求 styleRef.get', () => {
+    const sent: unknown[] = []
+    const section = new StyleReferenceSection({ postMessage: (m) => sent.push(m) })
+    const parent = document.createElement('div')
+    section.mount(parent)
+    expect(sent).toHaveLength(1)
+    section.handleHostMessage({ kind: 'styleRef.data', data: null })
+    expect(parent.textContent).toContain(zhCn['styleRef.loadFailed'])
+    const retry = parent.querySelector<HTMLButtonElement>('.vsidian-style-ref-overview button')!
+    expect(retry.textContent).toBe(zhCn['styleRef.retry'])
+    retry.click()
+    expect(sent).toHaveLength(2)
+  })
+
+  it('中文缓存后切英文且英文资产持续失败：不自动无限重读，保留中文数据并展示手动重试，重试成功后切为英文', () => {
+    const sent: unknown[] = []
+    const section = new StyleReferenceSection({ postMessage: (m) => sent.push(m) })
+    const parent = document.createElement('div')
+    section.mount(parent, 'container-live')
+    expect(sent).toEqual([{ kind: 'styleRef.get', includeEn: false }])
+
+    // 1. 中文成功加载（hasEnOverrides=false）
+    section.handleHostMessage({ kind: 'styleRef.data', data: { ...FIXTURE_DATA, enOverrides: {}, hasEnOverrides: false } })
+    expect(parent.querySelector('[data-entry="container-live"]')?.textContent).toContain('实时预览）视图容器')
+
+    // 2. 切到英文并重新挂载（壳层 applyLocale 重建路径）：自动补拉一次英文覆盖
+    installLocale('en', en)
+    try {
+      section.mount(parent, 'container-live')
+      expect(sent).toEqual([
+        { kind: 'styleRef.get', includeEn: false },
+        { kind: 'styleRef.get', includeEn: true },
+      ])
+
+      // 3. 英文资产持久读失败：宿主回 null 后不得触发额外自动重读，保留中文缓存并展示失败提示与手动重试按钮
+      section.handleHostMessage({ kind: 'styleRef.data', data: null })
+      expect(sent).toHaveLength(2)
+      // 再次模拟意外迟到 null 也不触发自动重读
+      section.handleHostMessage({ kind: 'styleRef.data', data: null })
+      expect(sent).toHaveLength(2)
+      const detailBanner = parent.querySelector('.vsidian-style-ref-detail .vsidian-style-ref-load-error')!
+      expect(detailBanner).not.toBeNull()
+      expect(detailBanner.textContent).toContain(en['styleRef.loadFailed'])
+      expect(parent.querySelector('[data-entry="container-live"]')?.textContent).toContain('实时预览）视图容器')
+
+      // 4. 点击手动重试 → 发出一次新请求；宿主成功回传英文覆盖后切为英文且移除失败横幅
+      const retry = detailBanner.querySelector<HTMLButtonElement>('button')!
+      expect(retry.textContent).toBe(en['styleRef.retry'])
+      retry.click()
+      expect(sent).toHaveLength(3)
+      expect(sent[2]).toEqual({ kind: 'styleRef.get', includeEn: true })
+
+      section.handleHostMessage({ kind: 'styleRef.data', data: FIXTURE_DATA })
+      expect(parent.querySelector('.vsidian-style-ref-load-error')).toBeNull()
+      expect(parent.querySelector('[data-entry="container-live"]')?.textContent).toContain(
+        STYLE_GUIDE_EN_OVERRIDES['container-live']!.purpose!,
+      )
+    } finally {
+      installLocale('zh-cn', zhCn)
+    }
+  })
+
+  it('首次英文打开仅英文资产失败后切中文：不命中英文失败锁，无需手动重试即自动请求并渲染中文；再切英文仍阻断自动重读', () => {
+    const sent: unknown[] = []
+    const section = new StyleReferenceSection({ postMessage: (m) => sent.push(m) })
+    const parent = document.createElement('div')
+
+    installLocale('en', en)
+    try {
+      // 1. 首次在英文 UI 下打开，发出 includeEn: true
+      section.mount(parent, 'container-live')
+      expect(sent).toEqual([{ kind: 'styleRef.get', includeEn: true }])
+
+      // 2. 英文 JSON 损坏导致宿主返回 null：展示失败提示与重试按钮，且不自动无限重读
+      section.handleHostMessage({ kind: 'styleRef.data', data: null })
+      expect(sent).toHaveLength(1)
+      expect(parent.textContent).toContain(en['styleRef.loadFailed'])
+
+      // 3. 切到中文并重新挂载：不得被英文失败锁阻断，直接自动发 includeEn: false
+      installLocale('zh-cn', zhCn)
+      section.mount(parent, 'container-live')
+      expect(sent).toEqual([
+        { kind: 'styleRef.get', includeEn: true },
+        { kind: 'styleRef.get', includeEn: false },
+      ])
+      expect(parent.textContent).toContain(zhCn['styleRef.loading'])
+
+      // 4. 宿主返回健康中文基础数据：无需点击重试，直接呈现中文条目
+      section.handleHostMessage({ kind: 'styleRef.data', data: { ...FIXTURE_DATA, enOverrides: {}, hasEnOverrides: false } })
+      expect(parent.querySelector('[data-entry="container-live"]')?.textContent).toContain('实时预览）视图容器')
+      expect(parent.querySelector('.vsidian-style-ref-load-error')).toBeNull()
+
+      // 5. 再切回英文：沿用英文失败锁不自动重读，保留中文并显示手动重试；点重试成功后切英文
+      installLocale('en', en)
+      section.mount(parent, 'container-live')
+      expect(sent).toHaveLength(2)
+      const detailBanner = parent.querySelector('.vsidian-style-ref-detail .vsidian-style-ref-load-error')!
+      expect(detailBanner).not.toBeNull()
+      detailBanner.querySelector<HTMLButtonElement>('button')!.click()
+      expect(sent).toHaveLength(3)
+      expect(sent[2]).toEqual({ kind: 'styleRef.get', includeEn: true })
+
+      section.handleHostMessage({ kind: 'styleRef.data', data: FIXTURE_DATA })
+      expect(parent.querySelector('.vsidian-style-ref-load-error')).toBeNull()
+      expect(parent.querySelector('[data-entry="container-live"]')?.textContent).toContain(
+        STYLE_GUIDE_EN_OVERRIDES['container-live']!.purpose!,
+      )
+    } finally {
+      installLocale('zh-cn', zhCn)
+    }
+  })
+
+  it('首次英文请求在途期间切回中文：英文失败响应返回后自动补发中文请求并恢复呈现', () => {
+    const sent: unknown[] = []
+    const section = new StyleReferenceSection({ postMessage: (m) => sent.push(m) })
+    const parent = document.createElement('div')
+
+    installLocale('en', en)
+    try {
+      section.mount(parent, 'container-live')
+      expect(sent).toEqual([{ kind: 'styleRef.get', includeEn: true }])
+
+      // 响应到达前切回中文
+      installLocale('zh-cn', zhCn)
+      section.mount(parent, 'container-live')
+      expect(sent).toHaveLength(1)
+
+      // 英文请求失败返回 null：只记录英文失败，随即自动补发中文请求
+      section.handleHostMessage({ kind: 'styleRef.data', data: null })
+      expect(sent).toEqual([
+        { kind: 'styleRef.get', includeEn: true },
+        { kind: 'styleRef.get', includeEn: false },
+      ])
+
+      section.handleHostMessage({ kind: 'styleRef.data', data: { ...FIXTURE_DATA, enOverrides: {}, hasEnOverrides: false } })
+      expect(parent.querySelector('[data-entry="container-live"]')?.textContent).toContain('实时预览）视图容器')
+    } finally {
+      installLocale('zh-cn', zhCn)
+    }
   })
 })

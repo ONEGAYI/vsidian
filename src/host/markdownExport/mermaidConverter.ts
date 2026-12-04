@@ -186,6 +186,7 @@ export function openMermaidExportWorker(extensionUri: vscode.Uri): MermaidExport
       webview.html = '<!DOCTYPE html><html><head><meta charset="utf-8">' +
         '<meta http-equiv="Content-Security-Policy" content="' + escapeHtml(csp) + '">' +
         '</head><body><p role="status">' + escapeHtml(t('host.markdownExport.mermaidRendering')) + '</p>' +
+        `<script nonce="${nonce}" src="${asset('katex.min.js')}"></script>` +
         `<script type="module" nonce="${nonce}" src="${asset('mermaid.js')}"></script>` +
         `<script type="module" nonce="${nonce}" src="${asset('mermaidExportWorker.js')}"></script></body></html>`
     },

@@ -10,7 +10,10 @@
 //   media/style-reference/style-reference.json
 //     契约 JSON（#145，AI 可读材料，随 VSIX 分发）：结构化全量清单
 //     （meta 自描述 + 类目定义表 + 条目全字段 + Obsidian 变量别名表）；
-//     设置页「导出 JSON」与命令面板导出的即此文件字节
+//     设置页「样式参考」按需读取中文基准与「导出 JSON」均复用此文件字节
+//   media/style-reference/style-reference-en.json
+//     设置页「样式参考」英文覆盖按需数据（压缩 JSON，仅英文 UI 按需读取，
+//     避免 650 KB 数据模块静态打进 settings.js）
 //
 //   node scripts/genStyleGuide.mjs          # 生成并写盘（幂等）
 //   node scripts/genStyleGuide.mjs --check  # 不写盘：产物与磁盘不一致即退出 1
@@ -284,6 +287,13 @@ export function buildStyleReferenceJson(data) {
   return `${JSON.stringify(doc, null, 2)}\n`
 }
 
+/** 生成设置页按需读取的英文覆盖 JSON（压缩单行，仅英文 UI 请求时由宿主读取，
+ *  与 styleGuideData.ts 的 STYLE_GUIDE_EN_OVERRIDES 同源同内容） */
+export function buildStyleReferenceEnJson(data) {
+  const { enOverrides = {} } = data
+  return `${JSON.stringify(enOverrides)}\n`
+}
+
 /** 编译并加载清单（TS → ESM 内存产物，data URL import；genNls.mjs 同模式） */
 async function loadContract(root) {
   const result = await esbuild.build({
@@ -330,6 +340,7 @@ async function main() {
     ['media/style-reference/style-reference.html', buildStyleGuideHtml(data)],
     ['src/webview/styleGuideData.ts', buildStyleGuideDataModule(data)],
     ['media/style-reference/style-reference.json', buildStyleReferenceJson(data)],
+    ['media/style-reference/style-reference-en.json', buildStyleReferenceEnJson(data)],
   ]
 
   const changed = []

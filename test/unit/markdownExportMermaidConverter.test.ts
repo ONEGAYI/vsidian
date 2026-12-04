@@ -285,6 +285,9 @@ it('uses one fresh nonce per Worker HTML, shared by CSP and both module scripts'
     ])
     const nonce = scripts[0][1]
     expect(scripts[1][1]).toBe(nonce)
+    expect(webview.html).toContain(
+      `<script nonce="${nonce}" src="${cspSource}/extension/out/webview/katex.min.js"></script>`,
+    )
     const html = webview.html.replace(/&#(?:39|x27);|&apos;/g, "'")
     expect(html).toContain(`default-src 'none'; script-src 'nonce-${nonce}' ${cspSource}; style-src 'unsafe-inline'; img-src data:;`)
     return nonce

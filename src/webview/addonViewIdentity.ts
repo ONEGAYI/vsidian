@@ -15,6 +15,7 @@
 // 是身份字符串，不是文档坐标）；实例销毁即随 state 消亡。hover 只读
 // 视图无 CM6 实例，不经本 field（views 面按 ID 直接寻址，无需反查）。
 import { StateEffect, StateField } from '@codemirror/state'
+import type { AddonViewIdentityFacet } from '../shared/addonEditApi'
 
 /** 写入实例身份（注册方：syncController 主正文 'main' / embedCard
  *  `embed:<hostId>`——与 addonViews 句柄同 ID 源） */
@@ -33,3 +34,11 @@ export const addonInstanceIdField = StateField.define<string | null>({
     return value
   },
 })
+
+/** #426 视图身份反查面工厂（仅编辑器入口装配——避免设置页经 addonPageLoader
+ *  拉入 @codemirror/state）：闭包实现无 this 依赖，解构裸传安全 */
+export function createAddonViewIdentityFacet(): AddonViewIdentityFacet {
+  return {
+    instanceIdOf: (view) => view.state.field(addonInstanceIdField, false) ?? null,
+  }
+}

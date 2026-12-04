@@ -127,8 +127,10 @@ export function createBrowserExportSession(
             resBase: `${server.baseUrl}/res`,
           },
           options: input.options,
-          scriptSrc: `${server.baseUrl}/pdfExportPage.js`,
-          styleHref: `${server.baseUrl}/pdfExportPage.css`,
+          katexSrc: `${server.baseUrl}/katex.min.js`,
+          scriptSrc: `${server.baseUrl}/pdfExportPage.esm.js`,
+          baseStyleHref: `${server.baseUrl}/main.css`,
+          styleHref: `${server.baseUrl}/pdfExportPage.esm.css`,
         })
         deps.onPageAssembled?.(pageHtml)
         server.setExportPage(pageHtml)

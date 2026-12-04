@@ -2097,6 +2097,18 @@ describe('样式参考导出消息协议（#145）', () => {
     expect(isWebviewToHost({ kind: 'styleRef.exports' })).toBe(false)
     expect(isHostToWebview({ kind: 'styleRef.export' })).toBe(false)
   })
+
+  it('接受合法 styleRef.get 与 styleRef.data（按需数据通道）并拒绝非法形态', () => {
+    expect(isWebviewToHost({ kind: 'styleRef.get' })).toBe(true)
+    expect(isWebviewToHost({ kind: 'styleRef.get', includeEn: true })).toBe(true)
+    expect(isWebviewToHost({ kind: 'styleRef.get', includeEn: 'yes' })).toBe(false)
+    expect(isHostToWebview({ kind: 'styleRef.data', data: null })).toBe(true)
+    expect(isHostToWebview({
+      kind: 'styleRef.data',
+      data: { version: '1.15.0', variableAliases: [], categories: [], entries: [], enOverrides: {}, hasEnOverrides: false },
+    })).toBe(true)
+    expect(isHostToWebview({ kind: 'styleRef.data', data: { version: 1 } })).toBe(false)
+  })
 })
 describe('CSS 片段消息协议（#128）', () => {
   it('接受合法 snippets.get / chooseDirectory / refresh / openDirectory（无载荷开关类）', () => {

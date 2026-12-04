@@ -47,9 +47,13 @@ function cssVarBlockOf(vars: Record<string, string>): string {
 export interface PdfExportPageAssemblyInput {
   payload: PdfExportPagePayload
   options: PdfExportOptions
-  /** 产物脚本地址（同源绝对路径，如 /<token>/pdfExportPage.js） */
+  /** 共享 KaTeX 运行时地址（同源绝对路径，如 /<token>/katex.min.js，先于导出页模块加载） */
+  katexSrc?: string
+  /** 产物脚本地址（同源绝对路径，如 /<token>/pdfExportPage.js，ESM 模块） */
   scriptSrc: string
-  /** 产物样式地址（同源绝对路径） */
+  /** 基础阅读与公式样式表地址（同源 main.css；先于导出增量样式加载，与编辑器共用产物） */
+  baseStyleHref?: string
+  /** 导出增量样式地址（同源绝对路径，如 /<token>/pdfExportPage.css） */
   styleHref: string
 }
 
@@ -121,7 +125,7 @@ export function buildPdfExportPageHtml(input: PdfExportPageAssemblyInput): strin
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <title>${escapeHtmlText(mainDocNameOf(payload))}</title>
-<link href="${input.styleHref}" rel="stylesheet">
+${input.baseStyleHref !== undefined ? `<link href="${input.baseStyleHref}" rel="stylesheet">\n` : ''}<link href="${input.styleHref}" rel="stylesheet">
 <style>
 :root {
 ${varsBlock}
@@ -137,7 +141,7 @@ ${snippetCss !== '' ? `<style>\n${snippetCss}\n</style>` : ''}
 <div id="app" style="${readingFont}"></div>
 ${buildLocaleIslandHtml(payload.locale, LOCALE_MESSAGES[payload.locale])}
 <script nonce="${nonce}">window.__vsidianPdfExportInput = ${payloadJson};</script>
-<script nonce="${nonce}" src="${input.scriptSrc}"></script>
+${input.katexSrc !== undefined ? `<script nonce="${nonce}" src="${input.katexSrc}"></script>\n` : ''}<script type="module" nonce="${nonce}" src="${input.scriptSrc}"></script>
 </body>
 </html>
 `

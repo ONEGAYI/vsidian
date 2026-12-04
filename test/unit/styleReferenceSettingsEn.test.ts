@@ -10,13 +10,29 @@ import { installLocale } from '../../src/shared/i18n'
 import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 import { STYLE_CONTRACT_EN_OVERRIDES } from '../../src/shared/styleContractEn'
-import { STYLE_GUIDE_ENTRIES } from '../../src/webview/styleGuideData'
+import {
+  STYLE_GUIDE_CATEGORIES,
+  STYLE_GUIDE_EN_OVERRIDES,
+  STYLE_GUIDE_ENTRIES,
+  STYLE_GUIDE_VARIABLE_ALIASES,
+  STYLE_GUIDE_VERSION,
+} from '../../src/webview/styleGuideData'
+import type { StyleReferenceDataPayload } from '../../src/shared/protocol'
 import { StyleReferenceSection } from '../../src/webview/styleReferenceSettings'
 import { CJK_RE } from './i18nScan'
 
+const FIXTURE_DATA: StyleReferenceDataPayload = {
+  version: STYLE_GUIDE_VERSION,
+  variableAliases: STYLE_GUIDE_VARIABLE_ALIASES,
+  categories: STYLE_GUIDE_CATEGORIES,
+  entries: STYLE_GUIDE_ENTRIES,
+  enOverrides: STYLE_GUIDE_EN_OVERRIDES,
+  hasEnOverrides: true,
+}
+
 function mountDetail(focusEntry?: string): HTMLElement {
   const parent = document.createElement('div')
-  const section = new StyleReferenceSection({ postMessage: () => undefined })
+  const section = new StyleReferenceSection({ postMessage: () => undefined }, FIXTURE_DATA)
   section.mount(parent, focusEntry)
   return parent
 }

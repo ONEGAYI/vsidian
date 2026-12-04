@@ -68,6 +68,8 @@ function makeEntries() {
     { size: 466_610, name: 'extension/out/onig.wasm' },
     { size: 829024, name: 'extension/out/webview/main.js' },
     { size: 41308, name: 'extension/out/webview/main.css' },
+    { size: 272484, name: 'extension/out/webview/katex.min.js' },
+    { size: 1756000, name: 'extension/out/webview/chunks/chunk-ABCD1234.js' },
     { size: 5683, name: 'extension/out/webview/settings.js' },
     { size: 902, name: 'extension/out/webview/settings.css' },
     // #60 Mermaid 独立产物（minify 后实测 2,727,077 B 的代表值；低于 3MB
@@ -79,17 +81,16 @@ function makeEntries() {
     // worker 约 1.23MB；均低于 3MB 单文件警告线）
     { size: 491520, name: 'extension/out/webview/pdfMain.js' },
     { size: 1287168, name: 'extension/out/webview/pdfWorker.js' },
-    // #621/#622 PDF 导出模态与导出页产物（实测代表值：pdfexport.js 246KB、
-    // pdfexport.css 16KB、pdfexportpage.js 2.85MB、pdfexportpage.css 174KB；
-    // 均在 3MB 单文件警告线内）
+    // #621/#622 PDF 导出模态与导出页产物（拆包后 pdfexportpage.esm.js 仅保留导出壳、
+    // pdfexportpage.esm.css 仅保留导出增量样式，公共阅读与语法高亮在 chunks/ 共享）
     { size: 245805, name: 'extension/out/webview/pdfexport.js' },
     { size: 16333, name: 'extension/out/webview/pdfexport.css' },
-    { size: 2986768, name: 'extension/out/webview/pdfexportpage.js' },
-    { size: 173638, name: 'extension/out/webview/pdfexportpage.css' },
+    { size: 9200, name: 'extension/out/webview/pdfexportpage.esm.js' },
+    { size: 1200, name: 'extension/out/webview/pdfexportpage.esm.css' },
     { size: 3898, name: 'extension/media/css-contract-probe.css' },
-    // #145 契约 JSON（机器可读清单，实测代表值）。同目录的独立 HTML 自
-    // 2026-09 起不随包（无运行时加载方，仅仓库生成供契约校验）。
+    // #145 契约 JSON 与英文覆盖按需数据（设置页按需读取 + 导出 JSON 同源）
     { size: 113123, name: 'extension/media/style-reference/style-reference.json' },
+    { size: 204800, name: 'extension/media/style-reference/style-reference-en.json' },
     { size: 35761, name: 'extension/media/vsidian-icon-256.png' },
     ...katexFontEntries(),
     ...quickActionIconEntries(),
@@ -269,14 +270,12 @@ test('VSIX 检查：完整合法集合通过且零警告（#60 后单文件警�
   assert.deepEqual(result.warnings, [])
 })
 
-test('包体预算：v1.4.0 实测 15,799 KB 落两线之间，总量两线 16.5/17.0 MiB、单文件红线 4 MiB', () => {
+test('包体预算：瘦身后实测 14,051 KB 在警告线以下，总量两线 15.0/15.5 MiB、单文件红线 4 MiB', () => {
   const entries = makeEntries()
-  // v1.4.0 发布轮实测基线：解压总量 15,799 KB（417 文件，2026-10-23
-  // 实测，日志 out/test/release-check-1.4.0.log）；2026-10-23 用户裁决
-  // 总量两线各上调 1 MiB——警告线 16.5 MiB、失败线 17.0 MiB（前值
-  // 15.5/16.0 为 2026-10-22 PDF 导出批次裁决所设），实测 15.43 MiB
-  // 落两线之间；单文件 3/4 MiB 与图标线不动。
-  const targetBytes = 15799 * 1024
+  // v1.15.0 后包体瘦身批次实测基线：解压总量 14,051 KB ≈ 13.72 MiB（425 文件，
+  // 2026-12-04 实测）；用户裁决将总量两线回调至警告 15.0 MiB / 失败 15.5 MiB
+  // （前值 16.5/17.0 MiB 为 v1.4.0 发布轮裁决所设）；单文件 3/4 MiB 与图标线不动。
+  const targetBytes = 14051 * 1024
   let remaining = targetBytes - entries.reduce((total, entry) => total + entry.size, 0)
   for (let i = 0; remaining > 0; i++) {
     const size = Math.min(remaining, 2 * 1024 * 1024)
@@ -285,10 +284,9 @@ test('包体预算：v1.4.0 实测 15,799 KB 落两线之间，总量两线 16.5
   }
   const result = inspectVsixEntries(entries)
   assert.equal(result.ok, true)
-  // 15.43 MiB 在警告线 16.5 MiB 以下——本用例只钉「未失败」与阈值
-  // 常量；警告线行为由下方双阈值用例单独覆盖
-  assert.equal(SIZE_LIMITS.totalWarnBytes, 16.5 * 1024 * 1024)
-  assert.equal(SIZE_LIMITS.totalMaxBytes, 17.0 * 1024 * 1024)
+  assert.deepEqual(result.warnings, [])
+  assert.equal(SIZE_LIMITS.totalWarnBytes, 15.0 * 1024 * 1024)
+  assert.equal(SIZE_LIMITS.totalMaxBytes, 15.5 * 1024 * 1024)
   assert.equal(SIZE_LIMITS.fileMaxBytes, 4 * 1024 * 1024)
 })
 
@@ -474,6 +472,17 @@ test('VSIX 检查：缺少 mermaid.js 报错（#60 图表渲染器懒加载产�
   const result = inspectVsixEntries(missing, { iconPath: 'media/vsidian-icon-256.png' })
   assert.equal(result.ok, false)
   assert.ok(result.errors.some((e) => e.includes('out/webview/mermaid.js')))
+})
+
+test('VSIX 检查：缺少共享 KaTeX、共享 webview chunks 或样式参考英文覆盖均报错', () => {
+  const missingKatex = makeEntries().filter((e) => e.name !== 'extension/out/webview/katex.min.js')
+  assert.ok(inspectVsixEntries(missingKatex).errors.some((e) => e.includes('out/webview/katex.min.js')))
+
+  const missingChunks = makeEntries().filter((e) => !e.name.startsWith('extension/out/webview/chunks/'))
+  assert.ok(inspectVsixEntries(missingChunks).errors.some((e) => e.includes('out/webview/chunks/*.js')))
+
+  const missingEnRef = makeEntries().filter((e) => e.name !== 'extension/media/style-reference/style-reference-en.json')
+  assert.ok(inspectVsixEntries(missingEnRef).errors.some((e) => e.includes('media/style-reference/style-reference-en.json')))
 })
 
 test('VSIX 检查：缺少 Mermaid 导出 Worker 报错', () => {
