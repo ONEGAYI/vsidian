@@ -2,7 +2,7 @@
 // fixture 工作区由 runTest.mjs 在临时目录动态生成（避免 git 换行转换干扰
 // 字节级断言），路径经环境变量 WORKSPACE_DIR 传入。
 import * as vscode from 'vscode'
-import { liveEmbedReady, mixedEmbedReady, readingEmbedCard, readingEmbedHeightReady } from './embedReadiness'
+import { liveEmbedReady, mixedEmbedReady, readingEmbedCard, readingEmbedHeightReady, readingEmbedMatrixReady } from './embedReadiness'
 import { probe278Cases } from './probe278'
 import { probe375Cases } from './probe375'
 import { wikilinkBlockCases } from './wikilinkBlock'
@@ -11031,12 +11031,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
         return (cur as string | null | undefined) ?? undefined
       }
 
-      // 轮询稳定形态：片段经 <link> 异步装载（enable 后首采可能仍是内部值）、
-      // 装饰随视口/编辑增量重建——重试至基线期望全命中；**连续多轮**差异 ≥3
-      // 条才提前报错（首轮即抛会把「装载中」误判为「持续差异」），零星波动继续等
-      let legacyDiffStreak = 0
+      // enable 只确认宿主状态，不能证明 webview 的异步 <link> 已应用。轮询
+      // 次数也不是加载信号：使用原有预算等同一帧全命中，超时保留末次差异。
       const assertLegacyView = async (view: 'live' | 'reading'): Promise<void> => {
-        legacyDiffStreak = 0
+        let lastDiffs: string[] = []
         await poll(view + ' 旧片段探针全命中（基线期望）', async () => {
           const v = (await vscode.commands.executeCommand(CMD.viewState, wsUri('style-contract.md').toString(), 0)) as ViewState | undefined
           if (v?.viewMode !== view) return undefined
@@ -11049,11 +11047,12 @@ export const cases: Array<[string, () => Promise<void>]> = [
             const actual = probeValue(v.cssProbe, field)
             if (actual !== c.expected) diffs.push(`${c.id}（${field}）：${String(actual)} ≠ ${c.expected}`)
           }
-          if (diffs.length === 0) return true
-          legacyDiffStreak += 1
-          if (legacyDiffStreak >= 4) throw new Error('旧片段持续差异（连续 4 轮采样）：' + diffs.join('；'))
-          return undefined
-        }, 20000)
+          lastDiffs = diffs
+          return diffs.length === 0 ? true : undefined
+        }, 20000).catch((error: unknown) => {
+          if (lastDiffs.length === 0) throw error
+          throw new Error(`${(error as Error).message}；末次样式差异：${lastDiffs.join('；')}`, { cause: error })
+        })
       }
 
       // live：Obsidian 原名选择器（别名桥）+ vsidian 名 + 变量桥全部命中
@@ -14718,22 +14717,15 @@ export const cases: Array<[string, () => Promise<void>]> = [
     // 全文卡 content、根内相对路径与 fm 默认折叠；章节卡 heading；缺失卡 error。
     // #247 起混排位（`混排嵌入 ![[嵌入目标]] 保留源文。`）同挂一张卡——
     // Reading 探针的根卡数从 3 变 4（独占全文/章节/缺失 + 混排全文）
-    const rootInners = new Set(['嵌入目标', '嵌入目标#章节一', '嵌入缺失目标'])
-    // 分态就绪全部并入等待：错误回包（not-found 走索引/磁盘确认）与成功
-    // 回包不保证同批到达——CI 慢机器上乱序时快照断言会在 loading 态上失败
-    // （run 37263652154 shard 2/4 实证，本地同片复跑绿）；语义断言（scope/
-    // 文案/fm/blocks）保留在等待后的快照上
-    const shown = await waitViewState('嵌入样例.md', (v) => {
-      const cards = (v.readingEmbed ?? []).filter((card) =>
-        card.host === 'reading' && rootInners.has(card.inner))
-      const heading = cards.find((c) => c.inner === '嵌入目标#章节一')
-      const missing = cards.find((c) => c.inner === '嵌入缺失目标')
-      return cards.length === 4 &&
-        cards.filter((c) => c.inner === '嵌入目标' && c.state === 'content' && c.scope === 'full').length === 2 &&
-        heading?.state === 'content' && missing?.state === 'error'
-    })
-    const cards = shown.readingEmbed!.filter((card) =>
-      card.host === 'reading' && rootInners.has(card.inner))
+    const targets = { full: '嵌入目标', heading: '嵌入目标#章节一', missing: '嵌入缺失目标' }
+    const rootInners = new Set(Object.values(targets))
+    const rootCards = (v: ViewState) => (v.readingEmbed ?? []).filter((card) =>
+      card.rootHost === 'reading' && !card.parentInstanceId && rootInners.has(card.inner))
+    // 成功/错误回包不同步；全文回包也可能早于首屏挂载。等同一快照同时
+    // 满足分态和两处实际挂载，再检查这一帧的语义、属性和零写回。
+    const shown = await waitViewState('嵌入样例.md', (v) =>
+      v.viewMode === 'reading' && readingEmbedMatrixReady(rootCards(v), targets))
+    const cards = rootCards(shown)
     const fullCards = cards.filter((c) => c.inner === '嵌入目标')
     assert(fullCards.length === 2, `#247 起混排位同挂全文卡（实际 ${fullCards.length}）`)
     for (const c of fullCards) {

@@ -906,25 +906,56 @@ describe('C-2 端到端：未确认期间连续输入经宿主重定位后与本
     expect(doc.content).toBe('正文nihao!')
   })
 
-  it('IME 拼音多次替换且 ack 可在任一轮返回：本地与宿主一致', async () => {
-    const { doc, controller, settle } = setupPair('正文')
+  it.each([1, 2, 3, 4, 5])('IME 拼音多次替换，第 %i 个候选收到迟到 ack 后仍与宿主一致', async (ackAt) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const { doc, controller, session, sessionId, toWebview } = setupPair('正文')
     const view = controller.getView()!
     let previous = ''
-    for (let round = 0; round < 20; round++) {
-      view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart'))
-      for (const candidate of ['n', 'ni', 'nih', 'niha', 'nihao']) {
-        view.dispatch({
-          changes: { from: 2, to: 2 + previous.length, insert: candidate },
-          userEvent: 'input.type.compose',
-        })
-        previous = candidate
-        if ((round + candidate.length) % 3 === 0) await settle()
-      }
-      view.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
-      await settle()
+    const typeCandidate = (candidate: string) => {
+      view.dispatch({
+        changes: { from: 2, to: 2 + previous.length, insert: candidate },
+        userEvent: 'input.type.compose',
+      })
+      previous = candidate
     }
-    expect(view.state.doc.toString()).toBe('正文nihao')
-    expect(doc.content).toBe('正文nihao')
+    const finishComposition = async () => {
+      view.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
+      // 先放行定稿微任务，再推进定稿计时器和宿主写入队列，不等待实际唤醒。
+      await Promise.resolve()
+      vi.advanceTimersByTime(1)
+      await session.whenEditsSettled()
+    }
+    const deliverReplies = () => {
+      for (const message of toWebview.splice(0)) controller.handleHostMessage(message)
+    }
+    try {
+      view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart'))
+      typeCandidate('n')
+      typeCandidate('ni')
+      await finishComposition()
+      expect(doc.content).toBe('正文ni')
+      expect(toWebview.some((message) => message.kind === 'edit.ack' && message.ok)).toBe(true)
+
+      view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart'))
+      const candidates = ['n', 'ni', 'nih', 'niha', 'nihao']
+      for (const [index, candidate] of candidates.entries()) {
+        typeCandidate(candidate)
+        if (index + 1 === ackAt) {
+          deliverReplies()
+          await session.whenEditsSettled()
+          expect(doc.content).toBe('正文ni')
+          expect(view.state.doc.toString()).toBe('正文' + candidate)
+        }
+      }
+      await finishComposition()
+      deliverReplies()
+      expect(view.state.doc.toString()).toBe('正文nihao')
+      expect(doc.content).toBe('正文nihao')
+      expect(session.getConflictState(sessionId)?.suspended).toBe(false)
+    } finally {
+      controller.dispose()
+      vi.useRealTimers()
+    }
   })
 
   it('IME 先删除选中文本再留下拼音：不得把自己的删除判为冲突', async () => {

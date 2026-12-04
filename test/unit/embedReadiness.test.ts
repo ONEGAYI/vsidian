@@ -2,7 +2,18 @@
 import { expect, it, vi } from 'vitest'
 import { EmbedCardManager } from '../../src/webview/embedCard'
 import { isWebviewToHost, type WebviewToHost } from '../../src/shared/protocol'
-import { liveEmbedReady, mixedEmbedReady, readingEmbedCard, readingEmbedHeightReady } from '../integration/suite/embedReadiness'
+import { liveEmbedReady, mixedEmbedReady, readingEmbedCard, readingEmbedHeightReady, readingEmbedMatrixReady } from '../integration/suite/embedReadiness'
+
+it('#222：两张全文卡都收到回包，但任一首屏未挂载时不能提前断言', () => {
+  const targets = { full: '目标', heading: '目标#标题', missing: '缺失' }
+  const full = { inner: targets.full, state: 'content', scope: 'full', blocks: 3 }
+  const remainder = [
+    { inner: targets.heading, state: 'content', scope: 'heading', blocks: 2 },
+    { inner: targets.missing, state: 'error', scope: '', blocks: 0 },
+  ]
+  expect(readingEmbedMatrixReady([full, { ...full, blocks: 0 }, ...remainder], targets)).toBe(false)
+  expect(readingEmbedMatrixReady([full, full, ...remainder], targets)).toBe(true)
+})
 
 it('#222：已装载卡片仍为480时，持久层600不能提前完成webview限高等待', () => {
   const reading = document.createElement('div')

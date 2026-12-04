@@ -1457,6 +1457,10 @@ export class LiveEditorInstance {
     this.wikilinkSuggest?.handleInvalidate()
   }
 
+  testConfirmWikilinkFile(message: Extract<HostToWebview, { kind: 'wikilink.test.confirmFile' }>): void {
+    this.wikilinkSuggest?.testConfirmFile(message)
+  }
+
   /** 候选会话是否在场（#381 T06：嵌入 Esc 链的豁免判定——候选先关一次，
    *  下一次 Esc 才走引用关闭链路；未装配联想的实例恒 false） */
   hasActiveWikilinkSuggest(): boolean {
@@ -2329,7 +2333,8 @@ export class LiveEditorInstance {
   private sendDeferredLocal(): void {
     // 队首段净抵消时余段继续出站：连续多段恒净抵消以循环处理（原递归
     // 深度 = 段数，行为等价；每轮迭代重新评估出站守卫）
-    while (this.deferredSegments.length > 0 && !this.suspended && !this.blankComposition &&
+    // 上一笔的迟到 ACK 也会走这里；本轮候选必须留到 compositionend。
+    while (this.deferredSegments.length > 0 && !this.suspended && !this.composing && !this.blankComposition &&
         this.inFlight.size === 0 && !this.hasBufferedSync()) {
       const segment = this.deferredSegments[0]!
       const head = segment.changes

@@ -1492,6 +1492,9 @@ describe('isHostToWebview', () => {
     expect(isHostToWebview({ ...message, key: 'Enter' })).toBe(true)
     expect(isHostToWebview({ ...message, key: '#' })).toBe(true)
     expect(isHostToWebview({ ...message, key: '^' })).toBe(false)
+    expect(isHostToWebview({ ...message, embedInner: '目录/目标.md' })).toBe(true)
+    expect(isHostToWebview({ ...message, embedInner: '' })).toBe(false)
+    expect(isHostToWebview({ ...message, embedInner: 1 })).toBe(false)
   })
 
   it('table.test.history 只接受 undo/redo 操作（#148 测试钩子）', () => {

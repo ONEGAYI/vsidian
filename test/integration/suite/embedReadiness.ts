@@ -17,6 +17,18 @@ export function readingEmbedCard<T extends { inner: string; host?: string; rootH
   return cards?.find((card) => card.rootHost === 'reading' && card.inner === inner)
 }
 
+/** #222：目标回包成功不代表虚拟阅读首屏已挂载。两张全文卡都要有正文块。 */
+export function readingEmbedMatrixReady(
+  cards: readonly { inner: string; state: string; scope: string; blocks: number }[],
+  targets: { full: string; heading: string; missing: string },
+): boolean {
+  return cards.length === 4 &&
+    cards.filter((card) => card.inner === targets.full && card.state === 'content' &&
+      card.scope === 'full' && card.blocks > 0).length === 2 &&
+    cards.some((card) => card.inner === targets.heading && card.state === 'content') &&
+    cards.some((card) => card.inner === targets.missing && card.state === 'error')
+}
+
 /** #246：混排递归链装载后才采样后续断言；调用方保持在场父卡动态数量。 */
 export function mixedEmbedReady(view: {
   viewMode?: string
