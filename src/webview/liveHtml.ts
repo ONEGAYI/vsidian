@@ -508,7 +508,7 @@ export function keepNativeHtmlSelection(view: EditorView, transactions: readonly
   const tr = transactions[0]!
   const next = tr.selection
   if (!next || next.ranges.length !== 1 || !next.main.empty ||
-      tr.docChanged || tr.effects.length || tr.scrollIntoView) return false
+      tr.docChanged || tr.effects.length) return false
   const event = tr.annotation(Transaction.userEvent)
   if (event !== 'select' && event !== 'select.pointer') return false
   const selection = (view.root as Document).getSelection?.()
@@ -519,6 +519,10 @@ export function keepNativeHtmlSelection(view: EditorView, transactions: readonly
   if (host === null || htmlGuardHostOfNode(view, focusNode) !== host ||
       view.posAtDOM(anchorNode, anchorOffset) !== next.main.head ||
       view.posAtDOM(focusNode, focusOffset) !== next.main.head) return false
+
+  // 近期按键也会让 DOM 回读带 scrollIntoView，不能凭它区分动作来源。只有
+  // 仍在执行的编辑器键位命令拥有这笔选区（如从文首表格按 Ctrl+Home）。
+  if (view.plugin(liveHtmlInputGuard)?.editorKeydown?.currentTarget === view.contentDOM) return false
 
   // 给 CM6 一笔空更新收下本次 DOM 观测；只丢弃事务会触发 CM6 回写正文选区。
   // 空更新本身也可能回写选区，只在原端点仍在本视图内时恢复原生方向与范围。
@@ -544,6 +548,8 @@ export function keepNativeHtmlSelection(view: EditorView, transactions: readonly
  * 会派发，这里不介入）。
  */
 const liveHtmlInputGuard = ViewPlugin.fromClass(class {
+  editorKeydown?: KeyboardEvent
+
   constructor(readonly view: EditorView) {
     view.dom.addEventListener('mousedown', this.onMousedown, true)
     view.dom.addEventListener('keydown', this.onKeydown, true)
@@ -577,6 +583,14 @@ const liveHtmlInputGuard = ViewPlugin.fromClass(class {
     this.view.dom.removeEventListener('keydown', this.onKeydown, true)
     this.view.dom.removeEventListener('paste', this.onPaste, true)
   }
+}, {
+  eventObservers: {
+    keydown(event) {
+      // CM6 自己的 DOM 回读已结束，接下来才是键盘处理器。事件离开内容区监听器后
+      // currentTarget 不再是 contentDOM，后续帧不会继承命令的豁免。
+      this.editorKeydown = event
+    },
+  },
 })
 
 /**

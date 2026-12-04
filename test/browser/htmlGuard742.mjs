@@ -161,8 +161,8 @@ try {
   }
 
   // ---- 0：编辑器刚获焦或已经稳定，测量都可能先于 selectionchange ----
-  const focusDoc = ['开篇。', '', '<table><tr><td><span id="focus-cell">合并格渲染文字</span></td></tr></table>',
-    '', '尾段。'].join('\n')
+  const focusTable = '<table><tr><td><span id="focus-cell">合并格渲染文字</span></td></tr></table>'
+  const focusDoc = ['开篇。', '', focusTable, '', '尾段。'].join('\n')
   await seedClipboard('抢先测量前的剪贴板哨兵')
   await page.evaluate((text) => window.initGuardDoc(text), focusDoc)
   const focusCell = page.locator('.vsidian-live-html #focus-cell')
@@ -184,11 +184,11 @@ try {
     await page.evaluate(() => window.holdGuardRaf(false))
   }
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)))
-  const withEarlyMeasure = async (gesture) => {
-    await page.evaluate(() => {
+  const withEarlyMeasure = async (gesture, holdKeyboardAge = false) => {
+    await page.evaluate((hold) => {
       window.holdGuardRaf(true)
-      window.measureGuardBeforeSelectionChange()
-    })
+      window.measureGuardBeforeSelectionChange(hold)
+    }, holdKeyboardAge)
     try {
       await gesture()
     } finally {
@@ -198,6 +198,13 @@ try {
   await withEarlyMeasure(() => page.mouse.click(focusBox.x + focusBox.width / 2, focusBox.y + focusBox.height / 2))
   assert.deepEqual(range(await sel()), [2, 2], '已完成首轮测量：后续测量也不能把点击映射为源码选区')
   assert.equal(await hostPainted(focusCell), true, '已获焦点击后原生表格仍绘制')
+  await withEarlyMeasure(async () => {
+    await page.evaluate(() => window.setGuardCursor(2))
+    await page.keyboard.press('Shift')
+    await page.mouse.click(focusBox.x + focusBox.width / 2, focusBox.y + focusBox.height / 2)
+  }, true)
+  assert.deepEqual(range(await sel()), [2, 2], '松开 Shift 后普通点击：有滚动标记的测量事务也不能移动光标')
+  assert.equal(await hostPainted(focusCell), true, '松开 Shift 后普通点击仍绘制表格')
   await page.keyboard.type('Q')
   assert.equal((await sel()).doc, focusDoc, '后续测量不能让点击后的键入落到旧光标')
   await withEarlyMeasure(() => dragAcross(focusCell))
@@ -207,8 +214,25 @@ try {
   const earlyMeasureCopy = await readClipboardByPaste()
   assert.equal(earlyMeasureCopy.text, '合并格渲染文字', '稳态拖选后可原生复制纯文本')
   assert.match(earlyMeasureCopy.html, /合并格渲染文字/, '稳态拖选后可原生复制 HTML')
+
+  // 真正的 Ctrl+Home 命令也会派发带滚动标记的折叠选区，位置同样是块首。
+  const leadingTableDoc = [focusTable, '', '尾段。'].join('\n')
+  await page.evaluate((text) => {
+    window.initGuardDoc(text)
+    window.setGuardCursor(text.length)
+  }, leadingTableDoc)
+  await focusCell.waitFor({ state: 'visible', timeout: 5000 })
+  const leadingBox = await focusCell.boundingBox()
+  assert.ok(leadingBox, '文首表格可点击')
+  await withEarlyMeasure(() => page.mouse.click(leadingBox.x + leadingBox.width / 2, leadingBox.y + leadingBox.height / 2))
+  assert.deepEqual(range(await sel()), [leadingTableDoc.length, leadingTableDoc.length], '前置：点击未改正文光标')
+  assert.equal(await page.evaluate(() => window.domSelectionAnchor()?.[0]), '合并格渲染文字',
+    '前置：原生 DOM 选区仍在文首表格内，与命令落点会映射到同一位置')
+  await page.keyboard.press('Control+Home')
+  assert.deepEqual(range(await sel()), [0, 0], '显式键盘命令应进入文首源码，即使原生选区也映射到块首')
+  assert.equal(await focusCell.count(), 0, '真正的 Ctrl+Home 让文首表格显形')
   passed++
-  console.log('[HTML 守卫][PASS] 0 测量先于通知时，刚获焦和稳态点击均不显形，稳态拖选仍可复制双格式')
+  console.log('[HTML 守卫][PASS] 0 刚获焦、稳态及松开 Shift 后点击不显形，原生双格式复制与 Ctrl+Home 入源均保留')
 
   // ---- A：编辑器未聚焦时，渲染区上的首次按下只交还焦点 ----
   await initDoc()

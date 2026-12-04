@@ -4,6 +4,8 @@
 // 与右键菜单同源；菜单的剪切/粘贴与键位同一口径）、键入守卫、未聚焦首次按下、
 // 原生控件与帧内交互、链接激活通道、
 // 编辑按钮与行内片段不变、HTML 块内与配对容器内的嵌入卡自持交互。
+import { defaultKeymap } from '@codemirror/commands'
+import { keymap } from '@codemirror/view'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
 import type { WebviewToHost } from '../../src/shared/protocol'
 import { bootLocaleFromDocument } from '../../src/webview/localeBoot'
@@ -29,7 +31,7 @@ const bridge: VsCodeBridge = {
   setState() {},
 }
 const controller = new WebviewSyncController(bridge)
-controller.mount(document.getElementById('app')!)
+controller.mount(document.getElementById('app')!, [keymap.of(defaultKeymap)])
 
 /** 回归用：挂起页面主世界的 requestAnimationFrame 回调（CodeMirror 的度量靠它调度）。
  *  用来钉死「菜单打开到点击之间没有渲染帧」这类次序——渲染帧的度量会清掉 CodeMirror
@@ -104,9 +106,16 @@ Object.assign(window, {
     view.focus()
   },
   /** 复现真实竞态：mouseup 时让 CM6 先测量，再让浏览器发选区通知。 */
-  measureGuardBeforeSelectionChange() {
+  measureGuardBeforeSelectionChange(holdKeyboardAge = false) {
     const view = controller.getView()!
     const pending = new AbortController()
+    // 固定 CM6 判定“近期键盘输入”用的时钟；真实键鼠事件和 rAF 的先后照常推进。
+    const now = Date.now
+    if (holdKeyboardAge) {
+      const keyTime = now()
+      Date.now = () => keyTime
+      pending.signal.addEventListener('abort', () => { Date.now = now }, { once: true })
+    }
     document.addEventListener('selectionchange', (event) => event.stopImmediatePropagation(), {
       capture: true, signal: pending.signal,
     })
