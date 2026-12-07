@@ -15,6 +15,15 @@ Unreleased 段**——发布脚本与契约检查器提取/解析时均跳过 Un
 
 ## Unreleased - 开发中
 
+## 1.15.2 - 2026-12-07
+
+Vsidian 1.15.2 修复多光标中文弯引号补全，并恢复附加组件在引文末尾的处理优先级。附加组件公开 API 仍为 1.8.0。
+
+### 修复
+
+- 在正文放置多个空光标时，直接键入或通过中文输入法送出右弯引号（`”`、`’`），符合条件的位置会各自补全引号对，并支持一次撤销；未参与输入法定稿的位置保留原文（[#751](https://github.com/ONEGAYI/vsidian/pull/751)）。
+- 在非空引文末尾紧贴闭引号时，直接键入同类引号会优先交给附加组件处理；没有附加组件接管时，光标仍会越过现有闭引号，不重复插入（[#751](https://github.com/ONEGAYI/vsidian/pull/751)）。
+
 ## 1.15.1 - 2026-12-07
 
 Vsidian 1.15.1 将中文引号键兼容、引号选中包裹以及括号/引号配对越过与退格删除内置到核心编辑器，缩减扩展安装包体积，并修复启动样式加载与样式参考切换异常。附加组件公开 API 本版无变更（仍为 1.8.0）。
@@ -1371,4 +1380,5 @@ Vsidian 1.0.0：附加组件系统首版落地——声明附加组件身份的�
 1.14.0: https://github.com/ONEGAYI/vsidian/compare/v1.13.0...v1.14.0
 1.15.0: https://github.com/ONEGAYI/vsidian/compare/v1.14.0...v1.15.0
 1.15.1: https://github.com/ONEGAYI/vsidian/compare/v1.15.0...v1.15.1
+1.15.2: https://github.com/ONEGAYI/vsidian/compare/v1.15.1...v1.15.2
 -->
