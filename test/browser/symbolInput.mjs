@@ -1237,6 +1237,35 @@ try {
     const after = await awaitSingleOutbound(page, before)
     assert.equal(after, before + 1, '多光标补对应合并单笔 edit.request')
   })
+  await scenario('多光标跨段 IME 定稿中文右引号 ” 各补成一对并单笔出站', { doc: '甲\n\n乙', cursor: 1 }, async (page) => {
+    await page.evaluate(() => window.setCursors([1, 4]))
+    const before = (await editRequestsOf(page)).length
+    await cdpSession.send('Input.imeSetComposition', { text: '”', selectionStart: 1, selectionEnd: 1 })
+    await cdpSession.send('Input.insertText', { text: '”' })
+    await checkRanges(page, '甲“”\n\n乙“”', [
+      { from: 2, to: 2 },
+      { from: 7, to: 7 },
+    ], '跨段双光标 IME 定稿各补一对')
+    const after = await awaitSingleOutbound(page, before)
+    assert.equal(after, before + 1, '跨段双光标 IME 补对应单笔出站')
+  })
+  for (const [label, preCandidate] of [['同候选', '”'], ['换候选', 'a']]) {
+    await scenario(`同文本节点双光标 IME ${label}定稿 ” 不改写未参与定稿的旧引号`, { doc: '甲   ”  ', cursor: 2 }, async (page) => {
+      await page.evaluate(() => window.setCursors([2, 5]))
+      const before = (await editRequestsOf(page)).length
+      await cdpSession.send('Input.imeSetComposition', { text: preCandidate, selectionStart: 1, selectionEnd: 1 })
+      await cdpSession.send('Input.insertText', { text: '”' })
+      await check(page, '甲 ”  ”  ', 3, `同节点 ${label}定稿保留旧引号`)
+      const after = await awaitSingleOutbound(page, before)
+      assert.equal(after, before + 1, '应仅有一笔出站写回')
+      const last = (await editRequestsOf(page)).at(-1)
+      assert.deepEqual(
+        last.changes,
+        [{ offset: 2, length: 0, text: '”' }],
+        `未参与定稿的 offset 4 旧引号不得被替换写回：${JSON.stringify(last.changes)}`,
+      )
+    })
+  }
   await scenario('非空引文直接键入 ” 先驱动行为链、无接管时越过且零写回', { doc: '“甲”', cursor: 2 }, async (page) => {
     await page.evaluate(() => {
       window.skipAddonInputs = []

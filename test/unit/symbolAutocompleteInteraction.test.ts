@@ -485,6 +485,45 @@ describe('中文弯引号交替键入兼容（右引号开新对与引文越过�
     expect(ime.view.state.selection.ranges.map((r) => r.head)).toEqual([2, 7])
   })
 
+  it('多光标 IME 仅主光标收到定稿时，未参与定稿的副光标绝不改写左侧既有旧引号', async () => {
+    // 复现 vsidianPR751-001：初始 "甲   ”  " 光标 [2, 5]（主光标 2），同 DOM 文本节点仅主光标收到 ”
+    const sameNode = setup('甲   ”  ')
+    sameNode.view.dispatch({
+      selection: EditorSelection.create([EditorSelection.cursor(2), EditorSelection.cursor(5)], 0),
+    })
+    sameNode.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'start', text: '' })
+    sameNode.view.dispatch({
+      changes: { from: 2, insert: '”' },
+      selection: EditorSelection.create([EditorSelection.cursor(3), EditorSelection.cursor(6)], 0),
+      userEvent: 'input.type.compose',
+    })
+    sameNode.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'end', text: '”' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(sameNode.view.state.doc.toString()).toBe('甲 ”  ”  ')
+    const reqs = editRequests(sameNode.sent)
+    expect(reqs).toHaveLength(1)
+    expect(reqs[0]!.changes).toEqual([{ offset: 2, length: 0, text: '”' }])
+
+    // 副光标贴旧 ”（位置 5）、主光标在行尾（位置 7）仅主光标定稿：只补行尾新对，不碰旧引号
+    const tailOnly = setup('甲   ”  ')
+    tailOnly.view.dispatch({
+      selection: EditorSelection.create([EditorSelection.cursor(5), EditorSelection.cursor(7)], 1),
+    })
+    tailOnly.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'start', text: '' })
+    tailOnly.view.dispatch({
+      changes: { from: 7, insert: '”' },
+      selection: EditorSelection.create([EditorSelection.cursor(5), EditorSelection.cursor(8)], 1),
+      userEvent: 'input.type.compose',
+    })
+    tailOnly.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'end', text: '”' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(tailOnly.view.state.doc.toString()).toBe('甲   ”  “”')
+    expect(tailOnly.view.state.selection.ranges.map((r) => r.head)).toEqual([5, 8])
+    const tailReqs = editRequests(tailOnly.sent)
+    expect(tailReqs).toHaveLength(1)
+    expect(tailReqs[0]!.changes).toEqual([{ offset: 7, length: 0, text: '“”' }])
+  })
+
   it('65K 单行正文末尾键入右引号不因预算双扣而误放弃', async () => {
     const longLine = '正'.repeat(65_000)
     const { view } = setup(longLine)

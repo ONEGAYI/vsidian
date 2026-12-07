@@ -55,7 +55,7 @@
 // 符号补全先于表格的空白行规范化与格区替换看到事务（无选区单字符
 // 场景与它们互斥，先判先退），Backspace 链先于表格的删除命令（自动
 // 空对是更具体的编辑器状态）。
-import { EditorSelection, EditorState, StateEffect, StateField, Transaction } from '@codemirror/state'
+import { ChangeSet, EditorSelection, EditorState, StateEffect, StateField, Transaction } from '@codemirror/state'
 import { EditorView, keymap, type Command } from '@codemirror/view'
 import {
   CJK_QUOTE_REVERSE_SCAN_LIMIT,
@@ -141,6 +141,35 @@ const symbolComposing = StateField.define<boolean>({
       if (effect.is(setSymbolComposing)) value = effect.value
     }
     return value
+  },
+})
+
+interface CompositionNetTrack {
+  readonly netChanges: ChangeSet
+  readonly invalidated: boolean
+}
+
+/** 本轮 IME 组合净变更追踪（compositionstart 归零、期间仅累积本地组合输入、
+ *  宏任务复位清空）：用于多光标定稿时精确证明哪些位置实际收到了单字符纯插入，
+ *  防止同一 DOM 文本节点内未参与定稿的副光标把紧邻旧字符误判为本次输入。 */
+const compositionNetTrack = StateField.define<CompositionNetTrack | null>({
+  create: () => null,
+  update(value, tr) {
+    let next = value
+    for (const effect of tr.effects) {
+      if (effect.is(setSymbolComposing)) {
+        next = effect.value
+          ? { netChanges: ChangeSet.empty(tr.newDoc.length), invalidated: false }
+          : null
+      }
+    }
+    if (next === null || !tr.docChanged) {
+      return next
+    }
+    if (next.invalidated || tr.annotation(externalSync) || tr.annotation(builtinEditOrigin)) {
+      return { netChanges: next.netChanges, invalidated: true }
+    }
+    return { netChanges: next.netChanges.compose(tr.changes), invalidated: false }
   },
 })
 
@@ -675,7 +704,9 @@ function countPrePositionsBefore(prePositions: readonly number[], logicalPos: nu
   return count
 }
 
-/** 多光标 IME 提交的中文弯引号兜底处理 */
+/** 多光标 IME 提交的中文弯引号兜底处理：
+ *  以本轮真实 composition 净变更证明哪些光标实际收到了单字符纯插入 data，
+ *  未收到定稿的副光标强制 keep、不改写旧正文；无法证明时保守整笔放弃。 */
 function attemptMultiCursorCompositionQuote(
   view: EditorView,
   data: string,
@@ -683,22 +714,54 @@ function attemptMultiCursorCompositionQuote(
   startSnapshot: CompositionStartSymbolSnapshot | undefined,
 ): void {
   const state = view.state
-  const selection = state.selection
-  const heads = selection.ranges.map((r) => r.head)
-  for (let i = 0; i < heads.length; i++) {
-    const head = heads[i]!
-    if (head < 1 || state.sliceDoc(head - 1, head) !== data) {
-      return
-    }
-    if (i > 0 && head <= heads[i - 1]!) {
-      return
-    }
-  }
-  const prePositions = heads.map((h, i) => h - (i + 1))
-  const origDocLength = state.doc.length - heads.length
-  if (origDocLength < 0) {
+  const track = state.field(compositionNetTrack, false)
+  if (!track || track.invalidated || track.netChanges.empty) {
     return
   }
+  const committed: { fromA: number; fromB: number }[] = []
+  let validPureInsertions = true
+  track.netChanges.iterChanges((fromA, toA, fromB, _toB, inserted) => {
+    if (!validPureInsertions) {
+      return
+    }
+    if (fromA !== toA || inserted.toString() !== data) {
+      validPureInsertions = false
+      return
+    }
+    committed.push({ fromA, fromB })
+  })
+  if (!validPureInsertions || committed.length === 0) {
+    return
+  }
+
+  const selection = state.selection
+  const heads = selection.ranges.map((r) => r.head)
+  for (let i = 1; i < heads.length; i++) {
+    if (heads[i]! <= heads[i - 1]!) {
+      return
+    }
+  }
+  const committedByEnd = new Map<number, { fromA: number; fromB: number }>()
+  for (const item of committed) {
+    const endPos = item.fromB + data.length
+    if (endPos > state.doc.length || state.sliceDoc(item.fromB, endPos) !== data) {
+      return
+    }
+    committedByEnd.set(endPos, item)
+  }
+  // 本轮每一条实际插入都必须对应当前某个空光标落点；否则说明选区已偏移，保守放弃
+  let matchedCount = 0
+  for (const head of heads) {
+    if (committedByEnd.has(head)) {
+      matchedCount++
+    }
+  }
+  if (matchedCount !== committed.length) {
+    return
+  }
+
+  const prePositions = committed.map((item) => item.fromA)
+  const origDocLength = track.netChanges.length
   const sharedProse = createSharedProseChecker(
     state,
     (logicalPos) => logicalPos + countPrePositionsBefore(prePositions, logicalPos, true),
@@ -707,19 +770,34 @@ function attemptMultiCursorCompositionQuote(
     const actualIdx = logicalIdx + countPrePositionsBefore(prePositions, logicalIdx, false)
     return state.sliceDoc(actualIdx, actualIdx + 1)
   }
-  const snapCursors = startSnapshot && startSnapshot.cursors.length === prePositions.length
-    ? startSnapshot.cursors
-    : undefined
+  const snapByStartPos = new Map<number, boolean | null>()
+  if (startSnapshot) {
+    for (const c of startSnapshot.cursors) {
+      snapByStartPos.set(c.startPos, c.startProse)
+    }
+  }
 
   const entries: TypedAutocloseEntry[] = []
   let hasActiveAction = false
-  for (let i = 0; i < heads.length; i++) {
-    const head = heads[i]!
-    const insertPos = head - 1
-    const prePos = prePositions[i]!
+  for (const head of heads) {
+    const item = committedByEnd.get(head)
+    if (!item) {
+      // 该光标未收到本轮定稿：保持原位与原文不动，绝不触碰左侧既有字符
+      entries.push({
+        posAfterRaw: head,
+        inserted: '',
+        open: entry.open,
+        close: entry.close,
+        action: 'keep',
+      })
+      continue
+    }
+    const insertPos = item.fromB
+    const prePos = item.fromA
     const rightMatchesClose = state.sliceDoc(head, head + entry.close.length) === entry.close
-    const snap = snapCursors?.[i]
-    const startNonProse = snap !== undefined && snap.startPos === prePos && snap.startProse !== true
+    const hasSnap = snapByStartPos.has(prePos)
+    const snapProse = hasSnap ? snapByStartPos.get(prePos)! : true
+    const startNonProse = hasSnap && snapProse !== true
     const cjkAction = planCjkQuoteKey({
       docLength: origDocLength,
       pos: prePos,
@@ -727,7 +805,7 @@ function attemptMultiCursorCompositionQuote(
       charAt: charAtOrig,
       isProseAt: (logicalPos) =>
         logicalPos === prePos && startNonProse
-          ? snap.startProse
+          ? snapProse
           : sharedProse(logicalPos, logicalPos === prePos),
     })
     let action: TypedAutocloseAction = 'keep'
@@ -1022,9 +1100,8 @@ const symbolCompositionTracker = EditorView.domEventHandlers({
     } else {
       compositionStartSnapshots.delete(view)
     }
-    if (!view.state.field(symbolComposing, false)) {
-      view.dispatch({ effects: setSymbolComposing.of(true) })
-    }
+    // 每轮组合起点均派发 setSymbolComposing(true)，确保连续组合下 compositionNetTrack 归零
+    view.dispatch({ effects: setSymbolComposing.of(true) })
   },
   compositionend: (event, view) => {
     if (!view.state.field(symbolComposing, false)) {
@@ -1051,6 +1128,7 @@ const symbolCompositionTracker = EditorView.domEventHandlers({
  * 主簿记 listener 之后）。 */
 export const symbolAutocomplete = [
   symbolComposing,
+  compositionNetTrack,
   autoclosePairs,
   symbolCompositionTracker,
   autocloseInputFilter,
