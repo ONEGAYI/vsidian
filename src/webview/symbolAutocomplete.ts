@@ -1107,8 +1107,11 @@ const symbolCompositionTracker = EditorView.domEventHandlers({
     } else {
       compositionStartSnapshots.delete(view)
     }
-    // 每轮组合起点均派发 setSymbolComposing(true)，确保连续组合下 compositionNetTrack 归零
-    view.dispatch({ effects: setSymbolComposing.of(true) })
+    // 常规正文下每轮组合起点均派发 setSymbolComposing(true)，确保连续组合下 compositionNetTrack 归零；
+    // 表格矩形格区活跃且 symbolComposing 已置位时不重复派发，避免触发 tableCellInput.update 的 removeAllRanges 打断组合态
+    if (!view.state.field(symbolComposing, false) || !view.state.field(tableRegionField, false)) {
+      view.dispatch({ effects: setSymbolComposing.of(true) })
+    }
   },
   compositionend: (event, view) => {
     if (!view.state.field(symbolComposing, false)) {

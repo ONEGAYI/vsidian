@@ -729,6 +729,22 @@ describe('上下文抑制与共存', () => {
     expect(view.state.doc.toString()).toBe('| （ | B |\n| --- | --- |\n|  | y |')
   })
 
+  it('表格格区活跃且组合态已置位时，重复 compositionstart 不派发冗余事务', () => {
+    const table = '| A | B |\n| --- | --- |\n| x | y |'
+    const { view } = setup(table)
+    selectTableRegion(view, { tableFrom: 0, rowFrom: 0, rowTo: 1, columnFrom: 0, columnTo: 1 })
+    let dispatches = 0
+    const orig = view.dispatch.bind(view)
+    view.dispatch = ((...args: Parameters<typeof view.dispatch>) => {
+      dispatches++
+      return orig(...args)
+    }) as typeof view.dispatch
+    view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    expect(dispatches).toBe(1)
+    view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    expect(dispatches).toBe(1)
+  })
+
   it('有普通文本选区时不补全：选区走 #124 包裹路径（两侧包裹，非空对插入）', async () => {
     const { view } = setup('word')
     view.dispatch({ selection: { anchor: 0, head: 4 } })
