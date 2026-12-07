@@ -5,6 +5,7 @@
 // 模拟浏览器 input 事件回流），浏览器层用真实键盘/IME 验证同一链路。
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
+import { EditorSelection } from '@codemirror/state'
 import { keymap } from '@codemirror/view'
 import { defaultKeymap } from '@codemirror/commands'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
@@ -418,6 +419,70 @@ describe('中文弯引号交替键入兼容（右引号开新对与引文越过�
     yielded.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'end', text: '”' })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(yielded.view.state.doc.toString()).toBe('「甲””')
+  })
+
+  it('多光标中文右引号键兼容：两段末尾同时直接输入或 IME 提交 ” 均各补成一对且单笔出站', async () => {
+    const typed = setup('甲\n\n乙')
+    typed.view.dispatch({
+      selection: EditorSelection.create([EditorSelection.cursor(1), EditorSelection.cursor(4)], 0),
+    })
+    typed.view.dispatch({
+      changes: [
+        { from: 1, insert: '”' },
+        { from: 4, insert: '”' },
+      ],
+      selection: EditorSelection.create([EditorSelection.cursor(2), EditorSelection.cursor(6)], 0),
+      userEvent: 'input.type',
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(typed.view.state.doc.toString()).toBe('甲“”\n\n乙“”')
+    expect(typed.view.state.selection.ranges.map((r) => r.head)).toEqual([2, 7])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const reqs = editRequests(typed.sent)
+    expect(reqs).toHaveLength(1)
+    expect(reqs[0]!.changes).toEqual([
+      { offset: 1, length: 0, text: '“”' },
+      { offset: 4, length: 0, text: '“”' },
+    ])
+
+    // 多光标混合场景：首光标紧贴未闭合引文闭引号越过，次光标在段尾开新对
+    const mixed = setup('“甲”\n\n乙')
+    mixed.view.dispatch({
+      selection: EditorSelection.create([EditorSelection.cursor(2), EditorSelection.cursor(6)], 1),
+    })
+    mixed.view.dispatch({
+      changes: [
+        { from: 2, insert: '”' },
+        { from: 6, insert: '”' },
+      ],
+      selection: EditorSelection.create([EditorSelection.cursor(3), EditorSelection.cursor(8)], 1),
+      userEvent: 'input.type',
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(mixed.view.state.doc.toString()).toBe('“甲”\n\n乙“”')
+    expect(mixed.view.state.selection.ranges.map((r) => r.head)).toEqual([3, 7])
+    expect(mixed.view.state.selection.mainIndex).toBe(1)
+
+    // 多光标 IME 定稿路径
+    const ime = setup('甲\n\n乙')
+    ime.view.dispatch({
+      selection: EditorSelection.create([EditorSelection.cursor(1), EditorSelection.cursor(4)], 0),
+    })
+    ime.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'start', text: '' })
+    ime.view.dispatch({
+      changes: [
+        { from: 1, insert: '”' },
+        { from: 4, insert: '”' },
+      ],
+      selection: EditorSelection.create([EditorSelection.cursor(2), EditorSelection.cursor(6)], 0),
+      userEvent: 'input.type.compose',
+    })
+    ime.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'end', text: '”' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(ime.view.state.doc.toString()).toBe('甲“”\n\n乙“”')
+    expect(ime.view.state.selection.ranges.map((r) => r.head)).toEqual([2, 7])
   })
 
   it('65K 单行正文末尾键入右引号不因预算双扣而误放弃', async () => {

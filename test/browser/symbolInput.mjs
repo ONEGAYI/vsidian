@@ -1226,6 +1226,29 @@ try {
     await page.keyboard.insertText('”')
     await check(page, '“甲段”乙文', 3, '右引号正向包裹')
   })
+  await scenario('多光标两段末尾输入中文右引号 ” 各补成一对', { doc: '甲\n\n乙', cursor: 1 }, async (page) => {
+    await page.evaluate(() => window.setCursors([1, 4]))
+    const before = (await editRequestsOf(page)).length
+    await page.keyboard.insertText('”')
+    await checkRanges(page, '甲“”\n\n乙“”', [
+      { from: 2, to: 2 },
+      { from: 7, to: 7 },
+    ], '两段末尾各补成一对')
+    const after = await awaitSingleOutbound(page, before)
+    assert.equal(after, before + 1, '多光标补对应合并单笔 edit.request')
+  })
+  await scenario('非空引文直接键入 ” 先驱动行为链、无接管时越过且零写回', { doc: '“甲”', cursor: 2 }, async (page) => {
+    await page.evaluate(() => {
+      window.skipAddonInputs = []
+      window.attachAddonBehaviorDrive(({ inputText }) => window.skipAddonInputs.push(inputText))
+    })
+    const before = (await editRequestsOf(page)).length
+    await page.keyboard.insertText('”')
+    await check(page, '“甲”', 3, '越过闭引号')
+    await page.waitForTimeout(40)
+    assert.deepEqual(await page.evaluate(() => window.skipAddonInputs), ['”'], '直接键入跳过应驱动行为链一次')
+    assert.equal((await editRequestsOf(page)).length, before, '无接管跳过应零宿主写回')
+  })
 
   // ---- 设置开关即时生效 ----
   await scenario('设置关闭后不补全、重开后恢复', { doc: '', cursor: 0 }, async (page) => {
