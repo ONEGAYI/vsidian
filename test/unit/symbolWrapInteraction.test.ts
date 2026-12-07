@@ -429,6 +429,26 @@ describe('IME 定稿提交单个起始符号：选区包裹重建（修复）', 
     expect(ranges(view)).toEqual([{ from: 1, to: 3 }])
   })
 
+  it('键入与 IME 提交闭弯引号 ”/’ 同样正向包裹并保持原文选中', async () => {
+    const typed = setup('甲段乙文')
+    select(typed.view, 0, 2)
+    await typeOverSelection(typed.view, '”')
+    expect(typed.view.state.doc.toString()).toBe('“甲段”乙文')
+    expect(ranges(typed.view)).toEqual([{ from: 1, to: 3 }])
+
+    const imeDouble = setup('甲段乙文')
+    select(imeDouble.view, 0, 2)
+    await composeCommit(imeDouble.controller, imeDouble.view, '”')
+    expect(imeDouble.view.state.doc.toString()).toBe('“甲段”乙文')
+    expect(ranges(imeDouble.view)).toEqual([{ from: 1, to: 3 }])
+
+    const imeSingle = setup('甲段乙文')
+    select(imeSingle.view, 0, 2)
+    await composeCommit(imeSingle.controller, imeSingle.view, '’')
+    expect(imeSingle.view.state.doc.toString()).toBe('‘甲段’乙文')
+    expect(ranges(imeSingle.view)).toEqual([{ from: 1, to: 3 }])
+  })
+
   it('英文半角经 IME 提交同样包裹（按提交文本判定，不按输入法语言）', async () => {
     const { controller, view } = setup('甲段乙文')
     select(view, 0, 2)

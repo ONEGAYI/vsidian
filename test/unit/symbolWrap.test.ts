@@ -34,10 +34,14 @@ describe('注册表包裹能力登记（#124）', () => {
     expect(findSelectionWrapEntry('[')?.close).toBe(']')
   })
 
-  it('键入 close 字符不触发包裹（只认起始符号）', () => {
+  it('键入闭括号不触发包裹，中文弯引号闭符 ”/’ 触发正向包裹', () => {
     expect(findSelectionWrapEntry(')')).toBeNull()
     expect(findSelectionWrapEntry(']')).toBeNull()
-    expect(findSelectionWrapEntry('”')).toBeNull()
+    expect(findSelectionWrapEntry('}')).toBeNull()
+    expect(findSelectionWrapEntry('）')).toBeNull()
+    expect(findSelectionWrapEntry('】')).toBeNull()
+    expect(findSelectionWrapEntry('”')).toBe(byOpen('“'))
+    expect(findSelectionWrapEntry('’')).toBe(byOpen('‘'))
   })
 
   it('英文尖括号不在包裹集合', () => {

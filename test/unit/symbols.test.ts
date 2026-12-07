@@ -4,9 +4,12 @@
 // 「每项显式登记」的承诺：未登记的符号（英文尖括号）默认不自动补全。
 import { describe, expect, it } from 'vitest'
 import {
+  CJK_QUOTE_REVERSE_SCAN_LIMIT,
   SYMBOL_AUTOCLOSE_REGISTRY,
   TAB_ESCAPE_TREE_NODE_NAMES,
   findAutocloseEntry,
+  isBracketOrQuotePair,
+  planCjkQuoteKey,
   shouldAutoclose,
   type AutocloseContext,
   type SymbolPairEntry,
@@ -195,6 +198,82 @@ describe('英文单引号的撇号防误触（#123）', () => {
 
   it('英文双引号不做撇号抑制（词尾键入照常配对）', () => {
     expect(shouldAutoclose(byOpen('"'), ctx({ charBefore: 't' }))).toBe(true)
+  })
+})
+
+describe('括号引号分类与中文弯引号兼容纯判定（planCjkQuoteKey）', () => {
+  const planFor = (
+    doc: string,
+    pos: number,
+    ch: string,
+    isProseAt: (i: number) => boolean | null = () => true,
+  ) => planCjkQuoteKey({
+    docLength: doc.length,
+    pos,
+    ch,
+    charAt: (i) => doc[i] ?? '',
+    isProseAt,
+  })
+
+  it('isBracketOrQuotePair 覆盖全部 12 项括号/引号，排除 6 项 Markdown 触发符', () => {
+    const bp = SYMBOL_AUTOCLOSE_REGISTRY.filter(isBracketOrQuotePair)
+    expect(bp).toHaveLength(12)
+    expect(bp.every((e) => e.kind === 'bracket' || e.kind === 'quote')).toBe(true)
+    for (const mark of ['*', '_', '~', '`', '=', '$']) {
+      expect(isBracketOrQuotePair(byOpen(mark))).toBe(false)
+    }
+  })
+
+  it.each([
+    ['', 0, '”'],
+    ['“甲”', 3, '”'],
+    ['“甲”\n', 4, '”'],
+    ['他说：', 3, '”'],
+    ['“甲” \t', 3, '”'],
+    ['末尾”\n', 4, '”'],
+    ['‘未闭合\n“甲”\n', 8, '”'],
+    ['上一段\n\n  ', 7, '’'],
+  ])('无未闭合开引号的新起点（%j pos=%i ch=%s）→ open-pair', (doc, pos, ch) => {
+    expect(planFor(doc, pos, ch)).toBe('open-pair')
+  })
+
+  it.each([
+    ['“甲”', 2, '”'],
+    ['“甲”', 2, '“'],
+    ['‘甲’', 2, '’'],
+    ['‘甲’', 2, '‘'],
+    ['“甲\n乙”', 4, '”'],
+    ['“”', 1, '”'],
+    ['“”', 1, '“'],
+  ])('未闭合引文紧贴闭引号（%j pos=%i ch=%s）→ skip', (doc, pos, ch) => {
+    expect(planFor(doc, pos, ch)).toBe('skip')
+  })
+
+  it.each([
+    ['“未闭合', 4, '”'],
+    ['“甲\n\n', 4, '”'],
+    ['“甲”后文', 3, '”'],
+    ['“甲”　', 3, '”'], // 全角空格
+    ['”', 0, '”'], // 右侧是孤立闭引号，不越过
+    ['\\', 1, '”'], // 反斜杠转义
+    ['“甲”', 3, '“'], // 左引号走常规补全路径，不走 open-pair
+  ])('保留原输入（%j pos=%i ch=%s）→ none', (doc, pos, ch) => {
+    expect(planFor(doc, pos, ch)).toBe('none')
+  })
+
+  it('非正文位置（代码/公式/表格/frontmatter）不触发；前文非正文内的开引号被跳过', () => {
+    expect(planFor('“甲”', 3, '”', () => false)).toBe('none')
+    // 前文 index 0 的 “ 在代码内，index 3 在正文 → 跳过代码内 “，允许开新对
+    expect(planFor('“正文', 3, '”', (i) => i !== 0)).toBe('open-pair')
+    // 语法不可确认（null）保守返回 none
+    expect(planFor('“甲”', 3, '”', () => null)).toBe('none')
+  })
+
+  it('超过 128K 反扫预算或非法越界坐标时保守返回 none', () => {
+    const huge = '正'.repeat(CJK_QUOTE_REVERSE_SCAN_LIMIT + 10)
+    expect(planFor(huge, huge.length, '”')).toBe('none')
+    expect(planFor('“甲”', -1, '”')).toBe('none')
+    expect(planFor('“甲”', 99, '”')).toBe('none')
   })
 })
 

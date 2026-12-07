@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { keymap } from '@codemirror/view'
 import { defaultKeymap } from '@codemirror/commands'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { addonEditOriginTag } from '../../src/webview/liveInstance'
 import { selectTableRegion } from '../../src/webview/tableRegionSelection'
 import type { WebviewToHost } from '../../src/shared/protocol'
 
@@ -96,6 +97,16 @@ describe('无选区自动补全：单笔事务、光标居中', () => {
     expect(view.state.selection.main.head).toBe(1)
   })
 
+  it('双链骨架两键成型：[|] 内再键 [ 得 [[|]]（内置兜底补 ] 不被手打空对越过自拦截）', async () => {
+    const { view } = setup('')
+    await typeText(view, 0, '[')
+    expect(view.state.doc.toString()).toBe('[]')
+    expect(view.state.selection.main.head).toBe(1)
+    await typeText(view, 1, '[')
+    expect(view.state.doc.toString()).toBe('[[]]')
+    expect(view.state.selection.main.head).toBe(2)
+  })
+
   it('英文尖括号不补全：原样插入', async () => {
     const { view } = setup('')
     await typeText(view, 0, '<')
@@ -133,14 +144,29 @@ describe('闭合越过：紧贴自动补出的闭合符号再键入同一符号'
     expect(view.state.selection.main.head).toBe(2)
   })
 
-  it('越过只认自动补出的闭合符号：手打的相邻闭合符号照常插入', async () => {
-    const { view } = setup('()')
+  it('括号/引号手打或粘贴的空对同样支持闭合越过（零写回）；Markdown 触发符仍仅认自动补出', async () => {
+    const { sent, view } = setup('()')
     view.dispatch({ selection: { anchor: 1 } })
+    const before = editRequests(sent).length
     await typeText(view, 1, ')')
-    expect(view.state.doc.toString()).toBe('())')
+    expect(view.state.doc.toString()).toBe('()')
+    expect(view.state.selection.main.head).toBe(2)
+    expect(editRequests(sent)).toHaveLength(before)
+
+    const zh = setup('（）')
+    zh.view.dispatch({ selection: { anchor: 1 } })
+    await typeText(zh.view, 1, '）')
+    expect(zh.view.state.doc.toString()).toBe('（）')
+    expect(zh.view.state.selection.main.head).toBe(2)
+
+    // Markdown 触发符（*）保持仅认自动补出：手打 ** 内部键 * 不越过
+    const md = setup('**')
+    md.view.dispatch({ selection: { anchor: 1 } })
+    await typeText(md.view, 1, '*')
+    expect(md.view.state.doc.toString()).toBe('***')
   })
 
-  it('越过消耗后自动状态消失：再键入闭合符号为普通插入', async () => {
+  it('越过消耗后光标已离对：再键入闭合符号为普通插入', async () => {
     const { view } = setup('')
     await typeText(view, 0, '(')
     await typeText(view, 1, ')')
@@ -197,13 +223,21 @@ describe('自动空对退格删除', () => {
     })
   })
 
-  it('非自动来源的空对退格只删起始符号（交默认行为）', async () => {
-    const { view } = setup('()')
+  it.each([
+    '()', '[]', '{}', '（）', '【】', '《》', '「」', '『』', '“”', '‘’', '""', "''",
+  ])('手打/粘贴的括号引号空对 %s 退格同样同删两侧', (pair) => {
+    const { view } = setup(pair)
     view.dispatch({ selection: { anchor: 1 } })
-    const before = view.state.doc.toString()
-    expect(before).toBe('()')
     pressBackspace(view)
-    expect(view.state.doc.toString()).toBe(')')
+    expect(view.state.doc.toString()).toBe('')
+    expect(view.state.selection.main.head).toBe(0)
+  })
+
+  it('非自动来源的 Markdown 触发符空对退格只删起始符号（交默认行为）', () => {
+    const { view } = setup('**')
+    view.dispatch({ selection: { anchor: 1 } })
+    pressBackspace(view)
+    expect(view.state.doc.toString()).toBe('*')
   })
 
   it('对内出现内容后退格不再同删两侧', async () => {
@@ -215,18 +249,184 @@ describe('自动空对退格删除', () => {
     expect(view.state.doc.toString()).toBe('()')
   })
 
-  it('外部重载（doc.resync）清空自动状态：退格不误删', async () => {
+  it('外部重载（doc.resync）清空自动状态：Markdown 空对退格不误删，括号空对仍可同删', async () => {
     const { controller, view } = setup('')
-    await typeText(view, 0, '(')
-    expect(view.state.doc.toString()).toBe('()')
-    // #597：强制暂缓窗口（一个宏任务）内 resync 与未出站输入并存会走
-    // 暂停保守口径（#4 既有语义，flushBufferedExternal 同款）——真实
-    // resync 与键入的间隔远大于该窗口；此处等 flush 出站后再重载
+    await typeText(view, 0, '*')
+    expect(view.state.doc.toString()).toBe('**')
     await new Promise((resolve) => setTimeout(resolve, 0))
-    controller.handleHostMessage({ kind: 'doc.resync', version: 5, text: '()' })
+    controller.handleHostMessage({ kind: 'doc.resync', version: 5, text: '**' })
     view.dispatch({ selection: { anchor: 1 } })
     pressBackspace(view)
-    expect(view.state.doc.toString()).toBe(')')
+    expect(view.state.doc.toString()).toBe('*')
+
+    const bracketResync = setup('')
+    await typeText(bracketResync.view, 0, '(')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    bracketResync.controller.handleHostMessage({ kind: 'doc.resync', version: 5, text: '()' })
+    bracketResync.view.dispatch({ selection: { anchor: 1 } })
+    pressBackspace(bracketResync.view)
+    expect(bracketResync.view.state.doc.toString()).toBe('')
+  })
+})
+
+describe('中文弯引号交替键入兼容（右引号开新对与引文越过，键入与 IME 双路径）', () => {
+  it('直接键入右引号：无未闭合开引号时补成一对且合并为单笔 edit.request', async () => {
+    const { sent, view } = setup('“甲”')
+    view.dispatch({ selection: { anchor: 3 } })
+    await typeText(view, 3, '”')
+    expect(view.state.doc.toString()).toBe('“甲”“”')
+    expect(view.state.selection.main.head).toBe(4)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const reqs = editRequests(sent)
+    expect(reqs).toHaveLength(1)
+    expect(reqs[0]).toMatchObject({
+      kind: 'edit.request',
+      changes: [{ offset: 3, length: 0, text: '“”' }],
+    })
+  })
+
+  it.each([
+    ['', 0, '”', '“”', 1],
+    ['他说：', 3, '”', '他说：“”', 4],
+    ['“甲”\n', 4, '”', '“甲”\n“”', 5],
+    ['末尾”\n', 4, '”', '末尾”\n“”', 5],
+    ['上一段\n\n  ', 7, '’', '上一段\n\n  ‘’', 8],
+    ['前文 `b`', 6, '”', '前文 `b`“”', 7],
+    ['前文 `“`\n', 7, '”', '前文 `“`\n“”', 8],
+  ])('行内/新行/行内代码后键入右引号：%j pos=%i ch=%s → %j', async (doc, pos, ch, expected, head) => {
+    const { view } = setup(doc)
+    view.dispatch({ selection: { anchor: pos } })
+    await typeText(view, pos, ch)
+    expect(view.state.doc.toString()).toBe(expected)
+    expect(view.state.selection.main.head).toBe(head)
+  })
+
+  it.each([
+    ['“甲”', 2, '”', '“甲”', 3],
+    ['“甲”', 2, '“', '“甲”', 3],
+    ['‘甲’', 2, '’', '‘甲’', 3],
+    ['“甲\n乙”', 4, '”', '“甲\n乙”', 5],
+    ['“”', 1, '“', '“”', 2],
+  ])('未闭合引文紧贴闭引号键入同类任一端越过且零写回：%j pos=%i ch=%s', async (doc, pos, ch, expected, head) => {
+    const { sent, view } = setup(doc)
+    view.dispatch({ selection: { anchor: pos } })
+    const before = editRequests(sent).length
+    await typeText(view, pos, ch)
+    expect(view.state.doc.toString()).toBe(expected)
+    expect(view.state.selection.main.head).toBe(head)
+    expect(editRequests(sent)).toHaveLength(before)
+  })
+
+  it.each([
+    ['“未闭合', 4, '”', '“未闭合”'],
+    ['“甲”后文', 3, '”', '“甲””后文'],
+    ['“甲”　', 3, '”', '“甲””　'],
+    ['```\n“甲”\n\n```', 8, '”', '```\n“甲”\n”\n```'],
+    ['| A |\n| --- |\n|  |', 16, '”', '| A |\n| --- |\n| ” |'],
+    ['---\na: 1\n---', 12, '”', '---\na: 1\n---”'],
+    ['$$a$$', 5, '”', '$$a$$”'],
+    ['$a$', 2, '”', '$a”$'],
+    ['<div>\ntext\n</div>', 10, '”', '<div>\ntext”\n</div>'],
+  ])('未闭合补闭引号/右邻正文/非正文保留原输入：%j pos=%i', async (doc, pos, ch, expected) => {
+    const { view } = setup(doc)
+    view.dispatch({ selection: { anchor: pos } })
+    await typeText(view, pos, ch)
+    expect(view.state.doc.toString()).toBe(expected)
+  })
+
+  it('IME 定稿路径：右引号开新对、引文末尾越过与未闭合补写闭引号', async () => {
+    const openNew = setup('“甲”')
+    openNew.view.dispatch({ selection: { anchor: 3 } })
+    openNew.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'start', text: '' })
+    openNew.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'update', text: '“甲””' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    openNew.view.dispatch({ selection: { anchor: 4 } })
+    openNew.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'end', text: '”' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(openNew.view.state.doc.toString()).toBe('“甲”“”')
+    expect(openNew.view.state.selection.main.head).toBe(4)
+
+    const skipQuote = setup('“甲”')
+    skipQuote.view.dispatch({ selection: { anchor: 2 } })
+    skipQuote.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'start', text: '' })
+    skipQuote.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'update', text: '“甲””' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    skipQuote.view.dispatch({ selection: { anchor: 3 } })
+    skipQuote.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'end', text: '”' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(skipQuote.view.state.doc.toString()).toBe('“甲”')
+    expect(skipQuote.view.state.selection.main.head).toBe(3)
+
+    const manualClose = setup('“未闭合')
+    manualClose.view.dispatch({ selection: { anchor: 4 } })
+    manualClose.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'start', text: '' })
+    manualClose.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'update', text: '“未闭合”' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    manualClose.view.dispatch({ selection: { anchor: 5 } })
+    manualClose.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'end', text: '”' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(manualClose.view.state.doc.toString()).toBe('“未闭合”')
+    expect(manualClose.view.state.selection.main.head).toBe(5)
+  })
+
+  it('IME 在 frontmatter 末行与单行块公式尾提交右引号不误判为正文', async () => {
+    // 组合前处于 frontmatter 末行 ---|，定稿后变为 ---” 会令 deco.fm 失效，依赖起点快照保住非正文判定
+    const fm = setup('---\na: 1\n---')
+    fm.view.dispatch({ selection: { anchor: 12 } })
+    fm.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'start', text: '' })
+    fm.view.dispatch({ changes: { from: 12, insert: '”' }, selection: { anchor: 13 }, userEvent: 'input.type.compose' })
+    fm.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'end', text: '”' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fm.view.state.doc.toString()).toBe('---\na: 1\n---”')
+
+    const math = setup('$$a$$')
+    math.view.dispatch({ selection: { anchor: 5 } })
+    math.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'start', text: '' })
+    math.view.dispatch({ changes: { from: 5, insert: '”' }, selection: { anchor: 6 }, userEvent: 'input.type.compose' })
+    math.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'end', text: '”' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(math.view.state.doc.toString()).toBe('$$a$$”')
+  })
+
+  it('IME Markdown 自动空对经组合前快照正确越过；行为链同步改写时 IME 兜底让位', async () => {
+    const md = setup('')
+    await typeText(md.view, 0, '*')
+    expect(md.view.state.doc.toString()).toBe('**')
+    expect(md.view.state.selection.main.head).toBe(1)
+    md.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'start', text: '' })
+    md.view.dispatch({ changes: { from: 1, insert: '*' }, selection: { anchor: 2 }, userEvent: 'input.type.compose' })
+    md.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'end', text: '*' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(md.view.state.doc.toString()).toBe('**')
+    expect(md.view.state.selection.main.head).toBe(2)
+
+    // 同步行为链组件在微任务前改写文档并增加 addonEditEpoch 时，IME 兜底让位不再重复补对
+    const yielded = setup('“甲”')
+    yielded.controller.attachAddonBehaviorDrive((input) => {
+      if (input.inputText === '”') {
+        yielded.view.dispatch({
+          changes: { from: 0, to: 1, insert: '「' },
+          annotations: addonEditOriginTag.of({
+            origins: [{ addonId: 'pub.demo', opId: 'op-ime', undo: 'atomic' }],
+          }),
+        })
+      }
+    })
+    yielded.view.dispatch({ selection: { anchor: 3 } })
+    yielded.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'start', text: '' })
+    yielded.view.dispatch({ changes: { from: 3, insert: '”' }, selection: { anchor: 4 }, userEvent: 'input.type.compose' })
+    yielded.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'end', text: '”' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(yielded.view.state.doc.toString()).toBe('「甲””')
+  })
+
+  it('65K 单行正文末尾键入右引号不因预算双扣而误放弃', async () => {
+    const longLine = '正'.repeat(65_000)
+    const { view } = setup(longLine)
+    view.dispatch({ selection: { anchor: longLine.length } })
+    await typeText(view, longLine.length, '”')
+    expect(view.state.doc.toString()).toBe(longLine + '“”')
+    expect(view.state.selection.main.head).toBe(longLine.length + 1)
   })
 })
 

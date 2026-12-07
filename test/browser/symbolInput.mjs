@@ -145,9 +145,13 @@ try {
     await page.keyboard.type('x')
     await check(page, '()x', 3, '越过后输入')
   })
-  await scenario('越过只认自动补出的闭合符号（手打相邻照常插入）', { doc: '()', cursor: 1 }, async (page) => {
+  await scenario('括号/引号手打空对同样支持越过；Markdown 触发符手打不越过', { doc: '()', cursor: 1 }, async (page) => {
     await page.keyboard.type(')')
-    await check(page, '())', 2, '普通插入')
+    await check(page, '()', 2, '手打空括号越过')
+  })
+  await scenario('Markdown 触发符越过仍仅认自动补出（手打 ** 内键 * 不越过）', { doc: '**', cursor: 1 }, async (page) => {
+    await page.keyboard.type('*')
+    await check(page, '***', 2, '普通插入')
   })
 
   // ---- 星号三连硬契约：| → *|* → **| → ***| ----
@@ -167,9 +171,13 @@ try {
     await page.keyboard.press('Backspace')
     await check(page, '', 0, '两侧同删')
   })
-  await scenario('非自动来源空对退格只删起始符号', { doc: '（）', cursor: 1 }, async (page) => {
+  await scenario('手打/粘贴的全角括号与引号空对退格同样同删两侧', { doc: '（）', cursor: 1 }, async (page) => {
     await page.keyboard.press('Backspace')
-    await check(page, '）', 0, '交默认删除')
+    await check(page, '', 0, '手打空对两侧同删')
+  })
+  await scenario('非自动来源 Markdown 空对退格只删起始符号', { doc: '**', cursor: 1 }, async (page) => {
+    await page.keyboard.press('Backspace')
+    await check(page, '*', 0, '交默认删除')
   })
   await scenario('对内有内容后退格只删内容', { doc: '', cursor: 0 }, async (page) => {
     await page.keyboard.type('(')
@@ -1189,6 +1197,34 @@ try {
     await page.evaluate(() => window.locate(8))
     await tab(page)
     await check(page, '  **something**', 13, '重开后越界恢复（新文本 ** 左边界 13）')
+  })
+
+  // ---- 中文弯引号交替键入兼容（右引号开新对、引文越过与右引号选区包裹） ----
+  await scenario('中文引号交替键入：先 “ 开对、再同/新行输入 ” 同样开新对', { doc: '', cursor: 0 }, async (page) => {
+    const cdp = cdpSession
+    await cdp.send('Input.imeSetComposition', { text: '“', selectionStart: 1, selectionEnd: 1 })
+    await cdp.send('Input.insertText', { text: '“' })
+    await check(page, '“”', 1, '第一对补全')
+    await cdp.send('Input.insertText', { text: '甲' })
+    await check(page, '“甲”', 2, '对内输入')
+    // 紧贴闭引号按 ” 越过
+    await cdp.send('Input.imeSetComposition', { text: '”', selectionStart: 1, selectionEnd: 1 })
+    await cdp.send('Input.insertText', { text: '”' })
+    await check(page, '“甲”', 3, '越过第一对闭引号')
+    // 同一行紧接已闭合引文后输入 ” 开新对（不再出孤儿闭引号）
+    await cdp.send('Input.imeSetComposition', { text: '”', selectionStart: 1, selectionEnd: 1 })
+    await cdp.send('Input.insertText', { text: '”' })
+    await check(page, '“甲”“”', 4, '同行第二对由右引号补全')
+  })
+  await scenario('未闭合中文引文末尾补右引号保留单个字符', { doc: '“未闭合', cursor: 4 }, async (page) => {
+    await page.keyboard.insertText('”')
+    await check(page, '“未闭合”', 5, '手动闭合引文')
+  })
+  await scenario('选中文字输入中文右引号 ” 正向包裹为 “原文”', { doc: '甲段乙文', cursor: 0 }, async (page) => {
+    await page.keyboard.press('Shift+ArrowRight')
+    await page.keyboard.press('Shift+ArrowRight')
+    await page.keyboard.insertText('”')
+    await check(page, '“甲段”乙文', 3, '右引号正向包裹')
   })
 
   // ---- 设置开关即时生效 ----
