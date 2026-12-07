@@ -4,10 +4,11 @@
 // 失效。与浏览器套件（symbolInput）互补：本层驱动 CM6 事务（userEvent 注解
 // 模拟浏览器 input 事件回流），浏览器层用真实键盘/IME 验证同一链路。
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest'
-import { EditorSelection } from '@codemirror/state'
+import { describe, expect, it, vi } from 'vitest'
+import { EditorSelection, EditorState } from '@codemirror/state'
 import { keymap } from '@codemirror/view'
 import { defaultKeymap } from '@codemirror/commands'
+import { CJK_QUOTE_REVERSE_SCAN_LIMIT } from '../../src/shared/symbols'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
 import { addonEditOriginTag } from '../../src/webview/liveInstance'
 import { selectTableRegion } from '../../src/webview/tableRegionSelection'
@@ -531,6 +532,78 @@ describe('中文弯引号交替键入兼容（右引号开新对与引文越过�
     await typeText(view, longLine.length, '”')
     expect(view.state.doc.toString()).toBe(longLine + '“”')
     expect(view.state.selection.main.head).toBe(longLine.length + 1)
+  })
+
+  it('65K 无引号前缀 + 64 处多光标键入与 IME 均共享 128K 字符反扫预算，耗尽后保留未判定输入', async () => {
+    const prefix = '正'.repeat(65_000)
+    const count = 64
+    const doc = `${prefix}\n\n${Array.from({ length: count }, () => '甲').join('\n\n')}`
+    const offsets: number[] = []
+    let cursor = prefix.length + 2
+    for (let i = 0; i < count; i++) {
+      offsets.push(cursor + 1)
+      cursor += 3
+    }
+
+    // 1) 直接键入路径
+    const typed = setup(doc)
+    typed.view.dispatch({
+      selection: EditorSelection.create(offsets.map((p) => EditorSelection.cursor(p)), 0),
+    })
+    let typedSingleCharReads = 0
+    const origSliceDoc = EditorState.prototype.sliceDoc
+    const typedSpy = vi.spyOn(EditorState.prototype, 'sliceDoc').mockImplementation(function (this: EditorState, from, to) {
+      if (from !== undefined && to !== undefined && to - from === 1) {
+        typedSingleCharReads++
+      }
+      return origSliceDoc.call(this, from, to)
+    })
+    try {
+      typed.view.dispatch({
+        changes: offsets.map((from) => ({ from, insert: '”' })),
+        selection: EditorSelection.create(offsets.map((p, i) => EditorSelection.cursor(p + i + 1)), 0),
+        userEvent: 'input.type',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+    } finally {
+      typedSpy.mockRestore()
+    }
+    expect(typedSingleCharReads).toBeLessThanOrEqual(CJK_QUOTE_REVERSE_SCAN_LIMIT + 512)
+    const typedTails = typed.view.state.doc.toString().slice(prefix.length + 2).split('\n\n')
+    expect(typedTails.filter((s) => s === '甲“”').length).toBeGreaterThanOrEqual(1)
+    expect(typedTails.filter((s) => s === '甲“”').length).toBeLessThan(count)
+    expect(typedTails.filter((s) => s === '甲”').length).toBeGreaterThan(0)
+
+    // 2) 多光标 IME 定稿路径
+    const ime = setup(doc)
+    ime.view.dispatch({
+      selection: EditorSelection.create(offsets.map((p) => EditorSelection.cursor(p)), 0),
+    })
+    ime.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'start', text: '' })
+    ime.view.dispatch({
+      changes: offsets.map((from) => ({ from, insert: '”' })),
+      selection: EditorSelection.create(offsets.map((p, i) => EditorSelection.cursor(p + i + 1)), 0),
+      userEvent: 'input.type.compose',
+    })
+    let imeSingleCharReads = 0
+    const imeSpy = vi.spyOn(EditorState.prototype, 'sliceDoc').mockImplementation(function (this: EditorState, from, to) {
+      if (from !== undefined && to !== undefined && to - from === 1) {
+        imeSingleCharReads++
+      }
+      return origSliceDoc.call(this, from, to)
+    })
+    try {
+      ime.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'end', text: '”' })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    } finally {
+      imeSpy.mockRestore()
+    }
+    expect(imeSingleCharReads).toBeLessThanOrEqual(CJK_QUOTE_REVERSE_SCAN_LIMIT + 512)
+    const imeTails = ime.view.state.doc.toString().slice(prefix.length + 2).split('\n\n')
+    expect(imeTails.filter((s) => s === '甲“”').length).toBeGreaterThanOrEqual(1)
+    expect(imeTails.filter((s) => s === '甲“”').length).toBeLessThan(count)
+    expect(imeTails.filter((s) => s === '甲”').length).toBeGreaterThan(0)
   })
 })
 

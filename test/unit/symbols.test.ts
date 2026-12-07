@@ -275,6 +275,36 @@ describe('括号引号分类与中文弯引号兼容纯判定（planCjkQuoteKey�
     expect(planFor('“甲”', -1, '”')).toBe('none')
     expect(planFor('“甲”', 99, '”')).toBe('none')
   })
+
+  it('多光标共享 scanBudget 时整笔字符读取严格封顶 128K，耗尽后后续点保守返回 none', () => {
+    const prefix = '正'.repeat(65_000)
+    const tails = Array.from({ length: 16 }, () => '甲').join('\n\n')
+    const doc = `${prefix}\n\n${tails}`
+    const positions: number[] = []
+    let idx = prefix.length + 2
+    for (let i = 0; i < 16; i++) {
+      positions.push(idx + 1)
+      idx += 3
+    }
+    const scanBudget = { remaining: CJK_QUOTE_REVERSE_SCAN_LIMIT }
+    let charReads = 0
+    const results = positions.map((pos) =>
+      planCjkQuoteKey({
+        docLength: doc.length,
+        pos,
+        ch: '”',
+        charAt: (i) => {
+          charReads++
+          return doc[i] ?? ''
+        },
+        isProseAt: () => true,
+        scanBudget,
+      }),
+    )
+    expect(charReads).toBeLessThanOrEqual(CJK_QUOTE_REVERSE_SCAN_LIMIT)
+    expect(results.slice(0, 2)).toEqual(['open-pair', 'open-pair'])
+    expect(results.slice(2).every((r) => r === 'none')).toBe(true)
+  })
 })
 
 describe('Tab 越界能力登记（#125）', () => {

@@ -453,13 +453,14 @@ const autocloseInputFilter = EditorState.transactionFilter.of((tr) => {
   const keepEvent = event ? Transaction.userEvent.of(event) : undefined
   const editEpoch = state.field(addonEditEpoch, false) ?? 0
 
-  // 多光标路径：仅承接中文弯引号（closeCanOpenPair），共享一份正文扫描预算逐点计划，
-  // 放行整笔原始多点插入并交微任务单笔兜底（行为链 M1 优先、单步撤销）。
+  // 多光标路径：仅承接中文弯引号（closeCanOpenPair），整笔共享一份正文分类预算与
+  // 128K 反扫字符读取预算逐点计划，放行整笔原始多点插入并交微任务单笔兜底（行为链 M1 优先、单步撤销）。
   if (selection.ranges.length > 1) {
     if (!entry.closeCanOpenPair) {
       return tr
     }
     const sharedProse = createSharedProseChecker(state)
+    const scanBudget = { remaining: CJK_QUOTE_REVERSE_SCAN_LIMIT }
     const entries: TypedAutocloseEntry[] = []
     let hasActiveAction = false
     for (const item of parsed.items) {
@@ -470,6 +471,7 @@ const autocloseInputFilter = EditorState.transactionFilter.of((tr) => {
         ch,
         charAt: (i) => state.sliceDoc(i, i + 1),
         isProseAt: (i) => sharedProse(i, i === pos),
+        scanBudget,
       })
       let action: TypedAutocloseAction = 'keep'
       if (cjkAction === 'skip' || cjkAction === 'open-pair') {
@@ -690,18 +692,21 @@ function dispatchBatchAutoclose(
   })
 }
 
-/** 逻辑坐标（剔除 N 个已提交单字符）→ 当前文档坐标：
+/** 逻辑坐标（剔除 N 个已提交单字符）→ 当前文档坐标（二分查找 O(log K)）：
  *  strict=true 用于位置映射（插入点落到提交字符起点）；strict=false 用于历史字符索引映射 */
 function countPrePositionsBefore(prePositions: readonly number[], logicalPos: number, strict: boolean): number {
-  let count = 0
-  for (const p of prePositions) {
+  let lo = 0
+  let hi = prePositions.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    const p = prePositions[mid]!
     if (strict ? p < logicalPos : p <= logicalPos) {
-      count++
+      lo = mid + 1
     } else {
-      break
+      hi = mid
     }
   }
-  return count
+  return lo
 }
 
 /** 多光标 IME 提交的中文弯引号兜底处理：
@@ -778,6 +783,7 @@ function attemptMultiCursorCompositionQuote(
   }
 
   const entries: TypedAutocloseEntry[] = []
+  const scanBudget = { remaining: CJK_QUOTE_REVERSE_SCAN_LIMIT }
   let hasActiveAction = false
   for (const head of heads) {
     const item = committedByEnd.get(head)
@@ -807,6 +813,7 @@ function attemptMultiCursorCompositionQuote(
         logicalPos === prePos && startNonProse
           ? snapProse
           : sharedProse(logicalPos, logicalPos === prePos),
+      scanBudget,
     })
     let action: TypedAutocloseAction = 'keep'
     if (cjkAction === 'skip' && rightMatchesClose) {

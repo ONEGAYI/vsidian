@@ -241,6 +241,9 @@ export interface CjkQuoteKeyContext {
   /** 位置是否处于正文（排除 frontmatter / 代码 / 公式 / 表格 / HTML 块）；
    *  返回 null 表示预算耗尽或语法树不可用，保守放弃改写 */
   readonly isProseAt: (index: number) => boolean | null
+  /** 可选的整笔共享反扫字符读取预算（多光标共用一份 CJK_QUOTE_REVERSE_SCAN_LIMIT，
+   *  耗尽后未判定光标保守返回 none）；缺省时单次调用独享上限 */
+  readonly scanBudget?: { remaining: number }
 }
 
 /** 中文弯引号动作：open-pair（右引号开新对）、skip（越过右侧闭引号）、none（保留原输入） */
@@ -264,12 +267,15 @@ export function planCjkQuoteKey(ctx: CjkQuoteKeyContext): CjkQuoteKeyAction {
   if (pos < 0 || pos > docLength) {
     return 'none'
   }
-  let remaining = CJK_QUOTE_REVERSE_SCAN_LIMIT
+  const budget = ctx.scanBudget ?? { remaining: CJK_QUOTE_REVERSE_SCAN_LIMIT }
+  if (budget.remaining <= 0) {
+    return 'none'
+  }
   const readChar = (index: number): string | undefined => {
-    if (remaining <= 0) {
+    if (budget.remaining <= 0) {
       return undefined
     }
-    remaining--
+    budget.remaining--
     return charAt(index)
   }
 
