@@ -29,7 +29,7 @@
 //   由下方 wrapCompositionTracker 在定稿后主动派发）→ 变更形态与选区对齐
 //   （每条单字符替换恰覆盖一个 range，全部 range 非空）→ 非表格格区
 //   （tableRegionField 归 tableEditing）→ 注册表包裹命中
-//   （findSelectionWrapEntry：只认 open）→ 代码上下文（选区任一端在代码
+//   （findSelectionWrapEntry：认 open 及登记了 selectionWrapAcceptClose 的闭弯引号）→ 代码上下文（选区任一端在代码
 //   内按代码处理，Markdown 强调整笔不接管、括号引号照常）→
 //   planSelectionWrap 拆段改写。
 // - 粘贴/拖放/IME 完整对（多字符插入）不命中「单字符」形态，天然不包裹。
@@ -71,7 +71,7 @@ import { tableRegionField } from './tableRegionSelection'
  *  view 句柄，per-view WeakMap 暂存不可达），微任务同一事件循环内消费
  *  即逝，无跨事务残留 */
 interface TypedWrapPending {
-  /** 键入的包裹字符（注册表 open） */
+  /** 键入的包裹触发字符（open 或中文闭弯引号） */
   readonly ch: string
   readonly open: string
   readonly close: string
@@ -150,6 +150,9 @@ function selectionTouchesCode(state: EditorState, ranges: readonly { from: numbe
  * （M1 链先、M3 内置后）；纯空白选区（plan null）保持普通替换语义。
  */
 const selectionWrapFilter = EditorState.transactionFilter.of((tr) => {
+  if (tr.annotation(builtinEditOrigin)) {
+    return tr // 内置兜底/IME 补全派发的事务不重入包裹改写
+  }
   if (!tr.isUserEvent('input') || tr.isUserEvent('input.paste') || tr.isUserEvent('input.drop')) {
     return tr
   }
@@ -222,7 +225,7 @@ function attemptCompositionWrap(
   }
   const entry = findSelectionWrapEntry(data)
   if (!entry) {
-    return // 提交的不是注册表 open（闭合符、尖括号等）：普通提交语义
+    return // 提交的不是注册表包裹触发符（闭括号、尖括号等）：普通提交语义
   }
   if (view.compositionStarted || view.state.readOnly) {
     return

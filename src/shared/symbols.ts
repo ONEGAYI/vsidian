@@ -49,6 +49,14 @@ export interface SymbolPairEntry {
    *  场景的规则），代码上下文沿用 allowInCode（强调符号不进代码）；
    *  英文尖括号两项能力都不登记 */
   readonly selectionWrap?: boolean
+  /** 选区包裹同时接受闭符号（中文弯引号 `”`/`’`：输入法交替输出左右
+   *  引号时，选中文字按同一引号键送来闭引号也按正向 `open+原文+close`
+   *  包裹；闭括号不登记，保持普通替换语义） */
+  readonly selectionWrapAcceptClose?: boolean
+  /** 闭符号可在无未闭合开引号的新起点补成一对，且在未闭合引文紧贴闭
+   *  引号时同类任一端可越过（仅中文弯引号 `“”`/`‘’` 登记，兼容交替
+   *  输出左右引号的中文输入法） */
+  readonly closeCanOpenPair?: boolean
   /** Tab 越界能力（#125）：光标在该符号对内部时 Tab 两步越出（闭合
    *  标记左边界 → 越过整个闭合标记）。与补全/包裹是第三个显式集合：
    *  括号/引号项表示「行内配对扫描参与」（语法树里是纯文本，无节点）；
@@ -138,8 +146,8 @@ export const SYMBOL_AUTOCLOSE_REGISTRY: readonly SymbolPairEntry[] = [
   { open: '《', close: '》', kind: 'bracket', allowInCode: true, selectionWrap: true, tabEscape: true, suppressBefore: escapedSuppress, suppressAfter: isBodyChar },
   { open: '「', close: '」', kind: 'bracket', allowInCode: true, selectionWrap: true, tabEscape: true, suppressBefore: escapedSuppress, suppressAfter: isBodyChar },
   { open: '『', close: '』', kind: 'bracket', allowInCode: true, selectionWrap: true, tabEscape: true, suppressBefore: escapedSuppress, suppressAfter: isBodyChar },
-  { open: '“', close: '”', kind: 'quote', allowInCode: true, selectionWrap: true, tabEscape: true, suppressBefore: escapedSuppress, suppressAfter: isBodyChar },
-  { open: '‘', close: '’', kind: 'quote', allowInCode: true, selectionWrap: true, tabEscape: true, suppressBefore: escapedSuppress, suppressAfter: isBodyChar },
+  { open: '“', close: '”', kind: 'quote', allowInCode: true, selectionWrap: true, selectionWrapAcceptClose: true, closeCanOpenPair: true, tabEscape: true, suppressBefore: escapedSuppress, suppressAfter: isBodyChar },
+  { open: '‘', close: '’', kind: 'quote', allowInCode: true, selectionWrap: true, selectionWrapAcceptClose: true, closeCanOpenPair: true, tabEscape: true, suppressBefore: escapedSuppress, suppressAfter: isBodyChar },
   {
     open: '"', close: '"', kind: 'quote', allowInCode: true, selectionWrap: true, tabEscape: true,
     suppressBefore: escapedSuppress,
@@ -212,14 +220,132 @@ export interface SelectionWrapContext {
   readonly inCode: boolean
 }
 
+/** 是否为括号或引号对（统一放宽手打/粘贴空对的闭合越过与退格同删；
+ *  Markdown 触发符 `* _ ~ \` = $` 不在此列，维持自动补出边界与星号三连契约） */
+export function isBracketOrQuotePair(entry: SymbolPairEntry): boolean {
+  return entry.kind === 'bracket' || entry.kind === 'quote'
+}
+
+/** 中文弯引号反扫读取预算（UTF-16 码元数）：避免超大文档无界回扫 */
+export const CJK_QUOTE_REVERSE_SCAN_LIMIT = 128 * 1024
+
+/** 中文弯引号键入/定稿判定上下文（坐标均为「插入本次输入字符前」的文档系） */
+export interface CjkQuoteKeyContext {
+  readonly docLength: number
+  /** 插入点（0..docLength） */
+  readonly pos: number
+  /** 本次输入的单个弯引号字符（“|”|‘|’） */
+  readonly ch: string
+  /** 读取插入前文档坐标处的单字符 */
+  readonly charAt: (index: number) => string
+  /** 位置是否处于正文（排除 frontmatter / 代码 / 公式 / 表格 / HTML 块）；
+   *  返回 null 表示预算耗尽或语法树不可用，保守放弃改写 */
+  readonly isProseAt: (index: number) => boolean | null
+}
+
+/** 中文弯引号动作：open-pair（右引号开新对）、skip（越过右侧闭引号）、none（保留原输入） */
+export type CjkQuoteKeyAction = 'open-pair' | 'skip' | 'none'
+
 /**
- * 键入字符是否命中选区包裹（#124 纯判定）：必须等于某注册项的 open
- * 且该项显式登记了 selectionWrap。键入 close 字符不包裹（`（text` 后
- * 键 `）` 是普通输入）；英文尖括号不命中。
+ * 中文弯引号兼容纯判定（原 Easy Typing builtin-cjk-quote-key 迁入本体）：
+ * - 光标右侧紧贴同类闭引号且位于正文，向前反扫存在未闭合的同类开引号 → skip（越过）；
+ *   无未闭合开引号时右侧属孤立闭引号，不越过。
+ * - 光标右侧非同类闭引号且本次输入为闭引号（”/’）、未转义、右侧到行尾只有半角空格
+ *   或制表符、位于正文，且向前反扫无未闭合的同类开引号（孤立闭引号不拦住新对）→ open-pair。
+ * - 任何预算耗尽或语法无法确认情形一律保守返回 none。
+ */
+export function planCjkQuoteKey(ctx: CjkQuoteKeyContext): CjkQuoteKeyAction {
+  const entry = findAutocloseEntry(ctx.ch)
+  if (!entry?.closeCanOpenPair) {
+    return 'none'
+  }
+  const { open, close } = entry
+  const { docLength, pos, ch, charAt, isProseAt } = ctx
+  if (pos < 0 || pos > docLength) {
+    return 'none'
+  }
+  let remaining = CJK_QUOTE_REVERSE_SCAN_LIMIT
+  const readChar = (index: number): string | undefined => {
+    if (remaining <= 0) {
+      return undefined
+    }
+    remaining--
+    return charAt(index)
+  }
+
+  const charAfter = pos < docLength ? readChar(pos) : ''
+  if (charAfter === undefined) {
+    return 'none'
+  }
+  const skip = charAfter === close
+  if (!skip) {
+    if (ch !== close) {
+      return 'none'
+    }
+    if (pos > 0) {
+      const charBefore = readChar(pos - 1)
+      if (charBefore === undefined || escapedSuppress(charBefore)) {
+        return 'none'
+      }
+    }
+    // 右侧到行尾只放行半角空格与制表符（全角空格、标点、正文均保留原输入）
+    for (let i = pos; i < docLength; i++) {
+      const c = i === pos ? charAfter : readChar(i)
+      if (c === undefined) {
+        return 'none'
+      }
+      if (c === '\n') {
+        break
+      }
+      if (c !== ' ' && c !== '\t') {
+        return 'none'
+      }
+    }
+  }
+
+  if (isProseAt(pos) !== true) {
+    return 'none'
+  }
+
+  let pendingClosers = 0
+  for (let i = pos - 1; i >= 0; i--) {
+    const c = readChar(i)
+    if (c === undefined) {
+      return 'none'
+    }
+    if (c !== open && c !== close) {
+      continue
+    }
+    const prose = isProseAt(i)
+    if (prose === null) {
+      return 'none'
+    }
+    if (!prose) {
+      continue
+    }
+    if (c === close) {
+      pendingClosers++
+    } else if (pendingClosers === 0) {
+      return skip ? 'skip' : 'none'
+    } else {
+      pendingClosers--
+    }
+  }
+  return skip ? 'none' : 'open-pair'
+}
+
+/**
+ * 键入字符是否命中选区包裹（#124 纯判定）：命中已登记 selectionWrap 的
+ * 注册项，且等于其 open（或该项登记了 selectionWrapAcceptClose 且等于其
+ * close，如中文弯引号 `”`/`’`）。键入闭括号 `)` / `]` / `）` 等仍不包裹；
+ * 英文尖括号不命中。
  */
 export function findSelectionWrapEntry(ch: string): SymbolPairEntry | null {
   const entry = ENTRY_BY_CHAR.get(ch) ?? null
-  return entry && entry.selectionWrap && ch === entry.open ? entry : null
+  if (!entry || !entry.selectionWrap) {
+    return null
+  }
+  return ch === entry.open || (entry.selectionWrapAcceptClose && ch === entry.close) ? entry : null
 }
 
 /**

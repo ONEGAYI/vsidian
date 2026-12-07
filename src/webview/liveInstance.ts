@@ -18,7 +18,7 @@
 import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, Prec, StateField, Transaction, type Extension, type Text } from '@codemirror/state'
 import { EditorView, ViewPlugin, dropCursor, keymap, type ViewUpdate } from '@codemirror/view'
 import { contextMenuClickWithinSelection } from '../shared/contextMenu'
-import { findAutocloseEntry, findSelectionWrapEntry } from '../shared/symbols'
+import { findAutocloseEntry, findSelectionWrapEntry, isBracketOrQuotePair } from '../shared/symbols'
 import { addonInstanceIdField, setAddonInstanceId } from './addonViewIdentity'
 import type { DocumentChangeReason, HostToWebview, PasteHistory, PasteStage, SerChange, WebviewToHost } from '../shared/protocol'
 import type { AddonApplyEditsResult, AddonEditorSnapshot, AddonSelectionRange } from '../shared/addonEditApi'
@@ -3189,12 +3189,16 @@ export class LiveEditorInstance {
           // #597：符号原始键入事务（filter 放行重指定）强制暂缓出站；
           // #600：blankRow 规范化重建丢 symbolRawInput 注解——pending
           // effect 在场即同一键入路径（两载体恒同现），等价触发暂缓
-          // 晚到的起始符号定稿也要等内置补全/包裹；普通定稿不另改出站时机。
+          // 晚到的符号定稿也要等内置补全/越过/包裹；普通定稿不另改出站时机。
           // 待应用的全文会清空暂缓集，沿用直接出站路径，不把输入留在其中。
           const committedText = this.compositionCommittedText
+          const committedAutoclose = committedText !== null ? findAutocloseEntry(committedText) : null
           const lateSymbolCommit = composeInput && !this.composing && compose?.ending === true &&
             !this.pendingFull && committedText !== null && (
-            (this.symbolAutocompleteOn && findAutocloseEntry(committedText)?.open === committedText) ||
+            (this.symbolAutocompleteOn && committedAutoclose !== null && (
+              committedAutoclose.open === committedText ||
+              isBracketOrQuotePair(committedAutoclose)
+            )) ||
             (this.symbolSelectionWrapOn && findSelectionWrapEntry(committedText) !== null)
           )
           this.recordLocalChangeSet(
