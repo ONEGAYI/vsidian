@@ -12,12 +12,15 @@
 //   原始事务带 symbolRawInput 注解强制暂缓出站，兜底触碰暂缓并入同段，
 //   flush 单笔 edit.request = 宿主撤销一次整体恢复（两笔均在同一事件
 //   循环任务内完成，微任务先于渲染，用户不可见中间态）。
-// - 闭合越过：紧贴闭合符号再键入同一符号 → 改写为零插入纯选区事务
-//   （零写回、零编辑历史），光标跳过闭合符号。12 项括号/引号的任意空对
-//   （含手打/粘贴/重载后）与中文弯引号未闭合引文紧贴闭引号均支持越过；
-//   Markdown 触发符维持只认自动来源（autoclosePairsField 记录）。
-//   越过维持 filter 内改写（#597：零 doc 变更、不进驱动面与出站，
-//   无坐标问题）。
+// - 闭合越过：紧贴闭合符号再键入同一符号 → 越过闭合符号（零写回、
+//   零编辑历史）。12 项括号/引号的任意空对（含手打/粘贴/重载后）与
+//   Markdown 自动空对在 filter 内直接改写为零插入纯选区事务；中文弯引号
+//   非空未闭合引文紧贴闭引号时的直接键入跳过走 #597 原始放行 + 微任务
+//   兜底撤回（先驱动附加组件行为链，无接管时暂缓段净变更抵消为空、维持
+//   零宿主写回）。
+// - 多光标中文弯引号：多空光标同时输入中文弯引号（“/”/‘/’）共享同一份
+//   正文反扫预算逐点规划，走原始放行 + 单笔微任务兜底（维持行为链优先
+//   与单步撤销）；其余符号继续沿用 #123 单光标门控。
 // - 空对退格：自动补出的空对（含 Markdown 触发符）与 12 项括号/引号的
 //   任意空对（含手打/粘贴/重载后）内部退格同删两侧（keymap，先于表格/
 //   默认删除链）；非自动来源的 Markdown 触发符与对内已有内容不接管。
@@ -52,7 +55,7 @@
 // 符号补全先于表格的空白行规范化与格区替换看到事务（无选区单字符
 // 场景与它们互斥，先判先退），Backspace 链先于表格的删除命令（自动
 // 空对是更具体的编辑器状态）。
-import { EditorSelection, EditorState, StateEffect, StateField, Transaction } from '@codemirror/state'
+import { ChangeSet, EditorSelection, EditorState, StateEffect, StateField, Transaction } from '@codemirror/state'
 import { EditorView, keymap, type Command } from '@codemirror/view'
 import {
   CJK_QUOTE_REVERSE_SCAN_LIMIT,
@@ -91,18 +94,30 @@ interface AutoclosePairSpan {
 const setSymbolComposing = StateEffect.define<boolean>()
 const addAutoclosePair = StateEffect.define<AutoclosePairSpan>()
 
-/** #597 键入路径兜底材料：filter 时点判定（注册表命中 + shouldAutoclose
- *  通过 + 格区/选区/组合等全部门控已过），随放行事务经 effect 流动到
- *  本组 updateListener——filter 无 view 句柄（CM6 transactionFilter 只
- *  见事务），per-view WeakMap 暂存不可达，事务内载体是唯一通道；微任务
- *  同一事件循环内消费即逝，无跨事务残留 */
-interface TypedAutoclosePending {
-  /** 原始插入点：inserted 字符在放行事务后占据 [pos, pos + inserted.length) */
-  readonly pos: number
+type TypedAutocloseAction = 'close' | 'open-pair' | 'skip' | 'keep'
+
+interface TypedAutocloseEntry {
+  /** 放行事务后，原始插入单字符所在区间起点：[posAfterRaw, posAfterRaw + inserted.length) */
+  readonly posAfterRaw: number
   /** 放行事务实际插入的原始单字符（普通补全等于 open；中文右引号开新对等于 close） */
   readonly inserted: string
   readonly open: string
   readonly close: string
+  /** 微任务兜底动作：补闭合 / 右引号换对 / 撤回并越过已有闭符号 / 保持原样 */
+  readonly action: TypedAutocloseAction
+  /** #600 blankRow 规范化重映射在场时给出闭合落地后的光标（整行重建的
+   *  光标语义随 base——在闭合符后；普通键入路径缺省居中） */
+  readonly cursorAfterClose?: number
+}
+
+/** #597 键入路径兜底材料：filter 时点判定（注册表命中 + shouldAutoclose /
+ *  planCjkQuoteKey 通过 + 格区/选区/组合等全部门控已过），随放行事务经
+ *  effect 流动到本组 updateListener——filter 无 view 句柄（CM6
+ *  transactionFilter 只见事务），per-view WeakMap 暂存不可达，事务内载体
+ *  是唯一通道；微任务同一事件循环内消费即逝，无跨事务残留 */
+interface TypedAutoclosePending {
+  /** 按文档升序排列的逐光标兜底条目（单光标长 1；多光标仅中文弯引号产生） */
+  readonly entries: readonly TypedAutocloseEntry[]
   /** 长度基准（放行事务后的文档长度）：行为链任何净改写必破坏它——
    *  同步组件产出保留开符号与光标位置时（评审 001），追加式校验的
    *  「光标紧邻 + 左邻字符」两项都仍满足、无法分辨；正常嵌套（在
@@ -112,9 +127,6 @@ interface TypedAutoclosePending {
    *  基准——「净长度为零」不等于「未修改」，纪元是组件触碰的唯一
    *  可辨证据 */
   readonly editEpoch: number
-  /** #600 blankRow 规范化重映射在场时给出闭合落地后的光标（整行重建的
-   *  光标语义随 base——在闭合符后；普通键入路径缺省居中） */
-  readonly cursorAfterClose?: number
 }
 
 const pendingTypedAutoclose = StateEffect.define<TypedAutoclosePending>()
@@ -129,6 +141,35 @@ const symbolComposing = StateField.define<boolean>({
       if (effect.is(setSymbolComposing)) value = effect.value
     }
     return value
+  },
+})
+
+interface CompositionNetTrack {
+  readonly netChanges: ChangeSet
+  readonly invalidated: boolean
+}
+
+/** 本轮 IME 组合净变更追踪（compositionstart 归零、期间仅累积本地组合输入、
+ *  宏任务复位清空）：用于多光标定稿时精确证明哪些位置实际收到了单字符纯插入，
+ *  防止同一 DOM 文本节点内未参与定稿的副光标把紧邻旧字符误判为本次输入。 */
+const compositionNetTrack = StateField.define<CompositionNetTrack | null>({
+  create: () => null,
+  update(value, tr) {
+    let next = value
+    for (const effect of tr.effects) {
+      if (effect.is(setSymbolComposing)) {
+        next = effect.value
+          ? { netChanges: ChangeSet.empty(tr.newDoc.length), invalidated: false }
+          : null
+      }
+    }
+    if (next === null || !tr.docChanged) {
+      return next
+    }
+    if (next.invalidated || tr.annotation(externalSync) || tr.annotation(builtinEditOrigin)) {
+      return { netChanges: next.netChanges, invalidated: true }
+    }
+    return { netChanges: next.netChanges.compose(tr.changes), invalidated: false }
   },
 })
 
@@ -152,10 +193,11 @@ const autoclosePairs = StateField.define<readonly AutoclosePairSpan[]>({
         }
       }
     }
-    const add = tr.effects.find((effect) => effect.is(addAutoclosePair))
-    if (add) {
-      // 补全事务自带新坐标（本事务产物），不再经 mapPos 平移
-      next = [...next, add.value as AutoclosePairSpan]
+    for (const effect of tr.effects) {
+      if (effect.is(addAutoclosePair)) {
+        // 补全事务自带新坐标（本事务产物），不再经 mapPos 平移；支持多光标同笔追加
+        next = [...next, effect.value]
+      }
     }
     // 对内字符不再是 open+close（对内输入了内容或被改写）：失效。
     // 逐项 sliceString 的成本与自动对数量同阶（每次补全至多 +1，用户
@@ -235,13 +277,12 @@ function isInInlineCode(
   return false
 }
 
-/** 构造中文弯引号反扫用的正文位置判定器（复用 shared/addonSyntaxApi，
- *  按行缓存行类型与行内公式区间，每行只扣一次工作预算，避免双扣与重复扫描） */
-function createProseChecker(
+/** 构造可多光标共享的中文弯引号正文判定器（复用 shared/addonSyntaxApi，
+ *  按行缓存行类型与行内公式区间，整笔共享一份 128K 工作预算，每行只扣一次） */
+function createSharedProseChecker(
   state: EditorState,
-  insertionLogicalPos: number,
   mapPos: (logicalPos: number) => number = (p) => p,
-): (logicalPos: number) => boolean | null {
+): (logicalPos: number, forInsertion: boolean) => boolean | null {
   const deco = state.field(liveDecorationsField, false)
   if (!deco) {
     return () => null
@@ -255,7 +296,7 @@ function createProseChecker(
   let remainingWork = CJK_QUOTE_REVERSE_SCAN_LIMIT
   const lineCache = new Map<number, { prose: boolean; inlineMath: readonly MathOccurrence[] | null }>()
 
-  return (logicalPos: number): boolean | null => {
+  return (logicalPos: number, forInsertion: boolean): boolean | null => {
     const actualPos = Math.min(Math.max(0, mapPos(logicalPos)), state.doc.length)
     const line = state.doc.lineAt(actualPos)
     let cached = lineCache.get(line.from)
@@ -276,7 +317,6 @@ function createProseChecker(
     if (!cached.prose) {
       return false
     }
-    const forInsertion = logicalPos === insertionLogicalPos
     if (isInInlineCode(source.tree, actualPos, forInsertion)) {
       return false
     }
@@ -335,33 +375,46 @@ function matchesBracketOrQuoteEmptyPair(
   )
 }
 
-/** 单条纯插入提取：{from===to 的单条变更, 插入文本}，否则 null。
- *  独立 mismatch 标志判废（同 symbolWrap.singleCharReplacements 写法）：
- *  直接置 found=null 会在「插、替、插」多变更序列下被第三条纯插入复活 */
-function singleInsertionOf(tr: Transaction): { from: number; text: string } | null {
+/** 同字符单字纯插入序列提取（按文档升序）：每条均为 from===to 的单字符插入
+ *  且插入字符一致，否则 null。独立 mismatch 标志判废，防止「插、替、插」复活。 */
+function uniformSingleCharInsertionsOf(
+  tr: Transaction,
+): { ch: string; items: { fromA: number; fromB: number }[] } | null {
   if (tr.changes.empty) {
     return null
   }
-  let found: { from: number; text: string } | null = null
+  let ch: string | null = null
+  const items: { fromA: number; fromB: number }[] = []
   let mismatch = false
-  tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
+  tr.changes.iterChanges((fromA, toA, fromB, _toB, inserted) => {
     if (mismatch) {
       return
     }
-    if (found || from !== to) {
+    const text = inserted.toString()
+    if (fromA !== toA || text.length !== 1) {
       mismatch = true
       return
     }
-    found = { from, text: inserted.toString() }
+    if (ch === null) {
+      ch = text
+    } else if (ch !== text) {
+      mismatch = true
+      return
+    }
+    items.push({ fromA, fromB })
   })
-  return mismatch ? null : found
+  if (mismatch || ch === null || items.length === 0) {
+    return null
+  }
+  return { ch, items }
 }
 
 /**
- * 补全/越过的输入改写 filter。门控链（全部短路条件，规格 #123）：
+ * 补全/越过的输入改写 filter。门控链（规格 #123 + #749 多光标中文弯引号）：
  * 设置开（扩展经 Compartment 热重配增删，关闭时本 filter 不在装配中）
- * → input 类事务 → 非粘贴/拖放 → 非组合中 → 单条单字符纯插入 →
- * 单 range 空选区 → 非表格格区 → 注册表命中 → 越过或补全判定。
+ * → input 类事务 → 非粘贴/拖放 → 非组合中 → 同字符单字纯插入 →
+ * 全空选区且插入点一一对齐 → 非表格格区 → 注册表命中 → 越过或补全判定。
+ * 多光标仅对中文弯引号（closeCanOpenPair）开放，其余符号维持单光标门控。
  */
 const autocloseInputFilter = EditorState.transactionFilter.of((tr) => {
   if (tr.annotation(builtinEditOrigin)) {
@@ -373,34 +426,94 @@ const autocloseInputFilter = EditorState.transactionFilter.of((tr) => {
   if (tr.startState.field(symbolComposing, false)) {
     return tr
   }
-  const insertion = singleInsertionOf(tr)
-  if (!insertion || insertion.text.length !== 1) {
+  const parsed = uniformSingleCharInsertionsOf(tr)
+  if (!parsed) {
     return tr
   }
   const state = tr.startState
   const selection = state.selection
-  if (selection.ranges.length !== 1 || !selection.main.empty) {
+  if (selection.ranges.length !== parsed.items.length) {
     return tr
   }
-  const pos = selection.main.head
-  if (pos !== insertion.from) {
-    return tr // 插入点与光标分离（异常形态）：不接管
+  for (let i = 0; i < selection.ranges.length; i++) {
+    const range = selection.ranges[i]!
+    if (!range.empty || range.head !== parsed.items[i]!.fromA) {
+      return tr // 存在非空选区或插入点与光标分离：不接管
+    }
   }
   if (state.field(tableRegionField, false)) {
     return tr // 表格格区：替换语义归 replaceTableRegionInput
   }
-  const ch = insertion.text
+  const ch = parsed.ch
   const entry = findAutocloseEntry(ch)
   if (!entry) {
     return tr
   }
   const event = tr.annotation(Transaction.userEvent)
   const keepEvent = event ? Transaction.userEvent.of(event) : undefined
+  const editEpoch = state.field(addonEditEpoch, false) ?? 0
 
-  // 闭合越过（零插入纯选区，不产生写回）：
+  // 多光标路径：仅承接中文弯引号（closeCanOpenPair），整笔共享一份正文分类预算与
+  // 128K 反扫字符读取预算逐点计划，放行整笔原始多点插入并交微任务单笔兜底（行为链 M1 优先、单步撤销）。
+  if (selection.ranges.length > 1) {
+    if (!entry.closeCanOpenPair) {
+      return tr
+    }
+    const sharedProse = createSharedProseChecker(state)
+    const scanBudget = { remaining: CJK_QUOTE_REVERSE_SCAN_LIMIT }
+    const entries: TypedAutocloseEntry[] = []
+    let hasActiveAction = false
+    for (const item of parsed.items) {
+      const pos = item.fromA
+      const cjkAction = planCjkQuoteKey({
+        docLength: state.doc.length,
+        pos,
+        ch,
+        charAt: (i) => state.sliceDoc(i, i + 1),
+        isProseAt: (i) => sharedProse(i, i === pos),
+        scanBudget,
+      })
+      let action: TypedAutocloseAction = 'keep'
+      if (cjkAction === 'skip' || cjkAction === 'open-pair') {
+        action = cjkAction
+      } else if (ch === entry.open) {
+        const ctx = {
+          charBefore: pos > 0 ? state.sliceDoc(pos - 1, pos) : '',
+          charAfter: pos < state.doc.length ? state.sliceDoc(pos, pos + 1) : '',
+          runBefore: entry.mirrorAtRunStartOnly ? runBeforeOf(state, pos, ch) : 0,
+          inCode: inCodeContext(state, pos),
+        }
+        if (shouldAutoclose(entry, ctx)) {
+          action = 'close'
+        }
+      }
+      if (action !== 'keep') {
+        hasActiveAction = true
+      }
+      entries.push({
+        posAfterRaw: item.fromB,
+        inserted: ch,
+        open: entry.open,
+        close: entry.close,
+        action,
+      })
+    }
+    if (!hasActiveAction) {
+      return tr
+    }
+    return passThroughAutocloseSpec(tr, {
+      entries,
+      docLength: tr.newDoc.length,
+      editEpoch,
+    }, keepEvent)
+  }
+
+  const pos = parsed.items[0]!.fromA
+  const posAfterRaw = parsed.items[0]!.fromB
+
+  // 空对闭合越过（零插入纯选区，不产生写回）：
   // 1) 自动补出的空对（覆盖所有注册项含 Markdown 自反符）；
-  // 2) 括号/引号的任意空对（手打/粘贴/重载后均生效；中文弯引号空对内再键开引号同越过）；
-  // 3) 中文弯引号非空未闭合引文紧贴闭引号时，键入同类任一端（“/” 或 ‘/’）越过。
+  // 2) 括号/引号的任意空对（手打/粘贴/重载后均生效；中文弯引号空对内再键开引号同越过）。
   if (ch === entry.close) {
     const pairs = state.field(autoclosePairs, false) ?? []
     for (const pair of pairs) {
@@ -414,31 +527,32 @@ const autocloseInputFilter = EditorState.transactionFilter.of((tr) => {
     return skipCloseSpec(pos + entry.close.length, keepEvent)
   }
 
+  // 中文弯引号非空引文跳过与右引号开新对：均走 #597 原始放行 + 微任务兜底
+  // （先驱动附加组件行为链 M1；无组件接管时，skip 撤回刚插字符并与暂缓段净抵消为空，
+  // 维持零宿主写回且与 IME 路径行为一致）。
   let cjkQuoteAction: ReturnType<typeof planCjkQuoteKey> = 'none'
   if (entry.closeCanOpenPair) {
+    const sharedProse = createSharedProseChecker(state)
     cjkQuoteAction = planCjkQuoteKey({
       docLength: state.doc.length,
       pos,
       ch,
       charAt: (i) => state.sliceDoc(i, i + 1),
-      isProseAt: createProseChecker(state, pos),
+      isProseAt: (i) => sharedProse(i, i === pos),
     })
-    if (cjkQuoteAction === 'skip') {
-      return skipCloseSpec(pos + entry.close.length, keepEvent)
+    if (cjkQuoteAction === 'skip' || cjkQuoteAction === 'open-pair') {
+      return passThroughAutocloseSpec(tr, {
+        entries: [{
+          posAfterRaw,
+          inserted: ch,
+          open: entry.open,
+          close: entry.close,
+          action: cjkQuoteAction,
+        }],
+        docLength: tr.newDoc.length,
+        editEpoch,
+      }, keepEvent)
     }
-  }
-
-  // 中文弯引号右引号开新对（兼容交替输出左右引号的输入法）：放行原始单字符，
-  // 微任务兜底替换为 open+close 并登记 autoclosePairs（与 #597 同构）
-  if (cjkQuoteAction === 'open-pair') {
-    return passThroughAutocloseSpec(tr, {
-      pos,
-      inserted: ch,
-      open: entry.open,
-      close: entry.close,
-      docLength: tr.newDoc.length,
-      editEpoch: state.field(addonEditEpoch, false) ?? 0,
-    }, keepEvent)
   }
 
   // 触发补全（仅键入 open；自反符号 open === close 先经越过分支）
@@ -458,12 +572,15 @@ const autocloseInputFilter = EditorState.transactionFilter.of((tr) => {
   }
   // #597/#600 键入路径：放行原始单字符插入，微任务兜底补闭合
   return passThroughAutocloseSpec(tr, {
-    pos,
-    inserted: ch,
-    open: entry.open,
-    close: entry.close,
+    entries: [{
+      posAfterRaw,
+      inserted: ch,
+      open: entry.open,
+      close: entry.close,
+      action: 'close',
+    }],
     docLength: tr.newDoc.length,
-    editEpoch: state.field(addonEditEpoch, false) ?? 0,
+    editEpoch,
   }, keepEvent)
 })
 
@@ -509,8 +626,7 @@ const deleteAutoclosePair: Command = (view) => {
  *  （避免 frontmatter 末行 `---|` 或单行块公式 `$$a$$|` 定稿污染语法树） */
 interface CompositionStartSymbolSnapshot {
   readonly pairs: readonly AutoclosePairSpan[]
-  readonly startPos: number
-  readonly startProse: boolean | null
+  readonly cursors: readonly { readonly startPos: number; readonly startProse: boolean | null }[]
 }
 
 const compositionStartSnapshots = new WeakMap<EditorView, CompositionStartSymbolSnapshot>()
@@ -524,6 +640,211 @@ function dispatchCompositionSkip(view: EditorView, insertPos: number, pos: numbe
     annotations: builtinEditOrigin.of(true),
     scrollIntoView: true,
   })
+}
+
+/** 按升序条目批量派发符号兜底变更（单笔 builtinEditOrigin 事务，同时维护新选区与自动对登记） */
+function dispatchBatchAutoclose(
+  view: EditorView,
+  entries: readonly TypedAutocloseEntry[],
+  mainIndex: number,
+): void {
+  const changes: { from: number; to?: number; insert?: string }[] = []
+  const newRanges: ReturnType<typeof EditorSelection.cursor>[] = []
+  const effects: StateEffect<AutoclosePairSpan>[] = []
+  let delta = 0
+  for (const e of entries) {
+    const startAfterRaw = e.posAfterRaw
+    const endAfterRaw = startAfterRaw + e.inserted.length
+    if (e.action === 'close') {
+      changes.push({ from: endAfterRaw, insert: e.close })
+      const pairFrom = startAfterRaw + delta
+      const pairTo = pairFrom + e.open.length + e.close.length
+      effects.push(addAutoclosePair.of({ from: pairFrom, to: pairTo, open: e.open, close: e.close }))
+      newRanges.push(EditorSelection.cursor(e.cursorAfterClose ?? (pairFrom + e.open.length)))
+      delta += e.close.length
+    } else if (e.action === 'open-pair') {
+      changes.push({ from: startAfterRaw, to: endAfterRaw, insert: e.open + e.close })
+      const pairFrom = startAfterRaw + delta
+      const pairTo = pairFrom + e.open.length + e.close.length
+      effects.push(addAutoclosePair.of({ from: pairFrom, to: pairTo, open: e.open, close: e.close }))
+      newRanges.push(EditorSelection.cursor(pairFrom + e.open.length))
+      delta += e.open.length + e.close.length - e.inserted.length
+    } else if (e.action === 'skip') {
+      changes.push({ from: startAfterRaw, to: endAfterRaw })
+      newRanges.push(EditorSelection.cursor(startAfterRaw + delta + e.close.length))
+      delta -= e.inserted.length
+    } else {
+      newRanges.push(EditorSelection.cursor(endAfterRaw + delta))
+    }
+  }
+  if (changes.length === 0) {
+    return
+  }
+  view.dispatch({
+    changes,
+    selection: EditorSelection.create(newRanges, mainIndex),
+    effects: effects.length > 0 ? effects : undefined,
+    userEvent: 'input.type',
+    // #595/#597 内置来源标记：行为链不消费本事务；userEvent 保留 input.*
+    // 维持撤销惯例与「一次补全=一笔 edit.request」出站合并不变
+    annotations: builtinEditOrigin.of(true),
+    scrollIntoView: true,
+  })
+}
+
+/** 逻辑坐标（剔除 N 个已提交单字符）→ 当前文档坐标（二分查找 O(log K)）：
+ *  strict=true 用于位置映射（插入点落到提交字符起点）；strict=false 用于历史字符索引映射 */
+function countPrePositionsBefore(prePositions: readonly number[], logicalPos: number, strict: boolean): number {
+  let lo = 0
+  let hi = prePositions.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    const p = prePositions[mid]!
+    if (strict ? p < logicalPos : p <= logicalPos) {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return lo
+}
+
+/** 多光标 IME 提交的中文弯引号兜底处理：
+ *  以本轮真实 composition 净变更证明哪些光标实际收到了单字符纯插入 data，
+ *  未收到定稿的副光标强制 keep、不改写旧正文；无法证明时保守整笔放弃。 */
+function attemptMultiCursorCompositionQuote(
+  view: EditorView,
+  data: string,
+  entry: SymbolPairEntry,
+  startSnapshot: CompositionStartSymbolSnapshot | undefined,
+): void {
+  const state = view.state
+  const track = state.field(compositionNetTrack, false)
+  if (!track || track.invalidated || track.netChanges.empty) {
+    return
+  }
+  const committed: { fromA: number; fromB: number }[] = []
+  let validPureInsertions = true
+  track.netChanges.iterChanges((fromA, toA, fromB, _toB, inserted) => {
+    if (!validPureInsertions) {
+      return
+    }
+    if (fromA !== toA || inserted.toString() !== data) {
+      validPureInsertions = false
+      return
+    }
+    committed.push({ fromA, fromB })
+  })
+  if (!validPureInsertions || committed.length === 0) {
+    return
+  }
+
+  const selection = state.selection
+  const heads = selection.ranges.map((r) => r.head)
+  for (let i = 1; i < heads.length; i++) {
+    if (heads[i]! <= heads[i - 1]!) {
+      return
+    }
+  }
+  const committedByEnd = new Map<number, { fromA: number; fromB: number }>()
+  for (const item of committed) {
+    const endPos = item.fromB + data.length
+    if (endPos > state.doc.length || state.sliceDoc(item.fromB, endPos) !== data) {
+      return
+    }
+    committedByEnd.set(endPos, item)
+  }
+  // 本轮每一条实际插入都必须对应当前某个空光标落点；否则说明选区已偏移，保守放弃
+  let matchedCount = 0
+  for (const head of heads) {
+    if (committedByEnd.has(head)) {
+      matchedCount++
+    }
+  }
+  if (matchedCount !== committed.length) {
+    return
+  }
+
+  const prePositions = committed.map((item) => item.fromA)
+  const origDocLength = track.netChanges.length
+  const sharedProse = createSharedProseChecker(
+    state,
+    (logicalPos) => logicalPos + countPrePositionsBefore(prePositions, logicalPos, true),
+  )
+  const charAtOrig = (logicalIdx: number): string => {
+    const actualIdx = logicalIdx + countPrePositionsBefore(prePositions, logicalIdx, false)
+    return state.sliceDoc(actualIdx, actualIdx + 1)
+  }
+  const snapByStartPos = new Map<number, boolean | null>()
+  if (startSnapshot) {
+    for (const c of startSnapshot.cursors) {
+      snapByStartPos.set(c.startPos, c.startProse)
+    }
+  }
+
+  const entries: TypedAutocloseEntry[] = []
+  const scanBudget = { remaining: CJK_QUOTE_REVERSE_SCAN_LIMIT }
+  let hasActiveAction = false
+  for (const head of heads) {
+    const item = committedByEnd.get(head)
+    if (!item) {
+      // 该光标未收到本轮定稿：保持原位与原文不动，绝不触碰左侧既有字符
+      entries.push({
+        posAfterRaw: head,
+        inserted: '',
+        open: entry.open,
+        close: entry.close,
+        action: 'keep',
+      })
+      continue
+    }
+    const insertPos = item.fromB
+    const prePos = item.fromA
+    const rightMatchesClose = state.sliceDoc(head, head + entry.close.length) === entry.close
+    const hasSnap = snapByStartPos.has(prePos)
+    const snapProse = hasSnap ? snapByStartPos.get(prePos)! : true
+    const startNonProse = hasSnap && snapProse !== true
+    const cjkAction = planCjkQuoteKey({
+      docLength: origDocLength,
+      pos: prePos,
+      ch: data,
+      charAt: charAtOrig,
+      isProseAt: (logicalPos) =>
+        logicalPos === prePos && startNonProse
+          ? snapProse
+          : sharedProse(logicalPos, logicalPos === prePos),
+      scanBudget,
+    })
+    let action: TypedAutocloseAction = 'keep'
+    if (cjkAction === 'skip' && rightMatchesClose) {
+      action = 'skip'
+    } else if (cjkAction === 'open-pair') {
+      action = 'open-pair'
+    } else if (data === entry.open && !rightMatchesClose) {
+      const ctx = {
+        charBefore: insertPos >= 1 ? state.sliceDoc(insertPos - 1, insertPos) : '',
+        charAfter: head < state.doc.length ? state.sliceDoc(head, head + 1) : '',
+        runBefore: entry.mirrorAtRunStartOnly ? runBeforeOf(state, insertPos, data) : 0,
+        inCode: inCodeContext(state, head),
+      }
+      if (shouldAutoclose(entry, ctx)) {
+        action = 'close'
+      }
+    }
+    if (action !== 'keep') {
+      hasActiveAction = true
+    }
+    entries.push({
+      posAfterRaw: insertPos,
+      inserted: data,
+      open: entry.open,
+      close: entry.close,
+      action,
+    })
+  }
+  if (hasActiveAction) {
+    dispatchBatchAutoclose(view, entries, selection.mainIndex)
+  }
 }
 
 /** IME 提交补全（compositionend 主动路径）：Chromium 链路里组合的最终
@@ -555,11 +876,17 @@ function attemptCompositionCommitClose(
   if ((state.field(addonEditEpoch, false) ?? 0) !== commitEditEpoch) {
     return // 行为链同步组件已修饰文档：内置兜底让位
   }
-  const selection = state.selection
-  if (selection.ranges.length !== 1 || !selection.main.empty) {
+  if (state.field(tableRegionField, false)) {
     return
   }
-  if (state.field(tableRegionField, false)) {
+  const selection = state.selection
+  if (!selection.ranges.every((r) => r.empty)) {
+    return
+  }
+  if (selection.ranges.length > 1) {
+    if (entry.closeCanOpenPair) {
+      attemptMultiCursorCompositionQuote(view, data, entry, startSnapshot)
+    }
     return
   }
   const pos = selection.main.head
@@ -599,17 +926,18 @@ function attemptCompositionCommitClose(
   //    组合前起点已判定为非正文时沿用起点结论，防止 frontmatter 末行 `---|`
   //    或单行块公式 `$$a$$|` 定稿污染语法树而误判为正文）
   if (entry.closeCanOpenPair) {
-    const baseProseChecker = createProseChecker(state, insertPos, (i) => (i <= insertPos ? i : i + 1))
+    const sharedProse = createSharedProseChecker(state, (i) => (i <= insertPos ? i : i + 1))
+    const singleSnap = startSnapshot && startSnapshot.cursors.length === 1 ? startSnapshot.cursors[0] : undefined
     const startNonProse =
-      startSnapshot !== undefined &&
-      startSnapshot.startPos === insertPos &&
-      startSnapshot.startProse !== true
+      singleSnap !== undefined &&
+      singleSnap.startPos === insertPos &&
+      singleSnap.startProse !== true
     const action = planCjkQuoteKey({
       docLength: state.doc.length - 1,
       pos: insertPos,
       ch: data,
       charAt: (i) => (i < insertPos ? state.sliceDoc(i, i + 1) : state.sliceDoc(i + 1, i + 2)),
-      isProseAt: (i) => (i === insertPos && startNonProse ? startSnapshot.startProse : baseProseChecker(i)),
+      isProseAt: (i) => (i === insertPos && startNonProse ? singleSnap.startProse : sharedProse(i, i === insertPos)),
     })
     if (action === 'skip' && rightMatchesClose) {
       dispatchCompositionSkip(view, insertPos, pos, entry.close.length)
@@ -666,50 +994,35 @@ function attemptCompositionCommitClose(
   })
 }
 
-/** #597 键入路径兜底补全（filter 放行原始键入后的微任务时点）：
+/** #597 键入路径兜底补全/跳过（filter 放行原始键入后的微任务时点）：
  *  镜像 attemptCompositionCommitClose 的结构与防御。形态校验（追加式）：
- *  光标仍紧邻原始插入字符之后且左侧字符未被改写——链（M1 微任务先执行）
- *  已改写区间或移动光标时让位（组件产出为终态，零重复内容）。通过则
- *  补闭合（右引号开新对时将原始右引号替换为 open+close）+ addAutoclosePair
- *  （自动状态登记移到 attempt，filter 不再写 effect——与下一按键之间只隔
- *  微任务，事件循环保证不可达竞态）。 */
+ *  各光标仍紧邻原始插入字符之后且左侧字符未被改写、文档长度与组件纪元
+ *  未变化——链（M1 微任务先执行）已改写区间或移动光标时让位（组件产出
+ *  为终态，零重复内容）。通过则统一以单笔 builtinEditOrigin 事务落地。 */
 function attemptTypedAutoclose(view: EditorView, pending: TypedAutoclosePending): void {
   if (view.compositionStarted || view.state.readOnly) {
     return
   }
   const state = view.state
   const selection = state.selection
-  if (selection.ranges.length !== 1 || !selection.main.empty) {
-    return
-  }
-  const pos = selection.main.head
-  if (pos !== pending.pos + pending.inserted.length ||
-      state.sliceDoc(pos - pending.inserted.length, pos) !== pending.inserted ||
+  if (selection.ranges.length !== pending.entries.length ||
       state.doc.length !== pending.docLength ||
       (state.field(addonEditEpoch, false) ?? 0) !== pending.editEpoch) {
-    return // 原始插入已被链改写 / 光标已移动 / 文档被净改写 / 组件已修饰（含等长，评审 001 续）：让位
+    return // 选区数量改变 / 文档被净改写 / 组件已修饰（含等长，评审 001 续）：让位
   }
-  const replaceInserted = pending.inserted !== pending.open
-  const changes = replaceInserted
-    ? { from: pending.pos, to: pos, insert: pending.open + pending.close }
-    : { from: pos, insert: pending.close }
-  const pairEnd = pending.pos + pending.open.length + pending.close.length
-  view.dispatch({
-    changes,
-    selection: EditorSelection.cursor(pending.cursorAfterClose ?? (pending.pos + pending.open.length)),
-    effects: addAutoclosePair.of({
-      from: pending.pos,
-      to: pairEnd,
-      open: pending.open,
-      close: pending.close,
-    }),
-    userEvent: 'input.type',
-    // #595/#597 内置来源标记：行为链不消费本事务（键入路径已由放行的
-    // 原始事务以干净形态驱动过一次）；userEvent 保留 input.* 维持撤销
-    // 惯例与「一次补全=一笔 edit.request」出站合并不变
-    annotations: builtinEditOrigin.of(true),
-    scrollIntoView: true,
-  })
+  for (let i = 0; i < pending.entries.length; i++) {
+    const range = selection.ranges[i]!
+    const e = pending.entries[i]!
+    if (!range.empty ||
+        range.head !== e.posAfterRaw + e.inserted.length ||
+        state.sliceDoc(e.posAfterRaw, range.head) !== e.inserted) {
+      return // 原始插入已被链改写或光标已移动：整笔让位
+    }
+    if (e.action === 'skip' && state.sliceDoc(range.head, range.head + e.close.length) !== e.close) {
+      return // 右侧闭合符号已变化：让位
+    }
+  }
+  dispatchBatchAutoclose(view, pending.entries, selection.mainIndex)
 }
 
 /** 键入补全 pending 是否在本事务上（#600）：blankRow 规范化整行重建会
@@ -744,14 +1057,19 @@ export const typedAutocloseScheduler = EditorView.updateListener.of((update) => 
       // 语义在闭合符后）。注册表 open 不含 | 与换行，escapeCellText 恒
       // 等长——若未来出现会变宽的转义，attempt 的追加式校验自然让位
       const raw = tr.annotation(blankRowRawInput)
-      const pending = raw
-        ? {
-            ...effect.value,
-            pos: raw.insertAt,
-            docLength: tr.newDoc.length,
-            cursorAfterClose: raw.insertAt + effect.value.open.length + effect.value.close.length,
-          }
-        : effect.value
+      const base = effect.value
+      const pending: TypedAutoclosePending =
+        raw && base.entries.length === 1 && base.entries[0]!.action === 'close'
+          ? {
+              ...base,
+              entries: [{
+                ...base.entries[0]!,
+                posAfterRaw: raw.insertAt,
+                cursorAfterClose: raw.insertAt + base.entries[0]!.open.length + base.entries[0]!.close.length,
+              }],
+              docLength: tr.newDoc.length,
+            }
+          : base
       queueMicrotask(() => attemptTypedAutoclose(update.view, pending))
     }
   }
@@ -777,17 +1095,21 @@ const symbolCompositionTracker = EditorView.domEventHandlers({
       composingResetTimers.delete(view)
     }
     const sel = view.state.selection
-    if (sel.ranges.length === 1 && sel.main.empty) {
-      const startPos = sel.main.head
+    if (sel.ranges.length >= 1 && sel.ranges.every((r) => r.empty)) {
+      const sharedProse = createSharedProseChecker(view.state)
       compositionStartSnapshots.set(view, {
         pairs: view.state.field(autoclosePairs, false) ?? [],
-        startPos,
-        startProse: createProseChecker(view.state, startPos)(startPos),
+        cursors: sel.ranges.map((r) => ({
+          startPos: r.head,
+          startProse: sharedProse(r.head, true),
+        })),
       })
     } else {
       compositionStartSnapshots.delete(view)
     }
-    if (!view.state.field(symbolComposing, false)) {
+    // 常规正文下每轮组合起点均派发 setSymbolComposing(true)，确保连续组合下 compositionNetTrack 归零；
+    // 表格矩形格区活跃且 symbolComposing 已置位时不重复派发，避免触发 tableCellInput.update 的 removeAllRanges 打断组合态
+    if (!view.state.field(symbolComposing, false) || !view.state.field(tableRegionField, false)) {
       view.dispatch({ effects: setSymbolComposing.of(true) })
     }
   },
@@ -816,6 +1138,7 @@ const symbolCompositionTracker = EditorView.domEventHandlers({
  * 主簿记 listener 之后）。 */
 export const symbolAutocomplete = [
   symbolComposing,
+  compositionNetTrack,
   autoclosePairs,
   symbolCompositionTracker,
   autocloseInputFilter,

@@ -620,3 +620,114 @@ describe('#597 键入路径：选区包裹（单/多 range）', () => {
     expect(view.state.selection.main.head).toBe(2)
   })
 })
+
+describe('中文弯引号键（#749 审查修复）：非空跳过让位行为链与多光标单笔出站', () => {
+  it('“甲|” 直接键入 ” 先驱动同步行为链，无接管时兜底越过且零宿主写回', async () => {
+    const { drives, docAtDrive, sent, view } = setup('“甲”')
+    useSegmentClock()
+    view.dispatch({ selection: { anchor: 2 } })
+    view.dispatch({ changes: { from: 2, insert: '”' }, selection: { anchor: 3 }, userEvent: 'input.type' })
+    await settleMicrotasks()
+    expect(drives).toEqual([
+      { instanceId: 'main', userEvent: 'input.type', inputText: '”', replaced: null },
+    ])
+    // M1 驱动时点为原始键入快照，兜底尚未撤回
+    expect(docAtDrive).toEqual(['“甲””'])
+    // M3 兜底撤回重复字符并越过原有闭引号
+    expect(view.state.doc.toString()).toBe('“甲”')
+    expect(view.state.selection.main.head).toBe(3)
+    // 暂缓队列净抵消为空，flush 后严格零 edit.request 写回
+    await vi.advanceTimersByTimeAsync(20)
+    expect(editRequests(sent)).toHaveLength(0)
+  })
+
+  it('“甲|” 直接键入 ” 与 IME 定稿均驱动行为链一次；组件接管时内置跳过让位', async () => {
+    // 直接键入：同步组件改写，内置跳过让位
+    const typed = setup('“甲”', (input, view) => {
+      if (input.inputText === '”') {
+        view.dispatch({
+          changes: { from: 2, to: 4, insert: '」' },
+          selection: { anchor: 3 },
+          annotations: addonEditOriginTag.of({
+            origins: [{ addonId: 'pub.demo', opId: 'op-typed-skip', undo: 'atomic' }],
+          }),
+        })
+      }
+    })
+    typed.view.dispatch({ selection: { anchor: 2 } })
+    typed.view.dispatch({ changes: { from: 2, insert: '”' }, selection: { anchor: 3 }, userEvent: 'input.type' })
+    await settleMicrotasks()
+    expect(typed.drives).toHaveLength(1)
+    expect(typed.drives[0]!.inputText).toBe('”')
+    expect(typed.view.state.doc.toString()).toBe('“甲」')
+    expect(typed.view.state.selection.main.head).toBe(3)
+
+    // IME 定稿对照组：同位置同样驱动行为链一次且组件产出为终态
+    const ime = setup('“甲”', (input, view) => {
+      if (input.inputText === '”') {
+        view.dispatch({
+          changes: { from: 2, to: 4, insert: '」' },
+          selection: { anchor: 3 },
+          annotations: addonEditOriginTag.of({
+            origins: [{ addonId: 'pub.demo', opId: 'op-ime-skip', undo: 'atomic' }],
+          }),
+        })
+      }
+    })
+    ime.view.dispatch({ selection: { anchor: 2 } })
+    ime.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'start', text: '' })
+    ime.view.dispatch({ changes: { from: 2, insert: '”' }, selection: { anchor: 3 }, userEvent: 'input.type.compose' })
+    ime.controller.handleHostMessage({ kind: 'sync.test.composition', phase: 'end', text: '”' })
+    await settleMicrotasks()
+    expect(ime.drives).toHaveLength(1)
+    expect(ime.drives[0]!.inputText).toBe('”')
+    expect(ime.view.state.doc.toString()).toBe('“甲」')
+    expect(ime.view.state.selection.main.head).toBe(3)
+  })
+
+  it('多光标甲|\\n\\n乙| 直接键入 ” 先驱动行为链、无接管单笔出站可一次撤销，有接管则让位', async () => {
+    const plain = setup('甲\n\n乙')
+    useSegmentClock()
+    plain.view.dispatch({
+      selection: EditorSelection.create([EditorSelection.cursor(1), EditorSelection.cursor(4)], 0),
+    })
+    plain.view.dispatch({
+      changes: [
+        { from: 1, insert: '”' },
+        { from: 4, insert: '”' },
+      ],
+      selection: EditorSelection.create([EditorSelection.cursor(2), EditorSelection.cursor(6)], 0),
+      userEvent: 'input.type',
+    })
+    await settleMicrotasks()
+    expect(plain.drives).toHaveLength(1)
+    expect(plain.docAtDrive).toEqual(['甲”\n\n乙”'])
+    expect(plain.view.state.doc.toString()).toBe('甲“”\n\n乙“”')
+    await vi.advanceTimersByTimeAsync(20)
+    const reqs = editRequests(plain.sent)
+    expect(reqs).toHaveLength(1)
+    expect(undoOnceOver(reqs, '甲\n\n乙')).toBe('甲\n\n乙')
+
+    const yielded = setup('甲\n\n乙', (_input, view) => {
+      view.dispatch({
+        changes: { from: 1, to: 2, insert: '「」' },
+        annotations: addonEditOriginTag.of({
+          origins: [{ addonId: 'pub.demo', opId: 'op-multi-yield', undo: 'atomic' }],
+        }),
+      })
+    })
+    yielded.view.dispatch({
+      selection: EditorSelection.create([EditorSelection.cursor(1), EditorSelection.cursor(4)], 0),
+    })
+    yielded.view.dispatch({
+      changes: [
+        { from: 1, insert: '”' },
+        { from: 4, insert: '”' },
+      ],
+      selection: EditorSelection.create([EditorSelection.cursor(2), EditorSelection.cursor(6)], 0),
+      userEvent: 'input.type',
+    })
+    await settleMicrotasks()
+    expect(yielded.view.state.doc.toString()).toBe('甲「」\n\n乙”')
+  })
+})
