@@ -277,7 +277,7 @@ const liveNumberGutter = gutter({
 
 /** 行号栏按 CM6 约定对读屏隐藏。键盘进入问题行时用编辑器已有的 live region
  * 播报，不把每一条警告变成 Tab 停靠点，也不在正文上自动弹出鼠标气泡。 */
-const announceTableWarnings = EditorView.updateListener.of((update) => {
+export const announceTableWarnings = EditorView.updateListener.of((update) => {
   const { view, state, startState } = update
   if (!view.hasFocus || !(update.focusChanged || update.selectionSet || update.docChanged ||
       startState.field(liveDecorationsField, false)?.tableGridWarnings !==
@@ -303,7 +303,6 @@ export function liveLineNumbers() {
   return [
     liveNumberGutter,
     tableLineNumberGutterClasses,
-    announceTableWarnings,
   ]
 }
 

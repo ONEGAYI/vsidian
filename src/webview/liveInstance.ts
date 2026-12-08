@@ -79,7 +79,7 @@ import { liveBlockId } from './liveBlockId'
 import { anchorFlash } from './anchorFlash'
 import { codeCardConfigFacet, codeCardCopyRequest, codeCardFoldField, codeCardHoverReveal, liveCodeCard, type CodeCardConfig } from './liveCodeCard'
 import { frontmatterEditing } from './frontmatterEditing'
-import { liveLineNumbers } from './liveLineNumbers'
+import { announceTableWarnings, liveLineNumbers } from './liveLineNumbers'
 import { hasTypedAutoclosePending, inBlockCodeContext, symbolAutocomplete, typedAutocloseScheduler } from './symbolAutocomplete'
 import { symbolSelectionWrap, typedWrapScheduler } from './symbolWrap'
 import { multicursorExtensions } from './multicursor'
@@ -2902,6 +2902,8 @@ export class LiveEditorInstance {
       // 标题实时预览装饰（#5 切片）：直接装饰（StateField）+ 间接装饰
       // （ViewPlugin 按 visibleRanges），见 liveDecorations.ts 头注释
       livePreviewDecorations,
+      // 正文诊断播报独立于行号栏，隐藏行号也能听到问题原因。
+      announceTableWarnings,
       // 右键保选区（#186 bug 1）：右键 mousedown 在选区内 preventDefault
       contextMenuSelectionGuard,
       // #10 链接/图片：视口间接装饰（链接 span、图片 widget）+ Ctrl/Cmd

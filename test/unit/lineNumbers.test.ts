@@ -182,6 +182,34 @@ describe('表格回退的行号提示', () => {
     }
   })
 
+  it.each(['初始关闭', '打开后关闭'])('行号%s时，进入问题行仍可听到正文播报', async (mode) => {
+    const { bridge } = makeBridge()
+    const parent = document.body.appendChild(document.createElement('div'))
+    const c = mount(bridge, parent)
+    installLocale('zh-cn', zhCn)
+    try {
+      if (mode === '初始关闭') {
+        c.handleHostMessage({ kind: 'settings.snapshot', values: { [SHOW_LINE_NUMBERS_KEY]: false } })
+      }
+      init(c, '| A | B |\n| --- | --- |\n| [[目标|别名]] | 甲 |')
+      const view = c.getView()!
+      if (mode === '打开后关闭') {
+        expect(tableWarnings(c)).toHaveLength(1)
+        c.handleHostMessage({ kind: 'settings.changed', values: { [SHOW_LINE_NUMBERS_KEY]: false } })
+      }
+      expect(view.dom.querySelector('.cm-lineNumbers')).toBeNull()
+      view.focus()
+      expect(view.hasFocus).toBe(true)
+      view.dispatch({ selection: { anchor: view.state.doc.line(3).from + 2 } })
+      await Promise.resolve()
+      expect(view.dom.querySelector('[aria-live="polite"]')?.textContent).toMatch(/3\s*列.*L2.*2\s*列/)
+    } finally {
+      c.dispose()
+      parent.remove()
+      installLocale('en', en)
+    }
+  })
+
   it('残缺引用标在该行；关闭块内渲染时报告设置而非把整表标成语法错误', () => {
     const { bridge } = makeBridge()
     const parent = document.body.appendChild(document.createElement('div'))
