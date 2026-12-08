@@ -9,11 +9,16 @@
 //   压缩已随带宽约束移除）
 // - 裸 \r 行尾不在支持范围（newline.ts 只处理 \r\n 与 \n，契约声明见
 //   test/unit/newline.test.ts）
-import { describe, it, expect } from 'vitest'
-import { gutterLineClass } from '@codemirror/view'
+import { describe, it, expect, vi } from 'vitest'
+import { Text } from '@codemirror/state'
+import { EditorView, gutterLineClass } from '@codemirror/view'
+import { installLocale } from '../../src/shared/i18n'
+import { en } from '../../src/shared/locales/en'
+import { zhCn } from '../../src/shared/locales/zh-cn'
 import { WebviewSyncController, createFontBoundingBoxMeasurer, type VsCodeBridge } from '../../src/webview/syncController'
-import { getLineNumberGutterStats } from '../../src/webview/liveLineNumbers'
-import { SHOW_LINE_NUMBERS_DEFAULT, SHOW_LINE_NUMBERS_KEY } from '../../src/shared/settings'
+import { liveDecorationsField } from '../../src/webview/liveDecorations'
+import { getLineNumberGutterStats, liveLineNumbers } from '../../src/webview/liveLineNumbers'
+import { SHOW_LINE_NUMBERS_DEFAULT, SHOW_LINE_NUMBERS_KEY, TABLE_BLOCK_RENDER_KEY } from '../../src/shared/settings'
 import type { WebviewToHost } from '../../src/shared/protocol'
 
 const DOC_URI = 'file:///d%3A/notes/ln.md'
@@ -31,9 +36,9 @@ function makeBridge() {
   return { bridge, sent }
 }
 
-function mount(bridge: VsCodeBridge): WebviewSyncController {
+function mount(bridge: VsCodeBridge, parent = document.createElement('div')): WebviewSyncController {
   const controller = new WebviewSyncController(bridge)
-  controller.mount(document.createElement('div'))
+  controller.mount(parent)
   return controller
 }
 
@@ -57,6 +62,147 @@ function gutterElements(c: WebviewSyncController): Array<{ text: string; classNa
     .filter((el) => (el as HTMLElement).style.visibility !== 'hidden')
     .map((el) => ({ text: el.textContent ?? '', className: el.className }))
 }
+
+function tableWarnings(c: WebviewSyncController) {
+  return Array.from(c.getView()!.dom.querySelectorAll('.cm-lineNumbers .vsidian-ln-table-warning'), (el) => ({
+    line: el.textContent,
+    tip: el.getAttribute('data-tooltip'),
+  }))
+}
+
+describe('表格回退的行号提示', () => {
+  it('只标列数不符的行；表外加行后跟随，修一行就撤掉该行标记', () => {
+    const { bridge } = makeBridge()
+    const parent = document.body.appendChild(document.createElement('div'))
+    const c = mount(bridge, parent)
+    installLocale('zh-cn', zhCn)
+    try {
+      init(c, '前文\n\n| A | B |\n| --- | --- |\n| [[目标|别名]] | 甲 |\n| 乙 | 丙 |\n| 缺列 |\n\n后文')
+      const view = c.getView()!
+      const lines = () => tableWarnings(c).map(warning => warning.line)
+      expect(lines()).toEqual(['5', '7'])
+      expect(tableWarnings(c)[0]!.tip).toMatch(/3\s*列.*L4.*2\s*列.*\\\|/)
+      expect(tableWarnings(c)[1]!.tip).toMatch(/1\s*列.*L4.*2\s*列/)
+      view.dispatch({ changes: { from: 0, insert: '新段\n\n' } })
+      expect(lines()).toEqual(['7', '9'])
+      expect(tableWarnings(c)[0]!.tip).toMatch(/3\s*列.*L6.*2\s*列.*\\\|/)
+      expect(tableWarnings(c)[1]!.tip).toMatch(/1\s*列.*L6.*2\s*列/)
+      installLocale('en', en)
+      expect(tableWarnings(c)[0]!.tip).toMatch(/3\b.*2\b.*L6.*\\\|/)
+      expect(tableWarnings(c)[1]!.tip).toMatch(/1\b.*2\b.*L6/)
+      installLocale('zh-cn', zhCn)
+      const aliasPipe = view.state.doc.toString().indexOf('|别名')
+      view.dispatch({ changes: { from: aliasPipe, insert: '\\' } })
+      expect(lines()).toEqual(['9'])
+      const missing = view.state.doc.line(9)
+      view.dispatch({ changes: { from: missing.to, insert: ' 补上 |' } })
+      expect(lines()).toEqual([])
+      expect(gutterTexts(c).filter(Boolean)).not.toContain('9')
+    } finally {
+      c.dispose()
+      parent.remove()
+      installLocale('en', en)
+    }
+  })
+
+  it('紧邻的 Setext 下划线把表格改判为标题时撤掉旧标记，删去下划线后恢复', () => {
+    const { bridge } = makeBridge()
+    const c = mount(bridge)
+    try {
+      const source = '| A | B |\n| --- | --- |\n| [[目标|别名]] | 甲 |\n'
+      init(c, source)
+      const view = c.getView()!
+      const lines = () => tableWarnings(c).map(warning => warning.line)
+      expect(lines()).toEqual(['3'])
+      view.dispatch({ changes: { from: source.length, insert: '----' } })
+      expect(lines()).toEqual([])
+      expect(view.contentDOM.querySelector('.vsidian-table-line')).toBeNull()
+      view.dispatch({ changes: { from: source.length, to: view.state.doc.length } })
+      expect(lines()).toEqual(['3'])
+    } finally {
+      c.dispose()
+    }
+  })
+
+  it('引用段落后插入空行，刚被识别的表格立即标出问题行', () => {
+    const { bridge } = makeBridge()
+    const c = mount(bridge)
+    try {
+      const source = '> 前文|\n> | A | B |\n> | --- | --- |\n> | [[目标|别名]] | 甲 |'
+      init(c, source)
+      const view = c.getView()!
+      const lines = () => tableWarnings(c).map(warning => warning.line)
+      expect(lines()).toEqual([])
+      const from = view.state.doc.line(1).to
+      view.dispatch({ changes: { from, insert: '\n' } })
+      expect(lines()).toEqual(['5'])
+      view.dispatch({ changes: { from, to: from + 1 } })
+      expect(lines()).toEqual([])
+    } finally {
+      c.dispose()
+    }
+  })
+
+  it('表外改字不查找屏外警告的源行号', () => {
+    const parent = document.body.appendChild(document.createElement('div'))
+    const view = new EditorView({ parent, extensions: [liveDecorationsField, liveLineNumbers()],
+      doc: '表外文字\n\n另一个段落\n\n| A | B |\n| --- | --- |\n' + '| [[目标|别名]] | 甲 |\n'.repeat(1500) })
+    const lineReads = vi.spyOn(Text.prototype, 'lineAt')
+    try {
+      expect(view.state.field(liveDecorationsField).tableGridWarnings.size).toBe(1500)
+      expect(view.viewport.to).toBeLessThan(view.state.doc.length / 2)
+      view.dispatch({ changes: { from: 0, to: 1, insert: '新' } })
+      const offscreenReads = lineReads.mock.calls.filter(([position]) => position > view.viewport.to)
+      expect(offscreenReads.length, '不应为每条屏外警告重新计算编号').toBeLessThan(12)
+    } finally {
+      lineReads.mockRestore()
+      view.destroy()
+      parent.remove()
+    }
+  })
+
+  it('键盘进入问题行时，由正文编辑器向读屏播报与悬停相同的具体原因', async () => {
+    const { bridge } = makeBridge()
+    const parent = document.body.appendChild(document.createElement('div'))
+    const c = mount(bridge, parent)
+    installLocale('zh-cn', zhCn)
+    try {
+      init(c, '| A | B |\n| --- | --- |\n| [[目标|别名]] | 甲 |')
+      const view = c.getView()!
+      view.focus()
+      expect(view.hasFocus).toBe(true)
+      view.dispatch({ selection: { anchor: view.state.doc.line(3).from + 2 } })
+      await Promise.resolve()
+      const announcement = view.dom.querySelector('[aria-live="polite"]')
+      expect(announcement?.textContent).toBe(tableWarnings(c)[0]!.tip)
+    } finally {
+      c.dispose()
+      parent.remove()
+      installLocale('en', en)
+    }
+  })
+
+  it('残缺引用标在该行；关闭块内渲染时报告设置而非把整表标成语法错误', () => {
+    const { bridge } = makeBridge()
+    const parent = document.body.appendChild(document.createElement('div'))
+    const c = mount(bridge, parent)
+    installLocale('zh-cn', zhCn)
+    try {
+      init(c, '> | A | B |\n> | --- | --- |\n| 甲 | 乙 |')
+      expect(tableWarnings(c)).toEqual([{ line: '3', tip: expect.stringMatching(/引用层级.*>/) }])
+      c.handleHostMessage({ kind: 'settings.changed', values: { [TABLE_BLOCK_RENDER_KEY]: false } })
+      expect(tableWarnings(c)).toEqual([{ line: '1', tip: expect.stringContaining('引用块与列表内的表格渲染') }])
+      c.handleHostMessage({ kind: 'settings.changed', values: { [TABLE_BLOCK_RENDER_KEY]: true } })
+      expect(tableWarnings(c)).toEqual([{ line: '3', tip: expect.stringMatching(/引用层级.*>/) }])
+      installLocale('en', en)
+      expect(tableWarnings(c)).toEqual([{ line: '3', tip: expect.stringMatching(/quote.*>/i) }])
+    } finally {
+      c.dispose()
+      parent.remove()
+      installLocale('en', en)
+    }
+  })
+})
 
 describe('默认装配与源行编号', () => {
   it('表外普通段落和另一张表编辑后，旧网格表格仍只显示段首行号', () => {

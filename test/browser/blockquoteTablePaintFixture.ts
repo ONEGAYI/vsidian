@@ -9,6 +9,9 @@ import { defaultKeymap } from '@codemirror/commands'
 import { liveDecorationsField } from '../../src/webview/liveDecorations'
 import { getTableOptimizeStats } from '../../src/webview/tableHeightPlan'
 import { metricsCompartment, tableMetricsFacet } from '../../src/webview/tableMetrics'
+import { installLocale } from '../../src/shared/i18n'
+import { zhCn } from '../../src/shared/locales/zh-cn'
+import { installTooltipCard } from '../../src/webview/tooltipCard'
 import '../../src/webview/main.css'
 
 const controller = new WebviewSyncController({
@@ -74,4 +77,7 @@ moveCaret(pos: number) {
   if (!view) return false
   view.dispatch({ selection: { anchor: pos } })
   return true
+}, useTableWarningTooltip() {
+  installLocale('zh-cn', zhCn)
+  installTooltipCard()
 }, controller })

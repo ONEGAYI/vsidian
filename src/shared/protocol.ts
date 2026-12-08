@@ -3160,6 +3160,8 @@ export interface PaintProbe {
   gutterUserSelect: string | null
   /** 真宿主中通过文字可见性、面积与命中检查的行号文本。 */
   visibleLineNumbers?: string[]
+  /** 确实绘制了警告色背景的表格问题行号。 */
+  tableFallbackWarningLines?: string[]
   /** CM6 明暗声明当前激活态（EditorView.darkTheme facet 实值）。随宿主
    *  body 主题 class 动态跟随；激活后 baseTheme 内建变体接管 caret 等
    *  颜色——本扩展不硬编码光标色（深色主题黑底黑光标回归的观测位） */
@@ -4319,6 +4321,8 @@ function isPaintProbe(v: unknown): v is PaintProbe {
     isNullOrString(v.gutterUserSelect) &&
     (v.visibleLineNumbers === undefined || (Array.isArray(v.visibleLineNumbers) &&
       v.visibleLineNumbers.every((number) => typeof number === 'string'))) &&
+    (v.tableFallbackWarningLines === undefined || (Array.isArray(v.tableFallbackWarningLines) &&
+      v.tableFallbackWarningLines.every(isString))) &&
     typeof v.darkTheme === 'boolean' &&
     isNullOrString(v.caretColor) &&
     (v.drawnCursorColor === undefined || isNullOrString(v.drawnCursorColor)) &&

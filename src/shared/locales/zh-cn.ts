@@ -925,6 +925,13 @@ export const zhCn: Record<MessageKey, string> = {
   'indexMaintenance.noticeCleanupFailed': '缓存清理失败：{detail}',
 
   'table.controls': '表格操作控件',
+  'table.fallback.extraColumns': '这一行有 {actual} 列，但分隔行（L{delimiterLine}）只有 {expected} 列。如果格内有竖线 |（包括双链别名），请改为 \\|。',
+  'table.fallback.missingColumns': '这一行只有 {actual} 列，但分隔行（L{delimiterLine}）有 {expected} 列。请补齐缺少的 | 分隔符，空单元格也要用 | 隔开。',
+  'table.fallback.quoteDepth': '这一行的引用层级是 {actual}，与表头的 {expected} 不同。请检查行首的 > 数量，保持与表头一致。',
+  'table.fallback.containerDisabled': '已在设置「实验性功能」中关闭「{setting}」。如需渲染这类表格，重新开启即可。',
+  'table.fallback.delimiter': '分隔行缺失或格式有误。请在表头正下方只保留一行分隔行，每个分隔格填入 ---。',
+  'table.fallback.header': '表头缺失或不止一行。请只保留一行表头，并在正下方紧接分隔行。',
+  'table.fallback.structure': '无法识别这一行的表格结构。请检查它是否与表头在同一个列表或引用块内。',
   'table.insertColumnRight': '在右侧新增列',
   'table.insertRowBelow': '在表格底部新增行',
   'table.selectRow': '选择或拖动第 {n} 行',

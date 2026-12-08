@@ -1,6 +1,10 @@
 import { RangeSet, type EditorState, type Text } from '@codemirror/state'
-import { lineNumbers, gutterLineClass, GutterMarker, type EditorView } from '@codemirror/view'
-import { liveDecorationsField, LIVE_CLASS_NAMES, type GridTableSegment } from './liveDecorations'
+import { EditorView, gutter, gutterLineClass, GutterMarker, lineNumberMarkers, lineNumberWidgetMarker } from '@codemirror/view'
+import type { Tree } from '@lezer/common'
+import { t } from '../shared/i18n'
+import { tableNodeOnLine } from '../shared/markdownDoc'
+import { liveDecorationsField, LIVE_CLASS_NAMES, type GridTableSegment, type TableGridWarning } from './liveDecorations'
+import { TOOLTIP_ATTR } from './tooltipCard'
 
 /** 表格行行首装饰分类（#116 收敛）：'delimiter'（分隔行）/ 'header'（表头
  *  行）/ 'data'（数据行）/ null（非表格行装饰）。deco.spec.class 字符串解析
@@ -140,10 +144,166 @@ const tableLineNumberGutterClasses = gutterLineClass.compute([liveDecorationsFie
  *  选择器字符串单一事实源。 */
 export const LINE_NUMBER_GUTTER_SELECTOR = '.cm-lineNumbers .cm-gutterElement'
 
+interface MountedTableWarning {
+  warning: TableGridWarning
+  delimiterLine?: number
+}
+
+const TABLE_WARNING_CLASS = 'vsidian-ln-table-warning'
+export const TABLE_WARNING_LINE_NUMBER_SELECTOR = `${LINE_NUMBER_GUTTER_SELECTOR} .${TABLE_WARNING_CLASS}`
+const mountedTableWarnings = new WeakMap<Element, MountedTableWarning>()
+const delimiterLineByTree = new WeakMap<Tree, Map<number, number>>()
+
+/** 按当前解析树实时定位分隔行号（随表外增删行同步更新），并按树缓存避免大表视口多行重复调用 lineAt。 */
+function tableDelimiterLine(state: EditorState, from: number, to: number, fallback?: number): number | undefined {
+  const live = state.field(liveDecorationsField, false)
+  if (!live) return fallback
+  const table = tableNodeOnLine(live.tree, from, to)
+  if (!table) return fallback
+  let cache = delimiterLineByTree.get(live.tree)
+  if (!cache) {
+    cache = new Map()
+    delimiterLineByTree.set(live.tree, cache)
+  }
+  const cached = cache.get(table.from)
+  if (cached !== undefined) return cached
+  for (let c = table.firstChild; c; c = c.nextSibling) {
+    if (c.name === 'TableDelimiter') {
+      const lineNo = state.doc.lineAt(c.from).number
+      cache.set(table.from, lineNo)
+      return lineNo
+    }
+  }
+  return fallback
+}
+
+function warningNeedsDelimiterLine(warning: TableGridWarning): boolean {
+  return warning.key === 'table.fallback.extraColumns' || warning.key === 'table.fallback.missingColumns'
+}
+
+function tableWarningMessage(warning: TableGridWarning, delimiterLine?: number): string {
+  if (warning.key === 'table.fallback.containerDisabled') {
+    return t(warning.key, { setting: t('setting.experimentalTableRender.title') })
+  }
+  if (!warning.counts) return t(warning.key)
+  return t(warning.key, delimiterLine !== undefined
+    ? { ...warning.counts, delimiterLine }
+    : warning.counts)
+}
+
+export function refreshTableWarningLocale(root: ParentNode): void {
+  for (const el of root.querySelectorAll(TABLE_WARNING_LINE_NUMBER_SELECTOR)) {
+    const mounted = mountedTableWarnings.get(el)
+    if (mounted) el.setAttribute(TOOLTIP_ATTR, tableWarningMessage(mounted.warning, mounted.delimiterLine))
+  }
+}
+
+class LiveNumberMarker extends GutterMarker {
+  constructor(
+    private readonly text: string,
+    private readonly warning?: TableGridWarning,
+    private readonly delimiterLine?: number,
+  ) { super() }
+
+  eq(other: LiveNumberMarker): boolean {
+    return this.text === other.text &&
+      this.delimiterLine === other.delimiterLine &&
+      (this.warning === other.warning ||
+        (!!this.warning && !!other.warning && this.warning.eq(other.warning)))
+  }
+
+  toDOM(): Node {
+    if (!this.warning) return document.createTextNode(this.text)
+    const label = document.createElement('span')
+    label.className = TABLE_WARNING_CLASS
+    label.textContent = this.text
+    mountedTableWarnings.set(label, { warning: this.warning, delimiterLine: this.delimiterLine })
+    label.setAttribute(TOOLTIP_ATTR, tableWarningMessage(this.warning, this.delimiterLine))
+    return label
+  }
+
+  destroy(dom: Node): void {
+    // 修好或滚出视口后，即使鼠标没动，也让统一 tooltip 收起已失效的文案。
+    if (this.warning) (dom as HTMLElement).removeAttribute(TOOLTIP_ATTR)
+  }
+}
+
+function tableWarningAt(state: EditorState, from: number): TableGridWarning | undefined {
+  const warnings = state.field(liveDecorationsField, false)?.tableGridWarnings
+  if (!warnings?.size) return undefined
+  const cursor = warnings.iter(from)
+  return cursor.from === from ? cursor.value ?? undefined : undefined
+}
+
+function numberSpacer(state: EditorState): LiveNumberMarker {
+  return new LiveNumberMarker('9'.repeat(String(state.doc.lines).length))
+}
+
+/** 延用 CM6 的 gutter 绘制与原生行号槽；只在视口绘制具体一行时取编号和诊断。 */
+const liveNumberGutter = gutter({
+  class: 'cm-lineNumbers',
+  markers: (view) => view.state.facet(lineNumberMarkers),
+  lineMarker(view, line, markers) {
+    if (markers.some((marker) => marker.toDOM)) return null
+    const number = view.state.doc.lineAt(line.from).number
+    const warning = tableWarningAt(view.state, line.from)
+    const delimiterLine = warning && warningNeedsDelimiterLine(warning)
+      ? tableDelimiterLine(view.state, line.from, line.to, warning.counts?.delimiterLine)
+      : undefined
+    return new LiveNumberMarker(
+      warning ? String(number) : formatLiveLineNumber(number, view.state),
+      warning,
+      delimiterLine,
+    )
+  },
+  widgetMarker(view, widget, block) {
+    for (const marker of view.state.facet(lineNumberWidgetMarker)) {
+      const found = marker(view, widget, block)
+      if (found) return found
+    }
+    return null
+  },
+  lineMarkerChange(update) {
+    const before = update.startState.field(liveDecorationsField, false)
+    const after = update.state.field(liveDecorationsField, false)
+    return before?.gridSegments !== after?.gridSegments || before?.tableGridWarnings !== after?.tableGridWarnings
+  },
+  initialSpacer: (view) => numberSpacer(view.state),
+  updateSpacer(spacer, update) {
+    const next = numberSpacer(update.state)
+    return next.eq(spacer as LiveNumberMarker) ? spacer : next
+  },
+})
+
+/** 行号栏按 CM6 约定对读屏隐藏。键盘进入问题行时用编辑器已有的 live region
+ * 播报，不把每一条警告变成 Tab 停靠点，也不在正文上自动弹出鼠标气泡。 */
+const announceTableWarnings = EditorView.updateListener.of((update) => {
+  const { view, state, startState } = update
+  if (!view.hasFocus || !(update.focusChanged || update.selectionSet || update.docChanged ||
+      startState.field(liveDecorationsField, false)?.tableGridWarnings !==
+        state.field(liveDecorationsField, false)?.tableGridWarnings)) return
+  const line = state.doc.lineAt(state.selection.main.head)
+  const warning = tableWarningAt(state, line.from)
+  if (!warning) return
+  const previous = startState.doc.lineAt(startState.selection.main.head)
+  if (!update.focusChanged && previous.number === line.number && tableWarningAt(startState, previous.from)?.eq(warning)) return
+  queueMicrotask(() => {
+    const current = view.state.doc.lineAt(view.state.selection.main.head)
+    const currentWarning = tableWarningAt(view.state, current.from)
+    if (view.hasFocus && current.number === line.number && currentWarning?.eq(warning)) {
+      const delimiterLine = warningNeedsDelimiterLine(currentWarning)
+        ? tableDelimiterLine(view.state, current.from, current.to, currentWarning.counts?.delimiterLine)
+        : undefined
+      view.dispatch({ effects: EditorView.announce.of(tableWarningMessage(currentWarning, delimiterLine)) })
+    }
+  })
+})
+
 export function liveLineNumbers() {
   return [
-    lineNumbers({ formatNumber: formatLiveLineNumber }),
+    liveNumberGutter,
     tableLineNumberGutterClasses,
+    announceTableWarnings,
   ]
 }
 

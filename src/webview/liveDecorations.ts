@@ -29,6 +29,7 @@ import {
   Facet,
   Prec,
   RangeSet,
+  RangeValue,
   StateEffect,
   StateField,
   Text,
@@ -55,12 +56,14 @@ import {
   frontmatterRange,
   headingLevelOf,
   markdownTreeParser,
+  tableNodeOnLine,
   visitRange,
   type SourceRange,
 } from '../shared/markdownDoc'
 import { resolveTaskToggleAtMarker } from './taskToggle'
 import { changedHtmlBoundaries, pairedHtmlBoundaryPlan, type HtmlBlockSpan, type PairedHtmlParseSeed } from '../shared/htmlBlock'
 import { t } from '../shared/i18n'
+import type { MessageKey } from '../shared/locales/en'
 import { applyObsidianDomAlias } from '../shared/obsidianAlias'
 import { hitRevealContextOf, hitRevealField, hitRevealTouchesLine, type HitRevealContext } from './hitReveal'
 import { collectColumnSamples, tableGridTemplate, type TableReadabilityInput } from './tableColumnWidth'
@@ -696,75 +699,111 @@ export interface TableGridRowsInfo {
   rows: GridRowIdentity[]
 }
 
+type TableGridWarningKey = Extract<MessageKey, `table.fallback.${string}`>
+
+/** 只携带退回原因和参数；文案由行号栏按当前语言生成。 */
+export class TableGridWarning extends RangeValue {
+  readonly point = true
+
+  constructor(
+    readonly key: TableGridWarningKey,
+    readonly counts?: { actual: number; expected: number; delimiterLine?: number },
+  ) {
+    super()
+  }
+
+  eq(other: TableGridWarning): boolean {
+    return this.key === other.key && this.counts?.actual === other.counts?.actual &&
+      this.counts?.expected === other.counts?.expected &&
+      this.counts?.delimiterLine === other.counts?.delimiterLine
+  }
+}
+
+type ReportTableGridWarning = (line: Line, warning: TableGridWarning) => void
+
 /**
  * 表格结构判定（单一事实源）：Table 直接子节点形态（QuoteMark 跳过、未知
- * 直接子节点整体降级）、恰一表头、可解析分隔行、非空数据行、#296 引用
+ * 直接子节点整体降级）、恰一表头、可解析分隔行、#296 引用
  * 层级一致性与块内渲染设置短路、逐行列数可切分（tableRowCellsForColumns
- * 同源——不可切分的行整表降级）。不可网格化返回 null。
+ * 同源——不可切分的行整表降级）。不可网格化返回 null；绘制侧可收集问题行，
+ * 只需判断网格资格的调用方仍在第一个问题处短路。
  */
 export function tableGridRowsInfo(
   doc: Text,
   table: SyntaxNode,
   containerRender = true,
+  report?: ReportTableGridWarning,
 ): TableGridRowsInfo | null {
   const rows: GridRowIdentity[] = []
   let delimiterLine = 0
   let columns = 0
-  let headers = 0
+  let header: Line | undefined
+  const reject = (line: Line, key: TableGridWarningKey): null => {
+    report?.(line, new TableGridWarning(key))
+    return null
+  }
   for (let c = table.firstChild; c; c = c.nextSibling) {
     // 引用块的 `>` 行前缀在 Lezer 树中挂为 Table 直接子节点（#296），
     // 跳过后继续；其余未知直接子节点仍整体降级（不放宽既有安全边界）
     if (c.name === 'QuoteMark') {
       continue
     }
-    if (c.name !== 'TableHeader' && c.name !== 'TableDelimiter' && c.name !== 'TableRow') {
-      return null
-    }
     const line = doc.lineAt(c.from)
+    if (c.name !== 'TableHeader' && c.name !== 'TableDelimiter' && c.name !== 'TableRow') {
+      return reject(line, 'table.fallback.structure')
+    }
     // 行身份节点 from 即内容首：行首至此为容器前缀
     const prefixLen = c.from - line.from
     // 设置关闭（#296 三轮）：容器前缀行不网格化——整表回退源文行（不放宽
     // 既有安全边界，仅按设置短路；顶层表 prefixLen=0 不受影响）
     if (!containerRender && prefixLen > 0) {
-      return null
+      return reject(line, 'table.fallback.containerDisabled')
     }
     if (c.name === 'TableDelimiter') {
       const aligns = parseTableDelimiter(line.text, prefixLen)
       if (!aligns || delimiterLine !== 0) {
-        return null
+        return reject(line, 'table.fallback.delimiter')
       }
       delimiterLine = line.number
       columns = aligns.length
     } else {
       if (c.name === 'TableHeader') {
-        headers += 1
+        if (header) return reject(line, 'table.fallback.header')
+        header = line
       }
       rows.push({ lineNo: line.number, header: c.name === 'TableHeader', prefixLen })
     }
   }
-  if (headers !== 1 || delimiterLine === 0 || columns === 0 || rows.length === 0) {
-    return null
+  if (!header) return reject(doc.lineAt(table.from), 'table.fallback.header')
+  if (delimiterLine === 0 || columns === 0) {
+    return reject(delimiterLine ? doc.line(delimiterLine) : header, 'table.fallback.delimiter')
   }
   // #296 二轮：引用前缀一致性——表头与各数据行的引用层级须一致（分隔行
   // 不进 rows，天然豁免：无前缀 lazy 分隔是 GFM 常见合法形态）。残缺行
   // （缺 >/纯缩进/多层级）已脱离引用块语义，网格会把脱离行混进引用表——
   // 受影响部分整表回退源码行（真机反馈「整表回退」）。顶层表层级恒 0
   // 不受影响；Lezer 已把残缺行拆出表外的形态（表内无从判定）不在此列
-  let headerDepth = -1
+  const headerDepth = quoteDepthOfLine(header.text)
+  let hasWarning = false
   for (const row of rows) {
-    const depth = quoteDepthOfLine(doc.line(row.lineNo).text)
-    if (row.header) {
-      headerDepth = depth
-    } else if (depth !== headerDepth) {
-      return null
+    const line = doc.line(row.lineNo)
+    const depth = row.header ? headerDepth : quoteDepthOfLine(line.text)
+    if (depth !== headerDepth) {
+      if (!report) return null
+      report(line, new TableGridWarning('table.fallback.quoteDepth', { actual: depth, expected: headerDepth }))
+      hasWarning = true
+      continue
+    }
+    if (!tableRowCellsForColumns(line.text, 0, columns, row.prefixLen)) {
+      if (!report) return null
+      const actual = splitTableRowCells(line.text, 0, row.prefixLen).length
+      report(line, new TableGridWarning(
+        actual > columns ? 'table.fallback.extraColumns' : 'table.fallback.missingColumns',
+        { actual, expected: columns, delimiterLine }))
+      hasWarning = true
     }
   }
-  for (const row of rows) {
-    if (!tableRowCellsForColumns(doc.line(row.lineNo).text, 0, columns, row.prefixLen)) {
-      return null
-    }
-  }
-  return { columns, delimiterLine, rows }
+  return hasWarning ? null : { columns, delimiterLine, rows }
 }
 
 function tableGridTracks(
@@ -786,6 +825,7 @@ function tableGridPlan(
   containerRender = true,
   metrics: TableReadabilityInput | null = null,
   override: TableGridOverride | null = null,
+  report?: ReportTableGridWarning,
 ): TableGridPlan | null {
   tableGridStats.planCalls += 1
   // 取舍记录（#372 评审 I-11）：结构判定轮（tableGridRowsInfo）与采样轮
@@ -793,7 +833,7 @@ function tableGridPlan(
   // 分离是调度层复用所迫（tableGridRowsInfo 是导出的行身份单一事实源，
   // 调度层的指纹与行数据提取只取结构不取样本），不为省一轮而在判定产物里
   // 夹带样本（会污染共享判定口径）。接受常数，不在本函数内合并两轮。
-  const info = tableGridRowsInfo(doc, table, containerRender)
+  const info = tableGridRowsInfo(doc, table, containerRender, report)
   if (!info) {
     return null
   }
@@ -1162,6 +1202,12 @@ export const calloutWrapFacet = Facet.define<boolean, boolean>({
   combine: (values) => values.some(Boolean),
 })
 
+interface TableGridWarningBatch {
+  from: number
+  to: number
+  warnings: Range<TableGridWarning>[]
+}
+
 function emitForRange(
   tree: Tree,
   doc: Text,
@@ -1179,6 +1225,7 @@ function emitForRange(
   overrides: ReadonlyMap<number, TableGridOverride> | null = null,
   compositionSelection: InlineCompositionSelection | null = null,
   calloutWrapped = false,
+  tableFallbacks?: TableGridWarningBatch[],
 ): Array<Range<Decoration>> {
   const out: Array<Range<Decoration>> = []
   const lineCls: Array<Set<string> | undefined> = new Array(toLine - fromLine + 1).fill(undefined)
@@ -1378,7 +1425,12 @@ function emitForRange(
         if (plan === undefined && !gridPlans.has(node.from)) {
           // #372 plan miss 重算：优化登记在场且采用条件满足时沿用优化轨道串
           // （表内稳定——增量路径的局部新 Map 缺条目不得弹回轻量计划）
-          plan = tableGridPlan(doc, node, containerRender, metrics, overrides?.get(node.from) ?? null)
+          let warnings: Range<TableGridWarning>[] | undefined
+          plan = tableGridPlan(doc, node, containerRender, metrics, overrides?.get(node.from) ?? null,
+            tableFallbacks && ((line, warning) => (warnings ??= []).push(warning.range(line.from))))
+          if (warnings) {
+            tableFallbacks!.push({ from: doc.lineAt(node.from).from, to: doc.lineAt(node.to - 1).to, warnings })
+          }
           gridPlans.set(node.from, plan)
         }
         if (plan) {
@@ -1903,6 +1955,24 @@ function updateGridSegments(
   return mergeGridSegments([...mapped, ...found])
 }
 
+/** 诊断随源文位置迁移。旧表已移除时靠重建区间清掉旧标记；重判失败的表
+ * 按整表替换诊断，即使本次发射只涉及其一行也不漏标、不重叠。选区、查找
+ * 显形、轨道重排都不改变退回原因，不走此更新。 */
+function replaceTableGridWarnings(
+  mapped: RangeSet<TableGridWarning>,
+  rebuilt: ReadonlyArray<{ from: number; to: number }>,
+  fallbacks: readonly TableGridWarningBatch[],
+): RangeSet<TableGridWarning> {
+  for (const { from, to } of rebuilt) {
+    if (!mapped.size) break
+    mapped = mapped.update({ filterFrom: from, filterTo: to, filter: () => false })
+  }
+  for (const { from, to, warnings } of fallbacks) {
+    mapped = mapped.update({ filterFrom: from, filterTo: to, filter: () => false, add: warnings, sort: true })
+  }
+  return mapped
+}
+
 interface LiveRebuildDoc {
   doc: Text
   tree: Tree
@@ -1929,6 +1999,7 @@ interface LiveDecoState {
   /** #372 优化模板登记（跨事务持久，随文本变更映射键——见 TableGridOverride） */
   gridOverrides: ReadonlyMap<number, TableGridOverride>
   gridSegments: GridTableSegment[]
+  tableGridWarnings: RangeSet<TableGridWarning>
   compositionPreview: boolean
   /** 装饰与计划冻结在组合前；定稿按净变更映射它们，不拿暂态树当旧结构。 */
   compositionBase: LiveCompositionBase | null
@@ -2187,7 +2258,7 @@ const CONTAINER_NAMES = new Set(['FencedCode', 'CodeBlock', 'Blockquote', 'ListI
 /**
  * 文档变更或组合定稿的重建行区间计算：
  * 1. 种子：变更行（新坐标行扩展）+ 旧树相交装饰节点（映射后的行区间）+
- *    新树相交表格 + 选区旧行/新行 + frontmatter 变化时的头块行
+ *    新树相交表格与 Setext 标题 + 选区旧行/新行 + frontmatter 变化时的头块行
  * 2. 容器差异扩展：种子末行的下一行处比较新旧树的容器分类（名字集合与
  *    映射后范围）；分类变化（围栏开闭、列表吸收等）时扩展到容器边界，
  *    迭代至不动点——正常键入在首轮即收敛
@@ -2225,9 +2296,13 @@ function planRebuildSpans(
         pushSpan(changes.mapPos(node.from, -1), changes.mapPos(node.to, 1))
       }
     })
-    // 结构或轨道变更的新表可能向上越过旧种子，必须整表更新。
+    // 新表可能越过旧种子；Setext 下划线也会向上吸收内容（包括紧邻的
+    // 旧表格）。以新树的块为种子，去掉被吸收行上的旧装饰和回退提示。
     visitRange(newTree, newFirst.from, newLast.to, (node) => {
-      if (node.name === 'Table' && node.from !== unchangedTableFrom) pushSpan(node.from, node.to)
+      if ((node.name === 'Table' && node.from !== unchangedTableFrom) ||
+          node.name === 'SetextHeading1' || node.name === 'SetextHeading2') {
+        pushSpan(node.from, node.to)
+      }
     })
   }
   for (const { from, to } of htmlChanges) pushSpan(from, to)
@@ -2347,6 +2422,17 @@ function mergeSpans(spans: LineSpan[], totalLines: number): void {
   spans.push(...merged)
 }
 
+function containerProbeChain(tree: Tree, pos: number, line: Line): SyntaxNode[] {
+  const chain = chainAt(tree, pos)
+  // 探针落在引用标记或列表前缀时不在 Table 节点内。用整条物理行找
+  // 实际相交的 Table，否则相邻块的编辑令表格新生/消失时无法扩展到表尾。
+  if (!chain.some((node) => node.name === 'Table')) {
+    const table = tableNodeOnLine(tree, line.from, line.to)
+    if (table) chain.push(table)
+  }
+  return chain
+}
+
 /** 容器分类差异探测：扩展 spans 至受影响容器边界（迭代至不动点） */
 function expandSpansByContainerDiff(
   spans: LineSpan[],
@@ -2364,10 +2450,10 @@ function expandSpansByContainerDiff(
       if (span.toLine >= doc.lines) {
         continue
       }
-      const probePos = doc.line(span.toLine + 1).from
-      const newChain = chainAt(newTree, probePos)
-      const oldPos = Math.min(inverted.mapPos(probePos, -1), oldDoc.length)
-      const oldChain = chainAt(oldTree, oldPos)
+      const nextLine = doc.line(span.toLine + 1)
+      const newChain = containerProbeChain(newTree, nextLine.from, nextLine)
+      const oldPos = Math.min(inverted.mapPos(nextLine.from, -1), oldDoc.length)
+      const oldChain = containerProbeChain(oldTree, oldPos, oldDoc.lineAt(oldPos))
       const newKinds = new Set(newChain.filter((c) => CONTAINER_NAMES.has(c.name)).map((c) => c.name))
       const oldKinds = new Set(oldChain.filter((c) => CONTAINER_NAMES.has(c.name)).map((c) => c.name))
       let needExpand = !setEquals(newKinds, oldKinds)
@@ -2715,11 +2801,12 @@ function buildLiveDecoState(
   const fmModel = frontmatterModelOf(state.doc, fm)
   stats.fullBuildLines = state.doc.lines
   const gridPlans = new Map<number, TableGridPlan | null>()
+  const fallbacks: TableGridWarningBatch[] = []
   const decos = RangeSet.of(
     emitForRange(tree, state.doc, state.selection, fm, 1, state.doc.lines, gridPlans, fmModel,
       state.field(tableRegionField, false), hitRevealContextOf(state), state.field(fmFoldField, false) ?? false,
       state.facet(tableContainerRenderFacet), state.facet(tableMetricsFacet), gridOverrides,
-      state.field(inlineCompositionSelection), state.facet(calloutWrapFacet) === true), true)
+      state.field(inlineCompositionSelection), state.facet(calloutWrapFacet) === true, fallbacks), true)
   return {
     decos,
     tree,
@@ -2730,6 +2817,7 @@ function buildLiveDecoState(
     gridPlans,
     gridOverrides,
     gridSegments: deriveGridSegments(decos, [{ from: 0, to: state.doc.length }], state.doc),
+    tableGridWarnings: RangeSet.of(fallbacks.flatMap(({ warnings }) => warnings), true),
     compositionPreview: false,
     compositionBase: null,
   }
@@ -2879,6 +2967,7 @@ export const liveDecorationsField = StateField.define<LiveDecoState>({
         fm,
         fmModel: value.fmModel,
         gridSegments: mapGridSegments(value.gridSegments, tr.changes),
+        tableGridWarnings: value.tableGridWarnings.map(tr.changes),
         gridOverrides: mapGridOverridesPreview(prevOverrides, changes),
         compositionPreview: true,
         compositionBase: { ...before, changes, gridOverrides: prevOverrides },
@@ -2911,6 +3000,7 @@ export const liveDecorationsField = StateField.define<LiveDecoState>({
     let decos = value.decos.map(tr.changes)
     let scanned = 0
     const rebuilt: Array<{ from: number; to: number }> = []
+    const fallbacks: TableGridWarningBatch[] = []
     for (const span of spans) {
       const from = doc.line(span.fromLine).from
       const to = doc.line(span.toLine).to
@@ -2922,7 +3012,7 @@ export const liveDecorationsField = StateField.define<LiveDecoState>({
         add: emitForRange(tree, doc, tr.state.selection, fm, span.fromLine, span.toLine, gridPlans, fmModel,
           tr.state.field(tableRegionField, false), hitRevealContextOf(tr.state), tr.state.field(fmFoldField, false) ?? false,
           containerRender, tr.state.facet(tableMetricsFacet), gridOverrides,
-          tr.state.field(inlineCompositionSelection), tr.state.facet(calloutWrapFacet) === true),
+          tr.state.field(inlineCompositionSelection), tr.state.facet(calloutWrapFacet) === true, fallbacks),
         sort: true,
       })
       scanned += span.toLine - span.fromLine + 1
@@ -2943,6 +3033,7 @@ export const liveDecorationsField = StateField.define<LiveDecoState>({
       gridPlans,
       gridOverrides: pruneGridOverrides(gridOverrides, gridPlans, rebuilt, doc, tree, containerRender),
       gridSegments: updateGridSegments(value.gridSegments, tr.changes, rebuilt, decos, doc),
+      tableGridWarnings: replaceTableGridWarnings(value.tableGridWarnings.map(tr.changes), rebuilt, fallbacks),
       compositionPreview: false,
       compositionBase: null,
     }

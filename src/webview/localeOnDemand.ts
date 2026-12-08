@@ -19,6 +19,7 @@ import { CODE_CARD_CLASS_NAMES } from './liveCodeCard'
 import { FM_CARD_CLASS_NAMES } from './frontmatterDecorations'
 import { GRAPHIC_CHROME_CLASS_NAMES } from './graphicBlockChrome'
 import { LIVE_CLASS_NAMES } from './liveDecorations'
+import { refreshTableWarningLocale } from './liveLineNumbers'
 import { DIAGRAM_POPUP_CLASS_NAMES } from './diagramPopup'
 import { EMBED_CARD_CLASS_NAMES, embedModeTooltipKey } from './embedCard'
 import { HOVER_POPUP_CLASS_NAMES } from './hoverPopup'
@@ -139,6 +140,7 @@ export function refreshOnDemandControlLocale(root: ParentNode): void {
   for (const el of root.querySelectorAll<HTMLElement>(`.${LIVE_CLASS_NAMES.tableGridEmpty}`)) {
     el.setAttribute('aria-label', t('decor.emptyCell'))
   }
+  refreshTableWarningLocale(root)
   // 图表弹窗（openGraphicPopup 固化；overlay 挂 body 直下，document 级
   // 扫描可达）：对话框可访问名 + 工具条 7 按钮双写（title/aria-label
   // 同词，与常驻侧 bindLocaleAttrs 同口径）。zoomLabel 是百分数字（与

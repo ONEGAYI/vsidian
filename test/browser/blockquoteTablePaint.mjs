@@ -53,6 +53,99 @@ const browser = await chromium.launch({ headless: true,
   channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
 let passed = 0
 const failures = []
+{
+  const page = await browser.newPage({ viewport: { width: 1000, height: 380 } })
+  try {
+    await page.setContent('<body class="vscode-light"><div id="app"></div></body>')
+    await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
+    await page.addStyleTag({ content: `#app {
+      --vscode-editorWarning-foreground: #1493ff;
+      --vscode-editor-foreground: #242424;
+      --vscode-editor-background: #ffffff;
+      --vscode-editorHoverWidget-background: #f5f5f5;
+      --vscode-editorHoverWidget-foreground: #242424;
+    }` })
+    await page.addScriptTag({ path: bundle })
+    const source = [
+      '阶段计划', '', '| 阶段 | 说明 |', '| --- | --- |', '| 阶段一 | 这行正常 |',
+      '| 阶段三 | [[计划|别名]] ' + '这段说明用来确认折行时色块只盖住行号。'.repeat(6) + ' |',
+      '', '后文',
+    ].join('\n')
+    await page.evaluate(text => {
+      window.useTableWarningTooltip()
+      window.initTable(text)
+    }, source)
+    const warning = page.locator('.cm-lineNumbers .vsidian-ln-table-warning')
+    assert.equal(await warning.textContent(), '6')
+    const paint = () => warning.evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      const canvas = document.createElement('canvas').getContext('2d')
+      const style = getComputedStyle(el)
+      canvas.fillStyle = style.getPropertyValue('--vscode-editor-background').trim()
+      canvas.fillRect(0, 0, 1, 1)
+      canvas.fillStyle = style.backgroundColor
+      canvas.fillRect(0, 0, 1, 1)
+      return {
+        hit: document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === el,
+        height: rect.height, gutterHeight: el.parentElement.getBoundingClientRect().height,
+        rgba: [...canvas.getImageData(0, 0, 1, 1).data],
+        editorLeft: document.querySelector('.cm-content').getBoundingClientRect().left,
+      }
+    })
+    const light = await paint()
+    assert(light.hit && light.height > 0 && light.gutterHeight > 2 * light.height,
+      `长行的黄色矩形应在首个视觉行且确实可悬停：${JSON.stringify(light)}`)
+    const assertYellow = ({ rgba: [r, g, b, a] }) => assert(r > g && g > b && a === 255,
+      `警告色应在对应主题绘制为黄色系：${[r, g, b, a]}`)
+    assertYellow(light)
+    await page.evaluate(() => {
+      document.body.classList.replace('vscode-light', 'vscode-dark')
+      const app = document.querySelector('#app')
+      app.style.setProperty('--vscode-editor-background', '#23272e')
+      app.style.setProperty('--vscode-editor-foreground', '#dedede')
+      app.style.setProperty('--vscode-editorWarning-foreground', 'transparent')
+      app.style.setProperty('--vscode-charts-yellow', '#d6a30d')
+    })
+    const dark = await paint()
+    assertYellow(dark)
+    assert(dark.rgba[0] < light.rgba[0] && dark.hit, '深色主题底色应变暗，且仍可命中')
+    await page.evaluate(() => {
+      document.body.classList.replace('vscode-dark', 'vscode-light')
+      const app = document.querySelector('#app')
+      app.style.removeProperty('--vscode-editor-background')
+      app.style.removeProperty('--vscode-editor-foreground')
+      app.style.removeProperty('--vscode-editorWarning-foreground')
+      app.style.removeProperty('--vscode-charts-yellow')
+    })
+    await warning.hover()
+    const tip = page.locator('.vsidian-tooltip--shown[role="tooltip"]')
+    await tip.waitFor({ state: 'visible' })
+    assert.match(await tip.textContent(), /3 列.*L4.*2 列.*双链别名.*\\\|/)
+    assert(await tip.evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+    }), '原因气泡必须实际绘制在鼠标可命中的位置')
+    await page.screenshot({ path: artifactPath(root, 'blockquoteTablePaint/table-fallback-tooltip.jpg'), quality: 78 })
+    await page.evaluate(() => {
+      const view = window.controller.getView()
+      const from = view.state.doc.toString().indexOf('|别名')
+      view.dispatch({ changes: { from, insert: '\\' } })
+    })
+    await tip.waitFor({ state: 'hidden' })
+    assert.equal(await warning.count(), 0, '修正后提示和色块应同时退场')
+    assert.equal(await page.locator('.vsidian-table-grid-row').count(), 3, '修正后恢复完整网格')
+    const editorLeft = await page.locator('.cm-content').evaluate(el => el.getBoundingClientRect().left)
+    assert(Math.abs(light.editorLeft - editorLeft) <= 0.5, '新增色块不应挤动正文')
+    passed++
+    console.log('[绘制层][PASS] 表格回退的问题行号明暗着色、真实悬停与修正退场')
+  } catch (error) {
+    failures.push(error)
+    console.error(`[绘制层][FAIL] 表格回退问题行：${error.message}`)
+  } finally {
+    await page.close()
+  }
+}
+
 // 阅读态跨格拖选与 Live 同为矩形，引用内列表也按真实格坐标与原文复制。
 for (const quoted of [false, true]) {
   const page = await browser.newPage()
