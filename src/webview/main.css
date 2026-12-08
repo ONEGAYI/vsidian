@@ -477,7 +477,7 @@ body.vscode-light #app {
 #app .cm-editor .cm-scroller .cm-lineNumbers .cm-gutterElement .vsidian-ln-table-warning {
   display: block;
   margin-inline-start: -4px;
-  background-color: color-mix(in srgb, var(--vscode-charts-yellow, var(--vsidian-highlight-background)) 50%, var(--vscode-editor-background));
+  background-color: color-mix(in srgb, var(--vscode-charts-yellow, var(--vsidian-highlight-background)) 40%, var(--vscode-editor-background));
   color: var(--vscode-editor-foreground);
   cursor: help;
 }

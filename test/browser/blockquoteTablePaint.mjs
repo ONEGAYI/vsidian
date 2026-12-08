@@ -60,7 +60,7 @@ const failures = []
     await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
     await page.addStyleTag({ content: `#app {
       --vscode-editorWarning-foreground: #1493ff;
-      --vscode-editor-foreground: #242424;
+      --vscode-editor-foreground: #000000;
       --vscode-editor-background: #ffffff;
       --vscode-editorHoverWidget-background: #f5f5f5;
       --vscode-editorHoverWidget-foreground: #242424;
@@ -81,33 +81,60 @@ const failures = []
       const rect = el.getBoundingClientRect()
       const canvas = document.createElement('canvas').getContext('2d')
       const style = getComputedStyle(el)
-      canvas.fillStyle = style.getPropertyValue('--vscode-editor-background').trim()
-      canvas.fillRect(0, 0, 1, 1)
-      canvas.fillStyle = style.backgroundColor
-      canvas.fillRect(0, 0, 1, 1)
+      const pixel = (...layers) => {
+        canvas.clearRect(0, 0, 1, 1)
+        for (const layer of layers) {
+          canvas.fillStyle = layer
+          canvas.fillRect(0, 0, 1, 1)
+        }
+        return [...canvas.getImageData(0, 0, 1, 1).data]
+      }
+      const editorBg = style.getPropertyValue('--vscode-editor-background').trim()
       return {
         hit: document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === el,
         height: rect.height, gutterHeight: el.parentElement.getBoundingClientRect().height,
-        rgba: [...canvas.getImageData(0, 0, 1, 1).data],
+        rgba: pixel(editorBg, style.backgroundColor),
+        foreground: pixel(editorBg, style.backgroundColor, style.color),
+        surface: pixel(editorBg),
         editorLeft: document.querySelector('.cm-content').getBoundingClientRect().left,
       }
     })
-    const light = await paint()
-    assert(light.hit && light.height > 0 && light.gutterHeight > 2 * light.height,
-      `长行的黄色矩形应在首个视觉行且确实可悬停：${JSON.stringify(light)}`)
+    const fallback = await paint()
+    assert(fallback.hit && fallback.height > 0 && fallback.gutterHeight > 2 * fallback.height,
+      `长行的黄色矩形应在首个视觉行且确实可悬停：${JSON.stringify(fallback)}`)
     const assertYellow = ({ rgba: [r, g, b, a] }) => assert(r > g && g > b && a === 255,
       `警告色应在对应主题绘制为黄色系：${[r, g, b, a]}`)
-    assertYellow(light)
+    assertYellow(fallback)
+    const contrast = (first, second) => {
+      const luminance = (rgba) => rgba.slice(0, 3).reduce((sum, value, channel) => {
+        const s = value / 255
+        return sum + [0.2126, 0.7152, 0.0722][channel] * (s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4)
+      }, 0)
+      const [a, b] = [luminance(first), luminance(second)]
+      return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+    }
+    const assertContrast = (palette, colors) => {
+      const digits = contrast(colors.foreground, colors.rgba)
+      const fill = contrast(colors.rgba, colors.surface)
+      assert(digits >= 4.5, `${palette} 行号对比 ${digits.toFixed(2)}:1，应至少为 4.5:1`)
+      assert(fill >= 1.5, `${palette} 警告底不能与页面底混同：${fill.toFixed(2)}:1`)
+      assertYellow(colors)
+      console.log(`[绘制层] ${palette} 警告：数字 ${digits.toFixed(2)}:1、底色 ${fill.toFixed(2)}:1`)
+    }
+    // VS Code 1.82.3：Light+/Dark+ 继承 light_vs/dark_vs，charts.yellow 默认随各主题警告色。
+    await page.evaluate(() => document.querySelector('#app').style.setProperty('--vscode-charts-yellow', '#bf8803'))
+    const light = await paint()
+    assertContrast('Light+', light)
     await page.evaluate(() => {
       document.body.classList.replace('vscode-light', 'vscode-dark')
       const app = document.querySelector('#app')
-      app.style.setProperty('--vscode-editor-background', '#23272e')
-      app.style.setProperty('--vscode-editor-foreground', '#dedede')
+      app.style.setProperty('--vscode-editor-background', '#1e1e1e')
+      app.style.setProperty('--vscode-editor-foreground', '#d4d4d4')
       app.style.setProperty('--vscode-editorWarning-foreground', 'transparent')
-      app.style.setProperty('--vscode-charts-yellow', '#d6a30d')
+      app.style.setProperty('--vscode-charts-yellow', '#cca700')
     })
     const dark = await paint()
-    assertYellow(dark)
+    assertContrast('Dark+', dark)
     assert(dark.rgba[0] < light.rgba[0] && dark.hit, '深色主题底色应变暗，且仍可命中')
     await page.evaluate(() => {
       document.body.classList.replace('vscode-dark', 'vscode-light')
