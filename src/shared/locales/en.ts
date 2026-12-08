@@ -978,6 +978,13 @@ export const en = {
 
   /** 表格可见行控件 */
   'table.controls': 'Table controls',
+  'table.fallback.extraColumns': 'Too many columns: {actual} here, {expected} in separator L{delimiterLine}. Escape any | inside a cell (including wikilink aliases) as \\|.',
+  'table.fallback.missingColumns': 'Too few columns: {actual} here, {expected} in separator L{delimiterLine}. Add the missing | separators, including for empty cells.',
+  'table.fallback.quoteDepth': 'Quote depth is {actual} here, but {expected} in the header. Check the leading > markers to match the header.',
+  'table.fallback.containerDisabled': '"{setting}" is off in Experimental settings. Turn it on to render tables like this.',
+  'table.fallback.delimiter': 'Missing or invalid separator row. Keep one separator row right below the header, with --- in each cell.',
+  'table.fallback.header': 'Missing or extra header row. Keep one header row, followed directly by a separator row.',
+  'table.fallback.structure': 'This row does not fit the table structure. Check whether it is in the same list or quote as the header.',
   'table.insertColumnRight': 'Add column on the right',
   'table.insertRowBelow': 'Add row at the bottom',
   'table.selectRow': 'Select or drag row {n}',

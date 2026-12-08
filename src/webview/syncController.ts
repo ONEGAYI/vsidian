@@ -80,7 +80,7 @@ import type { TableEditOp } from '../shared/protocol'
 import type { AddonRefEmbedCardInput } from './addonRefViews'
 import type { AddonMarkdownPreviewProvider } from '../shared/addonRefViews'
 import { chainAt } from '../shared/markdownDoc'
-import { LINE_NUMBER_GUTTER_SELECTOR, paintedLineNumbers } from './liveLineNumbers'
+import { LINE_NUMBER_GUTTER_SELECTOR, TABLE_WARNING_LINE_NUMBER_SELECTOR, paintedLineNumbers } from './liveLineNumbers'
 import { CODE_CARD_CLASS_NAMES } from './liveCodeCard'
 // #314 代码卡扩展族（codeCardConfigFacet/codeCardCopyRequest/codeCardFoldField/
 // codeCardHoverReveal/liveCodeCard/CodeCardConfig）的装配位在 liveInstance 的
@@ -12625,6 +12625,8 @@ export class WebviewSyncController {
       scrollerDisplay: view.scrollDOM ? getComputedStyle(view.scrollDOM).display : null,
       gutterUserSelect: guttersEl ? getComputedStyle(guttersEl).userSelect : null,
       visibleLineNumbers: paintedLineNumbers(view),
+      tableFallbackWarningLines: Array.from(view.dom.querySelectorAll<HTMLElement>(TABLE_WARNING_LINE_NUMBER_SELECTOR))
+        .filter(paintedWithVisibleBackground).map((el) => el.textContent ?? ''),
       darkTheme: view.state.facet(EditorView.darkTheme),
       caretColor,
       drawnCursorColor,
@@ -13577,27 +13579,23 @@ function paintedWithVisibleBackground(el: HTMLElement): boolean {
     return false
   }
   try {
-    const bg = getComputedStyle(el).backgroundColor
-    if (bg === '' || bg === 'transparent') {
-      return false
-    }
-    const rgb = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)/.exec(bg)
-    if (!rgb) {
-      return false // 异常形态保守视为未绘制
-    }
-    return rgb[4] === undefined || Number.parseFloat(rgb[4]!) > 0
+    return computedBackgroundAlpha(el) > 0
   } catch {
     return false
   }
 }
 
-function hasOpaqueBackground(el: HTMLElement): boolean {
+function computedBackgroundAlpha(el: HTMLElement): number {
   const color = getComputedStyle(el).backgroundColor
-  if (!color || color === 'transparent') return false
+  if (!color || color === 'transparent') return 0
   // Chromium 将传统带 alpha 颜色序列化为 rgba()，现代色域使用「/ alpha」。
   const alpha = color.includes('/') ? color.split('/').at(-1)
     : color.startsWith('rgba(') ? color.split(',').at(-1) : undefined
-  return alpha === undefined || Number.parseFloat(alpha) >= (alpha.includes('%') ? 99 : 0.99)
+  return alpha === undefined ? 1 : Number.parseFloat(alpha) / (alpha.includes('%') ? 100 : 1)
+}
+
+function hasOpaqueBackground(el: HTMLElement): boolean {
+  return computedBackgroundAlpha(el) >= 0.99
 }
 
 /** 齿轮设置图标（#53：lucide-cog 意象，内联 SVG，不引入图标库）。

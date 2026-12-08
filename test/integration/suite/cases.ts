@@ -831,6 +831,7 @@ interface ViewState {
     scrollerDisplay: string | null
     gutterUserSelect: string | null
     visibleLineNumbers?: string[]
+    tableFallbackWarningLines?: string[]
     darkTheme: boolean
     caretColor: string | null
     /** 本地轻提示绘制观测（#305；#379 T04 重名风险提示断言用） */
@@ -4285,6 +4286,37 @@ export const cases: Array<[string, () => Promise<void>]> = [
     }
     assert(JSON.stringify(restored.paint?.visibleLineNumbers) === JSON.stringify(expected),
       '重新开启行号应保留表格段首策略')
+  }],
+
+  ['表格退回源码只绘制问题行的黄色行号，修正后退场', async () => {
+    const name = 'table-warning.md'
+    const source = '前文\n\n| 阶段 | 说明 |\n| --- | --- |\n| 首阶段 | 合法 |\n| 次阶段 | [[计划|别名]] |\n\n后文'
+    const target = wsUri(name)
+    await vscode.workspace.fs.writeFile(target, Buffer.from(source))
+    await openWithEditor(name)
+    await waitSessionReady(name)
+    await vscode.commands.executeCommand(CMD.setSettings, { 'editor.lineNumbers': true })
+
+    const warning = await waitViewState(name, (state) => state.paint?.tableFallbackWarningLines?.includes('6') === true)
+    assert(warning.paint?.tableFallbackWarningLines?.join() === '6', '只有别名多出分隔符的行涂黄')
+    assert(warning.paint?.visibleLineNumbers?.includes('5') === true, '正常数据行仍保留普通编号')
+
+    const doc = await vscode.workspace.openTextDocument(target)
+    const underline = doc.positionAt(source.indexOf('\n\n后文') + 1)
+    const addUnderline = new vscode.WorkspaceEdit()
+    addUnderline.insert(target, underline, '----')
+    assert(await vscode.workspace.applyEdit(addUnderline), '写入 Setext 下划线失败')
+    await waitViewState(name, (state) => state.text.includes('\n----\n') && state.paint?.tableFallbackWarningLines?.length === 0)
+    const removeUnderline = new vscode.WorkspaceEdit()
+    removeUnderline.delete(target, new vscode.Range(underline, underline.translate(0, 4)))
+    assert(await vscode.workspace.applyEdit(removeUnderline), '移除 Setext 下划线失败')
+    await waitViewState(name, (state) => state.text === source && state.paint?.tableFallbackWarningLines?.join() === '6')
+
+    const fix = new vscode.WorkspaceEdit()
+    fix.insert(target, doc.positionAt(source.indexOf('|别名')), '\\')
+    assert(await vscode.workspace.applyEdit(fix), '转义别名中的竖线失败')
+    await waitViewState(name, (state) => state.paint?.tableFallbackWarningLines?.length === 0 &&
+      state.paint.visibleLineNumbers?.includes('6') === false && state.tableGrid?.visibleRows === 3)
   }],
 
   ['多表局部编辑并滚动返回后，安全表格内部行号保持隐藏', async () => {

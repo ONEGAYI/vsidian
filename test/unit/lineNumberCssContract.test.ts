@@ -93,6 +93,15 @@ describe('行号列布局与 main.css 的一致（#34 流内列改造后）', ()
 })
 
 describe('表格行号格补偿（#116：表后错位与表段首行对齐）', () => {
+  it('表格回退标记用主题警告底色，只画行号的首个视觉行', () => {
+    const rule = extractOne('表格回退行号底色',
+      /\.cm-gutterElement\s+\.vsidian-ln-table-warning\s*\{[^}]*\}/g)[0]
+    expect(rule).toMatch(/background-color:\s*color-mix\(in srgb,\s*var\(--vscode-charts-yellow,\s*var\(--vsidian-highlight-background\)\)/)
+    expect(rule).toMatch(/color:\s*var\(--vscode-editor-foreground\)/)
+    expect(rule).toMatch(/display:\s*block/)
+    expect(rule).not.toMatch(/height\s*:\s*100%/)
+  })
+
   it('分隔行行号格清零 padding-top：0 高记账格不得被任何垂直 padding 撑开', () => {
     const rule = extractOne(
       '分隔行行号格规则',

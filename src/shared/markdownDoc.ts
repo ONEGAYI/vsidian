@@ -301,31 +301,34 @@ export function chainAt(tree: Tree, pos: number): SyntaxNode[] {
  *  共用；#610 审查起三处私有副本归并于此） */
 export const TABLE_ROW_NODE_NAMES = new Set(['TableRow', 'TableHeader'])
 
-/** TableRow/Header 的合法祖先节点名（相交判定下潜剪枝：表格行只出现在
+/** Table 或表格行的合法祖先节点名（相交判定下潜剪枝：表格只出现在
  *  这些容器下，集外节点不含表格行。若解析器新增容器名导致误漏，判定
  *  退化为原文字面行扫描——本判定引入前的既有行为，不会误判为表格行） */
 const TABLE_ROW_ANCESTOR_NAMES = new Set([
   'Document', 'Table', 'Blockquote', 'BulletList', 'OrderedList', 'ListItem',
 ])
 
+function findInTableContainers(
+  node: SyntaxNode, from: number, to: number, matches: (name: string) => boolean,
+): SyntaxNode | null {
+  if (matches(node.name)) return node
+  if (!TABLE_ROW_ANCESTOR_NAMES.has(node.name)) return null
+  for (const child of intersectingChildren(node, from, to)) {
+    const found = findInTableContainers(child, from, to, matches)
+    if (found) return found
+  }
+  return null
+}
+
+/** 与物理行相交的表格，含分隔行；不把行首引用或列表标记当成表格内容。 */
+export function tableNodeOnLine(tree: Tree, from: number, to: number): SyntaxNode | null {
+  return findInTableContainers(tree.topNode, from, to, (name) => name === 'Table')
+}
+
 /** 物理行区间 [from, to) 内是否出现表格内容行节点（TableHeader/TableRow）：
  *  按「节点区间与行区间相交」而非行首节点链判定——缩进/引用/列表内表格
  *  的 TableRow 从容器前缀之后才开始，chainAt(行首) 查不到行节点（#610
  *  审查：vaultLinkExtract 与 liveEmbed/embedSlots 的行首假设同源缺陷）。 */
 export function lineHasTableRow(tree: Tree, from: number, to: number): boolean {
-  const visit = (node: SyntaxNode): boolean => {
-    if (TABLE_ROW_NODE_NAMES.has(node.name)) {
-      return true
-    }
-    if (!TABLE_ROW_ANCESTOR_NAMES.has(node.name)) {
-      return false
-    }
-    for (const child of intersectingChildren(node, from, to)) {
-      if (visit(child)) {
-        return true
-      }
-    }
-    return false
-  }
-  return visit(tree.topNode)
+  return findInTableContainers(tree.topNode, from, to, (name) => TABLE_ROW_NODE_NAMES.has(name)) !== null
 }

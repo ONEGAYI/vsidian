@@ -472,6 +472,16 @@ body.vscode-light #app {
   );
 }
 
+/* 回退警告只涂行号文字所在的一行，不涂整条折行后的 gutter 盒子。
+   借用 gutter 原有左侧内边距，编号仍右对齐，不增加栏宽。 */
+#app .cm-editor .cm-scroller .cm-lineNumbers .cm-gutterElement .vsidian-ln-table-warning {
+  display: block;
+  margin-inline-start: -4px;
+  background-color: color-mix(in srgb, var(--vscode-charts-yellow, var(--vsidian-highlight-background)) 40%, var(--vscode-editor-background));
+  color: var(--vscode-editor-foreground);
+  cursor: help;
+}
+
 /* 标题实时预览（#5 切片）：类名为稳定样式入口（ADR-0004），字号/字重
    改变行高——因此必须是直接装饰（StateField），见 liveDecorations.ts */
 #app .cm-editor .cm-scroller .vsidian-heading-line {
