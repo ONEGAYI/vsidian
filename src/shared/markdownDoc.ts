@@ -122,6 +122,10 @@ export const markdownTreeParser: MarkdownParser = baseMarkdownParser.configure([
  *  阅读切块共用——结束行落在界限外时不识别，两视图一致降级为普通 Markdown） */
 export const FM_SCAN_LIMIT = 8192
 
+export function isFrontmatterOpenLine(line: string): boolean {
+  return /^-{3}\s*$/.test(line)
+}
+
 export function isFrontmatterFenceLine(line: string): boolean {
   return /^(-{3}|\.{3})\s*$/.test(line)
 }
@@ -137,7 +141,7 @@ export function frontmatterRange(text: string): SourceRange | null {
     text = text.slice(0, FM_SCAN_LIMIT)
   }
   const lines = text.split('\n')
-  if (lines.length < 2 || !isFrontmatterFenceLine(lines[0]!)) {
+  if (lines.length < 2 || !isFrontmatterOpenLine(lines[0]!)) {
     return null
   }
   let end = -1

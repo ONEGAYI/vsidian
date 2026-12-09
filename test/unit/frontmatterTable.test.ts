@@ -122,8 +122,8 @@ describe('parseFrontmatterTable：解析', () => {
   })
 
   it('空头区与纯注释/空行头区：成型（条目数为 0 或跳过杂项行）', () => {
-    // 两行围栏（`---\n---`）不构成头区（frontmatterRange 现状语义）；
-    // 最小空头区为三行含空行形态
+    expect(modelOf('---\n---')!.entries).toHaveLength(0)
+    expect(modelOf('---\n...')!.entries).toHaveLength(0)
     expect(modelOf('---\n\n---')!.entries).toHaveLength(0)
     const withComment = '---\n# 独立注释行\n\n---'
     const model = modelOf(withComment)!
