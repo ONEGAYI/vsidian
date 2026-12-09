@@ -269,29 +269,51 @@ async function spanAt(page, line, origin) {
   }
 }
 
-async function sampleBand(page, span, color) {
-  return page.locator(canvasSelector).evaluate((el, { span, color }) => {
+async function sampleBands(page, bands) {
+  const sample = await page.waitForFunction(({ selector, bands }) => {
+    const el = document.querySelector(selector)
+    if (!el) return false
+    // 源码区间和像素必须取同一帧；字体、主题或后续快照可在两次浏览器调用之间换掉画布。
+    const paint = bands.some(({ area }) => 'line' in area) ? window.minimapFixture.paint() : undefined
+    const spans = bands.map(({ area }) => 'line' in area
+      ? paint?.renderedSpans.find(s => s.origin === area.origin && s.fromLine <= area.line && area.line <= s.toLine)
+      : area)
+    if (spans.some(span => !span)) return false
     const scale = el.width / el.getBoundingClientRect().width
-    const top = Math.max(0, Math.ceil(span.y * scale))
-    const height = Math.min(el.height - top, Math.floor((span.y + span.height) * scale) - top)
-    if (height <= 0) return { width: el.width, count: 0, x0: el.width, x1: -1, inkHeight: 0, scanlines: [] }
-    const rgba = el.getContext('2d').getImageData(0, top, el.width, height).data
-    let count = 0, x0 = el.width, x1 = -1, y0 = height, y1 = -1
-    const scanlines = Array.from({ length: height }, () => 0)
-    for (let i = 0; i < rgba.length; i += 4) {
-      const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2]
-      const matches = color === 'diagram' ? Math.abs(r - 40) < 22 && Math.abs(g - 127) < 22 && Math.abs(b - 97) < 22
-        // 毛边与图像缩采样会混入地图底色；只统计相对背景有清楚亮度差的像素。
-        : color === 'dark-text' ? r > 90 && g > 90 && b > 90
-        : color === 'light-text' ? r < 212 && g < 212 && b < 212
-        : color.every((v, k) => Math.abs(v - rgba[i + k]) <= 5)
-      if (!matches) continue
-      const x = i / 4 % el.width, y = Math.floor(i / 4 / el.width)
-      if (x < 5 || x > el.width - 6) continue
-      count++; scanlines[y]++; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y)
-    }
-    return { width: el.width, count, x0, x1, inkHeight: count ? y1 - y0 + 1 : 0, scanlines }
-  }, { span, color })
+    const ctx = el.getContext('2d')
+    return spans.map((span, index) => {
+      const { color } = bands[index]
+      const top = Math.max(0, Math.ceil(span.y * scale))
+      const height = Math.min(el.height - top, Math.floor((span.y + span.height) * scale) - top)
+      if (height <= 0) return { width: el.width, count: 0, x0: el.width, x1: -1, inkHeight: 0, scanlines: [] }
+      const rgba = ctx.getImageData(0, top, el.width, height).data
+      let count = 0, x0 = el.width, x1 = -1, y0 = height, y1 = -1
+      const scanlines = Array.from({ length: height }, () => 0)
+      for (let i = 0; i < rgba.length; i += 4) {
+        const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2]
+        const matches = color === 'diagram' ? Math.abs(r - 40) < 22 && Math.abs(g - 127) < 22 && Math.abs(b - 97) < 22
+          // 毛边与图像缩采样会混入地图底色；只统计相对背景有清楚亮度差的像素。
+          : color === 'dark-text' ? r > 90 && g > 90 && b > 90
+          : color === 'light-text' ? r < 212 && g < 212 && b < 212
+          : color.every((v, k) => Math.abs(v - rgba[i + k]) <= 5)
+        if (!matches) continue
+        const x = i / 4 % el.width, y = Math.floor(i / 4 / el.width)
+        if (x < 5 || x > el.width - 6) continue
+        count++; scanlines[y]++; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y)
+      }
+      return { width: el.width, count, x0, x1, inkHeight: count ? y1 - y0 + 1 : 0, scanlines }
+    })
+  }, { selector: canvasSelector, bands })
+  try {
+    return await sample.jsonValue()
+  } finally {
+    await sample.dispose()
+  }
+}
+
+async function sampleBand(page, area, color) {
+  const [ink] = await sampleBands(page, [{ area, color }])
+  return ink
 }
 
 async function verifyDistantLiveJump(wrap) {
@@ -1414,20 +1436,20 @@ try {
   for (const name of ['light', 'dark']) {
     await switchTheme(distant, name)
     await settle(distant)
-    const distantSpan = await spanAt(distant, 80, 'preview')
-    const fraction = await spanAt(distant, 90, 'preview')
-    assert.ok((await sampleBand(distant, distantSpan, 'diagram')).count > 20)
-    const formulaInk = await sampleBand(distant, fraction, name + '-text')
+    const [diagramInk, formulaInk] = await sampleBands(distant, [
+      { area: { line: 80, origin: 'preview' }, color: 'diagram' },
+      { area: { line: 90, origin: 'preview' }, color: name + '-text' },
+    ])
+    assert.ok(diagramInk.count > 20, name + ' offscreen Mermaid diagram pixels: ' + diagramInk.count)
     assert.ok(formulaInk.count > 10 && formulaInk.x0 > formulaInk.width * 0.15 &&
       formulaInk.x1 < formulaInk.width * 0.85, 'typeset ink is centered in the offscreen bitmap: ' + JSON.stringify(formulaInk))
     for (const [kind, prefix] of [['code', '~~~python'], ['table', '| Sensor'], ['callout', '> [!note]']]) {
       const line = remoteLine(prefix)
-      const span = await spanAt(distant, line, 'preview')
-      const ink = await sampleBand(distant, span, stageInk[name][kind])
+      const ink = await sampleBand(distant, { line, origin: 'preview' }, stageInk[name][kind])
       assert.ok(ink.count > 70, name + ' linked stylesheet reaches the isolated ' + kind + ' bitmap: ' + JSON.stringify(ink))
     }
-    const image = await spanAt(distant, remoteLine('<picture>'), 'preview')
-    assert.ok((await sampleBand(distant, image, [25, 109, 190])).count > 50, 'resolved relative picture paints')
+    const image = await sampleBand(distant, { line: remoteLine('<picture>'), origin: 'preview' }, [25, 109, 190])
+    assert.ok(image.count > 50, 'resolved relative picture paints')
     assert.equal(await distant.locator('.cm-content .vsidian-mermaid svg').count(), 0, 'not mounted in the body')
     await distant.waitForFunction(() => !document.querySelector('[data-vsidian-minimap-stage]'))
     const distantPaint = await probe(distant)
