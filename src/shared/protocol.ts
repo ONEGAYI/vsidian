@@ -3565,6 +3565,8 @@ export interface PaintProbe {
     fencesDimmed?: boolean
     popoverVisible?: boolean
     popoverErrorVisible?: boolean
+    /** 在场浮层的独立 CM6 草稿；不代表宿主文档已写入。 */
+    popoverSource?: string
   }
   /** #55 标题行绘制观测：视口内已挂载的 .vsidian-heading-inview 行的
    *  distinct 计算值（box-shadow 应为 'none'、border-left-width 应为
@@ -4462,7 +4464,8 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       isNonNegativeInt(v.fm.cardFoldedCount) &&
       isNonNegativeInt(v.fm.tableFoldedCount) &&
       [v.fm.deleteVisible, v.fm.deleteArmed, v.fm.yamlHighlight, v.fm.fencesDimmed,
-        v.fm.popoverVisible, v.fm.popoverErrorVisible].every((field) => field === undefined || typeof field === 'boolean')
+        v.fm.popoverVisible, v.fm.popoverErrorVisible].every((field) => field === undefined || typeof field === 'boolean') &&
+      (v.fm.popoverSource === undefined || typeof v.fm.popoverSource === 'string')
     )) &&
     (v.heading === undefined || v.heading === null || (
       isObject(v.heading) &&

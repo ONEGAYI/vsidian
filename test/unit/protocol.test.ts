@@ -86,6 +86,9 @@ describe('isWebviewToHost', () => {
       paint: { ...base.paint, fm: { rowCount: 2, foldedCount: 1 } },
     })).toBe(false)
     expect(isWebviewToHost({ ...base, paint: { ...base.paint, fm: 'folded' } })).toBe(false)
+    for (const [popoverSource, accepted] of [['title: retained\ncount: 3', true], ['', true], [123, false]] as const) {
+      expect(isWebviewToHost({ ...base, paint: { ...base.paint, fm: { ...base.paint.fm, popoverSource } } })).toBe(accepted)
+    }
     expect(isWebviewToHost({
       ...base,
       paint: { ...base.paint, fm: { ...base.paint.fm, cardFoldedCount: 1.5 } },

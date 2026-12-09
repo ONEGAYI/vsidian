@@ -12521,6 +12521,7 @@ export class WebviewSyncController {
     const fmFences = fmScope?.querySelectorAll<HTMLElement>(
       '.vsidian-fm-fence-line, .vsidian-reading-frontmatter-text .vsidian-fm-fence')
     const fmPopover = document.querySelector<HTMLElement>('.' + FM_POPOVER_CLASS_NAMES.popover)
+    const fmDraftEl = fmPopover?.querySelector<HTMLElement>('.' + FM_POPOVER_CLASS_NAMES.source + ' .cm-editor')
     const fm = fmHeaderEl || fmFences?.length || fmPopover
       ? {
         rowCount: [...(fmScope?.querySelectorAll<HTMLElement>('.' + FM_CARD_CLASS_NAMES.row) ?? [])]
@@ -12542,6 +12543,7 @@ export class WebviewSyncController {
           hitPaintedElement(el) && getComputedStyle(el).opacity === '0.55'),
         popoverVisible: hitPaintedElement(fmPopover?.querySelector('.' + FM_POPOVER_CLASS_NAMES.save)),
         popoverErrorVisible: hitPaintedElement(fmPopover?.querySelector('.' + FM_POPOVER_CLASS_NAMES.error)),
+        popoverSource: fmDraftEl ? EditorView.findFromDOM(fmDraftEl)?.state.doc.toString() : undefined,
       }
       : undefined
     const code = cardHeader || tokenCount > 0

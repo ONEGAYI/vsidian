@@ -78,10 +78,35 @@ interface FmPopoverState {
   diagnostic: FmYamlDiagnostic | null
   notice: 'document' | 'head' | null
   committing: boolean
+  draftComposing: boolean
   cleanup: () => void
   customHeight: number | null
   pinnedTop: number | null
   drag: { id: number; y: number; height: number; top: number; pinTop: boolean } | null
+}
+
+interface FmPopoverLifecycle {
+  onHibernateInputChanged?: () => void
+  isHibernateWriteBlocked?: () => boolean
+}
+
+// 主正文和引用 Live 以各自的 EditorView 注册；浮层不反向依赖实例模块。
+const viewLifecycles = new WeakMap<EditorView, FmPopoverLifecycle>()
+
+export function registerFmPopoverLifecycle(view: EditorView, lifecycle: FmPopoverLifecycle): void {
+  viewLifecycles.set(view, lifecycle)
+}
+
+export function unregisterFmPopoverLifecycle(view: EditorView): void {
+  viewLifecycles.delete(view)
+}
+
+function notifyHibernateInputChanged(view: EditorView): void {
+  viewLifecycles.get(view)?.onHibernateInputChanged?.()
+}
+
+function isHibernateWriteBlocked(view: EditorView): boolean {
+  return viewLifecycles.get(view)?.isHibernateWriteBlocked?.() === true
 }
 
 let popover: FmPopoverState | null = null
@@ -91,6 +116,11 @@ export function isFmPopoverOpen(): boolean {
 
 function isDirty(p: FmPopoverState): boolean {
   return p.draft.state.doc.toString() !== p.base.body
+}
+
+export function hasDirtyFmPopoverDraft(view: EditorView): boolean {
+  const p = popover
+  return p !== null && p.view === view && !p.committing && (isDirty(p) || p.draftComposing || p.draft.composing)
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string): HTMLElementTagNameMap[K] {
@@ -218,6 +248,7 @@ function reloadDraft(p: FmPopoverState, head: FmHead): void {
   p.pinnedTop = null
   // 重载的是新文档快照；本地撤销不能回到上个快照的草稿。
   p.draft.setState(p.draftState(head.body))
+  notifyHibernateInputChanged(p.view)
   setNotice(p, null)
   setDiagnostic(p, null)
   layout(p)
@@ -266,6 +297,7 @@ export function requestFmPopoverClose(): void {
 }
 
 function saveDraft(p: FmPopoverState): void {
+  if (isHibernateWriteBlocked(p.view)) return
   hideConfirm(p)
   if (!isDirty(p)) {
     closeFmPopover()
@@ -367,6 +399,11 @@ function openFmPopover(view: EditorView, anchor: HTMLElement): void {
   container.append(form, overlay)
   document.body.appendChild(container)
 
+  const startDraftComposition = (): void => {
+    if (p.draftComposing) return
+    p.draftComposing = true
+    notifyHibernateInputChanged(view)
+  }
   const draftState = (doc: string) => EditorState.create({
     doc,
     extensions: [
@@ -381,8 +418,18 @@ function openFmPopover(view: EditorView, anchor: HTMLElement): void {
         ...historyKeymap.map((binding) => ({ ...binding, stopPropagation: true, preventDefault: true })),
         ...defaultKeymap,
       ]),
+      EditorView.domEventHandlers({
+        compositionstart: startDraftComposition,
+        compositionupdate: startDraftComposition,
+        compositionend: () => {
+          p.draftComposing = false
+          notifyHibernateInputChanged(view)
+        },
+      }),
       EditorView.updateListener.of((u) => {
         if (!u.docChanged) return
+        // 探针 ACK 与最终 commit 之间的输入必须当场撤销旧许可。
+        notifyHibernateInputChanged(view)
         setDiagnostic(p, null)
         layout(p)
         if (p.notice && !isDirty(p)) {
@@ -394,7 +441,23 @@ function openFmPopover(view: EditorView, anchor: HTMLElement): void {
       }),
     ],
   })
-  const draft = new EditorView({ parent: source, state: draftState(head.body) })
+  const draft = new EditorView({
+    parent: source,
+    state: draftState(head.body),
+    dispatchTransactions: (transactions, draftView) => {
+      if (!isHibernateWriteBlocked(view) || !transactions.some((tr) => tr.docChanged)) {
+        draftView.update(transactions)
+      }
+    },
+  })
+  // 在捕获阶段挡住 IME，早于 CM6 会尝试修改跨行选区的内置 observer。
+  for (const type of ['compositionstart', 'compositionupdate', 'compositionend'] as const) {
+    source.addEventListener(type, (event) => {
+      if (!isHibernateWriteBlocked(view)) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }, true)
+  }
 
   const onKeydown = (e: KeyboardEvent): void => {
     if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return
@@ -445,7 +508,7 @@ function openFmPopover(view: EditorView, anchor: HTMLElement): void {
   const p: FmPopoverState = {
     view, anchor, prevFocus, base: head, draft, draftState, container, form, source, title,
     error, conflict, conflictText, reload, save, cancel, overlay, confirmTitle, confirmDetail, confirm,
-    diagnostic: null, notice: null, committing: false, customHeight: null, pinnedTop: null, drag: null,
+    diagnostic: null, notice: null, committing: false, draftComposing: false, customHeight: null, pinnedTop: null, drag: null,
     cleanup: () => {
       document.removeEventListener('keydown', onKeydown, true)
       document.removeEventListener('pointerdown', onOutside, true)
@@ -469,6 +532,7 @@ export function closeFmPopover(): void {
   const p = popover
   if (!p) return
   popover = null
+  notifyHibernateInputChanged(p.view)
   p.cleanup()
   p.draft.destroy()
   p.container.remove()
