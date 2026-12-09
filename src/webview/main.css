@@ -73,6 +73,12 @@ body {
      缺省生效，片段全层级可定制。 */
   --vsidian-reading-max-width: var(--file-line-width, none);
   --vsidian-live-preview-max-width: var(--file-line-width, none);
+  /* 预览地图：设置写入私有默认值，公开变量仍可由片段覆写。 */
+  --vsidian-minimap-width: var(--_vsidian-minimap-setting-width, 100px);
+  --vsidian-minimap-background: var(--vscode-minimap-background, var(--vscode-editor-background, Canvas));
+  --vsidian-minimap-border: var(--vscode-panel-border, color-mix(in srgb, CanvasText 13%, transparent));
+  --vsidian-minimap-slider-background: color-mix(in srgb, var(--vscode-minimapSlider-background, var(--vscode-scrollbarSlider-background, CanvasText)) 36%, transparent);
+  --vsidian-minimap-slider-hover-background: color-mix(in srgb, var(--vscode-minimapSlider-hoverBackground, var(--vscode-scrollbarSlider-hoverBackground, CanvasText)) 56%, transparent);
   /* ---- #132 Obsidian 变量别名桥：下列 vsidian 公开变量的默认定义含
      Obsidian 原名 fallback（如 var(--h1-color, <原默认>)）——用户片段设置
      Obsidian 原名变量即生效；vsidian 名整条覆盖严格优先（双轨并存）。
@@ -514,7 +520,7 @@ body.vscode-light #app {
    .vsidian-view-live 为 live 视图稳定容器类（Obsidian 对应
    .markdown-source-view.mod-cm6；映射见 docs/design/obsidian-selector-map.md）。
    #38 起 webview 内切换工具栏已移除（入口迁移宿主标题栏命令），
-   #53 起 live/reading 容器同为 vsidian-main 的 flex 成员（顶栏高度扣减
+   主 live/reading 容器挂在 vsidian-main 的正文 flex 行（顶栏高度扣减
    由 flex 分配取代旧的 height 计算），容器随主编辑区收缩 */
 #app .vsidian-view-live .cm-editor {
   height: 100%;
@@ -566,6 +572,133 @@ body.vscode-light #app {
   min-width: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* 正文行独占顶栏下的余高；原阅读横条和附加组件 dock 仍在主区原位。 */
+#app .vsidian-editor-row {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+#app .vsidian-editor-row > :is(.vsidian-view-live, .vsidian-view-reading) {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* 可交互节点划出热区；画布与轨道都不进入正文滚动容器。 */
+.vsidian-minimap {
+  --_vsidian-minimap-rail: 9px;
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  width: clamp(60px, var(--_vsidian-minimap-preview-width, var(--vsidian-minimap-width)), 200px);
+  background: var(--vsidian-minimap-background);
+  user-select: none;
+  touch-action: none;
+}
+
+.vsidian-minimap[hidden] {
+  display: block;
+  /* 脱离 flex，仍能用真实 CSS 宽度判断何时恢复；无占位、命中或键盘焦点。 */
+  position: absolute;
+  inset: 0 0 0 auto;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.vsidian-minimap-canvas, .vsidian-minimap-slider {
+  position: absolute;
+  left: 0;
+  right: var(--_vsidian-minimap-rail);
+  width: calc(100% - var(--_vsidian-minimap-rail));
+  cursor: pointer;
+}
+
+.vsidian-minimap-canvas {
+  top: 0;
+  height: 100%;
+}
+
+.vsidian-minimap-slider {
+  background: var(--vsidian-minimap-slider-background);
+  cursor: grab;
+}
+
+.vsidian-minimap-slider:hover, .vsidian-minimap[data-dragging="map"] .vsidian-minimap-slider {
+  background: var(--vsidian-minimap-slider-hover-background);
+}
+
+.vsidian-minimap[data-dragging="map"] .vsidian-minimap-slider {
+  cursor: grabbing;
+}
+
+.vsidian-minimap-resizer, .vsidian-minimap-scrollbar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.vsidian-minimap-resizer {
+  left: 0;
+  width: 10px;
+  box-sizing: border-box;
+  /* 边线画在热区上，不占用 100px 默认档的 91px 画布。 */
+  border-left: 1px solid var(--vsidian-minimap-border);
+  cursor: col-resize;
+}
+
+.vsidian-minimap-resizer::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  background: transparent;
+}
+
+.vsidian-minimap-resizer:hover::before,
+.vsidian-minimap[data-dragging="resize"] .vsidian-minimap-resizer::before {
+  background: var(--vscode-sash-hoverBorder, var(--vscode-focusBorder, Highlight));
+}
+
+.vsidian-minimap-scrollbar {
+  right: 0;
+  width: var(--_vsidian-minimap-rail);
+  background: color-mix(in srgb, var(--vscode-editor-foreground, CanvasText) 4%, transparent);
+}
+
+.vsidian-minimap-scrollbar-thumb {
+  position: absolute;
+  inset-inline: 1px;
+  background: var(--vscode-scrollbarSlider-background, color-mix(in srgb, CanvasText 25%, transparent));
+}
+
+.vsidian-minimap-scrollbar-thumb:hover {
+  background: var(--vscode-scrollbarSlider-hoverBackground, color-mix(in srgb, CanvasText 42%, transparent));
+}
+
+.vsidian-minimap[data-dragging="rail"] .vsidian-minimap-scrollbar-thumb {
+  background: var(--vscode-scrollbarSlider-activeBackground, color-mix(in srgb, CanvasText 52%, transparent));
+}
+
+.vsidian-minimap :is(.vsidian-minimap-resizer, .vsidian-minimap-scrollbar):focus-visible {
+  outline: 2px solid var(--vscode-focusBorder, Highlight);
+  outline-offset: -2px;
+}
+
+.vsidian-minimap-palette {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* 只替换主正文的原生竖条。webkit 竖向槽宽归零，不关 overflow、不动横向槽。 */
+#app .vsidian-editor-row.vsidian-minimap-visible > .vsidian-view-live > .cm-editor > .cm-scroller::-webkit-scrollbar:vertical,
+#app .vsidian-editor-row.vsidian-minimap-visible > .vsidian-view-reading::-webkit-scrollbar:vertical {
+  width: 0;
 }
 
 /* 两侧使用同一左栏占宽；窄窗覆盖模式只覆盖左栏自身的上限。 */
@@ -4475,7 +4608,7 @@ body.vsidian-mod-link #app .vsidian-view-reading a:hover {
   --vsidian-reading-font-size: var(--font-text-size, var(--vsidian-content-font-size));
   --vsidian-reading-line-height: var(--line-height-normal, var(--vsidian-content-line-height));
   --vsidian-reading-code-background: var(--code-background, var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.12)));
-  /* #53 起为 vsidian-main 的 flex 成员（顶栏高度扣减由 flex 分配，
+  /* 主阅读视图为正文行的 flex 成员（顶栏高度扣减由 flex 分配，
      取代旧的固定 30px 减法高度） */
   flex: 1 1 auto;
   min-height: 0;

@@ -635,7 +635,7 @@ try {
         paddingBottom: getComputedStyle(content).paddingBottom,
         trailingGap: content.getBoundingClientRect().bottom - lastRect.bottom,
         endVisible: document.elementFromPoint(lastRect.left + 5, lastRect.top + 5)?.closest('.vsidian-reading-block') === last,
-        mainPaddingBottom: getComputedStyle(document.querySelector('.vsidian-main > .vsidian-view-reading')).paddingBottom,
+        mainPaddingBottom: getComputedStyle(document.querySelector('.vsidian-editor-row > .vsidian-view-reading')).paddingBottom,
       }
     })
     assert.equal(spacing.paddingBottom, '10px', '浮层内容应使用紧凑内边距')

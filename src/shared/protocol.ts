@@ -6,6 +6,7 @@
 // 设计依据：探索笔记 02 §5（协议设计建议）、§6（陷阱清单）。
 
 import type { SettingsPayload } from './settings'
+import { isMinimapWidth, MINIMAP_SNAPSHOT_LIMIT } from './minimapPlan'
 import { isFormatOperationId, type FormatOperationId } from './formatOperations'
 import { isKeybindingOperationId, isUiOperationId, type KeybindingOverrides, type UiOperationId } from './keybindings'
 import { sanitizeFindOptions, type FindOptions } from './findOptions'
@@ -853,7 +854,7 @@ export type HostToWebview =
   /** 设置变更通知（#33）：任一设置项保存成功后广播到全部已打开 Vsidian
    *  编辑器面板与设置页（含变更发起页面）。values 仍为全量快照；消费方按
    *  需读取关心的键（#34 场景：editor.lineNumbers 触发 CM6 扩展热重配） */
-  | { kind: 'settings.changed'; values: SettingsPayload }
+  | { kind: 'settings.changed'; values: SettingsPayload; external?: true }
   /** 查找选项快照（#236，请求-响应与推送共用形态）：三开关完整对象
    *  （matchCase/wholeWord/regexp）。findOptions.get 的应答与 set 保存后的
    *  广播共用；编辑器面板据此装配查找面板开关态与引擎匹配语义（#238
@@ -2166,6 +2167,8 @@ type WebviewMessage =
    *  校验：通过才持久化并广播 settings.changed；拒绝时向来源设置页回
    *  settings.snapshot 以权威值恢复显示 */
   | { kind: 'settings.set'; values: SettingsPayload }
+  /** 正文地图只获准写这一项，设置页的通用补丁不在此端口开放。 */
+  | { kind: 'minimap.width.set'; width: number }
   /** 设置页 UI 态上报（会话内恢复）：当前分页 id、主区滚动位置与可选的
    *  分页内输入态载荷。webview 在分页切换与主区滚动时上送，宿主记忆于
    *  扩展宿主内存（会话内存活）；面板关闭/隐藏重载后按记忆经
@@ -3081,7 +3084,29 @@ export interface HtmlFadedPaint {
   text: string | null
 }
 
+export interface MinimapPaintProbe {
+  visible: boolean
+  sliderPainted: boolean
+  sliderColor: string
+  inkPixels: number
+  findPixels: number
+  cursorPixels: number
+  sampleInk: number
+  visibleLines: number
+  firstSourceLine: number
+  lastSourceLine: number
+  previewMounts?: number
+  mountedCaptures?: number
+  rowPitch?: number
+  offset?: number
+  rasterMs?: number
+  renderedSpans?: readonly { fromLine: number; toLine: number; y: number; height: number;
+    naturalHeight: number; columnWidth: number; origin: 'mounted' | 'preview' }[]
+}
+
 export interface PaintProbe {
+  /** 显式 view.state 请求才读回地图 Canvas 像素。 */
+  minimap?: MinimapPaintProbe
   /** 工具栏文件夹导出项在菜单打开时可命中，关闭时不可见。 */
   exportMenuFolderPainted?: boolean
   /** 左侧栏的交互面命中与临时标签斜体。 */
@@ -4269,6 +4294,23 @@ function isPaintProbe(v: unknown): v is PaintProbe {
   return (
     isObject(v) &&
     typeof v.textVisible === 'boolean' &&
+    (v.minimap === undefined || (isObject(v.minimap) &&
+      typeof v.minimap.visible === 'boolean' && typeof v.minimap.sliderPainted === 'boolean' &&
+      isString(v.minimap.sliderColor) && isNonNegativeInt(v.minimap.inkPixels) &&
+      isNonNegativeInt(v.minimap.findPixels) && isNonNegativeInt(v.minimap.cursorPixels) &&
+      isNonNegativeInt(v.minimap.sampleInk) && isNonNegativeInt(v.minimap.visibleLines) &&
+      isNonNegativeInt(v.minimap.firstSourceLine) && isNonNegativeInt(v.minimap.lastSourceLine) &&
+      (v.minimap.previewMounts === undefined || isNonNegativeInt(v.minimap.previewMounts)) &&
+      (v.minimap.mountedCaptures === undefined || isNonNegativeInt(v.minimap.mountedCaptures)) &&
+      [v.minimap.rowPitch, v.minimap.offset, v.minimap.rasterMs].every(n => n === undefined ||
+        (typeof n === 'number' && Number.isFinite(n) && n >= 0)) &&
+      (v.minimap.renderedSpans === undefined || (Array.isArray(v.minimap.renderedSpans) &&
+        v.minimap.renderedSpans.length <= MINIMAP_SNAPSHOT_LIMIT && v.minimap.renderedSpans.every(s => isObject(s) &&
+          typeof s.fromLine === 'number' && typeof s.toLine === 'number' &&
+          isNonNegativeInt(s.fromLine) && isNonNegativeInt(s.toLine) && s.fromLine > 0 && s.toLine >= s.fromLine &&
+          typeof s.y === 'number' && Number.isFinite(s.y) &&
+          [s.height, s.naturalHeight, s.columnWidth].every(n => typeof n === 'number' && Number.isFinite(n) && n > 0) &&
+          (s.origin === 'mounted' || s.origin === 'preview')))))) &&
     (v.workspaceFiles === undefined || (isObject(v.workspaceFiles) &&
       typeof v.workspaceFiles.togglePainted === 'boolean' &&
       typeof v.workspaceFiles.panelPainted === 'boolean' &&
@@ -4994,6 +5036,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
       return true
     case 'settings.set':
       return isSettingsPayload(v.values)
+    case 'minimap.width.set':
+      return isMinimapWidth(v.width)
     case 'settings.uiState':
       // 会话内恢复：分页 id（可为空串=尚无激活分页）、非负滚动位置与可选
       // state 载荷（透传不解释内容，只拦不可序列化形态；缺省兼容旧端）
@@ -6338,7 +6382,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
         (v.scroll === undefined || isNonNegativeInt(v.scroll)) &&
         (v.state === undefined || isOpaqueStatePayload(v.state))
     case 'settings.changed':
-      return isSettingsPayload(v.values)
+      return isSettingsPayload(v.values) && (v.external === undefined || v.external === true)
     case 'findOptions.snapshot':
       return isFindOptions(v.options)
     case 'locale.changed':

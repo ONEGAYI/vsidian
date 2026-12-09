@@ -126,6 +126,9 @@ import {
   type WebviewToHost,
 } from '../shared/protocol'
 import {
+  MINIMAP_LIVE_ENABLED_KEY,
+  MINIMAP_READING_ENABLED_KEY,
+  MINIMAP_WIDTH_KEY,
   READABLE_LINE_WIDTH_DEFAULT,
   READABLE_LINE_WIDTH_KEY,
   READABLE_LINE_WIDTH_MAX,
@@ -293,7 +296,7 @@ import { IMAGE_CLASS_NAMES, ImageResourceManager, isDirectImageSrc } from './ima
 import { ImageVerifyScheduler } from './imageVerifyScheduler'
 import { runPerfProbe } from './perfProbe'
 import { runReadingPerfProbe } from './readingProbe'
-import { createReadingContainer, READING_CLASS_NAMES } from './readingView'
+import { createReadingContainer, createReadingSnapshotElement, READING_CLASS_NAMES } from './readingView'
 import { ReadingTableLayout, READING_TABLE_SELECTOR } from './readingTable'
 import { ReadingTableStickyHeader, READING_TABLE_HEADER_STUCK_CLASS } from './readingTableStickyHeader'
 import { ReadingHorizontalScroll } from './readingHorizontalScroll'
@@ -421,7 +424,10 @@ import { applyObsidianDomAlias, OBSIDIAN_ALIAS_PROBES } from '../shared/obsidian
 import { createFontArrivalWatch } from './fontArrival'
 import { CHROME_CONTRACT_PROBES } from '../shared/chromeContract'
 import { VirtualReadingView } from './readingVirtualView'
-import { applyReadingRendererBreaks } from './readingBlocks'
+import { EditorMinimap } from './minimap'
+import { mountMinimapStage } from './minimapStage'
+import type { MinimapPreview, MinimapSourceRegion } from './minimapSnapshots'
+import { applyReadingRendererBreaks, splitReadingBlocks } from './readingBlocks'
 import { clearRefReadingBlockCache } from './refContentInstance'
 // #237 多光标：上下添加光标命令（@codemirror/commands 内置，webview 本地
 // 执行——快捷键路由本地分支与 ui.command 两入口共用 runCursorAdd）
@@ -820,6 +826,7 @@ export class WebviewSyncController {
   private embedCards: EmbedCardManager | undefined
   /** CSS 片段 <link> 装配器（#128）：只增删文档级样式链，不触碰 CM6 状态；
    *  输入/选区/撤销/模式切换与阅读虚拟化天然不受影响（重挂载块继承文档样式） */
+  private minimap: EditorMinimap | undefined
   private readonly snippetLoader = new SnippetLoader()
   /** #130 字体晚到补测监听（惰性创建；document.fonts 稳定时机驱动） */
   private snippetFontArrival: ReturnType<typeof createFontArrivalWatch> | undefined
@@ -1549,17 +1556,7 @@ export class WebviewSyncController {
       onBlockMounted: (el, text) => {
         tableLayout.mountWithin(el, text)
         stickyHeader.mountWithin(el)
-        // #657/T06：callout 图标解析（块挂载时机——阅读容器计算值已就绪；
-        // 视口回收重挂天然重解析）
-        mountCalloutIcons(el)
-        if (this.images) {
-          // #570（T05）：HTML 资源装配（img/srcset/媒体属性——A 面板身份；
-          // 内部覆盖既有 prepareReadingImages 的 img[src] 面并扩展属性矩阵）
-          prepareHtmlResources(el, { images: this.images })
-        }
-        // #111 渲染分派走注册表（登记即继承）：容器语言有管线即渲染，
-        // 无管线停留 pending 降级（live 侧由发射 gate 直接降级源码+卡片）
-        renderGraphicBlockInto(el)
+        this.mountReadingVisuals(el)
         this.decorateGraphicChromeBlock(el)
         // #212 图片按钮组：非链接/非表格图片包 frame 挂 popup 按钮
         //（live 侧由 widget 装饰自带；阅读 img 不能有子元素，经 frame 包裹）
@@ -1588,6 +1585,7 @@ export class WebviewSyncController {
       onLayoutChanged: () => {
         stickyHeader.refresh()
         horizontalScroll.refresh()
+        this.minimap?.schedule()
       },
     })
     // 阅读滚动更新锚点（用户滚动即改变"当前位置"语义；短文档滚不动时
@@ -1713,8 +1711,10 @@ export class WebviewSyncController {
     this.mainEl.appendChild(this.toolbar)
     this.mainEl.appendChild(this.quickActionsEl)
     this.mainEl.appendChild(this.banner)
-    this.mainEl.appendChild(this.liveWrapper)
-    this.mainEl.appendChild(this.readingContainer)
+    const editorRow = document.createElement('div')
+    editorRow.className = 'vsidian-editor-row'
+    editorRow.append(this.liveWrapper, this.readingContainer)
+    this.mainEl.appendChild(editorRow)
     this.mainEl.appendChild(horizontalScroll.scrollbar)
     // #360 T11 附加组件面板 dock（平台容器，常驻 DOM 供探针命中；空态
     // CSS 零占位）：主编辑区尾部（正文之下）——组件面板只进这个 dock，
@@ -1752,6 +1752,10 @@ export class WebviewSyncController {
       if (this.richPasteDialog?.isOpen()) return
       // YAML 草稿的输入和快捷键只归浮层，不走主文档或嵌入的快捷键路由。
       if (e.target instanceof Element && e.target.closest('.' + FM_POPOVER_CLASS_NAMES.popover)) return
+      if (this.minimap?.handleKey(e)) {
+        this.keybindingRouter.cancel()
+        return
+      }
       if (this.workspaceFilesView?.handleLocalKey(e)) {
         // 侧栏分隔条、手势与文件菜单的键由侧栏接管。
         this.keybindingRouter.cancel()
@@ -1853,8 +1857,13 @@ export class WebviewSyncController {
     document.addEventListener('focusin', this.cancelLiveFocusRestore, true)
     document.addEventListener('pointerdown', this.cancelLiveFocusRestore, true)
     // 宿主明暗主题热跟随：body class 由 VSCode 随主题实时更新
-    this.hostThemeObserver = new MutationObserver(() => this.applyHostTheme())
-    this.hostThemeObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] })
+    this.hostThemeObserver = new MutationObserver(() => {
+      this.minimap?.invalidatePalette()
+      this.applyHostTheme()
+    })
+    this.hostThemeObserver.observe(document.body, {
+      attributes: true, attributeFilter: ['class', 'style', 'data-vscode-theme-id', 'data-vscode-theme-kind'],
+    })
     // P2-02（#279）：主正文经 Live 实例上下文创建——创建/同步/编辑意图/
     //  扩展装配随实例；根 chrome（工具栏/侧栏/查找面板等）仍单份由本类
     //  持有。根特性的三类 updateListener（浮层锚点跟随、#241 查找选区
@@ -1866,6 +1875,18 @@ export class WebviewSyncController {
       ...extraExtensions,
     ])
     const view = this.live.getView()!
+    this.minimap = new EditorMinimap({
+      root: parent, row: editorRow, view,
+      reading: { surface: this.readingContainer, view: this.readingView },
+      hits: () => this.findMatches,
+      makePreview: (range, width, reading) => this.createMinimapPreview(view.state.doc, range, width, reading),
+      saveWidth: width => this.bridge.postMessage({ kind: 'minimap.width.set', width }),
+      layoutChanged: () => {
+        if (this.overlayAnchorObserver) this.syncOverlayAnchors()
+      },
+    })
+    this.minimap.applySettings(this.settings?.[MINIMAP_LIVE_ENABLED_KEY],
+      this.settings?.[MINIMAP_READING_ENABLED_KEY], this.settings?.[MINIMAP_WIDTH_KEY])
     // #66 大纲高亮联动：live 视口滚动（用户与程序性同源）驱动当前控制域
     // 重算。监听器挂在 view 自身的 scrollDOM 上——dispose 时整棵 view.dom
     // 随 destroy 移除，无需单独解绑
@@ -2251,6 +2272,7 @@ export class WebviewSyncController {
           }
         }
       }),
+      EditorView.updateListener.of(update => this.minimap?.update(update)),
       // #419 阅读态折叠同步：Live 折叠集变化（阅读态箭头/省略号交互的
       // onFoldToggle 回环、或编程触发 dispatch）时刷新阅读视图的折叠
       // 消费。docChanged 事务不在此处理——外部增量/init 链统一走
@@ -2375,6 +2397,8 @@ export class WebviewSyncController {
     this.keybindingRouter.cancel()
     // P2-02：主正文实例销毁（flush 计时清零 + EditorView destroy，DOM
     // 随 destroy 移除）；根 chrome 各自独立释放
+    this.minimap?.dispose()
+    this.minimap = undefined
     this.addonViews?.unregister('main')
     this.live?.destroy()
     this.live = undefined
@@ -2702,6 +2726,7 @@ export class WebviewSyncController {
     if (change.changedLanguages.length === 0 && !languagesChanged) {
       return
     }
+    this.minimap?.invalidatePalette()
     remountChangedGraphicBlocks(document.body ?? document)
     this.live?.applyRendererLanguagesChanged()
     this.embedCards?.applyRendererLanguagesChanged()
@@ -2973,6 +2998,8 @@ export class WebviewSyncController {
         // P2-04：嵌入内部 Live 实例的设置热重配（Live 扩展组随实例）
         this.embedCards?.applySettings(message.values)
         this.applyReadableLineWidthSetting()
+        this.minimap?.applySettings(message.values[MINIMAP_LIVE_ENABLED_KEY],
+          message.values[MINIMAP_READING_ENABLED_KEY], message.values[MINIMAP_WIDTH_KEY])
         this.readingTableLayout?.setMode(message.values[READING_TABLE_LAYOUT_KEY] === 'single-line'
           ? 'single-line' : READING_TABLE_LAYOUT_DEFAULT)
         const nextSticky = (message.values[READING_TABLE_STICKY_HEADER_KEY] ?? READING_TABLE_STICKY_HEADER_DEFAULT) !== false
@@ -3035,6 +3062,7 @@ export class WebviewSyncController {
             ok: outcome.ok,
           })
           if (outcome.ok) {
+            this.minimap?.invalidatePalette()
             this.scheduleSnippetMeasure()
             this.scheduleSnippetMeasureOnFontArrival()
             // #657/T06：片段装载完成 → callout 图标重解析（--callout-icon
@@ -3046,6 +3074,7 @@ export class WebviewSyncController {
           }
         })
         // 摘链（停用/删除）无装载回报——apply 返回后统一调度一轮
+        this.minimap?.invalidatePalette()
         this.readingHorizontalScroll?.refresh()
         scheduleCalloutIconRefresh()
         this.calloutMenuPreview?.refresh()
@@ -4446,7 +4475,7 @@ export class WebviewSyncController {
           this.findEnsureFresh()
           this.findRender()
         }
-        this.reportViewState()
+        this.reportViewState(true)
         break
       }
       case 'pdfExport.selection.request': {
@@ -4505,7 +4534,7 @@ export class WebviewSyncController {
    * 结构命令等宿主侧写操作据此在 reading 面板上给出可见反馈（不再静默
    * 丢弃后虚报成功）。
    */
-  private reportViewState(): void {
+  private reportViewState(includeMinimapPaint = false): void {
     const doc = this.view?.state.doc
     const content = this.view?.dom.querySelector('.cm-content')
     let selectedGridRow: HTMLElement | null = null
@@ -4662,7 +4691,7 @@ export class WebviewSyncController {
       // #34 行号栏观测（开关态与视口内渲染结果）
       lineGutter: this.collectLineGutter(),
       // 绘制层探针（P0 回归）：正文可见性 / CM6 注入样式存活 / 行号禁选
-      paint: this.collectPaint(),
+      paint: { ...this.collectPaint(), ...(includeMinimapPaint && this.minimap ? { minimap: this.minimap.inspect() } : {}) },
       // #351 T02 附加组件装载器观测（装载器未安装时缺省——旧 webview 兼容）
       addonPage: this.addonPageProbe?.(),
       // T07（#356）输入行为 runtime 观测（未装配时缺省）：注册清单/宿主
@@ -4956,6 +4985,7 @@ export class WebviewSyncController {
     if (this.readingContainer) {
       this.readingContainer.style.display = mode === 'reading' ? '' : 'none'
     }
+    this.minimap?.setMode(mode === 'reading')
     // #141 body 模式类（vsidian-mode-live / vsidian-mode-reading）：双态
     // 切换按钮图标显隐的 CSS 驱动锚点（两图标常驻 DOM，样式失效时同显
     // 可被浏览器断言暴露）；aria/tooltip 随态换词经注册表单点重算
@@ -4973,6 +5003,44 @@ export class WebviewSyncController {
     if (report && this.sessionId) {
       this.reportViewState()
     }
+  }
+
+  private mountReadingVisuals(el: HTMLElement): void {
+    mountCalloutIcons(el)
+    if (this.images) prepareHtmlResources(el, { images: this.images })
+    renderGraphicBlockInto(el)
+  }
+
+  private createMinimapPreview(
+    doc: Text, range: MinimapSourceRegion, width: number, reading: boolean,
+  ): MinimapPreview | null {
+    const reader = this.readingContainer
+    if (!reader) return null
+    const start = doc.line(range.fromLine).from
+    const end = doc.line(range.toLine).to
+    const exact = reading ? this.readingView?.createMinimapSample(start, end) : undefined
+    const text = exact ? '' : doc.sliceString(start, end)
+    // 嵌入卡只由正文挂载和保存状态；地图在屏内采集该实物。
+    const elements = exact ? [exact] : splitReadingBlocks(text)
+      .filter(block => block.kind !== 'embed')
+      .map(block => createReadingSnapshotElement(block, text, ROOT_DOC_SCOPE))
+    if (elements.length === 0) return null
+    const shell = createReadingContainer()
+    shell.classList.toggle(READING_CODE_NOWRAP_CLASS, !this.readingCodeWrapOn)
+    const config = this.live?.codeCardConfigSnapshot ?? { card: true, copyButton: true, highlight: true }
+    for (const el of elements) {
+      for (const code of this.readingCodeBlocksIn(el)) {
+        const srcStart = Number(code.dataset['vsidianSrcStart']) + (exact ? 0 : start)
+        decorateReadingCodeCard(code, {
+          config, folded: reading && this.readingCodeFold.has(srcStart), wrap: this.readingCodeWrapOn,
+          onCopy() {}, onFoldToggle() {},
+        })
+      }
+      refreshNestedMarkdownFences(el, config.highlight)
+    }
+    shell.append(...elements)
+    return { root: elements.length === 1 ? elements[0]! : shell,
+      ...mountMinimapStage(reader, shell, width, reading ? 'reading' : 'live') }
   }
 
   /** 阅读模式下按当前 CM6 文本重建阅读视图（保留滚动锚点）。
@@ -10339,6 +10407,7 @@ export class WebviewSyncController {
     this.resetFindInSelection(false)
     this.findPanel?.classList.remove(FIND_CLASS_NAMES.open)
     this.findMatches = []
+    this.minimap?.schedule()
     this.findIndex = 0
     // 关闭即失效文档快照：重开同查询也按全新会话重算（旧实现保留引用，
     // freshness 判定跳过重算，重开后计数残留为 0）
@@ -10475,6 +10544,7 @@ export class WebviewSyncController {
   /** 重绘可观测状态：live 装饰效应、计数文本、开关按钮态、替换行显隐、
    *  阅读命中块（不改滚动位置） */
   private findRender(): void {
+    this.minimap?.schedule()
     this.view?.dispatch({
       effects: setFindMatches.of({
         matches: this.findMatches,
@@ -10775,9 +10845,10 @@ export class WebviewSyncController {
     if (!root || !contentEl) {
       return
     }
+    const contentRight = Math.min(contentEl.getBoundingClientRect().right, this.minimap?.visibleRightBoundary ?? Infinity)
     const right = planOverlayAnchorRight({
       appRight: root.getBoundingClientRect().right,
-      contentRight: contentEl.getBoundingClientRect().right,
+      contentRight,
     })
     const value = `${right}px`
     if (this.findPanel && this.findPanel.style.right !== value) {
@@ -10808,9 +10879,10 @@ export class WebviewSyncController {
       observer.observe(this.mainEl)
     }
     const contentEl = this.overlayAnchorContentEl()
-    if (contentEl) {
-      observer.observe(contentEl)
-    }
+    if (contentEl) observer.observe(contentEl)
+    // 正文列固定在限宽档时宽度可能不变，只移动位置；观察滚动口的可用宽度。
+    const surface = this.viewMode === 'live' ? this.view?.scrollDOM : this.readingContainer
+    if (surface && surface !== contentEl) observer.observe(surface)
   }
 
   /** 模式切换后重挂目标并重同步（测量源随模式换元素；查找会话跨模式保活

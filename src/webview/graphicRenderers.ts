@@ -287,7 +287,7 @@ export function graphicContainerOwnerChanged(container: HTMLElement, mode: Addon
  * （容器停留 pending 降级，不回落内置误渲非内置语言）。「登记即继承」
  * 在阅读挂载钩子的落点。
  */
-export function renderGraphicBlockInto(root: ParentNode, owns?: (el: Element) => boolean): void {
+export function renderGraphicBlockInto(root: ParentNode, owns?: (el: Element) => boolean, mode: AddonRendererMode = 'reading'): void {
   const targets: HTMLElement[] = []
   if (
     root instanceof HTMLElement &&
@@ -306,11 +306,24 @@ export function renderGraphicBlockInto(root: ParentNode, owns?: (el: Element) =>
   }
   for (const el of targets) {
     const language = (el.getAttribute(GRAPHIC_LANG_ATTR) ?? '').trim()
-    if (!hasEffectiveGraphicRenderer(language, 'reading')) {
+    if (!hasEffectiveGraphicRenderer(language, mode)) {
       continue
     }
-    renderGraphicIntoContainer(el, el.getAttribute(MERMAID_CODE_ATTR) ?? '', language, 'reading')
+    renderGraphicIntoContainer(el, el.getAttribute(MERMAID_CODE_ATTR) ?? '', language, mode)
   }
+}
+
+/** 释放只在临时阶段挂载的提供者实例；不扫描或重挂任何主视图容器。 */
+export function releaseGraphicBlocks(root: ParentNode): void {
+  for (const el of root.querySelectorAll<HTMLElement>(`[${GRAPHIC_PROVIDER_ATTR}]`)) releaseOwner(el)
+}
+
+/** 临时挂载的调用方在通用分派完成后才能读取实物。 */
+export function graphicBlocksPending(root: ParentNode): boolean {
+  return Array.from(root.querySelectorAll(`[${GRAPHIC_LANG_ATTR}]`)).some(el =>
+    el.getAttribute(MERMAID_STATE_ATTR) === 'rendering' ||
+    el.getAttribute(MERMAID_STATE_ATTR) === 'rendered' && !el.childElementCount && !el.textContent?.trim(),
+  )
 }
 
 /**

@@ -41,7 +41,7 @@ export const STYLE_CONTRACT_EN_OVERRIDES: Readonly<Record<string, StyleContractE
   // README.en.md——live preview / reading view / mounted on demand）
   'container-live': {
     purpose: 'Live preview view container; holds the CodeMirror 6 editor.',
-    dom: 'Direct child of #app; hidden with display:none in reading view but stays in the DOM, so styles still match (same probe convention as LineGutterProbe).',
+    dom: 'Descendant of #app. The main container stays in the DOM with display:none in reading view so styles still match.',
     obsidian: {
       counterpart:
         '.markdown-source-view (editing-area container), .mod-cm6 (CM6 mode marker), .cm-s-obsidian (CM theme container)',
@@ -49,8 +49,64 @@ export const STYLE_CONTRACT_EN_OVERRIDES: Readonly<Record<string, StyleContractE
   },
   'container-reading': {
     purpose: 'Reading view container; holds block-level structures that are mounted on demand.',
-    dom: 'Direct child of #app; blocks are real semantic tags rendered by markdown-it, so tag selectors (p/h1/strong etc.) match naturally as descendants of the container.',
+    dom: 'Descendant of #app; blocks are real semantic tags rendered by markdown-it, so tag selectors (p/h1/strong etc.) match naturally as descendants of the container.',
     obsidian: { counterpart: '.markdown-preview-view (reading view container)' },
+  },
+
+  'minimap': {
+    purpose: 'Document overview panel at the right edge. Takes space on the right when shown, and the note body uses the remaining width.',
+    states: 'Live Preview and Reading view have separate toggles (both enabled by default). Takes no space when disabled for the active mode or in a narrow window.',
+    dom: 'Below the main editor controls and to the left of the outline sidebar, alongside the two main document views.',
+    obsidian: { counterpart: 'No counterpart' },
+  },
+  'minimap-resizer': {
+    purpose: 'Left-edge separator for dragging or using arrow keys to resize, and double-clicking to reset.',
+    states: 'Highlights on hover or drag; accepts arrow keys and Enter when focused.',
+    dom: 'Vertical hit area along the left edge of the minimap.',
+    obsidian: { counterpart: 'No counterpart' },
+  },
+  'minimap-slider': {
+    purpose: 'Viewport indicator over the minimap thumbnail. Drag it to scroll the note.',
+    states: 'Subtle whenever the minimap is visible, and darker on hover or drag.',
+    dom: 'Above the minimap canvas, leaving space for the scrollbar on the right.',
+    obsidian: { counterpart: 'No counterpart' },
+  },
+  'minimap-scrollbar': {
+    purpose: 'Vertical scroll track at the right edge of the minimap. Click or use the keyboard to scroll the note.',
+    states: 'Replaces the main vertical scrollbar while the minimap is shown. Horizontal scrolling is unchanged.',
+    dom: 'Track along the right edge of the minimap containing the scrollbar thumb.',
+    obsidian: { counterpart: 'No counterpart' },
+  },
+  'minimap-scrollbar-thumb': {
+    purpose: 'Vertical thumb synchronized with the body viewport size and scroll position.',
+    states: 'Uses the theme scrollbar colors at rest, on hover, and while dragging. Fills the track when the note does not scroll.',
+    dom: 'Thumb element inside the right-hand scrollbar track.',
+    obsidian: { counterpart: 'No counterpart' },
+  },
+  'var-minimap-width': {
+    purpose: 'Rendered width of the minimap. Uses the Minimap width setting by default (100px); snippets can override it within 60–200px.',
+    dom: 'Defined on #app and used by .vsidian-minimap; may be overridden within the minimap scope.',
+    obsidian: { counterpart: 'No counterpart' },
+  },
+  'var-minimap-background': {
+    purpose: 'Minimap background and base color for thumbnail pixels. Defaults to the VS Code minimap or editor background.',
+    dom: 'Defined on #app and used by both the minimap container and its canvas.',
+    obsidian: { counterpart: 'No counterpart' },
+  },
+  'var-minimap-border': {
+    purpose: 'Color of the divider between the note body and the minimap.',
+    dom: 'Defined on #app and used by the left border of the minimap container.',
+    obsidian: { counterpart: 'No counterpart' },
+  },
+  'var-minimap-slider-background': {
+    purpose: 'Resting background fill of the viewport indicator.',
+    dom: 'Defined on #app and used by the minimap viewport indicator.',
+    obsidian: { counterpart: 'No counterpart' },
+  },
+  'var-minimap-slider-hover-background': {
+    purpose: 'Background fill of the viewport indicator on hover or drag.',
+    dom: 'Defined on #app and used by the hovered or dragged viewport indicator.',
+    obsidian: { counterpart: 'No counterpart' },
   },
 
   // ---- 标题（heading，4 条）----

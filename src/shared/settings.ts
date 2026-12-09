@@ -15,6 +15,7 @@
 // 纯类型导入：MessageKey 只用于 optionLabelKeys 的编译期约束（esbuild 剥除
 // type import，字典字节不进 webview 产物——settings.ts 被两端共享）
 import type { MessageKey } from './locales/en'
+import { isMinimapWidth, MINIMAP_WIDTH_DEFAULT, MINIMAP_WIDTH_MAX, MINIMAP_WIDTH_MIN, MINIMAP_WIDTH_STEP } from './minimapPlan'
 import { JIEBA_SOURCE_MODES, type JiebaSourceMode } from './jiebaManifest'
 import { WIKILINK_INSERT_PATH_MODES, type WikilinkInsertPathMode } from './wikilinkInsertMode'
 import {
@@ -265,6 +266,12 @@ export const SYMBOL_SELECTION_WRAP_DEFAULT = true
  */
 export const SYMBOL_TAB_ESCAPE_KEY = 'editor.symbolTabEscape'
 export const SYMBOL_TAB_ESCAPE_DEFAULT = true
+
+export const MINIMAP_LIVE_ENABLED_KEY = 'editor.minimapLive'
+export const MINIMAP_READING_ENABLED_KEY = 'editor.minimapReading'
+export const MINIMAP_ENABLED_KEYS = [MINIMAP_LIVE_ENABLED_KEY, MINIMAP_READING_ENABLED_KEY] as const
+export const MINIMAP_ENABLED_DEFAULT = true
+export const MINIMAP_WIDTH_KEY = 'editor.minimapWidth'
 
 /**
  * #175「可读行宽」：正文内容列的最大宽度（px），Live 与阅读两模式共用
@@ -854,6 +861,32 @@ export const PRODUCTION_SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     descriptionKey: 'setting.readableLineWidth.description',
     zeroLabelKey: 'setting.readableLineWidthFill',
     unit: 'px',
+  },
+  {
+    key: MINIMAP_LIVE_ENABLED_KEY,
+    type: 'boolean',
+    default: MINIMAP_ENABLED_DEFAULT,
+    titleKey: 'setting.minimapLive.title',
+    descriptionKey: 'setting.minimapLive.description',
+  },
+  {
+    key: MINIMAP_READING_ENABLED_KEY,
+    type: 'boolean',
+    default: MINIMAP_ENABLED_DEFAULT,
+    titleKey: 'setting.minimapReading.title',
+    descriptionKey: 'setting.minimapReading.description',
+  },
+  {
+    key: MINIMAP_WIDTH_KEY,
+    type: 'number',
+    default: MINIMAP_WIDTH_DEFAULT,
+    min: MINIMAP_WIDTH_MIN,
+    max: MINIMAP_WIDTH_MAX,
+    step: MINIMAP_WIDTH_STEP,
+    unit: 'px',
+    dependsOnAny: MINIMAP_ENABLED_KEYS,
+    titleKey: 'setting.minimapWidth.title',
+    descriptionKey: 'setting.minimapWidth.description',
   },
   {
     // #298 悬停预览总开关（hover.* 域 → 设置页「文件与链接」分页「引用视图」
@@ -1467,6 +1500,7 @@ function normalizeSettingValue(def: SettingDefinition, value: unknown): Settings
     return typeof value === 'boolean' ? value : undefined
   }
   if (def.type === 'number') {
+    if (def.key === MINIMAP_WIDTH_KEY) return isMinimapWidth(value) ? value : undefined
     if (Object.hasOwn(TAB_RETENTION_SLIDERS, def.key)) {
       return normalizeTabRetentionNumber(def.key as TabRetentionSliderKey, value)
     }

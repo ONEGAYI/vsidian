@@ -1514,7 +1514,7 @@ describe('单元格编辑权威链路', () => {
     expect(view.state.doc.toString()).toContain('| | | 你|')
     expect(view.state.doc.toString()).not.toBe('远端全文\n')
     expect(linked.hostSent.some((msg) => msg.kind === 'conflict.report')).toBe(true)
-    expect((view.dom.parentElement?.parentElement?.querySelector('.vsidian-suspend-banner') as HTMLElement)?.style.display)
+    expect((view.dom.closest('.vsidian-main')?.querySelector(':scope > .vsidian-suspend-banner') as HTMLElement)?.style.display)
       .toBe('flex')
     expect(linked.session.getConflictState(linked.sessionId)?.webviewText).toBe(view.state.doc.toString())
     linked.session.detachPanel(linked.sessionId)

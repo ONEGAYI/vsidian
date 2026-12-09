@@ -24,6 +24,7 @@ import {
   READING_CLASS_NAMES,
   createReadingContainer,
   createReadingBlockElement,
+  createReadingSnapshotElement,
   findReadingAnchor,
   markNativeMarkdownBlock,
   nativeDetailsStart,
@@ -742,6 +743,46 @@ export class VirtualReadingView {
     if (start !== null) {
       this.scrollToSrcStart(start)
     }
+  }
+
+
+  /** 只借现成块模型和折叠态，不加入阅读窗口、观察器或滚动表。 */
+  createMinimapSample(start: number, end: number): HTMLElement | undefined {
+    const block = this.blocksByStart.get(start)
+    if (!block || block.end < end || block.kind === 'embed') return undefined
+    const el = createReadingSnapshotElement(block, this.text, this.hooks.docScope)
+    decorateCalloutFoldControlsIn(el, this.calloutFolds, () => undefined, { start, end: block.end })
+    return el
+  }
+
+  /** 源码视口采样：只在挂载窗口内二分，保留块内的实际垂直比例。 */
+  sourceBandAtY(y: number): { from: number; to: number; fraction: number } | null {
+    if (!this.mounted) return null
+    let { first: lo, last: hi } = this.mounted
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (this.elements.get(mid)!.getBoundingClientRect().bottom <= y) lo = mid + 1
+      else hi = mid
+    }
+    const block = this.blocks[lo]!
+    const box = this.elements.get(lo)!.getBoundingClientRect()
+    return { from: block.start, to: block.end, fraction: Math.min(1, Math.max(0, (y - box.top) / Math.max(1, box.height))) }
+  }
+
+  /** 在视口中部显示源码位置，不改变阅读折叠、查找或已有定位锚的语义。 */
+  centerSourceOffset(offset: number, fractionOf: (from: number, to: number) => number): void {
+    const index = blockIndexForOffset(this.blocks, offset)
+    if (index === null) return
+    this.locateSnap = null
+    const block = this.blocks[index]!
+    const fraction = fractionOf(block.start, block.end)
+    const halfView = this.scrollEl.clientHeight / 2
+    if (!this.elements.has(index)) {
+      this.setContentScrollTop(this.tops[index]! + this.heights[index]! * fraction - halfView)
+      this.updateNow()
+    }
+    const box = this.elements.get(index)?.getBoundingClientRect()
+    if (box) this.scrollEl.scrollTop += box.top + box.height * fraction - this.scrollEl.getBoundingClientRect().top - halfView
   }
 
   /** 查找命中块高亮（#14）：块级类，null 清除；挂载/全文重建后自动保持 */

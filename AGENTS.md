@@ -31,6 +31,7 @@ VSCode 扩展：在 VSCode 中提供类 Obsidian 的 Markdown 编辑体验。
 - **悬停提示**：增改控件或浮层按钮提示前，必读 [docs/specs/tooltip.md](docs/specs/tooltip.md)「接管机制」（唯一载体 `data-tooltip`，禁用原生 `title`）。
 - **图片尺寸与拖动**：改尺寸后缀、显示尺寸写入或拖动手柄前，必读 [docs/specs/image-resize.md](docs/specs/image-resize.md)（事实源 `src/shared/imageSize.ts`）。
 - **引用块内表格**：改表格网格计划、行前缀剥离或容器感知前，必读 [docs/specs/blockquote-table.md](docs/specs/blockquote-table.md)。
+- **预览地图**：改双模式布局、缩略渲染、无损滚动转发、调宽或查找/折叠联动前，必读 [docs/specs/minimap.md](docs/specs/minimap.md)。
 - **正文标题折叠**：改折叠区间、gutter/阅读态交互或落点展开接线前，必读 [docs/specs/heading-fold.md](docs/specs/heading-fold.md)（事实源 `src/webview/headingFold.ts`）。
 - **PDF 导出**：改固定输入 payload、导出页装配、CDP 后端、Remote SSH 执行或批量重试前，必读 [docs/specs/pdf-export.md](docs/specs/pdf-export.md)。
 - **通用 Markdown 导出**：改当前笔记导出流程、引擎子模块或随包产物前，必读 [docs/specs/markdown-export.md](docs/specs/markdown-export.md)。

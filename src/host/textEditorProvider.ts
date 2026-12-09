@@ -142,7 +142,7 @@ import { WorkspaceFilesSidebar } from './workspaceFilesSidebar'
 import { sanitizeFindOptions, type FindOptions } from '../shared/findOptions'
 import { t } from '../shared/i18n'
 import type { MessageKey } from '../shared/locales/en'
-import { EMBED_MAX_DEPTH_DEFAULT, EMBED_MAX_DEPTH_KEY, READABLE_LINE_WIDTH_KEY, PASTE_PRESERVE_FORMATTING_KEY, PASTE_ASK_BEFORE_KEY, SEARCH_REVEAL_HINT_DEFAULT, SEARCH_REVEAL_HINT_KEY, READING_BREAKS_KEY } from '../shared/settings'
+import { EMBED_MAX_DEPTH_DEFAULT, EMBED_MAX_DEPTH_KEY, MINIMAP_WIDTH_KEY, READABLE_LINE_WIDTH_KEY, PASTE_PRESERVE_FORMATTING_KEY, PASTE_ASK_BEFORE_KEY, SEARCH_REVEAL_HINT_DEFAULT, SEARCH_REVEAL_HINT_KEY, READING_BREAKS_KEY } from '../shared/settings'
 import { isMarkdownFilePath } from '../shared/pdfExportBatch'
 import type { JiebaWiring } from './jiebaResourceWiring'
 import type { AddonEditorBridge } from './addons/addonWiring'
@@ -545,6 +545,7 @@ export function createTextEditorProvider(
   addons?: AddonEditorBridge,
 ): vscode.CustomTextEditorProvider & {
   dispose(): Promise<void>
+  getActiveMode(): 'live' | 'reading' | undefined
   /** T01（#621）PDF 导出固定输入源（命令入口消费） */
   getActivePdfExportSource(): PdfExportDocumentSource | undefined
   /** T04（#624）批量导出条目捕获：已打开文档（本扩展面板/其他编辑器）用
@@ -3982,6 +3983,7 @@ export function createTextEditorProvider(
   //（VSCode 停用窗口约 5s；面板尚开时 confirmed 记录本就不在收尾范围）
   const provider: vscode.CustomTextEditorProvider & {
     dispose(): Promise<void>
+    getActiveMode(): 'live' | 'reading' | undefined
     getActivePdfExportSource(): PdfExportDocumentSource | undefined
     capturePdfBatchDoc(fsPath: string): Promise<PdfBatchDocCaptureOutcome>
   } = {
@@ -4639,6 +4641,16 @@ export function createTextEditorProvider(
         if (valid) {
           if (handleHibernateControlMessage(retentionHandle, panelKey, message, isCurrentPage)) return
           switch (message.kind) {
+            case 'minimap.width.set': {
+              if (!settings || !retentionHandle.pageReady) return
+              void settings.service.apply({ [MINIMAP_WIDTH_KEY]: message.width }).then((result) => {
+                if (!result.ok) {
+                  send({ kind: 'settings.snapshot', values: settings.service.getSnapshot() })
+                  if (isCurrentPage()) void vscode.window.showWarningMessage(t('settings.saveFailed'))
+                }
+              })
+              return
+            }
             case 'ready': {
               retentionHandle.pageReady = true
               const pendingMode = retentionHandle.pendingExplicitMode
@@ -5467,6 +5479,11 @@ export function createTextEditorProvider(
       return blockIdCoordinator.disposeAll()
     },
 
+    getActiveMode(): 'live' | 'reading' | undefined {
+      const mode = deriveActiveTabMode()?.mode
+      return mode === 'source' ? undefined : mode
+    },
+
     /** T01（#621）PDF 导出固定输入源：当前活动 tab 为本扩展 custom editor
      *  时返回其权威文档与会话（导出模态打开时刻读取未保存正文——
      *  whenEditsSettled 后 getText 即「webview 已出站编辑全部落地」的当前
@@ -5710,7 +5727,8 @@ export function createTextEditorProvider(
     // 宿主显示语言解析）。解析结果不变的偏好变化（如 en 宿主下 auto→en）
     // 不触发换包——界面语言实际未变
     let lastLocale = hostLocale(settings.service.getSnapshot())
-    const offSettings = settings.service.onChange((values) => {
+    const offSettings = settings.service.onChange((values, source) => {
+      settings.page.notifySettingsChanged(values, source)
       updateRetentionConfig(effectiveRetentionConfig(values))
       for (const entry of sessions.values()) {
         for (const panel of entry.session.getInfo().panels) {

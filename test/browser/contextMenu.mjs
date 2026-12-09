@@ -272,14 +272,19 @@ try {
   passed++
   console.log('[统一菜单回归][PASS] 子菜单 hover 展开（右侧空间充足不翻转）')
 
-  // 关菜单 → 视口右缘真实右键（绝对坐标 mouse API——行盒窄于视口，元素内
-  // position 到不了右缘）：子菜单应装配期翻左
+  // 关菜单 → 正文右侧真实右键，避开右边的预览地图：子菜单应装配期翻左
   await page.evaluate(() => window.post({ kind: 'contextMenu.test.menuClose' }))
   await page.mouse.move(400, 300) // 挪走指针，解除上一场景的 hover 悬停态
   const lineBox = await line(6).boundingBox()
-  await page.mouse.click(870, (lineBox?.y ?? 100) + 6, { button: 'right' })
+  assert.ok(lineBox, '前置：待右击的正文行可见')
+  const x = Math.min(870, Math.floor(lineBox.x + lineBox.width - 8))
+  const y = lineBox.y + 6
+  assert.ok(await line(6).evaluate((el, { x, y }) => document.elementFromPoint(x, y)?.closest('.cm-line') === el,
+    { x, y }), '前置：右键命中正文而不是预览地图')
+  await page.mouse.click(x, y, { button: 'right' })
   state = await page.evaluate(() => window.readMenu())
   assert.ok(state.menuExists, '前置：视口右缘菜单已打开')
+  assert.ok(state.menuRect && state.menuRect.x < x, '右键位置确实触发顶级菜单向左钳制')
   assert.ok(state.menuRect && state.menuRect.x + state.menuRect.width <= 900 + 1,
     `菜单右缘 clamp 不越出视口（实际 ${state.menuRect && state.menuRect.x + state.menuRect.width}）`)
   const flipped = state.submenus.filter((s) => s.flipped)

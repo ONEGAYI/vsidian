@@ -22,6 +22,7 @@ import { LOCALE_MESSAGES, type LocaleCode } from '../shared/locales'
 import { buildLocaleIslandHtml } from '../shared/locales/island'
 import { hostLocale } from './hostLocale'
 import type { SettingsService } from './settingsService'
+import type { SettingsPayload } from '../shared/settings'
 import type { KeybindingService } from './keybindingService'
 import type { CssSnippetState } from '../shared/cssSnippets'
 import type { IndexStateMessage } from './vaultIndexMaintenance'
@@ -91,6 +92,8 @@ export interface SettingsPageHandle {
    * 为新语言）。面板未开时为 no-op（下次 open 按新快照语言生成 HTML）
    */
   notifyLocaleChanged(lang: LocaleCode): void
+  /** 其他入口的设置写入只刷新值，不作为本页保存的回执。 */
+  notifySettingsChanged(values: SettingsPayload, source?: object): void
   /**
    * #128 CSS 片段状态推送：宿主片段状态变更后向已开设置页发 snippets.state
    * （面板未开时 no-op——重开经 snippets.get 重新拉取权威状态回显）
@@ -475,7 +478,7 @@ export function createSettingsPage(
         }
         return
       case 'settings.set': {
-        void service.apply(message.values).then((result) => {
+        void service.apply(message.values, current).then((result) => {
           // 持久化期间设置页可能已关闭或重新打开；旧面板的 webview getter
           // 在 dispose 后会抛错，旧保存结果也不应回信给新面板。
           if (!current || panel !== current) return
@@ -582,6 +585,11 @@ export function createSettingsPage(
       ...(lastUiState ? { uiState: { ...lastUiState } } : {}),
     }),
     injectMessage: handleMessage,
+    notifySettingsChanged: (values, source) => {
+      if (panel && ready && panel !== source) {
+        void panel.webview.postMessage({ kind: 'settings.changed', values, external: true })
+      }
+    },
     notifyLocaleChanged: (lang: LocaleCode) => {
       if (!panel) {
         return

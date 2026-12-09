@@ -178,6 +178,7 @@ vsidian/
     │   ├── math.ts                    # 公式形态学纯函数（#59）
     │   ├── mermaid.ts                 # Mermaid 围栏形态学（#60）
     │   ├── mermaidExportProtocol.ts   # Mermaid 导出消息协议
+    │   ├── minimapPlan.ts             # 地图行与视口计划
     │   ├── newline.ts                 # CRLF/LF 换行协调器
     │   ├── obsidianAlias.ts           # Obsidian 别名桥实现同源表
     │   ├── officialAddons.ts          # 官方组件登记表事实源
@@ -322,6 +323,11 @@ vsidian/
         ├── mermaidExportWorker.ts        # 离线 Mermaid 导出渲染脚本
         ├── mermaidRender.ts              # Mermaid 渲染管线（#60）
         ├── mermaidTheme.ts               # Mermaid 主题与暗色链路
+        ├── minimap.ts                    # 双模式预览地图
+        ├── minimapDomCapture.ts          # 正文DOM快照捕获
+        ├── minimapRaster.ts              # 地图微缩字符栅格
+        ├── minimapSnapshots.ts           # 地图双通道快照缓存
+        ├── minimapStage.ts               # 预览地图离屏视觉舞台
         ├── multicursor.ts                # 多光标扩展组单一事实源（#237）
         ├── nextOccurrence.ts             # 选下一处相同词选区计划纯函数
         ├── outline.ts                    # 大纲全文解析与面板装配

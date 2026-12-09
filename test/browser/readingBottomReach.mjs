@@ -38,7 +38,8 @@ async function sampleNearBottom(page) {
   // 让首块在离底 96px 时仍在挂载窗口，离底 30px 时已完全离窗。
   // 固定夹具块高，避免字体和平台差异改变这两个位置跨过的窗口边界。
   await openReading(page, `**Lead**\n\n*Long body*\n\n${marker}\n`, `
-    #app .vsidian-view-reading { flex: 0 0 600px; padding-block: 0 240px; }
+    #app .vsidian-editor-row { flex: 0 0 600px; }
+    #app .vsidian-view-reading { padding-block: 0 240px; }
     #app .vsidian-view-reading .vsidian-reading-block { display: flow-root; margin-block: 0; }
     #app .vsidian-view-reading .vsidian-reading-block:has(> p > strong) { height: 480px; }
     #app .vsidian-view-reading .vsidian-reading-block:has(> p > em) { height: 1300px; }
@@ -70,7 +71,7 @@ async function sampleNearBottom(page) {
       await raf()
       frames.push(read())
     }
-    return { before, requested, frames }
+    return { height: view.clientHeight, before, requested, frames }
   }, marker)
 }
 
@@ -184,7 +185,7 @@ try {
   nearPage.on('pageerror', (error) => errors.push(error.message))
   const near = await sampleNearBottom(nearPage)
   check('B5 向下滚近底部时不回跳，也不吸附到底',
-    near.before.top < near.requested.top && near.requested.gap >= 28 && near.requested.gap <= 32
+    near.height === 600 && near.before.top < near.requested.top && near.requested.gap >= 28 && near.requested.gap <= 32
     && near.before.leadMounted && !near.frames.at(-1).leadMounted
     && near.requested.tailPainted && near.frames.every(frame =>
       Math.abs(frame.top - near.requested.top) <= 2 && frame.gap > 2 && frame.tailPainted),

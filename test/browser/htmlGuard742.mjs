@@ -566,9 +566,18 @@ try {
   await focusTail()
   const firstLine = await page.locator('.cm-line').filter({ hasText: '开篇段落' }).boundingBox()
   const hostBox = await blockHost.boundingBox()
-  await page.mouse.move(firstLine.x + 10, firstLine.y + firstLine.height / 2)
+  const crossedFrame = await blockHost.locator('#g-frame').boundingBox()
+  assert.ok(firstLine && hostBox && crossedFrame, '前置：首行、HTML 块与块内帧均可测量')
+  // 只测试外层编辑器的拖选。沿帧右侧穿过 HTML 块，不把指针送进子文档。
+  const frameRight = crossedFrame.x + crossedFrame.width
+  const blockRight = hostBox.x + hostBox.width
+  assert.ok(blockRight - frameRight > 16, '块内帧右侧有连续的正文通道')
+  const laneX = Math.floor((frameRight + blockRight) / 2)
+  const startY = firstLine.y + firstLine.height / 2
+  await page.mouse.move(firstLine.x + 10, startY)
   await page.mouse.down()
-  await page.mouse.move(hostBox.x + hostBox.width / 2, hostBox.y + hostBox.height + 6, { steps: 12 })
+  await page.mouse.move(laneX, startY)
+  await page.mouse.move(laneX, hostBox.y + hostBox.height + 6, { steps: 12 })
   await page.mouse.up()
   await settle(300)
   assert.equal(await blockHost.count(), 0, '选区跨过整块 → 相交即显形')

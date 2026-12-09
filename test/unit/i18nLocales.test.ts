@@ -49,6 +49,16 @@ describe('两语言包契约（en 为类型基准）', () => {
     expect(mismatches, `占位符集合不一致的键：${mismatches.join(', ')}`).toEqual([])
   })
 
+  it('预览地图两个模式均有双语标题和说明入口', () => {
+    const keys = [
+      'setting.minimapLive.title', 'setting.minimapLive.description',
+      'setting.minimapReading.title', 'setting.minimapReading.description',
+    ] as const
+    for (const dict of [en, zhCn]) {
+      for (const key of keys) expect(dict[key].trim(), key).not.toBe('')
+    }
+  })
+
   it('注册表 LOCALE_MESSAGES 覆盖全部支持语言', () => {
     expect([...SUPPORTED_LOCALES].sort()).toEqual(['en', 'zh-cn'])
     for (const code of SUPPORTED_LOCALES) {

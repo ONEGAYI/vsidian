@@ -488,7 +488,7 @@ export class SettingsPageView {
     }
     if (message.kind === 'settings.snapshot' || message.kind === 'settings.changed') {
       this.values = message.values
-      if (this.pending > 0) {
+      if (this.pending > 0 && !(message.kind === 'settings.changed' && message.external)) {
         this.pending--
         this.saveFailed ||= message.kind === 'settings.snapshot'
         if (this.status) this.status.textContent = this.pending ? t('settings.saving')

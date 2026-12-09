@@ -233,6 +233,8 @@ try {
 
   // ---- S4 模式覆盖后显式关闭（P2-05×P2-09）----
   const page4 = await newPage()
+  const cdp4 = await page4.context().newCDPSession(page4)
+  await cdp4.send('Emulation.setCPUThrottlingRate', { rate: 4 })
   const B4 = ['# 父级B标题', '', '![[孙级C]]', '', 'B 尾部。', ''].join('\n')
   const C4 = ['# 孙级C标题', '', '孙级C正文。', ''].join('\n')
   await page4.evaluate(([b, c]) => window.setupCloseoutTargets(b, c), [B4, C4])
@@ -245,11 +247,22 @@ try {
     window.closeoutCardOf('孙级C')?.internalMode === 'reading', 'C 手动 Reading')
   await page4.evaluate(() => window.setCloseoutMode('reading'))
   await waitUntil(page4, () => window.closeoutCardOf('父级B')?.internalMode === 'reading', 'A 切 Reading 后 B 回落')
-  // C 手动切回 Live（直接父 B 为 Reading，孙卡独立覆盖；编辑器迁移到 B 的
-  // Reading 容器内孙位卡壳需要布局稳定时间）
-  await page4.evaluate(() => window.clickCloseoutMode('孙级C.md'))
-  await page4.waitForTimeout(600)
-  await waitUntil(page4, () => window.closeoutCardPaint('孙级C.md').hasEditor === true, 'C 手动 Live（覆盖保持）')
+  // B 的模式先改变；只在当前可见的 C 卡壳确实能操作时切换。
+  await waitUntil(page4, () => {
+    const c = window.closeoutCardPaint('孙级C.md')
+    return c.visible && c.modeBtnVisible && !c.hasEditor
+  }, 'C 在当前 Reading 容器中可以独立切换')
+  assert.equal(await page4.evaluate(() => window.clickCloseoutMode('孙级C.md')), true, '已点击可见的 C 模式按钮')
+  await waitUntil(page4, () => window.closeoutCards().some(c =>
+    c.inner === '孙级C' && c.rootHost === 'reading' && c.liveBound && c.liveTextLen > 0), 'C 写端口收到初始正文')
+  const s4homes = await page4.evaluate(() => ['reading', 'live'].map(mode => {
+    const root = document.querySelector('.vsidian-editor-row > .vsidian-view-' + mode)
+    return [...root.querySelectorAll('.vsidian-embed-card')]
+      .filter(card => card.querySelector(':scope > .vsidian-embed-card-header .vsidian-embed-card-title')?.textContent === '孙级C.md')
+      .filter(card => card.querySelector(':scope > .vsidian-embed-card-scroll > .vsidian-embed-card-live .cm-editor')).length
+  }))
+  assert.deepEqual(s4homes, [1, 0], 'C 唯一的编辑器落在当前 A Reading 祖先链，而不是隐藏的旧壳')
+  assert.equal(await page4.evaluate(() => window.closeoutCardPaint('孙级C.md').hasEditor), true, 'C 手动 Live（覆盖保持）')
   const s4b = await page4.evaluate(() => window.closeoutCardOf('父级B'))
   assert.equal(s4b.internalMode, 'reading', '覆盖期间 B 保持 Reading（孙卡不覆写父）')
   // C 键入 dirty → Esc → 三项模态 → 保存并关闭只保存 C
@@ -269,7 +282,7 @@ try {
   assert.equal(await page4.evaluate(() => window.closeoutMainText()), '![[父级B]]\n', 'A 零改')
   await page4.close()
   passed++
-  console.log('[S4][PASS] 模式覆盖后关闭：孙卡覆盖态 Esc 三项模态→保存并关闭归 C→模态退端口释')
+  console.log('[S4][PASS] 4× CPU 节流下模式覆盖后关闭：孙卡覆盖态 Esc 三项模态→保存并关闭归 C→模态退端口释')
 
   // ---- S5 空白表格组合规划（P2-10 移交 × P2-11 接真后的组合验证）----
   const page5 = await newPage()

@@ -12,6 +12,8 @@ vi.mock('vscode', () => ({
 }))
 
 import { createSettingsPage } from '../../src/host/settingsPage'
+import { SettingsService } from '../../src/host/settingsService'
+import { PRODUCTION_SETTING_DEFINITIONS } from '../../src/shared/settings'
 import { installLocale } from '../../src/shared/i18n'
 import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
@@ -66,6 +68,41 @@ describe('设置页异步回信与面板生命周期', () => {
     finish({ ok: true, values: { 'test.flag': true } })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(sent).toEqual([])
+  })
+
+  it('外部保存热推给已就绪的设置页，页内保存只确认一次', async () => {
+    const { panel, sent } = makePanel()
+    vscodeMock.createWebviewPanel.mockReturnValue(panel)
+    const store = new Map<string, unknown>()
+    const service = new SettingsService({
+      get: <T>(key: string) => store.get(key) as T | undefined,
+      update: async (key, value) => { store.set(key, value) },
+    }, PRODUCTION_SETTING_DEFINITIONS)
+    const page = createSettingsPage({ extensionUri: 'extension' } as never, service,
+      { getSnapshot: () => ({}) } as never)
+    service.onChange(page.notifySettingsChanged)
+    page.open()
+    page.injectMessage({ kind: 'settings.get' })
+    sent.length = 0
+    await service.apply({ 'editor.minimapWidth': 150 })
+    expect(sent).toEqual([{ kind: 'settings.changed', external: true,
+      values: expect.objectContaining({ 'editor.minimapWidth': 150 }) }])
+    sent.length = 0
+    page.injectMessage({ kind: 'settings.set', values: { 'editor.minimapLive': false } })
+    await vi.waitFor(() => expect(sent).toEqual([{ kind: 'settings.changed',
+      values: expect.objectContaining({ 'editor.minimapLive': false, 'editor.minimapReading': true, 'editor.minimapWidth': 150 }) }]))
+    sent.length = 0
+    await service.apply({ 'editor.minimapReading': false })
+    expect(sent).toEqual([{ kind: 'settings.changed', external: true,
+      values: expect.objectContaining({ 'editor.minimapLive': false, 'editor.minimapReading': false, 'editor.minimapWidth': 150 }) }])
+    page.close()
+    const reopened = new SettingsService({
+      get: <T>(key: string) => store.get(key) as T | undefined,
+      update: async (key, value) => { store.set(key, value) },
+    }, PRODUCTION_SETTING_DEFINITIONS)
+    expect(reopened.getSnapshot()).toMatchObject({
+      'editor.minimapLive': false, 'editor.minimapReading': false, 'editor.minimapWidth': 150,
+    })
   })
 
   it('open() 注入语言数据岛并同步 <html lang>（#93 首帧管线）', () => {

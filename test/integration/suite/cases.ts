@@ -825,6 +825,7 @@ interface ViewState {
   }
   /** 绘制层探针（P0 回归）：正文可见性 / CM6 注入样式存活 / 行号禁选 / 明暗声明与光标实值 */
   paint?: {
+    minimap?: PaintProbe['minimap']
     workspaceFiles?: PaintProbe['workspaceFiles']
     textVisible: boolean
     liveEnd?: { lineTopPx: number; endGapPx: number; textPainted: boolean; blankBelow: boolean }
@@ -6462,6 +6463,85 @@ export const cases: Array<[string, () => Promise<void>]> = [
     // 清理：恢复 fixture 默认值
     await vscode.commands.executeCommand(CMD.setSettings, { 'test.flag': false })
     await vscode.commands.executeCommand(CMD.closeSettingsPage)
+  }],
+
+  ['预览地图：双模式切换命令、宽度持久化与跨面板广播', async () => {
+    const first = 'untouched.md'
+    const second = 'crlf.md'
+    const toggle = () => vscode.commands.executeCommand('onegayi.vsidian.editor.toggleMinimap')
+    const getSettings = () => vscode.commands.executeCommand<Record<string, unknown>>(CMD.getSettings)
+    const previous = await getSettings()
+    const original = await Promise.all([readDisk(first), readDisk(second)])
+    const modeSettings = (v: ViewState, live: boolean, reading: boolean, width = 100) =>
+      v.settings?.['editor.minimapLive'] === live && v.settings?.['editor.minimapReading'] === reading &&
+      v.settings?.['editor.minimapWidth'] === width
+    const waitSaved = (label: string, live: boolean, reading: boolean, width = 100) => {
+      const matches = (settings: Record<string, unknown>) => settings['editor.minimapLive'] === live &&
+        settings['editor.minimapReading'] === reading && settings['editor.minimapWidth'] === width
+      return poll(label, async () => {
+        if (!matches(await getSettings())) return undefined
+        // 与既有 waitSettings 同用稳定读回窗口，但不补写，否则会掩盖切换命令的缺陷。
+        await new Promise(resolve => setTimeout(resolve, 250))
+        return matches(await getSettings()) ? true : undefined
+      })
+    }
+    try {
+      await vscode.commands.executeCommand(CMD.setSettings, {
+        'editor.minimapLive': true, 'editor.minimapReading': true, 'editor.minimapWidth': 100,
+      })
+      await openWithEditor(first)
+      await waitSessionReady(first)
+      await vscode.commands.executeCommand('onegayi.vsidian.mode.toLive', wsUri(first))
+      await waitViewState(first, v => v.viewMode === 'live' && !!v.paint?.minimap?.visible &&
+        v.paint.minimap.inkPixels > 0 && v.paint.minimap.sliderPainted)
+      await openWithEditor(second, true)
+      await waitSessionReady(second)
+      await vscode.commands.executeCommand('onegayi.vsidian.mode.toLive', wsUri(second))
+      await waitViewState(second, v => v.viewMode === 'live' && v.paint?.minimap?.visible === true)
+      await waitActiveCustomTab(second)
+      await toggle()
+      await waitSaved('活动 Live 只关闭实时预览开关', false, true)
+      for (const file of [first, second]) {
+        await waitViewState(file, v => modeSettings(v, false, true) && v.paint?.minimap?.visible === false)
+      }
+
+      await vscode.commands.executeCommand('onegayi.vsidian.mode.toReading', wsUri(second))
+      await waitViewState(second, v => v.viewMode === 'reading' && v.paint?.minimap?.visible === true)
+      await waitActiveCustomTab(second)
+      await toggle()
+      await waitSaved('活动 Reading 只关闭阅读模式开关', false, false)
+      for (const file of [first, second]) {
+        await waitViewState(file, v => modeSettings(v, false, false) && v.paint?.minimap?.visible === false)
+      }
+      await toggle()
+      await waitSaved('活动 Reading 再打开也不影响 Live', false, true)
+      await waitViewState(first, v => modeSettings(v, false, true) && v.paint?.minimap?.visible === false)
+      await waitViewState(second, v => modeSettings(v, false, true) && v.paint?.minimap?.visible === true)
+
+      // 先用默认宽度确认显隐；140px 在窄编辑器组里可能触发独立的自动隐藏规则。
+      const received = await vscode.commands.executeCommand(CMD.injectWebviewReceived, wsUri(first).toString(),
+        { kind: 'minimap.width.set', width: 140 })
+      assert(received === true, '调宽必须走生产 provider 消息入口')
+      await waitSaved('预览地图宽度写入用户设置', false, true, 140)
+      for (const file of [first, second]) await waitViewState(file, v => modeSettings(v, false, true, 140))
+
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+      await openWithEditor(first)
+      await waitSessionReady(first)
+      await waitViewState(first, v => modeSettings(v, false, true, 140))
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+      await toggle()
+      await waitSaved('无活动面板时任一开启便同时关闭', false, false, 140)
+      await toggle()
+      await waitSaved('无活动面板且都关闭时同时开启', true, true, 140)
+      assert(await readDisk(first) === original[0] && await readDisk(second) === original[1], '预览地图全程不写笔记')
+    } finally {
+      await vscode.commands.executeCommand(CMD.setSettings, {
+        'editor.minimapLive': previous['editor.minimapLive'],
+        'editor.minimapReading': previous['editor.minimapReading'],
+        'editor.minimapWidth': previous['editor.minimapWidth'],
+      })
+    }
   }],
 
   // ---- #96：语言设置项与切换即生效 ----

@@ -45,6 +45,7 @@ export const zhCn: Record<MessageKey, string> = {
   'toast.pasteTextOnly': '已粘贴文本，未粘贴图片；如需图片，请使用{paste}',
   'styleRef.category.toast': '轻提示',
   'styleRef.category.wikilinkSuggest': '双链联想候选',
+  'styleRef.category.minimap': '预览地图',
   'styleRef.category.headingFold': '标题折叠',
   // ---- wikilinkSuggest.（双链文件联想候选，#376 T01）----
   'wikilinkSuggest.list.ariaLabel': '双链联想候选',
@@ -372,6 +373,15 @@ export const zhCn: Record<MessageKey, string> = {
   'setting.unitMegabytes': ' MB',
   'setting.readableLineWidth.title': '可读行宽',
   'setting.readableLineWidth.description': '限制实时预览与阅读模式下正文的最大宽度（设为「铺满」或 0 则占满全宽）。设置具体数值后正文会居中显示，并在侧栏展开时自动适应剩余宽度。',
+  'setting.minimapLive.title': '实时预览显示预览地图',
+  'setting.minimapLive.description': '在实时预览模式的正文右侧显示整篇笔记的缩略图，可点击跳转或拖动浏览。',
+  'setting.minimapReading.title': '阅读模式显示预览地图',
+  'setting.minimapReading.description': '在阅读模式的正文右侧显示整篇笔记的缩略图，可点击跳转或拖动浏览。',
+  'setting.minimapWidth.title': '预览地图宽度',
+  'setting.minimapWidth.description': '调整预览地图的显示宽度（实时预览与阅读模式共用）。也可直接拖动地图左边缘缩放，双击恢复默认。',
+  'minimap.resize': '调整预览地图宽度',
+  'minimap.resizeTooltip': '拖动或按方向键调整宽度，双击恢复默认',
+  'minimap.scrollbar': '预览地图滚动条',
   'setting.readableLineWidthFill': '铺满',
   /** #318 搜索定位打开提示（editor.searchRevealHint） */
   'setting.searchRevealHint.title': '从搜索打开时提示定位',
@@ -1191,6 +1201,7 @@ export const zhCn: Record<MessageKey, string> = {
   /** 出链面板：双模式 UI 操作，默认未绑定（评估记录见 keybindings.md） */
   'command.ui.outlinksToggle.title': '显示或隐藏出链面板',
   /** #208 刷新嵌入资源命令（工具栏按钮与快捷键/命令面板共用） */
+  'command.editor.toggleMinimap.title': '切换预览地图',
   'command.editor.refresh.title': '刷新嵌入资源',
   /** #237 多光标：在上方/下方行添加光标（仅实时预览；Alt+点击在指针处添加） */
   'command.editor.addCursorAbove.title': '在上方添加光标',

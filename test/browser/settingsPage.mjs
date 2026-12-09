@@ -143,6 +143,55 @@ try {
     assert.equal(await stickyHeader.isChecked(), false, '重新进入设置页分组时回显关闭状态')
     await stickyHeader.check()
     await page.waitForFunction(() => window.savedSettings['editor.readingTableStickyHeader'] === true)
+    const liveMinimap = page.getByRole('checkbox', { name: zhCn['setting.minimapLive.title'], exact: true })
+    const readingMinimap = page.getByRole('checkbox', { name: zhCn['setting.minimapReading.title'], exact: true })
+    const minimapWidth = page.getByRole('slider', { name: zhCn['setting.minimapWidth.title'], exact: true })
+    const display = page.getByRole('heading', { name: zhCn['settings.groupDisplay'], exact: true })
+    for (const toggle of [liveMinimap, readingMinimap]) {
+      assert.ok(await toggle.isChecked(), '两个模式默认开启')
+      assert.equal(await toggle.evaluate(el => el.closest('.vsidian-settings-group').querySelector('h3').textContent),
+        await display.textContent(), '模式开关落在编辑器的显示组')
+    }
+    assert.equal(await minimapWidth.inputValue(), '100')
+    assert.deepEqual(await minimapWidth.evaluate(el => [el.min, el.max, el.step]), ['60', '200', '10'])
+    await minimapWidth.press('ArrowRight')
+    await page.waitForFunction(() => window.savedSettings['editor.minimapWidth'] === 110)
+
+    const waitModes = (live, reading) => page.waitForFunction(({ live, reading }) =>
+      (window.savedSettings['editor.minimapLive'] ?? true) === live &&
+      (window.savedSettings['editor.minimapReading'] ?? true) === reading, { live, reading })
+    await liveMinimap.uncheck()
+    await waitModes(false, true)
+    assert.ok(await readingMinimap.isChecked())
+    assert.ok(await minimapWidth.isEnabled(), '只有阅读模式开启仍可调宽')
+    await readingMinimap.uncheck()
+    await waitModes(false, false)
+    assert.ok(await minimapWidth.isDisabled(), '两项都关闭才灰化')
+    assert.equal(await minimapWidth.inputValue(), '110')
+
+    await readingMinimap.check()
+    await waitModes(false, true)
+    assert.ok(await minimapWidth.isEnabled(), '从都关闭恢复阅读模式即解禁')
+    await readingMinimap.uncheck()
+    await waitModes(false, false)
+    await liveMinimap.check()
+    await waitModes(true, false)
+    assert.equal(await readingMinimap.isChecked(), false)
+    assert.ok(await minimapWidth.isEnabled(), '从都关闭恢复实时预览即解禁')
+
+    // 编辑器拖宽与切换命令的外部变更推送，不必重开设置页。
+    await page.evaluate(() => {
+      Object.assign(window.savedSettings, { 'editor.minimapLive': false, 'editor.minimapReading': true, 'editor.minimapWidth': 150 })
+      window.dispatchEvent(new MessageEvent('message', { source: window, data: {
+        kind: 'settings.changed', external: true, values: window.savedSettings,
+      } }))
+    })
+    assert.equal(await liveMinimap.isChecked(), false)
+    assert.ok(await readingMinimap.isChecked())
+    assert.ok(await minimapWidth.isEnabled())
+    assert.equal(await minimapWidth.inputValue(), '150')
+    assert.match(await minimapWidth.getAttribute('aria-valuetext'), /150\s*px/i)
+
     // #263/#265/#264/#332 组标题图标：三枚内联字形（显示/编辑/代码块；#332
     // 图片与引用视图两小节迁出编辑器页）+ 打字机/分词两枚生图资产，五组均
     // 占 16px（委托组经组对象 icon 槽走同一 h3 路径）。

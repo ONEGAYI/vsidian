@@ -83,6 +83,7 @@
   "command.ui.outlineExpandAll.title": "Expand all outline headings",
   "command.ui.backlinksToggle.title": "Show or hide the backlinks panel",
   "command.ui.outlinksToggle.title": "Show or hide the outgoing links panel",
+  "command.editor.toggleMinimap.title": "Toggle Minimap",
   "command.editor.refresh.title": "Refresh embedded resources",
   "command.editor.addCursorAbove.title": "Add cursor above",
   "command.editor.addCursorBelow.title": "Add cursor below",
