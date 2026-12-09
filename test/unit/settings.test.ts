@@ -423,6 +423,19 @@ describe('设置项依赖（#155 跟进：dependsOn 注册表驱动）', () => {
     expect(isSettingEnabled(defs, { child: false, independent: 'true' }, dependent)).toBe(false)
   })
 
+  it('预览地图宽度：两个模式任意一个开启即可调整', () => {
+    const defs = PRODUCTION_SETTING_DEFINITIONS
+    const width = defOf(defs, 'editor.minimapWidth')
+    expect(width.dependsOnAny).toEqual(['editor.minimapLive', 'editor.minimapReading'])
+    expect(width.dependsOn).toBeUndefined()
+    for (const live of [true, false]) {
+      for (const reading of [true, false]) {
+        expect(isSettingEnabled(defs, { 'editor.minimapLive': live, 'editor.minimapReading': reading }, width))
+          .toBe(live || reading)
+      }
+    }
+  })
+
   it('dependsOnAny：逐一校验存在性和类型，检测含普通和枚举依赖的分支环', () => {
     const defs: readonly SettingDefinition[] = [
       { key: 'start', type: 'boolean', default: true, titleKey: 'k', dependsOnAny: ['first', 'other', 'enum', 'missing'] },

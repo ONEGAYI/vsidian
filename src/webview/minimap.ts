@@ -246,7 +246,8 @@ export class EditorMinimap {
   private liveJump?: LiveJump
   private frame?: number
   private reading = false
-  private enabled = MINIMAP_ENABLED_DEFAULT
+  private liveEnabled = MINIMAP_ENABLED_DEFAULT
+  private readingEnabled = MINIMAP_ENABLED_DEFAULT
   private configuredWidth = MINIMAP_WIDTH_DEFAULT
   private projectionCache?: { key: readonly unknown[]; value: MinimapLineProjection }
   private rowCache?: { key: readonly unknown[]; value: RowPlan }
@@ -335,23 +336,35 @@ export class EditorMinimap {
     return Math.max(0, this.surface.scrollHeight - this.surface.clientHeight)
   }
 
+  private get modeEnabled(): boolean {
+    return this.reading ? this.readingEnabled : this.liveEnabled
+  }
+
   setMode(reading: boolean): void {
     if (this.reading !== reading) {
       this.cancelLiveJump()
       this.finishGesture(false)
+      this.snapshots.pause()
+      this.box = undefined
+      this.reading = reading
+      // 先更新占位、原生竖条与浮层锚点；画布在下一帧按新正文绘制。
+      this.syncVisibility()
     }
-    this.reading = reading
     this.scrollbar.setAttribute('aria-controls', this.surface.id)
     this.schedule()
   }
 
-  applySettings(enabled: unknown, width: unknown): void {
-    this.enabled = typeof enabled === 'boolean' ? enabled : MINIMAP_ENABLED_DEFAULT
+  applySettings(live: unknown, reading: unknown, width: unknown): void {
+    const wasEnabled = this.modeEnabled
+    const previousWidth = this.configuredWidth
+    this.liveEnabled = typeof live === 'boolean' ? live : MINIMAP_ENABLED_DEFAULT
+    this.readingEnabled = typeof reading === 'boolean' ? reading : MINIMAP_ENABLED_DEFAULT
     this.setWidth(normalizeMinimapWidth(width))
-    if (!this.enabled) {
+    if (!this.modeEnabled) {
       this.cancelLiveJump()
       this.finishGesture(false)
     }
+    if (wasEnabled !== this.modeEnabled || previousWidth !== this.configuredWidth) this.syncVisibility()
     this.schedule()
   }
 
@@ -420,11 +433,10 @@ export class EditorMinimap {
     return a + (b - a) * fraction
   }
 
-  private draw(): void {
-    const { row, view } = this.options
-    const rect = this.element.getBoundingClientRect()
+  private syncVisibility(rect = this.element.getBoundingClientRect()): boolean {
+    const { row } = this.options
     const requested = this.gesture?.kind === 'resize' ? this.gesture.width : rect.width
-    const shown = rect.height > 0 && shouldShowMinimap(this.enabled, row.getBoundingClientRect().width, requested)
+    const shown = rect.height > 0 && shouldShowMinimap(this.modeEnabled, row.getBoundingClientRect().width, requested)
     if (shown === this.element.hidden) {
       this.element.hidden = !shown
       row.classList.toggle('vsidian-minimap-visible', shown)
@@ -434,8 +446,14 @@ export class EditorMinimap {
       this.cancelLiveJump()
       if (this.box) this.snapshots.pause()
       this.box = undefined
-      return
     }
+    return shown
+  }
+
+  private draw(): void {
+    const { view } = this.options
+    const rect = this.element.getBoundingClientRect()
+    if (!this.syncVisibility(rect)) return
     const scale = Math.max(2, window.devicePixelRatio || 1)
     const canvasRect = this.canvas.getBoundingClientRect()
     const width = Math.round(canvasRect.width * scale)

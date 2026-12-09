@@ -545,6 +545,7 @@ export function createTextEditorProvider(
   addons?: AddonEditorBridge,
 ): vscode.CustomTextEditorProvider & {
   dispose(): Promise<void>
+  getActiveMode(): 'live' | 'reading' | undefined
   /** T01（#621）PDF 导出固定输入源（命令入口消费） */
   getActivePdfExportSource(): PdfExportDocumentSource | undefined
   /** T04（#624）批量导出条目捕获：已打开文档（本扩展面板/其他编辑器）用
@@ -3982,6 +3983,7 @@ export function createTextEditorProvider(
   //（VSCode 停用窗口约 5s；面板尚开时 confirmed 记录本就不在收尾范围）
   const provider: vscode.CustomTextEditorProvider & {
     dispose(): Promise<void>
+    getActiveMode(): 'live' | 'reading' | undefined
     getActivePdfExportSource(): PdfExportDocumentSource | undefined
     capturePdfBatchDoc(fsPath: string): Promise<PdfBatchDocCaptureOutcome>
   } = {
@@ -5475,6 +5477,11 @@ export function createTextEditorProvider(
       linkTestLog.clear()
       for (const pending of pendingPdfStyleProbes.values()) pending.finish(null)
       return blockIdCoordinator.disposeAll()
+    },
+
+    getActiveMode(): 'live' | 'reading' | undefined {
+      const mode = deriveActiveTabMode()?.mode
+      return mode === 'source' ? undefined : mode
     },
 
     /** T01（#621）PDF 导出固定输入源：当前活动 tab 为本扩展 custom editor

@@ -267,7 +267,9 @@ export const SYMBOL_SELECTION_WRAP_DEFAULT = true
 export const SYMBOL_TAB_ESCAPE_KEY = 'editor.symbolTabEscape'
 export const SYMBOL_TAB_ESCAPE_DEFAULT = true
 
-export const MINIMAP_ENABLED_KEY = 'editor.minimap'
+export const MINIMAP_LIVE_ENABLED_KEY = 'editor.minimapLive'
+export const MINIMAP_READING_ENABLED_KEY = 'editor.minimapReading'
+export const MINIMAP_ENABLED_KEYS = [MINIMAP_LIVE_ENABLED_KEY, MINIMAP_READING_ENABLED_KEY] as const
 export const MINIMAP_ENABLED_DEFAULT = true
 export const MINIMAP_WIDTH_KEY = 'editor.minimapWidth'
 
@@ -861,11 +863,18 @@ export const PRODUCTION_SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     unit: 'px',
   },
   {
-    key: MINIMAP_ENABLED_KEY,
+    key: MINIMAP_LIVE_ENABLED_KEY,
     type: 'boolean',
     default: MINIMAP_ENABLED_DEFAULT,
-    titleKey: 'setting.minimap.title',
-    descriptionKey: 'setting.minimap.description',
+    titleKey: 'setting.minimapLive.title',
+    descriptionKey: 'setting.minimapLive.description',
+  },
+  {
+    key: MINIMAP_READING_ENABLED_KEY,
+    type: 'boolean',
+    default: MINIMAP_ENABLED_DEFAULT,
+    titleKey: 'setting.minimapReading.title',
+    descriptionKey: 'setting.minimapReading.description',
   },
   {
     key: MINIMAP_WIDTH_KEY,
@@ -875,7 +884,7 @@ export const PRODUCTION_SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     max: MINIMAP_WIDTH_MAX,
     step: MINIMAP_WIDTH_STEP,
     unit: 'px',
-    dependsOn: MINIMAP_ENABLED_KEY,
+    dependsOnAny: MINIMAP_ENABLED_KEYS,
     titleKey: 'setting.minimapWidth.title',
     descriptionKey: 'setting.minimapWidth.description',
   },

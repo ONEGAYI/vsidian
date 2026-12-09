@@ -88,15 +88,21 @@ describe('设置页异步回信与面板生命周期', () => {
     expect(sent).toEqual([{ kind: 'settings.changed', external: true,
       values: expect.objectContaining({ 'editor.minimapWidth': 150 }) }])
     sent.length = 0
-    page.injectMessage({ kind: 'settings.set', values: { 'editor.minimap': false } })
+    page.injectMessage({ kind: 'settings.set', values: { 'editor.minimapLive': false } })
     await vi.waitFor(() => expect(sent).toEqual([{ kind: 'settings.changed',
-      values: expect.objectContaining({ 'editor.minimap': false, 'editor.minimapWidth': 150 }) }]))
+      values: expect.objectContaining({ 'editor.minimapLive': false, 'editor.minimapReading': true, 'editor.minimapWidth': 150 }) }]))
+    sent.length = 0
+    await service.apply({ 'editor.minimapReading': false })
+    expect(sent).toEqual([{ kind: 'settings.changed', external: true,
+      values: expect.objectContaining({ 'editor.minimapLive': false, 'editor.minimapReading': false, 'editor.minimapWidth': 150 }) }])
     page.close()
     const reopened = new SettingsService({
       get: <T>(key: string) => store.get(key) as T | undefined,
       update: async (key, value) => { store.set(key, value) },
     }, PRODUCTION_SETTING_DEFINITIONS)
-    expect(reopened.getSnapshot()).toMatchObject({ 'editor.minimap': false, 'editor.minimapWidth': 150 })
+    expect(reopened.getSnapshot()).toMatchObject({
+      'editor.minimapLive': false, 'editor.minimapReading': false, 'editor.minimapWidth': 150,
+    })
   })
 
   it('open() 注入语言数据岛并同步 <html lang>（#93 首帧管线）', () => {

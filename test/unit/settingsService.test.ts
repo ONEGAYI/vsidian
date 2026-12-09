@@ -43,6 +43,25 @@ function makeStorage(writes: Array<{ key: string; value: unknown }> = []): Setti
 }
 
 describe('快照读取', () => {
+  it('预览地图的两个模式独立持久化、回显与广播，宽度保持共用', async () => {
+    const storage = makeStorage()
+    const open = () => new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+    const svc = open()
+    const events: Record<string, unknown>[] = []
+    svc.onChange(snapshot => events.push(snapshot))
+    expect((await svc.apply({ 'editor.minimapLive': false, 'editor.minimapWidth': 150 })).ok).toBe(true)
+    expect(open().getSnapshot()).toMatchObject({
+      'editor.minimapLive': false, 'editor.minimapReading': true, 'editor.minimapWidth': 150,
+    })
+    expect((await svc.apply({ 'editor.minimapReading': false })).ok).toBe(true)
+    expect((await svc.apply({ 'editor.minimapLive': true })).ok).toBe(true)
+    expect(events.map(snapshot => [snapshot['editor.minimapLive'], snapshot['editor.minimapReading'], snapshot['editor.minimapWidth']]))
+      .toEqual([[false, true, 150], [false, false, 150], [true, false, 150]])
+    expect(open().getSnapshot()).toMatchObject({
+      'editor.minimapLive': true, 'editor.minimapReading': false, 'editor.minimapWidth': 150,
+    })
+  })
+
   it('生产注册表：返回完整的默认设置快照', () => {
     const svc = new SettingsService(makeStorage(), PRODUCTION_SETTING_DEFINITIONS)
     expect(svc.getSnapshot()).toEqual({
@@ -93,7 +112,8 @@ describe('快照读取', () => {
     'pdfExport.pageNumberPosition': 'footer-center',
     'pdfExport.bookmarksEnabled': false,
       'editor.readableLineWidth': 0,
-      'editor.minimap': true,
+      'editor.minimapLive': true,
+      'editor.minimapReading': true,
       'editor.minimapWidth': 100,
       // #222 嵌入限高（Reading 嵌入卡片内容滚动区上限）
       'embed.maxHeight': 480,

@@ -126,7 +126,8 @@ import {
   type WebviewToHost,
 } from '../shared/protocol'
 import {
-  MINIMAP_ENABLED_KEY,
+  MINIMAP_LIVE_ENABLED_KEY,
+  MINIMAP_READING_ENABLED_KEY,
   MINIMAP_WIDTH_KEY,
   READABLE_LINE_WIDTH_DEFAULT,
   READABLE_LINE_WIDTH_KEY,
@@ -1884,7 +1885,8 @@ export class WebviewSyncController {
         if (this.overlayAnchorObserver) this.syncOverlayAnchors()
       },
     })
-    this.minimap.applySettings(this.settings?.[MINIMAP_ENABLED_KEY], this.settings?.[MINIMAP_WIDTH_KEY])
+    this.minimap.applySettings(this.settings?.[MINIMAP_LIVE_ENABLED_KEY],
+      this.settings?.[MINIMAP_READING_ENABLED_KEY], this.settings?.[MINIMAP_WIDTH_KEY])
     // #66 大纲高亮联动：live 视口滚动（用户与程序性同源）驱动当前控制域
     // 重算。监听器挂在 view 自身的 scrollDOM 上——dispose 时整棵 view.dom
     // 随 destroy 移除，无需单独解绑
@@ -2996,7 +2998,8 @@ export class WebviewSyncController {
         // P2-04：嵌入内部 Live 实例的设置热重配（Live 扩展组随实例）
         this.embedCards?.applySettings(message.values)
         this.applyReadableLineWidthSetting()
-        this.minimap?.applySettings(message.values[MINIMAP_ENABLED_KEY], message.values[MINIMAP_WIDTH_KEY])
+        this.minimap?.applySettings(message.values[MINIMAP_LIVE_ENABLED_KEY],
+          message.values[MINIMAP_READING_ENABLED_KEY], message.values[MINIMAP_WIDTH_KEY])
         this.readingTableLayout?.setMode(message.values[READING_TABLE_LAYOUT_KEY] === 'single-line'
           ? 'single-line' : READING_TABLE_LAYOUT_DEFAULT)
         const nextSticky = (message.values[READING_TABLE_STICKY_HEADER_KEY] ?? READING_TABLE_STICKY_HEADER_DEFAULT) !== false

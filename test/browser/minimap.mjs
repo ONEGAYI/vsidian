@@ -316,6 +316,75 @@ async function sampleBand(page, area, color) {
   return ink
 }
 
+async function verifySplitMinimapModes() {
+  const prefix = Array.from({ length: 72 }, (_, i) => 'Survey entry ' + i + '\n').join('\n')
+  const codeLine = prefix.split('\n').length + 1
+  const text = prefix + '\n~~~js\nconst overview = "offscreen"\n~~~\n\n' +
+    Array.from({ length: 80 }, (_, i) => 'Later reading ' + i + '\n').join('\n')
+
+  for (const disabled of ['live', 'reading']) {
+    const enabled = disabled === 'live' ? 'reading' : 'live'
+    const page = await editorPage(text, { width: 980, height: 580 }, 2, page => page.evaluate(disabled => {
+      window.minimapFixture.settings({
+        'editor.minimapLive': disabled !== 'live', 'editor.minimapReading': disabled !== 'reading',
+        'editor.readableLineWidth': 0,
+      })
+      window.minimapFixture.mode(disabled)
+    }, disabled))
+    try {
+      await settle(page)
+      if (disabled === 'live') await page.evaluate(() => window.minimapFixture.cursor(1))
+      else await page.locator(readingSelector).focus()
+      await page.keyboard.press('Control+f')
+      await page.locator('.vsidian-find-open').waitFor()
+
+      // 在模式消息返回的同一任务里读布局：首帧即应更新占位、原生竖条与查找锚点。
+      const geometry = (next, change = false) => page.evaluate(({ next, change, mapSelector, readingSelector, liveSelector }) => {
+        if (change) window.minimapFixture.mode(next)
+        const overview = document.querySelector(mapSelector)
+        const scroll = document.querySelector(next === 'reading' ? readingSelector : liveSelector)
+        const content = scroll.querySelector(next === 'reading' ? '.vsidian-reading-block' : '.cm-content') ?? scroll
+        const visible = getComputedStyle(overview).visibility === 'visible'
+        const appRight = document.querySelector('#app').getBoundingClientRect().right
+        return { visible, nativeBar: scroll.offsetWidth - scroll.clientWidth,
+          overlayRight: document.querySelector('.vsidian-find-open').getBoundingClientRect().right,
+          expectedRight: Math.min(appRight - 14, content.getBoundingClientRect().right,
+            visible ? overview.getBoundingClientRect().left : Infinity) }
+      }, { next, change, mapSelector, readingSelector, liveSelector })
+      const assertLayout = (value, visible, mode) => {
+        assert.equal(value.visible, visible, mode + ' uses its own minimap switch')
+        assert.equal(value.nativeBar, visible ? 0 : 13, 'native scrollbar follows minimap visibility in ' + mode)
+        within(value.overlayRight, value.expectedRight, 2)
+      }
+
+      const off = await geometry(disabled)
+      assertLayout(off, false, disabled)
+      assert.equal((await probe(page)).previewMounts, 0)
+      assert.equal((await probe(page)).mountedCaptures, 0)
+      const on = await geometry(enabled, true)
+      assertLayout(on, true, enabled)
+      assert.ok(off.overlayRight - on.overlayRight > 70, 'find panel moves left to clear the minimap')
+      await spanAt(page, codeLine, 'preview')
+      const painted = await probe(page)
+      assert.ok(painted.inkPixels > 0 && painted.sliderPainted && painted.previewMounts > 0)
+
+      assertLayout(await geometry(disabled, true), false, disabled)
+      const paused = await probe(page)
+      // 给异步采样空闲片，关闭模式不能启用舞台或提交新快照。
+      await page.evaluate(async () => {
+        for (let i = 0; i < 3; i++) await new Promise(resolve => requestIdleCallback(resolve, { timeout: 150 }))
+      })
+      const stopped = await probe(page)
+      assert.equal(stopped.visible, false)
+      assert.equal(stopped.previewMounts, paused.previewMounts)
+      assert.equal(stopped.mountedCaptures, paused.mountedCaptures)
+      assert.equal(await page.locator('[data-vsidian-minimap-stage]').count(), 0)
+    } finally {
+      await page.close()
+    }
+  }
+}
+
 async function verifyDistantLiveJump(wrap) {
   const targetLine = 215
   const text = ['Start of document', '',
@@ -427,7 +496,7 @@ async function verifySnapshotBudget(rowCount) {
     '</tbody></table>',
   ]
   const page = await editorPage([...rows, '', ...Array.from({ length: 70 }, (_, i) => ['After table ' + i, '']).flat()]
-    .join('\n'), { width: 980, height: 730 }, 2, page => set(page, { 'editor.minimap': false }))
+    .join('\n'), { width: 980, height: 730 }, 2, page => set(page, { 'editor.minimapLive': false, 'editor.minimapReading': false }))
   const budget = () => page.evaluate(() => window.minimapTableSamples)
   try {
     await mode(page, 'reading')
@@ -453,7 +522,7 @@ async function verifySnapshotBudget(rowCount) {
         return detach.call(this)
       }
     })
-    await set(page, { 'editor.minimap': true })
+    await set(page, { 'editor.minimapReading': true })
     await page.waitForFunction(() => window.minimapTableSamples.finished >= 1)
     await settle(page)
     if (rowCount === 3) {
@@ -502,7 +571,9 @@ async function verifySnapshotTextBudget(length) {
     '<div id="budget-footer" style="color:#14c74a;font-size:40px;font-weight:800">' +
     (length === 12_000 ? ' <span style="display:none">Not painted</span> ' : 'FOOTER') + '</div>\n</div>'
   const page = await editorPage(text + '\n\n' + Array.from({ length: 40 }, (_, i) => 'After ' + i + '\n').join('\n'),
-    { width: 980, height: 730 }, 2, page => set(page, { 'editor.minimap': false, 'editor.minimapWidth': 200 }))
+    { width: 980, height: 730 }, 2, page => set(page, {
+      'editor.minimapLive': false, 'editor.minimapReading': false, 'editor.minimapWidth': 200,
+    }))
   try {
     await mode(page, 'reading')
     const surface = page.locator(readingSelector)
@@ -533,7 +604,7 @@ async function verifySnapshotTextBudget(length) {
       await page.waitForFunction(n => window.minimapTextSamples.finished > n, previous)
       await settle(page)
     }
-    await set(page, { 'editor.minimap': true })
+    await set(page, { 'editor.minimapReading': true })
     await finishedAfter(0)
     if (length === 12_100) {
       const p = await probe(page)
@@ -935,6 +1006,8 @@ try {
     }
   }
   if (failures.length) throw new AggregateError(failures, 'Minimap PR #758 regressions')
+  await verifySplitMinimapModes()
+  pass('双开关跨模式立即改变地图、正文竖条和查找锚点；关闭模式暂停采样')
   const page = await editorPage(DOC)
   const map = page.locator(mapSelector)
   const canvas = page.locator(canvasSelector)
@@ -1003,7 +1076,7 @@ try {
   within((geometry.column.left + geometry.column.right) / 2, (geometry.body.left + geometry.body.right) / 2, 2)
   assert.equal(geometry.vertical, 0)
   assert.equal((await probe(page)).cursorPixels, 0)
-  await set(page, { 'editor.minimap': false, 'editor.readableLineWidth': 0 })
+  await set(page, { 'editor.minimapLive': false, 'editor.minimapReading': false, 'editor.readableLineWidth': 0 })
   await map.waitFor({ state: 'hidden' })
   geometry = await layout(true)
   within(geometry.body.width, geometry.main.width)
@@ -1013,7 +1086,7 @@ try {
   geometry = await layout()
   assert.equal(geometry.vertical, 13)
   within(geometry.body.width, geometry.main.width)
-  await set(page, { 'editor.minimap': true })
+  await set(page, { 'editor.minimapLive': true, 'editor.minimapReading': true })
   await map.waitFor()
   pass('双模式限宽居中、关闭后无占位且恢复原生竖条')
 
@@ -1506,7 +1579,7 @@ try {
     await page.evaluate(() => window.minimapFixture.cursor(1))
     const before = await page.evaluate(() => window.minimapFixture.docLength())
     for (const enabled of order) {
-      await set(page, { 'editor.minimap': enabled })
+      await set(page, { 'editor.minimapLive': enabled })
       await settle(page)
       assert.equal(await page.locator(mapSelector).isVisible(), enabled)
       await page.evaluate(() => {
