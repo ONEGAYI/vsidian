@@ -376,6 +376,8 @@ export class EditorMinimap {
   }
 
   update(update: ViewUpdate): void {
+    // 正文已换代，下一帧才会规划新窗口；旧行号和待拍 DOM 不能再用于采样。
+    if (update.docChanged) this.snapshots.discardWindow()
     if (update.docChanged || update.selectionSet) this.cancelLiveJump()
     if (update.docChanged || update.selectionSet || update.geometryChanged || update.viewportChanged ||
         update.startState.field(headingFoldField, false) !== update.state.field(headingFoldField, false) ||

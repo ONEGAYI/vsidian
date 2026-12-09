@@ -316,6 +316,38 @@ async function sampleBand(page, area, color) {
   return ink
 }
 
+async function verifySnapshotAfterDocumentShrink() {
+  const before = ['Old lead', '', 'Old body', '', '', 'Literal `<!-- old hint -->`'].join('\n')
+  const after = ['New lead', '', '~~~js', 'const fresh = true', '~~~'].join('\n')
+  const errorStart = errors.length
+  const page = await editorPage(before, { width: 980, height: 580 }, 2,
+    page => set(page, { 'editor.minimapLive': false }))
+  try {
+    const codeColor = [51, 68, 101]
+    await page.addStyleTag({ content: `#app { --vsidian-code-card-background: rgb(${codeColor.join(',')}); }` })
+    await page.evaluate(text => {
+      // 让全文替换发生在旧窗口已经规划、空闲采样尚未执行的同一任务内。
+      // 保留原生空闲调度，只钉住第一次回调与下一帧之间的顺序。
+      const requestIdle = window.requestIdleCallback
+      window.requestIdleCallback = (callback, options) => requestIdle.call(window, () => {
+        window.requestIdleCallback = requestIdle
+        window.minimapFixture.init(text)
+        callback({ didTimeout: false, timeRemaining: () => 8 })
+      }, options)
+      window.minimapFixture.settings({ 'editor.minimapLive': true })
+    }, after)
+    await page.waitForFunction(() => {
+      const paint = window.minimapFixture.paint()
+      return paint?.lastSourceLine === 5 && paint.inkPixels > 0
+    })
+    assert.deepEqual(errors.slice(errorStart), [], '旧窗口不得读取新文档的第 6 行')
+    const ink = await sampleBand(page, { line: 4, origin: 'mounted' }, codeColor)
+    assert.ok(ink.count > 80, '新文档的代码块应在地图上实际绘制')
+  } finally {
+    await page.close()
+  }
+}
+
 async function verifySplitMinimapModes() {
   const prefix = Array.from({ length: 72 }, (_, i) => 'Survey entry ' + i + '\n').join('\n')
   const codeLine = prefix.split('\n').length + 1
@@ -986,6 +1018,8 @@ async function gallery(page, name, shots) {
 }
 
 try {
+  await verifySnapshotAfterDocumentShrink()
+  pass('全文在空闲采样前缩短：旧窗口失效，新代码块正常绘制')
   const failures = []
   for (const [name, test] of [
     ['Live 跳到未挂载的第 215 行：短段落，实测居中且光标不动', () => verifyDistantLiveJump(false)],
