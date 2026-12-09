@@ -31,11 +31,16 @@ export class TestDiagnostics {
 export function recordDiagnosticMessage(trace: TestDiagnostics, direction: string, message: unknown): void {
   if (!trace.enabled || !message || typeof message !== 'object') return
   const value = message as Record<string, unknown>
-  if (typeof value.kind !== 'string' || !/^(hover\.|snippets\.|view\.mode\.set|init$)/.test(value.kind)) return
+  const history = value.kind === 'doc.changed' && (value.reason === 'undo' || value.reason === 'redo')
+  if (typeof value.kind !== 'string' || (!history && !/^(hover\.|snippets\.|view\.mode\.set|init$)/.test(value.kind))) return
   const data: DiagnosticEvent['data'] = {}
   for (const key of ['reqId', 'instanceId', 'docUri', 'sessionId', 'fsPath', 'version', 'generation', 'ok', 'reason', 'status', 'mode']) {
     const v = value[key]
     if (typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) data[key] = v
+  }
+  if (history) {
+    data.revealHistory = value.revealHistory === true
+    if (typeof value.readyCount === 'number') data.readyCount = value.readyCount
   }
   if (value.target && typeof value.target === 'object') {
     const target = value.target as Record<string, unknown>

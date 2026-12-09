@@ -4086,7 +4086,13 @@ export function createTextEditorProvider(
         if (message.kind === 'init' && diagnostics.enabled) {
           void webviewPanel.webview.postMessage({ kind: 'diagnostics.test.set', enabled: true })
         }
-        if (diagnostics.enabled) recordDiagnosticMessage(diagnostics, 'host.send', { ...message, docUri: document.uri.toString() })
+        if (diagnostics.enabled) {
+          const panel = message.kind === 'doc.changed' && message.reason !== undefined
+            ? entry.session.getInfo().panels.find((p) => p.sessionId === sessionId) : undefined
+          recordDiagnosticMessage(diagnostics, 'host.send', {
+            ...message, docUri, ...(panel && { sessionId, readyCount: panel.readyCount }),
+          })
+        }
         void webviewPanel.webview.postMessage(message)
       }
       // ---- #10 链接跳转与图片资源执行（面板端口注入；URI 解析在宿主侧） ----
@@ -5601,6 +5607,14 @@ export function createTextEditorProvider(
         : event.reason === vscode.TextDocumentChangeReason.Redo ? 'redo' : undefined
       const activeHistoryPanelId = reason === undefined ? undefined :
         [...entry.panels].find(([, panel]) => panel.active)?.[0]
+      if (reason && diagnostics.enabled) {
+        const group = vscode.window.tabGroups.activeTabGroup
+        diagnostics.record('host.history.route', {
+          docUri: event.document.uri.toString(), version: event.document.version, reason,
+          activeColumn: group.viewColumn, activeTabMatches: isActiveTabCustomEditorOf(group.activeTab, VIEW_TYPE, event.document.uri.toString()),
+          sessionId: activeHistoryPanelId ?? null,
+        })
+      }
       entry.session.handleDocChanged(
         event.contentChanges.map((c) => ({
           offset: c.rangeOffset,
@@ -6708,7 +6722,10 @@ export function createTextEditorProvider(
         // 只报真实 webview 面板（realPanelsOf 口径）——集成用例的
         // waitSessionReady/面板数断言以「用户可见面板」为语义，虚拟面板
         // 计入会让就绪判据被无 UI 承载的面板提前满足
-        panels: realPanelsOf(entry),
+        panels: realPanelsOf(entry).map((panel) => {
+          const webviewPanel = entry.panels.get(panel.sessionId)!
+          return { ...panel, active: webviewPanel.active, viewColumn: webviewPanel.viewColumn }
+        }),
         version: entry.doc.version,
         appliedEdits: entry.appliedEdits,
         // T08（#628）remote e2e 诊断面：会话键全集（runner 侧 URI 与远端

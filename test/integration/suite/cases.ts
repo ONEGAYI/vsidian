@@ -637,7 +637,7 @@ function tabsOf(file: string, kind: 'native' | 'vsidian'): number {
 
 interface SessionState {
   found: boolean
-  panels: Array<{ sessionId: string; ready: boolean; readyCount: number }>
+  panels: Array<{ sessionId: string; ready: boolean; readyCount: number; active?: boolean; viewColumn?: vscode.ViewColumn }>
   version: number
   appliedEdits: number
   /** #208 资源代次（0 = 未刷新；每次手动刷新 +1） */
@@ -2470,10 +2470,15 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await openWithEditor('undo.md')
     await waitSessionReady('undo.md')
     await openWithEditor('undo.md', true)
-    await poll('双面板就绪', async () => {
+    const split = await poll('双面板就绪', async () => {
       const state = (await vscode.commands.executeCommand(CMD.sessionState, wsUri('undo.md').toString())) as SessionState | undefined
-      return state && state.panels.filter((p) => p.ready).length >= 2 ? state : undefined
+      const panels = state?.panels.filter(p => p.ready)
+      return panels?.length === 2 ? panels : undefined
     })
+    const [left, right] = split
+    assert(left?.viewColumn !== undefined && right?.viewColumn !== undefined && left.viewColumn !== right.viewColumn,
+      '撤销用例需要两个不同列的真实面板')
+    const rightColumn = right.viewColumn
     const uri = wsUri('undo.md').toString()
     const doc = await vscode.workspace.openTextDocument(wsUri('undo.md'))
     const original = doc.getText()
@@ -2491,10 +2496,12 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await waitViewState('undo.md', (v) => v.text === edited && v.selectionOffset === 2)
 
     // 先把右栏光标和视口移出编辑处；文本回到原样之外，撤销还要把改动带回视口。
+    const away = (text: string) => (v: ViewState) => v.text === text && v.selectionOffset === text.length &&
+      v.selectionHead === text.length && v.paint?.visibleLineNumbers?.includes('101') === true &&
+      !v.paint.visibleLineNumbers.includes('1')
     const moveAway = async (text: string) => {
       await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.locate', offset: text.length }, 1)
-      await waitViewState('undo.md', (v) => v.selectionOffset === text.length &&
-        v.paint?.visibleLineNumbers?.includes('101') === true && !v.paint.visibleLineNumbers.includes('1'), 1)
+      await waitViewState('undo.md', away(text), 1)
     }
     await moveAway(edited)
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.key', key: 'select-all' }, 1)
@@ -2512,16 +2519,63 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const afterUndo = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
     assert(afterUndo.appliedEdits === 1, `undo 后 appliedEdits 应保持 1（无回声写回），实际 ${afterUndo.appliedEdits}`)
 
-    // 命令面板走宿主全局入口，不经 webview 请求。
-    await moveAway(original)
-    await vscode.commands.executeCommand('redo')
-    await poll('redo 恢复宿主文档', () => (doc.getText() === edited ? true : undefined))
-    const redone = await waitViewState('undo.md', (v) => v.text === edited, 1)
-    assert(redone.selectionOffset === editAt + inserted.length && redone.selectionHead === redone.selectionOffset,
-      `右栏重做光标应回到重建文字的末尾，实际 ${redone.selectionOffset}`)
-    await waitViewState('undo.md', (v) => v.paint?.visibleLineNumbers?.includes('1') === true, 1)
-    const peerRedone = await waitViewState('undo.md', (v) => v.text === edited)
-    assert(peerRedone.selectionOffset === 2, '左栏同步文本，但不跟随右栏重做移动光标')
+    // view.locate 只保证页面里的光标与视口；宿主的全局命令还需要选中右侧标签组。
+    const setDiagnostics = (enabled: boolean) => vscode.commands.executeCommand('onegayi.vsidian._test.setDiagnostics', enabled)
+    const redoTrace = async () => {
+      const diagnostics = await vscode.commands.executeCommand<{
+        host: DiagnosticSnapshot
+        panels: { docUri: string; sessionId: string; trace?: DiagnosticSnapshot }[]
+      }>('onegayi.vsidian._test.getDiagnostics')
+      const isRedo = (event: DiagnosticSnapshot['events'][number]) =>
+        event.data.version === doc.version && event.data.reason === 'redo'
+      const host = diagnostics?.host.events.filter(event => event.data.docUri === uri && isRedo(event))
+      return {
+        route: host?.find(event => event.stage === 'host.history.route')?.data,
+        sent: host?.filter(event => event.stage === 'host.send.doc.changed').map(event => event.data),
+        received: diagnostics?.panels.filter(panel => panel.docUri === uri).map(panel => ({
+          sessionId: panel.sessionId, redo: panel.trace?.events.find(event =>
+            event.stage === 'webview.receive.doc.changed' && isRedo(event))?.data,
+        })),
+      }
+    }
+    await setDiagnostics(true)
+    try {
+      await moveAway(original)
+      await vscode.commands.executeCommand('vscode.openWith', doc.uri, VIEW_TYPE, rightColumn)
+      await poll('全局重做前右栏活动', () => {
+        const active = vscode.window.tabGroups.activeTabGroup
+        const input = active.activeTab?.input
+        return active.viewColumn === rightColumn && input instanceof vscode.TabInputCustom &&
+          input.viewType === VIEW_TYPE && input.uri.toString() === uri ? true : undefined
+      })
+      await waitViewState('undo.md', away(original), 1)
+      const before = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+      const [peer, target] = before.panels.filter(panel => panel.ready)
+      assert(peer?.sessionId === left.sessionId && target?.sessionId === right.sessionId,
+        '激活已有右栏不得替换分栏会话')
+      await vscode.commands.executeCommand('redo')
+      await poll('redo 恢复宿主文档', () => (doc.getText() === edited ? true : undefined))
+      const redoAt = editAt + inserted.length
+      await waitViewState('undo.md', v => v.text === edited &&
+        v.selectionOffset === redoAt && v.selectionHead === redoAt &&
+        v.paint?.visibleLineNumbers?.includes('1') === true, 1)
+      const peerRedone = await waitViewState('undo.md', (v) => v.text === edited)
+      assert(peerRedone.selectionOffset === 2 && peerRedone.selectionHead === 2, '左栏同步文本，但不跟随右栏重做移动光标')
+      const trace = await redoTrace()
+      assert(trace.route?.activeColumn === rightColumn && trace.route.activeTabMatches === true &&
+        trace.route.sessionId === target.sessionId, '宿主重做应选中实际活动的右栏')
+      for (const [panel, reveal] of [[peer, false], [target, true]] as const) {
+        assert(trace.sent?.some(message => message.sessionId === panel.sessionId &&
+          message.readyCount === panel.readyCount && message.revealHistory === reveal),
+        `宿主重做投递到 ${panel.sessionId} 的本代页面，定位标记应为 ${reveal}`)
+        assert(trace.received?.find(message => message.sessionId === panel.sessionId)?.redo?.revealHistory === reveal,
+          `${panel.sessionId} 应收到同版本定位标记 ${reveal}`)
+      }
+    } catch (error) {
+      throw new Error(`${String(error)}；重做诊断：${JSON.stringify(await redoTrace())}`)
+    } finally {
+      await setDiagnostics(false)
+    }
     const afterRedo = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
     assert(afterRedo.appliedEdits === 1, `redo 后 appliedEdits 应保持 1，实际 ${afterRedo.appliedEdits}`)
   }],
