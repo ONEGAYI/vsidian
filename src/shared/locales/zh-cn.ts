@@ -989,18 +989,22 @@ export const zhCn: Record<MessageKey, string> = {
   /** 降级源码态轻提示（#424：首围栏行上方一行浅色小字） */
   'frontmatter.degradedHint': '复杂 YAML，源码呈现',
   /** Popover 容器 aria 标签 */
-  'frontmatter.popoverAriaLabel': '修改属性',
-  /** Popover 内键名输入框 aria 标签 */
-  'frontmatter.keyAriaLabel': '属性名',
-  /** Popover 内值输入框 aria 标签 */
-  'frontmatter.valueAriaLabel': '属性值',
-  /** Popover 内数组项输入框 aria 标签 */
-  'frontmatter.itemAriaLabel': '列表项',
-  'frontmatter.addProperty': '添加属性',
-  'frontmatter.removeProperty': '删除属性',
+  'frontmatter.popoverAriaLabel': '修改 YAML 属性',
+  'frontmatter.sourceLabel': 'YAML 源码',
+  'frontmatter.delete': '删除属性区',
   'frontmatter.removeConfirm': '确认删除',
-  'frontmatter.addItem': '添加列表项',
-  'frontmatter.removeItem': '删除列表项',
+  'frontmatter.save': '保存',
+  'frontmatter.cancel': '取消',
+  'frontmatter.discard': '放弃',
+  'frontmatter.unsaved': 'YAML 改动未保存',
+  'frontmatter.unsavedDetail': '保存草稿、放弃改动，或者返回编辑。',
+  'frontmatter.externalChanged': '文档已在外部变更。',
+  'frontmatter.externalHeadChanged': '文档已在外部变更。重新载入会用当前 YAML 替换草稿。',
+  'frontmatter.reload': '重新载入',
+  'frontmatter.errorAt': '第 {line} 行，第 {column} 列：{reason}',
+  'frontmatter.errorFence': '这里不能单独使用 YAML 围栏。',
+  'frontmatter.errorRoot': 'YAML 顶层必须是键值映射或为空。',
+  'frontmatter.errorTooLong': '属性区连同围栏不能超过 {limit} 字节。',
   'frontmatter.empty': '暂无属性',
 
   // ---- #97 manifest NLS（命令 title 与 displayName/description 生成源）----

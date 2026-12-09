@@ -21,6 +21,10 @@ import {
   planRemoveFmArrayItem,
   planSetFmArrayItem,
   normalizeKey,
+  frontmatterFencedSpans,
+  planReplaceFrontmatterBody,
+  planDeleteFrontmatter,
+  validateFrontmatterYamlSource,
   buildFrontmatterTableHtml,
 } from '../../src/shared/frontmatterTable'
 
@@ -361,6 +365,87 @@ describe('编辑计划：最小重写', () => {
     expect(afterLines[1]).toBe(beforeLines[1])
     expect(afterLines[2]).toBe(beforeLines[2])
     expect(afterLines[3]).toBe(beforeLines[3])
+  })
+})
+
+describe('YAML 源码保存校验', () => {
+  it.each([
+    '', '  \n# comment', 'title: hello\ncount: 3',
+    'outer:\n  inner: [one, two]\nscript: |\n  ---\n  ...',
+  ])('接受合法映射、复杂类型或空正文：%j', (body) => {
+    expect(validateFrontmatterYamlSource(body)).toBeNull()
+  })
+
+  it('定位 YAML 语法错误，保留解析器给出的具体原因', () => {
+    const error = validateFrontmatterYamlSource('title: hello\ntitle: duplicate')
+    expect(error).toMatchObject({ code: 'syntax', line: 2, column: 1, reason: expect.stringMatching(/unique/i) })
+  })
+
+  it.each(['- array', 'value', 'null'])('拒绝非映射根节点：%j', (source) => {
+    expect(validateFrontmatterYamlSource('# a comment\n' + source)).toMatchObject({
+      code: 'root', line: 2, column: 1,
+    })
+  })
+
+  it.each(['---', '...  ', '---\t'])('拒绝会提前闭合头区的行：%j', (fence) => {
+    expect(validateFrontmatterYamlSource('title: x\n' + fence)).toMatchObject({
+      code: 'fence', line: 2, column: 1,
+    })
+  })
+
+  it('扫描上限包含保留的双围栏和分隔换行，以 UTF-8 字节计', () => {
+    expect(validateFrontmatterYamlSource('a: ' + 'x'.repeat(8192 - 11))).toBeNull()
+    expect(validateFrontmatterYamlSource('a: ' + 'x'.repeat(8192 - 10))).toMatchObject({
+      code: 'tooLong', line: 1, limit: 8192,
+    })
+    expect(validateFrontmatterYamlSource('a: ' + '界'.repeat(3000))).toMatchObject({ code: 'tooLong' })
+    expect(validateFrontmatterYamlSource('', 7, { open: '--- ', close: '...' })).toMatchObject({
+      code: 'tooLong', line: 1, column: 1,
+    })
+  })
+})
+
+describe('YAML 源码整体编辑计划', () => {
+  it.each([
+    ['---  \nkey: v\n\n...  \nBody', ['---  ', 'key: v\n', 'key: v\n\n', '...  ']],
+    ['---\n---\nBody', ['---', '', '', '---']],
+    ['---\n\n---', ['---', '', '\n', '---']],
+  ] as const)('围栏、正文与含分隔 LF 的写回槽坐标一致：%j', (text, expected) => {
+    const { open, body, bodySlot, close } = frontmatterFencedSpans(text, frontmatterRange(text)!)
+    expect([open, body, bodySlot, close].map(({ from, to }) => text.slice(from, to))).toEqual(expected)
+    expect(open.to + 1).toBe(body.from)
+    expect(bodySlot.to).toBe(close.from)
+  })
+
+  it('单笔精确替换，不改变带尾空格的围栏或 Markdown 正文', () => {
+    const text = '---  \n# note\nkey: old\n...  \n# Body\n'
+    const fm = frontmatterRange(text)!
+    const { body: original } = frontmatterFencedSpans(text, fm)
+    expect(text.slice(original.from, original.to)).toBe('# note\nkey: old')
+    const plan = planReplaceFrontmatterBody(text, fm, 'key: "new"\n\n# 保留行末\n')
+    expect(plan.changes).toEqual([{ from: 6, to: text.indexOf('...'), insert: 'key: "new"\n\n# 保留行末\n\n' }])
+    expect(apply(text, plan)).toBe('---  \nkey: "new"\n\n# 保留行末\n\n...  \n# Body\n')
+  })
+
+  it('清空后仍成型，空 ↔ 非空往返没有额外空行（两种闭合围栏）', () => {
+    for (const close of ['---', '...']) {
+      const text = '---\nkey: v\n' + close + '\n# Body'
+      const empty = apply(text, planReplaceFrontmatterBody(text, frontmatterRange(text)!, ''))
+      expect(empty).toBe('---\n' + close + '\n# Body')
+      const emptyFm = frontmatterRange(empty)!
+      expect(parseFrontmatterTable(empty, emptyFm)?.entries).toEqual([])
+      expect(apply(empty, planReplaceFrontmatterBody(empty, emptyFm, 'key: v'))).toBe(text)
+    }
+  })
+
+  it.each([
+    ['---\na: 1\n---\nBody\n', 'Body\n'],
+    ['---\na: 1\n...  \n\nBody', '\nBody'],
+    ['---\n---', ''],
+  ])('整块删除只吞随后的一个 LF：%j', (text, expected) => {
+    const plan = planDeleteFrontmatter(text, frontmatterRange(text)!)
+    expect(plan.changes).toHaveLength(1)
+    expect(apply(text, plan)).toBe(expected)
   })
 })
 

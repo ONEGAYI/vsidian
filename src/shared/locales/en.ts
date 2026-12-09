@@ -1044,18 +1044,22 @@ export const en = {
   /** 降级源码态轻提示（#424：首围栏行上方一行浅色小字） */
   'frontmatter.degradedHint': 'Complex YAML shown as source',
   /** Popover 容器 aria 标签 */
-  'frontmatter.popoverAriaLabel': 'Edit properties',
-  /** Popover 内键名输入框 aria 标签 */
-  'frontmatter.keyAriaLabel': 'Property name',
-  /** Popover 内值输入框 aria 标签 */
-  'frontmatter.valueAriaLabel': 'Property value',
-  /** Popover 内数组项输入框 aria 标签 */
-  'frontmatter.itemAriaLabel': 'List item',
-  'frontmatter.addProperty': 'Add property',
-  'frontmatter.removeProperty': 'Delete property',
+  'frontmatter.popoverAriaLabel': 'Edit YAML properties',
+  'frontmatter.sourceLabel': 'YAML source',
+  'frontmatter.delete': 'Delete properties',
   'frontmatter.removeConfirm': 'Confirm delete',
-  'frontmatter.addItem': 'Add list item',
-  'frontmatter.removeItem': 'Delete list item',
+  'frontmatter.save': 'Save',
+  'frontmatter.cancel': 'Cancel',
+  'frontmatter.discard': 'Discard',
+  'frontmatter.unsaved': 'Unsaved YAML changes',
+  'frontmatter.unsavedDetail': 'Save the draft, discard your changes, or keep editing.',
+  'frontmatter.externalChanged': 'The document has changed outside this editor.',
+  'frontmatter.externalHeadChanged': 'The document has changed outside this editor. Reload to replace the draft with the current YAML.',
+  'frontmatter.reload': 'Reload',
+  'frontmatter.errorAt': 'Line {line}, column {column}: {reason}',
+  'frontmatter.errorFence': 'A standalone YAML fence is not allowed here.',
+  'frontmatter.errorRoot': 'YAML must be a key–value mapping or empty.',
+  'frontmatter.errorTooLong': 'The properties block, including its fences, cannot exceed {limit} bytes.',
   'frontmatter.empty': 'No properties yet',
 
   // ---- #97 manifest NLS（命令 title 与 displayName/description 生成源）----

@@ -3112,7 +3112,11 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
 
 #app .cm-editor .cm-scroller .vsidian-frontmatter-line {
   font-family: var(--vscode-editor-font-family, monospace);
-  opacity: 0.75;
+  opacity: 1;
+}
+
+#app .cm-editor .cm-scroller .vsidian-fm-fence-line {
+  opacity: 0.55;
 }
 
 /* ---- frontmatter 只读表格卡片（#140 Popover 改版）----
@@ -3193,6 +3197,7 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
 }
 
 /* 「修改」按钮（参考图右上角铅笔形态：圆角方形描边按钮，hover 高亮） */
+#app button.vsidian-fm-delete,
 #app button.vsidian-fm-edit {
   display: inline-flex;
   align-items: center;
@@ -3207,9 +3212,23 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
   cursor: pointer;
 }
 
+#app button.vsidian-fm-delete:hover,
+#app button.vsidian-fm-delete:focus-visible,
 #app button.vsidian-fm-edit:hover,
 #app button.vsidian-fm-edit:focus-visible {
   background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+}
+
+/* 确认删除沿用标题栏按钮档位；文字出现时自然拓宽。 */
+#app button.vsidian-fm-delete.vsidian-fm-delete-armed {
+  width: auto;
+  padding-inline: 8px;
+  color: var(--vscode-errorForeground, currentColor);
+  background: color-mix(in srgb, var(--vscode-errorForeground, currentColor) 16%, transparent);
+}
+
+#app button.vsidian-fm-delete.vsidian-fm-delete-armed:hover {
+  background: color-mix(in srgb, var(--vscode-errorForeground, currentColor) 24%, transparent);
 }
 
 /* 折叠 chevron（与代码卡 vsidian-code-card-fold 同形态）：无边框幽灵按钮
@@ -3369,147 +3388,198 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
   color: var(--vscode-descriptionForeground, rgba(128, 128, 128, 0.9));
 }
 
-/* ---- frontmatter 属性编辑 Popover（#140 Popover 改版）----
-   贴「修改」按钮定位的小浮层（挂 body，fixed 定位由 JS 计算），形态对
-   齐参考图 B：白底圆角、明显投影、结构化输入行 + 底部右侧主按钮。无
-   #app 前缀（元素不在 #app 内），单类低特异性便于用户片段覆写。 */
+/* 属性编辑浮层：挂 body，定位与底边拖拽由 frontmatterPopover 管理。 */
 .vsidian-fm-popover {
   position: fixed;
   z-index: 9000;
   box-sizing: border-box;
-  width: min(440px, calc(100vw - 24px));
-  padding: 10px;
-  background: var(--vscode-editor-background, #fff);
-  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.45));
+  display: flex;
+  width: min(480px, calc(100vw - 24px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: 12px 12px 4px;
+  background: var(--vscode-editor-background, Canvas);
+  border: 1px solid var(--vscode-panel-border, transparent);
   border-radius: 10px;
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
   font-family: var(--vscode-font-family, sans-serif);
   font-size: var(--vscode-font-size, 13px);
-  color: var(--vscode-foreground, inherit);
+  color: var(--vscode-editor-foreground, CanvasText);
 }
 
-.vsidian-fm-pop-rows {
-  display: grid;
-  gap: 8px;
-  max-height: 40vh;
-  overflow: auto;
-}
-
-.vsidian-fm-pop-entry {
-  display: grid;
-  gap: 4px;
-}
-
-.vsidian-fm-pop-row {
+.vsidian-fm-pop-form {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
 }
 
-.vsidian-fm-pop-row.vsidian-fm-pop-item-row {
-  padding-left: 18px;
+.vsidian-fm-pop-title {
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+
+.vsidian-fm-pop-source {
+  flex: 0 1 auto;
+  box-sizing: border-box;
+  min-height: min(calc(4.5em + 10px), 25vh);
+  height: var(--vsidian-fm-source-height, calc(var(--vsidian-fm-source-lines, 3) * 1.5em + 10px));
+  margin-bottom: 8px;
+  background: var(--vscode-input-background, var(--vscode-editor-background, Canvas));
+  border-radius: 6px;
+  font-size: var(--vscode-editor-font-size, 13px);
+}
+
+.vsidian-fm-pop-source:focus-within,
+.vsidian-fm-pop-input:focus-within {
+  outline: 1px solid var(--vscode-focusBorder);
 }
 
 .vsidian-fm-pop-input {
-  flex: 1;
-  min-width: 0;
   box-sizing: border-box;
-  padding: 3px 8px;
-  background: var(--vscode-input-background, rgba(128, 128, 128, 0.08));
-  color: var(--vscode-input-foreground, inherit);
-  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.45)));
-  border-radius: 6px;
-  font-family: inherit;
-  font-size: inherit;
+  height: 100%;
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border, currentColor));
+  border-radius: inherit;
+  overflow: hidden;
 }
 
-.vsidian-fm-pop-input:focus {
-  outline: 1px solid var(--vscode-focusBorder, rgba(0, 122, 204, 0.8));
-  outline-offset: -1px;
-}
-
-/* 键名非法（空 / 重复）标记：不写回只标错 */
 .vsidian-fm-pop-input.vsidian-fm-pop-invalid {
-  border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground, rgba(229, 57, 53, 1)));
+  border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground));
 }
 
-.vsidian-fm-pop-value-placeholder {
-  flex: 1;
+.vsidian-fm-pop-source .cm-scroller {
+  overflow: auto;
+  font-family: var(--vscode-editor-font-family, monospace);
+  line-height: 1.5;
 }
 
-.vsidian-fm-pop-remove {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.vsidian-fm-pop-source .cm-content {
+  caret-color: var(--vscode-editorCursor-foreground, currentColor);
+}
+
+.vsidian-fm-pop-source .cm-gutters {
+  background: color-mix(in srgb, var(--vscode-editor-foreground, CanvasText) 5%, transparent);
+  color: var(--vscode-editorLineNumber-foreground, var(--vscode-descriptionForeground));
+  border-right: 1px solid var(--vscode-panel-border, transparent);
+}
+
+.vsidian-fm-pop-source .cm-lineNumbers .cm-gutterElement {
+  padding-inline: 6px;
+}
+
+.vsidian-fm-pop-resize {
+  display: grid;
+  place-items: center;
   flex: none;
+  height: 12px;
+  margin-top: 4px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.vsidian-fm-pop-resize::after {
+  content: '';
   width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--vscode-descriptionForeground, rgba(128, 128, 128, 0.9));
-  cursor: pointer;
+  height: 2px;
+  background: var(--vscode-descriptionForeground);
+  opacity: 0.55;
 }
 
-.vsidian-fm-pop-remove:hover {
-  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
-  color: var(--vscode-errorForeground, rgba(229, 57, 53, 1));
-}
-
-/* 删除按钮确认态（两段式二次确认）：首次点击后图标换「确认删除」文字、
-   错误色底提示，2.5s 超时还原（JS 控制）；再次点击执行删除 */
-.vsidian-fm-pop-remove.vsidian-fm-pop-remove-armed {
-  width: auto;
-  padding: 0 8px;
-  color: var(--vscode-errorForeground, rgba(229, 57, 53, 1));
-  background: color-mix(in srgb, var(--vscode-errorForeground, rgba(229, 57, 53, 1)) 12%, transparent);
-}
-
-.vsidian-fm-pop-remove.vsidian-fm-pop-remove-armed:hover {
-  color: var(--vscode-errorForeground, rgba(229, 57, 53, 1));
-  background: color-mix(in srgb, var(--vscode-errorForeground, rgba(229, 57, 53, 1)) 20%, transparent);
-}
-
-.vsidian-fm-pop-add-item {
-  justify-self: start;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--vscode-textLink-foreground, #8abce2);
-  font-family: inherit;
-  font-size: inherit;
-  cursor: pointer;
-}
-
-.vsidian-fm-pop-add-item:hover {
-  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+.vsidian-fm-pop-resize:hover::after {
+  background: var(--vscode-focusBorder);
+  opacity: 1;
 }
 
 .vsidian-fm-pop-footer {
   display: flex;
   justify-content: flex-end;
-  margin-top: 10px;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
-/* 「添加属性」主按钮（参考图保存按钮形态：主题主色圆角实底） */
-.vsidian-fm-pop-add {
-  padding: 4px 14px;
+.vsidian-fm-pop-button {
+  padding: 4px 12px;
   border: 0;
   border-radius: 6px;
-  background: var(--vscode-button-background, #0e639c);
-  color: var(--vscode-button-foreground, #fff);
-  font-family: inherit;
-  font-size: inherit;
+  background: var(--vscode-button-secondaryBackground, transparent);
+  color: var(--vscode-button-secondaryForeground, inherit);
+  font: inherit;
   cursor: pointer;
 }
 
-.vsidian-fm-pop-add:hover {
-  background: var(--vscode-button-hoverBackground, #1177bb);
+.vsidian-fm-pop-button:hover {
+  background: var(--vscode-button-secondaryHoverBackground, var(--vscode-toolbar-hoverBackground));
+}
+
+.vsidian-fm-pop-confirm-save,
+.vsidian-fm-pop-save {
+  background: var(--vscode-button-background, ButtonFace);
+  color: var(--vscode-button-foreground, ButtonText);
+}
+
+.vsidian-fm-pop-primary:hover {
+  background: var(--vscode-button-hoverBackground, var(--vscode-button-background, ButtonFace));
+}
+
+.vsidian-fm-pop-error,
+.vsidian-fm-pop-conflict {
+  flex: none;
+  margin-bottom: 8px;
+  border-radius: 6px;
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  font-size: 12px;
+}
+
+.vsidian-fm-pop-error {
+  max-height: 6em;
+  overflow: auto;
+  color: var(--vscode-errorForeground, inherit);
+  background: var(--vscode-inputValidation-errorBackground,
+    color-mix(in srgb, var(--vscode-errorForeground, currentColor) 10%, transparent));
+}
+
+.vsidian-fm-pop-conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  background: var(--vscode-inputValidation-warningBackground,
+    color-mix(in srgb, var(--vscode-editor-foreground, CanvasText) 8%, transparent));
+}
+
+.vsidian-fm-pop-confirm-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  overflow: auto;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--vscode-editor-background, Canvas) 80%, var(--vscode-editor-foreground, CanvasText));
+}
+
+.vsidian-fm-pop-confirm-overlay[hidden],
+.vsidian-fm-pop-error[hidden],
+.vsidian-fm-pop-conflict[hidden] {
+  display: none;
+}
+
+.vsidian-fm-pop-confirm {
+  box-sizing: border-box;
+  width: min(100%, 320px);
+  padding: 12px;
+  border: 1px solid var(--vscode-panel-border, transparent);
+  border-radius: 6px;
+  background: var(--vscode-editor-background, Canvas);
+}
+
+.vsidian-fm-pop-confirm p {
+  margin: 0 0 12px;
+  color: var(--vscode-descriptionForeground, inherit);
 }
 
 /* 降级源码态轻提示（#424）：首围栏行 `---` 上方一行浅色小字，说明头区
@@ -4863,7 +4933,11 @@ body.vsidian-mod-link #app .vsidian-view-reading a:hover {
 }
 
 #app .vsidian-view-reading .vsidian-reading-frontmatter pre {
-  opacity: 0.8;
+  opacity: 1;
+}
+
+.vsidian-reading-frontmatter-text .vsidian-fm-fence {
+  opacity: 0.55;
 }
 
 #app .vsidian-view-reading .vsidian-reading-block a {

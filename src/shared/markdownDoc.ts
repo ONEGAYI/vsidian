@@ -122,8 +122,12 @@ export const markdownTreeParser: MarkdownParser = baseMarkdownParser.configure([
  *  阅读切块共用——结束行落在界限外时不识别，两视图一致降级为普通 Markdown） */
 export const FM_SCAN_LIMIT = 8192
 
+export function isFrontmatterFenceLine(line: string): boolean {
+  return /^(-{3}|\.{3})\s*$/.test(line)
+}
+
 /**
- * frontmatter 边界：文档首行恰为 `---`（容许行尾空格），且在第 2 行之后
+ * frontmatter 边界：文档首行恰为 `---`（容许行尾空格），且从第 2 行起
  * 存在 `---` 或 `...` 结束行时，返回 [0, 结束行行尾) 区间；否则 null
  * （未闭合不视为 frontmatter，按普通 Markdown 处理——两视图同判定）。
  * 扫描有界（FM_SCAN_LIMIT）：超长头块按未识别降级，两视图同源同判定。
@@ -133,13 +137,12 @@ export function frontmatterRange(text: string): SourceRange | null {
     text = text.slice(0, FM_SCAN_LIMIT)
   }
   const lines = text.split('\n')
-  const isFenceLine = (line: string): boolean => /^(-{3}|\.{3})\s*$/.test(line)
-  if (lines.length < 3 || !isFenceLine(lines[0]!)) {
+  if (lines.length < 2 || !isFrontmatterFenceLine(lines[0]!)) {
     return null
   }
   let end = -1
-  for (let i = 2; i < lines.length; i++) {
-    if (isFenceLine(lines[i]!)) {
+  for (let i = 1; i < lines.length; i++) {
+    if (isFrontmatterFenceLine(lines[i]!)) {
       end = i
       break
     }

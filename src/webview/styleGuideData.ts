@@ -900,8 +900,8 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "domain": "content",
     "category": "line-syntax",
     "kind": "selector",
-    "target": ".vsidian-frontmatter-line",
-    "purpose": "live frontmatter 行（头块按源码呈现、语法不解析）。",
+    "target": ".vsidian-frontmatter-line（降级围栏另有 .vsidian-fm-fence-line）",
+    "purpose": "Live 头区行类，成型时承载只读表格；降级时 YAML 正文以 .tok-* 着色，只有首尾围栏淡化，不作为 Markdown 解析。",
     "views": [
       "live"
     ],
@@ -916,7 +916,8 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     ],
     "verification": [
       "集成「Obsidian 原名别名桥」：.cm-hmd-frontmatter 命中",
-      "cssProbe.obsidianAliases[\"live-frontmatter-line\"]"
+      "cssProbe.obsidianAliases[\"live-frontmatter-line\"]",
+      "frontmatterTable 浏览器：YAML 计算色与围栏透明度"
     ],
     "introduced": "#8（2026-09-24）"
   },
@@ -1464,12 +1465,12 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "domain": "content",
     "category": "reading-structure",
     "kind": "selector",
-    "target": ".vsidian-reading-frontmatter（块类；内部 pre.vsidian-reading-frontmatter-text）",
-    "purpose": "阅读 frontmatter 头块（源码呈现，头块内语法不解析，两视图共用边界判定）。",
+    "target": ".vsidian-reading-frontmatter（块类；内部 pre.vsidian-reading-frontmatter-text；围栏 .vsidian-fm-fence）",
+    "purpose": "阅读头区按简单表格或转义 YAML 源码呈现；降级源码的 .tok-* 文本全彩，只有 .vsidian-fm-fence 淡化，引用悬停和嵌入的只读内容共用该结构。",
     "views": [
       "reading"
     ],
-    "dom": "块级容器内 pre 元素。",
+    "dom": "降级时为块级容器内的 pre，围栏与 YAML token 使用 span 包裹。",
     "example": ".markdown-preview-view .markdown-frontmatter {\n  color: var(--vscode-descriptionForeground);\n}",
     "obsidian": {
       "counterpart": ".markdown-preview-view .markdown-frontmatter",
@@ -1480,7 +1481,8 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     ],
     "verification": [
       "集成「Obsidian 原名别名桥」：.markdown-frontmatter 命中",
-      "cssProbe.obsidianAliases[\"reading-frontmatter\"]"
+      "cssProbe.obsidianAliases[\"reading-frontmatter\"]",
+      "frontmatterTable 浏览器：YAML 计算色、围栏透明度与源文本"
     ],
     "introduced": "#8（2026-09-24）"
   },
@@ -3265,7 +3267,7 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "frontmatter",
     "kind": "selector",
     "target": ".vsidian-fm-card-line（+ -edge-top / -edge-bottom 首尾围栏行修饰 / -folded 收起态首行修饰）",
-    "purpose": "frontmatter 只读表格卡片的行级类：合法简单头区（标量 + 字符串数组）成型时覆盖头区全部行（含首尾围栏行与杂项行），承载左右边线（行区透明，撞色边界感由边框与标题栏微亮条承担），首尾围栏行补横线并做圆角修饰，拼装为完整边框圆角卡片。折叠收起时键值/项/杂项行连同闭合行整块隐藏，首行改携 -folded 修饰兼任卡片底边（补底边框与四角圆角）。卡片行同时承载 vsidian-frontmatter-line（别名桥 direct 级承诺 .cm-hmd-frontmatter 在成型形态下保持命中，降透明副作用由卡片规则重置）。复杂类型/解析失败时整卡降级为 frontmatter-line 源码形态（见 limit-fm-complex-types）。",
+    "purpose": "frontmatter 只读表格卡片的行级类：合法简单头区（标量 + 字符串数组）成型时覆盖头区全部行（含首尾围栏行与杂项行），承载左右边线（行区透明，撞色边界感由边框与标题栏微亮条承担），首尾围栏行补横线并做圆角修饰，拼装为完整边框圆角卡片。折叠收起时键值/项/杂项行连同闭合行整块隐藏，首行改携 -folded 修饰兼任卡片底边（补底边框与四角圆角）。卡片行同时承载 vsidian-frontmatter-line（别名桥 direct 级承诺 .cm-hmd-frontmatter 在成型形态下保持命中，该行类本身不降低透明度）。复杂类型/解析失败时整卡降级为 frontmatter-line 源码形态（见 limit-fm-complex-types）。",
     "views": [
       "live"
     ],
@@ -3331,13 +3333,13 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "domain": "chrome",
     "category": "frontmatter",
     "kind": "selector",
-    "target": ".vsidian-fm-header（标题栏容器；内含 .vsidian-fm-header-icon 图标 / .vsidian-fm-header-title 标题 / button.vsidian-fm-edit「修改」按钮 / button.vsidian-fm-fold 折叠 chevron）",
-    "purpose": "卡片标题栏（首围栏行 replace widget）：微亮底色条（与透明行区形成撞色边界感）+ 列表图标 + Properties 标题（600 字重次级前景灰）+ 右上角圆角描边「修改」按钮（铅笔图标，hover/聚焦高亮）+ 最右折叠 chevron（与代码卡同交互：整条标题栏为折叠热区，排除按钮本身）。行内前后 cm-widgetBuffer 隐藏（inline replace 的光标停靠点各占一行文字高，成型态光标不进头区无消费者）使头部行高收敛到约 1.2 倍正文行高。修改按钮点击开关属性编辑 Popover；折叠收起时打开中的 Popover 自动关闭。阅读侧同容器内同类名同布局（只读，修改按钮不发射；折叠 chevron 与热区经挂载装饰在场）。",
+    "target": ".vsidian-fm-header（标题栏容器；内含 .vsidian-fm-header-icon 图标 / .vsidian-fm-header-title 标题 / button.vsidian-fm-delete 删除（.vsidian-fm-delete-armed 确认态） / button.vsidian-fm-edit「修改」按钮 / button.vsidian-fm-fold 折叠 chevron）",
+    "purpose": "首围栏行的标题栏：列表图标、属性标题与折叠 chevron。展开的 Live 标题栏在铅笔左侧另有删除按钮：首击显示错误色确认文字，2.5 秒自动还原；第二击移除整块。铅笔打开 YAML 源码浮层；标题栏非按钮区域为折叠热区。阅读侧同类名同布局，只保留折叠入口。",
     "views": [
       "live",
       "reading"
     ],
-    "states": "标题栏常驻两视图；修改按钮仅 live 且收起态不发射（编辑入口随表格让位，与代码卡收起态不发射复制钮同口径）；折叠 chevron 两态常驻（收起态转向 -90°）。",
+    "states": "标题栏两侧常驻；修改和删除只在 Live 展开态发射。删除确认态带 .vsidian-fm-delete-armed；折叠 chevron 收起时转向 -90°。",
     "dom": "live：首围栏行 replace widget 内容；阅读：.vsidian-fm-table 首子元素。",
     "example": "#app .vsidian-fm-header {\n  display: flex;\n}",
     "obsidian": {
@@ -3346,7 +3348,7 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     },
     "verification": [
       "集成「界面域样式契约」：chromeSelectors[\"live-fm-header-live\"] 探针命中",
-      "浏览器 frontmatterTable 套件（修改按钮开浮层、绘制层可见）"
+      "浏览器 frontmatterTable 套件（删除与确认态实绘、修改按钮打开浮层）"
     ],
     "introduced": "#140（2026-09-27 Popover 改版）"
   },
@@ -3355,12 +3357,12 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "domain": "chrome",
     "category": "frontmatter",
     "kind": "selector",
-    "target": ".vsidian-fm-popover（浮层容器；内含 .vsidian-fm-pop-rows 行区 / .vsidian-fm-pop-input 输入框（-key/-value/-item 修饰、-invalid 非法标记）/ .vsidian-fm-pop-remove 删除 / .vsidian-fm-pop-add-item 加项 / .vsidian-fm-pop-footer 底区 / .vsidian-fm-pop-add「添加属性」主按钮）",
-    "purpose": "属性编辑 Popover：贴「修改」按钮定位的小浮层（挂 body、fixed 定位由 JS 计算），白底圆角 10px + 明显投影；结构化编辑行（键值输入框 + 删除按钮、数组项输入行缩进、加项入口），底部右侧「添加属性」主按钮（主题主色实底）。输入框聚焦 focusBorder 描边、键名非法红边标记。",
+    "target": ".vsidian-fm-popover（内含 .vsidian-fm-pop-source / .vsidian-fm-pop-rows 源码区、.vsidian-fm-pop-input 编辑面及 .vsidian-fm-pop-invalid 校验态、.vsidian-fm-pop-resize 拖动手柄、.vsidian-fm-pop-error / .vsidian-fm-pop-conflict 提示、.vsidian-fm-pop-footer（.vsidian-fm-pop-cancel 取消、.vsidian-fm-pop-save / .vsidian-fm-pop-add 保存）、.vsidian-fm-pop-confirm-overlay / .vsidian-fm-pop-confirm 卡内确认）",
+    "purpose": "Live YAML 源码编辑卡片：贴修改按钮固定定位，保留 10px 圆角和投影。源码区自适应行数、下缘可拖动；操作条提供取消和保存，错误和外部变更就地提示。原 .vsidian-fm-pop-rows、.vsidian-fm-pop-input 和 .vsidian-fm-pop-add 分别别名到源码区、编辑器和保存按钮；编辑面保留 `.vsidian-fm-pop-input:focus-within` 与 `.vsidian-fm-pop-input.vsidian-fm-pop-invalid` 样式。",
     "views": [
       "live"
     ],
-    "states": "交互态浮层（打开时挂载、Esc/点击外部/降级自动关闭）——容器本体不进静态探针，开闭与写回由浏览器套件行为验证；样式入口（单类低特异性）公开供片段覆写。",
+    "states": "打开时挂载；未保存时 Esc、外点或再次点修改会显示卡内确认遮罩。校验失败和外部变更保留草稿；明确放弃、成功保存或头区移除时拆除。",
     "dom": "document.body 直挂（不在 #app 内，故规则无 #app 前缀）。",
     "example": ".vsidian-fm-popover {\n  border-radius: 10px;\n}",
     "obsidian": {
@@ -3369,9 +3371,33 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     },
     "verification": [
       "frontmatterPaintCssContract 单元（fixed/圆角/投影/主按钮钉规则）",
-      "浏览器 frontmatterTable 套件（真实键鼠开闭、输入即时写回、焦点管理）"
+      "浏览器 frontmatterTable 套件（真实键鼠、草稿保存、错误定位、拖动与旧片段命中）",
+      "集成 #140 与 #287：view.state.paint.fm 绘制层"
     ],
     "introduced": "#140（2026-09-27 Popover 改版）"
+  },
+  {
+    "id": "live-fm-popover-form",
+    "domain": "chrome",
+    "category": "frontmatter",
+    "kind": "selector",
+    "target": ".vsidian-fm-pop-entry / .vsidian-fm-pop-row / .vsidian-fm-pop-key / .vsidian-fm-pop-value / .vsidian-fm-pop-item / .vsidian-fm-pop-remove / .vsidian-fm-pop-add-item",
+    "purpose": "旧属性浮层的结构化表单：逐行编辑键、值和列表项，以及删除和加项。新版统一编辑 YAML 源码。",
+    "views": [
+      "live"
+    ],
+    "states": "仅对应旧版浮层的结构化编辑态，源码卡片不发射这些表单专属类。",
+    "dom": "旧版 .vsidian-fm-popover 的属性行、字段和行内操作。",
+    "example": ".vsidian-fm-pop-input.vsidian-fm-pop-invalid {\n  border-color: var(--vscode-errorForeground);\n}",
+    "obsidian": {
+      "counterpart": ".metadata-property-editor（Obsidian 属性编辑浮层方向）",
+      "support": "none"
+    },
+    "verification": [
+      "chromeContract 单元验证旧表单弃用声明、选择器分条和替代写法；frontmatterTable 浏览器验证替代选择器的实绘"
+    ],
+    "introduced": "#140（2026-09-27 Popover 改版）",
+    "deprecated": "v1.15.2 起弃用（YAML 源码编辑卡片替代结构化表单行）；替代写法：使用 .vsidian-fm-pop-source、.vsidian-fm-pop-input 与 .vsidian-fm-pop-save 定制浮层"
   },
   {
     "id": "live-fm-fold",
@@ -3384,7 +3410,7 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
       "live",
       "reading"
     ],
-    "states": "折叠/展开（chevron 转向）；收起态 live 不发射修改按钮、阅读行 display:none。",
+    "states": "折叠/展开（chevron 转向）；收起态 live 不发射修改和删除按钮、阅读行 display:none。",
     "dom": "标题栏按钮区最右（修改按钮右侧）。",
     "example": ".vsidian-fm-fold-collapsed svg { transform: rotate(-90deg); }",
     "obsidian": {
@@ -3427,7 +3453,7 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "chrome-limits",
     "kind": "limitation",
     "target": "复杂 YAML 类型（嵌套对象 / 对象数组 / 多行标量 |·> / 锚点别名 / 顶层序列 / 重复键 / 非法语法）",
-    "purpose": "不支持边界：一期表格只覆盖标量（字符串/数字/布尔/日期字符串）与字符串数组（block `- item` 行组 + flow `[a, b]` 单行；live 侧 block 项与 flow 值框在 Popover 内编辑，阅读侧拆项呈现）；复杂类型与解析失败整卡降级源码形态（live 为 .vsidian-frontmatter-line 行类、阅读为 .vsidian-reading-frontmatter-text 转义块），编辑不受限，转简单形态自动成型；降级瞬间打开中的 Popover 自动关闭。",
+    "purpose": "只读表格仅承载标量（字符串/数字/布尔/日期字符串）与字符串数组（block 与 flow）。合法复杂映射可在浮层保存，之后与非法语法一样以高亮源码呈现（Live .vsidian-frontmatter-line、阅读 .vsidian-reading-frontmatter-text）；转回简单类型自动再成型。保存时拦截非映射根节点、错误语法、独立围栏和超限头区。",
     "views": [
       "live",
       "reading"
@@ -5932,7 +5958,7 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
     }
   },
   "live-frontmatter-line": {
-    "purpose": "Line class for live frontmatter lines (the header block is shown as raw source; its syntax is not parsed).",
+    "purpose": "Stable Live frontmatter line class. It carries the read-only table when formed. In source view, .tok-* classes color the YAML and .vsidian-fm-fence-line dims only the fences. The header is not parsed as Markdown.",
     "dom": "A .cm-line line element inside the live container; boundaries are determined by markdownDoc.frontmatterRange (shared by both views).",
     "obsidian": {
       "counterpart": ".cm-hmd-frontmatter (the Obsidian frontmatter class)"
@@ -6136,8 +6162,8 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
     }
   },
   "reading-frontmatter": {
-    "purpose": "Reading frontmatter header block (shown as raw source; syntax inside the header is not parsed; boundary detection is shared by both views).",
-    "dom": "A pre element inside the block container.",
+    "purpose": "Reading frontmatter displays a simple table or escaped YAML source. In source view, .tok-* text retains full color and only .vsidian-fm-fence is dimmed. Read-only hover and embedded references share the same markup.",
+    "dom": "A pre in the degraded block with spans around fences and YAML tokens.",
     "obsidian": {
       "counterpart": ".markdown-preview-view .markdown-frontmatter"
     }
@@ -6727,7 +6753,7 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
     }
   },
   "live-fm-card-line": {
-    "purpose": "Line-level class of the read-only frontmatter table card: when a legal simple header block (scalars + string arrays) is well-formed, it covers every line of the header block (including the opening/closing fence lines and stray lines) and carries the left/right border lines (the row area stays transparent — the contrasting boundary feel comes from the card border and the slightly brighter header strip); the opening/closing fence lines add horizontal rules and corner rounding, assembling a full bordered rounded card. When collapsed, the key-value/item/stray lines together with the closing line are hidden as a whole, and the first line instead carries the -folded modifier to double as the card bottom edge (adding the bottom border and four-corner rounding). Card lines also carry vsidian-frontmatter-line (the alias bridge promises at the direct level that .cm-hmd-frontmatter keeps matching in the well-formed shape; its transparency-lowering side effect is reset by the card rules). Complex types / parse failures degrade the whole card back to the frontmatter-line raw-source shape (see limit-fm-complex-types).",
+    "purpose": "Line-level class of the read-only frontmatter table card: when a legal simple header block (scalars + string arrays) is well-formed, it covers every line of the header block (including the opening/closing fence lines and stray lines) and carries the left/right border lines (the row area stays transparent — the contrasting boundary feel comes from the card border and the slightly brighter header strip); the opening/closing fence lines add horizontal rules and corner rounding, assembling a full bordered rounded card. When collapsed, the key-value/item/stray lines together with the closing line are hidden as a whole, and the first line instead carries the -folded modifier to double as the card bottom edge (adding the bottom border and four-corner rounding). Card lines also carry vsidian-frontmatter-line (the alias bridge promises at the direct level that .cm-hmd-frontmatter keeps matching in the well-formed shape; the line class itself no longer dims its contents). Complex types / parse failures degrade the whole card back to the frontmatter-line raw-source shape (see limit-fm-complex-types).",
     "states": "Persistent card (independent of cursor position — the well-formed state never exposes the raw source, and a cursor entering the header area is guided to just after the closing line); cells are not click-to-edit — editing is funneled into the Popover opened by the header bar Edit button; folding is a view state (zero write-back, not persisted across sessions — a reopened document starts expanded, the same semantics as the code card fold).",
     "dom": "A .cm-line line element in the live view (header block lines).",
     "obsidian": {
@@ -6749,24 +6775,33 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
     }
   },
   "live-fm-header": {
-    "purpose": "The card header bar (a replace widget on the opening fence line): a slightly brighter background strip (creating the contrasting boundary feel against the transparent row area) + a list icon + a Properties title (600 weight, secondary-foreground gray) + a rounded outlined Edit button at the top right (pencil icon, highlighted on hover/focus) + a fold chevron at the far right (the same interaction as the code card: the whole header bar is the fold hotspot, excluding the buttons themselves). The cm-widgetBuffers before and after the inline replacement are hidden (the cursor parking spots of the inline replace each take one line of text height, and in the well-formed state the cursor never enters the header area so there are no consumers), pulling the header row height down to about 1.2x the body line height. The Edit button toggles the property-editing Popover; a Popover left open closes automatically when the card is collapsed. The reading side renders the same container, class names and layout (read-only, the Edit button is not emitted; the fold chevron and hotspot are attached by the mount-time decoration).",
-    "states": "The header bar is persistent in both views; the Edit button exists only in live and is not emitted while collapsed (the editing entry gives way with the table, the same convention as the code card not emitting the copy button when collapsed); the fold chevron is persistent in both states (rotated -90 when collapsed).",
+    "purpose": "The header replaces the opening fence with a list icon, Properties title, and fold chevron. In expanded Live view, Delete sits left of the pencil: the first click shows a danger-colored confirmation for 2.5 seconds and the second removes the block. The pencil opens the YAML source editor; the rest of the header toggles folding. Reading uses the same layout and exposes folding only.",
+    "states": "The header exists in both views. Edit and Delete are emitted only in expanded Live view. Armed Delete carries .vsidian-fm-delete-armed, and the chevron rotates -90 degrees when collapsed.",
     "dom": "Live: the content of the replace widget on the opening fence line; reading: the first child of .vsidian-fm-table.",
     "obsidian": {
       "counterpart": ".metadata-container heading (direction)"
     }
   },
   "live-fm-popover": {
-    "purpose": "The property-editing Popover: a small floating layer positioned next to the Edit button (attached to body, fixed positioning computed by JS) with a white background, 10px rounded corners and a distinct shadow; structured editing rows (key/value inputs + a remove button, indented array item input rows, an add-item entry) and a primary Add property button at the bottom right (solid fill in the theme accent color). Focused inputs get a focusBorder outline; invalid key names get a red border marker.",
-    "states": "An interaction-state floating layer (mounted while open, auto-closed by Esc / outside click / degradation) — the container itself is not part of the static probes; open/close and write-back are verified behaviorally by the browser suite; the style entry point (a single low-specificity class) is public for snippet overrides.",
+    "purpose": "The Live YAML source editor is fixed beside the Edit button and retains the 10px corners and shadow. The source area grows to fit the lines and has a bottom drag handle. Cancel/Save, validation errors, and external changes stay in the card. The old .vsidian-fm-pop-rows, .vsidian-fm-pop-input and .vsidian-fm-pop-add classes alias the source area, editor, and Save button; the editor keeps its .vsidian-fm-pop-input:focus-within and .vsidian-fm-pop-input.vsidian-fm-pop-invalid styles.",
+    "states": "Mounted while open. With unsaved changes, Esc, an outside click, or a second click on Edit opens the confirmation inside the card. Validation errors and external changes keep the draft; explicit discard, a successful save, or removal of frontmatter closes the card.",
     "dom": "Attached directly to document.body (outside #app, so the rules carry no #app prefix).",
     "obsidian": {
       "counterpart": ".metadata-property-editor (the Obsidian property editor overlay direction)"
     }
   },
+  "live-fm-popover-form": {
+    "purpose": "The former structured property form edited keys, values, and list items row by row, with inline delete and add-item controls. The current editor uses YAML source instead.",
+    "states": "Applies only to the old structured form; the YAML source editor does not emit these form-specific classes.",
+    "dom": "Property rows, fields, and inline actions inside the old .vsidian-fm-popover.",
+    "obsidian": {
+      "counterpart": ".metadata-property-editor (the Obsidian property editor overlay direction)"
+    },
+    "deprecated": "Deprecated as of v1.15.2 (the YAML source editor replaces the structured form rows). Use .vsidian-fm-pop-source, .vsidian-fm-pop-input, and .vsidian-fm-pop-save to style the popup instead."
+  },
   "live-fm-fold": {
     "purpose": "The fold chevron (the same interaction as the code card fold: a top-right fold button + the whole header bar as the hotspot): clicking collapses/expands the key-value row area — on the live side the block is hidden as a whole (the header line doubles as the card bottom edge), on the reading side the table row area is hidden as a whole (the table shell keeps its border and rounding). Folding is a view state: it never writes the source file and is not persisted across sessions (a reopened document starts expanded); live and reading each hold their own fold state, not shared (the same convention as the code card).",
-    "states": "Collapsed/expanded (chevron rotated); while collapsed live does not emit the Edit button and reading rows are display:none.",
+    "states": "Collapsed/expanded (chevron rotated); while collapsed live does not emit Edit or Delete and reading rows are display:none.",
     "dom": "The rightmost slot of the header button area (to the right of the Edit button).",
     "obsidian": {
       "counterpart": "The .metadata-container header collapse direction (the Obsidian properties panel is collapsible)"
@@ -6781,7 +6816,7 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
     }
   },
   "limit-fm-complex-types": {
-    "purpose": "A boundary of what is supported: the first-version table covers only scalars (strings/numbers/booleans/date strings) and string arrays (block `- item` line groups + single-line flow `[a, b]`; on the live side block items and the flow value box are edited in the Popover, and the reading side renders items split out); complex types and parse failures degrade the whole card to the raw-source shape (the .vsidian-frontmatter-line line class in live, the .vsidian-reading-frontmatter-text escaped block in reading) with editing unrestricted, and the card becomes well-formed again automatically once the header returns to a simple shape; an open Popover closes automatically at the moment of degradation.",
+    "purpose": "The read-only table supports scalars (strings, numbers, booleans, dates as strings) and string arrays (block or flow). A valid complex mapping can be saved in the YAML editor and is then shown as highlighted source, like invalid YAML (Live .vsidian-frontmatter-line; Reading .vsidian-reading-frontmatter-text). Returning to a simple form restores the table. Saving rejects non-map roots, invalid syntax, standalone fences, and oversized headers.",
     "dom": "The degraded lines/block (within the frontmatter boundaries).",
     "obsidian": {
       "counterpart": "The Obsidian properties panel shows complex types as source / restricted editing"

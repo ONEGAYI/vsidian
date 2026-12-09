@@ -39,7 +39,8 @@ describe('行号列布局与 main.css 的一致（#34 流内列改造后）', ()
     expect(ln[0], '行号列应以间距变量与正文相隔（margin-right）').toMatch(
       /margin-right:\s*var\(--vsidian-ln-gap\)/,
     )
-    const rule = extractOne('行号列规则', /\.cm-gutters\s*\{[^}]*\}/g)
+    // YAML 浮层用独立行号栏；这里仅钉住正文 #app 的流内布局。
+    const rule = extractOne('正文行号列规则', /#app \.cm-editor \.cm-scroller \.cm-gutters\s*\{[^}]*\}/g)
     expect(rule[0], '间距不得留在 gutters 容器（行号关态正文回 padding 基线）').not.toMatch(/margin-right/)
     // 旧叠加布局（负边距入留白带 + 固定栏宽 + overflow 裁剪）不得回流
     expect(rule[0], '行号列不得回退为留白带内叠加（负边距）').not.toMatch(/margin-left:\s*calc/)

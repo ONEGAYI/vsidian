@@ -38,15 +38,21 @@ it('DOM 组合测试钩子只接受明确阶段和字符串候选', () => {
 })
 
 describe('isWebviewToHost', () => {
-  it('fm.test.click 动作白名单校验（2026-10 折叠链路）：类型联合与运行时校验器同步', () => {
-    // 教训钉子：折叠动作进了类型联合但漏了校验器白名单时，宿主侧静默拒绝、
-    // 集成用例超时难定位——此处钉住两侧同步（fm.test.click 是宿主→面板
-    // 消息，校验器在 isHostToWebview）
-    expect(isHostToWebview({ kind: 'fm.test.click', action: 'fold-button' })).toBe(true)
-    expect(isHostToWebview({ kind: 'fm.test.click', action: 'fold-hotspot' })).toBe(true)
-    expect(isHostToWebview({ kind: 'fm.test.click', action: 'edit-button' })).toBe(true)
-    expect(isHostToWebview({ kind: 'fm.test.click', action: 'fold' })).toBe(false)
-    expect(isHostToWebview({ kind: 'fm.test.click', action: 'fold-button', index: -1 })).toBe(false)
+  it('fm.test.click 白名单接受源码编辑与折叠动作，仅 set-source 可携带文本', () => {
+    const kind = 'fm.test.click'
+    for (const action of [
+      'edit-button', 'popover-close', 'fold-button', 'fold-hotspot', 'delete-button',
+      'popover-save', 'popover-cancel', 'popover-reload', 'popover-confirm-save',
+      'popover-confirm-discard', 'popover-confirm-cancel', 'popover-set-source',
+    ]) {
+      expect(isHostToWebview({ kind, action, index: 0 }), action).toBe(true)
+    }
+    expect(isHostToWebview({ kind, action: 'popover-set-source', text: '' })).toBe(true)
+    expect(isHostToWebview({ kind, action: 'popover-set-source', text: 123 })).toBe(false)
+    expect(isHostToWebview({ kind, action: 'popover-save', text: 'not a draft' })).toBe(false)
+    expect(isHostToWebview({ kind, action: 'popover-add-entry' })).toBe(false)
+    expect(isHostToWebview({ kind, action: 'fold' })).toBe(false)
+    expect(isHostToWebview({ kind, action: 'fold-button', index: -1 })).toBe(false)
   })
 
   it('view.state.paint.fm 探针字段校验（2026-10 折叠链路）：五计数非负整数，缺一即拒', () => {

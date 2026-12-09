@@ -34,9 +34,13 @@ describe('frontmatterRange：frontmatter 边界判定（两视图共用语义）
     expect(text.slice(r!.start, r!.end)).toBe('---  \nkey: v\n...  ')
   })
 
+  it('识别正文为空的两行头区，且只匹配第一个闭合围栏', () => {
+    expect(frontmatterRange('---\n---\n正文\n---')).toEqual({ start: 0, end: 7 })
+    expect(frontmatterRange('---  \n...  ')).toEqual({ start: 0, end: 11 })
+  })
+
   it.each([
     ['未闭合（无结束行）', '---\nkey: v\n正文继续'],
-    ['空 frontmatter（开行下一行即闭行）', '---\n---\n正文'],
     ['首行不是 ---（正文中的 --- 不是 frontmatter）', '正文\n---\nkey: v\n---\n'],
     ['空文档', ''],
     ['只有一个 --- 行', '---'],

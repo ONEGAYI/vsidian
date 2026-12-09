@@ -443,7 +443,7 @@ import {
 // 的 Mod-Enter 接管 keymap 同在 lineCommands）
 import { insertLineAt, moveLineAt, scrollByLine, type LineDirection, type LineInsertSide } from './lineCommands'
 import { decorateReadingFrontmatterCard, FM_CARD_CLASS_NAMES } from './frontmatterDecorations'
-import { FM_POPOVER_CLASS_NAMES, closeFmPopover, isFmPopoverOpen } from './frontmatterPopover'
+import { FM_POPOVER_CLASS_NAMES, closeFmPopover, isFmPopoverOpen, requestFmPopoverClose } from './frontmatterPopover'
 import { selectTableRegion, tableRegionField } from './tableRegionSelection'
 // #292 骨架屏：撤除计划纯逻辑与装配常量（HTML 打点/收编/hold 全局同源）
 import {
@@ -1750,6 +1750,8 @@ export class WebviewSyncController {
     // document 捕获先于 VS Code webview 预加载脚本的 window 冒泡转发。
     this.docKeydown = (e: KeyboardEvent) => {
       if (this.richPasteDialog?.isOpen()) return
+      // YAML 草稿的输入和快捷键只归浮层，不走主文档或嵌入的快捷键路由。
+      if (e.target instanceof Element && e.target.closest('.' + FM_POPOVER_CLASS_NAMES.popover)) return
       if (this.workspaceFilesView?.handleLocalKey(e)) {
         // 侧栏分隔条、手势与文件菜单的键由侧栏接管。
         this.keybindingRouter.cancel()
@@ -3761,59 +3763,37 @@ export class WebviewSyncController {
         break
       }
       case 'fm.test.click': {
-        // 测试钩子（#140 Popover 改版）：驱动修改按钮与 Popover 控件（与
-        // 用户点击同一处理器；编辑计划走标准 CM6 事务出站）。按钮按类名
-        // + DOM 文档序定位；popover-close 与 Esc 走同一关闭函数
-        const at = <T extends HTMLElement>(els: T[], index: number): T | undefined =>
-          els[Math.max(0, index)]
-        const all = <T extends HTMLElement>(sel: string): T[] =>
-          [...document.querySelectorAll<T>(sel)]
-        if (message.action === 'edit-button') {
-          all<HTMLButtonElement>(`.${FM_CARD_CLASS_NAMES.edit}`)[0]?.click()
-          break
-        }
-        if (message.action === 'fold-button' || message.action === 'fold-hotspot') {
-          // 折叠链路驱动（与用户点击同一处理器）：fold-button 点 chevron；
-          // fold-hotspot 点标题文字（热区非按钮区域，验证整条热区入口）
+        // 按钮走真实处理器；set-source 仅向迷你 CM6 派发草稿事务。
+        if (message.action === 'edit-button' || message.action === 'delete-button') {
+          const cls = message.action === 'edit-button' ? FM_CARD_CLASS_NAMES.edit : FM_CARD_CLASS_NAMES.delete
+          const buttons = document.querySelectorAll<HTMLButtonElement>('.' + cls)
+          buttons[message.index ?? 0]?.click()
+        } else if (message.action === 'fold-button' || message.action === 'fold-hotspot') {
           const scope = this.viewMode === 'reading' ? this.readingContainer : this.view?.contentDOM
-          const target = message.action === 'fold-button'
-            ? scope?.querySelector<HTMLButtonElement>(`.${FM_CARD_CLASS_NAMES.fold}`)
-            : scope?.querySelector<HTMLElement>(
-              `.${FM_CARD_CLASS_NAMES.header} .${FM_CARD_CLASS_NAMES.headerTitle}`,
-            )
-          target?.click()
-          break
+          const selector = message.action === 'fold-button'
+            ? '.' + FM_CARD_CLASS_NAMES.fold
+            : '.' + FM_CARD_CLASS_NAMES.header + ' .' + FM_CARD_CLASS_NAMES.headerTitle
+          scope?.querySelectorAll<HTMLElement>(selector)[message.index ?? 0]?.click()
+        } else if (message.action === 'popover-close') {
+          requestFmPopoverClose()
+        } else {
+          const popup = document.querySelector('.' + FM_POPOVER_CLASS_NAMES.popover)
+          if (message.action === 'popover-set-source') {
+            const editor = popup?.querySelector<HTMLElement>('.' + FM_POPOVER_CLASS_NAMES.source + ' .cm-editor')
+            const draft = editor && EditorView.findFromDOM(editor)
+            if (draft) draft.dispatch({ changes: { from: 0, to: draft.state.doc.length, insert: message.text ?? '' } })
+          } else {
+            const classes = {
+              'popover-save': FM_POPOVER_CLASS_NAMES.save,
+              'popover-cancel': FM_POPOVER_CLASS_NAMES.cancel,
+              'popover-reload': FM_POPOVER_CLASS_NAMES.reload,
+              'popover-confirm-save': FM_POPOVER_CLASS_NAMES.confirmSave,
+              'popover-confirm-discard': FM_POPOVER_CLASS_NAMES.confirmDiscard,
+              'popover-confirm-cancel': FM_POPOVER_CLASS_NAMES.confirmCancel,
+            }
+            popup?.querySelector<HTMLButtonElement>('.' + classes[message.action])?.click()
+          }
         }
-        if (message.action === 'popover-close') {
-          closeFmPopover()
-          break
-        }
-        if (message.action === 'popover-add-entry') {
-          all<HTMLButtonElement>(`.${FM_POPOVER_CLASS_NAMES.add}`)[0]?.click()
-          break
-        }
-        if (message.action === 'popover-add-item') {
-          at(all<HTMLButtonElement>(`.${FM_POPOVER_CLASS_NAMES.addItem}`), message.index ?? 0)?.click()
-          break
-        }
-        // 删除按钮两段式二次确认（产品行为）：钩子驱动完整流程——首击
-        // 武装确认态、再击执行；用例断言「删除后状态」不因确认步骤改变
-        const clickRemoveConfirmed = (btn: HTMLButtonElement | null | undefined): void => {
-          if (!btn) return
-          btn.click()
-          btn.click()
-        }
-        if (message.action === 'popover-remove-entry') {
-          const entries = all<HTMLElement>(`.${FM_POPOVER_CLASS_NAMES.entry}`)
-          const entry = at(entries, message.index ?? 0)
-          clickRemoveConfirmed(entry?.querySelector<HTMLButtonElement>(
-            `:scope > .${FM_POPOVER_CLASS_NAMES.row} > .${FM_POPOVER_CLASS_NAMES.remove}`))
-          break
-        }
-        const itemRemoves = all<HTMLElement>(`.${FM_POPOVER_CLASS_NAMES.itemRow}`)
-          .map((row) => row.querySelector<HTMLButtonElement>(`.${FM_POPOVER_CLASS_NAMES.remove}`))
-          .filter((btn): btn is HTMLButtonElement => btn !== null)
-        clickRemoveConfirmed(at(itemRemoves, message.index ?? 0))
         break
       }
       case 'view.test.click': {
@@ -12535,23 +12515,33 @@ export class WebviewSyncController {
         }),
       })
     }
-    // frontmatter 卡片绘制探针（折叠链路断言）：当前激活视图取卡片行数与
-    // 折叠/编辑控件在场数（收起态 rowCount 归零、editCount 归零、collapsed
-    // chevron 在场——与代码卡 foldedCount 同口径）。rowCount 取**绘制层
-    // 口径**（过滤 display:none）：live 收起行从 DOM 消失、阅读收起行由
-    // CSS 隐藏，两视图都以「用户可见行数」计数
+    // 折叠继续回报可见行数；新控件和 YAML 需要实际命中与计算样式。
     const fmScope = this.viewMode === 'reading' ? this.readingContainer : view.contentDOM
-    const fmHeaderEl = fmScope?.querySelector<HTMLElement>(`.${FM_CARD_CLASS_NAMES.header}`) ?? null
-    const fm = fmHeaderEl
+    const fmHeaderEl = fmScope?.querySelector<HTMLElement>('.' + FM_CARD_CLASS_NAMES.header)
+    const fmFences = fmScope?.querySelectorAll<HTMLElement>(
+      '.vsidian-fm-fence-line, .vsidian-reading-frontmatter-text .vsidian-fm-fence')
+    const fmPopover = document.querySelector<HTMLElement>('.' + FM_POPOVER_CLASS_NAMES.popover)
+    const fm = fmHeaderEl || fmFences?.length || fmPopover
       ? {
-        rowCount: fmScope
-          ? [...fmScope.querySelectorAll<HTMLElement>(`.${FM_CARD_CLASS_NAMES.row}`)]
-            .filter((el) => getComputedStyle(el).display !== 'none').length
-          : 0,
-        foldedCount: fmScope?.querySelectorAll(`.${FM_CARD_CLASS_NAMES.foldCollapsed}`).length ?? 0,
-        editCount: fmScope?.querySelectorAll(`.${FM_CARD_CLASS_NAMES.edit}`).length ?? 0,
-        cardFoldedCount: fmScope?.querySelectorAll(`.${FM_CARD_CLASS_NAMES.cardFolded}`).length ?? 0,
-        tableFoldedCount: fmScope?.querySelectorAll(`.${FM_CARD_CLASS_NAMES.tableFolded}`).length ?? 0,
+        rowCount: [...(fmScope?.querySelectorAll<HTMLElement>('.' + FM_CARD_CLASS_NAMES.row) ?? [])]
+          .filter((el) => getComputedStyle(el).display !== 'none').length,
+        foldedCount: fmScope?.querySelectorAll('.' + FM_CARD_CLASS_NAMES.foldCollapsed).length ?? 0,
+        editCount: fmScope?.querySelectorAll('.' + FM_CARD_CLASS_NAMES.edit).length ?? 0,
+        cardFoldedCount: fmScope?.querySelectorAll('.' + FM_CARD_CLASS_NAMES.cardFolded).length ?? 0,
+        tableFoldedCount: fmScope?.querySelectorAll('.' + FM_CARD_CLASS_NAMES.tableFolded).length ?? 0,
+        deleteVisible: hitPaintedElement(fmHeaderEl?.querySelector('.' + FM_CARD_CLASS_NAMES.delete)),
+        deleteArmed: hitPaintedElement(fmHeaderEl?.querySelector('.' + FM_CARD_CLASS_NAMES.deleteArmed)),
+        yamlHighlight: [...(fmScope?.querySelectorAll<HTMLElement>(
+          '.vsidian-frontmatter-line [class*="tok-"], .vsidian-reading-frontmatter-text [class*="tok-"]') ?? [])]
+          .some((el) => {
+            const line = el.closest('.vsidian-frontmatter-line, .vsidian-reading-frontmatter-text')
+            return line && getComputedStyle(line).opacity === '1' && hitPaintedElement(el) &&
+              getComputedStyle(el).color !== getComputedStyle(line).color
+          }),
+        fencesDimmed: !!fmFences?.length && [...fmFences].some((el) =>
+          hitPaintedElement(el) && getComputedStyle(el).opacity === '0.55'),
+        popoverVisible: hitPaintedElement(fmPopover?.querySelector('.' + FM_POPOVER_CLASS_NAMES.save)),
+        popoverErrorVisible: hitPaintedElement(fmPopover?.querySelector('.' + FM_POPOVER_CLASS_NAMES.error)),
       }
       : undefined
     const code = cardHeader || tokenCount > 0

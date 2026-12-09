@@ -176,12 +176,16 @@ describe('buildLivePreviewDecorations：全量构建（树驱动语义）', () =
     }
   })
 
-  it('frontmatter 降级：非法头区保持源码行类（成型与降级实时切换的降级侧）', () => {
-    // 嵌套形态：行级形态学不支持 → 降级 frontmatter-line（现状源码呈现）
-    const degraded = build('---\ntitle: 元\nouter:\n  inner: 1\n---\n正文')
-    const c = byClass(degraded)
-    expect((c.get(LIVE_CLASS_NAMES.frontmatterLine) ?? []).length).toBe(5)
-    expect((c.get('vsidian-fm-card-line') ?? []).length).toBe(0)
+  it('frontmatter 降级：两条围栏和 YAML 正文分别装饰，不给 Markdown 正文着色', () => {
+    const doc = '---  \ntitle: 元 # comment\nouter:\n  inner: 12\n...  \n12'
+    const degraded = build(doc)
+    const cls = byClass(degraded)
+    expect(cls.get(LIVE_CLASS_NAMES.frontmatterLine)).toHaveLength(5)
+    expect(cls.get('cm-hmd-frontmatter')).toHaveLength(5)
+    expect(cls.get('vsidian-fm-card-line')).toBeUndefined()
+    expect(coveredTexts(degraded, 'vsidian-fm-fence-line', doc)).toEqual(['---  ', '...  '])
+    expect(coveredTexts(degraded, 'tok-number', doc)).toEqual(['12'])
+    expect(coveredTexts(degraded, 'tok-comment', doc)).toEqual(['# comment'])
   })
 
   it('frontmatter 降级：首行上方发射轻提示 block widget（#424：zero-width 挂文档起点，成型与无头区不发射）', () => {

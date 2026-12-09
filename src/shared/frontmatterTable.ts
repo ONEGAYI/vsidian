@@ -8,7 +8,7 @@
 //   flow、非法缩进等）与值类型判定（标量 / 字符串数组之外的复杂类型整卡
 //   降级）。边界（首尾围栏、8192 有界扫描）由 markdownDoc.frontmatterRange
 //   单一事实源先行判定，本模块只消费其区间。
-// - 编辑计划：增删改键值对 / 数组项的最小重写——只替换被编辑区间，
+// - 编辑计划：校验 YAML 草稿、单笔替换围栏间正文或删除头区；键值对 / 数组项的最小重写，
 //   未触及行字节不变（顺序、引号、缩进、行内注释原样保留）；增删行按
 //   整行（含换行）操作。计划是纯数据，由 webview 层组装 CM6 事务走既有
 //   出站管线（edit.request → WorkspaceEdit），不新增旁路。
@@ -25,6 +25,7 @@
 // 不终止」即此意）。降级后编辑不受限，转简单形态自动成型。
 
 import { isMap, isScalar, isSeq, parseDocument } from 'yaml'
+import { FM_SCAN_LIMIT, isFrontmatterFenceLine, type SourceRange } from './markdownDoc'
 
 /** 源文本区间（end 不含）——与 SourceRange/SerChange 坐标同构 */
 export interface FmRange {
@@ -114,6 +115,78 @@ export interface FmTableModel {
 export interface FmEditPlan {
   changes: ReadonlyArray<{ from: number; to?: number; insert: string }>
   selection?: { anchor: number; head?: number }
+}
+
+/** 头区已由 frontmatterRange 定界。围栏与正文不含分隔 LF；写回槽含闭合围栏前的正文分隔 LF（若有）。 */
+export function frontmatterFencedSpans(text: string, fm: SourceRange): {
+  open: FmRange; body: FmRange; bodySlot: FmRange; close: FmRange
+} {
+  const openTo = text.indexOf('\n', fm.start)
+  const bodyFrom = openTo + 1
+  const closeFrom = text.lastIndexOf('\n', fm.end - 1) + 1
+  return {
+    open: { from: fm.start, to: openTo },
+    body: { from: bodyFrom, to: Math.max(bodyFrom, closeFrom - 1) },
+    bodySlot: { from: bodyFrom, to: closeFrom },
+    close: { from: closeFrom, to: fm.end },
+  }
+}
+
+export type FmYamlDiagnostic = { line: number; column: number } & (
+  | { code: 'fence' | 'root' }
+  | { code: 'tooLong'; limit: number }
+  | { code: 'syntax'; reason: string }
+)
+
+function yamlPosition(body: string, offset: number): { line: number; column: number } {
+  const before = body.slice(0, offset)
+  return { line: before.split('\n').length, column: before.length - before.lastIndexOf('\n') }
+}
+
+function yamlWithSeparator(body: string): string {
+  return body === '' ? '' : body + '\n'
+}
+
+/** 草稿校验比表格成型更宽：允许合法复杂映射，写回后由表格解析决定是否降级。 */
+export function validateFrontmatterYamlSource(
+  body: string,
+  maxScanBytes = FM_SCAN_LIMIT,
+  fences: { open: string; close: string } = { open: '---', close: '---' },
+): FmYamlDiagnostic | null {
+  // 把原样保留的围栏与 LF 一并计入；UTF-8 界限内必不会越过 UTF-16 扫描上限。
+  const encoder = new TextEncoder()
+  const budget = maxScanBytes - encoder.encode(fences.open + '\n' + (body ? '\n' : '') + fences.close).length
+  const { read } = encoder.encodeInto(body, new Uint8Array(Math.max(0, budget)))
+  if (budget < 0 || read < body.length) {
+    return { code: 'tooLong', limit: maxScanBytes, ...yamlPosition(body, read) }
+  }
+
+  const lines = body.split('\n')
+  const fenceLine = lines.findIndex(isFrontmatterFenceLine)
+  if (fenceLine !== -1) {
+    return { code: 'fence', line: fenceLine + 1, column: 1 }
+  }
+
+  const doc = parseDocument(body, { merge: false, prettyErrors: false })
+  const error = doc.errors[0]
+  if (error) {
+    return { code: 'syntax', reason: error.message, ...yamlPosition(body, error.pos[0]) }
+  }
+  if (doc.contents !== null && !isMap(doc.contents)) {
+    return { code: 'root', ...yamlPosition(body, doc.contents.range?.[0] ?? 0) }
+  }
+  return null
+}
+
+/** 一笔替换头区正文，保存原围栏；空正文时两道围栏仅隔一个 LF。 */
+export function planReplaceFrontmatterBody(text: string, fm: SourceRange, body: string): FmEditPlan {
+  const { bodySlot } = frontmatterFencedSpans(text, fm)
+  return { changes: [{ ...bodySlot, insert: yamlWithSeparator(body) }] }
+}
+
+/** 一笔删除整个头区与其后的一个 LF，后续正文及原有空行不改写。 */
+export function planDeleteFrontmatter(text: string, fm: SourceRange): FmEditPlan {
+  return { changes: [{ from: fm.start, to: fm.end + (text[fm.end] === '\n' ? 1 : 0), insert: '' }] }
 }
 
 // ---- 行级形态学 ----

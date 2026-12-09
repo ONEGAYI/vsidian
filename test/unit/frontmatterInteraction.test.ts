@@ -5,26 +5,15 @@ import { zhCn } from '../../src/shared/locales/zh-cn'
 // #94 起文案经 t() 取词：装配生产中文包，断言与字典同源
 installLocale('zh-cn', zhCn)
 
-// frontmatter 表格卡片交互契约（工单 #140 Popover 改版，2026-09-27 验收
-// 反馈：格内直接编辑退役，改为「只读表格 + 标题栏修改按钮 + Popover」）。
-//
-// 核心断言（用户可观察行为，非实现复述）：
-// - 成型：合法头区渲染只读表格（标题栏 + 修改按钮 + 两列网格行）；格内
-//   无 ×/＋ 按钮、闭合行无「添加属性」整行按钮
-// - 光标引导：成型态不暴露源码——光标/选区进入头区被弹到闭合行后；
-//   Popover 写回、外部同步、撤销不受影响；降级形态可编辑
-// - Popover 编辑：键/值/项输入即时写回（一笔键入 = 一笔事务）；删行/
-//   删项/加项/添加属性各为一笔事务；Esc 与外点关闭、焦点返还
-// - 出站链路：控制器级验证输入与按钮操作走 edit.request → 宿主权威
-//   回读一致；外部同步改头区时浮层内容跟随刷新
-import { describe, it, expect } from 'vitest'
+// #140：只读 YAML 表格、隔离草稿、单事务写回与折叠/焦点契约。
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { EditorSelection, EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
 import { DocumentSession, type HostDocumentPort, type SessionNotice } from '../../src/host/documentSession'
 import { livePreviewDecorations, tableCompositionPreview, tableCompositionSettled } from '../../src/webview/liveDecorations'
 import { frontmatterEditing } from '../../src/webview/frontmatterEditing'
-import { FM_POPOVER_CLASS_NAMES } from '../../src/webview/frontmatterPopover'
+import { closeFmPopover, FM_POPOVER_CLASS_NAMES } from '../../src/webview/frontmatterPopover'
 import type { HostToWebview, SerChange, WebviewToHost } from '../../src/shared/protocol'
 
 if (typeof Range !== 'undefined' && Range.prototype.getClientRects === undefined) {
@@ -139,7 +128,7 @@ async function setupLinked(text: string): Promise<LinkedPanel> {
   sessionId = session.attachPanel({
     send: (m: HostToWebview) => controller.handleHostMessage(m),
   })
-  controller.mount(document.createElement('div'), [])
+  controller.mount(document.body.appendChild(document.createElement('div')), [])
   await settle()
   return { controller, session, doc }
 }
@@ -166,39 +155,37 @@ function clickEditButton(view: EditorView): void {
   btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
 }
 
-function popInput(role: string, index = 0): HTMLInputElement {
-  const inputs = document.querySelectorAll<HTMLInputElement>(
-    `.${FM_POPOVER_CLASS_NAMES.popover} .${FM_POPOVER_CLASS_NAMES.input}.${role}`)
-  const input = inputs[index]
-  if (!input) throw new Error(`Popover ${role} 输入框不在场`)
-  return input
+function draft(): EditorView {
+  const editor = popoverEl()?.querySelector<HTMLElement>('.vsidian-fm-pop-source .cm-editor')
+  const view = editor && EditorView.findFromDOM(editor)
+  if (!view) throw new Error('源码编辑器不在场')
+  return view
 }
 
-function typeInto(input: HTMLInputElement, text: string): void {
-  input.value = text
-  input.dispatchEvent(new Event('input', { bubbles: true }))
+function setDraft(text: string): void {
+  const view = draft()
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } })
 }
 
-function clickPopoverButton(cls: string, index = 0): void {
-  const btns = document.querySelectorAll<HTMLButtonElement>(
-    `.${FM_POPOVER_CLASS_NAMES.popover} .${cls}`)
-  const btn = btns[index]
-  if (!btn) throw new Error(`Popover 按钮 ${cls} 不在场`)
-  btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+function clickPopoverButton(action: string): void {
+  const button = popoverEl()?.querySelector<HTMLButtonElement>('.vsidian-fm-pop-' + action)
+  if (!button) throw new Error('Popover 按钮不在场：' + action)
+  button.click()
 }
 
-/** 删除按钮两段式二次确认：首击进确认态（断言武装类在场），再击执行 */
-function confirmRemoveButton(index = 0): void {
-  const btns = document.querySelectorAll<HTMLButtonElement>(
-    `.${FM_POPOVER_CLASS_NAMES.popover} .${FM_POPOVER_CLASS_NAMES.remove}`)
-  const btn = btns[index]
-  if (!btn) throw new Error('Popover 删除按钮不在场')
-  btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-  if (!btn.classList.contains(FM_POPOVER_CLASS_NAMES.removeArmed)) {
-    throw new Error('首击删除按钮应进入确认态（armed 类）')
-  }
-  btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+function confirmIsOpen(): boolean {
+  return popoverEl()?.querySelector('.vsidian-fm-pop-confirm-overlay:not([hidden])') != null
 }
+
+function pressKey(key: string, mods: KeyboardEventInit = {}, target: Element = draft().contentDOM): void {
+  target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods }))
+}
+
+function outside(): void {
+  document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }))
+}
+
+afterEach(() => closeFmPopover())
 
 describe('成型与降级切换（只读表格）', () => {
   it('合法头区渲染标题栏与两列网格：修改按钮在场，行内无结构按钮', () => {
@@ -311,96 +298,247 @@ describe('光标引导（成型态不暴露源码）', () => {
   })
 })
 
-describe('Popover 编辑（结构操作与即时写回）', () => {
-  it('点修改按钮开浮层：焦点入首个键输入框；再点同按钮关闭并返还焦点', () => {
-    const view = makeFmView(FM_DOC, FM_DOC.length)
-    const btn = view.contentDOM.querySelector<HTMLButtonElement>('.vsidian-fm-edit')!
-    btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    expect(popoverEl()).not.toBeNull()
-    expect(document.activeElement).toBe(popInput(FM_POPOVER_CLASS_NAMES.key))
-    // 再点同按钮 = 关闭，焦点返还修改按钮
-    btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+describe('YAML 源码浮层', () => {
+  it('只打开围栏之间的正文，并在外点、Esc、再点编辑钮时关闭干净草稿和返焦', () => {
+    const view = makeFmView(FM_DOC)
+    const anchor = view.contentDOM.querySelector<HTMLButtonElement>('.vsidian-fm-edit')!
+    anchor.focus()
+    for (const dismiss of [() => pressKey('Escape'), () => outside(), () => anchor.click()]) {
+      clickEditButton(view)
+      expect(draft().state.doc.toString()).toBe('title: hello\ncount: 3')
+      expect(document.activeElement).toBe(draft().contentDOM)
+      expect(popoverEl()!.parentElement).toBe(document.body)
+      expect(popoverEl()!.querySelector('input')).toBeNull()
+      expect(popoverEl()!.querySelector('.cm-lineNumbers')).not.toBeNull()
+      dismiss()
+      expect(popoverEl()).toBeNull()
+      expect(document.activeElement).toBe(anchor)
+    }
+    view.destroy()
+  })
+
+  it('草稿不写回，保存后保留围栏文字与 Markdown，合法复杂 YAML 允许降级', () => {
+    const view = makeFmView(FM_DOC.replace('\n---\n', '\n...  \n'))
+    clickEditButton(view)
+    const text = 'outer:\n  value: 12\nnote: |\n  ---'
+    setDraft(text)
+    expect(view.state.doc.toString()).toBe(FM_DOC.replace('\n---\n', '\n...  \n'))
+    clickPopoverButton('save')
     expect(popoverEl()).toBeNull()
-    expect(document.activeElement).toBe(btn)
+    expect(view.state.doc.toString()).toBe('---\n' + text + '\n...  \n\n正文段落。\n')
+    expect(view.contentDOM.querySelector('.vsidian-fm-edit')).toBeNull()
+    expect(view.contentDOM.querySelector('.vsidian-fm-degraded-hint')).not.toBeNull()
     view.destroy()
   })
 
-  it('Esc 关闭浮层并返还焦点；点击浮层外关闭', () => {
-    const view = makeFmView(FM_DOC, FM_DOC.length)
+  it('保存错误保留草稿、收起确认框、聚焦 YAML 出错行；取消直接丢弃', () => {
+    const text = 'title: hello\ntitle: duplicate'
+    const view = makeFmView(FM_DOC)
     clickEditButton(view)
-    expect(popoverEl()).not.toBeNull()
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    setDraft(text)
+    outside()
+    clickPopoverButton('confirm-save')
+    const error = popoverEl()!.querySelector('.vsidian-fm-pop-error')!
+    expect(error.textContent).toMatch(/第 2 行.*unique/i)
+    expect(error.hasAttribute('hidden')).toBe(false)
+    expect(confirmIsOpen()).toBe(false)
+    expect(document.activeElement).toBe(draft().contentDOM)
+    expect(draft().state.doc.lineAt(draft().state.selection.main.head).number).toBe(2)
+    expect(draft().state.doc.toString()).toBe(text)
+    expect(view.state.doc.toString()).toBe(FM_DOC)
+    setDraft('title: later')
+    expect(error.hasAttribute('hidden')).toBe(true)
+    clickPopoverButton('cancel')
     expect(popoverEl()).toBeNull()
-    expect(document.activeElement).toBe(view.contentDOM.querySelector('.vsidian-fm-edit'))
-    // 外点关闭：浮层外 pointerdown
+    expect(view.state.doc.toString()).toBe(FM_DOC)
+    view.destroy()
+  })
+
+  it('点外部、Esc、再点编辑钮都确认；取消和遮罩返编辑，放弃和保存分别关闭', () => {
+    const view = makeFmView(FM_DOC)
     clickEditButton(view)
-    expect(popoverEl()).not.toBeNull()
-    document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
+    setDraft('count: 8')
+    outside()
+    expect(confirmIsOpen()).toBe(true)
+    pressKey('Escape', {}, document.activeElement!)
+    expect(confirmIsOpen()).toBe(false)
+    pressKey('Escape')
+    expect(confirmIsOpen()).toBe(true)
+    popoverEl()!.querySelector<HTMLElement>('.vsidian-fm-pop-confirm-overlay')!.click()
+    expect(confirmIsOpen()).toBe(false)
+    clickEditButton(view)
+    expect(confirmIsOpen()).toBe(true)
+    clickPopoverButton('confirm-cancel')
+    expect(draft().state.doc.toString()).toBe('count: 8')
+    expect(document.activeElement).toBe(draft().contentDOM)
+    pressKey('Escape')
+    clickPopoverButton('confirm-discard')
     expect(popoverEl()).toBeNull()
-    // 浮层内 pointerdown 不关闭
+    expect(view.state.doc.toString()).toBe(FM_DOC)
+
     clickEditButton(view)
-    popoverEl()!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
+    setDraft('count: 9')
+    pressKey('Escape')
+    clickPopoverButton('confirm-save')
+    expect(popoverEl()).toBeNull()
+    expect(view.state.doc.toString()).toBe('---\ncount: 9\n---\n\n正文段落。\n')
+    view.destroy()
+  })
+
+  it.each([
+    ['confirm-cancel', { ctrlKey: true }],
+    ['confirm-discard', { metaKey: true }],
+    ['confirm-cancel', { ctrlKey: true, shiftKey: true }],
+    ['confirm-discard', { ctrlKey: true, altKey: true }],
+    ['cancel', { ctrlKey: true, shiftKey: true }],
+    ['cancel', { metaKey: true, altKey: true }],
+  ] as const)('在 %s 只吞指定的修饰 Enter，不保存草稿（%j）', (action, mods) => {
+    const view = makeFmView(FM_DOC)
+    try {
+      clickEditButton(view)
+      setDraft('count: 8')
+      const confirming = action !== 'cancel'
+      if (confirming) pressKey('Escape')
+      const target = popoverEl()!.querySelector<HTMLButtonElement>('.vsidian-fm-pop-' + action)!
+      target.focus()
+      const key = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...mods })
+      const bubble = vi.fn()
+      window.addEventListener('keydown', bubble, { once: true })
+      try {
+        target.dispatchEvent(key)
+        expect(key.defaultPrevented).toBe(true)
+        expect(bubble).not.toHaveBeenCalled()
+        expect(view.state.doc.toString()).toBe(FM_DOC)
+        expect(confirmIsOpen()).toBe(confirming)
+        expect(document.activeElement).toBe(target)
+        expect(draft().state.doc.toString()).toBe('count: 8')
+      } finally {
+        window.removeEventListener('keydown', bubble)
+      }
+    } finally {
+      closeFmPopover()
+      view.destroy()
+    }
+  })
+
+  it('Tab 与 Shift-Tab 使用两空格，Enter 延续缩进；快捷键不会落穿宿主', () => {
+    const view = makeFmView(ARRAY_DOC)
+    const bubbled: string[] = []
+    const onKey = (e: KeyboardEvent) => bubbled.push(e.key)
+    window.addEventListener('keydown', onKey)
+    clickEditButton(view)
+    pressKey('Tab')
+    expect(draft().state.doc.line(1).text).toBe('  tags:')
+    pressKey('Tab', { shiftKey: true })
+    expect(draft().state.doc.line(1).text).toBe('tags:')
+    const end = draft().state.doc.line(2).to
+    draft().dispatch({ selection: { anchor: end } })
+    pressKey('Enter')
+    expect(draft().state.doc.line(3).text).toBe('  ')
+    setDraft('tags:\n  - updated')
+    pressKey('s', { ctrlKey: true })
+    expect(view.state.doc.toString()).toBe(ARRAY_DOC)
+    pressKey('Enter', { ctrlKey: true })
+    expect(popoverEl()).toBeNull()
+    expect(view.state.doc.toString()).toBe('---\ntags:\n  - updated\n---\n\n正文。\n')
+    expect(bubbled).not.toContain('s')
+    window.removeEventListener('keydown', onKey)
+    view.destroy()
+  })
+
+  it('撤销回基线算未修改；无撤销记录时 Mod-Z/Mod-Y 也不冒泡', () => {
+    const view = makeFmView(FM_DOC)
+    clickEditButton(view)
+    const bubble = vi.fn()
+    window.addEventListener('keydown', bubble)
+    pressKey('z', { ctrlKey: true })
+    pressKey('y', { ctrlKey: true })
+    setDraft('count: 8')
+    pressKey('z', { ctrlKey: true })
+    expect(draft().state.doc.toString()).toBe('title: hello\ncount: 3')
+    pressKey('z', { ctrlKey: true, shiftKey: true })
+    expect(draft().state.doc.toString()).toBe('count: 8')
+    pressKey('z', { ctrlKey: true })
+    expect(bubble).not.toHaveBeenCalled()
+    window.removeEventListener('keydown', bubble)
+    outside()
+    expect(popoverEl()).toBeNull()
+    expect(view.state.doc.toString()).toBe(FM_DOC)
+    view.destroy()
+  })
+
+  it('有改动时外部变更不覆写草稿，重载重设正文、基线与撤销栈', () => {
+    const view = makeFmView(FM_DOC)
+    clickEditButton(view)
+    setDraft('title: draft')
+    view.dispatch({ changes: { from: FM_DOC.indexOf('hello'), insert: 'new ' } })
+    expect(draft().state.doc.toString()).toBe('title: draft')
+    expect(popoverEl()!.querySelector('.vsidian-fm-pop-conflict')!.textContent).toContain('文档已在外部变更')
+    clickPopoverButton('save')
     expect(popoverEl()).not.toBeNull()
+    expect(view.state.doc.toString()).toContain('title: new hello')
+    clickPopoverButton('reload')
+    expect(draft().state.doc.toString()).toBe('title: new hello\ncount: 3')
+    pressKey('z', { ctrlKey: true })
+    expect(draft().state.doc.toString()).toBe('title: new hello\ncount: 3')
+    expect(popoverEl()!.querySelector('.vsidian-fm-pop-conflict')!.hasAttribute('hidden')).toBe(true)
+    pressKey('Escape')
+    expect(popoverEl()).toBeNull()
     view.destroy()
   })
 
-  it('键与值输入即时写回源文本（一笔键入 = 一笔事务）', () => {
-    const view = makeFmView(FM_DOC, FM_DOC.length)
+  it('外部只改 Markdown 正文时可保留并保存草稿，不覆写正文', () => {
+    const view = makeFmView(FM_DOC)
     clickEditButton(view)
-    typeInto(popInput(FM_POPOVER_CLASS_NAMES.key, 0), 'name')
-    expect(view.state.doc.toString()).toContain('name: hello')
-    typeInto(popInput(FM_POPOVER_CLASS_NAMES.value, 0), 'world!')
-    expect(view.state.doc.toString()).toContain('name: world!')
-    expect(view.state.doc.toString()).toBe(FM_DOC.replace('title: hello', 'name: world!'))
-    // 表格行跟随刷新（浮层重建不断链）
-    expect(view.contentDOM.querySelector('.vsidian-fm-key')?.textContent).toBe('name')
+    setDraft('title: draft')
+    view.dispatch({ changes: { from: FM_DOC.length, insert: '外部正文' } })
+    expect(popoverEl()!.querySelector('.vsidian-fm-pop-conflict')!.hasAttribute('hidden')).toBe(false)
+    clickPopoverButton('save')
+    expect(popoverEl()).toBeNull()
+    expect(view.state.doc.toString()).toBe('---\ntitle: draft\n---\n\n正文段落。\n外部正文')
     view.destroy()
   })
 
-  it('空键名与重复键名不写回（标错类），源文本保持合法', () => {
-    const view = makeFmView(FM_DOC, FM_DOC.length)
+  it.each([true, false])('外部降级丢失锚点：仅未保存草稿保留；头区删除则关闭（dirty=%s）', (dirty) => {
+    const view = makeFmView(FM_DOC)
     clickEditButton(view)
-    typeInto(popInput(FM_POPOVER_CLASS_NAMES.key, 0), 'count')
-    expect(view.state.doc.toString()).toContain('title: hello') // 未写回
-    expect(popInput(FM_POPOVER_CLASS_NAMES.key, 0).classList.contains(FM_POPOVER_CLASS_NAMES.invalid)).toBe(true)
-    typeInto(popInput(FM_POPOVER_CLASS_NAMES.key, 0), '')
-    expect(view.state.doc.toString()).toContain('title: hello')
-    // 恢复合法键名后标错清除且写回恢复
-    typeInto(popInput(FM_POPOVER_CLASS_NAMES.key, 0), 'title')
-    expect(popInput(FM_POPOVER_CLASS_NAMES.key, 0).classList.contains(FM_POPOVER_CLASS_NAMES.invalid)).toBe(false)
+    if (dirty) setDraft('title: draft')
+    view.dispatch({ changes: { from: FM_DOC.indexOf('count'), insert: 'outer:\n  child: 4\n' } })
+    expect(view.contentDOM.querySelector('.vsidian-fm-edit')).toBeNull()
+    expect(popoverEl() !== null).toBe(dirty)
+    if (dirty) {
+      expect(draft().state.doc.toString()).toBe('title: draft')
+      expect(popoverEl()!.querySelector('.vsidian-fm-pop-conflict')!.hasAttribute('hidden')).toBe(false)
+    }
+    view.dispatch({ changes: { from: 0, to: view.state.doc.toString().indexOf('\n\n正文') + 1 } })
+    expect(popoverEl()).toBeNull()
     view.destroy()
   })
 
-  it('block 数组：项输入即时写回、删项与加项按钮单笔写回', () => {
-    const view = makeFmView(ARRAY_DOC, ARRAY_DOC.length)
-    clickEditButton(view)
-    typeInto(popInput(FM_POPOVER_CLASS_NAMES.item, 0), 'alpha!')
-    expect(view.state.doc.toString()).toContain('  - alpha!')
-    // 删首项（alpha!）：只剩 beta
-    confirmRemoveButton(1) // 0=删行 1=首项删
-    expect(view.state.doc.toString()).toBe(
-      ['---', 'tags:', '  - beta', '---', '', '正文。', ''].join('\n'))
-    // 加项：末尾插入模板项
-    clickPopoverButton(FM_POPOVER_CLASS_NAMES.addItem, 0)
-    expect(view.state.doc.toString()).toContain('  - beta\n  - item')
-    view.destroy()
-  })
-
-  it('多条目文档中间数组加项：焦点落该条目的新项输入框（不取末条目）', async () => {
-    // 数组在前、标量在后：加项发生在首个条目，若焦点还原固定取最后
-    // 条目会找不到 item 输入框（标量条目无项）而丢失焦点
-    const doc = '---\ntags:\n  - a\ntitle: x\n---\n\n正文。\n'
-    const view = makeFmView(doc, doc.length)
-    clickEditButton(view)
-    clickPopoverButton(FM_POPOVER_CLASS_NAMES.addItem, 0)
-    await settle()
-    const active = document.activeElement as HTMLInputElement
-    expect(active.classList.contains(FM_POPOVER_CLASS_NAMES.item)).toBe(true)
-    // 焦点所在条目即被加项的 tags 条目（data-entry-from 指向其行首）
-    const entry = active.closest(`.${FM_POPOVER_CLASS_NAMES.entry}`) as HTMLElement
-    expect(entry.dataset.entryFrom).toBe(String(doc.indexOf('tags:')))
-    expect(active.value).toBe('item')
-    view.destroy()
+  it('头部删除按钮 2.5 秒退回图标；确认删除时无需确认草稿', () => {
+    const view = makeFmView('---\ncount: 3\n---\n正文')
+    const remove = view.contentDOM.querySelector<HTMLButtonElement>('.vsidian-fm-delete')!
+    expect(remove.nextElementSibling?.className).toBe('vsidian-fm-edit')
+    vi.useFakeTimers()
+    try {
+      remove.click()
+      expect(remove.classList.contains('vsidian-fm-delete-armed')).toBe(true)
+      expect(remove.textContent).toBe('确认删除')
+      expect(view.state.doc.toString()).toContain('count: 3')
+      vi.advanceTimersByTime(2500)
+      expect(remove.classList.contains('vsidian-fm-delete-armed')).toBe(false)
+      expect(remove.querySelector('svg')).not.toBeNull()
+      clickEditButton(view)
+      setDraft('count: 7')
+      remove.click()
+      expect(confirmIsOpen()).toBe(false)
+      remove.click()
+      expect(popoverEl()).toBeNull()
+      expect(view.state.doc.toString()).toBe('正文')
+    } finally {
+      vi.useRealTimers()
+      view.destroy()
+    }
   })
 
   it('删除闭合行后的换行（fromA === fm.end）当笔降级，卡片不残留', () => {
@@ -416,71 +554,32 @@ describe('Popover 编辑（结构操作与即时写回）', () => {
     view.destroy()
   })
 
-  it('删行按钮整组移除条目；添加属性按钮插入模板行并聚焦新行键框全选', () => {
-    const view = makeFmView(FM_DOC, FM_DOC.length)
-    clickEditButton(view)
-    confirmRemoveButton(0)
-    expect(view.state.doc.toString()).toBe(FM_DOC.replace('title: hello\n', ''))
-    // 添加属性：新行 + 焦点落新键框全选（直接键入覆盖默认键名）
-    clickPopoverButton(FM_POPOVER_CLASS_NAMES.add, 0)
-    expect(view.state.doc.toString()).toContain('count: 3\nkey: value\n---')
-    const active = document.activeElement as HTMLInputElement
-    expect(active.classList.contains(FM_POPOVER_CLASS_NAMES.key)).toBe(true)
-    expect(active.value).toBe('key')
-    expect(active.selectionStart).toBe(0)
-    expect(active.selectionEnd).toBe(3)
-    typeInto(active, 'name')
-    expect(view.state.doc.toString()).toContain('name: value')
-    view.destroy()
-  })
-
-  it('flow 数组值整框原文编辑；空值标量提供加项入口（tags 空值起步）', () => {
-    const flowDoc = '---\ntags: [a, b]\ncount: 1\n---'
-    const view = makeFmView(flowDoc, flowDoc.length)
-    clickEditButton(view)
-    expect(popInput(FM_POPOVER_CLASS_NAMES.value, 0).value).toBe('[a, b]')
-    typeInto(popInput(FM_POPOVER_CLASS_NAMES.value, 0), '[a, b, c]')
-    expect(view.state.doc.toString()).toContain('tags: [a, b, c]')
-    view.destroy()
-
-    const emptyDoc = '---\ntags:\n---'
-    const view2 = makeFmView(emptyDoc, emptyDoc.length)
-    clickEditButton(view2)
-    clickPopoverButton(FM_POPOVER_CLASS_NAMES.addItem, 0)
-    expect(view2.state.doc.toString()).toBe('---\ntags:\n  - item\n---')
-    view2.destroy()
-  })
-
-  it('头区降级时浮层自动关闭（回源码形态编辑）', () => {
-    const view = makeFmView(FM_DOC, FM_DOC.length)
-    clickEditButton(view)
-    expect(popoverEl()).not.toBeNull()
-    // 外部把头区改坏（嵌套）→ 解析降级 → 浮层失去依据自动关闭
-    const at = FM_DOC.indexOf('\ncount')
-    view.dispatch({ changes: { from: at, insert: '\nouter:\n  inner: 1' } })
-    expect(popoverEl()).toBeNull()
-    view.destroy()
-  })
 })
 
 describe('出站链路（控制器级）', () => {
-  it('Popover 值输入经权威回读后卡片保持；按钮操作单笔写回落宿主', async () => {
+  it('仅保存与删除触发写回，分别一笔宿主编辑且可撤销', async () => {
     const linked = await setupLinked(FM_DOC)
     const view = linked.controller.getView()!
-    expect(view.contentDOM.querySelectorAll('.vsidian-fm-row')).toHaveLength(2)
-    // Popover 值输入：一笔 edit.request → 宿主 applyChanges → 回读
     clickEditButton(view)
-    typeInto(popInput(FM_POPOVER_CLASS_NAMES.value, 0), 'hello world')
+    setDraft('title: hello world\ncount: 3')
+    expect(linked.doc.applyCalls).toHaveLength(0)
+    clickPopoverButton('save')
     await settle()
     expect(linked.doc.getText()).toContain('title: hello world')
-    expect(linked.doc.applyCalls.length).toBe(1)
+    expect(linked.doc.applyCalls).toHaveLength(1)
+    expect(linked.doc.applyCalls[0]).toHaveLength(1)
     expect(view.contentDOM.querySelectorAll('.vsidian-fm-row')).toHaveLength(2)
-    // 删行按钮：一笔写回
-    const before = linked.doc.applyCalls.length
-    confirmRemoveButton(1)
+    const remove = view.contentDOM.querySelector<HTMLButtonElement>('.vsidian-fm-delete')!
+    remove.click()
+    expect(linked.doc.applyCalls).toHaveLength(1)
+    remove.click()
     await settle()
-    expect(linked.doc.getText()).toContain('title: hello world')
-    expect(linked.doc.applyCalls.length).toBe(before + 1)
+    expect(linked.doc.getText()).toBe('\n正文段落。\n')
+    expect(linked.doc.applyCalls).toHaveLength(2)
+    expect(linked.doc.applyCalls[1]).toHaveLength(1)
+    await linked.doc.undo()
+    await settle()
+    expect(view.state.doc.toString()).toContain('title: hello world')
     linked.controller.dispose()
   })
 
@@ -488,7 +587,7 @@ describe('出站链路（控制器级）', () => {
     const linked = await setupLinked(FM_DOC)
     const view = linked.controller.getView()!
     clickEditButton(view)
-    expect(popInput(FM_POPOVER_CLASS_NAMES.value, 0).value).toBe('hello')
+    expect(draft().state.doc.line(1).text).toBe('title: hello')
     linked.doc.content = FM_DOC.replace('hello', 'changed')
     linked.doc.ver++
     linked.session.handleDocChanged(
@@ -499,9 +598,11 @@ describe('出站链路（控制器级）', () => {
     expect(view.state.doc.toString()).toContain('title: changed')
     expect(view.contentDOM.querySelector('.vsidian-fm-value')?.textContent).toBe('changed')
     expect(view.contentDOM.querySelectorAll('.vsidian-fm-row')).toHaveLength(2)
-    // 浮层仍打开且值框已刷新为外部新值
+    // 无草稿时保留浮层，源码与基线跟随外部变更。
     expect(popoverEl()).not.toBeNull()
-    expect(popInput(FM_POPOVER_CLASS_NAMES.value, 0).value).toBe('changed')
+    expect(draft().state.doc.line(1).text).toBe('title: changed')
+    pressKey('Escape')
+    expect(popoverEl()).toBeNull()
     linked.controller.dispose()
   })
 })

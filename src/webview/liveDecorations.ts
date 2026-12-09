@@ -81,7 +81,7 @@ import {
   type TableHeightPlanPayload,
 } from './tableHeightPlan'
 import { parseFrontmatterTable, type FmTableModel } from '../shared/frontmatterTable'
-import { buildFrontmatterCardPlan, fmDegradedHintRangeAt, fmFoldField } from './frontmatterDecorations'
+import { buildFrontmatterCardPlan, fmDegradedHintRangeAt, FM_CARD_CLASS_NAMES, fmYamlRanges } from './frontmatterDecorations'
 import {
   calloutDefaultTitle,
   parseCalloutDecl,
@@ -1273,10 +1273,12 @@ function emitForRange(
           out.push(range)
         }
       }
-    } else {
-      for (let n = Math.max(1, fromLine); n <= Math.min(toLine, fmLast); n++) {
+    } else if (fromLine <= fmLast) {
+      for (let n = fromLine; n <= Math.min(toLine, fmLast); n++) {
         addLineCls(n, LIVE_CLASS_NAMES.frontmatterLine)
+        if (n === 1 || n === fmLast) addLineCls(n, FM_CARD_CLASS_NAMES.fenceLine)
       }
+      out.push(...fmYamlRanges(doc, fm, doc.line(fromLine).from, doc.line(Math.min(toLine, fmLast)).to))
       // #424 降级源码态轻提示：block widget 挂首围栏行上方（zero-width
       // 挂文档起点，坐标零影响）；发射窗口含第 1 行才发（增量重析窗口
       // 不含首行时旧装饰保留，不重复发射）
@@ -3323,6 +3325,31 @@ const viewportLivePlugin = ViewPlugin.fromClass(
     },
   },
 )
+
+// 折叠 field 与消费它的扩展同模块初始化，避免 widget 的反向引用把 field 留到分包末尾。
+/**
+ * 折叠切换 effect（零写回）：标题栏热区或折叠 chevron 点击 → 携带本
+ * effect 的事务由 fmFoldField 消费。不落文档、不产生撤销历史。
+ */
+export const fmFoldToggle = StateEffect.define<null>()
+
+/**
+ * 折叠状态（视图态，不写源文件、不跨会话持久化，重开文档全展开）：
+ * frontmatter 单块且恒在文档首，布尔承载即可（代码块按围栏起点存集合
+ * 是多块场景）。头区降级瞬间收起态无消费面（模型为 null 零发射），
+ * 恢复成型后收起态自然复现。
+ */
+export const fmFoldField = StateField.define<boolean>({
+  create: () => false,
+  update(value, tr) {
+    for (const eff of tr.effects) {
+      if (eff.is(fmFoldToggle)) {
+        return !value
+      }
+    }
+    return value
+  },
+})
 
 /** Live Preview 装饰装配：直接（StateField）+ 间接（ViewPlugin） */
 export const livePreviewDecorations: Extension = [
