@@ -53,6 +53,14 @@ type Work = () => Promise<boolean>
 const px = (value: string) => Number.parseFloat(value) || 0
 const xhtml = 'http://www.w3.org/1999/xhtml'
 const svgNs = 'http://www.w3.org/2000/svg'
+const solidGradient = /^linear-gradient\(([\w-]+\([^()]*\)),\s*\1\)$/
+
+/** 只把重复平铺、覆盖整个盒子的同色渐变当底色；局部色条或裁切层不能铺满。 */
+export function minimapFlatBackgroundImage(css: CSSStyleDeclaration): string | undefined {
+  const color = solidGradient.exec(css.backgroundImage)?.[1]
+  if (color && css.backgroundSize === 'auto' && css.backgroundRepeat === 'repeat' && css.backgroundClip === 'border-box') return color
+  return undefined
+}
 
 function rounded(ctx: Ctx, r: DOMRect, css: CSSStyleDeclaration): void {
   const radii = [css.borderTopLeftRadius, css.borderTopRightRadius, css.borderBottomRightRadius, css.borderBottomLeftRadius]
@@ -64,12 +72,17 @@ function rounded(ctx: Ctx, r: DOMRect, css: CSSStyleDeclaration): void {
 function boxDecoration(ctx: Ctx, r: DOMRect, css: CSSStyleDeclaration): void {
   if (r.width <= 0 || r.height <= 0) return
   const [t, ri, b, le] = [css.borderTopWidth, css.borderRightWidth, css.borderBottomWidth, css.borderLeftWidth].map(px) as [number, number, number, number]
-  if (css.backgroundColor === 'rgba(0, 0, 0, 0)' && !t && !ri && !b && !le) return
+  const imageFill = minimapFlatBackgroundImage(css)
+  if (css.backgroundColor === 'rgba(0, 0, 0, 0)' && !imageFill && !t && !ri && !b && !le) return
   ctx.save()
   rounded(ctx, r, css)
   ctx.clip()
   ctx.fillStyle = css.backgroundColor
   ctx.fillRect(r.left, r.top, r.width, r.height)
+  if (imageFill) {
+    ctx.fillStyle = imageFill
+    ctx.fillRect(r.left, r.top, r.width, r.height)
+  }
   for (const [w, x, y, width, height, color] of [
     [t, r.left, r.top, r.width, t, css.borderTopColor],
     [ri, r.right - ri, r.top, ri, r.height, css.borderRightColor],

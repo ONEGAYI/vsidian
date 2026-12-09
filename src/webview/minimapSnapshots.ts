@@ -1,16 +1,18 @@
 // 预览地图的双通道缓存。正文从通用 DOM 源锚点取样；离屏只接收窗口内候选。
 import type { Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
-import { MINIMAP_SNAPSHOT_LIMIT, type MinimapLineProjection } from '../shared/minimapPlan'
+import type { SyntaxNode, Tree } from '@lezer/common'
+import { MINIMAP_MAX_COLUMNS, MINIMAP_SNAPSHOT_LIMIT, type MinimapLineProjection } from '../shared/minimapPlan'
 import { splitReadingBlocks } from './readingBlocks'
-import { captureMinimapDom, minimapCaptureChrome, minimapIdle, type MinimapDomBitmap } from './minimapDomCapture'
+import { captureMinimapDom, minimapCaptureChrome, minimapFlatBackgroundImage, minimapIdle, type MinimapDomBitmap } from './minimapDomCapture'
 
 export interface MinimapSourceRegion { fromLine: number; toLine: number }
 export interface MinimapPreviewSeed extends MinimapSourceRegion { complete: boolean }
 export interface MinimapSnapshot extends MinimapSourceRegion, MinimapDomBitmap {
   columnWidth: number
-  visibleRows: number
+  visibilityKey: string
   origin: 'mounted' | 'preview'
+  hasPreviewSource: boolean
 }
 export interface MinimapPreview {
   root: HTMLElement
@@ -23,6 +25,7 @@ interface SamplingWindow {
   view: EditorView
   surface: HTMLElement
   reading: boolean
+  tree?: Tree
   projection: MinimapLineProjection
   firstRow: number
   lastRow: number
@@ -50,6 +53,7 @@ function sourceRegion(view: EditorView, from: number, to: number): MinimapSource
 const visualTag = 'canvas, svg, img, video, object, iframe, math, table, pre, blockquote, hr'
 const painted = (css: CSSStyleDeclaration): boolean =>
   (css.backgroundColor !== 'rgba(0, 0, 0, 0)' && css.backgroundColor !== 'transparent') ||
+  minimapFlatBackgroundImage(css) !== undefined ||
   [css.borderLeftWidth, css.borderRightWidth, css.borderTopWidth, css.borderBottomWidth].some(s => Number.parseFloat(s) > 0)
 function hasDecoration(el: Element): boolean {
   const css = getComputedStyle(el)
@@ -78,17 +82,20 @@ function mountedRegions(window: SamplingWindow, complete: readonly MinimapSource
   const { surface, view, reading, projection } = window
   const container = reading ? surface : view.contentDOM
   const viewport = surface.getBoundingClientRect()
-  type Group = MountedRegion & { scope?: MinimapSourceRegion; visualLine: boolean; inView: boolean }
+  type Group = MountedRegion & { scope?: MinimapSourceRegion; visual: boolean; visualLine: boolean; inView: boolean }
   const groups: Group[] = []
   let prev: Group | undefined
   for (const child of container.children) {
     if (!(child instanceof HTMLElement) || minimapCaptureChrome(child)) continue
     if (child.classList.contains('cm-gap')) { prev = undefined; continue }
-    if (!reading && !child.childElementCount && (child.className === 'cm-line' || child.className === 'cm-line cm-activeLine')) continue
+    const bareLine = !reading && !child.childElementCount && (child.className === 'cm-line' || child.className === 'cm-line cm-activeLine')
+    if (bareLine && !complete.length) continue
     const rect = child.getBoundingClientRect()
     if (!rect.width || !rect.height) continue
     const inView = rect.bottom > viewport.top && rect.top < viewport.bottom
     let range: MinimapSourceRegion
+    let scope: MinimapSourceRegion | undefined
+    let visual = true
     let visualLine = false
     if (reading) {
       if (!inView) continue
@@ -101,25 +108,29 @@ function mountedRegions(window: SamplingWindow, complete: readonly MinimapSource
       const line = child.classList.contains('cm-line')
       const active = child.classList.contains('cm-activeLine')
       visualLine = line && (child.classList.length > (active ? 2 : 1) || child.hasAttribute('style')) && hasDecoration(child)
-      if (line && !visualLine && (!child.childElementCount || !hasVisualChild(child))) continue
+      visual = !line || visualLine || child.childElementCount > 0 && hasVisualChild(child)
+      if (!visual && !complete.length) continue
       range = sourceRegion(view, view.posAtDOM(child), view.posAtDOM(child, Math.max(1, child.childNodes.length)))
+      scope = complete.find(r => contains(r, range))
+      // 已知富块的普通行也属于完整快照，例如列表中 Callout 旁边的其他列表项。
+      if (!visual && !scope) continue
     }
-    const scope = reading ? undefined : complete.find(r => contains(r, range))
     if (!includes(window, scope ?? range)) continue
     if (prev && (scope ? scope === prev.scope : !prev.scope &&
         (overlaps(prev, range) || (prev.visualLine && visualLine && prev.toLine + 1 === range.fromLine)))) {
       prev.toLine = Math.max(prev.toLine, range.toLine)
       prev.inView ||= inView
+      prev.visual ||= visual
       prev.roots.push(child)
     } else {
-      prev = { ...range, scope, visualLine, inView, roots: [child] }
+      prev = { ...range, scope, visual, visualLine, inView, roots: [child] }
       groups.push(prev)
     }
   }
 
   const regions: MountedRegion[] = []
-  for (const { fromLine, toLine, scope, roots, inView } of groups) {
-    if (!inView || roots.some(root => root.querySelector('.cm-gap'))) continue
+  for (const { fromLine, toLine, scope, roots, inView, visual } of groups) {
+    if (!inView || !visual || roots.some(root => root.querySelector('.cm-gap'))) continue
     if (!scope && roots.some(root => root.classList.contains('cm-line')) &&
         (roots[0]?.previousElementSibling?.classList.contains('cm-gap') ||
           roots.at(-1)?.nextElementSibling?.classList.contains('cm-gap'))) continue
@@ -139,28 +150,43 @@ interface PreviewSlice extends MinimapSourceRegion { regions: MinimapSourceRegio
 const withinPreviewBudget = (doc: Text, { fromLine, toLine }: MinimapSourceRegion) =>
   toLine - fromLine + 1 <= 250 && doc.line(toLine).to - doc.line(fromLine).from <= 24_000
 
+/** 松列表可跨空行；借正文的结构树取外层列表，不猜续行属于哪个条目。 */
+function listRegion(doc: Text, tree: Tree | undefined, source: number): MinimapSourceRegion | undefined {
+  if (!tree) return
+  const { from, to } = doc.line(source)
+  const indent = /^[ \t]*/.exec(doc.sliceString(from, Math.min(to, from + MINIMAP_MAX_COLUMNS)))![0].length
+  let list: SyntaxNode | undefined
+  for (let node: SyntaxNode | null = tree.resolve(from + indent, 1); node; node = node.parent) {
+    if (node.name === 'BulletList' || node.name === 'OrderedList') list = node
+  }
+  if (list) return { fromLine: doc.lineAt(list.from).number, toLine: doc.lineAt(Math.max(list.from, list.to - 1)).number }
+}
+
 /** 窗口内的单行线索不是可挂载范围：先对齐段边，再由正文的阅读解析器确定整块。 */
-function parsePreviewSlice(doc: Text, source: number): PreviewSlice {
+function parsePreviewSlice(doc: Text, source: number, list: MinimapSourceRegion | undefined): PreviewSlice {
   const nonBlank = (n: number): boolean => {
     const line = doc.line(n)
     return line.length > 128 || !!doc.sliceString(line.from, line.to).trim()
   }
-  let fromLine = source, toLine = source
+  let fromLine = list?.fromLine ?? source, toLine = list?.toLine ?? source
   if (!withinPreviewBudget(doc, { fromLine, toLine })) return { fromLine, toLine, regions: [] }
-  while (fromLine > 1 && nonBlank(fromLine - 1) && withinPreviewBudget(doc, { fromLine: fromLine - 1, toLine })) fromLine--
-  while (toLine < doc.lines && nonBlank(toLine + 1) && withinPreviewBudget(doc, { fromLine, toLine: toLine + 1 })) toLine++
+  if (!list) {
+    while (fromLine > 1 && nonBlank(fromLine - 1) && withinPreviewBudget(doc, { fromLine: fromLine - 1, toLine })) fromLine--
+    while (toLine < doc.lines && nonBlank(toLine + 1) && withinPreviewBudget(doc, { fromLine, toLine: toLine + 1 })) toLine++
+  }
   const start = doc.line(fromLine).from
   const stop = doc.line(toLine).to
   // 片段开头的分隔线不是文档头部。
   const preamble = fromLine > 1 ? '\n' : ''
   const regions = splitReadingBlocks(preamble + doc.sliceString(start, stop)).flatMap(block => {
     if (!block.html || block.kind === 'hr') return []
+    // 阅读解析器把 Callout 的 blockquote 改为 div；列表包住它时仍是富块。
     if ((block.kind === 'list' || block.kind === 'paragraph' || block.kind === 'heading') &&
-        !/<(?:img|svg|canvas|math|table|blockquote|pre|iframe|video|object)\b/i.test(block.html)) return []
+        !/<(?:img|svg|canvas|math|table|blockquote|pre|iframe|video|object)\b|<div\b[^>]*\sdata-callout=/i.test(block.html)) return []
     const from = doc.lineAt(start + block.start - preamble.length).number
     const to = doc.lineAt(start + Math.max(block.start, block.end - 1) - preamble.length).number
-    if ((from === fromLine && fromLine > 1 && nonBlank(fromLine - 1)) ||
-        (to === toLine && toLine < doc.lines && nonBlank(toLine + 1))) return []
+    if (!list && ((from === fromLine && fromLine > 1 && nonBlank(fromLine - 1)) ||
+        (to === toLine && toLine < doc.lines && nonBlank(toLine + 1)))) return []
     return [{ fromLine: from, toLine: to }]
   })
   return { fromLine, toLine, regions }
@@ -218,7 +244,7 @@ export class MinimapDomSnapshots {
   private staged?: MinimapSourceRegion
   private dirty = true
   private serial = 0
-  private theme = 0
+  private appearance = 0
   private contentGen = 0
   revision = 0
   previewMounts = 0
@@ -296,15 +322,20 @@ export class MinimapDomSnapshots {
     this.truncatedMounted.clear()
   }
 
-  invalidate(): void {
-    this.theme++
-    this.cache.clear()
-    this.slices.clear()
+  /** 视口媒体查询可能只改绘制颜色；旧图继续显示，直到新图替换。 */
+  refreshAppearance(): void {
+    this.appearance++
     this.failedPreviews.clear()
     this.truncatedMounted.clear()
     this.dirty = true
-    this.revision++
     this.abort()
+  }
+
+  invalidate(): void {
+    this.refreshAppearance()
+    this.cache.clear()
+    this.slices.clear()
+    this.revision++
   }
 
   private observe(regions: MountedRegion[]): void {
@@ -318,12 +349,12 @@ export class MinimapDomSnapshots {
   entries(reading: boolean, projection: MinimapLineProjection, doc: EditorView['state']['doc']): MinimapSnapshot[] {
     if (doc !== this.doc) return []
     return [...this.cache.values()]
-      .filter(e => e.reading === reading && this.visibleRows(e.snapshot, projection) === e.snapshot.visibleRows)
+      .filter(e => e.reading === reading && this.matchesProjection(e.snapshot, projection))
       .map(e => e.snapshot).sort((a, b) => a.fromLine - b.fromLine)
   }
 
-  private visibleRows(region: MinimapSourceRegion, projection: MinimapLineProjection): number {
-    return projection.projectBoundary(region.toLine) - projection.projectBoundary(region.fromLine - 1)
+  private matchesProjection(snapshot: MinimapSnapshot, projection: MinimapLineProjection): boolean {
+    return projection.visibilityKey(snapshot.fromLine, snapshot.toLine) === snapshot.visibilityKey
   }
 
   update(context: SamplingWindow): void {
@@ -364,7 +395,8 @@ export class MinimapDomSnapshots {
   }
 
   private key(window: SamplingWindow, range: MinimapSourceRegion): string {
-    return [this.contentGen, this.theme, +window.reading, window.bitmapWidth, window.columnWidthKey, range.fromLine, range.toLine].join(':')
+    return [this.contentGen, this.appearance, +window.reading, window.bitmapWidth, window.columnWidthKey,
+      range.fromLine, range.toLine, window.projection.visibilityKey(range.fromLine, range.toLine)].join(':')
   }
 
   private lookup(key: string): Entry | undefined {
@@ -378,20 +410,24 @@ export class MinimapDomSnapshots {
     for (const e of this.cache.values()) {
       const previous = e.snapshot
       if (e.reading === context.reading && overlaps(previous, range) && !contains(range, previous) &&
-          this.visibleRows(previous, context.projection) === previous.visibleRows) return false
+          this.matchesProjection(previous, context.projection)) return false
     }
     return true
   }
 
   private evictionCandidate(context: SamplingWindow): string | undefined {
+    let incompatible: string | undefined
     for (const [key, entry] of this.cache) {
       if (entry.reading !== context.reading || !includes(context, entry.snapshot)) return key
+      if (!this.matchesProjection(entry.snapshot, context.projection)) incompatible ??= key
     }
-    return undefined
+    return incompatible
   }
 
-  private save(context: SamplingWindow, range: MinimapSourceRegion, bitmap: MinimapDomBitmap, origin: MinimapSnapshot['origin'],
-    signature: string, key: string): void {
+  private save(context: SamplingWindow, range: MinimapSourceRegion, bitmap: MinimapDomBitmap,
+    { origin, signature, key, hasPreviewSource }: {
+      origin: MinimapSnapshot['origin']; signature: string; key: string; hasPreviewSource: boolean
+    }): void {
     // 普通滚动可能得到同一块的半截，切勿用重叠本身作为替换条件。
     if (!this.canSave(context, range)) return
     for (const [k, e] of this.cache) {
@@ -401,7 +437,8 @@ export class MinimapDomSnapshots {
       this.cache.delete(this.evictionCandidate(this.context ?? context) ?? this.cache.keys().next().value!)
     }
     const snapshot: MinimapSnapshot = { fromLine: range.fromLine, toLine: range.toLine, ...bitmap,
-      columnWidth: context.columnWidth, visibleRows: this.visibleRows(range, context.projection), origin }
+      columnWidth: context.columnWidth,
+      visibilityKey: context.projection.visibilityKey(range.fromLine, range.toLine), origin, hasPreviewSource }
     this.cache.set(key, { reading: context.reading, signature, snapshot })
     this.revision++
     this.changed()
@@ -417,11 +454,13 @@ export class MinimapDomSnapshots {
         ranges.push(seed)
         continue
       }
-      if (!slice || !contains(slice, seed)) {
+      const list = listRegion(doc, context.tree, seed.fromLine)
+      const bounds = list ?? seed
+      if (!slice || !contains(slice, bounds)) {
         if (performance.now() >= deadline) deadline = await minimapIdle(signal)
         if (!deadline) break
-        slice = [...this.slices.values()].find(s => contains(s, seed))
-        if (!slice) slice = parsePreviewSlice(doc, seed.fromLine)
+        slice = [...this.slices.values()].find(s => contains(s, bounds))
+        if (!slice) slice = parsePreviewSlice(doc, seed.fromLine, list)
         this.slices.delete(slice.fromLine)
         this.slices.set(slice.fromLine, slice)
         if (this.slices.size > MINIMAP_SNAPSHOT_LIMIT) this.slices.delete(this.slices.keys().next().value!)
@@ -435,11 +474,15 @@ export class MinimapDomSnapshots {
     let deadline = await minimapIdle(signal)
     const current = this.context
     if (!current || !deadline) return
-    const available = await this.resolveRegions(current, deadline, signal)
+    const resolved = await this.resolveRegions(current, deadline, signal)
     if (signal.aborted) return
     if (performance.now() >= deadline) deadline = await minimapIdle(signal)
     if (!deadline) return
-    const complete = wholeRegions([...available, ...this.entries(current.reading, current.projection, current.view.state.doc)])
+    const cached = this.entries(current.reading, current.projection, current.view.state.doc)
+    // 绘制跳过快照覆盖的行；有完整离屏源区间的块从缓存恢复线索，
+    // 不论最近是正文拍的还是离屏拍的。仅正文可见的组件仍由正文取样。
+    const available = wholeRegions([...resolved, ...cached.filter(s => s.hasPreviewSource)])
+    const complete = wholeRegions([...available, ...cached])
     const mounted = mountedRegions(current, complete)
     this.observe(mounted)
     for (const region of mounted) {
@@ -462,7 +505,8 @@ export class MinimapDomSnapshots {
         continue
       }
       this.mountedCaptures++
-      this.save(current, region, result.bitmap, 'mounted', sig, key)
+      const hasPreviewSource = available.some(r => r.fromLine === region.fromLine && r.toLine === region.toLine)
+      this.save(current, region, result.bitmap, { origin: 'mounted', signature: sig, key, hasPreviewSource })
     }
 
     const offscreen = (w: SamplingWindow, range: MinimapSourceRegion) => includes(w, range) &&
@@ -474,8 +518,9 @@ export class MinimapDomSnapshots {
           mounted.some(m => overlaps(region, m)) || !this.canSave(latest, region)) continue
       const key = this.key(latest, region)
       if (this.lookup(key) || this.failedPreviews.has(key)) continue
-      // 只在实际缓存工作集都在窗口内而且满了时停；不是按“已尝试块数”截断。
-      if (this.cache.size >= MINIMAP_SNAPSHOT_LIMIT && !this.evictionCandidate(latest)) break
+      // 窗口内的缓存占满时不挤掉仍在用的图，但始终允许同一块换图。
+      if (this.cache.size >= MINIMAP_SNAPSHOT_LIMIT && !this.evictionCandidate(latest) &&
+          ![...this.cache.values()].some(e => e.reading === latest.reading && overlaps(e.snapshot, region))) continue
       deadline = await minimapIdle(signal)
       const stage = this.context
       if (!deadline || !stage || signal.aborted) break
@@ -491,7 +536,7 @@ export class MinimapDomSnapshots {
         if (!slot) continue
         const result = await captureMinimapDom([preview.root], stage.bitmapWidth, slot, signal)
         if (result?.status !== 'complete' || signal.aborted) continue
-        this.save(stage, region, result.bitmap, 'preview', '', key)
+        this.save(stage, region, result.bitmap, { origin: 'preview', signature: '', key, hasPreviewSource: true })
         success = true
       } finally {
         preview?.dispose()

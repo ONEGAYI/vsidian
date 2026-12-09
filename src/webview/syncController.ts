@@ -56,6 +56,7 @@ import {
   calloutFoldSpansCached,
   calloutFoldView,
   collectCalloutFoldPaint,
+  decorateCalloutFoldControlsIn,
   setCalloutFoldBindingHints,
   toggleCalloutFoldAt,
   unfoldCalloutAround,
@@ -1856,8 +1857,13 @@ export class WebviewSyncController {
     window.addEventListener('focus', this.onWindowFocus)
     document.addEventListener('focusin', this.cancelLiveFocusRestore, true)
     document.addEventListener('pointerdown', this.cancelLiveFocusRestore, true)
-    // 宿主明暗主题热跟随：body class 由 VSCode 随主题实时更新
-    this.hostThemeObserver = new MutationObserver(() => {
+    // 只让宿主主题相关的 body 变化使地图失效；Ctrl/Cmd 的链接提示和模式类不算换肤。
+    const themeClasses = () => [...document.body.classList].filter(name => name.startsWith('vscode-')).sort().join(' ')
+    let appliedThemeClasses = themeClasses()
+    this.hostThemeObserver = new MutationObserver(records => {
+      const next = themeClasses()
+      if (next === appliedThemeClasses && records.every(record => record.attributeName === 'class')) return
+      appliedThemeClasses = next
       this.minimap?.invalidatePalette()
       this.applyHostTheme()
     })
@@ -5039,6 +5045,14 @@ export class WebviewSyncController {
       refreshNestedMarkdownFences(el, config.highlight)
     }
     shell.append(...elements)
+    const state = this.view?.state
+    if (!exact && state?.doc === doc && shell.querySelector('div.callout')) {
+      const tree = state.field(liveDecorationsField, false)?.tree
+      const spans = calloutFoldSpansCached(doc, tree).filter(span => span.key >= start && span.key <= end)
+      const overrides = state.field(calloutFoldField, false) ?? new Map()
+      decorateCalloutFoldControlsIn(shell, calloutFoldView(overrides, spans), () => undefined,
+        { start, end, sourceOffset: start })
+    }
     return { root: elements.length === 1 ? elements[0]! : shell,
       ...mountMinimapStage(reader, shell, width, reading ? 'reading' : 'live') }
   }

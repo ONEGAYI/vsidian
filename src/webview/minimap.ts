@@ -87,7 +87,8 @@ function treeLineContext(doc: Text, tree: Tree | undefined, from: number, prefix
       let isCallout = quoteKinds.get(node.from)
       if (isCallout === undefined) {
         const title = doc.lineAt(node.from)
-        isCallout = isMinimapCalloutTitle(linePrefix(doc, title.from, title.to))
+        // Blockquote 的起点已越过外层列表标记与缩进，不能再从物理行首猜前缀。
+        isCallout = isMinimapCalloutTitle(linePrefix(doc, node.from, title.to))
         quoteKinds.set(node.from, isCallout)
       }
       context.callout = isCallout
@@ -253,6 +254,7 @@ export class EditorMinimap {
   private rowCache?: { key: readonly unknown[]; value: RowPlan }
   private heightCache?: { key: readonly unknown[]; heights?: MinimapHeightProjection; snapshots: MinimapSnapshot[] }
   private readonly snapshots: MinimapDomSnapshots
+  private viewportAppearanceChanged = false
   private lastPaint?: readonly unknown[]
   private lastPaintMs = 0
 
@@ -309,7 +311,10 @@ export class EditorMinimap {
     this.element.addEventListener('pointercancel', this.pointerCancel, { signal })
     this.resizer.addEventListener('dblclick', () => this.saveWidth(MINIMAP_WIDTH_DEFAULT), { signal })
     this.element.addEventListener('wheel', this.wheel, { passive: false, signal })
-    window.addEventListener('resize', this.schedule, { signal })
+    window.addEventListener('resize', () => {
+      this.viewportAppearanceChanged = true
+      this.schedule()
+    }, { signal })
     window.addEventListener('blur', () => {
       this.cancelLiveJump()
       this.finishGesture(false)
@@ -369,19 +374,27 @@ export class EditorMinimap {
   }
 
   invalidatePalette(): void {
-    this.raster?.invalidatePalette()
     this.snapshots.invalidate()
-    this.lastPaint = undefined
+    this.resetRasterPalette()
     this.schedule()
   }
 
+  private resetRasterPalette(): void {
+    this.raster?.invalidatePalette()
+    this.lastPaint = undefined
+  }
+
   update(update: ViewUpdate): void {
-    // 正文已换代，下一帧才会规划新窗口；旧行号和待拍 DOM 不能再用于采样。
-    if (update.docChanged) this.snapshots.discardWindow()
-    if (update.docChanged || update.selectionSet) this.cancelLiveJump()
-    if (update.docChanged || update.selectionSet || update.geometryChanged || update.viewportChanged ||
-        update.startState.field(headingFoldField, false) !== update.state.field(headingFoldField, false) ||
-        update.startState.field(calloutFoldField, false) !== update.state.field(calloutFoldField, false) ||
+    const foldsChanged = update.startState.field(headingFoldField, false) !== update.state.field(headingFoldField, false) ||
+      update.startState.field(calloutFoldField, false) !== update.state.field(calloutFoldField, false)
+    const windowChanged = update.docChanged || foldsChanged
+    if (windowChanged) {
+      // 下一帧才有新窗口；旧行号不能用于离屏采样或点击跳转。
+      this.box = undefined
+      this.snapshots.discardWindow()
+    }
+    if (windowChanged || update.selectionSet) this.cancelLiveJump()
+    if (windowChanged || update.selectionSet || update.geometryChanged || update.viewportChanged ||
         update.startState.field(liveDecorationsField, false)?.tree !== update.state.field(liveDecorationsField, false)?.tree) {
       this.schedule()
     }
@@ -453,6 +466,11 @@ export class EditorMinimap {
   }
 
   private draw(): void {
+    if (this.viewportAppearanceChanged) {
+      this.viewportAppearanceChanged = false
+      this.resetRasterPalette()
+      this.snapshots.refreshAppearance()
+    }
     const { view } = this.options
     const rect = this.element.getBoundingClientRect()
     if (!this.syncVisibility(rect)) return
@@ -499,11 +517,12 @@ export class EditorMinimap {
     this.scrollbar.setAttribute('aria-disabled', String(max <= 0))
     this.resizer.setAttribute('aria-valuenow', String(normalizeMinimapWidth(rect.width)))
 
-    const rowKey = [state.doc, state.field(liveDecorationsField, false)?.tree, projection, box.firstRow, box.lastRow, this.snapshots.revision, this.reading]
+    const tree = state.field(liveDecorationsField, false)?.tree
+    const rowKey = [state.doc, tree, projection, box.firstRow, box.lastRow, this.snapshots.revision, this.reading]
     if (!same(this.rowCache?.key, rowKey)) this.rowCache = { key: rowKey, value: readRows(state, projection, box) }
     const { rows, previews } = this.rowCache!.value
     this.snapshots.update({
-      view, surface: s, reading: this.reading, projection, firstRow: box.firstRow, lastRow: box.lastRow,
+      view, surface: s, reading: this.reading, tree, projection, firstRow: box.firstRow, lastRow: box.lastRow,
       screenFrom: projection.rowToSource(Math.floor(start) + 1), screenTo: projection.rowToSource(Math.floor(end) + 1),
       previews, ...this.bodyColumn(),
       bitmapWidth: Math.ceil(canvasRect.width / 10) * 20 * Math.max(1, Math.ceil(scale / 2)),
@@ -561,10 +580,11 @@ export class EditorMinimap {
     const number = (s: string) => Number.parseFloat(s) || 0
     const available = el.clientWidth - number(css.paddingLeft) - number(css.paddingRight)
     const limit = css.getPropertyValue(this.reading ? '--vsidian-reading-max-width' : '--vsidian-live-preview-max-width').trim()
-    const maxReading = this.reading ? Number.parseFloat(limit) : NaN
-    const columnWidth = Math.max(1, Math.round(Number.isFinite(maxReading) ? Math.min(maxReading, available) : available))
-    // 拍摄仍用实际列宽；身份取不含 gutter 的正文滚动口宽度档与列宽设置。
-    const columnWidthKey = Math.round(this.surface.clientWidth / 32) + ':' + limit
+    const readingWidth = this.reading ? this.options.reading.view.measureColumnWidth() : undefined
+    const columnWidth = Math.max(1, Math.round(readingWidth || available))
+    // 阅读列宽由 CSS 解析（rem、百分比等）。Live 的行号栏仍不进入缓存身份。
+    const columnWidthKey = [Math.round(this.surface.clientWidth / 32),
+      this.reading ? Math.round(columnWidth / 32) : '', limit].join(':')
     return { columnWidth, columnWidthKey }
   }
 

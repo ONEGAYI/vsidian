@@ -746,6 +746,11 @@ export class VirtualReadingView {
   }
 
 
+  /** 占位盒与内容块消费相同的限宽，但不受单块内容样式影响。这里只取宽度。 */
+  measureColumnWidth(): number {
+    return this.spacerTop.getBoundingClientRect().width
+  }
+
   /** 只借现成块模型和折叠态，不加入阅读窗口、观察器或滚动表。 */
   createMinimapSample(start: number, end: number): HTMLElement | undefined {
     const block = this.blocksByStart.get(start)
