@@ -267,7 +267,20 @@ try {
   }, longDoc)
   await waitDoc(longDoc)
   await content.focus()
+  await page.evaluate(() => {
+    document.addEventListener('keydown', function captureHome(event) {
+      if (event.key !== 'Home' || !event.ctrlKey) return
+      window.keyEditorHomeEvent = event
+      document.removeEventListener('keydown', captureHome, true)
+    }, true)
+  })
   await page.keyboard.press('Control+Home')
+  const home = await page.evaluate(() => {
+    const event = window.keyEditorHomeEvent
+    return { inEditor: event?.target === document.querySelector('.cm-content'), handled: event?.defaultPrevented }
+  })
+  assert.deepEqual(home, { inEditor: true, handled: true },
+    'Ctrl+Home 应由已聚焦的 CM6 编辑器处理，而不是落入浏览器原生选区移动')
   await page.waitForFunction(() => window.keyState().cursor === 0)
   // 首行相对 cm-scroller 顶缘的布局偏移（像素）。
   const firstLineTop = () => page.evaluate(() => {

@@ -42,7 +42,8 @@ const controller = new WebviewSyncController({
   },
   getState() { return undefined }, setState() {},
 })
-controller.mount(document.getElementById('app')!)
+// 与生产 main.ts 一致：基础导航由 CM6 接管，不依赖 Chromium 的原生选区移动。
+controller.mount(document.getElementById('app')!, [keymap.of(defaultKeymap)])
 window.addEventListener('keydown', (event) => {
   if (!['Control', 'Shift', 'Alt', 'Meta'].includes(event.key)) forwarded++
 })
