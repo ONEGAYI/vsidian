@@ -15,19 +15,25 @@ Unreleased 段**——发布脚本与契约检查器提取/解析时均跳过 Un
 
 ## Unreleased - 开发中
 
+## 1.16.0 - 2026-12-09
+
+Vsidian 1.16.0 在实时预览与阅读模式右侧新增「预览地图」，将属性编辑浮层升级为 YAML 源码卡片并补充降级高亮，新增实时预览表格退回源码时的行号警告与格区复制，并修复撤销/重做光标定位与嵌入草稿串线问题。附加组件公开 API 本版无变更（仍为 1.8.0）。
+
 ### 新增
 
-- 实时预览和阅读模式默认在右侧显示「预览地图」，点击可定位正文、拖动可浏览长笔记，并同步标题与 Callout 折叠、查找高亮和光标位置。流程图、公式、表格、图片等已渲染内容会按正文实际画面与相对高度呈现在地图中。可在「编辑器 → 显示」中分别开关实时预览与阅读模式的预览地图并调整宽度，也可直接拖动地图左边缘等比缩放、双击恢复默认；窗口过窄时地图会自动隐藏并恢复正文滚动条。
+- 实时预览和阅读模式默认在右侧显示「预览地图」，点击可定位正文、拖动可浏览长笔记，并同步标题与 Callout 折叠、查找高亮和光标位置。流程图、公式、表格、图片等已渲染内容会按正文实际画面与相对高度呈现在地图中。可在「编辑器 → 显示」中分别开关实时预览与阅读模式的预览地图并调整宽度，也可直接拖动地图左边缘等比缩放、双击恢复默认；窗口过窄时地图会自动隐藏并恢复正文滚动条（[#758](https://github.com/ONEGAYI/vsidian/pull/758)）。
 
 ### 改进
 
-- Live 属性卡片可打开带行号和语法高亮的 YAML 编辑器，保存前保留草稿并定位错误。标题栏可二次确认删除整个属性区；退回源码时，Live、阅读和引用预览均保留 YAML 高亮。
-- 样式片段注意：`.vsidian-fm-pop-entry`、`.vsidian-fm-pop-row`、`.vsidian-fm-pop-key`、`.vsidian-fm-pop-value`、`.vsidian-fm-pop-item`、`.vsidian-fm-pop-remove` 和 `.vsidian-fm-pop-add-item` 自 `v1.15.2` 之后包含 [#757](https://github.com/ONEGAYI/vsidian/pull/757) 的首个发布版本起，按用户批准的例外直接停止发射。单框 YAML 编辑器没有对应的表单行和按钮，可将片段改用 `.vsidian-fm-pop-source`（保留 `.vsidian-fm-pop-rows`）、CM6 的 `.cm-editor`（携 `.vsidian-fm-pop-input`，校验失败时携 `.vsidian-fm-pop-invalid`）及 `.vsidian-fm-pop-save`（保留 `.vsidian-fm-pop-add`）。底栏 `.vsidian-fm-pop-footer` 不变；删除整个属性区改用标题栏的 `.vsidian-fm-delete` / `.vsidian-fm-delete-armed`。
-- 实时预览中的表格退回源码时，问题行的行号会标黄。悬停可查看列数不符、引用层级不一致等原因和修正方法；修正后标记自动消失。
+- 实时预览的属性卡片可打开带行号和语法高亮的 YAML 编辑器，保存前保留草稿并定位错误。标题栏可二次确认删除整个属性区；退回源码时，实时预览、阅读和引用预览均保留 YAML 高亮（[#757](https://github.com/ONEGAYI/vsidian/pull/757)）。
+- 样式片段注意：`.vsidian-fm-pop-entry`、`.vsidian-fm-pop-row`、`.vsidian-fm-pop-key`、`.vsidian-fm-pop-value`、`.vsidian-fm-pop-item`、`.vsidian-fm-pop-remove` 和 `.vsidian-fm-pop-add-item` 自 1.16.0（[#757](https://github.com/ONEGAYI/vsidian/pull/757)）起停止发射。单框 YAML 编辑器没有对应的表单行和按钮，可将片段改用 `.vsidian-fm-pop-source`（保留 `.vsidian-fm-pop-rows`）、编辑器的 `.cm-editor`（携 `.vsidian-fm-pop-input`，校验失败时携 `.vsidian-fm-pop-invalid`）及 `.vsidian-fm-pop-save`（保留 `.vsidian-fm-pop-add`）。底栏 `.vsidian-fm-pop-footer` 不变；删除整个属性区改用标题栏的 `.vsidian-fm-delete` / `.vsidian-fm-delete-armed`。
+- 实时预览中的表格退回源码时，问题行的行号会标黄。悬停可查看列数不符、引用层级不一致等原因和修正方法；修正后标记自动消失（[#753](https://github.com/ONEGAYI/vsidian/pull/753)）。
 
 ### 修复
 
-- 实时预览选中表格单元格后，可以按 Ctrl+C / Cmd+C 或用右键菜单底部的「复制」写入剪贴板。整表保留原表头，部分选区只复制高亮的格子。
+- 实时预览选中表格单元格后，可以按 Ctrl+C / Cmd+C 或用右键菜单底部的「复制」写入剪贴板。整表保留原表头，部分选区只复制高亮的格子（[#756](https://github.com/ONEGAYI/vsidian/pull/756)）。
+- 修复实时预览执行撤销或重做后视口不定位到改动处的问题：发起撤销/重做的编辑区会滚动到实际改动位置并保持折叠状态，折叠隐藏区内的改动定位到可见标题，表格分隔行内的选区自动落入可编辑单元格；富文本粘贴撤销继续恢复对应阶段的选区（[#755](https://github.com/ONEGAYI/vsidian/pull/755)）。
+- 修复关闭包含多份未保存嵌入编辑的父标签页后，恢复或放弃通知相互串线的问题：每条通知绑定各自的草稿快照，对比与放弃操作只作用于对应的嵌入目标，不影响其他文件或未保存内容（[#754](https://github.com/ONEGAYI/vsidian/pull/754)）。
 
 ## 1.15.2 - 2026-12-07
 
@@ -1395,4 +1401,5 @@ Vsidian 1.0.0：附加组件系统首版落地——声明附加组件身份的�
 1.15.0: https://github.com/ONEGAYI/vsidian/compare/v1.14.0...v1.15.0
 1.15.1: https://github.com/ONEGAYI/vsidian/compare/v1.15.0...v1.15.1
 1.15.2: https://github.com/ONEGAYI/vsidian/compare/v1.15.1...v1.15.2
+1.16.0: https://github.com/ONEGAYI/vsidian/compare/v1.15.2...v1.16.0
 -->
