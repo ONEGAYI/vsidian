@@ -277,10 +277,14 @@ export class MinimapDomSnapshots {
     this.work?.abort()
   }
 
-  pause(): void {
+  discardWindow(): void {
     this.context = undefined
     this.dirty = true
     this.abort()
+  }
+
+  pause(): void {
+    this.discardWindow()
     this.observe([])
   }
 
