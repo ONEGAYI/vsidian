@@ -18,7 +18,7 @@ import { type EditorState, type Extension, RangeSet, StateField } from '@codemir
 import type { Text } from '@codemirror/state'
 import { BlockWrapper, EditorView } from '@codemirror/view'
 import type { SyntaxNode, Tree } from '@lezer/common'
-import { docInput, FM_SCAN_LIMIT, frontmatterRange, markdownTreeParser } from '../shared/markdownDoc'
+import { docInput, frontmatterHeadText, frontmatterRange, markdownTreeParser } from '../shared/markdownDoc'
 import { CALLOUT_CONTAINER_NAMES, calloutOfBlockquote, calloutWrapFacet, liveDecorationsField } from './liveDecorations'
 
 /** wrapper 区间派生产物（纯数据——单测与浏览器断言共用口径） */
@@ -82,7 +82,7 @@ function buildWrappers(state: EditorState): RangeSet<BlockWrapper> {
   const deco = state.field(liveDecorationsField, false)
   const tree = deco ? deco.tree : markdownTreeParser.parse(docInput(state.doc))
   const fmEnd = deco?.fm?.end ??
-    frontmatterRange(state.doc.sliceString(0, Math.min(state.doc.length, FM_SCAN_LIMIT)))?.end ?? 0
+    frontmatterRange(frontmatterHeadText(state.doc))?.end ?? 0
   const wraps = collectCalloutWrappers(tree, state.doc, fmEnd)
   if (wraps.length === 0) {
     return BlockWrapper.set([])

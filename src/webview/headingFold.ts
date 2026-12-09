@@ -42,8 +42,8 @@ import { TOOLTIP_KEYS_SEPARATOR } from './tooltipCard'
 import { formatBindingLabel } from '../shared/keybindings'
 import type { HeadingFoldPaintProbe } from '../shared/protocol'
 import {
-  FM_SCAN_LIMIT,
   docInput,
+  frontmatterHeadText,
   frontmatterRange,
   headingLevelOf,
   markdownTreeParser,
@@ -88,7 +88,7 @@ export interface HeadingFoldSpan {
  */
 export function collectHeadings(doc: Text, tree?: Tree): HeadingInfo[] {
   const parsed: Tree = tree ?? markdownTreeParser.parse(docInput(doc))
-  const fm = frontmatterRange(doc.sliceString(0, Math.min(doc.length, FM_SCAN_LIMIT)))
+  const fm = frontmatterRange(frontmatterHeadText(doc))
   const fmEnd = fm ? fm.end : 0
   const out: HeadingInfo[] = []
   const descend = (node: SyntaxNode): void => {

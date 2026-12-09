@@ -377,6 +377,49 @@ try {
     await page.close()
   }
 
+  // ---- 8192 边界：假围栏无删除入口；真换行和 EOF 可以精确删除 ----
+  const headAtLimit = '---\ntitle: before\n# ' + 'a'.repeat(8168) + '\n---'
+  assert.equal(headAtLimit.length, 8192)
+  {
+    const { page, errors } = await openPage()
+    const text = headAtLimit + 'suffix\nBody'
+    await page.evaluate((t) => window.initFmDoc(t, 'live'), text)
+    assert.equal(await page.locator('.vsidian-fm-header').count(), 0, '假围栏不应成型为属性卡')
+    assert.equal(await page.locator('.vsidian-fm-delete').count(), 0, '假围栏不应发射删除按钮')
+    assert.equal(await page.locator('.vsidian-fm-edit').count(), 0, '假围栏不应发射编辑按钮')
+
+    const selection = { anchor: text.indexOf('before'), head: text.indexOf('before') + 'before'.length }
+    await page.evaluate((range) => window.controller.getView().dispatch({ selection: range }), selection)
+    const observed = await page.evaluate(() => {
+      const { anchor, head } = window.controller.getView().state.selection.main
+      return { anchor, head, text: window.fmDoc() }
+    })
+    assert.deepEqual(observed, { ...selection, text }, '普通正文保持原文及指定选区')
+    assert.deepEqual(await editRequests(page), [], '识别和选区变化均不写回')
+    assert.deepEqual(errors, [], '页面不能有未捕获异常')
+    await page.close()
+  }
+
+  for (const [tail, body] of [['\nBody', 'Body'], ['', '']]) {
+    const { page, errors } = await openPage()
+    const text = headAtLimit + tail
+    await page.evaluate((t) => window.initFmDoc(t, 'live'), text)
+    const remove = page.locator('button.vsidian-fm-delete')
+    assert.ok(await page.locator('.vsidian-fm-header').isVisible(), '真实换行或 EOF 应正常绘制属性卡')
+    await remove.click()
+    assert.equal(await remove.textContent(), '确认删除')
+    assert.equal(await page.evaluate(() => window.fmDoc()), text, '首击仅进入确认态')
+    assert.deepEqual(await editRequests(page), [], '首击不写回')
+    await remove.click()
+    assert.equal(await page.evaluate(() => window.fmDoc()), body, '二击只删除头区和一个分隔换行')
+    assert.equal(await remove.count(), 0)
+    assert.deepEqual(await editRequests(page), [{
+      seq: 1, baseVersion: 1, changes: [{ offset: 0, length: text.length - body.length, text: '' }],
+    }], '只发送一次精确删除')
+    assert.deepEqual(errors, [], '页面不能有未捕获异常')
+    await page.close()
+  }
+
   // ---- 清空仍成型，空属性卡可以再次写入 ----
   {
     const { page, errors } = await openPage()

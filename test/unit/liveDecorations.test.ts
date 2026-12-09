@@ -1209,6 +1209,49 @@ describe('B-3：frontmatter 截断口径两视图同源', () => {
     expect(splitReadingBlocks(doc)[0]!.kind).not.toBe('frontmatter')
     expect(frontmatterDecoCount(doc)).toBe(0)
   })
+
+  const headAtLimit = '---\ntitle: before\n# ' + 'a'.repeat(8168) + '\n---'
+
+  it('8192 边界：删掉围栏后缀恢复属性卡，再插回后缀立即撤销卡片装饰', async () => {
+    const { splitReadingBlocks } = await import('../../src/webview/readingBlocks')
+    const text = headAtLimit + 'suffix\nBody'
+    const boundary = 8192
+    expect(headAtLimit).toHaveLength(boundary)
+    let state = stateWithDoc(text)
+    const hasCard = () => collect(state.field(liveDecorationsField).decos)
+      .some((item) => item.widget?.startsWith('FmCardHeaderWidget:'))
+    const expectNoCard = () => {
+      expect(state.field(liveDecorationsField)).toMatchObject({ fm: null, fmModel: null })
+      expect(hasCard()).toBe(false)
+    }
+    expectNoCard()
+    expect(splitReadingBlocks(text).map((block) => block.kind)).not.toContain('frontmatter')
+
+    state = state.update({ changes: { from: boundary, to: boundary + 'suffix'.length } }).state
+    expect(state.field(liveDecorationsField)).toMatchObject({
+      fm: { start: 0, end: boundary }, fmModel: { closeTo: boundary },
+    })
+    expect(hasCard()).toBe(true)
+    expect(splitReadingBlocks(state.doc.toString())[0]).toMatchObject({ kind: 'frontmatter', end: boundary })
+    expect(setsEqual(state, buildLivePreviewDecorations(state.doc, state.selection))).toBe(true)
+
+    state = state.update({ changes: { from: boundary, insert: 'suffix' } }).state
+    expectNoCard()
+    expect(setsEqual(state, buildLivePreviewDecorations(state.doc, state.selection))).toBe(true)
+  })
+
+  it('8192 边界：CRLF 的第二个字符发生编辑时也重算头区', () => {
+    // Text 直接保留 CR，验证有界扫描依赖的第二个边界字符。
+    const doc = Text.of((headAtLimit + '\r\nBody').split('\n'))
+    let state = EditorState.create({ doc, extensions: [liveDecorationsField] })
+    const lf = 8193
+    expect(state.field(liveDecorationsField).fm).toEqual({ start: 0, end: 8192 })
+
+    state = state.update({ changes: { from: lf, to: lf + 1 } }).state
+    expect(state.field(liveDecorationsField).fm).toBeNull()
+    state = state.update({ changes: { from: lf, insert: '\n' } }).state
+    expect(state.field(liveDecorationsField).fm).toEqual({ start: 0, end: 8192 })
+  })
 })
 
 // ---- HTML 注释淡化装饰（#139）----

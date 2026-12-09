@@ -131,6 +131,15 @@ describe('collectHeadings：标题序列与节边界', () => {
     expect(hs.map((h) => h.level)).toEqual([1])
   })
 
+  it.each([['suffix', [3, 5]], ['', [5]]] as const)(
+    '8192 边界：大纲和折叠按真实闭合行排除 YAML 中的标题（后缀 %j）', (suffix, lines) => {
+      const headAtLimit = '---\ntitle: before\n# ' + 'a'.repeat(8168) + '\n---'
+      const doc = foldState(headAtLimit + suffix + '\n# 正文\na').doc
+      expect(collectHeadings(doc).map((heading) => doc.lineAt(heading.key).number)).toEqual(lines)
+      expect(extractOutline(doc).map((item) => item.line)).toEqual(lines)
+    },
+  )
+
   it('可折叠判定：空节与纯空白节不可折叠', () => {
     const emptyDoc = '# A\n# B\n'
     const state1 = foldState(emptyDoc)

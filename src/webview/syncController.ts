@@ -394,7 +394,7 @@ import { TABLE_CELL_INPUT_CLASS } from './tableCellInput'
 import { hasCopyableTableRegion, runCreateTable, runTableEdit, runTableEditAt, selectedTableRegionMarkdown, tableRowsAt } from './tableEditing'
 import { planTableRegionDelete, serializeTableRegion, type TableRegion } from './tableRegion'
 import { planTableQuoteLevel } from './tableStructure'
-import { FM_SCAN_LIMIT, frontmatterRange } from '../shared/markdownDoc'
+import { frontmatterRange } from '../shared/markdownDoc'
 import {
   outlineChangesOrdered,
   outlineCopyText,
@@ -8403,7 +8403,7 @@ export class WebviewSyncController {
     }
     const text = view.state.doc.toString()
     const lines = text.split('\n')
-    const fm = frontmatterRange(text.slice(0, FM_SCAN_LIMIT))
+    const fm = frontmatterRange(text)
     const fmEndLine = fm === null ? -1 : text.slice(0, fm.end).split('\n').length - 1
     const lineIndex = view.state.doc.lineAt(pos).number - 1
     const zone = contextMenuZoneAt(lines, lineIndex, fmEndLine)

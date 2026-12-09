@@ -53,6 +53,7 @@ import {
   chainAt,
   docInput,
   FM_SCAN_LIMIT,
+  frontmatterHeadText,
   frontmatterRange,
   headingLevelOf,
   markdownTreeParser,
@@ -2041,21 +2042,12 @@ function htmlBoundaryRebuildRanges(
 }
 
 function frontmatterOf(doc: Text): SourceRange | null {
-  // 有界扫描：frontmatter 判定只依赖文档头部（markdownDoc 内限制扫描长度）
-  return frontmatterRange(headText(doc))
+  return frontmatterRange(frontmatterHeadText(doc))
 }
 
-/** 成型模型解析（head 有界文本；fm 为 null 时恒 null） */
+/** 成型模型只解析已确认的头区，不消费扫描用的边界字符。 */
 function frontmatterModelOf(doc: Text, fm: SourceRange | null): FmTableModel | null {
-  if (!fm) {
-    return null
-  }
-  return parseFrontmatterTable(headText(doc), fm)
-}
-
-/** 文档头部字符串（frontmatter 判定的输入，有界；截断口径同源 markdownDoc） */
-function headText(doc: Text): string {
-  return doc.sliceString(0, Math.min(doc.length, FM_SCAN_LIMIT))
+  return fm ? parseFrontmatterTable(doc.sliceString(0, fm.end), fm) : null
 }
 
 /** 全量构建（create / 全文替换 / 探针对拍；calloutWrapped 与装配侧
@@ -2939,11 +2931,10 @@ export const liveDecorationsField = StateField.define<LiveDecoState>({
     const changes = base ? base.changes.compose(tr.changes) : tr.changes
     const changed = base ? rebuildChangedRanges(changes) : stepChanged
     const prevOverrides = base?.gridOverrides ?? value.gridOverrides
-    // fmTouched 精确口径：fm 存在时只认 fm 区间内（含闭边界）的变更
-    // （正文击键不重析头区）；fm.end 是闭合行行尾不含换行——删除其后
-    // 换行会把闭合行与正文合并（头区失效），fromA === fm.end 须触发
-    // 重析；fm 尚未识别时头部 8192 内的变更都要检测（构造头区场景）
-    const fmTouched = changed.some((c) => c.fromA <= (before.fm ? before.fm.end : FM_SCAN_LIMIT))
+    // 闭合围栏的行尾也参与判定：在 fm.end 插入字符或删除换行可使头区失效。
+    // 未识别头区或围栏恰止于扫描上限时，还需检查 CRLF 的第二个字符。
+    const fmLastRelevantOffset = before.fm && before.fm.end < FM_SCAN_LIMIT ? before.fm.end : FM_SCAN_LIMIT + 1
+    const fmTouched = changed.some((c) => c.fromA <= fmLastRelevantOffset)
     const fm = fmTouched ? frontmatterOf(doc) : before.fm
     const parsed = tr.docChanged
       ? parseTree(

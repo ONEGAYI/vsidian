@@ -51,6 +51,20 @@ describe('frontmatterRange：frontmatter 边界判定（两视图共用语义）
     expect(frontmatterRange(text)).toBeNull()
   })
 
+  const beforeBoundaryFence = '---\ntitle: before\n# ' + 'a'.repeat(8168) + '\n'
+
+  it.each(['---suffix\nBody', '...suffix\nBody', '---   \nBody', '---\rX\nBody'])(
+    '8192 边界：围栏同行还有字符时不识别（%j）', (ending) => {
+      expect(frontmatterRange(beforeBoundaryFence + ending)).toBeNull()
+    },
+  )
+
+  it.each([['LF', '\nBody'], ['CRLF', '\r\nBody'], ['EOF', '']])(
+    '8192 边界：闭合围栏后为真实 %s，仍识别头区', (_boundary, rest) => {
+      expect(frontmatterRange(beforeBoundaryFence + '---' + rest)).toEqual({ start: 0, end: 8192 })
+    },
+  )
+
   it('结束行前允许任意内容行（含缩进/列表形态）', () => {
     const text = '---\n- 列表形态\n  缩进行\n---\n'
     const r = frontmatterRange(text)

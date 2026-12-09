@@ -122,6 +122,11 @@ export const markdownTreeParser: MarkdownParser = baseMarkdownParser.configure([
  *  阅读切块共用——结束行落在界限外时不识别，两视图一致降级为普通 Markdown） */
 export const FM_SCAN_LIMIT = 8192
 
+/** 读取待扫描的头部，多取两个 UTF-16 单元只用于确认 LF 或 CRLF 行尾。 */
+export function frontmatterHeadText(doc: { length: number; sliceString(from: number, to: number): string }): string {
+  return doc.sliceString(0, Math.min(doc.length, FM_SCAN_LIMIT + 2))
+}
+
 export function isFrontmatterOpenLine(line: string): boolean {
   return /^-{3}\s*$/.test(line)
 }
@@ -137,10 +142,7 @@ export function isFrontmatterFenceLine(line: string): boolean {
  * 扫描有界（FM_SCAN_LIMIT）：超长头块按未识别降级，两视图同源同判定。
  */
 export function frontmatterRange(text: string): SourceRange | null {
-  if (text.length > FM_SCAN_LIMIT) {
-    text = text.slice(0, FM_SCAN_LIMIT)
-  }
-  const lines = text.split('\n')
+  const lines = text.slice(0, FM_SCAN_LIMIT).split('\n')
   if (lines.length < 2 || !isFrontmatterOpenLine(lines[0]!)) {
     return null
   }
@@ -152,6 +154,12 @@ export function frontmatterRange(text: string): SourceRange | null {
     }
   }
   if (end < 0) {
+    return null
+  }
+  // 切片尾不是文档尾。命中最后一行时，须确认下一个字符确实开始换行；
+  // 同行还有字母、空格等字符，说明闭合行未在扫描上限内完整结束。
+  if (end === lines.length - 1 && text.length > FM_SCAN_LIMIT && text[FM_SCAN_LIMIT] !== '\n' &&
+    !(text[FM_SCAN_LIMIT] === '\r' && text[FM_SCAN_LIMIT + 1] === '\n')) {
     return null
   }
   let offset = 0
