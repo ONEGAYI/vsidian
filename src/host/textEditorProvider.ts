@@ -661,12 +661,12 @@ export function createTextEditorProvider(
     })
     context.subscriptions.push({ dispose: releaseSettingsWatch })
   }
-  /** P2-13（#290）最近一条「面板关闭残留输入」快照（宿主留存）：无条件记录
-   *  ——「取消不静默清除宿主已收到快照」的可观测实现；测试钩子
-   *  getLastClosedInput 暴露，放弃当前版本时清除 */
-  let lastClosedInput:
-    | { docUri: string; webviewText?: string; fragments: string[]; fromRefPort?: boolean }
-    | undefined
+  type ClosedInputSnapshot = { docUri: string; webviewText?: string; fragments: string[]; fromRefPort?: boolean }
+  /** P2-13（#290）宿主留存的最近一条关闭快照，供测试钩子观测。
+   *  各条通知的操作目标由各自捕获的快照决定。 */
+  let lastClosedInput: ClosedInputSnapshot | undefined
+  /** 按需截获关闭通知的选择入口：真宿主测试无法点击通知按钮。 */
+  let closedInputNoticesForTest: Map<string, (choice: 'compare' | 'discard') => boolean | Promise<boolean>> | undefined
 
   /** PDF 导出入口执行体（四个能入口共用）：定义在文件后段（依赖
    *  pdfExportModal 与 provider 自身），面板端口注入早于它的初始化——注入
@@ -2169,15 +2169,14 @@ export function createTextEditorProvider(
     // panel-closed-with-input：面板关闭（或 SSH 断连触发的 dispose）时未确认
     // 输入仍在宿主快照中——提示取回，不得误报已保存。文本优先取 webview
     // 即时上报的全文快照（#21：含暂停后新输入与暂缓集内容），回退逐笔片段。
-    // P2-13（#290）：快照无条件留存（lastClosedInput）——「取消不静默清除
-    // 宿主已收到快照」；引用编辑端口（虚拟面板）来源的通知呈现三项当次选择
-    // （复用 P2-12 语义），根面板来源维持既有「复制取回」
-    lastClosedInput = {
+    // 引用编辑端口的通知捕获各自的快照；根面板沿用「复制取回」。
+    const closedInput: ClosedInputSnapshot = {
       docUri: notice.docUri,
       webviewText: notice.webviewText,
       fragments: notice.fragments,
       ...(notice.fromRefPort ? { fromRefPort: true } : {}),
     }
+    lastClosedInput = closedInput
     const closedText = notice.webviewText ?? notice.fragments.join('\n')
     if (notice.fromRefPort) {
       // 三项当次选择（与 webview 暂停现场同义）：对比并解决（宿主快照 →
@@ -2186,19 +2185,23 @@ export function createTextEditorProvider(
       // 不借用文档级回滚）；取消（快照原样留存，不自动清除）
       const compareLabel = t('host.conflictCompareLabel')
       const discardVersionLabel = t('host.conflictDiscardLabel')
+      const onPick = (pick: string | undefined): boolean | Promise<boolean> => {
+        if (pick === compareLabel) return runClosedInputCompare(closedInput)
+        if (pick === discardVersionLabel) return discardClosedInput(closedInput)
+        return false
+      }
+      if (closedInputNoticesForTest) {
+        closedInputNoticesForTest.set(notice.docUri, (choice) =>
+          onPick(choice === 'compare' ? compareLabel : discardVersionLabel))
+        return
+      }
       void vscode.window
         .showWarningMessage(
           t('host.refClosedWithInput', { name, text: closedText.slice(0, 120) }),
           compareLabel,
           discardVersionLabel,
         )
-        .then((pick) => {
-          if (pick === compareLabel) {
-            void runClosedInputCompare()
-          } else if (pick === discardVersionLabel) {
-            discardClosedInput()
-          }
-        })
+        .then(onPick)
       return
     }
     void vscode.window
@@ -2216,28 +2219,24 @@ export function createTextEditorProvider(
       })
   }
 
-  /** P2-13（#290）「关闭残留输入」的对比并解决：以 lastClosedInput 快照打开
-   *  原生对比页（通知按钮与 _test.closedInputConflictDiff 钩子共用同一执行
-   *  路径）。转交成功不清除快照（不宣称已合并；临时副本由宿主生命周期释放） */
-  const runClosedInputCompare = async (): Promise<boolean> => {
-    if (!lastClosedInput) {
+  /** 以此条通知的快照打开原生对比页。转交成功不清除快照；临时副本由宿主释放。 */
+  const runClosedInputCompare = async (snapshot: ClosedInputSnapshot | undefined): Promise<boolean> => {
+    if (!snapshot) {
       return false
     }
-    const text = lastClosedInput.webviewText ?? lastClosedInput.fragments.join('\n')
+    const text = snapshot.webviewText ?? snapshot.fragments.join('\n')
     if (!text) {
       return false
     }
-    return openConflictDiffForText(lastClosedInput.docUri, text)
+    return openConflictDiffForText(snapshot.docUri, text)
   }
 
-  /** P2-13（#290）「关闭残留输入」的放弃当前版本：只丢弃本次未写入目标的
-   *  输入（宿主侧即清除留存快照）；B 文档与其他视图的修改不受影响，不借用
-   *  文档级回滚（放弃语义只作用于未提交版本——P2-12 同款） */
-  const discardClosedInput = (): boolean => {
-    if (!lastClosedInput) {
+  /** 通知在选择后结束；只在它对应最近留存的快照时清掉该记录。 */
+  const discardClosedInput = (snapshot: ClosedInputSnapshot | undefined): boolean => {
+    if (!snapshot) {
       return false
     }
-    lastClosedInput = undefined
+    if (snapshot === lastClosedInput) lastClosedInput = undefined
     return true
   }
 
@@ -6606,6 +6605,22 @@ export function createTextEditorProvider(
     || readPdfRemoteTestHooks(undefined, vscode.workspace.workspaceFolders?.[0]?.uri.fsPath) !== undefined) {
     if (process.env.VSIDIAN_TEST_HOOKS === '1') {
       context.subscriptions.push(
+        vscode.commands.registerCommand('onegayi.vsidian._test.closedInputNotice',
+          (action: 'capture' | 'reset' | 'list' | 'compare' | 'discard', uri?: string) => {
+            if (action === 'capture') {
+              closedInputNoticesForTest = new Map()
+              return
+            }
+            if (action === 'reset') {
+              closedInputNoticesForTest = undefined
+              return
+            }
+            if (action === 'list') return [...(closedInputNoticesForTest?.keys() ?? [])]
+            const pick = uri === undefined ? undefined : closedInputNoticesForTest?.get(uri)
+            if (!pick || uri === undefined) return false
+            closedInputNoticesForTest?.delete(uri)
+            return pick(action)
+          }),
         vscode.commands.registerCommand('onegayi.vsidian._test.retentionBudgetStats', () => retentionBudget.stats()),
         vscode.commands.registerCommand('onegayi.vsidian._test.pdfStyleReplyGate', (action: 'arm' | 'pending' | 'release') => {
           if (action === 'arm') pdfStyleReplyGate = {}
@@ -6821,12 +6836,11 @@ export function createTextEditorProvider(
       'onegayi.vsidian._test.getLastClosedInput',
       () => lastClosedInput,
     ),
-    // P2-13（#290）「关闭残留输入」三项选择的执行路径驱动（宿主通知按钮
-    // 无法在集成测试中点击；钩子与按钮走同一函数——行为等价的执行载体）
+    // P2-13（#290）单目标用例操作最近的快照；双目标用例按实际通知选择。
     vscode.commands.registerCommand('onegayi.vsidian._test.closedInputConflictDiff', () =>
-      runClosedInputCompare()),
+      runClosedInputCompare(lastClosedInput)),
     vscode.commands.registerCommand('onegayi.vsidian._test.discardClosedInput', () => ({
-      discarded: discardClosedInput(),
+      discarded: discardClosedInput(lastClosedInput),
     })),
     vscode.commands.registerCommand(
       // 宿主缓存的 view.state（模式主动回报的观测面）：断言宿主侧写命令
