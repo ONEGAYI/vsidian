@@ -120,4 +120,10 @@ export const CHROME_CONTRACT_PROBES: readonly ChromeContractProbe[] = [
   //      行为路径验证） ----
   { id: 'addon-toolbar-slot', selector: '#app .vsidian-toolbar .vsidian-addon-toolbar-slot', expected: 'rgb(248, 0, 1)' },
   { id: 'addon-panel-dock', selector: '#app .vsidian-main .vsidian-addon-panel-dock', expected: 'rgb(249, 0, 1)' },
+  // 预览地图：关闭或窄窗时不占位，所有样式入口仍可被片段命中。
+  { id: 'minimap', selector: '#app .vsidian-minimap', expected: 'rgb(250, 0, 1)' },
+  { id: 'minimap-resizer', selector: '#app .vsidian-minimap .vsidian-minimap-resizer', expected: 'rgb(251, 0, 1)' },
+  { id: 'minimap-slider', selector: '#app .vsidian-minimap .vsidian-minimap-slider', expected: 'rgb(252, 0, 1)' },
+  { id: 'minimap-scrollbar', selector: '#app .vsidian-minimap .vsidian-minimap-scrollbar', expected: 'rgb(253, 0, 1)' },
+  { id: 'minimap-scrollbar-thumb', selector: '#app .vsidian-minimap .vsidian-minimap-scrollbar-thumb', expected: 'rgb(254, 0, 1)' },
 ]

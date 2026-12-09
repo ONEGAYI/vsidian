@@ -825,6 +825,7 @@ interface ViewState {
   }
   /** 绘制层探针（P0 回归）：正文可见性 / CM6 注入样式存活 / 行号禁选 / 明暗声明与光标实值 */
   paint?: {
+    minimap?: PaintProbe['minimap']
     workspaceFiles?: PaintProbe['workspaceFiles']
     textVisible: boolean
     liveEnd?: { lineTopPx: number; endGapPx: number; textPainted: boolean; blankBelow: boolean }
@@ -6462,6 +6463,47 @@ export const cases: Array<[string, () => Promise<void>]> = [
     // 清理：恢复 fixture 默认值
     await vscode.commands.executeCommand(CMD.setSettings, { 'test.flag': false })
     await vscode.commands.executeCommand(CMD.closeSettingsPage)
+  }],
+
+  ['预览地图：宿主绘制、宽度持久化与双面板全局开关', async () => {
+    const first = 'untouched.md'
+    const second = 'crlf.md'
+    const getSettings = () => vscode.commands.executeCommand<Record<string, unknown>>(CMD.getSettings)
+    const previous = await getSettings()
+    const original = await readDisk(first)
+    try {
+      await vscode.commands.executeCommand(CMD.setSettings, { 'editor.minimap': true, 'editor.minimapWidth': 100 })
+      await openWithEditor(first)
+      await waitSessionReady(first)
+      await waitViewState(first, v => !!v.paint?.minimap?.visible &&
+        v.paint.minimap.inkPixels > 0 && v.paint.minimap.sliderPainted)
+      await openWithEditor(second, true)
+      await waitSessionReady(second)
+      const received = await vscode.commands.executeCommand(CMD.injectWebviewReceived, wsUri(first).toString(),
+        { kind: 'minimap.width.set', width: 140 })
+      assert(received === true, '调宽必须走生产 provider 消息入口')
+      await poll('预览地图宽度写入用户设置', async () =>
+        (await getSettings())['editor.minimapWidth'] === 140 ? true : undefined)
+      for (const file of [first, second]) {
+        await waitViewState(file, v => v.settings?.['editor.minimapWidth'] === 140)
+      }
+      await vscode.commands.executeCommand('onegayi.vsidian.editor.toggleMinimap')
+      await poll('全局开关持久化', async () => (await getSettings())['editor.minimap'] === false ? true : undefined)
+      for (const file of [first, second]) {
+        await waitViewState(file, v => v.settings?.['editor.minimap'] === false && v.paint?.minimap?.visible === false)
+      }
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+      await openWithEditor(first)
+      await waitSessionReady(first)
+      await waitViewState(first, v => v.settings?.['editor.minimap'] === false &&
+        v.settings?.['editor.minimapWidth'] === 140)
+      assert(await readDisk(first) === original, '预览地图全程不写笔记')
+    } finally {
+      await vscode.commands.executeCommand(CMD.setSettings, {
+        'editor.minimap': previous['editor.minimap'],
+        'editor.minimapWidth': previous['editor.minimapWidth'],
+      })
+    }
   }],
 
   // ---- #96：语言设置项与切换即生效 ----

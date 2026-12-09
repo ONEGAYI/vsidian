@@ -93,6 +93,8 @@ describe('快照读取', () => {
     'pdfExport.pageNumberPosition': 'footer-center',
     'pdfExport.bookmarksEnabled': false,
       'editor.readableLineWidth': 0,
+      'editor.minimap': true,
+      'editor.minimapWidth': 100,
       // #222 嵌入限高（Reading 嵌入卡片内容滚动区上限）
       'embed.maxHeight': 480,
       'embed.maxDepth': 3,

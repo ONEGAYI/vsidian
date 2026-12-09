@@ -202,7 +202,7 @@ try {
 
   // ---- 场景 G：递归孙卡（子文档 md → 内层资料.pdf 卡） ----
   // 顶部卡片的断言先做完：滚动整篇文档会回收并重建卡片，探针索引随之变化。
-  const pane = page.locator('.vsidian-main > .vsidian-view-reading')
+  const pane = page.locator('.vsidian-editor-row > .vsidian-view-reading')
   const waitForGrandchildUnmount = () => page.waitForFunction(() =>
     !window.readEmbedCards().some(c => c.rootHost === 'reading' && c.depth >= 2),
   null, { timeout: 10000 })

@@ -169,6 +169,7 @@ try {
     return {
       tableW: table?.getBoundingClientRect().width ?? 0,
       tableLeft: table?.getBoundingClientRect().left ?? 0,
+      columnLeft: view ? view.getBoundingClientRect().left + (view.clientWidth - 600) / 2 : -1,
       preW: pre?.getBoundingClientRect().width ?? 0,
       fmW: fm?.getBoundingClientRect().width ?? 0,
       mermaidW: mermaid?.getBoundingClientRect().width ?? 0,
@@ -176,8 +177,11 @@ try {
       paragraphLeft: view?.querySelector('.vsidian-reading-paragraph')?.getBoundingClientRect().left ?? 0,
     }
   })
-  check('A7 宽表格钳制进正文列（600）', wideBlocks.tableW <= 610 && wideBlocks.tableLeft > 300,
-    `表宽=${wideBlocks.tableW.toFixed(1)} 左缘=${wideBlocks.tableLeft.toFixed(1)}（列内居中）`)
+  check('A7 宽表格钳制进剩余正文区内居中的 600px 列',
+    Math.abs(wideBlocks.tableW - 600) < 2 &&
+    Math.abs(wideBlocks.tableLeft - wideBlocks.columnLeft) < 2 &&
+    Math.abs(wideBlocks.tableLeft - wideBlocks.paragraphLeft) < 2,
+    `表宽=${wideBlocks.tableW.toFixed(1)} 左缘=${wideBlocks.tableLeft.toFixed(1)} 预期=${wideBlocks.columnLeft.toFixed(1)}`)
   check('A7 代码块钳制进正文列（600）', wideBlocks.preW <= 610 && wideBlocks.preW > 0,
     `代码块宽=${wideBlocks.preW.toFixed(1)}`)
   check('A7 frontmatter 卡钳制进正文列（600）', wideBlocks.fmW <= 601 && wideBlocks.fmW > 0,
@@ -308,7 +312,9 @@ try {
       requestAnimationFrame(() => requestAnimationFrame(resolve))))
     await settle()
     const wide = await measure()
-    await tablePage.setViewportSize({ width: 500, height: 720 })
+    // 旧 500px 场景测的是正文列预算：默认地图占 100px，补回视口宽度，
+    // 保留原列宽差值阈值；下面也单独验证更窄的 500px 编辑器仍能折行。
+    await tablePage.setViewportSize({ width: 600, height: 720 })
     await settle()
     const narrow = await measure()
     check('阅读表格窄窗不横向溢出，长行内代码在格内折行',
@@ -317,6 +323,12 @@ try {
     check('阅读表格随窗口重新分配列宽，长内容列比序号列宽',
       narrow.widths[4] < wide.widths[4] - 20 && narrow.widths[4] > narrow.widths[0] + 12,
       JSON.stringify({ before: wide.widths, after: narrow.widths }))
+    await tablePage.setViewportSize({ width: 500, height: 720 })
+    await settle()
+    const withMinimap = await measure()
+    check('500px 窄窗地图占位后长代码仍在表格内折行',
+      withMinimap.overflow < 2 && withMinimap.wrappedInside && withMinimap.widths[4] < narrow.widths[4],
+      JSON.stringify({ narrow, withMinimap }))
     await table.screenshot({ path: artifactPath(root, 'reading-table-narrow.png') })
     await tablePage.setViewportSize({ width: 960, height: 720 })
     await settle()

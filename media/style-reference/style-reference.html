@@ -76,7 +76,7 @@ ul.legend { padding-left: 18px; font-size: 13px; }
 
       <p class="obsidian">Obsidian 对应：.markdown-source-view（编辑区容器）、.mod-cm6（CM6 模式标记）、.cm-s-obsidian（CM 主题容器）</p>
 <p class="aliases">别名承诺：<code>markdown-source-view</code> <code>mod-cm6</code> <code>cm-s-obsidian</code></p>
-      <p class="dom">DOM 关系：#app 直接子元素；阅读模式下 display:none 但 DOM 常驻（样式仍可命中，探针口径与 LineGutterProbe 同理）。</p>
+      <p class="dom">DOM 关系：#app 的后代；阅读模式下主容器 display:none 但 DOM 常驻（样式仍可命中）。</p>
       <pre><code>.markdown-source-view.mod-cm6 {
   /* Obsidian 容器写法：经别名桥命中 live 容器 */
 }</code></pre>
@@ -90,7 +90,7 @@ ul.legend { padding-left: 18px; font-size: 13px; }
 
       <p class="obsidian">Obsidian 对应：.markdown-preview-view（阅读视图容器）</p>
 <p class="aliases">别名承诺：<code>markdown-preview-view</code></p>
-      <p class="dom">DOM 关系：#app 直接子元素；块内为 markdown-it 渲染的真实语义标签，标签选择器（p/h1/strong 等）作为容器后代天然命中。</p>
+      <p class="dom">DOM 关系：#app 的后代；块内为 markdown-it 渲染的真实语义标签，标签选择器（p/h1/strong 等）作为容器后代天然命中。</p>
       <pre><code>.markdown-preview-view p {
   /* Obsidian 阅读容器写法：经别名桥命中阅读容器 */
 }</code></pre>
@@ -1448,7 +1448,7 @@ ul.legend { padding-left: 18px; font-size: 13px; }
     </article>
   </section>
   <section class="domain" data-domain="chrome">
-    <h1 style="font-size:19px;margin-bottom:4px">界面域（137 条）</h1>
+    <h1 style="font-size:19px;margin-bottom:4px">界面域（147 条）</h1>
     <p class="note">界面域条目（#133 起逐项核实）：静态入口经探针在真实渲染中断言，交互态入口由浏览器/集成套件按行为路径验证；第三方渲染器（KaTeX/Mermaid）内部 DOM 不承诺为稳定接口（见各域「限制」类目）。</p>
     <h2>界面域 · 公式（5）</h2>
     <article class="entry" id="live-math">
@@ -3345,6 +3345,147 @@ ul.legend { padding-left: 18px; font-size: 13px; }
       <pre><code>#app { --vsidian-fold-ellipsis-color: …; }</code></pre>
       <p class="verify">验证：单元 headingFoldCssContract：#app 块定义与占位规则引用</p>
       <p class="life">引入：#414（2026-10-08）</p>
+    </article>
+    <h2>界面域 · 预览地图（10）</h2>
+    <article class="entry" id="minimap">
+      <h3><code>.vsidian-minimap</code><span class="eid">minimap</span></h3>
+      <p class="purpose">主文档右侧微缩导航容器；开启时给正文让出实际可用宽度。</p>
+      <p class="views"><span class="badge">实时预览</span><span class="badge">阅读</span> <span class="support support-none">none</span></p>
+<p class="states">状态：实时预览、阅读共用，默认开启；关闭或窄窗时不占位。</p>
+      <p class="obsidian">Obsidian 对应：无对应物</p>
+
+      <p class="dom">DOM 关系：主编辑区顶部控件之后、右侧大纲栏之前；与两个主正文视图并列。</p>
+      <pre><code>.vsidian-minimap {
+  --vsidian-minimap-width: 120px;
+}</code></pre>
+      <p class="verify">验证：浏览器 minimap（绘制与交互）；cssProbe.chromeSelectors[&quot;minimap&quot;]</p>
+      <p class="life">引入：预览地图 Phase 1（2026-12-09）</p>
+    </article>
+    <article class="entry" id="minimap-resizer">
+      <h3><code>.vsidian-minimap-resizer</code><span class="eid">minimap-resizer</span></h3>
+      <p class="purpose">地图左缘拖动、键盘调宽和双击复位的分隔条。</p>
+      <p class="views"><span class="badge">实时预览</span><span class="badge">阅读</span> <span class="support support-none">none</span></p>
+<p class="states">状态：悬停或拖动时点亮分隔线；聚焦可用键盘操作。</p>
+      <p class="obsidian">Obsidian 对应：无对应物</p>
+
+      <p class="dom">DOM 关系：地图的左侧纵向热区。</p>
+      <pre><code>.vsidian-minimap-resizer:hover {
+  background: color-mix(in srgb, var(--vscode-focusBorder) 12%, transparent);
+}</code></pre>
+      <p class="verify">验证：浏览器 minimap（绘制与交互）；cssProbe.chromeSelectors[&quot;minimap-resizer&quot;]</p>
+      <p class="life">引入：预览地图 Phase 1（2026-12-09）</p>
+    </article>
+    <article class="entry" id="minimap-slider">
+      <h3><code>.vsidian-minimap-slider</code><span class="eid">minimap-slider</span></h3>
+      <p class="purpose">覆盖缩略图的正文视口指示器；拖动可滚动正文。</p>
+      <p class="views"><span class="badge">实时预览</span><span class="badge">阅读</span> <span class="support support-none">none</span></p>
+<p class="states">状态：地图显示时常驻淡显，悬停和拖动加深。</p>
+      <p class="obsidian">Obsidian 对应：无对应物</p>
+
+      <p class="dom">DOM 关系：地图内、画布之上；右侧不覆盖滚动条。</p>
+      <pre><code>.vsidian-minimap-slider {
+  outline: 1px solid var(--vsidian-minimap-border);
+}</code></pre>
+      <p class="verify">验证：浏览器 minimap（绘制与交互）；cssProbe.chromeSelectors[&quot;minimap-slider&quot;]</p>
+      <p class="life">引入：预览地图 Phase 1（2026-12-09）</p>
+    </article>
+    <article class="entry" id="minimap-scrollbar">
+      <h3><code>.vsidian-minimap-scrollbar</code><span class="eid">minimap-scrollbar</span></h3>
+      <p class="purpose">地图最右侧竖向滚动轨；点击轨道或用键盘可以滚正文。</p>
+      <p class="views"><span class="badge">实时预览</span><span class="badge">阅读</span> <span class="support support-none">none</span></p>
+<p class="states">状态：地图显示时替代主正文竖条，不接管横向滚动。</p>
+      <p class="obsidian">Obsidian 对应：无对应物</p>
+
+      <p class="dom">DOM 关系：地图右侧轨道，内含竖向滑块。</p>
+      <pre><code>.vsidian-minimap-scrollbar {
+  background: var(--vscode-editor-background);
+}</code></pre>
+      <p class="verify">验证：浏览器 minimap（绘制与交互）；cssProbe.chromeSelectors[&quot;minimap-scrollbar&quot;]</p>
+      <p class="life">引入：预览地图 Phase 1（2026-12-09）</p>
+    </article>
+    <article class="entry" id="minimap-scrollbar-thumb">
+      <h3><code>.vsidian-minimap-scrollbar-thumb</code><span class="eid">minimap-scrollbar-thumb</span></h3>
+      <p class="purpose">与当前正文视口比例和滚动位置同步的竖向滑块。</p>
+      <p class="views"><span class="badge">实时预览</span><span class="badge">阅读</span> <span class="support support-none">none</span></p>
+<p class="states">状态：常态、悬停、拖动沿用主题滚动条色；不可滚动时占满轨道。</p>
+      <p class="obsidian">Obsidian 对应：无对应物</p>
+
+      <p class="dom">DOM 关系：右侧轨道的子元素。</p>
+      <pre><code>.vsidian-minimap-scrollbar-thumb {
+  background: var(--vscode-scrollbarSlider-background);
+}</code></pre>
+      <p class="verify">验证：浏览器 minimap（绘制与交互）；cssProbe.chromeSelectors[&quot;minimap-scrollbar-thumb&quot;]</p>
+      <p class="life">引入：预览地图 Phase 1（2026-12-09）</p>
+    </article>
+    <article class="entry" id="var-minimap-width">
+      <h3><code>--vsidian-minimap-width</code><span class="eid">var-minimap-width</span></h3>
+      <p class="purpose">地图渲染宽度。默认取预览地图宽度设置（100px）；片段可覆写，实绘仍钳制 60–200px。</p>
+      <p class="views"><span class="badge">实时预览</span><span class="badge">阅读</span> <span class="support support-none">none</span></p>
+
+      <p class="obsidian">Obsidian 对应：无对应物</p>
+
+      <p class="dom">DOM 关系：#app 定义默认值，.vsidian-minimap 消费实际宽度；其作用域内可覆写。</p>
+      <pre><code>.vsidian-minimap {
+  --vsidian-minimap-width: 120px;
+}</code></pre>
+      <p class="verify">验证：浏览器 minimap（绘制与交互）</p>
+      <p class="life">引入：预览地图 Phase 1（2026-12-09）</p>
+    </article>
+    <article class="entry" id="var-minimap-background">
+      <h3><code>--vsidian-minimap-background</code><span class="eid">var-minimap-background</span></h3>
+      <p class="purpose">地图背景与微缩像素的混合底色，默认跟随 VS Code 地图背景或编辑器背景。</p>
+      <p class="views"><span class="badge">实时预览</span><span class="badge">阅读</span> <span class="support support-none">none</span></p>
+
+      <p class="obsidian">Obsidian 对应：无对应物</p>
+
+      <p class="dom">DOM 关系：#app 定义，地图容器及其画布消费。</p>
+      <pre><code>.vsidian-minimap {
+  --vsidian-minimap-background: var(--vscode-editor-background);
+}</code></pre>
+      <p class="verify">验证：浏览器 minimap（绘制与交互）</p>
+      <p class="life">引入：预览地图 Phase 1（2026-12-09）</p>
+    </article>
+    <article class="entry" id="var-minimap-border">
+      <h3><code>--vsidian-minimap-border</code><span class="eid">var-minimap-border</span></h3>
+      <p class="purpose">地图和正文之间的贴边分隔线颜色。</p>
+      <p class="views"><span class="badge">实时预览</span><span class="badge">阅读</span> <span class="support support-none">none</span></p>
+
+      <p class="obsidian">Obsidian 对应：无对应物</p>
+
+      <p class="dom">DOM 关系：#app 定义，由地图容器的左边线消费。</p>
+      <pre><code>.vsidian-minimap {
+  --vsidian-minimap-border: var(--vscode-panel-border);
+}</code></pre>
+      <p class="verify">验证：浏览器 minimap（绘制与交互）</p>
+      <p class="life">引入：预览地图 Phase 1（2026-12-09）</p>
+    </article>
+    <article class="entry" id="var-minimap-slider-background">
+      <h3><code>--vsidian-minimap-slider-background</code><span class="eid">var-minimap-slider-background</span></h3>
+      <p class="purpose">正文视口指示器的常态淡底。</p>
+      <p class="views"><span class="badge">实时预览</span><span class="badge">阅读</span> <span class="support support-none">none</span></p>
+
+      <p class="obsidian">Obsidian 对应：无对应物</p>
+
+      <p class="dom">DOM 关系：#app 定义，由地图内视口滑块消费。</p>
+      <pre><code>.vsidian-minimap {
+  --vsidian-minimap-slider-background: color-mix(in srgb, var(--vscode-focusBorder) 14%, transparent);
+}</code></pre>
+      <p class="verify">验证：浏览器 minimap（绘制与交互）</p>
+      <p class="life">引入：预览地图 Phase 1（2026-12-09）</p>
+    </article>
+    <article class="entry" id="var-minimap-slider-hover-background">
+      <h3><code>--vsidian-minimap-slider-hover-background</code><span class="eid">var-minimap-slider-hover-background</span></h3>
+      <p class="purpose">正文视口指示器悬停或拖动时的背景色。</p>
+      <p class="views"><span class="badge">实时预览</span><span class="badge">阅读</span> <span class="support support-none">none</span></p>
+
+      <p class="obsidian">Obsidian 对应：无对应物</p>
+
+      <p class="dom">DOM 关系：#app 定义，由地图内视口滑块悬停与拖动样式消费。</p>
+      <pre><code>.vsidian-minimap {
+  --vsidian-minimap-slider-hover-background: color-mix(in srgb, var(--vscode-focusBorder) 27%, transparent);
+}</code></pre>
+      <p class="verify">验证：浏览器 minimap（绘制与交互）</p>
+      <p class="life">引入：预览地图 Phase 1（2026-12-09）</p>
     </article>
   </section>
 <p style="margin-top:48px;color:color-mix(in srgb, currentColor 50%, transparent);font-size:12px">由 src/shared/styleContract.ts 生成（scripts/genStyleGuide.mjs）；产物一致性由 test/unit/styleGuideGen.test.ts 钉住。</p>

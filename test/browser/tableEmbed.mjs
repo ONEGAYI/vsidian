@@ -1098,6 +1098,19 @@ try {
         .find((el) => !el.closest('.vsidian-embed-card') && !el.closest('.vsidian-hover-popup'))
       return main ? { top: main.scrollTop, height: main.scrollHeight } : null
     })
+    // 驱动外层阅读口。取正文左内边距中的点，不用会随正文列宽落入乙卡的固定 x。
+    const reader = page.locator('.vsidian-editor-row > .vsidian-view-reading')
+    const wheelPoint = await reader.evaluate(main => {
+      const box = main.getBoundingClientRect()
+      return { x: box.left + parseFloat(getComputedStyle(main).paddingLeft) / 2, y: box.bottom - 70 }
+    })
+    assert.ok(await reader.evaluate((main, { x, y }) => document.elementFromPoint(x, y) === main, wheelPoint),
+      'V3 滚轮命中主阅读口的留白，而不是表格内卡')
+    const wheelReading = async (delta) => {
+      await page.mouse.move(wheelPoint.x, wheelPoint.y)
+      await page.mouse.wheel(0, delta)
+      await page.waitForTimeout(25)
+    }
     const readingWheelAway = async () => {
       // #258b 根因侧逐轮断言：滚轮进行中（每轮仅歇 25ms，第一轮兜底的
       // 120ms 停歇恢复未及运行）读两卡内层 scrollTop。根因（reorderChildren
@@ -1107,9 +1120,7 @@ try {
       // false 不再断言。第一轮兜底保留不动，终态恢复断言仍由其守护。
       let roundsInPlace = 0
       for (let i = 0; i < 140; i += 1) {
-        await page.mouse.move(430, 320)
-        await page.mouse.wheel(0, 240)
-        await page.waitForTimeout(25)
+        await wheelReading(120) // 外层每步更短，逐轮断言仍覆盖回收前的在场阶段
         const tops = await page.evaluate(() => {
           const hosts = [...document.querySelectorAll('.vsidian-reading-embed-mixed')]
             .filter((el) => !el.closest('.vsidian-embed-card') && !el.closest('.vsidian-hover-popup'))
@@ -1186,9 +1197,7 @@ try {
     assert.ok(readingOff < 2, `V3 Reading 离屏卡回收（实际剩 ${readingOff}）`)
     // 滚回（真实滚轮反向——直设 0 同样会被稳定化弹回）
     for (let i = 0; i < 80; i += 1) {
-      await page.mouse.move(430, 320)
-      await page.mouse.wheel(0, -240)
-      await page.waitForTimeout(25)
+      await wheelReading(-240)
     }
     await page.waitForTimeout(400)
     const readingBack = await readingCount()
@@ -1200,7 +1209,7 @@ try {
     // 动容器的 scrollTop（无 scroll 事件、无 JS 写入、元素与内容高度不
     // 变——七轮浏览器取证实证；此前误记为稳定化平移）。RefContentMount
     // 以最后已知值见证 + 外层滚动停歇核对 + 回收保存兜底恢复。滚轮全程
-    // 未落在卡上（target 为表头/正文段落），内层不被物理滚动，终态应为
+    // 未落在卡上（滚轮命中主阅读口的左内边距），内层不被物理滚动，终态应为
     // 保存值；重挂恢复走 restoreScroll，离屏保存经 dispose 兜底。容差
     // ±20：恢复后卡内虚拟化的锚定补偿含平台字体度量残差（Windows 实测
     // 精确 180，Linux CI 两次 attempt 稳定 168）；缺陷形态是归零 0，与
@@ -1209,6 +1218,7 @@ try {
       `V3 Reading 甲卡滚动位置恢复（实际 top=${rjia.top}，期望 ~180）`)
     assert.ok(ryi.present && Math.abs(ryi.top - 60) <= 20,
       `V3 Reading 乙卡滚动位置恢复（实际 top=${ryi.top}，期望 ~60——不串甲的 180）`)
+    console.log('V3-OBSERVE-reading-restored', JSON.stringify({ jia: rjia.top, yi: ryi.top }))
     assert.equal(await editCount6(), 0, 'V3 全程零写回')
     assert.deepEqual(errors, [], `V3 无页面错误（实际 ${JSON.stringify(errors)}）`)
     await page.close()

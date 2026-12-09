@@ -28,7 +28,7 @@ export interface SettingsStorage {
 export const SETTINGS_STORAGE_KEY = 'vsidian.settings'
 
 /** 变更监听者：保存成功后以新快照调用 */
-export type SettingsListener = (values: SettingsPayload) => void
+export type SettingsListener = (values: SettingsPayload, source?: object) => void
 
 /** 保存结果：ok 时 values 为保存后的完整快照 */
 export type SettingsApplyResult =
@@ -110,7 +110,7 @@ export class SettingsService {
    *  （设置保存与模式切换近乎同时），后果为单次开关回退、用户可再操作，
    *  不做写后自愈；集成测试侧经 cases.ts 的 waitSettings 与 runner 的每
    *  用例设置重置防护（读回校验，同 resetLastMode 的稳定窗先例） */
-  async apply(patch: unknown): Promise<SettingsApplyResult> {
+  async apply(patch: unknown, source?: object): Promise<SettingsApplyResult> {
     const current = this.getSnapshot()
     const result = applySettingsPatch(this.getDefinitions(), current, patch)
     if (!result.ok) {
@@ -135,7 +135,7 @@ export class SettingsService {
     }
     const values = this.getSnapshot()
     for (const listener of this.listeners) {
-      listener(values)
+      listener(values, source)
     }
     return { ok: true, values }
   }

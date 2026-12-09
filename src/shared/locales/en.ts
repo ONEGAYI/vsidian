@@ -48,6 +48,7 @@ export const en = {
   'toast.pasteTextOnly': 'Text pasted without the image. Use {paste} to paste the image.',
   'styleRef.category.toast': 'Toast notifications',
   'styleRef.category.wikilinkSuggest': 'Wikilink suggestions',
+  'styleRef.category.minimap': 'Minimap',
   'styleRef.category.headingFold': 'Heading folding',
   // ---- wikilinkSuggest.（双链文件联想候选，#376 T01）----
   'wikilinkSuggest.list.ariaLabel': 'Wikilink suggestions',
@@ -397,6 +398,13 @@ export const en = {
   'setting.unitMegabytes': ' MB',
   'setting.readableLineWidth.title': 'Readable line width',
   'setting.readableLineWidth.description': 'Maximum width of note text in live preview and reading view (set to "Fill" or 0 to use the full width). Setting a specific value centers the text and adjusts automatically when sidebars are open.',
+  'setting.minimap.title': 'Minimap',
+  'setting.minimap.description': 'Show a compact document overview in Live Preview and Reading view.',
+  'setting.minimapWidth.title': 'Minimap width',
+  'setting.minimapWidth.description': 'Width of the Minimap in both editor modes.',
+  'minimap.resize': 'Resize Minimap',
+  'minimap.resizeTooltip': 'Drag or use the arrow keys to resize. Double-click to reset.',
+  'minimap.scrollbar': 'Minimap scrollbar',
   'setting.readableLineWidthFill': 'Fill',
   /** #318 search reveal open hint (editor.searchRevealHint) */
   'setting.searchRevealHint.title': 'Show "Locate" prompt when opening from search',
@@ -1251,6 +1259,7 @@ export const en = {
   /** 出链面板：双模式 UI 操作，默认未绑定（评估记录见 keybindings.md） */
   'command.ui.outlinksToggle.title': 'Show or hide the outgoing links panel',
   /** #208 refresh embedded resources command (toolbar button and keybinding/command palette share it) */
+  'command.editor.toggleMinimap.title': 'Toggle Minimap',
   'command.editor.refresh.title': 'Refresh embedded resources',
   /** #237 multi-cursor: add a cursor on the line above/below (live preview only; Alt+click adds at the pointer) */
   'command.editor.addCursorAbove.title': 'Add cursor above',

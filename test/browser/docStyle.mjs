@@ -113,7 +113,7 @@ try {
   await page.evaluate(() => window.setDocStyleMode('reading'))
   // 主阅读区（.vsidian-main 直接子容器）——B 卡的隐藏 Reading 容器
   //（embed 双容器并存）不参与等待
-  await page.locator('.vsidian-main > .vsidian-view-reading .vsidian-reading-paragraph')
+  await page.locator('.vsidian-editor-row > .vsidian-view-reading .vsidian-reading-paragraph')
     .first().waitFor({ timeout: 5000 })
 
   let paint = await page.evaluate(() => window.readDocStylePaint())
@@ -164,7 +164,7 @@ try {
 
   // ---- B 嵌入隔离（Reading 卡）+ C 孙卡 + 多实例共享 ----
   // 主阅读容器内的卡（B 的隐藏 Reading 容器中的卡壳不参与等待）
-  await page.locator('.vsidian-main > .vsidian-view-reading .vsidian-embed-card')
+  await page.locator('.vsidian-editor-row > .vsidian-view-reading .vsidian-embed-card')
     .first().waitFor({ timeout: 5000 })
   // 嵌入装载异步（hover.request 微任务往返 + B/C 递归装载）——轮询至
   // 双层卡与 B/C 产物齐备（上限 8s）
@@ -344,7 +344,7 @@ try {
     window.initDocStyleDoc(a, b, c)
     window.setDocStyleMode('reading')
   }, [nativeA, nativeB, C_DOC])
-  const rootReading = '.vsidian-main > .vsidian-view-reading'
+  const rootReading = '.vsidian-editor-row > .vsidian-view-reading'
   const nestedEmbed = page.locator(`${rootReading} details.native-note-shell .vsidian-embed-card`)
   assert.equal(await nestedEmbed.count(), 1, '原生容器里的笔记必须是完整嵌入卡')
   const nestedTarget = nestedEmbed.locator('.ref-style-target')

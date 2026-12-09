@@ -1,0 +1,1224 @@
+// Phase 1: production controller, real scrolling and raster readback (no canvas or layout mocks).
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { build, artifactPath, chromium } from './runtime.mjs'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+const bundle = artifactPath(root, 'minimap/minimap.js')
+const evidence = process.env.VSIDIAN_MINIMAP_EVIDENCE ?? path.join(root, 'out/test/minimap-verify')
+await build({ entryPoints: [path.join(root, 'test/browser/minimapFixture.ts')], outfile: bundle,
+  bundle: true, format: 'iife', loader: { '.svg': 'file', '.woff2': 'file', '.woff': 'file', '.ttf': 'file' },
+  assetNames: 'assets/[name]' })
+await build({
+  entryPoints: [path.join(root, 'src/webview/mermaidEntry.ts')],
+  outdir: path.dirname(bundle), entryNames: 'mermaid', chunkNames: 'mermaid-chunks/[name]-[hash]',
+  bundle: true, platform: 'browser', format: 'esm', splitting: true, target: 'chrome118', minify: true,
+})
+await mkdir(evidence, { recursive: true })
+
+const DOC = [
+  '# Field atlas · 潮汐图谱',
+  '',
+  'A working notebook for the northern shore. The overview helps you keep your place while the notes get longer.',
+  '',
+  '> [!note]+ First light',
+  '> The tideline moved past the chalk marker at dawn.',
+  '> Record the next reading after the wind drops.',
+  '',
+  '## A short baseline',
+  '',
+  'Start at the old stone steps and trace the low-water line.',
+  '',
+  'The first three markers are visible ==from the path==.',
+  '',
+  '## Observation log',
+  '',
+  '| Station | Elevation | Notes |',
+  '| --- | ---: | --- |',
+  '| North steps | 2.4 m | Flat slate |',
+  '| Shingle shelf | 1.8 m | Wet after dawn |',
+  '| Salt grass | 2.1 m | Sheltered transect |',
+  '',
+  '> Keep each new reading on its own line. The map should show the rhythm of the note, not a second copy of it.',
+  '',
+  '~~~ts',
+  'type Station = { name: string; elevation: number }',
+  '',
+  'const first: Station = { name: "North steps", elevation: 2.4 }',
+  'function reading({ name, elevation }: Station) {',
+  '  return { station: name, exposed: elevation > 2 }',
+  '}',
+  '~~~',
+  '',
+  '$$',
+  'h(t) = h_0 + A \\cos(\\omega t)',
+  '$$',
+  '',
+  '### The next pass',
+  '',
+  ...Array.from({ length: 176 }, (_, index) => [
+    ...(index % 24 === 0 ? ['#### Transect ' + (index / 24 + 1), ''] : []),
+    'Station ' + (index + 1) + ': ' + (index % 11 === 0 ? 'tideline ' : '') +
+      ['Check the sheltered bend after the wind has dropped.', 'Two ridges run down to the water.',
+        'The chalk mark is still visible. Walk back along the lower path before sunset.',
+        'At high water, use the footbridge above the reeds.'][index % 4],
+    '',
+  ]).flat(),
+].join('\n')
+const lines = DOC.split('\n')
+const target = lines.findIndex(line => line.startsWith('Station 21:')) + 1
+const totalLines = lines.length
+
+const theme = {
+  light: {
+    'editor-background': '#faf9f6', 'editor-foreground': '#282c34', 'minimap-background': '#f4f3ef',
+    'panel-border': '#dddcd6', 'minimapSlider-background': '#6d737c66', 'minimapSlider-hoverBackground': '#56627492',
+    'scrollbarSlider-background': '#75809466', 'scrollbarSlider-hoverBackground': '#63718499',
+    'scrollbarSlider-activeBackground': '#536276bb', 'editorCursor-foreground': '#226aa1',
+    'editorLineNumber-foreground': '#747e8b', 'focusBorder': '#0873b1', 'charts-orange': '#cb7524',
+    'charts-yellow': '#ca962b', 'descriptionForeground': '#69707a', 'textCodeBlock-background': '#f1efec',
+    'symbolIcon-keywordForeground': '#7b4f9e', 'symbolIcon-classForeground': '#476f91',
+    'symbolIcon-structForeground': '#487e6d', 'symbolIcon-numberForeground': '#8b6091',
+    'debugTokenExpression-string': '#437960', 'debugTokenExpression-number': '#8a5c91',
+    'editorWidget-background': '#fffefc', 'input-background': '#ffffff', 'input-foreground': '#252932',
+  },
+  dark: {
+    'editor-background': '#1e2127', 'editor-foreground': '#d8dce3', 'minimap-background': '#22262d',
+    'panel-border': '#353b46', 'minimapSlider-background': '#bec6d55c', 'minimapSlider-hoverBackground': '#c2ccde9c',
+    'scrollbarSlider-background': '#abb7ca62', 'scrollbarSlider-hoverBackground': '#bac8de91',
+    'scrollbarSlider-activeBackground': '#c5d1e7bb', 'editorCursor-foreground': '#82bce9',
+    'editorLineNumber-foreground': '#788596', 'focusBorder': '#70a8e2', 'charts-orange': '#df983b',
+    'charts-yellow': '#e4b65b', 'descriptionForeground': '#9ca7b6', 'textCodeBlock-background': '#272c35',
+    'symbolIcon-keywordForeground': '#c79fdd', 'symbolIcon-classForeground': '#92b9d4',
+    'symbolIcon-structForeground': '#83b8a6', 'symbolIcon-numberForeground': '#c49dc8',
+    'debugTokenExpression-string': '#9cc89e', 'debugTokenExpression-number': '#caa3ce',
+    'editorWidget-background': '#2c313a', 'input-background': '#22262f', 'input-foreground': '#d8dce3',
+  },
+}
+const themeCss = (name) => Object.entries(theme[name]).map(([key, value]) => '--vscode-' + key + ':' + value).join(';')
+const mapSelector = '.vsidian-minimap'
+const canvasSelector = '.vsidian-minimap-canvas'
+const liveSelector = '.vsidian-editor-row > .vsidian-view-live .cm-scroller'
+const readingSelector = '.vsidian-editor-row > .vsidian-view-reading'
+const browser = await chromium.launch({ headless: true, ignoreDefaultArgs: ['--hide-scrollbars'],
+  channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
+const errors = []
+let passed = 0
+const pass = name => { passed++; console.log('[PASS] ' + name) }
+const within = (actual, expected, epsilon = 1) => assert.ok(Math.abs(actual - expected) <= epsilon, actual + ' ≠ ' + expected + ' ± ' + epsilon)
+const settle = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))))
+const probe = page => page.evaluate(() => window.minimapFixture.paint())
+const mapYFor = (geometry, source, fraction = 0.5) => {
+  let y = (source - 1 + fraction) * geometry.rowPitch - geometry.offset
+  for (const span of geometry.renderedSpans) {
+    if (source < span.fromLine) break
+    const lines = span.toLine - span.fromLine + 1
+    if (source <= span.toLine) return span.y + span.height * (source - span.fromLine + fraction) / lines
+    y += span.height - lines * geometry.rowPitch
+  }
+  return y
+}
+const set = (page, patch) => page.evaluate(patch => window.minimapFixture.settings(patch), patch)
+const mode = async (page, next) => {
+  await page.evaluate(next => window.minimapFixture.mode(next), next)
+  await page.locator(next === 'reading' ? readingSelector : liveSelector).waitFor()
+  await settle(page)
+}
+const switchTheme = (page, name) => page.evaluate(({ name, css }) => {
+  document.body.classList.remove('vscode-dark', 'vscode-light')
+  document.body.classList.add('vscode-' + name)
+  document.body.setAttribute('style', css)
+}, { name, css: themeCss(name) })
+
+async function capture(page, name) {
+  const png = await page.screenshot({ path: path.join(evidence, 'final-' + name + '.png') })
+  const b64 = await page.evaluate(async (source) => {
+    const bitmap = new Image()
+    bitmap.src = 'data:image/png;base64,' + source
+    await bitmap.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = 1000
+    canvas.height = Math.round(canvas.width * bitmap.height / bitmap.width)
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL('image/jpeg', 0.8).split(',')[1]
+  }, png.toString('base64'))
+  await writeFile(path.join(evidence, 'final-' + name + '-preview.jpg'), Buffer.from(b64, 'base64'))
+}
+
+async function captureMapTop(page, map) {
+  const { x, y, width } = await map.boundingBox()
+  const png = await page.screenshot({ clip: { x, y, width, height: 176 } })
+  return png.toString('base64')
+}
+
+async function captureZoomComparison(page, shots, zoomRatio) {
+  const b64 = await page.evaluate(async ({ shots, zoomRatio }) => {
+    const images = await Promise.all(shots.map(async source => {
+      const bitmap = new Image()
+      bitmap.src = 'data:image/png;base64,' + source
+      await bitmap.decode()
+      return bitmap
+    }))
+    const canvas = document.createElement('canvas')
+    canvas.width = 1000
+    canvas.height = 550
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#191c22'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.fillStyle = '#edf0f4'
+    ctx.font = '600 28px "Segoe UI", sans-serif'
+    ctx.fillText('预览地图｜等比调宽', 28, 50)
+    ctx.fillStyle = '#acb5c3'
+    ctx.font = '16px "Segoe UI", sans-serif'
+    ctx.fillText('同一篇笔记 · 阅读模式 · 两张实绘原尺寸呈现', 28, 78)
+    for (const [i, bitmap] of images.entries()) {
+      const x = 28 + i * 482
+      ctx.fillStyle = '#262a32'
+      ctx.fillRect(x, 104, 462, 418)
+      ctx.fillStyle = '#edf0f4'
+      ctx.font = '600 18px "Segoe UI", sans-serif'
+      ctx.fillText(i === 0 ? '100 px · 1.00×' : '200 px · ' + zoomRatio.toFixed(2) + '×', x + 20, 136)
+      const imageX = x + Math.floor((462 - bitmap.width) / 2)
+      ctx.drawImage(bitmap, imageX, 150)
+      ctx.strokeStyle = '#424955'
+      ctx.strokeRect(imageX - 0.5, 149.5, bitmap.width + 1, bitmap.height + 1)
+    }
+    return canvas.toDataURL('image/jpeg', 0.8).split(',')[1]
+  }, { shots, zoomRatio })
+  await writeFile(path.join(evidence, 'compare-zoom-100-vs-200.jpg'), Buffer.from(b64, 'base64'))
+}
+
+async function measureZoomPaint(page) {
+  const { sampleInk } = await probe(page)
+  assert.notEqual(sampleInk, 0, 'the minimap must report a real body-ink sample')
+  return page.locator(canvasSelector).evaluate((el, ink) => {
+    const { width, height } = el
+    const pixels = new Uint32Array(el.getContext('2d').getImageData(0, 0, width, Math.min(height, 80)).data.buffer)
+    // The first prose line is preceded by a differently colored H1 and a blank row.
+    let left = width, right = -1, firstY = -1, lastY = -1
+    for (let y = 0; y < pixels.length / width; y++) {
+      let found = false
+      for (let x = 0; x < width; x++) {
+        if (pixels[y * width + x] !== ink) continue
+        found = true
+        left = Math.min(left, x)
+        right = Math.max(right, x)
+      }
+      if (!found && firstY >= 0) break
+      if (found) {
+        if (firstY < 0) firstY = y
+        lastY = y
+      }
+    }
+    return {
+      canvasWidth: el.getBoundingClientRect().width,
+      sliderHeight: el.parentElement.querySelector('.vsidian-minimap-slider').getBoundingClientRect().height,
+      inkWidth: right - left + 1,
+      inkHeight: lastY - firstY + 1,
+    }
+  }, sampleInk)
+}
+
+async function editorPage(doc, viewport = { width: 1320, height: 830 }, deviceScaleFactor = 2, setup) {
+  const page = await browser.newPage({ viewport, deviceScaleFactor })
+  page.setDefaultTimeout(8500)
+  page.on('pageerror', error => errors.push(error.message))
+  await page.route('http://minimap.test/**', async route => {
+    const resource = new URL(route.request().url()).pathname
+    if (resource === '/') {
+      await route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body><div id="app"></div></body></html>' })
+    } else if (resource === '/picture.svg') {
+      await route.fulfill({ contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="64"><rect width="256" height="64" fill="#196dbe"/><path d="M10 50Q40 6 76 33T145 31T237 18" stroke="#9debbb" stroke-width="5" fill="none"/></svg>' })
+    } else if (/^\/(?:mermaid\.js|mermaid-chunks\/[\w.-]+\.js|assets\/[\w.-]+\.(?:woff2?|ttf|svg))$/.test(resource)) {
+      await route.fulfill({ path: path.join(path.dirname(bundle), resource.slice(1)) })
+    } else await route.fulfill({ status: 404 })
+  })
+  await page.goto('http://minimap.test/')
+  await page.evaluate(() => { window.__vsidianMermaidUri = new URL('/mermaid.js', location.href).href })
+  await switchTheme(page, 'light')
+  await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
+  await page.addStyleTag({ content:
+    'body{--vscode-font-family:"Segoe UI",sans-serif;--vscode-editor-font-family:Consolas,monospace;--vscode-editor-font-size:14px} ' +
+    '.cm-scroller::-webkit-scrollbar,.vsidian-view-reading::-webkit-scrollbar{width:13px;height:12px}' })
+  await page.addScriptTag({ path: bundle })
+  await setup?.(page)
+  await page.evaluate(doc => window.minimapFixture.init(doc), doc)
+  return page
+}
+
+const GRAPH = [
+  '~~~mermaid', 'flowchart LR', '  A[Source] --> B[Layout]', '  A --> C[Overview]', '  B --> D[Editor]', '  C --> D',
+  '  style A fill:#287f61,stroke:#56edaa,stroke-width:3px,color:#ffffff',
+  '  style D fill:#287f61,stroke:#56edaa,stroke-width:3px,color:#ffffff',
+  '~~~',
+]
+const EQUATION = '$$ y_{\\text{slider}} = \\text{progress} \\cdot (H_{\\text{map}} - H_{\\text{slider}}) $$'
+const FRACTION = ['$$', '\\frac{1+x^2}{3} = \\int_0^1 t^2\\,dt', '$$']
+
+async function spanAt(page, line, origin) {
+  try {
+    const hit = await page.waitForFunction(({ line, origin }) => window.minimapFixture.paint()?.renderedSpans?.find(s =>
+      s.fromLine <= line && line <= s.toLine && (!origin || s.origin === origin)), { line, origin })
+    return await hit.jsonValue()
+  } catch (error) {
+    console.log('[span missing]', line, origin, JSON.stringify(await probe(page)))
+    throw error
+  }
+}
+
+async function sampleBand(page, span, color) {
+  return page.locator(canvasSelector).evaluate((el, { span, color }) => {
+    const scale = el.width / el.getBoundingClientRect().width
+    const top = Math.max(0, Math.ceil(span.y * scale))
+    const height = Math.min(el.height - top, Math.floor((span.y + span.height) * scale) - top)
+    if (height <= 0) return { width: el.width, count: 0, x0: el.width, x1: -1, inkHeight: 0, scanlines: [] }
+    const rgba = el.getContext('2d').getImageData(0, top, el.width, height).data
+    let count = 0, x0 = el.width, x1 = -1, y0 = height, y1 = -1
+    const scanlines = Array.from({ length: height }, () => 0)
+    for (let i = 0; i < rgba.length; i += 4) {
+      const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2]
+      const matches = color === 'diagram' ? Math.abs(r - 40) < 22 && Math.abs(g - 127) < 22 && Math.abs(b - 97) < 22
+        // 毛边与图像缩采样会混入地图底色；只统计相对背景有清楚亮度差的像素。
+        : color === 'dark-text' ? r > 90 && g > 90 && b > 90
+        : color === 'light-text' ? r < 212 && g < 212 && b < 212
+        : color.every((v, k) => Math.abs(v - rgba[i + k]) <= 5)
+      if (!matches) continue
+      const x = i / 4 % el.width, y = Math.floor(i / 4 / el.width)
+      if (x < 5 || x > el.width - 6) continue
+      count++; scanlines[y]++; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y)
+    }
+    return { width: el.width, count, x0, x1, inkHeight: count ? y1 - y0 + 1 : 0, scanlines }
+  }, { span, color })
+}
+
+const OFFSCREEN_INK = { code: [51, 68, 101], table: [36, 91, 85] }
+
+function denseMinimapDocument() {
+  const lines = ['---', 'station: Field telemetry', 'batch: 7', '---', '',
+    '# Field telemetry', '', 'Acquisition, calibration, and validation of the station signal.', '']
+  const code = []
+  const tables = []
+  let held
+  const add = body => {
+    const fromLine = lines.length + 1
+    lines.push(...body, '')
+    return { fromLine, toLine: fromLine + body.length - 1 }
+  }
+  const table = (name, rows) => tables.push(add([
+    '| ' + name + ' | Value | Status |', '| --- | ---: | --- |', ...rows,
+  ]))
+  for (let i = 1; i <= 21; i++) {
+    if (i === 2) {
+      table('Baseline stage', ['| Aperture | 12 | Ready |', '| Offset | 8 | Nominal |',
+        '| Gain | 4 | Calibrated |', '| Signal | 22 | Tracking |', '| Noise | 2 | Below limit |',
+        '| Saturation | 0 | Clear |'])
+    }
+    if (i === 5) {
+      add(['## Validation sequence'])
+      add(GRAPH)
+      add(FRACTION)
+      add(['> [!note] Sampling', '> Keep the original frame during scroll.', '> Read the downstream flux after calibration.'])
+    }
+    if (i === 7) {
+      add(['### Plain checklists'])
+      for (let n = 1; n <= 8; n++) {
+        add(['- Survey marker ' + n, '- Note the reading'])
+        lines.push('')
+      }
+    }
+    if (i === 12 || i === 18) {
+      table('Station matrix ' + i, ['| Alpha | 42 | Stable |', '| Beta | 39 | Stable |',
+        '| Gamma | 53 | Check drift |', '| Delta | 17 | Pending |'])
+    }
+    if (i === 19) held = add([
+      '<div id="minimap-offscreen-only"><input value="private form">',
+      '<img src="http://minimap.test/offscreen-width.svg" width="256" height="56" alt="Held width probe">',
+      '<iframe src="http://minimap.test/stage-forbidden-frame" title="offscreen iframe"></iframe>',
+      '<video src="http://minimap.test/stage-forbidden-video" preload="auto" autoplay muted></video></div>',
+    ])
+    const program = i === 1
+      ? ['def baseline(frame):', '    # retained block top', '    gain = 4', '    offset = 8', '    raw = frame[0]',
+        '    quiet = frame[1]', '    signal = (raw - quiet) * gain', '    corrected = signal + offset',
+        '    return max(corrected, 0)  # retained block tail']
+      : ['def station_' + i + '(frame):', '    corrected = frame * ' + i + ' / 8',
+        '    return round(corrected, 2)']
+    code.push(add(['~~~python', ...program, '~~~']))
+  }
+  return { lines, code, tables, held }
+}
+
+const exactSpan = (p, range) => p.renderedSpans.find(s => s.fromLine === range.fromLine && s.toLine === range.toLine)
+
+async function offscreenEvidence(page, upper, lower) {
+  const whole = (await page.screenshot()).toString('base64')
+  const { x, y, width, height } = await page.locator(mapSelector).boundingBox()
+  const crop = async ([first, last]) => {
+    const top = Math.max(0, Math.floor(first.y) - 4)
+    const bottom = Math.min(height, Math.ceil(last.y + last.height) + 4)
+    return (await page.screenshot({ clip: { x, y: y + top, width, height: bottom - top } })).toString('base64')
+  }
+  const parts = [whole, await crop(upper), await crop(lower)]
+  const encoded = await page.evaluate(async parts => {
+    const [body, kept, ahead] = await Promise.all(parts.map(async png => {
+      const img = new Image()
+      img.src = 'data:image/png;base64,' + png
+      await img.decode()
+      return img
+    }))
+    const canvas = document.createElement('canvas')
+    canvas.width = 1000
+    const bodyW = 676
+    const bodyH = Math.round(bodyW * body.height / body.width)
+    const mapW = 216
+    const keptH = Math.round(mapW * kept.height / kept.width)
+    const aheadH = Math.round(mapW * ahead.height / ahead.width)
+    canvas.height = Math.max(96 + bodyH, 180 + keptH + aheadH) + 26
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#191d24'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.fillStyle = '#edf5f8'
+    ctx.font = '600 28px "Segoe UI", sans-serif'
+    ctx.fillText('滚出正文，地图仍保留完整渲染', 24, 43)
+    ctx.fillStyle = '#a8b7c8'
+    ctx.font = '16px "Segoe UI", sans-serif'
+    ctx.fillText('实时预览 · 滚动经过第 100 行后，截取同一时刻的正文与地图', 24, 71)
+    ctx.drawImage(body, 24, 96, bodyW, bodyH)
+    ctx.fillStyle = '#262d38'
+    ctx.fillRect(722, 96, 254, canvas.height - 122)
+    ctx.fillStyle = '#e7eef5'
+    ctx.font = '600 16px "Segoe UI", sans-serif'
+    ctx.fillText('已滚出正文 · 保留整块', 741, 123)
+    ctx.drawImage(kept, 741, 134, mapW, keptH)
+    ctx.fillText('尚未进入正文 · 已预渲染', 741, 161 + keptH)
+    ctx.drawImage(ahead, 741, 173 + keptH, mapW, aheadH)
+    return canvas.toDataURL('image/jpeg', 0.8).split(',')[1]
+  }, parts)
+  await writeFile(path.join(evidence, 'offscreen-blocks-check.jpg'), Buffer.from(encoded, 'base64'))
+}
+
+async function verifyDenseOffscreen() {
+  const { lines, code, tables, held } = denseMinimapDocument()
+  let releaseImage
+  let markImageRequested
+  const networkGate = new Promise(resolve => { releaseImage = resolve })
+  const imageRequested = new Promise(resolve => { markImageRequested = resolve })
+  const mediaRequests = []
+  const dense = await editorPage(lines.join('\n'), { width: 1160, height: 665 }, 2, async page => {
+    await page.route('http://minimap.test/stage-forbidden-*', route => {
+      mediaRequests.push(route.request().url())
+      return route.abort()
+    })
+    await page.route('http://minimap.test/offscreen-width.svg', async route => {
+      markImageRequested()
+      await networkGate
+      if (!page.isClosed()) await route.fulfill({ contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="56"><rect width="256" height="56" fill="#55968e"/></svg>' })
+    })
+  })
+  try {
+    await switchTheme(dense, 'dark')
+    await dense.addStyleTag({ content: [
+      '#app { --vsidian-code-card-background: rgb(51,68,101); }',
+      '#app .cm-editor .vsidian-table-grid-row > .vsidian-table-grid-cell,',
+      '#app .vsidian-view-reading td, #app .vsidian-view-reading th { background-color: rgb(36,91,85); }',
+    ].join('\n') })
+    await set(dense, { 'editor.lineNumbers': true, 'editor.readableLineWidth': 0 })
+    await dense.mouse.move(22, 55)
+    await settle(dense)
+
+    const body = dense.locator(liveSelector)
+    const canvas = dense.locator(canvasSelector)
+    const errors = []
+    const check = async (name, action) => {
+      try { await action() } catch (error) { errors.push(name + ': ' + error.message) }
+    }
+    const expected = [...code.slice(11, 15), ...tables.slice(1)]
+    assert.ok(lines.length > 150 && code.length > 15)
+    assert.ok(tables[1].fromLine > 100)
+    assert.ok((await probe(dense)).lastSourceLine >= expected.at(-1).toLine)
+    const frontmatter = await spanAt(dense, 1, 'mounted')
+    assert.equal(frontmatter.toLine, 4)
+    const onScreen = async needle => body.evaluate((el, needle) => {
+      const bounds = el.getBoundingClientRect()
+      return Array.from(el.querySelectorAll('.cm-line')).some(line => {
+        const r = line.getBoundingClientRect()
+        return line.textContent.includes(needle) && r.bottom > bounds.top && r.top < bounds.bottom
+      })
+    }, needle)
+    assert.equal(await onScreen('def station_12'), false)
+    assert.equal(await onScreen('Station matrix 12'), false)
+    await check('offscreen complete previews', async () => {
+      try {
+        await dense.waitForFunction(expected => {
+          const p = window.minimapFixture.paint()
+          return expected.every(r => p.renderedSpans.some(s => s.fromLine === r.fromLine &&
+            s.toLine === r.toLine && s.origin === 'preview'))
+        }, expected, { timeout: 6200 })
+      } catch {
+        const p = await probe(dense)
+        const missing = expected.filter(r => !exactSpan(p, r))
+        throw new Error('short/missing ranges ' + JSON.stringify(missing) + '; mounts=' + p.previewMounts)
+      }
+      const p = await probe(dense)
+      assert.ok(p.previewMounts > 10, 'a fixed ten-element cutoff must not stop the rest of the map')
+      for (const r of expected) {
+        const s = exactSpan(p, r)
+        const color = tables.includes(r) ? OFFSCREEN_INK.table : OFFSCREEN_INK.code
+        assert.ok((await sampleBand(dense, s, color)).count > 80, 'full card/table pixels for ' + JSON.stringify(r))
+      }
+      for (let n = 1; n <= 8; n++) {
+        const line = lines.indexOf('- Survey marker ' + n) + 1
+        assert.ok(!p.renderedSpans.some(s => s.fromLine <= line && line <= s.toLine && s.origin === 'preview'),
+          'plain checklist stole a preview slot')
+      }
+    })
+
+    const earlier = [code[0], tables[0]]
+    const lineBox = needle => body.locator('.cm-line').filter({ hasText: needle }).first().boundingBox()
+    const scroller = await body.boundingBox()
+    const codeHead = await lineBox('retained block top')
+    const codeTail = await lineBox('retained block tail')
+    const tableHead = await lineBox('Baseline stage')
+    const tableTail = await lineBox('Saturation')
+    assert.ok(codeHead && codeTail && tableHead && tableTail)
+    const gutter = body.locator('.cm-lineNumbers')
+    const initialGutter = (await gutter.boundingBox()).width
+    const column = body.locator('.cm-content')
+    const initialColumn = (await column.boundingBox()).width
+    const missingAt = []
+    const kept = async label => {
+      const p = await probe(dense)
+      const bad = earlier.filter(range => !exactSpan(p, range) || exactSpan(p, range).origin !== 'mounted')
+      if (bad.length) missingAt.push({ label, bad, early: p.renderedSpans.filter(r => r.fromLine < 30)
+        .map(({ fromLine, toLine, origin }) => [fromLine, toLine, origin]) })
+    }
+    await kept('initial')
+    const scroll = async y => {
+      await body.evaluate((el, py) => { el.scrollTop = py }, y)
+      await settle(dense)
+    }
+    const positions = [
+      ['code halfway out', (codeHead.y + codeTail.y) / 2 - scroller.y],
+      ['code out, table halfway out', (tableHead.y + tableTail.y) / 2 - scroller.y],
+      ['both out', tableTail.y + tableTail.height + 16 - scroller.y],
+    ]
+    for (const [label, y] of positions) {
+      const current = await body.evaluate(el => el.scrollTop)
+      for (let step = current + 68; step < y; step += 68) {
+        await scroll(step)
+        await kept('scroll ' + Math.round(step))
+      }
+      await scroll(y)
+      await kept(label)
+    }
+    assert.equal(await onScreen('retained block tail'), false)
+    assert.equal(await onScreen('Saturation'), false)
+
+    // 标准行号预留全文位宽。模拟主题在三位数入场时增宽真实 gutter，不改文档或地图设置。
+    const go = await dense.evaluate(line => window.minimapFixture.lineTop(line), 104)
+    assert.ok(Number.isFinite(go))
+    await scroll(go)
+    assert.ok(await gutter.locator('.cm-gutterElement').evaluateAll((nodes, y) =>
+      nodes.some(node => /^\d{3}$/.test(node.textContent.trim()) && node.getBoundingClientRect().y >= y), scroller.y))
+    let imageRequestTimeout
+    try {
+      await Promise.race([imageRequested, new Promise((_, reject) => {
+        imageRequestTimeout = setTimeout(() => reject(new Error('offscreen image never requested')), 4500)
+      })])
+    } finally {
+      clearTimeout(imageRequestTimeout)
+    }
+    const stage = await dense.locator('[data-vsidian-minimap-stage]').elementHandle()
+    assert.ok(stage)
+    assert.equal(await dense.locator('.vsidian-view-reading').count(), 1, 'the pending stage is not a second editor reader')
+    assert.equal(await dense.locator('#minimap-offscreen-only').count(), 0, 'private HTML IDs never leak to business locators')
+    assert.equal(await dense.evaluate(() => document.getElementById('minimap-offscreen-only')), null)
+    assert.deepEqual(mediaRequests, [], 'images are read-only; the stage never opens a frame or starts media')
+    const stagedMounts = (await probe(dense)).previewMounts
+    await gutter.evaluate((el, w) => { el.style.minWidth = (w + 7) + 'px' }, initialGutter)
+    await settle(dense)
+    assert.equal(await stage.evaluate(el => el.isConnected), true,
+      'gutter-only width changes must not abort a still-loading preview')
+    assert.ok(await stage.evaluate(el => el.shadowRoot !== null), 'the stage owns a shadow boundary')
+    assert.equal((await probe(dense)).previewMounts, stagedMounts)
+    releaseImage()
+    const imageSpan = await spanAt(dense, held.fromLine, 'preview')
+    const imageInk = await sampleBand(dense, imageSpan, [85, 150, 142])
+    assert.ok(imageInk.count > 20, 'loaded offscreen asset must paint: ' + JSON.stringify({ imageSpan, imageInk }))
+    await spanAt(dense, code.at(-1).fromLine, 'preview')
+    const completed = await probe(dense)
+    const tailRanges = [...code.slice(11), ...tables.slice(1)]
+    for (const range of tailRanges) {
+      const span = exactSpan(completed, range)
+      assert.ok(span?.origin === 'preview', 'the resumed queue must retain the full offscreen range ' + JSON.stringify(range))
+      const color = tables.includes(range) ? OFFSCREEN_INK.table : OFFSCREEN_INK.code
+      assert.ok((await sampleBand(dense, span, color)).count > 80, 'offscreen bitmap ink ' + JSON.stringify(range))
+    }
+    const widened = (await gutter.boundingBox()).width - initialGutter
+    const narrowed = initialColumn - (await column.boundingBox()).width
+    assert.ok(widened >= 6 && narrowed >= 6, 'the actual editor gutter/column must move')
+    await kept('after real gutter width change')
+    await check('mounted ranges remain intact', async () => {
+      assert.deepEqual(missingAt, [], 'partial scroll frames must not replace the original ranges')
+      const p = await probe(dense)
+      const mapHeight = (await canvas.boundingBox()).height
+      for (const [i, range] of earlier.entries()) {
+        const span = exactSpan(p, range)
+        assert.ok(span.y >= 0 && span.y + span.height <= mapHeight, 'retained block remains in the visible map')
+        assert.ok((await sampleBand(dense, span, i === 0 ? OFFSCREEN_INK.code : OFFSCREEN_INK.table)).count > 80)
+      }
+      const ahead = exactSpan(p, tables[2])
+      assert.ok(ahead && ahead.origin === 'preview')
+      assert.equal(await onScreen('Station matrix 18'), false)
+      assert.ok((await sampleBand(dense, ahead, OFFSCREEN_INK.table)).count > 80)
+      assert.equal(await onScreen('Station matrix 12'), false)
+      assert.equal(await onScreen('def station_15'), false)
+      await offscreenEvidence(dense, earlier.map(r => exactSpan(p, r)),
+        [exactSpan(p, tables[1]), exactSpan(p, code[14])])
+    })
+    assert.deepEqual(errors, [], 'dense offscreen minimap regression')
+    assert.deepEqual(mediaRequests, [], 'capturing a visual sample never loads iframe or video resources')
+    console.log('[offscreen]', JSON.stringify({ lines: lines.length, codeBlocks: code.length, previewMounts: stagedMounts,
+      kept: earlier, far: tailRanges, gutterIncrease: widened, columnDecrease: narrowed }))
+  } finally {
+    releaseImage()
+    await dense.close()
+  }
+}
+
+async function gallery(page, name, shots) {
+  const jpeg = await page.evaluate(async ({ name, shots }) => {
+    const images = await Promise.all(shots.map(async src => {
+      const img = new Image()
+      img.src = 'data:image/png;base64,' + src
+      await img.decode()
+      return img
+    }))
+    const dark = name === 'dark'
+    const out = document.createElement('canvas')
+    const mainHeight = Math.round(944 * images[0].height / images[0].width)
+    const stripTop = 144 + mainHeight
+    out.width = 1000
+    out.height = stripTop + 30 + images[2].height + 22
+    const ctx = out.getContext('2d')
+    ctx.fillStyle = dark ? '#191c22' : '#eceee9'
+    ctx.fillRect(0, 0, out.width, out.height)
+    ctx.fillStyle = dark ? '#edf0f4' : '#232824'
+    ctx.font = '600 27px "Segoe UI", sans-serif'
+    ctx.fillText('预览地图｜从正文采集真实画面', 28, 45)
+    ctx.font = '16px "Segoe UI", sans-serif'
+    ctx.fillText('编辑器实绘 · 下方为正文地图的同尺度设备像素裁剪', 28, 71)
+    ctx.drawImage(images[0], 28, 88, 944, mainHeight)
+    for (let i = 1; i <= 2; i++) {
+      const x = 28 + (i - 1) * 480
+      ctx.fillStyle = dark ? '#292e37' : '#f9faf6'
+      ctx.fillRect(x, stripTop - 30, 464, out.height - stripTop + 16)
+      ctx.fillStyle = dark ? '#edf0f4' : '#232824'
+      ctx.font = '600 17px "Segoe UI", sans-serif'
+      ctx.fillText(i === 1 ? '100 px · 默认宽度' : '200 px · 等比放大', x + 18, stripTop - 7)
+      const img = images[i]
+      ctx.drawImage(img, x + (464 - img.width) / 2, stripTop, img.width, img.height)
+    }
+    return out.toDataURL('image/jpeg', 0.8).split(',')[1]
+  }, { name, shots })
+  await writeFile(path.join(evidence, 'universal-' + name + '-preview.jpg'), Buffer.from(jpeg, 'base64'))
+}
+
+try {
+  const page = await editorPage(DOC)
+  const map = page.locator(mapSelector)
+  const canvas = page.locator(canvasSelector)
+  const resizer = page.locator('.vsidian-minimap-resizer')
+  const slider = page.locator('.vsidian-minimap-slider')
+  const thumb = page.locator('.vsidian-minimap-scrollbar-thumb')
+  const live = page.locator(liveSelector)
+  const reading = page.locator(readingSelector)
+  const layout = (isReading = false) => page.evaluate(({ selector, isReading }) => {
+    const scroll = document.querySelector(selector)
+    const column = isReading ? scroll.querySelector('.vsidian-reading-paragraph') : scroll.querySelector('.cm-content')
+    const rect = sel => document.querySelector(sel).getBoundingClientRect().toJSON()
+    const box = scroll.getBoundingClientRect()
+    return { map: rect('.vsidian-minimap'), main: rect('.vsidian-main'), body: box.toJSON(), column: column.getBoundingClientRect().toJSON(),
+      vertical: scroll.offsetWidth - scroll.clientWidth, horizontal: scroll.offsetHeight - scroll.clientHeight,
+      bodyInterior: scroll.clientWidth - parseFloat(getComputedStyle(scroll).paddingLeft) - parseFloat(getComputedStyle(scroll).paddingRight) }
+  }, { selector: isReading ? readingSelector : liveSelector, isReading })
+  const scrollTop = surface => surface.evaluate(el => el.scrollTop)
+  const scrollToHead = async (surface) => {
+    await surface.evaluate(el => { el.scrollTop = 0 })
+    await settle(page)
+  }
+
+  const wheelOverMap = async (surface, dy) => {
+    await page.evaluate(selector => {
+      window.minimapWheelDelta = null
+      document.querySelector(selector).addEventListener('wheel', event => {
+        window.minimapWheelDelta = event.deltaY
+      }, { once: true, capture: true, passive: true })
+    }, mapSelector)
+    const before = await scrollTop(surface)
+    await page.mouse.wheel(0, dy)
+    await page.waitForFunction(() => window.minimapWheelDelta > 0)
+    await settle(page)
+    const actualWheel = await page.evaluate(() => window.minimapWheelDelta)
+    const scrolled = (await scrollTop(surface)) - before
+    // Chromium 在 DPR=2 可将注入的物理增量折为 CSS px；验证正文收到实际事件增量。
+    assert.ok(scrolled > 0)
+    within(scrolled, actualWheel, 3)
+  }
+
+  await map.waitFor()
+  await settle(page)
+  const original = await layout()
+  const initial = await probe(page)
+  within(original.map.width, 100)
+  within(original.body.width, original.main.width - original.map.width)
+  within(original.column.width, original.bodyInterior)
+  within(original.map.left, original.body.right)
+  assert.equal(original.vertical, 0)
+  assert.ok(initial.visible && initial.inkPixels > 1000 && initial.sliderPainted && initial.sampleInk !== 0)
+  assert.ok(initial.lastSourceLine - initial.firstSourceLine + 1 <= 449)
+  assert.equal(await map.locator('*').count() + 1, 7)
+  assert.deepEqual(await canvas.evaluate(el => [el.width, el.height]),
+    await canvas.evaluate(el => [el.clientWidth * devicePixelRatio, el.clientHeight * devicePixelRatio]))
+  pass('默认占位、铺满正文、低 DOM、DPR 与绘制层探针')
+
+  await set(page, { 'editor.readableLineWidth': 600 })
+  await settle(page)
+  let geometry = await layout()
+  within(geometry.column.width, 600)
+  within((geometry.column.left + geometry.column.right) / 2, (geometry.body.left + geometry.body.right) / 2, 2)
+  await mode(page, 'reading')
+  geometry = await layout(true)
+  within(geometry.column.width, 600)
+  within((geometry.column.left + geometry.column.right) / 2, (geometry.body.left + geometry.body.right) / 2, 2)
+  assert.equal(geometry.vertical, 0)
+  assert.equal((await probe(page)).cursorPixels, 0)
+  await set(page, { 'editor.minimap': false, 'editor.readableLineWidth': 0 })
+  await map.waitFor({ state: 'hidden' })
+  geometry = await layout(true)
+  within(geometry.body.width, geometry.main.width)
+  within(geometry.column.width, geometry.bodyInterior, 2)
+  assert.equal(geometry.vertical, 13)
+  await mode(page, 'live')
+  geometry = await layout()
+  assert.equal(geometry.vertical, 13)
+  within(geometry.body.width, geometry.main.width)
+  await set(page, { 'editor.minimap': true })
+  await map.waitFor()
+  pass('双模式限宽居中、关闭后无占位且恢复原生竖条')
+
+  const wide = await page.addStyleTag({ content: '#app .vsidian-view-live .cm-content { min-width: 1400px; }' })
+  await settle(page)
+  assert.equal((await layout()).vertical, 0)
+  assert.equal((await layout()).horizontal, 12)
+  assert.ok(await live.evaluate(el => { el.scrollLeft = 60; return el.scrollLeft >= 59 }))
+  await wide.evaluate(el => el.remove())
+  await settle(page)
+  pass('Live 原生横条保留高度且可滚')
+
+  await page.locator('.vsidian-sidebar-toggle').click()
+  await page.waitForFunction(() => document.querySelector('.vsidian-sidebar').getBoundingClientRect().width >= 279)
+  geometry = await layout()
+  assert.ok(geometry.map.right < original.map.right - 250)
+  within(geometry.map.right, geometry.main.right)
+  await page.setViewportSize({ width: 609, height: 830 })
+  await map.waitFor({ state: 'hidden' })
+  assert.equal((await layout()).vertical, 13)
+  await page.locator('.vsidian-sidebar-toggle').click()
+  await map.waitFor()
+  await page.waitForFunction(() => document.querySelector('.vsidian-sidebar').getBoundingClientRect().width === 0)
+  await page.setViewportSize({ width: 359, height: 830 })
+  await map.waitFor({ state: 'hidden' })
+  await page.setViewportSize({ width: 360, height: 830 })
+  await map.waitFor()
+  within((await layout()).body.width, 260)
+  await page.setViewportSize({ width: 1320, height: 830 })
+  await settle(page)
+  pass('大纲栏动画及 259/260px 剩余宽度边界')
+
+  await set(page, { 'editor.readableLineWidth': 760 })
+  await page.evaluate(() => window.minimapFixture.cursor(3))
+  await scrollToHead(live)
+  await page.mouse.move(50, 110)
+  await settle(page)
+  const light = await probe(page)
+  assert.ok(light.inkPixels > 1000 && light.cursorPixels > 0)
+  await capture(page, 'light')
+  await switchTheme(page, 'dark')
+  await settle(page)
+  const dark = await probe(page)
+  assert.ok(dark.inkPixels > 1000 && dark.sampleInk !== 0)
+  assert.notEqual(light.sampleInk, dark.sampleInk, 'ordinary ink really changes RGB across themes')
+  assert.notEqual(light.sliderColor, dark.sliderColor)
+  await capture(page, 'dark')
+  const sliderPoint = await slider.boundingBox()
+  await page.mouse.move(sliderPoint.x + 30, sliderPoint.y + sliderPoint.height / 2)
+  const hovered = await probe(page)
+  assert.ok(hovered.sliderPainted)
+  assert.notEqual(hovered.sliderColor, dark.sliderColor)
+  const parseAlpha = color => +(color.match(/\/\s*([\d.]+)\s*\)/)?.[1] ?? color.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)/)?.[1] ?? 1)
+  assert.ok(parseAlpha(hovered.sliderColor) > parseAlpha(dark.sliderColor))
+  pass('明暗实际像素、常驻滑块和悬停加深；产出四张截图')
+
+  await page.evaluate(() => window.minimapFixture.snippet(
+    '.vsidian-minimap { --vsidian-minimap-width: 130px; --vsidian-minimap-background: rgb(60, 65, 72); ' +
+    '--vsidian-minimap-border: rgb(20, 153, 136); --vsidian-heading-color-1: rgb(238, 154, 100); }'))
+  await page.waitForFunction(() => document.querySelector('.vsidian-minimap').getBoundingClientRect().width === 130)
+  await settle(page)
+  assert.equal(await resizer.evaluate(el => getComputedStyle(el).borderLeftColor), 'rgb(20, 153, 136)')
+  assert.equal(await canvas.evaluate(el => [...el.getContext('2d').getImageData(0, 0, 1, 1).data].join(',')), '60,65,72,255')
+  assert.ok(await canvas.evaluate((el, y) => {
+    const scale = el.width / el.getBoundingClientRect().width
+    const data = el.getContext('2d').getImageData(0, Math.max(0, Math.floor(y * scale)), el.width, 8).data
+    for (let i = 0; i < data.length; i += 4) if (data[i] > 200 && data[i + 1] > 130 && data[i + 2] < 120) return true
+    return false
+  }, (await probe(page)).renderedSpans.find(span => span.fromLine === 1)?.y ?? 0), 'heading accent comes from the scoped heading variable')
+  await page.evaluate(() => window.minimapFixture.snippet(null))
+  await page.waitForFunction(() => document.querySelector('.vsidian-minimap').getBoundingClientRect().width === 100)
+  await settle(page)
+  pass('CSS 片段播种地图宽度、边线色、背景和同源 H1 色，撤链恢复')
+
+  await page.evaluate(() => window.minimapFixture.cursor(3))
+  await page.keyboard.press('Control+f')
+  const input = page.locator('.vsidian-find-input')
+  await input.fill('tideline')
+  await settle(page)
+  const find = page.locator('.vsidian-find-open')
+  const findRect = await find.boundingBox()
+  geometry = await layout()
+  within(findRect.x + findRect.width, geometry.column.right, 2)
+  assert.ok(findRect.x + findRect.width < geometry.map.left)
+  const found = await probe(page)
+  assert.ok(found.findPixels > 0 && found.cursorPixels > 0)
+  assert.ok(await canvas.evaluate(el => {
+    const data = el.getContext('2d').getImageData(el.width - 5, 0, 4, el.height).data
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] > data[i + 1] && data[i + 1] > data[i + 2] && data[i] - data[i + 2] > 80) return true
+    }
+    return false
+  }), 'find indicator must paint actual orange/gold pixels near the outer edge')
+  await mode(page, 'reading')
+  assert.ok((await probe(page)).findPixels > 0 && (await probe(page)).cursorPixels === 0)
+  await page.locator('.vsidian-find-input').focus()
+  await page.keyboard.press('Escape')
+  await settle(page)
+  assert.equal((await probe(page)).findPixels, 0)
+  await mode(page, 'live')
+  await page.evaluate(() => window.minimapFixture.cursor(13))
+  await settle(page)
+  const caretRow = await canvas.evaluate(el => {
+    const data = el.getContext('2d').getImageData(2, 0, 1, el.height).data
+    for (let i = 0; i < data.length; i += 4) if (data[i + 2] - data[i] > 50 && data[i + 2] > 180) return i / 4 / 2
+    return -1
+  })
+  within(caretRow, mapYFor(await probe(page), 13, 0), 1.5)
+  pass('查找面板贴正文、命中实绘与退场、双模式查找和光标行重新绘制')
+
+  await scrollToHead(live)
+  const mapBox = await canvas.boundingBox()
+  await page.mouse.click(mapBox.x + 30, mapBox.y + mapYFor(await probe(page), target))
+  await settle(page)
+  const lineRect = await page.evaluate(n => window.minimapFixture.lineRect(n), target)
+  const liveBox = await live.boundingBox()
+  assert.ok(lineRect)
+  within((lineRect.top + lineRect.bottom) / 2, liveBox.y + liveBox.height / 2, 25)
+  const sb = await slider.boundingBox()
+  const before = await scrollTop(live)
+  await page.mouse.move(sb.x + 30, sb.y + sb.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(sb.x + 30, Math.min(sb.y + sb.height / 2 + 180, 795), { steps: 5 })
+  assert.ok(await scrollTop(live) > before + 80, 'body scrolls before releasing the viewport slider')
+  await page.mouse.up()
+  await scrollToHead(live)
+  await page.mouse.move(mapBox.x + 35, mapBox.y + 320)
+  await wheelOverMap(live, 160)
+  await scrollToHead(live)
+  const rail = await thumb.boundingBox()
+  await page.mouse.move(rail.x + rail.width / 2, rail.y + rail.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(rail.x + rail.width / 2, 400, { steps: 6 })
+  assert.ok(await scrollTop(live) > 500, 'body scrolls while right scrollbar thumb is held')
+  await page.mouse.up()
+  await page.locator('.vsidian-minimap-scrollbar').click({ position: { x: 5, y: 680 } })
+  assert.ok(await scrollTop(live) > 1400, 'scroll track click scrolls the body')
+  pass('Live 跳转居中、视口滑块实时拖动、竖轨拖动与点击、滚轮')
+
+  await mode(page, 'reading')
+  await scrollToHead(reading)
+  await page.mouse.click(mapBox.x + 30, mapBox.y + mapYFor(await probe(page), target))
+  await settle(page)
+  const paragraph = reading.locator('.vsidian-reading-paragraph').filter({ hasText: /^Station 21:/ })
+  const hitRect = await paragraph.boundingBox()
+  const readingBox = await reading.boundingBox()
+  assert.ok(hitRect)
+  within(hitRect.y + hitRect.height / 2, readingBox.y + readingBox.height / 2, 35)
+  await page.mouse.move(mapBox.x + 35, mapBox.y + 300)
+  await wheelOverMap(reading, 120)
+  await scrollToHead(reading)
+  await page.mouse.move(mapBox.x + 35, mapBox.y + 300)
+  await page.mouse.down()
+  const grabbed = await scrollTop(reading)
+  await page.mouse.move(mapBox.x + 35, mapBox.y + 500, { steps: 6 })
+  assert.ok(await scrollTop(reading) > grabbed + 40, 'drag can start outside the viewport slider')
+  await page.mouse.up()
+  assert.ok((await probe(page)).visible)
+  pass('Reading 真实块居中、滚轮、任意位置起拖与切模式同步')
+
+  const widthMessages = () => page.evaluate(() => window.minimapFixture.sent().filter(m => m.kind === 'minimap.width.set').map(m => m.width))
+  await page.mouse.move(50, 110)
+  await scrollToHead(reading)
+  const zoom100 = await measureZoomPaint(page)
+  const shot100 = await captureMapTop(page, map)
+  const resizeBox = await resizer.boundingBox()
+  assert.equal(await resizer.getAttribute('role'), 'separator')
+  assert.equal(await resizer.getAttribute('aria-orientation'), 'vertical')
+  assert.equal(await resizer.getAttribute('aria-valuemin'), '60')
+  assert.equal(await resizer.getAttribute('aria-valuemax'), '200')
+  assert.equal(await resizer.getAttribute('title'), null)
+  assert.ok(await resizer.getAttribute('data-tooltip'))
+  await page.mouse.move(resizeBox.x + 4, 220)
+  await page.mouse.down()
+  await page.mouse.move(resizeBox.x - 160, 220, { steps: 5 })
+  await settle(page)
+  within((await map.boundingBox()).width, 200)
+  assert.deepEqual(await widthMessages(), [])
+  const zoom200 = await measureZoomPaint(page)
+  assert.ok(zoom100.inkWidth > 0 && zoom100.inkHeight > 1)
+  assert.ok(zoom200.inkWidth > 0 && zoom200.inkHeight > 1)
+  const zoomRatio = zoom200.canvasWidth / zoom100.canvasWidth
+  console.log('[zoom] ' + JSON.stringify({ zoom100, zoom200, zoomRatio }))
+  within(zoom200.sliderHeight, zoom100.sliderHeight * zoomRatio)
+  within(zoom200.inkWidth, zoom100.inkWidth * zoomRatio, 2)
+  within(zoom200.inkHeight, zoom100.inkHeight * zoomRatio)
+  assert.equal(zoom100.canvasWidth, 91)
+  assert.equal(zoom200.canvasWidth, 191)
+  await page.mouse.up()
+  assert.deepEqual(await widthMessages(), [200])
+  await page.mouse.move(50, 110)
+  await settle(page)
+  const shot200 = await captureMapTop(page, map)
+  await captureZoomComparison(page, [shot100, shot200], zoomRatio)
+
+  const wideBox = await canvas.boundingBox()
+  await page.mouse.click(wideBox.x + 30, wideBox.y + mapYFor(await probe(page), target))
+  await settle(page)
+  const zoomedHit = await paragraph.boundingBox()
+  assert.ok(zoomedHit)
+  within(zoomedHit.y + zoomedHit.height / 2, readingBox.y + readingBox.height / 2, 35)
+  pass('从 100px 拖至 200px：滑块与单行像素等比放大，缩放后点击仍准确居中')
+
+  const wider = await resizer.boundingBox()
+  await page.mouse.move(wider.x + 4, 220)
+  await page.mouse.down()
+  await page.mouse.move(wider.x + 165, 220, { steps: 6 })
+  await settle(page)
+  within((await map.boundingBox()).width, 60)
+  await page.mouse.up()
+  await resizer.dblclick({ position: { x: 4, y: 200 } })
+  await settle(page)
+  assert.deepEqual(await widthMessages(), [200, 60, 100])
+  assert.equal(await resizer.getAttribute('aria-valuenow'), '100')
+  await resizer.press('ArrowLeft')
+  await resizer.press('ArrowRight')
+  await settle(page)
+  assert.deepEqual(await widthMessages(), [200, 60, 100, 110, 100])
+  assert.equal(await resizer.getAttribute('aria-valuenow'), '100')
+  await set(page, { 'editor.minimapWidth': 150 })
+  await settle(page)
+  within((await map.boundingBox()).width, 150)
+  await set(page, { 'editor.minimapWidth': 100 })
+  await mode(page, 'live')
+  await page.evaluate(() => { window.minimapFixture.bindToggle(); window.minimapFixture.focus() })
+  await page.keyboard.press('Control+Alt+m')
+  assert.ok(await page.evaluate(() => window.minimapFixture.sent().some(m => m.kind === 'keybindings.execute' && m.id === 'toggleMinimap')))
+  pass('分隔条双边钳制、释放单次出站、双击复位、方向键、外部回推与命令键路由')
+
+  await scrollToHead(live)
+  assert.equal((await probe(page)).visibleLines, totalLines)
+  await live.locator('.callout-fold[data-callout-fold="+"]').first().click()
+  await settle(page)
+  assert.equal((await probe(page)).visibleLines, totalLines - 2)
+  const title = lines.indexOf('## A short baseline') + 1
+  const afterTitle = lines.indexOf('## Observation log') + 1
+  await page.evaluate(n => { window.minimapFixture.cursor(n); window.minimapFixture.foldTitle() }, title)
+  await settle(page)
+  const hiddenByTitle = afterTitle - title - 1
+  assert.equal((await probe(page)).visibleLines, totalLines - 2 - hiddenByTitle)
+  await mode(page, 'reading')
+  assert.equal((await probe(page)).visibleLines, totalLines - 2 - hiddenByTitle)
+  await reading.locator('.callout-fold[data-callout-fold="+"]').first().click()
+  await settle(page)
+  assert.equal((await probe(page)).visibleLines, totalLines - hiddenByTitle)
+  const foldedTitle = reading.locator('.vsidian-reading-fold-collapsed').filter({ hasText: 'A short baseline' })
+  await foldedTitle.locator('.vsidian-reading-fold-arrow').click()
+  await settle(page)
+  assert.equal((await probe(page)).visibleLines, totalLines)
+  assert.ok((await probe(page)).inkPixels > 1000)
+  pass('标题与 Callout 折叠投影、跨模式共享、阅读端真实点击展开')
+
+  await mode(page, 'live')
+  await scrollToHead(live)
+  await page.evaluate(() => window.minimapFixture.specimen(3))
+  await page.locator('[data-specimen]').waitFor()
+  await page.waitForFunction(selector => {
+    const c = document.querySelector(selector)
+    const rgba = c.getContext('2d').getImageData(0, 0, c.width, c.height).data
+    const colors = [[25, 111, 103], [247, 125, 53], [182, 97, 223]]
+    const counts = [0, 0, 0]
+    for (let i = 0; i < rgba.length; i += 4) {
+      for (let j = 0; j < colors.length; j++) {
+        if (colors[j].every((v, k) => Math.abs(v - rgba[i + k]) <= 3)) counts[j]++
+      }
+    }
+    return counts.every(n => n > 20)
+  }, canvasSelector, { timeout: 2500 })
+  await page.locator('[data-specimen] rect').evaluate(el => el.setAttribute('fill', 'rgb(243,49,138)'))
+  const snippetSpan = await spanAt(page, 3, 'mounted')
+  await page.waitForFunction(({ y, height }) => {
+    const c = document.querySelector('.vsidian-minimap-canvas')
+    const scale = c.width / c.getBoundingClientRect().width
+    const data = c.getContext('2d').getImageData(0, Math.max(0, Math.floor(y * scale)), c.width, Math.ceil(height * scale)).data
+    for (let i = 0; i < data.length; i += 4) if (data[i] === 243 && data[i + 1] === 49 && data[i + 2] === 138) return true
+    return false
+  }, snippetSpan)
+  await page.evaluate(() => window.minimapFixture.cursor(3))
+  await page.keyboard.press('Control+f')
+  await page.locator('.vsidian-find-input').fill('northern shore')
+  await settle(page)
+  const snapshotMarks = await probe(page)
+  assert.ok(snapshotMarks.findPixels > 0 && snapshotMarks.cursorPixels > 0)
+  await page.keyboard.press('Escape')
+  pass('未知 CM6 块的实绘与异步重拍，查找和光标标记覆盖位图')
+
+  const richLines = [
+    '# Signal notebook', '', 'A rendered map of the same page, including blocks you can build yourself.', '',
+    ...GRAPH, '', EQUATION, '', ...FRACTION, '',
+    '> [!note]- Observation', '> The overview follows this physical height.', '> Hidden details return when expanded.', '',
+    '| Phase | State |', '| --- | --- |', '| Paint | Ready |', '| Capture | Active |', '',
+    '<img src="http://minimap.test/picture.svg" width="256" height="64" alt="Wave chart">', '',
+    '~~~ts', 'const state = { source: "document", scale: 0.14 }', '~~~', '',
+    'Custom view anchor', '',
+  ]
+  const rich = await editorPage(richLines.join('\n'), { width: 1320, height: 1010 })
+  const richLine = (match) => richLines.findIndex(s => s.startsWith(match)) + 1
+  await set(rich, { 'editor.readableLineWidth': 690 })
+  await mode(rich, 'reading')
+  const textView = rich.locator(readingSelector)
+  await textView.locator('.vsidian-mermaid svg').waitFor()
+  await textView.locator('.katex-html').first().waitFor()
+  await rich.evaluate(async () => { await document.fonts.ready })
+  await rich.waitForFunction(() => document.querySelector('.vsidian-editor-row img[alt="Wave chart"]')?.naturalWidth > 0)
+  assert.equal(await rich.evaluate(line => window.minimapFixture.readingSpecimen(line), richLine('Custom view')), true)
+  await rich.mouse.move(20, 40)
+  const graphicLine = richLine('~~~mermaid')
+  const equationLine = richLine('$$ y_')
+  const realFractionLine = richLines.indexOf(FRACTION[0]) + 1
+  const callLine = richLine('> [!note]')
+  const diagram = await spanAt(rich, graphicLine, 'mounted')
+  const formula = await spanAt(rich, equationLine, 'mounted')
+  const frac = await spanAt(rich, realFractionLine, 'mounted')
+  const folded = await spanAt(rich, callLine, 'mounted')
+  const table = await spanAt(rich, richLine('| Phase'), 'mounted')
+  const picture = await spanAt(rich, richLine('<img'), 'mounted')
+  await spanAt(rich, richLine('~~~ts'), 'mounted')
+  const custom = await spanAt(rich, richLine('Custom view'), 'mounted')
+  const mapCss = (await rich.locator(canvasSelector).boundingBox()).width
+  const renderedBody = await textView.locator('.vsidian-reading-block').filter({ has: rich.locator('.vsidian-mermaid svg') }).boundingBox()
+  within(diagram.naturalHeight, renderedBody.height, 1)
+  within(diagram.height, renderedBody.height * mapCss / diagram.columnWidth, 0.25)
+  assert.ok(diagram.height > 12 && table.height > 8 && folded.height < table.height)
+  const diagramInk = await sampleBand(rich, diagram, 'diagram')
+  assert.ok(diagramInk.count > 30 && diagramInk.inkHeight > 3, JSON.stringify(diagramInk))
+  const imageInk = await sampleBand(rich, picture, [25, 109, 190])
+  assert.ok(imageInk.count > 30, JSON.stringify(imageInk))
+  const checkFormula = async (span, dark) => {
+    const ink = await sampleBand(rich, span, dark ? 'dark-text' : 'light-text')
+    assert.ok(ink.count > 12 && ink.inkHeight >= 3, JSON.stringify(ink))
+    within((ink.x0 + ink.x1) / 2, ink.width / 2, Math.max(6, ink.width * 0.09))
+    assert.ok(ink.x0 > ink.width * 0.10, 'math ink must be centered, not indented like source')
+    return ink
+  }
+  assert.equal(formula.toLine, equationLine)
+  assert.equal(frac.toLine, realFractionLine + 2)
+  const formulaInk = await checkFormula(formula, false)
+  console.log('[formula ink]', JSON.stringify({ formula, formulaInk }))
+  const fractionInk = await checkFormula(frac, false)
+  assert.ok(fractionInk.inkHeight >= 5, 'fraction has separate vertically stacked ink')
+  assert.ok((await sampleBand(rich, custom, [247, 125, 53])).count > 30)
+  const foldedCount = (await probe(rich)).visibleLines
+  await textView.locator('.callout-fold').first().click()
+  await rich.waitForFunction(({ line, height }) => window.minimapFixture.paint().renderedSpans.some(
+    s => s.fromLine === line && s.height > height * 1.3), { line: callLine, height: folded.height })
+  assert.equal((await probe(rich)).visibleLines, foldedCount + 2)
+  await textView.locator('.callout-fold').first().click()
+  await rich.waitForFunction(({ line, height }) => window.minimapFixture.paint().renderedSpans.some(
+    s => s.fromLine === line && Math.abs(s.height - height) < 0.25), { line: callLine, height: folded.height })
+  pass('真实 SVG 流程图、单行公式与分式、图片、表格、代码和 Callout 物理高度')
+
+  for (const name of ['light', 'dark']) {
+    await set(rich, { 'editor.minimapWidth': 100 })
+    await switchTheme(rich, name)
+    await rich.evaluate(async () => { await document.fonts.ready })
+    await settle(rich)
+    const diagram100 = await spanAt(rich, graphicLine, 'mounted')
+    const math100 = await spanAt(rich, equationLine, 'mounted')
+    await spanAt(rich, richLine('Custom view'), 'mounted')
+    await checkFormula(math100, name === 'dark')
+    const ink100 = await sampleBand(rich, diagram100, 'diagram')
+    assert.ok(ink100.count > 30)
+    const richMap = rich.locator(mapSelector)
+    const full = (await rich.screenshot()).toString('base64')
+    const crop = async () => {
+      const { x, y, width } = await richMap.boundingBox()
+      return (await rich.screenshot({ clip: { x, y, width, height: 236 } })).toString('base64')
+    }
+    const small = await crop()
+    const grip = await rich.locator('.vsidian-minimap-resizer').boundingBox()
+    await rich.mouse.move(grip.x + 4, 150)
+    await rich.mouse.down()
+    await rich.mouse.move(grip.x - 104, 150)
+    await settle(rich)
+    const diagram200 = await spanAt(rich, graphicLine, 'mounted')
+    const math200 = await spanAt(rich, equationLine, 'mounted')
+    within(diagram200.height / diagram100.height, 191 / 91, 0.05)
+    within(math200.height / math100.height, 191 / 91, 0.05)
+    const ink200 = await sampleBand(rich, diagram200, 'diagram')
+    assert.ok(ink200.count > 3 * ink100.count && ink200.inkHeight > 1.6 * ink100.inkHeight)
+    await checkFormula(math200, name === 'dark')
+    await rich.mouse.up()
+    await rich.mouse.move(20, 40)
+    await settle(rich)
+    await gallery(rich, name, [full, small, await crop()])
+  }
+  pass('宽度 100→200px 的渲染位图实绘等比放大，明暗对照图')
+
+  const remoteLines = [...Array.from({ length: 79 }, (_, i) => 'Plain survey entry ' + i),
+    ...GRAPH, '', ...FRACTION, '',
+    '~~~python', 'def estimate(signal):', '    return signal / 3', '~~~', '',
+    '| Sensor | Reading |', '| --- | ---: |', '| Flux | 42 |', '',
+    '> [!note] Distant checkpoint', '> Record the baseline.', '',
+    '<picture><source srcset="./stage-picture.svg 1x"><img src="./stage-picture.svg" width="256" height="64" alt="Wave chart"></picture>',
+    '', ...Array.from({ length: 765 }, () => 'An ordinary note line.'),
+    ...GRAPH.map(s => s.replaceAll('Source', 'Do not pre-render'))]
+  const remoteLine = prefix => remoteLines.findIndex(line => line.startsWith(prefix)) + 1
+  const stageInk = {
+    light: { code: [225, 216, 235], table: [201, 224, 216], callout: [233, 219, 204] },
+    dark: { code: [49, 58, 80], table: [43, 74, 70], callout: [73, 59, 51] },
+  }
+  const themeRules = name => {
+    const { code, table, callout } = stageInk[name]
+    const body = 'body.vscode-' + name + ' #app'
+    return [
+      body + ' { --vsidian-code-card-background: var(--stage-code-' + name + '); }',
+      body + ' .vsidian-editor-row :is(th,td) { background-color: rgb(' + table + '); }',
+      body + ' .vsidian-editor-row .callout { background-color: rgb(' + callout + '); }',
+    ].join('\n')
+  }
+  const distant = await editorPage(remoteLines.join('\n'), { width: 1000, height: 590 }, 2, async page => {
+    const css = Object.keys(stageInk).map(themeRules).join('\n')
+    await page.route('http://minimap.test/stage.css', route => route.fulfill({ contentType: 'text/css', body: css }))
+    await page.addStyleTag({ url: 'http://minimap.test/stage.css' })
+    await page.addStyleTag({ content: ':root{' + Object.entries(stageInk).map(([name, { code }]) =>
+      '--stage-code-' + name + ':rgb(' + code + ')').join(';') + '}' })
+    await set(page, { 'editor.readableLineWidth': 730, 'editor.minimapWidth': 200 })
+  })
+  let mounts = 0
+  for (const name of ['light', 'dark']) {
+    await switchTheme(distant, name)
+    await settle(distant)
+    const distantSpan = await spanAt(distant, 80, 'preview')
+    const fraction = await spanAt(distant, 90, 'preview')
+    assert.ok((await sampleBand(distant, distantSpan, 'diagram')).count > 20)
+    const formulaInk = await sampleBand(distant, fraction, name + '-text')
+    assert.ok(formulaInk.count > 10 && formulaInk.x0 > formulaInk.width * 0.15 &&
+      formulaInk.x1 < formulaInk.width * 0.85, 'typeset ink is centered in the offscreen bitmap: ' + JSON.stringify(formulaInk))
+    for (const [kind, prefix] of [['code', '~~~python'], ['table', '| Sensor'], ['callout', '> [!note]']]) {
+      const line = remoteLine(prefix)
+      const span = await spanAt(distant, line, 'preview')
+      const ink = await sampleBand(distant, span, stageInk[name][kind])
+      assert.ok(ink.count > 70, name + ' linked stylesheet reaches the isolated ' + kind + ' bitmap: ' + JSON.stringify(ink))
+    }
+    const image = await spanAt(distant, remoteLine('<picture>'), 'preview')
+    assert.ok((await sampleBand(distant, image, [25, 109, 190])).count > 50, 'resolved relative picture paints')
+    assert.equal(await distant.locator('.cm-content .vsidian-mermaid svg').count(), 0, 'not mounted in the body')
+    await distant.waitForFunction(() => !document.querySelector('[data-vsidian-minimap-stage]'))
+    const distantPaint = await probe(distant)
+    assert.ok(distantPaint.previewMounts - mounts <= 10)
+    mounts = distantPaint.previewMounts
+    assert.ok(distantPaint.renderedSpans.every(span => span.fromLine < 800))
+    await distant.screenshot({ scale: 'css', quality: 80, type: 'jpeg',
+      path: path.join(evidence, 'stage-isolation-' + name + '-preview.jpg') })
+  }
+  const assets = await distant.evaluate(() => window.minimapFixture.sent())
+  assert.ok(assets.some(m => m.kind === 'htmlResource.request' && m.url === './stage-picture.svg'))
+  assert.ok(!assets.some(m => m.kind === 'image.request'), 'stage must not register main image slots')
+  pass('源行 80 屏外图形与公式、明暗片段下的代码卡/表格/Callout 实绘、只读图片与舞台释放')
+
+  // 在同一页面对照关闭/开启；从真实 beforeinput 到正文与地图能刷新的第 2 个 rAF。
+  const inputLatency = async (page, enabled) => {
+    await set(page, { 'editor.minimap': enabled })
+    await page.evaluate(() => {
+      window.minimapFixture.cursor(1)
+      window.minimapInputSamples = []
+    })
+    await settle(page)
+    const before = await page.evaluate(() => window.minimapFixture.docLength())
+    for (let i = 1; i <= 8; i++) {
+      await page.evaluate(() => {
+        document.querySelector('.cm-content').addEventListener('beforeinput', () => {
+          const start = performance.now()
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            window.minimapInputSamples.push(performance.now() - start)
+          }))
+        }, { once: true })
+      })
+      await page.keyboard.type('x')
+      await page.waitForFunction(count => window.minimapInputSamples.length === count, i)
+    }
+    assert.equal(await page.evaluate(() => window.minimapFixture.docLength()), before + 8)
+    return page.evaluate(() => {
+      const samples = window.minimapInputSamples.slice(2).sort((a, b) => a - b)
+      return (samples[2] + samples[3]) / 2
+    })
+  }
+
+  for (const [name, plain] of [
+    ['100k-lines', Array.from({ length: 100_000 }, (_, i) => 'A plain line at station ' + i).join('\n')],
+    ['120k-single-line', 'notebook'.repeat(15_000)],
+  ]) {
+    const perf = await editorPage(plain, { width: 1160, height: 720 }, 1)
+    await perf.waitForFunction(() => window.minimapFixture.paint()?.inkPixels > 0)
+    const first = await probe(perf)
+    const times = []
+    for (const top of [2000, 10000, 800000, 3000000]) {
+      await perf.locator(liveSelector).evaluate((el, y) => { el.scrollTop = y }, top)
+      await settle(perf)
+      const p = await probe(perf)
+      assert.ok(p.inkPixels > 0 && p.lastSourceLine - p.firstSourceLine < 449)
+      assert.equal(p.previewMounts, 0)
+      assert.equal(p.mountedCaptures, 0, name + ' must not capture layout-only placeholders: ' + JSON.stringify(p.renderedSpans))
+      times.push(p.rasterMs)
+    }
+    assert.ok(first.rasterMs < 30 && times.every(ms => ms < 30), 'bounded per-frame paint: ' + times)
+    const off = await inputLatency(perf, false)
+    const on = await inputLatency(perf, true)
+    assert.ok(on <= off + 34, 'medians should stay within two 60Hz frames: ' + JSON.stringify({ off, on }))
+    assert.equal((await probe(perf)).previewMounts, 0)
+    console.log('[minimap perf]', name, 'raster first / scroll (ms)', first.rasterMs.toFixed(2), times.map(ms => ms.toFixed(2)).join(', '),
+      'typing p50 off/on (ms)', off.toFixed(2), on.toFixed(2))
+    await perf.close()
+  }
+  pass('十万行和十二万字单行窗口绘制与真实输入；零预渲染')
+
+  await verifyDenseOffscreen()
+  pass('密集富块持续预渲染、跨行号宽度变化保留整块并核验实绘')
+
+  assert.deepEqual(errors, [])
+  pass('零页面异常')
+} finally {
+  await browser.close()
+}
+console.log('minimap: ' + passed + ' groups passed, 0 failed')

@@ -196,6 +196,8 @@ docs/specs/viewport-width.md（分支 impl/2026-09-viewport-width）。
 - **设置项**：`editor.readableLineWidth`（number 型，0–1600 步进 20，默认 0）；number schema 校验只管类型与范围，0 语义归消费方；设置页 0 档显示词经定义的 `zeroLabelKey` 取词（注册表驱动，渲染层无特判）。
 - **浮层锚点跟随（2026-10）**：查找面板（`.vsidian-find`）与选词选项条（`.vsidian-occurrence-bar`）的 `right` 不再静态钉视口 14px，由控制器按「#app 右缘 − 正文列右缘」测算写内联（`overlayAnchor.ts` 的 `planOverlayAnchorRight`，下限 14px）——限宽档浮层右缘贴正文列右缘；铺满档差值计入滚动条与内容边距余量（经典滚动条平台实测 ≈24px），面板同样贴正文右缘。测量源：live 为 `.cm-content`（整组居中含行号列参与，其右缘即正文列真实右缘）、reading **只认限宽块**（margin auto 居中，任意块右缘一致；视口占位 spacer 是 `margin: 0` 靠左的高度占位条，右缘与限宽块差整个右侧留白，不得作测量源——review B-1 实证修正）。跟随通道：ResizeObserver（`.vsidian-main` + 正文列元素，侧栏开合过渡动画逐帧跟随）+ 打开/模式切换主动同步 + live 编辑事务兜底；两浮层全不在场即断开观察。
 
+**预览地图 Phase 1**：上文的「正文列可用宽」在地图显示时先扣除地图，不改变双变量或整组居中规则；地图不占位时沿用原主区宽度。锚点观察正文滚动口以覆盖「列宽不变但右缘移动」；正文列外溢时浮层最右不越过地图左缘。独立横条的作用区仍是阅读视口，见[预览地图规格](minimap.md)。
+
 ### 验证矩阵（2026-09-28，工作树内全绿）
 
 - 单测 3071（含 number schema 契约、滑块渲染/回显/上送、快照八键）+ node --test 契约检查器 99。

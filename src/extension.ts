@@ -15,7 +15,8 @@ import { createSettingsPage } from './host/settingsPage'
 import { CssSnippetService } from './host/cssSnippetService'
 import { createSnippetFsPort, createSnippetPageWiring } from './host/cssSnippetWiring'
 import { cssSnippetEnvStamp } from './shared/cssSnippetEnv'
-import { PRODUCTION_SETTING_DEFINITIONS } from './shared/settings'
+import { MINIMAP_ENABLED_KEY, PRODUCTION_SETTING_DEFINITIONS } from './shared/settings'
+import { TOGGLE_MINIMAP_COMMAND } from './shared/keybindings'
 import { installHostLocale } from './shared/locales'
 import { hostLocale } from './host/hostLocale'
 import { KeybindingService } from './host/keybindingService'
@@ -175,6 +176,11 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
       void runStyleReferenceExport(context)),
     vscode.commands.registerCommand('onegayi.vsidian.openSettings', () => {
       settingsPage.open()
+    }),
+    vscode.commands.registerCommand(TOGGLE_MINIMAP_COMMAND, async () => {
+      const enabled = settingsService.getSnapshot()[MINIMAP_ENABLED_KEY] !== false
+      const result = await settingsService.apply({ [MINIMAP_ENABLED_KEY]: !enabled })
+      if (!result.ok) void vscode.window.showWarningMessage(t('settings.saveFailed'))
     }),
     // #128 CSS 片段刷新：全局命令（命令面板与快捷键共用 id；无面板也可
     // 刷新，状态变更经 onChange 广播到全部已开面板与设置页）

@@ -91,6 +91,7 @@ vsidian/
         ├── manual-verification.md                # 人工验证清单
         ├── markdown-export.md                    # 通用 Markdown 导出规格
         ├── markdown-shortname-links.md           # 短名引用与链接类型规格
+        ├── minimap.md                            # 预览地图正式规格
         ├── mvp-issues.md                         # MVP GitHub Issue 索引
         ├── mvp.md                                # MVP 规格主文档
         ├── pdf-export.md                         # PDF导出规格与工单索引

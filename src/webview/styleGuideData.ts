@@ -280,6 +280,13 @@ export const STYLE_GUIDE_CATEGORIES: readonly StyleContractCategory[] = [
     "order": 18
   },
   {
+    "id": "minimap",
+    "domain": "chrome",
+    "title": "预览地图",
+    "titleKey": "styleRef.category.minimap",
+    "order": 20
+  },
+  {
     "id": "heading-fold",
     "domain": "chrome",
     "title": "标题折叠",
@@ -300,7 +307,7 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "views": [
       "live"
     ],
-    "dom": "#app 直接子元素；阅读模式下 display:none 但 DOM 常驻（样式仍可命中，探针口径与 LineGutterProbe 同理）。",
+    "dom": "#app 的后代；阅读模式下主容器 display:none 但 DOM 常驻（样式仍可命中）。",
     "example": ".markdown-source-view.mod-cm6 {\n  /* Obsidian 容器写法：经别名桥命中 live 容器 */\n}",
     "obsidian": {
       "counterpart": ".markdown-source-view（编辑区容器）、.mod-cm6（CM6 模式标记）、.cm-s-obsidian（CM 主题容器）",
@@ -327,7 +334,7 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "views": [
       "reading"
     ],
-    "dom": "#app 直接子元素；块内为 markdown-it 渲染的真实语义标签，标签选择器（p/h1/strong 等）作为容器后代天然命中。",
+    "dom": "#app 的后代；块内为 markdown-it 渲染的真实语义标签，标签选择器（p/h1/strong 等）作为容器后代天然命中。",
     "example": ".markdown-preview-view p {\n  /* Obsidian 阅读容器写法：经别名桥命中阅读容器 */\n}",
     "obsidian": {
       "counterpart": ".markdown-preview-view（阅读视图容器）",
@@ -3681,6 +3688,236 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "introduced": "#360（2026-10-07，T11）"
   },
   {
+    "id": "minimap",
+    "domain": "chrome",
+    "category": "minimap",
+    "kind": "selector",
+    "target": ".vsidian-minimap",
+    "purpose": "主文档右侧微缩导航容器；开启时给正文让出实际可用宽度。",
+    "views": [
+      "live",
+      "reading"
+    ],
+    "states": "实时预览、阅读共用，默认开启；关闭或窄窗时不占位。",
+    "dom": "主编辑区顶部控件之后、右侧大纲栏之前；与两个主正文视图并列。",
+    "example": ".vsidian-minimap {\n  --vsidian-minimap-width: 120px;\n}",
+    "obsidian": {
+      "counterpart": "无对应物",
+      "support": "none"
+    },
+    "verification": [
+      "浏览器 minimap（绘制与交互）",
+      "cssProbe.chromeSelectors[\"minimap\"]"
+    ],
+    "introduced": "预览地图 Phase 1（2026-12-09）"
+  },
+  {
+    "id": "minimap-resizer",
+    "domain": "chrome",
+    "category": "minimap",
+    "kind": "selector",
+    "target": ".vsidian-minimap-resizer",
+    "purpose": "地图左缘拖动、键盘调宽和双击复位的分隔条。",
+    "views": [
+      "live",
+      "reading"
+    ],
+    "states": "悬停或拖动时点亮分隔线；聚焦可用键盘操作。",
+    "dom": "地图的左侧纵向热区。",
+    "example": ".vsidian-minimap-resizer:hover {\n  background: color-mix(in srgb, var(--vscode-focusBorder) 12%, transparent);\n}",
+    "obsidian": {
+      "counterpart": "无对应物",
+      "support": "none"
+    },
+    "verification": [
+      "浏览器 minimap（绘制与交互）",
+      "cssProbe.chromeSelectors[\"minimap-resizer\"]"
+    ],
+    "introduced": "预览地图 Phase 1（2026-12-09）"
+  },
+  {
+    "id": "minimap-slider",
+    "domain": "chrome",
+    "category": "minimap",
+    "kind": "selector",
+    "target": ".vsidian-minimap-slider",
+    "purpose": "覆盖缩略图的正文视口指示器；拖动可滚动正文。",
+    "views": [
+      "live",
+      "reading"
+    ],
+    "states": "地图显示时常驻淡显，悬停和拖动加深。",
+    "dom": "地图内、画布之上；右侧不覆盖滚动条。",
+    "example": ".vsidian-minimap-slider {\n  outline: 1px solid var(--vsidian-minimap-border);\n}",
+    "obsidian": {
+      "counterpart": "无对应物",
+      "support": "none"
+    },
+    "verification": [
+      "浏览器 minimap（绘制与交互）",
+      "cssProbe.chromeSelectors[\"minimap-slider\"]"
+    ],
+    "introduced": "预览地图 Phase 1（2026-12-09）"
+  },
+  {
+    "id": "minimap-scrollbar",
+    "domain": "chrome",
+    "category": "minimap",
+    "kind": "selector",
+    "target": ".vsidian-minimap-scrollbar",
+    "purpose": "地图最右侧竖向滚动轨；点击轨道或用键盘可以滚正文。",
+    "views": [
+      "live",
+      "reading"
+    ],
+    "states": "地图显示时替代主正文竖条，不接管横向滚动。",
+    "dom": "地图右侧轨道，内含竖向滑块。",
+    "example": ".vsidian-minimap-scrollbar {\n  background: var(--vscode-editor-background);\n}",
+    "obsidian": {
+      "counterpart": "无对应物",
+      "support": "none"
+    },
+    "verification": [
+      "浏览器 minimap（绘制与交互）",
+      "cssProbe.chromeSelectors[\"minimap-scrollbar\"]"
+    ],
+    "introduced": "预览地图 Phase 1（2026-12-09）"
+  },
+  {
+    "id": "minimap-scrollbar-thumb",
+    "domain": "chrome",
+    "category": "minimap",
+    "kind": "selector",
+    "target": ".vsidian-minimap-scrollbar-thumb",
+    "purpose": "与当前正文视口比例和滚动位置同步的竖向滑块。",
+    "views": [
+      "live",
+      "reading"
+    ],
+    "states": "常态、悬停、拖动沿用主题滚动条色；不可滚动时占满轨道。",
+    "dom": "右侧轨道的子元素。",
+    "example": ".vsidian-minimap-scrollbar-thumb {\n  background: var(--vscode-scrollbarSlider-background);\n}",
+    "obsidian": {
+      "counterpart": "无对应物",
+      "support": "none"
+    },
+    "verification": [
+      "浏览器 minimap（绘制与交互）",
+      "cssProbe.chromeSelectors[\"minimap-scrollbar-thumb\"]"
+    ],
+    "introduced": "预览地图 Phase 1（2026-12-09）"
+  },
+  {
+    "id": "var-minimap-width",
+    "domain": "chrome",
+    "category": "minimap",
+    "kind": "variable",
+    "target": "--vsidian-minimap-width",
+    "purpose": "地图渲染宽度。默认取预览地图宽度设置（100px）；片段可覆写，实绘仍钳制 60–200px。",
+    "dom": "#app 定义默认值，.vsidian-minimap 消费实际宽度；其作用域内可覆写。",
+    "views": [
+      "live",
+      "reading"
+    ],
+    "example": ".vsidian-minimap {\n  --vsidian-minimap-width: 120px;\n}",
+    "obsidian": {
+      "counterpart": "无对应物",
+      "support": "none"
+    },
+    "verification": [
+      "浏览器 minimap（绘制与交互）"
+    ],
+    "introduced": "预览地图 Phase 1（2026-12-09）"
+  },
+  {
+    "id": "var-minimap-background",
+    "domain": "chrome",
+    "category": "minimap",
+    "kind": "variable",
+    "target": "--vsidian-minimap-background",
+    "purpose": "地图背景与微缩像素的混合底色，默认跟随 VS Code 地图背景或编辑器背景。",
+    "dom": "#app 定义，地图容器及其画布消费。",
+    "views": [
+      "live",
+      "reading"
+    ],
+    "example": ".vsidian-minimap {\n  --vsidian-minimap-background: var(--vscode-editor-background);\n}",
+    "obsidian": {
+      "counterpart": "无对应物",
+      "support": "none"
+    },
+    "verification": [
+      "浏览器 minimap（绘制与交互）"
+    ],
+    "introduced": "预览地图 Phase 1（2026-12-09）"
+  },
+  {
+    "id": "var-minimap-border",
+    "domain": "chrome",
+    "category": "minimap",
+    "kind": "variable",
+    "target": "--vsidian-minimap-border",
+    "purpose": "地图和正文之间的贴边分隔线颜色。",
+    "dom": "#app 定义，由地图容器的左边线消费。",
+    "views": [
+      "live",
+      "reading"
+    ],
+    "example": ".vsidian-minimap {\n  --vsidian-minimap-border: var(--vscode-panel-border);\n}",
+    "obsidian": {
+      "counterpart": "无对应物",
+      "support": "none"
+    },
+    "verification": [
+      "浏览器 minimap（绘制与交互）"
+    ],
+    "introduced": "预览地图 Phase 1（2026-12-09）"
+  },
+  {
+    "id": "var-minimap-slider-background",
+    "domain": "chrome",
+    "category": "minimap",
+    "kind": "variable",
+    "target": "--vsidian-minimap-slider-background",
+    "purpose": "正文视口指示器的常态淡底。",
+    "dom": "#app 定义，由地图内视口滑块消费。",
+    "views": [
+      "live",
+      "reading"
+    ],
+    "example": ".vsidian-minimap {\n  --vsidian-minimap-slider-background: color-mix(in srgb, var(--vscode-focusBorder) 14%, transparent);\n}",
+    "obsidian": {
+      "counterpart": "无对应物",
+      "support": "none"
+    },
+    "verification": [
+      "浏览器 minimap（绘制与交互）"
+    ],
+    "introduced": "预览地图 Phase 1（2026-12-09）"
+  },
+  {
+    "id": "var-minimap-slider-hover-background",
+    "domain": "chrome",
+    "category": "minimap",
+    "kind": "variable",
+    "target": "--vsidian-minimap-slider-hover-background",
+    "purpose": "正文视口指示器悬停或拖动时的背景色。",
+    "dom": "#app 定义，由地图内视口滑块悬停与拖动样式消费。",
+    "views": [
+      "live",
+      "reading"
+    ],
+    "example": ".vsidian-minimap {\n  --vsidian-minimap-slider-hover-background: color-mix(in srgb, var(--vscode-focusBorder) 27%, transparent);\n}",
+    "obsidian": {
+      "counterpart": "无对应物",
+      "support": "none"
+    },
+    "verification": [
+      "浏览器 minimap（绘制与交互）"
+    ],
+    "introduced": "预览地图 Phase 1（2026-12-09）"
+  },
+  {
     "id": "mode-body",
     "domain": "chrome",
     "category": "toolbar-banner",
@@ -5812,16 +6049,91 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
 export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntryOverride>> = {
   "container-live": {
     "purpose": "Live preview view container; holds the CodeMirror 6 editor.",
-    "dom": "Direct child of #app; hidden with display:none in reading view but stays in the DOM, so styles still match (same probe convention as LineGutterProbe).",
+    "dom": "Descendant of #app. The main container stays in the DOM with display:none in reading view so styles still match.",
     "obsidian": {
       "counterpart": ".markdown-source-view (editing-area container), .mod-cm6 (CM6 mode marker), .cm-s-obsidian (CM theme container)"
     }
   },
   "container-reading": {
     "purpose": "Reading view container; holds block-level structures that are mounted on demand.",
-    "dom": "Direct child of #app; blocks are real semantic tags rendered by markdown-it, so tag selectors (p/h1/strong etc.) match naturally as descendants of the container.",
+    "dom": "Descendant of #app; blocks are real semantic tags rendered by markdown-it, so tag selectors (p/h1/strong etc.) match naturally as descendants of the container.",
     "obsidian": {
       "counterpart": ".markdown-preview-view (reading view container)"
+    }
+  },
+  "minimap": {
+    "purpose": "Main document overview at the right edge. The body uses the remaining space.",
+    "states": "Shared by live preview and reading view; enabled by default. Takes no space when disabled or in a narrow window.",
+    "dom": "Below the main editor controls and to the left of the outline sidebar, alongside the two main document views.",
+    "obsidian": {
+      "counterpart": "No counterpart"
+    }
+  },
+  "minimap-resizer": {
+    "purpose": "Left-edge separator for pointer and keyboard resizing and double-click reset.",
+    "states": "Lights up on hover or drag; accepts keyboard input when focused.",
+    "dom": "Vertical hit area at the left edge of the minimap.",
+    "obsidian": {
+      "counterpart": "No counterpart"
+    }
+  },
+  "minimap-slider": {
+    "purpose": "Editor viewport indicator over the thumbnail. Drag it to scroll the document.",
+    "states": "Subtle whenever the minimap is visible and stronger on hover or drag.",
+    "dom": "Above the canvas, with the scrollbar to its right.",
+    "obsidian": {
+      "counterpart": "No counterpart"
+    }
+  },
+  "minimap-scrollbar": {
+    "purpose": "Vertical scroll track at the right edge. Click or use the keyboard to scroll the document.",
+    "states": "Replaces the main vertical scrollbar while the minimap is shown. Horizontal scrolling is unchanged.",
+    "dom": "Track inside the right edge of the minimap with a movable thumb.",
+    "obsidian": {
+      "counterpart": "No counterpart"
+    }
+  },
+  "minimap-scrollbar-thumb": {
+    "purpose": "Vertical thumb synchronized with the body viewport's size and scroll position.",
+    "states": "Uses the theme scrollbar colors at rest, on hover, and while dragging. Fills the track when scrolling is unavailable.",
+    "dom": "Child of the right-hand scrollbar track.",
+    "obsidian": {
+      "counterpart": "No counterpart"
+    }
+  },
+  "var-minimap-width": {
+    "purpose": "Rendered width of the Minimap. Uses its width setting by default (100px); snippets can override it and the result stays within 60–200px.",
+    "dom": "Defined on #app and used by .vsidian-minimap for the actual width. May be overridden in the minimap scope.",
+    "obsidian": {
+      "counterpart": "No counterpart"
+    }
+  },
+  "var-minimap-background": {
+    "purpose": "Minimap background and base color for thumbnail pixels. Defaults to the VS Code minimap or editor background.",
+    "dom": "Defined on #app and used by both the minimap container and the canvas.",
+    "obsidian": {
+      "counterpart": "No counterpart"
+    }
+  },
+  "var-minimap-border": {
+    "purpose": "Color of the edge divider between the body and minimap.",
+    "dom": "Defined on #app and used by the minimap container's left edge.",
+    "obsidian": {
+      "counterpart": "No counterpart"
+    }
+  },
+  "var-minimap-slider-background": {
+    "purpose": "Subtle fill of the resting editor viewport indicator.",
+    "dom": "Defined on #app and used by the minimap's viewport indicator.",
+    "obsidian": {
+      "counterpart": "No counterpart"
+    }
+  },
+  "var-minimap-slider-hover-background": {
+    "purpose": "Fill of the editor viewport indicator on hover or drag.",
+    "dom": "Defined on #app and used by the minimap's hovered or dragged viewport indicator.",
+    "obsidian": {
+      "counterpart": "No counterpart"
     }
   },
   "live-heading-line": {

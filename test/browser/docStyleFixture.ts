@@ -131,7 +131,7 @@ Object.assign(window, {
   setDocStyleMode(mode: 'live' | 'reading') {
     controller.handleHostMessage({ kind: 'view.mode.set', mode })
     if (mode === 'reading') {
-      const scroller = document.querySelector('.vsidian-main > .vsidian-view-reading')
+      const scroller = document.querySelector('.vsidian-editor-row > .vsidian-view-reading')
       if (scroller instanceof HTMLElement) {
         scroller.scrollTop = 0
         scroller.dispatchEvent(new Event('scroll', { bubbles: true }))
@@ -190,12 +190,12 @@ Object.assign(window, {
     }))
   },
   /** 绘制读值：主文 Markdown 标题/段落、html 块变量位、工具栏、源码行
-   *  （主容器限定 .vsidian-main > .vsidian-view-reading——B 卡的隐藏
+   *  （主容器限定 .vsidian-editor-row > .vsidian-view-reading——B 卡的隐藏
    *  Reading 容器在 liveWrapper 内、文档序在前，不限定会读错对象） */
   readDocStylePaint() {
     const read = (el: Element | null, prop: string): string =>
       el ? getComputedStyle(el).getPropertyValue(prop).trim() : ''
-    const main = document.querySelector('.vsidian-main > .vsidian-view-reading')
+    const main = document.querySelector('.vsidian-editor-row > .vsidian-view-reading')
     // 直接子块限定：视口窗口中 B 卡的段落可能先于 A 的段落（挂载窗口
     // 与文档序无关），主文读值只看主容器直接子块（嵌入块内的卡不计）
     const firstReading = (sel: string): Element | null =>
@@ -220,7 +220,7 @@ Object.assign(window, {
   /** 嵌入卡观测：主阅读容器内各卡内容读值（限定主容器——B 的隐藏
    *  Reading 容器内的卡壳不参与）；nested = 卡内卡（B 内容中的 C 孙卡） */
   readDocStyleEmbeds() {
-    const main = document.querySelector('.vsidian-main > .vsidian-view-reading')
+    const main = document.querySelector('.vsidian-editor-row > .vsidian-view-reading')
     return Array.from(main?.querySelectorAll<HTMLElement>(':scope .vsidian-embed-card') ?? []).map((card) => {
       const p = card.querySelector('.vsidian-reading-paragraph p')
       const h1 = card.querySelector('.vsidian-reading-heading-1 h1')
@@ -236,7 +236,7 @@ Object.assign(window, {
   },
   /** Reading 滚动容器滚到指定比例（真实 scroll 事件驱动虚拟化窗口） */
   docStyleScrollRatio(ratio: number) {
-    const scroller = document.querySelector('.vsidian-main > .vsidian-view-reading')
+    const scroller = document.querySelector('.vsidian-editor-row > .vsidian-view-reading')
     if (scroller instanceof HTMLElement) {
       scroller.scrollTop = scroller.scrollHeight * ratio
       scroller.dispatchEvent(new Event('scroll', { bubbles: true }))

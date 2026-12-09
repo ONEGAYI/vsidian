@@ -507,3 +507,24 @@
 #app .vsidian-main .vsidian-addon-panel-dock {
   --vsidian-chrome-probe: rgb(249, 0, 1);
 }
+
+/* 预览地图稳定选择器（250–254） */
+#app .vsidian-minimap {
+  --vsidian-chrome-probe: rgb(250, 0, 1);
+}
+
+#app .vsidian-minimap .vsidian-minimap-resizer {
+  --vsidian-chrome-probe: rgb(251, 0, 1);
+}
+
+#app .vsidian-minimap .vsidian-minimap-slider {
+  --vsidian-chrome-probe: rgb(252, 0, 1);
+}
+
+#app .vsidian-minimap .vsidian-minimap-scrollbar {
+  --vsidian-chrome-probe: rgb(253, 0, 1);
+}
+
+#app .vsidian-minimap .vsidian-minimap-scrollbar-thumb {
+  --vsidian-chrome-probe: rgb(254, 0, 1);
+}

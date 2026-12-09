@@ -202,6 +202,7 @@ function applyNativeHtmlFolds(root: HTMLElement, body: NonNullable<ReadingBlock[
 
 export function createReadingBlockElement(
   block: ReadingBlock, text: string, docScope?: string, mountChildren?: MountMarkdownChildren,
+  snapshot = false,
 ): HTMLElement {
   const el = document.createElement('div')
   el.className = blockClassNames(block).join(' ')
@@ -211,7 +212,7 @@ export function createReadingBlockElement(
   if (docScope !== undefined) {
     el.dataset['vsidianDocScope'] = docScope
   }
-  populateReadingBlockContent(el, block, text, mountChildren)
+  populateReadingBlockContent(el, block, text, mountChildren, snapshot)
   bindReadingCodeContext(el, text, block.codeContext)
   if (block.kind === 'list') {
     convertTaskItems(el, text)
@@ -228,17 +229,29 @@ export function createReadingBlockElement(
  * 属性和内部源锚点混进同一次净化。Live 配对 widget 同样复用这条路径。 */
 export function populateReadingBlockContent(
   el: HTMLElement, block: ReadingBlock, text: string, mountChildren?: MountMarkdownChildren,
+  snapshot = false,
 ): void {
-  el.innerHTML = block.html
-  sanitizeReadingDom(el)
+  const setMarkup = (html: string): void => {
+    if (snapshot) {
+      // inert 与 Shadow DOM 只隔离交互和选择器，不会阻止 iframe 导航或媒体装载。
+      // 在惰性模板内过滤后再移入正文所属 document，连脱树解析也不申请媒体资源。
+      const template = el.ownerDocument.createElement('template')
+      template.innerHTML = html
+      for (const media of template.content.querySelectorAll('iframe, audio, video, object, embed')) media.remove()
+      el.replaceChildren(template.content)
+    } else {
+      el.innerHTML = html
+    }
+    sanitizeReadingDom(el)
+  }
+  setMarkup(block.html)
   if (block.htmlBody) {
     const { marker, blocks, hiddenStarts } = block.htmlBody
     const slots = [...el.querySelectorAll<HTMLElement>(`span[id^="${marker}"]`)]
     if (slots.length !== blocks.length || slots.some((slot, i) => slot.id !== marker + i)) {
       // 浏览器修复不成型 HTML 时可能挪动或丢弃挂载点；保留原生呈现，
       // 不把失去挂载点的 Markdown 送到折叠容器外。
-      el.innerHTML = htmlBlockRenderHtml(text.slice(block.start, block.end))
-      sanitizeReadingDom(el)
+      setMarkup(htmlBlockRenderHtml(text.slice(block.start, block.end)))
       return
     }
     applyNativeHtmlFolds(el, block.htmlBody, slots)
@@ -259,7 +272,7 @@ export function populateReadingBlockContent(
         slot.remove()
         continue
       }
-      const child = createReadingBlockElement(blocks[i]!, text)
+      const child = createReadingBlockElement(blocks[i]!, text, undefined, undefined, snapshot)
       // 保留子块的公开样式类；阅读视口只把直属元素计作挂载单元。
       retainNativeBodyEmbedPlaceholder(child)
       slot.replaceWith(child)
@@ -273,6 +286,11 @@ export function retainNativeBodyEmbedPlaceholder(child: HTMLElement): void {
   for (const embed of child.querySelectorAll('[data-vsidian-embed-inner]')) {
     embed.removeAttribute('data-vsidian-embed-inner')
   }
+}
+
+/** 离屏位图只借阅读块的净化视觉 DOM，从不启动原生媒体。 */
+export function createReadingSnapshotElement(block: ReadingBlock, text: string, docScope?: string): HTMLElement {
+  return createReadingBlockElement(block, text, docScope, undefined, true)
 }
 
 function directlyFollowingSlot(previous: HTMLElement, following: HTMLElement): boolean {

@@ -143,6 +143,33 @@ try {
     assert.equal(await stickyHeader.isChecked(), false, '重新进入设置页分组时回显关闭状态')
     await stickyHeader.check()
     await page.waitForFunction(() => window.savedSettings['editor.readingTableStickyHeader'] === true)
+    const minimap = page.getByRole('checkbox', { name: zhCn['setting.minimap.title'], exact: true })
+    const minimapWidth = page.getByRole('slider', { name: zhCn['setting.minimapWidth.title'], exact: true })
+    assert.ok(await minimap.isChecked(), '预览地图默认开启')
+    assert.equal(await minimapWidth.inputValue(), '100')
+    assert.deepEqual(await minimapWidth.evaluate(el => [el.min, el.max, el.step]), ['60', '200', '10'])
+    const display = page.getByRole('heading', { name: zhCn['settings.groupDisplay'], exact: true })
+    assert.equal(await minimap.evaluate(el => el.closest('.vsidian-settings-group').querySelector('h3').textContent),
+      await display.textContent(), '开关落在编辑器的显示组')
+    await minimapWidth.press('ArrowRight')
+    await page.waitForFunction(() => window.savedSettings['editor.minimapWidth'] === 110)
+    await minimap.uncheck()
+    await page.waitForFunction(() => window.savedSettings['editor.minimap'] === false)
+    assert.ok(await minimapWidth.isDisabled(), '总开关关闭后只灰化，保留宽度')
+    assert.equal(await minimapWidth.inputValue(), '110')
+
+    // 编辑器拖宽、全局命令与另一个面板的保存经外部变更推送，不必重开设置页。
+    await page.evaluate(() => {
+      Object.assign(window.savedSettings, { 'editor.minimap': true, 'editor.minimapWidth': 150 })
+      window.dispatchEvent(new MessageEvent('message', { source: window, data: {
+        kind: 'settings.changed', external: true, values: window.savedSettings,
+      } }))
+    })
+    assert.ok(await minimap.isChecked())
+    assert.ok(await minimapWidth.isEnabled())
+    assert.equal(await minimapWidth.inputValue(), '150')
+    assert.match(await minimapWidth.getAttribute('aria-valuetext'), /150\s*px/i)
+
     // #263/#265/#264/#332 组标题图标：三枚内联字形（显示/编辑/代码块；#332
     // 图片与引用视图两小节迁出编辑器页）+ 打字机/分词两枚生图资产，五组均
     // 占 16px（委托组经组对象 icon 槽走同一 h3 路径）。

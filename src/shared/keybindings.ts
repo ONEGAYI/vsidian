@@ -20,6 +20,8 @@ export interface KeybindingOperation {
   defaults: readonly string[]
 }
 
+export const TOGGLE_MINIMAP_COMMAND = 'onegayi.vsidian.editor.toggleMinimap'
+
 const extra: readonly KeybindingOperation[] = [
   { id: 'find', command: 'onegayi.vsidian.find', titleKey: 'command.find.title', mode: 'both', writes: false, defaults: ['ctrl+f', 'meta+f'] },
   { id: 'findNext', command: 'onegayi.vsidian.find.next', titleKey: 'command.find.next.title', mode: 'both', writes: false, defaults: ['f3'] },
@@ -57,6 +59,7 @@ const extra: readonly KeybindingOperation[] = [
   // 入口。默认 ctrl+shift+c（2026-09-28 冲突核对：操作表与 keybindingRouter
   // 零占用，宿主编辑器正文无默认占用——评估记录见 docs/specs/keybindings.md）
   { id: 'blockCopyLink', command: 'onegayi.vsidian.block.copyLink', titleKey: 'command.block.copyLink.title', mode: 'live', writes: true, defaults: ['ctrl+shift+c'] },
+  { id: 'toggleMinimap', command: TOGGLE_MINIMAP_COMMAND, titleKey: 'command.editor.toggleMinimap.title', mode: 'both', writes: false, defaults: [] },
   { id: 'openSettings', command: 'onegayi.vsidian.openSettings', titleKey: 'command.openSettings.title', mode: 'both', writes: false, defaults: [] },
   // 通用 Markdown 导出读取已保存的笔记，只增写独立副本；命令面板与标题栏同源。
   { id: 'markdownExportCurrentDocument', command: 'onegayi.vsidian.markdownExport.currentDocument', titleKey: 'command.markdownExport.currentDocument.title', mode: 'both', writes: false, defaults: [] },

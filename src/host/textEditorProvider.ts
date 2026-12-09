@@ -142,7 +142,7 @@ import { WorkspaceFilesSidebar } from './workspaceFilesSidebar'
 import { sanitizeFindOptions, type FindOptions } from '../shared/findOptions'
 import { t } from '../shared/i18n'
 import type { MessageKey } from '../shared/locales/en'
-import { EMBED_MAX_DEPTH_DEFAULT, EMBED_MAX_DEPTH_KEY, READABLE_LINE_WIDTH_KEY, PASTE_PRESERVE_FORMATTING_KEY, PASTE_ASK_BEFORE_KEY, SEARCH_REVEAL_HINT_DEFAULT, SEARCH_REVEAL_HINT_KEY, READING_BREAKS_KEY } from '../shared/settings'
+import { EMBED_MAX_DEPTH_DEFAULT, EMBED_MAX_DEPTH_KEY, MINIMAP_WIDTH_KEY, READABLE_LINE_WIDTH_KEY, PASTE_PRESERVE_FORMATTING_KEY, PASTE_ASK_BEFORE_KEY, SEARCH_REVEAL_HINT_DEFAULT, SEARCH_REVEAL_HINT_KEY, READING_BREAKS_KEY } from '../shared/settings'
 import { isMarkdownFilePath } from '../shared/pdfExportBatch'
 import type { JiebaWiring } from './jiebaResourceWiring'
 import type { AddonEditorBridge } from './addons/addonWiring'
@@ -4639,6 +4639,16 @@ export function createTextEditorProvider(
         if (valid) {
           if (handleHibernateControlMessage(retentionHandle, panelKey, message, isCurrentPage)) return
           switch (message.kind) {
+            case 'minimap.width.set': {
+              if (!settings || !retentionHandle.pageReady) return
+              void settings.service.apply({ [MINIMAP_WIDTH_KEY]: message.width }).then((result) => {
+                if (!result.ok) {
+                  send({ kind: 'settings.snapshot', values: settings.service.getSnapshot() })
+                  if (isCurrentPage()) void vscode.window.showWarningMessage(t('settings.saveFailed'))
+                }
+              })
+              return
+            }
             case 'ready': {
               retentionHandle.pageReady = true
               const pendingMode = retentionHandle.pendingExplicitMode
@@ -5710,7 +5720,8 @@ export function createTextEditorProvider(
     // 宿主显示语言解析）。解析结果不变的偏好变化（如 en 宿主下 auto→en）
     // 不触发换包——界面语言实际未变
     let lastLocale = hostLocale(settings.service.getSnapshot())
-    const offSettings = settings.service.onChange((values) => {
+    const offSettings = settings.service.onChange((values, source) => {
+      settings.page.notifySettingsChanged(values, source)
       updateRetentionConfig(effectiveRetentionConfig(values))
       for (const entry of sessions.values()) {
         for (const panel of entry.session.getInfo().panels) {

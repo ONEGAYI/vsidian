@@ -92,13 +92,18 @@ describe('布局结构（#53）', () => {
     expect(parent.firstElementChild === body, 'body 为 #app 首子元素（findPanel 浮层之外）').toBe(true)
     const main = body!.querySelector<HTMLElement>('.vsidian-main')
     expect(main, 'body 内应有 vsidian-main 主编辑区').toBeTruthy()
-    // 主编辑区：顶栏 + 横幅 + live + reading（顺序与既有挂载一致）
+    // 旧顶栏和横幅顺序不变；正文行纳入地图，横条与 dock 保持原容器。
     const children = [...main!.children].map((el) => el.className)
     expect(children[0]).toContain('vsidian-toolbar')
     expect(children[1]).toContain('vsidian-quick-actions')
     expect(children[2]).toContain('vsidian-suspend-banner')
-    expect(children[3]).toContain('vsidian-view-live')
-    expect(children[4]).toContain('vsidian-view-reading')
+    expect(children[3]).toBe('vsidian-editor-row')
+    const [live, reading, minimap] = [...main!.children[3]!.children]
+    expect(live?.className).toContain('vsidian-view-live')
+    expect(reading?.className).toContain('vsidian-view-reading')
+    expect(minimap?.className).toBe('vsidian-minimap')
+    expect(children[4]).toContain('vsidian-reading-scrollbar')
+    expect(children[5]).toBe('vsidian-addon-panel-dock')
     // 侧栏与 main 同级
     const sidebar = body!.querySelector<HTMLElement>('.vsidian-sidebar')
     expect(sidebar, 'body 内应有 vsidian-sidebar 侧栏').toBeTruthy()
