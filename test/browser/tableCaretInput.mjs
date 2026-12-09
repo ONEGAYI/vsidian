@@ -814,12 +814,10 @@ try {
             '矩形外的第一列不得高亮')
           assert.equal(await page.evaluate(() => getSelection()?.toString()), '', '跨格选区不得残留原生逐字蓝色选区')
           await captureTable('table-region-2x2.png')
-          await page.evaluate(() => document.addEventListener('copy', event => {
-            window.__copiedTable = event.clipboardData?.getData('text/plain')
-          }))
           await page.keyboard.press('Control+c')
-          assert.equal(await page.evaluate(() => window.__copiedTable),
-            '| 5 | 2.8 |\n| --- | --- |\n| 12 | 18.0 |', '复制的纯文本必须是独立 Markdown 表格')
+          assert.deepEqual(await page.evaluate(() => window.__lastHostMessage), {
+            kind: 'clipboard.write', text: '| 5 | 2.8 |\n| --- | --- |\n| 12 | 18.0 |',
+          }, 'Ctrl+C 应经宿主写入仅含所选 2×2 格的独立 Markdown 表格')
         } else if (scenario === 'region-exit-outside') {
           const a = await cell(1, 0).boundingBox()
           const b = await cell(2, 1).boundingBox()

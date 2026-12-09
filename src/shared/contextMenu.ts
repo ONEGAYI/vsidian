@@ -818,10 +818,18 @@ function deepResolve(def: MenuItemDescriptor): MenuItemDescriptor {
 export function buildContextMenuModel(
   ctx: MenuContextSnapshot,
   hints?: Readonly<Record<string, string>>,
+  copyTableRegion = false,
 ): readonly RenderedMenuGroup[] {
   seedBuiltin()
   const builtinIds = new Set(flattenDefs(CONTEXT_MENU_ITEMS).map((def) => def.id))
-  const topDefs = CONTEXT_MENU_ITEMS.map(deepResolve)
+  const topDefs = CONTEXT_MENU_ITEMS.map(def => {
+    const resolved = deepResolve(def)
+    // 格区只扩展内置复制的默认启用条件，不进公开谓词快照，也不覆盖注册方的决定。
+    return copyTableRegion && resolved.id === 'copy' && resolved.command === 'copy' &&
+      resolved.enable === hasSelection && resolved.handler === undefined
+      ? { ...resolved, enable: undefined }
+      : resolved
+  })
   for (const entry of registry.values()) {
     if (!builtinIds.has(entry.descriptor.id)) {
       topDefs.push(entry.descriptor)

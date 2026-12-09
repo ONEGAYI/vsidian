@@ -443,6 +443,36 @@ try {
   passed++
   console.log('[统一菜单回归][PASS] 引用层级项：真实点击增层、各行前缀正确')
 
+  // ---- 表格格区：普通「复制」从置灰变为可用，右键点在选区外仍只复制高亮格 ----
+  await page.evaluate(doc => window.initContextMenu(doc), TABLE_DOC)
+  const tableCell = (row, column) => page.locator('.vsidian-table-grid-row').nth(row)
+    .locator('.vsidian-table-grid-cell').nth(column)
+  const topMenuButton = command => page.locator(`.vsidian-context-menu button[data-vsidian-command="${command}"]`)
+  const copyItem = topMenuButton('copy')
+  await tableCell(1, 1).click({ button: 'right', position: { x: 14, y: 8 } })
+  const disabledOpacity = Number(await copyItem.evaluate(button => getComputedStyle(button).opacity))
+  await topMenuButton('selectTableColumn').click()
+  await page.waitForFunction(() => document.querySelectorAll('.vsidian-table-region-cell').length === 3)
+  await tableCell(0, 0).click({ button: 'right', position: { x: 14, y: 8 } })
+  await copyItem.scrollIntoViewIfNeeded()
+  const copyPaint = await copyItem.evaluate(button => {
+    const style = getComputedStyle(button), rect = button.getBoundingClientRect()
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+    return { opacity: Number(style.opacity), visible: style.visibility === 'visible' && !!hit && button.contains(hit) }
+  })
+  assert.ok(copyPaint.visible && copyPaint.opacity > disabledOpacity, '格区在场时「复制」应可见且不再发灰')
+  assert.ok(await topMenuButton('cut').isDisabled(), '格区不改变菜单剪切的可用条件')
+  await page.evaluate(() => window.clearSent())
+  await copyItem.click()
+  const regionSent = await page.evaluate(() => window.sent())
+  assert.deepEqual(regionSent.filter(m => m.kind === 'clipboard.write'), [
+    { kind: 'clipboard.write', text: '| b |\n| --- |\n| 2 |\n| 4 |' },
+  ], '底部复制只写高亮列，不能按右键命中格改为复制整表')
+  assert.equal((await page.evaluate(() => window.readMenu())).text, TABLE_DOC)
+  assert.ok(!regionSent.some(m => m.kind === 'edit.request'), '格区复制不写入正文')
+  passed++
+  console.log('[统一菜单回归][PASS] 格区底部复制：启用绘制、只复制高亮列、剪切状态不变')
+
   // ---- 场景 G2：图形专属簇（#438——真实右键图形块、簇呈现、弹窗与错误降级）----
   // 前置：注入 mermaid 产物 URI 并重装载文档——本套件页面默认无 mermaid
   // （容器落 error 态），重装载触发新 widget 真实渲染（state=rendered 是

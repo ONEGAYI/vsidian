@@ -394,9 +394,6 @@ try {
       bHit: document.elementFromPoint(b.x + 16, b.y + 12)?.closest('.vsidian-table-grid-cell') === c2 }
   })
   assert.ok(mixBoxes?.aHit && mixBoxes?.bHit, 'G 拖选起终点命中数据行的普通格和嵌入格')
-  await page2.evaluate(() => document.addEventListener('copy', (event) => {
-    window.__copiedTable = event.clipboardData?.getData('text/plain')
-  }))
   // 反向拖选（普通格 → 嵌入格）：起点在普通格文字行、终点在嵌入格的
   // 「前文」文字上——路径避开格中下部的卡域（正向路径穿越卡域时，中间
   // 点回落首格会反复交还原生拖选，观感等同用户拖选路径经过卡）
@@ -410,7 +407,7 @@ try {
     document.querySelectorAll('.vsidian-table-region-cell').length > 0 ? true : null),
   'G 拖选建立格区（区域复制前置）', 4000)
   await page2.keyboard.press('Control+c')
-  const copied = await page2.evaluate(() => window.__copiedTable)
+  const copied = await page2.evaluate(() => window.liveEmbedSent().findLast(m => m.kind === 'clipboard.write')?.text)
   assert.ok(copied, `区域复制产出剪贴板文本（实际 ${JSON.stringify(copied)}；格区数 ${await page2.evaluate(() => document.querySelectorAll('.vsidian-table-region-cell').length)}）`)
   assert.ok(copied.startsWith('|'), `复制产物是 Markdown 表格形态（实际 ${JSON.stringify(copied)}）`)
   assert.ok(copied.includes('![[目标笔记]]') && copied.includes('![[乙笔记\\|e]]'),
@@ -634,12 +631,9 @@ try {
     const a = await cellBox(page, 1, 0)
     const b = await cellBox(page, 1, 1)
     await dragRegion(page, a, b)
-    await page.evaluate(() => document.addEventListener('copy', (event) => {
-      window.__copiedTable = event.clipboardData?.getData('text/plain')
-    }))
     await page.keyboard.press('Control+c')
-    const copied = await page.evaluate(() => window.__copiedTable)
-    assert.ok(copied.includes('![[目标笔记\\|别名]]'), `S6 复制产物含转义原文（实际 ${JSON.stringify(copied)}）`)
+    const copied = await page.evaluate(() => window.liveEmbedSent().findLast(m => m.kind === 'clipboard.write')?.text)
+    assert.ok(copied?.includes('![[目标笔记\\|别名]]'), `S6 复制产物含转义原文（实际 ${JSON.stringify(copied)}）`)
     // 粘贴目标：数据行 2 的格 2-3（1×2 格区铺开——首行也是数据，表头包装剥掉）
     const c = await cellBox(page, 2, 1)
     const d = await cellBox(page, 2, 2)
