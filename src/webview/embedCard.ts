@@ -1022,10 +1022,7 @@ export class EmbedCardManager {
       event.stopPropagation()
       this.requestClose(entry!, 'close')
     })
-    // 双容器并存时编辑器 DOM 归最近挂载的 handle 承载（宿主元素移动）
-    if (entry.live?.instance) {
-      handle.liveEl.appendChild(entry.live.instance.getView()!.dom)
-    }
+    this.moveLiveDom(entry, handle)
     this.applyInternalDom(handle)
     this.refreshModeChrome(handle)
 
@@ -1271,13 +1268,7 @@ export class EmbedCardManager {
     handle.content.dispose()
     const remaining = [...this.active.values()].filter((h) => h.entry === handle.entry)
     const live = handle.entry.live
-    if (live?.instance && remaining.length > 0) {
-      // 双容器并存（模式切换过渡）：编辑器 DOM 移交仍在场的 handle——
-      // P2-09 优先移交可见宿主（孙卡随直接父；隐藏容器 handle 不销毁但
-      // 编辑器落进去即不可见）
-      const target = remaining.find((h) => h.host === this.visibleHostOf(handle.entry)) ?? remaining[0]!
-      target.liveEl.appendChild(live.instance.getView()!.dom)
-    }
+    if (remaining.length > 0) this.moveLiveDom(handle.entry)
     if (handle.entry.content.source.parentInstanceId !== undefined && remaining.length === 0) {
       // 子实例仅随父块在场；回收后保留 occurrence 滚动状态，但释放授权
       // 与旧正文。重挂重新读当前父版本，不复活已退订的缓存快照。
@@ -1824,48 +1815,41 @@ export class EmbedCardManager {
     }
   }
 
-  /** 根面板模式切换通知（syncController applyModeDom 联动）：无覆盖的根级
-   *  嵌入跟随（子卡随 applyInternalMode 级联）。P2-07（#284）：切换后校正
-   *  既有内部 Live 编辑器的容器归属——编辑器 DOM 随「最近挂载 handle」
-   *  （mountCardInto/unmountBlock 的移交规则），而模式切换不触发重挂
-   *  （隐藏容器 handle 不销毁），不校正则编辑器滞留隐藏容器（端口活跃
-   *  但用户不可见） */
+  /** 根面板模式切换时，无覆盖的嵌入逐层跟随；保留的 Live 编辑器随当前祖先容器迁移。 */
   notifyParentModeChanged(): void {
     for (const entry of this.entries.values()) {
       if (entry.content.source.parentInstanceId === undefined && !entry.modeOverride) {
         this.applyInternalMode(entry)
       }
     }
-    this.correctLiveDomHomes()
+    for (const entry of this.entries.values()) this.moveLiveDom(entry)
   }
 
-  /** P2-09（#286）该 entry 的可见宿主形态：根级取根面板模式（P2-07 既有
-   *  语义）；子卡取直接父的生效内部模式（孙卡在父 Reading 容器与父 Live
-   *  编辑器 widget 中只在当前可见的一侧）。父不在库（防御）回落面板模式 */
-  private visibleHostOf(entry: EmbedEntry): 'reading' | 'live' {
+  /** 根面板换模式时父卡的两份壳可以各有同模式子卡。沿当前祖先链选容器，
+   *  而不是取第一个 host 匹配的壳；模式通知早于显隐变更，不能读 DOM 可见性。 */
+  private liveHomeOf(entry: EmbedEntry, mounting?: EmbedCardHandle): EmbedCardHandle | undefined {
     const parentId = entry.content.source.parentInstanceId
-    if (parentId === undefined) {
-      return this.context.parentMode?.() ?? 'reading'
+    const parent = parentId === undefined ? undefined : this.entryOfHostId(parentId)
+    const mode = parent ? this.effectiveMode(parent) : this.context.parentMode?.() ?? 'reading'
+    const parentHome = parent && this.liveHomeOf(parent)
+    const branch = parentHome && (mode === 'live' ? parentHome.liveEl : parentHome.contentEl)
+    // 虚拟块可以在插入 DOM 前挂载。当前链还没挂好时，仍保留一个可移交的宿主。
+    let fallback = mounting
+    for (const handle of this.active.values()) {
+      if (handle.entry !== entry) continue
+      if (handle.host === mode && (!parent || branch?.contains(handle.hostEl))) return handle
+      if (!fallback || (fallback.host !== mode && handle.host === mode)) fallback = handle
     }
-    const parent = this.entryOfHostId(parentId)
-    return parent ? this.effectiveMode(parent) : this.context.parentMode?.() ?? 'reading'
+    return fallback
   }
 
-  /** P2-07（#284）编辑器容器归属校正：live 在场的根级 entry，把编辑器
-   *  DOM 移到当前父模式容器的 handle（编辑器唯一 DOM 节点，appendChild
-   *  移动即迁移——Chromium 移动聚焦节点保持焦点）。P2-09：判定改为按
-   *  entry 的可见宿主（visibleHostOf——孙卡随直接父，不随根面板） */
-  private correctLiveDomHomes(): void {
-    for (const entry of this.entries.values()) {
-      const view = entry.live?.instance?.getView()
-      if (!view || !entry.live?.portId) {
-        continue
-      }
-      const handle = [...this.active.values()].find((h) => h.entry === entry && h.host === this.visibleHostOf(entry))
-      if (handle && !handle.liveEl.contains(view.dom)) {
-        handle.liveEl.appendChild(view.dom)
-        this.applyInternalDom(handle)
-      }
+  private moveLiveDom(entry: EmbedEntry, mounting?: EmbedCardHandle): void {
+    const view = entry.live?.instance?.getView()
+    if (!view) return
+    const handle = this.liveHomeOf(entry, mounting)
+    if (handle && !handle.liveEl.contains(view.dom)) {
+      handle.liveEl.appendChild(view.dom)
+      this.applyInternalDom(handle)
     }
   }
 
@@ -2002,20 +1986,13 @@ export class EmbedCardManager {
    *  通知根联动（快速操作条状态随焦点嵌入的编辑刷新）。
    *  P2-09（#286）：实例装配孙卡上下文（liveEmbedChildCards）——B 的
    *  编辑器正文中的嵌入以 B 的子引用挂载（直接父跟随与逐层编辑）；容器
-   *  归属按「该 entry 的可见宿主」选择（根级看面板模式，孙卡看直接父
-   *  生效模式——不建在隐藏容器）。 */
+   *  归属沿当前祖先容器选择，不建在隐藏的旧壳。 */
   private createLiveInstance(entry: EmbedEntry): void {
     const live = entry.live
     if (!live || !live.portId || !live.docUri || live.instance) {
       return
     }
-    // P2-09 可见容器：该 entry 的当前可见宿主形态（根级 = 面板模式；子卡
-    // = 直接父生效模式——父 Reading 时孙卡只在 Reading 容器，父 Live 时
-    // 孙卡在其编辑器 widget 内）。双容器并存（隐藏容器 handle 不销毁）
-    // 时选可见者——建在隐藏容器会让内部 Live 不可见而端口活跃
-    const visibleHost = this.visibleHostOf(entry)
-    const hostHandle = [...this.active.values()].find((h) => h.entry === entry && h.host === visibleHost)
-      ?? [...this.active.values()].find((h) => h.entry === entry)
+    const hostHandle = this.liveHomeOf(entry)
     if (!hostHandle) {
       return
     }
