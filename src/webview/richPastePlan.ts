@@ -2,7 +2,7 @@ import { EditorSelection, type EditorState, type Text, type Transaction } from '
 import { TreeFragment, type ChangedRange } from '@lezer/common'
 import type { PasteSelection, PasteStage } from '../shared/protocol'
 import { inlineMathNeedsSpace, MATH_CODE_CONTEXTS, opensMathBlockLine, scanMathRanges, stripQuotePrefix, type MathOccurrence, type QuoteMarkAt } from '../shared/math'
-import { chainAt, docInput, FM_SCAN_LIMIT, frontmatterRange, markdownTreeParser, parsedQuoteMarks, scanMathInMarkdownLine, type MarkdownMathSource } from '../shared/markdownDoc'
+import { chainAt, docInput, frontmatterHeadText, frontmatterRange, markdownTreeParser, parsedQuoteMarks, scanMathInMarkdownLine, type MarkdownMathSource } from '../shared/markdownDoc'
 import type { ConvertedHtml } from './htmlToMarkdown'
 
 export function pasteSelection(selection: EditorSelection): PasteSelection {
@@ -177,7 +177,7 @@ export function prepareRichPaste(state: EditorState, converted: ConvertedHtml, b
   const doc = changes.apply(state.doc)
   let draftQuoteMarks: QuoteMarkAt | undefined
   if (expectedBlocks.length) {
-    const fm = frontmatterRange(doc.sliceString(0, FM_SCAN_LIMIT))
+    const fm = frontmatterRange(frontmatterHeadText(doc))
     const touched: ChangedRange[] = []
     let remaining = BLOCK_PASTE_DRAFT_MARGIN
     changes.iterChangedRanges((fromA, toA, fromB, toB) => {

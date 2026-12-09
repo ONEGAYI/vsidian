@@ -343,6 +343,12 @@ describe('按需控件换包后就地重刷（#101 第三部分契约）', () =>
         .toEqual([zhCn['frontmatter.title'], zhCn['frontmatter.title']])
       expect(host.querySelector<HTMLElement>('.vsidian-fm-edit')!.getAttribute('data-tooltip'))
         .toBe(zhCn['frontmatter.edit'])
+      const remove = host.querySelector<HTMLButtonElement>('.vsidian-fm-delete')!
+      expect(remove.getAttribute('data-tooltip')).toBe('删除属性区')
+      const armed = new FmCardHeaderWidget(false).toDOM().querySelector<HTMLButtonElement>('.vsidian-fm-delete')!
+      armed.click()
+      host.append(armed)
+      expect(armed.textContent).toBe('确认删除')
       const fmFolds = [...host.querySelectorAll<HTMLElement>('.vsidian-fm-fold')]
       expect(fmFolds.map((btn) => btn.getAttribute('data-tooltip')))
         .toEqual([zhCn['frontmatter.collapse'], zhCn['frontmatter.expand']])
@@ -369,6 +375,11 @@ describe('按需控件换包后就地重刷（#101 第三部分契约）', () =>
       expect(fmFolds.map((btn) => btn.getAttribute('data-tooltip')))
         .toEqual([en['frontmatter.collapse'], en['frontmatter.expand']])
       expect(fmFolds[0]!.getAttribute('aria-label')).toBe(en['frontmatter.collapse'])
+      expect(remove.getAttribute('data-tooltip')).toBe('Delete properties')
+      expect(remove.getAttribute('aria-label')).toBe('Delete properties')
+      expect(remove.querySelector('svg')).not.toBeNull()
+      expect(armed.getAttribute('aria-label')).toBe('Confirm delete')
+      expect(armed.textContent).toBe('Confirm delete')
       expect(host.querySelector<HTMLElement>('.vsidian-graphic-chrome-edit')!.getAttribute('data-tooltip'))
         .toBe(en['graphic.editSource'])
       expect(host.querySelector<HTMLElement>('.vsidian-graphic-chrome-popup')!.getAttribute('data-tooltip'))

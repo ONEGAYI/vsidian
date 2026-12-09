@@ -10,31 +10,28 @@
 //   「修改」按钮，对齐用户参考图 A）；闭合围栏行：呈现态清空（卡片底
 //   边，不承载任何按钮——旧「添加属性」整行按钮随格内编辑方案退役，
 //   现状图「莫名空行/空白」的来源即此行替换按钮与空围栏行的拼装）
-// - 结构操作（增删键值对 / 数组项）入口全部在 Popover 内，编辑计划由
-//   shared/frontmatterTable 纯函数给出，事务走标准出站链路
+// - 源码草稿经浮层提交；删除按钮在标题栏确认后移除整个头区。
 // - 折叠（2026-10，与代码块同交互）：标题栏整条热区 + 右上折叠
 //   chevron（收起态不发射修改按钮、打开中的 Popover 自动关闭）；live
 //   折叠态在 fmFoldField（CM6 视图态，零写回不持久化），收起 = 键值/
 //   项/杂项行连同闭合行整块隐藏、首行携 -folded 兼任卡片底边；阅读侧
 //   经 decorateReadingFrontmatterCard 注入同款交互（收起 = 表格容器挂
 //   -folded 行区隐藏），状态由调用方（syncController）持有
-// - 降级（解析失败 / 复杂类型）：本模块零发射，liveDecorations 的
-//   frontmatter-line 行类照发（现状源码形态）；成型与降级随编辑实时切换
+// - 降级（解析失败 / 复杂类型）：保留源码行与围栏，YAML 正文发射 tok-*。
 //
 // 装饰实例全部按参数缓存（同类名 / 同行号复用），增量与全量构建产出
 // 相同实例，RangeSet.eq 成立。
 
 import type { Range, Text } from '@codemirror/state'
-import { StateEffect, StateField } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType } from '@codemirror/view'
-import { FM_HEADER_ICON_SVG, type FmTableModel } from '../shared/frontmatterTable'
+import { FM_HEADER_ICON_SVG, frontmatterFencedSpans, planDeleteFrontmatter, type FmTableModel } from '../shared/frontmatterTable'
+import type { SourceRange } from '../shared/markdownDoc'
+import { highlightCode, splitRangeAtLineBreaks } from './codeHighlight'
+import { fmFoldToggle, liveDecorationsField } from './liveDecorations'
+export { fmFoldField, fmFoldToggle } from './liveDecorations'
 import { t } from '../shared/i18n'
-// 循环依赖约定：liveDecorations 装配本模块的构建函数，本模块的 widget
-// 运行时调 frontmatterPopover（→ liveDecorations）——两端顶层零引用对方
-// 导出（live binding 运行时解析），模块循环加载安全。frontmatter-line
-// 类名字面量与 LIVE_CLASS_NAMES.frontmatterLine 同值（liveDecorations
-// 测试钉住不变）。
-import { closeFmPopover, toggleFmPopover } from './frontmatterPopover'
+// liveDecorations 调用构建函数；widget 仅在用户事件中读取视图 field 和浮层。
+import { closeFmPopoverForView, toggleFmPopover } from './frontmatterPopover'
 
 /** #140 frontmatter 表格卡片稳定类名（样式契约 chrome 域条目同源） */
 export const FM_CARD_CLASS_NAMES = {
@@ -72,6 +69,9 @@ export const FM_CARD_CLASS_NAMES = {
   headerTitle: 'vsidian-fm-header-title',
   /** 「修改」按钮（标题栏右端；打开 Popover） */
   edit: 'vsidian-fm-edit',
+  delete: 'vsidian-fm-delete',
+  deleteArmed: 'vsidian-fm-delete-armed',
+  fenceLine: 'vsidian-fm-fence-line',
   /** 折叠 chevron（与代码块折叠同交互：整卡头部热区 + 右上折叠钮） */
   fold: 'vsidian-fm-fold',
   /** 收起态修饰（chevron 转向） */
@@ -84,32 +84,6 @@ export const FM_CARD_CLASS_NAMES = {
   degradedHint: 'vsidian-fm-degraded-hint',
 } as const
 
-// ---- 折叠状态（与代码块 codeCardFoldField 同语义）----
-
-/**
- * 折叠切换 effect（零写回）：标题栏热区或折叠 chevron 点击 → 携带本
- * effect 的事务由 fmFoldField 消费。不落文档、不产生撤销历史。
- */
-export const fmFoldToggle = StateEffect.define<null>()
-
-/**
- * 折叠状态（视图态，不写源文件、不跨会话持久化，重开文档全展开）：
- * frontmatter 单块且恒在文档首，布尔承载即可（代码块按围栏起点存集合
- * 是多块场景）。头区降级瞬间收起态无消费面（模型为 null 零发射），
- * 恢复成型后收起态自然复现。
- */
-export const fmFoldField = StateField.define<boolean>({
-  create: () => false,
-  update(value, tr) {
-    for (const eff of tr.effects) {
-      if (eff.is(fmFoldToggle)) {
-        return !value
-      }
-    }
-    return value
-  },
-})
-
 /** 卡片覆盖行的组合类：vsidian 卡片行 + 降级行名（后者经别名桥携带
  *  cm-hmd-frontmatter 原名——#132 direct 级承诺在成型形态下保持命中，
  *  观感副作用 opacity 由 fm-card-line 规则显式重置为 1） */
@@ -120,6 +94,11 @@ const EDIT_ICON_SVG =
   '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" ' +
   'stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M11.3 2.7l2 2L6 12l-2.6.6L4 10z"></path></svg>'
+
+const DELETE_ICON_SVG =
+  '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M2.5 4.5h11M6.5 2.5h3M4 4.5l.7 8a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9l.7-8M6.5 7.5v4M9.5 7.5v4"></path></svg>'
 
 /** 折叠 chevron 图标（与代码卡 vsidian-code-card-fold 同形） */
 const FOLD_ICON_SVG =
@@ -139,6 +118,47 @@ function armButton(el: HTMLButtonElement, onClick: () => void): void {
     event.stopPropagation()
     onClick()
   })
+}
+
+/** 武装态文字和可访问名在 widget 缓存不重建时也跟随语言切换。 */
+export function refreshFmDeleteButtonLocale(btn: HTMLButtonElement): void {
+  const armed = btn.classList.contains(FM_CARD_CLASS_NAMES.deleteArmed)
+  const label = t(armed ? 'frontmatter.removeConfirm' : 'frontmatter.delete')
+  if (armed) btn.textContent = label
+  btn.setAttribute('data-tooltip', label)
+  btn.setAttribute('aria-label', label)
+}
+
+function buildFmDeleteButton(wrap: HTMLElement): HTMLButtonElement {
+  const btn = document.createElement('button')
+  btn.type = 'button'
+  btn.className = FM_CARD_CLASS_NAMES.delete
+  const reset = (): void => {
+    btn.classList.remove(FM_CARD_CLASS_NAMES.deleteArmed)
+    btn.innerHTML = DELETE_ICON_SVG
+    refreshFmDeleteButtonLocale(btn)
+  }
+  let timer = 0
+  reset()
+  armButton(btn, () => {
+    if (!btn.classList.contains(FM_CARD_CLASS_NAMES.deleteArmed)) {
+      btn.classList.add(FM_CARD_CLASS_NAMES.deleteArmed)
+      refreshFmDeleteButtonLocale(btn)
+      timer = window.setTimeout(reset, 2500)
+      return
+    }
+    window.clearTimeout(timer)
+    reset()
+    const view = EditorView.findFromDOM(wrap)
+    if (!view || view.state.readOnly || !view.state.facet(EditorView.editable)) return
+    const fm = view.state.field(liveDecorationsField, false)?.fm
+    if (!fm) return
+    const headAndSeparator = view.state.doc.sliceString(0, fm.end + 1)
+    closeFmPopoverForView(view)
+    view.dispatch({ changes: planDeleteFrontmatter(headAndSeparator, fm).changes })
+    view.focus()
+  })
+  return btn
 }
 
 /**
@@ -191,12 +211,13 @@ export class FmCardHeaderWidget extends WidgetType {
     // 折叠切换闭包：按钮与整条热区共用同一入口；折叠时收起打开中的
     // Popover（编辑对象已随表格隐藏）
     const toggleFold = () => {
-      closeFmPopover()
       const view = EditorView.findFromDOM(wrap)
       if (!view) return
+      closeFmPopoverForView(view)
       view.dispatch({ effects: fmFoldToggle.of(null) })
     }
     if (!this.folded) {
+      wrap.appendChild(buildFmDeleteButton(wrap))
       const btn = document.createElement('button')
       btn.type = 'button'
       btn.className = FM_CARD_CLASS_NAMES.edit
@@ -278,6 +299,32 @@ const fmDegradedHintDeco = Decoration.widget({
 /** 降级轻提示区间（挂文档首行行首；发射窗口含第 1 行时使用，#424） */
 export function fmDegradedHintRangeAt(pos: number): Range<Decoration> {
   return fmDegradedHintDeco.range(pos)
+}
+
+const fmYamlMarks = new Map<string, Decoration>()
+
+/** 头区很短；完整 YAML 提供缩进与多行标量语境，仅向当前装饰窗口发射。 */
+export function fmYamlRanges(
+  doc: Text, fm: SourceRange, from: number, to: number,
+): Array<Range<Decoration>> {
+  const head = doc.sliceString(0, fm.end)
+  const { body } = frontmatterFencedSpans(head, fm)
+  const inner = head.slice(body.from, body.to)
+  const ranges: Array<Range<Decoration>> = []
+  for (const token of highlightCode('yaml', inner).tokens) {
+    if (body.from + token.to <= from || body.from + token.from >= to) continue
+    let mark = fmYamlMarks.get(token.cls)
+    if (!mark) {
+      mark = Decoration.mark({ class: token.cls })
+      fmYamlMarks.set(token.cls, mark)
+    }
+    for (const part of splitRangeAtLineBreaks(inner, token.from, token.to)) {
+      const start = Math.max(body.from + part.from, from)
+      const end = Math.min(body.from + part.to, to)
+      if (start < end) ranges.push(mark.range(start, end))
+    }
+  }
+  return ranges
 }
 
 const fmHeaderDecos = new Map<boolean, ReturnType<typeof Decoration.replace>>()

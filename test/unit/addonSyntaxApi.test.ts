@@ -7,7 +7,7 @@
 // create 路径；SDK 链路测试走真实 field 佐证两者一致）。
 import { describe, expect, it } from 'vitest'
 import { Text } from '@codemirror/state'
-import { docInput, frontmatterRange, FM_SCAN_LIMIT, markdownTreeParser } from '../../src/shared/markdownDoc'
+import { docInput, frontmatterHeadText, frontmatterRange, markdownTreeParser } from '../../src/shared/markdownDoc'
 import { scanMathRanges, type MathOccurrence } from '../../src/shared/math'
 import {
   addonSyntaxInlineAt,
@@ -69,7 +69,7 @@ const EXT_LINES = [
 function sourceOf(lines: readonly string[]): { source: AddonSyntaxSource; at: (ln: number, col?: number) => number } {
   const doc = Text.of(lines)
   const tree = markdownTreeParser.parse(docInput(doc))
-  const fm = frontmatterRange(doc.sliceString(0, Math.min(doc.length, FM_SCAN_LIMIT)))
+  const fm = frontmatterRange(frontmatterHeadText(doc))
   // 与 liveMath.scanAllBlocks 同式：块表只留跨行块（单行形态由判定器
   // 的单行扫描补判，行内 hit 不进块表——否则行内 $…$ 会污染行类型）
   const mathBlocks: readonly MathOccurrence[] = scanMathRanges(lines, 0).filter((hit) =>

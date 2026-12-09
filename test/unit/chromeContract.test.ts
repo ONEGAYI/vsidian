@@ -69,6 +69,7 @@ const DYNAMIC_STATE_ENTRIES: ReadonlySet<string> = new Set([
   'live-code-card-fold', // 折叠 chevron
   'live-code-card-edge', // 首末行修饰（首行由头部覆盖，CSS 契约钉）
   'live-fm-popover', // #140 Popover 改版：属性编辑浮层（打开时挂载 body，开闭与写回由浏览器套件验证）
+  'live-fm-popover-form', // 经批准停止发射的表单入口；现役浮层验证替代选择器，不伪造静态命中。
   'live-fm-fold', // 2026-10 卡片折叠：chevron 两态常驻但收起态形态由行为切换，折叠/热区/浮层联动由浏览器与集成套件验证
   'live-fm-degraded-hint', // #424 降级源码态轻提示：依赖文档形态（fm 成型/降级互斥、文档首唯一），探针 fixture 为成型头区不可静态命中；浏览器 frontmatterTable 断可见性/穿透/左对齐
   // #414 T03 标题折叠 UI：箭头显隐（悬停武装/折叠常显）与省略号占位是
@@ -120,6 +121,27 @@ describe('chromeContract 覆盖分工', () => {
       const covered = probedIds.has(entry.id) || DYNAMIC_STATE_ENTRIES.has(entry.id)
       expect(covered, `${entry.id} 应有探针覆盖或列入动态态豁免表`).toBe(true)
     }
+  })
+
+  it('现役浮层和停止发射的表单选择器分条，记录用户例外与替代写法，不倒填弃用', () => {
+    const active = STYLE_CONTRACT_BY_ID.get('live-fm-popover')!
+    const form = STYLE_CONTRACT_BY_ID.get('live-fm-popover-form')
+    expect(form).toMatchObject({ domain: 'chrome', category: 'frontmatter', kind: 'selector' })
+    expect(form?.deprecated).toBeUndefined()
+    expect(form?.removed).toBeUndefined()
+    expect(form?.purpose).toMatch(/#140.+v0\.5\.0–v1\.15\.2/)
+    expect(form?.states).toMatch(/v1\.15\.2 之后.+#757.+首个发布版本.+停止发射/)
+    expect(form?.states).toMatch(/用户.+例外.+两个次版本.+30 天/)
+    for (const selector of ['.vsidian-fm-pop-source', '.vsidian-fm-pop-rows', '.cm-editor',
+      '.vsidian-fm-pop-input', '.vsidian-fm-pop-invalid', '.vsidian-fm-pop-save', '.vsidian-fm-pop-add',
+      '.vsidian-fm-pop-footer', '.vsidian-fm-delete', '.vsidian-fm-delete-armed']) {
+      expect(form?.dom).toContain(selector)
+    }
+    expect(form?.example).toContain('.vsidian-fm-pop-source > .cm-editor.vsidian-fm-pop-invalid')
+    const retired = ['entry', 'row', 'key', 'value', 'item', 'remove', 'add-item']
+      .map((name) => '.vsidian-fm-pop-' + name)
+    expect(form?.target.match(/\.[\w-]+/g)).toEqual(retired)
+    for (const selector of retired) expect(active.target.match(/\.[\w-]+/g)).not.toContain(selector)
   })
 
   it('variable/limitation 条目不经探针（变量经片段驱动用例、限制即边界）', () => {

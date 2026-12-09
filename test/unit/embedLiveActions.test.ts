@@ -282,13 +282,16 @@ describe('P2-10 frontmatter Popover 捕获实例', () => {
     expect(editBtn).toBeDefined()
     editBtn!.click()
     expect(isFmPopoverOpen()).toBe(true)
-    const input = document.querySelector<HTMLInputElement>('.vsidian-fm-pop-input')
-    expect(input).toBeDefined()
-    input!.value = '改名'
-    input!.dispatchEvent(new Event('input', { bubbles: true }))
+    setup.controller.handleHostMessage({ kind: 'fm.test.click', action: 'popover-set-source', text: '改名: 目标' })
+    expect(view.state.doc.toString()).not.toContain('改名: 目标')
+    setup.controller.handleHostMessage({ kind: 'fm.test.click', action: 'popover-save' })
     expect(view.state.doc.toString()).toContain('改名: 目标')
+    expect(isFmPopoverOpen()).toBe(false)
     expect(setup.controller.getView()!.state.doc.toString()).toBe(A_TEXT)
-    // 实例释放（切 Reading）：浮层随实例关闭，不残留可写死视图
+    // 再打开并留下草稿，实例释放后不能继续写入已关闭视图。
+    view.contentDOM.querySelector<HTMLButtonElement>('.vsidian-fm-edit')!.click()
+    setup.controller.handleHostMessage({ kind: 'fm.test.click', action: 'popover-set-source', text: 'late: draft' })
+    expect(isFmPopoverOpen()).toBe(true)
     setup.controller.handleHostMessage({ kind: 'embed.test.mode', inner: '目标笔记', mode: 'reading' })
     expect(isFmPopoverOpen()).toBe(false)
     setup.controller.dispose()

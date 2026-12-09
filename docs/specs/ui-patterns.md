@@ -297,6 +297,8 @@ aside（合并模式侧区）
 
 新增浮层：先查上表归型；同型复用变量族与档位，新形态先登记本表。
 
+**Frontmatter 源码编辑卡片**：贴 Live 标题栏铅笔定位，宽度约 480px，窄窗口随视口收缩。等宽编辑面带行号和既有 `.tok-*` 明暗色板；高度随内容在约 3–14 行间变化，超限内部滚动，下缘横条可拖高且不出视口。上方浮层拖高后顶边不跳；拖回三行下限或重载后恢复自动高度。控件沿用 6px 圆角与主题按钮变量，保存用主色，取消用次级色。错误条与外部变更条在编辑面下方。未保存确认覆盖卡片自身，正中显示三按钮，不新设全局层级或投影。标题栏垃圾桶沿用铅笔的 24px 描边按钮，首击用主题错误色显示「确认删除」，收起态隐藏。Live/阅读降级源码沿用代码色板，仅围栏取 0.55 淡化。形态由 `frontmatterTable` 浏览器套件及宿主 `paint.fm` 钉住。
+
 T05（#544）组件引用请求复用悬停弹窗模式：位置由有效触发区域与 hoverPopupGeometry 决定，仍为单页单浮窗；只读路径隐藏内部编辑/保存入口，不新增浮层样式档位。绘制与旧选择器命中由 `addonRefViews` 浏览器套件及宿主 `paint.hoverPopup` 断言覆盖。
 
 **内容流内悬停辨识框（#567/T02）**：块级原生 HTML 的 Live 渲染宿主（`.vsidian-live-html`，非浮层——内容流内块）悬停呈现 1px `--vscode-focusBorder` outline（§1.1 焦点强调档，offset 2px、圆角 6px 档）；右上角编辑按钮**复用图形块按钮族**（`.vsidian-graphic-chrome` 的尺寸/底色/悬停透明度规则随类名命中，DOM 经 buildGraphicChrome 的仅 edit 形态，#567 起 onPopup 可缺省）——不发明新按钮档位，按钮组定位由宿主自身 position:relative 承担（不入 graphic-frame 类，探针计数不混）。悬停词走 `data-tooltip`（html.blockTooltip 词条）。绘制层断言在 `liveHtml` 浏览器套件（outline 非透明 + 按钮透明度两态）。

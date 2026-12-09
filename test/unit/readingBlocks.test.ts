@@ -83,14 +83,26 @@ describe('splitReadingBlocks：语义切块与源锚点', () => {
     expect(fm.html).toContain('vsidian-fm-value">元<')
   })
 
-  it('frontmatter 降级：复杂类型头区保持转义源码块', () => {
-    const degraded = splitReadingBlocks('---\ntitle: 元\nouter:\n  inner: 1\n---\n\n正文')
-    const fm = degraded[0]!
+  it('frontmatter 降级：只着色 YAML 正文，围栏淡化且 textContent 与源文完全一致', () => {
+    const text = '---  \n# <tag> & comment\nouter:\n  inner: 12\n  html: "<u>&tag</u>"\n...  \n\n正文'
+    const fm = splitReadingBlocks(text)[0]!
     expect(fm.kind).toBe('frontmatter')
-    expect(fm.html).toContain('vsidian-reading-frontmatter-text')
-    expect(fm.html).toContain('title: 元')
-    expect(fm.html).not.toContain('vsidian-fm-table')
+    const container = document.createElement('div')
+    container.innerHTML = fm.html
+    const pre = container.querySelector('pre.vsidian-reading-frontmatter-text')!
+    expect(pre.textContent).toBe(text.slice(0, fm.end))
+    expect(pre.querySelector('.tok-number')?.textContent).toBe('12')
+    expect(pre.querySelector('.tok-comment')?.textContent).toBe('# <tag> & comment')
+    expect([...pre.querySelectorAll('.vsidian-fm-fence')].map((el) => el.textContent)).toEqual(['---  ', '...  '])
+    expect(pre.querySelector('u, tag')).toBeNull()
   })
+
+  it('相邻围栏的空头区在阅读侧成型为空属性卡片', () => {
+    const empty = splitReadingBlocks('---\n---\n\n正文')
+    expect(empty[0]).toMatchObject({ kind: 'frontmatter', end: 7 })
+    expect(empty[0]!.html).toContain('vsidian-fm-empty')
+  })
+
 
   it('标题块：级别来自 tag；渲染产物为语义标签（无 # 标记）', () => {
     const heading = blocks[1]!

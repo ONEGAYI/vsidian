@@ -40,7 +40,7 @@ import { execFileSync } from 'node:child_process'
 import * as nodeHttps from 'node:https'
 import * as nodePath from 'node:path'
 import { LOCALE_MESSAGES, resolveLocale } from '../../../src/shared/locales'
-import type { HtmlFadedPaint, HoverPreviewPdfProbe, PaintProbe, ReadingEmbedPdfProbe } from '../../../src/shared/protocol'
+import type { HostToWebview, HtmlFadedPaint, HoverPreviewPdfProbe, PaintProbe, ReadingEmbedPdfProbe } from '../../../src/shared/protocol'
 import { READING_TABLE_STICKY_HEADER_DEFAULT, READING_TABLE_STICKY_HEADER_KEY } from '../../../src/shared/settings'
 import type { DiagnosticSnapshot } from '../../../src/shared/testDiagnostics'
 import { ADDON_API_VERSION } from '../../../src/shared/addonIdentity'
@@ -1040,6 +1040,12 @@ interface ViewState {
       editCount: number
       cardFoldedCount: number
       tableFoldedCount: number
+      deleteVisible?: boolean
+      deleteArmed?: boolean
+      yamlHighlight?: boolean
+      fencesDimmed?: boolean
+      popoverVisible?: boolean
+      popoverErrorVisible?: boolean
     }
     /** #55：标题行左缘绘制观测（distinct computed 值；无挂载标题行为 null） */
     heading?: {
@@ -11486,29 +11492,28 @@ export const cases: Array<[string, () => Promise<void>]> = [
       return (v.selectionOffset !== undefined && v.selectionOffset >= bodyStart) ? v.selectionOffset : undefined
     })
 
-    // 1) 打开 Popover → block 数组末尾加项：浮层按钮 click → 编辑计划 →
-    //    CM6 事务 → 宿主写回（一笔）
-    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'fm.test.click', action: 'edit-button' })
-    await waitViewState('fm-edit.md', (v) => v.fmPopoverOpen === true)
-    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'fm.test.click', action: 'popover-add-item', index: 0 })
-    const withItem = FM_EDIT_DOC_TEXT.replace('  - 甲\n---', '  - 甲\n  - item\n---')
-    await waitViewState('fm-edit.md', (v) => v.text === withItem && v.fmPopoverOpen === true)
-    assert(doc.isDirty, '加项写回后文档应 dirty（未保存）')
+    // 草稿和校验失败均不触发宿主写回，错误在绘制层可见。
+    const fmAction = (action: Extract<HostToWebview, { kind: 'fm.test.click' }>['action'], text?: string) =>
+      vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'fm.test.click', action, text })
+    await fmAction('edit-button')
+    await waitViewState('fm-edit.md', (v) => v.fmPopoverOpen === true && v.paint?.fm?.popoverVisible === true)
+    await fmAction('popover-set-source', 'title: first\ntitle: duplicate')
+    await fmAction('popover-save')
+    await waitViewState('fm-edit.md', (v) =>
+      v.text === FM_EDIT_DOC_TEXT && v.fmPopoverOpen === true && v.paint?.fm?.popoverErrorVisible === true)
+    assert(!doc.isDirty && doc.getText() === FM_EDIT_DOC_TEXT, '校验失败应保留草稿且不使文档变脏')
+    const invalid = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    assert(invalid.appliedEdits === editsBefore, '校验失败不应产生宿主编辑')
+
+    // 修正草稿后经关闭确认保存；一笔事务写回，表格回流。
+    await fmAction('popover-set-source', 'title: 集成标题\ntags:\n  - 甲\n  - item\nkey: value')
+    await fmAction('popover-close')
+    await fmAction('popover-confirm-save')
+    const withEntry = FM_EDIT_DOC_TEXT.replace('  - 甲\n---', '  - 甲\n  - item\nkey: value\n---')
+    await waitViewState('fm-edit.md', (v) => v.text === withEntry && v.fmPopoverOpen === false)
+    assert(doc.isDirty && doc.getText() === withEntry, '保存草稿后一笔编辑写回宿主')
     const st1 = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
-    assert(st1.appliedEdits === editsBefore + 1, `一次结构按钮应恰一笔宿主写回，实际增量 ${st1.appliedEdits - editsBefore}`)
-
-    // 2) 删除该项（浮层内第 2 个项删除按钮，DOM 文档序）：内容回到基线
-    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'fm.test.click', action: 'popover-remove-item', index: 1 })
-    await waitViewState('fm-edit.md', (v) => v.text === FM_EDIT_DOC_TEXT)
-
-    // 3) 新增键值对模板（浮层「添加属性」）：`key: value` 落在末条目后
-    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'fm.test.click', action: 'popover-add-entry' })
-    const withEntry = FM_EDIT_DOC_TEXT.replace('  - 甲\n---', '  - 甲\nkey: value\n---')
-    await waitViewState('fm-edit.md', (v) => v.text === withEntry)
-
-    // 3.5) 关闭浮层（与 Esc 同一关闭函数）：焦点返还、零写回
-    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'fm.test.click', action: 'popover-close' })
-    await waitViewState('fm-edit.md', (v) => v.fmPopoverOpen === false && v.text === withEntry)
+    assert(st1.appliedEdits === editsBefore + 1, '一次源码保存应恰为一笔宿主写回')
 
     // 4) 模式切换不丢内容：reading 侧同款表格呈现（探针）+ 回 live 卡片仍在
     await vscode.commands.executeCommand('onegayi.vsidian.mode.toReading', wsUri('fm-edit.md'))
@@ -11539,7 +11544,43 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await waitSessionReady('fm-edit.md')
     await waitViewState('fm-edit.md', (v) => v.text === externalText &&
       v.cssProbe?.chromeSelectors?.['live-fm-card-line-live'] === 'rgb(230, 0, 1)' &&
-      v.cssProbe?.chromeSelectors?.['live-fm-header-live'] === 'rgb(237, 0, 1)')
+      v.cssProbe?.chromeSelectors?.['live-fm-header-live'] === 'rgb(237, 0, 1)' && v.paint?.fm?.deleteVisible === true)
+
+    // 重开后取当前 TextDocument；首次打开的引用可能已关闭、文本不会再更新。
+    const reopened = await vscode.workspace.openTextDocument(wsUri('fm-edit.md'))
+    // 删除标题栏按钮先绘制确认态，二击强制关闭草稿并移除头区；一次 undo 即恢复。
+    await fmAction('edit-button')
+    await waitViewState('fm-edit.md', (v) => v.fmPopoverOpen === true)
+    await fmAction('popover-set-source', 'title: discarded by delete')
+    await fmAction('delete-button')
+    await waitViewState('fm-edit.md', (v) =>
+      v.paint?.fm?.deleteArmed === true && v.fmPopoverOpen === true && v.text === externalText)
+    const beforeDelete = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    await fmAction('delete-button')
+    const withoutFm = externalText.slice(externalText.indexOf('---\n\n', 4) + 4)
+    await waitViewState('fm-edit.md', (v) => v.text === withoutFm && v.fmPopoverOpen === false)
+    await poll('宿主删除后只留下 Markdown 正文和原有空行', () => reopened.getText() === withoutFm ? true : undefined)
+    const afterDelete = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    assert(afterDelete.appliedEdits === beforeDelete.appliedEdits + 1, '删除只产生一笔宿主编辑')
+    await vscode.commands.executeCommand('undo')
+    await waitViewState('fm-edit.md', (v) => v.text === externalText && v.paint?.fm?.deleteVisible === true)
+
+    // 保存复杂映射，不再绘制表格；Live 和阅读中的 YAML token 实绘、围栏淡化。
+    await fmAction('edit-button')
+    await waitViewState('fm-edit.md', (v) => v.fmPopoverOpen === true)
+    await fmAction('popover-set-source', 'outer:\n  inner: 12\nnote: |\n  <&>')
+    await fmAction('popover-save')
+    const complexText = '---\nouter:\n  inner: 12\nnote: |\n  <&>\n---\n' + withoutFm
+    await waitViewState('fm-edit.md', (v) => v.text === complexText && v.fmPopoverOpen === false &&
+      v.paint?.fm?.rowCount === 0 && v.paint?.fm?.yamlHighlight === true && v.paint?.fm?.fencesDimmed === true)
+    await vscode.commands.executeCommand('onegayi.vsidian.mode.toReading', wsUri('fm-edit.md'))
+    await waitViewState('fm-edit.md', (v) => v.viewMode === 'reading' && v.text === complexText &&
+      v.paint?.fm?.yamlHighlight === true && v.paint?.fm?.fencesDimmed === true)
+    await vscode.commands.executeCommand('onegayi.vsidian.mode.toLive', wsUri('fm-edit.md'))
+    await vscode.commands.executeCommand('undo')
+    await waitViewState('fm-edit.md', (v) => v.viewMode === 'live' && v.text === externalText &&
+      v.paint?.fm?.deleteVisible === true)
+    await reopened.save()
   }],
 
   ['frontmatter 卡片折叠：与代码块同交互（热区 + chevron）、零写回、双视图各持视图态', async () => {
@@ -11560,7 +11601,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     //    转向在场；文档字节与写回数不变（视图态零写回）
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'fm.test.click', action: 'fold-button' })
     await waitViewState('fm-edit.md', (v) => v.paint?.fm?.rowCount === 0 &&
-      v.paint?.fm?.editCount === 0 && v.paint?.fm?.foldedCount === 1 &&
+      v.paint?.fm?.editCount === 0 && v.paint?.fm?.deleteVisible === false && v.paint?.fm?.foldedCount === 1 &&
       v.paint?.fm?.cardFoldedCount === 1 && v.paint?.fm?.tableFoldedCount === 0)
     assert((await vscode.commands.executeCommand(CMD.viewState, uri) as ViewState).text === fmText,
       '折叠不得写文档')
@@ -16713,19 +16754,28 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await poll('表格创建写 B', () => bDoc.getText().includes('| --- | --- |') ? true : undefined)
     assert(parentDoc.getText() === parentBefore, '表格创建不写 A')
 
-    // 3) frontmatter Popover 捕获嵌入实例：打开（A 无 fm——全文档唯一 fm 卡
-    //    在嵌入编辑器内）→ 数组加项 → 写 B 头区；A 不变
-    await vscode.commands.executeCommand(CMD.postToPanel, uri, {
-      kind: 'fm.test.click', action: 'edit-button',
-    })
+    // 3) 源码浮层捕获实际目标 B。草稿和错误均不写入任一文档，保存才写 B。
+    const fmAction = (action: Extract<HostToWebview, { kind: 'fm.test.click' }>['action'], text?: string) =>
+      vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'fm.test.click', action, text })
+    const bBeforeDraft = bDoc.getText()
+    await fmAction('edit-button')
     await waitViewState('p210-操作嵌入.md', (v) => v.fmPopoverOpen === true)
-    await vscode.commands.executeCommand(CMD.postToPanel, uri, {
-      kind: 'fm.test.click', action: 'popover-add-item', index: 0,
-    })
-    await poll('Popover 加项写 B 头区', () =>
+    await fmAction('popover-set-source', '- not a mapping')
+    await fmAction('popover-save')
+    await waitViewState('p210-操作嵌入.md', (v) => v.paint?.fm?.popoverErrorVisible === true)
+    assert(bDoc.getText() === bBeforeDraft && parentDoc.getText() === parentBefore, '嵌入草稿无效时两侧都不写回')
+    await fmAction('popover-set-source', 'tags:\n  - 甲\n  - item')
+    await fmAction('popover-save')
+    await poll('源码保存写 B 头区', () =>
       bDoc.getText().includes('  - 甲\n  - item\n') ? true : undefined)
+    await waitViewState('p210-操作嵌入.md', (v) => v.fmPopoverOpen === false)
     assert(parentDoc.getText() === parentBefore && !parentDoc.isDirty,
       'Popover 编辑不写 A（父文档保持原文与干净）')
+    const afterSave = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    assert(afterSave.appliedEdits === session0.appliedEdits, '浮层保存不推进 A 的写回计数')
+    await fmAction('edit-button')
+    await waitViewState('p210-操作嵌入.md', (v) => v.fmPopoverOpen === true)
+    await fmAction('popover-set-source', 'draft: not saved')
 
     // 4) 实例释放联动：Popover 打开状态下切回 Reading（teardownLive）→
     //    浮层关闭（不残留可写死视图）；后续 format 命令回到 A 语境被

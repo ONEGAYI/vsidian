@@ -119,7 +119,7 @@ describe('光标与选区颜色按主题适配（main.css 源文本；#237 起 d
   })
   it('原生 caret 仅在零宽格、格区与表外落点让位；绘制光标与选区颜色沿主题', () => {
     // 原有零宽格、格区让位保留；表外落点使用独立绘制的边沿中央光标。
-    expect(css.match(/caret-color\s*:/g)).toHaveLength(3)
+    expect(css.match(/caret-color\s*:\s*transparent/g)).toHaveLength(3)
     expect(css).toMatch(/\.vsidian-table-boundary-active \.cm-content\s*\{\s*caret-color:\s*transparent;/)
     expect(css).toMatch(/\.vsidian-table-boundary\s*\{[^}]*background:\s*var\(--vscode-focusBorder\)/)
     expect(css).toMatch(/\.vsidian-table-cell-input-caret\s*\{[^}]*background:\s*var\(--vscode-editorCursor-foreground, currentColor\)/)

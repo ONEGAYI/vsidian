@@ -343,4 +343,52 @@ export const tabRetentionCases: Array<[string, () => Promise<void>]> = [
     assert.deepEqual(await panelState(note), { ...first, readyCount: first.readyCount + 1 })
     console.log(`[保活] 中心源行：${before.liveViewportCenterLine} → ${afterRapid.liveViewportCenterLine} → ${afterSleep.liveViewportCenterLine}；选区：${from}–${to}`)
   }],
+
+  ['后台标签页保活：未保存的 YAML 草稿阻止休眠，重显保留，放弃后恢复休眠', async () => {
+    const original = '---\ntitle: before\n---\n\n正文。\n'
+    const note = await fixture('fm-draft.md', original)
+    const native = await fixture('fm-draft.txt', '切到同组原生标签')
+    const setRetention = async (enabled: boolean) => {
+      const result = await test<{ ok: boolean }>('setSettings', {
+        [TAB_RETENTION_ENABLED_KEY]: enabled, [TAB_RETENTION_TTL_MINUTES_KEY]: 0,
+      })
+      assert.equal(result.ok, true)
+    }
+    const fmAction = (action: Extract<HostToWebview, { kind: 'fm.test.click' }>['action'], text?: string) =>
+      test('postToPanel', note.toString(), { kind: 'fm.test.click', action, text })
+
+    await setRetention(true)
+    const first = await openReady(note)
+    const doc = await vscode.workspace.openTextDocument(note)
+    await waitView(note, (v) => v.viewMode === 'live' && v.paint?.fm?.editCount === 1, '属性卡片已绘制')
+    await fmAction('edit-button')
+    await waitView(note, (v) => v.paint?.fm?.popoverVisible === true, 'YAML 浮层已绘制')
+    await fmAction('popover-set-source', 'title: retained')
+    const draftVisible = (v: ViewState) => v.fmPopoverOpen === true &&
+      v.paint?.fm?.popoverVisible === true && v.paint.fm.popoverSource === 'title: retained'
+    await waitView(note, draftVisible, '草稿已绘制')
+    assert.equal(doc.getText(), original)
+    assert.equal(doc.isDirty, false)
+
+    await showNative(native)
+    await waitRetention(note, first, 'retained')
+    await setRetention(false)
+    await waitRetention(note, first, 'retained', true)
+    assert.equal(await test('hibernatePanel', note.toString()), false, '手动休眠也不能绕过草稿保护')
+
+    assert.deepEqual(await openReady(note), first, '重显不重建页面')
+    await waitView(note, draftVisible, '重显后仍绘制原浮层和草稿')
+    assert.deepEqual(await panelState(note), first)
+    assert.equal(doc.getText(), original)
+    assert.equal(doc.isDirty, false)
+
+    await fmAction('popover-close')
+    await fmAction('popover-confirm-discard')
+    await waitView(note, (v) => v.fmPopoverOpen === false, '已放弃草稿')
+    await showNative(native)
+    await waitRetention(note, first, 'hibernated')
+    assert.deepEqual(await panelState(note), { ...first, ready: false })
+    assert.equal(doc.getText(), original)
+    assert.equal(doc.isDirty, false)
+  }],
 ]

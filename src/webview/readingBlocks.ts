@@ -20,7 +20,7 @@
 //   单位（#7「超大单块」限制的缓解；细分后仍按 #7 机制挂载/回收）
 // - 未支持语法（脚注 [^1]、定义列表等）由 markdown-it 按普通段落文本
 //   渲染——保留原文的局部源码降级，不触发整篇改写
-import { frontmatterRange, markdownTreeParser } from '../shared/markdownDoc'
+import { frontmatterRange, markdownTreeParser, type SourceRange } from '../shared/markdownDoc'
 import { classifyHtmlDivBlock, htmlDivWrappersOf, isPureStyleHtmlBlock, nativeHtmlContentTokens, pairedHtmlBoundaryPlan, standaloneHtmlDivTag, topLevelHtmlBlockSpansOfTree, type PairedHtmlBlock } from '../shared/htmlBlock'
 import { htmlBlockRenderHtml } from './htmlSanitize'
 import { maskCodeSpanPipes, quoteTableRowsDegraded } from '../shared/tableCells'
@@ -31,7 +31,8 @@ import { parseWikilinkInner, soleEmbedOfLine } from '../shared/wikilink'
 import { refEmbedTargetIsImage } from '../shared/refContent'
 import { isRenderedFenceInfo } from '../shared/mermaid'
 import { codeInfoFirstWord } from '../shared/codeLangs'
-import { buildFrontmatterTableHtml, escapeHtml, parseFrontmatterTable } from '../shared/frontmatterTable'
+import { buildFrontmatterTableHtml, escapeHtml, frontmatterFencedSpans, parseFrontmatterTable } from '../shared/frontmatterTable'
+import { highlightCode } from './codeHighlight'
 import { t } from '../shared/i18n'
 import {
   buildLineBounds,
@@ -306,11 +307,27 @@ function splitBlocks(text: string, env: ReadingRenderEnv): ReadingBlock[] {
           emptyLabel: t('frontmatter.empty'),
           titleLabel: t('frontmatter.title'),
         })
-        : `<pre class="vsidian-reading-frontmatter-text">${escapeHtml(text.slice(0, fm.end))}</pre>`,
+        : buildFrontmatterSourceHtml(text, fm),
     })
     return splitBody(text, env, fmEndLine + 1, blocks)
   }
   return splitBody(text, env, 0, blocks)
+}
+
+/** 转义所有源码片段，标签只用于围栏和高亮，不改动 pre 的文本。 */
+function buildFrontmatterSourceHtml(text: string, fm: SourceRange): string {
+  const { open, body, bodySlot, close } = frontmatterFencedSpans(text, fm)
+  const inner = text.slice(body.from, body.to)
+  let html = '<pre class="vsidian-reading-frontmatter-text">' +
+    '<span class="vsidian-fm-fence">' + escapeHtml(text.slice(open.from, open.to)) + '</span>\n'
+  let offset = 0
+  for (const token of highlightCode('yaml', inner).tokens) {
+    html += escapeHtml(inner.slice(offset, token.from)) +
+      '<span class="' + escapeHtml(token.cls) + '">' + escapeHtml(inner.slice(token.from, token.to)) + '</span>'
+    offset = token.to
+  }
+  return html + escapeHtml(inner.slice(offset) + text.slice(body.to, bodySlot.to)) +
+    '<span class="vsidian-fm-fence">' + escapeHtml(text.slice(close.from, close.to)) + '</span></pre>'
 }
 
 /** offset → 0 基行号（env.lineEnds 上的线性定位；仅 frontmatter 边界用） */

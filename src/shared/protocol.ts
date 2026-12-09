@@ -155,6 +155,12 @@ export interface WorkspaceFilesSnapshot {
 }
 
 /** 宿主 → webview 消息 */
+const FM_TEST_CLICK_ACTIONS = [
+  'edit-button', 'popover-close', 'fold-button', 'fold-hotspot', 'delete-button',
+  'popover-save', 'popover-cancel', 'popover-reload', 'popover-confirm-save',
+  'popover-confirm-discard', 'popover-confirm-cancel', 'popover-set-source',
+] as const
+
 export type HostToWebview =
   | { kind: 'paste.preferences.result'; reqId: number; ok: boolean }
   | WorkspaceFilesSnapshot
@@ -600,21 +606,13 @@ export type HostToWebview =
       position: 'before' | 'after' | 'inside'
       action: 'hover' | 'drop' | 'escape'
     }
-  /** 测试钩子（#140 Popover 改版）：驱动 frontmatter 修改按钮与 Popover
-   *  控件（与用户点击同一处理器；变更走标准 CM6 事务出站）。action/index
-   *  定位（DOM 文档序）：edit-button = 标题栏「修改」按钮（开关浮层）；
-   *  popover-close = 关闭浮层（与 Esc 同一关闭函数）；popover-add-entry =
-   *  浮层「添加属性」；popover-add-item = 第 index 个条目的「添加列表项」；
-   *  popover-remove-entry = 第 index 个条目的删行按钮；popover-remove-item =
-   *  第 index 个删项按钮（跨条目按项行文档序累计）；fold-button = 标题栏
-   *  折叠 chevron（2026-10 折叠批次，零写回视图态切换）；fold-hotspot =
-   *  标题栏热区（标题文字节点，与整卡头部热区同一处理器） */
+  /** #140：按钮走真实 click 处理器；popover-close 模拟 Esc，
+   *  popover-set-source 只修改迷你编辑器草稿。index 按 DOM 文档序定位外层按钮。 */
   | {
       kind: 'fm.test.click'
-      action: 'edit-button' | 'popover-close' | 'popover-add-entry' | 'popover-add-item'
-        | 'popover-remove-entry' | 'popover-remove-item'
-        | 'fold-button' | 'fold-hotspot'
+      action: (typeof FM_TEST_CLICK_ACTIONS)[number]
       index?: number
+      text?: string
     }
   /** 测试钩子（#141）：点击顶栏双态视图切换真实按钮（与用户点击同一处理器：
    *  出站 view.switch.request，切换由宿主 runViewSwitch 编排回流驱动）。 */
@@ -3561,6 +3559,14 @@ export interface PaintProbe {
     editCount: number
     cardFoldedCount: number
     tableFoldedCount: number
+    deleteVisible?: boolean
+    deleteArmed?: boolean
+    yamlHighlight?: boolean
+    fencesDimmed?: boolean
+    popoverVisible?: boolean
+    popoverErrorVisible?: boolean
+    /** 在场浮层的独立 CM6 草稿；不代表宿主文档已写入。 */
+    popoverSource?: string
   }
   /** #55 标题行绘制观测：视口内已挂载的 .vsidian-heading-inview 行的
    *  distinct 计算值（box-shadow 应为 'none'、border-left-width 应为
@@ -4456,7 +4462,10 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       isNonNegativeInt(v.fm.foldedCount) &&
       isNonNegativeInt(v.fm.editCount) &&
       isNonNegativeInt(v.fm.cardFoldedCount) &&
-      isNonNegativeInt(v.fm.tableFoldedCount)
+      isNonNegativeInt(v.fm.tableFoldedCount) &&
+      [v.fm.deleteVisible, v.fm.deleteArmed, v.fm.yamlHighlight, v.fm.fencesDimmed,
+        v.fm.popoverVisible, v.fm.popoverErrorVisible].every((field) => field === undefined || typeof field === 'boolean') &&
+      (v.fm.popoverSource === undefined || typeof v.fm.popoverSource === 'string')
     )) &&
     (v.heading === undefined || v.heading === null || (
       isObject(v.heading) &&
@@ -6197,11 +6206,9 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       return isNonNegativeInt(v.offset) && isString(v.text) &&
         (v.closeAfter === undefined || typeof v.closeAfter === 'boolean')
     case 'fm.test.click':
-      return (v.action === 'edit-button' || v.action === 'popover-close' ||
-        v.action === 'popover-add-entry' || v.action === 'popover-add-item' ||
-        v.action === 'popover-remove-entry' || v.action === 'popover-remove-item' ||
-        v.action === 'fold-button' || v.action === 'fold-hotspot') &&
-        (v.index === undefined || isNonNegativeInt(v.index))
+      return (FM_TEST_CLICK_ACTIONS as readonly unknown[]).includes(v.action) &&
+        (v.index === undefined || isNonNegativeInt(v.index)) &&
+        (v.text === undefined || (v.action === 'popover-set-source' && isString(v.text)))
     case 'view.test.click':
       return true
     case 'backlinks.test.click':

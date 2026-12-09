@@ -34,7 +34,7 @@ import { bindLocale, bindLocaleAttrs, bindLocaleFnAttrs } from './localeDom'
 import { parseWikilinkInner, scanWikilinksInLine } from '../shared/wikilink'
 import {
   docInput,
-  FM_SCAN_LIMIT,
+  frontmatterHeadText,
   frontmatterRange,
   headingLevelOf,
   markdownTreeParser,
@@ -412,7 +412,7 @@ function scanHeadingWikilinks(doc: Text, from: number, to: number): WikilinkSubs
  */
 export function extractOutline(doc: Text, tree?: Tree): OutlineItem[] {
   const items: OutlineItem[] = []
-  const fm = frontmatterRange(doc.sliceString(0, Math.min(doc.length, FM_SCAN_LIMIT)))
+  const fm = frontmatterRange(frontmatterHeadText(doc))
   const parsed: Tree = tree ?? markdownTreeParser.parse(docInput(doc))
   const from = fm ? fm.end : 0
   visitRange(parsed, from, doc.length, (node) => {

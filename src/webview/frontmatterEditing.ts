@@ -20,7 +20,7 @@
 //   正文选区经映射不落头区）
 // - 降级形态（model null）：不干预，源码可编辑（既有降级语义）
 //
-// 文档变更通知：Popover 打开期间按最新模型重建（fmPopoverNotifyDocChanged）。
+// 文档变更通知：Popover 按锚点与草稿状态刷新、提示冲突或关闭（fmPopoverNotifyDocChanged）。
 // 旧格内键位（Tab/Enter 格导航、末行加行）随格内编辑方案退役——编辑入口
 // 收敛到修改按钮的 Popover。
 

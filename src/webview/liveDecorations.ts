@@ -53,6 +53,7 @@ import {
   chainAt,
   docInput,
   FM_SCAN_LIMIT,
+  frontmatterHeadText,
   frontmatterRange,
   headingLevelOf,
   markdownTreeParser,
@@ -81,7 +82,7 @@ import {
   type TableHeightPlanPayload,
 } from './tableHeightPlan'
 import { parseFrontmatterTable, type FmTableModel } from '../shared/frontmatterTable'
-import { buildFrontmatterCardPlan, fmDegradedHintRangeAt, fmFoldField } from './frontmatterDecorations'
+import { buildFrontmatterCardPlan, fmDegradedHintRangeAt, FM_CARD_CLASS_NAMES, fmYamlRanges } from './frontmatterDecorations'
 import {
   calloutDefaultTitle,
   parseCalloutDecl,
@@ -1273,10 +1274,12 @@ function emitForRange(
           out.push(range)
         }
       }
-    } else {
-      for (let n = Math.max(1, fromLine); n <= Math.min(toLine, fmLast); n++) {
+    } else if (fromLine <= fmLast) {
+      for (let n = fromLine; n <= Math.min(toLine, fmLast); n++) {
         addLineCls(n, LIVE_CLASS_NAMES.frontmatterLine)
+        if (n === 1 || n === fmLast) addLineCls(n, FM_CARD_CLASS_NAMES.fenceLine)
       }
+      out.push(...fmYamlRanges(doc, fm, doc.line(fromLine).from, doc.line(Math.min(toLine, fmLast)).to))
       // #424 降级源码态轻提示：block widget 挂首围栏行上方（zero-width
       // 挂文档起点，坐标零影响）；发射窗口含第 1 行才发（增量重析窗口
       // 不含首行时旧装饰保留，不重复发射）
@@ -2039,21 +2042,12 @@ function htmlBoundaryRebuildRanges(
 }
 
 function frontmatterOf(doc: Text): SourceRange | null {
-  // 有界扫描：frontmatter 判定只依赖文档头部（markdownDoc 内限制扫描长度）
-  return frontmatterRange(headText(doc))
+  return frontmatterRange(frontmatterHeadText(doc))
 }
 
-/** 成型模型解析（head 有界文本；fm 为 null 时恒 null） */
+/** 成型模型只解析已确认的头区，不消费扫描用的边界字符。 */
 function frontmatterModelOf(doc: Text, fm: SourceRange | null): FmTableModel | null {
-  if (!fm) {
-    return null
-  }
-  return parseFrontmatterTable(headText(doc), fm)
-}
-
-/** 文档头部字符串（frontmatter 判定的输入，有界；截断口径同源 markdownDoc） */
-function headText(doc: Text): string {
-  return doc.sliceString(0, Math.min(doc.length, FM_SCAN_LIMIT))
+  return fm ? parseFrontmatterTable(doc.sliceString(0, fm.end), fm) : null
 }
 
 /** 全量构建（create / 全文替换 / 探针对拍；calloutWrapped 与装配侧
@@ -2937,11 +2931,10 @@ export const liveDecorationsField = StateField.define<LiveDecoState>({
     const changes = base ? base.changes.compose(tr.changes) : tr.changes
     const changed = base ? rebuildChangedRanges(changes) : stepChanged
     const prevOverrides = base?.gridOverrides ?? value.gridOverrides
-    // fmTouched 精确口径：fm 存在时只认 fm 区间内（含闭边界）的变更
-    // （正文击键不重析头区）；fm.end 是闭合行行尾不含换行——删除其后
-    // 换行会把闭合行与正文合并（头区失效），fromA === fm.end 须触发
-    // 重析；fm 尚未识别时头部 8192 内的变更都要检测（构造头区场景）
-    const fmTouched = changed.some((c) => c.fromA <= (before.fm ? before.fm.end : FM_SCAN_LIMIT))
+    // 闭合围栏的行尾也参与判定：在 fm.end 插入字符或删除换行可使头区失效。
+    // 未识别头区或围栏恰止于扫描上限时，还需检查 CRLF 的第二个字符。
+    const fmLastRelevantOffset = before.fm && before.fm.end < FM_SCAN_LIMIT ? before.fm.end : FM_SCAN_LIMIT + 1
+    const fmTouched = changed.some((c) => c.fromA <= fmLastRelevantOffset)
     const fm = fmTouched ? frontmatterOf(doc) : before.fm
     const parsed = tr.docChanged
       ? parseTree(
@@ -3323,6 +3316,31 @@ const viewportLivePlugin = ViewPlugin.fromClass(
     },
   },
 )
+
+// 折叠 field 与消费它的扩展同模块初始化，避免 widget 的反向引用把 field 留到分包末尾。
+/**
+ * 折叠切换 effect（零写回）：标题栏热区或折叠 chevron 点击 → 携带本
+ * effect 的事务由 fmFoldField 消费。不落文档、不产生撤销历史。
+ */
+export const fmFoldToggle = StateEffect.define<null>()
+
+/**
+ * 折叠状态（视图态，不写源文件、不跨会话持久化，重开文档全展开）：
+ * frontmatter 单块且恒在文档首，布尔承载即可（代码块按围栏起点存集合
+ * 是多块场景）。头区降级瞬间收起态无消费面（模型为 null 零发射），
+ * 恢复成型后收起态自然复现。
+ */
+export const fmFoldField = StateField.define<boolean>({
+  create: () => false,
+  update(value, tr) {
+    for (const eff of tr.effects) {
+      if (eff.is(fmFoldToggle)) {
+        return !value
+      }
+    }
+    return value
+  },
+})
 
 /** Live Preview 装饰装配：直接（StateField）+ 间接（ViewPlugin） */
 export const livePreviewDecorations: Extension = [

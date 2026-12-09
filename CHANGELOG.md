@@ -17,6 +17,8 @@ Unreleased 段**——发布脚本与契约检查器提取/解析时均跳过 Un
 
 ### 改进
 
+- Live 属性卡片可打开带行号和语法高亮的 YAML 编辑器，保存前保留草稿并定位错误。标题栏可二次确认删除整个属性区；退回源码时，Live、阅读和引用预览均保留 YAML 高亮。
+- 样式片段注意：`.vsidian-fm-pop-entry`、`.vsidian-fm-pop-row`、`.vsidian-fm-pop-key`、`.vsidian-fm-pop-value`、`.vsidian-fm-pop-item`、`.vsidian-fm-pop-remove` 和 `.vsidian-fm-pop-add-item` 自 `v1.15.2` 之后包含 [#757](https://github.com/ONEGAYI/vsidian/pull/757) 的首个发布版本起，按用户批准的例外直接停止发射。单框 YAML 编辑器没有对应的表单行和按钮，可将片段改用 `.vsidian-fm-pop-source`（保留 `.vsidian-fm-pop-rows`）、CM6 的 `.cm-editor`（携 `.vsidian-fm-pop-input`，校验失败时携 `.vsidian-fm-pop-invalid`）及 `.vsidian-fm-pop-save`（保留 `.vsidian-fm-pop-add`）。底栏 `.vsidian-fm-pop-footer` 不变；删除整个属性区改用标题栏的 `.vsidian-fm-delete` / `.vsidian-fm-delete-armed`。
 - 实时预览中的表格退回源码时，问题行的行号会标黄。悬停可查看列数不符、引用层级不一致等原因和修正方法；修正后标记自动消失。
 
 ### 修复

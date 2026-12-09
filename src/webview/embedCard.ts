@@ -59,7 +59,6 @@ import { hubResourcePort } from './htmlResourceHub'
 import { docScopeKeyOf } from '../shared/docStyle'
 import { mountNativeEmbedStyleBoundary } from './docStyleLoader'
 import { ImageResourceManager, isDirectImageSrc } from './imageResource'
-import { closeFmPopoverForView } from './frontmatterPopover'
 import type { SettingsPayload } from '../shared/settings'
 import { EditorView, keymap } from '@codemirror/view'
 import { Annotation, EditorState, Prec, type ChangeSet, type Extension, type Text, type Transaction } from '@codemirror/state'
@@ -2530,7 +2529,6 @@ export class EmbedCardManager {
     if (view) {
       const sel = view.state.selection.main
       entry.liveSelection = { anchor: sel.anchor, head: sel.head }
-      closeFmPopoverForView(view)
       // #659（T08）callout 折叠导出回实例（Live 在场期间 field 是状态承载
       // ——含 Reading 期间经 onCalloutFoldChanged 推入的翻转与 Live 内的
       // 行级失效清理；切回 Reading 后实例 overrides 是唯一状态源）

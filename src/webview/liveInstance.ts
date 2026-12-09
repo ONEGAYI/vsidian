@@ -96,6 +96,7 @@ import { splitTableRowCells } from '../shared/tableCells'
 import { ImageResourceManager } from './imageResource'
 import { createImagePaste, imagePasteCanInsertAt } from './imagePaste'
 import { registerImagePopupSource, unregisterImagePopupSource, type ImagePopupSource } from './imagePopup'
+import { closeFmPopoverForView, hasDirtyFmPopoverDraft, registerFmPopoverLifecycle, unregisterFmPopoverLifecycle } from './frontmatterPopover'
 import { createWikilinkSuggest, type WikilinkSuggestController } from './wikilinkSuggest'
 
 /** 外部同步事务标记：updateListener 见到它即跳过（不回发）。
@@ -754,6 +755,10 @@ export class LiveEditorInstance {
         }
       },
     })
+    registerFmPopoverLifecycle(this.view, {
+      onHibernateInputChanged: () => this.deps.onHibernateInputChanged?.(),
+      isHibernateWriteBlocked: () => this.isHibernateWriteBlocked(),
+    })
     this.wikilinkSuggest?.attach(this.view)
     // P2-11：图片弹窗实例上下文随实例注册（按 EditorView 反查——widget
     // 的 popup 按钮打开弹窗时捕获所属实例的资源身份，不读主正文）
@@ -799,7 +804,8 @@ export class LiveEditorInstance {
   hasHibernateInput(): boolean {
     return this.suspended || this.hasPendingLocalInput() || this.view?.composing === true ||
       this.composeNetChanges?.ending === true || this.pendingImageReads > 0 ||
-      this.imagePastePending.size > 0 || this.wikilinkSuggest?.hasPendingBlockAccept() === true
+      this.imagePastePending.size > 0 || this.wikilinkSuggest?.hasPendingBlockAccept() === true ||
+      (this.view !== undefined && hasDirtyFmPopoverDraft(this.view))
   }
 
   private isHibernateWriteBlocked(): boolean {
@@ -904,9 +910,11 @@ export class LiveEditorInstance {
     this.settleAllAddonPending('view-disposed')
     this.wikilinkSuggest?.destroy()
     if (this.view) {
+      closeFmPopoverForView(this.view)
+      unregisterFmPopoverLifecycle(this.view)
       unregisterImagePopupSource(this.view)
+      this.view.destroy()
     }
-    this.view?.destroy()
     this.view = undefined
   }
 

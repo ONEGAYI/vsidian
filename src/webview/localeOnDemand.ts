@@ -16,7 +16,8 @@
 // 只剩层 aria-label，由 applyEditorLocale 兜底（探索笔记 §4.5）。
 import { t } from '../shared/i18n'
 import { CODE_CARD_CLASS_NAMES } from './liveCodeCard'
-import { FM_CARD_CLASS_NAMES } from './frontmatterDecorations'
+import { FM_CARD_CLASS_NAMES, refreshFmDeleteButtonLocale } from './frontmatterDecorations'
+import { refreshFmPopoverLocale } from './frontmatterPopover'
 import { GRAPHIC_CHROME_CLASS_NAMES } from './graphicBlockChrome'
 import { LIVE_CLASS_NAMES } from './liveDecorations'
 import { refreshTableWarningLocale } from './liveLineNumbers'
@@ -65,6 +66,10 @@ export function refreshOnDemandControlLocale(root: ParentNode): void {
     el.textContent = t('frontmatter.title')
   }
   rewriteButtonLocale(root, `.${FM_CARD_CLASS_NAMES.edit}`, () => t('frontmatter.edit'))
+  for (const button of root.querySelectorAll<HTMLButtonElement>(`.${FM_CARD_CLASS_NAMES.delete}`)) {
+    refreshFmDeleteButtonLocale(button)
+  }
+  refreshFmPopoverLocale()
   rewriteButtonLocale(root, `.${FM_CARD_CLASS_NAMES.fold}`, (btn) =>
     t(btn.classList.contains(FM_CARD_CLASS_NAMES.foldCollapsed)
       ? 'frontmatter.expand'

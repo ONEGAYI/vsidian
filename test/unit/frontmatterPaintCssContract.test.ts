@@ -98,19 +98,35 @@ describe('frontmatter 表格卡片 CSS 契约（#140 Popover 改版）', () => {
       .toMatch(/padding:\s*4px 12px/)
   })
 
-  it('Popover 浮层：fixed 贴按钮、白底圆角投影；输入框聚焦描边、主按钮主色', () => {
+  it('源码浮层沿用投影、圆角与层级；内嵌编辑器滚动、手柄调高与确认遮罩', () => {
     const popover = rule('.vsidian-fm-popover')
     expect(popover).toMatch(/position:\s*fixed/)
+    expect(popover).toMatch(/width:\s*min\(480px,\s*calc\(100vw - 24px\)\)/)
+    expect(popover).toMatch(/z-index:\s*9000/)
     expect(popover).toMatch(/border-radius:\s*10px/)
-    expect(popover).toMatch(/box-shadow:/)
-    expect(rule('.vsidian-fm-pop-input:focus')).toMatch(/outline:\s*1px solid var\(--vscode-focusBorder/)
-    expect(rule('.vsidian-fm-pop-add')).toMatch(/background:\s*var\(--vscode-button-background/)
+    expect(popover).toMatch(/box-shadow:\s*0 6px 24px rgba\(0,\s*0,\s*0,\s*0\.18\)/)
+    const focus = rule('.vsidian-fm-pop-input:focus-within')
+    expect(focus).toContain('.vsidian-fm-pop-source:focus-within')
+    expect(focus).toMatch(/outline:\s*1px solid var\(--vscode-focusBorder/)
+    expect(rule('.vsidian-fm-pop-input.vsidian-fm-pop-invalid'))
+      .toMatch(/border-color:\s*var\(--vscode-inputValidation-errorBorder/)
+    expect(rule('.vsidian-fm-pop-source .cm-scroller')).toMatch(/overflow:\s*auto/)
+    expect(rule('.vsidian-fm-pop-source .cm-content')).toMatch(/caret-color:\s*var\(--vscode-editorCursor-foreground/)
+    expect(rule('.vsidian-fm-pop-source .cm-gutters')).toMatch(/color:\s*var\(--vscode-editorLineNumber-foreground/)
+    expect(rule('.vsidian-fm-pop-resize')).toMatch(/cursor:\s*ns-resize/)
+    expect(rule('.vsidian-fm-pop-confirm-overlay')).toMatch(/position:\s*absolute/)
+    expect(rule('.vsidian-fm-pop-confirm-overlay')).toMatch(/inset:\s*0/)
+    expect(rule('.vsidian-fm-pop-save')).toMatch(/background:\s*var\(--vscode-button-background/)
     expect(rule('.vsidian-fm-pop-footer')).toMatch(/justify-content:\s*flex-end/)
-    // 退役控件样式不得残留（格内编辑时代的行内按钮）
-    expect(css).not.toMatch(/\.vsidian-fm-remove/)
-    expect(css).not.toMatch(/\.vsidian-fm-add-item/)
-    expect(css).not.toMatch(/\.vsidian-fm-add-entry/)
-    expect(css).not.toMatch(/\.vsidian-fm-empty-value/)
+    expect(css).not.toMatch(/\.vsidian-fm-pop-(row|entry|remove|add-item)\b/)
+  })
+
+  it('删除确认反馈用错误色；只有降级围栏降低透明度', () => {
+    expect(rule('button.vsidian-fm-delete.vsidian-fm-delete-armed')).toMatch(/background:.*--vscode-errorForeground/)
+    expect(rule('.cm-scroller .vsidian-frontmatter-line')).toMatch(/opacity:\s*1/)
+    expect(rule('.vsidian-reading-frontmatter pre')).toMatch(/opacity:\s*1/)
+    expect(rule('.vsidian-reading-frontmatter-text .vsidian-fm-fence')).toMatch(/opacity:\s*0\.55/)
+    expect(rule('.cm-scroller .vsidian-fm-fence-line')).toMatch(/opacity:\s*0\.55/)
   })
 
   it('折叠（与代码块同交互）：标题栏热区指针形态、chevron 转向、live 首行收起成底边、阅读行隐藏', () => {

@@ -1,8 +1,4 @@
-// #140 frontmatter 只读表格 + Popover 编辑浏览器回归（Popover 改版）：
-// 真实键鼠链路（Playwright 原生键盘/鼠标）。合成 keydown 测不到
-// input.type 回流路径——Popover 输入框键入必须经真实键盘验证
-// edit.request 出站与表格回流；光标引导（成型态不暴露源码）必须经真实
-// 鼠标点击与方向键验证弹回。
+// #140：真实键鼠验证 YAML 草稿、表格与降级源码的绘制及出站行为。
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,17 +19,63 @@ try {
     await page.setContent('<html><body><div id="app"></div></body></html>')
     await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
     await page.addScriptTag({ path: output })
+    await page.evaluate(() => window.fmTheme('light'))
     return { page, errors }
   }
   const editRequests = (page) => page.evaluate(() =>
     window.fmSent().filter((m) => m.kind === 'edit.request')
       .map(({ seq, baseVersion, changes }) => ({ seq, baseVersion, changes })))
 
+  const draftText = (page) => page.evaluate(() => window.fmDraft()?.text)
+  async function replaceDraft(page, text) {
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.keyboard.insertText(text)
+  }
+
+  async function dragResize(page, popover, delta) {
+    const handle = await popover.locator('.vsidian-fm-pop-resize').boundingBox()
+    const x = handle.x + handle.width / 2
+    const y = handle.y + handle.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x, y + delta, { steps: 6 })
+    await page.mouse.up()
+  }
+
+  async function assertYamlPaint(token, { text, fence }) {
+    const page = token.page()
+    await token.waitFor({ state: 'visible' })
+    for (const [theme, color] of [['light', 'rgb(9, 134, 88)'], ['dark', 'rgb(181, 206, 168)']]) {
+      await page.evaluate((kind) => window.fmTheme(kind), theme)
+      const style = await token.evaluate((el, selector) => {
+        const rect = el.getBoundingClientRect()
+        const parent = el.closest('.vsidian-frontmatter-line, .vsidian-reading-frontmatter-text, .cm-line')
+        const fences = selector && [...document.querySelectorAll(selector)]
+          .filter((item) => item.getBoundingClientRect().width > 0)
+          .map((item) => getComputedStyle(item).opacity)
+        return {
+          text: el.textContent,
+          color: getComputedStyle(el).color,
+          base: getComputedStyle(parent).color,
+          opacity: getComputedStyle(parent).opacity,
+          hit: el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)),
+          fences,
+        }
+      }, fence)
+      assert.ok(style.hit, 'YAML token 的实际绘制位置应命中')
+      assert.equal(style.text, text)
+      assert.equal(style.color, color, theme + ' 主题 YAML 数字色')
+      assert.notEqual(style.color, style.base)
+      assert.equal(style.opacity, '1', 'YAML 正文不降透明')
+      if (fence) assert.deepEqual(style.fences, ['0.55', '0.55'], '仅首尾围栏淡化')
+    }
+    await page.evaluate(() => window.fmTheme('light'))
+  }
+
   const FM_DOC = '---\ntitle: hello\ncount: 3\n---\n\n正文段落。\n'
   const ARRAY_DOC = '---\ntags:\n  - alpha\n  - beta\n---\n\n正文。\n'
   // 光标引导目标：闭合行之后（body 起点）
   const FM_BODY_START = FM_DOC.indexOf('---', 4) + 4
-  const ARRAY_BODY_START = ARRAY_DOC.indexOf('---', 4) + 4
 
   // ---- live：成型只读卡片绘制层可见（格有面积、标题栏与修改按钮在场、
   //      格内编辑控件退役） ----
@@ -135,88 +177,315 @@ try {
     await page.close()
   }
 
-  // ---- live：修改按钮开 Popover → 值输入真实键盘回流（即时写回） ----
+  // ---- 上方浮层拖高、松手再改行数，不回跳；重载清除手调尺寸 ----
+  {
+    const { page, errors } = await openPage()
+    await page.evaluate((t) => window.initFmDoc(t, 'live'), FM_DOC)
+    // 将实际按钮移到视口下部，给「翻到上方」留一个固定可复现的布局。
+    await page.addStyleTag({ content: '#app .vsidian-fm-edit { transform: translateY(315px); }' })
+    const edit = page.locator('button.vsidian-fm-edit')
+    await edit.click()
+    const popover = page.locator('.vsidian-fm-popover')
+    const source = popover.locator('.vsidian-fm-pop-source')
+    const initial = await popover.boundingBox()
+    assert.ok(initial.y + initial.height < (await edit.boundingBox()).y, '浮层初次应翻到按钮上方')
+    await dragResize(page, popover, 55)
+    const released = await popover.boundingBox()
+    assert.ok(released.height > initial.height + 45, '上方浮层仍可向下拖高')
+    assert.ok(Math.abs(released.y - initial.y) < 2, '松手后保留拖动起点')
+    await replaceDraft(page, 'title: local\ncount: 8\nflag: true\nmore: 11\nlast: prop')
+    const afterInput = await popover.boundingBox()
+    assert.ok(Math.abs(afterInput.y - released.y) < 2, '新增 YAML 行触发重排不应把浮层推向上方')
+    assert.ok(Math.abs(afterInput.height - released.height) < 2, '增行后保留手调高度')
+    await page.evaluate((at) => window.fmExternal(at, 5, 'external', 2), FM_DOC.indexOf('hello'))
+    await popover.locator('.vsidian-fm-pop-reload').click()
+    const reloaded = await popover.boundingBox()
+    assert.equal(await draftText(page), 'title: external\ncount: 3')
+    assert.ok(Math.abs(reloaded.height - initial.height) < 2, '重载恢复自然高度')
+    assert.ok(Math.abs(reloaded.y - initial.y) < 2, '重载恢复按按钮定位')
+    assert.equal(await source.evaluate((el) => el.style.getPropertyValue('--vsidian-fm-source-height')), '')
+    assert.deepEqual(errors, [], '页面不能有未捕获异常')
+    await page.close()
+  }
+
+  // ---- 上拖触及三行下限后，新增 YAML 行恢复自动撑高 ----
   {
     const { page, errors } = await openPage()
     await page.evaluate((t) => window.initFmDoc(t, 'live'), FM_DOC)
     await page.locator('button.vsidian-fm-edit').click()
-    assert.equal(await page.evaluate(() => window.fmPopoverOpen()), true, '点修改按钮应开浮层')
-    // 焦点入浮层首个键输入框
-    const focusedIsKey = await page.evaluate(() =>
-      document.activeElement?.classList.contains('vsidian-fm-pop-key') ?? false)
-    assert.ok(focusedIsKey, '打开后焦点应入首个键输入框')
-    // 值输入框真实键入：即时写回
-    await page.locator('.vsidian-fm-pop-value').first().click()
-    await page.keyboard.press('End')
-    await page.keyboard.type('!')
-    assert.equal(await page.evaluate(() => window.fmDoc()),
-      FM_DOC.replace('hello', 'hello!'), '浮层内真实键入应立即回流 CM6 文档')
-    assert.ok((await editRequests(page)).length >= 1, '键入应经标准链路出站 edit.request')
-    assert.equal(await page.locator('.vsidian-fm-row').count(), 2, '键入后表格保持')
-    assert.equal(await page.locator('.vsidian-fm-value').first().textContent(), 'hello!',
-      '值格内容应随键入更新')
-    // Esc 关闭浮层 + 焦点返还修改按钮
+    const popover = page.locator('.vsidian-fm-popover')
+    const source = popover.locator('.vsidian-fm-pop-source')
+    const initial = (await source.boundingBox()).height
+    await dragResize(page, popover, 75)
+    assert.ok((await source.boundingBox()).height > initial + 60, '先设置手调高度')
+    await dragResize(page, popover, -155)
+    assert.ok(Math.abs((await source.boundingBox()).height - initial) < 2, '上拖回到自然三行高度')
+    await replaceDraft(page, 'title: local\ncount: 8\nflag: true\nmore: 11\nlast: prop')
+    assert.ok((await source.boundingBox()).height > initial + 25, '回到下限后，增行能自动撑高编辑器')
+    assert.equal(await source.evaluate((el) => el.style.getPropertyValue('--vsidian-fm-source-height')), '')
+    assert.deepEqual(errors, [], '页面不能有未捕获异常')
+    await page.close()
+  }
+
+  // ---- Live 源码浮层：键入、撤销、缩进、颜色、行号、锚点与拖拽 ----
+  {
+    const { page, errors } = await openPage()
+    await page.evaluate((t) => window.initFmDoc(t, 'live'), FM_DOC)
+    const edit = page.locator('button.vsidian-fm-edit')
+    await edit.click()
+    const popover = page.locator('.vsidian-fm-popover')
+    const source = popover.locator('.vsidian-fm-pop-source')
+    const editor = source.locator('.cm-content')
+    assert.ok(await editor.evaluate((el) => el === document.activeElement), '打开后焦点进入 YAML 草稿')
+    assert.equal(await draftText(page), 'title: hello\ncount: 3')
+    assert.deepEqual(await popover.locator('.cm-lineNumbers .cm-gutterElement:visible').allTextContents(), ['1', '2'])
+    const anchor = await edit.boundingBox()
+    const initial = await popover.boundingBox()
+    assert.ok(anchor && initial && Math.abs(initial.y - anchor.y - anchor.height - 6) < 2, '浮层贴标题栏按钮')
+    assert.equal(Math.round(initial.width), 480)
+    await assertYamlPaint(source.locator('.tok-number'), { text: '3' })
+    await page.addStyleTag({ content:
+      '.vsidian-fm-pop-rows .vsidian-fm-pop-input { background-color: rgb(219, 229, 239); }' +
+      '.vsidian-fm-pop-input:focus-within { outline-color: rgb(21, 87, 156); }' +
+      '.vsidian-fm-pop-footer .vsidian-fm-pop-add { border: 1px solid rgb(12, 34, 56); }' })
+    assert.equal(await editor.evaluate((el) => getComputedStyle(el.closest('.cm-editor')).backgroundColor),
+      'rgb(219, 229, 239)', '旧浮层输入选择器应命中实际绘制面')
+    assert.equal(await popover.locator('.vsidian-fm-pop-save').evaluate((el) => getComputedStyle(el).borderTopColor),
+      'rgb(12, 34, 56)', '旧主按钮选择器应命中保存')
+    const oldInput = popover.locator('.vsidian-fm-pop-input')
+    const focus = await oldInput.evaluate((el) => {
+      const style = getComputedStyle(el)
+      return [el.matches(':focus-within'), style.outlineStyle, style.outlineWidth, style.outlineColor]
+    })
+    assert.deepEqual(focus, [true, 'solid', '1px', 'rgb(21, 87, 156)'],
+      '旧输入焦点样式应画在实际具有焦点的编辑器上')
+    const normal = await source.boundingBox()
+    await dragResize(page, popover, 80)
+    assert.ok((await source.boundingBox()).height >= normal.height + 70, '底边拖拽应提高编辑面')
+    const resized = await popover.boundingBox()
+    assert.ok(resized.y + resized.height <= 472, '拖拽后浮层保持视口内')
+
+    await page.keyboard.press('Tab')
+    assert.equal(await draftText(page), '  title: hello\ncount: 3')
+    await page.keyboard.press('Shift+Tab')
+    assert.equal(await draftText(page), 'title: hello\ncount: 3')
+    await replaceDraft(page, 'title: changed\ncount: 3')
+    await page.keyboard.press('ControlOrMeta+z')
+    assert.equal(await draftText(page), 'title: hello\ncount: 3')
+    await page.keyboard.press('ControlOrMeta+y')
+    assert.equal(await draftText(page), 'title: changed\ncount: 3')
+    await page.keyboard.press('ControlOrMeta+s')
+    assert.equal(await page.evaluate(() => window.fmDoc()), FM_DOC, '保存动作之前只修改草稿')
+    assert.deepEqual(await editRequests(page), [], '草稿与撤销不出站')
+    assert.deepEqual(await page.evaluate(() => window.fmBubbledKeys()), [], '撤销、重做与保存键不落穿宿主')
+    await page.keyboard.press('ControlOrMeta+Enter')
+    assert.equal(await popover.count(), 0)
+    assert.equal(await page.evaluate(() => window.fmDoc()), FM_DOC.replace('hello', 'changed'))
+    assert.equal(await page.locator('.vsidian-fm-value').first().textContent(), 'changed')
+    assert.equal((await editRequests(page)).length, 1, '一笔结构写回')
+    assert.equal((await editRequests(page))[0].changes.length, 1)
+    assert.deepEqual(errors, [], '页面不能有未捕获异常')
+    await page.close()
+  }
+
+  // ---- 错误定位；外点、Esc、二次点编辑及确认框的三条路径 ----
+  {
+    const { page, errors } = await openPage()
+    await page.evaluate((t) => window.initFmDoc(t, 'live'), FM_DOC)
+    const edit = page.locator('button.vsidian-fm-edit')
+    const popover = page.locator('.vsidian-fm-popover')
+    const confirm = popover.getByRole('alertdialog')
+    await edit.click()
+    await page.addStyleTag({ content: '.vsidian-fm-pop-input.vsidian-fm-pop-invalid { border-color: rgb(181, 44, 63); }' })
+    await replaceDraft(page, 'title: x\ntitle: duplicate')
+    await page.keyboard.press('ControlOrMeta+Enter')
+    const diagnostic = popover.locator('.vsidian-fm-pop-error')
+    assert.ok(await diagnostic.isVisible(), '重复键错误应可见')
+    assert.match(await diagnostic.textContent(), /第 2 行.*unique/i)
+    const invalidInput = popover.locator('.vsidian-fm-pop-input.vsidian-fm-pop-invalid')
+    const border = await invalidInput.evaluate((el) => {
+      const style = getComputedStyle(el)
+      return [style.borderTopStyle, style.borderTopWidth, style.borderTopColor]
+    })
+    assert.deepEqual(border, ['solid', '1px', 'rgb(181, 44, 63)'],
+      '旧非法态片段可覆盖实际输入面上的错误描边')
+    assert.equal(await page.evaluate(() => window.fmDraft()?.line), 2, '光标定位到报错行')
+    assert.equal(await draftText(page), 'title: x\ntitle: duplicate')
+    assert.deepEqual(await editRequests(page), [])
+    await page.mouse.click(630, 470)
+    assert.ok(await confirm.isVisible(), '点外部弹出三选确认')
+    assert.equal(await confirm.getByRole('button').count(), 3)
+    await confirm.getByRole('button', { name: '保存', exact: true }).click()
+    assert.ok(!(await confirm.isVisible()) && await diagnostic.isVisible(), '确认保存校验失败回编辑面')
     await page.keyboard.press('Escape')
-    assert.equal(await page.evaluate(() => window.fmPopoverOpen()), false, 'Esc 应关闭浮层')
-    const focusBack = await page.evaluate(() =>
-      document.activeElement?.classList.contains('vsidian-fm-edit') ?? false)
-    assert.ok(focusBack, '关闭后焦点应返还修改按钮')
+    assert.ok(await confirm.isVisible(), 'Esc 触发同一保护')
+    await page.keyboard.press('Escape')
+    assert.ok(!(await confirm.isVisible()), '确认框内 Esc 返回草稿')
+    await edit.click()
+    assert.ok(await confirm.isVisible(), '再点编辑按钮触发同一保护')
+    await confirm.getByRole('button', { name: '取消', exact: true }).click()
+    assert.equal(await draftText(page), 'title: x\ntitle: duplicate', '取消确认保留草稿')
+    await page.keyboard.press('Escape')
+    await confirm.getByRole('button', { name: '放弃', exact: true }).click()
+    assert.equal(await popover.count(), 0, '放弃关闭浮层')
+    assert.equal(await page.evaluate(() => window.fmDoc()), FM_DOC)
+
+    await edit.click()
+    await replaceDraft(page, 'title: saved from confirmation')
+    assert.ok(!(await diagnostic.isVisible()))
+    await page.keyboard.press('Escape')
+    for (const [name, key] of [['取消', 'ControlOrMeta+Enter'], ['放弃', 'ControlOrMeta+Alt+Enter'],
+      ['取消', 'ControlOrMeta+Shift+Enter']]) {
+      const target = confirm.getByRole('button', { name, exact: true })
+      await target.focus()
+      await page.keyboard.press(key)
+      assert.ok(await confirm.isVisible(), name + ' 聚焦时组合键不得绕过确认')
+      assert.ok(await target.evaluate((el) => el === document.activeElement))
+      assert.equal(await page.evaluate(() => window.fmDoc()), FM_DOC, '确认期间正文不写回')
+      assert.deepEqual(await editRequests(page), [])
+    }
+    await confirm.getByRole('button', { name: '保存', exact: true }).click()
+    assert.equal(await popover.count(), 0)
+    assert.equal(await page.locator('.vsidian-fm-value').textContent(), 'saved from confirmation')
+    assert.equal((await editRequests(page)).length, 1)
     assert.deepEqual(errors, [], '页面不能有未捕获异常')
     await page.close()
   }
 
-  // ---- live：Popover「添加属性」与键名改写（真实鼠标 + 键盘） ----
+  // ---- Live：外层删除两击确认，强制关闭有改动的草稿 ----
+  {
+    const { page, errors } = await openPage()
+    const text = '---\ntitle: before\n---\n正文'
+    await page.evaluate((t) => window.initFmDoc(t, 'live'), text)
+    const remove = page.locator('button.vsidian-fm-delete')
+    const edit = page.locator('button.vsidian-fm-edit')
+    assert.ok((await remove.boundingBox()).x < (await edit.boundingBox()).x, '删除在编辑按钮左侧')
+    await edit.click()
+    await replaceDraft(page, 'title: draft')
+    const original = await remove.evaluate((el) => getComputedStyle(el).backgroundColor)
+    await remove.click()
+    assert.equal(await remove.textContent(), '确认删除')
+    assert.notEqual(await remove.evaluate((el) => getComputedStyle(el).backgroundColor), original)
+    assert.equal(await page.evaluate(() => window.fmDoc()), text, '首击不写回')
+    assert.equal(await page.getByRole('alertdialog').count(), 0, '删除不进入草稿的三选提示')
+    await remove.click()
+    assert.equal(await page.evaluate(() => window.fmDoc()), '正文', '整段与分隔换行均移除')
+    assert.equal(await page.locator('.vsidian-fm-popover').count(), 0)
+    assert.equal(await remove.count(), 0)
+    assert.equal((await editRequests(page)).length, 1)
+    assert.deepEqual(errors, [], '页面不能有未捕获异常')
+    await page.close()
+  }
+
+  // ---- 8192 边界：假围栏无删除入口；真换行和 EOF 可以精确删除 ----
+  const headAtLimit = '---\ntitle: before\n# ' + 'a'.repeat(8168) + '\n---'
+  assert.equal(headAtLimit.length, 8192)
+  {
+    const { page, errors } = await openPage()
+    const text = headAtLimit + 'suffix\nBody'
+    await page.evaluate((t) => window.initFmDoc(t, 'live'), text)
+    assert.equal(await page.locator('.vsidian-fm-header').count(), 0, '假围栏不应成型为属性卡')
+    assert.equal(await page.locator('.vsidian-fm-delete').count(), 0, '假围栏不应发射删除按钮')
+    assert.equal(await page.locator('.vsidian-fm-edit').count(), 0, '假围栏不应发射编辑按钮')
+
+    const selection = { anchor: text.indexOf('before'), head: text.indexOf('before') + 'before'.length }
+    await page.evaluate((range) => window.controller.getView().dispatch({ selection: range }), selection)
+    const observed = await page.evaluate(() => {
+      const { anchor, head } = window.controller.getView().state.selection.main
+      return { anchor, head, text: window.fmDoc() }
+    })
+    assert.deepEqual(observed, { ...selection, text }, '普通正文保持原文及指定选区')
+    assert.deepEqual(await editRequests(page), [], '识别和选区变化均不写回')
+    assert.deepEqual(errors, [], '页面不能有未捕获异常')
+    await page.close()
+  }
+
+  for (const [tail, body] of [['\nBody', 'Body'], ['', '']]) {
+    const { page, errors } = await openPage()
+    const text = headAtLimit + tail
+    await page.evaluate((t) => window.initFmDoc(t, 'live'), text)
+    const remove = page.locator('button.vsidian-fm-delete')
+    assert.ok(await page.locator('.vsidian-fm-header').isVisible(), '真实换行或 EOF 应正常绘制属性卡')
+    await remove.click()
+    assert.equal(await remove.textContent(), '确认删除')
+    assert.equal(await page.evaluate(() => window.fmDoc()), text, '首击仅进入确认态')
+    assert.deepEqual(await editRequests(page), [], '首击不写回')
+    await remove.click()
+    assert.equal(await page.evaluate(() => window.fmDoc()), body, '二击只删除头区和一个分隔换行')
+    assert.equal(await remove.count(), 0)
+    assert.deepEqual(await editRequests(page), [{
+      seq: 1, baseVersion: 1, changes: [{ offset: 0, length: text.length - body.length, text: '' }],
+    }], '只发送一次精确删除')
+    assert.deepEqual(errors, [], '页面不能有未捕获异常')
+    await page.close()
+  }
+
+  // ---- 清空仍成型，空属性卡可以再次写入 ----
+  {
+    const { page, errors } = await openPage()
+    const original = '---\ncount: 3\n---\n正文'
+    await page.evaluate((t) => window.initFmDoc(t, 'live'), original)
+    const edit = page.locator('button.vsidian-fm-edit')
+    await edit.click()
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.keyboard.press('Backspace')
+    await page.keyboard.press('ControlOrMeta+Enter')
+    assert.equal(await page.evaluate(() => window.fmDoc()), '---\n---\n正文')
+    assert.ok(await edit.isVisible(), '空属性卡仍可编辑')
+    await edit.click()
+    assert.equal(await draftText(page), '')
+    await page.keyboard.type('count: 4')
+    await page.locator('.vsidian-fm-pop-save').click()
+    assert.equal(await page.evaluate(() => window.fmDoc()), original.replace('3', '4'))
+    assert.equal(await page.locator('.vsidian-fm-value').textContent(), '4')
+    assert.deepEqual(errors, [], '页面不能有未捕获异常')
+    await page.close()
+  }
+
+  // ---- 行数自适应封顶、复杂 YAML 可保存，Live / 阅读共用色板 ----
   {
     const { page, errors } = await openPage()
     await page.evaluate((t) => window.initFmDoc(t, 'live'), FM_DOC)
     await page.locator('button.vsidian-fm-edit').click()
-    await page.locator('.vsidian-fm-pop-add').click()
-    assert.ok((await page.evaluate(() => window.fmDoc())).includes('count: 3\nkey: value\n---'),
-      '添加属性应插入模板行')
-    assert.equal(await page.locator('.vsidian-fm-row').count(), 3, '新行应成型入表格')
-    // 新行键框聚焦全选，直接键入覆盖默认键名
-    await page.keyboard.type('name')
-    assert.ok((await page.evaluate(() => window.fmDoc())).includes('name: value'),
-      '新键选中态直接键入应覆盖默认键名')
-    // 浮层外点击关闭
-    await page.mouse.click(320, 300)
-    assert.equal(await page.evaluate(() => window.fmPopoverOpen()), false, '点击浮层外应关闭')
+    const source = page.locator('.vsidian-fm-pop-source')
+    const small = (await source.boundingBox()).height
+    const manyLines = Array.from({ length: 40 }, (_, i) => 'key' + i + ': ' + i).join('\n')
+    await replaceDraft(page, manyLines)
+    const grown = (await source.boundingBox()).height
+    assert.ok(grown > small + 100 && grown < 330, '自动高度限在约 14 行')
+    assert.ok(await source.locator('.cm-scroller').evaluate((el) => el.scrollHeight > el.clientHeight),
+      '超限在编辑面内部滚动')
+    await replaceDraft(page, 'outer:\n  inner: 12')
+    await page.keyboard.press('ControlOrMeta+Enter')
+    assert.equal(await page.locator('.vsidian-fm-degraded-hint').count(), 1)
+    const live = page.locator('.vsidian-view-live .vsidian-frontmatter-line .tok-number')
+    await assertYamlPaint(live, { text: '12', fence: '.vsidian-fm-fence-line' })
+
+    await page.evaluate(() => window.fmReading())
+    const pre = page.locator('.vsidian-view-reading .vsidian-reading-frontmatter-text')
+    assert.equal(await pre.textContent(), '---\nouter:\n  inner: 12\n---')
+    await assertYamlPaint(pre.locator('.tok-number'), { text: '12', fence: '.vsidian-fm-fence' })
     assert.deepEqual(errors, [], '页面不能有未捕获异常')
     await page.close()
   }
 
-  // ---- live：数组项在 Popover 内编辑（项输入回流、删项、加项） ----
+  // ---- 只读引用复用阅读块：悬停与嵌入展开后仍按 YAML 着色 ----
   {
     const { page, errors } = await openPage()
-    await page.evaluate((t) => window.initFmDoc(t, 'live'), ARRAY_DOC)
-    await page.locator('button.vsidian-fm-edit').click()
-    // 项输入真实键入
-    await page.locator('.vsidian-fm-pop-item').first().click()
-    await page.keyboard.press('End')
-    await page.keyboard.type('!')
-    assert.ok((await page.evaluate(() => window.fmDoc())).includes('- alpha!'),
-      '数组项在浮层内键入应回流源文本')
-    // 删除末项（第二个项删除按钮）：两段式二次确认——首次点击只进入
-    // 确认态（垃圾桶换「确认删除」文字、错误色），文档不变；再次点击执行
-    const delBtn = page.locator('.vsidian-fm-pop-remove').nth(2)
-    await delBtn.click()
-    assert.equal(await delBtn.evaluate((el) =>
-      el.classList.contains('vsidian-fm-pop-remove-armed')), true,
-      '首次点击删除按钮应进入确认态（不删除）')
-    assert.equal(await delBtn.textContent(), '确认删除', '确认态按钮文字（i18n）')
-    assert.equal(await page.evaluate(() => window.fmDoc()),
-      '---\ntags:\n  - alpha!\n  - beta\n---\n\n正文。\n', '首次点击不得删除')
-    await delBtn.click()
-    assert.equal(await page.evaluate(() => window.fmDoc()),
-      '---\ntags:\n  - alpha!\n---\n\n正文。\n', '删除末项应移除整项行')
-    assert.equal(await page.locator('.vsidian-fm-row').count(), 2, '删除后宿主行 + 单项行')
-    // 加项按钮：末项后加 item
-    await page.locator('.vsidian-fm-pop-add-item').click()
-    assert.ok((await page.evaluate(() => window.fmDoc())).includes('  - alpha!\n  - item'),
-      '加项按钮应在末项后插入缩进对齐的项')
-    await page.keyboard.type('gamma')
-    assert.ok((await page.evaluate(() => window.fmDoc())).includes('  - gamma'),
-      '新项选中态直接键入覆盖默认项名')
+    const yaml = '---  \nouter:\n  inner: 12\n  html: "<i>&tag</i>"\n...  '
+    await page.evaluate((text) => window.initFmReferences(text), yaml + '\n\n# 目标\n')
+    const embed = '.vsidian-embed-card .vsidian-hover-fm'
+    const hover = '.vsidian-hover-popup .vsidian-hover-fm'
+    for (const scope of [embed, hover]) {
+      if (scope === hover) await page.locator('a.vsidian-wikilink').first().hover()
+      const section = page.locator(scope + ':visible')
+      await section.locator(':scope > .vsidian-fm-header').hover()
+      await section.locator('.vsidian-hover-fm-toggle').click()
+      const pre = section.locator('pre.vsidian-reading-frontmatter-text')
+      assert.equal(await pre.textContent(), yaml, '预览中 YAML 仍与原文逐字相同')
+      assert.equal(await pre.locator('i').count(), 0, '预览中源码不会解释为 HTML')
+      await assertYamlPaint(pre.locator('.tok-number'), { text: '12', fence: scope + ' .vsidian-fm-fence' })
+    }
     assert.deepEqual(errors, [], '页面不能有未捕获异常')
     await page.close()
   }
@@ -228,7 +497,7 @@ try {
     await page.locator('button.vsidian-fm-edit').click()
     assert.equal(await page.evaluate(() => window.fmPopoverOpen()), true)
     // 外部变更改坏头区（模拟另一面板写入嵌套）→ 降级源码 + 浮层自动关
-    await page.evaluate(() => window.fmExternal(0, 0, 'nested:\n  k: 1\n', 2))
+    await page.evaluate(() => window.fmExternal(4, 0, 'nested:\n  k: 1\n', 2))
     assert.equal(await page.locator('.vsidian-fm-row').count(), 0, '非法头区应降级（卡片消失）')
     assert.equal(await page.locator('.vsidian-fm-card-line').count(), 0, '降级后卡片行类消失')
     assert.equal(await page.evaluate(() => window.fmPopoverOpen()), false, '降级应自动关闭浮层')
@@ -236,7 +505,7 @@ try {
     await page.locator('.cm-line').nth(2).click()
     const headInSource = await page.evaluate(() => window.fmHead())
     assert.ok(headInSource > 0 && headInSource < 40, '降级形态光标应可进入源码')
-    await page.evaluate(() => window.fmExternal(0, 'nested:\n  k: 1\n'.length, '', 3))
+    await page.evaluate(() => window.fmExternal(4, 'nested:\n  k: 1\n'.length, '', 3))
     assert.equal(await page.locator('.vsidian-fm-row').count(), 2, '恢复合法后卡片回归')
     assert.deepEqual(errors, [], '页面不能有未捕获异常')
     await page.close()
@@ -263,6 +532,7 @@ try {
     // live 视图此刻仅隐藏未卸载，按钮计数须限定阅读容器内
     assert.equal(await page.locator('.vsidian-reading-frontmatter button.vsidian-fm-edit').count(), 0,
       '阅读侧标题栏不发射修改按钮')
+    assert.equal(await page.locator('.vsidian-reading-frontmatter button.vsidian-fm-delete').count(), 0)
     const readingKeyWeight = await page.evaluate(() =>
       getComputedStyle(document.querySelector('.vsidian-reading-frontmatter .vsidian-fm-key')).fontWeight)
     assert.equal(readingKeyWeight, '400', '阅读侧键列应为常规字重')
@@ -295,6 +565,7 @@ try {
     await foldBtn.click()
     assert.equal(await page.locator('.vsidian-fm-row').count(), 0, '折叠后键值行应消失')
     assert.equal(await page.locator('button.vsidian-fm-edit').count(), 0, '收起态不发射修改按钮')
+    assert.equal(await page.locator('button.vsidian-fm-delete').count(), 0, '收起态不发射删除按钮')
     assert.equal(await page.locator('.vsidian-fm-card-folded').count(), 1, '首行应携带收起类')
     const collapsed = page.locator('button.vsidian-fm-fold')
     assert.equal(await collapsed.getAttribute('aria-expanded'), 'false', '收起态 aria-expanded')
