@@ -17216,6 +17216,124 @@ export const cases: Array<[string, () => Promise<void>]> = [
     console.log('[P2-13] 关闭交接（未提交输入不冒称 + 三项当次选择）通过')
   }],
 
+  ['P2-13 双目标草稿：父标签关闭后各提示只处理自己的输入', async () => {
+    const noticeCommand = 'onegayi.vsidian._test.closedInputNotice'
+    const modifiedDocuments: vscode.TextDocument[] = []
+    const draft = (name: string) => `【${name} 未写入草稿】`
+
+    const closeWithDrafts = async (action: '对比' | '放弃') => {
+      const prefix = `p213-双草稿${action}`
+      const parent = `${prefix}父.md`
+      const parentUri = wsUri(parent)
+      const targets = ['B', 'C'].map((name) => {
+        const inner = `${prefix}${name}`
+        return { name, inner, uri: wsUri(`${inner}.md`) }
+      })
+      const [b, c] = targets.map(({ uri }) => uri)
+      const readBytes = () => Promise.all([parentUri, b, c].map(async (uri) =>
+        Buffer.from(await vscode.workspace.fs.readFile(uri))))
+      const saved = await readBytes()
+      await vscode.commands.executeCommand(noticeCommand, 'capture')
+      await openWithEditor(parent)
+      await waitSessionReady(parent)
+      await vscode.commands.executeCommand('onegayi.vsidian.mode.toReading', parentUri)
+      await waitViewState(parent, (v) => v.viewMode === 'reading' &&
+        targets.every(({ inner }) => readingEmbedCard(v.readingEmbed, inner)?.state === 'content'))
+
+      const documents: vscode.TextDocument[] = []
+      // 按 B、C 顺序绑定端口，使 B 的提示先出现，复现 C 覆盖 B 的时序。
+      for (const { name, inner, uri } of targets) {
+        await vscode.commands.executeCommand(CMD.postToPanel, parentUri.toString(), {
+          kind: 'embed.test.mode', inner, mode: 'live',
+        })
+        const bound = await waitViewState(parent, (v) => {
+          const card = readingEmbedCard(v.readingEmbed, inner)
+          return card?.liveBound === true && (card.liveTextLen ?? -1) >= 0
+        })
+        const port = readingEmbedCard(bound.readingEmbed, inner)!.livePortId!
+        const doc = await vscode.workspace.openTextDocument(uri)
+        modifiedDocuments.push(doc)
+        const baseVersion = doc.version
+        const range = new vscode.Range(2, 0, 2, 5)
+        const offset = doc.offsetAt(range.start)
+        const external = new vscode.WorkspaceEdit()
+        external.replace(uri, range, '外部交错修改')
+        assert(await vscode.workspace.applyEdit(external), `${name} 的外部编辑应成功`)
+        await poll(`${name} 的外部版本到达`, () => doc.version > baseVersion ? true : undefined)
+        await vscode.commands.executeCommand(CMD.postToPanel, parentUri.toString(), {
+          kind: 'embed.test.portWrite', portId: port, fsPath: uri.fsPath, seq: 9301,
+          baseVersion, offset, length: 5, text: draft(name),
+        })
+        await reportInjectedConflict(doc, { panelUri: parentUri.toString(), portId: port })
+        await waitViewState(parent, (v) => readingEmbedCard(v.readingEmbed, inner)?.liveSuspended === true)
+        assert(doc.isDirty && !doc.getText().includes(draft(name)), `${name} 的草稿未写入文档`)
+        documents.push(doc)
+      }
+
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor')
+      await poll('B、C 均已提示且完成脏文档交接', async () => {
+        const notices = await vscode.commands.executeCommand<string[]>(noticeCommand, 'list')
+        const tabs = vscode.window.tabGroups.all.flatMap((group) => group.tabs)
+        if (notices?.length !== 2 || !targets.every(({ uri }) => tabs.some((tab) =>
+          tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === uri.toString()))) return undefined
+        assert(notices[0] === b.toString() && notices[1] === c.toString(), 'B 通知先于 C 通知')
+        return true
+      })
+      const before = documents.map((doc) => doc.getText())
+      const assertUnchanged = async (step: string) => {
+        const after = await readBytes()
+        assert(after.every((bytes, i) => bytes.equals(saved[i])), `${step} 不改动 A、B、C 的磁盘字节`)
+        assert(documents.every((doc, i) => doc.isDirty && doc.getText() === before[i]),
+          `${step} 不保存或回滚 B、C 的已写入修改`)
+      }
+      return { b, c, assertUnchanged }
+    }
+
+    const compare = async (uri: vscode.Uri) => {
+      if (!await vscode.commands.executeCommand<boolean>(noticeCommand, 'compare', uri.toString())) return null
+      const tab = await poll('草稿原生对比标签', () => {
+        const active = vscode.window.tabGroups.activeTabGroup.activeTab
+        return active?.input instanceof vscode.TabInputTextDiff ? active : undefined
+      })
+      const { original, modified } = tab.input as vscode.TabInputTextDiff
+      const left = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === original.toString())
+      assert(original.scheme === 'untitled' && left, '左侧应为承载草稿的临时文档')
+      const result = { target: modified.toString(), text: left.getText() }
+      assert(await vscode.window.tabGroups.close(tab), '关闭草稿对比标签')
+      return result
+    }
+
+    try {
+      const compared = await closeWithDrafts('对比')
+      const bDiff = await compare(compared.b)
+      await compared.assertUnchanged('对比 B')
+
+      // 同一条通知只能点击一次；另一组文档独立验证放弃和恢复。
+      const discarded = await closeWithDrafts('放弃')
+      assert(await vscode.commands.executeCommand<boolean>(noticeCommand, 'discard', discarded.b.toString()), '放弃 B 成功')
+      await discarded.assertUnchanged('放弃 B')
+      const cDiff = await compare(discarded.c)
+      await discarded.assertUnchanged('恢复 C')
+
+      const failures: string[] = []
+      if (bDiff?.target !== compared.b.toString() || !bDiff.text.includes(draft('B'))) {
+        failures.push(`B 的对比应打开 B 和 B 的草稿，实际 ${JSON.stringify(bDiff)}`)
+      }
+      if (cDiff?.target !== discarded.c.toString() || !cDiff.text.includes(draft('C'))) {
+        failures.push(`放弃 B 后 C 仍应可恢复，实际 ${JSON.stringify(cDiff)}`)
+      }
+      assert(failures.length === 0, failures.join('；'))
+    } finally {
+      await vscode.commands.executeCommand(noticeCommand, 'reset')
+      for (const doc of modifiedDocuments) {
+        if (doc.isDirty) {
+          await vscode.window.showTextDocument(doc, { preview: true })
+          await vscode.commands.executeCommand('workbench.action.files.revert')
+        }
+      }
+    }
+  }],
+
   // ---- P2-05（#282）删除活跃引用拦截：覆盖活跃端口的 A 事务先拦截确认
   //（取消不把删除先写入 A）；确认后完成删除与相关退出；Esc 径同链路。 ----
   ['P2-05 删除活跃引用拦截与 Esc 退出（#282）', async () => {

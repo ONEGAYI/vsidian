@@ -1933,6 +1933,15 @@ export async function writeFixtures(wsDir, { generatePerfSample, generateReading
     '目标次段。',
     '',
   ].join('\n'), 'utf8')
+  for (const action of ['对比', '放弃']) {
+    const prefix = `p213-双草稿${action}`
+    writeFileSync(path.join(wsDir, `${prefix}父.md`),
+      `# 双草稿父文档\n\n![[${prefix}B]]\n\n![[${prefix}C]]\n`, 'utf8')
+    for (const target of ['B', 'C']) {
+      writeFileSync(path.join(wsDir, `${prefix}${target}.md`),
+        `# 双草稿目标 ${target}\n\n目标首段。\n\n目标次段。\n`, 'utf8')
+    }
+  }
 
   // P2-06/#283 悬停浮窗根引用内部 Live：Live 父继承与手动切换/位置记忆链路
   writeFileSync(path.join(wsDir, 'p206-悬停Live.md'), [
