@@ -9420,20 +9420,14 @@ export class WebviewSyncController {
     this.pasteToastKey = undefined
   }
 
-  /** #314 分步撤销的 undo/redo 回流收尾：粘贴历史选区恢复 + 阶段撤销
-   *  toast。doc.changed 只路由根实例（P2-02 路由现状），本方法保持根
-   *  视角；嵌入粘贴的 undo 选区恢复是组合缺口（嵌入实例的 doc.changed
-   *  回流不接 onExternalDocSettled 钩子）——已知边界，不在本票实现 */
-  private finishPasteHistory(message: Pick<Extract<HostToWebview, { kind: 'doc.changed' }>, 'reason' | 'paste'>): void {
+  /** #314 根实例收到粘贴历史回流时，恢复对应阶段的选区与撤销提示。 */
+  private finishPasteHistory(message: Pick<Extract<HostToWebview, { kind: 'doc.changed' }>, 'reason' | 'paste' | 'revealHistory'>): void {
     this.invalidatePasteFeedback()
-    const view = this.view
     const paste = message.paste
-    if (!view || !this.live || !message.reason || !paste || this.suspended ||
+    if (!this.view || !this.live || !message.reason || !paste || this.suspended ||
         this.live.hasUnlandedLocalEditsNow()) return
     if (paste.sessionId === this.sessionId) {
-      const selection = message.reason === 'undo' ? paste.before : paste.after
-      const clamp = (pos: number) => Math.max(0, Math.min(view.state.doc.length, pos))
-      view.dispatch({ selection: EditorSelection.create(selection.ranges.map(r => EditorSelection.range(clamp(r.anchor), clamp(r.head))), selection.mainIndex), annotations: externalSync.of(true) })
+      this.live.restorePasteHistorySelection(message.reason === 'undo' ? paste.before : paste.after, message.revealHistory === true)
     }
     if (message.reason === 'undo' && paste.stage === 'format' && paste.hasTextStep) {
       this.pasteToastKey = `paste:${paste.group}`

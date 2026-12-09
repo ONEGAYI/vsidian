@@ -1082,20 +1082,16 @@ export function clampFoldHiddenCursor(folds: readonly HeadingFoldSpan[], pos: nu
 /**
  * 外部同步事务后的选区钳制（T04 接线面）：逐 range 判定光标是否被外部
  * 增量映射进折叠隐藏区，命中则钳到辖域标题行行尾；返回补事务用的完整
- * 选区，无需钳制（无折叠域/全可见）返回 null。liveInstance 的外部同步
- * 光标恢复路径（dispatchExternalChanges）在表格钳制后接入。
+ * 选区，无需钳制（无折叠域/全可见）返回 null。也可传入待定位的选区，
+ * 在派发前求出可见落点。
  */
-export function clampSelectionOutOfFolds(view: EditorView): EditorSelection | null {
+export function clampSelectionOutOfFolds(view: EditorView, sel = view.state.selection): EditorSelection | null {
   const keys = view.state.field(headingFoldField, false)
   if (!keys || keys.size === 0) {
     return null
   }
   const tree = view.state.field(liveDecorationsField, false)?.tree
-  const folds = effectiveHeadingFolds(keys, collectHeadings(view.state.doc, tree), view.state.doc)
-  if (folds.length === 0) {
-    return null
-  }
-  const sel = view.state.selection
+  const folds = foldableSpansCached(view.state.doc, tree).filter(span => keys.has(span.key))
   let ranges: ReturnType<typeof EditorSelection.cursor>[] | null = null
   for (let i = 0; i < sel.ranges.length; i++) {
     const clamped = clampFoldHiddenCursor(folds, sel.ranges[i]!.head)

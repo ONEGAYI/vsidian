@@ -324,6 +324,13 @@ export interface DocumentSessionOptions {
 
 type EditAck = Extract<HostToWebview, { kind: 'edit.ack' }>
 
+type HistoryRevealTarget = { sessionId: string; readyCount: number }
+type ExternalHistory = {
+  reason: DocumentChangeReason
+  paste?: PasteHistory
+  revealIn?: HistoryRevealTarget
+}
+
 interface QueuedEdit {
   message: Extract<WebviewToHost, { kind: 'edit.request' }>
   originReadyCount: number
@@ -513,7 +520,9 @@ export class DocumentSession {
    *  时把该编辑的偏移计算两次（不重叠时静默错位 len(E)，重叠时误判冲突
    *  暂停）。暂存到 pending 确认后按 version 有序补发，保证 webview 收到
    *  ack(E) → doc.changed(X) 的参考系一致序列，其既有状态机自然正确。 */
-  private readonly pendingExternal: { version: number; changes: SerChange[]; reason?: DocumentChangeReason; paste?: PasteHistory }[] = []
+  private readonly pendingExternal: { version: number; changes: SerChange[]; history?: ExternalHistory }[] = []
+  /** 显式请求的落点归发起实例，即使排队期间切栏，或引用编辑临时激活目标文档。 */
+  private historyRequest?: HistoryRevealTarget & { op: DocumentChangeReason }
   private readonly pasteHistory: PasteHistoryTracker
   /** 换行协调：webview 侧统一 LF 坐标，宿主侧负责与权威文本的 CRLF 双向转换 */
   private readonly newline = new NewlineCoordinator()
@@ -1306,11 +1315,13 @@ export class DocumentSession {
         const origin = panel.refOrigin
         panel.pendingHistoryCount++
         return this.runAfterEdits(async () => {
+          this.historyRequest = { op, sessionId, readyCount }
           try {
             const executed = await (op === 'undo' ? this.doc.undo(origin) : this.doc.redo(origin))
             // #380 T05：只在历史实际执行后触发块 ID 撤回协调。
             if (executed) this.options.onHistoryApplied?.(op)
           } finally {
+            this.historyRequest = undefined
             panel.pendingHistoryCount = Math.max(0, panel.pendingHistoryCount - 1)
             this.notifyPanelIdle(panel)
           }
@@ -1877,7 +1888,7 @@ export class DocumentSession {
    * 宿主文档变更事件入口（provider 接到 onDidChangeTextDocument 后调用）。
    * 自家 applyEdit 的回流交由 confirmPending 按发起代次确认与广播；其余视为外部变更广播。
    */
-  handleDocChanged(changes: SerChange[], version: number, reason?: DocumentChangeReason): void {
+  handleDocChanged(changes: SerChange[], version: number, reason?: DocumentChangeReason, activeHistoryPanelId?: string): void {
     // VSCode 的 dirty 状态变化也触发 onDidChangeTextDocument：没有内容变更，
     // 版本不推进。它不属于文本同步，不能进入版本日志或广播为外部修改；
     // 否则 IME 会缓冲这个空事件，确认时把待发候选误判为外部冲突。
@@ -1910,7 +1921,11 @@ export class DocumentSession {
       // 外部变更广播（#48）：存在「已应用未确认」pending 的窗口期先暂存，
       // 由确认路径（回流匹配 / applyEdit resolve 兜底）补发
       const paste = this.pasteHistory.observe(lfChanges, this.newline.toLfText(this.doc.getText()), reason)
-      this.queueExternalBroadcast(version, lfChanges, { ...(reason ? { reason } : {}), ...(paste ? { paste } : {}) })
+      const request = this.historyRequest
+      const target = request && request.op === reason ? request :
+        activeHistoryPanelId === undefined ? undefined : this.panels.get(activeHistoryPanelId)
+      const revealIn = target && { sessionId: target.sessionId, readyCount: target.readyCount }
+      this.queueExternalBroadcast(version, lfChanges, reason === undefined ? undefined : { reason, paste, revealIn })
     } finally {
       this.newline.rebuild(this.doc.getText())
     }
@@ -2907,16 +2922,19 @@ export class DocumentSession {
   /** 广播一笔外部变更（doc.changed）给全部 ready 面板；exclude 排除变更
    *  发起面板（其以 edit.ack 获知本笔）。暂停面板照发：webview 侧忽略
    *  并在恢复时以全文对齐（版本单调防线不受过期增量影响）。 */
-  private broadcastExternal(version: number, changes: SerChange[], exclude?: PanelEntry, history?: { reason?: DocumentChangeReason; paste?: PasteHistory }): void {
+  private broadcastExternal(version: number, changes: SerChange[], exclude?: PanelEntry, history?: ExternalHistory): void {
     for (const other of this.panels.values()) {
       if (other !== exclude && other.ready) {
         this.advanceSyncedLfDoc(other, version, changes)
+        const target = history?.revealIn
         other.port.send({
           kind: 'doc.changed',
           version,
           changes,
           origin: 'external',
-          ...history,
+          ...(history ? { reason: history.reason } : {}),
+          ...(history?.paste ? { paste: history.paste } : {}),
+          ...(target?.sessionId === other.sessionId && target.readyCount === other.readyCount ? { revealHistory: true } : {}),
         })
       }
     }
@@ -2925,12 +2943,12 @@ export class DocumentSession {
   /** 外部增量广播入口（#48）：无「已应用未确认」pending 时立即广播（与
    *  原行为一致）；否则按 version 有序暂存，由 pending 确认路径补发。
    *  有序插入兜住迟到回流（编辑回流晚于外部回流被处理）的乱序到达。 */
-  private queueExternalBroadcast(version: number, lfChanges: SerChange[], history?: { reason?: DocumentChangeReason; paste?: PasteHistory }): void {
+  private queueExternalBroadcast(version: number, lfChanges: SerChange[], history?: ExternalHistory): void {
     let index = this.pendingExternal.length
     while (index > 0 && this.pendingExternal[index - 1]!.version > version) {
       index--
     }
-    this.pendingExternal.splice(index, 0, { version, changes: lfChanges, ...history })
+    this.pendingExternal.splice(index, 0, { version, changes: lfChanges, history })
     this.flushPendingExternal()
   }
 
@@ -2954,7 +2972,7 @@ export class DocumentSession {
     }
     const queued = this.pendingExternal.splice(0)
     for (const item of queued) {
-      this.broadcastExternal(item.version, item.changes, undefined, item)
+      this.broadcastExternal(item.version, item.changes, undefined, item.history)
     }
   }
 

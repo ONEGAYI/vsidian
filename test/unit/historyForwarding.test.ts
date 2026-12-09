@@ -9,8 +9,11 @@
 //   IME/触碰暂缓集、未确认坐标链任一非空）时持有撤销/重做意图，待全部
 //   落地确认后按序发出——宿主可见顺序恒为 edit.request 先于 history.request
 import { describe, it, expect, vi } from 'vitest'
+import { EditorSelection } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { headingFoldField, setHeadingFolds } from '../../src/webview/headingFold'
+import { calloutFoldField } from '../../src/webview/calloutFold'
 import { DocumentSession, type HostDocumentPort, type SessionNotice } from '../../src/host/documentSession'
 import type { HostToWebview, SerChange, WebviewToHost } from '../../src/shared/protocol'
 
@@ -116,6 +119,99 @@ describe('撤销/重做键盘转发到宿主权威栈', () => {
 })
 
 describe('undo/redo 回流增量的光标行为', () => {
+  it('全选覆盖改动时，撤销仍把远处的活动端带回改动处', () => {
+    const { bridge } = makeBridge()
+    const c = mount(bridge)
+    try {
+      const text = '第一行X\n\n末行'
+      init(c, text)
+      const view = c.getView()!
+      view.dispatch({ selection: { anchor: 0, head: text.length } })
+      c.handleHostMessage({
+        kind: 'doc.changed', version: 2, origin: 'external', reason: 'undo', revealHistory: true,
+        changes: [{ offset: text.indexOf('X'), length: 1, text: '' }],
+      })
+      expect(view.state.doc.toString()).toBe('第一行\n\n末行')
+      expect(view.state.selection.main.anchor).toBe(3)
+      expect(view.state.selection.main.head).toBe(3)
+    } finally { c.dispose() }
+  })
+
+  it.each([true, false])('撤销折叠内容时落在可见标题并保留折叠（外层标题已折叠：%s）', (foldHeading) => {
+    const { bridge } = makeBridge()
+    const c = mount(bridge)
+    try {
+      const heading = '# 标题'
+      const callout = '> [!note]- 提示'
+      const text = `${heading}\n\n${callout}\n> 正文X保留\n\n# 下一节\n末行`
+      init(c, text)
+      const view = c.getView()!
+      if (foldHeading) setHeadingFolds(view, new Set([0]))
+      view.dispatch({ selection: { anchor: text.length } })
+      c.handleHostMessage({
+        kind: 'doc.changed', version: 2, origin: 'external', reason: 'undo', revealHistory: true,
+        changes: [{ offset: text.indexOf('X'), length: 1, text: '' }],
+      })
+      expect(view.state.doc.toString()).toBe(text.replace('X', ''))
+      expect([...view.state.field(headingFoldField)]).toEqual(foldHeading ? [0] : [])
+      expect(view.state.field(calloutFoldField).size).toBe(0) // 源码声明收起，未被写入展开覆盖
+      expect(view.state.selection.main.head).toBe(foldHeading ? heading.length : text.indexOf(callout) + callout.length)
+    } finally { c.dispose() }
+  })
+
+  it('撤销仅有表头的表格插列，从后文跳回可编辑表头而不落在分隔行', () => {
+    const { bridge } = makeBridge()
+    const c = mount(bridge)
+    try {
+      const text = '| 表头 |  |\n| --- | --- |\n\n后文'
+      init(c, text)
+      const view = c.getView()!
+      view.dispatch({ selection: { anchor: text.length } })
+      c.handleHostMessage({
+        kind: 'doc.changed', version: 2, origin: 'external', reason: 'undo', revealHistory: true,
+        changes: [
+          { offset: text.indexOf('  |') - 1, length: 4, text: '|' },
+          { offset: text.lastIndexOf(' --- |'), length: 6, text: '' },
+        ],
+      })
+      expect(view.state.doc.toString()).toBe('| 表头 |\n| --- |\n\n后文')
+      expect(view.state.selection.main.head).toBe(4)
+    } finally { c.dispose() }
+  })
+
+  it('多处撤销定位到离主光标最近的改动，使用新文档坐标并保留副光标', () => {
+    const { bridge } = makeBridge()
+    const c = mount(bridge)
+    try {
+      init(c, 'aXb\nmiddle\nYZtail')
+      const view = c.getView()!
+      view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(14), EditorSelection.cursor(15)], 1) })
+      c.handleHostMessage({
+        kind: 'doc.changed', version: 2, origin: 'external', reason: 'undo', revealHistory: true,
+        changes: [{ offset: 11, length: 2, text: '旧' }, { offset: 1, length: 1, text: '' }],
+      })
+      expect(view.state.doc.toString()).toBe('ab\nmiddle\n旧tail')
+      expect(view.state.selection.main.head).toBe(11)
+      expect(view.state.selection.ranges.map(r => r.head)).toEqual([11, 12])
+    } finally { c.dispose() }
+  })
+
+  it('撤销回流时若已继续输入，只同步文本，不把正在输入的光标拉走', () => {
+    const { bridge } = makeBridge()
+    const c = mount(bridge)
+    try {
+      init(c, 'aX\nend')
+      const view = c.getView()!
+      view.dispatch({ changes: { from: 6, insert: 'Y' }, selection: { anchor: 7 } })
+      c.handleHostMessage({
+        kind: 'doc.changed', version: 2, origin: 'external', reason: 'undo', revealHistory: true,
+        changes: [{ offset: 1, length: 1, text: '' }],
+      })
+      expect(view.state.doc.toString()).toBe('a\nendY')
+      expect(view.state.selection.main.head).toBe(6)
+    } finally { c.dispose() }
+  })
+
   it('撤销插入的外部删除增量应用后光标折叠到删除区间起点', () => {
     const { bridge, sent } = makeBridge()
     const c = mount(bridge)

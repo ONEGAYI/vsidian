@@ -4086,7 +4086,13 @@ export function createTextEditorProvider(
         if (message.kind === 'init' && diagnostics.enabled) {
           void webviewPanel.webview.postMessage({ kind: 'diagnostics.test.set', enabled: true })
         }
-        if (diagnostics.enabled) recordDiagnosticMessage(diagnostics, 'host.send', { ...message, docUri: document.uri.toString() })
+        if (diagnostics.enabled) {
+          const panel = message.kind === 'doc.changed' && message.reason !== undefined
+            ? entry.session.getInfo().panels.find((p) => p.sessionId === sessionId) : undefined
+          recordDiagnosticMessage(diagnostics, 'host.send', {
+            ...message, docUri, ...(panel && { sessionId, readyCount: panel.readyCount }),
+          })
+        }
         void webviewPanel.webview.postMessage(message)
       }
       // ---- #10 链接跳转与图片资源执行（面板端口注入；URI 解析在宿主侧） ----
@@ -5597,6 +5603,18 @@ export function createTextEditorProvider(
       if (!entry) {
         return
       }
+      const reason = event.reason === vscode.TextDocumentChangeReason.Undo ? 'undo'
+        : event.reason === vscode.TextDocumentChangeReason.Redo ? 'redo' : undefined
+      const activeHistoryPanelId = reason === undefined ? undefined :
+        [...entry.panels].find(([, panel]) => panel.active)?.[0]
+      if (reason && diagnostics.enabled) {
+        const group = vscode.window.tabGroups.activeTabGroup
+        diagnostics.record('host.history.route', {
+          docUri: event.document.uri.toString(), version: event.document.version, reason,
+          activeColumn: group.viewColumn, activeTabMatches: isActiveTabCustomEditorOf(group.activeTab, VIEW_TYPE, event.document.uri.toString()),
+          sessionId: activeHistoryPanelId ?? null,
+        })
+      }
       entry.session.handleDocChanged(
         event.contentChanges.map((c) => ({
           offset: c.rangeOffset,
@@ -5604,7 +5622,8 @@ export function createTextEditorProvider(
           text: c.text,
         })),
         event.document.version,
-        event.reason === vscode.TextDocumentChangeReason.Undo ? 'undo' : event.reason === vscode.TextDocumentChangeReason.Redo ? 'redo' : undefined,
+        reason,
+        activeHistoryPanelId,
       )
       if (event.contentChanges.length > 0 && entry.panels.size > 0) {
         const docUri = event.document.uri.toString()
@@ -5627,7 +5646,7 @@ export function createTextEditorProvider(
       if (event.contentChanges.length > 0 && entry.historyCoordinator) {
         entry.historyCoordinator.observeChange({
           version: event.document.version,
-          reason: event.reason === vscode.TextDocumentChangeReason.Undo ? 'undo' : event.reason === vscode.TextDocumentChangeReason.Redo ? 'redo' : undefined,
+          reason,
         })
         entry.scheduleHistorySnapshot?.()
       }

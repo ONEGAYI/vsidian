@@ -8,7 +8,7 @@ import path from 'node:path'
 const LF_DOC = '中文编辑测试\n\n包含 emoji：🎉 与组合 emoji 👨‍👩‍👧‍👦\n\n- 列表项一\n- 列表项二\n'
 const CRLF_DOC = '标题一\r\n正文 A 行\r\n正文 B 行\r\n'
 const SPLIT_DOC = 'split 起始行\n'
-const UNDO_DOC = '撤销链路第一行\n撤销链路第二行\n'
+const UNDO_DOC = ['撤销链路第一行', ...Array.from({ length: 100 }, (_, i) => `远处正文 ${i + 1}`), ''].join('\n')
 const UNDO2_DOC = '全局命令撤销甲行\n全局命令撤销乙行\n'
 const UNDO3_DOC = '撤销守卫甲行\n撤销守卫乙行\n'
 const UNDO4_DOC = '撤销竞态甲行\n撤销竞态乙行\n'

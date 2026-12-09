@@ -414,14 +414,13 @@ export function unfoldCalloutAround(view: EditorView, from: number, to?: number)
  * 复核（评审修复 P3：外层同时收起时上浮到可见标题行行尾）。可见区返回
  * null。
  */
-export function clampSelectionOutOfCalloutFolds(view: EditorView): EditorSelection | null {
+export function clampSelectionOutOfCalloutFolds(view: EditorView, sel = view.state.selection): EditorSelection | null {
   const overrides = view.state.field(calloutFoldField, false)
   const spans = spansOfState(view.state)
   const folds = effectiveCalloutFolds(overrides ?? EMPTY_FOLDS, spans)
   if (folds.length === 0) {
     return null
   }
-  const sel = view.state.selection
   let ranges: ReturnType<typeof EditorSelection.cursor>[] | null = null
   for (let i = 0; i < sel.ranges.length; i++) {
     const r = sel.ranges[i]!
