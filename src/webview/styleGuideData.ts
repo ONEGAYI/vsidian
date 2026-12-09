@@ -3693,13 +3693,13 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "minimap",
     "kind": "selector",
     "target": ".vsidian-minimap",
-    "purpose": "主文档右侧微缩导航容器；开启时给正文让出实际可用宽度。",
+    "purpose": "主文档右侧的缩略预览容器；显示时占用正文右侧空间，正文使用剩余宽度。",
     "views": [
       "live",
       "reading"
     ],
-    "states": "实时预览、阅读共用，默认开启；关闭或窄窗时不占位。",
-    "dom": "主编辑区顶部控件之后、右侧大纲栏之前；与两个主正文视图并列。",
+    "states": "实时预览与阅读模式分别开关，默认均开启；对应模式关闭或窗口过窄时不占位。",
+    "dom": "位于主编辑区顶部控件下方、右侧大纲栏左侧，与两个主正文视图并排显示。",
     "example": ".vsidian-minimap {\n  --vsidian-minimap-width: 120px;\n}",
     "obsidian": {
       "counterpart": "无对应物",
@@ -3717,13 +3717,13 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "minimap",
     "kind": "selector",
     "target": ".vsidian-minimap-resizer",
-    "purpose": "地图左缘拖动、键盘调宽和双击复位的分隔条。",
+    "purpose": "地图左侧边缘的分隔条，支持拖动、键盘调整宽度及双击恢复默认。",
     "views": [
       "live",
       "reading"
     ],
-    "states": "悬停或拖动时点亮分隔线；聚焦可用键盘操作。",
-    "dom": "地图的左侧纵向热区。",
+    "states": "悬停或拖动时高亮分隔线；聚焦后可用方向键调整宽度、按 Enter 恢复默认。",
+    "dom": "预览地图左侧的纵向交互热区。",
     "example": ".vsidian-minimap-resizer:hover {\n  background: color-mix(in srgb, var(--vscode-focusBorder) 12%, transparent);\n}",
     "obsidian": {
       "counterpart": "无对应物",
@@ -3741,13 +3741,13 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "minimap",
     "kind": "selector",
     "target": ".vsidian-minimap-slider",
-    "purpose": "覆盖缩略图的正文视口指示器；拖动可滚动正文。",
+    "purpose": "覆盖在缩略图上的当前视口指示框；拖动可直接滚动正文。",
     "views": [
       "live",
       "reading"
     ],
-    "states": "地图显示时常驻淡显，悬停和拖动加深。",
-    "dom": "地图内、画布之上；右侧不覆盖滚动条。",
+    "states": "预览地图显示时常驻浅色底纹，悬停或拖动时加深。",
+    "dom": "位于预览地图画布上方，右侧留出滚动条轨道。",
     "example": ".vsidian-minimap-slider {\n  outline: 1px solid var(--vsidian-minimap-border);\n}",
     "obsidian": {
       "counterpart": "无对应物",
@@ -3765,13 +3765,13 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "minimap",
     "kind": "selector",
     "target": ".vsidian-minimap-scrollbar",
-    "purpose": "地图最右侧竖向滚动轨；点击轨道或用键盘可以滚正文。",
+    "purpose": "地图最右侧的竖向滚动轨；点击轨道或聚焦后按键盘方向键可滚动正文。",
     "views": [
       "live",
       "reading"
     ],
-    "states": "地图显示时替代主正文竖条，不接管横向滚动。",
-    "dom": "地图右侧轨道，内含竖向滑块。",
+    "states": "预览地图显示时替代主正文竖向滚动条，不影响横向滚动。",
+    "dom": "预览地图右侧的滚动轨道，内含可拖动的竖向滑块。",
     "example": ".vsidian-minimap-scrollbar {\n  background: var(--vscode-editor-background);\n}",
     "obsidian": {
       "counterpart": "无对应物",
@@ -3789,13 +3789,13 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "minimap",
     "kind": "selector",
     "target": ".vsidian-minimap-scrollbar-thumb",
-    "purpose": "与当前正文视口比例和滚动位置同步的竖向滑块。",
+    "purpose": "与当前正文视口大小及滚动位置同步的竖向滚动滑块。",
     "views": [
       "live",
       "reading"
     ],
-    "states": "常态、悬停、拖动沿用主题滚动条色；不可滚动时占满轨道。",
-    "dom": "右侧轨道的子元素。",
+    "states": "常态、悬停与拖动沿用主题滚动条配色；内容无需滚动时占满轨道。",
+    "dom": "右侧滚动轨道内的滑块元素。",
     "example": ".vsidian-minimap-scrollbar-thumb {\n  background: var(--vscode-scrollbarSlider-background);\n}",
     "obsidian": {
       "counterpart": "无对应物",
@@ -3813,8 +3813,8 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "minimap",
     "kind": "variable",
     "target": "--vsidian-minimap-width",
-    "purpose": "地图渲染宽度。默认取预览地图宽度设置（100px）；片段可覆写，实绘仍钳制 60–200px。",
-    "dom": "#app 定义默认值，.vsidian-minimap 消费实际宽度；其作用域内可覆写。",
+    "purpose": "预览地图的渲染宽度。默认跟随「预览地图宽度」设置（100px）；CSS 片段可覆写，实际显示范围限制在 60–200px。",
+    "dom": "在 #app 上定义默认值，由 .vsidian-minimap 读取，可在预览地图作用域内覆写。",
     "views": [
       "live",
       "reading"
@@ -3835,8 +3835,8 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "minimap",
     "kind": "variable",
     "target": "--vsidian-minimap-background",
-    "purpose": "地图背景与微缩像素的混合底色，默认跟随 VS Code 地图背景或编辑器背景。",
-    "dom": "#app 定义，地图容器及其画布消费。",
+    "purpose": "预览地图背景与缩略像素的底色，默认跟随 VS Code 缩略图背景或编辑器背景。",
+    "dom": "在 #app 上定义，由预览地图容器及画布共同使用。",
     "views": [
       "live",
       "reading"
@@ -3857,8 +3857,8 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "minimap",
     "kind": "variable",
     "target": "--vsidian-minimap-border",
-    "purpose": "地图和正文之间的贴边分隔线颜色。",
-    "dom": "#app 定义，由地图容器的左边线消费。",
+    "purpose": "预览地图与正文区域之间的左侧分隔线颜色。",
+    "dom": "在 #app 上定义，由预览地图容器的左边框使用。",
     "views": [
       "live",
       "reading"
@@ -3879,8 +3879,8 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "minimap",
     "kind": "variable",
     "target": "--vsidian-minimap-slider-background",
-    "purpose": "正文视口指示器的常态淡底。",
-    "dom": "#app 定义，由地图内视口滑块消费。",
+    "purpose": "视口指示框常态下的浅色背景。",
+    "dom": "在 #app 上定义，由预览地图内的视口指示框使用。",
     "views": [
       "live",
       "reading"
@@ -3901,8 +3901,8 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "minimap",
     "kind": "variable",
     "target": "--vsidian-minimap-slider-hover-background",
-    "purpose": "正文视口指示器悬停或拖动时的背景色。",
-    "dom": "#app 定义，由地图内视口滑块悬停与拖动样式消费。",
+    "purpose": "视口指示框悬停或拖动时的背景色。",
+    "dom": "在 #app 上定义，由视口指示框悬停与拖动状态使用。",
     "views": [
       "live",
       "reading"
@@ -6062,76 +6062,76 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
     }
   },
   "minimap": {
-    "purpose": "Main document overview at the right edge. The body uses the remaining space.",
-    "states": "Shared by live preview and reading view; enabled by default. Takes no space when disabled or in a narrow window.",
+    "purpose": "Document overview panel at the right edge. Takes space on the right when shown, and the note body uses the remaining width.",
+    "states": "Live Preview and Reading view have separate toggles (both enabled by default). Takes no space when disabled for the active mode or in a narrow window.",
     "dom": "Below the main editor controls and to the left of the outline sidebar, alongside the two main document views.",
     "obsidian": {
       "counterpart": "No counterpart"
     }
   },
   "minimap-resizer": {
-    "purpose": "Left-edge separator for pointer and keyboard resizing and double-click reset.",
-    "states": "Lights up on hover or drag; accepts keyboard input when focused.",
-    "dom": "Vertical hit area at the left edge of the minimap.",
+    "purpose": "Left-edge separator for dragging or using arrow keys to resize, and double-clicking to reset.",
+    "states": "Highlights on hover or drag; accepts arrow keys and Enter when focused.",
+    "dom": "Vertical hit area along the left edge of the minimap.",
     "obsidian": {
       "counterpart": "No counterpart"
     }
   },
   "minimap-slider": {
-    "purpose": "Editor viewport indicator over the thumbnail. Drag it to scroll the document.",
-    "states": "Subtle whenever the minimap is visible and stronger on hover or drag.",
-    "dom": "Above the canvas, with the scrollbar to its right.",
+    "purpose": "Viewport indicator over the minimap thumbnail. Drag it to scroll the note.",
+    "states": "Subtle whenever the minimap is visible, and darker on hover or drag.",
+    "dom": "Above the minimap canvas, leaving space for the scrollbar on the right.",
     "obsidian": {
       "counterpart": "No counterpart"
     }
   },
   "minimap-scrollbar": {
-    "purpose": "Vertical scroll track at the right edge. Click or use the keyboard to scroll the document.",
+    "purpose": "Vertical scroll track at the right edge of the minimap. Click or use the keyboard to scroll the note.",
     "states": "Replaces the main vertical scrollbar while the minimap is shown. Horizontal scrolling is unchanged.",
-    "dom": "Track inside the right edge of the minimap with a movable thumb.",
+    "dom": "Track along the right edge of the minimap containing the scrollbar thumb.",
     "obsidian": {
       "counterpart": "No counterpart"
     }
   },
   "minimap-scrollbar-thumb": {
-    "purpose": "Vertical thumb synchronized with the body viewport's size and scroll position.",
-    "states": "Uses the theme scrollbar colors at rest, on hover, and while dragging. Fills the track when scrolling is unavailable.",
-    "dom": "Child of the right-hand scrollbar track.",
+    "purpose": "Vertical thumb synchronized with the body viewport size and scroll position.",
+    "states": "Uses the theme scrollbar colors at rest, on hover, and while dragging. Fills the track when the note does not scroll.",
+    "dom": "Thumb element inside the right-hand scrollbar track.",
     "obsidian": {
       "counterpart": "No counterpart"
     }
   },
   "var-minimap-width": {
-    "purpose": "Rendered width of the Minimap. Uses its width setting by default (100px); snippets can override it and the result stays within 60–200px.",
-    "dom": "Defined on #app and used by .vsidian-minimap for the actual width. May be overridden in the minimap scope.",
+    "purpose": "Rendered width of the minimap. Uses the Minimap width setting by default (100px); snippets can override it within 60–200px.",
+    "dom": "Defined on #app and used by .vsidian-minimap; may be overridden within the minimap scope.",
     "obsidian": {
       "counterpart": "No counterpart"
     }
   },
   "var-minimap-background": {
     "purpose": "Minimap background and base color for thumbnail pixels. Defaults to the VS Code minimap or editor background.",
-    "dom": "Defined on #app and used by both the minimap container and the canvas.",
+    "dom": "Defined on #app and used by both the minimap container and its canvas.",
     "obsidian": {
       "counterpart": "No counterpart"
     }
   },
   "var-minimap-border": {
-    "purpose": "Color of the edge divider between the body and minimap.",
-    "dom": "Defined on #app and used by the minimap container's left edge.",
+    "purpose": "Color of the divider between the note body and the minimap.",
+    "dom": "Defined on #app and used by the left border of the minimap container.",
     "obsidian": {
       "counterpart": "No counterpart"
     }
   },
   "var-minimap-slider-background": {
-    "purpose": "Subtle fill of the resting editor viewport indicator.",
-    "dom": "Defined on #app and used by the minimap's viewport indicator.",
+    "purpose": "Resting background fill of the viewport indicator.",
+    "dom": "Defined on #app and used by the minimap viewport indicator.",
     "obsidian": {
       "counterpart": "No counterpart"
     }
   },
   "var-minimap-slider-hover-background": {
-    "purpose": "Fill of the editor viewport indicator on hover or drag.",
-    "dom": "Defined on #app and used by the minimap's hovered or dragged viewport indicator.",
+    "purpose": "Background fill of the viewport indicator on hover or drag.",
+    "dom": "Defined on #app and used by the hovered or dragged viewport indicator.",
     "obsidian": {
       "counterpart": "No counterpart"
     }
