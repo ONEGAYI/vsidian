@@ -20,7 +20,7 @@ import { EditorView, ViewPlugin, dropCursor, keymap, type ViewUpdate } from '@co
 import { contextMenuClickWithinSelection } from '../shared/contextMenu'
 import { findAutocloseEntry, findSelectionWrapEntry, isBracketOrQuotePair } from '../shared/symbols'
 import { addonInstanceIdField, setAddonInstanceId } from './addonViewIdentity'
-import type { DocumentChangeReason, HostToWebview, PasteHistory, PasteStage, SerChange, WebviewToHost } from '../shared/protocol'
+import type { DocumentChangeReason, HostToWebview, PasteHistory, PasteSelection, PasteStage, SerChange, WebviewToHost } from '../shared/protocol'
 import type { AddonApplyEditsResult, AddonEditorSnapshot, AddonSelectionRange } from '../shared/addonEditApi'
 import type {
   AddonHeadingFoldApplyOptions,
@@ -56,7 +56,7 @@ import {
   HTML_FADED_SOURCE_KEY,
   type SettingsPayload,
 } from '../shared/settings'
-import { liveDecorationsField, livePreviewDecorations, tableCompositionSettled, tableContainerRenderFacet } from './liveDecorations'
+import { liveDecorationsField, livePreviewDecorations, snapGridSelectionHead, tableCompositionSettled, tableContainerRenderFacet } from './liveDecorations'
 import { createLinkInteractions } from './liveLinks'
 import { liveMath, mathBlocksField } from './liveMath'
 import { liveEntities } from './liveEntities'
@@ -513,8 +513,8 @@ export interface LiveEditorInstanceDeps {
   onExternalDocArrived?(): void
   /** #314 外部增量应用落定后回调（直发路径每组一次；组合 flush 收敛时
    *  对末组一次）：根做分步撤销选区恢复（finishPasteHistory）与粘贴
-   *  反馈释放。仅根实例接线——嵌入实例的 undo 回流属已知边界不接 */
-  onExternalDocSettled?(message: { reason?: DocumentChangeReason; paste?: PasteHistory }): void
+   *  反馈释放。引用实例只处理通用的历史定位，不接粘贴反馈回调。 */
+  onExternalDocSettled?(message: Pick<Extract<HostToWebview, { kind: 'doc.changed' }>, 'reason' | 'paste' | 'revealHistory'>): void
   /** #314 撤销/重做意图进入（requestHistory 守卫前）：根作废未落定
    *  rich 反馈——撤销会回流重写粘贴历史，不再提示「已保留格式」 */
   onHistoryIntent?(): void
@@ -1815,8 +1815,12 @@ export class LiveEditorInstance {
       this.deps.onExternalDocSettled?.({ reason: message.reason, paste: message.paste })
     } else {
       this.baseVersion = message.version
-      this.dispatchExternal(message.changes)
-      this.deps.onExternalDocSettled?.({ reason: message.reason, paste: message.paste })
+      // 只有落定的历史回流才主动跳转。组合与在途输入仍只走外部映射，
+      // 不把正在输入的光标拉走。粘贴同会话的精确选区优先于改动区间。
+      const revealHistory = message.revealHistory === true && this.deps.isLiveActive() && !this.hasUnlandedLocalEdits()
+      const restoresPasteSelection = message.paste?.sessionId === this.sessionId && this.deps.onExternalDocSettled !== undefined
+      this.dispatchExternal(message.changes, revealHistory && !restoresPasteSelection)
+      this.deps.onExternalDocSettled?.({ reason: message.reason, paste: message.paste, revealHistory: revealHistory ? true : undefined })
     }
   }
 
@@ -1964,12 +1968,12 @@ export class LiveEditorInstance {
    * 区间 clamp 到当前文档长度（宿主与本地状态的毫秒级竞态防御，
    * 避免超范围坐标抛错）。应用后经 hook 通知根（阅读视图刷新）。
    */
-  private dispatchExternal(changes: readonly SerChange[]): void {
+  private dispatchExternal(changes: readonly SerChange[], revealHistory = false): void {
     const view = this.view
     if (!view) {
       return
     }
-    this.dispatchExternalChanges(view, changes)
+    this.dispatchExternalChanges(view, changes, revealHistory)
     this.deps.onExternalTextApplied?.()
   }
 
@@ -1977,7 +1981,7 @@ export class LiveEditorInstance {
    *  的 SelectionRange（两端分别映到替换后区间的右、左边界）。视觉上仍
    *  高亮，但下一次输入会用反向 change range。须在同一笔外部事务内
    *  指定规范化选区，避免先渲染无效 range 后被 DOM 观察器折叠。 */
-  private dispatchExternalChanges(view: EditorView, changes: readonly SerChange[]): void {
+  private dispatchExternalChanges(view: EditorView, changes: readonly SerChange[], revealHistory = false): void {
     const specs = this.clampedSpec(changes)
     // #296 审查轮二：钳制命中判定在 dispatch 前做（旧 selection 对旧区间
     // [from,to]，坐标系自洽）——dispatch 后的 head 已映射到新文档，与旧
@@ -1987,6 +1991,21 @@ export class LiveEditorInstance {
     const hitMask = view.state.selection.ranges.map((range) =>
       range.empty && specs.some((c) => range.head >= c.from && range.head <= c.to))
     const cs = ChangeSet.of(specs, view.state.doc.length)
+    let historyHead: number | undefined
+    if (revealHistory) {
+      const main = view.state.selection.main
+      let nearest = Infinity
+      // 用变更前坐标找最近的一段，以变更后的结束位置落点。纯删除的
+      // 结束位置就是原删除点。仅当非空选区的活动端已经在改动处时保留映射，
+      // 不能因选区覆盖改动而把远处的活动端留在原位。
+      cs.iterChangedRanges((from, to, _fromB, toB) => {
+        const distance = Math.max(from - main.head, main.head - to, 0)
+        if (distance < nearest) {
+          nearest = distance
+          historyHead = distance === 0 && !main.empty ? undefined : toB
+        }
+      })
+    }
     const mapped = view.state.selection.map(cs)
     // 评审 004（PR #599）：整段替换把区间**内部**的原文字标/选区端点
     // 坍缩到区间边界（CM6 映射语义）。旧文本是新文本的子串（#597 键入
@@ -2077,6 +2096,48 @@ export class LiveEditorInstance {
     if (calloutClamped) {
       view.dispatch({ selection: calloutClamped })
     }
+    if (revealHistory) this.revealHistoryChange(view, historyHead)
+  }
+
+  /** 历史回流不改变折叠。标题和 Callout 可嵌套，每次钳制都向上移到标题行。 */
+  private historyScrollAnchor(view: EditorView, head: number): number {
+    for (;;) {
+      const target = EditorSelection.single(head)
+      const visible = clampSelectionOutOfFolds(view, target) ?? clampSelectionOutOfCalloutFolds(view, target)
+      if (!visible) return head
+      head = visible.main.head
+    }
+  }
+
+  private revealHistoryChange(view: EditorView, historyHead: number | undefined): void {
+    const head = historyHead ?? view.state.selection.main.head
+    // 分隔行等隐藏结构复用表格端点规则，向前一可编辑格收缩。
+    const cell = snapGridSelectionHead(view.state, head, true) ?? clampExternalCursor(view.state, head) ?? head
+    const target = this.historyScrollAnchor(view, cell)
+    const { ranges, mainIndex } = view.state.selection
+    view.dispatch({
+      selection: historyHead === undefined ? undefined : EditorSelection.create(ranges.map((range, i) =>
+        i === mainIndex ? EditorSelection.cursor(target) : range,
+      ), mainIndex),
+      effects: EditorView.scrollIntoView(target),
+      annotations: externalSync.of(true),
+    })
+  }
+
+  /** 粘贴按记录恢复精确选区，滚动目标可以是选区所在折叠的可见标题。 */
+  restorePasteHistorySelection(saved: PasteSelection, reveal: boolean): void {
+    const view = this.view
+    if (!view) return
+    const clamp = (pos: number) => Math.min(view.state.doc.length, pos)
+    const selection = EditorSelection.create(
+      saved.ranges.map(r => EditorSelection.range(clamp(r.anchor), clamp(r.head))),
+      saved.mainIndex,
+    )
+    view.dispatch({
+      selection,
+      effects: reveal ? EditorView.scrollIntoView(this.historyScrollAnchor(view, selection.main.head)) : undefined,
+      annotations: externalSync.of(true),
+    })
   }
 
   /**

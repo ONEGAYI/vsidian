@@ -1638,6 +1638,33 @@ describe('history.request（撤销/重做转发到权威栈）', () => {
     expect(s.doc.content).toBe('abc')
   })
 
+  it('排队撤销期间切换同文档分栏：发起栏定位，宿主直接重做才跟随活动栏', async () => {
+    const s = setup('abc')
+    const left = s.attach()
+    const right = s.attach()
+    await readyPanel(s, left)
+    await readyPanel(s, right)
+    await editOnce(s, left, 1, 'X')
+    let activePanel = left
+    s.doc.onDocChanged((changes, version) => s.session.handleDocChanged(changes, version, 'undo', activePanel))
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const queuedAhead = s.session.runAfterEdits(() => gate)
+    const undo = s.send(left, { kind: 'history.request', op: 'undo' })
+    activePanel = right
+    release()
+    await Promise.all([queuedAhead, undo])
+    const last = (id: string) => s.sent.get(id)!.at(-1)
+    expect(last(left)).toMatchObject({ kind: 'doc.changed', reason: 'undo', revealHistory: true })
+    expect(last(right)).toMatchObject({ kind: 'doc.changed', reason: 'undo' })
+    expect(last(right)).not.toHaveProperty('revealHistory')
+
+    s.doc.onDocChanged((changes, version) => s.session.handleDocChanged(changes, version, 'redo', activePanel))
+    await s.doc.redo()
+    expect(last(left)).not.toHaveProperty('revealHistory')
+    expect(last(right)).toMatchObject({ kind: 'doc.changed', reason: 'redo', revealHistory: true })
+  })
+
   it('多个已入队的历史请求全部结束（含拒绝）才通知一次面板可休眠', async () => {
     const onPanelIdle = vi.fn()
     const s = setup('abc', { onPanelIdle })

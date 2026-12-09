@@ -832,6 +832,7 @@ interface ViewState {
     gutterUserSelect: string | null
     visibleLineNumbers?: string[]
     tableFallbackWarningLines?: string[]
+    headingFold?: PaintProbe['headingFold']
     darkTheme: boolean
     caretColor: string | null
     /** 本地轻提示绘制观测（#305；#379 T04 重名风险提示断言用） */
@@ -2466,9 +2467,6 @@ export const cases: Array<[string, () => Promise<void>]> = [
   }],
 
   ['webview 撤销/重做请求作用于宿主权威历史且无回声（转发链路）', async () => {
-    // 双面板：注入的编辑经 doc.changed 广播让面板 2（真实 webview）同步到
-    // 已编辑状态——单面板注入走确认路径只回 ack，真实 webview 未本地应用
-    // 注入内容，无法验证回流后的视图回退
     await openWithEditor('undo.md')
     await waitSessionReady('undo.md')
     await openWithEditor('undo.md', true)
@@ -2477,38 +2475,108 @@ export const cases: Array<[string, () => Promise<void>]> = [
       return state && state.panels.filter((p) => p.ready).length >= 2 ? state : undefined
     })
     const uri = wsUri('undo.md').toString()
-    const original = '撤销链路第一行\n撤销链路第二行\n'
     const doc = await vscode.workspace.openTextDocument(wsUri('undo.md'))
-    const edited = '撤销链路第一行【插入】\n撤销链路第二行\n'
+    const original = doc.getText()
+    const editAt = original.indexOf('\n')
+    const inserted = '追加内容'
+    const edited = original.slice(0, editAt) + inserted + original.slice(editAt)
 
-    // 编辑：第一行末（LF offset 7）插入；面板 2 经广播同步
-    await vscode.commands.executeCommand(CMD.injectMessage, uri, {
-      kind: 'edit.request',
-      sessionId: '',
-      docUri: uri,
-      seq: 1,
-      baseVersion: 1,
-      changes: [{ offset: 7, length: 0, text: '【插入】' }],
-    })
+    // 在右栏真实 Live 编辑器输入，左栏只接收宿主广播。
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.locate', offset: 2 }, 0)
+    await waitViewState('undo.md', (v) => v.selectionOffset === 2)
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.locate', offset: editAt }, 1)
+    await waitViewState('undo.md', (v) => v.selectionOffset === editAt, 1)
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.domType', text: inserted }, 1)
     await poll('编辑写入宿主文档', () => (doc.getText() === edited ? true : undefined))
-    await waitViewState('undo.md', (v) => v.text === edited, 1)
+    await waitViewState('undo.md', (v) => v.text === edited && v.selectionOffset === 2)
 
-    // webview 发起 undo（keymap 转发路径的消息形态）
-    await vscode.commands.executeCommand(CMD.injectMessage, uri, { kind: 'history.request', op: 'undo' })
+    // 先把右栏光标和视口移出编辑处；文本回到原样之外，撤销还要把改动带回视口。
+    const moveAway = async (text: string) => {
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.locate', offset: text.length }, 1)
+      await waitViewState('undo.md', (v) => v.selectionOffset === text.length &&
+        v.paint?.visibleLineNumbers?.includes('101') === true && !v.paint.visibleLineNumbers.includes('1'), 1)
+    }
+    await moveAway(edited)
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.key', key: 'select-all' }, 1)
+    await waitViewState('undo.md', (v) => v.selectionOffset === 0 && v.selectionHead === edited.length, 1)
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.history', op: 'undo' }, 1)
     await poll('undo 回退宿主文档', () => (doc.getText() === original ? true : undefined))
-    // undo 的逆变更广播给全部面板：webview 视图同步回退（以面板 1 断言）
-    await waitViewState('undo.md', (v) => v.text === original, 1)
+    const undone = await waitViewState('undo.md', (v) => v.text === original, 1)
+    assert(undone.selectionOffset === editAt && undone.selectionHead === editAt,
+      `右栏撤销光标应回到插入点 ${editAt}，实际 ${undone.selectionOffset}`)
+    await waitViewState('undo.md', (v) => v.paint?.visibleLineNumbers?.includes('1') === true, 1)
+    const peerUndone = await waitViewState('undo.md', (v) => v.text === original)
+    assert(peerUndone.selectionOffset === 2, '左栏同步文本，但不跟随右栏撤销移动光标')
 
     // 无回声：undo/redo 作用于宿主历史，回流增量不得再次经 applyEdit 写回
     const afterUndo = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
     assert(afterUndo.appliedEdits === 1, `undo 后 appliedEdits 应保持 1（无回声写回），实际 ${afterUndo.appliedEdits}`)
 
-    // redo 恢复
-    await vscode.commands.executeCommand(CMD.injectMessage, uri, { kind: 'history.request', op: 'redo' })
+    // 命令面板走宿主全局入口，不经 webview 请求。
+    await moveAway(original)
+    await vscode.commands.executeCommand('redo')
     await poll('redo 恢复宿主文档', () => (doc.getText() === edited ? true : undefined))
-    await waitViewState('undo.md', (v) => v.text === edited, 1)
+    const redone = await waitViewState('undo.md', (v) => v.text === edited, 1)
+    assert(redone.selectionOffset === editAt + inserted.length && redone.selectionHead === redone.selectionOffset,
+      `右栏重做光标应回到重建文字的末尾，实际 ${redone.selectionOffset}`)
+    await waitViewState('undo.md', (v) => v.paint?.visibleLineNumbers?.includes('1') === true, 1)
+    const peerRedone = await waitViewState('undo.md', (v) => v.text === edited)
+    assert(peerRedone.selectionOffset === 2, '左栏同步文本，但不跟随右栏重做移动光标')
     const afterRedo = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
     assert(afterRedo.appliedEdits === 1, `redo 后 appliedEdits 应保持 1，实际 ${afterRedo.appliedEdits}`)
+  }],
+
+  ['撤销折叠内编辑：保留折叠并滚回可见标题', async () => {
+    const name = 'undo-folded-content.md'
+    const title = '# 折叠标题'
+    const source = [title, '', '节内正文', '', '# 后续章节', '', ...Array.from({ length: 100 }, (_, i) => `远处正文 ${i + 1}`)].join('\n')
+    await vscode.workspace.fs.writeFile(wsUri(name), Buffer.from(source))
+    await openWithEditor(name)
+    await waitSessionReady(name)
+    const uri = wsUri(name).toString()
+    const doc = await vscode.workspace.openTextDocument(wsUri(name))
+    const editAt = source.indexOf('节内正文') + 1
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.locate', offset: editAt })
+    await waitViewState(name, v => v.selectionHead === editAt)
+    const edited = source.slice(0, editAt) + 'X' + source.slice(editAt)
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.domType', text: 'X' })
+    await poll('折叠节内编辑写回', () => doc.getText() === edited ? true : undefined)
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.locate', offset: title.length })
+    await waitViewState(name, v => v.selectionHead === title.length)
+    await vscode.commands.executeCommand('onegayi.vsidian.heading.fold')
+    await waitViewState(name, v => v.paint?.headingFold?.foldCount === 1 && v.paint.headingFold.ellipsisVisible)
+
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.locate', offset: edited.length })
+    await waitViewState(name, v => v.selectionHead === edited.length && v.paint?.headingFold?.ellipsisVisible === false)
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.history', op: 'undo' })
+    await poll('撤销折叠节内编辑', () => doc.getText() === source ? true : undefined)
+    const state = await waitViewState(name, v => v.text === source && v.paint?.headingFold?.ellipsisVisible === true)
+    assert(state.selectionHead === title.length && state.paint?.headingFold?.foldCount === 1 &&
+      state.paint.headingFold.hiddenLinePainted === false, '撤销应滚回标题，但隐藏的正文仍不绘制')
+  }],
+
+  ['撤销表头插列：光标回到表头，分隔行继续隐藏', async () => {
+    const name = 'undo-table-header.md'
+    const source = '> > | 表头 |\n> > | --- |\n\n后文'
+    await vscode.workspace.fs.writeFile(wsUri(name), Buffer.from(source))
+    await openWithEditor(name)
+    await waitSessionReady(name)
+    const uri = wsUri(name).toString()
+    const doc = await vscode.workspace.openTextDocument(wsUri(name))
+    const header = source.indexOf('表头')
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.locate', offset: header + 1 })
+    await waitViewState(name, v => v.selectionHead === header + 1 && v.paint?.table?.gridDisplay === 'grid')
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.command', op: 'insertColumnRight' })
+    const edited = source.replace('| 表头 |', '| 表头 | |').replace('| --- |', '| --- | --- |')
+    await poll('写入表头第二列', () => doc.getText() === edited ? true : undefined)
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.locate', offset: edited.length })
+    await waitViewState(name, v => v.selectionHead === edited.length)
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.history', op: 'undo' })
+    await poll('撤销表头插列', () => doc.getText() === source ? true : undefined)
+    const state = await waitViewState(name, v => v.text === source)
+    assert(state.selectionHead === header + '表头'.length, `撤销落点应在表头格内，实际 ${state.selectionHead}`)
+    assert(state.paint?.table?.delimiterDisplay === 'none' && state.paint.table.cellVisible,
+      '撤销后表头应可见，且对齐分隔行继续隐藏')
   }],
 
   // ---- #656（T05）Callout 源文转换：真实菜单路径（钩子打开 + 真实按钮

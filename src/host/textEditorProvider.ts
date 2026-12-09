@@ -5597,6 +5597,10 @@ export function createTextEditorProvider(
       if (!entry) {
         return
       }
+      const reason = event.reason === vscode.TextDocumentChangeReason.Undo ? 'undo'
+        : event.reason === vscode.TextDocumentChangeReason.Redo ? 'redo' : undefined
+      const activeHistoryPanelId = reason === undefined ? undefined :
+        [...entry.panels].find(([, panel]) => panel.active)?.[0]
       entry.session.handleDocChanged(
         event.contentChanges.map((c) => ({
           offset: c.rangeOffset,
@@ -5604,7 +5608,8 @@ export function createTextEditorProvider(
           text: c.text,
         })),
         event.document.version,
-        event.reason === vscode.TextDocumentChangeReason.Undo ? 'undo' : event.reason === vscode.TextDocumentChangeReason.Redo ? 'redo' : undefined,
+        reason,
+        activeHistoryPanelId,
       )
       if (event.contentChanges.length > 0 && entry.panels.size > 0) {
         const docUri = event.document.uri.toString()
@@ -5627,7 +5632,7 @@ export function createTextEditorProvider(
       if (event.contentChanges.length > 0 && entry.historyCoordinator) {
         entry.historyCoordinator.observeChange({
           version: event.document.version,
-          reason: event.reason === vscode.TextDocumentChangeReason.Undo ? 'undo' : event.reason === vscode.TextDocumentChangeReason.Redo ? 'redo' : undefined,
+          reason,
         })
         entry.scheduleHistorySnapshot?.()
       }

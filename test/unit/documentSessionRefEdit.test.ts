@@ -61,6 +61,25 @@ describe('P2-04 attachPanel refOrigin 与 history 路由', () => {
     expect(doc.undoOrigins).toEqual([undefined])
   })
 
+  it('临时激活目标文档撤销时，只让发起撤销的引用编辑器定位', async () => {
+    const { doc, session, sent, port } = setup()
+    const refPanel = session.attachPanel(port, { refOrigin: { docUri: 'file:///a.md' } })
+    const peerMessages: HostToWebview[] = []
+    const peer = session.attachPanel({ send: message => peerMessages.push(message) })
+    await session.handleWebviewMessage({ kind: 'ready' }, refPanel)
+    await session.handleWebviewMessage({ kind: 'ready' }, peer)
+    doc.undo = async () => {
+      doc.content = '# B\n正'
+      // 临时激活途中活动标签指向 B，不能让 B 的独立面板代替请求方移动光标。
+      session.handleDocChanged([{ offset: 5, length: 1, text: '' }], ++doc.ver, 'undo', peer)
+      return true
+    }
+    await session.handleWebviewMessage({ kind: 'history.request', op: 'undo' }, refPanel)
+    expect(sent.at(-1)).toMatchObject({ kind: 'doc.changed', reason: 'undo', revealHistory: true })
+    expect(peerMessages.at(-1)).toMatchObject({ kind: 'doc.changed', reason: 'undo' })
+    expect(peerMessages.at(-1)).not.toHaveProperty('revealHistory')
+  })
+
   it('未 ready 面板的 history.request 被忽略（与既有口径一致）', async () => {
     const { doc, session, port } = setup()
     const panelId = session.attachPanel(port, { refOrigin: { docUri: 'file:///x.md' } })

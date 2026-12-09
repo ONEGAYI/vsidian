@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EditorView } from '@codemirror/view'
 import { EditorSelection } from '@codemirror/state'
 import { WebviewSyncController } from '../../src/webview/syncController'
+import { headingFoldField, setHeadingFolds } from '../../src/webview/headingFold'
 import { installLocale } from '../../src/shared/i18n'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 import type { WebviewToHost } from '../../src/shared/protocol'
@@ -126,5 +127,35 @@ describe('富文本粘贴两阶段出站', () => {
     expect(view.state.doc.toString()).toBe('甲 乙')
     expect(app.querySelector<HTMLElement>('.vsidian-toast')?.dataset['severity']).toBe('error')
     expect(app.querySelector('.vsidian-toast')?.textContent).toBe('无法保留格式，已粘贴为纯文本')
+  })
+
+  it('折叠内撤销粘贴：保留折叠及原选区，只滚动至可见标题', () => {
+    const title = '# 已折叠'
+    const original = `${title}\n\n旧内容\n\n# 下一节\n后文`
+    const { sent, view } = mount(original)
+    const from = original.indexOf('旧内容')
+    view.dispatch({ selection: { anchor: from, head: from + 3 } })
+    paste(view)
+    ack(edits(sent)[0].seq, 2); ack(edits(sent)[1].seq, 3)
+    setHeadingFolds(view, new Set([0]))
+    view.dispatch({ selection: { anchor: view.state.doc.length } })
+    const scroll = vi.spyOn(EditorView, 'scrollIntoView')
+    try {
+      c.handleHostMessage({
+        kind: 'doc.changed', origin: 'external', version: 4, reason: 'undo', revealHistory: true,
+        changes: [{ offset: from, length: 7, text: '新内容' }],
+        paste: { ...edits(sent)[1].paste!, sessionId: 's' },
+      })
+      c.handleHostMessage({
+        kind: 'doc.changed', origin: 'external', version: 5, reason: 'undo', revealHistory: true,
+        changes: [{ offset: from, length: 3, text: '旧内容' }],
+        paste: { ...edits(sent)[0].paste!, sessionId: 's' },
+      })
+      expect(view.state.doc.toString()).toBe(original)
+      expect(view.state.selection.main.anchor).toBe(from)
+      expect(view.state.selection.main.head).toBe(from + 3)
+      expect([...view.state.field(headingFoldField)]).toEqual([0])
+      expect(scroll).toHaveBeenLastCalledWith(title.length)
+    } finally { scroll.mockRestore() }
   })
 })

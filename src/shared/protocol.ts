@@ -180,8 +180,8 @@ export type HostToWebview =
        *  既有枚举（旧 webview 忽略附加字段），webview 侧 applyEdits 凭据
        *  路由据此映射为 history-boundary 拒绝 */
       originRejection?: 'history-boundary' }
-  /** 权威文档发生变更：变更增量（同指变更前文档） */
-  | { kind: 'doc.changed'; version: number; changes: SerChange[]; origin: 'external'; reason?: DocumentChangeReason; paste?: PasteHistory }
+  /** 增量以变更前文档为基准；revealHistory 只发给本次撤销或重做所在的编辑实例。 */
+  | { kind: 'doc.changed'; version: number; changes: SerChange[]; origin: 'external'; reason?: DocumentChangeReason; paste?: PasteHistory; revealHistory?: true }
   /** 全文重同步（应 sync.request 或宿主主动）：webview 以全文重置本地文档；
    *  对暂停中的面板兼作恢复信号（重置并解除暂停） */
   | { kind: 'doc.resync'; version: number; text: string }
@@ -5776,6 +5776,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
         isSerChangeArray(v.changes) &&
         v.origin === 'external' &&
         (v.reason === undefined || v.reason === 'undo' || v.reason === 'redo') &&
+        (v.revealHistory === undefined || (v.revealHistory === true && v.reason !== undefined)) &&
         (v.paste === undefined || (isObject(v.paste) && isString(v.paste.sessionId) && isPasteStage(v.paste)))
       )
     case 'doc.resync':
