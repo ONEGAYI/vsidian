@@ -3382,22 +3382,21 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "frontmatter",
     "kind": "selector",
     "target": ".vsidian-fm-pop-entry / .vsidian-fm-pop-row / .vsidian-fm-pop-key / .vsidian-fm-pop-value / .vsidian-fm-pop-item / .vsidian-fm-pop-remove / .vsidian-fm-pop-add-item",
-    "purpose": "旧属性浮层的结构化表单：逐行编辑键、值和列表项，以及删除和加项。新版统一编辑 YAML 源码。",
+    "purpose": "这七个选择器由 #140 引入，v0.5.0–v1.15.2 的 Live 属性浮层实际发射这些类，用于逐行编辑键、值和列表项，以及删除和加项。",
     "views": [
       "live"
     ],
-    "states": "仅对应旧版浮层的结构化编辑态，源码卡片不发射这些表单专属类。",
-    "dom": "旧版 .vsidian-fm-popover 的属性行、字段和行内操作。",
-    "example": ".vsidian-fm-pop-input.vsidian-fm-pop-invalid {\n  border-color: var(--vscode-errorForeground);\n}",
+    "states": "自 v1.15.2 之后包含 #757 的首个发布版本起直接停止发射。单框 YAML 源码编辑器没有能承接逐行表单或字段按钮的真实节点；本次按用户批准的例外，跳过常规两个次版本与 30 天的兼容过渡期。",
+    "dom": "源码区 .vsidian-fm-pop-source 同时携 .vsidian-fm-pop-rows；其中的 CM6 .cm-editor 携 .vsidian-fm-pop-input，校验失败时加 .vsidian-fm-pop-invalid。底栏 .vsidian-fm-pop-footer 保留，.vsidian-fm-pop-save 同时携 .vsidian-fm-pop-add。增删单项直接编辑 YAML，删除整个头区使用标题栏 .vsidian-fm-delete（确认态 .vsidian-fm-delete-armed）。",
+    "example": ".vsidian-fm-pop-source > .cm-editor.vsidian-fm-pop-invalid {\n  border-color: var(--vscode-errorForeground);\n}",
     "obsidian": {
       "counterpart": ".metadata-property-editor（Obsidian 属性编辑浮层方向）",
       "support": "none"
     },
     "verification": [
-      "chromeContract 单元验证旧表单弃用声明、选择器分条和替代写法；frontmatterTable 浏览器验证替代选择器的实绘"
+      "chromeContract 单元验证用户例外、选择器分条和迁移写法；frontmatterTable 浏览器验证保留别名的实绘"
     ],
-    "introduced": "#140（2026-09-27 Popover 改版）",
-    "deprecated": "v1.15.2 起弃用（YAML 源码编辑卡片替代结构化表单行）；替代写法：使用 .vsidian-fm-pop-source、.vsidian-fm-pop-input 与 .vsidian-fm-pop-save 定制浮层"
+    "introduced": "#140（2026-09-27 Popover 改版）"
   },
   {
     "id": "live-fm-fold",
@@ -6791,13 +6790,12 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
     }
   },
   "live-fm-popover-form": {
-    "purpose": "The former structured property form edited keys, values, and list items row by row, with inline delete and add-item controls. The current editor uses YAML source instead.",
-    "states": "Applies only to the old structured form; the YAML source editor does not emit these form-specific classes.",
-    "dom": "Property rows, fields, and inline actions inside the old .vsidian-fm-popover.",
+    "purpose": "Introduced in #140, these seven selectors matched the structured form in the Live Properties popover from v0.5.0 through v1.15.2: separate rows for keys, values, and list items, with inline delete and add-item controls.",
+    "states": "The first release after v1.15.2 that includes #757 stops emitting these classes. A single YAML source editor has no real counterpart for form rows or field buttons. The user approved an explicit exception that skips the usual two-minor-release and 30-day compatibility period.",
+    "dom": "The source area .vsidian-fm-pop-source also carries .vsidian-fm-pop-rows. Its CodeMirror 6 .cm-editor carries .vsidian-fm-pop-input and adds .vsidian-fm-pop-invalid on validation failure. The .vsidian-fm-pop-footer remains; .vsidian-fm-pop-save also carries .vsidian-fm-pop-add. Edit YAML to add or remove individual properties; use the header button .vsidian-fm-delete (armed: .vsidian-fm-delete-armed) to remove the entire frontmatter block.",
     "obsidian": {
       "counterpart": ".metadata-property-editor (the Obsidian property editor overlay direction)"
-    },
-    "deprecated": "Deprecated as of v1.15.2 (the YAML source editor replaces the structured form rows). Use .vsidian-fm-pop-source, .vsidian-fm-pop-input, and .vsidian-fm-pop-save to style the popup instead."
+    }
   },
   "live-fm-fold": {
     "purpose": "The fold chevron (the same interaction as the code card fold: a top-right fold button + the whole header bar as the hotspot): clicking collapses/expands the key-value row area — on the live side the block is hidden as a whole (the header line doubles as the card bottom edge), on the reading side the table row area is hidden as a whole (the table shell keeps its border and rounding). Folding is a view state: it never writes the source file and is not persisted across sessions (a reopened document starts expanded); live and reading each hold their own fold state, not shared (the same convention as the code card).",

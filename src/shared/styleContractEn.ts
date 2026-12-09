@@ -933,11 +933,10 @@ export const STYLE_CONTRACT_EN_OVERRIDES: Readonly<Record<string, StyleContractE
   },
 
   'live-fm-popover-form': {
-    purpose: 'The former structured property form edited keys, values, and list items row by row, with inline delete and add-item controls. The current editor uses YAML source instead.',
-    states: 'Applies only to the old structured form; the YAML source editor does not emit these form-specific classes.',
-    dom: 'Property rows, fields, and inline actions inside the old .vsidian-fm-popover.',
+    purpose: 'Introduced in #140, these seven selectors matched the structured form in the Live Properties popover from v0.5.0 through v1.15.2: separate rows for keys, values, and list items, with inline delete and add-item controls.',
+    states: 'The first release after v1.15.2 that includes #757 stops emitting these classes. A single YAML source editor has no real counterpart for form rows or field buttons. The user approved an explicit exception that skips the usual two-minor-release and 30-day compatibility period.',
+    dom: 'The source area .vsidian-fm-pop-source also carries .vsidian-fm-pop-rows. Its CodeMirror 6 .cm-editor carries .vsidian-fm-pop-input and adds .vsidian-fm-pop-invalid on validation failure. The .vsidian-fm-pop-footer remains; .vsidian-fm-pop-save also carries .vsidian-fm-pop-add. Edit YAML to add or remove individual properties; use the header button .vsidian-fm-delete (armed: .vsidian-fm-delete-armed) to remove the entire frontmatter block.',
     obsidian: { counterpart: '.metadata-property-editor (the Obsidian property editor overlay direction)' },
-    deprecated: 'Deprecated as of v1.15.2 (the YAML source editor replaces the structured form rows). Use .vsidian-fm-pop-source, .vsidian-fm-pop-input, and .vsidian-fm-pop-save to style the popup instead.',
   },
 
   'live-fm-fold': {
