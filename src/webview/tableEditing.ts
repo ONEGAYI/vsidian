@@ -1211,12 +1211,25 @@ const tableCellInput = createTableCellInput({ editableGridCellAt, deleteGridCell
 
 const tableRegionPointer = createTableRegionPointer((view, pos, tree) => tableRowsAt(view.state, pos, tree))
 
-function selectedRegionRows(view: EditorView) {
-  const region = view.state.field(tableRegionField)
-  const tree = view.state.field(liveDecorationsField, false)?.tree
+function selectedRegionRows(state: EditorState) {
+  const region = state.field(tableRegionField, false)
+  const tree = state.field(liveDecorationsField, false)?.tree
   if (!region || !tree) return null
-  const rows = tableRowsAt(view.state, region.tableFrom, tree)
+  const rows = tableRowsAt(state, region.tableFrom, tree)
   return rows?.[0]?.lineFrom === region.tableFrom ? { region, rows } : null
+}
+
+/** 逻辑格区可以留在源码降级表上；复制只承认仍渲染为网格的表。 */
+export function hasCopyableTableRegion(state: EditorState): boolean {
+  const region = state.field(tableRegionField, false)
+  return region != null && editableGridCellAt(state, region.tableFrom) !== null
+}
+
+/** 当前网格选区的复制内容；与右键命中格无关，不扩大到整表。 */
+export function selectedTableRegionMarkdown(state: EditorState): string | null {
+  if (!hasCopyableTableRegion(state)) return null
+  const selected = selectedRegionRows(state)
+  return selected ? serializeTableRegion(state.doc.toString(), selected.rows, selected.region) : null
 }
 
 /** 空内容行首格起点退格按结构删行，单笔事务走宿主撤销链路。
@@ -1239,7 +1252,7 @@ const deleteEmptyGridRow: Command = (view) => {
 
 const deleteSelectedRegion: Command = (view) => {
   if (view.compositionStarted) return false
-  const selected = selectedRegionRows(view)
+  const selected = selectedRegionRows(view.state)
   if (!selected) return false
   const plan = planTableRegionDelete(view.state.doc.toString(), selected.rows, selected.region)
   if (plan) view.dispatch({ changes: plan.changes, selection: { anchor: plan.selection }, scrollIntoView: true })
@@ -1256,9 +1269,8 @@ export const tableEditing = [
   tableRegionPointer,
   EditorView.domEventHandlers({
     copy: (event, view) => {
-      const selected = selectedRegionRows(view)
-      if (!selected || !event.clipboardData) return false
-      const text = serializeTableRegion(view.state.doc.toString(), selected.rows, selected.region)
+      if (!event.clipboardData) return false
+      const text = selectedTableRegionMarkdown(view.state)
       if (text === null) return false
       event.clipboardData.setData('text/plain', text)
       event.preventDefault()
@@ -1272,7 +1284,7 @@ export const tableEditing = [
     // CM6 内建空选区兜底：按行复制原文 + 删除被钳成清空左上格。
     cut: (event, view) => {
       if (view.compositionStarted) return false
-      const selected = selectedRegionRows(view)
+      const selected = selectedRegionRows(view.state)
       if (!selected || !event.clipboardData) return false
       const doc = view.state.doc.toString()
       const text = serializeTableRegion(doc, selected.rows, selected.region)
@@ -1289,7 +1301,7 @@ export const tableEditing = [
     // 普通文本粘贴不拦截，落回左上格现状链路（region-paste 场景钉住）。
     paste: (event, view) => {
       if (view.compositionStarted) return false
-      const selected = selectedRegionRows(view)
+      const selected = selectedRegionRows(view.state)
       const text = event.clipboardData?.getData('text/plain')
       if (!selected || !text) return false
       const matrix = parseTableRegionClipboard(text)

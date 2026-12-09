@@ -17,7 +17,9 @@ import {
 } from '../../src/shared/contextMenu'
 import { activateLinkAtPos, activateLooseLinkAtPos, activateWikilinkAtPos } from '../../src/webview/liveLinks'
 import { domSelectionInHtmlGuard } from '../../src/webview/liveHtml'
+import { AddonCommandsRuntime } from '../../src/webview/addonCommands'
 import { zhCn } from '../../src/shared/locales/zh-cn'
+import { TABLE_BLOCK_RENDER_KEY } from '../../src/shared/settings'
 
 if (typeof Range !== 'undefined' && Range.prototype.getClientRects === undefined) {
   ;(Range.prototype as unknown as { getClientRects(): DOMRectList }).getClientRects =
@@ -1315,6 +1317,124 @@ describe('表格专属簇执行链（#437）', () => {
       text: '| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |',
     }])
     expect(editRequests(h)).toHaveLength(0)
+  })
+
+  it('格区 Ctrl+C：按键本身经宿主写入整表，保留原表头', () => {
+    const h = makeBridge()
+    const { c } = mountPanel(h, TOP)
+    const view = c.getView()!
+    c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: TOP.indexOf('3') })
+    c.handleHostMessage({ kind: 'contextMenu.test.menuClick', command: 'selectWholeTable' })
+    const input = view.dom.querySelector<HTMLTextAreaElement>('.vsidian-table-cell-input')!
+    input.focus()
+    const key = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true })
+    input.dispatchEvent(key)
+    // 只发 keydown，不依赖浏览器随后的原生 copy 事件。
+    expect(clipboardWrites(h)).toEqual([{
+      kind: 'clipboard.write', text: '| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |',
+    }])
+    expect(key.defaultPrevented).toBe(true)
+    expect(editRequests(h)).toEqual([])
+    expect(view.state.doc.toString()).toBe(TOP)
+  })
+
+  it('底部复制：右键命中其他格时仍只复制高亮格区，剪切不随之启用', () => {
+    const h = makeBridge()
+    const { c } = mountPanel(h, TOP)
+    const view = c.getView()!
+    selectTableRegion(view, { tableFrom: 0, rowFrom: 1, rowTo: 2, columnFrom: 1, columnTo: 1 })
+    c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: TOP.indexOf('a') })
+    expect(buttonOf('copy')!.disabled).toBe(false)
+    expect(buttonOf('cut')!.disabled).toBe(true)
+    expect(buttonOf('paste')!.disabled).toBe(false)
+    c.handleHostMessage({ kind: 'contextMenu.test.menuClick', command: 'copy' })
+    expect(clipboardWrites(h)).toEqual([{ kind: 'clipboard.write', text: '| 2 |\n| --- |\n| 4 |' }])
+    expect(editRequests(h)).toEqual([])
+    expect(view.state.doc.toString()).toBe(TOP)
+  })
+
+  it('内置格区复制：附加组件只收到既有的菜单谓词快照', () => {
+    const h = makeBridge()
+    const { c } = mountPanel(h, TOP)
+    selectTableRegion(c.getView()!, { tableFrom: 0, rowFrom: 1, rowTo: 2, columnFrom: 1, columnTo: 1 })
+    const received: Array<{ textSelected: boolean; hasPrivateField: boolean }> = []
+    const runtime = new AddonCommandsRuntime({ report: () => {} })
+    const registered = runtime.registerMenuItem('vsidian-test-fixture.table-copy', {
+      id: 'selectionProbe', label: '选区探针',
+      enable: (ctx) => {
+        received.push({ textSelected: ctx.hasSelection, hasPrivateField: 'hasTableRegionSelection' in ctx })
+        return true
+      },
+    }, () => {})
+    expect(registered.ok).toBe(true)
+    try {
+      c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos: TOP.indexOf('a') })
+      expect(buttonOf('copy')!.disabled).toBe(false)
+      expect(received).toEqual([{ textSelected: false, hasPrivateField: false }])
+    } finally {
+      registered.dispose()
+    }
+  })
+
+  it.each([
+    { why: '列数不齐', doc: '| a | b |\n| --- | --- |\n| 1 | 2 | 3 |', blockRender: true },
+    { why: '关闭引用块内表格渲染', doc: QUOTED, blockRender: false },
+  ])('源码降级（$why）：逻辑格区不启用底部复制，也不接管 Ctrl+C', ({ doc, blockRender }) => {
+    const h = makeBridge()
+    const { c } = mountPanel(h, doc)
+    const view = c.getView()!
+    c.handleHostMessage({ kind: 'settings.changed', values: { [TABLE_BLOCK_RENDER_KEY]: blockRender } })
+    const pos = doc.indexOf('a')
+    c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos })
+    c.handleHostMessage({ kind: 'contextMenu.test.menuClick', command: 'selectWholeTable' })
+    expect(view.state.field(tableRegionField)).not.toBeNull()
+    expect(view.dom.querySelector('.vsidian-table-region-cell')).toBeNull()
+    c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos })
+    const disabled = buttonOf('copy')!.disabled
+    buttonOf('copy')!.click()
+    c.handleHostMessage({ kind: 'contextMenu.test.menuClose' })
+    view.focus()
+    const key = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true })
+    view.contentDOM.dispatchEvent(key)
+    expect({ disabled, handled: key.defaultPrevented, writes: clipboardWrites(h) })
+      .toEqual({ disabled: true, handled: false, writes: [] })
+  })
+
+  it('写回暂停：格区仍高亮时底部复制和 Ctrl+C 都只写剪贴板', () => {
+    const h = makeBridge()
+    const { c } = mountPanel(h, TOP)
+    const view = c.getView()!
+    const pos = TOP.indexOf('1')
+    c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos })
+    c.handleHostMessage({ kind: 'contextMenu.test.menuClick', command: 'selectTableRow' })
+    c.handleHostMessage({ kind: 'session.suspended', version: 1, reason: 'conflict' })
+    expect(view.dom.querySelectorAll('.vsidian-table-region-cell')).toHaveLength(2)
+    c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos })
+    expect(buttonOf('copy')!.disabled).toBe(false)
+    c.handleHostMessage({ kind: 'contextMenu.test.menuClick', command: 'copy' })
+    view.focus()
+    const key = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true })
+    const input = document.activeElement?.classList.contains('vsidian-table-cell-input')
+      ? document.activeElement : view.contentDOM
+    input.dispatchEvent(key)
+    expect(clipboardWrites(h)).toEqual([
+      { kind: 'clipboard.write', text: '| 1 | 2 |\n| --- | --- |' },
+      { kind: 'clipboard.write', text: '| 1 | 2 |\n| --- | --- |' },
+    ])
+    expect(editRequests(h)).toEqual([])
+    expect(view.state.doc.toString()).toBe(TOP)
+  })
+
+  it('普通文字 Ctrl+C：无格区时不拦截原生复制', () => {
+    const h = makeBridge()
+    const { c } = mountPanel(h, DOC)
+    const view = c.getView()!
+    view.dispatch({ selection: { anchor: POS.para, head: POS.para + 3 } })
+    view.focus()
+    const key = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true })
+    view.contentDOM.dispatchEvent(key)
+    expect(key.defaultPrevented).toBe(false)
+    expect(clipboardWrites(h)).toEqual([])
   })
 
   it('复制优先语义：活跃格区包含命中格 → 复制格区；不含命中格 → 整表', () => {

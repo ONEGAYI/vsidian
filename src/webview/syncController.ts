@@ -391,7 +391,7 @@ import {
 } from '../shared/blockId'
 import { parseTableDelimiter, quoteDepthOfLine, tableRowCellsForColumns } from '../shared/tableCells'
 import { TABLE_CELL_INPUT_CLASS } from './tableCellInput'
-import { runCreateTable, runTableEdit, runTableEditAt, tableRowsAt } from './tableEditing'
+import { hasCopyableTableRegion, runCreateTable, runTableEdit, runTableEditAt, selectedTableRegionMarkdown, tableRowsAt } from './tableEditing'
 import { planTableRegionDelete, serializeTableRegion, type TableRegion } from './tableRegion'
 import { planTableQuoteLevel } from './tableStructure'
 import { FM_SCAN_LIMIT, frontmatterRange } from '../shared/markdownDoc'
@@ -602,6 +602,11 @@ const liveEndSpace = ViewPlugin.fromClass(class {
 
 /** 正文菜单启用态与执行目标来自同一次观察。DOM 选区本身可能先于菜单失效。 */
 type LiveContextMenuSnapshot = MenuContextSnapshot & { renderedSelectionAtOpen: boolean }
+
+function isLiveEditorTextInput(view: EditorView, target: EventTarget | null): boolean {
+  return target === view.contentDOM || (target instanceof HTMLTextAreaElement &&
+    target.parentElement === view.dom && target.classList.contains(TABLE_CELL_INPUT_CLASS))
+}
 
 /** webview 持久化状态（retainContextWhenHidden 关闭时重载恢复） */
 interface PersistedState {
@@ -1120,10 +1125,7 @@ export class WebviewSyncController {
     // body，沿用切出前的编辑器及输入面；CM6 一直保有原选区。
     if (input !== document.body) {
       const target = this.actionTarget()
-      const isTableInput = target && input instanceof HTMLTextAreaElement &&
-        input.parentElement === target.view.dom && input.classList.contains(TABLE_CELL_INPUT_CLASS)
-      this.liveFocusToRestore = target &&
-        (input === target.view.contentDOM || isTableInput) &&
+      this.liveFocusToRestore = target && input && isLiveEditorTextInput(target.view, input) &&
         this.targetEditable(target.view, target.embed) ? { ...target, input } : undefined
     }
     this.keybindingRouter.cancel()
@@ -1816,6 +1818,7 @@ export class WebviewSyncController {
       if (this.keybindingRouter.handle(e, embedFocused ? 'live' : this.viewMode,
         inEditor, !this.isHibernateWriteBlocked() && (liveFocused || embedFocused),
         { context: inPdfHover ? 'pdfHover' : undefined, nativePaste: liveFocused })) return
+      if (this.handleTableRegionCopyKey(e)) return
 
       if (this.findOpen && e.key === 'Escape') {
         e.preventDefault()
@@ -8588,7 +8591,8 @@ export class WebviewSyncController {
     this.closeContextMenu()
     this.closeOutlineMenu()
     const hints = contextMenuKeybindingHints(this.keybindingOverrides)
-    const menu = buildMenuDom(buildContextMenuModel(snapshot, hints), {
+    const copyTableRegion = !snapshot.renderedSelectionAtOpen && hasCopyableTableRegion(view.state)
+    const menu = buildMenuDom(buildContextMenuModel(snapshot, hints, copyTableRegion), {
       onCommand: (command) => this.runContextMenuCommand(command),
     })
     this.contextMenuView = view
@@ -8765,10 +8769,13 @@ export class WebviewSyncController {
     const clipboardCommand =
       command === 'cut' || command === 'copy' || command === 'paste' || command === 'pastePlain'
     const builtinClipboard = clipboardCommand && handler === undefined && this.targetEditable(view, embed)
-    const currentRendered = builtinClipboard ? htmlGuardSelection(view) : null
-    const renderedSelection = builtinClipboard &&
+    // 暂停写回时格区仍可复制；它依然让位给菜单打开时或当前的渲染区选区。
+    const checksRenderedSelection = builtinClipboard || (command === 'copy' && handler === undefined)
+    const currentRendered = checksRenderedSelection ? htmlGuardSelection(view) : null
+    const renderedSelection = checksRenderedSelection &&
       (menuSnapshot?.renderedSelectionAtOpen === true || currentRendered !== null)
-    if (currentRendered !== null && !currentRendered.isCollapsed && (command === 'copy' || command === 'cut')) {
+    if (builtinClipboard && currentRendered !== null && !currentRendered.isCollapsed &&
+        (command === 'copy' || command === 'cut')) {
       document.execCommand('copy')
     }
     this.closeContextMenu()
@@ -8820,7 +8827,13 @@ export class WebviewSyncController {
     }
     if (command === 'cut' || command === 'copy') {
       // 渲染区选区已在关闭前处理；失效时没有可复制文字，不得回落到正文。
-      if (!renderedSelection) this.copySelectionToClipboard(command === 'cut', { view, embed })
+      if (!renderedSelection) {
+        if (command === 'copy' && this.copySelectedTableRegion(view.state)) {
+          if (builtinClipboard) view.focus()
+        } else {
+          this.copySelectionToClipboard(command === 'cut', { view, embed })
+        }
+      }
       return
     }
     if (command === 'paste' || command === 'pastePlain') {
@@ -9120,6 +9133,27 @@ export class WebviewSyncController {
       ? this.embedCards?.liveViewEntry(resolved.view) ?? null
       : null
     this.runLinkSceneCommand(command, resolved.view, embedTarget, hit)
+  }
+
+  /** 格区逻辑选区没有原生文字范围。直接响应按键，不等待 webview 的 copy 事件。 */
+  private handleTableRegionCopyKey(e: KeyboardEvent): boolean {
+    if (e.defaultPrevented || e.isComposing || e.altKey || e.shiftKey ||
+        e.ctrlKey === e.metaKey || e.key.toLowerCase() !== 'c') return false
+    const target = this.actionTarget()
+    if (!target || (!target.embed && this.viewMode !== 'live') ||
+        !isLiveEditorTextInput(target.view, e.target) || target.view.compositionStarted ||
+        !target.view.state.field(tableRegionField, false) || htmlGuardSelection(target.view) !== null ||
+        !this.copySelectedTableRegion(target.view.state)) return false
+    e.preventDefault()
+    e.stopPropagation()
+    return true
+  }
+
+  private copySelectedTableRegion(state: EditorState): boolean {
+    const text = selectedTableRegionMarkdown(state)
+    if (text === null) return false
+    this.bridge.postMessage({ kind: 'clipboard.write', text })
+    return true
   }
 
   /** 剪切/复制：选区文本经宿主剪贴板桥直写（多行 EOL 归一在会话层）；
