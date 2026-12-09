@@ -473,6 +473,92 @@ async function verifySnapshotBudget(rowCount) {
   }
 }
 
+async function verifySnapshotTextBudget(length) {
+  const green = [20, 199, 74]
+  const text = '<div id="budget-text">\n' +
+    '<div style="white-space:nowrap;overflow:hidden"><span>Lead</span>' + 'x'.repeat(length - 4) + '</div>\n' +
+    '<div id="budget-footer" style="color:#14c74a;font-size:40px;font-weight:800">' +
+    (length === 12_000 ? ' <span style="display:none">Not painted</span> ' : 'FOOTER') + '</div>\n</div>'
+  const page = await editorPage(text + '\n\n' + Array.from({ length: 40 }, (_, i) => 'After ' + i + '\n').join('\n'),
+    { width: 980, height: 730 }, 2, page => set(page, { 'editor.minimap': false, 'editor.minimapWidth': 200 }))
+  try {
+    await mode(page, 'reading')
+    const surface = page.locator(readingSelector)
+    const lead = surface.locator('#budget-text > div').first()
+    const footer = surface.locator('#budget-footer')
+    assert.equal(await lead.evaluate(el => el.textContent.length), length)
+    assert.equal(await footer.evaluate(el => getComputedStyle(el).color), 'rgb(20, 199, 74)')
+    await page.evaluate(async () => {
+      await document.fonts.ready
+      // 记录真实文字 Range，Lead 一定早于可能耗尽字符预算的节点。
+      const seen = new WeakSet()
+      const { getClientRects, detach } = Range.prototype
+      const counts = window.minimapTextSamples = { started: 0, finished: 0 }
+      Range.prototype.getClientRects = function () {
+        if (this.startContainer.nodeValue === 'Lead' && !seen.has(this)) {
+          seen.add(this)
+          counts.started++
+        }
+        return getClientRects.call(this)
+      }
+      Range.prototype.detach = function () {
+        if (seen.has(this)) counts.finished++
+        return detach.call(this)
+      }
+    })
+    const count = () => page.evaluate(() => window.minimapTextSamples)
+    const finishedAfter = async previous => {
+      await page.waitForFunction(n => window.minimapTextSamples.finished > n, previous)
+      await settle(page)
+    }
+    await set(page, { 'editor.minimap': true })
+    await finishedAfter(0)
+    if (length === 12_100) {
+      const p = await probe(page)
+      const cover = p.renderedSpans.find(s => s.fromLine <= 4 && s.toLine >= 1)
+      if (cover) console.log('[snapshot text budget] incomplete cached sample', JSON.stringify({
+        cover, footerPixels: (await sampleBand(page, cover, green)).count,
+      }))
+      assert.equal(cover, undefined, 'no truncated text snapshot may cover the HTML block')
+      assert.notEqual(p.sampleInk, 0)
+      const tail = { y: mapYFor(p, 3, 0), height: p.rowPitch * 2 }
+      const ink = await sampleBand(page, tail, [p.sampleInk & 255, p.sampleInk >>> 8 & 255, p.sampleInk >>> 16 & 255])
+      assert.ok(ink.count > 40, 'footer source ink survives the rejected bitmap')
+      for (const y of [16, 30, 48]) {
+        // 推进正文采样窗口，块保持挂载且签名不变。
+        await surface.evaluate((el, top) => { el.scrollTop = top }, y)
+        await settle(page)
+        await page.waitForTimeout(90)
+      }
+      assert.deepEqual(await count(), { started: 1, finished: 1 }, 'no resampling this over-budget DOM signature')
+    } else {
+      const sample = await spanAt(page, 1, 'mounted')
+      assert.equal(sample.toLine, 4)
+      if (length === 100) {
+        const ink = await sampleBand(page, sample, green)
+        assert.ok(ink.count > 10, 'complete control paints green footer letters: ' + ink.count)
+        const previous = (await count()).finished
+        await lead.evaluate(el => { el.lastChild.nodeValue = 'x'.repeat(12_096) })
+        await finishedAfter(previous)
+        const retained = (await probe(page)).renderedSpans.find(s => s.fromLine === 1)
+        assert.ok(retained && (await sampleBand(page, retained, green)).count === ink.count,
+          'over-budget resampling must preserve the previously complete bitmap and its footer')
+        console.log('[snapshot text budget] 100 characters, footer pixels:', ink.count)
+      } else {
+        // The following whitespace and hidden text don't spend budget. But showing the footer does.
+        const previous = (await count()).finished
+        const captures = (await probe(page)).mountedCaptures
+        await footer.evaluate(el => { el.textContent = 'FOOTER' })
+        await finishedAfter(previous)
+        assert.equal((await probe(page)).mountedCaptures, captures,
+          'one further visible text node after the exact budget rejects the resample')
+      }
+    }
+  } finally {
+    await page.close()
+  }
+}
+
 const OFFSCREEN_INK = { code: [51, 68, 101], table: [36, 91, 85] }
 
 function denseMinimapDocument() {
@@ -814,6 +900,9 @@ try {
     ['Live 富块以重挂后的实测块内比例居中；滚轮优先于补偿', verifyRenderedLiveJump],
     ['Reading 小表格实绘尾行；超预算重拍不能覆盖旧快照', () => verifySnapshotBudget(3)],
     ['Reading 超预算表格保留尾部底图，不缓存残图、不重复采样', () => verifySnapshotBudget(46)],
+    ['Reading 字符预算：100 字符的尾行实绘，超限重拍保留完整快照', () => verifySnapshotTextBudget(100)],
+    ['Reading 字符预算：恰好 12,000 字符仍完整，追加可见文字才拒绝', () => verifySnapshotTextBudget(12_000)],
+    ['Reading 字符预算：12,100 字符不覆盖尾部底图，相同签名不重拍', () => verifySnapshotTextBudget(12_100)],
   ]) {
     try {
       await test()
@@ -1353,32 +1442,71 @@ try {
   assert.ok(!assets.some(m => m.kind === 'image.request'), 'stage must not register main image slots')
   pass('源行 80 屏外图形与公式、明暗片段下的代码卡/表格/Callout 实绘、只读图片与舞台释放')
 
-  // 在同一页面对照关闭/开启；从真实 beforeinput 到正文与地图能刷新的第 2 个 rAF。
-  const inputLatency = async (page, enabled) => {
-    await set(page, { 'editor.minimap': enabled })
-    await page.evaluate(() => {
-      window.minimapFixture.cursor(1)
-      window.minimapInputSamples = []
-    })
+  async function verifyPlainInputPaint(page) {
+    await page.evaluate(() => window.minimapFixture.cursor(1))
     await settle(page)
+    const geometry = await probe(page)
+    assert.equal(geometry.offset, 0)
+    const before = await page.locator(canvasSelector).evaluate((el, rowPitch) => {
+      const ctx = el.getContext('2d')
+      const rowHeight = Math.round(rowPitch * el.width / el.getBoundingClientRect().width)
+      const read = (y, h) => [...ctx.getImageData(0, y, el.width, h).data]
+      const writes = []
+      const put = ctx.putImageData
+      ctx.putImageData = function (image, x, y, ...dirty) {
+        writes.push(dirty.length ? { y: dirty[1], height: dirty[3] } : { y: 0, height: image.height })
+        put.call(this, image, x, y, ...dirty)
+      }
+      window.minimapInputPaint = () => {
+        ctx.putImageData = put
+        return { writes, rowHeight, edited: read(0, rowHeight), neighbors: read(rowHeight, 4 * rowHeight) }
+      }
+      return { edited: read(0, rowHeight), neighbors: read(rowHeight, 4 * rowHeight) }
+    }, geometry.rowPitch)
+    const length = await page.evaluate(() => window.minimapFixture.docLength())
+    await page.keyboard.type('x')
+    await settle(page)
+    assert.equal(await page.evaluate(() => window.minimapFixture.docLength()), length + 1)
+    const after = await page.evaluate(() => window.minimapInputPaint())
+    assert.notDeepEqual(after.edited, before.edited, 'the modified source row paints new ink')
+    assert.deepEqual(after.neighbors, before.neighbors, 'unmodified source rows keep their ink')
+    assert.deepEqual(after.writes, [{ y: 0, height: after.rowHeight }],
+      'a character edit must write only the changed row, not reblit the whole map')
+    console.log('[minimap input paint] dirty device-pixel rows:', after.rowHeight)
+  }
+
+  // 同一页面 ABBA/BAAB 交错采样，抵消依次整组测量时机器负载的持续漂移。
+  // 每次从真实 beforeinput 量到第 2 个 rAF；开关和布局稳定的等待不计入。
+  const inputLatency = async page => {
+    const order = [false, true, true, false, true, false, false, true,
+      false, true, true, false, true, false, false, true]
+    const samples = { off: [], on: [] }
+    await page.evaluate(() => window.minimapFixture.cursor(1))
     const before = await page.evaluate(() => window.minimapFixture.docLength())
-    for (let i = 1; i <= 8; i++) {
+    for (const enabled of order) {
+      await set(page, { 'editor.minimap': enabled })
+      await settle(page)
+      assert.equal(await page.locator(mapSelector).isVisible(), enabled)
       await page.evaluate(() => {
+        window.minimapInputSample = null
         document.querySelector('.cm-content').addEventListener('beforeinput', () => {
           const start = performance.now()
           requestAnimationFrame(() => requestAnimationFrame(() => {
-            window.minimapInputSamples.push(performance.now() - start)
+            window.minimapInputSample = performance.now() - start
           }))
         }, { once: true })
       })
       await page.keyboard.type('x')
-      await page.waitForFunction(count => window.minimapInputSamples.length === count, i)
+      const sample = await page.waitForFunction(() => window.minimapInputSample)
+      samples[enabled ? 'on' : 'off'].push(await sample.jsonValue())
+      await sample.dispose()
     }
-    assert.equal(await page.evaluate(() => window.minimapFixture.docLength()), before + 8)
-    return page.evaluate(() => {
-      const samples = window.minimapInputSamples.slice(2).sort((a, b) => a - b)
-      return (samples[2] + samples[3]) / 2
-    })
+    assert.equal(await page.evaluate(() => window.minimapFixture.docLength()), before + order.length)
+    const median = values => {
+      const measured = values.slice(2).sort((a, b) => a - b)
+      return (measured[2] + measured[3]) / 2
+    }
+    return { off: median(samples.off), on: median(samples.on) }
   }
 
   for (const [name, plain] of [
@@ -1388,6 +1516,18 @@ try {
     const perf = await editorPage(plain, { width: 1160, height: 720 }, 1)
     await perf.waitForFunction(() => window.minimapFixture.paint()?.inkPixels > 0)
     const first = await probe(perf)
+    // 在页首测输入；先跳到文末再改 scrollTop 会跟 CM6 的滚动锚点重测相撞。
+    const rate = name === '100k-lines' ? 4 : 1
+    const cdp = rate > 1 ? await perf.context().newCDPSession(perf) : undefined
+    if (cdp) {
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate })
+      await verifyPlainInputPaint(perf)
+    }
+    const { off, on } = await inputLatency(perf)
+    const budget = Math.max(34, off * 0.35)
+    assert.ok(on <= off + budget, 'typing median stays bounded relative to baseline: ' + JSON.stringify({ off, on, budget, rate }))
+    assert.equal((await probe(perf)).previewMounts, 0)
+    if (cdp) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 })
     const times = []
     for (const top of [2000, 10000, 800000, 3000000]) {
       await perf.locator(liveSelector).evaluate((el, y) => { el.scrollTop = y }, top)
@@ -1399,13 +1539,8 @@ try {
       times.push(p.rasterMs)
     }
     assert.ok(first.rasterMs < 30 && times.every(ms => ms < 30), 'bounded per-frame paint: ' + times)
-    const off = await inputLatency(perf, false)
-    const on = await inputLatency(perf, true)
-    const budget = Math.max(34, off * 0.35)
-    assert.ok(on <= off + budget, 'typing median stays bounded relative to baseline: ' + JSON.stringify({ off, on, budget }))
-    assert.equal((await probe(perf)).previewMounts, 0)
     console.log('[minimap perf]', name, 'raster first / scroll (ms)', first.rasterMs.toFixed(2), times.map(ms => ms.toFixed(2)).join(', '),
-      'typing p50 off/on (ms)', off.toFixed(2), on.toFixed(2))
+      'interleaved typing p50 off/on (ms)', off.toFixed(2), on.toFixed(2), 'CPU rate', rate)
     await perf.close()
   }
   pass('十万行和十二万字单行窗口绘制与真实输入；零预渲染')

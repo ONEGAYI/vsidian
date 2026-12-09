@@ -19,6 +19,16 @@ export interface MinimapPaintRow extends MinimapLine {
   tokens?: CodeTokenRange[]
 }
 
+interface PlainFrame {
+  rows: readonly MinimapPaintRow[]
+  pitch: number
+  offset: number
+  pixelZoom: number
+  scale: number
+  cursor: number
+  hits: readonly boolean[]
+}
+
 const kindAccent: Partial<Record<MinimapLineKind, string>> = {
   frontmatter: 'var(--vscode-symbolIcon-propertyForeground, var(--vscode-descriptionForeground, CanvasText))',
   code: 'var(--vscode-textCodeBlock-background, var(--vscode-editor-foreground, CanvasText))',
@@ -165,6 +175,7 @@ export class MinimapRaster {
   private palette: Palette | undefined
   private frame: ImageData | undefined
   private pixels: Uint32Array | undefined
+  private plainFrame: PlainFrame | undefined
 
   constructor(private readonly canvas: HTMLCanvasElement, private readonly probe: HTMLElement) {
     this.ctx = canvas.getContext('2d', { willReadFrequently: true })!
@@ -173,6 +184,7 @@ export class MinimapRaster {
 
   invalidatePalette(): void {
     this.palette = undefined
+    this.plainFrame = undefined
   }
 
   private rect(x0: number, x1: number, y0: number, y1: number, color: number): void {
@@ -219,28 +231,50 @@ export class MinimapRaster {
       this.canvas.height = height
       this.frame = this.ctx.createImageData(width, height)
       this.pixels = new Uint32Array(this.frame.data.buffer)
+      this.plainFrame = undefined
     }
     const p = this.palette ??= resolvePalette(this.probe)
-    this.pixels!.fill(p.background)
     const pixelZoom = zoom * scale
+    // 纯文本窗口坐标不变时，输入只需重新栅格化变化的行。复合帧始终全量重绘，
+    // 因为快照与其上方标记不在 ImageData 中。
+    const plain = !heights && !images.length && !markers.length &&
+      rows.every(row => row.kind === 'text' && !row.tokens?.length && !row.highlights?.length)
+    const previous = plain ? this.plainFrame : undefined
+    const reuse = previous && previous.pitch === pitch && previous.offset === offset &&
+      previous.pixelZoom === pixelZoom && previous.scale === scale && previous.rows.length === rows.length &&
+      previous.rows[0]?.row === rows[0]?.row ? previous : undefined
+    const hits = plain ? rows.map(rowHasHit) : undefined
+    this.plainFrame = hits && { rows, pitch, offset, pixelZoom, scale, cursor, hits }
+    if (!reuse) this.pixels!.fill(p.background)
+    let dirtyTop = height, dirtyBottom = 0
     const pad = Math.round(7 * pixelZoom)
     const gutter = Math.max(1, Math.round(2 * pixelZoom))
     const cell = (width - 2 * pad) / MINIMAP_MAX_COLUMNS
     const col = (n: number) => pad + Math.round(n * cell)
-    for (const row of rows) {
+    for (const [i, row] of rows.entries()) {
+      const hit = hits?.[i] ?? rowHasHit(row)
+      const caret = row.source === cursor
+      if (reuse) {
+        const old = reuse.rows[i]!
+        if (old.text === row.text && reuse.hits[i] === hit && (old.source === reuse.cursor) === caret) continue
+      }
       const local = (heights?.yOfRow(row.row) ?? (row.row - 1) * pitch) - offset
       const y = Math.round(local * scale)
       const bottom = Math.round(((heights?.yOfRow(row.row + 1) ?? row.row * pitch) - offset) * scale)
       const rowHeight = bottom - y
+      if (reuse) {
+        this.rect(0, width, y, bottom, p.background)
+        dirtyTop = Math.min(dirtyTop, Math.max(0, y))
+        dirtyBottom = Math.max(dirtyBottom, Math.min(height, bottom))
+      }
       const band = p.bands[row.kind]
       if (band !== undefined) this.rect(pad - gutter, width - pad + gutter, y, bottom, band)
       const accent = p.accents[row.kind]
       if (accent !== undefined && row.kind !== 'code') {
         this.rect(pad - gutter, pad - 1, y, bottom, accent)
       }
-      const hit = rowHasHit(row)
       if (hit) this.rect(1, width - 1, y, bottom, p.findBand)
-      if (row.source === cursor) this.rect(1, width - pad, y, bottom, p.cursorBand)
+      if (caret) this.rect(1, width - pad, y, bottom, p.cursorBand)
       const ink = p.headings[(row.level ?? 0) - 1] ?? p.text
       const tall = Math.min(rowHeight, Math.max(1, Math.round((row.level && row.level <= 2 ? 2 : 1.5) * pixelZoom)))
       const inkY = y + Math.floor((rowHeight - tall) / 2)
@@ -274,9 +308,13 @@ export class MinimapRaster {
       }
       // 两种指示器占不同侧边，命中与光标同一行时都可见。
       if (hit) this.rect(width - gutter - 1, width - 1, y, bottom, p.findInk)
-      if (row.source === cursor) this.rect(1, 1 + gutter, y, bottom, p.cursorInk)
+      if (caret) this.rect(1, 1 + gutter, y, bottom, p.cursorInk)
     }
     const ctx = this.ctx
+    if (reuse) {
+      if (dirtyTop < dirtyBottom) ctx.putImageData(this.frame, 0, 0, 0, dirtyTop, width, dirtyBottom - dirtyTop)
+      return
+    }
     ctx.putImageData(this.frame, 0, 0)
     for (const { span, sample } of images) {
       const y = (span.top - offset) * scale

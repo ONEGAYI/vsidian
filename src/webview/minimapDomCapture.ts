@@ -160,8 +160,7 @@ function textFont(css: CSSStyleDeclaration): string {
 }
 
 /** Range 本身已包含原排版的对齐和折行；逐段测边界，不逐字测量。 */
-async function drawText(ctx: Ctx, text: Text, css: CSSStyleDeclaration, range: Range, end: number, work: Work): Promise<void> {
-  if (end === 0) return
+async function drawText(ctx: Ctx, text: Text, css: CSSStyleDeclaration, range: Range, work: Work): Promise<void> {
   ctx.font = textFont(css)
   ctx.fillStyle = css.color
   const metrics = ctx.measureText('Mg')
@@ -172,9 +171,8 @@ async function drawText(ctx: Ctx, text: Text, css: CSSStyleDeclaration, range: R
     return range.getClientRects()
   }
   let start = 0
-  while (start < end && await work()) {
-    let to = Math.min(text.length, end)
-    if (to <= start) break
+  while (start < text.length && await work()) {
+    let to = text.length
     let boxes = rects(start, to)
     if (boxes.length > 1) {
       let lo = start + 1, hi = to
@@ -231,11 +229,16 @@ export async function captureMinimapDom(
   }
   const visit = async (node: Node, parentStyle?: CSSStyleDeclaration): Promise<void> => {
     if (!await work()) return
-    if (node.nodeType === Node.TEXT_NODE && parentStyle && chars > 0) {
+    if (node.nodeType === Node.TEXT_NODE && parentStyle) {
       const text = node as Text
-      const length = Math.min(text.length, chars)
-      chars -= length
-      await drawText(ctx, text, parentStyle, range, length, work)
+      if (!/\S/u.test(text.data)) return
+      // 不能只画本节点的前缀，也不能静默跳过恰好用完预算后的文字。
+      if (text.length > chars) {
+        truncated = true
+        return
+      }
+      chars -= text.length
+      await drawText(ctx, text, parentStyle, range, work)
       return
     }
     if (!(node instanceof Element) || minimapCaptureChrome(node)) return
