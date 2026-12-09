@@ -1,6 +1,6 @@
 // 主编辑器预览地图；文档、折叠和查找的权威状态仍归正文控制器。
 import type { EditorState, Text } from '@codemirror/state'
-import type { EditorView, ViewUpdate } from '@codemirror/view'
+import { EditorView, type ViewUpdate } from '@codemirror/view'
 import type { Tree } from '@lezer/common'
 import { codeInfoFirstWord, resolveCodeLanguage } from '../shared/codeLangs'
 import { headingLevelOf } from '../shared/markdownDoc'
@@ -30,6 +30,10 @@ import type { VirtualReadingView } from './readingVirtualView'
 
 const clamp = (n: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, n))
 const highlightContext = 12
+const LIVE_JUMP_MEASURES = 6
+const LIVE_JUMP_TIMEOUT_MS = 600
+const LIVE_JUMP_EPSILON = 2
+const scrollKeys = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']
 
 function lowerBound<T>(values: readonly T[], before: (value: T) => boolean): number {
   let lo = 0
@@ -203,6 +207,16 @@ type Gesture =
   | { kind: 'map' | 'rail'; pointer: number; capture: HTMLElement; travel: number; grab: number;
       startY: number; moved: boolean; clickSlider: boolean }
 
+interface LiveJump {
+  doc: Text
+  offset: number
+  rendered?: { from: number; to: number; fraction: number }
+  remaining: number
+  settled: boolean
+  frame?: number
+  timeout?: number
+}
+
 interface MinimapOptions {
   root: HTMLElement
   row: HTMLElement
@@ -229,6 +243,7 @@ export class EditorMinimap {
   private railTravel = 0
   private thumbHeight = 0
   private gesture?: Gesture
+  private liveJump?: LiveJump
   private frame?: number
   private reading = false
   private enabled = MINIMAP_ENABLED_DEFAULT
@@ -241,7 +256,7 @@ export class EditorMinimap {
   private lastPaintMs = 0
 
   constructor(private readonly options: MinimapOptions) {
-    const { row, view, reading } = options
+    const { root, row, view, reading } = options
     this.snapshots = new MinimapDomSnapshots(this.schedule,
       (range, width, mode) => options.makePreview?.(range, width, mode) ?? null,
       view.contentDOM, reading.surface, () => this.invalidatePalette())
@@ -278,6 +293,11 @@ export class EditorMinimap {
     reading.surface.id ||= 'vsidian-minimap-reading-scrollport'
     this.setMode(false)
     const { signal } = this.events
+    root.addEventListener('pointerdown', this.cancelLiveJump, { capture: true, signal })
+    root.addEventListener('wheel', this.cancelLiveJump, { capture: true, passive: true, signal })
+    root.addEventListener('keydown', event => {
+      if (scrollKeys.includes(event.key)) this.cancelLiveJump()
+    }, { capture: true, signal })
     for (const surface of [view.scrollDOM, reading.surface]) {
       surface.addEventListener('scroll', () => { if (surface === this.surface) this.schedule() }, { passive: true, signal })
     }
@@ -289,7 +309,10 @@ export class EditorMinimap {
     this.resizer.addEventListener('dblclick', () => this.saveWidth(MINIMAP_WIDTH_DEFAULT), { signal })
     this.element.addEventListener('wheel', this.wheel, { passive: false, signal })
     window.addEventListener('resize', this.schedule, { signal })
-    window.addEventListener('blur', () => this.finishGesture(false), { signal })
+    window.addEventListener('blur', () => {
+      this.cancelLiveJump()
+      this.finishGesture(false)
+    }, { signal })
     if (typeof ResizeObserver === 'function') {
       this.observer = new ResizeObserver(this.schedule)
       this.observer.observe(row)
@@ -313,7 +336,10 @@ export class EditorMinimap {
   }
 
   setMode(reading: boolean): void {
-    if (this.reading !== reading) this.finishGesture(false)
+    if (this.reading !== reading) {
+      this.cancelLiveJump()
+      this.finishGesture(false)
+    }
     this.reading = reading
     this.scrollbar.setAttribute('aria-controls', this.surface.id)
     this.schedule()
@@ -322,7 +348,10 @@ export class EditorMinimap {
   applySettings(enabled: unknown, width: unknown): void {
     this.enabled = typeof enabled === 'boolean' ? enabled : MINIMAP_ENABLED_DEFAULT
     this.setWidth(normalizeMinimapWidth(width))
-    if (!this.enabled) this.finishGesture(false)
+    if (!this.enabled) {
+      this.cancelLiveJump()
+      this.finishGesture(false)
+    }
     this.schedule()
   }
 
@@ -334,6 +363,7 @@ export class EditorMinimap {
   }
 
   update(update: ViewUpdate): void {
+    if (update.docChanged || update.selectionSet) this.cancelLiveJump()
     if (update.docChanged || update.selectionSet || update.geometryChanged || update.viewportChanged ||
         update.startState.field(headingFoldField, false) !== update.state.field(headingFoldField, false) ||
         update.startState.field(calloutFoldField, false) !== update.state.field(calloutFoldField, false) ||
@@ -351,6 +381,7 @@ export class EditorMinimap {
   }
 
   dispose(): void {
+    this.cancelLiveJump()
     this.events.abort()
     this.snapshots.dispose()
     this.observer?.disconnect()
@@ -400,6 +431,7 @@ export class EditorMinimap {
       this.options.layoutChanged()
     }
     if (!shown) {
+      this.cancelLiveJump()
       if (this.box) this.snapshots.pause()
       this.box = undefined
       return
@@ -549,6 +581,7 @@ export class EditorMinimap {
   }
 
   private gotoY(y: number): void {
+    this.cancelLiveJump()
     const { view, reading } = this.options
     const box = this.box
     if (!box) return
@@ -562,14 +595,76 @@ export class EditorMinimap {
         return clamp((row - 1 + fraction - a) / Math.max(1, b - a), 0, 1)
       })
     } else {
-      const block = view.lineBlockAt(offset)
-      const first = rendered && view.lineBlockAt(doc.line(rendered.fromLine).from)
-      const last = rendered && view.lineBlockAt(doc.line(rendered.toLine).to)
-      const point = first && last && blockFraction !== undefined
-        ? first.top + (last.bottom - first.top) * blockFraction : block.top + block.height * fraction
-      this.surface.scrollTop = point + view.documentPadding.top - this.surface.clientHeight / 2
+      const jump: LiveJump = {
+        doc, offset, remaining: LIVE_JUMP_MEASURES, settled: false,
+        rendered: rendered && blockFraction !== undefined ? {
+          from: doc.line(rendered.fromLine).from, to: doc.line(rendered.toLine).to, fraction: blockFraction,
+        } : undefined,
+      }
+      this.liveJump = jump
+      jump.timeout = window.setTimeout(this.cancelLiveJump, LIVE_JUMP_TIMEOUT_MS)
+      const { scrollDOM } = view
+      const left = scrollDOM.scrollLeft
+      view.dispatch({ effects: EditorView.scrollIntoView(offset, { y: 'center' }) })
+      // 立即读一次布局，消化 CM 的初始请求；后续输入只需取消自己的补偿。
+      // 同时让拖拽的起始比例取新 scrollTop，并保持地图只滚纵轴。
+      view.elementAtHeight(scrollDOM.scrollTop)
+      scrollDOM.scrollLeft = left
+      this.measureLiveJump(jump)
     }
     this.schedule()
+  }
+
+  private readonly cancelLiveJump = (): void => {
+    const jump = this.liveJump
+    if (!jump) return
+    this.liveJump = undefined
+    if (jump.frame !== undefined) cancelAnimationFrame(jump.frame)
+    if (jump.timeout !== undefined) clearTimeout(jump.timeout)
+  }
+
+  private measureLiveJump(jump: LiveJump): void {
+    if (this.liveJump !== jump) return
+    const { view } = this.options
+    const s = view.scrollDOM
+    // 每次写入后让 CM 有机会重算视口与行高，不在同一测量循环内来回滚动。
+    jump.frame = requestAnimationFrame(() => {
+      jump.frame = undefined
+      if (this.liveJump !== jump) return
+      view.requestMeasure({
+        key: this,
+        read: () => {
+          if (this.liveJump !== jump || view.state.doc !== jump.doc || !s.clientHeight) return
+          const from = jump.rendered?.from ?? jump.offset
+          const to = jump.rendered?.to ?? jump.offset
+          const first = view.lineBlockAt(from)
+          const last = to === from ? first : view.lineBlockAt(to)
+          const point = first.top + (last.bottom - first.top) * (jump.rendered?.fraction ?? 0.5)
+          const center = s.getBoundingClientRect().top + (s.clientTop + s.clientHeight / 2) * view.scaleY
+          const top = clamp(s.scrollTop + (view.documentTop + point - center) / view.scaleY,
+            0, Math.max(0, s.scrollHeight - s.clientHeight))
+          return { top, mounted: from >= view.viewport.from && to <= view.viewport.to }
+        },
+        write: measured => {
+          if (this.liveJump !== jump) return
+          if (!measured) {
+            this.cancelLiveJump()
+            return
+          }
+          const aligned = Math.abs(s.scrollTop - measured.top) <= LIVE_JUMP_EPSILON
+          if (!aligned) {
+            s.scrollTop = measured.top
+            this.schedule()
+          }
+          const settled = aligned && measured.mounted
+          if (--jump.remaining === 0 || (settled && jump.settled)) this.cancelLiveJump()
+          else {
+            jump.settled = settled
+            this.measureLiveJump(jump)
+          }
+        },
+      })
+    })
   }
 
   private readonly pointerDown = (event: PointerEvent): void => {
@@ -605,7 +700,10 @@ export class EditorMinimap {
     } else {
       const y = event.clientY - this.element.getBoundingClientRect().top
       if (Math.abs(y - held.startY) >= 2) held.moved = true
-      if (held.moved && held.travel > 0) this.scrollTo(minimapProgressAtY(y, held.grab, held.travel))
+      if (held.moved) {
+        this.cancelLiveJump()
+        if (held.travel > 0) this.scrollTo(minimapProgressAtY(y, held.grab, held.travel))
+      }
     }
   }
 
@@ -614,7 +712,10 @@ export class EditorMinimap {
   }
 
   private readonly pointerCancel = (event: PointerEvent): void => {
-    if (this.gesture?.pointer === event.pointerId) this.finishGesture(false)
+    if (this.gesture?.pointer === event.pointerId) {
+      this.cancelLiveJump()
+      this.finishGesture(false)
+    }
   }
 
   private finishGesture(commit: boolean): void {
@@ -633,6 +734,7 @@ export class EditorMinimap {
   }
 
   private scrollTo(progress: number): void {
+    this.cancelLiveJump()
     this.surface.scrollTop = progress * this.maxScroll
     this.schedule()
   }
@@ -670,6 +772,7 @@ export class EditorMinimap {
     } else {
       return false
     }
+    this.cancelLiveJump()
     event.preventDefault()
     event.stopPropagation()
     return true
