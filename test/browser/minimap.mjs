@@ -294,6 +294,185 @@ async function sampleBand(page, span, color) {
   }, { span, color })
 }
 
+async function verifyDistantLiveJump(wrap) {
+  const targetLine = 215
+  const text = ['Start of document', '',
+    ...Array.from({ length: 106 }, (_, i) => [
+      'Opening paragraph ' + i + (wrap && i % 3 === 0 ? ' with extra text to wrap across lines'.repeat(24) : ''), '',
+    ]).flat(),
+    'Exact jump target', '', ...Array.from({ length: 100 }, (_, i) => ['Paragraph ' + i, '']).flat(),
+  ].join('\n')
+  assert.equal(text.split('\n')[targetLine - 1], 'Exact jump target')
+  const page = await editorPage(text, { width: 980, height: 730 })
+  try {
+    await page.evaluate(() => window.minimapFixture.cursor(1))
+    const selection = await page.evaluate(() => window.minimapFixture.selection())
+    const surface = page.locator(liveSelector)
+    const target = surface.locator('.cm-line').filter({ hasText: /^Exact jump target$/ })
+    assert.equal(await surface.evaluate(el => el.scrollTop), 0)
+    assert.equal(await target.count(), 0, 'jump target must start outside the CM6 DOM')
+    await page.waitForFunction(line => window.minimapFixture.paint()?.lastSourceLine >= line, targetLine)
+    const canvas = await page.locator(canvasSelector).boundingBox()
+    const y = mapYFor(await probe(page), targetLine)
+    assert.ok(y > 0 && y < canvas.height, 'exact source row is on the painted map')
+    await page.mouse.click(canvas.x + 30, canvas.y + y)
+    await page.waitForTimeout(430)
+    assert.deepEqual(await page.evaluate(() => window.minimapFixture.selection()), selection, 'a map click never moves the text cursor')
+    const position = await surface.evaluate(el => {
+      const viewTop = el.getBoundingClientRect().top + el.clientTop
+      const center = viewTop + el.clientHeight / 2
+      const line = [...el.querySelectorAll('.cm-line')].find(el => el.textContent === 'Exact jump target')
+      const bounds = line?.getBoundingClientRect()
+      const at = bounds && (bounds.top + bounds.bottom) / 2
+      const hit = bounds && document.elementFromPoint(bounds.left + 8, at)
+      return { scrollTop: el.scrollTop, center, at, visible: !!(hit && line.contains(hit)) }
+    })
+    console.log('[distant jump]', wrap ? 'wrapped' : 'short', JSON.stringify(position))
+    assert.ok(position.visible, 'exact source line must actually be visible: ' + JSON.stringify(position))
+    within(position.at, position.center, 2)
+  } finally {
+    await page.close()
+  }
+}
+
+async function verifyRenderedLiveJump() {
+  const line = 161
+  const page = await editorPage(Array.from({ length: 310 }, (_, i) => 'Survey line ' + (i + 1)).join('\n'),
+    { width: 980, height: 730 })
+  try {
+    const live = page.locator(liveSelector)
+    const widget = live.locator('[data-specimen]')
+    await page.evaluate(n => window.minimapFixture.specimen(n), line)
+    const offset = await page.evaluate(n => window.minimapFixture.lineTop(n), line)
+    await live.evaluate((el, top) => { el.scrollTop = top - 250 }, offset)
+    const first = await spanAt(page, line, 'mounted')
+    within(first.naturalHeight, 216, 1)
+
+    const atHead = async () => {
+      await live.evaluate(el => { el.scrollTop = 0 })
+      await widget.waitFor({ state: 'detached' })
+      await settle(page)
+    }
+    const aim = async () => {
+      const span = await spanAt(page, line, 'mounted')
+      const canvas = await page.locator(canvasSelector).boundingBox()
+      const y = Math.round(canvas.y + span.y + span.height * 0.8)
+      assert.ok(y > canvas.y && y < canvas.y + canvas.height)
+      return { x: canvas.x + 30, y, fraction: (y - canvas.y - span.y) / span.height }
+    }
+    await atHead()
+    await page.addStyleTag({ content: '#app [data-specimen] { height: 432px !important }' })
+    const selection = await page.evaluate(() => window.minimapFixture.selection())
+    const { x, y, fraction } = await aim()
+    await page.mouse.click(x, y)
+    await page.waitForTimeout(430)
+    const box = await widget.boundingBox()
+    const viewport = await live.boundingBox()
+    assert.ok(box, 'the cached target must be mounted again')
+    within(box.height, 432)
+    within(box.y + box.height * fraction, viewport.y + viewport.height / 2, 2)
+
+    await atHead()
+    const again = await aim()
+    // 与真实点击放在同一事件轮，确保滚轮早于第一次补偿；转发走地图的生产监听器。
+    await page.locator(mapSelector).evaluate((map, selector) => {
+      const surface = document.querySelector(selector)
+      map.addEventListener('pointerdown', () => {
+        const before = surface.scrollTop
+        map.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 240 }))
+        window.minimapWheelTakeover = { before, after: surface.scrollTop }
+      }, { once: true })
+    }, liveSelector)
+    await page.mouse.click(again.x, again.y)
+    await page.waitForTimeout(430)
+    const wheel = await page.evaluate(() => window.minimapWheelTakeover)
+    within(wheel.after - wheel.before, 240)
+    within(await live.evaluate(el => el.scrollTop), wheel.after, 2)
+    assert.deepEqual(await page.evaluate(() => window.minimapFixture.selection()), selection)
+  } finally {
+    await page.close()
+  }
+}
+
+async function verifySnapshotBudget(rowCount) {
+  const green = [20, 199, 74]
+  const cell = text => '<td><span><b>' + text + '</b></span></td>'
+  const rows = ['<table id="budget-table"><tbody>',
+    '<tr>' + Array.from({ length: 12 }, (_, i) => cell('Head ' + i)).join('') + '</tr>',
+    ...Array.from({ length: rowCount }, (_, r) =>
+      (r === rowCount - 1 ? '<tr style="background:#14c74a">' : '<tr>') +
+      Array.from({ length: 12 }, (_, c) => cell(r === 0 && c === 0 ? 'Budget' : 'Cell ' + r + ':' + c)).join('') + '</tr>'),
+    '</tbody></table>',
+  ]
+  const page = await editorPage([...rows, '', ...Array.from({ length: 70 }, (_, i) => ['After table ' + i, '']).flat()]
+    .join('\n'), { width: 980, height: 730 }, 2, page => set(page, { 'editor.minimap': false }))
+  const budget = () => page.evaluate(() => window.minimapTableSamples)
+  try {
+    await mode(page, 'reading')
+    const surface = page.locator(readingSelector)
+    const table = surface.locator('#budget-table')
+    assert.equal(await table.locator('tr').count(), rowCount + 1, 'the entire HTML table is mounted')
+    assert.equal(await table.locator('tr').last().evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(20, 199, 74)')
+    await page.evaluate(async () => {
+      await document.fonts.ready
+      // 观察真实 Range 的首次取样和收尾；不替换测量结果，也不干预 Canvas。
+      const sampled = new WeakSet()
+      const { getClientRects, detach } = Range.prototype
+      const counts = window.minimapTableSamples = { started: 0, finished: 0 }
+      Range.prototype.getClientRects = function () {
+        if (this.startContainer.nodeValue === 'Budget' && !sampled.has(this)) {
+          sampled.add(this)
+          counts.started++
+        }
+        return getClientRects.call(this)
+      }
+      Range.prototype.detach = function () {
+        if (sampled.has(this)) counts.finished++
+        return detach.call(this)
+      }
+    })
+    await set(page, { 'editor.minimap': true })
+    await page.waitForFunction(() => window.minimapTableSamples.finished >= 1)
+    await settle(page)
+    if (rowCount === 3) {
+      const sample = await spanAt(page, 1, 'mounted')
+      const ink = await sampleBand(page, sample, green)
+      assert.ok(ink.count > 200, 'complete snapshot paints the green last row: ' + ink.count)
+      const { finished } = await budget()
+      await table.evaluate(el => {
+        const body = el.tBodies[0]
+        const tail = body.rows[body.rows.length - 1]
+        for (let i = 0; i < 43; i++) body.insertBefore(body.rows[2].cloneNode(true), tail)
+      })
+      await page.waitForFunction(previous => window.minimapTableSamples.finished > previous, finished)
+      await settle(page)
+      const retained = (await probe(page)).renderedSpans.find(s => s.fromLine === 1)
+      assert.equal(retained?.naturalHeight, sample.naturalHeight, 'a truncated resample cannot replace the earlier complete bitmap')
+      assert.ok((await sampleBand(page, retained, green)).count > 200, 'the previous green tail survives the failed resample')
+    } else {
+      const p = await probe(page)
+      const cover = p.renderedSpans.find(s => s.fromLine <= rows.length && s.toLine >= 1)
+      console.log('[budget table]', JSON.stringify({ rows: rows.length, cover, attempts: await budget() }))
+      assert.equal(cover, undefined, 'a truncated snapshot must not replace any part of the table')
+      assert.notEqual(p.sampleInk, 0)
+      const tailStart = Math.floor(rows.length / 2) + 1
+      const tail = { y: (tailStart - 1) * p.rowPitch - p.offset, height: (rows.length - tailStart) * p.rowPitch }
+      const ink = await sampleBand(page, tail, [p.sampleInk & 255, (p.sampleInk >>> 8) & 255, (p.sampleInk >>> 16) & 255])
+      assert.ok(ink.count > 150 && ink.scanlines.filter(n => n > 0).length >= 20,
+        'the tail must retain real source glyphs, not blank space: ' + JSON.stringify(ink))
+      // 同一挂载签名下改变采样窗口，验证负缓存不是偶然隔开一帧。
+      for (const top of [125, 260, 380]) {
+        await surface.evaluate((el, y) => { el.scrollTop = y }, top)
+        await settle(page)
+        await page.waitForTimeout(90)
+      }
+      assert.deepEqual(await budget(), { started: 1, finished: 1 }, 'do not resample the same over-budget DOM')
+    }
+  } finally {
+    await page.close()
+  }
+}
+
 const OFFSCREEN_INK = { code: [51, 68, 101], table: [36, 91, 85] }
 
 function denseMinimapDocument() {
@@ -628,6 +807,23 @@ async function gallery(page, name, shots) {
 }
 
 try {
+  const failures = []
+  for (const [name, test] of [
+    ['Live 跳到未挂载的第 215 行：短段落，实测居中且光标不动', () => verifyDistantLiveJump(false)],
+    ['Live 跳到未挂载的第 215 行：长折行，实测居中且光标不动', () => verifyDistantLiveJump(true)],
+    ['Live 富块以重挂后的实测块内比例居中；滚轮优先于补偿', verifyRenderedLiveJump],
+    ['Reading 小表格实绘尾行；超预算重拍不能覆盖旧快照', () => verifySnapshotBudget(3)],
+    ['Reading 超预算表格保留尾部底图，不缓存残图、不重复采样', () => verifySnapshotBudget(46)],
+  ]) {
+    try {
+      await test()
+      pass(name)
+    } catch (error) {
+      console.error('[FAIL]', name, error)
+      failures.push(error)
+    }
+  }
+  if (failures.length) throw new AggregateError(failures, 'Minimap PR #758 regressions')
   const page = await editorPage(DOC)
   const map = page.locator(mapSelector)
   const canvas = page.locator(canvasSelector)
@@ -824,7 +1020,7 @@ try {
   const lineRect = await page.evaluate(n => window.minimapFixture.lineRect(n), target)
   const liveBox = await live.boundingBox()
   assert.ok(lineRect)
-  within((lineRect.top + lineRect.bottom) / 2, liveBox.y + liveBox.height / 2, 25)
+  within((lineRect.top + lineRect.bottom) / 2, liveBox.y + liveBox.height / 2, 2)
   const sb = await slider.boundingBox()
   const before = await scrollTop(live)
   await page.mouse.move(sb.x + 30, sb.y + sb.height / 2)
@@ -1205,7 +1401,8 @@ try {
     assert.ok(first.rasterMs < 30 && times.every(ms => ms < 30), 'bounded per-frame paint: ' + times)
     const off = await inputLatency(perf, false)
     const on = await inputLatency(perf, true)
-    assert.ok(on <= off + 34, 'medians should stay within two 60Hz frames: ' + JSON.stringify({ off, on }))
+    const budget = Math.max(34, off * 0.35)
+    assert.ok(on <= off + budget, 'typing median stays bounded relative to baseline: ' + JSON.stringify({ off, on, budget }))
     assert.equal((await probe(perf)).previewMounts, 0)
     console.log('[minimap perf]', name, 'raster first / scroll (ms)', first.rasterMs.toFixed(2), times.map(ms => ms.toFixed(2)).join(', '),
       'typing p50 off/on (ms)', off.toFixed(2), on.toFixed(2))

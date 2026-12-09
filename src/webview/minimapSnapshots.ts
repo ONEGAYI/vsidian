@@ -207,6 +207,7 @@ export class MinimapDomSnapshots {
   private readonly heights = new WeakMap<Element, number>()
   private readonly slices = new Map<number, PreviewSlice>()
   private readonly failedPreviews = new Set<string>()
+  private readonly truncatedMounted = new Map<string, string>()
   private readonly domObserver: MutationObserver
   private readonly resizeObserver?: ResizeObserver
   private readonly observed = new Set<HTMLElement>()
@@ -288,6 +289,7 @@ export class MinimapDomSnapshots {
     this.domObserver.disconnect()
     this.pause()
     this.cache.clear()
+    this.truncatedMounted.clear()
   }
 
   invalidate(): void {
@@ -295,6 +297,7 @@ export class MinimapDomSnapshots {
     this.cache.clear()
     this.slices.clear()
     this.failedPreviews.clear()
+    this.truncatedMounted.clear()
     this.dirty = true
     this.revision++
     this.abort()
@@ -327,6 +330,7 @@ export class MinimapDomSnapshots {
       this.cache.clear()
       this.slices.clear()
       this.failedPreviews.clear()
+      this.truncatedMounted.clear()
       this.revision++
       this.dirty = true
       this.abort()
@@ -438,14 +442,23 @@ export class MinimapDomSnapshots {
       if (signal.aborted) return
       const key = this.key(current, region)
       const sig = region.roots.map(root => this.token(root)).join(',')
-      if (this.lookup(key)?.signature === sig || !this.canSave(current, region)) continue
+      if (this.lookup(key)?.signature === sig || this.truncatedMounted.get(key) === sig || !this.canSave(current, region)) continue
       if (performance.now() >= deadline) deadline = await minimapIdle(signal)
       if (!deadline || !this.context || !includes(this.context, region)) continue
-      const bitmap = await captureMinimapDom(region.roots, current.bitmapWidth, deadline, signal)
-      if (!bitmap || signal.aborted || region.roots.some(el => !el.isConnected) ||
+      const result = await captureMinimapDom(region.roots, current.bitmapWidth, deadline, signal)
+      if (!result || signal.aborted || region.roots.some(el => !el.isConnected) ||
           sig !== region.roots.map(root => this.token(root)).join(',')) continue
+      this.truncatedMounted.delete(key)
+      if (result.status === 'truncated') {
+        // 不碰现有位图；同一文档、主题和 DOM 签名也不再空跑。
+        this.truncatedMounted.set(key, sig)
+        if (this.truncatedMounted.size > MINIMAP_SNAPSHOT_LIMIT) {
+          this.truncatedMounted.delete(this.truncatedMounted.keys().next().value!)
+        }
+        continue
+      }
       this.mountedCaptures++
-      this.save(current, region, bitmap, 'mounted', sig, key)
+      this.save(current, region, result.bitmap, 'mounted', sig, key)
     }
 
     const offscreen = (w: SamplingWindow, range: MinimapSourceRegion) => includes(w, range) &&
@@ -472,9 +485,9 @@ export class MinimapDomSnapshots {
         if (!await previewReady(preview, signal)) continue
         const slot = await minimapIdle(signal)
         if (!slot) continue
-        const bitmap = await captureMinimapDom([preview.root], stage.bitmapWidth, slot, signal)
-        if (!bitmap || signal.aborted) continue
-        this.save(stage, region, bitmap, 'preview', '', key)
+        const result = await captureMinimapDom([preview.root], stage.bitmapWidth, slot, signal)
+        if (result?.status !== 'complete' || signal.aborted) continue
+        this.save(stage, region, result.bitmap, 'preview', '', key)
         success = true
       } finally {
         preview?.dispose()

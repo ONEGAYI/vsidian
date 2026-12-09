@@ -105,6 +105,7 @@ Object.assign(window, {
     bindToggle() { host({ kind: 'keybindings.changed', overrides: { toggleMinimap: ['ctrl+alt+m'] } }) },
     sent() { return messages },
     docLength() { return view.state.doc.length },
+    selection() { return view.state.selection.toJSON() },
     lineTop(line: number) { return view.lineBlockAt(view.state.doc.line(line).from).top },
     lineRect(line: number) {
       const dom = view.domAtPos(view.state.doc.line(line).from).node

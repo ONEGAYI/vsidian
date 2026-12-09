@@ -5,6 +5,8 @@ export interface MinimapDomBitmap {
   naturalHeight: number
 }
 
+type CaptureResult = { status: 'complete'; bitmap: MinimapDomBitmap } | { status: 'truncated' }
+
 export const MINIMAP_CAPTURE_SLICE_MS = 8
 const MAX_NODES = 2000
 const MAX_TEXT = 12_000
@@ -197,7 +199,7 @@ async function drawText(ctx: Ctx, text: Text, css: CSSStyleDeclaration, range: R
 
 export async function captureMinimapDom(
   roots: readonly HTMLElement[], targetWidth: number, deadline: number, signal: AbortSignal,
-): Promise<MinimapDomBitmap | null> {
+): Promise<CaptureResult | null> {
   if (signal.aborted || roots.length === 0 || !roots.every(el => el.isConnected)) return null
   const boxes = roots.map(el => el.getBoundingClientRect())
   const left = Math.min(...boxes.map(r => r.left)), top = Math.min(...boxes.map(r => r.top))
@@ -214,9 +216,16 @@ export async function captureMinimapDom(
   ctx.translate(-left, -top)
   const range = owner.createRange()
   let remaining = MAX_NODES
+  let truncated = false
   let chars = MAX_TEXT
   const work: Work = async () => {
-    if (signal.aborted || remaining-- <= 0) return false
+    if (signal.aborted) return false
+    // 恰好用完预算仍可成功；只有还存在未处理的绘制工作才算截断。
+    if (remaining === 0) {
+      truncated = true
+      return false
+    }
+    remaining--
     if (performance.now() >= deadline) deadline = await minimapIdle(signal)
     return deadline > 0
   }
@@ -250,15 +259,16 @@ export async function captureMinimapDom(
         : node.shadowRoot?.childNodes ?? node.childNodes
       for (const child of children) {
         await visit(child, css)
-        if (remaining <= 0 || signal.aborted) break
+        if (truncated || signal.aborted) break
       }
     }
     ctx.restore()
   }
   for (const root of roots) {
     await visit(root)
-    if (remaining <= 0 || signal.aborted) break
+    if (truncated || signal.aborted) break
   }
   range.detach()
-  return signal.aborted ? null : { canvas, naturalWidth, naturalHeight }
+  if (signal.aborted) return null
+  return truncated ? { status: 'truncated' } : { status: 'complete', bitmap: { canvas, naturalWidth, naturalHeight } }
 }
