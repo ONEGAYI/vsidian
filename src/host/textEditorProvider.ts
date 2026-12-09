@@ -6722,10 +6722,7 @@ export function createTextEditorProvider(
         // 只报真实 webview 面板（realPanelsOf 口径）——集成用例的
         // waitSessionReady/面板数断言以「用户可见面板」为语义，虚拟面板
         // 计入会让就绪判据被无 UI 承载的面板提前满足
-        panels: realPanelsOf(entry).map((panel) => {
-          const webviewPanel = entry.panels.get(panel.sessionId)!
-          return { ...panel, active: webviewPanel.active, viewColumn: webviewPanel.viewColumn }
-        }),
+        panels: realPanelsOf(entry),
         version: entry.doc.version,
         appliedEdits: entry.appliedEdits,
         // T08（#628）remote e2e 诊断面：会话键全集（runner 侧 URI 与远端

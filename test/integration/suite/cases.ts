@@ -637,7 +637,7 @@ function tabsOf(file: string, kind: 'native' | 'vsidian'): number {
 
 interface SessionState {
   found: boolean
-  panels: Array<{ sessionId: string; ready: boolean; readyCount: number; active?: boolean; viewColumn?: vscode.ViewColumn }>
+  panels: Array<{ sessionId: string; ready: boolean; readyCount: number }>
   version: number
   appliedEdits: number
   /** #208 资源代次（0 = 未刷新；每次手动刷新 +1） */
@@ -2467,19 +2467,23 @@ export const cases: Array<[string, () => Promise<void>]> = [
   }],
 
   ['webview 撤销/重做请求作用于宿主权威历史且无回声（转发链路）', async () => {
+    const uri = wsUri('undo.md').toString()
+    const isUndoTab = (tab: vscode.Tab | undefined): boolean => {
+      const input = tab?.input
+      return input instanceof vscode.TabInputCustom && input.viewType === VIEW_TYPE && input.uri.toString() === uri
+    }
     await openWithEditor('undo.md')
     await waitSessionReady('undo.md')
+    const leftColumn = await poll('左栏标签就绪', () =>
+      vscode.window.tabGroups.all.find(group => group.tabs.some(isUndoTab))?.viewColumn)
     await openWithEditor('undo.md', true)
-    const split = await poll('双面板就绪', async () => {
-      const state = (await vscode.commands.executeCommand(CMD.sessionState, wsUri('undo.md').toString())) as SessionState | undefined
+    const rightColumn = await poll('右栏标签就绪', () =>
+      vscode.window.tabGroups.all.find(group => group.viewColumn !== leftColumn && group.tabs.some(isUndoTab))?.viewColumn)
+    const [left, right] = await poll('双面板就绪', async () => {
+      const state = await vscode.commands.executeCommand<SessionState>(CMD.sessionState, uri)
       const panels = state?.panels.filter(p => p.ready)
       return panels?.length === 2 ? panels : undefined
     })
-    const [left, right] = split
-    assert(left?.viewColumn !== undefined && right?.viewColumn !== undefined && left.viewColumn !== right.viewColumn,
-      '撤销用例需要两个不同列的真实面板')
-    const rightColumn = right.viewColumn
-    const uri = wsUri('undo.md').toString()
     const doc = await vscode.workspace.openTextDocument(wsUri('undo.md'))
     const original = doc.getText()
     const editAt = original.indexOf('\n')
@@ -2544,9 +2548,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await vscode.commands.executeCommand('vscode.openWith', doc.uri, VIEW_TYPE, rightColumn)
       await poll('全局重做前右栏活动', () => {
         const active = vscode.window.tabGroups.activeTabGroup
-        const input = active.activeTab?.input
-        return active.viewColumn === rightColumn && input instanceof vscode.TabInputCustom &&
-          input.viewType === VIEW_TYPE && input.uri.toString() === uri ? true : undefined
+        return active.viewColumn === rightColumn && isUndoTab(active.activeTab) ? true : undefined
       })
       await waitViewState('undo.md', away(original), 1)
       const before = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
