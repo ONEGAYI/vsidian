@@ -494,16 +494,21 @@ describe('IME 定稿提交单个起始符号：选区包裹重建（修复）', 
     }
   })
 
-  it('表格格区选区 IME 不重建（格区被输入事务解除，回到插入+补全评估）', async () => {
-    const TABLE_DOC = '| a | b |\n| --- | --- |\n| c1 | d1 |\n段落'
-    const { controller, view } = setup(TABLE_DOC)
+  it('表格格区 IME 定稿替换格内容，不包裹也不补闭合符号', async () => {
+    const TABLE_DOC = '| a | b |\n| --- | --- |\n| c1 | d1 |\n\n段落'
+    const { view, sent } = setup(TABLE_DOC)
     selectTableRegion(view, { tableFrom: 0, rowFrom: 1, rowTo: 1, columnFrom: 0, columnTo: 0 })
-    // 格区是鼠标框选状态：组合替换事务本身即解除格区（既有语义），包裹
-    // 快照在 compositionstart 时看到格区不建立，end 后 #123 补全按普通
-    // 插入路径评估——不在格内容两侧加包裹符号；#151 起右邻词字符
-    // （c1 的 c）不再补闭合，产物为单个（
-    await composeCommit(controller, view, '（')
-    expect(view.state.doc.toString()).toBe('| a | b |\n| --- | --- |\n| （c1 | d1 |\n段落')
+    const input = view.dom.querySelector<HTMLTextAreaElement>('.vsidian-table-cell-input')!
+    input.dispatchEvent(new CompositionEvent('compositionstart'))
+    input.value = '（'
+    input.dispatchEvent(new InputEvent('input', { inputType: 'insertCompositionText', data: '（', isComposing: true }))
+    expect(editRequests(sent)).toHaveLength(0)
+    input.dispatchEvent(new CompositionEvent('compositionend', { data: '（' }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(view.state.doc.toString()).toBe(TABLE_DOC.replace('| c1 |', '| （ |'))
+    expect(editRequests(sent)).toMatchObject([{
+      changes: [{ offset: TABLE_DOC.indexOf(' c1 '), length: ' c1 '.length, text: ' （ ' }],
+    }])
   })
 
   it('设置关闭后 IME 提交回到替换+空选区补全现状（不重建）', async () => {

@@ -2573,11 +2573,11 @@ describe('编辑器保活的代次边界', () => {
           old.contentDOM.dispatchEvent(new CompositionEvent('compositionstart'))
           old.dispatch({ changes: { from: pos, insert: 'IME' }, userEvent: 'input.type.compose' })
           old.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
-          await vi.waitFor(() => expect(old.state.doc.line(7).text).toBe('| | | IME|'))
+          await vi.waitFor(() => expect(old.state.doc.line(7).text).toBe('| | | IME |'))
           const at = old.state.selection.main.head
           old.dispatch({ changes: { from: at, insert: 'x' }, selection: { anchor: at + 1 }, userEvent: 'input.type' })
           link.flushToHost()
-          preserved = rejected + source.replace(' | | \n', '| | | IMEx|\n')
+          preserved = rejected + source.replace(' | | \n', '| | | IMEx |\n')
           expect(old.state.doc.toString()).toBe(preserved)
           expect(readConflict()).toMatchObject({ webviewText: preserved, reloaded: false })
           await copy(preserved) // 同启动走实时 view.state 复制。

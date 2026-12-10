@@ -125,7 +125,7 @@ describe('表格行号格补偿（#116：表后错位与表段首行对齐）', 
     )
   })
 
-  it('单元格下移量变量与单元格 padding/border 字面值同源（改一处不改另一处即红）', () => {
+  it('单元格下移量变量与块轴 padding/border 同源（改一处不改另一处即红）', () => {
     const shift = extractOne(
       '单元格下移量变量',
       /--vsidian-table-cell-shift:\s*calc\((\d+)px \+ (\d+)px\)/g,
@@ -134,9 +134,9 @@ describe('表格行号格补偿（#116：表后错位与表段首行对齐）', 
       '表格单元格规则',
       /\.vsidian-table-grid-row > \.vsidian-table-grid-cell(?:\s*,[^{]*)?\s*\{[^}]*\}/g,
     )
-    const pad = cellRule[0].match(/padding:\s*(\d+)px\s+(\d+)px/)
-    expect(pad, `单元格规则应含字面 padding：${cellRule[0]}`).toBeTruthy()
-    expect(shift[1], 'shift 第一分量应等于单元格 padding 块轴值').toBe(pad![1])
+    const blockPad = cellRule[0].match(/^\s*padding:\s*(\d+)px\s+(?:\d+px|calc\([^()]+\))\s*;/m)?.[1]
+    expect(blockPad, '格距仅调整行内轴，块轴仍为 4px').toBe('4')
+    expect(shift[1], 'shift 第一分量应等于单元格 padding 块轴值').toBe(blockPad)
     const border = cellRule[0].match(/border:\s*(\d+)px solid/)
     expect(border, '单元格规则应含字面 border').toBeTruthy()
     expect(shift[2], 'shift 第二分量应等于单元格 border 宽度').toBe(border![1])
