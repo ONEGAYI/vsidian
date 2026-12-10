@@ -269,19 +269,19 @@ async function spanAt(page, line, origin) {
   }
 }
 
-async function sampleBands(page, bands) {
-  const sample = await page.waitForFunction(({ selector, bands }) => {
+async function sampleBands(page, bands, minimumInk = 0) {
+  const sample = await page.waitForFunction(({ selector, bands, minimumInk }) => {
     const el = document.querySelector(selector)
     if (!el) return false
     // 源码区间和像素必须取同一帧；字体、主题或后续快照可在两次浏览器调用之间换掉画布。
     const paint = bands.some(({ area }) => 'line' in area) ? window.minimapFixture.paint() : undefined
     const spans = bands.map(({ area }) => 'line' in area
-      ? paint?.renderedSpans.find(s => s.origin === area.origin && s.fromLine <= area.line && area.line <= s.toLine)
+      ? paint?.renderedSpans.find(s => (!area.origin || s.origin === area.origin) && s.fromLine <= area.line && area.line <= s.toLine)
       : area)
     if (spans.some(span => !span)) return false
     const scale = el.width / el.getBoundingClientRect().width
     const ctx = el.getContext('2d')
-    return spans.map((span, index) => {
+    const samples = spans.map((span, index) => {
       const { color } = bands[index]
       const top = Math.max(0, Math.ceil(span.y * scale))
       const height = Math.min(el.height - top, Math.floor((span.y + span.height) * scale) - top)
@@ -303,7 +303,8 @@ async function sampleBands(page, bands) {
       }
       return { width: el.width, count, x0, x1, inkHeight: count ? y1 - y0 + 1 : 0, scanlines }
     })
-  }, { selector: canvasSelector, bands })
+    return samples.every(ink => ink.count >= minimumInk) && samples
+  }, { selector: canvasSelector, bands, minimumInk })
   try {
     return await sample.jsonValue()
   } finally {
@@ -316,6 +317,213 @@ async function sampleBand(page, area, color) {
   return ink
 }
 
+async function verifyModifierKeepsSnapshots() {
+  const code = ['~~~text', 'Snapshot specimen', '~~~']
+  const rows = ['[Reference](https://example.test)', '', ...code, '',
+    ...Array.from({ length: 79 }, () => 'An ordinary note line.'), '']
+  const remote = rows.length + 1
+  const color = [43, 74, 70]
+  const page = await editorPage([...rows, ...code].join('\n'), { width: 1000, height: 590 }, 2, page =>
+    page.addStyleTag({ content: '#app { --vsidian-code-card-background: rgb(43, 74, 70); }' }))
+  try {
+    await page.evaluate(() => window.minimapFixture.focus())
+    const bands = [{ line: 3, origin: 'mounted' }, { line: remote, origin: 'preview' }]
+    const ink = await sampleBands(page, bands.map(area => ({ area, color })))
+    assert.ok(ink.every(sample => sample.count > 60), 'both snapshots paint before Ctrl')
+    const read = () => page.locator(canvasSelector).evaluate((el, bands) => {
+      const { renderedSpans, previewMounts, mountedCaptures } = window.minimapFixture.paint()
+      const ctx = el.getContext('2d')
+      const scale = el.width / el.getBoundingClientRect().width
+      const pixels = bands.map(({ line, origin }) => {
+        const span = renderedSpans.find(s => s.origin === origin && s.fromLine <= line && line <= s.toLine)
+        if (!span) return null
+        return Array.from(ctx.getImageData(el.width * 0.8, (span.y + span.height / 2) * scale, 1, 1).data)
+      })
+      return { pixels, previewMounts, mountedCaptures }
+    }, bands)
+    await settle(page)
+    const before = await read()
+    await page.keyboard.down('Control')
+    await settle(page)
+    const held = await read()
+    await spanAt(page, remote, 'preview') // 若错误地清空过，先让缓存补齐再测松键。
+    const beforeRelease = await read()
+    await page.keyboard.up('Control')
+    await settle(page)
+    const released = await read()
+    assert.deepEqual({ held, released }, { held: before, released: beforeRelease },
+      'pressing or releasing Ctrl must neither drop painted snapshots nor redo capture work')
+  } finally {
+    await page.close()
+  }
+}
+
+const noteParagraphs = count => Array.from({ length: count }, () => ['An ordinary note paragraph.', '']).flat()
+const tipInk = [39, 56, 63] // 内置 Tip 的 #53dfdd 以 10% 透明度绘在地图底色 #22262d 上。
+
+async function verifyDefaultCalloutPaint(shape = 'standalone') {
+  const quote = ['> [!tip] Signal atlas', '> ' + 'Check the chalk mark past the low-water line. '.repeat(5)]
+  const callout = shape === 'loose' ? ['10. Before the Callout', '', ...quote.map(line => '    ' + line)]
+    : shape === 'tight' ? ['- Before the Callout', ...quote.map(line => '  ' + line), '- After the Callout'] : quote
+  const rows = ['# Observation notes', '', ...callout, '', ...noteParagraphs(79)]
+  const bodyOffset = callout.findIndex(line => line.trimStart() === quote[1])
+  const remote = rows.length + 1 + bodyOffset
+  const page = await editorPage([...rows, ...callout].join('\n'), { width: 1000, height: 590 }, 2,
+    page => switchTheme(page, 'dark'))
+  try {
+    for (const current of ['live', 'reading']) {
+      if (current === 'reading') await mode(page, current)
+      const [mounted, preview] = await sampleBands(page, [
+        { area: { line: 3 + bodyOffset, origin: 'mounted' }, color: tipInk },
+        { area: { line: remote, origin: 'preview' }, color: tipInk },
+      ])
+      assert.ok(mounted.count > 60 && preview.count > 60,
+        `${current} default Callout fills must paint both in and outside the body (mounted: ${mounted.count}, preview: ${preview.count})`)
+    }
+  } finally {
+    await page.close()
+  }
+}
+
+async function verifyOffscreenCalloutFold() {
+  const callout = marker => ['> [!tip]' + marker + ' Signal atlas', '> ' + 'Check the chalk mark. '.repeat(24)]
+  const rows = ['# Observation notes', '', ...noteParagraphs(79)]
+  const closed = rows.length + 1
+  rows.push(...callout('-'), '')
+  const open = rows.length + 1
+  rows.push(...callout('+'))
+  const color = [220, 141, 57]
+  const page = await editorPage(rows.join('\n'), { width: 1000, height: 590 }, 2, async page => {
+    await switchTheme(page, 'dark')
+    await page.addStyleTag({ content: `#app { --callout-content-background: rgb(${color}); }` })
+  })
+  try {
+    const [closedTitle, closedBody, openBody] = await sampleBands(page, [
+      { area: { line: closed, origin: 'preview' }, color: tipInk },
+      { area: { line: closed, origin: 'preview' }, color },
+      { area: { line: open, origin: 'preview' }, color },
+    ])
+    assert.ok(closedTitle.count > 60 && openBody.count > 60,
+      `both Callouts paint, with body pixels in the open one (closed title: ${closedTitle.count}, open body: ${openBody.count})`)
+    assert.equal(closedBody.count, 0, 'the offscreen folded Callout does not paint hidden body ink')
+  } finally {
+    await page.close()
+  }
+}
+
+async function verifyCachedCalloutFold() {
+  const rows = ['# Observation notes', '', ...Array.from({ length: 37 }, () => 'An ordinary note line.'), '']
+  const far = rows.length + 1
+  rows.push('> [!tip]+ Signal atlas', '> Record the first observation.', '> Record the second observation.', '', ...noteParagraphs(30))
+  const page = await editorPage(rows.join('\n'), { width: 1000, height: 590 }, 2, page => switchTheme(page, 'dark'))
+  try {
+    const open = await spanAt(page, far, 'preview')
+    const visible = (await probe(page)).visibleLines
+    const live = page.locator(liveSelector)
+    const arrow = live.locator('.callout-fold').first()
+    // 按缓冲区已挂载的真实箭头走生产事件，不让 Playwright 先把块滚进正文。
+    await arrow.evaluate(el => el.click())
+    await page.waitForFunction(n => window.minimapFixture.paint()?.visibleLines === n - 2, visible)
+    assert.equal(await live.evaluate(el => el.scrollTop), 0)
+    const closed = await spanAt(page, far, 'preview')
+    assert.ok(closed.naturalHeight < open.naturalHeight, 'cached expanded bitmap must be replaced after folding')
+    const ink = await sampleBand(page, { line: far, origin: 'preview' }, tipInk)
+    assert.ok(ink.count > 60, 'the folded title still paints in the offscreen map window')
+    await arrow.evaluate(el => el.click())
+    await page.waitForFunction(n => window.minimapFixture.paint()?.visibleLines === n, visible)
+    const reopened = await spanAt(page, far, 'preview')
+    within(reopened.naturalHeight, open.naturalHeight)
+  } finally {
+    await page.close()
+  }
+}
+
+async function verifyPartialCalloutBackground() {
+  const color = [200, 50, 150]
+  const page = await editorPage('# Observation notes\n\n> [!tip] Narrow edge\n> Short body', { width: 1000, height: 590 }, 2,
+    page => page.addStyleTag({ content: `#app .cm-editor .cm-scroller .vsidian-callout-wrap.callout {
+      background-image: linear-gradient(rgb(${color}), rgb(${color}));
+      background-size: 8px 100%; background-repeat: no-repeat;
+    }` }))
+  try {
+    const ink = await sampleBand(page, { line: 3, origin: 'mounted' }, color)
+    assert.ok(ink.x1 < ink.width / 4, 'a narrow, non-repeating color strip must not be expanded into a full-bleed fill')
+  } finally {
+    await page.close()
+  }
+}
+
+async function verifyResponsivePalette(scrolled = false) {
+  const callout = ['> [!tip] Signal atlas', '> Take another observation.']
+  const rows = ['# Observation notes', '', ...callout, '', ...noteParagraphs(79)]
+  const far = rows.length + 1
+  const areas = [{ line: 3, origin: 'mounted' }, { line: far, origin: 'preview' }]
+  const page = await editorPage([...rows, ...callout].join('\n'), { width: 1000, height: 590 }, 2)
+  const read = () => page.locator(canvasSelector).evaluate(el => ({
+    shell: getComputedStyle(el.parentElement).backgroundColor,
+    raster: Array.from(el.getContext('2d').getImageData(el.width - 4, el.height - 4, 1, 1).data),
+  }))
+  try {
+    await page.evaluate(() => window.minimapFixture.snippet(`#app { --vsidian-minimap-background: rgb(11, 24, 33); }
+      #app .callout { background: rgb(25, 120, 85) !important; }
+      @media (max-width: 999px) {
+        #app { --vsidian-minimap-background: rgb(42, 77, 123); }
+        #app .callout { background: rgb(192, 55, 139) !important; }
+      }`))
+    await page.waitForFunction(selector => {
+      const el = document.querySelector(selector)
+      return el.getContext('2d').getImageData(el.width - 4, el.height - 4, 1, 1).data.join() === '11,24,33,255'
+    }, canvasSelector)
+    await sampleBands(page, areas.map(area => ({ area, color: [25, 120, 85] })), 60)
+    if (scrolled) {
+      await page.locator(liveSelector).evaluate(el => { el.scrollTop = 740 })
+      await settle(page)
+      const paint = await probe(page)
+      assert.ok(paint.renderedSpans.some(span => span.fromLine === 3 && span.origin === 'mounted'),
+        'the earlier body snapshot is still visible on the map after scrolling away')
+      assert.ok(await page.locator(liveSelector).evaluate(el => el.scrollTop > 600))
+    }
+    assert.deepEqual(await read(), { shell: 'rgb(11, 24, 33)', raster: [11, 24, 33, 255] })
+    await page.setViewportSize({ width: 999, height: 590 }) // 跨媒体查询但仍在同一 32px 宽度档。
+    await settle(page)
+    assert.deepEqual(await read(), { shell: 'rgb(42, 77, 123)', raster: [42, 77, 123, 255] })
+    const paint = await probe(page)
+    assert.ok(areas.every(({ line }) => paint.renderedSpans.some(span => span.fromLine === line)),
+      'old snapshots remain visible while being replaced')
+    await sampleBands(page, areas.map(({ line }) => ({ area: { line }, color: [192, 55, 139] })), 60)
+  } finally {
+    await page.close()
+  }
+}
+
+async function verifyReadingRelativeColumnWidth() {
+  const measure = async (limit, narrowTitle = false) => {
+    const page = await editorPage('# Intro\n\n> [!tip] Signal atlas\n> ' + 'Check the chalk mark past the low-water line. '.repeat(10),
+      { width: 1100, height: 590 }, 2, async page => {
+        await switchTheme(page, 'dark')
+        await page.addStyleTag({ content: `:root { font-size: 16px; --file-line-width: ${limit}; }
+          ${narrowTitle ? '#app .vsidian-reading-heading-1 { width: 160px; }' : ''}` })
+      })
+    try {
+      await mode(page, 'reading')
+      const blockWidth = await page.locator(readingSelector + ' .callout').first()
+        .evaluate(el => el.getBoundingClientRect().width)
+      const { columnWidth, height: mapHeight } = await spanAt(page, 3, 'mounted')
+      const { inkHeight, scanlines } = await sampleBand(page, { line: 3, origin: 'mounted' }, tipInk)
+      return { blockWidth, columnWidth, mapHeight, inkHeight, firstInk: scanlines.findIndex(Boolean) }
+    } finally {
+      await page.close()
+    }
+  }
+  const px = await measure('640px')
+  const rem = await measure('40rem')
+  within(px.blockWidth, 640)
+  within(rem.blockWidth, 640)
+  assert.ok(px.inkHeight > 5, 'the px reference paints a real Callout fill')
+  assert.deepEqual(rem, px, 'equivalent layout widths must yield the same rendered Callout scale')
+  assert.deepEqual(await measure('640px', true), px, 'a narrow title must not set the width of other Callout snapshots')
+}
+
 async function verifySnapshotAfterDocumentShrink() {
   const before = ['Old lead', '', 'Old body', '', '', 'Literal `<!-- old hint -->`'].join('\n')
   const after = ['New lead', '', '~~~js', 'const fresh = true', '~~~'].join('\n')
@@ -324,10 +532,9 @@ async function verifySnapshotAfterDocumentShrink() {
     page => set(page, { 'editor.minimapLive': false }))
   try {
     const codeColor = [51, 68, 101]
-    await page.addStyleTag({ content: `#app { --vsidian-code-card-background: rgb(${codeColor.join(',')}); }` })
+    await page.addStyleTag({ content: `#app { --vsidian-code-card-background: rgb(${codeColor}); }` })
     await page.evaluate(text => {
-      // 让全文替换发生在旧窗口已经规划、空闲采样尚未执行的同一任务内。
-      // 保留原生空闲调度，只钉住第一次回调与下一帧之间的顺序。
+      // 先规划旧窗口，同一任务中替换全文，再执行它的第一个空闲回调。
       const requestIdle = window.requestIdleCallback
       window.requestIdleCallback = (callback, options) => requestIdle.call(window, () => {
         window.requestIdleCallback = requestIdle
@@ -343,6 +550,50 @@ async function verifySnapshotAfterDocumentShrink() {
     assert.deepEqual(errors.slice(errorStart), [], '旧窗口不得读取新文档的第 6 行')
     const ink = await sampleBand(page, { line: 4, origin: 'mounted' }, codeColor)
     assert.ok(ink.count > 80, '新文档的代码块应在地图上实际绘制')
+  } finally {
+    await page.close()
+  }
+}
+
+async function verifyClickDuringDocumentShrink() {
+  const body = count => Array.from({ length: count }, (_, i) => 'An ordinary note line ' + (i + 1))
+  const before = [...body(60), '', '> [!tip] Old marker', '> An old Callout.', '', ...body(100)].join('\n')
+  const errorStart = errors.length
+  const page = await editorPage(before, { width: 1000, height: 590 }, 2)
+  try {
+    const canvas = page.locator(canvasSelector)
+    const span = await spanAt(page, 62, 'preview')
+    const box = await canvas.boundingBox()
+    await page.evaluate(text => document.addEventListener('pointerdown', () => window.minimapFixture.init(text),
+      { capture: true, once: true }), body(40).join('\n'))
+    await page.mouse.click(box.x + box.width / 2, box.y + span.y + span.height / 2)
+    await settle(page)
+    assert.deepEqual(errors.slice(errorStart), [], 'clicking the old bitmap during replacement must not read old line 62')
+    const paint = await probe(page)
+    assert.equal(paint.lastSourceLine, 40)
+    await page.mouse.click(box.x + box.width / 2, box.y + mapYFor(paint, 36))
+    await page.waitForFunction(selector => document.querySelector(selector).scrollTop > 0, liveSelector)
+  } finally {
+    await page.close()
+  }
+}
+
+async function verifyClickDuringFold() {
+  const body = count => Array.from({ length: count }, (_, i) => 'An ordinary note line ' + (i + 1))
+  const page = await editorPage(['# Top', '', ...body(80), '', '# Next', '', ...body(120)].join('\n'),
+    { width: 1000, height: 590 }, 2)
+  try {
+    await page.evaluate(() => window.minimapFixture.cursor(1))
+    await settle(page)
+    const before = await probe(page)
+    const box = await page.locator(canvasSelector).boundingBox()
+    await page.evaluate(() => document.addEventListener('pointerdown', () => window.minimapFixture.foldTitle(),
+      { capture: true, once: true }))
+    await page.mouse.click(box.x + box.width / 2, box.y + mapYFor(before, 45))
+    await page.waitForFunction(n => window.minimapFixture.paint()?.visibleLines < n - 70, before.visibleLines)
+    await settle(page)
+    assert.equal(await page.locator(liveSelector).evaluate(el => el.scrollTop), 0,
+      'the old click must not jump to a different source line after the fold')
   } finally {
     await page.close()
   }
@@ -1018,10 +1269,21 @@ async function gallery(page, name, shots) {
 }
 
 try {
-  await verifySnapshotAfterDocumentShrink()
-  pass('全文在空闲采样前缩短：旧窗口失效，新代码块正常绘制')
   const failures = []
   for (const [name, test] of [
+    ['按下和松开 Ctrl 均保留已绘制的正文快照与离屏缩印', verifyModifierKeepsSnapshots],
+    ['Live 与 Reading 中内置 Callout 的底色在正文快照和离屏缩印内可见', verifyDefaultCalloutPaint],
+    ['列表内 Callout 正文及离屏缩印实绘，保留完整源区间', () => verifyDefaultCalloutPaint('tight')],
+    ['松列表内 Callout 跨段落空行保留列表上下文', () => verifyDefaultCalloutPaint('loose')],
+    ['Live 离屏 Callout 沿用折叠态，不绘制收起的正文', verifyOffscreenCalloutFold],
+    ['缓存的离屏 Callout 切换折叠后重拍，标题继续可见', verifyCachedCalloutFold],
+    ['Callout 的不重复窄色条不被铺成满幅底色', verifyPartialCalloutBackground],
+    ['跨 CSS 媒体查询时画布底色与富块快照都更新，期间保留旧图', verifyResponsivePalette],
+    ['滚出正文的 Callout 保留离屏重拍资格，跨媒体查询仍跟随颜色', () => verifyResponsivePalette(true)],
+    ['等价 px / rem 的缩印比例一致，不受首块自定义宽度影响', verifyReadingRelativeColumnWidth],
+    ['正文在空闲采样前缩短：旧窗口失效，新代码块正常绘制', verifySnapshotAfterDocumentShrink],
+    ['点击缩印期间替换正文不读取旧行号，下一帧仍可跳转', verifyClickDuringDocumentShrink],
+    ['点击缩印期间折叠目标不消费旧动画帧的行位置', verifyClickDuringFold],
     ['Live 跳到未挂载的第 215 行：短段落，实测居中且光标不动', () => verifyDistantLiveJump(false)],
     ['Live 跳到未挂载的第 215 行：长折行，实测居中且光标不动', () => verifyDistantLiveJump(true)],
     ['Live 富块以重挂后的实测块内比例居中；滚轮优先于补偿', verifyRenderedLiveJump],
@@ -1039,7 +1301,7 @@ try {
       failures.push(error)
     }
   }
-  if (failures.length) throw new AggregateError(failures, 'Minimap PR #758 regressions')
+  if (failures.length) throw new AggregateError(failures, 'Minimap regressions')
   await verifySplitMinimapModes()
   pass('双开关跨模式立即改变地图、正文竖条和查找锚点；关闭模式暂停采样')
   const page = await editorPage(DOC)
@@ -1528,7 +1790,7 @@ try {
     return [
       body + ' { --vsidian-code-card-background: var(--stage-code-' + name + '); }',
       body + ' .vsidian-editor-row :is(th,td) { background-color: rgb(' + table + '); }',
-      body + ' .vsidian-editor-row .callout { background-color: rgb(' + callout + '); }',
+      body + ' .vsidian-editor-row .callout { background: rgb(' + callout + '); }',
     ].join('\n')
   }
   const distant = await editorPage(remoteLines.join('\n'), { width: 1000, height: 590 }, 2, async page => {

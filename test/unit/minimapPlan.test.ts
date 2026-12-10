@@ -37,6 +37,17 @@ describe('minimapPlan', () => {
     expect(projectMinimapLines(1, []).rowToSource(1)).toBe(1)
   })
 
+  it('identifies the exact visible parts of one block independently of folds elsewhere', () => {
+    const first = projectMinimapLines(20, [{ from: 4, to: 6 }])
+    const shifted = projectMinimapLines(20, [{ from: 5, to: 7 }])
+    const elsewhere = projectMinimapLines(20, [{ from: 4, to: 6 }, { from: 12, to: 20 }])
+    const expanded = projectMinimapLines(20, [])
+    expect(first.visibilityKey(2, 9)).not.toBe(shifted.visibilityKey(2, 9))
+    expect(first.visibilityKey(2, 9)).toBe(elsewhere.visibilityKey(2, 9))
+    expect(first.visibilityKey(7, 9)).toBe(expanded.visibilityKey(7, 9))
+    expect(first.visibilityKey(4, 5)).not.toBe(expanded.visibilityKey(4, 5))
+  })
+
   it('slides a bounded proportional window from beginning to end without stretching short documents', () => {
     const start = planMinimapViewport(800, 100_000, 0, 35, 0)
     const middle = planMinimapViewport(800, 100_000, 49_983, 50_018, 0.5)

@@ -41,6 +41,8 @@ export interface MinimapLineProjection {
   sourceToRow(line: number): number | null
   /** 0 基连续源码位置 → 0 基连续地图位置；落入折叠区间时贴到接缝。 */
   projectBoundary(source: number): number
+  /** 源码闭区间内的可见分段身份，不受区间外的折叠影响。 */
+  visibilityKey(fromLine: number, toLine: number): string
 }
 
 /** 只按折叠段建立索引，而非扫描/分配每个源码行。嵌套段自然而然被并入。 */
@@ -63,7 +65,7 @@ export function projectMinimapLines(lines: number, hidden: readonly MinimapLineR
   }
   add(lines + 1)
 
-  const startAt = (key: number, by: 'before' | 'from'): VisibleRun | undefined => {
+  const indexAt = (key: number, by: 'before' | 'from'): number => {
     let lo = 0
     let hi = visible.length
     while (lo < hi) {
@@ -71,22 +73,37 @@ export function projectMinimapLines(lines: number, hidden: readonly MinimapLineR
       if (visible[mid]![by] <= key) lo = mid + 1
       else hi = mid
     }
-    return visible[lo - 1]
+    return lo - 1
   }
   return {
     lines: count,
     rowToSource(row) {
       const index = clamp(row, 1, count) - 1
-      const run = startAt(index, 'before')
+      const run = visible[indexAt(index, 'before')]
       return run ? run.from + index - run.before : 1
     },
     sourceToRow(line) {
-      const run = startAt(line, 'from')
+      const run = visible[indexAt(line, 'from')]
       return run && line < run.to ? run.before + line - run.from + 1 : null
     },
     projectBoundary(source) {
-      const run = startAt(source + 1, 'from')
+      const run = visible[indexAt(source + 1, 'from')]
       return run ? run.before + clamp(source - (run.from - 1), 0, run.to - run.from) : 0
+    },
+    visibilityKey(fromLine, toLine) {
+      if (count === lines) return 'all'
+      const start = Math.max(0, indexAt(fromLine, 'from'))
+      const first = visible[start]
+      if (first && first.from <= fromLine && first.to > toLine) return 'all'
+      const parts: string[] = []
+      for (let i = start; i < visible.length; i++) {
+        const run = visible[i]!
+        if (run.from > toLine) break
+        const from = Math.max(fromLine, run.from)
+        const to = Math.min(toLine + 1, run.to)
+        if (from < to) parts.push(`${from}-${to}`)
+      }
+      return parts.join(',')
     },
   }
 }

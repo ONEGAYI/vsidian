@@ -634,7 +634,8 @@ export const calloutFoldExtension: Extension = [
  * 行首 = span.key，渲染期 readingMarkdown 变换挂点）精确匹配折叠视图——
  * 挂 is-collapsible/is-collapsed 状态类（T01 固定口径）、向 .callout-title
  * 尾部注入箭头（click 回调走 onToggle 翻转状态源）。range 限定 span 命中
- * 域（块区间过滤——主文虚拟化按块装饰）；缺省全部（无布局全量容器一次
+ * 域（块区间过滤——主文虚拟化按块装饰）；片段的 DOM 键用 sourceOffset
+ * 从全文键换算，range 仍是全文坐标。缺省全部（无布局全量容器一次
  * 装饰，T08 引用实例回退路径）。按序 zip 会把不可折叠 callout（无符号/
  * 标题-only）错配进可折叠序列；锚点缺失（防御）不装饰不崩溃。
  *
@@ -645,7 +646,7 @@ export function decorateCalloutFoldControlsIn(
   el: HTMLElement | ParentNode,
   folds: ReadonlyArray<{ span: CalloutFoldSpan; folded: boolean }>,
   onToggle: (key: number) => void,
-  range?: { start: number; end: number },
+  range?: { start: number; end: number; sourceOffset?: number },
 ): void {
   for (const arrow of el.querySelectorAll('.callout-fold')) {
     arrow.remove()
@@ -668,7 +669,7 @@ export function decorateCalloutFoldControlsIn(
     domByKey.set(dom.getAttribute('data-vsidian-src-start') ?? '', dom)
   }
   for (const v of inRange) {
-    const dom = domByKey.get(String(v.span.key))
+    const dom = domByKey.get(String(v.span.key - (range?.sourceOffset ?? 0)))
     if (!dom) {
       continue
     }
