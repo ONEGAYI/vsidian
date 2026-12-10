@@ -385,6 +385,8 @@ export class VaultIndexService {
   /** 按深度降序的根键列表（最具体根优先匹配） */
   private rootOrder: string[] = []
   private readonly listeners = new Set<() => void>()
+  /** 按落盘路径串行提交；根移除再加入时仍沿用同一文件的写入顺序。 */
+  private readonly catalogWriteTails = new Map<string, Promise<void>>()
   private disposed = false
   private readonly scanBatch: number
   private readonly unsavedDebounce: number
@@ -2161,20 +2163,13 @@ export class VaultIndexService {
       state.catalog = entries
       state.catalogComplete = listed.failedDirs.length === 0
       state.catalogGen++
-      this.notify()
-      await this.commitCatalog(state)
-      // 写盘期间可能有新的扫描接管。旧轮不能复位新轮的扫描标志，否则增量
-      // 事件会直写旧清单，随后又被新轮较早的枚举结果覆盖。
-      if (cancelled()) {
-        return
-      }
       // 扫描窗口内到达的事件重放（fromReplay 绕过 pending 登记；残留由
-      // 周期核验兜底）。重放前复位 catalogScanning：整体覆盖已发生
+      // 周期核验兜底）。发布时复位 catalogScanning：整体覆盖已发生
       // （entries 已发布为权威清单），重放的三态登记必须走直写——否则
       // applyCatalogUpsert 的 F15 拦截会把同一事件回填 pending，重放循环
-      // 永不收敛（CI s3 实证：扫描窗口内 watcher 事件到达即死循环，
-      // scanCatalog 永不返回、清单事件永不上清）
+      // 永不收敛。发布与复位之间不等落盘，避免旧轮写盘阻塞新轮交接。
       state.catalogScanning = false
+      this.notify()
       for (
         let pending = [...state.catalogPendingEvents];
         pending.length > 0 && !cancelled();
@@ -2244,6 +2239,10 @@ export class VaultIndexService {
         if (completeChanged || affected.size > 0) {
           await this.runShortnameRejudge(state, completeChanged ? 'all' : affected)
         }
+      }
+      // 先交还内存清单和增量，再等本轮快照落盘；串行写入的等待只影响持久化。
+      if (!cancelled()) {
+        await this.commitCatalog(state)
       }
     } finally {
       if (state.catalogOwner === owner) {
@@ -2410,18 +2409,31 @@ export class VaultIndexService {
   /** 清单落盘（单文件原子写——临时写 + rename 由端口保证；写失败仅影响
    *  持久化，内存清单与 notify 照常，下一轮提交兜底） */
   private async commitCatalog(state: RootIndexState): Promise<void> {
-    if (this.disposed || !state.catalog) {
+    // 文件事件的异步读盘可能晚于根移除；旧实例即使最后才请求写入，也不能入队。
+    if (this.disposed || this.roots.get(this.normKey(state.fsPath)) !== state || !state.catalog) {
       return
     }
+    const baseDir = this.baseDirOf(state)
+    const path = `${baseDir}/catalog.json`
     const content = serializeVaultCatalog(state.catalog.values(), state.catalogComplete)
+    const write = (this.catalogWriteTails.get(path) ?? Promise.resolve()).then(async () => {
+      try {
+        await this.storage.ensureDir(baseDir)
+        await this.storage.writeFile(path, content)
+      } catch (err) {
+        console.warn(
+          `[vsidian] 全文件清单写入失败（root=${state.fsPath}）：` +
+          `${err instanceof Error ? err.message : String(err)}；下一轮提交兜底`,
+        )
+      }
+    })
+    this.catalogWriteTails.set(path, write)
     try {
-      await this.storage.ensureDir(this.baseDirOf(state))
-      await this.storage.writeFile(`${this.baseDirOf(state)}/catalog.json`, content)
-    } catch (err) {
-      console.warn(
-        `[vsidian] 全文件清单写入失败（root=${state.fsPath}）：` +
-        `${err instanceof Error ? err.message : String(err)}；下一轮提交兜底`,
-      )
+      await write
+    } finally {
+      if (this.catalogWriteTails.get(path) === write) {
+        this.catalogWriteTails.delete(path)
+      }
     }
   }
 
