@@ -560,7 +560,7 @@ const liveEndSpace = ViewPlugin.fromClass(class {
       read: (measured) => this.endLayout(measured).space,
       write: (height) => {
         this.measuring = false
-        this.setSpace(view, height)
+        this.setSpace(view, height, true)
       },
     })
   }
@@ -591,10 +591,21 @@ const liveEndSpace = ViewPlugin.fromClass(class {
     return { space: Math.max(0, scrollDOM.clientHeight - (height + insets) / scaleY), scrollTop }
   }
 
-  private setSpace(view: EditorView, height: number): void {
-    const style = view.scrollDOM.style
+  private setSpace(view: EditorView, height: number, keepEnd = false): void {
+    const scroller = view.scrollDOM
+    const { style } = scroller
     const value = `${height}px`
-    if (style.getPropertyValue(LIVE_END_SPACE) !== value) style.setProperty(LIVE_END_SPACE, value)
+    if (style.getPropertyValue(LIVE_END_SPACE) === value) return
+    // 滚轮可能在 read 与 write 之间到达旧底部。以写入前的位置为准，
+    // 让已触底的视口跟随新滚动范围；restore 则使用自己的已保存距离。
+    let atOldEnd = false
+    if (keepEnd) {
+      const { scrollHeight, clientHeight, scrollTop } = scroller
+      const oldEnd = scrollHeight - clientHeight
+      atOldEnd = oldEnd > 0 && scrollTop > 0 && Math.abs(oldEnd - scrollTop) <= 1
+    }
+    style.setProperty(LIVE_END_SPACE, value)
+    if (atOldEnd) scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight
   }
 
   restore(view: EditorView, endGap: number): void {

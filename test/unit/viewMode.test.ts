@@ -374,6 +374,24 @@ describe('持久化与 webview 重载恢复', () => {
     }
   })
 
+  it('文末留白测量不把超出旧滚动范围的 Live 位置当成贴底', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
+    const c = mountMode(makeBridge(), DOC.repeat(30))
+    const scroller = c.getView()!.scrollDOM
+    try {
+      Object.defineProperties(scroller, {
+        scrollHeight: { value: 600 },
+        clientHeight: { value: 400 },
+      })
+      scroller.scrollTop = 220
+      vi.advanceTimersByTime(20)
+      expect(scroller.scrollTop).toBe(220)
+    } finally {
+      c.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('reading 纯滚动后立即销毁重建，恢复独立视口位置', () => {
     const h = makeBridge()
     const longDoc = DOC.repeat(30)
