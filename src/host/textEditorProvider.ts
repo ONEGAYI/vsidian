@@ -1417,12 +1417,29 @@ export function createTextEditorProvider(
       })
   }
 
-  /** 活动文本标签不等于工作台焦点：输入框等控件能先接走全局历史命令。
-   *  调用方校验目标编辑器后，在同一次工作台命令中聚焦编辑组并执行原生历史。 */
-  const executeNativeHistory = async (op: 'undo' | 'redo'): Promise<boolean> =>
-    vscode.commands.executeCommand('runCommands', {
-      commands: ['workbench.action.focusActiveEditorGroup', op],
-    }).then(() => true, () => false)
+  const nativeHistoryCompletionCommand = 'onegayi.vsidian._completeNativeHistory'
+  let nativeHistorySequence = 0
+  const unfinishedNativeHistory = new Set<number>()
+  context.subscriptions.push(vscode.commands.registerCommand(nativeHistoryCompletionCommand, (sequence: number) => {
+    unfinishedNativeHistory.delete(sequence)
+  }))
+
+  /** 活动文本标签不等于工作台焦点。保留同一工作台序列以先聚焦再操作；
+   *  runCommands 会吞子命令异常，只有执行到序列末尾的回执才确认派发。 */
+  const executeNativeHistory = async (op: 'undo' | 'redo'): Promise<boolean> => {
+    const sequence = ++nativeHistorySequence
+    unfinishedNativeHistory.add(sequence)
+    try {
+      await vscode.commands.executeCommand('runCommands', {
+        commands: ['workbench.action.focusActiveEditorGroup', op, { command: nativeHistoryCompletionCommand, args: [sequence] }],
+      })
+      return !unfinishedNativeHistory.has(sequence)
+    } catch {
+      return false
+    } finally {
+      unfinishedNativeHistory.delete(sequence)
+    }
+  }
 
   const isActiveNativeTextTabOf = (doc: vscode.TextDocument, expected?: vscode.TextEditor): boolean => {
     const { activeTab, viewColumn } = vscode.window.tabGroups.activeTabGroup
@@ -1538,8 +1555,10 @@ export function createTextEditorProvider(
     op: 'undo' | 'redo',
   ): Promise<boolean> => {
     try {
-      return await withNativeHistoryEditor(doc, async () =>
-        executeNativeHistory(op), { originUri, restore: 'previous' }) ?? false
+      return await withNativeHistoryEditor(doc, async () => {
+        const beforeVersion = doc.version
+        return await executeNativeHistory(op) && doc.version > beforeVersion
+      }, { originUri, restore: 'previous' }) ?? false
     } catch {
       return false
     }

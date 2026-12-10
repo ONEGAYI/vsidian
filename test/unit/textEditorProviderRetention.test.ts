@@ -5,6 +5,7 @@ import { builtinEnvironments } from 'vitest/runtime'
 import * as vscode from 'vscode'
 import { createTextEditorProvider } from '../../src/host/textEditorProvider'
 import { DocumentSession } from '../../src/host/documentSession'
+import { WikilinkBlockIdCoordinator } from '../../src/host/wikilinkBlockIdCoordinator'
 import { installHostLocale } from '../../src/shared/locales'
 import type { HostToWebview, WebviewToHost } from '../../src/shared/protocol'
 import type { RetentionBudgetStats } from '../../src/host/panelRetentionBudget'
@@ -66,7 +67,17 @@ vi.mock('vscode', async () => {
     commands: {
       async executeCommand(id: string, ...args: unknown[]) {
         if (id !== 'runCommands') return io.execute(id, ...args)
-        for (const command of (args[0] as { commands: string[] }).commands) await io.execute(command)
+        const { commands } = args[0] as { commands: Array<string | { command: string; args: unknown[] }> }
+        try {
+          for (const item of commands) {
+            const { command, args: params } = typeof item === 'string' ? { command: item, args: [] } : item
+            const handler = io.commands.get(command)
+            if (handler) await handler(...params)
+            else await io.execute(command, ...params)
+          }
+        } catch {
+          // 1.82.3 的工作台停止后续子命令并显示通知，不向 runCommands 调用者抛错。
+        }
       },
       registerCommand: (id: string, fn: (...args: any[]) => unknown) => { io.commands.set(id, fn); return event() },
     },
@@ -3528,12 +3539,16 @@ describe('编辑器保活的代次边界', () => {
       })
       const executedOn: string[] = []
       let focusTarget: string | undefined
+      let nativeOutcome: 'edited' | 'throw' | 'no-change' = 'edited'
+      const onHistoryApplied = vi.spyOn(WikilinkBlockIdCoordinator.prototype, 'onHistoryApplied')
       io.execute.mockImplementation(async (command: string, uri?: vscode.Uri) => {
         if (command === 'workbench.action.focusActiveEditorGroup') {
           const cur = activeTabGroup.activeTab?.input
           focusTarget = cur instanceof vscode.TabInputText ? cur.uri.toString() : undefined
         } else if (command === op) {
           executedOn.push(focusTarget ?? 'workbench-input')
+          if (nativeOutcome === 'throw') throw new Error('原生历史命令失败')
+          if (nativeOutcome === 'no-change') return
           if (focusTarget === c.uri.toString()) applyDocChange(c, { rangeOffset: 0, rangeLength: 5, text: 'C-bad' })
           if (focusTarget === b.uri.toString()) {
             // 一笔 B 原生历史可以合法地同时撤回/重做另一个资源。
@@ -3595,6 +3610,20 @@ describe('编辑器保活的代次边界', () => {
       expect(a.getText()).toBe('![[ref-b]]\n原子\n')
       expect(c.getText()).toBe('C-now\n')
       expect(activeTabGroup.activeTab).toBe(aTab)
+      expect(onHistoryApplied).toHaveBeenCalledExactlyOnceWith(b.uri.toString(), op)
+
+      // 命令失败被工作台吞下，或正常结束但空栈不推进版本，都不是 B 的已应用历史。
+      const before = b.version
+      for (const outcome of ['throw', 'no-change'] as const) {
+        nativeOutcome = outcome
+        onHistoryApplied.mockClear()
+        request()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(activeTabGroup.activeTab).toBe(aTab)
+        expect(b.version).toBe(before)
+        expect(onHistoryApplied).not.toHaveBeenCalled()
+      }
+      expect(executedOn).toEqual(Array(3).fill(b.uri.toString()))
     },
   )
 
@@ -3641,8 +3670,10 @@ describe('编辑器保活的代次边界', () => {
         }
       })
       let switchAfterFirstStep = false
+      let failingChild: string | undefined
       const executedOn: string[] = []
       io.execute.mockImplementation(async (command: string, uri?: vscode.Uri) => {
+        if (command === failingChild) throw new Error('工作台子命令失败')
         if (command === op) {
           const cur = activeTabGroup.activeTab?.input
           const targetUri = cur instanceof vscode.TabInputText ? cur.uri.toString() : 'other'
@@ -3732,6 +3763,20 @@ describe('编辑器保活的代次边界', () => {
       expect(await distinct).toEqual({ executedSteps: 2 })
       expect(activeTabGroup.activeTab).toBe(aTab)
       expect(previousPage.probe()).toBeDefined() // D 留在后台，路由结束后恢复预算判断
+
+      // 聚焦或历史子命令异常时，runCommands 仍兑现但不会继续后续子命令。
+      // 本组须立即停止，不把它当成已派发的空栈操作等 4 秒版本回流。
+      const before = b.version
+      for (const child of ['workbench.action.focusActiveEditorGroup', op]) {
+        failingChild = child
+        io.execute.mockClear()
+        let report: unknown
+        void Promise.resolve(runGroup(b.uri.toString(), op, 2, a.uri.toString())).then((result) => { report = result })
+        await vi.waitFor(() => expect(report).toEqual({ executedSteps: 0 }), { timeout: 100 })
+        expect(io.execute.mock.calls.filter(([cmd]) => cmd === op)).toHaveLength(child === op ? 1 : 0)
+        expect(b.version).toBe(before)
+        expect(activeTabGroup.activeTab).toBe(aTab)
+      }
     },
   )
 })
