@@ -354,10 +354,28 @@ export const addonHistoryCases: Array<[string, () => Promise<void>]> = [
       t.input instanceof vscode.TabInputText && t.input.uri.toString() === bUri)
     assert(bTextTabs.length === 0, `B 临时标签应收口，剩余 ${bTextTabs.length}`)
 
-    // 重做恢复整组；A 仍不动
-    const r2 = await history(bUri, 'redo', aUri)
+    // B 的标签和 TextEditor 已激活，但工作台输入框可以持有实际焦点。
+    // 全局 redo 不能被这个输入框吞掉；应恢复 B 整组并回 A。
+    const input = vscode.window.createInputBox()
+    let inputShown = false
+    const onEditor = vscode.window.onDidChangeActiveTextEditor((editor) => {
+      if (!inputShown && editor?.document.uri.toString() === bUri) {
+        inputShown = true
+        input.show()
+      }
+    })
+    const beforeRedo = bDoc.version
+    const r2 = await history(bUri, 'redo', aUri).finally(() => {
+      onEditor.dispose()
+      input.dispose()
+    })
+    assert(inputShown, 'B 激活后应实际走到工作台输入框接收焦点的对照')
     assert(r2.executedSteps === 2 && bDoc.getText() === 'V01引用B基\nxXyY', `B 整组重做：${JSON.stringify(r2)}`)
-    assert(aDoc.version === aVersionBefore, '重做 B 仍不得动 A')
+    assert(bDoc.version === beforeRedo + 2, '重做 B 每笔推进一版')
+    assert(aDoc.getText() === A_T0 && aDoc.version === aVersionBefore, '重做 B 仍不得动 A')
+    const restored = vscode.window.tabGroups.activeTabGroup.activeTab?.input
+    assert(restored instanceof vscode.TabInputCustom && restored.viewType === VIEW_TYPE && restored.uri.toString() === aUri,
+      '重做整组完成后应恢复来源 A 的自定义标签')
 
     // 原生源码编辑器入口：在 B 的原生编辑器单步撤销 → 协调器补完整组
     const beforeNative = bDoc.version

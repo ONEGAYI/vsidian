@@ -64,7 +64,10 @@ vi.mock('vscode', async () => {
     },
     env: { language: 'en', clipboard: { writeText: io.copy } }, extensions: { onDidChange: event },
     commands: {
-      executeCommand: io.execute,
+      async executeCommand(id: string, ...args: unknown[]) {
+        if (id !== 'runCommands') return io.execute(id, ...args)
+        for (const command of (args[0] as { commands: string[] }).commands) await io.execute(command)
+      },
       registerCommand: (id: string, fn: (...args: any[]) => unknown) => { io.commands.set(id, fn); return event() },
     },
     window: {
@@ -3481,7 +3484,7 @@ describe('编辑器保活的代次边界', () => {
   })
 
   it.each(['undo', 'redo'] as const)(
-    'vsidianPR738-004：嵌入单步 %s 等待失焦期切到 C 时取消命令且不抢回焦点，稳定停在 B 时正常执行',
+    'vsidianPR738-004：嵌入单步 %s 激活时切到 C 不抢焦点，仍在 B 时按工作台实际焦点执行',
     async (op) => {
       vi.useFakeTimers()
       const a = document('ref-a', '![[ref-b]]\n')
@@ -3505,6 +3508,7 @@ describe('编辑器保活的代次边界', () => {
       const { activeTabGroup } = vscode.window.tabGroups
       const bEditor = { document: b, viewColumn: 1 }
       const cEditor = { document: c, viewColumn: 1 }
+      let activation: ReturnType<typeof gate<void>> | undefined
       page.panel.viewColumn = 1
       Object.assign(activeTabGroup, { tabs, activeTab: aTab, viewColumn: 1 })
       Object.assign(vscode.window.tabGroups, { all: [activeTabGroup] })
@@ -3514,6 +3518,7 @@ describe('编辑器保活的代次边界', () => {
           Object.assign(activeTabGroup, { activeTab: bTab })
           Object.assign(vscode.window, { activeTextEditor: bEditor })
           page.show(false)
+          await activation?.promise
           return bEditor
         }
       })
@@ -3522,13 +3527,15 @@ describe('编辑器保活的代次边界', () => {
         return true
       })
       const executedOn: string[] = []
+      let focusTarget: string | undefined
       io.execute.mockImplementation(async (command: string, uri?: vscode.Uri) => {
-        if (command === op) {
+        if (command === 'workbench.action.focusActiveEditorGroup') {
           const cur = activeTabGroup.activeTab?.input
-          const targetUri = cur instanceof vscode.TabInputText ? cur.uri.toString() : 'other'
-          executedOn.push(targetUri)
-          if (targetUri === c.uri.toString()) applyDocChange(c, { rangeOffset: 0, rangeLength: 5, text: 'C-bad' })
-          if (targetUri === b.uri.toString()) {
+          focusTarget = cur instanceof vscode.TabInputText ? cur.uri.toString() : undefined
+        } else if (command === op) {
+          executedOn.push(focusTarget ?? 'workbench-input')
+          if (focusTarget === c.uri.toString()) applyDocChange(c, { rangeOffset: 0, rangeLength: 5, text: 'C-bad' })
+          if (focusTarget === b.uri.toString()) {
             // 一笔 B 原生历史可以合法地同时撤回/重做另一个资源。
             applyDocChange(b, { rangeOffset: 0, rangeLength: 5, text: `B-${op}` })
             applyDocChange(a, { rangeOffset: a.getText().length, rangeLength: 0, text: '原子\n' })
@@ -3542,14 +3549,17 @@ describe('编辑器保活的代次边界', () => {
       const request = () => page.send({ kind: 'refEdit.message', ...ref, portId: pushed.portId,
         message: { kind: 'history.request', op } })
 
-      // 1) 负向：等待失焦期间（40ms）用户切到 C → 不执行全局 undo/redo、C 与 B 均不变、焦点停留在 C 不被抢回
+      // 1) 负向：showTextDocument 尚未返回时用户切 C → 不执行历史、不抢回焦点。
+      activation = gate()
       request()
-      await vi.advanceTimersByTimeAsync(40)
+      await vi.waitFor(() => expect(activeTabGroup.activeTab).toBe(bTab))
       expect(activeTabGroup.activeTab).toBe(bTab)
       Object.assign(activeTabGroup, { activeTab: cTab })
       Object.assign(vscode.window, { activeTextEditor: cEditor })
       // 等待期间新增的 B 副本不属于本次激活，不能因同 URI 被扫掉。
       Object.assign(vscode.window.tabGroups, { all: [activeTabGroup, { viewColumn: 2, tabs: [otherBTab] }] })
+      activation.resolve()
+      activation = undefined
       await vi.advanceTimersByTimeAsync(400)
       expect(executedOn).toEqual([])
       expect(c.getText()).toBe('C-now\n')
@@ -3557,22 +3567,25 @@ describe('编辑器保活的代次边界', () => {
       expect(activeTabGroup.activeTab).toBe(cTab)
       expect(io.execute).not.toHaveBeenCalledWith('vscode.openWith', a.uri, 'onegayi.vsidian.editor', 1)
       expect(io.execute).not.toHaveBeenCalledWith('workbench.action.closeActiveEditor')
-      expect(io.closeTab.mock.calls).toEqual([[bTab, true]])
+      expect(io.closeTab).not.toHaveBeenCalled() // 激活返回前已切走，宿主不能确认临时标签归属
 
       // 活动 tab 与活动文本编辑器可能分开同步，不能从其一推断另一个的归属。
       for (const activeTextEditor of [undefined, { document: b, viewColumn: 2 }]) {
         Object.assign(activeTabGroup, { activeTab: aTab })
         page.show(true)
+        activation = gate()
         request()
-        await vi.advanceTimersByTimeAsync(40)
+        await vi.waitFor(() => expect(activeTabGroup.activeTab).toBe(bTab))
         Object.assign(vscode.window, { activeTextEditor })
+        activation.resolve()
+        activation = undefined
         await vi.advanceTimersByTimeAsync(400)
         expect(executedOn).toEqual([])
         expect(activeTabGroup.activeTab).toBe(bTab)
-        expect(io.closeTab.mock.calls).toEqual([[bTab, true]]) // 不关闭归属不明的活动 B
+        expect(io.closeTab).not.toHaveBeenCalled() // 不关闭归属不明的活动 B
       }
 
-      // 2) 正向对照：回到 A 且 B 稳定停在前台 → 正常路由到 B 并回到 A
+      // 2) 正向：B 的标签已在前台，实际焦点还在工作台输入框 → 先聚焦 B 再执行并回 A。
       Object.assign(activeTabGroup, { activeTab: aTab })
       page.show(true)
       request()
@@ -3586,7 +3599,7 @@ describe('编辑器保活的代次边界', () => {
   )
 
   it.each(['undo', 'redo'] as const)(
-    'vsidianPR738-004：嵌入组历史 %s 等待期/步间切 C 立即中止不误改不抢焦点，正常执行时保护 A 不休眠',
+    'vsidianPR738-004：嵌入组历史 %s 激活时或步间切 C 中止，正常执行时保护 A 不休眠',
     async (op) => {
       vi.useFakeTimers()
       const a = document('grp-a', '![[grp-b]]\n')
@@ -3606,6 +3619,7 @@ describe('编辑器保活的代次边界', () => {
       const cTab = { input: new vscode.TabInputText(c.uri) }
       const bEditor = { document: b, viewColumn: 1 }
       const cEditor = { document: c, viewColumn: 1 }
+      let activation: ReturnType<typeof gate<void>> | undefined
       page.panel.viewColumn = 1
       const tabs: Array<{ input: vscode.TabInputCustom | vscode.TabInputText }> = [aTab, cTab]
       const { activeTabGroup } = vscode.window.tabGroups
@@ -3622,6 +3636,7 @@ describe('编辑器保活的代次边界', () => {
           page.ack()
           previousPage?.show(false)
           previousPage?.ack()
+          await activation?.promise
           return bEditor
         }
       })
@@ -3650,13 +3665,16 @@ describe('编辑器保活的代次边界', () => {
       })
       const runGroup = io.commands.get('onegayi.vsidian._test.addonHistory.t03GroupHistory')!
 
-      // 1) 等待失焦期间切到 C → 中止（0 步、route-unavailable）、不改 C、不抢焦点、A 全程受保护未休眠
+      // 1) 激活未返回时切到 C → 中止（0 步、route-unavailable），A 全程受保护。
+      activation = gate()
       const pWaitCut = runGroup(b.uri.toString(), op, 2, a.uri.toString()) as Promise<{ executedSteps: number; aborted?: string }>
-      await vi.advanceTimersByTimeAsync(40)
+      await vi.waitFor(() => expect(activeTabGroup.activeTab).toBe(bTab))
       expect(stat(a)?.state).toBe('retained')
       expect(page.probe()).toBeUndefined()
       Object.assign(activeTabGroup, { activeTab: cTab })
       Object.assign(vscode.window, { activeTextEditor: cEditor })
+      activation.resolve()
+      activation = undefined
       await vi.advanceTimersByTimeAsync(400)
       expect(await pWaitCut).toEqual({ executedSteps: 0, aborted: 'route-unavailable' })
       expect(executedOn).toEqual([])
@@ -3702,11 +3720,14 @@ describe('编辑器保活的代次边界', () => {
 
       // D 就绪后允许正常切换；实际隐藏的 D 和持有 B 端口的 A 都受保护。
       previousPage.ready()
+      activation = gate()
       const distinct = runGroup(b.uri.toString(), op, 2, a.uri.toString())
-      await vi.advanceTimersByTimeAsync(40)
+      await vi.waitFor(() => expect(activeTabGroup.activeTab).toBe(bTab))
       expect(stat(a)?.state).toBe('retained')
       expect(stat(d)?.state).toBe('retained')
       expect(previousPage.probe()).toBeUndefined()
+      activation.resolve()
+      activation = undefined
       await vi.advanceTimersByTimeAsync(500)
       expect(await distinct).toEqual({ executedSteps: 2 })
       expect(activeTabGroup.activeTab).toBe(aTab)

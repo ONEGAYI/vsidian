@@ -1273,6 +1273,7 @@ export function createTextEditorProvider(
       isActiveCustomEditor: (uriStr) =>
         isActiveTabCustomEditorOf(vscode.window.tabGroups.activeTabGroup.activeTab, VIEW_TYPE, uriStr),
       isActiveNativeEditor: (doc) => isActiveNativeTextTabOf(doc),
+      executeNativeHistory: (op) => executeNativeHistory(op),
       runNativeHistory: (doc, run, originUri) => withNativeHistoryEditor(doc, run,
         originUri ? { originUri, restore: 'origin' } : undefined),
     })
@@ -1416,9 +1417,12 @@ export function createTextEditorProvider(
       })
   }
 
-  // 1.82.3 的保活 webview 只在 250ms 轮询发现焦点变化后释放 undo/redo；
-  // 仅在从已就绪 Vsidian 面板切入原生编辑器时等一个轮询周期。
-  const settleHistoryWebviewBlur = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 320))
+  /** 活动文本标签不等于工作台焦点：输入框等控件能先接走全局历史命令。
+   *  调用方校验目标编辑器后，在同一次工作台命令中聚焦编辑组并执行原生历史。 */
+  const executeNativeHistory = async (op: 'undo' | 'redo'): Promise<boolean> =>
+    vscode.commands.executeCommand('runCommands', {
+      commands: ['workbench.action.focusActiveEditorGroup', op],
+    }).then(() => true, () => false)
 
   const isActiveNativeTextTabOf = (doc: vscode.TextDocument, expected?: vscode.TextEditor): boolean => {
     const { activeTab, viewColumn } = vscode.window.tabGroups.activeTabGroup
@@ -1453,8 +1457,7 @@ export function createTextEditorProvider(
     const previousCustom = previous instanceof vscode.TabInputCustom && previous.viewType === VIEW_TYPE
       ? previous : undefined
     if (previousCustom) {
-      // pre/index.html 尚未安装焦点观察器时切走，可能根本没有 did-blur；
-      // 此时等待 320ms 也无效。不要主动切走一个尚未 ready 的活动 Vsidian 页。
+      // 临时切换只从已经就绪、可继续复用和恢复的活动 Vsidian 页发起。
       const entry = findEntry(previousCustom.uri)
       if (!entry || ![...entry.panels].some(([id, panel]) =>
         panel.visible && panel.viewColumn === viewColumn &&
@@ -1491,7 +1494,6 @@ export function createTextEditorProvider(
         if (!isActiveNativeTextTabOf(doc, editor)) routeLost = true
         return !routeLost
       }
-      if (previousCustom) await settleHistoryWebviewBlur()
       if (!ownsRoute()) return undefined
       const result = await run(ownsRoute)
       if (returnPath && ownsRoute()) {
@@ -1537,7 +1539,7 @@ export function createTextEditorProvider(
   ): Promise<boolean> => {
     try {
       return await withNativeHistoryEditor(doc, async () =>
-        vscode.commands.executeCommand(op).then(() => true, () => false), { originUri, restore: 'previous' }) ?? false
+        executeNativeHistory(op), { originUri, restore: 'previous' }) ?? false
     } catch {
       return false
     }
@@ -1549,12 +1551,13 @@ export function createTextEditorProvider(
     op: 'undo' | 'redo',
     steps: number,
     canExecuteStep: () => boolean,
+    executeStep = () => vscode.commands.executeCommand(op).then(() => true, () => false),
   ): Promise<HostHistoryGroupResult> => {
     let executed = 0
     for (let i = 0; i < steps; i++) {
       if (!canExecuteStep()) return { executedSteps: executed, aborted: 'route-unavailable' }
       const beforeVersion = doc.version
-      const ran = await vscode.commands.executeCommand(op).then(() => true, () => false)
+      const ran = await executeStep()
       if (!ran) break
       if (!await waitForDocVersion(doc, beforeVersion + 1, 4000)) {
         return { executedSteps: executed, aborted: 'version-mismatch' }
@@ -1572,7 +1575,7 @@ export function createTextEditorProvider(
   ): Promise<HostHistoryGroupResult> => {
     try {
       return await withNativeHistoryEditor(doc, (ownsRoute) =>
-        runHistoryStepsCore(doc, op, steps, ownsRoute), { originUri, restore: 'origin' }) ??
+        runHistoryStepsCore(doc, op, steps, ownsRoute, () => executeNativeHistory(op)), { originUri, restore: 'origin' }) ??
         { executedSteps: 0, aborted: 'route-unavailable' }
     } catch {
       return { executedSteps: 0, aborted: 'route-unavailable' }
