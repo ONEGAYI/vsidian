@@ -69,6 +69,7 @@ import { applyObsidianDomAlias } from '../shared/obsidianAlias'
 import { hitRevealContextOf, hitRevealField, hitRevealTouchesLine, type HitRevealContext } from './hitReveal'
 import { collectColumnSamples, tableGridTemplate, type TableReadabilityInput } from './tableColumnWidth'
 import { sameTableRegion, tableRegionField } from './tableRegionField'
+import { tableCellBody, tableCellInputRange, type TableCellBodies } from './tableCellInputState'
 import { TABLE_REGION_CLASSES, tableRegionCellClasses, type TableRegion } from './tableRegion'
 import { tableMetricsExtension, tableMetricsFacet } from './tableMetrics'
 import { tableHeightScheduler } from './tableHeightScheduler'
@@ -100,6 +101,7 @@ import {
   tableRowCellsForColumns,
   tableCellBreaks,
   type TableAlign,
+  type TableCellRange,
 } from '../shared/tableCells'
 
 /** 标题类名（#5 契约保持不变） */
@@ -555,8 +557,7 @@ const tableEscapedPipeRevealDeco = Decoration.mark({ class: LIVE_CLASS_NAMES.tab
 // 转义符通用显隐（表格外）：默认隐藏 / 触及行浅色显形，色口径同块 id 淡化
 const escapeDeco = Decoration.mark({ class: LIVE_CLASS_NAMES.escape })
 const escapeRevealDeco = Decoration.mark({ class: LIVE_CLASS_NAMES.escapeReveal })
-// 行尾一个 Markdown 填充空格保留文字节点供原生输入/IME 使用，但不参与
-// 可见排版。不要替换成零宽 widget：删空格再输入曾使光标显示在后一列。
+// 格缘源码空格保留位置映射；可见留白由格盒承担，换行不另加缩进。
 const tableGridPaddingDeco = Decoration.mark({ class: 'vsidian-table-grid-padding' })
 class TableCellBreakWidget extends WidgetType {
   eq(): boolean { return true }
@@ -1023,6 +1024,7 @@ function emitTableRowMarks(
   columns?: number,
   region: TableRegion | null = null,
   rowCount = 0,
+  inputRange?: TableCellBodies,
 ): void {
   const line = doc.lineAt(node.from)
   const header = node.name === 'TableHeader'
@@ -1050,12 +1052,10 @@ function emitTableRowMarks(
         ? tableGridCellDeco(aligns?.[col] ?? null, regionCls).range(cell.from, cell.to)
         : emptyTableCellDecoFor(aligns?.[col] ?? null,
           selection.ranges.some((range) => range.empty && range.head === cell.from), regionCls).range(cell.from))
-      // 独立输入面可以把用户刚输入的空格置于格尾；此时真实落点就是
-      // cell.to，空格须参与排版。源码原有格式填充仍保持透明。
-      if (cell.to > cell.from && doc.sliceString(cell.to - 1, cell.to) === ' ' &&
-          !selection.ranges.some(range => range.empty && range.head === cell.to)) {
-        out.push(tableGridPaddingDeco.range(cell.to - 1, cell.to))
-      }
+      // 同一份正文范围也驱动 textarea；新输入的空格可见，旧格式空白整段零宽。
+      const { from, to } = tableCellBody(inputRange, cell)
+      if (from > cell.from) out.push(tableGridPaddingDeco.range(cell.from, from))
+      if (to < cell.to) out.push(tableGridPaddingDeco.range(to, cell.to))
       // 只替换裸 br；代码片段或转义后的 br 要保持可见字面文本。
       for (const lineBreak of tableCellBreaks(doc.sliceString(cell.from, cell.to))) {
         out.push(tableCellBreakDeco.range(cell.from + lineBreak.from, cell.from + lineBreak.to))
@@ -1239,12 +1239,13 @@ function emitForRange(
   overrides: ReadonlyMap<number, TableGridOverride> | null = null,
   compositionSelection: InlineCompositionSelection | null = null,
   calloutWrapped = false,
-  tableFallbacks?: TableGridWarningBatch[],
+  tableOptions?: { fallbacks?: TableGridWarningBatch[]; inputRange?: TableCellBodies },
 ): Array<Range<Decoration>> {
   const out: Array<Range<Decoration>> = []
   const lineCls: Array<Set<string> | undefined> = new Array(toLine - fromLine + 1).fill(undefined)
   const listMarkerPrefixes = new Map<number, string>()
   const gridLines = new Map<number, { kind: GridRowKind; plan: TableGridPlan }>()
+  const tableFallbacks = tableOptions?.fallbacks
   // callout 行身份（#653/T02）：visitRange 先序访问（外层 Blockquote 先于
   // 内层），按访问序后写胜出——data-callout 取最内层 callout 容器、quiet
   // 取最内层引用层是否 callout（普通引用层撤销外层静默，T01 边界 3）
@@ -1493,7 +1494,8 @@ function emitForRange(
         if (lineNo >= fromLine && lineNo <= toLine) {
           addLineCls(lineNo, LIVE_CLASS_NAMES.tableHeaderLine)
           const grid = gridPlans.get(tableAncestor(path)?.from ?? -1)
-          emitTableRowMarks(out, doc, node, path, selection, Boolean(grid && gridLines.has(lineNo)), grid?.columns, region, grid?.rows.size)
+          emitTableRowMarks(out, doc, node, path, selection, Boolean(grid && gridLines.has(lineNo)), grid?.columns,
+            region, grid?.rows.size, tableOptions?.inputRange)
         }
         return
       }
@@ -1501,7 +1503,8 @@ function emitForRange(
         const lineNo = doc.lineAt(node.from).number
         if (lineNo >= fromLine && lineNo <= toLine) {
           const grid = gridPlans.get(tableAncestor(path)?.from ?? -1)
-          emitTableRowMarks(out, doc, node, path, selection, Boolean(grid && gridLines.has(lineNo)), grid?.columns, region, grid?.rows.size)
+          emitTableRowMarks(out, doc, node, path, selection, Boolean(grid && gridLines.has(lineNo)), grid?.columns,
+            region, grid?.rows.size, tableOptions?.inputRange)
         }
         return
       }
@@ -2583,7 +2586,7 @@ function reemitHeightPlanRows(
     add: emitForRange(value.tree, doc, state.selection, value.fm, first.number, last.number, value.gridPlans, value.fmModel,
       state.field(tableRegionField, false), hitRevealContextOf(state), state.field(fmFoldField, false) ?? false,
       state.facet(tableContainerRenderFacet), metrics, value.gridOverrides, state.field(inlineCompositionSelection),
-      state.facet(calloutWrapFacet) === true),
+      state.facet(calloutWrapFacet) === true, { inputRange: state.field(tableCellInputRange, false) }),
     sort: true,
   })
   return {
@@ -2779,7 +2782,8 @@ function settleTableCompositionRow(
     add: emitForRange(value.tree, doc, state.selection, value.fm, lineNo, lineNo, gridPlans, value.fmModel,
       state.field(tableRegionField, false), hitRevealContextOf(state), state.field(fmFoldField, false) ?? false,
       state.facet(tableContainerRenderFacet), metrics, gridOverrides,
-      state.field(inlineCompositionSelection), state.facet(calloutWrapFacet) === true),
+      state.field(inlineCompositionSelection), state.facet(calloutWrapFacet) === true,
+      { inputRange: state.field(tableCellInputRange, false) }),
     sort: true,
   })
   return {
@@ -2824,7 +2828,8 @@ function buildLiveDecoState(
     emitForRange(tree, state.doc, state.selection, fm, 1, state.doc.lines, gridPlans, fmModel,
       state.field(tableRegionField, false), hitRevealContextOf(state), state.field(fmFoldField, false) ?? false,
       state.facet(tableContainerRenderFacet), state.facet(tableMetricsFacet), gridOverrides,
-      state.field(inlineCompositionSelection), state.facet(calloutWrapFacet) === true, fallbacks), true)
+      state.field(inlineCompositionSelection), state.facet(calloutWrapFacet) === true,
+      { fallbacks, inputRange: state.field(tableCellInputRange, false) }), true)
   return {
     decos,
     tree,
@@ -2899,7 +2904,8 @@ export const liveDecorationsField = StateField.define<LiveDecoState>({
           add: emitForRange(value.tree, doc, tr.state.selection, value.fm, 1, fmLast, value.gridPlans,
             value.fmModel, tr.state.field(tableRegionField, false), hitRevealContextOf(tr.state), fmFolded,
             tr.state.facet(tableContainerRenderFacet), tr.state.facet(tableMetricsFacet), value.gridOverrides,
-            tr.state.field(inlineCompositionSelection), tr.state.facet(calloutWrapFacet) === true),
+            tr.state.field(inlineCompositionSelection), tr.state.facet(calloutWrapFacet) === true,
+            { inputRange: tr.state.field(tableCellInputRange, false) }),
           sort: true,
         })
         return {
@@ -2926,7 +2932,8 @@ export const liveDecorationsField = StateField.define<LiveDecoState>({
           add: emitForRange(value.tree, doc, tr.state.selection, value.fm, span.fromLine, span.toLine, value.gridPlans, value.fmModel,
             tr.state.field(tableRegionField, false), hitRevealContextOf(tr.state), tr.state.field(fmFoldField, false) ?? false,
             tr.state.facet(tableContainerRenderFacet), tr.state.facet(tableMetricsFacet), value.gridOverrides,
-            tr.state.field(inlineCompositionSelection), tr.state.facet(calloutWrapFacet) === true),
+            tr.state.field(inlineCompositionSelection), tr.state.facet(calloutWrapFacet) === true,
+            { inputRange: tr.state.field(tableCellInputRange, false) }),
           sort: true,
         })
         scanned += span.toLine - span.fromLine + 1
@@ -3029,7 +3036,8 @@ export const liveDecorationsField = StateField.define<LiveDecoState>({
         add: emitForRange(tree, doc, tr.state.selection, fm, span.fromLine, span.toLine, gridPlans, fmModel,
           tr.state.field(tableRegionField, false), hitRevealContextOf(tr.state), tr.state.field(fmFoldField, false) ?? false,
           containerRender, tr.state.facet(tableMetricsFacet), gridOverrides,
-          tr.state.field(inlineCompositionSelection), tr.state.facet(calloutWrapFacet) === true, fallbacks),
+          tr.state.field(inlineCompositionSelection), tr.state.facet(calloutWrapFacet) === true,
+          { fallbacks, inputRange: tr.state.field(tableCellInputRange, false) }),
         sort: true,
       })
       scanned += span.toLine - span.fromLine + 1
@@ -3144,16 +3152,21 @@ export function snapGridSelectionHead(state: EditorState, pos: number, forward: 
   const plan = field.gridPlans.get(table.from)
   if (!plan) return null
   const columns = plan.columns
+  const bodies = state.field(tableCellInputRange, false)
   const isDelimiter = line.number === plan.delimiterLine
   const contentEntry = plan.rows.get(line.number)
   const isContent = contentEntry !== undefined
   if (!isDelimiter && !isContent) return null
   // 行解析：前缀感知切分（#296 审查轮：内建 blank + 首格 clamp）——坐标零偏移
   const prefixLenOfLine = (lineNo: number): number => plan.rows.get(lineNo)?.prefixLen ?? 0
+  const bounds = (cells: TableCellRange[]) => cells.flatMap(cell => {
+    const { from, to } = tableCellBody(bodies, cell)
+    return [from, to]
+  })
   const boundariesOf = (lineNo: number): number[] | null => {
     const target = state.doc.line(lineNo)
     const cells = tableRowCellsForColumns(target.text, target.from, columns, prefixLenOfLine(lineNo))
-    return cells ? cells.flatMap((cell) => [cell.contentFrom, cell.contentTo]) : null
+    return cells ? bounds(cells) : null
   }
   if (isContent) {
     const cells = tableRowCellsForColumns(line.text, line.from, columns, contentEntry.prefixLen)
@@ -3161,13 +3174,14 @@ export function snapGridSelectionHead(state: EditorState, pos: number, forward: 
     // 格区间（含首尾空白/填充）归属该格：clamp 到内容区间
     for (const cell of cells) {
       if (pos >= cell.from && pos <= cell.to) {
-        return cell.contentFrom === cell.contentTo && cell.from < cell.to
+        const { from, to } = tableCellBody(bodies, cell)
+        return from === to && cell.from < cell.to
           ? cell.from
-          : Math.max(cell.contentFrom, Math.min(cell.contentTo, pos))
+          : Math.max(from, Math.min(to, pos))
       }
     }
     // 行首/行间/行尾管道：收缩到本行最近的可见内容边界
-    const boundaries = cells.flatMap((cell) => [cell.contentFrom, cell.contentTo])
+    const boundaries = bounds(cells)
     if (forward) {
       const before = boundaries.filter((b) => b <= pos)
       if (before.length) return Math.max(...before)
@@ -3212,8 +3226,9 @@ const gridCellMouseSelection = EditorView.mouseSelectionStyle.of((view, event) =
   if (!range) return null
   // 空格子的源码填充不属于用户内容。再次点击时落在填充前，避免把
   // 保留的输入节点变成下一次键入文字的前置空格。
-  const empty = range.contentFrom === range.contentTo && range.from < range.to
-  let from = empty ? range.from : range.contentFrom, to = empty ? range.from : range.contentTo
+  const body = tableCellBody(view.state.field(tableCellInputRange, false), range)
+  const empty = body.from === body.to && range.from < range.to
+  let from = empty ? range.from : body.from, to = empty ? range.from : body.to
   // #57：落点在起始格内容上原样使用；越出起始格时收缩到最近的可见
   // 内容边界（隐藏管道 / 分隔行 / 格间空白不作选区端点），表外文本原样。
   const hit = (e: MouseEvent) => {
@@ -3281,9 +3296,10 @@ function clampGridCellPointer(event: MouseEvent, view: EditorView): boolean {
     row.querySelectorAll(':scope > .vsidian-table-grid-cell').length,
     containerPrefixLen(line.text))?.[column]
   if (!range) return false
-  const empty = range.contentFrom === range.contentTo && range.from < range.to
-  const from = empty ? range.from : range.contentFrom
-  const to = empty ? range.from : range.contentTo
+  const body = tableCellBody(view.state.field(tableCellInputRange, false), range)
+  const empty = body.from === body.to && range.from < range.to
+  const from = empty ? range.from : body.from
+  const to = empty ? range.from : body.to
   const hit = view.state.selection.main.head
   if (hit >= from && hit < to) return false
   const pos = hit < from ? from : to

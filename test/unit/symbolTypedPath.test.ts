@@ -14,13 +14,13 @@
 // - 多 range 键入包裹由内置兜底按段重建，终态与选区覆盖文本和现行
 //   filter 改写逐字一致（数学原型见 plan3Probe.test.ts 第 5 例）。
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { EditorSelection } from '@codemirror/state'
+import { EditorSelection, EditorState, StateEffect } from '@codemirror/state'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
 import { addonEditOriginTag } from '../../src/webview/liveInstance'
 import { planSelectionWrap } from '../../src/shared/symbolWrap'
 import { containerPrefixLen, splitTableRowCells } from '../../src/shared/tableCells'
 import { tablePipeKeyHandler } from '../../src/webview/tableEditing'
-import { independentTableInput } from '../../src/webview/tableCellInput'
+import { independentTableInput } from '../../src/webview/tableCellInputState'
 import { findSelectionWrapEntry } from '../../src/shared/symbols'
 import type { SerChange, WebviewToHost } from '../../src/shared/protocol'
 
@@ -169,6 +169,140 @@ describe('#597 键入路径：原始输入 → 链驱动 → 内置兜底', () =
 
   // ---- #600 表格空白行首笔：原始输入语义进入规范化接管域 ----
 
+  it('紧凑单元格补齐隔离时，行为链仍收到 ( ，闭合与排版单笔写回', async () => {
+    const text = '| A | B |\n| --- | --- |\n| | y |'
+    const { drives, docAtDrive, sent, view } = setup(text)
+    useSegmentClock()
+    const at = text.indexOf('| | y |') + 1
+    view.dispatch({ selection: { anchor: at } })
+    view.contentDOM.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertText', data: '(', bubbles: true, cancelable: true,
+    }))
+    await vi.advanceTimersByTimeAsync(20)
+    const final = text.replace('| | y |', '| () | y |')
+    expect(docAtDrive).toEqual([text.replace('| | y |', '| ( | y |')])
+    expect(drives).toEqual([{ instanceId: 'main', userEvent: 'input.type', inputText: '(', replaced: null }])
+    expect(view.state.doc.toString()).toBe(final)
+    expect(view.state.selection.main.head).toBe(final.indexOf('(') + 1)
+    const reqs = editRequests(sent)
+    expect(reqs).toHaveLength(1)
+    expect(applySer(text, reqs[0]!.changes)).toBe(final)
+  })
+
+  it('紧凑单元格的选区包裹保留正文选区及两侧隔离', async () => {
+    const text = '| A | B |\n| --- | --- |\n|字| y |'
+    const { drives, sent, view } = setup(text)
+    useSegmentClock()
+    const from = text.indexOf('字')
+    view.dispatch({ selection: { anchor: from, head: from + 1 } })
+    view.contentDOM.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertText', data: '【', bubbles: true, cancelable: true,
+    }))
+    await vi.advanceTimersByTimeAsync(20)
+    expect(drives).toEqual([{ instanceId: 'main', userEvent: 'input.type', inputText: '【',
+      replaced: { from: from + 1, to: from + 2, text: '字' } }])
+    const expected = text.replace('|字|', '| 【字】 |')
+    expect(view.state.doc.toString()).toBe(expected)
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe('字')
+    const reqs = editRequests(sent)
+    expect(reqs).toHaveLength(1)
+    expect(applySer(text, reqs[0]!.changes)).toBe(expected)
+    expect(undoOnceOver(reqs, text)).toBe(text)
+  })
+
+  it.each(['', 'Z'])('线性跨格编辑 %j 不把隔离或未选正文报给行为链，也不锁住未选文字', async (insert) => {
+    const text = '| A | B |\n| --- | --- |\n| aAx | bBy |'
+    const { view, drives, controller, sent } = setup(text)
+    const from = text.indexOf('Ax')
+    const second = text.indexOf('bB')
+    const to = second + 2
+    const userEvent = insert ? 'input.type' : 'delete.selection'
+    view.dispatch({ selection: { anchor: from, head: to } })
+    view.dispatch({ changes: { from, to, insert }, userEvent })
+    await settleMicrotasks()
+    expect(drives).toEqual([{ instanceId: 'main', userEvent, inputText: insert, replaced: { from, to, text: 'AxbB' } }])
+    expect(editRequests(sent).map(req => req.changes)).toEqual([[
+      { offset: from, length: 2, text: insert }, { offset: second, length: 2, text: '' },
+    ]])
+    controller.handleHostMessage({
+      kind: 'doc.changed', version: 2, origin: 'external',
+      changes: [{ offset: from - 1, length: 1, text: 'U' }],
+    })
+    expect(view.state.doc.toString()).toBe(text.replace('| aAx | bBy |', `| U${insert} | y |`))
+    expect(sent.some(message => message.kind === 'conflict.report')).toBe(false)
+  })
+
+  it('线性跨格删除实际补齐隔离，行为链的插入载荷仍为空串', async () => {
+    const text = '| A | B |\n| --- | --- |\n|aAx|bBy|'
+    const { view, drives, sent } = setup(text)
+    const from = text.indexOf('Ax')
+    const to = text.indexOf('bB') + 2
+    view.dispatch({ selection: { anchor: from, head: to } })
+    view.dispatch({ changes: { from, to }, userEvent: 'delete.selection' })
+    await settleMicrotasks()
+    expect(drives).toEqual([{ instanceId: 'main', userEvent: 'delete.selection', inputText: '',
+      replaced: { from, to, text: 'AxbB' } }])
+    expect(view.state.doc.toString()).toBe(text.replace('|aAx|bBy|', '| a | y |'))
+    expect(editRequests(sent)).toHaveLength(1)
+  })
+
+  it('紧凑跨格替换从行为快照按坐标改写触发符，不覆盖未选文字', async () => {
+    const text = '| A | B |\n| --- | --- |\n|aAx|bBy|'
+    const { view, drives } = setup(text, ({ inputText, replaced }, v) => {
+      if (!replaced || v.state.sliceDoc(replaced.from, replaced.from + inputText.length) !== inputText) return
+      v.dispatch({ changes: { from: replaced.from, to: replaced.from + inputText.length, insert: '新' },
+        annotations: addonEditOriginTag.of({ origins: [{ addonId: 'pub.demo', opId: 'grid-trigger', undo: 'atomic' }] }) })
+    })
+    const from = text.indexOf('Ax')
+    const to = text.indexOf('bB') + 2
+    view.dispatch({ selection: { anchor: from, head: to } })
+    view.dispatch({ changes: { from, to, insert: 'Z' }, userEvent: 'input.type' })
+    await settleMicrotasks()
+    expect(drives[0]?.replaced?.text).toBe('AxbB')
+    expect(view.state.doc.toString()).toBe(text.replace('|aAx|bBy|', '| a新 | y |'))
+  })
+
+  it('紧凑单元格的键入替换保持行为链快照中触发符坐标可用', async () => {
+    const text = '| A | B |\n| --- | --- |\n|字| y |'
+    const consumed: string[] = []
+    const { view, drives } = setup(text, (input, v) => {
+      if (!input.replaced) return
+      const at = input.replaced.from
+      const end = at + input.inputText.length
+      consumed.push(v.state.sliceDoc(at, end))
+      if (consumed.at(-1) !== input.inputText) return
+      // 模拟 SelectKey：按公开快照坐标替换触发符并放回原选区文字。
+      const insert = `「${input.replaced.text}」`
+      v.dispatch({ changes: { from: at, to: end, insert }, selection: { anchor: at + insert.length },
+        annotations: addonEditOriginTag.of({ origins: [{ addonId: 'pub.demo', opId: 'table-replace', undo: 'atomic' }] }) })
+    })
+    const from = text.indexOf('字')
+    view.dispatch({ selection: { anchor: from, head: from + 1 } })
+    view.contentDOM.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertText', data: '【', bubbles: true, cancelable: true,
+    }))
+    await settleMicrotasks()
+    expect(consumed).toEqual(['【'])
+    expect(drives[0]?.replaced?.text).toBe('字')
+    expect(view.state.doc.toString()).toBe(text.replace('|字|', '| 「字」 |'))
+  })
+
+  it('组件拒绝紧凑格的替换时，隔离空格也不写入本地或宿主', async () => {
+    const text = '| A | B |\n| --- | --- |\n|字| y |'
+    const { view, sent } = setup(text)
+    const at = text.indexOf('字')
+    view.dispatch({ selection: { anchor: at, head: at + 1 }, effects: StateEffect.appendConfig.of(
+      EditorState.transactionFilter.of(tr =>
+        tr.isUserEvent('input.type') && tr.startState.doc.line(3).text === '| 字 | y |' ? [] : tr),
+    ) })
+    view.contentDOM.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertText', data: '新', bubbles: true, cancelable: true,
+    }))
+    await settleMicrotasks()
+    expect(view.state.doc.toString()).toBe(text)
+    expect(editRequests(sent)).toHaveLength(0)
+  })
+
   it.each([false, true])('表格空白行首笔 ( ：原始输入驱动恰一次、规范化与兜底落点不变（独立输入 %s）', async (independent) => {
     const text = 'a|b|c\n---|---|---\n | | \n'
     const { drives, docAtDrive, view } = setup(text)
@@ -184,9 +318,9 @@ describe('#597 键入路径：原始输入 → 链驱动 → 内置兜底', () =
       { instanceId: 'main', userEvent: 'input.type', inputText: '(', replaced: null },
     ])
     // M1 时点快照：规范化整行已落、内置闭合未落（M1→M3 微任务序不变）
-    expect(docAtDrive).toEqual(['a|b|c\n---|---|---\n| | | (|\n'])
-    // 终态/光标与 base（#597 前原子改写经规范化）逐字一致：光标在闭合符后
-    expect(view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | ()|\n')
+    expect(docAtDrive).toEqual(['a|b|c\n---|---|---\n| | | ( |\n'])
+    // 光标仍停在闭合符后、隔离空格前。
+    expect(view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | () |\n')
     expect(view.state.selection.main.head).toBe(26)
   })
 
@@ -199,11 +333,11 @@ describe('#597 键入路径：原始输入 → 链驱动 → 内置兜底', () =
     view.dispatch({ changes: { from: at, insert: '(' }, selection: { anchor: at + 1 },
       annotations: independent ? independentTableInput.of({ text: '(' }) : [], userEvent: 'input.type' })
     await vi.advanceTimersByTimeAsync(20)
-    expect(view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | ()|\n')
+    expect(view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | () |\n')
     const reqs = editRequests(sent)
     // 恰一笔出站（symbolRawInput 强制暂缓 + 兜底触碰并入同段）
     expect(reqs).toHaveLength(1)
-    expect(applySer(text, reqs[0]!.changes)).toBe('a|b|c\n---|---|---\n| | | ()|\n')
+    expect(applySer(text, reqs[0]!.changes)).toBe('a|b|c\n---|---|---\n| | | () |\n')
     expect(undoOnceOver(reqs, text)).toBe(text)
   })
 
@@ -216,8 +350,8 @@ describe('#597 键入路径：原始输入 → 链驱动 → 内置兜底', () =
     expect(drives).toEqual([
       { instanceId: 'main', userEvent: 'input.type', inputText: 'x', replaced: null },
     ])
-    expect(docAtDrive).toEqual(['a|b|c\n---|---|---\n| | | x|\n'])
-    expect(view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | x|\n')
+    expect(docAtDrive).toEqual(['a|b|c\n---|---|---\n| | | x |\n'])
+    expect(view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | x |\n')
   })
 
   it('表格空白行首笔：同步组件在规范化后快照上改写开符号，内置兜底让位不重复闭合', async () => {
@@ -238,7 +372,7 @@ describe('#597 键入路径：原始输入 → 链驱动 → 内置兜底', () =
     view.dispatch({ changes: { from: 23, insert: '(' }, selection: { anchor: 24 }, userEvent: 'input.type' })
     await settleMicrotasks()
     // 组件产出为终态：兜底不得再补 )（红形态：| | | （)|）
-    expect(view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | （|\n')
+    expect(view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | （ |\n')
   })
 
   it('表格空白行键入 | 经管道键入口：恰一次原始驱动（inputText 为原字符），转义与规范化终态不变（评审 001）', async () => {
@@ -251,8 +385,8 @@ describe('#597 键入路径：原始输入 → 链驱动 → 内置兜底', () =
     expect(drives).toEqual([
       { instanceId: 'main', userEvent: 'input.type', inputText: '|', replaced: null },
     ])
-    // 终态与 base 逐字一致：原字符 | 转义入末格、单笔出站
-    expect(view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | \\||\n')
+    // 原字符 | 转义入末格并留出隔离、单笔出站
+    expect(view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | \\| |\n')
     expect(editRequests(sent)).toHaveLength(1)
   })
 
@@ -266,14 +400,14 @@ describe('#597 键入路径：原始输入 → 链驱动 → 内置兜底', () =
     expect(a.drives).toEqual([
       { instanceId: 'main', userEvent: 'input.type', inputText: 'x|y', replaced: null },
     ])
-    expect(a.view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | x\\|y|\n')
+    expect(a.view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | x\\|y |\n')
     // 原文 x\|y（用户已手动转义）：载荷四字符，两者可区分
     const b = setup(text)
     b.view.dispatch({ selection: { anchor: 23 } })
     b.view.dispatch({ changes: { from: 23, insert: 'x\\|y' }, selection: { anchor: 27 }, userEvent: 'input.type' })
     await settleMicrotasks()
     expect(b.drives[0]!.inputText).toBe('x\\|y')
-    expect(b.view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | x\\|y|\n')
+    expect(b.view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | x\\|y |\n')
   })
 
   it('表格空白行单字符 | 经事务入口：载荷为原字符，格内转义与规范化终态不变（评审 002 覆盖面）', async () => {
@@ -285,7 +419,7 @@ describe('#597 键入路径：原始输入 → 链驱动 → 内置兜底', () =
     expect(drives).toEqual([
       { instanceId: 'main', userEvent: 'input.type', inputText: '|', replaced: null },
     ])
-    expect(view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | \\||\n')
+    expect(view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | \\| |\n')
   })
 
   it.each([
@@ -293,7 +427,7 @@ describe('#597 键入路径：原始输入 → 链驱动 → 内置兜底', () =
     ['x|y', String.raw`x\|y`],
     [String.raw`x\|y`, String.raw`x\\\|y`],
     ['<br>', '<br>'],
-    ['\n', '<br>'],
+    ['x\ny', 'x<br>y'],
   ])('独立输入规范化后仍以原文 %s 驱动，源码为 %s', async (input, encoded) => {
     const text = 'a|b|c\n---|---|---\n | | \n'
     const { drives, view } = setup(text)
@@ -305,7 +439,20 @@ describe('#597 键入路径：原始输入 → 链驱动 → 内置兜底', () =
     expect(drives).toEqual([
       { instanceId: 'main', userEvent: 'input.type', inputText: input, replaced: null },
     ])
-    expect(view.state.doc.toString()).toBe(`a|b|c\n---|---|---\n| | | ${encoded}|\n`)
+    expect(view.state.doc.toString()).toBe(`a|b|c\n---|---|---\n| | | ${encoded} |\n`)
+  })
+
+  it('独立空白格的纯空白换行输入不驱动行为也不触发规范化', async () => {
+    const text = 'a|b|c\n---|---|---\n | | \n'
+    const { drives, sent, view } = setup(text)
+    view.dispatch({ selection: { anchor: 23 } })
+    view.contentDOM.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertText', data: ' \n ', bubbles: true, cancelable: true,
+    }))
+    await settleMicrotasks()
+    expect(view.state.doc.toString()).toBe(text)
+    expect(drives).toHaveLength(0)
+    expect(editRequests(sent)).toHaveLength(0)
   })
 
   it('表格空白行首笔：异步组件后至覆盖内置兜底产物（内置先落地、修饰后至覆盖）', async () => {
@@ -328,8 +475,8 @@ describe('#597 键入路径：原始输入 → 链驱动 → 内置兜底', () =
     view.dispatch({ changes: { from: 23, insert: '(' }, selection: { anchor: 24 }, userEvent: 'input.type' })
     await settleMicrotasks()
     await new Promise((resolve) => setTimeout(resolve, 30))
-    // 兜底先落地 | | | ()|；异步改写 open 后终态为组件产出，无二次闭合
-    expect(view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | （)|\n')
+    // 兜底先落地；异步改写 open 后终态为组件产出，无二次闭合
+    expect(view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | （) |\n')
   })
 
   it('多光标含空白网格行：不进 blankRow 规范化（既有边界），驱动载荷为逐 range 拼接原字符', async () => {
@@ -363,7 +510,7 @@ describe('#597 键入路径：原始输入 → 链驱动 → 内置兜底', () =
     expect(drives).toEqual([
       { instanceId: 'main', userEvent: 'input.type', inputText: '(', replaced: null },
     ])
-    expect(view.state.doc.toString()).toBe('> a|b|c\n> ---|---|---\n>  | | | ()|\n')
+    expect(view.state.doc.toString()).toBe('> a|b|c\n> ---|---|---\n>  | | | () |\n')
     // 光标在闭合符后（与 base 同构）：head 左邻字符是 ) 而非 (
     expect(view.state.sliceDoc(view.state.selection.main.head - 1, view.state.selection.main.head)).toBe(')')
   })

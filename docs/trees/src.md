@@ -383,6 +383,7 @@ vsidian/
         ├── syncController.ts             # CM6 同步控制器
         ├── tableBoundary.ts              # 表外边沿状态与插删行
         ├── tableCellInput.ts             # 表格独立原生输入面
+        ├── tableCellInputState.ts        # 格内输入与留白状态
         ├── tableColumnWidth.ts           # 表格列宽采样与轨道计划纯函数
         ├── tableControls.ts              # 表格可见行控件与拖动
         ├── tableCreate.ts                # 光标处建表规划纯函数

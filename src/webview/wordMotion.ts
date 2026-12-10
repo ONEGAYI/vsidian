@@ -1,6 +1,6 @@
 // 中文分词词级移动命令（#239）：Ctrl+Left/Right 与 Shift 变体对连续
 // CJK 段按分词结果逐词切分（含跨空格/Tab 入段），ASCII 词段紧贴 CJK 时
-// 停在交界；其余路径逐字节沿用 CM6 原生语义（无 CJK 细化时直接委托
+// 停在交界；活动格内的目标钳在正文边界；其余路径沿用 CM6 原生语义（无 CJK 细化时委托
 // 原生命令；混合场景的组装路径与 @codemirror/commands 的
 // moveSel/extendSel 同构——回归断言钉住）。
 //
@@ -26,6 +26,8 @@
 import { cursorGroupLeft, cursorGroupRight, selectGroupLeft, selectGroupRight } from '@codemirror/commands'
 import { EditorSelection } from '@codemirror/state'
 import { Direction, type Command } from '@codemirror/view'
+import { tableBoundaryField } from './tableBoundary'
+import { editableGridCellAt } from './tableEditing'
 import {
   boundariesFromTokens,
   createIntlWordBoundaries,
@@ -145,7 +147,9 @@ export function wordMotionCommand(forward: boolean, extend: boolean): Command {
     if (view.compositionStarted) return false
     const boundaries = activeWordBoundaries()
     const state = view.state
-    let anyRefined = false
+    const atTableBoundary = state.field(tableBoundaryField, false)
+    let anyAdjusted = false
+    let boundedToCell = false
     const ranges = state.selection.ranges.map((range) => {
       // undirectional 翻转（extendSel 同款）：双向选区在反向扩展时交换
       // 端点——how(range) 随后以翻转后 range 的 head 为移动起点
@@ -160,19 +164,34 @@ export function wordMotionCommand(forward: boolean, extend: boolean): Command {
       const native = view.moveByGroup(source, forward)
       const line = state.doc.lineAt(source.head)
       const refined = planCjkWordTarget(line.text, source.head - line.from, forward, boundaries)
+      const cell = atTableBoundary ? null : editableGridCellAt(state, source.head)
+      if (cell && source.from >= cell.from && source.to <= cell.to) {
+        const clamp = (pos: number) => Math.max(cell.contentFrom, Math.min(cell.contentTo, pos))
+        const head = clamp(source.head)
+        const fringe = forward ? state.sliceDoc(head, cell.contentTo) : state.sliceDoc(cell.contentFrom, head)
+        const edge = forward ? cell.contentTo : cell.contentFrom
+        let target = source.head
+        if (cell.contentFrom !== cell.contentTo) target = fringe.trim() === '' ? edge
+          : clamp(refined === null ? native.head : line.from + refined)
+        const assoc = target === cell.contentFrom ? 1 : target === cell.contentTo ? -1 : native.assoc
+        boundedToCell = true
+        anyAdjusted = true
+        return extend ? EditorSelection.range(clamp(source.anchor), target, undefined, undefined, assoc)
+          : EditorSelection.cursor(target, assoc)
+      }
       if (refined === null) {
         return extend
           ? EditorSelection.range(source.anchor, native.head, native.goalColumn, native.bidiLevel || undefined, native.assoc)
           : native
       }
-      anyRefined = true
+      anyAdjusted = true
       const target = line.from + refined
       const cursor = EditorSelection.cursor(target, forward ? -1 : 1)
       return extend
         ? EditorSelection.range(source.anchor, cursor.head, cursor.goalColumn, cursor.bidiLevel || undefined, cursor.assoc)
         : cursor
     })
-    if (!anyRefined) {
+    if (!anyAdjusted) {
       // 无 CJK 细化：整笔交原生命令（moveSel/extendSel 的原生装配，
       // 含原生目标的 goalColumn/assoc/bidiLevel 细节）
       const nativeCommand = extend
@@ -181,7 +200,7 @@ export function wordMotionCommand(forward: boolean, extend: boolean): Command {
       return nativeCommand(view)
     }
     const selection = EditorSelection.create(ranges, state.selection.mainIndex)
-    if (selection.eq(state.selection, true)) return false
+    if (selection.eq(state.selection, true)) return boundedToCell
     view.dispatch({ selection, scrollIntoView: true, userEvent: 'select' })
     return true
   }

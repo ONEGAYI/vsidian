@@ -30,6 +30,13 @@ export interface TableCellRange {
   contentTo: number
 }
 
+/** 保留既有的格式空白，只补与管道相邻的缺失侧。 */
+export function cellWithSpacing(before: string, body: string, after: string, leftPipe = true, rightPipe = true) {
+  const left = before || (leftPipe ? ' ' : '')
+  const right = after || (rightPipe ? ' ' : '')
+  return { text: left + body + right, bodyOffset: left.length }
+}
+
 /** 行首容器前缀长度（#296）：格区/控件层没有解析树行身份时的轻量回退。
  *  形态学复用 src/shared/listPrefix（引用层 + 缩进 + 列表标记，含任务
  *  标记）；无前缀（普通行/顶层表格行）为 0。装饰与结构层不经过本函数
@@ -281,7 +288,7 @@ export function planBlankRowCellInput(
   return {
     from: lineStart,
     to: lineStart + lineText.length,
-    insert: canonical.slice(0, relative) + escaped + canonical.slice(relative),
+    insert: canonical.slice(0, relative) + escaped + ' ' + canonical.slice(relative),
     selection: target + escaped.length,
     // #600：用户文本（转义后形态）在规范化后文档中的落点——行为链兜底/
     // 组件定位的坐标换算基准（事务重建后原始坐标不可直接复用）

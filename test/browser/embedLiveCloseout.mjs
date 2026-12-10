@@ -307,8 +307,8 @@ try {
   await page5.waitForTimeout(300)
   void s5before
   const s5model = await page5.evaluate(() => window.closeoutModel('父级B'))
-  // 原有两枚格式空格保留在输入后方；独立输入不重排它们作为组合承载。
-  assert.equal(s5model.text, B5.replace('| B格1 |  |', '| B格1 |笔\\|记  |'),
+  // 两枚格式空格保留在正文两侧；组合净输入仅写正文和转义。
+  assert.equal(s5model.text, B5.replace('| B格1 |  |', '| B格1 | 笔\\|记 |'),
     `组合净输入经表格规划转义落格且其余源文不变（实际 ${s5model.text.split('\n')[4] ?? ''}）`)
   assert.equal(s5model.text.split('\n').length, B5.split('\n').length, '组合规划不增行（格内单行语义）')
   await cdp.detach()

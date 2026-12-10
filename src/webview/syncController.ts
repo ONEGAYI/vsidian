@@ -94,7 +94,7 @@ import { CODE_CARD_CLASS_NAMES } from './liveCodeCard'
 // 内置程序化符号事务标记）与 symbolRawInput（#597 键入路径符号原始
 // 事务标记）同面 re-export——symbolAutocomplete/symbolWrap 的既有导入
 // 路径同款
-import { externalSync, builtinEditOrigin, symbolRawInput, addonEditEpoch, LiveEditorInstance, type LiveEditorInstanceDeps } from './liveInstance'
+import { externalSync, builtinEditOrigin, symbolRawInput, addonEditEpoch, LiveEditorInstance, remapLiveEmbeds, type LiveEditorInstanceDeps } from './liveInstance'
 
 export { externalSync, builtinEditOrigin, symbolRawInput, addonEditEpoch }
 import {
@@ -1502,7 +1502,7 @@ export class WebviewSyncController {
       // readingView.setDocument 同源——CM6 文档即权威文本，LF 坐标一致）
       sourceText: () => this.view?.state.doc.toString() ?? null,
       // P2-05（#282）主编辑器（A 的 Live 视图）：删除活跃引用的拦截重放
-      // 在确认后派发（changeFilter 由 rootOwnedViewExtensions 装配）
+      // 在确认后派发（rootOwnedViewExtensions 装配最终事务守卫）
       mainEditorView: () => this.view ?? null,
       // #381 T06 内部 Live 双链联想的轻提示通道（重复标题风险/块接受失败
       // 呈现）：与主正文共用根 toast 面（B 嵌入在 A 的 webview 内）
@@ -2170,20 +2170,15 @@ export class WebviewSyncController {
       liveHtmlDocScope(ROOT_DOC_SCOPE),
       liveDocStyle(ROOT_DOC_SCOPE, hubResourcePort()),
       // P2-05（#282）删除活跃引用拦截：覆盖活跃端口引用区间的 A 事务先
-      // 拦截确认（取消不写入 A）；重放事务带豁免注解放行
+      // 拦截确认（取消不写入 A）；重放只豁免本笔已确认端口
       ...(this.embedCards ? [this.embedCards.mainDocChangeFilter()] : []),
       // P2-07（#284）嵌入实例键迁移：A 的事务使容器内嵌入区间平移时，把
       // 嵌入实例的状态库键迁移到新坐标——widget 随后按新坐标重挂即命中
       // 迁移实例，装载缓存/内部 Live 端口/选区记忆保持（前后文打字零重载
       // 零重绑）。P2-08（#285）起传入变更前 doc：区间被整段覆盖重写时启用
-      // 保文本重定位判定（表格列/行移动等结构编辑的实例迁移）。transactionExtender
-      // 在 docView 更新（widget toDOM）前执行，且被 changeFilter 拒绝的事务
-      // 不会到达——无「取消事务已迁移」错配
-      EditorState.transactionExtender.of((tr) => {
-        if (this.embedCards && tr.docChanged) {
-          this.embedCards.remapSources(tr.changes, tr.startState.doc)
-        }
-        return null
+      // 保文本重定位判定（表格列/行移动等结构编辑的实例迁移）。
+      remapLiveEmbeds.of((changes, oldDoc) => {
+        this.embedCards?.remapSources(changes, oldDoc)
       }),
       // 2026-10 浮层锚点跟随：编辑事务轻量补同步——RO 只感知尺寸变化，
       // 打字改行号位数等「仅移动正文列位置、列宽不变」的场景由事务路径
@@ -12766,6 +12761,7 @@ export class WebviewSyncController {
         dataRowLineBackground,
         gridDisplay: gridRow ? getComputedStyle(gridRow).display : null,
         cellBorderWidth: cellStyle?.borderLeftWidth ?? null,
+        ...(cellStyle && { cellInlinePadding: { start: cellStyle.paddingInlineStart, end: cellStyle.paddingInlineEnd } }),
         rowOutlineColor: rowStyle?.outlineColor ?? null,
         rowOutlineWidth: rowStyle?.outlineWidth ?? null,
         rowBackgroundColor: rowCellStyle?.backgroundColor ?? null,

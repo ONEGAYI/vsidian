@@ -79,8 +79,17 @@ describe('表格网格与选中轮廓 CSS 契约（#42/#43）', () => {
     )
     const cell = rule('.vsidian-table-grid-row > .cm-widgetBuffer + .vsidian-table-grid-cell')
     expect(cell).toMatch(/border:\s*1px solid var\(--vscode-panel-border/)
+    expect(cell).toMatch(/padding:\s*4px calc\(10px \+ 1ch\)/)
     expect(cell).toMatch(/white-space:\s*pre-wrap/)
     expect(cell).not.toMatch(/display:\s*none/)
+  })
+
+  it('源码隔离保留文字映射，不随字形或继承字距额外占宽', () => {
+    const formatting = rule('#app .cm-editor .vsidian-table-grid-padding')
+    expect(formatting).toMatch(/display:\s*inline-block;/)
+    expect(formatting).toMatch(/inline-size:\s*0;/)
+    expect(formatting).toMatch(/overflow:\s*clip;/)
+    expect(formatting).not.toMatch(/font-size:\s*0/)
   })
 
   it('格位外的行级子元素不参与 grid 放置（#150 视觉保障）', () => {

@@ -25,23 +25,25 @@ try {
       await cell.click()
       await page.waitForFunction(() => document.activeElement?.classList.contains('vsidian-table-cell-input'))
       await page.keyboard.insertText('·')
+      assert.equal((await page.evaluate(() => window.readEditor())).text, source.replace('||', '| · |'),
+        '首次输入补齐隔离空格')
       const inputs = () => page.evaluate(() => window.tableRuleInputs())
       if (mode === 'ime') {
         const cdp = await page.context().newCDPSession(page)
         await cdp.send('Input.imeSetComposition', { text: '·', selectionStart: 1, selectionEnd: 1 })
-        assert.equal((await page.evaluate(() => window.readEditor())).text, source.replace('||', '|··|'))
+        assert.equal((await page.evaluate(() => window.readEditor())).text, source.replace('||', '| ·· |'))
         assert.deepEqual(await inputs(), [['input.type', '·']], '候选期不能执行规则')
         await cdp.send('Input.insertText', { text: '·' })
       } else {
         await page.keyboard.insertText('·')
       }
-      const expected = source.replace('||', '|``|')
+      const expected = source.replace('||', '| `` |')
       const { text, head } = await page.evaluate(() => window.readEditor())
       assert.equal(text, expected, '第二个间隔号应替换为成对反引号')
       assert.equal(head, expected.indexOf('``') + 1, '光标应留在反引号之间')
       assert.deepEqual(await inputs(), [['input.type', '·'], [mode === 'ime' ? 'input.type.compose' : 'input.type', '·']])
       await page.keyboard.type('x')
-      assert.equal((await page.evaluate(() => window.readEditor())).text, source.replace('||', '|`x`|'))
+      assert.equal((await page.evaluate(() => window.readEditor())).text, source.replace('||', '| `x` |'))
       passed++
       console.log(`[原生输入][PASS] 格内间隔号触发附加组件替换：${mode}`)
     } finally { await page.close() }
@@ -86,7 +88,13 @@ try {
               const padding = document.createRange()
               padding.setStart(lastText, lastText.textContent.length - 1)
               padding.setEnd(lastText, lastText.textContent.length)
-              paddingWidth = padding.getBoundingClientRect().width
+              const glyph = padding.getBoundingClientRect()
+              const mark = lastText.parentElement?.closest('.vsidian-table-grid-padding')
+              // Range 的原始字形矩形不包含裁剪；只量真正可见的水平交集。
+              if (mark && ['clip', 'hidden'].includes(getComputedStyle(mark).overflowX)) {
+                const clip = mark.getBoundingClientRect()
+                paddingWidth = Math.max(0, Math.min(glyph.right, clip.right) - Math.max(glyph.left, clip.left))
+              } else paddingWidth = glyph.width
             }
             return { middle: cells[1].textContent, caretX: rect?.x,
               paddingWidth,
@@ -286,7 +294,7 @@ try {
           width: first.width + 58, height: last.y + last.height - first.y + 58,
         } })
       }
-      async function checkCell(r, c) {
+      async function checkCell(r, c, emptyRow) {
         await page.waitForFunction(({ r, c }) => window.tableCaretInside(
           document.querySelectorAll('.vsidian-table-grid-row')[r].querySelectorAll('.vsidian-table-grid-cell')[c]), { r, c })
         const state = await page.evaluate(({ r, c }) => {
@@ -301,8 +309,14 @@ try {
         assert.equal(state.text, source, '方向键不得修改源文')
         await page.keyboard.type('x')
         const typed = await page.evaluate(() => window.readEditor())
-        assert.equal(typed.text, source.slice(0, state.head) + 'x' + source.slice(state.head), '真实输入位置须与导航位置一致')
+        const expected = emptyRow ? source.replace(emptyRow[0], emptyRow[1])
+          : source.slice(0, state.head) + 'x' + source.slice(state.head)
+        assert.equal(typed.text, expected, '真实输入位置须与导航位置一致')
         await page.keyboard.press('Backspace')
+        if (emptyRow) {
+          source = source.replace(emptyRow[0], emptyRow[2])
+          assert.equal((await page.evaluate(() => window.readEditor())).text, source, '退格只清内容，两侧隔离保留')
+        }
       }
       if (scenario === 'region-padded-drag') {
         const a = await cell(1, 0).boundingBox()
@@ -330,8 +344,9 @@ try {
           await page.waitForTimeout(30)
         }
         const actual = (await page.evaluate(() => window.readEditor())).text
-        assert(actual.includes(scenario === 'region-zero-width' ? '|X| |' : '|你好| |') && !actual.includes('B2'),
-          `零宽首格整行区域输入须清邻格并保留列数: ${actual}`)
+        const text = scenario === 'region-zero-width' ? 'X' : '你好'
+        assert.equal(actual, source.replace('||B2|', `| ${text} |  |`),
+          '零宽首格整行输入只改这一行，两格都保留隔离和列数')
       } else if (['region-type', 'region-paste', 'region-ime'].includes(scenario)) {
         const a = await cell(1, 0).boundingBox()
         const b = await cell(2, 1).boundingBox()
@@ -764,17 +779,17 @@ try {
       } else if (scenario.startsWith('horizontal-wrap')) {
         await cell(0, 1).click({ position: { x: 200, y: 10 } })
         await page.keyboard.press('ArrowRight')
-        await checkCell(1, 0)
+        await checkCell(1, 0, scenario === 'horizontal-wrap-empty' ? ['| | |', '| x | |', '|  | |'] : undefined)
         await page.keyboard.press('ArrowLeft')
         await checkCell(0, 1)
       } else if (scenario === 'vertical-inside' || scenario === 'vertical-empty') {
         await cell(0, 1).click()
         await page.keyboard.press('ArrowDown')
-        await checkCell(1, 1)
+        await checkCell(1, 1, scenario === 'vertical-empty' ? ['| B1 | |', '| B1 | x |', '| B1 |  |'] : undefined)
         await page.keyboard.press('ArrowDown')
         await checkCell(2, 1)
         await page.keyboard.press('ArrowUp')
-        await checkCell(1, 1)
+        await checkCell(1, 1, scenario === 'vertical-empty' ? ['| B1 |  |', '| B1 | x |', '| B1 |  |'] : undefined)
         await page.keyboard.press('ArrowUp')
         await checkCell(0, 1)
         await page.keyboard.press('ArrowUp')

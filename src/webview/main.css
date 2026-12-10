@@ -4228,7 +4228,7 @@ body.vsidian-mod-link #app .vsidian-view-reading a:hover {
 #app .cm-editor .cm-scroller .vsidian-table-grid-row > .vsidian-table-grid-cell,
 #app .cm-editor .cm-scroller .vsidian-table-grid-row > .cm-widgetBuffer + .vsidian-table-grid-cell {
   min-width: 0;
-  padding: 4px 10px;
+  padding: 4px calc(10px + 1ch);
   box-sizing: border-box;
   border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.45));
   border-top: 0;
@@ -4236,11 +4236,12 @@ body.vsidian-mod-link #app .vsidian-view-reading a:hover {
   overflow-wrap: anywhere;
 }
 
-/* 填充仍是可编辑文字节点，保留原生 caret/IME 的高度；仅将空格字宽归零。
-   固定此空格为等宽字体，使 1ch 精确等于空格宽度，不影响正文的字体设置。 */
+/* 隔离保留源码映射和原生光标测量高度，只收起行内宽度；留白由格盒负责。 */
 #app .cm-editor .vsidian-table-grid-padding {
-  font-family: monospace;
-  word-spacing: -1ch;
+  display: inline-block;
+  inline-size: 0;
+  overflow: clip;
+  white-space: nowrap;
 }
 
 /* 表外落点与格内独立输入：都属于当前 EditorView 的局部呈现。 */

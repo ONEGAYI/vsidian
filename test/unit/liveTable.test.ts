@@ -827,7 +827,7 @@ describe('表格单元格 | 键转义钩子', () => {
       state: EditorState.create({ doc, extensions: [livePreviewDecorations, tableEditing], selection: EditorSelection.single(pos) }),
     })
     expect(tablePipeKeyHandler(view)).toBe(true)
-    expect(view.state.doc.line(3).text).toBe('| | | \\||')
+    expect(view.state.doc.line(3).text).toBe('| | | \\| |')
     expect(view.contentDOM.querySelectorAll('.vsidian-table-grid-row')[1]
       ?.querySelectorAll(':scope > .vsidian-table-grid-cell')).toHaveLength(3)
     view.destroy()
@@ -1086,20 +1086,19 @@ describe('单元格编辑权威链路', () => {
     view.destroy()
   })
 
-  it.each(['backward', 'forward'] as const)('单元格边界 %s 删除不会删掉隐藏的表格标记', (direction) => {
+  it.each(['backward', 'forward'] as const)('单元格边界 %s 删除保留隔离空格和管道', (direction) => {
     const from = TABLE_DOC.indexOf('苹果')
     const view = makeEditView(TABLE_DOC, direction === 'backward' ? from : from + 2)
     for (let i = 0; i < 5; i++) {
       (direction === 'backward' ? deleteCharBackward : deleteCharForward)(view)
     }
-    expect(view.state.doc.toString()).toBe(TABLE_DOC.replace('| 苹果 |',
-      direction === 'backward' ? '|苹果 |' : '| 苹果|'))
+    expect(view.state.doc.toString()).toBe(TABLE_DOC)
     view.destroy()
   })
 
   it('格内新输入的空格仍可退格删除', () => {
-    const text = TABLE_DOC.replace('苹果', '苹果 ')
-    const view = makeEditView(text, text.indexOf('苹果') + 3)
+    const text = TABLE_DOC.replace('苹果', '苹 果')
+    const view = makeEditView(text, text.indexOf('苹 果') + 2)
     deleteCharBackward(view)
     expect(view.state.doc.toString()).toBe(TABLE_DOC)
     view.destroy()
@@ -1511,7 +1510,7 @@ describe('单元格编辑权威链路', () => {
     linked.controller.handleHostMessage({ kind: 'doc.resync', version: 2, text: '远端全文\n' })
     view.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
     await settle()
-    expect(view.state.doc.toString()).toContain('| | | 你|')
+    expect(view.state.doc.toString()).toContain('| | | 你 |')
     expect(view.state.doc.toString()).not.toBe('远端全文\n')
     expect(linked.hostSent.some((msg) => msg.kind === 'conflict.report')).toBe(true)
     expect((view.dom.closest('.vsidian-main')?.querySelector(':scope > .vsidian-suspend-banner') as HTMLElement)?.style.display)
@@ -1547,13 +1546,13 @@ describe('单元格编辑权威链路', () => {
         view.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
         await settle()
 
-        const committed = `${hostSuspends ? '新' : '原'}稿\n\na|b|c\n---|---|---\n| | | 你|\n`
+        const committed = `${hostSuspends ? '新' : '原'}稿\n\na|b|c\n---|---|---\n| | | 你 |\n`
         expect(view.state.doc.toString()).toBe(committed)
         expect(session.getConflictState(sessionId)?.webviewText).toBe(committed)
 
         const at = view.state.selection.main.head
         view.dispatch({ changes: { from: at, insert: 'x' }, selection: { anchor: at + 1 }, userEvent: 'input.type' })
-        const latest = committed.replace('你|', '你x|')
+        const latest = committed.replace('你 ', '你x ')
         expect(view.state.doc.toString()).toBe(latest)
         const report = linked.hostSent.filter((msg) => msg.kind === 'conflict.report').at(-1)
         expect(report?.text).toBe(latest)
@@ -1591,7 +1590,7 @@ describe('单元格编辑权威链路', () => {
 
       const at = view.state.selection.main.head
       view.dispatch({ changes: { from: at, insert: 'x' }, selection: { anchor: at + 1 }, userEvent: 'input.type' })
-      const latest = '原稿\n\na|b|c\n---|---|---\n| | | 你x|\n | | \n'
+      const latest = '原稿\n\na|b|c\n---|---|---\n| | | 你x |\n | | \n'
       expect(session.getConflictState(sessionId)).toMatchObject({ suspended: false, webviewText: latest })
       expect(session.canHibernatePanel(sessionId)).toBe(false)
 
@@ -1720,7 +1719,7 @@ describe('单元格编辑权威链路', () => {
     await settle()
     expect(linked.hostSent.filter((msg) => msg.kind === 'edit.request')).toHaveLength(1)
     expect(linked.doc.getText()).toBe(view.state.doc.toString())
-    expect(view.state.doc.line(3).text).toBe('| | | 你|')
+    expect(view.state.doc.line(3).text).toBe('| | | 你 |')
     expect(view.contentDOM.querySelectorAll('.vsidian-table-grid-row')[1]
       ?.querySelectorAll(':scope > .vsidian-table-grid-cell')).toHaveLength(3)
     const table = splitReadingBlocks(linked.doc.getText()).find((block) => block.kind === 'table')!
@@ -1762,7 +1761,7 @@ describe('单元格编辑权威链路', () => {
     expect(linked.hostSent.some((msg) => msg.kind === 'conflict.report' && msg.compositionPending === false)).toBe(true)
     linked.session.detachPanel(linked.sessionId)
     expect(linked.notices).toMatchObject([{ type: 'panel-closed-with-input', webviewText: view.state.doc.toString() }])
-    expect(view.state.doc.line(3).text).toBe('| | | 你|')
+    expect(view.state.doc.line(3).text).toBe('| | | 你 |')
   })
 
   it.each([false, true])('纯空白格组合提交时外部%s增量按原有规则重定位或暂停', async (overlap) => {
@@ -1787,7 +1786,7 @@ describe('单元格编辑权威链路', () => {
     } else {
       expect(view.state.doc.toString()).toBe(linked.doc.getText())
       expect(linked.doc.getText()).toContain('X|b|c')
-      expect(linked.doc.getText()).toContain('| | | 你|')
+      expect(linked.doc.getText()).toContain('| | | 你 |')
     }
   })
   it.each([
@@ -2704,13 +2703,15 @@ describe('#372 离开编辑后的整表高度优化（调度层）', () => {
   }
 
   it.each([['顶层', OPT_TABLE], ['引用内', QUOTED_OPT_TABLE]] as const)(
-    '%s表格对格粘贴：整表原地重写后保留优化列宽，离表按新内容重算', async (_label, text) => {
+    '%s表格对格粘贴：逐格更新保留优化列宽，离表按新内容重算', async (_label, text) => {
       await withOptimizedActiveTable(text, async (view, optimized) => {
         const before = getTableOptimizeStats()
         const header = view.state.doc.line(HEADER_LINE)
         const from = header.from + header.text.indexOf('|')
         const paste = pasteIntoData(view.state, RIGHT_HEAVY_CELLS)
-        expect(paste.changes).toEqual([expect.objectContaining({ from: header.from, to: view.state.doc.line(6).to })])
+        expect(paste.changes).toHaveLength(4)
+        const firstData = view.state.doc.line(5).from, lastData = view.state.doc.line(6).to
+        expect(paste.changes.every(change => change.from >= firstData && change.to <= lastData)).toBe(true)
         view.dispatch({ ...paste, userEvent: 'input.paste' })
         expect(view.state.doc.line(5).text).toContain(RIGHT_HEAVY_ROWS.split('\n')[0]!)
         const baseline = lightweightTemplate(view.state.doc.toString())
@@ -2729,17 +2730,19 @@ describe('#372 离开编辑后的整表高度优化（调度层）', () => {
       })
     })
 
-  it('数据格原样格对格粘回：文本和优化列宽不变，离表不重新搜索或发布', async () => {
+  it('数据格原样格对格粘回：零改动，离表不重复扫描、搜索或发布', async () => {
     await withOptimizedActiveTable(OPT_TABLE, async (view, optimized) => {
       const beforeText = view.state.doc.toString()
       const before = getTableOptimizeStats()
-      view.dispatch({ ...pasteIntoData(view.state, [[` ${cjk(44)} `]]), userEvent: 'input.paste' })
+      const paste = pasteIntoData(view.state, [[` ${cjk(44)} `]])
+      expect(paste.changes).toEqual([])
+      view.dispatch({ ...paste, userEvent: 'input.paste' })
       expect(view.state.doc.toString()).toBe(beforeText)
       expectUniformTracks(view, optimized)
 
       view.dispatch({ selection: EditorSelection.single(0) })
       await settle()
-      expectOptimizeDelta(before, { scans: 1 })
+      expectOptimizeDelta(before)
       expectUniformTracks(view, optimized)
     })
   })

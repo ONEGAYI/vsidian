@@ -3220,6 +3220,7 @@ export interface PaintProbe {
     dataRowLineBackground?: string | null
     gridDisplay: string | null
     cellBorderWidth: string | null
+    cellInlinePadding?: { start: string; end: string }
     rowOutlineColor: string | null
     rowOutlineWidth: string | null
     rowBackgroundColor: string | null
@@ -4395,6 +4396,8 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       (v.table.cellBreakDisplay === undefined || v.table.cellBreakDisplay === null || isString(v.table.cellBreakDisplay)) &&
       (v.table.dataRowLineBackground === undefined || isNullOrString(v.table.dataRowLineBackground)) &&
       isNullOrString(v.table.cellBorderWidth) &&
+      (v.table.cellInlinePadding === undefined || (isObject(v.table.cellInlinePadding) &&
+        isString(v.table.cellInlinePadding.start) && isString(v.table.cellInlinePadding.end))) &&
       isNullOrString(v.table.rowOutlineColor) &&
       isNullOrString(v.table.rowOutlineWidth) &&
       isNullOrString(v.table.rowBackgroundColor) &&

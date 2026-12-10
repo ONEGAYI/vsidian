@@ -40,7 +40,7 @@ const { islandHtml } = await buildZhLocaleIsland(root)
 const browser = await chromium.launch({ headless: true,
   channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
 let passed = 0
-try {
+async function openFixture() {
   const page = await browser.newPage({ viewport: { width: 1180, height: 1500 } })
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
@@ -48,6 +48,181 @@ try {
   await page.addStyleTag({ content: 'html, body { margin: 0; height: 100%; } #app { height: 100vh; }' })
   await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
   await page.addScriptTag({ path: bundle })
+  return { page, errors }
+}
+try {
+  const eof = await openFixture()
+  try {
+    const doc = '| H | I |\n| --- | --- |\n|z| y |\n\n![[目标笔记]]'
+    await eof.page.evaluate(text => window.initTableCellDoc(text), doc)
+    await eof.page.waitForFunction(() => window.tableCellCards().some(card => card.liveBound))
+    const port = await eof.page.evaluate(() => window.tableCellCards()[0].livePortId)
+    await eof.page.locator('.vsidian-table-grid-row').last().locator('.vsidian-table-grid-cell').first().click()
+    await eof.page.keyboard.press('Control+a')
+    await eof.page.keyboard.type('w')
+    assert.equal(await eof.page.evaluate(() => window.tableCellMainText()), doc.replace('|z| y |', '| w | y |'))
+    assert.equal(await eof.page.evaluate(() => window.tableCellCards()[0].livePortId), port, '文末嵌入坐标迁移而不重绑')
+    assert.equal(await eof.page.evaluate(() => window.tableCellSent().filter(m => m.kind === 'edit.request').length), 1)
+    assert.deepEqual(eof.errors, [])
+    passed++
+    console.log('[格内Live][PASS] 紧凑格替换与留白只迁移文末绑定一次')
+  } finally {
+    await eof.page.close()
+  }
+  for (const prefix of ['', 'pref', ' ']) {
+    const active = await openFixture()
+    const { page } = active
+    try {
+      const row = `|${prefix}![[目标笔记]]| y |`
+      const doc = `| H | I |\n| --- | --- |\n${row}`
+      await page.evaluate(text => window.initTableCellDoc(text), doc)
+      await page.waitForFunction(() => window.tableCellCards().some(card => card.liveBound))
+      assert.equal(await page.evaluate(() => window.tableCellFocusEditorAt(0, 1)), true)
+      await page.keyboard.insertText('改')
+      await page.waitForFunction(() => window.tableCellTargetModel('目标笔记').dirty)
+      if (!prefix) {
+        await page.evaluate(pos => window.tableCellFocusMainAt(pos), doc.indexOf(row) + 1)
+        await page.keyboard.press('Control+a')
+        await page.keyboard.insertText('【')
+        await page.waitForFunction(() => window.tableCellCloseDialogOpen(), null, { timeout: 3000 })
+        assert.equal(await page.evaluate(() => window.tableCellMainText()), doc, '符号包裹过滤后仍应保护原坐标上的脏引用')
+        assert.equal(await page.evaluate(() => window.tableCellSent().filter(m => m.kind === 'edit.request').length), 0)
+        await page.evaluate(() => window.tableCellDialogClick('cancel'))
+        await page.waitForFunction(() => !window.tableCellCloseDialogOpen())
+      }
+      const replace = async () => {
+        await page.evaluate(pos => window.tableCellFocusMainAt(pos), doc.indexOf(row) + 1)
+        await page.keyboard.press('Control+a')
+        await page.keyboard.type('w')
+        await page.waitForFunction(() => window.tableCellCloseDialogOpen(), null, { timeout: 3000 })
+        assert.equal(await page.evaluate(() => window.tableCellMainText()), doc, '确认前不得写入替换或留白')
+      }
+      await replace()
+      await page.evaluate(() => window.tableCellDialogClick('cancel'))
+      await page.waitForFunction(() => !window.tableCellCloseDialogOpen())
+      assert.equal(await page.evaluate(() => window.tableCellMainText()), doc)
+      await replace()
+      await page.evaluate(() => window.tableCellDialogClick('save'))
+      await page.waitForFunction(text => window.tableCellMainText() === text, doc.replace(row, '| w | y |'), { timeout: 3000 })
+      assert.equal(await page.evaluate(() => window.tableCellSent().filter(m => m.kind === 'edit.request').length), 1)
+      assert.deepEqual(active.errors, [])
+      passed++
+    } finally {
+      await page.close()
+    }
+  }
+  console.log('[格内Live][PASS] 紧凑格替换活跃引用：取消不写入，确认按原文坐标重放')
+  for (const [method, anchorEmbed, expected] of [
+    ['region', false, '| Z |  | end |'],
+    ['ime', false, '| 你好 |  | end |'],
+    ['ime', true, '| 你好 |  | end |'],
+    ['linear', false, '| aZ |  tail | end |'],
+  ]) {
+    const active = await openFixture()
+    const { page } = active
+    try {
+      const row = anchorEmbed ? '| ![[目标笔记]] tail | ax | end |' : '| ax | ![[目标笔记]] tail | end |'
+      const doc = `| H | I | J |\n| --- | --- | --- |\n${row}`
+      await page.evaluate(text => window.initTableCellDoc(text), doc)
+      await page.waitForFunction(() => window.tableCellCards().some(card => card.liveBound))
+      assert.equal(await page.evaluate(() => window.tableCellFocusEditorAt(0, 1)), true)
+      await page.keyboard.insertText('改')
+      await page.waitForFunction(() => window.tableCellTargetModel('目标笔记').dirty)
+      const writes = () => page.evaluate(() => window.tableCellSent().filter(m => m.kind === 'edit.request').length)
+      const initial = await writes()
+      const replace = async () => {
+        if (method === 'linear') {
+          const from = doc.indexOf('ax') + 1, to = doc.indexOf(']]') + 2
+          await page.evaluate(({ from, to }) => {
+            window.tableCellFocusMainAt(from)
+            window.tableCellSelectMain(from, to)
+          }, { from, to })
+        } else {
+          const cells = page.locator('.vsidian-table-grid-row').last().locator('.vsidian-table-grid-cell')
+          const a = await cells.nth(0).boundingBox(), b = await cells.nth(1).boundingBox()
+          await page.mouse.move(a.x + 12, a.y + 9)
+          await page.mouse.down()
+          await page.mouse.move(b.x + 12, b.y + 9, { steps: 6 })
+          await page.mouse.up()
+          assert.equal(await page.locator('.vsidian-table-region-cell').count(), 2)
+        }
+        if (method === 'ime') {
+          const cdp = await page.context().newCDPSession(page)
+          for (const text of ['ni', 'nihao']) await cdp.send('Input.imeSetComposition', {
+            text, selectionStart: text.length, selectionEnd: text.length,
+          })
+          await cdp.send('Input.insertText', { text: '你好' })
+          await cdp.detach()
+        } else await page.keyboard.type('Z')
+        await page.waitForFunction(() => window.tableCellCloseDialogOpen(), null, { timeout: 3000 })
+        assert.equal(await page.evaluate(() => window.tableCellMainText()), doc, `${method}：确认前保留原表`)
+        assert.equal(await writes(), initial, `${method}：确认前无候选写回`)
+      }
+      await replace()
+      await page.evaluate(() => window.tableCellDialogClick('cancel'))
+      await page.waitForFunction(() => !window.tableCellCloseDialogOpen())
+      assert.equal(await page.evaluate(() => window.tableCellMainText()), doc)
+      assert.equal(await writes(), initial)
+      await replace()
+      await page.evaluate(() => window.tableCellDialogClick('save'))
+      await page.waitForFunction(text => window.tableCellMainText() === text, doc.replace(row, expected), { timeout: 3000 })
+      assert.equal(await writes(), initial + 1)
+      assert.deepEqual(active.errors, [])
+      passed++
+    } finally {
+      await page.close()
+    }
+  }
+  console.log('[格内Live][PASS] 跨格键入和 IME 确认前零写回，确认后重放最终网格')
+  for (const bothDirty of [false, true]) {
+    const active = await openFixture()
+    const { page } = active
+    try {
+      const row = '| ax | ![[目标笔记]] | ![[乙笔记]] | end |'
+      const doc = `| H | I | J | K |\n| --- | --- | --- | --- |\n${row}`
+      await page.evaluate(text => window.initTableCellDoc(text), doc)
+      await page.waitForFunction(() => window.tableCellCards().filter(card => card.liveBound).length === 2)
+      for (const [index, note] of [[0, '目标笔记'], [1, '乙笔记']]) {
+        if (index === 0 && !bothDirty) continue
+        assert.equal(await page.evaluate(i => window.tableCellFocusEditorAt(i, 1), index), true)
+        await page.keyboard.insertText('改')
+        await page.waitForFunction(name => window.tableCellTargetModel(name).dirty, note)
+      }
+      const startReplace = async () => {
+        const cells = page.locator('.vsidian-table-grid-row').last().locator('.vsidian-table-grid-cell')
+        const start = await cells.first().boundingBox(), end = await cells.nth(2).boundingBox()
+        await page.mouse.move(start.x + 12, start.y + 9)
+        await page.mouse.down()
+        await page.mouse.move(end.x + 12, end.y + 9, { steps: 8 })
+        await page.mouse.up()
+        assert.equal(await page.locator('.vsidian-table-region-cell').count(), 3)
+        await page.keyboard.type('Z')
+      }
+      const dialogFor = note => page.waitForFunction(name =>
+        document.querySelector('.vsidian-ref-close-message')?.textContent.includes(name), note, { timeout: 3000 })
+      await startReplace()
+      if (bothDirty) {
+        await dialogFor('目标笔记')
+        await page.evaluate(() => window.tableCellDialogClick('save'))
+      }
+      await dialogFor('乙笔记')
+      await page.evaluate(() => window.tableCellDialogClick('cancel'))
+      await page.waitForFunction(() => !window.tableCellCloseDialogOpen())
+      assert.equal(await page.evaluate(() => window.tableCellMainText()), doc, '取消后连同第一处引用都不应从父文档消失')
+      assert.equal(await page.evaluate(() => window.tableCellSent().filter(m => m.kind === 'edit.request').length), 0)
+      await startReplace()
+      await dialogFor('乙笔记')
+      await page.evaluate(() => window.tableCellDialogClick('save'))
+      await page.waitForFunction(text => window.tableCellMainText() === text, doc.replace(row, '| Z |  |  | end |'))
+      assert.equal(await page.evaluate(() => window.tableCellSent().filter(m => m.kind === 'edit.request').length), 1)
+      assert.deepEqual(active.errors, [])
+      passed++
+    } finally {
+      await page.close()
+    }
+  }
+  console.log('[格内Live][PASS] 多处活跃引用逐一确认，取消整笔父编辑，全部确认只写回一次')
+  const { page, errors } = await openFixture()
   const settle = (ms = 250) => page.waitForTimeout(ms)
   const sent = () => page.evaluate(() => window.tableCellSent())
   const mark = async () => (await sent()).length
