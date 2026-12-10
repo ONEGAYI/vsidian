@@ -149,9 +149,10 @@ function mount(document: string | vscode.Uri = '/notes/start.md') {
   let snapshot: WorkspaceFilesSnapshot | undefined
   let layout: Extract<HostToWebview, { kind: 'workspaceFiles.layout' }>['layout'] | undefined
   let active = true
+  let visible = true
   let column = 2
   const panel = {
-    get active() { return active }, visible: true, get viewColumn() { return column },
+    get active() { return active }, get visible() { return visible }, get viewColumn() { return column },
     webview: { postMessage: (message: HostToWebview) => {
       if (message.kind === 'workspaceFiles.snapshot') snapshot = message
       if (message.kind === 'workspaceFiles.layout') layout = message.layout
@@ -166,6 +167,7 @@ function mount(document: string | vscode.Uri = '/notes/start.md') {
     })
   }
   return { ...client, loaded, snapshot: () => snapshot, layout: () => layout, setActive: (value: boolean) => { active = value },
+    setVisible: (value: boolean) => { visible = value; client.viewChanged() },
     setColumn: (value: number) => { column = value },
     id: async (name: string) => (await loaded()).entries.find(entry => entry.name === name)!.id }
 }
@@ -929,4 +931,27 @@ it('只接受合法消息形态、活动面板与当前已发出的树条目', a
   await client.loaded()
   expect(mock.showQuickPick).not.toHaveBeenCalled()
   expect(mock.open).not.toHaveBeenCalled()
+})
+
+it('保活面板从隐藏切回可见时下发 revealCurrent，同面板普通刷新不重置定位记忆', async () => {
+  const client = mount()
+  client.request({ kind: 'workspaceFiles.toggle' })
+  const initialSnapshot = await client.loaded()
+  expect(initialSnapshot.revealCurrent).toBeUndefined()
+
+  client.setVisible(false)
+  client.setVisible(true)
+  const revealed = await vi.waitFor(() => {
+    const snap = client.snapshot()
+    expect(snap?.revealCurrent).toBe(true)
+    return snap!
+  })
+  expect(isHostToWebview(revealed)).toBe(true)
+
+  client.request({ kind: 'workspaceFiles.refresh' })
+  await vi.waitFor(() => {
+    const snap = client.snapshot()
+    expect(snap).not.toBe(revealed)
+    expect(snap?.revealCurrent).toBeUndefined()
+  })
 })

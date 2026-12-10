@@ -161,13 +161,13 @@ export const TABLE_BLOCK_RENDER_DEFAULT = true
 
 /** 后台标签页保活：仅隐藏的编辑器计入预算；时长 0 表示仅按空间预算回收。 */
 export const TAB_RETENTION_ENABLED_KEY = 'experimental.tabRetention.enabled'
-export const TAB_RETENTION_ENABLED_DEFAULT = false
+export const TAB_RETENTION_ENABLED_DEFAULT = true
 export const TAB_RETENTION_TTL_MINUTES_KEY = 'experimental.tabRetention.ttlMinutes'
-export const TAB_RETENTION_TTL_MINUTES_DEFAULT = 5
+export const TAB_RETENTION_TTL_MINUTES_DEFAULT = 30
 export const TAB_RETENTION_MAX_PANELS_KEY = 'experimental.tabRetention.maxPanels'
-export const TAB_RETENTION_MAX_PANELS_DEFAULT = 4
+export const TAB_RETENTION_MAX_PANELS_DEFAULT = 8
 export const TAB_RETENTION_MAX_MEMORY_MB_KEY = 'experimental.tabRetention.maxMemoryMB'
-export const TAB_RETENTION_MAX_MEMORY_MB_DEFAULT = 24
+export const TAB_RETENTION_MAX_MEMORY_MB_DEFAULT = 96
 
 const TAB_RETENTION_SLIDERS = {
   [TAB_RETENTION_TTL_MINUTES_KEY]: { default: TAB_RETENTION_TTL_MINUTES_DEFAULT, min: 0, max: 60, step: 1 },

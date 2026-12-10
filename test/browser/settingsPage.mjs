@@ -719,6 +719,7 @@ try {
     assert.equal(await blockRenderToggle.isChecked(), true, '块内表格渲染默认开启')
     assert.equal(await tableGroup.locator(`text=${zhCn['setting.experimentalTableRender.title']}`).isVisible(),
       true, '开关行标题应可见')
+    await page.getByRole('button', { name: zhCn['settings.generalSection'], exact: true }).click()
     const retentionHeading = page.getByRole('heading', { level: 3, name: '后台标签页保活', exact: true })
     const layers = retentionHeading.locator('svg')
     assert.ok(await layers.isVisible(), '后台保活组应绘制叠层图标')
@@ -742,10 +743,15 @@ try {
       page.getByRole('slider', { name: locale[`setting.experimentalTabRetention${name}.title`], exact: true }))
     const zhSliders = retentionSliders(zhCn)
     assert.ok(await retentionToggle.isVisible())
-    assert.equal(await retentionToggle.isChecked(), false, '后台保活默认关闭')
-    for (const [i, expected] of ['5 分钟', '4 个', '24 MB'].entries()) {
+    assert.equal(await retentionToggle.isChecked(), true, '后台保活默认开启')
+    for (const [i, expected] of ['30 分钟', '8 个', '96 MB'].entries()) {
       const slider = zhSliders[i]
       await assertSliderReadout(slider, expected)
+      assert.deepEqual(await retentionSliderPaint(slider), { disabled: false, opacity: 1 }, '总开关默认开启时滑块应可用')
+    }
+    await retentionToggle.uncheck()
+    await page.getByRole('status').filter({ hasText: zhCn['settings.saveDone'] }).waitFor()
+    for (const slider of zhSliders) {
       const { disabled, opacity } = await retentionSliderPaint(slider)
       assert.equal(disabled, true)
       assert.ok(opacity > 0 && opacity < 1, '总开关关闭时滑块行应可见但灰化')
@@ -762,12 +768,12 @@ try {
     await zhSliders[2].press('ArrowRight')
     await page.waitForFunction(() => window.savedSettings['experimental.tabRetention.enabled'] === true &&
       window.savedSettings['experimental.tabRetention.ttlMinutes'] === 0 &&
-      window.savedSettings['experimental.tabRetention.maxPanels'] === 5 &&
-      window.savedSettings['experimental.tabRetention.maxMemoryMB'] === 32)
-    await page.getByRole('button', { name: zhCn['settings.generalSection'], exact: true }).click()
+      window.savedSettings['experimental.tabRetention.maxPanels'] === 9 &&
+      window.savedSettings['experimental.tabRetention.maxMemoryMB'] === 104)
     await page.getByRole('button', { name: zhCn['settings.experimentalSection'], exact: true }).click()
+    await page.getByRole('button', { name: zhCn['settings.generalSection'], exact: true }).click()
     assert.equal(await retentionToggle.isChecked(), true, '重进分页后应回显保存的总开关')
-    for (const [i, expected] of ['不限时', '5 个', '32 MB'].entries()) {
+    for (const [i, expected] of ['不限时', '9 个', '104 MB'].entries()) {
       await assertSliderReadout(zhSliders[i], expected)
     }
     // 兼容路由：宿主按退役分页 id 定位（focusSection wordSegment）打开编辑器
@@ -816,7 +822,7 @@ try {
     const zhTabDesc = await settingDescText(page, 'editor.symbolTabEscape')
     assert.equal(zhTabDesc, zhCn['setting.symbolTabEscape.description'])
     assert.ok(zhTabDesc.includes('闭合符号前') && zhTabDesc.includes('再按一次跳出'), '中文设置页 Tab 说明应明确两步跳出')
-    await page.getByRole('button', { name: zhCn['settings.experimentalSection'], exact: true }).click()
+    await page.getByRole('button', { name: zhCn['settings.generalSection'], exact: true }).click()
     await page.evaluate((messages) => window.dispatchEvent(new MessageEvent('message', {
       source: window, data: { kind: 'locale.changed', lang: 'en', messages } })), en)
     const enRetentionHeading = page.getByRole('heading', { level: 3, name: 'Background tab retention', exact: true })
@@ -824,7 +830,7 @@ try {
     assert.ok(await page.getByRole('checkbox', { name: en['setting.experimentalTabRetentionEnabled.title'], exact: true }).isChecked())
     assert.equal(await settingDescText(page, 'experimental.tabRetention.enabled'), en['setting.experimentalTabRetentionEnabled.description'])
     const enSliders = retentionSliders(en)
-    for (const [i, expected] of ['No limit', '5 tabs', '32 MB'].entries()) {
+    for (const [i, expected] of ['No limit', '9 tabs', '104 MB'].entries()) {
       await assertSliderReadout(enSliders[i], expected)
     }
     await enSliders[0].press('ArrowRight')

@@ -61,7 +61,7 @@ vi.mock('vscode', () => ({
       if (command.endsWith('.getLastMode')) return 'live'
       if (command.endsWith('.setRetentionBudgetOverride')) return fixture.overrides(arg)
       if (command.endsWith('.retentionBudgetStats')) return {
-        config: { enabled: false, ttlMs: 300_000, maxRetainedPanels: 4, maxRetainedBytes: 24 * 1024 * 1024 },
+        config: { enabled: true, ttlMs: 1_800_000, maxRetainedPanels: 8, maxRetainedBytes: 96 * 1024 * 1024 },
       }
       if (command.endsWith('.setSettings')) {
         if (fixture.reset.finishing) fixture.cleanupWrites(arg)
@@ -234,8 +234,8 @@ it.each([false, true])('定向只跑一例时最后也复位保活、校验并�
     expect(fixture.overrides.mock.calls).toEqual([[null], [null]])
     expect(fixture.cleanupWrites).toHaveBeenCalledOnce()
     expect(fixture.store).toMatchObject({
-      'experimental.tabRetention.enabled': false, 'experimental.tabRetention.ttlMinutes': 5,
-      'experimental.tabRetention.maxPanels': 4, 'experimental.tabRetention.maxMemoryMB': 24,
+      'experimental.tabRetention.enabled': true, 'experimental.tabRetention.ttlMinutes': 30,
+      'experimental.tabRetention.maxPanels': 8, 'experimental.tabRetention.maxMemoryMB': 96,
     })
   } finally { fixture.cases[0]![1] = original }
 })

@@ -199,7 +199,7 @@ export class WorkspaceFilesView {
     }
     this.scroll.scrollTop = scrollTop
     this.openedList.scrollTop = tabsTop
-    if (!snapshot.open || snapshot.loading) this.revealedFile = undefined
+    if (!snapshot.open || snapshot.loading || snapshot.revealCurrent) this.revealedFile = undefined
     const current = this.currentFile()
     if (current && (currentWasVisible || current.dataset.fileFocus !== this.revealedFile)) {
       const row = current.getBoundingClientRect()
