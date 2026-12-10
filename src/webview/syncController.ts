@@ -598,8 +598,12 @@ const liveEndSpace = ViewPlugin.fromClass(class {
     if (style.getPropertyValue(LIVE_END_SPACE) === value) return
     // 滚轮可能在 read 与 write 之间到达旧底部。以写入前的位置为准，
     // 让已触底的视口跟随新滚动范围；restore 则使用自己的已保存距离。
-    const atOldEnd = keepEnd && scroller.scrollTop > 0 &&
-      scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1
+    let atOldEnd = false
+    if (keepEnd) {
+      const { scrollHeight, clientHeight, scrollTop } = scroller
+      const oldEnd = scrollHeight - clientHeight
+      atOldEnd = oldEnd > 0 && scrollTop > 0 && Math.abs(oldEnd - scrollTop) <= 1
+    }
     style.setProperty(LIVE_END_SPACE, value)
     if (atOldEnd) scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight
   }

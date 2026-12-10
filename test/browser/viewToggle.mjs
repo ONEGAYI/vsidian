@@ -38,6 +38,12 @@ try {
     await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
     await page.addScriptTag({ path: output })
     await page.evaluate(() => window.initDoc('# 标题\n\n正文段。'))
+    const liveScroller = page.locator('.vsidian-view-live .cm-scroller')
+    await page.waitForFunction(() => {
+      const scroller = document.querySelector('.vsidian-view-live .cm-scroller')
+      return parseFloat(scroller?.style.getPropertyValue('--_vsidian-live-end-space') ?? '') > 0
+    })
+    assert.equal(await liveScroller.evaluate((el) => el.scrollTop), 0, '短文留白测量后仍应停在文首')
 
     // ---- 双侧栏开关分居首尾，原有工具栏按钮相对顺序不变 ----
     assert.deepEqual(await page.evaluate(() => window.toolbarOrder()), [
@@ -275,7 +281,6 @@ try {
       'reading 重建后视口应稳定在离开时位置')
 
     // 滚轮抵达 Live 正文的滚动末端时，末行仍可读，下方留白不算正文。
-    const liveScroller = page.locator('.vsidian-view-live .cm-scroller')
     for (const [scenario, height, tail, scrollBack] of [
       ['普通行', 640, '这是文档的最后一行。', 0],
       ['Callout', 480, '> [!note] 文末提示\n> 这是文档的最后一行。', 0],
