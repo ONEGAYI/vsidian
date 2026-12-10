@@ -46,6 +46,8 @@ describe('minimapPlan', () => {
     expect(first.visibilityKey(2, 9)).toBe(elsewhere.visibilityKey(2, 9))
     expect(first.visibilityKey(7, 9)).toBe(expanded.visibilityKey(7, 9))
     expect(first.visibilityKey(4, 5)).not.toBe(expanded.visibilityKey(4, 5))
+    const moved = projectMinimapLines(27, [{ from: 11, to: 13 }])
+    expect(moved.visibilityKey(9, 16)).toBe(first.visibilityKey(2, 9))
   })
 
   it('slides a bounded proportional window from beginning to end without stretching short documents', () => {

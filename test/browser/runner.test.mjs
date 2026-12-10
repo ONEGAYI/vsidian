@@ -53,7 +53,7 @@ test('夹具脚本供多个页面读取同一份本轮产物，不开放输出�
   }
 })
 
-test('有限并行继续收集失败，完整输出与退出码写入报告', async () => {
+test('有限并行继续收集失败，输出、退出码与场景耗时写入报告', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'vsidian-browser-runner-'))
   try {
     const events = path.join(dir, 'events.jsonl')
@@ -64,7 +64,11 @@ test('有限并行继续收集失败，完整输出与退出码写入报告', as
         if (!report.suites.some(s => s?.name === 'suite-${id}' && s.status === 'running')) throw new Error('未写入运行中报告');
         const emit = kind => appendFileSync(${JSON.stringify(events)}, JSON.stringify({kind,id:${id}})+'\\n');
         emit('start'); console.log('stdout-${id}'); console.error('stderr-${id}');
-        await new Promise(r => setTimeout(r, 150)); emit('end'); process.exitCode = ${id === 1 ? 7 : 0};`)
+        await new Promise(r => setTimeout(r, 150));
+        appendFileSync(process.env.VSIDIAN_BROWSER_PHASES, JSON.stringify({
+          kind:'scenario',name:'场景 | ${id}',durationMs:${[71, 122, 91][id]},status:'${id === 1 ? 'failed' : 'passed'}',
+        })+'\\n');
+        emit('end'); process.exitCode = ${id === 1 ? 7 : 0};`)
       return { name: `suite-${id}`, script }
     }))
     const reportDir = path.join(dir, 'report')
@@ -87,7 +91,14 @@ test('有限并行继续收集失败，完整输出与退出码写入报告', as
       assert.ok(suite.durationMs > 0)
     }
     assert.deepEqual(JSON.parse(await readFile(path.join(reportDir, 'report.json'), 'utf8')), report)
-    assert.match(await readFile(path.join(reportDir, 'report.md'), 'utf8'), /suite-2/)
+    assert.deepEqual(report.builds, { requests: 0, cacheHits: 0, buildMs: 0, waitMs: 0 })
+    const markdown = await readFile(path.join(reportDir, 'report.md'), 'utf8')
+    const scenarioRows = markdown.split('\n').filter(line => line.includes('场景 \\|'))
+    assert.deepEqual(scenarioRows, [
+      '| suite-1 | 场景 \\| 1 | failed | 0.12 |',
+      '| suite-2 | 场景 \\| 2 | passed | 0.09 |',
+      '| suite-0 | 场景 \\| 0 | passed | 0.07 |',
+    ])
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 

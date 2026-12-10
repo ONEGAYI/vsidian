@@ -81,6 +81,10 @@ Object.assign(window, {
       view.dispatch({ selection: EditorSelection.cursor(view.state.doc.line(line).from) })
       view.focus()
     },
+    replaceLine(line: number, text: string) {
+      const { from, to } = view.state.doc.line(line)
+      view.dispatch({ changes: { from, to, insert: text } })
+    },
     specimen(line: number) {
       const field = StateField.define({
         create(state) {
