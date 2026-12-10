@@ -3,6 +3,8 @@
 # @vscode/test-electron 以真实 VSCode 1.82.3 宿主（#255 承诺下界）跑集成
 # 套件；四个 runner 按历史耗时分摊 core、每个 runner 仍只启动一个宿主；第五组
 # 独立运行敏感用例。浏览器 core 由两个 Playwright Chromium runner 分摊。
+# 直接安装 VS Code 宿主系统库的作业固定 Ubuntu 24.04，避免 ubuntu-latest
+# 切换发行版后，已验证的 apt 包名无法解析，导致真宿主测试尚未启动就中止。
 # job 名 unit / integration 同时是 main 分支保护的必需状态检查。
 # integration_shard 为矩阵 job，integration 汇总四片并保留稳定检查名；
 # 改名、增删必需检查前需同步分支保护规则，否则保护会因找不到检查而挂起。
@@ -254,7 +256,7 @@ jobs:
 
   integration_shard:
     name: integration shard ${{ matrix.shard }}/4
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: changes
     if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.docs-only != 'true') }}
     timeout-minutes: 30
@@ -299,7 +301,7 @@ jobs:
 
   integration-sensitive:
     name: integration-sensitive
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: changes
     if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.docs-only != 'true') }}
     timeout-minutes: 30
@@ -453,7 +455,7 @@ jobs:
   # style-contract）；失败红灯保留完整报告，不阻断必需检查。
   text-appearance:
     name: text-appearance
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: changes
     if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.docs-only != 'true') }}
     timeout-minutes: 15
