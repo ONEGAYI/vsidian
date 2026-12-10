@@ -149,8 +149,14 @@ export const REF_CLOSE_DIALOG_CLASS_NAMES = {
   cancel: 'vsidian-ref-close-cancel',
 } as const
 
-/** 确认只豁免本笔已经关闭的端口；重放仍须检查其他活跃引用。 */
-const refCloseReplay = Annotation.define<ReadonlySet<string>>()
+/** 重放只豁免本笔已确认的端口及目标版本。 */
+type RefCloseConfirmations = ReadonlyMap<string, number>
+const refCloseReplay = Annotation.define<RefCloseConfirmations>()
+
+function hasCurrentCloseConfirmation(confirmed: RefCloseConfirmations | undefined, live: EmbedLiveState): boolean {
+  return live.portId !== null && confirmed?.get(live.portId) === live.lastSeenVersion &&
+    !live.suspended && live.instance?.hasPendingLocalInput() !== true
+}
 
 function embedDeletionSource(tr: Transaction) {
   const prepared = tableCellPreparedInput.get(tr.startState)
@@ -2110,7 +2116,7 @@ export class EmbedCardManager {
       const { doc, changes: edit } = embedDeletionSource(tr)
       const actives: EmbedEntry[] = []
       for (const child of this.entries.values()) {
-        if (child.live?.portId && !confirmed?.has(child.live.portId) && !child.popupRoot && !child.collapsed &&
+        if (child.live?.portId && !hasCurrentCloseConfirmation(confirmed, child.live) && !child.popupRoot && !child.collapsed &&
             child.content.source.parentInstanceId === entryRef.hostId &&
             child.sourceEnd <= doc.length) {
           actives.push(child)
@@ -2799,7 +2805,7 @@ export class EmbedCardManager {
 
   /** 等输入、目标状态或保存结果；失败后的模态仍可重试，但不再占用门禁。 */
   hasPendingClose(): boolean {
-    return this.closePendingQuery !== null || (this.closeDialog?.reqId ?? 0) > 0 ||
+    return this.closePendingQuery !== null || Boolean(this.closeDialog?.execution) ||
       this.closeDialog?.awaitingDeleteDecision === true || this.closePendingDelete?.entry.pendingCloseIntent === 'delete'
   }
 
@@ -2891,7 +2897,8 @@ export class EmbedCardManager {
     /** 用户确认基线（webview 侧最新已知版本；stale 时更新） */
     version: number
     relPath: string
-    reqId: number
+    /** 保存/丢弃在途时保留实际提交的版本，不能随 stale 提示一起前移。 */
+    execution: { reqId: number; version: number } | null
     /** 首次确认前删除仍挂起；失败后保留重试现场但释放休眠门禁。 */
     awaitingDeleteDecision: boolean
     /** 确认期间目标被修改（重新确认提示在场） */
@@ -2911,7 +2918,7 @@ export class EmbedCardManager {
   private closePendingDelete: {
     entry: EmbedEntry
     portId: string
-    confirmed?: ReadonlySet<string>
+    confirmed?: RefCloseConfirmations
     /** 被拦事务的变更 spec（拦截来源文档的 LF 坐标：A 文档或父 B 全文） */
     changes: ChangeSet
     selection: Transaction['newSelection']
@@ -3014,7 +3021,8 @@ export class EmbedCardManager {
     if (!message.dirty) {
       // 干净目标：无未保存修改，直接完成退出（不弹模态）
       entry.pendingCloseIntent = null
-      this.finishClose(entry, intent)
+      // 宿主无法装载目标时回 version=0；以收到应答时已知的版本结算。
+      this.finishClose(entry, intent, message.version || live?.lastSeenVersion || 0)
       this.context.onHibernateInputChanged?.()
       return
     }
@@ -3030,28 +3038,28 @@ export class EmbedCardManager {
 
   /** refEdit.close.result 路由：closed 完成退出；失败保留现场；stale 重新确认。
    *  #319 按 reqId 配对（与 notifyCloseState 同口径）：模态 1 的 execute
-   *  迟到结果不得驱动取消后重开的同目标模态 2——未确认的模态 reqId=0，
-   *  与任何在途回包（reqId>0）天然不匹配 */
+   *  迟到结果不得驱动取消后重开的同目标模态 2（尚未发出 execute）。 */
   notifyCloseResult(message: Extract<HostToWebview, { kind: 'refEdit.close.result' }>): void {
     const dialog = this.closeDialog
-    if (!dialog || dialog.reqId !== message.reqId || dialog.entry.live?.fsPath !== message.fsPath) {
+    const execution = dialog?.execution
+    if (!dialog || execution?.reqId !== message.reqId || dialog.entry.live?.fsPath !== message.fsPath) {
       return
     }
     if (message.outcome === 'closed') {
       const { entry, intent } = dialog
       this.closeCloseDialog()
-      this.finishClose(entry, intent)
+      this.finishClose(entry, intent, execution.version)
       return
     }
     if (message.outcome === 'stale') {
       this.markCloseStale()
-      dialog.reqId = 0 // 模态保持（重新确认）：防重门复位，允许再次 execute
+      dialog.execution = null // 模态保持，允许按新版本重新确认
       dialog.awaitingDeleteDecision = false
       this.context.onHibernateInputChanged?.()
       return
     }
     // save-failed / discard-failed：保留现场（模态在场 + 提示行）
-    dialog.reqId = 0 // 失败可重试：防重门复位
+    dialog.execution = null // 失败可重试
     dialog.awaitingDeleteDecision = false
     dialog.noticeEl.style.display = ''
     dialog.noticeEl.textContent = t(message.outcome === 'save-failed'
@@ -3113,7 +3121,7 @@ export class EmbedCardManager {
     document.body.appendChild(root)
     this.closeDialog = {
       entry, intent, version, relPath,
-      reqId: 0, // execute 动作时分配并写回（notifyCloseResult 按 reqId 配对）
+      execution: null,
       awaitingDeleteDecision: intent === 'delete',
       stale: false,
       root,
@@ -3161,7 +3169,7 @@ export class EmbedCardManager {
       this.closeCloseDialog()
       return
     }
-    if (this.context.isHibernateWriteBlocked?.() || dialog.reqId !== 0) {
+    if (this.context.isHibernateWriteBlocked?.() || dialog.execution) {
       // execute 在途（结果未回）：忽略再次动作——若放行会覆写 reqId，使
       // 首次 closed 回包按配对被丢、第二次 execute 撞版本前移回 stale，
       // 退化为一轮多余的重新确认（取消路径不受此门限制）
@@ -3174,8 +3182,9 @@ export class EmbedCardManager {
       this.closeCloseDialog()
       return
     }
+    const { version } = dialog
     const reqId = ++this.closeReqSeq
-    dialog.reqId = reqId // #319 回包配对：迟到结果按此比对（未确认模态保持 0）
+    dialog.execution = { reqId, version }
     this.context.onHibernateInputChanged?.()
     this.context.send({
       kind: 'refEdit.close.execute',
@@ -3184,7 +3193,7 @@ export class EmbedCardManager {
       portId: live.portId,
       fsPath: live.fsPath,
       action,
-      confirmedVersion: dialog.version,
+      confirmedVersion: version,
       reqId,
     })
   }
@@ -3193,7 +3202,7 @@ export class EmbedCardManager {
    *  delete 重放被拦的删除事务（A 写入该删除，端口随引用回收）。P2-06：
    *  浮窗根同语义（编辑会话退出、浮窗去留由浮窗侧按意图决定——消隐意图
    *  与删除引用在链路完成后关浮窗，经 onExplicitCloseSettled 通知） */
-  private finishClose(entry: EmbedEntry, intent: CloseIntent): void {
+  private finishClose(entry: EmbedEntry, intent: CloseIntent, version: number): void {
     if (intent !== 'delete') {
       entry.pendingCloseIntent = null
       if (entry.live) {
@@ -3203,7 +3212,7 @@ export class EmbedCardManager {
       entry.popupHost?.onExplicitCloseSettled?.(intent)
       return
     }
-    this.replayPendingDelete()
+    this.replayPendingDelete(version)
     entry.popupHost?.onExplicitCloseSettled?.(intent)
   }
 
@@ -3212,7 +3221,7 @@ export class EmbedCardManager {
    *  #321 B 上下文入拦截时刻的直接父 B 编辑器（孙卡 entry.live 此时
    *  可能已 teardown——父 entry/实例引用在拦截时刻定格，实例已被销毁
    *  或替换即放弃重放） */
-  private replayPendingDelete(): void {
+  private replayPendingDelete(version: number): void {
     const pending = this.closePendingDelete
     this.closePendingDelete = null
     if (!pending) {
@@ -3235,10 +3244,11 @@ export class EmbedCardManager {
     if (current !== pending.docSnapshot) {
       return // 模态期间宿主文档（A 或父 B）被修改：不重放（保守——引用保留，用户可重删）
     }
+    const confirmed = new Map(pending.confirmed).set(pending.portId, version)
     view.dispatch({
       changes: pending.changes,
       selection: pending.selection,
-      annotations: [refCloseReplay.of(new Set([...(pending.confirmed ?? []), pending.portId])),
+      annotations: [refCloseReplay.of(confirmed),
         ...(pending.cellBody ? [tableCellBodyAfterEdit.of(pending.cellBody)] : [])],
     })
   }
@@ -3260,7 +3270,7 @@ export class EmbedCardManager {
       // 巧合覆盖即误拦无关删除，不参与删除拦截
       const actives: EmbedEntry[] = []
       for (const entry of this.entries.values()) {
-        if (entry.live?.portId && !confirmed?.has(entry.live.portId) &&
+        if (entry.live?.portId && !hasCurrentCloseConfirmation(confirmed, entry.live) &&
             entry.content.source.parentInstanceId === undefined &&
             !(entry.popupRoot && entry.sourceEnd <= entry.sourceStart)) {
           actives.push(entry)

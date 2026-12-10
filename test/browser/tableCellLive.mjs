@@ -174,7 +174,8 @@ try {
     }
   }
   console.log('[格内Live][PASS] 跨格键入和 IME 确认前零写回，确认后重放最终网格')
-  for (const bothDirty of [false, true]) {
+  for (const scenario of ['one-dirty', 'both-dirty', 'edited-after-save']) {
+    const bothDirty = scenario !== 'one-dirty'
     const active = await openFixture()
     const { page } = active
     try {
@@ -206,12 +207,25 @@ try {
         await page.evaluate(() => window.tableCellDialogClick('save'))
       }
       await dialogFor('乙笔记')
-      await page.evaluate(() => window.tableCellDialogClick('cancel'))
-      await page.waitForFunction(() => !window.tableCellCloseDialogOpen())
-      assert.equal(await page.evaluate(() => window.tableCellMainText()), doc, '取消后连同第一处引用都不应从父文档消失')
-      assert.equal(await page.evaluate(() => window.tableCellSent().filter(m => m.kind === 'edit.request').length), 0)
-      await startReplace()
-      await dialogFor('乙笔记')
+      if (scenario === 'edited-after-save') {
+        const clean = await page.evaluate(() => window.tableCellTargetModel('目标笔记'))
+        assert.equal(clean.dirty, false)
+        await page.evaluate(() => window.tableCellExternalEdit('目标笔记', 0, 0, '又改'))
+        await page.evaluate(() => window.tableCellDialogClick('save'))
+        await dialogFor('目标笔记')
+        assert.equal(await page.evaluate(() => window.tableCellMainText()), doc, '第一处重新确认前不能移除引用')
+        assert.equal(await page.evaluate(() => window.tableCellSent().filter(m => m.kind === 'edit.request').length), 0)
+        assert.equal(await page.evaluate(() => window.tableCellCards().filter(card => card.liveBound).length), 2)
+        assert.deepEqual(await page.evaluate(() => window.tableCellTargetModel('目标笔记')),
+          { text: `又改${clean.text}`, dirty: true, version: clean.version + 1 })
+      } else {
+        await page.evaluate(() => window.tableCellDialogClick('cancel'))
+        await page.waitForFunction(() => !window.tableCellCloseDialogOpen())
+        assert.equal(await page.evaluate(() => window.tableCellMainText()), doc, '取消后连同第一处引用都不应从父文档消失')
+        assert.equal(await page.evaluate(() => window.tableCellSent().filter(m => m.kind === 'edit.request').length), 0)
+        await startReplace()
+        await dialogFor('乙笔记')
+      }
       await page.evaluate(() => window.tableCellDialogClick('save'))
       await page.waitForFunction(text => window.tableCellMainText() === text, doc.replace(row, '| Z |  |  | end |'))
       assert.equal(await page.evaluate(() => window.tableCellSent().filter(m => m.kind === 'edit.request').length), 1)
@@ -221,7 +235,7 @@ try {
       await page.close()
     }
   }
-  console.log('[格内Live][PASS] 多处活跃引用逐一确认，取消整笔父编辑，全部确认只写回一次')
+  console.log('[格内Live][PASS] 多处活跃引用逐一确认，重新变脏再询问，全部确认只写回一次')
   const { page, errors } = await openFixture()
   const settle = (ms = 250) => page.waitForTimeout(ms)
   const sent = () => page.evaluate(() => window.tableCellSent())
