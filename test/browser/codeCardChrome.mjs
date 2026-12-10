@@ -1287,6 +1287,21 @@ try {
       await assertBareMarked('live', 'typed closing fence')
     }
   }
+  const listFence = ['10. parent', '    ~~~text', '    - literal', '  - child', '  - sibling'].join('\n')
+  await mdPage.evaluate((text) => window.initCode(text), listFence)
+  await setMdSettings({ 'codeblock.card': false, 'codeblock.highlight': true })
+  for (const mode of ['live', 'reading']) {
+    const scope = `.vsidian-view-${mode}`
+    await mdPage.evaluate((mode) => window.setCodeMode(mode), mode)
+    const code = mode === 'live' ? '.cm-line.vsidian-code-line' : 'ol > li > pre > code'
+    const children = mode === 'live' ? '.cm-line.vsidian-list-bullet' : 'ol > li > ul > li'
+    assert.equal((await samplePaint(scope, code, 'literal'))?.visible, true, `${mode} literal stays in code`)
+    for (const text of ['child', 'sibling']) {
+      assert.equal((await samplePaint(scope, children, text))?.visible, true, `${mode} ${text} paints as a child`)
+      assert.notEqual((await samplePaint(scope, code, text))?.visible, true, `${mode} ${text} stays out of code`)
+    }
+    await mdPage.screenshot({ path: artifactPath(root, `codeCardChrome/list-fence-${mode}.jpg`), quality: 78 })
+  }
   const quoteFailures = []
   for (const outer of ['wrapper', 'list']) {
     const plain = ['> [!note]', '>', '> ```md', '> > **quoted text**', '> lazy quote line', '> ```']

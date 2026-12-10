@@ -114,6 +114,20 @@ describe('markdownTreeParser + docInput：解析器与输入适配', () => {
     expect(code).not.toContain('ListMark')
   })
 
+  it.each(['', '> '])('退缩进的紧凑子项结束未闭合围栏（引用前缀 %j）', (quote) => {
+    const text = ['10. parent', '    ~~~text', '    code', '    - literal', '  - child', '  - sibling']
+      .map(line => quote + line).join('\n')
+    const tree = markdownTreeParser.parse(docInput(Text.of(text.split('\n'))))
+    const literal = chainAt(tree, text.indexOf('- literal') + 1)
+    expect(literal.at(-1)?.name).toBe('CodeText')
+    expect(literal.find(n => n.name === 'FencedCode')?.to).toBe(text.indexOf(`\n${quote}  - child`))
+    for (const marker of ['- child', '- sibling']) {
+      const chain = chainAt(tree, text.indexOf(marker) + 1)
+      expect(chain.at(-1)?.name).toBe('ListMark')
+      expect(chain.filter(n => n.name === 'ListItem')).toHaveLength(2)
+    }
+  })
+
   it('改变标记列但不改变正文列时，增量解析也会重新判定子项层级', () => {
     const tail = 'head\nparent\n    body 0' + ' x'.repeat(14) +
       '\n  - possible child\n  - child 2\n\n' + 'tail long sentence\n'.repeat(150)

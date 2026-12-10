@@ -106,6 +106,17 @@ describe('Reading 列表空项的段落归属', () => {
     expect(Number(items[1]!.getAttribute('data-vsidian-src-start'))).toBe(text.indexOf('  - 新项'))
   })
 
+  it.each(['', '> '])('Reading 在退缩进的子项前结束未闭合围栏（引用前缀 %j）', (quote) => {
+    const text = ['10. parent', '    ~~~text', '    code', '    - literal', '  - child', '  - sibling']
+      .map(line => quote + line).join('\n')
+    const [block] = splitReadingBlocks(text)
+    const body = document.createElement('div')
+    body.innerHTML = block!.html
+    expect(body.querySelector('ol > li > pre code')?.textContent).toBe('code\n- literal\n')
+    const items = body.querySelectorAll('ol > li > ul > li')
+    expect(Array.from(items, li => li.textContent.trim())).toEqual(['child', 'sibling'])
+  })
+
   it('首个空子项后的续段和孙项仍只属于该项，与同级项共用列表', () => {
     const text = '1. 父项\n  - \n    子项正文\n    - 孙项\n  - 同级项'
     const blocks = splitReadingBlocks(text)

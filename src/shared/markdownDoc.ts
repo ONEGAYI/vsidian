@@ -105,8 +105,9 @@ interface ListItemFrame {
   hash: number
   hashProp: [[NodeProp<number>, number]]
 }
-type ListContext = BlockContext & { block: ListItemFrame; stack: ListItemFrame[] }
-type ContainerSkip = (frame: ListItemFrame, cx: ListContext, line: Line & { depth: number }) => boolean
+type ListContext = BlockContext & { block: ListItemFrame; stack: ListItemFrame[]; readLine(): void }
+type ContextLine = Line & { depth: number }
+type ContainerSkip = (frame: ListItemFrame, cx: ListContext, line: ContextLine) => boolean
 type NativeListParser = MarkdownParser & {
   blockNames: readonly string[]
   blockParsers: readonly ((cx: BlockContext, line: Line) => boolean | null)[]
@@ -120,12 +121,13 @@ type NativeListParser = MarkdownParser & {
 function withTwoColumnListChildren(parser: MarkdownParser): MarkdownParser {
   const base = parser as NativeListParser
   const columns = new WeakMap<ListItemFrame, { marker: number; content: number }>()
+  const inFence = new WeakSet<BlockContext>()
   const quoteColumn = (line: Line): number => {
     const quote = line.pos > 0 ? line.text.lastIndexOf('>', line.pos - 1) : -1
     return quote < 0 ? 0 : line.countIndent(quote + (/[ \t]/.test(line.text[quote + 1] ?? '') ? 2 : 1))
   }
   const lists = ['BulletList', 'OrderedList']
-  const configured = base.configure({ parseBlock: lists.map(name => {
+  const listParsers = lists.map(name => {
     const parse = base.blockParsers[base.blockNames.indexOf(name)]!
     return { name, parse(cx: BlockContext, line: Line) {
       const marker = line.indent
@@ -143,7 +145,23 @@ function withTwoColumnListChildren(parser: MarkdownParser): MarkdownParser {
       }
       return result
     } }
-  }) }) as NativeListParser
+  })
+  const parseFence = base.blockParsers[base.blockNames.indexOf('FencedCode')]!
+  const configured = base.configure({ parseBlock: [...listParsers, {
+    name: 'FencedCode',
+    parse(cx, line) {
+      if (cx.depth === 1 || (line.next !== 96 && line.next !== 126)) return parseFence(cx, line)
+      inFence.add(cx)
+      let result: boolean | null
+      try { result = parseFence(cx, line) } finally { inFence.delete(cx) }
+      // 原生围栏在正文列退缩进时结束，但留在当前行。重新解析该行的容器
+      // 前缀，使围栏外的两格子项仍能归入父列表；围栏内不按标记放宽。
+      if (result && (line as ContextLine).depth < cx.depth && listMarkerEndAt(line.text, line.pos) >= 0) {
+        (cx as ListContext).readLine()
+      }
+      return result
+    },
+  }] }) as NativeListParser
 
   const skips = { ...configured.skipContextMarkup }
   const withContentColumn = (cx: ListContext, itemDepth: number, line: Line, read: () => boolean): boolean => {
@@ -162,7 +180,7 @@ function withTwoColumnListChildren(parser: MarkdownParser): MarkdownParser {
       if (!child || child.marker + LIST_INDENT_COLUMNS >= ordinary) break
       if (indent >= child.content) ordinary = Math.min(ordinary, child.content)
     }
-    const content = indent < ordinary && listMarkerEndAt(line.text, line.pos) >= 0
+    const content = indent < ordinary && !inFence.has(cx) && listMarkerEndAt(line.text, line.pos) >= 0
       ? childListContentColumn(plan.marker, ordinary, indent)
       : ordinary
     item.value = Math.max(0, quote + content - line.baseIndent)
@@ -193,7 +211,7 @@ export const markdownTreeParser: MarkdownParser = withTwoColumnListChildren(base
         // 已匹配父项内允许不同编号起步；有空白的减号也是显式子项。
         // 不把有序父项内尚未补空格的单减号从 Setext 抢走。
         return cx.parentType().name === 'ListItem' &&
-          (line as Line & { depth: number }).depth === cx.depth &&
+          (line as ContextLine).depth === cx.depth &&
           listMarkerEndAt(line.text, line.pos) >= 0 && line.text.slice(line.pos) !== '-'
       },
     }, {

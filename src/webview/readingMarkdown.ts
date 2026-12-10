@@ -618,7 +618,7 @@ function installCalloutTransform(md: InstanceType<typeof MarkdownIt>): void {
 /** 只给原生块解析器补足列表标记的列数，不移动源码或改动 block token 的行号。 */
 function installReadingListIndent(md: InstanceType<typeof MarkdownIt>): void {
   const tokenizer = md.block.tokenize
-  const projecting = new WeakSet<StateBlock>()
+  const projections = new WeakMap<StateBlock, { content: number; raisedMarkers: number[] }>()
   const columnsAt = (state: StateBlock, line: number, to: number): number => {
     let col = 0
     for (let i = state.bMarks[line]!; i < to; i++) {
@@ -639,12 +639,13 @@ function installReadingListIndent(md: InstanceType<typeof MarkdownIt>): void {
     const realBody = columnsAt(state, first, body)
     const originalContent = state.blkIndent
     const content = originalContent + realBody - state.sCount[first]!
-    const inOuterProjection = projecting.has(state)
-    if (!inOuterProjection && content <= marker + LIST_INDENT_COLUMNS) {
+    const outerProjection = projections.get(state)
+    if (!outerProjection && content <= marker + LIST_INDENT_COLUMNS) {
       return tokenizer.call(this, state, first, end)
     }
 
     const changed: Array<[number, number]> = []
+    const raisedMarkers: number[] = []
     const setColumn = (line: number, value: number) => {
       if (state.sCount[line] === value) return
       changed.push([line, state.sCount[line]!])
@@ -661,21 +662,48 @@ function installReadingListIndent(md: InstanceType<typeof MarkdownIt>): void {
         if (isMarker || state.isEmpty(line - 1)) break
       } else if (isMarker) {
         setColumn(line, Math.max(content, actual))
+        if (actual < content) raisedMarkers.push(line)
       }
     }
 
     state.blkIndent = content
-    projecting.add(state)
+    projections.set(state, { content, raisedMarkers })
     try {
       return tokenizer.call(this, state, first, end)
     } finally {
       state.blkIndent = originalContent
-      if (!inOuterProjection) projecting.delete(state)
+      if (outerProjection) projections.set(state, outerProjection)
+      else projections.delete(state)
       for (const [line, value] of changed) state.sCount[line] = value
     }
   }
 
   const ruler = md.block.ruler
+  const nativeRule = (name: string) => {
+    const withRule = ruler.getRules('')
+    ruler.disable(name)
+    const withoutRule = ruler.getRules('')
+    ruler.enable(name)
+    return withRule.find(rule => !withoutRule.includes(rule))!
+  }
+  const fence = nativeRule('fence')
+  ruler.at('fence', (state, start, end, silent) => {
+    const projection = projections.get(state)
+    if (silent || !projection?.raisedMarkers.length || projection.content !== state.blkIndent) {
+      return fence(state, start, end, silent)
+    }
+    // 列投影只用于识别子列表。围栏仍在第一个未到真实正文列的标记前截止，
+    // 并把该行留给块解析器；原生规则负责在此前识别闭合以及保留字面代码。
+    const lines = projection.raisedMarkers
+    let lo = 0, hi = lines.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (lines[mid]! <= start) lo = mid + 1
+      else hi = mid
+    }
+    return fence(state, start, Math.min(end, lines[lo] ?? end), silent)
+  }, { alt: ['paragraph', 'reference', 'blockquote', 'list'] })
+
   ruler.before('paragraph', 'vsidian_list_child_start', (state, start, _end, silent) => {
     if (!silent || state.listIndent < 0 || state.sCount[start]! < state.blkIndent) return false
     const pos = state.bMarks[start]! + state.tShift[start]!
@@ -686,10 +714,7 @@ function installReadingListIndent(md: InstanceType<typeof MarkdownIt>): void {
 
   // 让真实的列表规则处理空子项。Setext 只有在列表上下文捕获到明确的
   // 「单减号 + 分隔空白」时退回 paragraph；下一行由列表规则重新消费。
-  const blockRules = ruler.getRules('')
-  ruler.disable('lheading')
-  const withoutHeading = ruler.getRules('')
-  const setextHeading = blockRules.find(rule => !withoutHeading.includes(rule))!
+  const setextHeading = nativeRule('lheading')
   ruler.at('lheading', (state, start, end, silent) => {
     const firstToken = state.tokens.length
     if (!setextHeading(state, start, end, silent)) return false
@@ -701,7 +726,6 @@ function installReadingListIndent(md: InstanceType<typeof MarkdownIt>): void {
     state.line = start
     return false
   })
-  ruler.enable('lheading')
 }
 
 /** 阅读模式允许空无序项接续紧邻的普通段落，不跨空白行或其他块。 */
