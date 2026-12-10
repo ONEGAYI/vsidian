@@ -2,9 +2,10 @@ import { expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 
+const source = ts.createSourceFile('cases.ts', readFileSync('test/integration/suite/cases.ts', 'utf8'),
+  ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+
 it('视图等待超时保留最后一帧图表与弹窗探针（#446 条目12）', async () => {
-  const source = ts.createSourceFile('cases.ts', readFileSync('test/integration/suite/cases.ts', 'utf8'),
-    ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
   const declaration = source.statements.find(node =>
     ts.isFunctionDeclaration(node) && node.name?.text === 'waitViewState')!
   const code = ts.transpile(`${declaration.getText(source)}; return waitViewState;`,
@@ -40,4 +41,64 @@ it('视图等待超时保留最后一帧图表与弹窗探针（#446 条目12）
     mermaid: { rendered: 4, error: 1, count: 5 },
     docStyle: { mainRules: 3, readingParagraphColor: null, readingHeadingColor: null },
     graphic: { frames: 5, editButtons: 5, popupButtons: 5, overlay: true, overlaySvg: false } })
+})
+
+it('jieba 端到端不复用前项遗留的 LF 空标签，仍执行真实下载入口与生效检查', async () => {
+  let body: ts.Expression | undefined
+  const visit = (node: ts.Node): void => {
+    if (ts.isArrayLiteralExpression(node) && node.elements.length === 2 && ts.isStringLiteral(node.elements[0]!) &&
+        node.elements[0].text.startsWith('jieba 端到端：')) body = node.elements[1] as ts.Expression
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  expect(body).toBeDefined()
+  const code = ts.transpile(`return (${body!.getText(source)})();`, { target: ts.ScriptTarget.ES2022 })
+  const run = new Function('openWithEditor', 'waitSessionReady', 'waitViewState', 'tabsOf', 'wsUri', 'vscode', 'CMD', 'poll', 'assert', code)
+  let opened: string | undefined
+  let engine = 'builtin'
+  let installed = false
+  await run(async (file: string) => { opened = file }, async (file: string) => {
+    if (file === 'lf.md') throw new Error('前一项留下了活动的 LF 标签，但没有会话')
+    expect(file).toBe(opened)
+  }, async (file: string, ready: (state: unknown) => boolean) => {
+    expect(file).toBe(opened)
+    expect(ready({ jiebaEngine: installed ? engine : 'builtin' })).toBe(true)
+  }, (file: string, kind: string) => file === 'lf.md' && kind === 'vsidian' ? 1 : 0,
+  (file: string) => ({ toString: () => `fixture:${file}` }), {
+    commands: { executeCommand: async (command: string, value: Record<string, string>) => {
+      if (command === 'session') return { found: false, panels: [] }
+      if (command === 'status') return { installed }
+      if (command === 'set') engine = value['editor.wordSegmentEngine']!
+      if (command === 'settingsMessage') {
+        expect(value).toEqual({ kind: 'wordSegment.download' })
+        expect(engine).toBe('jieba')
+        installed = true
+      }
+    } },
+  }, { sessionState: 'session', getJiebaState: 'status', setSettings: 'set', injectSettingsPageMessage: 'settingsMessage' },
+  async (_label: string, sample: () => Promise<unknown>) => expect(await sample()).toBeDefined(),
+  (condition: unknown, message: string) => expect(condition, message).toBeTruthy())
+  expect(installed).toBe(true)
+  expect(engine).toBe('builtin')
+})
+
+it.each([
+  { found: false, panels: [] },
+  { found: true, panels: [{ sessionId: 'panel-1', ready: false, readyCount: 0 }] },
+])('会话就绪超时区分空标签与未握手面板：found=$found', async state => {
+  const declaration = source.statements.find(node =>
+    ts.isFunctionDeclaration(node) && node.name?.text === 'waitSessionReady')!
+  const code = ts.transpile(`${declaration.getText(source)}; return waitSessionReady;`, { target: ts.ScriptTarget.ES2022 })
+  const wait = new Function('vscode', 'CMD', 'wsUri', 'poll', 'tabsOf', code)(
+    { commands: { executeCommand: async () => state } }, { sessionState: 'probe' },
+    () => ({ toString: () => 'fixture:jieba.md' }),
+    async (label: string, sample: () => Promise<unknown>) => {
+      expect(await sample()).toBeUndefined()
+      throw new Error(`等待超时：${label}`)
+    },
+    (_file: string, kind: string) => kind === 'native' ? 0 : 1,
+  )
+  const error = await wait('jieba.md').catch((failure: Error) => failure)
+  expect(error.message).toContain('等待超时：会话就绪 jieba.md；最后会话：')
+  expect(JSON.parse(error.message.split('最后会话：')[1])).toEqual({ ...state, customTabs: 1, nativeTabs: 0 })
 })

@@ -1044,6 +1044,8 @@ const HR_DOC = [
  */
 export async function writeFixtures(wsDir, { generatePerfSample, generateReadingSample, generateMermaidDenseSample }) {
   writeFileSync(path.join(wsDir, 'lf.md'), LF_DOC, 'utf8')
+  // #239 验证新页面的资源装载，不继承 lf.md 其他用例的标签或会话。
+  writeFileSync(path.join(wsDir, 'jieba-resource.md'), LF_DOC, 'utf8')
   // #656（T05）Callout 转换样本（独立文件，见常量区注释）
   writeFileSync(path.join(wsDir, 'callout-plan.md'), CALLOUT_PLAN_DOC, 'utf8')
   writeFileSync(path.join(wsDir, 'callout-plan-crlf.md'), CALLOUT_PLAN_CRLF_DOC, 'utf8')
