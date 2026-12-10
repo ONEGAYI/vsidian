@@ -234,6 +234,31 @@ try {
   passed++
   console.log('[HTML 守卫][PASS] 0 刚获焦、稳态及松开 Shift 后点击不显形，原生双格式复制与 Ctrl+Home 入源均保留')
 
+  // 定稿保护还有效时，HTML widget 的真实拖选必须保留原生 DOM 选区。
+  const imeDoc = ['- 具体来说穿透', '', focusTable, '', '尾段。'].join('\n')
+  const imeAt = imeDoc.indexOf('穿透')
+  const imeCommitted = imeDoc.replace('来说穿透', '来说，穿透')
+  await seedClipboard('标点定稿后的剪贴板哨兵')
+  await page.evaluate(({ text, at }) => {
+    window.initGuardDoc(text)
+    window.setGuardCursor(at)
+  }, { text: imeDoc, at: imeAt })
+  await focusCell.waitFor({ state: 'visible', timeout: 5000 })
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Input.imeSetComposition', { text: '；', selectionStart: 1, selectionEnd: 1 })
+  await cdp.send('Input.insertText', { text: '，' })
+  assert.equal((await sel()).doc, imeCommitted, '前置：确认列表中定稿逗号')
+  assert.deepEqual(range(await sel()), [imeAt + 1, imeAt + 1], '前置：正文光标在逗号后')
+  await withEarlyMeasure(() => dragAcross(focusCell))
+  assert.equal(await domSelection(), '合并格渲染文字', '定稿保护不清空 HTML 拖选')
+  assert.deepEqual(range(await sel()), [imeAt + 1, imeAt + 1], '拖选不移动正文光标')
+  await page.keyboard.press('Control+C')
+  const imeCopy = await readClipboardByPaste()
+  assert.equal(imeCopy.text, '合并格渲染文字', '定稿后仍能复制渲染文字')
+  assert.match(imeCopy.html, /合并格渲染文字/, '定稿后仍能复制富文本')
+  passed++
+  console.log('[HTML 守卫][PASS] 0b 列表定稿标点后，测量先到仍保留 HTML 原生拖选及复制')
+
   // ---- A：编辑器未聚焦时，渲染区上的首次按下只交还焦点 ----
   await initDoc()
   await page.evaluate(() => window.blurGuardEditor())
@@ -299,7 +324,6 @@ try {
   assert.equal((await sel()).doc, DOC, 'Ctrl+Insert 是复制，不修改文档')
   assert.equal(await editCount(), 0, '零写回（edit.request 计数为 0）')
   // IME 组合定稿（CDP 真实组合事件）同样不作用于文档
-  const cdp = await page.context().newCDPSession(page)
   await cdp.send('Input.imeSetComposition', { text: '合', selectionStart: 1, selectionEnd: 1 })
   await cdp.send('Input.imeSetComposition', { text: '组合', selectionStart: 2, selectionEnd: 2 })
   await cdp.send('Input.insertText', { text: '组合' })
