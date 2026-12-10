@@ -79,11 +79,13 @@ async function replaceText(doc: vscode.TextDocument, next: string): Promise<void
 }
 
 export const tabRetentionCases: Array<[string, () => Promise<void>]> = [
-  ['后台标签页保活：默认关闭即休眠，重显后同一会话恢复正文和选区', async () => {
-    const text = '# 默认休眠\n\n恢复选区时正文也应可见。\n'
+  ['后台标签页保活：默认开启零重载，关闭后即休眠且重显恢复正文和选区', async () => {
+    const text = '# 默认保活与休眠\n\n恢复选区时正文也应可见。\n'
     const note = await fixture('default.md', text)
     const native = await fixture('default.txt', '原生文本标签')
-    assert.equal((await stats()).config.enabled, false)
+    assert.deepEqual((await stats()).config, {
+      enabled: true, ttlMs: 30 * 60_000, maxRetainedPanels: 8, maxRetainedBytes: 96 * MIB,
+    })
     const first = await openReady(note)
     assert.equal(first.readyCount, 1)
     await test('postToPanel', note.toString(), { kind: 'view.locate', offset: 8, head: 11 })
@@ -91,6 +93,13 @@ export const tabRetentionCases: Array<[string, () => Promise<void>]> = [
       v.selectionOffset === 8 && v.selectionHead === 11 && v.paint?.textVisible === true
     await waitView(note, hasSelection)
 
+    await showNative(native)
+    await waitRetention(note, first, 'retained')
+    assert.deepEqual(await panelState(note), first)
+    assert.deepEqual(await openReady(note), first, '默认开启下切回不应重建页面')
+    await waitView(note, hasSelection)
+
+    await test('setSettings', { [TAB_RETENTION_ENABLED_KEY]: false })
     await showNative(native)
     await waitRetention(note, first, 'hibernated')
     assert.deepEqual(await panelState(note), { ...first, ready: false })
@@ -249,6 +258,7 @@ export const tabRetentionCases: Array<[string, () => Promise<void>]> = [
     const latest = '# 磁盘已更新\n\n这段由外部写入。\n'
     const note = await fixture('disk.md', original)
     const native = await fixture('disk.txt', '同组切换')
+    await test('setSettings', { [TAB_RETENTION_ENABLED_KEY]: false })
     const first = await openReady(note)
     await waitView(note, (v) => v.text === original && v.paint?.textVisible === true)
     const doc = await vscode.workspace.openTextDocument(note)
@@ -267,6 +277,7 @@ export const tabRetentionCases: Array<[string, () => Promise<void>]> = [
     const text = '# 选区导出\n\n选中的 PDF 正文。\n\n留在选区外。\n'
     const note = await fixture('pdf-style.md', text)
     const native = await fixture('pdf-style.txt', '再切换一次以确认来源页隐藏')
+    await test('setSettings', { [TAB_RETENTION_ENABLED_KEY]: false })
     const first = await openReady(note)
     const from = text.indexOf('选中的')
     const to = text.indexOf('\n', from)
@@ -296,6 +307,7 @@ export const tabRetentionCases: Array<[string, () => Promise<void>]> = [
     const text = lines.join('\n\n') + '\n'
     const note = await fixture('rapid.md', text)
     const native = await fixture('rapid.txt', '同组快速切页')
+    await test('setSettings', { [TAB_RETENTION_ENABLED_KEY]: false })
     const first = await openReady(note)
     const from = text.indexOf(lines[126])
     const to = from + 7

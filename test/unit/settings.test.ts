@@ -66,29 +66,29 @@ describe('生产注册表（#34 起含实际设置项；#95 文案键化）', ()
     expect(isSettingDefinition(def)).toBe(true)
   })
 
-  it('后台标签页保活紧随表格行为：总开关默认关，三项预算按值域与总开关联动', () => {
+  it('后台标签页保活紧随表格行为：总开关默认开，三项预算按值域与总开关联动', () => {
     const start = PRODUCTION_SETTING_DEFINITIONS.findIndex((def) => def.key === 'experimental.table.blockRender') + 1
     const prefix = 'experimental.tabRetention.'
     expect(PRODUCTION_SETTING_DEFINITIONS.slice(start, start + 4)).toEqual([
       {
-        key: prefix + 'enabled', type: 'boolean', default: false,
+        key: prefix + 'enabled', type: 'boolean', default: true,
         titleKey: 'setting.experimentalTabRetentionEnabled.title',
         descriptionKey: 'setting.experimentalTabRetentionEnabled.description',
       },
       {
-        key: prefix + 'ttlMinutes', type: 'number', default: 5, min: 0, max: 60, step: 1,
+        key: prefix + 'ttlMinutes', type: 'number', default: 30, min: 0, max: 60, step: 1,
         unitKey: 'setting.unitMinutes', zeroLabelKey: 'setting.experimentalTabRetentionNoTtl',
         dependsOn: prefix + 'enabled', titleKey: 'setting.experimentalTabRetentionTtl.title',
         descriptionKey: 'setting.experimentalTabRetentionTtl.description',
       },
       {
-        key: prefix + 'maxPanels', type: 'number', default: 4, min: 1, max: 20, step: 1,
+        key: prefix + 'maxPanels', type: 'number', default: 8, min: 1, max: 20, step: 1,
         unitKey: 'setting.unitTabs', dependsOn: prefix + 'enabled',
         titleKey: 'setting.experimentalTabRetentionMaxPanels.title',
         descriptionKey: 'setting.experimentalTabRetentionMaxPanels.description',
       },
       {
-        key: prefix + 'maxMemoryMB', type: 'number', default: 24, min: 8, max: 256, step: 8,
+        key: prefix + 'maxMemoryMB', type: 'number', default: 96, min: 8, max: 256, step: 8,
         unitKey: 'setting.unitMegabytes', dependsOn: prefix + 'enabled',
         titleKey: 'setting.experimentalTabRetentionMaxMemory.title',
         descriptionKey: 'setting.experimentalTabRetentionMaxMemory.description',
@@ -103,7 +103,7 @@ describe('生产注册表（#34 起含实际设置项；#95 文案键化）', ()
       'experimental.tabRetention.maxPanels': 1.9,
       'experimental.tabRetention.maxMemoryMB': 19,
     }
-    const expected = { 'experimental.tabRetention.enabled': false,
+    const expected = { 'experimental.tabRetention.enabled': true,
       'experimental.tabRetention.ttlMinutes': 3, 'experimental.tabRetention.maxPanels': 2,
       'experimental.tabRetention.maxMemoryMB': 16 }
     expect(sanitizeStoredSettings(defs, values)).toEqual(expected)
@@ -111,7 +111,7 @@ describe('生产注册表（#34 起含实际设置项；#95 文案键化）', ()
     const invalid = { ...values, 'experimental.tabRetention.maxMemoryMB': 7.9 }
     expect(applySettingsPatch(defs, settingsDefaults(defs), invalid)).toEqual({ ok: false,
       rejected: ['experimental.tabRetention.maxMemoryMB'] })
-    expect(sanitizeStoredSettings(defs, invalid)).toEqual({ ...expected, 'experimental.tabRetention.maxMemoryMB': 24 })
+    expect(sanitizeStoredSettings(defs, invalid)).toEqual({ ...expected, 'experimental.tabRetention.maxMemoryMB': 96 })
   })
 
   it('注册「代码块行号」：键 codeblock.lineNumbers、boolean、默认开启（#80）', () => {

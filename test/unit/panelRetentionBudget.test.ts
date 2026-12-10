@@ -10,7 +10,7 @@ import {
 
 const MiB = 1024 * 1024
 const DEFAULT_BUDGET: RetentionBudgetConfig = {
-  enabled: false, ttlMs: 300_000, maxRetainedPanels: 4, maxRetainedBytes: 24 * MiB,
+  enabled: true, ttlMs: 1_800_000, maxRetainedPanels: 8, maxRetainedBytes: 96 * MiB,
 }
 
 function fixture(overrides: Partial<RetentionBudgetConfig> = {},
@@ -58,7 +58,7 @@ function fixture(overrides: Partial<RetentionBudgetConfig> = {},
 }
 
 describe('后台保活配置与估算', () => {
-  it('默认关闭，缺失、类型不符、非有限值或越界时逐键回退', () => {
+  it('默认开启，缺失、类型不符、非有限值或越界时逐键回退', () => {
     expect(retentionBudgetFromSettings(undefined)).toEqual(DEFAULT_BUDGET)
     expect(retentionBudgetFromSettings({
       'experimental.tabRetention.enabled': 'true',
@@ -67,11 +67,11 @@ describe('后台保活配置与估算', () => {
       'experimental.tabRetention.maxMemoryMB': 7,
     })).toEqual(DEFAULT_BUDGET)
     expect(retentionBudgetFromSettings({
-      'experimental.tabRetention.enabled': true,
+      'experimental.tabRetention.enabled': false,
       'experimental.tabRetention.ttlMinutes': 61,
       'experimental.tabRetention.maxPanels': 21,
       'experimental.tabRetention.maxMemoryMB': NaN,
-    })).toEqual({ ...DEFAULT_BUDGET, enabled: true })
+    })).toEqual({ ...DEFAULT_BUDGET, enabled: false })
   })
 
   it('使用合法值并转换单位，0 分钟是不限时', () => {
@@ -82,6 +82,7 @@ describe('后台保活配置与估算', () => {
       'experimental.tabRetention.maxMemoryMB': 8,
     })).toEqual({ enabled: true, ttlMs: 0, maxRetainedPanels: 1, maxRetainedBytes: 8_388_608 })
     expect(retentionBudgetFromSettings({
+      'experimental.tabRetention.enabled': false,
       'experimental.tabRetention.ttlMinutes': 60,
       'experimental.tabRetention.maxPanels': 20,
       'experimental.tabRetention.maxMemoryMB': 256,

@@ -174,6 +174,8 @@ function fixture(withAddons: boolean | AddonPanelHandler = false) {
     handlePanelMessage: typeof withAddons === 'function' ? withAddons : () => false,
     isEditorGenerationCurrent: () => true, setActivePanelForwarder: () => {}, panelDisposed: () => {},
   } as unknown as NonNullable<Parameters<typeof createTextEditorProvider>[6]> : undefined)
+  // 本套件聚焦休眠与代次边界，默认以关闭保活为测试基线（不影响生产默认值）。
+  io.commands.get('onegayi.vsidian._test.setRetentionBudgetOverride')?.({ enabled: false })
   return (doc: vscode.TextDocument, ready = true) => {
     const web = fakePanel()
     provider.resolveCustomTextEditor(doc, web.panel as unknown as vscode.WebviewPanel, {} as vscode.CancellationToken)

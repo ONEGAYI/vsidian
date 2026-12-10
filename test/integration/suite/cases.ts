@@ -41,7 +41,7 @@ import * as nodeHttps from 'node:https'
 import * as nodePath from 'node:path'
 import { LOCALE_MESSAGES, resolveLocale } from '../../../src/shared/locales'
 import type { HostToWebview, HtmlFadedPaint, HoverPreviewPdfProbe, PaintProbe, ReadingEmbedPdfProbe } from '../../../src/shared/protocol'
-import { READING_TABLE_STICKY_HEADER_DEFAULT, READING_TABLE_STICKY_HEADER_KEY } from '../../../src/shared/settings'
+import { READING_TABLE_STICKY_HEADER_DEFAULT, READING_TABLE_STICKY_HEADER_KEY, TAB_RETENTION_ENABLED_KEY } from '../../../src/shared/settings'
 import type { DiagnosticSnapshot } from '../../../src/shared/testDiagnostics'
 import { ADDON_API_VERSION } from '../../../src/shared/addonIdentity'
 import { OBSIDIAN_ALIAS_PROBES } from '../../../src/shared/obsidianAlias'
@@ -17050,6 +17050,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
   // 保持现场；「放弃当前版本」只放弃未提交输入（B 的外部修改与 dirty 保留，
   // 干净 B 不替代未提交输入状态判断）；注入打开失败原现场可继续选择。 ----
   ['P2-12 冲突三项选择与原生临时副本对比（#289）', async () => {
+    await waitSettings({ [TAB_RETENTION_ENABLED_KEY]: false })
     await openWithEditor('p212-冲突嵌入.md')
     await waitSessionReady('p212-冲突嵌入.md')
     const uri = wsUri('p212-冲突嵌入.md').toString()
@@ -18035,6 +18036,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
   // embed-assets/——图片/双链以 B 为来源经目标端口解析，A 文本与资产目录
   // 不误改；粘贴按 B 的配置目录落盘且只插 B。 ----
   ['P2-11 嵌入内部 Live：B 目录资源——图片解析与双链跳转按 B 归属（#288）', async () => {
+    await waitSettings({ [TAB_RETENTION_ENABLED_KEY]: false })
     await openWithEditor('p211-资源嵌入.md')
     const session = await waitSessionReady('p211-资源嵌入.md')
     const uri = wsUri('p211-资源嵌入.md').toString()

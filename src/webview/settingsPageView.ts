@@ -219,7 +219,7 @@ const ICON_PATHS = {
   experimental:
     'M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2 M8.5 2h7 M7 15h10',
   table: 'M3 5h18v14H3zM12 5v14M3 12h18',
-  // layers：实验页「后台标签页保活」组头，叠层线框。
+  // layers：常规页「后台标签页保活」组头，叠层线框。
   layers: 'M12 3l9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5',
   // blocks（#350 T01「附加组件」分页）：2×2 四块圆角方块——独立扩展模块
   // 组合成整体的意象（与 VSCode 扩展图标同构，纯几何零认知风险）
@@ -560,15 +560,16 @@ export class SettingsPageView {
   private codeblockDefs(): readonly SettingDefinition[] {
     return this.defs.filter((d) => d.key.startsWith('codeblock.'))
   }
-  /** 实验性页全部定义（侧栏分组与搜索分组的条目源）：experimental.* 前缀 */
+  /** 实验性页全部定义（侧栏分组与搜索分组的条目源）：除后台保活外的 experimental.* 前缀 */
   private experimentalDefs(): readonly SettingDefinition[] {
-    return this.defs.filter((d) => d.key.startsWith('experimental.'))
+    return this.defs.filter((d) => d.key.startsWith('experimental.') && !d.key.startsWith('experimental.tabRetention.'))
   }
   /** 实验性页「表格行为」小节：experimental.table.* */
   private experimentalTableDefs(): readonly SettingDefinition[] {
     return this.defs.filter((d) => d.key.startsWith('experimental.table.'))
   }
-  private experimentalTabRetentionDefs(): readonly SettingDefinition[] {
+  /** 后台标签页保活定义（沿用 experimental.tabRetention.* 持久化键名，归属常规页呈现） */
+  private tabRetentionDefs(): readonly SettingDefinition[] {
     return this.defs.filter((d) => d.key.startsWith('experimental.tabRetention.'))
   }
   /** 编辑器页「显示」小节：非 general 且不属其他小节的 editor.* 定义
@@ -610,12 +611,10 @@ export class SettingsPageView {
       ...this.editorGroups.map((group): EditorSection => ({ titleKey: group.titleKey, icon: group.icon, group })),
     ]
   }
-  /** 实验性页内小节（#296 三轮；顺序即渲染顺序，空小节跳过；首个为
-   *  「表格行为」experimental.table.*——后续实验域按同前缀模式追加行） */
+  /** 实验性页内小节（#296 三轮；顺序即渲染顺序，空小节跳过；「表格行为」experimental.table.*） */
   private experimentalSectionDefs(): EditorSection[] {
     return [
       { titleKey: 'settings.groupExperimentalTable', icon: 'table', defs: () => this.experimentalTableDefs() },
-      { titleKey: 'settings.groupExperimentalTabRetention', icon: 'layers', defs: () => this.experimentalTabRetentionDefs() },
     ]
   }
   private categories() {
@@ -623,8 +622,8 @@ export class SettingsPageView {
     // icon 放宽到字形注册表全集（内建分组与提前分页同列表混排）
     const builtIn: Array<{ id: string; title: string; icon: keyof typeof ICON_PATHS }> = []
     // 空组不注册（fixture 可能只含部分前缀——空组不得占据默认激活位）；
-    // #323：委托组同样计入所属页的注册条件（常规页仅有委托组时也注册）
-    if (this.generalDefs().length > 0 || this.generalGroups.length > 0) {
+    // #323：委托组同样计入所属页的注册条件（常规页仅有委托组或保活组时也注册）
+    if (this.generalDefs().length > 0 || this.generalGroups.length > 0 || this.tabRetentionDefs().length > 0) {
       builtIn.push({ id: 'general', title: t('settings.generalSection'), icon: 'general' })
     }
     if (this.editorDefs().length > 0) {
@@ -942,6 +941,7 @@ export class SettingsPageView {
           // 命中：点击进常规页并以条目 id 定位组内对应块（编辑器页委托组
           // 归编辑器分组的同一口径）
           ...this.generalGroups.flatMap((g) => g.entries),
+          ...toEntries(this.tabRetentionDefs()),
         ] },
         // #264 委托组条目（分词 engine/resource）随编辑器分组命中：点击进
         // 编辑器页并以条目 id 定位组内对应块
@@ -1024,11 +1024,15 @@ export class SettingsPageView {
     if (active.id === 'general') {
       list.append(element('h2', 'vsidian-settings-heading', t('settings.generalSection')),
         element('p', SETTINGS_PAGE_CLASS_NAMES.subtitle, t('settings.generalSectionDescription')))
-      const group = element('div', 'vsidian-settings-group')
-      list.append(group)
-      // 容器先入文档再填充：renderDefItems 的 focusEntry focus/scrollIntoView
-      // 需要条目已在文档中，游离节点上 focus 不生效
-      this.renderDefItems(group, this.generalDefs(), focusEntry)
+      const generalDefs = this.generalDefs()
+      const retentionDefs = this.tabRetentionDefs()
+      if (generalDefs.length > 0 || (this.generalGroups.length === 0 && retentionDefs.length === 0)) {
+        const group = element('div', 'vsidian-settings-group')
+        list.append(group)
+        // 容器先入文档再填充：renderDefItems 的 focusEntry focus/scrollIntoView
+        // 需要条目已在文档中，游离节点上 focus 不生效
+        this.renderDefItems(group, generalDefs, focusEntry)
+      }
       // #323 常规页委托组（默认编辑器守护）：标准行之后逐组挂载，结构与
       // 编辑器页委托组同构（独立分组容器 + h3 标题；mount 返回的清理函数
       // 收进卸载器集合，重渲染/切页时释放）
@@ -1041,6 +1045,14 @@ export class SettingsPageView {
         list.append(container)
         const dispose = delegate.mount(container, focusEntry)
         if (dispose) this.sectionDisposers.push(dispose)
+      }
+      if (retentionDefs.length > 0) {
+        const container = element('div', 'vsidian-settings-group')
+        const title = element('h3', 'vsidian-settings-group-title')
+        title.append(groupIcon('layers'), document.createTextNode(t('settings.groupExperimentalTabRetention')))
+        container.append(title)
+        list.append(container)
+        this.renderDefItems(container, retentionDefs, focusEntry)
       }
       return
     }

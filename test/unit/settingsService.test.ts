@@ -138,10 +138,10 @@ describe('快照读取', () => {
       'editor.wordSegmentJiebaLocalPath': '',
       // #296 三轮 块内表格渲染（实验性，默认开 = 容器内表格网格化）
       'experimental.table.blockRender': true,
-      'experimental.tabRetention.enabled': false,
-      'experimental.tabRetention.ttlMinutes': 5,
-      'experimental.tabRetention.maxPanels': 4,
-      'experimental.tabRetention.maxMemoryMB': 24,
+      'experimental.tabRetention.enabled': true,
+      'experimental.tabRetention.ttlMinutes': 30,
+      'experimental.tabRetention.maxPanels': 8,
+      'experimental.tabRetention.maxMemoryMB': 96,
       // #322 默认编辑器守护（默认开 = 抢占提示可用；呈现归 #323 委托组）
       'general.defaultEditorGuard': true,
       // #318 搜索定位打开提示（默认关 = 2026-10-04 用户裁定，需在设置页显式开启）

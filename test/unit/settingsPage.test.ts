@@ -440,11 +440,13 @@ it('扩展分页提供全局搜索入口，定位回调与清理独立于分页�
 
 it('分组容器（#155 容器语言）：内建分组条目包进容器，编辑器页按小节分容器', () => {
   const { parent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
-  // 默认「常规」分组：唯一容器，条目住进容器内、无组内标题
+  // 默认「常规」分组：首卡为无标题常规条目容器，其后挂「后台标签页保活」组卡片
   const groups = parent.querySelectorAll('.vsidian-settings-group')
-  expect(groups).toHaveLength(1)
+  expect(groups).toHaveLength(2)
   expect(groups[0]!.querySelectorAll(`.${SETTINGS_PAGE_CLASS_NAMES.item}`).length).toBeGreaterThan(0)
   expect(groups[0]!.querySelector('.vsidian-settings-group-title')).toBeNull()
+  expect(groups[1]!.querySelector('.vsidian-settings-group-title')?.textContent)
+    .toBe(zhCn['settings.groupExperimentalTabRetention'])
   // 「编辑器」分组：多个小节容器，各含组标题（显示/符号输入/…）与条目
   clickNav(parent, zhCn['settings.editorCategory'])
   const editorGroups = parent.querySelectorAll('.vsidian-settings-group')
@@ -675,22 +677,21 @@ describe('分组重组二轮还原（#163 验收反馈：侧栏只留常规/编�
     ])
   })
 
-  it('实验性页按表格行为、后台标签页保活分组，不在编辑器页重复呈现', () => {
+  it('实验性页仅呈表格行为，后台标签页保活迁至常规页且不在编辑器页呈现', () => {
     const { parent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
-    clickNav(parent, zhCn['settings.experimentalSection'])
-    expect(parent.querySelector('.vsidian-settings-heading')?.textContent)
-      .toBe(zhCn['settings.experimentalSection'])
-    expect(sectionTitles(parent)).toEqual([
-      zhCn['settings.groupExperimentalTable'], zhCn['settings.groupExperimentalTabRetention'],
-    ])
-    expect(groupItemTitles(parent, zhCn['settings.groupExperimentalTable']))
-      .toEqual([zhCn['setting.experimentalTableRender.title']])
+    expect(sectionTitles(parent)).toEqual([zhCn['settings.groupExperimentalTabRetention']])
     expect(groupItemTitles(parent, zhCn['settings.groupExperimentalTabRetention'])).toEqual([
       zhCn['setting.experimentalTabRetentionEnabled.title'],
       zhCn['setting.experimentalTabRetentionTtl.title'],
       zhCn['setting.experimentalTabRetentionMaxPanels.title'],
       zhCn['setting.experimentalTabRetentionMaxMemory.title'],
     ])
+    clickNav(parent, zhCn['settings.experimentalSection'])
+    expect(parent.querySelector('.vsidian-settings-heading')?.textContent)
+      .toBe(zhCn['settings.experimentalSection'])
+    expect(sectionTitles(parent)).toEqual([zhCn['settings.groupExperimentalTable']])
+    expect(groupItemTitles(parent, zhCn['settings.groupExperimentalTable']))
+      .toEqual([zhCn['setting.experimentalTableRender.title']])
     clickNav(parent, zhCn['settings.editorCategory'])
     expect(parent.querySelector('[data-setting-key^="experimental."]')).toBeNull()
   })
@@ -965,29 +966,36 @@ describe('后台标签页保活滑块', () => {
   const control = (parent: HTMLElement, key: string) =>
     parent.querySelector<HTMLInputElement>(`input[data-setting-key="${key}"]`)!
 
-  it('总开关默认关，三项预算灰化；保存应答后就地解灰和回显', () => {
+  it('总开关默认开，关闭后三项预算灰化；保存应答后就地联动和回显', () => {
     const { view, parent, sent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
     try {
-      clickNav(parent, zhCn['settings.experimentalSection'])
+      clickNav(parent, zhCn['settings.generalSection'])
       const toggle = control(parent, enabledKey)
       const sliders = budgetKeys.map((key) => control(parent, key))
-      expect(toggle.checked).toBe(false)
-      expect(sliders.map((slider) => slider.value)).toEqual(['5', '4', '24'])
+      expect(toggle.checked).toBe(true)
+      expect(sliders.map((slider) => slider.value)).toEqual(['30', '8', '96'])
       for (const slider of sliders) {
-        expect(slider.disabled).toBe(true)
-        expect(slider.closest('.vsidian-settings-item-disabled')).not.toBeNull()
-      }
-      toggle.checked = true
-      toggle.dispatchEvent(new Event('change'))
-      expect(sent).toContainEqual({ kind: 'settings.set', values: { [enabledKey]: true } })
-      view.handleHostMessage({ kind: 'settings.changed', values: { [enabledKey]: true, [ttlKey]: 0 } })
-      for (const [i, slider] of sliders.entries()) {
-        expect(control(parent, budgetKeys[i])).toBe(slider)
         expect(slider.disabled).toBe(false)
         expect(slider.closest('.vsidian-settings-item-disabled')).toBeNull()
       }
+      toggle.checked = false
+      toggle.dispatchEvent(new Event('change'))
+      expect(sent).toContainEqual({ kind: 'settings.set', values: { [enabledKey]: false } })
+      view.handleHostMessage({ kind: 'settings.changed', values: { [enabledKey]: false, [ttlKey]: 0 } })
+      for (const [i, slider] of sliders.entries()) {
+        expect(control(parent, budgetKeys[i])).toBe(slider)
+        expect(slider.disabled).toBe(true)
+        expect(slider.closest('.vsidian-settings-item-disabled')).not.toBeNull()
+      }
       expect(sliders[0].value).toBe('0')
       expect(sliders[0].getAttribute('aria-valuetext')).toBe('不限时')
+      toggle.checked = true
+      toggle.dispatchEvent(new Event('change'))
+      view.handleHostMessage({ kind: 'settings.changed', values: { [enabledKey]: true, [ttlKey]: 0 } })
+      for (const slider of sliders) {
+        expect(slider.disabled).toBe(false)
+        expect(slider.closest('.vsidian-settings-item-disabled')).toBeNull()
+      }
     } finally {
       view.dispose()
     }
@@ -1003,15 +1011,15 @@ describe('后台标签页保活滑块', () => {
       expect(slider.getAttribute('aria-valuetext')).toBe(expected)
     }
     try {
-      clickNav(parent, zhCn['settings.experimentalSection'])
-      expectReadout(ttlKey, '5 分钟')
-      expectReadout(budgetKeys[1], '4 个')
-      expectReadout(budgetKeys[2], '24 MB')
+      clickNav(parent, zhCn['settings.generalSection'])
+      expectReadout(ttlKey, '30 分钟')
+      expectReadout(budgetKeys[1], '8 个')
+      expectReadout(budgetKeys[2], '96 MB')
       installLocale('en', en)
       expect(sectionByTitle(parent, 'Background tab retention')).toBeTruthy()
-      expectReadout(ttlKey, '5 min')
-      expectReadout(budgetKeys[1], '4 tabs')
-      expectReadout(budgetKeys[2], '24 MB')
+      expectReadout(ttlKey, '30 min')
+      expectReadout(budgetKeys[1], '8 tabs')
+      expectReadout(budgetKeys[2], '96 MB')
       view.handleHostMessage({ kind: 'settings.snapshot', values: { [ttlKey]: 0 } })
       expectReadout(ttlKey, 'No limit')
       installLocale('zh-cn', zhCn)
