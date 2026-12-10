@@ -14,8 +14,15 @@ const rows: TableRowInfo[] = [2, 3, 4, 5, 6].map((line, index) => ({
   lineFrom: starts[line]!, lineTo: starts[line]! + doc.split('\n')[line]!.length,
 }))
 const apply = (changes: Array<{ from: number; to: number; insert: string }>) =>
-  [...changes].sort((a, b) => b.from - a.from).reduce((text, change) =>
-    text.slice(0, change.from) + change.insert + text.slice(change.to), doc)
+  applyTo(doc, changes)
+const applyTo = (source: string, changes: Array<{ from: number; to: number; insert: string }>) =>
+  [...changes].reverse().reduce((text, change) =>
+    text.slice(0, change.from) + change.insert + text.slice(change.to), source)
+const compactRegionRows = (source: string): TableRowInfo[] =>
+  source.split('\n').map((text, index, lines) => {
+    const lineFrom = index ? lines.slice(0, index).join('\n').length + 1 : 0
+    return { lineFrom, lineTo: lineFrom + text.length, kind: index === 0 ? 'header' : index === 1 ? 'delimiter' : 'row' }
+  })
 const region = (r0: number, r1: number, c0: number, c1: number): TableRegion =>
   ({ tableFrom: rows[0]!.lineFrom, rowFrom: r0, rowTo: r1, columnFrom: c0, columnTo: c1 })
 
@@ -79,7 +86,51 @@ describe('矩形单元格区域', () => {
       { tableFrom: 0, rowFrom: 1, rowTo: 1, columnFrom: 0, columnTo: 0 })!.changes
     const after = [...change].sort((a, b) => b.from - a.from).reduce((text, item) =>
       text.slice(0, item.from) + item.insert + text.slice(item.to), compact)
-    expect(after).toBe('H1|H2\n---|---\n| |B2|')
+    expect(after).toBe('H1|H2\n---|---\n|  |B2')
+  })
+
+  it('紧凑格区键入、清空和粘贴补齐改动格两侧，未选格不变', () => {
+    const compact = '|a|b|c|\n|---|---|---|\n|ab|cd|ef|'
+    const rowFrom = compact.lastIndexOf('\n') + 1
+    const compactRows: TableRowInfo[] = [
+      { kind: 'header', lineFrom: 0, lineTo: compact.indexOf('\n') },
+      { kind: 'delimiter', lineFrom: compact.indexOf('\n') + 1, lineTo: rowFrom - 1 },
+      { kind: 'row', lineFrom: rowFrom, lineTo: compact.length },
+    ]
+    const selected = { tableFrom: 0, rowFrom: 1, rowTo: 1, columnFrom: 0, columnTo: 1 }
+    const after = (plan: ReturnType<typeof planTableRegionDelete>) => {
+      expect(plan).not.toBeNull()
+      return [...plan!.changes].reverse().reduce((text, { from, to, insert }) =>
+        text.slice(0, from) + insert + text.slice(to), compact)
+    }
+    const written = planTableRegionReplace(compact, compactRows, selected, 'Z')
+    expect(after(written)).toBe(compact.replace('|ab|cd|ef|', '| Z |  |ef|'))
+    expect(after(written)[written!.selection - 1]).toBe('Z')
+    expect(after(planTableRegionDelete(compact, compactRows, selected)))
+      .toBe(compact.replace('|ab|cd|ef|', '|  |  |ef|'))
+    expect(after(planTableRegionPaste(compact, compactRows, selected, [['Z']])))
+      .toBe(compact.replace('|ab|cd|ef|', '| Z |  |ef|'))
+  })
+
+  it('三条格区编辑路径均不改省略边界的未选末格，尤其是末尾的反斜杠', () => {
+    const source = 'a|b|c\n---|---|---\nab|cd|ef\\'
+    const tableRows = compactRegionRows(source)
+    const selected = { tableFrom: 0, rowFrom: 1, rowTo: 1, columnFrom: 0, columnTo: 1 }
+    const tail = source.indexOf('ef')
+    const plans = [
+      planTableRegionReplace(source, tableRows, selected, 'Z'),
+      planTableRegionDelete(source, tableRows, selected),
+      planTableRegionPaste(source, tableRows, selected, [['X', 'Y']]),
+    ]
+    for (const [index, plan] of plans.entries()) {
+      expect(plan).not.toBeNull()
+      expect(plan!.changes.every(change => change.to <= tail)).toBe(true)
+      expect(applyTo(source, plan!.changes)).toBe([
+        'a|b|c\n---|---|---\nZ |  |ef\\',
+        'a|b|c\n---|---|---\n|  |  |ef\\',
+        'a|b|c\n---|---|---\nX | Y |ef\\',
+      ][index])
+    }
   })
 
   it('区域键入只在左上格插字，其余被选格清空，未选格保持且不删行列', () => {
@@ -119,8 +170,20 @@ describe('格对格粘贴（2026-09-28 决策：剥包装、扩表容纳、永�
   it('源小于选区：选区内未覆盖格清空，行数不变（粘贴永不删行列）', () => {
     const matrix = [[' 一 ']]
     const after = apply(planTableRegionPaste(doc, rows, region(1, 2, 1, 2), matrix)!.changes)
-    expect(after).toContain('| 苹果 | 一 | |\n| 香蕉 | | |')
+    expect(after).toContain('| 苹果 | 一 |  |\n| 香蕉 |  |  |')
     expect(after).toContain('| 樱桃 | 7 | `a|b` |')
+  })
+
+  it('格区粘贴不规范化同一行中未选的零宽空格', () => {
+    const compact = '|a|b|c|\n|---|---|---|\n|ab|cd||'
+    const lines = [
+      { kind: 'header', lineFrom: 0, lineTo: 7 },
+      { kind: 'delimiter', lineFrom: 8, lineTo: 21 },
+      { kind: 'row', lineFrom: 22, lineTo: compact.length },
+    ] satisfies TableRowInfo[]
+    const plan = planTableRegionPaste(compact, lines,
+      { tableFrom: 0, rowFrom: 1, rowTo: 1, columnFrom: 0, columnTo: 1 }, [['X']])!
+    expect(applyTo(compact, plan.changes)).toBe(compact.replace('|ab|cd||', '| X |  ||'))
   })
 
   it('源越过选区：以选区左上为锚铺开，覆盖表内已有格（不删行列）', () => {
@@ -136,6 +199,17 @@ describe('格对格粘贴（2026-09-28 决策：剥包装、扩表容纳、永�
     expect(lines.slice(2, 8).join('\n')).toBe(
       '| 名字 | 数量 | 备注 |\n| --- | :---: | ---: |\n| 一 | 二 | 甲 |\n| 三 | 四 | 乙\\|丙 |\n| 五 | 六 | `a|b` |\n| 七 | 八 | |')
     expect(after).toContain('正文后')
+  })
+
+  it('从列表项表头开始粘贴，扩出的行是同一列表项的续行', () => {
+    const source = '- | a | b | c |\n  | --- | --- | --- |\n  | 1 | 2 | 3 |'
+    const tableRows = compactRegionRows(source).map(row => ({ ...row, prefixLen: 2 }))
+    const plan = planTableRegionPaste(source, tableRows,
+      { tableFrom: 0, rowFrom: 0, rowTo: 0, columnFrom: 0, columnTo: 1 },
+      [['x0', 'y0'], ['x1', 'y1'], ['x2', 'y2']])!
+    const after = applyTo(source, plan.changes)
+    expect(after).toBe('- | x0 | y0 | c |\n  | --- | --- | --- |\n  | x1 | y1 | 3 |\n  | x2 | y2 | |')
+    expect(new MarkdownIt().render(after).match(/<li>/g)).toHaveLength(1)
   })
 
   it('源列数超表：全表加列，分隔行原对齐保真并补默认对齐格', () => {
@@ -162,7 +236,7 @@ describe('格对格粘贴（2026-09-28 决策：剥包装、扩表容纳、永�
     const after = [...plan.changes].sort((a, b) => b.from - a.from).reduce((text, item) =>
       text.slice(0, item.from) + item.insert + text.slice(item.to), loose)
     expect(after.split('\n').slice(0, 2).join('\n')).toBe('| a | b\n| --- | ---')
-    expect(after).toContain('| c | 新 |')
+    expect(after.split('\n')[2]).toBe('| c | 新 ')
   })
 
   it('无尾管道分隔行上扩列：分隔行按原对齐重建为显式边界，产物仍是合法表格', () => {
@@ -214,7 +288,7 @@ describe('引用块内表格区域（#296 审查轮）', () => {
   it('无边界行的区域替换：写回文本保持引用前缀且格值干净', () => {
     const plan = planTableRegionReplace(qdoc, qrows, qregion(1, 1, 0, 0), '新')!
     const after = qapply(plan.changes)
-    expect(after.split('\n')[2]).toBe('> |新 | b|')
+    expect(after.split('\n')[2]).toBe('> 新 | b')
   })
 
   it('区域删除（整列）：重建行保持引用层级', () => {

@@ -51,9 +51,8 @@ export const metricsCompartment = new Compartment()
 const PROBE_CLASS = 'vsidian-table-metrics-probe'
 /** 探针文本：约三个汉字（可读下限的内容宽基准） */
 const PROBE_TEXT = '汉汉汉'
-/** 格盒占位兜底（px）：无表格行可实测时的 CSS 已知值（padding 4px 10px +
- *  border 1px 左右各一 = 22px，main.css 网格格规则；tablePaintCssContract
- *  钉住该规则，此兜底仅在首帧无表格时短暂使用，出现表格行后实测覆盖） */
+/** 尚无格盒时按固定边距和边框估算（两侧 10px + 1px）；字体相关的
+ *  两侧 1ch 留白随首个可见格盒实测计入。 */
 const CELL_BOX_FALLBACK_PX = 22
 /** #372 评审 I-6：仅 availablePx 变化（resize 拖拽逐档）的尾随去抖窗口
  *  （ms）——静止后一次 reconfigure，拖拽期间不逐档全量重建 */

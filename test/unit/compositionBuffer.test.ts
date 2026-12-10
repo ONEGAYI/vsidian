@@ -52,8 +52,8 @@ function startComposition(c: WebviewSyncController) {
   c.getView()!.contentDOM.dispatchEvent(new CompositionEvent('compositionstart'))
 }
 
-function endComposition(c: WebviewSyncController) {
-  c.getView()!.contentDOM.dispatchEvent(new CompositionEvent('compositionend'))
+function endComposition(c: WebviewSyncController, data = '') {
+  c.getView()!.contentDOM.dispatchEvent(new CompositionEvent('compositionend', { data }))
 }
 
 /** 模拟 CM6 在 compositionend 后（microtask 中）把组合文本读入状态的最终事务 */
@@ -206,6 +206,8 @@ describe('矩形格区 IME 写回', () => {
     const view = c.getView()!
     selectTableRegion(view, { tableFrom: 0, rowFrom: 1, rowTo: 1, columnFrom: 0, columnTo: 1 })
     startComposition(c)
+    const at = source.indexOf('||B2') + 1
+    view.dispatch({ changes: { from: at, insert: 'ni' }, userEvent: 'input.type.compose' })
     endComposition(c)
     await waitFlush()
     expect(view.state.doc.toString()).toBe(source)
@@ -226,7 +228,7 @@ describe('矩形格区 IME 写回', () => {
     const candidateAt = view.state.doc.toString().indexOf('ni')
     view.dispatch({ changes: { from: candidateAt, to: candidateAt + 2, insert: '你好' },
       userEvent: 'input.type.compose' })
-    endComposition(c)
+    endComposition(c, '你好')
     await waitFlush()
     expect(view.state.doc.toString()).toContain('| 你好 |  |\n|  |  |')
     expect(sent.filter((message) => message.kind === 'edit.request')).toHaveLength(1)

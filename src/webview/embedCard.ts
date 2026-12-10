@@ -44,7 +44,9 @@ import { belongsToNativeMarkdownBlock, createReadingContainer, READING_CLASS_NAM
 import type { ReadingViewStats } from './readingVirtualView'
 import { refErrorText, releaseRefSourceLease } from './refReadingContent'
 import { WIKILINK_CLASS_NAMES } from '../shared/wikilink'
-import { LiveEditorInstance, externalSync } from './liveInstance'
+import { LiveEditorInstance, externalSync, remapLiveEmbeds } from './liveInstance'
+import { independentTableInput, tableCellBodyAfterEdit, tableCellPreparedInput, type TableCellContentRange } from './tableCellInputState'
+import { tableRegionField } from './tableRegionField'
 import { liveEmbedChildCards } from './liveEmbed'
 import { liveDecorationsField } from './liveDecorations'
 import {
@@ -147,11 +149,32 @@ export const REF_CLOSE_DIALOG_CLASS_NAMES = {
   cancel: 'vsidian-ref-close-cancel',
 } as const
 
-/** P2-05 重放豁免注解：确认删除后重放被拦事务（changeFilter 见注解放行）。
- *  #321 起 A 主编辑器与嵌入实例内（B）的删除拦截共用：重放事务带注解
- *  即被宿主视图自身的 filter 放行（filter 按 view 装配，A/B 重放各入
- *  各的 view，无交叉豁免） */
-const refCloseReplay = Annotation.define<boolean>()
+/** 重放只豁免本笔已确认的端口及目标版本。 */
+type RefCloseConfirmations = ReadonlyMap<string, number>
+const refCloseReplay = Annotation.define<RefCloseConfirmations>()
+
+function hasCurrentCloseConfirmation(confirmed: RefCloseConfirmations | undefined, live: EmbedLiveState): boolean {
+  return live.portId !== null && confirmed?.get(live.portId) === live.lastSeenVersion &&
+    !live.suspended && live.instance?.hasPendingLocalInput() !== true
+}
+
+function embedDeletionSource(tr: Transaction) {
+  const prepared = tableCellPreparedInput.get(tr.startState)
+  return prepared
+    ? { doc: prepared.oldDoc, changes: prepared.changes.compose(tr.changes) }
+    : { doc: tr.startState.doc, changes: tr.changes }
+}
+
+/** CM6 逆序执行事务过滤器；最高优先级在布局与格区编辑都规划完之后检查。 */
+function afterLiveEditFilters(check: (tr: Transaction) => boolean): Extension {
+  return Prec.highest(EditorState.transactionFilter.of(tr => check(tr) ? tr : []))
+}
+
+function isGridCompositionPreview(tr: Transaction): boolean {
+  // 锚点格本身含活跃引用时，先保住它；只有 IME 确定的整片替换才打开确认框。
+  return tr.isUserEvent('input.type.compose') && tr.annotation(independentTableInput)?.settled !== true &&
+    Boolean(tr.startState.field(tableRegionField, false))
+}
 
 /** 嵌入卡片稳定类名（样式契约 content 域 reading-embed-card 条目同源） */
 export const EMBED_CARD_CLASS_NAMES = {
@@ -1715,7 +1738,7 @@ export class EmbedCardManager {
    *  负责，两层互不重叠）。坍缩（孙卡引用在 B 内被改写/删除，区间倒挂）
    *  冻结死键留给 LRU 淘汰；保文本重定位判定不接（B 内表格重写孙卡行走
    *  重载装载的退化，语义安全）。经 createLiveInstance 的
-   *  transactionExtender 装配（B 实例的事务，docView 更新前执行）。 */
+   *  remapLiveEmbeds 装配（B 实例接受的变更，docView 更新前执行）。 */
   remapChildSources(parentHostId: string, changes: ChangeSet): void {
     if (this.entries.size === 0) {
       return
@@ -2076,26 +2099,24 @@ export class EmbedCardManager {
           })
         },
       },
-    }, [this.embedEscapeKeymap(entryRef), EditorState.changeFilter.of((tr: Transaction): boolean => {
+    }, [this.embedEscapeKeymap(entryRef), afterLiveEditFilters((tr) => {
       // #321 孙卡删除拦截（与 A 层 mainDocChangeFilter 同构）：B 内删除
       // 覆盖孙卡引用区间的变更先拦截确认——孙卡 clean 时静默完成删除、
       // dirty 时弹三项确认模态。坐标空间 = B 实例自身 doc；候选 = 本 B
       // 的直接子卡（remapChildSources 同款筛选 + 端口在场——dirty 权威
       // 在宿主侧，同步 filter 拿不到，故与 A 层同因无条件拦再异步分岔）。
-      // 确认后的重放事务带 refCloseReplay 豁免注解（本 filter 放行；A 层
-      // filter 只看根级条目且装配在 A view，不经过）。externalSync（外部
-      // 增量/全文同步，dispatchExternal/replaceDoc 派发）同样豁免：外部变
+      // 重放只豁免已确认的端口；externalSync（外部增量/全文同步）放行：外部变
       // 更静默同步是既有契约——拦截会把宿主同步当本地删除（dirty 弹张冠
       // 李戴的确认），clean 路径重放还会以旧基线把同步变更当本地编辑回声
       // 出站。A 层主 view 的宿主同步由 mainDocChangeFilter 同样放行。
-      if (this.context.isHibernateWriteBlocked?.() || !tr.docChanged ||
-          tr.annotation(refCloseReplay) === true || tr.annotation(externalSync) === true) {
+      if (this.context.isHibernateWriteBlocked?.() || !tr.docChanged || tr.annotation(externalSync) === true) {
         return true
       }
-      const doc = tr.startState.doc
+      const confirmed = tr.annotation(refCloseReplay)
+      const { doc, changes: edit } = embedDeletionSource(tr)
       const actives: EmbedEntry[] = []
       for (const child of this.entries.values()) {
-        if (child.live?.portId && !child.popupRoot && !child.collapsed &&
+        if (child.live?.portId && !hasCurrentCloseConfirmation(confirmed, child.live) && !child.popupRoot && !child.collapsed &&
             child.content.source.parentInstanceId === entryRef.hostId &&
             child.sourceEnd <= doc.length) {
           actives.push(child)
@@ -2107,7 +2128,7 @@ export class EmbedCardManager {
       let hit: EmbedEntry | null = null
       for (const child of actives) {
         let matched = false
-        tr.changes.iterChanges((fromA, toA) => {
+        edit.iterChanges((fromA, toA) => {
           if (!matched && fromA <= child.sourceStart && toA >= child.sourceEnd && toA > fromA) {
             matched = true
           }
@@ -2118,16 +2139,18 @@ export class EmbedCardManager {
         // 保文本重定位放行（P2-08/#320 同口径）：命中（文本在别处存活）
         // 或 'over-budget'（无法判定存活）均非真删除——不拦；null（源文
         // 不存活）才是删除引用
-        const relocated = relocatedInterval(doc, tr.changes, child.sourceStart, child.sourceEnd, [])
+        const relocated = relocatedInterval(doc, edit, child.sourceStart, child.sourceEnd, [])
         if (relocated !== null) {
           continue
         }
         hit = child
         break
       }
-      if (!hit) {
+      const portId = hit?.live?.portId
+      if (!hit || !portId) {
         return true // 不相关变更（未覆盖活跃孙卡区间）：放行
       }
+      if (isGridCompositionPreview(tr)) return false
       if (this.closeDialog || this.closePendingDelete) {
         return false // 已有意图在处理：丢弃新命中（先关闭当前模态）
       }
@@ -2138,27 +2161,21 @@ export class EmbedCardManager {
       // 记录被拦事务（变更 spec + B 全文快照守卫 + 父 B 上下文）并发起
       // 孙卡的删除退出意图（requestClose/模态/宿主链以 EmbedEntry 为键，
       // 孙卡有独立 portId/fsPath——零改动复用）
-      const changes: { from: number; to: number; insert: string }[] = []
-      tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-        changes.push({ from: fromA, to: toA, insert: inserted.toString() })
-      })
       this.closePendingDelete = {
         entry: hit,
-        changes,
+        portId,
+        confirmed,
+        changes: edit,
+        selection: tr.newSelection,
+        cellBody: tr.annotation(tableCellBodyAfterEdit),
         docSnapshot: doc.toString(),
         parent: { entry: entryRef, instance: parentInstance },
       }
       this.requestClose(hit, 'delete')
       return false
-    }), EditorState.transactionExtender.of((tr) => {
-      // B 实例事务的孙卡键迁移（review-loops B-1）：docView 更新（widget
-      // toDOM）前迁移，新 widget 按新坐标重挂即命中——与根级
-      // rootOwnedViewExtensions 的 remapSources 装配同构（每实例只动自己
-      // 的直接子卡，parentHostId 限定）
-      if (tr.docChanged) {
-        this.remapChildSources(entryRef.hostId, tr.changes)
-      }
-      return null
+    }), remapLiveEmbeds.of(changes => {
+      // 每个实例只在 docView 更新前迁移自己的直接子卡。
+      this.remapChildSources(entryRef.hostId, changes)
     }), liveEmbedChildCards({
       parentHostId: entryRef.hostId,
       panelDocUri: this.context.session().docUri ?? '',
@@ -2788,7 +2805,7 @@ export class EmbedCardManager {
 
   /** 等输入、目标状态或保存结果；失败后的模态仍可重试，但不再占用门禁。 */
   hasPendingClose(): boolean {
-    return this.closePendingQuery !== null || (this.closeDialog?.reqId ?? 0) > 0 ||
+    return this.closePendingQuery !== null || Boolean(this.closeDialog?.execution) ||
       this.closeDialog?.awaitingDeleteDecision === true || this.closePendingDelete?.entry.pendingCloseIntent === 'delete'
   }
 
@@ -2880,7 +2897,8 @@ export class EmbedCardManager {
     /** 用户确认基线（webview 侧最新已知版本；stale 时更新） */
     version: number
     relPath: string
-    reqId: number
+    /** 保存/丢弃在途时保留实际提交的版本，不能随 stale 提示一起前移。 */
+    execution: { reqId: number; version: number } | null
     /** 首次确认前删除仍挂起；失败后保留重试现场但释放休眠门禁。 */
     awaitingDeleteDecision: boolean
     /** 确认期间目标被修改（重新确认提示在场） */
@@ -2899,8 +2917,12 @@ export class EmbedCardManager {
    *  重放入直接父 B 的编辑器、守卫比对 B 全文 */
   private closePendingDelete: {
     entry: EmbedEntry
+    portId: string
+    confirmed?: RefCloseConfirmations
     /** 被拦事务的变更 spec（拦截来源文档的 LF 坐标：A 文档或父 B 全文） */
-    changes: { from: number; to: number; insert: string }[]
+    changes: ChangeSet
+    selection: Transaction['newSelection']
+    cellBody?: TableCellContentRange
     /** 拦截时刻的重放宿主整篇文本快照（重放守卫：拦截以来宿主文档完全
      *  未变才重放） */
     docSnapshot: string
@@ -2999,7 +3021,8 @@ export class EmbedCardManager {
     if (!message.dirty) {
       // 干净目标：无未保存修改，直接完成退出（不弹模态）
       entry.pendingCloseIntent = null
-      this.finishClose(entry, intent)
+      // 宿主无法装载目标时回 version=0；以收到应答时已知的版本结算。
+      this.finishClose(entry, intent, message.version || live?.lastSeenVersion || 0)
       this.context.onHibernateInputChanged?.()
       return
     }
@@ -3015,28 +3038,28 @@ export class EmbedCardManager {
 
   /** refEdit.close.result 路由：closed 完成退出；失败保留现场；stale 重新确认。
    *  #319 按 reqId 配对（与 notifyCloseState 同口径）：模态 1 的 execute
-   *  迟到结果不得驱动取消后重开的同目标模态 2——未确认的模态 reqId=0，
-   *  与任何在途回包（reqId>0）天然不匹配 */
+   *  迟到结果不得驱动取消后重开的同目标模态 2（尚未发出 execute）。 */
   notifyCloseResult(message: Extract<HostToWebview, { kind: 'refEdit.close.result' }>): void {
     const dialog = this.closeDialog
-    if (!dialog || dialog.reqId !== message.reqId || dialog.entry.live?.fsPath !== message.fsPath) {
+    const execution = dialog?.execution
+    if (!dialog || execution?.reqId !== message.reqId || dialog.entry.live?.fsPath !== message.fsPath) {
       return
     }
     if (message.outcome === 'closed') {
       const { entry, intent } = dialog
       this.closeCloseDialog()
-      this.finishClose(entry, intent)
+      this.finishClose(entry, intent, execution.version)
       return
     }
     if (message.outcome === 'stale') {
       this.markCloseStale()
-      dialog.reqId = 0 // 模态保持（重新确认）：防重门复位，允许再次 execute
+      dialog.execution = null // 模态保持，允许按新版本重新确认
       dialog.awaitingDeleteDecision = false
       this.context.onHibernateInputChanged?.()
       return
     }
     // save-failed / discard-failed：保留现场（模态在场 + 提示行）
-    dialog.reqId = 0 // 失败可重试：防重门复位
+    dialog.execution = null // 失败可重试
     dialog.awaitingDeleteDecision = false
     dialog.noticeEl.style.display = ''
     dialog.noticeEl.textContent = t(message.outcome === 'save-failed'
@@ -3098,7 +3121,7 @@ export class EmbedCardManager {
     document.body.appendChild(root)
     this.closeDialog = {
       entry, intent, version, relPath,
-      reqId: 0, // execute 动作时分配并写回（notifyCloseResult 按 reqId 配对）
+      execution: null,
       awaitingDeleteDecision: intent === 'delete',
       stale: false,
       root,
@@ -3146,7 +3169,7 @@ export class EmbedCardManager {
       this.closeCloseDialog()
       return
     }
-    if (this.context.isHibernateWriteBlocked?.() || dialog.reqId !== 0) {
+    if (this.context.isHibernateWriteBlocked?.() || dialog.execution) {
       // execute 在途（结果未回）：忽略再次动作——若放行会覆写 reqId，使
       // 首次 closed 回包按配对被丢、第二次 execute 撞版本前移回 stale，
       // 退化为一轮多余的重新确认（取消路径不受此门限制）
@@ -3159,8 +3182,9 @@ export class EmbedCardManager {
       this.closeCloseDialog()
       return
     }
+    const { version } = dialog
     const reqId = ++this.closeReqSeq
-    dialog.reqId = reqId // #319 回包配对：迟到结果按此比对（未确认模态保持 0）
+    dialog.execution = { reqId, version }
     this.context.onHibernateInputChanged?.()
     this.context.send({
       kind: 'refEdit.close.execute',
@@ -3169,7 +3193,7 @@ export class EmbedCardManager {
       portId: live.portId,
       fsPath: live.fsPath,
       action,
-      confirmedVersion: dialog.version,
+      confirmedVersion: version,
       reqId,
     })
   }
@@ -3178,7 +3202,7 @@ export class EmbedCardManager {
    *  delete 重放被拦的删除事务（A 写入该删除，端口随引用回收）。P2-06：
    *  浮窗根同语义（编辑会话退出、浮窗去留由浮窗侧按意图决定——消隐意图
    *  与删除引用在链路完成后关浮窗，经 onExplicitCloseSettled 通知） */
-  private finishClose(entry: EmbedEntry, intent: CloseIntent): void {
+  private finishClose(entry: EmbedEntry, intent: CloseIntent, version: number): void {
     if (intent !== 'delete') {
       entry.pendingCloseIntent = null
       if (entry.live) {
@@ -3188,7 +3212,7 @@ export class EmbedCardManager {
       entry.popupHost?.onExplicitCloseSettled?.(intent)
       return
     }
-    this.replayPendingDelete()
+    this.replayPendingDelete(version)
     entry.popupHost?.onExplicitCloseSettled?.(intent)
   }
 
@@ -3197,7 +3221,7 @@ export class EmbedCardManager {
    *  #321 B 上下文入拦截时刻的直接父 B 编辑器（孙卡 entry.live 此时
    *  可能已 teardown——父 entry/实例引用在拦截时刻定格，实例已被销毁
    *  或替换即放弃重放） */
-  private replayPendingDelete(): void {
+  private replayPendingDelete(version: number): void {
     const pending = this.closePendingDelete
     this.closePendingDelete = null
     if (!pending) {
@@ -3220,23 +3244,24 @@ export class EmbedCardManager {
     if (current !== pending.docSnapshot) {
       return // 模态期间宿主文档（A 或父 B）被修改：不重放（保守——引用保留，用户可重删）
     }
+    const confirmed = new Map(pending.confirmed).set(pending.portId, version)
     view.dispatch({
       changes: pending.changes,
-      annotations: refCloseReplay.of(true),
+      selection: pending.selection,
+      annotations: [refCloseReplay.of(confirmed),
+        ...(pending.cellBody ? [tableCellBodyAfterEdit.of(pending.cellBody)] : [])],
     })
   }
 
-  /** 删除活跃引用拦截（changeFilter）：变更完整覆盖任一「端口在场的嵌入
-   *  引用源区间」时拦截（返回 false 取消变更，事务其余部分照常）并记录
-   *  pendingDelete——先确认后写入 A。重放事务与宿主外部同步均放行。 */
+  /** 删除活跃引用拦截：最终变更完整覆盖任一「端口在场的嵌入
+   *  引用源区间」时拒绝整笔事务并记录
+   *  pendingDelete——所有命中端口确认后才写入 A。宿主外部同步放行。 */
   mainDocChangeFilter(): Extension {
-    return EditorState.changeFilter.of((tr: Transaction): boolean => {
-      // changeFilter 先于 Live 的 transactionFilter。最终提交态不发起关闭，
-      // 由后者把原事务整笔拒绝。
-      if (this.context.isHibernateWriteBlocked?.() || !tr.docChanged ||
-          tr.annotation(refCloseReplay) === true || tr.annotation(externalSync) === true) {
+    return afterLiveEditFilters((tr) => {
+      if (this.context.isHibernateWriteBlocked?.() || !tr.docChanged || tr.annotation(externalSync) === true) {
         return true
       }
+      const confirmed = tr.annotation(refCloseReplay)
       // 活跃端口区间（端口在场 = 引用正在编辑；区间即挂载时的源区间）。
       // P2-06：面板条目（反链/出链）触发的浮窗根是中性区间 [0,0]——引用
       // 不在 A 正文内，删除拦截不适用（否则误吞 A 文档头部的任意编辑）。
@@ -3245,7 +3270,7 @@ export class EmbedCardManager {
       // 巧合覆盖即误拦无关删除，不参与删除拦截
       const actives: EmbedEntry[] = []
       for (const entry of this.entries.values()) {
-        if (entry.live?.portId &&
+        if (entry.live?.portId && !hasCurrentCloseConfirmation(confirmed, entry.live) &&
             entry.content.source.parentInstanceId === undefined &&
             !(entry.popupRoot && entry.sourceEnd <= entry.sourceStart)) {
           actives.push(entry)
@@ -3254,10 +3279,11 @@ export class EmbedCardManager {
       if (actives.length === 0) {
         return true
       }
+      const { doc, changes: edit } = embedDeletionSource(tr)
       let hit: EmbedEntry | null = null
       for (const entry of actives) {
         let matched = false
-        tr.changes.iterChanges((fromA, toA) => {
+        edit.iterChanges((fromA, toA) => {
           if (!matched && fromA <= entry.sourceStart && toA >= entry.sourceEnd && toA > fromA) {
             matched = true
           }
@@ -3269,31 +3295,33 @@ export class EmbedCardManager {
         // 保留嵌入源文的结构编辑（表格列/行移动——含行对换形态、canonical
         // 整行重写、格区粘贴重建：格值/整行取原 doc 切片搬运）不是删除引用
         // ——不弹确认不吞事务；实例键迁移由 remapSources 的重定位分支承担
-        //（filter 先于事务应用，通过后 transactionExtender 必见同一 changes）。
+        //（拦截与接受后的坐标迁移复用同一重定位判定）。
         // #320 扫描预算超限同放行：超限是「无法判定存活」而非「判定已删」
         //——不命中删除拦截（不打断合法大编辑），remap 侧按超限冻结死键兜底
-        const relocated = relocatedInterval(tr.startState.doc, tr.changes, entry.sourceStart, entry.sourceEnd, [])
+        const relocated = relocatedInterval(doc, edit, entry.sourceStart, entry.sourceEnd, [])
         if (relocated !== null) {
           continue // 保文本命中或预算超限：均非真删除
         }
         hit = entry
         break
       }
-      if (!hit) {
+      const portId = hit?.live?.portId
+      if (!hit || !portId) {
         return true // 不相关变更（未覆盖活跃引用区间）：放行
       }
+      if (isGridCompositionPreview(tr)) return false
       if (this.closeDialog || this.closePendingDelete) {
         return false // 已有意图在处理：丢弃新命中（先关闭当前模态）
       }
       // 记录被拦事务（变更 spec + 全文快照守卫）并发起删除退出意图
-      const changes: { from: number; to: number; insert: string }[] = []
-      tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-        changes.push({ from: fromA, to: toA, insert: inserted.toString() })
-      })
       this.closePendingDelete = {
         entry: hit,
-        changes,
-        docSnapshot: tr.startState.doc.toString(),
+        portId,
+        confirmed,
+        changes: edit,
+        selection: tr.newSelection,
+        cellBody: tr.annotation(tableCellBodyAfterEdit),
+        docSnapshot: doc.toString(),
         parent: null, // A 主编辑器上下文：重放入 A（既有语义）
       }
       this.requestClose(hit, 'delete')

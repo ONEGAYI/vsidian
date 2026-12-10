@@ -32,6 +32,7 @@ const controller = new WebviewSyncController({
 const editability = new Compartment()
 controller.mount(document.getElementById('app')!, [keymap.of(defaultKeymap), editability.of([])])
 const tableRuleInputs: [userEvent: string, inputText: string][] = []
+const tableRuleReplacements: AddonInputContext['replaced'][] = []
 Object.assign(window, { initTable(text: string) {
   controller.handleHostMessage({ kind: 'init', sessionId: 'native-input',
     docUri: 'file:///table.md', version: 1, text })
@@ -51,6 +52,7 @@ Object.assign(window, { initTable(text: string) {
     name: 'Inline code fixture',
     onInput({ userEvent, snapshot, inputText, replaced }: AddonInputContext) {
       tableRuleInputs.push([userEvent, inputText])
+      tableRuleReplacements.push(replaced)
       const head = snapshot.selections[0]!.head
       if (inputText !== '·' || replaced !== null || snapshot.text.slice(head - 2, head) !== '··') return null
       return { changes: [{ offset: head - 2, length: 2, text: '``' }], selection: { anchor: head - 1, head: head - 1 } }
@@ -61,6 +63,8 @@ Object.assign(window, { initTable(text: string) {
   controller.attachAddonBehaviorDrive(({ instanceId, ...input }) => { void runtime.driveInput(instanceId, input) })
 }, tableRuleInputs() {
   return tableRuleInputs
+}, tableRuleReplacements() {
+  return tableRuleReplacements
 }, setTableInputMode(readOnly: boolean, editable: boolean) {
   controller.getView()!.dispatch({ effects: editability.reconfigure([
     EditorState.readOnly.of(readOnly), EditorView.editable.of(editable),

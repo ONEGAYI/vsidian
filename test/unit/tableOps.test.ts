@@ -1039,6 +1039,20 @@ describe('引用块内表格的格内编辑防护（#296 审查轮）', () => {
     view.destroy()
   })
 
+  it('线性跨行选区只补齐实际改动单元格的隔离，保留邻格和表外文字', () => {
+    const doc = '|a|b|c|\n|---|---|---|\n|ab|cd|ef|\n|ghi|jk|lm|\n\n正文'
+    const from = doc.indexOf('ab')
+    const to = doc.indexOf('ghi') + 1
+    for (const [insert, lines] of [['', '|  |  |  |\n| hi |jk|lm|'], ['Z', '| Z |  |  |\n| hi |jk|lm|']]) {
+      const view = makeEditView(doc, from)
+      view.dispatch({ selection: EditorSelection.single(from, to) })
+      view.dispatch({ changes: { from, to, insert }, userEvent: insert ? 'input.type' : 'delete.selection' })
+      expect(view.state.doc.toString()).toBe(doc.replace('|ab|cd|ef|\n|ghi|jk|lm|', lines))
+      if (insert) expect(view.state.sliceDoc(view.state.selection.main.head - 1, view.state.selection.main.head)).toBe(insert)
+      view.destroy()
+    }
+  })
+
   it('单光标格内退格清空首格后不再吞引用前缀与隐藏管道', () => {
     const view = makeEditView(QDOC, QDOC.indexOf('苹果') + 2)
     const rowFrom = QDOC.indexOf('> | 苹果')
@@ -1070,7 +1084,7 @@ describe('表外落点', () => {
     view.contentDOM.dispatchEvent(new InputEvent('beforeinput', {
       inputType: 'insertText', data: '字', bubbles: true, cancelable: true,
     }))
-    expect(view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | 字|')
+    expect(view.state.doc.toString()).toBe('a|b|c\n---|---|---\n| | | 字 |')
     view.destroy()
   })
   it('独立格输入的代码内管道经过生产过滤器后不重复转义', () => {
@@ -1079,7 +1093,7 @@ describe('表外落点', () => {
     view.contentDOM.dispatchEvent(new InputEvent('beforeinput', {
       inputType: 'insertText', data: '|', bubbles: true, cancelable: true,
     }))
-    expect(view.state.doc.toString()).toBe(source.replace('`ab`', '`a|b`'))
+    expect(view.state.doc.toString()).toBe(source.replace('`ab`', ' `a|b` '))
     view.destroy()
   })
   it('独立格内输入经宿主写回，撤销一次恢复零宽格', async () => {
@@ -1091,7 +1105,7 @@ describe('表外落点', () => {
       inputType: 'insertText', data: '字', bubbles: true, cancelable: true,
     }))
     await settle()
-    expect(linked.doc.getText()).toBe('| A | B |\n| --- | --- |\n|字| y |')
+    expect(linked.doc.getText()).toBe('| A | B |\n| --- | --- |\n| 字 | y |')
     expect(linked.doc.applyCalls).toHaveLength(1)
     await linked.session.handleWebviewMessage({ kind: 'history.request', op: 'undo' }, linked.sessionId)
     await settle()
@@ -1118,14 +1132,15 @@ describe('表外落点', () => {
     await settle()
     expect(linked.doc.getText()).toBe('\n' + original)
   })
-  it('零宽格直接输入不物化保护性空格', () => {
+  it('零宽格只在输入时补齐两侧隔离空格', () => {
     const source = '| A | B |\n| --- | --- |\n|| y |'
     const view = makeEditView(source, source.indexOf('||') + 1)
     view.focus()
+    expect(view.state.doc.toString()).toBe(source)
     view.contentDOM.dispatchEvent(new InputEvent('beforeinput', {
       inputType: 'insertText', data: '字', bubbles: true, cancelable: true,
     }))
-    expect(view.state.doc.toString()).toBe('| A | B |\n| --- | --- |\n|字| y |')
+    expect(view.state.doc.toString()).toBe('| A | B |\n| --- | --- |\n| 字 | y |')
     view.destroy()
   })
   it('首行表格 Left 停在边沿，再 Enter 插入真实前空行', () => {

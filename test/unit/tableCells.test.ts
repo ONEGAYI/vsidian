@@ -97,7 +97,7 @@ describe('splitTableRowCells：GFM 单元格切分', () => {
 
   it('纯空白格首次粘贴含裸管道的文本时先转义，仍保持单格', () => {
     const edit = planBlankRowCellInput(' | | ', 20, 3, 23, 23, 'x|y')!
-    expect(edit.insert).toBe('| | x\\|y| |')
+    expect(edit.insert).toBe('| | x\\|y | |')
     expect(edit.selection).toBe(28)
     // #600：用户文本（含转义形态）在规范化后文档的落点
     expect(edit.insertAt).toBe(20 + edit.insert.indexOf('x'))
@@ -109,7 +109,7 @@ describe('splitTableRowCells：GFM 单元格切分', () => {
       const original = ' | | '
       const pos = tableRowCellsForColumns(original, 20, columns)![col]!.contentFrom
       const edit = planBlankRowCellInput(original, 20, columns, pos, pos, 'X')
-      const expected = '|' + Array.from({ length: columns }, (_, index) => ` ${index === col ? 'X' : ''}|`).join('')
+      const expected = '|' + Array.from({ length: columns }, (_, index) => index === col ? ' X |' : ' |').join('')
       expect(edit).toEqual({ from: 20, to: 25, insert: expected, selection: 20 + expected.indexOf('X') + 1, insertAt: 20 + expected.indexOf('X') })
     }
   })

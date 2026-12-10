@@ -20,12 +20,13 @@ import { Annotation, ChangeSet, EditorSelection, EditorState, StateEffect, State
 import { EditorView, ViewPlugin, keymap, type ViewUpdate } from '@codemirror/view'
 import type { Command } from '@codemirror/view'
 import { createTableBoundary } from './tableBoundary'
-import { independentTableInput, independentTableKey, createTableCellInput } from './tableCellInput'
+import { createTableCellInput } from './tableCellInput'
+import { independentTableInput, independentTableKey, independentTableSpacing, missingCellSpacing, tableCellBody, tableCellBodyAfterEdit, tableCellBodyOf, tableCellInputRange, tableLogicalInput } from './tableCellInputState'
 import type { SyntaxNode, Tree } from '@lezer/common'
 import type { TableEditOp } from '../shared/protocol'
 import { liveDecorationsField, LIVE_CLASS_NAMES, snapGridSelectionHead, tableCompositionPreview } from './liveDecorations'
 import { chainAt } from '../shared/markdownDoc'
-import { blankContainerPrefix, containerPrefixLen, escapeCellText, needsPipeEscapeAt, parseTableDelimiter, planBlankRowCellInput, tableRowCellsForColumns, tableCellBreaks } from '../shared/tableCells'
+import { blankContainerPrefix, cellWithSpacing, containerPrefixLen, escapeCellText, needsPipeEscapeAt, parseTableDelimiter, planBlankRowCellInput, tableRowCellsForColumns, tableCellBreaks } from '../shared/tableCells'
 import { planTableColumnMove, planTableEdit, planTableRowMove, prefixLenOf, tableCellNavTarget, type TableRowInfo } from './tableStructure'
 import { createTableControls } from './tableControls'
 import { planCreateTable } from './tableCreate'
@@ -204,10 +205,11 @@ export function blankRowInputPlan(state: EditorState, from: number, to: number, 
 }
 
 /** 空 textarea 锚在格首；规范化规划器使用去除格式空白后的内容落点。 */
-function planIndependentBlankRowInput(state: EditorState, from: number, to: number, text: string) {
+export function planIndependentBlankRowInput(state: EditorState, from: number, to: number, text: string) {
   if (from !== to) return null
   const cell = editableGridCellAt(state, from)
-  const at = cell && cell.contentFrom === cell.contentTo ? cell.contentFrom : from
+  const parsed = cell?.cells.find(candidate => candidate.from === cell.from)
+  const at = cell && parsed && cell.contentFrom === cell.contentTo ? parsed.contentFrom : from
   return blankRowInputPlan(state, at, at, text)
 }
 
@@ -284,7 +286,8 @@ export function editableGridCellAt(state: EditorState, pos: number) {
   if (!cells?.length) return null
   const cell = cells.find((cell) => pos >= cell.from && pos <= cell.to) ??
     (pos < cells[0]!.from ? cells[0]! : cells[cells.length - 1]!)
-  return { ...cell, cells, line, prefixLen }
+  const body = tableCellBody(state.field(tableCellInputRange, false), cell)
+  return { ...cell, contentFrom: body.from, contentTo: body.to, cells, line, prefixLen }
 }
 
 /** 选区（或其越格部分）覆盖的安全表格全集，按文档序去重。
@@ -317,18 +320,19 @@ function gridTablesUnder(state: EditorState, from: number, to: number): SyntaxNo
 
 interface GridSelectionPlan {
   changes: Array<{ from: number; to: number; insert: string }>
+  input: GridSelectionPlan['changes']
   selection: number
 }
 
-/** 应用一段 changes 到文本；与 [base, base+text.length) 不相交的变更跳过
- *  （格区间判空等局部计算需跳过区间外的行内其他变更） */
-function applySpans(text: string, base: number, changes: Array<{ from: number; to: number; insert: string }>): string {
-  let out = text
-  for (const change of [...changes].reverse()) {
-    if (change.to <= base || change.from >= base + out.length) continue
-    out = out.slice(0, change.from - base) + change.insert + out.slice(change.to - base)
+/** 应用同一行内按列排序的变更，用于校验编辑后的网格。 */
+function applyRowChanges(text: string, base: number, changes: GridSelectionPlan['changes']): string {
+  let out = ''
+  let cursor = 0
+  for (const change of changes) {
+    out += text.slice(cursor, change.from - base) + change.insert
+    cursor = change.to - base
   }
-  return out
+  return out + text.slice(cursor)
 }
 
 /**
@@ -337,7 +341,7 @@ function applySpans(text: string, base: number, changes: Array<{ from: number; t
  *   一次移除（与原生「选中即所删」同口径）；
  * - 选区覆盖表格全部可见内容（首格内容首 .. 末格内容尾）：删除扩展到
  *   表格块边界——从首格拖到末格的一次删除即可移除整张表；
- * - 部分覆盖：只删选区与各格可见内容的交集（格删空保留填充空格；
+ * - 部分覆盖：只删选区与各格可见内容的交集（改动格保留两侧隔离；
  *   省略边界管道的行经 canonical 重写保列数，仍不能保持则拒绝），
  *   表块前后的换行区受保护，避免表前/后文本并进行破坏解析；
  * - 插入文本（键入 / 粘贴替换选区）落在格内时换行持久化为 `<br>`，
@@ -353,8 +357,18 @@ function planGridSelectionEdit(
   if (!tables.length) return null
   const doc = state.doc
   const field = state.field(liveDecorationsField)!
-  const changes: Array<{ from: number; to: number; insert: string }> = []
+  const bodies = state.field(tableCellInputRange, false)
+  const changes: GridSelectionPlan['changes'] = []
+  const input: GridSelectionPlan['input'] = []
+  const editBoth = (from: number, to: number, text: string) => {
+    const change = { from, to, insert: text }
+    changes.push(change)
+    input.push(change)
+  }
+  let selection = range.from
   let cursor = range.from
+  const startsInTable = tables.some(table => range.from >= table.from && range.from <= table.to)
+  const cellInsert = escapeCellText(insert)
   for (const table of tables) {
     const rows = tableRowsAt(state, table.from, field.tree)
     if (!rows) continue
@@ -369,60 +383,72 @@ function planGridSelectionEdit(
     const lastCells = tableRowCellsForColumns(doc.lineAt(contentRows[contentRows.length - 1]!.lineFrom).text,
       contentRows[contentRows.length - 1]!.lineFrom, columns, prefixLenOf(contentRows[contentRows.length - 1]!))
     if (!firstCells?.length || !lastCells?.length) continue
-    const firstBoundary = firstCells[0]!.contentFrom
-    const lastBoundary = lastCells[lastCells.length - 1]!.contentTo
+    const firstBoundary = tableCellBody(bodies, firstCells[0]!).from
+    const lastBoundary = tableCellBody(bodies, lastCells[lastCells.length - 1]!).to
     if (range.from <= blockFrom && range.to >= blockTo) {
       // 整块在选区内：源字符全在选区中，并入普通段删除（整表随选区移除）
-      changes.push({ from: cursor, to: blockTo, insert: '' })
+      const replacement = range.from === blockFrom ? insert : ''
+      editBoth(cursor, blockTo, replacement)
+      if (replacement) selection = cursor + replacement.length
       cursor = blockTo
       continue
     }
     if (range.from <= firstBoundary && range.to >= lastBoundary) {
       // 覆盖全部可见内容：删除扩展到表格块边界，一次移除整张表
-      if (cursor < blockFrom) changes.push({ from: cursor, to: blockFrom, insert: '' })
-      changes.push({ from: blockFrom, to: blockTo, insert: '' })
+      if (cursor < blockFrom) editBoth(cursor, blockFrom, '')
+      const replacement = range.from >= blockFrom ? insert : ''
+      editBoth(blockFrom, blockTo, replacement)
+      if (replacement) selection = blockFrom + replacement.length
       cursor = blockTo
       continue
     }
     // 部分覆盖：表前换行区保护（表格解析需要表首前的完整空行）
     let padStart = blockFrom
     while (padStart > 0 && doc.sliceString(padStart - 1, padStart) === '\n') padStart -= 1
-    if (cursor < padStart) changes.push({ from: cursor, to: padStart, insert: '' })
+    if (cursor < padStart) editBoth(cursor, padStart, '')
     for (const row of contentRows) {
       if (row.lineTo < range.from || row.lineFrom > range.to) continue
-      const cells = tableRowCellsForColumns(doc.lineAt(row.lineFrom).text, row.lineFrom, columns, prefixLenOf(row))
+      const line = doc.lineAt(row.lineFrom)
+      const cells = tableRowCellsForColumns(line.text, row.lineFrom, columns, prefixLenOf(row))
       if (!cells?.length) continue
-      let rowChanges: Array<{ from: number; to: number; insert: string }> = []
-      for (const cell of cells) {
-        const from = Math.max(range.from, cell.contentFrom)
-        const to = Math.min(range.to, cell.contentTo)
-        if (to > from) rowChanges.push({ from, to, insert: '' })
-      }
+      let rowChanges: GridSelectionPlan['changes'] = []
+      const edits = cells.map(cell => {
+        const body = tableCellBody(bodies, cell)
+        const atStart = range.from >= cell.from && range.from <= cell.to
+        const from = Math.min(Math.max(range.from, body.from), body.to)
+        const to = Math.max(from, Math.min(range.to, body.to))
+        const text = atStart ? cellInsert : ''
+        if (to === from && !text) return null
+        input.push({ from, to, insert: text })
+        const { left, right } = missingCellSpacing({ ...cell, line }, body)
+        // 把隔离插在边上，不替换选区外正文。远端写回的冲突判断也依赖真实改动范围。
+        if (left && body.from < from) rowChanges.push({ from: body.from, to: body.from, insert: ' ' })
+        rowChanges.push({ from, to, insert: (left && body.from === from ? ' ' : '') + text +
+          (right && body.to === to ? ' ' : '') })
+        if (right && body.to > to) rowChanges.push({ from: body.to, to: body.to, insert: ' ' })
+        if (atStart) selection = from + Number(left) + text.length
+        return { body, from, to, text, atStart }
+      })
       if (!rowChanges.length) continue
-      // 格区间应用后全空的格保留一个填充空格（原生输入/IME 文字节点）
-      for (const cell of cells) {
-        if (cell.to <= cell.from) continue
-        const remaining = applySpans(doc.sliceString(cell.from, cell.to), cell.from, rowChanges)
-        if (remaining.length === 0) {
-          rowChanges = rowChanges.filter((change) => change.to <= cell.from || change.from >= cell.to)
-          rowChanges.push({ from: cell.from, to: cell.to, insert: ' ' })
-        }
-      }
-      rowChanges.sort((a, b) => a.from - b.from)
       // 表头全部格内容删空后 lezer 不再将其解析为表格（全空白表头行），
       // 整表会静默降级为源码——拒绝这笔删除，保持防护语义（前缀 blank 后
       // 判定，引用行不因 `>` 逃过检查；#296 审查轮）
-      const editedLine = applySpans(doc.sliceString(row.lineFrom, row.lineTo), row.lineFrom, rowChanges)
+      const editedLine = applyRowChanges(line.text, row.lineFrom, rowChanges)
       if (row.kind === 'header' && !/[^\s|]/.test(blankContainerPrefix(editedLine, prefixLenOf(row)))) return 'reject'
       // 删除转义符等暴露格内管道时，canonical 重写保列数；仍失败则拒绝
       // （canonical 保留行首容器前缀，引用行不因重建丢层级）
       if (!tableRowCellsForColumns(editedLine, row.lineFrom, columns, prefixLenOf(row))) {
-        const parts = cells.map((cell) => {
-          const text = applySpans(doc.sliceString(cell.from, cell.to), cell.from, rowChanges)
-          return text.length === 0 && cell.to > cell.from ? ' ' : text
-        })
-        const canonical = doc.slice(row.lineFrom, row.lineFrom + prefixLenOf(row)) +
-          '|' + parts.join('|') + '|'
+        let canonical = line.text.slice(0, prefixLenOf(row)) + '|'
+        for (const [index, cell] of cells.entries()) {
+          const edit = edits[index]
+          if (edit) {
+            const before = doc.sliceString(edit.body.from, edit.from) + edit.text
+            const value = cellWithSpacing(doc.sliceString(cell.from, edit.body.from), before + doc.sliceString(edit.to, edit.body.to),
+              doc.sliceString(edit.body.to, cell.to))
+            if (edit.atStart) selection = row.lineFrom + canonical.length + value.bodyOffset + before.length
+            canonical += value.text + '|'
+          } else canonical += doc.sliceString(cell.from, cell.to) + '|'
+        }
         if (!tableRowCellsForColumns(canonical, row.lineFrom, columns, prefixLenOf(row))) return 'reject'
         rowChanges = [{ from: row.lineFrom, to: row.lineTo, insert: canonical }]
       }
@@ -434,34 +460,18 @@ function planGridSelectionEdit(
     while (padEndEnd < doc.length && doc.sliceString(padEndEnd, padEndEnd + 1) === '\n') padEndEnd += 1
     cursor = Math.max(cursor, Math.min(padEndEnd, range.to))
   }
-  if (cursor < range.to) changes.push({ from: cursor, to: range.to, insert: '' })
-  let selection = range.from
-  if (insert) {
-    // 插入点语义：格内换行持久化为 <br>、裸管道转义；表内隐藏结构上
-    // 丢弃（防结构破坏）。分隔行文本 `| --- |` 也能被切成与列数相等
-    // 的「格」，必须显式排除（#57 评审 B-1）——否则替换输入写进分隔行，
-    // 分隔声明不再匹配分隔模式、整表静默降级为源码
-    let text: string | null = insert
-    const line = doc.lineAt(range.from)
-    const table = tables.find((table) => range.from >= table.from && range.from <= table.to)
-    if (table) {
-      const plan = field.gridPlans.get(table.from)
-      const onDelimiter = plan != null && line.number === plan.delimiterLine
-      const columns = plan?.columns
-      const prefixLen = plan?.rows.get(line.number)?.prefixLen ?? containerPrefixLen(line.text)
-      const cells = columns ? tableRowCellsForColumns(line.text, line.from, columns, prefixLen) : null
-      const cell = cells?.find((item) => range.from >= item.from && range.from <= item.to) ?? null
-      text = cell && !onDelimiter ? escapeCellText(insert) : null
+  if (cursor < range.to) editBoth(cursor, range.to, '')
+  if (insert && !startsInTable) {
+    const merged = changes.find(change => change.from === range.from)
+    if (merged) merged.insert = insert
+    else {
+      const prefix = { from: range.from, to: range.from, insert }
+      changes.unshift(prefix)
+      input.unshift(prefix)
     }
-    if (text !== null) {
-      const merged = changes.find((change) => change.from === range.from && change.insert === '')
-      if (merged) merged.insert = text
-      else changes.push({ from: range.from, to: range.from, insert: text })
-      changes.sort((a, b) => a.from - b.from || (a.to - a.from) - (b.to - b.from))
-      selection = range.from + text.length
-    }
+    selection = range.from + insert.length
   }
-  return { changes, selection }
+  return { changes, input, selection }
 }
 
 /** 选区级事务重写：单 change 事务（选区替换 / 删除的常态）按规划重写，
@@ -494,10 +504,17 @@ function planSelectionRewrite(tr: Transaction, range: { from: number; to: number
     return 'drop'
   }
   const event = tr.annotation(Transaction.userEvent)
+  const inserted = plan.input.find(change => change.insert)?.insert
   return {
     changes: plan.changes,
     selection: { anchor: plan.selection },
-    annotations: event ? Transaction.userEvent.of(event) : undefined,
+    annotations: [
+      ...(event ? [Transaction.userEvent.of(event)] : []),
+      tableLogicalInput.of({
+        changes: ChangeSet.of(plan.input, tr.startState.doc.length),
+        insertAt: inserted ? plan.selection - inserted.length : undefined,
+      }),
+    ],
     scrollIntoView: tr.scrollIntoView,
   }
 }
@@ -564,19 +581,20 @@ const protectGridCellContent = EditorState.transactionFilter.of((tr) => {
   // 含非空白字符的输入（如 "a b"）照常进入。
   if (cell.contentFrom === cell.contentTo && tr.isUserEvent('input') &&
       !tr.isUserEvent('input.type.compose')) {
+    const inputText = tr.annotation(independentTableInput)?.text
     let blank = false
     let inside = true
     tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
-      if (inserted.length !== 0 && inserted.toString().trim().length === 0) blank = true
+      if (inserted.length !== 0 && (inputText ?? inserted.toString()).trim().length === 0) blank = true
       if (from < cell.from || to > cell.to) inside = false
     })
     if (blank && inside) return []
   }
-  // 边界取管道内侧；普通空白可删除，但删到零长度时保留一个 Markdown
-  // 填充空格作为原生输入节点。纯 `||` 没有文字节点，浏览器会把输入/IME
-  // 附着到相邻格或不可编辑 widget；这个空格在装饰层须保持视觉透明。
-  const lower = cell.from
-  const upper = cell.to
+  // 删除和替换只能触及可编辑文本，不能碰到结构空白。空行首列退格
+  // 走结构命令（无 delete 注解），不经过这里。
+  const inputRange = tr.annotation(independentTableInput)?.range ?? independentTableKey.get(tr.startState)
+  // CM6 原生组合回报的是候选替换区间；不可把替换改判成空白行首笔插入。
+  const nativeComposition = !inputRange && tr.isUserEvent('input.type.compose')
   // 格内粘贴的多行文本持久化为格内换行标记（与 Enter 的格内换行同一
   // 语义）：换行原样入源文会拆散表格源行、整表降级为源码；裸管道同样
   // 转义（B-3：与键入 | 的 tablePipeKeyHandler 同防护，粘贴路径补齐）。
@@ -596,13 +614,13 @@ const protectGridCellContent = EditorState.transactionFilter.of((tr) => {
       return out
     }
     if (from === to) {
-      const at = Math.max(lower, Math.min(upper, from))
+      const at = Math.max(cell.from, Math.min(cell.to, from))
       if (at !== from) clipped = true
       changes.push({ from: at, to: at, insert: normalize(insert.toString()) })
       return
     }
-    const start = from < lower ? cell.contentFrom : from
-    const end = to > upper ? cell.contentTo : to
+    const start = nativeComposition && from >= cell.from ? from : Math.max(inputRange?.from ?? cell.contentFrom, from)
+    const end = nativeComposition && to <= cell.to ? to : Math.min(inputRange?.to ?? cell.contentTo, to)
     if (start !== from || end !== to) clipped = true
     if (end >= start && (end > start || insert.length)) {
       changes.push({ from: start, to: end, insert: normalize(insert.toString()) })
@@ -612,15 +630,15 @@ const protectGridCellContent = EditorState.transactionFilter.of((tr) => {
   // Chromium 原生 Backspace 经 DOM observer 回来时标为 input.type，
   // 不能仅按 delete 事件判断；组合中间态不改写，避免打断候选区间。
   if (!tr.isUserEvent('input.type.compose') && changes.length) {
-    let remaining = tr.startState.sliceDoc(lower, upper)
+    let remaining = tr.startState.sliceDoc(cell.from, cell.to)
     for (const change of [...changes].reverse()) {
-      remaining = remaining.slice(0, change.from - lower) + change.insert +
-        remaining.slice(change.to - lower)
+      remaining = remaining.slice(0, change.from - cell.from) + change.insert +
+        remaining.slice(change.to - cell.from)
     }
+    clearedCell = remaining.trim().length === 0
     if (remaining.length === 0) {
-      clearedCell = true
       if (!tr.annotation(independentTableInput) && !independentTableKey.has(tr.startState)) {
-        changes.splice(0, changes.length, { from: lower, to: upper, insert: ' ' })
+        changes.splice(0, changes.length, { from: cell.from, to: cell.to, insert: ' ' })
         clipped = true
       }
     }
@@ -640,12 +658,14 @@ const protectGridCellContent = EditorState.transactionFilter.of((tr) => {
         parts[column] = parts[column]!.slice(0, change.from - cell.from) + change.insert +
           parts[column]!.slice(change.to - cell.from)
       }
+      // 清空省略边界的首/末格时，补管道的同时留下两侧隔离。
+      if (clearedCell && inputRange) parts[column] = parts[column]!.padEnd(2, ' ')
       // canonical 保留行首容器前缀（#296 审查轮）：引用行重建不丢层级
       const canonical = cell.line.text.slice(0, cell.prefixLen) + '|' + parts.join('|') + '|'
       // 删除转义符或代码定界符可能暴露格内管道。补边界仍不能保持列数时
       // 拒绝这笔删除，避免把当前格拆成额外列。
       if (!tableRowCellsForColumns(canonical, cell.line.from, cell.cells.length, cell.prefixLen)) return []
-      const caret = clearedCell ? 0
+      const caret = clearedCell ? inputRange ? 1 : 0
         : Math.min(parts[column]!.length, changes[0]!.from - cell.from + changes[0]!.insert.length)
       return {
         changes: { from: cell.line.from, to: cell.line.to, insert: canonical },
@@ -658,7 +678,7 @@ const protectGridCellContent = EditorState.transactionFilter.of((tr) => {
   // 空内容格的源码填充不属于用户内容（与 gridCellMouseSelection 同语义）：
   // 删除它只会改变透明空白的数量，无可见效果——拒绝，保持填充守恒。
   // 覆盖键盘 delete 与 DOM observer 回报的 input 删除；插入类事务不受影响。
-  if (cell.contentFrom === cell.contentTo &&
+  if (cell.contentFrom === cell.contentTo && (!inputRange || inputRange.from === inputRange.to) &&
       changes.some((change) => change.to > change.from && change.insert === '' &&
         change.from >= cell.from && change.to <= cell.to)) return []
   if (!clipped) return tr
@@ -697,12 +717,14 @@ const replaceTableRegionInput = EditorState.transactionFilter.of((tr) => {
   // 剪贴板是合法表格（如格区复制产物）时格对格铺开（2026-09-28 决策：
   // 剥产物表头包装、扩表容纳、永不删行列）；普通文本仍落左上格
   const matrix = parseTableRegionClipboard(text)
+  const bodyOf = tableCellBodyOf(tr.startState)
+  const replacement = !matrix ? planTableRegionReplace(tr.startState.doc.toString(), rows, region, text, bodyOf) : null
   const plan = matrix
-    ? planTableRegionPaste(tr.startState.doc.toString(), rows, region, matrix)
-    : planTableRegionReplace(tr.startState.doc.toString(), rows, region, text)
+    ? planTableRegionPaste(tr.startState.doc.toString(), rows, region, matrix, bodyOf)
+    : replacement
   if (!plan) return tr
   return { changes: plan.changes, selection: { anchor: plan.selection },
-    annotations: [tableRegionReplacement.of(true),
+    annotations: [tableRegionReplacement.of(true), ...(replacement ? [tableCellBodyAfterEdit.of(replacement.body)] : []),
       Transaction.userEvent.of(tr.annotation(Transaction.userEvent) ?? 'input.type')],
     scrollIntoView: tr.scrollIntoView }
 })
@@ -818,8 +840,9 @@ const insertGridCellBreak: Command = (view) => {
   const range = view.state.selection.main
   const cell = editableGridCellAt(view.state, range.anchor)
   if (!cell) return false
-  const from = Math.max(cell.from, range.from)
-  const to = Math.min(cell.to, range.to)
+  const native = independentTableKey.get(view.state)
+  const from = Math.max(native?.from ?? cell.from, range.from)
+  const to = Math.min(native?.to ?? cell.to, range.to)
   const tree = view.state.field(liveDecorationsField).tree
   const code = chainAt(tree, from).find((node) => node.name === 'InlineCode' &&
     node.firstChild && node.lastChild && from >= node.firstChild.to && to <= node.lastChild.from)
@@ -831,13 +854,13 @@ const insertGridCellBreak: Command = (view) => {
     const after = view.state.sliceDoc(to, code.lastChild.from)
     const left = before ? ticks + before + ticks : ''
     const right = after ? ticks + after + ticks : ''
-    view.dispatch({ changes: { from: code.from, to: code.to, insert: left + '<br>' + right + (code.to === cell.to ? ' ' : '') },
+    view.dispatch({ changes: { from: code.from, to: code.to, insert: left + '<br>' + right + (!native && code.to === cell.to ? ' ' : '') },
       selection: EditorSelection.create([EditorSelection.cursor(code.from + left.length + 4 + (after ? ticks.length : 0), 1)]),
       userEvent: 'input.type', scrollIntoView: true })
     return true
   }
-  // 格尾 br 后仍要留原生输入文字节点，否则换行后立即输入会落到下一格。
-  const padding = to === cell.to ? ' ' : ''
+  // 非独立输入仍需文字节点锚定格尾 br；独立输入由统一隔离规则补空格。
+  const padding = !native && to === cell.to ? ' ' : ''
   view.dispatch({ changes: { from, to, insert: '<br>' + padding },
     selection: EditorSelection.create([EditorSelection.cursor(from + 4, 1)]),
     userEvent: 'input.type', scrollIntoView: true })
@@ -888,16 +911,16 @@ function moveAcrossGridCell(view: EditorView, forward: boolean): boolean {
     const rowCells = editableGridCellAt(view.state, view.state.doc.line(nextNumber).from)
     if (!rowCells || rowCells.cells.length === 0) return false
     const entry = forward ? rowCells.cells[0]! : rowCells.cells[rowCells.cells.length - 1]!
-    const entryEmpty = entry.contentFrom === entry.contentTo
-    const entryAt = entryEmpty ? entry.from : forward ? entry.contentFrom : entry.contentTo
+    const body = tableCellBody(view.state.field(tableCellInputRange, false), entry)
+    const entryEmpty = body.from === body.to
+    const entryAt = entryEmpty ? entry.from : forward ? body.from : body.to
     view.dispatch({ selection: EditorSelection.create([
       EditorSelection.cursor(entryAt, entryEmpty || forward ? 1 : -1)]),
       scrollIntoView: true, userEvent: 'select' })
     return true
   }
-  const end = cell.to > cell.from && view.state.sliceDoc(cell.to - 1, cell.to) === ' ' ? cell.to - 1 : cell.to
   const emptyContent = cell.contentFrom === cell.contentTo
-  if (!emptyContent && (forward ? head < end : head > cell.contentFrom)) return false
+  if (!emptyContent && (forward ? head < cell.contentTo : head > cell.contentFrom)) return false
   const target = navTargetsOf(view, forward, true)?.[0]
   if (target === undefined) {
     return boundaryEditing.stopAtTableBoundary(view, forward)
@@ -905,8 +928,7 @@ function moveAcrossGridCell(view: EditorView, forward: boolean): boolean {
   const next = editableGridCellAt(view.state, target)
   if (!next) return false
   const empty = next.contentFrom === next.contentTo
-  const at = empty ? next.from : forward ? next.contentFrom
-    : next.to > next.from && view.state.sliceDoc(next.to - 1, next.to) === ' ' ? next.to - 1 : next.to
+  const at = empty ? next.from : forward ? next.contentFrom : next.contentTo
   view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(at, empty || forward ? 1 : -1)]),
     scrollIntoView: true, userEvent: 'select' })
   return true
@@ -915,13 +937,14 @@ function moveAcrossGridCell(view: EditorView, forward: boolean): boolean {
 /** 网格视觉行不等于 CM6 源行：上下导航按内容行定位，绕过隐藏分隔行。
  * 格内 `<br>` 与自动折行先尝试同格视觉行；跨源行时保留列和水平目标。
  * 进入/离开表格的相邻一步也须接管，否则 CM6 会按块测量跨过整张表。 */
-function moveVerticallyAcrossGrid(view: EditorView, forward: boolean): boolean {
+function moveVerticallyAcrossGrid(view: EditorView, forward: boolean, extend = false): boolean {
   const state = view.state
   const range = state.selection.main
-  if (view.compositionStarted || state.selection.ranges.length !== 1 || !range.empty) return false
+  if (view.compositionStarted || state.selection.ranges.length !== 1 || (!extend && !range.empty)) return false
   const field = state.field(liveDecorationsField, false)
   if (!field) return false
   const cell = editableGridCellAt(state, range.head)
+  if (extend && (!cell || range.from < cell.from || range.to > cell.to)) return false
   const direction = forward ? 1 : -1
   const line = state.doc.lineAt(range.head)
   const nativeSelection = view.contentDOM.ownerDocument.getSelection()
@@ -933,7 +956,9 @@ function moveVerticallyAcrossGrid(view: EditorView, forward: boolean): boolean {
   const contentLeft = view.contentDOM.getBoundingClientRect().left
   const goal = range.goalColumn ?? ((origin?.left ?? contentLeft) - contentLeft)
   const select = (at: number, assoc: number) => {
-    view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(at, assoc, undefined, goal)]),
+    view.dispatch({ selection: EditorSelection.create([extend
+      ? EditorSelection.range(range.anchor, at, goal, undefined, assoc)
+      : EditorSelection.cursor(at, assoc, undefined, goal)]),
       scrollIntoView: true, userEvent: 'select' })
     return true
   }
@@ -950,6 +975,8 @@ function moveVerticallyAcrossGrid(view: EditorView, forward: boolean): boolean {
         return select(at, forward ? 1 : -1)
       }
     }
+    // 有格内视觉行时先在同一格扩选；需要跨格的线性扩选仍沿用 CM6。
+    if (extend) return false
     const rows = tableRowsAt(state, range.head, field.tree)
     if (!rows) return false
     const visible = rows.filter((row) => row.kind !== 'delimiter')
@@ -963,9 +990,10 @@ function moveVerticallyAcrossGrid(view: EditorView, forward: boolean): boolean {
     const column = cell.cells.findIndex((entry) => entry.from === cell.from)
     const next = cells?.[column]
     if (!next || !editableGridCellAt(state, next.from)) return false
-    const empty = next.contentFrom === next.contentTo
-    const at = empty ? next.from : Math.min(next.contentTo, next.contentFrom + Math.max(0, range.head - cell.contentFrom))
-    return select(at, empty || at === next.contentFrom ? 1 : -1)
+    const body = tableCellBody(state.field(tableCellInputRange, false), next)
+    const empty = body.from === body.to
+    const at = empty ? next.from : Math.min(body.to, body.from + Math.max(0, range.head - cell.contentFrom))
+    return select(at, empty || at === body.from ? 1 : -1)
   }
   // 表格外仅接管紧邻可见网格的那一步；普通段落导航保持原有行为。
   const nextNumber = line.number + direction
@@ -982,10 +1010,11 @@ function moveVerticallyAcrossGrid(view: EditorView, forward: boolean): boolean {
     while (column + 1 < domCells.length && x >= domCells[column]!.getBoundingClientRect().right) column++
   }
   const next = first.cells[column]!
-  const empty = next.contentFrom === next.contentTo
+  const body = tableCellBody(state.field(tableCellInputRange, false), next)
+  const empty = body.from === body.to
   const rect = domCells?.[column]?.getBoundingClientRect()
   const hit = rect ? view.posAtCoords({ x, y: forward ? rect.top + 5 : rect.bottom - 5 }) : null
-  const at = empty ? next.from : Math.max(next.contentFrom, Math.min(next.contentTo, hit ?? next.contentFrom))
+  const at = empty ? next.from : Math.max(body.from, Math.min(body.to, hit ?? body.from))
   const rows = tableRowsAt(state, nextLine.from, field.tree)
   return rows ? boundaryEditing.enterBoundary(view, rows, forward ? 'before' : 'after', at) : false
 }
@@ -1033,6 +1062,46 @@ const normalizeBlankRowInput = EditorState.transactionFilter.of((tr) => {
   }
 })
 
+/** 计算与管道相邻的隔离，不改写实际输入。引用删除确认重放也用这份规划。 */
+function planGridCellSpacing(tr: Transaction) {
+  const input = tr.annotation(independentTableInput)
+  if ((!tr.docChanged && !input?.settled) || tr.annotation(blankRowRawInput) ||
+      tr.annotation(tableRegionReplacement) || tr.startState.field(tableComposition, false) ||
+      (tr.isUserEvent('input.type.compose') && !input?.settled)) return null
+  const scope = tr.isUserEvent('input') || tr.isUserEvent('delete') ? independentTableKey.get(tr.startState) : null
+  const selection = tr.startState.selection
+  if (!input?.range && !scope && !tr.isUserEvent('input.paste')) return null
+  const cell = editableGridCellAt(tr.startState, selection.main.anchor)
+  if (!cell || selection.ranges.length !== 1) return null
+  const body = input?.range ?? scope ?? { from: cell.contentFrom, to: cell.contentTo }
+  let inside = true
+  tr.changes.iterChangedRanges((from, to) => { if (from < body.from || to > body.to) inside = false })
+  if (!inside) return null
+  const { left, right } = missingCellSpacing(cell, body)
+  if (!left && !right) return null
+  const from = tr.changes.mapPos(body.from, -1), to = tr.changes.mapPos(body.to, 1)
+  const spacing = ChangeSet.of([
+    ...(left ? [{ from, insert: ' ' }] : []),
+    ...(right ? [{ from: to, insert: ' ' }] : []),
+  ], tr.newDoc.length)
+  // 光标位于内容侧；清空时两个新增空格写在同一坐标，光标仍在中间。
+  const shift = (pos: number) => pos + (left && pos >= from ? 1 : 0) + (right && pos > to ? 1 : 0)
+  return { spacing, shift, content: { from: from + Number(left), to: to + Number(left) } }
+}
+
+/** 跑在格内保护、空白行规范化和符号判定之后：这些规则只看真实输入。 */
+const spaceIndependentCell = EditorState.transactionFilter.of((tr) => {
+  const plan = planGridCellSpacing(tr)
+  if (!plan) return tr
+  const { spacing, content, shift } = plan
+  const caret = tr.newSelection.main
+  return [tr, { changes: spacing,
+    selection: EditorSelection.create([caret.empty ? EditorSelection.cursor(shift(caret.head), caret.assoc)
+      : EditorSelection.range(shift(caret.anchor), shift(caret.head))]),
+    annotations: [independentTableSpacing.of({ spacing, content }), tableLogicalInput.of({ changes: tr.changes })],
+    sequential: true }]
+})
+
 /** 导航前置解析：全部 range（须为空光标）都在表格单元格序列上时返回目标数组 */
 function navTargetsOf(view: EditorView, forward: boolean, visibleOnly = false): number[] | null {
   if (view.compositionStarted) {
@@ -1064,6 +1133,9 @@ function navTargetsOf(view: EditorView, forward: boolean, visibleOnly = false): 
     if (target === null) {
       return null // 边界（首行首格回退/末行末格前进）与非表格上下文：交默认
     }
+    // 纯定位仍由表格结构决定列号；可编辑落点与独立输入、绘制使用同一正文。
+    const cell = editableGridCellAt(state, target)
+    if (cell) target = forward ? cell.contentFrom : cell.contentTo
     targets.push(target)
   }
   return targets.length > 0 ? targets : null
@@ -1252,8 +1324,12 @@ const deleteEmptyGridRow: Command = (view) => {
   if (view.compositionStarted || !view.state.selection.main.empty) return false
   const head = view.state.selection.main.head
   const cell = editableGridCellAt(view.state, head)
-  if (!cell || cell.from !== cell.cells[0]?.from || head < cell.from || head > cell.to ||
-      cell.cells.some((entry) => view.state.sliceDoc(entry.contentFrom, entry.contentTo).length > 0)) return false
+  if (!cell || cell.from !== cell.cells[0]?.from || head < cell.from || head > cell.to) return false
+  const bodyOf = tableCellBodyOf(view.state)
+  if (cell.cells.some((entry) => {
+    const body = bodyOf(entry)
+    return body.from < body.to
+  })) return false
   const field = view.state.field(liveDecorationsField, false)
   const rows = field && tableRowsAt(view.state, head, field.tree)
   if (!rows) return false
@@ -1267,7 +1343,7 @@ const deleteSelectedRegion: Command = (view) => {
   if (view.compositionStarted) return false
   const selected = selectedRegionRows(view.state)
   if (!selected) return false
-  const plan = planTableRegionDelete(view.state.doc.toString(), selected.rows, selected.region)
+  const plan = planTableRegionDelete(view.state.doc.toString(), selected.rows, selected.region, tableCellBodyOf(view.state))
   if (plan) view.dispatch({ changes: plan.changes, selection: { anchor: plan.selection }, scrollIntoView: true })
   return true
 }
@@ -1302,7 +1378,7 @@ export const tableEditing = [
       const doc = view.state.doc.toString()
       const text = serializeTableRegion(doc, selected.rows, selected.region)
       if (text === null) return false
-      const plan = planTableRegionDelete(doc, selected.rows, selected.region)
+      const plan = planTableRegionDelete(doc, selected.rows, selected.region, tableCellBodyOf(view.state))
       event.clipboardData.setData('text/plain', text)
       event.preventDefault()
       if (plan) view.dispatch({ changes: plan.changes, selection: { anchor: plan.selection }, scrollIntoView: true })
@@ -1319,7 +1395,7 @@ export const tableEditing = [
       if (!selected || !text) return false
       const matrix = parseTableRegionClipboard(text)
       if (!matrix) return false
-      const plan = planTableRegionPaste(view.state.doc.toString(), selected.rows, selected.region, matrix)
+      const plan = planTableRegionPaste(view.state.doc.toString(), selected.rows, selected.region, matrix, tableCellBodyOf(view.state))
       if (!plan) return false
       view.dispatch({ changes: plan.changes, selection: { anchor: plan.selection },
         annotations: [tableRegionReplacement.of(true), Transaction.userEvent.of('input.paste')],
@@ -1356,6 +1432,7 @@ export const tableEditing = [
     },
   }),
   markTableCompositionInput,
+  spaceIndependentCell,
   normalizeBlankRowInput,
   protectGridPointerSelection,
   replaceTableRegionInput,
@@ -1368,8 +1445,10 @@ export const tableEditing = [
     { key: 'Enter', run: insertGridCellBreak, shift: insertGridCellBreak },
     { key: 'ArrowLeft', run: (view) => moveAcrossGridCell(view, false) },
     { key: 'ArrowRight', run: (view) => moveAcrossGridCell(view, true) },
-    { key: 'ArrowUp', run: (view) => moveVerticallyAcrossGrid(view, false) },
-    { key: 'ArrowDown', run: (view) => moveVerticallyAcrossGrid(view, true) },
+    { key: 'ArrowUp', run: (view) => moveVerticallyAcrossGrid(view, false),
+      shift: (view) => moveVerticallyAcrossGrid(view, false, true) },
+    { key: 'ArrowDown', run: (view) => moveVerticallyAcrossGrid(view, true),
+      shift: (view) => moveVerticallyAcrossGrid(view, true, true) },
     { key: 'Backspace', run: deleteGridCellBreak },
   ]),
   keymap.of([{ key: 'Mod-a', run: selectGridCell }]),

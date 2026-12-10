@@ -1,4 +1,4 @@
-import { escapeCellText, parseTableDelimiter, scanCodeSpans, tableRowCellsForColumns, type TableCellRange } from '../shared/tableCells'
+import { cellWithSpacing, escapeCellText, isEscapedAt, parseTableDelimiter, scanCodeSpans, tableRowCellsForColumns, type TableCellRange } from '../shared/tableCells'
 import { prefixLenOf, type PlannedTableEdit, type TableRowInfo } from './tableStructure'
 
 /** 表头和数据行使用连续索引；分隔行不计入矩形。端点始终规范化为升序。 */
@@ -58,6 +58,69 @@ function validRegion(region: TableRegion, rows: TableRowInfo[], columns: number)
     region.rowTo < rows.length - 1 && region.columnFrom >= 0 && region.columnTo < columns
 }
 
+type CellBody = (cell: TableCellRange) => { from: number; to: number }
+const parsedBody: CellBody = cell => ({ from: cell.contentFrom, to: cell.contentTo })
+
+function replaceCell(doc: string, cell: TableCellRange, body: ReturnType<CellBody>, text: string,
+  leftPipe = true, rightPipe = true) {
+  let { from, to } = body
+  // 既有空格子的最后一枚空白归右侧；不把两枚格式空格挤到输入的同一侧。
+  if (from === to && to === cell.to && rightPipe) from = to = Math.max(cell.from, cell.to - 1)
+  return cellWithSpacing(doc.slice(cell.from, from), text, doc.slice(to, cell.to), leftPipe, rightPipe)
+}
+
+type CellWrite = { text: string; caret?: number }
+
+/** 尽量原位改格；缺省的行边界仅在列数无法保持时补齐。未选格保留原文区间。 */
+function planRowCells(
+  doc: string, row: TableRowInfo, cells: TableCellRange[],
+  write: (cell: TableCellRange, column: number, leftPipe: boolean, rightPipe: boolean) => CellWrite | null,
+  extra: string[] = [],
+): PlannedTableEdit | null {
+  const first = cells[0]!.from, last = cells.at(-1)!.to
+  const prefixLen = prefixLenOf(row)
+  const hasLeft = first > row.lineFrom + prefixLen && doc[first - 1] === '|'
+  const hasRight = last < row.lineTo && doc[last] === '|'
+  const attempt = (addLeft: boolean, addRight: boolean): PlannedTableEdit | null => {
+    const changes: PlannedTableEdit['changes'] = []
+    if (addLeft) changes.push({ from: first, to: first, insert: '|' })
+    let selection = -1, delta = Number(addLeft), lastText = ''
+    for (const [column, cell] of cells.entries()) {
+      const original = doc.slice(cell.from, cell.to)
+      const value = write(cell, column, column > 0 || hasLeft || addLeft,
+        column + 1 < cells.length || hasRight || addRight || extra.length > 0)
+      lastText = value?.text ?? original
+      if (value?.caret !== undefined) selection = cell.from + delta + value.caret
+      if (lastText !== original) {
+        const opener = column === 0 && addLeft ? changes[0]! : null
+        if (opener) {
+          opener.to = cell.to
+          opener.insert += lastText
+        } else changes.push({ from: cell.from, to: cell.to, insert: lastText })
+        delta += lastText.length - original.length
+      }
+    }
+    if (extra.length || addRight) {
+      // 新邻接的管道不能被未选末格保留的反斜杠吞掉。
+      const join = isEscapedAt(lastText, lastText.length) ? ' |' : '|'
+      const insert = extra.length ? join + extra.join('|') + (addRight ? '|' : '') : join
+      changes.push({ from: last, to: last, insert })
+    }
+    let edited = '', cursor = row.lineFrom
+    for (const change of changes) {
+      edited += doc.slice(cursor, change.from) + change.insert
+      cursor = change.to
+    }
+    edited += doc.slice(cursor, row.lineTo)
+    return tableRowCellsForColumns(edited, row.lineFrom, cells.length + extra.length, prefixLen)
+      ? { changes, selection } : null
+  }
+  const extendRight = extra.length > 0 && !hasRight
+  return attempt(false, extendRight) ??
+    (!hasLeft ? attempt(true, extendRight) : null) ??
+    (!hasRight && !extendRight ? attempt(false, true) ?? (!hasLeft ? attempt(true, true) : null) : null)
+}
+
 function encodeCopiedCell(text: string, reading: boolean): string {
   const code = reading && text.includes('|') && text.includes('`') ? scanCodeSpans(text) : undefined
   let result = ''
@@ -101,7 +164,8 @@ export function serializeTableRegion(doc: string, rows: TableRowInfo[], selected
 }
 
 /** 区域删除：整表 > 完整行 > 完整列 > 局部清格。所有改动作为一次事务派发。 */
-export function planTableRegionDelete(doc: string, rows: TableRowInfo[], selected: TableRegion): PlannedTableEdit | null {
+export function planTableRegionDelete(doc: string, rows: TableRowInfo[], selected: TableRegion,
+  bodyOf: CellBody = parsedBody): PlannedTableEdit | null {
   const parts = tableParts(doc, rows)
   const region = normalizeTableRegion(selected)
   if (!parts || !validRegion(region, rows, parts.columns)) return null
@@ -113,11 +177,20 @@ export function planTableRegionDelete(doc: string, rows: TableRowInfo[], selecte
     return { changes: [{ from: blockFrom, to: blockTo, insert: '' }], selection: blockFrom }
   }
   if (allColumns) {
-    const kept = parts.content.filter((_row, index) => index < region.rowFrom || index > region.rowTo)
-    if (!kept.length) return { changes: [{ from: blockFrom, to: blockTo, insert: '' }], selection: blockFrom }
-    const line = (row: TableRowInfo) => doc.slice(row.lineFrom, row.lineTo)
-    const insert = [line(kept[0]!), line(rows[1]!), ...kept.slice(1).map(line)].join('\n')
-    return { changes: [{ from: blockFrom, to: blockTo, insert }], selection: blockFrom }
+    if (region.rowFrom > 0) {
+      const previous = region.rowFrom === 1 ? rows[1]! : parts.content[region.rowFrom - 1]!
+      const from = previous.lineTo
+      // 删除首个数据行时，变更从分隔行尾开始，但光标必须落在可见的表头。
+      const selection = bodyOf(parts.cells[region.rowFrom - 1]![0]!).from
+      return { changes: [{ from, to: parts.content[region.rowTo]!.lineTo, insert: '' }], selection }
+    }
+    const promoted = parts.content[region.rowTo + 1]!
+    const headerPrefix = doc.slice(blockFrom, blockFrom + prefixLenOf(rows[0]!))
+    const delimiter = doc.slice(rows[1]!.lineFrom, rows[1]!.lineTo)
+    return { changes: [
+      { from: blockFrom, to: promoted.lineFrom + prefixLenOf(promoted), insert: headerPrefix },
+      { from: promoted.lineTo, to: promoted.lineTo, insert: '\n' + delimiter },
+    ], selection: blockFrom }
   }
   if (allRows) {
     if (region.columnFrom === 0 && region.columnTo === parts.columns - 1) {
@@ -138,65 +211,41 @@ export function planTableRegionDelete(doc: string, rows: TableRowInfo[], selecte
   const changes: PlannedTableEdit['changes'] = []
   for (let r = region.rowFrom; r <= region.rowTo; r++) {
     const row = parts.content[r]!
-    const rowChanges: PlannedTableEdit['changes'] = []
-    for (let c = region.columnFrom; c <= region.columnTo; c++) {
-      const cell = parts.cells[r]![c]!
-      if (cell.contentFrom < cell.contentTo) rowChanges.push({ from: cell.contentFrom, to: cell.contentTo, insert: '' })
-    }
-    if (!rowChanges.length) continue
-    const contentFrom = row.lineFrom + prefixLenOf(row)
-    let edited = doc.slice(contentFrom, row.lineTo)
-    for (const change of [...rowChanges].reverse()) {
-      edited = edited.slice(0, change.from - contentFrom) + edited.slice(change.to - contentFrom)
-    }
-    if (tableRowCellsForColumns(edited, contentFrom, parts.columns)) {
-      changes.push(...rowChanges)
-    } else {
-      const values = parts.cells[r]!.map((cell, col) => {
-        if (col < region.columnFrom || col > region.columnTo) return doc.slice(cell.from, cell.to)
-        return doc.slice(cell.from, cell.contentFrom) + doc.slice(cell.contentTo, cell.to) || ' '
-      })
-      // 兜底重建只替换内容段，行容器前缀保留在文档中（#296）
-      changes.push({ from: row.lineFrom + prefixLenOf(row), to: row.lineTo, insert: '|' + values.join('|') + '|' })
-    }
+    const plan = planRowCells(doc, row, parts.cells[r]!, (cell, column, left, right) => {
+      if (column < region.columnFrom || column > region.columnTo) return null
+      const body = bodyOf(cell)
+      return body.from === body.to ? null : replaceCell(doc, cell, body, '', left, right)
+    })
+    if (!plan) return null
+    changes.push(...plan.changes)
   }
   return changes.length ? { changes, selection: changes[0]!.from } : null
 }
 
 /** 普通输入覆盖矩形内容，文本只落左上格；结构行及未选格原样保留。 */
 export function planTableRegionReplace(doc: string, rows: TableRowInfo[], selected: TableRegion,
-  text: string): PlannedTableEdit | null {
+  text: string, bodyOf: CellBody = parsedBody): (PlannedTableEdit & { body: { from: number; to: number } }) | null {
   const parts = tableParts(doc, rows)
   const region = normalizeTableRegion(selected)
   if (!parts || !validRegion(region, rows, parts.columns)) return null
   const changes: PlannedTableEdit['changes'] = []
   let selection = -1
-  let precedingDelta = 0
   const inserted = escapeCellText(text)
   for (let r = region.rowFrom; r <= region.rowTo; r++) {
     const row = parts.content[r]!
-    const values = parts.cells[r]!.map((cell, col) => {
-      const original = doc.slice(cell.from, cell.to)
-      if (col < region.columnFrom || col > region.columnTo) return original
-      const before = doc.slice(cell.from, cell.contentFrom)
-      const after = doc.slice(cell.contentTo, cell.to)
-      const value = before + (r === region.rowFrom && col === region.columnFrom ? inserted : '') + after
-      return value || ' '
+    const plan = planRowCells(doc, row, parts.cells[r]!, (cell, col, left, right) => {
+      if (col < region.columnFrom || col > region.columnTo) return null
+      const isAnchor = r === region.rowFrom && col === region.columnFrom
+      const body = bodyOf(cell)
+      if (!isAnchor && body.from === body.to) return null
+      const value = replaceCell(doc, cell, body, isAnchor ? inserted : '', left, right)
+      return isAnchor ? { text: value.text, caret: value.bodyOffset + inserted.length } : value
     })
-    const replacement = '|' + values.join('|') + '|'
-    const contentFrom = row.lineFrom + prefixLenOf(row)
-    if (!tableRowCellsForColumns(replacement, contentFrom, parts.columns)) return null
-    if (r === region.rowFrom) {
-      const first = parts.cells[r]![region.columnFrom]!
-      selection = contentFrom + precedingDelta + 1 + values.slice(0, region.columnFrom)
-        .reduce((length, value) => length + value.length + 1, 0) +
-        doc.slice(first.from, first.contentFrom).length + inserted.length
-    }
-    // 替换只重写内容段：行容器前缀保留在文档中（#296）
-    changes.push({ from: contentFrom, to: row.lineTo, insert: replacement })
-    precedingDelta += replacement.length - (row.lineTo - contentFrom)
+    if (!plan) return null
+    if (r === region.rowFrom) selection = plan.selection
+    changes.push(...plan.changes)
   }
-  return selection >= 0 ? { changes, selection } : null
+  return selection >= 0 ? { changes, selection, body: { from: selection - inserted.length, to: selection } } : null
 }
 
 /** 解析剪贴板文本为格值矩阵：全部行须构成合法 GFM 表格。复制产物把首行
@@ -223,9 +272,9 @@ export function parseTableRegionClipboard(text: string): string[][] | null {
 /** 格对格粘贴计划（2026-09-28 决策）：以选区左上为锚铺开源矩阵——源覆盖
  *  到的格逐一替换（含越过选区落入表内的格）；选区内源未覆盖的格清空；
  *  源越出表格时向表格末尾扩行、扩列容纳（扩列的分隔格用默认对齐）；粘贴
- *  永不删行列。整表块重建（同 planTableRegionDelete 的整列分支先例）。 */
+ *  永不删行列，只改被覆盖的格、扩展列和新行。 */
 export function planTableRegionPaste(doc: string, rows: TableRowInfo[], selected: TableRegion,
-  matrix: string[][]): PlannedTableEdit | null {
+  matrix: string[][], bodyOf: CellBody = parsedBody): PlannedTableEdit | null {
   const parts = tableParts(doc, rows)
   const region = normalizeTableRegion(selected)
   if (!parts || !validRegion(region, rows, parts.columns) || !matrix.length ||
@@ -233,64 +282,64 @@ export function planTableRegionPaste(doc: string, rows: TableRowInfo[], selected
   const sourceRows = matrix.length
   const sourceCols = matrix[0]!.length
   const totalCols = Math.max(parts.columns, region.columnFrom + sourceCols)
-  const valueFor = (index: number, col: number): string => {
+  const sourceCell = (index: number, col: number): string | undefined => {
     const dr = index - region.rowFrom
     const dc = col - region.columnFrom
-    if (dr >= 0 && dr < sourceRows && dc >= 0 && dc < sourceCols) return matrix[dr]![dc]!
-    if (col >= parts.columns) return ' '
-    if (index >= region.rowFrom && index <= region.rowTo &&
-        col >= region.columnFrom && col <= region.columnTo) return ''
-    // 追加行（越出原表）的其余格为空白
-    if (index >= parts.content.length) return ' '
-    return doc.slice(parts.cells[index]![col]!.from, parts.cells[index]![col]!.to)
+    return dr >= 0 && dr < sourceRows && dc >= 0 && dc < sourceCols ? matrix[dr]![dc] : undefined
   }
-  const lines: string[] = []
-  let firstCellLine = 0
-  let firstCellFrom = 0
-  let firstCellText = ' '
-  // 重建行携带自身容器前缀（#296）；越出表尾的扩行取区域首行前缀
+  const pasted = (value: string, left = true, right = true): CellWrite => {
+    const text = value.trim()
+    const from = text ? value.length - value.trimStart().length : Math.max(0, value.length - 1)
+    const spaced = cellWithSpacing(value.slice(0, from), text, value.slice(from + text.length), left, right)
+    return { text: spaced.text, caret: spaced.bodyOffset + text.length }
+  }
+  const newValue = (index: number, col: number) => {
+    const value = sourceCell(index, col)
+    return value === undefined ? ' ' : pasted(value).text
+  }
+  // 新行和插入行一样延续表尾；选区在表头时，列表标记不能复制到续行。
   const prefixOf = (row: TableRowInfo) => doc.slice(row.lineFrom, row.lineFrom + prefixLenOf(row))
-  const regionPrefix = prefixOf(parts.content[region.rowFrom]!)
+  const tailRow = rows.at(-1)!
+  const tailPrefix = prefixOf(tailRow)
+  const changes: PlannedTableEdit['changes'] = []
+  let selection = -1, delta = 0
   for (let index = 0; index < parts.content.length; index++) {
-    // 重建集 = 选区行 ∪ 源溢入行；扩列时全表行加格不可免——非规范源形态
-    // （省略边界管道等）在扩列场景被等价规范化属功能必需，非扩列场景
-    // 上方行原样保留（与 planTableRegionReplace 只重写选区行同口径）
-    const touched = totalCols > parts.columns ||
-      (index >= region.rowFrom && index <= region.rowTo) ||
-      (index >= region.rowFrom && index < region.rowFrom + sourceRows)
-    if (!touched) {
-      lines.push(doc.slice(parts.content[index]!.lineFrom, parts.content[index]!.lineTo))
-      continue
+    const extra = Array.from({ length: totalCols - parts.columns }, (_unused, col) => newValue(index, parts.columns + col))
+    if (!extra.length && (index < region.rowFrom || index > Math.max(region.rowTo, region.rowFrom + sourceRows - 1))) continue
+    const plan = planRowCells(doc, parts.content[index]!, parts.cells[index]!, (cell, col, left, right) => {
+      const value = sourceCell(index, col)
+      if (value !== undefined) {
+        const next = pasted(value, left, right)
+        return index === region.rowFrom && col === region.columnFrom ? next : { text: next.text }
+      }
+      if (index < region.rowFrom || index > region.rowTo || col < region.columnFrom || col > region.columnTo) return null
+      const body = bodyOf(cell)
+      return body.from === body.to ? null : replaceCell(doc, cell, body, '', left, right)
+    }, extra)
+    if (!plan) return null
+    if (index === region.rowFrom) selection = plan.selection + delta
+    for (const change of plan.changes) {
+      changes.push(change)
+      delta += change.insert.length - (change.to - change.from)
     }
-    const values = Array.from({ length: totalCols }, (_unused, col) => valueFor(index, col) || ' ')
-    if (index === region.rowFrom) {
-      firstCellLine = index === 0 ? 0 : index + 1
-      firstCellFrom = prefixOf(parts.content[index]!).length + 1 + values.slice(0, region.columnFrom)
-        .reduce((length, value) => length + value.length + 1, 0)
-      firstCellText = values[region.columnFrom]!
-    }
-    lines.push(prefixOf(parts.content[index]!) + '|' + values.join('|') + '|')
-  }
-  // 扩列时分隔行按原对齐重建为显式边界形态：源分隔行可能省略尾管道
-  // （GFM 合法），直接原文拼接会产出 `--- ---` 类非法声明使整表降级
-  const aligns = parseTableDelimiter(
-    doc.slice(rows[1]!.lineFrom, rows[1]!.lineTo), prefixLenOf(rows[1!])) ?? []
-  const delimiter = totalCols > parts.columns
-    ? prefixOf(rows[1]!) + '|' + Array.from({ length: totalCols }, (_unused, col) => {
-        const align = col < aligns.length ? aligns[col] : null
+    if (index === 0 && extra.length) {
+      // 扩列时独立重建对齐声明，保留旧列对齐和原有容器前缀。
+      const row = rows[1]!
+      const aligns = parseTableDelimiter(doc.slice(row.lineFrom, row.lineTo), prefixLenOf(row))!
+      const delimiter = prefixOf(row) + '|' + Array.from({ length: totalCols }, (_unused, col) => {
+        const align = aligns[col]
         return align === 'center' ? ' :---: ' : align === 'right' ? ' ---: ' : align === 'left' ? ' :--- ' : ' --- '
       }).join('|') + '|'
-    : doc.slice(rows[1]!.lineFrom, rows[1]!.lineTo)
-  const allLines = [lines[0]!, delimiter, ...lines.slice(1)]
-  // 追加行（源行数越过表尾）：源覆盖列取源值，其余格为空白
-  for (let index = parts.content.length; index < region.rowFrom + sourceRows; index++) {
-    const values = Array.from({ length: totalCols }, (_unused, col) => valueFor(index, col) || ' ')
-    allLines.push(regionPrefix + '|' + values.join('|') + '|')
+      changes.push({ from: row.lineFrom, to: row.lineTo, insert: delimiter })
+      delta += delimiter.length - (row.lineTo - row.lineFrom)
+    }
   }
-  const blockFrom = rows[0]!.lineFrom
-  const blockTo = rows.at(-1)!.lineTo
-  const insert = allLines.join('\n')
-  const selection = blockFrom + allLines.slice(0, firstCellLine).join('\n').length +
-    (firstCellLine > 0 ? 1 : 0) + firstCellFrom + firstCellText.length
-  return { changes: [{ from: blockFrom, to: blockTo, insert }], selection }
+  let appended = ''
+  for (let index = parts.content.length; index < region.rowFrom + sourceRows; index++) {
+    const values = Array.from({ length: totalCols }, (_unused, col) => newValue(index, col))
+    appended += '\n' + tailPrefix + '|' + values.join('|') + '|'
+  }
+  const blockTo = tailRow.lineTo
+  if (appended) changes.push({ from: blockTo, to: blockTo, insert: appended })
+  return selection < 0 ? null : { changes, selection }
 }

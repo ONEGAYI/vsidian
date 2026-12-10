@@ -15,7 +15,7 @@
 // 缓冲）随本模块自 syncController 迁入，正文见各方法内注释；协议约定
 // webview 全程 LF 坐标。本票为准备性 expand 改造：不接入引用目标 B 的
 // 生产写端口，不引入独立 history（撤销权威仍在宿主 TextDocument）。
-import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, Prec, StateField, Transaction, type Extension, type Text } from '@codemirror/state'
+import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, Facet, Prec, StateField, Transaction, type Extension, type Text } from '@codemirror/state'
 import { EditorView, ViewPlugin, dropCursor, keymap, type ViewUpdate } from '@codemirror/view'
 import { contextMenuClickWithinSelection } from '../shared/contextMenu'
 import { findAutocloseEntry, findSelectionWrapEntry, isBracketOrQuotePair } from '../shared/symbols'
@@ -88,11 +88,11 @@ import { listEditing } from './listEditing'
 import { indentEditing } from './indentEditing'
 import { fenceEscape } from './fenceEscape'
 import { findDecorations } from './findSession'
-import { blankRowInputPlan, blankRowRawInput, clampExternalCursor, tableEditing, tableRowsAt } from './tableEditing'
-import { prefixLenOf } from './tableStructure'
+import { blankRowInputPlan, blankRowRawInput, clampExternalCursor, planIndependentBlankRowInput, tableEditing, tableRowsAt } from './tableEditing'
+import { TABLE_CELL_INPUT_CLASS } from './tableCellInput'
+import { restoreTableCellBodies, tableCellBodyAfterEdit, tableCellBodyOf, tableCellCompositionCommits, tableCellInputPreparation, tableCellInputRange, tableLogicalInput, type TableCellCompositionCommit } from './tableCellInputState'
 import { tableRegionField } from './tableRegionSelection'
 import { planTableRegionReplace, type TableRegion } from './tableRegion'
-import { splitTableRowCells } from '../shared/tableCells'
 import { ImageResourceManager } from './imageResource'
 import { createImagePaste, imagePasteCanInsertAt } from './imagePaste'
 import { registerImagePopupSource, unregisterImagePopupSource, type ImagePopupSource } from './imagePopup'
@@ -152,6 +152,9 @@ export const addonEditEpoch = StateField.define<number>({
   create: () => 0,
   update: (value, tr) => (tr.annotation(addonEditOriginTag) !== undefined ? value + 1 : value),
 })
+
+/** 已接受的源码变更在 widget 重挂前迁移嵌入坐标；事务规划/重写不执行副作用。 */
+export const remapLiveEmbeds = Facet.define<(changes: ChangeSet, oldDoc: Text) => void>()
 
 /** #400 行为链驱动的 delete userEvent 白名单：字符/选区/行删除（用户
  *  删除意图）；delete.dedent（Shift+Tab 降缩进）属缩进命令族、Tab 家族
@@ -673,7 +676,7 @@ export class LiveEditorInstance {
   /** 组合进行中（DOM compositionstart..compositionend） */
   private composing = false
   /** 空白格或矩形区域的组合暂缓：宿主只接收结束后的净变更。 */
-  private blankComposition: { startState: EditorState; changes: ChangeSet | null; region?: TableRegion } | null = null
+  private blankComposition: { startState: EditorState; changes: ChangeSet | null; independent: boolean; region?: TableRegion } | null = null
   private compositionCommittedText: string | null = null
   /** 组合开始点处于表格格区（#124 口径：格区归表格管线，行为链不驱动）。
    *  定稿 compose 事务会清空 tableRegionField，compositionend 时刻事后查
@@ -751,6 +754,12 @@ export class LiveEditorInstance {
         if (keepNativeHtmlSelection(view, transactions)) return
         // 已构造的 Transaction 或 filter:false 不经过 state 的过滤器。
         if (!this.isHibernateWriteBlocked() || !transactions.some((tr) => tr.docChanged)) {
+          const remap = view.state.facet(remapLiveEmbeds)
+          if (remap.length && transactions.some(tr => tr.docChanged)) {
+            const oldDoc = view.state.doc
+            const changes = transactions.reduce((net, tr) => net.compose(tr.changes), ChangeSet.empty(oldDoc.length))
+            if (!changes.empty) for (const move of remap) move(changes, oldDoc)
+          }
           view.update(transactions)
         }
       },
@@ -1312,12 +1321,14 @@ export class LiveEditorInstance {
     // 恒纯插入，replaced 为 null）——行为链以原始输入驱动，规范化对组
     // 件透明；快照仍为当前（规范化后）文档，组件编辑计划即当前坐标
     const rawInput = tr.annotation(blankRowRawInput)
+    const logical = tr.annotation(tableLogicalInput)
     let inputText = rawInput?.inputText ?? ''
     let replacedFrom = -1
     let replacedTo = -1
     let replacedText = ''
     if (!rawInput) {
-      tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+      const inputChanges = logical?.changes ?? tr.changes
+      inputChanges.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
         inputText += inserted.sliceString(0)
         if (toA > fromA) {
           replacedFrom = replacedFrom < 0 ? fromA : Math.min(replacedFrom, fromA)
@@ -1326,7 +1337,10 @@ export class LiveEditorInstance {
         }
       })
     }
-    const replaced = rawInput || replacedFrom < 0 ? null : { from: replacedFrom, to: replacedTo, text: replacedText }
+    // 跨格输入的旧选中文字不变，但组件据 replaced.from 查快照中的触发符。
+    const offset = logical?.insertAt !== undefined ? logical.insertAt - replacedFrom : 0
+    const replaced = rawInput || replacedFrom < 0 ? null
+      : { from: replacedFrom + offset, to: replacedTo + offset, text: replacedText }
     // 微任务延迟：链执行的首次 applyEdits 会在其 await 求值时**同步**
     // dispatch 修饰事务（Promise executor 同步语义）——若在此处（键入
     // 事务的 updateListener 同步段内）直接驱动，修饰事务会嵌套 dispatch
@@ -1403,14 +1417,15 @@ export class LiveEditorInstance {
     data: string,
     compose: LiveEditorInstance['composeNetChanges'],
     multi: { doc: Text; head: number } | null,
+    cellCommit?: TableCellCompositionCommit,
   ): void {
-    const state = compose?.lastEditState ?? view.state
+    const state = cellCommit?.state ?? compose?.lastEditState ?? view.state
     let changeCount = 0
     let insertedEnd: number | undefined
     let replacedFrom = -1
     let replacedTo = -1
     let replacedText = ''
-    if (compose) {
+    if (!cellCommit && compose) {
       compose.net.iterChanges((fromA, toA, _fromB, toB, inserted) => {
         if (++changeCount === 1 && inserted.toString() === data) insertedEnd = toB
         if (toA > fromA) {
@@ -1428,9 +1443,10 @@ export class LiveEditorInstance {
     }
     const instanceId = this.addonBehaviorInstanceId
     if (this.deps.driveAddonBehaviors === undefined || instanceId === undefined) return
-    const head = multi?.doc === state.doc ? multi.head : insertedEnd ?? state.selection.main.head
+    const head = cellCommit?.head ?? (multi?.doc === state.doc ? multi.head : insertedEnd ?? state.selection.main.head)
     if (inBlockCodeContext(state, head - 1) || inBlockCodeContext(state, head)) return
-    const replaced = replacedFrom < 0 ? null : { from: replacedFrom, to: replacedTo, text: replacedText }
+    const replaced = cellCommit ? cellCommit.replaced
+      : replacedFrom < 0 ? null : { from: replacedFrom, to: replacedTo, text: replacedText }
     this.deps.driveAddonBehaviors({ instanceId, userEvent: 'input.type.compose', inputText: data, replaced })
   }
 
@@ -2534,9 +2550,12 @@ export class LiveEditorInstance {
     if (this.blankComposition || !this.deps.isLiveActive() || !this.view) return
     const state = this.view.state
     const selection = state.selection.main
-    if (!selection.empty || (!blankRowInputPlan(state, selection.from, selection.to, 'x') &&
-        !state.field(tableRegionField, false))) return
-    this.blankComposition = { startState: state, changes: null,
+    const active = this.view.dom.ownerDocument.activeElement
+    const independent = Boolean(this.view.dom.contains(active) && active?.classList.contains(TABLE_CELL_INPUT_CLASS))
+    const plan = independent ? planIndependentBlankRowInput : blankRowInputPlan
+    if (!(independent && !selection.empty) && (!selection.empty || (!plan(state, selection.from, selection.to, 'x') &&
+        !state.field(tableRegionField, false)))) return
+    this.blankComposition = { startState: state, changes: null, independent,
       region: state.field(tableRegionField, false) ?? undefined }
     this.compositionCommittedText = null
     this.reportBlankCompositionSnapshot(true)
@@ -2550,13 +2569,14 @@ export class LiveEditorInstance {
     return false
   }
 
-  /** 仅空白网格组合：结束后取净输入，一笔规范化并沿既有出站链提交。 */
+  /** 表格组合取净输入，规范化空白行或替换格区；取消格内替换没有净变更。 */
   private finishBlankComposition(): boolean {
     const pending = this.blankComposition
     const view = this.view
     if (!pending || !view) return false
     let net = pending.changes
-    if (!net) return this.cancelBlankComposition(view)
+    if (!net && !pending.region) return this.cancelBlankComposition(view)
+    net ??= ChangeSet.empty(pending.startState.doc.length)
     const initial: SerChange[] = []
     net.iterChanges((from, to, _fromB, _toB, inserted) => {
       initial.push({ offset: from, length: to - from, text: inserted.sliceString(0, inserted.length) })
@@ -2566,46 +2586,34 @@ export class LiveEditorInstance {
       const start = pending.startState
       const field = start.field(liveDecorationsField, false)
       const rows = field && tableRowsAt(start, pending.region.tableFrom, field.tree)
-      const header = start.doc.lineAt(pending.region.tableFrom)
-      const lineNumber = header.number + pending.region.rowFrom + (pending.region.rowFrom > 0 ? 1 : 0)
-      const initialLine = lineNumber <= start.doc.lines ? start.doc.line(lineNumber) : null
-      const currentLine = lineNumber <= view.state.doc.lines ? view.state.doc.line(lineNumber) : null
-      // 格定位按行身份 prefixLen 前缀感知切分（#296 审查轮）：原文直切会
-      // 把 `>` 算进首格，typed 回退推导与 selection 锚点错位
-      const rowInfo = rows && rows[pending.region.rowFrom + (pending.region.rowFrom > 0 ? 1 : 0)]
-      const rowPrefix = rowInfo ? prefixLenOf(rowInfo) : 0
-      const initialCell = initialLine && splitTableRowCells(initialLine.text, initialLine.from, rowPrefix)[pending.region.columnFrom]
-      const currentCell = currentLine && splitTableRowCells(currentLine.text, currentLine.from, rowPrefix)[pending.region.columnFrom]
-      if (rows && initialCell && currentCell) {
-        const oldContent = start.doc.sliceString(initialCell.contentFrom, initialCell.contentTo)
-        const newContent = view.state.doc.sliceString(currentCell.contentFrom, currentCell.contentTo)
-        const typed = this.compositionCommittedText ??
-          (newContent.endsWith(oldContent) ? newContent.slice(0, newContent.length - oldContent.length) : newContent)
-        const plan = typed ? planTableRegionReplace(start.doc.toString(), rows, pending.region, typed) : null
-        if (plan || !typed) {
-          const desired = plan ? [...plan.changes].reverse().reduce((doc, change) =>
-            doc.slice(0, change.from) + change.insert + doc.slice(change.to), start.doc.toString())
-            : start.doc.toString()
-          const current = view.state.doc.toString()
-          if (desired !== current) {
-            let prefix = 0
-            while (prefix < current.length && prefix < desired.length && current[prefix] === desired[prefix]) prefix++
-            let suffix = 0
-            while (suffix < current.length - prefix && suffix < desired.length - prefix &&
-              current[current.length - 1 - suffix] === desired[desired.length - 1 - suffix]) suffix++
-            view.dispatch({ changes: { from: prefix, to: current.length - suffix,
-              insert: desired.slice(prefix, desired.length - suffix) },
-              selection: { anchor: plan?.selection ?? initialCell.contentFrom },
-              annotations: tableCompositionSettled.of(true) })
-            net = pending.changes
-          }
-          normalized = true
-        }
+      const typed = this.compositionCommittedText
+      const plan = rows && typed
+        ? planTableRegionReplace(start.doc.toString(), rows, pending.region, typed, tableCellBodyOf(start)) : null
+      // 先还原锚点格预览；关闭确认只看到原文和已规划的矩形，不可能写回半笔候选。
+      if (!net.empty) {
+        view.dispatch({ changes: net.invert(start.doc), selection: start.selection, filter: false,
+          annotations: [externalSync.of(true), restoreTableCellBodies.of(start.field(tableCellInputRange)),
+            tableCompositionSettled.of(true)] })
       }
+      if (!plan) {
+        this.compositionCommittedText = null
+        return this.cancelBlankComposition(view)
+      }
+      const wanted = start.changes(plan.changes)
+      pending.changes = null
+      view.dispatch({ changes: wanted, selection: { anchor: plan.selection },
+        annotations: [tableCompositionSettled.of(true), tableCellBodyAfterEdit.of(plan.body)] })
+      normalized = view.state.doc.eq(wanted.apply(start.doc))
+      if (!normalized) {
+        this.compositionCommittedText = null
+        return this.cancelBlankComposition(view)
+      }
+      net = wanted
     }
-    if (initial.length === 1 && initial[0]!.length === 0 && initial[0]!.text) {
+    if (!pending.region && initial.length === 1 && initial[0]!.length === 0 && initial[0]!.text) {
       const edit = initial[0]!
-      const plan = blankRowInputPlan(pending.startState, edit.offset, edit.offset, edit.text)
+      const planInput = pending.independent ? planIndependentBlankRowInput : blankRowInputPlan
+      const plan = planInput(pending.startState, edit.offset, edit.offset, edit.text)
       if (plan) {
         const line = view.state.doc.lineAt(plan.from)
         view.dispatch({
@@ -3192,7 +3200,15 @@ export class LiveEditorInstance {
         // 根特性的事务旁路观测先行（快速操作条/模式锚点/查找/大纲），
         // 与原 updateListener 内「根联动在前、同步簿记在后」的次序一致
         this.deps.onViewUpdate?.(update)
+        let cellPreparation: ChangeSet | null = null
         for (const tr of update.transactions) {
+          if (tr.annotation(tableCellInputPreparation)) {
+            cellPreparation = tr.changes
+            continue
+          }
+          // 只让实际键入通知行为链；宿主仍收到从批次开始到终态的一笔变更。
+          const localChanges = cellPreparation ? cellPreparation.compose(tr.changes) : tr.changes
+          cellPreparation = null
           // T06（#355）快照修订标记：文档代次推进（本地输入与外部同步
           // 都算——页面文本任何变化都让旧快照失效）
           if (tr.docChanged) {
@@ -3250,7 +3266,7 @@ export class LiveEditorInstance {
             continue
           }
           const changes: SerChange[] = []
-          tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+          localChanges.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
             changes.push({
               offset: fromA,
               length: toA - fromA,
@@ -3275,7 +3291,7 @@ export class LiveEditorInstance {
             (this.symbolSelectionWrapOn && findSelectionWrapEntry(committedText) !== null)
           )
           this.recordLocalChangeSet(
-            tr.changes,
+            localChanges,
             changes,
             addonTag?.origins,
             lateSymbolCommit ? 'compose-symbol'
@@ -3380,6 +3396,7 @@ export class LiveEditorInstance {
           const multi = multiHead === undefined ? null : { doc: view.state.doc, head: multiHead }
           this.scheduleFlush()
           const compose = this.composeNetChanges
+          const cellCommit = tableCellCompositionCommits.get(event)
           const fromTable = this.blankComposition !== null || this.compositionInTableRegion
           this.compositionInTableRegion = false
           // CM6 可能到 compositionend 后置 flush 才派发定稿事务。保留净变更
@@ -3387,7 +3404,9 @@ export class LiveEditorInstance {
           queueMicrotask(() => {
             if (this.view !== view || this.composing || this.composeNetChanges !== compose) return
             this.composeNetChanges = null
-            if (data && !fromTable) this.finishComposeCommit(view, data, compose, multi)
+            if (data && (cellCommit ? cellCommit.state.doc === view.state.doc : !fromTable)) {
+              this.finishComposeCommit(view, data, compose, multi, cellCommit)
+            }
             // 普通正文取消组合时可能没有编辑或 flush；也要回报输入收尾。
             this.notifyInputSettle()
           })

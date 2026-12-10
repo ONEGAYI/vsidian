@@ -74,7 +74,7 @@ import { mathBlocksField } from './liveMath'
 import { BLOCK_CODE_NODES } from './fenceEscape'
 import { tableRegionField } from './tableRegionSelection'
 import { blankRowRawInput } from './tableEditing'
-import { independentTableInput } from './tableCellInput'
+import { independentTableInput, independentTableSpacing } from './tableCellInputState'
 import { chainAt } from '../shared/markdownDoc'
 
 /** 代码上下文节点（含边界标记）：CodeMark/CodeInfo 归入围栏内部口径 */
@@ -1039,6 +1039,7 @@ export const typedAutocloseScheduler = EditorView.updateListener.of((update) => 
       // 语义在闭合符后）。注册表 open 不含 | 与换行，escapeCellText 恒
       // 等长——若未来出现会变宽的转义，attempt 的追加式校验自然让位
       const raw = tr.annotation(blankRowRawInput)
+      const spacing = tr.annotation(independentTableSpacing)?.spacing
       const base = effect.value
       const pending: TypedAutoclosePending =
         raw && base.entries.length === 1 && base.entries[0]!.action === 'close'
@@ -1049,6 +1050,11 @@ export const typedAutocloseScheduler = EditorView.updateListener.of((update) => 
                 posAfterRaw: raw.insertAt,
                 cursorAfterClose: raw.insertAt + base.entries[0]!.open.length + base.entries[0]!.close.length,
               }],
+              docLength: tr.newDoc.length,
+            }
+          : spacing ? {
+              ...base,
+              entries: base.entries.map(entry => ({ ...entry, posAfterRaw: spacing.mapPos(entry.posAfterRaw, 1) })),
               docLength: tr.newDoc.length,
             }
           : base

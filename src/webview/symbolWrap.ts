@@ -63,6 +63,7 @@ import {
   type CompositionSelectionSnapshot,
 } from './symbolCompositionState'
 import { tableRegionField } from './tableRegionSelection'
+import { independentTableInput, independentTableSpacing } from './tableCellInputState'
 
 /** #597 键入路径包裹兜底的选区快照（filter 时点判定）：原文段（键入前
  *  LF 坐标与文本）、键入字符与代码上下文门控结果（原始事务会清空
@@ -194,6 +195,7 @@ const selectionWrapFilter = EditorState.transactionFilter.of((tr) => {
   // 并随快照携带——原始事务会清空 tableRegionField，attempt 侧无法复查
   // （镜像 compositionInTableRegion 模式）
   const event = tr.annotation(Transaction.userEvent)
+  const independent = tr.annotation(independentTableInput)
   return {
     changes: tr.changes,
     selection: tr.selection,
@@ -206,7 +208,8 @@ const selectionWrapFilter = EditorState.transactionFilter.of((tr) => {
       editEpoch: state.field(addonEditEpoch, false) ?? 0,
       segments: ranges.map((range) => ({ from: range.from, to: range.to, text: state.doc.sliceString(range.from, range.to) })),
     }),
-    annotations: [...(event ? [Transaction.userEvent.of(event)] : []), symbolRawInput.of(true)],
+    annotations: [...(event ? [Transaction.userEvent.of(event)] : []), symbolRawInput.of(true),
+      ...(independent ? [independentTableInput.of(independent)] : [])],
     scrollIntoView: tr.scrollIntoView,
   }
 })
@@ -475,7 +478,17 @@ export const typedWrapScheduler = EditorView.updateListener.of((update) => {
   for (const tr of update.transactions) {
     const effect = tr.effects.find((e) => e.is(pendingTypedWrap))
     if (effect) {
-      const pending = effect.value
+      const spacing = tr.annotation(independentTableSpacing)?.spacing
+      const base = effect.value
+      // 独立格内只有一个选区；将原始替换起点平移到源码隔离空格之后。
+      const pending = spacing && base.segments.length === 1 ? {
+        ...base,
+        segments: base.segments.map(seg => {
+          const shift = spacing.mapPos(seg.from, 1) - seg.from
+          return { ...seg, from: seg.from + shift, to: seg.to + shift }
+        }),
+        docLength: tr.newDoc.length,
+      } : base
       queueMicrotask(() => attemptTypedWrap(update.view, pending))
     }
   }

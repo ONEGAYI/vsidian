@@ -4353,23 +4353,24 @@ export const cases: Array<[string, () => Promise<void>]> = [
     for (let i = 0; i < 3; i++) {
       await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.key', key: 'backspace' })
     }
-    const paddingTrimmed = before.replace('| 苹果 |', '|苹果 |')
-    const boundary = await waitViewState(name, (v) => v.text === paddingTrimmed)
-    assert(boundary.tableGrid?.visibleRows === 3, '格首退格只能删格内空白，不能越过源管道')
+    const boundary = await waitViewState(name, (v) => v.text === before)
+    assert(boundary.tableGrid?.visibleRows === 3 && doc.getText() === before, '格首退格不能删除左侧隔离或越过源管道')
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.key', key: 'select-all' })
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.key', key: 'backspace' })
-    const cleared = before.replace('| 苹果 |', '| |')
+    const cleared = before.replace('| 苹果 |', '|  |')
     await poll('仅清空当前格写回', () => doc.getText() === cleared ? true : undefined)
     for (let i = 0; i < 3; i++) {
       await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.key', key: 'delete' })
     }
-    const afterPaddingDelete = before.replace('| 苹果 |', '| |')
-    const rendered = await waitViewState(name, (v) => v.text === afterPaddingDelete)
+    const rendered = await waitViewState(name, (v) => v.text === cleared)
     assert(rendered.tableGrid?.visibleRows === 3, '删除内容后仍须保留完整网格')
     assert(rendered.paint?.table?.cellVisible === true && rendered.paint.table.gridDisplay === 'grid',
       '删除后剩余文字须在网格绘制层可见')
+    const padding = rendered.paint.table.cellInlinePadding
+    assert(padding && padding.start === padding.end && parseFloat(padding.start) > 12,
+      `网格两侧须绘制对称的隔离留白：${JSON.stringify(padding)}`)
     assert(await doc.save(), '清空单元格保存失败')
-    assert(await readDisk(name) === afterPaddingDelete, '落盘内容只能清空当前格，表格标记必须完整')
+    assert(await readDisk(name) === cleared, '落盘只清空当前格内容，保留两侧隔离与管道')
   }],
 
   ['引用块内表格网格化绘制：格内容命中、表头底色与行级网格（#296）', async () => {
