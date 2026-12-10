@@ -32,13 +32,33 @@ async function init(text = source) {
   await page.locator('.vsidian-table-grid-cell').first().click()
 }
 try {
-  await init('a|b|c\n---|---|---\n | | ')
+  const blankRowSource = 'a|b|c\n---|---|---\n | | '
+  await init(blankRowSource)
   await page.evaluate(() => window.moveCaret(23))
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   assert.equal((await read()).head, 23, '只定位与聚焦不得改写透明格式空白内的源坐标')
   await page.keyboard.insertText('(')
   assert.equal((await read()).text, 'a|b|c\n---|---|---\n| | | ()|')
   console.log('PASS 定位保留源坐标，实际键入时对齐独立输入落点')
+
+  await init(blankRowSource)
+  await page.evaluate(() => {
+    window.registerTableInlineCodeRule()
+    window.moveCaret(23)
+  })
+  const blankRowIme = await page.context().newCDPSession(page)
+  async function commitMiddleDot() {
+    await blankRowIme.send('Input.imeSetComposition', { text: '·', selectionStart: 1, selectionEnd: 1 })
+    await blankRowIme.send('Input.insertText', { text: '·' })
+  }
+  await commitMiddleDot()
+  assert.equal((await read()).text, 'a|b|c\n---|---|---\n| | | ·|', '首笔定稿保留规范化后的行边界')
+  assert.deepEqual(await page.evaluate(() => window.tableRuleInputs()), [], '整行规范化不应被当作用户替换了选区')
+  await commitMiddleDot()
+  assert.equal((await read()).text, 'a|b|c\n---|---|---\n| | | ``|', '规范化后再次定稿恢复格内行为链')
+  assert.deepEqual(await page.evaluate(() => window.tableRuleInputs()), [['input.type.compose', '·']])
+  await blankRowIme.detach()
+  console.log('PASS 空白行规范化不触发规则、后续格内定稿照常触发')
 
   await init()
   await page.evaluate(() => window.moveCaret(window.readEditor().text.indexOf('y')))
@@ -244,16 +264,42 @@ try {
   await cdp.detach()
   console.log('PASS 原生组合输入定稿落在零宽格')
 
-  await init()
-  await page.keyboard.press('Home')
-  await page.keyboard.press('ArrowLeft')
-  const boundaryIme = await page.context().newCDPSession(page)
-  await boundaryIme.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 })
-  await boundaryIme.send('Input.insertText', { text: '你' })
-  await page.waitForFunction(() => window.readEditor().text.startsWith('你\n'))
-  assert.equal((await read()).text, '你\n' + source)
-  await boundaryIme.detach()
-  console.log('PASS 边沿直接中文输入不残留候选')
+  const sameTextSource = source.replace('|| y |', '| ·· | y |')
+  const secondDot = sameTextSource.indexOf('··') + 1
+  for (const preview of ['·', '候选']) {
+    await init(sameTextSource)
+    await page.evaluate(() => window.registerTableInlineCodeRule())
+    await page.locator('.vsidian-table-grid-row').last().locator('.vsidian-table-grid-cell').first().click()
+    await page.keyboard.press('End')
+    await page.keyboard.press('Shift+ArrowLeft')
+    const { from, to } = await read()
+    assert.deepEqual([from, to], [secondDot, secondDot + 1], '只选中第二个间隔号')
+    const sameTextIme = await page.context().newCDPSession(page)
+    await sameTextIme.send('Input.imeSetComposition', { text: preview, selectionStart: preview.length, selectionEnd: preview.length })
+    assert.equal((await read()).text, sameTextSource.slice(0, from) + preview + sameTextSource.slice(to))
+    assert.deepEqual(await page.evaluate(() => window.tableRuleInputs()), [], '候选期不驱动行为链')
+    await sameTextIme.send('Input.insertText', { text: '·' })
+    assert.equal((await read()).text, sameTextSource, '同文定稿不得误触发连击替换')
+    assert.deepEqual(await page.evaluate(() => window.tableRuleInputs()), [], '格内文本无净变化时不驱动行为链')
+    await sameTextIme.detach()
+  }
+  console.log('PASS 格内选区同文定稿不触发规则，候选改写后恢复原文同样不触发')
+
+  for (const committed of ['你', '(']) {
+    await init()
+    await page.evaluate(() => window.registerTableInlineCodeRule())
+    await page.keyboard.press('Home')
+    await page.keyboard.press('ArrowLeft')
+    await page.locator('.vsidian-table-boundary').waitFor({ state: 'visible' })
+    const boundaryIme = await page.context().newCDPSession(page)
+    await boundaryIme.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 })
+    await boundaryIme.send('Input.insertText', { text: committed })
+    await page.waitForFunction(text => window.readEditor().text.startsWith(text), committed)
+    assert.equal((await read()).text, committed + '\n' + source, '边沿定稿只插入原始文本，不残留候选或补全符号')
+    assert.deepEqual(await page.evaluate(() => window.tableRuleInputs()), [], '表外边沿定稿不驱动格内行为链')
+    await boundaryIme.detach()
+  }
+  console.log('PASS 边沿定稿不残留候选、不驱动行为链或补全符号')
 
   await init()
   await page.keyboard.press('Home')

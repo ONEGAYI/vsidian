@@ -10,6 +10,42 @@ let passed = 0
 let fixtureScript
 try {
   fixtureScript = await startFixtureScriptServer()
+  for (const mode of process.argv.includes('--navigation-only') ? [] : ['direct', 'ime']) {
+    const page = await browser.newPage()
+    try {
+      await page.setContent('<div id="app"></div>')
+      await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
+      await page.addScriptTag({ url: fixtureScript.url })
+      const source = '| A | B | C |\n| --- | --- | --- |\n| 左 || 右 |\n'
+      await page.evaluate(text => {
+        window.initTable(text)
+        window.registerTableInlineCodeRule()
+      }, source)
+      const cell = page.locator('.vsidian-table-grid-row').nth(1).locator('.vsidian-table-grid-cell').nth(1)
+      await cell.click()
+      await page.waitForFunction(() => document.activeElement?.classList.contains('vsidian-table-cell-input'))
+      await page.keyboard.insertText('·')
+      const inputs = () => page.evaluate(() => window.tableRuleInputs())
+      if (mode === 'ime') {
+        const cdp = await page.context().newCDPSession(page)
+        await cdp.send('Input.imeSetComposition', { text: '·', selectionStart: 1, selectionEnd: 1 })
+        assert.equal((await page.evaluate(() => window.readEditor())).text, source.replace('||', '|··|'))
+        assert.deepEqual(await inputs(), [['input.type', '·']], '候选期不能执行规则')
+        await cdp.send('Input.insertText', { text: '·' })
+      } else {
+        await page.keyboard.insertText('·')
+      }
+      const expected = source.replace('||', '|``|')
+      const { text, head } = await page.evaluate(() => window.readEditor())
+      assert.equal(text, expected, '第二个间隔号应替换为成对反引号')
+      assert.equal(head, expected.indexOf('``') + 1, '光标应留在反引号之间')
+      assert.deepEqual(await inputs(), [['input.type', '·'], [mode === 'ime' ? 'input.type.compose' : 'input.type', '·']])
+      await page.keyboard.type('x')
+      assert.equal((await page.evaluate(() => window.readEditor())).text, source.replace('||', '|`x`|'))
+      passed++
+      console.log(`[原生输入][PASS] 格内间隔号触发附加组件替换：${mode}`)
+    } finally { await page.close() }
+  }
   for (const row of process.argv.includes('--navigation-only') ? [] : [0, 1]) for (const mode of ['english', 'ime']) {
     for (const deletion of ['backspace', 'delete', 'selection', 'empty-source']) {
       const page = await browser.newPage()

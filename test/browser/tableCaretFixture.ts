@@ -2,6 +2,9 @@
 // KaTeX 样式与生产 webview 同源引入（katex.min.css 经 esbuild 字体裁剪插件
 // 打包，字体产物化到 assets/）——公式场景在真实 KaTeX 样式下回归。
 import 'katex/dist/katex.min.css'
+import type { AddonInputContext } from '../../src/shared/addonBehaviors'
+import { AddonBehaviorRuntime } from '../../src/webview/addonBehaviors'
+import { AddonViewRegistry } from '../../src/webview/addonViews'
 import { WebviewSyncController } from '../../src/webview/syncController'
 import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
@@ -28,9 +31,36 @@ const controller = new WebviewSyncController({
 })
 const editability = new Compartment()
 controller.mount(document.getElementById('app')!, [keymap.of(defaultKeymap), editability.of([])])
+const tableRuleInputs: [userEvent: string, inputText: string][] = []
 Object.assign(window, { initTable(text: string) {
   controller.handleHostMessage({ kind: 'init', sessionId: 'native-input',
     docUri: 'file:///table.md', version: 1, text })
+}, registerTableInlineCodeRule() {
+  const views = new AddonViewRegistry()
+  const runtime = new AddonBehaviorRuntime({
+    snapshotOf: (id) => views.snapshotOf(id),
+    docUriOf: (id) => views.infoOf(id)?.targetDocUri,
+    submitEdit: (addonId, opId, instanceId, request) => views.submitEdits({ addonId, opId, instanceId, request }),
+    log: () => {},
+  })
+  const addonId = 'test.typing'
+  let op = 0
+  runtime.bindOpIdAllocator(addonId, () => `g1-op${++op}`)
+  const result = runtime.register(addonId, 1, {
+    id: 'inline-code',
+    name: 'Inline code fixture',
+    onInput({ userEvent, snapshot, inputText, replaced }: AddonInputContext) {
+      tableRuleInputs.push([userEvent, inputText])
+      const head = snapshot.selections[0]!.head
+      if (inputText !== '·' || replaced !== null || snapshot.text.slice(head - 2, head) !== '··') return null
+      return { changes: [{ offset: head - 2, length: 2, text: '``' }], selection: { anchor: head - 1, head: head - 1 } }
+    },
+  })
+  if (!result.ok) throw new Error(result.reason)
+  controller.attachAddonViews(views)
+  controller.attachAddonBehaviorDrive(({ instanceId, ...input }) => { void runtime.driveInput(instanceId, input) })
+}, tableRuleInputs() {
+  return tableRuleInputs
 }, setTableInputMode(readOnly: boolean, editable: boolean) {
   controller.getView()!.dispatch({ effects: editability.reconfigure([
     EditorState.readOnly.of(readOnly), EditorView.editable.of(editable),
