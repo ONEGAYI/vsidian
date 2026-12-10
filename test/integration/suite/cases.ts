@@ -1431,13 +1431,19 @@ async function waitLinkLog(
 }
 
 async function waitSessionReady(file: string): Promise<SessionState> {
-  return poll(`会话就绪 ${file}`, async () => {
-    const state = (await vscode.commands.executeCommand(CMD.sessionState, wsUri(file).toString())) as SessionState | undefined
-    if (state?.found && state.panels.some((p) => p.ready)) {
-      return state
-    }
-    return undefined
-  })
+  const uri = wsUri(file).toString()
+  let last: SessionState | undefined
+  try {
+    return await poll(`会话就绪 ${file}`, async () => {
+      last = await vscode.commands.executeCommand<SessionState>(CMD.sessionState, uri)
+      return last?.found && last.panels.some(p => p.ready) ? last : undefined
+    })
+  } catch (error) {
+    // 自定义标签仍在但没有会话，与新会话存在却未握手，是不同故障。
+    const observed = { found: last?.found ?? null, panels: last?.panels ?? [],
+      customTabs: tabsOf(file, 'vsidian'), nativeTabs: tabsOf(file, 'native') }
+    throw new Error(`${(error as Error).message}；最后会话：${JSON.stringify(observed)}`, { cause: error })
+  }
 }
 
 /** 直接注入的写回没有对应的 Live 事务；确认宿主已拒绝后，按重握手协议通知视图。 */
@@ -9123,6 +9129,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const uri = wsUri('lf.md').toString()
     const doc = await vscode.workspace.openTextDocument(wsUri('lf.md'))
     const before = doc.getText()
+    const beforeDirty = doc.isDirty
     const probe = await waitViewState('lf.md', (v) => v.wordSegmenter !== undefined)
     assert(probe.wordSegmenter === true, 'VSCode 1.86 webview 应提供 Intl.Segmenter 中文分词')
     // #241 评审修复 P0-1：真实宿主 CSP 下 WebAssembly 编译探针——8 字节空
@@ -9152,6 +9159,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
       '无选区格式命令应命中当前词')
     await poll('真实 webview 中文分词写回', () =>
       doc.getText() === '**中文**' + before.slice(2) ? true : undefined)
+    await vscode.commands.executeCommand(CMD.injectMessage, uri, { kind: 'history.request', op: 'undo' })
+    await poll('撤销当前词格式，恢复 LF 文档与 dirty 状态', () =>
+      doc.getText() === before && doc.isDirty === beforeDirty ? true : undefined)
 
     await openWithEditor('format-crlf.md')
     await waitSessionReady('format-crlf.md')
@@ -9178,9 +9188,16 @@ export const cases: Array<[string, () => Promise<void>]> = [
     }
     const jiebaState = async (): Promise<JiebaState> =>
       (await vscode.commands.executeCommand(CMD.getJiebaState)) as JiebaState
-    await openWithEditor('lf.md')
-    await waitSessionReady('lf.md')
+    // openWith 会重显同 URI 的旧 custom tab；空标签甚至可以没有宿主会话。
+    const file = 'jieba-resource.md'
+    const before = await vscode.commands.executeCommand<SessionState>(CMD.sessionState, wsUri(file).toString())
+    assert(before?.found === false && tabsOf(file, 'vsidian') === 0 && tabsOf(file, 'native') === 0,
+      'jieba 用例应从未打开的独立文档建立新会话')
+    await openWithEditor(file)
+    await waitSessionReady(file)
+    await waitViewState(file, v => v.jiebaEngine === 'builtin')
     try {
+      assert(!(await jiebaState()).installed, 'jieba 用例应从未安装的资源开始')
       // 引擎选 jieba（资源未就位时 wordMotion 仍以 builtin 服务命令；资源
       // 经 wordSegment.state 到达后按需装载）
       await vscode.commands.executeCommand(CMD.setSettings, { 'editor.wordSegmentEngine': 'jieba' })
@@ -9208,7 +9225,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       // globalStorageUri scheme 差异，非失败原因）——本用例即钉住该端到
       // 端链路的行为级证据（#37 教训：层内词法断言测不到资源服务许可面）
       try {
-        await waitViewState('lf.md', (v) => v.jiebaEngine === 'jieba', 0, 60000)
+        await waitViewState(file, (v) => v.jiebaEngine === 'jieba', 0, 60000)
       } catch (err) {
         throw new Error(`${(err as Error).message}；宿主 jieba 状态=${JSON.stringify(await jiebaState())}`)
       }

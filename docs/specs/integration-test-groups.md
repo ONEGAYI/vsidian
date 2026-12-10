@@ -63,6 +63,12 @@ Remove-Item Env:VSIDIAN_ITEST_SHARDS
 
 `all` 为默认组，显式组名只接受 `all / core / sensitive`。定向筛选未命中当前组即报错；切片后合法的空片仍允许。开发态 all/core 的报告沿用 `.vscode-test/integration-dev.log` 或 `integration-dev-s<片号>.log`；sensitive 使用 `integration-sensitive.log` 或 `integration-sensitive-s<片号>.log`。报告记录分组、计划数量、逐项 START/PASS/FAIL/TIME 和宿主退出码；首次运行即落盘，复核只读报告。
 
+### jieba 端到端从未打开的文档启动
+
+`vscode.openWith` 会优先重显同 URI 的自定义标签。Linux 真宿主 1.82.3 的对照中，有未保存修改的 `lf.md` 经源码态弹回后留下空标签；即使运行器将模式复位到 Live，旧 jieba 用例仍选中此标签，在 `found=false` 下等待约 20 秒超时。[#761 合并后运行](https://github.com/ONEGAYI/vsidian/actions/runs/48446632369/job/148811971339)也在这一等待失败，当时未留会话快照。
+
+#239 改用专属 `jieba-resource.md`，先确认无旧标签或会话，再等待真实编辑器使用内置引擎，随后仍走冷态下载、校验、落盘及 Webview 装载断言。#88 当前词写回验证后立即撤销，恢复 `lf.md` 的文本和原 dirty 状态。会话等待仍为 20 秒；超时报告保留目标标签数、会话存在性及各面板的握手状态。两个用例仍属 core。
+
 ## 浏览器测试分组（browser core / 敏感组，2026-10-14）
 
 浏览器测试（`npm run test:browser`）原为单 job 跑全部脚本清单，任一脚本失败整体非零；#272 抖动族在 browser 的表现为「不同 attempt 随机挂不同套件」（PR #481 四次 attempt 挂三个互不相同套件、main 基线近 10 次 CI 8 红），使 browser 长期随机挂红且无法靠重跑收敛。2026-10-14 用户授权仿照集成第五组建制 browser 敏感组：**结构仿照、语义独立**——分组只作用于浏览器套件选择，不与集成 core/sensitive 组共享名单或退出条件。
