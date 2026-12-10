@@ -225,9 +225,9 @@ async function checkListMarkerColumns(page) {
     #app { --vsidian-content-font-family: monospace; }
   ` })
   const markers = page.locator('.cm-line.vsidian-list-bullet')
-  async function inkX(line, glyph) {
+  async function firstInkX(line, minChroma) {
     const png = await line.screenshot()
-    const x = await page.evaluate(async (src) => {
+    return page.evaluate(async ({ src, minChroma }) => {
       const image = new Image()
       image.src = src
       await image.decode()
@@ -242,11 +242,14 @@ async function checkListMarkerColumns(page) {
           const i = (y * image.width + x) * 4
           // 中性底色的 RGB 同升同降；品红墨迹的红、蓝会同时高于绿，
           // 不要求抗锯齿后的绝对绿值仍接近前景色。
-          if (Math.min(pixels[i], pixels[i + 2]) - pixels[i + 1] >= 64) return x
+          if (Math.min(pixels[i], pixels[i + 2]) - pixels[i + 1] >= minChroma) return x
         }
       }
       return -1
-    }, `data:image/png;base64,${png.toString('base64')}`)
+    }, { src: `data:image/png;base64,${png.toString('base64')}`, minChroma })
+  }
+  async function inkX(line, glyph, minChroma = 64) {
+    const x = await firstInkX(line, minChroma)
     assert.ok(x >= 0, `${glyph} 必须真正可见`)
     return x
   }
@@ -258,8 +261,15 @@ async function checkListMarkerColumns(page) {
     #app .cm-line.vsidian-list-bullet { background-color: white; }
     #app .cm-line.vsidian-list-bullet::before { color: rgba(240, 0, 240, 0.5) !important; }
   ` })
-  const faint = await inkX(markers.nth(0), '半透明圆点')
+  const faintLine = markers.nth(0)
+  // 半透明叠加抗锯齿会进一步稀释色差；同一行关闭字形后不得留下命中。
+  const faintMinChroma = 32
+  const faint = await inkX(faintLine, '半透明圆点', faintMinChroma)
   assert.ok(Math.abs(faint - child) <= 3, `半透明墨迹仍在同一源码列：${faint} / ${child}`)
+  const hideInk = await page.addStyleTag({ content:
+    '#app .cm-line.vsidian-list-bullet::before { visibility: hidden !important; }' })
+  assert.equal(await firstInkX(faintLine, faintMinChroma), -1, '关闭圆点后同一行没有品红墨迹')
+  await hideInk.evaluate(el => el.remove())
   await faintInk.evaluate(el => el.remove())
   const snippet = await page.addStyleTag({ content:
     '.vsidian-list-line.vsidian-list-bullet::before { content: ">" !important; }' })
