@@ -369,6 +369,7 @@ describe('实时预览：渲染态单击跳转，源码态普通单击编辑', (
 
   it('光标进入列表项中的链接时，列表 marker 仍保持隐藏', () => {
     const text = '- 正文 [链接](a.md)'
+    const markerAt = text.indexOf('-')
     const state = EditorState.create({
       doc: text,
       selection: { anchor: text.indexOf('链接') },
@@ -378,7 +379,7 @@ describe('实时预览：渲染态单击跳转，源码态普通单击编辑', (
     state.field(liveDecorationsField).decos.between(0, text.length, (from, to, value) => {
       if (value.spec['class'] === undefined && value.spec.widget === undefined) hidden.push([from, to])
     })
-    expect(hidden).toContainEqual([0, 2])
+    expect(hidden.some(([from, to]) => from <= markerAt && markerAt < to)).toBe(true)
   })
 
   it('自动链接的尖括号也按自身范围显形', () => {

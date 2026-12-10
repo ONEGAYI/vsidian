@@ -240,7 +240,9 @@ async function checkListMarkerColumns(page) {
       for (let x = 0; x < image.width; x++) {
         for (let y = 0; y < image.height; y++) {
           const i = (y * image.width + x) * 4
-          if (pixels[i] > 175 && pixels[i + 1] < 100 && pixels[i + 2] > 175) return x
+          // 中性底色的 RGB 同升同降；品红墨迹的红、蓝会同时高于绿，
+          // 不要求抗锯齿后的绝对绿值仍接近前景色。
+          if (Math.min(pixels[i], pixels[i + 2]) - pixels[i + 1] >= 64) return x
         }
       }
       return -1
@@ -251,6 +253,14 @@ async function checkListMarkerColumns(page) {
   const parent = await inkX(page.locator('.cm-line.vsidian-list-ordered').first(), '父项编号')
   const child = await inkX(markers.nth(0), '子项圆点')
   const empty = await inkX(markers.nth(1), '空子项圆点')
+  // 让浅色底上的墨迹落在 Linux 细字形抗锯齿会出现的色域，防止误报未绘制。
+  const faintInk = await page.addStyleTag({ content: `
+    #app .cm-line.vsidian-list-bullet { background-color: white; }
+    #app .cm-line.vsidian-list-bullet::before { color: rgba(240, 0, 240, 0.5) !important; }
+  ` })
+  const faint = await inkX(markers.nth(0), '半透明圆点')
+  assert.ok(Math.abs(faint - child) <= 3, `半透明墨迹仍在同一源码列：${faint} / ${child}`)
+  await faintInk.evaluate(el => el.remove())
   const snippet = await page.addStyleTag({ content:
     '.vsidian-list-line.vsidian-list-bullet::before { content: ">" !important; }' })
   assert.equal(await markers.nth(0).evaluate(line => getComputedStyle(line, '::before').content), '">"')
