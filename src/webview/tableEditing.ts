@@ -203,6 +203,14 @@ export function blankRowInputPlan(state: EditorState, from: number, to: number, 
   return planBlankRowCellInput(line.text, line.from, columns, from, to, text, prefixLen)
 }
 
+/** 空 textarea 锚在格首；规范化规划器使用去除格式空白后的内容落点。 */
+function planIndependentBlankRowInput(state: EditorState, from: number, to: number, text: string) {
+  if (from !== to) return null
+  const cell = editableGridCellAt(state, from)
+  const at = cell && cell.contentFrom === cell.contentTo ? cell.contentFrom : from
+  return blankRowInputPlan(state, at, at, text)
+}
+
 /** 表内首个 TableDelimiter 直接子节点（引用容器表混有 QuoteMark，不能
  *  用兄弟步进假设分隔行位置；#296 审查轮） */
 function firstDelimiterOf(table: SyntaxNode): SyntaxNode | null {
@@ -1002,10 +1010,8 @@ const normalizeBlankRowInput = EditorState.transactionFilter.of((tr) => {
   if (multiple || !change) return tr
   const { from, to, text } = change
   const independent = tr.annotation(independentTableInput)
-  // 空 textarea 锚在格首；旧规范化规划器使用去除格式空白后的内容落点。
-  const cell = independent ? editableGridCellAt(tr.startState, from) : null
-  const at = from === to && cell && cell.contentFrom === cell.contentTo ? cell.contentFrom : from
-  const plan = blankRowInputPlan(tr.startState, at, from === to ? at : to, text)
+  const planInput = independent ? planIndependentBlankRowInput : blankRowInputPlan
+  const plan = planInput(tr.startState, from, to, text)
   if (!plan) return tr
   // #600 载体保全：userEvent 显式重挂（Transaction 注解无公开枚举面，
   // 逐字转发做不到公开 API 内）；symbolRawInput 不在此转发——出站暂缓
@@ -1207,7 +1213,14 @@ export function runTableColumnMove(view: EditorView, tableFrom: number, source: 
 
 const tableControls = createTableControls({ tableRowsAt, runTableEditAt, runTableRowMove, runTableColumnMove })
 const boundaryEditing = createTableBoundary({ editableGridCellAt, tableRowsAt })
-const tableCellInput = createTableCellInput({ editableGridCellAt, deleteGridCellBreak })
+const tableCellInput = createTableCellInput({
+  editableGridCellAt,
+  deleteGridCellBreak,
+  willNormalizeBlankRow(state) {
+    const { from, to } = state.selection.main
+    return planIndependentBlankRowInput(state, from, to, 'x') !== null
+  },
+})
 
 const tableRegionPointer = createTableRegionPointer((view, pos, tree) => tableRowsAt(view.state, pos, tree))
 

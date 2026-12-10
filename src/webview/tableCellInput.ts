@@ -18,9 +18,10 @@ function inputSelection(raw: string, plan: ReturnType<typeof planTableCellInput>
   const assoc = tableCellBreaks(next).some(item => item.to === plan.selection) ? 1 : -1
   return EditorSelection.create([EditorSelection.cursor(offset + plan.selection, assoc)])
 }
-export function createTableCellInput({ editableGridCellAt, deleteGridCellBreak }: {
+export function createTableCellInput({ editableGridCellAt, deleteGridCellBreak, willNormalizeBlankRow }: {
   editableGridCellAt: typeof import('./tableEditing').editableGridCellAt
   deleteGridCellBreak: typeof import('./tableEditing').deleteGridCellBreak
+  willNormalizeBlankRow: (state: EditorState) => boolean
 }) {
   function inputCell(view: EditorView) {
     if (view.state.readOnly || !view.state.facet(EditorView.editable) ||
@@ -38,6 +39,7 @@ export function createTableCellInput({ editableGridCellAt, deleteGridCellBreak }
     readonly input = document.createElement('textarea')
     readonly caret = document.createElement('div')
     composing = false
+    private forwardCompositionData = false
     forwarding = false
     destroyed = false
     pointerSelecting = false
@@ -101,12 +103,20 @@ export function createTableCellInput({ editableGridCellAt, deleteGridCellBreak }
       this.input.addEventListener('compositionstart', () => {
         this.syncSelection(true)
         this.composing = true
+        // 结构输入只发送结束信号。写入可能清掉边沿或格区标记，
+        // 也可能规范化空白行，因此按组合起点判定。
+        const state = view.state
+        this.forwardCompositionData = !state.field(tableBoundaryField) &&
+          !state.field(tableRegionField, false) && !willNormalizeBlankRow(state)
         view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
       })
-      this.input.addEventListener('compositionend', () => {
+      this.input.addEventListener('compositionend', event => {
+        const forwardData = this.forwardCompositionData
+        this.forwardCompositionData = false
         this.composing = false
-        this.commit()
-        view.contentDOM.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+        // 普通格定稿先进入组合净变更，再交给外层行为链。
+        this.commit(forwardData ? 'input.type.compose' : 'input.type')
+        view.contentDOM.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: forwardData ? event.data : '' }))
         this.refresh()
       })
       view.dom.addEventListener('focusin', this.onFocus)
@@ -150,7 +160,7 @@ export function createTableCellInput({ editableGridCellAt, deleteGridCellBreak }
         this.view.dispatch({ selection, userEvent: 'select' })
       }
     }
-    commit() {
+    commit(userEvent = this.composing ? 'input.type.compose' : 'input.type') {
       if (this.view.state.field(tableBoundaryField)) {
         if (!this.composing && this.input.value) { insertOutside(this.view, this.input.value); this.view.focus() }
         return
@@ -166,7 +176,7 @@ export function createTableCellInput({ editableGridCellAt, deleteGridCellBreak }
         ? { from: cell.contentFrom, to: cell.contentTo, insert: planTableCellInput('', this.input.value, this.input.selectionStart).insert }
         : { from: cell.contentFrom + plan.from, to: cell.contentFrom + plan.to, insert: plan.insert },
         selection: inputSelection(raw, plan, cell.contentFrom),
-        annotations: independentTableInput.of({ text: this.input.value }), userEvent: this.composing ? 'input.type.compose' : 'input.type' })
+        annotations: independentTableInput.of({ text: this.input.value }), userEvent })
       this.forwarding = false
       if (!this.composing) this.refresh()
       this.measure()

@@ -25,6 +25,7 @@ import { AddonHistoryCoordinator } from '../../src/host/addonHistoryCoordinator'
 import { AddonBehaviorRuntime } from '../../src/webview/addonBehaviors'
 import { AddonViewRegistry } from '../../src/webview/addonViews'
 import { LiveEditorInstance, externalSync, addonEditOriginTag, builtinEditOrigin, type LiveEditorInstanceDeps } from '../../src/webview/liveInstance'
+import { TABLE_CELL_INPUT_CLASS } from '../../src/webview/tableCellInput'
 import { setTableRegion } from '../../src/webview/tableRegionSelection'
 import { ImageResourceManager } from '../../src/webview/imageResource'
 import type { AddonInputContext } from '../../src/shared/addonBehaviors'
@@ -131,6 +132,30 @@ describe('T07 liveInstance 行为链驱动检测', () => {
     expect(drives).toEqual([]) // 同步段零驱动（微任务模式）
     await flushMicrotasks()
     expect(drives).toEqual([{ instanceId: 'main', userEvent: 'input.type.compose', inputText: '你好', replaced: null }])
+  })
+
+  it('格内 IME 文本只在组合结束时同步：驱动一次并携带被替换的原文', async () => {
+    const text = '| A | B |\n| --- | --- |\n| word | 邻格 |\n'
+    const { instance, drives } = setup(text)
+    const view = instance.getView()!
+    const from = text.indexOf('word')
+    view.dispatch({ selection: { anchor: from, head: from + 4 } })
+    view.focus()
+    await flushMicrotasks()
+    const input = view.dom.querySelector<HTMLTextAreaElement>('.' + TABLE_CELL_INPUT_CLASS)!
+    expect(document.activeElement).toBe(input)
+    expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(['word', 0, 4])
+    input.dispatchEvent(new CompositionEvent('compositionstart'))
+    // 没有最后一笔 input 事件，定稿文本随 compositionend 才同步。
+    input.value = '·'
+    input.setSelectionRange(1, 1)
+    input.dispatchEvent(new CompositionEvent('compositionend', { data: '·' }))
+    expect(drives).toEqual([])
+    await flushMicrotasks()
+    expect(view.state.doc.toString()).toBe(text.replace('word', '·'))
+    expect(drives).toEqual([{
+      instanceId: 'main', userEvent: 'input.type.compose', inputText: '·', replaced: { from, to: from + 4, text: 'word' },
+    }])
   })
 
   it('#593 IME 定稿替换选区：补驱动 replaced 携带组合起点被覆盖文本（净变更推导）', async () => {
