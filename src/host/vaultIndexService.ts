@@ -2163,6 +2163,11 @@ export class VaultIndexService {
       state.catalogGen++
       this.notify()
       await this.commitCatalog(state)
+      // 写盘期间可能有新的扫描接管。旧轮不能复位新轮的扫描标志，否则增量
+      // 事件会直写旧清单，随后又被新轮较早的枚举结果覆盖。
+      if (cancelled()) {
+        return
+      }
       // 扫描窗口内到达的事件重放（fromReplay 绕过 pending 登记；残留由
       // 周期核验兜底）。重放前复位 catalogScanning：整体覆盖已发生
       // （entries 已发布为权威清单），重放的三态登记必须走直写——否则

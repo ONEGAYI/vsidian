@@ -2633,6 +2633,60 @@ describe('VaultIndexService：F15 回归（CI s3 T02/#198 扫描窗口重放）'
 })
 
 describe('VaultIndexService：#556 T2 短名补查与目标身份（索引接线）', () => {
+  it('连续变更工作区根时，旧清单写回结束不能让新扫描丢掉短名目标的创建事件', async () => {
+    const root = { fsPath: 'C:/vault', uri: 'file:///c%3A/vault' }
+    const second = { fsPath: 'C:/second', uri: 'file:///c%3A/second' }
+    const fs = makeFs({ 'C:/vault/anchor.md': '# Anchor\n' })
+    const { service, scan, storage } = makeService(fs)
+    await service.initialize([root])
+
+    const oldWriteStarted = makeGate4Test()
+    const finishOldWrite = makeGate4Test()
+    const writeFile = storage.writeFile.bind(storage)
+    let holdOldWrite = true
+    storage.writeFile = async (path, content) => {
+      await writeFile(path, content)
+      if (holdOldWrite && path === `${STORE_BASE}/catalog.json`) {
+        holdOldWrite = false
+        oldWriteStarted.resolve()
+        await finishOldWrite.promise
+      }
+    }
+    const adding = service.setRoots([root, second])
+    await oldWriteStarted.promise
+
+    const newListCaptured = makeGate4Test()
+    const finishNewList = makeGate4Test()
+    const listAllFiles = scan.listAllFiles.bind(scan)
+    scan.listAllFiles = async (path, options) => {
+      const listed = await listAllFiles(path, options)
+      if (path === root.fsPath) {
+        newListCaptured.resolve()
+        await finishNewList.promise
+      }
+      return listed
+    }
+    const removing = service.setRoots([root])
+    await newListCaptured.promise
+    finishOldWrite.resolve()
+    await adding
+
+    const target = 'C:/vault/data/r4-target.md'
+    const source = 'C:/vault/notes/r4-source.md'
+    for (const [path, text] of [[target, '# Target\n'], [source, '见 [[r4-target]]。\n']] as const) {
+      fs.files.set(path, text)
+      fs.stats.set(path, { mtimeMs: 2_000, size: text.length })
+      scan.emit(path)
+    }
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(service.renameCandidatesOf(source).outgoing).toHaveLength(1) // 正文重扫已消费通知
+    finishNewList.resolve()
+    await removing
+
+    const incoming = service.renameCandidatesOf(target).incoming.map((entry) => normalizeSeparators(entry.fsPath))
+    expect(incoming).toEqual([source])
+  })
+
   it('初始扫描后跨目录短名边经补查接通（清单就绪驱动重判），反链按绝对身份聚合', async () => {
     const fs = makeFs({
       'C:/vault/项目/来源.md': '# 源\n\n见 [[目标]]。\n',
