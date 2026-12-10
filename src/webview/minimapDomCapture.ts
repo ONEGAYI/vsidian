@@ -172,8 +172,9 @@ function textFont(css: CSSStyleDeclaration): string {
   return [css.fontStyle, css.fontWeight, css.fontSize, css.fontFamily].join(' ')
 }
 
-/** Range 本身已包含原排版的对齐和折行；逐段测边界，不逐字测量。 */
-async function drawText(ctx: Ctx, text: Text, css: CSSStyleDeclaration, range: Range, work: Work): Promise<void> {
+/** Range 本身已包含原排版的对齐和折行；逐段测边界，不逐字测量。文字改写时返回 false。 */
+async function drawText(ctx: Ctx, text: Text, css: CSSStyleDeclaration, range: Range, work: Work): Promise<boolean> {
+  const data = text.data
   ctx.font = textFont(css)
   ctx.fillStyle = css.color
   const metrics = ctx.measureText('Mg')
@@ -184,8 +185,10 @@ async function drawText(ctx: Ctx, text: Text, css: CSSStyleDeclaration, range: R
     return range.getClientRects()
   }
   let start = 0
-  while (start < text.length && await work()) {
-    let to = text.length
+  while (start < data.length && await work()) {
+    // 让出执行权后，正文可能复用同一 Text 节点。旧偏移既可能越界，也可能指向另一版内容。
+    if (text.data !== data) return false
+    let to = data.length
     let boxes = rects(start, to)
     if (boxes.length > 1) {
       let lo = start + 1, hi = to
@@ -198,7 +201,7 @@ async function drawText(ctx: Ctx, text: Text, css: CSSStyleDeclaration, range: R
       boxes = rects(start, to)
     }
     const r = boxes[0]
-    const raw = text.data.slice(start, to)
+    const raw = data.slice(start, to)
     const value = preserve ? raw.replace(/[\r\n]/g, '') : raw.replace(/\s+/g, ' ')
     if (r && r.width > 0 && value.trim()) {
       const y = r.top + (r.height + metrics.fontBoundingBoxAscent - metrics.fontBoundingBoxDescent) / 2
@@ -206,6 +209,7 @@ async function drawText(ctx: Ctx, text: Text, css: CSSStyleDeclaration, range: R
     }
     start = to
   }
+  return true
 }
 
 export async function captureMinimapDom(
@@ -228,6 +232,7 @@ export async function captureMinimapDom(
   const range = owner.createRange()
   let remaining = MAX_NODES
   let truncated = false
+  let textChanged = false
   let chars = MAX_TEXT
   const work: Work = async () => {
     if (signal.aborted) return false
@@ -251,7 +256,7 @@ export async function captureMinimapDom(
         return
       }
       chars -= text.length
-      await drawText(ctx, text, parentStyle, range, work)
+      textChanged = !await drawText(ctx, text, parentStyle, range, work)
       return
     }
     if (!(node instanceof Element) || minimapCaptureChrome(node)) return
@@ -275,16 +280,16 @@ export async function captureMinimapDom(
         : node.shadowRoot?.childNodes ?? node.childNodes
       for (const child of children) {
         await visit(child, css)
-        if (truncated || signal.aborted) break
+        if (textChanged || truncated || signal.aborted) break
       }
     }
     ctx.restore()
   }
   for (const root of roots) {
     await visit(root)
-    if (truncated || signal.aborted) break
+    if (textChanged || truncated || signal.aborted) break
   }
   range.detach()
-  if (signal.aborted) return null
+  if (textChanged || signal.aborted) return null
   return truncated ? { status: 'truncated' } : { status: 'complete', bitmap: { canvas, naturalWidth, naturalHeight } }
 }

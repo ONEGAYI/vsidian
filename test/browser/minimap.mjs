@@ -847,6 +847,45 @@ async function verifySnapshotBudget(rowCount) {
   }
 }
 
+async function verifySnapshotWhileTextShrinks() {
+  const green = [20, 199, 74]
+  const doc = '<div id="capture-shrink" style="width:21.25ch; font:20px/20px monospace; ' +
+    'overflow-wrap:anywhere; background:#14c74a">' + '0'.repeat(63) + '</div>'
+  const page = await editorPage(doc, { width: 980, height: 730 }, 2,
+    page => set(page, { 'editor.minimapLive': false, 'editor.minimapReading': false }))
+  const pageErrors = []
+  page.on('pageerror', error => pageErrors.push(error.stack ?? error.message))
+  try {
+    await mode(page, 'reading')
+    const block = page.locator(readingSelector).locator('#capture-shrink')
+    const before = await block.evaluate(el => {
+      const text = el.firstChild
+      const getClientRects = Range.prototype.getClientRects
+      let queued = false
+      Range.prototype.getClientRects = function () {
+        const rects = getClientRects.call(this)
+        if (!queued && this.startContainer === text && this.startOffset === 0 && rects.length > 1) {
+          queued = true
+          // 让第一行的真实量测和绘制走完，在捕获器下一次 await 恢复前复用同一文字节点。
+          queueMicrotask(() => { text.data = 'part' })
+        }
+        return rects
+      }
+      return el.getBoundingClientRect().height
+    })
+    await set(page, { 'editor.minimapReading': true })
+    await page.waitForFunction(() => document.querySelector('#capture-shrink')?.textContent === 'part')
+    const sample = await spanAt(page, 1, 'mounted')
+    assert.deepEqual(pageErrors, [], '文字缩短不得让后台快照抛出 Range 越界')
+    const after = await block.evaluate(el => el.getBoundingClientRect().height)
+    assert.ok(after < before, '复用的文字节点应从多行缩到一行')
+    within(sample.naturalHeight, after)
+    assert.ok((await sampleBand(page, sample, green)).count > 20, 'DOM 变动后重新捕获完整实绘')
+  } finally {
+    await page.close()
+  }
+}
+
 async function verifySnapshotTextBudget(length) {
   const green = [20, 199, 74]
   const text = '<div id="budget-text">\n' +
@@ -1282,6 +1321,7 @@ try {
     ['滚出正文的 Callout 保留离屏重拍资格，跨媒体查询仍跟随颜色', () => verifyResponsivePalette(true)],
     ['等价 px / rem 的缩印比例一致，不受首块自定义宽度影响', verifyReadingRelativeColumnWidth],
     ['正文在空闲采样前缩短：旧窗口失效，新代码块正常绘制', verifySnapshotAfterDocumentShrink],
+    ['正文文字在折行采样中缩短：中止旧快照，重拍新布局', verifySnapshotWhileTextShrinks],
     ['点击缩印期间替换正文不读取旧行号，下一帧仍可跳转', verifyClickDuringDocumentShrink],
     ['点击缩印期间折叠目标不消费旧动画帧的行位置', verifyClickDuringFold],
     ['Live 跳到未挂载的第 215 行：短段落，实测居中且光标不动', () => verifyDistantLiveJump(false)],

@@ -45,11 +45,14 @@
 
 ### 无选区路径：自动补全、闭合越过、自动空对退格（#123）
 
-`src/shared/symbols.ts` 的 `SYMBOL_AUTOCLOSE_REGISTRY` 登记符号对（open/close、代码上下文适用性、`suppressBefore`/`suppressAfter` 相邻字符抑制、自反触发符的 `mirrorAtRunStartOnly` 串首规则），`src/webview/symbolAutocomplete.ts` 的 transactionFilter／StateField／keymap 自动继承。
+`src/shared/symbols.ts` 的 `SYMBOL_AUTOCLOSE_REGISTRY` 登记符号对（open/close、代码上下文适用性、`suppressBefore`/`suppressAfter`/`suppressWordNeighbor` 相邻字符抑制、自反触发符的 `mirrorAtRunStartOnly` 串首规则），`src/webview/symbolAutocomplete.ts` 的 transactionFilter／StateField／keymap 自动继承。
 
 新增符号只需：注册表加一行（含 `selectionWrap`、`tabEscape` 决定是否参与选区包裹与 Tab 越界）+ `test/unit/symbols.test.ts` 参数化用例钉住其触发/越过/抑制条件（清单数断言同步），不需要改 webview 侧条件分支。
 
-右邻抑制（`suppressAfter`）是**差异化双口径**（#151 参考 VSCode autoClosingBefore / CM6 closeBrackets 先例后的取舍）：括号与引号登记正文中间口径 `isBodyChar`——右邻为非空白且非闭合类字符（词字符、普通标点等「正文中间」形态）时不补全（`|word` 键 `[` 不再越界补出 `[|]word`），右邻空白、行尾或注册表任一 close 字符时照常补全（闭合类集合从注册表派生——新增符号自动继承，嵌套 `[（|）]` 形态照补）；Markdown 触发符维持既有词字符口径 `isWordChar`（右邻普通标点照常补全）。注意与先例的差异（核实 @codemirror/autocomplete 6.20.3 源码后）：CM6 closeBrackets 同样抑制右邻普通标点（其放行集为固定 `)]}:;>`，见 `defaults.before`），本项目放行集从注册表派生，方向一致而集合构成不同；VSCode autoClosingBefore 按语言词字符判定（右邻普通标点放行），本项目连标点也抑制，仅比 VSCode 更保守——这是 #151 落档的显式决策而非先例复刻。两口径差异化并存同样是 #151 的显式决策，不得顺手统一或放宽。transactionFilter 与 IME 提交补全（`attemptCompositionCommitClose`）共用 `shouldAutoclose` 判定，口径变化同时作用于两条路径。
+邻接抑制只用于无选区的新配对。普通键入的 transactionFilter 与 IME 定稿补全（`attemptCompositionCommitClose`）共用 `shouldAutoclose` 判定：
+
+- **括号与引号**沿用 #151 的正文中间口径 `isBodyChar`：右邻词字符、普通标点等非空白且非闭合字符时不补全；右邻空白、行尾或任一注册表闭合符时允许补全，所以 `函数|` 键 `(` 可得 `函数(|)`，`|word` 键 `[` 只插一个，`[（|）]` 可继续嵌套。与 CM6 closeBrackets 的固定放行集不同，本项目的闭合类集合从注册表派生；与 VSCode autoClosingBefore 的取舍也不同，本项目拦截普通标点。英文单引号保留左邻词字符的撇号例外。
+- **Markdown 触发符**按 Unicode 字母或数字判定词字符，普通标点不触发此项抑制。`*`、`_`、`~`、`=`、`$` 的任一侧紧贴词字符都只插一个，邻字按完整码点读取（包括扩展区汉字）；反引号仍只检查右侧，允许紧贴文字后开启行内代码。
 
 ### 选区路径：非空选区键入包裹（#124）
 

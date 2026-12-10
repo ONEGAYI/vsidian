@@ -117,6 +117,18 @@ describe('Markdown 触发符的邻接规则（#123 显式登记）', () => {
     expect(shouldAutoclose(byOpen(open), ctx({ charAfter: '文' }))).toBe(false)
   })
 
+  it.each(['*', '_', '~', '=', '$'])('%s：任一侧紧贴字母、汉字或数字均不补', (open) => {
+    const entry = byOpen(open)
+    for (const char of ['a', '文', '7', '𠮷', '𝟟']) {
+      expect(shouldAutoclose(entry, ctx({ charBefore: char })), `左邻 ${char}`).toBe(false)
+      expect(shouldAutoclose(entry, ctx({ charAfter: char })), `右邻 ${char}`).toBe(false)
+    }
+  })
+
+  it('反引号仍可紧贴文字之后补全', () => {
+    expect(shouldAutoclose(byOpen('`'), ctx({ charBefore: '文' }))).toBe(true)
+  })
+
   it.each(marks)('%s：右邻空白/标点/行尾放行', (open) => {
     expect(shouldAutoclose(byOpen(open), ctx({ charAfter: ' ' }))).toBe(true)
     expect(shouldAutoclose(byOpen(open), ctx({ charAfter: ',' }))).toBe(true)
