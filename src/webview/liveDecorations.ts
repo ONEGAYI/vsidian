@@ -258,6 +258,19 @@ const inlineCodeDeco = Decoration.mark({ class: applyObsidianDomAlias(LIVE_CLASS
 const highlightDeco = Decoration.mark({ class: applyObsidianDomAlias(LIVE_CLASS_NAMES.highlight) })
 const strikeDeco = Decoration.mark({ class: applyObsidianDomAlias(LIVE_CLASS_NAMES.strikethrough) })
 
+/** 仅占首个视觉行的源码前导空白，不做伪圆点的一部分。 */
+class ListMarkerIndentWidget extends WidgetType {
+  constructor(readonly prefix: string) { super() }
+  eq(other: ListMarkerIndentWidget): boolean { return this.prefix === other.prefix }
+  toDOM(): HTMLElement {
+    const span = document.createElement('span')
+    span.className = 'vsidian-list-marker-indent'
+    span.setAttribute('aria-hidden', 'true')
+    span.textContent = this.prefix
+    return span
+  }
+}
+
 /**
  * 任务 checkbox widget（#9）：input[type=checkbox] 替换任务标记 [ ]/[x]。
  * 点击/Enter 经 posAtDOM 定位当前文档坐标（装饰随文档同步，位置无过期），
@@ -1145,7 +1158,7 @@ export function selectionRevealsLineMarkers(
   return false
 }
 
-/** 手写的空子项与列表内单减号 Setext 标题共享源文，只在编辑行上暂缓绘制。 */
+/** 列表内未补分隔空格的单减号仍可作为 Setext，只在编辑该行时暂缓绘制。 */
 function listDashUnderlineOf(node: SyntaxNode, doc: Text): number | undefined {
   if (node.name !== 'SetextHeading2' || node.parent?.name !== 'ListItem') return undefined
   const mark = node.getChild('HeaderMark')!
@@ -1230,6 +1243,7 @@ function emitForRange(
 ): Array<Range<Decoration>> {
   const out: Array<Range<Decoration>> = []
   const lineCls: Array<Set<string> | undefined> = new Array(toLine - fromLine + 1).fill(undefined)
+  const listMarkerPrefixes = new Map<number, string>()
   const gridLines = new Map<number, { kind: GridRowKind; plan: TableGridPlan }>()
   // callout 行身份（#653/T02）：visitRange 先序访问（外层 Blockquote 先于
   // 内层），按访问序后写胜出——data-callout 取最内层 callout 容器、quiet
@@ -1535,8 +1549,8 @@ function emitForRange(
         const depth = 1 + path.filter((p) => p.name === 'ListItem').length
         const nearestList = [...path].reverse().find((p) => p.name === 'BulletList' || p.name === 'OrderedList')
         const ordered = nearestList?.name === 'OrderedList'
-        // 行级深度类覆盖项内全部行（续行跟随项缩进）；bullet/ordered 区分
-        // 类只给标记所在行——续行不显圆点（lazy 续行曾借父项行类误渲圆点）
+        // 深度类覆盖项内全部行；bullet/ordered 只给标记所在行。
+        // 续行保留列表身份，不补圆点或源码中不存在的缩进。
         const cls = `${LIVE_CLASS_NAMES.listLine} ${LIVE_CLASS_NAMES.listLine}-d${Math.min(8, depth)}`
         eachNodeLine(doc, node, fromLine, toLine, (n) => {
           for (const part of cls.split(' ')) {
@@ -1617,9 +1631,8 @@ function emitForRange(
         return
       }
       case 'ListMark': {
-        // 有序列表编号保留；无序标记隐藏（吞并行首缩进空白与标记后
-        // 一个空格）——伪圆点紧邻正文，层级缩进统一由 -dN padding 表达，
-        // 行首空格不再与 padding 双重占位
+        // 有序列表保留源码编号。无序列表由行级伪元素逐列替换标记，
+        // 深度只决定字形；标记后的实际空白仍留在正文流里。
         const ordered =
           [...path].reverse().find((p) => p.name === 'BulletList' || p.name === 'OrderedList')
             ?.name === 'OrderedList'
@@ -1628,15 +1641,23 @@ function emitForRange(
         }
         const line = doc.lineAt(node.from)
         const to = markerEnd(node)
+        // 空项的尾随空格之后已经是正文落点，不应仅因为光标在此就显露减号。
+        // 光标进入标记或选区覆盖这一行时仍恢复源码。
+        const revealTo = to === line.to ? node.to : to
+        const reveals = (s: EditorSelection): boolean =>
+          selectionRevealsLineMarkers(s, line.from, revealTo, line.from, line.to)
         // 同 QuoteMark 的 A86 选区覆盖显形：非空选区与所在行相交即显
         // 形（列表不在表格上下文，无需表格分流）
         // IME 在前缀之后移动选区时，CM6 可能暂时保留已经显形的源码标记。
         // 跟随组合起点保持显形态，等定稿后再同时隐藏源码、恢复圆点。
         const revealedAtStart = compositionSelection &&
-          (selectionRevealsLineMarkers(compositionSelection.left, line.from, to, line.from, line.to) ||
-            selectionRevealsLineMarkers(compositionSelection.right, line.from, to, line.from, line.to))
-        if (!revealedAtStart && !selectionRevealsLineMarkers(selection, line.from, to, line.from, line.to)) {
-          out.push(hideDeco.range(line.from, to))
+          (reveals(compositionSelection.left) || reveals(compositionSelection.right))
+        if (!revealedAtStart && !reveals(selection)) {
+          // 引用标记仍由引用条呈现；保留引用内容区内的实际空白。同行多层
+          // 无序标记沿用最内层圆点，前面的标记保留一列占位。
+          const prefix = doc.sliceString(line.from, node.from).replace(/> ?/g, '').replace(/[-+*]/g, ' ')
+          if (prefix) listMarkerPrefixes.set(line.number, prefix)
+          out.push(hideDeco.range(line.from, node.to))
         } else {
           addLineCls(line.number, LIVE_CLASS_NAMES.listMarkerVisible)
         }
@@ -1684,9 +1705,7 @@ function emitForRange(
       case 'TaskMarker': {
         if (!touches(node.from, node.to)) {
           const checked = doc.sliceString(node.from + 1, Math.min(node.from + 2, node.to)) !== ' '
-          // 区间吞并标记后一个空格：checkbox 与正文的空隙由 widget 的
-          // margin 表达，与普通列表行「圆点 margin」同口径，不再叠加
-          // 空格占位（两种行的符号→正文间距相等）
+          // checkbox 与正文的空隙由 widget margin 表达，不叠加标记后一个空格。
           out.push(taskCheckboxDecos[checked ? 1 : 0]!.range(node.from, markerEnd(node)))
         }
         return
@@ -1710,6 +1729,11 @@ function emitForRange(
       out.push((calloutType !== undefined
         ? calloutLineDeco(cls, calloutType, grid)
         : grid ? tableGridLineDeco(cls, grid.kind, grid.plan) : lineDeco(cls)).range(line.from))
+      const prefix = listMarkerPrefixes.get(line.number)
+      // 表格网格行的圆点单独绘制在行缘，源前缀不能额外占一个 grid item。
+      if (prefix && !grid) {
+        out.push(Decoration.widget({ widget: new ListMarkerIndentWidget(prefix), side: -1 }).range(line.from))
+      }
     }
   }
   return out

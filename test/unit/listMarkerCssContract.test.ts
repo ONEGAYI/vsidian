@@ -25,6 +25,12 @@ describe('列表点号层级样式（Live 伪圆点按深度分级）', () => {
     )
     // 基线规则不得携带深度修饰（携带即二级也被吃成实心）
     expect(base).not.toMatch(/-d\d/)
+    expect(css).not.toContain('--_vsidian-list-indent')
+  })
+
+  it('源码缩进是独立首行占位，自定义 content 不覆盖它，显形时不画伪元素', () => {
+    expect(rule('.vsidian-list-marker-indent')).toMatch(/white-space:\s*pre;/)
+    expect(rule('.vsidian-list-marker-visible::before')).toMatch(/display:\s*none;/)
   })
 
   it('二级无序列表：空心圆点（与阅读侧 circle marker 同语义）', () => {

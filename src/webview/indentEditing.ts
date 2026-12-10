@@ -3,8 +3,8 @@
 //
 // 行为（缩进单位的单一事实源在 shared/listPrefix.ts）：
 // - Tab：每受影响行调整到目标缩进列；Shift+Tab 从落点删除至多一级宽度
-//   的连续空白（不足全删）。列表行一级宽度对齐上方最近项的
-//   内容列（未达补齐、已达加深其标记宽，#121）；同一批连续的同级项
+//   的连续空白（不足全删）。列表行对齐上方最近列表项标记后的两列
+//   （未达补齐、已达再加两列）；同一批连续的同级项
 //   沿用首项的目标列，不把一同移动的兄弟项当成父项；没有候选父项时整组不动。
 //   单光标的空有序项新建子列表时，从 1 开始。
 //   Shift+Tab 删至树父项标记列（顶级删全部缩进）。
@@ -31,6 +31,7 @@ import type { SyntaxNode, Tree } from '@lezer/common'
 import {
   dedentCutOf,
   indentUnitOf,
+  LIST_INDENT_COLUMNS,
   parseLinePrefix,
   tabIndentWidthOf,
   type LinePrefix,
@@ -195,8 +196,7 @@ function quoteBlockMove(
 }
 
 /**
- * 列表行按语法树上下文计算缩进单位：Tab 对齐上方最近项内容列
- * （tabIndentWidthOf；跨族不取自身标记宽，防越界脱离列表结构）；
+ * 列表行按语法树确定前驱：Tab 对齐其标记列之后两列，
  * Shift+Tab 升一级删至父项标记列（顶级删全部缩进）
  */
 function listUnitOf(
@@ -234,9 +234,9 @@ function listUnitOf(
         target = node && node.from !== self.from ? node : null
       }
       const cols = listMarkCols(state, target?.getChild('ListMark') ?? null)
-      column = tabIndentWidthOf(cur, cols?.contentCol ?? null, cols ? cols.contentCol - cols.markCol : 0)
+      column = tabIndentWidthOf(cur, cols?.markCol ?? null)
       const list = prefix.list
-      if (prev && cols && cur < cols.contentCol && onItemMark && self && self.to <= line.to &&
+      if (prev && cols && cur < cols.markCol + LIST_INDENT_COLUMNS && onItemMark && self && self.to <= line.to &&
           list?.digits && list.digits !== '1' && /^[ \t]*$/u.test(state.doc.sliceString(mark.to, line.to)) &&
           state.selection.ranges.length === 1 && state.selection.main.empty) {
         // 空项在当前位置新开有序子列表才从 1 开始，保留已有列表和非空编号。
@@ -369,7 +369,7 @@ function indentByDirection(view: EditorView, dir: 1 | -1): boolean {
   return true
 }
 
-/** Tab：整行缩进一级（列表行对齐父项内容起点） */
+/** Tab：整行缩进一级（子列表标记位于父项标记后两列） */
 export const indentLine: Command = (view) => indentByDirection(view, 1)
 
 /** Shift+Tab：整行反向缩进一级（至多删一级，不足全删） */

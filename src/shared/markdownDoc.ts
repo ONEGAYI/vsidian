@@ -21,14 +21,17 @@ import {
   parser as baseMarkdownParser,
   Subscript,
   Superscript,
+  type BlockContext,
   type InlineContext,
+  type Line,
   type MarkdownConfig,
   type MarkdownParser,
 } from '@lezer/markdown'
-import type { Input, SyntaxNode, Tree } from '@lezer/common'
+import { NodeProp, type Input, type SyntaxNode, type Tree } from '@lezer/common'
 import { scanMathInLine, type MathLinkLabel, type MathLinkRanges, type QuoteMarkAt } from './math'
 import { normalizeReferenceLabel } from './wikilink'
 import { isStandaloneHtmlClosingLine } from './htmlInline'
+import { childListContentColumn, LIST_INDENT_COLUMNS, listMarkerEndAt } from './listPrefix'
 
 /** 源文本区间（UTF-16 offset，end 不含）——与协议 SerChange 坐标同构 */
 export interface SourceRange {
@@ -97,7 +100,105 @@ export const markdownHighlightExtension: MarkdownConfig = {
   ],
 }
 
-export const markdownTreeParser: MarkdownParser = baseMarkdownParser.configure([
+interface ListItemFrame {
+  value: number
+  hash: number
+  hashProp: [[NodeProp<number>, number]]
+}
+type ListContext = BlockContext & { block: ListItemFrame; stack: ListItemFrame[]; readLine(): void }
+type ContextLine = Line & { depth: number }
+type ContainerSkip = (frame: ListItemFrame, cx: ListContext, line: ContextLine) => boolean
+type NativeListParser = MarkdownParser & {
+  blockNames: readonly string[]
+  blockParsers: readonly ((cx: BlockContext, line: Line) => boolean | null)[]
+  skipContextMarkup: Record<number, ContainerSkip>
+}
+
+/**
+ * Lezer 1.7.2 没有覆盖内置 ListItem 续行判定的公开扩展点。仅在本解析器上
+ * 修正两个列表容器读取的内容列，标记、分组、树节点和增量解析仍由原规则负责。
+ */
+function withTwoColumnListChildren(parser: MarkdownParser): MarkdownParser {
+  const base = parser as NativeListParser
+  const columns = new WeakMap<ListItemFrame, { marker: number; content: number }>()
+  const inFence = new WeakSet<BlockContext>()
+  const quoteColumn = (line: Line): number => {
+    const quote = line.pos > 0 ? line.text.lastIndexOf('>', line.pos - 1) : -1
+    return quote < 0 ? 0 : line.countIndent(quote + (/[ \t]/.test(line.text[quote + 1] ?? '') ? 2 : 1))
+  }
+  const lists = ['BulletList', 'OrderedList']
+  const listParsers = lists.map(name => {
+    const parse = base.blockParsers[base.blockNames.indexOf(name)]!
+    return { name, parse(cx: BlockContext, line: Line) {
+      const marker = line.indent
+      const baseColumn = line.baseIndent
+      const quote = quoteColumn(line)
+      const result = parse(cx, line)
+      if (result === null) {
+        const item = (cx as ListContext).block
+        const plan = { marker: marker - quote, content: baseColumn + item.value - quote }
+        columns.set(item, plan)
+        // 原上下文键只含相对正文列。等宽地改动缩进和标记后空白时，正文
+        // 列可以不变，但能入列的子项已变；后续块的旧 fragment 不能复用。
+        item.hash = (Math.imul(Math.imul(item.hash, 31) + plan.marker, 31) + plan.content) | 0
+        item.hashProp = [[NodeProp.contextHash, item.hash]]
+      }
+      return result
+    } }
+  })
+  const parseFence = base.blockParsers[base.blockNames.indexOf('FencedCode')]!
+  const configured = base.configure({ parseBlock: [...listParsers, {
+    name: 'FencedCode',
+    parse(cx, line) {
+      if (cx.depth === 1 || (line.next !== 96 && line.next !== 126)) return parseFence(cx, line)
+      inFence.add(cx)
+      let result: boolean | null
+      try { result = parseFence(cx, line) } finally { inFence.delete(cx) }
+      // 原生围栏在正文列退缩进时结束，但留在当前行。重新解析该行的容器
+      // 前缀，使围栏外的两格子项仍能归入父列表；围栏内不按标记放宽。
+      if (result && (line as ContextLine).depth < cx.depth && listMarkerEndAt(line.text, line.pos) >= 0) {
+        (cx as ListContext).readLine()
+      }
+      return result
+    },
+  }] }) as NativeListParser
+
+  const skips = { ...configured.skipContextMarkup }
+  const withContentColumn = (cx: ListContext, itemDepth: number, line: Line, read: () => boolean): boolean => {
+    const item = cx.stack[itemDepth]
+    if (!item) return read()
+    const original = item.value
+    const plan = columns.get(item)
+    if (!plan) return read()
+    const quote = quoteColumn(line)
+    const indent = line.indent - quote
+    // 只有仍够到实际后代正文列的行才继承其较窄的内容列。按 List → Item
+    // 两层步进，遇到引用等其它容器停下；独立围栏和引用不被外层列表吞掉。
+    let ordinary = plan.content
+    for (let depth = itemDepth + 2; depth < cx.depth; depth += 2) {
+      const child = columns.get(cx.stack[depth]!)
+      if (!child || child.marker + LIST_INDENT_COLUMNS >= ordinary) break
+      if (indent >= child.content) ordinary = Math.min(ordinary, child.content)
+    }
+    const content = indent < ordinary && !inFence.has(cx) && listMarkerEndAt(line.text, line.pos) >= 0
+      ? childListContentColumn(plan.marker, ordinary, indent)
+      : ordinary
+    item.value = Math.max(0, quote + content - line.baseIndent)
+    try { return read() } finally { item.value = original }
+  }
+  for (const name of [...lists, 'ListItem']) {
+    const id = configured.nodeSet.types.find(type => type.name === name)!.id
+    const skip = skips[id]!
+    skips[id] = (frame, cx, line) => {
+      const itemDepth = line.depth + (name === 'ListItem' ? 0 : 1)
+      return withContentColumn(cx, itemDepth, line, () => skip(frame, cx, line))
+    }
+  }
+  configured.skipContextMarkup = skips
+  return configured
+}
+
+export const markdownTreeParser: MarkdownParser = withTwoColumnListChildren(baseMarkdownParser.configure([
   GFM,
   Subscript,
   Superscript,
@@ -105,6 +206,15 @@ export const markdownTreeParser: MarkdownParser = baseMarkdownParser.configure([
   markdownHighlightExtension,
   {
     parseBlock: [{
+      name: 'VsidianListChild',
+      endLeaf(cx, line) {
+        // 已匹配父项内允许不同编号起步；有空白的减号也是显式子项。
+        // 不把有序父项内尚未补空格的单减号从 Setext 抢走。
+        return cx.parentType().name === 'ListItem' &&
+          (line as ContextLine).depth === cx.depth &&
+          listMarkerEndAt(line.text, line.pos) >= 0 && line.text.slice(line.pos) !== '-'
+      },
+    }, {
       name: 'VsidianHtmlClosingLine',
       before: 'HTMLBlock',
       parse(cx, line) {
@@ -116,7 +226,7 @@ export const markdownTreeParser: MarkdownParser = baseMarkdownParser.configure([
       },
     }],
   },
-])
+]))
 
 /** frontmatter 判定的有界扫描长度（B-3 截断口径单一事实源：live 装饰与
  *  阅读切块共用——结束行落在界限外时不识别，两视图一致降级为普通 Markdown） */

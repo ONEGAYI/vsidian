@@ -829,6 +829,7 @@ interface ViewState {
     workspaceFiles?: PaintProbe['workspaceFiles']
     textVisible: boolean
     liveEnd?: { lineTopPx: number; endGapPx: number; textPainted: boolean; blankBelow: boolean }
+    liveListMarker?: PaintProbe['liveListMarker']
     scrollerDisplay: string | null
     gutterUserSelect: string | null
     visibleLineNumbers?: string[]
@@ -3111,6 +3112,32 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand(CMD.injectMessage, uri, { kind: 'history.request', op: 'undo' })
     await poll('undo 回退唯一一笔编辑', () => (doc.getText() === MODE_DOC_TEXT ? true : undefined))
     assert(doc.getText() === MODE_DOC_TEXT, 'undo 应回到编辑前原文（切换未入撤销栈）')
+  }],
+
+  ['空列表项在 Live 原列绘制，Reading 接续正文', async () => {
+    const name = 'empty-list-continuation.md'
+    const uri = wsUri(name)
+    const text = '1. 父项\n  - \n**接续正文**\n下一行'
+    const mark = text.indexOf('- ')
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(text))
+    await openWithEditor(name)
+    await waitSessionReady(name)
+    await vscode.commands.executeCommand('onegayi.vsidian.mode.toLive', uri)
+    await vscode.commands.executeCommand(CMD.postToPanel, uri.toString(), { kind: 'view.locate', offset: mark + 2 })
+    const live = await waitViewState(name, v =>
+      v.viewMode === 'live' && v.selectionOffset === mark + 2 && !!v.paint?.liveListMarker)
+    assert(live.paint?.liveListMarker?.content === '"◦"' && live.paint.liveListMarker.indentPx > 0,
+      '有序父项下的两格空子项须在有真实缩进的源码列着色')
+    assert(/^rgba?\(/.test(live.paint?.liveListMarker?.color ?? ''), '圆点须使用主题计算色')
+
+    await vscode.commands.executeCommand(CMD.postToPanel, uri.toString(), { kind: 'view.locate', offset: mark })
+    const source = await waitViewState(name, v => v.selectionOffset === mark)
+    assert(source.paint?.liveListMarker?.content === 'none', '光标进入标记时不得重复绘制圆点')
+
+    await vscode.commands.executeCommand('onegayi.vsidian.mode.toReading', uri)
+    const reading = await waitViewState(name, v => v.viewMode === 'reading' && !!v.readingBlockCount)
+    assert(reading.readingTotalBlocks === 1, '紧邻段落应属于同一个阅读列表块')
+    assert(reading.text === text, '渲染和切换模式不能改写源码')
   }],
 
   ['模式切换锚点：以源码位置锚点恢复段落与光标，非滚动百分比（#6）', async () => {

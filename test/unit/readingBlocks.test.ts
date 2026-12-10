@@ -48,6 +48,97 @@ function sliceAt(text: string, b: ReadingBlock): string {
   return text.slice(b.start, b.end)
 }
 
+describe('Reading 列表空项的段落归属', () => {
+  it.each(['1. ', '10) ', '123456789. ', '- ', '*   ', '+ [ ] '])(
+    'Reading 与 Live 一致：%j 下方两格的有序、无序项均入列', (prefix) => {
+      const text = prefix + '父项\n  7. 子项\n    - 孙项\n  + 同级子项'
+      const blocks = splitReadingBlocks(text)
+      expect(kinds(blocks)).toEqual(['list'])
+      const body = document.createElement('div')
+      body.innerHTML = blocks[0]!.html
+      const parent = body.querySelector(':scope > :is(ol, ul) > li')!
+      const child = parent.querySelector(':scope > ol[start="7"] > li')!
+      const grandchild = child.querySelector(':scope > ul > li')!
+      expect(grandchild.textContent).toBe('孙项')
+      expect(parent.querySelector(':scope > ul > li')?.textContent).toBe('同级子项')
+      expect(Number(child.getAttribute('data-vsidian-src-start'))).toBe(text.indexOf('  7.'))
+    })
+
+  it.each([
+    ['已有同级子项', '- 父项\n  - 子项\n  - \n'],
+    ['首个子项的单减号不是 Setext 下划线', '- 父项\n  - \n'],
+    ['有序父项仍保留原有内容列', '1. 父项\n   - 子项\n   - \n'],
+  ])('%s：紧邻正文补入空项，源锚点覆盖原来的两处', (_label, prefix) => {
+    const paragraph = '**接续标题**\n接续正文'
+    const text = prefix + paragraph + '\n\n列表外段落'
+    const blocks = splitReadingBlocks(text)
+    expect(kinds(blocks)).toEqual(['list', 'paragraph'])
+    expect(sliceAt(text, blocks[0]!)).toBe(prefix + paragraph)
+
+    const body = document.createElement('div')
+    body.innerHTML = blocks[0]!.html
+    const item = body.querySelector(':is(ul, ol) > li > ul > li:last-child')!
+    expect(item.querySelector('strong')?.textContent).toBe('接续标题')
+    expect(item.textContent).toContain('接续正文')
+    expect(Number(item.getAttribute('data-vsidian-src-start'))).toBe(prefix.lastIndexOf('\n', prefix.length - 2) + 1)
+    expect(Number(item.getAttribute('data-vsidian-src-end'))).toBe(prefix.length + paragraph.length)
+    expect(body.querySelector('h2')).toBeNull()
+  })
+
+  it.each([
+    ['\n段落', 'paragraph'],
+    ['# 标题', 'heading'],
+    ['\x60\x60\x60js\nconst value = 1\n\x60\x60\x60', 'code-block'],
+  ])('空项不吞并其他段落或块：%j', (next, kind) => {
+    const text = '- 父项\n  - 子项\n  - \n' + next
+    expect(kinds(splitReadingBlocks(text))).toEqual(['list', kind])
+  })
+
+  it('旧宽缩进与两格新项可并存，子项内代码照常渲染', () => {
+    const text = ['123456789. 父项', '           - 旧项', '  - 新项', '    ```text', '    - 代码', '    ```'].join('\n')
+    const [block] = splitReadingBlocks(text)
+    const body = document.createElement('div')
+    body.innerHTML = block!.html
+    const items = body.querySelectorAll('ol > li > ul > li')
+    expect(items).toHaveLength(2)
+    expect(items[0]!.textContent.trim()).toBe('旧项')
+    expect(items[1]!.querySelector('pre code')?.textContent).toBe('- 代码\n')
+    expect(Number(items[1]!.getAttribute('data-vsidian-src-start'))).toBe(text.indexOf('  - 新项'))
+  })
+
+  it.each(['', '> '])('Reading 在退缩进的子项前结束未闭合围栏（引用前缀 %j）', (quote) => {
+    const text = ['10. parent', '    ~~~text', '    code', '    - literal', '  - child', '  - sibling']
+      .map(line => quote + line).join('\n')
+    const [block] = splitReadingBlocks(text)
+    const body = document.createElement('div')
+    body.innerHTML = block!.html
+    expect(body.querySelector('ol > li > pre code')?.textContent).toBe('code\n- literal\n')
+    const items = body.querySelectorAll('ol > li > ul > li')
+    expect(Array.from(items, li => li.textContent.trim())).toEqual(['child', 'sibling'])
+  })
+
+  it('首个空子项后的续段和孙项仍只属于该项，与同级项共用列表', () => {
+    const text = '1. 父项\n  - \n    子项正文\n    - 孙项\n  - 同级项'
+    const blocks = splitReadingBlocks(text)
+    expect(kinds(blocks)).toEqual(['list'])
+    const body = document.createElement('div')
+    body.innerHTML = blocks[0]!.html
+    const childLists = body.querySelectorAll('ol > li > ul')
+    expect(childLists).toHaveLength(1)
+    const children = childLists[0]!.querySelectorAll(':scope > li')
+    expect(children).toHaveLength(2)
+    expect(children[0]!.textContent).toContain('子项正文')
+    expect(children[0]!.querySelector(':scope > ul > li')?.textContent.trim()).toBe('孙项')
+    expect(children[1]!.textContent.trim()).toBe('同级项')
+    expect(Number(children[0]!.getAttribute('data-vsidian-src-end'))).toBe(text.indexOf('\n  - 同级项'))
+  })
+
+  it('不吞并引用外的段落，也不将真正的 Setext 下划线改成子项', () => {
+    expect(kinds(splitReadingBlocks('> - \n引用外'))).toEqual(['blockquote', 'paragraph'])
+    expect(splitReadingBlocks('- 标题\n  -- \n')[0]?.html).toContain('<h2>标题</h2>')
+  })
+})
+
 describe('splitReadingBlocks：语义切块与源锚点', () => {
   const blocks = splitReadingBlocks(DOC)
 

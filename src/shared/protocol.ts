@@ -3119,6 +3119,8 @@ export interface PaintProbe {
   }
   /** Live 文末：真实行盒、文字命中与下方留白（按需视口探针）。 */
   liveEnd?: { lineTopPx: number; endGapPx: number; textPainted: boolean; blankBelow: boolean }
+  /** Live 首个可见无序项的字形与独立缩进（源码态 content 为 none）。 */
+  liveListMarker?: { content: string; color: string; indentPx: number }
   /** #305 本地轻提示：不拦截命中，文字范围与样式确认实际可见。 */
   toast?: { visible: boolean; text: string; severity: string; background: string; foreground: string; pointerEvents: string }
   /** T05（#544）悬停引用浮窗绘制观测（无浮窗时缺省）：elementFromPoint

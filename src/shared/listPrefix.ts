@@ -16,6 +16,27 @@
 //
 // 本模块不依赖 vscode/DOM/CM6（node 单测直驱；宿主与 webview 双产物共用）。
 
+/** 源码中列表标记到直属子标记的最小列差，也是 Tab 写入的一层。 */
+export const LIST_INDENT_COLUMNS = 2
+
+const structuralListMarker = /[-+*]|\d{1,9}[.)]/y
+
+/** 语法层使用的列表标记边界：不把分割线或未跟分隔的普通文本入列。 */
+export function listMarkerEndAt(text: string, from: number, to = text.length): number {
+  structuralListMarker.lastIndex = from
+  const mark = structuralListMarker.exec(text)?.[0]
+  if (!mark) return -1
+  const end = from + mark.length
+  if (end > to || (end < to && text[end] !== ' ' && text[end] !== '\t')) return -1
+  if ((mark === '-' || mark === '*') && /^([-*])(?:[ \t]*\1){2,}[ \t]*$/.test(text.slice(from, to))) return -1
+  return end
+}
+
+/** 只放宽子列表，不改变同一标记后的正文、代码、引用和表格内容列。 */
+export function childListContentColumn(marker: number, content: number, child: number): number {
+  return child >= marker + LIST_INDENT_COLUMNS ? Math.min(content, child) : content
+}
+
 /** 列表标记形态（ListPrefix.mark 的细分；mark 为空时为 null） */
 export interface ListMarkShape {
   /** 无序标记字符；有序时空串 */
@@ -196,15 +217,12 @@ export interface LineIndentUnit {
 const PLAIN_INDENT_WIDTH = 2
 
 /**
- * 行的缩进单位（#120）。列表行一级缩进的宽度基准：同族场景下自身标记
- * 总宽与上方项内容列相等（Tab 主路径经 tabIndentWidthOf 带语法树上下文
- * 对齐上方最近项内容列，本函数的列表分支保留同族参考值，供无树上下文
- * 的消费方与文档对照）；普通行与纯引用行固定 2 空格。prefix 传 null
- * 表示不按前缀解析（普通行或代码块内）。
+ * 列表缩进从引用前缀右端起算，与编号、任务标记和分隔空白的宽度无关。
+ * 普通行与纯引用行仍从行首缩进；prefix 为 null 时不按结构前缀解析。
  */
 export function indentUnitOf(prefix: LinePrefix | null): LineIndentUnit {
   if (prefix && prefix.mark) {
-    return { offset: prefix.quote.length, width: prefix.mark.length }
+    return { offset: prefix.quote.length, width: LIST_INDENT_COLUMNS }
   }
   return { offset: 0, width: PLAIN_INDENT_WIDTH }
 }
@@ -222,18 +240,10 @@ export function dedentCutOf(line: string, unit: LineIndentUnit): { from: number;
 }
 
 /**
- * Tab 的目标缩进宽度（#121 验收修正：对齐上方最近项的内容列，而非取
- * 自身标记宽——跨族标记宽不同时后者会越界，令该行脱离列表结构成续行
- * 或代码块）。curIndent 为当前行的列表缩进宽（相对引用前缀右端）；
- * prevContentCol / prevMarkWidth 为上方最近列表项的内容列与标记总宽
- * （调用方从语法树取：前驱兄弟项，无前驱则父项），无上方项传 null。
- * - 未达内容列：补齐到内容列（Tab 后成为其子项）
- * - 已达或超过：加深一级（当前缩进 + 其标记总宽）
- * - 无上方项（首项）：普通行语义，当前缩进 + 固定宽度
+ * Tab 对齐前驱列表项标记列之后的两列；已达该列或没有前驱时再加两列。
+ * 两个坐标均相对引用前缀右端，不按正文列计算。
  */
-export function tabIndentWidthOf(curIndent: number, prevContentCol: number | null, prevMarkWidth: number): number {
-  if (prevContentCol === null) {
-    return curIndent + PLAIN_INDENT_WIDTH
-  }
-  return curIndent < prevContentCol ? prevContentCol : curIndent + prevMarkWidth
+export function tabIndentWidthOf(curIndent: number, prevMarkCol: number | null): number {
+  const childCol = prevMarkCol === null ? curIndent : prevMarkCol + LIST_INDENT_COLUMNS
+  return curIndent < childCol ? childCol : curIndent + LIST_INDENT_COLUMNS
 }

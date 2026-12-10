@@ -8,6 +8,7 @@
 //   解析器（含 GFM：任务列表 TaskMarker、删除线等），live 装饰的语义来源
 import { describe, it, expect } from 'vitest'
 import { Text } from '@codemirror/state'
+import { TreeFragment } from '@lezer/common'
 import {
   chainAt,
   docInput,
@@ -74,6 +75,93 @@ describe('frontmatterRange：frontmatter 边界判定（两视图共用语义）
 })
 
 describe('markdownTreeParser + docInput：解析器与输入适配', () => {
+  it.each(['1. ', '10) ', '123456789. ', '- ', '*   ', '+ [ ] '])(
+    '列表前缀 %j 不影响两列一级：混合与连续三层保留原标记坐标', (prefix) => {
+      const text = prefix + '父项\n  7. 子项\n    - 孙项\n  + 同级子项\n- 外层'
+      const tree = markdownTreeParser.parse(docInput(Text.of(text.split('\n'))))
+      const markers = [
+        { line: '7. 子项', marker: '7.', depth: 2 },
+        { line: '- 孙项', marker: '-', depth: 3 },
+        { line: '+ 同级子项', marker: '+', depth: 2 },
+        { line: '- 外层', marker: '-', depth: 1 },
+      ]
+      for (const { line, marker, depth } of markers) {
+        const from = text.indexOf(line)
+        const chain = chainAt(tree, from + marker.length)
+        expect(chain.filter(node => node.name === 'ListItem'), line).toHaveLength(depth)
+        expect(chain.at(-1)?.name, line).toBe('ListMark')
+        expect(chain.at(-1)?.from, line).toBe(from)
+      }
+    })
+
+  it('有序父项内带分隔空白的单减号是空子项，裸减号仍可作为 Setext', () => {
+    const body = '1. 父项\n   - \n2. 后项'
+    const parse = (text: string) => markdownTreeParser.parse(docInput(Text.of(text.split('\n'))))
+    expect(chainAt(parse(body), body.indexOf('-') + 1).map(n => n.name).slice(-3))
+      .toEqual(['BulletList', 'ListItem', 'ListMark'])
+    const bare = body.replace('- ', '-')
+    expect(chainAt(parse(bare), bare.indexOf('-') + 1).map(n => n.name)).toContain('SetextHeading2')
+  })
+
+  it('保留旧宽编号的较宽缩进，代码围栏内的减号不变成子项', () => {
+    const text = ['123456789. 父项', '           - 旧项', '  - 新项', '    ```text', '    - 代码', '    ```'].join('\n')
+    const tree = markdownTreeParser.parse(docInput(Text.of(text.split('\n'))))
+    for (const marker of ['- 旧项', '- 新项']) {
+      expect(chainAt(tree, text.indexOf(marker) + 1).filter(node => node.name === 'ListItem')).toHaveLength(2)
+    }
+    const code = chainAt(tree, text.indexOf('- 代码') + 1).map(node => node.name)
+    expect(code).toContain('FencedCode')
+    expect(code).not.toContain('ListMark')
+  })
+
+  it.each(['', '> '])('退缩进的紧凑子项结束未闭合围栏（引用前缀 %j）', (quote) => {
+    const text = ['10. parent', '    ~~~text', '    code', '    - literal', '  - child', '  - sibling']
+      .map(line => quote + line).join('\n')
+    const tree = markdownTreeParser.parse(docInput(Text.of(text.split('\n'))))
+    const literal = chainAt(tree, text.indexOf('- literal') + 1)
+    expect(literal.at(-1)?.name).toBe('CodeText')
+    expect(literal.find(n => n.name === 'FencedCode')?.to).toBe(text.indexOf(`\n${quote}  - child`))
+    for (const marker of ['- child', '- sibling']) {
+      const chain = chainAt(tree, text.indexOf(marker) + 1)
+      expect(chain.at(-1)?.name).toBe('ListMark')
+      expect(chain.filter(n => n.name === 'ListItem')).toHaveLength(2)
+    }
+  })
+
+  it('改变标记列但不改变正文列时，增量解析也会重新判定子项层级', () => {
+    const tail = 'head\nparent\n    body 0' + ' x'.repeat(14) +
+      '\n  - possible child\n  - child 2\n\n' + 'tail long sentence\n'.repeat(150)
+    const oldDoc = Text.of(('  - ' + tail).split('\n'))
+    const newDoc = Text.of(('-   ' + tail).split('\n'))
+    const oldTree = markdownTreeParser.parse(docInput(oldDoc))
+    const fragments = TreeFragment.applyChanges(TreeFragment.addTree(oldTree), [
+      { fromA: 0, toA: 4, fromB: 0, toB: 4 },
+    ])
+    const full = markdownTreeParser.parse(docInput(newDoc))
+    const incremental = markdownTreeParser.parse(docInput(newDoc), fragments)
+    const at = newDoc.toString().indexOf('- possible child') + 1
+    expect(chainAt(oldTree, at).filter(node => node.name === 'ListItem')).toHaveLength(1)
+    expect(chainAt(incremental, at).filter(node => node.name === 'ListItem')).toHaveLength(2)
+    expect(incremental.toString()).toBe(full.toString())
+  })
+
+  it.each([
+    ['  > 引用外', 'Blockquote'],
+    ['  ~~~txt\n  code\n  ~~~', 'FencedCode'],
+  ])('紧凑子项不吞并未到正文列的独立块 %j', (outside, nodeName) => {
+    const prefix = '123. 父项\n  - 子项\n\n'
+    const text = prefix + outside
+    const tree = markdownTreeParser.parse(docInput(Text.of(text.split('\n'))))
+    const block = tree.topNode.lastChild!
+    expect(block.name).toBe(nodeName)
+    if (nodeName === 'FencedCode') {
+      expect(block.getChildren('CodeMark')).toHaveLength(2)
+      const code = block.getChild('CodeText')!
+      expect(text.slice(code.from, code.to).trim()).toBe('code')
+    }
+    expect(block.prevSibling?.name).toBe('OrderedList')
+  })
+
   it('解析产出块/行内节点（ATX 标题、粗体、行内代码、任务标记）', () => {
     const text = '# 标题\n\n**粗** 与 `码` 与 [x] 任务\n'
     const tree = markdownTreeParser.parse(docInput(Text.of(text.split('\n'))))

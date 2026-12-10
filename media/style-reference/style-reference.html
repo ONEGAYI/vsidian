@@ -292,7 +292,7 @@ ul.legend { padding-left: 18px; font-size: 13px; }
       <h3><code>.vsidian-list-line（+ -d{1..8} 嵌套深度修饰）</code><span class="eid">live-list-line</span></h3>
       <p class="purpose">live 列表项行；深度修饰 -d{1..8} 为本项目自有形态（Obsidian 按行 class 组合表达缩进）。</p>
       <p class="views"><span class="badge">实时预览</span> <span class="support support-direct">direct</span></p>
-<p class="states">状态：行首列表标记仅在标记及相邻空格附近显形。</p>
+<p class="states">状态：光标进入行首标记邻域或选区覆盖该行时，显形无序列表标记。空项末尾的正文落点仍显示圆点。</p>
       <p class="obsidian">Obsidian 对应：.HyperMD-list-line（Obsidian 列表行类族）</p>
 <p class="aliases">别名承诺：<code>HyperMD-list-line</code></p>
       <p class="dom">DOM 关系：live 容器内 .cm-line 行元素；与 bullet/ordered 修饰叠加。</p>
@@ -304,7 +304,7 @@ ul.legend { padding-left: 18px; font-size: 13px; }
     </article>
     <article class="entry" id="live-list-bullet">
       <h3><code>.vsidian-list-bullet</code><span class="eid">live-list-bullet</span></h3>
-      <p class="purpose">无序列表行修饰：标记隐藏后以 ::before 圆点呈现；圆点按嵌套深度分级（与阅读侧 marker 语义对齐）：一级实心 •、二级空心 ◦、三级起实心方块 ▪——空心专表二级子列表（此前全层级实心与阅读视图不一致已修复）。阅读侧同语义经显式 list-style-type 钉住（disc/circle/square，不依赖 UA 默认）。</p>
+      <p class="purpose">无序列表行修饰：Live 在源码标记列绘制 ::before 圆点，空项也绘制。嵌套深度只决定字形：一级实心 •、二级空心 ◦、三级起实心方块 ▪。阅读侧按列表结构对齐，显式使用 disc、circle、square。</p>
       <p class="views"><span class="badge">实时预览</span><span class="badge">阅读</span> <span class="support support-native">native</span></p>
 <p class="states">状态：与 .vsidian-list-marker-visible 互斥（源码标记显形时抑制伪圆点）；深度分级随 -d{1..8} 行类组合。</p>
       <p class="obsidian">Obsidian 对应：无直接对应（Obsidian 由 .cm-formatting-list 隐藏 + 原生列表样式承担）</p>
@@ -313,7 +313,7 @@ ul.legend { padding-left: 18px; font-size: 13px; }
       <pre><code>.vsidian-list-line.vsidian-list-bullet::before {
   color: #61afef;
 }</code></pre>
-      <p class="verify">验证：单元 liveDecorations：bullet/ordered 修饰契约；单元 listMarkerCssContract：双视图层级字形钉规则</p>
+      <p class="verify">验证：单元 liveDecorations：bullet/ordered 修饰契约；单元 listMarkerCssContract：双视图层级字形钉规则；浏览器 tabIndent：圆点与源码列的像素对照；集成 paint.liveListMarker：空项显示与源码显形</p>
       <p class="life">引入：#8（2026-09-24；层级分级 2026-10 修复）</p>
     </article>
     <article class="entry" id="live-list-ordered">
@@ -334,7 +334,7 @@ ul.legend { padding-left: 18px; font-size: 13px; }
       <h3><code>.vsidian-list-marker-visible</code><span class="eid">live-list-marker-visible</span></h3>
       <p class="purpose">无序列表源码标记显形时抑制 ::before 伪圆点，避免双圆点。</p>
       <p class="views"><span class="badge">实时预览</span> <span class="support support-native">native</span></p>
-<p class="states">状态：光标进入标记邻域时附加。</p>
+<p class="states">状态：光标进入标记邻域或选区覆盖该行时附加。</p>
       <p class="obsidian">Obsidian 对应：无直接对应</p>
 
       <p class="dom">DOM 关系：列表行级叠加状态类。</p>
@@ -675,7 +675,7 @@ ul.legend { padding-left: 18px; font-size: 13px; }
     </article>
     <article class="entry" id="reading-list">
       <h3><code>.vsidian-reading-list（块类）+ 内层 ul/ol/li 嵌套（li 带源锚点）</code><span class="eid">reading-list</span></h3>
-      <p class="purpose">阅读列表块（整块还原嵌套结构）。</p>
+      <p class="purpose">阅读列表块（整块还原嵌套结构）。空无序项接续紧邻的普通段落时，条目的源锚点仍从标记行开始。</p>
       <p class="views"><span class="badge">阅读</span> <span class="support support-direct">direct</span></p>
 
       <p class="obsidian">Obsidian 对应：.markdown-preview-view ul / ol / li</p>

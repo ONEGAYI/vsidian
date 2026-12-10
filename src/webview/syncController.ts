@@ -12723,8 +12723,17 @@ export class WebviewSyncController {
         }
       }
     }
+    const listLine = this.viewMode === 'live'
+      ? view.contentDOM.querySelector<HTMLElement>('.cm-line.vsidian-list-bullet')
+      : null
+    const listMarkerStyle = listLine && hitPaintedElement(listLine) ? getComputedStyle(listLine, '::before') : null
     return {
       textVisible,
+      liveListMarker: listMarkerStyle ? {
+        content: listMarkerStyle.content,
+        color: listMarkerStyle.color,
+        indentPx: listLine?.querySelector('.vsidian-list-marker-indent')?.getBoundingClientRect().width ?? 0,
+      } : undefined,
       exportMenuFolderPainted,
       workspaceFiles,
       liveEnd,

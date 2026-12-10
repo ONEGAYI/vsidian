@@ -223,15 +223,14 @@ try {
   })
   const quoteListLayout = await page.locator('.vsidian-quote-line').evaluateAll((lines) =>
     lines.map(line => ({ list: line.classList.contains('vsidian-list-line'),
-      depth2: line.classList.contains('vsidian-list-line-d2'),
-      padding: parseFloat(getComputedStyle(line).paddingLeft),
-      font: parseFloat(getComputedStyle(line).fontSize) })))
+      bullet: getComputedStyle(line, '::before').content,
+      indent: line.querySelector('.vsidian-list-marker-indent')?.textContent ?? '',
+      padding: parseFloat(getComputedStyle(line).paddingLeft) })))
   const quotePadding = quoteListLayout.find(line => !line.list).padding
-  assert.ok(quoteListLayout.some(line => line.list && line.depth2), '夹具应真实渲染嵌套列表')
+  assert.deepEqual(quoteListLayout.filter(line => line.list).map(line => [line.bullet, line.indent]),
+    [['"•"', ''], ['none', ''], ['"◦"', '  ']], '引用内容首行、续行和子项按源码空白排版')
   for (const line of quoteListLayout.filter(line => line.list)) {
-    const expected = quotePadding + (line.depth2 ? 1.6 * line.font : 0)
-    assert.ok(Math.abs(line.padding - expected) < 0.1,
-      `列表首行、续行、子列表应叠加引用块内容边距：${JSON.stringify({ line, expected })}`)
+    assert.equal(line.padding, quotePadding, '列表层级不改变引用内容边距')
   }
 
   assert.deepEqual(errors, [], '页面不得有脚本错误')
