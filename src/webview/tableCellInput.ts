@@ -39,7 +39,7 @@ export function createTableCellInput({ editableGridCellAt, deleteGridCellBreak, 
     readonly input = document.createElement('textarea')
     readonly caret = document.createElement('div')
     composing = false
-    private forwardCompositionData = false
+    private compositionStartValue: string | null = null
     forwarding = false
     destroyed = false
     pointerSelecting = false
@@ -106,17 +106,20 @@ export function createTableCellInput({ editableGridCellAt, deleteGridCellBreak, 
         // 结构输入只发送结束信号。写入可能清掉边沿或格区标记，
         // 也可能规范化空白行，因此按组合起点判定。
         const state = view.state
-        this.forwardCompositionData = !state.field(tableBoundaryField) &&
+        const ordinaryCell = !state.field(tableBoundaryField) &&
           !state.field(tableRegionField, false) && !willNormalizeBlankRow(state)
+        this.compositionStartValue = ordinaryCell ? this.input.value : null
         view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
       })
       this.input.addEventListener('compositionend', event => {
-        const forwardData = this.forwardCompositionData
-        this.forwardCompositionData = false
+        const startValue = this.compositionStartValue
+        this.compositionStartValue = null
         this.composing = false
+        // 同文定稿（含候选曾改写又恢复）不应被行为链当成纯插入。
+        const data = startValue !== null && this.input.value !== startValue ? event.data : ''
         // 普通格定稿先进入组合净变更，再交给外层行为链。
-        this.commit(forwardData ? 'input.type.compose' : 'input.type')
-        view.contentDOM.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: forwardData ? event.data : '' }))
+        this.commit(startValue === null ? 'input.type' : 'input.type.compose')
+        view.contentDOM.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data }))
         this.refresh()
       })
       view.dom.addEventListener('focusin', this.onFocus)

@@ -264,6 +264,27 @@ try {
   await cdp.detach()
   console.log('PASS 原生组合输入定稿落在零宽格')
 
+  const sameTextSource = source.replace('|| y |', '| ·· | y |')
+  const secondDot = sameTextSource.indexOf('··') + 1
+  for (const preview of ['·', '候选']) {
+    await init(sameTextSource)
+    await page.evaluate(() => window.registerTableInlineCodeRule())
+    await page.locator('.vsidian-table-grid-row').last().locator('.vsidian-table-grid-cell').first().click()
+    await page.keyboard.press('End')
+    await page.keyboard.press('Shift+ArrowLeft')
+    const { from, to } = await read()
+    assert.deepEqual([from, to], [secondDot, secondDot + 1], '只选中第二个间隔号')
+    const sameTextIme = await page.context().newCDPSession(page)
+    await sameTextIme.send('Input.imeSetComposition', { text: preview, selectionStart: preview.length, selectionEnd: preview.length })
+    assert.equal((await read()).text, sameTextSource.slice(0, from) + preview + sameTextSource.slice(to))
+    assert.deepEqual(await page.evaluate(() => window.tableRuleInputs()), [], '候选期不驱动行为链')
+    await sameTextIme.send('Input.insertText', { text: '·' })
+    assert.equal((await read()).text, sameTextSource, '同文定稿不得误触发连击替换')
+    assert.deepEqual(await page.evaluate(() => window.tableRuleInputs()), [], '格内文本无净变化时不驱动行为链')
+    await sameTextIme.detach()
+  }
+  console.log('PASS 格内选区同文定稿不触发规则，候选改写后恢复原文同样不触发')
+
   for (const committed of ['你', '(']) {
     await init()
     await page.evaluate(() => window.registerTableInlineCodeRule())
