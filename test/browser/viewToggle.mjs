@@ -38,6 +38,12 @@ try {
     await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
     await page.addScriptTag({ path: output })
     await page.evaluate(() => window.initDoc('# 标题\n\n正文段。'))
+    const liveScroller = page.locator('.vsidian-view-live .cm-scroller')
+    await page.waitForFunction(() => {
+      const scroller = document.querySelector('.vsidian-view-live .cm-scroller')
+      return parseFloat(scroller?.style.getPropertyValue('--_vsidian-live-end-space') ?? '') > 0
+    })
+    assert.equal(await liveScroller.evaluate((el) => el.scrollTop), 0, '短文留白测量后仍应停在文首')
 
     // ---- 双侧栏开关分居首尾，原有工具栏按钮相对顺序不变 ----
     assert.deepEqual(await page.evaluate(() => window.toolbarOrder()), [
@@ -275,7 +281,6 @@ try {
       'reading 重建后视口应稳定在离开时位置')
 
     // 滚轮抵达 Live 正文的滚动末端时，末行仍可读，下方留白不算正文。
-    const liveScroller = page.locator('.vsidian-view-live .cm-scroller')
     for (const [scenario, height, tail, scrollBack] of [
       ['普通行', 640, '这是文档的最后一行。', 0],
       ['Callout', 480, '> [!note] 文末提示\n> 这是文档的最后一行。', 0],
@@ -298,7 +303,7 @@ try {
         const scroller = document.querySelector('.vsidian-view-live .cm-scroller')
         return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1
       })
-      const paintAtEnd = await lastLine.evaluate((line) => {
+      const readTailPaint = () => lastLine.evaluate((line) => {
         const scroller = line.closest('.cm-scroller')
         const viewport = scroller.getBoundingClientRect()
         const rect = line.getBoundingClientRect()
@@ -313,6 +318,7 @@ try {
           blankBelow: scroller.contains(blank) && !blank.closest('.cm-line'),
         }
       })
+      const paintAtEnd = await readTailPaint()
       assert.ok(Math.abs(paintAtEnd.top) <= 5 && paintAtEnd.textVisible && paintAtEnd.blankBelow,
         `Live 滚动到底时末行应显示在视口首行，下方是空白（${scenario}）：${JSON.stringify(paintAtEnd)}`)
       let savedTop = paintAtEnd.top
@@ -345,6 +351,45 @@ try {
         const top = await lastLine.evaluate((line) =>
           line.getBoundingClientRect().top - line.closest('.cm-scroller').getBoundingClientRect().top)
         assert.ok(Math.abs(top - savedTop) <= 2, `文末表格重挂后再次触底应对齐（${savedTop} → ${top}）`)
+      }
+      if (scenario === '折行') {
+        for (const gapBeforeReflow of [0, 120]) {
+          const before = await liveScroller.evaluate((el) => {
+            const height = el.clientHeight
+            const maxHeight = el.style.maxHeight
+            const space = parseFloat(el.style.getPropertyValue('--_vsidian-live-end-space'))
+            el.style.maxHeight = (height - 80) + 'px'
+            return { height, maxHeight, space }
+          })
+          await page.waitForFunction(({ height, space }) => {
+            const el = document.querySelector('.vsidian-view-live .cm-scroller')
+            return el.clientHeight < height && parseFloat(el.style.getPropertyValue('--_vsidian-live-end-space')) < space
+          }, before)
+          // 在同一个任务里扩大滚动口，并按仍未重测的滚动范围定位；对应滚轮先于
+          // CodeMirror 布局写回抵达旧末端的次序。后续测量和绘制继续走真实控制器。
+          const oldLayout = await liveScroller.evaluate((el, { maxHeight, gap }) => {
+            const space = parseFloat(el.style.getPropertyValue('--_vsidian-live-end-space'))
+            el.style.maxHeight = maxHeight
+            const height = el.clientHeight
+            el.scrollTop = el.scrollHeight - height - gap
+            return { space, height, gap: el.scrollHeight - height - el.scrollTop }
+          }, { maxHeight: before.maxHeight, gap: gapBeforeReflow })
+          assert.equal(oldLayout.height, before.height, '前置条件：滚动口已扩大')
+          assert.ok(Math.abs(oldLayout.gap - gapBeforeReflow) <= 1, '前置条件：留白重测前的位置有效')
+          await page.waitForFunction((space) => {
+            const el = document.querySelector('.vsidian-view-live .cm-scroller')
+            return parseFloat(el.style.getPropertyValue('--_vsidian-live-end-space')) > space
+          }, oldLayout.space)
+          const gap = await liveScroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)
+          if (gapBeforeReflow === 0) {
+            assert.ok(gap <= 1, `留白重测后应停在新末端，实际距底 ${gap}px`)
+            const paint = await readTailPaint()
+            assert.ok(Math.abs(paint.top) <= 5 && paint.textVisible && paint.blankBelow,
+              `留白重测后末行仍应绘在视口首行：${JSON.stringify(paint)}`)
+          } else {
+            assert.ok(gap > 1, '原先不在滚动末端时，留白重测不得把视口拉到底')
+          }
+        }
       }
     }
     assert.ok(!(await page.evaluate(() => window.readHostMessages())).some(({ kind }) => kind === 'edit.request'),
