@@ -8,13 +8,13 @@
 //   open/close 形态；登记新符号只需在 SYMBOL_AUTOCLOSE_REGISTRY 追加
 //   条目并在 test/unit/symbols.test.ts 的参数化用例中钉住行为，不需要
 //   修改本模块以外的条件分支。
-// - 抑制条件逐项显式登记（suppressBefore/suppressAfter/mirrorAtRunStartOnly），
+// - 抑制条件逐项登记（左右邻接、词字符、连续串首），
 //   不能把包裹清单（formatOperations 的 INLINE 表）当作无条件补全清单——
 //   两侧语义不同：包裹认「已有选区的围栏标记」，补全认「无选区时的
 //   起始符号」，后者受邻接字符与代码上下文约束。
 // - #151：右邻抑制为差异化双口径——括号引号登记生态口径（isBodyChar：
-//   右邻非空白且非注册表闭合字符即不补全），Markdown 触发符维持既有
-//   词字符口径（isWordChar）不动。
+//   右邻非空白且非注册表闭合字符即不补全）；Markdown 触发符按词字符拦截，
+//   反引号只查右邻，其余五个符号查两侧。
 // - 本模块不依赖 vscode/DOM/语法树：代码上下文（inCode）由调用方按
 //   语法树判定后传入，保持纯逻辑可单测。
 
@@ -69,10 +69,10 @@ export interface SymbolPairEntry {
   readonly tabEscape?: boolean
   /** 左邻字符抑制（返回 true 不补全）：转义反斜杠、英文撇号的词内形态 */
   readonly suppressBefore?: (charBefore: string) => boolean
-  /** 右邻字符抑制（返回 true 不补全）：括号引号登记生态口径（#151——
-   *  右邻为非空白且非闭合类字符的「正文中间形态」不补全，isBodyChar）；
-   *  Markdown 触发符登记词中间防误触（isWordChar，既有行为） */
+  /** 右邻字符抑制（返回 true 不补全）：括号引号用正文中间口径 isBodyChar（#151） */
   readonly suppressAfter?: (charAfter: string) => boolean
+  /** Markdown 触发符的词字符抑制：either 为任一侧，after 为仅右侧（反引号） */
+  readonly suppressWordNeighbor?: 'either' | 'after'
   /** 自反触发符（open === close）仅在连续串首键入时补全——钉住星号
    *  契约 `| → *|* → **| → ***|` 的第三步：左侧已有同字符（如 `**|`）
    *  再键入不补对。括号引号无此字段（连续开括号各自补全） */
@@ -84,7 +84,7 @@ export interface SymbolPairEntry {
  *  文字处理」）。不作为围栏起点 */
 const escapedSuppress = (charBefore: string): boolean => charBefore === '\\'
 
-/** 词类字符（Unicode 字母/数字）：Markdown 触发符右邻抑制与英文撇号
+/** 词类字符（Unicode 字母/数字）：Markdown 触发符邻接抑制与英文撇号
  *  左邻抑制共用——词中间（含中文词内）键入按普通文字处理 */
 const isWordChar = (ch: string): boolean => /\p{L}|\p{N}/u.test(ch)
 
@@ -103,10 +103,8 @@ const isWordChar = (ch: string): boolean => /\p{L}|\p{N}/u.test(ch)
 const isBodyChar = (ch: string): boolean =>
   ch !== '' && !/\s/u.test(ch) && !REGISTRY_CLOSE_CHARS.has(ch)
 
-/** Markdown 触发符的邻接抑制集合（`* _ ~ ` = $` 共用形态）：
- *  左邻转义、右邻词字符（词中间不补——flanking 防误触的保守默认值）、
- *  仅串首补全 */
-function markdownTrigger(open: string): SymbolPairEntry {
+/** Markdown 触发符仅在串首补全，左邻转义或指定侧紧贴词字符时保留原输入。 */
+function markdownTrigger(open: string, suppressWordNeighbor: SymbolPairEntry['suppressWordNeighbor'] = 'either'): SymbolPairEntry {
   return {
     open,
     close: open,
@@ -116,7 +114,7 @@ function markdownTrigger(open: string): SymbolPairEntry {
     // Tab 越界：树围栏路径（$ 由调用方逐项改写为不登记，见注册表注释）
     tabEscape: true,
     suppressBefore: escapedSuppress,
-    suppressAfter: isWordChar,
+    suppressWordNeighbor,
     mirrorAtRunStartOnly: true,
   }
 }
@@ -129,8 +127,7 @@ function markdownTrigger(open: string): SymbolPairEntry {
  *   三反引号围栏与 $$ 块不自动创建——非目标，保留原输入）
  * - #151：括号引号逐项登记 suppressAfter（isBodyChar）——右邻为非空白
  *   且非闭合类字符（词字符/普通标点）不补全，对齐生态惯例（此前
- *   `|word` 键 [ 会越界补出 `[|]word`）；Markdown 触发符维持词字符
- *   口径不变（右邻普通标点照常补全）
+ *   `|word` 键 [ 会越界补出 `[|]word`）；Markdown 触发符的普通标点不算词字符
  * - #124 起逐项登记 selectionWrap（有选区键入的包裹能力）：括号引号
  *   与 Markdown 触发符当前全部登记（方括号重复输入形成 [[wikilink]]
  *   类结构，星号重复包裹形成粗体），与补全清单是两个显式集合
@@ -163,7 +160,7 @@ export const SYMBOL_AUTOCLOSE_REGISTRY: readonly SymbolPairEntry[] = [
   markdownTrigger('*'),
   markdownTrigger('_'),
   markdownTrigger('~'),
-  markdownTrigger('`'),
+  markdownTrigger('`', 'after'),
   markdownTrigger('='),
   // $ 的 Tab 越界显式不登记（tabEscape 覆盖为空）：行内公式无语法节点，
   // 扫描配对的边界与公式形态学不一致（决策见 SymbolPairEntry.tabEscape 注释）
@@ -196,7 +193,7 @@ export function findAutocloseEntry(ch: string): SymbolPairEntry | null {
 
 /**
  * 无选区键入 entry.open 是否自动补全（纯判定，#123 的触发契约）。
- * 判定顺序：转义 → 代码上下文 → 左邻抑制 → 右邻抑制 → 自反串首。
+ * 只判定新配对；已有闭合符的越过与选区包裹另行处理。
  */
 export function shouldAutoclose(entry: SymbolPairEntry, ctx: AutocloseContext): boolean {
   if (entry.suppressBefore?.(ctx.charBefore)) {
@@ -206,6 +203,10 @@ export function shouldAutoclose(entry: SymbolPairEntry, ctx: AutocloseContext): 
     return false
   }
   if (entry.suppressAfter?.(ctx.charAfter)) {
+    return false
+  }
+  if (entry.suppressWordNeighbor && (isWordChar(ctx.charAfter) ||
+    (entry.suppressWordNeighbor === 'either' && isWordChar(ctx.charBefore)))) {
     return false
   }
   if (entry.mirrorAtRunStartOnly && ctx.runBefore > 0) {

@@ -3,9 +3,9 @@
 // 星号三连硬契约（| → *|* → **| → ***|）、自动空对退格同删两侧、非自动
 // 来源不接管、粘贴保持原文、中文 composition 候选不干预与提交补全/完整对
 // 不补、选区经 IME 提交单个起始符号的包裹重建（叠加/弯引号/完整对不补）、
-// 代码块内括号照补与强调抑制、转义与撇号防误触、右邻抑制生态口径
-// （#151：词字符/标点前不越界补全，空白/闭合类照补、双链骨架两键成型、
-// IME 提交同口径）、设置开关即时生效、#597 键入路径验收矩阵（未装组件
+// 代码块内括号照补与强调抑制、转义与撇号防误触、邻接抑制（#151 括号/引号
+// 右邻门控、五个 Markdown 符邻字不补、反引号词尾补全、键入与 IME 同口径）、
+// 设置开关即时生效、#597 键入路径验收矩阵（未装组件
 // 终态与旧 filter 改写逐字一致、补全/包裹单笔出站与单记录撤销、渲染帧
 // 间无中间态、多 range 键入包裹）。
 import assert from 'node:assert/strict'
@@ -775,6 +775,28 @@ try {
     await check(page, '（word', 1, 'IME 提交不补')
   })
 
+  const inputRoutes = [
+    ['键入', (page, mark) => page.keyboard.type(mark)],
+    ['IME 定稿', async (_page, mark) => {
+      await cdpSession.send('Input.imeSetComposition', { text: mark, selectionStart: 1, selectionEnd: 1 })
+      await cdpSession.send('Input.insertText', { text: mark })
+    }],
+  ]
+  for (const [route, input] of inputRoutes) {
+    for (const [mark, before, after, close = ''] of [
+      ['*', 'word', ' '], ['_', '文件', ''], ['~', '7', ''], ['=', '𠮷', ','], ['$', '金额', ''],
+      ['=', '', '𠮷'], ['_', 'a', '字'],
+      ['=', '3 ', ',字', '='],
+      ['`', '中文', '', '`'], ['(', 'func', '', ')'], ['“', '他说', '', '”'],
+    ]) {
+      await scenario(`${route}邻字：${before}▏${after} 输入 ${mark}`,
+        { doc: before + after, cursor: before.length }, async (page) => {
+          await input(page, mark)
+          await check(page, before + mark + close + after, before.length + 1, '邻接规则')
+        })
+    }
+  }
+
   // ---- 表格格内补全（格内允许括号；格区语义另有集成覆盖）----
   await scenario('表格格内键入括号照常补全', { doc: TABLE_DOC, cursor: TABLE_DOC.indexOf('1') + 1 }, async (page) => {
     await page.keyboard.type('(')
@@ -792,6 +814,13 @@ try {
     const after = await read(page)
     assert.equal(after.text, text, `${name}: ${JSON.stringify(after)}`)
     assert.deepEqual(after.ranges, expectedRanges, `${name} ranges: ${JSON.stringify(after)}`)
+  }
+  for (const [route, input] of inputRoutes) {
+    await scenario(`${route}选区包裹不受两侧紧贴文字影响`, { doc: 'a字7', cursor: 1 }, async (page) => {
+      await selectRight(page, 1)
+      await input(page, '=')
+      await checkRanges(page, 'a=字=7', [{ from: 2, to: 3 }], '原文仍选中')
+    })
   }
   await scenario('选区包裹并保持原文选中：真实键盘选择后键入星号', { doc: 'hello text', cursor: 6 }, async (page) => {
     await selectRight(page, 4)

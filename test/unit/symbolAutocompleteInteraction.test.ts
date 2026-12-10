@@ -191,16 +191,16 @@ describe('星号连续输入硬契约：| → *|* → **| → ***|', () => {
     expect(view.state.selection.main.head).toBe(3)
   })
 
-  it('已有星号前缀（词尾闭合场景）仍按串首契约补全：**bold| 键 * 得 **bold*|*',
-    async () => {
-      // runBefore 只看紧邻左侧同字符：`d` 前无星号 → 补全（闭合粗体的
-      // 第二键经越过消费，与星号契约一致，不特判词形）
-      const { view } = setup('**bold')
-      view.dispatch({ selection: { anchor: 6 } })
-      await typeText(view, 6, '*')
-      expect(view.state.doc.toString()).toBe('**bold**')
-      expect(view.state.selection.main.head).toBe(7)
-    })
+  it('紧贴词尾的粗体闭合逐键插入：**bold| → **bold*| → **bold**|', async () => {
+    const { view } = setup('**bold')
+    view.dispatch({ selection: { anchor: 6 } })
+    await typeText(view, 6, '*')
+    expect(view.state.doc.toString()).toBe('**bold*')
+    expect(view.state.selection.main.head).toBe(7)
+    await typeText(view, 7, '*')
+    expect(view.state.doc.toString()).toBe('**bold**')
+    expect(view.state.selection.main.head).toBe(8)
+  })
 })
 
 describe('自动空对退格删除', () => {

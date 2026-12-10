@@ -256,6 +256,21 @@ function runBeforeOf(state: EditorState, pos: number, ch: string): number {
   return count
 }
 
+/** 键入时 from/to 均为原插入点；IME 定稿时取刚插入符号的两端。 */
+function shouldAutocloseAt(state: EditorState, entry: SymbolPairEntry, from: number, to = from): boolean {
+  // 双侧防误触按完整码点读取（含扩展区汉字、数字）；其余符号沿用原邻接读取。
+  const byCodePoint = entry.suppressWordNeighbor === 'either'
+  const width = byCodePoint ? 2 : 1
+  const before = state.sliceDoc(Math.max(0, from - width), from)
+  const after = state.sliceDoc(to, Math.min(state.doc.length, to + width))
+  return shouldAutoclose(entry, {
+    charBefore: byCodePoint ? [...before].at(-1) ?? '' : before,
+    charAfter: byCodePoint ? [...after][0] ?? '' : after,
+    runBefore: entry.mirrorAtRunStartOnly ? runBeforeOf(state, from, entry.open) : 0,
+    inCode: inCodeContext(state, to),
+  })
+}
+
 const NON_PROSE_LINE_KINDS = new Set(['frontmatter', 'code', 'formula', 'table'])
 
 function isInInlineCode(
@@ -476,16 +491,8 @@ const autocloseInputFilter = EditorState.transactionFilter.of((tr) => {
       let action: TypedAutocloseAction = 'keep'
       if (cjkAction === 'skip' || cjkAction === 'open-pair') {
         action = cjkAction
-      } else if (ch === entry.open) {
-        const ctx = {
-          charBefore: pos > 0 ? state.sliceDoc(pos - 1, pos) : '',
-          charAfter: pos < state.doc.length ? state.sliceDoc(pos, pos + 1) : '',
-          runBefore: entry.mirrorAtRunStartOnly ? runBeforeOf(state, pos, ch) : 0,
-          inCode: inCodeContext(state, pos),
-        }
-        if (shouldAutoclose(entry, ctx)) {
-          action = 'close'
-        }
+      } else if (ch === entry.open && shouldAutocloseAt(state, entry, pos)) {
+        action = 'close'
       }
       if (action !== 'keep') {
         hasActiveAction = true
@@ -556,18 +563,7 @@ const autocloseInputFilter = EditorState.transactionFilter.of((tr) => {
   }
 
   // 触发补全（仅键入 open；自反符号 open === close 先经越过分支）
-  if (ch !== entry.open) {
-    return tr
-  }
-  const charBefore = pos > 0 ? state.sliceDoc(pos - 1, pos) : ''
-  const charAfter = pos < state.doc.length ? state.sliceDoc(pos, pos + 1) : ''
-  const ctx = {
-    charBefore,
-    charAfter,
-    runBefore: entry.mirrorAtRunStartOnly ? runBeforeOf(state, pos, ch) : 0,
-    inCode: inCodeContext(state, pos),
-  }
-  if (!shouldAutoclose(entry, ctx)) {
+  if (ch !== entry.open || !shouldAutocloseAt(state, entry, pos)) {
     return tr
   }
   // #597/#600 键入路径：放行原始单字符插入，微任务兜底补闭合
@@ -820,16 +816,8 @@ function attemptMultiCursorCompositionQuote(
       action = 'skip'
     } else if (cjkAction === 'open-pair') {
       action = 'open-pair'
-    } else if (data === entry.open && !rightMatchesClose) {
-      const ctx = {
-        charBefore: insertPos >= 1 ? state.sliceDoc(insertPos - 1, insertPos) : '',
-        charAfter: head < state.doc.length ? state.sliceDoc(head, head + 1) : '',
-        runBefore: entry.mirrorAtRunStartOnly ? runBeforeOf(state, insertPos, data) : 0,
-        inCode: inCodeContext(state, head),
-      }
-      if (shouldAutoclose(entry, ctx)) {
-        action = 'close'
-      }
+    } else if (data === entry.open && !rightMatchesClose && shouldAutocloseAt(state, entry, insertPos, head)) {
+      action = 'close'
     }
     if (action !== 'keep') {
       hasActiveAction = true
@@ -967,13 +955,7 @@ function attemptCompositionCommitClose(
   if (rightMatchesClose) {
     return // 定稿事务已补过（或手打已有闭合符号）：幂等跳过
   }
-  const ctx = {
-    charBefore: pos >= 2 ? state.sliceDoc(pos - 2, pos - 1) : '',
-    charAfter: pos < state.doc.length ? state.sliceDoc(pos, pos + 1) : '',
-    runBefore: entry.mirrorAtRunStartOnly ? runBeforeOf(state, pos - 1, data) : 0,
-    inCode: inCodeContext(state, pos),
-  }
-  if (!shouldAutoclose(entry, ctx)) {
+  if (!shouldAutocloseAt(state, entry, insertPos, pos)) {
     return
   }
   view.dispatch({
