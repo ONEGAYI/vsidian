@@ -2308,13 +2308,13 @@ describe('VaultIndexService：全文件清单（#377 T02）', () => {
     { label: '同一根实例', readdRoot: false, failOldWrite: false },
     { label: '移除再加回同一根', readdRoot: true, failOldWrite: false },
     { label: '旧清单写入失败', readdRoot: false, failOldWrite: true },
-  ])('旧清单迟写后重开仍恢复新清单（$label）', async ({ readdRoot, failOldWrite }) => {
+  ])('旧清单迟写不阻塞新候选，重开仍恢复新清单（$label）', async ({ readdRoot, failOldWrite }) => {
     const root = { fsPath: 'C:/vault', uri: 'file:///c%3A/vault' }
     const other = { fsPath: 'C:/second', uri: 'file:///c%3A/second' }
     const anchor = 'C:/vault/a.md'
     const late = 'C:/vault/data/late.md'
     const fs = makeFs({ [anchor]: '# A\n' })
-    const { service, storage } = makeService(fs)
+    const { service, scan, storage } = makeService(fs)
     await service.initialize([root])
 
     const oldWriteStarted = makeGate4Test()
@@ -2341,6 +2341,14 @@ describe('VaultIndexService：全文件清单（#377 T02）', () => {
     try {
       await vi.advanceTimersByTimeAsync(0)
       expect(service.shortnameLookup(anchor, 'late.md')?.candidates).toEqual([late])
+      const recent = 'C:/vault/data/recent.png'
+      fs.files.set(recent, 'png')
+      fs.stats.set(recent, { mtimeMs: 3_000, size: 3 })
+      scan.emit(recent)
+      await vi.advanceTimersByTimeAsync(1_000)
+      // 旧盘写仍未放行，已到达的 watcher 事件也必须进入当前候选。
+      expect(candidatesOf(service.queryWikilinkFileCandidates(anchor, 'recent')).items.map((item) => item.relPath))
+        .toEqual(['data/recent.png'])
     } finally {
       allowOldWrite.resolve()
       await Promise.all([oldScan, newScan])

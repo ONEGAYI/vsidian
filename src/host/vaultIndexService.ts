@@ -2163,20 +2163,13 @@ export class VaultIndexService {
       state.catalog = entries
       state.catalogComplete = listed.failedDirs.length === 0
       state.catalogGen++
-      this.notify()
-      await this.commitCatalog(state)
-      // 写盘期间可能有新的扫描接管。旧轮不能复位新轮的扫描标志，否则增量
-      // 事件会直写旧清单，随后又被新轮较早的枚举结果覆盖。
-      if (cancelled()) {
-        return
-      }
       // 扫描窗口内到达的事件重放（fromReplay 绕过 pending 登记；残留由
-      // 周期核验兜底）。重放前复位 catalogScanning：整体覆盖已发生
+      // 周期核验兜底）。发布时复位 catalogScanning：整体覆盖已发生
       // （entries 已发布为权威清单），重放的三态登记必须走直写——否则
       // applyCatalogUpsert 的 F15 拦截会把同一事件回填 pending，重放循环
-      // 永不收敛（CI s3 实证：扫描窗口内 watcher 事件到达即死循环，
-      // scanCatalog 永不返回、清单事件永不上清）
+      // 永不收敛。发布与复位之间不等落盘，避免旧轮写盘阻塞新轮交接。
       state.catalogScanning = false
+      this.notify()
       for (
         let pending = [...state.catalogPendingEvents];
         pending.length > 0 && !cancelled();
@@ -2246,6 +2239,10 @@ export class VaultIndexService {
         if (completeChanged || affected.size > 0) {
           await this.runShortnameRejudge(state, completeChanged ? 'all' : affected)
         }
+      }
+      // 先交还内存清单和增量，再等本轮快照落盘；串行写入的等待只影响持久化。
+      if (!cancelled()) {
+        await this.commitCatalog(state)
       }
     } finally {
       if (state.catalogOwner === owner) {
