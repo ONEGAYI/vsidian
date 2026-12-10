@@ -1,7 +1,7 @@
 // 主编辑器预览地图；文档、折叠和查找的权威状态仍归正文控制器。
 import type { EditorState, Text } from '@codemirror/state'
 import { EditorView, type ViewUpdate } from '@codemirror/view'
-import type { Tree } from '@lezer/common'
+import type { SyntaxNode, Tree } from '@lezer/common'
 import { codeInfoFirstWord, resolveCodeLanguage } from '../shared/codeLangs'
 import { headingLevelOf } from '../shared/markdownDoc'
 import type { FenceSpan } from '../shared/mermaid'
@@ -10,7 +10,7 @@ import {
   MINIMAP_WIDTH_DEFAULT, MINIMAP_WIDTH_MAX, MINIMAP_WIDTH_MIN, MINIMAP_WIDTH_STEP,
   minimapPositionAtY, minimapProgressAtY, minimapRowPitch, minimapScaleForWidth, normalizeMinimapWidth,
   planMinimapScrollbar, planMinimapViewport, projectMinimapHeights,
-  projectMinimapLines, shouldShowMinimap, type MinimapLineContext, type MinimapLineProjection,
+  projectMinimapLines, shouldShowMinimap, type MinimapLine, type MinimapLineContext, type MinimapLineProjection,
   type MinimapHeightProjection, type MinimapLineRange, type MinimapViewport,
 } from '../shared/minimapPlan'
 import type { MinimapPaintProbe } from '../shared/protocol'
@@ -34,6 +34,7 @@ const LIVE_JUMP_MEASURES = 6
 const LIVE_JUMP_TIMEOUT_MS = 600
 const LIVE_JUMP_EPSILON = 2
 const scrollKeys = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']
+const plainLineContext: MinimapLineContext = {}
 
 function lowerBound<T>(values: readonly T[], before: (value: T) => boolean): number {
   let lo = 0
@@ -141,18 +142,28 @@ function highlightFenceSlice(doc: Text, fence: FenceSpan, rows: readonly Minimap
   }
 }
 
-interface RowPlan { rows: MinimapPaintRow[]; previews: MinimapPreviewSeed[] }
+interface RowPlan {
+  rows: MinimapPaintRow[]
+  previews: MinimapPreviewSeed[]
+  plainRows: ReadonlyMap<string, MinimapLine>
+}
 
-function readRows(state: EditorState, projection: MinimapLineProjection, box: MinimapViewport): RowPlan {
+function readRows(state: EditorState, projection: MinimapLineProjection, box: MinimapViewport,
+  previousPlain?: RowPlan['plainRows']): RowPlan {
   const { doc } = state
   const decorations = state.field(liveDecorationsField, false)
   const fences = state.field(mermaidFencesField, false)?.spans ?? []
   const math = state.field(mathBlocksField, false) ?? []
   const rows: MinimapPaintRow[] = []
   const previews: MinimapPreviewSeed[] = []
+  const plainRows = new Map<string, MinimapLine>()
   const spans = box.heights?.spans ?? []
   let si = lowerBound(spans, span => span.toRow <= box.firstRow)
   const quoteKinds = new Map<number, boolean>()
+  const tree = decorations?.tree
+  const root = tree?.topNode
+  // 源码行单调递增；整个顶层普通段落没有需要逐行解析的块级祖先。
+  let topLevel: SyntaxNode | null | undefined
   let activeFence: FenceSpan | undefined
   let activeRows: MinimapPaintRow[] = []
   for (let row = box.firstRow; row <= box.lastRow; row++) {
@@ -171,8 +182,14 @@ function readRows(state: EditorState, projection: MinimapLineProjection, box: Mi
     const block = line.from < (decorations?.fm?.end ?? 0) ? 'frontmatter'
       : insideFence ? (codeInfoFirstWord(insideFence.info.slice(0, MINIMAP_MAX_COLUMNS)).toLowerCase() === 'mermaid' ? 'mermaid' : 'code')
       : formula && formula.from <= line.to ? 'math' : undefined
-    const context: MinimapLineContext = block ? { block } : treeLineContext(doc, decorations?.tree, line.from, prefix, quoteKinds)
-    const plan = classifyMinimapLine(prefix, context)
+    if (topLevel === undefined || (topLevel && line.from >= topLevel.to)) {
+      topLevel = root?.childAfter(line.from) ?? null
+    }
+    const plain = !block && topLevel?.name === 'Paragraph' && topLevel.from <= line.from && line.to <= topLevel.to
+    const context: MinimapLineContext = plain ? plainLineContext : block ? { block } : treeLineContext(doc, tree, line.from, prefix, quoteKinds)
+    // 只复用上一个窗口的分类，不缓存源码偏移，也不给富块复用纯文本的判断。
+    const plan = (plain ? plainRows.get(prefix) ?? previousPlain?.get(prefix) : undefined) ?? classifyMinimapLine(prefix, context)
+    if (plain) plainRows.set(prefix, plan)
     const spec = { row, source, from: line.from, to: line.to, ...plan }
     rows.push(spec)
 
@@ -202,7 +219,7 @@ function readRows(state: EditorState, projection: MinimapLineProjection, box: Mi
     if (activeFence) activeRows.push(spec)
   }
   if (activeFence) highlightFenceSlice(doc, activeFence, activeRows)
-  return { rows, previews }
+  return { rows, previews, plainRows }
 }
 
 /** 视图高度中的一段 → 两个 0 基源码行边界。 */
@@ -529,7 +546,9 @@ export class EditorMinimap {
 
     const tree = state.field(liveDecorationsField, false)?.tree
     const rowKey = [state.doc, tree, projection, box.firstRow, box.lastRow, this.snapshots.revision, this.reading]
-    if (!same(this.rowCache?.key, rowKey)) this.rowCache = { key: rowKey, value: readRows(state, projection, box) }
+    if (!same(this.rowCache?.key, rowKey)) {
+      this.rowCache = { key: rowKey, value: readRows(state, projection, box, this.rowCache?.value.plainRows) }
+    }
     const { rows, previews } = this.rowCache!.value
     this.snapshots.update({
       view, surface: s, reading: this.reading, tree, projection, firstRow: box.firstRow, lastRow: box.lastRow,

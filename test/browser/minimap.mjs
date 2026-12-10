@@ -2047,6 +2047,22 @@ try {
     assert.ok(on <= off + budget, 'typing median stays bounded relative to baseline: ' + JSON.stringify({ off, on, budget }))
     assert.equal((await probe(typingPage)).previewMounts, 0)
     console.log('[minimap perf] 10k-lines interleaved typing p50 off/on (ms)', off.toFixed(2), on.toFixed(2))
+
+    // Setext 标题没有 # 前缀；原普通段落改成标题后，必须重新读取语法结构并画标题色。
+    await typingPage.evaluate(() => window.minimapFixture.snippet(`.vsidian-minimap {
+      --vsidian-heading-color-2: rgb(186, 40, 128);
+      --vsidian-minimap-background: rgb(230, 235, 240);
+    }`))
+    await typingPage.waitForFunction(selector => {
+      const el = document.querySelector(selector)
+      return el.getContext('2d').getImageData(el.width - 4, el.height - 4, 1, 1).data.join() === '230,235,240,255'
+    }, canvasSelector)
+    // 标题笔迹为 88% 标题色与 12% 底色的混合。
+    const headingInk = [191, 63, 141]
+    const firstRow = { y: 0, height: (await probe(typingPage)).rowPitch }
+    assert.equal((await sampleBand(typingPage, firstRow, headingInk)).count, 0, 'ordinary paragraph has no heading ink')
+    await typingPage.evaluate(() => window.minimapFixture.replaceLine(2, '---'))
+    await sampleBands(typingPage, [{ area: firstRow, color: headingInk }], 4)
   } finally {
     await typingPage.close()
   }
