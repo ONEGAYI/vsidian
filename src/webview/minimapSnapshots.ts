@@ -1,8 +1,9 @@
 // 预览地图的双通道缓存。正文从通用 DOM 源锚点取样；离屏只接收窗口内候选。
 import type { Text } from '@codemirror/state'
-import type { EditorView } from '@codemirror/view'
+import type { EditorView, ViewUpdate } from '@codemirror/view'
 import type { SyntaxNode, Tree } from '@lezer/common'
 import { MINIMAP_MAX_COLUMNS, MINIMAP_SNAPSHOT_LIMIT, type MinimapLineProjection } from '../shared/minimapPlan'
+import { DOC_STYLE_ELEMENT_ATTR } from './docStyleLoader'
 import { splitReadingBlocks } from './readingBlocks'
 import { captureMinimapDom, minimapCaptureChrome, minimapFlatBackgroundImage, minimapIdle, type MinimapDomBitmap } from './minimapDomCapture'
 
@@ -40,9 +41,58 @@ interface SamplingWindow {
 
 interface Entry {
   reading: boolean
+  layout: string
   signature: string
   snapshot: MinimapSnapshot
 }
+
+interface SourceSpan { from: number; to: number; name?: string }
+interface UnchangedSpan extends SourceSpan { offset: number }
+export interface MinimapSourceStructure {
+  tree: Tree
+  frontmatterEnd: number
+  math: readonly SourceSpan[]
+}
+
+function firstEndingAfter<T extends SourceSpan>(spans: readonly T[], pos: number): T | undefined {
+  let lo = 0, hi = spans.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (spans[mid]!.to <= pos) lo = mid + 1
+    else hi = mid
+  }
+  return spans[lo]
+}
+
+/** 同一段原文不一定还是同一个块：围栏、松列表或跨行公式可从外部吸收它。 */
+function sameSourceStructure(before: MinimapSourceStructure, after: MinimapSourceStructure,
+  from: number, to: number, gap: UnchangedSpan): boolean {
+  const nextFrom = from + gap.offset, nextTo = to + gap.offset
+  const frontmatter = (s: MinimapSourceStructure, start: number) =>
+    start < s.frontmatterEnd ? { from: 0, to: s.frontmatterEnd } : undefined
+  const math = (s: MinimapSourceStructure, start: number, end: number) => {
+    const first = firstEndingAfter(s.math, start)
+    return first && first.from < end ? first : undefined
+  }
+  const first = (tree: Tree, start: number, end: number) => {
+    const node = tree.topNode.childAfter(start)
+    return node && node.from < end ? node : undefined
+  }
+  const last = (tree: Tree, start: number, end: number) => {
+    const node = tree.topNode.childBefore(end)
+    return node && node.to > start ? node : undefined
+  }
+  const same = (old: SourceSpan | undefined, next: SourceSpan | undefined) => old
+    ? next && old.from >= gap.from && old.to <= gap.to && next.name === old.name &&
+      next.from === old.from + gap.offset && next.to === old.to + gap.offset
+    : !next
+  return !!(same(frontmatter(before, from), frontmatter(after, nextFrom)) &&
+    same(math(before, from, to), math(after, nextFrom, nextTo)) &&
+    same(first(before.tree, from, to), first(after.tree, nextFrom, nextTo)) &&
+    same(last(before.tree, from, to), last(after.tree, nextFrom, nextTo)))
+}
+
+const regionKey = (reading: boolean, range: MinimapSourceRegion) => `${+reading}:${range.fromLine}:${range.toLine}`
 
 function sourceRegion(view: EditorView, from: number, to: number): MinimapSourceRegion {
   const doc = view.state.doc
@@ -245,7 +295,6 @@ export class MinimapDomSnapshots {
   private dirty = true
   private serial = 0
   private appearance = 0
-  private contentGen = 0
   revision = 0
   previewMounts = 0
   mountedCaptures = 0
@@ -257,12 +306,23 @@ export class MinimapDomSnapshots {
     reading: HTMLElement,
     fontsChanged: () => void,
   ) {
+    const head = live.ownerDocument.head
+    const documentStyle = (node: Node) => node instanceof HTMLStyleElement && node.hasAttribute(DOC_STYLE_ELEMENT_ATTR)
     this.domObserver = new MutationObserver(records => {
       const scope = this.context?.reading ? reading : live
+      let styleChanged = false
       for (const record of records) {
         if (record.target === scope || scope.contains(record.target)) this.mark(record.target, scope)
+        else if (documentStyle(record.target) || record.target === head &&
+            ([...record.addedNodes].some(documentStyle) || [...record.removedNodes].some(documentStyle))) styleChanged = true
+      }
+      if (styleChanged) {
+        // 笔记内 <style> 实际产物变化会影响未编辑的离屏块；同样先保留上一帧。
+        this.refreshAppearance()
+        this.changed()
       }
     })
+    this.domObserver.observe(head, { childList: true, subtree: true })
     const options = { subtree: true, childList: true, characterData: true, attributes: true }
     for (const scope of [live, reading]) {
       this.domObserver.observe(scope, options)
@@ -307,6 +367,46 @@ export class MinimapDomSnapshots {
     this.context = undefined
     this.dirty = true
     this.abort()
+  }
+
+  private resetDocument(doc: Text): void {
+    this.discardWindow()
+    this.doc = doc
+    this.slices.clear()
+    this.failedPreviews.clear()
+    this.truncatedMounted.clear()
+    this.revision++
+  }
+
+  documentChanged(update: ViewUpdate, before?: MinimapSourceStructure, after?: MinimapSourceStructure): void {
+    const oldDoc = update.startState.doc, newDoc = update.state.doc
+    const canRemap = this.doc === oldDoc
+    this.resetDocument(newDoc)
+    if (this.cache.size === 0) return
+    if (!canRemap || !before || !after) {
+      this.cache.clear()
+      return
+    }
+    const gaps: UnchangedSpan[] = []
+    update.changes.iterGaps((from, mappedFrom, length) => {
+      gaps.push({ from, to: from + length, offset: mappedFrom - from })
+    })
+    const oldEntries = [...this.cache.values()]
+    this.cache.clear()
+    for (const entry of oldEntries) {
+      // 阅读块可消费全文的引用定义；Live 的离屏块只渲染这一段源码。
+      if (entry.reading) continue
+      const { snapshot } = entry
+      const from = oldDoc.line(snapshot.fromLine).from, to = oldDoc.line(snapshot.toLine).to
+      const gap = firstEndingAfter(gaps, to - 1)
+      if (!gap || from < gap.from || !sameSourceStructure(before, after, from, to, gap)) continue
+      const start = newDoc.lineAt(from + gap.offset), end = newDoc.lineAt(to + gap.offset)
+      if (start.from !== from + gap.offset || end.to !== to + gap.offset ||
+          end.number - start.number !== snapshot.toLine - snapshot.fromLine) continue
+      const moved = start.number === snapshot.fromLine ? snapshot :
+        { ...snapshot, fromLine: start.number, toLine: end.number }
+      this.cache.set(regionKey(entry.reading, moved), moved === snapshot ? entry : { ...entry, snapshot: moved })
+    }
   }
 
   pause(): void {
@@ -360,15 +460,8 @@ export class MinimapDomSnapshots {
   update(context: SamplingWindow): void {
     const previous = this.context
     if (this.doc !== context.view.state.doc) {
-      this.doc = context.view.state.doc
-      this.contentGen++
+      this.resetDocument(context.view.state.doc)
       this.cache.clear()
-      this.slices.clear()
-      this.failedPreviews.clear()
-      this.truncatedMounted.clear()
-      this.revision++
-      this.dirty = true
-      this.abort()
     }
     const layout = !previous || context.reading !== previous.reading || context.projection !== previous.projection ||
       context.bitmapWidth !== previous.bitmapWidth || context.columnWidthKey !== previous.columnWidthKey
@@ -394,14 +487,20 @@ export class MinimapDomSnapshots {
     })
   }
 
-  private key(window: SamplingWindow, range: MinimapSourceRegion): string {
-    return [this.contentGen, this.appearance, +window.reading, window.bitmapWidth, window.columnWidthKey,
-      range.fromLine, range.toLine, window.projection.visibilityKey(range.fromLine, range.toLine)].join(':')
+  private layoutKey(window: SamplingWindow): string {
+    return `${this.appearance}:${window.bitmapWidth}:${window.columnWidthKey}`
   }
 
-  private lookup(key: string): Entry | undefined {
+  private attemptKey(window: SamplingWindow, range: MinimapSourceRegion): string {
+    return `${this.layoutKey(window)}:${regionKey(window.reading, range)}:${window.projection.visibilityKey(range.fromLine, range.toLine)}`
+  }
+
+  private lookup(window: SamplingWindow, range: MinimapSourceRegion): Entry | undefined {
+    const key = regionKey(window.reading, range)
     const entry = this.cache.get(key)
-    if (entry) { this.cache.delete(key); this.cache.set(key, entry) }
+    if (!entry || entry.layout !== this.layoutKey(window) || !this.matchesProjection(entry.snapshot, window.projection)) return
+    this.cache.delete(key)
+    this.cache.set(key, entry)
     return entry
   }
 
@@ -425,8 +524,8 @@ export class MinimapDomSnapshots {
   }
 
   private save(context: SamplingWindow, range: MinimapSourceRegion, bitmap: MinimapDomBitmap,
-    { origin, signature, key, hasPreviewSource }: {
-      origin: MinimapSnapshot['origin']; signature: string; key: string; hasPreviewSource: boolean
+    { origin, signature, hasPreviewSource }: {
+      origin: MinimapSnapshot['origin']; signature: string; hasPreviewSource: boolean
     }): void {
     // 普通滚动可能得到同一块的半截，切勿用重叠本身作为替换条件。
     if (!this.canSave(context, range)) return
@@ -439,7 +538,7 @@ export class MinimapDomSnapshots {
     const snapshot: MinimapSnapshot = { fromLine: range.fromLine, toLine: range.toLine, ...bitmap,
       columnWidth: context.columnWidth,
       visibilityKey: context.projection.visibilityKey(range.fromLine, range.toLine), origin, hasPreviewSource }
-    this.cache.set(key, { reading: context.reading, signature, snapshot })
+    this.cache.set(regionKey(context.reading, range), { reading: context.reading, layout: this.layoutKey(context), signature, snapshot })
     this.revision++
     this.changed()
   }
@@ -487,9 +586,9 @@ export class MinimapDomSnapshots {
     this.observe(mounted)
     for (const region of mounted) {
       if (signal.aborted) return
-      const key = this.key(current, region)
+      const key = this.attemptKey(current, region)
       const sig = region.roots.map(root => this.token(root)).join(',')
-      if (this.lookup(key)?.signature === sig || this.truncatedMounted.get(key) === sig || !this.canSave(current, region)) continue
+      if (this.lookup(current, region)?.signature === sig || this.truncatedMounted.get(key) === sig || !this.canSave(current, region)) continue
       if (performance.now() >= deadline) deadline = await minimapIdle(signal)
       if (!deadline || !this.context || !includes(this.context, region)) continue
       const result = await captureMinimapDom(region.roots, current.bitmapWidth, deadline, signal)
@@ -506,7 +605,7 @@ export class MinimapDomSnapshots {
       }
       this.mountedCaptures++
       const hasPreviewSource = available.some(r => r.fromLine === region.fromLine && r.toLine === region.toLine)
-      this.save(current, region, result.bitmap, { origin: 'mounted', signature: sig, key, hasPreviewSource })
+      this.save(current, region, result.bitmap, { origin: 'mounted', signature: sig, hasPreviewSource })
     }
 
     const offscreen = (w: SamplingWindow, range: MinimapSourceRegion) => includes(w, range) &&
@@ -516,8 +615,8 @@ export class MinimapDomSnapshots {
       if (signal.aborted || !latest) break
       if (!offscreen(latest, region) || !withinPreviewBudget(latest.view.state.doc, region) ||
           mounted.some(m => overlaps(region, m)) || !this.canSave(latest, region)) continue
-      const key = this.key(latest, region)
-      if (this.lookup(key) || this.failedPreviews.has(key)) continue
+      const key = this.attemptKey(latest, region)
+      if (this.lookup(latest, region) || this.failedPreviews.has(key)) continue
       // 窗口内的缓存占满时不挤掉仍在用的图，但始终允许同一块换图。
       if (this.cache.size >= MINIMAP_SNAPSHOT_LIMIT && !this.evictionCandidate(latest) &&
           ![...this.cache.values()].some(e => e.reading === latest.reading && overlaps(e.snapshot, region))) continue
@@ -536,7 +635,7 @@ export class MinimapDomSnapshots {
         if (!slot) continue
         const result = await captureMinimapDom([preview.root], stage.bitmapWidth, slot, signal)
         if (result?.status !== 'complete' || signal.aborted) continue
-        this.save(stage, region, result.bitmap, { origin: 'preview', signature: '', key, hasPreviewSource: true })
+        this.save(stage, region, result.bitmap, { origin: 'preview', signature: '', hasPreviewSource: true })
         success = true
       } finally {
         preview?.dispose()

@@ -25,7 +25,7 @@ import { mermaidFencesField } from './liveMermaid'
 import { bindLocale } from './localeDom'
 import { MinimapRaster, type MinimapPaintMarker, type MinimapPaintRow } from './minimapRaster'
 import { MinimapDomSnapshots, type MinimapPreview, type MinimapPreviewSeed,
-  type MinimapSnapshot, type MinimapSourceRegion } from './minimapSnapshots'
+  type MinimapSnapshot, type MinimapSourceRegion, type MinimapSourceStructure } from './minimapSnapshots'
 import type { VirtualReadingView } from './readingVirtualView'
 
 const clamp = (n: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, n))
@@ -54,6 +54,12 @@ function linePrefix(doc: Text, from: number, to: number): string {
   return doc.sliceString(from, Math.min(to, from + MINIMAP_MAX_COLUMNS))
 }
 
+function snapshotStructure(state: EditorState): MinimapSourceStructure | undefined {
+  const decorations = state.field(liveDecorationsField, false)
+  return decorations && { tree: decorations.tree, frontmatterEnd: decorations.fm?.end ?? 0,
+    math: state.field(mathBlocksField, false) ?? [] }
+}
+
 function hiddenLines(state: EditorState, tree: Tree | undefined): MinimapLineRange[] {
   const { doc } = state
   const hidden: MinimapLineRange[] = []
@@ -80,6 +86,7 @@ function treeLineContext(doc: Text, tree: Tree | undefined, from: number, prefix
   const quote = MINIMAP_QUOTE_PREFIX.exec(prefix)?.[0] ?? ''
   const start = from + quote.length + (/^\s*/.exec(prefix.slice(quote.length))?.[0].length ?? 0)
   for (let node = tree?.resolve(start, 1); node && node.name !== 'Document'; node = node.parent ?? undefined) {
+    if (node.name === 'FencedCode') return { block: 'code' }
     const level = headingLevelOf(node.name)
     if (level) context.heading = level
     if (node.name === 'Table') context.table = true
@@ -164,13 +171,15 @@ function readRows(state: EditorState, projection: MinimapLineProjection, box: Mi
     const block = line.from < (decorations?.fm?.end ?? 0) ? 'frontmatter'
       : insideFence ? (codeInfoFirstWord(insideFence.info.slice(0, MINIMAP_MAX_COLUMNS)).toLowerCase() === 'mermaid' ? 'mermaid' : 'code')
       : formula && formula.from <= line.to ? 'math' : undefined
-    const plan = classifyMinimapLine(prefix, block ? { block } : treeLineContext(doc, decorations?.tree, line.from, prefix, quoteKinds))
+    const context: MinimapLineContext = block ? { block } : treeLineContext(doc, decorations?.tree, line.from, prefix, quoteKinds)
+    const plan = classifyMinimapLine(prefix, context)
     const spec = { row, source, from: line.from, to: line.to, ...plan }
     rows.push(spec)
 
     // 全文结构区间是事实源；剩下的只作富块线索，交空闲帧按阅读语法切整块。
     // 普通列表标记不是富块。表格的管道允许不在行首，亦不依赖实时装饰树的覆盖。
-    if (source > (previews.at(-1)?.toLine ?? 0) &&
+    // 围栏表只产出闭合区间；未闭合围栏里的字面 Callout 不能交给段落预渲染。
+    if ((block || context.block !== 'code') && source > (previews.at(-1)?.toLine ?? 0) &&
         (block || (plan.kind !== 'text' && plan.kind !== 'heading') || /[|<]|!\[/.test(prefix))) {
       const htmlEnd = prefix.includes('<')
         ? decorations?.htmlEnds.get(line.from + (prefix.match(/^\s*/)?.[0].length ?? 0)) : undefined
@@ -391,7 +400,8 @@ export class EditorMinimap {
     if (windowChanged) {
       // 下一帧才有新窗口；旧行号不能用于离屏采样或点击跳转。
       this.box = undefined
-      this.snapshots.discardWindow()
+      if (update.docChanged) this.snapshots.documentChanged(update, snapshotStructure(update.startState), snapshotStructure(update.state))
+      else this.snapshots.discardWindow()
     }
     if (windowChanged || update.selectionSet) this.cancelLiveJump()
     if (windowChanged || update.selectionSet || update.geometryChanged || update.viewportChanged ||

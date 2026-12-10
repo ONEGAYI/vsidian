@@ -46,6 +46,10 @@ function record(phase) {
   if (process.env.VSIDIAN_BROWSER_PHASES) appendFileSync(process.env.VSIDIAN_BROWSER_PHASES, JSON.stringify(phase) + '\n')
 }
 
+export function recordBrowserScenario(name, durationMs, status) {
+  record({ kind: 'scenario', name, durationMs, status })
+}
+
 let requestId = 0
 async function requestBuild(options) {
   const id = ++requestId

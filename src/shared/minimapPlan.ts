@@ -41,7 +41,7 @@ export interface MinimapLineProjection {
   sourceToRow(line: number): number | null
   /** 0 基连续源码位置 → 0 基连续地图位置；落入折叠区间时贴到接缝。 */
   projectBoundary(source: number): number
-  /** 源码闭区间内的可见分段身份，不受区间外的折叠影响。 */
+  /** 相对于块首行的可见分段身份，不受块整体平移或区间外的折叠影响。 */
   visibilityKey(fromLine: number, toLine: number): string
 }
 
@@ -101,7 +101,7 @@ export function projectMinimapLines(lines: number, hidden: readonly MinimapLineR
         if (run.from > toLine) break
         const from = Math.max(fromLine, run.from)
         const to = Math.min(toLine + 1, run.to)
-        if (from < to) parts.push(`${from}-${to}`)
+        if (from < to) parts.push(`${from - fromLine}-${to - fromLine}`)
       }
       return parts.join(',')
     },

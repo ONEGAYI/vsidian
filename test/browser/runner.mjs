@@ -128,6 +128,15 @@ export async function runSuites({ suites, workers, reportDir, root, timeoutMs = 
     const launchMs = s.phases.filter(p => p.kind === 'launch').reduce((sum, p) => sum + p.durationMs, 0)
     return `| ${s.name} | ${s.status} | ${seconds(s.durationMs)} | ${seconds(buildMs)} | ${seconds(launchMs)} | ${seconds(Math.max(0, s.durationMs - buildMs - launchMs))} | ${s.exitCode} |`
   })
-  await writeFile(path.join(reportDir, 'report.md'), `# 浏览器测试报告\n\n总耗时：${seconds(report.durationMs)} 秒；并发：${workers}；退出码：${report.exitCode}。\n\n构建请求 ${report.builds.requests} 次，命中 ${report.builds.cacheHits} 次；实际构建 ${seconds(report.builds.buildMs)} 秒。\n\n各列单位为秒；构建列含排队/IPC 等待，其他列含测试交互、进程启动与清理。并发套件耗时不能直接相加当作总耗时。\n\n| 套件 | 结果 | 总计 | 构建及等待 | 浏览器启动 | 其他 | 退出码 |\n| --- | --- | ---: | ---: | ---: | ---: | ---: |\n${rows.join('\n')}\n`)
+  const scenarios = report.suites.flatMap(suite => suite.phases
+    .filter(p => p.kind === 'scenario')
+    .map(p => ({ ...p, suite: suite.name })))
+    .sort((a, b) => b.durationMs - a.durationMs)
+  const detail = scenarios.length ? [
+    '', '## 套件内场景计时（按耗时降序）', '', '各场景用时已计入上表的「其他」。', '',
+    '| 套件 | 场景 | 结果 | 用时（秒） |', '| --- | --- | --- | ---: |',
+    ...scenarios.map(p => `| ${p.suite} | ${p.name.replaceAll('|', '\\|')} | ${p.status} | ${seconds(p.durationMs)} |`), '',
+  ].join('\n') : ''
+  await writeFile(path.join(reportDir, 'report.md'), `# 浏览器测试报告\n\n总耗时：${seconds(report.durationMs)} 秒；并发：${workers}；退出码：${report.exitCode}。\n\n构建请求 ${report.builds.requests} 次，命中 ${report.builds.cacheHits} 次；实际构建 ${seconds(report.builds.buildMs)} 秒。\n\n各列单位为秒；构建列含排队/IPC 等待，其他列含测试交互、进程启动与清理。并发套件耗时不能直接相加当作总耗时。\n\n| 套件 | 结果 | 总计 | 构建及等待 | 浏览器启动 | 其他 | 退出码 |\n| --- | --- | ---: | ---: | ---: | ---: | ---: |\n${rows.join('\n')}\n${detail}`)
   return report
 }
