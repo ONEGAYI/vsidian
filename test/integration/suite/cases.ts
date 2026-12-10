@@ -18872,6 +18872,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
   //  旧对象 dispose 走 closeSub 兜底。断言钉「终态旧 portId 必消失」——
   //  不区分路径（1.82.3 的对象语义以观测日志记录）。 ----
   ['#316 隐藏卸载重显 re-resolve：旧端口终态必消失', async () => {
+    await waitSettings({ [TAB_RETENTION_ENABLED_KEY]: false })
     await openWithEditor('p204-编辑嵌入.md')
     await waitSessionReady('p204-编辑嵌入.md')
     const uri = wsUri('p204-编辑嵌入.md').toString()
@@ -21465,6 +21466,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
   }],
 
   ['Live 文末留白：末行绘制与真实标签页重建', async () => {
+    await waitSettings({ [TAB_RETENTION_ENABLED_KEY]: false })
     const file = 'viewport-live-end.md'
     const target = wsUri(file)
     const lines = [...Array.from({ length: 160 }, (_, i) => `第 ${i + 1} 行正文。`), '末行绘制标记']

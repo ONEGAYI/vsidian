@@ -151,6 +151,7 @@ export interface WorkspaceFilesSnapshot {
   open: boolean
   loading: boolean
   canCreate: boolean
+  revealCurrent?: boolean
   entries: WorkspaceFileEntry[]
   tabs: WorkspaceFileTab[]
 }
@@ -5765,6 +5766,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       return isWorkspaceFilesLayout(v.layout)
     case 'workspaceFiles.snapshot':
       return typeof v.open === 'boolean' && typeof v.loading === 'boolean' && typeof v.canCreate === 'boolean' &&
+        (v.revealCurrent === undefined || typeof v.revealCurrent === 'boolean') &&
         Array.isArray(v.tabs) && v.tabs.every(isWorkspaceFileTab) && Array.isArray(v.entries) &&
         v.entries.every((row: unknown) => isObject(row) &&
           (row.kind === 'root' || row.kind === 'folder' || row.kind === 'file') &&

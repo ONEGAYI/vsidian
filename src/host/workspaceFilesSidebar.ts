@@ -30,6 +30,8 @@ interface Client {
   ready: boolean
   generation: number
   loaded: boolean
+  wasVisible: boolean
+  revealOnRender: boolean
   targets: Map<string, Target>
   mediaRoot: vscode.Uri
   assets: Map<string, AssetAlias>
@@ -156,13 +158,18 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
 
   attach(uri: vscode.Uri, panel: vscode.WebviewPanel) {
     const mediaRoot = vscode.Uri.from({ scheme: MEDIA_SCHEME, path: `/${randomUUID()}` })
-    const client: Client = { uri, panel, ready: false, generation: 0, loaded: false, targets: new Map(), mediaRoot, assets: new Map() }
+    const client: Client = {
+      uri, panel, ready: false, generation: 0, loaded: false,
+      wasVisible: panel.visible, revealOnRender: false, targets: new Map(), mediaRoot, assets: new Map(),
+    }
     this.clients.set(panel, client)
     this.mediaClients.set(mediaRoot.path, client)
     const resetPage = (ready: boolean): void => {
       client.generation++
       client.ready = ready
       client.loaded = false
+      client.wasVisible = panel.visible
+      client.revealOnRender = false
       client.targets.clear()
       client.assets.clear()
     }
@@ -270,6 +277,9 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
   }
 
   private viewChanged(client: Client): void {
+    const becameVisible = !client.wasVisible && client.panel.visible
+    client.wasVisible = client.panel.visible
+    if (becameVisible) client.revealOnRender = true
     if (!client.ready || !client.panel.visible || this.clients.get(client.panel) !== client) return
     this.postLayout(client)
     if (this.open) {
@@ -432,6 +442,10 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     if (this.groupOf(client) !== group) return this.scheduleRefresh()
     snapshot.entries = trees.flat()
     snapshot.canCreate = roots.some(root => isWritable(root.uri))
+    if (client.revealOnRender) {
+      snapshot.revealCurrent = true
+      client.revealOnRender = false
+    }
     client.loaded = true
     client.targets = targets
     for (const [key, asset] of client.assets) {
