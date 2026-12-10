@@ -179,21 +179,21 @@ describe('blankExitCut 空项退出的删除区间（相对行首）', () => {
 })
 
 describe('indentUnitOf 行缩进单位（#120 Tab 一级缩进的落点与宽度）', () => {
-  it('列表行：宽度取标记总宽（对齐父项内容起点），落点在引用前缀右端', () => {
+  it('列表行：编号、任务和额外分隔空白都不影响两格步长', () => {
     expect(indentUnitOf(parseLinePrefix('- a'))).toEqual({ offset: 0, width: 2 })
     expect(indentUnitOf(parseLinePrefix('* a'))).toEqual({ offset: 0, width: 2 })
-    expect(indentUnitOf(parseLinePrefix('1. a'))).toEqual({ offset: 0, width: 3 })
-    expect(indentUnitOf(parseLinePrefix('10. a'))).toEqual({ offset: 0, width: 4 })
-    expect(indentUnitOf(parseLinePrefix('01. a'))).toEqual({ offset: 0, width: 4 })
-    expect(indentUnitOf(parseLinePrefix('1) a'))).toEqual({ offset: 0, width: 3 })
-    expect(indentUnitOf(parseLinePrefix('- [ ] a'))).toEqual({ offset: 0, width: 6 })
-    expect(indentUnitOf(parseLinePrefix('- [x] a'))).toEqual({ offset: 0, width: 6 })
-    expect(indentUnitOf(parseLinePrefix('-  a'))).toEqual({ offset: 0, width: 3 })
+    expect(indentUnitOf(parseLinePrefix('1. a'))).toEqual({ offset: 0, width: 2 })
+    expect(indentUnitOf(parseLinePrefix('10. a'))).toEqual({ offset: 0, width: 2 })
+    expect(indentUnitOf(parseLinePrefix('01. a'))).toEqual({ offset: 0, width: 2 })
+    expect(indentUnitOf(parseLinePrefix('1) a'))).toEqual({ offset: 0, width: 2 })
+    expect(indentUnitOf(parseLinePrefix('- [ ] a'))).toEqual({ offset: 0, width: 2 })
+    expect(indentUnitOf(parseLinePrefix('- [x] a'))).toEqual({ offset: 0, width: 2 })
+    expect(indentUnitOf(parseLinePrefix('-  a'))).toEqual({ offset: 0, width: 2 })
   })
 
   it('引用内列表：落点在引用前缀之后（缩进作用于列表层级）', () => {
     expect(indentUnitOf(parseLinePrefix('> - a'))).toEqual({ offset: 2, width: 2 })
-    expect(indentUnitOf(parseLinePrefix('> > 1. a'))).toEqual({ offset: 4, width: 3 })
+    expect(indentUnitOf(parseLinePrefix('> > 1. a'))).toEqual({ offset: 4, width: 2 })
     expect(indentUnitOf(parseLinePrefix('>   - a'))).toEqual({ offset: 2, width: 2 })
   })
 
@@ -212,9 +212,9 @@ describe('dedentCutOf Shift+Tab 删除区间（相对行首，至多一级宽度
   it('列表行删引用前缀右端的缩进', () => {
     const listUnit = (line: string) => indentUnitOf(parseLinePrefix(line))!
     expect(dedentCutOf('  - a', listUnit('  - a'))).toEqual({ from: 0, to: 2 })
-    expect(dedentCutOf('    1. a', listUnit('    1. a'))).toEqual({ from: 0, to: 3 })
+    expect(dedentCutOf('    1. a', listUnit('    1. a'))).toEqual({ from: 0, to: 2 })
     expect(dedentCutOf('>   - a', listUnit('>   - a'))).toEqual({ from: 2, to: 4 })
-    expect(dedentCutOf('>     10. a', listUnit('>     10. a'))).toEqual({ from: 2, to: 6 })
+    expect(dedentCutOf('>     10. a', listUnit('>     10. a'))).toEqual({ from: 2, to: 4 })
   })
 
   it('缩进不足一级宽度时全删（对齐 CM6 indentLess 至多删单位）', () => {
@@ -240,20 +240,20 @@ describe('dedentCutOf Shift+Tab 删除区间（相对行首，至多一级宽度
   })
 })
 
-describe('tabIndentWidthOf Tab 目标缩进（对齐上方最近项内容列，#121 验收修正）', () => {
-  it('未达上方项内容列：补齐到内容列（成为其子项）', () => {
-    expect(tabIndentWidthOf(0, 2, 2)).toBe(2) // 无序父 + 任意子：2 格（跨族不取自身标记宽）
-    expect(tabIndentWidthOf(0, 4, 4)).toBe(4) // 宽编号有序父：4 格
-    expect(tabIndentWidthOf(2, 6, 4)).toBe(6) // 浅缩进行补齐到上方项内容列
+describe('tabIndentWidthOf Tab 目标缩进（标记位置加两列）', () => {
+  it('未达子项列：补齐到上方标记之后两列', () => {
+    expect(tabIndentWidthOf(0, 0)).toBe(2)
+    expect(tabIndentWidthOf(3, 2)).toBe(4)
+    expect(tabIndentWidthOf(2, 4)).toBe(6)
   })
 
-  it('已达上方项内容列：加深一级（当前缩进 + 其标记宽）', () => {
-    expect(tabIndentWidthOf(2, 2, 2)).toBe(4)
-    expect(tabIndentWidthOf(6, 6, 4)).toBe(10)
+  it('已达子项列：当前缩进再加两列', () => {
+    expect(tabIndentWidthOf(2, 0)).toBe(4)
+    expect(tabIndentWidthOf(6, 4)).toBe(8)
   })
 
   it('无上方项（首项无前驱无父）：普通行语义，当前缩进 + 2', () => {
-    expect(tabIndentWidthOf(0, null, 2)).toBe(2)
-    expect(tabIndentWidthOf(3, null, 6)).toBe(5)
+    expect(tabIndentWidthOf(0, null)).toBe(2)
+    expect(tabIndentWidthOf(3, null)).toBe(5)
   })
 })

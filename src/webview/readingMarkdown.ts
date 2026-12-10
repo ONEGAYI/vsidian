@@ -15,7 +15,8 @@
 // 源锚点：list_item_open 渲染规则把 token.map 行区间换算为全文 UTF-16
 // offset 写入 data-vsidian-src-start/end（与协议坐标同构）；任务项标记的更细
 // 锚点在 convertTaskItems 中按 li 首行源文计算（#9 勾选写回的定位依据）。
-import MarkdownIt, { type Env, type StateInline, type Token } from 'markdown-it'
+import MarkdownIt, { type Env, type StateBlock, type StateInline, type Token } from 'markdown-it'
+import { LIST_INDENT_COLUMNS, listMarkerEndAt } from '../shared/listPrefix'
 import katexPlugin from '@vscode/markdown-it-katex'
 import { MATH_CLASS_NAMES, mathCrossesLinkLabel, scanMathInLine, singleDollarMathEnd, stripInlineTexTicks, type MathLinkRanges } from '../shared/math'
 import { GRAPHIC_LANG_ATTR, MERMAID_CLASS_NAMES, MERMAID_CODE_ATTR, MERMAID_STATE_ATTR, isRenderedFenceInfo } from '../shared/mermaid'
@@ -614,6 +615,144 @@ function installCalloutTransform(md: InstanceType<typeof MarkdownIt>): void {
   }
 }
 
+/** 只给原生块解析器补足列表标记的列数，不移动源码或改动 block token 的行号。 */
+function installReadingListIndent(md: InstanceType<typeof MarkdownIt>): void {
+  const tokenizer = md.block.tokenize
+  const projecting = new WeakSet<StateBlock>()
+  const columnsAt = (state: StateBlock, line: number, to: number): number => {
+    let col = 0
+    for (let i = state.bMarks[line]!; i < to; i++) {
+      col += state.src[i] === '\t' ? 4 - (col + state.bsCount[line]!) % 4 : 1
+    }
+    return col
+  }
+  md.block.tokenize = function (state, first, end) {
+    const item = state.tokens.at(-1)
+    if (state.parentType !== 'list' || item?.type !== 'list_item_open' || item.map?.[0] !== first) {
+      return tokenizer.call(this, state, first, end)
+    }
+    // stock list 已将 tShift 推到首行正文，回找本项标记，不从编号推算层级。
+    const body = state.bMarks[first]! + state.tShift[first]!
+    let markerEnd = body
+    while (state.src[markerEnd - 1] === ' ' || state.src[markerEnd - 1] === '\t') markerEnd--
+    const marker = columnsAt(state, first, markerEnd - item.info.length - 1)
+    const realBody = columnsAt(state, first, body)
+    const originalContent = state.blkIndent
+    const content = originalContent + realBody - state.sCount[first]!
+    const inOuterProjection = projecting.has(state)
+    if (!inOuterProjection && content <= marker + LIST_INDENT_COLUMNS) {
+      return tokenizer.call(this, state, first, end)
+    }
+
+    const changed: Array<[number, number]> = []
+    const setColumn = (line: number, value: number) => {
+      if (state.sCount[line] === value) return
+      changed.push([line, state.sCount[line]!])
+      state.sCount[line] = value
+    }
+    setColumn(first, realBody)
+    for (let line = first + 1; line < end; line++) {
+      if (state.isEmpty(line) || state.sCount[line]! < 0) continue
+      const pos = state.bMarks[line]! + state.tShift[line]!
+      const isMarker = listMarkerEndAt(state.src, pos, state.eMarks[line]!) >= 0
+      const actual = columnsAt(state, line, pos)
+      if (actual < marker + LIST_INDENT_COLUMNS) {
+        if (isMarker) setColumn(line, actual) // 低于本项的层级，恢复给外层列表识别
+        if (isMarker || state.isEmpty(line - 1)) break
+      } else if (isMarker) {
+        setColumn(line, Math.max(content, actual))
+      }
+    }
+
+    state.blkIndent = content
+    projecting.add(state)
+    try {
+      return tokenizer.call(this, state, first, end)
+    } finally {
+      state.blkIndent = originalContent
+      if (!inOuterProjection) projecting.delete(state)
+      for (const [line, value] of changed) state.sCount[line] = value
+    }
+  }
+
+  const ruler = md.block.ruler
+  ruler.before('paragraph', 'vsidian_list_child_start', (state, start, _end, silent) => {
+    if (!silent || state.listIndent < 0 || state.sCount[start]! < state.blkIndent) return false
+    const pos = state.bMarks[start]! + state.tShift[start]!
+    const end = state.eMarks[start]!
+    const mark = listMarkerEndAt(state.src, pos, end)
+    return mark >= 0 && (mark < end || state.src[pos] !== '-')
+  }, { alt: ['paragraph'] })
+
+  // 让真实的列表规则处理空子项。Setext 只有在列表上下文捕获到明确的
+  // 「单减号 + 分隔空白」时退回 paragraph；下一行由列表规则重新消费。
+  const blockRules = ruler.getRules('')
+  ruler.disable('lheading')
+  const withoutHeading = ruler.getRules('')
+  const setextHeading = blockRules.find(rule => !withoutHeading.includes(rule))!
+  ruler.at('lheading', (state, start, end, silent) => {
+    const firstToken = state.tokens.length
+    if (!setextHeading(state, start, end, silent)) return false
+    if (state.parentType !== 'list' || state.tokens[firstToken]?.markup !== '-') return true
+    const line = state.line - 1
+    const pos = state.bMarks[line]! + state.tShift[line]!
+    if (!/^-[ \t]+$/.test(state.src.slice(pos, state.eMarks[line]!))) return true
+    state.tokens.length = firstToken
+    state.line = start
+    return false
+  })
+  ruler.enable('lheading')
+}
+
+/** 阅读模式允许空无序项接续紧邻的普通段落，不跨空白行或其他块。 */
+function installReadingListContinuations(md: InstanceType<typeof MarkdownIt>): void {
+  md.core.ruler.after('block', 'vsidian_list_continuation', (state) => {
+    const { tokens } = state
+    const output: Token[] = []
+    const containers: Token[] = []
+    let lines: string[] | undefined
+    const sourceLine = (line: number): string => (lines ??= state.src.split('\n'))[line]!
+    let empty: { item: Token; owners: Token[]; closesAt: number } | undefined
+
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]!
+      if (empty && token.type === 'paragraph_open' && token.map?.[0] === empty.item.map![0] + 1) {
+        // 空项后紧接的正文是该项的首段。只挪动 token，不拼接或重写源文；
+        // li 的起点还是标记行，但列表块和条目的结束锚点都延伸到续段末尾。
+        const closing = output.splice(empty.closesAt)
+        const delta = empty.item.level + 1 - token.level
+        for (const part of [token, tokens[i + 1]!, tokens[i + 2]!]) {
+          part.level += delta
+          part.hidden = false
+          output.push(part)
+        }
+        for (const owner of empty.owners) {
+          if (owner.map) owner.map[1] = Math.max(owner.map[1], token.map[1])
+        }
+        output.push(...closing)
+        empty = undefined
+        i += 2
+        continue
+      }
+
+      if (token.type === 'list_item_close') {
+        const item = containers.at(-1)!
+        if (output.at(-1) === item && /^[-+*]$/.test(item.markup) &&
+            /^[ \t>]*[-+*][ \t]*$/.test(sourceLine(item.map![0]))) {
+          empty = { item, owners: containers.slice(), closesAt: output.length }
+        }
+      } else if (token.type !== 'bullet_list_close' && token.type !== 'ordered_list_close') {
+        empty = undefined
+      }
+
+      if (token.nesting === 1) containers.push(token)
+      else if (token.nesting === -1) containers.pop()
+      output.push(token)
+    }
+    state.tokens = output
+  })
+}
+
 /**
  * 创建阅读渲染器（安全配置锁定；渲染规则一次性装配，实例应复用）。
  * 安全锁定的边界（#423 重协商；#567/T02 块级、#568/T03 行内接入改版）：
@@ -639,6 +778,8 @@ export function createMarkdownRenderer(opts?: { breaks?: boolean }): InstanceTyp
     typographer: false,
     breaks: opts?.breaks === true,
   })
+  installReadingListIndent(md)
+  installReadingListContinuations(md)
   // 带闭标签的 HTML 末段只消费到闭标签所在行。普通 HTML 块仍由 stock 规则判断。
   md.block.ruler.before('html_block', 'vsidian_paired_html_end', (state, start, end, silent) => {
     if (state.level !== 0) return false

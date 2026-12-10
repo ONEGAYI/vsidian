@@ -313,6 +313,8 @@ T05（#544）组件引用请求复用悬停弹窗模式：位置由有效触发�
 
 **Markdown 代码块浅渲染**：引用行在代码底色上叠加主题引用底色，不加竖条、不挪动文字。行内代码与高亮沿用正文的 3px／2px 圆角，但不加内边距；标题沿用层级色和字重，不放大。标记保持源码字形，列表与链接不生成控件。规则及覆盖范围见[代码块卡片规格](code-block-card.md#markdown-围栏浅渲染)，`codeCardChrome` 检查主题变量、文字命中和引用行像素。
 
+**正文列表圆点**：Live 用 `.vsidian-list-line.vsidian-list-bullet::before` 在原标记列绘制，沿用行号主题色与实心／空心／方块字形，不叠加深度边距。源码空白单独占位，样式片段更换伪元素字形时不会改变缩进。Live 与 Reading 均将比父项标记右移两格的列表标记识别为子项，不按父项编号或任务标记的宽度计算。空项也画圆点；选中或进入前缀时显露源码。Reading 用原生列表标记按层级对齐。`tabIndent` 比较默认和自定义圆点与源码墨迹，宿主通过 `view.state.paint.liveListMarker` 检查空项和显形态。
+
 **表格矩形选区**：普通矩形在 Live 与阅读共用 `--vscode-focusBorder` 的 14% 整格淡底、2px 外描边与 6px 外角。选区内部沿用表格自身格线。阅读模式在格子的伪元素上描边，不改变原生表格的折叠边框与布局。绘制由 `blockquoteTablePaint` 和宿主的 `paint.table` 验证。
 
 **表格回退警告**：实时预览只在问题行的现有行号槽内绘制无圆角矩形。底色用 VS Code 的黄色色板 `--vscode-charts-yellow` 与编辑器背景混合，缺省复用正文高亮色；数字沿用编辑器前景色。长行折行时底色只覆盖首个视觉行，不加宽行号栏。悬停沿用 `data-tooltip` 小卡片；`blockquoteTablePaint` 验证默认明暗主题下数字和黄底的对比至少 4.5:1、黄底可与正文背景区分，以及悬停命中和修正退场。宿主探针为 `paint.tableFallbackWarningLines`。

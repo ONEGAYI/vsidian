@@ -255,8 +255,7 @@ body.vscode-light #app {
 
 /* #32 CM6 baseTheme 默认 .cm-line 有 padding: 0 2px 0 6px——归零左侧
    内边距，使正文文本左缘落在 scroller 基线留白上（与 reading 块左缘
-   对齐）。列表深度缩进（-d2..-d8）规则在文件后部，同特异性按源序胜出，
-   缩进不受影响 */
+   对齐）。列表缩进使用源码空白，引用仍有自身内容边距。 */
 #app .cm-editor .cm-scroller .cm-line {
   padding-left: 0;
 }
@@ -3175,19 +3174,22 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
   height: 1em;
 }
 
-#app .cm-editor .cm-scroller .vsidian-list-line {
-  --_vsidian-list-indent: 0px;
-  padding-left: var(--_vsidian-list-indent);
+/* 用真实空白占首个视觉行的缩进。旧片段覆盖 ::before 的 content 时
+   不会连带抹掉缩进；软折行的后续视觉行仍从正文基线开始。 */
+#app .cm-editor .cm-scroller .vsidian-list-marker-indent {
+  float: left;
+  white-space: pre;
+  pointer-events: none;
+  user-select: none;
 }
 
-/* 无序列表：标记隐藏后以圆点呈现；源码显形时抑制伪圆点。
-   点号按嵌套深度分级（与阅读侧 marker 语义对齐）：一级实心 •（基线）、
-   二级空心 ◦、三级起实心方块 ▪——空心专表二级子列表，修复此前全层级
-   实心与阅读视图不一致的问题 */
 #app .cm-editor .cm-scroller .vsidian-list-line.vsidian-list-bullet:not(.vsidian-list-marker-visible)::before {
   content: '•';
-  margin-right: 7px;
   color: var(--vscode-editorLineNumber-foreground, rgba(128, 128, 128, 0.8));
+}
+
+#app .cm-editor .cm-scroller .vsidian-list-line.vsidian-list-bullet.vsidian-list-marker-visible::before {
+  display: none;
 }
 
 #app .cm-editor .cm-scroller .vsidian-list-line.vsidian-list-line-d2.vsidian-list-bullet:not(.vsidian-list-marker-visible)::before {
@@ -3201,19 +3203,6 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
 #app .cm-editor .cm-scroller .vsidian-list-line.vsidian-list-line-d7.vsidian-list-bullet:not(.vsidian-list-marker-visible)::before,
 #app .cm-editor .cm-scroller .vsidian-list-line.vsidian-list-line-d8.vsidian-list-bullet:not(.vsidian-list-marker-visible)::before {
   content: '▪';
-}
-
-#app .cm-editor .cm-scroller .vsidian-list-line-d2 { --_vsidian-list-indent: 1.6em; }
-#app .cm-editor .cm-scroller .vsidian-list-line-d3 { --_vsidian-list-indent: 2.4em; }
-#app .cm-editor .cm-scroller .vsidian-list-line-d4 { --_vsidian-list-indent: 3.2em; }
-#app .cm-editor .cm-scroller .vsidian-list-line-d5 { --_vsidian-list-indent: 4em; }
-#app .cm-editor .cm-scroller .vsidian-list-line-d6 { --_vsidian-list-indent: 4.8em; }
-#app .cm-editor .cm-scroller .vsidian-list-line-d7 { --_vsidian-list-indent: 5.6em; }
-#app .cm-editor .cm-scroller .vsidian-list-line-d8 { --_vsidian-list-indent: 6.4em; }
-
-/* 列表缩进相对引用内容区叠加，首行与续行共用同一落点。 */
-#app .cm-editor .cm-scroller .vsidian-list-line.vsidian-quote-line {
-  padding-left: calc(0.9em + 3px + var(--_vsidian-list-indent));
 }
 
 #app .cm-editor .cm-scroller .vsidian-hr-line {
@@ -4234,7 +4223,6 @@ body.vsidian-mod-link #app .vsidian-view-reading a:hover {
   position: absolute;
   left: 2px;
   top: 4px;
-  margin-right: 0;
 }
 
 #app .cm-editor .cm-scroller .vsidian-table-grid-row > .vsidian-table-grid-cell,

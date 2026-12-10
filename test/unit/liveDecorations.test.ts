@@ -239,7 +239,7 @@ describe('buildLivePreviewDecorations：全量构建（树驱动语义）', () =
     expect((c.get(LIVE_CLASS_NAMES.listOrdered) ?? []).length).toBe(1)
     // '- 普通项' 的 '-' 被隐藏；'1. 有序项' 的 '1.' 不隐藏
     const plain = FULL_DOC.indexOf('- 普通项')
-    expect(hiddenRanges(set)).toContainEqual([plain, plain + 2])
+    expect(hiddenRanges(set)).toContainEqual([plain, plain + 1])
     const ordered = FULL_DOC.indexOf('1. 有序项')
     expect(hiddenRanges(set)).not.toContainEqual([ordered, ordered + 2])
   })
@@ -343,40 +343,53 @@ describe('标记作用域：行首及行内语法', () => {
 })
 
 describe('mark 作用域显形', () => {
+  it('父项等宽改动前缀后，Live 增量重新装饰后续子项的深度', () => {
+    const tail = 'head\nparent\n    body 0' + ' x'.repeat(14) +
+      '\n  - possible child\n  - child 2\n\n' + 'tail long sentence\n'.repeat(150)
+    const oldDoc = '  - ' + tail
+    const newDoc = '-   ' + tail
+    const depthClass = `${LIVE_CLASS_NAMES.listLine}-d2`
+    const state = stateWithDoc(oldDoc)
+    expect(coveredTexts(state.field(liveDecorationsField).decos, depthClass, oldDoc)).toEqual([])
+    const updated = state.update({ changes: { from: 0, to: 4, insert: '-   ' } }).state
+    expect(coveredTexts(updated.field(liveDecorationsField).decos, depthClass, newDoc))
+      .toEqual(['  - possible child', '  - child 2'])
+    expect(setsEqual(updated, build(newDoc))).toBe(true)
+  })
+
   it('列表正文保持 bullet 隐藏；光标贴近 marker 时只显形当前 bullet', () => {
     const doc = '- 第一项 **强调**\n- 第二项\n'
     const first = doc.indexOf('-')
     const second = doc.indexOf('-', first + 1)
     const body = build(doc, { anchor: doc.indexOf('第一项') + 2 })
-    expect(hiddenRanges(body)).toContainEqual([first, first + 2])
-    expect(hiddenRanges(body)).toContainEqual([second, second + 2])
+    expect(hiddenRanges(body)).toContainEqual([first, first + 1])
+    expect(hiddenRanges(body)).toContainEqual([second, second + 1])
     expect(byClass(body).get('vsidian-list-marker-visible')).toBeUndefined()
 
     const atMarker = build(doc, { anchor: first })
-    expect(hiddenRanges(atMarker)).not.toContainEqual([first, first + 2])
-    expect(hiddenRanges(atMarker)).toContainEqual([second, second + 2])
+    expect(hiddenRanges(atMarker)).not.toContainEqual([first, first + 1])
+    expect(hiddenRanges(atMarker)).toContainEqual([second, second + 1])
     expect(byClass(atMarker).get('vsidian-list-marker-visible')).toHaveLength(1)
-    expect(hiddenRanges(build(doc, { anchor: first + 2 }))).not.toContainEqual([first, first + 2])
+    expect(hiddenRanges(build(doc, { anchor: first + 2 }))).not.toContainEqual([first, first + 1])
   })
 
-  it('嵌套无序行隐藏区含行首缩进空白（伪圆点紧邻正文，#121 验收修复）', () => {
+  it('嵌套无序行以实际空白排圆点，保留标记与正文之间的源文分隔', () => {
     const doc = '- a\n  - b\n'
     const at = doc.indexOf('  - b')
     const body = build(doc, { anchor: doc.indexOf('b') + 1 })
-    // '  - ' 整段（行首缩进 + 标记 + 一空格）被吞并：圆点与正文间无占位空格
-    expect(hiddenRanges(body)).toContainEqual([at, at + 4])
-    expect(hiddenRanges(body)).toContainEqual([0, 2]) // 顶级行不变
+    expect(hiddenRanges(body)).toContainEqual([at, at + 3])
+    expect(hiddenRanges(body)).toContainEqual([0, 1])
   })
 
-  it('光标进入行首缩进空白即显形整段前缀（隐藏区扩到行首后触及判定随之）', () => {
+  it('光标进入行首缩进空白即显形整段前缀', () => {
     const doc = '- a\n  - b\n'
     const at = doc.indexOf('  - b')
     const inIndent = build(doc, { anchor: at + 1 })
-    expect(hiddenRanges(inIndent)).not.toContainEqual([at, at + 4])
+    expect(hiddenRanges(inIndent)).not.toContainEqual([at, at + 3])
     expect(byClass(inIndent).get('vsidian-list-marker-visible')).toHaveLength(1)
   })
 
-  it('圆点类限定标记所在行：lazy 续行跟随项缩进但不显圆点（#121 验收修复）', () => {
+  it('圆点类限定标记所在行：lazy 续行有列表身份但不显圆点', () => {
     const doc = '- a\n      deep\n'
     const c = byClass(build(doc, { anchor: doc.indexOf('deep') + 2 }))
     expect((c.get(LIVE_CLASS_NAMES.listBullet) ?? []).length).toBe(1) // 仅 mark 行
@@ -509,8 +522,8 @@ describe('选区覆盖显形（2026-10-31 A86 验收改判）', () => {
     const a = doc.indexOf('甲')
     const c = doc.indexOf('丙') + 1
     const body = build(doc, { anchor: a, head: c })
-    expect(hiddenRanges(body)).not.toContainEqual([0, 2])
-    expect(hiddenRanges(body)).not.toContainEqual([5, 7])
+    expect(hiddenRanges(body)).not.toContainEqual([0, 1])
+    expect(hiddenRanges(body)).not.toContainEqual([5, 6])
     expect(hiddenRanges(body)).not.toContainEqual([10, 12])
   })
 

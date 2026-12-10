@@ -4,7 +4,7 @@
 // 核心断言（用户可观察行为，非实现复述）：
 // - Tab：光标行（无选区）或选区覆盖的各行整行缩进一级，光标/选区随
 //   缩进平移；Shift+Tab 反向（至多删一级，不足全删）
-// - 列表与成组引用智能对齐列表项的内容列，保留外围引用；普通行缩进 2 空格
+// - 子列表在父项标记后两列；成组引用仍对齐正文列。外围引用保留。
 // - 代码块围栏内同普通行语义（不做列表智能对齐）
 // - 表格上下文不接管（返回 false）：单元格导航归 tableEditing，表格
 //   边界放行也不缩进表格行（不破坏表格结构）
@@ -92,29 +92,29 @@ describe('Tab 无选区光标行缩进', () => {
     expect(typed(makeEditView(doc, 5))).toEqual({ text: '- p\n  - c', from: 7, to: 7 })
   })
 
-  it('有序宽编号：`10. ` 4 格', () => {
+  it('有序宽编号：Tab 写入两格，不受编号宽度影响', () => {
     const doc = '10. p\n11. c'
-    expect(typed(makeEditView(doc, 8))).toEqual({ text: '10. p\n    11. c', from: 12, to: 12 })
+    expect(typed(makeEditView(doc, 8))).toEqual({ text: '10. p\n  11. c', from: 10, to: 10 })
   })
 
   it('空有序项成为新子列表首项时，从 1 开始并保持光标在标记后', () => {
     const doc = '1. 数字电路：受限于拓扑，扫一遍即可\n2. '
     expect(typed(makeEditView(doc, doc.length))).toEqual({
-      text: '1. 数字电路：受限于拓扑，扫一遍即可\n   1. ', from: doc.length + 3, to: doc.length + 3,
+      text: '1. 数字电路：受限于拓扑，扫一遍即可\n  1. ', from: doc.length + 2, to: doc.length + 2,
     })
   })
 
   it('空有序项进入已有同种子列表时，不重置编号', () => {
     const doc = '1. parent\n   1. existing\n2. '
     expect(typed(makeEditView(doc, doc.length))).toEqual({
-      text: '1. parent\n   1. existing\n   2. ', from: doc.length + 3, to: doc.length + 3,
+      text: '1. parent\n   1. existing\n  2. ', from: doc.length + 2, to: doc.length + 2,
     })
   })
 
   it('有序项正文即使只有不换行空格，也不重置编号', () => {
     const doc = '1. p\n2. \u00a0'
     expect(typed(makeEditView(doc, doc.length))).toEqual({
-      text: '1. p\n   2. \u00a0', from: doc.length + 3, to: doc.length + 3,
+      text: '1. p\n  2. \u00a0', from: doc.length + 2, to: doc.length + 2,
     })
   })
 
@@ -136,10 +136,10 @@ describe('Tab 无选区光标行缩进', () => {
       .toEqual({ text: '- a\n  - [ ] t', from: doc.indexOf('t') + 3, to: doc.indexOf('t') + 3 })
   })
 
-  it('跨族缩进：宽编号有序父 + 无序子得 4 格', () => {
+  it('跨族缩进：宽编号有序父 + 无序子仍为两格', () => {
     const doc = '10. a\n- b'
     expect(typed(makeEditView(doc, doc.indexOf('b') + 1)))
-      .toEqual({ text: '10. a\n    - b', from: doc.indexOf('b') + 5, to: doc.indexOf('b') + 5 })
+      .toEqual({ text: '10. a\n  - b', from: doc.indexOf('b') + 3, to: doc.indexOf('b') + 3 })
   })
 
   it('任务首项（无上文项）：退普通行 2 空格', () => {
@@ -357,7 +357,7 @@ describe('Tab 选区多行缩进', () => {
 
   it('选中有序项下方的多个无序项：一次 Tab 整组嵌套，Shift+Tab 整组退出', () => {
     const doc = '1. parent\n- first\n- second\n- third\n- untouched'
-    const nested = '1. parent\n   - first\n   - second\n   - third\n- untouched'
+    const nested = '1. parent\n  - first\n  - second\n  - third\n- untouched'
     const view = makeEditView(doc, { anchor: doc.indexOf('- first'), head: doc.indexOf('- untouched') })
     try {
       pressTab(view)
@@ -376,7 +376,7 @@ describe('Tab 选区多行缩进', () => {
 
   it('引用内不同标记的同级项一起嵌套，Shift+Tab 保留原有外层列表', () => {
     const doc = '> - outer\n>   1. parent\n>   - first\n>   * second'
-    const nested = '> - outer\n>   1. parent\n>      - first\n>      * second'
+    const nested = '> - outer\n>   1. parent\n>     - first\n>     * second'
     const view = makeEditView(doc, { anchor: doc.indexOf('- first'), head: doc.length })
     try {
       pressTab(view)
@@ -389,8 +389,8 @@ describe('Tab 选区多行缩进', () => {
     }
   })
 
-  it('成组 Tab 前后都对齐首项目标列，偏右项及其已选子项一同左移', () => {
-    const doc = '- parent\n\n10. first\n   11. second\n       - owned'
+  it('成组 Tab 对齐原本相差一列的兄弟项，已选子项随自己的父项移动', () => {
+    const doc = '- parent\n\n10. first\n 11. second\n     - owned'
     const expected = '- parent\n\n  10. first\n  11. second\n      - owned'
     let edits = 0
     const view = makeEditView(doc, { anchor: doc.indexOf('10.'), head: doc.length }, [
@@ -405,10 +405,10 @@ describe('Tab 选区多行缩进', () => {
     ['普通列表的全角空格', '', '\u3000'],
     ['引用内列表的 NBSP', '> ', '\u00a0'],
     ['引用内列表的全角空格', '> ', '\u3000'],
-  ])('成组 Tab 左移保留%s续行正文且可一次撤销', (_, quote, space) => {
-    const doc = ['- parent', '', '10. first', '   11. second', `${space}lazy`, ` ${space}continued`]
+  ])('成组 Shift+Tab 左移保留%s续行正文且可一次撤销', (_, quote, space) => {
+    const doc = ['- parent', '', '  10. first', '   11. second', `${space}lazy`, ` ${space}continued`]
       .map((line) => quote + line).join('\n')
-    const expected = ['- parent', '', '  10. first', '  11. second', `${space}lazy`, `${space}continued`]
+    const expected = ['- parent', '', '10. first', '11. second', `${space}lazy`, `${space}continued`]
       .map((line) => quote + line).join('\n')
     const undoTexts: string[] = []
     const view = makeEditView(doc, { anchor: doc.indexOf('10.'), head: doc.length }, [
@@ -416,14 +416,14 @@ describe('Tab 选区多行缩进', () => {
         if (update.docChanged) undoTexts.push(update.changes.invert(update.startState.doc).apply(update.state.doc).toString())
       }),
     ])
-    expect(typed(view)).toEqual({ text: expected, from: expected.indexOf('10.'), to: expected.length })
+    expect(typed(view, true)).toEqual({ text: expected, from: expected.indexOf('10.'), to: expected.length })
     expect(undoTexts).toEqual([doc])
   })
 
   it('只移动选区内的内容，续段、围栏和子列表跟随各自的列表项', () => {
     const content = '- first\n\n  continued\n\n  \u00a0\n\n  ```txt\n  code\n  ```\n  - child\n- second'
     const doc = `10. parent\n${content}\n- untouched`
-    const nested = `10. parent\n${content.replace(/^(?=.)/gm, '    ')}\n- untouched`
+    const nested = `10. parent\n${content.replace(/^(?=.)/gm, '  ')}\n- untouched`
     const view = makeEditView(doc, { anchor: doc.indexOf('- first'), head: doc.indexOf('- untouched') })
     try {
       pressTab(view)
@@ -437,12 +437,12 @@ describe('Tab 选区多行缩进', () => {
   })
 
   it.each([
-    ['空父项', '1.', '', '   '],
-    ['标记后接制表符', '1.\tparent', '', '    '],
-    ['标记后接五个空格', '1.     code', '', '   '],
-    ['同一行的内层标记', '- 1. parent', '  ', '     '],
-    ['父项和所选项以制表符缩进', '1. outer\n\t1. parent', '\t', '\t   '],
-  ])('按 Markdown 列宽处理%s', (_, above, before, after) => {
+    ['空父项', '1.', '', '  '],
+    ['标记后接制表符', '1.\tparent', '', '  '],
+    ['标记后接五个空格', '1.     code', '', '  '],
+    ['同一行的内层标记', '- 1. parent', '  ', '    '],
+    ['父项和所选项以制表符缩进', '1. outer\n\t1. parent', '\t', '\t  '],
+  ])('按标记后的两列处理%s', (_, above, before, after) => {
     const doc = `${above}\n${before}- first\n${before}- second`
     const nested = `${above}\n${after}- first\n${after}- second`
     const view = makeEditView(doc, { anchor: doc.indexOf('- first'), head: doc.length })
@@ -458,10 +458,10 @@ describe('Tab 选区多行缩进', () => {
   })
 
   it.each([
-    ['裸引用标记', '> 1. p', '>', '> ', '>    '],
-    ['续行的引用制表符', '> 10. p', '>\t', '>\t', '>\t    '],
-    ['引用开行的额外制表符', '>\t1. p', '>\t', '>\t   ', '>\t      '],
-    ['列表行里的引用', '- > 1. p', '  > ', '  > ', '  >    '],
+    ['裸引用标记', '> 1. p', '>', '> ', '>   '],
+    ['续行的引用制表符', '> 10. p', '>\t', '>\t', '>\t  '],
+    ['引用开行的额外制表符', '>\t1. p', '>\t', '>\t   ', '>\t     '],
+    ['列表行里的引用', '- > 1. p', '  > ', '  > ', '  >   '],
   ])('同级项按实际引用前缀成组：%s', (_, parent, before, afterDedent, nested) => {
     const doc = `${parent}\n${before}- first\n${before}- second`
     const view = makeEditView(doc, { anchor: doc.indexOf('- first'), head: doc.length })
@@ -477,7 +477,7 @@ describe('Tab 选区多行缩进', () => {
 
   it('没有前置同级父候选时，连续按 Tab 不会把整组首批子项变成代码', () => {
     const doc = '10. p\n- first\n- second'
-    const nested = '10. p\n    - first\n    - second'
+    const nested = '10. p\n  - first\n  - second'
     const view = makeEditView(doc, { anchor: doc.indexOf('- first'), head: doc.length })
     try {
       pressTab(view)
@@ -501,7 +501,7 @@ describe('Tab 选区多行缩进', () => {
       pressTab(view)
       // 旧量词回溯约需数秒；线性扫描只处理这四行，阈值不以机器微基准为准。
       expect(performance.now() - start).toBeLessThan(1500)
-      expect(view.state.doc.toString()).toBe(`${quote}1. p\n${quote}   - first\n${lazy}\n${quote}   - second`)
+      expect(view.state.doc.toString()).toBe(`${quote}1. p\n${quote}  - first\n${lazy}\n${quote}  - second`)
     } finally {
       view.destroy()
     }

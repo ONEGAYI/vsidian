@@ -748,7 +748,7 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "views": [
       "live"
     ],
-    "states": "行首列表标记仅在标记及相邻空格附近显形。",
+    "states": "光标进入行首标记邻域或选区覆盖该行时，显形无序列表标记。空项末尾的正文落点仍显示圆点。",
     "dom": "live 容器内 .cm-line 行元素；与 bullet/ordered 修饰叠加。",
     "example": ".HyperMD-list-line {\n  line-height: 1.7;\n}",
     "obsidian": {
@@ -770,7 +770,7 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "list-task",
     "kind": "selector",
     "target": ".vsidian-list-bullet",
-    "purpose": "无序列表行修饰：标记隐藏后以 ::before 圆点呈现；圆点按嵌套深度分级（与阅读侧 marker 语义对齐）：一级实心 •、二级空心 ◦、三级起实心方块 ▪——空心专表二级子列表（此前全层级实心与阅读视图不一致已修复）。阅读侧同语义经显式 list-style-type 钉住（disc/circle/square，不依赖 UA 默认）。",
+    "purpose": "无序列表行修饰：Live 在源码标记列绘制 ::before 圆点，空项也绘制。嵌套深度只决定字形：一级实心 •、二级空心 ◦、三级起实心方块 ▪。阅读侧按列表结构对齐，显式使用 disc、circle、square。",
     "views": [
       "live",
       "reading"
@@ -784,7 +784,9 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     },
     "verification": [
       "单元 liveDecorations：bullet/ordered 修饰契约",
-      "单元 listMarkerCssContract：双视图层级字形钉规则"
+      "单元 listMarkerCssContract：双视图层级字形钉规则",
+      "浏览器 tabIndent：圆点与源码列的像素对照",
+      "集成 paint.liveListMarker：空项显示与源码显形"
     ],
     "introduced": "#8（2026-09-24；层级分级 2026-10 修复）"
   },
@@ -819,7 +821,7 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "views": [
       "live"
     ],
-    "states": "光标进入标记邻域时附加。",
+    "states": "光标进入标记邻域或选区覆盖该行时附加。",
     "dom": "列表行级叠加状态类。",
     "example": ".vsidian-list-marker-visible::before {\n  content: none;\n}",
     "obsidian": {
@@ -1336,7 +1338,7 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "reading-structure",
     "kind": "selector",
     "target": ".vsidian-reading-list（块类）+ 内层 ul/ol/li 嵌套（li 带源锚点）",
-    "purpose": "阅读列表块（整块还原嵌套结构）。",
+    "purpose": "阅读列表块（整块还原嵌套结构）。空无序项接续紧邻的普通段落时，条目的源锚点仍从标记行开始。",
     "views": [
       "reading"
     ],
@@ -6277,14 +6279,14 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
   },
   "live-list-line": {
     "purpose": "Line class for live list item lines; the -d{1..8} depth modifier is a vsidian-specific form (Obsidian expresses indentation through combinations of line classes).",
-    "states": "The list marker at line start is only revealed near the marker and its adjacent spaces.",
+    "states": "Reveals the unordered marker when the cursor enters its prefix or a selection covers the line. The caret at the end of an empty item still displays a bullet.",
     "dom": "A .cm-line line element inside the live container; combines with the bullet/ordered modifiers.",
     "obsidian": {
       "counterpart": ".HyperMD-list-line (the Obsidian list line class family)"
     }
   },
   "live-list-bullet": {
-    "purpose": "Modifier for unordered list lines: once the source marker is hidden, a ::before bullet takes its place; the bullet glyph is graded by nesting depth (aligned with the reading-side marker semantics): level 1 filled disc, level 2 hollow circle, level 3 and deeper filled square — the hollow shape is reserved for second-level sublists (the previous all-filled rendering that disagreed with the reading view has been fixed). The reading side pins the same semantics with explicit list-style-type (disc/circle/square, no reliance on UA defaults).",
+    "purpose": "Modifier for unordered list lines: Live draws a ::before bullet in the source marker column, including for empty items. Nesting depth chooses the glyph only: a filled disc at level 1, a hollow circle at level 2, and a filled square from level 3. Reading aligns by list structure and sets disc, circle, and square explicitly.",
     "states": "Mutually exclusive with .vsidian-list-marker-visible (the pseudo-bullet is suppressed while the source marker is revealed); the depth grading combines with the -d{1..8} line classes.",
     "dom": "Live: a line-level modifier class on list lines, the bullet drawn on ::before; reading: the native li::marker.",
     "obsidian": {
@@ -6300,7 +6302,7 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
   },
   "live-list-marker-visible": {
     "purpose": "Suppresses the ::before pseudo-bullet while the unordered list source marker is revealed, avoiding a double bullet.",
-    "states": "Added when the cursor enters the neighborhood of the marker.",
+    "states": "Added when the cursor enters the marker prefix or a selection covers its line.",
     "dom": "A line-level state modifier class on list lines.",
     "obsidian": {
       "counterpart": "No direct counterpart"
@@ -6431,7 +6433,7 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
     }
   },
   "reading-list": {
-    "purpose": "Reading list blocks (the nested structure is restored as one block).",
+    "purpose": "Reading list blocks preserve the nested structure as one block. When an empty unordered item takes the immediately following paragraph, its source anchor still starts at the marker line.",
     "dom": "The block container holds a real ul/ol > li nesting.",
     "obsidian": {
       "counterpart": ".markdown-preview-view ul / ol / li"

@@ -243,13 +243,13 @@ export const STYLE_CONTRACT_EN_OVERRIDES: Readonly<Record<string, StyleContractE
   'live-list-line': {
     purpose:
       'Line class for live list item lines; the -d{1..8} depth modifier is a vsidian-specific form (Obsidian expresses indentation through combinations of line classes).',
-    states: 'The list marker at line start is only revealed near the marker and its adjacent spaces.',
+    states: 'Reveals the unordered marker when the cursor enters its prefix or a selection covers the line. The caret at the end of an empty item still displays a bullet.',
     dom: 'A .cm-line line element inside the live container; combines with the bullet/ordered modifiers.',
     obsidian: { counterpart: '.HyperMD-list-line (the Obsidian list line class family)' },
   },
   'live-list-bullet': {
     purpose:
-      'Modifier for unordered list lines: once the source marker is hidden, a ::before bullet takes its place; the bullet glyph is graded by nesting depth (aligned with the reading-side marker semantics): level 1 filled disc, level 2 hollow circle, level 3 and deeper filled square — the hollow shape is reserved for second-level sublists (the previous all-filled rendering that disagreed with the reading view has been fixed). The reading side pins the same semantics with explicit list-style-type (disc/circle/square, no reliance on UA defaults).',
+      'Modifier for unordered list lines: Live draws a ::before bullet in the source marker column, including for empty items. Nesting depth chooses the glyph only: a filled disc at level 1, a hollow circle at level 2, and a filled square from level 3. Reading aligns by list structure and sets disc, circle, and square explicitly.',
     states:
       'Mutually exclusive with .vsidian-list-marker-visible (the pseudo-bullet is suppressed while the source marker is revealed); the depth grading combines with the -d{1..8} line classes.',
     dom: 'Live: a line-level modifier class on list lines, the bullet drawn on ::before; reading: the native li::marker.',
@@ -263,7 +263,7 @@ export const STYLE_CONTRACT_EN_OVERRIDES: Readonly<Record<string, StyleContractE
   'live-list-marker-visible': {
     purpose:
       'Suppresses the ::before pseudo-bullet while the unordered list source marker is revealed, avoiding a double bullet.',
-    states: 'Added when the cursor enters the neighborhood of the marker.',
+    states: 'Added when the cursor enters the marker prefix or a selection covers its line.',
     dom: 'A line-level state modifier class on list lines.',
     obsidian: { counterpart: 'No direct counterpart' },
   },
@@ -376,7 +376,7 @@ export const STYLE_CONTRACT_EN_OVERRIDES: Readonly<Record<string, StyleContractE
     obsidian: { counterpart: '.markdown-preview-view blockquote' },
   },
   'reading-list': {
-    purpose: 'Reading list blocks (the nested structure is restored as one block).',
+    purpose: 'Reading list blocks preserve the nested structure as one block. When an empty unordered item takes the immediately following paragraph, its source anchor still starts at the marker line.',
     dom: 'The block container holds a real ul/ol > li nesting.',
     obsidian: { counterpart: '.markdown-preview-view ul / ol / li' },
   },
