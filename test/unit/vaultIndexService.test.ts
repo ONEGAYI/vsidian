@@ -2304,6 +2304,113 @@ describe('VaultIndexService：全文件清单（#377 T02）', () => {
     expect(candidatesOf(third.queryWikilinkFileCandidates('C:/vault/a.md', '配图')).total).toBe(1)
   })
 
+  it.each([
+    { label: '同一根实例', readdRoot: false, failOldWrite: false },
+    { label: '移除再加回同一根', readdRoot: true, failOldWrite: false },
+    { label: '旧清单写入失败', readdRoot: false, failOldWrite: true },
+  ])('旧清单迟写后重开仍恢复新清单（$label）', async ({ readdRoot, failOldWrite }) => {
+    const root = { fsPath: 'C:/vault', uri: 'file:///c%3A/vault' }
+    const other = { fsPath: 'C:/second', uri: 'file:///c%3A/second' }
+    const anchor = 'C:/vault/a.md'
+    const late = 'C:/vault/data/late.md'
+    const fs = makeFs({ [anchor]: '# A\n' })
+    const { service, storage } = makeService(fs)
+    await service.initialize([root])
+
+    const oldWriteStarted = makeGate4Test()
+    const allowOldWrite = makeGate4Test()
+    const writeFile = storage.writeFile.bind(storage)
+    let holdOldWrite = true
+    storage.writeFile = async (path, content) => {
+      if (holdOldWrite && path === `${STORE_BASE}/catalog.json`) {
+        holdOldWrite = false
+        oldWriteStarted.resolve()
+        await allowOldWrite.promise // 卡在实际发布前，不是写完后延迟返回
+        if (failOldWrite) throw new Error('旧写入失败')
+      }
+      await writeFile(path, content)
+    }
+    const oldScan = service.setRoots([root, other])
+    await oldWriteStarted.promise
+
+    if (readdRoot) await service.setRoots([other])
+    fs.files.set(late, '# Late\n')
+    fs.stats.set(late, { mtimeMs: 2_000, size: 7 })
+    const newScan = service.setRoots(readdRoot ? [other, root] : [root])
+    const warn = failOldWrite ? vi.spyOn(console, 'warn').mockImplementation(() => {}) : undefined
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(service.shortnameLookup(anchor, 'late.md')?.candidates).toEqual([late])
+    } finally {
+      allowOldWrite.resolve()
+      await Promise.all([oldScan, newScan])
+      service.dispose()
+      warn?.mockRestore()
+    }
+
+    const scanOnReopen = scanPortOf(fs)
+    const allowVerify = makeGate4Test()
+    const listMarkdownFiles = scanOnReopen.listMarkdownFiles.bind(scanOnReopen)
+    scanOnReopen.listMarkdownFiles = async (path) => {
+      await allowVerify.promise // 只观察恢复结果，不让启动核验先把盘面修回来
+      return listMarkdownFiles(path)
+    }
+    const reopened = new VaultIndexService(scanOnReopen, storage, { storageRoot: 'C:/store', isWindowsHost: IS_WIN })
+    try {
+      await reopened.initialize([root])
+      expect(reopened.shortnameLookup(anchor, 'late.md')).toEqual({ candidates: [late], complete: true })
+    } finally {
+      reopened.dispose()
+      allowVerify.resolve()
+    }
+  })
+
+  it('移除并加回根后，旧实例迟到的文件事件不能提交清单', async () => {
+    const root = { fsPath: 'C:/vault', uri: 'file:///c%3A/vault' }
+    const other = { fsPath: 'C:/second', uri: 'file:///c%3A/second' }
+    const picture = 'C:/vault/picture.png'
+    const late = 'C:/vault/data/late.md'
+    const fs = makeFs({ 'C:/vault/a.md': '# A\n', [picture]: 'png' })
+    const { service, scan, storage } = makeService(fs)
+    await service.initialize([root])
+
+    const oldStatStarted = makeGate4Test()
+    const allowOldStat = makeGate4Test()
+    const statFile = scan.statFile.bind(scan)
+    let holdOldStat = true
+    scan.statFile = async (path) => {
+      const stat = await statFile(path)
+      if (holdOldStat && path === picture) {
+        holdOldStat = false
+        oldStatStarted.resolve()
+        await allowOldStat.promise
+      }
+      return stat
+    }
+    fs.stats.set(picture, { mtimeMs: 2_000, size: 3 })
+    scan.emit(picture)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await oldStatStarted.promise
+
+    try {
+      await service.setRoots([other])
+      fs.files.set(late, '# Late\n')
+      fs.stats.set(late, { mtimeMs: 3_000, size: 7 })
+      await service.setRoots([root])
+      await vi.advanceTimersByTimeAsync(2_000)
+      const path = `${STORE_BASE}/catalog.json`
+      const current = storage.files.get(path)
+      expect(current).toContain('data/late.md')
+
+      allowOldStat.resolve()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(storage.files.get(path)).toBe(current)
+    } finally {
+      allowOldStat.resolve()
+      service.dispose()
+    }
+  })
+
   it('watcher 事件维护：非 md 文件创建/删除更新清单并递增清单代次；不可访问不冒充删除', async () => {
     const fs = makeFs({ 'C:/vault/a.md': '# A\n' })
     const { service, scan } = makeService(fs)

@@ -385,6 +385,8 @@ export class VaultIndexService {
   /** 按深度降序的根键列表（最具体根优先匹配） */
   private rootOrder: string[] = []
   private readonly listeners = new Set<() => void>()
+  /** 按落盘路径串行提交；根移除再加入时仍沿用同一文件的写入顺序。 */
+  private readonly catalogWriteTails = new Map<string, Promise<void>>()
   private disposed = false
   private readonly scanBatch: number
   private readonly unsavedDebounce: number
@@ -2410,18 +2412,31 @@ export class VaultIndexService {
   /** 清单落盘（单文件原子写——临时写 + rename 由端口保证；写失败仅影响
    *  持久化，内存清单与 notify 照常，下一轮提交兜底） */
   private async commitCatalog(state: RootIndexState): Promise<void> {
-    if (this.disposed || !state.catalog) {
+    // 文件事件的异步读盘可能晚于根移除；旧实例即使最后才请求写入，也不能入队。
+    if (this.disposed || this.roots.get(this.normKey(state.fsPath)) !== state || !state.catalog) {
       return
     }
+    const baseDir = this.baseDirOf(state)
+    const path = `${baseDir}/catalog.json`
     const content = serializeVaultCatalog(state.catalog.values(), state.catalogComplete)
+    const write = (this.catalogWriteTails.get(path) ?? Promise.resolve()).then(async () => {
+      try {
+        await this.storage.ensureDir(baseDir)
+        await this.storage.writeFile(path, content)
+      } catch (err) {
+        console.warn(
+          `[vsidian] 全文件清单写入失败（root=${state.fsPath}）：` +
+          `${err instanceof Error ? err.message : String(err)}；下一轮提交兜底`,
+        )
+      }
+    })
+    this.catalogWriteTails.set(path, write)
     try {
-      await this.storage.ensureDir(this.baseDirOf(state))
-      await this.storage.writeFile(`${this.baseDirOf(state)}/catalog.json`, content)
-    } catch (err) {
-      console.warn(
-        `[vsidian] 全文件清单写入失败（root=${state.fsPath}）：` +
-        `${err instanceof Error ? err.message : String(err)}；下一轮提交兜底`,
-      )
+      await write
+    } finally {
+      if (this.catalogWriteTails.get(path) === write) {
+        this.catalogWriteTails.delete(path)
+      }
     }
   }
 
