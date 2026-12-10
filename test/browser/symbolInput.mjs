@@ -296,6 +296,65 @@ try {
     '   - 要拿到可测清单，只需要遍历一次网表，拿到所有导线名去重。完全不需要推理或解方程显然是多项式时间。',
   ].join('\n')
   const nestedListCaret = nestedListDoc.indexOf('显然')
+  const commaList = '- 上一项\n- 具体来说穿透纯连线\n- 下一项'
+  const commaAt = commaList.indexOf('穿透')
+  const commaCommitted = '- 上一项\n- 具体来说，穿透纯连线\n- 下一项'
+  for (const advance of [1, 3]) {
+    await scenario(`列表中定稿中文逗号：定稿时原生光标向右偏 ${advance} 格`,
+      { doc: commaList, cursor: commaAt }, async (page) => {
+        // 只模拟输入法的 DOM 光标误报；定稿与事务仍走真实 Chromium IME 路径。
+        await page.evaluate((advance) => {
+          document.querySelector('.cm-content').addEventListener('input', (event) => {
+            if (event.data !== '，') return
+            const selection = getSelection()
+            selection.collapse(selection.focusNode, selection.focusOffset + advance)
+          }, true)
+        }, advance)
+        await cdpSession.send('Input.imeSetComposition', { text: '；', selectionStart: 1, selectionEnd: 1 })
+        await cdpSession.send('Input.insertText', { text: '，' })
+        await nextPaint(page)
+        await check(page, commaCommitted, commaAt + 1, '逗号后仍在「穿透」之前')
+        await page.keyboard.type('X')
+        await check(page, commaCommitted.replace('，穿透', '，X穿透'), commaAt + 2, '继续输入不拆开「穿透」')
+      })
+  }
+  await scenario('列表中定稿中文逗号：原生选区可连续跨行误报，主动点击仍接管',
+    { doc: commaList, cursor: commaAt }, async (page) => {
+      await cdpSession.send('Input.imeSetComposition', { text: '；', selectionStart: 1, selectionEnd: 1 })
+      await cdpSession.send('Input.insertText', { text: '，' })
+      const previousLine = commaCommitted.indexOf('一项')
+      const nextLine = commaCommitted.indexOf('一项', commaAt)
+      await check(page, commaCommitted, commaAt + 1, '定稿初始落点正确')
+      for (const reported of [commaAt + 2, nextLine, previousLine]) {
+        const moved = await page.evaluate((at) => {
+          const selection = getSelection()
+          const { focusNode, focusOffset } = selection
+          window.nativeCaretReported = false
+          document.addEventListener('selectionchange', () => { window.nativeCaretReported = true }, { once: true })
+          window.moveNativeCaret(at)
+          return selection.focusNode !== focusNode || selection.focusOffset !== focusOffset
+        }, reported)
+        assert.ok(moved, `探针已将 DOM 光标移到 ${reported}`)
+        await page.waitForFunction(() => window.nativeCaretReported, null, { timeout: 5000 })
+        await nextPaint(page)
+        await check(page, commaCommitted, commaAt + 1, `原生选区报到 ${reported} 后仍以定稿为准`)
+      }
+      const click = await page.evaluate((at) => window.posCoords(at), previousLine)
+      await page.mouse.click(click.x, click.y)
+      await check(page, commaCommitted, previousLine, '真实点击同一跨行落点时交还选区')
+    })
+  await scenario('列表中定稿中文逗号：宿主原生全选不被折叠',
+    { doc: commaList, cursor: commaAt }, async (page) => {
+      await cdpSession.send('Input.imeSetComposition', { text: '；', selectionStart: 1, selectionEnd: 1 })
+      await cdpSession.send('Input.insertText', { text: '，' })
+      await check(page, commaCommitted, commaAt + 1, '定稿后的折叠光标')
+      // VS Code Webview 的宿主全选通过预载脚本执行原生命令，而非 CM6 Ctrl+A。
+      assert.ok(await page.evaluate(() => document.execCommand('selectAll')), '原生全选命令已执行')
+      await nextPaint(page)
+      const after = await read(page)
+      assert.deepEqual(after.ranges, [{ from: 0, to: commaCommitted.length }], '保留正文的全选范围')
+      assert.match(await page.evaluate(() => getSelection().toString()), /来说，穿透/u, '保留原生选择')
+    })
   await scenario('行中定稿标点：CM6 在 compositionend 后读取最后一笔原生文本变更',
     { doc: nestedListDoc, cursor: nestedListCaret }, async (page) => {
       await cdpSession.send('Input.imeSetComposition', { text: '；', selectionStart: 1, selectionEnd: 1 })

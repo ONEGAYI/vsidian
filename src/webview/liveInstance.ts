@@ -72,7 +72,7 @@ import {
 } from './headingFold'
 import { calloutFoldExtension, clampSelectionOutOfCalloutFolds } from './calloutFold'
 import { liveEmbed } from './liveEmbed'
-import { keepNativeHtmlSelection, liveHtml, liveHtmlLinkActivate } from './liveHtml'
+import { keepNativeHtmlSelection, liveHtml, liveHtmlLinkActivate, liveViewAtDom } from './liveHtml'
 import { liveHtmlFadedSource } from './htmlFadedSource'
 import { liveInlineHtml } from './liveInlineHtml'
 import { liveBlockId } from './liveBlockId'
@@ -123,7 +123,7 @@ export const addonEditOriginTag = Annotation.define<{ origins: EditOriginMeta[] 
  *  addonEditOriginTag 向外发请求注入 origin 元数据并强制开新撤销段——
  *  本注解只退出行为链驱动面，出站合并与撤销分段语义均不变 */
 export const builtinEditOrigin = Annotation.define<boolean>()
-const imeNativeCaretReport = Annotation.define<true>()
+const imeNativeSelectionReport = Annotation.define<true>()
 
 /** #597 键入路径符号原始事务标记：#123 补全 / #124 包裹的
  *  transactionFilter 放行原始单字符键入时以重指定（同形事务，变更/选区
@@ -701,8 +701,8 @@ export class LiveEditorInstance {
     ending: boolean
     selectionTaken: boolean
   } | null = null
-  /** 已验证的标点定稿，还可能收到一笔只有原生选区的事务。 */
-  private committedPunctuationCaret: { doc: Text; lineFrom: number; at: number } | null = null
+  /** 由实际定稿变更确定的落点；用户接管或下一笔编辑前，不接受原生折叠光标覆盖。 */
+  private committedPunctuationCaret: { doc: Text; readonly after: number } | null = null
   /** 组合期间到达、待 flush 的外部增量（按到达序） */
   private pendingExternal: BufferedIncremental[] = []
   /** 组合期间到达、待 flush 的全文消息（覆盖增量形态）。source 记录来源
@@ -1382,20 +1382,16 @@ export class LiveEditorInstance {
     return view.state.selection.main.head
   }
 
-  /** 确认是组合起点处的单标点纯插入后，才把偏左光标恢复到标点后。 */
-  private settleComposePunctuationCaret(view: EditorView, at: number, lineFrom: number): void {
+  /** 标点净插入已验证：落点取文本变更的末端，不从原生选区推断。 */
+  private settleComposePunctuationCaret(view: EditorView, after: number): void {
     const { doc, selection } = view.state
     const { main } = selection
-    const after = at + 1
-    // 定稿事务有时仍携带候选选区；只收起选中这一个定稿字符的范围。
-    if (view.compositionStarted || !view.hasFocus || selection.ranges.length !== 1 ||
-        (!main.empty && (main.from !== at || main.to !== after)) ||
-        main.head < lineFrom || main.head > after) return
+    if (view.compositionStarted || !view.hasFocus || selection.ranges.length !== 1) return
     const native = nativeCaretOf(view, view.contentDOM.ownerDocument.getSelection())
-    if (!main.empty || main.head !== after || (native !== null && native >= lineFrom && native <= at)) {
+    if (!main.empty || main.head !== after || native !== after) {
       view.dispatch({ selection: { anchor: after } })
     }
-    this.committedPunctuationCaret = { doc, lineFrom, at }
+    this.committedPunctuationCaret = { doc, after }
   }
 
   /**
@@ -1427,7 +1423,7 @@ export class LiveEditorInstance {
       const at = compose.startCaret
       if (at !== null && !compose.selectionTaken && view.state.doc === state.doc && replacedFrom < 0 &&
           insertedEnd === at + 1 && data.length === 1 && /\p{P}/u.test(data)) {
-        this.settleComposePunctuationCaret(view, at, compose.startDoc.lineAt(at).from)
+        this.settleComposePunctuationCaret(view, insertedEnd)
       }
     }
     const instanceId = this.addonBehaviorInstanceId
@@ -2913,6 +2909,12 @@ export class LiveEditorInstance {
       this.committedPunctuationCaret = null
       if (this.composeNetChanges) this.composeNetChanges.selectionTaken = true
     }
+    const captureSelectionGesture = (event: Event) => {
+      if (!this.committedPunctuationCaret && !this.composeNetChanges) return
+      const { target } = event
+      // HTML 等部件可让 CM6 忽略鼠标事件。按实际所属实例交还选区，不能等 CM6 的冒泡处理器。
+      if (this.view && target instanceof Element && liveViewAtDom(target) === this.view) giveSelectionToUser()
+    }
     const captureCompositionStart = () => {
       if (this.isHibernateWriteBlocked()) return
       // #153：组合开始时刻（捕获阶段、置组合态之前）回看与上一笔本地
@@ -3177,14 +3179,14 @@ export class LiveEditorInstance {
         const view = this.view
         if ((!committed && !this.composeNetChanges?.ending) || !view || tr.startState !== view.state ||
             tr.docChanged || !tr.selection || !tr.isUserEvent('select') || !isNativeSelectionReport(view, tr.selection)) return tr
-        const annotations = imeNativeCaretReport.of(true)
-        const { main, ranges } = tr.selection
-        if (!committed || tr.startState.doc !== committed.doc || tr.startState.selection.main.head !== committed.at + 1 ||
-            !main.empty || ranges.length !== 1 || main.head < committed.lineFrom || main.head > committed.at) {
+        const annotations = imeNativeSelectionReport.of(true)
+        // 独立非空选区可能是宿主选择命令（如全选）；它不是本轮仍在定稿的候选范围。
+        if (!committed || !tr.selection.main.empty || tr.selection.ranges.length !== 1 ||
+            tr.startState.doc !== committed.doc || tr.startState.selection.main.head !== committed.after) {
           return [tr, { annotations }]
         }
-        // 消化原生选区的同一事务直接保留定稿落点，装饰层不先渲染旧位置。
-        return [tr, { selection: { anchor: committed.at + 1 }, annotations, sequential: true }]
+        // 只消费 DOM 回报；键盘、点击和显式选区命令会先接管。原生位置不参与落点判定。
+        return [tr, { selection: { anchor: committed.after }, annotations, sequential: true }]
       })),
       EditorView.updateListener.of((update) => {
         // 根特性的事务旁路观测先行（快速操作条/模式锚点/查找/大纲），
@@ -3211,16 +3213,16 @@ export class LiveEditorInstance {
             compose.net = compose.net.compose(tr.changes)
             compose.lastEditState = tr.state
           }
-          const nativeSelection = tr.annotation(imeNativeCaretReport) === true
+          const nativeSelection = tr.annotation(imeNativeSelectionReport) === true
           const committed = this.committedPunctuationCaret
           if (committed) {
             const { main, ranges } = tr.newSelection
-            const atCommit = ranges.length === 1 && main.empty && main.head === committed.at + 1
+            const atCommit = ranges.length === 1 && main.empty && main.head === committed.after
             if (tr.annotation(builtinEditOrigin) && tr.startState.doc === committed.doc && atCommit) {
               // 自动补闭合符仍属于本次提交，包含闭合符的文档继续等原生选区。
               committed.doc = tr.newDoc
             } else if (tr.docChanged || (tr.selection && !(nativeSelection && atCommit))) {
-              // 已纠正的原生回报不终止保护，同一次定稿可能还有旧选区回报。
+              // 用户或新编辑接管后，不再保留上一次的定稿落点。
               this.committedPunctuationCaret = null
             }
           }
@@ -3310,11 +3312,15 @@ export class LiveEditorInstance {
         constructor(private readonly view: EditorView) {
           view.contentDOM.addEventListener('compositionstart', captureCompositionStart, true)
           view.contentDOM.addEventListener('compositionend', captureCompositionEnd, true)
+          view.contentDOM.addEventListener('mousedown', captureSelectionGesture, true)
+          view.contentDOM.addEventListener('touchstart', captureSelectionGesture, true)
         }
 
         destroy() {
           this.view.contentDOM.removeEventListener('compositionstart', captureCompositionStart, true)
           this.view.contentDOM.removeEventListener('compositionend', captureCompositionEnd, true)
+          this.view.contentDOM.removeEventListener('mousedown', captureSelectionGesture, true)
+          this.view.contentDOM.removeEventListener('touchstart', captureSelectionGesture, true)
         }
       }),
       // IME 组合状态跟踪：compositionend 后调度缓冲 flush
@@ -3389,7 +3395,6 @@ export class LiveEditorInstance {
         // #153：用户主动移光标开新撤销段（点击 / 导航键选区移动）；纯输入
         // 导致的光标后移不在此列（不派发 DOM 事件信号）
         mousedown: () => {
-          giveSelectionToUser()
           this.markUndoSegmentBoundary()
         },
         keydown: (event) => {
@@ -3398,7 +3403,6 @@ export class LiveEditorInstance {
             this.markUndoSegmentBoundary()
           }
         },
-        touchstart: giveSelectionToUser,
         blur: giveSelectionToUser,
       })),
       // #351 T02 附加组件扩展槽（数组末尾，见 addonExtensionCompartment 注释）
