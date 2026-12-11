@@ -362,7 +362,7 @@ jobs:
       matrix:
         shard: [1, 2]
     # 浏览器、字体和系统库一起预装，不再让每片在线 apt。升级 Playwright 时
-    # 联动下方敏感组的镜像标签与 digest；groups.test.mjs 校验锁版。
+    # 联动下方万行计时和敏感组的镜像标签与 digest；groups.test.mjs 校验锁版。
     container:
       image: mcr.microsoft.com/playwright:v1.62.1-noble@sha256:dcc5531e97840b9b5e794f2814476b21571c5124a3fca2267d73041f56e7580e
       options: --ipc=host
@@ -392,16 +392,51 @@ jobs:
             out/test/browser-runs/run-*/*.phases.jsonl
           if-no-files-found: ignore
 
+  browser_minimap_perf:
+    name: browser minimap typing
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.docs-only != 'true') }}
+    timeout-minutes: 15
+    # 万行计时包含编辑器输入与两次 rAF，不能与 core 的其它 Chromium worker 共用 runner。
+    container:
+      image: mcr.microsoft.com/playwright:v1.62.1-noble@sha256:dcc5531e97840b9b5e794f2814476b21571c5124a3fca2267d73041f56e7580e
+      options: --ipc=host
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - name: 安装依赖
+        run: npm ci
+      - name: 一万行真实键入计时（独立 runner）
+        env:
+          VSIDIAN_TEST_MINIMAP_TYPING_PERF: '1'
+        run: npm run test:browser -- --suite=minimap --workers=1
+      - name: 保存万行键入计时与失败日志
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-minimap-perf-a${{ github.run_attempt }}
+          path: |
+            out/test/browser-runs/run-*/report.json
+            out/test/browser-runs/run-*/report.md
+            out/test/browser-runs/run-*/*.log
+            out/test/browser-runs/run-*/*.phases.jsonl
+          if-no-files-found: ignore
+
   browser:
     name: browser
     runs-on: ubuntu-latest
-    needs: [changes, browser_shard]
+    needs: [changes, browser_shard, browser_minimap_perf]
     if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.docs-only != 'true') }}
     steps:
-      - name: 核验全部浏览器 core 分片通过
+      - name: 核验浏览器 core 分片和万行键入计时均通过
         env:
           SHARD_RESULT: ${{ needs.browser_shard.result }}
-        run: test "$SHARD_RESULT" = success
+          MINIMAP_PERF_RESULT: ${{ needs.browser_minimap_perf.result }}
+        run: test "$SHARD_RESULT" = success && test "$MINIMAP_PERF_RESULT" = success
 
   # 浏览器测试敏感组（2026-10-14，仿 integration-sensitive）：只跑
   # test/browser/groups.mjs 敏感名单内的套件（#272 抖动族在 browser 的

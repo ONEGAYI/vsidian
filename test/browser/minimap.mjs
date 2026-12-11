@@ -8,6 +8,7 @@ import { build, artifactPath, chromium, recordBrowserScenario, startFixtureScrip
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const bundle = artifactPath(root, 'minimap/minimap.js')
 const evidence = process.env.VSIDIAN_MINIMAP_EVIDENCE ?? path.join(root, 'out/test/minimap-verify')
+const isolatedTyping = process.env.VSIDIAN_TEST_MINIMAP_TYPING_PERF === '1'
 await build({ entryPoints: [path.join(root, 'test/browser/minimapFixture.ts')], outfile: bundle,
   bundle: true, format: 'iife', loader: { '.svg': 'file', '.woff2': 'file', '.woff': 'file', '.ttf': 'file' },
   assetNames: 'assets/[name]' })
@@ -1404,8 +1405,130 @@ async function gallery(page, name, shots) {
   await writeFile(path.join(evidence, 'universal-' + name + '-preview.jpg'), Buffer.from(jpeg, 'base64'))
 }
 
-try {
-  fixture = await startFixtureScriptServer(bundle)
+async function verifyPlainInputPaint(page) {
+  await page.evaluate(() => window.minimapFixture.cursor(1))
+  await settle(page)
+  const geometry = await probe(page)
+  assert.equal(geometry.offset, 0)
+  const before = await page.locator(canvasSelector).evaluate((el, rowPitch) => {
+    const ctx = el.getContext('2d')
+    const rowHeight = Math.round(rowPitch * el.width / el.getBoundingClientRect().width)
+    const read = (y, h) => [...ctx.getImageData(0, y, el.width, h).data]
+    const writes = []
+    const put = ctx.putImageData
+    ctx.putImageData = function (image, x, y, ...dirty) {
+      writes.push(dirty.length ? { y: dirty[1], height: dirty[3] } : { y: 0, height: image.height })
+      put.call(this, image, x, y, ...dirty)
+    }
+    window.minimapInputPaint = () => {
+      ctx.putImageData = put
+      return { writes, rowHeight, edited: read(0, rowHeight), neighbors: read(rowHeight, 4 * rowHeight) }
+    }
+    return { edited: read(0, rowHeight), neighbors: read(rowHeight, 4 * rowHeight) }
+  }, geometry.rowPitch)
+  const length = await page.evaluate(() => window.minimapFixture.docLength())
+  await page.keyboard.type('x')
+  await settle(page)
+  assert.equal(await page.evaluate(() => window.minimapFixture.docLength()), length + 1)
+  const after = await page.evaluate(() => window.minimapInputPaint())
+  assert.notDeepEqual(after.edited, before.edited, 'the modified source row paints new ink')
+  assert.deepEqual(after.neighbors, before.neighbors, 'unmodified source rows keep their ink')
+  assert.deepEqual(after.writes, [{ y: 0, height: after.rowHeight }],
+    'a character edit must write only the changed row, not reblit the whole map')
+  console.log('[minimap input paint] dirty device-pixel rows:', after.rowHeight)
+}
+
+// 同一页面 ABBA/BAAB 交错测量，开关和布局稳定的等待不计入；每组首样本预热。
+async function inputLatency(page) {
+  const order = [false, true, true, false, true, false, false, true]
+  const samples = []
+  await page.evaluate(() => window.minimapFixture.cursor(1))
+  const before = await page.evaluate(() => window.minimapFixture.docLength())
+  for (const [index, enabled] of order.entries()) {
+    await set(page, { 'editor.minimapLive': enabled })
+    await settle(page)
+    assert.equal(await page.locator(mapSelector).isVisible(), enabled)
+    await page.evaluate(({ enabled, canvasSelector }) => {
+      window.minimapInputSample = null
+      const content = document.querySelector('.cm-content')
+      content.addEventListener('beforeinput', () => {
+        const start = performance.now()
+        const now = () => performance.now() - start
+        const stages = { inputMs: null, inputEndMs: null, firstFrameMs: null, canvasWrites: [] }
+        content.addEventListener('input', () => { stages.inputMs = now() }, { once: true, capture: true })
+        content.addEventListener('input', () => { stages.inputEndMs = now() }, { once: true })
+        // 只观测本样本的实际像素提交，不读回画布或改变生产绘制。
+        const ctx = enabled ? document.querySelector(canvasSelector).getContext('2d') : null
+        const put = ctx?.putImageData
+        if (ctx) {
+          ctx.putImageData = function (image, x, y, ...dirty) {
+            const atMs = now()
+            put.call(this, image, x, y, ...dirty)
+            stages.canvasWrites.push({ atMs, durationMs: now() - atMs, rows: dirty[3] ?? image.height })
+          }
+        }
+        requestAnimationFrame(() => {
+          stages.firstFrameMs = now()
+          requestAnimationFrame(() => {
+            const latencyMs = now()
+            if (ctx) ctx.putImageData = put
+            window.minimapInputSample = { latencyMs, ...stages }
+          })
+        })
+      }, { once: true })
+    }, { enabled, canvasSelector })
+    await page.keyboard.type('x')
+    const sample = await page.waitForFunction(() => window.minimapInputSample)
+    samples.push({ index, enabled, warmup: index < 2, ...await sample.jsonValue() })
+    await sample.dispose()
+  }
+  assert.equal(await page.evaluate(() => window.minimapFixture.docLength()), before + order.length)
+  const median = enabled => samples.filter(sample => sample.enabled === enabled).slice(1)
+    .map(sample => sample.latencyMs).sort((a, b) => a - b)[1]
+  return { off: median(false), on: median(true), samples }
+}
+
+const plainLines = count => Array.from({ length: count }, (_, i) => 'A plain line at station ' + i).join('\n')
+
+async function verifyPlainTyping(measureLatency) {
+  const inputScenario = measureLatency ? '一万行真实键入：脏行实绘与开关地图交错对照' : '一万行真实键入：脏行与标题色实绘'
+  console.log('[START] ' + inputScenario)
+  const typingPage = await editorPage(plainLines(10_000), { width: 1160, height: 720 }, 1)
+  try {
+    await typingPage.waitForFunction(() => window.minimapFixture.paint()?.inkPixels > 0)
+    await verifyPlainInputPaint(typingPage)
+    if (measureLatency) {
+      const { off, on, samples } = await inputLatency(typingPage)
+      const budget = Math.max(34, off * 0.35)
+      const withinBudget = on <= off + budget
+      if (!withinBudget) console.error('[minimap typing samples]', JSON.stringify(samples))
+      assert.ok(withinBudget, 'typing median stays bounded relative to baseline: ' + JSON.stringify({ off, on, budget }))
+      console.log('[minimap perf] 10k-lines interleaved typing p50 off/on (ms)', off.toFixed(2), on.toFixed(2))
+    }
+    assert.equal((await probe(typingPage)).previewMounts, 0)
+
+    // Setext 标题没有 # 前缀；原普通段落改成标题后，必须重新读取语法结构并画标题色。
+    await typingPage.evaluate(() => window.minimapFixture.snippet(`.vsidian-minimap {
+      --vsidian-heading-color-2: rgb(186, 40, 128);
+      --vsidian-minimap-background: rgb(230, 235, 240);
+    }`))
+    await typingPage.waitForFunction(selector => {
+      const el = document.querySelector(selector)
+      return el.getContext('2d').getImageData(el.width - 4, el.height - 4, 1, 1).data.join() === '230,235,240,255'
+    }, canvasSelector)
+    // 标题笔迹为 88% 标题色与 12% 底色的混合。
+    const headingInk = [191, 63, 141]
+    const firstRow = { y: 0, height: (await probe(typingPage)).rowPitch }
+    assert.equal((await sampleBand(typingPage, firstRow, headingInk)).count, 0, 'ordinary paragraph has no heading ink')
+    await typingPage.evaluate(() => window.minimapFixture.replaceLine(2, '---'))
+    await sampleBands(typingPage, [{ area: firstRow, color: headingInk }], 4)
+  } finally {
+    await typingPage.close()
+  }
+  pass(inputScenario)
+}
+
+async function verifyFunctionalMinimap() {
   const failures = []
   for (const [name, test] of [
     ['普通键入与插行保留未改缩印，只重拍受编辑或结构影响的块', verifyEditsKeepOtherSnapshots],
@@ -1972,101 +2095,7 @@ try {
   assert.ok(!assets.some(m => m.kind === 'image.request'), 'stage must not register main image slots')
   pass('源行 80 屏外图形与公式、明暗片段下的代码卡/表格/Callout 实绘、只读图片与舞台释放')
 
-  async function verifyPlainInputPaint(page) {
-    await page.evaluate(() => window.minimapFixture.cursor(1))
-    await settle(page)
-    const geometry = await probe(page)
-    assert.equal(geometry.offset, 0)
-    const before = await page.locator(canvasSelector).evaluate((el, rowPitch) => {
-      const ctx = el.getContext('2d')
-      const rowHeight = Math.round(rowPitch * el.width / el.getBoundingClientRect().width)
-      const read = (y, h) => [...ctx.getImageData(0, y, el.width, h).data]
-      const writes = []
-      const put = ctx.putImageData
-      ctx.putImageData = function (image, x, y, ...dirty) {
-        writes.push(dirty.length ? { y: dirty[1], height: dirty[3] } : { y: 0, height: image.height })
-        put.call(this, image, x, y, ...dirty)
-      }
-      window.minimapInputPaint = () => {
-        ctx.putImageData = put
-        return { writes, rowHeight, edited: read(0, rowHeight), neighbors: read(rowHeight, 4 * rowHeight) }
-      }
-      return { edited: read(0, rowHeight), neighbors: read(rowHeight, 4 * rowHeight) }
-    }, geometry.rowPitch)
-    const length = await page.evaluate(() => window.minimapFixture.docLength())
-    await page.keyboard.type('x')
-    await settle(page)
-    assert.equal(await page.evaluate(() => window.minimapFixture.docLength()), length + 1)
-    const after = await page.evaluate(() => window.minimapInputPaint())
-    assert.notDeepEqual(after.edited, before.edited, 'the modified source row paints new ink')
-    assert.deepEqual(after.neighbors, before.neighbors, 'unmodified source rows keep their ink')
-    assert.deepEqual(after.writes, [{ y: 0, height: after.rowHeight }],
-      'a character edit must write only the changed row, not reblit the whole map')
-    console.log('[minimap input paint] dirty device-pixel rows:', after.rowHeight)
-  }
-
-  // 同一页面 ABBA/BAAB 交错采样，抵消 CI 机器负载的持续漂移；每组首样本预热。
-  // 每次从真实 beforeinput 量到第 2 个 rAF；开关和布局稳定的等待不计入。
-  const inputLatency = async page => {
-    const order = [false, true, true, false, true, false, false, true]
-    const samples = { off: [], on: [] }
-    await page.evaluate(() => window.minimapFixture.cursor(1))
-    const before = await page.evaluate(() => window.minimapFixture.docLength())
-    for (const enabled of order) {
-      await set(page, { 'editor.minimapLive': enabled })
-      await settle(page)
-      assert.equal(await page.locator(mapSelector).isVisible(), enabled)
-      await page.evaluate(() => {
-        window.minimapInputSample = null
-        document.querySelector('.cm-content').addEventListener('beforeinput', () => {
-          const start = performance.now()
-          requestAnimationFrame(() => requestAnimationFrame(() => {
-            window.minimapInputSample = performance.now() - start
-          }))
-        }, { once: true })
-      })
-      await page.keyboard.type('x')
-      const sample = await page.waitForFunction(() => window.minimapInputSample)
-      samples[enabled ? 'on' : 'off'].push(await sample.jsonValue())
-      await sample.dispose()
-    }
-    assert.equal(await page.evaluate(() => window.minimapFixture.docLength()), before + order.length)
-    const median = values => values.slice(1).sort((a, b) => a - b)[1]
-    return { off: median(samples.off), on: median(samples.on) }
-  }
-
-  const plainLines = count => Array.from({ length: count }, (_, i) => 'A plain line at station ' + i).join('\n')
-  const inputScenario = '一万行真实键入：脏行实绘与开关地图交错对照'
-  console.log('[START] ' + inputScenario)
-  const typingPage = await editorPage(plainLines(10_000), { width: 1160, height: 720 }, 1)
-  try {
-    await typingPage.waitForFunction(() => window.minimapFixture.paint()?.inkPixels > 0)
-    await verifyPlainInputPaint(typingPage)
-    const { off, on } = await inputLatency(typingPage)
-    const budget = Math.max(34, off * 0.35)
-    assert.ok(on <= off + budget, 'typing median stays bounded relative to baseline: ' + JSON.stringify({ off, on, budget }))
-    assert.equal((await probe(typingPage)).previewMounts, 0)
-    console.log('[minimap perf] 10k-lines interleaved typing p50 off/on (ms)', off.toFixed(2), on.toFixed(2))
-
-    // Setext 标题没有 # 前缀；原普通段落改成标题后，必须重新读取语法结构并画标题色。
-    await typingPage.evaluate(() => window.minimapFixture.snippet(`.vsidian-minimap {
-      --vsidian-heading-color-2: rgb(186, 40, 128);
-      --vsidian-minimap-background: rgb(230, 235, 240);
-    }`))
-    await typingPage.waitForFunction(selector => {
-      const el = document.querySelector(selector)
-      return el.getContext('2d').getImageData(el.width - 4, el.height - 4, 1, 1).data.join() === '230,235,240,255'
-    }, canvasSelector)
-    // 标题笔迹为 88% 标题色与 12% 底色的混合。
-    const headingInk = [191, 63, 141]
-    const firstRow = { y: 0, height: (await probe(typingPage)).rowPitch }
-    assert.equal((await sampleBand(typingPage, firstRow, headingInk)).count, 0, 'ordinary paragraph has no heading ink')
-    await typingPage.evaluate(() => window.minimapFixture.replaceLine(2, '---'))
-    await sampleBands(typingPage, [{ area: firstRow, color: headingInk }], 4)
-  } finally {
-    await typingPage.close()
-  }
-  pass(inputScenario)
+  await verifyPlainTyping(process.env.VSIDIAN_TEST_BROWSER_GROUP !== 'core')
 
   // 极端样本只验证窗口绘制边界，不把正文全文编辑和 CPU 人工限速叠进这项回归。
   for (const [name, label, plain] of [
@@ -2101,7 +2130,12 @@ try {
 
   await verifyDenseOffscreen()
   pass('密集富块持续预渲染、跨行号宽度变化保留整块并核验实绘')
+}
 
+try {
+  fixture = await startFixtureScriptServer(bundle)
+  if (isolatedTyping) await verifyPlainTyping(true)
+  else await verifyFunctionalMinimap()
   assert.deepEqual(errors, [])
   pass('零页面异常')
 } finally {

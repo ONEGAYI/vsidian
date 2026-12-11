@@ -86,14 +86,29 @@ tableInput 曾因 PR #650 / run40656739949 两次边沿 IME 超时由 #660 移�
 
 ### CI 语义
 
-- `browser_shard` 将 core（全量减敏感名单）按估时分配到两台 runner，每片仍是三个执行槽。两片全跑并上传 `browser-core-s<片号>-a<attempt>`；`browser` 只汇总这两片，沿用原检查名和非必需地位。
+- `browser_shard` 将 core（全量减敏感名单）按估时分配到两台 runner，每片仍是三个执行槽。两片上传 `browser-core-s<片号>-a<attempt>`。`minimap` 的真实键入、脏行、像素和密集离屏断言仍在 core，万行开／关地图计时单独执行。
+- `browser_minimap_perf` 使用独立的 GitHub-hosted runner，只以一个 worker 跑 `minimap` 的万行键入场景，上传 `browser-minimap-perf-a<attempt>`。`browser` 沿用原检查名和非必需地位；除纯文档豁免外，core 两片和该计时 job 的结果必须都是 `success`，失败、取消或应跑却跳过均使汇总失败。
 - `browser-sensitive` 单独串行执行，不进入任何汇总，不吞失败或重试，继续上传 `browser-sensitive-reports-a<attempt>`。
-- 两组都使用与锁文件中的 Playwright 同版本、固定 digest 的预装镜像；升级依赖时一起更新两处镜像引用。浏览器、字体与系统库随镜像交付，不在 job 里在线安装。纯文档豁免仍然适用。
+- 三类 job 都使用与锁文件中的 Playwright 同版本、固定 digest 的预装镜像；升级依赖时一起更新三处镜像引用。浏览器、字体与系统库随镜像交付，不在 job 里在线安装。纯文档豁免仍然适用。
 - 本地默认仍跑全部逻辑套件；`--suite=tableCaret` 包含原生输入/公式、Mermaid、选区绘制和代码卡。加 `--shard=k/N` 时四个阶段作为独立任务分配和计时。PowerShell 可用 `node test/browser/run.mjs '--shard=1/2'` 转发参数；选 core 时同时设置 `$env:VSIDIAN_TEST_BROWSER_GROUP='core'`，使用后清除。
 
 两种分片使用 [ciShardTimings.json](../../test/ciShardTimings.json) 的固定快照，不在 CI 启动时下载旧报告。维护时从成功的同环境运行提取浏览器 `report.json` 的 `durationMs`、真宿主的 `[TIME] <毫秒> <完整用例名>`，取多轮代表值并保留来源 run ID；名称缺测时使用同组典型时长。实际对比应看两片或四片里最迟完成的一片，并将镜像拉取和排队计入整轮耗时。
 
 此处「敏感」与集成第五组同义：基于证据的临时隔离，不是豁免归因，不能用来自动归类未来的新失败。移入须有独立日志与明确决定；移回 core（恢复 browser 强制面）须同提交多次 CI 验证通过。分组本身不修复产品行为、不修改套件断言；名单内两套件的共享构建互删已由 PR #520 初步修复，敏感分组仍保留，历史归因与处置见 #446 条目5/9。#446、#552 均已归档，后续新增未定性失败统一记录于[跟踪集合 #684](https://github.com/ONEGAYI/vsidian/issues/684)。
+
+### 单独复核一万行键入计时
+
+```powershell
+$env:VSIDIAN_TEST_MINIMAP_TYPING_PERF = '1'
+npm run test:browser -- --suite=minimap --workers=1
+Remove-Item Env:VSIDIAN_TEST_MINIMAP_TYPING_PERF
+```
+
+八次真实输入依次采用 ABBA／BAAB（A 关、B 开），分别丢弃两种状态的首样本。每次计时从 `beforeinput` 到第二个 `requestAnimationFrame`；取三次有效样本的中位数，开地图相对关地图的增量不得超过 `max(34 ms, 关地图中位数 × 35%)`。越界时日志保留八次开关顺序、预热标记、相对于 `beforeinput` 的输入与帧时间，以及实际画布写入的时刻、耗时和行数。
+
+[旧红灯](https://github.com/ONEGAYI/vsidian/actions/runs/48677535820/job/149619567941)只留下 101.7／149.0 ms 两个中位数。本地用同镜像、同一提交对照：1 CPU 独跑为 29.8／29.7 ms，与实际相邻套件并行时为 97.0／100.3 ms；其中关地图的一次输入也曾耗时 299.7 ms，而渲染主线程任务 CPU 时间约 36.4 ms。隔离移除分片内的并行竞争，仍度量用户可见的端到端延迟。
+
+同镜像单 worker 验证中，正常版为 29.6／29.8 ms；仅在本地负例的开地图采样中把当前一万行额外绘入临时画布并读回（不睡眠、不调预算），结果为 29.5／85.6 ms。原门限以退出码 1 拒绝这次 56.1 ms 的增量，并留下八次原始轨迹。负例不进仓库。
 
 ### Windows 剪贴板族诊断与互斥（2026-10-10）
 

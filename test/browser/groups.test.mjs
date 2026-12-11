@@ -79,17 +79,35 @@ test('真实全量清单包含全部敏感套件（run.mjs 的 names 与名单�
   }
 })
 
-test('CI 浏览器两片由 browser 汇总，敏感组独立且共用锁版容器', async () => {
+test('CI 浏览器两片和独立万行计时均须通过 browser 汇总，敏感组独立', async () => {
   const runSource = await readFile(path.join(root, 'test/browser/run.mjs'), 'utf8')
   assert.match(runSource, /VSIDIAN_TEST_BROWSER_GROUP/)
   assert.match(runSource, /selectBrowserSuites/)
   const { jobs } = parse(await readFile(path.join(root, '.github/workflows/ci.yml'), 'utf8'))
-  assert.deepEqual(jobs.browser.needs, ['changes', 'browser_shard'])
+  assert.deepEqual(jobs.browser.needs, ['changes', 'browser_shard', 'browser_minimap_perf'])
   assert.equal(jobs.browser.name, 'browser')
   assert.equal(jobs.browser.steps[0].env.SHARD_RESULT, '${{ needs.browser_shard.result }}')
-  assert.equal(jobs.browser.steps[0].run, 'test "$SHARD_RESULT" = success')
+  assert.equal(jobs.browser.steps[0].env.MINIMAP_PERF_RESULT, '${{ needs.browser_minimap_perf.result }}')
+  assert.equal(jobs.browser.steps[0].run, 'test "$SHARD_RESULT" = success && test "$MINIMAP_PERF_RESULT" = success')
   assert.equal(jobs.browser['continue-on-error'], undefined)
   const core = jobs.browser_shard
+  const perf = jobs.browser_minimap_perf
+  assert.equal(perf.needs, 'changes')
+  assert.equal(perf['runs-on'], core['runs-on'])
+  assert.equal(perf.if, '${{ always() && (needs.changes.result != \'success\' || needs.changes.outputs.docs-only != \'true\') }}')
+  assert.equal(jobs.browser.if, perf.if)
+  assert.equal(core.if, perf.if)
+  assert.equal(perf['continue-on-error'], undefined)
+  assert.equal(perf.strategy, undefined)
+  assert.deepEqual(perf.container, core.container)
+  const timing = perf.steps.find(step => step.env?.VSIDIAN_TEST_MINIMAP_TYPING_PERF === '1')
+  assert.equal(timing.run, 'npm run test:browser -- --suite=minimap --workers=1')
+  assert.equal(timing.if, undefined)
+  assert.equal(timing['continue-on-error'], undefined)
+  const perfUpload = perf.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'))
+  assert.equal(perfUpload.if, '${{ always() }}')
+  assert.equal(perfUpload.with.name, 'browser-minimap-perf-a${{ github.run_attempt }}')
+  assert.match(perfUpload.with.path, /\*\.log/)
   assert.deepEqual(core.strategy.matrix.shard, [1, 2])
   assert.equal(core.strategy['fail-fast'], false)
   const sensitive = jobs['browser-sensitive']
