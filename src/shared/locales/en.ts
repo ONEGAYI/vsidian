@@ -50,6 +50,7 @@ export const en = {
   'styleRef.category.wikilinkSuggest': 'Wikilink suggestions',
   'styleRef.category.minimap': 'Minimap',
   'styleRef.category.headingFold': 'Heading folding',
+  'styleRef.category.gitGutter': 'Git change indicators',
   // ---- wikilinkSuggest.（双链文件联想候选，#376 T01）----
   'wikilinkSuggest.list.ariaLabel': 'Wikilink suggestions',
   'wikilinkSuggest.status.loading': 'Searching files…',
@@ -382,6 +383,16 @@ export const en = {
   // ---- setting.（设置项定义 title/description，经 titleKey/descriptionKey 取词）----
   'setting.editorLineNumbers.title': 'Show line numbers',
   'setting.editorLineNumbers.description': 'Show source file line numbers on the left side of live preview (not shown in reading view).',
+  'setting.gitGutter.title': 'Show line-level Git changes',
+  'setting.gitGutter.description': 'Mark staged and unstaged changes beside the main live preview editor, even when line numbers are hidden.',
+  'gitGutter.added': 'Added',
+  'gitGutter.modified': 'Modified',
+  'gitGutter.deletedOne': 'Deleted {count} line',
+  'gitGutter.deletedMany': 'Deleted {count} lines',
+  'gitGutter.changeSeparator': ', ',
+  'gitGutter.unstaged': 'Unstaged: {changes}',
+  'gitGutter.staged': 'Staged: {changes}',
+  'gitGutter.combined': '{unstaged} · {staged}',
   /** #296 tables inside block containers: editable grid rendering for tables
    *  nested in blockquotes/lists and other containers (live preview only) */
   'setting.experimentalTableRender.title': 'Render tables in quotes and lists',

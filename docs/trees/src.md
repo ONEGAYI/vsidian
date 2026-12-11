@@ -308,6 +308,7 @@ vsidian/
         ├── liveDecorations.ts            # 语法树驱动 Live 装饰（#8）
         ├── liveEmbed.ts                  # Live 嵌入装饰与源码显隐
         ├── liveEntities.ts               # 实时预览字符实体显隐
+        ├── liveGitGutter.ts              # 实时预览 Git 装订线
         ├── liveHtml.ts                   # Live 块级 HTML 片段替换装饰
         ├── liveInlineHtml.ts             # 行内 HTML Live 装饰
         ├── liveInstance.ts               # Live 编辑器可复用实例

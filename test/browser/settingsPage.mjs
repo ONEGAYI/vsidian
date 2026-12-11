@@ -145,9 +145,15 @@ try {
     assert.deepEqual(await displayCards.evaluateAll((cards) => cards.map((card) =>
       [...card.querySelectorAll('[data-setting-key]')].map((control) => control.dataset.settingKey))), [
       ['editor.readableLineWidth', 'editor.minimapLive', 'editor.minimapReading', 'editor.minimapWidth'],
-      ['editor.lineNumbers', 'editor.htmlFadedSource'],
+      ['editor.lineNumbers', 'editor.gitGutter', 'editor.htmlFadedSource'],
       ['editor.readingBreaks', 'editor.readingTableLayout', 'editor.readingTableStickyHeader'],
-    ], '三张卡片各自收纳对应设置，不渲染 Git 占位行或套大卡片')
+    ], '三张卡片各自收纳对应设置，Git 开关紧随行号')
+    const gitBox = page.getByRole('checkbox', { name: zhCn['setting.gitGutter.title'], exact: true })
+    assert.equal(await gitBox.isChecked(), false, '默认关闭 Git')
+    assert.equal(await gitBox.isDisabled(), false, '行号关闭不禁用 Git')
+    await gitBox.check()
+    await page.waitForFunction(() => window.savedSettings['editor.gitGutter'] === true)
+    assert.equal(await box.isDisabled(), false, '开启 Git 不禁用行号')
 
     const sidebarPaths = await page.locator('.vsidian-settings-sidebar svg path').evaluateAll(
       (paths) => paths.map((path) => path.getAttribute('d')))

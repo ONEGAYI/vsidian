@@ -804,6 +804,21 @@ function patchMappedCardDecorations(
   })
 }
 
+/** 收起代码卡的可见块是头部 widget，不是下方 CM6 拼接出的文本块。
+ * 返回装饰实际隐藏的半开区间终点；光标临时显形时没有这个区间。 */
+export function foldedCodeCardEndAt(state: EditorState, from: number): number | undefined {
+  if (!state.field(codeCardFoldField, false)?.has(from)) return undefined
+  let folded = false
+  let end: number | undefined
+  state.field(codeCardDecorations, false)?.between(from, from, (start, to, deco) => {
+    if (start !== from) return
+    const widget: unknown = deco.spec.widget
+    if (widget instanceof CodeCardHeaderWidget && widget.folded) folded = true
+    if (deco === fenceHideDeco) end = to
+  })
+  return folded ? end : undefined
+}
+
 /** 仅在行结构、显隐、选区着色或高亮变化时重建卡片装饰。 */
 export const codeCardDecorations = StateField.define<DecorationSet>({
   create: (state) => buildStateCodeCardDecorations(state, state.facet(codeCardConfigFacet)),

@@ -21,6 +21,7 @@ import {
   READING_TABLE_STICKY_HEADER_KEY,
   SEARCH_REVEAL_HINT_KEY,
   SHOW_LINE_NUMBERS_KEY,
+  GIT_GUTTER_KEY,
   isSettingEnabled,
   type SettingDefinition,
   type SettingsPayload,
@@ -580,9 +581,8 @@ export class SettingsPageView {
     return [
       { titleKey: 'settings.groupLayoutAndMinimap', icon: 'layoutMinimap',
         defs: defsFor(READABLE_LINE_WIDTH_KEY, MINIMAP_LIVE_ENABLED_KEY, MINIMAP_READING_ENABLED_KEY, MINIMAP_WIDTH_KEY) },
-      // T03 注册 Git 开关后才会匹配到定义；T01 不渲染占位行。
       { titleKey: 'settings.groupLivePreview', icon: 'livePreview',
-        defs: defsFor(SHOW_LINE_NUMBERS_KEY, 'editor.gitGutter', HTML_FADED_SOURCE_KEY) },
+        defs: defsFor(SHOW_LINE_NUMBERS_KEY, GIT_GUTTER_KEY, HTML_FADED_SOURCE_KEY) },
       { titleKey: 'settings.groupReadingMode', icon: 'openBook',
         defs: defsFor(READING_BREAKS_KEY, READING_TABLE_LAYOUT_KEY, READING_TABLE_STICKY_HEADER_KEY) },
     ]

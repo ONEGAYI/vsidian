@@ -20,7 +20,8 @@ import { EditorView, ViewPlugin, dropCursor, keymap, type ViewUpdate } from '@co
 import { contextMenuClickWithinSelection } from '../shared/contextMenu'
 import { findAutocloseEntry, findSelectionWrapEntry, isBracketOrQuotePair } from '../shared/symbols'
 import { addonInstanceIdField, setAddonInstanceId } from './addonViewIdentity'
-import type { DocumentChangeReason, HostToWebview, PasteHistory, PasteSelection, PasteStage, SerChange, WebviewToHost } from '../shared/protocol'
+import { gitGutterLines, liveGitGutter, setGitGutterLines } from './liveGitGutter'
+import type { DocumentChangeReason, GitGutterUpdateMessage, HostToWebview, PasteHistory, PasteSelection, PasteStage, SerChange, WebviewToHost } from '../shared/protocol'
 import type { AddonApplyEditsResult, AddonEditorSnapshot, AddonSelectionRange } from '../shared/addonEditApi'
 import type {
   AddonHeadingFoldApplyOptions,
@@ -43,6 +44,7 @@ import {
   MULTI_CURSOR_DEFAULT,
   MULTI_CURSOR_KEY,
   SHOW_LINE_NUMBERS_DEFAULT,
+  GIT_GUTTER_KEY,
   SHOW_LINE_NUMBERS_KEY,
   SYMBOL_AUTOCOMPLETE_DEFAULT,
   SYMBOL_AUTOCOMPLETE_KEY,
@@ -481,6 +483,8 @@ export interface LiveEditorInstanceDeps {
   images: ImageResourceManager
   /** Live 激活态（根模式状态机投影；reading 下编辑意图按既有口径门控） */
   isLiveActive(): boolean
+  /** 只有主正文构造入口拥有 Git 装订线。 */
+  enableGitGutter?: boolean
   /** 装配时刻的宿主明暗态（darkCompartment 初始值；热跟随经 applyDarkTheme） */
   initialDark: boolean
   /** webview 重载恢复的持久化初值（seq / conflictRevision） */
@@ -565,6 +569,9 @@ export class LiveEditorInstance {
   private settings: SettingsPayload | undefined
   private lineNumbersOn = SHOW_LINE_NUMBERS_DEFAULT
   private readonly lineNumbersCompartment = new Compartment()
+  private readonly gitGutterCompartment = new Compartment()
+  private gitGutterGeneration = 0
+  private gitGutterPending?: GitGutterUpdateMessage
   private tableBlockRenderOn = TABLE_BLOCK_RENDER_DEFAULT
   private readonly tableRenderCompartment = new Compartment()
   /** #743 源码淡显开关（editor.htmlFadedSource；隐身 HTML 片段原位显示淡色只读源码） */
@@ -830,6 +837,10 @@ export class LiveEditorInstance {
       this.pendingInputNotified = true
       return
     }
+    if (this.gitGutterPending?.documentVersion === this.baseVersion) {
+      // 此入口也被 CM6 updateListener 调用；不能在更新栈内再 dispatch。
+      queueMicrotask(() => this.flushGitGutterUpdate())
+    }
     if (this.pendingInputNotified) {
       this.pendingInputNotified = false
       this.deps.onLocalInputSettled?.()
@@ -862,6 +873,13 @@ export class LiveEditorInstance {
 
   /** 目标会话身份（根在收到 init 时设置；出站消息自此携带实例目标） */
   setSession(sessionId: string, docUri: string): void {
+    if (this.deps.enableGitGutter && (sessionId !== this.sessionId || docUri !== this.docUri)) {
+      this.gitGutterGeneration = 0
+      this.gitGutterPending = undefined
+      if (this.view?.state.field(gitGutterLines, false)?.length) {
+        this.view.dispatch({ effects: setGitGutterLines.of([]) })
+      }
+    }
     this.sessionId = sessionId
     this.docUri = docUri
   }
@@ -1522,6 +1540,7 @@ export class LiveEditorInstance {
   applySettings(values: SettingsPayload | undefined): void {
     this.settings = values
     this.applyLineNumbersSetting()
+    this.syncGitGutterMode()
     this.applyTableBlockRenderSetting()
     this.applyCodeCardSetting()
     this.applySymbolAutocompleteSetting()
@@ -1547,6 +1566,40 @@ export class LiveEditorInstance {
    *  DOM，旧提供者容器随旧 widget 退场，迟到结果写脱离节点不回潮） */
   applyRendererLanguagesChanged(): void {
     this.view?.dispatch({ effects: rendererLanguagesChanged.of(null) })
+  }
+
+  /** 设置和模式共用同一装配门；Reading 保留 EditorView 但不保留 Git 状态。 */
+  syncGitGutterMode(): void {
+    const view = this.view
+    if (!view || !this.deps.enableGitGutter) return
+    const active = this.deps.isLiveActive() && this.settings?.[GIT_GUTTER_KEY] === true
+    if (!active && (this.settings || !this.deps.isLiveActive())) this.gitGutterPending = undefined
+    if (active !== (view.state.field(gitGutterLines, false) !== undefined)) {
+      view.dispatch({ effects: this.gitGutterCompartment.reconfigure(active ? liveGitGutter : []) })
+    }
+    if (active) this.flushGitGutterUpdate()
+  }
+
+  handleGitGutterUpdate(message: GitGutterUpdateMessage): void {
+    if (!this.deps.enableGitGutter || !this.deps.isLiveActive() || message.sessionId !== this.sessionId ||
+      (this.settings && this.settings[GIT_GUTTER_KEY] !== true) ||
+      message.generation <= this.gitGutterGeneration || message.documentVersion < this.baseVersion) return
+    this.gitGutterGeneration = message.generation
+    this.gitGutterPending = message
+    this.flushGitGutterUpdate()
+  }
+
+  private flushGitGutterUpdate(): void {
+    const next = this.gitGutterPending
+    const view = this.view
+    if (!next || !view || view.state.field(gitGutterLines, false) === undefined) return
+    if (next.documentVersion < this.baseVersion) {
+      this.gitGutterPending = undefined
+      return
+    }
+    if (next.documentVersion !== this.baseVersion || this.suspended || this.hasUnlandedLocalEdits()) return
+    this.gitGutterPending = undefined
+    view.dispatch({ effects: setGitGutterLines.of(next.lines) })
   }
 
   private applyLineNumbersSetting(): void {
@@ -1842,6 +1895,7 @@ export class LiveEditorInstance {
       this.dispatchExternal(message.changes, revealHistory && !restoresPasteSelection)
       this.deps.onExternalDocSettled?.({ reason: message.reason, paste: message.paste, revealHistory: revealHistory ? true : undefined })
     }
+    this.flushGitGutterUpdate()
   }
 
   /** session.suspended（宿主通知：面板处于暂停状态，典型为 webview
@@ -2973,6 +3027,7 @@ export class LiveEditorInstance {
       // 装配时按定义默认开）；列在流内、与正文以固定间距相隔的布局
       // 见 main.css 的 #34 段（行号列宽随位数自适应，无降级机制）
       this.lineNumbersCompartment.of(this.lineNumbersOn ? liveLineNumbers() : []),
+      ...(this.deps.enableGitGutter ? [this.gitGutterCompartment.of([])] : []),
       // #296 三轮「块内表格渲染」：容器内表格网格化开关（默认开，设置
       // 快照/变更到达后热重配；liveDecorationsField 检测 facet 变化全量重建）
       this.tableRenderCompartment.of(tableContainerRenderFacet.of(this.tableBlockRenderOn)),

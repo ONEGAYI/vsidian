@@ -148,6 +148,8 @@ export type SettingDefinition =
  */
 export const SHOW_LINE_NUMBERS_KEY = 'editor.lineNumbers'
 export const SHOW_LINE_NUMBERS_DEFAULT = true
+export const GIT_GUTTER_KEY = 'editor.gitGutter'
+export const GIT_GUTTER_DEFAULT = false
 
 /**
  * #296「块内表格渲染」：引用块/列表等容器内的表格是否网格化渲染
@@ -645,6 +647,13 @@ export const PRODUCTION_SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     default: SHOW_LINE_NUMBERS_DEFAULT,
     titleKey: 'setting.editorLineNumbers.title',
     descriptionKey: 'setting.editorLineNumbers.description',
+  },
+  {
+    key: GIT_GUTTER_KEY,
+    type: 'boolean',
+    default: GIT_GUTTER_DEFAULT,
+    titleKey: 'setting.gitGutter.title',
+    descriptionKey: 'setting.gitGutter.description',
   },
   {
     // #296 块内表格渲染（experimental.table.* 域 → 实验性页「表格行为」

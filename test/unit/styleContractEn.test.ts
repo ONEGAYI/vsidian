@@ -98,15 +98,15 @@ describe('英文覆盖一致性契约（#178 机制 + #179 content 域全量 + #
 
   it('chrome 域全部 147 条 id 均有英文覆盖（含预览地图 10 条与 FM 源码卡条目）', () => {
     const chromeIds = STYLE_CONTRACT_ENTRIES.filter((e) => e.domain === 'chrome').map((e) => e.id)
-    expect(chromeIds.length).toBe(147)
+    expect(chromeIds.length).toBe(158)
     for (const id of chromeIds) {
       expect(STYLE_CONTRACT_EN_OVERRIDES[id], `chrome 条目缺英文覆盖：${id}`).toBeDefined()
     }
   })
 
   it('两域合计 246 条均有英文覆盖，无覆盖表缺口', () => {
-    expect(STYLE_CONTRACT_ENTRIES.length).toBe(246)
-    expect(Object.keys(STYLE_CONTRACT_EN_OVERRIDES).length).toBe(246)
+    expect(STYLE_CONTRACT_ENTRIES.length).toBe(257)
+    expect(Object.keys(STYLE_CONTRACT_EN_OVERRIDES).length).toBe(257)
     for (const entry of STYLE_CONTRACT_ENTRIES) {
       expect(STYLE_CONTRACT_EN_OVERRIDES[entry.id], `条目缺英文覆盖：${entry.id}`).toBeDefined()
     }

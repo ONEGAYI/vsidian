@@ -47,6 +47,7 @@ export const zhCn: Record<MessageKey, string> = {
   'styleRef.category.wikilinkSuggest': '双链联想候选',
   'styleRef.category.minimap': '预览地图',
   'styleRef.category.headingFold': '标题折叠',
+  'styleRef.category.gitGutter': 'Git 变更提示',
   // ---- wikilinkSuggest.（双链文件联想候选，#376 T01）----
   'wikilinkSuggest.list.ariaLabel': '双链联想候选',
   'wikilinkSuggest.status.loading': '正在搜索文件…',
@@ -359,6 +360,16 @@ export const zhCn: Record<MessageKey, string> = {
   // ---- setting.（设置项定义）----
   'setting.editorLineNumbers.title': '显示行号',
   'setting.editorLineNumbers.description': '在实时预览编辑区左侧显示源文件行号（阅读模式不显示）。',
+  'setting.gitGutter.title': '显示行级 Git 变更提示',
+  'setting.gitGutter.description': '在实时预览主编辑器左侧标记已暂存和未暂存的 Git 变更，关闭行号后仍可显示。',
+  'gitGutter.added': '新增',
+  'gitGutter.modified': '修改',
+  'gitGutter.deletedOne': '删除 {count} 行',
+  'gitGutter.deletedMany': '删除 {count} 行',
+  'gitGutter.changeSeparator': '、',
+  'gitGutter.unstaged': '未暂存：{changes}',
+  'gitGutter.staged': '已暂存：{changes}',
+  'gitGutter.combined': '{unstaged}；{staged}',
   /** #296 块内表格渲染：引用块/列表等容器内的表格是否网格化渲染（仅实时预览） */
   'setting.experimentalTableRender.title': '引用块与列表内的表格渲染',
   'setting.experimentalTableRender.description': '在实时预览中将引用块、列表内的表格渲染为可编辑表格，关闭后以原始 Markdown 文本显示。阅读模式始终渲染表格，不受影响。',

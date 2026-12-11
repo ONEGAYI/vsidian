@@ -402,6 +402,7 @@ const CATEGORY_COUNT_SNAPSHOT: Record<string, number> = {
   'heading-fold': 12,
   // 预览地图：常驻选择器 5 条、公开变量 5 条。
   minimap: 10,
+  'git-gutter': 11, // #782：5 个选择器、6 个主题变量。
 }
 
 describe('styleContract 类目体系（#145）', () => {

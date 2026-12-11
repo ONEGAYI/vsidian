@@ -94,6 +94,7 @@ import { CODE_CARD_CLASS_NAMES } from './liveCodeCard'
 // 内置程序化符号事务标记）与 symbolRawInput（#597 键入路径符号原始
 // 事务标记）同面 re-export——symbolAutocomplete/symbolWrap 的既有导入
 // 路径同款
+import { collectGitGutterPaint, refreshGitGutterLocale } from './liveGitGutter'
 import { externalSync, builtinEditOrigin, symbolRawInput, addonEditEpoch, LiveEditorInstance, remapLiveEmbeds, type LiveEditorInstanceDeps } from './liveInstance'
 
 export { externalSync, builtinEditOrigin, symbolRawInput, addonEditEpoch }
@@ -127,6 +128,7 @@ import {
   type WebviewToHost,
 } from '../shared/protocol'
 import {
+  GIT_GUTTER_KEY,
   MINIMAP_LIVE_ENABLED_KEY,
   MINIMAP_READING_ENABLED_KEY,
   MINIMAP_WIDTH_KEY,
@@ -2064,6 +2066,7 @@ export class WebviewSyncController {
       initialConflictRevision: this.initialConflictRevision,
       // #376 T01：主正文实例启用双链联想会话（嵌入实例缺省不装配）
       enableWikilinkSuggest: true,
+      enableGitGutter: true,
       // #379 T04：双链联想轻提示（重复标题风险）转发根 toast 面
       notifyToast: (text, severity) => this.toast?.show(text, severity),
       onSuspendedChange: (active) => {
@@ -3560,6 +3563,9 @@ export class WebviewSyncController {
         //（P2-02）；应用后的阅读刷新经实例 hook 回调
         this.live?.handleDocChanged(message)
         break
+      case 'gitGutter.update':
+        this.live?.handleGitGutterUpdate(message)
+        break
       case 'doc.resync':
         this.live?.handleFullSync(message.version, message.text, { source: 'resync' })
         break
@@ -4977,6 +4983,7 @@ export class WebviewSyncController {
       this.clearViewport()
     }
     this.viewMode = mode
+    this.live?.syncGitGutterMode()
     // P2-04：根面板模式切换联动嵌入卡片的内部模式继承（无手动覆盖的
     // 根级嵌入跟随；子卡级联）——在 viewMode 赋值后、容器显隐前通知
     this.embedCards?.notifyParentModeChanged()
@@ -6236,6 +6243,7 @@ export class WebviewSyncController {
    *    已挂载块与 body 直下的弹窗；右键菜单等瞬态浮层随下次打开自然取
    *    新词，不扫）。 */
   private applyEditorLocale(): void {
+    refreshGitGutterLocale(this.view)
     this.refreshQuickActions()
     this.liveWrapper?.querySelector('.vsidian-table-controls')
       ?.setAttribute('aria-label', t('table.controls'))
@@ -11650,9 +11658,11 @@ export class WebviewSyncController {
       heightHandlePainted: hitPaintedElement(files?.layout.heightHandle),
       previewTabPainted: !!previewTab && hitPaintedElement(previewTab) && getComputedStyle(previewTab).fontStyle === 'italic',
     }
+    const gitGutter = collectGitGutterPaint(view, this.settings?.[GIT_GUTTER_KEY] === true)
     if (!view || !contentEl) {
       return {
         textVisible: false,
+        gitGutter,
         exportMenuFolderPainted,
         workspaceFiles,
         scrollerDisplay: null,
@@ -12828,6 +12838,7 @@ export class WebviewSyncController {
       ...(contextMenu ? { contextMenu } : {}),
       ...(wikilinkSuggest ? { wikilinkSuggest } : {}),
       // #414 T03 标题折叠 UI 绘制观测（折叠区间数/省略号/箭头/悬停武装）
+      gitGutter,
       headingFold: collectHeadingFoldPaint(view),
       // #419 阅读态标题折叠绘制观测（仅 reading 模式且装配折叠交互时
       //  采集；Live 模式缺省不参与断言）

@@ -647,7 +647,7 @@ describe('侧栏组件条目唯一选中（#554：renderNav 判定契约）', ()
   })
 })
 
-describe('T01：显示独立分页与设置归属', () => {
+describe('显示独立分页与设置归属', () => {
   const groupKeys = ['settings.groupLayoutAndMinimap', 'settings.groupLivePreview', 'settings.groupReadingMode'] as const
   const heading = (parent: HTMLElement) => parent.querySelector('.vsidian-settings-heading')?.textContent
   const groupTitles = (parent: HTMLElement) =>
@@ -674,7 +674,7 @@ describe('T01：显示独立分页与设置归属', () => {
     ])
   })
 
-  it('三张卡片直接挂在显示页，按组收纳存量键，不出现未接线的 Git 开关', () => {
+  it('三张卡片直接挂在显示页，Git 开关紧随行号', () => {
     const { parent, view } = makeView(PRODUCTION_SETTING_DEFINITIONS)
     view.selectSection('display')
     expect(heading(parent)).toBe('显示')
@@ -682,13 +682,22 @@ describe('T01：显示独立分页与设置归属', () => {
     expect(groupTitles(parent)).toEqual(['版面与预览地图', '实时预览', '阅读模式'])
     expect(cards.map(keysIn)).toEqual([
       ['editor.readableLineWidth', 'editor.minimapLive', 'editor.minimapReading', 'editor.minimapWidth'],
-      ['editor.lineNumbers', 'editor.htmlFadedSource'],
+      ['editor.lineNumbers', 'editor.gitGutter', 'editor.htmlFadedSource'],
       ['editor.readingBreaks', 'editor.readingTableLayout', 'editor.readingTableStickyHeader'],
     ])
-    expect(PRODUCTION_SETTING_DEFINITIONS.some(({ key }) => key === 'editor.gitGutter')).toBe(false)
+    expect(PRODUCTION_SETTING_DEFINITIONS.find(({ key }) => key === 'editor.gitGutter'))
+      .toMatchObject({ type: 'boolean', default: false })
+    const git = parent.querySelector<HTMLInputElement>('[data-setting-key="editor.gitGutter"]')!
+    const numbers = parent.querySelector<HTMLInputElement>('[data-setting-key="editor.lineNumbers"]')!
+    expect(git.checked).toBe(false)
+    for (const on of [false, true]) {
+      view.handleHostMessage({ kind: 'settings.snapshot', values: { 'editor.lineNumbers': on, 'editor.gitGutter': !on } })
+      expect([numbers.checked, git.checked]).toEqual([on, !on])
+      expect([numbers.disabled, git.disabled]).toEqual([false, false])
+    }
   })
 
-  it('只渲染非空组；定义表日后加入 Git 开关，自动归入实时预览的行号与源码淡显之间', () => {
+  it('只渲染非空组；打乱定义注册顺序不影响 Live 卡片行序', () => {
     const gitGutter: SettingDefinition = {
       key: 'editor.gitGutter', type: 'boolean', default: false, titleKey: 'setting.testFlag.title',
     }
