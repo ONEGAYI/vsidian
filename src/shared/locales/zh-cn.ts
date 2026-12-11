@@ -101,11 +101,14 @@ export const zhCn: Record<MessageKey, string> = {
   'settings.searchResults': '搜索结果',
   'settings.searchCount': '找到 {count} 项设置',
   'settings.searchEmpty': '未找到匹配的设置，请尝试其他关键词。',
-  'settings.editorSubtitle': '调整编辑与显示效果。更改会自动保存。',
+  'settings.editorSubtitle': '调整编辑、输入和代码块设置。更改会自动保存。',
   'settings.empty': '暂无可配置项。',
-  /** 设置页编辑器分组页内的组内小节标题（#163 二轮还原：侧栏只留
-   *  常规/编辑器，分类以下方组内标题呈现——group* 键族） */
-  'settings.groupDisplay': '显示',
+  /** 显示分页及页内三个设置组 */
+  'settings.displaySection': '显示',
+  'settings.displaySectionDescription': '调整版面、预览地图，以及实时预览和阅读模式的显示效果。更改会自动保存。',
+  'settings.groupLayoutAndMinimap': '版面与预览地图',
+  'settings.groupLivePreview': '实时预览',
+  'settings.groupReadingMode': '阅读模式',
   /** 设置页「常规」分组标题（#96 general.* 设置项的归属分组） */
   'settings.generalSection': '常规',
   /** 设置页「常规」分组副文案（对齐「编辑器」分组的说明句式） */

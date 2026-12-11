@@ -108,11 +108,14 @@ export const en = {
   'settings.searchResults': 'Search results',
   'settings.searchCount': 'Settings found: {count}',
   'settings.searchEmpty': 'No matching settings found. Try other keywords.',
-  'settings.editorSubtitle': 'Adjust editing and display behavior. Changes save automatically.',
+  'settings.editorSubtitle': 'Adjust editing, input, and code block settings. Changes save automatically.',
   'settings.empty': 'Nothing to configure yet.',
-  /** Editor-page group section titles (#163 second-pass restore: sidebar keeps
-   *  General/Editor only; categories render as in-page group titles — group* keys) */
-  'settings.groupDisplay': 'Display',
+  /** Display page and its three settings groups */
+  'settings.displaySection': 'Display',
+  'settings.displaySectionDescription': 'Adjust the layout, the minimap, and how notes look in Live Preview and Reading mode. Changes save automatically.',
+  'settings.groupLayoutAndMinimap': 'Layout & minimap',
+  'settings.groupLivePreview': 'Live Preview',
+  'settings.groupReadingMode': 'Reading mode',
   /** 设置页「常规」分组标题（#96 general.* 设置项的归属分组） */
   'settings.generalSection': 'General',
   /** 设置页「常规」分组副文案（对齐「编辑器」分组的说明句式） */

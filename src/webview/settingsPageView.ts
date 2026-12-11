@@ -11,6 +11,16 @@ import { isHostToWebview } from '../shared/protocol'
 import {
   DEFAULT_EDITOR_GUARD_KEY,
   EXPORT_SETTINGS_SECTION_ID,
+  HTML_FADED_SOURCE_KEY,
+  MINIMAP_LIVE_ENABLED_KEY,
+  MINIMAP_READING_ENABLED_KEY,
+  MINIMAP_WIDTH_KEY,
+  READABLE_LINE_WIDTH_KEY,
+  READING_BREAKS_KEY,
+  READING_TABLE_LAYOUT_KEY,
+  READING_TABLE_STICKY_HEADER_KEY,
+  SEARCH_REVEAL_HINT_KEY,
+  SHOW_LINE_NUMBERS_KEY,
   isSettingEnabled,
   type SettingDefinition,
   type SettingsPayload,
@@ -139,14 +149,10 @@ export interface SettingsPageDelegateGroup {
   mount(parent: HTMLElement, focusEntry?: string): void | (() => void)
 }
 
-/**
- * 编辑器页小节（editorSectionDefs 的元素）：defs 标准组与 group 委托组
- * 互斥——标准臂有 defs 无 group，委托臂有 group 无 defs（对侧属性以
- * `?: undefined` 钉成可辨识联合，互斥靠类型不靠约定）。icon 为二级组
- * 标题图标槽（标准臂四枚内联字形，委托臂生图资产或空缺）。
- */
-type EditorSection =
-  | { titleKey: MessageKey; icon: SettingsGroupIcon; defs: () => readonly SettingDefinition[]; group?: undefined }
+/** 内建分页的卡片：标准设置行与委托组各走一条装配路径。 */
+type DefinitionCardGroup =
+  { titleKey: MessageKey; icon: SettingsGroupIcon; defs: readonly SettingDefinition[]; group?: undefined }
+type SettingsCardGroup = DefinitionCardGroup
   | { titleKey: MessageKey; icon?: SettingsGroupIcon; defs?: undefined; group: SettingsPageDelegateGroup }
 
 export const SETTINGS_PAGE_CLASS_NAMES = {
@@ -184,9 +190,11 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, tex
  *  folderCog（#332 二轮「文件与链接」分页）：文件夹 + 右下角齿轮（lucide
  *  folder-cog 组合线性化——文件/链接域与索引维护的合体意象，替换原链环
  *  glyph）；用户指定意象，SVG 自绘（2026-10-04 拍板）；
- *  display/editing/codeblock/image（#263 编辑器页二级组标题四枚，v2 拍板
- *  清单原样 path）：显示 = 显示器、编辑 = 双 I 光标、代码块 = 尖括号、
- *  图片 = 山形相框（#265 生图两枚从独立 SVG 资产加载，不在本表）；
+ *  display：显示器（#780 从原组头移到「显示」侧栏分页）；
+ *  layoutMinimap / livePreview / openBook：「显示」三组组头，分别为
+ *  主区与右侧窄预览条 / 眼睛 / 摊开的书本；
+ *  editing / codeblock / image（#263）：双 I 光标 / 尖括号 / 山形相框
+ *  （#265 生图资产从独立 SVG 加载，不在本表）；
  *  shield（#323 常规页「默认编辑器」组标题）：盾牌（lucide shield 线性
  *  化——守护意象）；
  *  links（形态改版批次链环）与 refview（#298 占位链环）随 #332 二轮三处
@@ -209,6 +217,9 @@ const ICON_PATHS = {
   folderCog:
     'M10.3 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.98a2 2 0 0 1 1.69.9l.66 1.2A2 2 0 0 0 12 6h8a2 2 0 0 1 2 2v3.3M18 15a3 3 0 1 0 0 6 3 3 0 1 0 0-6M14.305 19.53l.923-.382M15.228 16.852l-.923-.383M16.852 15.228l-.383-.923M16.852 20.772l-.383.924M19.148 15.228l.383-.923M19.53 21.696l-.382-.924M20.772 16.852l.924-.383M20.772 19.148l.924.383',
   display: 'M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 21h8M12 17v4',
+  layoutMinimap: 'M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M15 4v16 M17.5 8.5h2 M17.5 12h2 M17.5 15.5h2',
+  livePreview: 'M2 12c2.6-4 6-6 10-6s7.4 2 10 6c-2.6 4-6 6-10 6s-7.4-2-10-6z M15 12a3 3 0 1 0-6 0 3 3 0 1 0 6 0z',
+  openBook: 'M12 6C9 4 6 3.5 2 4v14c4-.5 7 0 10 2 3-2 6-2.5 10-2V4c-4-.5-7 0-10 2z M12 6v14',
   editing: 'M7 4v16M5 4h4M5 20h4M17 4v16M15 4h4M15 20h4',
   codeblock: 'M8 7l-5 5 5 5M16 7l5 5-5 5',
   image: 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM11 9a2 2 0 1 1-4 0 2 2 0 0 1 4 0M21 15l-3.09-3.09a2 2 0 0 0-2.82 0L6 21',
@@ -269,7 +280,10 @@ function icon(kind: keyof typeof ICON_PATHS): SVGSVGElement {
  *  一并退役（全仓引用迁移至新字形）；link（#556）：「内部链接」组标题
  *  （文件与链接分页首组）——旧 links 断链环字形原样再登记（lucide link
  *  线性化），组语义收敛到内部链接生成单一职责。 */
-export type SettingsGroupIcon = 'display' | 'editing' | 'codeblock' | 'image' | 'typewriter' | 'wordSegment' | 'pointerLink' | 'table' | 'layers' | 'shield' | 'dbLink' | 'inputCursor' | 'sliders' | 'link' | 'export' | 'markdownExport' | 'pdfExport'
+export type SettingsGroupIcon =
+  | 'display' | 'layoutMinimap' | 'livePreview' | 'openBook' | 'editing' | 'codeblock' | 'image'
+  | 'typewriter' | 'wordSegment' | 'pointerLink' | 'table' | 'layers' | 'shield'
+  | 'dbLink' | 'inputCursor' | 'sliders' | 'link' | 'export' | 'markdownExport' | 'pdfExport'
 
 /** 生图资产槽位：这些 kind 不走 ICON_PATHS 内联字形，装配为 generated
  *  span（CSS 按 data-icon 映射 media/quick-actions 明暗背景） */
@@ -539,26 +553,11 @@ export class SettingsPageView {
     }
     return typeof raw === 'string' && raw.length <= def.maxLength ? raw : def.default
   }
-  /** 分组规则（#96 general 前缀；#163 验收反馈二轮还原）：侧栏只分
-   *  general.* 常规与其余 editor.* 编辑器两组；分类职责由编辑器页内的
-   *  组内小节承担（显示/符号输入/代码块/图片，editorSectionDefs）。
-   *  键名即持久化标识，分组纯展示归属（重组零迁移：已存设置值不受影响） */
+  /** 键名即持久化标识，页面与搜索分组只决定展示归属。 */
   private generalDefs(): readonly SettingDefinition[] {
-    // #322 默认编辑器守护开关不由本表渲染：#323 起常规页以「默认编辑器」
-    // 委托组呈现（wordSegment 排除同款），排除防标准设置行与搜索内建
-    // 分组（toEntries 以本表为源）重复呈现
-    return this.defs.filter((d) => d.key.startsWith('general.') && d.key !== DEFAULT_EDITOR_GUARD_KEY)
-  }
-  private symbolDefs(): readonly SettingDefinition[] {
-    return this.defs.filter((d) => d.key.startsWith('editor.symbol'))
-  }
-  /** 编辑器页「编辑」小节：编辑能力类（#237 多光标 editor.multicursor；
-   *  批次后续票的选词/分词设置同归此节） */
-  private editingDefs(): readonly SettingDefinition[] {
-    return this.defs.filter((d) => d.key.startsWith('editor.multicursor') || d.key.startsWith('editor.paste'))
-  }
-  private codeblockDefs(): readonly SettingDefinition[] {
-    return this.defs.filter((d) => d.key.startsWith('codeblock.'))
+    // 默认编辑器守护由委托组呈现；打开定位提示沿用原键，收进常规首卡。
+    return this.defs.filter(({ key }) =>
+      key === SEARCH_REVEAL_HINT_KEY || (key.startsWith('general.') && key !== DEFAULT_EDITOR_GUARD_KEY))
   }
   /** 实验性页全部定义（侧栏分组与搜索分组的条目源）：除后台保活外的 experimental.* 前缀 */
   private experimentalDefs(): readonly SettingDefinition[] {
@@ -572,53 +571,35 @@ export class SettingsPageView {
   private tabRetentionDefs(): readonly SettingDefinition[] {
     return this.defs.filter((d) => d.key.startsWith('experimental.tabRetention.'))
   }
-  /** 编辑器页「显示」小节：非 general 且不属其他小节的 editor.* 定义
-   *  （#296 三轮起 experimental.* 归「实验性功能」侧栏分组，上游 editorDefs
-   *  一并排除） */
-  private displayDefs(): readonly SettingDefinition[] {
-    return this.editorDefs().filter(
-      (d) => !d.key.startsWith('editor.symbol') && !d.key.startsWith('editor.multicursor') && !d.key.startsWith('editor.paste') &&
-      !d.key.startsWith('codeblock.'))
-  }
-  private editorDefs(): readonly SettingDefinition[] {
-    // #239 分词三键（editor.wordSegment*）不由本表渲染；#264 起呈现归编辑
-    // 器页尾「中文分词」委托组（wordSegmentSettings 同组渲染选择与下载管
-    // 理，值仍走标准保存链路），排除保留防止标准设置行与搜索内建分组重复
-    // 呈现（搜索条目由委托组 entries 提供）；#296 三轮 experimental.* 归
-    // 独立「实验性功能」侧栏分组，同样不进编辑器页（displayDefs 以上游
-    // editorDefs 为基，一并排除）；#332 起图片（image.*）与引用视图
-    // （hover.*/embed.*）两族迁至「文件与链接」分页（分页 defsGroups 按
-    // 同一前缀收纳，搜索随该分页分组命中）；#556 起 link.*（内部链接类型）
-    // 随同分页收纳；markdownExport.* / pdfExport.* 归独立「导出」页。
-    return this.defs.filter((d) => !d.key.startsWith('general.') && !d.key.startsWith('editor.wordSegment') &&
-      !d.key.startsWith('experimental.') && !d.key.startsWith('image.') &&
-      !d.key.startsWith('hover.') && !d.key.startsWith('embed.') && !d.key.startsWith('appearance.') &&
-      !d.key.startsWith('link.') && !d.key.startsWith('markdownExport.') && !d.key.startsWith('pdfExport.'))
-  }
-  /** 编辑器页内小节（顺序即渲染顺序）；空小节由调用方跳过不渲染。
-   *  icon 为二级组标题图标，注册表驱动（#263 内联字形 + #265 生图资产）。
-   *  #264 起尾部追加委托组（分词）：组内容非标准设置行，经 group.mount
-   *  装配，图标经组对象 icon 槽登记、走与 defs 组同一 h3 容器路径（结构
-   *  不加特判；未登记 = 槽位空缺，布局机制对其无差别）。
-   *  标准组/委托组互斥由 EditorSection 可辨识联合钉住。
-   *  #332 起图片/引用视图两小节迁出（文件与链接分页 defsGroups 承接）。 */
-  private editorSectionDefs(): EditorSection[] {
+  /** 「显示」卡片与搜索共用这份归属；行序不依赖定义在注册表中的位置。 */
+  private displayCardGroups(): DefinitionCardGroup[] {
+    const defsFor = (...keys: string[]) => keys.flatMap((key) => {
+      const def = this.defs.find((d) => d.key === key)
+      return def ? [def] : []
+    })
     return [
-      { titleKey: 'settings.groupDisplay', icon: 'display', defs: () => this.displayDefs() },
-      { titleKey: 'settings.groupEditing', icon: 'editing', defs: () => this.editingDefs() },
-      { titleKey: 'settings.groupSymbols', icon: 'typewriter', defs: () => this.symbolDefs() },
-      { titleKey: 'settings.groupCodeblock', icon: 'codeblock', defs: () => this.codeblockDefs() },
-      ...this.editorGroups.map((group): EditorSection => ({ titleKey: group.titleKey, icon: group.icon, group })),
+      { titleKey: 'settings.groupLayoutAndMinimap', icon: 'layoutMinimap',
+        defs: defsFor(READABLE_LINE_WIDTH_KEY, MINIMAP_LIVE_ENABLED_KEY, MINIMAP_READING_ENABLED_KEY, MINIMAP_WIDTH_KEY) },
+      // T03 注册 Git 开关后才会匹配到定义；T01 不渲染占位行。
+      { titleKey: 'settings.groupLivePreview', icon: 'livePreview',
+        defs: defsFor(SHOW_LINE_NUMBERS_KEY, 'editor.gitGutter', HTML_FADED_SOURCE_KEY) },
+      { titleKey: 'settings.groupReadingMode', icon: 'openBook',
+        defs: defsFor(READING_BREAKS_KEY, READING_TABLE_LAYOUT_KEY, READING_TABLE_STICKY_HEADER_KEY) },
     ]
   }
-  /** 实验性页内小节（#296 三轮；顺序即渲染顺序，空小节跳过；「表格行为」experimental.table.*） */
-  private experimentalSectionDefs(): EditorSection[] {
+  /** 编辑器只收纳明确归属的定义；中文分词由页尾委托组呈现并提供搜索条目。 */
+  private editorCardGroups(): SettingsCardGroup[] {
+    const defsWithPrefixes = (...prefixes: string[]) =>
+      this.defs.filter((d) => prefixes.some((prefix) => d.key.startsWith(prefix)))
     return [
-      { titleKey: 'settings.groupExperimentalTable', icon: 'table', defs: () => this.experimentalTableDefs() },
+      { titleKey: 'settings.groupEditing', icon: 'editing', defs: defsWithPrefixes('editor.multicursor', 'editor.paste') },
+      { titleKey: 'settings.groupSymbols', icon: 'typewriter', defs: defsWithPrefixes('editor.symbol') },
+      { titleKey: 'settings.groupCodeblock', icon: 'codeblock', defs: defsWithPrefixes('codeblock.') },
+      ...this.editorGroups.map((group) => ({ titleKey: group.titleKey, icon: group.icon, group })),
     ]
   }
   private categories() {
-    // 文件与链接、导出紧跟编辑器，实验性与其余附加分页排在后面。
+    // 常规 → 编辑器 → 显示 → 文件与链接 → 导出 → 实验性 → 其余附加分页。
     // icon 放宽到字形注册表全集（内建分组与提前分页同列表混排）
     const builtIn: Array<{ id: string; title: string; icon: keyof typeof ICON_PATHS }> = []
     // 空组不注册（fixture 可能只含部分前缀——空组不得占据默认激活位）；
@@ -626,8 +607,11 @@ export class SettingsPageView {
     if (this.generalDefs().length > 0 || this.generalGroups.length > 0 || this.tabRetentionDefs().length > 0) {
       builtIn.push({ id: 'general', title: t('settings.generalSection'), icon: 'general' })
     }
-    if (this.editorDefs().length > 0) {
+    if (this.editorCardGroups().some((g) => g.group || g.defs.length > 0)) {
       builtIn.push({ id: 'editor', title: t('settings.editorCategory'), icon: 'editor' })
+    }
+    if (this.displayCardGroups().some((g) => g.defs.length > 0)) {
+      builtIn.push({ id: 'display', title: t('settings.displaySection'), icon: 'display' })
     }
     const isFileSection = (s: SettingsPageSection) => s.id === 'index' || s.id === EXPORT_SETTINGS_SECTION_ID
     builtIn.push(...this.sections.filter(isFileSection))
@@ -925,9 +909,7 @@ export class SettingsPageView {
     if (query) {
       list.append(element('h2', 'vsidian-settings-heading', t('settings.searchResults')))
       // 搜索按用户看到的显示文本匹配：设置项定义经 t() 取词后参与过滤
-      // （titleKey/descriptionKey → 当前语言文本，#95 键化迁移），分组与
-      // 侧栏一致（#96 general/editor 两组；#163 二轮还原后内建分类只在
-      // 编辑器页内小节，不参与搜索分组列）
+      // （titleKey/descriptionKey → 当前语言文本），结果标注归属分页而非组头。
       const toEntries = (defs: readonly SettingDefinition[]) =>
         defs.map((d) => ({
           id: d.key,
@@ -943,12 +925,10 @@ export class SettingsPageView {
           ...this.generalGroups.flatMap((g) => g.entries),
           ...toEntries(this.tabRetentionDefs()),
         ] },
-        // #264 委托组条目（分词 engine/resource）随编辑器分组命中：点击进
-        // 编辑器页并以条目 id 定位组内对应块
-        { id: 'editor', title: t('settings.editorCategory'), entries: [
-          ...toEntries(this.editorDefs()),
-          ...this.editorGroups.flatMap((g) => g.entries),
-        ] },
+        { id: 'editor', title: t('settings.editorCategory'), entries: this.editorCardGroups()
+          .flatMap((g) => g.group ? g.group.entries : toEntries(g.defs)) },
+        { id: 'display', title: t('settings.displaySection'), entries: this.displayCardGroups()
+          .flatMap((g) => toEntries(g.defs)) },
         // #296 三轮 experimental.* 随「实验性功能」分组命中（无委托组）
         { id: 'experimental', title: t('settings.experimentalSection'), entries: toEntries(this.experimentalDefs()) },
         // #332 附加分页内嵌标准行组的条目随分页分组命中（点击进分页并
@@ -1016,11 +996,7 @@ export class SettingsPageView {
       if (section.bare && !dispose && !content.hasChildNodes()) content.remove()
       return
     }
-    // 常规分组：标准行直铺（无小节），#323 起标准行之后可挂二级委托组
-    //（默认编辑器守护——见下方装配块）；编辑器分组（#163 二轮还原）：页内
-    // 按组内标题分小节（显示/符号输入/代码块/图片），各小节一个容器，空
-    // 小节不渲染。#155 容器语言：组内条目包进分组容器（圆角 + 色差底），
-    // 随分页统一
+    // 常规首页先铺无标题标准行，后接「默认编辑器」与后台保活组。
     if (active.id === 'general') {
       list.append(element('h2', 'vsidian-settings-heading', t('settings.generalSection')),
         element('p', SETTINGS_PAGE_CLASS_NAMES.subtitle, t('settings.generalSectionDescription')))
@@ -1056,65 +1032,48 @@ export class SettingsPageView {
       }
       return
     }
-    // 实验性分组（#296 三轮）：页内按小节标题分组（首个为「表格行为」，
-    // experimental.table.*），结构与编辑器页小节同构（h3 标题 + 分组容器，
-    // 空小节不渲染；当前无委托组形态）
+    if (active.id === 'display') {
+      list.append(element('h2', 'vsidian-settings-heading', t('settings.displaySection')),
+        element('p', SETTINGS_PAGE_CLASS_NAMES.subtitle, t('settings.displaySectionDescription')))
+      this.renderCardGroups(list, this.displayCardGroups(), focusEntry)
+      return
+    }
     if (active.id === 'experimental') {
       list.append(element('h2', 'vsidian-settings-heading', t('settings.experimentalSection')),
         element('p', SETTINGS_PAGE_CLASS_NAMES.subtitle, t('settings.experimentalSectionDescription')))
-      let rendered = false
-      for (const section of this.experimentalSectionDefs()) {
-        const defs = section.defs?.() ?? []
-        if (!defs.length) continue
-        const container = element('div', 'vsidian-settings-group')
-        const title = element('h3', 'vsidian-settings-group-title')
-        if (section.icon) title.append(groupIcon(section.icon))
-        title.append(document.createTextNode(t(section.titleKey)))
-        container.append(title)
-        list.append(container)
-        this.renderDefItems(container, defs, focusEntry)
-        rendered = true
-      }
-      if (!rendered) {
-        list.append(element('p', SETTINGS_PAGE_CLASS_NAMES.empty, t('settings.empty')))
-      }
+      this.renderCardGroups(list, [
+        { titleKey: 'settings.groupExperimentalTable', icon: 'table', defs: this.experimentalTableDefs() },
+      ], focusEntry)
       return
     }
     list.append(element('h2', 'vsidian-settings-heading', t('settings.editorCategory')),
       element('p', SETTINGS_PAGE_CLASS_NAMES.subtitle, t('settings.editorSubtitle')))
+    this.renderCardGroups(list, this.editorCardGroups(), focusEntry)
+  }
+
+  /** 卡片直挂分页列表，组头在卡片内走同一图标槽与通栏下边线。 */
+  private renderCardGroups(list: HTMLElement, groups: readonly SettingsCardGroup[], focusEntry?: string): void {
     let rendered = false
-    for (const section of this.editorSectionDefs()) {
-      const defs = section.defs?.() ?? []
-      // 委托组（#264 分词）不由 defs 驱动：条目呈现在组内，恒渲染
-      if (!defs.length && !section.group) continue
+    for (const group of groups) {
+      if (!group.group && !group.defs.length) continue
       const container = element('div', 'vsidian-settings-group')
-      // #263/#265 组标题图标：h3 保持 flex + gap 布局（图标置左 padding
-      // 缘、文字右移），内联字形和生图资产同占 16px；委托组（#264）走
-      // 同一 h3 容器路径，图标随组对象槽位登记，未登记则槽位空缺。
       const title = element('h3', 'vsidian-settings-group-title')
-      if (section.icon) title.append(groupIcon(section.icon))
-      title.append(document.createTextNode(t(section.titleKey)))
+      if (group.icon) title.append(groupIcon(group.icon))
+      title.append(document.createTextNode(t(group.titleKey)))
       container.append(title)
       list.append(container)
-      if (section.group) {
-        // 委托组：内容与组内定位（focusEntry = 组条目 id）由组自行装配；
-        // 清理函数收进卸载器集合（重渲染/切页时释放内部 parent 引用；
-        // 多委托组并存时逐个收集，不相互覆盖）
-        const dispose = section.group.mount(container, focusEntry)
+      if (group.group) {
+        const dispose = group.group.mount(container, focusEntry)
         if (dispose) this.sectionDisposers.push(dispose)
       } else {
-        this.renderDefItems(container, defs, focusEntry)
+        this.renderDefItems(container, group.defs, focusEntry)
       }
       rendered = true
     }
-    if (!rendered) {
-      list.append(element('p', SETTINGS_PAGE_CLASS_NAMES.empty, t('settings.empty')))
-    }
+    if (!rendered) list.append(element('p', SETTINGS_PAGE_CLASS_NAMES.empty, t('settings.empty')))
   }
 
-  /** 设置项行渲染（editor / general 两组共用：标题、说明与控件装配）。
-   *  依赖条件不满足时控件禁用 + 条目灰化类（注册表驱动，
-   *  值不清除；回推同步点 syncControlEnabledState 就地联动） */
+  /** 标准设置行：依赖不满足时禁用控件并灰化条目，保留存量值。 */
   private renderDefItems(list: HTMLElement, defs: readonly SettingDefinition[], focusEntry?: string): void {
     for (const def of defs) {
       const item = element('div', SETTINGS_PAGE_CLASS_NAMES.item)

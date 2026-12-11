@@ -81,12 +81,13 @@
 - 组件设置从「核心组件／第三方组件」中各自的条目进入；共用承载页声明 `hideFromNavigation`，只保留内部路由与搜索，不在「选项」中重复提供「组件设置」总入口（2026-10-14 用户验收修订）。导航条目的圆角、颜色与间距沿用既有档位。
 - 大组标签 12px/600、子组标签 11px 说明色、大组间分隔线（`hr` + panel-border）。
 - **分页容器语言两型**：表单型分页（快捷键/外观/索引维护）内容整体住进一张 `vsidian-settings-section-content` 大卡片（圆角 10px、padding 16px 20px，组头可直接作卡片全幅头部——索引维护先例）；多组管理型分页声明 `SettingsPageSection.bare`（附加组件页先例，2026-10-12 验收反馈；输入行为管理页与组件设置页沿用，#465）——内容不套大卡片，组卡片直挂页面列表，**不允许组卡片嵌套进大卡片（卡中卡）**。新分页按内容形态选型并在此登记。
+- 「显示」（#780）是「选项」内的独立分页，位于「编辑器」与「文件与链接」之间。侧栏复用 20px 显示器字形 `display`；页内三张组卡直挂页面列表，不套外层大卡，空组不占位。
 - 「导出」紧跟「文件与链接」，采用 `bare`：通用 Markdown、PDF 两组标准卡片按序直挂页面列表，无自绘内容或空占位容器。
 - **同页双态与跨分页导航**（#465 先例：组件设置分页）：一个分页内按宿主权威态整页切换两种视图（组件清单 hub ↔ 打开的组件详情），切换点是消息推送而非侧栏路由——侧栏导航项与 `h2` 页标题保持稳定，详情自带标题与「返回」类按钮回清单态；由分页自身 render 分流（不新增视图层机制）。跨分页导航经分页构造注入的回调（settingsMain 接 `view.selectSection`，微任务延迟——mount 内触发不嵌套重渲染）：源分页只发出「打开」类消息并导航，不在本页渲染目标内容（「附加组件」页对组件设置的渲染通道堵死，守护契约钉住——任何组件设置项不得在该页出现）。
 
 ### 2.2 二级组卡片与组标题（本轮契约核心）
 
-标准结构（编辑器页各组、输入行为管理组均此形态）：
+标准结构（编辑器、显示及输入行为管理页的组卡片均用此形态）：
 
 ```text
 div.vsidian-settings-group            ← 卡片：10px 圆角、1px 描边、色差底、padding 2px 20px 8px
@@ -98,7 +99,8 @@ div.vsidian-settings-group            ← 卡片：10px 圆角、1px 描边、�
 
 - **组头必须挂在卡片内**（负边距 + 通栏下边线由卡片承载）；标题游离卡片外即形态缺陷（#357 验收缺陷先例：行为管理组头 2026-10-12 修复）。
 - 图标两形态同一 16px 槽：内联 svg（24 viewBox 单 path、`stroke: currentColor`、1.7 圆角线帽，注册表 `ICON_PATHS` + `SettingsGroupIcon` 类型，`settingsPageView.ts` 单表装配）；生图资产（`span.vsidian-settings-generated-icon[data-icon]` + CSS 背景明暗两套，走 [ai-icon-sheet-to-svg](../../.agents/skills/ai-icon-sheet-to-svg/SKILL.md) 生图管线）。新字形先登记注册表再使用，`aria-hidden` 纯装饰。现役内联字形表见 `settingsPageView.ts` 的 `ICON_PATHS` 注释（#466 起 `inputCursor`＝输入框 + I 型光标，输入行为管理页组头与侧栏导航共用；`sliders`＝三档滑杆组，组件设置页同槽；原 `merge` 分流合流字形随更名退役；#556 起 `link`＝断链环两节，「文件与链接」分页首组「内部链接」组头——旧 links 字形原样再登记）。
-- 几何钉住：settingsPage 浏览器用例（编辑器页五组）与 T08 用例（输入行为管理组）断言图标 16px、贴左缘 20px、文字 44px、负边距与下边线——**新组头沿用同一断言口径**。
+- `settingsPage` 与输入行为管理 T08 浏览器用例钉住图标 16px、左缘 20px、文字起点 44px、负边距与通栏下边线，新组头使用同一形态。
+- 「显示」页按「版面与预览地图」「实时预览」「阅读模式」排列。三组分别用 `layoutMinimap`（主区与右侧窄预览条的双栏框）、`livePreview`（眼睛）、`openBook`（摊开的书本）三个 24×24 单路径线性字形。组头沿用 16px 槽与 `currentColor`，不加主题分支。浏览器用例检查明暗主题下侧栏显示器及组头可见墨迹、路径互异和组头对齐。
 - 「导出」侧栏分页保留纸张和向下箭头；「通用 Markdown 导出」「PDF 导出」组头分别用折角文件加 `MD`、`PDF` 字母徽标。组头沿用 16px 内联字形槽；`settingsPage` 浏览器用例核对三枚路径互异、明暗主题下的像素，以及组头对齐和描边颜色。
 - 「常规」页的「后台标签页保活」组排在「默认编辑器」之后，组头在同一 16px 内联槽使用 `layers` 叠层线框字形。组内复用 §2.3 的拨动开关、三个滑块及 `dependsOn` 禁用灰化，不新增档位。`settingsPage` 浏览器用例覆盖明暗主题下组头的对齐、通栏下边线、图标墨迹与禁用/解灰。
 - 组内提示文案（组说明句）作卡片内首行（`margin-top 10px`、说明色），不悬在卡片外。整页单卡片的管理型分页（如输入行为管理页）可把说明句升为分页副题（`vsidian-settings-subtitle`）而不在卡内重复——副题即页级说明位，不算悬空。
@@ -107,7 +109,7 @@ div.vsidian-settings-group            ← 卡片：10px 圆角、1px 描边、�
 
 ### 2.3 设置行与控件
 
-- 设置行 `vsidian-settings-item`：`padding 18px 0`、行间分隔线、末行无线；label 两侧布局（文字 copy 左、控件右，gap 28px）；依赖条件不满足时统一灰化（opacity 0.55 + 控件禁用）。图形格式和图形主题使用 `dependsOnAny`：关闭两个图形开关时灰化，有任一开关可用并开启时恢复，保留已选档位。
+- 设置行 `vsidian-settings-item`：`padding 18px 0`、行间分隔线、末行无线；label 两侧布局（文字 copy 左、控件右，gap 28px）；依赖条件不满足时统一灰化（opacity 0.55 + 控件禁用）。图形格式、图形主题和预览地图宽度使用 `dependsOnAny`：对应的两个开关都关闭时灰化，有任一开关可用并开启时恢复，保留已选值。
 - 控件：拨动开关 36×20 pill（`appearance:none` 纯 CSS，选中 focusBorder，120ms 过渡，保留 checkbox 语义）；select/text 圆角 2px（dropdown/input 变量族）；range 用 `accent-color` + 值文本 `tabular-nums`。**新控件类型先在本节登记形态再实现。**
 - 主题单选（#546）：原生 radio 保留键盘语义，16×16px、`accent-color: var(--vscode-focusBorder)`；选项行用 18px 上下留白、8px gap、前景 tint 8% 分隔线，11px pill 来源/不可用徽章沿用既有档位。组头由外观大卡片承载，不嵌套新卡片；浏览器 `addonThemes` 钉住行距、控件几何、单选/禁用及语言切换。
 - 多行文本（#475 附加组件设置区，内部类 `vsidian-addons-setting-item > textarea`）：圆角 2px + `--vscode-input-*` 变量族对齐 select/text 档位；`width 100%` / `min-height 72px`（rows=4 语义兜底）/ `resize: vertical` 可拖高；占定义行整行（label 行下方），不进右槽。
