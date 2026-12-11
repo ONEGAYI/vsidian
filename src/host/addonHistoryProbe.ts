@@ -36,7 +36,9 @@ export interface AddonHistoryProbeDeps {
   /** 活动 tab 是否为目标文档的 custom editor（C-5 守卫复用） */
   isActiveCustomEditor: (uriStr: string) => boolean
   isActiveNativeEditor: (doc: vscode.TextDocument) => boolean
-  /** 复用生产激活和失焦守卫；外部原生入口不传 origin，完成后留在原生标签。 */
+  /** 与生产共享聚焦与历史派发；须先通过目标编辑器守卫。 */
+  executeNativeHistory: (op: 'undo' | 'redo') => Promise<boolean>
+  /** 复用生产临时激活与标签归属守卫；不传 origin 时完成后留在原生标签。 */
   runNativeHistory: <T>(
     doc: vscode.TextDocument, run: (ownsRoute: () => boolean) => Promise<T>, origin?: vscode.Uri,
   ) => Promise<T | undefined>
@@ -184,11 +186,12 @@ class AddonHistoryProbe {
     const doc = this.doc
     const customActive = () => this.deps.isActiveCustomEditor(this.uriStr)
     const nativeActive = () => this.deps.isActiveNativeEditor(doc)
+    const executeNative = () => this.deps.executeNativeHistory(op)
     if (customActive()) return this.executeSteps(op, steps, customActive)
-    if (nativeActive()) return this.executeSteps(op, steps, nativeActive)
+    if (nativeActive()) return this.executeSteps(op, steps, nativeActive, executeNative)
     if (origin) {
       const report = await this.deps.runNativeHistory(doc, (ownsRoute) =>
-        this.executeSteps(op, steps, ownsRoute), vscode.Uri.parse(origin.docUri))
+        this.executeSteps(op, steps, ownsRoute, executeNative), vscode.Uri.parse(origin.docUri))
       if (report) {
         if (doc.isDirty) {
           this.evidence.push({ source: 'route', version: doc.version, text: doc.getText(), note: 'kept-temp-tabs(dirty)' })
@@ -203,6 +206,7 @@ class AddonHistoryProbe {
     op: 'undo' | 'redo',
     steps: AddonHistoryStep[],
     canExecute: () => boolean,
+    executeStep = () => vscode.commands.executeCommand(op).then(() => true, () => false),
   ): Promise<AddonHistoryExecReport> {
     const plan: AddonHistoryPlan = { kind: 'execute', op, steps }
     const doc = this.doc
@@ -217,7 +221,7 @@ class AddonHistoryProbe {
       const beforeVersion = doc.version
       // 预期终态先压栈（回流事件可能早于命令 promise resolve 到达）
       this.recentSelfSteps.push({ op, version: beforeVersion + 1, text: step.expectText })
-      const ran = await vscode.commands.executeCommand(op).then(() => true, () => false)
+      const ran = await executeStep()
       if (!ran) {
         this.dropSelfStep(beforeVersion + 1)
         break
@@ -717,7 +721,7 @@ export class AddonHistoryProbeHub {
     const { doc } = entry
     const result = await this.deps.runNativeHistory(doc, async () => {
       const before = doc.version
-      await vscode.commands.executeCommand(op)
+      if (!await this.deps.executeNativeHistory(op)) throw new Error(`原生 ${op} 未能派发：${uriStr}`)
       const deadline = Date.now() + 4000
       while (doc.version === before && Date.now() < deadline) await sleep(40)
       if (doc.version === before) throw new Error(`原生 ${op} 未推进版本：${uriStr}`)

@@ -19,7 +19,7 @@
 // - 来源侧接受：edit.request 经 _test.injectWebviewMessage 注入生产
 //   DocumentSession（真实 applyChanges / ack / 广播链路）
 // - 来源撤销：活动 custom editor 上的全局 undo（生产 port.undo 路线）；
-//   临时激活 B 的 undo 路线（P2-01 已验证）只做反证演示
+//   临时激活并聚焦 B 的原生 undo 路线（P2-01 已验证）只做反证演示
 // - 尽力撤回（本探针验证的核心假设）：正向 WorkspaceEdit delete ＋「补 ID
 //   后版本未变」＋「标记逐字在场」双守卫——undo 路线无法保证只撤回新增
 //   标记（case 3 反证其会吃掉 B 的无关输入）
@@ -48,6 +48,7 @@ const CMD = {
   viewState: 'onegayi.vsidian._test.requestViewState',
   conflictState: 'onegayi.vsidian._test.getConflictState',
   refPortStats: 'onegayi.vsidian._test.refPortStats',
+  nativeHistory: 'onegayi.vsidian._test.addonHistory.nativeHistory',
 } as const
 
 // #366 T17：本地 env 优先；SSH 远端会话读不到本地 env（远端 ext host 不
@@ -487,7 +488,8 @@ export const probe375Cases: Array<[string, () => Promise<void>]> = [
     const B0 = await readDisk(bFile)
     const aDoc = await docOf(aFile)
     const bDoc = await docOf(bFile)
-    const bReasons = trackReasons(bDoc.uri.toString())
+    const bUri = bDoc.uri.toString()
+    const bReasons = trackReasons(bUri)
     try {
       await openWith(aFile)
       await waitActiveCustomTab(aFile)
@@ -521,10 +523,9 @@ export const probe375Cases: Array<[string, () => Promise<void>]> = [
       assert(await insertAt(bDoc, 0, userInput2), 'B 第二笔用户输入应成功')
       await poll('B 第二笔输入生效', () => (bDoc.getText().startsWith(userInput2) ? true : undefined))
       const textBeforeDemo = bDoc.getText()
-      // P2-01 已验证的临时激活路线（唯一公开路线）：showTextDocument 恒开
-      // 文本编辑器 → 全局 undo
-      await vscode.window.showTextDocument(bDoc, { preview: true })
-      await vscode.commands.executeCommand('undo')
+      // B 的原生标签已激活并不代表它接收全局 undo。复用原生历史入口
+      // 激活、聚焦 B 后再发命令，反证才观测到 B 自己的最近一笔。
+      await vscode.commands.executeCommand(CMD.nativeHistory, bUri, 'undo')
       await poll('undo 撤销 B 最近一笔（用户输入被吃掉）', () =>
         (!bDoc.getText().startsWith(userInput2) && bDoc.getText().includes(readded.marker) ? true : undefined))
       logEv('dirty-undo-route-hazard', {
@@ -532,7 +533,7 @@ export const probe375Cases: Array<[string, () => Promise<void>]> = [
         bReasons: bReasons.events,
       })
       // 复原演示现场：redo 恢复用户输入
-      await vscode.commands.executeCommand('redo')
+      await vscode.commands.executeCommand(CMD.nativeHistory, bUri, 'redo')
       await poll('redo 恢复用户输入', () => (bDoc.getText() === textBeforeDemo ? true : undefined))
       // 回 A（B 预览标签可能顶替了 A 的位置——openWith 对已开面板是重显）
       await openWith(aFile)
