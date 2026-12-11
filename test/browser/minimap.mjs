@@ -9,6 +9,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const bundle = artifactPath(root, 'minimap/minimap.js')
 const evidence = process.env.VSIDIAN_MINIMAP_EVIDENCE ?? path.join(root, 'out/test/minimap-verify')
 const isolatedTyping = process.env.VSIDIAN_TEST_MINIMAP_TYPING_PERF === '1'
+const isolatedScrollbars = process.env.VSIDIAN_TEST_MINIMAP_SCROLLBARS === '1'
 await build({ entryPoints: [path.join(root, 'test/browser/minimapFixture.ts')], outfile: bundle,
   bundle: true, format: 'iife', loader: { '.svg': 'file', '.woff2': 'file', '.woff': 'file', '.ttf': 'file' },
   assetNames: 'assets/[name]' })
@@ -688,6 +689,239 @@ async function verifyClickDuringFold() {
   }
 }
 
+async function verifyScrollSteps(page, scroll, next, overviewEnabled) {
+  await scroll.evaluate(el => { el.scrollTop = 0 })
+  if (next === 'live') await page.evaluate(() => window.minimapFixture.cursor(1))
+  else await scroll.focus()
+  await settle(page)
+  const focus = await page.evaluate(() => document.activeElement.id || document.activeElement.className)
+  const selection = await page.evaluate(() => window.minimapFixture.selection())
+  const up = page.locator('.vsidian-minimap-scroll-step[data-direction="up"]')
+  const down = page.locator('.vsidian-minimap-scroll-step[data-direction="down"]')
+  assert.equal(await up.getAttribute('aria-disabled'), 'true', 'up arrow is inactive at the document start')
+  assert.equal(await down.getAttribute('aria-disabled'), 'false')
+  for (let i = 0; i < 3; i++) await down.click()
+  await settle(page)
+  const stepped = await scroll.evaluate(el => el.scrollTop)
+  assert.ok(stepped > 20 && stepped < 150, 'down arrows step the body rather than paging')
+  await up.click()
+  assert.ok(await scroll.evaluate(el => el.scrollTop) < stepped, 'up arrow scrolls upward')
+  assert.equal(await page.evaluate(() => document.activeElement.id || document.activeElement.className), focus,
+    'pointer arrow clicks keep text focus')
+  assert.deepEqual(await page.evaluate(() => window.minimapFixture.selection()), selection)
+  assert.equal(await page.locator(canvasSelector).isVisible(), overviewEnabled)
+  const thumb = page.locator('.vsidian-minimap-scrollbar-thumb')
+  assert.equal(await thumb.evaluate(el => getComputedStyle(el).borderTopLeftRadius), '999px')
+  const image = await thumb.screenshot()
+  const rounded = await page.evaluate(async source => {
+    const img = new Image(); img.src = 'data:image/png;base64,' + source; await img.decode()
+    const canvas = document.createElement('canvas'); canvas.width = img.width; canvas.height = img.height
+    const ctx = canvas.getContext('2d'); ctx.drawImage(img, 0, 0)
+    const rgb = (x, y) => [...ctx.getImageData(x, y, 1, 1).data].slice(0, 3)
+    return { corner: rgb(0, 0), center: rgb(Math.floor(img.width / 2), 1),
+      bottomCorner: rgb(0, img.height - 1), bottomCenter: rgb(Math.floor(img.width / 2), img.height - 2) }
+  }, image.toString('base64'))
+  assert.notDeepEqual(rounded.corner, rounded.center, 'top rounded cap actually paints')
+  assert.notDeepEqual(rounded.bottomCorner, rounded.bottomCenter, 'bottom rounded cap actually paints')
+  const beforeWheel = await scroll.evaluate(el => el.scrollTop)
+  const rail = await page.locator('.vsidian-minimap-scrollbar').boundingBox()
+  await page.mouse.move(rail.x + rail.width / 2, rail.y + rail.height / 2)
+  await page.mouse.wheel(0, 150)
+  await page.waitForFunction(({ selector, before }) => document.querySelector(selector).scrollTop > before,
+    { selector: next === 'live' ? liveSelector : readingSelector, before: beforeWheel })
+  const beforeDrag = await scroll.evaluate(el => el.scrollTop)
+  const grip = await thumb.boundingBox()
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2 + 35, { steps: 4 })
+  await page.mouse.up()
+  assert.ok(await scroll.evaluate(el => el.scrollTop) > beforeDrag, 'thumb drag works with map open or closed')
+  await down.focus()
+  const beforeKeyboard = await scroll.evaluate(el => el.scrollTop)
+  await page.keyboard.press('Enter')
+  await settle(page)
+  assert.ok(await scroll.evaluate(el => el.scrollTop) > beforeKeyboard, 'focused arrow supports keyboard activation')
+  const beforeSpace = await scroll.evaluate(el => el.scrollTop)
+  await page.keyboard.press('Space')
+  await settle(page)
+  assert.ok(await scroll.evaluate(el => el.scrollTop) > beforeSpace, 'arrow supports Space activation')
+  await page.keyboard.press('End')
+  await settle(page)
+  assert.equal(await down.getAttribute('aria-disabled'), 'true', 'down arrow is inactive at the document end')
+  await down.click({ force: true })
+  assert.ok(await scroll.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop) <= 2)
+  await page.screenshot({ path: path.join(evidence, 'controls-' + next + '-' + overviewEnabled + '.png') })
+  await page.keyboard.press('Home')
+  await settle(page)
+  assert.equal(await scroll.evaluate(el => el.scrollTop), 0)
+}
+
+// VS Code 1.150.0 pre/index.html (_defaultStyles, @layer vscode-default) sets
+// inherited scrollbar-color on html. Non-auto standard colors override WebKit
+// scrollbar pseudo-elements in Chromium; the older fixture only supplied width.
+async function verifyNativeScrollbars() {
+  for (const profile of ['webkit', 'standard']) {
+    const page = await editorPage(DOC, { width: 980, height: 580 }, 1)
+    try {
+      await switchTheme(page, 'dark')
+      await page.addStyleTag({ content: `@layer vscode-default {
+        html { scrollbar-color: ${profile === 'standard' ? '#abb7ca #1e2127' : 'auto'}; }
+        ::-webkit-scrollbar { width: 10px; height: 10px; }
+        ::-webkit-scrollbar-thumb { background: #abb7ca; }
+      }` })
+      for (const next of ['live', 'reading']) {
+        await mode(page, next)
+        const key = next === 'live' ? 'editor.minimapLive' : 'editor.minimapReading'
+        const scroll = page.locator(next === 'live' ? liveSelector : readingSelector)
+        const nativeBar = () => scroll.evaluate(el => el.offsetWidth - el.clientWidth)
+        await set(page, { [key]: false })
+        await settle(page)
+        const normal = await nativeBar()
+        // Read actual screenshot pixels in the native gutter, independently of layout.
+        const nativePixels = async () => {
+          const box = await scroll.boundingBox()
+          const png = await page.screenshot({ clip: { x: box.x + box.width - 13,
+            y: box.y + 20, width: 13, height: 80 } })
+          return page.evaluate(async source => {
+            const img = new Image()
+            img.src = 'data:image/png;base64,' + source
+            await img.decode()
+            const canvas = document.createElement('canvas')
+            canvas.width = img.width; canvas.height = img.height
+            const ctx = canvas.getContext('2d')
+            ctx.drawImage(img, 0, 0)
+            const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+            let count = 0
+            for (let i = 0; i < data.length; i += 4) {
+              if (data[i] === 171 && data[i + 1] === 183 && data[i + 2] === 202) count++
+            }
+            return count
+          }, png.toString('base64'))
+        }
+        assert.equal(await nativePixels(), 0, 'native thumb stays hidden with the map closed')
+        assert.equal(normal, 0, profile + ' native scrollbar stays hidden with the map closed in ' + next)
+        assert.ok(await page.locator('.vsidian-minimap-scrollbar').isVisible(), 'our scrollbar stays visible with the map closed')
+        await set(page, { [key]: true })
+        await settle(page)
+        const dom = await scroll.evaluate(el => ({
+          path: el.parentElement.className + ' > ' + el.className,
+          scrollbarColor: getComputedStyle(el).scrollbarColor,
+          gutter: el.offsetWidth - el.clientWidth,
+          overflowY: getComputedStyle(el).overflowY,
+          mapRail: document.querySelector('.vsidian-minimap-scrollbar').getBoundingClientRect().toJSON(),
+          mapThumb: document.querySelector('.vsidian-minimap-scrollbar-thumb').getBoundingClientRect().toJSON(),
+        }))
+        await writeFile(path.join(evidence, 'native-' + profile + '-' + next + '.json'), JSON.stringify(dom, null, 2))
+        await page.screenshot({ path: path.join(evidence, 'native-' + profile + '-' + next + '.png') })
+        assert.equal(await nativeBar(), 0, profile + ' host: only the main vertical scrollbar hides in ' + next)
+        assert.equal(await nativePixels(), 0, 'native thumb and arrow pixels disappear')
+        assert.ok((await probe(page)).sliderPainted, 'map viewport marker still paints')
+        await verifyScrollSteps(page, scroll, next, true)
+
+        // Ordinary nested controls (including nested CM / Reading selectors) retain
+        // both scrollbars. They deliberately sit below the main scrollport.
+        const nested = await scroll.evaluateHandle(el => {
+          const wrapper = document.createElement('div')
+          wrapper.className = 'vsidian-view-live'
+          wrapper.style.cssText = 'display:block!important;position:absolute;left:20px;top:90px;width:140px;height:80px;z-index:10'
+          wrapper.innerHTML = '<div class="cm-editor"><div class="cm-scroller vsidian-view-reading" style="display:block!important;width:140px;height:80px;padding:0;overflow:auto;border:0"><div style="width:300px;height:300px">Nested scroll control</div></div></div>'
+          el.append(wrapper)
+          return wrapper
+        })
+        const nestedBars = () => nested.evaluate(el => {
+          const control = el.querySelector('.cm-scroller')
+          return { x: control.offsetHeight - control.clientHeight, y: control.offsetWidth - control.clientWidth }
+        })
+        let bars = await nestedBars()
+        assert.ok(bars.x > 0 && bars.y > 0, 'map must not hide nested scrollbars: ' + JSON.stringify(bars))
+        await set(page, { [key]: false })
+        bars = await nestedBars()
+        assert.ok(bars.x > 0 && bars.y > 0, 'nested scrollbars remain when map closes')
+        await set(page, { [key]: true })
+        await nested.evaluate(el => el.remove())
+        if (next === 'live') {
+          const wide = await page.addStyleTag({ content: '#app .vsidian-editor-row > .vsidian-view-live > .cm-editor > .cm-scroller > .cm-content { min-width:1400px; }' })
+          assert.equal(await scroll.evaluate(el => el.offsetHeight - el.clientHeight), 12,
+            'native horizontal scrollbar keeps its height under standard host colors')
+          assert.ok(await scroll.evaluate(el => { el.scrollLeft = 60; return el.scrollLeft >= 59 }))
+          await wide.evaluate(el => el.remove())
+          await page.evaluate(() => window.minimapFixture.cursor(1))
+        } else await scroll.focus()
+        const focus = await page.evaluate(() => document.activeElement.id || document.activeElement.className)
+        const selection = await page.evaluate(() => window.minimapFixture.selection())
+        const box = await page.locator(canvasSelector).boundingBox()
+        await page.mouse.move(box.x + 20, box.y + box.height / 2)
+        await page.mouse.wheel(0, 180)
+        await page.waitForFunction(selector => document.querySelector(selector).scrollTop > 100,
+          next === 'live' ? liveSelector : readingSelector)
+        const beforeDrag = await scroll.evaluate(el => el.scrollTop)
+        const thumb = await page.locator('.vsidian-minimap-scrollbar-thumb').boundingBox()
+        await page.mouse.move(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2)
+        await page.mouse.down()
+        await page.mouse.move(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2 + 60, { steps: 5 })
+        await page.mouse.up()
+        assert.ok(await scroll.evaluate(el => el.scrollTop) > beforeDrag, 'map rail drag scrolls real body')
+        assert.deepEqual(await page.evaluate(() => window.minimapFixture.selection()), selection, 'map scrolling keeps text selection')
+        assert.equal(await page.evaluate(() => document.activeElement.id || document.activeElement.className), focus,
+          'map wheel and drag keep body focus')
+        const bodyBox = await scroll.boundingBox()
+        await page.mouse.move(bodyBox.x + bodyBox.width / 2, bodyBox.y + bodyBox.height / 2)
+        for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, 100000); await settle(page) }
+        assert.ok(await scroll.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop) <= 2,
+          'body wheel still reaches the document end')
+        await page.setViewportSize({ width: 350, height: 580 })
+        await page.locator(canvasSelector).waitFor({ state: 'hidden' })
+        assert.equal(await nativeBar(), normal, 'narrow viewport keeps the native scrollbar hidden')
+        await page.setViewportSize({ width: 980, height: 580 })
+        await page.locator(mapSelector).waitFor()
+        assert.equal(await nativeBar(), 0, 'restoring width hides the native vertical scrollbar again')
+        await set(page, { [key]: false })
+        await settle(page)
+        assert.equal(await nativeBar(), normal, 'native scrollbar stays hidden on close')
+        await verifyScrollSteps(page, scroll, next, false)
+        const closedPaint = await probe(page)
+        assert.equal(closedPaint.visible, false)
+        assert.equal(closedPaint.scrollbarPainted, true, 'host paint seam sees the persistent scrollbar')
+        assert.equal(closedPaint.nativeVerticalGutter, 0)
+        assert.equal(await page.locator('[data-vsidian-minimap-stage]').count(), 0,
+          'closed map keeps scrollbar without mounting offscreen content')
+      }
+      // Separate switches still govern the active mode when inherited colors exist.
+      for (const disabled of ['live', 'reading']) {
+        await set(page, { 'editor.minimapLive': disabled !== 'live', 'editor.minimapReading': disabled !== 'reading' })
+        for (const next of ['live', 'reading', 'live']) {
+          await mode(page, next)
+          const bar = await page.locator(next === 'live' ? liveSelector : readingSelector)
+            .evaluate(el => el.offsetWidth - el.clientWidth)
+          assert.equal(bar, 0, 'mode switching never restores native vertical scrollbar')
+          assert.equal(await page.locator(canvasSelector).isVisible(), next !== disabled, 'mode switch uses its own map preference')
+        }
+      }
+      await page.evaluate(() => window.minimapFixture.init('Short note'))
+      for (const next of ['live', 'reading']) {
+        await mode(page, next)
+        for (const enabled of [true, false]) {
+          await set(page, { 'editor.minimapLive': enabled, 'editor.minimapReading': enabled })
+          await settle(page)
+          const scroll = page.locator(next === 'live' ? liveSelector : readingSelector)
+          assert.equal(await scroll.evaluate(el => el.offsetWidth - el.clientWidth), 0)
+          const geometry = await page.locator('.vsidian-minimap-scrollbar').evaluate(el => ({
+            height: el.clientHeight, thumb: el.firstElementChild.getBoundingClientRect().height,
+          }))
+          within(geometry.height, geometry.thumb)
+          for (const direction of ['up', 'down']) {
+            const button = page.locator('.vsidian-minimap-scroll-step[data-direction="' + direction + '"]')
+            assert.equal(await button.getAttribute('aria-disabled'), 'true', 'non-scrolling short note disables both arrows')
+            await button.click({ force: true })
+          }
+          assert.equal(await scroll.evaluate(el => el.scrollTop), 0)
+        }
+      }
+      pass(profile + ' 宿主滚条：双模式开关/切换、窄窗恢复、像素、横条/嵌套、滚轮/拖动、文末/焦点')
+    } finally { await page.close() }
+  }
+}
+
 async function verifySplitMinimapModes() {
   const prefix = Array.from({ length: 72 }, (_, i) => 'Survey entry ' + i + '\n').join('\n')
   const codeLine = prefix.split('\n').length + 1
@@ -716,7 +950,7 @@ async function verifySplitMinimapModes() {
         const overview = document.querySelector(mapSelector)
         const scroll = document.querySelector(next === 'reading' ? readingSelector : liveSelector)
         const content = scroll.querySelector(next === 'reading' ? '.vsidian-reading-block' : '.cm-content') ?? scroll
-        const visible = getComputedStyle(overview).visibility === 'visible'
+        const visible = !overview.classList.contains('vsidian-minimap-scrollbar-only')
         const appRight = document.querySelector('#app').getBoundingClientRect().right
         return { visible, nativeBar: scroll.offsetWidth - scroll.clientWidth,
           overlayRight: document.querySelector('.vsidian-find-open').getBoundingClientRect().right,
@@ -725,7 +959,7 @@ async function verifySplitMinimapModes() {
       }, { next, change, mapSelector, readingSelector, liveSelector })
       const assertLayout = (value, visible, mode) => {
         assert.equal(value.visible, visible, mode + ' uses its own minimap switch')
-        assert.equal(value.nativeBar, visible ? 0 : 13, 'native scrollbar follows minimap visibility in ' + mode)
+        assert.equal(value.nativeBar, 0, 'native scrollbar stays hidden in ' + mode)
         within(value.overlayRight, value.expectedRight, 2)
       }
 
@@ -1447,7 +1681,7 @@ async function inputLatency(page) {
   for (const [index, enabled] of order.entries()) {
     await set(page, { 'editor.minimapLive': enabled })
     await settle(page)
-    assert.equal(await page.locator(mapSelector).isVisible(), enabled)
+    assert.equal(await page.locator(canvasSelector).isVisible(), enabled)
     await page.evaluate(({ enabled, canvasSelector }) => {
       window.minimapInputSample = null
       const content = document.querySelector('.cm-content')
@@ -1607,7 +1841,7 @@ async function verifyFunctionalMinimap() {
     within(scrolled, actualWheel, 3)
   }
 
-  await map.waitFor()
+  await canvas.waitFor()
   await settle(page)
   const original = await layout()
   const initial = await probe(page)
@@ -1618,7 +1852,7 @@ async function verifyFunctionalMinimap() {
   assert.equal(original.vertical, 0)
   assert.ok(initial.visible && initial.inkPixels > 1000 && initial.sliderPainted && initial.sampleInk !== 0)
   assert.ok(initial.lastSourceLine - initial.firstSourceLine + 1 <= 449)
-  assert.equal(await map.locator('*').count() + 1, 7)
+  assert.equal(await map.locator('*').count() + 1, 9)
   assert.deepEqual(await canvas.evaluate(el => [el.width, el.height]),
     await canvas.evaluate(el => [el.clientWidth * devicePixelRatio, el.clientHeight * devicePixelRatio]))
   pass('默认占位、铺满正文、低 DOM、DPR 与绘制层探针')
@@ -1635,18 +1869,18 @@ async function verifyFunctionalMinimap() {
   assert.equal(geometry.vertical, 0)
   assert.equal((await probe(page)).cursorPixels, 0)
   await set(page, { 'editor.minimapLive': false, 'editor.minimapReading': false, 'editor.readableLineWidth': 0 })
-  await map.waitFor({ state: 'hidden' })
+  await canvas.waitFor({ state: 'hidden' })
   geometry = await layout(true)
-  within(geometry.body.width, geometry.main.width)
+  within(geometry.body.width, geometry.main.width - 9)
   within(geometry.column.width, geometry.bodyInterior, 2)
-  assert.equal(geometry.vertical, 13)
+  assert.equal(geometry.vertical, 0)
   await mode(page, 'live')
   geometry = await layout()
-  assert.equal(geometry.vertical, 13)
-  within(geometry.body.width, geometry.main.width)
+  assert.equal(geometry.vertical, 0)
+  within(geometry.body.width, geometry.main.width - 9)
   await set(page, { 'editor.minimapLive': true, 'editor.minimapReading': true })
-  await map.waitFor()
-  pass('双模式限宽居中、关闭后无占位且恢复原生竖条')
+  await canvas.waitFor()
+  pass('双模式限宽居中、关闭地图后保留 9px 自绘滚条')
 
   const wide = await page.addStyleTag({ content: '#app .vsidian-view-live .cm-content { min-width: 1400px; }' })
   await settle(page)
@@ -1663,15 +1897,15 @@ async function verifyFunctionalMinimap() {
   assert.ok(geometry.map.right < original.map.right - 250)
   within(geometry.map.right, geometry.main.right)
   await page.setViewportSize({ width: 609, height: 830 })
-  await map.waitFor({ state: 'hidden' })
-  assert.equal((await layout()).vertical, 13)
+  await canvas.waitFor({ state: 'hidden' })
+  assert.equal((await layout()).vertical, 0)
   await page.locator('.vsidian-sidebar-toggle').click()
-  await map.waitFor()
+  await canvas.waitFor()
   await page.waitForFunction(() => document.querySelector('.vsidian-sidebar').getBoundingClientRect().width === 0)
   await page.setViewportSize({ width: 359, height: 830 })
-  await map.waitFor({ state: 'hidden' })
+  await canvas.waitFor({ state: 'hidden' })
   await page.setViewportSize({ width: 360, height: 830 })
-  await map.waitFor()
+  await canvas.waitFor()
   within((await layout()).body.width, 260)
   await page.setViewportSize({ width: 1320, height: 830 })
   await settle(page)
@@ -2135,7 +2369,8 @@ async function verifyFunctionalMinimap() {
 try {
   fixture = await startFixtureScriptServer(bundle)
   if (isolatedTyping) await verifyPlainTyping(true)
-  else await verifyFunctionalMinimap()
+  else if (isolatedScrollbars) await verifyNativeScrollbars()
+  else { await verifyNativeScrollbars(); await verifyFunctionalMinimap() }
   assert.deepEqual(errors, [])
   pass('零页面异常')
 } finally {

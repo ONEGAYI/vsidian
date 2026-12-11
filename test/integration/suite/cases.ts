@@ -6527,7 +6527,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await waitSessionReady(first)
       await vscode.commands.executeCommand('onegayi.vsidian.mode.toLive', wsUri(first))
       await waitViewState(first, v => v.viewMode === 'live' && !!v.paint?.minimap?.visible &&
-        v.paint.minimap.inkPixels > 0 && v.paint.minimap.sliderPainted)
+        v.paint.minimap.inkPixels > 0 && v.paint.minimap.sliderPainted &&
+        v.paint.minimap.scrollbarPainted === true && v.paint.minimap.nativeVerticalGutter === 0)
       await openWithEditor(second, true)
       await waitSessionReady(second)
       await vscode.commands.executeCommand('onegayi.vsidian.mode.toLive', wsUri(second))
@@ -6539,6 +6540,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
         await waitViewState(file, v => modeSettings(v, false, true) && v.paint?.minimap?.visible === false)
       }
 
+      await waitViewState(second, v => v.paint?.minimap?.visible === false &&
+        v.paint.minimap.scrollbarPainted === true && v.paint.minimap.nativeVerticalGutter === 0)
       await vscode.commands.executeCommand('onegayi.vsidian.mode.toReading', wsUri(second))
       await waitViewState(second, v => v.viewMode === 'reading' && v.paint?.minimap?.visible === true)
       await waitActiveCustomTab(second)
@@ -6547,6 +6550,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
       for (const file of [first, second]) {
         await waitViewState(file, v => modeSettings(v, false, false) && v.paint?.minimap?.visible === false)
       }
+      await waitViewState(second, v => v.viewMode === 'reading' && v.paint?.minimap?.visible === false &&
+        v.paint.minimap.scrollbarPainted === true && v.paint.minimap.nativeVerticalGutter === 0)
       await toggle()
       await waitSaved('活动 Reading 再打开也不影响 Live', false, true)
       await waitViewState(first, v => modeSettings(v, false, true) && v.paint?.minimap?.visible === false)

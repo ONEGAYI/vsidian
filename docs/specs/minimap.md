@@ -1,6 +1,6 @@
 # 预览地图（Minimap）｜Phase 1
 
-状态：Phase 1 实施规格，正文富块改用通用 DOM 快照。预览地图是正文右侧的缩略导航，在实时预览（Live）与阅读模式（Reading）共用；原生源码模式、引用卡片和悬停预览不单独挂载地图。
+状态：Phase 1 实施规格，正文富块改用通用 DOM 快照。预览地图是正文右侧的缩略导航；关闭缩略图时仍保留 9px 自绘滚动条，在实时预览（Live）与阅读模式（Reading）共用；原生源码模式、引用卡片和悬停预览不单独挂载地图。
 
 ## 打开、调宽与浏览
 
@@ -8,16 +8,16 @@
 - 命令面板「切换预览地图」(`onegayi.vsidian.editor.toggleMinimap`) 翻转当前活动模式的开关（实时预览切 `editor.minimapLive`，阅读模式切 `editor.minimapReading`；无活动 Vsidian 面板时任一开启则同时关闭、全关则同时开启）。两种模式均可绑定，无默认键、不写文档、不加顶栏按钮。
 - 拖左缘分隔条实时预览，向左加宽、向右缩窄，松手后以 `minimap.width.set` 写回。分隔条可聚焦，有垂直 separator 和像素当前值；方向键一步 10px，双击或 Enter 恢复 100px。宿主只接收合法的步进宽度，复用设置服务持久化和广播；保存失败时来源面板按权威快照恢复。
 - 地图左键点击以对应的可见源码行居中滚动，不移动文本光标。Live 先让 CodeMirror 挂载目标，再按实测行高（富块用点击时的块内比例）补偿居中，容差 2px；到达滚动边界时不再强行居中。补偿最多进行 6 次测量或 600ms，用户开始滚轮、拖拽、键盘滚动、改文档、切模式或再次跳转时立即让出控制。
-- 拖动地图或视口滑块实时滚动。右端 9px 轨道是同步滚动条：点击轨道、拖滑块、方向键、翻页键、Home/End 均滚实际正文。地图上的普通垂直滚轮转发增量；不吞缩放、横向滚动或无法消费的边界事件。
+- 拖动地图或视口滑块实时滚动。右端 9px 轨道是常驻同步滚动条：上下各留 12px 箭头按钮，点击一步为正文默认行高；文首/文末对应箭头以 `aria-disabled` 表示不可继续滚动，仍可聚焦。滑块上下端为 pill 圆角。点击轨道、拖滑块、方向键、翻页键、Home/End 均滚实际正文；箭头也支持 Enter/Space。鼠标操作不移动文本光标或夺取正文焦点。地图上的普通垂直滚轮转发增量；不吞缩放、横向滚动或无法消费的边界事件。
 - 视口窗常驻淡底，悬停/拖动加深。不提供章节或行号悬浮卡，分隔条的操作提示走 `data-tooltip`。
 
 ## 占位与样式契约
 
 `.vsidian-main` 的顶栏、快速操作和横幅之后是水平行：主 Live/Reading 容器与地图并列，地图在右侧大纲栏左边。原主阅读横条、附加组件 dock 继续直接挂在主区；`#app` 双可读行宽变量及 Obsidian 别名不换作用域。
 
-- 铺满档正文使用扣除地图后的空间；限宽档在这块空间内居中。主区可用宽减地图宽 **小于 260px** 时隐藏地图、不留槽，不改写开关或宽度偏好；空间恢复即出现。侧栏过渡和窗口缩放使用同一判断。
-- 地图显示时仅主视图的原生竖条让位，横条和引用内部滚动区不受影响；隐藏时原生竖条恢复。查找面板与选词选项条继续沿正文列右缘定位，让出地图区域。
-- 公开选择器：`.vsidian-minimap`、`.vsidian-minimap-resizer`、`.vsidian-minimap-slider`、`.vsidian-minimap-scrollbar`、`.vsidian-minimap-scrollbar-thumb`。缩略画布与内部布局 helper 不单独承诺。
+- 铺满档正文使用扣除地图后的空间；限宽档在这块空间内居中。主区可用宽减地图宽 **小于 260px** 时收起地图缩略图，仅保留 9px 滚条，不改写开关或宽度偏好；空间恢复即出现。侧栏过渡和窗口缩放使用同一判断。
+- Live/Reading 主视图始终隐藏原生竖条，使用自绘滚条；关闭地图或窄窗收起缩略图时滚条仍保留，且不再采样地图快照。横条和引用内部滚动区不受影响。查找面板与选词选项条继续沿正文列右缘定位，让出地图区域。
+- 公开选择器：`.vsidian-minimap`、`.vsidian-minimap-resizer`、`.vsidian-minimap-slider`、`.vsidian-minimap-scrollbar`、`.vsidian-minimap-scrollbar-thumb`。缩略画布与内部布局 helper（含箭头按钮和仅滚条态）不单独承诺。
 - 样式变量：`--vsidian-minimap-width`、`--vsidian-minimap-background`、`--vsidian-minimap-border`、`--vsidian-minimap-slider-background`、`--vsidian-minimap-slider-hover-background`。权威条目与覆盖示例见样式参考。`--vsidian-heading-color-1..6` 保持与正文标题同源。
 - 兼容对照：发布版 `v1.15.2`（`1661d3f841b5e012b699dfe9ba56bf3d0da37cfa`）、本分支起点 `b2c19a987e0c3a669be22ad83bc1bc95452b8246`。两版主 Live/Reading 实际已经是 `.vsidian-main` 的子元素，旧清单写作「#app 直接子元素」没有对应实物。现有类、别名和历史片段的 `#app` 后代选择器仍命中原节点；不发布新的正文父子选择器承诺。独立门禁继续使用 `v0.4.0`（`75c3df79074bdeaec0f02a38d40124f0cd66f857`）的原始快照。
 
@@ -40,9 +40,17 @@
 - 高度：`mapHeight = naturalHeight × canvasWidth / editorColumnWidth`，限制为 0.5–4096 CSS px。Reading 用中性占位盒实测列宽，不用首个内容块的宽度。先剔除折叠隐藏行，仅复用块内可见区段相同的位图；再对有位图的非重叠区间建分段前缀和。视口滑块、截断块及点击居中都使用此坐标，位置反算为可见源码行和块内比例。合成顺序为微缩底图、按全块尺寸裁切的位图、查找及光标边条。
 - 捕获以 DOM/CSS 盒和绘制基元为界，不递归捕获独立 iframe 文档或封闭 shadow root；特殊滤镜、伪元素与只在 GPU 中保留的画面不保证逐像素一致。未就绪或超出单块预算（250 行、24,000 个 UTF-16 单元）的离屏块保留缩略底图；已有的完整快照不会因滚动产生的半块采样而退回底图。
 
+## 原生滚条回归与兼容基线（2026-12-11）
+
+- 最新 main 与发布版 `v1.16.2` 均为 `2078f5c9a130b394d7d8a48f7408c7dab3ef44bb`。隐藏规则自预览地图引入提交 `48dd5ee9` 起仅使用 `::-webkit-scrollbar:vertical { width: 0 }`；该条件在带继承标准滚条颜色的宿主下从引入时即不生效，并非 v1.16.2 单独新增。
+- 真实下载的 VS Code 1.150.0（提交 `286f582d285a0bc8cb4c5cf3217fc5811544b39a`）在 webview `pre/index.html` 的 `@layer vscode-default` 中给 `html` 设置 `scrollbar-color`。Chromium 151 中非 `auto` 的标准颜色会覆盖 WebKit 滚条样式。生产控制器复现中，Live `.cm-scroller` 占 15px 原生槽并绘出三角箭头；右侧另有地图自己的 `.vsidian-minimap-scrollbar-thumb`，两者是独立元素。
+- 主滚动口复位 `scrollbar-color: auto` 后，原有竖向 WebKit 隐藏规则生效。按用户追加要求，该规则由地图可见态改为主预览常驻态；两个主滚动口的精确子代选择器保留，未把规则扩大到嵌套控件。原公开选择器、变量及地图→轨道→滑块父子关系全部保留。
+- 修复前失败证据：带宿主标准颜色时主竖条槽为 15px；新增常驻要求的前置测试在地图关闭时读到 169 个原生滑块色像素。修复后同时断言槽宽和截图像素为零，并验证地图自身的视口标记仍绘制。旧用例的“关闭地图恢复原生竖条”期望按用户新要求改为“保留 9px 自绘滚条”。
+- 当前云环境的真实 VS Code GUI 启动受 Unix socket `EPERM` 阻断，未完成实际宿主 custom-editor 入口验收；浏览器使用生产 `WebviewSyncController` 和真实宿主 CSS。截图对应的用户安装版本、具体模式与 Windows 宿主未确认，不以代理浏览器结果代替这些验收。
+
 ## 浏览器回归
 
-用 `node test/browser/run.mjs --suite=minimap` 单跑预览地图。`out/test/browser-runs/run-*/report.md` 的场景表按墙钟耗时排序，包含用例装配与等待；画布单帧绘制时间和键入中位数另记在 `minimap.log`。
+用 `node test/browser/run.mjs --suite=minimap` 单跑预览地图。`VSIDIAN_TEST_MINIMAP_SCROLLBARS=1 node test/browser/minimap.mjs` 可单跑常驻滚条矩阵（WebKit/标准宿主颜色 × Live/Reading × 地图开/关），涵盖截图像素、圆角实绘、上下箭头、键盘、滚轮/拖动、窄窗、横条、嵌套控件、文末和焦点。`out/test/browser-runs/run-*/report.md` 的场景表按墙钟耗时排序，包含用例装配与等待；画布单帧绘制时间和键入中位数另记在 `minimap.log`。
 
 - **极端文档绘制**：10 万行与 12 万字单行分别验证首绘、滚动时的有限窗口和零缩印采样，不叠加键入压测。
 - **纯文本键入**：1 万行样本先验证一次真实输入只写脏行，再交错开关地图做 8 次键入对照。不做人为 CPU 限速，保留相对基线的输入延迟门槛。同一顶层普通段落共用块级语法判断，下一帧可复用未变前缀的文字分类，源码坐标仍取当前文档。编辑把普通段落改成 Setext 标题时，画布应改用标题色。

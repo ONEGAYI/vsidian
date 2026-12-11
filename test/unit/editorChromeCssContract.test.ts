@@ -180,3 +180,27 @@ describe('光标与选区颜色按主题适配（main.css 源文本；#237 起 d
     }
   })
 })
+
+
+describe('预览地图原生滚条 CSS 契约', () => {
+  it('滚条常驻紧凑态，圆角滑块与上下箭头有独立形态', () => {
+    expect(css).toMatch(/\.vsidian-minimap-scrollbar-only\s*\{\s*width:\s*var\(--_vsidian-minimap-rail\)/)
+    expect(css).toMatch(/\.vsidian-minimap-scrollbar-thumb\s*\{\s*border-radius:\s*999px/)
+    expect(css).toMatch(/\.vsidian-minimap-scroll-step::before\s*\{[^}]*border-bottom:\s*5px solid currentColor/)
+    expect(css).toMatch(/\.vsidian-minimap-scroll-step\[data-direction="down"\]::before\s*\{[^}]*border-top:\s*5px solid currentColor/)
+  })
+  it('主滚动口始终复位宿主颜色，并仅将竖向 WebKit 槽宽归零', () => {
+    const surfaces = [
+      '#app .vsidian-editor-row.vsidian-scrollbar-active > .vsidian-view-live > .cm-editor > .cm-scroller',
+      '#app .vsidian-editor-row.vsidian-scrollbar-active > .vsidian-view-reading',
+    ]
+    const blocks = css.replace(/\/\*[\s\S]*?\*\//g, '').match(/[^{}]+\{[^{}]*\}/g) ?? []
+    for (const suffix of ['', '::-webkit-scrollbar:vertical']) {
+      const block = blocks.find(block => surfaces.every(selector =>
+        block.split('{')[0]?.split(',').map(value => value.trim()).includes(selector + suffix)))
+      expect(block).toBeDefined()
+      expect(block?.split('{')[1]).toMatch(suffix ? /width:\s*0;/ : /scrollbar-color:\s*auto;/)
+      expect(block?.split('{')[1]).not.toMatch(/(?:overflow|scrollbar-width|height|display):/)
+    }
+  })
+})

@@ -54,8 +54,8 @@ export const STYLE_CONTRACT_EN_OVERRIDES: Readonly<Record<string, StyleContractE
   },
 
   'minimap': {
-    purpose: 'Document overview panel at the right edge. Takes space on the right when shown, and the note body uses the remaining width.',
-    states: 'Live Preview and Reading view have separate toggles (both enabled by default). Takes no space when disabled for the active mode or in a narrow window.',
+    purpose: 'Container for the document overview and persistent custom scrollbar at the right edge. The note body uses the remaining width.',
+    states: 'Live Preview and Reading view have separate toggles (both enabled by default). Closing the thumbnail or narrowing the window retains a 9px custom scrollbar.',
     dom: 'Below the main editor controls and to the left of the outline sidebar, alongside the two main document views.',
     obsidian: { counterpart: 'No counterpart' },
   },
@@ -73,13 +73,13 @@ export const STYLE_CONTRACT_EN_OVERRIDES: Readonly<Record<string, StyleContractE
   },
   'minimap-scrollbar': {
     purpose: 'Vertical scroll track at the right edge of the minimap. Click or use the keyboard to scroll the note.',
-    states: 'Replaces the main vertical scrollbar while the minimap is shown. Horizontal scrolling is unchanged.',
-    dom: 'Track along the right edge of the minimap containing the scrollbar thumb.',
+    states: 'Always replaces the main Live/Reading vertical scrollbar, retaining a 9px custom scrollbar when the thumbnail closes or the viewport narrows. Horizontal scrolling is unchanged.',
+    dom: 'Track between the up/down buttons at the right edge of the minimap container, containing the thumb. Its parent shrinks to 9px when the thumbnail closes.',
     obsidian: { counterpart: 'No counterpart' },
   },
   'minimap-scrollbar-thumb': {
     purpose: 'Vertical thumb synchronized with the body viewport size and scroll position.',
-    states: 'Uses the theme scrollbar colors at rest, on hover, and while dragging. Fills the track when the note does not scroll.',
+    states: 'Has rounded ends and uses the theme scrollbar colors at rest, on hover, and while dragging. Fills the track between the arrow buttons when the note does not scroll.',
     dom: 'Thumb element inside the right-hand scrollbar track.',
     obsidian: { counterpart: 'No counterpart' },
   },

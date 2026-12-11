@@ -2,9 +2,12 @@ import { EditorSelection, StateEffect, StateField } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType } from '@codemirror/view'
 import { WebviewSyncController } from '../../src/webview/syncController'
 import { isWebviewToHost, type WebviewToHost } from '../../src/shared/protocol'
+import { installLocale } from '../../src/shared/i18n'
+import { en } from '../../src/shared/locales/en'
 import '../../src/webview/main.css'
 import 'katex/dist/katex.min.css'
 
+installLocale('en', en)
 const messages: WebviewToHost[] = []
 let reported: Extract<WebviewToHost, { kind: 'view.state' }> | undefined
 const controller = new WebviewSyncController({
