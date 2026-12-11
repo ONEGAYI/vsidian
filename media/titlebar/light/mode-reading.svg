@@ -1,0 +1,10 @@
+<!-- Silhouette derived from Microsoft Codicons (MIT/CC-BY-4.0), recolored with Vsidian brand gradient -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <defs>
+    <linearGradient id="vsidian-tb-mode-reading-light" x1="1" y1="1" x2="15" y2="15" gradientUnits="userSpaceOnUse">
+      <stop offset="15%" stop-color="#007ACC"/>
+      <stop offset="85%" stop-color="#7C3AED"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#vsidian-tb-mode-reading-light)" fill-rule="evenodd" d="M14.51 1.97 L9.01 1.97 L8.64 2.13 L8 2.77 L7.36 2.13 L6.99 1.97 L1.49 1.97 L1.01 2.51 L1.01 12.48 L1.49 13.01 L6.77 13.01 L7.63 13.87 L8.37 13.87 L9.23 13.01 L14.51 13.01 L14.99 12.48 L14.99 2.51 L14.51 1.97 Z M7.52 12.32 L7.31 12.16 L6.99 12 L2.03 12 L2.03 2.99 L6.77 2.99 L7.52 3.73 L7.52 12.32 Z M14.03 12 L9.01 12 L8.64 12.16 L8.53 12.27 L8.53 3.68 L9.23 2.99 L14.03 2.99 L14.03 12 Z M6.03 5.01 L2.99 5.01 L2.99 5.97 L6.03 5.97 L6.03 5.01 Z M6.03 9.01 L2.99 9.01 L2.99 9.97 L6.03 9.97 L6.03 9.01 Z M2.99 6.99 L6.03 6.99 L6.03 8 L2.99 8 L2.99 6.99 Z M13.01 5.01 L10.03 5.01 L10.03 5.97 L13.01 5.97 L13.01 5.01 Z M10.03 6.99 L13.01 6.99 L13.01 8 L10.03 8 L10.03 6.99 Z M10.03 9.01 L13.01 9.01 L13.01 9.97 L10.03 9.97 L10.03 9.01 Z"/>
+</svg>

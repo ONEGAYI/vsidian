@@ -42,6 +42,14 @@ const QUICK_ICON_KEYS = [
   // Callout 批次（#656/T05）：插入 Callout 菜单图标（与 release.mjs 清单同步）
   'callout',
 ]
+const TITLEBAR_ICON_KEYS = ['mode-reading', 'mode-source', 'mode-live', 'markdown-export']
+function titlebarIconEntries() {
+  return ['light', 'dark'].flatMap((theme) => TITLEBAR_ICON_KEYS.map((key) => ({
+    size: 700,
+    name: `extension/media/titlebar/${theme}/${key}.svg`,
+  })))
+}
+
 function quickActionIconEntries() {
   return ['light', 'dark'].flatMap((theme) => QUICK_ICON_KEYS.map((key) => ({
     size: 2600,
@@ -94,6 +102,7 @@ function makeEntries() {
     { size: 35761, name: 'extension/media/vsidian-icon-256.png' },
     ...katexFontEntries(),
     ...quickActionIconEntries(),
+    ...titlebarIconEntries(),
   ]
 }
 
@@ -351,6 +360,19 @@ test('VSIX 检查：缺少任一快速操作 SVG 报错', () => {
       assert.equal(result.ok, false, `${name} 缺失应失败`)
       assert.ok(result.errors.some((error) => error.includes('缺少') && error.includes(name)),
         `${name} 应被登记为必需资产`)
+    }
+  }
+})
+
+test('VSIX 检查：缺少任一原生顶栏拼色 SVG 报错', () => {
+  for (const key of TITLEBAR_ICON_KEYS) {
+    for (const theme of ['light', 'dark']) {
+      const rel = `media/titlebar/${theme}/${key}.svg`
+      const missing = makeEntries().filter((entry) => entry.name !== `extension/${rel}`)
+      const result = inspectVsixEntries(missing, { iconPath: 'media/vsidian-icon-256.png' })
+      assert.equal(result.ok, false, `${rel} 缺失应失败`)
+      assert.ok(result.errors.some((error) => error.includes('缺少') && error.includes(rel)),
+        `${rel} 应被登记为必需资产`)
     }
   }
 })

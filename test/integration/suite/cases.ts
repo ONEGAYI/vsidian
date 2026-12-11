@@ -1739,7 +1739,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await ext!.activate()
     const contributes = (ext!.packageJSON as {
       contributes?: {
-        commands?: Array<{ command?: string; icon?: string }>
+        commands?: Array<{ command?: string; icon?: string | { light?: string; dark?: string } }>
         menus?: { 'editor/title'?: Array<{ command?: string; when?: string; group?: string }> }
       }
     }).contributes
@@ -1750,18 +1750,35 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const byCommand = new Map(modeItems.map((i) => [i.command, i]))
     const iconByCommand = new Map((contributes?.commands ?? []).map((c) => [c.command, c.icon]))
 
-    const tri: Array<[command: string, icon: string]> = [
-      ['onegayi.vsidian.mode.toReading', '$(book)'],
-      ['onegayi.vsidian.mode.toSource', '$(code)'],
-      ['onegayi.vsidian.mode.toLive', '$(edit)'],
+    const assertTitlebarIcon = (command: string, key: string) => {
+      const actual = iconByCommand.get(command)
+      const expected = {
+        light: `media/titlebar/light/${key}.svg`,
+        dark: `media/titlebar/dark/${key}.svg`,
+      }
+      assert(
+        typeof actual === 'object' && actual !== null && actual.light === expected.light && actual.dark === expected.dark,
+        `${command} 图标应为 ${JSON.stringify(expected)}，实际 ${JSON.stringify(actual)}`,
+      )
+      for (const rel of [expected.light, expected.dark]) {
+        const abs = nodePath.join(ext!.extensionPath, rel)
+        const svg = readFileSync(abs, 'utf8')
+        assert(svg.includes('<linearGradient') && svg.includes('viewBox="0 0 16 16"'), `${rel} 应为有效 16×16 渐变 SVG`)
+      }
+    }
+
+    const tri: Array<[command: string, key: string]> = [
+      ['onegayi.vsidian.mode.toReading', 'mode-reading'],
+      ['onegayi.vsidian.mode.toSource', 'mode-source'],
+      ['onegayi.vsidian.mode.toLive', 'mode-live'],
     ]
-    for (const [command, icon] of tri) {
+    for (const [command, key] of tri) {
       assert(
         modeItems.filter((i) => i.command === command).length === 1,
         `${command} 在 editor/title 应恰一项`,
       )
       assert(byCommand.get(command)?.group === 'navigation', `${command} 应在 navigation 组，实际 ${byCommand.get(command)?.group}`)
-      assert(iconByCommand.get(command) === icon, `${command} 图标应为 ${icon}，实际 ${iconByCommand.get(command)}`)
+      assertTitlebarIcon(command, key)
       assert(byCommand.get(command)?.when?.includes('!isInDiffEditor') === true, `${command} 的 when 应含 !isInDiffEditor（对比视图无按钮）`)
     }
 
@@ -1787,6 +1804,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const exportItems = items.filter((i) => i.command === 'onegayi.vsidian.markdownExport.currentDocument')
     assert(exportItems.length === 1, 'editor/title 应恰有一项通用 Markdown 导出')
     assert(exportItems[0]?.group === 'navigation@90', '导出应在 navigation@90 组')
+    assertTitlebarIcon('onegayi.vsidian.markdownExport.currentDocument', 'markdown-export')
     const expectedExportWhen = [
       'vsidianMarkdownExport.canExport',
       '!isInDiffEditor',
