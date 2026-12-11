@@ -5,6 +5,8 @@ import type { GitGutterBar, GitGutterDeletion, GitGutterLayer, GitGutterResult }
 import type { GitGutterPaintProbe } from '../shared/protocol'
 import { TOOLTIP_ATTR } from './tooltipCard'
 import { CodeCardHeaderWidget, codeCardDecorations, foldedCodeCardEndAt } from './liveCodeCard'
+import { foldedFrontmatterBody } from './frontmatterDecorations'
+import { liveDecorationsField, tableGridLineKindAt } from './liveDecorations'
 
 const EMPTY_LINES: GitGutterResult = []
 export const setGitGutterLines = StateEffect.define<GitGutterResult>()
@@ -170,12 +172,38 @@ export const liveGitGutter = [
   gutter({
     class: 'vsidian-git-gutter',
     lineMarker(view, block) {
-      // 普通文本块含标题、Callout、公式等内联 replace 的源范围。收起的代码卡
-      // 另由上方头部承接，跳过它隐藏的范围，保留随后拼接进来的可见行。
-      const doc = view.state.doc
-      const codeEnd = foldedCodeCardEndAt(view.state, block.from)
+      const { state } = view
+      if (!state.field(gitGutterLines).length) return null
+      const doc = state.doc
+      let { from, to } = block
+      const frontmatter = foldedFrontmatterBody(state)
+      if (frontmatter) {
+        // 标题仍独占首行，CM6 把下方隐藏区间拼进了正文块。
+        if (from === 0) return markerAt(view, from, frontmatter.to - 1)
+        if (from >= frontmatter.from && from < frontmatter.to) {
+          if (frontmatter.to === doc.length) return null
+          from = frontmatter.to
+        }
+      }
+
+      // 普通文本块照常聚合内联替换区；收起的代码卡另由上方头部承接。
+      const codeEnd = foldedCodeCardEndAt(state, from)
       if (codeEnd === doc.length) return null
-      return markerAt(view, codeEnd ?? block.from, block.to)
+      from = codeEnd ?? from
+      if (from > to) return null
+
+      const live = state.field(liveDecorationsField, false)
+      if (live?.gridSegments.length) {
+        const line = doc.lineAt(from)
+        const kind = tableGridLineKindAt(live.decos, line.from)
+        if (kind === 'delimiter') return null
+        if (kind === 'header' && line.number < doc.lines) {
+          const next = doc.line(line.number + 1)
+          // 分隔行高度为零，但仍可能承载修改或首数据行删除的锚点。
+          if (tableGridLineKindAt(live.decos, next.from) === 'delimiter') to = Math.max(to, next.to)
+        }
+      }
+      return markerAt(view, from, to)
     },
     widgetMarker(view, widget, block) {
       // 块级替换都是半开区间；末端若贴到下一行行首不抢那一行。
@@ -186,8 +214,18 @@ export const liveGitGutter = [
       }
       return null
     },
-    lineMarkerChange: update => update.startState.field(gitGutterLines) !== update.state.field(gitGutterLines) ||
-      update.startState.field(codeCardDecorations, false) !== update.state.field(codeCardDecorations, false),
+    lineMarkerChange({ startState, state }) {
+      const next = state.field(gitGutterLines)
+      if (startState.field(gitGutterLines) !== next) return true
+      if (!next.length) return false
+      if (startState.field(codeCardDecorations, false) !== state.field(codeCardDecorations, false) ||
+          startState.field(liveDecorationsField, false)?.gridSegments !== state.field(liveDecorationsField, false)?.gridSegments) {
+        return true
+      }
+      const before = foldedFrontmatterBody(startState)
+      const after = foldedFrontmatterBody(state)
+      return before?.from !== after?.from || before?.to !== after?.to
+    },
   }),
 ]
 

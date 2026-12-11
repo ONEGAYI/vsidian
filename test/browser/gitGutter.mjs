@@ -161,8 +161,15 @@ try {
     assert.ok(firstTop.y + firstTop.height <= firstBar.y + 0.02 &&
       firstBar.y + firstBar.height <= firstBottom.y + 0.02, '首行顶部、竖条、底部删除垂直分区')
     console.log('[Git 装订线][PASS] ' + mode + (secondary ? ' 主题实绘' : ' 旧宿主缺省次级变量仍有斜纹和描边'))
-    if (secondary) await page.screenshot({ path: artifactPath(root, 'gitGutter/' + mode + '-preview.jpg'),
-      type: 'jpeg', quality: 78, scale: 'css' })
+    if (secondary) {
+      // 在普通行旁点亮折叠箭头，不悬停 Git 墨迹；预览只保留有内容的视口上部。
+      const content = await box(drawer.locator('.cm-content'))
+      await page.mouse.move(content.x - 8, firstBar.y + firstBar.height + 10)
+      await drawer.locator('.vsidian-fold-arrow').first().waitFor({ state: 'visible' })
+      await page.screenshot({ path: artifactPath(root, 'gitGutter/' + mode + '-preview.jpg'),
+        clip: { x: 0, y: 0, width: page.viewportSize().width, height: 320 }, type: 'jpeg', quality: 78, scale: 'css' })
+      await page.mouse.move(750, 60)
+    }
   }
 
   // 用户片段同时覆盖公开颜色与删除轮廓；测的是绘制元素的计算值与墨迹。
@@ -194,6 +201,11 @@ try {
       arrow: rect('.vsidian-fold-arrow'), git: rect('.vsidian-git-gutter'),
     }
   })
+  const clearOfNumbersAndArrow = (ink, { numbers, arrow }, label) => {
+    if (numbers) assert.ok(ink.x - numbers.right >= 2, label + '：距行号右缘至少 2px')
+    const arrowClearance = arrow.left - (ink.x + ink.width)
+    assert.ok(arrowClearance >= (numbers ? 0.98 : -0.02), label + '：不侵入折叠箭头命中区')
+  }
   for (const numbers of [true, false]) {
     await page.mouse.move(800, 60)
     await apply(numbers, false)
@@ -215,12 +227,19 @@ try {
     const arrow = await box(fold)
     near(arrow.width, 16, '标题折叠保留 16px')
     assert.ok(firstBar.x + 5 <= arrow.x + 0.01 && arrow.x + arrow.width <= after.content.left + 0.01)
-    near(firstBar.x, numbers ? after.numbers.right : after.content.left - 24, '指示条锚定约定的左缘')
-    if (!numbers) assert.equal(after.numbers, null)
+    clearOfNumbersAndArrow(firstBar, after, '默认指示条')
+    clearOfNumbersAndArrow(await box(shape(8, 'staged')), after, '双层斜纹外沿')
+    clearOfNumbersAndArrow(await box(shape(1, 'staged', 'deletion', 'bottom')), after, '删除三角')
+    if (!numbers) {
+      assert.equal(after.numbers, null)
+      near(firstBar.x, after.content.left - 24, '关闭行号仍锚定正文留白左缘')
+    }
   }
   console.log('[Git 装订线][PASS] 行号两态的零位移、限宽居中、折叠避让与既有折叠片段')
 
   await page.mouse.move(750, 60)
+  await apply(true, true)
+  const numberedLayout = await layout()
   const bar = shape(5, 'staged')
   const idle = await box(bar)
   near(idle.width, 3, '默认条宽')
@@ -230,6 +249,7 @@ try {
     const bar = document.querySelector('.vsidian-git-gutter-marker[data-line="5"] span')
     return bar?.getBoundingClientRect().width >= 4.95
   })
+  clearOfNumbersAndArrow(await box(bar), numberedLayout, '悬停加宽的指示条')
   const tooltip = page.locator('.vsidian-tooltip.vsidian-tooltip--shown')
   await tooltip.waitFor({ state: 'visible' })
   assert.equal(await tooltip.innerText(), '已暂存：修改')
@@ -253,11 +273,22 @@ try {
     const mark = document.querySelector('.vsidian-git-gutter-marker[data-line="8"] .vsidian-git-gutter-deletion')
     return mark?.getBoundingClientRect().width > idle + 0.8
   }, { idle: triangleIdle.width })
+  clearOfNumbersAndArrow(await box(triangle), numberedLayout, '悬停放大的双层三角')
   await tooltip.waitFor({ state: 'visible' })
   assert.equal(await tooltip.innerText(), 'Unstaged: Modified, Deleted 1 line · Staged: Added, Deleted 2 lines')
   console.log('[Git 装订线][PASS] 实际悬停加宽、双层提示、换词与点击不拦截')
 
   await page.mouse.move(740, 65)
+  const narrowGap = await page.addStyleTag({ content: 'body { --vscode-font-size: 10.5px; }' })
+  const narrow = await layout()
+  const narrowInk = await box(shape(8, 'staged'))
+  const narrowOffset = narrowInk.x - narrow.numbers.right
+  assert.ok(narrowOffset >= 0 && narrowOffset < 2, '窄间距下应优先保留墨迹并缩小行号侧留白')
+  const narrowRoom = narrow.arrow.left - narrowInk.x
+  assert.ok(narrowInk.width <= narrowRoom - 0.98, `窄间距仍避让折叠槽：墨迹 ${narrowInk.width}px，剩余 ${narrowRoom}px`)
+  await narrowGap.evaluate(el => el.remove())
+  await narrowGap.dispose()
+
   const blocks = ['# Section', '', 'folded note', 'folded deletion', '', '# Next', '',
     '> [!note]- Folded callout', '> hidden callout', '> another hidden line', '',
     '```js', 'const added = 1', 'const modified = 2', '```', '',
@@ -317,6 +348,53 @@ try {
   await getPaintedBlock(9, 9, 1)
   await getPaintedBlock(10, 10, 1)
   console.log('[Git 装订线][PASS] 标题/Callout 折叠、代码替换与表格源行绘制')
+
+  const tableHeader = '| Fruit | Value |'
+  const delimiter = '| --- | --- |'
+  const keptRow = '| Kept | Row |'
+  await send('init', ['Intro', '', tableHeader, delimiter, keptRow].join('\n'))
+  const header = drawer.locator('.vsidian-table-grid-row[data-vsidian-table-row="header"]')
+  assert.equal(await css(drawer.locator('.vsidian-table-grid-delimiter'), 'display'), 'none')
+  await send('diff', ['Intro', '', tableHeader, delimiter, '| Deleted | Row |', keptRow].join('\n'))
+  const [deletion] = await getPaintedBlock(3, 4, 1)
+  assert.equal(deletion.kind, 'deleted')
+  assert.equal(deletion.edge, 'bottom')
+  const deleteInk = marker(3, 4).locator(selectors.deletion)
+  const [headerBox, deleteBox] = await Promise.all([box(header), box(deleteInk)])
+  near(deleteBox.y + deleteBox.height, headerBox.y + headerBox.height, '首数据行删除应画在可见表头底沿')
+  assert.ok(samePixel((await raster(deleteInk)).sample, colors.dark.main[2]), '表头底沿应有删除三角墨迹')
+  assert.equal((await probe()).items.length, 1, '隐藏分隔行不再独立出标')
+
+  await send('diff', ['Intro', '', tableHeader, '| :--- | --- |', keptRow].join('\n'))
+  const [modification] = await getPaintedBlock(3, 4, 1)
+  assert.equal(modification.kind, 'modified')
+  const delimiterInk = marker(3, 4).locator(selectors.bar)
+  const delimiterBox = await box(delimiterInk)
+  near(delimiterBox.y, headerBox.y, '分隔行修改对齐可见表头起点')
+  near(delimiterBox.height, headerBox.height, '分隔行修改覆盖可见表头行')
+  assert.ok(samePixel((await raster(delimiterInk)).sample, colors.dark.main[1]), '表头应有修改条墨迹')
+  assert.equal((await probe()).items.length, 1)
+  console.log('[Git 装订线][PASS] 表头承接隐藏分隔行的修改及首数据行删除')
+
+  const bodyText = 'First paragraph'
+  await send('init', ['---', 'title: after', 'tags: [demo]', '---', bodyText].join('\n'))
+  await send('diff', ['---', 'title: before', 'tags: [demo]', '---', bodyText].join('\n'))
+  await getPaintedBlock(2, 2, 1)
+  const fmFold = drawer.locator('.vsidian-fm-fold')
+  await fmFold.click()
+  const [yaml] = await getPaintedBlock(1, 4, 1)
+  assert.equal(yaml.kind, 'modified')
+  assert.equal((await probe()).items.length, 1, '未改动的正文首行不带 YAML 标记')
+  const yamlInk = marker(1, 4).locator(selectors.bar)
+  const [yamlBox, cardBox, bodyBox] = await Promise.all([
+    box(yamlInk), box(drawer.locator('.vsidian-fm-card-folded')), box(drawer.locator('.cm-line').filter({ hasText: bodyText })),
+  ])
+  near(yamlBox.y, cardBox.y, 'YAML 标记对齐收起卡片标题行')
+  assert.ok(yamlBox.y + yamlBox.height <= bodyBox.y + 0.02, 'YAML 墨迹不得延伸到正文首行')
+  assert.ok(samePixel((await raster(yamlInk)).sample, colors.dark.main[1]), '收起卡片标题应有 YAML 修改墨迹')
+  await fmFold.click()
+  await getPaintedBlock(2, 2, 1)
+  console.log('[Git 装订线][PASS] Frontmatter 折叠时标记只绘制于卡片标题，展开还原源行')
 
   await send('init', '主编辑器\n\n![[目标 B]]\n\n文件末尾')
   await send('update', [{ line: 1, bar: { kind: 'added', layer: 'unstaged' } }])

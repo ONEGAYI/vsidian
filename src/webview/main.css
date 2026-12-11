@@ -458,22 +458,26 @@ body.vscode-light #app {
 }
 
 #app .cm-lineNumbers ~ .vsidian-git-gutter .vsidian-git-gutter-marker {
-  --_git-gutter-room: max(0px, calc(var(--vsidian-ln-gap) - var(--vsidian-fold-arrow-width)));
-  left: calc(-1 * var(--vsidian-ln-gap));
+  /* 默认离开行号 3px；变窄时优先保留 6px 双层墨迹和箭头前 1px 命中余量。 */
+  --_git-gutter-offset: clamp(0px, calc(var(--vsidian-ln-gap) - var(--vsidian-fold-arrow-width) - 7px), 3px);
+  --_git-gutter-room: max(0px, calc(var(--vsidian-ln-gap) - var(--vsidian-fold-arrow-width) - var(--_git-gutter-offset) - 1px));
+  left: calc(-1 * var(--vsidian-ln-gap) + var(--_git-gutter-offset));
 }
 
 #app .vsidian-git-gutter-bar {
   position: absolute;
   inset-block: 0;
   left: 0;
-  width: min(3px, var(--_git-gutter-room));
+  width: 3px;
+  /* 间距收窄立即裁定上限，宽度过渡中的墨迹也不进入折叠槽。 */
+  max-width: var(--_git-gutter-room);
   background-color: currentColor;
   pointer-events: auto;
   transition: width 120ms ease-out;
 }
 
 #app .vsidian-git-gutter-bar:hover {
-  width: min(5px, var(--_git-gutter-room));
+  width: 5px;
 }
 
 #app .vsidian-git-gutter-marker[data-deleted-top] .vsidian-git-gutter-bar {
@@ -495,11 +499,11 @@ body.vscode-light #app {
 }
 
 #app .vsidian-git-gutter-bar[data-underlay] {
-  width: min(7px, var(--_git-gutter-room));
+  width: 7px;
 }
 
 #app .vsidian-git-gutter-bar[data-underlay]:hover {
-  width: min(8px, var(--_git-gutter-room));
+  width: 8px;
 }
 
 /* 删除占本行端部，给竖条留出独立的中段；同一端双层时实心嵌在空心轮廓内。 */

@@ -100,7 +100,7 @@ function myers(oldLines: readonly string[], newLines: readonly string[], hunk: H
   return null
 }
 
-function diffHunks(oldLines: readonly string[], newLines: readonly string[]): Hunk[] | null {
+function diffHunks(oldLines: readonly string[], newLines: readonly string[]): Hunk[] {
   let start = 0
   let oldEnd = oldLines.length
   let newEnd = newLines.length
@@ -112,15 +112,8 @@ function diffHunks(oldLines: readonly string[], newLines: readonly string[]): Hu
   const hunk = { oldStart: start, newStart: start, oldCount: oldEnd - start, newCount: newEnd - start }
   if (!hunk.oldCount || !hunk.newCount) return hunk.oldCount || hunk.newCount ? [hunk] : []
 
-  const hunks = myers(oldLines, newLines, hunk)
-  if (hunks) return hunks
-
-  // 无公共行时整段替换有唯一的 hunk；有公共行但耗尽预算时不猜测其对齐。
-  const old = new Set(oldLines.slice(start, oldEnd))
-  for (let i = start; i < newEnd; i++) {
-    if (old.has(newLines[i])) return null
-  }
-  return [hunk]
+  // 精确对齐超出预算时，只粗标裁剪后的差异段；两端公共行的坐标仍然精确。
+  return myers(oldLines, newLines, hunk) ?? [hunk]
 }
 
 /** Index 行 → 当前行。被删行存负的上一对应行，0 代表当前文档的首行前。 */
@@ -176,8 +169,8 @@ function addLayer(
 }
 
 /**
- * 先绘制未暂存层，再把已暂存层由 Index 投影到当前坐标。若未暂存差异超出
- * 预算，无法可靠定位任一层；若仅已暂存层超限，仍返回准确的未暂存标记。
+ * 先绘制未暂存层，再把已暂存层由 Index 投影到当前坐标。Myers 预算用尽时
+ * 仅差异段内的标记和投影采用粗粒度；Index 和当前文本仍受体量上限保护。
  */
 export function computeGitGutterDiff(
   headText: string | null, indexText: string | null, currentText: string,
@@ -188,7 +181,6 @@ export function computeGitGutterDiff(
   if (!index || !current) return []
 
   const unstaged = index === current ? [] : diffHunks(index, current)
-  if (!unstaged) return []
   const marks = new Map<number, GitGutterLine>()
   addLayer(marks, unstaged, 'unstaged')
 

@@ -1,7 +1,7 @@
 // 生产 SyncController、CM6、统一 tooltip 与真实嵌入装配；仅宿主消息由夹具代发。
 import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
-import type { GitGutterResult } from '../../src/shared/gitGutterDiff'
+import { computeGitGutterDiff, type GitGutterResult } from '../../src/shared/gitGutterDiff'
 import type { GitGutterPaintProbe, WebviewToHost } from '../../src/shared/protocol'
 import type { SettingsPayload } from '../../src/shared/settings'
 import { bootLocaleFromDocument, handleLocaleChangedMessage } from '../../src/webview/localeBoot'
@@ -27,6 +27,10 @@ const controller = new WebviewSyncController({
 })
 controller.mount(document.getElementById('app')!)
 let generation = 0
+function publish(lines: GitGutterResult) {
+  controller.handleHostMessage({ kind: 'gitGutter.update', sessionId: 'git-fixture', documentVersion: 1,
+    generation: ++generation, lines })
+}
 Object.assign(window, {
   gitGutterFixture: {
     init(text: string) {
@@ -36,9 +40,9 @@ Object.assign(window, {
     settings(values: SettingsPayload) {
       controller.handleHostMessage({ kind: 'settings.snapshot', values })
     },
-    update(lines: GitGutterResult) {
-      controller.handleHostMessage({ kind: 'gitGutter.update', sessionId: 'git-fixture', documentVersion: 1,
-        generation: ++generation, lines })
+    update: publish,
+    diff(baseline: string) {
+      publish(computeGitGutterDiff(baseline, baseline, controller.getView()!.state.doc.toString()))
     },
     mode(mode: 'live' | 'reading') {
       controller.handleHostMessage({ kind: 'view.mode.set', mode })

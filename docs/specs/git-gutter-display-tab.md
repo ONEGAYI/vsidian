@@ -32,6 +32,7 @@
   - 主竖条状态：`added` / `modified` × `unstaged`（实心） / `staged`（斜纹）；同一行同时命中双层时，主视觉以未暂存实心优先，悬停元数据保留双层状态。
   - 删除三角锚点：`deletedTop`（首行前删除锚在行 1 顶沿）/ `deletedBottom`（其余锚在紧邻上方保留行底沿）× `unstaged`（实心三角） / `staged`（空心三角）+ 删除行数；可与本行竖条共存。
 - 新建已暂存文件（`HEAD === null`、`index !== null`）整篇在已暂存层标为新增，后续编辑相对 Index 标未暂存实心。未跟踪、`.gitignore` 忽略与非 Git 仓库统一归约为空。
+- 精确对齐超出计算预算时，裁去两端公共行，只对中间差异段粗略标记和投影；差异段外的另一层标记仍按准确行号显示。
 
 ### 2. 宿主 Git 基线服务与协议
 - 薄读取端口：优先对接 VS Code 内置 `vscode.git` 扩展 API（取仓库、追踪/忽略状态、`HEAD` 与 Index 文本、仓库状态变更事件）；内置扩展不可用时回退宿主机 `git` CLI（遵循 Node 18 API 面、无交互环境变量与超时保护，兼容 Remote SSH）。
@@ -44,11 +45,12 @@
 - 独立于「显示行号」（`editor.lineNumbers`），两者在设置页互不灰化。
 - **零正文位移与避让几何**：
   - 装订线列不占用 `.cm-gutters` 流内宽度，零布局位移、不破坏可读行宽居中契约。
-  - 行号开启时紧贴 `.cm-lineNumbers` 右缘落在 `--vsidian-ln-gap` 左侧区，标题折叠箭头保持靠正文侧 16px，两者互不重叠。
+  - 行号开启时，标记在 `--vsidian-ln-gap` 左侧距 `.cm-lineNumbers` 右缘约 3px；间距过窄时缩小这段留白。标题折叠箭头保持靠正文侧 16px，与指示条、删除三角互不重叠。
   - 行号关闭时落在正文 24px 左留白（`--vsidian-content-padding-inline`）外侧，标题折叠箭头保持靠正文侧 16px，仍零重叠且正文零位移。
 - **视觉与悬停响应**：
   - 鼠标悬停指示条时纯 CSS 过渡略微加宽（如 3px → 5px，零布局重排），经统一 `data-tooltip` 展示中英本地化状态说明；不拦截点击、不弹 Quick Diff 浮层。
-  - 折叠区间（标题折叠、Callout 折叠）及跨多源行的替换块按可见块覆盖的源行区间聚合展示标记。
+  - 折叠区间（标题、Callout、代码卡、frontmatter）及跨多源行的替换块按可见块覆盖的源行区间聚合展示。收起的 frontmatter 由卡片标题承接，首行正文只反映自身变更。
+  - 网格表头承接其下隐藏分隔行的变更，包括锚在分隔行底沿的首数据行删除。分隔行显露为源码时恢复独立标记。
 - **公开样式契约**：
   - 封装公开变量（`--vsidian-git-gutter-added`、`--vsidian-git-gutter-modified`、`--vsidian-git-gutter-deleted`、`--vsidian-git-gutter-added-staged`、`--vsidian-git-gutter-modified-staged`、`--vsidian-git-gutter-deleted-staged`）与稳定选择器类名；默认映射 `--vscode-editorGutter-*` 与 `Secondary` 变量，旧版宿主缺失 Secondary 变量时自动回落主色 + 斜纹/空心边框。
   - 同步登记 `styleContract.ts` 与 `styleContractEn.ts`，重跑 `npm run gen:styleguide`，通过 `npm run check:stylecontract:baseline` 与 `npm run check:stylecontract`。

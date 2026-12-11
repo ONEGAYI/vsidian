@@ -176,11 +176,22 @@ describe('双层 Git 行级差异', () => {
       line: 4000, bar: bar('unstaged', 'modified'), stagedBar: bar('staged', 'added'),
       deletedBottom: deletion('unstaged', 2000),
     })
-    const hard = [...after]
-    hard[1000] = before[2000]
-    const baseline = before.join('\n')
-    expect(computeGitGutterDiff(baseline, baseline, hard.join('\n'))).toEqual([])
     expect(computeGitGutterDiff('', '', '\n'.repeat(120_000))).toEqual([])
+    expect(computeGitGutterDiff('', '', 'x'.repeat(4 * 1024 * 1024 + 1))).toEqual([])
     expect(performance.now() - started).toBeLessThan(2000)
+  })
+
+  it('超过 512 行修改且区间内有公共空行时粗标差异段，保留段外的独立已暂存变更', () => {
+    const before = Array.from({ length: 600 }, (_, i) => i === 300 ? '' : 'old-' + i)
+    const after = Array.from({ length: 620 }, (_, i) => i === 300 ? '' : 'new-' + i)
+    const head = lines('prefix', 'old stage A', 'keep A', ...before, 'keep B', 'old stage B', 'suffix')
+    const index = lines('prefix', 'staged A', 'keep A', ...before, 'keep B', 'staged B', 'suffix')
+    const current = lines('prefix', 'staged A', 'keep A', ...after, 'keep B', 'staged B', 'suffix')
+
+    expect(computeGitGutterDiff(head, index, current)).toEqual([
+      { line: 2, bar: bar('staged', 'modified') },
+      ...after.map((_, i) => ({ line: i + 4, bar: bar('unstaged', i < before.length ? 'modified' : 'added') })),
+      { line: after.length + 5, bar: bar('staged', 'modified') },
+    ])
   })
 })
