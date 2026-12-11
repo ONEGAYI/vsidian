@@ -1,0 +1,10 @@
+<!-- Silhouette derived from Microsoft Codicons (MIT/CC-BY-4.0), recolored with Vsidian brand gradient -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <defs>
+    <linearGradient id="vsidian-tb-mode-live-dark" x1="5.8" y1="5.8" x2="10.2" y2="10.2" gradientUnits="userSpaceOnUse">
+      <stop offset="15%" stop-color="#42B4FF"/>
+      <stop offset="85%" stop-color="#B278FF"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#vsidian-tb-mode-live-dark)" fill-rule="evenodd" d="M13.23 1.01 L11.79 1.01 L3.52 9.23 L3.36 9.49 L1.01 13.6 L2.4 14.99 L6.51 12.64 L6.77 12.48 L14.99 4.21 L14.99 2.77 L13.23 1.01 Z M2.4 13.6 L3.95 10.61 L5.39 12.05 L2.4 13.6 Z M6.24 11.52 L4.48 9.76 L12.48 1.76 L14.24 3.52 L6.24 11.52 Z"/>
+</svg>

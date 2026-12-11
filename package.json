@@ -65,19 +65,28 @@
         "command": "onegayi.vsidian.mode.toReading",
         "title": "%command.mode.toReading.title%",
         "category": "Vsidian",
-        "icon": "$(book)"
+        "icon": {
+          "light": "media/titlebar/light/mode-reading.svg",
+          "dark": "media/titlebar/dark/mode-reading.svg"
+        }
       },
       {
         "command": "onegayi.vsidian.mode.toSource",
         "title": "%command.mode.toSource.title%",
         "category": "Vsidian",
-        "icon": "$(code)"
+        "icon": {
+          "light": "media/titlebar/light/mode-source.svg",
+          "dark": "media/titlebar/dark/mode-source.svg"
+        }
       },
       {
         "command": "onegayi.vsidian.mode.toLive",
         "title": "%command.mode.toLive.title%",
         "category": "Vsidian",
-        "icon": "$(edit)"
+        "icon": {
+          "light": "media/titlebar/light/mode-live.svg",
+          "dark": "media/titlebar/dark/mode-live.svg"
+        }
       },
       {
         "command": "onegayi.vsidian.mode.toggleDualView",
@@ -338,7 +347,10 @@
         "command": "onegayi.vsidian.markdownExport.currentDocument",
         "title": "%command.markdownExport.currentDocument.title%",
         "category": "Vsidian",
-        "icon": "$(save-as)"
+        "icon": {
+          "light": "media/titlebar/light/markdown-export.svg",
+          "dark": "media/titlebar/dark/markdown-export.svg"
+        }
       },
       {
         "command": "onegayi.vsidian.markdownExport.workspace",

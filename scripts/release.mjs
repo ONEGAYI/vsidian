@@ -179,10 +179,17 @@ const QUICK_ACTION_ICON_KEYS = [
 const REQUIRED_QUICK_ACTION_SVGS = ['light', 'dark'].flatMap((theme) =>
   QUICK_ACTION_ICON_KEYS.map((key) => `out/webview/assets/${theme}-${key}.svg`),
 )
+// VS Code 原生编辑器标题栏（editor/title）双主题拼色 SVG：package.json
+// 直接按相对路径引用，必须完整随 VSIX 分发。
+const TITLEBAR_ICON_KEYS = ['mode-reading', 'mode-source', 'mode-live', 'markdown-export']
+const REQUIRED_TITLEBAR_SVGS = ['light', 'dark'].flatMap((theme) =>
+  TITLEBAR_ICON_KEYS.map((key) => `media/titlebar/${theme}/${key}.svg`),
+)
 const REQUIRED_RUNTIME_FILES = [
   ...REQUIRED_EXTENSION,
   ...REQUIRED_KATEX_FONTS,
   ...REQUIRED_QUICK_ACTION_SVGS,
+  ...REQUIRED_TITLEBAR_SVGS,
 ]
 
 // #337（P3-05）PDF 资产目录前缀白名单：cmaps/standard_fonts/wasm/iccs
