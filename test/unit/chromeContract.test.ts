@@ -86,6 +86,13 @@ const DYNAMIC_STATE_ENTRIES: ReadonlySet<string> = new Set([
   'fold-collapsed-reading', // 折叠标题块修饰（箭头常显 + 省略号在场）
   'fold-ellipsis-reading', // 折叠态标题行尾占位（装饰物化）
   'fold-ellipsis', // 折叠态占位 widget（装饰物化）
+  // #782：仅设置开启且有 Git 差异时才有标记与命中区；由 gitGutter Chromium
+  // 套件按真实像素、片段覆盖、折叠与 hover 核实，宿主经 paint.gitGutter 取证。
+  'git-gutter',
+  'git-gutter-marker',
+  'git-gutter-bar',
+  'git-gutter-deletion-slot',
+  'git-gutter-deletion',
   'suspend-banner', // 暂停态横幅
   'diagram-popup', // 弹窗在场期间（chromePopup 观测）
   'hover-popup', // #218 悬停预览浮层（悬停延迟打开期间挂载，开闭/保活/绘制由浏览器 hoverPreview 套件验证）

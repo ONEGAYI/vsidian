@@ -41,7 +41,7 @@ import * as nodeHttps from 'node:https'
 import * as nodePath from 'node:path'
 import { LOCALE_MESSAGES, resolveLocale } from '../../../src/shared/locales'
 import type { HostToWebview, HtmlFadedPaint, HoverPreviewPdfProbe, PaintProbe, ReadingEmbedPdfProbe } from '../../../src/shared/protocol'
-import { READING_TABLE_STICKY_HEADER_DEFAULT, READING_TABLE_STICKY_HEADER_KEY, TAB_RETENTION_ENABLED_KEY } from '../../../src/shared/settings'
+import { GIT_GUTTER_KEY, READING_TABLE_STICKY_HEADER_DEFAULT, READING_TABLE_STICKY_HEADER_KEY, TAB_RETENTION_ENABLED_KEY } from '../../../src/shared/settings'
 import type { DiagnosticSnapshot } from '../../../src/shared/testDiagnostics'
 import { ADDON_API_VERSION } from '../../../src/shared/addonIdentity'
 import { OBSIDIAN_ALIAS_PROBES } from '../../../src/shared/obsidianAlias'
@@ -835,6 +835,7 @@ interface ViewState {
     visibleLineNumbers?: string[]
     tableFallbackWarningLines?: string[]
     headingFold?: PaintProbe['headingFold']
+    gitGutter?: PaintProbe['gitGutter']
     darkTheme: boolean
     caretColor: string | null
     /** 本地轻提示绘制观测（#305；#379 T04 重名风险提示断言用） */
@@ -1555,6 +1556,7 @@ async function waitViewState(
         html: paint?.['html'],
         docStyle: paint?.['docStyle'],
         workspaceFiles: paint?.['workspaceFiles'],
+        gitGutter: paint?.['gitGutter'],
         sidebar: s['sidebar'],
         hoverPopupPaint: paint?.['hoverPopup'],
         table: paint?.['table'],
@@ -21504,6 +21506,84 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(!doc.isDirty && doc.getText() === text && await readDisk(file) === text,
       '滚动与重建不得使宿主文档变脏或写回源文')
   }],
-  // 新增用例追加在末尾，保留存量用例的四分片编号。
+
+  ['Git 装订线（#782 T03）：真实暂存、未保存编辑与设置持久化', async () => {
+    const repo = await mkdtemp(nodePath.join(wsDir, 'git-gutter-782-'))
+    const file = nodePath.relative(wsDir, nodePath.join(repo, 'tracked.md'))
+    const uri = wsUri(file)
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'commit.gpgsign=false',
+      '-c', `core.hooksPath=${nodePath.join(repo, 'unused-hooks')}`, ...args], { cwd: repo, stdio: 'pipe' })
+    const changed = (line: number, layer: 'staged' | 'unstaged', pattern: 'solid' | 'striped') =>
+      (v: ViewState) => v.viewMode === 'live' && v.paint?.gitGutter?.enabled === true &&
+        v.paint.gitGutter.items.some(item => item.line === line && item.layer === layer &&
+          item.kind === 'modified' && item.pattern === pattern && item.painted)
+    const empty = (v: ViewState) => v.paint?.gitGutter?.enabled === false &&
+      !v.paint.gitGutter.mounted && v.paint.gitGutter.items.length === 0
+    const closeFixtureTab = async () => {
+      const tabs = vscode.window.tabGroups.all.flatMap(group => group.tabs).filter(tab =>
+        tab.input instanceof vscode.TabInputCustom && tab.input.uri.toString() === uri.toString())
+      if (tabs.length) await vscode.window.tabGroups.close(tabs)
+    }
+    const base = '# Tracked\n\nmodify this line\n\nkeep this one\n'
+    const staged = base.replace('modify this line', 'stage this line')
+    let document: vscode.TextDocument | undefined
+    try {
+      git('init')
+      await writeFile(uri.fsPath, base, 'utf8')
+      git('add', '--', 'tracked.md')
+      git('-c', 'user.name=Vsidian Test', '-c', 'user.email=vsidian@example.invalid', 'commit', '-m', 'test: initial fixture')
+
+      await waitSettings({ [GIT_GUTTER_KEY]: false })
+      await openWithEditor(file)
+      await waitSessionReady(file)
+      await waitViewState(file, empty)
+      await waitSettings({ [GIT_GUTTER_KEY]: true })
+      await waitViewState(file, v => v.paint?.gitGutter?.enabled === true && v.paint.gitGutter.mounted)
+
+      document = await vscode.workspace.openTextDocument(uri)
+      const edit = new vscode.WorkspaceEdit()
+      edit.replace(uri, document.lineAt(2).range, 'stage this line')
+      assert(await vscode.workspace.applyEdit(edit), '真实宿主写入首处变更')
+      assert(await document.save(), '首处变更保存到工作树')
+      await waitViewState(file, changed(3, 'unstaged', 'solid'))
+      git('add', '--', 'tracked.md')
+      const stagedPaint = await waitViewState(file, changed(3, 'staged', 'striped'))
+      assert(stagedPaint.paint!.gitGutter!.items.every(item => item.layer === 'staged'),
+        'git add 后同一正文版本不再绘制工作区实心条')
+
+      const unsaved = new vscode.WorkspaceEdit()
+      unsaved.replace(uri, document.lineAt(4).range, 'unsaved in memory')
+      assert(await vscode.workspace.applyEdit(unsaved), '未保存编辑应用到真实 TextDocument')
+      await waitViewState(file, v => changed(5, 'unstaged', 'solid')(v) && changed(3, 'staged', 'striped')(v))
+      assert(document.isDirty && await readDisk(file) === staged, '实时未暂存指示使用内存文本，不要求保存')
+
+      await openWithEditor(file, true)
+      await waitViewState(file, changed(3, 'staged', 'striped'), 1)
+      // 第二个 Live 分屏保留订阅，故面板 0 切回时走共享缓存，而非重读基线。
+      await vscode.commands.executeCommand(CMD.postToPanel, uri.toString(), { kind: 'view.mode.set', mode: 'reading' }, 0)
+      await waitViewState(file, v => v.viewMode === 'reading' && v.paint?.gitGutter?.enabled === true &&
+        !v.paint.gitGutter.mounted && v.paint.gitGutter.items.length === 0)
+      await waitViewState(file, changed(3, 'staged', 'striped'), 1)
+      await vscode.commands.executeCommand(CMD.postToPanel, uri.toString(), { kind: 'view.mode.set', mode: 'live' }, 0)
+      await waitViewState(file, v => changed(5, 'unstaged', 'solid')(v) && changed(3, 'staged', 'striped')(v))
+
+      assert(await document.save(), '落盘测试文本后关闭，避免 dirty 编辑器阻止重开')
+      await closeFixtureTab()
+      await poll('Git 夹具旧会话释放', async () =>
+        !(await vscode.commands.executeCommand<SessionState>(CMD.sessionState, uri.toString()))?.found || undefined)
+      await openWithEditor(file)
+      await waitSessionReady(file)
+      await waitViewState(file, v => v.settings?.[GIT_GUTTER_KEY] === true && changed(3, 'staged', 'striped')(v))
+
+      await waitSettings({ [GIT_GUTTER_KEY]: false })
+      await waitViewState(file, v => v.settings?.[GIT_GUTTER_KEY] === false && empty(v))
+    } finally {
+      if (document?.isDirty) await document.save()
+      await closeFixtureTab()
+      await waitSettings({ [GIT_GUTTER_KEY]: false })
+      await rm(repo, { recursive: true, force: true })
+    }
+  }],
+  // 保活用例保持在总表末尾。
   ...tabRetentionCases,
 ]

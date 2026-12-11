@@ -15,9 +15,11 @@ import { isRefEditClientMessage, RefEditPortRegistry, wrapRefEditPush, type RefE
 import { estimatePanelRetentionBytes, PanelRetentionBudget, retentionBudgetFromSettings, type RetentionBudgetConfig } from './panelRetentionBudget'
 import { AddonHistoryProbeHub } from './addonHistoryProbe'
 import { WebLinkMetaService } from './webLinkMetaService'
+import { GitGutterService } from './gitGutterService'
 import { resolveProxyConfig, type ProxyDecision } from './proxyAgent'
 import {
   HOVER_EXTERNAL_ENABLED_KEY,
+  GIT_GUTTER_KEY,
   HOVER_EXTERNAL_COVER_KEY,
   HOVER_EXTERNAL_SHAPE_KEY,
   LINK_INSERT_PATH_TYPE_DEFAULT,
@@ -303,6 +305,8 @@ interface SessionEntry {
   doc: vscode.TextDocument
   /** 面板句柄（#13 表格命令需定位活动面板；写操作只作用于光标所在面板） */
   panels: Map<string, vscode.WebviewPanel>
+  /** 仅可见主 Live 页；虚拟引用端口不进入此集合。 */
+  gitGutterSessions?: Set<string>
   appliedEdits: number
   /** #10/#11 链接跳转执行日志（容量有界） */
   linkLog: Array<LinkLogEntry | WikilinkLogEntry>
@@ -336,6 +340,7 @@ interface PanelRetentionHandle {
   activeBootId?: string
   retiredBootIds: Set<string>
   pageReady: boolean
+  gitGutterLive?: boolean
   asyncPageWrites: Set<symbol>
   estimateDirty: boolean
   hibernateProbe?: HibernateProbe
@@ -556,6 +561,33 @@ export function createTextEditorProvider(
 } {
   const sessions = new Map<string, SessionEntry>()
   const panelRetentionHandles = new Map<string, PanelRetentionHandle>()
+  let gitGutterEnabled = settings?.service.getSnapshot()[GIT_GUTTER_KEY] === true
+  const gitGutterService = new GitGutterService(undefined, { enabled: gitGutterEnabled })
+  // 共享基线缓存可跨分屏租期重放；每次投递有独立的单调代次。
+  let gitGutterDelivery = 0
+
+  const stopGitGutterWatch = (ctx: PanelRetentionHandle): void => {
+    if (ctx.entry.gitGutterSessions?.delete(ctx.sessionId)) {
+      gitGutterService.unwatch(ctx.document.uri, panelStateKey(ctx.docUri, ctx.sessionId))
+    }
+  }
+  const syncGitGutterWatch = (ctx: PanelRetentionHandle): void => {
+    if (!gitGutterEnabled || !ctx.gitGutterLive || !ctx.pageReady || !ctx.webviewPanel.visible) {
+      stopGitGutterWatch(ctx)
+      return
+    }
+    const watched = ctx.entry.gitGutterSessions ??= new Set()
+    if (watched.has(ctx.sessionId)) return
+    watched.add(ctx.sessionId)
+    const { document, sessionId } = ctx
+    gitGutterService.watch(
+      { uri: document.uri, text: document.getText(), version: document.version },
+      panelStateKey(ctx.docUri, sessionId),
+      ({ documentVersion, result }) => ctx.entry.session.postToPanel(sessionId, {
+        kind: 'gitGutter.update', sessionId, documentVersion, generation: ++gitGutterDelivery, lines: result,
+      }),
+    )
+  }
   let nextExplicitModeSeq = 0
   const latestExplicitModeSeq = new Map<string, number>()
   const inFlightExplicitMode = new Map<string, { mode: 'live' | 'reading'; seq: number }>()
@@ -908,6 +940,8 @@ export function createTextEditorProvider(
     })
   }
   const retirePanelPage = (ctx: PanelRetentionHandle): void => {
+    ctx.gitGutterLive = false
+    stopGitGutterWatch(ctx)
     const token = ctx.pageToken
     ctx.pageToken = undefined
     ctx.pageReady = false
@@ -2363,14 +2397,21 @@ export function createTextEditorProvider(
     state: Extract<WebviewToHost, { kind: 'view.state' }>,
   ): void => {
     const restoreKey = panelStateKey(docUri, sessionId)
+    let restoringReading = false
     if (pendingReadingRestore.has(restoreKey)) {
       pendingReadingRestore.delete(restoreKey)
       if (decideReadingRestore(state.viewMode ?? 'live') === 'send-reading') {
+        restoringReading = true
         sessions.get(docUri)?.session.postToPanel(sessionId, {
           kind: 'view.mode.set',
           mode: 'reading',
         })
       }
+    }
+    const ctx = panelRetentionHandles.get(restoreKey)
+    if (ctx) {
+      ctx.gitGutterLive = state.viewMode === 'live' && !restoringReading
+      if (gitGutterEnabled) syncGitGutterWatch(ctx)
     }
     if (sessions.get(docUri)?.panels.get(sessionId)?.active) {
       setActiveModeContext(state.viewMode ?? 'live')
@@ -5437,6 +5478,7 @@ export function createTextEditorProvider(
           // 分组或焦点变化不算重新隐藏，不延长 TTL 或改变 LRU 顺序。
           retentionBudget.markHidden(panelKey, estimateOnHide(retentionHandle))
         }
+        if (gitGutterEnabled && visible !== wasVisible) syncGitGutterWatch(retentionHandle)
         wasVisible = visible
         fileSidebar.viewChanged()
         if (e.webviewPanel.active) {
@@ -5487,6 +5529,7 @@ export function createTextEditorProvider(
     // F13：扩展停用收尾——协调器全量退役（未落地 pending 尽力撤回；linked
     // 在途的记录按权威文本核对，见 disposeOrigin 的 F7 语义）
     dispose(): Promise<void> {
+      gitGutterService.dispose()
       retentionBudget.dispose()
       for (const ctx of panelRetentionHandles.values()) {
         retirePanelPage(ctx)
@@ -5664,6 +5707,9 @@ export function createTextEditorProvider(
         reason,
         activeHistoryPanelId,
       )
+      if (gitGutterEnabled && entry.gitGutterSessions?.size && event.contentChanges.length > 0) {
+        gitGutterService.updateDocumentContent(event.document.uri, event.document.getText(), event.document.version)
+      }
       if (event.contentChanges.length > 0 && entry.panels.size > 0) {
         const docUri = event.document.uri.toString()
         let docBytes: number | undefined
@@ -5758,6 +5804,13 @@ export function createTextEditorProvider(
             entry.session.postToPanel(panel.sessionId, { kind: 'settings.changed', values })
           }
         }
+      }
+      const nextGitGutter = values[GIT_GUTTER_KEY] === true
+      if (nextGitGutter !== gitGutterEnabled) {
+        gitGutterEnabled = nextGitGutter
+        // settings.changed 先让已开面板卸载标记，随后同步启停 Git 监听。
+        gitGutterService.setEnabled(nextGitGutter)
+        for (const ctx of panelRetentionHandles.values()) syncGitGutterWatch(ctx)
       }
       // #96 切换即生效：检测到生效语言变化 → 宿主先换包（后续通知/确认框
       // 即时取新词），再向全部 ready 编辑器面板与设置页广播 locale.changed

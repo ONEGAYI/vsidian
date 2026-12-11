@@ -101,11 +101,12 @@ const hostValues = (values: Partial<SettingsPayload>): HostToWebview =>
   ({ kind: 'settings.snapshot', values }) as HostToWebview
 
 describe('侧栏与编辑器页组结构（#264）', () => {
-  it('侧栏六项：常规/编辑器/文件与链接/实验性功能/快捷键/外观（#332 二轮槽位互换），「中文分词」入口退役', () => {
+  it('「显示」排在「编辑器」后，「中文分词」不占侧栏入口', () => {
     const { parent } = makeProductionView()
     expect(navTitles(parent)).toEqual([
       zhCn['settings.generalSection'],
       zhCn['settings.editorCategory'],
+      zhCn['settings.displaySection'],
       zhCn['settings.filesLinksSection'],
       zhCn['settings.experimentalSection'],
       zhCn['keybindingSettings.title'],
@@ -113,15 +114,13 @@ describe('侧栏与编辑器页组结构（#264）', () => {
     ])
   })
 
-  it('编辑器页含五个二级组，尾组为「中文分词」（#332 图片/引用视图迁出至文件与链接页）', () => {
+  it('编辑器页含四个二级组，尾组为「中文分词」', () => {
     const { parent } = makeProductionView()
     clickNav(parent, zhCn['settings.editorCategory'])
     expect(groupTitles(parent)).toEqual([
-      zhCn['settings.groupDisplay'],
       zhCn['settings.groupEditing'],
       zhCn['settings.groupSymbols'],
       zhCn['settings.groupCodeblock'],
-      // #332 图片/引用视图两小节迁至「文件与链接」分页，分词组上移为尾组
       zhCn['wordSegment.title'],
     ])
   })

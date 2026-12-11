@@ -25,6 +25,7 @@ const styleRefPayload = (includeEn) => ({
   enOverrides: includeEn ? styleRefEnDoc : {},
   hasEnOverrides: Boolean(includeEn),
 })
+const displayGroupKeys = ['settings.groupLayoutAndMinimap', 'settings.groupLivePreview', 'settings.groupReadingMode']
 const browser = await chromium.launch({ headless: true, channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
 try {
   for (const theme of ['light', 'dark']) {
@@ -79,6 +80,23 @@ try {
     // 导航按钮；「编辑器」按钮仍存在（下一行 exact 匹配保证）
     const nav = page.locator('.vsidian-settings-nav-item').first()
     await nav.waitFor()
+    const displayNav = page.getByRole('button', { name: zhCn['settings.displaySection'], exact: true })
+    const expectedFg = theme === 'light' ? 'rgb(48, 52, 59)' : 'rgb(221, 221, 221)'
+    const countInk = async (png, fromRow = 0) => page.evaluate(async ({ base64, fromRow }) => {
+      const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob())
+      const canvas = document.createElement('canvas')
+      canvas.width = bitmap.width
+      canvas.height = bitmap.height
+      const context = canvas.getContext('2d')
+      context.drawImage(bitmap, 0, 0)
+      const data = context.getImageData(0, 0, bitmap.width, bitmap.height).data
+      const background = [data[0], data[1], data[2]]
+      let painted = 0
+      for (let at = fromRow * bitmap.width * 4; at < data.length; at += 4) {
+        if ([0, 1, 2].some((channel) => Math.abs(data[at + channel] - background[channel]) > 40)) painted++
+      }
+      return painted
+    }, { base64: png.toString('base64'), fromRow })
     // #602 显性契约：设置页装载即发 addons.themesGet（settingsMain 装载
     // 即拉取）——stub 的 themesState 应答必须对应真实发出的请求，而非
     // 静默自答（宿主转发缺陷曾在浏览器层被 stub 应答掩盖，#602）
@@ -104,7 +122,7 @@ try {
     await page.keyboard.insertText('编辑区左侧')
     const result = page.locator('.vsidian-settings-result')
     assert.equal(await result.count(), 1)
-    assert.match(await result.innerText(), new RegExp(escapeRegExp(zhCn['settings.editorCategory'])))
+    assert.equal(await result.locator('.vsidian-settings-result-category').innerText(), zhCn['settings.displaySection'])
     await result.click()
     const box = page.getByRole('checkbox', { name: zhCn['setting.editorLineNumbers.title'], exact: true })
     assert.equal(await box.evaluate(el => document.activeElement === el), true)
@@ -121,12 +139,59 @@ try {
     await page.keyboard.press('Space')
     await page.getByRole('status').filter({ hasText: zhCn['settings.saveDone'] }).waitFor()
     assert.equal(await box.isChecked(), false)
-    // #155 跟进（真实点击路径）：依赖灰化——关掉「代码块卡片」后子项
-    // 「卡内行号」「复制按钮」就地禁用并降不透明度，独立项「语法高亮」不受
-    // 影响；重新开卡后子项自动解灰且值未被清除（注册表 dependsOn 驱动）。
-    // #163 二轮还原：分类收敛为编辑器页内小节——codeblock.* 控件在
-    // 「编辑器」分组页的「代码块」小节内，先进组再取控件
-    await page.getByRole('button', { name: zhCn['settings.editorCategory'], exact: true }).click()
+    assert.equal(await displayNav.getAttribute('aria-current'), 'page', '搜索定位后侧栏选中显示页')
+    const displayCards = page.locator('.vsidian-settings-list > .vsidian-settings-group')
+    await assertDisplayLabels(page, zhCn)
+    assert.deepEqual(await displayCards.evaluateAll((cards) => cards.map((card) =>
+      [...card.querySelectorAll('[data-setting-key]')].map((control) => control.dataset.settingKey))), [
+      ['editor.readableLineWidth', 'editor.minimapLive', 'editor.minimapReading', 'editor.minimapWidth'],
+      ['editor.lineNumbers', 'editor.gitGutter', 'editor.htmlFadedSource'],
+      ['editor.readingBreaks', 'editor.readingTableLayout', 'editor.readingTableStickyHeader'],
+    ], '三张卡片各自收纳对应设置，Git 开关紧随行号')
+    const gitBox = page.getByRole('checkbox', { name: zhCn['setting.gitGutter.title'], exact: true })
+    assert.equal(await gitBox.isChecked(), false, '默认关闭 Git')
+    assert.equal(await gitBox.isDisabled(), false, '行号关闭不禁用 Git')
+    await gitBox.check()
+    await page.waitForFunction(() => window.savedSettings['editor.gitGutter'] === true)
+    assert.equal(await box.isDisabled(), false, '开启 Git 不禁用行号')
+
+    const sidebarPaths = await page.locator('.vsidian-settings-sidebar svg path').evaluateAll(
+      (paths) => paths.map((path) => path.getAttribute('d')))
+    const displayPaths = []
+    for (const [label, glyph] of [
+      [zhCn['settings.displaySection'], displayNav.locator('svg')],
+      ...displayGroupKeys.map((key) => [zhCn[key], page.getByRole('heading', {
+        level: 3, name: zhCn[key], exact: true,
+      }).locator('svg')]),
+    ]) {
+      assert.ok(await glyph.isVisible(), `${label}应显示 SVG 字形`)
+      assert.equal(await glyph.getAttribute('aria-hidden'), 'true')
+      assert.equal(await glyph.getAttribute('viewBox'), '0 0 24 24')
+      const strokePath = glyph.locator(':scope > path')
+      assert.equal(await glyph.locator(':scope > *').count(), 1, `${label}应只有一条内联 path`)
+      const { d, stroke, color, fill, strokeWidth } = await strokePath.evaluate((path) => {
+        const { stroke, color, fill, strokeWidth } = getComputedStyle(path)
+        return { d: path.getAttribute('d'), stroke, color, fill, strokeWidth }
+      })
+      assert.ok(d, `${label}应有可绘制路径`)
+      assert.notEqual(stroke, 'none')
+      assert.equal(stroke, color, `${label}的描边应跟随主题前景`)
+      assert.equal(fill, 'none')
+      assert.equal(strokeWidth, '1.7px')
+      const ink = await countInk(await glyph.screenshot())
+      assert.ok(ink > 5, `${label}在${theme}主题下应有真实墨迹（命中 ${ink} 像素）`)
+      displayPaths.push(d)
+    }
+    assert.equal(new Set(displayPaths).size, 4, '显示器与三枚组头图标使用互异路径')
+    for (const [i, key] of displayGroupKeys.entries()) {
+      assert.ok(!sidebarPaths.includes(displayPaths[i + 1]), `${zhCn[key]}不能复用侧栏字形`)
+      const glyph = page.getByRole('heading', { level: 3, name: zhCn[key], exact: true }).locator('svg')
+      await assertInlineCardHeader(glyph, expectedFg, zhCn[key])
+    }
+    await page.setViewportSize({ width: 1100, height: 1180 })
+    await page.locator('.vsidian-settings-main').evaluate((el) => { el.scrollTop = 0 })
+    await page.screenshot({ path: path.join(artifacts, `settings-${theme}-display.jpg`), quality: 78 })
+    await page.setViewportSize({ width: 1100, height: 720 })
     const tableLayout = page.getByRole('combobox', { name: zhCn['setting.readingTableLayout.title'], exact: true })
     assert.equal(await tableLayout.inputValue(), 'wrap', '新安装默认折行')
     assert.deepEqual(await tableLayout.locator('option').allInnerTexts(),
@@ -137,8 +202,18 @@ try {
     assert.equal(await stickyHeader.isChecked(), true, '新安装默认冻结表头')
     await stickyHeader.uncheck()
     await page.waitForFunction(() => window.savedSettings['editor.readingTableStickyHeader'] === false)
-    await page.getByRole('button', { name: zhCn['settings.generalSection'], exact: true }).click()
-    await page.getByRole('button', { name: zhCn['settings.editorCategory'], exact: true }).click()
+    await search.fill(zhCn['setting.searchRevealHint.title'])
+    assert.equal(await result.count(), 1)
+    assert.equal(await result.locator('.vsidian-settings-result-category').innerText(), zhCn['settings.generalSection'])
+    await result.click()
+    const firstGeneralCard = page.locator('.vsidian-settings-list > .vsidian-settings-group').first()
+    const hint = firstGeneralCard.getByRole('checkbox', { name: zhCn['setting.searchRevealHint.title'], exact: true })
+    assert.ok(await hint.isVisible(), '搜索定位提示应出现在常规首卡')
+    assert.ok(await hint.evaluate((el) => document.activeElement === el &&
+      getComputedStyle(el.closest('.vsidian-settings-item')).outlineStyle === 'solid'), '跳转后聚焦并描边定位')
+    await hint.check()
+    await page.waitForFunction(() => window.savedSettings['editor.searchRevealHint'] === true)
+    await displayNav.click()
     assert.equal(await tableLayout.inputValue(), 'single-line', '重新进入设置页分组时回显保存档位')
     assert.equal(await stickyHeader.isChecked(), false, '重新进入设置页分组时回显关闭状态')
     await stickyHeader.check()
@@ -146,11 +221,11 @@ try {
     const liveMinimap = page.getByRole('checkbox', { name: zhCn['setting.minimapLive.title'], exact: true })
     const readingMinimap = page.getByRole('checkbox', { name: zhCn['setting.minimapReading.title'], exact: true })
     const minimapWidth = page.getByRole('slider', { name: zhCn['setting.minimapWidth.title'], exact: true })
-    const display = page.getByRole('heading', { name: zhCn['settings.groupDisplay'], exact: true })
+    const layoutHeading = page.getByRole('heading', { level: 3, name: zhCn['settings.groupLayoutAndMinimap'], exact: true })
     for (const toggle of [liveMinimap, readingMinimap]) {
       assert.ok(await toggle.isChecked(), '两个模式默认开启')
       assert.equal(await toggle.evaluate(el => el.closest('.vsidian-settings-group').querySelector('h3').textContent),
-        await display.textContent(), '模式开关落在编辑器的显示组')
+        await layoutHeading.textContent(), '模式开关落在版面与预览地图组')
     }
     assert.equal(await minimapWidth.inputValue(), '100')
     assert.deepEqual(await minimapWidth.evaluate(el => [el.min, el.max, el.step]), ['60', '200', '10'])
@@ -167,6 +242,7 @@ try {
     await readingMinimap.uncheck()
     await waitModes(false, false)
     assert.ok(await minimapWidth.isDisabled(), '两项都关闭才灰化')
+    assert.equal(await minimapWidth.evaluate((el) => getComputedStyle(el.closest('label')).opacity), '0.55')
     assert.equal(await minimapWidth.inputValue(), '110')
 
     await readingMinimap.check()
@@ -178,6 +254,7 @@ try {
     await waitModes(true, false)
     assert.equal(await readingMinimap.isChecked(), false)
     assert.ok(await minimapWidth.isEnabled(), '从都关闭恢复实时预览即解禁')
+    assert.equal(await minimapWidth.evaluate((el) => getComputedStyle(el.closest('label')).opacity), '1')
 
     // 编辑器拖宽与切换命令的外部变更推送，不必重开设置页。
     await page.evaluate(() => {
@@ -192,9 +269,12 @@ try {
     assert.equal(await minimapWidth.inputValue(), '150')
     assert.match(await minimapWidth.getAttribute('aria-valuetext'), /150\s*px/i)
 
-    // #263/#265/#264/#332 组标题图标：三枚内联字形（显示/编辑/代码块；#332
-    // 图片与引用视图两小节迁出编辑器页）+ 打字机/分词两枚生图资产，五组均
-    // 占 16px（委托组经组对象 icon 槽走同一 h3 路径）。
+    // 编辑器页保留编辑、符号输入、代码块、中文分词四组，共用 16px 图标槽。
+    await page.getByRole('button', { name: zhCn['settings.editorCategory'], exact: true }).click()
+    assert.deepEqual(await page.getByRole('heading', { level: 3 }).allInnerTexts(), [
+      zhCn['settings.groupEditing'], zhCn['settings.groupSymbols'], zhCn['settings.groupCodeblock'], zhCn['wordSegment.title'],
+    ])
+    assert.equal(await page.locator('[data-setting-key="editor.lineNumbers"], [data-setting-key="editor.searchRevealHint"]').count(), 0)
     const iconPaint = await page.evaluate(() => {
       const textStart = (h3) => {
         for (const node of h3.childNodes) {
@@ -226,10 +306,9 @@ try {
         }
       })
     })
-    const expectedFg = theme === 'light' ? 'rgb(48, 52, 59)' : 'rgb(221, 221, 221)'
-    assert.equal(iconPaint.length, 5, '编辑器页应有五个二级组标题（#332 图片/引用视图迁出）')
+    assert.equal(iconPaint.length, 4, '编辑器页应有四个二级组标题')
     const withIcon = iconPaint.filter((g) => g.icon)
-    assert.equal(withIcon.length, 5, '编辑器页五组均应有图标（#263 内联字形 + #265/#332 生图资产）')
+    assert.equal(withIcon.length, 4, '编辑器四组均应有图标')
     for (const g of withIcon) {
       assert.equal(g.width, 16, '图标渲染盒应为 16px（绘制层：样式未注入时退默认尺寸即失败）')
       assert.equal(g.height, 16)
@@ -240,28 +319,13 @@ try {
         assert.equal(g.fill, 'none')
       }
     }
-    assert.equal(iconPaint[2].generated, true, '符号输入组应显示打字机生图资产')
-    assert.equal(iconPaint[2].dataIcon, 'typewriter')
-    assert.match(iconPaint[2].backgroundImage, /data:image\/svg\+xml/u, '打字机 SVG 应由样式真实加载')
-    assert.equal(iconPaint[4].generated, true, '中文分词组（尾组）应显示分词生图资产')
-    assert.equal(iconPaint[4].dataIcon, 'wordSegment')
-    assert.match(iconPaint[4].backgroundImage, /data:image\/svg\+xml/u, '分词 SVG 应由样式真实加载')
+    assert.equal(iconPaint[1].generated, true, '符号输入组应显示打字机生图资产')
+    assert.equal(iconPaint[1].dataIcon, 'typewriter')
+    assert.match(iconPaint[1].backgroundImage, /data:image\/svg\+xml/u, '打字机 SVG 应由样式真实加载')
+    assert.equal(iconPaint[3].generated, true, '中文分词组（尾组）应显示分词生图资产')
+    assert.equal(iconPaint[3].dataIcon, 'wordSegment')
+    assert.match(iconPaint[3].backgroundImage, /data:image\/svg\+xml/u, '分词 SVG 应由样式真实加载')
     assert.equal(new Set(iconPaint.map((g) => g.rowHeight)).size, 1, '各组标题行高应一致（图标不撑行）')
-    const countInk = async (png, fromRow = 0) => page.evaluate(async ({ base64, fromRow }) => {
-      const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob())
-      const canvas = document.createElement('canvas')
-      canvas.width = bitmap.width
-      canvas.height = bitmap.height
-      const context = canvas.getContext('2d')
-      context.drawImage(bitmap, 0, 0)
-      const data = context.getImageData(0, 0, bitmap.width, bitmap.height).data
-      const background = [data[0], data[1], data[2]]
-      let painted = 0
-      for (let at = fromRow * bitmap.width * 4; at < data.length; at += 4) {
-        if ([0, 1, 2].some((channel) => Math.abs(data[at + channel] - background[channel]) > 40)) painted++
-      }
-      return painted
-    }, { base64: png.toString('base64'), fromRow })
     const typewriterPng = await page.locator(".vsidian-settings-group-title .vsidian-settings-generated-icon[data-icon='typewriter']").screenshot()
     const typewriterInk = await countInk(typewriterPng)
     assert.ok(typewriterInk > 5, `打字机在${theme}主题下应真实绘制（命中${typewriterInk}像素）`)
@@ -272,6 +336,7 @@ try {
     assert.match(await segment.evaluate(el => getComputedStyle(el).backgroundImage), /data:image\/svg\+xml/u)
     const segmentInk = await countInk(await segment.screenshot())
     assert.ok(segmentInk > 5, `分词图标在${theme}主题下应真实绘制（命中${segmentInk}像素）`)
+    // 代码块卡片关闭后子项就地禁用、灰化，独立的语法高亮不受影响。
     const cardBox = page.getByRole('checkbox', { name: zhCn['setting.codeblockCard.title'], exact: true })
     const lineNumbersBox = page.getByRole('checkbox', { name: zhCn['setting.codeblockLineNumbers.title'], exact: true })
     const copyButtonBox = page.getByRole('checkbox', { name: zhCn['setting.codeblockCopyButton.title'], exact: true })
@@ -296,8 +361,7 @@ try {
       getComputedStyle(el.closest('.vsidian-settings-item')?.querySelector('.vsidian-settings-item-label')).opacity)
     assert.equal(restorePaint, '1', '解灰后不透明度恢复')
     // #155 独立滚动骨架（绘制层，编辑器分组内容超一屏）：主区滚动时侧栏静止；
-    // 切过分页后主区滚动复位、根元素不整体滚动。#163 二轮还原后编辑器页
-    // 内置小节（#332 起四小节 + 分词委托组）天然超一屏，直接承载本探针。
+    // 切过分页后主区滚动复位、根元素不整体滚动。编辑器四组内容承载本探针。
     // 侧栏「选项」组包含输入行为管理；核心/第三方分组也占据垂直空间，
     // 侧栏本就是设计上的独立滚动容器，
     // 探针段临时抬高视口使「内容不超一屏」前提成立，量完还原
@@ -337,7 +401,7 @@ try {
     await page.setViewportSize({ width: 1100, height: 720 })
     // #155 分组容器色差（绘制层）：容器底色 = 前景 4% 叠加正文背景，
     // 且与正文底色确有色差（色值序列化随内核以页面内同公式探针比对）。
-    // #163 二轮还原后正停在「编辑器」分组——首个容器即「显示」小节
+    // 当前「编辑器」页首个容器为「编辑」组。
     const groupPaint = await page.evaluate(() => {
       const group = document.querySelector('.vsidian-settings-group')
       const probe = document.createElement('div')
@@ -687,16 +751,12 @@ try {
     assert.equal(calloutPaint.radius, '8px')
     assert.notEqual(calloutPaint.bg, 'rgba(0, 0, 0, 0)', 'callout 应有可辨色底')
     await page.screenshot({ path: path.join(artifacts, `settings-${theme}-css-snippets.png`) })
-    // #264 中文分词并入编辑器页：侧栏不再有分词入口（#332 起「文件与链接」
-    // 居实验性之前）；编辑器页尾二级组「中文分词」承载引擎/下载源与资源
-    // 管理（可见性断言落用户看到的东西）。「导出」紧跟「文件与链接」；
-    // 「附加组件」之后为「输入行为管理」，组件设置仅从各组件条目进入
-    assert.deepEqual(await page.locator('.vsidian-settings-nav-item').allInnerTexts(),
-      [zhCn['settings.generalSection'], zhCn['settings.editorCategory'],
+    assert.deepEqual(await page.locator('.vsidian-settings-nav-items > button').allInnerTexts(),
+      [zhCn['settings.generalSection'], zhCn['settings.editorCategory'], zhCn['settings.displaySection'],
         zhCn['settings.filesLinksSection'], zhCn['settings.exportSection'], zhCn['settings.experimentalSection'],
         zhCn['keybindingSettings.title'], zhCn['appearance.title'],
         zhCn['settings.addonsSection'], zhCn['settings.addonsBehaviorsSection']],
-      '导出独立入口位于文件与链接之后；不重复提供组件设置总入口，也无中文分词入口')
+      '选项顺序固定；不重复提供组件设置总入口，也无中文分词入口')
     await page.getByRole('button', { name: zhCn['settings.editorCategory'], exact: true }).click()
     const wordsegGroup = page.locator('.vsidian-settings-group').filter({
       has: page.locator('.vsidian-settings-group-title', { hasText: zhCn['wordSegment.title'] }) })
@@ -723,18 +783,7 @@ try {
     const retentionHeading = page.getByRole('heading', { level: 3, name: '后台标签页保活', exact: true })
     const layers = retentionHeading.locator('svg')
     assert.ok(await layers.isVisible(), '后台保活组应绘制叠层图标')
-    assert.deepEqual(await inlineGroupGlyphPaint(layers), {
-      stroke: expectedFg, fill: 'none', marginLeft: '-20px', marginRight: '-20px', borderBottomWidth: '1px',
-      iconWidth: 16, iconHeight: 16, iconLeft: 20, textLeft: 44,
-    })
-    assert.deepEqual(await retentionHeading.evaluate((h3) => {
-      const heading = h3.getBoundingClientRect()
-      const group = h3.parentElement.getBoundingClientRect()
-      const { borderBottomStyle, borderBottomColor } = getComputedStyle(h3)
-      return { leftInset: heading.left - group.left, rightInset: group.right - heading.right,
-        borderStyle: borderBottomStyle, visibleLine: borderBottomColor !== 'rgba(0, 0, 0, 0)' }
-    }), { leftInset: 1, rightInset: 1, borderStyle: 'solid', visibleLine: true },
-    '下边线应贯穿组卡片内宽，只留卡片描边')
+    await assertInlineCardHeader(layers, expectedFg, '后台标签页保活')
     const layersInk = await countInk(await layers.screenshot())
     assert.ok(layersInk > 5, `叠层图标在${theme}主题下应真实绘制（命中${layersInk}像素）`)
 
@@ -800,8 +849,8 @@ try {
     await searchLocated.waitFor()
     const searchViewport = await wordsegLocationPaint(searchLocated)
     assert.equal(searchViewport.visible, true, `搜索定位块应滚动进主区可视范围：${JSON.stringify(searchViewport)}`)
-    // 切回编辑器分组再走窄屏断言（分页切换会卸载前一分组内容）
-    await page.getByRole('button', { name: zhCn['settings.editorCategory'], exact: true }).click()
+    // 显示页切到窄屏仍能看到行号开关。
+    await displayNav.click()
     await page.setViewportSize({ width: 360, height: 740 })
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
     assert.equal(await box.isVisible(), true)
@@ -848,26 +897,48 @@ try {
     assert.equal(enTabDesc, en['setting.symbolTabEscape.description'])
     assert.ok(enTabDesc.includes('before the closing symbol') && enTabDesc.includes('again jumps outside'),
       '英文设置页 Tab 说明应明确两步跳出')
+    await page.getByRole('button', { name: en['settings.displaySection'], exact: true }).click()
+    await assertDisplayLabels(page, en)
+    await page.evaluate((messages) => window.dispatchEvent(new MessageEvent('message', {
+      source: window, data: { kind: 'locale.changed', lang: 'zh-cn', messages } })), zhCn)
+    await assertDisplayLabels(page, zhCn)
     assert.deepEqual(errors, [])
     console.log(`[设置页][PASS] ${theme}：主题绘制、图标、原生搜索、定位、保存、焦点与 360px 窄屏`)
     await page.close()
   }
 } finally { await browser.close() }
 
-async function inlineGroupGlyphPaint(glyph) {
-  return glyph.evaluate((svg) => {
+async function assertDisplayLabels(page, messages) {
+  const title = messages['settings.displaySection']
+  await page.getByRole('heading', { level: 2, name: title, exact: true }).waitFor()
+  const displayNav = page.getByRole('button', { name: title, exact: true })
+  assert.equal(await displayNav.getAttribute('aria-current'), 'page')
+  assert.equal(await page.locator('.vsidian-settings-subtitle').innerText(), messages['settings.displaySectionDescription'])
+  assert.deepEqual(await page.getByRole('heading', { level: 3 }).allInnerTexts(), displayGroupKeys.map((key) => messages[key]))
+}
+
+async function assertInlineCardHeader(glyph, expectedFg, label) {
+  const paint = await glyph.evaluate((svg) => {
     const h3 = svg.parentElement
     const headingBox = h3.getBoundingClientRect()
     const iconBox = svg.getBoundingClientRect()
     const range = document.createRange()
     range.selectNodeContents([...h3.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()))
     const { stroke, fill } = getComputedStyle(svg.querySelector('path'))
-    const { marginLeft, marginRight, borderBottomWidth } = getComputedStyle(h3)
-    return { stroke, fill, marginLeft, marginRight, borderBottomWidth,
+    const { marginLeft, marginRight, borderBottomWidth, borderBottomStyle, borderBottomColor } = getComputedStyle(h3)
+    const card = h3.parentElement.getBoundingClientRect()
+    return { stroke, fill, marginLeft, marginRight, borderBottomWidth, borderBottomStyle,
+      visibleLine: borderBottomColor !== 'rgba(0, 0, 0, 0)',
+      leftInset: headingBox.left - card.left, rightInset: card.right - headingBox.right,
       iconWidth: iconBox.width, iconHeight: iconBox.height,
       iconLeft: iconBox.left - headingBox.left,
       textLeft: range.getBoundingClientRect().left - headingBox.left }
   })
+  assert.deepEqual(paint, {
+    stroke: expectedFg, fill: 'none', marginLeft: '-20px', marginRight: '-20px', borderBottomWidth: '1px',
+    borderBottomStyle: 'solid', visibleLine: true, leftInset: 1, rightInset: 1,
+    iconWidth: 16, iconHeight: 16, iconLeft: 20, textLeft: 44,
+  }, `${label}组应沿用标准组头，通栏下边线两侧仅留卡片描边`)
 }
 
 async function retentionSliderPaint(slider) {

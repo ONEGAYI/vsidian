@@ -67,6 +67,7 @@ describe('快照读取', () => {
     expect(svc.getSnapshot()).toEqual({
       'general.language': 'auto',
       'editor.lineNumbers': true,
+      'editor.gitGutter': false,
       'codeblock.card': true,
       'codeblock.lineNumbers': true,
       'codeblock.copyButton': true,

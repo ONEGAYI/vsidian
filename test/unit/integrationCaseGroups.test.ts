@@ -353,6 +353,13 @@ it('保活用例只追加到总表末尾，不移动存量四分片索引', () =
   expect(productionCases().slice(-retention.length)).toEqual(retention)
 })
 
+it('Git 装订线真实仓库用例进入 core（#782）', () => {
+  const cases = productionCases()
+  const name = 'Git 装订线（#782 T03）：真实暂存、未保存编辑与设置持久化'
+  expect(cases.filter(([title]) => title === name)).toHaveLength(1)
+  expect(selectIntegrationCases(cases, { group: 'core' }).selected.map(([title]) => title)).toContain(name)
+})
+
 it('剪贴板互斥清单登记真实用例且全部保持 core 归属', () => {
   const cases = productionCases()
   const core = selectIntegrationCases(cases, { group: 'core' }).selected.map(([name]) => name)

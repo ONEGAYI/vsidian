@@ -181,7 +181,7 @@ describe('设置页下拉控件渲染与交互', () => {
     // 各自渲染各自控件（默认常规组见下拉，切「编辑器」组见开关）
     const { parent } = mountView([
       ENUM_DEFS[0],
-      { key: 'editor.flag', type: 'boolean', default: true, titleKey: 'setting.testFlag.title' },
+      { key: 'editor.symbolAutocomplete', type: 'boolean', default: true, titleKey: 'setting.testFlag.title' },
     ])
     expect(parent.querySelectorAll(`select.${SETTINGS_PAGE_CLASS_NAMES.select}`)).toHaveLength(1)
     const editorNav = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-settings-nav-item')]

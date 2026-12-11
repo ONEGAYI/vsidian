@@ -1765,6 +1765,94 @@ export const STYLE_CONTRACT_EN_OVERRIDES: Readonly<Record<string, StyleContractE
       "counterpart": "None"
     }
   },
+  "git-gutter": {
+    "purpose": "Column for Git changes in the main live editor. It does not contribute to the body column width.",
+    "states": "Mounted only when Show line-level Git changes is on. Not mounted in reading, embeds, or hover previews.",
+    "dom": "Zero-width column inside .cm-gutters before the heading-fold gutter, after .cm-lineNumbers when present.",
+    "obsidian": {
+      "counterpart": "None (Vsidian Git change indicators)."
+    }
+  },
+  "git-gutter-marker": {
+    "purpose": "Positioning container for the visible line block. It combines changes across source lines when content is folded or replaced.",
+    "states": "data-line and data-end-line are the inclusive, 1-based source line range.",
+    "dom": "Absolutely positioned inside a .cm-gutterElement in .vsidian-git-gutter; takes no width.",
+    "obsidian": {
+      "counterpart": "None (Vsidian Git change indicators)."
+    }
+  },
+  "git-gutter-bar": {
+    "purpose": "Added or modified bar. It widens on hover without moving the body.",
+    "states": "data-kind is added or modified; data-layer is unstaged (solid) or staged (striped). The unstaged bar is in front when both layers are present, leaving the staged stripes visible along the side.",
+    "dom": "Child of .vsidian-git-gutter-marker, with space for a triangle at each occupied edge.",
+    "obsidian": {
+      "counterpart": "None (Vsidian Git change indicators)."
+    }
+  },
+  "git-gutter-deletion-slot": {
+    "purpose": "Hit area and unified data-tooltip anchor for deletion triangles.",
+    "states": "data-edge is top for deletion before the first line, bottom otherwise. Both layers share the same anchor when they coincide.",
+    "dom": "At the top or bottom edge of .vsidian-git-gutter-marker.",
+    "obsidian": {
+      "counterpart": "None (Vsidian Git change indicators)."
+    }
+  },
+  "git-gutter-deletion": {
+    "purpose": "SVG deletion triangle, separate from the added or modified bar.",
+    "states": "data-layer is unstaged (solid) or staged (outline). When both layers coincide, the solid triangle sits inside the outline.",
+    "dom": "SVG inside .vsidian-git-gutter-deletion-slot.",
+    "obsidian": {
+      "counterpart": "None (Vsidian Git change indicators)."
+    }
+  },
+  "var-git-gutter-added": {
+    "purpose": "Color for unstaged added lines. Defaults to --vscode-editorGutter-addedBackground.",
+    "states": "Solid bar.",
+    "dom": "Defined on #app; can be overridden within the main live gutter.",
+    "obsidian": {
+      "counterpart": "None (Vsidian Git change indicators)."
+    }
+  },
+  "var-git-gutter-added-staged": {
+    "purpose": "Color for staged added lines. Defaults to --vscode-editorGutter-addedSecondaryBackground; falls back to --vsidian-git-gutter-added if unavailable.",
+    "states": "Striped bar.",
+    "dom": "Defined on #app; can be overridden within the main live gutter.",
+    "obsidian": {
+      "counterpart": "None (Vsidian Git change indicators)."
+    }
+  },
+  "var-git-gutter-modified": {
+    "purpose": "Color for unstaged modified lines. Defaults to --vscode-editorGutter-modifiedBackground.",
+    "states": "Solid bar.",
+    "dom": "Defined on #app; can be overridden within the main live gutter.",
+    "obsidian": {
+      "counterpart": "None (Vsidian Git change indicators)."
+    }
+  },
+  "var-git-gutter-modified-staged": {
+    "purpose": "Color for staged modified lines. Defaults to --vscode-editorGutter-modifiedSecondaryBackground; falls back to --vsidian-git-gutter-modified if unavailable.",
+    "states": "Striped bar.",
+    "dom": "Defined on #app; can be overridden within the main live gutter.",
+    "obsidian": {
+      "counterpart": "None (Vsidian Git change indicators)."
+    }
+  },
+  "var-git-gutter-deleted": {
+    "purpose": "Color for unstaged deleted lines. Defaults to --vscode-editorGutter-deletedBackground.",
+    "states": "Solid triangle.",
+    "dom": "Defined on #app; can be overridden within the main live gutter.",
+    "obsidian": {
+      "counterpart": "None (Vsidian Git change indicators)."
+    }
+  },
+  "var-git-gutter-deleted-staged": {
+    "purpose": "Color for staged deleted lines. Defaults to --vscode-editorGutter-deletedSecondaryBackground; falls back to --vsidian-git-gutter-deleted if unavailable.",
+    "states": "Outlined triangle.",
+    "dom": "Defined on #app; can be overridden within the main live gutter.",
+    "obsidian": {
+      "counterpart": "None (Vsidian Git change indicators)."
+    }
+  },
 }
 
 /**

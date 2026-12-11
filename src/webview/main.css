@@ -43,6 +43,13 @@ body {
   --vsidian-fold-arrow-hover-color: var(--vscode-editorLineNumber-activeForeground, rgb(127, 127, 127));
   --vsidian-fold-arrow-width: 16px;
   --vsidian-fold-ellipsis-color: var(--vscode-descriptionForeground, rgba(127, 127, 127, 0.9));
+  /* #782 Git 装订线：旧宿主没有次级色时仍用斜纹/空心区分层级。 */
+  --vsidian-git-gutter-added: var(--vscode-editorGutter-addedBackground, var(--vscode-charts-green, var(--vscode-editor-foreground)));
+  --vsidian-git-gutter-added-staged: var(--vscode-editorGutter-addedSecondaryBackground, var(--vsidian-git-gutter-added));
+  --vsidian-git-gutter-modified: var(--vscode-editorGutter-modifiedBackground, var(--vscode-charts-blue, var(--vscode-editor-foreground)));
+  --vsidian-git-gutter-modified-staged: var(--vscode-editorGutter-modifiedSecondaryBackground, var(--vsidian-git-gutter-modified));
+  --vsidian-git-gutter-deleted: var(--vscode-editorGutter-deletedBackground, var(--vscode-charts-red, var(--vscode-editor-foreground)));
+  --vsidian-git-gutter-deleted-staged: var(--vscode-editorGutter-deletedSecondaryBackground, var(--vsidian-git-gutter-deleted));
   /* 表格单元格文字下移量（块轴 padding + 边框宽，#116）：表格 cell 规则
      与行号表头格补偿同源引用；改单元格字面值须同步（契约联动断言：
      lineNumberCssContract） */
@@ -427,6 +434,131 @@ body.vscode-light #app {
   font: inherit;
   cursor: pointer;
   user-select: none;
+}
+
+/* #782：Git 与折叠列共用零宽锚点；只有墨迹可命中，不占用行号或正文。 */
+#app .cm-editor .cm-scroller .vsidian-git-gutter {
+  width: 0;
+  min-width: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+#app .cm-editor .cm-scroller .vsidian-git-gutter .cm-gutterElement {
+  position: relative;
+}
+
+#app .vsidian-git-gutter-marker {
+  --_git-gutter-room: max(0px, calc(var(--vsidian-content-padding-inline) - var(--vsidian-fold-arrow-width) - 1px));
+  --_git-gutter-cap: min(7px, 38%);
+  position: absolute;
+  inset-block: 0;
+  left: calc(-1 * var(--vsidian-content-padding-inline));
+  width: 0;
+}
+
+#app .cm-lineNumbers ~ .vsidian-git-gutter .vsidian-git-gutter-marker {
+  /* 行号侧最多留 3px；优先为双层悬停留 7px、箭头前留 1px。 */
+  --_git-gutter-offset: clamp(0px, calc(var(--vsidian-ln-gap) - var(--vsidian-fold-arrow-width) - 8px), 3px);
+  --_git-gutter-room: max(0px, calc(var(--vsidian-ln-gap) - var(--vsidian-fold-arrow-width) - var(--_git-gutter-offset) - 1px));
+  left: calc(-1 * var(--vsidian-ln-gap) + var(--_git-gutter-offset));
+}
+
+#app .vsidian-git-gutter-bar {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 3px;
+  /* 间距收窄立即裁定上限，宽度过渡中的墨迹也不进入折叠槽。 */
+  max-width: var(--_git-gutter-room);
+  background-color: currentColor;
+  pointer-events: auto;
+  transition: width 120ms ease-out;
+}
+
+#app .vsidian-git-gutter-bar:hover {
+  width: 5px;
+}
+
+#app .vsidian-git-gutter-marker[data-deleted-top] .vsidian-git-gutter-bar {
+  top: var(--_git-gutter-cap);
+}
+
+#app .vsidian-git-gutter-marker[data-deleted-bottom] .vsidian-git-gutter-bar {
+  bottom: var(--_git-gutter-cap);
+}
+
+#app .vsidian-git-gutter-bar[data-kind="added"] { color: var(--vsidian-git-gutter-added); }
+#app .vsidian-git-gutter-bar[data-kind="modified"] { color: var(--vsidian-git-gutter-modified); }
+#app .vsidian-git-gutter-bar[data-kind="added"][data-layer="staged"] { color: var(--vsidian-git-gutter-added-staged); }
+#app .vsidian-git-gutter-bar[data-kind="modified"][data-layer="staged"] { color: var(--vsidian-git-gutter-modified-staged); }
+
+#app .vsidian-git-gutter-bar[data-layer="staged"] {
+  background-color: transparent;
+  background-image: repeating-linear-gradient(-45deg, currentColor 0 2px, transparent 2px 4px);
+}
+
+/* 斜纹底条覆盖双层总宽。顶条只绘制实心，指针在双色之间移动不换锚点。 */
+#app .vsidian-git-gutter-bar[data-underlay] {
+  width: 4.5px;
+}
+
+#app .vsidian-git-gutter-bar[data-underlay] + .vsidian-git-gutter-bar {
+  width: 2px;
+  pointer-events: none;
+}
+
+#app .vsidian-git-gutter-bar[data-underlay]:hover {
+  width: 7px;
+}
+
+#app .vsidian-git-gutter-bar[data-underlay]:hover + .vsidian-git-gutter-bar {
+  width: 3.5px;
+}
+
+/* 删除占本行端部，给竖条留出独立的中段；同一端双层时实心嵌在空心轮廓内。 */
+#app .vsidian-git-gutter-deletion-slot {
+  position: absolute;
+  left: 0;
+  width: min(6.5px, calc(var(--_git-gutter-room) / 1.16));
+  height: var(--_git-gutter-cap);
+  pointer-events: auto;
+}
+
+#app .vsidian-git-gutter-deletion-slot[data-edge="top"] { top: 0; }
+#app .vsidian-git-gutter-deletion-slot[data-edge="bottom"] { bottom: 0; }
+
+#app .vsidian-git-gutter-deletion {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  transform-origin: left center;
+  transition: transform 120ms ease-out;
+  color: var(--vsidian-git-gutter-deleted);
+  fill: currentColor;
+}
+
+#app .vsidian-git-gutter-deletion-slot:hover .vsidian-git-gutter-deletion {
+  transform: scaleX(1.16);
+}
+
+#app .vsidian-git-gutter-deletion[data-layer="staged"] { color: var(--vsidian-git-gutter-deleted-staged); }
+#app .vsidian-git-gutter-deletion[data-layer="staged"] polygon {
+  fill: none;
+  stroke: currentColor;
+  vector-effect: non-scaling-stroke;
+  stroke-width: 1px;
+  stroke-linejoin: round;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #app .vsidian-git-gutter-bar, #app .vsidian-git-gutter-deletion {
+    transition: none;
+  }
 }
 
 /* 行号单元格：字号公式 min(0.75 × 正文基准, 12px)；列宽随位数自适应，

@@ -50,6 +50,7 @@ export const en = {
   'styleRef.category.wikilinkSuggest': 'Wikilink suggestions',
   'styleRef.category.minimap': 'Minimap',
   'styleRef.category.headingFold': 'Heading folding',
+  'styleRef.category.gitGutter': 'Git change indicators',
   // ---- wikilinkSuggest.（双链文件联想候选，#376 T01）----
   'wikilinkSuggest.list.ariaLabel': 'Wikilink suggestions',
   'wikilinkSuggest.status.loading': 'Searching files…',
@@ -108,11 +109,14 @@ export const en = {
   'settings.searchResults': 'Search results',
   'settings.searchCount': 'Settings found: {count}',
   'settings.searchEmpty': 'No matching settings found. Try other keywords.',
-  'settings.editorSubtitle': 'Adjust editing and display behavior. Changes save automatically.',
+  'settings.editorSubtitle': 'Adjust editing, input, and code block settings. Changes save automatically.',
   'settings.empty': 'Nothing to configure yet.',
-  /** Editor-page group section titles (#163 second-pass restore: sidebar keeps
-   *  General/Editor only; categories render as in-page group titles — group* keys) */
-  'settings.groupDisplay': 'Display',
+  /** Display page and its three settings groups */
+  'settings.displaySection': 'Display',
+  'settings.displaySectionDescription': 'Adjust the layout, the minimap, and how notes look in Live Preview and Reading mode. Changes save automatically.',
+  'settings.groupLayoutAndMinimap': 'Layout & minimap',
+  'settings.groupLivePreview': 'Live Preview',
+  'settings.groupReadingMode': 'Reading mode',
   /** 设置页「常规」分组标题（#96 general.* 设置项的归属分组） */
   'settings.generalSection': 'General',
   /** 设置页「常规」分组副文案（对齐「编辑器」分组的说明句式） */
@@ -379,6 +383,16 @@ export const en = {
   // ---- setting.（设置项定义 title/description，经 titleKey/descriptionKey 取词）----
   'setting.editorLineNumbers.title': 'Show line numbers',
   'setting.editorLineNumbers.description': 'Show source file line numbers on the left side of live preview (not shown in reading view).',
+  'setting.gitGutter.title': 'Show line-level Git changes',
+  'setting.gitGutter.description': 'Mark staged and unstaged changes beside the main live preview editor, even when line numbers are hidden.',
+  'gitGutter.added': 'Added',
+  'gitGutter.modified': 'Modified',
+  'gitGutter.deletedOne': 'Deleted {count} line',
+  'gitGutter.deletedMany': 'Deleted {count} lines',
+  'gitGutter.changeSeparator': ', ',
+  'gitGutter.unstaged': 'Unstaged: {changes}',
+  'gitGutter.staged': 'Staged: {changes}',
+  'gitGutter.combined': '{unstaged} · {staged}',
   /** #296 tables inside block containers: editable grid rendering for tables
    *  nested in blockquotes/lists and other containers (live preview only) */
   'setting.experimentalTableRender.title': 'Render tables in quotes and lists',

@@ -148,6 +148,8 @@ export type SettingDefinition =
  */
 export const SHOW_LINE_NUMBERS_KEY = 'editor.lineNumbers'
 export const SHOW_LINE_NUMBERS_DEFAULT = true
+export const GIT_GUTTER_KEY = 'editor.gitGutter'
+export const GIT_GUTTER_DEFAULT = false
 
 /**
  * #296「块内表格渲染」：引用块/列表等容器内的表格是否网格化渲染
@@ -575,7 +577,7 @@ export const DEFAULT_EDITOR_GUARD_DEFAULT = true
  * 关闭只停提示，命令与键位入口不受影响（见 docs/specs/search-reveal.md
  * 「打开提示」节）。键与消费方（宿主 textEditorProvider 的
  * maybeShowSearchRevealHint 门控）成对导出。
- * editor.* 域（非排除前缀）→ 编辑器页「显示」小节。
+ * 设置页归「常规」首组，沿用原持久化键。
  */
 export const SEARCH_REVEAL_HINT_KEY = 'editor.searchRevealHint'
 /** 默认 false（2026-10-04 用户裁定）：提示是猜测性的（宿主无打开来源
@@ -645,6 +647,13 @@ export const PRODUCTION_SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     default: SHOW_LINE_NUMBERS_DEFAULT,
     titleKey: 'setting.editorLineNumbers.title',
     descriptionKey: 'setting.editorLineNumbers.description',
+  },
+  {
+    key: GIT_GUTTER_KEY,
+    type: 'boolean',
+    default: GIT_GUTTER_DEFAULT,
+    titleKey: 'setting.gitGutter.title',
+    descriptionKey: 'setting.gitGutter.description',
   },
   {
     // #296 块内表格渲染（experimental.table.* 域 → 实验性页「表格行为」
@@ -1273,8 +1282,7 @@ export const PRODUCTION_SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     titleKey: 'setting.defaultEditorGuard.title',
     descriptionKey: 'setting.defaultEditorGuard.description',
   },
-  // #318 搜索定位打开提示（editor.* 域非排除前缀 → 编辑器页「显示」小节，
-  // 注册表顺序即组内顺序——追加在可读行宽之后）
+  // #318 从搜索打开时提示定位（常规页首组，键名不迁移）
   {
     key: SEARCH_REVEAL_HINT_KEY,
     type: 'boolean',
@@ -1282,8 +1290,7 @@ export const PRODUCTION_SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     titleKey: 'setting.searchRevealHint.title',
     descriptionKey: 'setting.searchRevealHint.description',
   },
-  // #423 阅读宽松换行（editor.* 域非排除前缀 → 编辑器页「显示」小节，
-  // 组内末位）：仅辖阅读渲染的段内单换行呈现
+  // #423 阅读宽松换行（显示 → 阅读模式）：仅辖阅读渲染的段内单换行呈现
   {
     key: READING_BREAKS_KEY,
     type: 'boolean',
@@ -1310,8 +1317,7 @@ export const PRODUCTION_SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     titleKey: 'setting.readingTableStickyHeader.title',
     descriptionKey: 'setting.readingTableStickyHeader.description',
   },
-  // #743 HTML 源码淡显（editor.* 域非排除前缀 → 编辑器页「显示」小节组内
-  // 末位）：隐身 HTML 片段在实时预览原位显示淡色只读源码
+  // #743 HTML 源码淡显（显示 → 实时预览）：隐身 HTML 片段在原位显示淡色只读源码
   {
     key: HTML_FADED_SOURCE_KEY,
     type: 'boolean',

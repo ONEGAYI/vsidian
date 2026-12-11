@@ -134,22 +134,22 @@ describe('设置页「常规」分组渲染与选项显示名（视觉层断言�
       .toBe(en['settings.generalSection'])
   })
 
-  it('换包重渲染：同一挂载就地更新——常规与编辑器分类标题、auto 选项名随新语言', () => {
+  it('换包重渲染：同一挂载就地更新——侧栏分类标题、auto 选项名随新语言', () => {
     installLocale('zh-cn', zhCn)
     const { parent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
     expect([...parent.querySelectorAll<HTMLButtonElement>(NAV_ITEM)].map((b) => b.textContent))
-      .toEqual(['常规', '编辑器', '实验性功能'])
+      .toEqual(['常规', '编辑器', '显示', '实验性功能'])
     installLocale('en', en)
     // 不重新 mount：onLocaleChanged 订阅触发 applyLocale → render 重建；
     // 编辑器分类标题经 t() 取词（#95 键化），同样随语言变化
     expect([...parent.querySelectorAll<HTMLButtonElement>(NAV_ITEM)].map((b) => b.textContent))
-      .toEqual([en['settings.generalSection'], en['settings.editorCategory'], en['settings.experimentalSection']])
+      .toEqual([en['settings.generalSection'], en['settings.editorCategory'], en['settings.displaySection'], en['settings.experimentalSection']])
     const select = parent.querySelector<HTMLSelectElement>(`select.${SETTINGS_PAGE_CLASS_NAMES.select}`)!
     expect([...select.options].map((o) => o.textContent)).toEqual(['Auto', '简体中文', 'English'])
     // 换回 zh 同样就地恢复
     installLocale('zh-cn', zhCn)
     expect([...parent.querySelectorAll<HTMLButtonElement>(NAV_ITEM)].map((b) => b.textContent))
-      .toEqual(['常规', '编辑器', '实验性功能'])
+      .toEqual(['常规', '编辑器', '显示', '实验性功能'])
   })
 
   it('分组隔离（#163 二轮还原口径；#332 图片组迁出编辑器页）：编辑器页无「图片」小节、语言项不在编辑器页', () => {

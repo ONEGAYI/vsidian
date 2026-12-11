@@ -45,6 +45,8 @@ vsidian/
         ├── css-snippets.md                       # CSS片段与样式兼容规格
         ├── default-editor-guard.md               # 默认编辑器守护规格
         ├── frontmatter-table.md                  # frontmatter 表格化规格
+        ├── git-gutter-display-tab-tickets/…      # Git行级提示与显示页签票面
+        ├── git-gutter-display-tab.md             # Git行级提示与显示页签规格
         ├── graphic-code-block-interaction.md     # 图形化代码块交互规格
         ├── heading-fold.md                       # 正文标题折叠实施规格
         ├── hover-embed-phase2-tickets/           # 二期票据正文与依赖

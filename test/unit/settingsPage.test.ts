@@ -52,7 +52,7 @@ const FIXTURE_DEFS: readonly SettingDefinition[] = [
     titleKey: 'setting.editorLineNumbers.title',
     descriptionKey: 'setting.editorLineNumbers.description',
   },
-  { key: 'editor.spellcheck', type: 'boolean', default: true, titleKey: 'setting.testFlag.title' },
+  { key: 'editor.htmlFadedSource', type: 'boolean', default: true, titleKey: 'setting.testFlag.title' },
 ]
 
 function makeView(
@@ -80,11 +80,12 @@ function makeViewWithFilesPage(defs: readonly SettingDefinition[]): ReturnType<t
 /** 点击侧栏导航项（按显示文本定位，生产注册表口径） */
 function clickNav(parent: HTMLElement, title: string): void {
   const nav = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-settings-nav-item')]
-    .find((b) => b.textContent === title)!
-  nav.click()
+    .find((b) => b.textContent === title)
+  expect(nav, `应有「${title}」侧栏分页`).toBeTruthy()
+  nav!.click()
 }
 
-/** 编辑器页内的组内标题小节容器（#163 二轮还原：编辑器页按小节分容器） */
+/** 通过组标题查找设置组卡片。 */
 function sectionByTitle(parent: HTMLElement, title: string): HTMLElement {
   const group = [...parent.querySelectorAll('.vsidian-settings-group')]
     .find((g) => g.querySelector('.vsidian-settings-group-title')?.textContent === title)
@@ -192,24 +193,14 @@ describe('页面结构（#33 归属与空状态）', () => {
     expect(parent.querySelectorAll('button')).toHaveLength(0)
   })
 
-  it('生产注册表（#34 起）渲染真实开关：显示行号在「显示」小节、默认勾选', () => {
-    // #34：首个实际设置项接入后设置页不再是空状态——注册表追加定义即
-    // 出现开关（#33 设计的预期演进），此处以生产定义直测渲染结果。
-    // #96 起注册表含「界面语言」（string 枚举），设置页新增「常规」分组
-    // 且默认显示之——开关断言先切到「编辑器」分组
-    expect(PRODUCTION_SETTING_DEFINITIONS.length).toBeGreaterThan(0)
+  it('生产注册表（#34 起）渲染真实开关：显示行号在「显示 → 实时预览」且默认勾选', () => {
     const { parent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
-    expect(parent.querySelector(`.${SETTINGS_PAGE_CLASS_NAMES.empty}`)).toBeNull()
-    // 默认分组 = 常规（首个分类）：语言项可见，无开关
     expect(parent.querySelector(`select.${SETTINGS_PAGE_CLASS_NAMES.select}`)).toBeTruthy()
-    clickNav(parent, zhCn['settings.editorCategory'])
-    // #163 验收反馈二轮还原：分类收敛回侧栏两组，编辑器页内按小节分容器——
-    // 「显示」小节承载行号开关（其余小节见「分组重组」describe）
-    const display = sectionByTitle(parent, zhCn['settings.groupDisplay'])
-    const first = display.querySelector(`.${SETTINGS_PAGE_CLASS_NAMES.itemTitle}`)
-    expect(first?.textContent).toBe(zhCn['setting.editorLineNumbers.title'])
-    const box = display.querySelector<HTMLInputElement>(`input.${SETTINGS_PAGE_CLASS_NAMES.checkbox}`)!
-    expect(box.checked).toBe(true) // 默认开启
+    clickNav(parent, zhCn['settings.displaySection'])
+    const live = sectionByTitle(parent, zhCn['settings.groupLivePreview'])
+    const box = live.querySelector<HTMLInputElement>('[data-setting-key="editor.lineNumbers"]')!
+    expect(box.getAttribute('aria-label')).toBe(zhCn['setting.editorLineNumbers.title'])
+    expect(box.checked).toBe(true)
   })
 
   it('符号选区包裹（#124）渲染于编辑器页符号输入小节：标题/说明经 t() 取词、默认勾选', () => {
@@ -254,27 +245,25 @@ describe('页面结构（#33 归属与空状态）', () => {
       .toBe(true)
   })
 
-  it('搜索定位打开提示（#318）渲染于编辑器页显示小节：标题/说明经 t() 取词、默认勾选、切换上送 settings.set', () => {
-    const { parent, sent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
-    clickNav(parent, zhCn['settings.editorCategory'])
-    const item = [...sectionByTitle(parent, zhCn['settings.groupDisplay'])
-      .querySelectorAll<HTMLElement>(`.${SETTINGS_PAGE_CLASS_NAMES.item}`)]
-      .find((el) => el.querySelector(`.${SETTINGS_PAGE_CLASS_NAMES.itemTitle}`)?.textContent ===
-        zhCn['setting.searchRevealHint.title'])
-    expect(item, '应渲染「搜索定位打开提示」设置行').toBeTruthy()
-    expect(item!.querySelector(`.${SETTINGS_PAGE_CLASS_NAMES.itemDescription}`)?.textContent)
+  it('搜索定位打开提示（#318）是常规页首卡标准行：默认关闭，原键回显并保存', () => {
+    const { parent, sent, view } = makeView(PRODUCTION_SETTING_DEFINITIONS)
+    const firstCard = parent.querySelector('.vsidian-settings-list > .vsidian-settings-group')!
+    const box = firstCard.querySelector<HTMLInputElement>('[data-setting-key="editor.searchRevealHint"]')!
+    expect(box?.getAttribute('aria-label')).toBe(zhCn['setting.searchRevealHint.title'])
+    expect(box.closest('.vsidian-settings-item')?.querySelector('.vsidian-settings-item-description')?.textContent)
       .toBe(zhCn['setting.searchRevealHint.description'])
-    const box = item!.querySelector<HTMLInputElement>(`input.${SETTINGS_PAGE_CLASS_NAMES.checkbox}`)!
-    expect(box.checked).toBe(false) // 默认关闭（2026-10-04 用户裁定）
-    box.checked = true
+    expect(box.checked).toBe(false)
+    view.handleHostMessage({ kind: 'settings.snapshot', values: { 'editor.searchRevealHint': true } })
+    expect(box.checked).toBe(true)
+    box.checked = false
     box.dispatchEvent(new Event('change'))
-    expect(sent).toContainEqual({ kind: 'settings.set', values: { 'editor.searchRevealHint': true } })
+    expect(sent).toContainEqual({ kind: 'settings.set', values: { 'editor.searchRevealHint': false } })
   })
 
-  it('阅读宽松换行（#423）渲染于编辑器页显示小节：标题/说明经 t() 取词、默认关闭、切换上送 settings.set', () => {
+  it('阅读宽松换行（#423）渲染于「显示 → 阅读模式」：标题/说明经 t() 取词、默认关闭、切换上送 settings.set', () => {
     const { parent, sent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
-    clickNav(parent, zhCn['settings.editorCategory'])
-    const item = [...sectionByTitle(parent, zhCn['settings.groupDisplay'])
+    clickNav(parent, zhCn['settings.displaySection'])
+    const item = [...sectionByTitle(parent, zhCn['settings.groupReadingMode'])
       .querySelectorAll<HTMLElement>(`.${SETTINGS_PAGE_CLASS_NAMES.item}`)]
       .find((el) => el.querySelector(`.${SETTINGS_PAGE_CLASS_NAMES.itemTitle}`)?.textContent ===
         zhCn['setting.readingBreaks.title'])
@@ -288,13 +277,13 @@ describe('页面结构（#33 归属与空状态）', () => {
     expect(sent).toContainEqual({ kind: 'settings.set', values: { 'editor.readingBreaks': true } })
   })
 
-  it('HTML 源码淡显（#743）渲染于编辑器页显示小节末位：默认关闭、快照回显、切换上送 settings.set', () => {
+  it('HTML 源码淡显（#743）渲染于「显示 → 实时预览」：默认关闭、快照回显、切换上送 settings.set', () => {
     const { view, parent, sent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
-    clickNav(parent, zhCn['settings.editorCategory'])
-    const items = [...sectionByTitle(parent, zhCn['settings.groupDisplay'])
+    clickNav(parent, zhCn['settings.displaySection'])
+    const items = [...sectionByTitle(parent, zhCn['settings.groupLivePreview'])
       .querySelectorAll<HTMLElement>(`.${SETTINGS_PAGE_CLASS_NAMES.item}`)]
     const titles = items.map((el) => el.querySelector(`.${SETTINGS_PAGE_CLASS_NAMES.itemTitle}`)?.textContent)
-    expect(titles.indexOf(zhCn['setting.htmlFadedSource.title']), '落「显示」组末位').toBe(titles.length - 1)
+    expect(titles.indexOf(zhCn['setting.htmlFadedSource.title']), '落「实时预览」组末位').toBe(titles.length - 1)
     const item = items[items.length - 1]
     expect(item.querySelector(`.${SETTINGS_PAGE_CLASS_NAMES.itemDescription}`)?.textContent)
       .toBe(zhCn['setting.htmlFadedSource.description'])
@@ -332,7 +321,7 @@ describe('定义渲染与快照回显', () => {
 
   it('settings.changed 广播同样刷新回显', () => {
     const { view, parent } = makeView(FIXTURE_DEFS)
-    view.handleHostMessage({ kind: 'settings.changed', values: { 'editor.spellcheck': false } })
+    view.handleHostMessage({ kind: 'settings.changed', values: { 'editor.htmlFadedSource': false } })
     const boxes = parent.querySelectorAll<HTMLInputElement>(`input.${SETTINGS_PAGE_CLASS_NAMES.checkbox}`)
     expect(boxes[1]!.checked).toBe(false)
   })
@@ -384,7 +373,7 @@ describe('分类与全局搜索（#90）', () => {
     search.dispatchEvent(new Event('input'))
     expect(parent.querySelectorAll('.vsidian-settings-result')).toHaveLength(1)
     const result = parent.querySelector<HTMLButtonElement>('.vsidian-settings-result')!
-    expect(result.textContent).toContain(zhCn['settings.editorCategory'])
+    expect(result.querySelector('.vsidian-settings-result-category')?.textContent).toBe(zhCn['settings.displaySection'])
     result.click()
     expect(search.value).toBe('')
     expect(parent.querySelectorAll(`.${SETTINGS_PAGE_CLASS_NAMES.item}`)).toHaveLength(2)
@@ -447,12 +436,12 @@ it('分组容器（#155 容器语言）：内建分组条目包进容器，编�
   expect(groups[0]!.querySelector('.vsidian-settings-group-title')).toBeNull()
   expect(groups[1]!.querySelector('.vsidian-settings-group-title')?.textContent)
     .toBe(zhCn['settings.groupExperimentalTabRetention'])
-  // 「编辑器」分组：多个小节容器，各含组标题（显示/符号输入/…）与条目
+  // 「编辑器」分组：多个小节容器，各含组标题（编辑/符号输入/代码块）与条目
   clickNav(parent, zhCn['settings.editorCategory'])
   const editorGroups = parent.querySelectorAll('.vsidian-settings-group')
   expect(editorGroups.length).toBeGreaterThanOrEqual(2)
   expect(editorGroups[0]!.querySelector('.vsidian-settings-group-title')?.textContent)
-    .toBe(zhCn['settings.groupDisplay'])
+    .toBe(zhCn['settings.groupEditing'])
   expect(editorGroups[0]!.querySelectorAll(`.${SETTINGS_PAGE_CLASS_NAMES.item}`).length).toBeGreaterThan(0)
 })
 
@@ -658,24 +647,158 @@ describe('侧栏组件条目唯一选中（#554：renderNav 判定契约）', ()
   })
 })
 
-describe('分组重组二轮还原（#163 验收反馈：侧栏只留常规/编辑器，编辑器页内小节分类）', () => {
-  const navTitles = (parent: HTMLElement): string[] =>
-    [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-settings-nav-item')]
-      .map((b) => b.textContent ?? '')
+describe('显示独立分页与设置归属', () => {
+  const groupKeys = ['settings.groupLayoutAndMinimap', 'settings.groupLivePreview', 'settings.groupReadingMode'] as const
+  const heading = (parent: HTMLElement) => parent.querySelector('.vsidian-settings-heading')?.textContent
+  const groupTitles = (parent: HTMLElement) =>
+    [...parent.querySelectorAll('.vsidian-settings-group-title')].map((el) => el.textContent)
+  const keysIn = (group: HTMLElement) =>
+    [...group.querySelectorAll<HTMLElement>('[data-setting-key]')].map((el) => el.dataset.settingKey)
+
+  it('侧栏「选项」按常规、编辑器、显示、文件与链接、导出及其余分页排序', () => {
+    const section = (id: string, title: string, icon: SettingsPageSection['icon']): SettingsPageSection =>
+      ({ id, title, icon, description: '', entries: [], mount() {} })
+    const { parent } = makeView(PRODUCTION_SETTING_DEFINITIONS, [], [
+      new KeybindingSettingsSection({ postMessage() {} }),
+      section('appearance', zhCn['appearance.title'], 'palette'),
+      new IndexMaintenanceSection({ postMessage() {} }),
+      new ExportSettingsSection(),
+      section('addons', zhCn['settings.addonsSection'], 'blocks'),
+      section('addons-behaviors', zhCn['settings.addonsBehaviorsSection'], 'inputCursor'),
+    ])
+    expect([...parent.querySelectorAll('.vsidian-settings-nav-items > button')].map((el) => el.textContent)).toEqual([
+      zhCn['settings.generalSection'], zhCn['settings.editorCategory'], '显示',
+      zhCn['settings.filesLinksSection'], zhCn['settings.exportSection'], zhCn['settings.experimentalSection'],
+      zhCn['keybindingSettings.title'], zhCn['appearance.title'],
+      zhCn['settings.addonsSection'], zhCn['settings.addonsBehaviorsSection'],
+    ])
+  })
+
+  it('三张卡片直接挂在显示页，Git 开关紧随行号', () => {
+    const { parent, view } = makeView(PRODUCTION_SETTING_DEFINITIONS)
+    view.selectSection('display')
+    expect(heading(parent)).toBe('显示')
+    const cards = [...parent.querySelectorAll<HTMLElement>('.vsidian-settings-list > .vsidian-settings-group')]
+    expect(groupTitles(parent)).toEqual(['版面与预览地图', '实时预览', '阅读模式'])
+    expect(cards.map(keysIn)).toEqual([
+      ['editor.readableLineWidth', 'editor.minimapLive', 'editor.minimapReading', 'editor.minimapWidth'],
+      ['editor.lineNumbers', 'editor.gitGutter', 'editor.htmlFadedSource'],
+      ['editor.readingBreaks', 'editor.readingTableLayout', 'editor.readingTableStickyHeader'],
+    ])
+    expect(PRODUCTION_SETTING_DEFINITIONS.find(({ key }) => key === 'editor.gitGutter'))
+      .toMatchObject({ type: 'boolean', default: false })
+    const git = parent.querySelector<HTMLInputElement>('[data-setting-key="editor.gitGutter"]')!
+    const numbers = parent.querySelector<HTMLInputElement>('[data-setting-key="editor.lineNumbers"]')!
+    expect(git.checked).toBe(false)
+    for (const on of [false, true]) {
+      view.handleHostMessage({ kind: 'settings.snapshot', values: { 'editor.lineNumbers': on, 'editor.gitGutter': !on } })
+      expect([numbers.checked, git.checked]).toEqual([on, !on])
+      expect([numbers.disabled, git.disabled]).toEqual([false, false])
+    }
+  })
+
+  it('只渲染非空组；打乱定义注册顺序不影响 Live 卡片行序', () => {
+    const gitGutter: SettingDefinition = {
+      key: 'editor.gitGutter', type: 'boolean', default: false, titleKey: 'setting.testFlag.title',
+    }
+    const { parent, view } = makeView([gitGutter, ...[...FIXTURE_DEFS].reverse()])
+    expect(heading(parent)).toBe('显示')
+    expect(groupTitles(parent)).toEqual([zhCn['settings.groupLivePreview']])
+    expect(keysIn(sectionByTitle(parent, zhCn['settings.groupLivePreview'])))
+      .toEqual(['editor.lineNumbers', 'editor.gitGutter', 'editor.htmlFadedSource'])
+    expect(parent.querySelectorAll('.vsidian-settings-nav-item')).toHaveLength(1)
+    view.dispose()
+  })
+
+  it('各组设置的搜索结果无重复并按显示或常规分组，点击聚焦原键对应行', () => {
+    const { parent, view } = makeView(PRODUCTION_SETTING_DEFINITIONS)
+    document.body.append(parent)
+    try {
+      const search = parent.querySelector<HTMLInputElement>('input[type=search]')!
+      for (const [key, title, pageTitle] of [
+        ['editor.minimapWidth', zhCn['setting.minimapWidth.title'], '显示'],
+        ['editor.htmlFadedSource', zhCn['setting.htmlFadedSource.title'], '显示'],
+        ['editor.readingTableStickyHeader', zhCn['setting.readingTableStickyHeader.title'], '显示'],
+        ['editor.searchRevealHint', zhCn['setting.searchRevealHint.title'], zhCn['settings.generalSection']],
+      ] as const) {
+        search.value = title
+        search.dispatchEvent(new Event('input'))
+        const matches = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-settings-result')]
+          .filter((entry) => entry.querySelector('strong')?.textContent === title)
+        expect(matches).toHaveLength(1)
+        expect(matches[0]!.querySelector('.vsidian-settings-result-category')?.textContent).toBe(pageTitle)
+        matches[0]!.click()
+        expect(search.value).toBe('')
+        expect(heading(parent)).toBe(pageTitle)
+        const control = parent.querySelector(`.vsidian-settings-item-located [data-setting-key="${key}"]`)
+        expect(control).not.toBeNull()
+        expect(document.activeElement).toBe(control)
+      }
+    } finally {
+      view.dispose()
+      parent.remove()
+    }
+  })
+
+  it('预览地图宽度仅在两个模式都关闭时灰化，任一重开就地解灰并保留宽度', () => {
+    const { parent, view } = makeView(PRODUCTION_SETTING_DEFINITIONS)
+    const minimapOff = { 'editor.minimapLive': false, 'editor.minimapReading': false, 'editor.minimapWidth': 150 }
+    view.handleHostMessage({ kind: 'settings.snapshot', values: minimapOff })
+    view.selectSection('display')
+    const width = parent.querySelector<HTMLInputElement>('[data-setting-key="editor.minimapWidth"]')!
+    const row = width?.closest('.vsidian-settings-item')
+    expect(width?.disabled).toBe(true)
+    expect(row?.classList.contains('vsidian-settings-item-disabled')).toBe(true)
+    for (const key of ['editor.minimapLive', 'editor.minimapReading']) {
+      view.handleHostMessage({ kind: 'settings.changed', values: { ...minimapOff, [key]: true } })
+      expect(width.disabled).toBe(false)
+      expect(row?.classList.contains('vsidian-settings-item-disabled')).toBe(false)
+      expect(width.value).toBe('150')
+    }
+    expect(parent.querySelector('[data-setting-key="editor.minimapWidth"]')).toBe(width)
+    view.dispose()
+  })
+
+  it('同一挂载切换中英文：侧栏、页标题、副题、卡片标题以及搜索分组即时重绘', () => {
+    const { parent, view } = makeView(PRODUCTION_SETTING_DEFINITIONS)
+    try {
+      view.selectSection('display')
+      const expectLocale = (messages: typeof en | typeof zhCn) => {
+        const title = messages['settings.displaySection']
+        expect(heading(parent)).toBe(title)
+        expect(parent.querySelector('.vsidian-settings-nav-item[aria-current="page"]')?.textContent).toBe(title)
+        expect(parent.querySelector('.vsidian-settings-subtitle')?.textContent)
+          .toBe(messages['settings.displaySectionDescription'])
+        expect(groupTitles(parent)).toEqual(groupKeys.map((key) => messages[key]))
+      }
+      expect(heading(parent)).toBe('显示')
+      expectLocale(zhCn)
+      installLocale('en', en)
+      expect(heading(parent)).toBe('Display')
+      expectLocale(en)
+      const search = parent.querySelector<HTMLInputElement>('input[type=search]')!
+      search.value = en['setting.htmlFadedSource.title']
+      search.dispatchEvent(new Event('input'))
+      const result = parent.querySelector('.vsidian-settings-result-category')
+      expect(result?.textContent).toBe(en['settings.displaySection'])
+      installLocale('zh-cn', zhCn)
+      expect(parent.querySelector('.vsidian-settings-result')).toBeNull()
+      search.value = ''
+      search.dispatchEvent(new Event('input'))
+      expectLocale(zhCn)
+    } finally {
+      view.dispose()
+      installLocale('zh-cn', zhCn)
+    }
+  })
+})
+
+describe('常规、编辑器、实验性功能与文件链接分组', () => {
   const sectionTitles = (parent: HTMLElement): string[] =>
     [...parent.querySelectorAll('.vsidian-settings-group-title')].map((el) => el.textContent ?? '')
   const groupItemTitles = (parent: HTMLElement, title: string): string[] =>
     [...sectionByTitle(parent, title).querySelectorAll(`.${SETTINGS_PAGE_CLASS_NAMES.item}`)]
       .map((el) => el.querySelector(`.${SETTINGS_PAGE_CLASS_NAMES.itemTitle}`)?.textContent ?? '')
-
-  it('侧栏内置分组为常规/编辑器/实验性功能（#296 三轮起 experimental.* 独立分组；附加分页另算）', () => {
-    const { parent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
-    expect(navTitles(parent)).toEqual([
-      zhCn['settings.generalSection'],
-      zhCn['settings.editorCategory'],
-      zhCn['settings.experimentalSection'],
-    ])
-  })
 
   it('实验性页仅呈表格行为，后台标签页保活迁至常规页且不在编辑器页呈现', () => {
     const { parent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
@@ -696,31 +819,16 @@ describe('分组重组二轮还原（#163 验收反馈：侧栏只留常规/编�
     expect(parent.querySelector('[data-setting-key^="experimental."]')).toBeNull()
   })
 
-  it('编辑器页内小节为显示/编辑/符号输入/代码块（#332 图片/引用视图迁出至文件与链接页）', () => {
-    const { parent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
+  it('编辑器页仍保留编辑、符号输入、代码块与中文分词四组', () => {
+    const wordSegment = new WordSegmentSection({ postMessage() {} })
+    const { parent } = makeView(PRODUCTION_SETTING_DEFINITIONS, [wordSegment])
     clickNav(parent, zhCn['settings.editorCategory'])
     expect(sectionTitles(parent)).toEqual([
-      zhCn['settings.groupDisplay'],
       zhCn['settings.groupEditing'],
       zhCn['settings.groupSymbols'],
       zhCn['settings.groupCodeblock'],
+      zhCn['wordSegment.title'],
     ])
-    // #298 迁组后「显示」小节不再收录 embed.* / hover.* 条目；#318 打开
-    // 提示（editor.searchRevealHint）随注册表顺序追加在末位，#423 阅读宽松
-    // 换行（editor.readingBreaks）同规则追加，#743 HTML 源码淡显同规则
-    expect(groupItemTitles(parent, zhCn['settings.groupDisplay']))
-      .toEqual([
-        zhCn['setting.editorLineNumbers.title'],
-        zhCn['setting.readableLineWidth.title'],
-        zhCn['setting.minimapLive.title'],
-        zhCn['setting.minimapReading.title'],
-        zhCn['setting.minimapWidth.title'],
-        zhCn['setting.searchRevealHint.title'],
-        zhCn['setting.readingBreaks.title'],
-        zhCn['setting.readingTableLayout.title'],
-        zhCn['setting.readingTableStickyHeader.title'],
-        zhCn['setting.htmlFadedSource.title'],
-      ])
     // #237 多光标（editor.multicursor 域落编辑组）
     expect(groupItemTitles(parent, zhCn['settings.groupEditing']))
       .toEqual([
@@ -746,6 +854,8 @@ describe('分组重组二轮还原（#163 验收反馈：侧栏只留常规/编�
       .map((el) => el.textContent ?? '')
     expect(editorItemTitles).not.toContain(zhCn['setting.imagePaste.title'])
     expect(editorItemTitles).not.toContain(zhCn['setting.hoverEnabled.title'])
+    expect(editorItemTitles).not.toContain(zhCn['setting.editorLineNumbers.title'])
+    expect(editorItemTitles).not.toContain(zhCn['setting.searchRevealHint.title'])
   })
 
   it('引用视图组（#298/#299）组内顺序：总开关 → 直接悬停显示 → 大纲悬停 → 跳转目标提示 → 外链 → 嵌入两项（#332 起在文件与链接页；#577 增大纲悬停）', () => {
@@ -804,33 +914,13 @@ describe('组标题图标机制（#263：编辑器页二级 h3 组字形；#265�
     return [...parent.querySelectorAll<HTMLElement>('.vsidian-settings-group-title')]
   }
 
-  it('四组标题均渲染图标（#332 图片/引用视图迁出后）：三枚内联字形与符号输入打字机资产都在文字前', () => {
-    const { parent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
-    const titles = groupTitleEls(parent)
-    expect(titles).toHaveLength(4)
-    const withIcon = [0, 1, 3]
-    for (const i of withIcon) {
-      const svg = titles[i]!.querySelector('svg')
-      expect(svg, `第 ${i} 组标题应带图标`).toBeTruthy()
-      // 图标在前、纯装饰（文字节点随后）
-      expect(titles[i]!.firstElementChild).toBe(svg)
-      expect(svg!.getAttribute('aria-hidden')).toBe('true')
-    }
-    const generated = titles[2]!.querySelector<HTMLElement>('.vsidian-settings-generated-icon')
-    expect(generated).toBeTruthy()
-    expect(titles[2]!.firstElementChild).toBe(generated)
-    expect(generated!.dataset.icon).toBe('typewriter')
-    expect(generated!.getAttribute('aria-hidden')).toBe('true')
-    expect(titles[2]!.textContent).toBe(zhCn['settings.groupSymbols'])
-  })
-
-  it('五组标题均渲染图标（#264 生产装配 + #332 迁出）：三枚内联字形 + 打字机/分词两枚生图资产', () => {
+  it('编辑器页四组各有图标：两枚内联字形与打字机、分词生图资产', () => {
     const wordSegment = new WordSegmentSection({ postMessage: () => {} })
     const { parent } = makeView(PRODUCTION_SETTING_DEFINITIONS, [wordSegment])
     const titles = groupTitleEls(parent)
-    expect(titles).toHaveLength(5)
-    // 内联三枚（显示/编辑/代码块）
-    for (const i of [0, 1, 3]) {
+    expect(titles).toHaveLength(4)
+    // 内联两枚（编辑、代码块）
+    for (const i of [0, 2]) {
       const svg = titles[i]!.querySelector('svg')
       expect(svg, `第 ${i} 组标题应带内联图标`).toBeTruthy()
       expect(titles[i]!.firstElementChild).toBe(svg)
@@ -838,25 +928,27 @@ describe('组标题图标机制（#263：编辑器页二级 h3 组字形；#265�
     }
     // 生图两枚走同一 generated-icon 槽（委托组经组对象 icon 槽登记）：
     // 符号输入 = 打字机、中文分词 = wordSegment，都在文字前、纯装饰
-    const generatedKinds = [2, 4].map((i) => {
+    const generatedKinds = [1, 3].map((i) => {
       const glyph = titles[i]!.querySelector<HTMLElement>('.vsidian-settings-generated-icon')
       expect(glyph, `第 ${i} 组标题应带生图资产图标`).toBeTruthy()
       expect(titles[i]!.firstElementChild).toBe(glyph)
       expect(glyph!.getAttribute('aria-hidden')).toBe('true')
       expect(titles[i]!.textContent).toBe(
-        i === 2 ? zhCn['settings.groupSymbols'] : zhCn['wordSegment.title'])
+        i === 1 ? zhCn['settings.groupSymbols'] : zhCn['wordSegment.title'])
       return glyph!.dataset.icon
     })
     expect(generatedKinds).toEqual(['typewriter', 'wordSegment'])
   })
 
-  it('字形与 v2 拍板清单一致：显示器/双 I 光标/尖括号（24 viewBox 单 path）', () => {
+  it('显示侧栏沿用显示器，编辑和代码块组继续使用双 I 光标与尖括号', () => {
     const { parent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
     const titles = groupTitleEls(parent)
-    const dOf = (i: number) => titles[i]!.querySelector('svg path')!.getAttribute('d')!
-    expect(dOf(0)).toBe('M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 21h8M12 17v4')
-    expect(dOf(1)).toBe('M7 4v16M5 4h4M5 20h4M17 4v16M15 4h4M15 20h4')
-    expect(dOf(3)).toBe('M8 7l-5 5 5 5M16 7l5 5-5 5')
+    const displayNav = [...parent.querySelectorAll('.vsidian-settings-nav-item')].find((el) => el.textContent === '显示')
+    expect(displayNav?.querySelector('svg path')?.getAttribute('d'))
+      .toBe('M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 21h8M12 17v4')
+    expect(titles[0]!.querySelector('svg path')?.getAttribute('d'))
+      .toBe('M7 4v16M5 4h4M5 20h4M17 4v16M15 4h4M15 20h4')
+    expect(titles[2]!.querySelector('svg path')?.getAttribute('d')).toBe('M8 7l-5 5 5 5M16 7l5 5-5 5')
   })
 
   it('样式契约：h3 flex+gap 布局、图标 16px 覆盖、行级 margin/padding/border 规则不变', async () => {
@@ -1032,13 +1124,11 @@ describe('后台标签页保活滑块', () => {
 })
 
 describe('可读行宽滑块（#175：number 型渲染为 range 控件）', () => {
-  /** 切到编辑器分组（可读行宽落编辑器组）并取滑块/值文本 */
+  /** 切到「显示」并取可读行宽滑块与本行值文本。 */
   function slider(parent: HTMLElement) {
-    const editorNav = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-settings-nav-item')]
-      .find((b) => b.textContent === zhCn['settings.editorCategory'])!
-    editorNav.click()
+    clickNav(parent, zhCn['settings.displaySection'])
     const input = parent.querySelector<HTMLInputElement>('input[type=range][data-setting-key="editor.readableLineWidth"]')!
-    const readout = parent.querySelector('.vsidian-settings-range-value')!
+    const readout = input.parentElement!.querySelector('.vsidian-settings-range-value')!
     return { input, readout }
   }
 
@@ -1165,11 +1255,12 @@ describe('外观合并分页（#231）', () => {
     result!.click()
   }
 
-  it('侧栏六条：常规、编辑器、文件与链接、实验性功能、快捷键、外观；「外观」为调色板图标', () => {
+  it('侧栏中「外观」排在快捷键之后，并保留调色板图标', () => {
     const { parent } = makeFullView()
     expect(navItems(parent).map((b) => b.textContent)).toEqual([
       zhCn['settings.generalSection'],
       zhCn['settings.editorCategory'],
+      zhCn['settings.displaySection'],
       zhCn['settings.filesLinksSection'],
       zhCn['settings.experimentalSection'],
       zhCn['keybindingSettings.title'],
@@ -1374,6 +1465,25 @@ describe('会话内恢复：uiState 上报与 focusSection.scroll 应用（面�
     view.handleHostMessage({ kind: 'settings.focusSection', section: 'appearance', scroll: 120 })
     expect(parent.querySelector('.vsidian-settings-heading')?.textContent).toBe(zhCn['appearance.title'])
     expect(mainEl(parent).scrollTop).toBe(120)
+  })
+
+  it('T01：上报 display id，重载恢复显示分页、侧栏高亮和主区滚动', () => {
+    const first = makeTrackedFullView()
+    first.view.selectSection('display')
+    expect(uiStateMessages(first.sent).at(-1)).toEqual({ kind: 'settings.uiState', section: 'display', scrollTop: 0 })
+    const main = mainEl(first.parent)
+    main.scrollTop = 240
+    main.dispatchEvent(new Event('scroll'))
+    const saved = uiStateMessages(first.sent).at(-1)!
+    expect(saved).toEqual({ kind: 'settings.uiState', section: 'display', scrollTop: 240 })
+    first.view.dispose()
+
+    const reopened = makeTrackedFullView()
+    reopened.view.handleHostMessage({ kind: 'settings.focusSection', section: saved.section, scroll: saved.scrollTop })
+    expect(reopened.parent.querySelector('.vsidian-settings-heading')?.textContent).toBe('显示')
+    expect(reopened.parent.querySelector('.vsidian-settings-nav-item[aria-current="page"]')?.textContent).toBe('显示')
+    expect(mainEl(reopened.parent).scrollTop).toBe(saved.scrollTop)
+    reopened.view.dispose()
   })
 
   it('focusSection section=index（#332 改名后分页 id 不变）：打开文件与链接页', () => {
