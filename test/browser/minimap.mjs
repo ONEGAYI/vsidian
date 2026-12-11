@@ -922,6 +922,127 @@ async function verifyNativeScrollbars() {
   }
 }
 
+// Inspect compositor pixels: distinct author colors can still map to the same
+// system color when Chromium paints a forced-colors page.
+async function verifyForcedColorScrollbars() {
+  for (const scheme of ['light', 'dark']) {
+    const page = await editorPage(DOC, { width: 980, height: 580 }, 1)
+    try {
+      await switchTheme(page, scheme)
+      await page.emulateMedia({ forcedColors: 'active', colorScheme: scheme })
+      const palette = await page.evaluate(scheme => {
+        if (!matchMedia('(forced-colors: active)').matches ||
+            !matchMedia('(prefers-color-scheme: ' + scheme + ')').matches) return null
+        const chip = document.createElement('span')
+        document.body.append(chip)
+        const ctx = document.createElement('canvas').getContext('2d')
+        chip.style.backgroundColor = 'Canvas'
+        const background = getComputedStyle(chip).backgroundColor
+        const colors = Object.fromEntries(['Canvas', 'CanvasText', 'Highlight', 'GrayText'].map(name => {
+          chip.style.backgroundColor = name
+          ctx.fillStyle = background
+          ctx.fillRect(0, 0, 1, 1)
+          ctx.fillStyle = getComputedStyle(chip).backgroundColor
+          ctx.fillRect(0, 0, 1, 1)
+          return [name, [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3)]
+        }))
+        chip.remove()
+        return colors
+      }, scheme)
+      assert.ok(palette, scheme + ': forced-colors emulation is active')
+      const brightness = palette.Canvas.reduce((sum, channel) => sum + channel, 0)
+      assert.equal(brightness > 3 * 127, scheme === 'light', 'the emulated palette uses the requested Canvas')
+      const rail = page.locator('.vsidian-minimap-scrollbar')
+      const thumb = rail.locator('.vsidian-minimap-scrollbar-thumb')
+      const up = page.locator('.vsidian-minimap-scroll-step[data-direction="up"]')
+      const down = page.locator('.vsidian-minimap-scroll-step[data-direction="down"]')
+
+      async function paint(file) {
+        const [track, handle, top, bottom] = await Promise.all([rail, thumb, up, down].map(el => el.boundingBox()))
+        const clip = { x: track.x, y: top.y, width: track.width, height: bottom.y + bottom.height - top.y }
+        const png = await page.screenshot({ clip, path: file && path.join(evidence, file + '.png') })
+        const xy = (box, atEdge = false) => [
+          Math.floor(box.x - clip.x + (atEdge ? 0 : box.width / 2)),
+          Math.floor(box.y - clip.y + box.height / 2),
+        ]
+        return page.evaluate(async ({ source, points }) => {
+          const img = new Image()
+          img.src = 'data:image/png;base64,' + source
+          await img.decode()
+          const canvas = document.createElement('canvas')
+          canvas.width = img.width
+          canvas.height = img.height
+          const ctx = canvas.getContext('2d')
+          ctx.drawImage(img, 0, 0)
+          return Object.fromEntries(Object.entries(points).map(([key, [x, y]]) =>
+            [key, [...ctx.getImageData(x, y, 1, 1).data].slice(0, 3)]))
+        }, { source: png.toString('base64'), points: {
+          track: xy(track, true), thumb: xy(handle), up: xy(top), down: xy(bottom), upRim: xy(top, true),
+        } })
+      }
+
+      for (const next of ['live', 'reading']) {
+        await mode(page, next)
+        const scroll = page.locator(next === 'live' ? liveSelector : readingSelector)
+        for (const enabled of [false, true]) {
+          const label = 'forced-' + scheme + '-' + next + '-' + (enabled ? 'open' : 'closed')
+          await set(page, { 'editor.minimapLive': enabled, 'editor.minimapReading': enabled })
+          await scroll.evaluate(el => { el.scrollTop = 0; document.activeElement?.blur() })
+          await page.mouse.move(100, 100)
+          await settle(page)
+          assert.equal(await page.locator(canvasSelector).isVisible(), enabled, label)
+          const native = await scroll.evaluate(el => ({
+            gutter: el.offsetWidth - el.clientWidth, scrollable: el.scrollHeight > el.clientHeight,
+          }))
+          assert.deepEqual(native, { gutter: 0, scrollable: true }, label + ': native vertical gutter')
+          const start = await paint(label)
+          await writeFile(path.join(evidence, label + '.json'), JSON.stringify({ palette, native, start }, null, 2))
+          assert.notDeepEqual(start.thumb, start.track, label + ': thumb must paint against the rail')
+          assert.deepEqual(start.track, palette.Canvas, label + ': track uses Canvas')
+          assert.deepEqual(start.thumb, palette.CanvasText, label + ': thumb uses CanvasText')
+          assert.equal(await up.getAttribute('aria-disabled'), 'true', label + ': up disabled at start')
+          assert.deepEqual(start.up, palette.GrayText, label + ': disabled up glyph paints')
+          assert.deepEqual(start.down, palette.CanvasText, label + ': down glyph paints')
+          await thumb.hover()
+          assert.deepEqual((await paint()).thumb, palette.Highlight, label + ': the hovered thumb paints')
+          await up.click({ force: true })
+          assert.equal(await scroll.evaluate(el => el.scrollTop), 0, label + ': disabled up arrow does not move')
+          await down.click()
+          assert.ok(await scroll.evaluate(el => el.scrollTop) > 0, label + ': down arrow scrolls')
+          await page.mouse.move(100, 100)
+          await down.focus()
+          await page.keyboard.press('Shift+Tab')
+          assert.equal(await up.evaluate(el => el.matches(':focus-visible')), true, label + ': arrow keyboard focus')
+          assert.deepEqual((await paint(label + '-arrow-focus')).upRim, palette.Highlight, label + ': arrow focus paints')
+          await page.keyboard.press('Shift+Tab')
+          assert.equal(await rail.evaluate(el => el.matches(':focus-visible')), true, label + ': rail keyboard focus')
+          assert.deepEqual((await paint(label + '-rail-focus')).track, palette.Highlight, label + ': rail focus paints')
+          await page.keyboard.press('End')
+          await settle(page)
+          assert.equal(await down.getAttribute('aria-disabled'), 'true', label + ': down disabled at end')
+          const end = await paint()
+          assert.deepEqual(end.down, palette.GrayText, label + ': disabled down glyph paints')
+          assert.deepEqual(end.up, palette.CanvasText, label + ': enabled up glyph paints')
+        }
+      }
+
+      await page.evaluate(() => window.minimapFixture.init('Short note'))
+      for (const next of ['live', 'reading']) {
+        await mode(page, next)
+        for (const enabled of [false, true]) {
+          await set(page, { 'editor.minimapLive': enabled, 'editor.minimapReading': enabled })
+          await settle(page)
+          assert.equal(await rail.getAttribute('aria-disabled'), 'true', 'short note disables the rail')
+          const disabled = await paint()
+          assert.deepEqual([disabled.thumb, disabled.up, disabled.down], Array(3).fill(palette.GrayText),
+            scheme + ' ' + next + ': disabled controls paint with GrayText')
+        }
+      }
+      pass('强制颜色 ' + scheme + '：双模式开关地图时，滚条、箭头、焦点和禁用态实绘')
+    } finally { await page.close() }
+  }
+}
+
 async function verifySplitMinimapModes() {
   const prefix = Array.from({ length: 72 }, (_, i) => 'Survey entry ' + i + '\n').join('\n')
   const codeLine = prefix.split('\n').length + 1
@@ -2369,8 +2490,11 @@ async function verifyFunctionalMinimap() {
 try {
   fixture = await startFixtureScriptServer(bundle)
   if (isolatedTyping) await verifyPlainTyping(true)
-  else if (isolatedScrollbars) await verifyNativeScrollbars()
-  else { await verifyNativeScrollbars(); await verifyFunctionalMinimap() }
+  else {
+    await verifyForcedColorScrollbars()
+    await verifyNativeScrollbars()
+    if (!isolatedScrollbars) await verifyFunctionalMinimap()
+  }
   assert.deepEqual(errors, [])
   pass('零页面异常')
 } finally {

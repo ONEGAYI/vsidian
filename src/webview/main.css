@@ -721,6 +721,29 @@ body.vscode-light #app {
   outline-offset: -2px;
 }
 
+/* 强制颜色下，两个 div 的普通背景会被重映射为同一个 Canvas。 */
+@media (forced-colors: active) {
+  .vsidian-minimap-scrollbar { background-color: Canvas; }
+  .vsidian-minimap-scrollbar-thumb { background-color: CanvasText; }
+
+  .vsidian-minimap-scrollbar-thumb:hover,
+  .vsidian-minimap[data-dragging="rail"] .vsidian-minimap-scrollbar-thumb {
+    background-color: Highlight;
+  }
+
+  .vsidian-minimap-scrollbar[aria-disabled="true"] .vsidian-minimap-scrollbar-thumb {
+    background-color: GrayText;
+  }
+
+  .vsidian-minimap-scroll-step { background-color: Canvas; color: CanvasText; }
+  .vsidian-minimap-scroll-step:is(:hover, :active) { color: Highlight; }
+  .vsidian-minimap-scroll-step[aria-disabled="true"] { color: GrayText; opacity: 1; }
+
+  .vsidian-minimap :is(.vsidian-minimap-scrollbar, .vsidian-minimap-scroll-step):focus-visible {
+    outline-color: Highlight;
+  }
+}
+
 .vsidian-minimap-palette {
   width: var(--_vsidian-minimap-size);
   position: absolute;
