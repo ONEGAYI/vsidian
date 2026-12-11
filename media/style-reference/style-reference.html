@@ -1448,7 +1448,7 @@ ul.legend { padding-left: 18px; font-size: 13px; }
     </article>
   </section>
   <section class="domain" data-domain="chrome">
-    <h1 style="font-size:19px;margin-bottom:4px">界面域（147 条）</h1>
+    <h1 style="font-size:19px;margin-bottom:4px">界面域（158 条）</h1>
     <p class="note">界面域条目（#133 起逐项核实）：静态入口经探针在真实渲染中断言，交互态入口由浏览器/集成套件按行为路径验证；第三方渲染器（KaTeX/Mermaid）内部 DOM 不承诺为稳定接口（见各域「限制」类目）。</p>
     <h2>界面域 · 公式（5）</h2>
     <article class="entry" id="live-math">
@@ -3486,6 +3486,139 @@ ul.legend { padding-left: 18px; font-size: 13px; }
 }</code></pre>
       <p class="verify">验证：浏览器 minimap（绘制与交互）</p>
       <p class="life">引入：预览地图 Phase 1（2026-12-09）</p>
+    </article>
+    <h2>界面域 · Git 变更提示（11）</h2>
+    <article class="entry" id="git-gutter">
+      <h3><code>.vsidian-git-gutter</code><span class="eid">git-gutter</span></h3>
+      <p class="purpose">主 Live 编辑器的 Git 变更列，不参与正文列宽分配。</p>
+      <p class="views"><span class="badge">实时预览</span> <span class="support support-none">none</span></p>
+<p class="states">状态：仅设置「显示行级 Git 变更提示」开启时装配；阅读、嵌入与悬停不装配。</p>
+      <p class="obsidian">Obsidian 对应：无（Vsidian 自有 Git 装订线）</p>
+
+      <p class="dom">DOM 关系：在 .cm-gutters 内、标题折叠列之前的零宽列；行号开启时位于 .cm-lineNumbers 之后。</p>
+      <pre><code>.vsidian-git-gutter { overflow: visible; }</code></pre>
+      <p class="verify">验证：单元 gitGutterCssContract：布局、形态与主题变量；浏览器 gitGutter：计算样式、像素与真实鼠标；真宿主 view.state.paint.gitGutter：实际绘制与设置热切换</p>
+      <p class="life">引入：#782</p>
+    </article>
+    <article class="entry" id="git-gutter-marker">
+      <h3><code>.vsidian-git-gutter-marker</code><span class="eid">git-gutter-marker</span></h3>
+      <p class="purpose">可见行块的定位容器，正文折叠或替换时合并对应源行的变更。</p>
+      <p class="views"><span class="badge">实时预览</span> <span class="support support-none">none</span></p>
+<p class="states">状态：data-line 与 data-end-line 表示覆盖的源行区间（1-based，含两端）。</p>
+      <p class="obsidian">Obsidian 对应：无（Vsidian 自有 Git 装订线）</p>
+
+      <p class="dom">DOM 关系：.vsidian-git-gutter 的 .cm-gutterElement 行格内绝对定位，不占宽。</p>
+      <pre><code>.vsidian-git-gutter-marker[data-line=&quot;1&quot;] { opacity: 0.9; }</code></pre>
+      <p class="verify">验证：单元 gitGutterCssContract：布局、形态与主题变量；浏览器 gitGutter：计算样式、像素与真实鼠标；真宿主 view.state.paint.gitGutter：实际绘制与设置热切换</p>
+      <p class="life">引入：#782</p>
+    </article>
+    <article class="entry" id="git-gutter-bar">
+      <h3><code>.vsidian-git-gutter-bar</code><span class="eid">git-gutter-bar</span></h3>
+      <p class="purpose">新增或修改竖条；悬停加宽而不推动正文。</p>
+      <p class="views"><span class="badge">实时预览</span> <span class="support support-none">none</span></p>
+<p class="states">状态：data-kind 为 added 或 modified；data-layer 为 unstaged（实心）或 staged（斜纹）。双层同时命中时未暂存叠在前，已暂存斜纹在侧边露出。</p>
+      <p class="obsidian">Obsidian 对应：无（Vsidian 自有 Git 装订线）</p>
+
+      <p class="dom">DOM 关系：定位容器 .vsidian-git-gutter-marker 的子元素；存在删除时为端部三角留位。</p>
+      <pre><code>.vsidian-git-gutter-bar[data-layer=&quot;staged&quot;] { opacity: 0.85; }</code></pre>
+      <p class="verify">验证：单元 gitGutterCssContract：布局、形态与主题变量；浏览器 gitGutter：计算样式、像素与真实鼠标；真宿主 view.state.paint.gitGutter：实际绘制与设置热切换</p>
+      <p class="life">引入：#782</p>
+    </article>
+    <article class="entry" id="git-gutter-deletion-slot">
+      <h3><code>.vsidian-git-gutter-deletion-slot</code><span class="eid">git-gutter-deletion-slot</span></h3>
+      <p class="purpose">删除提示与三角命中区域，使用统一 data-tooltip。</p>
+      <p class="views"><span class="badge">实时预览</span> <span class="support support-none">none</span></p>
+<p class="states">状态：data-edge 为 top（首行前删）或 bottom（其余删除）；同位双层共用锚点。</p>
+      <p class="obsidian">Obsidian 对应：无（Vsidian 自有 Git 装订线）</p>
+
+      <p class="dom">DOM 关系：.vsidian-git-gutter-marker 的行块顶或底沿。</p>
+      <pre><code>.vsidian-git-gutter-deletion-slot[data-edge=&quot;top&quot;] { opacity: 0.9; }</code></pre>
+      <p class="verify">验证：单元 gitGutterCssContract：布局、形态与主题变量；浏览器 gitGutter：计算样式、像素与真实鼠标；真宿主 view.state.paint.gitGutter：实际绘制与设置热切换</p>
+      <p class="life">引入：#782</p>
+    </article>
+    <article class="entry" id="git-gutter-deletion">
+      <h3><code>.vsidian-git-gutter-deletion</code><span class="eid">git-gutter-deletion</span></h3>
+      <p class="purpose">SVG 删除三角，独立于新增或修改竖条。</p>
+      <p class="views"><span class="badge">实时预览</span> <span class="support support-none">none</span></p>
+<p class="states">状态：data-layer 为 unstaged（实心）或 staged（空心描边）；同位双层时实心嵌在描边内。</p>
+      <p class="obsidian">Obsidian 对应：无（Vsidian 自有 Git 装订线）</p>
+
+      <p class="dom">DOM 关系：.vsidian-git-gutter-deletion-slot 内的 SVG。</p>
+      <pre><code>.vsidian-git-gutter-deletion[data-layer=&quot;staged&quot;] polygon { stroke-width: 1px; }</code></pre>
+      <p class="verify">验证：单元 gitGutterCssContract：布局、形态与主题变量；浏览器 gitGutter：计算样式、像素与真实鼠标；真宿主 view.state.paint.gitGutter：实际绘制与设置热切换</p>
+      <p class="life">引入：#782</p>
+    </article>
+    <article class="entry" id="var-git-gutter-added">
+      <h3><code>--vsidian-git-gutter-added</code><span class="eid">var-git-gutter-added</span></h3>
+      <p class="purpose">未暂存新增色，默认取 --vscode-editorGutter-addedBackground。</p>
+      <p class="views"><span class="badge">实时预览</span> <span class="support support-none">none</span></p>
+<p class="states">状态：实心竖条。</p>
+      <p class="obsidian">Obsidian 对应：无（Vsidian 自有 Git 装订线）</p>
+
+      <p class="dom">DOM 关系：定义于 #app，可在主 Live 装订线范围内覆盖。</p>
+      <pre><code>#app { --vsidian-git-gutter-added: var(--vscode-editorGutter-addedBackground); }</code></pre>
+      <p class="verify">验证：单元 gitGutterCssContract：布局、形态与主题变量；浏览器 gitGutter：计算样式、像素与真实鼠标；真宿主 view.state.paint.gitGutter：实际绘制与设置热切换</p>
+      <p class="life">引入：#782</p>
+    </article>
+    <article class="entry" id="var-git-gutter-added-staged">
+      <h3><code>--vsidian-git-gutter-added-staged</code><span class="eid">var-git-gutter-added-staged</span></h3>
+      <p class="purpose">已暂存新增色，默认取 --vscode-editorGutter-addedSecondaryBackground；缺失时回落 --vsidian-git-gutter-added。</p>
+      <p class="views"><span class="badge">实时预览</span> <span class="support support-none">none</span></p>
+<p class="states">状态：斜纹竖条。</p>
+      <p class="obsidian">Obsidian 对应：无（Vsidian 自有 Git 装订线）</p>
+
+      <p class="dom">DOM 关系：定义于 #app，可在主 Live 装订线范围内覆盖。</p>
+      <pre><code>#app { --vsidian-git-gutter-added-staged: var(--vsidian-git-gutter-added); }</code></pre>
+      <p class="verify">验证：单元 gitGutterCssContract：布局、形态与主题变量；浏览器 gitGutter：计算样式、像素与真实鼠标；真宿主 view.state.paint.gitGutter：实际绘制与设置热切换</p>
+      <p class="life">引入：#782</p>
+    </article>
+    <article class="entry" id="var-git-gutter-modified">
+      <h3><code>--vsidian-git-gutter-modified</code><span class="eid">var-git-gutter-modified</span></h3>
+      <p class="purpose">未暂存修改色，默认取 --vscode-editorGutter-modifiedBackground。</p>
+      <p class="views"><span class="badge">实时预览</span> <span class="support support-none">none</span></p>
+<p class="states">状态：实心竖条。</p>
+      <p class="obsidian">Obsidian 对应：无（Vsidian 自有 Git 装订线）</p>
+
+      <p class="dom">DOM 关系：定义于 #app，可在主 Live 装订线范围内覆盖。</p>
+      <pre><code>#app { --vsidian-git-gutter-modified: var(--vscode-editorGutter-modifiedBackground); }</code></pre>
+      <p class="verify">验证：单元 gitGutterCssContract：布局、形态与主题变量；浏览器 gitGutter：计算样式、像素与真实鼠标；真宿主 view.state.paint.gitGutter：实际绘制与设置热切换</p>
+      <p class="life">引入：#782</p>
+    </article>
+    <article class="entry" id="var-git-gutter-modified-staged">
+      <h3><code>--vsidian-git-gutter-modified-staged</code><span class="eid">var-git-gutter-modified-staged</span></h3>
+      <p class="purpose">已暂存修改色，默认取 --vscode-editorGutter-modifiedSecondaryBackground；缺失时回落 --vsidian-git-gutter-modified。</p>
+      <p class="views"><span class="badge">实时预览</span> <span class="support support-none">none</span></p>
+<p class="states">状态：斜纹竖条。</p>
+      <p class="obsidian">Obsidian 对应：无（Vsidian 自有 Git 装订线）</p>
+
+      <p class="dom">DOM 关系：定义于 #app，可在主 Live 装订线范围内覆盖。</p>
+      <pre><code>#app { --vsidian-git-gutter-modified-staged: var(--vsidian-git-gutter-modified); }</code></pre>
+      <p class="verify">验证：单元 gitGutterCssContract：布局、形态与主题变量；浏览器 gitGutter：计算样式、像素与真实鼠标；真宿主 view.state.paint.gitGutter：实际绘制与设置热切换</p>
+      <p class="life">引入：#782</p>
+    </article>
+    <article class="entry" id="var-git-gutter-deleted">
+      <h3><code>--vsidian-git-gutter-deleted</code><span class="eid">var-git-gutter-deleted</span></h3>
+      <p class="purpose">未暂存删除色，默认取 --vscode-editorGutter-deletedBackground。</p>
+      <p class="views"><span class="badge">实时预览</span> <span class="support support-none">none</span></p>
+<p class="states">状态：实心三角。</p>
+      <p class="obsidian">Obsidian 对应：无（Vsidian 自有 Git 装订线）</p>
+
+      <p class="dom">DOM 关系：定义于 #app，可在主 Live 装订线范围内覆盖。</p>
+      <pre><code>#app { --vsidian-git-gutter-deleted: var(--vscode-editorGutter-deletedBackground); }</code></pre>
+      <p class="verify">验证：单元 gitGutterCssContract：布局、形态与主题变量；浏览器 gitGutter：计算样式、像素与真实鼠标；真宿主 view.state.paint.gitGutter：实际绘制与设置热切换</p>
+      <p class="life">引入：#782</p>
+    </article>
+    <article class="entry" id="var-git-gutter-deleted-staged">
+      <h3><code>--vsidian-git-gutter-deleted-staged</code><span class="eid">var-git-gutter-deleted-staged</span></h3>
+      <p class="purpose">已暂存删除色，默认取 --vscode-editorGutter-deletedSecondaryBackground；缺失时回落 --vsidian-git-gutter-deleted。</p>
+      <p class="views"><span class="badge">实时预览</span> <span class="support support-none">none</span></p>
+<p class="states">状态：空心描边三角。</p>
+      <p class="obsidian">Obsidian 对应：无（Vsidian 自有 Git 装订线）</p>
+
+      <p class="dom">DOM 关系：定义于 #app，可在主 Live 装订线范围内覆盖。</p>
+      <pre><code>#app { --vsidian-git-gutter-deleted-staged: var(--vsidian-git-gutter-deleted); }</code></pre>
+      <p class="verify">验证：单元 gitGutterCssContract：布局、形态与主题变量；浏览器 gitGutter：计算样式、像素与真实鼠标；真宿主 view.state.paint.gitGutter：实际绘制与设置热切换</p>
+      <p class="life">引入：#782</p>
     </article>
   </section>
 <p style="margin-top:48px;color:color-mix(in srgb, currentColor 50%, transparent);font-size:12px">由 src/shared/styleContract.ts 生成（scripts/genStyleGuide.mjs）；产物一致性由 test/unit/styleGuideGen.test.ts 钉住。</p>

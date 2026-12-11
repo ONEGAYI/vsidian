@@ -32,7 +32,7 @@ VSCode 全工作区搜索（Ctrl+Shift+F）命中 `.md` 后点击结果条目：
 显式命令是零歧义但「打开后需再按一步」的入口；本节为该路径补一个**可见的增强入口**：面板首次激活时右下角弹宿主通知气泡（`showInformationMessage`），带「定位」按钮，点击即执行与命令完全相同的定位链路（同一 `searchRevealLocateWithFeedback` 执行体——串行化、轮询捕获、行文本校验、分型失败通知全部复用，不另写路径）。
 
 - **触发**：面板激活的两种形态都覆盖——①`webviewPanel.onDidChangeViewState` 的 `active` 分支（tab 切换/分组聚焦）；②**打开即激活**形态直接查 resolve 时刻的 `webviewPanel.active` 初始态（1.82.3 实测：`vscode.open` 等打开链路创建面板即 active，viewState 变化事件零触发——弹回源码的 bounceToSource 对同形态同样直查初始态；两条路径由去重 Set 保证每会话至多合计一条）。门控 = 会话内该文档 URI 未提示过（内存 `Set<uriString>` 去重，会话级不持久化）**且** 设置开关 `editor.searchRevealHint` 开启。每文档每会话最多一条（带按钮通知不自动消失，去重是噪音上限）；仅实际弹出才记账——设置关闭期间的激活不占用名额，重开设置后该文档仍可提示一次。门控纯函数 `shouldShowSearchRevealHint`（`src/host/searchReveal.ts`，单测钉住）。
-- **通知形态**：单按钮（`host.searchRevealHintLocate`「定位」）。不设「不再提示」按钮——关闭路径走设置页（编辑器页「显示」小节「搜索定位打开提示」，默认关——2026-10-04 用户裁定：提示是猜测性的，由用户显式开启）。
+- **通知形态**：单按钮（`host.searchRevealHintLocate`「定位」）。不设「不再提示」按钮——开关位于设置页「常规 → 从搜索打开时提示定位」，默认关闭（2026-10-04 用户裁定：提示是猜测性的，由用户显式开启）。
 - **零副作用边界（与被停止的自动捕获的本质区别）**：弹出提示本身**不做任何剪贴板/捕获/定位动作**。自动捕获在激活时刻就 copyMatch 扰动剪贴板并可能误定位；本提示只在用户点击按钮后才进入既有显式链路，意图由点击确认。判定不通过时同样零动作。
 - **测试钩子形态**：`VSIDIAN_TEST_HOOKS=1` 下通知本体不弹（editorGuard 先例——真通知堆积干扰自动化），提示观测记录（`_test.takeSearchRevealHintLog`，take 语义取后清空）照常保留供断言。按钮→定位链路与显式命令同函数，由「显式命令矩阵」用例等价覆盖；通知气泡不可程序化点击，点击路径见人工验证清单。
 

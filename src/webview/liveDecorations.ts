@@ -1811,10 +1811,22 @@ export interface GridTableSegment {
   to: number
 }
 
-function isGridLineClass(specClass: string | undefined): boolean {
-  const classes: string[] = specClass?.split(' ') ?? []
-  return classes.includes(LIVE_CLASS_NAMES.tableGridRow) ||
-    classes.includes(LIVE_CLASS_NAMES.tableGridDelimiter)
+type TableGridLineKind = 'delimiter' | 'header' | 'data'
+
+/** 行号与 Git 装订线共用实际行装饰的表格分类；光标显形时分隔行不再算隐藏。 */
+export function tableGridLineKind(specClass: string | undefined): TableGridLineKind | null {
+  const classes = specClass?.split(' ') ?? []
+  if (classes.includes(LIVE_CLASS_NAMES.tableGridDelimiter)) return 'delimiter'
+  if (!classes.includes(LIVE_CLASS_NAMES.tableGridRow)) return null
+  return classes.includes(LIVE_CLASS_NAMES.tableHeaderLine) ? 'header' : 'data'
+}
+
+export function tableGridLineKindAt(decos: DecorationSet, pos: number): TableGridLineKind | null {
+  let kind: TableGridLineKind | null = null
+  decos.between(pos, pos, (from, to, deco) => {
+    if (from === pos && to === pos) kind = tableGridLineKind(deco.spec.class) ?? kind
+  })
+  return kind
 }
 
 /** 从行装饰提取区间内的网格行段：行首点装饰带网格类的行号聚合成连续段
@@ -1831,7 +1843,7 @@ function deriveGridSegments(
   for (const range of ranges) {
     decos.between(range.from, range.to, (from, to, deco) => {
       if (to !== from) return // 行装饰为行首点区间
-      if (!isGridLineClass(deco.spec.class)) return
+      if (!tableGridLineKind(deco.spec.class)) return
       lines.add(doc.lineAt(from).number)
     })
   }

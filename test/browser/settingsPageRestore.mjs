@@ -51,46 +51,30 @@ try {
     window.sentMessages.filter((m) => m.kind === 'settings.uiState'))
   const mainEl = () => page.locator('.vsidian-settings-main')
 
-  // ---- 首次打开：切到「编辑器」分页 → 真实滚动 → uiState 上报 ----
-  // （选编辑器分页：六组设置行在 720px 视口下内容足够长，滚动可复位可恢复）
+  // 「显示」分页上报稳定 id 与真实滚动位置，再按宿主记忆重建同一分页。
   await loadSettingsPage()
-  await page.locator('.vsidian-settings-nav-item').first().waitFor()
-  await page.getByRole('button', { name: zhCn['settings.editorCategory'], exact: true }).click()
-  await page.waitForFunction(() =>
-    window.sentMessages.some((m) => m.kind === 'settings.uiState' && m.section === 'editor'))
-  assert.equal((await uiStates()).at(-1).scrollTop, 0, '切页后应上报复位后的滚动 0')
-  // 真实布局滚动：设置后读回实际值（内容不足时被钳制），断言上报与实际一致
-  const scrolled = await page.evaluate(() => {
-    const main = document.querySelector('.vsidian-settings-main')
-    main.scrollTop = 300
-    return main.scrollTop
+  const displayNav = page.getByRole('button', { name: zhCn['settings.displaySection'], exact: true })
+  await displayNav.click()
+  assert.deepEqual((await uiStates()).at(-1), { kind: 'settings.uiState', section: 'display', scrollTop: 0 })
+  const scrolled = await mainEl().evaluate((el) => {
+    el.scrollTop = 300
+    return el.scrollTop
   })
-  assert.ok(scrolled > 0, '编辑器分页内容应可滚动（否则恢复断言无意义）')
+  assert.ok(scrolled > 0, '显示页应可滚动，否则恢复验证无意义')
   await page.waitForFunction(() =>
-    window.sentMessages.some((m) => m.kind === 'settings.uiState' && m.section === 'editor' && m.scrollTop > 0))
-  // 上报值经 Math.round 取整（协议守卫只收非负整数），与原始 readback 的
-  // 比对须在取整后进行——分数缩放环境下 readback 可为小数，精确比对原值
-  // 会 flake
-  assert.equal((await uiStates()).at(-1).scrollTop, Math.round(scrolled), '滚动事件应上报取整后的滚动位置')
+    window.sentMessages.some((m) => m.kind === 'settings.uiState' && m.section === 'display' && m.scrollTop > 0))
+  const saved = (await uiStates()).at(-1)
+  assert.deepEqual(saved, { kind: 'settings.uiState', section: 'display', scrollTop: Math.round(scrolled) })
 
-  // ---- 重载（= 面板关闭重开/隐藏释放后的 webview 重建）：假宿主按记忆
-  // 补发恢复定位（与宿主实现同形态：settings.get 应答后 focusSection 带 scroll）----
-  await loadSettingsPage([{ kind: 'settings.focusSection', section: 'editor', scroll: scrolled }])
-  await page.locator('.vsidian-settings-nav-item').first().waitFor()
-  // 恢复布局层断言：渲染「编辑器」分页且主区滚动回到记忆值（回放值=应用
-  // 值=读回值，链路自洽，不经取整）
-  await page.getByRole('heading', { name: zhCn['settings.editorCategory'] }).waitFor()
+  await loadSettingsPage([{ kind: 'settings.focusSection', section: saved.section, scroll: saved.scrollTop }])
+  await page.getByRole('heading', { level: 2, name: zhCn['settings.displaySection'], exact: true }).waitFor()
+  assert.equal(await displayNav.getAttribute('aria-current'), 'page')
   await page.waitForFunction((expected) =>
-    document.querySelector('.vsidian-settings-main').scrollTop === expected, scrolled)
-  assert.equal(await mainEl().evaluate((el) => el.scrollTop), scrolled, '重载后滚动应恢复到记忆位置')
-  // 恢复应用后的上报闭环：切页（render）与滚动恢复（scroll 事件）均上报，
-  // 宿主记忆收敛到 {editor, 恢复值}（上报侧取整后比对，理由同上）
+    document.querySelector('.vsidian-settings-main').scrollTop === expected, saved.scrollTop)
   await page.waitForFunction((expected) => {
-    const states = window.sentMessages.filter((m) => m.kind === 'settings.uiState')
-    const last = states.at(-1)
-    return last && last.section === 'editor' && last.scrollTop === expected
-  }, Math.round(scrolled))
-  assert.equal(await mainEl().evaluate((el) => el.scrollTop), scrolled, '重载后滚动应恢复到记忆位置')
+    const last = window.sentMessages.filter((m) => m.kind === 'settings.uiState').at(-1)
+    return last?.section === 'display' && last.scrollTop === expected
+  }, saved.scrollTop)
 
   // ---- 快捷键分页输入态恢复（PR #346 方案 A：state 载荷）----
   // 快捷键页此前是会话内恢复的漏网之鱼：分页 id 与主区滚动经 uiState 恢复
@@ -99,7 +83,6 @@ try {
   // 可滚性保障：主区高度在装载注入中压到 420px（loadSettingsPage 固定
   // 样式，重载同样生效），overrides 覆盖表格族七操作——userAssigned 筛选
   // 下七行（标题均含「表格」），内容超出可视高，滚动恢复断言才有意义
-  // （选 editor 分页的同款理由）
   const kbOverrides = {}
   const tableOpIds = ['tableCreate', 'insertRowAbove', 'insertRowBelow', 'deleteRow',
     'insertColumnLeft', 'insertColumnRight', 'deleteColumn']

@@ -47,6 +47,7 @@ export const zhCn: Record<MessageKey, string> = {
   'styleRef.category.wikilinkSuggest': '双链联想候选',
   'styleRef.category.minimap': '预览地图',
   'styleRef.category.headingFold': '标题折叠',
+  'styleRef.category.gitGutter': 'Git 变更提示',
   // ---- wikilinkSuggest.（双链文件联想候选，#376 T01）----
   'wikilinkSuggest.list.ariaLabel': '双链联想候选',
   'wikilinkSuggest.status.loading': '正在搜索文件…',
@@ -101,11 +102,14 @@ export const zhCn: Record<MessageKey, string> = {
   'settings.searchResults': '搜索结果',
   'settings.searchCount': '找到 {count} 项设置',
   'settings.searchEmpty': '未找到匹配的设置，请尝试其他关键词。',
-  'settings.editorSubtitle': '调整编辑与显示效果。更改会自动保存。',
+  'settings.editorSubtitle': '调整编辑、输入和代码块设置。更改会自动保存。',
   'settings.empty': '暂无可配置项。',
-  /** 设置页编辑器分组页内的组内小节标题（#163 二轮还原：侧栏只留
-   *  常规/编辑器，分类以下方组内标题呈现——group* 键族） */
-  'settings.groupDisplay': '显示',
+  /** 显示分页及页内三个设置组 */
+  'settings.displaySection': '显示',
+  'settings.displaySectionDescription': '调整版面、预览地图，以及实时预览和阅读模式的显示效果。更改会自动保存。',
+  'settings.groupLayoutAndMinimap': '版面与预览地图',
+  'settings.groupLivePreview': '实时预览',
+  'settings.groupReadingMode': '阅读模式',
   /** 设置页「常规」分组标题（#96 general.* 设置项的归属分组） */
   'settings.generalSection': '常规',
   /** 设置页「常规」分组副文案（对齐「编辑器」分组的说明句式） */
@@ -356,6 +360,16 @@ export const zhCn: Record<MessageKey, string> = {
   // ---- setting.（设置项定义）----
   'setting.editorLineNumbers.title': '显示行号',
   'setting.editorLineNumbers.description': '在实时预览编辑区左侧显示源文件行号（阅读模式不显示）。',
+  'setting.gitGutter.title': '显示行级 Git 变更提示',
+  'setting.gitGutter.description': '在实时预览主编辑器左侧标记已暂存和未暂存的 Git 变更，关闭行号后仍可显示。',
+  'gitGutter.added': '新增',
+  'gitGutter.modified': '修改',
+  'gitGutter.deletedOne': '删除 {count} 行',
+  'gitGutter.deletedMany': '删除 {count} 行',
+  'gitGutter.changeSeparator': '、',
+  'gitGutter.unstaged': '未暂存：{changes}',
+  'gitGutter.staged': '已暂存：{changes}',
+  'gitGutter.combined': '{unstaged}；{staged}',
   /** #296 块内表格渲染：引用块/列表等容器内的表格是否网格化渲染（仅实时预览） */
   'setting.experimentalTableRender.title': '引用块与列表内的表格渲染',
   'setting.experimentalTableRender.description': '在实时预览中将引用块、列表内的表格渲染为可编辑表格，关闭后以原始 Markdown 文本显示。阅读模式始终渲染表格，不受影响。',

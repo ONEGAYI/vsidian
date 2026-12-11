@@ -80,8 +80,7 @@ const themeSelection = new ThemeSelectionSection(themesStore, {
   postMessage: (message) => vscode.postMessage(message),
 })
 // #231 外观合并：CSS 片段与样式参考合并为一条「外观」（扁平四页签，组合
-// 复用上述分页作为页签体；第四页签「主题」为统一主题单选；侧栏取 CSS
-// 片段原槽位，位于快捷键与索引维护之间）
+// 复用上述分页作为页签体；第四页签「主题」为统一主题单选）；侧栏位于快捷键之后
 const appearance = new AppearanceSection(snippets, styleRef, themeSelection)
 // #198 索引维护：排除模式编辑与清理/重建操作（状态权威在宿主，index.state
 // 推送回显）。#332 起分页改名「文件与链接」并承接图片/引用视图两组标准行
