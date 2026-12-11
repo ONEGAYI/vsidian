@@ -204,7 +204,7 @@ try {
   const clearOfNumbersAndArrow = (ink, { numbers, arrow }, label) => {
     if (numbers) assert.ok(ink.x - numbers.right >= 2, label + '：距行号右缘至少 2px')
     const arrowClearance = arrow.left - (ink.x + ink.width)
-    assert.ok(arrowClearance >= (numbers ? 0.98 : -0.02), label + '：不侵入折叠箭头命中区')
+    assert.ok(arrowClearance >= 0.98, label + '：距折叠箭头命中区至少 1px')
   }
   for (const numbers of [true, false]) {
     await page.mouse.move(800, 60)
@@ -237,6 +237,79 @@ try {
   }
   console.log('[Git 装订线][PASS] 行号两态的零位移、限宽居中、折叠避让与既有折叠片段')
 
+  const tooltip = page.locator('.vsidian-tooltip.vsidian-tooltip--shown')
+  const dualTooltip = '未暂存：修改、删除 1 行；已暂存：新增、删除 2 行'
+  const solidBar = shape(8, 'unstaged')
+  const stripedBar = shape(8, 'staged')
+  const waitForDualWidths = (solid, total) => page.waitForFunction(({ solid, total }) => {
+    const bar = document.querySelector('.vsidian-git-gutter-marker[data-line="8"] > [data-underlay]')
+    return bar?.getBoundingClientRect().width === total && bar.nextElementSibling?.getBoundingClientRect().width === solid
+  }, { solid, total }, { timeout: 5000 })
+  for (const [mode, numbers] of [['light', true], ['dark', false]]) {
+    await page.mouse.move(750, 60)
+    await tooltip.waitFor({ state: 'hidden' })
+    await theme(mode, true)
+    await apply(numbers, true)
+    const before = await layout()
+    const [solid, total] = await Promise.all([box(solidBar), box(stripedBar)])
+    near(solid.width, 2, '默认左侧实心条')
+    near(total.width, 4.5, '默认双层总宽')
+    near(total.x + total.width - solid.x - solid.width, 2.5, '默认右侧露出的斜纹')
+    if (numbers) near(total.x - before.numbers.right, 2, '默认 13px 字号的行号间距')
+    near(before.arrow.left - total.x - 1, 7, '默认 13px 字号的可用形变空间')
+
+    const y = total.y + total.height / 2
+    const left = solid.x + solid.width / 2
+    // 取默认露出的斜纹末端，展开后仍在斜纹区，可分别验证从两侧进入。
+    const right = total.x + total.width - 0.5
+    const assertExpanded = async label => {
+      await waitForDualWidths(3.5, 7)
+      const [over, under] = await Promise.all([box(solidBar), box(stripedBar)])
+      near(under.x + under.width - over.x - over.width, 3.5, label + '：斜纹露出宽度')
+      assert.ok(left < over.x + over.width && right > over.x + over.width && right < under.x + under.width,
+        label + '：左右测试点仍分别落在实心与斜纹区域')
+      const after = await layout()
+      clearOfNumbersAndArrow(under, after, label)
+      assert.deepEqual(after.content, before.content, label + '：正文零位移')
+    }
+
+    await page.mouse.move(left, y)
+    await assertExpanded('从实心区进入')
+    await tooltip.waitFor({ state: 'visible' })
+    assert.equal(await tooltip.innerText(), dualTooltip)
+    // 记录跨色途中每次显隐变化，避免只在停稳后检查，漏掉收起又重弹。
+    await tooltip.evaluate(el => {
+      let changed = false
+      const observer = new MutationObserver(() => { changed = true })
+      observer.observe(el, { attributeFilter: ['class'] })
+      window.finishGitTooltipObservation = () => {
+        const stable = !changed && observer.takeRecords().length === 0
+        observer.disconnect()
+        return stable
+      }
+    })
+    await page.mouse.move(right, y, { steps: 6 })
+    await assertExpanded('平移至斜纹区')
+    assert.equal(await page.evaluate(() => window.finishGitTooltipObservation()), true, '跨色时提示未重启')
+    assert.equal(await tooltip.isVisible(), true, '跨色后提示仍可见')
+    assert.equal(await tooltip.innerText(), dualTooltip)
+
+    await page.mouse.move(750, 60)
+    await tooltip.waitFor({ state: 'hidden' })
+    await waitForDualWidths(2, 4.5)
+    await page.mouse.move(right, y)
+    await assertExpanded('从外部直接进入斜纹区')
+    await tooltip.waitFor({ state: 'visible' })
+    assert.equal(await tooltip.innerText(), dualTooltip)
+    assert.ok(samePixel((await raster(solidBar)).sample, colors[mode].main[1]), '加宽后仍有实心主色')
+    assert.ok((await raster(stripedBar)).pixels.some(px => samePixel(px, colors[mode].staged[0])), '加宽后仍露出斜纹次级色')
+    assert.equal((await probe()).items.filter(item => item.line === 8 && item.kind !== 'deleted' && item.painted).length, 2)
+    await page.screenshot({ path: artifactPath(root, 'gitGutter/' + mode + '-dual-hover.jpg'),
+      clip: { x: 0, y: 0, width: page.viewportSize().width, height: 320 }, type: 'jpeg', quality: 78, scale: 'css' })
+    console.log('[Git 装订线][PASS] ' + mode + ' 双层两侧同步加宽、跨色提示连续，行号' + (numbers ? '开' : '关'))
+  }
+  await theme('dark', false)
+
   await page.mouse.move(750, 60)
   await apply(true, true)
   const numberedLayout = await layout()
@@ -250,7 +323,6 @@ try {
     return bar?.getBoundingClientRect().width >= 4.95
   })
   clearOfNumbersAndArrow(await box(bar), numberedLayout, '悬停加宽的指示条')
-  const tooltip = page.locator('.vsidian-tooltip.vsidian-tooltip--shown')
   await tooltip.waitFor({ state: 'visible' })
   assert.equal(await tooltip.innerText(), '已暂存：修改')
   assert.equal(await bar.getAttribute('title'), null)
@@ -279,15 +351,20 @@ try {
   console.log('[Git 装订线][PASS] 实际悬停加宽、双层提示、换词与点击不拦截')
 
   await page.mouse.move(740, 65)
-  const narrowGap = await page.addStyleTag({ content: 'body { --vscode-font-size: 10.5px; }' })
+  const fontSize = await page.addStyleTag({ content: 'body { --vscode-font-size: 14px; }' })
+  const larger = await layout()
+  const largerInk = await box(stripedBar)
+  near(largerInk.x - larger.numbers.right, 3, '14px 字号恢复 3px 行号间距')
+  near(larger.arrow.left - largerInk.x - 1, 8, '14px 字号为双层条留出 8px 空间')
+  await fontSize.evaluate(el => { el.textContent = 'body { --vscode-font-size: 10.5px; }' })
   const narrow = await layout()
-  const narrowInk = await box(shape(8, 'staged'))
+  const narrowInk = await box(stripedBar)
   const narrowOffset = narrowInk.x - narrow.numbers.right
   assert.ok(narrowOffset >= 0 && narrowOffset < 2, '窄间距下应优先保留墨迹并缩小行号侧留白')
   const narrowRoom = narrow.arrow.left - narrowInk.x
   assert.ok(narrowInk.width <= narrowRoom - 0.98, `窄间距仍避让折叠槽：墨迹 ${narrowInk.width}px，剩余 ${narrowRoom}px`)
-  await narrowGap.evaluate(el => el.remove())
-  await narrowGap.dispose()
+  await fontSize.evaluate(el => el.remove())
+  await fontSize.dispose()
 
   const blocks = ['# Section', '', 'folded note', 'folded deletion', '', '# Next', '',
     '> [!note]- Folded callout', '> hidden callout', '> another hidden line', '',
@@ -340,8 +417,9 @@ try {
   // 标题折叠会把下一标题拼到省略号后；两段文字确实在同一可见块。
   await drawer.locator('.cm-line').filter({ hasText: /Section.*Next/ }).waitFor({ state: 'visible' })
   const folded = await getPaintedBlock(1, 6, 3)
-  assert.match(await marker(1, 6).locator(selectors.bar + '[data-layer="unstaged"]').getAttribute('data-tooltip'),
-    /Unstaged: Added, Modified, Deleted 1 line/)
+  const foldedBarAnchor = marker(1, 6).locator(':scope > ' + selectors.bar + '[data-tooltip]')
+  assert.equal(await foldedBarAnchor.getAttribute('data-tooltip'),
+    'Unstaged: Added, Modified, Deleted 1 line · Staged: Modified')
   assert.ok(folded.some(item => item.kind === 'deleted' && item.layer === 'unstaged'))
   assert.equal((await probe()).items.some(item => item.line === 3 || item.line === 4), false)
   await drawer.locator('.callout-fold').first().click()

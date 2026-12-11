@@ -449,7 +449,7 @@ body.vscode-light #app {
 }
 
 #app .vsidian-git-gutter-marker {
-  --_git-gutter-room: max(0px, calc(var(--vsidian-content-padding-inline) - var(--vsidian-fold-arrow-width)));
+  --_git-gutter-room: max(0px, calc(var(--vsidian-content-padding-inline) - var(--vsidian-fold-arrow-width) - 1px));
   --_git-gutter-cap: min(7px, 38%);
   position: absolute;
   inset-block: 0;
@@ -458,8 +458,8 @@ body.vscode-light #app {
 }
 
 #app .cm-lineNumbers ~ .vsidian-git-gutter .vsidian-git-gutter-marker {
-  /* 默认离开行号 3px；变窄时优先保留 6px 双层墨迹和箭头前 1px 命中余量。 */
-  --_git-gutter-offset: clamp(0px, calc(var(--vsidian-ln-gap) - var(--vsidian-fold-arrow-width) - 7px), 3px);
+  /* 行号侧最多留 3px；优先为双层悬停留 7px、箭头前留 1px。 */
+  --_git-gutter-offset: clamp(0px, calc(var(--vsidian-ln-gap) - var(--vsidian-fold-arrow-width) - 8px), 3px);
   --_git-gutter-room: max(0px, calc(var(--vsidian-ln-gap) - var(--vsidian-fold-arrow-width) - var(--_git-gutter-offset) - 1px));
   left: calc(-1 * var(--vsidian-ln-gap) + var(--_git-gutter-offset));
 }
@@ -498,12 +498,22 @@ body.vscode-light #app {
   background-image: repeating-linear-gradient(-45deg, currentColor 0 2px, transparent 2px 4px);
 }
 
+/* 斜纹底条覆盖双层总宽。顶条只绘制实心，指针在双色之间移动不换锚点。 */
 #app .vsidian-git-gutter-bar[data-underlay] {
-  width: 7px;
+  width: 4.5px;
+}
+
+#app .vsidian-git-gutter-bar[data-underlay] + .vsidian-git-gutter-bar {
+  width: 2px;
+  pointer-events: none;
 }
 
 #app .vsidian-git-gutter-bar[data-underlay]:hover {
-  width: 8px;
+  width: 7px;
+}
+
+#app .vsidian-git-gutter-bar[data-underlay]:hover + .vsidian-git-gutter-bar {
+  width: 3.5px;
 }
 
 /* 删除占本行端部，给竖条留出独立的中段；同一端双层时实心嵌在空心轮廓内。 */

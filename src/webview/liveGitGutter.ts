@@ -135,8 +135,9 @@ class GitGutterMarker extends GutterMarker {
       bar.className = 'vsidian-git-gutter-bar'
       bar.dataset.kind = kind
       bar.dataset.layer = layer
-      if (bothBars && layer === 'staged') bar.dataset.underlay = ''
-      bar.setAttribute(TOOLTIP_ATTR, tooltip)
+      const underlay = bothBars && layer === 'staged'
+      if (underlay) bar.dataset.underlay = ''
+      if (!bothBars || underlay) bar.setAttribute(TOOLTIP_ATTR, tooltip)
       marker.appendChild(bar)
     }
 
@@ -239,24 +240,29 @@ export function refreshGitGutterLocale(view: EditorView | undefined): void {
     const block = mountedMarkers.get(marker)
     if (!block) return
     const text = formatGitGutterTooltip(block)
-    for (const anchor of marker.children) anchor.setAttribute(TOOLTIP_ATTR, text)
+    for (const anchor of marker.children) {
+      if (anchor.hasAttribute(TOOLTIP_ATTR)) anchor.setAttribute(TOOLTIP_ATTR, text)
+    }
   })
 }
 
-/** 检查实际计算样式与绘制区域的命中；斜纹的裸露部分取右边缘，不取被实心条盖住的中心。 */
+/** 双层竖条共用底条热区，但分别采样左侧实心和右侧露出的斜纹。 */
 export function collectGitGutterPaint(view: EditorView | undefined, enabled: boolean): GitGutterPaintProbe {
   const gutter = gutterDOM(view)
   const probe: GitGutterPaintProbe = { enabled, mounted: gutter !== null, items: [] }
   if (!gutter) return probe
   for (const marker of gutter.querySelectorAll<HTMLElement>('.vsidian-git-gutter-marker')) {
+    const underlay = marker.querySelector<HTMLElement>(':scope > .vsidian-git-gutter-bar[data-underlay]')
+    const overlay = underlay?.nextElementSibling
     for (const ink of marker.querySelectorAll<HTMLElement | SVGSVGElement>('[data-kind][data-layer]')) {
       const kind = ink.dataset.kind as GitGutterPaintProbe['items'][number]['kind']
       const layer = ink.dataset.layer as GitGutterLayer
       const deletion = kind === 'deleted'
-      const anchor = deletion ? ink.parentElement! : ink
+      const anchor = deletion ? ink.parentElement! : (underlay ?? ink)
       const rect = ink.getBoundingClientRect()
       const y = rect.top + rect.height / 2
-      const x = ink.hasAttribute('data-underlay') ? rect.right - 0.5 : rect.left + rect.width / 2
+      const visibleLeft = ink === underlay && overlay ? Math.max(rect.left, overlay.getBoundingClientRect().right) : rect.left
+      const x = (visibleLeft + rect.right) / 2
       const hit = ink.ownerDocument.elementFromPoint?.(x, y)
       const shape = deletion ? ink.firstElementChild! : ink
       const style = getComputedStyle(shape)
@@ -268,7 +274,7 @@ export function collectGitGutterPaint(view: EditorView | undefined, enabled: boo
         line: Number(marker.dataset.line), endLine: Number(marker.dataset.endLine),
         kind, layer, pattern,
         ...(deletion ? { edge: anchor.dataset.edge as 'top' | 'bottom' } : {}),
-        painted: rect.width > 0 && rect.height > 0 && hit === anchor &&
+        painted: rect.right > visibleLeft && rect.height > 0 && hit === anchor &&
           style.visibility === 'visible' && Number(style.opacity) > 0 &&
           color !== 'none' && color !== 'transparent' && color !== 'rgba(0, 0, 0, 0)',
       })

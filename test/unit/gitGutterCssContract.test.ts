@@ -24,8 +24,9 @@ describe('主 Live Git 装订线 CSS 契约', () => {
     const marker = rule('#app .vsidian-git-gutter-marker')
     expect(marker).toContain('position: absolute')
     expect(marker).toContain('left: calc(-1 * var(--vsidian-content-padding-inline))')
+    expect(marker).toContain('--_git-gutter-room: max(0px, calc(var(--vsidian-content-padding-inline) - var(--vsidian-fold-arrow-width) - 1px));')
     const numbered = rule('.cm-lineNumbers ~ .vsidian-git-gutter .vsidian-git-gutter-marker')
-    expect(numbered).toMatch(/--_git-gutter-offset: clamp\(0px, .*var\(--vsidian-ln-gap\).*var\(--vsidian-fold-arrow-width\).*3px\);/)
+    expect(numbered).toContain('--_git-gutter-offset: clamp(0px, calc(var(--vsidian-ln-gap) - var(--vsidian-fold-arrow-width) - 8px), 3px);')
     expect(numbered).toContain('left: calc(-1 * var(--vsidian-ln-gap) + var(--_git-gutter-offset))')
     expect(numbered).toContain('var(--vsidian-fold-arrow-width) - var(--_git-gutter-offset) - 1px')
   })
@@ -34,10 +35,26 @@ describe('主 Live Git 装订线 CSS 契约', () => {
     expect(rule('.vsidian-git-gutter-bar[data-layer="staged"]')).toContain('repeating-linear-gradient(-45deg')
     expect(rule('.vsidian-git-gutter-deletion[data-layer="staged"] polygon')).toContain('fill: none')
     expect(rule('.vsidian-git-gutter-deletion[data-layer="staged"] polygon')).toContain('stroke: currentColor')
-    const bar = rule('#app .vsidian-git-gutter-bar')
+    const bar = cssRuleExact(css, '#app .vsidian-git-gutter-bar')
     expect(bar).toContain('transition: width')
     expect(bar).toContain('max-width: var(--_git-gutter-room)')
     expect(cssRuleExact(css, '#app .vsidian-git-gutter-deletion')).toContain('transition: transform')
     expect(rule('.vsidian-git-gutter-deletion-slot')).toMatch(/width: min\(.*var\(--_git-gutter-room\) \/ 1\.16\)/)
+  })
+
+  it('双层竖条只命中底层，悬停底层时两条相邻竖条同步加宽', () => {
+    const bar = '#app .vsidian-git-gutter-bar'
+    const underlay = `${bar}[data-underlay]`
+    const adjacent = ' + .vsidian-git-gutter-bar'
+    const base = cssRuleExact(css, bar)
+    expect(base).toContain('width: 3px;')
+    expect(base).toContain('pointer-events: auto;')
+    expect(cssRuleExact(css, `${bar}:hover`)).toContain('width: 5px;')
+    expect(rule(underlay)).toContain('width: 4.5px;')
+    const overlay = rule(underlay + adjacent)
+    expect(overlay).toContain('width: 2px;')
+    expect(overlay).toContain('pointer-events: none;')
+    expect(rule(`${underlay}:hover`)).toContain('width: 7px;')
+    expect(rule(`${underlay}:hover${adjacent}`)).toContain('width: 3.5px;')
   })
 })

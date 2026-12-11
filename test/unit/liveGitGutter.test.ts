@@ -9,7 +9,9 @@ import type { GitGutterResult } from '../../src/shared/gitGutterDiff'
 import { LiveEditorInstance } from '../../src/webview/liveInstance'
 import { ImageResourceManager } from '../../src/webview/imageResource'
 import { fmFoldToggle } from '../../src/webview/frontmatterDecorations'
-import { aggregateGitGutter, formatGitGutterTooltip, gitGutterLines, setGitGutterLines } from '../../src/webview/liveGitGutter'
+import {
+  aggregateGitGutter, formatGitGutterTooltip, gitGutterLines, refreshGitGutterLocale, setGitGutterLines,
+} from '../../src/webview/liveGitGutter'
 
 const mixed: GitGutterResult = [
   { line: 1, deletedTop: { layer: 'staged', deletedCount: 2 } },
@@ -84,6 +86,36 @@ const shown = (i: LiveEditorInstance) => i.view!.state.field(gitGutterLines, fal
 const markerRanges = (i: LiveEditorInstance) =>
   Array.from(i.view!.dom.querySelectorAll<HTMLElement>('.vsidian-git-gutter-marker'),
     ({ dataset }) => [Number(dataset.line), Number(dataset.endLine)])
+
+it('双层竖条只在底条挂提示，换语言更新既有锚点但不为顶条补挂', () => {
+  installLocale('en', en)
+  const { instance } = mount(true, 'first\nsecond\nthird\nfourth\nfifth\nsixth\nseventh')
+  const view = instance.view!
+  instance.applySettings({ 'editor.gitGutter': true })
+  instance.handleGitGutterUpdate(update())
+
+  const marker = (line: number) => view.dom.querySelector(`.vsidian-git-gutter-marker[data-line="${line}"]`)!
+  const [underlay, overlay] = marker(5).querySelectorAll<HTMLElement>(':scope > .vsidian-git-gutter-bar')
+  const cap = marker(5).querySelector('.vsidian-git-gutter-deletion-slot')!
+  const staged = marker(3).querySelector('.vsidian-git-gutter-bar')!
+  const unstaged = marker(7).querySelector('.vsidian-git-gutter-bar')!
+  expect(underlay!.matches('[data-underlay][data-layer="staged"]')).toBe(true)
+  expect(underlay!.nextElementSibling).toBe(overlay)
+  expect(overlay!.dataset.layer).toBe('unstaged')
+  const checkTooltips = (combined: string, singleStaged: string, singleUnstaged: string) => {
+    expect(underlay!.getAttribute('data-tooltip')).toBe(combined)
+    expect(overlay!.hasAttribute('data-tooltip')).toBe(false)
+    expect(cap.getAttribute('data-tooltip')).toBe(combined)
+    expect(staged.getAttribute('data-tooltip')).toBe(singleStaged)
+    expect(unstaged.getAttribute('data-tooltip')).toBe(singleUnstaged)
+  }
+  checkTooltips('Unstaged: Modified, Deleted 2 lines · Staged: Modified, Deleted 3 lines',
+    'Staged: Added', 'Unstaged: Added, Deleted 1 line')
+
+  installLocale('zh-cn', zhCn)
+  refreshGitGutterLocale(view)
+  checkTooltips('未暂存：修改、删除 2 行；已暂存：修改、删除 3 行', '已暂存：新增', '未暂存：新增、删除 1 行')
+})
 
 it('隐藏分隔行的修改和删除归入表头，光标显形时回到分隔行', () => {
   const { instance } = mount(true, 'Intro\n\n| Header | Value |\n| --- | --- |\n| Kept | Row |\n\nTail')
