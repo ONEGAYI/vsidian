@@ -22,6 +22,7 @@ vitest.config.ts
 CONTEXT.md
 CLAUDE.md
 AGENTS.md
+CODING_STANDARDS.md
 README.en.md
 # 附加组件 API 变更日志面向开发者、维护在仓库（AGENTS.md：API 文档不要求随 VSIX
 # 分发）；vsce 按惯例自动收 CHANGELOG*，这里显式排除。
