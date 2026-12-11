@@ -77,7 +77,7 @@ moveCaret(pos: number) {
   if (!view) return false
   view.dispatch({ selection: { anchor: pos } })
   return true
-}, useTableWarningTooltip() {
+}, useTableTooltip() {
   installLocale('zh-cn', zhCn)
   installTooltipCard()
 }, controller })

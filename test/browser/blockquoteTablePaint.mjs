@@ -72,7 +72,7 @@ const failures = []
       '', '后文',
     ].join('\n')
     await page.evaluate(text => {
-      window.useTableWarningTooltip()
+      window.useTableTooltip()
       window.initTable(text)
     }, source)
     const warning = page.locator('.cm-lineNumbers .vsidian-ln-table-warning')
@@ -171,6 +171,73 @@ const failures = []
   } finally {
     await page.close()
   }
+}
+
+// 向上滚动时，表格底边经过静止指针；旧按钮随后被重建，延迟提示不能留在视口左上角。
+{
+  const page = await browser.newPage({ viewport: { width: 800, height: 400 } })
+  try {
+    const delay = 600
+    const insertRowSelector = '.vsidian-table-insert-row'
+    await page.clock.install()
+    await page.setContent('<div id="app"></div>')
+    await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
+    await page.addStyleTag({ content: `#app { --vsidian-tooltip-show-delay: ${delay}; }` })
+    await page.addScriptTag({ path: bundle })
+    const filler = Array.from({ length: 16 }, (_, i) => `正文段落 ${i}`).join('\n\n')
+    const source = `${filler}\n\n| 甲 | 乙 |\n| --- | --- |\n| 丙 | 丁 |\n\n${filler}`
+    await page.evaluate(({ source, insertRowSelector }) => {
+      window.useTableTooltip()
+      window.initTable(source)
+      document.addEventListener('mouseover', event => {
+        if (event.target.matches(insertRowSelector)) window.hoveredInsertRow = event.target
+      })
+    }, { source, insertRowSelector })
+    const scroller = page.locator('.cm-scroller')
+    const button = page.locator(insertRowSelector)
+    await button.waitFor({ state: 'attached' })
+    await scroller.evaluate((el, selector) => {
+      el.scrollTop += document.querySelector(selector).getBoundingClientRect().top - 140
+    }, insertRowSelector)
+    await page.waitForFunction(selector =>
+      Math.abs(document.querySelector(selector)?.getBoundingClientRect().top - 140) < 2, insertRowSelector)
+    const band = await button.boundingBox()
+    await page.mouse.move(band.x + band.width / 2, band.y + band.height / 2 + 32)
+    assert.equal(await button.evaluate(el => getComputedStyle(el).opacity), '0', '鼠标在表格下方正文，按钮尚未显现')
+    // 两次滚轮都是原生输入。冻结页面计时，避免测试机变慢时旧提示先弹出、再被原有滚动逻辑收起。
+    await page.clock.pauseAt(Date.now() + 60_000)
+    await page.mouse.wheel(0, -32)
+    await page.waitForFunction(() => !!window.hoveredInsertRow, undefined, { timeout: 2000 })
+    const scrollTop = await scroller.evaluate(el => el.scrollTop)
+    await page.mouse.wheel(0, -72)
+    await page.waitForFunction(top => document.querySelector('.cm-scroller').scrollTop < top &&
+      !window.hoveredInsertRow.isConnected, scrollTop)
+    assert.equal(await button.evaluate(el => getComputedStyle(el).opacity), '0', '滚过底边后按钮应隐藏')
+    await page.clock.runFor(delay)
+    const tip = page.locator('.vsidian-tooltip')
+    const paint = await tip.evaluate(el => {
+      const { x, y, width, height } = el.getBoundingClientRect()
+      return { display: getComputedStyle(el).display, x, y, width, height, text: el.textContent }
+    })
+    assert.equal(paint.display, 'none', `滚动换掉的按钮不应绘出提示：${JSON.stringify(paint)}`)
+
+    await page.clock.resume()
+    await button.hover()
+    await tip.waitFor({ state: 'visible', timeout: 2000 })
+    assert.equal(await tip.textContent(), '在表格底部新增行')
+    assert(await tip.evaluate((el, selector) => {
+      const tipBox = el.getBoundingClientRect()
+      const buttonBox = document.querySelector(selector).getBoundingClientRect()
+      return tipBox.top > buttonBox.bottom &&
+        Math.abs(tipBox.x + tipBox.width / 2 - buttonBox.x - buttonBox.width / 2) < 1
+    }, insertRowSelector), '重新悬停时提示应贴在实际按钮下方居中')
+    await page.screenshot({ path: artifactPath(root, 'blockquoteTablePaint/table-insert-row-tooltip.jpg'), quality: 78 })
+    passed++
+    console.log('[绘制层][PASS] 向上滚过表格底边时不误弹新增行提示')
+  } catch (error) {
+    failures.push(error)
+    console.error(`[绘制层][FAIL] 表格滚动误弹新增行提示：${error.message}`)
+  } finally { await page.close() }
 }
 
 // 阅读态跨格拖选与 Live 同为矩形，引用内列表也按真实格坐标与原文复制。

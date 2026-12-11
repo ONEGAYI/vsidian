@@ -98,6 +98,37 @@ describe('悬停提示委托控制器（#300）', () => {
     expect(container().classList.contains(TOOLTIP_CLASS_NAMES.shown)).toBe(false)
   })
 
+  it('延迟期间移除控件：旧提示不出现', () => {
+    vi.useFakeTimers()
+    const dispose = installTooltipCard({ showDelayMs: 300 })
+    try {
+      const anchor = makeAnchor('在表格底部新增行')
+      mouseover(anchor)
+      vi.advanceTimersByTime(100)
+      anchor.remove()
+      vi.advanceTimersByTime(200)
+      expect(container().classList.contains(TOOLTIP_CLASS_NAMES.shown)).toBe(false)
+    } finally {
+      dispose()
+    }
+  })
+
+  it('延迟期间滚动相邻容器：仍被悬停的固定按钮照常显示提示', () => {
+    vi.useFakeTimers()
+    const dispose = installTooltipCard({ showDelayMs: 300 })
+    try {
+      const scroller = document.body.appendChild(document.createElement('div'))
+      mouseover(makeAnchor('刷新'))
+      vi.advanceTimersByTime(100)
+      scroller.dispatchEvent(new Event('scroll'))
+      vi.advanceTimersByTime(200)
+      expect(container().classList.contains(TOOLTIP_CLASS_NAMES.shown)).toBe(true)
+      expect(container().querySelector(`.${TOOLTIP_CLASS_NAMES.text}`)!.textContent).toBe('刷新')
+    } finally {
+      dispose()
+    }
+  })
+
   it('悬停目标切换：前序计时取消，到点只显示新目标', () => {
     vi.useFakeTimers()
     installTooltipCard({ showDelayMs: 100 })

@@ -138,10 +138,10 @@ export function installTooltipCard(options: TooltipCardOptions = {}): () => void
   }
 
   const show = (target: Element): void => {
-    // 候选消费即清：render 失败（属性被清空）的早退路径同样不可残留，
-    // 否则残留候选会同候选短路后续 mouseover、延迟计时无法再起
+    // 控件重建时旧节点不一定派发 mouseout；脱离 DOM 后已无法作为定位锚点。
+    // 无论能否显示都清除候选，让后续 mouseover 可以重新计时。
     pendingAnchor = null
-    if (!render(target)) return
+    if (!target.isConnected || !render(target)) return
     anchor = target
     shown = true
     container.classList.add(TOOLTIP_CLASS_NAMES.shown)
