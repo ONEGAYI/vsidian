@@ -262,6 +262,9 @@ export class EditorMinimap {
   private readonly resizer = document.createElement('div')
   private readonly scrollbar = document.createElement('div')
   private readonly thumb = document.createElement('div')
+  private readonly scrollUp = document.createElement('button')
+  private readonly scrollDown = document.createElement('button')
+  private overviewVisible = false
   private readonly probe = document.createElement('span')
   private readonly events = new AbortController()
   private readonly observer: ResizeObserver | undefined
@@ -289,8 +292,9 @@ export class EditorMinimap {
     this.snapshots = new MinimapDomSnapshots(this.schedule,
       (range, width, mode) => options.makePreview?.(range, width, mode) ?? null,
       view.contentDOM, reading.surface, () => this.invalidatePalette())
-    this.element.className = 'vsidian-minimap'
-    this.element.hidden = true
+    this.element.className = 'vsidian-minimap vsidian-minimap-scrollbar-only'
+    row.classList.add('vsidian-scrollbar-active')
+    this.canvas.hidden = this.slider.hidden = this.resizer.hidden = true
     this.canvas.className = 'vsidian-minimap-canvas'
     this.canvas.setAttribute('aria-hidden', 'true')
     this.slider.className = 'vsidian-minimap-slider'
@@ -315,7 +319,22 @@ export class EditorMinimap {
     this.thumb.className = 'vsidian-minimap-scrollbar-thumb'
     this.probe.className = 'vsidian-minimap-palette'
     this.scrollbar.append(this.thumb)
-    this.element.append(this.canvas, this.slider, this.resizer, this.scrollbar, this.probe)
+    for (const [button, direction, key] of [
+      [this.scrollUp, -1, 'minimap.scrollUp'], [this.scrollDown, 1, 'minimap.scrollDown'],
+    ] as const) {
+      button.type = 'button'
+      button.className = 'vsidian-minimap-scroll-step'
+      button.dataset.direction = direction < 0 ? 'up' : 'down'
+      bindLocale(button, 'aria-label', key)
+      bindLocale(button, 'data-tooltip', key)
+      button.addEventListener('click', () => {
+        if (button.getAttribute('aria-disabled') === 'true') return
+        this.cancelLiveJump()
+        this.surface.scrollTop += direction * this.options.view.defaultLineHeight
+        this.schedule()
+      }, { signal: this.events.signal })
+    }
+    this.element.append(this.canvas, this.slider, this.resizer, this.scrollbar, this.scrollUp, this.scrollDown, this.probe)
     row.append(this.element)
 
     view.scrollDOM.id ||= 'vsidian-minimap-live-scrollport'
@@ -360,7 +379,7 @@ export class EditorMinimap {
   }
 
   get visibleRightBoundary(): number {
-    return this.element.hidden ? Infinity : this.element.getBoundingClientRect().left
+    return this.overviewVisible ? this.element.getBoundingClientRect().left : Infinity
   }
 
   private get maxScroll(): number {
@@ -381,7 +400,7 @@ export class EditorMinimap {
       // 先更新占位、原生竖条与浮层锚点；画布在下一帧按新正文绘制。
       this.syncVisibility()
     }
-    this.scrollbar.setAttribute('aria-controls', this.surface.id)
+    for (const control of [this.scrollbar, this.scrollUp, this.scrollDown]) control.setAttribute('aria-controls', this.surface.id)
     this.schedule()
   }
 
@@ -443,7 +462,7 @@ export class EditorMinimap {
     if (this.frame !== undefined) cancelAnimationFrame(this.frame)
     this.finishGesture(false)
     this.options.root.style.removeProperty('--_vsidian-minimap-setting-width')
-    this.options.row.classList.remove('vsidian-minimap-visible')
+    this.options.row.classList.remove('vsidian-minimap-visible', 'vsidian-scrollbar-active')
     this.element.remove()
   }
 
@@ -477,10 +496,12 @@ export class EditorMinimap {
 
   private syncVisibility(rect = this.element.getBoundingClientRect()): boolean {
     const { row } = this.options
-    const requested = this.gesture?.kind === 'resize' ? this.gesture.width : rect.width
+    const requested = this.gesture?.kind === 'resize' ? this.gesture.width : this.probe.getBoundingClientRect().width
     const shown = rect.height > 0 && shouldShowMinimap(this.modeEnabled, row.getBoundingClientRect().width, requested)
-    if (shown === this.element.hidden) {
-      this.element.hidden = !shown
+    if (shown !== this.overviewVisible) {
+      this.overviewVisible = shown
+      this.element.classList.toggle('vsidian-minimap-scrollbar-only', !shown)
+      this.canvas.hidden = this.slider.hidden = this.resizer.hidden = !shown
       row.classList.toggle('vsidian-minimap-visible', shown)
       this.options.layoutChanged()
     }
@@ -492,6 +513,21 @@ export class EditorMinimap {
     return shown
   }
 
+  private syncScrollbar(): void {
+    const s = this.surface
+    const max = this.maxScroll
+    const progress = max > 0 ? clamp(s.scrollTop / max, 0, 1) : 0
+    const rail = planMinimapScrollbar(this.scrollbar.clientHeight, s.clientHeight, s.scrollHeight, progress)
+    this.railTravel = rail.travel
+    this.thumbHeight = rail.height
+    this.thumb.style.top = rail.top + 'px'
+    this.thumb.style.height = rail.height + 'px'
+    this.scrollbar.setAttribute('aria-valuenow', String(Math.round(progress * 100)))
+    this.scrollbar.setAttribute('aria-disabled', String(max <= 0))
+    this.scrollUp.setAttribute('aria-disabled', String(s.scrollTop <= 0))
+    this.scrollDown.setAttribute('aria-disabled', String(s.scrollTop >= max))
+  }
+
   private draw(): void {
     if (this.viewportAppearanceChanged) {
       this.viewportAppearanceChanged = false
@@ -500,6 +536,7 @@ export class EditorMinimap {
     }
     const { view } = this.options
     const rect = this.element.getBoundingClientRect()
+    this.syncScrollbar()
     if (!this.syncVisibility(rect)) return
     const scale = Math.max(2, window.devicePixelRatio || 1)
     const canvasRect = this.canvas.getBoundingClientRect()
@@ -535,14 +572,7 @@ export class EditorMinimap {
       this.slider.style.top = box.sliderTop + 'px'
       this.slider.style.height = box.sliderHeight + 'px'
     }
-    const rail = planMinimapScrollbar(rect.height, s.clientHeight, s.scrollHeight, progress)
-    this.railTravel = rail.travel
-    this.thumbHeight = rail.height
-    this.thumb.style.top = rail.top + 'px'
-    this.thumb.style.height = rail.height + 'px'
-    this.scrollbar.setAttribute('aria-valuenow', String(Math.round(progress * 100)))
-    this.scrollbar.setAttribute('aria-disabled', String(max <= 0))
-    this.resizer.setAttribute('aria-valuenow', String(normalizeMinimapWidth(rect.width)))
+    this.resizer.setAttribute('aria-valuenow', String(normalizeMinimapWidth(this.probe.getBoundingClientRect().width)))
 
     const tree = state.field(liveDecorationsField, false)?.tree
     const rowKey = [state.doc, tree, projection, box.firstRow, box.lastRow, this.snapshots.revision, this.reading]
@@ -620,13 +650,19 @@ export class EditorMinimap {
   /** 宿主按需探针读取实际像素，而非把逻辑命中数冒充绘制。 */
   inspect(): MinimapPaintProbe {
     const box = this.box
-    const visible = !this.element.hidden && this.element.getBoundingClientRect().width > 0
+    const visible = this.overviewVisible && this.element.getBoundingClientRect().width > 0
     const sliderStyle = getComputedStyle(this.slider)
     const sliderPainted = visible && this.slider.getBoundingClientRect().height > 0 &&
       sliderStyle.visibility === 'visible' && sliderStyle.backgroundColor !== 'rgba(0, 0, 0, 0)'
     const pixel = visible && this.raster ? this.raster.inspect() : { inkPixels: 0, findPixels: 0, cursorPixels: 0, sampleInk: 0 }
     const projection = this.projectionCache?.value
-    return { ...pixel, visible, sliderPainted, sliderColor: sliderStyle.backgroundColor, visibleLines: projection?.lines ?? 0,
+    const thumbRect = this.thumb.getBoundingClientRect()
+    const thumbStyle = getComputedStyle(this.thumb)
+    const scrollbarPainted = thumbRect.width > 0 && thumbRect.height > 0 &&
+      document.elementFromPoint(thumbRect.left + thumbRect.width / 2, thumbRect.top + thumbRect.height / 2) === this.thumb &&
+      thumbStyle.visibility === 'visible' && thumbStyle.backgroundColor !== 'rgba(0, 0, 0, 0)'
+    const nativeVerticalGutter = this.surface.offsetWidth - this.surface.clientWidth
+    return { ...pixel, visible, scrollbarPainted, nativeVerticalGutter, sliderPainted, sliderColor: sliderStyle.backgroundColor, visibleLines: projection?.lines ?? 0,
       firstSourceLine: box && projection ? projection.rowToSource(box.firstRow) : 0,
       lastSourceLine: box && projection ? projection.rowToSource(box.lastRow) : 0,
       previewMounts: this.snapshots.previewMounts, mountedCaptures: this.snapshots.mountedCaptures,
@@ -737,23 +773,25 @@ export class EditorMinimap {
   }
 
   private readonly pointerDown = (event: PointerEvent): void => {
-    if (event.button !== 0 || this.gesture || !this.box || !(event.target instanceof HTMLElement)) return
+    if (event.button !== 0 || this.gesture || !(event.target instanceof HTMLElement)) return
     const capture = event.target
+    if (capture === this.scrollUp || capture === this.scrollDown) { event.preventDefault(); return }
+    const onRail = this.scrollbar.contains(capture)
+    if (!onRail && !this.box) return
     const rect = this.element.getBoundingClientRect()
-    const y = event.clientY - rect.top
+    const y = event.clientY - (onRail ? this.scrollbar.getBoundingClientRect().top : rect.top)
     if (capture === this.resizer) {
       this.gesture = { kind: 'resize', pointer: event.pointerId, capture,
         startX: event.clientX, width: normalizeMinimapWidth(rect.width), preview: normalizeMinimapWidth(rect.width) }
     } else {
-      const onRail = this.scrollbar.contains(capture)
       const clickSlider = capture === this.slider
-      const travel = onRail ? this.railTravel : this.box.sliderTravel || this.railTravel
+      const travel = onRail ? this.railTravel : this.box!.sliderTravel || this.railTravel
       if (onRail && capture !== this.thumb) this.scrollTo(minimapProgressAtY(y, this.thumbHeight / 2, travel))
       else if (!onRail && !clickSlider) this.gotoY(y)
       const max = this.maxScroll
       this.gesture = { kind: onRail ? 'rail' : 'map', pointer: event.pointerId, capture, travel,
         grab: y - (max > 0 ? this.surface.scrollTop / max : 0) * travel, startY: y, moved: false, clickSlider }
-      if (!onRail) event.preventDefault()
+      event.preventDefault()
     }
     this.element.dataset.dragging = this.gesture.kind
     capture.setPointerCapture(event.pointerId)
@@ -767,7 +805,7 @@ export class EditorMinimap {
       this.element.style.setProperty('--_vsidian-minimap-preview-width', held.preview + 'px')
       this.schedule()
     } else {
-      const y = event.clientY - this.element.getBoundingClientRect().top
+      const y = event.clientY - (held.kind === 'rail' ? this.scrollbar : this.element).getBoundingClientRect().top
       if (Math.abs(y - held.startY) >= 2) held.moved = true
       if (held.moved) {
         this.cancelLiveJump()
@@ -822,12 +860,12 @@ export class EditorMinimap {
   handleKey(event: KeyboardEvent): boolean {
     if (event.key === 'Escape' && this.gesture) {
       this.finishGesture(false)
-    } else if (event.target === this.resizer && !this.element.hidden && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    } else if (event.target === this.resizer && this.overviewVisible && !event.ctrlKey && !event.metaKey && !event.altKey) {
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Enter') return false
       const sign = event.key === 'ArrowLeft' ? 1 : -1
       this.saveWidth(event.key === 'Enter' ? MINIMAP_WIDTH_DEFAULT
         : normalizeMinimapWidth(this.configuredWidth + sign * MINIMAP_WIDTH_STEP))
-    } else if (event.target === this.scrollbar && !this.element.hidden && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    } else if ([this.scrollbar, this.scrollUp, this.scrollDown].some(control => event.target === control) && !event.ctrlKey && !event.metaKey && !event.altKey) {
       const s = this.surface
       const line = this.options.view.defaultLineHeight
       if (event.key === 'Home') this.scrollTo(0)

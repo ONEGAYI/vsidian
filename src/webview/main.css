@@ -726,20 +726,19 @@ body.vscode-light #app {
   isolation: isolate;
   box-sizing: border-box;
   flex: 0 0 auto;
-  width: clamp(60px, var(--_vsidian-minimap-preview-width, var(--vsidian-minimap-width)), 200px);
+  --_vsidian-minimap-size: clamp(60px, var(--_vsidian-minimap-preview-width, var(--vsidian-minimap-width)), 200px);
+  --_vsidian-scroll-step: 12px;
+  width: var(--_vsidian-minimap-size);
   background: var(--vsidian-minimap-background);
   user-select: none;
   touch-action: none;
 }
 
-.vsidian-minimap[hidden] {
-  display: block;
-  /* 脱离 flex，仍能用真实 CSS 宽度判断何时恢复；无占位、命中或键盘焦点。 */
-  position: absolute;
-  inset: 0 0 0 auto;
-  visibility: hidden;
-  pointer-events: none;
+.vsidian-minimap-scrollbar-only {
+  width: var(--_vsidian-minimap-rail);
 }
+
+.vsidian-minimap > [hidden] { display: none; }
 
 .vsidian-minimap-canvas, .vsidian-minimap-slider {
   position: absolute;
@@ -796,16 +795,50 @@ body.vscode-light #app {
 }
 
 .vsidian-minimap-scrollbar {
+  top: var(--_vsidian-scroll-step);
+  bottom: var(--_vsidian-scroll-step);
   right: 0;
   width: var(--_vsidian-minimap-rail);
   background: color-mix(in srgb, var(--vscode-editor-foreground, CanvasText) 4%, transparent);
 }
 
 .vsidian-minimap-scrollbar-thumb {
+  border-radius: 999px;
   position: absolute;
   inset-inline: 1px;
   background: var(--vscode-scrollbarSlider-background, color-mix(in srgb, CanvasText 25%, transparent));
 }
+
+.vsidian-minimap-scroll-step {
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: var(--_vsidian-minimap-rail);
+  height: var(--_vsidian-scroll-step);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--vscode-scrollbarSlider-background, CanvasText);
+  cursor: pointer;
+}
+
+.vsidian-minimap-scroll-step[data-direction="down"] { top: auto; bottom: 0; }
+.vsidian-minimap-scroll-step::before {
+  content: '';
+  position: absolute;
+  left: 1px;
+  top: 3px;
+  border-inline: 3.5px solid transparent;
+  border-bottom: 5px solid currentColor;
+}
+.vsidian-minimap-scroll-step[data-direction="down"]::before {
+  border-bottom: 0;
+  border-top: 5px solid currentColor;
+}
+.vsidian-minimap-scroll-step:hover { color: var(--vscode-scrollbarSlider-hoverBackground, CanvasText); }
+.vsidian-minimap-scroll-step:active { color: var(--vscode-scrollbarSlider-activeBackground, CanvasText); }
+.vsidian-minimap-scroll-step[aria-disabled="true"] { opacity: 0.4; cursor: default; }
 
 .vsidian-minimap-scrollbar-thumb:hover {
   background: var(--vscode-scrollbarSlider-hoverBackground, color-mix(in srgb, CanvasText 42%, transparent));
@@ -815,20 +848,51 @@ body.vscode-light #app {
   background: var(--vscode-scrollbarSlider-activeBackground, color-mix(in srgb, CanvasText 52%, transparent));
 }
 
-.vsidian-minimap :is(.vsidian-minimap-resizer, .vsidian-minimap-scrollbar):focus-visible {
+.vsidian-minimap :is(.vsidian-minimap-resizer, .vsidian-minimap-scrollbar, .vsidian-minimap-scroll-step):focus-visible {
   outline: 2px solid var(--vscode-focusBorder, Highlight);
   outline-offset: -2px;
 }
 
+/* 强制颜色下，两个 div 的普通背景会被重映射为同一个 Canvas。 */
+@media (forced-colors: active) {
+  .vsidian-minimap-scrollbar { background-color: Canvas; }
+  .vsidian-minimap-scrollbar-thumb { background-color: CanvasText; }
+
+  .vsidian-minimap-scrollbar-thumb:hover,
+  .vsidian-minimap[data-dragging="rail"] .vsidian-minimap-scrollbar-thumb {
+    background-color: Highlight;
+  }
+
+  .vsidian-minimap-scrollbar[aria-disabled="true"] .vsidian-minimap-scrollbar-thumb {
+    background-color: GrayText;
+  }
+
+  .vsidian-minimap-scroll-step { background-color: Canvas; color: CanvasText; }
+  .vsidian-minimap-scroll-step:is(:hover, :active) { color: Highlight; }
+  .vsidian-minimap-scroll-step[aria-disabled="true"] { color: GrayText; opacity: 1; }
+
+  .vsidian-minimap :is(.vsidian-minimap-scrollbar, .vsidian-minimap-scroll-step):focus-visible {
+    outline-color: Highlight;
+  }
+}
+
 .vsidian-minimap-palette {
+  width: var(--_vsidian-minimap-size);
   position: absolute;
   visibility: hidden;
   pointer-events: none;
 }
 
+/* 宿主的非 auto scrollbar-color 会让 Chromium 忽略 WebKit 滚条规则。
+   主滚动口始终回到 WebKit 绘制，以便只隐藏竖条、保留横条。 */
+#app .vsidian-editor-row.vsidian-scrollbar-active > .vsidian-view-live > .cm-editor > .cm-scroller,
+#app .vsidian-editor-row.vsidian-scrollbar-active > .vsidian-view-reading {
+  scrollbar-color: auto;
+}
+
 /* 只替换主正文的原生竖条。webkit 竖向槽宽归零，不关 overflow、不动横向槽。 */
-#app .vsidian-editor-row.vsidian-minimap-visible > .vsidian-view-live > .cm-editor > .cm-scroller::-webkit-scrollbar:vertical,
-#app .vsidian-editor-row.vsidian-minimap-visible > .vsidian-view-reading::-webkit-scrollbar:vertical {
+#app .vsidian-editor-row.vsidian-scrollbar-active > .vsidian-view-live > .cm-editor > .cm-scroller::-webkit-scrollbar:vertical,
+#app .vsidian-editor-row.vsidian-scrollbar-active > .vsidian-view-reading::-webkit-scrollbar:vertical {
   width: 0;
 }
 

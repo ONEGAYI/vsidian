@@ -395,6 +395,8 @@ export const zhCn: Record<MessageKey, string> = {
   'setting.minimapWidth.description': '调整预览地图的显示宽度（实时预览与阅读模式共用）。也可直接拖动地图左边缘缩放，双击恢复默认。',
   'minimap.resize': '调整预览地图宽度',
   'minimap.resizeTooltip': '拖动或按方向键调整宽度，双击恢复默认',
+  'minimap.scrollUp': '向上滚动',
+  'minimap.scrollDown': '向下滚动',
   'minimap.scrollbar': '预览地图滚动条',
   'setting.readableLineWidthFill': '铺满',
   /** #318 搜索定位打开提示（editor.searchRevealHint） */

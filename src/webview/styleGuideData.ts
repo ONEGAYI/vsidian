@@ -3702,12 +3702,12 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "minimap",
     "kind": "selector",
     "target": ".vsidian-minimap",
-    "purpose": "主文档右侧的缩略预览容器；显示时占用正文右侧空间，正文使用剩余宽度。",
+    "purpose": "主文档右侧的缩略预览与常驻滚条容器；正文使用剩余宽度。",
     "views": [
       "live",
       "reading"
     ],
-    "states": "实时预览与阅读模式分别开关，默认均开启；对应模式关闭或窗口过窄时不占位。",
+    "states": "实时预览与阅读模式分别开关，默认均开启；对应模式关闭或窗口过窄时收起缩略图，保留 9px 滚条。",
     "dom": "位于主编辑区顶部控件下方、右侧大纲栏左侧，与两个主正文视图并排显示。",
     "example": ".vsidian-minimap {\n  --vsidian-minimap-width: 120px;\n}",
     "obsidian": {
@@ -3779,8 +3779,8 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
       "live",
       "reading"
     ],
-    "states": "预览地图显示时替代主正文竖向滚动条，不影响横向滚动。",
-    "dom": "预览地图右侧的滚动轨道，内含可拖动的竖向滑块。",
+    "states": "Live/Reading 主视图常驻，关闭地图或窄窗时仍保留 9px 自绘滚条；不影响横向滚动。",
+    "dom": "预览地图容器右侧上下箭头之间的轨道，内含可拖动的竖向滑块；关闭缩略图时父容器收为 9px。",
     "example": ".vsidian-minimap-scrollbar {\n  background: var(--vscode-editor-background);\n}",
     "obsidian": {
       "counterpart": "无对应物",
@@ -3803,7 +3803,7 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
       "live",
       "reading"
     ],
-    "states": "常态、悬停与拖动沿用主题滚动条配色；内容无需滚动时占满轨道。",
+    "states": "上下端为圆角；常态、悬停与拖动沿用主题滚动条配色；内容无需滚动时占满上下箭头之间的轨道。",
     "dom": "右侧滚动轨道内的滑块元素。",
     "example": ".vsidian-minimap-scrollbar-thumb {\n  background: var(--vscode-scrollbarSlider-background);\n}",
     "obsidian": {
@@ -6335,8 +6335,8 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
     }
   },
   "minimap": {
-    "purpose": "Document overview panel at the right edge. Takes space on the right when shown, and the note body uses the remaining width.",
-    "states": "Live Preview and Reading view have separate toggles (both enabled by default). Takes no space when disabled for the active mode or in a narrow window.",
+    "purpose": "Container for the document overview and persistent custom scrollbar at the right edge. The note body uses the remaining width.",
+    "states": "Live Preview and Reading view have separate toggles (both enabled by default). Closing the thumbnail or narrowing the window retains a 9px custom scrollbar.",
     "dom": "Below the main editor controls and to the left of the outline sidebar, alongside the two main document views.",
     "obsidian": {
       "counterpart": "No counterpart"
@@ -6360,15 +6360,15 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
   },
   "minimap-scrollbar": {
     "purpose": "Vertical scroll track at the right edge of the minimap. Click or use the keyboard to scroll the note.",
-    "states": "Replaces the main vertical scrollbar while the minimap is shown. Horizontal scrolling is unchanged.",
-    "dom": "Track along the right edge of the minimap containing the scrollbar thumb.",
+    "states": "Always replaces the main Live/Reading vertical scrollbar, retaining a 9px custom scrollbar when the thumbnail closes or the viewport narrows. Horizontal scrolling is unchanged.",
+    "dom": "Track between the up/down buttons at the right edge of the minimap container, containing the thumb. Its parent shrinks to 9px when the thumbnail closes.",
     "obsidian": {
       "counterpart": "No counterpart"
     }
   },
   "minimap-scrollbar-thumb": {
     "purpose": "Vertical thumb synchronized with the body viewport size and scroll position.",
-    "states": "Uses the theme scrollbar colors at rest, on hover, and while dragging. Fills the track when the note does not scroll.",
+    "states": "Has rounded ends and uses the theme scrollbar colors at rest, on hover, and while dragging. Fills the track between the arrow buttons when the note does not scroll.",
     "dom": "Thumb element inside the right-hand scrollbar track.",
     "obsidian": {
       "counterpart": "No counterpart"

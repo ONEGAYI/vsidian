@@ -92,16 +92,18 @@ describe('布局结构（#53）', () => {
     expect(parent.firstElementChild === body, 'body 为 #app 首子元素（findPanel 浮层之外）').toBe(true)
     const main = body!.querySelector<HTMLElement>('.vsidian-main')
     expect(main, 'body 内应有 vsidian-main 主编辑区').toBeTruthy()
-    // 旧顶栏和横幅顺序不变；正文行纳入地图，横条与 dock 保持原容器。
+    // 顶栏与横幅在正文行之前，常驻竖条在正文行内，横条与 dock 在正文行之后。
     const children = [...main!.children].map((el) => el.className)
     expect(children[0]).toContain('vsidian-toolbar')
     expect(children[1]).toContain('vsidian-quick-actions')
     expect(children[2]).toContain('vsidian-suspend-banner')
-    expect(children[3]).toBe('vsidian-editor-row')
+    expect(children[3]).toBe('vsidian-editor-row vsidian-scrollbar-active')
     const [live, reading, minimap] = [...main!.children[3]!.children]
     expect(live?.className).toContain('vsidian-view-live')
     expect(reading?.className).toContain('vsidian-view-reading')
-    expect(minimap?.className).toBe('vsidian-minimap')
+    // jsdom 没有视口几何，缩略图收起，滚条依然挂载。
+    expect(minimap?.className).toBe('vsidian-minimap vsidian-minimap-scrollbar-only')
+    expect(minimap?.querySelector('[role="scrollbar"]')).toBeTruthy()
     expect(children[4]).toContain('vsidian-reading-scrollbar')
     expect(children[5]).toBe('vsidian-addon-panel-dock')
     // 侧栏与 main 同级

@@ -420,6 +420,8 @@ export const en = {
   'setting.minimapWidth.description': 'Width of the minimap (shared by Live Preview and Reading view). You can also drag its left edge to resize or double-click to reset.',
   'minimap.resize': 'Resize minimap',
   'minimap.resizeTooltip': 'Drag or use arrow keys to resize; double-click to reset',
+  'minimap.scrollUp': 'Scroll up',
+  'minimap.scrollDown': 'Scroll down',
   'minimap.scrollbar': 'Minimap scrollbar',
   'setting.readableLineWidthFill': 'Fill',
   /** #318 search reveal open hint (editor.searchRevealHint) */

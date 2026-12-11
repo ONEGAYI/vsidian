@@ -3097,6 +3097,8 @@ export interface HtmlFadedPaint {
 }
 
 export interface MinimapPaintProbe {
+  scrollbarPainted?: boolean
+  nativeVerticalGutter?: number
   visible: boolean
   sliderPainted: boolean
   sliderColor: string
@@ -4366,6 +4368,8 @@ function isPaintProbe(v: unknown): v is PaintProbe {
     (v.gitGutter === undefined || isGitGutterPaint(v.gitGutter)) &&
     (v.minimap === undefined || (isObject(v.minimap) &&
       typeof v.minimap.visible === 'boolean' && typeof v.minimap.sliderPainted === 'boolean' &&
+      (v.minimap.scrollbarPainted === undefined || typeof v.minimap.scrollbarPainted === 'boolean') &&
+      (v.minimap.nativeVerticalGutter === undefined || isNonNegativeInt(v.minimap.nativeVerticalGutter)) &&
       isString(v.minimap.sliderColor) && isNonNegativeInt(v.minimap.inkPixels) &&
       isNonNegativeInt(v.minimap.findPixels) && isNonNegativeInt(v.minimap.cursorPixels) &&
       isNonNegativeInt(v.minimap.sampleInk) && isNonNegativeInt(v.minimap.visibleLines) &&
