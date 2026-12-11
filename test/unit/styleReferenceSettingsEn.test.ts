@@ -190,8 +190,8 @@ describe('样式参考英文 UI 全局残留断言（#180 收尾）', () => {
   it('全部类目遍历渲染（含翻页）：双语字段段落无汉字，且全部条目被遍历到', () => {
     const parent = mountDetail('overview')
     const catButtons = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-style-ref-cat')]
-    // 30 = content 10 + chrome 20（预览地图为新增类目）
-    expect(catButtons.length).toBe(30)
+    // 31 = content 10 + chrome 21（#782 追加 Git 变更提示类目）。
+    expect(catButtons.length).toBe(31)
     const seen = new Set<string>()
     for (const cat of catButtons) {
       const catId = cat.dataset['category']!

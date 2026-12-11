@@ -23,6 +23,8 @@
 
 #318 搜索定位恢复用例处置（2026-10-03）：原型验证带入的五个用例按裁定收口——显式命令矩阵转正进 core 组（「搜索定位恢复（#318）：显式命令矩阵——首次/重复/多匹配/CRLF/剪贴板恢复」，`integrationCaseGroups.test.ts` 有 `core` 包含断言钉住），自动捕获歧义矩阵、搜索跳转反馈回路（官方 API 落地前必然失败的红测试）、信号盘点与命令面探针（纯观测无断言）四个删除，实证与探针留档于 [#318 原型验证结论评论](https://github.com/ONEGAYI/vsidian/issues/318)与原型分支 `dev/diag-search-reveal`。2026-10-10 的 Windows 诊断与加固见下节；后续新失败仍须按独立证据归因，不自动调入 sensitive。
 
+Git 装订线（#782 T03）的真实 Git 仓库用例归入 core：经 `view.state.paint.gitGutter` 断言暂存斜纹、未保存实心、模式切换及设置持久化。Chromium 的 `gitGutter` 绘制套件也在 browser core。
+
 本地默认保留原始切片位置：先应用 `VSIDIAN_TEST_CASES` 多子串筛选，记录筛选结果中的位置，再按组选择和 `k/N` 取模。移入第五组的用例不占执行项，但其位置不被压缩。
 
 从 2026-12-03 起，CI core 显式指定 `VSIDIAN_TEST_SHARD_STRATEGY=duration`。在筛选及分组后，按历史预估时长从大到小将用例分给累计最轻的一片；同权重保持登记顺序，同负载优先片号小者。片内仍按登记顺序在真实宿主中执行，计划不改变用例或断言。新用例按典型时长估算，不需先登记报表才能进入 core。

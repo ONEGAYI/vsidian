@@ -71,12 +71,14 @@ test('当前敏感名单保留两个未归因附加组件套件，tableCaret/tab
 
 test('真实全量清单包含全部敏感套件（run.mjs 的 names 与名单不失配）', async () => {
   const source = await readFile(path.join(root, 'test/browser/run.mjs'), 'utf8')
-  const namesMatch = source.match(/const names = \[([\s\S]*?)\]/)
+  const namesMatch = source.replace(/^[ \t]*\/\/.*$/gm, '').match(/const names = \[([\s\S]*?)\]/)
   assert.ok(namesMatch, 'run.mjs 应保留 names 数组字面量')
-  const listed = new Set(namesMatch[1].split(/['",\s]+/).filter(Boolean))
+  const listed = new Set([...namesMatch[1].matchAll(/'([^']+)'/g)].map(match => match[1]))
   for (const name of BROWSER_SENSITIVE_SUITES) {
     assert.ok(listed.has(name), `run.mjs names 缺敏感套件 ${name}`)
   }
+  assert.ok(listed.has('gitGutter'), 'Git 装订线绘制套件须登记在 run.mjs')
+  assert.deepEqual(selectBrowserSuites([...listed], ['gitGutter'], 'core'), ['gitGutter'])
 })
 
 test('CI 浏览器两片和独立万行计时均须通过 browser 汇总，敏感组独立', async () => {

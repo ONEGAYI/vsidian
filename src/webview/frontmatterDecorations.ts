@@ -22,13 +22,13 @@
 // 装饰实例全部按参数缓存（同类名 / 同行号复用），增量与全量构建产出
 // 相同实例，RangeSet.eq 成立。
 
-import type { Range, Text } from '@codemirror/state'
+import type { EditorState, Range, Text } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType } from '@codemirror/view'
 import { FM_HEADER_ICON_SVG, frontmatterFencedSpans, planDeleteFrontmatter, type FmTableModel } from '../shared/frontmatterTable'
 import type { SourceRange } from '../shared/markdownDoc'
 import { highlightCode, splitRangeAtLineBreaks } from './codeHighlight'
-import { fmFoldToggle, liveDecorationsField } from './liveDecorations'
-export { fmFoldField, fmFoldToggle } from './liveDecorations'
+import { fmFoldField, fmFoldToggle, liveDecorationsField } from './liveDecorations'
+export { fmFoldField, fmFoldToggle }
 import { t } from '../shared/i18n'
 // liveDecorations 调用构建函数；widget 仅在用户事件中读取视图 field 和浮层。
 import { closeFmPopoverForView, toggleFmPopover } from './frontmatterPopover'
@@ -265,6 +265,18 @@ export class FmCardHeaderWidget extends WidgetType {
 // ---- 装饰实例缓存（增量与全量产出相同实例，RangeSet.eq 前提） ----
 
 const fmHideDeco = Decoration.replace({})
+const fmFoldedBodyDeco = Decoration.replace({})
+
+/** 首行标题下方由装饰实际隐藏的半开区间，含闭合围栏和其后的换行（若有）。 */
+export function foldedFrontmatterBody(state: EditorState): { from: number; to: number } | undefined {
+  if (!state.field(fmFoldField, false)) return undefined
+  const from = state.doc.line(1).to + 1
+  let hidden: { from: number; to: number } | undefined
+  state.field(liveDecorationsField, false)?.decos.between(from, from, (start, to, deco) => {
+    if (start === from && deco === fmFoldedBodyDeco) hidden = { from, to }
+  })
+  return hidden
+}
 
 /**
  * 降级源码态轻提示（#424）：首围栏行 `---` 上方的一行浅色小字（文案
@@ -386,7 +398,7 @@ export function buildFrontmatterCardPlan(doc: Text, model: FmTableModel, folded 
   if (folded) {
     const closeLine = doc.lineAt(Math.min(model.closeFrom, doc.length))
     addCls(openLine.number, FM_CARD_CLASS_NAMES.cardFolded)
-    ranges.push(fmHideDeco.range(openLine.to + 1, Math.min(closeLine.to + 1, doc.length)))
+    ranges.push(fmFoldedBodyDeco.range(openLine.to + 1, Math.min(closeLine.to + 1, doc.length)))
     return { lineClasses, ranges }
   }
 

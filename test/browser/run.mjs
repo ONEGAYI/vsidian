@@ -225,6 +225,8 @@ const names = ['textHover', 'tableCaret', 'tableInput', 'blockquoteTablePaint', 
   // 折叠态常显/行号两态定位）与省略号占位——paint 探针绘制层断言、零
   // 布局位移、明暗主题与双实例独立折叠态
   'headingFoldUi',
+  // #782：主 Live Git 装订线，明暗/旧宿主像素、几何、悬停与源区间聚合。
+  'gitGutter',
   // #419 阅读模式标题折叠：阅读视图消费 Live 折叠状态集（翻案 #416 定案
   // 1）——双向同步、标题 hover 显现箭头/折叠常显/省略号点击展开（真实
   // 鼠标）、隐藏内容不可见（readingFold 探针绘制层）、零写回

@@ -353,13 +353,13 @@ describe('设置页会话内 UI 态恢复（webview 上报 uiState，重开/重�
     expect(page.getInfo().uiState).toEqual({ section: 'appearance', scrollTop: 120 })
   })
 
-  it('面板关闭后重开：settings.get 握手补发恢复定位（focusSection 带 scroll），握手前不发', () => {
+  it.each(['appearance', 'display'])('面板重开：%s 分页在 settings.get 握手后恢复滚动', (section) => {
     const page = createSettingsPage({ extensionUri: 'extension' } as never,
       makeService() as never, { getSnapshot: () => ({}) } as never)
     const first = makePanel()
     vscodeMock.createWebviewPanel.mockReturnValue(first.panel)
     page.open()
-    page.injectMessage({ kind: 'settings.uiState', section: 'appearance', scrollTop: 120 })
+    page.injectMessage({ kind: 'settings.uiState', section, scrollTop: 120 })
     page.close()
     const second = makePanel()
     vscodeMock.createWebviewPanel.mockReturnValue(second.panel)
@@ -367,7 +367,7 @@ describe('设置页会话内 UI 态恢复（webview 上报 uiState，重开/重�
     // 与 pendingSection 同模式：webview 未装载完成（未 settings.get）前补发会被忽略
     expect(focusSent(second.sent)).toHaveLength(0)
     page.injectMessage({ kind: 'settings.get' })
-    expect(second.sent).toContainEqual({ kind: 'settings.focusSection', section: 'appearance', scroll: 120 })
+    expect(second.sent).toContainEqual({ kind: 'settings.focusSection', section, scroll: 120 })
   })
 
   it('无 UI 态记忆（此前会话未到过设置页或从未切页滚动）：重开握手不补发定位', () => {

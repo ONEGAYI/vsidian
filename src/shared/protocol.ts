@@ -6,6 +6,7 @@
 // 设计依据：探索笔记 02 §5（协议设计建议）、§6（陷阱清单）。
 
 import type { SettingsPayload } from './settings'
+import type { GitGutterLayer, GitGutterResult } from './gitGutterDiff'
 import { isMinimapWidth, MINIMAP_SNAPSHOT_LIMIT } from './minimapPlan'
 import { isFormatOperationId, type FormatOperationId } from './formatOperations'
 import { isKeybindingOperationId, isUiOperationId, type KeybindingOverrides, type UiOperationId } from './keybindings'
@@ -163,7 +164,17 @@ const FM_TEST_CLICK_ACTIONS = [
   'popover-confirm-discard', 'popover-confirm-cancel', 'popover-set-source',
 ] as const
 
+/** 快照行号只对该会话的 LF 正文版本有效。同版本的暂存区刷新以 generation 仲裁。 */
+export interface GitGutterUpdateMessage {
+  kind: 'gitGutter.update'
+  sessionId: string
+  documentVersion: number
+  generation: number
+  lines: GitGutterResult
+}
+
 export type HostToWebview =
+  | GitGutterUpdateMessage
   | { kind: 'paste.preferences.result'; reqId: number; ok: boolean }
   | WorkspaceFilesSnapshot
   | { kind: 'workspaceFiles.layout'; layout: WorkspaceFilesLayout }
@@ -3105,7 +3116,23 @@ export interface MinimapPaintProbe {
     naturalHeight: number; columnWidth: number; origin: 'mounted' | 'preview' }[]
 }
 
+export interface GitGutterPaintProbe {
+  enabled: boolean
+  mounted: boolean
+  items: {
+    line: number
+    endLine: number
+    kind: 'added' | 'modified' | 'deleted'
+    layer: GitGutterLayer
+    edge?: 'top' | 'bottom'
+    pattern: 'solid' | 'striped' | 'outline'
+    painted: boolean
+  }[]
+}
+
 export interface PaintProbe {
+  /** 主 Live 装订线的真实尺寸、计算样式与视口内命中（不枚举隐藏源码行）。 */
+  gitGutter?: GitGutterPaintProbe
   /** 显式 view.state 请求才读回地图 Canvas 像素。 */
   minimap?: MinimapPaintProbe
   /** 工具栏文件夹导出项在菜单打开时可命中，关闭时不可见。 */
@@ -4294,10 +4321,49 @@ export function isOutlineMenuCommand(v: unknown): v is OutlineMenuCommand {
 
 /** 绘制层探针校验：textVisible/darkTheme 布尔；display/userSelect/caretColor/
  *  drawnCursorColor 字符串或 null（#237 绘制光标色可缺省） */
+function isGitGutterLayer(v: unknown): v is GitGutterLayer {
+  return v === 'staged' || v === 'unstaged'
+}
+
+function isGitGutterResult(v: unknown): v is GitGutterResult {
+  if (!Array.isArray(v)) return false
+  const bar = (x: unknown): boolean =>
+    isObject(x) && (x.kind === 'added' || x.kind === 'modified') && isGitGutterLayer(x.layer)
+  const deletion = (x: unknown): boolean => isObject(x) && isGitGutterLayer(x.layer) && isPositiveInt(x.deletedCount)
+  const paired = (primary: unknown, staged: unknown): boolean =>
+    staged === undefined || (isObject(primary) && primary.layer === 'unstaged' &&
+      isObject(staged) && staged.layer === 'staged')
+  let previous = 0
+  for (const item of v) {
+    if (!isObject(item) || typeof item.line !== 'number' || !isPositiveInt(item.line) || item.line <= previous ||
+      (item.bar !== undefined && !bar(item.bar)) || (item.stagedBar !== undefined && !bar(item.stagedBar)) ||
+      !paired(item.bar, item.stagedBar) || !paired(item.deletedTop, item.stagedDeletedTop) ||
+      !paired(item.deletedBottom, item.stagedDeletedBottom) ||
+      [item.deletedTop, item.deletedBottom, item.stagedDeletedTop, item.stagedDeletedBottom]
+        .some(x => x !== undefined && !deletion(x)) ||
+      (item.bar === undefined && item.deletedTop === undefined && item.deletedBottom === undefined)) return false
+    previous = item.line
+  }
+  return true
+}
+
+function isGitGutterPaint(v: unknown): v is GitGutterPaintProbe {
+  return isObject(v) && typeof v.enabled === 'boolean' && typeof v.mounted === 'boolean' &&
+    Array.isArray(v.items) && v.items.every((item: unknown) =>
+      isObject(item) && typeof item.line === 'number' && isPositiveInt(item.line) &&
+      typeof item.endLine === 'number' && isPositiveInt(item.endLine) && item.endLine >= item.line &&
+      (item.kind === 'added' || item.kind === 'modified' || item.kind === 'deleted') &&
+      isGitGutterLayer(item.layer) && (item.kind === 'deleted'
+        ? item.edge === 'top' || item.edge === 'bottom' : item.edge === undefined) &&
+      (item.pattern === 'solid' || item.pattern === 'striped' || item.pattern === 'outline') &&
+      typeof item.painted === 'boolean')
+}
+
 function isPaintProbe(v: unknown): v is PaintProbe {
   return (
     isObject(v) &&
     typeof v.textVisible === 'boolean' &&
+    (v.gitGutter === undefined || isGitGutterPaint(v.gitGutter)) &&
     (v.minimap === undefined || (isObject(v.minimap) &&
       typeof v.minimap.visible === 'boolean' && typeof v.minimap.sliderPainted === 'boolean' &&
       isString(v.minimap.sliderColor) && isNonNegativeInt(v.minimap.inkPixels) &&
@@ -5839,6 +5905,9 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
         (v.revealHistory === undefined || (v.revealHistory === true && v.reason !== undefined)) &&
         (v.paste === undefined || (isObject(v.paste) && isString(v.paste.sessionId) && isPasteStage(v.paste)))
       )
+    case 'gitGutter.update':
+      return typeof v.sessionId === 'string' && v.sessionId.length > 0 && isNonNegativeInt(v.documentVersion) &&
+        isPositiveInt(v.generation) && isGitGutterResult(v.lines)
     case 'doc.resync':
       return isNonNegativeInt(v.version) && isString(v.text)
     case 'session.suspended':

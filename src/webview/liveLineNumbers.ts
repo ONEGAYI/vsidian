@@ -3,23 +3,8 @@ import { EditorView, gutter, gutterLineClass, GutterMarker, lineNumberMarkers, l
 import type { Tree } from '@lezer/common'
 import { t } from '../shared/i18n'
 import { tableNodeOnLine } from '../shared/markdownDoc'
-import { liveDecorationsField, LIVE_CLASS_NAMES, type GridTableSegment, type TableGridWarning } from './liveDecorations'
+import { liveDecorationsField, tableGridLineKind, tableGridLineKindAt, type GridTableSegment, type TableGridWarning } from './liveDecorations'
 import { TOOLTIP_ATTR } from './tooltipCard'
-
-/** 表格行行首装饰分类（#116 收敛）：'delimiter'（分隔行）/ 'header'（表头
- *  行）/ 'data'（数据行）/ null（非表格行装饰）。deco.spec.class 字符串解析
- *  与类组合解释的单一事实源——行号显隐（分隔行与数据行隐藏）和 gutter
- *  行格分类（delimiter/header 挂补偿类）两处消费同一判定，永不脱钩。
- *  delimiter 判定优先：装饰同时命中多组类时按分隔行解释（与原两处独立
- *  实现的判定顺序一致）。 */
-type TableLineNumberKind = 'delimiter' | 'header' | 'data'
-
-function tableLineNumberKind(specClass: string | undefined): TableLineNumberKind | null {
-  const classes: string[] = specClass?.split(' ') ?? []
-  if (classes.includes(LIVE_CLASS_NAMES.tableGridDelimiter)) return 'delimiter'
-  if (!classes.includes(LIVE_CLASS_NAMES.tableGridRow)) return null
-  return classes.includes(LIVE_CLASS_NAMES.tableHeaderLine) ? 'header' : 'data'
-}
 
 /** 安全网格表格只标段首源行号；源码回退表格仍逐行编号。
  * 分隔行虽然在文档里占一行，CSS 将它隐藏后 gutter 仍会占位、与网格行重叠；
@@ -32,13 +17,8 @@ function formatLiveLineNumber(lineNumber: number, state: EditorState): string {
   const line = state.doc.line(lineNumber)
   // 以实际网格行装饰为准。gridPlans 只是本次局部重建的缓存，不能代表
   // 未受编辑影响、仍由映射后的装饰正常显示的其他表格。
-  let hidden = false
-  live.decos.between(line.from, line.from + 1, (from, to, deco) => {
-    if (from !== line.from || to !== from) return
-    const kind = tableLineNumberKind(deco.spec.class)
-    if (kind === 'delimiter' || kind === 'data') hidden = true
-  })
-  return hidden ? '' : String(lineNumber)
+  const kind = tableGridLineKindAt(live.decos, line.from)
+  return kind === 'delimiter' || kind === 'data' ? '' : String(lineNumber)
 }
 
 /** 表格行号格稳定类（#116）：行号格的内联记账高度/位置由 CM6 heightmap
@@ -87,7 +67,7 @@ let gutterResultMemo: {
 } | null = null
 
 /** 表格行号格分类与行号显隐同源（liveDecorationsField 行首装饰，判定式
- *  收敛在 tableLineNumberKind）：光标进入分隔行时装饰撤下，
+ *  收敛在 tableGridLineKind）：光标进入分隔行时装饰撤下，
  *  分类与行号显隐同步变化。扫描按 liveDecorationsField 维护的网格表段
  *  收窄（#116 性能）：无表格零遍历返回共享空集（RangeSet.empty 单例，
  *  引用稳定）；有表格只扫表段；段内装饰未变的后续事务（如表外纯选区
@@ -127,7 +107,7 @@ const tableLineNumberGutterClasses = gutterLineClass.compute([liveDecorationsFie
         flush()
         pendingFrom = from
       }
-      const kind = tableLineNumberKind(deco.spec.class)
+      const kind = tableGridLineKind(deco.spec.class)
       if (kind === 'delimiter') pendingDelimiter = true
       else if (kind === 'header') pendingHeader = true
     })

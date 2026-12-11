@@ -150,6 +150,7 @@ export const STYLE_CONTRACT_CATEGORIES: readonly StyleContractCategory[] = [
   { id: 'wikilink-suggest', domain: 'chrome', title: '双链联想候选', titleKey: 'styleRef.category.wikilinkSuggest', order: 18 },
   { id: 'minimap', domain: 'chrome', title: '预览地图', titleKey: 'styleRef.category.minimap', order: 20 },
   { id: 'heading-fold', domain: 'chrome', title: '标题折叠', titleKey: 'styleRef.category.headingFold', order: 19 },
+  { id: 'git-gutter', domain: 'chrome', title: 'Git 变更提示', titleKey: 'styleRef.category.gitGutter', order: 21 },
 ]
 
 /** 类目按 ID 索引（消费方查找用） */
@@ -4585,6 +4586,270 @@ export const STYLE_CONTRACT_ENTRIES: readonly StyleContractEntry[] = [
     "obsidian": { "counterpart": "无", "support": "none" },
     "verification": ["单元 headingFoldCssContract：#app 块定义与占位规则引用"],
     "introduced": "#414（2026-10-08）"
+  },
+  {
+    "id": "git-gutter",
+    "domain": "chrome",
+    "category": "git-gutter",
+    "kind": "selector",
+    "target": ".vsidian-git-gutter",
+    "purpose": "主 Live 编辑器的 Git 变更列，不参与正文列宽分配。",
+    "views": [
+      "live"
+    ],
+    "states": "仅设置「显示行级 Git 变更提示」开启时装配；阅读、嵌入与悬停不装配。",
+    "dom": "在 .cm-gutters 内、标题折叠列之前的零宽列；行号开启时位于 .cm-lineNumbers 之后。",
+    "example": ".vsidian-git-gutter { overflow: visible; }",
+    "obsidian": {
+      "counterpart": "无（Vsidian 自有 Git 装订线）",
+      "support": "none"
+    },
+    "verification": [
+      "单元 gitGutterCssContract：布局、形态与主题变量",
+      "浏览器 gitGutter：计算样式、像素与真实鼠标",
+      "真宿主 view.state.paint.gitGutter：实际绘制与设置热切换"
+    ],
+    "introduced": "#782"
+  },
+  {
+    "id": "git-gutter-marker",
+    "domain": "chrome",
+    "category": "git-gutter",
+    "kind": "selector",
+    "target": ".vsidian-git-gutter-marker",
+    "purpose": "可见行块的定位容器，正文折叠或替换时合并对应源行的变更。",
+    "views": [
+      "live"
+    ],
+    "states": "data-line 与 data-end-line 表示覆盖的源行区间（1-based，含两端）。",
+    "dom": ".vsidian-git-gutter 的 .cm-gutterElement 行格内绝对定位，不占宽。",
+    "example": ".vsidian-git-gutter-marker[data-line=\"1\"] { opacity: 0.9; }",
+    "obsidian": {
+      "counterpart": "无（Vsidian 自有 Git 装订线）",
+      "support": "none"
+    },
+    "verification": [
+      "单元 gitGutterCssContract：布局、形态与主题变量",
+      "浏览器 gitGutter：计算样式、像素与真实鼠标",
+      "真宿主 view.state.paint.gitGutter：实际绘制与设置热切换"
+    ],
+    "introduced": "#782"
+  },
+  {
+    "id": "git-gutter-bar",
+    "domain": "chrome",
+    "category": "git-gutter",
+    "kind": "selector",
+    "target": ".vsidian-git-gutter-bar",
+    "purpose": "新增或修改竖条；悬停加宽而不推动正文。",
+    "views": [
+      "live"
+    ],
+    "states": "data-kind 为 added 或 modified；data-layer 为 unstaged（实心）或 staged（斜纹）。双层同时命中时未暂存叠在前，已暂存斜纹在侧边露出。",
+    "dom": "定位容器 .vsidian-git-gutter-marker 的子元素；存在删除时为端部三角留位。",
+    "example": ".vsidian-git-gutter-bar[data-layer=\"staged\"] { opacity: 0.85; }",
+    "obsidian": {
+      "counterpart": "无（Vsidian 自有 Git 装订线）",
+      "support": "none"
+    },
+    "verification": [
+      "单元 gitGutterCssContract：布局、形态与主题变量",
+      "浏览器 gitGutter：计算样式、像素与真实鼠标",
+      "真宿主 view.state.paint.gitGutter：实际绘制与设置热切换"
+    ],
+    "introduced": "#782"
+  },
+  {
+    "id": "git-gutter-deletion-slot",
+    "domain": "chrome",
+    "category": "git-gutter",
+    "kind": "selector",
+    "target": ".vsidian-git-gutter-deletion-slot",
+    "purpose": "删除提示与三角命中区域，使用统一 data-tooltip。",
+    "views": [
+      "live"
+    ],
+    "states": "data-edge 为 top（首行前删）或 bottom（其余删除）；同位双层共用锚点。",
+    "dom": ".vsidian-git-gutter-marker 的行块顶或底沿。",
+    "example": ".vsidian-git-gutter-deletion-slot[data-edge=\"top\"] { opacity: 0.9; }",
+    "obsidian": {
+      "counterpart": "无（Vsidian 自有 Git 装订线）",
+      "support": "none"
+    },
+    "verification": [
+      "单元 gitGutterCssContract：布局、形态与主题变量",
+      "浏览器 gitGutter：计算样式、像素与真实鼠标",
+      "真宿主 view.state.paint.gitGutter：实际绘制与设置热切换"
+    ],
+    "introduced": "#782"
+  },
+  {
+    "id": "git-gutter-deletion",
+    "domain": "chrome",
+    "category": "git-gutter",
+    "kind": "selector",
+    "target": ".vsidian-git-gutter-deletion",
+    "purpose": "SVG 删除三角，独立于新增或修改竖条。",
+    "views": [
+      "live"
+    ],
+    "states": "data-layer 为 unstaged（实心）或 staged（空心描边）；同位双层时实心嵌在描边内。",
+    "dom": ".vsidian-git-gutter-deletion-slot 内的 SVG。",
+    "example": ".vsidian-git-gutter-deletion[data-layer=\"staged\"] polygon { stroke-width: 1px; }",
+    "obsidian": {
+      "counterpart": "无（Vsidian 自有 Git 装订线）",
+      "support": "none"
+    },
+    "verification": [
+      "单元 gitGutterCssContract：布局、形态与主题变量",
+      "浏览器 gitGutter：计算样式、像素与真实鼠标",
+      "真宿主 view.state.paint.gitGutter：实际绘制与设置热切换"
+    ],
+    "introduced": "#782"
+  },
+  {
+    "id": "var-git-gutter-added",
+    "domain": "chrome",
+    "category": "git-gutter",
+    "kind": "variable",
+    "target": "--vsidian-git-gutter-added",
+    "purpose": "未暂存新增色，默认取 --vscode-editorGutter-addedBackground。",
+    "views": [
+      "live"
+    ],
+    "states": "实心竖条。",
+    "dom": "定义于 #app，可在主 Live 装订线范围内覆盖。",
+    "example": "#app { --vsidian-git-gutter-added: var(--vscode-editorGutter-addedBackground); }",
+    "obsidian": {
+      "counterpart": "无（Vsidian 自有 Git 装订线）",
+      "support": "none"
+    },
+    "verification": [
+      "单元 gitGutterCssContract：布局、形态与主题变量",
+      "浏览器 gitGutter：计算样式、像素与真实鼠标",
+      "真宿主 view.state.paint.gitGutter：实际绘制与设置热切换"
+    ],
+    "introduced": "#782"
+  },
+  {
+    "id": "var-git-gutter-added-staged",
+    "domain": "chrome",
+    "category": "git-gutter",
+    "kind": "variable",
+    "target": "--vsidian-git-gutter-added-staged",
+    "purpose": "已暂存新增色，默认取 --vscode-editorGutter-addedSecondaryBackground；缺失时回落 --vsidian-git-gutter-added。",
+    "views": [
+      "live"
+    ],
+    "states": "斜纹竖条。",
+    "dom": "定义于 #app，可在主 Live 装订线范围内覆盖。",
+    "example": "#app { --vsidian-git-gutter-added-staged: var(--vsidian-git-gutter-added); }",
+    "obsidian": {
+      "counterpart": "无（Vsidian 自有 Git 装订线）",
+      "support": "none"
+    },
+    "verification": [
+      "单元 gitGutterCssContract：布局、形态与主题变量",
+      "浏览器 gitGutter：计算样式、像素与真实鼠标",
+      "真宿主 view.state.paint.gitGutter：实际绘制与设置热切换"
+    ],
+    "introduced": "#782"
+  },
+  {
+    "id": "var-git-gutter-modified",
+    "domain": "chrome",
+    "category": "git-gutter",
+    "kind": "variable",
+    "target": "--vsidian-git-gutter-modified",
+    "purpose": "未暂存修改色，默认取 --vscode-editorGutter-modifiedBackground。",
+    "views": [
+      "live"
+    ],
+    "states": "实心竖条。",
+    "dom": "定义于 #app，可在主 Live 装订线范围内覆盖。",
+    "example": "#app { --vsidian-git-gutter-modified: var(--vscode-editorGutter-modifiedBackground); }",
+    "obsidian": {
+      "counterpart": "无（Vsidian 自有 Git 装订线）",
+      "support": "none"
+    },
+    "verification": [
+      "单元 gitGutterCssContract：布局、形态与主题变量",
+      "浏览器 gitGutter：计算样式、像素与真实鼠标",
+      "真宿主 view.state.paint.gitGutter：实际绘制与设置热切换"
+    ],
+    "introduced": "#782"
+  },
+  {
+    "id": "var-git-gutter-modified-staged",
+    "domain": "chrome",
+    "category": "git-gutter",
+    "kind": "variable",
+    "target": "--vsidian-git-gutter-modified-staged",
+    "purpose": "已暂存修改色，默认取 --vscode-editorGutter-modifiedSecondaryBackground；缺失时回落 --vsidian-git-gutter-modified。",
+    "views": [
+      "live"
+    ],
+    "states": "斜纹竖条。",
+    "dom": "定义于 #app，可在主 Live 装订线范围内覆盖。",
+    "example": "#app { --vsidian-git-gutter-modified-staged: var(--vsidian-git-gutter-modified); }",
+    "obsidian": {
+      "counterpart": "无（Vsidian 自有 Git 装订线）",
+      "support": "none"
+    },
+    "verification": [
+      "单元 gitGutterCssContract：布局、形态与主题变量",
+      "浏览器 gitGutter：计算样式、像素与真实鼠标",
+      "真宿主 view.state.paint.gitGutter：实际绘制与设置热切换"
+    ],
+    "introduced": "#782"
+  },
+  {
+    "id": "var-git-gutter-deleted",
+    "domain": "chrome",
+    "category": "git-gutter",
+    "kind": "variable",
+    "target": "--vsidian-git-gutter-deleted",
+    "purpose": "未暂存删除色，默认取 --vscode-editorGutter-deletedBackground。",
+    "views": [
+      "live"
+    ],
+    "states": "实心三角。",
+    "dom": "定义于 #app，可在主 Live 装订线范围内覆盖。",
+    "example": "#app { --vsidian-git-gutter-deleted: var(--vscode-editorGutter-deletedBackground); }",
+    "obsidian": {
+      "counterpart": "无（Vsidian 自有 Git 装订线）",
+      "support": "none"
+    },
+    "verification": [
+      "单元 gitGutterCssContract：布局、形态与主题变量",
+      "浏览器 gitGutter：计算样式、像素与真实鼠标",
+      "真宿主 view.state.paint.gitGutter：实际绘制与设置热切换"
+    ],
+    "introduced": "#782"
+  },
+  {
+    "id": "var-git-gutter-deleted-staged",
+    "domain": "chrome",
+    "category": "git-gutter",
+    "kind": "variable",
+    "target": "--vsidian-git-gutter-deleted-staged",
+    "purpose": "已暂存删除色，默认取 --vscode-editorGutter-deletedSecondaryBackground；缺失时回落 --vsidian-git-gutter-deleted。",
+    "views": [
+      "live"
+    ],
+    "states": "空心描边三角。",
+    "dom": "定义于 #app，可在主 Live 装订线范围内覆盖。",
+    "example": "#app { --vsidian-git-gutter-deleted-staged: var(--vsidian-git-gutter-deleted); }",
+    "obsidian": {
+      "counterpart": "无（Vsidian 自有 Git 装订线）",
+      "support": "none"
+    },
+    "verification": [
+      "单元 gitGutterCssContract：布局、形态与主题变量",
+      "浏览器 gitGutter：计算样式、像素与真实鼠标",
+      "真宿主 view.state.paint.gitGutter：实际绘制与设置热切换"
+    ],
+    "introduced": "#782"
   },
 ]
 
