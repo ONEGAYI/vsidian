@@ -1,7 +1,7 @@
 // 安装、检查和打开目录都在同一执行宿主的存储根下进行。
 import * as vscode from 'vscode'
 import { lstat, readdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { hostname } from 'node:os'
 import { t } from '../shared/i18n'
 import { AddonResourceSession, type ResourcePreferences } from './addons/addonRuntimeResources'
@@ -122,8 +122,17 @@ export function createAddonResourceSession(
   const remote = Boolean(vscode.env.remoteName)
   const key = `vsidian.runtimeResources.${remote ? 'remote' : 'local'}.${host}.${addonId}`
   const filters = { [t('host.runtimeZip')]: ['zip'] }
+  // 1.82.3 本地存储可为 vscode-userdata:，选择器返回 file:。SSH 扩展宿主也把远端
+  // 文件映射为 file:，客户端路径则为 vscode-local:，不能把后者交给远端文件系统。
+  const storage = context.globalStorageUri
+  const fileAuthority = storage.scheme === 'file' ? storage.authority : ''
+  const remoteAuthority = remote
+    ? [storage, context.extensionUri].find(uri => uri.scheme === 'vscode-remote')?.authority
+    : undefined
   const local = (uri: vscode.Uri) => {
-    if (uri.scheme !== context.globalStorageUri.scheme || uri.authority !== context.globalStorageUri.authority) {
+    const sameHost = uri.scheme === 'file' ? uri.authority === fileAuthority
+      : uri.scheme === 'vscode-remote' && !!remoteAuthority && uri.authority === remoteAuthority
+    if (!sameHost || !isAbsolute(uri.fsPath)) {
       throw new Error('resource location is not on execution host')
     }
     return uri
