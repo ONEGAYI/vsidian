@@ -17,6 +17,7 @@ import { dynamicRenderedFenceLanguageSnapshot } from '../shared/mermaid'
 import { addonRenderersBridge } from './addonRenderers'
 import { createReadingBlockElement } from './readingView'
 import { VirtualReadingView, type ReadingViewStats } from './readingVirtualView'
+import { ReadingDragScrollSelection } from './readingDragScrollSelection'
 import { createSourcedImageManager, mountRefContentBlock, refreshRefCodeHighlight } from './refReadingContent'
 import { hubResourcePort, subscribeHtmlResource, type HtmlResourceSubscribe } from './htmlResourceHub'
 import { promoteEmbedSlotsInBlock, promotedHostsOf } from './embedSlots'
@@ -418,6 +419,7 @@ export class RefContentMount {
    *  fsPath 订阅；render 随装载目标建立） */
   private htmlResources: { subscribe: HtmlResourceSubscribe; sourceDocUri: string } | null = null
   private view: VirtualReadingView | null
+  private readonly dragScroll: ReadingDragScrollSelection
   /** #340（P3-08）text 内容视图（与 markdown 的 VirtualReadingView 互斥） */
   private textView: TextRefView | null = null
   /** #569（T04）文档样式装载句柄（B 的 <style> 随 B 的全文装载/更新；
@@ -457,6 +459,9 @@ export class RefContentMount {
       if (change.changedLanguages.some(language => text.includes(language.toLowerCase()))) this.renewGraphics?.()
     })
     if (stop) this.onDispose(stop)
+    const dragScroll = new ReadingDragScrollSelection(options.contentEl, options.scrollEl)
+    this.onDispose(() => dragScroll.dispose())
+    this.dragScroll = dragScroll
     this.view = options.strategy === 'virtual' ? this.createVirtualView() : null
     // #258：滚轮事件可能只是驱动外层（卡已到边由滚动链接续外层，或事件
     // target 在卡域边界附近穿过）——内层未实际滚动就不构成新阅读意图。
@@ -507,6 +512,8 @@ export class RefContentMount {
   private createVirtualView(): VirtualReadingView {
     return new VirtualReadingView(this.options.contentEl, {
       scrollEl: this.options.scrollEl,
+      dragScroll: this.dragScroll,
+      hiddenForCopy: (block) => block.kind === 'frontmatter' && !this.instance.fmExpanded,
       onBlockMounted: (el) => this.mountBlock(el),
       onBlockUnmounted: (el) => this.unmountBlock(el),
       onCalloutFoldToggle: (key) => this.toggleCalloutFold(key),
@@ -751,7 +758,7 @@ export class RefContentMount {
       this.target = null
       return false
     }
-    this.textView = new TextRefView(this.options.contentEl, this.options.scrollEl)
+    this.textView = new TextRefView(this.options.contentEl, this.options.scrollEl, this.dragScroll)
     this.textView.setDocument({
       text: loaded.text,
       languageId: loaded.languageId,
@@ -761,9 +768,6 @@ export class RefContentMount {
       locateLine: loaded.locateLine,
       font: loaded.font,
       lineNumbers: loaded.lineNumbers,
-    })
-    this.listen(this.options.scrollEl, 'scroll', () => {
-      this.textView?.updateNow()
     })
     // 首开定位（延迟一帧等浮层布局建立；与 markdown 的 scheduleRefLocate
     // 同款取消语义——用户滚动/交互取消定位）
@@ -983,7 +987,10 @@ export class RefContentMount {
       // 在场（折叠状态机仍按 occurrence 实例独立）
       fm: this.target ? {
         expanded: () => this.instance.fmExpanded,
-        toggle: () => (this.instance.fmExpanded = !this.instance.fmExpanded),
+        toggle: () => {
+          this.view?.clearSelection()
+          return (this.instance.fmExpanded = !this.instance.fmExpanded)
+        },
       } : null,
       onDispose: (cleanup) => cleanups.push(cleanup),
       // #570（T05）：HTML 资源（srcset/媒体属性）按装载目标 B/C 身份订阅

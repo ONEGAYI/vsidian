@@ -6,6 +6,7 @@ import { prefixLenOf, type TableRowInfo } from './tableStructure'
 import { liveDecorationsField } from './liveDecorations'
 import { containerPrefixLen, splitTableRowCells } from '../shared/tableCells'
 import { setTableRegion, tableRegionField } from './tableRegionField'
+import { registerTableRegionScrollSync, unregisterTableRegionScrollSync } from './liveDragScrollSelection'
 
 export { setTableRegion, tableRegionField, sameTableRegion } from './tableRegionField'
 
@@ -47,9 +48,11 @@ export function createTableRegionPointer(tableRowsAt: (view: EditorView, pos: nu
       document.addEventListener('pointerup', this.onUp)
       document.addEventListener('pointercancel', this.onUp)
       view.dom.addEventListener('focusout', this.onBlur)
+      registerTableRegionScrollSync(view, this.syncOnScroll)
     }
 
     destroy(): void {
+      unregisterTableRegionScrollSync(this.view)
       this.view.contentDOM.removeEventListener('pointerdown', this.onDown)
       document.removeEventListener('mousemove', this.onMove, { capture: true })
       document.removeEventListener('pointerup', this.onUp)
@@ -97,12 +100,7 @@ export function createTableRegionPointer(tableRowsAt: (view: EditorView, pos: nu
       this.view.dispatch({ selection: EditorSelection.single(cell.contentFrom), effects: setTableRegion.of(region) })
     }
 
-    /** 格命中：DOM 可见坐标 → 格坐标。excludeCardDomain 为 true 时命中点
-     *  落在嵌入卡片域内不算格命中（#248 交互隔离：onDown 起点锚定用——
-     *  卡内选字/复制不启动父矩形格区选取）；onMove 的路径命中不排除
-     *  （从格/把手开始的拖选经过卡片时仍按所在格扩展）。 */
-    private hit(event: MouseEvent, excludeCardDomain = false) {
-      const target = document.elementFromPoint(event.clientX, event.clientY) ?? event.target as Element
+    private hitTarget(target: EventTarget | null, excludeCardDomain = false) {
       if (excludeCardDomain && target instanceof Element &&
           (target.closest('.vsidian-embed-card') !== null || target.closest('.vsidian-live-embed') !== null)) {
         return null
@@ -125,6 +123,70 @@ export function createTableRegionPointer(tableRowsAt: (view: EditorView, pos: nu
       return rowIndex < 0 || column < 0 ? null : { tableFrom: rows[0]!.lineFrom, row: rowIndex, column }
     }
 
+    private hitPoint(x: number, y: number, fallback: EventTarget | null = null, excludeCardDomain = false) {
+      const doc = this.view.contentDOM.ownerDocument
+      if (typeof doc.elementsFromPoint === 'function') {
+        const stack = doc.elementsFromPoint(x, y)
+        // 起点锚定时若最顶层落在嵌入卡域内，仍遵循 #248 隔离不得穿透启动父格区选取。
+        if (excludeCardDomain && stack[0] instanceof Element &&
+            (stack[0].closest('.vsidian-embed-card') !== null || stack[0].closest('.vsidian-live-embed') !== null)) {
+          return null
+        }
+        for (const el of stack) {
+          const hit = this.hitTarget(el, excludeCardDomain)
+          if (hit) return hit
+        }
+      }
+      const hit = typeof doc.elementFromPoint === 'function' ? doc.elementFromPoint(x, y) : null
+      return this.hitTarget(hit ?? fallback, excludeCardDomain)
+    }
+
+    /** 滚屏期间若指针瞬落表内 1–2px 边框、行缝或悬停控件区，仍按所在表最近可见格
+     *  续接而不清空 anchor；仅指针确实移出本表包围盒时交回 CM6 线性选区。 */
+    private nearestAnchorTableCell(x: number, y: number): { tableFrom: number; row: number; column: number } | null {
+      if (!this.anchor) return null
+      const live = this.view.state.field(this.liveField, false)
+      if (!live) return null
+      const rows = this.view.contentDOM.querySelectorAll<HTMLElement>('.vsidian-table-grid-row')
+      let minLeft = Infinity, maxRight = -Infinity, minTop = Infinity, maxBottom = -Infinity
+      let best: { row: number; column: number; dist: number } | null = null
+      for (const rowEl of rows) {
+        let pos: number
+        try { pos = this.view.posAtDOM(rowEl, 0) } catch { continue }
+        const lineFrom = this.view.state.doc.lineAt(pos).from
+        const tableRows = tableRowsAt(this.view, lineFrom, live.tree)
+        if (!tableRows || tableRows[0]!.lineFrom !== this.anchor.tableFrom) continue
+        const rowRect = rowEl.getBoundingClientRect()
+        if (rowRect.width === 0 && rowRect.height === 0) continue
+        if (rowRect.left < minLeft) minLeft = rowRect.left
+        if (rowRect.right > maxRight) maxRight = rowRect.right
+        if (rowRect.top < minTop) minTop = rowRect.top
+        if (rowRect.bottom > maxBottom) maxBottom = rowRect.bottom
+        const rowIndex = contentIndex(tableRows, lineFrom)
+        if (rowIndex < 0) continue
+        const cells = rowEl.querySelectorAll<HTMLElement>(':scope > .vsidian-table-grid-cell')
+        for (let col = 0; col < cells.length; col++) {
+          const r = cells[col]!.getBoundingClientRect()
+          if (r.width === 0 && r.height === 0) continue
+          const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0
+          const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0
+          const dist = dx + dy
+          if (!best || dist < best.dist) best = { row: rowIndex, column: col, dist }
+        }
+      }
+      if (!best || minLeft === Infinity) return null
+      if (x < minLeft - 2 || x > maxRight + 2 || y < minTop - 2 || y > maxBottom + 2) return null
+      return { tableFrom: this.anchor.tableFrom, row: best.row, column: best.column }
+    }
+
+    /** 格命中：DOM 可见坐标 → 格坐标。excludeCardDomain 为 true 时命中点
+     *  落在嵌入卡片域内不算格命中（#248 交互隔离：onDown 起点锚定用——
+     *  卡内选字/复制不启动父矩形格区选取）；onMove 的路径命中不排除
+     *  （从格/把手开始的拖选经过卡片时仍按所在格扩展）。 */
+    private hit(event: MouseEvent, excludeCardDomain = false) {
+      return this.hitPoint(event.clientX, event.clientY, event.target, excludeCardDomain)
+    }
+
     // 通过构造器闭包间接取得 live 字段，避免本模块再定义另一套表格解析。
     private readonly liveField = liveDecorationsField
 
@@ -135,24 +197,19 @@ export function createTableRegionPointer(tableRowsAt: (view: EditorView, pos: nu
       if (this.view.state.field(tableRegionField)) selectTableRegion(this.view, null)
     }
 
-    private readonly onMove = (event: MouseEvent): void => {
-      if (!this.anchor || !(event.buttons & 1)) return
-      const target = this.hit(event)
+    private applyRegionHit(target: { tableFrom: number; row: number; column: number } | null): boolean {
+      if (!this.anchor) return false
       if (!target || target.tableFrom !== this.anchor.tableFrom) {
         // 手势离开该表格后交回 CM6 原生文本拖选，不能保留过期矩形。
-        // 此分支不拦截：CM6 需继续收到 mousemove 才能把线性选区扩到当前位置。
         if (this.view.state.field(tableRegionField)) selectTableRegion(this.view, null)
         this.anchor = null
-        return
+        return false
       }
       if (target.row === this.anchor.row && target.column === this.anchor.column) {
-        // 仍在首格内：不拦截，保留 CM6 原生逐字文本拖选。
+        // 仍在首格内：不接管，保留 CM6 原生逐字文本拖选。
         if (this.view.state.field(tableRegionField)) selectTableRegion(this.view, null)
-        return
+        return false
       }
-      // 跨格接管：capture 阶段截断本事件，CM6 的 bubble 监听不再更新线性选区。
-      event.preventDefault()
-      event.stopImmediatePropagation()
       const region = normalizeTableRegion({ tableFrom: target.tableFrom,
         rowFrom: this.anchor.row, rowTo: target.row,
         columnFrom: this.anchor.column, columnTo: target.column })
@@ -163,6 +220,21 @@ export function createTableRegionPointer(tableRowsAt: (view: EditorView, pos: nu
       } else if (!this.view.state.selection.main.empty) {
         this.selectWithoutNativeText(region)
       }
+      return true
+    }
+
+    private readonly syncOnScroll = (x: number, y: number): boolean => {
+      if (!this.anchor) return false
+      const target = this.hitPoint(x, y) ?? this.nearestAnchorTableCell(x, y)
+      return this.applyRegionHit(target)
+    }
+
+    private readonly onMove = (event: MouseEvent): void => {
+      if (!this.anchor || !(event.buttons & 1)) return
+      if (!this.applyRegionHit(this.hit(event))) return
+      // 跨格接管：capture 阶段截断本事件，CM6 的 bubble 监听不再更新线性选区。
+      event.preventDefault()
+      event.stopImmediatePropagation()
     }
   })
 }

@@ -1561,6 +1561,8 @@ export class WebviewSyncController {
     const stickyHeader = new ReadingTableStickyHeader(this.readingContainer)
     this.readingTableStickyHeader = stickyHeader
     this.readingView = new VirtualReadingView(this.readingContainer, {
+      hiddenForCopy: block => block.kind === 'frontmatter' ? this.readingFmFolded :
+        block.kind === 'code-block' && (this.live?.codeCardConfigSnapshot.card ?? true) && this.readingCodeFold.has(block.start),
       // #567（T02）主文档身份标记（T01 探针 b2 隔离基座）：html 块渲染根
       // 挂 data-vsidian-doc-scope="doc"（嵌入实例的目标身份键随 T04 装载
       // 器接线）
@@ -1664,6 +1666,9 @@ export class WebviewSyncController {
         return
       }
       event.preventDefault()
+      if (this.readingView?.dragScroll?.consumeDragScrolled()) {
+        return
+      }
       const href = anchor.getAttribute('href')
       if (href === null) {
         return // 渲染层已净化的危险链接（无 href）
@@ -4981,6 +4986,7 @@ export class WebviewSyncController {
     }
     const readingHadFocus = document.activeElement === this.readingContainer
     this.readingTableSelection?.clear()
+    this.readingView?.clearSelection()
     // #571（T06）切离 Reading：隐藏阅读容器内的媒体暂停（块 DOM 常驻
     // display:none 不自动停——与切离 Live 对称；只停不释放，切回不重置）
     if (this.readingContainer) {
@@ -11557,6 +11563,7 @@ export class WebviewSyncController {
     decorateReadingFrontmatterCard(block, {
       folded: this.readingFmFolded,
       onFoldToggle: () => {
+        this.readingView?.clearSelection()
         this.readingFmFolded = !this.readingFmFolded
         this.decorateReadingFrontmatterBlock(block)
       },
@@ -11594,6 +11601,7 @@ export class WebviewSyncController {
       folded: this.readingCodeFold.has(srcStart),
       onCopy: (code) => this.postCodeCopy(code),
       onFoldToggle: () => {
+        this.readingView?.clearSelection()
         if (!this.readingCodeFold.delete(srcStart)) {
           this.readingCodeFold.add(srcStart)
         }
@@ -12940,7 +12948,7 @@ export class WebviewSyncController {
       // #419 阅读态标题折叠绘制观测（仅 reading 模式且装配折叠交互时
       //  采集；Live 模式缺省不参与断言）
       ...(this.viewMode === 'reading' && this.readingView
-        ? { readingFold: this.readingView.collectFoldPaint() }
+        ? { readingFold: this.readingView.collectFoldPaint(), readingSelection: this.readingView.selectionPaint() }
         : {}),
       // #655（T04）callout 折叠绘制观测（Live 侧箭头/收起区间）与阅读侧
       //  收起呈现（仅 reading 模式采集）

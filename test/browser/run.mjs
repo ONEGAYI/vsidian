@@ -158,7 +158,7 @@ const names = ['textHover', 'tableCaret', 'tableInput', 'blockquoteTablePaint', 
   // 透明度/编辑器字体/pre-wrap/缩进/可读行宽折行、点击与编辑按钮同源、键盘移入、
   // 设置热切换、阅读模式无副本）
   'htmlFadedSource',
-  'dropCursorPaint', 'mixedEmbed', 'liveEmbedMixed', 'tableEmbed', 'refCombination', 'embedLive', 'embedLiveActions', 'embedLiveMixed', 'hoverLive', 'tableCellLive', 'embedLiveResources', 'recursiveLive', 'embedLiveCloseout',
+  'dropCursorPaint', 'dragScrollSelection', 'readingLongSelection', 'mixedEmbed', 'liveEmbedMixed', 'tableEmbed', 'refCombination', 'embedLive', 'embedLiveActions', 'embedLiveMixed', 'hoverLive', 'tableCellLive', 'embedLiveResources', 'recursiveLive', 'embedLiveCloseout',
   // #337（P3-05）PDF 悬停首条闭环：紧随 hoverLive（同悬停族——真实 pdfjs 装配与 canvas 绘制层断言）
   'hoverPdf',
   // #534（T04）普通链接尾部行号：紧随悬停族（同链接悬停——原文上报保真、错误分态就地可见与行号预览定位）

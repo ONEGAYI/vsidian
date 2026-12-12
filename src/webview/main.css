@@ -4643,6 +4643,13 @@ img[data-vsidian-access="required"] {
 #app .cm-editor .cm-scroller .vsidian-table-grid-row > .vsidian-table-grid-cell.vsidian-table-region-bottom.vsidian-table-region-right,
 #app .vsidian-view-reading .vsidian-table-region-bottom.vsidian-table-region-right::after { border-bottom-right-radius: 6px; }
 
+/* 逻辑长选仍由原生 Selection 绘制；跨过卡片时不把子文档、图形内部
+   或操作栏当成正文。新手势在 pointerdown 捕获期撤下私有状态类。 */
+#app .vsidian-reading-logical-selection :is(.vsidian-embed-card, .vsidian-code-card-header, .vsidian-math, .vsidian-mermaid),
+#app .vsidian-reading-logical-selection :is(.vsidian-embed-card, .vsidian-code-card-header, .vsidian-math, .vsidian-mermaid) * {
+  user-select: none;
+}
+
 /* 拖选中保留浏览器的选字锚；回到首格或表外即可续选文字。
    从当前表格的状态直接限定行内文字，保留特异性，不从后代反查格区。 */
 #app .vsidian-view-reading table.vsidian-reading-table-region-active > :is(thead, tbody) > tr ::selection {

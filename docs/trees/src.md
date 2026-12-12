@@ -342,6 +342,7 @@ vsidian/
         ├── liveCalloutWrap.ts            # Callout wrapper 容器扩展
         ├── liveCodeCard.ts               # Live 代码块卡片装饰
         ├── liveDecorations.ts            # 语法树驱动 Live 装饰（#8）
+        ├── liveDragScrollSelection.ts    # Live 拖选静止滚屏的选区跟随
         ├── liveEmbed.ts                  # Live 嵌入装饰与源码显隐
         ├── liveEntities.ts               # 实时预览字符实体显隐
         ├── liveGitGutter.ts              # 实时预览 Git 装订线
@@ -393,11 +394,14 @@ vsidian/
         ├── quickActionState.ts           # 快速操作状态判定
         ├── readingBlocks.ts              # markdown-it 阅读块切分
         ├── readingCodeCard.ts            # 阅读代码块卡片增强
+        ├── readingDragScrollSelection.ts # Reading 拖选静止滚屏的选区跟随
         ├── readingFind.ts                # 阅读查找源坐标与字符高亮
         ├── readingFindSource.ts          # 阅读查找只读源码浮层
         ├── readingHorizontalScroll.ts    # 阅读视口横向滚动条
+        ├── readingLogicalSelection.ts    # 阅读模式逻辑选区
         ├── readingMarkdown.ts            # markdown-it 安全渲染层
         ├── readingProbe.ts               # 阅读视图性能探针
+        ├── readingSelectionSerialize.ts  # 阅读坐标映射与双格式复制
         ├── readingStyleSnapshot.ts       # 阅读样式快照纯逻辑
         ├── readingTable.ts               # 阅读表格列宽与模式
         ├── readingTableSelection.ts      # 阅读表格矩形拖选与复制
@@ -439,6 +443,7 @@ vsidian/
         ├── tableStructure.ts             # 表格导航与增删行列纯函数（#13）
         ├── targetTip.ts                  # 跳转目标提示：浮层不将现时的目标位置浮标
         ├── taskToggle.ts                 # 任务勾选解析纯函数（#9）
+        ├── textLogicalSelection.ts       # 引用文本绝对行列选区
         ├── textRefView.ts                # 文本只读视图（虚拟化着色渲染）
         ├── themeSettings.ts              # 图表主题单选页签体
         ├── toast.css                     # 轻提示主题与公开样式变量
@@ -447,6 +452,7 @@ vsidian/
         ├── tooltipCard.ts                # 悬停提示委托控制器
         ├── tooltipGeometry.ts            # 悬停提示定位几何纯函数
         ├── untrustedFrame.ts             # 不可信子页消息来源判定
+        ├── virtualSelection.ts           # 跨窗选区交接与原生投影
         ├── webCard.ts                    # 外链卡片内容视图（web 通道）
         ├── webPage.ts                    # 外链原网页视图（iframe+退回）
         ├── wikilinkSuggest.css           # 联想候选浮层样式

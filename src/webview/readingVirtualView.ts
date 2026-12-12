@@ -19,6 +19,8 @@
 // - 动态尺寸变化（图片加载等）：ResizeObserver 监听挂载块与容器，尺寸
 //   变化后实测回填 + 滚动锚定（视口顶块的顶部位置变化平移 scrollTop，
 //   保持源位置锚点稳定）
+import { ReadingLogicalSelection } from './readingLogicalSelection'
+import { ReadingDragScrollSelection } from './readingDragScrollSelection'
 import { splitReadingBlocks, type ReadingBlock } from './readingBlocks'
 import {
   READING_CLASS_NAMES,
@@ -77,6 +79,10 @@ export interface ReadingViewStats {
 }
 
 export interface VirtualReadingViewOptions {
+  /** 主文档额外的块内折叠（卡片状态由控制器持有）。 */
+  hiddenForCopy?: (block: ReadingBlock) => boolean
+  /** 宿主共享的拖选滚屏控制器（引用卡/悬停预览传入，生命周期归调用方）。 */
+  dragScroll?: ReadingDragScrollSelection
   /** #272 被动观测现有 scroll/rAF 链；没有回调时不取诊断数据。 */
   onDiagnostic?: (stage: string, data: DiagnosticEvent['data']) => void
   /** 滚动及裁剪宿主；缺省为内容容器（主阅读视图既有形态）。 */
@@ -149,6 +155,9 @@ function scheduleFrame(fn: () => void): () => void {
  * 生命周期与 syncController 的 reading 容器一致（mount 创建、dispose 清理）。
  */
 export class VirtualReadingView {
+  readonly dragScroll?: ReadingDragScrollSelection
+  private readonly ownsDragScroll: boolean
+  private readonly selection?: ReadingLogicalSelection
   private readonly container: HTMLElement
   private readonly scrollEl: HTMLElement
   private readonly fixedBufferPx: number | undefined
@@ -230,6 +239,16 @@ export class VirtualReadingView {
     this.container = container ?? createReadingContainer()
     this.scrollEl = options.scrollEl ?? this.container
     this.fixedBufferPx = options.bufferPx
+    const drag = options.dragScroll ?? (!options.scrollEl ? new ReadingDragScrollSelection(this.container) : undefined)
+    this.ownsDragScroll = !options.dragScroll && drag !== undefined
+    if (drag) {
+      this.dragScroll = drag
+      this.selection = new ReadingLogicalSelection(this.container, drag, () => this.blocks, () => ({
+        callouts: new Set(this.calloutFolds.filter(f => f.folded).map(f => f.span.key)),
+        details: this.nativeDetailsOpen,
+        hidden: this.hooks.hiddenForCopy,
+      }), () => this.updateNow())
+    }
     this.hooks = options
     this.onFoldToggle = options.onFoldToggle
     this.onCalloutFoldToggle = options.onCalloutFoldToggle
@@ -335,6 +354,7 @@ export class VirtualReadingView {
     if (same) {
       return
     }
+    this.clearSelection()
     for (const panes of this.nativeMarkdownPanes.values()) {
       for (const pane of panes) pane.view?.setCalloutFoldState(folds)
     }
@@ -430,6 +450,10 @@ export class VirtualReadingView {
     })
   }
 
+  selectionPaint(): { visibleRects: number } | undefined { return this.selection?.paint() }
+
+  clearSelection(): void { this.selection?.invalidate() }
+
   /**
    * 块序列重建（setDocument 与 setFoldState 共用后半段）：可见序列过滤 →
    * 高度表重建（实测按 start 保留）→ 容器清空重挂。preserveViewport 时
@@ -437,6 +461,7 @@ export class VirtualReadingView {
    * 行原地收放，不是 scrollToSrcStart 的吸附视口顶。
    */
   private rebuildBlocks(preserveViewport: boolean): void {
+    this.clearSelection()
     this.locateSnap = null
     this.findSource.hide()
     // 视口锚定信息（折叠切换的视觉位置保持）：锚点块 start + 块内偏移
@@ -551,6 +576,8 @@ export class VirtualReadingView {
     const next = entirelyOffscreen ? null : computeMountWindow(this.heights, scrollTop, viewport, buffer)
     const { mount, recycle } = diffWindow(this.mounted, next)
     if (recycle.length > 0) {
+      // 任何占位/资源释放/移除之前同步交接。DOM 删除会把 Range 重定位到父节点。
+      this.selection?.beforeRecycle(recycle.map(i => this.elements.get(i)!))
       // 先为将回收的块补占位。否则卸载后的同步布局读取会让浏览器将
       // scrollTop 夹到临时变矮的末端；另一端的占位等挂载、实测完再收缩。
       this.updateSpacers(next, true)
@@ -587,7 +614,10 @@ export class VirtualReadingView {
     }
     this.updateFindSource()
     if (locateSnap && this.locateSnap === locateSnap) locateSnap.top = this.scrollEl.scrollTop
-    if (windowChanged || blockHeightsChanged || spacersChanged) this.hooks.onLayoutChanged?.()
+    if (windowChanged || blockHeightsChanged || spacersChanged) {
+      this.hooks.onLayoutChanged?.()
+      this.dragScroll?.refresh()
+    }
   }
 
   /** 视口顶锚点块的源 start（真实布局优先；无布局环境回退高度表模型） */
@@ -1084,6 +1114,8 @@ export class VirtualReadingView {
     this.cancelFrame?.()
     this.cancelFrame = null
     this.pendingFrame = false
+    this.selection?.dispose()
+    if (this.ownsDragScroll) this.dragScroll?.dispose()
     this.findSource.dispose()
     this.observer?.disconnect()
     this.observer = null
@@ -1169,6 +1201,7 @@ export class VirtualReadingView {
   }
 
   private clearAll(): void {
+    this.clearSelection()
     this.findSource.hide()
     this.observer && this.disconnectElements()
     this.releaseAllBlocks()
@@ -1221,20 +1254,23 @@ export class VirtualReadingView {
   }
 
   private restoreNativeDetails(el: HTMLElement): void {
-    const details = new Map<HTMLDetailsElement, number>()
+    const details = new Map<HTMLDetailsElement, { start: number; open: boolean }>()
     for (const node of el.querySelectorAll('details')) {
       const start = nativeDetailsStart(node)
       if (start === undefined) continue
       const previous = this.nativeDetailsOpen.get(start)
       if (previous !== undefined && previous !== node.open) node.open = previous
-      details.set(node, start)
+      details.set(node, { start, open: node.open })
     }
     if (details.size === 0) return
     el.addEventListener('toggle', (event) => {
       if (!(event.target instanceof HTMLDetailsElement) || !this.container.contains(el)) return
-      const start = details.get(event.target)
-      if (start === undefined) return // not a native detail owned by this document/block
-      this.nativeDetailsOpen.set(start, event.target.open)
+      const state = details.get(event.target)
+      // <details open> 解析或按缓存重挂也会派发 toggle，不代表折叠发生变化。
+      if (!state || state.open === event.target.open) return
+      state.open = event.target.open
+      this.clearSelection()
+      this.nativeDetailsOpen.set(state.start, state.open)
       this.scheduleUpdate()
     }, true)
   }

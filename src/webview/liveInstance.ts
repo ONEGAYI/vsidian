@@ -85,6 +85,7 @@ import { announceTableWarnings, liveLineNumbers } from './liveLineNumbers'
 import { hasTypedAutoclosePending, inBlockCodeContext, symbolAutocomplete, typedAutocloseScheduler } from './symbolAutocomplete'
 import { symbolSelectionWrap, typedWrapScheduler } from './symbolWrap'
 import { multicursorExtensions } from './multicursor'
+import { liveDragScrollSelection } from './liveDragScrollSelection'
 import { registryLineTakeover } from './lineCommands'
 import { listEditing } from './listEditing'
 import { indentEditing } from './indentEditing'
@@ -3147,6 +3148,9 @@ export class LiveEditorInstance {
       // 未命中 return false 自然落穿。关闭时经 tabEscapeCompartment
       // 整组退出装配
       this.tabEscapeCompartment.of(this.tabEscapeOn ? fenceEscape : []),
+      // 拖选期间光标静止仅滚屏时实时跟随选区（须早于 tableEditing，确保
+      // capture 阶段指针坐标记录先于 tableRegionSelection 的 mousemove 截断）
+      liveDragScrollSelection,
       // 表格单元格输入钩子（#12）：表格行内键入 | 转义写回 \|；
       // 编辑面即 CM6 源文本行，同步链路复用本实例的标准出站路径
       tableEditing,

@@ -69,6 +69,7 @@ import { applyObsidianDomAlias } from '../shared/obsidianAlias'
 import { hitRevealContextOf, hitRevealField, hitRevealTouchesLine, type HitRevealContext } from './hitReveal'
 import { collectColumnSamples, tableGridTemplate, type TableReadabilityInput } from './tableColumnWidth'
 import { sameTableRegion, tableRegionField } from './tableRegionField'
+import { captureLivePointerPress, isCleanLivePointerClick, type LivePointerPress } from './liveDragScrollSelection'
 import { tableCellBody, tableCellInputRange, type TableCellBodies } from './tableCellInputState'
 import { TABLE_REGION_CLASSES, tableRegionCellClasses, type TableRegion } from './tableRegion'
 import { tableMetricsExtension, tableMetricsFacet } from './tableMetrics'
@@ -3141,7 +3142,7 @@ const inviewActiveDeco = Decoration.line({
 /** CSS grid 的留白可能让 CM6 默认点击命中隐藏管道，甚至把中格点击映射
  * 到右格；先按实际点击的格 DOM 约束源位置。mouseup 再核对一次，处理
  * 浏览器默认选区定位晚于 mousedown 的情况，空格也必须可点可编辑。 */
-const gridPointerDown = new WeakMap<EditorView, { x: number; y: number }>()
+const gridPointerDown = new WeakMap<EditorView, LivePointerPress>()
 
 /**
  * #57：把落在安全表格隐藏结构（管道 / 分隔行 / 格间空白）上的选区端点
@@ -3244,7 +3245,7 @@ const gridCellMouseSelection = EditorView.mouseSelectionStyle.of((view, event) =
   // #57：落点在起始格内容上原样使用；越出起始格时收缩到最近的可见
   // 内容边界（隐藏管道 / 分隔行 / 格间空白不作选区端点），表外文本原样。
   const hit = (e: MouseEvent) => {
-    const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }) ?? from
+    const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false) ?? from
     if (pos >= from && pos <= to) return pos
     return snapGridSelectionHead(view.state, pos, pos > from) ?? pos
   }
@@ -3264,7 +3265,7 @@ const gridCellMouseSelection = EditorView.mouseSelectionStyle.of((view, event) =
   const word = event.detail === 2 ? view.state.wordAt(start) : null
   let startFrom = event.detail >= 3 ? from : word ? Math.max(from, Math.min(to, word.from)) : start
   let startTo = event.detail >= 3 ? to : word ? Math.max(from, Math.min(to, word.to)) : start
-  gridPointerDown.set(view, { x: event.clientX, y: event.clientY })
+  gridPointerDown.set(view, captureLivePointerPress(view, event))
   return {
     get(current, extend) {
       const end = hit(current)
@@ -3298,7 +3299,9 @@ function clampGridCellPointer(event: MouseEvent, view: EditorView): boolean {
   const down = gridPointerDown.get(view)
   gridPointerDown.delete(view)
   if (!down || event.detail > 1 ||
-      Math.hypot(event.clientX - down.x, event.clientY - down.y) > 5) return false
+      !view.state.selection.main.empty ||
+      view.state.field(tableRegionField, false) ||
+      !isCleanLivePointerClick(view, down, event)) return false
   const row = cell.parentElement
   if (!row) return false
   const column = [...row.querySelectorAll<HTMLElement>(':scope > .vsidian-table-grid-cell')].indexOf(cell)
