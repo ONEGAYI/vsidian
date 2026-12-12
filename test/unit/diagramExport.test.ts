@@ -16,7 +16,27 @@ const SAMPLE =
   'style="max-width: 512px;"><g id="n"><rect width="300" height="150"></rect></g></svg>'
 
 describe('readSvgIntrinsicSize', () => {
-  it('viewBox 优先', () => {
+  it('明确的像素宽高是外部尺寸，内部 viewBox 的原点和比例尺不能改变复制与导出尺寸', () => {
+    const viewBox = '-76.0441985 -76.0935935 607 53.5'
+    for (const attrs of ['width="1214" height="107"', "height='107px' width='1214px'"]) {
+      const source = `<svg viewBox="${viewBox}" ${attrs}></svg>`
+      const size = readSvgIntrinsicSize(source)
+      expect(size).toEqual({ w: 1214, h: 107 })
+      const copy = serializeDiagramSvg(source, size)
+      expect(copy).toContain('width="1214"')
+      expect(copy).toContain('height="107"')
+      expect(copy).toContain(`viewBox="${viewBox}"`)
+    }
+  })
+
+  it('尺寸不全、相对单位、非像素单位或非正数回到根 viewBox，不借用子图尺寸', () => {
+    for (const attrs of ['width="100%" height="200"', 'width="32pt" height="16pt"', 'width="12"', 'width="0" height="20"']) {
+      expect(readSvgIntrinsicSize(`<svg ${attrs} viewBox="0 0 300 150"></svg>`)).toEqual({ w: 300, h: 150 })
+    }
+    expect(readSvgIntrinsicSize('<svg><svg viewBox="0 0 240 80"/></svg>')).toBeNull()
+  })
+
+  it('没有明确尺寸时读取 viewBox', () => {
     expect(readSvgIntrinsicSize(SAMPLE)).toEqual({ w: 300, h: 150 })
   })
 
