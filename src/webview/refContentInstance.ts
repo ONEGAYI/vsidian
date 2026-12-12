@@ -452,8 +452,9 @@ export class RefContentMount {
     // 已挂载的悬停或嵌入也可能先于组件登记。共享切块只缓存 HTML，重派发始终使用本实例的目标。
     const stop = addonRenderersBridge()?.onTableChanged(change => {
       if (!change.changedLanguages.length || !this.target || 'kind' in this.target || this.released) return
-      const target = this.target
-      if (change.changedLanguages.some(language => target.text.includes(language))) this.renewGraphics?.()
+      // 变更语言按声明或折叠键送达，围栏仍是原拼写。这里只筛选需要重切的目标，实际匹配由切块器判断。
+      const text = this.target.text.toLowerCase()
+      if (change.changedLanguages.some(language => text.includes(language.toLowerCase()))) this.renewGraphics?.()
     })
     if (stop) this.onDispose(stop)
     this.view = options.strategy === 'virtual' ? this.createVirtualView() : null

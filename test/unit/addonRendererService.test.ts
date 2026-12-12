@@ -2,7 +2,7 @@
 // 生效表版本稳定性（等值不递增）。
 import { describe, expect, it } from 'vitest'
 import { AddonRendererService, type AddonRendererPersistencePort } from '../../src/host/addons/addonRendererService'
-import { BUILTIN_RENDERER_PROVIDER_ID } from '../../src/shared/addonRenderers'
+import { BUILTIN_RENDERER_PROVIDER_ID, rendererSelectionFor } from '../../src/shared/addonRenderers'
 
 interface MemoryPort extends AddonRendererPersistencePort {
   data: unknown
@@ -171,5 +171,74 @@ describe('生效表版本稳定', () => {
     expect(t2.version).toBe(t1.version + 1)
     const t3 = service.effectiveTable(unavailable)
     expect(t3).toBe(t2)
+  })
+})
+
+describe('#800 选择加入的别名和大小写匹配', () => {
+  it('显式首选可用其他大小写的别名设置；已选旧精确拼写另行保留', () => {
+    const service = new AddonRendererService({ persistence: memoryPort(), log: () => {} })
+    service.registerProviders('pub.a', [{ ...info('one', ['signal']), aliases: ['Sig'], caseInsensitive: true }])
+    service.registerProviders('pub.b', [{ ...info('two', ['sig']), caseInsensitive: true }])
+    service.registerProviders('pub.old', [info('old', ['SIG'])])
+    expect(service.setPreferred('SIG', 'pub.old/old')).toBe('ok')
+    expect(service.setPreferred('Sig', 'pub.a/one')).toBe('ok')
+    const table = service.effectiveTable(available)
+    expect(rendererSelectionFor(table, 'SIG')?.effective).toBe('pub.old/old')
+    expect(rendererSelectionFor(table, 'sIG')).toMatchObject({ effective: 'pub.a/one', source: 'user' })
+    expect(rendererSelectionFor(table, 'sig')).toMatchObject({ effective: 'pub.a/one', source: 'user' })
+  })
+
+  it('旧拼写与内置不扩权；仅加入的候选竞争其他写法，按语言首选随撤销和恢复生效', () => {
+    const port = memoryPort()
+    const service = new AddonRendererService({ persistence: port, log: () => {} })
+    const opted = { ...info('diagram', ['Wave']), aliases: ['Draw', 'MERMAID'], caseInsensitive: true }
+    service.registerProviders('pub.first', [opted])
+    service.registerProviders('pub.second', [{ ...info('other', ['draw']), caseInsensitive: true }])
+    service.registerProviders('pub.exact', [info('old', ['Draw', 'OnlyExact'])])
+    const selection = (lang: string) => rendererSelectionFor(service.effectiveTable(available), lang)
+    expect(selection(' Draw ')).toMatchObject({ effective: 'pub.exact/old', source: 'auto' })
+    expect(selection('dRAW')).toMatchObject({ effective: 'pub.second/other', source: 'auto' })
+    expect(selection('ONLYEXACT')).toBeUndefined()
+    expect(selection('wave extra')).toBeUndefined()
+    expect(service.setPreferred('drAW', 'pub.exact/old')).toBe('unknown-provider')
+    expect(service.setPreferred('Draw', 'pub.exact/old')).toBe('ok')
+    expect(service.setPreferred('draw', 'pub.first/diagram')).toBe('ok')
+    expect(service.setPreferred('mermaid', 'builtin')).toBe('ok')
+    expect(selection('DRAW')).toMatchObject({ effective: 'pub.first/diagram', source: 'user' })
+    expect(selection('Draw')).toMatchObject({ effective: 'pub.exact/old', source: 'user' })
+    expect(selection('mermaid')?.effective).toBe('builtin')
+    expect(selection('Mermaid')?.effective).toBe('pub.first/diagram')
+    expect(selection('WAVE')?.effective).toBe('pub.first/diagram')
+    const initial = service.effectiveTable(available)
+    const writes = port.writes
+    service.registerProviders('pub.first', [{ ...opted, aliases: [] }])
+    expect(service.effectiveTable(available).version).toBe(initial.version + 1)
+    expect(selection('dRaw')?.effective).toBe('pub.second/other')
+    expect(selection('Mermaid')).toBeUndefined()
+    expect(selection('mermaid')?.effective).toBe('builtin')
+    service.registerProviders('pub.first', [opted])
+    expect(selection('dRaw')).toMatchObject({ effective: 'pub.first/diagram', source: 'user' })
+    expect(port.writes).toBe(writes)
+    expect(service.knownProviderIds().filter(id => id.startsWith('pub.first/'))).toEqual(['pub.first/diagram'])
+    expect(rendererSelectionFor(service.effectiveTable(unavailable), 'dRaw')?.effective).toBe('none')
+  })
+
+  it('别名可独立保持精确；只改匹配方式也要广播，主题不能通过别名绕过单选', () => {
+    const service = new AddonRendererService({ persistence: memoryPort(), log: () => {} })
+    const spec = { ...info('diagram', ['wave']), aliases: ['wd'] }
+    service.registerProviders('pub.a', [spec])
+    const exact = service.effectiveTable(available)
+    expect(rendererSelectionFor(exact, 'wd')?.effective).toBe('pub.a/diagram')
+    expect(rendererSelectionFor(exact, 'WD')).toBeUndefined()
+    service.registerProviders('pub.a', [{ ...spec, caseInsensitive: true }])
+    const folded = service.effectiveTable(available)
+    expect(folded.version).toBe(exact.version + 1)
+    expect(rendererSelectionFor(folded, 'WD')?.effective).toBe('pub.a/diagram')
+    const theme = service.effectiveTable(available, {
+      themedProviderIds: new Set(['pub.a/diagram']), activeThemeProviderId: 'pub.a/diagram', activeThemeLanguages: ['wave'],
+    })
+    expect(rendererSelectionFor(theme, 'wave')?.effective).toBe('pub.a/diagram')
+    expect(rendererSelectionFor(theme, 'WAVE')?.effective).toBe('none')
+    expect(rendererSelectionFor(theme, 'WD')?.effective).toBe('none')
   })
 })

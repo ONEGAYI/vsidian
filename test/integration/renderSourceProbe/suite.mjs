@@ -10,6 +10,7 @@ import { extractPdfEvidence, exportFailFastError } from '../suite/pdfExportEvide
 
 const dir = process.env.V00_DIR
 const references = process.env.V04_REFERENCES === '1'
+const aliases = process.env.V10_ALIASES === '1'
 const vaultRoot = path.join(dir, 'vault')
 const A = path.join(vaultRoot, 'a', 'A.md')
 const B = path.join(vaultRoot, 'b', 'B.md')
@@ -98,15 +99,18 @@ async function pdf() {
 export async function run() {
   const host = vscode.extensions.getExtension('onegayi.vsidian')
   await host.activate()
-  const { calls } = await vscode.extensions.getExtension('vsidian-test-fixture.source-probe').activate()
+  const { calls, control } = await vscode.extensions.getExtension('vsidian-test-fixture.source-probe').activate()
   const report = { version: host.packageJSON.version, vscode: vscode.version, node: process.version, calls }
   const views = report.views = {}
   const inspect = async () => {
     const v = await command('requestViewState', uri.toString())
     if (!v) return
-    const marks = v.paint?.renderers?.containers.filter(c => c.language === 'v00' && c.width > 0)
+    const marks = v.paint?.renderers?.containers.filter(c => c.width > 0 &&
+      (aliases || c.language === 'v00'))
     return {
       mode: v.viewMode, marks, graphic: v.paint?.graphic,
+      ...(aliases && { builtin: v.paint?.renderers?.builtinSvg, cards: v.paint?.code?.labels,
+        cardVisible: v.paint?.code?.visible }),
       embeds: v.readingEmbed.map(({ internalMode, state, note, liveBound, textLen }) =>
         ({ internalMode, state, note, liveBound, textLen })),
       images: v.imageProbe.map(img => ({
@@ -122,6 +126,13 @@ export async function run() {
     })
     console.log('[V00]', key, JSON.stringify(views[key]))
   }
+  const update = async list => {
+    const next = await waitFor('组件就绪', () => control.update)
+    const before = calls.length
+    next(list)
+    const result = await waitFor('组件更新别名', () => calls.slice(before).find(c => c.op === 'aliases'))
+    assert.equal(result.accepted, true)
+  }
   try {
     if (!references) {
       report.markdown = await markdown(host.extensionPath)
@@ -136,6 +147,46 @@ export async function run() {
         v.embeds.some(e => e.internalMode === mode && e.note.endsWith('B.md'))
       const drawn = v => v.marks?.filter(m => m.mode === mode && m.state === 'rendered' &&
         (references ? ['rgb(223, 70, 9)', 'rgb(22, 76, 185)'].includes(m.color) : m.color === 'rgb(9, 96, 246)')).length
+      if (aliases) {
+        // 不编辑 A 或 B。A 的旧精确提供者和新提供者竞争，B 只通过新增别名接入。
+        const id = 'vsidian-test-fixture.source-probe/'
+        const paints = (v, lang, renderer, color) => v.marks.some(m => m.language === lang && m.mode === mode &&
+          m.provider === id + renderer && m.state === 'rendered' && m.color === color)
+        const primary = v => paints(v, 'V00', 'reference', 'rgb(223, 70, 9)')
+        const legacy = v => paints(v, 'V00', 'legacy', 'rgb(216, 170, 20)')
+        const alias = v => paints(v, 'PiC', 'reference', 'rgb(22, 76, 185)')
+        // 引用阅读按 #220 只绘制普通 pre/code，不装卡头。嵌入正文应从 B-93 恢复为 ./same.svg。
+        const ordinary = v => !v.marks.some(m => m.language === 'PiC') && (mode === 'live'
+          ? v.cardVisible && v.cards.some(label => label.toLowerCase() === 'pic')
+          : v.embeds.some(e => e.internalMode === mode && e.note.endsWith('B.md') &&
+              e.textLen === views.readingPreferred.embeds.find(before => before.note === e.note).textLen +
+                './same.svg'.length - 'B-93'.length))
+        const base = v => ready(v) && v.builtin > 0 && v.marks.some(m => m.language === 'mermaid' &&
+          m.mode === mode && m.state === 'rendered' && m.provider === 'builtin')
+        if (mode === 'live') {
+          await observe('beforeAlias', v => base(v) && primary(v) && ordinary(v))
+          await update(['pic'])
+        }
+        await observe(mode + 'Added', v => base(v) && primary(v) && alias(v))
+        const prefer = async provider => {
+          const result = await command('addonRendererPrefer', { language: 'V00', provider })
+          assert.equal(result.result, 'ok')
+        }
+        await prefer(id + 'legacy')
+        await observe(mode + 'Preferred', v => base(v) && legacy(v) && alias(v))
+        assert.equal(views[mode + 'Preferred'].graphic.popupButtons, views[mode + 'Added'].graphic.popupButtons - 1)
+        const before = calls.length
+        await update([])
+        await observe(mode + 'Removed', v => base(v) && legacy(v) && ordinary(v))
+        await waitFor('撤下别名后释放旧来源', () => calls.slice(before).some(c => c.op === 'release' &&
+          c.language === 'PiC' && calls.some(invalidation => invalidation.op === 'invalidated' &&
+            invalidation.id === c.id && invalidation.status === 'expired')))
+        await update(['pic'])
+        await observe(mode + 'Restored', v => base(v) && legacy(v) && alias(v))
+        await prefer(null)
+        await observe(mode + 'Cleared', v => base(v) && primary(v) && alias(v))
+        assert.equal(views[mode + 'Cleared'].graphic.popupButtons, views[mode + 'Added'].graphic.popupButtons)
+      }
       if (mode === 'reading') {
         // 注册晚于引用块首次切分时，先记录原状。仅修改 B（保留围栏），触发新版本重切块。
         await observe('firstReading', v => ready(v) && drawn(v) >= (references ? 2 : 1))
@@ -189,10 +240,12 @@ export async function run() {
     if (references) {
       assert.ok(calls.some(c => c.op === 'invalidated' && c.status === 'expired'))
       for (const call of calls.filter(c => c.name)) {
+        if (aliases) assert.equal(call.language, call.name === 'A-61' ? 'V00' : 'PiC')
         assert.equal(call.external, 'permission-required')
         assert.equal(call.silent, 'denied')
         assert.equal(call.forged, 'expired')
       }
+      if (aliases) control.update?.(null)
     } else {
       report.pdf = await pdf()
       console.log('[V00] PDF', JSON.stringify(report.pdf))

@@ -1076,6 +1076,24 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
   },
   // ---- ⑤ 渲染提供者 ----
   {
+    id: 'renderer-aliases',
+    group: 'renderers',
+    title: '按提供者匹配大小写与热更新别名',
+    layer: 'stable-candidate',
+    endpoints: ['editor-page'],
+    signatures: [{ module: 'src/shared/addonRenderers.ts', symbols: ['AddonRendererHandle'] }],
+    purpose: 'sdk.renderers.register 可用 aliases 扩展语言标记，用 caseInsensitive: true 让本提供者忽略大小写。两项均可省略或单独使用。回调接收去掉两端空白的围栏原拼写。取图与来源校验遵循相同选择。',
+    semantics: {
+      modes: '实时预览、阅读及其中的引用视图按提供者声明的 modes 分派。默认区分大小写，始终匹配完整标记，不截取首词。',
+      autoRules: '所有别名共用同一提供者身份和发现批次。先按实际拼写应用原有首选；其余拼写只继承选择忽略大小写的提供者的首选。未选中时仍按原默认序竞争。内置 Mermaid、旧提供者和主题声明不扩大匹配范围。',
+      lifecycle: '检测句柄上的 updateAliases，传入全部新别名或 [] 清空。返回 true 表示本页接受声明，生效以宿主选择为准。失去接管的挂载与来源失效；重加别名沿用首选。dispose 幂等，旧句柄不影响同 ID 的新注册。',
+      errors: 'languages 与 aliases 合计最多 32 项，每项非空且最多 64 个 UTF-16 码元。别名不得与语言或其他别名重复，按 trim 后原文或 toLowerCase() 比较。无效更新或失效句柄返回 false，不撤销原声明。无效注册仍返回空操作句柄。',
+    },
+    verification: ['test/addonApi/publicApiConsumer.ts', 'test/unit/addonRendererService.test.ts', 'test/unit/addonRenderersWeb.test.ts',
+      'test/unit/addonRendererTakeover.test.ts', 'test/integration/renderSourceProbe/referenceEditor.mjs', 'test/integration/renderSourceProbe/suite.mjs'],
+    introduced: '#800（V10，开发中）',
+  },
+  {
     id: 'renderer-references',
     group: 'renderers',
     title: '以围栏实际来源读取文件',

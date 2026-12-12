@@ -67,42 +67,46 @@ export const GRAPHIC_MODE_ATTR = 'data-vsidian-graphic-mode'
 /**
  * #358 T09 动态渲染型围栏语言集：附加组件渲染提供者按生效表声明的语言
  * （webview 侧经 setDynamicRenderedFenceLanguages 维护；默认空 = 仅内置
- * 注册表判定）。fence 判定口径与 RENDERED_FENCE_LABELS 一致：trim 后
- * 全等、大小写敏感。共享侧保持纯逻辑（node 单测直驱），动态集由 webview
- * 装配层写入——宿主产物不消费该状态。
+ * 注册表判定）。默认 trim 后全等、大小写敏感。动态集由 webview 装配层
+ * 写入，宿主产物不消费该状态。
  */
-let dynamicRenderedFenceLanguages: ReadonlySet<string> = new Set<string>()
+export interface RenderedFenceLanguages {
+  exact: ReadonlySet<string>
+  /** 仅选择加入的提供者；显式不渲染的精确行（如不可用主题）不得被此表绕过。 */
+  folded: ReadonlySet<string>
+  excluded: ReadonlySet<string>
+}
+
+let dynamic: RenderedFenceLanguages = { exact: new Set(), folded: new Set(), excluded: new Set() }
 
 /** 更新动态语言集；返回是否有变化（变化时调用方负责触发 fence 表重扫） */
-export function setDynamicRenderedFenceLanguages(languages: Iterable<string>): boolean {
-  const next = new Set<string>()
-  for (const language of languages) {
-    const trimmed = language.trim()
-    if (trimmed !== '') {
-      next.add(trimmed)
-    }
+export function setDynamicRenderedFenceLanguages(languages: Iterable<string> | RenderedFenceLanguages): boolean {
+  const next: RenderedFenceLanguages = typeof languages === 'object' && 'exact' in languages ? languages : {
+    exact: new Set([...languages].map(l => l.trim()).filter(Boolean)),
+    folded: new Set(), excluded: new Set(),
   }
-  if (next.size === dynamicRenderedFenceLanguages.size &&
-      [...next].every((lang) => dynamicRenderedFenceLanguages.has(lang))) {
+  const same = (a: ReadonlySet<string>, b: ReadonlySet<string>) => a.size === b.size && [...a].every(lang => b.has(lang))
+  if (same(dynamic.exact, next.exact) && same(dynamic.folded, next.folded) && same(dynamic.excluded, next.excluded)) {
     return false
   }
-  dynamicRenderedFenceLanguages = next
+  dynamic = next
   return true
 }
 
 /** 动态语言集快照（测试与探针） */
 export function dynamicRenderedFenceLanguageSnapshot(): ReadonlySet<string> {
-  return dynamicRenderedFenceLanguages
+  return dynamic.exact
 }
 
-/** info string 是否标记渲染型围栏（trim 后全等、大小写敏感；判定源 =
+/** info string 是否标记渲染型围栏（默认 trim 后全等、大小写敏感；判定源 =
  *  RENDERED_FENCE_LABELS 注册表 ∪ #358 T09 附加组件动态语言集——内置
  *  注册表仍是内置提供者的支持语言事实源，webview 侧管线注册表见
  *  graphicRenderers.ts，两侧键集一致性由契约测试钉住）。当前内置仅
  *  mermaid；附加组件渲染语言经生效表计入动态集 */
 export function isRenderedFenceInfo(info: string): boolean {
   const trimmed = info.trim()
-  return Object.prototype.hasOwnProperty.call(RENDERED_FENCE_LABELS, trimmed) || dynamicRenderedFenceLanguages.has(trimmed)
+  return Object.prototype.hasOwnProperty.call(RENDERED_FENCE_LABELS, trimmed) || dynamic.exact.has(trimmed) ||
+    (dynamic.folded.size > 0 && !dynamic.excluded.has(trimmed) && dynamic.folded.has(trimmed.toLowerCase()))
 }
 
 /**

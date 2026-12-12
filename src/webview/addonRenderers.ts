@@ -21,7 +21,9 @@
 import {
   isAddonRendererProviderInfo,
   isAddonRenderersTablePayload,
-  rendererProviderId,
+  rendererMatchesLanguage,
+  rendererSelectionFor,
+  type AddonRendererLanguageSelection,
   type AddonRendererMode,
   type AddonRendererProviderInfo,
   type AddonRendererRegistration,
@@ -29,12 +31,13 @@ import {
   type AddonRenderersTablePayload,
 } from '../shared/addonRenderers'
 import { builtinRendererLanguages } from '../shared/addonRenderers'
-import { RENDERED_FENCE_LABELS } from '../shared/mermaid'
+import { RENDERED_FENCE_LABELS, type RenderedFenceLanguages } from '../shared/mermaid'
 
 /** 本页某组件某代次的已登记提供者集 */
 interface GenerationProviders {
   generation: number
-  providers: Map<string, AddonRendererRegistration>
+  /** 可变的声明快照与原注册对象分开；增删别名不改变回调接收者与既有挂载身份。 */
+  providers: Map<string, { info: AddonRendererProviderInfo; registration: AddonRendererRegistration }>
 }
 
 /** 生效表变化通知载荷（syncController 热切换消费） */
@@ -53,6 +56,7 @@ export type AddonRenderersOutboundMessage = {
 export interface AddonRenderersBridgeHandle {
   /** SDK renderers.register 的后端（装载器注入）：声明非法拒绝返回 false */
   register(addonId: string, generation: number, spec: AddonRendererRegistration): boolean
+  updateAliases(addonId: string, generation: number, rendererId: string, aliases: readonly string[]): boolean
   /** 句柄 dispose：撤销单个提供者（同代次其余保留） */
   disposeRenderer(addonId: string, generation: number, rendererId: string): void
   /** 装载代次终结：该组件本页候选整体撤销（loader release 路径调用） */
@@ -63,7 +67,7 @@ export interface AddonRenderersBridgeHandle {
   epochOf(language: string): number
   generationOf(addonId: string): number | undefined
   /** 渲染型围栏语言集（内置 ∪ 可用组件语言；fence 判定与卡片标签消费） */
-  renderedFenceLanguages(): ReadonlySet<string>
+  renderedFenceLanguages(): RenderedFenceLanguages
   /** 渲染型围栏显示名（内置标签表优先，附加语言取生效候选声明；无则 undefined） */
   renderedFenceLabel(language: string): string | undefined
   /** 当前生效表观测（探针与测试） */
@@ -98,92 +102,54 @@ export function installAddonRenderersBridge(
   /** addonId → 当前装载代次的提供者集（装载器同一组件同时只有一个活跃代次） */
   const local = new Map<string, GenerationProviders>()
   let table: AddonRenderersTablePayload | null = null
-  const epochs = new Map<string, number>()
+  const epochs = { exact: new Map<string, number>(), folded: new Map<string, number>() }
   const listeners = new Set<(change: AddonRenderersTableChange) => void>()
 
+  const providersOf = (addonId: string) =>
+    Array.from(local.get(addonId)?.providers.values() ?? [], provider => provider.info)
+
   const report = (addonId: string): void => {
-    const entry = local.get(addonId)
-    const providers: AddonRendererProviderInfo[] = []
-    if (entry) {
-      for (const spec of entry.providers.values()) {
-        providers.push({
-          rendererId: spec.rendererId,
-          label: spec.label,
-          languages: spec.languages,
-          modes: spec.modes,
-          exportFormats: spec.exportFormats,
-        })
-      }
-    }
-    send({ kind: 'addonRenderers.registered', payload: { addonId, providers } })
+    send({ kind: 'addonRenderers.registered', payload: { addonId, providers: providersOf(addonId) } })
   }
 
-  /** 本地候选变化后的生效解析快照（`语言#模式` → resolve 结果） */
-  const resolutionSnapshot = (): Map<string, string> => {
-    const out = new Map<string, string>()
-    for (const entry of table?.languages ?? []) {
-      const live = resolveOf(entry.language, 'live') ?? entry.effective
-      const reading = resolveOf(entry.language, 'reading') ?? entry.effective
-      out.set(`${entry.language}#live`, live)
-      out.set(`${entry.language}#reading`, reading)
-    }
-    return out
-  }
-
-  const resolveOf = (language: string, mode: AddonRendererMode): string | undefined => {
-    const effective = table?.languages.find((entry) => entry.language === language)?.effective
-    if (effective === undefined) {
-      return undefined
-    }
-    if (effective === 'builtin' || effective === 'none') {
-      return effective
-    }
+  /** 宿主的表可能早于本页注册、晚于本页删别名。两者都支持才能挂载。 */
+  const executable = (effective: string, language: string, foldedOnly = false) => {
     const separator = effective.indexOf('/')
-    const addonId = separator > 0 ? effective.slice(0, separator) : ''
-    const rendererId = separator > 0 ? effective.slice(separator + 1) : ''
-    const registration = addonId !== '' ? local.get(addonId)?.providers.get(rendererId) : undefined
-    if (!registration || !registration.modes.includes(mode)) {
-      return 'builtin'
-    }
-    return effective
+    if (separator <= 0) return
+    const provider = local.get(effective.slice(0, separator))?.providers.get(effective.slice(separator + 1))
+    if (!provider || (foldedOnly && !provider.info.caseInsensitive) || !rendererMatchesLanguage(provider.info, language)) return
+    return provider
   }
 
-  /**
-   * 本地候选变化（register/dispose/release）后的解析变化通知：宿主生效表
-   * 权威**哪个提供者生效**，本页**该提供者是否可执行**——后者变化（页面
-   * 装载完成、代次释放）不改变宿主表版本，但会改变本页实际显示（如面板
-   * 重开：表已到位、页面注册晚到——不通知则停留内置显示）。与 applyTable
-   * 共用同一条热切换通知路径（epoch 递增 + changedLanguages）。等值零通知。
-   */
-  const notifyResolutionChange = (before: Map<string, string>): void => {
-    const after = resolutionSnapshot()
-    const changed: string[] = []
-    for (const [key, value] of after) {
-      if (before.get(key) !== value) {
-        const language = key.slice(0, key.lastIndexOf('#'))
-        if (!changed.includes(language)) {
-          changed.push(language)
-        }
+  // 生效表变化与本地注册变化分别比较。折叠行和精确行可能同名但所有者不同。
+  const resolutionSnapshot = (checkLocal = true) => {
+    const snapshot = (rows: readonly AddonRendererLanguageSelection[] = [], folded = false) =>
+      new Map(rows.map(({ language, effective }) => [
+        language, !checkLocal || executable(effective, language, folded) ? effective : 'builtin',
+      ]))
+    return { exact: snapshot(table?.languages), folded: snapshot(table?.foldedLanguages, true) }
+  }
+
+  const notifyResolutionChange = (
+    before: ReturnType<typeof resolutionSnapshot>, reason: 'local' | 'initial' | 'table' = 'local',
+  ): void => {
+    if (!table) return
+    const after = resolutionSnapshot(reason === 'local')
+    const changed = new Set<string>()
+    for (const kind of ['exact', 'folded'] as const) {
+      const keys = new Set([...before[kind].keys(), ...after[kind].keys()])
+      for (const language of keys) {
+        const effective = after[kind].get(language)
+        if (before[kind].get(language) === effective) continue
+        // 首表 builtin/none 行与空表默认态无显示差异，不额外重切阅读文档。
+        if (reason === 'initial' && (effective === 'builtin' || effective === 'none')) continue
+        changed.add(language)
+        epochs[kind].set(language, (epochs[kind].get(language) ?? 0) + 1)
       }
     }
-    for (const key of before.keys()) {
-      if (!after.has(key)) {
-        const language = key.slice(0, key.lastIndexOf('#'))
-        if (!changed.includes(language)) {
-          changed.push(language)
-        }
-      }
-    }
-    if (changed.length === 0 || !table) {
-      return
-    }
-    for (const language of changed) {
-      epochs.set(language, (epochs.get(language) ?? 0) + 1)
-    }
-    const change: AddonRenderersTableChange = { table, changedLanguages: changed }
-    for (const listener of [...listeners]) {
-      listener(change)
-    }
+    if (reason === 'local' && !changed.size) return
+    const change: AddonRenderersTableChange = { table, changedLanguages: [...changed] }
+    for (const listener of [...listeners]) listener(change)
   }
 
   const generationEntry = (addonId: string, generation: number): GenerationProviders => {
@@ -225,7 +191,26 @@ export function installAddonRenderersBridge(
       // 取会与 after 恒等（changed 恒空），本地候选变化的热切换通知被吞；
       // 表先于装载到达（面板重开直发）时无广播兜底，发射 gate 永不重评估
       const before = resolutionSnapshot()
-      entry.providers.set(spec.rendererId, spec)
+      entry.providers.set(spec.rendererId, {
+        registration: spec,
+        info: {
+          rendererId: spec.rendererId, label: spec.label, languages: [...spec.languages],
+          ...(spec.aliases && { aliases: [...spec.aliases] }),
+          ...(spec.caseInsensitive && { caseInsensitive: true }),
+          modes: [...spec.modes], exportFormats: [...spec.exportFormats],
+        },
+      })
+      report(addonId)
+      notifyResolutionChange(before)
+      return true
+    },
+    updateAliases(addonId, generation, rendererId, aliases) {
+      const entry = local.get(addonId)
+      const provider = entry?.providers.get(rendererId)
+      if (!provider || entry?.generation !== generation || !Array.isArray(aliases) ||
+          !isAddonRendererProviderInfo({ ...provider.info, aliases })) return false
+      const before = resolutionSnapshot()
+      provider.info = { ...provider.info, aliases: [...aliases] }
       report(addonId)
       notifyResolutionChange(before)
       return true
@@ -256,81 +241,37 @@ export function installAddonRenderersBridge(
       if (!isAddonRenderersTablePayload(payload)) {
         return false
       }
-      if (table !== null && table.version === payload.version) {
-        return false
-      }
-      const changedLanguages: string[] = []
-      const markChanged = (language: string): void => {
-        if (!changedLanguages.includes(language)) {
-          changedLanguages.push(language)
-          epochs.set(language, (epochs.get(language) ?? 0) + 1)
-        }
-      }
-      if (table !== null) {
-        const before = new Map(table.languages.map((entry) => [entry.language, entry.effective]))
-        for (const entry of payload.languages) {
-          if (before.get(entry.language) !== entry.effective) {
-            markChanged(entry.language)
-          }
-          before.delete(entry.language)
-        }
-        for (const removed of before.keys()) {
-          markChanged(removed)
-        }
-      } else {
-        // 首次应用：此前页面按「空表默认态」解析（内置管线/普通代码块），
-        // builtin/none 行与该基线零显示差异——不通知（否则每个新面板装载
-        // 后都多一次无意义热切换：阅读整篇重渲染，#7/#14 解析计数被打破）；
-        // 组件接管行才可能改变显示（已装载 → addon；未装载 → 装载完成的
-        // register 路径会精确通知）
-        for (const entry of payload.languages) {
-          if (entry.effective !== 'builtin' && entry.effective !== 'none') {
-            markChanged(entry.language)
-          }
-        }
-      }
+      if (table !== null && table.version >= payload.version) return false
+      const before = resolutionSnapshot(false)
+      const initial = table === null
       table = payload
-      const change: AddonRenderersTableChange = { table: payload, changedLanguages }
-      for (const listener of [...listeners]) {
-        listener(change)
-      }
+      notifyResolutionChange(before, initial ? 'initial' : 'table')
       return true
     },
     epochOf(language) {
-      return epochs.get(language) ?? 0
+      const lang = language.trim()
+      return (epochs.exact.get(lang) ?? 0) + (epochs.folded.get(lang.toLowerCase()) ?? 0)
     },
     generationOf(addonId) {
       return local.get(addonId)?.generation
     },
     renderedFenceLanguages() {
-      const languages = new Set<string>(builtinRendererLanguages())
-      if (table) {
-        for (const entry of table.languages) {
-          // 可用组件提供者生效（非 'none'/非内置）才计入——无可用候选的
-          // 附加语言回落普通代码块；内置语言已在内置集
-          if (entry.effective !== 'none' && entry.effective !== 'builtin') {
-            languages.add(entry.language)
-          }
-        }
+      const exact = new Set<string>(builtinRendererLanguages())
+      const folded = new Set<string>()
+      const excluded = new Set<string>()
+      for (const { language, effective } of table?.foldedLanguages ?? []) {
+        if (executable(effective, language, true)) folded.add(language)
       }
-      return languages
+      for (const { language, effective } of table?.languages ?? []) {
+        if (executable(effective, language)) exact.add(language)
+        else if (!exact.has(language) && folded.has(language.toLowerCase())) excluded.add(language)
+      }
+      return { exact, folded, excluded }
     },
     renderedFenceLabel(language) {
       const lang = language.trim()
-      // 生效组件提供者优先展示其声明名称；其余（内置生效/无表项）取内置
-      // 标签表（RENDERED_FENCE_LABELS——卡片头与弹窗标题的原口径）
-      if (table) {
-        const effective = table.languages.find((entry) => entry.language === lang)
-        if (effective && effective.effective !== 'builtin' && effective.effective !== 'none') {
-          const candidate = table.providers.find(
-            (provider) => provider.providerId === effective.effective && provider.languages.some((l) => l.trim() === lang),
-          )
-          if (candidate) {
-            return candidate.label
-          }
-        }
-      }
-      return RENDERED_FENCE_LABELS[lang]
+      const effective = table && rendererSelectionFor(table, lang)?.effective
+      return (effective && executable(effective, lang)?.info.label) ?? RENDERED_FENCE_LABELS[lang]
     },
     currentTable() {
       return table
@@ -339,46 +280,17 @@ export function installAddonRenderersBridge(
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    localProvidersOf(addonId) {
-      const entry = local.get(addonId)
-      if (!entry) {
-        return []
-      }
-      return [...entry.providers.values()].map((spec) => ({
-        rendererId: spec.rendererId,
-        label: spec.label,
-        languages: spec.languages,
-        modes: spec.modes,
-        exportFormats: spec.exportFormats,
-      }))
-    },
+    localProvidersOf: providersOf,
     resolve(language, mode) {
       const lang = language.trim()
-      const effective = table?.languages.find((entry) => entry.language === lang)?.effective
-      if (effective === undefined || effective === 'builtin') {
-        // 无表项/内置生效：走内置注册表口径（是否真有管线由调用方判定）
-        return { kind: 'builtin' }
-      }
-      if (effective === 'none') {
-        return { kind: 'none' }
-      }
-      const separator = effective.indexOf('/')
-      const addonId = separator > 0 ? effective.slice(0, separator) : ''
-      const rendererId = separator > 0 ? effective.slice(separator + 1) : ''
-      const registration = addonId !== '' ? local.get(addonId)?.providers.get(rendererId) : undefined
-      if (!registration) {
-        // 生效提供者本页尚未装载（页面装载在途）：先按内置显示（无内置由
-        // 调用方降级普通代码块）——接入完成后随生效表热切换升级
-        return { kind: 'builtin' }
-      }
-      if (!registration.modes.includes(mode)) {
-        // 组件未支持的模式不调用其入口（技术方案 5.3；内置可补位则补位）
-        return { kind: 'builtin' }
-      }
-      return { kind: 'addon', registration, providerId: rendererProviderId(addonId, registration.rendererId) }
+      const effective = table && rendererSelectionFor(table, lang)?.effective
+      if (effective === 'none') return { kind: 'none' }
+      const provider = effective ? executable(effective, lang) : undefined
+      if (!effective || !provider?.info.modes.includes(mode)) return { kind: 'builtin' }
+      return { kind: 'addon', registration: provider.registration, providerId: effective }
     },
     registrationOf(addonId, rendererId) {
-      return local.get(addonId)?.providers.get(rendererId)
+      return local.get(addonId)?.providers.get(rendererId)?.registration
     },
   }
 }

@@ -487,6 +487,17 @@ export type RenderersSurface = Pick<AddonRenderersFacet, 'register' | 'reference
 export type RendererReferenceSurface = Pick<NonNullable<AddonRenderersFacet['references']>,
   'query' | 'read' | 'request' | 'onDidInvalidate'>
 
+/** #800 旧的精确注册形状仍可用，新句柄按能力检测。 */
+export const legacyRendererFacet: AddonRenderersFacet = { register: () => ({ dispose() {} }) }
+export function aliasRenderer(sdk: VsidianAddonPageSdk, aliases: readonly string[]) {
+  const renderer = sdk.renderers?.register({
+    rendererId: 'signal', label: 'Signal', languages: ['signal'], aliases: ['sig'], caseInsensitive: true,
+    modes: ['live', 'reading'], exportFormats: [],
+    mount(container, code, { language }) { container.textContent = language + ': ' + code },
+  })
+  return renderer?.updateAliases?.(aliases) ?? false
+}
+
 export function sourceRenderer(sdk: VsidianAddonPageSdk): void {
   const refs = sdk.renderers?.references
   if (!refs) return

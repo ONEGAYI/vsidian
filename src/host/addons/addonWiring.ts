@@ -58,7 +58,7 @@ import { mergeBehaviorOrderPreservingUnknown, type AddonBehaviorEnabledStateBroa
 import { AddonCommandService } from './addonCommandService'
 import { AddonRendererService, type AddonRendererPersistencePort } from './addonRendererService'
 import { AddonPasteRuleService } from './addonPasteRuleService'
-import { isAddonRenderersRegisteredPayload, type RendererThemeSelectionContext } from '../../shared/addonRenderers'
+import { isAddonRenderersRegisteredPayload, rendererSelectionFor, type RendererThemeSelectionContext } from '../../shared/addonRenderers'
 import type { RendererBinding } from '../../shared/rendererReferences'
 import {
   addonThemeEnvironmentEqual,
@@ -1127,7 +1127,7 @@ export function createAddonWiring(
     isRendererCurrent: ({ addonId, generation, providerId, mode, language }) => {
       if (!runtime.isEditorGenerationCurrent(addonId, generation)) return false
       const table = rendererService.effectiveTable(rendererAvailability, themeContextOf())
-      return table.languages.some(row => row.language === language && row.effective === providerId) &&
+      return rendererSelectionFor(table, language)?.effective === providerId &&
         table.providers.some(provider => provider.providerId === providerId && provider.addonId === addonId &&
           provider.modes.includes(mode))
     },

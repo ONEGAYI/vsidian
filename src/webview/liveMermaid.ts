@@ -74,15 +74,19 @@ export const rendererLanguagesChanged = StateEffect.define<null>()
  * 来源视图模式取同一生效者。
  */
 export class LiveMermaidWidget extends WidgetType {
+  private readonly popupEnabled: boolean
+
   constructor(
     readonly code: string,
     readonly language: string = 'mermaid',
   ) {
     super()
+    this.popupEnabled = effectiveGraphicSvgExport(language, 'live')
   }
 
   eq(other: LiveMermaidWidget): boolean {
-    return other.code === this.code && other.language === this.language
+    // 提供者热切换会替换内层渲染容器，但外层按钮由 widget 持有。
+    return other.code === this.code && other.language === this.language && other.popupEnabled === this.popupEnabled
   }
 
   get lineBreaks(): number {
@@ -137,7 +141,7 @@ export class LiveMermaidWidget extends WidgetType {
           })
         },
         // #358 T09：生效提供者无 svg 取图能力时不装弹窗按钮
-        popupEnabled: effectiveGraphicSvgExport(this.language, 'live'),
+        popupEnabled: this.popupEnabled,
       }),
     )
     renderGraphicIntoContainer(inner, this.code, this.language, 'live', source)

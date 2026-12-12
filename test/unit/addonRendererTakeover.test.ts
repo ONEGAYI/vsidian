@@ -26,7 +26,7 @@ import {
   renderGraphicIntoContainer,
   refreshAddonGraphicBlocks,
 } from '../../src/webview/graphicRenderers'
-import { buildMermaidDecorationRanges, mermaidFencesField } from '../../src/webview/liveMermaid'
+import { buildMermaidDecorationRanges, LiveMermaidWidget, mermaidFencesField } from '../../src/webview/liveMermaid'
 import { setAddonRenderersBridge, type AddonRenderersBridgeHandle, type AddonRenderersOutboundMessage } from '../../src/webview/addonRenderers'
 import type { AddonRendererRegistration } from '../../src/shared/addonRenderers'
 
@@ -161,6 +161,33 @@ describe('生效提供者分派（两表适配）', () => {
 })
 
 describe('容器所有权热切换（旧结果不回潮）', () => {
+  it('#800 接管同一语言的提供者取图能力不同，Live 不复用旧按钮组', () => {
+    const { bridge } = harness()
+    bridge.register('pub.a', 1, specOf('svg', ['signal']))
+    bridge.register('pub.a', 1, specOf('plain', ['signal'], { exportFormats: [] }))
+    bridge.applyTable(table([{ language: 'signal', effective: 'pub.a/svg' }]))
+    const svg = new LiveMermaidWidget('sample', 'signal')
+    bridge.applyTable(table([{ language: 'signal', effective: 'pub.a/plain' }], [], 2))
+    const plain = new LiveMermaidWidget('sample', 'signal')
+    expect(plain.eq(svg)).toBe(false)
+    expect(plain.eq(new LiveMermaidWidget('sample', 'signal'))).toBe(true)
+  })
+
+  it('#800 无来源的旧渲染器在 dispose 后仍能收到本次挂载的 release', () => {
+    const { bridge } = harness()
+    const log: MountRecord[] = []
+    bridge.register('pub.a', 1, recordingSpec('r1', ['draw'], log))
+    bridge.applyTable(table([{ language: 'draw', effective: 'pub.a/r1' }]))
+    const root = document.createElement('div')
+    const container = document.createElement('div')
+    root.appendChild(container)
+    renderGraphicIntoContainer(container, 'code', 'draw', 'live')
+    bridge.disposeRenderer('pub.a', 1, 'r1')
+    remountChangedGraphicBlocks(root)
+    expect(log.map(e => e.event)).toEqual(['mount', 'release'])
+    expect(container.parentNode).toBeNull()
+  })
+
   it('remountGraphicContainer：释放旧提供者、换新容器、旧容器脱离文档', () => {
     const { bridge } = harness()
     const log: MountRecord[] = []

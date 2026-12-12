@@ -10,6 +10,7 @@
 
 ### 新增
 
+- [代码块渲染器](docs/addons/developer-guide.md#38-热更新围栏别名开发中)可分别选择 `aliases` 和 `caseInsensitive: true`。注册句柄可选的 `updateAliases(next)` 原位替换别名，不改变提供者身份。旧注册仍精确匹配，回调保留围栏的实际拼写（[#800](https://github.com/ONEGAYI/vsidian/issues/800)）。
 - 自绘设置页新增可选的 [`sdk.settingsControls`](docs/addons/developer-guide.md#36-组合自绘设置控件开发中)，可独立使用 `expandable`、`status`、`resource` 和 `permission`。运行包行直接管理本组件已登记的资源；权限行不代替宿主授权。完整自绘和旧 SDK 调用方式不变（[#799](https://github.com/ONEGAYI/vsidian/issues/799)）。
 - 渲染器可选择 `usesSource: true`，通过 `sdk.renderers.references` 查询、读取和申请访问实际来源笔记引用的文件。A 嵌入 B 时，B 内围栏和弹窗按 B 解析；授权按组件隔离。不选择的提供者沿用原上下文和两个参数的 `exportSvg`（[#796](https://github.com/ONEGAYI/vsidian/issues/796)）。
 - 编辑器页可用 `sdk.settingsNavigation?.open(target, toast?)` 定位本组件已登记的定义或分组，并在目标页显示本地化轻提示。基础表单自动定位；自绘页在控件就绪后将 `onLocateTarget` 收到的原对象和控件传给 `sdk.settingsContext.revealTarget?.(target, element)`。两个入口均为可选稳定能力，旧宿主需先检测；既有搜索、作用域和设置读写方式不变（[#792](https://github.com/ONEGAYI/vsidian/issues/792)）。

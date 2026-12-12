@@ -182,7 +182,7 @@ function addonRegistrationAsGraphicRenderer(
 // ---- 挂载与所有权（#358 T09） ----
 
 const frames = new WeakMap<HTMLElement, RendererFrame>()
-const mounted = new WeakMap<HTMLElement, { lease: SourceLease; registration: AddonRendererRegistration }>()
+const mounted = new WeakMap<HTMLElement, { lease?: SourceLease; registration: AddonRendererRegistration }>()
 
 function sourceFor(
   registration: AddonRendererRegistration, providerId: string, language: string, code: string, mode: AddonRendererMode,
@@ -222,7 +222,7 @@ export function graphicProviderAddonOwnerOf(el: HTMLElement): string | null {
 function releaseOwner(container: HTMLElement): void {
   const mount = mounted.get(container)
   mounted.delete(container)
-  mount?.lease.release()
+  mount?.lease?.release()
   const providerId = container.getAttribute(GRAPHIC_PROVIDER_ATTR)
   if (!providerId || providerId === 'builtin') {
     return
@@ -235,7 +235,7 @@ function releaseOwner(container: HTMLElement): void {
   try {
     const previous = mount?.registration ?? registration
     previous?.release?.(container, {
-      ...(mount && { source: mount.lease.source }),
+      ...(mount?.lease && { source: mount.lease.source }),
       language: (container.getAttribute(GRAPHIC_LANG_ATTR) ?? '').trim(),
       mode: (container.getAttribute(GRAPHIC_MODE_ATTR) === 'live' ? 'live' : 'reading') as AddonRendererMode,
     })
@@ -266,7 +266,7 @@ export function renderGraphicIntoContainer(
       const lease = sourceFor(resolved.registration, resolved.providerId, lang, code, mode, frame, container, () => {
         if (container.isConnected && mounted.get(container)?.lease === lease) remountGraphicContainer(container, mode)
       })
-      if (lease) mounted.set(container, { lease, registration: resolved.registration })
+      mounted.set(container, { lease, registration: resolved.registration })
       resolved.registration.mount(container, code, { language: lang, mode, ...(lease && { source: lease.source }) })
       // mount 是同步入口：返回即视为本次挂载完成，容器状态交平台标记
       //（chrome 按钮组与既有 CSS 的 rendered 态选择器因此对组件容器同样

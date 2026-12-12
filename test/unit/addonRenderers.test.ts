@@ -257,6 +257,19 @@ describe('#395 P3 提供者声明封顶（isAddonRendererProviderInfo）', () =>
     ).toBe(false)
     expect(isAddonRendererProviderInfo({ ...legal, languages: ['a'.repeat(65)] })).toBe(false)
   })
+
+  it('#800 别名与语言共用预算；按声明的匹配方式拒绝重复，旧语言列表语义不变', () => {
+    const provider = { ...legal, languages: ['wd'] }
+    expect(isAddonRendererProviderInfo({ ...provider, aliases: ['WD'] })).toBe(true)
+    expect(isAddonRendererProviderInfo({ ...provider, aliases: [' WD '], caseInsensitive: true })).toBe(false)
+    expect(isAddonRendererProviderInfo({ ...provider, aliases: [' wd '] })).toBe(false)
+    expect(isAddonRendererProviderInfo({ ...legal, aliases: ['extra'] })).toBe(false)
+    expect(isAddonRendererProviderInfo({ ...provider, caseInsensitive: 'true' })).toBe(false)
+    expect(isAddonRendererProviderInfo({ ...provider, languages: ['wd', 'wd'] })).toBe(true)
+    for (const aliases of ['wd', null, [''], [' '], [1], ['a'.repeat(65)], ['a', ' a ']]) {
+      expect(isAddonRendererProviderInfo({ ...provider, aliases })).toBe(false)
+    }
+  })
 })
 
 // ---- #546 T07 主题例外：主题关联提供者不走自动接管（ADR-0017）----
