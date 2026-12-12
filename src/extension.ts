@@ -12,6 +12,9 @@ import * as vscode from 'vscode'
 import { createTextEditorProvider, VIEW_TYPE } from './host/textEditorProvider'
 import { SettingsService } from './host/settingsService'
 import { createSettingsPage } from './host/settingsPage'
+import { createPermissionWiring } from './host/permissionWiring'
+import { createRendererExecution } from './host/rendererExecutionWiring'
+import { createExportPreflight, registerPreflightProbe } from './host/exportPreflightWiring'
 import { CssSnippetService } from './host/cssSnippetService'
 import { createSnippetFsPort, createSnippetPageWiring } from './host/cssSnippetWiring'
 import { cssSnippetEnvStamp } from './shared/cssSnippetEnv'
@@ -97,11 +100,19 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
   // start() 内部 fire-and-forget（先订阅 extensions.onDidChange 再扫描；
   // 协调先等自身 API 公布——不被下方 activate 返回等待，无互等）
   // #546 T07 起注入设置服务：主题唯一首选经标准设置链路读取与订阅
-  const addons = createAddonWiring(context, settingsService)
+  const addons = createAddonWiring(context, settingsService, ({ addonId, target, toast }, isCurrent) => {
+    settingsPage.openWithSection('addon-settings', `addon:${addonId}/${target.kind}:${target.key}`, { toast, isCurrent })
+  })
   context.subscriptions.push(addons.exportConverters.registerBuiltinConverter(
     createMermaidExportConverter(() => openMermaidExportWorker(context.extensionUri)),
   ))
-  registerMarkdownExportCommand(context, VIEW_TYPE, settingsService, addons.exportConverters)
+  const permissions = createPermissionWiring(context)
+  const rendering = createRendererExecution(permissions, addons.editorBridge)
+  const exportPreflight = createExportPreflight(permissions, rendering)
+  registerMarkdownExportCommand(context, VIEW_TYPE, settingsService, addons.exportConverters, exportPreflight)
+  if (process.env.VSIDIAN_TEST_HOOKS === '1' && process.env.V16_PREFLIGHT === '1') {
+    registerPreflightProbe(context, addons.exportConverters, exportPreflight)
+  }
   const settingsPage = createSettingsPage(
     context,
     settingsService,
@@ -117,6 +128,8 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
     editorGuard,
     // #350 T01 附加组件：设置页「附加组件」分页的状态与 VSCode 管理入口
     addons.page,
+    undefined,
+    permissions,
   )
   indexMaintenance.onStateChanged(() => settingsPage.notifyIndexChanged())
   jieba.service.onStateChanged(() => settingsPage.notifyWordSegmentChanged())
@@ -134,6 +147,9 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
     service: settingsService,
     keybindings: keybindingService,
     page: settingsPage,
+    permissions,
+    rendering,
+    pdfGraphics: { converters: addons.exportConverters, prepare: exportPreflight },
     // #236 查找选项持久化：workspaceState（工作区级记忆——对齐 VSCode
     // storageService WORKSPACE 级口径；各工作区独立记忆）
     findOptions: createFindOptionsStore(context.workspaceState),

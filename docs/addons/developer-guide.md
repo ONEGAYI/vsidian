@@ -140,9 +140,16 @@ function observePageLocale(
 | 输入行为 | 行为禁用态只读可见（灰态同步） | `sdk.behaviorState.enabledState` / `onEnabledChange` | 两端页面 |
 | 页面 SDK（生效语言，开发中） | 组件文案与平台同步，原地更新且保留状态 | `sdk.locale.get/onChange` | 编辑器页与设置页 |
 | 页面 SDK（设置上下文） | 详情自绘页的作用域对齐与搜索定位承接 | `sdk.settingsContext.*` | 设置页 |
+| 页面 SDK（设置跳转） | 打开自己的设置，定位后显示轻提示 | `sdk.settingsNavigation?.open` → `sdk.settingsContext?.revealTarget` | 编辑器页 → 设置页 |
+| 页面 SDK（设置控件） | 展开设置、图文状态、资源与权限行 | [`sdk.settingsControls`](#36-组合自绘设置控件开发中) | 设置页 |
 | 设置 | 定义、读写、作用范围、设置页 | `ctx.settings.*` | 宿主 |
+| 设置（开发中） | 登记、选择和复查系统工具路径 | [`setup.tools` 与 `settingsControls.resource`](#为每个系统工具提供配置入口) | 宿主与设置页 |
 | 渲染提供者 | 代码块渲染候选与自动接管 | `sdk.renderers.register` | 编辑器页 |
+| 渲染提供者（开发中） | 忽略大小写、热更新同一提供者的别名 | [`aliases`、`caseInsensitive`、`updateAliases`](#38-热更新围栏别名开发中) | 编辑器页 |
+| 渲染提供者（开发中） | 查询执行权、运行程序与取消 | [`sdk.renderers.execution`](#310-按来源运行已登记的程序开发中) | 宿主与编辑器页 |
 | 渲染提供者（1.8.0） | 通用 Markdown 导出的嵌入图稿和围栏图形转换 | `ctx.exportConverters.register` | 宿主 |
+| 渲染提供者（开发中） | 围栏输出前汇总读取与执行权限 | `ctx.exportConverters?.supportsPreflight`、`preflight`、`request.output` | 宿主 |
+| 渲染提供者（开发中） | 预下载和离线搬运运行资源，按名读文件 | `ctx.runtimeResources` | 宿主 |
 | 命令/菜单/界面 | 命令、菜单项、按钮、面板 | `sdk.commands` / `sdk.menus` / `sdk.ui` | 编辑器页 |
 | 粘贴转换 | 声明式粘贴规则：来源特化元素恢复为 Markdown 结构 | `ctx.paste.registerRules`（enable 生命周期） | 宿主 |
 | 页面 SDK（引用） | 只读引用浮窗请求与本次请求关闭句柄 | `sdk.refViews.requestPopup` | 编辑器页 |
@@ -229,7 +236,7 @@ defineAddonPage(ADDON_ID, async (sdk) => {
 
 ## 3.3 通用 Markdown 导出的图形转换（API 1.8.0）
 
-在宿主的 `enable` 回调中登记转换器。它只服务通用 Markdown 导出，不接管编辑器中的图形显示或 PDF 导出。1.7.0 及更早宿主未提供此能力；需要兼容旧宿主时，先检查 `context.exportConverters` 再调用。
+在宿主的 `enable` 回调中登记转换器。默认只服务通用 Markdown 导出，不接管编辑器中的图形显示或 PDF 导出。1.7.0 及更早宿主未提供此能力；需要兼容旧宿主时，先检查 `context.exportConverters` 再调用。
 
 下面将 Mermaid 围栏转换为 SVG，`renderSvg` 代表组件自己的渲染函数（返回 `Uint8Array`）：
 
@@ -262,6 +269,317 @@ enable(context) {
 - **失败与接管**：无法转换某一目标时返回 `{ ok: false, reason }`，平台不会改用其他转换器。未捕获的匹配、建会话或转换异常会暂停组件，并重新选择提供者处理当前目标与后续目标；在途组件停用或注销也会重新选择。整次导出取消时不再尝试。无效、重复或已结束代次的注册返回空操作句柄，显式 `dispose()` 可提前注销。
 
 完整签名见生成参考中的 `export-converters` 条目。
+
+### 围栏输出前集中确认权限（开发中）
+
+如果围栏指向一个数据文件，在 `preflight` 中只声明引用原文，不探测文件。选择加入后，平台先集中确认本次目录 Markdown 或 PDF 输出所缺的权限，再按实际来源调用 `convert`。下例中，`drawSvg` 是组件自己的绘图函数。
+
+```ts
+enable(context) {
+  if (!context.exportConverters?.supportsPreflight) return
+  context.exportConverters.register({
+    id: 'plot', title: 'Plot', kind: 'code-fence', languages: ['plot'], formats: ['svg'],
+    preflight: ({ target }) => ({ reads: [target.source] }),
+    createSession: () => ({
+      async convert({ target, format, theme, output }, signal) {
+        if (target.kind !== 'code-fence' || !output) return { ok: false, reason: 'missing snapshot' }
+        const data = await output.read(target.source)
+        if (data.status !== 'allowed') return { ok: false, reason: data.status }
+        return { ok: true, format, bytes: await drawSvg(data.bytes, theme, signal) }
+      },
+      dispose() {},
+    }),
+  })
+}
+```
+
+- `target.notePath` 指向围栏所在的笔记。A 嵌入 B 时，B 内的引用从 B 所在目录起算。`location` 包含 `purpose`（`markdown` 或 `pdf`）、本轮固定的 `version` 和开围栏行首的 `from`（整篇 LF 文本中的 UTF-16 偏移）。格式、主题和目标与转换阶段相同。
+- **目录 Markdown**：按[导出设置](../specs/markdown-export.md#导出选项与图表)，启用「转换嵌入图稿和组件图形代码块」后参与预检；`mermaid`、`mmd` 只看「渲染 Mermaid」。`target.source` 为围栏内的 LF 源码，不含序列化器额外添加的换行。`location.version` 是本批磁盘快照的标识，不是编辑器版本。B 同时被嵌入和独立导出时，即使收到相同位置也要逐次响应。示例见[公开消费夹具](../../test/integration/renderSourceProbe/extension.cjs)；在本体仓库运行 `node test/integration/renderSourceProbe/runProbe.mjs --markdown` 核对[实际产物](../specs/addon-rendering-services.md#64-通用-markdown-目录导出v17807)。
+- 每图最多声明 128 条 `reads`（每条最多 32,768 个 UTF-16 码元）和 8 个 `tools`。需要外部程序时同时声明登记名，再经 `output.run(job)` 提交输入和预期产物，见[编译样例](../../test/addonApi/publicApiConsumer.ts)中的 `consumeExportPreflight`。文件读取不能代替程序授权。无外部需求返回 `{}`。
+- 预检和转换回调各有时限。只在当次 `convert` 内使用 `output`，不要跨图保存。用户取消后没有产物；拒绝的围栏不会调用转换。运行时才发现的依赖只能静默使用已有权限；失败时返回 `{ ok: false, reason }`，不要从缓存补图。未加入预检的旧提供者保持原行为。
+- **PDF**：在 `location?.purpose === 'pdf'` 时使用请求中的 `target.source`，不要重新读取笔记。它可能来自尚未保存的嵌入、选区或合并清单。请返回可独立显示的 SVG 或 PNG；PDF 优先请求 SVG，按选定主题传入 `theme`。预览不自动申请权限，正式输出另建会话，不能假定预览时的许可仍有效。见[四种实际导出用例](../../test/integration/renderSourceProbe/pdfProbe.mjs)。
+
+## 3.4 从编辑器直达组件设置（#792，开发中）
+
+缺少运行资源时，让用户决定是否前往设置。在按钮或命令回调中调用 `open`，不要在渲染回调中自动跳转。目标必须是本组件用 `context.settings.registerDefinitions` 登记的定义键（`def`）或分组键（`group`）。平台绑定组件身份，调用者不用拼路由。
+
+```ts
+// 编辑器页：仅在宿主提供此能力时显示跳转按钮。
+const navigation = sdk.settingsNavigation
+if (navigation) {
+  configureButton.addEventListener('click', () => {
+    navigation.open({ kind: 'def', key: 'source' }, {
+      severity: 'warning',
+      text: { zh: '请下载或导入运行资源', en: 'Download or import the runtime files.' },
+    })
+  })
+}
+```
+
+第二个参数可省略。`severity` 可选 `neutral`、`warning` 或 `error`；`text` 可以是纯文本或语言映射，按目标页当前语言选值。`open` 返回 `true` 表示已发送；参数无效或组件已卸载时返回 `false`。宿主再核对运行代次和目标，拒绝过期请求。
+
+**平台表单自动展开、滚动和高亮**。有自绘页时，沿用 `onLocateTarget` 订阅；切好自己的页签并把控件挂到 `sdk.mountRoot()` 下，再把原目标对象和实际元素交回平台：
+
+```ts
+// 设置页：sourceRow 已挂载。订阅会补投装载前收到的目标。
+const context = sdk.settingsContext
+if (context) {
+  sdk.onDispose(context.onLocateTarget((target) => {
+    if (target?.kind !== 'def' || target.key !== 'source') return
+    if (context.revealTarget) context.revealTarget(target, sourceRow)
+    else sourceRow.scrollIntoView({ block: 'center' }) // 旧宿主的搜索定位
+  }))
+}
+```
+
+平台展开原生 `details`，只高亮一个落点并按需提示。异步创建控件时保留收到的 `target`，不要复制或改用稍后读到的其他目标。非当前目标、重复确认、页外或尚未显示的元素返回 `false`；未就绪的控件挂好后可重试。再次主动跳转同一键会收到新对象。见[完整声明](api-reference.md#page-settings-navigation)和[自绘页消费夹具](../../test/fixtures/addon-v02/addon/settingsContextSettings.ts)。
+
+## 3.5 预备运行资源，按需读文件（开发中）
+
+组件停用时也可预下载。用 `setup` 管理，只有当前 `enable` 可以读取文件内容。两处都先检查可选能力；已发行的 API 1.8.0 尚无此入口。下面的离线样例只需一个内容为 `abc` 的三字节文件。
+
+```ts
+setup(ctx) {
+  const resources = ctx.runtimeResources
+  if (!resources) return
+  const registration = resources.register([{
+    resource: 'model', version: '1', compatible: true, platform: 'any', arch: 'any',
+    files: [{ name: 'data.bin', size: 3, sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' }],
+  }])
+  if (!registration.ok) return
+  ctx.channel.handle('model.status', () => resources.check())
+  ctx.channel.handle('model.import', () => resources.importZip())
+},
+enable(ctx) {
+  const resources = ctx.runtimeResources
+  if (!resources) return
+  resources.onChanged(() => refreshVisibleModels())
+  ctx.channel.handle('model.render', async () => {
+    const result = await resources.read('model', 'data.bin')
+    return result.ok ? renderModel(result.value.bytes) : { reason: result.reason }
+  })
+}
+```
+
+`refreshVisibleModels` 与 `renderModel` 是组件自己的刷新、渲染逻辑。宿主通道返回 JSON，不把文件路径当作 Webview 资源地址。
+
+- **复制目录**：`check()` 的成功结果中，`value.directory` 是执行机的组件专属目录。把文件复制到其下的 `model/1/data.bin`。启动扫描和运行期监听都不联网。用 `onChanged` 订阅变化，用 `check` 主动复查；`versions` 列出每版状态，`selected` 为当前可读版本。只有清单中列出的普通文件可用，不能带额外文件或链接。
+- **兼容与切换**：一次登记所有版本，同一资源按推荐顺序排列，平台和架构分别以 Node 的 `process.platform`、`process.arch` 或 `any` 表示。版本号是精确标识，不排序。用 `select({ resource: 'model', version: '1' })` 选择已装兼容版。首选失效时使用下一可用版本，修复后恢复首选。资源名、版本及每段文件名使用英文字母、数字、下划线、连字符或 `@`，非首位还可含点和加号；目录分隔符用 `/`。避免 Windows 保留名、尾点和大小写冲突。
+- **预下载**：给清单加 `sources: [{ id: 'cdn', urls: { 'data.bin': 'https://example.org/model/data.bin' } }]`。只在用户操作后调用 `download()`，按声明顺序尝试来源，预取各资源首个兼容版。单包用 `download(target, { source: 'cdn', signal, onProgress })`；自定义源传 `source: { baseUrl }`，宿主在 HTTPS 目录下追加文件名。来源只能提供字节，安装依据始终来自组件随代码提供的锁定清单。失败或取消时按返回的 `reason` 显示重试、导入或现有版本。
+- **让标准控件使用自定义源**：在宿主登记清单后调用 `await resources.setCustomSource?.({ id: 'custom', baseUrl: 'https://mirror.example.org/models/' })`。只有回执 `ok` 后才选用该 ID：设置页用 `ui.resource({ kind: 'package', resource: 'model', label: 'Model', source: 'custom' })`，批量预下载用 `resources.download(undefined, { source: 'custom' })`。两者都从根目录按清单文件名取文件，如 `models/data.bin`。不传来源只尝试清单内的地址；显式来源失败不会转向别处。
+- **更新与清除**：每代 `setup` 只保留一个临时来源，再次设置会替换它，`await resources.setCustomSource?.(undefined)` 清除。已打开的资源行自动更新，页面只接收来源 ID。ID 用英文字母、数字或下划线开头，后续还可用点和连字符，不能与任一清单来源重名。HTTPS 根不能包含账号、密码、查询参数或片段。非法登记返回 `invalid-manifest`，其他管理操作未完成时返回 `busy`；失败时保留原值。组件自行在执行机保存配置，并在下一代登记清单后恢复。见[宿主样例](../../test/addonApi/publicApiConsumer.ts)。
+- **单包与整包**：`exportZip(target)` 导出指定版本，`exportZip()` 导出本组件全部可用版本。目标机用 `importZip()` 选择原 ZIP，不要解压后重新压缩。平台只接收自身的标准 ZIP32 存储格式（上限 512 MiB），整批通过路径、大小、摘要和完整性检查后逐版暂存提交。迁移物不含源地址、绝对路径、授权、缓存或偏好。
+- **机器范围**：`chooseDirectory()` 由用户在执行机选存储根，其下使用 `runtime-resources/<组件 ID>`；`chooseDirectory('default')` 恢复默认，不搬动原文件。`openDirectory()` 打开组件目录，传目标打开已校验的版本目录。`remove(target)` 会请求用户确认。Remote SSH 下在远端管理，请显示 `host`、`remote` 和 `directory`，不要把本机路径发给远端。
+
+## 3.6 组合自绘设置控件（开发中）
+
+要让用户先备好运行包、稍后再启用功能，把资源行放在展开区，别随开关移除它。下面的设置页沿用 §3.5 登记的 `model`。`save` 是组件自己的开关写入回调：读取 `sdk.settingsContext.scopeState()` 的当前层，经组件的设置通道调用宿主 `ctx.settings.update`。保存后、保存失败或切换作用域时，把当前层的实际值传给返回的刷新函数。
+
+```ts
+function mountModel(sdk: VsidianAddonPageSdk, enabled: boolean, save: (checked: boolean) => void) {
+  const ui = sdk.settingsControls
+  if (!ui) return
+  const heading = { zh: '数据模型', en: 'Data model' }
+  const runtime = { kind: 'package' as const, resource: 'model', label: { zh: '模型文件', en: 'Model files' } }
+  const row = ui.expandable({ label: heading, toggle: { checked: enabled, onChange: save } })
+  const pack = ui.resource({ ...runtime, required: enabled })
+  row.content.append(pack.element)
+  sdk.mountRoot()?.append(row.element)
+  return (checked: boolean) => {
+    row.update({ label: heading, toggle: { checked, onChange: save } })
+    pack.update({ ...runtime, required: checked })
+  }
+}
+```
+
+- **独立使用**：四种工厂都返回 `element`、`update(完整参数)`、`dispose()`。可把 `ui.status({ tone: 'ready', text: { zh: '就绪', en: 'Ready' } })` 单独挂入自绘布局。展开行另有 `content` 和原生 `element.open`；把 `pack.element` 交给 §3.4 的 `revealTarget` 即可连同父行一起展开。更新文案或开关不替换展开区内容。旧宿主没有 `settingsControls` 时沿用自绘入口。
+- **资源种类**：`bundled` 显示「已内置」；`tool` 接收组件提供的 `status`、`configure` 和可选的 `openDirectory`，不提供卸载。只有 `package` 接入本组件的运行资源清单。进入页面仅检查本地副本；有受信来源才显示下载，`source` 可指定来源 ID。导入由用户在执行机选择 ZIP，移除需要宿主再次确认。先在列表查看版本，点「使用此版本」才切换。
+- **汇总缺失**：组件根据已选引擎、开关和 `onState(state)` 回传的 `state.versions` 计算行头 `status`；未选路径传 `required: false`，仍可提前准备资源。
+- **权限**：只想从设置页打开本组件的授权列表时，先检查 `ui.managePermissions` 是否可用，再把它绑定到按钮点击。不必填入来源或猜测授权状态。已知单项状态时，`ui.permission({ operation: 'read', source, target, granted: false, request })` 展示来源范围与目标。只有点击才触发组件的 `request`；宿主裁决后再用 `update` 传回真实状态。已授权时可传 `granted: true, revoke`。省略回调时仅保留「管理权限」，平台按当前装载的组件身份定位记录。控件不能授予读取或执行权。
+
+见[公开声明](api-reference.md#page-settings-controls)、[浏览器组合样例](../../test/fixtures/addon-v02/addon/settingsContextSettings.ts)和[真实宿主资源行](../../test/fixtures/addon-v02/addon/t02Settings.ts)。
+
+### 为每个系统工具提供配置入口
+
+程序路径和安装依赖是两项检查。`state.status === 'available'` 表示入口路径通过，若同时返回 `state.missingRuntime`，说明登记的运行文件缺失或不可用。平台控件会显示该文件的相对名。补齐后按「重新检测」即可，不必重新选择程序。未登记安装清单的旧组件不受影响。
+
+宿主在 `setup` 里用程序名登记工具，不接受来自笔记的命令或路径。名称限 1–80 个英文字母、数字、`_`、`+` 和 `-`，首字符必须是字母或数字。Windows 自动查找对应的 `.exe`，不需要登记后缀。组件停用时也可配置。
+
+```ts
+function setup(ctx: AddonSetupContext) {
+  const tools = ctx.tools
+  if (!tools?.register('xelatex')) return
+  ctx.channel.handle('compiler.status', () => tools.check('xelatex'))
+}
+```
+
+设置页只传同一个名字，组件 ID 由平台绑定。旧宿主没有 `toolPicker` 时，沿用自绘行或原来的 `status`、`configure` 和可选的 `openDirectory`。
+
+```ts
+function mountCompiler(sdk: VsidianAddonPageSdk, selected: boolean) {
+  const ui = sdk.settingsControls
+  if (!ui?.toolPicker) return
+  const row = ui.resource({
+    kind: 'tool', tool: 'xelatex', label: 'XeLaTeX', required: selected,
+    description: { zh: '将源文件编译为 XDV', en: 'Compile source files to XDV' },
+  })
+  sdk.mountRoot()?.append(row.element)
+  return row
+}
+```
+
+「自动识别」检查执行宿主的 `PATH`，跳过相对目录、工作区和运行包。候选列出完整路径，能从安装目录提取版本线索时一并展示；不启动程序取版本。可手填工作区外的同名程序绝对路径。点击保存才写入本机或当前远程主机，作用域标签不改变保存位置。「重新检测」只核对已保存的位置。
+
+控件 `onState` 和宿主 `tools.onChanged` 接收已核对的状态。`unconfigured` 表示尚未保存；`unavailable` 表示找不到原文件或不可访问；`changed` 表示目标或文件身份变化，需要重新确认路径；`available` 仅表示文件位置已核对。`tools.check(name)` 不弹窗，未登记或已释放时返回 `undefined`。**路径可用不代表有权执行**。见[公开契约](api-reference.md#tool-paths)。
+
+## 3.7 从围栏所在的笔记读取文件（开发中）
+
+A 嵌入 B，两篇笔记都有引用 `./data.csv` 的围栏。给提供者加上 `usesSource: true`，然后把 `context.source` 原样传回本组件的 `sdk.renderers.references`。即使只打开了 A，B 内的围栏、弹窗和单图导出也会读取 B 旁的文件。
+
+```ts
+const refs = sdk.renderers?.references
+if (refs) sdk.renderers?.register({
+  rendererId: 'table', label: 'CSV', languages: ['csv-data'],
+  modes: ['live', 'reading'], exportFormats: [], usesSource: true,
+  mount(container, code, { source }) {
+    container.textContent = code
+    if (!source) return
+    const file = code.trim()
+    const show = async (event?: Event) => {
+      const result = event
+        ? await refs.request(source, file, event)
+        : await refs.read(source, file)
+      if (result.status === 'allowed') {
+        container.textContent = new TextDecoder().decode(result.bytes)
+      } else if (result.status === 'permission-required') {
+        const button = document.createElement('button')
+        button.textContent = '允许访问'
+        button.onclick = e => { void show(e) }
+        container.append(button)
+      }
+    }
+    void show()
+  },
+})
+```
+
+- **静默查询或读取**：`query` 只查状态，`read` 在允许时返回 `Uint8Array`（单次最多 12,000,000 字节）。输入是执行宿主上的路径原文，不接受 URL。资源根为最具体的所属工作区文件夹，单文件取笔记目录。相对和绝对外部路径都要授权；没有授权就返回 `permission-required`，不探测目标。
+- **主动申请**：只在本次挂载内真实点击或确认键的事件处理器中同步调用 `request`。每次事件只允许申请一次。用户在宿主确认来源与目标，选择仅本次、此文件或所在目录。「仅本次」的字节就在此次返回值中，下次读取不沿用。持久记录可在「权限管理」扩大来源或撤销，其他组件和内置图片不共享。
+- **处理失效**：`refresh` 同样接收上下文，弹窗和单图调用 `exportSvg(code, language, context?)`。每次挂载与取图的句柄独立，不能复制、序列化或跨组件转交。用 `onDidInvalidate(source, listener)` 清理关联任务和缓存，返回值可 `dispose()`。无来源或未保存先保留源码；收到 `expired` 不回填旧结果，等平台重新挂载。拒绝、未找到、不可访问和超限分别为 `denied`、`not-found`、`inaccessible`、`too-large`。
+
+旧宿主先检测 `references`；不选择 `usesSource` 的渲染器仍只收到原挂载上下文与两个取图参数。参见[可编译示例](../../test/addonApi/publicApiConsumer.ts)和[公开消费夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)。
+
+### 从诊断跳到围栏正文
+
+选择 `usesSource: true` 后，实时预览的 `mount` 和 `refresh` 可收到 `context.revealLine`。例如解析器报告 `code` 第 2 行有错：
+
+```ts
+if (context.revealLine) {
+  const button = document.createElement('button')
+  button.textContent = '定位错误'
+  button.onclick = event => { context.revealLine?.(2, event) }
+  container.append(button)
+}
+```
+
+直接传按钮的真实事件，不要先等待异步调用。行号从正文第一行算起，不含开围栏。成功时当前视图显示源码并把光标放在该行内容开头，跳过引用前缀。行号越界、挂载已失效或手势不可用时返回 `false`。阅读模式、取图和释放没有此方法；导言或外部文件错误无法映射到正文时只显示诊断。
+
+### 让图表支持复制与单图导出
+
+在 `sdk.renderers.register` 中声明 `exportFormats: ['svg']`，并由 `exportSvg` 返回完整 SVG。平台用同一份产物提供弹窗、SVG 和 PNG 文件导出，以及「复制图片」和「复制 SVG 源码」。无需注册菜单、读写剪贴板或声明 PNG。引用其他文件的图表应使用本次回调的 `context.source`，不能复用另一篇同码围栏的产物。
+
+只提供 `mount` 的组件保留 `exportFormats: []`。实时预览中的「复制源码」仍取围栏内原文。见[公开消费夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)与[独立窗口站验证入口](../specs/addon-rendering-services.md#单图复制与导出v15)。
+
+## 3.8 热更新围栏别名（开发中）
+
+要让 `signal`、`Signal` 和 `SIG` 交给同一个渲染器，只注册一次。下面的提供者把 `sig` 作为别名，允许混合大小写。需要区分大小写时，省略 `caseInsensitive` 即可。
+
+```ts
+const renderer = sdk.renderers?.register({
+  rendererId: 'signal', label: 'Signal',
+  languages: ['signal'], aliases: ['sig'], caseInsensitive: true,
+  modes: ['live', 'reading'], exportFormats: [],
+  mount(container, code, { language }) {
+    // 围栏写的是 SIG，这里拿到的也是 SIG。
+    container.textContent = language + ': ' + code
+  },
+})
+
+// 设置变更时，在每个已装载的编辑器页传入完整列表。
+function applyAliases(next: readonly string[]) {
+  return renderer?.updateAliases?.(next) ?? false
+}
+```
+
+- `applyAliases(['scope'])` 撤下 `sig`、加入 `scope`；传 `[]` 只保留 `signal`。要停用整个类型，调用 `renderer?.dispose()`。不要给每个别名创建不同的 `rendererId`。
+- 旧宿主的句柄没有 `updateAliases`。新宿主返回 `true` 表示本页已接受更新，最终显示仍由宿主按提供者首选和发现批次决定。旧句柄或非法更新返回 `false`。主标记与别名合计最多 32 个，每个不超过 64 个 UTF-16 码元；别名不能留空或重复。
+- 匹配整个标记，先去掉两端空白，选择忽略大小写时再用 `toLowerCase()` 比较。`SIG extra` 不匹配 `sig`。旧精确提供者和内置 `mermaid` 仍只接管自己的拼写。重加别名后，之前的首选可恢复；撤下后不要继续使用旧挂载的来源句柄。
+
+见[公开签名](api-reference.md#renderer-aliases-按提供者匹配大小写与热更新别名)和[可运行的消费样例](../../test/integration/renderSourceProbe/referenceEditor.mjs)。
+
+## 3.9 订阅文件变化与隔离缓存（开发中）
+
+如果 [§3.7](#37-从围栏所在的笔记读取文件开发中) 中的 CSV 会被其他程序改写，可在挂载中成功读取后调用 `refs.watch?.(source, file, listener)`。对每个实际用于绘图的文件订阅一次，传入读取时的引用原文。只查询、未获准的读取和「仅本次」不建立监听。弹窗与导出按快照取图，不随文件变更重绘。
+
+```ts
+// 放在 mount 中；refs、source、file 和 container 沿用 §3.7 的 CSV 示例。
+let revision = 0
+let watch: { dispose(): void } | undefined
+const draw = async () => {
+  const current = ++revision
+  const result = await refs.read(source, file)
+  if (current !== revision || result.status !== 'allowed') return
+  watch ??= refs.watch?.(source, file, ({ kind, visible }) => {
+    ++revision
+    container.textContent = code
+    if (kind === 'changed' && visible) void draw()
+  })
+  container.textContent = new TextDecoder().decode(result.bytes)
+}
+refs.onDidInvalidate(source, () => {
+  ++revision
+  watch?.dispose()
+  container.replaceChildren()
+})
+void draw()
+```
+
+- **先让旧结果失效**：`deleted` 表示已删除，`inaccessible` 表示暂不可访问或路径不再安全。文件改变或恢复可读都会收到 `changed`。屏外收到 `visible: false` 时只作废旧任务和缓存；重回视口会以 `visible: true` 补送最新状态。异步编译还要在回填前检查任务序号。
+- **停止订阅**：不再使用文件时调用 `watch?.dispose()`。光标进入围栏、挂载退场、组件停用或授权撤销会自动清理，监听器不会再收到文件事件。离开源码态由新挂载重新读取。
+- **跨挂载缓存**：用 `await refs.cachePartition?.(source)` 取得按执行宿主、组件和实际笔记区分的稳定分区。若返回 `undefined`，不要跨挂载复用。分区没有路径信息或访问权限，也不标识某次渲染。还需比对源码、引擎、配置和外观；复用前先按当前来源重读实际依赖，核对版本或内容。不要用 `source.id` 作持久键。
+
+完整示例见[公开消费夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)，状态契约见[API 参考](api-reference.md#renderer-dependencies-订阅已读依赖与区分缓存来源)。
+
+## 3.10 按来源运行已登记的程序（开发中）
+
+把参数放在组件宿主的 `setup` 里，把围栏正文当作输入文件。以下假设工具 `draw` 读取 `main.txt` 和 `points.csv` 后写出 `out.svg`。仍须提供[系统工具配置入口](#为每个系统工具提供配置入口)，由用户选择并保存程序路径。
+
+**复用已生成的图**：整条程序链都有持久执行许可时，成功的 `run` 可返回 `engineKey`。复用前按原步骤的程序顺序调用 `query(source, ['draw'])`，只有状态为 `allowed` 且两次都有相同的键时，程序版本这一项才通过。还要检查源码、绘图设置、外部文件内容和读取权限。键不包含可读路径，换程序、参数或安装依赖会变化；仅本次执行、缺键或旧版宿主不复用。
+
+```ts
+function setup(ctx: AddonSetupContext) {
+  ctx.tools?.register('draw', { args: ['--input', 'main.txt', '--output', 'out.svg'] })
+}
+
+// 来自 usesSource: true 的挂载回调；只有用户点击「允许执行」时传 event。
+async function draw(sdk: VsidianAddonPageSdk, source: AddonRendererSource, code: string,
+                    signal: AbortSignal, event?: Event) {
+  const execution = sdk.renderers?.execution
+  if (!execution) return
+  return execution.run(source, {
+    inputs: [{ name: 'main.txt', text: code }, { name: 'points.csv', reference: './points.csv' }],
+    steps: [{ tool: 'draw', outputs: ['out.svg'] }],
+    timeoutMs: 15_000,
+  }, { signal, event })
+}
+```
+
+- **何时确认**：`query(source, ['draw'])` 只检查路径、程序身份和现有授权，不能据此断定隔离环境已就绪。静默 `run` 遇到缺权会返回 `permission-required`。如返回 `tool`，在真实点击或确认键回调里直接传入该事件重试，不能先 `await`。如返回 `reference`，用[独立的读取申请](#37-从围栏所在的笔记读取文件开发中)取得本次字节并传 `{ name, bytes }`。一个事件只能申请一次，不能转用。仅本次的结果不供另一操作复用。
+- **串接工具**：每个工具分别登记、配置并授权。初始输入可带子目录，用 `/` 分隔；请将外部引用改为隔离目录内的名字。只有 `outputs` 指定的顶层文件交接给后续步骤。所有文件名须互不冲突；不接受绝对路径、上行、链接或可执行依赖作为输入。初始输入与全链产物各最多 12,000,000 字节。最多 8 步，每步默认 30 秒、上限 60 秒。
+- **程序依赖**：`runtime` 列出相对程序目录的安装文件，最多 4,096 个、合计 256,000,000 字节。程序位于 `bin/` 或 `bin/<平台>/` 时允许分别上行一级或两级至安装根。私有副本中程序位于 `bin/host/`，保留安装文件的相对布局。工具特有的搜索变量可用 `runtimePaths: { DRAW_DATA: ['share/data', '.'] }` 指向副本内目录，`.` 表示副本根。只有启动时会枚举安装路径祖先的 Windows 程序才需 `windowsRuntimeAlias: true`。不向程序开放原安装目录或笔记目录；未登记的宏包、字体、动态库等不可依赖。仅传程序名的旧登记继续只支持检测和配置。
+- **处理结果**：仅在 `status === 'ok'` 时按 `outputs[].name` 取 `bytes`，按输出格式校验后再使用。失败保留源码；`diagnostics` 按步骤提供程序名、退出码（如有）和标准输出、错误输出。释放时取消本次 `AbortController`，并订阅 `references.onDidInvalidate` 丢弃旧图和缓存。不要在拒绝、撤销、受限模式、隔离不可用或程序失败时改走裸进程。
+
+参见[全部签名和状态](api-reference.md#renderer-execution-按来源和程序授权的受控执行)、[隔离要求与复验](../specs/addon-rendering-services.md#43-执行服务与验证边界)和[公开消费样例](../../test/addonApi/publicApiConsumer.ts)。
 
 ## 4. 视图身份与扩展槽（契约）
 
@@ -382,7 +700,7 @@ defineAddonPage('publisher.my-addon', (sdk) => {
 
 | 样例 | 演示内容 | 源码 |
 | --- | --- | --- |
-| T02 主样例 | 两段生命周期、双页面入口、设置定义 | `test/fixtures/addon-v02/addon/t02Editor.ts`、`t02Settings.ts` |
+| T02 主样例 | 两段生命周期、双页面入口、设置定义、定位设置项与目标页反馈 | `test/fixtures/addon-v02/addon/t02Editor.ts`、`t02Settings.ts` |
 | T06 编辑样例 | views 面、快照、提交、选区、joinPrevious | `test/fixtures/addon-v02/addon/t06Editor.ts` |
 | T07 输入行为样例 | behaviors 注册与事件上报（**输入类样板**） | `test/fixtures/addon-v02/addon/t07Editor.ts` |
 | T09 渲染样例 | renderers 注册、挂载、导出（**渲染类样板**） | `test/fixtures/addon-v02/addon/t09Renderer.ts` |

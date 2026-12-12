@@ -21,6 +21,7 @@
 //   （addonRuntime.test.ts），此处钉住「偏好写入持久层」。
 import * as vscode from 'vscode'
 import { LOCALE_MESSAGES } from '../../../src/shared/locales'
+import type { AddonToolState } from '../../../src/shared/addonTools'
 
 const VIEW_TYPE = 'onegayi.vsidian.editor'
 const ADDON_ID = 'vsidian-test-fixture.addon-t02'
@@ -34,13 +35,24 @@ interface FixtureReport {
   markColor?: string
   logoLoaded?: boolean
   locale?: string
-  phase?: 'initial' | 'change'
+  phase?: 'initial' | 'change' | 'added' | 'cleared'
   changeCount?: number
   instanceId?: string
   generation?: number
   titleText?: string
   titleColor?: string
   visible?: boolean
+  resourceStatus?: string
+  resourceText?: string
+  tool?: string
+  path?: string
+  initial?: string
+  options?: string[]
+  feedback?: string
+  detail?: string
+  before?: AddonToolState
+  after?: AddonToolState
+  outline?: { style: string; cssWidth: string; color: string; dpr: number }
 }
 
 interface FixtureStats {
@@ -520,6 +532,73 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
       await setLanguage(typeof originalLanguage === 'string' ? originalLanguage : 'auto')
     }
     console.log('[#582] 组件设置页 en→zh→en 真宿主语言消费通过（标题/计算色/可见性/同实例热更）')
+  }],
+
+  ['附加组件 V08/V09/V11：从编辑器公开 SDK 打开设置并定位自绘控件（#792、#799、#801）', async () => {
+    await ensureEnabled()
+    await vscode.commands.executeCommand('onegayi.vsidian._test.closeSettingsPage')
+    const previous = new Set((await fixtureStats()).reportsLog.map((report) => report.instanceId))
+    const commandId = `${ADDON_ID}.locateFlag`
+    try {
+      await openEditorAndWaitLoad('lf.md')
+      await pollDiag('定位命令注册', async () => {
+        const state = await vscode.commands.executeCommand<{ catalog: Array<{ commandId: string }> }>(
+          'onegayi.vsidian._test.addonCommands')
+        return state?.catalog.some((entry) => entry.commandId === commandId) || undefined
+      })
+      assert(await vscode.commands.executeCommand(commandId), '真实组件命令应投递到活动编辑器')
+      const paint = await pollDiag('设置控件展开与定位绘制', async () => (await fixtureStats()).reportsLog.find(
+        (report) => report.topic === 'settingsNavigation' && !previous.has(report.instanceId)))
+      // 非整数缩放会将 1 CSS px 取整为设备像素（150% 时读回 0.666667px）。
+      const outline = paint.outline
+      assert(paint.ok && paint.visible && outline?.style === 'solid' && outline.color !== 'rgba(0, 0, 0, 0)' &&
+        Math.round(Number.parseFloat(outline.cssWidth) * outline.dpr) >= 1,
+        `设置控件应展开、进入视口并有可见描边：${JSON.stringify(paint)}`)
+      console.log('[#792] 自绘设置页实际绘制', JSON.stringify(paint))
+      const pack = await pollDiag('设置控件消费真实宿主的资源状态', async () => (await fixtureStats()).reportsLog.find(
+        report => report.topic === 'settingsResources' && report.instanceId === paint.instanceId))
+      const copy = LOCALE_MESSAGES[pack.locale === 'zh-cn' ? 'zh-cn' : 'en']
+      assert(pack.visible && pack.resourceStatus === 'missing' && pack.resourceText?.includes(copy['addons.control.missing']) &&
+        pack.resourceText.includes(copy['addons.control.import']) && !pack.resourceText.includes(copy['addons.control.remove']),
+        `未安装时绘制缺失状态和导入入口，不应显示移除：${JSON.stringify(pack)}`)
+      console.log('[#799] 组件资源行实际绘制', JSON.stringify(pack))
+      assert(pack.resourceText && !pack.resourceText.includes(copy['addons.control.download']), '清单未声明来源，不能自动显示下载')
+      for (const phase of ['added', 'cleared']) {
+        const row = await pollDiag('设置行随自定义下载源更新 ' + phase, async () => (await fixtureStats()).reportsLog.find(
+          r => r.instanceId === paint.instanceId && (r.topic === 'toolError' || (r.topic === 'customSource' && r.phase === phase))))
+        assert(row.ok && row.visible && row.resourceText?.includes(copy['addons.control.download']) === (phase === 'added'),
+          '只在已登记且显式选中时提供下载：' + JSON.stringify(row))
+        console.log('[#799] 自定义下载源实际绘制', JSON.stringify(row))
+      }
+      for (const tool of ['xelatex', 'xdvipdfmx', 'pdftocairo']) {
+        const sample = await pollDiag('工具识别与复查 ' + tool, async () => (await fixtureStats()).reportsLog.find(
+          r => r.instanceId === paint.instanceId && (r.topic === 'toolError' || r.tool === tool)))
+        console.log('[#801] 设置页工具实际绘制', JSON.stringify(sample))
+        assert(sample.visible && sample.before?.status === 'unconfigured' && sample.before.host &&
+          sample.after?.tool === tool && sample.after.host === sample.before.host, '识别可见，未保存前无配置，复查使用同一执行宿主')
+        if (sample.options?.length) {
+          assert(!sample.initial && sample.options.length > 1 && sample.path && sample.options[0].includes(sample.path),
+            '多候选应展示完整路径，默认不代选')
+        }
+        if (sample.path) {
+          assert(sample.after.status === 'available' && sample.after.path === sample.path, '主动保存才生效，复查不替换路径')
+        } else {
+          assert(sample.after.status === 'unconfigured' && sample.feedback === copy['addons.tool.none'], '未命中可手填，取消无配置')
+          assert(process.env.VSIDIAN_TEST_NATIVE_TOOLS !== '1', '已指定实机取证但未找到程序：' + tool)
+        }
+      }
+      await vscode.commands.executeCommand('onegayi.vsidian._test.closeSettingsPage')
+      const editorToast = await pollDiag('返回编辑器后读取 view.state.paint.toast', async () => {
+        const view = await vscode.commands.executeCommand<{ paint?: { toast?: { visible: boolean; text: string } } }>(
+          'onegayi.vsidian._test.requestViewState', wsUri('lf.md').toString(), 0)
+        return view?.paint?.toast
+      })
+      assert(!editorToast.visible || !editorToast.text.includes('T02'), '仅在目标设置页提示，编辑器不残留组件气泡')
+    } finally {
+      await vscode.commands.executeCommand('onegayi.vsidian._test.addonSettingsCloseArea')
+      await vscode.commands.executeCommand('onegayi.vsidian._test.closeSettingsPage')
+      await closeEditor('lf.md')
+    }
   }],
 
   ['附加组件 T02：停用偏好持久层写入（重启语义由单测钉住）（#351）', async () => {

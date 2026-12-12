@@ -1,6 +1,6 @@
 # 图形渲染公共服务与 Block Renderers 联合实施计划
 
-**状态**：已确认方向，任务拆分待审阅。尚未开票、编码或发布 API。此页维护平台任务及双仓顺序；组件任务以[组件实施拆分](https://github.com/ONEGAYI/vsidian-block-renderers/blob/main/docs/specs/implementation.md)为准。编号是稳定的计划 ID，不是 Issue 号。
+**状态**：任务拆分已确认，已开票，按依赖实施。此页维护平台任务及双仓顺序；组件任务以[组件实施拆分](https://github.com/ONEGAYI/vsidian-block-renderers/blob/main/docs/specs/implementation.md)为准。计划 ID 链接到实际 Issue。
 
 [平台行为与 API 规格](addon-rendering-services.md) · [组件产品规格](https://github.com/ONEGAYI/vsidian-block-renderers/blob/main/docs/specs/block-renderers.md) · [跟踪约定](../agents/issue-tracker.md)
 
@@ -31,26 +31,26 @@
 
 | ID | 目标与范围 | Blocked by | 验收与证据 |
 | --- | --- | --- | --- |
-| V00 | 追踪同一围栏在主文档、嵌入、弹窗与两种导出中的真实来源 | — | 两篇同名相对引用指向不同内容，记录各入口现有身份、缺口、失效时点及最小兼容扩展；列明哪些路径不能借用活动标签。 |
-| V01 | 先分离图片目标判定与宿主读取，不改变原行为 | V00 | 契约测试对照单文件、所属根、根内上行、越界、显式绝对路径、远端路径与不可访问状态，原有合法图仍显示。 |
-| V02 | 让单文件作者对越界相对图片原位授权 | V01 | 未授权不探测外部目标；点击允许后同范围图片恢复，拒绝保留提示；仅本次不持久。绝对图片、普通链接行为不变。 |
-| V03 | 集中管理授权与撤销 | V02 | 页面可区分来源、使用方、目标、权限类型及执行宿主；扩大来源需显式操作。撤销后已显示图片重新判定，重开、跨机和迟到响应均无越权。 |
-| V04 | 公开来源绑定的引用与授权服务，贯通挂载和取图 | V03 | 公开消费夹具在 A 引用 B 时访问 B 对应文件；两个组件、本体图片互不借权。无来源、已失效、路径越界或静默请求均不能绕过；旧渲染器照常运行。 |
-| V05 | 由通用资源服务完成一组在线安装，接入 Jieba | — | 锁版下载、校验、暂存、安装和打开目录可用；错误摘要、网络中断、取消不替换旧版，保留原分词回退。 |
-| V06 | 支持脱机搬运、版本与受控资源访问 | V05 | 目录复制、单包 ZIP、整包导入导出和未启用预下载分别验证；启动和运行期发现均无须联网。不兼容、半包、越界条目不启用；旧兼容版仍可选。 |
-| V07 | 完成 Jieba 存量迁移后再收回重复路径 | V06 | 用既有目录、设置和本地 .tgz 实测升级无需重下，旧下载源、离线安装与打开目录可用；失败能继续走原路径，回归通过后才移除重复逻辑。 |
-| V08 | 公开按组件定位设置项与目标页轻提示 | — | 已开、未开、重复跳转和慢装载均定位到正确分组或设置键；只高亮一处，反馈一次，切换组件后不串页。 |
-| V09 | 提供展开设置、状态、资源和权限控件 | V03、V06、V08 | 公开消费页可组合或不用这些控件；关闭渲染不阻止预下载，移除需确认，键盘、明暗、窄宽与双语状态可辨。 |
-| V10 | 让提供者选择加入别名与大小写匹配 | V04 | 同一提供者复用稳定身份；增删别名热更新、冲突沿用首选，旧精确匹配与内置 Mermaid 无回退。用公开样例验证。 |
-| V11 | 接入工具路径识别、保存与复查控件 | V09、R01 | 单个候选只填草稿，多候选可选，未命中保留手填；取消、迟到结果和外层复查不改已存路径；远端明确显示宿主。 |
-| V12 | 提供按程序授权的受控执行入口 | V04、V11、R01 | 用获准的样例工具验证单文件、工作区、受限模式、读写边界、取消、超时、错误输出和清场。读取权限不能触发执行，授权外间接读取被拒绝。 |
-| V13 | 复核远程执行与权限生命周期 | V12 | SSH 上实际使用远端程序、输入和临时目录；本机授权不迁移，断连、撤权、组件停用不留下可用的旧结果，记录未完成清理的处理方式。 |
-| V14 | 提供来源绑定的依赖变更订阅 | V04 | 可见、屏外和编辑态按需响应；只追踪已获准的实际文件，区分变更、删除、不可访问；释放后无回调。与图片现有新鲜度规则对照。 |
-| V15 | 图形层加入复制图片和复制 SVG 源码 | V04 | Mermaid 与公开样例各验证图片粘贴、SVG 文本、原有围栏复制和单图导出；不可用时隐藏不支持项，失败有反馈。 |
-| V16 | 批量输出集中预检与部分拒绝 | V04 | 对同来源和权限去重，区分不同来源，取消不产生结果；拒绝部分后可继续，记录每个降级位置，不逐个弹窗。 |
-| V17 | 将预检接入通用 Markdown 目录转换 | V16 | 目录按图形开关与格式转换；未授权或失败的围栏原样保留并警告。单篇语义、既有转换器和路径保护不变。 |
-| V18 | 打通 PDF 中的组件图形产物 | V16 | 真实 PDF 检查当前文档、选区、批量、合并与嵌入来源；使用固定输入，拒绝项有源码，异步失败能结束，远端读取与本机生成职责不变。 |
-| V19 | 复核旧消费者和新组件的联合交付 | V07、V13、V14、V15、V17、V18、R14 | 记录本体与组件提交、版本和样例结果；复验旧组件、图片、Jieba、Mermaid、API/样式门禁、双宿主与未验项。禁止以计划或模拟结果替代真机验收。 |
+| [V00](https://github.com/ONEGAYI/vsidian/issues/790) | 追踪同一围栏在主文档、嵌入、弹窗与两种导出中的真实来源 | — | 两篇同名相对引用指向不同内容，记录各入口现有身份、缺口、失效时点及最小兼容扩展；列明哪些路径不能借用活动标签。 |
+| [V01](https://github.com/ONEGAYI/vsidian/issues/793) | 先分离图片目标判定与宿主读取，不改变原行为 | [V00](https://github.com/ONEGAYI/vsidian/issues/790) | 契约测试对照单文件、所属根、根内上行、越界、显式绝对路径、远端路径与不可访问状态，原有合法图仍显示。 |
+| [V02](https://github.com/ONEGAYI/vsidian/issues/794) | 让单文件作者对越界相对图片原位授权 | [V01](https://github.com/ONEGAYI/vsidian/issues/793) | 未授权不探测外部目标；点击允许后同范围图片恢复，拒绝保留提示；仅本次不持久。绝对图片、普通链接行为不变。 |
+| [V03](https://github.com/ONEGAYI/vsidian/issues/795) | 集中管理授权与撤销 | [V02](https://github.com/ONEGAYI/vsidian/issues/794) | 页面可区分来源、使用方、目标、权限类型及执行宿主；扩大来源需显式操作。撤销后已显示图片重新判定，重开、跨机和迟到响应均无越权。 |
+| [V04](https://github.com/ONEGAYI/vsidian/issues/796) | 公开来源绑定的引用与授权服务，贯通挂载和取图 | [V03](https://github.com/ONEGAYI/vsidian/issues/795) | 公开消费夹具在 A 引用 B 时访问 B 对应文件；两个组件、本体图片互不借权。无来源、已失效、路径越界或静默请求均不能绕过；旧渲染器照常运行。 |
+| [V05](https://github.com/ONEGAYI/vsidian/issues/791) | 由通用资源服务完成一组在线安装，接入 Jieba | — | 锁版下载、校验、暂存、安装和打开目录可用；错误摘要、网络中断、取消不替换旧版，保留原分词回退。 |
+| [V06](https://github.com/ONEGAYI/vsidian/issues/797) | 支持脱机搬运、版本与受控资源访问 | [V05](https://github.com/ONEGAYI/vsidian/issues/791) | 目录复制、单包 ZIP、整包导入导出和未启用预下载分别验证；启动和运行期发现均无须联网。不兼容、半包、越界条目不启用；旧兼容版仍可选。 |
+| [V07](https://github.com/ONEGAYI/vsidian/issues/798) | 完成 Jieba 存量迁移后再收回重复路径 | [V06](https://github.com/ONEGAYI/vsidian/issues/797) | 用既有目录、设置和本地 .tgz 实测升级无需重下，旧下载源、离线安装与打开目录可用；失败能继续走原路径，回归通过后才移除重复逻辑。 |
+| [V08](https://github.com/ONEGAYI/vsidian/issues/792) | 公开按组件定位设置项与目标页轻提示 | — | 已开、未开、重复跳转和慢装载均定位到正确分组或设置键；只高亮一处，反馈一次，切换组件后不串页。 |
+| [V09](https://github.com/ONEGAYI/vsidian/issues/799) | 提供展开设置、状态、资源和权限控件 | [V03](https://github.com/ONEGAYI/vsidian/issues/795)、[V06](https://github.com/ONEGAYI/vsidian/issues/797)、[V08](https://github.com/ONEGAYI/vsidian/issues/792) | 公开消费页可组合或不用这些控件；关闭渲染不阻止预下载，移除需确认，键盘、明暗、窄宽与双语状态可辨。 |
+| [V10](https://github.com/ONEGAYI/vsidian/issues/800) | 让提供者选择加入别名与大小写匹配 | [V04](https://github.com/ONEGAYI/vsidian/issues/796) | 同一提供者复用稳定身份；增删别名热更新、冲突沿用首选，旧精确匹配与内置 Mermaid 无回退。用公开样例验证。 |
+| [V11](https://github.com/ONEGAYI/vsidian/issues/801) | 接入工具路径识别、保存与复查控件 | [V09](https://github.com/ONEGAYI/vsidian/issues/799)、[R01](https://github.com/ONEGAYI/vsidian-block-renderers/issues/1) | 单个候选只填草稿，多候选可选，未命中保留手填；取消、迟到结果和外层复查不改已存路径；远端明确显示宿主。 |
+| [V12](https://github.com/ONEGAYI/vsidian/issues/802) | 提供按程序授权的受控执行入口 | [V04](https://github.com/ONEGAYI/vsidian/issues/796)、[V11](https://github.com/ONEGAYI/vsidian/issues/801)、[R01](https://github.com/ONEGAYI/vsidian-block-renderers/issues/1) | 用获准的样例工具验证单文件、工作区、受限模式、读写边界、取消、超时、错误输出和清场。读取权限不能触发执行，授权外间接读取被拒绝。 |
+| [V13](https://github.com/ONEGAYI/vsidian/issues/803) | 复核远程执行与权限生命周期 | [V12](https://github.com/ONEGAYI/vsidian/issues/802) | SSH 上实际使用远端程序、输入和临时目录；本机授权不迁移，断连、撤权、组件停用不留下可用的旧结果，记录未完成清理的处理方式。 |
+| [V14](https://github.com/ONEGAYI/vsidian/issues/804) | 提供来源绑定的依赖变更订阅 | [V04](https://github.com/ONEGAYI/vsidian/issues/796) | 可见、屏外和编辑态按需响应；只追踪已获准的实际文件，区分变更、删除、不可访问；释放后无回调。与图片现有新鲜度规则对照。 |
+| [V15](https://github.com/ONEGAYI/vsidian/issues/805) | 图形层加入复制图片和复制 SVG 源码 | [V04](https://github.com/ONEGAYI/vsidian/issues/796) | Mermaid 与公开样例各验证图片粘贴、SVG 文本、原有围栏复制和单图导出；不可用时隐藏不支持项，失败有反馈。 |
+| [V16](https://github.com/ONEGAYI/vsidian/issues/806) | 批量输出集中预检与部分拒绝 | [V04](https://github.com/ONEGAYI/vsidian/issues/796) | 对同来源和权限去重，区分不同来源，取消不产生结果；拒绝部分后可继续，记录每个降级位置，不逐个弹窗。 |
+| [V17](https://github.com/ONEGAYI/vsidian/issues/807) | 将预检接入通用 Markdown 目录转换 | [V16](https://github.com/ONEGAYI/vsidian/issues/806) | 目录按图形开关与格式转换；未授权或失败的围栏原样保留并警告。单篇语义、既有转换器和路径保护不变。 |
+| [V18](https://github.com/ONEGAYI/vsidian/issues/808) | 打通 PDF 中的组件图形产物 | [V16](https://github.com/ONEGAYI/vsidian/issues/806) | 真实 PDF 检查当前文档、选区、批量、合并与嵌入来源；使用固定输入，拒绝项有源码，异步失败能结束，远端读取与本机生成职责不变。 |
+| [V19](https://github.com/ONEGAYI/vsidian/issues/809) | 复核旧消费者和新组件的联合交付 | [V07](https://github.com/ONEGAYI/vsidian/issues/798)、[V13](https://github.com/ONEGAYI/vsidian/issues/803)、[V14](https://github.com/ONEGAYI/vsidian/issues/804)、[V15](https://github.com/ONEGAYI/vsidian/issues/805)、[V17](https://github.com/ONEGAYI/vsidian/issues/807)、[V18](https://github.com/ONEGAYI/vsidian/issues/808)、[R14](https://github.com/ONEGAYI/vsidian-block-renderers/issues/15) | 记录本体与组件提交、版本和样例结果；复验旧组件、图片、Jieba、Mermaid、API/样式门禁、双宿主与未验项。禁止以计划或模拟结果替代真机验收。 |
 
 ## 46 项访谈决策索引
 
@@ -75,4 +75,4 @@
 
 ## 开票与交付
 
-本表和组件表先审阅，另获授权后按依赖拓扑经 `gh` 发布到各自仓库，跨仓保留实际阻塞关系。上游交付记录可消费接口、适用版本、失败分支和证据；下游记录消费版本与验证结果。任何未验的支持组合都要说明具体影响，不得因单项验证失败改写首版目标。
+两仓任务均通过 `gh` 发布。计划 ID 和跨仓阻塞项链接到对应票面。上游交付记录可消费接口、适用版本、失败分支和证据；下游记录消费版本与验证结果。任何未验的支持组合都要说明具体影响，不得因单项验证失败改写首版目标。

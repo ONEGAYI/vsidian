@@ -820,7 +820,7 @@ try {
     assert.deepEqual(await page.locator('.vsidian-settings-nav-items > button').allInnerTexts(),
       [zhCn['settings.generalSection'], zhCn['settings.editorCategory'], zhCn['settings.displaySection'],
         zhCn['settings.filesLinksSection'], zhCn['settings.exportSection'], zhCn['settings.experimentalSection'],
-        zhCn['keybindingSettings.title'], zhCn['appearance.title'],
+        zhCn['keybindingSettings.title'], zhCn['appearance.title'], zhCn['permissions.title'],
         zhCn['settings.addonsSection'], zhCn['settings.addonsBehaviorsSection']],
       '选项顺序固定；不重复提供组件设置总入口，也无中文分词入口')
     await page.getByRole('button', { name: zhCn['settings.editorCategory'], exact: true }).click()
@@ -968,6 +968,58 @@ try {
     await page.evaluate((messages) => window.dispatchEvent(new MessageEvent('message', {
       source: window, data: { kind: 'locale.changed', lang: 'zh-cn', messages } })), zhCn)
     await assertDisplayLabels(page, zhCn)
+    // #795 两组按真实设置页装配；宿主裁决和撤权联动另由同号集成用例验证。
+    await page.getByRole('button', { name: zhCn['permissions.title'], exact: true }).click()
+    await page.waitForFunction(() => window.sentMessages.some(m => m.kind === 'permissions.get'))
+    const records = [
+      { id: 1, consumer: 'builtin.image', operation: 'read', source: '/notes/实验记录.md', scope: 'note',
+        scopePath: '/notes/实验记录.md', kind: 'directory', target: '/assets/示意图', options: ['directory', 'workspace', 'global'] },
+      { id: 2, consumer: 'example.tool', operation: 'execute', source: '/reports/B.md', scope: 'workspace',
+        scopePath: '/reports', kind: 'program', target: '/opt/graphics/bin/diagram-compiler', options: [] },
+    ]
+    const sendRecords = () => page.evaluate(records => window.dispatchEvent(new MessageEvent('message', {
+      source: window, data: { kind: 'permissions.state', host: 'ssh-remote · lab-01', records },
+    })), records)
+    await sendRecords()
+    const rows = page.locator('.vsidian-permission')
+    assert.equal(await rows.count(), 2)
+    assert.ok((await page.locator('.vsidian-permissions-host').innerText()).includes('lab-01'))
+    for (const [index, row] of records.entries()) {
+      const item = rows.nth(index)
+      const text = await item.innerText()
+      assert.ok(text.includes(row.target) && text.includes(row.scopePath))
+      const head = item.locator('..').locator('h3')
+      assert.equal(await head.innerText(), zhCn['permissions.' + row.operation])
+      assert.ok(await countInk(await head.locator('svg').screenshot()) > 10)
+      const shape = await head.evaluate(el => {
+        const icon = el.querySelector('svg').getBoundingClientRect()
+        const cs = getComputedStyle(el)
+        const range = document.createRange()
+        range.selectNodeContents(el.lastChild)
+        const left = el.getBoundingClientRect().left
+        return [icon.width, Math.round(icon.left - left), Math.round(range.getBoundingClientRect().left - left), cs.marginLeft, cs.borderBottomWidth]
+      })
+      assert.deepEqual(shape, [16, 20, 44, '-20px', '1px'])
+    }
+    const choose = rows.first().locator('select')
+    await choose.selectOption('directory')
+    await rows.nth(1).locator('button').press('Enter')
+    assert.deepEqual(await page.evaluate(() => window.sentMessages.filter(m =>
+      m.kind === 'permissions.expand' || m.kind === 'permissions.revoke')), [
+      { kind: 'permissions.expand', id: 1, scope: 'directory' }, { kind: 'permissions.revoke', id: 2 },
+    ])
+    assert.equal(await choose.inputValue(), '')
+    await page.screenshot({ path: path.join(artifacts, `settings-${theme}-permissions.jpg`), quality: 78 })
+    await page.evaluate(messages => window.dispatchEvent(new MessageEvent('message', {
+      source: window, data: { kind: 'locale.changed', lang: 'en', messages },
+    })), en)
+    await sendRecords()
+    await page.setViewportSize({ width: 360, height: 760 })
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+    assert.ok(await page.getByRole('button', { name: en['permissions.revoke'], exact: true }).first().isVisible())
+    await rows.first().locator('..').screenshot({
+      path: path.join(artifacts, `settings-${theme}-permissions-en.jpg`), quality: 78,
+    })
     assert.deepEqual(errors, [])
     console.log(`[设置页][PASS] ${theme}：主题绘制、图标、原生搜索、定位、保存、焦点与 360px 窄屏`)
     await page.close()

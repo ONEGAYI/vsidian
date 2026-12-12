@@ -8,7 +8,9 @@ import {
   type AddonRenderersOutboundMessage,
 } from '../../src/webview/addonRenderers'
 import { installAddonPageLoader } from '../../src/webview/addonPageLoader'
-import type { AddonRendererRegistration } from '../../src/shared/addonRenderers'
+import type { AddonRendererRegistration, AddonRenderersFacet } from '../../src/shared/addonRenderers'
+import { AddonRendererService } from '../../src/host/addons/addonRendererService'
+import { isRenderedFenceInfo, setDynamicRenderedFenceLanguages } from '../../src/shared/mermaid'
 import type { AddonLoadManifest, AddonPageOutbound } from '../../src/shared/addonPage'
 
 function specOf(rendererId: string, languages: string[], opts: Partial<AddonRendererRegistration> = {}): AddonRendererRegistration {
@@ -166,13 +168,13 @@ describe('生效代次（epoch）与热切换通知', () => {
 
   it('渲染型围栏语言集：内置 ∪ 可用组件语言；none 不计入；标签取生效声明', () => {
     const bridge = installAddonRenderersBridge(() => {})
-    expect([...bridge.renderedFenceLanguages()]).toEqual(['mermaid'])
+    expect([...bridge.renderedFenceLanguages().exact]).toEqual(['mermaid'])
     bridge.register('pub.a', 1, specOf('r1', ['draw', 'mermaid']))
     bridge.applyTable(tableOf(
       [{ language: 'draw', effective: 'pub.a/r1' }, { language: 'gone', effective: 'none' }, { language: 'mermaid', effective: 'pub.a/r1' }],
       [{ addonId: 'pub.a', rendererId: 'r1', languages: ['draw', 'mermaid', 'gone'] }],
     ))
-    const languages = bridge.renderedFenceLanguages()
+    const languages = bridge.renderedFenceLanguages().exact
     expect(languages.has('draw')).toBe(true)
     expect(languages.has('mermaid')).toBe(true)
     expect(languages.has('gone')).toBe(false)
@@ -198,19 +200,19 @@ describe('装载器 renderers 面（SDK 公开路径）', () => {
       bucket.push({
         addonId: 'pub.a',
         factory: (sdk) => {
-          harness.sdk = sdk as { renderers?: { register(spec: AddonRendererRegistration): { dispose(): void } } }
+          harness.sdk = sdk as { renderers?: AddonRenderersFacet }
         },
         registeredAt: Date.now(),
       })
       return { ok: true as const }
     }
-    const harness: { sdk?: { renderers?: { register(spec: AddonRendererRegistration): { dispose(): void } } } } = {}
+    const harness: { sdk?: { renderers?: AddonRenderersFacet } } = {}
     const handle = installAddonPageLoader({
       page: 'editor',
       loadScript,
       loadCss: async () => 'authorized',
       send: (message) => outbound.push(message),
-      addonRenderers: renderers,
+      addonRenderers: { updateAliases: () => false, ...renderers },
     })
     return { handle, outbound, harness, manifest: { addonId: 'pub.a', generation: 1, page: 'editor', scriptUri: 'https://x/page.js' } as AddonLoadManifest }
   }
@@ -267,5 +269,69 @@ describe('装载器 renderers 面（SDK 公开路径）', () => {
     await handle.load(manifest)
     await handle.unload('pub.a', 1)
     expect(released).toEqual([{ addonId: 'pub.a', generation: 1 }])
+  })
+
+  it('#800 公开句柄原位更新别名；旧句柄和迟到的宿主表不得复活或撤下新注册', async () => {
+    const service = new AddonRendererService({ persistence: { read: () => undefined, write: async () => true }, log: () => {} })
+    const sent: AddonRenderersOutboundMessage[] = []
+    const bridge = installAddonRenderersBridge(message => {
+      sent.push(message)
+      service.registerProviders(message.payload.addonId, message.payload.providers)
+    })
+    const { handle, harness, manifest } = loaderHarness(bridge)
+    const apply = () => {
+      const table = service.effectiveTable(() => true)
+      bridge.applyTable(table)
+      setDynamicRenderedFenceLanguages(bridge.renderedFenceLanguages())
+      return table
+    }
+    await handle.load(manifest)
+    try {
+      const sdk = harness.sdk!
+      const registration = Object.freeze(specOf('r', ['wave'], { caseInsensitive: true, aliases: ['sig'] }))
+      const first = sdk.renderers!.register(registration)
+      const original = apply()
+      expect(isRenderedFenceInfo(' WaVe ')).toBe(true)
+      expect(isRenderedFenceInfo('SIG')).toBe(true)
+      expect(isRenderedFenceInfo('SIG x')).toBe(false)
+      expect(isRenderedFenceInfo('Mermaid')).toBe(false)
+      expect(bridge.renderedFenceLabel('sIg')).toBe('r label')
+      expect(bridge.resolve('sIg', 'live')).toMatchObject({ kind: 'addon', providerId: 'pub.a/r' })
+      const primary = bridge.epochOf('WaVe')
+      const alias = bridge.epochOf('sIg')
+      expect(first.updateAliases?.(['WaVe'])).toBe(false)
+      expect(sent).toHaveLength(1)
+      const aliases = ['trace']
+      expect(first.updateAliases?.(aliases)).toBe(true)
+      aliases.push('later')
+      expect(bridge.resolve('sIg', 'reading').kind).not.toBe('addon')
+      expect(bridge.resolve('Trace', 'live').kind).not.toBe('addon') // 等宿主选定后才接管
+      const current = apply()
+      expect(bridge.epochOf('WaVe')).toBe(primary)
+      expect(bridge.epochOf('sIg')).toBeGreaterThan(alias)
+      expect(bridge.applyTable(original)).toBe(false)
+      expect(current.providers).toHaveLength(1)
+      expect(current.providers[0]).toMatchObject({ providerId: 'pub.a/r', aliases: ['trace'], caseInsensitive: true })
+      expect(bridge.resolve('Trace', 'reading').kind).toBe('addon')
+      expect(isRenderedFenceInfo('SIG')).toBe(false)
+      expect(isRenderedFenceInfo('TRace')).toBe(true)
+      expect(first.updateAliases?.([])).toBe(true)
+      apply()
+      expect(isRenderedFenceInfo('trace')).toBe(false)
+      expect(isRenderedFenceInfo('WAVE')).toBe(true)
+      first.dispose()
+      const second = sdk.renderers!.register(registration)
+      first.dispose()
+      expect(first.updateAliases?.(['retired'])).toBe(false)
+      apply()
+      expect(bridge.resolve('SIG', 'live').kind).toBe('addon')
+      await handle.unload('pub.a', 1)
+      expect(second.updateAliases?.(['retired'])).toBe(false)
+      apply()
+      expect(isRenderedFenceInfo('SIG')).toBe(false)
+      expect(isRenderedFenceInfo('mermaid')).toBe(true)
+    } finally {
+      setDynamicRenderedFenceLanguages([])
+    }
   })
 })

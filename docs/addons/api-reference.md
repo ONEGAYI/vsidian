@@ -53,6 +53,8 @@
     - [`page-sdk` 注入组件工厂的页面 SDK](#page-sdk)
     - [`page-locale` 页面生效语言快照与订阅（locale）](#page-locale)
     - [`page-settings-context` 设置页上下文面（settingsContext）](#page-settings-context)
+    - [`page-settings-navigation` 定位组件设置与目标页轻提示](#page-settings-navigation)
+    - [`page-settings-controls` 自绘设置页的可选控件（settingsControls）](#page-settings-controls)
     - [`page-load-protocol` 页面装载协议（指令与出站消息）](#page-load-protocol)
     - [`page-bridge` SDK 构建桥（vsidian-addon-sdk 虚拟模块）](#page-bridge)
     - [`document-navigation` 文档打开与定位（views.openDocument）](#document-navigation)
@@ -73,14 +75,21 @@
     - [`behavior-enabled-state` 行为禁用态只读可见面](#behavior-enabled-state)
   - [4. 设置](#4-设置)
     - [`addon-storage` 组件数据目录与文件监听](#addon-storage)
+    - [`tool-paths` 系统工具路径登记、识别与复查](#tool-paths)
     - [`settings-context` 宿主设置能力面（setup 上下文）](#settings-context)
     - [`settings-definitions` 可序列化设置定义与值校验](#settings-definitions)
     - [`settings-scope` 作用范围解析与存储](#settings-scope)
   - [5. 渲染提供者](#5-渲染提供者)
+    - [`renderer-aliases` 按提供者匹配大小写与热更新别名](#renderer-aliases)
+    - [`renderer-execution` 按来源和程序授权的受控执行](#renderer-execution)
+    - [`renderer-references` 以围栏实际来源读取文件](#renderer-references)
+    - [`renderer-dependencies` 订阅已读依赖与区分缓存来源](#renderer-dependencies)
     - [`renderers-register` 渲染提供者注册](#renderers-register)
     - [`renderer-selection` 确定性选择、自动接管与首选恢复](#renderer-selection)
     - [`themes-register` 主题目录登记与唯一选择](#themes-register)
     - [`export-converters` 通用 Markdown 导出转换提供者](#export-converters)
+    - [`export-preflight` 按实际围栏来源预检批量输出](#export-preflight)
+    - [`runtime-resources` 运行资源的安装、迁移与受控读取](#runtime-resources)
   - [6. 命令/菜单/界面](#6-命令菜单界面)
     - [`commands-register` 命令注册与统一快捷键](#commands-register)
     - [`menus-register` 菜单项注册](#menus-register)
@@ -259,6 +268,10 @@ export interface AddonDefinition {
 /** 轻量接入上下文（setup 生命周期：设置定义 + 自己的设置入口 + 设置通信。
  *  普通功能停用后保留；故障暂停时回收组件代码——迟到注册被拒） */
 export interface AddonSetupContext extends AddonRegistrationContext {
+  /** 本组件在当前执行机上的系统工具；登记和配置不代表执行授权。 */
+  readonly tools?: AddonToolManager
+  /** 组件运行资源管理；手动停用仍可离线安装和预下载。 */
+  readonly runtimeResources?: AddonResourceManager
   /** 设置能力面（T04 起含读写与事件；定义归组件隔离范围） */
   readonly settings: AddonSettingsContextApi
   /** #404 组件数据目录（globalStorage 语义的隔离可写目录 + 文件监听；
@@ -271,6 +284,8 @@ export interface AddonSetupContext extends AddonRegistrationContext {
 /** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +
  *  清理回调。开启时装配；关闭或故障时释放所属注册） */
 export interface AddonEnableContext extends AddonRegistrationContext {
+  /** 仅本次运行代次可用的受控资源读取。 */
+  readonly runtimeResources?: AddonResourceReader
   /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，
    *  第二个登记拒绝） */
   readonly pages: {
@@ -457,6 +472,10 @@ export interface VsidianAddonPageSdk {
    *  取得这些信息而不读取平台私有 DOM。onLocateTarget 订阅即回放当前
    *  挂起目标（页面装载晚于定位到达的补投；null 表示清除） */
   readonly settingsContext?: AddonSettingsContextFacet
+  /** #799 仅自绘设置页：可单独使用，也可继续全部自绘。 */
+  readonly settingsControls?: AddonSettingsControlsFacet
+  /** #792 仅编辑器页：定位本组件设置，可在目标页提供一次轻提示。 */
+  readonly settingsNavigation?: AddonSettingsNavigationFacet
   /** T10（#359）命令面（仅编辑器页；设置页为 undefined） */
   readonly commands?: AddonSdkCommandsFacet
   /** T10（#359）菜单面（仅编辑器页；设置页为 undefined） */
@@ -556,6 +575,9 @@ export interface AddonSettingsContextFacet {
   /** 订阅定位目标交付：订阅时如有挂起目标先回放一次（补投），此后每次
    *  交付（含 null 清除）通知；返回退订函数（重复退订无害） */
   onLocateTarget(listener: (target: AddonSettingsLocateTarget | null) => void): () => void
+  /** #792 自绘页切好页签、挂好控件后传回原目标对象与本页元素。平台展开
+   *  details、滚动、高亮并按需提示；非当前、重复或不可见的落点返回 false。 */
+  revealTarget?(target: AddonSettingsLocateTarget, element: HTMLElement): boolean
 }
 
 /** 作用域快照：当前生效的作用范围标签 + 工作区在场状态 */
@@ -575,6 +597,127 @@ export interface AddonSettingsLocateTarget {
 ```
 
 **验证**：`test/unit/addonPageLoader.test.ts`、`test/browser/addonSettingsContext.mjs`
+
+### `page-settings-navigation` 定位组件设置与目标页轻提示
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页、设置页 · **引入**：#792
+
+**目标**：编辑器中的用户操作经 sdk.settingsNavigation.open 打开或复用设置页，定位本组件已登记的定义或分组，可在落点显示一条轻提示。
+
+语义要点：
+- **适用模式**：编辑器页（实时预览、阅读模式）发起；基础表单自动定位，自绘页经 sdk.settingsContext.onLocateTarget 收到目标，切好页签并挂好控件后调用 revealTarget。两个新增入口都可选，兼容旧宿主。
+- **坐标与数据形状**：目标复用 AddonSettingsLocateTarget：def 指定义键，group 指分组键。组件 ID 与装载代次由平台注入。revealTarget 只接收当前目标原对象和本代次 mountRoot 内的元素。
+- **生命周期**：装载前挂起最新请求；再次主动定位同一键仍生效。状态推送、重复确认及订阅回放不重弹。切页、切换组件或关闭详情时撤下旧反馈。
+- **错误与拒绝**：open 为 true 表示已发送，不代表宿主已接受。无效载荷或已释放时返回 false；宿主拒收失效代次、停用组件或未登记目标。revealTarget 对非当前目标、不在场元素与已成功定位的请求返回 false。
+- **多语言与本地化**：可选提示指定 neutral、warning 或 error。text 沿用 AddonLocalizedText，按目标页当前语言解析为纯文本。
+- **呈现形态**：定位时展开包含落点的 details，滚动到唯一落点并短暂高亮；仅在目标设置页显示提示，不抢焦点。
+
+签名事实源：`src/shared/addonSettingsContextApi.ts`
+
+```ts
+/** 仅编辑器页。由用户操作触发；目标限定本组件已注册的定义或分组。 */
+export interface AddonSettingsNavigationFacet {
+  /** true 仅表示已发送；宿主仍会复核代次和目标，成功定位后才显示提示。 */
+  open(target: AddonSettingsLocateTarget, toast?: AddonSettingsToast): boolean
+}
+
+/** 组件自有文案，按目标设置页的生效语言选值。 */
+export interface AddonSettingsToast {
+  readonly severity: 'neutral' | 'warning' | 'error'
+  readonly text: AddonLocalizedText
+}
+```
+
+**验证**：`test/unit/addonPageLoader.test.ts`、`test/unit/addonRuntime.test.ts`、`test/unit/settingsPageHost.test.ts`、`test/unit/addonSettingsArea.test.ts`、`test/addonApi/publicApiConsumer.ts`、`test/browser/addonSettingsContext.mjs`、`test/integration/suite/addonT02Cases.ts`
+
+### `page-settings-controls` 自绘设置页的可选控件（settingsControls）
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：设置页 · **引入**：#799
+
+**目标**：自绘页可独立使用或组合展开设置、图文状态、资源行与权限行，也可完全自绘。平台继续管理外壳、作用域、总开关和故障恢复。
+
+语义要点：
+- **适用模式**：仅设置页。expandable 的开关和收展互不联动，开关写入由组件处理。package 只管理本组件登记的运行资源，普通停用仍可预下载；bundled、tool 不提供下载或移除。
+- **生命周期**：资源行装载只核对本地状态；下载、导入和移除由用户触发，移除在宿主确认。dispose 撤下单项，页面释放时回收订阅，旧代次不再触发操作。
+- **错误与拒绝**：下载失败可重试或导入。权限行的 request、revoke 只通知组件，不能替代宿主裁决；管理入口按装载身份定位使用方。组件动作回调异常上报宿主。
+- **自动规则**：没有单条授权数据时，使用可选 managePermissions() 直接定位本组件；不构造虚假的权限行，不授予访问权。
+- **多语言与本地化**：组件文案支持 AddonLocalizedText，动作、状态图标和短文字跟随设置页语言与主题。
+- **呈现形态**：将 element 挂入组件自己的根；展开行的 content 可放任意控件，element.open 控制展开，update 保留展开状态。缺失资源在 required=false 时用中性状态。
+
+签名事实源：`src/shared/addonSettingsUi.ts`
+
+```ts
+export interface AddonSettingsControlsFacet {
+  /** 旧宿主只有组件自备 configure 的资源行。 */
+  readonly toolPicker?: true
+  /** 打开权限管理并定位到本组件，无需持有单条权限记录。旧代次调用无效。 */
+  managePermissions?(): void
+  expandable(options: AddonExpandableSetting): AddonExpandableControl
+  status(options: AddonSettingStatus): AddonSettingsControl<AddonSettingStatus>
+  resource(options: AddonToolResourceItem): AddonSettingsControl<AddonToolResourceItem>
+  resource(options: AddonResourceItem): AddonSettingsControl<AddonResourceItem>
+  permission(options: AddonPermissionItem): AddonSettingsControl<AddonPermissionItem>
+}
+
+export interface AddonSettingsControl<T> {
+  readonly element: HTMLElement
+  /** 替换显示参数和回调，不替换根节点。 */
+  update(options: T): void
+  /** 撤下控件并解除订阅；页面卸载时统一回收。 */
+  dispose(): void
+}
+
+export interface AddonExpandableControl extends AddonSettingsControl<AddonExpandableSetting> {
+  /** 默认收起。直接读写 open 或向设置定位面传入内容区内的落点。 */
+  readonly element: HTMLDetailsElement
+  readonly content: HTMLElement
+}
+
+export interface AddonExpandableSetting {
+  readonly label: AddonLocalizedText
+  readonly status?: AddonSettingStatus
+  readonly toggle?: {
+    readonly checked: boolean
+    readonly label?: AddonLocalizedText
+    onChange(checked: boolean): void
+  }
+}
+
+export interface AddonSettingStatus {
+  readonly tone: 'neutral' | 'ready' | 'busy' | 'warning' | 'error'
+  readonly text: AddonLocalizedText
+}
+
+export type AddonResourceItem = {
+  readonly label: AddonLocalizedText
+  readonly description?: AddonLocalizedText
+} & (
+  | { readonly kind: 'bundled'; openDirectory?(): void }
+  | { readonly kind: 'tool'; readonly status: AddonSettingStatus; configure(): void; openDirectory?(): void }
+  | {
+    readonly kind: 'package'
+    /** 本组件在 setup.runtimeResources 登记的资源名与可选来源 ID。 */
+    readonly resource: string
+    readonly source?: string
+    /** 未选路径传 false：缺失为中性提示，仍可预下载。 */
+    readonly required?: boolean
+    /** 已核实状态供组件汇总当前所选方案；不含文件内容或下载地址。 */
+    onState?(state: AddonResourceState): void
+  }
+)
+
+/** 申请、撤销只通知组件。实际授权必须走宿主受控操作，再将权威状态传回 update。 */
+export type AddonPermissionItem = {
+  readonly operation: 'read' | 'execute'
+  readonly source: AddonLocalizedText
+  readonly target: AddonLocalizedText
+} & (
+  | { readonly granted: false; request?(): void }
+  | { readonly granted: true; revoke?(): void }
+)
+```
+
+**验证**：`test/addonApi/publicApiConsumer.ts`、`test/unit/addonPageLoader.test.ts`、`test/unit/addonWiring.test.ts`、`test/browser/addonSettingsContext.mjs`、`test/integration/suite/addonT02Cases.ts`
 
 ### `page-load-protocol` 页面装载协议（指令与出站消息）
 
@@ -2021,6 +2164,63 @@ export interface AddonStorageFsPort {
 
 **验证**：`test/unit/addonStorage.test.ts`
 
+### `tool-paths` 系统工具路径登记、识别与复查
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码、设置页 · **引入**：#801
+
+**目标**：宿主 setup.tools 登记本组件使用的程序名；自绘设置页在 settingsControls.toolPicker 可用时以 resource({ kind: "tool", tool, label }) 使用平台的配置窗。保留组件自备 status 和 configure 的调用方式。
+
+语义要点：
+- **适用模式**：仅在执行宿主的绝对 PATH 目录识别，不运行程序、不授予执行权。check 复查已存路径，不搜索替代品；onChanged 在设置页核对或保存后通知。
+- **坐标与数据形状**：路径按机器、组件、程序分开保存，不进入工作区和资源包。Windows 查同名 .exe，Unix 保留入口与实际目标。排除工作区及其链接目标。
+- **生命周期**：登记及订阅随 setup 存续；普通停用仍可配置。旧面板、过期装载和未登记程序无权操作。控件 onState 回传已核对的路径状态。
+- **错误与拒绝**：未登记或已释放时 check 返回 undefined。unconfigured 为未保存，unavailable 为无法定位，changed 需重新确认，available 只表示路径核验通过。
+- **自动规则**：程序路径已通过但登记的运行文件不可用时，missingRuntime 报告首个有问题的清单相对名；修复安装后重新检测，不必重配路径。
+- **呈现形态**：显示宿主和路径。识别只填草稿；多项显示完整路径和可得的安装目录版本线索，零项可手填。保存才生效，取消、重新检测和过期识别均不覆盖原值。
+
+签名事实源：`src/shared/addonTools.ts`
+
+```ts
+/** 宿主的 setup 代次内有效。手动停用不影响配置；不接受工作区路径、参数或命令行。 */
+export interface AddonToolManager {
+  /** 不带目录和扩展名的程序名；重复、非法或代次已释放时拒绝。 */
+  register(tool: string, profile?: AddonProgramProfile): boolean
+  /** 复核本宿主已保存的路径和登记的运行文件。未登记或已释放时返回 undefined。 */
+  check(tool: string): Promise<AddonToolState | undefined>
+  /** 设置页保存或重新检测后通知。 */
+  onChanged(listener: (state: AddonToolState) => void): { dispose(): void }
+}
+
+/** #801 只报告路径状态，不是程序的执行许可。 */
+export interface AddonToolState {
+  readonly tool: string
+  readonly host: string
+  readonly remote: boolean
+  readonly status: 'unconfigured' | 'available' | 'unavailable' | 'changed'
+  /** 保存过的完整路径。程序不再可用时保留，方便更正。 */
+  readonly path?: string
+  /** 路径已核验，但登记的某项运行文件缺失或不可用；只报告清单中的相对名称。 */
+  readonly missingRuntime?: string
+}
+```
+
+签名事实源：`src/shared/addonSettingsUi.ts`
+
+```ts
+/** 配置由平台维护；旧的 status + configure 形式仍可直接使用。 */
+export interface AddonToolResourceItem {
+  readonly kind: 'tool'
+  /** 本组件 setup.tools.register 登记的程序名。 */
+  readonly tool: string
+  readonly label: AddonLocalizedText
+  readonly description?: AddonLocalizedText
+  readonly required?: boolean
+  onState?(state: AddonToolState): void
+}
+```
+
+**验证**：`test/addonApi/publicApiConsumer.ts`、`test/unit/addonTools.test.ts`、`test/unit/addonWiring.test.ts`、`test/unit/addonPageLoader.test.ts`、`test/browser/addonSettingsContext.mjs`、`test/integration/suite/addonT02Cases.ts`
+
 ### `settings-context` 宿主设置能力面（setup 上下文）
 
 **分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码 · **引入**：#351（T02 页面入口）、#353（T04 读写）、#472（分组声明）、#590（两层显式值）
@@ -2370,6 +2570,179 @@ export function parseAddonSettingsStore(raw: unknown): Record<string, Record<str
 
 **能力范围**：代码块渲染候选登记、确定性选择与自动接管
 
+### `renderer-aliases` 按提供者匹配大小写与热更新别名
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#800（V10，开发中）
+
+**目标**：sdk.renderers.register 可用 aliases 扩展语言标记，用 caseInsensitive: true 让本提供者忽略大小写。两项均可省略或单独使用。回调接收去掉两端空白的围栏原拼写。取图与来源校验遵循相同选择。
+
+语义要点：
+- **适用模式**：实时预览、阅读及其中的引用视图按提供者声明的 modes 分派。默认区分大小写，始终匹配完整标记，不截取首词。
+- **生命周期**：检测句柄上的 updateAliases，传入全部新别名或 [] 清空。返回 true 表示本页接受声明，生效以宿主选择为准。失去接管的挂载与来源失效；重加别名沿用首选。dispose 幂等，旧句柄不影响同 ID 的新注册。
+- **错误与拒绝**：languages 与 aliases 合计最多 32 项，每项非空且最多 64 个 UTF-16 码元。别名不得与语言或其他别名重复，按 trim 后原文或 toLowerCase() 比较。无效更新或失效句柄返回 false，不撤销原声明。无效注册仍返回空操作句柄。
+- **自动规则**：所有别名共用同一提供者身份和发现批次。先按实际拼写应用原有首选；其余拼写只继承选择忽略大小写的提供者的首选。未选中时仍按原默认序竞争。内置 Mermaid、旧提供者和主题声明不扩大匹配范围。
+
+签名事实源：`src/shared/addonRenderers.ts`
+
+```ts
+/** 一个提供者只有一个注册句柄；更新不替换提供者、回调或发现批次。 */
+export interface AddonRendererHandle {
+  /** 全量替换别名（[] 清空）。本页声明非法或句柄失效时返回 false，保留原声明。 */
+  updateAliases?(aliases: readonly string[]): boolean
+  dispose(): void
+}
+```
+
+**验证**：`test/addonApi/publicApiConsumer.ts`、`test/unit/addonRendererService.test.ts`、`test/unit/addonRenderersWeb.test.ts`、`test/unit/addonRendererTakeover.test.ts`、`test/integration/renderSourceProbe/referenceEditor.mjs`、`test/integration/renderSourceProbe/suite.mjs`
+
+### `renderer-execution` 按来源和程序授权的受控执行
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码、编辑器页 · **引入**：#802（V12，开发中）
+
+**目标**：宿主 setup.tools.register 的可选第二参数固定程序参数与安装清单。选择 usesSource 的编辑器提供者通过 sdk.renderers.execution 查询或运行，只传程序名、本轮输入及预期输出。
+
+语义要点：
+- **适用模式**：可用路径和读取授权都不等于执行权。query 和不带 event 的 run 不弹窗；本次挂载内的真实点击或确认键可发起整链申请，每个缺权程序单独确认。受限模式不执行。
+- **坐标与数据形状**：输入文件名相对于本次私有工作目录；reference 按实际笔记静默读取。每一步在干净目录运行，只交接初始输入与指名的产物。最多 8 步，输入和总输出各限 12,000,000 字节。
+- **生命周期**：授权区分执行机、组件、来源和程序身份。仅本次不存储；换代、释放、撤权会取消在途任务并使旧结果失效。程序、参数、安装清单或文件身份改变须重新授权。
+- **错误与拒绝**：失败返回状态、相应步骤或引用以及已完成的诊断。隔离不可用不裸跑，超时和取消不伪造程序退出码；无配置、无权、失败或缺少产物应保留源码。
+- **自动规则**：整链有持久执行许可时 query 和 run 的成功结果可含 engineKey。只作程序版本分区，不能代替授权。复用前按实际调用顺序重新查询并核实输入；仅本次、分区缺失或不符均不能复用。
+
+签名事实源：`src/shared/rendererExecution.ts`
+
+```ts
+/** 由组件宿主在 setup 时固定。不从工作区设置、围栏或页面接收命令行。 */
+export interface AddonProgramProfile {
+  readonly args: readonly string[]
+  /** 相对于程序目录的安装文件白名单，使用 /。最多上行两级，不能越过安装根。 */
+  readonly runtime?: readonly string[]
+  /** 工具自有的搜索路径变量。值相对于私有安装副本根，. 表示副本根；不能改系统环境。 */
+  readonly runtimePaths?: Readonly<Record<string, readonly string[]>>
+  /** 仅 Windows：兼容会枚举程序所在盘符各级祖先的工具。临时别名由宿主分配。 */
+  readonly windowsRuntimeAlias?: true
+}
+
+export type AddonExecutionInput = { readonly name: string } & (
+  | { readonly text: string }
+  | { readonly bytes: Uint8Array }
+  | { readonly reference: string }
+)
+
+export interface AddonExecutionStep {
+  /** setup.tools.register 登记的名称，不是路径。 */
+  readonly tool: string
+  /** 本步允许交给后续工具及调用者的顶层文件。 */
+  readonly outputs: readonly string[]
+}
+
+export interface AddonExecutionJob {
+  /** 初始输入供各步骤共用。reference 仍按来源和读取授权逐项核验。 */
+  readonly inputs: readonly AddonExecutionInput[]
+  readonly steps: readonly AddonExecutionStep[]
+  /** 每个程序的时限，默认 30 秒，上限 60 秒。 */
+  readonly timeoutMs?: number
+}
+
+export type AddonExecutionFailure = AddonReferenceFailure | 'restricted' | 'unconfigured' | 'unavailable'
+  | 'timeout' | 'cancelled' | 'error' | 'limit' | 'missing-output'
+
+/** engineKey 是已获持久授权的程序链分区。缓存命中前仍须重新查询，并验证全部文件依赖。 */
+export type AddonExecutionQuery = { status: 'allowed'; engineKey?: string } | { status: AddonExecutionFailure; tool?: string }
+
+export interface AddonExecutionDiagnostic {
+  tool: string
+  exitCode?: number
+  stdout: string
+  stderr: string
+}
+
+export type AddonExecutionResult = { diagnostics: readonly AddonExecutionDiagnostic[] } & (
+  | { status: 'ok'; outputs: readonly { name: string; bytes: Uint8Array }[]; engineKey?: string }
+  | { status: AddonExecutionFailure; tool?: string; reference?: string }
+)
+
+export interface AddonRendererExecution {
+  /** 静默检查各程序的路径、身份与已有授权，不启动程序。 */
+  query(source: AddonRendererSource, tools: readonly string[]): Promise<AddonExecutionQuery>
+  /** 不给 event 则始终静默。申请须在当前挂载内的可信点击/确认键回调中同步发起。 */
+  run(source: AddonRendererSource, job: AddonExecutionJob, options?: {
+    event?: Event; signal?: AbortSignal
+  }): Promise<AddonExecutionResult>
+}
+```
+
+**验证**：`test/addonApi/publicApiConsumer.ts`、`test/unit/rendererExecution.test.ts`、`test/unit/addonTools.test.ts`、`test/unit/rendererSources.test.ts`、`test/integration/rendererSandbox.mjs`、`test/integration/renderSourceProbe/referenceEditor.mjs`、`test/browser/addonRendererTakeover.mjs`
+
+### `renderer-references` 以围栏实际来源读取文件
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#796（V04，开发中）
+
+**目标**：使用 sdk.renderers.references 按本次围栏的真实来源访问文件。组件无需提交文档路径、执行宿主或使用方身份。
+
+语义要点：
+- **适用模式**：提供者选择 usesSource: true 后，编辑器内的 mount/refresh 和 exportSvg 第三个参数可含 source。未选择时照旧调用。A 引用 B 时以 B 为来源，弹窗和单图操作同样沿用打开处。
+- **生命周期**：传入平台签发的原对象。每次挂载或取图独立；改版、释放、换代、撤销后丢弃旧结果。onDidInvalidate 用于释放关联资源。
+- **错误与拒绝**：query 和 read 不弹窗。相对路径从来源目录起算，工作区外笔记默认只读本目录及子目录。相对和绝对路径越界时均需授权；request 只接受挂载内的真实主动操作，宿主确认后读一次或按所选范围记住。单次最多 12,000,000 字节。无来源、过期、未授权、拒绝、未找到、不可访问和超限分别返回状态。
+
+签名事实源：`src/shared/rendererReferences.ts`
+
+```ts
+/** 平台签发的围栏实例句柄。仅原对象可用；不序列化、不可跨组件或跨挂载复用。 */
+export interface AddonRendererSource {
+  /** 本次挂载或取图的局部标识，不是可长期复用的缓存键。 */
+  readonly id: string
+}
+
+/** 引用为执行宿主路径原文，不接受 URL。宿主确定来源、组件和可用范围。 */
+export interface AddonRendererReferences {
+  /** 静默检查；缺少越界授权时不探测目标。 */
+  query(source: AddonRendererSource, reference: string): Promise<AddonReferenceQuery>
+  /** 只用现有授权读取，不弹窗。 */
+  read(source: AddonRendererSource, reference: string): Promise<AddonReferenceRead>
+  /** 仅从本次挂载内的可信点击或确认按键同步调用。宿主确认后读取本次内容。 */
+  request(source: AddonRendererSource, reference: string, event: Event): Promise<AddonReferenceRead>
+  /** 挂载退场、换代或撤权时失效。失效后不可再复用已缓存的结果。 */
+  onDidInvalidate(source: AddonRendererSource, listener: () => void): { dispose(): void }
+  /** 在挂载中成功读取后，按引用原文订阅一项可持续访问的依赖。退场自动释放。 */
+  watch?(source: AddonRendererSource, reference: string, listener: (change: AddonRendererDependencyChange) => void): { dispose(): void }
+  /** 同一执行宿主、组件和来源笔记的稳定缓存分区。无有效来源返回 undefined；分区不代表读取许可。 */
+  cachePartition?(source: AddonRendererSource): Promise<string | undefined>
+}
+
+export type AddonReferenceQuery = { status: 'allowed' } | { status: AddonReferenceFailure }
+
+export type AddonReferenceRead = { status: 'allowed'; bytes: Uint8Array } | { status: AddonReferenceFailure }
+
+/** 查询与读取共用的状态；只有已核准的读取能返回文件内容。 */
+export type AddonReferenceFailure =
+  | 'no-source' | 'expired' | 'permission-required' | 'denied' | 'not-found' | 'inaccessible' | 'too-large'
+```
+
+**验证**：`test/unit/rendererSources.test.ts`、`test/unit/rendererReferences.test.ts`、`test/browser/addonRendererTakeover.mjs`、`test/integration/renderSourceProbe/referenceEditor.mjs`、`test/integration/renderSourceProbe/suite.mjs`
+
+### `renderer-dependencies` 订阅已读依赖与区分缓存来源
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#804（V14，开发中）
+
+**目标**：sdk.renderers.references 增加可选 watch 和 cachePartition。按实际来源隔离缓存，只通知本次挂载主动订阅的已读文件。
+
+语义要点：
+- **适用模式**：在 live 或 reading 挂载内成功读取后，将原 source 和引用原文传给 watch。取图快照不订阅。cachePartition 可用于挂载和取图，返回按执行宿主、组件、来源笔记区分的不透明分区，重开同一笔记仍可复用；无有效来源时返回 undefined。它不是访问凭据，命中仍须复核权限、内容和依赖。
+- **生命周期**：屏外先以 visible: false 通知失效，回到视口以 visible: true 补送最新状态。组件应取消过期任务，只对可见且有权的结果重绘。dispose 解除单项订阅；编辑显形、退场、换代和撤权沿用来源失效，自动释放。
+- **错误与拒绝**：变更或恢复可读为 changed，明确删除为 deleted，暂不可读或路径复核失败为 inaccessible。未读、仅查询、未获准或仅本次读取不建立订阅，不主动申请授权。
+
+签名事实源：`src/shared/rendererReferences.ts`
+
+```ts
+/** 屏外先作废结果；回到视口时以 visible: true 补送最近一次状态。恢复可读也属于 changed。 */
+export interface AddonRendererDependencyChange {
+  readonly kind: 'changed' | 'deleted' | 'inaccessible'
+  readonly visible: boolean
+}
+```
+
+**验证**：`test/addonApi/publicApiConsumer.ts`、`test/unit/rendererReferences.test.ts`、`test/unit/rendererSources.test.ts`、`test/integration/renderSourceProbe/referenceEditor.mjs`、`test/integration/renderSourceProbe/suite.mjs`
+
 ### `renderers-register` 渲染提供者注册
 
 **分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#358（T09）
@@ -2380,14 +2753,19 @@ export function parseAddonSettingsStore(raw: unknown): Record<string, Record<str
 - **适用模式**：live / reading 非空子集；组件未支持的模式不会收到调用（模式资格筛选在挂载之前完成）。
 - **生命周期**：生效表广播回来后才承担挂载（顺序由宿主决定，不靠脚本装载竞速）；接管切换、容器退场、停用或故障时 release（重复无害）；平台保证容器不跨生效代次复用——旧代次容器退场即与组件代码无关。
 - **错误与拒绝**：声明非法或代次已终结时拒绝（返回 no-op 句柄，不构成组件故障）。
+- **自动规则**：选择 usesSource 的 Live 挂载和刷新可提供 revealLine(line, event)。真实手势同步定位到本次围栏正文第 line 行，从 1 起算；过期、挂点不符或越界时返回 false。阅读、取图与释放不提供。
 
 签名事实源：`src/shared/addonRenderers.ts`
 
 ```ts
 /** SDK renderers 面（仅编辑器页提供）：登记提供者，返回释放句柄 */
 export interface AddonRenderersFacet {
+  /** 以平台提供的围栏来源查询、读取或主动请求外部文件。 */
+  readonly references?: AddonRendererReferences
+  /** 按当前来源申请或使用已登记程序的执行权。 */
+  readonly execution?: AddonRendererExecution
   /** 声明非法或代次已终结时拒绝（no-op 句柄；不构成组件故障） */
-  register(spec: AddonRendererRegistration): { dispose(): void }
+  register(spec: AddonRendererRegistration): AddonRendererHandle
 }
 
 /**
@@ -2397,6 +2775,8 @@ export interface AddonRenderersFacet {
  * 才对挂载生效（顺序由宿主决定，不靠脚本装载竞速）。
  */
 export interface AddonRendererRegistration extends AddonRendererProviderInfo {
+  /** 选择接收来源句柄。旧提供者的挂载上下文与取图参数保持原样。 */
+  usesSource?: true
   /** 容器内挂载（同步入口；异步装载由组件自行管理，结果只进本容器——
    *  平台保证容器不跨生效代次复用，旧代次容器退场即与组件代码无关） */
   mount(container: HTMLElement, code: string, ctx: AddonRendererMountContext): void
@@ -2405,7 +2785,7 @@ export interface AddonRendererRegistration extends AddonRendererProviderInfo {
   /** 释放（接管切换、容器退场、停用或故障；重复释放无害） */
   release?(container: HTMLElement, ctx: AddonRendererMountContext): void
   /** 取导出 SVG 字符串（exportFormats 含 'svg' 时必须提供；弹窗与导出共用） */
-  exportSvg?(code: string, language: string): Promise<string>
+  exportSvg?(code: string, language: string, context?: AddonRendererMountContext): Promise<string>
 }
 
 /** 组件页面代码注册的提供者声明（可序列化部分——上报宿主参与选择） */
@@ -2414,8 +2794,12 @@ export interface AddonRendererProviderInfo {
   rendererId: string
   /** 用户可读名称（必填——对齐行为注册「名称必填」约定） */
   label: string
-  /** 支持语言（trim 后 info 全等、大小写敏感——与 RENDERED_FENCE_LABELS 同口径） */
+  /** 支持语言（默认 trim 后 info 全等、大小写敏感） */
   languages: readonly string[]
+  /** 同一提供者的额外语言标记；与 languages 合计最多 32 项。 */
+  aliases?: readonly string[]
+  /** 仅此提供者对语言和别名按 trim().toLowerCase() 全等匹配。 */
+  caseInsensitive?: boolean
   /** 支持模式（非空子集；未支持的模式不调用其入口） */
   modes: readonly AddonRendererMode[]
   /** 图形导出能力（弹窗/导出链路的降级依据） */
@@ -2424,6 +2808,10 @@ export interface AddonRendererProviderInfo {
 
 /** 渲染挂载上下文（mount/refresh/release 回调入参；页面端执行） */
 export interface AddonRendererMountContext {
+  /** 仅在真实来源可绑定时提供；释放后失效。 */
+  readonly source?: AddonRendererSource
+  /** 选择 usesSource 的 Live 挂载/刷新：在本容器的真实手势中定位到围栏正文第 line 行（从 1 开始）。 */
+  revealLine?(line: number, event: Event): boolean
   language: string
   /** 目标视图模式（组件未支持的模式不会收到调用） */
   mode: AddonRendererMode
@@ -2437,7 +2825,7 @@ export interface AddonRendererCandidate extends AddonRendererProviderInfo {
 }
 ```
 
-**验证**：`test/unit/addonRenderers.test.ts`、`test/unit/addonRenderersWeb.test.ts`、`test/integration/suite/addonT09Cases.ts`
+**验证**：`test/unit/addonRenderers.test.ts`、`test/unit/addonRenderersWeb.test.ts`、`test/integration/suite/addonT09Cases.ts`、`test/addonApi/publicApiConsumer.ts`、`test/unit/rendererSources.test.ts`
 
 ### `renderer-selection` 确定性选择、自动接管与首选恢复
 
@@ -2504,13 +2892,18 @@ export interface AddonRendererLanguageSelection {
  *   可用时回落内置 default 显示（无内置则普通代码块），不由同语言普通
  *   提供者接管；宿主层保留主题首选与本会话已知语言范围。
  */
-export function selectEffectiveRenderers(input: RendererSelectionInput): { languages: AddonRendererLanguageSelection[] } {
+export function selectEffectiveRenderers(input: RendererSelectionInput): {
+  languages: AddonRendererLanguageSelection[]
+  foldedLanguages?: AddonRendererLanguageSelection[]
+} {
   const languageSet = new Set<string>()
+  const folded = new Set<string>()
   for (const candidate of input.candidates) {
-    for (const language of candidate.languages) {
+    for (const language of rendererLanguages(candidate)) {
       const normalized = normalizeRendererLanguage(language)
       if (normalized !== '') {
         languageSet.add(normalized)
+        if (candidate.caseInsensitive) folded.add(normalized.toLowerCase())
       }
     }
   }
@@ -2520,58 +2913,68 @@ export function selectEffectiveRenderers(input: RendererSelectionInput): { langu
   for (const language of [...(input.theme?.activeThemeLanguages ?? []), ...(input.theme?.unavailableThemeLanguages ?? [])]) {
     languageSet.add(normalizeRendererLanguage(language))
   }
+  // 保留旧首选的原拼写。只有选择加入的提供者可将其首选用于其他拼写；
+  // 同组存在多条历史记录时，原拼写优先，其余拼写按小写键、首条记录的顺序取值。
+  const foldedPreferences = new Map<string, string>()
+  for (const [language, provider] of Object.entries(input.preferred)) {
+    const key = language.toLowerCase()
+    if (!folded.has(key)) continue
+    languageSet.add(language)
+    if ((!foldedPreferences.has(key) || key === language) &&
+        input.candidates.some(c => c.providerId === provider && c.caseInsensitive && rendererMatchesLanguage(c, language))) {
+      foldedPreferences.set(key, provider)
+    }
+  }
   const batchOf = (candidate: AddonRendererCandidate): number => input.batches[candidate.addonId] ?? 0
   const themed = input.theme?.themedProviderIds
   const activeThemeProvider = input.theme?.activeThemeProviderId
   /** 主题提供者全部退出一般竞争；选中项仅在上方声明语言分支生效 */
   const excludedByTheme = (candidate: AddonRendererCandidate): boolean =>
     themed !== undefined && themed.has(candidate.providerId)
-  const languages: AddonRendererLanguageSelection[] = []
-  for (const language of [...languageSet].sort()) {
+  const choose = (language: string, foldedOnly: boolean): AddonRendererLanguageSelection => {
     const available = input.candidates.filter(
-      (candidate) =>
-        candidate.languages.some((l) => normalizeRendererLanguage(l) === language) && input.isAvailable(candidate),
+      candidate => (!foldedOnly || candidate.caseInsensitive) && rendererMatchesLanguage(candidate, language) &&
+        input.isAvailable(candidate),
     )
-    const builtinAvailable = input.builtinLanguages.some((l) => normalizeRendererLanguage(l) === language)
+    const builtinAvailable = !foldedOnly && input.builtinLanguages.some((l) => normalizeRendererLanguage(l) === language)
     // #546 T07：已选主题的声明语言由主题/内置二选一；不可用时不进入
     // 普通提供者竞争（其余语言继续下方一般规则）。
-    if (input.theme?.activeThemeLanguages?.includes(language) || input.theme?.unavailableThemeLanguages?.includes(language)) {
-      const activeThemeCandidate = activeThemeProvider === undefined ? undefined : available.find(
-        (c) => c.providerId === activeThemeProvider && c.languages.some((l) => normalizeRendererLanguage(l) === language),
-      )
-      languages.push({
+    if (!foldedOnly && (input.theme?.activeThemeLanguages?.includes(language) || input.theme?.unavailableThemeLanguages?.includes(language))) {
+      const activeThemeCandidate = available.find(c => c.providerId === activeThemeProvider)
+      return {
         language,
         effective: activeThemeCandidate?.providerId ?? (builtinAvailable ? BUILTIN_RENDERER_PROVIDER_ID : 'none'),
         source: activeThemeCandidate ? 'user' : 'auto',
-      })
-      continue
+      }
     }
     const preferred = input.preferred[language]
     if (preferred === BUILTIN_RENDERER_PROVIDER_ID && builtinAvailable) {
-      languages.push({ language, effective: BUILTIN_RENDERER_PROVIDER_ID, source: 'user' })
-      continue
+      return { language, effective: BUILTIN_RENDERER_PROVIDER_ID, source: 'user' }
     }
     // #546 T07：renderer 显式首选不能指向主题关联提供者（绕过主题单选）
-    const preferredCandidate = preferred === undefined ? undefined : available.find((c) => c.providerId === preferred && !excludedByTheme(c))
+    const ordinary = available.filter(c => !excludedByTheme(c))
+    const preferredCandidate = ordinary.find(c => c.providerId === preferred) ??
+      ordinary.find(c => c.providerId === foldedPreferences.get(language.toLowerCase()))
     if (preferredCandidate) {
-      languages.push({ language, effective: preferredCandidate.providerId, source: 'user' })
-      continue
+      return { language, effective: preferredCandidate.providerId, source: 'user' }
     }
     // 确定性默认序：内置视作批次 0、ID 'builtin'，与组件候选合并排序取末位
     // （主题关联提供者退出竞争——excludedByTheme 过滤）
-    const ordered = [...available.filter((c) => !excludedByTheme(c))].sort((a, b) => batchOf(a) - batchOf(b) || (a.providerId < b.providerId ? -1 : 1))
+    const ordered = ordinary.sort((a, b) => batchOf(a) - batchOf(b) || (a.providerId < b.providerId ? -1 : 1))
     const last = ordered[ordered.length - 1]
     if (last !== undefined && batchOf(last) > 0) {
-      languages.push({ language, effective: last.providerId, source: 'auto' })
-      continue
+      return { language, effective: last.providerId, source: 'auto' }
     }
-    languages.push({
+    return {
       language,
       effective: builtinAvailable ? BUILTIN_RENDERER_PROVIDER_ID : 'none',
       source: 'auto',
-    })
+    }
   }
-  return { languages }
+  return {
+    languages: [...languageSet].sort().map(language => choose(language, false)),
+    ...(folded.size && { foldedLanguages: [...folded].sort().map(language => choose(language, true)) }),
+  }
 }
 
 /**
@@ -2762,6 +3165,8 @@ export interface AddonThemesStatePayload {
 /** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +
  *  清理回调。开启时装配；关闭或故障时释放所属注册） */
 export interface AddonEnableContext extends AddonRegistrationContext {
+  /** 仅本次运行代次可用的受控资源读取。 */
+  readonly runtimeResources?: AddonResourceReader
   /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，
    *  第二个登记拒绝） */
   readonly pages: {
@@ -2831,6 +3236,9 @@ export interface AddonExportConvertRequest {
   readonly target: AddonExportTarget
   readonly format: AddonExportFormat
   readonly theme: AddonExportTheme
+  /** 仅选择加入预检的围栏转换器收到。 */
+  readonly location?: AddonExportLocation
+  readonly output?: AddonExportOutput
 }
 
 export type AddonExportConvertResult =
@@ -2851,10 +3259,13 @@ export interface AddonExportConverterDeclaration {
   readonly extensions?: readonly string[]
   matches?(target: AddonExportEmbedTarget): boolean
   readonly formats: readonly AddonExportFormat[]
+  /** 仅供 code-fence；选择加入 Markdown 与 PDF 的批量预检。 */
+  preflight?(request: AddonExportPreflightRequest, signal: AbortSignal): AddonExportNeeds | Promise<AddonExportNeeds>
   createSession(signal: AbortSignal): Promise<AddonExportConverterSession> | AddonExportConverterSession
 }
 
 export interface AddonExportConvertersContextApi {
+  readonly supportsPreflight?: true
   register(declaration: AddonExportConverterDeclaration): { dispose(): void }
 }
 
@@ -2869,6 +3280,8 @@ export function validateAddonExportConverterDeclaration(decl: unknown): decl is 
       typeof title !== 'string' || title.trim() === '' ||
       !isUniqueList(formats, (value) => value === 'svg' || value === 'png') ||
       typeof createSession !== 'function') return false
+  if ('preflight' in decl && decl.preflight !== undefined &&
+      (kind !== 'code-fence' || typeof decl.preflight !== 'function')) return false
   if (kind === 'embed-file') {
     return typeof matches === 'function' && (extensions === undefined || isUniqueList(extensions, value =>
       typeof value === 'string' && value.toLowerCase() === value && /^\.[^.\s/\\]+(?:\.[^.\s/\\]+)*$/u.test(value)))
@@ -2884,6 +3297,8 @@ export function validateAddonExportConverterDeclaration(decl: unknown): decl is 
 /** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +
  *  清理回调。开启时装配；关闭或故障时释放所属注册） */
 export interface AddonEnableContext extends AddonRegistrationContext {
+  /** 仅本次运行代次可用的受控资源读取。 */
+  readonly runtimeResources?: AddonResourceReader
   /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，
    *  第二个登记拒绝） */
   readonly pages: {
@@ -2907,6 +3322,233 @@ export interface AddonEnableContext extends AddonRegistrationContext {
 ```
 
 **验证**：`test/unit/addonExportConverters.test.ts`、`test/unit/addonRuntime.test.ts`、`test/unit/addonWiring.test.ts`、`test/addonApi/publicApiConsumer.ts`
+
+### `export-preflight` 按实际围栏来源预检批量输出
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码 · **引入**：#806（V16，开发中）
+
+**目标**：在同一扩展宿主通过 context.exportConverters.register 为围栏转换器声明预检需求，按用户本次确认的范围读取文件或运行已登记的程序。
+
+语义要点：
+- **适用模式**：先检测 context.exportConverters?.supportsPreflight。仅 code-fence 声明可带 preflight；带此回调的转换器选择加入目录 Markdown 和 PDF 的快照输出，不影响旧转换器、单篇 Markdown 与编辑器渲染。
+- **坐标与数据形状**：预检与转换使用同一目标、协商后的格式、主题及 location。notePath 是实际包含围栏的笔记；location 给出输出用途、固定版本和 LF 全文中的 UTF-16 行首偏移。预检只声明 reads（最多 128 个引用，每个最多 32768 个码元）、tools（最多 8 个登记名）。
+- **生命周期**：预检不创建转换会话，单次回调默认限时 30 秒。获准后按原会话协议调用 convert，仅此次回调可用 output.read 和 output.run。取消、释放、撤权、来源或提供者失效后不能再交付相关产物。
+- **错误与拒绝**：取消预检不创建产物。拒绝某项、请求无效、超时或转换失败时保留对应源码并逐位置报告，其他图继续。预检抛错按组件归因；预检后不将申请或授权转交给替补提供者。
+- **自动规则**：按执行宿主、使用方、来源、目标和操作集中确认缺少的权限，程序还绑定实际身份。勾选只在本批声明过该项的围栏中有效，不写入授权表。读取不产生执行权。运行中新发现的越界依赖仅使用已有许可，不追加弹窗。
+
+签名事实源：`src/shared/addonExportApi.ts`
+
+```ts
+/** 对应本次导出固定输入中的一个围栏。from 为原笔记 LF 全文中的 UTF-16 偏移。 */
+export interface AddonExportLocation {
+  readonly purpose: 'markdown' | 'pdf'
+  readonly version: string | number
+  readonly from: number
+}
+
+export interface AddonExportPreflightRequest {
+  readonly target: AddonExportCodeFenceTarget
+  readonly format: AddonExportFormat
+  readonly theme: AddonExportTheme
+  readonly location: AddonExportLocation
+}
+
+/** 只声明本图需要的引用原文和 setup.tools 登记的程序名，不在预检时读文件或运行工具。 */
+export interface AddonExportNeeds {
+  readonly reads?: readonly string[]
+  readonly tools?: readonly string[]
+}
+
+/** 只在此次 convert 返回前有效；使用宿主核定的实际来源，不会触发逐图授权。 */
+export interface AddonExportOutput {
+  read(reference: string): Promise<AddonReferenceRead>
+  run(job: AddonExecutionJob): Promise<AddonExecutionResult>
+}
+```
+
+签名事实源：`src/shared/rendererExecution.ts`
+
+```ts
+export interface AddonExecutionJob {
+  /** 初始输入供各步骤共用。reference 仍按来源和读取授权逐项核验。 */
+  readonly inputs: readonly AddonExecutionInput[]
+  readonly steps: readonly AddonExecutionStep[]
+  /** 每个程序的时限，默认 30 秒，上限 60 秒。 */
+  readonly timeoutMs?: number
+}
+
+export type AddonExecutionInput = { readonly name: string } & (
+  | { readonly text: string }
+  | { readonly bytes: Uint8Array }
+  | { readonly reference: string }
+)
+
+export interface AddonExecutionStep {
+  /** setup.tools.register 登记的名称，不是路径。 */
+  readonly tool: string
+  /** 本步允许交给后续工具及调用者的顶层文件。 */
+  readonly outputs: readonly string[]
+}
+
+export type AddonExecutionResult = { diagnostics: readonly AddonExecutionDiagnostic[] } & (
+  | { status: 'ok'; outputs: readonly { name: string; bytes: Uint8Array }[]; engineKey?: string }
+  | { status: AddonExecutionFailure; tool?: string; reference?: string }
+)
+
+export interface AddonExecutionDiagnostic {
+  tool: string
+  exitCode?: number
+  stdout: string
+  stderr: string
+}
+
+export type AddonExecutionFailure = AddonReferenceFailure | 'restricted' | 'unconfigured' | 'unavailable'
+  | 'timeout' | 'cancelled' | 'error' | 'limit' | 'missing-output'
+```
+
+**验证**：`test/addonApi/publicApiConsumer.ts`、`test/unit/exportPreflight.test.ts`、`test/unit/addonExportConverters.test.ts`、`test/unit/rendererReferences.test.ts`、`test/integration/renderSourceProbe/extension.cjs`、`test/integration/renderSourceProbe/suite.mjs`、`test/integration/renderSourceProbe/runProbe.mjs`、`test/integration/renderSourceProbe/pdfProbe.mjs`、`test/release/markdownExportBuild.test.mjs`、`test/unit/pdfExportBatchJob.test.ts`、`test/unit/pdfExportAssembly.test.ts`
+
+### `runtime-resources` 运行资源的安装、迁移与受控读取
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码 · **引入**：#797（开发中）
+
+**目标**：宿主按组件隔离运行资源。setup 声明锁定版本并管理设备上的副本；enable 读取可用版本内经验证的单个文件。旧宿主可先检测 context.runtimeResources。
+
+语义要点：
+- **坐标与数据形状**：清单按资源和精确版本列出平台、架构、兼容性、文件相对名、大小、SHA-256 及可选 HTTPS 来源。目录由用户在执行机选择，首选版本按机器保存。单包与整包 ZIP 仅包含本组件的已核准文件，不迁移授权、路径或设置。
+- **生命周期**：每代 setup 一次登记。停用保留管理、预下载和目录监听；旧 enable 读取和订阅立即失效。故障或注册释放时中止管理操作，撤下全部订阅。移除需用户在宿主确认，不改功能开关。
+- **错误与拒绝**：操作失败返回 ok: false 及原因，不触发组件暂停。未声明的文件、越界或不完整的包不提供读取。下载及 ZIP 操作支持取消和分包进度，取消不回滚已完整提交的版本。回调异常归因至当前组件。
+- **自动规则**：登记、目录变化和 check 都只检查本机。按手选版本优先、清单顺序兜底选择合格版本。缺包不自动联网；用户主动下载时可指定来源或自定义 HTTPS 根，未指定则按清单顺序尝试。不传下载目标时预取每种资源首个兼容版。可选的 setCustomSource 为当前 setup 单独设置一个与清单不重名的 HTTPS 根，传 undefined 清除。页面控件与批量下载须显式指定该 ID；自定义源不参与自动选择，失败不回退。
+
+签名事实源：`src/shared/addonRuntimeResources.ts`
+
+```ts
+/** 宿主运行资源稳定接口（#797）。调用者身份由注册代次绑定，不走页面传参。 */
+export interface AddonResourceTarget {
+  readonly resource: string
+  readonly version: string
+}
+
+export interface AddonResourceFile {
+  readonly name: string
+  readonly size: number
+  readonly sha256: string
+}
+
+export interface AddonResourceManifest extends AddonResourceTarget {
+  /** 由组件声明此版与自身是否兼容；平台及架构另由宿主核对，可填 any。 */
+  readonly compatible: boolean
+  readonly platform: string
+  readonly arch: string
+  readonly files: readonly AddonResourceFile[]
+  /** 每个 HTTPS 来源按文件名列出 URL。未提供时只能离线安装或主动指定自定义源。 */
+  readonly sources?: readonly { readonly id: string; readonly urls: Readonly<Record<string, string>> }[]
+}
+
+export interface AddonResourceVersion extends AddonResourceTarget {
+  readonly status: 'ready' | 'missing' | 'invalid' | 'incompatible' | 'inaccessible'
+  readonly selected: boolean
+}
+
+export interface AddonResourceState {
+  /** 当前执行宿主和组件专属目录，用于显示和定位；不能代替受控读取。 */
+  readonly host: string
+  readonly remote: boolean
+  readonly directory: string
+  readonly versions: readonly AddonResourceVersion[]
+}
+
+export type AddonResourceResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly reason: 'released' | 'busy' | 'cancelled' | 'invalid-manifest' | 'unavailable'
+      | 'invalid-package' | 'download-failed' | 'io' }
+
+export interface AddonResourceTask {
+  readonly signal?: AbortSignal
+  /** 每个资源包单独计数。 */
+  onProgress?(progress: AddonResourceTarget & { completed: number; total: number }): void
+}
+
+export interface AddonResourceObserver {
+  /** 仅校验本机副本，不触发下载。 */
+  check(): Promise<AddonResourceResult<AddonResourceState>>
+  onChanged(listener: (state: AddonResourceState) => void): { dispose(): void }
+}
+
+export interface AddonResourceManager extends AddonResourceObserver {
+  /** setup 内一次登记所有版本，每种资源按推荐顺序排列。 */
+  register(manifests: readonly AddonResourceManifest[]): AddonResourceResult<void>
+  /** 登记清单后，可在本代 setup 内设置或替换一个显式 HTTPS 来源；undefined 清除。
+   *  来源 ID 不能与清单重名。标准控件与批量下载须显式传该 ID，自动选择不使用它。 */
+  setCustomSource?(source: { readonly id: string; readonly baseUrl: string } | undefined): Promise<AddonResourceResult<AddonResourceState>>
+  /** 不传目标：预下载每种资源的首个兼容版。不传来源：按声明顺序尝试。 */
+  download(target?: AddonResourceTarget, options?: AddonResourceTask & {
+    readonly source?: string | { readonly baseUrl: string }
+  }): Promise<AddonResourceResult<AddonResourceState>>
+  /** 两个 ZIP 操作都由用户在执行宿主选择文件；省略导出目标即导出本组件所有可用版本。 */
+  importZip(task?: AddonResourceTask): Promise<AddonResourceResult<AddonResourceState>>
+  exportZip(target?: AddonResourceTarget, task?: AddonResourceTask): Promise<AddonResourceResult<AddonResourceState>>
+  select(target: AddonResourceTarget): Promise<AddonResourceResult<AddonResourceState>>
+  /** 由宿主发起二次确认。 */
+  remove(target: AddonResourceTarget): Promise<AddonResourceResult<AddonResourceState>>
+  /** 在执行宿主选择存储根或恢复默认。不搬动原目录。 */
+  chooseDirectory(mode?: 'pick' | 'default'): Promise<AddonResourceResult<AddonResourceState>>
+  openDirectory(target?: AddonResourceTarget): Promise<AddonResourceResult<AddonResourceState>>
+}
+
+export interface AddonResourceReader extends AddonResourceObserver {
+  /** 仅 enable 当代可用。核验整包后只交付所选版本中的指定文件。 */
+  read(resource: string, name: string): Promise<AddonResourceResult<{ version: string; bytes: Uint8Array }>>
+}
+```
+
+签名事实源：`src/host/addons/addonRegistry.ts`
+
+```ts
+/** 轻量接入上下文（setup 生命周期：设置定义 + 自己的设置入口 + 设置通信。
+ *  普通功能停用后保留；故障暂停时回收组件代码——迟到注册被拒） */
+export interface AddonSetupContext extends AddonRegistrationContext {
+  /** 本组件在当前执行机上的系统工具；登记和配置不代表执行授权。 */
+  readonly tools?: AddonToolManager
+  /** 组件运行资源管理；手动停用仍可离线安装和预下载。 */
+  readonly runtimeResources?: AddonResourceManager
+  /** 设置能力面（T04 起含读写与事件；定义归组件隔离范围） */
+  readonly settings: AddonSettingsContextApi
+  /** #404 组件数据目录（globalStorage 语义的隔离可写目录 + 文件监听；
+   *  富结构数据（规则对象等）归本面，不并入设置存储的一层边界） */
+  readonly storage: AddonStorageFacet
+  /** 设置生命周期通道（归 setup 所在的生命周期） */
+  readonly channel: AddonChannelRegistry
+}
+
+/** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +
+ *  清理回调。开启时装配；关闭或故障时释放所属注册） */
+export interface AddonEnableContext extends AddonRegistrationContext {
+  /** 仅本次运行代次可用的受控资源读取。 */
+  readonly runtimeResources?: AddonResourceReader
+  /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，
+   *  第二个登记拒绝） */
+  readonly pages: {
+    registerEditor(entry: AddonPageEntryInput): AddonRegistrationHandle
+  }
+  /** #546 T07 主题元数据登记（宿主运行功能阶段——不依赖先开编辑器页面；
+   *  登记只进目录与选择，实际渲染执行仍归页面 renderers 注册） */
+  readonly themes: AddonThemesRegistrationFacet
+  /** #404 组件数据目录（与 setup 上下文同一实例——数据能力与功能开关无关） */
+  readonly storage: AddonStorageFacet
+  /** 运行生命周期通道（停用即注销） */
+  readonly channel: AddonChannelRegistry
+  /** #541 T01 粘贴转换规则登记（有效规则广播到已开与新开编辑器页面，
+   *  在富文本粘贴的 HTML→Markdown 遍历中消费） */
+  readonly paste: AddonPasteRulesContextApi
+  /** 通用 Markdown 导出的宿主转换提供者登记，随 enable 代次释放。 */
+  readonly exportConverters: AddonExportConvertersContextApi
+  /** 登记清理回调（停用/故障/代次终结时执行；重复释放无害） */
+  onDispose(callback: () => void): void
+}
+```
+
+**验证**：`test/unit/addonWiring.test.ts`、`test/unit/jiebaResourceService.test.ts`、`test/addonApi/publicApiConsumer.ts`、`test/unit/addonPageLoader.test.ts`、`test/integration/suite/addonStorageCases.ts`、`test/integration/suite/addonT02Cases.ts`
 
 ## 6. 命令/菜单/界面
 

@@ -16,6 +16,8 @@
 //
 // 零依赖（webview 与宿主两端共用；路径一律 '/' 分隔的规范形态）。
 
+import type { PdfExportFailureItem } from './pdfExportPayload'
+
 /** 单文档模式在统一清单中的条目 id（清单只有一行——当前文档；宿主的
  *  preview.select 以此 id 识别「选中当前文档」并加载预览） */
 export const PDF_DOCUMENT_LIST_ITEM_ID = 'document'
@@ -315,6 +317,8 @@ export interface PdfBatchResultEntry {
   status: 'success' | 'failed' | 'skipped' | 'cancelled'
   /** 真实输出路径（success 必有） */
   targetPath?: string
+  /** 已写出的文件中实际降级的资源，含选择「继续全部」后未逐篇询问的项目。 */
+  resourceIssues?: readonly PdfExportFailureItem[]
   /** 失败分态（复用单文档 fail 词条 + capture-failed 批量扩展） */
   failReason?: string
   skipReason?: 'duplicate' | 'exists'
@@ -326,6 +330,8 @@ export interface PdfBatchSummary {
   failed: number
   skipped: number
   cancelled: number
+  /** 已生成文件中资源降级的总次数（没有警告时沿用原有汇总形态）。 */
+  warnings?: number
 }
 
 /** 结束汇总聚合（结果表头计数——不伪称整批成功） */
@@ -333,6 +339,7 @@ export function summarizeBatchResults(results: readonly PdfBatchResultEntry[]): 
   const summary: PdfBatchSummary = { total: results.length, success: 0, failed: 0, skipped: 0, cancelled: 0 }
   for (const entry of results) {
     summary[entry.status]++
+    if (entry.resourceIssues?.length) summary.warnings = (summary.warnings ?? 0) + entry.resourceIssues.length
   }
   return summary
 }

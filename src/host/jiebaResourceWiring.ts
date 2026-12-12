@@ -6,18 +6,18 @@
 // 本地离线包读取面（statExternal/readExternal，Uri.file 绝对路径）；
 // #631 打开资源目录走 revealFileInOS（cssSnippetWiring 同款）。
 import * as vscode from 'vscode'
-import {
-  JIEBA_MANIFEST_FILES,
-  JIEBA_WASM_VERSION,
-} from '../shared/jiebaManifest'
+import { hostname } from 'node:os'
+import { JIEBA_MANIFEST_FILES, JIEBA_WASM_PACKAGE, type JiebaSourceMode } from '../shared/jiebaManifest'
 import { JiebaResourceService, type JiebaResourcePort, type JiebaResourceState } from './jiebaResourceService'
-import { WORD_SEGMENT_SOURCE_KEY, JIEBA_CUSTOM_URL_KEY, JIEBA_LOCAL_PATH_KEY } from '../shared/settings'
+import { createRuntimeResourcePort, watchRuntimeResources, withResourceProgress } from './runtimeResourceWiring'
+import { WORD_SEGMENT_SOURCE_DEFAULT, WORD_SEGMENT_SOURCE_KEY, JIEBA_CUSTOM_URL_KEY, JIEBA_LOCAL_PATH_KEY } from '../shared/settings'
 import type { SettingsService } from './settingsService'
 import { t } from '../shared/i18n'
-import type { JiebaSourceMode } from '../shared/jiebaManifest'
 
 export interface JiebaWiring {
   service: JiebaResourceService
+  download(): Thenable<void>
+  remove(): Promise<void>
   /** wordSegment.state 消息载荷（逐 webview 构造资源 URI；installed 时
    *  才携带 resources——加载入口 js 与 wasm 两文件的 webview 资源 URI） */
   stateFor(webview: Pick<vscode.Webview, 'asWebviewUri'>): JiebaResourceState & {
@@ -28,51 +28,13 @@ export interface JiebaWiring {
   openInstallDirectory(): void
 }
 
-function toRelative(root: vscode.Uri, relativePath: string): vscode.Uri {
-  return vscode.Uri.joinPath(root, ...relativePath.split('/'))
-}
-
-async function fsBytes(uri: vscode.Uri): Promise<Uint8Array> {
-  return new Uint8Array(await vscode.workspace.fs.readFile(uri))
-}
-
 export function createJiebaWiring(
   context: vscode.ExtensionContext,
   settingsService: SettingsService,
 ): JiebaWiring {
   const root = context.globalStorageUri
   const port: JiebaResourcePort = {
-    async fetchBytes(url) {
-      const response = await fetch(url)
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status} ${url}`)
-      }
-      return new Uint8Array(await response.arrayBuffer())
-    },
-    async stat(relativePath) {
-      try {
-        await vscode.workspace.fs.stat(toRelative(root, relativePath))
-        return true
-      } catch {
-        return false
-      }
-    },
-    read: (relativePath) => fsBytes(toRelative(root, relativePath)),
-    write: (relativePath, bytes) => vscode.workspace.fs.writeFile(toRelative(root, relativePath), bytes),
-    async mkdirp(relativePath) {
-      await vscode.workspace.fs.createDirectory(toRelative(root, relativePath))
-    },
-    async rmdir(relativePath) {
-      try {
-        await vscode.workspace.fs.delete(toRelative(root, relativePath), { recursive: true, useTrash: false })
-      } catch (error) {
-        // 端口契约「不存在视为成功」：stat→rmdir 竞态窗口下仍可能对已
-        // 消失目标删除，FileNotFound 吞掉，其余错误透传
-        if ((error as { code?: string }).code !== 'FileNotFound') throw error
-      }
-    },
-    rename: (fromPath, toPath) => vscode.workspace.fs.rename(
-      toRelative(root, fromPath), toRelative(root, toPath), { overwrite: true }),
+    ...createRuntimeResourcePort(root),
     async statExternal(path) {
       try {
         const info = await vscode.workspace.fs.stat(vscode.Uri.file(path))
@@ -87,7 +49,7 @@ export function createJiebaWiring(
         throw error
       }
     },
-    readExternal: (path) => fsBytes(vscode.Uri.file(path)),
+    readExternal: async path => vscode.workspace.fs.readFile(vscode.Uri.file(path)),
   }
   const service = new JiebaResourceService(port, () => {
     const values = settingsService.getSnapshot()
@@ -95,7 +57,7 @@ export function createJiebaWiring(
     const customUrl = values[JIEBA_CUSTOM_URL_KEY]
     const localPath = values[JIEBA_LOCAL_PATH_KEY]
     return {
-      mode: (typeof mode === 'string' ? mode : 'jsdelivr') as JiebaSourceMode,
+      mode: (typeof mode === 'string' ? mode : WORD_SEGMENT_SOURCE_DEFAULT) as JiebaSourceMode,
       customUrl: typeof customUrl === 'string' ? customUrl : '',
       localPath: typeof localPath === 'string' ? localPath : '',
     }
@@ -103,20 +65,20 @@ export function createJiebaWiring(
   // 状态变化 → 用户通知（成功 info / 失败 warning；面板与设置页的状态
   // 推送由消费方经 onStateChanged 各自接线——通知不替代状态推送）
   service.onStateChanged(() => {
-    const notice = service.getState().notice
+    const { notice, installed } = service.getState()
     if (!notice) return
     if (notice.kind === 'downloaded') {
       void vscode.window.showInformationMessage(
-        t('host.jiebaDownloaded', { version: JIEBA_WASM_VERSION }))
-    } else if (notice.kind === 'download-failed') {
-      void vscode.window.showWarningMessage(
-        t('host.jiebaDownloadFailed', { detail: notice.detail }))
+        t('host.jiebaDownloaded', { version: notice.version }))
     } else if (notice.kind === 'installed') {
       void vscode.window.showInformationMessage(
         t('host.jiebaInstalled', { version: notice.version }))
-    } else if (notice.kind === 'install-failed') {
-      void vscode.window.showWarningMessage(
-        t('host.jiebaInstallFailed', { detail: notice.detail }))
+    } else if (notice.kind === 'install-failed' || notice.kind === 'download-failed') {
+      const key = notice.kind === 'install-failed' ? 'host.jiebaInstallFailed' : 'host.jiebaDownloadFailed'
+      void vscode.window.showWarningMessage(t(key, {
+        detail: notice.detail,
+        fallback: t(installed ? 'host.jiebaKept' : 'host.jiebaBuiltin'),
+      }))
     } else if (notice.kind === 'deleted') {
       void vscode.window.showInformationMessage(t('host.jiebaDeleted'))
     } else if (notice.kind === 'delete-failed') {
@@ -127,14 +89,35 @@ export function createJiebaWiring(
         t('host.jiebaLoadFailed', { detail: notice.detail ?? '' }))
     }
   })
-  // 启动校验（不阻塞激活；篡改/损坏 → installed=false，引擎走 builtin）
-  void service.verifyInstalled()
+  // 先监听后扫描，避免漏掉启动期间的目录复制。已存在的只读目录无需任何写入。
+  let watcher: { dispose(): void } | undefined
+  let disposed = false
+  context.subscriptions.push({ dispose() { disposed = true; watcher?.dispose() } })
+  async function initialize() {
+    try {
+      if (!await port.stat(JIEBA_WASM_PACKAGE)) await port.mkdirp(JIEBA_WASM_PACKAGE)
+      if (disposed) return
+      watcher = watchRuntimeResources(vscode.Uri.joinPath(root, JIEBA_WASM_PACKAGE).fsPath,
+        () => { void service.verifyInstalled() })
+    } catch { /* 监听不可用时，仍按原路径启动复核并支持手动安装。 */ }
+    if (!disposed) await service.verifyInstalled()
+  }
+  void initialize()
   return {
     service,
+    download: () => withResourceProgress(t('wordSegment.resourceLabel'), task => service.download(task)),
+    async remove() {
+      const { installed, status, version } = service.getState()
+      if (!installed || status !== 'idle') return
+      const confirm = t('host.runtimeRemove')
+      const answer = await vscode.window.showWarningMessage(
+        t('host.jiebaConfirmRemoval', { version, host: hostname() }), { modal: true }, confirm)
+      if (answer === confirm && !disposed) await service.delete()
+    },
     openInstallDirectory() {
-      if (!service.getState().installed) return
-      void vscode.commands.executeCommand(
-        'revealFileInOS', vscode.Uri.joinPath(root, 'jieba-wasm', JIEBA_WASM_VERSION))
+      void service.openInstallDirectory().catch(error => {
+        void vscode.window.showWarningMessage(t('host.jiebaOpenFailed', { detail: String(error) }))
+      })
     },
     stateFor(webview) {
       const state = service.getState()
@@ -145,8 +128,8 @@ export function createJiebaWiring(
         const wasm = byName.get('jieba_rs_wasm_bg.wasm')
         if (js && wasm) {
           resources = {
-            js: webview.asWebviewUri(vscode.Uri.joinPath(root, 'jieba-wasm', JIEBA_WASM_VERSION, js.name)).toString(),
-            wasm: webview.asWebviewUri(vscode.Uri.joinPath(root, 'jieba-wasm', JIEBA_WASM_VERSION, wasm.name)).toString(),
+            js: webview.asWebviewUri(vscode.Uri.joinPath(root, service.directory, js.name)).toString(),
+            wasm: webview.asWebviewUri(vscode.Uri.joinPath(root, service.directory, wasm.name)).toString(),
           }
         }
       }

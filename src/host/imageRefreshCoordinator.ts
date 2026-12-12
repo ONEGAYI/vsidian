@@ -80,13 +80,13 @@ export class ImageRefreshCoordinator {
    */
   async verify(
     items: readonly ImageVerifyItem[],
-    targetOverride?: { resolveTarget(src: string): string | null },
+    targetOverride?: { resolveTarget(src: string): string | null | Promise<string | null> },
   ): Promise<void> {
     const targets = new Map<string, string>() // fsKey → 代表 fsPath（失效调用用）
     const inputs = []
     for (const item of items) {
       const fsPath = targetOverride
-        ? targetOverride.resolveTarget(item.src)
+        ? await targetOverride.resolveTarget(item.src)
         : this.ports.resolveTarget(item.src)
       if (!fsPath) {
         continue

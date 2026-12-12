@@ -107,7 +107,11 @@ async function ensureJieba(resources: JiebaResources): Promise<void> {
   jiebaLoadState = 'loading'
   try {
     const mod = (await import(resources.js)) as JiebaModule
+    // 在途复制、移除或校验失败都会撤销这一批资源。即使随后原路径补齐，
+    // 也只允许新一批装载结果更新引擎和回报宿主。
+    if (resources !== jiebaResources) return
     await mod.default({ module_or_path: resources.wasm })
+    if (resources !== jiebaResources) return
     jiebaBoundaries = (text: string): readonly number[] => {
       try {
         return boundariesFromTokens(text, mod.cut(text)) ?? normalizeWordBoundaries(text, [])
@@ -119,6 +123,7 @@ async function ensureJieba(resources: JiebaResources): Promise<void> {
     jiebaLoadState = 'ready'
     reportLoadResult?.(true)
   } catch (error) {
+    if (resources !== jiebaResources) return
     jiebaLoadState = 'failed'
     jiebaBoundaries = null
     reportLoadResult?.(false, error instanceof Error ? error.message : String(error))

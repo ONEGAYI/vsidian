@@ -16,6 +16,8 @@
 // - 每次任务的浏览器会话与服务在 finally 释放（dispose 幂等兜底）。
 
 import type { ResolveBrowserResult } from './browserFind'
+import { PdfExportGraphics, type PdfGraphicServices } from './pdfExportGraphics'
+import type { ExportArtifactLease } from '../exportPreflight'
 import type { PdfExportFailureItem, PdfExportPagePayload, PdfExportReadyState } from '../../shared/pdfExportPayload'
 import type { PdfHeadingMark } from '../../shared/pdfOutline'
 import type { PdfExportOptions } from '../../shared/pdfExportOptions'
@@ -128,6 +130,7 @@ export interface BrowserExportSession {
 }
 
 export interface PdfExportJobPorts {
+  graphics?: PdfGraphicServices
   resolveBrowser(configuredPath: string | undefined): Promise<ResolveBrowserResult>
   createSession(executablePath: string): BrowserExportSession
   /** 保存对话框：返回目标路径（宿主层字符串形态），undefined = 用户取消 */
@@ -156,6 +159,8 @@ export interface PdfExportJobState {
 }
 
 export interface PdfExportRunResult {
+  hasGraphics?: boolean
+  lease?: ExportArtifactLease
   ok: boolean
   /** done=成功落盘；failed/cancelled 终态；awaiting-resources=等待用户选择 */
   kind: 'done' | 'failed' | 'cancelled' | 'busy' | 'awaiting-resources'
@@ -173,6 +178,7 @@ export interface PdfExportPrecomputed {
 }
 
 export class PdfExportJob {
+  private graphics?: PdfExportGraphics
   private generation = 0
   private activeSession: BrowserExportSession | undefined
   private running = false
@@ -201,6 +207,7 @@ export class PdfExportJob {
   cancel(): void {
     if (!this.running) return
     this.cancelRequested = true
+    this.graphics?.cancel()
     this.choiceResolver?.(false)
     this.choiceResolver = undefined
     this.activeSession?.cancel()
@@ -229,11 +236,11 @@ export class PdfExportJob {
       return { ok: false, kind: 'busy', state: { ...this._state, failReason: 'busy' } }
     }
     this.running = true
+    const graphics = this.graphics = new PdfExportGraphics(this.ports.graphics)
     this.cancelRequested = false
     const generation = ++this.generation
     this.setState({ phase: 'generating', generation, docName: input.docName, failReason: undefined, failDetail: undefined, cancelKind: undefined, savedPath: undefined, resourceIssues: undefined, bookmarks: undefined })
     const finish = (result: PdfExportRunResult): PdfExportRunResult => {
-      this.running = false
       this.activeSession = undefined
       this.choiceResolver = undefined
       return result
@@ -243,6 +250,7 @@ export class PdfExportJob {
       return finish({ ok: false, kind: 'cancelled', state: this._state })
     }
     try {
+      let hasGraphics = false
       let bytes: Buffer
       let bookmarks: PdfBookmarkReport | undefined
       if (precomputed !== undefined) {
@@ -254,19 +262,26 @@ export class PdfExportJob {
           this.setState({ phase: 'failed', failReason: resolved.reason })
           return finish({ ok: false, kind: 'failed', state: this._state })
         }
+        let payload = input.payload
+        if (this.ports.graphics?.converters.hasPreflight()) {
+          if (!await graphics.prepare([payload], options)) return cancelledResult('user')
+          payload = await graphics.render(payload)
+        }
+        if (!graphics.current()) return cancelledResult('user')
+        hasGraphics = !!payload.graphics?.length
         const session = this.ports.createSession(resolved.browser.executablePath)
         this.activeSession = session
         let rendered
         try {
           rendered = await session.renderPage({
-            payload: { ...input.payload, mermaidUri: '', resBase: '', locale: this.ports.locale() },
+            payload: { ...payload, mermaidUri: '', resBase: '', locale: this.ports.locale() },
             options,
           })
         } catch (error) {
           session.dispose()
           throw error
         }
-        if (this.cancelRequested) {
+        if (!graphics.current()) {
           session.dispose()
           return cancelledResult('user')
         }
@@ -277,7 +292,7 @@ export class PdfExportJob {
           const accept = await new Promise<boolean>((resolve) => {
             this.choiceResolver = resolve
           })
-          if (!accept || this.cancelRequested) {
+          if (!accept || !graphics.current()) {
             session.dispose()
             return cancelledResult('user')
           }
@@ -291,7 +306,7 @@ export class PdfExportJob {
         }
         bytes = printed.bytes
         bookmarks = printed.bookmarks
-        if (this.cancelRequested) {
+        if (!graphics.current()) {
           // 导出途中用户取消（cancel 已触发 killSync；finalizePrint 正常返回的
           // 边缘竞态也按取消收口，产物不落盘）
           return cancelledResult('user')
@@ -307,7 +322,7 @@ export class PdfExportJob {
       // 双轴评审 P2-004：对话框 await 期间用户可能已取消/关闭模态（cancel()
       // 已置 cancelRequested）——迟到的路径不能再提交产物（未完成产物不
       // 伪成功、不覆盖既有文件）
-      if (this.cancelRequested) {
+      if (!graphics.current()) {
         return cancelledResult('user')
       }
       try {
@@ -322,7 +337,8 @@ export class PdfExportJob {
         return cancelledResult('user')
       }
       this.setState({ phase: 'done', savedPath: target })
-      return finish({ ok: true, kind: 'done', state: this._state, bytes })
+      return finish({ ok: true, kind: 'done', state: this._state, bytes,
+        ...(hasGraphics && { hasGraphics, lease: graphics.retainPreviewLease() }) })
     } catch (error) {
       if (this.cancelRequested) {
         return cancelledResult('user')
@@ -330,6 +346,10 @@ export class PdfExportJob {
       const reason = mapBrowserErrorToFailReason(error)
       this.setState({ phase: 'failed', failReason: reason, failDetail: error instanceof Error ? error.message : String(error) })
       return finish({ ok: false, kind: 'failed', state: this._state })
+    } finally {
+      await graphics.dispose()
+      this.graphics = undefined
+      this.running = false
     }
   }
 

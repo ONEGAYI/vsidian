@@ -30,9 +30,12 @@ import type {
 } from './addonRegistry'
 import { resolveAddonPageEntry } from './addonPageRegistry'
 import type { AddonSettingsService } from './addonSettingsService'
+import type { AddonSettingsLocateTarget } from '../../shared/addonSettingsContextApi'
 import { AddonStorageService } from './addonStorageService'
 import type { AddonPasteRuleService } from './addonPasteRuleService'
 import { AddonExportConverterService } from './addonExportConverters'
+import type { AddonResourceSession } from './addonRuntimeResources'
+import type { AddonToolSession } from './addonTools'
 import type { AddonThemeRegisterOutcome } from '../../shared/addonThemes'
 
 /** 登记成功的解析臂（settingsPages/editorPages 只收成功条目） */
@@ -52,6 +55,8 @@ export interface AddonPreferenceStore {
 }
 
 export interface AddonRuntimePorts {
+  tools?(addonId: string, fault: (error: unknown) => void, resources?: AddonResourceSession): AddonToolSession
+  runtimeResources?(addonId: string, fault: (error: unknown) => void): AddonResourceSession
   apiVersion: string
   preferences: AddonPreferenceStore
   /** #353 T04 设置服务（定义注册/按批读写/变化事件——平台权威） */
@@ -109,6 +114,8 @@ interface RunContributions {
 }
 
 interface RuntimeRecord {
+  tools?: AddonToolSession
+  resources?: AddonResourceSession
   definition: AddonDefinition
   installDir: string | undefined
   settingsPages: ResolvedPageEntry[]
@@ -311,6 +318,22 @@ export class AddonRuntime {
     return this.settingsOpenAddon
   }
 
+  /** 仅设置页本代装载可操作 setup 资源；普通停用不影响，故障或切页即失效。 */
+  settingsResources(addonId: string, generation: number): AddonResourceSession | undefined {
+    const load = this.desiredSettingsLoad()
+    if (load?.addonId === addonId && load.generation === generation) return this.records.get(addonId)?.resources
+  }
+
+  settingsTools(addonId: string, generation: number): AddonToolSession | undefined {
+    const load = this.desiredSettingsLoad()
+    if (load?.addonId === addonId && load.generation === generation) return this.records.get(addonId)?.tools
+  }
+
+  rendererTools(addonId: string): AddonToolSession | undefined {
+    const record = this.records.get(addonId)
+    if (record?.runState === 'enabled') return record.tools
+  }
+
   /** 期望装载的设置页计划（无打开项为 null） */
   desiredSettingsLoad(): AddonSettingsLoadPlan | null {
     const addonId = this.settingsOpenAddon
@@ -340,6 +363,12 @@ export class AddonRuntime {
       return false
     }
     return record.editorGeneration === generation
+  }
+
+  canNavigateSettings(addonId: string, generation: number, target: AddonSettingsLocateTarget): boolean {
+    if (!this.isEditorGenerationCurrent(addonId, generation)) return false
+    const entries = target.kind === 'def' ? this.ports.settings.definitionsOf(addonId) : this.ports.settings.groupsOf(addonId)
+    return entries.some((entry) => entry.key === target.key)
   }
 
   // ---- webview 出站消息（面板桥转发） ----
@@ -478,6 +507,12 @@ export class AddonRuntime {
     // 收集；普通升级不重置存储值——服务侧仅替换定义表）
     this.ports.settings.clearDefinitions(addonId)
     try {
+      record.resources = this.ports.runtimeResources?.(addonId, error => {
+        if (this.isLive(record, addonId)) this.faultRecord(record, String(error), 'runtime-resources')
+      })
+      record.tools = this.ports.tools?.(addonId, error => {
+        if (this.isLive(record, addonId)) this.faultRecord(record, String(error), 'tools')
+      }, record.resources)
       definition.setup?.(this.buildSetupContext(addonId, record))
     } catch (err) {
       this.faultRecord(record, `setup 异常：${String(err)}`, 'setup')
@@ -507,6 +542,8 @@ export class AddonRuntime {
     return {
       addonId,
       apiVersion: this.ports.apiVersion,
+      tools: record.tools?.manager,
+      runtimeResources: record.resources?.manager,
       storage: this.ports.storage.storageFor(addonId),
       settings: {
         registerPage: (entry) => {
@@ -638,6 +675,7 @@ export class AddonRuntime {
     return {
       addonId,
       apiVersion: this.ports.apiVersion,
+      runtimeResources: record.resources?.reader(() => this.isLive(record, addonId) && record.run === run, run.disposeCallbacks),
       storage: this.ports.storage.storageFor(addonId),
       pages: {
         registerEditor: (entry) => {
@@ -678,6 +716,7 @@ export class AddonRuntime {
         },
       },
       exportConverters: {
+        supportsPreflight: true,
         register: (declaration) => {
           if (!this.isLive(record, addonId) || record.run !== run) {
             this.ports.log('late-registration-rejected', addonId, 'export-converters')
@@ -774,6 +813,8 @@ export class AddonRuntime {
     // 保留设置定义、启用偏好与故障原因（状态可观察）。日志带阶段
     //（T12 诊断：fault/<stage>——组件 + 阶段 + 原因，OutputChannel 单一通道）
     this.releaseRun(record)
+    record.tools?.dispose()
+    record.resources?.dispose()
     record.setupHandlers.clear()
     // #404 故障同停用口径注销数据目录 watcher（见 disableAddon 注释）
     this.ports.storage.release(this.entryOf(record))
@@ -808,6 +849,8 @@ export class AddonRuntime {
     const record = this.records.get(addonId)
     if (!record) return
     this.releaseRun(record)
+    record.tools?.dispose()
+    record.resources?.dispose()
     // #404 组件记录移除：注销数据目录 watcher（文件数据保留——卸载
     // 清理策略见 shared/addonStorage.ts 头注释）
     this.ports.storage.release(addonId)

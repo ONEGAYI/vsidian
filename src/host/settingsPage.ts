@@ -22,6 +22,7 @@ import { LOCALE_MESSAGES, type LocaleCode } from '../shared/locales'
 import { buildLocaleIslandHtml } from '../shared/locales/island'
 import { hostLocale } from './hostLocale'
 import type { SettingsService } from './settingsService'
+import type { PermissionWiring } from './permissionWiring'
 import { APPEARANCE_EDITOR_THEME_KEY, type SettingsPayload } from '../shared/settings'
 import { editorThemeHtmlAttr, normalizeEditorTheme, type EditorThemeId } from '../shared/editorThemes'
 import type { KeybindingService } from './keybindingService'
@@ -30,6 +31,9 @@ import type { IndexStateMessage } from './vaultIndexMaintenance'
 import type { JiebaWiring } from './jiebaResourceWiring'
 import type { EditorGuardWiring } from './editorGuardWiring'
 import type { AddonPageWiring } from './addons/addonWiring'
+import type { AddonSettingsToast } from '../shared/addonSettingsContextApi'
+
+type AddonNavigation = { toast?: AddonSettingsToast; isCurrent: () => boolean }
 
 /** #128 CSS 片段管理接线（extension.ts 注入）：设置页面板的片段消息处理
  *  与状态推送。目录选择对话框（chooseDirectory）经回调进宿主 vscode 层——
@@ -133,7 +137,7 @@ export interface SettingsPageHandle {
    * #231：entry 可选——分页内进一步定位的条目 id（外观分页按条目归属
    * 路由页内页签），缺省时消息不带该字段（向后兼容）
    */
-  openWithSection(section: string, entry?: string): void
+  openWithSection(section: string, entry?: string, addon?: AddonNavigation): void
 }
 
 export function createSettingsPage(
@@ -158,9 +162,18 @@ export function createSettingsPage(
   /** 设置页「样式参考」按需数据读取器（缺省从随包 media/style-reference/ 读取；
    *  测试可注入短路） */
   loadStyleRefData?: (includeEn: boolean) => Promise<StyleReferenceDataPayload | null>,
+  permissions?: PermissionWiring,
 ): SettingsPageHandle {
   let panel: vscode.WebviewPanel | undefined
   let ready = false
+  const postPermissions = () => {
+    if (panel && ready && permissions) void panel.webview.postMessage({
+      kind: 'permissions.state', host: permissions.host, records: permissions.service.list(),
+    })
+  }
+  if (permissions) context.subscriptions.push({ dispose: permissions.service.onChange(() => {
+    if (lastUiState?.section === 'permissions') postPermissions()
+  }) })
   let cachedStyleRefBase: Omit<StyleReferenceDataPayload, 'enOverrides' | 'hasEnOverrides'> | undefined
   let cachedStyleRefEn: Readonly<Record<string, StyleContractEntryOverride>> | undefined
 
@@ -204,7 +217,23 @@ export function createSettingsPage(
   }
   // #132：ready 前收到的分页定位请求（settings.get 应答后补发）；
   // #231：定位携带可选 entry（外观分页内页签/条目路由），挂起与补发同形态
-  let pendingSection: { section: string; entry?: string } | undefined
+  let pendingSection: { section: string; entry?: string; addon?: AddonNavigation } | undefined
+  const postFocus = ({ section, entry, addon }: NonNullable<typeof pendingSection>): void => {
+    if (addon && !addon.isCurrent()) return
+    // 面板可能早于组件注册。只补宿主已核准的组件资源根，不接受页面传路径。
+    if (addon && panel && addons) {
+      const webview = panel.webview
+      const roots = webview.options.localResourceRoots ?? []
+      const known = new Set(roots.map((root) => root.toString()))
+      const extra = addons.settingsResourceRoots().filter((root) => !known.has(root.toString()))
+      if (extra.length) webview.options = { ...webview.options, localResourceRoots: [...roots, ...extra] }
+    }
+    void panel?.webview.postMessage({
+      kind: 'settings.focusSection', section,
+      ...(entry !== undefined ? { entry } : {}),
+      ...(addon ? { addonToast: addon.toast ?? null } : {}),
+    })
+  }
   // 会话内恢复：webview 最近上报的 UI 态（settings.uiState）。存活于扩展
   // 宿主内存（会话级，非 workspaceState——跨会话不恢复）；面板关闭不清除，
   // 重开/隐藏重载的 settings.get 握手时按它补发恢复定位。state（PR #346）
@@ -250,11 +279,7 @@ export function createSettingsPage(
         if (pendingSection !== undefined) {
           const pending = pendingSection
           pendingSection = undefined
-          void current?.webview.postMessage({
-            kind: 'settings.focusSection',
-            section: pending.section,
-            ...(pending.entry !== undefined ? { entry: pending.entry } : {}),
-          })
+          postFocus(pending)
         } else if (lastUiState) {
           // 会话内恢复：无显式定位请求时按 webview 上报的记忆恢复分页、
           // 滚动与分页内输入态（面板关闭重开与隐藏重载共用 settings.get
@@ -324,6 +349,23 @@ export function createSettingsPage(
         })
         return
       }
+      case 'permissions.get':
+        postPermissions()
+        return
+      case 'permissions.expand':
+      case 'permissions.revoke': {
+        if (!current || !ready || !permissions || lastUiState?.section !== 'permissions') return
+        const update = message.kind === 'permissions.revoke' ? permissions.service.revoke(message.id)
+          : permissions.service.expand(message.id, message.scope, async row =>
+            await permissions.confirmExpansion(row) && panel === current && ready && lastUiState?.section === 'permissions')
+        void update.then(changed => {
+          if (!changed && current === panel) postPermissions()
+        }).catch(() => {
+          void vscode.window.showErrorMessage(t('permissions.saveFailed'))
+          if (current === panel) postPermissions()
+        })
+        return
+      }
       case 'index.get':
         // #198 索引维护状态拉取（设置页装载/重载的 ready 回填）
         if (index) {
@@ -344,10 +386,10 @@ export function createSettingsPage(
       case 'wordSegment.download':
         // 结果经服务 onStateChanged → notifyWordSegmentChanged 推送
         //（#630 local 源档下同消息为「从本地安装」，行为由源档位决定）
-        void jieba?.service.download()
+        void jieba?.download()
         return
       case 'wordSegment.delete':
-        void jieba?.service.delete()
+        void jieba?.remove()
         return
       case 'wordSegment.openDirectory':
         // #631 打开资源目录（revealFileInOS，无应答）
@@ -422,6 +464,8 @@ export function createSettingsPage(
       case 'addons.behaviorsViewSet':
       case 'addonPage.ready':
       case 'addonPage.outbound':
+      case 'addonSettings.resources':
+      case 'addonSettings.tool':
         if (current) {
           addons?.handleSettingsMessage(current.webview, message)
         }
@@ -501,6 +545,7 @@ export function createSettingsPage(
   const disposeSub = () => {
     panel = undefined
     ready = false
+    pendingSection = undefined
   }
 
   const open = (): void => {
@@ -561,9 +606,9 @@ export function createSettingsPage(
     created.onDidDispose(() => {
       messageSub.dispose()
       viewStateSub.dispose()
-      // #351 T02：面板销毁——组件设置页装载意图终结（重开由用户重新打开）
-      addons?.settingsPanelDisposed()
+      // 卸载组件页会同步广播状态；先摘除已销毁的面板，避免推送回旧 webview。
       disposeSub()
+      addons?.settingsPanelDisposed()
     })
   }
 
@@ -572,19 +617,11 @@ export function createSettingsPage(
    * 进一步定位的条目 id（外观分页按条目归属路由页内页签）。entry 缺省时
    * 消息不带该字段（#132 起的既有形态，向后兼容）
    */
-  const openWithSection = (section: string, entry?: string): void => {
+  const openWithSection = (section: string, entry?: string, addon?: AddonNavigation): void => {
     open()
-    const current = panel
-    if (!current) return
-    if (ready) {
-      void current.webview.postMessage({
-        kind: 'settings.focusSection',
-        section,
-        ...(entry !== undefined ? { entry } : {}),
-      })
-    } else {
-      pendingSection = { section, entry }
-    }
+    const focus = { section, entry, addon }
+    pendingSection = ready ? undefined : focus
+    if (ready) postFocus(focus)
   }
 
   return {

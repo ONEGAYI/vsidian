@@ -218,6 +218,7 @@ import { resetMermaidLoadFailure, setMermaidDarkTheme, setMermaidEditorTheme } f
 import { collectReadingStyleSnapshot } from './readingStyleSnapshot'
 import {
   closeDiagramPopup,
+  mountReadingGraphics,
   DIAGRAM_POPUP_CLASS_NAMES,
   isDiagramPopupOpen,
   openGraphicPopup,
@@ -225,6 +226,8 @@ import {
   setDiagramPopupDocSource,
 } from './diagramPopup'
 import {
+  copyDiagram,
+  diagramCopyCapabilities,
   rasterizeDiagramPng,
   readSvgIntrinsicSize,
   serializeDiagramSvg,
@@ -234,13 +237,14 @@ import {
   effectiveGraphicSvgExport,
   graphicRendererContentEl,
   graphicSvgCountByOwner,
-  hasEffectiveGraphicRenderer,
   refreshAddonGraphicBlocks,
   remountChangedGraphicBlocks,
-  renderGraphicBlockInto,
+  releaseGraphicBlocks,
+  releaseReadingSources,
 } from './graphicRenderers'
 import { addonRenderersBridge, type AddonRenderersTableChange } from './addonRenderers'
-import { GRAPHIC_CHROME_CLASS_NAMES, buildImageChrome, markImageFrameSized, wrapGraphicFrame } from './graphicBlockChrome'
+import { GRAPHIC_CHROME_CLASS_NAMES, buildImageChrome, markImageFrameSized } from './graphicBlockChrome'
+import { liveRendererFrame, rendererSources, type RendererFrame, type SourceLease } from './rendererSources'
 import {
   closeImagePopup,
   isImagePopupOpen,
@@ -297,7 +301,7 @@ import {
   dynamicRenderedFenceLanguageSnapshot,
   setDynamicRenderedFenceLanguages,
 } from '../shared/mermaid'
-import { IMAGE_CLASS_NAMES, ImageResourceManager, isDirectImageSrc } from './imageResource'
+import { IMAGE_CLASS_NAMES, ImageResourceManager, isDirectImageSrc, nextSharedImageRequestId, refreshImagePermissions } from './imageResource'
 import { ImageVerifyScheduler } from './imageVerifyScheduler'
 import { runPerfProbe } from './perfProbe'
 import { runReadingPerfProbe } from './readingProbe'
@@ -624,6 +628,12 @@ const liveEndSpace = ViewPlugin.fromClass(class {
 
 /** 正文菜单启用态与执行目标来自同一次观察。DOM 选区本身可能先于菜单失效。 */
 type LiveContextMenuSnapshot = MenuContextSnapshot & { renderedSelectionAtOpen: boolean }
+
+type GraphicCommand = Extract<(typeof CONTEXT_MENU_ITEMS)[number], { group: 'graphicOps' }>['command']
+const graphicOpsCommands = CONTEXT_MENU_ITEMS.filter(def => def.group === 'graphicOps').map(def => def.command)
+function isGraphicCommand(command: string): command is GraphicCommand {
+  return graphicOpsCommands.some(id => id === command)
+}
 
 function isLiveEditorTextInput(view: EditorView, target: EventTarget | null): boolean {
   return target === view.contentDOM || (target instanceof HTMLTextAreaElement &&
@@ -1322,13 +1332,12 @@ export class WebviewSyncController {
       else if (id === 'openLink' || id === 'copyLinkAddress' || id === 'copyLinkText') {
         this.runLinkSceneKeyCommand(id)
       }
-      // #438 图形块场景簇四操作：本地分支直执行（只读/导出零写回，不出站
+      // #438、#805 图形块场景簇：本地分支直执行（只读/导出零写回，不出站
       // 宿主往返；命令面板入口经 ui.command 回发与本入口共用 runGraphicOp
       // ——目标按焦点实例光标解析，非图形块静默）。router 已按注册表
       // mode: live 过滤路由（嵌入焦点下按实例 live 放行）；目标与模式门控
       // 在执行体 actionTarget/targetEditable 实例级判定（#437/#439 同法）
-      else if (id === 'graphicPopup' || id === 'graphicExportSvg' ||
-        id === 'graphicExportPng' || id === 'graphicCopySource') {
+      else if (isGraphicCommand(id)) {
         this.runGraphicOpAtCursor(id)
       }
       // #359 T10 附加组件命令：本地分支直执行（回调在本页，不出站宿主往返
@@ -1403,9 +1412,11 @@ export class WebviewSyncController {
     setCalloutIconDiagnosticsSink((stage, data) => this.diagnostics.record(stage, data))
     initCalloutIconStyleWatch()
     this.images = new ImageResourceManager({
+      manageAccess: () => this.bridge.postMessage({ kind: 'settings.open', section: 'permissions' }),
       // http/https 图源直连（可加载性由 webview CSP 决定），其余经宿主解析
       isDirectSrc: isDirectImageSrc,
-      requestHost: (src, reqId) => {
+      allocateRequestId: nextSharedImageRequestId,
+      requestHost: (src, reqId, access) => {
         if (!this.sessionId) {
           return // init 前不可能有槽位；防御
         }
@@ -1415,6 +1426,7 @@ export class WebviewSyncController {
           docUri: this.docUri,
           reqId,
           src,
+          access,
         })
       },
       // #201 周期核验调度：首个非直连条目起表、全回收停表
@@ -1574,7 +1586,6 @@ export class WebviewSyncController {
         tableLayout.mountWithin(el, text)
         stickyHeader.mountWithin(el)
         this.mountReadingVisuals(el)
-        this.decorateGraphicChromeBlock(el)
         // #212 图片按钮组：非链接/非表格图片包 frame 挂 popup 按钮
         //（live 侧由 widget 装饰自带；阅读 img 不能有子元素，经 frame 包裹）
         this.decorateImageChromeBlock(el)
@@ -1595,6 +1606,7 @@ export class WebviewSyncController {
           for (const code of this.readingCodeBlocksIn(el)) horizontalScroll.untrack(code)
         }
         this.images?.detachWithin(el)
+        releaseGraphicBlocks(el)
         disposeHtmlResourcesOf(el) // #570：块级资源订阅退订（迟到结果不回写）
         this.embedCards?.unmountBlock(el)
       },
@@ -2748,6 +2760,7 @@ export class WebviewSyncController {
     }
     this.minimap?.invalidatePalette()
     remountChangedGraphicBlocks(document.body ?? document)
+    rendererSources?.ownersChanged()
     this.live?.applyRendererLanguagesChanged()
     this.embedCards?.applyRendererLanguagesChanged()
     this.refreshReading()
@@ -3792,10 +3805,14 @@ export class WebviewSyncController {
           case 'tableQuoteAdd': this.runTableClusterAtCursor('tableQuoteAdd'); break
           // #438 图形块场景簇（命令面板入口；快捷键走 router 本地分支直达，
           // 两入口共用 runGraphicOp——目标按光标解析，非图形块静默）
-          case 'graphicPopup': this.runGraphicOpAtCursor('graphicPopup'); break
-          case 'graphicExportSvg': this.runGraphicOpAtCursor('graphicExportSvg'); break
-          case 'graphicExportPng': this.runGraphicOpAtCursor('graphicExportPng'); break
-          case 'graphicCopySource': this.runGraphicOpAtCursor('graphicCopySource'); break
+          case 'graphicPopup':
+          case 'graphicExportSvg':
+          case 'graphicExportPng':
+          case 'graphicCopySource':
+          case 'graphicCopyImage':
+          case 'graphicCopySvg':
+            this.runGraphicOpAtCursor(message.op)
+            break
         }
         break
       case 'addonCommand.execute':
@@ -4407,7 +4424,10 @@ export class WebviewSyncController {
           const buttons = scope?.querySelectorAll<HTMLButtonElement>(
             `.${GRAPHIC_CHROME_CLASS_NAMES.popup}`,
           )
-          buttons?.[message.index]?.click()
+          // 同一引用的阅读壳与内部 Live 可能并存。可选按可见按钮定位；原索引仍含隐藏项。
+          const candidates = message.visibleOnly && buttons
+            ? [...buttons].filter(button => button.getClientRects().length > 0) : buttons
+          candidates?.[message.index]?.click()
         }
         break
       }
@@ -4419,6 +4439,16 @@ export class WebviewSyncController {
         // 通知性消息（#212）：与 diagram.export.result 同口径——失败/取消
         // 由宿主通知呈现，弹窗侧无 UI 反馈需求
         break
+      case 'image.permissions':
+        refreshImagePermissions(message.revokedId)
+        break
+      case 'image.test.access': {
+        const scope = this.viewMode === 'reading' ? this.readingContainer : this.view?.contentDOM
+        const selector = message.manage ? '.vsidian-image-access-manage' : '.vsidian-image-access button:first-of-type'
+        Array.from(scope?.querySelectorAll<HTMLButtonElement>(selector) ?? [])
+          .filter(button => hitPaintedElement(button))[message.index]?.click()
+        break
+      }
       case 'image.test.popup': {
         // 测试钩子（#212）：按序号点击图片 popup 按钮（驱动与用户点击相同
         // 的处理器链路：打开图片弹窗）；action 存在时改为点击弹窗工具条
@@ -4987,6 +5017,7 @@ export class WebviewSyncController {
   /** 容器显隐（稳定类名 vsidian-view-live / vsidian-view-reading） */
   private applyModeDom(mode: ViewMode, report = true): void {
     if (mode !== this.viewMode) {
+      if (mode === 'live' && this.readingContainer) releaseReadingSources(this.readingContainer)
       this.clearViewport()
     }
     this.viewMode = mode
@@ -5034,7 +5065,7 @@ export class WebviewSyncController {
   private mountReadingVisuals(el: HTMLElement): void {
     mountCalloutIcons(el)
     if (this.images) prepareHtmlResources(el, { images: this.images })
-    renderGraphicBlockInto(el)
+    mountReadingGraphics(el, this.view ? liveRendererFrame(this.view) : undefined)
   }
 
   private createMinimapPreview(
@@ -5406,8 +5437,9 @@ export class WebviewSyncController {
     for (const el of Array.from(scope.querySelectorAll<HTMLElement>('[data-vsidian-img-state]'))) {
       const img = el instanceof HTMLImageElement ? el : el.querySelector('img')
       const state = el.dataset['vsidianImgState']
+      const src = img?.getAttribute('src') ?? null
       out.push({
-        src: img?.getAttribute('src') ?? null,
+        src: src?.startsWith('data:') ? null : src,
         naturalWidth: img ? img.naturalWidth : null,
         state: state === 'loading' || state === 'loaded' || state === 'error' ? state : 'loading',
       })
@@ -8675,7 +8707,8 @@ export class WebviewSyncController {
     this.closeOutlineMenu()
     const hints = contextMenuKeybindingHints(this.keybindingOverrides)
     const copyTableRegion = !snapshot.renderedSelectionAtOpen && hasCopyableTableRegion(view.state)
-    const menu = buildMenuDom(buildContextMenuModel(snapshot, hints, copyTableRegion), {
+    const clipboard = snapshot.graphic?.svgExport ? diagramCopyCapabilities() : undefined
+    const menu = buildMenuDom(buildContextMenuModel(snapshot, hints, copyTableRegion, clipboard), {
       onCommand: (command) => this.runContextMenuCommand(command),
     })
     this.contextMenuView = view
@@ -8890,8 +8923,7 @@ export class WebviewSyncController {
       return
     }
     // #438 图形专属簇（快照负载随菜单打开时采集；执行器内部重验 gate）
-    if (command === 'graphicPopup' || command === 'graphicExportSvg' ||
-        command === 'graphicExportPng' || command === 'graphicCopySource') {
+    if (isGraphicCommand(command)) {
       const graphic = menuSnapshot?.graphic
       if (graphic !== undefined) {
         this.runGraphicOp(command, graphic, view)
@@ -8980,12 +9012,12 @@ export class WebviewSyncController {
   // enable 是打开时的采集快照，提供者热切换后以当下为准 ----
 
   /** 图形簇单命令执行（菜单分支与 runGraphicOpAtCursor 汇入此处） */
-  private runGraphicOp(command: 'graphicPopup' | 'graphicExportSvg' | 'graphicExportPng' | 'graphicCopySource',
-    graphic: GraphicMenuHit, view: EditorView): void {
+  private runGraphicOp(command: GraphicCommand, graphic: GraphicMenuHit, view: EditorView): void {
     if (command === 'graphicCopySource') {
       this.bridge.postMessage({ kind: 'clipboard.write', text: graphic.code })
       return
     }
+    const source = liveRendererFrame(view, () => view.state.doc.line(graphic.lines.start + 1).from)
     if (command === 'graphicPopup') {
       // gate 与 popup 按钮装配同口径（openGraphicPopup 内部复核并早退，
       // 不虚占弹窗互斥位）
@@ -8994,12 +9026,13 @@ export class WebviewSyncController {
       }
       openGraphicPopup(graphic.language, graphic.code, {
         mode: 'live',
+        source,
         // 弹窗刷新按目标视图全文重定位（P2-10：嵌入内部 Live 的图形块归 B）
         docSource: () => view.state.doc.toString(),
       })
       return
     }
-    void this.exportGraphicDirect(command === 'graphicExportSvg' ? 'svg' : 'png', graphic)
+    void this.outputGraphicDirect(command, graphic, source)
   }
 
   /** 键位/命令面板入口：目标 = 焦点实例光标（或选区头）所在图形块，经打开
@@ -9007,7 +9040,7 @@ export class WebviewSyncController {
    *  的「无目标不误开」同口径）。目标与模式按焦点实例判定（actionTarget——
    *  宿主 Reading + 嵌入手动 Live 是合法组合，router 已按嵌入焦点放行；
    *  与 #437 表格簇/#439 链接项同法，主正文目标仍要求宿主 Live） */
-  private runGraphicOpAtCursor(command: string): void {
+  private runGraphicOpAtCursor(command: GraphicCommand): void {
     const resolved = this.actionTarget()
     if (!resolved) {
       return
@@ -9021,36 +9054,55 @@ export class WebviewSyncController {
     if (snapshot === null || snapshot.graphic === undefined) {
       return
     }
-    this.runGraphicOp(command as 'graphicPopup' | 'graphicExportSvg' | 'graphicExportPng' | 'graphicCopySource',
-      snapshot.graphic, view)
+    this.runGraphicOp(command, snapshot.graphic, view)
   }
 
-  /** 导出直发（不经弹窗）：取图 → 序列化/光栅化 → diagram.export 出站 */
-  private async exportGraphicDirect(format: 'svg' | 'png', graphic: GraphicMenuHit): Promise<void> {
+  /** 不经弹窗的复制与导出共用当前视图的取图路径；光栅化完成前不释放来源。 */
+  private async outputGraphicDirect(
+    command: Exclude<GraphicCommand, 'graphicPopup' | 'graphicCopySource'>, graphic: GraphicMenuHit, frame?: RendererFrame,
+  ): Promise<void> {
+    const copy = command === 'graphicCopyImage' ? 'image' : command === 'graphicCopySvg' ? 'svg' : undefined
+    const failed = () => this.toast?.show(t(copy ? 'graphic.copyFailed' : 'graphic.exportFailed'), 'error', 'diagram')
     const renderer = effectiveGraphicRendererFor(graphic.language, 'live')
-    if (!renderer || !graphic.svgExport) {
+    if (!renderer || !graphic.svgExport || !effectiveGraphicSvgExport(graphic.language, 'live') ||
+        (copy && !diagramCopyCapabilities()[copy])) {
+      if (copy) failed()
       return
     }
-    const result = await renderer.renderSvg(graphic.code)
-    if (!result.ok) {
-      // 错误降级源码等渲染失败：无图可导，明确提示不静默（弹窗内同场景
-      // 为错误框呈现；复用 graphic.* 键族）
-      this.toast?.show(t('graphic.exportFailed'), 'error')
-      return
+    let lease: SourceLease | undefined
+    const current = () => !lease || lease.current()
+    try {
+      const result = await renderer.renderSvg(graphic.code, {
+        frame, retain: value => { lease = value }, invalidate: () => {},
+      })
+      if (!result.ok || !current()) {
+        failed()
+        return
+      }
+      const intrinsic = readSvgIntrinsicSize(result.svg)
+      if (copy) {
+        if (await copyDiagram(copy, result.svg, intrinsic, current)) {
+          this.toast?.show(t(copy === 'image' ? 'graphic.imageCopied' : 'graphic.svgCopied'), 'neutral', 'diagram')
+        } else failed()
+        return
+      }
+      const serialized = serializeDiagramSvg(result.svg, intrinsic)
+      if (command === 'graphicExportSvg') {
+        this.sendGraphicDiagramExport('svg', graphic.language, serialized)
+        return
+      }
+      const dataUrl = await rasterizeDiagramPng(serialized, intrinsic)
+      if (!current()) return
+      if (!dataUrl) {
+        this.toast?.show(t('graphic.exportPngUnavailable'), 'warning')
+        return
+      }
+      this.sendGraphicDiagramExport('png', graphic.language, dataUrl.slice('data:image/png;base64,'.length))
+    } catch {
+      failed()
+    } finally {
+      lease?.release()
     }
-    const intrinsic = readSvgIntrinsicSize(result.svg)
-    const serialized = serializeDiagramSvg(result.svg, intrinsic)
-    if (format === 'svg') {
-      this.sendGraphicDiagramExport('svg', graphic.language, serialized)
-      return
-    }
-    const dataUrl = await rasterizeDiagramPng(serialized, intrinsic)
-    if (!dataUrl) {
-      this.toast?.show(t('graphic.exportPngUnavailable'), 'warning')
-      return
-    }
-    this.sendGraphicDiagramExport('png', graphic.language,
-      dataUrl.slice('data:image/png;base64,'.length))
   }
 
   /** 图形簇导出出站（文件名与弹窗工具条导出同式 `${language}-diagram.${format}`，
@@ -11659,6 +11711,20 @@ export class WebviewSyncController {
 
   private collectPaint(): PaintProbe {
     const view = this.view
+    const imageScope = this.viewMode === 'reading' ? this.readingContainer : view?.contentDOM
+    const prompts = Array.from(imageScope?.querySelectorAll<HTMLElement>('.vsidian-image-access') ?? [])
+      .filter(el => hitPaintedElement(el.querySelector('button')))
+    const first = prompts[0]
+    const button = first?.querySelector('button')
+    const manage = first?.querySelector<HTMLButtonElement>('.vsidian-image-access-manage')
+    const imageAccess = {
+      manage: manage && hitPaintedElement(manage) ? manage.textContent ?? '' : '',
+      count: prompts.length, file: first?.querySelector('bdi')?.textContent ?? '',
+      reason: first?.querySelector('span')?.textContent ?? '', button: button?.textContent ?? '',
+      background: button ? getComputedStyle(button).backgroundColor : '',
+      widths: Array.from(imageScope?.querySelectorAll<HTMLImageElement>('img[data-vsidian-img-state="loaded"], [data-vsidian-img-state="loaded"] > img') ?? [])
+        .filter(img => hitPaintedElement(img)).map(img => img.naturalWidth),
+    }
     const contentEl = view?.dom.querySelector<HTMLElement>('.cm-content')
     const exportMenuFolderPainted = hitPaintedElement(this.pdfExportMenu?.querySelector<HTMLElement>('[data-export-kind="markdown-folder"]'))
     const files = this.workspaceFilesView
@@ -11682,6 +11748,7 @@ export class WebviewSyncController {
         textVisible: false,
         gitGutter,
         exportMenuFolderPainted,
+        imageAccess,
         workspaceFiles,
         scrollerDisplay: null,
         gutterUserSelect: null,
@@ -12482,9 +12549,6 @@ export class WebviewSyncController {
     // #438 图形专属簇观测：graphicOps 组命令集（注册表驱动，不手写第二
     // 份）——菜单内在场者与置灰者（集成绘制层断言钉簇呈现与置灰态；簇
     // 不在场 = null）
-    const graphicOpsCommands = CONTEXT_MENU_ITEMS
-      .filter((def) => def.group === 'graphicOps')
-      .map((def) => def.command)
     const graphicOpsButtons = contextMenuEl
       ? graphicOpsCommands
           .map((command) => contextMenuEl.querySelector<HTMLButtonElement>(
@@ -12732,6 +12796,7 @@ export class WebviewSyncController {
           state: el.getAttribute(MERMAID_STATE_ATTR),
           color: content && content.closest(`[${GRAPHIC_PROVIDER_ATTR}]`) === el ? getComputedStyle(content).backgroundColor : null,
           width: rect ? rect.width : 0,
+          ...(content instanceof HTMLImageElement && content.naturalWidth > 0 && { imageWidth: content.naturalWidth }),
         }
       })
     const rendererSvgCounts = graphicSvgCountByOwner(rendererScope)
@@ -12848,6 +12913,7 @@ export class WebviewSyncController {
         dynamicLanguages: [...dynamicRenderedFenceLanguageSnapshot()],
       },
       imageChrome,
+      imageAccess,
       // #567（T02）块级原生 HTML 绘制观测（live：.vsidian-live-html /
       // reading：.vsidian-reading-html；无渲染根时缺省）
       // #568 起 html 探针含行内面：块或行内任一在场即产出
@@ -13364,37 +13430,6 @@ export class WebviewSyncController {
   private setBannerVisible(visible: boolean): void {
     if (this.banner) {
       this.banner.style.display = visible ? 'flex' : 'none'
-    }
-  }
-
-  /** #111 阅读视图图形化代码块按钮组：挂载钩子把渲染容器包进定位 frame
-   *  并挂 popup 按钮（幂等；仅对 webview 侧有渲染管线的语言生效）。 */
-  private decorateGraphicChromeBlock(el: HTMLElement): void {
-    if (!(el instanceof HTMLElement)) {
-      return
-    }
-    const targets = [
-      ...(el.matches(`.${MERMAID_CLASS_NAMES.diagram}[${MERMAID_CODE_ATTR}]`)
-        ? [el as HTMLElement]
-        : []),
-      ...Array.from(el.querySelectorAll<HTMLElement>(`.${MERMAID_CLASS_NAMES.diagram}[${MERMAID_CODE_ATTR}]`)),
-    ]
-    for (const inner of targets) {
-      if (inner.parentElement?.classList.contains(GRAPHIC_CHROME_CLASS_NAMES.frame)) {
-        continue
-      }
-      const language = (inner.getAttribute(GRAPHIC_LANG_ATTR) ?? 'mermaid').trim()
-      if (!hasEffectiveGraphicRenderer(language, 'reading')) {
-        continue
-      }
-      const code = inner.getAttribute(MERMAID_CODE_ATTR) ?? ''
-      wrapGraphicFrame(inner, {
-        onPopup: () => {
-          openGraphicPopup(language, code, { mode: 'reading' })
-        },
-        // #358 T09：生效提供者无 svg 取图能力时不装弹窗按钮
-        popupEnabled: effectiveGraphicSvgExport(language, 'reading'),
-      })
     }
   }
 

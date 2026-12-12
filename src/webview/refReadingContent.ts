@@ -14,10 +14,13 @@
 import {
   ImageResourceManager,
   isDirectImageSrc,
+  nextSharedImageRequestId,
 } from './imageResource'
 import { prepareHtmlResources, type HtmlResourceBinding, type HtmlResourceSubscribe } from './htmlResourceMount'
 import { READING_CLASS_NAMES } from './readingView'
-import { renderGraphicBlockInto } from './graphicRenderers'
+import { releaseGraphicBlocks } from './graphicRenderers'
+import { mountReadingGraphics } from './diagramPopup'
+import type { RendererFrame } from './rendererSources'
 import { scheduleCalloutIconResolve } from './calloutIconMount'
 import { decorateReadingCodeCard, isReadingCodeBlock, refreshNestedMarkdownFences } from './readingCodeCard'
 import { buildFrontmatterHeaderHtml, escapeHtml } from '../shared/frontmatterTable'
@@ -75,10 +78,13 @@ export function createSourcedImageManager(deps: {
   send(message: WebviewToHost): void
   /** 当前引用目标 fsPath（成功回包送达后非空；空串时请求侧自行放弃） */
   sourceDocUri(): string
+  occurrence: string
 }): ImageResourceManager {
   return new ImageResourceManager({
+    manageAccess: () => deps.send({ kind: 'settings.open', section: 'permissions' }),
     isDirectSrc: isDirectImageSrc,
-    requestHost: (src, reqId) => {
+    allocateRequestId: nextSharedImageRequestId,
+    requestHost: (src, reqId, access) => {
       const session = deps.session()
       const source = deps.sourceDocUri()
       if (!session.sessionId || !session.docUri || !source) {
@@ -91,6 +97,8 @@ export function createSourcedImageManager(deps: {
         reqId,
         src,
         sourceDocUri: source,
+        access,
+        occurrence: deps.occurrence,
       })
     },
   })
@@ -113,6 +121,7 @@ export function mountRefContentBlock(
     onDispose?: (cleanup: () => void) => void
     /** #570（T05）属性资源订阅端口 + 来源文档身份（B/C 的 fsPath） */
     htmlResources?: { subscribe: HtmlResourceSubscribe; sourceDocUri: string }
+    rendererFrame?: RendererFrame
     /** #573（T08）文档身份键（B/C 的 docScope）：ID 文档作用域前缀化；
      *  缺省 = 主文 A 口径（零改写） */
     docScope?: string
@@ -137,7 +146,8 @@ export function mountRefContentBlock(
   for (const icon of el.querySelectorAll('.callout-icon')) {
     scheduleCalloutIconResolve(icon)
   }
-  renderGraphicBlockInto(el)
+  mountReadingGraphics(el, opts.rendererFrame)
+  opts.onDispose?.(() => releaseGraphicBlocks(el))
   // #220 代码高亮：朴素形态（card=false——无头部/行号/按钮；token span
   // 直接注入 code）。卡片工具条不进引用内容：复制按钮的会话语义
   // （codeblock.copy 按面板文档 EOL 归一）与折叠/折行的全局联动属主视图行为

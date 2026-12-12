@@ -120,6 +120,85 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **1.8.0 发行重锚（2026-12-03）**：Vsidian 1.14.0 发行通用 Markdown 导出转换器（`exportConverters`）。发布提交 `05d44c8f02d98563f22b51c49e6f0d0e4a6a61b0` 将宿主 `ADDON_API_VERSION` 升至 1.8.0，更新 `export-converters` 条目发行口径与 `introduced`，并追加 1.8.0 发行记录。重锚前检查如实报告 `ADDON_API_VERSION` 声明变更与 `export-converters` `modes` 语义改写两项（`out/test/1.8.0-pre-reanchor.log`）。从该提交重新发射基线（38 条目 / 7 组 / 9 条发行台账 / 23 签名模块）；保留既有接口签名、历史台账和检查规则。
 
+**组件设置跳转重锚（V08 / #792，2026-12-12）**：功能提交 `51b5e30a7219055401e38587fcdcddfdbe06d1f5` 在 `VsidianAddonPageSdk` 增加可选 `settingsNavigation`，在 `AddonSettingsContextFacet` 增加可选 `revealTarget`。旧锚点 `05d44c8f` 可信复验通过，重锚前仅这两处声明触发 `signature-declaration-changed`（`out/test/v08/preanchor.json`）。按字节冻结规则从功能提交重新发射，新增 `page-settings-navigation` 条目，共 39 条目、7 组、23 签名模块。保留原有调用、9 条版本记录和检查规则；宿主 API 仍为 1.8.0，新能力记入 Unreleased。
+
+**运行资源接口重锚（2026-12-12，#797）**：功能提交 `2ef61268d31b4dd6b27bba9752302cbc16889733` 在 `AddonSetupContext` 和 `AddonEnableContext` 增加只读可选的 `runtimeResources`，登记稳定面 `runtime-resources`。旧锚 `05d44c8f` 可信复验通过；变更前后比较只有签名文本检查失败（`out/test/v06-check-compat.log`）：`addon-definition` 两个上下文各一处，`themes-register` 与 `export-converters` 共享运行上下文各一处。其他分项通过，旧成员与生效条件均保留。按字节冻结规则从上列已提交对象发射 bootstrap 基线（39 条目、7 组、24 签名模块、9 条发行台账）。不改检查器或已发行记录；宿主 API 仍为 1.8.0，本项列入 Unreleased。
+
+**运行资源与设置定位的组合重锚**（V06 / #797、V08 / #792，2026-12-12）：以合并提交 `28fd66b68636a4f7b5d393e88de735660f3d1673` 为 bootstrap 锚点，同时保护 `runtime-resources` 与 `page-settings-navigation`。两份原基线均从各自 Git 对象复验通过；对比组合实现，只有签名文本检查失败：
+
+- 相对 V08（`51b5e30a`），V06 为两个宿主上下文增加可选 `runtimeResources`，涉及三个条目、四处声明引用。
+- 相对 V06（`2ef61268`），V08 为页面 SDK 和设置上下文分别增加可选 `settingsNavigation`、`revealTarget`，涉及两个条目、两处声明引用。
+
+两份报告见本轮 `out/test/merge-v06-v08/preanchor-v08.json` 与 `preanchor-v06.json`。按字节冻结规则单独发射组合基线（40 条目、7 组、24 个签名模块），保留 9 条版本记录和原有检查规则。两项能力均列入 Unreleased，已发行 API 仍为 1.8.0。
+
+**自绘设置控件重锚**（V09 / #799，2026-12-12）：功能提交 `ab2b3623f23355981ae1d27e100db53648589ecd` 为 `VsidianAddonPageSdk` 追加可选的 `settingsControls`，并以 `page-settings-controls` 登记独立的设置页控件声明。旧基线 `28fd66b6` 可信复验通过；候选比较仅该 SDK 声明触发 `signature-declaration-changed`（`out/test/v09/preanchor.json`）。从功能提交发射新基线，复验 41 条目、7 组、25 个签名模块，兼容检查十项通过。旧调用、9 条发行记录、检查器与版本常量均不变；新增能力列入 Unreleased。
+
+**按围栏来源读取与授权重锚**（V04 / [#796](https://github.com/ONEGAYI/vsidian/issues/796)，2026-12-12）：功能提交 `1b75e1f6d2497d917750869be93a5ed8efc7c996` 增加 `renderer-references` 条目。旧锚 `28fd66b6` 从 Git 对象复验通过，候选比较仅报告 `renderers-register` 三处声明变化：`AddonRenderersFacet.references`、`AddonRendererRegistration.usesSource` 和取图第三参数、`AddonRendererMountContext.source`（`out/test/v04/preanchor.json`）。这些均为可选项；未选择的提供者仍使用原调用方式。按字节冻结规则从功能提交重新发射 bootstrap 基线，复验及十项兼容检查通过（41 条目、7 组、25 个签名模块）。保留 9 条版本台账、1.8.0 版本常量与原检查规则，新增能力列入 Unreleased。
+
+**围栏来源与自绘设置控件的组合重锚**（V04 / #796、V09 / #799，2026-12-12）：以合并提交 `9b2b985bf8ba5147357dca055435158ae28d83e2` 为 bootstrap 锚点，同时保护 `renderer-references` 和 `page-settings-controls`。两份旧基线均从 Git 对象复验通过；组合实现与它们的差异仅触发签名文本检查：
+
+- 相对 V09（`ab2b3623`），V04 扩展 `AddonRenderersFacet`、`AddonRendererRegistration` 和 `AddonRendererMountContext`，新增的来源能力与取图参数均为可选项。
+- 相对 V04（`1b75e1f6`），V09 为 `VsidianAddonPageSdk` 增加可选的 `settingsControls`。
+
+两份原始比较报告为 `out/test/merge-v04-v09/preanchor-v09.json` 与 `preanchor-v04.json`。按字节冻结规则单独发射组合基线（42 条目、7 组、26 个签名模块），保留 9 条版本记录与原有检查规则。两项能力均列入 Unreleased，已发行 API 仍为 1.8.0。
+
+**系统工具路径重锚**（V11 / #801，2026-12-12）：功能提交 `887f08c4899513358c3665a0e02c925f7909296f` 为 `AddonSetupContext` 增加可选 `tools`，为 `AddonSettingsControlsFacet` 增加可选 `toolPicker` 和 `resource` 的工具名重载，保留原有调用方式。旧锚 `ab2b3623` 复验通过，候选仅签名文本校验失败（`out/test/v11/preanchor.json`，两个声明、三个条目引用）。从功能提交单独发射基线，新增 `tool-paths`，保护 42 条目、7 组、26 个声明模块；基线复验与兼容检查十项通过。检查器、9 条发行记录与宿主 API 1.8.0 不变，新增能力记入 Unreleased。
+
+**系统工具路径与围栏来源的组合重锚**（V11 / #801，2026-12-12）：以合并提交 `08d7cdfa4b816d1f1d244d4d92999fecf88d6886` 为 bootstrap 锚点，同时保护 `tool-paths`、`renderer-references` 和已有的 `page-settings-controls`。两份原基线均从各自 Git 对象复验通过，对比组合实现时仅签名文本检查报告差异：
+
+- 相对 V04/V09（`9b2b985b`），V11 扩展 `AddonSetupContext` 和 `AddonSettingsControlsFacet`，涉及三个条目中的三处签名引用。保留原有工具行的 `status` 与 `configure` 调用方式。
+- 相对 V11（`887f08c4`），V04 为 `AddonRenderersFacet`、`AddonRendererRegistration` 和 `AddonRendererMountContext` 增加可选来源能力。
+
+原始比较见 `out/test/merge-v11/preanchor-v04v09.json` 与 `preanchor-v11.json`。组合基线按字节冻结规则单独发射，含 43 条目、7 组、27 个声明模块。9 条版本记录、完整性清单、检查器和已发行 API 1.8.0 保持不变。
+
+**围栏别名与大小写重锚**（V10 / [#800](https://github.com/ONEGAYI/vsidian/issues/800)，2026-12-12）：旧锚 `9b2b985b` 从 Git 对象复验通过。候选比较仅有三处 `signature-declaration-changed`（`out/test/v10/preanchor.json`）：`AddonRendererProviderInfo` 追加可选的别名和匹配方式，`AddonRenderersFacet.register` 返回保留 `dispose` 并可选更新别名的句柄，`selectEffectiveRenderers` 为选择加入的提供者增设可选的其他拼写选择表。原有精确注册、内置 Mermaid 和按语言首选的消费回归通过。
+
+从功能提交 `3133797b727fbd58d305041ff1fdd872f08ed57b` 独立发射 bootstrap 基线，纳入 `renderer-aliases`，复验 43 条目、7 组、26 个签名模块与 9 条版本记录；兼容检查十项通过。新能力列入 Unreleased，保留 API 1.8.0、既有发行记录和检查规则。
+
+**围栏别名与系统工具路径的组合重锚**（V10 / #800，2026-12-12）：以合并提交 `4048e3a17228fd1b443f9f0499594c62a8d43b3d` 为 bootstrap 锚点，同时保护 `renderer-aliases` 与 `tool-paths`。两份旧基线均从原 Git 对象复验通过。组合后仅签名文本检查报告差异：
+
+- 相对 V11（`08d7cdfa`），V10 扩展 `AddonRenderersFacet`、`AddonRendererProviderInfo` 和 `selectEffectiveRenderers`，原精确匹配和按来源取图仍可使用。
+- 相对 V10（`3133797b`），V11 扩展 `AddonSetupContext` 和 `AddonSettingsControlsFacet`，涉及三处签名引用。原工具行不要求登记工具名。
+
+原始比较见 `out/test/merge-v10/preanchor-v11.json` 与 `preanchor-v10.json`。按字节冻结规则独立发射组合基线，含 44 条目、7 组、27 个声明模块。9 条版本记录、完整性清单、检查器和已发行 API 1.8.0 保持不变。
+
+**围栏依赖订阅与缓存分区重锚**（V14 / [#804](https://github.com/ONEGAYI/vsidian/issues/804)，2026-12-12）：功能提交 `679a52f08ec3411017c13c4517dafd181a2de90d` 增加 `renderer-dependencies` 条目。旧锚 `9b2b985b` 从 Git 对象复验通过，候选比较只有 `renderer-references` 的 `AddonRendererReferences` 签名文本不同（`out/test/v14/preanchor.json`）：追加可选 `watch`、`cachePartition`，原调用方式及生效条件不变。从功能提交发射 bootstrap 基线并复验，通过十项兼容检查（43 条目、7 组、26 个签名模块）。保留 9 条版本记录、1.8.0 版本常量和原检查规则，新增能力列入 Unreleased。
+
+**围栏依赖与别名的组合重锚**（V14 / #804，2026-12-12）：从合并提交 `b9afca380b793cbe184740c78f1892fcc1905919` 发射 bootstrap 基线，合并 `renderer-dependencies`、`renderer-aliases` 和 `tool-paths`。两份旧基线均从原 Git 对象复验通过，组合实现只有签名文本检查报告差异：
+
+- 相对 V10 集成基线（`4048e3a1`），V14 为 `AddonRendererReferences` 追加可选的 `watch` 和 `cachePartition`。
+- 相对 V14（`679a52f0`），V10 扩展提供者、渲染注册与选择，V11 扩展组件登记与设置控件，合计六处声明引用。既有精确注册与不订阅的渲染器仍按原方式使用。
+
+比较报告见 `out/test/merge-v14/preanchor-v10.json` 与 `preanchor-v14.json`。按字节冻结规则单独重锚，保护 45 条目、7 组、27 个声明模块。9 条版本记录、完整性清单、检查器与已发行 API 1.8.0 不变。
+
+**按来源执行程序重锚**（V12 / [#802](https://github.com/ONEGAYI/vsidian/issues/802)，2026-12-12）：功能提交 `ae5fa18d73850d2942b6db74a59646d6e13f8ee3` 增加 `renderer-execution` 条目。旧锚点 `08d7cdfa` 可信复验通过；候选比较仅报告 `AddonToolManager.register` 的可选配置参数与 `AddonRenderersFacet.execution` 可选成员两处声明变化（`out/test/v12/preanchor.json`）。单参数登记仍只检测路径，不增加执行权；旧渲染器无需改动。从功能提交独立发射 bootstrap 基线，复验 44 条目、7 组、28 个签名模块，兼容检查十项通过。保留 9 条历史台账、已发行 API 1.8.0 和全部检查规则，新增能力记入 Unreleased。
+
+**受控执行与围栏依赖的组合重锚**（V12 / #802，2026-12-12）：从合并提交 `4e044547ca73f495bdea877b074b07930a400657` 发射 bootstrap 基线，同时保护受控执行、围栏别名和依赖订阅。两份旧基线均从各自 Git 对象复验通过；对比组合实现时，只有签名文本检查报告差异：
+
+- 相对 V14 集成基线（`b9afca38`），V12 增加工具登记的可选配置和渲染器的可选执行入口。原单参数登记不获得执行权。
+- 相对 V12（`ae5fa18d`），V10 的别名选择及 V14 的订阅、分区共涉及四处声明。渲染器沿用原注册方式也能继续工作。
+
+原始报告见 `out/test/merge-v12/preanchor-v14.json` 与 `preanchor-v12.json`。按字节冻结规则单独重锚，保护 46 条目、7 组、28 个声明模块。保留 9 条版本记录、完整性清单、检查器及已发行 API 1.8.0。
+
+**围栏输出预检重锚**（V16 / [#806](https://github.com/ONEGAYI/vsidian/issues/806)，2026-12-12）：功能提交 `0992f5460c55e3f0313d5409c41bf9c3b6aabd0d` 在 `export-converters` 增加可选的 `supportsPreflight`、`preflight` 和请求中的 `location`、`output`，声明校验只允许围栏转换器选择加入。旧锚 `b9afca38` 从 Git 对象复验通过，候选比较仅报告这四处签名文本变化（`out/test/v16/preanchor.json`）。旧提供者不必声明需求，原有调用、格式和会话条件不变。
+
+按字节冻结规则从功能提交独立发射 bootstrap 基线，新增 `export-preflight`，复验 46 条目、7 组、28 个签名模块与 9 条版本记录，十项兼容检查通过。保留检查器与已发行 API 1.8.0，新增能力记入 Unreleased。
+
+**输出预检与受控执行的组合重锚**（V16 / #806，2026-12-12）：以合并提交 `c1052eed6dd854ca1dea93d6451f8678f802250e` 为 bootstrap 锚点，同时保护 `export-preflight` 和 `renderer-execution`。两份原基线均已从各自 Git 对象复验。组合后仅签名文本检查报告差异：
+
+- 相对 V12 集成基线（`4e044547`），V16 扩展了转换请求、转换器声明、登记上下文及声明校验。预检由围栏转换器选择加入，旧提供者沿用原流程。
+- 相对 V16（`0992f546`），V12 增加可选的工具登记配置与渲染器执行入口。单参数登记仍只检测程序，不授予执行权。
+
+原始比较见 `out/test/merge-v16/preanchor-v12.json` 与 `preanchor-v16.json`。按字节冻结规则独立重锚，保护两侧 47 个条目的并集，覆盖 7 组、28 个声明模块。9 条版本记录、完整性清单、检查器及已发行 API 1.8.0 不变。
+
+**自定义运行资源来源重锚**（V09 / #799、V06 / #797，2026-12-12）：功能提交 `6599a450fc9c6f5389be0396a52e405283db44e6` 为 `AddonResourceManager` 增加可选的 `setCustomSource`，并在 `runtime-resources.autoRules` 说明显式来源与自动候选的区别。旧锚 `c1052eed` 可信复验通过；候选比较只报上述签名与语义文本两处变化（`out/test/v09src/preanchor.json`）。由功能提交独立发射基线，仍为 47 条目、7 组、28 个签名模块、9 条版本记录，复验及十项兼容检查通过。保留旧调用、检查器和发行台账，能力列入 Unreleased。
+
+**从渲染诊断定位源码**（V04 / #796、Block Renderers R09，2026-12-12）：旧锚 `6599a450` 可信复验通过，候选仅 `renderers-register` 的 `AddonRendererMountContext` 新增可选 `revealLine` 引起签名文本变化。原调用方式与生效条件不变。由功能提交 `452cfb7bca7f09df6fb66cb13ddd5b2560997143` 独立发射基线（47 条目、7 组、28 个签名模块），复验与十项兼容检查均通过。新增能力列入 Unreleased，保留 9 条发行记录、API 1.8.0 与检查规则。
+
+**程序链缓存身份**（V12 / #802、Block Renderers R10，2026-12-12）：旧锚 `452cfb7b` 复验通过；候选只报告 `AddonExecutionQuery` 与 `AddonExecutionResult` 的签名文本变化，后者在预检与受控执行中共用。可选的 `engineKey` 参与程序版本比对，不改变原调用和权限。由 `493136ba540b5c1d43e5d21aa0dd88b83aec7dd6` 重新发射基线，复验及十项兼容检查通过（47 条目、7 组、28 个签名模块）。保留 API 1.8.0、9 条发行记录和检查器，新增项列入 Unreleased。
+
+**运行文件和权限管理入口**（#799、#801，2026-12-12）：旧锚 `493136ba` 可信复验通过，候选报告三处声明文本差异：`AddonSettingsControlsFacet.managePermissions`、`AddonToolState.missingRuntime` 均为可选项，`AddonToolManager` 仅更新 `check` 的注释。由 `fe2024089434a57bdfeaa73a3c6305fd5b640b18` 发射新基线，复验和十项兼容检查通过，保持 47 个条目、7 组、28 个签名模块及 9 条发行记录。保留 API 1.8.0 及检查规则，新增能力列入 Unreleased。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：

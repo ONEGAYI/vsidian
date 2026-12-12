@@ -126,6 +126,29 @@ it('#543 导航代次只在组件启用且相同编辑器代次时有效', () =>
 })
 const SETTINGS_ENTRY = { entry: 'dist/settings.js', css: ['dist/settings.css'], resources: ['dist/assets'] }
 
+it('#792 设置跳转只接受有效编辑器代次与本组件已登记的定义或分组', () => {
+  const h = harness()
+  h.register({
+    setup(ctx) {
+      ctx.settings.registerDefinitions(
+        [{ key: 'flag', title: 'Flag', type: 'boolean', default: true, group: 'tools' }],
+        [{ key: 'tools', title: 'Tools' }],
+      )
+    },
+    enable(ctx) { ctx.pages.registerEditor(EDITOR_ENTRY) },
+  })
+  const generation = h.runtime.desiredEditorLoads()[0]!.generation
+  const target = { kind: 'def', key: 'flag' } as const
+  expect(h.runtime.canNavigateSettings('fixture.demo', generation, target)).toBe(true)
+  expect(h.runtime.canNavigateSettings('fixture.demo', generation, { kind: 'group', key: 'tools' })).toBe(true)
+  expect(h.runtime.canNavigateSettings('fixture.demo', generation, { kind: 'group', key: 'flag' })).toBe(false)
+  expect(h.runtime.canNavigateSettings('fixture.demo', generation, { kind: 'def', key: 'missing' })).toBe(false)
+  expect(h.runtime.canNavigateSettings('fixture.other', generation, target)).toBe(false)
+  expect(h.runtime.canNavigateSettings('fixture.demo', generation + 1, target)).toBe(false)
+  h.runtime.setUserEnabled('fixture.demo', false)
+  expect(h.runtime.canNavigateSettings('fixture.demo', generation, target)).toBe(false)
+})
+
 it('导出转换注册只在 enable 代次有效；故障暂停组件并由内置转换器接手当前及后续围栏', async () => {
   const { register, registry, runtime, logs } = harness()
   const request = {

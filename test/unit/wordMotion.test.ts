@@ -9,7 +9,7 @@
 // - 引擎配置切换：configureWordSegment 的回退语义（builtin 恒生效）。
 // 真实键盘链路（router 本地分支 → 命令）由 browser 测试钉住
 //（test/browser/wordMotion.mjs）。
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { EditorSelection, EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { cursorGroupLeft, cursorGroupRight, selectGroupLeft, selectGroupRight } from '@codemirror/commands'
@@ -55,6 +55,28 @@ const words = (tokens: readonly string[]) => (text: string) =>
 
 // 全文件默认引擎回 builtin（隔离其他测试的注入残留），中文用例内注入
 configureWordSegment({ engine: 'builtin', resources: null })
+
+const initialize = vi.hoisted(() => vi.fn())
+vi.mock('jieba-test-module', () => ({ default: initialize }))
+
+it('Jieba 装载期间目录失效，迟到的初始化不能覆盖内置分词（#798）', async () => {
+  let release!: () => void
+  const loading = new Promise<void>(resolve => { release = resolve })
+  initialize.mockReturnValueOnce(loading)
+  const report = vi.fn()
+  try {
+    configureWordSegment({ engine: 'jieba', resources: { js: 'jieba-test-module', wasm: 'fixture.wasm' },
+      onReportLoadResult: report })
+    await vi.waitFor(() => expect(initialize).toHaveBeenCalledOnce())
+    configureWordSegment({ engine: 'jieba', resources: null, onReportLoadResult: report })
+    release()
+    await loading
+    expect(activeWordSegmentEngine()).toBe('builtin')
+    expect(report).not.toHaveBeenCalled()
+  } finally {
+    configureWordSegment({ engine: 'builtin', resources: null })
+  }
+})
 
 describe('拉丁/数字路径逐字节一致（回归断言钉住）', () => {
   const latinCases: Array<[string, number]> = [

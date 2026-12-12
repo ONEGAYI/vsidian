@@ -24,6 +24,7 @@ import { AddonSection } from '../../src/webview/addonSettingsSection'
 import { AddonBehaviorManageSection } from '../../src/webview/addonBehaviorManageSection'
 import { AddonSettingsAreaSection, ADDON_SETTINGS_SECTION_ID } from '../../src/webview/addonSettingsAreaSection'
 import { AddonSettingsContextRuntime } from '../../src/webview/addonSettingsContext'
+import type { ToastChannel } from '../../src/webview/toast'
 import { ADDON_PAGE_REGISTRY_GLOBAL, installAddonPageLoader } from '../../src/webview/addonPageLoader'
 import type { AddonPageRegistration } from '../../src/shared/addonPage'
 import { bootLocaleFromDocument, handleLocaleChangedMessage } from '../../src/webview/localeBoot'
@@ -33,7 +34,7 @@ installLocale('zh-cn', zhCn)
 
 const ADDON_ID = 'fixture.demo'
 
-function makeView(addonSettingsHost?: HTMLElement, settingsContext?: AddonSettingsContextRuntime): {
+function makeView(addonSettingsHost?: HTMLElement, settingsContext?: AddonSettingsContextRuntime, toast?: Pick<ToastChannel, 'show' | 'dismiss'>): {
   view: SettingsPageView
   settingsArea: AddonSettingsAreaSection
   sent: unknown[]
@@ -51,7 +52,7 @@ function makeView(addonSettingsHost?: HTMLElement, settingsContext?: AddonSettin
   const behaviors = new AddonBehaviorManageSection(bridge)
   // #554 生产接线同形：settingsState 推送（当前组件切换/关闭）→ 侧栏重建
   // #553 设置页上下文 runtime（作用域/定位目标的页面桥——生产 settingsMain 构造注入）
-  const settingsArea = new AddonSettingsAreaSection(bridge, addonSettingsHost, () => refreshSidebar(), settingsContext)
+  const settingsArea = new AddonSettingsAreaSection(bridge, addonSettingsHost, () => refreshSidebar(), settingsContext, toast)
   const view = new SettingsPageView(bridge, PRODUCTION_SETTING_DEFINITIONS,
     [
       new KeybindingSettingsSection(bridge),
@@ -400,6 +401,7 @@ describe('#477 设置区视觉呈现：卡片式设置行与开关形态', () =>
     expect(css).toMatch(/\.vsidian-addons-setting-title-row\s*\{[^}]*display:\s*flex/)
     // 组间距合成 20px 档位：设置区 flex gap 10px + 组卡 margin 10px 叠加
     expect(css).toMatch(/\.vsidian-addons-settings\s*\{[^}]*gap:\s*10px/)
+    expect(css).toMatch(/\.vsidian-addons-settings:has\(\.vsidian-settings-item-located\),\s*#app:has\(\.vsidian-toast\) \.vsidian-addons-settings\s*\{[^}]*padding-bottom:\s*calc\(var\(--vsidian-toast-bottom-offset\)/)
     expect(css).toMatch(/\.vsidian-addons-settings \.vsidian-settings-group \+ \.vsidian-settings-group\s*\{[^}]*margin-top:\s*10px/)
     // #477 死规则清理：组卡片（block）上不写 gap（ui-patterns §5 已知不一致项随本批移除）
     expect(css).not.toMatch(/\.vsidian-addons-settings \.vsidian-settings-group\s*\{[^}]*gap/)
@@ -922,6 +924,108 @@ describe('#472 跨组件定位（focusEntry：addon:<id>/def:<键> 与 addon:<id
     { key: 'flag', title: '开关项', type: 'boolean', default: true },
     { key: 'theme', title: '主题', type: 'string', default: 'light', group: 'appearance' },
   ]
+
+  function focus(entry: string) {
+    return { kind: 'settings.focusSection', section: ADDON_SETTINGS_SECTION_ID, entry,
+      addonToast: { severity: 'warning', text: { en: 'Check the path', zh: '请检查路径' } } }
+  }
+
+  it('#792 搜索中跳转：慢应答只定位最新目标，已开时重复定位仍有效，切页撤提示', () => {
+    const toast = { show: vi.fn(), dismiss: vi.fn() }
+    const h = makeView(undefined, undefined, toast)
+    const state = settingsState({ definitions: GROUPED_DEFS, groups: GROUPS })
+    const search = h.parent.querySelector('input[type=search]') as HTMLInputElement
+    search.value = 'editor'
+    search.dispatchEvent(new Event('input'))
+    const jump = focus('addon:fixture.demo/group:appearance')
+    expect(isHostToWebview({ ...jump, section: 'general' })).toBe(false)
+    expect(isHostToWebview({ ...jump, addonToast: { severity: 'bad', text: 'bad' } })).toBe(false)
+    h.dispatch(focus('addon:fixture.demo/def:flag'))
+    h.dispatch(jump)
+    expect(search.value).toBe('')
+    expect(toast.show).not.toHaveBeenCalled()
+    h.dispatch(state)
+    h.dispatch(state)
+    expect(h.parent.querySelectorAll('.vsidian-settings-item-located')).toHaveLength(1)
+    expect(h.parent.querySelector('.vsidian-settings-group.vsidian-settings-item-located')?.textContent).toContain('外观')
+    expect(toast.show).toHaveBeenCalledTimes(1)
+    expect(toast.show).toHaveBeenCalledWith('请检查路径', 'warning', expect.any(String))
+    h.dispatch(focus('addon:fixture.demo/def:flag'))
+    h.dispatch(focus('addon:fixture.demo/def:flag'))
+    expect(toast.show).toHaveBeenCalledTimes(3)
+    expect(h.parent.querySelectorAll('.vsidian-settings-item-located')).toHaveLength(1)
+    expect(h.parent.querySelector('.vsidian-settings-item-located [data-addon-setting="flag"]')).toBeTruthy()
+    toast.dismiss.mockClear()
+    h.view.selectSection('general')
+    expect(toast.dismiss).toHaveBeenCalledWith(toast.show.mock.calls[0]![2])
+    h.dispatch(focus('addon:fixture.demo/def:unknown'))
+    expect(toast.show).toHaveBeenCalledTimes(3)
+    expect(h.parent.querySelector('.vsidian-settings-item-located')).toBeNull()
+  })
+
+  it('#792 离开分页后到达的设置详情不能在回访时重放定位或提示', () => {
+    const toast = { show: vi.fn(), dismiss: vi.fn() }
+    const h = makeView(undefined, undefined, toast)
+    h.dispatch(focus('addon:fixture.demo/def:flag'))
+    h.view.selectSection('general')
+    h.dispatch(settingsState({}))
+    h.view.selectSection(ADDON_SETTINGS_SECTION_ID)
+    expect(toast.show).not.toHaveBeenCalled()
+    expect(h.parent.querySelector('.vsidian-settings-item-located')).toBeNull()
+  })
+
+  it('#792 自绘页晚装载：仅当前目标原对象和所属挂载根能确认；迟到、重复、切页后不再投递', async () => {
+    const toast = { show: vi.fn(), dismiss: vi.fn() }
+    const host = document.createElement('div')
+    const context = new AddonSettingsContextRuntime()
+    const h = makeView(host, context, toast)
+    document.body.append(h.parent)
+    const state = settingsState({ hasCustomPage: true, openAddonSettingsPage: ADDON_ID })
+    const jump = focus('addon:fixture.demo/def:flag')
+    h.dispatch(jump)
+    h.dispatch(state)
+    const old = context.currentLocateTarget(ADDON_ID)!
+    h.dispatch(jump)
+    const registrations: AddonPageRegistration[] = []
+    ;(globalThis as unknown as Record<string, unknown>)[ADDON_PAGE_REGISTRY_GLOBAL] = registrations
+    const loader = installAddonPageLoader({ page: 'settings', addonSettingsContext: context, mountContainer: host,
+      send: () => {}, loadScript: async () => ({ ok: true }), now: () => 1 })
+    let sdk!: import('../../src/shared/addonPage').VsidianAddonPageSdk
+    registrations.push({ addonId: ADDON_ID, registeredAt: 1, factory: (value) => { sdk = value } })
+    await loader.load({ addonId: ADDON_ID, generation: 1, page: 'settings', scriptUri: 'https://fixture.test/settings.js' })
+    const root = sdk.mountRoot()!
+    const details = document.createElement('details')
+    const row = document.createElement('p')
+    vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 25))
+    details.append(row)
+    root.append(details)
+    const reveal = sdk.settingsContext!.revealTarget!
+    const current = sdk.settingsContext!.locateTarget()!
+    expect(toast.show).not.toHaveBeenCalled()
+    expect(reveal(old, row)).toBe(false)
+    expect(reveal(current, h.parent)).toBe(false)
+    expect(details.open).toBe(false)
+    expect(reveal(current, row)).toBe(true)
+    expect(details.open).toBe(true)
+    expect(row.classList.contains('vsidian-settings-item-located')).toBe(true)
+    expect(reveal(current, row)).toBe(false)
+    h.dispatch(state)
+    expect(toast.show).toHaveBeenCalledTimes(1)
+    h.dispatch(jump)
+    const disabled = sdk.settingsContext!.locateTarget()!
+    h.dispatch(settingsState({ hasCustomPage: true, openAddonSettingsPage: ADDON_ID, enabled: { effective: false } }))
+    expect(reveal(disabled, row)).toBe(false)
+    h.dispatch(state)
+    h.dispatch({ ...jump, addonToast: null })
+    const late = sdk.settingsContext!.locateTarget()!
+    expect(late).toEqual({ kind: 'def', key: 'flag' })
+    expect(row.classList.contains('vsidian-settings-item-located')).toBe(false)
+    h.dispatch(settingsState({ addonId: 'other.demo', hasCustomPage: true }))
+    expect(reveal(late, row)).toBe(false)
+    expect(toast.show).toHaveBeenCalledTimes(1)
+    await loader.unload(ADDON_ID, 1)
+    h.parent.remove()
+  })
 
   function scrollIntoViewSpy(): { restore(): void; calls: HTMLElement[] } {
     const calls: HTMLElement[] = []

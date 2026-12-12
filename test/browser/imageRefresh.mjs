@@ -38,7 +38,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 900, height: 640 } })
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
-  await page.setContent(`<html lang="zh-CN"><body class="vscode-light"><div id="app"></div></body></html>`)
+  await page.setContent(`<html lang="zh-CN"><body class="vscode-light">${islandHtml}<div id="app"></div></body></html>`)
   await page.addStyleTag({ content: `:root { --vscode-font-family: sans-serif; --vscode-editor-background: #ffffff; --vscode-editor-foreground: #222222; }` })
   await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
   await page.addScriptTag({ path: output })
@@ -106,7 +106,7 @@ try {
   await page.evaluate(() => window.initDoc('# 二\n\n![删除](./gone.png)\n\n![远程](./remote.png)'))
   await page.waitForFunction(() => window.imageSlots().length >= 2, null, { timeout: 8000, polling: 50 })
   requests = await imageRequests()
-  // initDoc 重建后 reqId 重新计数：取最新两条（gone 与 remote 的在途请求）
+  // 主文与引用共用 reqId 序列：取最新两条（gone 与 remote 的在途请求）
   const goneReq = requests[requests.length - 2]
   const remoteReq = requests[requests.length - 1]
   await page.evaluate((reqId) => window.respondImage(reqId, false, 'not-found'), goneReq.reqId)
@@ -128,6 +128,49 @@ try {
   assert.ok(paint.gone.width > 0 && paint.gone.height > 0, '失败态槽位应占据可见布局')
   assert.equal(paint.remote.borderColor, 'rgb(204, 167, 0)', '不可访问应为警告黄边框')
   assert.notEqual(paint.gone.borderColor, paint.remote.borderColor, '两失败态边框色必须可区分')
+
+  // #794 按钮点击不进入源码编辑；取消后键盘可重试，同名原生 HTML 不能继承许可。
+  await page.addStyleTag({ content: `:root {
+    --vscode-descriptionForeground: #5f6269; --vscode-panel-border: #c9cdd1;
+    --vscode-button-background: #006ab1; --vscode-button-foreground: white;
+    --vscode-button-hoverBackground: #005e9b; --vscode-focusBorder: #006ab1;
+  }` })
+  await page.evaluate(() => window.initDoc('# 实验记录\n\n![图表](../assets/数据图表.png)\n\n<img src="../assets/数据图表.png">'))
+  await page.waitForFunction(() => window.readHostMessages().filter(m =>
+    m.kind === 'image.request' && m.src === '../assets/数据图表.png').length === 2)
+  const md = (await imageRequests()).slice(-2).find(m => m.access === 'check')
+  assert.ok(md, '原生 HTML 与 Markdown 应分别发起解析')
+  const offer = reqId => page.evaluate(id => window.respondImage(id, false, 'outside-workspace',
+    { kind: 'required', source: '/notes/A.md', target: '/assets/数据图表.png' }), reqId)
+  await offer(md.reqId)
+  const allow = page.getByRole('button', { name: '允许访问', exact: true })
+  await allow.waitFor({ state: 'visible', timeout: 3000 })
+  assert.equal(await allow.count(), 1)
+  const prompt = page.locator('.vsidian-image-access')
+  const manage = prompt.getByRole('button', { name: '管理权限', exact: true })
+  const beforeManage = (await imageRequests()).length
+  await manage.press('Enter')
+  assert.ok(await page.evaluate(() => window.readHostMessages().some(m => m.kind === 'settings.open' && m.section === 'permissions')))
+  assert.equal((await imageRequests()).length, beforeManage, '管理入口不得发起授权')
+  await prompt.screenshot({ path: artifactPath(root, 'imageRefresh/permission.jpg'), quality: 78 })
+  await allow.click()
+  const first = (await imageRequests()).at(-1)
+  assert.equal(first.access, 'request')
+  await offer(first.reqId)
+  await page.setViewportSize({ width: 330, height: 640 })
+  await allow.waitFor({ state: 'visible', timeout: 3000 })
+  await prompt.screenshot({ path: artifactPath(root, 'imageRefresh/permission-narrow.jpg'), quality: 78 })
+  assert.ok(await prompt.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth + 1))
+  await allow.press('Enter')
+  const second = (await imageRequests()).at(-1)
+  assert.equal(second.access, 'request')
+  assert.ok(second.reqId > first.reqId)
+  await page.evaluate(({ id, url }) => window.respondImage(id, true, url,
+    { kind: 'once', source: '/notes/A.md', target: '/assets/数据图表.png' }), { id: second.reqId, url: redUrl })
+  await waitForSlots(() => window.imageSlots()[0]?.state === 'loaded', '允许后原位亮图')
+  assert.equal(await allow.count(), 0)
+  assert.equal(await page.evaluate(() => window.readHostMessages().filter(m => m.kind === 'edit.request').length), 0)
+  await page.setViewportSize({ width: 900, height: 640 })
 
   // ---- 场景 5：阅读模式一致 + 图片尺寸变化后的视口稳定 ----
   const filler = Array.from({ length: 30 }, (_, i) => `填充段落 ${i}：一些用于撑高文档的文字内容。`).join('\n\n')

@@ -5,28 +5,30 @@
 // FileNotFound（消息与宿主报告同源），下载/提交/删除路径必须在该语义下
 // 保持可用（幂等清理由服务层兑现）。
 import { gzipSync } from 'node:zlib'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
-  JIEBA_INSTALL_DIR,
   JIEBA_LOCAL_READ_LIMIT_BYTES,
   JiebaResourceService,
-  sha256Hex,
-  type JiebaManifestEntry,
   type JiebaResourcePort,
 } from '../../src/host/jiebaResourceService'
 import { extractTarEntries } from '../../src/host/jiebaTar'
-import { planJiebaDownload, planJiebaLocalInstall } from '../../src/shared/jiebaManifest'
+import {
+  RuntimeResourceService, fetchResourceBytes, sha256Hex, type RuntimeResourceManifest,
+} from '../../src/host/runtimeResourceService'
+import { planJiebaDownload, planJiebaLocalInstall, type JiebaManifestFile } from '../../src/shared/jiebaManifest'
 
+// 存量路径不能从新实现派生，否则错误搬迁也会在测试中一同改道。
+const JIEBA_INSTALL_DIR = 'jieba-wasm/2.4.0'
 const STAGING_DIR = 'jieba-wasm/.staging'
 const PAYLOAD_A = new TextEncoder().encode('jieba test payload a')
 
-const MINIFEST_ONE_FILE: readonly JiebaManifestEntry[] = [
+const MINIFEST_ONE_FILE: readonly JiebaManifestFile[] = [
   { name: 'a.js', npmPath: 'pkg/web/a.js', sha256: sha256Hex(PAYLOAD_A), size: PAYLOAD_A.length },
 ]
 
 /** 复刻 vscode.workspace.fs 语义的内存文件系统：删除不存在路径抛
  *  FileNotFound 同义错误（消息复刻宿主报告形态），写文件要求父目录
- *  在场，rename 按 overwrite 语义替换目标子树。 */
+ *  在场，rename 不允许覆盖已存在的目录。 */
 class FakeVscodeFs implements JiebaResourcePort {
   readonly files = new Map<string, Uint8Array>()
   readonly dirs = new Set<string>()
@@ -47,7 +49,9 @@ class FakeVscodeFs implements JiebaResourcePort {
     return self.files.has(path) || self.dirs.has(path)
   }
 
-  async fetchBytes(): Promise<Uint8Array> {
+  readonly reveal = vi.fn(async (_path: string) => {})
+
+  async fetchBytes(_url: string, _limit: number, _signal?: AbortSignal): Promise<Uint8Array> {
     return this.payload
   }
 
@@ -80,7 +84,7 @@ class FakeVscodeFs implements JiebaResourcePort {
 
   async rename(from: string, to: string): Promise<void> {
     if (!FakeVscodeFs.exists(from, this)) throw FakeVscodeFs.notFound(from)
-    this.deleteSubtree(to)
+    if (FakeVscodeFs.exists(to, this)) throw new Error(`目标已存在 '${to}'`)
     const moved: [string, Uint8Array][] = []
     for (const [key, bytes] of this.files) {
       if (key === from || key.startsWith(`${from}/`)) moved.push([key, bytes])
@@ -167,6 +171,97 @@ function buildTarball(entries: readonly [name: string, data: Uint8Array][]): Uin
   return gzipSync(out)
 }
 
+describe('运行资源服务（#791）：受信清单与在线来源分离', () => {
+  const payloadB = new Uint8Array([8, 13])
+  const lock: RuntimeResourceManifest = {
+    owner: { addonId: 'example.one' }, resource: 'engine', version: '1.0.0',
+    platform: 'any', arch: 'any',
+    files: [MINIFEST_ONE_FILE[0], { name: 'b.bin', size: 2, sha256: sha256Hex(payloadB) }],
+  }
+  const urls = new Map([['a.js', 'https://mirror.example/a.js'], ['b.bin', 'https://mirror.example/b.bin']])
+
+  it('两文件都在暂存区校验后才整体提交；按使用方与版本隔离，打开实际版本目录', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    const first = new RuntimeResourceService(fs, lock)
+    const other = new RuntimeResourceService(fs, { ...lock, owner: { addonId: 'example.two' } })
+    const next = new RuntimeResourceService(fs, { ...lock, version: '1.1.0' })
+    const progress: number[] = []
+    fs.fetchBytes = async (url, limit) => {
+      const data = url.endsWith('.bin') ? payloadB : PAYLOAD_A
+      expect(limit).toBe(data.length)
+      expect(await fs.stat(first.directory)).toBe(false)
+      return data
+    }
+    const version = await first.download({ kind: 'files', urls }, {
+      onProgress({ completed, total }) {
+        expect(total).toBe(2)
+        progress.push(completed)
+      },
+    })
+    expect(version).toBe('1.0.0')
+    expect(progress).toEqual([1, 2])
+    expect(await first.verify()).toBe(true)
+    expect(await other.verify()).toBe(false)
+    expect(await next.verify()).toBe(false)
+    expect(await other.openDirectory()).toBe(false)
+    expect(await first.openDirectory()).toBe(true)
+    expect(fs.reveal).toHaveBeenCalledExactlyOnceWith(first.directory)
+    expect([...fs.files]).toEqual([[`${first.directory}/a.js`, PAYLOAD_A], [`${first.directory}/b.bin`, payloadB]])
+  })
+
+  it('第二个文件中断时清理部分暂存，不碰其他版本', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    const service = new RuntimeResourceService(fs, lock)
+    const next = new RuntimeResourceService(fs, { ...lock, version: '2.0.0' })
+    const fetch = vi.spyOn(fs, 'fetchBytes')
+    fetch.mockResolvedValueOnce(PAYLOAD_A).mockResolvedValueOnce(payloadB)
+    await service.download({ kind: 'files', urls })
+    fetch.mockResolvedValueOnce(PAYLOAD_A).mockRejectedValueOnce(new Error('offline'))
+    await expect(next.download({ kind: 'files', urls })).rejects.toThrow('offline')
+    expect(await next.verify()).toBe(false)
+    expect(await service.verify()).toBe(true)
+    expect([...fs.files.keys()]).toEqual([`${service.directory}/a.js`, `${service.directory}/b.bin`])
+  })
+
+  it('越界、大小写冲突、错误宿主、非 HTTPS 或非清单文件均不写入', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    const fetch = vi.spyOn(fs, 'fetchBytes')
+    for (const patch of [
+      { owner: { addonId: '../other' } }, { resource: '..' }, { version: 'C:/escape' }, { arch: 'wrong-cpu' },
+      { files: [] }, { files: [{ ...lock.files[0], name: '..\\bad.js' }] },
+      { files: [...lock.files, { ...lock.files[0], name: 'A.js' }] },
+    ]) {
+      expect(() => new RuntimeResourceService(fs, { ...lock, ...patch })).toThrow()
+    }
+    const service = new RuntimeResourceService(fs, lock)
+    const insecure = new Map(urls).set('a.js', 'http://mirror.example/a.js')
+    await expect(service.download({ kind: 'files', urls: insecure })).rejects.toThrow()
+    const entries = new Map([['a.js', PAYLOAD_A], ['b.bin', payloadB]])
+    await expect(service.install(entries.set('another.exe', payloadB))).rejects.toThrow()
+    await expect(service.install(new Map([['b.bin', payloadB]]))).rejects.toThrow()
+    expect(fetch).not.toHaveBeenCalled()
+    expect([...fs.files]).toEqual([])
+  })
+
+  it('无 Content-Length 的响应按实际字节限流，取消继续读取', async () => {
+    const cancel = vi.fn()
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1]))
+        controller.enqueue(new Uint8Array([2, 3]))
+      },
+      cancel,
+    })
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body))
+    try {
+      await expect(fetchResourceBytes('https://mirror.example/test', 2)).rejects.toThrow(/size/)
+      expect(cancel).toHaveBeenCalledOnce()
+    } finally {
+      fetch.mockRestore()
+    }
+  })
+})
+
 describe('JiebaResourceService.download（真实 fs 语义下）', () => {
   it('首次下载：staging 与版本目录均不存在时下载成功且无 staging 残留', async () => {
     const fs = new FakeVscodeFs(PAYLOAD_A)
@@ -202,6 +297,135 @@ describe('JiebaResourceService.download（真实 fs 语义下）', () => {
   })
 })
 
+describe('Jieba 在线安装与上次可用副本（#791）', () => {
+  const installed = `${JIEBA_INSTALL_DIR}/a.js`
+
+  it('失败的目录提交不会丢失原目录，损坏的旧包仍不冒充可用', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    const stale = new Uint8Array([1, 2, 3])
+    await fs.mkdirp(JIEBA_INSTALL_DIR)
+    await fs.write(installed, stale)
+    const rename = fs.rename.bind(fs)
+    fs.rename = async (from, to) => {
+      if (from.includes('.staging')) throw new Error('rename failed')
+      await rename(from, to)
+    }
+    const service = createService(fs)
+    await service.download()
+    expect(fs.files.get(installed)).toEqual(stale)
+    expect(service.getState()).toMatchObject({ installed: false, notice: { kind: 'download-failed' } })
+  })
+
+  it('在暂存目录读回验证，拒绝写盘后变质的文件', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    const write = fs.write.bind(fs)
+    fs.write = (path, data) => write(path, new Uint8Array(data.length))
+    const service = createService(fs)
+    await service.download()
+    expect(service.getState()).toMatchObject({ installed: false, notice: { kind: 'download-failed' } })
+    expect([...fs.files]).toEqual([])
+  })
+
+  it('重下在网络或暂存阶段取消：信号送到下载端，保留已验证文件且不误报失败', async () => {
+    for (const when of ['fetch', 'stage']) {
+      const fs = new FakeVscodeFs(PAYLOAD_A)
+      const service = createService(fs)
+      await service.download()
+      const controller = new AbortController()
+      const rename = vi.spyOn(fs, 'rename')
+      const write = fs.write.bind(fs)
+      let observed: AbortSignal | undefined
+      fs.fetchBytes = async (_url, _limit, signal) => {
+        observed = signal
+        if (when === 'fetch') controller.abort()
+        return PAYLOAD_A // 不配合取消的下载器也不得提交迟到的字节
+      }
+      fs.write = async (path, bytes) => {
+        await write(path, bytes)
+        if (when === 'stage') controller.abort()
+      }
+      await service.download({ signal: controller.signal })
+      expect(observed).toBe(controller.signal)
+      expect(controller.signal.aborted).toBe(true)
+      expect(service.getState()).toMatchObject({ status: 'idle', installed: true, notice: null })
+      expect(rename).not.toHaveBeenCalled()
+      expect([...fs.files]).toEqual([[installed, PAYLOAD_A]])
+    }
+  })
+
+  it('修复损坏目录时若已备份但尚未提交，取消会恢复原目录', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    const stale = new Uint8Array([42])
+    await fs.mkdirp(JIEBA_INSTALL_DIR)
+    await fs.write(installed, stale)
+    const controller = new AbortController()
+    const rename = fs.rename.bind(fs)
+    fs.rename = async (from, to) => {
+      await rename(from, to)
+      if (from === JIEBA_INSTALL_DIR) controller.abort()
+    }
+    const service = createService(fs)
+    await service.download({ signal: controller.signal })
+    expect(service.getState()).toMatchObject({ installed: false, notice: null })
+    expect([...fs.files]).toEqual([[installed, stale]])
+  })
+
+  it('重启复用旧目录；打开前文件被破坏则撤回可用状态，不重复播报下载成功', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    const service = createService(fs)
+    await service.download()
+    const fetch = vi.spyOn(fs, 'fetchBytes')
+    expect(await createService(fs).verifyInstalled()).toBe(true)
+    expect(fetch).not.toHaveBeenCalled()
+    await fs.write(installed, new Uint8Array(PAYLOAD_A.length))
+    await service.openInstallDirectory()
+    expect(fs.reveal).not.toHaveBeenCalled()
+    expect(service.getState()).toMatchObject({ installed: false, notice: null })
+  })
+
+  it('等长错误摘要、网络中断均保留已有安装；未安装时不打开目录', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    const service = createService(fs)
+    await service.openInstallDirectory()
+    expect(fs.reveal).not.toHaveBeenCalled()
+    await service.download()
+    for (const reason of ['sha256 mismatch', 'connection reset']) {
+      fs.fetchBytes = async () => {
+        if (reason === 'connection reset') throw new Error(reason)
+        return new Uint8Array(PAYLOAD_A.length)
+      }
+      await service.download()
+      expect(service.getState()).toMatchObject({
+        installed: true, notice: { kind: 'download-failed', detail: expect.stringContaining(reason) },
+      })
+      expect([...fs.files]).toEqual([[installed, PAYLOAD_A]])
+    }
+    await service.openInstallDirectory()
+    expect(fs.reveal).toHaveBeenCalledWith(JIEBA_INSTALL_DIR)
+  })
+
+  it('自定义 HTTPS 直下与 npmmirror 单归档经相同文件级锁版检查', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    const fetch = vi.spyOn(fs, 'fetchBytes')
+    let mode: 'custom' | 'npmmirror' = 'custom'
+    const service = new JiebaResourceService(fs,
+      () => ({ mode, customUrl: 'https://mirror.example/jieba/', localPath: '' }), MINIFEST_ONE_FILE)
+    await service.download()
+    expect(fetch.mock.calls[0].slice(0, 2)).toEqual(['https://mirror.example/jieba/a.js', PAYLOAD_A.length])
+    expect(service.getState().notice?.kind).toBe('downloaded')
+    mode = 'npmmirror'
+    fetch.mockResolvedValueOnce(buildTarball([['package/pkg/web/a.js', new Uint8Array(PAYLOAD_A.length)]]))
+    await service.download()
+    expect(fetch.mock.calls[1][0]).toBe('https://registry.npmmirror.com/jieba-wasm/-/jieba-wasm-2.4.0.tgz')
+    expect(service.getState()).toMatchObject({
+      installed: true, notice: { kind: 'download-failed', detail: expect.stringContaining('sha256 mismatch') },
+    })
+    fetch.mockResolvedValueOnce(buildTarball([['package/pkg/web/a.js', PAYLOAD_A]]))
+    await service.download()
+    expect(service.getState().notice?.kind).toBe('downloaded')
+  })
+})
+
 describe('JiebaResourceService.delete（真实 fs 语义下）', () => {
   it('资源不存在时删除幂等成功（deleted 而非 delete-failed）', async () => {
     const fs = new FakeVscodeFs(PAYLOAD_A)
@@ -209,6 +433,100 @@ describe('JiebaResourceService.delete（真实 fs 语义下）', () => {
     await service.delete()
     expect(service.getState().notice?.kind).toBe('deleted')
     expect(service.getState().installed).toBe(false)
+  })
+})
+
+describe('Jieba 存量接管（#798）', () => {
+  const directory = JIEBA_INSTALL_DIR
+  const installed = directory + '/a.js'
+
+  it('直接接管旧版只读目录，启动与打开不读下载源；离线重装失败仍能使用原件', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    await fs.mkdirp(directory)
+    await fs.write(installed, PAYLOAD_A)
+    const readOnly = async (): Promise<never> => { throw new Error('read only') }
+    const fetch = vi.spyOn(fs, 'fetchBytes')
+    const mkdir = vi.spyOn(fs, 'mkdirp').mockImplementation(readOnly)
+    const rename = vi.spyOn(fs, 'rename').mockImplementation(readOnly)
+    const remove = vi.spyOn(fs, 'rmdir').mockImplementation(readOnly)
+    const source = vi.fn(() => ({ mode: 'local' as const, localPath: 'D:/old.tgz', customUrl: '' }))
+    fs.externalFiles.set('D:/old.tgz', buildTarball([['package/pkg/web/a.js', PAYLOAD_A]]))
+    const service = new JiebaResourceService(fs, source, MINIFEST_ONE_FILE)
+    expect(await service.verifyInstalled()).toBe(true)
+    await service.openInstallDirectory()
+    expect(source).not.toHaveBeenCalled()
+    expect(mkdir).not.toHaveBeenCalled()
+    expect(service.getState()).toMatchObject({ installed: true, notice: null })
+    await service.download()
+    expect(service.getState()).toMatchObject({ installed: true, notice: { kind: 'install-failed', detail: 'read only' } })
+    await service.openInstallDirectory()
+    expect(fs.reveal.mock.calls).toEqual([[directory], [directory]])
+    expect(fetch).not.toHaveBeenCalled()
+    expect(rename).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+    expect(fs.files.get(installed)).toBe(PAYLOAD_A)
+  })
+
+  it('后一次复核发现损坏时，迟到的启动检查不能把资源重新标成可用', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    const service = createService(fs)
+    let release!: () => void
+    const stale = new Promise<Uint8Array>(resolve => { release = () => resolve(PAYLOAD_A) })
+    const read = vi.spyOn(fs, 'read').mockReturnValueOnce(stale)
+    const startup = service.verifyInstalled()
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+    expect(await service.verifyInstalled()).toBe(false)
+    release()
+    expect(await startup).toBe(false)
+    expect(service.getState().installed).toBe(false)
+  })
+
+  it('设置页确认删除后资源若已变动，不删除未通过复核的文件', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    await fs.mkdirp(directory)
+    await fs.write(installed, PAYLOAD_A)
+    const service = createService(fs)
+    expect(await service.verifyInstalled()).toBe(true)
+    const modified = new Uint8Array(PAYLOAD_A.length)
+    await fs.write(installed, modified)
+    await service.delete()
+    expect(service.getState()).toMatchObject({ installed: false, notice: { kind: 'delete-failed' } })
+    expect(fs.files.get(installed)).toBe(modified)
+  })
+
+  it('装载失败回报经状态广播回流时只通知一次，不重试到死循环', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    const service = createService(fs)
+    await service.download()
+    const notified = vi.fn()
+    service.onStateChanged(notified)
+    service.reportLoadFailed('wasm init')
+    service.reportLoadFailed('wasm init')
+    expect(notified).toHaveBeenCalledOnce()
+    expect(service.getState().notice?.kind).toBe('load-failed')
+  })
+
+  it('从目录读取中取消后不再采集后续文件，保留原件且不报错', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    const other = { ...MINIFEST_ONE_FILE[0], name: 'b.wasm', npmPath: 'pkg/web/b.wasm' }
+    const manifest = [...MINIFEST_ONE_FILE, other]
+    await fs.mkdirp(directory)
+    fs.externalDirs.add('D:/offline')
+    for (const file of manifest) {
+      await fs.write(directory + '/' + file.name, PAYLOAD_A)
+      fs.externalFiles.set('D:/offline/' + file.name, PAYLOAD_A)
+    }
+    const controller = new AbortController()
+    const read = vi.spyOn(fs, 'readExternal').mockImplementationOnce(async () => {
+      controller.abort()
+      return PAYLOAD_A
+    })
+    const service = new JiebaResourceService(fs,
+      () => ({ mode: 'local', localPath: 'D:/offline', customUrl: '' }), manifest)
+    await service.download({ signal: controller.signal })
+    expect(read).toHaveBeenCalledExactlyOnceWith('D:/offline/a.js')
+    expect(service.getState()).toMatchObject({ installed: true, status: 'idle', notice: null })
+    expect([...fs.dirs]).toEqual([directory])
   })
 })
 

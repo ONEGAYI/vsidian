@@ -18,6 +18,7 @@
 // - 日常安装态日志写入 VSCode 输出通道（标明组件 ID、阶段与原因）。
 import * as vscode from 'vscode'
 import path from 'node:path'
+import { hostname } from 'node:os'
 import { realpath as fsRealpath } from 'node:fs/promises'
 import {
   ADDON_API_VERSION,
@@ -25,15 +26,18 @@ import {
   type AddonStatusEntry,
 } from '../../shared/addonIdentity'
 import { type AddonPageDirective, type AddonLoadManifest } from '../../shared/addonPage'
+import { SettingsResourcePanel } from './addonSettingsResources'
+import { AddonToolSession, toolLocationStore } from './addonTools'
 import {
   addonSettingValueMatches,
   resolveAddonSettingLayer,
 } from '../../shared/addonSettings'
-import type { AddonSettingsStatePayload, AddonSettingsAreaPayload } from '../../shared/protocol'
+import type { AddonSettingsStatePayload, AddonSettingsAreaPayload, WebviewToHost } from '../../shared/protocol'
 import { isWebviewToHost } from '../../shared/protocol'
 import { AddonCoordinator, type AddonExtensionLike } from './addonCoordinator'
 import { AddonRegistry, createDefaultRegistryPorts, type AddonDefinition } from './addonRegistry'
 import { AddonRuntime, type AddonPreferenceStore } from './addonRuntime'
+import { createAddonResourceSession } from '../runtimeResourceWiring'
 import type { AddonExportConverterService } from './addonExportConverters'
 import {
   createEditorPanelRecord,
@@ -56,7 +60,8 @@ import { mergeBehaviorOrderPreservingUnknown, type AddonBehaviorEnabledStateBroa
 import { AddonCommandService } from './addonCommandService'
 import { AddonRendererService, type AddonRendererPersistencePort } from './addonRendererService'
 import { AddonPasteRuleService } from './addonPasteRuleService'
-import { isAddonRenderersRegisteredPayload, type RendererThemeSelectionContext } from '../../shared/addonRenderers'
+import { isAddonRenderersRegisteredPayload, rendererSelectionFor, type RendererThemeSelectionContext } from '../../shared/addonRenderers'
+import type { RendererBinding } from '../../shared/rendererReferences'
 import {
   addonThemeEnvironmentEqual,
   addonThemeEnvironmentOf,
@@ -114,6 +119,8 @@ export interface AddonEditorBridge {
   /** #543 T03 编辑器面代次校验（导航请求的代次硬边界：旧代次在途请求
    *  拒收 view-disposed；未接入附加组件时恒 false） */
   isEditorGenerationCurrent(addonId: string, generation: number): boolean
+  isRendererCurrent(binding: RendererBinding): boolean
+  rendererProgram?(addonId: string, tool: string): ReturnType<AddonToolSession['program']>
 }
 
 /** 设置页面板接线（settingsPage 消费） */
@@ -267,7 +274,11 @@ function createSettingsPersistence(context: vscode.ExtensionContext): AddonSetti
 /** #546 T07 起接收宿主设置服务（hostSettings——与下方组件设置服务
  * settingsService 是两个服务）：主题唯一首选（appearance.theme）经标准
  * 设置链路持久化，本接线读快照驱动生效表与设置页目录载荷，并订阅变化。 */
-export function createAddonWiring(context: vscode.ExtensionContext, hostSettings: SettingsService): AddonWiring {
+export function createAddonWiring(
+  context: vscode.ExtensionContext,
+  hostSettings: SettingsService,
+  navigateSettings?: (message: Extract<WebviewToHost, { kind: 'addonSettings.navigate' }>, isCurrent: () => boolean) => void,
+): AddonWiring {
   const channel = vscode.window.createOutputChannel(t('host.addonsChannelName'))
   const log = (message: string): void => {
     channel.appendLine(`[${new Date().toISOString()}] ${message}`)
@@ -392,6 +403,18 @@ export function createAddonWiring(context: vscode.ExtensionContext, hostSettings
     },
   })
   const runtime = new AddonRuntime({
+    tools: (addonId, fault, resources) => new AddonToolSession(addonId, {
+      host: hostname(), remote: Boolean(vscode.env.remoteName),
+      identity: JSON.stringify([vscode.env.machineId, vscode.env.remoteName ?? null, hostname()]),
+      path: () => process.env.PATH ?? '',
+      blockedRoots: () => [
+        context.globalStorageUri.fsPath, ...(resources ? [resources.packageRoot] : []),
+        ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath),
+      ],
+      ...toolLocationStore(context.globalStorageUri.fsPath, context.globalState),
+      reveal: file => vscode.commands.executeCommand<void>('revealFileInOS', vscode.Uri.file(file)),
+    }, fault),
+    runtimeResources: (addonId, fault) => createAddonResourceSession(context, addonId, fault),
     apiVersion: ADDON_API_VERSION,
     preferences: preferenceStore,
     settings: settingsService,
@@ -1035,6 +1058,13 @@ export function createAddonWiring(context: vscode.ExtensionContext, hostSettings
       postThemeEnvironmentTo(record.webview)
       return true
     }
+    if (message.kind === 'addonSettings.navigate') {
+      const { addonId, generation, target } = message
+      // 本面板必须确实下发过这一代；设置页握手可能晚于组件撤销，再验一次。
+      const isCurrent = () => runtime.canNavigateSettings(addonId, generation, target)
+      if (record.pushed.get(addonId) === generation && isCurrent()) navigateSettings?.(message, isCurrent)
+      return true
+    }
     if (message.kind === 'addonRenderers.registered') {
       handleRendererRegistered(message)
       return true
@@ -1108,6 +1138,14 @@ export function createAddonWiring(context: vscode.ExtensionContext, hostSettings
     },
     // #543 T03：导航请求的代次校验（runtime 硬边界——旧代次拒收）
     isEditorGenerationCurrent: (addonId, generation) => runtime.isEditorGenerationCurrent(addonId, generation),
+    rendererProgram: async (addonId, tool) => runtime.rendererTools(addonId)?.program(tool),
+    isRendererCurrent: ({ addonId, generation, providerId, mode, language }) => {
+      if (!runtime.isEditorGenerationCurrent(addonId, generation)) return false
+      const table = rendererService.effectiveTable(rendererAvailability, themeContextOf())
+      return rendererSelectionFor(table, language)?.effective === providerId &&
+        table.providers.some(provider => provider.providerId === providerId && provider.addonId === addonId &&
+          provider.modes.includes(mode))
+    },
   }
 
   // ---- 设置页面板桥（#351；单面板，隐藏即销毁重开重载） ----
@@ -1116,8 +1154,14 @@ export function createAddonWiring(context: vscode.ExtensionContext, hostSettings
   // 此处注入 webview 绑定端口运行同一实现（单元测试以可控验证 promise 复用）
   interface SettingsPanelRecord extends SettingsPanelReconcileRecord {
     webview: vscode.Webview
+    resources?: SettingsResourcePanel
   }
   let settingsPanel: SettingsPanelRecord | undefined
+  const releaseResources = (record = settingsPanel): void => {
+    if (!record?.resources) return
+    record.resources.dispose()
+    record.resources = undefined
+  }
 
   /** 设置面板对账端口（指令/广播经面板 webview；manifest 地址由其铸造） */
   const settingsReconcilePortsOf = (record: SettingsPanelRecord): SettingsPanelReconcilePorts => ({
@@ -1132,11 +1176,13 @@ export function createAddonWiring(context: vscode.ExtensionContext, hostSettings
   })
 
   const pushSettingsDirectives = (record: SettingsPanelRecord): void => {
+    const pushed = record.pushed
+    if (pushed && !runtime.settingsResources(pushed.addonId, pushed.generation)) releaseResources(record)
     pushSettingsPanelDirectives(settingsReconcilePortsOf(record), record)
   }
 
-  /** 全部可打开设置页的组件资源根（面板 open 时并入许可面——避免运行中
-   *  重赋 options；目录集合只增不减直至重开） */
+  /** 全部可打开设置页的组件资源根（面板 open 时并入；#792 组件定位前
+   *  补入迟注册的页面目录，目录集合只增不减直至重开） */
   const settingsCapableRoots = (): vscode.Uri[] => {
     const plans: Array<{ entryFsPath: string; cssFsPaths: readonly string[]; resourceBaseFsPath: string | null }> = []
     for (const entry of getState().addons) {
@@ -1156,6 +1202,7 @@ export function createAddonWiring(context: vscode.ExtensionContext, hostSettings
     }
     const ensureRecord = (): SettingsPanelRecord => {
       if (!settingsPanel || settingsPanel.webview !== webview) {
+        releaseResources()
         settingsPanel = { webview, ...createSettingsPanelRecord() }
       }
       return settingsPanel
@@ -1164,8 +1211,38 @@ export function createAddonWiring(context: vscode.ExtensionContext, hostSettings
       case 'addonPage.ready': {
         const record = ensureRecord()
         // 面板重载 = 新装载器：对账基线归零后全量重推（同编辑器面板语义）
+        releaseResources(record)
         record.pushed = null
         pushSettingsDirectives(record)
+        return true
+      }
+      case 'addonSettings.tool': {
+        const record = settingsPanel
+        const pushed = record?.pushed
+        const { addonId, generation, request, command } = message
+        if (!record || webview !== record.webview || pushed?.addonId !== addonId || pushed.generation !== generation) return true
+        const session = runtime.settingsTools(addonId, generation)
+        if (!session) return true
+        // 同一组件代次也可能经历设置面板重载。写入前、投递前都核对原装载对象。
+        const current = () => record === settingsPanel && record.pushed === pushed &&
+          session === runtime.settingsTools(addonId, generation)
+        void session.run(command, current).then(async reply => {
+          if (current()) await webview.postMessage({ kind: 'addonSettings.toolState', addonId, generation, request, reply })
+        }).catch(error => log('settings-tools: ' + String(error)))
+        return true
+      }
+      case 'addonSettings.resources': {
+        const record = settingsPanel
+        const { addonId, generation } = message
+        if (!record || webview !== record.webview || record.pushed?.addonId !== addonId ||
+            record.pushed.generation !== generation) return true
+        const session = runtime.settingsResources(addonId, generation)
+        if (!session) return true
+        record.resources ??= new SettingsResourcePanel(session, snapshot => {
+          void webview.postMessage({ kind: 'addonSettings.resourceState', addonId, generation, snapshot })
+            .then(undefined, error => log(`settings-resources: ${String(error)}`))
+        })
+        void record.resources.run(message)
         return true
       }
       case 'addonPage.outbound': {
@@ -1346,9 +1423,11 @@ export function createAddonWiring(context: vscode.ExtensionContext, hostSettings
     },
     settingsResourceRoots: settingsCapableRoots,
     attachSettingsPanel: (webview) => {
+      releaseResources()
       settingsPanel = { webview, ...createSettingsPanelRecord() }
     },
     settingsPanelDisposed: () => {
+      releaseResources()
       settingsPanel = undefined
       runtime.settingsPanelGone()
     },
@@ -1594,6 +1673,7 @@ export function createAddonWiring(context: vscode.ExtensionContext, hostSettings
     // #353 T04：设置变化（成功保存后）→ 设置页 addons.settingsState 常规推送
     onSettingsChanged: (listener) => settingsService.onChanged(() => listener()),
     dispose: () => {
+      releaseResources()
       offRuntimeChanged()
       offCommandCatalogChanged()
       offBehaviorCatalogChanged()

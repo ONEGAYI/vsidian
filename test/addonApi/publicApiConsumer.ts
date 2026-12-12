@@ -22,6 +22,7 @@ import {
   type AddonStatusKind,
 } from '../../src/shared/addonIdentity'
 import type { AddonApiEntry, AddonApiGroup, AddonApiReleaseRecord } from '../../src/shared/addonApiCatalog'
+import type { AddonResourceManager, AddonResourceManifest, AddonResourceReader } from '../../src/shared/addonRuntimeResources'
 import type { AddonDocNavRequest, AddonDocNavResult, AddonDocNavLocate, AddonDocNavRejection } from '../../src/shared/addonNavApi'
 import type {
   AddonChannelOutcome,
@@ -41,7 +42,9 @@ import type {
 import type {
   AddonSettingsContextFacet,
   AddonSettingsLocateTarget,
+  AddonSettingsNavigationFacet,
   AddonSettingsScopeSnapshot,
+  AddonSettingsToast,
 } from '../../src/shared/addonSettingsContextApi'
 import type {
   AddonMarkdownPreviewProvider,
@@ -385,6 +388,8 @@ export type SdkSurface = Pick<
   | 'behaviors'
   | 'behaviorState'
   | 'settingsContext'
+  | 'settingsNavigation'
+  | 'settingsControls'
   | 'commands'
   | 'menus'
   | 'renderers'
@@ -447,6 +452,45 @@ export type PinnedSettingsLocateKinds = 'def' | 'group'
 export const settingsLocateKindsPinned: Equals<AddonSettingsLocateTarget['kind'], PinnedSettingsLocateKinds> = true
 export const settingsScopeSample: AddonSettingsScopeSnapshot = { scope: 'workspace', hasWorkspace: true }
 export const settingsLocateSample: AddonSettingsLocateTarget = { kind: 'def', key: 'theme' }
+/** #792 旧页面结构仍可赋值；定位用的是组件自己的注册键，不传组件 ID。 */
+export const sdkWithoutNavigationCompatible = (sdk: Omit<VsidianAddonPageSdk, 'settingsNavigation'>): VsidianAddonPageSdk => sdk
+/** #799 只经公开 SDK 组合。不提供控件的宿主与不使用控件的旧组件无需改动。 */
+export const sdkWithoutControlsCompatible = (sdk: Omit<VsidianAddonPageSdk, 'settingsControls'>): VsidianAddonPageSdk => sdk
+export const setupWithoutToolsCompatible = (setup: Omit<AddonSetupContext, 'tools'>): AddonSetupContext => setup
+export function registerTool(setup: AddonSetupContext, refresh: (available: boolean) => void) {
+  if (!setup.tools?.register('draw')) return
+  setup.tools.onChanged(({ tool, status, missingRuntime }) => {
+    if (tool === 'draw') refresh(status === 'available' && !missingRuntime)
+  })
+  return setup.tools.check('draw')
+}
+export function toolRow(sdk: VsidianAddonPageSdk, configure: () => void) {
+  const ui = sdk.settingsControls
+  if (!ui) return
+  if (ui.toolPicker) return ui.resource({ kind: 'tool', tool: 'draw', label: 'Draw', required: false })
+  return ui.resource({ kind: 'tool', label: 'Draw', status: { tone: 'neutral', text: 'Draw' }, configure })
+}
+export const openOwnPermissions = (sdk: VsidianAddonPageSdk) => sdk.settingsControls?.managePermissions?.()
+export function mountSettingsControls(sdk: VsidianAddonPageSdk, onChange: (checked: boolean) => void) {
+  const ui = sdk.settingsControls
+  if (!ui) return
+  const group = ui.expandable({ label: 'Chart', toggle: { checked: false, onChange } })
+  const status = ui.status({ tone: 'neutral', text: { zh: '已关闭', en: 'Off' } })
+  const pack = ui.resource({ kind: 'package', resource: 'engine', label: 'Engine' })
+  const access = ui.permission({ operation: 'read', source: 'A.md', target: '../data.csv', granted: false })
+  group.content.append(status.element, pack.element, access.element)
+  sdk.mountRoot()?.append(group.element)
+  return group
+}
+export const contextWithoutRevealCompatible = (context: Omit<AddonSettingsContextFacet, 'revealTarget'>): AddonSettingsContextFacet => context
+export const navigationOptionalPinned: Equals<VsidianAddonPageSdk['settingsNavigation'], AddonSettingsNavigationFacet | undefined> = true
+export const settingsToastSample: AddonSettingsToast = { severity: 'warning', text: { zh: '请先配置路径', en: 'Set the path' } }
+export const openSettingsSample = (sdk: VsidianAddonPageSdk): boolean =>
+  sdk.settingsNavigation?.open({ kind: 'group', key: 'tools' }, settingsToastSample) ?? false
+export const revealSettingsSample = (context: AddonSettingsContextFacet, tools: HTMLElement): (() => void) =>
+  context.onLocateTarget((target) => {
+    if (target?.kind === 'group' && target.key === 'tools') context.revealTarget?.(target, tools)
+  })
 /** 订阅回退签名（返回退订函数——两面同形） */
 export type SettingsContextShapes = {
   scopeCallbackParam: Parameters<Parameters<AddonSettingsContextFacet['onScopeChange']>[0]>[0]
@@ -454,7 +498,91 @@ export type SettingsContextShapes = {
   unsubscribeReturn: ReturnType<AddonSettingsContextFacet['onLocateTarget']>
 }
 /** renderers 面 */
-export type RenderersSurface = Pick<AddonRenderersFacet, 'register'>
+export type RenderersSurface = Pick<AddonRenderersFacet, 'register' | 'references'>
+export async function sameProgram(sdk: VsidianAddonPageSdk,
+  source: Parameters<NonNullable<AddonRenderersFacet['execution']>['run']>[0], previousKey?: string) {
+  const check = await sdk.renderers?.execution?.query(source, ['draw'])
+  return !!previousKey && check?.status === 'allowed' && previousKey === check.engineKey
+}
+export const registerProgram = (setup: AddonSetupContext) => setup.tools?.register('draw', {
+  args: ['--input', 'main.txt', '--output', 'out.svg'], runtime: ['core.dat'],
+  runtimePaths: { RESOURCE_ROOT: ['.'] }, windowsRuntimeAlias: true,
+})
+export async function runProgram(sdk: VsidianAddonPageSdk,
+  source: Parameters<NonNullable<AddonRenderersFacet['execution']>['run']>[0], event?: Event) {
+  const execution = sdk.renderers?.execution
+  if (!execution) return
+  if (!event && (await execution.query(source, ['draw'])).status !== 'allowed') return
+  const result = await execution.run(source, {
+    inputs: [{ name: 'main.txt', text: 'example' }], steps: [{ tool: 'draw', outputs: ['out.svg'] }],
+  }, { event })
+  if (result.status === 'ok') return new TextDecoder().decode(result.outputs[0].bytes)
+  return result.tool ?? result.status
+}
+export type RendererReferenceSurface = Pick<NonNullable<AddonRenderersFacet['references']>,
+  'query' | 'read' | 'request' | 'onDidInvalidate' | 'watch' | 'cachePartition'>
+export const referencesWithoutDependenciesCompatible = (
+  refs: Omit<RendererReferenceSurface, 'watch' | 'cachePartition'>,
+): NonNullable<AddonRenderersFacet['references']> => refs
+export const partitionOptionalPinned: Equals<ReturnType<NonNullable<RendererReferenceSurface['cachePartition']>>,
+  Promise<string | undefined>> = true
+
+/** #800 旧的精确注册形状仍可用，新句柄按能力检测。 */
+export const legacyRendererFacet: AddonRenderersFacet = { register: () => ({ dispose() {} }) }
+export function aliasRenderer(sdk: VsidianAddonPageSdk, aliases: readonly string[]) {
+  const renderer = sdk.renderers?.register({
+    rendererId: 'signal', label: 'Signal', languages: ['signal'], aliases: ['sig'], caseInsensitive: true,
+    modes: ['live', 'reading'], exportFormats: [],
+    mount(container, code, { language }) { container.textContent = language + ': ' + code },
+  })
+  return renderer?.updateAliases?.(aliases) ?? false
+}
+
+export function sourceRenderer(sdk: VsidianAddonPageSdk): void {
+  const refs = sdk.renderers?.references
+  if (!refs) return
+  sdk.renderers?.register({
+    rendererId: 'external', label: 'External data', languages: ['external-data'],
+    modes: ['live', 'reading'], exportFormats: [], usesSource: true,
+    mount(container, code, { source, revealLine }) {
+      if (!source) return
+      if (code.includes('\n') && revealLine) {
+        const button = document.createElement('button')
+        button.textContent = 'Unexpected second line'
+        button.onclick = event => { revealLine(2, event) }
+        container.replaceChildren(button)
+        return
+      }
+      let revision = 0
+      let watch: { dispose(): void } | undefined
+      const read = async (event?: Event) => {
+        const current = ++revision
+        const result = event ? await refs.request(source, code, event) : await refs.read(source, code)
+        if (current !== revision) return
+        if (result.status === 'allowed') {
+          watch ??= refs.watch?.(source, code, ({ kind, visible }) => {
+            ++revision
+            container.textContent = code
+            if (visible && kind === 'changed') void read()
+          })
+          container.textContent = new TextDecoder().decode(result.bytes)
+        }
+        if (result.status === 'permission-required') {
+          const button = document.createElement('button')
+          button.textContent = 'Allow access'
+          button.onclick = e => { void read(e) }
+          container.replaceChildren(button)
+        }
+      }
+      refs.onDidInvalidate(source, () => {
+        ++revision
+        watch?.dispose()
+        container.replaceChildren()
+      })
+      void read()
+    },
+  })
+}
 /** 宿主导出 API */
 export type ExportsSurface = Pick<VsidianAddonExports, 'apiVersion' | 'registerAddon'>
 /** 注册定义两段生命周期 */
@@ -747,6 +875,31 @@ export type HostContextShapes = {
   enable: AddonEnableContext
 }
 
+export const resourceManagerPinned: Equals<AddonSetupContext['runtimeResources'], AddonResourceManager | undefined> = true
+export const legacyResourceManager = (manager: Omit<AddonResourceManager, 'setCustomSource'>): AddonResourceManager => manager
+/** #799 HTTPS 根来自组件在执行机保存的配置；页面及批量下载仅按 ID 选择。 */
+export async function configureResourceMirror(resources: AddonResourceManager, baseUrl: string | undefined) {
+  if (!resources.setCustomSource) return
+  const result = await resources.setCustomSource(baseUrl === undefined ? undefined : { id: 'custom', baseUrl })
+  if (!result.ok || baseUrl === undefined) return
+  return () => resources.download(undefined, { source: 'custom' })
+}
+export const resourceReaderPinned: Equals<AddonEnableContext['runtimeResources'], AddonResourceReader | undefined> = true
+
+export function manageResources(context: AddonSetupContext, manifests: readonly AddonResourceManifest[]) {
+  const resources = context.runtimeResources
+  if (!resources?.register(manifests).ok) return
+  context.channel.handle('resources.check', () => resources.check())
+  context.channel.handle('resources.prepare', () => resources.download())
+  context.channel.handle('resources.import', () => resources.importZip())
+  context.channel.handle('resources.export', () => resources.exportZip())
+}
+
+export async function consumeModel(context: AddonEnableContext): Promise<Uint8Array | undefined> {
+  const result = await context.runtimeResources?.read('model', 'data.bin')
+  return result?.ok ? result.value.bytes : undefined
+}
+
 export const exportConvertersPinned: Equals<AddonEnableContext['exportConverters'], AddonExportConvertersContextApi> = true
 export const exportFormatsPinned: Equals<AddonExportFormat, 'svg' | 'png'> = true
 export const exportThemesPinned: Equals<AddonExportTheme, 'light' | 'dark'> = true
@@ -775,6 +928,31 @@ export function consumeExportConverters(
   }
   if (!validateAddonExportConverterDeclaration(declaration)) throw new Error('invalid declaration')
   return context.exportConverters.register(declaration)
+}
+
+/** #806：兼容旧宿主。只声明原文和登记名；来源、程序位置、参数与用户选择均由平台核实。 */
+export function consumeExportPreflight(context: AddonEnableContext) {
+  if (!context.exportConverters?.supportsPreflight) return
+  return context.exportConverters.register({
+    id: 'sample.plot', title: 'Plot', kind: 'code-fence', languages: ['plot'], formats: ['svg'],
+    preflight: ({ target }) => ({ reads: [target.source], tools: ['plot'] }),
+    createSession: () => ({
+      async convert({ target, format, location, output }, signal) {
+        if (target.kind !== 'code-fence' || !output || !location) return { ok: false, reason: 'missing snapshot' }
+        const data = await output.read(target.source)
+        if (data.status !== 'allowed') return { ok: false, reason: data.status }
+        signal.throwIfAborted()
+        const result = await output.run({
+          inputs: [{ name: 'data.csv', bytes: data.bytes }],
+          steps: [{ tool: 'plot', outputs: ['plot.svg'] }],
+        })
+        if (result.status !== 'ok') return { ok: false, reason: result.status }
+        const chart = result.outputs.find(file => file.name === 'plot.svg')
+        return chart ? { ok: true, format, bytes: chart.bytes } : { ok: false, reason: 'missing output' }
+      },
+      dispose() {},
+    }),
+  })
 }
 
 /** 语义清单与台账的公开数据形状（生成器消费的同一份） */

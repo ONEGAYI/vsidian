@@ -256,6 +256,23 @@ await scenario('弹窗取图走生效提供者：draw-beta 的 svg 导出产物�
   await page.keyboard.press('Escape')
 })
 
+await scenario('#796 只有本次操作能申请：脚本点击和事件复用被拒，鼠标和键盘各申请一次', async page => {
+  await page.evaluate(() => window.hostRendererStep([window.installReferenceProbe()]))
+  const button = page.locator('#request-resource')
+  await button.evaluate(el => el.click())
+  await page.waitForFunction(() => document.querySelector('#request-resource')?.textContent === 'denied/denied', null, { timeout: 5000 })
+  await button.click()
+  await page.waitForFunction(() => document.querySelector('#request-resource')?.textContent === 'allowed/denied', null, { timeout: 5000 })
+  await button.evaluate(el => { el.textContent = 'Request' })
+  await button.press('Enter')
+  await page.waitForFunction(() => document.querySelector('#request-resource')?.textContent === 'allowed/denied', null, { timeout: 5000 })
+  const run = page.locator('#request-execution')
+  await run.evaluate(el => el.click())
+  await page.waitForFunction(() => document.querySelector('#request-execution')?.textContent === 'denied/denied')
+  await run.click()
+  await page.waitForFunction(() => document.querySelector('#request-execution')?.textContent === 'ok/denied')
+})
+
 await browser.close()
 assetServer.close()
 if (failed > 0) {

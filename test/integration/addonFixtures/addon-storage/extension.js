@@ -33,11 +33,24 @@ async function activate(context) {
   }
   const host = await ext.activate()
   const definition = {
-    setup() {
+    setup(setupCtx) {
       stats.setupCount++
+      // #797：仅在本用例触发时登记。后续观察纯粹来自宿主监听，不轮询 check。
+      setupCtx.channel.handle('resources.register', () => {
+        const manager = setupCtx.runtimeResources
+        manager.onChanged(state => { stats.resourceState = state })
+        return manager.register([{
+          resource: 'model', version: '1', compatible: true, platform: 'any', arch: 'any',
+          files: [{ name: 'data.bin', size: 3, sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' }],
+        }]).ok
+      })
     },
     enable(enableCtx) {
       stats.enableCount++
+      enableCtx.channel.handle('resources.read', async () => {
+        const result = await enableCtx.runtimeResources.read('model', 'data.bin')
+        return result.ok ? Buffer.from(result.value.bytes).toString('utf8') : result.reason
+      })
       // fail-safe 探测：经通道处理器暴露（通道回调异常是宿主可归因路径
       // ——enable 同步段的 async throw 不进宿主归因，见 #461 现场实录：
       // 通道回调异常（easyTyping.rules.get））

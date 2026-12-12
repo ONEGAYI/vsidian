@@ -125,5 +125,7 @@
   "command.graphic.exportSvg.title": "导出光标处图表为 SVG",
   "command.graphic.exportPng.title": "导出光标处图表为 PNG",
   "command.graphic.copySource.title": "复制光标处图表源码",
+  "command.graphic.copyImage.title": "复制光标处图表为图片",
+  "command.graphic.copySvg.title": "复制光标处图表的 SVG 源码",
   "command.html.editSource.title": "编辑当前 HTML 源码"
 }

@@ -38,15 +38,18 @@ import type { AddonHostSettingsFacet } from '../shared/addonHostSettingsApi'
 import type { AddonThemeEnvironmentFacet } from '../shared/addonThemes'
 import type { AddonSyntaxFacet } from '../shared/addonSyntaxApi'
 import type { AddonBehaviorsFacet, AddonBehaviorStateFacet } from '../shared/addonBehaviors'
-import type { AddonSettingsContextFacet } from '../shared/addonSettingsContextApi'
+import { isAddonSettingsLocateTarget, isAddonSettingsToast, type AddonSettingsContextFacet } from '../shared/addonSettingsContextApi'
+import type { WebviewToHost } from '../shared/protocol'
 import type { AddonRendererRegistration } from '../shared/addonRenderers'
 import type { AddonSdkRefViewsFacet } from '../shared/addonRefViews'
 import type { AddonRenderersBridgeHandle } from './addonRenderers'
+import { rendererSources } from './rendererSources'
 import type { AddonRefViewsRuntime } from './addonRefViews'
 import type { AddonViewsRuntime } from './addonViews'
 import type { AddonBehaviorRuntime } from './addonBehaviors'
 import type { AddonBehaviorEnabledStateRuntime } from './addonBehaviorEnabledState'
 import type { AddonSettingsContextRuntime } from './addonSettingsContext'
+import type { AddonSettingsControlsRuntime } from './addonSettingsUi'
 import type { AddonCommandsRuntime } from './addonCommands'
 import type { AddonUiRuntime } from './addonUi'
 import { addonHostSettingGet } from '../shared/addonHostSettingsApi'
@@ -127,12 +130,14 @@ export interface AddonPageLoaderEnv {
   /** #553 设置页上下文 runtime（设置页由 settingsMain 构造注入；省略时
    *  SDK 不提供 settingsContext 面——编辑器页与旧装配/最小夹具兼容） */
   addonSettingsContext?: AddonSettingsContextRuntime
+  addonSettingsControls?: AddonSettingsControlsRuntime
+  navigateSettings?: (message: Extract<WebviewToHost, { kind: 'addonSettings.navigate' }>) => void
   /** T10（#359）命令与菜单注册表（编辑器页由 main.ts 构造注入；省略时
    *  SDK 不提供 commands/menus 面，releaseLoad 时亦不做回收） */
   addonCommands?: AddonCommandsRuntime
   /** T09（#358）渲染提供者桥（编辑器页由 main.ts 构造注入；省略时 SDK
    *  不提供 renderers 面——注册拒绝为 no-op 句柄） */
-  addonRenderers?: Pick<AddonRenderersBridgeHandle, 'register' | 'disposeRenderer' | 'releaseGeneration'>
+  addonRenderers?: Pick<AddonRenderersBridgeHandle, 'register' | 'disposeRenderer' | 'releaseGeneration' | 'updateAliases'>
   /** T05（#544）只读引用视图运行时（编辑器页由 main.ts 构造注入；省略
    *  时 SDK 不提供 refViews 面；releaseLoad 时整组件回收其浮窗与嵌入挂载） */
   addonRefViews?: Pick<AddonRefViewsRuntime, 'requestPopup' | 'releaseAddon' | 'mountEmbed'>
@@ -543,6 +548,9 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
               ? env.addonSettingsContext!.subscribeScope(loadRecord.addonId, listener)
               : () => {}),
             locateTarget: () => env.addonSettingsContext!.currentLocateTarget(loadRecord.addonId),
+            revealTarget: (target, element) => isLoadActive(loadRecord) && element instanceof HTMLElement &&
+              element.isConnected && loadRecord.mountRoots.some((root) => root.contains(element)) &&
+              env.addonSettingsContext!.revealTarget(loadRecord.addonId, target, element),
             onLocateTarget: (listener) => {
               if (!isLoadActive(loadRecord)) {
                 return () => {}
@@ -601,6 +609,28 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
       ...(behaviorsFacet ? { behaviors: behaviorsFacet } : {}),
       ...(behaviorStateFacet ? { behaviorState: behaviorStateFacet } : {}),
       ...(settingsContextFacet ? { settingsContext: settingsContextFacet } : {}),
+      ...(page === 'settings' && env.addonSettingsControls ? {
+        settingsControls: env.addonSettingsControls.attach(loadRecord.addonId, loadRecord.generation, error => {
+          if (!isLoadActive(loadRecord)) return
+          let detail = 'unprintable callback error'
+          try { detail = String(error) } catch { /* 与 locale 回调异常同口径 */ }
+          reportRuntimeFault(loadRecord.addonId, 'settings-controls', detail)
+        }),
+      } : {}),
+      ...(page === 'editor' && env.navigateSettings ? {
+        settingsNavigation: {
+          open: (target, toast) => {
+            if (!isLoadActive(loadRecord) || !isAddonSettingsLocateTarget(target) ||
+              (toast !== undefined && !isAddonSettingsToast(toast))) return false
+            env.navigateSettings!({
+              kind: 'addonSettings.navigate', addonId: loadRecord.addonId, generation: loadRecord.generation,
+              target: { kind: target.kind, key: target.key },
+              ...(toast ? { toast: { severity: toast.severity, text: toast.text } } : {}),
+            })
+            return true
+          },
+        },
+      } : {}),
       ...(themeEnvironmentFacet ? { themeEnvironment: themeEnvironmentFacet } : {}),
       ...(env.addonCommands && page === 'editor' ? {
         commands: {
@@ -629,6 +659,9 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
       ...(page === 'editor' && env.addonRenderers
         ? {
             renderers: {
+              references: rendererSources?.forAddon(loadRecord.addonId, loadRecord.generation, () => isLoadActive(loadRecord),
+                (stage, error) => reportRuntimeFault(loadRecord.addonId, stage, String(error))),
+              execution: rendererSources?.executionFor(loadRecord.addonId, loadRecord.generation, () => isLoadActive(loadRecord)),
               register: (spec: AddonRendererRegistration) => {
                 const bridge = env.addonRenderers!
                 if (!isLoadActive(loadRecord)) {
@@ -641,11 +674,15 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
                   return { dispose: () => {} }
                 }
                 const rendererId = spec.rendererId
+                let disposed = false
                 return {
+                  updateAliases: (aliases: readonly string[]) => !disposed && isLoadActive(loadRecord) &&
+                    bridge.updateAliases(loadRecord.addonId, loadRecord.generation, rendererId, aliases),
                   dispose: () => {
-                    if (!isLoadActive(loadRecord)) {
+                    if (disposed || !isLoadActive(loadRecord)) {
                       return
                     }
+                    disposed = true
                     bridge.disposeRenderer(loadRecord.addonId, loadRecord.generation, rendererId)
                   },
                 }
@@ -819,6 +856,7 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
     // #553 设置页上下文订阅整组件回收（同款口径——查询返回页面级当前值，
     // 订阅不滞留进已释放的旧代次）
     env.addonSettingsContext?.releaseAddon(loadRecord.addonId)
+    if (page === 'settings') env.addonSettingsControls?.releaseAddon(loadRecord.addonId)
     // T10（#359）命令与菜单整组件回收（本页闭环——不依赖宿主消息到达）：
     // 撤命令、菜单与运行期操作表，并向宿主上报空表
     if (env.addonCommands) {

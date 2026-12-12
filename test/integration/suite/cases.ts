@@ -992,6 +992,7 @@ interface ViewState {
       overlaySvg: boolean
     }
     /** #212 图片按钮组与图片弹窗绘制（排除链接内嵌/表格内不发射形态） */
+    imageAccess?: { count: number; file: string; reason: string; button: string; manage: string; background: string; widths: number[] }
     imageChrome?: {
       frames: number
       editButtons: number
@@ -1544,6 +1545,7 @@ async function waitViewState(
         jiebaEngine: s['jiebaEngine'],
         find: s['find'],
         imageStates: s['imageStates'],
+        imageAccess: paint?.['imageAccess'],
         imageProbe: s['imageProbe'],
         readingEmbed: s['readingEmbed'],
         liveEmbedReveal: s['liveEmbedReveal'],
@@ -1677,6 +1679,63 @@ const TASK_DOC_SECOND_TOGGLED = [
   '结尾段落。',
   '',
 ].join('\n')
+
+/** #798：复用 #239 已在隔离 profile 下载、校验并实际加载的两个文件，
+ * 不给 CI 增加网络依赖。可额外提供本地 npm 原包验证 .tgz 入口。 */
+async function checkJiebaMigration(file: string): Promise<void> {
+  const { globalStorageUri } = await vscode.commands.executeCommand<{ globalStorageUri: string }>(
+    'onegayi.vsidian._test.getSnippetEnv')
+  const directory = nodePath.join(vscode.Uri.parse(globalStorageUri).fsPath, 'jieba-wasm', '2.4.0')
+  const folder = await mkdtemp(nodePath.join(wsDir, 'jieba-local-'))
+  const names = ['jieba_rs_wasm.js', 'jieba_rs_wasm_bg.wasm']
+  const stamps = async () => Promise.all(names.map(async name => (await stat(nodePath.join(directory, name))).mtimeMs))
+  const before = await stamps()
+  for (const name of names) {
+    await writeFile(nodePath.join(folder, name), await readFile(nodePath.join(directory, name)))
+  }
+  const engine = (installed: boolean) => waitViewState(file,
+    v => v.jiebaEngine === (installed ? 'jieba' : 'builtin') && v.paint?.textVisible === true)
+  const install = async (localPath: string, expected: 'installed' | 'install-failed', installed = true) => {
+    const patch = { 'editor.wordSegmentSource': 'local', 'editor.wordSegmentJiebaLocalPath': localPath }
+    await vscode.commands.executeCommand(CMD.setSettings, patch)
+    await waitSettings(patch)
+    await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'wordSegment.download' })
+    await poll(`本地安装 ${expected}`, async () => {
+      const state = await vscode.commands.executeCommand<{
+        installed: boolean; status: string; notice: { kind: string } | null
+      }>(CMD.getJiebaState)
+      if (state.status !== 'idle' || !state.notice) return
+      assert(state.installed === installed && state.notice.kind === expected, `本地安装后状态异常：${JSON.stringify(state)}`)
+      return true
+    })
+    await engine(installed)
+  }
+  try {
+    await install(folder, 'installed')
+    await install(nodePath.join(folder, 'missing.tgz'), 'install-failed')
+    assert((await stamps()).every((value, i) => value === before[i]), '合格存量不应被重写')
+    // 文件管理器中混入未知文件，既不能提供代码给 Webview，也不能在修复中误删。
+    const extra = nodePath.join(directory, 'not-in-manifest.tmp')
+    await writeFile(extra, 'keep', { flag: 'wx' })
+    await engine(false)
+    await install(folder, 'install-failed', false)
+    assert(await readFile(extra, 'utf8') === 'keep', '目录修复不得清除用户的其他文件')
+    await rm(extra)
+    await engine(true)
+    // 等长损坏，目录监听应撤销资源。用本地包修复，保持原笔记打开。
+    const wasm = nodePath.join(directory, names[1])
+    const damaged = await readFile(wasm)
+    damaged[0] ^= 1
+    await writeFile(wasm, damaged)
+    await engine(false)
+    const tgz = process.env['VSIDIAN_TEST_JIEBA_TGZ']
+    await install(tgz || folder, 'installed')
+    assert((await readFile(wasm)).equals(await readFile(nodePath.join(folder, names[1]))), '必须恢复原版 WASM')
+    console.log(`[集成测试][#798] 旧目录原位复用、本地目录、失败回退、监听失效与${tgz ? '.tgz' : '目录'}修复通过`)
+  } finally {
+    await vscode.commands.executeCommand(CMD.setSettings, { 'editor.wordSegmentJiebaLocalPath': '' })
+  }
+}
 
 /** 用例表：名称 -> 执行函数 */
 
@@ -4127,6 +4186,147 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(disk === IMAGES_DOC_TEXT, '图片链路不得写磁盘')
   }],
 
+  ['越界图片原位授权：工作区外单文件、同目录恢复、HTML 不借权（#794）', async () => {
+    const base = await mkdtemp(nodePath.join(nodePath.dirname(wsDir), 'vsidian-image-'))
+    const note = vscode.Uri.file(nodePath.join(base, 'notes', 'a.md'))
+    const text = ['# 单文件', '![A](../pics/a.svg)', '![[../pics/b.svg]]', '![C](../pics/c.svg)',
+      '<img src="../pics/a.svg">', '[普通链接](../pics/b.svg)', ''].join('\n\n')
+    const actual = async () => vscode.commands.executeCommand<ViewState>(CMD.viewState, note.toString(), 0)
+    let last: ViewState | undefined
+    const wait = async (mode: 'live' | 'reading', prompts: number, loaded: number) => {
+      try {
+        return await poll('图片授权绘制与真实解码', async () => {
+          last = await actual()
+          return last?.viewMode === mode && last.paint?.imageAccess?.count === prompts &&
+            last.imageStates?.loaded === loaded && last.imageStates.loading === 0 ? last : undefined
+        }, 20000)
+      } catch (error) {
+        throw new Error(String(error) + JSON.stringify({ mode: last?.viewMode, paint: last?.paint?.imageAccess,
+          slots: last?.imageProbe, states: last?.imageStates, entries: last?.imageEntries }))
+      }
+    }
+    const choose = async (choice: 'once' | 'file' | 'directory') => {
+      // 只替换宿主系统对话框的选项，点击、来源校验、磁盘读取、状态存储和图像解码走真实链路。
+      await vscode.commands.executeCommand('onegayi.vsidian._test.nextImageAccessChoice', choice)
+      await vscode.commands.executeCommand(CMD.postToPanel, note.toString(), { kind: 'image.test.access', index: 0 })
+    }
+    try {
+      await mkdir(nodePath.dirname(note.fsPath))
+      await mkdir(nodePath.join(base, 'pics'))
+      await writeFile(note.fsPath, text)
+      for (const [name, width] of [['a', 43], ['b', 59], ['c', 71]] as const) {
+        await writeFile(nodePath.join(base, 'pics', name + '.svg'),
+          '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="24"><rect width="100%" height="100%" fill="blue"/></svg>')
+      }
+      assert(!vscode.workspace.getWorkspaceFolder(note), '样例应没有所属工作区')
+      await vscode.commands.executeCommand('vscode.openWith', note, VIEW_TYPE)
+      const view = await wait('live', 3, 0)
+      const prompt = view.paint!.imageAccess!
+      assert(prompt.file === 'a.svg' && !!prompt.reason && !!prompt.button &&
+        !!prompt.background && prompt.background !== 'rgba(0, 0, 0, 0)', '按钮和提示应实际绘制：' + JSON.stringify(prompt))
+      await choose('once')
+      const once = await wait('live', 2, 1)
+      assert(once.imageProbe?.some(slot => slot.naturalWidth === 43), '仅本次应加载第一张图片')
+      await vscode.commands.executeCommand('onegayi.vsidian.toggleViewMode')
+      await wait('reading', 3, 0)
+      await choose('file')
+      await wait('reading', 2, 1)
+      await choose('directory')
+      const granted = await wait('reading', 0, 3)
+      const widths = granted.imageProbe?.filter(slot => slot.state === 'loaded').map(slot => slot.naturalWidth)
+      assert(widths?.join() === '43,59,71', '同范围图片应原位恢复且不串图：' + JSON.stringify(widths))
+      assert(granted.imageStates?.error === 1, '同名 HTML 图片不借权')
+      await vscode.commands.executeCommand('onegayi.vsidian.mode.toLive', note)
+      const back = await wait('live', 0, 3)
+      assert(back.text === text && (await readFile(note.fsPath, 'utf8')) === text, '授权不得改写笔记')
+    } finally {
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor')
+      await rm(base, { recursive: true, force: true })
+    }
+  }],
+  ['权限管理：从嵌入图直达设置、显式扩大来源，撤销立刻收回两处已绘制图（#795）', async () => {
+    const dir = await mkdtemp(nodePath.join(nodePath.dirname(wsDir), 'vsidian-permission-'))
+    const a = 'permission-a.md'
+    const b = 'permission-b.md'
+    const target = vscode.Uri.file(nodePath.join(dir, 'share.svg')).fsPath
+    const image = '![共享图](../' + nodePath.basename(dir) + '/share.svg)'
+    // 设置页移到相邻分组后编辑器只剩一半宽度，两个换行后的英文提示都需留在首屏。
+    const text = ['A', image, '![[permission-b]]', ''].join('\n')
+    const drawn = (count: number) => waitViewState(a, v => v.paint?.imageAccess?.count === 2 - count &&
+      v.paint.imageAccess.widths.filter(w => w === 79).length === count)
+    const click = (index: number, manage = false) => vscode.commands.executeCommand(CMD.postToPanel, wsUri(a).toString(),
+      { kind: 'image.test.access', index, manage })
+    const ready = () => poll('跳转到权限管理页', async () => {
+      const page = await vscode.commands.executeCommand<{ ready: boolean; uiState?: { section: string } }>(CMD.settingsPageInfo)
+      return page?.ready && page.uiState?.section === 'permissions' ? page : undefined
+    })
+    try {
+      await writeFile(target, '<svg xmlns="http://www.w3.org/2000/svg" width="79" height="18"><rect width="100%" height="100%" fill="blue"/></svg>')
+      await writeFile(wsUri(a).fsPath, text)
+      await writeFile(wsUri(b).fsPath, ['B', image, ''].join('\n'))
+      await openWithEditor(a)
+      await waitSessionReady(a)
+      const initial = await drawn(0)
+      assert(initial.paint?.imageAccess?.manage, '管理权限按钮应绘制可见')
+      await vscode.commands.executeCommand('onegayi.vsidian._test.nextImageAccessChoice', 'file')
+      await click(1)
+      const one = await drawn(1)
+      assert(one.imageProbe?.[0]?.state === 'error', '给 B 的授权不能自动扩大给 A')
+      await click(0, true)
+      await ready()
+      await vscode.commands.executeCommand('workbench.action.moveEditorToNextGroup')
+      await ready()
+      await drawn(1)
+      const records = await vscode.commands.executeCommand<import('../../../src/shared/permissions').PermissionRow[]>('onegayi.vsidian._test.permissions')
+      const row = records.find(r => r.target === target)
+      assert(row?.source === wsUri(b).fsPath && row.scope === 'note' && row.options.includes('workspace'), '应保留 B 与所属工作区选项：' + JSON.stringify({ records, target }))
+      await vscode.commands.executeCommand('onegayi.vsidian._test.nextPermissionExpansion', true)
+      await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'permissions.expand', id: row.id, scope: 'workspace' })
+      await drawn(2)
+      await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'permissions.revoke', id: row.id })
+      const revoked = await drawn(0)
+      assert(revoked.text === text && await readDisk(a) === text, '撤销不应改写笔记')
+      await vscode.commands.executeCommand(CMD.closeSettingsPage)
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+      await openWithEditor(a)
+      await waitSessionReady(a)
+      await drawn(0)
+    } finally {
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+      await rm(wsUri(a).fsPath, { force: true })
+      await rm(wsUri(b).fsPath, { force: true })
+      await rm(dir, { recursive: true, force: true })
+    }
+  }],
+  ['越界图片按嵌入笔记隔离：B 允许后 A 的同名图仍等待（#794）', async () => {
+    const dir = await mkdtemp(nodePath.join(nodePath.dirname(wsDir), 'vsidian-embed-pics-'))
+    const a = 'image-access-a.md'
+    const b = 'image-access-b.md'
+    const image = '![同一张](../' + nodePath.basename(dir) + '/same.svg)'
+    const observed = (v: ViewState, prompts: number, loaded: number) =>
+      v.paint?.imageAccess?.count === prompts &&
+      v.paint.imageAccess.widths.filter(width => width === 87).length === loaded
+    try {
+      await writeFile(nodePath.join(dir, 'same.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="87" height="24"><circle cx="12" cy="12" r="12"/></svg>')
+      await writeFile(wsUri(a).fsPath, ['# A', image, '![[image-access-b]]', ''].join('\n\n'))
+      await writeFile(wsUri(b).fsPath, ['# B', image, ''].join('\n\n'))
+      await openWithEditor(a)
+      await waitSessionReady(a)
+      await waitViewState(a, v => v.viewMode === 'live' && observed(v, 2, 0))
+      await vscode.commands.executeCommand('onegayi.vsidian._test.nextImageAccessChoice', 'file')
+      await vscode.commands.executeCommand(CMD.postToPanel, wsUri(a).toString(), { kind: 'image.test.access', index: 1 })
+      const live = await waitViewState(a, v => observed(v, 1, 1))
+      assert(live.imageProbe?.[0]?.state === 'error', '内部 Live 只应允许 B')
+      await vscode.commands.executeCommand('onegayi.vsidian.mode.toReading', wsUri(a))
+      const reading = await waitViewState(a, v => v.viewMode === 'reading' && observed(v, 1, 1))
+      assert(reading.imageProbe?.[0]?.state === 'error', '只读嵌入应使用 B 的授权，A 仍需主动操作')
+    } finally {
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor')
+      await rm(wsUri(a).fsPath, { force: true })
+      await rm(wsUri(b).fsPath, { force: true })
+      await rm(dir, { recursive: true, force: true })
+    }
+  }],
   ['图片弹窗与防误触：loaded 图挂按钮组、弹窗浮层绘制可见、导出消息经宿主日志，零写回（#212）', async () => {
     await openWithEditor('images.md')
     await waitSessionReady('images.md')
@@ -9047,18 +9247,18 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const post = (message: Record<string, unknown>) =>
       vscode.commands.executeCommand(CMD.postToPanel, uri, message)
 
-    // 1) 有效块右键（第一块 graph TD 内容行）：簇四项在场且全亮（绘制层）
+    // 1) 有效块右键（第一块 graph TD 内容行）：包含图像、SVG 复制，六项在场且全亮（绘制层）
     const firstBlockAnchor = diskBefore.indexOf('graph TD')
     await post({ kind: 'contextMenu.test.contextMenu', pos: firstBlockAnchor })
     const valid = await waitViewState('mermaid.md', (v) =>
-      v.paint?.contextMenu?.graphicOps != null && v.paint.contextMenu.graphicOps.commands.length === 4, 0, 60000)
+      v.paint?.contextMenu?.graphicOps != null, 0, 60000)
     const validCluster = valid.paint!.contextMenu!.graphicOps!
     assert(valid.paint!.contextMenu!.visible === true, '绘制层：菜单浮层应实际可见')
     assert(JSON.stringify(validCluster.commands) ===
-      JSON.stringify(['graphicPopup', 'graphicExportSvg', 'graphicExportPng', 'graphicCopySource']),
-      `有效块：graphicOps 四项平铺在场（实际 ${JSON.stringify(validCluster.commands)}）`)
+      JSON.stringify(['graphicPopup', 'graphicExportSvg', 'graphicExportPng', 'graphicCopySource', 'graphicCopyImage', 'graphicCopySvg']),
+      `有效块：graphicOps 六项平铺在场（实际 ${JSON.stringify(validCluster.commands)}）`)
     assert(validCluster.disabled.length === 0,
-      `渲染成功 + svg 能力在场：四项应全亮（实际置灰 ${JSON.stringify(validCluster.disabled)}）`)
+      `渲染成功 + svg 能力在场：六项应全亮（实际置灰 ${JSON.stringify(validCluster.disabled)}）`)
 
     // 2) 弹窗预览（menuClick graphicPopup）：复用既有弹窗——浮层在场且
     //    SVG 装载（paint.graphic 绘制层），随后经钩子关闭
@@ -9251,11 +9451,26 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await openWithEditor(file)
     await waitSessionReady(file)
     await waitViewState(file, v => v.jiebaEngine === 'builtin')
+    // #791：空自定义基址确定性失败，不依赖第二个外网域名。初装失败仍使用
+    // 内置分词；已装后失败不能撤回原资源或打断正在显示的正文。
+    const expectRejectedDownload = async (installed: boolean) => {
+      await vscode.commands.executeCommand(CMD.setSettings, { 'editor.wordSegmentSource': 'custom' })
+      await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'wordSegment.download' })
+      await poll('无效自定义源拒绝安装', async () => {
+        const state = await jiebaState()
+        return state.status === 'idle' && state.notice?.kind === 'download-failed' &&
+          state.notice.detail?.includes('invalid-custom-url') && state.installed === installed ? true : undefined
+      })
+      const engine = installed ? 'jieba' : 'builtin'
+      await waitViewState(file, v => v.jiebaEngine === engine && v.paint?.textVisible === true)
+    }
     try {
       assert(!(await jiebaState()).installed, 'jieba 用例应从未安装的资源开始')
       // 引擎选 jieba（资源未就位时 wordMotion 仍以 builtin 服务命令；资源
       // 经 wordSegment.state 到达后按需装载）
       await vscode.commands.executeCommand(CMD.setSettings, { 'editor.wordSegmentEngine': 'jieba' })
+      await expectRejectedDownload(false)
+      await vscode.commands.executeCommand(CMD.setSettings, { 'editor.wordSegmentSource': 'jsdelivr' })
       // 走产品消息触发宿主真实下载（jsdelivr 直下 + sha256 校验 + 落
       // globalStorage）——集成宿主便携目录每次全新，必为未安装态起步，
       // 每轮真实拉取约 4MB（**本套件唯一的外网下载依赖**：jsdelivr 不可达
@@ -9284,9 +9499,12 @@ export const cases: Array<[string, () => Promise<void>]> = [
       } catch (err) {
         throw new Error(`${(err as Error).message}；宿主 jieba 状态=${JSON.stringify(await jiebaState())}`)
       }
+      await expectRejectedDownload(true)
+      await checkJiebaMigration(file)
     } finally {
-      // 引擎键恢复默认（每用例前的设置重置面不含本键，显式复位避免跨用例泄漏）
-      await vscode.commands.executeCommand(CMD.setSettings, { 'editor.wordSegmentEngine': 'builtin' })
+      await vscode.commands.executeCommand(CMD.setSettings, {
+        'editor.wordSegmentEngine': 'builtin', 'editor.wordSegmentSource': 'jsdelivr',
+      })
     }
   }],
   ['快速操作条：流内绘制、选区按钮与标题菜单写回（#89）', async () => {

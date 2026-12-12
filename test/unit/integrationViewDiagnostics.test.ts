@@ -53,33 +53,54 @@ it('jieba 端到端不复用前项遗留的 LF 空标签，仍执行真实下载
   visit(source)
   expect(body).toBeDefined()
   const code = ts.transpile(`return (${body!.getText(source)})();`, { target: ts.ScriptTarget.ES2022 })
-  const run = new Function('openWithEditor', 'waitSessionReady', 'waitViewState', 'tabsOf', 'wsUri', 'vscode', 'CMD', 'poll', 'assert', code)
+  const run = new Function('openWithEditor', 'waitSessionReady', 'waitViewState', 'tabsOf', 'wsUri', 'vscode', 'CMD', 'poll', 'assert', 'checkJiebaMigration', code)
   let opened: string | undefined
   let engine = 'builtin'
+  let downloadSource = 'jsdelivr'
+  const attempts: string[] = []
   let installed = false
+  let notice: { kind: string; detail?: string } | null = null
   await run(async (file: string) => { opened = file }, async (file: string) => {
     if (file === 'lf.md') throw new Error('前一项留下了活动的 LF 标签，但没有会话')
     expect(file).toBe(opened)
   }, async (file: string, ready: (state: unknown) => boolean) => {
     expect(file).toBe(opened)
-    expect(ready({ jiebaEngine: installed ? engine : 'builtin' })).toBe(true)
+    const jiebaEngine = installed ? engine : 'builtin'
+    expect(ready({ jiebaEngine, paint: { textVisible: true } })).toBe(true)
+    if (notice?.kind === 'download-failed') {
+      expect(ready({ jiebaEngine, paint: { textVisible: false } })).toBe(false)
+    }
   }, (file: string, kind: string) => file === 'lf.md' && kind === 'vsidian' ? 1 : 0,
   (file: string) => ({ toString: () => `fixture:${file}` }), {
     commands: { executeCommand: async (command: string, value: Record<string, string>) => {
       if (command === 'session') return { found: false, panels: [] }
-      if (command === 'status') return { installed }
-      if (command === 'set') engine = value['editor.wordSegmentEngine']!
+      if (command === 'status') return { installed, status: 'idle', notice }
+      if (command === 'set') {
+        // SettingsService.apply 只合并本次设置补丁，切换下载源不会重置引擎。
+        engine = value['editor.wordSegmentEngine'] ?? engine
+        downloadSource = value['editor.wordSegmentSource'] ?? downloadSource
+      }
       if (command === 'settingsMessage') {
         expect(value).toEqual({ kind: 'wordSegment.download' })
         expect(engine).toBe('jieba')
-        installed = true
+        attempts.push(downloadSource)
+        if (downloadSource === 'custom') {
+          notice = { kind: 'download-failed', detail: 'invalid-custom-url' }
+        } else {
+          expect(downloadSource).toBe('jsdelivr')
+          installed = true
+          notice = { kind: 'downloaded' }
+        }
       }
     } },
   }, { sessionState: 'session', getJiebaState: 'status', setSettings: 'set', injectSettingsPageMessage: 'settingsMessage' },
   async (_label: string, sample: () => Promise<unknown>) => expect(await sample()).toBeDefined(),
-  (condition: unknown, message: string) => expect(condition, message).toBeTruthy())
+  (condition: unknown, message: string) => expect(condition, message).toBeTruthy(),
+  (file: string) => expect(file).toBe(opened))
+  expect(attempts).toEqual(['custom', 'jsdelivr', 'custom'])
   expect(installed).toBe(true)
   expect(engine).toBe('builtin')
+  expect(downloadSource).toBe('jsdelivr')
 })
 
 it.each([

@@ -51,6 +51,8 @@ async function activate(context) {
   definition = {
     setup(setupCtx) {
       stats.setupCount++
+      for (const name of ['xelatex', 'xdvipdfmx', 'pdftocairo']) setupCtx.tools?.register(name)
+      setupCtx.channel.handle('t02.toolStatus', ({ tool }) => setupCtx.tools?.check(tool))
       setupCtx.settings.registerPage({
         entry: 'dist/settings.js',
         css: ['dist/settings.css'],
@@ -60,6 +62,16 @@ async function activate(context) {
         // #353 T04 起定义须带展示名（title）——形状校验矩阵见 shared/addonSettings
         { key: 't02.flag', title: 'T02 flag', type: 'boolean', default: true },
       ])
+      // #799 仅可离线导入的最小清单（与存储夹具共用 abc 文件说明）。不在设置页模拟资源状态。
+      setupCtx.runtimeResources?.register([{
+        resource: 'chart', version: '1', compatible: true, platform: 'any', arch: 'any',
+        files: [{ name: 'data.bin', size: 3, sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' }],
+      }])
+      // 只取宿主提供的 HTTPS 根。页面请求切换 ID，不传 URL，不触发下载。
+      setupCtx.channel.handle('t02.customSource', async enabled => {
+        const source = enabled === true ? { id: 'custom', baseUrl: 'https://fixture.invalid/custom/' } : undefined
+        return (await setupCtx.runtimeResources?.setCustomSource?.(source))?.ok === true
+      })
       setupCtx.channel.handle('t02.settingsEcho', (payload) => {
         stats.settingsEchoCalls++
         return { echoed: payload, scope: 'setup' }

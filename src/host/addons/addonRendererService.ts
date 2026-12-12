@@ -22,6 +22,7 @@ import {
   builtinRendererLanguages,
   emptyAddonRendererStore,
   parseAddonRendererStore,
+  rendererMatchesLanguage,
   rendererProviderId,
   selectEffectiveRenderers,
   type AddonRendererCandidate,
@@ -173,11 +174,11 @@ export class AddonRendererService {
       batches: this.store.batches,
       ...(themeContext ? { theme: themeContext } : {}),
     })
-    if (this.lastTable !== null && tablesEqual(this.lastTable, { providers: candidates, languages: selection.languages })) {
+    if (this.lastTable !== null && tablesEqual(this.lastTable, { providers: candidates, ...selection })) {
       return this.lastTable
     }
     this.tableVersion += 1
-    this.lastTable = { version: this.tableVersion, providers: candidates, languages: selection.languages }
+    this.lastTable = { version: this.tableVersion, providers: candidates, ...selection }
     return this.lastTable
   }
 
@@ -230,7 +231,7 @@ export class AddonRendererService {
     }
     const addonId = provider.slice(0, separator)
     const rendererId = provider.slice(separator + 1)
-    return this.candidates.get(addonId)?.some((info) => info.rendererId === rendererId && info.languages.some((l) => l.trim() === language)) === true
+    return this.candidates.get(addonId)?.some(info => info.rendererId === rendererId && rendererMatchesLanguage(info, language)) === true
   }
 
   private async persist(): Promise<void> {
@@ -241,27 +242,29 @@ export class AddonRendererService {
   }
 }
 
+function providerKey(info: AddonRendererProviderInfo): string {
+  return JSON.stringify([info.rendererId, info.label, info.languages.map(l => l.trim()).sort(),
+    info.aliases?.map(l => l.trim()).sort() ?? [], !!info.caseInsensitive,
+    [...info.modes].sort(), [...info.exportFormats].sort()])
+}
+
 function providerSetsEqual(a: readonly AddonRendererProviderInfo[], b: readonly AddonRendererProviderInfo[]): boolean {
   if (a.length !== b.length) {
     return false
   }
-  const keyOf = (info: AddonRendererProviderInfo) =>
-    JSON.stringify([info.rendererId, info.label, [...info.languages].map((l) => l.trim()).sort(), [...info.modes].sort(), [...info.exportFormats].sort()])
-  const keysA = a.map(keyOf).sort()
-  const keysB = b.map(keyOf).sort()
+  const keysA = a.map(providerKey).sort()
+  const keysB = b.map(providerKey).sort()
   return keysA.every((key, i) => key === keysB[i])
 }
 
 function tablesEqual(
   a: AddonRenderersTablePayload,
-  b: { providers: readonly AddonRendererCandidate[]; languages: AddonRenderersTablePayload['languages'] },
+  b: Omit<AddonRenderersTablePayload, 'version'>,
 ): boolean {
   const keyOf = (table: typeof b) =>
     JSON.stringify([
-      table.providers
-        .map((p) => [p.addonId, p.rendererId, p.label, [...p.languages].map((l) => l.trim()).sort(), [...p.modes].sort(), [...p.exportFormats].sort()])
-        .sort(),
-      table.languages.map((l) => [l.language, l.effective, l.source]).sort(),
+      table.providers.map(p => [p.addonId, providerKey(p)]).sort(),
+      table.languages, table.foldedLanguages,
     ])
   return keyOf(a) === keyOf(b)
 }

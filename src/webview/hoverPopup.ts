@@ -54,7 +54,7 @@
 // setter 注入（imagePopup 的 setImagePopupContext 形态；syncController
 // mount 注入、dispose 清空）。
 import type { ImageResultPayload } from './imageResource'
-import { IMAGE_CLASS_NAMES, ImageResourceManager, isDirectImageSrc } from './imageResource'
+import { IMAGE_CLASS_NAMES, ImageResourceManager, isDirectImageSrc, nextSharedImageRequestId } from './imageResource'
 import { GRAPHIC_CHROME_CLASS_NAMES, buildImageChrome } from './graphicBlockChrome'
 import { openImagePopup } from './imagePopup'
 import { isImageFileExtension } from '../shared/imageRefresh'
@@ -665,7 +665,8 @@ export function hoverPopupProbe(): {
   // #336 图片目标的渲染帧在 scrollEl 层（虚拟视图拥有 contentEl）——采集范围扩到浮层容器（已应用 src 口径不变）
   for (const img of Array.from(popup.container.querySelectorAll('img'))) {
     const src = img.getAttribute('src')
-    if (src !== null && src !== '') {
+    // 独立图片目标保持既有地址观测；笔记内获准的图片快照不写入诊断。
+    if (src && (popup.imageFrame?.contains(img) || !src.startsWith('data:'))) {
       imageSrcs.push(src)
     }
   }
@@ -1712,6 +1713,8 @@ function applyHoverContent(state: HoverPopupState, message: Extract<HoverPreview
     // 同 fsPath 未保存刷新也必须先续交根 B 的来源，再挂子卡发 C 请求。
     ensureWatch(state, message.target.fsPath, message.sourceLeaseId)
     return true
+  }, () => {
+    if (popup === state && state.display === 'content') requestReload(state, true)
   })
   if (!rendered) {
     if (context) releaseRefSourceLease(context, message.sourceLeaseId)
@@ -1892,6 +1895,7 @@ function applyHoverImageContent(
   state.contentEl.textContent = ''
   const manager = new ImageResourceManager({
     isDirectSrc: isDirectImageSrc,
+    allocateRequestId: nextSharedImageRequestId,
     requestHost: (src, reqId) => {
       const ctx = context
       const session = ctx?.session()

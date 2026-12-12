@@ -26,6 +26,8 @@ import { AddonRefViewsRuntime } from './addonRefViews'
 import { addonCm6LanguageSubset, installAddonPageLoader } from './addonPageLoader'
 import { createAddonViewIdentityFacet } from './addonViewIdentity'
 import { setAddonRenderersBridge } from './addonRenderers'
+import { installRendererSources } from './rendererSources'
+import { isRendererReply } from '../shared/rendererReferences'
 import { setThemeEnvironmentHub } from './addonThemeEnvironment'
 import { isVscodeDarkBody } from './syncController'
 import { bindAddonFaultReporter, graphicProviderAddonOwnerOf } from './graphicRenderers'
@@ -163,6 +165,7 @@ const addonRenderers = setAddonRenderersBridge((message) => {
     postMessage(message)
   }
 })
+const rendererSources = installRendererSources(postMessage)
 // #546 T07 页面明暗环境 hub（SDK themeEnvironment 面的数据源）：初始值
 // 按 body class 就地播种（宿主 ready/事件推送到达前 SDK get 可用），
 // 权威值随 addonThemeEnvironment.changed 消息更新（等值跳过）
@@ -235,6 +238,7 @@ const addonLoader = installAddonPageLoader({
   hostSettingsSnapshot: () => controller.settingsSnapshotNow(),
   // #546 T07 主题环境面：SDK themeEnvironment 的后端（hub 页面级一份）
   themeEnvironment,
+  navigateSettings: postMessage,
   send: (outbound) => postMessage({ kind: 'addonPage.outbound', outbound }),
 })
 // T12（#361）：故障上报槽接线（装载器在场后升级生效）——各 runtime 与
@@ -303,6 +307,10 @@ window.addEventListener('message', (event) => {
     return
   }
   // T09（#358）：宿主渲染提供者生效表广播（等值跳过；变化即热切换）
+  if (isRendererReply(event.data)) {
+    rendererSources.receive(event.data)
+    return
+  }
   if (isHostToWebview(event.data) && event.data.kind === 'addonRenderers.table') {
     addonRenderers.applyTable(event.data.table)
     return

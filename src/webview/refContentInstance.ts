@@ -13,6 +13,8 @@
 import type { HoverPreviewResult, HoverPreviewScope, WebviewToHost } from '../shared/protocol'
 import type { ReadingBlock } from './readingBlocks'
 import { splitReadingBlocks } from './readingBlocks'
+import { dynamicRenderedFenceLanguageSnapshot } from '../shared/mermaid'
+import { addonRenderersBridge } from './addonRenderers'
 import { createReadingBlockElement } from './readingView'
 import { VirtualReadingView, type ReadingViewStats } from './readingVirtualView'
 import { createSourcedImageManager, mountRefContentBlock, refreshRefCodeHighlight } from './refReadingContent'
@@ -36,7 +38,7 @@ import {
 const CACHE_MAX_ENTRIES = 4
 const CACHE_MAX_BYTES = 2 * 1024 * 1024
 const CACHE_MAX_ENTRY_BYTES = 512 * 1024
-const parsedBlockCache = new Map<string, { version: number; text: string; blocks: ReadingBlock[]; bytes: number }>()
+const parsedBlockCache = new Map<string, { version: number; text: string; blocks: ReadingBlock[]; bytes: number; languages: ReadonlySet<string> }>()
 let cacheBytes = 0
 let sharedParses = 0
 let sharedHits = 0
@@ -57,7 +59,8 @@ function discardCached(path: string): void {
 
 function parsedBlocksFor(loaded: RefLoadedContent): { blocks: ReadingBlock[]; parsedNow: boolean; bytes: number } {
   const cached = parsedBlockCache.get(loaded.fsPath)
-  if (cached?.version === loaded.version && cached.text === loaded.text) {
+  const languages = dynamicRenderedFenceLanguageSnapshot()
+  if (cached?.version === loaded.version && cached.text === loaded.text && cached.languages === languages) {
     parsedBlockCache.delete(loaded.fsPath)
     parsedBlockCache.set(loaded.fsPath, cached)
     sharedHits++
@@ -78,7 +81,7 @@ function parsedBlocksFor(loaded: RefLoadedContent): { blocks: ReadingBlock[]; pa
     discardCached(parsedBlockCache.keys().next().value!)
     cacheEvictions++
   }
-  parsedBlockCache.set(loaded.fsPath, { version: loaded.version, text: loaded.text, blocks, bytes })
+  parsedBlockCache.set(loaded.fsPath, { version: loaded.version, text: loaded.text, blocks, bytes, languages })
   cacheBytes += bytes
   return { blocks, parsedNow: true, bytes }
 }
@@ -407,6 +410,7 @@ export interface RefMountOptions extends RefContentSurface {}
 
 /** 窄挂载接口：容器负责位置、可用空间、requestMeasure 与请求仲裁。 */
 export class RefContentMount {
+  private renewGraphics?: () => void
   private released = false
   private target: RefLoadedContent | RefLoadedTextContent | null = null
   private images: ImageResourceManager | null = null
@@ -445,6 +449,14 @@ export class RefContentMount {
     private readonly onRelease: () => void,
   ) {
     this.generation = generation
+    // 已挂载的悬停或嵌入也可能先于组件登记。共享切块只缓存 HTML，重派发始终使用本实例的目标。
+    const stop = addonRenderersBridge()?.onTableChanged(change => {
+      if (!change.changedLanguages.length || !this.target || 'kind' in this.target || this.released) return
+      // 变更语言按声明或折叠键送达，围栏仍是原拼写。这里只筛选需要重切的目标，实际匹配由切块器判断。
+      const text = this.target.text.toLowerCase()
+      if (change.changedLanguages.some(language => text.includes(language.toLowerCase()))) this.renewGraphics?.()
+    })
+    if (stop) this.onDispose(stop)
     this.view = options.strategy === 'virtual' ? this.createVirtualView() : null
     // #258：滚轮事件可能只是驱动外层（卡已到边由滚动链接续外层，或事件
     // target 在卡域边界附近穿过）——内层未实际滚动就不构成新阅读意图。
@@ -550,7 +562,9 @@ export class RefContentMount {
     this.onDispose(() => el.removeEventListener(type, listener))
   }
 
-  render(loaded: RefLoadedContent | RefLoadedTextContent, beforeMount?: (bytes: number) => boolean): boolean {
+  render(
+    loaded: RefLoadedContent | RefLoadedTextContent, beforeMount?: (bytes: number) => boolean, renewGraphics?: () => void,
+  ): boolean {
     if (this.released) return false
     if ('kind' in loaded && loaded.kind === 'text') {
       return this.renderTextContent(loaded, beforeMount)
@@ -562,6 +576,7 @@ export class RefContentMount {
     }
     this.clear()
     this.target = loaded
+    this.renewGraphics = renewGraphics
     // text 分支已在前置 return 分派；此处 loaded 收窄为 Markdown 形态
     const mdLoaded = loaded as RefLoadedContent
     const parsed = parsedBlocksFor(mdLoaded)
@@ -574,6 +589,7 @@ export class RefContentMount {
       session: this.options.session,
       send: this.options.send,
       sourceDocUri: () => this.target?.fsPath ?? '',
+      occurrence: this.instance.source.occurrence,
     })
     // #570（T05）：属性资源订阅面（B 身份）+ 文档样式资源端口（同身份——
     // B 的 <style> 产物内 url()/字体按 B 目录解析，与 img 管理器同一身份面）
@@ -876,6 +892,7 @@ export class RefContentMount {
     this.images?.dispose()
     this.images = null
     this.htmlResources = null // #570：随装载目标清退（块级订阅已随 unmount 退订）
+    this.renewGraphics = undefined
     this.target = null
     if (!this.view) this.options.contentEl.textContent = ''
   }
@@ -949,7 +966,17 @@ export class RefContentMount {
     const cleanups: Array<() => void> = []
     this.blocks.set(el, cleanups)
     contentBlockMounts++
+    const mdTarget = this.target !== null && !('kind' in this.target) ? this.target : null
     mountRefContentBlock(el, {
+      rendererFrame: mdTarget ? () => {
+        const current = this.target
+        if (!current || 'kind' in current || current.fsPath !== mdTarget.fsPath || this.released) return
+        return {
+          target: { kind: 'reading', occurrence: this.instance.source.occurrence },
+          version: current.version, revision: current, text: () => current.text,
+          current: () => !this.released && this.target === current,
+        }
+      } : undefined,
       images: this.images,
       codeHighlight: this.options.codeHighlight(),
       // P2-03（#280）：内容范围恒全文——frontmatter 属性区随全文内容
@@ -967,7 +994,6 @@ export class RefContentMount {
       ...(this.docScope ? { docScope: this.docScope } : {}),
     })
     // #340：text 内容无 Markdown 嵌入块语义（块挂载仅 markdown 路径可达）
-    const mdTarget = this.target !== null && !('kind' in this.target) ? this.target : null
     if (mdTarget && el.dataset['vsidianEmbedInner'] !== undefined) {
       this.options.onEmbedBlockMounted?.(el, mdTarget)
     }

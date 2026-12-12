@@ -18,6 +18,8 @@
 // 本层不触碰编辑器状态与文档文本（图片是纯显示资源，零写回契约的使用方
 // 由 syncController 保证；重试点击会阻断冒泡以免触发外层链接导航）。
 import { t } from '../shared/i18n'
+import type { ImageAccess } from '../shared/imageRefresh'
+import { bindLocale } from './localeDom'
 import { IMAGE_SIZE_PERCENT_MAX, percentToPxWidth } from '../shared/imageSize'
 
 /** 槽位状态（stable class/data 入口，样式见 main.css 与选择器映射表） */
@@ -102,7 +104,10 @@ export interface ImageManagerDeps {
   /** 远程直连图源判定（http/https）：true 时应用原始 src，不经宿主 */
   isDirectSrc(src: string): boolean
   /** 发起宿主解析请求（非直连图源；reqId 由管理器分配并自增） */
-  requestHost(src: string, reqId: number): void
+  requestHost(src: string, reqId: number, access?: 'check' | 'request'): void
+  manageAccess?(): void
+  /** 主文、悬停和引用阅读共用 image.result 通道，不能各从 1 起号。 */
+  allocateRequestId?(): number
   /** 首个非直连条目建立（#201 周期核验调度启动数据源） */
   onBecomeActive?(): void
   /** 非直连条目全部回收（#201「无活跃槽位则停止计时」） */
@@ -125,6 +130,7 @@ export function normalizeImgSrc(src: string): string {
 export interface ImageResultPayload {
   reqId: number
   ok: boolean
+  access?: ImageAccess
   src?: string
   reason?: string
   detail?: string
@@ -141,7 +147,10 @@ export interface ActiveImageEntry {
 }
 
 interface ImageEntry {
-  status: 'pending' | 'ok' | 'error'
+  status: 'pending' | 'ok' | 'error' | 'once'
+  rawSrc: string
+  markdown: boolean
+  access?: ImageAccess
   /** 解析成功后的可加载地址（直连图源为原始 src） */
   src?: string
   reason?: string
@@ -154,8 +163,8 @@ interface ImageEntry {
 }
 
 interface SlotRecord {
-  rawSrc: string
   entry: ImageEntry
+  dismissAccess?: () => void
   /** 实际承载图片的元素（阅读 = 槽位自身；live = render 回调创建的 img） */
   img: HTMLImageElement | null
   render?: (slot: HTMLElement, src: string) => HTMLImageElement
@@ -173,6 +182,20 @@ interface SlotRecord {
    *  收口（PDF 导出等以「槽位终态」为完成信号，不能无限等待） */
   directTimer?: ReturnType<typeof setTimeout>
 }
+
+let sharedImageSeq = 0
+export function nextSharedImageRequestId(): number { return ++sharedImageSeq }
+
+// 仅对当前页面还在等待的槽位广播；每个命中项重新请求，宿主仍复核其来源。
+type ImageScope = Extract<ImageAccess, { source: string }>
+const waitingAccess = new Set<(scope: ImageScope) => void>()
+const activeManagers = new Set<ImageResourceManager>()
+
+/** 面板内只有一个宿主桥；嵌入、悬停、弹窗和主编辑器各自重走原来源通道。 */
+export function refreshImagePermissions(revokedId?: number): void {
+  for (const manager of activeManagers) manager.recheckPermissions(revokedId)
+}
+function imageKey(raw: string, markdown: boolean): string { return (markdown ? 'md:' : 'raw:') + raw }
 
 export class ImageResourceManager {
   private readonly deps: ImageManagerDeps
@@ -198,7 +221,7 @@ export class ImageResourceManager {
     slot: HTMLElement,
     rawSrc: string,
     render?: (slot: HTMLElement, src: string) => HTMLImageElement,
-    opts?: { sweepOnDisconnect?: boolean },
+    opts?: { sweepOnDisconnect?: boolean; markdown?: boolean },
   ): void {
     if (this.slots.has(slot)) {
       return
@@ -212,23 +235,24 @@ export class ImageResourceManager {
     if (slot instanceof HTMLImageElement) {
       slot.draggable = false
     }
-    let entry = this.entries.get(rawSrc)
+    const markdown = opts?.markdown === true
+    const key = imageKey(rawSrc, markdown)
+    let entry = this.entries.get(key)
     if (!entry) {
       if (this.deps.isDirectSrc(rawSrc)) {
-        entry = { status: 'ok', src: rawSrc, direct: true, waiters: new Set() }
-        this.entries.set(rawSrc, entry)
+        entry = { rawSrc, markdown, status: 'ok', src: rawSrc, direct: true, waiters: new Set() }
+        this.entries.set(key, entry)
       } else {
-        const reqId = ++this.nextReqId
-        entry = { status: 'pending', reqId, direct: false, waiters: new Set() }
+        const reqId = this.deps.allocateRequestId?.() ?? ++this.nextReqId
+        entry = { rawSrc, markdown, status: 'pending', reqId, direct: false, waiters: new Set() }
         // 先入表再发请求：同步实现的 requestHost（测试直驱）产出的结果
         // 才能路由回本条目
-        this.entries.set(rawSrc, entry)
+        this.entries.set(key, entry)
         this.notifyActivity() // 首个非直连条目：启动周期核验（#201）
-        this.deps.requestHost(rawSrc, reqId)
+        this.deps.requestHost(rawSrc, reqId, markdown ? 'check' : undefined)
       }
     }
     const record: SlotRecord = {
-      rawSrc,
       entry,
       img: null,
       render,
@@ -257,7 +281,7 @@ export class ImageResourceManager {
     slot.addEventListener('click', record.onClick)
     if (entry.status === 'ok') {
       this.applyToSlot(slot, record, entry.src!)
-    } else if (entry.status === 'error') {
+    } else if (entry.status === 'error' || entry.status === 'once') {
       this.setSlotState(slot, 'error', entry.reason)
     } else {
       this.setSlotState(slot, 'loading')
@@ -277,6 +301,7 @@ export class ImageResourceManager {
     if (record.errorAltApplied) {
       this.restoreAlt(slot)
     }
+    record.dismissAccess?.()
     this.slots.delete(slot)
     this.clearDirectTimer(record)
     record.entry.waiters.delete(slot)
@@ -294,7 +319,7 @@ export class ImageResourceManager {
     )
     if (record.entry.waiters.size === 0) {
       // 条目回收：解析结果字符串一并释放（回视口时重新请求）
-      this.entries.delete(record.rawSrc)
+      this.entries.delete(imageKey(record.entry.rawSrc, record.entry.markdown))
       this.notifyActivity() // 非直连条目可能归零：停止周期核验（#201）
     }
   }
@@ -324,6 +349,7 @@ export class ImageResourceManager {
     const reattach: Array<{
       slot: HTMLElement
       rawSrc: string
+      markdown: boolean
       render?: (slot: HTMLElement, src: string) => HTMLImageElement
       sweepOnDisconnect?: boolean
     }> = []
@@ -332,11 +358,11 @@ export class ImageResourceManager {
       if (!record) {
         continue
       }
-      reattach.push({ slot, rawSrc: record.rawSrc, render: record.render, sweepOnDisconnect: record.sweepOnDisconnect })
+      reattach.push({ slot, rawSrc: record.entry.rawSrc, markdown: record.entry.markdown, render: record.render, sweepOnDisconnect: record.sweepOnDisconnect })
       this.detach(slot)
     }
     for (const item of reattach) {
-      this.attach(item.slot, item.rawSrc, item.render, { sweepOnDisconnect: item.sweepOnDisconnect })
+      this.attach(item.slot, item.rawSrc, item.render, item)
     }
   }
 
@@ -353,17 +379,29 @@ export class ImageResourceManager {
       return // 未知/迟到 reqId：无在途条目，丢弃（#201 代次守卫）
     }
     if (msg.ok && typeof msg.src === 'string') {
-      matched.status = 'ok'
-      matched.src = msg.src
+      // 一次性授权只应用于这轮在场的槽位；后挂载的同图也不能复用其内容。
+      if (msg.access?.kind === 'once') {
+        matched.status = 'once'
+        matched.access = { ...msg.access, kind: 'required' }
+        matched.reason = 'outside-workspace'
+      } else {
+        matched.status = 'ok'
+        matched.src = msg.src
+        matched.access = msg.access
+      }
       for (const slot of matched.waiters) {
         const record = this.slots.get(slot)
         if (record) {
           this.applyToSlot(slot, record, msg.src!)
         }
       }
+      if (msg.access?.kind === 'file' || msg.access?.kind === 'directory') {
+        for (const refresh of [...waitingAccess]) refresh(msg.access)
+      }
       return
     }
     matched.status = 'error'
+    matched.access = matched.markdown ? msg.access : undefined
     matched.reason = msg.reason ?? 'read-error'
     matched.detail = msg.detail
     for (const slot of matched.waiters) {
@@ -379,7 +417,20 @@ export class ImageResourceManager {
    */
   invalidate(srcs: readonly string[]): void {
     for (const raw of srcs) {
-      this.rebuildEntry(normalizeImgSrc(raw))
+      this.rebuildEntry(imageKey(normalizeImgSrc(raw), false))
+      this.rebuildEntry(imageKey(normalizeImgSrc(raw), true))
+    }
+  }
+
+  recheckPermissions(revokedId?: number): void {
+    for (const [key, entry] of [...this.entries]) {
+      if (!entry.markdown || entry.direct || entry.status === 'once') continue
+      // 尚未收到图片结果时不知道记录号，越界候选必须也换 reqId，迟到结果才不会复活。
+      const pending = entry.status === 'pending' && (entry.rawSrc.includes('..') || /%2e/i.test(entry.rawSrc))
+      const grantId = entry.access && 'grantId' in entry.access ? entry.access.grantId : undefined
+      if (revokedId === undefined ? entry.access?.kind === 'required' : pending || grantId === revokedId) {
+        this.rebuildEntry(key)
+      }
     }
   }
 
@@ -390,7 +441,7 @@ export class ImageResourceManager {
    */
   activeEntries(): ActiveImageEntry[] {
     const out: ActiveImageEntry[] = []
-    for (const [src, entry] of this.entries) {
+    for (const entry of this.entries.values()) {
       if (entry.direct) {
         continue
       }
@@ -399,11 +450,12 @@ export class ImageResourceManager {
       const state: ActiveImageEntry['state'] =
         slotState === 'loaded' || slotState === 'error' ? slotState : 'loading'
       out.push({
-        src,
+        src: entry.rawSrc,
         state,
         reason: entry.status === 'error' ? entry.reason : undefined,
         detail: entry.status === 'error' ? entry.detail : undefined,
-        appliedSrc: entry.status === 'ok' ? entry.src : undefined,
+        // 数据快照不进入诊断与嵌入探针；解码结果由视图的 naturalWidth 提供。
+        appliedSrc: entry.status === 'ok' && !entry.src?.startsWith('data:') ? entry.src : undefined,
       })
     }
     return out
@@ -456,9 +508,11 @@ export class ImageResourceManager {
     }
     if (has && !this.activityNotified) {
       this.activityNotified = true
+      activeManagers.add(this)
       this.deps.onBecomeActive?.()
     } else if (!has && this.activityNotified) {
       this.activityNotified = false
+      activeManagers.delete(this)
       this.deps.onBecomeIdle?.()
     }
   }
@@ -469,14 +523,15 @@ export class ImageResourceManager {
    * 新 reqId 重发请求。旧 reqId 的迟到结果匹配不到任何 pending 条目，
    * 自然丢弃。
    */
-  private rebuildEntry(rawSrc: string): ImageEntry | null {
-    const old = this.entries.get(rawSrc)
+  private rebuildEntry(key: string, request = false): ImageEntry | null {
+    const old = this.entries.get(key)
     if (!old || old.direct) {
       return null
     }
-    this.entries.delete(rawSrc)
-    const reqId = ++this.nextReqId
-    const fresh: ImageEntry = { status: 'pending', reqId, waiters: old.waiters, direct: false }
+    this.entries.delete(key)
+    const { rawSrc, markdown } = old
+    const reqId = this.deps.allocateRequestId?.() ?? ++this.nextReqId
+    const fresh: ImageEntry = { rawSrc, markdown, status: 'pending', reqId, waiters: old.waiters, direct: false }
     for (const slot of [...fresh.waiters]) {
       const record = this.slots.get(slot)
       if (!record) {
@@ -489,12 +544,12 @@ export class ImageResourceManager {
     }
     if (fresh.waiters.size === 0) {
       // 重建瞬间槽位已全部离场：直接回收（notifyActivity 保持计数一致）
-      this.entries.delete(rawSrc)
+      this.entries.delete(key)
       this.notifyActivity()
       return null
     }
-    this.entries.set(rawSrc, fresh)
-    this.deps.requestHost(rawSrc, reqId)
+    this.entries.set(key, fresh)
+    this.deps.requestHost(rawSrc, reqId, markdown ? (request ? 'request' : 'check') : undefined)
     return fresh
   }
 
@@ -550,6 +605,8 @@ export class ImageResourceManager {
   }
 
   private setSlotState(slot: HTMLElement, state: ImageSlotState, reason?: string): void {
+    const record = this.slots.get(slot)
+    record?.dismissAccess?.()
     slot.dataset['vsidianImgState'] = state
     for (const s of ['loading', 'loaded', 'error'] as const) {
       slot.classList.toggle(IMAGE_CLASS_NAMES.state(s), s === state)
@@ -566,11 +623,72 @@ export class ImageResourceManager {
     )
     if (state === 'error') {
       slot.dataset['vsidianImgReason'] = reason ?? 'unknown'
-      slot.setAttribute('data-tooltip', imageErrorTitle(reason))
-      this.applyErrorAlt(slot, imageErrorTitle(reason))
+      const access = record?.entry.access
+      if (record && access?.kind === 'required') {
+        this.showAccess(slot, record, access)
+        return
+      }
+      const text = access?.kind === 'save' ? t('imageAccess.save') : access?.kind === 'unsafe' ? t('imageAccess.unsafe')
+        : access?.kind === 'large' ? t('imageAccess.large') : imageErrorTitle(reason)
+      slot.setAttribute('data-tooltip', text)
+      this.applyErrorAlt(slot, text)
     } else {
       delete slot.dataset['vsidianImgReason']
       this.restoreAlt(slot)
+    }
+  }
+
+  /** 只在主动点击时申请。阅读模式保留原 img，Live 在原 widget 内等待。 */
+  private showAccess(slot: HTMLElement, record: SlotRecord, access: ImageScope): void {
+    // 撤权清除 src 不一定触发 img.error；不能让已解码时的贴图宽度继续约束提示。
+    const frame = slot instanceof HTMLImageElement ? slot.parentElement : slot
+    frame?.classList.remove(IMAGE_CLASS_NAMES.sized)
+    const prompt = document.createElement('span')
+    prompt.className = 'vsidian-image-access'
+    const file = document.createElement('bdi')
+    file.textContent = access.target.split(/[\\/]/).pop()!
+    file.setAttribute('data-tooltip', access.target)
+    const reason = document.createElement('span')
+    bindLocale(reason, 'text', 'imageAccess.outside')
+    const button = document.createElement('button')
+    button.type = 'button'
+    bindLocale(button, 'text', 'imageAccess.allow')
+    const key = imageKey(record.entry.rawSrc, true)
+    button.addEventListener('mousedown', event => { event.preventDefault(); event.stopPropagation() })
+    button.addEventListener('click', event => {
+      event.preventDefault()
+      event.stopPropagation()
+      if (this.slots.get(slot) === record && prompt.isConnected) this.rebuildEntry(key, true)
+    })
+    prompt.append(file, reason, button)
+    if (this.deps.manageAccess) {
+      const manage = document.createElement('button')
+      manage.type = 'button'
+      manage.className = 'vsidian-image-access-manage'
+      bindLocale(manage, 'text', 'permissions.manage')
+      manage.addEventListener('mousedown', event => { event.preventDefault(); event.stopPropagation() })
+      manage.addEventListener('click', event => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (this.slots.get(slot) === record && prompt.isConnected) this.deps.manageAccess?.()
+      })
+      prompt.append(manage)
+    }
+    slot.dataset['vsidianAccess'] = 'required'
+    if (slot instanceof HTMLImageElement) slot.after(prompt)
+    else slot.replaceChildren(prompt)
+    const refresh = (scope: ImageScope) => {
+      if (scope.source !== access.source || !waitingAccess.has(refresh)) return
+      const target = scope.target
+      const prefix = /[\\/]$/.test(target) ? target : target + (target.startsWith('/') ? '/' : '\\')
+      if (scope.kind === 'directory' ? access.target.startsWith(prefix) : target === access.target) this.rebuildEntry(key)
+    }
+    waitingAccess.add(refresh)
+    record.dismissAccess = () => {
+      waitingAccess.delete(refresh)
+      delete slot.dataset['vsidianAccess']
+      prompt.remove()
+      record.dismissAccess = undefined
     }
   }
 
@@ -623,7 +741,7 @@ export class ImageResourceManager {
 
   private handleRetryClick(slot: HTMLElement, event: MouseEvent): void {
     const record = this.slots.get(slot)
-    if (!record || slot.dataset['vsidianImgState'] !== 'error') {
+    if (!record || record.dismissAccess || slot.dataset['vsidianImgState'] !== 'error') {
       return
     }
     // 阻断冒泡：错误态重试不得触发外层 <a> 导航或容器级点击语义
@@ -639,7 +757,7 @@ export class ImageResourceManager {
     if (entry.status === 'error') {
       // 宿主解析失败：条目作废重建发起新请求（同 src 的其他槽位一并刷新；
       // 旧 reqId 结果因重建被丢弃——与 #201 invalidate 同一代次守卫）
-      this.rebuildEntry(record.rawSrc)
+      this.rebuildEntry(imageKey(entry.rawSrc, entry.markdown))
     }
     // pending：在途请求到达后自然迁移，不重复发起
   }

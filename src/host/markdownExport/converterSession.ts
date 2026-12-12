@@ -1,9 +1,20 @@
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path'
 import { isMap, isScalar, parseDocument } from 'yaml'
-import type { DiagramSession, DiagramSessionContext, ExportDrawingStatus } from '../../../vendor/obsidian-export/cli-ts/dist/contracts'
+import type { DiagramSessionContext, ExportDrawingStatus } from '../../../vendor/obsidian-export/cli-ts/dist/contracts'
 import type { AddonExportEmbedTarget, AddonExportFormat, AddonExportTheme } from '../../shared/addonExportApi'
 import { t } from '../../shared/i18n'
 import type { AddonExportConverterService, AddonExportFaultHandler } from '../addons/addonExportConverters'
+import { scanExportFences, type ExportBatch, type ExportFence } from '../exportPreflight'
+import type { createExportPreflight } from '../exportPreflightWiring'
+import type { MarkdownDiagramSession, MarkdownFence, MarkdownSnapshot } from './fenceSnapshots'
+
+export class MarkdownPreflightCancelled extends Error {}
+
+/** 会话清理后仍须复核已写入暂存区的图片，直到目录发布或回滚结束。 */
+export interface MarkdownPublicationGuard {
+  current(): boolean
+  release(): Promise<void>
+}
 
 interface DiagramSettings {
   convertEmbeddedDrawings: boolean
@@ -14,6 +25,8 @@ interface DiagramSettings {
 
 interface HostDiagramSessionOptions {
   converters: AddonExportConverterService
+  prepare?: ReturnType<typeof createExportPreflight>
+  holdForPublication?(guard: MarkdownPublicationGuard): void
   settings: DiagramSettings
   resolveTheme: (theme: DiagramSettings['diagramTheme']) => AddonExportTheme
   vaultRoot: string
@@ -30,6 +43,29 @@ const inScope = (root: string, path: string) => {
   return suffix !== '..' && !suffix.startsWith('..' + sep) && !isAbsolute(suffix)
 }
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
+const languageOf = (fence: MarkdownFence) => fence.info.trim().split(/\s+/u, 1)[0].toLowerCase()
+
+/** 用原文件、原行号连接两种解析结果。同码可能重复，未闭合或来源不确定时不能触发授权。 */
+function collectFences(
+  occurrences: readonly MarkdownFence[], selected: (language: string) => boolean, indices: WeakMap<MarkdownFence, number>,
+): ExportFence[] {
+  const fences: ExportFence[] = []
+  const scans = new Map<MarkdownSnapshot, Map<number, ExportFence>>()
+  for (const fence of occurrences) {
+    if (!selected(languageOf(fence)) || !fence.origin) continue
+    const { snapshot, line } = fence.origin
+    let byLine = scans.get(snapshot)
+    if (!byLine) {
+      byLine = new Map(scanExportFences(snapshot).map(item => [item.line, item]))
+      scans.set(snapshot, byLine)
+    }
+    const item = byLine.get(line)
+    if (!item || item.target.info.trim() !== fence.info.trim()) continue
+    indices.set(fence, fences.length)
+    fences.push(item)
+  }
+  return fences
+}
 
 function retainedCompanion(companions: ReadonlySet<string> | undefined, preferred: AddonExportFormat): string | undefined {
   if (!companions?.size) return undefined
@@ -117,12 +153,19 @@ function indexDirectoryOutputs(root: string, files: readonly string[]) {
 }
 
 async function openSession(
-  { converters, settings, resolveTheme, vaultRoot, readFileText, writeBytes, reportAddonFault }: HostDiagramSessionOptions,
+  { converters, settings, resolveTheme, vaultRoot, readFileText, writeBytes, reportAddonFault, prepare,
+    holdForPublication }: HostDiagramSessionOptions,
   context: DiagramSessionContext,
-): Promise<DiagramSession> {
+): Promise<MarkdownDiagramSession> {
   const signal = context.signal ?? new AbortController().signal
   signal.throwIfAborted()
   const pool = converters.createExecutionPool({ signal, onAddonFault: reportAddonFault })
+  const languages = converters.preflightLanguages()
+  const enabled = (language: string) => language === 'mermaid' || language === 'mmd'
+    ? settings.renderMermaid : !languages.has(language) || settings.convertEmbeddedDrawings
+  const indices = new WeakMap<MarkdownFence, number>()
+  const delivered = new Set<number>()
+  let batch: ExportBatch | undefined
   const covered = new Set<string>()
   const drawings = new Map<string, ExportDrawingStatus>()
   const fenceAssets = new Map<string, { path: string; writing: Promise<void> }>()
@@ -236,6 +279,12 @@ async function openSession(
     }
 
     return {
+      prepareFences: theme !== undefined && prepare && [...languages].some(enabled) ? async occurrences => {
+        const fences = collectFences(occurrences, language => languages.has(language) && enabled(language), indices)
+        if (!fences.length) return
+        batch = await prepare(fences, { pool, signal, purpose: 'markdown', format: settings.diagramFormat, theme })
+        if (!batch) throw new MarkdownPreflightCancelled()
+      } : undefined,
       covers: path => covered.has(path),
       assetPath: path => {
         const drawing = drawings.get(path)
@@ -250,23 +299,40 @@ async function openSession(
           ? { kind: 'degraded-link', warning: t('host.markdownExport.singleNoteEmbedDegraded', params) }
           : { kind: 'degraded-text', warning: t('host.markdownExport.embedOutsideScope', params) }
       },
-      async renderFence(fence, { source, destination }) {
+      async renderFence(fence: MarkdownFence, { source: outer, destination }) {
         if (theme === undefined) return undefined
         signal.throwIfAborted()
         const info = fence.info.trim()
-        const language = info.split(/\s+/u, 1)[0].toLowerCase()
-        if (!language || (!settings.renderMermaid && (language === 'mermaid' || language === 'mmd'))) return undefined
-        const result = await pool.convert({
+        const language = languageOf(fence)
+        const index = indices.get(fence)
+        const source = fence.origin?.snapshot.fsPath ?? outer
+        if (languages.has(language)) fence.preserve = true
+        if (!language || !enabled(language)) return undefined
+        const fail = (reason: string) => {
+          const path = fence.origin ? `${relPath(source)}:${fence.origin.line} → ${relPath(outer)}#${fence.ordinal}` : relPath(source)
+          context.warn(source, t('host.markdownExport.fenceConversionFailed', { path, language, reason }))
+        }
+        if (languages.has(language) && index === undefined) {
+          fail(t('host.exportPreflight.required'))
+          return undefined
+        }
+        const planned = index === undefined ? undefined : await batch?.render(index)
+        const result = planned ?? await pool.convert({
           target: { kind: 'code-fence', language, info: fence.info, source: fence.source, notePath: source },
           format: settings.diagramFormat, theme,
         })
         signal.throwIfAborted()
         if (!result) return undefined
         if (!result.ok) {
-          context.warn(source, t('host.markdownExport.fenceConversionFailed', { path: relPath(source), language, reason: result.reason }))
+          fail(result.reason)
           return undefined
         }
-        const key = JSON.stringify([destination, result.providerKey, language, info, fence.source, result.format])
+        if (planned && index !== undefined && !batch?.current(index)) {
+          fail(t('host.exportPreflight.expired'))
+          return undefined
+        }
+        // 预检提供者可以在同码的不同出现项使用不同依赖；只复用旧提供者在同一来源的写入。
+        const key = JSON.stringify([destination, source, index, result.providerKey, language, info, fence.source, result.format])
         let asset = fenceAssets.get(key)
         if (!asset) {
           const stem = basename(destination, extname(destination))
@@ -278,10 +344,33 @@ async function openSession(
           fenceAssets.set(key, asset)
         }
         await asset.writing
+        if (planned && index !== undefined) delivered.add(index)
         if (result.fellBackFrom) fallback(source, result.fellBackFrom, result.format)
         return { url: context.imageUrl(asset.path, destination), alt: result.alt ?? t('host.markdownExport.diagramAlt', { language }) }
       },
-      close: () => pool.dispose(),
+      async close() {
+        const release = async () => {
+          batch?.dispose()
+          await pool.dispose()
+        }
+        let retained = false
+        try {
+          if (!batch || !delivered.size) return
+          // dispose 回调也可能导致撤权或组件停用。先结束转换，保留批次订阅与登记代次。
+          await pool.finishSessions()
+          const current = () => {
+            for (const index of delivered) if (!batch?.current(index)) return false
+            return true
+          }
+          if (!current()) throw Error(t('host.exportPreflight.expired'))
+          if (holdForPublication) {
+            holdForPublication({ current, release })
+            retained = true
+          }
+        } finally {
+          if (!retained) await release()
+        }
+      },
     }
   } catch (error) {
     // createDiagramSession 抛出时，上游尚未接管 close。
@@ -290,6 +379,6 @@ async function openSession(
   }
 }
 
-export function createHostDiagramSessionFactory(options: HostDiagramSessionOptions): (context: DiagramSessionContext) => Promise<DiagramSession> {
+export function createHostDiagramSessionFactory(options: HostDiagramSessionOptions): (context: DiagramSessionContext) => Promise<MarkdownDiagramSession> {
   return context => openSession(options, context)
 }

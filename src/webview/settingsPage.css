@@ -529,19 +529,124 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
   .vsidian-style-ref-list { overflow: visible; }
 }
 
+/* 权限管理（#795）：路径成列，窄窗纵排；操作按钮沿用组件管理页次级档位。 */
+.vsidian-permissions-host { margin: 0 0 14px; font-size: 13px; overflow-wrap: anywhere; }
+.vsidian-permission { overflow-wrap: anywhere; }
+.vsidian-permission-details {
+  display: grid; grid-template-columns: fit-content(42%) minmax(0, 1fr);
+  gap: 6px 20px; margin: 10px 0 14px; font-size: 13px; line-height: 1.65;
+}
+.vsidian-permission-details dt { color: var(--vscode-descriptionForeground); }
+.vsidian-permission-details dd { margin: 0; }
+.vsidian-permission-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.vsidian-permission-actions select { min-height: 26px; margin: 0; max-width: 100%; }
+@media (max-width: 700px) {
+  .vsidian-permission-details { display: block; }
+  .vsidian-permission-details dt:not(:first-child) { margin-top: 8px; }
+}
 /* ---- #350 T01「附加组件」分页：状态列表与 VSCode 管理入口（内部样式，
    非公开样式契约入口——设置页域与 defedit/index 族同层） ---- */
 .vsidian-addons-list { display: flex; flex-direction: column; gap: 10px; }
 .vsidian-addons-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 0 6px; }
+.vsidian-permission-actions button,
 .vsidian-addons-actions button { min-height: 26px; padding: 3px 10px;
   border: 1px solid var(--vscode-button-border, var(--vscode-panel-border, #cbd0d8)); border-radius: 6px;
   color: var(--vscode-button-secondaryForeground, inherit);
   background: var(--vscode-button-secondaryBackground, transparent); cursor: pointer; }
+.vsidian-permission-actions button:hover,
 .vsidian-addons-actions button:hover { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-list-hoverBackground, #e9ebef)); }
 .vsidian-addons-actions button.vsidian-addons-primary {
   color: var(--vscode-button-foreground, #fff); background: var(--vscode-button-background, #0078d4);
   border-color: transparent; }
 .vsidian-addons-actions button.vsidian-addons-primary:hover { background: var(--vscode-button-hoverBackground, #006ab8); }
+
+/* #799 自绘页公共行：原生收展、独立拨动开关；不继承「依赖禁用」的灰化。 */
+.vsidian-control-section, .vsidian-control-row { min-width: 0; overflow-wrap: anywhere; }
+.vsidian-control-section + .vsidian-control-section,
+.vsidian-control-row + .vsidian-control-row {
+  border-top: 1px solid color-mix(in srgb, var(--vsidian-settings-tint) 8%, transparent);
+}
+.vsidian-control-section > summary {
+  list-style: none; display: flex; gap: 14px; align-items: center; padding: 18px 0; cursor: pointer;
+}
+.vsidian-control-section > summary:focus-visible, .vsidian-control-row select:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder); outline-offset: 3px;
+}
+.vsidian-control-name, .vsidian-control-label { font-size: 14px; font-weight: 500; }
+.vsidian-control-name {
+  display: flex; flex: 1; align-items: center; min-width: 0; gap: 10px;
+}
+.vsidian-control-name::before {
+  content: ''; width: 7px; height: 7px; margin: 0 2px; flex: none;
+  border: solid currentColor; border-width: 0 1.7px 1.7px 0; transform: rotate(-45deg);
+}
+.vsidian-control-section[open] > summary > .vsidian-control-name::before { transform: rotate(45deg); }
+.vsidian-control-section > summary > .vsidian-control-status { cursor: default; max-width: 50%; }
+.vsidian-control-content { padding-left: 20px; }
+.vsidian-control-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 14px 0;
+}
+.vsidian-control-label { flex: 1 1 170px; min-width: 0; }
+.vsidian-control-detail, .vsidian-control-error {
+  color: var(--vscode-descriptionForeground); font-size: 13px; font-weight: 400; line-height: 1.65; margin-top: 3px;
+}
+.vsidian-control-error { color: var(--vscode-errorForeground); }
+.vsidian-control-status {
+  display: inline-flex; min-width: 0; align-items: center; gap: 6px; font-size: 12px; overflow-wrap: anywhere;
+}
+.vsidian-control-status svg {
+  width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
+  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--vscode-descriptionForeground);
+}
+.vsidian-control-status[data-tone='ready'] svg { color: var(--vscode-testing-iconPassed, var(--vscode-focusBorder)); }
+.vsidian-control-status[data-tone='busy'] svg { color: var(--vscode-focusBorder); }
+.vsidian-control-status[data-tone='warning'] svg { color: var(--vscode-editorWarning-foreground, currentColor); }
+.vsidian-control-status[data-tone='error'] svg { color: var(--vscode-errorForeground); }
+.vsidian-control-row > .vsidian-addons-actions { align-items: center; min-width: 0; padding: 0; }
+.vsidian-control-row > .vsidian-addons-actions:empty { display: none; }
+.vsidian-control-row .vsidian-settings-select { max-width: 100%; min-height: 26px; margin: 0; }
+.vsidian-control-row progress { width: 108px; max-width: 100%; accent-color: var(--vscode-focusBorder); }
+.vsidian-control-row :disabled { opacity: 0.55; cursor: default; }
+
+/* #801 独立工具路径草稿。原生模态负责焦点范围与返回，不与编辑器浮层竞争。 */
+.vsidian-control-path, .vsidian-tool-candidates code {
+  font: 12px/1.65 var(--vscode-editor-font-family, monospace); overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.vsidian-tool-picker {
+  width: min(560px, 94vw); max-height: 90vh; padding: 20px; border-radius: 8px;
+  border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+  color: var(--vscode-editor-foreground); background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  box-shadow: 0 8px 32px var(--vscode-widget-shadow); overflow-wrap: anywhere;
+}
+.vsidian-tool-picker::backdrop { background: color-mix(in srgb, var(--vscode-editor-background) 60%, transparent); }
+.vsidian-tool-picker h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.vsidian-tool-picker p { margin: 4px 0 0; line-height: 1.65; }
+.vsidian-tool-picker p:not(.vsidian-control-error) { color: var(--vscode-descriptionForeground); }
+.vsidian-tool-picker p:empty { display: none; }
+.vsidian-tool-picker :disabled { opacity: 0.55; cursor: default; }
+.vsidian-tool-path { align-items: flex-end; }
+.vsidian-tool-path label { flex: 1 1 160px; min-width: 0; }
+.vsidian-tool-path input { display: block; width: 100%; max-width: none; min-height: 26px; margin: 6px 0 0; }
+.vsidian-tool-candidates:not(:empty) { margin: 8px 0; }
+.vsidian-tool-candidates label {
+  display: flex; align-items: flex-start; gap: 8px; padding: 10px; border-radius: 6px; cursor: pointer;
+}
+.vsidian-tool-candidates label:hover { background: var(--vscode-list-hoverBackground); }
+.vsidian-tool-candidates label:has(:checked) {
+  background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground);
+}
+.vsidian-tool-candidates input {
+  width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--vscode-focusBorder);
+}
+.vsidian-tool-candidates span { min-width: 0; }
+.vsidian-tool-candidates code { display: block; margin-top: 3px; }
+.vsidian-tool-footer { justify-content: flex-end; padding-bottom: 0; }
+.vsidian-tool-footer button:first-child { margin-right: auto; }
+@media (max-width: 700px) {
+  .vsidian-control-section > summary { gap: 8px; }
+  .vsidian-control-content { padding-left: 8px; }
+}
+
 .vsidian-addons-apiversion { min-height: 20px; margin: 8px 0 0;
   color: var(--vscode-descriptionForeground, #666); }
 /* ---- #351 T02 运行生命周期：组件行按钮组与组件设置页挂载区（内部样式，
@@ -566,6 +671,12 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
    同口径——全部内部类名，不入 styleContract 清单）。#465 起为组件详情
    子页唯一内容（整页呈现，不再悬在管理列表下方） ---- */
 .vsidian-addons-settings { display: flex; flex-direction: column; gap: 10px; }
+/* #792 定位到末行时，滚动区须先为底部轻提示留出两行文案的空间；
+ * 描边先退场，提示仍在时保持滚动余量，避免末行被压回气泡下方。 */
+.vsidian-addons-settings:has(.vsidian-settings-item-located),
+#app:has(.vsidian-toast) .vsidian-addons-settings {
+  padding-bottom: calc(var(--vsidian-toast-bottom-offset) + 2 * var(--vsidian-toast-padding-block) + 3 * var(--vsidian-toast-font-size));
+}
 .vsidian-addons-settings-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .vsidian-addons-settings-head h3 { margin: 0; }
 .vsidian-addons-settings-head button { min-height: 26px; padding: 3px 10px;

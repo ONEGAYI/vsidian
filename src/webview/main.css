@@ -4358,6 +4358,63 @@ body.vsidian-mod-link #app .vsidian-view-reading a:hover {
   color: var(--vscode-editorWarning-foreground, #cca700);
 }
 
+/* #794 允许操作只在真实按钮上；阅读保留 img，授权后原位恢复其 alt、尺寸及按钮组。 */
+img[data-vsidian-access="required"] {
+  display: none;
+}
+#app span.vsidian-image[data-vsidian-access="required"] {
+  border: none;
+  padding: 0;
+  opacity: 1;
+  cursor: default;
+}
+.vsidian-image-access {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--vscode-panel-border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  color: var(--vscode-descriptionForeground);
+  background: var(--vscode-editor-background);
+  font: 13px/1.5 var(--vscode-font-family);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.vsidian-image-access bdi {
+  color: var(--vscode-editor-foreground);
+  font-weight: 600;
+}
+.vsidian-image-access button {
+  padding: 4px 10px;
+  border: 1px solid var(--vscode-contrastBorder, transparent);
+  border-radius: 6px;
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+  font: inherit;
+  cursor: pointer;
+}
+.vsidian-image-access button:hover {
+  background: var(--vscode-button-hoverBackground);
+}
+.vsidian-image-access .vsidian-image-access-manage {
+  color: var(--vscode-button-secondaryForeground, var(--vscode-editor-foreground));
+  background: var(--vscode-button-secondaryBackground, transparent);
+  border-color: var(--vscode-button-border, var(--vscode-panel-border));
+}
+.vsidian-image-access .vsidian-image-access-manage:hover {
+  background: var(--vscode-button-secondaryHoverBackground, var(--vscode-list-hoverBackground));
+}
+/* 左右分组时嵌入 Live 会叠加两层正文留白；给授权提示保留可读的按钮宽度。 */
+@media (max-width: 700px) {
+  #app .vsidian-embed-card-live .cm-editor .cm-scroller:has(.vsidian-image-access) {
+    padding-inline: 8px;
+  }
+}
+
 /* 表格（#42）：源文本仍在 CM6；安全行始终以同列数 CSS grid 呈现。
    活动格留在网格中直接编辑，IME、Tab 与宿主写回链路继续工作。
    #213：行级背景改走 --vsidian-table-row-background（默认透明）——
@@ -6173,6 +6230,8 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
   transform: translateX(-50%);
   display: flex;
   align-items: center;
+  width: max-content;
+  max-width: calc(100% - 24px);
   gap: 2px;
   padding: 4px 6px;
   border-radius: 10px;

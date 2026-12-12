@@ -6,6 +6,8 @@
 // 设计依据：探索笔记 02 §5（协议设计建议）、§6（陷阱清单）。
 
 import type { SettingsPayload } from './settings'
+import type { ImageAccess } from './imageRefresh'
+import { isPermissionExpansion, isPermissionRow, type PermissionExpansion, type PermissionRow } from './permissions'
 import type { GitGutterLayer, GitGutterResult } from './gitGutterDiff'
 import { isMinimapWidth, MINIMAP_SNAPSHOT_LIMIT } from './minimapPlan'
 import { isFormatOperationId, type FormatOperationId } from './formatOperations'
@@ -17,15 +19,20 @@ import type { DefaultEditorDisplayState, DefaultEditorDisplayStatus } from './ed
 import type { AddonStatusEntry, AddonStatusKind } from './addonIdentity'
 import { isEditOriginMeta, type EditOriginList, type EditOriginMeta } from './editOrigin'
 import { isAddonLoaderStats, isAddonPageDirective, isAddonPageOutbound } from './addonPage'
+import { isAddonSettingsLocateTarget, isAddonSettingsToast, type AddonSettingsLocateTarget, type AddonSettingsToast } from './addonSettingsContextApi'
+import { isSettingsResourceCommand, isSettingsResourceSnapshot, type SettingsResourceCommand, type SettingsResourceSnapshot } from './addonSettingsResources'
+import { isToolCommand, isToolReply, type ToolCommand, type ToolReply } from './addonTools'
 import { isAddonBehaviorEnabledStateBroadcast, isAddonBehaviorInfo, parseAddonBehaviorStateStore } from './addonBehaviors'
 import { parseBehaviorQueryFilter, type BehaviorQueryFilter } from './behaviorFilterQuery'
 import { isAddonRenderersRegisteredPayload, isAddonRenderersTablePayload } from './addonRenderers'
+import { isRendererRequest, isRendererReply, type RendererRequest, type RendererReply } from './rendererReferences'
 import { isAddonPasteRulesSnapshot } from './addonPasteRules'
 import { isAddonThemeEnvironmentPayload, isAddonThemesStatePayload } from './addonThemes'
 import { isAddonSettingDefinition, isAddonSettingGroupDeclaration, isAddonSettingSearchEntry, isAddonSettingStoredValue } from './addonSettings'
 import { ADDON_DEFAULT_BINDINGS_MAX } from './addonCommands'
 import { isAddonDocNavLocate, isAddonDocNavResult, type AddonDocNavLocate, type AddonDocNavResult } from './addonNavApi'
 import type { PdfExportOptions } from './pdfExportOptions'
+import type { PdfBatchResultEntry } from './pdfExportBatch'
 import { isEditorThemeId, type EditorThemeId } from './editorThemes'
 import { isWebPreviewImageSrc } from './webLink'
 import type { StyleContractCategory, StyleContractEntry } from './styleContract'
@@ -175,6 +182,7 @@ export interface GitGutterUpdateMessage {
 }
 
 export type HostToWebview =
+  | RendererReply
   | GitGutterUpdateMessage
   | { kind: 'paste.preferences.result'; reqId: number; ok: boolean }
   | WorkspaceFilesSnapshot
@@ -402,6 +410,7 @@ export type HostToWebview =
       kind: 'graphic.test.popup'
       view: 'live' | 'reading'
       index: number
+      visibleOnly?: boolean
       action?: 'export-svg' | 'export-png' | 'refresh' | 'close'
     }
   /** 测试钩子（#212）：按序号点击图片 popup 按钮（驱动与用户点击相同的
@@ -419,16 +428,22 @@ export type HostToWebview =
    *  的处理器链路：effect → codeCardFoldField 视图态切换） */
   | { kind: 'codecard.test.fold'; index: number }
   | { kind: 'codecard.test.wrap'; index: number }
+  /** #794 测试钩子：按绘制顺序点击真实的允许访问按钮。 */
+  | { kind: 'image.test.access'; index: number; manage?: boolean }
+  /** 权限变化只向编辑器发失效标记；完整路径和身份仅送设置页。 */
+  | { kind: 'image.permissions'; revokedId?: number }
+  | { kind: 'permissions.state'; host: string; records: PermissionRow[] }
   /** 图片解析结果（#10）：reqId 对应 image.request。ok 时 src 为可直接作
    *  img.src 的地址——工作区文件经 asWebviewUri 的 webview 资源 URI
    *  （本地与远程工作区同通道；#201 起拼 ?v=<代次> 缓存击穿参数）；失败
    *  附原因码供错误态与重试呈现（#201 新增 inaccessible：SSH 断连/权限
    *  错误等不可访问，不得冒充 not-found） */
-  | { kind: 'image.result'; reqId: number; ok: true; src: string }
+  | { kind: 'image.result'; reqId: number; ok: true; src: string; access?: ImageAccess }
   | {
       kind: 'image.result'
       reqId: number
       ok: false
+      access?: ImageAccess
       reason: 'blocked' | 'outside-workspace' | 'not-found' | 'read-error' | 'inaccessible'
       detail?: string
     }
@@ -761,15 +776,7 @@ export type HostToWebview =
             currentIndex: number
             total: number
             currentName?: string
-            results: ReadonlyArray<{
-              id: string
-              fsPath: string
-              docName: string
-              status: 'success' | 'failed' | 'skipped' | 'cancelled'
-              targetPath?: string
-              failReason?: string
-              skipReason?: 'duplicate' | 'exists'
-            }>
+            results: readonly PdfBatchResultEntry[]
             /** awaiting-resources 阶段当前文件的失败清单 */
             resourceIssues?: ReadonlyArray<{ kind: string; item: string; reason: string }>
             /** 整批环境性失败分态（resolveBrowser 失败） */
@@ -861,6 +868,8 @@ export type HostToWebview =
       kind: 'settings.focusSection'
       section: string
       entry?: string
+      /** #792 组件主动定位：null 表示不提示。搜索与恢复消息不携带此字段。 */
+      addonToast?: AddonSettingsToast | null
       scroll?: number
       state?: unknown
     }
@@ -1249,6 +1258,8 @@ export type HostToWebview =
    *  目标面板的 asWebviewUri 铸造，资源许可面随指令同步刷新。webview 侧
    *  装载器安装后经 addonPage.ready 上报，宿主按 desired 幂等推送 */
   | { kind: 'addonPage.directive'; directive: import('./addonPage').AddonPageDirective }
+  | { kind: 'addonSettings.resourceState'; addonId: string; generation: number; snapshot: SettingsResourceSnapshot }
+  | { kind: 'addonSettings.toolState'; addonId: string; generation: number; request: number; reply: ToolReply }
   /** T07（#356）输入行为状态下发（宿主 → 编辑器 webview）：行为顺序
    *  覆盖与逐项开关的持久状态（shared/addonBehaviors 的 state 形态）。
    *  webview 重载（addonPage.ready）与宿主状态变化时推送；null = 无
@@ -1420,6 +1431,7 @@ export type RefEditHostEvent = Extract<
 export type WebviewToHost = WebviewMessage & { pageId?: string; bootId?: string }
 
 type WebviewMessage =
+  | RendererRequest
   | { kind: 'paste.preferences.set'; reqId: number; preserveFormatting: boolean }
   | WorkspaceFilesRequest
   /** #543 T03 附加组件文档打开与定位请求（页面级——views 面 openDocument
@@ -1893,6 +1905,10 @@ type WebviewMessage =
       src: string
       /** #220 来源文档（悬停浮层内图片） */
       sourceDocUri?: string
+      /** 越界申请只来自 Markdown 图片。普通挂载只能查询，主动操作仍须宿主确认。 */
+      access?: 'check' | 'request'
+      /** 引用阅读的真实挂载实例，宿主用活动来源租约复核。 */
+      occurrence?: string
     }
   /** #570（T05）HTML/CSS 资源 URL 解析请求：原生 HTML 的 srcset/媒体属性
    *  与文档样式 url()/@import/@font-face 的相对目标按**来源文档**解析为
@@ -2097,7 +2113,10 @@ type WebviewMessage =
   /** 打开 Vsidian 设置页（#33）：编辑器工具栏「设置」按钮 → 宿主
    *  createWebviewPanel。无 sessionId/docUri——打开设置页不依赖任何文档
    *  会话（无文档打开时同样可用） */
-  | { kind: 'settings.open' }
+  | { kind: 'settings.open'; section?: 'permissions' }
+  | { kind: 'permissions.get' }
+  | { kind: 'permissions.revoke'; id: number }
+  | { kind: 'permissions.expand'; id: number; scope: PermissionExpansion }
   /** T01（#621）PDF 导出模态状态拉取（装载/重载 ready 回填）：宿主以
    *  pdfExportModal.state 应答（阶段、默认参数与浏览器路径设置回显） */
   | { kind: 'pdfExportModal.get' }
@@ -2469,6 +2488,10 @@ type WebviewMessage =
   /** #351 T02 页面装载器就绪上报（编辑器/设置页 webview 安装装载器后与
    *  webview 重载后各发一次）：宿主按当前期望装载清单幂等推送指令 */
   | { kind: 'addonPage.ready' }
+  /** #792 编辑器装载器注入所属组件与代次；目标不能指定其他组件。 */
+  | { kind: 'addonSettings.navigate'; addonId: string; generation: number; target: AddonSettingsLocateTarget; toast?: AddonSettingsToast }
+  | ({ kind: 'addonSettings.resources'; addonId: string; generation: number } & SettingsResourceCommand)
+  | { kind: 'addonSettings.tool'; addonId: string; generation: number; request: number; command: ToolCommand }
   /** #351 T02 页面装载器出站消息（内层为 AddonPageOutbound：loaded/
    *  unloaded/faulted/channel.request）；宿主路由通道请求并回执 */
   | { kind: 'addonPage.outbound'; outbound: import('./addonPage').AddonPageOutbound }
@@ -3137,6 +3160,7 @@ export interface GitGutterPaintProbe {
 }
 
 export interface PaintProbe {
+  imageAccess?: { count: number; file: string; reason: string; button: string; manage: string; background: string; widths: number[] }
   /** 主 Live 装订线的真实尺寸、计算样式与视口内命中（不枚举隐藏源码行）。 */
   gitGutter?: GitGutterPaintProbe
   /** 内置编辑器视觉主题绘制层实测（default / refraction 与真实计算色）。 */
@@ -3196,9 +3220,10 @@ export interface PaintProbe {
        *  色值通常透明，无组件样式语义） */
       color: string | null
       /** 组件渲染内容宽度（px；非零 = 真实布局。代表元素选择序见
-       *  graphicRendererContentEl：断言锚 → svg → 可见文本叶子——#629 起
-       *  绕开 display:none 内嵌 <style>；区分渲染成败靠 addonSvg 计数） */
+       *  graphicRendererContentEl：断言锚 → svg → 已解码 img → 可见文本叶子） */
       width: number
+      /** 已解码的组件图像固有宽度（px），与布局宽度一起区分出图和错误占位。 */
+      imageWidth?: number
     }>
     /** 内置容器内的 SVG 在场数（无所有权标记的历史容器一并计入；组件
      *  接管容器渲染出的 SVG 不计入——#629 前按类名全量计数会误计） */
@@ -4446,7 +4471,8 @@ function isPaintProbe(v: unknown): v is PaintProbe {
         isString(c.language) && isString(c.provider) && isString(c.mode) &&
         (c.state === null || isString(c.state)) &&
         (c.color === null || isString(c.color)) &&
-        typeof c.width === 'number') &&
+        typeof c.width === 'number' &&
+        (c.imageWidth === undefined || (typeof c.imageWidth === 'number' && c.imageWidth > 0))) &&
       typeof v.renderers.builtinSvg === 'number' &&
       typeof v.renderers.addonSvg === 'number')) &&
     isNullOrString(v.scrollerDisplay) &&
@@ -4523,6 +4549,11 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       typeof v.graphic.overlay === 'boolean' &&
       typeof v.graphic.overlayVisible === 'boolean' &&
       typeof v.graphic.overlaySvg === 'boolean'
+    )) &&
+    (v.imageAccess === undefined || (
+      isObject(v.imageAccess) && isNonNegativeInt(v.imageAccess.count) && isString(v.imageAccess.file) &&
+      isString(v.imageAccess.reason) && isString(v.imageAccess.button) && isString(v.imageAccess.manage) && isString(v.imageAccess.background) &&
+      Array.isArray(v.imageAccess.widths) && v.imageAccess.widths.every(isNonNegativeInt)
     )) &&
     (v.imageChrome === undefined || (
       isObject(v.imageChrome) &&
@@ -5055,6 +5086,12 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
     case 'sync.test.close':
       return isString(v.sessionId) && isString(v.docUri)
     case 'settings.open':
+      return v.section === undefined || v.section === 'permissions'
+    case 'permissions.revoke':
+      return isPositiveInt(v.id)
+    case 'permissions.expand':
+      return isPositiveInt(v.id) && isPermissionExpansion(v.scope)
+    case 'permissions.get':
       return true
     case 'pdfExportModal.get':
       return true
@@ -5486,6 +5523,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
         isString(v.docUri) &&
         isPositiveInt(v.reqId) &&
         isString(v.src) &&
+        (v.access === undefined || v.access === 'check' || v.access === 'request') &&
+        (v.occurrence === undefined || (isString(v.occurrence) && !!v.occurrence && !!v.sourceDocUri)) &&
         (v.sourceDocUri === undefined || (typeof v.sourceDocUri === 'string' && v.sourceDocUri.length > 0))
       )
     case 'htmlResource.request':
@@ -5764,6 +5803,13 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
     case 'addons.settingsClearOverride':
       // #353 T04 清除某设置键的工作区覆盖
       return isString(v.addonId) && isString(v.key)
+    case 'addonSettings.resources':
+      return isString(v.addonId) && isPositiveInt(v.generation) && isSettingsResourceCommand(v)
+    case 'addonSettings.tool':
+      return isString(v.addonId) && isPositiveInt(v.generation) && isPositiveInt(v.request) && isToolCommand(v.command)
+    case 'addonSettings.navigate':
+      return isString(v.addonId) && isPositiveInt(v.generation) && isAddonSettingsLocateTarget(v.target) &&
+        (v.toast === undefined || isAddonSettingsToast(v.toast))
     case 'addonPage.outbound':
       // #351 T02 出站消息内层守卫（单一事实源在 shared/addonPage）
       return isAddonPageOutbound(v.outbound)
@@ -5786,6 +5832,14 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
       )
     case 'addons.commandCatalogGet':
       return true
+    case 'rendererSource.bind':
+    case 'rendererSource.access':
+    case 'rendererSource.watch':
+    case 'rendererSource.unwatch':
+    case 'rendererSource.execute':
+    case 'rendererSource.cancel':
+    case 'rendererSource.release':
+      return isRendererRequest(v)
     case 'addonRenderers.registered':
       // #358 T09 渲染候选上报内层守卫（单一事实源在 shared/addonRenderers）
       return isAddonRenderersRegisteredPayload(v.payload)
@@ -6155,6 +6209,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
     case 'graphic.test.popup':
       return (
         (v.view === 'live' || v.view === 'reading') &&
+        (v.visibleOnly === undefined || typeof v.visibleOnly === 'boolean') &&
         isNonNegativeInt(v.index) &&
         (v.action === undefined || v.action === 'export-svg' || v.action === 'export-png' ||
           v.action === 'refresh' || v.action === 'close')
@@ -6167,12 +6222,27 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
         isNonNegativeInt(v.index) &&
         (v.action === undefined || v.action === 'export' || v.action === 'refresh' || v.action === 'close')
       )
+    case 'image.test.access':
+      return isNonNegativeInt(v.index) && (v.manage === undefined || typeof v.manage === 'boolean')
+    case 'image.permissions':
+      return v.revokedId === undefined || isPositiveInt(v.revokedId)
+    case 'permissions.state':
+      return isString(v.host) && Array.isArray(v.records) && v.records.every(isPermissionRow)
     case 'codecard.test.fold':
     case 'codecard.test.wrap':
       return isNonNegativeInt(v.index)
     case 'image.result':
       if (!isPositiveInt(v.reqId)) {
         return false
+      }
+      if (v.access !== undefined) {
+        if (!isObject(v.access)) return false
+        const { kind, source, target } = v.access
+        if (v.access.grantId !== undefined && !isPositiveInt(v.access.grantId)) return false
+        if (kind === 'save' || kind === 'unsafe' || kind === 'large') {
+          if (v.ok !== false) return false
+        } else if (!isString(source) || !source || !isString(target) || !target ||
+          (v.ok ? kind !== 'once' && kind !== 'file' && kind !== 'directory' : kind !== 'required')) return false
       }
       if (v.ok === true) {
         return isString(v.src)
@@ -6471,6 +6541,8 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       // state（PR #346）可选透传载荷（分页内输入态回放），同与 entry 不同时
       // 使用（互斥由发送方保证，形态层只拦不可序列化值）
       return isString(v.section) && (v.entry === undefined || isString(v.entry)) &&
+        (v.addonToast === undefined || (v.section === 'addon-settings' && isString(v.entry) &&
+          v.scroll === undefined && v.state === undefined && (v.addonToast === null || isAddonSettingsToast(v.addonToast)))) &&
         (v.scroll === undefined || isNonNegativeInt(v.scroll)) &&
         (v.state === undefined || isOpaqueStatePayload(v.state))
     case 'settings.changed':
@@ -6853,6 +6925,10 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
             (v.notice.keys === undefined || (Array.isArray(v.notice.keys) && v.notice.keys.every(isString))) &&
             (v.notice.scope === undefined || v.notice.scope === 'user' || v.notice.scope === 'workspace')))
       )
+    case 'addonSettings.resourceState':
+      return isString(v.addonId) && isPositiveInt(v.generation) && isSettingsResourceSnapshot(v.snapshot)
+    case 'addonSettings.toolState':
+      return isString(v.addonId) && isPositiveInt(v.generation) && isPositiveInt(v.request) && isToolReply(v.reply)
     case 'addonPage.directive':
       // #351 T02 装载指令内层守卫（单一事实源在 shared/addonPage）
       return isAddonPageDirective(v.directive)
@@ -6876,6 +6952,13 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
     case 'addonCommand.execute':
       // #359 T10 组件命令执行转发（命名空间命令 ID）
       return isString(v.commandId)
+    case 'rendererSource.bound':
+    case 'rendererSource.pulse':
+    case 'rendererSource.invalidate':
+    case 'rendererSource.dependency':
+    case 'rendererSource.executed':
+    case 'rendererSource.result':
+      return isRendererReply(v)
     case 'addonRenderers.table':
       // #358 T09 生效表内层守卫（单一事实源在 shared/addonRenderers）
       return isAddonRenderersTablePayload(v.table)

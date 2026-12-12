@@ -5,6 +5,7 @@ import { t, type MessageParams } from '../../shared/i18n'
 import type { MessageKey } from '../../shared/locales/en'
 import { isMarkdownFilePath } from '../../shared/pdfExportBatch'
 import type { AddonExportConverterService, AddonExportFaultPhase } from '../addons/addonExportConverters'
+import type { createExportPreflight } from '../exportPreflightWiring'
 import type { SettingsService } from '../settingsService'
 import {
   createMarkdownExportDirectoryRunner, createMarkdownExportRunner, MarkdownExportEngineError, readMarkdownExportSettings,
@@ -24,6 +25,7 @@ const CAN_EXPORT = 'vsidianMarkdownExport.canExport'
 const TITLE = 'command.markdownExport.currentDocument.title'
 const ADDON_FAULT_PHASE_KEYS: Record<AddonExportFaultPhase, MessageKey> = {
   matches: 'host.markdownExport.addonFaultPhaseMatches',
+  preflight: 'host.markdownExport.addonFaultPhasePreflight',
   createSession: 'host.markdownExport.addonFaultPhaseCreateSession',
   convert: 'host.markdownExport.addonFaultPhaseConvert',
   dispose: 'host.markdownExport.addonFaultPhaseDispose',
@@ -106,6 +108,7 @@ async function resolveCanonicalOrAncestor(filePath: string): Promise<string> {
 export function registerMarkdownExportCommand(
   context: vscode.ExtensionContext, viewType: string,
   settingsService: Pick<SettingsService, 'getSnapshot'>, converters: AddonExportConverterService,
+  prepare?: ReturnType<typeof createExportPreflight>,
 ): void {
   // remoteName 也会在远端窗口的本机 UI 宿主上赋值；只有 Workspace
   // 扩展宿主才有资格用 Node fs 访问服务器上的文件。
@@ -113,7 +116,7 @@ export function registerMarkdownExportCommand(
   let operation: AbortController | undefined
   let output: vscode.OutputChannel | undefined
   const services: NonNullable<Parameters<typeof createMarkdownExportRunner>[1]> = {
-    converters,
+    converters, prepare,
     resolveTheme: theme => {
       if (theme !== 'follow') return theme
       const kind = vscode.window.activeColorTheme.kind

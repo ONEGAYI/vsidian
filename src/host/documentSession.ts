@@ -46,6 +46,7 @@ import { mapChangeThroughChanges } from '../shared/changeMapping'
 import { NewlineCoordinator } from '../shared/newline'
 import { PasteHistoryTracker } from './pasteHistoryTracker'
 import type { ImageResolution } from './linkTarget'
+import type { ImageAccessResult } from './imageAccess'
 import { imageFsKey } from './imageVersioning'
 import type { ImageVerifyItem } from '../shared/imageRefresh'
 import { HOVER_REFRESH_DEFAULTS, hoverWatchKeyOf } from '../shared/hoverRefresh'
@@ -171,6 +172,10 @@ export interface PanelPort {
    *  #220 起第二可选参 sourceDocUri：悬停浮层内 B 文档图片的来源上下文
    *  （vscode 层按 B 目录构造 LinkContext）；缺省 = 面板自身文档 */
   resolveImage?(src: string, sourceDocUri?: string, filePreviewOrigin?: FilePreviewOrigin): Promise<ImageResolution>
+  /** 非越界候选同步返回 undefined，继续走既有解析与缓存。 */
+  resolveImageAccess?(input: {
+    src: string; action: 'check' | 'request'; source?: string; version?: number; current(): boolean
+  }): Promise<ImageAccessResult> | undefined
   /** #161 图片粘贴落盘（vscode 层注入：设置读取 + 目录解析 + writeFile）；
    *  report 回报成功（携插入文本）/ 目录非法 / 写入失败 */
   pasteImage?(
@@ -194,7 +199,7 @@ export interface PanelPort {
   ): void
   /** #33 打开 Vsidian 设置页（vscode 层注入：createWebviewPanel；设置页
    *  不依赖文档会话，与 link.activate 同为面板级 UI 意图端口） */
-  openSettings?(): void
+  openSettings?(section?: 'permissions'): void
   /** 工具栏导出按钮的 PDF 菜单入口（vscode 层注入：与四个导出命令同一执行体） */
   openPdfExport?(mode: PdfExportEntryMode): void
   /** 工具栏导出按钮的通用 Markdown 导出入口（vscode 层注入：与命令面板同一执行体） */
@@ -813,6 +818,18 @@ export class DocumentSession {
     return panel.hoverSourcePins.get(fsPath)?.has(instanceId) === true
   }
 
+  /** 只有当前 occurrence 持有的宿主租约可给引用阅读围栏签发来源。换版同路径也不能续用原对象。 */
+  rendererSource(sessionId: string, occurrence: string): { fsPath: string; version: number; current(): boolean } | undefined {
+    const panel = this.panels.get(sessionId)
+    const grant = panel?.hoverParentGrants.get(occurrence)
+    if (!panel || !grant || !this.hasHoverSourcePin(sessionId, grant.fsPath, occurrence)) return
+    return {
+      fsPath: grant.fsPath, version: grant.version,
+      current: () => this.hasHoverSourcePin(sessionId, grant.fsPath, occurrence) &&
+        panel.hoverParentGrants.get(occurrence) === grant,
+    }
+  }
+
   /** 只有本面板成功送达的目标可持有；来源租约按目标精确转交到 occurrence。 */
   retainHoverSource(sessionId: string, fsPath: string, instanceId: string, sourceLeaseId?: string): boolean {
     const panel = this.panels.get(sessionId)
@@ -1006,7 +1023,7 @@ export class DocumentSession {
       case 'settings.open':
         // #33 打开设置页：不依赖文档状态（无文档语义在宿主层闭合），
         // 暂停态同样放行（与 link.activate 同口径的只读交互）
-        panel.port.openSettings?.()
+        panel.port.openSettings?.(message.section)
         return Promise.resolve()
       case 'pdfExport.open':
         // 工具栏导出按钮的下拉菜单：四个 mode 汇入 provider 注入的同一
@@ -1420,6 +1437,29 @@ export class DocumentSession {
         // 会串台；浮层短生命周期，跨开缓存属 #224 有界缓存）
         if (!panel.ready || message.docUri !== this.docUri) {
           return Promise.resolve()
+        }
+        if (message.access && panel.port.resolveImageAccess) {
+          const source = message.sourceDocUri
+          if (source !== undefined && !panel.hoverSourceFsPaths.has(source)) return
+          const occurrence = message.occurrence
+          const grant = occurrence && source ? panel.hoverParentGrants.get(occurrence) : undefined
+          const generation = this.imageGeneration
+          const current = () => this.isPanelReady(sessionId, readyCount) && this.imageGeneration === generation &&
+            (source === undefined || (!!grant && grant.fsPath === source && panel.hoverParentGrants.get(occurrence!) === grant))
+          const pending = panel.port.resolveImageAccess({
+            src: message.src, action: message.access, source, version: grant?.version, current,
+          })
+          if (pending) {
+            // 与缓存、去重、HTML 端口隔离：仅本次的快照不能被下一次装载复用。
+            const result = await pending.catch((): ImageAccessResult => ({ ok: false, reason: 'read-error' }))
+            if (!current()) return
+            if (result.fsPath) this.registerImageSrcTarget(message.src, result.fsPath)
+            const reply = { kind: 'image.result', reqId: message.reqId, access: result.access } as const
+            panel.port.send(result.ok
+              ? { ...reply, ok: true, src: result.src }
+              : { ...reply, ok: false, reason: result.reason, detail: result.detail })
+            return
+          }
         }
         if (message.sourceDocUri !== undefined) {
           return this.resolveSourcedImageRequest(panel, message.reqId, message.src, message.sourceDocUri)

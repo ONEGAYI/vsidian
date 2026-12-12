@@ -9,6 +9,16 @@ import { cssRule, readMainCss } from './cssContract'
 const css = readMainCss()
 
 describe('图片失败态细分渲染 CSS 契约（#201）', () => {
+  it('授权提示可折行，沿用主题按钮和相框圆角（#794）', () => {
+    const prompt = cssRule(css, '.vsidian-image-access')
+    expect(prompt).toContain('flex-wrap: wrap')
+    expect(prompt).toContain('border-radius: 8px')
+    const button = cssRule(css, '.vsidian-image-access button')
+    expect(button).toContain('border-radius: 6px')
+    expect(button).toContain('var(--vscode-button-background)')
+    expect(button).toContain('var(--vscode-button-foreground)')
+  })
+
   it('error 基类保持可见虚线轮廓与重试指针（既有契约不回归）', () => {
     const error = cssRule(css, '#app .vsidian-image.vsidian-image-error')
     expect(error).toMatch(/border:\s*1px dashed/u)

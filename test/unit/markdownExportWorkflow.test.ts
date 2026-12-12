@@ -85,6 +85,31 @@ async function writeDirectory({ destination }: { destination: string }) {
 }
 
 describe('exportSavedMarkdownDirectory', () => {
+  it.each(['readdir', 'last-file'] as const)('#807 发布期间失效（%s）回滚本轮写入且保留无关文件', async point => {
+    const input = await directory()
+    const keep = join(input.destinationDir, 'keep.txt')
+    await writeFile(keep, 'Keep')
+    let valid = true
+    const release = vi.fn(async () => {})
+    const files: string[] = []
+    await expect(exportSavedMarkdownDirectory({ ...input, confirmSubdirectory: () => true }, async stage => {
+      const result = await writeDirectory(stage)
+      stage.stagingWrites?.holdForPublication?.({ current: () => valid, release })
+      publish.afterReadDirectory = path => {
+        if (point === 'readdir' && basename(path) === 'assets') valid = false
+      }
+      publish.afterFile = path => {
+        files.push(path)
+        if (point === 'last-file' && files.length === 2) valid = false
+      }
+      return result
+    })).rejects.toMatchObject({ code: 'failed' })
+    expect(valid).toBe(false)
+    if (point === 'readdir') expect(files.some(file => file.endsWith('attachment.png'))).toBe(false)
+    expect(await readdir(input.destinationDir)).toEqual(['keep.txt'])
+    expect(await readFile(keep, 'utf8')).toBe('Keep')
+    expect(release).toHaveBeenCalledOnce()
+  })
   it('uses the nearest vault and publishes directly into an empty destination, without temp directories', async () => {
     const input = await directory()
     const confirmSubdirectory = vi.fn()
@@ -217,7 +242,7 @@ describe('exportSavedMarkdownDirectory', () => {
     expect(await readFile(join(input.destinationDir, 'assets', 'attachment.png'), 'utf8')).toBe('Picture')
   })
 
-  it.each(['root', 'nested'])('rolls back if readdir returns from a replaced staging %s', async level => {
+  it.each(['root', 'nested', 'nested with revoked permission'])('rolls back if readdir returns from a replaced staging %s', async level => {
     const input = await directory()
     const onCleanupError = vi.fn()
     let changed!: string
@@ -225,8 +250,13 @@ describe('exportSavedMarkdownDirectory', () => {
     await expect(exportSavedMarkdownDirectory({ ...input, onCleanupError }, async stage => {
       await writeDirectory(stage)
       changed = level === 'root' ? stage.destination : join(stage.destination, 'assets')
+      let valid = true
+      if (level === 'nested with revoked permission') {
+        stage.stagingWrites?.holdForPublication?.({ current: () => valid, async release() {} })
+      }
       publish.afterReadDirectory = path => {
         if (path !== changed) return
+        valid = false
         fs.renameSync(changed, join(input.outside, 'Parked'))
         fs.mkdirSync(changed)
         if (level === 'root') fs.mkdirSync(join(changed, 'assets'))

@@ -45,13 +45,22 @@ import {
 } from '../shared/mermaid'
 import type { AddonRendererMode, AddonRendererRegistration } from '../shared/addonRenderers'
 import { addonRenderersBridge } from './addonRenderers'
+import { t } from '../shared/i18n'
+import { rendererSources, type RendererFrame, type SourceLease } from './rendererSources'
+
+/** 弹窗与单图操作各持有自己的短期来源；不依附已被视口回收的容器。 */
+export interface GraphicFetch {
+  frame?: RendererFrame
+  retain(lease: SourceLease): void
+  invalidate(): void
+}
 
 /** 图形化代码块渲染管线（webview 侧能力面） */
 export interface GraphicRenderer {
   /** 容器内渲染（含降级态；live widget 内层容器与阅读挂载容器共用） */
   renderInto(container: HTMLElement, code: string): void
   /** 取渲染 SVG 字符串（缓存优先；图表弹窗与导出共用一条取图路径） */
-  renderSvg(code: string): Promise<MermaidSvgResult>
+  renderSvg(code: string, fetch?: GraphicFetch): Promise<MermaidSvgResult>
 }
 
 const mermaidRenderer: GraphicRenderer = {
@@ -151,10 +160,16 @@ function addonRegistrationAsGraphicRenderer(
         reportRendererFault(providerId, err)
       }
     },
-    async renderSvg(code: string): Promise<MermaidSvgResult> {
+    async renderSvg(code: string, fetch?: GraphicFetch): Promise<MermaidSvgResult> {
       if (registration.exportSvg) {
         try {
-          return { ok: true, svg: await registration.exportSvg(code, language) }
+          const lease = fetch && sourceFor(registration, providerId, language, code, mode, fetch.frame, undefined, fetch.invalidate)
+          if (lease) fetch?.retain(lease)
+          const svg = lease
+            ? await registration.exportSvg(code, language, { language, mode, source: lease.source })
+            : await registration.exportSvg(code, language)
+          if (lease && !lease.current()) return { ok: false, message: t('graphic.exportFailed') }
+          return { ok: true, svg }
         } catch (err) {
           return { ok: false, message: String(err) }
         }
@@ -165,6 +180,25 @@ function addonRegistrationAsGraphicRenderer(
 }
 
 // ---- 挂载与所有权（#358 T09） ----
+
+const frames = new WeakMap<HTMLElement, RendererFrame>()
+const mounted = new WeakMap<HTMLElement, { lease?: SourceLease; registration: AddonRendererRegistration }>()
+const awaitingViewport = new WeakMap<HTMLElement, IntersectionObserver>()
+
+function sourceFor(
+  registration: AddonRendererRegistration, providerId: string, language: string, code: string, mode: AddonRendererMode,
+  frame: RendererFrame | undefined, container: HTMLElement | undefined, invalidate: () => void,
+): SourceLease | undefined {
+  if (registration.usesSource !== true || !frame || !rendererSources) return
+  const bridge = addonRenderersBridge()
+  const addonId = providerId.slice(0, providerId.indexOf('/'))
+  const generation = bridge?.generationOf(addonId)
+  if (!bridge || generation === undefined) return
+  const epoch = bridge.epochOf(language)
+  const owner = () => bridge.epochOf(language) === epoch && bridge.generationOf(addonId) === generation &&
+    bridge.registrationOf(addonId, registration.rendererId) === registration
+  return rendererSources.create(providerId, generation, language, code, mode, frame, container, owner, invalidate)
+}
 
 /**
  * T06（#545）容器归属查询：元素是否落在某附加组件渲染提供者的容器内
@@ -187,6 +221,16 @@ export function graphicProviderAddonOwnerOf(el: HTMLElement): string | null {
  *  本轮其余容器的联动/热切换）——劣质组件 refresh 抛错后走兜底重挂的
  *  release 是高概率连带抛错点 */
 function releaseOwner(container: HTMLElement): void {
+  const pending = awaitingViewport.get(container)
+  if (pending) {
+    awaitingViewport.delete(container)
+    pending.disconnect()
+    container.removeAttribute(GRAPHIC_PROVIDER_ATTR)
+    return // 尚未调用组件 mount，没有组件实例需要 release。
+  }
+  const mount = mounted.get(container)
+  mounted.delete(container)
+  mount?.lease?.release()
   const providerId = container.getAttribute(GRAPHIC_PROVIDER_ATTR)
   if (!providerId || providerId === 'builtin') {
     return
@@ -197,7 +241,9 @@ function releaseOwner(container: HTMLElement): void {
     : undefined
   container.removeAttribute(GRAPHIC_PROVIDER_ATTR)
   try {
-    registration?.release?.(container, {
+    const previous = mount?.registration ?? registration
+    previous?.release?.(container, {
+      ...(mount?.lease && { source: mount.lease.source }),
       language: (container.getAttribute(GRAPHIC_LANG_ATTR) ?? '').trim(),
       mode: (container.getAttribute(GRAPHIC_MODE_ATTR) === 'live' ? 'live' : 'reading') as AddonRendererMode,
     })
@@ -212,17 +258,46 @@ function releaseOwner(container: HTMLElement): void {
  * 不做切换——切换走 remountGraphicContainer（换新容器，旧容器脱离文档，
  * 旧提供者的迟到异步结果写入脱离节点，不回潮）。
  */
-export function renderGraphicIntoContainer(container: HTMLElement, code: string, language: string, mode: AddonRendererMode): void {
+export function renderGraphicIntoContainer(
+  container: HTMLElement, code: string, language: string, mode: AddonRendererMode, frame?: RendererFrame,
+): void {
+  if (frame) frames.set(container, frame)
   const lang = language.trim()
   container.setAttribute(GRAPHIC_LANG_ATTR, lang)
   container.setAttribute(MERMAID_CODE_ATTR, code)
   container.setAttribute(GRAPHIC_MODE_ATTR, mode)
+  renderGraphic(container, code, lang, mode, frame, false)
+}
+
+function renderGraphic(
+  container: HTMLElement, code: string, lang: string, mode: AddonRendererMode,
+  frame: RendererFrame | undefined, enteredViewport: boolean,
+): void {
   const resolved = addonRenderersBridge()?.resolve(lang, mode)
   if (resolved?.kind === 'addon') {
     container.setAttribute(GRAPHIC_PROVIDER_ATTR, resolved.providerId)
     container.setAttribute(MERMAID_STATE_ATTR, 'pending')
+    // 主阅读和引用卡都会预挂载隐藏块；先等实际进入视口，再按当时的生效提供者取来源。
+    // 已挂载后普通滚动沿用依赖通知的可见性语义，不能因短暂滚出就重复编译。
+    if (!enteredViewport && mode === 'reading' && frame && resolved.registration.usesSource &&
+        typeof IntersectionObserver === 'function') {
+      if (awaitingViewport.has(container)) return
+      const observer = new IntersectionObserver((entries, current) => {
+        if (awaitingViewport.get(container) !== current || !entries.at(-1)?.isIntersecting || !container.isConnected) return
+        awaitingViewport.delete(container)
+        current.disconnect()
+        renderGraphic(container, code, lang, mode, frame, true)
+      })
+      awaitingViewport.set(container, observer)
+      observer.observe(container)
+      return
+    }
     try {
-      resolved.registration.mount(container, code, { language: lang, mode })
+      const lease = sourceFor(resolved.registration, resolved.providerId, lang, code, mode, frame, container, () => {
+        if (container.isConnected && mounted.get(container)?.lease === lease) remountGraphicContainer(container, mode)
+      })
+      mounted.set(container, { lease, registration: resolved.registration })
+      resolved.registration.mount(container, code, { language: lang, mode, ...mountSource(lease) })
       // mount 是同步入口：返回即视为本次挂载完成，容器状态交平台标记
       //（chrome 按钮组与既有 CSS 的 rendered 态选择器因此对组件容器同样
       //  生效）。mount 抛出未捕获异常 → T12 上报全组件故障（停用后内置
@@ -255,18 +330,19 @@ export function renderGraphicIntoContainer(container: HTMLElement, code: string,
 export function remountGraphicContainer(existing: HTMLElement, mode: AddonRendererMode): HTMLElement {
   const language = (existing.getAttribute(GRAPHIC_LANG_ATTR) ?? '').trim()
   const code = existing.getAttribute(MERMAID_CODE_ATTR) ?? ''
-  if (language === '' || code === '') {
+  if (language === '') {
     return existing
   }
   releaseOwner(existing)
   const fresh = document.createElement('div')
   fresh.className = MERMAID_CLASS_NAMES.diagram
+  if (mode === 'live') fresh.tabIndex = -1
   fresh.setAttribute(GRAPHIC_LANG_ATTR, language)
   fresh.setAttribute(MERMAID_CODE_ATTR, code)
   fresh.setAttribute(GRAPHIC_MODE_ATTR, mode)
   fresh.setAttribute(MERMAID_STATE_ATTR, 'pending')
   existing.replaceWith(fresh)
-  renderGraphicIntoContainer(fresh, code, language, mode)
+  renderGraphicIntoContainer(fresh, code, language, mode, frames.get(existing))
   return fresh
 }
 
@@ -287,7 +363,9 @@ export function graphicContainerOwnerChanged(container: HTMLElement, mode: Addon
  * （容器停留 pending 降级，不回落内置误渲非内置语言）。「登记即继承」
  * 在阅读挂载钩子的落点。
  */
-export function renderGraphicBlockInto(root: ParentNode, owns?: (el: Element) => boolean, mode: AddonRendererMode = 'reading'): void {
+export function renderGraphicBlockInto(
+  root: ParentNode, owns?: (el: Element) => boolean, mode: AddonRendererMode = 'reading', frame?: RendererFrame,
+): void {
   const targets: HTMLElement[] = []
   if (
     root instanceof HTMLElement &&
@@ -305,17 +383,30 @@ export function renderGraphicBlockInto(root: ParentNode, owns?: (el: Element) =>
     }
   }
   for (const el of targets) {
+    if (frame) frames.set(el, frame)
     const language = (el.getAttribute(GRAPHIC_LANG_ATTR) ?? '').trim()
     if (!hasEffectiveGraphicRenderer(language, mode)) {
       continue
     }
-    renderGraphicIntoContainer(el, el.getAttribute(MERMAID_CODE_ATTR) ?? '', language, mode)
+    renderGraphicIntoContainer(el, el.getAttribute(MERMAID_CODE_ATTR) ?? '', language, mode, frame)
   }
+}
+
+function mountSource(lease?: SourceLease) {
+  return lease && { source: lease.source, ...(lease.revealLine && { revealLine: lease.revealLine }) }
 }
 
 /** 释放只在临时阶段挂载的提供者实例；不扫描或重挂任何主视图容器。 */
 export function releaseGraphicBlocks(root: ParentNode): void {
+  if (root instanceof HTMLElement && root.hasAttribute(GRAPHIC_PROVIDER_ATTR)) releaseOwner(root)
   for (const el of root.querySelectorAll<HTMLElement>(`[${GRAPHIC_PROVIDER_ATTR}]`)) releaseOwner(el)
+}
+
+/** 主阅读切走后下一次进入按新文档重建。只收回阅读的来源挂载，不动持续保留的媒体或编辑器。 */
+export function releaseReadingSources(root: ParentNode): void {
+  for (const el of root.querySelectorAll<HTMLElement>(`[${GRAPHIC_MODE_ATTR}="reading"]`)) {
+    if (mounted.get(el)?.lease || awaitingViewport.has(el)) releaseOwner(el)
+  }
 }
 
 /** 临时挂载的调用方在通用分派完成后才能读取实物。 */
@@ -351,7 +442,7 @@ export function refreshAddonGraphicBlocks(root: ParentNode): void {
   const containers = Array.from(root.querySelectorAll<HTMLElement>(`[${GRAPHIC_PROVIDER_ATTR}]`))
   for (const el of containers) {
     const providerId = el.getAttribute(GRAPHIC_PROVIDER_ATTR)
-    if (!providerId || providerId === 'builtin') {
+    if (!providerId || providerId === 'builtin' || awaitingViewport.has(el)) {
       continue
     }
     const separator = providerId.indexOf('/')
@@ -366,7 +457,8 @@ export function refreshAddonGraphicBlocks(root: ParentNode): void {
     const mode: AddonRendererMode = el.getAttribute(GRAPHIC_MODE_ATTR) === 'live' ? 'live' : 'reading'
     if (registration.refresh) {
       try {
-        registration.refresh(el, code, { language, mode })
+        const lease = mounted.get(el)?.lease
+        registration.refresh(el, code, { language, mode, ...mountSource(lease) })
         continue
       } catch (err) {
         // 组件 refresh 抛错不中断本轮其余容器的主题联动（对齐 mount 的
@@ -410,7 +502,8 @@ const NON_PAINTED_TAGS = new Set(['STYLE', 'SCRIPT', 'LINK', 'META', 'TITLE', 'N
  * 1. 显式断言锚（fixture 组件的 t09-box / data-t09-renderer）——组件
  *    作者声明的观测标记语义最强；
  * 2. 容器内首个 svg——真 SVG 绘制产物的最强证据；
- * 3. 首个非 UA 隐藏、非 display:none 且带非空文本的叶子元素——error
+ * 3. 已解码的 img——组件可通过图片隔离 SVG，不计入内联 svg 数量；
+ * 4. 首个非 UA 隐藏、非 display:none 且带非空文本的叶子元素——error
  *    占位文本等仍可观测（区分渲染成败靠 builtinSvg/addonSvg 计数与
  *    svg 代表元素，不靠 width 归零）。
  */
@@ -422,6 +515,9 @@ export function graphicRendererContentEl(container: HTMLElement): Element | null
   const svg = container.querySelector('svg')
   if (svg !== null) {
     return svg
+  }
+  for (const image of container.querySelectorAll('img')) {
+    if (image.complete && image.naturalWidth > 0 && getComputedStyle(image).display !== 'none') return image
   }
   for (const child of Array.from(container.querySelectorAll<HTMLElement>('*'))) {
     if (child.childElementCount !== 0 || (child.textContent ?? '').trim() === '') {

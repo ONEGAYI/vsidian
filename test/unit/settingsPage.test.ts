@@ -24,6 +24,7 @@ import { StyleReferenceSection } from '../../src/webview/styleReferenceSettings'
 import { KeybindingSettingsSection } from '../../src/webview/keybindingSettings'
 import { IndexMaintenanceSection } from '../../src/webview/indexMaintenanceSettings'
 import { ExportSettingsSection } from '../../src/webview/exportSettings'
+import { PermissionSection } from '../../src/webview/permissionSettings'
 import { WordSegmentSection } from '../../src/webview/wordSegmentSettings'
 import {
   STYLE_GUIDE_CATEGORIES,
@@ -44,6 +45,44 @@ const FIXTURE_STYLE_DATA: StyleReferenceDataPayload = {
 }
 
 installLocale('zh-cn', zhCn)
+
+describe('#795 权限管理页', () => {
+  it('按权限类型分组，明示执行宿主、目标、使用方与来源；只能上送记录号和显式范围，切换以宿主推送为准', () => {
+    const postMessage = vi.fn()
+    const section = new PermissionSection({ postMessage })
+    const parent = document.createElement('div')
+    const dispose = section.mount(parent)
+    expect(postMessage).toHaveBeenCalledWith({ kind: 'permissions.get' })
+    const row = { id: 1, source: '/notes/B.md', scope: 'note', scopePath: '/notes/B.md',
+      consumer: 'builtin.image', operation: 'read', target: '/data', kind: 'directory', options: ['directory', 'global'] }
+    const exec = { ...row, id: 2, kind: 'program', target: '/bin/run', operation: 'execute', consumer: 'example.tool',
+      scope: 'workspace', scopePath: '/notes', options: [] }
+    const update = (records: unknown[]) => section.handleHostMessage({ kind: 'permissions.state', host: 'ssh · lab-a', records })
+    update([exec, row])
+    expect(parent.textContent).toContain('ssh · lab-a')
+    const groups = parent.querySelectorAll<HTMLElement>('.vsidian-settings-group')
+    expect(groups).toHaveLength(2)
+    expect(groups[0]?.textContent).toContain(zhCn['permissions.images'])
+    expect(groups[0]?.textContent).toContain(row.target)
+    expect(groups[0]?.textContent).toContain(row.source)
+    expect(groups[1]?.textContent).toContain(exec.consumer)
+    expect(groups[1]?.textContent).toContain(exec.target)
+    expect(groups[1]?.textContent).toContain(exec.source)
+    const select = groups[0]!.querySelector('select')!
+    expect([...select.options].map(o => o.value)).toEqual(['', 'directory', 'global'])
+    expect(postMessage).toHaveBeenCalledTimes(1)
+    select.value = 'global'
+    select.dispatchEvent(new Event('change'))
+    expect(postMessage).toHaveBeenLastCalledWith({ kind: 'permissions.expand', id: 1, scope: 'global' })
+    expect(select.value).toBe('')
+    expect(groups[0]!.textContent).toContain(row.source)
+    groups[1]!.querySelector('button')!.click()
+    expect(postMessage).toHaveBeenLastCalledWith({ kind: 'permissions.revoke', id: 2 })
+    update([row])
+    expect(parent.textContent).toContain(zhCn['permissions.emptyExecute'])
+    dispose()
+  })
+})
 
 const FIXTURE_DEFS: readonly SettingDefinition[] = [
   {

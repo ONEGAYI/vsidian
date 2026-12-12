@@ -120,6 +120,49 @@ afterEach(() => {
   document.body.textContent = ''
 })
 
+describe('#808 受控图形只在对应围栏上装配，解码落定才可打印', () => {
+  it('选区用原始 LF 位置；长围栏不切碎，坏图恢复源码，不把 SVG 当 HTML', () => {
+    const text = ['~~~chart', ...Array(80).fill('<script>x</script>'), '~~~'].join('\n')
+    const doc = { ...payloadOf().docs[0], text: 'abc\n' + text }
+    const { root, handle, images } = setup({
+      docs: [doc], fragments: [{ start: 4, end: doc.text.length, text }],
+      graphics: [{ from: 4, section: 0, item: 'a.md:2', format: 'svg', data: 'YmFk' }],
+    })
+    expect(handle.readiness().graphics).toBe(false)
+    const img = root.querySelector('img')!
+    expect(img.src).toBe('data:image/svg+xml;base64,YmFk')
+    expect(images).toHaveLength(0)
+    img.dispatchEvent(new Event('error'))
+    expect(evaluateExportReadiness(handle)).toMatchObject({
+      asyncReady: true, failures: [{ kind: 'graphic', item: 'a.md:2', reason: 'load-failed' }],
+    })
+    expect(root.querySelector('script, img')).toBeNull()
+    expect(root.textContent).toContain('<script>x</script>')
+    expect(root.querySelectorAll('pre')).toHaveLength(1)
+  })
+
+  it('同文重复嵌入按出现隔离，拒绝只回退该位置，未接管仍用原始代码', () => {
+    const doc = { ...payloadOf().docs[0], text: '~~~chart\nsource\n~~~' }
+    const { root, handle } = setup({
+      docs: [{ ...doc, text: '![[b]]\n\n![[b]]\n\n' + doc.text }],
+      embeds: [{ ...doc, inner: 'b', fsPath: '/vault/b.md' }],
+      graphics: [
+        { from: 0, section: 0, embed: { inner: 'b', occurrence: 0 }, item: 'b.md:1', format: 'png', data: 'YWJj' },
+        { from: 0, section: 0, embed: { inner: 'b', occurrence: 1 }, item: 'b.md:1', failure: 'denied' },
+      ],
+    })
+    const img = root.querySelector('img')!
+    expect(img.src).toBe('data:image/png;base64,YWJj')
+    Object.defineProperty(img, 'naturalWidth', { value: 8 })
+    img.dispatchEvent(new Event('load'))
+    expect(evaluateExportReadiness(handle)).toMatchObject({
+      asyncReady: true, failures: [{ kind: 'graphic', item: expect.stringContaining('b.md:1 · denied') }],
+    })
+    expect(root.querySelectorAll('pre code')).toHaveLength(2)
+    expect(root.querySelectorAll('img')).toHaveLength(1)
+  })
+})
+
 describe('mountExportDocument：全量装配与嵌入展开', () => {
   it('主文档全量块装配（标题/段落/嵌入/代码块不依赖视口）', () => {
     const { root } = setup()

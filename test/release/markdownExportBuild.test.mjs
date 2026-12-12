@@ -303,6 +303,9 @@ test('真实锁定引擎检查笔记和附件库边界，不改变忽略规则',
         'export { createMarkdownExportRunner, createMarkdownExportDirectoryRunner, readMarkdownExportSettings } from "./src/host/markdownExport/engine.ts"',
         'export { exportSavedMarkdownNote, exportSavedMarkdownDirectory } from "./src/host/markdownExport/workflow.ts"',
         'export { AddonExportConverterService } from "./src/host/addons/addonExportConverters.ts"',
+        'export { prepareExportBatch } from "./src/host/exportPreflight.ts"',
+        'export { PermissionService } from "./src/host/permissionService.ts"',
+        'export { RendererReferences } from "./src/host/rendererReferences.ts"',
         'export { installHostLocale } from "./src/shared/locales/index.ts"',
       ].join('\n') },
     })
@@ -311,6 +314,238 @@ test('真实锁定引擎检查笔记和附件库边界，不改变忽略规则',
     installHostLocale('en')
     const converters = new AddonExportConverterService()
     const services = { converters, resolveTheme: theme => theme }
+    for (const when of ['dispose', 'destination-check', 'unrelated']) {
+      await t.test(`#807 暂存到发布之间撤权：${when}`, async () => {
+        const { prepareExportBatch, PermissionService, RendererReferences } = createRequire(import.meta.url)(hostBundle)
+        const vault = path.join(root, 'revocation-' + when)
+        const destinationDir = vault + '-out'
+        const source = path.join(vault, 'A.md')
+        const target = path.join(root, 'protected.svg')
+        const svg = '<svg>private</svg>'
+        await mkdir(path.join(vault, '.git'), { recursive: true })
+        await mkdir(destinationDir)
+        await writeFile(source, '~~~plot\n../protected.svg\n~~~')
+        await writeFile(target, svg)
+        let grants = []
+        const permissions = new PermissionService('local', {
+          read: () => grants, write: async rows => { grants = rows },
+        }, () => undefined)
+        const request = { operation: 'read', consumer: 'addon:fixture.plot', source, target }
+        const used = await permissions.grant(request, 'file')
+        const unrelated = await permissions.grant({ ...request, source: path.join(vault, 'B.md') }, 'file')
+        assert.ok(used && unrelated)
+        const registry = new AddonExportConverterService()
+        let disposed = 0, reads = 0
+        registry.registerAddonConverter('fixture.plot', {
+          id: 'plot', kind: 'code-fence', title: 'Plot', languages: ['plot'], formats: ['svg'],
+          preflight: ({ target }) => ({ reads: [target.source] }),
+          createSession: () => ({
+            async convert({ output, target, format }) {
+              const result = await output.read(target.source)
+              if (result.status !== 'allowed') return { ok: false, reason: result.status }
+              reads++
+              return { ok: true, format, bytes: result.bytes }
+            },
+            async dispose() {
+              disposed++
+              await Promise.resolve()
+              if (when === 'dispose') await permissions.revoke(used)
+              if (when === 'unrelated') await permissions.revoke(unrelated)
+            },
+          }),
+        })
+        const run = createMarkdownExportDirectoryRunner(root, {
+          ...services, converters: registry,
+          prepare: (fences, context) => prepareExportBatch({
+            permissions, references: new RendererReferences(permissions, async () => assert.fail()),
+            rootOf: () => vault, choose: async () => assert.fail(),
+          }, fences, context),
+        })
+        let calls = 0
+        const work = exportSavedMarkdownDirectory({
+          workspaceRoot: vault, startAt: vault, destinationDir,
+          beforeRun() {
+            // 另一窗口修改共享记录，只能通过发布阶段的 refresh 发现。
+            if (++calls === 2 && when === 'destination-check') grants = []
+          },
+        }, run)
+        if (when === 'unrelated') {
+          await work
+          const markdown = await readFile(path.join(destinationDir, 'A.md'), 'utf8')
+          const [, image] = markdown.match(/!\[.*?\]\((assets\/[^)]+)\)/)
+          assert.equal(await readFile(path.join(destinationDir, image), 'utf8'), svg)
+        } else {
+          await assert.rejects(work, { code: 'failed', message: /no longer valid/ })
+          assert.deepEqual(await readdir(destinationDir), [])
+        }
+        assert.equal(reads, 1)
+        assert.equal(disposed, 1)
+      })
+    }
+    await t.test('#807 只预检实际展开的围栏；同码嵌入按原笔记位置出图、拒绝或取消', async () => {
+      const { prepareExportBatch, PermissionService, RendererReferences } = createRequire(import.meta.url)(hostBundle)
+      const vault = path.join(root, 'fence-vault')
+      const startAt = path.join(vault, 'a')
+      const a = path.join(startAt, 'A.md')
+      const b = path.join(vault, 'b', 'B.md')
+      const fence = '~~~~~Plot  dark  \n./same.svg\n~~~~~'
+      const before = '# 图形 🏁\n\n'
+      const note = [before + fence, '![[../b/B#Inside]]', '![[../b/B#Inside]]', '~~~old\nx\n~~~',
+        '~~~mermaid\ngraph TD; A-->B\n~~~'].join('\n\n')
+      const header = ['---', 'title: B', '---', '~~~plot', 'unselected', '~~~', '# Inside', '%%',
+        '~~~plot', 'hidden', '~~~', '%%', ''].join('\n')
+      const embedded = header + fence + '\n\n# Outside\n\n' + fence
+      await mkdir(path.join(vault, '.git'), { recursive: true })
+      await mkdir(startAt)
+      await mkdir(path.dirname(b))
+      await writeFile(a, note)
+      await writeFile(path.join(root, 'external.csv'), 'ok')
+      for (const [file, label] of [[a, 'A-61'], [b, 'B-93']]) {
+        await writeFile(path.join(path.dirname(file), 'same.svg'), '<svg>' + label + '</svg>')
+      }
+      const registry = new AddonExportConverterService()
+      const planned = [], rendered = [], prompts = [], legacy = []
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aC1sAAAAASUVORK5CYII=', 'base64')
+      const permissions = new PermissionService('local', { read: () => [], write: async () => assert.fail() }, () => undefined)
+      const references = new RendererReferences(permissions, async () => assert.fail())
+      let action
+      const options = {
+        ...services, converters: registry,
+        prepare: (fences, context) => prepareExportBatch({
+          permissions, references, rootOf: () => vault,
+          async choose(rows) {
+            prompts.push(rows.map(row => row.source))
+            // 确认期间磁盘换版；本次旧的出现顺序、源码、行号和目标不能漂移。
+            await writeFile(b, '# Changed\n\n~~~plot\nnew\n~~~')
+            return action === 'cancel' ? undefined : rows.filter(row => action !== 'partial' || row.source === a)
+          },
+        }, fences, context),
+      }
+      registry.registerAddonConverter('fixture.plot', {
+        id: 'plot', kind: 'code-fence', title: 'Plot', languages: ['plot'], formats: ['svg', 'png'],
+        preflight(request) {
+          planned.push(request)
+          return { reads: [request.target.source, '../../external.csv'] }
+        },
+        createSession: () => ({
+          async convert({ output, ...request }) {
+            rendered.push(request)
+            if (action === 'fail') return { ok: false, reason: 'declined' }
+            const ref = await output.read(request.target.source)
+            if (ref.status !== 'allowed') return { ok: false, reason: ref.status }
+            return { ok: true, format: request.format, bytes: request.format === 'png' ? png : ref.bytes, alt: 'plot' }
+          },
+          dispose() {},
+        }),
+      })
+      registry.registerAddonConverter('fixture.legacy', {
+        id: 'old', kind: 'code-fence', title: 'Old', languages: ['old', 'mermaid'], formats: ['svg'],
+        createSession: () => ({
+          async convert(request) {
+            legacy.push(request)
+            return { ok: true, format: 'svg', bytes: Buffer.from('<svg>old</svg>'), alt: 'legacy' }
+          },
+          dispose() {},
+        }),
+      })
+      const run = createMarkdownExportDirectoryRunner(root, options)
+      await writeFile(b, embedded)
+      const single = path.join(root, 'preflight-single.md')
+      await createMarkdownExportRunner(root, options)({ vaultRoot: vault, source: a, destination: single })
+      assert.equal((await readFile(single, 'utf8')).split('./same.svg').length - 1, 3)
+      assert.equal(planned.length + prompts.length + rendered.length + legacy.length, 0)
+      for (action of ['all', 'partial', 'fail', 'cancel', 'off', 'expired']) {
+        await writeFile(b, embedded.replaceAll('\n', '\r\n'))
+        planned.length = rendered.length = prompts.length = legacy.length = 0
+        const output = path.join(root, 'preflight-' + action)
+        await mkdir(output)
+        const settings = { ...readMarkdownExportSettings(), comments: 'strip', diagramTheme: 'dark',
+          diagramFormat: action === 'partial' ? 'png' : 'svg', convertEmbeddedDrawings: action !== 'off' }
+        const work = exportSavedMarkdownDirectory({
+          workspaceRoot: vault, startAt, destinationDir: output, settings,
+          onProgress({ completed, total }) {
+            if (action === 'expired' && total && completed === total) registry.clearAddon('fixture.plot')
+          },
+        }, run)
+        if (action === 'expired') {
+          await assert.rejects(work, { code: 'failed', message: /no longer valid/ })
+          assert.deepEqual(await readdir(output), [])
+          continue
+        }
+        if (action === 'cancel') {
+          await assert.rejects(work, { code: 'cancelled' })
+          assert.deepEqual(await readdir(output), [])
+          assert.equal(rendered.length, 0)
+          continue
+        }
+        const result = await work
+        const text = await readFile(path.join(output, 'A.md'), 'utf8')
+        assert.equal(result.failed, 0, JSON.stringify(result))
+        assert.equal(legacy.length, 1)
+        assert.equal(legacy[0].target.source, 'x\n')
+        assert.equal('location' in legacy[0] || 'output' in legacy[0], false)
+        assert.match(text, /!\[legacy\]/)
+        assert.match(text, /graph TD; A-->B/)
+        assert.doesNotMatch(text, /Changed|hidden|unselected|Outside|declined/)
+        if (action === 'off') {
+          assert.equal(planned.length + prompts.length + rendered.length, 0)
+          assert.equal(text.split(fence).length - 1, 3)
+          assert.deepEqual(result.warnings, [])
+          continue
+        }
+        assert.deepEqual(prompts, [[a, b]])
+        assert.deepEqual(planned.map(({ target, location }) => [target.notePath, location.from, target.source]), [
+          [a, before.length, './same.svg'], [b, header.length, './same.svg'], [b, header.length, './same.svg'],
+        ])
+        assert.ok(planned.every(r => r.location.purpose === 'markdown' && r.theme === 'dark' && r.format === settings.diagramFormat))
+        assert.equal(planned[1].location.version, planned[2].location.version)
+        assert.deepEqual(rendered, action === 'partial' ? planned.slice(0, 1) : planned)
+        const assets = [...text.matchAll(/!\[plot\]\(([^)]+)\)/g)].map(match => match[1])
+        assert.ok(assets.every(file => file.endsWith('.' + settings.diagramFormat)))
+        const expected = action === 'all' ? ['A-61', 'B-93', 'B-93'] : action === 'partial' ? ['A-61'] : []
+        assert.deepEqual(await Promise.all(assets.map(file => readFile(path.join(output, file)))),
+          expected.map(label => settings.diagramFormat === 'png' ? png : Buffer.from('<svg>' + label + '</svg>')))
+        assert.equal(text.split(fence).length - 1, 3 - expected.length)
+        assert.equal(result.warnings.filter(w => w.includes('b/B.md:13')).length, action === 'all' ? 0 : 2)
+        if (action === 'fail') assert.equal(result.warnings.filter(w => w.includes('declined')).length, 3)
+      }
+    })
+    await t.test('#807 旧围栏转换器获得内层真实路径；同码不同来源不复用，预检型组件不执行未闭合围栏', async () => {
+      const vaultRoot = path.join(root, 'legacy-vault')
+      const destination = path.join(root, 'legacy-output')
+      const startAt = path.join(vaultRoot, 'a')
+      const a = path.join(startAt, 'A.md')
+      const b = path.join(vaultRoot, 'b', 'B.md')
+      await mkdir(path.join(vaultRoot, '.git'), { recursive: true })
+      await mkdir(startAt)
+      await mkdir(path.dirname(b))
+      await mkdir(destination)
+      const old = '~~~old\n./same.svg\n~~~'
+      await writeFile(a, [old, '![[../b/B]]', '~~~plot\nexample'].join('\n\n'))
+      await writeFile(b, old)
+      const registry = new AddonExportConverterService()
+      registry.registerAddonConverter('fixture.legacy', {
+        id: 'old', kind: 'code-fence', title: 'Old', languages: ['old'], formats: ['svg'],
+        createSession: () => ({
+          async convert({ target, format }) {
+            return { ok: true, format, bytes: Buffer.from(path.basename(target.notePath)), alt: 'old' }
+          },
+          dispose() {},
+        }),
+      })
+      registry.registerAddonConverter('fixture.plot', {
+        id: 'plot', kind: 'code-fence', title: 'Plot', languages: ['plot'], formats: ['svg'],
+        preflight: () => ({}), createSession: () => assert.fail('未闭合围栏不可执行'),
+      })
+      const result = await createMarkdownExportDirectoryRunner(root, {
+        ...services, converters: registry, prepare: () => assert.fail('预检不能根据未闭合围栏发起授权'),
+      })({ vaultRoot, startAt, destination })
+      const text = await readFile(path.join(destination, 'A.md'), 'utf8')
+      const images = [...text.matchAll(/!\[old\]\(([^)]+)\)/g)].map(match => match[1])
+      assert.deepEqual(await Promise.all(images.map(file => readFile(path.join(destination, file), 'utf8'))), ['A.md', 'B.md'])
+      assert.ok(result.warnings.some(message => message.includes('a/A.md:7')))
+      assert.match(text, /example/)
+    })
     await t.test('宿主与预检使用同一个库根身份，不能改用临时换入的库', async () => {
       const workspaceRoot = path.join(root, 'drift-workspace')
       const vault = path.join(workspaceRoot, 'vault')

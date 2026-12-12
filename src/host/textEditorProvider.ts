@@ -29,10 +29,9 @@ import {
 } from '../shared/settings'
 import {
   appendImageVersionStamp,
-  classifyImageTarget,
   classifyLinkTarget,
-  imageBlockReasonOf,
   linkPathTextOf,
+  planPathTextOf,
   type ImageResolution,
   type LinkContext,
 } from './linkTarget'
@@ -105,6 +104,14 @@ import type { CssSnippetService } from './cssSnippetService'
 import { vaultIdentityToFsPath, type VaultIndexService } from './vaultIndexService'
 import type { IndexMaintenance } from './vaultIndexMaintenance'
 import { ImageRefreshCoordinator } from './imageRefreshCoordinator'
+import { imageTargetForRead, resolveWorkspaceImage, statImageTarget } from './workspaceImage'
+import { ImageAccessService, externalImagePath, sourceImageTargets, type ImageGrantChoice } from './imageAccess'
+import { createPermissionWiring, type PermissionWiring } from './permissionWiring'
+import type { RendererOrigin } from './rendererReferences'
+import { createRendererExecution } from './rendererExecutionWiring'
+import { rendererDocument, RendererSourceHost } from './rendererSourceHost'
+import { scanFenceSpans } from '../shared/mermaid'
+import type { RendererBinding, RendererReply } from '../shared/rendererReferences'
 import { admitHoverWatch, connectHoverEvents, HoverRefreshCoordinator, shouldForwardHoverDocChange } from './hoverRefreshCoordinator'
 import { selectTextWatchEvictions } from '../shared/hoverRefresh'
 import { escapeGlobFilenameLiteral } from '../shared/globLiteral'
@@ -122,6 +129,7 @@ import type { SnippetLinkList } from '../shared/cssSnippets'
 import type { SettingsPageHandle } from './settingsPage'
 import { createPdfExportModal, type PdfBatchDocCaptureOutcome, type PdfExportDocumentSource, type PdfExportEmbedReadOutcome, type PdfExportSnippetEntry, type PdfExportStyleSnapshot } from './pdfExport/pdfExportModal'
 import { prefetchEmbedTargets } from './pdfExport/pdfExportEmbeds'
+import type { PdfGraphicServices } from './pdfExport/pdfExportGraphics'
 import { readPdfRemoteTestHooks } from './pdfExport/pdfRemoteTestHooks'
 import { runDiagramExport } from './diagramExportHost'
 import { runImageExport } from './imageExportHost'
@@ -164,6 +172,9 @@ export interface SettingsWiring {
   service: SettingsService
   keybindings: KeybindingService
   page: SettingsPageHandle
+  permissions: PermissionWiring
+  rendering?: ReturnType<typeof createRendererExecution>
+  pdfGraphics?: PdfGraphicServices
   /** #236 查找选项持久化（workspaceState 工作区级记忆）：get 应答与
    *  set 保存后广播的存储权威 */
   findOptions: FindOptionsStore
@@ -333,6 +344,7 @@ interface PanelRetentionHandle {
   entry: SessionEntry
   docNavRequests: Map<number, AbortController>
   cancelDocNavRequests(): void
+  rendererSources?: RendererSourceHost
   unloadSidebarPage(): void
   /** 每次启动独立；休眠空壳不接收或发出旧页面请求。 */
   pageToken: symbol | undefined
@@ -561,6 +573,67 @@ export function createTextEditorProvider(
   capturePdfBatchDoc(fsPath: string): Promise<PdfBatchDocCaptureOutcome>
 } {
   const sessions = new Map<string, SessionEntry>()
+  const permissions = settings?.permissions ?? createPermissionWiring(context)
+  const { references, execution } = settings?.rendering ?? createRendererExecution(permissions, addons)
+  let testImageChoice: ImageGrantChoice | undefined
+  const imageAccess = new ImageAccessService(permissions.service, async paths => {
+    if (process.env.VSIDIAN_TEST_HOOKS === '1') {
+      const choice = testImageChoice
+      testImageChoice = undefined
+      return choice
+    }
+    const host = permissions.host
+    const options = (['once', 'file', 'directory'] as const).map(kind => ({ title: t(`imageAccess.${kind}`), kind }))
+    const chosen = await vscode.window.showWarningMessage(t('imageAccess.confirm'), {
+      modal: true, detail: t('imageAccess.detail', { host, ...paths }),
+    }, ...options)
+    return chosen?.kind
+  })
+  // 保活页面隐藏时可能收不到消息。记录丢失的失效事件，在重新可见时先重判。
+  const hiddenChanges = new WeakMap<vscode.WebviewPanel, Set<number | undefined>>()
+  context.subscriptions.push({ dispose: permissions.service.onChange(change => {
+    if (change.consumer !== 'builtin.image' || change.operation !== 'read') return
+    const revokedId = change.revoked ? change.id : undefined
+    for (const { session, panels } of sessions.values()) {
+      for (const [id, panel] of panels) {
+        if (!panel.visible) {
+          const changes = hiddenChanges.get(panel) ?? new Set()
+          changes.add(revokedId)
+          hiddenChanges.set(panel, changes)
+        }
+        session.postToPanel(id, { kind: 'image.permissions', revokedId })
+      }
+    }
+  }) })
+  const imageSources = new WeakMap<vscode.TextDocument, { version: number; root: string; targets: ReadonlySet<string> }>()
+  const imageAccessFor = (document: vscode.TextDocument): NonNullable<PanelPort['resolveImageAccess']> => input => {
+    const { source, src, action } = input
+    if (!source && document.isUntitled && !path.isAbsolute(planPathTextOf(src))) {
+      return Promise.resolve({ ok: false, reason: 'blocked', access: { kind: 'save' } })
+    }
+    // 绝对路径及不含上行段的常规图片不进入授权流程，保留既有解析缓存热路径。
+    if (!src.includes('..') && !/%2e/i.test(src)) return
+    const ctx = source === undefined ? linkContextOf(document) : linkContextOfPath(source)
+    const target = externalImagePath(src, ctx)
+    if (!target) return
+    return (async () => {
+      const blocked = { ok: false, reason: 'blocked' } as const
+      if (!input.current()) return blocked
+      const note = source === undefined ? document : await vscode.workspace.openTextDocument(vscode.Uri.file(source))
+      await sessions.get(note.uri.toString())?.session.whenEditsSettled()
+      const version = input.version ?? note.version
+      const current = () => input.current() && !note.isClosed && note.version === version
+      if (!current() || (note.uri.scheme !== 'file' && note.uri.scheme !== 'vscode-remote')) return blocked
+      let cache = imageSources.get(note)
+      if (!cache || cache.version !== version || cache.root !== ctx.rootDir) {
+        const text = new NewlineCoordinator().toLfText(note.getText())
+        cache = { version, root: ctx.rootDir, targets: sourceImageTargets(text, note.uri.fsPath, ctx) }
+        imageSources.set(note, cache)
+      }
+      if (!cache.targets.has(target)) return blocked
+      return imageAccess.resolve({ source: note.uri.fsPath, target, action, current })
+    })()
+  }
   const panelRetentionHandles = new Map<string, PanelRetentionHandle>()
   let gitGutterEnabled = settings?.service.getSnapshot()[GIT_GUTTER_KEY] === true
   const gitGutterService = new GitGutterService(undefined, { enabled: gitGutterEnabled })
@@ -712,6 +785,43 @@ export function createTextEditorProvider(
   // 同一会话——「宿主每个 B 只有一个权威 DocumentSession」），虚拟面板的
   // send 把编辑通道事件包成 refEdit.push 回来源面板（白名单见 refEditPorts）。
   const refPorts = new RefEditPortRegistry()
+  const rendererFences = new WeakMap<vscode.TextDocument, { version: number; spans: ReturnType<typeof scanFenceSpans> }>()
+  const rendererOrigin = async (
+    ctx: PanelRetentionHandle, binding: RendererBinding, active: () => boolean,
+  ): Promise<RendererOrigin | undefined> => {
+    const { target, version, from, code, language, addonId } = binding
+    if (!active() || !addons?.isRendererCurrent(binding)) return
+    let note = ctx.document
+    let retained = () => true
+    if (target.kind === 'reading') {
+      const grant = ctx.entry.session.rendererSource(ctx.sessionId, target.occurrence)
+      if (!grant || grant.version !== version) return
+      retained = grant.current
+      note = await vscode.workspace.openTextDocument(vscode.Uri.file(grant.fsPath))
+    } else if (target.kind === 'live') {
+      const lookup = () => refPorts.lookup(target.portId, ctx.sessionId, ctx.docUri)
+      const port = lookup()
+      const entry = port && sessions.get(port.targetUri)
+      if (!port || !entry) return
+      retained = () => lookup() === port && ctx.entry.session.hasHoverSourcePin(ctx.sessionId, port.fsPath, port.occurrence)
+      note = entry.doc
+    }
+    await sessions.get(note.uri.toString())?.session.whenEditsSettled()
+    const root = linkContextOf(note).rootDir
+    const pinned = () => active() && retained() && addons.isRendererCurrent(binding) && linkContextOf(note).rootDir === root
+    if (!pinned() || note.version !== version || (target.kind === 'main' && note.isClosed)) return
+    let cache = rendererFences.get(note)
+    if (cache?.version !== version) {
+      const text = new NewlineCoordinator().toLfText(note.getText())
+      cache = { version, spans: scanFenceSpans(text.split('\n'), 0) }
+      rendererFences.set(note, cache)
+    }
+    if (!cache.spans.some(span => span.from === from && span.info.trim() === language && span.code === code)) return
+    const source = !note.isUntitled && (note.uri.scheme === 'file' || note.uri.scheme === 'vscode-remote') ? note.uri.fsPath : ''
+    const guard = rendererDocument(note, version, pinned,
+      target.kind === 'main' ? undefined : old => vscode.workspace.openTextDocument(old.uri))
+    return { source, root, addonId, ...guard }
+  }
   let retentionBudgetOverride: Partial<RetentionBudgetConfig> | null = null
   const effectiveRetentionConfig = (values: SettingsPayload | undefined = settings?.service.getSnapshot()): RetentionBudgetConfig => {
     const config = retentionBudgetFromSettings(values)
@@ -941,6 +1051,8 @@ export function createTextEditorProvider(
     })
   }
   const retirePanelPage = (ctx: PanelRetentionHandle): void => {
+    ctx.rendererSources?.clear()
+    ctx.rendererSources = undefined
     ctx.gitGutterLive = false
     stopGitGutterWatch(ctx)
     const token = ctx.pageToken
@@ -1796,19 +1908,7 @@ export function createTextEditorProvider(
   const IMAGE_EVENT_LOG_LIMIT = 8 // 环形上限（RENAME_LOG_LIMIT 同形态）：会话生命周期内无界增长
   const imageRefresh = new ImageRefreshCoordinator(
     {
-      statTarget: async (fsPath) => {
-        try {
-          const st = await vscode.workspace.fs.stat(vscode.Uri.file(fsPath))
-          if ((st.type & vscode.FileType.File) === 0) {
-            return { kind: 'missing' } as const
-          }
-          return { kind: 'ok', mtimeMs: st.mtime, size: st.size } as const
-        } catch (err) {
-          return isFileNotFound(err)
-            ? ({ kind: 'missing' } as const)
-            : ({ kind: 'inaccessible' } as const)
-        }
-      },
+      statTarget: (fsPath) => statImageTarget(vscode.Uri.file(fsPath)),
       resolveTarget: () => null, // 各会话按自身 linkCtx 覆盖（openEntry 注入）
       invalidateTarget: (fsPath) => {
         imageRefreshEvents.push(fsPath)
@@ -1931,11 +2031,13 @@ export function createTextEditorProvider(
       if (!state.focused) {
         return
       }
+      permissions.service.refresh()
       const now = Date.now()
       if (now - lastImageWakeAt < IMAGE_WAKE_MIN_GAP_MS) {
         return
       }
       lastImageWakeAt = now
+      for (const panel of panelRetentionHandles.values()) void panel.rendererSources?.dependencies.verify()
       const message: HostToWebview = { kind: 'image.wake' }
       for (const entry of sessions.values()) {
         for (const { sessionId } of entry.session.getInfo().panels) {
@@ -2606,8 +2708,8 @@ export function createTextEditorProvider(
       isWindowsHost,
       verifyImages: (items) =>
         imageRefresh.verify(items, {
-          resolveTarget: (src) => {
-            const target = classifyImageTarget(src, linkContextOf(doc))
+          resolveTarget: async (src) => {
+            const target = await imageTargetForRead(src, linkContextOf(doc))
             // #556 T3：绝对图源（跨根/外部）同经失效通道核验（T2 的外部
             // 目标 onTargetChange 三态覆盖到图片版本戳——stale/删除后刷新）
             return target.kind === 'workspace' || target.kind === 'absolute' ? target.fsPath : null
@@ -4134,6 +4236,7 @@ export function createTextEditorProvider(
           continue
         }
         const staleKey = panelStateKey(docUri, staleSessionId)
+        panelRetentionHandles.get(staleKey)?.rendererSources?.clear()
         panelRetentionHandles.get(staleKey)?.cancelDocNavRequests()
         unregisterPanelRetention(staleKey)
         pendingPdfStyleProbes.get(staleKey)?.finish(null)
@@ -4470,8 +4573,7 @@ export function createTextEditorProvider(
           }
         }
         return resolveWorkspaceImage(
-          src,
-          sourceCtx,
+          await imageTargetForRead(src, sourceCtx),
           webviewPanel.webview,
           imageRefresh.versions,
           entry.session.getImageGeneration(),
@@ -4539,10 +4641,12 @@ export function createTextEditorProvider(
           }
         },
         resolveImage,
+        resolveImageAccess: imageAccessFor(document),
         // #33 设置端口：工具栏 settings.open 与 init 后 settings.get 的
         // 面板级处理（与 link.activate 同模式；settings.set 只存在于
         // 设置页 webview 链路，不经文档会话）
-        openSettings: () => settings?.page.open(),
+        openSettings: section => section === 'permissions'
+          ? settings?.page.openWithSection(section, 'consumer:builtin.image') : settings?.page.open(),
         // 工具栏导出按钮的菜单入口：四个 mode 与命令面板四个命令同一执行
         // 体（openPdfExportEntry 在本文件后段定义并赋值到该 let——注入时
         // 尚未初始化，调用发生在用户点击时，闭包取值已就绪）
@@ -4661,6 +4765,7 @@ export function createTextEditorProvider(
       }
 
       const docNavRequests = new Map<number, AbortController>()
+      const hiddenRendererChanges = new Set<RendererReply>()
       const cancelDocNavRequests = (): void => {
         for (const controller of docNavRequests.values()) controller.abort()
         docNavRequests.clear()
@@ -4706,6 +4811,25 @@ export function createTextEditorProvider(
         if (valid) {
           if (handleHibernateControlMessage(retentionHandle, panelKey, message, isCurrentPage)) return
           switch (message.kind) {
+            case 'rendererSource.bind':
+            case 'rendererSource.release':
+            case 'rendererSource.watch':
+            case 'rendererSource.unwatch':
+            case 'rendererSource.execute':
+            case 'rendererSource.cancel':
+            case 'rendererSource.access': {
+              if (!retentionHandle.pageReady) return
+              retentionHandle.rendererSources ??= new RendererSourceHost(references, permissions.service,
+                binding => rendererOrigin(retentionHandle, binding, isCurrentPage),
+                reply => {
+                  if (!webviewPanel.visible && reply.kind === 'rendererSource.invalidate') hiddenRendererChanges.add(reply)
+                  send(reply)
+                }, undefined, execution, vscode.env.remoteName === 'ssh-remote'
+                  ? pulse => webviewPanel.webview.postMessage(pulse) : undefined)
+              if (message.kind === 'rendererSource.watch') void retentionHandle.rendererSources.dependencies.setVisible(webviewPanel.visible)
+              void retentionHandle.rendererSources.handle(message)
+              return
+            }
             case 'minimap.width.set': {
               if (!settings || !retentionHandle.pageReady) return
               void settings.service.apply({ [MINIMAP_WIDTH_KEY]: message.width }).then((result) => {
@@ -5116,14 +5240,14 @@ export function createTextEditorProvider(
                       send(wrapped)
                     }
                   },
-                  resolveImage: (src) =>
+                  resolveImage: async (src) =>
                     resolveWorkspaceImage(
-                      src,
-                      bLinkCtx,
+                      await imageTargetForRead(src, bLinkCtx),
                       webviewPanel.webview,
                       imageRefresh.versions,
                       bEntry.session.getImageGeneration(),
                     ),
+                  resolveImageAccess: imageAccessFor(bDoc),
                   pasteImage: (payload, report) => {
                     if (process.env.VSIDIAN_TEST_HOOKS === '1') {
                       const key = bDoc.uri.toString()
@@ -5478,11 +5602,18 @@ export function createTextEditorProvider(
           clearHibernateRetry(retentionHandle)
           const { shouldWake } = retentionBudget.markVisible(panelKey)
           if (shouldWake) wakePanelPage(retentionHandle)
+          for (const revokedId of hiddenChanges.get(webviewPanel) ?? []) {
+            entry.session.postToPanel(sessionId, { kind: 'image.permissions', revokedId })
+          }
+          hiddenChanges.delete(webviewPanel)
+          for (const reply of hiddenRendererChanges) entry.session.postToPanel(sessionId, reply)
+          hiddenRendererChanges.clear()
         } else if (wasVisible) {
           // 分组或焦点变化不算重新隐藏，不延长 TTL 或改变 LRU 顺序。
           retentionBudget.markHidden(panelKey, estimateOnHide(retentionHandle))
         }
         if (gitGutterEnabled && visible !== wasVisible) syncGitGutterWatch(retentionHandle)
+        if (visible !== wasVisible) void retentionHandle.rendererSources?.dependencies.setVisible(visible)
         wasVisible = visible
         fileSidebar.viewChanged()
         if (e.webviewPanel.active) {
@@ -5491,6 +5622,7 @@ export function createTextEditorProvider(
         }
       })
       const closeSub = webviewPanel.onDidDispose(() => {
+        retentionHandle.rendererSources?.clear()
         unregisterPanelRetention(panelKey)
         pendingPdfStyleProbes.get(panelKey)?.finish(null)
         fileSidebar.dispose()
@@ -5581,19 +5713,20 @@ export function createTextEditorProvider(
         return { ok: false, reason: 'not-found' }
       }
       const lfText = doc.getText().replace(/\r\n?/g, '\n')
+      const version = doc.version
       const docName = path.basename(doc.uri.fsPath || fsPath)
       const embeds = await prefetchEmbedTargets(lfText, { readTarget: (inner) => readPdfEmbedTarget(doc!, inner) })
       return {
         ok: true,
         docName,
-        capturedVersion: doc.version,
+        capturedVersion: version,
         payload: {
           docs: [
             {
               fsPath: doc.uri.fsPath.replaceAll('\\', '/'),
               docName,
               text: lfText,
-              version: doc.version,
+              version,
             },
             ...embeds.embeds.map((e) => ({
               fsPath: e.fsPath,
@@ -6314,6 +6447,7 @@ export function createTextEditorProvider(
     () => settings?.service.getSnapshot() ?? {},
     (section) => settings?.page.openWithSection(section),
     {
+      graphics: settings?.pdfGraphics,
       outWebviewDir: path.join(context.extensionUri.fsPath, 'out', 'webview'),
       // T04（#624）批量条目捕获：provider capturePdfBatchDoc（已打开未保存
       // 权威文本 + 嵌入预取；未打开走工作区读取通道）
@@ -6342,7 +6476,7 @@ export function createTextEditorProvider(
         if (!ctxDoc) {
           return { ok: false as const, reason: 'blocked' as const }
         }
-        const target = classifyImageTarget(src, linkContextOfPath(sourceFsPath ?? ctxDoc.uri.fsPath))
+        const target = await imageTargetForRead(src, linkContextOfPath(sourceFsPath ?? ctxDoc.uri.fsPath))
         if (target.kind === 'blocked') {
           return { ok: false as const, reason: 'blocked' as const }
         }
@@ -7218,6 +7352,10 @@ export function createTextEditorProvider(
       },
     ),
     vscode.commands.registerCommand(
+      'onegayi.vsidian._test.nextImageAccessChoice',
+      (choice?: ImageGrantChoice) => { testImageChoice = choice },
+    ),
+    vscode.commands.registerCommand(
       // #212 图片导出消息日志（取走即清空）：钩子模式下 exportImage 端口
       // 不弹真实另存为对话框，集成测试经 image.test.popup 的 action 驱动
       // 导出按钮后，以此断言 webview→宿主链路的消息形态
@@ -7732,67 +7870,6 @@ async function revealLinkAnchor(
       const lfOffset = new NewlineCoordinator(doc.getText()).hostOffsetToLf(offset.offset)
       ready.entry.session.postToPanel(ready.sessionId, { kind: 'view.locate', offset: lfOffset })
     }
-  }
-}
-
-/**
- * 工作区图片解析（#10；#201 升级）：白名单分类 → stat 三态探测（保留
- * mtime/size 进版本表——不再只验存在性；FileNotFound=not-found，其他失败
- * =inaccessible 不冒充删除）→ asWebviewUri 拼 `?v=<代次>` 缓存击穿参数
- * （版本表已观测变化代次，单调递增；webview 资源服务不承诺无缓存——
- * buildSnippetLinkList 同款防御）。本地与远程（SSH）工作区同通道——
- * webview 资源服务按远程权威路由（真实远程宿主表现属 #15 人工验证项）。
- * #208：generation 为会话资源代次（手动刷新自增；0 = 未刷新初值），URI
- * 戳取「版本表观测代次 + 会话代次」之和——两个失效源（自动观测 / 手动
- * 刷新）任一推进，和必换新（CSP 匹配不含 query，不受影响）。仅工作区
- * 相对路径图源经此通道——HTTPS 直连不经宿主，无代次语义。
- */
-async function resolveWorkspaceImage(
-  src: string,
-  ctx: LinkContext,
-  webview: vscode.Webview,
-  versions: ImageVersionTable,
-  generation: number,
-  sourceImageAlias?: (uri: vscode.Uri) => vscode.Uri | undefined,
-): Promise<ImageResolution> {
-  const target = classifyImageTarget(src, ctx)
-  if (target.kind === 'blocked') {
-    return {
-      ok: false,
-      reason: imageBlockReasonOf(target),
-      detail: target.scheme ?? target.detail,
-    }
-  }
-  const uri = vscode.Uri.file(target.fsPath)
-  let stat: vscode.FileStat
-  try {
-    stat = await vscode.workspace.fs.stat(uri)
-  } catch (err) {
-    if (isFileNotFound(err)) {
-      versions.recordMissing(target.fsPath)
-      return { ok: false, reason: 'not-found', detail: target.fsPath, fsPath: target.fsPath }
-    }
-    // SSH 断连/权限错误等不可访问：不得冒充文件删除（#194 图片节）
-    return { ok: false, reason: 'inaccessible', detail: target.fsPath, fsPath: target.fsPath }
-  }
-  if ((stat.type & vscode.FileType.File) === 0) {
-    // 目录等非普通文件：按找不到处理（不是可呈现的图片目标）
-    versions.recordMissing(target.fsPath)
-    return { ok: false, reason: 'not-found', detail: target.fsPath, fsPath: target.fsPath }
-  }
-  const { generation: observed } = versions.recordObservation(target.fsPath, {
-    mtimeMs: stat.mtime,
-    size: stat.size,
-  })
-  return {
-    ok: true,
-    // 戳 = 版本表观测代次 + 会话代次（两个单调失效源之和）：自动观测与
-    // 手动刷新任一推进，和必增大——URI 换新即击穿 webview 资源缓存
-    src: appendImageVersionStamp(
-      webview.asWebviewUri((target.kind === 'workspace' && sourceImageAlias?.(uri)) || uri).toString(),
-      observed + generation,
-    ),
-    fsPath: target.fsPath,
   }
 }
 

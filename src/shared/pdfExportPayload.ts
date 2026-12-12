@@ -14,6 +14,15 @@
 
 import type { EditorThemeId } from './editorThemes'
 
+/** 固定输入内的一次围栏输出。合并篇序、嵌入出现序和来源全文 LF 偏移共同定位；
+ *  只传图片字节或失败说明，不向装配页转交读取、执行或组件装载能力。 */
+export type PdfExportGraphic = {
+  section: number
+  embed?: { inner: string; occurrence: number }
+  from: number
+  item: string
+} & ({ format: 'svg' | 'png'; data: string; alt?: string } | { failure: string })
+
 /** 参与导出的文档条目（主文档 + 每个成功预取的嵌入目标一份） */
 export interface PdfExportDocEntry {
   /** 规范绝对身份（`/` 分隔；嵌入目标 B 的原文档身份——资源以它解析） */
@@ -73,7 +82,7 @@ export interface PdfExportSnippetEntry {
  *  仍携带全文（嵌入超集预取与 docStyle 收集的消费面不变），资源身份与
  *  docScope 均以 docs[0].fsPath 解析。 */
 export interface PdfExportSelectionFragment {
-  /** 片段在主文档 LF 全文的起始（观测面；页面渲染不依赖） */
+  /** 片段在主文档 LF 全文的起始（独立切片渲染后，图形位置回投原文） */
   start: number
   /** 结束（不含） */
   end: number
@@ -97,6 +106,7 @@ export interface PdfMergeDocEntry {
 
 /** 导出页完整载荷（骨架页 nonce 内联注入） */
 export interface PdfExportPagePayload {
+  graphics?: PdfExportGraphic[]
   /** 首项恒为主文档（merge 在场时 = 全部主文档依清单序 + 嵌入目标并集
    *  ——docStyle 收集与资源身份数据面不变，挂载面以 merge.docs 为准） */
   docs: [PdfExportDocEntry, ...PdfExportDocEntry[]]

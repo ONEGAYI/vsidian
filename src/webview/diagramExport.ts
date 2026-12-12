@@ -12,25 +12,20 @@ export interface IntrinsicSize {
   h: number
 }
 
-/** 从 SVG 字符串读内在尺寸：viewBox 优先，其次 width/height 属性 */
+/** viewBox 是内部坐标，不是像素尺寸。只有缺少一对明确宽高时才用它估算。 */
 export function readSvgIntrinsicSize(svg: string): IntrinsicSize | null {
-  const viewBox = /viewBox="([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)"/.exec(svg)
-  if (viewBox) {
-    const w = Number(viewBox[3])
-    const h = Number(viewBox[4])
-    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
-      return { w, h }
-    }
+  const root = parseSvg(svg)
+  if (!root) return null
+  const pixels = (name: string) => {
+    const value = root.getAttribute(name)?.trim()
+    return value && /^\+?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(?:px)?$/i.test(value) ? parseFloat(value) : NaN
   }
-  const m = /<svg[^>]*\swidth="([\d.]+)"[^>]*\sheight="([\d.]+)"/.exec(svg)
-  if (m) {
-    const w = Number(m[1])
-    const h = Number(m[2])
-    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
-      return { w, h }
-    }
-  }
-  return null
+  const w = pixels('width')
+  const h = pixels('height')
+  if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) return { w, h }
+  const box = root.getAttribute('viewBox')?.trim().split(/[\s,]+/).map(Number)
+  if (!box || box.length !== 4 || !box.every(Number.isFinite) || box[2] <= 0 || box[3] <= 0) return null
+  return { w: box[2], h: box[3] }
 }
 
 function parseSvg(svg: string): SVGSVGElement | null {
@@ -48,9 +43,13 @@ function parseSvg(svg: string): SVGSVGElement | null {
  * xmlns 命名空间。根 id 原样保留（mermaid 内嵌 <style> 以 #id 前缀选择）。
  */
 export function serializeDiagramSvg(svg: string, intrinsic: IntrinsicSize | null): string {
+  return standaloneSvg(svg, intrinsic) ?? svg
+}
+
+function standaloneSvg(svg: string, intrinsic: IntrinsicSize | null): string | null {
   const root = parseSvg(svg)
   if (!root) {
-    return svg
+    return null
   }
   const size = intrinsic ?? POPUP_FALLBACK_SIZE
   // style 属性级清洗（不依赖 CSSOM：部分引擎对 SVG 根的 .style 惰性构建）
@@ -81,6 +80,21 @@ export async function rasterizeDiagramPng(
   intrinsic: IntrinsicSize | null,
   pixelRatio = 2,
 ): Promise<string | null> {
+  const canvas = await drawDiagram(svg, intrinsic, pixelRatio)
+  if (!canvas) return null
+  try {
+    const data = canvas.toDataURL('image/png')
+    // 画布超限时部分引擎返回 'data:,' 而非抛错。
+    return data.startsWith('data:image/png') ? data : null
+  } catch {
+    return null
+  }
+}
+
+/** 单图导出和图片剪贴板使用同一张 2× 画布，后者直接取 Blob，避免绕行 base64。 */
+async function drawDiagram(
+  svg: string, intrinsic: IntrinsicSize | null, pixelRatio: number,
+): Promise<HTMLCanvasElement | null> {
   const size = intrinsic ?? POPUP_FALLBACK_SIZE
   // canvas 上下文不可用（jsdom、禁用 canvas 的环境）先于图片装载判定——
   // 否则装载承诺悬挂，导出路径卡死
@@ -104,11 +118,42 @@ export async function rasterizeDiagramPng(
       return null
     }
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-    const pngDataUrl = canvas.toDataURL('image/png')
-    // 哨兵防御：画布超限等场景部分引擎返回 'data:,' 空串而非抛错——
-    // 统一按不可用降级（null），走规格的仅 SVG 路径
-    return pngDataUrl.startsWith('data:image/png') ? pngDataUrl : null
+    return canvas
   } catch {
     return null
+  }
+}
+
+export type DiagramCopyFormat = 'image' | 'svg'
+
+/** 仅探测接口，不读取剪贴板、不请求权限。旧版 Chromium 尚无 supports。 */
+export function diagramCopyCapabilities(): Record<DiagramCopyFormat, boolean> {
+  return {
+    svg: typeof navigator.clipboard?.writeText === 'function',
+    image: typeof navigator.clipboard?.write === 'function' &&
+      typeof ClipboardItem === 'function' && ClipboardItem.supports?.('image/png') !== false &&
+      typeof HTMLCanvasElement.prototype.toBlob === 'function',
+  }
+}
+
+/** 只写明确选择的类型；不把 SVG 文本、围栏或 data URL 冒充图片。 */
+export async function copyDiagram(
+  format: DiagramCopyFormat, svg: string, intrinsic: IntrinsicSize | null, current: () => boolean,
+): Promise<boolean> {
+  try {
+    const serialized = standaloneSvg(svg, intrinsic)
+    if (!serialized || !diagramCopyCapabilities()[format] || !current()) return false
+    if (format === 'svg') {
+      await navigator.clipboard.writeText(serialized)
+    } else {
+      const canvas = await drawDiagram(serialized, intrinsic, 2)
+      if (!canvas) return false
+      const png = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
+      if (!png?.size || !current()) return false
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+    }
+    return true
+  } catch {
+    return false
   }
 }

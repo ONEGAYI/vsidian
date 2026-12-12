@@ -60,7 +60,7 @@ import { liveDocStyle, liveHtmlDocScope, liveHtmlResourceSource } from './liveHt
 import { hubResourcePort } from './htmlResourceHub'
 import { docScopeKeyOf } from '../shared/docStyle'
 import { mountNativeEmbedStyleBoundary } from './docStyleLoader'
-import { ImageResourceManager, isDirectImageSrc } from './imageResource'
+import { ImageResourceManager, isDirectImageSrc, nextSharedImageRequestId } from './imageResource'
 import type { SettingsPayload } from '../shared/settings'
 import { EditorView, keymap } from '@codemirror/view'
 import { Annotation, EditorState, Prec, type ChangeSet, type Extension, type Text, type Transaction } from '@codemirror/state'
@@ -2022,12 +2022,14 @@ export class EmbedCardManager {
     const instanceLive = live
     const entryRef = entry
     live.images = new ImageResourceManager({
+      manageAccess: () => this.context.send({ kind: 'settings.open', section: 'permissions' }),
       isDirectSrc: isDirectImageSrc,
       // P2-11：请求经目标端口（refEdit.message 信封内 image.request，docUri
       // = B 规范 URI——B 会话按自身守卫并以 B 目录/根边界解析；sessionId
       // 沿用端口身份戳记）。结果经 refEdit.push 信封定向回本管理器，与 A
       // 面板广播隔离
-      requestHost: (src, reqId) => {
+      allocateRequestId: nextSharedImageRequestId,
+      requestHost: (src, reqId, access) => {
         const session = this.context.session()
         if (!session.sessionId || !session.docUri || !instanceLive.docUri) {
           return
@@ -2038,6 +2040,7 @@ export class EmbedCardManager {
           docUri: instanceLive.docUri,
           reqId,
           src,
+          access,
         })
       },
     })
@@ -2215,7 +2218,7 @@ export class EmbedCardManager {
     if (this.lastSettings !== undefined) {
       inst.applySettings(this.lastSettings)
     }
-    inst.setSession(live.portId, live.docUri)
+    inst.setSession(live.portId, live.docUri, true)
     hostHandle.liveEl.appendChild(inst.getView()!.dom)
     // P2-10 嵌入内右键菜单：转发根（根打开统一菜单并捕获实例目标）。
     // 监听随 contentDOM 生命周期（view.destroy 移除 DOM，无需解绑）
@@ -4135,7 +4138,10 @@ export class EmbedCardManager {
       this.watchEntry(handle.entry, sourceLeaseId)
       return true
     }
-    const mounted = preview ? admit(loaded.text.length * 2 + 512) : handle.content.render(loaded, admit)
+    const mounted = preview ? admit(loaded.text.length * 2 + 512) : handle.content.render(loaded, admit, () => {
+      // 重新核算切块预算；不重复使用首次打开时的临时来源租约。
+      if (handle.entry.loaded === loaded) this.applyLoaded(handle, loaded)
+    })
     if (!mounted) {
       releaseRefSourceLease(this.context, sourceLeaseId)
       handle.entry.loaded = null

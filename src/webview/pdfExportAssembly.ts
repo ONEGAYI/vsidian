@@ -32,6 +32,7 @@
 // jsdom 可单测：http 端口与 DOM 均可注入。
 
 import { applyReadingRendererBreaks, splitReadingBlocks } from './readingBlocks'
+import { EXPORT_FENCE_ATTR } from './readingMarkdown'
 import { createReadingBlockElement, prepareReadingImages, READING_CLASS_NAMES } from './readingView'
 import { ImageResourceManager } from './imageResource'
 import { registerHtmlResourcePort, notifyHtmlResourceResult, hubResourcePort } from './htmlResourceHub'
@@ -49,6 +50,7 @@ import type { MessageKey } from '../shared/locales/en'
 import type {
   PdfExportEmbedEntry,
   PdfExportFailureItem,
+  PdfExportGraphic,
   PdfExportMediaEmbedEntry,
   PdfExportPagePayload,
 } from '../shared/pdfExportPayload'
@@ -134,7 +136,7 @@ const MERGE_SECTION_INDEX_ATTR = 'data-vsidian-pdf-merge-index'
 
 /** 嵌入展开：B 全文的块群 + 来源标识行（B 的 docScope；一层边界——B 内
  *  embed 块保留占位引用行，不再展开） */
-function buildExpandedEmbed(doc: PdfExportPagePayload['docs'][number]): HTMLElement {
+function buildExpandedEmbed(doc: PdfExportPagePayload['docs'][number], exportFence?: (from: number) => number | undefined): HTMLElement {
   const scope = docScopeKeyOf(doc.fsPath)
   const box = document.createElement('div')
   box.className = `${READING_CLASS_NAMES.embedBlock} ${PDF_EXPORT_CLASS_NAMES.embedExpanded}`
@@ -148,12 +150,44 @@ function buildExpandedEmbed(doc: PdfExportPagePayload['docs'][number]): HTMLElem
   label.className = PDF_EXPORT_CLASS_NAMES.embedSourceLabel
   label.textContent = doc.docName
   box.appendChild(label)
-  for (const block of splitReadingBlocks(doc.text)) {
+  for (const block of splitReadingBlocks(doc.text, exportFence)) {
     const el = createReadingBlockElement(block, doc.text, scope)
     annotateHeadingMark(el, block.kind, block.kind === 'heading' ? block.level : undefined)
     box.appendChild(el)
   }
   return box
+}
+
+/** 产物只作为图片解码，不拼组件 HTML，不交给原文资源解析去回读磁盘。
+ *  图片解码完成或回到原有源码后才算终态；拒绝和坏图都进入逐项报告。 */
+function mountExportGraphics(root: HTMLElement, graphics: readonly PdfExportGraphic[], failures: PdfExportFailureItem[]) {
+  let pending = 0
+  for (const source of root.querySelectorAll<HTMLElement>('pre[' + EXPORT_FENCE_ATTR + ']')) {
+    const graphic = graphics[Number(source.getAttribute(EXPORT_FENCE_ATTR))]
+    source.removeAttribute(EXPORT_FENCE_ATTR)
+    if (!graphic) continue
+    if ('failure' in graphic) {
+      failures.push({ kind: 'graphic', item: graphic.item + ' · ' + graphic.failure, reason: 'source-preserved' })
+      continue
+    }
+    const img = document.createElement('img')
+    img.alt = graphic.alt ?? ''
+    pending++
+    const settle = (loaded: boolean) => {
+      img.onload = img.onerror = null
+      if (!loaded) {
+        img.replaceWith(source)
+        failures.push({ kind: 'graphic', item: graphic.item, reason: 'load-failed' })
+      }
+      pending--
+    }
+    img.onload = () => settle(img.naturalWidth > 0)
+    img.onerror = () => settle(false)
+    source.replaceWith(img)
+    const mime = graphic.format === 'svg' ? 'image/svg+xml' : 'image/png'
+    img.src = 'data:' + mime + ';base64,' + graphic.data
+  }
+  return () => pending === 0
 }
 
 /** 媒体/PDF 嵌入降级说明：静态文字 + 真实可点击链接（不伪装本机路径） */
@@ -375,6 +409,19 @@ export function mountExportDocument(
 ): PdfExportAssemblyHandle {
   const [main, ...restDocs] = payload.docs
   const failures: PdfExportFailureItem[] = []
+  // 同一 inner 在不同篇、同一篇的不同出现不能复用。这里的键与宿主固定输入一一对应。
+  const graphics = payload.graphics ?? []
+  const slots = new Map<string, Map<number, number>>()
+  const key = (section: number, inner?: string, occurrence?: number) => JSON.stringify([section, inner, occurrence])
+  graphics.forEach(({ section, embed, from }, index) => {
+    const id = key(section, embed?.inner, embed?.occurrence)
+    if (!slots.has(id)) slots.set(id, new Map())
+    slots.get(id)!.set(from, index)
+  })
+  function fenceAt(section: number, start: number, inner?: string, occurrence?: number) {
+    const offsets = slots.get(key(section, inner, occurrence))
+    return offsets && ((from: number) => offsets.get(start + from))
+  }
   const embedByInner = new Map(payload.embeds.map((e) => [e.inner, e]))
   const mediaByInner = new Map(payload.mediaEmbeds.map((e) => [e.inner, e]))
   const failedInners = new Set(payload.embedFailures.map((e) => e.inner))
@@ -436,8 +483,8 @@ export function mountExportDocument(
   /** 一个文本的块群装配（主文档全文/选区片段/合并分篇共用：文本 → 块群
    *  → 容器；混排嵌入提升对各形态同样生效——embeds 按 inner 命中即展开。
    *  docIndex（T06）：合并分篇的标题埋点挂篇序；单文档缺省不挂） */
-  const mountTextBlocks = (text: string, scope: string, container: HTMLElement, expandEmbeds: boolean, docIndex?: number): void => {
-    const blocks = splitReadingBlocks(text)
+  const mountTextBlocks = (text: string, scope: string, container: HTMLElement, expandEmbeds: boolean, docIndex?: number, start = 0): void => {
+    const blocks = splitReadingBlocks(text, fenceAt(docIndex ?? 0, start))
     for (const block of blocks) {
       const el = createReadingBlockElement(block, text, scope)
       annotateHeadingMark(el, block.kind, block.kind === 'heading' ? block.level : undefined, docIndex)
@@ -463,11 +510,14 @@ export function mountExportDocument(
     docIndex: number | undefined,
     remoteFs: boolean,
   ): void => {
+    const counts = new Map<string, number>()
     for (const host of Array.from(root.querySelectorAll<HTMLElement>('[data-vsidian-embed-inner]'))) {
       const inner = host.dataset['vsidianEmbedInner'] ?? ''
       const embed = embedByInner.get(inner)
       if (embed !== undefined) {
-        const expanded = buildExpandedEmbed(embed)
+        const occurrence = counts.get(inner) ?? 0
+        counts.set(inner, occurrence + 1)
+        const expanded = buildExpandedEmbed(embed, fenceAt(docIndex ?? 0, 0, inner, occurrence))
         host.replaceWith(expanded)
         if (docIndex !== undefined) {
           for (const heading of Array.from(expanded.querySelectorAll<HTMLElement>(`[${PDF_EXPORT_HEADING_LEVEL_ATTR}]`))) {
@@ -537,7 +587,7 @@ export function mountExportDocument(
     // 身份与 docScope 仍用主文档 fsPath（图片/嵌入/文档样式同源）。空片段
     // 数组 = 零正文挂载（不回落全文——选区导出不误触发全文导出）
     for (const fragment of payload.fragments) {
-      mountTextBlocks(fragment.text, mainScope, reading, true)
+      mountTextBlocks(fragment.text, mainScope, reading, true, undefined, fragment.start)
     }
   } else {
     mountTextBlocks(main.text, mainScope, reading, true)
@@ -599,6 +649,7 @@ export function mountExportDocument(
   // 样式快照携带同样的类型表变量，两通道与阅读同源；样式快照在 head，
   // 计算值读取时序天然就绪）。装配是一次性同步全量，此处一次扫描即可；
   // 须在容器进 DOM 后（computed 值读取要求元素在文档树内级联可达）。
+  const graphicsReady = mountExportGraphics(reading, graphics, failures)
   appRoot.appendChild(reading)
   mountCalloutIcons(reading)
 
@@ -615,7 +666,7 @@ export function mountExportDocument(
         if (state !== 'loaded') return false
         return img.complete && img.naturalWidth > 0
       }),
-      graphics: Array.from(reading.querySelectorAll<HTMLElement>(`[${MERMAID_CODE_ATTR}]`))
+      graphics: graphicsReady() && Array.from(reading.querySelectorAll<HTMLElement>(`[${MERMAID_CODE_ATTR}]`))
         .every((el) => {
           const state = el.getAttribute(MERMAID_STATE_ATTR)
           return state !== 'pending' && state !== 'rendering'

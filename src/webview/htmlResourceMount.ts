@@ -325,7 +325,11 @@ export function prepareHtmlResources(root: HTMLElement, deps: HtmlResourceMountD
         // 无任何图源语义：交给既有 prepareReadingImages 同款口径（空串绑定）
       }
       img.removeAttribute('src')
-      deps.images.attach(img, logicalSrc, undefined, deps.live === true ? { sweepOnDisconnect: true } : undefined)
+      // 只有阅读渲染器签发此标记；用户 HTML 的 data-vsidian-* 已由净化层剥除。
+      deps.images.attach(img, logicalSrc, undefined, {
+        sweepOnDisconnect: deps.live === true,
+        markdown: img.hasAttribute('data-vsidian-markdown-image'),
+      })
     }
   } else {
     for (const img of Array.from(root.querySelectorAll('img'))) {

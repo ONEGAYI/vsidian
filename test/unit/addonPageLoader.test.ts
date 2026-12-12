@@ -14,10 +14,15 @@ import { ensureSyntaxTree, syntaxTree, syntaxTreeAvailable } from '@codemirror/l
 import { AddonBehaviorRuntime } from '../../src/webview/addonBehaviors'
 import { AddonBehaviorEnabledStateRuntime } from '../../src/webview/addonBehaviorEnabledState'
 import { AddonSettingsContextRuntime } from '../../src/webview/addonSettingsContext'
+import { AddonSettingsControlsRuntime } from '../../src/webview/addonSettingsUi'
+import { installLocale } from '../../src/shared/i18n'
+import { LOCALE_MESSAGES } from '../../src/shared/locales'
+import { isWebviewToHost } from '../../src/shared/protocol'
 import { addonInstanceIdField, createAddonViewIdentityFacet, setAddonInstanceId } from '../../src/webview/addonViewIdentity'
 import { AddonCommandsRuntime } from '../../src/webview/addonCommands'
 import { AddonUiRuntime } from '../../src/webview/addonUi'
 import { installAddonRenderersBridge } from '../../src/webview/addonRenderers'
+import { installRendererSources } from '../../src/webview/rendererSources'
 import { installThemeEnvironmentHub } from '../../src/webview/addonThemeEnvironment'
 import {
   ADDON_PAGE_REGISTRY_GLOBAL,
@@ -314,6 +319,81 @@ describe('T02 生产装载器：装载与身份', () => {
 })
 
 describe('T12 运行期故障上报：reportRuntimeFault（上报与回收分离）', () => {
+  async function rendererFixture() {
+    const h = harness({ addonRenderers: installAddonRenderersBridge(() => {}) })
+    const container = document.body.appendChild(document.createElement('div'))
+    const subscriptions: number[] = []
+    const sources = installRendererSources(message => {
+      if (message.kind === 'rendererSource.bind') {
+        sources.receive({ kind: 'rendererSource.bound', id: message.id, token: 'bound' })
+      } else if (message.kind === 'rendererSource.access') {
+        sources.receive({ kind: 'rendererSource.result', id: message.id, reqId: message.reqId, result: { status: 'allowed', data: '' } })
+      } else if (message.kind === 'rendererSource.watch') subscriptions.push(message.watchId)
+    })
+    let sdk!: VsidianAddonPageSdk
+    registerFactory(h, value => { sdk = value })
+    await h.handle.load(manifest())
+    const refs = sdk.renderers!.references!
+    const lease = sources.create(ADDON_ID + '/chart', 1, 'chart', 'data', 'reading',
+      () => ({ current: () => true, target: { kind: 'main' }, text: () => '~~~chart\ndata\n~~~', version: 1 }),
+      container, () => true, () => {})
+    const source = lease.source
+    await refs.read(source, 'data')
+    const change = () => sources.receive({ kind: 'rendererSource.dependency', id: source.id, change: 'changed', watchId: subscriptions[0]! })
+    const faults = () => h.sent.filter(message => message.type === 'addon.faulted')
+    return { h, refs, source, change, faults, release() { lease.release(); container.remove() } }
+  }
+  it.each(['watch', 'onDidInvalidate'] as const)('#804 组件 %s 抛错归属当前代次；继续清理其余监听，单代只上报一次', async stage => {
+    const { refs, source, change, release, faults } = await rendererFixture()
+    const cleanup = vi.fn()
+    const fail = () => { throw Error('bad callback') }
+    if (stage === 'watch') refs.watch!(source, 'data', fail)
+    else refs.onDidInvalidate(source, fail)
+    refs.onDidInvalidate(source, cleanup)
+    if (stage === 'watch') { change(); change() }
+    release()
+    expect(cleanup).toHaveBeenCalledOnce()
+    expect(faults()).toEqual([expect.objectContaining({
+      addonId: ADDON_ID, generation: 1, reason: 'renderer-' + stage + ': Error: bad callback',
+    })])
+    expect(await refs.read(source, 'data')).toEqual({ status: 'expired' })
+  })
+  it('#804 异步监听拒绝同样上报；卸载中的旧代清理和迟到拒绝不能误暂停新代', async () => {
+    const { h, refs, source, change, release, faults } = await rendererFixture()
+    let reject!: (error: Error) => void
+    const pending = new Promise<void>((_, fail) => { reject = fail })
+    refs.watch!(source, 'data', () => pending)
+    refs.onDidInvalidate(source, () => { throw Error('old cleanup') })
+    change()
+    await h.handle.unload(ADDON_ID, 1)
+    registerFactory(h, () => {})
+    await h.handle.load(manifest({ generation: 2 }))
+    release()
+    reject(Error('late'))
+    await settle()
+    expect(faults()).toEqual([])
+    expect(h.handle.stats().active).toEqual([{ addonId: ADDON_ID, generation: 2 }])
+
+    const current = await rendererFixture()
+    current.refs.onDidInvalidate(current.source, async () => { throw Error('async cleanup') })
+    current.release()
+    await settle()
+    expect(current.faults()).toEqual([expect.objectContaining({ generation: 1, reason: 'renderer-onDidInvalidate: Error: async cleanup' })])
+  })
+  it('#804 已退订文件的异步拒绝不影响同代继续使用的挂载', async () => {
+    const { refs, source, change, release, faults } = await rendererFixture()
+    let reject!: (error: Error) => void
+    const pending = new Promise<void>((_, fail) => { reject = fail })
+    const subscription = refs.watch!(source, 'data', () => pending)
+    change()
+    subscription.dispose()
+    reject(Error('late file change'))
+    await settle()
+    expect(faults()).toEqual([])
+    expect(await refs.read(source, 'data')).toMatchObject({ status: 'allowed' })
+    release()
+  })
+
   it('活跃装载上报 faulted（stage 与 detail 拼进 reason）且保持在场（本页回收等宿主指令）', async () => {
     const h = harness()
     registerFactory(h, () => {})
@@ -1314,6 +1394,260 @@ describe('T07 主题环境面', () => {
     })
     await handle.load({ ...manifest(), page: 'settings' })
     expect(captured?.themeEnvironment).toBeUndefined()
+  })
+})
+
+describe('#792 编辑器 SDK 发起本组件设置跳转', () => {
+  it('按装载身份发送，拒绝无效文案/目标，卸载后不再发消息', async () => {
+    const navigateSettings = vi.fn()
+    const h = harness({ navigateSettings })
+    let sdk!: VsidianAddonPageSdk
+    registerFactory(h, (value) => { sdk = value })
+    await h.handle.load(manifest())
+    const target = { kind: 'group', key: 'tools', addonId: 'foreign.addon' } as const
+    const toast = { severity: 'warning', text: { zh: '请先配置路径', en: 'Set the path' } } as const
+    const open = sdk.settingsNavigation?.open
+    expect(open?.(target, toast)).toBe(true)
+    const request = navigateSettings.mock.calls[0]![0]
+    expect(request).toEqual({ kind: 'addonSettings.navigate', addonId: ADDON_ID, generation: 1,
+      target: { kind: 'group', key: 'tools' }, toast })
+    expect(isWebviewToHost(request)).toBe(true)
+    expect(isWebviewToHost({ ...request, generation: -1 })).toBe(false)
+    expect(isWebviewToHost({ ...request, target: { kind: 'other', key: 'tools' } })).toBe(false)
+    expect(isWebviewToHost({ ...request, toast: { severity: 'bad', text: 'text' } })).toBe(false)
+    expect(open?.({ kind: 'def', key: '' })).toBe(false)
+    expect(open?.(target, { severity: 'error', text: { en: ' ' } })).toBe(false)
+    await h.handle.unload(ADDON_ID, 1)
+    expect(open?.(target, toast)).toBe(false)
+    expect(navigateSettings).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('#799 可选设置控件', () => {
+  async function setup() {
+    installLocale('zh-cn', LOCALE_MESSAGES['zh-cn'])
+    const send = vi.fn()
+    const manage = vi.fn()
+    const runtime = new AddonSettingsControlsRuntime(send, manage)
+    const h = harness({ page: 'settings', addonSettingsControls: runtime })
+    let sdk!: VsidianAddonPageSdk
+    registerFactory(h, (received) => { sdk = received })
+    await h.handle.load(manifest({ page: 'settings' }))
+    const root = sdk.mountRoot()!
+    const release = () => h.handle.unload(ADDON_ID, 1)
+    return { ui: sdk.settingsControls!, root, runtime, send, manage, release, h }
+  }
+
+  it('没有单项授权数据时可直接定位自身权限，页面退场后不再跳转', async () => {
+    const { ui, send, manage, release } = await setup()
+    ui.managePermissions!()
+    expect(manage).toHaveBeenCalledWith('addon:' + ADDON_ID)
+    await release()
+    ui.managePermissions!()
+    expect(manage).toHaveBeenCalledTimes(1)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('路径仍在而运行文件不可用时，展示具体缺项和重新检测，不误报可用', async () => {
+    const { ui, send, runtime, root, release } = await setup()
+    const row = ui.resource({ kind: 'tool', label: 'Draw', tool: 'draw' })
+    root.append(row.element)
+    runtime.accept({ kind: 'addonSettings.toolState', addonId: ADDON_ID, generation: 1, request: send.mock.calls[0][0].request,
+      reply: { state: { tool: 'draw', host: 'ci', remote: true, status: 'available', path: '/bin/draw', missingRuntime: 'draw.sty' } } })
+    expect(row.element.textContent).toContain('draw.sty')
+    expect(row.element.textContent).not.toContain('路径可用')
+    expect(row.element.querySelector('[data-tone="warning"]')).toBeTruthy()
+    expect(row.element.querySelector('[data-action="recheck"]')).toBeTruthy()
+    await release()
+  })
+
+  it('#801 工具各自核对已存路径，跨工具、跨代、释放后的复查不能覆盖新状态', async () => {
+    const { ui, root, runtime, send, release } = await setup()
+    expect(ui.toolPicker).toBe(true)
+    const onState = vi.fn()
+    const item = ui.resource({ kind: 'tool', label: 'Draw', tool: 'draw', onState })
+    root.append(item.element)
+    const sent = () => send.mock.calls.at(-1)![0]
+    expect(sent().command).toEqual({ action: 'check', tool: 'draw' })
+    const first = sent().request
+    const accept = (request: number, tool: string, generation = 1) => runtime.accept({
+      kind: 'addonSettings.toolState', addonId: ADDON_ID, generation, request,
+      reply: { state: { tool, host: 'ci', remote: true, status: 'unconfigured' } },
+    })
+    item.update({ kind: 'tool', label: 'Convert', tool: 'convert', required: false, onState })
+    const second = sent().request
+    expect(second).not.toEqual(first)
+    expect(isWebviewToHost(sent())).toBe(true)
+    accept(first, 'draw')
+    accept(second, 'convert', 2)
+    expect(onState).not.toHaveBeenCalled()
+    accept(second, 'convert')
+    expect(item.element.textContent).toContain('远端：ci')
+    expect(item.element.querySelector('[data-tone="neutral"]')?.textContent).toContain('未配置')
+    expect(item.element.querySelectorAll('button')).toHaveLength(2)
+    item.element.querySelector<HTMLButtonElement>('[data-action="recheck"]')!.click()
+    expect(sent().command).toEqual({ action: 'check', tool: 'convert' })
+    await settle()
+    expect(onState).toHaveBeenCalledTimes(1)
+    const count = send.mock.calls.length
+    await release()
+    accept(sent().request, 'convert')
+    item.element.querySelector('button')?.click()
+    expect(onState).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledTimes(count)
+  })
+
+  it('不使用时不检查资源；编辑器无此面；释放旧代次后不再响应权限和工具动作', async () => {
+    const { ui, runtime, root, send, manage, release } = await setup()
+    const editor = harness({ page: 'editor', addonSettingsControls: runtime })
+    let editorSdk!: VsidianAddonPageSdk
+    registerFactory(editor, sdk => { editorSdk = sdk })
+    await editor.handle.load(manifest())
+    expect(editorSdk.settingsControls).toBeUndefined()
+    const request = vi.fn()
+    const revoke = vi.fn()
+    const configure = vi.fn()
+    const scope = { operation: 'read' as const, source: 'A.md', target: '../chart.csv' }
+    const permission = ui.permission({ ...scope, granted: false, request })
+    const tool = ui.resource({ kind: 'tool', label: 'Compiler', status: { tone: 'neutral', text: '1.0' }, configure })
+    const builtin = ui.resource({ kind: 'bundled', label: 'Parser' })
+    root.append(permission.element, tool.element, builtin.element)
+    expect(send).not.toHaveBeenCalled()
+    expect(builtin.element.querySelector('button')).toBeNull()
+    expect(builtin.element.textContent).toContain('已内置')
+    expect(tool.element.querySelectorAll('button')).toHaveLength(1)
+    const config = tool.element.querySelector('button')!
+    config.click()
+    expect(request).not.toHaveBeenCalled()
+    permission.element.querySelector('button')!.click()
+    expect(request).toHaveBeenCalledTimes(1)
+    permission.update({ ...scope, granted: true, revoke })
+    const [cancel, management] = permission.element.querySelectorAll('button')
+    cancel.click()
+    expect(revoke).toHaveBeenCalledTimes(1)
+    management.click()
+    expect(manage).toHaveBeenCalledWith('addon:' + ADDON_ID)
+    await release()
+    cancel.click()
+    management.click()
+    config.click()
+    ui.resource({ kind: 'package', resource: 'late', label: 'Later' })
+    expect(send).not.toHaveBeenCalled()
+    expect(revoke).toHaveBeenCalledTimes(1)
+    expect(configure).toHaveBeenCalledTimes(1)
+    expect(manage).toHaveBeenCalledTimes(1)
+  })
+
+  it('自定义下载源只在显式选中且 ID 有效时显示；控件不把根地址带回宿主', async () => {
+    const { ui, root, runtime, send, release } = await setup()
+    const model = { kind: 'package' as const, resource: 'engine', label: 'Chart' }
+    const automatic = ui.resource(model)
+    const custom = ui.resource({ ...model, source: 'custom' })
+    root.append(automatic.element, custom.element)
+    const accept = (customSourceId?: string) => runtime.accept({
+      kind: 'addonSettings.resourceState', addonId: ADDON_ID, generation: 1,
+      snapshot: { state: { host: 'test', remote: false, directory: '/model', customSourceId,
+        versions: [{ resource: 'engine', version: '1', status: 'missing', selected: false, sources: [] }] } },
+    })
+    const download = () => custom.element.querySelector<HTMLButtonElement>('[data-action="download"]')
+    accept()
+    expect(download()).toBeNull()
+    accept('custom')
+    expect(automatic.element.querySelector('[data-action="download"]')).toBeNull()
+    expect(download()?.textContent).toBe('下载')
+    download()!.click()
+    expect(send).toHaveBeenLastCalledWith({ kind: 'addonSettings.resources', action: 'download',
+      addonId: ADDON_ID, generation: 1, resource: model.resource, version: '1', source: 'custom' })
+    accept('other')
+    expect(download()).toBeNull()
+    accept()
+    expect(download()).toBeNull()
+    await release()
+  })
+
+  it('资源回调能按当前路径更新控件，后续绘制不覆盖选择；代次释放后拒收', async () => {
+    const { ui, root, runtime, release } = await setup()
+    const onState = vi.fn(() => {
+      item.update({ kind: 'package', resource: 'engine', label: 'Selected', required: false })
+    })
+    const item = ui.resource({ kind: 'package', resource: 'engine', label: 'Pending', onState })
+    root.append(item.element)
+    const accept = () => runtime.accept({
+      kind: 'addonSettings.resourceState', addonId: ADDON_ID, generation: 1,
+      snapshot: { state: { host: 'test', remote: true, directory: '/data',
+        versions: [{ resource: 'engine', version: '1', status: 'missing', selected: false, sources: [] }] } },
+    })
+    accept()
+    await settle()
+    expect(item.element.textContent).toContain('Selected')
+    expect(item.element.textContent).toContain('远端')
+    expect(item.element.querySelectorAll('button')).toHaveLength(1)
+    expect(item.element.querySelector('button')!.textContent).toEqual('导入')
+    expect(onState).toHaveBeenCalledTimes(1)
+    await release()
+    accept()
+    expect(onState).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['download-failed', 'addons.control.downloadFailed'],
+    ['invalid-package', 'addons.control.invalidPackage'],
+  ] as const)('资源错误码 %s 使用独立的双语文案，切换语言时刷新', async (reason, key) => {
+    const { ui, root, runtime, release } = await setup()
+    const item = ui.resource({ kind: 'package', resource: 'engine', label: 'Engine' })
+    root.append(item.element)
+    runtime.accept({
+      kind: 'addonSettings.resourceState', addonId: ADDON_ID, generation: 1,
+      snapshot: {
+        state: { host: 'test', remote: false, directory: '/data',
+          versions: [{ resource: 'engine', version: '1', status: 'missing', selected: false, sources: [] }] },
+        error: { resource: 'engine', reason },
+      },
+    })
+    expect(item.element.textContent).toContain(LOCALE_MESSAGES['zh-cn'][key])
+    installLocale('en', LOCALE_MESSAGES.en)
+    expect(item.element.textContent).toContain(LOCALE_MESSAGES.en[key])
+    await release()
+  })
+
+  it('更新保留展开与内容；资源状态按装载代次接收，未选路径不发告警', async () => {
+    const { ui, root, runtime, send, release } = await setup()
+    const label = { zh: '图表', en: 'Chart' }
+    const toggle = { checked: false, onChange: vi.fn() }
+    const group = ui.expandable({ label, toggle })
+    const item = ui.resource({ kind: 'package', resource: 'engine', label, required: false })
+    const status = ui.status({ tone: 'ready', text: label })
+    group.content.append(item.element, status.element)
+    root.append(group.element)
+    group.element.open = true
+    group.update({ label, toggle, status: { tone: 'neutral', text: label } })
+    expect(group.element.open).toBe(true)
+    expect(group.content.contains(item.element)).toBe(true)
+    expect(send).toHaveBeenCalledWith({ kind: 'addonSettings.resources', addonId: ADDON_ID, generation: 1, action: 'check' })
+    const state = (generation: number, status: 'missing' | 'invalid' | 'incompatible' | 'inaccessible') => runtime.accept({
+      kind: 'addonSettings.resourceState', addonId: ADDON_ID, generation,
+      snapshot: { state: { host: 'remote', remote: true, directory: '/var/remote',
+        versions: [{ resource: 'engine', version: '2', status, selected: false, sources: ['cdn'] }] } },
+    })
+    state(2, 'missing')
+    expect(item.element.querySelector('button')).toBeNull()
+    state(1, 'missing')
+    expect(item.element.querySelector('[data-tone="neutral"]')).not.toBeNull()
+    expect(item.element.textContent).toContain('remote')
+    item.element.querySelector('button')!.click()
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ resource: 'engine', version: '2', action: 'download' }))
+    const texts = new Set<string>()
+    for (const name of ['missing', 'invalid', 'incompatible', 'inaccessible'] as const) {
+      state(1, name)
+      texts.add(item.element.textContent!)
+    }
+    expect(texts.size).toBe(4)
+    item.dispose()
+    installLocale('en', LOCALE_MESSAGES.en)
+    expect(status.element.textContent).toContain('Chart')
+    expect(group.element.open).toBe(true)
+    expect(group.content.contains(item.element)).toBe(false)
+    await release()
   })
 })
 

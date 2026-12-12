@@ -26,10 +26,13 @@ vsidian/
     │   │   ├── addonRegistry.ts               # 附加组件注册表校验链
     │   │   ├── addonRendererService.ts        # 宿主渲染服务
     │   │   ├── addonRuntime.ts                # 运行生命周期状态机
+    │   │   ├── addonRuntimeResources.ts       # 组件运行资源管理与代次隔离
     │   │   ├── addonSettingsPanelReconcile.ts # 设置面板装载对账纯模块
+    │   │   ├── addonSettingsResources.ts      # 组件设置运行资源操作桥
     │   │   ├── addonSettingsService.ts        # 附加组件设置服务
     │   │   ├── addonStorageService.ts         # 组件数据目录服务
     │   │   ├── addonThemeService.ts           # 组件主题目录与代次回收
+    │   │   ├── addonTools.ts                  # 组件系统工具路径与文件身份复核
     │   │   └── addonWiring.ts                 # 宿主装配与面板桥
     │   ├── cssSnippetService.ts          # CSS 片段宿主权威服务
     │   ├── cssSnippetWiring.ts           # CSS 片段 vscode 层装配
@@ -39,27 +42,32 @@ vsidian/
     │   ├── editorCsp.ts                  # 编辑器 CSP 装配纯模块（#130）
     │   ├── editorGuardService.ts         # 默认编辑器守护宿主服务
     │   ├── editorGuardWiring.ts          # 默认编辑器守护 vscode 层装配
+    │   ├── exportPreflight.ts            # 批量图形授权与产物会话
+    │   ├── exportPreflightWiring.ts      # 批量图形权限选择接线
     │   ├── findOptionsStore.ts           # 查找选项持久化存取
     │   ├── gitGutterService.ts           # 宿主Git基线与会话协调
     │   ├── gotoLine.ts                   # 跳转到行纯逻辑（#638）
     │   ├── hostLocale.ts                 # 生效语言宿主装配解析帮手
     │   ├── hoverDocAccess.ts             # 悬停预览文档访问纯逻辑
     │   ├── hoverRefreshCoordinator.ts    # 引用视图刷新协调器（宿主）
+    │   ├── imageAccess.ts                # 越界相对图片授权与受控读取
     │   ├── imageExportHost.ts            # 宿主图片导出执行壳
     │   ├── imagePasteHost.ts             # 图片粘贴落盘执行壳（#161）
     │   ├── imagePastePlan.ts             # 图片粘贴纯逻辑（#161）
     │   ├── imageRefreshCoordinator.ts    # 图片刷新协调器（provider 级）
     │   ├── imageVersioning.ts            # 图片资源版本表纯逻辑
-    │   ├── jiebaResourceService.ts       # jieba 资源宿主服务（端口注入）
-    │   ├── jiebaResourceWiring.ts        # jieba 资源 vscode 层装配
+    │   ├── jiebaResourceService.ts       # Jieba 下载源适配与安装状态
+    │   ├── jiebaResourceWiring.ts        # Jieba 资源宿主装配
     │   ├── jiebaTar.ts                   # npm tarball 最小提取器
     │   ├── keybindingService.ts          # 快捷键全局存储服务
     │   ├── linkTarget.ts                 # 宿主侧链接目标分类纯逻辑（#10）
+    │   ├── linuxRendererLauncher.ts      # Linux 渲染进程隔离
     │   ├── markdownExport/               # 通用 Markdown 导出宿主
     │   │   ├── bundleBoundary.ts   # 引擎笔记读取边界
     │   │   ├── command.ts          # 导出命令与交互
     │   │   ├── converterSession.ts # Markdown 导出图表会话协调
     │   │   ├── engine.ts           # 内置 TS 引擎适配
+    │   │   ├── fenceSnapshots.ts   # 导出围栏来源与快照
     │   │   ├── mermaidConverter.ts # 内置 Mermaid 导出宿主桥
     │   │   └── workflow.ts         # 库根选择与独占输出
     │   ├── nativeDiffFallback.ts         # 旧版宿主 Git 对比视图退让
@@ -72,6 +80,7 @@ vsidian/
     │   │   ├── exportResourceServer.ts # 导出页资源服务
     │   │   ├── pdfExportBatchJob.ts    # 批量导出执行器
     │   │   ├── pdfExportEmbeds.ts      # 嵌入目标预取
+    │   │   ├── pdfExportGraphics.ts    # PDF 围栏预检与图形交付
     │   │   ├── pdfExportHtml.ts        # CSS @page 剥离
     │   │   ├── pdfExportJob.ts         # 单文档导出任务
     │   │   ├── pdfExportMergeJob.ts    # 合并导出执行器
@@ -84,9 +93,21 @@ vsidian/
     │   │   ├── pdfOutlineWrite.ts      # 书签写入 pdf-lib
     │   │   ├── pdfRemoteAdapter.ts     # PDF 远端会话适配器
     │   │   └── pdfRemoteTestHooks.ts   # remote e2e 钩子标记
+    │   ├── permissionService.ts          # 按来源和使用方隔离的权限表
+    │   ├── permissionWiring.ts           # 执行宿主权限存储与确认接线
     │   ├── previewSourceImages.ts        # 预览图片来源验证
     │   ├── proxyAgent.ts                 # 外链抓取代理接入（CONNECT 隧道）
     │   ├── refEditPorts.ts               # 引用编辑端口绑定注册表
+    │   ├── rendererDependencies.ts       # 已读依赖订阅与新鲜度核验
+    │   ├── rendererExecution.ts          # 按来源和程序核验执行权
+    │   ├── rendererExecutionWiring.ts    # 程序执行和授权接线
+    │   ├── rendererReferences.ts         # 组件文件访问与授权裁决
+    │   ├── rendererSandbox.ts            # 外部程序隔离执行和回收
+    │   ├── rendererSourceHost.ts         # 围栏来源凭据与撤销
+    │   ├── resourceSnapshot.ts           # 已批准文件的限量快照
+    │   ├── runtimeResourceService.ts     # 运行资源锁版安装与恢复
+    │   ├── runtimeResourceWiring.ts      # 运行资源存储与宿主交互
+    │   ├── runtimeResourceZip.ts         # 运行资源 ZIP 交换格式
     │   ├── searchReveal.ts               # 搜索定位恢复纯逻辑（#318）
     │   ├── settingsPage.ts               # 独立设置页面板装配
     │   ├── settingsService.ts            # 宿主设置服务
@@ -112,7 +133,9 @@ vsidian/
     │   ├── wikilinkBlockSource.ts        # 块联想宿主查询编排
     │   ├── wikilinkHeadingSource.ts      # 标题联想宿主查询编排
     │   ├── wikilinkTarget.ts             # 宿主侧双链目标解析纯逻辑（#11）
-    │   └── workspaceFilesSidebar.ts      # 左栏文件管理宿主
+    │   ├── windowsRendererLauncher.ts    # Windows 渲染进程隔离
+    │   ├── workspaceFilesSidebar.ts      # 左栏文件管理宿主
+    │   └── workspaceImage.ts             # 图片目标读取与资源地址生成
     ├── pdfExecutor/ # PDF 本机执行端扩展
     │   ├── extension.ts     # PDF 执行端扩展入口
     │   ├── package.json     # PDF 执行端清单模板
@@ -132,11 +155,15 @@ vsidian/
     │   ├── addonPasteRules.ts         # 粘贴规则共享契约
     │   ├── addonRefViews.ts           # 组件只读引用请求契约
     │   ├── addonRenderers.ts          # 渲染提供者共享契约
+    │   ├── addonRuntimeResources.ts   # 运行资源公开 API 类型
     │   ├── addonSettings.ts           # 复杂设置共享模型
-    │   ├── addonSettingsContextApi.ts # 设置页上下文面公开契约
+    │   ├── addonSettingsContextApi.ts # 组件设置上下文与定位公开契约
+    │   ├── addonSettingsResources.ts  # 组件设置资源协议与校验
+    │   ├── addonSettingsUi.ts         # 组件设置控件公开类型
     │   ├── addonStorage.ts            # 数据目录形状与守卫
     │   ├── addonSyntaxApi.ts          # 附加组件语法查询与组合判定
     │   ├── addonThemes.ts             # 主题身份选择及环境契约
+    │   ├── addonTools.ts              # 组件系统工具状态与配置协议
     │   ├── addonUi.ts                 # 附加组件界面贡献共享形状与校验
     │   ├── behaviorFilterQuery.ts     # 行为筛选查询与分页纯函数
     │   ├── blockId.ts                 # 块 id 与块边界单一事实源
@@ -193,11 +220,14 @@ vsidian/
     │   ├── pdfOutline.ts              # 书签树与定位纯逻辑
     │   ├── pdfRemote.ts               # PDF 跨宿主协议事实源
     │   ├── pdfTextNormalize.ts        # PDF 文本归一纯逻辑
+    │   ├── permissions.ts             # 权限管理页记录与来源范围校验
     │   ├── protocol.ts                # 消息协议单一事实源
     │   ├── refContent.ts              # 引用内容类型分派共享内核（#333）
     │   ├── refExpansion.ts            # 引用递归路径与容量预算
     │   ├── refText.ts                 # 可读文本锚点与准入共享内核
     │   ├── relocationScan.ts          # 嵌入重定位逐字检索预算
+    │   ├── rendererExecution.ts       # 渲染程序和执行请求契约
+    │   ├── rendererReferences.ts      # 围栏引用公开契约与协议
     │   ├── semverRange.ts             # API 版本范围语义子集求值器
     │   ├── settings.ts                # 设置定义与读写纯逻辑
     │   ├── skeletonTiming.ts          # 骨架屏撤除计算与装配常量（#292）
@@ -238,7 +268,9 @@ vsidian/
         ├── addonSettingsContext.ts       # 设置页上下文页面级 runtime
         ├── addonSettingsControls.ts      # 基础设置控件构造器
         ├── addonSettingsSection.ts       # 设置页附加组件分页
+        ├── addonSettingsUi.ts            # 组件自绘设置页的可组合控件
         ├── addonThemeEnvironment.ts      # 页面明暗快照与订阅
+        ├── addonToolPicker.ts            # 系统工具识别与路径草稿弹窗
         ├── addonUi.ts                    # 编辑器页界面贡献运行时
         ├── addonViewIdentity.ts          # 编辑器实例身份状态字段
         ├── addonViews.ts                 # 页面级视图句柄注册表
@@ -356,6 +388,7 @@ vsidian/
         ├── pdfRender.ts                  # PDF 渲染器（全文按页滚动）
         ├── pdfWorkerEntry.ts             # PDF.js worker 独立产物入口
         ├── perfProbe.ts                  # webview 性能探针（#5）
+        ├── permissionSettings.ts         # 资源访问与程序执行权限管理分页
         ├── popupMutex.ts                 # 图表与图片弹窗互斥
         ├── quickActionState.ts           # 快速操作状态判定
         ├── readingBlocks.ts              # markdown-it 阅读块切分
@@ -374,6 +407,7 @@ vsidian/
         ├── readingVirtualView.ts         # 阅读视图虚拟化装配层
         ├── refContentInstance.ts         # 引用内容实例与挂载生命周期
         ├── refReadingContent.ts          # 引用内容只读 Reading 装配
+        ├── rendererSources.ts            # 挂载来源与组件访问桥
         ├── richPasteDialog.css           # 粘贴询问主题与零特异性样式
         ├── richPasteDialog.ts            # 粘贴格式询问会话模态
         ├── richPastePlan.ts              # 富文本粘贴两阶段计划
