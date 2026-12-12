@@ -1,0 +1,564 @@
+{
+  "version": "1.17.0",
+  "vscode": "1.82.3",
+  "node": "v18.15.0",
+  "calls": [
+    {
+      "op": "mount",
+      "code": "./same.svg",
+      "fields": [
+        "language",
+        "mode"
+      ],
+      "mode": "live",
+      "language": "v00"
+    },
+    {
+      "op": "mount",
+      "code": "./same.svg",
+      "fields": [
+        "language",
+        "mode"
+      ],
+      "mode": "live",
+      "language": "v00"
+    },
+    {
+      "op": "exportSvg",
+      "code": "./same.svg",
+      "language": "v00",
+      "arity": 2
+    },
+    {
+      "op": "exportSvg",
+      "code": "./same.svg",
+      "language": "v00",
+      "arity": 2
+    },
+    {
+      "op": "exportSvg",
+      "code": "./same.svg",
+      "language": "v00",
+      "arity": 2
+    },
+    {
+      "op": "exportSvg",
+      "code": "./same.svg",
+      "language": "v00",
+      "arity": 2
+    },
+    {
+      "op": "mount",
+      "code": "./same.svg",
+      "fields": [
+        "language",
+        "mode"
+      ],
+      "mode": "reading",
+      "language": "v00"
+    },
+    {
+      "op": "mount",
+      "code": "./same.svg",
+      "fields": [
+        "language",
+        "mode"
+      ],
+      "mode": "reading",
+      "language": "v00"
+    },
+    {
+      "op": "mount",
+      "code": "./same.svg",
+      "fields": [
+        "language",
+        "mode"
+      ],
+      "mode": "reading",
+      "language": "v00"
+    },
+    {
+      "op": "exportSvg",
+      "code": "./same.svg",
+      "language": "v00",
+      "arity": 2
+    },
+    {
+      "op": "exportSvg",
+      "code": "./same.svg",
+      "language": "v00",
+      "arity": 2
+    },
+    {
+      "op": "mount",
+      "code": "./same.svg",
+      "fields": [
+        "language",
+        "mode"
+      ],
+      "mode": "reading",
+      "language": "v00"
+    }
+  ],
+  "views": {
+    "live": {
+      "mode": "live",
+      "marks": [
+        {
+          "language": "v00",
+          "provider": "vsidian-test-fixture.source-probe/trace",
+          "mode": "live",
+          "state": "rendered",
+          "color": "rgb(9, 96, 246)",
+          "width": 115.46875
+        },
+        {
+          "language": "v00",
+          "provider": "vsidian-test-fixture.source-probe/trace",
+          "mode": "live",
+          "state": "rendered",
+          "color": "rgb(9, 96, 246)",
+          "width": 115.46875
+        }
+      ],
+      "graphic": {
+        "frames": 2,
+        "editButtons": 2,
+        "popupButtons": 2,
+        "overlay": false,
+        "overlayVisible": false,
+        "overlaySvg": false
+      },
+      "embeds": [
+        {
+          "internalMode": "live",
+          "state": "content",
+          "note": "b/B.md",
+          "liveBound": true,
+          "textLen": 14
+        }
+      ],
+      "images": [
+        {
+          "path": "a/same.svg",
+          "width": 61
+        },
+        {
+          "path": "b/same.svg",
+          "width": 93
+        },
+        {
+          "path": "b/same.svg",
+          "width": 93
+        }
+      ],
+      "hover": "",
+      "ports": 1
+    },
+    "live0": {
+      "mode": "live",
+      "marks": [
+        {
+          "language": "v00",
+          "provider": "vsidian-test-fixture.source-probe/trace",
+          "mode": "live",
+          "state": "rendered",
+          "color": "rgb(9, 96, 246)",
+          "width": 115.46875
+        },
+        {
+          "language": "v00",
+          "provider": "vsidian-test-fixture.source-probe/trace",
+          "mode": "live",
+          "state": "rendered",
+          "color": "rgb(9, 96, 246)",
+          "width": 115.46875
+        }
+      ],
+      "graphic": {
+        "frames": 2,
+        "editButtons": 2,
+        "popupButtons": 2,
+        "overlay": true,
+        "overlayVisible": true,
+        "overlaySvg": true
+      },
+      "embeds": [
+        {
+          "internalMode": "live",
+          "state": "content",
+          "note": "b/B.md",
+          "liveBound": true,
+          "textLen": 14
+        }
+      ],
+      "images": [
+        {
+          "path": "a/same.svg",
+          "width": 61
+        },
+        {
+          "path": "b/same.svg",
+          "width": 93
+        },
+        {
+          "path": "b/same.svg",
+          "width": 93
+        }
+      ],
+      "hover": ""
+    },
+    "live2": {
+      "mode": "live",
+      "marks": [
+        {
+          "language": "v00",
+          "provider": "vsidian-test-fixture.source-probe/trace",
+          "mode": "live",
+          "state": "rendered",
+          "color": "rgb(9, 96, 246)",
+          "width": 115.46875
+        },
+        {
+          "language": "v00",
+          "provider": "vsidian-test-fixture.source-probe/trace",
+          "mode": "live",
+          "state": "rendered",
+          "color": "rgb(9, 96, 246)",
+          "width": 115.46875
+        }
+      ],
+      "graphic": {
+        "frames": 2,
+        "editButtons": 2,
+        "popupButtons": 2,
+        "overlay": true,
+        "overlayVisible": true,
+        "overlaySvg": true
+      },
+      "embeds": [
+        {
+          "internalMode": "live",
+          "state": "content",
+          "note": "b/B.md",
+          "liveBound": true,
+          "textLen": 14
+        }
+      ],
+      "images": [
+        {
+          "path": "a/same.svg",
+          "width": 61
+        },
+        {
+          "path": "b/same.svg",
+          "width": 93
+        },
+        {
+          "path": "b/same.svg",
+          "width": 93
+        }
+      ],
+      "hover": ""
+    },
+    "firstReading": {
+      "mode": "reading",
+      "marks": [
+        {
+          "language": "v00",
+          "provider": "vsidian-test-fixture.source-probe/trace",
+          "mode": "reading",
+          "state": "rendered",
+          "color": "rgb(9, 96, 246)",
+          "width": 115.46875
+        }
+      ],
+      "graphic": {
+        "frames": 1,
+        "editButtons": 0,
+        "popupButtons": 1,
+        "overlay": false,
+        "overlayVisible": false,
+        "overlaySvg": false
+      },
+      "embeds": [
+        {
+          "internalMode": "reading",
+          "state": "content",
+          "note": "b/B.md",
+          "liveBound": false,
+          "textLen": 14
+        },
+        {
+          "internalMode": "reading",
+          "state": "content",
+          "note": "b/B.md",
+          "liveBound": false,
+          "textLen": 14
+        }
+      ],
+      "images": [
+        {
+          "path": "a/same.svg",
+          "width": 61
+        },
+        {
+          "path": "b/same.svg",
+          "width": 93
+        }
+      ],
+      "hover": ""
+    },
+    "reading": {
+      "mode": "reading",
+      "marks": [
+        {
+          "language": "v00",
+          "provider": "vsidian-test-fixture.source-probe/trace",
+          "mode": "reading",
+          "state": "rendered",
+          "color": "rgb(9, 96, 246)",
+          "width": 115.46875
+        },
+        {
+          "language": "v00",
+          "provider": "vsidian-test-fixture.source-probe/trace",
+          "mode": "reading",
+          "state": "rendered",
+          "color": "rgb(9, 96, 246)",
+          "width": 115.46875
+        }
+      ],
+      "graphic": {
+        "frames": 1,
+        "editButtons": 0,
+        "popupButtons": 1,
+        "overlay": false,
+        "overlayVisible": false,
+        "overlaySvg": false
+      },
+      "embeds": [
+        {
+          "internalMode": "reading",
+          "state": "content",
+          "note": "b/B.md",
+          "liveBound": false,
+          "textLen": 29
+        },
+        {
+          "internalMode": "reading",
+          "state": "content",
+          "note": "b/B.md",
+          "liveBound": false,
+          "textLen": 29
+        }
+      ],
+      "images": [
+        {
+          "path": "a/same.svg",
+          "width": 61
+        },
+        {
+          "path": "b/same.svg",
+          "width": 93
+        }
+      ],
+      "hover": "",
+      "ports": 0
+    },
+    "reading0": {
+      "mode": "reading",
+      "marks": [
+        {
+          "language": "v00",
+          "provider": "vsidian-test-fixture.source-probe/trace",
+          "mode": "reading",
+          "state": "rendered",
+          "color": "rgb(9, 96, 246)",
+          "width": 115.46875
+        },
+        {
+          "language": "v00",
+          "provider": "vsidian-test-fixture.source-probe/trace",
+          "mode": "reading",
+          "state": "rendered",
+          "color": "rgb(9, 96, 246)",
+          "width": 115.46875
+        }
+      ],
+      "graphic": {
+        "frames": 1,
+        "editButtons": 0,
+        "popupButtons": 1,
+        "overlay": true,
+        "overlayVisible": true,
+        "overlaySvg": true
+      },
+      "embeds": [
+        {
+          "internalMode": "reading",
+          "state": "content",
+          "note": "b/B.md",
+          "liveBound": false,
+          "textLen": 29
+        },
+        {
+          "internalMode": "reading",
+          "state": "content",
+          "note": "b/B.md",
+          "liveBound": false,
+          "textLen": 29
+        }
+      ],
+      "images": [
+        {
+          "path": "a/same.svg",
+          "width": 61
+        },
+        {
+          "path": "b/same.svg",
+          "width": 93
+        }
+      ],
+      "hover": ""
+    },
+    "hover": {
+      "mode": "reading",
+      "marks": [
+        {
+          "language": "v00",
+          "provider": "vsidian-test-fixture.source-probe/trace",
+          "mode": "reading",
+          "state": "rendered",
+          "color": "rgb(9, 96, 246)",
+          "width": 115.46875
+        },
+        {
+          "language": "v00",
+          "provider": "vsidian-test-fixture.source-probe/trace",
+          "mode": "reading",
+          "state": "rendered",
+          "color": "rgb(9, 96, 246)",
+          "width": 115.46875
+        },
+        {
+          "language": "v00",
+          "provider": "vsidian-test-fixture.source-probe/trace",
+          "mode": "reading",
+          "state": "rendered",
+          "color": "rgb(9, 96, 246)",
+          "width": 115.46875
+        }
+      ],
+      "graphic": {
+        "frames": 1,
+        "editButtons": 0,
+        "popupButtons": 1,
+        "overlay": false,
+        "overlayVisible": false,
+        "overlaySvg": false
+      },
+      "embeds": [
+        {
+          "internalMode": "reading",
+          "state": "content",
+          "note": "b/B.md",
+          "liveBound": false,
+          "textLen": 29
+        },
+        {
+          "internalMode": "reading",
+          "state": "content",
+          "note": "b/B.md",
+          "liveBound": false,
+          "textLen": 29
+        }
+      ],
+      "images": [
+        {
+          "path": "a/same.svg",
+          "width": 61
+        },
+        {
+          "path": "b/same.svg",
+          "width": 93
+        }
+      ],
+      "hover": "b/B.md",
+      "hoverPaint": {
+        "hit": true,
+        "background": "rgb(31, 31, 31)",
+        "borderWidth": "0.666667px",
+        "errorState": false,
+        "imageWidth": 93,
+        "nestedPdfPainted": false
+      }
+    }
+  },
+  "markdown": {
+    "singleText": "# A\n\n````v00\n./same.svg\n````\n\n![control](./same.svg)\n\n[../b/B](../b/B.md)\n\n# B\n\n````v00\n./same.svg\n````\n\n![control](../b/same.svg)\n",
+    "result": {
+      "total": 4,
+      "written": 4,
+      "skipped": 0,
+      "failed": 0,
+      "warnings": []
+    },
+    "calls": [
+      {
+        "name": "b",
+        "theme": "light",
+        "format": "svg",
+        "code": "./same.svg\n"
+      },
+      {
+        "name": "a",
+        "theme": "light",
+        "format": "svg",
+        "code": "./same.svg\n"
+      },
+      {
+        "name": "a",
+        "theme": "light",
+        "format": "svg",
+        "code": "./same.svg\n"
+      }
+    ],
+    "output": {
+      "a": {
+        "text": "# A\n\n![probe-a](assets/A-75345562a78357f4.svg)\n![control](./same.svg)\n\n[../b/B](../b/B.md)\n\n# B\n\n![probe-a](assets/A-75345562a78357f4.svg)\n![control](../b/same.svg)\n",
+        "assets": [
+          "assets/A-75345562a78357f4.svg",
+          "assets/A-75345562a78357f4.svg"
+        ]
+      },
+      "b": {
+        "text": "# B\n\n![probe-b](assets/B-75345562a78357f4.svg)\n![control](./same.svg)\n",
+        "assets": [
+          "assets/B-75345562a78357f4.svg"
+        ]
+      }
+    }
+  },
+  "pdf": {
+    "version": 1,
+    "inputs": [
+      {
+        "file": "a\\A.md",
+        "version": 1
+      },
+      {
+        "file": "b\\B.md",
+        "version": 2
+      }
+    ],
+    "embeds": {
+      "embeds": 1,
+      "mediaEmbeds": 0,
+      "failures": 0
+    },
+    "pages": [
+      "A./same.svgA-61../b/BB./same.svgB-93B-UNSAVEDB.md"
+    ]
+  }
+}
