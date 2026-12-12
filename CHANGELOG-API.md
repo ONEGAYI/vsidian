@@ -8,21 +8,35 @@
 
 ## Unreleased - 开发中
 
+## 1.9.0 - 2026-12-13
+
+随 Vsidian 1.18.0 发行，新增图形渲染公共服务相关稳定能力（运行资源、系统工具路径、受控执行、围栏来源读取与依赖订阅、别名热更新、批量导出预检、设置定位与组合自绘控件），既有接口保持兼容。无新增实验入口。
+
 ### 新增
 
-- 自绘设置页可用 `settingsControls.managePermissions?.()` 直达本组件授权列表。程序路径可用但安装不全时，`AddonToolState.missingRuntime` 可报告首个不可用的运行文件，修复后可重新检测（[#799](https://github.com/ONEGAYI/vsidian/issues/799)、[#801](https://github.com/ONEGAYI/vsidian/issues/801)）。
-- [受控执行](docs/addons/developer-guide.md#310-按来源运行已登记的程序开发中)的 `query` 与 `run` 成功时可返回程序链分区键 `engineKey`。用于区分实际授权的引擎和依赖版本；仅本次执行不提供，不取代读取或执行授权（[#802](https://github.com/ONEGAYI/vsidian/issues/802)）。
+**围栏来源读取、依赖订阅、别名热更新与诊断定位（#796、#800、#804）**
+
+- 渲染器可选择 `usesSource: true`，通过 [`sdk.renderers.references`](docs/addons/developer-guide.md#37-从围栏所在的笔记读取文件api-190) 查询、读取和申请访问实际来源笔记引用的文件。A 嵌入 B 时，B 内围栏和弹窗按 B 解析；授权按组件隔离。不选择的提供者沿用原上下文和两个参数的 `exportSvg`（[#796](https://github.com/ONEGAYI/vsidian/issues/796)）。
 - 选择 `usesSource` 的渲染器可在 Live 的 `mount` 和 `refresh` 中用可选的 [`revealLine(line, event)`](docs/addons/developer-guide.md#从诊断跳到围栏正文) 从诊断定位到本次围栏的正文。旧提供者和取图回调不变（[#796](https://github.com/ONEGAYI/vsidian/issues/796)）。
-- 宿主围栏转换器可检测 `context.exportConverters?.supportsPreflight`，在 `register` 中提供 [`preflight`](docs/addons/developer-guide.md#围栏输出前集中确认权限开发中) 声明本图的引用与程序。转换请求增加可选的 `location`、`output.read` 和 `output.run`。批次按实际来源确认一次，部分拒绝只影响相应围栏；旧转换器无需变更（[#806](https://github.com/ONEGAYI/vsidian/issues/806)）。
-- [代码块渲染器](docs/addons/developer-guide.md#38-热更新围栏别名开发中)可分别选择 `aliases` 和 `caseInsensitive: true`。注册句柄可选的 `updateAliases(next)` 原位替换别名，不改变提供者身份。旧注册仍精确匹配，回调保留围栏的实际拼写（[#800](https://github.com/ONEGAYI/vsidian/issues/800)）。
-- [按来源授权执行程序](docs/addons/developer-guide.md#310-按来源运行已登记的程序开发中)：宿主 `setup.tools.register(name, profile)` 固定参数和只读安装清单，页面通过可选的 `sdk.renderers.execution` 查询或运行，支持取消和逐步诊断。旧的单参数登记仍仅用于路径配置（[#802](https://github.com/ONEGAYI/vsidian/issues/802)）。
-- 自绘设置页新增可选的 [`sdk.settingsControls`](docs/addons/developer-guide.md#36-组合自绘设置控件开发中)，可独立使用 `expandable`、`status`、`resource` 和 `permission`。运行包行直接管理本组件已登记的资源；权限行不代替宿主授权。完整自绘和旧 SDK 调用方式不变（[#799](https://github.com/ONEGAYI/vsidian/issues/799)）。
-- [系统工具路径](docs/addons/developer-guide.md#为每个系统工具提供配置入口)（[#801](https://github.com/ONEGAYI/vsidian/issues/801)）：宿主用可选的 `setup.tools` 登记和复查程序。设置页检测 `settingsControls.toolPicker` 后，可向 `resource` 传入已登记的 `tool`；保留原有 `status` 和 `configure` 调用方式。路径只记在执行机，不代表执行授权。
-- 渲染器可选择 `usesSource: true`，通过 `sdk.renderers.references` 查询、读取和申请访问实际来源笔记引用的文件。A 嵌入 B 时，B 内围栏和弹窗按 B 解析；授权按组件隔离。不选择的提供者沿用原上下文和两个参数的 `exportSvg`（[#796](https://github.com/ONEGAYI/vsidian/issues/796)）。
-- `sdk.renderers.references` 新增可选的 [`watch` 和 `cachePartition`](docs/addons/developer-guide.md#39-订阅文件变化与隔离缓存开发中)。渲染器可订阅本次挂载实际读取的文件，区分变更、删除和暂时不可访问，按可见性重绘。跨挂载缓存可按真实来源分区，复用前仍须核对授权和依赖（[#804](https://github.com/ONEGAYI/vsidian/issues/804)）。
-- 编辑器页可用 `sdk.settingsNavigation?.open(target, toast?)` 定位本组件已登记的定义或分组，并在目标页显示本地化轻提示。基础表单自动定位；自绘页在控件就绪后将 `onLocateTarget` 收到的原对象和控件传给 `sdk.settingsContext.revealTarget?.(target, element)`。两个入口均为可选稳定能力，旧宿主需先检测；既有搜索、作用域和设置读写方式不变（[#792](https://github.com/ONEGAYI/vsidian/issues/792)）。
-- 宿主新增可选的 [运行资源接口](docs/addons/developer-guide.md#35-预备运行资源按需读文件开发中)（[#797](https://github.com/ONEGAYI/vsidian/issues/797)）。`setup.runtimeResources` 管理本组件的锁定版本、预下载、目录和离线 ZIP；`enable.runtimeResources` 订阅状态并按名读取已验证文件，停用即失效。兼容旧宿主时先检测该入口。
+- `sdk.renderers.references` 新增可选的 [`watch` 和 `cachePartition`](docs/addons/developer-guide.md#39-订阅文件变化与隔离缓存api-190)。渲染器可订阅本次挂载实际读取的文件，区分变更、删除和暂时不可访问，按可见性重绘。跨挂载缓存可按真实来源分区，复用前仍须核对授权和依赖（[#804](https://github.com/ONEGAYI/vsidian/issues/804)）。
+- [代码块渲染器](docs/addons/developer-guide.md#38-热更新围栏别名api-190)可分别选择 `aliases` 和 `caseInsensitive: true`。注册句柄可选的 `updateAliases(next)` 原位替换别名，不改变提供者身份。旧注册仍精确匹配，回调保留围栏的实际拼写（[#800](https://github.com/ONEGAYI/vsidian/issues/800)）。
+
+**运行资源、系统工具路径与受控执行（#797、#801、#802）**
+
+- 宿主新增可选的 [运行资源接口](docs/addons/developer-guide.md#35-预备运行资源按需读文件api-190)（[#797](https://github.com/ONEGAYI/vsidian/issues/797)）。`setup.runtimeResources` 管理本组件的锁定版本、预下载、目录和离线 ZIP；`enable.runtimeResources` 订阅状态并按名读取已验证文件，停用即失效。兼容旧宿主时先检测该入口。
 - 宿主可用 `setup.runtimeResources.setCustomSource?.({ id, baseUrl })` 登记本次接入的 HTTPS 下载根，传 `undefined` 清除。标准资源行和批量预下载显式选用来源 ID，自动下载候选不变；旧的单次 `source: { baseUrl }` 调用仍可用（[#799](https://github.com/ONEGAYI/vsidian/issues/799)、[#797](https://github.com/ONEGAYI/vsidian/issues/797)）。
+- [系统工具路径](docs/addons/developer-guide.md#为每个系统工具提供配置入口)（[#801](https://github.com/ONEGAYI/vsidian/issues/801)）：宿主用可选的 `setup.tools` 登记和复查程序。设置页检测 `settingsControls.toolPicker` 后，可向 `resource` 传入已登记的 `tool`；保留原有 `status` 和 `configure` 调用方式。路径只记在执行机，不代表执行授权。程序路径可用但安装不全时，`AddonToolState.missingRuntime` 可报告首个不可用的运行文件，修复后可重新检测。
+- [按来源授权执行程序](docs/addons/developer-guide.md#310-按来源运行已登记的程序api-190)：宿主 `setup.tools.register(name, profile)` 固定参数和只读安装清单，页面通过可选的 `sdk.renderers.execution` 查询或运行，支持取消和逐步诊断。旧的单参数登记仍仅用于路径配置（[#802](https://github.com/ONEGAYI/vsidian/issues/802)）。
+- [受控执行](docs/addons/developer-guide.md#310-按来源运行已登记的程序api-190)的 `query` 与 `run` 成功时可返回程序链分区键 `engineKey`。用于区分实际授权的引擎和依赖版本；仅本次执行不提供，不取代读取或执行授权（[#802](https://github.com/ONEGAYI/vsidian/issues/802)）。
+
+**批量导出预检（#806）**
+
+- 宿主围栏转换器可检测 `context.exportConverters?.supportsPreflight`，在 `register` 中提供 [`preflight`](docs/addons/developer-guide.md#围栏输出前集中确认权限api-190) 声明本图的引用与程序。转换请求增加可选的 `location`、`output.read` 和 `output.run`。批次按实际来源确认一次，部分拒绝只影响相应围栏；旧转换器无需变更（[#806](https://github.com/ONEGAYI/vsidian/issues/806)）。
+
+**组件设置跳转与组合自绘设置控件（#792、#799）**
+
+- 编辑器页可用 [`sdk.settingsNavigation?.open(target, toast?)`](docs/addons/developer-guide.md#34-从编辑器直达组件设置api-190) 定位本组件已登记的定义或分组，并在目标页显示本地化轻提示。基础表单自动定位；自绘页在控件就绪后将 `onLocateTarget` 收到的原对象和控件传给 `sdk.settingsContext.revealTarget?.(target, element)`。两个入口均为可选稳定能力，旧宿主需先检测；既有搜索、作用域和设置读写方式不变（[#792](https://github.com/ONEGAYI/vsidian/issues/792)）。
+- 自绘设置页新增可选的 [`sdk.settingsControls`](docs/addons/developer-guide.md#36-组合自绘设置控件api-190)，可独立使用 `expandable`、`status`、`resource` 和 `permission`，并可用 `settingsControls.managePermissions?.()` 直达本组件授权列表。运行包行直接管理本组件已登记的资源；权限行不代替宿主授权。完整自绘和旧 SDK 调用方式不变（[#799](https://github.com/ONEGAYI/vsidian/issues/799)）。
 
 ## 1.8.0 - 2026-12-03
 

@@ -1117,7 +1117,7 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     },
     verification: ['test/addonApi/publicApiConsumer.ts', 'test/unit/addonRendererService.test.ts', 'test/unit/addonRenderersWeb.test.ts',
       'test/unit/addonRendererTakeover.test.ts', 'test/integration/renderSourceProbe/referenceEditor.mjs', 'test/integration/renderSourceProbe/suite.mjs'],
-    introduced: '#800（V10，开发中）',
+    introduced: '#800（API 1.9.0）',
   },
   {
     id: 'renderer-execution',
@@ -1141,7 +1141,7 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     verification: ['test/addonApi/publicApiConsumer.ts', 'test/unit/rendererExecution.test.ts', 'test/unit/addonTools.test.ts',
       'test/unit/rendererSources.test.ts', 'test/integration/rendererSandbox.mjs', 'test/integration/renderSourceProbe/referenceEditor.mjs',
       'test/browser/addonRendererTakeover.mjs'],
-    introduced: '#802（V12，开发中）',
+    introduced: '#802（API 1.9.0）',
   },
   {
     id: 'renderer-references',
@@ -1161,7 +1161,7 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     },
     verification: ['test/unit/rendererSources.test.ts', 'test/unit/rendererReferences.test.ts', 'test/browser/addonRendererTakeover.mjs',
       'test/integration/renderSourceProbe/referenceEditor.mjs', 'test/integration/renderSourceProbe/suite.mjs'],
-    introduced: '#796（V04，开发中）',
+    introduced: '#796（API 1.9.0）',
   },
   {
     id: 'renderer-dependencies',
@@ -1178,7 +1178,7 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     },
     verification: ['test/addonApi/publicApiConsumer.ts', 'test/unit/rendererReferences.test.ts', 'test/unit/rendererSources.test.ts',
       'test/integration/renderSourceProbe/referenceEditor.mjs', 'test/integration/renderSourceProbe/suite.mjs'],
-    introduced: '#804（V14，开发中）',
+    introduced: '#804（API 1.9.0）',
   },
   {
     id: 'renderers-register',
@@ -1331,7 +1331,7 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
       'test/unit/rendererReferences.test.ts', 'test/integration/renderSourceProbe/extension.cjs', 'test/integration/renderSourceProbe/suite.mjs',
       'test/integration/renderSourceProbe/runProbe.mjs', 'test/integration/renderSourceProbe/pdfProbe.mjs',
       'test/release/markdownExportBuild.test.mjs', 'test/unit/pdfExportBatchJob.test.ts', 'test/unit/pdfExportAssembly.test.ts'],
-    introduced: '#806（V16，开发中）',
+    introduced: '#806（API 1.9.0）',
   },
   {
     id: 'runtime-resources',
@@ -1362,7 +1362,7 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     },
     verification: ['test/unit/addonWiring.test.ts', 'test/unit/jiebaResourceService.test.ts', 'test/addonApi/publicApiConsumer.ts',
       'test/unit/addonPageLoader.test.ts', 'test/integration/suite/addonStorageCases.ts', 'test/integration/suite/addonT02Cases.ts'],
-    introduced: '#797（开发中）',
+    introduced: '#797（API 1.9.0）',
   },
   // ---- ⑥ 命令/菜单/界面 ----
   {
@@ -1619,6 +1619,14 @@ export const ADDON_API_RELEASES: readonly AddonApiReleaseRecord[] = [
     releasedAt: '2026-12-03',
     summary:
       '新增能力（随 Vsidian 1.14.0 发布）：宿主 enable 上下文新增可选 exportConverters.register，为通用 Markdown 目录导出提供嵌入图稿与代码围栏转换（#732）。既有接口保持兼容，无新增实验入口。',
+    experimental: [],
+  },
+  {
+    version: '1.9.0',
+    status: 'released',
+    releasedAt: '2026-12-13',
+    summary:
+      '新增能力（随 Vsidian 1.18.0 发布）：新增图形渲染公共服务相关稳定能力——运行资源安装与受控读取（runtimeResources 及 setCustomSource，#797/#799）、系统工具路径登记与缺失检查（setup.tools 与 missingRuntime，#801）、按来源和程序授权的受控执行及程序链分区键 engineKey（#802）、按围栏真实来源读取文件、诊断跳回正文 revealLine、依赖变更订阅与缓存分区（#796/#804）、围栏大小写匹配与别名热更新（#800）、目录 Markdown 与 PDF 批量导出集中预检（#806）、编辑器直达组件设置与目标页轻提示（#792）及自绘设置页组合控件与权限定位（#799）。既有接口保持兼容，无新增实验入口。',
     experimental: [],
   },
 ]

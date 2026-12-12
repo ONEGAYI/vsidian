@@ -19,6 +19,7 @@
 | 1.6.0 | 已发布 | 2026-11-23 | 新增能力（随 Vsidian 1.9.0 发布）：声明式粘贴模板的可选 blockMath 文本槽从块级 MathML 注解提取 TeX，保留公式内部换行并还原独立公式块（#707）。组件可分批登记以保留旧宿主支持的规则；无新增实验入口。 |
 | 1.7.0 | 已发布 | 2026-11-26 | 新增能力（随 Vsidian 1.10.0 发布）：页面 SDK 的可选 refViews.registerMarkdownPreview 为特定 Markdown 文件格式提供只读的全文嵌入预览（#714）。既有引用接口保持兼容，无新增实验入口。 |
 | 1.8.0 | 已发布 | 2026-12-03 | 新增能力（随 Vsidian 1.14.0 发布）：宿主 enable 上下文新增可选 exportConverters.register，为通用 Markdown 目录导出提供嵌入图稿与代码围栏转换（#732）。既有接口保持兼容，无新增实验入口。 |
+| 1.9.0 | 已发布 | 2026-12-13 | 新增能力（随 Vsidian 1.18.0 发布）：新增图形渲染公共服务相关稳定能力——运行资源安装与受控读取（runtimeResources 及 setCustomSource，#797/#799）、系统工具路径登记与缺失检查（setup.tools 与 missingRuntime，#801）、按来源和程序授权的受控执行及程序链分区键 engineKey（#802）、按围栏真实来源读取文件、诊断跳回正文 revealLine、依赖变更订阅与缓存分区（#796/#804）、围栏大小写匹配与别名热更新（#800）、目录 Markdown 与 PDF 批量导出集中预检（#806）、编辑器直达组件设置与目标页轻提示（#792）及自绘设置页组合控件与权限定位（#799）。既有接口保持兼容，无新增实验入口。 |
 
 **实验入口兼容清单**（使用须在清单 `experimental` 声明对应入口与兼容范围；实验入口可能随版本调整，不随稳定 API 弃用期限承诺）：
 
@@ -162,7 +163,7 @@ export type AddonDeclarationParseResult =
  * api 范围须包含该版本才判兼容；API 版本独立于 Vsidian 本体版本号， 随
  * 携带 API 变更的本体发布同笔升版。
  */
-export const ADDON_API_VERSION = '1.8.0'
+export const ADDON_API_VERSION = '1.9.0'
 
 /** 兼容判定的宿主侧输入 */
 export interface AddonCompatibilityHost {
@@ -2572,7 +2573,7 @@ export function parseAddonSettingsStore(raw: unknown): Record<string, Record<str
 
 ### `renderer-aliases` 按提供者匹配大小写与热更新别名
 
-**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#800（V10，开发中）
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#800（API 1.9.0）
 
 **目标**：sdk.renderers.register 可用 aliases 扩展语言标记，用 caseInsensitive: true 让本提供者忽略大小写。两项均可省略或单独使用。回调接收去掉两端空白的围栏原拼写。取图与来源校验遵循相同选择。
 
@@ -2597,7 +2598,7 @@ export interface AddonRendererHandle {
 
 ### `renderer-execution` 按来源和程序授权的受控执行
 
-**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码、编辑器页 · **引入**：#802（V12，开发中）
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码、编辑器页 · **引入**：#802（API 1.9.0）
 
 **目标**：宿主 setup.tools.register 的可选第二参数固定程序参数与安装清单。选择 usesSource 的编辑器提供者通过 sdk.renderers.execution 查询或运行，只传程序名、本轮输入及预期输出。
 
@@ -2675,7 +2676,7 @@ export interface AddonRendererExecution {
 
 ### `renderer-references` 以围栏实际来源读取文件
 
-**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#796（V04，开发中）
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#796（API 1.9.0）
 
 **目标**：使用 sdk.renderers.references 按本次围栏的真实来源访问文件。组件无需提交文档路径、执行宿主或使用方身份。
 
@@ -2722,7 +2723,7 @@ export type AddonReferenceFailure =
 
 ### `renderer-dependencies` 订阅已读依赖与区分缓存来源
 
-**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#804（V14，开发中）
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#804（API 1.9.0）
 
 **目标**：sdk.renderers.references 增加可选 watch 和 cachePartition。按实际来源隔离缓存，只通知本次挂载主动订阅的已读文件。
 
@@ -3325,7 +3326,7 @@ export interface AddonEnableContext extends AddonRegistrationContext {
 
 ### `export-preflight` 按实际围栏来源预检批量输出
 
-**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码 · **引入**：#806（V16，开发中）
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码 · **引入**：#806（API 1.9.0）
 
 **目标**：在同一扩展宿主通过 context.exportConverters.register 为围栏转换器声明预检需求，按用户本次确认的范围读取文件或运行已登记的程序。
 
@@ -3410,7 +3411,7 @@ export type AddonExecutionFailure = AddonReferenceFailure | 'restricted' | 'unco
 
 ### `runtime-resources` 运行资源的安装、迁移与受控读取
 
-**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码 · **引入**：#797（开发中）
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码 · **引入**：#797（API 1.9.0）
 
 **目标**：宿主按组件隔离运行资源。setup 声明锁定版本并管理设备上的副本；enable 读取可用版本内经验证的单个文件。旧宿主可先检测 context.runtimeResources。
 

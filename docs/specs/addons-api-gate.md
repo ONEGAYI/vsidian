@@ -199,6 +199,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **运行文件和权限管理入口**（#799、#801，2026-12-12）：旧锚 `493136ba` 可信复验通过，候选报告三处声明文本差异：`AddonSettingsControlsFacet.managePermissions`、`AddonToolState.missingRuntime` 均为可选项，`AddonToolManager` 仅更新 `check` 的注释。由 `fe2024089434a57bdfeaa73a3c6305fd5b640b18` 发射新基线，复验和十项兼容检查通过，保持 47 个条目、7 组、28 个签名模块及 9 条发行记录。保留 API 1.8.0 及检查规则，新增能力列入 Unreleased。
 
+**1.9.0 发行重锚（2026-12-13）**：Vsidian 1.18.0 正式发行本周期合入的图形渲染公共服务与设置控件稳定能力（`runtimeResources`、`setup.tools`、`settingsNavigation`、`settingsControls`、`renderers.references`、`renderers.execution`、`aliases`/`caseInsensitive`、`exportConverters.supportsPreflight`）。发布准备提交 `cb6da407a58feeea69d9cf2eca8c187b016e97ac` 将宿主 `ADDON_API_VERSION` 升至 1.9.0，将本周期 6 处带「开发中」标注的 `introduced` 转正为 `API 1.9.0`，并追加 `1.9.0` 发行台账记录。重锚前旧锚 `fe202408` 可信复验通过，兼容检查 9/10 通过、仅如实报告 `ADDON_API_VERSION` 声明文本变更 1 项（`out/test/1.9.0-pre-reanchor.log`）。按字节冻结规则从发布准备提交重新发射 bootstrap 基线（47 条目 / 7 组 / 10 条发行台账 / 28 签名模块），保留既有接口签名、历史台账和检查规则。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
