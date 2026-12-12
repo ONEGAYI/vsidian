@@ -81,6 +81,9 @@ export class AddonSettingsControlsRuntime {
       expandable: options => page.expandable(options),
       status: options => page.status(options),
       toolPicker: true,
+      managePermissions: () => {
+        if (this.pages.get(addonId) === page) this.manage(addonPermissionConsumer(addonId))
+      },
       resource: page.resource.bind(page),
       permission: options => page.permission(options),
     }
@@ -274,8 +277,9 @@ class PageControls implements AddonSettingsControlsFacet {
         const location = t(state.remote ? 'addons.control.remote' : 'addons.control.local', { host: state.host })
         title.append(node('div', 'vsidian-control-detail', location))
         if (state.path) title.append(node('div', 'vsidian-control-path', state.path))
-        const tone = state.status === 'available' ? 'ready' : options.required === false ? 'neutral' : 'warning'
-        paintStatus(status, { tone, text: t('addons.tool.' + state.status) })
+        if (state.missingRuntime) title.append(node('div', 'vsidian-control-path', state.missingRuntime))
+        const tone = state.status === 'available' && !state.missingRuntime ? 'ready' : options.required === false ? 'neutral' : 'warning'
+        paintStatus(status, { tone, text: state.missingRuntime ? t('addons.tool.incomplete') : t('addons.tool.' + state.status) })
         actions.append(this.button(element, 'configure', () => {
           this.picker?.close()
           this.picker = openToolPicker(element, name, location, current, request, refresh, () => {

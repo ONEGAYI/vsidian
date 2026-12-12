@@ -74,6 +74,8 @@ export interface AddonToolResourceItem {
 export interface AddonSettingsControlsFacet {
   /** 旧宿主只有组件自备 configure 的资源行。 */
   readonly toolPicker?: true
+  /** 打开权限管理并定位到本组件，无需持有单条权限记录。旧代次调用无效。 */
+  managePermissions?(): void
   expandable(options: AddonExpandableSetting): AddonExpandableControl
   status(options: AddonSettingStatus): AddonSettingsControl<AddonSettingStatus>
   resource(options: AddonToolResourceItem): AddonSettingsControl<AddonToolResourceItem>

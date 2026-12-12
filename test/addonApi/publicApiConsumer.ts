@@ -459,7 +459,9 @@ export const sdkWithoutControlsCompatible = (sdk: Omit<VsidianAddonPageSdk, 'set
 export const setupWithoutToolsCompatible = (setup: Omit<AddonSetupContext, 'tools'>): AddonSetupContext => setup
 export function registerTool(setup: AddonSetupContext, refresh: (available: boolean) => void) {
   if (!setup.tools?.register('draw')) return
-  setup.tools.onChanged(({ tool, status }) => { if (tool === 'draw') refresh(status === 'available') })
+  setup.tools.onChanged(({ tool, status, missingRuntime }) => {
+    if (tool === 'draw') refresh(status === 'available' && !missingRuntime)
+  })
   return setup.tools.check('draw')
 }
 export function toolRow(sdk: VsidianAddonPageSdk, configure: () => void) {
@@ -468,6 +470,7 @@ export function toolRow(sdk: VsidianAddonPageSdk, configure: () => void) {
   if (ui.toolPicker) return ui.resource({ kind: 'tool', tool: 'draw', label: 'Draw', required: false })
   return ui.resource({ kind: 'tool', label: 'Draw', status: { tone: 'neutral', text: 'Draw' }, configure })
 }
+export const openOwnPermissions = (sdk: VsidianAddonPageSdk) => sdk.settingsControls?.managePermissions?.()
 export function mountSettingsControls(sdk: VsidianAddonPageSdk, onChange: (checked: boolean) => void) {
   const ui = sdk.settingsControls
   if (!ui) return

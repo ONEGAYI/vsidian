@@ -1635,6 +1635,7 @@ export const zhCn: Record<MessageKey, string> = {
   'addons.control.recheck': '重新检测',
   'addons.tool.unconfigured': '未配置',
   'addons.tool.unavailable': '路径不可用',
+  'addons.tool.incomplete': '运行文件不可用',
   'addons.tool.changed': '程序已更换，请重新确认路径',
   'addons.tool.available': '路径可用',
   'addons.tool.unknown': '工具未登记',

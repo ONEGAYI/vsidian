@@ -536,6 +536,7 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
       modes: '仅设置页。expandable 的开关和收展互不联动，开关写入由组件处理。package 只管理本组件登记的运行资源，普通停用仍可预下载；bundled、tool 不提供下载或移除。',
       presentation: '将 element 挂入组件自己的根；展开行的 content 可放任意控件，element.open 控制展开，update 保留展开状态。缺失资源在 required=false 时用中性状态。',
       localization: '组件文案支持 AddonLocalizedText，动作、状态图标和短文字跟随设置页语言与主题。',
+      autoRules: '没有单条授权数据时，使用可选 managePermissions() 直接定位本组件；不构造虚假的权限行，不授予访问权。',
       lifecycle: '资源行装载只核对本地状态；下载、导入和移除由用户触发，移除在宿主确认。dispose 撤下单项，页面释放时回收订阅，旧代次不再触发操作。',
       errors: '下载失败可重试或导入。权限行的 request、revoke 只通知组件，不能替代宿主裁决；管理入口按装载身份定位使用方。组件动作回调异常上报宿主。',
     },
@@ -958,6 +959,7 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
       presentation: '显示宿主和路径。识别只填草稿；多项显示完整路径和可得的安装目录版本线索，零项可手填。保存才生效，取消、重新检测和过期识别均不覆盖原值。',
       lifecycle: '登记及订阅随 setup 存续；普通停用仍可配置。旧面板、过期装载和未登记程序无权操作。控件 onState 回传已核对的路径状态。',
       errors: '未登记或已释放时 check 返回 undefined。unconfigured 为未保存，unavailable 为无法定位，changed 需重新确认，available 只表示路径核验通过。',
+      autoRules: '程序路径已通过但登记的运行文件不可用时，missingRuntime 报告首个有问题的清单相对名；修复安装后重新检测，不必重配路径。',
     },
     verification: [
       'test/addonApi/publicApiConsumer.ts', 'test/unit/addonTools.test.ts', 'test/unit/addonWiring.test.ts',

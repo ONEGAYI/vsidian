@@ -1694,6 +1694,7 @@ export const en = {
   'addons.control.recheck': 'Check again',
   'addons.tool.unconfigured': 'Not configured',
   'addons.tool.unavailable': 'Path unavailable',
+  'addons.tool.incomplete': 'Runtime file unavailable',
   'addons.tool.changed': 'Program changed. Confirm the path again.',
   'addons.tool.available': 'Path verified',
   'addons.tool.unknown': 'Tool not registered',
