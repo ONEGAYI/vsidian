@@ -50,8 +50,8 @@ vsidian/
     │   ├── imagePastePlan.ts             # 图片粘贴纯逻辑（#161）
     │   ├── imageRefreshCoordinator.ts    # 图片刷新协调器（provider 级）
     │   ├── imageVersioning.ts            # 图片资源版本表纯逻辑
-    │   ├── jiebaResourceService.ts       # jieba 资源宿主服务（端口注入）
-    │   ├── jiebaResourceWiring.ts        # jieba 资源 vscode 层装配
+    │   ├── jiebaResourceService.ts       # Jieba 下载源适配与安装状态
+    │   ├── jiebaResourceWiring.ts        # Jieba 资源宿主装配
     │   ├── jiebaTar.ts                   # npm tarball 最小提取器
     │   ├── keybindingService.ts          # 快捷键全局存储服务
     │   ├── linkTarget.ts                 # 宿主侧链接目标分类纯逻辑（#10）
@@ -87,6 +87,8 @@ vsidian/
     │   ├── previewSourceImages.ts        # 预览图片来源验证
     │   ├── proxyAgent.ts                 # 外链抓取代理接入（CONNECT 隧道）
     │   ├── refEditPorts.ts               # 引用编辑端口绑定注册表
+    │   ├── runtimeResourceService.ts     # 运行资源锁版安装与恢复
+    │   ├── runtimeResourceWiring.ts      # 运行资源存储与任务通知
     │   ├── searchReveal.ts               # 搜索定位恢复纯逻辑（#318）
     │   ├── settingsPage.ts               # 独立设置页面板装配
     │   ├── settingsService.ts            # 宿主设置服务

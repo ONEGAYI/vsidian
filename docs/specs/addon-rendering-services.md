@@ -79,6 +79,14 @@
 - 兼容旧版本继续可用，可提示更新、允许并存和手动切换；不兼容或校验失败说明原因，不冒充可用。移除当前资源需二次确认，不关闭渲染类型，也不移除系统程序。资源目录、下载源、外部路径属于机器；渲染开关、引擎等使用用户默认和工作区覆盖。
 - Jieba 先接入共用服务，再迁移存量，最后收回重复实现。保留旧设置键、已有合格文件、现有下载源、本地目录与 `.tgz`、打开目录、失败回退内置分词等入口。迁移失败可继续用旧路径，不强制重下；不得用新格式覆盖唯一可恢复副本。
 
+#### 在线安装实施记录（V05，#791）
+
+宿主的 [RuntimeResourceService](../../src/host/runtimeResourceService.ts) 将一份受信清单绑定到一个使用方、资源和精确版本，并核对执行平台、架构及文件表。[宿主端口](../../src/host/runtimeResourceWiring.ts) 提供执行机上的文件访问、限量下载、目录定位和可取消进度通知。逐文件 HTTPS 与归档提取两种来源都只能提供字节。每个文件先按大小和 SHA-256 校验，写入独立暂存目录后再读回校验，全部通过才提交目录。已合格的同版副本原位复用；替换损坏副本时先保留原目录，提交失败或提交前取消则还原。
+
+[Jieba](../../src/host/jiebaResourceService.ts) 沿用 `globalStorage/jieba-wasm/2.4.0` 和原有四档来源。仅主动点击时获取，取消不报错；失败时已合格的版本保持可用，否则使用内置分词。V06 可复用 `download`、`install`、`verify` 和 `openDirectory`，在受控文件访问落地时一并提供组件稳定接口。当前宿主类型不作为公开 SDK 签名。
+
+验证入口：`npx vitest run test/unit/jiebaResourceService.test.ts test/unit/jiebaResourceWiring.test.ts` 覆盖中断、取消、损坏和目录提交；设置 `VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=jieba 端到端` 运行 `npm run test:integration`，真实下载并断言 Webview 的分词引擎及初装、重装失败后的正文绘制。
+
 ### 5.2 设置操作（Q10、Q31）
 
 平台保留设置外壳、作用域、总开关和故障恢复，提供下列可组合控件或同等能力；名称是设计索引，不是已发出的 SDK 符号。

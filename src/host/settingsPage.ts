@@ -343,7 +343,7 @@ export function createSettingsPage(
       case 'wordSegment.download':
         // 结果经服务 onStateChanged → notifyWordSegmentChanged 推送
         //（#630 local 源档下同消息为「从本地安装」，行为由源档位决定）
-        void jieba?.service.download()
+        void jieba?.download()
         return
       case 'wordSegment.delete':
         void jieba?.service.delete()
