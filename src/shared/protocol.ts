@@ -32,6 +32,7 @@ import { isAddonSettingDefinition, isAddonSettingGroupDeclaration, isAddonSettin
 import { ADDON_DEFAULT_BINDINGS_MAX } from './addonCommands'
 import { isAddonDocNavLocate, isAddonDocNavResult, type AddonDocNavLocate, type AddonDocNavResult } from './addonNavApi'
 import type { PdfExportOptions } from './pdfExportOptions'
+import type { PdfBatchResultEntry } from './pdfExportBatch'
 import { isEditorThemeId, type EditorThemeId } from './editorThemes'
 import { isWebPreviewImageSrc } from './webLink'
 import type { StyleContractCategory, StyleContractEntry } from './styleContract'
@@ -775,15 +776,7 @@ export type HostToWebview =
             currentIndex: number
             total: number
             currentName?: string
-            results: ReadonlyArray<{
-              id: string
-              fsPath: string
-              docName: string
-              status: 'success' | 'failed' | 'skipped' | 'cancelled'
-              targetPath?: string
-              failReason?: string
-              skipReason?: 'duplicate' | 'exists'
-            }>
+            results: readonly PdfBatchResultEntry[]
             /** awaiting-resources 阶段当前文件的失败清单 */
             resourceIssues?: ReadonlyArray<{ kind: string; item: string; reason: string }>
             /** 整批环境性失败分态（resolveBrowser 失败） */

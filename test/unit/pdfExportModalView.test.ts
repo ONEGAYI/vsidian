@@ -120,6 +120,38 @@ afterEach(() => {
 })
 
 describe('PDF 导出模态视图：预览宽度与缩放条', () => {
+  it('#808 同一目标撤权后清除 Blob 与画布，丢弃迟到的旧字节', async () => {
+    vi.stubGlobal('URL', { ...URL, createObjectURL: vi.fn(() => 'blob:chart'), revokeObjectURL: vi.fn() })
+    const { view } = mount()
+    const previewTarget = { kind: 'document', doc: { docName: 'a.md', capturedVersion: 1 } }
+    view.applyState(stateWithPreview({ previewTarget, preview: { phase: 'ready', generation: 1, fingerprint: 'fp' } }))
+    view.applyPreviewArtifact(1, btoa('protected'))
+    const disposed = vi.spyOn(FakePdfHoverView.instances[0], 'dispose')
+    view.applyState(stateWithPreview({ previewTarget, preview: { phase: 'idle', generation: 2 } }))
+    view.applyPreviewArtifact(1, btoa('stale'))
+    await Promise.resolve()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:chart')
+    expect(disposed).toHaveBeenCalledOnce()
+    expect(URL.createObjectURL).toHaveBeenCalledOnce()
+  })
+
+  it('#808 结果表只在实际降级的输出行显示来源、行号和原因', () => {
+    installLocale('zh-cn', zhCn)
+    const { host, view } = mount()
+    const results = ['a', 'b'].map(id => ({
+      id, fsPath: id + '.md', docName: id + '.md', targetPath: id + '.pdf', status: 'success',
+      resourceIssues: id === 'a' ? undefined : [{ kind: 'graphic', item: '/vault/图.md:7 · plot · 未获准', reason: 'source-preserved' }],
+    }))
+    view.applyState(stateWithPreview({ batch: { mode: 'batch', phase: 'done', items: [], strategy: 'rename',
+      currentIndex: 2, total: 2, results } }))
+    const rows = host.querySelectorAll('.vsidian-pdfexport-batch-table tr')
+    expect(host.querySelector('.vsidian-pdfexport-batch-summary')?.textContent).toContain('1 项警告')
+    expect(rows[0]?.textContent).not.toContain('警告')
+    expect(rows[1]?.textContent).toContain('警告')
+    expect(rows[1]?.textContent).toContain('b.pdf')
+    expect(rows[1]?.textContent).toContain('/vault/图.md:7 · plot · 未获准 · 已保留源码')
+  })
+
   it('预览列宽按当前纸面宽派生（A4 纵向 794px；A3 横向随参数更新）', () => {
     ;(globalThis as { __vsidianTestHooks?: boolean }).__vsidianTestHooks = true
     const { view, host } = mount()

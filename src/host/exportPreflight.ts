@@ -72,6 +72,14 @@ export interface ExportBatch {
   render(index: number): Promise<AddonExportExecutionResult | undefined>
   /** 交付或复用本批产物前复核是否已失效。 */
   current(index: number): boolean
+  /** 只保留已交付图片的失效条件，不延长转换会话、文件访问或执行能力。 */
+  retainPermissions(indices: readonly number[]): ExportArtifactLease
+  dispose(): void
+}
+
+export interface ExportArtifactLease {
+  readonly invalidated: AbortSignal
+  current(remount?: boolean): boolean
   dispose(): void
 }
 
@@ -87,6 +95,56 @@ interface Item {
 // 程序身份包括调用入口及其安装文件身份，不能仅用真实路径或程序名复用许可。
 const keyOf = (r: PermissionRequest & { program?: string }) =>
   JSON.stringify([r.consumer, r.source, r.operation, r.target, r.program])
+
+/** 缓存只持有来源根、提供者代次和已使用的权限，不能再调用 convert 或 output。
+ *  仅本次许可可显示当次保存结果，但不能随页面重新装载而再次交付。 */
+function retainArtifact(
+  permissions: PermissionService, rootOf: ExportPreflightServices['rootOf'], items: Item[], valid: boolean,
+): ExportArtifactLease {
+  const invalidated = new AbortController()
+  const expire = () => invalidated.abort()
+  const providers = new Set<AbortSignal>()
+  const checks = new Set<() => boolean>()
+  const sources = new Map<string, string>()
+  const requests = new Map<string, PermissionRequest>()
+  let once = false
+  let disposed = false
+  for (const { origin, plan, tracked } of items) {
+    sources.set(origin.source, origin.root)
+    if (plan.providerSignal) providers.add(plan.providerSignal)
+    if (plan.providerCurrent) checks.add(plan.providerCurrent)
+    for (const [key, request] of tracked) {
+      requests.set(key, request)
+      if (origin.allowsOnce?.(request)) once = true
+    }
+  }
+  const off = permissions.onChange(change => {
+    if (change.revoked && [...requests.values()].some(change.affects)) expire()
+  })
+  for (const signal of providers) {
+    if (signal.aborted) valid = false
+    signal.addEventListener('abort', expire, { once: true })
+  }
+  // 根内相对读取没有授权记录；外部动态读取与预检声明一样，按实际记录复核。
+  const grants = [...requests.values()].map(request => ({ request, id: permissions.find(request) }))
+  return {
+    invalidated: invalidated.signal,
+    current(remount = false) {
+      permissions.refresh()
+      return valid && !invalidated.signal.aborted && !(remount && once) &&
+        [...sources].every(([source, root]) => rootOf(source) === root) &&
+        [...checks].every(check => check()) &&
+        grants.every(({ request, id }) => id === undefined || permissions.find(request) === id)
+    },
+    dispose() {
+      if (disposed) return
+      disposed = true
+      valid = false
+      off()
+      for (const signal of providers) signal.removeEventListener('abort', expire)
+    },
+  }
+}
 
 function validNeeds(needs: AddonExportNeeds): boolean {
   return !!needs && typeof needs === 'object' && !Array.isArray(needs) &&
@@ -265,7 +323,11 @@ export async function prepareExportBatch(
       }
     }
     ready = true
-    return { render, current, dispose, get warnings() { return [...warnings.values()] } }
+    return {
+      render, current, dispose, get warnings() { return [...warnings.values()] },
+      retainPermissions: indices => retainArtifact(permissions, rootOf,
+        indices.map(index => items.get(index)!), indices.every(current)),
+    }
   } finally {
     if (!ready) dispose()
   }

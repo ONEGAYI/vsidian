@@ -352,10 +352,11 @@ describe('批量执行：逐文件两段式循环', () => {
     expect(state.results.map((r) => r.status)).toEqual(['success', 'success'])
   })
 
-  it('resume-all：首个选择后，后续文件缺资源自动继续不再暂停', async () => {
+  it('#808 resume-all：首个选择后，后续文件缺资源自动继续不再暂停，但保留各文件警告', async () => {
+    const denied = { kind: 'graphic', item: '/vault/B.md:7 · chart · denied', reason: 'source-preserved' }
     const h = makeHarness([
       { name: 'a.md', failures: [{ kind: 'image', item: 'x.png', reason: 'not-found' }] },
-      { name: 'b.md', failures: [{ kind: 'image', item: 'y.png', reason: 'not-found' }] },
+      { name: 'b.md', failures: [denied, { kind: 'image', item: 'y.png', reason: 'not-found' }] },
     ])
     const runPromise = h.job.run(planOf(['a.md', 'b.md']))
     await vi.waitFor(() => { expect(h.job.state.phase).toBe('awaiting-resources') })
@@ -363,6 +364,10 @@ describe('批量执行：逐文件两段式循环', () => {
     const state = await runPromise
     expect(state.phase).toBe('done')
     expect(state.results.map((r) => r.status)).toEqual(['success', 'success'])
+    expect(state.results.map(r => r.resourceIssues)).toEqual([
+      [{ kind: 'image', item: 'x.png', reason: 'not-found' }],
+      [denied, { kind: 'image', item: 'y.png', reason: 'not-found' }],
+    ])
   })
 
   it('缺资源时用户取消：当前项 cancelled、剩余不执行、已完成保留（会话优雅释放）', async () => {

@@ -309,6 +309,8 @@ export const en = {
   'pdfExport.batch.resultsTitle': 'Export results',
   'pdfExport.batch.summary': '{success} succeeded · {failed} failed · {skipped} skipped · {cancelled} cancelled (of {total})',
   'pdfExport.batch.status.success': 'Success',
+  'pdfExport.batch.status.warning': 'Saved with warnings',
+  'pdfExport.batch.withWarnings': '{summary} · Warnings: {count}',
   'pdfExport.batch.status.failed': 'Failed',
   'pdfExport.batch.status.skipped': 'Skipped',
   'pdfExport.batch.status.cancelled': 'Cancelled',

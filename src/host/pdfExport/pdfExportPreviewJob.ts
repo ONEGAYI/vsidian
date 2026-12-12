@@ -22,6 +22,7 @@ import {
 } from './pdfExportJob'
 import type { ResolveBrowserResult } from './browserFind'
 import { PdfExportGraphics, type PdfGraphicServices } from './pdfExportGraphics'
+import type { ExportArtifactLease } from '../exportPreflight'
 import type { PdfExportFailureItem } from '../../shared/pdfExportPayload'
 import type { PdfExportOptions } from '../../shared/pdfExportOptions'
 
@@ -50,6 +51,7 @@ export type PdfPreviewRunResult =
       /** renderPage 的缺资源清单（预览已自动继续——正文含可见降级说明） */
       failures: PdfExportFailureItem[]
       hasGraphics?: boolean
+      lease?: ExportArtifactLease
     }
   | { ok: false; reason: PdfPreviewFailReason; detail?: string }
 
@@ -117,7 +119,7 @@ export class PdfPreviewJob {
           return { ok: false, reason: 'cancelled' }
         }
         return { ok: true, bytes: printed.bytes, bookmarks: printed.bookmarks, failures: rendered.failures,
-          ...(payload.graphics?.length && { hasGraphics: true }) }
+          ...(payload.graphics?.length && { hasGraphics: true, lease: graphics.retainPreviewLease() }) }
       } finally {
         session.dispose()
       }

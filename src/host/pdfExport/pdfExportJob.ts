@@ -17,6 +17,7 @@
 
 import type { ResolveBrowserResult } from './browserFind'
 import { PdfExportGraphics, type PdfGraphicServices } from './pdfExportGraphics'
+import type { ExportArtifactLease } from '../exportPreflight'
 import type { PdfExportFailureItem, PdfExportPagePayload, PdfExportReadyState } from '../../shared/pdfExportPayload'
 import type { PdfHeadingMark } from '../../shared/pdfOutline'
 import type { PdfExportOptions } from '../../shared/pdfExportOptions'
@@ -159,6 +160,7 @@ export interface PdfExportJobState {
 
 export interface PdfExportRunResult {
   hasGraphics?: boolean
+  lease?: ExportArtifactLease
   ok: boolean
   /** done=成功落盘；failed/cancelled 终态；awaiting-resources=等待用户选择 */
   kind: 'done' | 'failed' | 'cancelled' | 'busy' | 'awaiting-resources'
@@ -335,7 +337,8 @@ export class PdfExportJob {
         return cancelledResult('user')
       }
       this.setState({ phase: 'done', savedPath: target })
-      return finish({ ok: true, kind: 'done', state: this._state, bytes, ...(hasGraphics && { hasGraphics }) })
+      return finish({ ok: true, kind: 'done', state: this._state, bytes,
+        ...(hasGraphics && { hasGraphics, lease: graphics.retainPreviewLease() }) })
     } catch (error) {
       if (this.cancelRequested) {
         return cancelledResult('user')

@@ -178,6 +178,38 @@ describe('#806 汇总本次图形输出权限，逐个报告未获准的围栏',
     expect(batch!.current(1)).toBe(false)
   })
 
+  it('#808 缓存监听转换时才读取的外部文件，任务收尾不会留下读取能力', async () => {
+    install('one', 'chart', () => ({}))
+    const id = await authority.grant({ consumer: 'addon:one', operation: 'read', source: a, target: shared }, 'file')
+    const batch = (await prepare(scan(a, chart('../shared'), chart('inside'))))!
+    expect(await batch.render(0)).toMatchObject(svg('outside'))
+    expect(await batch.render(1)).toMatchObject(svg('A'))
+    const external = batch.retainPermissions([0])
+    const internal = batch.retainPermissions([1])
+    batch.dispose()
+    await pool.dispose()
+    expect(await outputs[0].read('../shared')).toEqual({ status: 'expired' })
+    expect(external.current(true)).toBe(true)
+    await authority.revoke(id!)
+    expect(external.invalidated.aborted).toBe(true)
+    expect(external.current()).toBe(false)
+    expect(internal.current(true)).toBe(true)
+    external.dispose()
+    internal.dispose()
+  })
+
+  it('#808 临时许可只用于本轮显示，重挂不复用', async () => {
+    install()
+    const batch = (await prepare(scan(a, chart('../shared'))))!
+    expect(await batch.render(0)).toMatchObject(svg('outside'))
+    const lease = batch.retainPermissions([0])
+    batch.dispose()
+    expect(lease.current()).toBe(true)
+    expect(lease.current(true)).toBe(false)
+    lease.dispose()
+    expect(lease.current()).toBe(false)
+  })
+
   it('固定快照按 LF 坐标保留引用原文；来源失效、无效请求和未配置工具不主动申请', async () => {
     const fences = scanExportFences({ fsPath: a, version: 'saved', text: 'before\r\n> ~~~ChArt\r\n> inside\r\n> ~~~' })
     expect(fences).toMatchObject([{ version: 'saved', line: 2, from: 7, target: { language: 'chart', source: 'inside' } }])

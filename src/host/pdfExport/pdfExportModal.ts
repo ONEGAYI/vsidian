@@ -52,6 +52,7 @@ import {
   PDF_DOCUMENT_LIST_ITEM_ID,
   planBatchMapping,
   removeBatchItem,
+  summarizeBatchResults,
   type PdfBatchConflictStrategy,
   type PdfBatchItem,
   type PdfBatchMappingEntry,
@@ -79,6 +80,7 @@ import { PdfBatchJob, type PdfBatchRunPlan, type PdfBatchCapturedDoc } from './p
 import { PdfMergeJob, buildPdfMergePayload, type PdfMergeRunPlan } from './pdfExportMergeJob'
 import { PdfPreviewJob } from './pdfExportPreviewJob'
 import type { PdfGraphicServices } from './pdfExportGraphics'
+import type { ExportArtifactLease } from '../exportPreflight'
 import { createBrowserExportSession } from './pdfExportSession'
 import { resolveExportBrowser } from './browserFind'
 import { createPdfRemoteAdapter, type PdfRemoteAdapter } from './pdfRemoteAdapter'
@@ -419,11 +421,11 @@ export function createPdfExportModal(
         resolve: sessionDeps.resolveResource,
         knownDocFsPaths: () => knownDocFsPaths,
       },
-      onPageAssembled: (html) => {
-        lastHtml = html
-      },
       ...(process.env.VSIDIAN_TEST_HOOKS === '1'
         ? {
+          onPageAssembled: (html: string) => {
+            lastHtml = html
+          },
           onPageSnapshot: (pngBase64: string) => {
             lastSnapshot = pngBase64
           },
@@ -446,9 +448,6 @@ export function createPdfExportModal(
     createSession: createSessionPort,
     showSaveDialog: saveDialogPort,
     writeFile: writeFilePort,
-    onHtmlAssembled: (html) => {
-      lastHtml = html
-    },
     locale: () => hostLocale(getSettingsSnapshot()),
   })
 
@@ -506,6 +505,7 @@ export function createPdfExportModal(
   let pendingPreview: { params: unknown; pageBreak: boolean } | undefined
   let previewStore: {
     hasGraphics: boolean
+    lease?: ExportArtifactLease
     generation: number
     fingerprint: string
     bytes: Buffer
@@ -530,6 +530,31 @@ export function createPdfExportModal(
   /** open 时刻的源与选区（刷新预览 = 新一轮固定输入，按原选区重新捕获） */
   let activeSource: PdfExportDocumentSource | undefined
   let activeSelection: readonly PdfSelectionRange[] | undefined
+
+  const releasePreview = () => {
+    const old = previewStore
+    previewStore = undefined
+    old?.lease?.dispose()
+  }
+
+  const invalidatePreview = (lease: ExportArtifactLease) => {
+    if (previewStore?.lease !== lease) return
+    releasePreview()
+    lastHtml = undefined
+    lastSnapshot = undefined
+    // 旧图失效不能取消正在生成的新图。生成期已有更高代次，继续等待该轮。
+    if (!previewBusy) previewGen++
+    if (previewPhase !== 'generating') previewPhase = 'idle'
+    previewFailReason = undefined
+    notifyState()
+  }
+
+  const checkPreview = (remount = false) => {
+    const lease = previewStore?.lease
+    if (!lease || lease.current(remount)) return true
+    invalidatePreview(lease)
+    return false
+  }
 
   const hostToday = (): string => {
     const now = new Date()
@@ -678,7 +703,7 @@ export function createPdfExportModal(
     // 并发叠跑，也不会因为此刻恰有一轮在跑就静默丢掉这次必要重出。
     if (!retargetPreviewForDocumentIdentity('demote')) {
       const stale = previewStore
-      previewStore = undefined
+      releasePreview()
       previewPhase = 'idle'
       previewFailReason = undefined
       if (stale !== undefined) selectAndPreview(stale.options, stale.pageBreak)
@@ -726,8 +751,8 @@ export function createPdfExportModal(
   /** 就绪产物复用核对：参数与固定输入身份（含每篇另起一页与页眉日期）与
    *  产物代次指纹严格相等才复用——过期 PDF 不得当作当前设置结果 */
   const previewReusable = (options: PdfExportOptions, pageBreak: boolean): PdfExportPrecomputed | undefined => {
-    if (previewStore === undefined || previewPhase !== 'ready' || previewBusy) return undefined
-    // 预览不持有已结束的授权或转换会话。组件撤下或刚装入时也不能沿用上一轮字节。
+    if (!checkPreview() || previewStore === undefined || previewPhase !== 'ready' || previewBusy) return undefined
+    // 缓存只监听失效，不持有转换权限。正式导出仍要重新预检，不能沿用上一轮字节。
     if (previewStore.hasGraphics || sessionDeps.graphics?.converters.hasPreflight()) return undefined
     const target = previewTargetOf()
     if (target === undefined) return undefined
@@ -762,7 +787,9 @@ export function createPdfExportModal(
     cancelInFlightPreview()
     previewResetToken++
     previewGen++
-    previewStore = undefined
+    releasePreview()
+    lastHtml = undefined
+    lastSnapshot = undefined
     previewPhase = 'idle'
     previewFailReason = undefined
     previewBatchItemId = undefined
@@ -798,10 +825,15 @@ export function createPdfExportModal(
     pageBreak: boolean,
     target: PdfPreviewTarget,
     hasGraphics = false,
+    lease?: ExportArtifactLease,
   ): void => {
-    previewStore = { generation, fingerprint, bytes, bookmarks, failures, options, pageBreak, target, hasGraphics }
+    releasePreview()
+    previewStore = { generation, fingerprint, bytes, bookmarks, failures, options, pageBreak, target, hasGraphics, lease }
     previewPhase = 'ready'
     previewFailReason = undefined
+    lease?.invalidated.addEventListener('abort', () => invalidatePreview(lease), { once: true })
+    // 会话释放也可能跨过撤权或换代。迟到的成功结果必须先复核才能发布。
+    if (!checkPreview()) return
     notifyState()
     pushPreviewArtifact()
   }
@@ -913,7 +945,7 @@ export function createPdfExportModal(
           // 否则一并撤下——不能停在 generating 让视图永远骨架，也不能让
           // 下一次导出误复用别的目标的字节。
           if (previewStore !== undefined && !samePreviewSelection(previewStore.target)) {
-            previewStore = undefined
+            releasePreview()
             previewPhase = 'idle'
           } else {
             previewPhase = previewStore !== undefined ? 'ready' : 'idle'
@@ -933,17 +965,22 @@ export function createPdfExportModal(
           options: params,
           browserPath: browserPath.trim() || undefined,
         })
-        if (gen !== previewGen || token !== previewResetToken) return
+        if (gen !== previewGen || token !== previewResetToken) {
+          if (result.ok) result.lease?.dispose()
+          return
+        }
         // 渲染期间改选守卫（R7 007）：生成 await 期间用户可能已点到另一条。
         // 本轮字节属锁定目标，目标已变就不能以当前选择的身份发布（否则
         // 旧画面挂到新选中项下、且幂等判定随后把补发轮当成就绪而跳过）。
         if (lockedTarget !== undefined && !samePreviewSelection(lockedTarget)) {
+          if (result.ok) result.lease?.dispose()
           previewPhase = previewStore !== undefined && previewStore.target !== undefined
             && samePreviewSelection(previewStore.target) ? 'ready' : 'idle'
           return
         }
         if (result.ok) {
-          adoptPreviewBytes(gen, fingerprint, result.bytes, result.bookmarks, result.failures, params, pageBreak, fingerprintTarget, result.hasGraphics)
+          adoptPreviewBytes(gen, fingerprint, result.bytes, result.bookmarks, result.failures, params, pageBreak,
+            fingerprintTarget, result.hasGraphics, result.lease)
         } else if (result.reason === 'cancelled') {
           previewPhase = previewStore !== undefined ? 'ready' : 'idle'
         } else {
@@ -1266,10 +1303,10 @@ export function createPdfExportModal(
     }
     void batchJob.run(plan).then(async (state) => {
       if (state.phase === 'done' && state.results.length > 0) {
-        const summary = state.results.filter((r) => r.status === 'success').length
-        void vscode.window.showInformationMessage(
-          t('pdfExport.batch.doneNotice', { success: String(summary), total: String(state.results.length) }),
-        )
+        const { success, total, warnings } = summarizeBatchResults(state.results)
+        const summary = t('pdfExport.batch.doneNotice', { success, total })
+        void vscode.window.showInformationMessage(warnings
+          ? t('pdfExport.batch.withWarnings', { summary, count: warnings }) : summary)
       }
     })
   }
@@ -1693,7 +1730,7 @@ export function createPdfExportModal(
     const { defaults } = defaultsFromSettings(getSettingsSnapshot())
     const params = normalizePdfExportOptions(rawParams, defaults)
     const target = previewTargetOf()
-    if (previewStore !== undefined && previewPhase === 'ready' && target !== undefined) {
+    if (checkPreview() && previewStore !== undefined && previewPhase === 'ready' && target !== undefined) {
       const same = pdfPreviewFingerprint({ options: params, target, pageBreak, today: hostToday() }) === previewStore.fingerprint
       if (same) return
     }
@@ -1721,6 +1758,7 @@ export function createPdfExportModal(
     }
     switch (message.kind) {
       case 'pdfExportModal.get':
+        if (!checkPreview(true)) return
         notifyState()
         // webview 会话内重挂载（面板 retained 后重载）：重推当前预览产物
         pushPreviewArtifact()
@@ -1761,10 +1799,13 @@ export function createPdfExportModal(
                   false,
                   target,
                   result.hasGraphics,
+                  result.lease,
                 )
+                return
               }
             }
           }
+          result.lease?.dispose()
         })
         return
       }

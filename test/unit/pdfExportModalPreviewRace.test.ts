@@ -7,6 +7,11 @@
 //    重标成选区指纹（否则导出的 PDF 越过选区边界）。
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { dirname, resolve } from 'node:path'
+import { PermissionService, type PermissionGrant } from '../../src/host/permissionService'
+import { RendererReferences } from '../../src/host/rendererReferences'
+import { AddonExportConverterService } from '../../src/host/addons/addonExportConverters'
+import { prepareExportBatch } from '../../src/host/exportPreflight'
 
 const { writeFileMock, showSaveDialogMock, showInformationMessageMock } = vi.hoisted(() => ({
   writeFileMock: vi.fn(async () => undefined),
@@ -84,7 +89,10 @@ const { resolveExportBrowserMock, createSessionMock, sessionState } = vi.hoisted
       ok: true as const,
       browser: { kind: 'chrome' as const, executablePath: '/fake/chrome' },
     })),
-    createSessionMock: vi.fn(() => {
+    createSessionMock: vi.fn((_path: string, hooks: {
+      onPageAssembled?: (html: string) => void
+      onPageSnapshot?: (pngBase64: string) => void
+    }) => {
       let index = -1
       return {
         async renderPage(input: { payload: { docs: Array<{ text: string }>; fragments?: unknown } }) {
@@ -94,6 +102,8 @@ const { resolveExportBrowserMock, createSessionMock, sessionState } = vi.hoisted
           if (!state.autoRelease) {
             await new Promise<void>((resolve) => state.gates.push(resolve))
           }
+          hooks.onPageAssembled?.('<svg/>')
+          hooks.onPageSnapshot?.('snapshot')
           return { ready: true, readyState: 'complete', failures: [], headings: [] }
         },
         async finalizePrint() {
@@ -144,6 +154,7 @@ function makePanel(): {
   posts: Array<Record<string, unknown>>
 } {
   const posts: Array<Record<string, unknown>> = []
+  let onClose: (() => void) | undefined
   return {
     posts,
     panel: {
@@ -157,9 +168,9 @@ function makePanel(): {
           return true
         },
       },
-      onDidDispose: () => ({ dispose() {} }),
+      onDidDispose: callback => { onClose = callback; return { dispose() { onClose = undefined } } },
       reveal: () => undefined,
-      dispose: () => undefined,
+      dispose: () => onClose?.(),
     },
   }
 }
@@ -213,6 +224,147 @@ beforeEach(() => {
   sessionState.autoRelease = true
   resolveExportBrowserMock.mockClear()
   createSessionMock.mockClear()
+})
+
+describe('#808 预览持有期间撤权', () => {
+  async function open() {
+    const { panel, posts } = makePanel()
+    const vscode = await import('vscode')
+    vi.mocked(vscode.window.createWebviewPanel).mockReturnValue(panel as never)
+    const source = resolve('vault', 'A.md')
+    const request = { source, operation: 'read' as const, target: resolve('outside.csv'), consumer: 'addon:chart' }
+    let records: PermissionGrant[] = []
+    const permissions = new PermissionService('machine', {
+      read: () => records, write: async next => { records = next },
+    }, () => undefined)
+    const grant = await permissions.grant(request, 'file')
+    expect(grant).toBeDefined()
+    const watch = permissions.onChange.bind(permissions)
+    let listeners = 0
+    vi.spyOn(permissions, 'onChange').mockImplementation(callback => {
+      const off = watch(callback)
+      listeners++
+      return () => { listeners--; off() }
+    })
+    const choose = vi.fn(async () => undefined)
+    const services = { permissions, references: new RendererReferences(permissions, async () => undefined),
+      rootOf: dirname, choose }
+    const dispose = vi.fn()
+    const converters = new AddonExportConverterService()
+    const register = (addonId: string) => converters.registerAddonConverter(addonId, {
+      id: 'plot', kind: 'code-fence', title: 'Plot', languages: ['plot'], formats: ['svg'],
+      preflight: () => ({ reads: ['../outside.csv'] }),
+      createSession: () => ({ dispose, convert: async () => ({ ok: true, format: 'svg', bytes: Buffer.from('<svg/>') }) }),
+    })
+    const registration = register('chart')
+    const handle = createPdfExportModal({ extensionUri: { fsPath: '/ext', path: '/ext' } } as never,
+      () => SETTINGS as never, () => undefined, {
+        outWebviewDir: '/ext/out', resolveResource: async () => ({ ok: false, reason: 'not-found' }),
+        capturePdfBatchDoc: async () => ({ ok: false, reason: 'not-found' }),
+        captureBatchWindowInput: async () => ({ style: null, snippets: [], breaks: false }),
+        graphics: { converters, prepare: (fences, options) => prepareExportBatch(services, fences, options) },
+      })
+    handle.open(makeSource(source, '~~~plot\n../outside.csv\n~~~'))
+    await vi.waitFor(() => expect(handle.getInfo().preview.phase).toBe('ready'))
+    expect(dispose).toHaveBeenCalledOnce()
+    expect(handle.getInfo().preview.byteLength).toBeGreaterThan(0)
+    const replay = () => {
+      posts.length = 0
+      handle.injectMessage({ kind: 'pdfExportModal.get' })
+      return posts.filter(p => p.kind === 'pdfExportModal.previewArtifact')
+    }
+    return { handle, posts, permissions, request, grant: grant!, choose, dispose, replay, registration, register,
+      listeners: () => listeners, revokeElsewhere: () => { records = [] } }
+  }
+
+  it('#807 转换会话结束后注销提供者，立即收回现有预览', async () => {
+    const h = await open()
+    expect(h.replay()).toHaveLength(1)
+    h.registration.dispose()
+    expect(h.handle.getInfo().preview).toMatchObject({ byteLength: 0, phase: 'idle' })
+    expect(h.handle.getInfo()).toMatchObject({ lastHtml: undefined, lastSnapshot: undefined })
+    expect(h.listeners()).toBe(0)
+    expect(h.replay()).toHaveLength(0)
+    h.handle.close()
+  })
+
+  it('#807 新提供者接管同一语言，原登记仍在也不向重挂页面重放旧图', async () => {
+    const h = await open()
+    const replacement = h.register('other')
+    expect(h.replay()).toHaveLength(0)
+    expect(h.handle.getInfo().preview.byteLength).toBe(0)
+    expect(h.listeners()).toBe(0)
+    replacement.dispose()
+    expect(h.replay()).toHaveLength(0)
+    h.handle.close()
+  })
+
+  it.each(['preview', 'export'])('%s 仍获准可重挂；撤权同步撤下缓存、禁止重挂和直接复用', async mode => {
+    const h = await open()
+    if (mode === 'export') {
+      h.handle.injectMessage({ kind: 'pdfExportModal.run', params: {} })
+      await vi.waitFor(() => expect(h.dispose).toHaveBeenCalledTimes(2))
+      expect(h.handle.getInfo().phase).toBe('done')
+      writeFileMock.mockClear()
+    }
+    const unrelated = await h.permissions.grant({ ...h.request, source: resolve('vault', 'B.md') }, 'file')
+    await h.permissions.revoke(unrelated!)
+    expect(h.replay()).toHaveLength(1)
+    expect(h.handle.getInfo()).toMatchObject({ lastHtml: '<svg/>', lastSnapshot: 'snapshot' })
+    const generation = h.handle.getInfo().preview.generation
+    const revoking = h.permissions.revoke(h.grant)
+    expect(h.handle.getInfo().preview.byteLength).toBe(0)
+    expect(h.handle.getInfo()).toMatchObject({ lastHtml: undefined, lastSnapshot: undefined })
+    expect(lastState(h.posts).preview.phase).toBe('idle')
+    expect(lastState(h.posts).preview.generation).toBeGreaterThan(generation)
+    await revoking
+    expect(h.replay()).toHaveLength(0)
+    h.handle.injectMessage({ kind: 'pdfExportModal.run', params: {} })
+    await vi.waitFor(() => expect(h.handle.getInfo().phase).toBe('cancelled'))
+    expect(h.choose).toHaveBeenCalledOnce()
+    expect(writeFileMock).not.toHaveBeenCalled()
+    expect(h.listeners()).toBe(0)
+    h.handle.close()
+  })
+
+  it('其他窗口撤权后，重挂先复核，不发旧字节', async () => {
+    const h = await open()
+    h.revokeElsewhere()
+    expect(h.replay()).toHaveLength(0)
+    expect(h.handle.getInfo().preview.byteLength).toBe(0)
+    h.handle.close()
+    expect(h.listeners()).toBe(0)
+  })
+
+  it('未启用测试钩子时不在宿主保留整页 HTML 或截图', async () => {
+    process.env.VSIDIAN_TEST_HOOKS = '0'
+    const h = await open()
+    expect(h.handle.getInfo()).toMatchObject({ lastHtml: undefined, lastSnapshot: undefined })
+    h.handle.close()
+  })
+
+  it('刷新期间转换器在异步清理时撤权，迟到结果不会重新发布', async () => {
+    const h = await open()
+    h.posts.length = 0
+    h.dispose.mockImplementationOnce(async () => { await h.permissions.revoke(h.grant) })
+    h.handle.injectMessage({ kind: 'pdfExportModal.preview.refresh', params: {} })
+    await vi.waitFor(() => expect(h.dispose).toHaveBeenCalledTimes(2))
+    expect(h.posts.some(p => p.kind === 'pdfExportModal.previewArtifact')).toBe(false)
+    expect(h.handle.getInfo().preview).toMatchObject({ byteLength: 0, busy: false, phase: 'idle' })
+    expect(h.listeners()).toBe(0)
+    h.handle.close()
+  })
+
+  it('刷新、关闭后只释放对应缓存的监听，转换器会话不跟随缓存驻留', async () => {
+    const h = await open()
+    expect(h.listeners()).toBe(1)
+    h.handle.injectMessage({ kind: 'pdfExportModal.preview.refresh', params: {} })
+    await vi.waitFor(() => expect(h.dispose).toHaveBeenCalledTimes(2))
+    expect(h.listeners()).toBe(1)
+    expect(h.replay()).toHaveLength(1)
+    h.handle.close()
+    expect(h.listeners()).toBe(0)
+  })
 })
 
 describe('PDF 导出模态预览竞态（#007 渲染期改选）', () => {
