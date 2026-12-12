@@ -12,6 +12,7 @@ Vsidian 是在 VSCode 中提供类 Obsidian Markdown 编辑体验的扩展，支
 | [渲染与外观](docs/domain/rendering-and-appearance.md) | 图形化代码块与弹窗、Callout、原生 HTML 与文档内样式、frontmatter 卡片、可读行宽、骨架屏、悬停提示、图片尺寸、CSS 片段 |
 | [链接、索引与引用视图](docs/domain/links-and-references.md) | 双链与短名/绝对路径解析、双链输入联想、锚点与块链接、库级索引与反链、悬停预览、正文嵌入与附件引用 |
 | [附加组件](docs/domain/addons.md) | 附加组件生态、API 分层与兼容治理、行为管理、组件设置页、故障暂停、渲染器接管、主题与只读引用视图 API |
+| [资源与权限](docs/domain/resources-and-permissions.md) | 来源笔记、资源根、使用方、访问授权与执行授权、运行资源和渲染依赖（已决设计，待实施） |
 | [界面壳层、设置与导出](docs/domain/ui-and-export.md) | 设置页容器与控件语言、轻提示、统一右键菜单、默认编辑器提醒、预览地图、PDF 导出、通用 Markdown 导出 |
 
 ## 核心产品边界
@@ -40,3 +41,4 @@ Vsidian 是在 VSCode 中提供类 Obsidian Markdown 编辑体验的扩展，支
 - 编辑架构与数据一致性：[ADR-0003](docs/adr/0003-source-text-dual-view-editor.md)
 - 公开样式兼容契约：[ADR-0004](docs/adr/0004-stable-styling-contract.md)
 - 按需视口渲染约束：[ADR-0005](docs/adr/0005-viewport-rendering.md)
+- 图形渲染公共能力：[直接采用稳定 API](docs/adr/0025-stable-rendering-services.md)与[按来源隔离资源和程序授权](docs/adr/0026-source-scoped-permissions.md)
