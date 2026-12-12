@@ -10,6 +10,7 @@ import { PermissionService } from '../../src/host/permissionService'
 import { RendererReferences } from '../../src/host/rendererReferences'
 import { PdfExportBrowserError, PdfExportTargetExistsError, type BrowserExportSession } from '../../src/host/pdfExport/pdfExportJob'
 import { PdfBatchJob, type PdfBatchJobPorts } from '../../src/host/pdfExport/pdfExportBatchJob'
+import { PdfExportGraphics } from '../../src/host/pdfExport/pdfExportGraphics'
 import { PdfPreviewJob } from '../../src/host/pdfExport/pdfExportPreviewJob'
 import { planBatchMapping, type PdfBatchConflictStrategy, type PdfBatchItem } from '../../src/shared/pdfExportBatch'
 import { PDF_EXPORT_OPTIONS_DEFAULTS } from '../../src/shared/pdfExportOptions'
@@ -240,6 +241,42 @@ describe('#808 PDF 整批先固定输入并集中预检，再逐份交付', () =
     expect((await h.job.run(plan)).phase).toBe('cancelled')
     expect(h.calls.writeFile).toEqual([])
     expect(h.dispose).toHaveBeenCalledOnce()
+  })
+
+  it.each([0, 1, 2])('选区略过开围栏行首 %i 个空格：预检按原行首，图片按片段行首装配', async skip => {
+    const h = configured()
+    const payload = payloadOf('main.md')
+    const prefix = '# 😄\n\n'
+    const block = '  ```chart\nselected\n```'
+    const doc = payload.docs[0]
+    doc.fsPath = resolve('vault', doc.docName)
+    doc.text = prefix + block + '\n'
+    const start = prefix.length + skip
+    payload.fragments = [{ start, end: prefix.length + block.length, text: block.slice(skip) }]
+    const graphics = new PdfExportGraphics(h.ports.graphics)
+    try {
+      expect(await graphics.prepare([payload], plan.options)).toBe(true)
+      const result = await graphics.render(payload)
+      expect(h.events).toEqual(['preflight:selected', 'session', 'selected:png:light:pdf:1:' + prefix.length])
+      expect(result.graphics).toMatchObject([{ from: start, format: 'png', item: expect.stringContaining('main.md:3') }])
+    } finally { await graphics.dispose() }
+  })
+
+  it('截掉开围栏的一个标记或缺少闭合符，不预检貌似完整的片段', async () => {
+    const h = configured()
+    const payload = payloadOf('main.md')
+    const first = '  ~~~~chart\nfirst\n~~~~'
+    const second = '  ~~~chart\nsecond\n~~~'
+    const doc = payload.docs[0]
+    doc.fsPath = resolve('vault', doc.docName)
+    doc.text = first + '\n\n' + second
+    payload.fragments = [
+      { start: 3, end: first.length, text: first.slice(3) },
+      { start: first.length + 4, end: doc.text.length - 1, text: second.slice(2, -1) },
+    ]
+    await new PdfPreviewJob(h.ports).run({ payload, options: plan.options, browserPath: undefined })
+    expect(h.events).toEqual([])
+    expect(h.payloads[0].graphics).toBeUndefined()
   })
 
   it('从较大代码示例中选出的伪围栏不是源文中可授权的图形', async () => {

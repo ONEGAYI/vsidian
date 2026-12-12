@@ -17,29 +17,33 @@ export interface PdfGraphicServices {
 
 interface Occurrence {
   fence: ExportFence
+  slotFrom: number
   section: number
   embed?: PdfExportGraphic['embed']
 }
 
-type Position = { start: number; fence: ExportFence } | { start: number; inner: string }
+type Position = { start: number; marker: number; fence: ExportFence } | { start: number; inner: string }
 
 /** PDF 载荷统一用 /，预检按工作区所在宿主的原生路径核对权限。 */
 function positions(source: PdfExportDocEntry, expand: boolean): Position[] {
   const { text } = source
   const tree = markdownTreeParser.parse(text)
-  const starts = new Set<number>()
+  const markers = new Map<number, number>()
   const refs = new Set<string>()
   const fmEnd = frontmatterRange(text)?.end ?? 0
   tree.iterate({ enter(node) {
     if (node.from < fmEnd) return
-    if (node.name === 'FencedCode') starts.add(text.lastIndexOf('\n', node.from - 1) + 1)
+    if (node.name === 'FencedCode') markers.set(text.lastIndexOf('\n', node.from - 1) + 1, node.from)
     if (expand && node.name === 'LinkReference') {
       const label = node.node.getChild('LinkLabel')
       if (label) refs.add(normalizeReferenceLabel(text.slice(label.from + 1, label.to - 1)))
     }
   } })
-  const out: Position[] = scanExportFences({ ...source, fsPath: normalize(source.fsPath) })
-    .filter(fence => starts.has(fence.from)).map(fence => ({ start: fence.from, fence }))
+  const out: Position[] = []
+  for (const fence of scanExportFences({ ...source, fsPath: normalize(source.fsPath) })) {
+    const marker = markers.get(fence.from)
+    if (marker !== undefined) out.push({ start: fence.from, marker, fence })
+  }
   if (expand) {
     for (const hit of visibleEmbedOccurrences(text, 0, text.length, tree, key => refs.has(key))) out.push(hit)
     out.sort((a, b) => a.start - b.start)
@@ -52,14 +56,19 @@ function positions(source: PdfExportDocEntry, expand: boolean): Position[] {
 function selectedPositions(doc: PdfExportDocEntry, expand: boolean, fragments: PdfExportInputPayload['fragments']) {
   const all = positions(doc, expand)
   if (!fragments) return all
-  const byStart = new Map(all.map(item => [item.start, item]))
+  // 首行缩进可以部分或全部落在选区外。用开启符对齐，授权与诊断保留原文
+  // 行首，装配则使用片段解析器实际看到的行首（两者均为全文 LF 坐标）。
+  const byMarker = new Map<number, ExportFence>()
+  for (const item of all) if ('fence' in item) byMarker.set(item.marker, item.fence)
   const selected: Position[] = []
   for (const { start, text } of fragments) {
     for (const item of positions({ ...doc, text }, expand)) {
       if ('inner' in item) { selected.push(item); continue }
-      const original = byStart.get(start + item.start)
-      if (original && 'fence' in original && original.fence.target.info === item.fence.target.info &&
-        original.fence.target.source === item.fence.target.source) selected.push(original)
+      const marker = start + item.marker
+      const original = byMarker.get(marker)
+      if (original && original.target.info === item.fence.target.info && original.target.source === item.fence.target.source) {
+        selected.push({ start: start + item.start, marker, fence: original })
+      }
     }
   }
   return selected
@@ -75,7 +84,7 @@ function collectGraphics(payload: PdfExportInputPayload): Occurrence[] {
     const counts = new Map<string, number>()
     for (const item of selectedPositions(doc, !!targets.size, payload.merge ? undefined : payload.fragments)) {
       if ('fence' in item) {
-        out.push({ section, fence: item.fence })
+        out.push({ section, slotFrom: item.start, fence: item.fence })
         continue
       }
       const { inner } = item
@@ -84,7 +93,7 @@ function collectGraphics(payload: PdfExportInputPayload): Occurrence[] {
       const occurrence = counts.get(inner) ?? 0
       counts.set(inner, occurrence + 1)
       for (const entry of positions(target, false)) {
-        if ('fence' in entry) out.push({ section, embed: { inner, occurrence }, fence: entry.fence })
+        if ('fence' in entry) out.push({ section, embed: { inner, occurrence }, slotFrom: entry.start, fence: entry.fence })
       }
     }
   }
@@ -130,12 +139,12 @@ export class PdfExportGraphics {
     const batch = this.batch
     if (!batch || !page) return payload
     const results = new Map<number, PdfExportGraphic>()
-    for (const [i, { section, embed, fence }] of page.occurrences.entries()) {
+    for (const [i, { section, embed, fence, slotFrom }] of page.occurrences.entries()) {
       const index = page.offset + i
       const result = await batch.render(index)
       if (!result) continue // 内置 Mermaid、旧转换器及普通代码照旧。
       const item = fence.target.notePath + ':' + fence.line + ' · ' + fence.target.language
-      const slot = { section, embed, from: fence.from, item }
+      const slot = { section, embed, from: slotFrom, item }
       results.set(index, result.ok
         ? { ...slot, format: result.format, data: Buffer.from(result.bytes).toString('base64'), alt: result.alt }
         : { ...slot, failure: result.reason })

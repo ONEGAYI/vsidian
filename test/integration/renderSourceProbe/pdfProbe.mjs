@@ -29,7 +29,7 @@ export async function runPdfProbe({ A, B, calls, control, dir, command, post, wa
   }
   const [a, b] = await Promise.all([A, B].map(file => vscode.workspace.openTextDocument(vscode.Uri.file(file))))
   const chart = '~~~v00\n./same.svg\n~~~'
-  const currentA = '# A-DRAFT\n\n' + chart + '\n\n![[../b/B]]\n'
+  const currentA = '# A-DRAFT\n\n  ' + chart + '\n\n![[../b/B]]\n'
   const currentB = '# B-DRAFT\n\n' + chart + '\n'
   const editBoth = async (first, second) => {
     const change = new vscode.WorkspaceEdit()
@@ -134,7 +134,8 @@ export async function runPdfProbe({ A, B, calls, control, dir, command, post, wa
   const selected = await run('done', { theme: 'follow' })
   assert.equal(selected.preview.lastExportReused, false)
   await evidence('selection', selected.savedPath, ['A-61', 'A-AFTER'], 0, ['DRAFT', 'B-93'])
-  assert.equal(calls.filter(c => c.op === 'convert').at(-1).location.from, ranges[0].anchor)
+  // 选区从第一个 ~ 开始；图片在片段起点，转换器收到的仍是原文行首。
+  assert.equal(calls.filter(c => c.op === 'convert').at(-1).location.from, ranges[0].anchor - 2)
 
   const list = async (mode, paths) => {
     await enter(mode)
