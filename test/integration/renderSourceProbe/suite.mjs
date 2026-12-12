@@ -1,0 +1,172 @@
+// #790 V00：独立观察探针。校验样本与各观察面真实到达；缺少来源、资产串用
+// 等待修复的现象只写入报告，不能变成要求旧缺陷一直存在的回归断言。
+import assert from 'node:assert/strict'
+import { readFile, writeFile, copyFile, mkdir } from 'node:fs/promises'
+import path from 'node:path'
+import * as vscode from 'vscode'
+import { createMarkdownExportDirectoryRunner, createMarkdownExportRunner } from '../../../src/host/markdownExport/engine'
+import { AddonExportConverterService } from '../../../src/host/addons/addonExportConverters'
+import { extractPdfEvidence, exportFailFastError } from '../suite/pdfExportEvidence'
+
+const dir = process.env.V00_DIR
+const vaultRoot = path.join(dir, 'vault')
+const A = path.join(vaultRoot, 'a', 'A.md')
+const B = path.join(vaultRoot, 'b', 'B.md')
+const uri = vscode.Uri.file(A)
+const command = (name, ...args) => vscode.commands.executeCommand('onegayi.vsidian._test.' + name, ...args)
+const post = message => command('postToPanel', uri.toString(), message)
+
+async function waitFor(label, check, timeout = 30000) {
+  const end = Date.now() + timeout
+  while (Date.now() < end) {
+    const value = await check()
+    if (value) return value
+    await new Promise(resolve => setTimeout(resolve, 150))
+  }
+  throw new Error('等待超时：' + label)
+}
+
+async function markdown(root) {
+  const converters = new AddonExportConverterService()
+  const calls = []
+  // 仅在隔离样例中按引擎给的 notePath 选取已知对照图，不解析或读取任意输入路径。
+  const fixtures = new Map([[A, 'a'], [B, 'b']])
+  converters.registerAddonConverter('vsidian-test-fixture.source-probe', {
+    id: 'v00', title: 'V00', kind: 'code-fence', languages: ['v00'], formats: ['svg'],
+    createSession: () => ({
+      async convert({ target, theme, format }) {
+        const name = fixtures.get(path.normalize(target.notePath))
+        assert.ok(name)
+        assert.equal(target.source.trim(), './same.svg')
+        calls.push({ name, theme, format, code: target.source })
+        return { ok: true, bytes: await readFile(path.join(vaultRoot, name, 'same.svg')), format: 'svg', alt: 'probe-' + name }
+      },
+      dispose() {},
+    }),
+  })
+  const services = { converters, resolveTheme: () => 'light' }
+  const single = path.join(dir, 'single.md')
+  await createMarkdownExportRunner(root, services)({ vaultRoot, source: A, destination: single })
+  const singleText = await readFile(single, 'utf8')
+  assert.equal(calls.length, 0)
+  assert.equal(singleText.split('```v00').length - 1, 2)
+  const destination = path.join(dir, 'markdown')
+  await mkdir(destination)
+  const result = await createMarkdownExportDirectoryRunner(root, services)({ vaultRoot, startAt: vaultRoot, destination })
+  assert.equal(result.failed, 0)
+  assert.equal(calls.length, 3)
+  const output = {}
+  for (const [file, name] of fixtures) {
+    const folder = path.join(destination, name)
+    const text = await readFile(path.join(folder, path.basename(file)), 'utf8')
+    const assets = [...text.matchAll(/!\[probe-[ab]\]\(([^)]+)\)/g)].map(match => match[1])
+    assert.equal(assets.length, name === 'a' ? 2 : 1)
+    output[name] = { text, assets }
+  }
+  return { singleText, result, calls, output }
+}
+
+async function pdf() {
+  await vscode.commands.executeCommand('onegayi.vsidian.pdfExport.currentDocument')
+  const state = () => command('getPdfExportModalState')
+  const snapshot = await waitFor('PDF 固定输入', async () => {
+    const info = await state()
+    return info.docName === 'A.md' && info.embedStats && info
+  })
+  assert.equal(snapshot.embedStats.embeds, 1)
+  await command('injectPdfExportModalMessage', {
+    kind: 'pdfExportModal.run', params: { paper: 'a4', orientation: 'portrait', marginMm: 18, scale: 1 },
+  })
+  const done = await waitFor('PDF 写入', async () => {
+    const info = await state()
+    const error = exportFailFastError(info)
+    if (error) throw error
+    if (info.phase === 'awaiting-resources') throw new Error(JSON.stringify(info.resourceIssues))
+    return info.phase === 'done' && info.savedPath && info
+  }, 120000)
+  await copyFile(done.savedPath, path.join(dir, 'result.pdf'))
+  await writeFile(path.join(dir, 'page.png'), Buffer.from(done.lastSnapshot, 'base64'))
+  const { pages } = await extractPdfEvidence(await readFile(done.savedPath))
+  assert.ok(pages.length > 0)
+  assert.ok(pages.join('').includes('B-UNSAVED'))
+  const payload = JSON.parse(done.lastHtml.match(/window\.__vsidianPdfExportInput = (.*);<\/script>/)[1])
+  const inputs = payload.docs.map(({ fsPath, version }) => ({ file: path.relative(vaultRoot, fsPath), version }))
+  return { version: done.capturedVersion, inputs, embeds: done.embedStats, pages }
+}
+
+export async function run() {
+  const host = vscode.extensions.getExtension('onegayi.vsidian')
+  await host.activate()
+  const { calls } = await vscode.extensions.getExtension('vsidian-test-fixture.source-probe').activate()
+  const report = { version: host.packageJSON.version, vscode: vscode.version, node: process.version, calls }
+  const views = report.views = {}
+  const inspect = async () => {
+    const v = await command('requestViewState', uri.toString())
+    if (!v) return
+    const marks = v.paint?.renderers?.containers.filter(c => c.language === 'v00' && c.width > 0)
+    return {
+      mode: v.viewMode, marks, graphic: v.paint?.graphic,
+      embeds: v.readingEmbed.map(({ internalMode, state, note, liveBound, textLen }) =>
+        ({ internalMode, state, note, liveBound, textLen })),
+      images: v.imageProbe.map(img => ({
+        path: img.src?.split('?')[0].split('/').slice(-2).join('/'), width: img.naturalWidth,
+      })),
+      hover: v.hoverPreview?.note, hoverPaint: v.paint?.hoverPopup,
+    }
+  }
+  const observe = async (key, accept) => {
+    views[key] = await waitFor(key, async () => {
+      const v = report.last = await inspect()
+      return v && accept(v) && v
+    })
+    console.log('[V00]', key, JSON.stringify(views[key]))
+  }
+  try {
+    report.markdown = await markdown(host.extensionPath)
+    console.log('[V00] Markdown', JSON.stringify(report.markdown))
+    await command('resetLastMode')
+    await vscode.commands.executeCommand('vscode.openWith', uri, 'onegayi.vsidian.editor')
+    for (const mode of ['live', 'reading']) {
+      if (mode === 'reading') await post({ kind: 'view.mode.set', mode })
+      const ready = v => v.mode === mode && v.images.length >= 2 && v.images.every(img => img.width) &&
+        v.embeds.some(e => e.internalMode === mode && e.note.endsWith('B.md'))
+      const drawn = v => v.marks?.filter(m => m.mode === mode && m.state === 'rendered' &&
+        m.color === 'rgb(9, 96, 246)').length
+      if (mode === 'reading') {
+        // 注册晚于引用块首次切分时，先记录原状。仅修改 B（保留围栏），触发新版本重切块。
+        await observe('firstReading', v => ready(v) && drawn(v) >= 1)
+        const target = await vscode.workspace.openTextDocument(vscode.Uri.file(B))
+        const edit = new vscode.WorkspaceEdit()
+        edit.insert(target.uri, target.positionAt(target.getText().length), '\nB-UNSAVED\n')
+        assert.ok(await vscode.workspace.applyEdit(edit))
+        assert.ok(target.isDirty)
+      }
+      await observe(mode, v => ready(v) && drawn(v) >= 2)
+      // 内部编辑器挂载时可能仍有同目标的阅读图槽；按路径核对所有已解码槽位。
+      assert.deepEqual([...new Set(views[mode].images.map(i => i.path + ':' + i.width))].sort(),
+        ['a/same.svg:61', 'b/same.svg:93'])
+      views[mode].ports = (await command('refPortStats')).size
+      // 按钮顺序包含图片。夹具将每篇的围栏排在本篇图片之前。
+      for (const index of mode === 'live' ? [0, 2] : [0]) {
+        const popup = { kind: 'graphic.test.popup', view: mode, index }
+        const before = calls.filter(c => c.op === 'exportSvg').length
+        await post(popup)
+        await observe(mode + index, v => v.graphic?.overlaySvg && v.graphic.overlayVisible)
+        await post({ ...popup, action: 'refresh' })
+        await waitFor('弹窗刷新回调', () => calls.filter(c => c.op === 'exportSvg').length >= before + 2)
+        await post({ ...popup, action: 'close' })
+      }
+    }
+    const hover = { kind: 'hover.test.pointer', index: 0, ctrlKey: true }
+    await post({ ...hover, action: 'enter' })
+    await observe('hover', v => v.hover?.endsWith('B.md') && v.hoverPaint?.imageWidth === 93)
+    await post({ ...hover, action: 'leave' })
+    await waitFor('悬停关闭', async () => !(await inspect())?.hover)
+    report.pdf = await pdf()
+    console.log('[V00] PDF', JSON.stringify(report.pdf))
+    delete report.last
+  } finally {
+    await writeFile(path.join(dir, 'report.json'), JSON.stringify(report, null, 2))
+    console.log('[V00] SDK', JSON.stringify(calls))
+  }
+}
