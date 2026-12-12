@@ -12,25 +12,20 @@ export interface IntrinsicSize {
   h: number
 }
 
-/** 从 SVG 字符串读内在尺寸：viewBox 优先，其次 width/height 属性 */
+/** viewBox 是内部坐标，不是像素尺寸。只有缺少一对明确宽高时才用它估算。 */
 export function readSvgIntrinsicSize(svg: string): IntrinsicSize | null {
-  const viewBox = /viewBox="([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)"/.exec(svg)
-  if (viewBox) {
-    const w = Number(viewBox[3])
-    const h = Number(viewBox[4])
-    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
-      return { w, h }
-    }
+  const root = parseSvg(svg)
+  if (!root) return null
+  const pixels = (name: string) => {
+    const value = root.getAttribute(name)?.trim()
+    return value && /^\+?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(?:px)?$/i.test(value) ? parseFloat(value) : NaN
   }
-  const m = /<svg[^>]*\swidth="([\d.]+)"[^>]*\sheight="([\d.]+)"/.exec(svg)
-  if (m) {
-    const w = Number(m[1])
-    const h = Number(m[2])
-    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
-      return { w, h }
-    }
-  }
-  return null
+  const w = pixels('width')
+  const h = pixels('height')
+  if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) return { w, h }
+  const box = root.getAttribute('viewBox')?.trim().split(/[\s,]+/).map(Number)
+  if (!box || box.length !== 4 || !box.every(Number.isFinite) || box[2] <= 0 || box[3] <= 0) return null
+  return { w: box[2], h: box[3] }
 }
 
 function parseSvg(svg: string): SVGSVGElement | null {

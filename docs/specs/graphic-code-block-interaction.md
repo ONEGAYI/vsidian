@@ -78,6 +78,8 @@
 
 ### PNG 光栅化与降级
 
+弹窗、复制和导出共用根 SVG 的尺寸。明确给出一对正值宽高（无单位或 px）时按它们计算，缺少尺寸或使用百分比时才取根 viewBox。内部坐标不随导出改写。例如系统 TikZ 的 1214 × 107 px 图即使 viewBox 是 607 × 53.5，复制和另存的 PNG 仍为 2428 × 214 px。
+
 PNG 光栅化在 webview canvas 完成，CSP `img-src` 已放行 `data:`（浏览器回归在宿主同形 CSP 复刻页内实证），环境不支持时降级为仅 SVG 并以弹窗内提示条回报——**不得用 `window.alert`**（宿主 webview 的 sandbox iframe 无 `allow-modals`，alert 被静默吞掉）。
 
 ## 参考与范围
