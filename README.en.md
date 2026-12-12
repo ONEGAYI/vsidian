@@ -14,7 +14,7 @@
 
 </div>
 
-![Vsidian live preview in VS Code, with a rendered note and its outline](docs/images/readme/hero-en.png)
+![Vsidian live preview animation: reveal Markdown source at the cursor for headings, bold text, equations, wikilinks, hover preview, and plain-text source mode](docs/images/readme/hero-en.gif)
 
 Open a `.md` file and start editing the formatted page. Move the cursor onto a heading, link, or equation to reveal its Markdown. Move away and it renders again.
 

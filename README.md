@@ -14,7 +14,7 @@
 
 </div>
 
-![Vsidian 在 VS Code 中的实时预览界面](docs/images/readme/hero-zh.png)
+![Vsidian 实时预览动图：光标经过处显出 Markdown 源码，支持公式、双链悬停预览与纯文本切换](docs/images/readme/hero-zh.gif)
 
 打开一个 `.md` 文件，就能在排好版的文档里直接编辑。光标移到标题、链接或公式上时，编辑器显示对应的 Markdown 源码；光标离开后，就恢复渲染。
 
