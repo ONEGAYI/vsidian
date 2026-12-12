@@ -91,6 +91,20 @@ describe('renderers 绘制探针（#629）', () => {
     expect(entry?.state).toBe('rendered')
   })
 
+  it('组件隔离展示的图像须解码才报告自然宽和布局宽，错误占位不是图像', () => {
+    const h = makeBridge()
+    const c = mountProbe(h)
+    mountGraphicContainer('test.addon/isolated', '<img class="isolated-image"><span>加载中</span>')
+    const img = document.querySelector<HTMLImageElement>('.isolated-image')!
+    img.getBoundingClientRect = () => new DOMRect(0, 0, 120, 30)
+    const read = () => viewStateRenderers(c, h).paint!.renderers!.containers.find(row => row.provider === 'test.addon/isolated')
+    expect(read()?.imageWidth).toBeUndefined()
+    Object.defineProperty(img, 'naturalWidth', { value: 240 })
+    expect(read()).toMatchObject({ width: 120, imageWidth: 240 })
+    img.hidden = true
+    expect(read()?.imageWidth).toBeUndefined()
+  })
+
   it('内置容器：builtinSvg 计内置产物、addonSvg 归零（过滤不误伤内置计数）', () => {
     const h = makeBridge()
     const c = mountProbe(h)

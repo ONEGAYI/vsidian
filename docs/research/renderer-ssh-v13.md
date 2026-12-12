@@ -55,6 +55,8 @@ node test/integration/remoteExecution/run.mjs --case out/test/v13/case.json > ou
 "EXIT=$LASTEXITCODE" | Add-Content out/test/v13/case.log
 ```
 
+如果组件在激活时即检查工具，在清单中加 `"configureTools": ["probe"]`（改为实际工具名）。测试宿主会在激活前保存本次工具包内的路径，不授予执行权。以 `img` 隔离 SVG 的组件用 `view.state.paint.renderers.containers` 中的 `imageWidth`（解码后的固有宽度）和 `width`（布局宽度）共同断言，避免把错误文字当成图。
+
 以[内置 suite](../../test/integration/remoteExecution/suite.cjs)为例，本地 `exports.run` 等待远端 `v13.probe` 命令就绪。每个工具给出与组件 `setup.tools.register` 一致的名称和固定配置：
 
 ```js

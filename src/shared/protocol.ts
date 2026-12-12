@@ -3227,9 +3227,10 @@ export interface PaintProbe {
        *  色值通常透明，无组件样式语义） */
       color: string | null
       /** 组件渲染内容宽度（px；非零 = 真实布局。代表元素选择序见
-       *  graphicRendererContentEl：断言锚 → svg → 可见文本叶子——#629 起
-       *  绕开 display:none 内嵌 <style>；区分渲染成败靠 addonSvg 计数） */
+       *  graphicRendererContentEl：断言锚 → svg → 已解码 img → 可见文本叶子） */
       width: number
+      /** 已解码的组件图像固有宽度（px），与布局宽度一起区分出图和错误占位。 */
+      imageWidth?: number
     }>
     /** 内置容器内的 SVG 在场数（无所有权标记的历史容器一并计入；组件
      *  接管容器渲染出的 SVG 不计入——#629 前按类名全量计数会误计） */
@@ -4477,7 +4478,8 @@ function isPaintProbe(v: unknown): v is PaintProbe {
         isString(c.language) && isString(c.provider) && isString(c.mode) &&
         (c.state === null || isString(c.state)) &&
         (c.color === null || isString(c.color)) &&
-        typeof c.width === 'number') &&
+        typeof c.width === 'number' &&
+        (c.imageWidth === undefined || (typeof c.imageWidth === 'number' && c.imageWidth > 0))) &&
       typeof v.renderers.builtinSvg === 'number' &&
       typeof v.renderers.addonSvg === 'number')) &&
     isNullOrString(v.scrollerDisplay) &&
