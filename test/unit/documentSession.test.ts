@@ -2239,6 +2239,27 @@ describe('#10 link.activate：会话校验后交面板端口执行', () => {
 })
 
 describe('#10 image.request：会话解析、去重与结果回发', () => {
+  it('#794 读取越界图不进裸 src 缓存，HTML、旧消息与刷新不能借本次访问', async () => {
+    const s = setup()
+    const out: HostToWebview[] = []
+    const access = vi.fn<NonNullable<PanelPort['resolveImageAccess']>>(({ action }) =>
+      Promise.resolve(action === 'request'
+        ? { ok: true, src: 'data:once', access: { kind: 'once', source: 'A', target: 'p' } }
+        : { ok: false, reason: 'outside-workspace', access: { kind: 'required', source: 'A', target: 'p' } }))
+    const id = s.session.attachPanel({ send: m => out.push(m), resolveImageAccess: access,
+      resolveImage: async () => ({ ok: false, reason: 'outside-workspace' }) })
+    await ready10(s, id)
+    const request = { kind: 'image.request', sessionId: id, docUri: DOC_URI, reqId: 1, src: '../a.png' } as const
+    await s.send(id, { ...request, access: 'request' })
+    expect(out.at(-1)).toMatchObject({ kind: 'image.result', ok: true, src: 'data:once', access: { kind: 'once' } })
+    await s.send(id, { ...request, reqId: 2, access: 'check' })
+    expect(out.at(-1)).toMatchObject({ ok: false, access: { kind: 'required' } })
+    await s.send(id, { ...request, reqId: 3 })
+    expect(out.at(-1)).toMatchObject({ ok: false })
+    await s.send(id, { kind: 'htmlResource.request', sessionId: id, docUri: DOC_URI, reqId: 4, url: request.src })
+    expect(out.at(-1)).toMatchObject({ kind: 'htmlResource.result', ok: false })
+    expect(access).toHaveBeenCalledTimes(2)
+  })
   function imageSetup(resolve: (src: string) => Promise<{ ok: true; src: string } | { ok: false; reason: 'blocked' | 'outside-workspace' | 'not-found' | 'read-error' }>) {
     const s = setup()
     const calls: string[] = []
@@ -3010,6 +3031,38 @@ describe('定位意图送达确认与补发边界（#163 验收反馈：已送�
 // 主缓存/去重表（浮层短生命周期，跨开缓存属 #224 有界缓存）。
 describe('#220 来源资源：hover.result 来源记录与守卫路由', () => {
   const B_PATH = 'D:\\notes\\sub\\b.md'
+  it('#794 授权要求活动来源租约，不能借历史送达、冒名或退订后继续', async () => {
+    const s = setup()
+    const out: HostToWebview[] = []
+    const seen: Array<{ source?: string; version?: number; current(): boolean }> = []
+    const id = s.session.attachPanel({
+      send: m => out.push(m),
+      readHoverTarget: (_, report) => report(mdReadOutcome(B_PATH, 'sub/b.md', '![](../x.png)', 9)),
+      resolveImageAccess: input => {
+        if (input.current()) seen.push(input)
+        return Promise.resolve({ ok: false, reason: 'blocked' })
+      },
+    })
+    await ready10(s, id)
+    const request = { kind: 'image.request', docUri: DOC_URI, sessionId: id, reqId: 5,
+      src: '../x.png', sourceDocUri: B_PATH, occurrence: 'b', access: 'request' } as const
+    await s.send(id, request)
+    await s.send(id, { kind: 'hover.request', sessionId: id, docUri: DOC_URI, reqId: 1,
+      instanceId: 'b', sourceStart: 0, sourceEnd: 5, target: 'sub/b', retainSource: true })
+    const response = out.find(m => m.kind === 'hover.result')
+    if (!response || response.kind !== 'hover.result' || !response.ok || !response.sourceLeaseId) throw new Error('no lease')
+    await s.send(id, request)
+    expect(seen).toHaveLength(0)
+    expect(s.session.retainHoverSource(id, B_PATH, 'b', response.sourceLeaseId)).toBe(true)
+    await s.send(id, { ...request, occurrence: 'other' })
+    await s.send(id, request)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({ source: B_PATH, version: 9 })
+    await s.send(id, { kind: 'hover.unwatch', docUri: DOC_URI, sessionId: id, fsPath: B_PATH, instanceId: 'b' })
+    expect(seen[0]!.current()).toBe(false)
+    await s.send(id, request)
+    expect(seen).toHaveLength(1)
+  })
 
   interface SourcedHarness {
     s: ReturnType<typeof setup>

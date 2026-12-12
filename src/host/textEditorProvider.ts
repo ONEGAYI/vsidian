@@ -8,6 +8,7 @@
 import * as vscode from 'vscode'
 import { randomUUID } from 'node:crypto'
 import * as fsp from 'node:fs/promises'
+import { hostname } from 'node:os'
 import * as path from 'node:path'
 import { DocumentSession, type AuthorizedHoverRead, type FilePreviewOrigin, type HostDocumentPort, type HostHistoryGroupResult, type PanelPort, type SessionNotice } from './documentSession'
 import { AddonHistoryCoordinator, type AddonHistorySnapshotData } from './addonHistoryCoordinator'
@@ -32,6 +33,7 @@ import {
   classifyImageTarget,
   classifyLinkTarget,
   linkPathTextOf,
+  planPathTextOf,
   type ImageResolution,
   type LinkContext,
 } from './linkTarget'
@@ -105,6 +107,7 @@ import { vaultIdentityToFsPath, type VaultIndexService } from './vaultIndexServi
 import type { IndexMaintenance } from './vaultIndexMaintenance'
 import { ImageRefreshCoordinator } from './imageRefreshCoordinator'
 import { resolveWorkspaceImage, statImageTarget } from './workspaceImage'
+import { ImageAccessService, externalImagePath, sourceImageTargets, type ImageGrant, type ImageGrantChoice } from './imageAccess'
 import { admitHoverWatch, connectHoverEvents, HoverRefreshCoordinator, shouldForwardHoverDocChange } from './hoverRefreshCoordinator'
 import { selectTextWatchEvictions } from '../shared/hoverRefresh'
 import { escapeGlobFilenameLiteral } from '../shared/globLiteral'
@@ -560,6 +563,55 @@ export function createTextEditorProvider(
   capturePdfBatchDoc(fsPath: string): Promise<PdfBatchDocCaptureOutcome>
 } {
   const sessions = new Map<string, SessionEntry>()
+  const imageGrantsKey = 'vsidian.imageAccess.v1'
+  // 机器侧 globalState 不登记到设置同步。SSH 按实际扩展宿主分开，同一客户端也不能借权。
+  const imageHost = [vscode.env.machineId, vscode.env.remoteName ?? null, hostname()]
+  let testImageChoice: ImageGrantChoice | undefined
+  const imageAccess = new ImageAccessService(JSON.stringify(imageHost), {
+    read: () => context.globalState.get<ImageGrant[]>(imageGrantsKey, []),
+    write: records => context.globalState.update(imageGrantsKey, records),
+  }, async paths => {
+    if (process.env.VSIDIAN_TEST_HOOKS === '1') {
+      const choice = testImageChoice
+      testImageChoice = undefined
+      return choice
+    }
+    const host = [vscode.env.remoteName, hostname()].filter(Boolean).join(' · ')
+    const options = (['once', 'file', 'directory'] as const).map(kind => ({ title: t(`imageAccess.${kind}`), kind }))
+    const chosen = await vscode.window.showWarningMessage(t('imageAccess.confirm'), {
+      modal: true, detail: t('imageAccess.detail', { host, ...paths }),
+    }, ...options)
+    return chosen?.kind
+  })
+  const imageSources = new WeakMap<vscode.TextDocument, { version: number; root: string; targets: ReadonlySet<string> }>()
+  const imageAccessFor = (document: vscode.TextDocument): NonNullable<PanelPort['resolveImageAccess']> => input => {
+    const { source, src, action } = input
+    if (!source && document.isUntitled && !path.isAbsolute(planPathTextOf(src))) {
+      return Promise.resolve({ ok: false, reason: 'blocked', access: { kind: 'save' } })
+    }
+    // 绝对路径及不含上行段的常规图片不进入授权流程，保留既有解析缓存热路径。
+    if (!src.includes('..') && !/%2e/i.test(src)) return
+    const ctx = source === undefined ? linkContextOf(document) : linkContextOfPath(source)
+    const target = externalImagePath(src, ctx)
+    if (!target) return
+    return (async () => {
+      const blocked = { ok: false, reason: 'blocked' } as const
+      if (!input.current()) return blocked
+      const note = source === undefined ? document : await vscode.workspace.openTextDocument(vscode.Uri.file(source))
+      await sessions.get(note.uri.toString())?.session.whenEditsSettled()
+      const version = input.version ?? note.version
+      const current = () => input.current() && !note.isClosed && note.version === version
+      if (!current() || (note.uri.scheme !== 'file' && note.uri.scheme !== 'vscode-remote')) return blocked
+      let cache = imageSources.get(note)
+      if (!cache || cache.version !== version || cache.root !== ctx.rootDir) {
+        const text = new NewlineCoordinator().toLfText(note.getText())
+        cache = { version, root: ctx.rootDir, targets: sourceImageTargets(text, note.uri.fsPath, ctx) }
+        imageSources.set(note, cache)
+      }
+      if (!cache.targets.has(target)) return blocked
+      return imageAccess.resolve({ source: note.uri.fsPath, target, action, current })
+    })()
+  }
   const panelRetentionHandles = new Map<string, PanelRetentionHandle>()
   let gitGutterEnabled = settings?.service.getSnapshot()[GIT_GUTTER_KEY] === true
   const gitGutterService = new GitGutterService(undefined, { enabled: gitGutterEnabled })
@@ -4524,6 +4576,7 @@ export function createTextEditorProvider(
           }
         },
         resolveImage,
+        resolveImageAccess: imageAccessFor(document),
         // #33 设置端口：工具栏 settings.open 与 init 后 settings.get 的
         // 面板级处理（与 link.activate 同模式；settings.set 只存在于
         // 设置页 webview 链路，不经文档会话）
@@ -5106,6 +5159,7 @@ export function createTextEditorProvider(
                       imageRefresh.versions,
                       bEntry.session.getImageGeneration(),
                     ),
+                  resolveImageAccess: imageAccessFor(bDoc),
                   pasteImage: (payload, report) => {
                     if (process.env.VSIDIAN_TEST_HOOKS === '1') {
                       const key = bDoc.uri.toString()
@@ -7198,6 +7252,10 @@ export function createTextEditorProvider(
         imagePasteTestLog.set(uriStr, [])
         return [...log]
       },
+    ),
+    vscode.commands.registerCommand(
+      'onegayi.vsidian._test.nextImageAccessChoice',
+      (choice?: ImageGrantChoice) => { testImageChoice = choice },
     ),
     vscode.commands.registerCommand(
       // #212 图片导出消息日志（取走即清空）：钩子模式下 exportImage 端口

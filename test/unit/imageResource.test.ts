@@ -6,7 +6,7 @@
 // 本层不写文档：任何路径都不得产生 edit.request（由使用方保证，本层只管
 // 资源状态）。
 import { describe, it, expect, vi } from 'vitest'
-import { ImageResourceManager, applyPercentWidthOnImageLoad } from '../../src/webview/imageResource'
+import { ImageResourceManager, applyPercentWidthOnImageLoad, nextSharedImageRequestId } from '../../src/webview/imageResource'
 import { t } from '../../src/shared/i18n'
 
 function makeManager() {
@@ -25,6 +25,76 @@ function img(): HTMLImageElement {
 function state(el: HTMLElement): string {
   return el.dataset['vsidianImgState'] ?? ''
 }
+
+describe('图片原位授权（#794）', () => {
+  function create() {
+    const requests: { src: string; reqId: number; access?: string }[] = []
+    const manager = new ImageResourceManager({ isDirectSrc: () => false, allocateRequestId: nextSharedImageRequestId,
+      requestHost: (src, reqId, access) => requests.push({ src, reqId, access }) })
+    const host = document.createElement('div')
+    document.body.append(host)
+    const attach = (src: string, markdown = true) => {
+      const element = img()
+      element.alt = 'original'
+      host.append(element)
+      manager.attach(element, src, undefined, { markdown })
+      return element
+    }
+    const offer = (i: number, target = '/pics/a.png', source = '/notes/a.md') =>
+      manager.handleResult({ reqId: requests[i]!.reqId, ok: false, reason: 'outside-workspace',
+        access: { kind: 'required', source, target } })
+    const button = () => host.querySelector<HTMLButtonElement>('.vsidian-image-access button')!
+    const close = () => { manager.dispose(); host.remove() }
+    return { requests, manager, host, attach, offer, button, close }
+  }
+  it('主动点击才申请；取消保留原位，HTML 同 src 与后续独立操作不借权', () => {
+    const h = create()
+    const a = h.attach('../pics/a.png')
+    const b = h.attach('../pics/a.png')
+    const html = h.attach('../pics/a.png', false)
+    h.offer(0)
+    expect(h.requests.map(r => r.access)).toEqual(['check', undefined])
+    expect(h.host.textContent).toContain('a.png')
+    expect(h.button().textContent).toBe(t('imageAccess.allow'))
+    h.button().click()
+    expect(h.requests[2]?.access).toBe('request')
+    h.offer(2)
+    expect(h.button()).not.toBeNull()
+    h.button().click()
+    h.manager.handleResult({ reqId: h.requests[3]!.reqId, ok: true, src: 'data:once',
+      access: { kind: 'once', source: '/notes/a.md', target: '/pics/a.png' } })
+    for (const slot of [a, b]) {
+      expect(slot.getAttribute('src')).toBe('data:once')
+      expect(slot.alt).toBe('original')
+    }
+    expect(html.hasAttribute('src')).toBe(false)
+    expect(h.button()).toBeNull()
+    const next = h.attach('../pics/a.png')
+    expect(next.hasAttribute('src')).toBe(false)
+    expect(h.button()).not.toBeNull()
+    h.close()
+    expect(h.button()).toBeNull()
+  })
+  it('目录授权只重取同来源、同目录内的等待项；不同实例 reqId 不串图', () => {
+    const h = create()
+    const b = create()
+    for (const file of ['../pics/a.png', '../pics/sub/b.png', '../pics2/c.png']) h.attach(file)
+    b.attach('../pics/a.png')
+    expect(h.requests[0]!.reqId).not.toBe(b.requests[0]!.reqId)
+    h.offer(0)
+    h.offer(1, '/pics/sub/b.png')
+    h.offer(2, '/pics2/c.png')
+    b.offer(0, '/pics/a.png', '/other/b.md')
+    h.button().click()
+    h.manager.handleResult({ reqId: h.requests[3]!.reqId, ok: true, src: 'data:persistent',
+      access: { kind: 'directory', source: '/notes/a.md', target: '/pics' } })
+    expect(h.requests.slice(4)).toEqual([expect.objectContaining({ src: '../pics/sub/b.png', access: 'check' })])
+    expect(b.requests).toHaveLength(1)
+    expect(b.button()).not.toBeNull()
+    h.close()
+    b.close()
+  })
+})
 
 describe('直连图加载超时（双轴审查：坏图链接不得让就绪谓词永久挂起）', () => {
   it('http(s) 直连图既不 load 也不 error 时，超时按终态失败收口', () => {

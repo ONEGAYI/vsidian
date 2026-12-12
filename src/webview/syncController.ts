@@ -295,7 +295,7 @@ import {
   dynamicRenderedFenceLanguageSnapshot,
   setDynamicRenderedFenceLanguages,
 } from '../shared/mermaid'
-import { IMAGE_CLASS_NAMES, ImageResourceManager, isDirectImageSrc } from './imageResource'
+import { IMAGE_CLASS_NAMES, ImageResourceManager, isDirectImageSrc, nextSharedImageRequestId } from './imageResource'
 import { ImageVerifyScheduler } from './imageVerifyScheduler'
 import { runPerfProbe } from './perfProbe'
 import { runReadingPerfProbe } from './readingProbe'
@@ -1402,7 +1402,8 @@ export class WebviewSyncController {
     this.images = new ImageResourceManager({
       // http/https 图源直连（可加载性由 webview CSP 决定），其余经宿主解析
       isDirectSrc: isDirectImageSrc,
-      requestHost: (src, reqId) => {
+      allocateRequestId: nextSharedImageRequestId,
+      requestHost: (src, reqId, access) => {
         if (!this.sessionId) {
           return // init 前不可能有槽位；防御
         }
@@ -1412,6 +1413,7 @@ export class WebviewSyncController {
           docUri: this.docUri,
           reqId,
           src,
+          access,
         })
       },
       // #201 周期核验调度：首个非直连条目起表、全回收停表
@@ -4412,6 +4414,12 @@ export class WebviewSyncController {
         // 通知性消息（#212）：与 diagram.export.result 同口径——失败/取消
         // 由宿主通知呈现，弹窗侧无 UI 反馈需求
         break
+      case 'image.test.access': {
+        const scope = this.viewMode === 'reading' ? this.readingContainer : this.view?.contentDOM
+        Array.from(scope?.querySelectorAll<HTMLButtonElement>('.vsidian-image-access button') ?? [])
+          .filter(button => hitPaintedElement(button))[message.index]?.click()
+        break
+      }
       case 'image.test.popup': {
         // 测试钩子（#212）：按序号点击图片 popup 按钮（驱动与用户点击相同
         // 的处理器链路：打开图片弹窗）；action 存在时改为点击弹窗工具条
@@ -5399,8 +5407,9 @@ export class WebviewSyncController {
     for (const el of Array.from(scope.querySelectorAll<HTMLElement>('[data-vsidian-img-state]'))) {
       const img = el instanceof HTMLImageElement ? el : el.querySelector('img')
       const state = el.dataset['vsidianImgState']
+      const src = img?.getAttribute('src') ?? null
       out.push({
-        src: img?.getAttribute('src') ?? null,
+        src: src?.startsWith('data:') ? null : src,
         naturalWidth: img ? img.naturalWidth : null,
         state: state === 'loading' || state === 'loaded' || state === 'error' ? state : 'loading',
       })
@@ -11641,6 +11650,18 @@ export class WebviewSyncController {
 
   private collectPaint(): PaintProbe {
     const view = this.view
+    const imageScope = this.viewMode === 'reading' ? this.readingContainer : view?.contentDOM
+    const prompts = Array.from(imageScope?.querySelectorAll<HTMLElement>('.vsidian-image-access') ?? [])
+      .filter(el => hitPaintedElement(el.querySelector('button')))
+    const first = prompts[0]
+    const button = first?.querySelector('button')
+    const imageAccess = {
+      count: prompts.length, file: first?.querySelector('bdi')?.textContent ?? '',
+      reason: first?.querySelector('span')?.textContent ?? '', button: button?.textContent ?? '',
+      background: button ? getComputedStyle(button).backgroundColor : '',
+      widths: Array.from(imageScope?.querySelectorAll<HTMLImageElement>('img[data-vsidian-img-state="loaded"], [data-vsidian-img-state="loaded"] > img') ?? [])
+        .filter(img => hitPaintedElement(img)).map(img => img.naturalWidth),
+    }
     const contentEl = view?.dom.querySelector<HTMLElement>('.cm-content')
     const exportMenuFolderPainted = hitPaintedElement(this.pdfExportMenu?.querySelector<HTMLElement>('[data-export-kind="markdown-folder"]'))
     const files = this.workspaceFilesView
@@ -11664,6 +11685,7 @@ export class WebviewSyncController {
         textVisible: false,
         gitGutter,
         exportMenuFolderPainted,
+        imageAccess,
         workspaceFiles,
         scrollerDisplay: null,
         gutterUserSelect: null,
@@ -12817,6 +12839,7 @@ export class WebviewSyncController {
         dynamicLanguages: [...dynamicRenderedFenceLanguageSnapshot()],
       },
       imageChrome,
+      imageAccess,
       // #567（T02）块级原生 HTML 绘制观测（live：.vsidian-live-html /
       // reading：.vsidian-reading-html；无渲染根时缺省）
       // #568 起 html 探针含行内面：块或行内任一在场即产出

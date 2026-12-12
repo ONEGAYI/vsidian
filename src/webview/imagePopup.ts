@@ -413,7 +413,7 @@ export function openImagePopup(rawSrc: string, alt: string, source?: ImagePopupS
   // load 后按自然尺寸 contain-fit（刷新重取的新图重新 fit）
   const onImgLoad = () => fitToStage(state)
   img.addEventListener('load', onImgLoad)
-  ctx.images.attach(img, rawSrc)
+  ctx.images.attach(img, rawSrc, undefined, { markdown: true })
 
   // 滚轮缩放（光标锚点；preventDefault 阻止页面滚动）
   const onWheel = (event: WheelEvent) => {

@@ -466,7 +466,7 @@ function embedImageHtml(inner: string): string {
     return escapeHtml(`![[${inner}]]`) // 防御：规则判定已过滤非法形态
   }
   const sizeAttrs = parsed.size === null ? '' : sizeAttributeHtml(parsed.size)
-  return `<img src="${escapeHtml(parsed.path)}" alt="${escapeHtml(parsed.alias ?? '')}"${sizeAttrs}>`
+  return `<img src="${escapeHtml(parsed.path)}" alt="${escapeHtml(parsed.alias ?? '')}"${sizeAttrs} data-vsidian-markdown-image>`
 }
 
 /** #635 尺寸 → HTML 属性串（前导空格；空串表示无尺寸）。
@@ -930,6 +930,7 @@ export function createMarkdownRenderer(opts?: { breaks?: boolean }): InstanceTyp
   const defaultImageRender = md.renderer.rules['image']
   md.renderer.rules['image'] = (tokens, idx, options, env, self) => {
     const token = tokens[idx]!
+    token.attrSet('data-vsidian-markdown-image', '')
     // 无条件分段剥离（含单段 `![250](url)` 官方形态——parts.length 守卫会
     // 挡掉它，Live 侧同口径已支持）；size 为 null 时仍走默认实现分支，
     // 保持无尺寸行为逐字节一致（下方注释声明的兼容承诺）

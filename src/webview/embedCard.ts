@@ -60,7 +60,7 @@ import { liveDocStyle, liveHtmlDocScope, liveHtmlResourceSource } from './liveHt
 import { hubResourcePort } from './htmlResourceHub'
 import { docScopeKeyOf } from '../shared/docStyle'
 import { mountNativeEmbedStyleBoundary } from './docStyleLoader'
-import { ImageResourceManager, isDirectImageSrc } from './imageResource'
+import { ImageResourceManager, isDirectImageSrc, nextSharedImageRequestId } from './imageResource'
 import type { SettingsPayload } from '../shared/settings'
 import { EditorView, keymap } from '@codemirror/view'
 import { Annotation, EditorState, Prec, type ChangeSet, type Extension, type Text, type Transaction } from '@codemirror/state'
@@ -2027,7 +2027,8 @@ export class EmbedCardManager {
       // = B 规范 URI——B 会话按自身守卫并以 B 目录/根边界解析；sessionId
       // 沿用端口身份戳记）。结果经 refEdit.push 信封定向回本管理器，与 A
       // 面板广播隔离
-      requestHost: (src, reqId) => {
+      allocateRequestId: nextSharedImageRequestId,
+      requestHost: (src, reqId, access) => {
         const session = this.context.session()
         if (!session.sessionId || !session.docUri || !instanceLive.docUri) {
           return
@@ -2038,6 +2039,7 @@ export class EmbedCardManager {
           docUri: instanceLive.docUri,
           reqId,
           src,
+          access,
         })
       },
     })

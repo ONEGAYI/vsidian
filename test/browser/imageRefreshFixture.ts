@@ -5,6 +5,7 @@
 // 在脚本侧，webview 侧为真实控制器与样式）。
 import 'katex/dist/katex.min.css'
 import { WebviewSyncController } from '../../src/webview/syncController'
+import type { ImageAccess } from '../../src/shared/imageRefresh'
 import { keymap } from '@codemirror/view'
 import { defaultKeymap } from '@codemirror/commands'
 import { bootLocaleFromDocument } from '../../src/webview/localeBoot'
@@ -93,11 +94,11 @@ Object.assign(window, {
     controller.handleHostMessage({ kind: 'view.mode.set', mode })
   },
   /** 宿主回发图片解析结果（reqId 对应在途 image.request） */
-  respondImage(reqId: number, ok: boolean, payload: string) {
+  respondImage(reqId: number, ok: boolean, payload: string, access?: ImageAccess) {
     if (ok) {
-      controller.handleHostMessage({ kind: 'image.result', reqId, ok: true, src: payload })
+      controller.handleHostMessage({ kind: 'image.result', reqId, ok: true, src: payload, access })
     } else {
-      controller.handleHostMessage({ kind: 'image.result', reqId, ok: false, reason: payload as 'not-found' | 'inaccessible' })
+      controller.handleHostMessage({ kind: 'image.result', reqId, ok: false, reason: payload as 'not-found' | 'inaccessible' | 'outside-workspace', access })
     }
   },
   /** 宿主失效通知注入 */
