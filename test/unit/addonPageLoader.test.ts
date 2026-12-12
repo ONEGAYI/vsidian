@@ -1427,6 +1427,27 @@ describe('#799 可选设置控件', () => {
     expect(onState).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ['download-failed', 'addons.control.downloadFailed'],
+    ['invalid-package', 'addons.control.invalidPackage'],
+  ] as const)('资源错误码 %s 使用独立的双语文案，切换语言时刷新', async (reason, key) => {
+    const { ui, root, runtime, release } = await setup()
+    const item = ui.resource({ kind: 'package', resource: 'engine', label: 'Engine' })
+    root.append(item.element)
+    runtime.accept({
+      kind: 'addonSettings.resourceState', addonId: ADDON_ID, generation: 1,
+      snapshot: {
+        state: { host: 'test', remote: false, directory: '/data',
+          versions: [{ resource: 'engine', version: '1', status: 'missing', selected: false, sources: [] }] },
+        error: { resource: 'engine', reason },
+      },
+    })
+    expect(item.element.textContent).toContain(LOCALE_MESSAGES['zh-cn'][key])
+    installLocale('en', LOCALE_MESSAGES.en)
+    expect(item.element.textContent).toContain(LOCALE_MESSAGES.en[key])
+    await release()
+  })
+
   it('更新保留展开与内容；资源状态按装载代次接收，未选路径不发告警', async () => {
     const { ui, root, runtime, send, release } = await setup()
     const label = { zh: '图表', en: 'Chart' }

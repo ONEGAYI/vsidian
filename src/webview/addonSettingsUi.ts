@@ -11,6 +11,15 @@ import type {
 const copy = (text: LocalizedText) => resolveLocalizedText(text, currentLocaleLang())
 const word = (key: string) => t('addons.control.' + key)
 
+function resourceErrorText(reason: string): string {
+  switch (reason) {
+    case 'download-failed': return t('addons.control.downloadFailed')
+    case 'invalid-package': return t('addons.control.invalidPackage')
+    case 'busy': return t('addons.control.busy')
+    default: return t('addons.control.failed')
+  }
+}
+
 function node<T extends keyof HTMLElementTagNameMap>(tag: T, cls: string, text?: string) {
   const el = document.createElement(tag)
   el.className = cls
@@ -280,8 +289,7 @@ class PageControls implements AddonSettingsControlsFacet {
     const tone = ready ? 'ready' : options.required === false ? 'neutral' : current.status === 'missing' ? 'warning' : 'error'
     paintStatus(status, { tone, text: word(current.status) })
     if (error && (!error.resource || error.resource === resource)) {
-      const key = ['download-failed', 'invalid-package', 'busy'].includes(error.reason) ? error.reason : 'failed'
-      title.append(node('div', 'vsidian-control-error', word(key)))
+      title.append(node('div', 'vsidian-control-error', resourceErrorText(error.reason)))
     }
     if (versions.length > 1) {
       const select = node('select', 'vsidian-settings-select')
