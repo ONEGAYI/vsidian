@@ -71,8 +71,14 @@ export type RendererRequest =
   | (Credential & { kind: 'rendererSource.execute'; reqId: number; command: ExecutionCommand })
   | (Credential & { kind: 'rendererSource.cancel'; reqId: number })
 
+/** 仅用于 SSH 执行租约的内部往返，不向组件暴露机器信息。 */
+export const EXECUTION_PULSE_MS = 2000
+export const EXECUTION_LEASE_MS = 8000
+export type RendererPulse = { kind: 'rendererSource.pulse'; id: string }
+
 export type RendererReply =
-  | { kind: 'rendererSource.bound'; id: string; token?: string; partition?: string; reason?: 'no-source' | 'expired' }
+  | RendererPulse
+  | { kind: 'rendererSource.bound'; id: string; token?: string; partition?: string; remote?: true; reason?: 'no-source' | 'expired' }
   | { kind: 'rendererSource.invalidate'; id: string }
   | { kind: 'rendererSource.dependency'; id: string; watchId: number; change: AddonRendererDependencyChange['kind'] }
   | { kind: 'rendererSource.executed'; id: string; reqId: number; result: ExecutionResult }
@@ -108,13 +114,13 @@ export function isRendererRequest(value: unknown): value is RendererRequest {
 export function isRendererReply(value: unknown): value is RendererReply {
   const m = value as RendererReply
   if (!short(m?.id)) return false
-  if (m.kind === 'rendererSource.invalidate') return true
+  if (m.kind === 'rendererSource.invalidate' || m.kind === 'rendererSource.pulse') return true
   if (m.kind === 'rendererSource.executed') return index(m.reqId) && isExecutionResult(m.result)
   if (m.kind === 'rendererSource.dependency') return index(m.watchId) &&
     (m.change === 'changed' || m.change === 'deleted' || m.change === 'inaccessible')
   if (m.kind === 'rendererSource.bound') return short(m.token)
-    ? m.partition === undefined || short(m.partition)
-    : m.partition === undefined && (m.reason === 'expired' || m.reason === 'no-source')
+    ? (m.remote === undefined || m.remote === true) && (m.partition === undefined || short(m.partition))
+    : m.remote === undefined && m.partition === undefined && (m.reason === 'expired' || m.reason === 'no-source')
   if (m.kind !== 'rendererSource.result' || !index(m.reqId)) return false
   return m.result?.status === 'allowed'
     ? m.result.data === undefined || typeof m.result.data === 'string' && m.result.data.length <= REFERENCE_MAX_BYTES * 4 / 3

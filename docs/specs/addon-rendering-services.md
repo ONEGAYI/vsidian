@@ -106,6 +106,16 @@
 2. `node esbuild.mjs` 后执行 `node test/integration/renderSourceProbe/runProbe.mjs --references`。VS Code 1.82.3 的公开组件在 Live、阅读、嵌入、悬停、弹窗及单图操作均收到 `unconfigured`，脚本模拟申请收到 `denied`；两色围栏按原来源绘制。另用 `node test/browser/run.mjs --suite=addonRendererTakeover` 核对真实手势与事件复用，用 `npx vitest run test/unit/rendererExecution.test.ts test/unit/rendererSources.test.ts test/unit/addonTools.test.ts` 复核文件身份替换、撤权、过期及桥接预算。真实确认框与跨机验证见[人工清单](manual-verification.md)和 V13。
 3. **工具兼容性**：本机 TeX Live 2025 的 `xdvipdfmx` 依赖库虽可读取，LPAC 加载 `kpathsealibw64.dll` 仍报访问被拒绝；不为此放宽隔离。组件侧固定样例另验 XeLaTeX → dvisvgm 组合；生产消费与工具专属清单归 R07，不在平台硬编码语言分支。
 
+#### V13 实施落档：Remote SSH 执行与失联（[#803](https://github.com/ONEGAYI/vsidian/issues/803)）
+
+Remote SSH 断开时，远端扩展宿主可能继续运行。[来源租约](../../src/host/rendererSourceHost.ts)只在 SSH 页面有在途执行请求、已准许的查询或已交付产物时检查客户端连接。每页共用一次在途检查，成功结果交付前复核；平时每隔 2 秒探测，6 秒没有 RPC 回执时撤销本页相关租约、中止程序、释放依赖。返回值为 `false` 仍表示客户端可达，不因切标签、进入阅读模式或应用失焦判定断连。本地和只有普通文件引用的页面不轮询。
+
+[可见页面](../../src/webview/rendererSources.ts)连续 8 秒收不到探测时独立收回相关挂载，防止断网期间继续使用旧图。隐藏页面由宿主检查，重显再恢复页面计时。重连后旧请求只得到 `expired`，新挂载重新确认实际来源、程序和已有权限。失联不删除用户的持久授权。
+
+若临时目录回收失败，执行宿主日志以 `sandbox cleanup required:` 给出本次目录，不交付产物。Linux 上应回到对应远端，确认目录在该用户临时根内、所有者与创建时间匹配、路径不是链接且本次程序已退出，再清理该单一目录。无法确认归属或发生硬中断且无可靠记录时保留现场，不能按 `vsidian-run-*` 批量删除。Windows 还须按 V12 核对应用配置和别名。
+
+[复现入口与实测记录](../research/renderer-ssh-v13.md)：Windows VS Code 1.82.3 通过 Remote - SSH 0.106.1 连接一次性 WSL Ubuntu 24.04 测试机。本地身份的同指纹授权无效；真实 Linux 程序使用远端输入与临时根。程序运行中撤权、停用、断连后旧产物均未交付。切后台 9 秒保留任务，切断 SSH 9.5 秒则远端运行目录清零，重连后重新读取输入并绘制。人工确认见[清单](manual-verification.md)。
+
 ## 5. 运行资源与公共控件
 
 ### 5.1 分发、迁移与恢复（Q7–Q14、Q17–Q18、Q34）

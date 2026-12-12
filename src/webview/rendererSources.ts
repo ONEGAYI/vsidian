@@ -3,7 +3,7 @@ import { scanFenceSpans } from '../shared/mermaid'
 import type { AddonRendererMode } from '../shared/addonRenderers'
 import type { AddonRendererExecution, ExecutionCommand, ExecutionResult } from '../shared/rendererExecution'
 import {
-  isRendererRequest, type AddonRendererDependencyChange, type AddonRendererReferences, type AddonRendererSource,
+  EXECUTION_LEASE_MS, isRendererRequest, type AddonRendererDependencyChange, type AddonRendererReferences, type AddonRendererSource,
   type ReferenceAction, type ReferenceResult, type RendererBinding,
   type RendererReply, type RendererRequest, type RendererTarget,
 } from '../shared/rendererReferences'
@@ -48,6 +48,8 @@ interface ActiveSource extends SourceLease {
   generation: number
   container?: HTMLElement
   token?: string
+  remote?: boolean
+  approved?: boolean
   watches: Map<number, DependencyListener>
   intersection?: IntersectionObserver
   visible: boolean
@@ -102,11 +104,35 @@ export class RendererSources {
   private readonly fences = new WeakMap<object, ReturnType<typeof scanFenceSpans>>()
   private readonly page = crypto.getRandomValues(new Uint32Array(4)).join('-')
   private readonly active = new Map<string, ActiveSource>()
+  private readonly monitored = new Set<ActiveSource>()
+  private timer?: ReturnType<typeof setTimeout>
+  private deadline = 0
   private readonly gestures = new WeakSet<Event>()
   private seq = 0
   private requestSeq = 0
 
   constructor(private readonly send: (request: RendererRequest) => void) {}
+
+  /** 离线时收不到宿主失效消息。仅有远端执行的页面需要本地期限；隐藏页交给宿主
+   * 的传输层探针，避免后台标签计时器节流导致误判。 */
+  private readonly renew = (): void => {
+    clearTimeout(this.timer)
+    this.deadline = 0
+    if (!this.monitored.size || document.hidden) return
+    this.deadline = Date.now() + EXECUTION_LEASE_MS
+    this.timer = setTimeout(() => this.expire(), EXECUTION_LEASE_MS)
+  }
+
+  private expire(): void {
+    if (!this.deadline || document.hidden || Date.now() < this.deadline) return
+    for (const record of [...this.monitored]) record.invalidate()
+  }
+
+  private stopMonitoring(record: ActiveSource): void {
+    if (!this.monitored.delete(record) || this.monitored.size) return
+    document.removeEventListener('visibilitychange', this.renew)
+    this.renew()
+  }
 
   /** 由页面在捕获阶段登记浏览器生成的事件；每次主动操作只能触发一次申请。 */
   capture(event: Event): void {
@@ -145,6 +171,13 @@ export class RendererSources {
       const result = await new Promise<ExecutionResult>(resolve => {
         signal?.addEventListener('abort', cancel, { once: true })
         record.executions.set(reqId, resolve)
+        if (record.remote && !this.monitored.has(record)) {
+          this.monitored.add(record)
+          if (this.monitored.size === 1) {
+            document.addEventListener('visibilitychange', this.renew)
+            this.renew()
+          }
+        }
         this.send(message)
       })
       signal?.removeEventListener('abort', cancel)
@@ -251,6 +284,7 @@ export class RendererSources {
         (!container || container.isConnected) && (!snapshot || snapshot.current()),
       release: () => {
         if (!this.active.delete(id)) return
+        this.stopMonitoring(record)
         record.intersection?.disconnect()
         record.intersection = undefined
         record.watches.clear()
@@ -307,12 +341,18 @@ export class RendererSources {
   }
 
   receive(reply: RendererReply): void {
+    // 重连时旧结果可能与恢复消息一同排队；先检查本地期限，再查本轮实例。
+    this.expire()
     const record = this.active.get(reply.id)
     if (!record) return
     switch (reply.kind) {
       case 'rendererSource.bound':
         record.token = reply.token
+        record.remote = reply.remote
         record.bound?.(reply)
+        break
+      case 'rendererSource.pulse':
+        if (this.monitored.has(record)) this.renew()
         break
       case 'rendererSource.invalidate': record.invalidate(); break
       case 'rendererSource.dependency': {
@@ -323,8 +363,11 @@ export class RendererSources {
         break
       }
       case 'rendererSource.executed':
+        if (!record.executions.has(reply.reqId)) break
         record.executions.get(reply.reqId)?.(reply.result)
         record.executions.delete(reply.reqId)
+        if (reply.result.status === 'allowed' || reply.result.status === 'ok') record.approved = true
+        else if (!record.approved && !record.executions.size) this.stopMonitoring(record)
         break
       case 'rendererSource.result':
         record.pending.get(reply.reqId)?.(reply.result)

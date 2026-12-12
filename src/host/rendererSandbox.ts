@@ -241,7 +241,12 @@ export async function runIsolated(steps: readonly SandboxStep[], parent = tmpdir
         await lstat(join(root, 'alias-owned')).catch(() => undefined))) {
       throw Error('sandbox cleanup required: ' + root)
     }
-    await rm(root, { recursive: true, force: true, maxRetries: 5 })
+    try {
+      await rm(root, { recursive: true, force: true, maxRetries: 5 })
+    } catch {
+      // 同样走宿主清场告警。不要把可能包含输入文件名的原始系统异常回传给页面。
+      throw Error('sandbox cleanup required: ' + root)
+    }
   }
   return results
 }

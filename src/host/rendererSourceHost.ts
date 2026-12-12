@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { addonPermissionConsumer } from '../shared/permissions'
-import type { RendererBinding, RendererReply, RendererRequest, ReferenceResult } from '../shared/rendererReferences'
+import {
+  EXECUTION_LEASE_MS, EXECUTION_PULSE_MS, type RendererBinding, type RendererReply,
+  type RendererRequest, type ReferenceResult, type RendererPulse,
+} from '../shared/rendererReferences'
 import type { PermissionRequest, PermissionService } from './permissionService'
 import type { RendererOrigin, RendererReferences } from './rendererReferences'
 import { RendererDependencies, type RendererDependency } from './rendererDependencies'
@@ -15,6 +18,7 @@ interface Lease {
   reads: Map<string, RendererDependency>
   watches: Map<number, { dispose(): void }>
   runs: Map<number, AbortController>
+  approved?: boolean
   requesting: number
   stop?(): void
 }
@@ -22,6 +26,9 @@ interface Lease {
 /** 每页独立的宿主凭据表。先占位再等真实来源，退场时连正在打开的凭据一起注销。 */
 export class RendererSourceHost {
   private readonly leases = new Map<string, Lease>()
+  private readonly monitored = new Set<string>()
+  private timer?: ReturnType<typeof setTimeout>
+  private pending?: { done: Promise<void>; finish(connected: boolean): void }
 
   constructor(
     private readonly references: RendererReferences,
@@ -30,12 +37,51 @@ export class RendererSourceHost {
     private readonly send: (reply: RendererReply) => void,
     readonly dependencies = new RendererDependencies(),
     private readonly execution?: Pick<RendererExecution, 'handle'>,
+    private readonly probe?: (pulse: RendererPulse) => PromiseLike<boolean>,
   ) {}
+
+  /** SSH 断开后远端扩展宿主仍可能运行。每页至多一个在途 RPC；只要客户端回包就算
+   * 可达（false 也可能只是 Webview 隐藏）。成功产物交付前也要过这道检查。 */
+  private checkClient(): Promise<void> | undefined {
+    if (this.pending) return this.pending.done
+    const id = this.monitored.values().next().value
+    if (!id || !this.probe) return
+    clearTimeout(this.timer)
+    let settle!: () => void
+    const done = new Promise<void>(resolve => { settle = resolve })
+    const finish = (connected: boolean) => {
+      if (this.pending?.done !== done) return
+      clearTimeout(this.timer)
+      this.pending = undefined
+      if (connected && this.monitored.size) {
+        this.timer = setTimeout(() => this.checkClient(), EXECUTION_PULSE_MS)
+      } else {
+        for (const id of this.monitored) {
+          this.release(id)
+          this.send({ kind: 'rendererSource.invalidate', id })
+        }
+      }
+      settle()
+    }
+    this.pending = { done, finish }
+    this.timer = setTimeout(() => finish(false), EXECUTION_LEASE_MS - EXECUTION_PULSE_MS)
+    const probe = this.probe
+    void Promise.resolve().then(() => probe({ kind: 'rendererSource.pulse', id }))
+      .then(() => finish(true), () => finish(false))
+    return done
+  }
+
+  private stopMonitoring(id: string) {
+    if (!this.monitored.delete(id) || this.monitored.size) return
+    clearTimeout(this.timer)
+    this.pending?.finish(false)
+  }
 
   private release(id: string): void {
     const lease = this.leases.get(id)
     if (!lease) return
     this.leases.delete(id)
+    this.stopMonitoring(id)
     lease.stop?.()
     for (const watch of lease.watches.values()) watch.dispose()
     for (const run of lease.runs.values()) run.abort()
@@ -71,7 +117,7 @@ export class RendererSourceHost {
       this.send({ kind: 'rendererSource.invalidate', id })
     })
     const partition = this.permissions.cachePartition(addonPermissionConsumer(origin.addonId), origin.source)
-    this.send({ kind: 'rendererSource.bound', id, token: lease.token, partition })
+    this.send({ kind: 'rendererSource.bound', id, token: lease.token, partition, ...(this.probe && { remote: true }) })
   }
 
   async handle(message: RendererRequest): Promise<void> {
@@ -108,13 +154,23 @@ export class RendererSourceHost {
       if (matches && lease.origin?.current() && this.execution && !lease.runs.has(reqId)) {
         const controller = new AbortController()
         lease.runs.set(reqId, controller)
+        if (this.probe) {
+          this.monitored.add(id)
+          if (this.monitored.size === 1 && !lease.approved) void this.checkClient()
+        }
         if (message.command.action === 'request') lease.requesting++
         try {
           result = await this.execution.handle(lease.origin, message.command, controller.signal)
+          if (this.probe && (result.status === 'ok' || result.status === 'allowed') && lease.origin.current()) {
+            await this.checkClient()
+            if (controller.signal.aborted) result = { status: 'cancelled', diagnostics: [] }
+            else lease.approved = true
+          }
         } catch {
           result = { status: 'unavailable', diagnostics: [] }
         } finally {
           lease.runs.delete(reqId)
+          if (!lease.approved && !lease.runs.size && this.leases.get(id) === lease) this.stopMonitoring(id)
           if (message.command.action === 'request') lease.requesting--
         }
         if (!lease.origin.current()) result = { status: 'expired', diagnostics: [] }

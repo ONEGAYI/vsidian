@@ -182,6 +182,66 @@ describe('#796 公开页面来源是绑定原对象、组件、代次与本次�
     expect(await abort).toMatchObject({ status: 'cancelled' })
     lease.release()
   })
+  it('#803 远端失联时撤下已交付的图，待决调用只返回过期；重连不能交付旧消息', async () => {
+    vi.useFakeTimers()
+    const { bridge, lease, sdk: references, outbound } = fixture()
+    const sdk = bridge.executionFor('foo', 2, () => true)
+    const { source } = lease
+    const { id } = source
+    const change = vi.fn()
+    references.onDidInvalidate(source, change)
+    const job = { inputs: [], steps: [{ tool: 'draw', outputs: ['a.svg'] }] }
+    try {
+      const first = sdk.run(source, job)
+      await vi.advanceTimersByTimeAsync(0)
+      bridge.receive({ kind: 'rendererSource.bound', id, token: 'opaque', remote: true })
+      await vi.advanceTimersByTimeAsync(0)
+      const result = { status: 'ok' as const, diagnostics: [], outputs: [{ name: 'a.svg', data: 'Qw==' }] }
+      bridge.receive({ kind: 'rendererSource.executed', id, reqId: 1, result })
+      expect((await first).status).toBe('ok')
+      for (let i = 0; i < 6; i++) {
+        await vi.advanceTimersByTimeAsync(2000)
+        bridge.receive({ kind: 'rendererSource.pulse', id })
+      }
+      expect(change).not.toHaveBeenCalled()
+      const pending = sdk.run(source, job)
+      await vi.advanceTimersByTimeAsync(9000)
+      expect(change).toHaveBeenCalledOnce()
+      expect(outbound.at(-1)).toEqual({ kind: 'rendererSource.release', id })
+      bridge.receive({ kind: 'rendererSource.executed', id, reqId: 2, result })
+      expect(await pending).toEqual({ status: 'expired', diagnostics: [] })
+      expect(await sdk.query(source, ['draw'])).toEqual({ status: 'expired' })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { lease.release(); vi.useRealTimers() }
+  })
+  it('#803 隐藏中的页面交给宿主检查连接，本地与未授权的租约不维持定时器', async () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    try {
+      for (const state of ['local', 'denied', 'remote']) {
+        const { bridge, lease } = fixture()
+        const { id } = lease.source
+        const query = bridge.executionFor('foo', 2, () => true).query(lease.source, ['draw'])
+        await vi.advanceTimersByTimeAsync(0)
+        bridge.receive({ kind: 'rendererSource.bound', id, token: 'opaque', remote: state === 'local' ? undefined : true })
+        await vi.advanceTimersByTimeAsync(0)
+        bridge.receive({ kind: 'rendererSource.executed', id, reqId: 1,
+          result: { status: state === 'denied' ? 'permission-required' : 'allowed', diagnostics: [] } })
+        await query
+        if (state === 'remote') {
+          hidden.mockReturnValue(true)
+          document.dispatchEvent(new Event('visibilitychange'))
+          await vi.advanceTimersByTimeAsync(12000)
+          expect(lease.current()).toBe(true)
+          hidden.mockReturnValue(false)
+          document.dispatchEvent(new Event('visibilitychange'))
+          expect(vi.getTimerCount()).toBe(1)
+        } else expect(vi.getTimerCount()).toBe(0)
+        lease.release()
+        expect(vi.getTimerCount()).toBe(0)
+      }
+    } finally { hidden.mockRestore(); vi.useRealTimers() }
+  })
   it('同版同码围栏复用位置表，凭据仍按实际围栏分开签发', async () => {
     const source = '~~~chart\nsame\n~~~\n'
     const text = vi.fn(() => source + source)
