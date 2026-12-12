@@ -73,6 +73,74 @@ async function writeEngineLicense(root, vendor, outfile, outputs) {
 const FS_PROMISES = 'node:fs/promises'
 const FS_MODULE = /^(?:node:)?fs(?:\/promises)?$/
 
+// 324a89b3 只把最外层笔记传给 renderFence。保留其解析、节选、展开和并发写入，
+// 在解析事件上携带来源，抽出原有展开步骤用于全批预检。升级时任一接点漂移均须人工复核。
+const snapshots = fileURLToPath(new URL('../src/host/markdownExport/fenceSnapshots.ts', import.meta.url))
+
+function adaptFences(file, original) {
+  let code = original.replaceAll('\r\n', '\n')
+  function replace(pattern, replacement) {
+    const matches = code.split(pattern)
+    if (matches.length !== 2) throw Error(`Markdown 导出引擎 ${file} 围栏入口已变更：${pattern}`)
+    code = matches.join(replacement)
+  }
+  switch (file) {
+    case 'note-analysis.js':
+      code = `import { originalFence } from ${JSON.stringify(snapshots)};\n` + code
+      replace("kind: 'codeBlock', ...(info !== undefined ? { info } : {})",
+        "kind: 'codeBlock', ...(info !== undefined ? { info, sourceLine: node.position.start.line, original: originalFence(raw, value, parent, node.position.start.column) } : {})")
+      break
+    case 'transform.js':
+      replace('export async function loadNote(source, signal) {', `
+        import { locateFences, loadSnapshot } from ${JSON.stringify(snapshots)};
+        async function readContent(source, signal) {`)
+      replace('try {\n        return parseNote(content);', `return content;
+        }
+        export async function loadNote(source, signal) {
+          const snapshot = await loadSnapshot(source, signal, readContent);
+          try { return locateFences(parseNote(snapshot.text), snapshot);`)
+      break
+    case 'index.js': {
+      replace('fence: { info: opening.info, source: content }',
+        'fence: { info: opening.info, source: content, origin: events[opening.from].tag.origin, ordinal: blocks.length + 1 }')
+      replace('function replaceDiagrams(events, session, source, destination)', 'function replaceDiagrams(events, session, source, destination, blocks)')
+      replace('of fencedBlocks(events))', 'of blocks)')
+      replace('if (!asset)\n            continue;', 'if (!asset && !(fence.preserve && fence.origin?.raw)) continue;')
+      replace("result.push(...wrap({ kind: 'image', url: asset.url }",
+        "if (!asset) result.push({ type: 'originalFence', value: fence.origin.raw }); else result.push(...wrap({ kind: 'image', url: asset.url }")
+      const start = code.indexOf('const note = await loadNote(source, signal);')
+      const end = code.indexOf('if (tagSkipped(note.frontmatter, options))', start)
+      if (start < 0 || end < start) throw Error('Markdown 导出引擎的展开入口已变更')
+      const expand = code.slice(start, end)
+      replace(expand + 'if (tagSkipped(note.frontmatter, options))\n                    return false;',
+        'const note = await takeNote(source); if (!note) return false; let visible = note.visible;')
+      replace('if (diagrams)\n                    visible = await replaceDiagrams(visible, diagrams, source, destination);',
+        'if (note.blocks.length) visible = await replaceDiagrams(visible, diagrams, source, destination, note.blocks);')
+      replace('+ renderMarkdown(visible);', '+ (note.blocks.length ? renderMarkdown(visible) : visible);')
+      replace('async function run(source, destination) {', `
+        const takeNote = await prepareNotes(hostDiagrams, jobs, markdownFile, async source => {
+          ${expand}
+          if (tagSkipped(note.frontmatter, options)) return;
+          const blocks = diagrams ? fencedBlocks(visible) : [];
+          return { frontmatter: note.frontmatter, visible: blocks.length ? visible : renderMarkdown(visible), blocks };
+        }, signal);
+        async function run(source, destination) {`)
+      code = `import { prepareNotes } from ${JSON.stringify(snapshots)};\n` + code
+      break
+    }
+    case 'serializer.js':
+      // 上游把所有围栏统一为四个反引号。预检拒绝或转换失败的原始围栏必须逐字写回。
+      replace('switch (event.type) {', `switch (event.type) {
+            case 'originalFence':
+                if (!takeSeparator()) newline();
+                paddedText(event.value);
+                schedule(2);
+                break;`)
+      break
+  }
+  return code
+}
+
 const parseModule = (filename, contents) =>
   ts.createSourceFile(filename.replaceAll('\\', '/'), contents, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
 const importsFrom = (source, from) => source.statements.filter(statement => ts.isImportDeclaration(statement) &&
@@ -215,21 +283,30 @@ export function markdownExportBuildTarget(root, { production, outDir = path.join
           contents: 'export function prepareDiagrams() { throw new Error("Use the host diagram session for Markdown export") }',
           loader: 'js',
         }))
-        build.onLoad({ filter: /(?:transform|index)\.js$/ }, async ({ path: filename }) => {
+        build.onLoad({ filter: /(?:transform|index|note-analysis|serializer)\.js$/ }, async ({ path: filename }) => {
+          if (path.dirname(filename) !== exportDir) return
           const entry = entries.get(filename)
-          if (!entry) return
           const contents = await readFile(filename, 'utf8')
+          const file = path.basename(filename)
+          if (!entry) return { contents: adaptFences(file, contents), loader: 'js' }
           const source = parseModule(filename, contents)
           const checker = localSymbols(source)
           if (!callsImportedBinding(source, checker, entry.entrypoint, FS_PROMISES, entry.binding)) return boundaryError(entry.label)
           if (filename === exportEntry && !callsImportedBinding(source, checker, entry.entrypoint, './transform.js', 'loadNote')) {
             return boundaryError('笔记读取')
           }
-          return { contents, loader: 'js' }
+          return { contents: importsFrom(source, './note-analysis.js').length ? adaptFences(file, contents) : contents, loader: 'js' }
         })
         build.onEnd(async result => {
           if (result.errors.length !== 0) return
           const inputs = new Map(Object.entries(result.metafile.inputs).map(([file, info]) => [path.resolve(root, file), info]))
+          if (inputs.has(snapshots)) {
+            for (const name of ['index.js', 'transform.js', 'note-analysis.js']) {
+              const imports = inputs.get(path.join(exportDir, name))?.imports
+              if (!imports?.some(entry => path.resolve(root, entry.path) === snapshots)) return boundaryError('围栏来源')
+            }
+            if (!inputs.has(path.join(exportDir, 'serializer.js'))) return boundaryError('围栏回退')
+          }
           const redirected = entry => entry.original === FS_PROMISES && path.resolve(root, entry.path) === boundary
           for (const [modulePath, { label }] of entries) {
             const imports = inputs.get(modulePath)?.imports ?? []

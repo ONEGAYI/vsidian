@@ -106,11 +106,12 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
   context.subscriptions.push(addons.exportConverters.registerBuiltinConverter(
     createMermaidExportConverter(() => openMermaidExportWorker(context.extensionUri)),
   ))
-  registerMarkdownExportCommand(context, VIEW_TYPE, settingsService, addons.exportConverters)
   const permissions = createPermissionWiring(context)
   const rendering = createRendererExecution(permissions, addons.editorBridge)
+  const exportPreflight = createExportPreflight(permissions, rendering)
+  registerMarkdownExportCommand(context, VIEW_TYPE, settingsService, addons.exportConverters, exportPreflight)
   if (process.env.VSIDIAN_TEST_HOOKS === '1' && process.env.V16_PREFLIGHT === '1') {
-    registerPreflightProbe(context, addons.exportConverters, createExportPreflight(permissions, rendering))
+    registerPreflightProbe(context, addons.exportConverters, exportPreflight)
   }
   const settingsPage = createSettingsPage(
     context,

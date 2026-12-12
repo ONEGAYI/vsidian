@@ -3395,7 +3395,7 @@ export type AddonExecutionFailure = AddonReferenceFailure | 'restricted' | 'unco
   | 'timeout' | 'cancelled' | 'error' | 'limit' | 'missing-output'
 ```
 
-**验证**：`test/addonApi/publicApiConsumer.ts`、`test/unit/exportPreflight.test.ts`、`test/unit/addonExportConverters.test.ts`、`test/unit/rendererReferences.test.ts`、`test/integration/renderSourceProbe/extension.cjs`、`test/integration/renderSourceProbe/suite.mjs`、`test/integration/renderSourceProbe/runProbe.mjs`
+**验证**：`test/addonApi/publicApiConsumer.ts`、`test/unit/exportPreflight.test.ts`、`test/unit/addonExportConverters.test.ts`、`test/unit/rendererReferences.test.ts`、`test/integration/renderSourceProbe/extension.cjs`、`test/integration/renderSourceProbe/suite.mjs`、`test/integration/renderSourceProbe/runProbe.mjs`、`test/release/markdownExportBuild.test.mjs`
 
 ### `runtime-resources` 运行资源的安装、迁移与受控读取
 

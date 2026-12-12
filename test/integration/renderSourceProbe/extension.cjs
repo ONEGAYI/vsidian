@@ -14,17 +14,20 @@ exports.activate = async context => {
       if (process.env.V16_PREFLIGHT === '1' && runtime.exportConverters?.supportsPreflight) {
         runtime.exportConverters.register({
           id: 'v00', kind: 'code-fence', title: 'Source probe', languages: ['v00'], formats: ['svg'],
-          preflight({ target, location }) {
-            calls.push({ op: 'preflight', note: target.notePath, location })
+          preflight({ target, location, theme, format }) {
+            calls.push({ op: 'preflight', note: target.notePath, location, code: target.source, theme, format })
             return { reads: [target.source, '../../outside.csv'] }
           },
           createSession() {
             calls.push({ op: 'open' })
             return {
-              async convert({ target, format, output }) {
+              async convert({ target, format, output, theme, location }) {
                 const data = await output.read('../../outside.csv')
                 const svg = await output.read(target.source)
                 calls.push({ op: 'output', note: target.notePath, file: data.status, svg: svg.status })
+                if (location?.purpose === 'markdown') {
+                  calls.push({ op: 'converted', note: target.notePath, location, code: target.source, theme, format })
+                }
                 if (data.status !== 'allowed' || svg.status !== 'allowed') return { ok: false, reason: 'not approved' }
                 return { ok: true, format, bytes: svg.bytes }
               },

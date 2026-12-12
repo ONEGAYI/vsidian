@@ -13,7 +13,8 @@ const fixture = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(fixture, '../../..')
 const aliases = process.argv.includes('--aliases')
 const dependencies = process.argv.includes('--dependencies')
-const preflight = process.argv.includes('--preflight')
+const markdown = process.argv.includes('--markdown')
+const preflight = markdown || process.argv.includes('--preflight')
 const references = aliases || dependencies || preflight || process.argv.includes('--references')
 const out = path.join(root, 'out/test/render-source-probe')
 await mkdir(out, { recursive: true })
@@ -43,6 +44,13 @@ await build({ entryPoints: [path.join(fixture, references ? 'referenceEditor.mjs
 const executable = process.env.VSIDIAN_TEST_VSCODE_PATH || await downloadAndUnzipVSCode({ version: '1.82.3' })
 const portable = createPortableShardHost(dir, 1)
 try {
+  if (markdown) {
+    // 隔离配置里的内置路径选择器；不调用操作系统的文件对话框。
+    const user = path.join(portable.userDataDir, 'User')
+    await mkdir(user, { recursive: true })
+    await writeFile(path.join(user, 'settings.json'), JSON.stringify({ 'files.simpleDialog.enable': true }))
+    for (const index of [0, 1, 2]) await mkdir(path.join(dir, 'markdown-' + index))
+  }
   const args = buildTestHostArgs({
     workspaceDir, testsPath, extensionPath: root, disableExtensions: true, extraExtensionPaths: [fixture],
     extensionsDir: portable.extensionsDir, userDataDir: portable.userDataDir,
@@ -59,6 +67,7 @@ try {
     env: { ...portable.env, V00_DIR: dir, V04_REFERENCES: references ? '1' : '0',
       V10_ALIASES: aliases ? '1' : '0', V14_DEPENDENCIES: dependencies ? '1' : '0',
       V16_PREFLIGHT: preflight ? '1' : '0',
+      V17_MARKDOWN: markdown ? '1' : '0',
       VSIDIAN_TEST_HOOKS: '1' }, timeoutMs: preflight ? 60000 : 210000 })
   if (preflight) {
     try { await choosePermissions(port) } finally { await host }
@@ -84,8 +93,16 @@ async function choosePermissions(port) {
   assert.ok(page, '未找到独立测试宿主')
   const picker = page.locator('.quick-input-widget:visible')
   const rows = picker.locator('.monaco-list-row').filter({ hasText: 'outside.csv' })
-  for (const [i, action] of ['Escape', 'partial', 'Enter'].entries()) {
+  for (const [i, action] of ['Escape', 'partial', markdown ? 'all' : 'Enter'].entries()) {
     await writeFile(path.join(dir, 'request-' + i), action)
+    if (markdown) {
+      const input = picker.locator('input[type="text"]')
+      await input.waitFor({ state: 'visible', timeout: 20000 })
+      const folder = path.join(dir, 'markdown-' + i)
+      await input.fill(folder + path.sep)
+      await picker.locator('.quick-input-list .monaco-list-row').filter({ hasText: '..' }).first().waitFor({ timeout: 5000 })
+      await page.keyboard.press('Enter')
+    }
     await rows.nth(1).waitFor({ state: 'visible', timeout: 30000 })
     await picker.screenshot({ path: path.join(dir, 'picker-' + i + '.jpg'), quality: 80 })
     const shown = await rows.allTextContents()
@@ -97,7 +114,11 @@ async function choosePermissions(port) {
     const boxes = rows.locator('input[type="checkbox"]')
     assert.equal(await boxes.count(), 2)
     assert.equal(await rows.locator('input:checked').count(), 0)
-    if (action === 'partial') {
+    if (action === 'all') {
+      await boxes.nth(0).check()
+      await boxes.nth(1).check()
+      assert.equal(await rows.locator('input:checked').count(), 2)
+    } else if (action === 'partial') {
       await boxes.first().check()
       assert.equal(await rows.locator('input:checked').count(), 1)
     }

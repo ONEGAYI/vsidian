@@ -67,6 +67,7 @@ vsidian/
     │   │   ├── command.ts          # 导出命令与交互
     │   │   ├── converterSession.ts # Markdown 导出图表会话协调
     │   │   ├── engine.ts           # 内置 TS 引擎适配
+    │   │   ├── fenceSnapshots.ts   # 导出围栏来源与快照
     │   │   ├── mermaidConverter.ts # 内置 Mermaid 导出宿主桥
     │   │   └── workflow.ts         # 库根选择与独占输出
     │   ├── nativeDiffFallback.ts         # 旧版宿主 Git 对比视图退让

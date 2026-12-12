@@ -122,6 +122,19 @@ export class AddonExportConverterService {
     return false
   }
 
+  /** 目录预检只覆盖当前优先的组件；旧转换器即使使用同一语言也不改变启用条件。 */
+  preflightLanguages(): ReadonlySet<string> {
+    const languages = new Set<string>()
+    for (const { addonId, declaration } of this.entries) {
+      if (!addonId || declaration.kind !== 'code-fence') continue
+      for (const language of declaration.languages!) {
+        if (declaration.preflight) languages.add(language)
+        else languages.delete(language)
+      }
+    }
+    return languages
+  }
+
   private register(addonId: string | undefined, declaration: AddonExportConverterDeclaration): RegistrationHandle {
     let entry: Registration
     try {
