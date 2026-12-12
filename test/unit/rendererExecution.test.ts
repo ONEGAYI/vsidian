@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { PermissionService, type PermissionGrant } from '../../src/host/permissionService'
 import { RendererExecution, type ExecutionChoice } from '../../src/host/rendererExecution'
 import { RendererReferences } from '../../src/host/rendererReferences'
 import { AddonToolSession } from '../../src/host/addons/addonTools'
-import type { SandboxStep, StepResult } from '../../src/host/rendererSandbox'
+import { runIsolated, type SandboxStep, type StepResult } from '../../src/host/rendererSandbox'
 import { isExecutionJob, isProgramProfile } from '../../src/shared/rendererExecution'
+
+vi.mock('node:fs/promises', { spy: true })
 
 describe('#802 受控执行只接受登记的参数和相对文件名', () => {
   const steps = [{ tool: 'draw', outputs: ['chart.svg'] }]
@@ -81,6 +83,22 @@ describe('#802 权限、绑定和受限窗口', () => {
       (_addonId, tool) => tools.program(tool), () => trusted, choose, runner)
   })
   afterEach(async () => { await rm(root, { recursive: true, force: true }) })
+  it('#803 清场失败只在执行宿主日志中定位本次目录，不交付结果或原始错误', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      choose.mockResolvedValue('once')
+      runner.mockImplementationOnce(steps => {
+        const controller = new AbortController()
+        controller.abort() // 在启动实际程序之前进入 finally，不依赖平台工具。
+        vi.mocked(rm).mockRejectedValueOnce(new Error('I/O error with sensitive input'))
+        return runIsolated([{ ...steps[0], signal: controller.signal }], root)
+      })
+      expect(await execution.run(origin(), job, options)).toEqual({ status: 'unavailable', diagnostics: [] })
+      const remaining = (await readdir(root)).filter(entry => entry.startsWith('vsidian-run-'))
+      expect(remaining).toHaveLength(1)
+      expect(log).toHaveBeenCalledWith('sandbox cleanup required: ' + join(root, remaining[0]))
+    } finally { log.mockRestore() }
+  })
   it('读取权、仅检测配置、静默检查、受限模式、不在场来源均不调用程序', async () => {
     await permissions.grant({ consumer: 'addon:demo', source, operation: 'read', target: tool }, 'file')
     expect(await execution.query(origin(), ['detect'])).toMatchObject({ status: 'unconfigured' })

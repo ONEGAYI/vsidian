@@ -4822,7 +4822,8 @@ export function createTextEditorProvider(
                 reply => {
                   if (!webviewPanel.visible && reply.kind === 'rendererSource.invalidate') hiddenRendererChanges.add(reply)
                   send(reply)
-                }, undefined, execution)
+                }, undefined, execution, vscode.env.remoteName === 'ssh-remote'
+                  ? pulse => webviewPanel.webview.postMessage(pulse) : undefined)
               if (message.kind === 'rendererSource.watch') void retentionHandle.rendererSources.dependencies.setVisible(webviewPanel.visible)
               void retentionHandle.rendererSources.handle(message)
               return

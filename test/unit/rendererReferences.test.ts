@@ -167,7 +167,7 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
     expect(await bind(source, 'one.graph', 'ssh-b', 1)).not.toBe(key)
   })
 
-  async function subscribedHost(execution?: Pick<RendererExecution, 'handle'>) {
+  async function subscribedHost(execution?: Pick<RendererExecution, 'handle'>, probe?: () => Promise<boolean>) {
     const replies: RendererReply[] = []
     const close = vi.fn()
     let emit!: (name: string | null) => void
@@ -176,7 +176,7 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
       return close
     })
     const deps = new RendererDependencies(start)
-    const host = new RendererSourceHost(service, permissions, async () => origin(), reply => replies.push(reply), deps, execution)
+    const host = new RendererSourceHost(service, permissions, async () => origin(), reply => replies.push(reply), deps, execution, probe)
     const binding: RendererBinding = {
       addonId: 'one.graph', providerId: 'one.graph/id', generation: 2, mode: 'reading', language: 'chart',
       code: 'same.csv', from: 4, version: 1, target: { kind: 'reading', occurrence: 'B' },
@@ -195,6 +195,64 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
     const notice = { kind: 'rendererSource.dependency', id, watchId: 2, change: 'changed' } as const
     return { host, deps, key, read, watch, stop, notice, replies, start, close, emit: (name: string | null) => emit(name) }
   }
+
+  it('#803 远端同页面只做一次连接检查，隐藏仍有回执，失联撤下结果并中止在途程序', async () => {
+    vi.useFakeTimers()
+    let finish!: () => void
+    const abort = vi.fn()
+    const handle = vi.fn<RendererExecution['handle']>(async (_note, command, signal) => {
+      if (command.action === 'query') return { status: 'allowed', diagnostics: [] }
+      signal.addEventListener('abort', abort)
+      await new Promise<void>(resolve => { finish = resolve })
+      return { status: 'ok', outputs: [], diagnostics: [] }
+    })
+    const probe = vi.fn<() => Promise<boolean>>().mockResolvedValue(false)
+    const { host, key, replies } = await subscribedHost({ handle }, probe)
+    try {
+      expect(isHostToWebview({ kind: 'rendererSource.pulse', id: key.id })).toBe(true)
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(probe).not.toHaveBeenCalled()
+      const execute = { ...key, kind: 'rendererSource.execute', reqId: 3 } as const
+      await host.handle({ ...execute, command: { action: 'query', tools: ['draw'] } })
+      expect(replies.pop()).toMatchObject({ result: { status: 'allowed' } })
+      const pending = host.handle({ ...execute, reqId: 4,
+        command: { action: 'run', job: { inputs: [], steps: [{ tool: 'draw', outputs: [] }] } } })
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(probe.mock.calls.length).toBeGreaterThan(1)
+      expect(probe.mock.calls.length).toBeLessThanOrEqual(6)
+      expect(abort).not.toHaveBeenCalled()
+      probe.mockImplementation(() => new Promise(() => {}))
+      await vi.advanceTimersByTimeAsync(9000)
+      expect(abort).toHaveBeenCalledOnce()
+      expect(replies.pop()).toEqual({ kind: 'rendererSource.invalidate', id: key.id })
+      finish()
+      await pending
+      expect(replies.pop()).toMatchObject({ result: { status: 'expired' } })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { finish?.(); host.clear() }
+  })
+
+  it('#803 程序退出后等待客户端回执期间取消，不再发送产物', async () => {
+    vi.useFakeTimers()
+    let connected!: (value: boolean) => void
+    const probe = () => new Promise<boolean>(resolve => { connected = resolve })
+    const handle = vi.fn<RendererExecution['handle']>(async () => ({
+      status: 'ok', outputs: [{ name: 'out', data: 'Qg==' }], diagnostics: [],
+    }))
+    const { host, key, replies } = await subscribedHost({ handle }, probe)
+    try {
+      const pending = host.handle({ ...key, kind: 'rendererSource.execute', reqId: 4,
+        command: { action: 'run', job: { inputs: [], steps: [{ tool: 'draw', outputs: ['out'] }] } } })
+      await vi.advanceTimersByTimeAsync(500)
+      expect(replies).toHaveLength(0)
+      await host.handle({ ...key, kind: 'rendererSource.cancel', reqId: 4 })
+      connected(true)
+      await pending
+      expect(replies.pop()).toEqual({ kind: 'rendererSource.executed', id: key.id, reqId: 4,
+        result: { status: 'cancelled', diagnostics: [] } })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { host.clear() }
+  })
 
   it('#802/#804 同一来源撤权同时收回文件监听与在途执行，不回填迟到产物', async () => {
     let finish!: () => void

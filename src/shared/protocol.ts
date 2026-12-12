@@ -6955,6 +6955,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       // #359 T10 组件命令执行转发（命名空间命令 ID）
       return isString(v.commandId)
     case 'rendererSource.bound':
+    case 'rendererSource.pulse':
     case 'rendererSource.invalidate':
     case 'rendererSource.dependency':
     case 'rendererSource.executed':
