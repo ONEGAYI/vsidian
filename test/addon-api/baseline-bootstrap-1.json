@@ -5,8 +5,8 @@
     "mode": "bootstrap",
     "anchor": {
       "kind": "commit",
-      "sha": "4048e3a17228fd1b443f9f0499594c62a8d43b3d",
-      "ref": "4048e3a17228fd1b443f9f0499594c62a8d43b3d",
+      "sha": "b9afca380b793cbe184740c78f1892fcc1905919",
+      "ref": "b9afca380b793cbe184740c78f1892fcc1905919",
       "catalogPath": "src/shared/addonApiCatalog.ts"
     },
     "note": "bootstrap 显式初始基线：锚点是提交（不是发行标签），在首个真实发行前建立——不伪造已发布锚点。首个稳定 API 发行时应以 release 模式重新锚定。",
@@ -1207,6 +1207,37 @@
       "introduced": "#796（V04，开发中）"
     },
     {
+      "id": "renderer-dependencies",
+      "group": "renderers",
+      "title": "订阅已读依赖与区分缓存来源",
+      "layer": "stable-candidate",
+      "endpoints": [
+        "editor-page"
+      ],
+      "purpose": "sdk.renderers.references 增加可选 watch 和 cachePartition。按实际来源隔离缓存，只通知本次挂载主动订阅的已读文件。",
+      "semantics": {
+        "modes": "在 live 或 reading 挂载内成功读取后，将原 source 和引用原文传给 watch。取图快照不订阅。cachePartition 可用于挂载和取图，返回按执行宿主、组件、来源笔记区分的不透明分区，重开同一笔记仍可复用；无有效来源时返回 undefined。它不是访问凭据，命中仍须复核权限、内容和依赖。",
+        "lifecycle": "屏外先以 visible: false 通知失效，回到视口以 visible: true 补送最新状态。组件应取消过期任务，只对可见且有权的结果重绘。dispose 解除单项订阅；编辑显形、退场、换代和撤权沿用来源失效，自动释放。",
+        "errors": "变更或恢复可读为 changed，明确删除为 deleted，暂不可读或路径复核失败为 inaccessible。未读、仅查询、未获准或仅本次读取不建立订阅，不主动申请授权。"
+      },
+      "signatures": [
+        {
+          "module": "src/shared/rendererReferences.ts",
+          "symbols": [
+            "AddonRendererDependencyChange"
+          ]
+        }
+      ],
+      "verification": [
+        "test/addonApi/publicApiConsumer.ts",
+        "test/unit/rendererReferences.test.ts",
+        "test/unit/rendererSources.test.ts",
+        "test/integration/renderSourceProbe/referenceEditor.mjs",
+        "test/integration/renderSourceProbe/suite.mjs"
+      ],
+      "introduced": "#804（V14，开发中）"
+    },
+    {
       "id": "renderers-register",
       "group": "renderers",
       "title": "渲染提供者注册",
@@ -1823,10 +1854,11 @@
     },
     "src/shared/rendererReferences.ts": {
       "AddonRendererSource": "/** 平台签发的围栏实例句柄。仅原对象可用；不序列化、不可跨组件或跨挂载复用。 */\nexport interface AddonRendererSource {\n  /** 本次挂载或取图的局部标识，不是可长期复用的缓存键。 */\n  readonly id: string\n}",
-      "AddonRendererReferences": "/** 引用为执行宿主路径原文，不接受 URL。宿主确定来源、组件和可用范围。 */\nexport interface AddonRendererReferences {\n  /** 静默检查；缺少越界授权时不探测目标。 */\n  query(source: AddonRendererSource, reference: string): Promise<AddonReferenceQuery>\n  /** 只用现有授权读取，不弹窗。 */\n  read(source: AddonRendererSource, reference: string): Promise<AddonReferenceRead>\n  /** 仅从本次挂载内的可信点击或确认按键同步调用。宿主确认后读取本次内容。 */\n  request(source: AddonRendererSource, reference: string, event: Event): Promise<AddonReferenceRead>\n  /** 挂载退场、换代或撤权时失效。失效后不可再复用已缓存的结果。 */\n  onDidInvalidate(source: AddonRendererSource, listener: () => void): { dispose(): void }\n}",
+      "AddonRendererReferences": "/** 引用为执行宿主路径原文，不接受 URL。宿主确定来源、组件和可用范围。 */\nexport interface AddonRendererReferences {\n  /** 静默检查；缺少越界授权时不探测目标。 */\n  query(source: AddonRendererSource, reference: string): Promise<AddonReferenceQuery>\n  /** 只用现有授权读取，不弹窗。 */\n  read(source: AddonRendererSource, reference: string): Promise<AddonReferenceRead>\n  /** 仅从本次挂载内的可信点击或确认按键同步调用。宿主确认后读取本次内容。 */\n  request(source: AddonRendererSource, reference: string, event: Event): Promise<AddonReferenceRead>\n  /** 挂载退场、换代或撤权时失效。失效后不可再复用已缓存的结果。 */\n  onDidInvalidate(source: AddonRendererSource, listener: () => void): { dispose(): void }\n  /** 在挂载中成功读取后，按引用原文订阅一项可持续访问的依赖。退场自动释放。 */\n  watch?(source: AddonRendererSource, reference: string, listener: (change: AddonRendererDependencyChange) => void): { dispose(): void }\n  /** 同一执行宿主、组件和来源笔记的稳定缓存分区。无有效来源返回 undefined；分区不代表读取许可。 */\n  cachePartition?(source: AddonRendererSource): Promise<string | undefined>\n}",
       "AddonReferenceQuery": "export type AddonReferenceQuery = { status: 'allowed' } | { status: AddonReferenceFailure }",
       "AddonReferenceRead": "export type AddonReferenceRead = { status: 'allowed'; bytes: Uint8Array } | { status: AddonReferenceFailure }",
-      "AddonReferenceFailure": "/** 查询与读取共用的状态；只有已核准的读取能返回文件内容。 */\nexport type AddonReferenceFailure =\n  | 'no-source' | 'expired' | 'permission-required' | 'denied' | 'not-found' | 'inaccessible' | 'too-large'"
+      "AddonReferenceFailure": "/** 查询与读取共用的状态；只有已核准的读取能返回文件内容。 */\nexport type AddonReferenceFailure =\n  | 'no-source' | 'expired' | 'permission-required' | 'denied' | 'not-found' | 'inaccessible' | 'too-large'",
+      "AddonRendererDependencyChange": "/** 屏外先作废结果；回到视口时以 visible: true 补送最近一次状态。恢复可读也属于 changed。 */\nexport interface AddonRendererDependencyChange {\n  readonly kind: 'changed' | 'deleted' | 'inaccessible'\n  readonly visible: boolean\n}"
     },
     "src/shared/addonExportApi.ts": {
       "AddonExportFormat": "/** 同一扩展宿主中的导出转换提供者契约。 */\nexport type AddonExportFormat = 'svg' | 'png'",
