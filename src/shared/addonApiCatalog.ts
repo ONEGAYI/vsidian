@@ -941,6 +941,30 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     verification: ['test/unit/addonStorage.test.ts'],
     introduced: '#404',
   },
+  {
+    id: 'tool-paths',
+    group: 'settings',
+    title: '系统工具路径登记、识别与复查',
+    layer: 'stable-candidate',
+    endpoints: ['host', 'settings-page'],
+    signatures: [
+      { module: 'src/shared/addonTools.ts', symbols: ['AddonToolManager', 'AddonToolState'] },
+      { module: 'src/shared/addonSettingsUi.ts', symbols: ['AddonToolResourceItem'] },
+    ],
+    purpose: '宿主 setup.tools 登记本组件使用的程序名；自绘设置页在 settingsControls.toolPicker 可用时以 resource({ kind: "tool", tool, label }) 使用平台的配置窗。保留组件自备 status 和 configure 的调用方式。',
+    semantics: {
+      modes: '仅在执行宿主的绝对 PATH 目录识别，不运行程序、不授予执行权。check 复查已存路径，不搜索替代品；onChanged 在设置页核对或保存后通知。',
+      coordinates: '路径按机器、组件、程序分开保存，不进入工作区和资源包。Windows 查同名 .exe，Unix 保留入口与实际目标。排除工作区及其链接目标。',
+      presentation: '显示宿主和路径。识别只填草稿；多项显示完整路径和可得的安装目录版本线索，零项可手填。保存才生效，取消、重新检测和过期识别均不覆盖原值。',
+      lifecycle: '登记及订阅随 setup 存续；普通停用仍可配置。旧面板、过期装载和未登记程序无权操作。控件 onState 回传已核对的路径状态。',
+      errors: '未登记或已释放时 check 返回 undefined。unconfigured 为未保存，unavailable 为无法定位，changed 需重新确认，available 只表示路径核验通过。',
+    },
+    verification: [
+      'test/addonApi/publicApiConsumer.ts', 'test/unit/addonTools.test.ts', 'test/unit/addonWiring.test.ts',
+      'test/unit/addonPageLoader.test.ts', 'test/browser/addonSettingsContext.mjs', 'test/integration/suite/addonT02Cases.ts',
+    ],
+    introduced: '#801',
+  },
   // ---- ③ 输入行为 ----
   {
     id: 'behaviors-register',

@@ -143,6 +143,7 @@ function observePageLocale(
 | 页面 SDK（设置跳转） | 打开自己的设置，定位后显示轻提示 | `sdk.settingsNavigation?.open` → `sdk.settingsContext?.revealTarget` | 编辑器页 → 设置页 |
 | 页面 SDK（设置控件） | 展开设置、图文状态、资源与权限行 | [`sdk.settingsControls`](#36-组合自绘设置控件开发中) | 设置页 |
 | 设置 | 定义、读写、作用范围、设置页 | `ctx.settings.*` | 宿主 |
+| 设置（开发中） | 登记、选择和复查系统工具路径 | [`setup.tools` 与 `settingsControls.resource`](#为每个系统工具提供配置入口) | 宿主与设置页 |
 | 渲染提供者 | 代码块渲染候选与自动接管 | `sdk.renderers.register` | 编辑器页 |
 | 渲染提供者（1.8.0） | 通用 Markdown 导出的嵌入图稿和围栏图形转换 | `ctx.exportConverters.register` | 宿主 |
 | 渲染提供者（开发中） | 预下载和离线搬运运行资源，按名读文件 | `ctx.runtimeResources` | 宿主 |
@@ -363,6 +364,37 @@ function mountModel(sdk: VsidianAddonPageSdk, enabled: boolean, save: (checked: 
 - **权限**：`ui.permission({ operation: 'read', source, target, granted: false, request })` 展示来源范围与目标。只有点击才触发组件的 `request`；宿主裁决后再用 `update` 传回真实状态。已授权时可传 `granted: true, revoke`。省略回调时仅保留「管理权限」，平台按当前装载的组件身份定位记录。控件不能授予读取或执行权。
 
 见[公开声明](api-reference.md#page-settings-controls)、[浏览器组合样例](../../test/fixtures/addon-v02/addon/settingsContextSettings.ts)和[真实宿主资源行](../../test/fixtures/addon-v02/addon/t02Settings.ts)。
+
+### 为每个系统工具提供配置入口
+
+宿主在 `setup` 里用程序名登记工具，不接受来自笔记的命令或路径。名称限 1–80 个英文字母、数字、`_`、`+` 和 `-`，首字符必须是字母或数字。Windows 自动查找对应的 `.exe`，不需要登记后缀。组件停用时也可配置。
+
+```ts
+function setup(ctx: AddonSetupContext) {
+  const tools = ctx.tools
+  if (!tools?.register('xelatex')) return
+  ctx.channel.handle('compiler.status', () => tools.check('xelatex'))
+}
+```
+
+设置页只传同一个名字，组件 ID 由平台绑定。旧宿主没有 `toolPicker` 时，沿用自绘行或原来的 `status`、`configure` 和可选的 `openDirectory`。
+
+```ts
+function mountCompiler(sdk: VsidianAddonPageSdk, selected: boolean) {
+  const ui = sdk.settingsControls
+  if (!ui?.toolPicker) return
+  const row = ui.resource({
+    kind: 'tool', tool: 'xelatex', label: 'XeLaTeX', required: selected,
+    description: { zh: '将源文件编译为 XDV', en: 'Compile source files to XDV' },
+  })
+  sdk.mountRoot()?.append(row.element)
+  return row
+}
+```
+
+「自动识别」检查执行宿主的 `PATH`，跳过相对目录、工作区和运行包。候选列出完整路径，能从安装目录提取版本线索时一并展示；不启动程序取版本。可手填工作区外的同名程序绝对路径。点击保存才写入本机或当前远程主机，作用域标签不改变保存位置。「重新检测」只核对已保存的位置。
+
+控件 `onState` 和宿主 `tools.onChanged` 接收已核对的状态。`unconfigured` 表示尚未保存；`unavailable` 表示找不到原文件或不可访问；`changed` 表示目标或文件身份变化，需要重新确认路径；`available` 仅表示文件位置已核对。`tools.check(name)` 不弹窗，未登记或已释放时返回 `undefined`。**路径可用不代表有权执行**。见[公开契约](api-reference.md#tool-paths)。
 
 ## 3.7 从围栏所在的笔记读取文件（开发中）
 

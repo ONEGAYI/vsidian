@@ -1362,6 +1362,42 @@ describe('#799 可选设置控件', () => {
     return { ui: sdk.settingsControls!, root, runtime, send, manage, release, h }
   }
 
+  it('#801 工具各自核对已存路径，跨工具、跨代、释放后的复查不能覆盖新状态', async () => {
+    const { ui, root, runtime, send, release } = await setup()
+    expect(ui.toolPicker).toBe(true)
+    const onState = vi.fn()
+    const item = ui.resource({ kind: 'tool', label: 'Draw', tool: 'draw', onState })
+    root.append(item.element)
+    const sent = () => send.mock.calls.at(-1)![0]
+    expect(sent().command).toEqual({ action: 'check', tool: 'draw' })
+    const first = sent().request
+    const accept = (request: number, tool: string, generation = 1) => runtime.accept({
+      kind: 'addonSettings.toolState', addonId: ADDON_ID, generation, request,
+      reply: { state: { tool, host: 'ci', remote: true, status: 'unconfigured' } },
+    })
+    item.update({ kind: 'tool', label: 'Convert', tool: 'convert', required: false, onState })
+    const second = sent().request
+    expect(second).not.toEqual(first)
+    expect(isWebviewToHost(sent())).toBe(true)
+    accept(first, 'draw')
+    accept(second, 'convert', 2)
+    expect(onState).not.toHaveBeenCalled()
+    accept(second, 'convert')
+    expect(item.element.textContent).toContain('远端：ci')
+    expect(item.element.querySelector('[data-tone="neutral"]')?.textContent).toContain('未配置')
+    expect(item.element.querySelectorAll('button')).toHaveLength(2)
+    item.element.querySelector<HTMLButtonElement>('[data-action="recheck"]')!.click()
+    expect(sent().command).toEqual({ action: 'check', tool: 'convert' })
+    await settle()
+    expect(onState).toHaveBeenCalledTimes(1)
+    const count = send.mock.calls.length
+    await release()
+    accept(sent().request, 'convert')
+    item.element.querySelector('button')?.click()
+    expect(onState).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledTimes(count)
+  })
+
   it('不使用时不检查资源；编辑器无此面；释放旧代次后不再响应权限和工具动作', async () => {
     const { ui, runtime, root, send, manage, release } = await setup()
     const editor = harness({ page: 'editor', addonSettingsControls: runtime })

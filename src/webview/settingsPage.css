@@ -607,6 +607,41 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
 .vsidian-control-row .vsidian-settings-select { max-width: 100%; min-height: 26px; margin: 0; }
 .vsidian-control-row progress { width: 108px; max-width: 100%; accent-color: var(--vscode-focusBorder); }
 .vsidian-control-row :disabled { opacity: 0.55; cursor: default; }
+
+/* #801 独立工具路径草稿。原生模态负责焦点范围与返回，不与编辑器浮层竞争。 */
+.vsidian-control-path, .vsidian-tool-candidates code {
+  font: 12px/1.65 var(--vscode-editor-font-family, monospace); overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.vsidian-tool-picker {
+  width: min(560px, 94vw); max-height: 90vh; padding: 20px; border-radius: 8px;
+  border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+  color: var(--vscode-editor-foreground); background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  box-shadow: 0 8px 32px var(--vscode-widget-shadow); overflow-wrap: anywhere;
+}
+.vsidian-tool-picker::backdrop { background: color-mix(in srgb, var(--vscode-editor-background) 60%, transparent); }
+.vsidian-tool-picker h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.vsidian-tool-picker p { margin: 4px 0 0; line-height: 1.65; }
+.vsidian-tool-picker p:not(.vsidian-control-error) { color: var(--vscode-descriptionForeground); }
+.vsidian-tool-picker p:empty { display: none; }
+.vsidian-tool-picker :disabled { opacity: 0.55; cursor: default; }
+.vsidian-tool-path { align-items: flex-end; }
+.vsidian-tool-path label { flex: 1 1 160px; min-width: 0; }
+.vsidian-tool-path input { display: block; width: 100%; max-width: none; min-height: 26px; margin: 6px 0 0; }
+.vsidian-tool-candidates:not(:empty) { margin: 8px 0; }
+.vsidian-tool-candidates label {
+  display: flex; align-items: flex-start; gap: 8px; padding: 10px; border-radius: 6px; cursor: pointer;
+}
+.vsidian-tool-candidates label:hover { background: var(--vscode-list-hoverBackground); }
+.vsidian-tool-candidates label:has(:checked) {
+  background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground);
+}
+.vsidian-tool-candidates input {
+  width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--vscode-focusBorder);
+}
+.vsidian-tool-candidates span { min-width: 0; }
+.vsidian-tool-candidates code { display: block; margin-top: 3px; }
+.vsidian-tool-footer { justify-content: flex-end; padding-bottom: 0; }
+.vsidian-tool-footer button:first-child { margin-right: auto; }
 @media (max-width: 700px) {
   .vsidian-control-section > summary { gap: 8px; }
   .vsidian-control-content { padding-left: 8px; }

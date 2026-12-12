@@ -35,6 +35,7 @@ import { AddonStorageService } from './addonStorageService'
 import type { AddonPasteRuleService } from './addonPasteRuleService'
 import { AddonExportConverterService } from './addonExportConverters'
 import type { AddonResourceSession } from './addonRuntimeResources'
+import type { AddonToolSession } from './addonTools'
 import type { AddonThemeRegisterOutcome } from '../../shared/addonThemes'
 
 /** 登记成功的解析臂（settingsPages/editorPages 只收成功条目） */
@@ -54,6 +55,7 @@ export interface AddonPreferenceStore {
 }
 
 export interface AddonRuntimePorts {
+  tools?(addonId: string, fault: (error: unknown) => void, resources?: AddonResourceSession): AddonToolSession
   runtimeResources?(addonId: string, fault: (error: unknown) => void): AddonResourceSession
   apiVersion: string
   preferences: AddonPreferenceStore
@@ -112,6 +114,7 @@ interface RunContributions {
 }
 
 interface RuntimeRecord {
+  tools?: AddonToolSession
   resources?: AddonResourceSession
   definition: AddonDefinition
   installDir: string | undefined
@@ -321,6 +324,11 @@ export class AddonRuntime {
     if (load?.addonId === addonId && load.generation === generation) return this.records.get(addonId)?.resources
   }
 
+  settingsTools(addonId: string, generation: number): AddonToolSession | undefined {
+    const load = this.desiredSettingsLoad()
+    if (load?.addonId === addonId && load.generation === generation) return this.records.get(addonId)?.tools
+  }
+
   /** 期望装载的设置页计划（无打开项为 null） */
   desiredSettingsLoad(): AddonSettingsLoadPlan | null {
     const addonId = this.settingsOpenAddon
@@ -497,6 +505,9 @@ export class AddonRuntime {
       record.resources = this.ports.runtimeResources?.(addonId, error => {
         if (this.isLive(record, addonId)) this.faultRecord(record, String(error), 'runtime-resources')
       })
+      record.tools = this.ports.tools?.(addonId, error => {
+        if (this.isLive(record, addonId)) this.faultRecord(record, String(error), 'tools')
+      }, record.resources)
       definition.setup?.(this.buildSetupContext(addonId, record))
     } catch (err) {
       this.faultRecord(record, `setup 异常：${String(err)}`, 'setup')
@@ -526,6 +537,7 @@ export class AddonRuntime {
     return {
       addonId,
       apiVersion: this.ports.apiVersion,
+      tools: record.tools?.manager,
       runtimeResources: record.resources?.manager,
       storage: this.ports.storage.storageFor(addonId),
       settings: {
@@ -795,6 +807,7 @@ export class AddonRuntime {
     // 保留设置定义、启用偏好与故障原因（状态可观察）。日志带阶段
     //（T12 诊断：fault/<stage>——组件 + 阶段 + 原因，OutputChannel 单一通道）
     this.releaseRun(record)
+    record.tools?.dispose()
     record.resources?.dispose()
     record.setupHandlers.clear()
     // #404 故障同停用口径注销数据目录 watcher（见 disableAddon 注释）
@@ -830,6 +843,7 @@ export class AddonRuntime {
     const record = this.records.get(addonId)
     if (!record) return
     this.releaseRun(record)
+    record.tools?.dispose()
     record.resources?.dispose()
     // #404 组件记录移除：注销数据目录 watcher（文件数据保留——卸载
     // 清理策略见 shared/addonStorage.ts 头注释）

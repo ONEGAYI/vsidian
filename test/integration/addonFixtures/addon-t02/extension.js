@@ -51,6 +51,8 @@ async function activate(context) {
   definition = {
     setup(setupCtx) {
       stats.setupCount++
+      for (const name of ['xelatex', 'xdvipdfmx', 'pdftocairo']) setupCtx.tools?.register(name)
+      setupCtx.channel.handle('t02.toolStatus', ({ tool }) => setupCtx.tools?.check(tool))
       setupCtx.settings.registerPage({
         entry: 'dist/settings.js',
         css: ['dist/settings.css'],

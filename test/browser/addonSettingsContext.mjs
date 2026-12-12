@@ -256,6 +256,82 @@ try {
   await button('撤销').press('Space')
   assert.equal(await button('申请权限').isVisible(), true)
 
+  // #801 夹具只用公开 resource。逐次回应真实页面请求，故意将旧弹窗的应答留到下一项。
+  const tools = fixtureRoot.locator('.scx-tools')
+  const toolRow = tool => tools.locator(`[data-tool="${tool}"]`)
+  const requests = () => page.evaluate(() => window.sentMessages.filter(m => m.kind === 'addonSettings.tool'))
+  const reply = (request, result) => page.evaluate(({ request, result }) => {
+    window.dispatchEvent(new MessageEvent('message', { source: window, data: {
+      kind: 'addonSettings.toolState', addonId: window.__hostState.mountedPage,
+      generation: window.__loadGeneration, request, reply: result,
+    } }))
+  }, { request, result })
+  const latest = async () => (await requests()).at(-1)
+  const host = { host: 'studio', remote: true }
+  const previousPath = '/usr/local/bin/xelatex'
+  const old = { ...host, tool: 'xelatex', status: 'available', path: previousPath }
+  const original = await requests()
+  assert.deepEqual(original.map(m => m.command.tool), ['xelatex', 'xdvipdfmx', 'pdftocairo'])
+  for (const { request, command } of original) {
+    assert.equal(command.action, 'check')
+    await reply(request, { state: command.tool === old.tool ? old : { ...host, tool: command.tool, status: 'unconfigured' } })
+  }
+  await tools.locator('summary').press('Enter')
+  const dialog = page.getByRole('dialog')
+  const config = tool => toolRow(tool).getByRole('button', { name: '配置', exact: true })
+  const input = dialog.getByRole('textbox')
+  const clickIn = name => dialog.getByRole('button', { name, exact: true }).press('Enter')
+  const auto = () => clickIn('自动识别')
+  for (const tool of ['xelatex', 'xdvipdfmx', 'pdftocairo']) {
+    assert.match(await toolRow(tool).innerText(), /远端：studio/)
+    assert.doesNotMatch(await toolRow(tool).innerText(), /下载|移除/)
+    await config(tool).press('Enter')
+    assert.equal(await input.evaluate(el => el === document.activeElement), true)
+    assert.match(await dialog.innerText(), /远端：studio/)
+    await auto()
+    assert.deepEqual((await latest()).command, { tool, action: 'detect' })
+    await page.keyboard.press('Escape')
+    assert.equal(await config(tool).evaluate(el => el === document.activeElement), true)
+  }
+  const late = await latest()
+  await config('xelatex').click()
+  await reply(late.request, { candidates: [{ path: '/late/program' }], state: old })
+  assert.equal(await input.inputValue(), previousPath)
+  const manual = '/opt/custom/bin/xelatex'
+  const one = { path: '/opt/tex/2025/bin/xelatex', versionHint: '2025' }
+  await input.fill(manual)
+  await auto()
+  await reply((await latest()).request, { candidates: [], state: old })
+  assert.equal(await input.inputValue(), manual)
+  assert.match(await dialog.innerText(), /未找到/)
+  await auto()
+  await reply((await latest()).request, { candidates: [one], state: old })
+  assert.equal(await input.inputValue(), one.path)
+  await clickIn('还原')
+  assert.equal(await input.inputValue(), manual)
+  await auto()
+  await input.fill('/manual/change')
+  await reply((await latest()).request, { candidates: [one], state: old })
+  assert.equal(await input.inputValue(), '/manual/change', '识别晚于手填时不可覆盖')
+  await clickIn('取消')
+  assert.ok((await toolRow('xelatex').innerText()).includes(previousPath))
+  assert.equal((await requests()).some(m => m.command.action === 'save'), false)
+  await config('xelatex').click()
+  await input.fill('/wrong')
+  await clickIn('保存')
+  await reply((await latest()).request, { error: 'invalid' })
+  assert.equal(await input.inputValue(), '/wrong')
+  await input.fill(manual)
+  await clickIn('保存')
+  assert.deepEqual((await latest()).command, { tool: 'xelatex', action: 'save', path: manual })
+  await reply((await latest()).request, { state: { ...old, path: manual } })
+  assert.equal(await dialog.count(), 0)
+  await toolRow('xelatex').getByRole('button', { name: '重新检测' }).click()
+  assert.deepEqual((await latest()).command, { tool: 'xelatex', action: 'check' })
+  await reply((await latest()).request, { state: { ...old, path: manual, status: 'unavailable' } })
+  assert.ok((await toolRow('xelatex').innerText()).includes(manual))
+  await tools.locator('summary').press('Enter')
+
   // ---- #582 真实 SDK 语言消费：首帧与热切换，同一组件实例保留草稿 ----
   assert.equal(await page.evaluate(() => navigator.language), 'en-US', '对照浏览器语言固定为英文')
   const draft = fixtureRoot.locator('.scx-draft')
@@ -299,7 +375,7 @@ try {
     for (const [theme, width] of [['light', 1100], ['dark', 390]]) {
       const dark = theme === 'dark'
       const palette = await page.addStyleTag({ content: dark
-        ? ':root { --vscode-editor-background:#1e1e1e; --vscode-editor-foreground:#ddd; --vscode-panel-border:#474750; --vscode-descriptionForeground:#aaa; --vscode-testing-iconPassed:#6a9955; --vscode-editorWarning-foreground:#cca700; }'
+        ? ':root { --vscode-editor-background:#1e1e1e; --vscode-editor-foreground:#ddd; --vscode-panel-border:#474750; --vscode-descriptionForeground:#aaa; --vscode-testing-iconPassed:#6a9955; --vscode-editorWarning-foreground:#cca700; --vscode-input-background:#333; --vscode-input-foreground:#ddd; --vscode-list-activeSelectionBackground:#094771; --vscode-list-activeSelectionForeground:#fff; }'
         : ':root { --vscode-testing-iconPassed:#247934; --vscode-editorWarning-foreground:#8b5a00; }' })
       await page.setViewportSize({ width, height: 760 })
       // 窄窗顶部导航会压缩主滚动区，逐个按键聚焦时必须可命中；整行留图使用更高的同宽视口。
@@ -340,6 +416,41 @@ try {
         text: lang === 'en' ? ['Off', 'Not installed', 'Built in', 'Not granted'] : ['已关闭', '未下载', '已内置', '未授权'],
         textColor: dark ? 'rgb(221, 221, 221)' : 'rgb(48, 52, 59)',
         focus: [LOCALE_MESSAGES[lang]['addons.control.import'], 'solid', '2px'] }, '状态与动作实际可见且有键盘焦点')
+      const dict = LOCALE_MESSAGES[lang]
+      await tools.locator('summary').press('Enter')
+      await toolRow('pdftocairo').getByRole('button', { name: dict['addons.control.configure'] }).press('Enter')
+      await clickIn(dict['addons.tool.detect'])
+      const candidates = [
+        { path: '/usr/local/2025/bin/pdftocairo', versionHint: '2025' },
+        { path: '/opt/apps/Poppler-25.07.0/Library/bin/with-a-very-long-directory-name/pdftocairo', versionHint: '25.07.0' },
+      ]
+      await reply((await latest()).request, { state: { ...host, tool: 'pdftocairo', status: 'unconfigured' }, candidates })
+      assert.equal(await input.inputValue(), '', '多项不能擅自代选')
+      const options = dialog.getByRole('radio')
+      assert.equal(await options.count(), 2)
+      for (const { path, versionHint } of candidates) {
+        assert.ok((await dialog.innerText()).includes(path))
+        assert.ok((await dialog.innerText()).includes(versionHint))
+      }
+      await options.last().press('Space')
+      assert.equal(await input.inputValue(), candidates[1].path)
+      const paint = await dialog.evaluate(el => {
+        const rect = el.getBoundingClientRect()
+        const cs = getComputedStyle(el)
+        return {
+          visible: rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight &&
+            el.scrollWidth <= el.clientWidth + 1 && cs.color !== cs.backgroundColor,
+          ink: [...el.querySelectorAll('button, label')].every(item => {
+            const box = item.getBoundingClientRect()
+            return box.height >= 16 && box.left >= rect.left && box.right <= rect.right && getComputedStyle(item).visibility === 'visible'
+          }),
+          radius: cs.borderRadius,
+        }
+      })
+      await dialog.screenshot({ path: path.join(artifacts, `tool-picker-${theme}-${lang}.jpg`), quality: 80 })
+      assert.deepEqual(paint, { visible: true, ink: true, radius: '8px' })
+      await page.keyboard.press('Escape')
+      await tools.locator('summary').press('Enter')
       await palette.evaluate(el => el.remove())
     }
     await page.setViewportSize({ width: 1100, height: 760 })
@@ -496,7 +607,7 @@ try {
   assert.ok((await located.innerText({ timeout: 3000 })).includes(ADDON_ID))
 
   assert.deepEqual(errors, [], '页面不得有未捕获异常')
-  console.log('[#553/#582/#792/#799] 组件设置详情浏览器回归通过（双语/明暗/窄窗/键盘/组合控件/权限定位/实例与草稿/作用域/故障恢复/慢装载与重复跳转/唯一高亮/目标页轻提示）')
+  console.log('[#553/#582/#792/#799/#801] 组件设置详情浏览器回归通过（双语/明暗/窄窗/键盘/组合控件/工具识别与复查/权限定位/实例与草稿/作用域/故障恢复/慢装载与重复跳转/唯一高亮/目标页轻提示）')
 } finally {
   assetServer.close()
   await browser.close()

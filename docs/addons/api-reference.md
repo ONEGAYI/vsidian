@@ -75,6 +75,7 @@
     - [`behavior-enabled-state` 行为禁用态只读可见面](#behavior-enabled-state)
   - [4. 设置](#4-设置)
     - [`addon-storage` 组件数据目录与文件监听](#addon-storage)
+    - [`tool-paths` 系统工具路径登记、识别与复查](#tool-paths)
     - [`settings-context` 宿主设置能力面（setup 上下文）](#settings-context)
     - [`settings-definitions` 可序列化设置定义与值校验](#settings-definitions)
     - [`settings-scope` 作用范围解析与存储](#settings-scope)
@@ -263,6 +264,8 @@ export interface AddonDefinition {
 /** 轻量接入上下文（setup 生命周期：设置定义 + 自己的设置入口 + 设置通信。
  *  普通功能停用后保留；故障暂停时回收组件代码——迟到注册被拒） */
 export interface AddonSetupContext extends AddonRegistrationContext {
+  /** 本组件在当前执行机上的系统工具；登记和配置不代表执行授权。 */
+  readonly tools?: AddonToolManager
   /** 组件运行资源管理；手动停用仍可离线安装和预下载。 */
   readonly runtimeResources?: AddonResourceManager
   /** 设置能力面（T04 起含读写与事件；定义归组件隔离范围） */
@@ -640,8 +643,11 @@ export interface AddonSettingsToast {
 
 ```ts
 export interface AddonSettingsControlsFacet {
+  /** 旧宿主只有组件自备 configure 的资源行。 */
+  readonly toolPicker?: true
   expandable(options: AddonExpandableSetting): AddonExpandableControl
   status(options: AddonSettingStatus): AddonSettingsControl<AddonSettingStatus>
+  resource(options: AddonToolResourceItem): AddonSettingsControl<AddonToolResourceItem>
   resource(options: AddonResourceItem): AddonSettingsControl<AddonResourceItem>
   permission(options: AddonPermissionItem): AddonSettingsControl<AddonPermissionItem>
 }
@@ -2151,6 +2157,60 @@ export interface AddonStorageFsPort {
 
 **验证**：`test/unit/addonStorage.test.ts`
 
+### `tool-paths` 系统工具路径登记、识别与复查
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码、设置页 · **引入**：#801
+
+**目标**：宿主 setup.tools 登记本组件使用的程序名；自绘设置页在 settingsControls.toolPicker 可用时以 resource({ kind: "tool", tool, label }) 使用平台的配置窗。保留组件自备 status 和 configure 的调用方式。
+
+语义要点：
+- **适用模式**：仅在执行宿主的绝对 PATH 目录识别，不运行程序、不授予执行权。check 复查已存路径，不搜索替代品；onChanged 在设置页核对或保存后通知。
+- **坐标与数据形状**：路径按机器、组件、程序分开保存，不进入工作区和资源包。Windows 查同名 .exe，Unix 保留入口与实际目标。排除工作区及其链接目标。
+- **生命周期**：登记及订阅随 setup 存续；普通停用仍可配置。旧面板、过期装载和未登记程序无权操作。控件 onState 回传已核对的路径状态。
+- **错误与拒绝**：未登记或已释放时 check 返回 undefined。unconfigured 为未保存，unavailable 为无法定位，changed 需重新确认，available 只表示路径核验通过。
+- **呈现形态**：显示宿主和路径。识别只填草稿；多项显示完整路径和可得的安装目录版本线索，零项可手填。保存才生效，取消、重新检测和过期识别均不覆盖原值。
+
+签名事实源：`src/shared/addonTools.ts`
+
+```ts
+/** 宿主的 setup 代次内有效。手动停用不影响配置；不接受工作区路径、参数或命令行。 */
+export interface AddonToolManager {
+  /** 不带目录和扩展名的程序名；重复、非法或代次已释放时拒绝。 */
+  register(tool: string): boolean
+  /** 只复核本宿主已保存的路径。未登记或已释放时返回 undefined。 */
+  check(tool: string): Promise<AddonToolState | undefined>
+  /** 设置页保存或重新检测后通知。 */
+  onChanged(listener: (state: AddonToolState) => void): { dispose(): void }
+}
+
+/** #801 只报告路径状态，不是程序的执行许可。 */
+export interface AddonToolState {
+  readonly tool: string
+  readonly host: string
+  readonly remote: boolean
+  readonly status: 'unconfigured' | 'available' | 'unavailable' | 'changed'
+  /** 保存过的完整路径。程序不再可用时保留，方便更正。 */
+  readonly path?: string
+}
+```
+
+签名事实源：`src/shared/addonSettingsUi.ts`
+
+```ts
+/** 配置由平台维护；旧的 status + configure 形式仍可直接使用。 */
+export interface AddonToolResourceItem {
+  readonly kind: 'tool'
+  /** 本组件 setup.tools.register 登记的程序名。 */
+  readonly tool: string
+  readonly label: AddonLocalizedText
+  readonly description?: AddonLocalizedText
+  readonly required?: boolean
+  onState?(state: AddonToolState): void
+}
+```
+
+**验证**：`test/addonApi/publicApiConsumer.ts`、`test/unit/addonTools.test.ts`、`test/unit/addonWiring.test.ts`、`test/unit/addonPageLoader.test.ts`、`test/browser/addonSettingsContext.mjs`、`test/integration/suite/addonT02Cases.ts`
+
 ### `settings-context` 宿主设置能力面（setup 上下文）
 
 **分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码 · **引入**：#351（T02 页面入口）、#353（T04 读写）、#472（分组声明）、#590（两层显式值）
@@ -3188,6 +3248,8 @@ export interface AddonResourceReader extends AddonResourceObserver {
 /** 轻量接入上下文（setup 生命周期：设置定义 + 自己的设置入口 + 设置通信。
  *  普通功能停用后保留；故障暂停时回收组件代码——迟到注册被拒） */
 export interface AddonSetupContext extends AddonRegistrationContext {
+  /** 本组件在当前执行机上的系统工具；登记和配置不代表执行授权。 */
+  readonly tools?: AddonToolManager
   /** 组件运行资源管理；手动停用仍可离线安装和预下载。 */
   readonly runtimeResources?: AddonResourceManager
   /** 设置能力面（T04 起含读写与事件；定义归组件隔离范围） */

@@ -151,6 +151,16 @@ V08（#792）已实现为编辑器 `sdk.settingsNavigation?.open` 与自绘设�
 - `node test/browser/addonSettingsContext.mjs`：真实设置页装载[公开消费夹具](../../test/fixtures/addon-v02/addon/settingsContextSettings.ts)，通过 390px 暗色与 1100px 亮色的中英文键盘、状态图标、进度、选版和权限定位检查。宿主消息由浏览器夹具提供。
 - `VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=#799` 运行 `npm run test:integration`。VS Code 1.82.3 中，编辑器请求实际展开并定位自绘行；同次装载的仅离线资源显示本机、未安装和导入动作。返回编辑器核对 `view.state.paint.toast`。真实系统确认、Remote SSH 和屏幕阅读器见[人工清单](manual-verification.md)。
 
+#### 系统工具路径（V11，[#801](https://github.com/ONEGAYI/vsidian/issues/801)）
+
+- 宿主 `setup.tools?.register(name)` 声明程序，设置页通过 [`settingsControls.resource`](../addons/developer-guide.md#为每个系统工具提供配置入口) 组合。本地及远程都按执行宿主检查，机器身份、组件与程序名共同确定 `globalState` 键，设置同步、工作区覆盖和离线包均不参与。先核对当前面板及装载代次，保存前再次核对；识别、取消和复查都不写入。
+- [宿主路径服务](../../src/host/addons/addonTools.ts) 仅接受绝对路径和已登记的程序名。逐项查宿主 `PATH`，不调用 shell 或程序本身；Windows 只查 `.exe`，Unix 检查可执行位。调用入口和链接目标都排除工作区及组件运行资源目录。展示安装目录的版本线索，不把目录年份当成程序版本。
+- V12 使用本次注册的 `record.tools?.resolve(name)`，仅在已保存的路径仍匹配时取得 `path`（保留多调用名）、`realPath` 和 `identity`（文件设备、节点、大小与时间）。换路径、换文件、重定向链接或释放组件后不能使用旧结果。执行前仍须复核调用代次、实际目标、来源和授权，并落实第 4.3 节 的隔离。
+
+复现：`npx vitest run test/unit/addonTools.test.ts test/unit/addonWiring.test.ts test/unit/addonPageLoader.test.ts -t "#801"` 验证跨机、跨组件、手填、文件替换、链接和过期装载；`node test/browser/addonSettingsContext.mjs` 验证 390px 暗色和 1100px 亮色的中英文候选、零结果、还原、迟到响应和键盘焦点。设置 `VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=#801` 运行 `npm run test:integration`，在三项都已安装的机器上加 `VSIDIAN_TEST_NATIVE_TOOLS=1` 强制检查实际命中。
+
+2026-12-12 Windows / VS Code 1.82.3 实测：XeLaTeX 和 xdvipdfmx 各填入 TeX Live 2025 的一个路径；pdftocairo 跳过首个 `.cmd` 包装，列出 TeX Live 2025 和 Poppler 25.07.0 下的两个完整路径，选择前输入框为空。三项在保存前都未配置，保存和复查后都保留所选路径。测试使用临时配置目录，未执行候选。SSH 实机见[人工清单](manual-verification.md)。
+
 ## 6. 图形生命周期与导出
 
 - 沿用[图形化代码块交互](graphic-code-block-interaction.md)。实时预览中光标或选区触及围栏只显源码，不逐键渲染；离开后按视口恢复，保持查找显形、折叠和图形本体防误触。兼容大小写与别名的匹配须由使用方选择加入，不全局改写已有精确匹配规则；语言冲突沿用提供者选择和停用恢复。

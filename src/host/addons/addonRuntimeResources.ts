@@ -103,6 +103,11 @@ export class AddonResourceSession {
     this.preferences = ports.preferences
   }
 
+  /** 自定义目录也不能成为系统工具的来源。 */
+  get packageRoot(): string {
+    return join(this.preferences.root ?? this.ports.defaultRoot, 'runtime-resources')
+  }
+
   readonly manager: AddonResourceManager = {
     register: manifests => this.register(manifests),
     check: () => this.result(() => this.scan()),

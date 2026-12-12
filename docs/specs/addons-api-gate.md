@@ -142,6 +142,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 两份原始比较报告为 `out/test/merge-v04-v09/preanchor-v09.json` 与 `preanchor-v04.json`。按字节冻结规则单独发射组合基线（42 条目、7 组、26 个签名模块），保留 9 条版本记录与原有检查规则。两项能力均列入 Unreleased，已发行 API 仍为 1.8.0。
 
+**系统工具路径重锚**（V11 / #801，2026-12-12）：功能提交 `887f08c4899513358c3665a0e02c925f7909296f` 为 `AddonSetupContext` 增加可选 `tools`，为 `AddonSettingsControlsFacet` 增加可选 `toolPicker` 和 `resource` 的工具名重载，保留原有调用方式。旧锚 `ab2b3623` 复验通过，候选仅签名文本校验失败（`out/test/v11/preanchor.json`，两个声明、三个条目引用）。从功能提交单独发射基线，新增 `tool-paths`，保护 42 条目、7 组、26 个声明模块；基线复验与兼容检查十项通过。检查器、9 条发行记录与宿主 API 1.8.0 不变，新增能力记入 Unreleased。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：

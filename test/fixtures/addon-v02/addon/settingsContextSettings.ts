@@ -107,6 +107,16 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
     const access = ui.permission({ ...scope, granted: false, request })
     row.content.append(pack.element, bundled.element, access.element)
     root.append(row.element)
+    if (ui.toolPicker) {
+      const tools = ui.expandable({ label: { zh: '系统工具', en: 'System tools' } })
+      tools.element.classList.add('scx-tools')
+      for (const [tool, label] of [['xelatex', 'XeLaTeX'], ['xdvipdfmx', 'xdvipdfmx'], ['pdftocairo', 'pdftocairo']]) {
+        const item = ui.resource({ kind: 'tool', tool, label, required: false })
+        item.element.dataset.tool = tool
+        tools.content.append(item.element)
+      }
+      root.append(tools.element)
+    }
   }
   // #792 等控件挂好再订阅。无须读平台 DOM，也不自行计时、弹气泡或猜滚动容器。
   context.onLocateTarget((target) => {

@@ -27,6 +27,7 @@ import type { AddonPasteRulesRegisterResult } from '../../shared/addonPasteRules
 import type { AddonThemesRegistrationFacet } from '../../shared/addonThemes'
 import type { AddonExportConvertersContextApi } from '../../shared/addonExportApi'
 import type { AddonResourceManager, AddonResourceReader } from '../../shared/addonRuntimeResources'
+import type { AddonToolManager } from '../../shared/addonTools'
 
 /** 注册表宿主端口（vscode 层注入） */
 export interface AddonRegistryPorts {
@@ -90,6 +91,8 @@ export interface AddonSettingsContextApi {
 /** 轻量接入上下文（setup 生命周期：设置定义 + 自己的设置入口 + 设置通信。
  *  普通功能停用后保留；故障暂停时回收组件代码——迟到注册被拒） */
 export interface AddonSetupContext extends AddonRegistrationContext {
+  /** 本组件在当前执行机上的系统工具；登记和配置不代表执行授权。 */
+  readonly tools?: AddonToolManager
   /** 组件运行资源管理；手动停用仍可离线安装和预下载。 */
   readonly runtimeResources?: AddonResourceManager
   /** 设置能力面（T04 起含读写与事件；定义归组件隔离范围） */

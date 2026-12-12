@@ -21,6 +21,7 @@ import { isEditOriginMeta, type EditOriginList, type EditOriginMeta } from './ed
 import { isAddonLoaderStats, isAddonPageDirective, isAddonPageOutbound } from './addonPage'
 import { isAddonSettingsLocateTarget, isAddonSettingsToast, type AddonSettingsLocateTarget, type AddonSettingsToast } from './addonSettingsContextApi'
 import { isSettingsResourceCommand, isSettingsResourceSnapshot, type SettingsResourceCommand, type SettingsResourceSnapshot } from './addonSettingsResources'
+import { isToolCommand, isToolReply, type ToolCommand, type ToolReply } from './addonTools'
 import { isAddonBehaviorEnabledStateBroadcast, isAddonBehaviorInfo, parseAddonBehaviorStateStore } from './addonBehaviors'
 import { parseBehaviorQueryFilter, type BehaviorQueryFilter } from './behaviorFilterQuery'
 import { isAddonRenderersRegisteredPayload, isAddonRenderersTablePayload } from './addonRenderers'
@@ -1265,6 +1266,7 @@ export type HostToWebview =
    *  装载器安装后经 addonPage.ready 上报，宿主按 desired 幂等推送 */
   | { kind: 'addonPage.directive'; directive: import('./addonPage').AddonPageDirective }
   | { kind: 'addonSettings.resourceState'; addonId: string; generation: number; snapshot: SettingsResourceSnapshot }
+  | { kind: 'addonSettings.toolState'; addonId: string; generation: number; request: number; reply: ToolReply }
   /** T07（#356）输入行为状态下发（宿主 → 编辑器 webview）：行为顺序
    *  覆盖与逐项开关的持久状态（shared/addonBehaviors 的 state 形态）。
    *  webview 重载（addonPage.ready）与宿主状态变化时推送；null = 无
@@ -2496,6 +2498,7 @@ type WebviewMessage =
   /** #792 编辑器装载器注入所属组件与代次；目标不能指定其他组件。 */
   | { kind: 'addonSettings.navigate'; addonId: string; generation: number; target: AddonSettingsLocateTarget; toast?: AddonSettingsToast }
   | ({ kind: 'addonSettings.resources'; addonId: string; generation: number } & SettingsResourceCommand)
+  | { kind: 'addonSettings.tool'; addonId: string; generation: number; request: number; command: ToolCommand }
   /** #351 T02 页面装载器出站消息（内层为 AddonPageOutbound：loaded/
    *  unloaded/faulted/channel.request）；宿主路由通道请求并回执 */
   | { kind: 'addonPage.outbound'; outbound: import('./addonPage').AddonPageOutbound }
@@ -5804,6 +5807,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
       return isString(v.addonId) && isString(v.key)
     case 'addonSettings.resources':
       return isString(v.addonId) && isPositiveInt(v.generation) && isSettingsResourceCommand(v)
+    case 'addonSettings.tool':
+      return isString(v.addonId) && isPositiveInt(v.generation) && isPositiveInt(v.request) && isToolCommand(v.command)
     case 'addonSettings.navigate':
       return isString(v.addonId) && isPositiveInt(v.generation) && isAddonSettingsLocateTarget(v.target) &&
         (v.toast === undefined || isAddonSettingsToast(v.toast))
@@ -6920,6 +6925,8 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       )
     case 'addonSettings.resourceState':
       return isString(v.addonId) && isPositiveInt(v.generation) && isSettingsResourceSnapshot(v.snapshot)
+    case 'addonSettings.toolState':
+      return isString(v.addonId) && isPositiveInt(v.generation) && isPositiveInt(v.request) && isToolReply(v.reply)
     case 'addonPage.directive':
       // #351 T02 装载指令内层守卫（单一事实源在 shared/addonPage）
       return isAddonPageDirective(v.directive)

@@ -1,6 +1,7 @@
 /** #799 自绘设置页可选控件。文字为纯文本或组件多语言映射，不开放内部 DOM 结构。 */
 import type { AddonLocalizedText } from './addonSettings'
 import type { AddonResourceState } from './addonRuntimeResources'
+import type { AddonToolState } from './addonTools'
 
 export interface AddonSettingsControl<T> {
   readonly element: HTMLElement
@@ -59,9 +60,23 @@ export type AddonPermissionItem = {
   | { readonly granted: true; revoke?(): void }
 )
 
+/** 配置由平台维护；旧的 status + configure 形式仍可直接使用。 */
+export interface AddonToolResourceItem {
+  readonly kind: 'tool'
+  /** 本组件 setup.tools.register 登记的程序名。 */
+  readonly tool: string
+  readonly label: AddonLocalizedText
+  readonly description?: AddonLocalizedText
+  readonly required?: boolean
+  onState?(state: AddonToolState): void
+}
+
 export interface AddonSettingsControlsFacet {
+  /** 旧宿主只有组件自备 configure 的资源行。 */
+  readonly toolPicker?: true
   expandable(options: AddonExpandableSetting): AddonExpandableControl
   status(options: AddonSettingStatus): AddonSettingsControl<AddonSettingStatus>
+  resource(options: AddonToolResourceItem): AddonSettingsControl<AddonToolResourceItem>
   resource(options: AddonResourceItem): AddonSettingsControl<AddonResourceItem>
   permission(options: AddonPermissionItem): AddonSettingsControl<AddonPermissionItem>
 }

@@ -3,9 +3,11 @@ import { resolveLocalizedText, type LocalizedText } from '../shared/localizedTex
 import { addonPermissionConsumer } from '../shared/permissions'
 import type { HostToWebview, WebviewToHost } from '../shared/protocol'
 import type { SettingsResourceCommand, SettingsResourceSnapshot } from '../shared/addonSettingsResources'
+import { isToolName, type AddonToolState, type ToolCommand, type ToolReply } from '../shared/addonTools'
+import { openToolPicker } from './addonToolPicker'
 import type {
   AddonExpandableControl, AddonExpandableSetting, AddonPermissionItem, AddonResourceItem,
-  AddonSettingStatus, AddonSettingsControl, AddonSettingsControlsFacet,
+  AddonSettingStatus, AddonSettingsControl, AddonSettingsControlsFacet, AddonToolResourceItem,
 } from '../shared/addonSettingsUi'
 
 const copy = (text: LocalizedText) => resolveLocalizedText(text, currentLocaleLang())
@@ -59,8 +61,8 @@ function replaceRow(element: HTMLElement, ...children: HTMLElement[]) {
   }
 }
 
-type ResourceMessage = Extract<HostToWebview, { kind: 'addonSettings.resourceState' }>
-type ResourceRequest = Extract<WebviewToHost, { kind: 'addonSettings.resources' }>
+type ResourceMessage = Extract<HostToWebview, { kind: 'addonSettings.resourceState' | 'addonSettings.toolState' }>
+type ResourceRequest = Extract<WebviewToHost, { kind: 'addonSettings.resources' | 'addonSettings.tool' }>
 
 export class AddonSettingsControlsRuntime {
   private readonly pages = new Map<string, PageControls>()
@@ -72,19 +74,23 @@ export class AddonSettingsControlsRuntime {
   attach(addonId: string, generation: number, fault: (error: unknown) => void): AddonSettingsControlsFacet {
     const page = new PageControls(generation, fault,
       command => this.post({ kind: 'addonSettings.resources', addonId, generation, ...command }),
+      (request, command) => this.post({ kind: 'addonSettings.tool', addonId, generation, request, command }),
       () => this.manage(addonPermissionConsumer(addonId)))
     this.pages.set(addonId, page)
     return {
       expandable: options => page.expandable(options),
       status: options => page.status(options),
-      resource: options => page.resource(options),
+      toolPicker: true,
+      resource: page.resource.bind(page),
       permission: options => page.permission(options),
     }
   }
 
   accept(message: ResourceMessage): void {
     const page = this.pages.get(message.addonId)
-    if (page?.generation === message.generation) page.refresh(message.snapshot)
+    if (page?.generation !== message.generation) return
+    if (message.kind === 'addonSettings.toolState') page.acceptTool(message.request, message.reply)
+    else page.refresh(message.snapshot)
   }
 
   releaseAddon(addonId: string): void {
@@ -102,11 +108,15 @@ class PageControls implements AddonSettingsControlsFacet {
   private disposed = false
   private subscribed = false
   private snapshot?: SettingsResourceSnapshot
+  private toolRequest = 0
+  private readonly tools = new Map<number, (reply: ToolReply) => void>()
+  private picker?: ReturnType<typeof openToolPicker>
 
   constructor(
     readonly generation: number,
     private readonly fault: (error: unknown) => void,
     private readonly send: (command: SettingsResourceCommand) => void,
+    private readonly sendTool: (request: number, command: ToolCommand) => void,
     private readonly manage: () => void,
   ) {}
 
@@ -115,8 +125,16 @@ class PageControls implements AddonSettingsControlsFacet {
     for (const paint of [...this.painters.values()]) paint(true)
   }
 
+  acceptTool(request: number, reply: ToolReply): void {
+    const receive = this.tools.get(request)
+    this.tools.delete(request)
+    receive?.(reply)
+  }
+
   dispose(): void {
     this.disposed = true
+    this.picker?.close()
+    this.tools.clear()
     this.offLocale()
     this.painters.clear()
   }
@@ -210,7 +228,84 @@ class PageControls implements AddonSettingsControlsFacet {
     })
   }
 
-  resource(initial: AddonResourceItem) {
+  private tool(initial: AddonToolResourceItem) {
+    const element = node('div', 'vsidian-control-row')
+    let tool: string | undefined
+    let state: AddonToolState | undefined
+    let error: ToolReply['error']
+    let pending = 0
+    let notify = initial.onState
+    const reset = () => {
+      if (this.picker?.owner === element) this.picker.close()
+      this.tools.delete(pending)
+      state = error = undefined
+    }
+    const request = (command: ToolCommand, receive: (reply: ToolReply) => void) => {
+      this.tools.delete(pending)
+      pending = ++this.toolRequest
+      this.tools.set(pending, receive)
+      this.sendTool(pending, command)
+    }
+    const refresh = (reply: ToolReply) => {
+      if (reply.state && reply.state.tool !== tool) return
+      state = reply.state
+      error = reply.error
+      this.painters.get(element)?.(false)
+      const callback = notify
+      const current = state
+      if (current && callback) this.invoke(element, () => callback({ ...current }))
+    }
+    const row = this.control(element, initial, (options, resources) => {
+      if (resources) return
+      notify = options.onState
+      if (tool !== options.tool) {
+        reset()
+        tool = options.tool
+        if (isToolName(tool)) request({ action: 'check', tool }, refresh)
+        else error = 'unknown'
+      }
+      const name = copy(options.label)
+      const title = node('div', 'vsidian-control-label', name)
+      const status = node('span', 'vsidian-control-status')
+      const actions = node('div', 'vsidian-addons-actions')
+      if (options.description) title.append(node('div', 'vsidian-control-detail', copy(options.description)))
+      if (state) {
+        const current = state
+        const location = t(state.remote ? 'addons.control.remote' : 'addons.control.local', { host: state.host })
+        title.append(node('div', 'vsidian-control-detail', location))
+        if (state.path) title.append(node('div', 'vsidian-control-path', state.path))
+        const tone = state.status === 'available' ? 'ready' : options.required === false ? 'neutral' : 'warning'
+        paintStatus(status, { tone, text: t('addons.tool.' + state.status) })
+        actions.append(this.button(element, 'configure', () => {
+          this.picker?.close()
+          this.picker = openToolPicker(element, name, location, current, request, refresh, () => {
+            this.tools.delete(pending)
+            this.picker = undefined
+          })
+        }))
+      } else {
+        paintStatus(status, error ? { tone: 'error', text: error === 'unknown' ? t('addons.tool.unknown') : word('failed') }
+          : { tone: 'busy', text: word('checking') })
+      }
+      if ((state || error) && isToolName(options.tool)) {
+        actions.append(this.button(element, 'recheck', () => {
+          paintStatus(status, { tone: 'busy', text: word('checking') })
+          request({ action: 'check', tool: options.tool }, refresh)
+        }))
+        if (state?.status === 'available') {
+          actions.append(this.button(element, 'open', () => request({ action: 'open', tool: options.tool }, refresh)))
+        }
+      }
+      if (state && error) title.append(node('div', 'vsidian-control-error', word('failed')))
+      replaceRow(element, title, status, actions)
+    })
+    return { ...row, dispose: () => { reset(); row.dispose() } }
+  }
+
+  resource(initial: AddonToolResourceItem): AddonSettingsControl<AddonToolResourceItem>
+  resource(initial: AddonResourceItem): AddonSettingsControl<AddonResourceItem>
+  resource(initial: AddonResourceItem | AddonToolResourceItem) {
+    if (initial.kind === 'tool' && !('configure' in initial)) return this.tool(initial)
     const element = node('div', 'vsidian-control-row')
     let version: string | undefined
     let resource: string | undefined
