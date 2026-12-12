@@ -9,7 +9,7 @@ import {
   classifyMinimapLine, isMinimapCalloutTitle, MINIMAP_MAX_COLUMNS, MINIMAP_QUOTE_PREFIX,
   MINIMAP_WIDTH_DEFAULT, MINIMAP_WIDTH_MAX, MINIMAP_WIDTH_MIN, MINIMAP_WIDTH_STEP,
   minimapPositionAtY, minimapProgressAtY, minimapRowPitch, minimapScaleForWidth, normalizeMinimapWidth,
-  planMinimapScrollbar, planMinimapViewport, projectMinimapHeights,
+  planMinimapGit, planMinimapScrollbar, planMinimapViewport, projectMinimapHeights,
   projectMinimapLines, shouldShowMinimap, type MinimapLine, type MinimapLineContext, type MinimapLineProjection,
   type MinimapHeightProjection, type MinimapLineRange, type MinimapViewport,
 } from '../shared/minimapPlan'
@@ -20,10 +20,11 @@ import { highlightCodeRanges, HIGHLIGHT_MAX_LINES } from './codeHighlight'
 import type { FindMatch } from './findSession'
 import { foldableSpansCached, headingFoldField } from './headingFold'
 import { liveDecorationsField } from './liveDecorations'
+import { gitGutterLines } from './liveGitGutter'
 import { mathBlocksField } from './liveMath'
 import { mermaidFencesField } from './liveMermaid'
 import { bindLocale } from './localeDom'
-import { MinimapRaster, type MinimapPaintMarker, type MinimapPaintRow } from './minimapRaster'
+import { MinimapGitRaster, MinimapRaster, type MinimapPaintMarker, type MinimapPaintRow } from './minimapRaster'
 import { MinimapDomSnapshots, type MinimapPreview, type MinimapPreviewSeed,
   type MinimapSnapshot, type MinimapSourceRegion, type MinimapSourceStructure } from './minimapSnapshots'
 import type { VirtualReadingView } from './readingVirtualView'
@@ -269,6 +270,8 @@ export class EditorMinimap {
   private readonly events = new AbortController()
   private readonly observer: ResizeObserver | undefined
   private raster?: MinimapRaster
+  private gitRaster?: MinimapGitRaster
+  private lastGitPaint?: readonly unknown[]
   private box?: MinimapViewport
   private railTravel = 0
   private thumbHeight = 0
@@ -397,6 +400,7 @@ export class EditorMinimap {
       this.snapshots.pause()
       this.box = undefined
       this.reading = reading
+      if (reading) this.clearGit()
       // 先更新占位、原生竖条与浮层锚点；画布在下一帧按新正文绘制。
       this.syncVisibility()
     }
@@ -424,7 +428,14 @@ export class EditorMinimap {
     this.schedule()
   }
 
+  private clearGit(): void {
+    this.gitRaster?.canvas.remove()
+    this.gitRaster = undefined
+    this.lastGitPaint = undefined
+  }
+
   private resetRasterPalette(): void {
+    this.clearGit()
     this.raster?.invalidatePalette()
     this.lastPaint = undefined
   }
@@ -441,6 +452,7 @@ export class EditorMinimap {
     }
     if (windowChanged || update.selectionSet) this.cancelLiveJump()
     if (windowChanged || update.selectionSet || update.geometryChanged || update.viewportChanged ||
+        (this.overviewVisible && update.startState.field(gitGutterLines, false) !== update.state.field(gitGutterLines, false)) ||
         update.startState.field(liveDecorationsField, false)?.tree !== update.state.field(liveDecorationsField, false)?.tree) {
       this.schedule()
     }
@@ -506,6 +518,7 @@ export class EditorMinimap {
       this.options.layoutChanged()
     }
     if (!shown) {
+      this.clearGit()
       this.cancelLiveJump()
       if (this.box) this.snapshots.pause()
       this.box = undefined
@@ -589,7 +602,18 @@ export class EditorMinimap {
     })
     const hits = this.options.hits()
     const cursor = this.reading ? 0 : state.doc.lineAt(state.selection.main.head).number
-    const paintKey = [rows, zoom, scale, width, height, cursor, hits, box.rowPitch, box.offset, heights]
+    // 只消费 Live 已校验、按开关装配的快照。单独的 Git 消息不会改变正文行缓存。
+    const git = this.reading ? undefined : state.field(gitGutterLines, false)
+    if (git?.length) {
+      const key = [git, projection, box.rowPitch, box.offset, heights, scale, height]
+      if (!same(this.lastGitPaint, key)) {
+        this.gitRaster ??= new MinimapGitRaster(this.element)
+        this.gitRaster.paint(planMinimapGit(git, projection, box, scale, height), scale)
+        this.lastGitPaint = key
+      }
+    } else this.clearGit()
+    const cursorX = this.gitRaster?.canvas.width ?? 1
+    const paintKey = [rows, zoom, scale, width, height, cursor, cursorX, hits, box.rowPitch, box.offset, heights]
     if (same(this.lastPaint, paintKey)) return
     this.lastPaint = paintKey
     this.raster ??= new MinimapRaster(this.canvas, this.probe)
@@ -629,7 +653,7 @@ export class EditorMinimap {
     this.raster.paint(rows, box, zoom, scale, width, height, cursor, ({ from, to }) => {
       const hit = hits[lowerBound(hits, hit => hit.to <= from)]
       return !!hit && hit.from <= to
-    }, images, markers)
+    }, images, markers, cursorX)
     this.lastPaintMs = performance.now() - drawing
   }
 
@@ -662,7 +686,9 @@ export class EditorMinimap {
       document.elementFromPoint(thumbRect.left + thumbRect.width / 2, thumbRect.top + thumbRect.height / 2) === this.thumb &&
       thumbStyle.visibility === 'visible' && thumbStyle.backgroundColor !== 'rgba(0, 0, 0, 0)'
     const nativeVerticalGutter = this.surface.offsetWidth - this.surface.clientWidth
-    return { ...pixel, visible, scrollbarPainted, nativeVerticalGutter, sliderPainted, sliderColor: sliderStyle.backgroundColor, visibleLines: projection?.lines ?? 0,
+    return { ...pixel, visible, gitPixels: visible ? this.gitRaster?.inspect() ?? 0 : 0,
+      scrollbarPainted, nativeVerticalGutter, sliderPainted, sliderColor: sliderStyle.backgroundColor,
+      visibleLines: projection?.lines ?? 0,
       firstSourceLine: box && projection ? projection.rowToSource(box.firstRow) : 0,
       lastSourceLine: box && projection ? projection.rowToSource(box.lastRow) : 0,
       previewMounts: this.snapshots.previewMounts, mountedCaptures: this.snapshots.mountedCaptures,

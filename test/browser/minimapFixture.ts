@@ -2,9 +2,11 @@ import { EditorSelection, StateEffect, StateField } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType } from '@codemirror/view'
 import { WebviewSyncController } from '../../src/webview/syncController'
 import { isWebviewToHost, type WebviewToHost } from '../../src/shared/protocol'
+import { computeGitGutterDiff, type GitGutterResult } from '../../src/shared/gitGutterDiff'
 import { installLocale } from '../../src/shared/i18n'
 import { en } from '../../src/shared/locales/en'
 import '../../src/webview/main.css'
+import '../../src/webview/editorThemes.css'
 import 'katex/dist/katex.min.css'
 
 installLocale('en', en)
@@ -28,6 +30,10 @@ controller.mount(document.querySelector<HTMLElement>('#app')!)
 const host = (message: unknown) => controller.handleHostMessage(message)
 const view = controller.getView()!
 let settings: Record<string, unknown> = { 'editor.lineNumbers': false }
+let gitGeneration = 0
+function publishGit(lines: GitGutterResult, sessionId = 'minimap') {
+  host({ kind: 'gitGutter.update', sessionId, documentVersion: 1, generation: ++gitGeneration, lines })
+}
 let snippetVersion = 0
 let snippetUrl: string | undefined
 
@@ -61,8 +67,12 @@ class Specimen extends WidgetType {
 
 Object.assign(window, {
   minimapFixture: {
-    init(text: string) {
-      host({ kind: 'init', sessionId: 'minimap', docUri: 'file:///minimap.md', version: 1, text })
+    git: publishGit,
+    gitDiff(baseline: string) {
+      publishGit(computeGitGutterDiff(baseline, baseline, view.state.doc.toString()))
+    },
+    init(text: string, sessionId = 'minimap') {
+      host({ kind: 'init', sessionId, docUri: 'file:///' + sessionId + '.md', version: 1, text })
       host({ kind: 'settings.snapshot', values: settings })
     },
     settings(patch: Record<string, unknown>) {

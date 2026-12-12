@@ -3129,6 +3129,8 @@ export interface HtmlFadedPaint {
 }
 
 export interface MinimapPaintProbe {
+  /** 预览地图左缘变更条实际非透明像素数。 */
+  gitPixels?: number
   scrollbarPainted?: boolean
   nativeVerticalGutter?: number
   visible: boolean
@@ -4406,6 +4408,7 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       isString(v.editorTheme.color) && isString(v.editorTheme.heading1Color))) &&
     (v.minimap === undefined || (isObject(v.minimap) &&
       typeof v.minimap.visible === 'boolean' && typeof v.minimap.sliderPainted === 'boolean' &&
+      (v.minimap.gitPixels === undefined || isNonNegativeInt(v.minimap.gitPixels)) &&
       (v.minimap.scrollbarPainted === undefined || typeof v.minimap.scrollbarPainted === 'boolean') &&
       (v.minimap.nativeVerticalGutter === undefined || isNonNegativeInt(v.minimap.nativeVerticalGutter)) &&
       isString(v.minimap.sliderColor) && isNonNegativeInt(v.minimap.inkPixels) &&

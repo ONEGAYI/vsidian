@@ -1,6 +1,6 @@
 /** 窄画布上的微缩字符像素。样式解析只在主题/片段变化时，像素读回只在测试时。 */
 import { MINIMAP_MAX_COLUMNS, minimapColumnWidth, type MinimapLine, type MinimapLineKind,
-  type MinimapMappedSpan, type MinimapViewport } from '../shared/minimapPlan'
+  type MinimapMappedSpan, type MinimapViewport, type MinimapGitPixels } from '../shared/minimapPlan'
 import type { MinimapDomBitmap } from './minimapDomCapture'
 
 export interface MinimapPaintMarker { y: number; bottom: number; cursor: boolean }
@@ -26,6 +26,7 @@ interface PlainFrame {
   pixelZoom: number
   scale: number
   cursor: number
+  cursorX: number
   hits: readonly boolean[]
 }
 
@@ -73,9 +74,9 @@ function canvasContext(doc: Document, width: number, height: number): CanvasRend
   return canvas.getContext('2d', { willReadFrequently: true })!
 }
 
-function resolvePalette(probe: HTMLElement): Palette {
+function colorResolver(probe: HTMLElement) {
   const sample = canvasContext(probe.ownerDocument, 1, 1)
-  const resolve = (color: string): number => {
+  return (color: string): number => {
     probe.style.color = color
     const computed = getComputedStyle(probe).color
     sample.clearRect(0, 0, 1, 1)
@@ -83,6 +84,10 @@ function resolvePalette(probe: HTMLElement): Palette {
     sample.fillRect(0, 0, 1, 1)
     return new Uint32Array(sample.getImageData(0, 0, 1, 1).data.buffer)[0]!
   }
+}
+
+function resolvePalette(probe: HTMLElement): Palette {
+  const resolve = colorResolver(probe)
   const background = 'var(--vsidian-minimap-background, Canvas)'
   const foreground = 'var(--vscode-editor-foreground, CanvasText)'
   const find = 'var(--vscode-minimap-findMatchHighlight, var(--vscode-charts-orange, var(--vscode-charts-yellow, var(--vsidian-find-match-current-background))))'
@@ -111,6 +116,64 @@ function resolvePalette(probe: HTMLElement): Palette {
     cursorInk: mix(cursor, 94),
     cursorBand: mix(cursor, 25),
     highlight: mix('var(--vscode-charts-yellow, var(--vsidian-highlight-background, ' + foreground + '))', 30),
+  }
+}
+
+const GIT_WIDTH = 3
+
+/** 独立的透明窄层，Git 更新不必重合成富块或重画纯文本。 */
+export class MinimapGitRaster {
+  readonly canvas = document.createElement('canvas')
+  private readonly ctx = this.canvas.getContext('2d', { willReadFrequently: true })!
+  private readonly colors
+  private frame?: ImageData
+
+  constructor(parent: HTMLElement) {
+    this.canvas.className = 'vsidian-minimap-git'
+    this.canvas.setAttribute('aria-hidden', 'true')
+    this.canvas.style.width = GIT_WIDTH + 'px'
+    parent.append(this.canvas)
+    const resolve = colorResolver(this.canvas)
+    const palette = (suffix: string) => ({
+      added: resolve('var(--vsidian-git-gutter-added' + suffix + ')'),
+      modified: resolve('var(--vsidian-git-gutter-modified' + suffix + ')'),
+      deleted: resolve('var(--vsidian-git-gutter-deleted' + suffix + ')'),
+    })
+    this.colors = { unstaged: palette(''), staged: palette('-staged') }
+  }
+
+  paint(ink: MinimapGitPixels, scale: number): void {
+    const width = Math.round(GIT_WIDTH * scale)
+    const height = ink.unstaged.length
+    if (!this.frame || this.canvas.width !== width || this.canvas.height !== height) {
+      this.canvas.width = width
+      this.canvas.height = height
+      this.frame = this.ctx.createImageData(width, height)
+    }
+    const pixels = new Uint32Array(this.frame.data.buffer)
+    pixels.fill(0)
+    const stripe = Math.round(scale)
+    for (let y = 0; y < height; y++) {
+      const solid = ink.unstaged[y], staged = ink.staged[y]
+      const start = y * width, end = start + width
+      const split = solid && staged ? start + Math.ceil(width / 2) : end
+      if (solid) pixels.fill(this.colors.unstaged[solid], start, split)
+      // 斜纹即使在没有次级色的旧宿主也能分辨。双层时左实右斜。
+      if (staged) {
+        for (let i = solid ? split : start; i < end; i++) {
+          if ((i - start + y) % (2 * stripe) < stripe) pixels[i] = this.colors.staged[staged]
+        }
+      }
+    }
+    this.ctx.putImageData(this.frame, 0, 0)
+  }
+
+  inspect(): number {
+    const { width, height } = this.canvas
+    const rgba = this.ctx.getImageData(0, 0, width, height).data
+    let count = 0
+    for (let i = 3; i < rgba.length; i += 4) if (rgba[i]) count++
+    return count
   }
 }
 
@@ -224,7 +287,7 @@ export class MinimapRaster {
 
   paint(rows: readonly MinimapPaintRow[], box: MinimapViewport, zoom: number, scale: number, width: number, height: number,
     cursor: number, rowHasHit: (row: MinimapPaintRow) => boolean,
-    images: readonly MinimapPaintImage[], markers: readonly MinimapPaintMarker[]): void {
+    images: readonly MinimapPaintImage[], markers: readonly MinimapPaintMarker[], cursorX: number): void {
     const { rowPitch: pitch, offset, heights } = box
     if (!this.frame || this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width
@@ -244,7 +307,7 @@ export class MinimapRaster {
       previous.pixelZoom === pixelZoom && previous.scale === scale && previous.rows.length === rows.length &&
       previous.rows[0]?.row === rows[0]?.row ? previous : undefined
     const hits = plain ? rows.map(rowHasHit) : undefined
-    this.plainFrame = hits && { rows, pitch, offset, pixelZoom, scale, cursor, hits }
+    this.plainFrame = hits && { rows, pitch, offset, pixelZoom, scale, cursor, cursorX, hits }
     if (!reuse) this.pixels!.fill(p.background)
     let dirtyTop = height, dirtyBottom = 0
     const pad = Math.round(7 * pixelZoom)
@@ -256,7 +319,8 @@ export class MinimapRaster {
       const caret = row.source === cursor
       if (reuse) {
         const old = reuse.rows[i]!
-        if (old.text === row.text && reuse.hits[i] === hit && (old.source === reuse.cursor) === caret) continue
+        if (old.text === row.text && reuse.hits[i] === hit && (old.source === reuse.cursor) === caret &&
+            (!caret || reuse.cursorX === cursorX)) continue
       }
       const local = (heights?.yOfRow(row.row) ?? (row.row - 1) * pitch) - offset
       const y = Math.round(local * scale)
@@ -308,7 +372,7 @@ export class MinimapRaster {
       }
       // 两种指示器占不同侧边，命中与光标同一行时都可见。
       if (hit) this.rect(width - gutter - 1, width - 1, y, bottom, p.findInk)
-      if (caret) this.rect(1, 1 + gutter, y, bottom, p.cursorInk)
+      if (caret) this.rect(cursorX, cursorX + gutter, y, bottom, p.cursorInk)
     }
     const ctx = this.ctx
     if (reuse) {
@@ -334,7 +398,7 @@ export class MinimapRaster {
       const y = Math.round((mark.y - offset) * scale)
       const h = Math.max(1, Math.round((mark.bottom - offset) * scale) - y)
       ctx.fillStyle = pixelColor(mark.cursor ? p.cursorInk : p.findInk)
-      ctx.fillRect(mark.cursor ? 1 : width - gutter - 1, y, gutter, h)
+      ctx.fillRect(mark.cursor ? cursorX : width - gutter - 1, y, gutter, h)
     }
   }
 
