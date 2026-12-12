@@ -12794,6 +12794,7 @@ export class WebviewSyncController {
           state: el.getAttribute(MERMAID_STATE_ATTR),
           color: content && content.closest(`[${GRAPHIC_PROVIDER_ATTR}]`) === el ? getComputedStyle(content).backgroundColor : null,
           width: rect ? rect.width : 0,
+          ...(content instanceof HTMLImageElement && content.naturalWidth > 0 && { imageWidth: content.naturalWidth }),
         }
       })
     const rendererSvgCounts = graphicSvgCountByOwner(rendererScope)

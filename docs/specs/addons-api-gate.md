@@ -193,6 +193,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **自定义运行资源来源重锚**（V09 / #799、V06 / #797，2026-12-12）：功能提交 `6599a450fc9c6f5389be0396a52e405283db44e6` 为 `AddonResourceManager` 增加可选的 `setCustomSource`，并在 `runtime-resources.autoRules` 说明显式来源与自动候选的区别。旧锚 `c1052eed` 可信复验通过；候选比较只报上述签名与语义文本两处变化（`out/test/v09src/preanchor.json`）。由功能提交独立发射基线，仍为 47 条目、7 组、28 个签名模块、9 条版本记录，复验及十项兼容检查通过。保留旧调用、检查器和发行台账，能力列入 Unreleased。
 
+**从渲染诊断定位源码**（V04 / #796、Block Renderers R09，2026-12-12）：旧锚 `6599a450` 可信复验通过，候选仅 `renderers-register` 的 `AddonRendererMountContext` 新增可选 `revealLine` 引起签名文本变化。原调用方式与生效条件不变。由功能提交 `452cfb7bca7f09df6fb66cb13ddd5b2560997143` 独立发射基线（47 条目、7 组、28 个签名模块），复验与十项兼容检查均通过。新增能力列入 Unreleased，保留 9 条发行记录、API 1.8.0 与检查规则。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：

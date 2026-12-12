@@ -1,11 +1,12 @@
 // 仅在测试副本中包一层 activate，准备与工具设置、授权确认同型的持久记录。
 // 本体 bundle、页面和组件均无本测试专属入口；实际查询、运行与失效仍走生产路径。
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir, hostname, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import * as vscode from 'vscode'
-import { AddonToolSession } from '../../../src/host/addons/addonTools'
+import { AddonToolSession, toolLocationStore } from '../../../src/host/addons/addonTools'
 import { PermissionService, permissionStore } from '../../../src/host/permissionService'
 import { RendererExecution } from '../../../src/host/rendererExecution'
 
@@ -13,7 +14,6 @@ const host = require('./out/extension.js')
 export const deactivate = host.deactivate
 
 export async function activate(context) {
-  const api = await host.activate(context)
   const root = vscode.workspace.workspaceFolders[0].uri.fsPath
   const home = homedir()
   assert.equal(root, join(home, 'vault'))
@@ -25,8 +25,21 @@ export async function activate(context) {
     identity, host: hostname(), remote: true,
     path: () => process.env.PATH,
     blockedRoots: () => [root, context.globalStorageUri.fsPath],
-    get: k => globalState.get(k), update: (k, value) => globalState.update(k, value),
+    ...toolLocationStore(context.globalStorageUri.fsPath, globalState),
   }
+  // 模拟再次打开时已有机器配置；在组件首次检查工具前保存，不替它申请执行许可。
+  const config = context.asAbsolutePath('configureTools.json')
+  if (existsSync(config)) {
+    const { id, names } = JSON.parse(await readFile(config, 'utf8'))
+    const session = new AddonToolSession(id, ports, error => { throw error })
+    for (const tool of names) {
+      assert(session.manager.register(tool))
+      const path = join(process.env.V13_BIN, tool)
+      assert.equal((await session.run({ action: 'save', path, tool }, () => true)).state?.status, 'available')
+    }
+    session.dispose()
+  }
+  const api = await host.activate(context)
   const permissions = machine => new PermissionService(machine, permissionStore(globalState), () => root)
   const records = permissions(identity)
   const refresh = () => vscode.commands.executeCommand('onegayi.vsidian._test.permissions')

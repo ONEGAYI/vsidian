@@ -267,7 +267,7 @@ export function renderGraphicIntoContainer(
         if (container.isConnected && mounted.get(container)?.lease === lease) remountGraphicContainer(container, mode)
       })
       mounted.set(container, { lease, registration: resolved.registration })
-      resolved.registration.mount(container, code, { language: lang, mode, ...(lease && { source: lease.source }) })
+      resolved.registration.mount(container, code, { language: lang, mode, ...mountSource(lease) })
       // mount 是同步入口：返回即视为本次挂载完成，容器状态交平台标记
       //（chrome 按钮组与既有 CSS 的 rendered 态选择器因此对组件容器同样
       //  生效）。mount 抛出未捕获异常 → T12 上报全组件故障（停用后内置
@@ -362,6 +362,10 @@ export function renderGraphicBlockInto(
   }
 }
 
+function mountSource(lease?: SourceLease) {
+  return lease && { source: lease.source, ...(lease.revealLine && { revealLine: lease.revealLine }) }
+}
+
 /** 释放只在临时阶段挂载的提供者实例；不扫描或重挂任何主视图容器。 */
 export function releaseGraphicBlocks(root: ParentNode): void {
   if (root instanceof HTMLElement && root.hasAttribute(GRAPHIC_PROVIDER_ATTR)) releaseOwner(root)
@@ -417,7 +421,7 @@ export function refreshAddonGraphicBlocks(root: ParentNode): void {
     if (registration.refresh) {
       try {
         const lease = mounted.get(el)?.lease
-        registration.refresh(el, code, { language, mode, ...(lease && { source: lease.source }) })
+        registration.refresh(el, code, { language, mode, ...mountSource(lease) })
         continue
       } catch (err) {
         // 组件 refresh 抛错不中断本轮其余容器的主题联动（对齐 mount 的
@@ -461,7 +465,8 @@ const NON_PAINTED_TAGS = new Set(['STYLE', 'SCRIPT', 'LINK', 'META', 'TITLE', 'N
  * 1. 显式断言锚（fixture 组件的 t09-box / data-t09-renderer）——组件
  *    作者声明的观测标记语义最强；
  * 2. 容器内首个 svg——真 SVG 绘制产物的最强证据；
- * 3. 首个非 UA 隐藏、非 display:none 且带非空文本的叶子元素——error
+ * 3. 已解码的 img——组件可通过图片隔离 SVG，不计入内联 svg 数量；
+ * 4. 首个非 UA 隐藏、非 display:none 且带非空文本的叶子元素——error
  *    占位文本等仍可观测（区分渲染成败靠 builtinSvg/addonSvg 计数与
  *    svg 代表元素，不靠 width 归零）。
  */
@@ -473,6 +478,9 @@ export function graphicRendererContentEl(container: HTMLElement): Element | null
   const svg = container.querySelector('svg')
   if (svg !== null) {
     return svg
+  }
+  for (const image of container.querySelectorAll('img')) {
+    if (image.complete && image.naturalWidth > 0 && getComputedStyle(image).display !== 'none') return image
   }
   for (const child of Array.from(container.querySelectorAll<HTMLElement>('*'))) {
     if (child.childElementCount !== 0 || (child.textContent ?? '').trim() === '') {

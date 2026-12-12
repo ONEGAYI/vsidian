@@ -62,6 +62,8 @@ export interface AddonRendererCandidate extends AddonRendererProviderInfo {
 export interface AddonRendererMountContext {
   /** 仅在真实来源可绑定时提供；释放后失效。 */
   readonly source?: AddonRendererSource
+  /** 选择 usesSource 的 Live 挂载/刷新：在本容器的真实手势中定位到围栏正文第 line 行（从 1 开始）。 */
+  revealLine?(line: number, event: Event): boolean
   language: string
   /** 目标视图模式（组件未支持的模式不会收到调用） */
   mode: AddonRendererMode

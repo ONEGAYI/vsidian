@@ -2745,6 +2745,7 @@ export interface AddonRendererDependencyChange {
 - **适用模式**：live / reading 非空子集；组件未支持的模式不会收到调用（模式资格筛选在挂载之前完成）。
 - **生命周期**：生效表广播回来后才承担挂载（顺序由宿主决定，不靠脚本装载竞速）；接管切换、容器退场、停用或故障时 release（重复无害）；平台保证容器不跨生效代次复用——旧代次容器退场即与组件代码无关。
 - **错误与拒绝**：声明非法或代次已终结时拒绝（返回 no-op 句柄，不构成组件故障）。
+- **自动规则**：选择 usesSource 的 Live 挂载和刷新可提供 revealLine(line, event)。真实手势同步定位到本次围栏正文第 line 行，从 1 起算；过期、挂点不符或越界时返回 false。阅读、取图与释放不提供。
 
 签名事实源：`src/shared/addonRenderers.ts`
 
@@ -2801,6 +2802,8 @@ export interface AddonRendererProviderInfo {
 export interface AddonRendererMountContext {
   /** 仅在真实来源可绑定时提供；释放后失效。 */
   readonly source?: AddonRendererSource
+  /** 选择 usesSource 的 Live 挂载/刷新：在本容器的真实手势中定位到围栏正文第 line 行（从 1 开始）。 */
+  revealLine?(line: number, event: Event): boolean
   language: string
   /** 目标视图模式（组件未支持的模式不会收到调用） */
   mode: AddonRendererMode
@@ -2814,7 +2817,7 @@ export interface AddonRendererCandidate extends AddonRendererProviderInfo {
 }
 ```
 
-**验证**：`test/unit/addonRenderers.test.ts`、`test/unit/addonRenderersWeb.test.ts`、`test/integration/suite/addonT09Cases.ts`
+**验证**：`test/unit/addonRenderers.test.ts`、`test/unit/addonRenderersWeb.test.ts`、`test/integration/suite/addonT09Cases.ts`、`test/addonApi/publicApiConsumer.ts`、`test/unit/rendererSources.test.ts`
 
 ### `renderer-selection` 确定性选择、自动接管与首选恢复
 

@@ -467,6 +467,21 @@ if (refs) sdk.renderers?.register({
 
 旧宿主先检测 `references`；不选择 `usesSource` 的渲染器仍只收到原挂载上下文与两个取图参数。参见[可编译示例](../../test/addonApi/publicApiConsumer.ts)和[公开消费夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)。
 
+### 从诊断跳到围栏正文
+
+选择 `usesSource: true` 后，实时预览的 `mount` 和 `refresh` 可收到 `context.revealLine`。例如解析器报告 `code` 第 2 行有错：
+
+```ts
+if (context.revealLine) {
+  const button = document.createElement('button')
+  button.textContent = '定位错误'
+  button.onclick = event => { context.revealLine?.(2, event) }
+  container.append(button)
+}
+```
+
+直接传按钮的真实事件，不要先等待异步调用。行号从正文第一行算起，不含开围栏。成功时当前视图显示源码并把光标放在该行内容开头，跳过引用前缀。行号越界、挂载已失效或手势不可用时返回 `false`。阅读模式、取图和释放没有此方法；导言或外部文件错误无法映射到正文时只显示诊断。
+
 ### 让图表支持复制与单图导出
 
 在 `sdk.renderers.register` 中声明 `exportFormats: ['svg']`，并由 `exportSvg` 返回完整 SVG。平台用同一份产物提供弹窗、SVG 和 PNG 文件导出，以及「复制图片」和「复制 SVG 源码」。无需注册菜单、读写剪贴板或声明 PNG。引用其他文件的图表应使用本次回调的 `context.source`，不能复用另一篇同码围栏的产物。

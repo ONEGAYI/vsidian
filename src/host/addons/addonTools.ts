@@ -1,4 +1,5 @@
-import { access, constants, realpath, stat } from 'node:fs/promises'
+import { access, constants, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
 import { basename, delimiter, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import { isProgramProfile, type AddonProgramProfile } from '../../shared/rendererExecution'
@@ -22,6 +23,33 @@ interface ToolLocation {
   path: string
   realPath: string
   identity: string
+}
+
+/** VS Code 1.82 的 globalState 在连续保存后会回放旧的整表快照。程序路径按执行机、
+ * 组件、工具分别原子落盘，避免丢失先前选择；未迁移的旧配置仍从原键读取。 */
+export function toolLocationStore(root: string, legacy: { get(key: string): unknown }): Pick<ToolPorts, 'get' | 'update'> {
+  // 用定长分段的十六进制编码，避免大小写碰撞、保留名和路径字符。
+  const file = (key: string) => join(root, 'tool-paths', ...Buffer.from(key).toString('hex').match(/.{1,120}/g)!, 'path.json')
+  return {
+    async get(key) {
+      try { return JSON.parse(await readFile(file(key), 'utf8')) }
+      catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'ENOENT' ? legacy.get(key) : undefined
+      }
+    },
+    async update(key, value) {
+      const target = file(key)
+      const temp = join(dirname(target), randomUUID() + '.tmp')
+      await mkdir(dirname(target), { recursive: true })
+      try {
+        await writeFile(temp, JSON.stringify(value), { flag: 'wx', mode: 0o600 })
+        await rename(temp, target)
+      } catch (error) {
+        await unlink(temp).catch(() => {})
+        throw error
+      }
+    },
+  }
 }
 
 export interface RendererProgram extends ToolLocation {
@@ -129,13 +157,13 @@ export class AddonToolSession {
     if (!this.tools.has(tool)) return
     const { host, remote } = this.ports
     const key = this.key(tool)
-    const saved = this.ports.get(key) as ToolLocation | undefined
+    const saved = await this.ports.get(key) as ToolLocation | undefined
     if (!saved || typeof saved.path !== 'string') return { state: { tool, host, remote, status: 'unconfigured' } }
     const path = saved.path
     const live = await this.inspect(tool, path, await this.blockedRoots())
     if (!this.tools.has(tool)) return
     // 另一窗口可能在文件复核期间换掉配置，旧路径即使完好也不再交给执行方。
-    const latest = this.ports.get(key) as ToolLocation | undefined
+    const latest = await this.ports.get(key) as ToolLocation | undefined
     if (!latest || latest.path !== path || latest.realPath !== saved.realPath || latest.identity !== saved.identity) {
       return { state: { tool, host, remote, path: latest?.path, status: latest ? 'changed' : 'unconfigured' } }
     }

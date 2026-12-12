@@ -78,6 +78,10 @@ async function prepare() {
     const { publisher, name } = JSON.parse(readFileSync(join(asset('extension'), 'package.json'), 'utf8'))
     const id = publisher + '.' + name
     assert(/^[\w-]+\.[\w-]+$/.test(id) && id.toLowerCase() !== 'onegayi.vsidian')
+    if (custom.configureTools) {
+      assert(Array.isArray(custom.configureTools) && custom.configureTools.every(t => typeof t === 'string' && /^[\w-]+$/.test(t)))
+      save(join(host, 'configureTools.json'), { id, names: custom.configureTools })
+    }
     copyFixture(asset('extension'), join(extensions, id))
     copyFixture(asset('vault'), join(stage, 'vault'))
     copyFixture(asset('tools'), join(stage, 'tools.tar.gz'))
