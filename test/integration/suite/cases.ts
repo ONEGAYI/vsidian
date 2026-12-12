@@ -21528,6 +21528,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
   }],
 
   ['Git 装订线（#782 T03）：真实暂存、未保存编辑与设置持久化', async () => {
+    const previous = await vscode.commands.executeCommand<Record<string, unknown>>(CMD.getSettings)
     const repo = await mkdtemp(nodePath.join(wsDir, 'git-gutter-782-'))
     const file = nodePath.relative(wsDir, nodePath.join(repo, 'tracked.md'))
     const uri = wsUri(file)
@@ -21553,7 +21554,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       git('add', '--', 'tracked.md')
       git('-c', 'user.name=Vsidian Test', '-c', 'user.email=vsidian@example.invalid', 'commit', '-m', 'test: initial fixture')
 
-      await waitSettings({ [GIT_GUTTER_KEY]: false })
+      await waitSettings({ [GIT_GUTTER_KEY]: false, 'editor.minimapLive': true })
       await openWithEditor(file)
       await waitSessionReady(file)
       await waitViewState(file, empty)
@@ -21565,7 +21566,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       edit.replace(uri, document.lineAt(2).range, 'stage this line')
       assert(await vscode.workspace.applyEdit(edit), '真实宿主写入首处变更')
       assert(await document.save(), '首处变更保存到工作树')
-      await waitViewState(file, changed(3, 'unstaged', 'solid'))
+      await waitViewState(file, v => changed(3, 'unstaged', 'solid')(v) && !!v.paint?.minimap?.gitPixels)
       git('add', '--', 'tracked.md')
       const stagedPaint = await waitViewState(file, changed(3, 'staged', 'striped'))
       assert(stagedPaint.paint!.gitGutter!.items.every(item => item.layer === 'staged'),
@@ -21596,11 +21597,12 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await waitViewState(file, v => v.settings?.[GIT_GUTTER_KEY] === true && changed(3, 'staged', 'striped')(v))
 
       await waitSettings({ [GIT_GUTTER_KEY]: false })
-      await waitViewState(file, v => v.settings?.[GIT_GUTTER_KEY] === false && empty(v))
+      await waitViewState(file, v => v.settings?.[GIT_GUTTER_KEY] === false && empty(v) &&
+        v.paint?.minimap?.visible === true && v.paint.minimap.gitPixels === 0)
     } finally {
       if (document?.isDirty) await document.save()
       await closeFixtureTab()
-      await waitSettings({ [GIT_GUTTER_KEY]: false })
+      await waitSettings({ [GIT_GUTTER_KEY]: false, 'editor.minimapLive': previous['editor.minimapLive'] })
       await rm(repo, { recursive: true, force: true })
     }
   }],

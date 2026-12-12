@@ -1,4 +1,6 @@
 // 预览地图的行与滚动几何。这里不读 DOM/CM6；源码行与地图行均为 1 基。
+import type { GitGutterBar, GitGutterLayer, GitGutterLine, GitGutterResult } from './gitGutterDiff'
+
 export const MINIMAP_WIDTH_MIN = 60
 export const MINIMAP_WIDTH_MAX = 200
 export const MINIMAP_WIDTH_STEP = 10
@@ -36,6 +38,7 @@ interface VisibleRun extends MinimapLineRange {
 }
 
 export interface MinimapLineProjection {
+  sourceLines: number
   lines: number
   rowToSource(row: number): number
   sourceToRow(line: number): number | null
@@ -76,7 +79,7 @@ export function projectMinimapLines(lines: number, hidden: readonly MinimapLineR
     return lo - 1
   }
   return {
-    lines: count,
+    sourceLines: lines, lines: count,
     rowToSource(row) {
       const index = clamp(row, 1, count) - 1
       const run = visible[indexAt(index, 'before')]
@@ -233,6 +236,87 @@ export function minimapPositionAtY(viewport: MinimapViewport, y: number, lines: 
 
 export function minimapRowAtY(viewport: MinimapViewport, y: number, lines: number): number {
   return minimapPositionAtY(viewport, y, lines).row
+}
+
+type GitInk = GitGutterBar['kind'] | 'deleted'
+export type MinimapGitPixels = Record<GitGutterLayer, (GitInk | undefined)[]>
+
+interface GitRun extends GitGutterLine { endLine?: number }
+const gitRuns = new WeakMap<GitGutterResult, readonly GitRun[]>()
+
+// 整篇新增或粗粒度 hunk 可能有十万条。仅在窗口含密集变更时按快照合并一次，
+// 避免每帧逐条给同一折叠标题/缩印着色。删除锚点必须独占一行，不能随连续段移动。
+function compactGitRuns(changes: GitGutterResult): readonly GitRun[] {
+  const cached = gitRuns.get(changes)
+  if (cached) return cached
+  const runs: GitRun[] = []
+  for (const mark of changes) {
+    if (!mark.bar || mark.deletedTop || mark.deletedBottom) {
+      runs.push(mark)
+      continue
+    }
+    const prev = runs.at(-1)
+    if (prev?.endLine === mark.line - 1 && prev.bar?.kind === mark.bar.kind &&
+        prev.bar.layer === mark.bar.layer && prev.stagedBar?.kind === mark.stagedBar?.kind) {
+      prev.endLine = mark.line
+    } else {
+      runs.push({ ...mark, endLine: mark.line })
+    }
+  }
+  gitRuns.set(changes, runs)
+  return runs
+}
+
+function firstGitRun(runs: readonly GitRun[], first: number): number {
+  let lo = 0, hi = runs.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    const mark = runs[mid]!
+    if ((mark.endLine ?? mark.line) < first) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+/** 二分定位落入地图窗口的稀疏变更。折叠行投给折叠标题，富块沿用点击的分段高度。
+ * 每层按设备像素合并：删除 > 修改 > 新增，未暂存和已暂存互不覆盖。 */
+export function planMinimapGit(
+  changes: GitGutterResult, projection: MinimapLineProjection, box: MinimapViewport, scale: number, height: number,
+): MinimapGitPixels {
+  const pixels: MinimapGitPixels = { unstaged: new Array(height), staged: new Array(height) }
+  const first = projection.rowToSource(box.firstRow)
+  const last = box.lastRow < projection.lines ? projection.rowToSource(box.lastRow + 1) - 1 : projection.sourceLines
+  const y = (row: number) => ((box.heights?.yOfRow(row) ?? (row - 1) * box.rowPitch) - box.offset) * scale
+  const edge = Math.max(1, Math.round(scale))
+  const paint = (layer: GitGutterLayer, kind: GitInk, from: number, to: number) => {
+    const rows = pixels[layer]
+    for (let i = Math.max(0, from); i < Math.min(to, height); i++) {
+      if (!rows[i] || rows[i] === 'added' || kind === 'deleted') rows[i] = kind
+    }
+  }
+
+  const index = firstGitRun(changes, first)
+  const dense = (changes[index + height]?.line ?? Infinity) <= last
+  const runs: readonly GitRun[] = dense ? compactGitRuns(changes) : changes
+  for (let i = dense ? firstGitRun(runs, first) : index; i < runs.length; i++) {
+    const mark = runs[i]!
+    if (mark.line > last) break
+    const start = y(projection.projectBoundary(mark.line))
+    const end = y(projection.projectBoundary(mark.endLine ?? mark.line) + 1)
+    if (end <= 0 || start >= height) continue
+    // 压缩到不足一个像素时保留中心所在像素；文末删除向行内画，不能丢在画布外。
+    const top = Math.round(start) < Math.round(end) ? Math.round(start) : Math.floor((start + end) / 2)
+    const bottom = Math.max(top + 1, Math.round(end))
+    if (mark.bar) paint(mark.bar.layer, mark.bar.kind, top, bottom)
+    if (mark.stagedBar) paint('staged', mark.stagedBar.kind, top, bottom)
+    for (const deletion of [mark.deletedTop, mark.stagedDeletedTop]) {
+      if (deletion) paint(deletion.layer, 'deleted', top, Math.min(bottom, top + edge))
+    }
+    for (const deletion of [mark.deletedBottom, mark.stagedDeletedBottom]) {
+      if (deletion) paint(deletion.layer, 'deleted', Math.max(top, bottom - edge), bottom)
+    }
+  }
+  return pixels
 }
 
 export function minimapProgressAtY(y: number, grabOffset: number, travel: number): number {

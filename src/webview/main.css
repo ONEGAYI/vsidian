@@ -781,9 +781,20 @@ body.vscode-light #app {
   cursor: col-resize;
 }
 
+/* 变更条贴地图自身左缘，叠在分隔线之上，所有命中仍交给原有热区。 */
+.vsidian-minimap-git {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  pointer-events: none;
+  forced-color-adjust: none;
+}
+
 .vsidian-minimap-resizer::before {
   content: '';
   position: absolute;
+  z-index: 1;
   inset: 0 auto 0 0;
   width: 2px;
   background: transparent;

@@ -14,6 +14,13 @@ describe('主 Live Git 装订线 CSS 契约', () => {
     }
   })
 
+  it('地图变更条贴左缘，零占位、零指针命中', () => {
+    const ink = rule('.vsidian-minimap-git')
+    expect(ink).toContain('position: absolute')
+    expect(ink).toContain('left: 0')
+    expect(ink).toContain('pointer-events: none')
+  })
+
   it('列宽恒为零；绝对定位的标记按行号间距或正文留白锚定', () => {
     const gutter = rule('.vsidian-git-gutter')
     expect(gutter).toMatch(/\bwidth: 0;/)
