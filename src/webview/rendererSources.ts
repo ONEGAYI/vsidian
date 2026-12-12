@@ -2,7 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { scanFenceSpans } from '../shared/mermaid'
 import type { AddonRendererMode } from '../shared/addonRenderers'
 import {
-  isRendererRequest, type AddonRendererReferences, type AddonRendererSource,
+  isRendererRequest, type AddonRendererDependencyChange, type AddonRendererReferences, type AddonRendererSource,
   type ReferenceAction, type ReferenceResult, type RendererBinding,
   type RendererReply, type RendererRequest, type RendererTarget,
 } from '../shared/rendererReferences'
@@ -46,11 +46,38 @@ interface ActiveSource extends SourceLease {
   addonId: string
   generation: number
   container?: HTMLElement
+  token?: string
+  watches: Map<number, DependencyListener>
+  intersection?: IntersectionObserver
+  visible: boolean
   listeners: Set<() => void>
   invalidate(): void
+  bind(): Promise<{ token?: string; partition?: string; reason?: 'no-source' | 'expired' | 'denied' }>
   access(action: ReferenceAction, reference: string): Promise<ReferenceResult>
   bound?(reply: Extract<RendererReply, { kind: 'rendererSource.bound' }>): void
   pending: Map<number, (result: ReferenceResult) => void>
+}
+
+interface DependencyListener {
+  notify(change: AddonRendererDependencyChange): void
+  deferred?: AddonRendererDependencyChange['kind']
+}
+
+/** 阅读和 Live 都会在视口外预挂载。一个围栏的所有依赖共享同一可见性观察。 */
+function observeMount(record: ActiveSource): void {
+  if (!record.container || record.intersection || typeof IntersectionObserver !== 'function') return
+  record.visible = false
+  record.intersection = new IntersectionObserver((entries, observer) => {
+    if (observer !== record.intersection) return
+    record.visible = entries.at(-1)?.isIntersecting === true
+    if (!record.visible) return
+    for (const watch of record.watches.values()) {
+      const kind = watch.deferred
+      watch.deferred = undefined
+      if (kind) watch.notify({ kind, visible: true })
+    }
+  })
+  record.intersection.observe(record.container)
 }
 
 const expired = { status: 'expired' } as const
@@ -108,10 +135,40 @@ export class RendererSources {
       },
       read: (source, reference) => read(source, reference, 'read'),
       request: (source, reference, event) => read(source, reference, 'request', event),
+      cachePartition: async source => {
+        const record = lookup(source)
+        if (!record) return
+        const bound = await record.bind()
+        return bound.token && active() && record.current() ? bound.partition : undefined
+      },
       onDidInvalidate: (source, listener) => {
         const record = lookup(source)
         record?.listeners.add(listener)
         return { dispose: () => { record?.listeners.delete(listener) } }
+      },
+      watch: (source, reference, listener) => {
+        const record = lookup(source)
+        // 只在已有读取凭据的挂载中订阅。取图用的是独立快照，没有挂载视口。
+        if (!record?.container || !record.token || !record.current()) return { dispose() {} }
+        const key = { id: source.id, watchId: ++this.requestSeq, token: record.token, addonId, generation }
+        const request = { kind: 'rendererSource.watch', ...key, reference } as const
+        if (!isRendererRequest(request)) return { dispose() {} }
+        record.watches.set(key.watchId, {
+          notify(change) {
+            if (!active() || !record.current()) return
+            try { listener(change) } catch { /* 单个观察者不阻断其他依赖。 */ }
+          },
+        })
+        observeMount(record)
+        this.send(request)
+        return { dispose: () => {
+          if (!record.watches.delete(key.watchId)) return
+          if (!record.watches.size) {
+            record.intersection?.disconnect()
+            record.intersection = undefined
+          }
+          this.send({ kind: 'rendererSource.unwatch', ...key })
+        } }
       },
     }
   }
@@ -126,10 +183,14 @@ export class RendererSources {
     let binding: Promise<Extract<RendererReply, { kind: 'rendererSource.bound' }>> | undefined
     const record: ActiveSource = {
       source: Object.freeze({ id }), addonId, generation, container, view: snapshot?.view, listeners: new Set(), pending: new Map(),
+      watches: new Map(), visible: true,
       current: () => this.active.get(id) === record && owner() &&
         (!container || container.isConnected) && (!snapshot || snapshot.current()),
       release: () => {
         if (!this.active.delete(id)) return
+        record.intersection?.disconnect()
+        record.intersection = undefined
+        record.watches.clear()
         if (binding) this.send({ kind: 'rendererSource.release', id })
         record.bound?.({ kind: 'rendererSource.bound', id, reason: 'expired' })
         for (const done of record.pending.values()) done(expired)
@@ -143,11 +204,11 @@ export class RendererSources {
         record.release()
         invalidate()
       },
-      access: async (action, reference) => {
+      bind: async () => {
         // CM 与阅读视口在 mount 返回后才把节点放入文档、设定实时位置。
         await Promise.resolve()
-        if (!snapshot) return { status: 'no-source' }
-        if (!record.current()) return expired
+        if (!snapshot) return { reason: 'no-source' }
+        if (!record.current()) return { reason: 'expired' }
         if (!binding) {
           let index = snapshot.revision && this.fences.get(snapshot.revision)
           if (!index) {
@@ -156,16 +217,19 @@ export class RendererSources {
           }
           const spans = index.filter(span => span.info.trim() === language && span.code === code)
           let position: number | undefined
-          try { position = snapshot.position?.() } catch { return expired }
+          try { position = snapshot.position?.() } catch { return { reason: 'expired' } }
           const span = spans.find(s => s.from === position) ?? (spans.length === 1 ? spans[0] : undefined)
-          if (!span) return expired
+          if (!span) return { reason: 'expired' }
           const info: RendererBinding = { addonId, generation, providerId, language, code, mode,
             target: snapshot.target, version: snapshot.version, from: span.from }
           const request = { kind: 'rendererSource.bind', id, binding: info } as const
-          if (!isRendererRequest(request)) return { status: 'denied' }
+          if (!isRendererRequest(request)) return { reason: 'denied' }
           binding = new Promise(resolve => { record.bound = resolve; this.send(request) })
         }
-        const { token, reason } = await binding
+        return binding
+      },
+      access: async (action, reference) => {
+        const { token, reason } = await record.bind()
         if (!token || !record.current()) return { status: reason ?? 'expired' }
         const reqId = ++this.requestSeq
         const request = { kind: 'rendererSource.access', id, token, reqId, addonId, generation, action, reference } as const
@@ -181,8 +245,18 @@ export class RendererSources {
     const record = this.active.get(reply.id)
     if (!record) return
     switch (reply.kind) {
-      case 'rendererSource.bound': record.bound?.(reply); break
+      case 'rendererSource.bound':
+        record.token = reply.token
+        record.bound?.(reply)
+        break
       case 'rendererSource.invalidate': record.invalidate(); break
+      case 'rendererSource.dependency': {
+        const watch = record.watches.get(reply.watchId)
+        if (!watch) return
+        watch.deferred = record.visible ? undefined : reply.change
+        watch.notify({ kind: reply.change, visible: record.visible })
+        break
+      }
       case 'rendererSource.result':
         record.pending.get(reply.reqId)?.(reply.result)
         record.pending.delete(reply.reqId)

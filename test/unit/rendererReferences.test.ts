@@ -6,8 +6,10 @@ import { PermissionService, type PermissionGrant } from '../../src/host/permissi
 import { RendererReferences } from '../../src/host/rendererReferences'
 import { addonPermissionConsumer } from '../../src/shared/permissions'
 import { RendererSourceHost } from '../../src/host/rendererSourceHost'
+import { RendererDependencies } from '../../src/host/rendererDependencies'
 import type { RendererBinding, RendererReply } from '../../src/shared/rendererReferences'
-import { isWebviewToHost } from '../../src/shared/protocol'
+import { isHostToWebview, isWebviewToHost } from '../../src/shared/protocol'
+import { IMAGE_EVENT_DEBOUNCE_MS, IMAGE_VERIFY_INTERVAL_MS } from '../../src/shared/imageRefresh'
 
 vi.mock('node:fs/promises', { spy: true })
 
@@ -39,6 +41,7 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
     vi.clearAllMocks()
   })
   afterEach(async () => {
+    vi.useRealTimers()
     await fs.rm(root, { recursive: true, force: true })
   })
   it('根只管边界，相对路径从来源目录起算；查询不交付字节', async () => {
@@ -134,5 +137,194 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
     await pending
     expect(replies).toHaveLength(0)
     host.clear()
+  })
+
+  it('#804 来源分区不含路径，不随挂载、代次和源码版本变化，不能代替读取凭据', async () => {
+    const bind = async (file: string, addonId: string, machine: string, generation: number) => {
+      const authority = new PermissionService(machine, { read: () => [], write: async () => {} }, () => undefined)
+      const replies: RendererReply[] = []
+      const host = new RendererSourceHost(new RendererReferences(authority, choose), authority,
+        async () => ({ ...origin(addonId), source: file }), reply => replies.push(reply))
+      const id = 'instance' + generation
+      await host.handle({ kind: 'rendererSource.bind', id, binding: { addonId, providerId: addonId + '/id',
+        generation, version: generation, target: { kind: 'main' }, mode: 'live', language: 'chart', code: './same.csv', from: 0 } })
+      const result = replies.pop()
+      if (result?.kind !== 'rendererSource.bound' || !result.partition) throw Error('no cache partition')
+      expect(result.partition).not.toContain(file)
+      expect(result.partition).not.toContain(machine)
+      expect(result.partition).not.toEqual(result.token)
+      await host.handle({ kind: 'rendererSource.access', id, reqId: 1, token: result.partition, addonId,
+        generation, reference: './same.csv', action: 'read' })
+      expect(replies.pop()).toMatchObject({ result: { status: 'expired' } })
+      host.clear()
+      return result.partition
+    }
+    const key = await bind(source, 'one.graph', 'ssh-a', 1)
+    expect(await bind(source, 'one.graph', 'ssh-a', 2)).toBe(key)
+    expect(await bind(path.join(root, 'notes', 'A.md'), 'one.graph', 'ssh-a', 1)).not.toBe(key)
+    expect(await bind(source, 'two.graph', 'ssh-a', 1)).not.toBe(key)
+    expect(await bind(source, 'one.graph', 'ssh-b', 1)).not.toBe(key)
+  })
+
+  async function subscribedHost() {
+    const replies: RendererReply[] = []
+    const close = vi.fn()
+    let emit!: (name: string | null) => void
+    const start = vi.fn((_dir: string, onEvent: typeof emit) => {
+      emit = onEvent
+      return close
+    })
+    const deps = new RendererDependencies(start)
+    const host = new RendererSourceHost(service, permissions, async () => origin(), reply => replies.push(reply), deps)
+    const binding: RendererBinding = {
+      addonId: 'one.graph', providerId: 'one.graph/id', generation: 2, mode: 'reading', language: 'chart',
+      code: 'same.csv', from: 4, version: 1, target: { kind: 'reading', occurrence: 'B' },
+    }
+    const id = 'B/mount'
+    await host.handle({ kind: 'rendererSource.bind', id, binding })
+    const bound = replies.pop()
+    if (bound?.kind !== 'rendererSource.bound' || !bound.token) throw Error('not bound')
+    const key = { id, token: bound.token, addonId: binding.addonId, generation: binding.generation }
+    const read = async (reference: string, action: 'read' | 'request' | 'query' = 'read') => {
+      await host.handle({ kind: 'rendererSource.access', ...key, reqId: 1, action, reference })
+      return replies.pop()
+    }
+    const watch = { kind: 'rendererSource.watch', ...key, watchId: 2, reference: './same.csv' } as const
+    const stop = { kind: 'rendererSource.unwatch', ...key, watchId: 2 } as const
+    const notice = { kind: 'rendererSource.dependency', id, watchId: 2, change: 'changed' } as const
+    return { host, deps, read, watch, stop, notice, replies, start, close, emit: (name: string | null) => emit(name) }
+  }
+
+  it('#804 订阅不是探测口：只接受本次读回的引用；查询、缺失、未批准和仅本次均不建立监听', async () => {
+    const { host, deps, read, watch, stop, notice, replies, start } = await subscribedHost()
+    try {
+      expect(isWebviewToHost(watch)).toBe(true)
+      expect(isWebviewToHost(stop)).toBe(true)
+      expect(isWebviewToHost({ ...watch, watchId: -1 })).toBe(false)
+      expect(isWebviewToHost({ ...watch, reference: 42 })).toBe(false)
+      expect(isHostToWebview(notice)).toBe(true)
+      expect(isHostToWebview({ ...notice, change: 'stale' })).toBe(false)
+      expect(await read('./same.csv', 'query')).toMatchObject({ result: { status: 'allowed' } })
+      expect(await read('./missing')).toMatchObject({ result: { status: 'not-found' } })
+      expect(await read(outside)).toMatchObject({ result: { status: 'permission-required' } })
+      choose.mockResolvedValueOnce('once')
+      expect(await read('../data.csv', 'request')).toMatchObject({ result: { status: 'allowed' } })
+      vi.clearAllMocks()
+      for (const reference of [watch.reference, outside, '../data.csv', './missing', './never-read']) {
+        await host.handle({ ...watch, reference })
+      }
+      await deps.verify()
+      expect(fs.lstat).not.toHaveBeenCalled()
+      expect(fs.open).not.toHaveBeenCalled()
+      await read(watch.reference)
+      for (const patch of [{ token: 'forged' }, { generation: 3 }, { addonId: 'other' }, { id: 'A/mount' }]) {
+        await host.handle({ ...watch, ...patch })
+      }
+      expect(start).not.toHaveBeenCalled()
+      expect(replies).toEqual([])
+    } finally { host.clear() }
+  })
+
+  it('#804 读取至订阅间不漏变更；删除、不可访问及恢复可区分，维持态不重复通知', async () => {
+    const { host, deps, read, watch, notice, replies, start, close } = await subscribedHost()
+    const target = path.join(root, 'notes', 'same.csv')
+    try {
+      await read(watch.reference)
+      await fs.writeFile(target, 'new data')
+      await host.handle(watch)
+      expect(replies.splice(0)).toEqual([notice])
+      expect(start).toHaveBeenCalledTimes(1)
+      await deps.verify()
+      expect(replies).toEqual([])
+      await fs.unlink(target)
+      await deps.verify()
+      await deps.verify()
+      expect(replies.splice(0)).toEqual([{ ...notice, change: 'deleted' }])
+      await fs.link(outside, target)
+      await deps.verify()
+      await deps.verify()
+      expect(replies.splice(0)).toEqual([{ ...notice, change: 'inaccessible' }])
+      await fs.unlink(target)
+      await fs.writeFile(target, 'new data')
+      await deps.verify()
+      expect(replies.splice(0)).toEqual([notice])
+      active = false
+      await deps.verify()
+      expect(close).toHaveBeenCalledOnce()
+      expect(replies).toEqual([])
+    } finally { host.clear() }
+  })
+
+  it('#804 读取后目录被重定向不跟随建监听，来源消失不能冒充依赖已删除', async () => {
+    const { host, deps, read, watch, notice, replies, start } = await subscribedHost()
+    const assets = path.join(root, 'notes', 'assets')
+    const ref = 'assets/data.csv'
+    try {
+      await fs.mkdir(assets)
+      await fs.writeFile(path.join(assets, 'data.csv'), 'safe')
+      await read(ref)
+      await fs.rename(assets, assets + '-old')
+      await fs.symlink(root, assets, 'junction')
+      await host.handle({ ...watch, reference: ref })
+      expect(start).not.toHaveBeenCalled()
+      expect(replies.splice(0)).toEqual([{ ...notice, change: 'inaccessible' }])
+      await fs.unlink(assets)
+      await fs.rename(assets + '-old', assets)
+      await deps.verify()
+      expect(start).toHaveBeenCalledOnce()
+      expect(replies.splice(0)).toEqual([notice])
+      await fs.unlink(source)
+      await deps.verify()
+      expect(replies.splice(0)).toEqual([{ ...notice, change: 'inaccessible' }])
+    } finally { host.clear() }
+  })
+
+  it('#804 同目录只听目标；精确事件即使元数据相同也失效，隐藏先合并，释放截断在途核验', async () => {
+    vi.useFakeTimers()
+    const { host, deps, read, watch, notice, stop, replies, start, close, emit } = await subscribedHost()
+    try {
+      await read(watch.reference)
+      await host.handle(watch)
+      await host.handle({ ...watch, watchId: 3 })
+      expect(start).toHaveBeenCalledOnce()
+      await host.handle({ ...stop, watchId: 3 })
+      expect(close).not.toHaveBeenCalled()
+      emit('different.csv')
+      await vi.advanceTimersByTimeAsync(IMAGE_EVENT_DEBOUNCE_MS)
+      expect(replies).toEqual([])
+      emit('same.csv')
+      emit('same.csv')
+      await vi.advanceTimersByTimeAsync(IMAGE_EVENT_DEBOUNCE_MS)
+      await vi.waitFor(() => expect(replies.splice(0)).toEqual([notice]))
+      await deps.setVisible(false)
+      emit('same.csv')
+      await vi.advanceTimersByTimeAsync(IMAGE_VERIFY_INTERVAL_MS)
+      expect(replies).toEqual([])
+      await deps.setVisible(true)
+      expect(replies.splice(0)).toEqual([notice])
+      await fs.unlink(path.join(root, 'notes', 'same.csv'))
+      await vi.advanceTimersByTimeAsync(IMAGE_VERIFY_INTERVAL_MS)
+      await vi.waitFor(() => expect(replies.splice(0)).toEqual([{ ...notice, change: 'deleted' }]))
+      await fs.writeFile(path.join(root, 'notes', 'same.csv'), 'changed')
+      const pending = deps.verify()
+      await host.handle(stop)
+      await pending
+      expect(close).toHaveBeenCalledOnce()
+      expect(replies).toEqual([])
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { host.clear() }
+  })
+
+  it('#804 持久许可撤销立即释放监听，挂载退场不会留下延迟事件', async () => {
+    const { host, read, watch, replies, close, emit } = await subscribedHost()
+    try {
+      choose.mockResolvedValueOnce('file')
+      expect(await read(outside, 'request')).toMatchObject({ result: { status: 'allowed' } })
+      await host.handle({ ...watch, reference: outside })
+      emit('data.csv')
+      await permissions.revoke(permissions.list()[0]!.id)
+      expect(close).toHaveBeenCalledOnce()
+      expect(replies).toEqual([{ kind: 'rendererSource.invalidate', id: watch.id }])
+    } finally { host.clear() }
   })
 })

@@ -92,6 +92,7 @@ vsidian/
     │   ├── previewSourceImages.ts        # 预览图片来源验证
     │   ├── proxyAgent.ts                 # 外链抓取代理接入（CONNECT 隧道）
     │   ├── refEditPorts.ts               # 引用编辑端口绑定注册表
+    │   ├── rendererDependencies.ts       # 已读依赖订阅与新鲜度核验
     │   ├── rendererReferences.ts         # 组件文件访问与授权裁决
     │   ├── rendererSourceHost.ts         # 围栏来源凭据与撤销
     │   ├── resourceSnapshot.ts           # 已批准文件的限量快照

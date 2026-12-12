@@ -80,6 +80,7 @@
     - [`settings-scope` 作用范围解析与存储](#settings-scope)
   - [5. 渲染提供者](#5-渲染提供者)
     - [`renderer-references` 以围栏实际来源读取文件](#renderer-references)
+    - [`renderer-dependencies` 订阅已读依赖与区分缓存来源](#renderer-dependencies)
     - [`renderers-register` 渲染提供者注册](#renderers-register)
     - [`renderer-selection` 确定性选择、自动接管与首选恢复](#renderer-selection)
     - [`themes-register` 主题目录登记与唯一选择](#themes-register)
@@ -2530,6 +2531,10 @@ export interface AddonRendererReferences {
   request(source: AddonRendererSource, reference: string, event: Event): Promise<AddonReferenceRead>
   /** 挂载退场、换代或撤权时失效。失效后不可再复用已缓存的结果。 */
   onDidInvalidate(source: AddonRendererSource, listener: () => void): { dispose(): void }
+  /** 在挂载中成功读取后，按引用原文订阅一项可持续访问的依赖。退场自动释放。 */
+  watch?(source: AddonRendererSource, reference: string, listener: (change: AddonRendererDependencyChange) => void): { dispose(): void }
+  /** 同一执行宿主、组件和来源笔记的稳定缓存分区。无有效来源返回 undefined；分区不代表读取许可。 */
+  cachePartition?(source: AddonRendererSource): Promise<string | undefined>
 }
 
 export type AddonReferenceQuery = { status: 'allowed' } | { status: AddonReferenceFailure }
@@ -2542,6 +2547,29 @@ export type AddonReferenceFailure =
 ```
 
 **验证**：`test/unit/rendererSources.test.ts`、`test/unit/rendererReferences.test.ts`、`test/browser/addonRendererTakeover.mjs`、`test/integration/renderSourceProbe/referenceEditor.mjs`、`test/integration/renderSourceProbe/suite.mjs`
+
+### `renderer-dependencies` 订阅已读依赖与区分缓存来源
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#804（V14，开发中）
+
+**目标**：sdk.renderers.references 增加可选 watch 和 cachePartition。按实际来源隔离缓存，只通知本次挂载主动订阅的已读文件。
+
+语义要点：
+- **适用模式**：在 live 或 reading 挂载内成功读取后，将原 source 和引用原文传给 watch。取图快照不订阅。cachePartition 可用于挂载和取图，返回按执行宿主、组件、来源笔记区分的不透明分区，重开同一笔记仍可复用；无有效来源时返回 undefined。它不是访问凭据，命中仍须复核权限、内容和依赖。
+- **生命周期**：屏外先以 visible: false 通知失效，回到视口以 visible: true 补送最新状态。组件应取消过期任务，只对可见且有权的结果重绘。dispose 解除单项订阅；编辑显形、退场、换代和撤权沿用来源失效，自动释放。
+- **错误与拒绝**：变更或恢复可读为 changed，明确删除为 deleted，暂不可读或路径复核失败为 inaccessible。未读、仅查询、未获准或仅本次读取不建立订阅，不主动申请授权。
+
+签名事实源：`src/shared/rendererReferences.ts`
+
+```ts
+/** 屏外先作废结果；回到视口时以 visible: true 补送最近一次状态。恢复可读也属于 changed。 */
+export interface AddonRendererDependencyChange {
+  readonly kind: 'changed' | 'deleted' | 'inaccessible'
+  readonly visible: boolean
+}
+```
+
+**验证**：`test/addonApi/publicApiConsumer.ts`、`test/unit/rendererReferences.test.ts`、`test/unit/rendererSources.test.ts`、`test/integration/renderSourceProbe/referenceEditor.mjs`、`test/integration/renderSourceProbe/suite.mjs`
 
 ### `renderers-register` 渲染提供者注册
 

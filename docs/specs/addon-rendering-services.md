@@ -160,6 +160,14 @@ V08（#792）已实现为编辑器 `sdk.settingsNavigation?.open` 与自绘设�
 - [PDF 导出](pdf-export.md)：支持当前文档、选区、批量和合并，遵循原有输入版本、引用来源、资源路径和远程执行边界。保留实际来源与请求样式，等待成功或明确失败，不能把未完成占位当作图。
 - 批量处理先按使用方、来源、目标和操作去重汇总缺失授权。允许集中处理、拒绝部分、继续或取消；继续时未授权的图保留源码并记录逐项警告，其余图照常输出。运行中遇到未预见的受限依赖，不自动放行或连续弹窗。导出不改原文。
 
+### V14 实施落档：按来源订阅依赖（[#804](https://github.com/ONEGAYI/vsidian/issues/804)）
+
+- **公开入口**：[开发者指南 §3.8](../addons/developer-guide.md#38-订阅文件变化与隔离缓存开发中)和[可编译消费例](../../test/addonApi/publicApiConsumer.ts)。成功读取后按引用原文调用 `references.watch`。宿主为每次挂载分开保存授权请求和成功读取的文件；查询、被拒、读取失败及仅本次许可不能建立订阅。订阅前、核验中与回报前检查来源和持续授权。撤权、换代及退场沿用 V04 的失效与释放机制。
+- **新鲜度**：[依赖核验](../../src/host/rendererDependencies.ts)和[图片刷新](../../src/host/imageRefreshCoordinator.ts)共用 400 ms 事件合并、30 秒周期核验和 5 秒唤醒节流。精确事件即使元数据不变也通知；无事件时比较文件身份、大小和修改时间。恢复可读通知 `changed`，删除与不可访问分别通知 `deleted`、`inaccessible`，状态未变不重复通知。与图片的工作区扩展名监听不同，依赖只在实际执行宿主非递归监听已读文件所在目录，按文件名过滤，不枚举目录，单文件同样生效。
+- **视口与缓存**：隐藏面板暂停核验，恢复时补查。已挂载的屏外围栏先收到 `visible: false`，回到视口补送最新状态；进入源码态释放挂载。组件负责取消旧任务和重绘。`references.cachePartition` 根据执行宿主、使用方和实际笔记生成不透明分区，不包含短期凭据、源码版本或授权状态。命中仍须重新核对权限、源码、外观、配置和所用文件。
+- **复现**：运行 `node esbuild.mjs`、`node test/integration/renderSourceProbe/runProbe.mjs --dependencies`。Windows / VS Code 1.82.3 上，[公开夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)的 `view.state.paint.renderers` 显示：改 B 只使可见 B 从蓝色变为绿色，屏外 A 回到视口才由橙色变为紫色。删除 A 的依赖、同名目录占位和恢复依次得到三种通知。编辑 A 期间仅 B 重画，离开后 A 取得新内容；关闭重开两篇笔记的分区仍各自稳定。原始记录见 `out/test/render-source-probe/run-*/report.json`。
+- **邻接检查**：`npx vitest run test/unit/rendererReferences.test.ts test/unit/rendererSources.test.ts test/unit/imageAccess.test.ts test/unit/imageRefreshCoordinator.test.ts` 覆盖跨组件和跨执行机隔离、路径重定向、撤销、释放与迟到事件。`node test/browser/run.mjs --suite=addonRendererTakeover,graphicPopup` 回归既有渲染器和弹窗。真实 SSH 断连见[人工清单](manual-verification.md)。
+
 ## 7. 验证与范围外
 
 以真实宿主、公开 SDK 消费样例、双模式绘制层和实际导出产物为验收入口。权限与路径判定、资源校验及迁移失败用小范围契约测试覆盖。具体任务、阻塞关系和跨仓复验见[实施拆分](batch-2026-12-block-renderers.md)。在实现切片同步现行规格、手工验收及 API 台账；本规划不改现有发布契约。

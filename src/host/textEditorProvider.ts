@@ -2038,6 +2038,7 @@ export function createTextEditorProvider(
         return
       }
       lastImageWakeAt = now
+      for (const panel of panelRetentionHandles.values()) void panel.rendererSources?.dependencies.verify()
       const message: HostToWebview = { kind: 'image.wake' }
       for (const entry of sessions.values()) {
         for (const { sessionId } of entry.session.getInfo().panels) {
@@ -4812,6 +4813,8 @@ export function createTextEditorProvider(
           switch (message.kind) {
             case 'rendererSource.bind':
             case 'rendererSource.release':
+            case 'rendererSource.watch':
+            case 'rendererSource.unwatch':
             case 'rendererSource.access': {
               if (!retentionHandle.pageReady) return
               retentionHandle.rendererSources ??= new RendererSourceHost(references, permissions.service,
@@ -4820,6 +4823,7 @@ export function createTextEditorProvider(
                   if (!webviewPanel.visible && reply.kind === 'rendererSource.invalidate') hiddenRendererChanges.add(reply)
                   send(reply)
                 })
+              if (message.kind === 'rendererSource.watch') void retentionHandle.rendererSources.dependencies.setVisible(webviewPanel.visible)
               void retentionHandle.rendererSources.handle(message)
               return
             }
@@ -5604,6 +5608,7 @@ export function createTextEditorProvider(
           retentionBudget.markHidden(panelKey, estimateOnHide(retentionHandle))
         }
         if (gitGutterEnabled && visible !== wasVisible) syncGitGutterWatch(retentionHandle)
+        if (visible !== wasVisible) void retentionHandle.rendererSources?.dependencies.setVisible(visible)
         wasVisible = visible
         fileSidebar.viewChanged()
         if (e.webviewPanel.active) {

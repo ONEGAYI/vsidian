@@ -5822,6 +5822,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
       return true
     case 'rendererSource.bind':
     case 'rendererSource.access':
+    case 'rendererSource.watch':
+    case 'rendererSource.unwatch':
     case 'rendererSource.release':
       return isRendererRequest(v)
     case 'addonRenderers.registered':
@@ -6936,6 +6938,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       return isString(v.commandId)
     case 'rendererSource.bound':
     case 'rendererSource.invalidate':
+    case 'rendererSource.dependency':
     case 'rendererSource.result':
       return isRendererReply(v)
     case 'addonRenderers.table':

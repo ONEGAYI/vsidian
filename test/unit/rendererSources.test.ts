@@ -64,6 +64,93 @@ describe('#796 公开页面来源是绑定原对象、组件、代次与本次�
     lease.release()
     next.lease.release()
   })
+  it('#804 取分区先绑定实际围栏，拒绝伪造、已换代及无来源的请求', async () => {
+    const { outbound, bridge, lease, sdk, expire } = fixture()
+    const { source } = lease
+    expect(await sdk.cachePartition!({ ...source })).toBeUndefined()
+    expect(await bridge.forAddon('other', 2, () => true).cachePartition!(source)).toBeUndefined()
+    expect(outbound).toHaveLength(0)
+    const key = sdk.cachePartition!(source)
+    await vi.waitFor(() => expect(outbound[0]?.kind).toBe('rendererSource.bind'))
+    bridge.receive({ kind: 'rendererSource.bound', id: source.id, token: 'private', partition: 'opaque' })
+    expect(await key).toBe('opaque')
+    expire()
+    expect(await sdk.cachePartition!(source)).toBeUndefined()
+    lease.release()
+    const next = fixture()
+    const pending = next.sdk.cachePartition!(next.lease.source)
+    await vi.waitFor(() => expect(next.outbound).toHaveLength(1))
+    next.bridge.receive({ kind: 'rendererSource.bound', id: next.lease.source.id, reason: 'no-source' })
+    expect(await pending).toBeUndefined()
+    next.lease.release()
+  })
+  it('#804 屏外只通知失效，重新可见补最新状态；退订、换代及释放切断迟到事件', async () => {
+    let intersect!: (visible: boolean) => void
+    const disconnect = vi.fn()
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: IntersectionObserverCallback) {
+        intersect = visible => callback([{ isIntersecting: visible } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+      }
+      observe() {}
+      disconnect = disconnect
+    })
+    const { outbound, bridge, lease, sdk, expire } = fixture()
+    const { source } = lease
+    const id = source.id
+    try {
+      const read = sdk.read(source, './file')
+      await vi.waitFor(() => expect(outbound).toHaveLength(1))
+      bridge.receive({ kind: 'rendererSource.bound', id, token: 'token' })
+      await vi.waitFor(() => expect(outbound).toHaveLength(2))
+      const req = outbound[1]!
+      if (req.kind !== 'rendererSource.access') throw Error()
+      bridge.receive({ kind: 'rendererSource.result', id, reqId: req.reqId, result: { status: 'allowed', data: 'Qg==' } })
+      await read
+      const change = vi.fn()
+      sdk.watch!({ ...source }, './file', change)
+      bridge.forAddon('other', 2, () => true).watch!(source, './file', change)
+      expect(outbound).toHaveLength(2)
+      const handle = sdk.watch!(source, './file', change)
+      const watch = outbound.at(-1)!
+      if (watch.kind !== 'rendererSource.watch') throw Error('no watch')
+      const notice = { kind: 'rendererSource.dependency', id, watchId: watch.watchId, change: 'changed' } as const
+      intersect(true)
+      bridge.receive(notice)
+      expect(change).toHaveBeenLastCalledWith({ kind: 'changed', visible: true })
+      intersect(false)
+      bridge.receive({ ...notice, change: 'inaccessible' })
+      bridge.receive({ ...notice, change: 'deleted' })
+      expect(change).toHaveBeenLastCalledWith({ kind: 'deleted', visible: false })
+      intersect(true)
+      intersect(true)
+      expect(change.mock.calls).toEqual([
+        [{ kind: 'changed', visible: true }], [{ kind: 'inaccessible', visible: false }],
+        [{ kind: 'deleted', visible: false }], [{ kind: 'deleted', visible: true }],
+      ])
+      handle.dispose()
+      handle.dispose()
+      expect(outbound.at(-1)).toMatchObject({ kind: 'rendererSource.unwatch', id, watchId: watch.watchId })
+      expect(disconnect).toHaveBeenCalledOnce()
+      const retiredIntersection = intersect
+      sdk.watch!(source, './file', change)
+      const next = outbound.at(-1)!
+      if (next.kind !== 'rendererSource.watch') throw Error()
+      bridge.receive(notice)
+      bridge.receive({ ...notice, watchId: next.watchId })
+      expect(change).toHaveBeenLastCalledWith({ kind: 'changed', visible: false })
+      retiredIntersection(true)
+      expire()
+      bridge.receive({ ...notice, watchId: next.watchId })
+      lease.release()
+      intersect(true)
+      bridge.receive({ ...notice, watchId: next.watchId })
+      expect(change).toHaveBeenCalledTimes(5)
+      expect(disconnect).toHaveBeenCalledTimes(2)
+    } finally {
+      lease.release()
+      vi.unstubAllGlobals()
+    }
+  })
   it('同版同码围栏复用位置表，凭据仍按实际围栏分开签发', async () => {
     const source = '~~~chart\nsame\n~~~\n'
     const text = vi.fn(() => source + source)

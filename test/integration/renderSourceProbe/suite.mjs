@@ -1,7 +1,7 @@
 // #790 V00：独立观察探针。校验样本与各观察面真实到达；缺少来源、资产串用
 // 等待修复的现象只写入报告，不能变成要求旧缺陷一直存在的回归断言。
 import assert from 'node:assert/strict'
-import { readFile, writeFile, copyFile, mkdir } from 'node:fs/promises'
+import { readFile, writeFile, copyFile, mkdir, rmdir, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import * as vscode from 'vscode'
 import { createMarkdownExportDirectoryRunner, createMarkdownExportRunner } from '../../../src/host/markdownExport/engine'
@@ -10,6 +10,7 @@ import { extractPdfEvidence, exportFailFastError } from '../suite/pdfExportEvide
 
 const dir = process.env.V00_DIR
 const references = process.env.V04_REFERENCES === '1'
+const dependencies = process.env.V14_DEPENDENCIES === '1'
 const vaultRoot = path.join(dir, 'vault')
 const A = path.join(vaultRoot, 'a', 'A.md')
 const B = path.join(vaultRoot, 'b', 'B.md')
@@ -95,6 +96,78 @@ async function pdf() {
   return { version: done.capturedVersion, inputs, embeds: done.embedStats, pages }
 }
 
+// #804 只改依赖，不改笔记；同名的 A / B 分别验证目标、真实绘制与视口生命周期。
+async function dependencyProbe(calls, observe) {
+  const a = path.join(vaultRoot, 'a', 'same.svg')
+  const b = path.join(vaultRoot, 'b', 'same.svg')
+  const [originalA, originalB] = await Promise.all([readFile(a, 'utf8'), readFile(b, 'utf8')])
+  const paint = (mode, ...colors) => v => v.mode === mode && colors.every(color =>
+    v.marks?.some(m => m.mode === mode && m.color === color))
+  const orange = 'rgb(223, 70, 9)'
+  const blue = 'rgb(22, 76, 185)'
+  const green = 'rgb(47, 148, 75)'
+  const purple = 'rgb(140, 54, 170)'
+  const changes = from => calls.slice(from).filter(c => c.op === 'dependency')
+  const before = calls.length
+  await writeFile(b, originalB.replace('B-93', 'B-94'))
+  await observe('changedB', paint('reading', orange, green))
+  const affected = changes(before).filter(c => c.mode === 'reading')
+  // 预挂载的内部阅读槽可能仍在视口外；只有可见的 B 实例重绘。
+  assert.ok(affected.some(c => c.visible))
+  for (const c of affected) {
+    assert.equal(c.kind, 'changed')
+    assert.ok(calls.some(r => r.op === 'mount' && r.id === c.id && r.name === 'B-93'))
+    assert.equal(calls.slice(before).some(r => r.op === 'redraw' && r.id === c.id), c.visible)
+  }
+  await post({ kind: 'viewport.test.position', scrollNearLine: 1, scrollBiasPx: 240 })
+  await observe('offscreen', v => v.readingAnchorStart > 8 && paint('reading', orange)(v))
+  const away = calls.length
+  await writeFile(a, originalA.replace('A-61', 'A-62'))
+  const invalid = await waitFor('屏外标记过期', () => changes(away).find(c => c.mode === 'reading' && !c.visible))
+  assert.equal(invalid.kind, 'changed')
+  assert.ok(!calls.slice(away).some(c => c.id === invalid.id && c.op === 'redraw'))
+  await post({ kind: 'viewport.test.position', scrollNearLine: 1 })
+  await observe('restoredA', paint('reading', purple, green))
+  assert.ok(changes(away).some(c => c.id === invalid.id && c.visible))
+  assert.ok(calls.some(c => c.id === invalid.id && c.op === 'redraw' && c.name === 'A-62'))
+  await unlink(a)
+  await waitFor('依赖删除', () => changes(away).find(c => c.id === invalid.id && c.kind === 'deleted'))
+  await observe('deletedA', v => !paint('reading', purple)(v) && paint('reading', green)(v))
+  await mkdir(a)
+  await waitFor('同名目录不是可读依赖', () => changes(away).find(c => c.id === invalid.id && c.kind === 'inaccessible'))
+  await observe('inaccessibleA', v => !paint('reading', purple)(v) && paint('reading', green)(v))
+  await rmdir(a)
+  await writeFile(a, originalA)
+  await observe('recreatedA', paint('reading', orange, green))
+  await post({ kind: 'view.mode.set', mode: 'live' })
+  await observe('beforeEditing', paint('live', orange, green))
+  const current = calls.filter(c => c.op === 'mount' && c.mode === 'live' && c.name === 'A-61').at(-1)
+  assert.ok(current)
+  await post({ kind: 'viewport.test.position', cursorLine: 4 })
+  await observe('editing', v => !paint('live', orange)(v) && paint('live', green)(v))
+  await waitFor('源码显形释放旧实例', () => calls.find(c => c.op === 'invalidated' && c.id === current.id))
+  const editing = calls.length
+  await writeFile(a, originalA.replace('A-61', 'A-63'))
+  await writeFile(b, originalB)
+  await observe('editedDependency', v => paint('live', blue)(v) && !paint('live', purple)(v))
+  assert.ok(!calls.slice(editing).some(c => c.id === current.id || (c.mode === 'live' && c.name === 'A-63')))
+  await post({ kind: 'viewport.test.position', cursorLine: 1 })
+  await observe('exitEditing', paint('live', purple, blue))
+  assert.ok(calls.slice(editing).some(c => c.op === 'mount' && c.mode === 'live' && c.name === 'A-63'))
+  const partitions = prefix => new Set(calls.filter(c => c.name?.startsWith(prefix)).map(c => c.partition))
+  const keys = [partitions('A-'), partitions('B-')]
+  assert.ok(keys.every(set => set.size === 1 && !set.has(undefined)))
+  assert.notEqual([...keys[0]][0], [...keys[1]][0])
+  const reopen = calls.length
+  await vscode.commands.executeCommand('workbench.action.closeActiveEditor')
+  await vscode.commands.executeCommand('vscode.openWith', uri, 'onegayi.vsidian.editor')
+  await observe('reopened', paint('live', purple, blue))
+  for (const name of ['A-63', 'B-93']) {
+    assert.ok(calls.slice(reopen).some(c => c.op === 'mount' && c.mode === 'live' && c.name === name))
+    assert.equal(partitions(name.slice(0, 2)).size, 1)
+  }
+}
+
 export async function run() {
   const host = vscode.extensions.getExtension('onegayi.vsidian')
   await host.activate()
@@ -106,7 +179,7 @@ export async function run() {
     if (!v) return
     const marks = v.paint?.renderers?.containers.filter(c => c.language === 'v00' && c.width > 0)
     return {
-      mode: v.viewMode, marks, graphic: v.paint?.graphic,
+      mode: v.viewMode, marks, graphic: v.paint?.graphic, readingAnchorStart: v.readingAnchorStart,
       embeds: v.readingEmbed.map(({ internalMode, state, note, liveBound, textLen }) =>
         ({ internalMode, state, note, liveBound, textLen })),
       images: v.imageProbe.map(img => ({
@@ -130,6 +203,7 @@ export async function run() {
     await command('resetLastMode')
     await vscode.commands.executeCommand('vscode.openWith', uri, 'onegayi.vsidian.editor')
     if (references) assert.equal((await waitFor('references', () => calls.find(c => c.op === 'capability'))).available, true)
+    if (dependencies) assert.equal(calls.find(c => c.op === 'capability').watch, true)
     for (const mode of ['live', 'reading']) {
       if (mode === 'reading') await post({ kind: 'view.mode.set', mode })
       const ready = v => v.mode === mode && v.images.length >= 2 && v.images.every(img => img.width) &&
@@ -186,6 +260,7 @@ export async function run() {
       (!references || v.marks?.filter(m => m.color === 'rgb(22, 76, 185)').length >= 2))
     await post({ ...hover, action: 'leave' })
     await waitFor('悬停关闭', async () => !(await inspect())?.hover)
+    if (dependencies) await dependencyProbe(calls, observe)
     if (references) {
       assert.ok(calls.some(c => c.op === 'invalidated' && c.status === 'expired'))
       for (const call of calls.filter(c => c.name)) {

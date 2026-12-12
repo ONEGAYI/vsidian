@@ -401,6 +401,39 @@ if (refs) sdk.renderers?.register({
 
 旧宿主先检测 `references`；不选择 `usesSource` 的渲染器仍只收到原挂载上下文与两个取图参数。参见[可编译示例](../../test/addonApi/publicApiConsumer.ts)和[公开消费夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)。
 
+## 3.8 订阅文件变化与隔离缓存（开发中）
+
+如果上例的 CSV 会被其他程序改写，可在挂载中成功读取后调用 `refs.watch?.(source, file, listener)`。对每个实际用于绘图的文件订阅一次，传入读取时的引用原文。只查询、未获准的读取和「仅本次」不建立监听。弹窗与导出按快照取图，不随文件变更重绘。
+
+```ts
+// 放在 mount 中；refs、source、file 和 container 沿用上例。
+let revision = 0
+let watch: { dispose(): void } | undefined
+const draw = async () => {
+  const current = ++revision
+  const result = await refs.read(source, file)
+  if (current !== revision || result.status !== 'allowed') return
+  watch ??= refs.watch?.(source, file, ({ kind, visible }) => {
+    ++revision
+    container.textContent = code
+    if (kind === 'changed' && visible) void draw()
+  })
+  container.textContent = new TextDecoder().decode(result.bytes)
+}
+refs.onDidInvalidate(source, () => {
+  ++revision
+  watch?.dispose()
+  container.replaceChildren()
+})
+void draw()
+```
+
+- **先让旧结果失效**：`deleted` 表示已删除，`inaccessible` 表示暂不可访问或路径不再安全。文件改变或恢复可读都会收到 `changed`。屏外收到 `visible: false` 时只作废旧任务和缓存；重回视口会以 `visible: true` 补送最新状态。异步编译还要在回填前检查任务序号。
+- **停止订阅**：不再使用文件时调用 `watch?.dispose()`。光标进入围栏、挂载退场、组件停用或授权撤销会自动清理，监听器不会再收到文件事件。离开源码态由新挂载重新读取。
+- **跨挂载缓存**：用 `await refs.cachePartition?.(source)` 取得按执行宿主、组件和实际笔记区分的稳定分区。若返回 `undefined`，不要跨挂载复用。分区没有路径信息或访问权限，也不标识某次渲染。还需比对源码、引擎、配置和外观；复用前先按当前来源重读实际依赖，核对版本或内容。不要用 `source.id` 作持久键。
+
+完整示例见[公开消费夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)，状态契约见[API 参考](api-reference.md#renderer-dependencies-订阅已读依赖与区分缓存来源)。
+
 ## 4. 视图身份与扩展槽（契约）
 
 本节是跨六组能力的横向契约：视图实例如何被识别、扩展装配到哪些实例、以及移植 Obsidian 插件时的换算口径。变更这些条款视为契约演进（声明面版本 + 迁移说明），不得顺手改。

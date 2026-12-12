@@ -12,6 +12,7 @@
 
 - 自绘设置页新增可选的 [`sdk.settingsControls`](docs/addons/developer-guide.md#36-组合自绘设置控件开发中)，可独立使用 `expandable`、`status`、`resource` 和 `permission`。运行包行直接管理本组件已登记的资源；权限行不代替宿主授权。完整自绘和旧 SDK 调用方式不变（[#799](https://github.com/ONEGAYI/vsidian/issues/799)）。
 - 渲染器可选择 `usesSource: true`，通过 `sdk.renderers.references` 查询、读取和申请访问实际来源笔记引用的文件。A 嵌入 B 时，B 内围栏和弹窗按 B 解析；授权按组件隔离。不选择的提供者沿用原上下文和两个参数的 `exportSvg`（[#796](https://github.com/ONEGAYI/vsidian/issues/796)）。
+- `sdk.renderers.references` 新增可选的 [`watch` 和 `cachePartition`](docs/addons/developer-guide.md#38-订阅文件变化与隔离缓存开发中)。渲染器可订阅本次挂载实际读取的文件，区分变更、删除和暂时不可访问，按可见性重绘。跨挂载缓存可按真实来源分区，复用前仍须核对授权和依赖（[#804](https://github.com/ONEGAYI/vsidian/issues/804)）。
 - 编辑器页可用 `sdk.settingsNavigation?.open(target, toast?)` 定位本组件已登记的定义或分组，并在目标页显示本地化轻提示。基础表单自动定位；自绘页在控件就绪后将 `onLocateTarget` 收到的原对象和控件传给 `sdk.settingsContext.revealTarget?.(target, element)`。两个入口均为可选稳定能力，旧宿主需先检测；既有搜索、作用域和设置读写方式不变（[#792](https://github.com/ONEGAYI/vsidian/issues/792)）。
 - 宿主新增可选的 [运行资源接口](docs/addons/developer-guide.md#35-预备运行资源按需读文件开发中)（[#797](https://github.com/ONEGAYI/vsidian/issues/797)）。`setup.runtimeResources` 管理本组件的锁定版本、预下载、目录和离线 ZIP；`enable.runtimeResources` 订阅状态并按名读取已验证文件，停用即失效。兼容旧宿主时先检测该入口。
 
