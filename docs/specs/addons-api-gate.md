@@ -124,6 +124,13 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **运行资源接口重锚（2026-12-12，#797）**：功能提交 `2ef61268d31b4dd6b27bba9752302cbc16889733` 在 `AddonSetupContext` 和 `AddonEnableContext` 增加只读可选的 `runtimeResources`，登记稳定面 `runtime-resources`。旧锚 `05d44c8f` 可信复验通过；变更前后比较只有签名文本检查失败（`out/test/v06-check-compat.log`）：`addon-definition` 两个上下文各一处，`themes-register` 与 `export-converters` 共享运行上下文各一处。其他分项通过，旧成员与生效条件均保留。按字节冻结规则从上列已提交对象发射 bootstrap 基线（39 条目、7 组、24 签名模块、9 条发行台账）。不改检查器或已发行记录；宿主 API 仍为 1.8.0，本项列入 Unreleased。
 
+**运行资源与设置定位的组合重锚**（V06 / #797、V08 / #792，2026-12-12）：以合并提交 `28fd66b68636a4f7b5d393e88de735660f3d1673` 为 bootstrap 锚点，同时保护 `runtime-resources` 与 `page-settings-navigation`。两份原基线均从各自 Git 对象复验通过；对比组合实现，只有签名文本检查失败：
+
+- 相对 V08（`51b5e30a`），V06 为两个宿主上下文增加可选 `runtimeResources`，涉及三个条目、四处声明引用。
+- 相对 V06（`2ef61268`），V08 为页面 SDK 和设置上下文分别增加可选 `settingsNavigation`、`revealTarget`，涉及两个条目、两处声明引用。
+
+两份报告见本轮 `out/test/merge-v06-v08/preanchor-v08.json` 与 `preanchor-v06.json`。按字节冻结规则单独发射组合基线（40 条目、7 组、24 个签名模块），保留 9 条版本记录和原有检查规则。两项能力均列入 Unreleased，已发行 API 仍为 1.8.0。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
