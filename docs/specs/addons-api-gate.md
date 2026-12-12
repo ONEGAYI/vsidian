@@ -173,6 +173,13 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **按来源执行程序重锚**（V12 / [#802](https://github.com/ONEGAYI/vsidian/issues/802)，2026-12-12）：功能提交 `ae5fa18d73850d2942b6db74a59646d6e13f8ee3` 增加 `renderer-execution` 条目。旧锚点 `08d7cdfa` 可信复验通过；候选比较仅报告 `AddonToolManager.register` 的可选配置参数与 `AddonRenderersFacet.execution` 可选成员两处声明变化（`out/test/v12/preanchor.json`）。单参数登记仍只检测路径，不增加执行权；旧渲染器无需改动。从功能提交独立发射 bootstrap 基线，复验 44 条目、7 组、28 个签名模块，兼容检查十项通过。保留 9 条历史台账、已发行 API 1.8.0 和全部检查规则，新增能力记入 Unreleased。
 
+**受控执行与围栏依赖的组合重锚**（V12 / #802，2026-12-12）：从合并提交 `4e044547ca73f495bdea877b074b07930a400657` 发射 bootstrap 基线，同时保护受控执行、围栏别名和依赖订阅。两份旧基线均从各自 Git 对象复验通过；对比组合实现时，只有签名文本检查报告差异：
+
+- 相对 V14 集成基线（`b9afca38`），V12 增加工具登记的可选配置和渲染器的可选执行入口。原单参数登记不获得执行权。
+- 相对 V12（`ae5fa18d`），V10 的别名选择及 V14 的订阅、分区共涉及四处声明。渲染器沿用原注册方式也能继续工作。
+
+原始报告见 `out/test/merge-v12/preanchor-v14.json` 与 `preanchor-v12.json`。按字节冻结规则单独重锚，保护 46 条目、7 组、28 个声明模块。保留 9 条版本记录、完整性清单、检查器及已发行 API 1.8.0。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
