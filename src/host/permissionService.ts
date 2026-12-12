@@ -123,8 +123,10 @@ export class PermissionService {
 
   /** 对齐同机其他窗口已提交的记录。保留未变化项的本地编号，旧页不能扩大新记录。 */
   refresh(): void {
+    // 读取会记下已消费的写入版本。保存尚未落定时不能先消费别的窗口的撤权。
+    if (this.saving) return
     const stored = this.store.read()
-    if (this.saving || this.observed === stored) return
+    if (this.observed === stored) return
     this.observed = stored
     const fresh = new Map<string, PermissionGrant>()
     for (const r of Array.isArray(stored) ? stored : []) {
@@ -224,6 +226,7 @@ export class PermissionService {
       else this.records.delete(id)
     } finally {
       this.saving = false
+      this.refresh()
     }
   }
 
@@ -259,6 +262,7 @@ export class PermissionService {
       if (existing !== undefined) return existing
       const id = ++this.seq
       await this.save(id, grant)
+      if (this.records.get(id) !== grant) return
       this.changed(id, grant)
       return id
     })
@@ -275,6 +279,7 @@ export class PermissionService {
       if (this.records.get(id) !== record || this.revoking.has(id) ||
           (workspace && workspace !== this.workspaceOf(record.source))) return false
       await this.save(id, next)
+      if (this.records.get(id) !== next) return false
       if (!this.revoking.has(id)) this.changed(id, next)
       return true
     })
