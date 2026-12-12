@@ -315,6 +315,12 @@ export class AddonRuntime {
     return this.settingsOpenAddon
   }
 
+  /** 仅设置页本代装载可操作 setup 资源；普通停用不影响，故障或切页即失效。 */
+  settingsResources(addonId: string, generation: number): AddonResourceSession | undefined {
+    const load = this.desiredSettingsLoad()
+    if (load?.addonId === addonId && load.generation === generation) return this.records.get(addonId)?.resources
+  }
+
   /** 期望装载的设置页计划（无打开项为 null） */
   desiredSettingsLoad(): AddonSettingsLoadPlan | null {
     const addonId = this.settingsOpenAddon

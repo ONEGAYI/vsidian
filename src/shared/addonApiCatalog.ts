@@ -521,6 +521,31 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     introduced: '#792',
   },
   {
+    id: 'page-settings-controls',
+    group: 'page-sdk',
+    title: '自绘设置页的可选控件（settingsControls）',
+    layer: 'stable-candidate',
+    endpoints: ['settings-page'],
+    signatures: [{
+      module: 'src/shared/addonSettingsUi.ts',
+      symbols: ['AddonSettingsControlsFacet', 'AddonSettingsControl', 'AddonExpandableControl',
+        'AddonExpandableSetting', 'AddonSettingStatus', 'AddonResourceItem', 'AddonPermissionItem'],
+    }],
+    purpose: '自绘页可独立使用或组合展开设置、图文状态、资源行与权限行，也可完全自绘。平台继续管理外壳、作用域、总开关和故障恢复。',
+    semantics: {
+      modes: '仅设置页。expandable 的开关和收展互不联动，开关写入由组件处理。package 只管理本组件登记的运行资源，普通停用仍可预下载；bundled、tool 不提供下载或移除。',
+      presentation: '将 element 挂入组件自己的根；展开行的 content 可放任意控件，element.open 控制展开，update 保留展开状态。缺失资源在 required=false 时用中性状态。',
+      localization: '组件文案支持 AddonLocalizedText，动作、状态图标和短文字跟随设置页语言与主题。',
+      lifecycle: '资源行装载只核对本地状态；下载、导入和移除由用户触发，移除在宿主确认。dispose 撤下单项，页面释放时回收订阅，旧代次不再触发操作。',
+      errors: '下载失败可重试或导入。权限行的 request、revoke 只通知组件，不能替代宿主裁决；管理入口按装载身份定位使用方。组件动作回调异常上报宿主。',
+    },
+    verification: [
+      'test/addonApi/publicApiConsumer.ts', 'test/unit/addonPageLoader.test.ts', 'test/unit/addonWiring.test.ts',
+      'test/browser/addonSettingsContext.mjs', 'test/integration/suite/addonT02Cases.ts',
+    ],
+    introduced: '#799',
+  },
+  {
     id: 'page-load-protocol',
     group: 'page-sdk',
     title: '页面装载协议（指令与出站消息）',

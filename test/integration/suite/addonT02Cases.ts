@@ -41,6 +41,8 @@ interface FixtureReport {
   titleText?: string
   titleColor?: string
   visible?: boolean
+  resourceStatus?: string
+  resourceText?: string
   outline?: { style: string; cssWidth: string; color: string; dpr: number }
 }
 
@@ -523,7 +525,7 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
     console.log('[#582] 组件设置页 en→zh→en 真宿主语言消费通过（标题/计算色/可见性/同实例热更）')
   }],
 
-  ['附加组件 V08：从编辑器公开 SDK 打开设置并定位自绘控件（#792）', async () => {
+  ['附加组件 V08/V09：从编辑器公开 SDK 打开设置并定位自绘控件（#792、#799）', async () => {
     await ensureEnabled()
     await vscode.commands.executeCommand('onegayi.vsidian._test.closeSettingsPage')
     const previous = new Set((await fixtureStats()).reportsLog.map((report) => report.instanceId))
@@ -544,6 +546,13 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
         Math.round(Number.parseFloat(outline.cssWidth) * outline.dpr) >= 1,
         `设置控件应展开、进入视口并有可见描边：${JSON.stringify(paint)}`)
       console.log('[#792] 自绘设置页实际绘制', JSON.stringify(paint))
+      const pack = await pollDiag('设置控件消费真实宿主的资源状态', async () => (await fixtureStats()).reportsLog.find(
+        report => report.topic === 'settingsResources' && report.instanceId === paint.instanceId))
+      const copy = LOCALE_MESSAGES[pack.locale === 'zh-cn' ? 'zh-cn' : 'en']
+      assert(pack.visible && pack.resourceStatus === 'missing' && pack.resourceText?.includes(copy['addons.control.missing']) &&
+        pack.resourceText.includes(copy['addons.control.import']) && !pack.resourceText.includes(copy['addons.control.remove']),
+        `未安装时绘制缺失状态和导入入口，不应显示移除：${JSON.stringify(pack)}`)
+      console.log('[#799] 组件资源行实际绘制', JSON.stringify(pack))
       await vscode.commands.executeCommand('onegayi.vsidian._test.closeSettingsPage')
       const editorToast = await pollDiag('返回编辑器后读取 view.state.paint.toast', async () => {
         const view = await vscode.commands.executeCommand<{ paint?: { toast?: { visible: boolean; text: string } } }>(

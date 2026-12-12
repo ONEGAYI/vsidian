@@ -199,6 +199,63 @@ try {
   assert.equal(await area.locator('input[data-addon-setting="__enabled__"]').count(), 1, '总开关恒在场（平台外壳）')
   await page.screenshot({ path: path.join(artifacts, 'detail-custom-first.png') })
 
+  // #799 真实 SDK 组合控件；资源确认与文件检查在 addonWiring.test.ts 用真实服务验证。
+  const charts = fixtureRoot.locator('.scx-charts')
+  await charts.waitFor({ timeout: 2000 })
+  const summary = charts.locator('summary')
+  const toggle = charts.getByRole('switch')
+  await summary.press('Enter')
+  assert.equal(await toggle.isChecked(), false)
+  await toggle.press('Space')
+  assert.equal(await toggle.isChecked(), true)
+  assert.equal(await charts.evaluate(el => el.open), true)
+  await toggle.press('Space')
+  await summary.press('Space')
+  assert.equal(await charts.evaluate(el => el.open), false)
+  await summary.press('Enter')
+  assert.equal(await toggle.isChecked(), false)
+  const button = name => charts.getByRole('button', { name, exact: true })
+  const snapshot = (status, task, error, previous) => page.evaluate(({ status, task, error, previous }) => {
+    const state = { host: 'studio', remote: true, directory: '/home/user/engine',
+      versions: [{ resource: 'engine', version: '2.0', status, selected: status === 'ready', sources: ['cdn'] }] }
+    if (previous) state.versions.push({ ...state.versions[0], version: '1.0', selected: false })
+    window.dispatchEvent(new MessageEvent('message', { source: window, data: {
+      kind: 'addonSettings.resourceState', addonId: window.__hostState.mountedPage, generation: window.__loadGeneration,
+      snapshot: { state, task, error },
+    } }))
+  }, { status, task, error, previous })
+  const actions = () => page.evaluate(() => window.sentMessages.filter(m => m.kind === 'addonSettings.resources').map(m => m.action))
+  await snapshot('missing')
+  assert.equal(await charts.locator('[data-tone="warning"]').count(), 0, '关闭时未下载只提示状态')
+  await toggle.press('Space')
+  assert.equal(await charts.locator('[data-tone="warning"]').innerText(), '未下载')
+  await toggle.press('Space')
+  assert.deepEqual(await actions(), ['check'], '进入、展开、开关均不下载')
+  await button('下载').press('Enter')
+  await snapshot('missing', { resource: 'engine', version: '2.0', action: 'download', completed: 1, total: 3 })
+  assert.equal(await charts.getByRole('progressbar').isVisible(), true)
+  assert.equal(await button('取消').evaluate(b => b === document.activeElement), true, '切换操作保留键盘落点')
+  await button('取消').press('Enter')
+  await snapshot('missing', undefined, { reason: 'download-failed', resource: 'engine' })
+  assert.ok((await charts.innerText()).includes('下载失败'))
+  await button('导入').press('Space')
+  await snapshot('ready', undefined, undefined, true)
+  await charts.getByRole('combobox').selectOption('1.0')
+  await button('使用此版本').press('Enter')
+  assert.equal(await page.evaluate(() => window.sentMessages.find(m => m.action === 'select').version), '1.0')
+  await charts.getByRole('combobox').selectOption('2.0')
+  await button('打开目录').press('Enter')
+  await button('移除').press('Enter')
+  assert.ok((await charts.innerText()).includes('2.0'), '不在确认前移除')
+  await snapshot('ready')
+  await button('移除').press('Enter')
+  await snapshot('missing')
+  assert.deepEqual(await actions(), ['check', 'download', 'cancel', 'import', 'select', 'open', 'remove', 'remove'])
+  assert.equal(await toggle.isChecked(), false, '资源变化不改启用偏好')
+  await button('申请权限').press('Enter')
+  await button('撤销').press('Space')
+  assert.equal(await button('申请权限').isVisible(), true)
+
   // ---- #582 真实 SDK 语言消费：首帧与热切换，同一组件实例保留草稿 ----
   assert.equal(await page.evaluate(() => navigator.language), 'en-US', '对照浏览器语言固定为英文')
   const draft = fixtureRoot.locator('.scx-draft')
@@ -238,6 +295,54 @@ try {
     }, { lang, messages: LOCALE_MESSAGES[lang] })
     await expectLocalePaint(lang, text)
     await page.screenshot({ path: path.join(artifacts, `detail-locale-${lang}.png`) })
+    // 与 settingsPage 相同的主题变量，核对图标墨迹、文字、焦点和窄窗折行。
+    for (const [theme, width] of [['light', 1100], ['dark', 390]]) {
+      const dark = theme === 'dark'
+      const palette = await page.addStyleTag({ content: dark
+        ? ':root { --vscode-editor-background:#1e1e1e; --vscode-editor-foreground:#ddd; --vscode-panel-border:#474750; --vscode-descriptionForeground:#aaa; --vscode-testing-iconPassed:#6a9955; --vscode-editorWarning-foreground:#cca700; }'
+        : ':root { --vscode-testing-iconPassed:#247934; --vscode-editorWarning-foreground:#8b5a00; }' })
+      await page.setViewportSize({ width, height: 760 })
+      // 窄窗顶部导航会压缩主滚动区，逐个按键聚焦时必须可命中；整行留图使用更高的同宽视口。
+      for (const action of [summary, toggle, button(LOCALE_MESSAGES[lang]['permissions.manage'])]) {
+        await action.focus()
+        assert.equal(await action.evaluate(el => {
+          const r = el.getBoundingClientRect()
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+          return hit === el || el.contains(hit)
+        }), true, '键盘聚焦控件不能被导航遮挡')
+      }
+      if (dark) await page.setViewportSize({ width, height: 1100 })
+      await charts.scrollIntoViewIfNeeded()
+      await button(LOCALE_MESSAGES[lang]['addons.control.download']).focus()
+      await page.keyboard.press('Tab')
+      const result = await charts.evaluate(el => {
+        const statuses = Array.from(el.querySelectorAll('[role="status"]'))
+        const buttons = [...el.querySelectorAll('button')]
+        const cs = getComputedStyle(document.activeElement)
+        const rect = el.getBoundingClientRect()
+        return {
+          ink: statuses.every(s => {
+            const p = s.querySelector('path')
+            const stroke = getComputedStyle(p).stroke
+            return s.innerText.length > 0 && p.getBoundingClientRect().width > 0 &&
+              stroke !== 'none' && stroke !== getComputedStyle(document.body).backgroundColor
+          }),
+          text: statuses.map(s => s.innerText), textColor: getComputedStyle(statuses[0]).color,
+          fits: buttons.every(b => b.getBoundingClientRect().right <= rect.right + 1 && b.offsetHeight >= 26) &&
+            rect.top >= el.closest('.vsidian-settings-main').getBoundingClientRect().top && rect.bottom <= innerHeight &&
+            el.scrollWidth <= el.clientWidth + 1 && rect.left >= 0 && rect.right <= innerWidth,
+          focus: [document.activeElement.innerText, cs.outlineStyle, cs.outlineWidth],
+          toggle: el.querySelector('[role=switch]').offsetWidth,
+        }
+      })
+      await charts.screenshot({ path: path.join(artifacts, `settings-controls-${theme}-${lang}.jpg`), quality: 78 })
+      assert.deepEqual(result, { ink: true, fits: true, toggle: 36,
+        text: lang === 'en' ? ['Off', 'Not installed', 'Built in', 'Not granted'] : ['已关闭', '未下载', '已内置', '未授权'],
+        textColor: dark ? 'rgb(221, 221, 221)' : 'rgb(48, 52, 59)',
+        focus: [LOCALE_MESSAGES[lang]['addons.control.import'], 'solid', '2px'] }, '状态与动作实际可见且有键盘焦点')
+      await palette.evaluate(el => el.remove())
+    }
+    await page.setViewportSize({ width: 1100, height: 760 })
   }
 
   // ---- 2. 作用域切换真实传至组件：工作区标签 → 夹具回显 workspace ----
@@ -376,8 +481,22 @@ try {
   await navigate(PLAIN_ID, 'def:source', '请填写路径')
   await paint(area.locator('.vsidian-settings-item-located [data-addon-setting="source"]'), '请填写路径', 4)
 
+  // 从本组件权限行只定位本组件，即使另一条记录的来源和目标完全相同。
+  await page.evaluate(() => { window.__holdLoad = false })
+  await navigate(ADDON_ID, 'def:flag', '开关')
+  await summary.press('Enter')
+  await button('管理权限').press('Enter')
+  await page.waitForFunction(() => window.sentMessages.some(m => m.kind === 'permissions.get'))
+  await page.evaluate(id => {
+    const record = { operation: 'read', source: 'a.md', scope: 'note', scopePath: 'a.md', target: '/assets/a', kind: 'file', options: [] }
+    window.dispatchEvent(new MessageEvent('message', { source: window, data: { kind: 'permissions.state', host: 'local',
+      records: [{ ...record, id: 1, consumer: 'addon:other' }, { ...record, id: 2, consumer: 'addon:' + id }] } }))
+  }, ADDON_ID)
+  const located = page.locator('.vsidian-permission.vsidian-settings-item-located')
+  assert.ok((await located.innerText({ timeout: 3000 })).includes(ADDON_ID))
+
   assert.deepEqual(errors, [], '页面不得有未捕获异常')
-  console.log('[#553/#582/#792] 组件设置详情浏览器回归通过（双语/实例与草稿/作用域/故障恢复/慢装载与重复跳转/唯一高亮/目标页轻提示）')
+  console.log('[#553/#582/#792/#799] 组件设置详情浏览器回归通过（双语/明暗/窄窗/键盘/组合控件/权限定位/实例与草稿/作用域/故障恢复/慢装载与重复跳转/唯一高亮/目标页轻提示）')
 } finally {
   assetServer.close()
   await browser.close()

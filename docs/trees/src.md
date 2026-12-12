@@ -28,6 +28,7 @@ vsidian/
     │   │   ├── addonRuntime.ts                # 运行生命周期状态机
     │   │   ├── addonRuntimeResources.ts       # 组件运行资源管理与代次隔离
     │   │   ├── addonSettingsPanelReconcile.ts # 设置面板装载对账纯模块
+    │   │   ├── addonSettingsResources.ts      # 组件设置运行资源操作桥
     │   │   ├── addonSettingsService.ts        # 附加组件设置服务
     │   │   ├── addonStorageService.ts         # 组件数据目录服务
     │   │   ├── addonThemeService.ts           # 组件主题目录与代次回收
@@ -143,6 +144,8 @@ vsidian/
     │   ├── addonRuntimeResources.ts   # 运行资源公开 API 类型
     │   ├── addonSettings.ts           # 复杂设置共享模型
     │   ├── addonSettingsContextApi.ts # 组件设置上下文与定位公开契约
+    │   ├── addonSettingsResources.ts  # 组件设置资源协议与校验
+    │   ├── addonSettingsUi.ts         # 组件设置控件公开类型
     │   ├── addonStorage.ts            # 数据目录形状与守卫
     │   ├── addonSyntaxApi.ts          # 附加组件语法查询与组合判定
     │   ├── addonThemes.ts             # 主题身份选择及环境契约
@@ -247,6 +250,7 @@ vsidian/
         ├── addonSettingsContext.ts       # 设置页上下文页面级 runtime
         ├── addonSettingsControls.ts      # 基础设置控件构造器
         ├── addonSettingsSection.ts       # 设置页附加组件分页
+        ├── addonSettingsUi.ts            # 组件自绘设置页的可组合控件
         ├── addonThemeEnvironment.ts      # 页面明暗快照与订阅
         ├── addonUi.ts                    # 编辑器页界面贡献运行时
         ├── addonViewIdentity.ts          # 编辑器实例身份状态字段

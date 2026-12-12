@@ -52,11 +52,17 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
     void sdk.channel.request('t02.settingsEcho', { phase: 'click' })
   })
   root.append(ping)
-  const group = document.createElement('details')
-  const summary = document.createElement('summary')
+  const ui = sdk.settingsControls
+  if (!ui) throw new Error('设置页 SDK 未提供 settingsControls 面')
+  const group = ui.expandable({ label: { zh: COPY['zh-cn'].group, en: COPY.en.group } })
   const flag = document.createElement('p')
-  group.append(summary, flag)
-  root.append(group)
+  let resourceStatus: string | undefined
+  const pack = ui.resource({
+    kind: 'package', resource: 'chart', label: { zh: '图表运行包', en: 'Chart runtime' },
+    onState: state => { resourceStatus = state.versions.find(v => v.resource === 'chart')?.status },
+  })
+  group.content.append(flag, pack.element)
+  root.append(group.element)
 
   // 每次工厂调用独有身份，用于区分热更与意外重新装载（代次号本身不够）。
   const instanceId = `${sdk.addon.generation}:${Date.now()}:${Math.random()}`
@@ -67,7 +73,6 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
     const copy = lang === 'zh-cn' ? COPY['zh-cn'] : COPY.en
     title.textContent = copy.title
     ping.textContent = copy.echo
-    summary.textContent = copy.group
     flag.textContent = copy.flag
     const changeCount = changes
     // 工厂可能先于详情挂载运行；仅在可见后上报，60 帧仍未挂载则回报
@@ -104,9 +109,22 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
       const style = getComputedStyle(flag)
       void sdk.channel.request('t02.report', {
         topic: 'settingsNavigation', ok, instanceId,
-        visible: group.open && rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight,
+        visible: group.element.open && rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight,
         outline: { style: style.outlineStyle, cssWidth: style.outlineWidth, color: style.outlineColor, dpr: devicePixelRatio },
       })
+      const reportPack = (frames: number): void => {
+        if (disposed) return
+        if (!resourceStatus && frames > 0) return void requestAnimationFrame(() => reportPack(frames - 1))
+        const box = pack.element.getBoundingClientRect()
+        const cs = getComputedStyle(pack.element)
+        void sdk.channel.request('t02.report', {
+          topic: 'settingsResources', instanceId, locale: locale.get(),
+          resourceStatus, resourceText: pack.element.innerText,
+          visible: box.height > 0 && box.top >= 0 && box.bottom <= innerHeight &&
+            cs.visibility === 'visible' && cs.color !== 'rgba(0, 0, 0, 0)',
+        })
+      }
+      requestAnimationFrame(() => reportPack(120))
     })
   })
 

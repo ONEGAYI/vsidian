@@ -336,6 +336,83 @@ describe('运行资源：公开 setup/enable 经真实目录和 ZIP（#797）', 
     expect(await reader!.read('engine', file.name)).toMatchObject({ ok: false })
   })
 
+  it('#799 设置页资源只接本组件在场代次；普通停用可下载，取消/确认移除由宿主裁决', async () => {
+    const snapshots: Array<{
+      state?: AddonResourceState; task?: { action: string; completed?: number }; error?: string
+    }> = []
+    let generation = 0
+    const webview = {
+      asWebviewUri: (uri: unknown) => uri,
+      postMessage: async (m: { kind: string; directive?: AddonPageDirective; snapshot: typeof snapshots[number] }) => {
+        if (m.directive?.type === 'addon.load') generation = m.directive.manifest.generation
+        if (m.kind === 'addonSettings.resourceState') snapshots.push(m.snapshot)
+        return true
+      },
+    } as never
+    const send = (action: string, at = generation, owner = id) => wiring.page.handleSettingsMessage(webview, {
+      kind: 'addonSettings.resources', addonId: owner, generation: at, action, ...target,
+    })
+    const status = () => snapshots.at(-1)?.state?.versions[0]?.status
+    await writeFile(join(root, 'settings.js'), '')
+    vscodeMock.getExtension.mockImplementation((addonId: string) => ({
+      id: addonId, extensionUri: { fsPath: root },
+      packageJSON: { vsidianAddon: { manifestVersion: 1, api: '^1.8.0' } },
+    }))
+    enable(false)
+    wiring.exports.registerAddon({ id }, {
+      setup(ctx) {
+        ctx.settings.registerPage({ entry: 'settings.js' })
+        ctx.runtimeResources!.register(manifests)
+      },
+    })
+    wiring.page.attachSettingsPanel(webview)
+    expect(wiring.page.openAddonSettingsPage(id)).toBe('ok')
+    await vi.waitFor(() => expect(generation).toBeGreaterThan(0))
+    expect(send('check')).toBe(true)
+    await vi.waitFor(() => expect(status()).toBe('missing'))
+    expect(send('unknown')).toBe(false)
+    send('download', generation + 1)
+    send('download', generation, 'fixture.other')
+    expect(snapshots.at(-1)?.task).toBeUndefined()
+    expect(fetch).not.toHaveBeenCalled()
+    vi.mocked(fetch).mockImplementationOnce(async () => {
+      send('cancel')
+      return new Response(bytes)
+    })
+    send('download')
+    await vi.waitFor(() => expect(snapshots.at(-1)?.task).toBeUndefined())
+    expect(status()).toBe('missing')
+    expect(snapshots.at(-1)?.error).toBeUndefined()
+    vi.mocked(fetch).mockClear()
+    vi.mocked(fetch).mockImplementation(async () => new Response(bytes))
+    send('download')
+    await vi.waitFor(() => expect(status()).toBe('ready'))
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(snapshots.some(s => s.task?.action === 'download' && s.task.completed === 1)).toBe(true)
+    vscodeMock.warn.mockClear().mockResolvedValueOnce(undefined).mockImplementationOnce(async (_text, _options, confirm) => confirm)
+    send('remove')
+    await vi.waitFor(() => expect(vscodeMock.warn).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(snapshots.at(-1)?.task).toBeUndefined())
+    expect(status()).toBe('ready')
+    expect(await readFile(join(directory('2'), file.name))).toEqual(bytes)
+    send('remove')
+    await vi.waitFor(() => expect(status()).toBe('missing'))
+    expect(vscodeMock.warn).toHaveBeenCalledTimes(2)
+    expect(wiring.page.getState().openAddonSettingsPage).toBe(id)
+    await copy('2')
+    notify()
+    await vi.waitFor(() => expect(status()).toBe('ready'))
+    vscodeMock.warn.mockImplementationOnce(async (_text, _options, confirm) => {
+      wiring.page.settingsPanelDisposed()
+      return confirm
+    })
+    send('remove')
+    await vi.waitFor(() => expect(vscodeMock.warn).toHaveBeenCalledTimes(3))
+    expect(await readFile(join(directory('2'), file.name))).toEqual(bytes)
+    send('download')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
   it('下载取消保留原版本，自定义来源不能跳过 HTTPS 和摘要校验', async () => {
     await copy('1')
     register()

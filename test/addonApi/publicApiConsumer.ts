@@ -389,6 +389,7 @@ export type SdkSurface = Pick<
   | 'behaviorState'
   | 'settingsContext'
   | 'settingsNavigation'
+  | 'settingsControls'
   | 'commands'
   | 'menus'
   | 'renderers'
@@ -453,6 +454,19 @@ export const settingsScopeSample: AddonSettingsScopeSnapshot = { scope: 'workspa
 export const settingsLocateSample: AddonSettingsLocateTarget = { kind: 'def', key: 'theme' }
 /** #792 旧页面结构仍可赋值；定位用的是组件自己的注册键，不传组件 ID。 */
 export const sdkWithoutNavigationCompatible = (sdk: Omit<VsidianAddonPageSdk, 'settingsNavigation'>): VsidianAddonPageSdk => sdk
+/** #799 只经公开 SDK 组合。不提供控件的宿主与不使用控件的旧组件无需改动。 */
+export const sdkWithoutControlsCompatible = (sdk: Omit<VsidianAddonPageSdk, 'settingsControls'>): VsidianAddonPageSdk => sdk
+export function mountSettingsControls(sdk: VsidianAddonPageSdk, onChange: (checked: boolean) => void) {
+  const ui = sdk.settingsControls
+  if (!ui) return
+  const group = ui.expandable({ label: 'Chart', toggle: { checked: false, onChange } })
+  const status = ui.status({ tone: 'neutral', text: { zh: '已关闭', en: 'Off' } })
+  const pack = ui.resource({ kind: 'package', resource: 'engine', label: 'Engine' })
+  const access = ui.permission({ operation: 'read', source: 'A.md', target: '../data.csv', granted: false })
+  group.content.append(status.element, pack.element, access.element)
+  sdk.mountRoot()?.append(group.element)
+  return group
+}
 export const contextWithoutRevealCompatible = (context: Omit<AddonSettingsContextFacet, 'revealTarget'>): AddonSettingsContextFacet => context
 export const navigationOptionalPinned: Equals<VsidianAddonPageSdk['settingsNavigation'], AddonSettingsNavigationFacet | undefined> = true
 export const settingsToastSample: AddonSettingsToast = { severity: 'warning', text: { zh: '请先配置路径', en: 'Set the path' } }

@@ -14,6 +14,9 @@ import { ensureSyntaxTree, syntaxTree, syntaxTreeAvailable } from '@codemirror/l
 import { AddonBehaviorRuntime } from '../../src/webview/addonBehaviors'
 import { AddonBehaviorEnabledStateRuntime } from '../../src/webview/addonBehaviorEnabledState'
 import { AddonSettingsContextRuntime } from '../../src/webview/addonSettingsContext'
+import { AddonSettingsControlsRuntime } from '../../src/webview/addonSettingsUi'
+import { installLocale } from '../../src/shared/i18n'
+import { LOCALE_MESSAGES } from '../../src/shared/locales'
 import { isWebviewToHost } from '../../src/shared/protocol'
 import { addonInstanceIdField, createAddonViewIdentityFacet, setAddonInstanceId } from '../../src/webview/addonViewIdentity'
 import { AddonCommandsRuntime } from '../../src/webview/addonCommands'
@@ -1341,6 +1344,127 @@ describe('#792 编辑器 SDK 发起本组件设置跳转', () => {
     await h.handle.unload(ADDON_ID, 1)
     expect(open?.(target, toast)).toBe(false)
     expect(navigateSettings).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('#799 可选设置控件', () => {
+  async function setup() {
+    installLocale('zh-cn', LOCALE_MESSAGES['zh-cn'])
+    const send = vi.fn()
+    const manage = vi.fn()
+    const runtime = new AddonSettingsControlsRuntime(send, manage)
+    const h = harness({ page: 'settings', addonSettingsControls: runtime })
+    let sdk!: VsidianAddonPageSdk
+    registerFactory(h, (received) => { sdk = received })
+    await h.handle.load(manifest({ page: 'settings' }))
+    const root = sdk.mountRoot()!
+    const release = () => h.handle.unload(ADDON_ID, 1)
+    return { ui: sdk.settingsControls!, root, runtime, send, manage, release, h }
+  }
+
+  it('不使用时不检查资源；编辑器无此面；释放旧代次后不再响应权限和工具动作', async () => {
+    const { ui, runtime, root, send, manage, release } = await setup()
+    const editor = harness({ page: 'editor', addonSettingsControls: runtime })
+    let editorSdk!: VsidianAddonPageSdk
+    registerFactory(editor, sdk => { editorSdk = sdk })
+    await editor.handle.load(manifest())
+    expect(editorSdk.settingsControls).toBeUndefined()
+    const request = vi.fn()
+    const revoke = vi.fn()
+    const configure = vi.fn()
+    const scope = { operation: 'read' as const, source: 'A.md', target: '../chart.csv' }
+    const permission = ui.permission({ ...scope, granted: false, request })
+    const tool = ui.resource({ kind: 'tool', label: 'Compiler', status: { tone: 'neutral', text: '1.0' }, configure })
+    const builtin = ui.resource({ kind: 'bundled', label: 'Parser' })
+    root.append(permission.element, tool.element, builtin.element)
+    expect(send).not.toHaveBeenCalled()
+    expect(builtin.element.querySelector('button')).toBeNull()
+    expect(builtin.element.textContent).toContain('已内置')
+    expect(tool.element.querySelectorAll('button')).toHaveLength(1)
+    const config = tool.element.querySelector('button')!
+    config.click()
+    expect(request).not.toHaveBeenCalled()
+    permission.element.querySelector('button')!.click()
+    expect(request).toHaveBeenCalledTimes(1)
+    permission.update({ ...scope, granted: true, revoke })
+    const [cancel, management] = permission.element.querySelectorAll('button')
+    cancel.click()
+    expect(revoke).toHaveBeenCalledTimes(1)
+    management.click()
+    expect(manage).toHaveBeenCalledWith('addon:' + ADDON_ID)
+    await release()
+    cancel.click()
+    management.click()
+    config.click()
+    ui.resource({ kind: 'package', resource: 'late', label: 'Later' })
+    expect(send).not.toHaveBeenCalled()
+    expect(revoke).toHaveBeenCalledTimes(1)
+    expect(configure).toHaveBeenCalledTimes(1)
+    expect(manage).toHaveBeenCalledTimes(1)
+  })
+
+  it('资源回调能按当前路径更新控件，后续绘制不覆盖选择；代次释放后拒收', async () => {
+    const { ui, root, runtime, release } = await setup()
+    const onState = vi.fn(() => {
+      item.update({ kind: 'package', resource: 'engine', label: 'Selected', required: false })
+    })
+    const item = ui.resource({ kind: 'package', resource: 'engine', label: 'Pending', onState })
+    root.append(item.element)
+    const accept = () => runtime.accept({
+      kind: 'addonSettings.resourceState', addonId: ADDON_ID, generation: 1,
+      snapshot: { state: { host: 'test', remote: true, directory: '/data',
+        versions: [{ resource: 'engine', version: '1', status: 'missing', selected: false, sources: [] }] } },
+    })
+    accept()
+    await settle()
+    expect(item.element.textContent).toContain('Selected')
+    expect(item.element.textContent).toContain('远端')
+    expect(item.element.querySelectorAll('button')).toHaveLength(1)
+    expect(item.element.querySelector('button')!.textContent).toEqual('导入')
+    expect(onState).toHaveBeenCalledTimes(1)
+    await release()
+    accept()
+    expect(onState).toHaveBeenCalledTimes(1)
+  })
+
+  it('更新保留展开与内容；资源状态按装载代次接收，未选路径不发告警', async () => {
+    const { ui, root, runtime, send, release } = await setup()
+    const label = { zh: '图表', en: 'Chart' }
+    const toggle = { checked: false, onChange: vi.fn() }
+    const group = ui.expandable({ label, toggle })
+    const item = ui.resource({ kind: 'package', resource: 'engine', label, required: false })
+    const status = ui.status({ tone: 'ready', text: label })
+    group.content.append(item.element, status.element)
+    root.append(group.element)
+    group.element.open = true
+    group.update({ label, toggle, status: { tone: 'neutral', text: label } })
+    expect(group.element.open).toBe(true)
+    expect(group.content.contains(item.element)).toBe(true)
+    expect(send).toHaveBeenCalledWith({ kind: 'addonSettings.resources', addonId: ADDON_ID, generation: 1, action: 'check' })
+    const state = (generation: number, status: 'missing' | 'invalid' | 'incompatible' | 'inaccessible') => runtime.accept({
+      kind: 'addonSettings.resourceState', addonId: ADDON_ID, generation,
+      snapshot: { state: { host: 'remote', remote: true, directory: '/var/remote',
+        versions: [{ resource: 'engine', version: '2', status, selected: false, sources: ['cdn'] }] } },
+    })
+    state(2, 'missing')
+    expect(item.element.querySelector('button')).toBeNull()
+    state(1, 'missing')
+    expect(item.element.querySelector('[data-tone="neutral"]')).not.toBeNull()
+    expect(item.element.textContent).toContain('remote')
+    item.element.querySelector('button')!.click()
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ resource: 'engine', version: '2', action: 'download' }))
+    const texts = new Set<string>()
+    for (const name of ['missing', 'invalid', 'incompatible', 'inaccessible'] as const) {
+      state(1, name)
+      texts.add(item.element.textContent!)
+    }
+    expect(texts.size).toBe(4)
+    item.dispose()
+    installLocale('en', LOCALE_MESSAGES.en)
+    expect(status.element.textContent).toContain('Chart')
+    expect(group.element.open).toBe(true)
+    expect(group.content.contains(item.element)).toBe(false)
+    await release()
   })
 })
 

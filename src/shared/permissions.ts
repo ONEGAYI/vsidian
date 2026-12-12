@@ -33,3 +33,8 @@ export function isPermissionRow(value: unknown): value is PermissionRow {
       : row.operation === 'execute' && row.kind === 'program' && row.scope !== 'global') &&
     Array.isArray(row.options) && row.options.every(isPermissionExpansion)
 }
+
+/** 组件 ID 只取自宿主已核实的装载记录，始终与内置功能分开。 */
+export function addonPermissionConsumer(addonId: string): string {
+  return `addon:${addonId}`
+}

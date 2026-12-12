@@ -5,8 +5,8 @@
     "mode": "bootstrap",
     "anchor": {
       "kind": "commit",
-      "sha": "28fd66b68636a4f7b5d393e88de735660f3d1673",
-      "ref": "28fd66b68636a4f7b5d393e88de735660f3d1673",
+      "sha": "ab2b3623f23355981ae1d27e100db53648589ecd",
+      "ref": "ab2b3623f23355981ae1d27e100db53648589ecd",
       "catalogPath": "src/shared/addonApiCatalog.ts"
     },
     "note": "bootstrap 显式初始基线：锚点是提交（不是发行标签），在首个真实发行前建立——不伪造已发布锚点。首个稳定 API 发行时应以 release 模式重新锚定。",
@@ -317,6 +317,45 @@
         "test/integration/suite/addonT02Cases.ts"
       ],
       "introduced": "#792"
+    },
+    {
+      "id": "page-settings-controls",
+      "group": "page-sdk",
+      "title": "自绘设置页的可选控件（settingsControls）",
+      "layer": "stable-candidate",
+      "endpoints": [
+        "settings-page"
+      ],
+      "purpose": "自绘页可独立使用或组合展开设置、图文状态、资源行与权限行，也可完全自绘。平台继续管理外壳、作用域、总开关和故障恢复。",
+      "semantics": {
+        "modes": "仅设置页。expandable 的开关和收展互不联动，开关写入由组件处理。package 只管理本组件登记的运行资源，普通停用仍可预下载；bundled、tool 不提供下载或移除。",
+        "presentation": "将 element 挂入组件自己的根；展开行的 content 可放任意控件，element.open 控制展开，update 保留展开状态。缺失资源在 required=false 时用中性状态。",
+        "localization": "组件文案支持 AddonLocalizedText，动作、状态图标和短文字跟随设置页语言与主题。",
+        "lifecycle": "资源行装载只核对本地状态；下载、导入和移除由用户触发，移除在宿主确认。dispose 撤下单项，页面释放时回收订阅，旧代次不再触发操作。",
+        "errors": "下载失败可重试或导入。权限行的 request、revoke 只通知组件，不能替代宿主裁决；管理入口按装载身份定位使用方。组件动作回调异常上报宿主。"
+      },
+      "signatures": [
+        {
+          "module": "src/shared/addonSettingsUi.ts",
+          "symbols": [
+            "AddonSettingsControlsFacet",
+            "AddonSettingsControl",
+            "AddonExpandableControl",
+            "AddonExpandableSetting",
+            "AddonSettingStatus",
+            "AddonResourceItem",
+            "AddonPermissionItem"
+          ]
+        }
+      ],
+      "verification": [
+        "test/addonApi/publicApiConsumer.ts",
+        "test/unit/addonPageLoader.test.ts",
+        "test/unit/addonWiring.test.ts",
+        "test/browser/addonSettingsContext.mjs",
+        "test/integration/suite/addonT02Cases.ts"
+      ],
+      "introduced": "#799"
     },
     {
       "id": "page-load-protocol",
@@ -1481,7 +1520,7 @@
       "OFFICIAL_ADDON_EXTENSION_IDS": "/** 判定用 ID 清单（登记表的投影视，供 isOfficialAddon 与文档消费） */\nexport const OFFICIAL_ADDON_EXTENSION_IDS: readonly string[] = OFFICIAL_ADDON_REGISTRY.map(\n  (entry) => entry.extensionId,\n)"
     },
     "src/shared/addonPage.ts": {
-      "VsidianAddonPageSdk": "/** 注入组件工厂的页面 SDK（T02 子集：页面装配、共享运行时、资源与通信\n * 生命周期；T06（#355）起编辑器页提供 views 面——统一视图句柄、快照与\n * 文本提交；T07（#356）起编辑器页提供 behaviors 面——可组合输入行为的\n * 注册与观察；T09（#358）起提供 renderers 面——代码块渲染提供者候选\n * 登记；六组稳定能力的其余部分属后续票） */\nexport interface VsidianAddonPageSdk {\n  /** 本次装载身份：组件 ID + 装载代次 + 页面种类 */\n  readonly addon: { id: string; generation: number; page: AddonPageKind }\n  /** #582 编辑器页与设置页均提供；可选声明兼容旧宿主与既有 SDK 消费方。\n   *  随平台语言即时通知，不重载组件工厂或丢失页面状态。 */\n  readonly locale?: AddonLocaleFacet\n  /** 实验入口（仅编辑器页提供；设置页为 undefined）：cm6 = CM6 共享\n   *  运行时；headingFold = 标题折叠查询与命令（#410）；viewIdentity =\n   *  视图身份反查（#426）；syntax = 行类型与行内标记查询（#433）；\n   *  hostSettings = 宿主设置白名单读取（#457）。使用前须在清单\n   *  experimental 声明对应入口的兼容范围 */\n  readonly experimental: {\n    readonly cm6?: AddonCm6Runtime\n    readonly headingFold?: AddonHeadingFoldFacet\n    readonly viewIdentity?: AddonViewIdentityFacet\n    readonly syntax?: AddonSyntaxFacet\n    readonly hostSettings?: AddonHostSettingsFacet\n  }\n  /** T06（#355）统一视图面（仅编辑器页；设置页为 undefined）：主正文、\n   *  嵌入内部 Live 与悬停引用的句柄列表、快照读取、文本提交（默认原子\n   *  或显式 joinPrevious）与选区/定位——来源身份由 SDK 注入 */\n  readonly views?: AddonViewsFacet\n  /** T07（#356）输入行为面（仅编辑器页；设置页为 undefined）：注册可\n   *  组合输入行为（按有效序依次修饰同次操作，后续行为读取前序结果，\n   *  每次修饰按自己的原子声明提交）与只读输入观察——注册与观察分开，\n   *  onChanged 不是原操作的第二写入口 */\n  readonly behaviors?: AddonBehaviorsFacet\n  /** #476 行为禁用态只读面（编辑器页与设置页**均提供**）：查询本组件\n   *  行为启用快照（运行态 + 被禁行为局部 id 集）与订阅变化（宿主落库\n   *  后即时通知）。只读——无任何写入宿主状态的成员；与 behaviors 面\n   *  分开（register 在设置页无意义，本面只报事实）。组件被停用后设置\n   *  页不卸载，本面仍可查询与订阅（灰态消费场景） */\n  readonly behaviorState?: AddonBehaviorStateFacet\n  /** #553 设置页上下文面（仅设置页提供；编辑器页为 undefined）：「组件\n   *  设置」详情的平台侧上下文——作用域标签状态（user/workspace + 工作\n   *  区在场）与搜索定位目标（def/group 键）的快照读取与变化订阅。数据\n   *  源是设置页的平台外壳（作用域切换与 #472 定位链路），组件经本面\n   *  取得这些信息而不读取平台私有 DOM。onLocateTarget 订阅即回放当前\n   *  挂起目标（页面装载晚于定位到达的补投；null 表示清除） */\n  readonly settingsContext?: AddonSettingsContextFacet\n  /** #792 仅编辑器页：定位本组件设置，可在目标页提供一次轻提示。 */\n  readonly settingsNavigation?: AddonSettingsNavigationFacet\n  /** T10（#359）命令面（仅编辑器页；设置页为 undefined） */\n  readonly commands?: AddonSdkCommandsFacet\n  /** T10（#359）菜单面（仅编辑器页；设置页为 undefined） */\n  readonly menus?: AddonSdkMenusFacet\n  /** T09（#358）渲染提供者面（仅编辑器页；设置页为 undefined）：登记\n   *  代码块渲染候选——可序列化声明上报宿主参与确定性选择，回调留在\n   *  本页执行；生效表广播回来后才承担挂载（顺序不靠装载竞速） */\n  readonly renderers?: AddonRenderersFacet\n  /** T05（#544）只读引用视图面（仅编辑器页；设置页为 undefined）：请求\n   *  内核引用浮窗与本次请求关闭句柄（单页单浮窗，新请求替换旧请求）；\n   *  T06 起在同一 facet 上扩展组件容器挂载入口 */\n  readonly refViews?: AddonSdkRefViewsFacet\n  /** #546 T07 主题环境面（仅编辑器页；设置页为 undefined）：VSCode 实际\n   *  生效主题的明暗快照与变化订阅（四态两轴投影——亮色高对比不为暗；\n   *  重复值不通知；通知在缓存更新后送达——回调中 get 拿新值；代次释放\n   *  自动退订）。快照源为宿主事件推送，不由组件自行嗅探样式环境 */\n  readonly themeEnvironment?: AddonThemeEnvironmentFacet\n  /** T11（#360）界面面（仅编辑器页；设置页为 undefined）：工具栏按钮与\n   *  面板的挂载注册（平台预定义挂载点——不接管内核容器） */\n  readonly ui?: AddonSdkUiFacet\n  /** 编辑器页：登记 CM6 扩展（经页面装配槽挂载；返回是否被接受） */\n  registerExtension(extension: Extension): boolean\n  /** 设置页：取得本组件的挂载根（编辑器页返回 null；重复调用各建新根） */\n  mountRoot(): HTMLElement | null\n  /** 取组件安装目录内资源的本页地址（宿主装载时已按本 webview 授权；\n   *  字面 `..` 等越界相对路径返回 null——#395 P3 措辞降级：本层只拦字面\n   *  形态，是防呆层而非安全边界，编码变形与同 realm 直连不在防线内；\n   *  有效边界是 localResourceRoots 包含性 + 宿主 realpath 守卫） */\n  resourceUri(relativePath: string): string | null\n  /** 页面 → 宿主 JSON 请求（载荷与结果可序列化；结束态见 AddonChannelOutcome） */\n  readonly channel: {\n    request(topic: string, payload: unknown, opts?: { timeoutMs?: number }): Promise<AddonChannelOutcome>\n  }\n  /** 登记释放回调（停用/故障/代次回收时执行；重复释放无害） */\n  onDispose(callback: () => void): void\n}",
+      "VsidianAddonPageSdk": "/** 注入组件工厂的页面 SDK（T02 子集：页面装配、共享运行时、资源与通信\n * 生命周期；T06（#355）起编辑器页提供 views 面——统一视图句柄、快照与\n * 文本提交；T07（#356）起编辑器页提供 behaviors 面——可组合输入行为的\n * 注册与观察；T09（#358）起提供 renderers 面——代码块渲染提供者候选\n * 登记；六组稳定能力的其余部分属后续票） */\nexport interface VsidianAddonPageSdk {\n  /** 本次装载身份：组件 ID + 装载代次 + 页面种类 */\n  readonly addon: { id: string; generation: number; page: AddonPageKind }\n  /** #582 编辑器页与设置页均提供；可选声明兼容旧宿主与既有 SDK 消费方。\n   *  随平台语言即时通知，不重载组件工厂或丢失页面状态。 */\n  readonly locale?: AddonLocaleFacet\n  /** 实验入口（仅编辑器页提供；设置页为 undefined）：cm6 = CM6 共享\n   *  运行时；headingFold = 标题折叠查询与命令（#410）；viewIdentity =\n   *  视图身份反查（#426）；syntax = 行类型与行内标记查询（#433）；\n   *  hostSettings = 宿主设置白名单读取（#457）。使用前须在清单\n   *  experimental 声明对应入口的兼容范围 */\n  readonly experimental: {\n    readonly cm6?: AddonCm6Runtime\n    readonly headingFold?: AddonHeadingFoldFacet\n    readonly viewIdentity?: AddonViewIdentityFacet\n    readonly syntax?: AddonSyntaxFacet\n    readonly hostSettings?: AddonHostSettingsFacet\n  }\n  /** T06（#355）统一视图面（仅编辑器页；设置页为 undefined）：主正文、\n   *  嵌入内部 Live 与悬停引用的句柄列表、快照读取、文本提交（默认原子\n   *  或显式 joinPrevious）与选区/定位——来源身份由 SDK 注入 */\n  readonly views?: AddonViewsFacet\n  /** T07（#356）输入行为面（仅编辑器页；设置页为 undefined）：注册可\n   *  组合输入行为（按有效序依次修饰同次操作，后续行为读取前序结果，\n   *  每次修饰按自己的原子声明提交）与只读输入观察——注册与观察分开，\n   *  onChanged 不是原操作的第二写入口 */\n  readonly behaviors?: AddonBehaviorsFacet\n  /** #476 行为禁用态只读面（编辑器页与设置页**均提供**）：查询本组件\n   *  行为启用快照（运行态 + 被禁行为局部 id 集）与订阅变化（宿主落库\n   *  后即时通知）。只读——无任何写入宿主状态的成员；与 behaviors 面\n   *  分开（register 在设置页无意义，本面只报事实）。组件被停用后设置\n   *  页不卸载，本面仍可查询与订阅（灰态消费场景） */\n  readonly behaviorState?: AddonBehaviorStateFacet\n  /** #553 设置页上下文面（仅设置页提供；编辑器页为 undefined）：「组件\n   *  设置」详情的平台侧上下文——作用域标签状态（user/workspace + 工作\n   *  区在场）与搜索定位目标（def/group 键）的快照读取与变化订阅。数据\n   *  源是设置页的平台外壳（作用域切换与 #472 定位链路），组件经本面\n   *  取得这些信息而不读取平台私有 DOM。onLocateTarget 订阅即回放当前\n   *  挂起目标（页面装载晚于定位到达的补投；null 表示清除） */\n  readonly settingsContext?: AddonSettingsContextFacet\n  /** #799 仅自绘设置页：可单独使用，也可继续全部自绘。 */\n  readonly settingsControls?: AddonSettingsControlsFacet\n  /** #792 仅编辑器页：定位本组件设置，可在目标页提供一次轻提示。 */\n  readonly settingsNavigation?: AddonSettingsNavigationFacet\n  /** T10（#359）命令面（仅编辑器页；设置页为 undefined） */\n  readonly commands?: AddonSdkCommandsFacet\n  /** T10（#359）菜单面（仅编辑器页；设置页为 undefined） */\n  readonly menus?: AddonSdkMenusFacet\n  /** T09（#358）渲染提供者面（仅编辑器页；设置页为 undefined）：登记\n   *  代码块渲染候选——可序列化声明上报宿主参与确定性选择，回调留在\n   *  本页执行；生效表广播回来后才承担挂载（顺序不靠装载竞速） */\n  readonly renderers?: AddonRenderersFacet\n  /** T05（#544）只读引用视图面（仅编辑器页；设置页为 undefined）：请求\n   *  内核引用浮窗与本次请求关闭句柄（单页单浮窗，新请求替换旧请求）；\n   *  T06 起在同一 facet 上扩展组件容器挂载入口 */\n  readonly refViews?: AddonSdkRefViewsFacet\n  /** #546 T07 主题环境面（仅编辑器页；设置页为 undefined）：VSCode 实际\n   *  生效主题的明暗快照与变化订阅（四态两轴投影——亮色高对比不为暗；\n   *  重复值不通知；通知在缓存更新后送达——回调中 get 拿新值；代次释放\n   *  自动退订）。快照源为宿主事件推送，不由组件自行嗅探样式环境 */\n  readonly themeEnvironment?: AddonThemeEnvironmentFacet\n  /** T11（#360）界面面（仅编辑器页；设置页为 undefined）：工具栏按钮与\n   *  面板的挂载注册（平台预定义挂载点——不接管内核容器） */\n  readonly ui?: AddonSdkUiFacet\n  /** 编辑器页：登记 CM6 扩展（经页面装配槽挂载；返回是否被接受） */\n  registerExtension(extension: Extension): boolean\n  /** 设置页：取得本组件的挂载根（编辑器页返回 null；重复调用各建新根） */\n  mountRoot(): HTMLElement | null\n  /** 取组件安装目录内资源的本页地址（宿主装载时已按本 webview 授权；\n   *  字面 `..` 等越界相对路径返回 null——#395 P3 措辞降级：本层只拦字面\n   *  形态，是防呆层而非安全边界，编码变形与同 realm 直连不在防线内；\n   *  有效边界是 localResourceRoots 包含性 + 宿主 realpath 守卫） */\n  resourceUri(relativePath: string): string | null\n  /** 页面 → 宿主 JSON 请求（载荷与结果可序列化；结束态见 AddonChannelOutcome） */\n  readonly channel: {\n    request(topic: string, payload: unknown, opts?: { timeoutMs?: number }): Promise<AddonChannelOutcome>\n  }\n  /** 登记释放回调（停用/故障/代次回收时执行；重复释放无害） */\n  onDispose(callback: () => void): void\n}",
       "AddonPageFactory": "/** 组件工厂：由构建辅助工具的 defineAddonPage 登记，装载器注入 SDK 调用 */\nexport type AddonPageFactory = (sdk: VsidianAddonPageSdk) => void",
       "AddonPageKind": "export type AddonPageKind = 'editor' | 'settings'",
       "AddonLocaleFacet": "/** #582 页面生效语言：与平台 UI 共用 general.language 偏好 + 宿主显示\n *  语言解析后的快照，不读取浏览器/操作系统语言。 */\nexport interface AddonLocaleFacet {\n  /** 当前语言代码（现有 en / zh-cn；string 为后续语言留口）。仅平台尚未\n   *  成功装配语言包时为空串，与内核快照一致；只读查询不受代次释放影响。 */\n  get(): string\n  /** 只通知语言代码变化，不立即回放（首值经 get 读取）；回调前快照已\n   *  更新。同一回调可独立多次订阅；返回幂等退订，代次释放自动回收，\n   *  已释放代次的迟到订阅为 no-op。回调异常按组件运行期故障上报。 */\n  onChange(listener: (locale: string) => void): () => void\n}",
@@ -1504,6 +1543,15 @@
       "AddonSettingsLocateTarget": "/** 搜索定位目标（全局设置搜索命中定义/分组后交给自绘页的落点） */\nexport interface AddonSettingsLocateTarget {\n  /** def = 设置定义键；group = 设置分组键（与平台注册的 keys 同空间） */\n  readonly kind: 'def' | 'group'\n  readonly key: string\n}",
       "AddonSettingsNavigationFacet": "/** 仅编辑器页。由用户操作触发；目标限定本组件已注册的定义或分组。 */\nexport interface AddonSettingsNavigationFacet {\n  /** true 仅表示已发送；宿主仍会复核代次和目标，成功定位后才显示提示。 */\n  open(target: AddonSettingsLocateTarget, toast?: AddonSettingsToast): boolean\n}",
       "AddonSettingsToast": "/** 组件自有文案，按目标设置页的生效语言选值。 */\nexport interface AddonSettingsToast {\n  readonly severity: 'neutral' | 'warning' | 'error'\n  readonly text: AddonLocalizedText\n}"
+    },
+    "src/shared/addonSettingsUi.ts": {
+      "AddonSettingsControlsFacet": "export interface AddonSettingsControlsFacet {\n  expandable(options: AddonExpandableSetting): AddonExpandableControl\n  status(options: AddonSettingStatus): AddonSettingsControl<AddonSettingStatus>\n  resource(options: AddonResourceItem): AddonSettingsControl<AddonResourceItem>\n  permission(options: AddonPermissionItem): AddonSettingsControl<AddonPermissionItem>\n}",
+      "AddonSettingsControl": "export interface AddonSettingsControl<T> {\n  readonly element: HTMLElement\n  /** 替换显示参数和回调，不替换根节点。 */\n  update(options: T): void\n  /** 撤下控件并解除订阅；页面卸载时统一回收。 */\n  dispose(): void\n}",
+      "AddonExpandableControl": "export interface AddonExpandableControl extends AddonSettingsControl<AddonExpandableSetting> {\n  /** 默认收起。直接读写 open 或向设置定位面传入内容区内的落点。 */\n  readonly element: HTMLDetailsElement\n  readonly content: HTMLElement\n}",
+      "AddonExpandableSetting": "export interface AddonExpandableSetting {\n  readonly label: AddonLocalizedText\n  readonly status?: AddonSettingStatus\n  readonly toggle?: {\n    readonly checked: boolean\n    readonly label?: AddonLocalizedText\n    onChange(checked: boolean): void\n  }\n}",
+      "AddonSettingStatus": "export interface AddonSettingStatus {\n  readonly tone: 'neutral' | 'ready' | 'busy' | 'warning' | 'error'\n  readonly text: AddonLocalizedText\n}",
+      "AddonResourceItem": "export type AddonResourceItem = {\n  readonly label: AddonLocalizedText\n  readonly description?: AddonLocalizedText\n} & (\n  | { readonly kind: 'bundled'; openDirectory?(): void }\n  | { readonly kind: 'tool'; readonly status: AddonSettingStatus; configure(): void; openDirectory?(): void }\n  | {\n    readonly kind: 'package'\n    /** 本组件在 setup.runtimeResources 登记的资源名与可选来源 ID。 */\n    readonly resource: string\n    readonly source?: string\n    /** 未选路径传 false：缺失为中性提示，仍可预下载。 */\n    readonly required?: boolean\n    /** 已核实状态供组件汇总当前所选方案；不含文件内容或下载地址。 */\n    onState?(state: AddonResourceState): void\n  }\n)",
+      "AddonPermissionItem": "/** 申请、撤销只通知组件。实际授权必须走宿主受控操作，再将权威状态传回 update。 */\nexport type AddonPermissionItem = {\n  readonly operation: 'read' | 'execute'\n  readonly source: AddonLocalizedText\n  readonly target: AddonLocalizedText\n} & (\n  | { readonly granted: false; request?(): void }\n  | { readonly granted: true; revoke?(): void }\n)"
     },
     "test/fixtures/addon-v02/sdk/vsidian-addon-sdk.d.ts": {
       "defineAddonPage": "/** 组件页面入口登记：IIFE 执行时调用，装载器核对身份后注入 SDK 调工厂 */\nexport function defineAddonPage(\n  addonId: string,\n  factory: (sdk: VsidianAddonPageSdk) => void,\n): void",
