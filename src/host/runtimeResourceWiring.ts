@@ -1,8 +1,10 @@
 // 安装、检查和打开目录都在同一执行宿主的存储根下进行。
 import * as vscode from 'vscode'
+import { watch, type FSWatcher } from 'node:fs'
 import { lstat, readdir } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
-import { hostname } from 'node:os'
+import { dirname, isAbsolute, join } from 'node:path'
+import { hostname, platform } from 'node:os'
+import type { AddonResourceManifest } from '../shared/addonRuntimeResources'
 import { t } from '../shared/i18n'
 import { AddonResourceSession, type ResourcePreferences } from './addons/addonRuntimeResources'
 import { MAX_RESOURCE_ZIP_BYTES } from './runtimeResourceZip'
@@ -26,6 +28,20 @@ async function checkPath(root: string, relative: string, size?: number | 'absent
   }
 }
 
+/** 目录按从父到子的顺序登记。核验和监听共用这份清单边界。 */
+function manifestChildren(path: string, files: AddonResourceManifest['files']) {
+  const children = new Map<string, Set<string>>()
+  for (const file of files) {
+    let parent = path
+    for (const segment of file.name.split('/')) {
+      if (!children.has(parent)) children.set(parent, new Set())
+      children.get(parent)!.add(segment)
+      parent += '/' + segment
+    }
+  }
+  return children
+}
+
 /** 内置与组件资源共用目录准入；检查执行机文件，读写仍沿用原存储 URI。 */
 export function createRuntimeResourcePort(root: vscode.Uri): RuntimeResourcePort {
   const uri = (relative: string) => vscode.Uri.joinPath(root, ...relative.split('/'))
@@ -35,15 +51,7 @@ export function createRuntimeResourcePort(root: vscode.Uri): RuntimeResourcePort
     fetchBytes: fetchResourceBytes,
     async inspect(path, files, mode) {
       // 仅遍历清单列出的目录，未声明项（包括额外目录或可执行文件）使整包失效。
-      const children = new Map<string, Set<string>>()
-      for (const file of files) {
-        let parent = path
-        for (const segment of file.name.split('/')) {
-          if (!children.has(parent)) children.set(parent, new Set())
-          children.get(parent)!.add(segment)
-          parent += '/' + segment
-        }
-      }
+      const children = manifestChildren(path, files)
       for (const [dir, expected] of children) {
         await check(dir)
         const entries = await readdir(uri(dir).fsPath, { withFileTypes: true }).catch(error => {
@@ -101,17 +109,81 @@ export function createRuntimeResourcePort(root: vscode.Uri): RuntimeResourcePort
 }
 
 /** 复制、改写与删除均合并到同一轮复核；释放监听时也撤销待执行的复核。 */
-export function watchRuntimeResources(directory: string, changed: () => void): { dispose(): void } {
+export function watchRuntimeResources(directory: string, changed: () => void, manifests: readonly AddonResourceManifest[] = []) {
   const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(directory), '**/*'))
-  let refresh: ReturnType<typeof setTimeout> | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
   const schedule = () => {
-    clearTimeout(refresh)
-    refresh = setTimeout(changed, 150)
+    clearTimeout(timer)
+    timer = setTimeout(changed, 150)
   }
   watcher.onDidCreate(schedule)
   watcher.onDidChange(schedule)
   watcher.onDidDelete(schedule)
-  return { dispose() { clearTimeout(refresh); watcher.dispose() } }
+  // Windows 打开的子目录句柄会阻止整版目录改名，沿用原递归监听。
+  const nested = manifests.length && platform() === 'linux'
+    ? watchManifestDirectories(directory, manifests, schedule) : undefined
+  return {
+    refresh: nested?.refresh,
+    dispose() {
+      clearTimeout(timer)
+      watcher.dispose()
+      nested?.dispose()
+    },
+  }
+}
+
+/** VS Code 1.82.3 的 Linux 递归监听可能只看到第一层创建，漏掉同时建好的
+ *  版本目录及后续写入。按清单从父到子补非递归监听，不枚举或跟随未知路径。 */
+function watchManifestDirectories(directory: string, manifests: readonly AddonResourceManifest[], schedule: () => void) {
+  const paths = new Set<string>()
+  for (const { resource, version, files } of manifests) {
+    paths.add(directory)
+    paths.add(join(directory, resource))
+    for (const path of manifestChildren(resource + '/' + version, files).keys()) paths.add(join(directory, path))
+  }
+  const direct = new Map<string, { handle: FSWatcher; dev: number; ino: number }>()
+  let generation = 0
+  async function directoryInfo(path: string) {
+    const info = await lstat(path).catch(() => undefined)
+    return info?.isDirectory() ? info : undefined
+  }
+  async function refresh() {
+    const current = ++generation
+    const present = new Set<string>()
+    // runtime-resources 本身也可能被替换成链接。只核对这一级，不监听其他组件。
+    const container = dirname(directory)
+    if (await directoryInfo(container)) present.add(container)
+    for (const path of paths) {
+      const info = present.has(dirname(path)) ? await directoryInfo(path) : undefined
+      if (current !== generation) return
+      const old = direct.get(path)
+      if (info) {
+        present.add(path)
+        // 同名替换后旧句柄仍监听原 inode。
+        if (old?.dev === info.dev && old.ino === info.ino) continue
+      }
+      old?.handle.close()
+      direct.delete(path)
+      if (!info) continue
+      try {
+        const handle = watch(path, schedule)
+        direct.set(path, { handle, dev: info.dev, ino: info.ino })
+        handle.on('error', () => {
+          if (direct.get(path)?.handle !== handle) return
+          handle.close()
+          direct.delete(path)
+        })
+      } catch { /* 目录已移走或宿主不支持原生监听时，仍保留 VS Code 监听和本轮核验。 */ }
+    }
+  }
+  return {
+    refresh,
+    dispose() {
+      generation++
+      for (const { handle } of direct.values()) handle.close()
+      direct.clear()
+    },
+  }
 }
 
 /** 根和首选版本随执行机保存；不接工作区参数、设置同步或迁移包。 */

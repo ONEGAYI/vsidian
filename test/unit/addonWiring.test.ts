@@ -5,7 +5,7 @@
 // createAddonWiring，钉住 openSearch 传给宿主命令的查询串。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, mkdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { platform, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { sha256Hex } from '../../src/host/runtimeResourceService'
 import type { AddonResourceManager, AddonResourceReader, AddonResourceState } from '../../src/shared/addonRuntimeResources'
@@ -22,6 +22,7 @@ const vscodeMock = vi.hoisted(() => ({
   },
 }))
 
+vi.mock('node:os', { spy: true })
 vi.mock('vscode', () => {
   const fakeUri = (path: string) => ({
     scheme: 'file',
@@ -395,6 +396,48 @@ describe('运行资源：公开 setup/enable 经真实目录和 ZIP（#797）', 
     await writeFile(join(directory('2'), 'extra.exe'), 'not-declared')
     expect(await reader!.read('engine', file.name)).toMatchObject({ ok: false })
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('整棵移入半包后，即使递归监听只报顶层创建，补写和等长篡改仍触发复核', async () => {
+    vi.mocked(platform).mockReturnValueOnce('linux')
+    const status = () => states.at(-1)?.versions[0]?.status
+    const registration = register()
+    await vi.waitFor(() => expect(status()).toBe('missing'))
+    const incoming = join(root, 'incoming')
+    await mkdir(join(incoming, '2', 'data'), { recursive: true })
+    await writeFile(join(incoming, '2', file.name), 'go')
+    await rename(incoming, join(root, 'runtime-resources', id, 'engine'))
+    notify() // Linux 新增 engine 时，其下的 2/data 已存在，不再模拟子树通知。
+    await vi.waitFor(() => expect(status()).toBe('invalid'))
+
+    const path = join(directory('2'), file.name)
+    await writeFile(path, bytes)
+    await vi.waitFor(() => expect(status()).toBe('ready'))
+    expect(current()).toBe('2')
+    expect(await reader!.read('engine', file.name)).toMatchObject({ ok: true, value: { version: '2' } })
+    await writeFile(path, 'fake')
+    await vi.waitFor(() => expect(status()).toBe('invalid'))
+    expect(await reader!.read('engine', file.name)).toEqual({ ok: false, reason: 'unavailable' })
+
+    // 同名目录被整棵换掉，后续变化要来自新目录而不是已移走的旧目录。
+    await rename(join(directory('2'), 'data'), join(root, 'replaced'))
+    await copy('2')
+    await vi.waitFor(() => expect(status()).toBe('ready'))
+    await writeFile(path, 'fake')
+    await vi.waitFor(() => expect(status()).toBe('invalid'))
+    registration.dispose?.()
+    // 释放后不应留下占住子目录的句柄。
+    await rename(directory('2'), join(root, 'released'))
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('监听不能占住版本的子目录而阻止用户整版移出', async () => {
+    await copy('2')
+    register()
+    await vi.waitFor(() => expect(current()).toBe('2'))
+    await rename(directory('2'), join(root, 'removed'))
+    notify()
+    await vi.waitFor(() => expect(states.at(-1)?.versions[0]?.status).toBe('missing'))
   })
 
   it('普通停用仍可预下载每类首选，旧句柄、在途读取及其他组件均无权', async () => {

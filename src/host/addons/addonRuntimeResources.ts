@@ -22,7 +22,10 @@ export interface AddonResourcePorts {
   preferences: ResourcePreferences
   save(preferences: ResourcePreferences): PromiseLike<void>
   storage(root: string): RuntimeResourcePort
-  watch(directory: string, changed: () => void): { dispose(): void }
+  watch(directory: string, changed: () => void, manifests: readonly AddonResourceManifest[]): {
+    refresh?(): Promise<void>
+    dispose(): void
+  }
   chooseDirectory(): Promise<string | undefined>
   readZip(signal: AbortSignal): Promise<Uint8Array | undefined>
   writeZip(bytes: Uint8Array, signal: AbortSignal): Promise<boolean>
@@ -91,7 +94,7 @@ export class AddonResourceSession {
   private port!: RuntimeResourcePort
   private directory = ''
   private ready = Promise.resolve()
-  private watcher?: { dispose(): void }
+  private watcher?: ReturnType<AddonResourcePorts['watch']>
   private changing = false
   private revision = 0
   private scanId = 0
@@ -225,6 +228,7 @@ export class AddonResourceSession {
   dispose(): void {
     this.lifetime.abort()
     this.watcher?.dispose()
+    this.watcher = undefined
     this.listeners.clear()
     this.sourceListeners.clear()
     this.customSource = undefined
@@ -248,6 +252,7 @@ export class AddonResourceSession {
 
   private bind(root: string, port: RuntimeResourcePort, manifests: AddonResourceManifest[]): void {
     this.watcher?.dispose()
+    this.watcher = undefined
     this.port = port
     this.directory = join(root, this.relative)
     this.versions = manifests.map(manifest => ({
@@ -262,7 +267,8 @@ export class AddonResourceSession {
     // 监听基目录先存在，首批复制和运行期补齐文件均能被发现。
     try { await this.port.mkdirp(this.relative) } catch { return } // 不监听不可信目录，扫描报告不可访问
     if (!this.lifetime.signal.aborted) {
-      this.watcher = this.ports.watch(this.directory, () => { void this.manager.check() })
+      const manifests = this.versions.filter(v => v.service).map(v => v.manifest)
+      this.watcher = this.ports.watch(this.directory, () => { void this.manager.check() }, manifests)
     }
   }
 
@@ -278,6 +284,8 @@ export class AddonResourceSession {
   private async scan(): Promise<AddonResourceState> {
     const id = ++this.scanId
     const revision = this.revision
+    // 整棵目录移入时，先接续监听已落地的子目录，再验读并发布本轮状态。
+    if (this.watcher?.refresh) await this.watcher.refresh()
     const selected = new Map<string, string>()
     const rows = []
     for (const { manifest, service } of this.versions) {
