@@ -141,6 +141,7 @@ function observePageLocale(
 | 页面 SDK（生效语言，开发中） | 组件文案与平台同步，原地更新且保留状态 | `sdk.locale.get/onChange` | 编辑器页与设置页 |
 | 页面 SDK（设置上下文） | 详情自绘页的作用域对齐与搜索定位承接 | `sdk.settingsContext.*` | 设置页 |
 | 页面 SDK（设置跳转） | 打开自己的设置，定位后显示轻提示 | `sdk.settingsNavigation?.open` → `sdk.settingsContext?.revealTarget` | 编辑器页 → 设置页 |
+| 页面 SDK（设置控件） | 展开设置、图文状态、资源与权限行 | [`sdk.settingsControls`](#36-组合自绘设置控件开发中) | 设置页 |
 | 设置 | 定义、读写、作用范围、设置页 | `ctx.settings.*` | 宿主 |
 | 渲染提供者 | 代码块渲染候选与自动接管 | `sdk.renderers.register` | 编辑器页 |
 | 渲染提供者（1.8.0） | 通用 Markdown 导出的嵌入图稿和围栏图形转换 | `ctx.exportConverters.register` | 宿主 |
@@ -334,6 +335,34 @@ enable(ctx) {
 - **预下载**：给清单加 `sources: [{ id: 'cdn', urls: { 'data.bin': 'https://example.org/model/data.bin' } }]`。只在用户操作后调用 `download()`，按声明顺序尝试来源，预取各资源首个兼容版。单包用 `download(target, { source: 'cdn', signal, onProgress })`；自定义源传 `source: { baseUrl }`，宿主在 HTTPS 目录下追加文件名。来源只能提供字节，安装依据始终来自组件随代码提供的锁定清单。失败或取消时按返回的 `reason` 显示重试、导入或现有版本。
 - **单包与整包**：`exportZip(target)` 导出指定版本，`exportZip()` 导出本组件全部可用版本。目标机用 `importZip()` 选择原 ZIP，不要解压后重新压缩。平台只接收自身的标准 ZIP32 存储格式（上限 512 MiB），整批通过路径、大小、摘要和完整性检查后逐版暂存提交。迁移物不含源地址、绝对路径、授权、缓存或偏好。
 - **机器范围**：`chooseDirectory()` 由用户在执行机选存储根，其下使用 `runtime-resources/<组件 ID>`；`chooseDirectory('default')` 恢复默认，不搬动原文件。`openDirectory()` 打开组件目录，传目标打开已校验的版本目录。`remove(target)` 会请求用户确认。Remote SSH 下在远端管理，请显示 `host`、`remote` 和 `directory`，不要把本机路径发给远端。
+
+## 3.6 组合自绘设置控件（开发中）
+
+要让用户先备好运行包、稍后再启用功能，把资源行放在展开区，别随开关移除它。下面的设置页沿用 §3.5 登记的 `model`。`save` 是组件自己的开关写入回调：读取 `sdk.settingsContext.scopeState()` 的当前层，经组件的设置通道调用宿主 `ctx.settings.update`。保存后、保存失败或切换作用域时，把当前层的实际值传给返回的刷新函数。
+
+```ts
+function mountModel(sdk: VsidianAddonPageSdk, enabled: boolean, save: (checked: boolean) => void) {
+  const ui = sdk.settingsControls
+  if (!ui) return
+  const heading = { zh: '数据模型', en: 'Data model' }
+  const runtime = { kind: 'package' as const, resource: 'model', label: { zh: '模型文件', en: 'Model files' } }
+  const row = ui.expandable({ label: heading, toggle: { checked: enabled, onChange: save } })
+  const pack = ui.resource({ ...runtime, required: enabled })
+  row.content.append(pack.element)
+  sdk.mountRoot()?.append(row.element)
+  return (checked: boolean) => {
+    row.update({ label: heading, toggle: { checked, onChange: save } })
+    pack.update({ ...runtime, required: checked })
+  }
+}
+```
+
+- **独立使用**：四种工厂都返回 `element`、`update(完整参数)`、`dispose()`。可把 `ui.status({ tone: 'ready', text: { zh: '就绪', en: 'Ready' } })` 单独挂入自绘布局。展开行另有 `content` 和原生 `element.open`；把 `pack.element` 交给 §3.4 的 `revealTarget` 即可连同父行一起展开。更新文案或开关不替换展开区内容。旧宿主没有 `settingsControls` 时沿用自绘入口。
+- **资源种类**：`bundled` 显示「已内置」；`tool` 接收组件提供的 `status`、`configure` 和可选的 `openDirectory`，不提供卸载。只有 `package` 接入本组件的运行资源清单。进入页面仅检查本地副本；有受信来源才显示下载，`source` 可指定来源 ID。导入由用户在执行机选择 ZIP，移除需要宿主再次确认。先在列表查看版本，点「使用此版本」才切换。
+- **汇总缺失**：组件根据已选引擎、开关和 `onState(state)` 回传的 `state.versions` 计算行头 `status`；未选路径传 `required: false`，仍可提前准备资源。
+- **权限**：`ui.permission({ operation: 'read', source, target, granted: false, request })` 展示来源范围与目标。只有点击才触发组件的 `request`；宿主裁决后再用 `update` 传回真实状态。已授权时可传 `granted: true, revoke`。省略回调时仅保留「管理权限」，平台按当前装载的组件身份定位记录。控件不能授予读取或执行权。
+
+见[公开声明](api-reference.md#page-settings-controls)、[浏览器组合样例](../../test/fixtures/addon-v02/addon/settingsContextSettings.ts)和[真实宿主资源行](../../test/fixtures/addon-v02/addon/t02Settings.ts)。
 
 ## 4. 视图身份与扩展槽（契约）
 

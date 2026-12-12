@@ -115,13 +115,7 @@ export class AddonResourceSession {
       signal.throwIfAborted()
       await this.save({ ...this.preferences, selected: { ...this.preferences.selected, [manifest.resource]: manifest.version } })
     }),
-    remove: target => this.change(async signal => {
-      const { manifest, service } = this.find(target)
-      if (!await this.ports.confirmRemoval(manifest)) throw new ResourceError('cancelled')
-      signal.throwIfAborted()
-      if (!await service.remove(signal)) throw new ResourceError('unavailable')
-      this.revision++
-    }),
+    remove: target => this.remove(target),
     chooseDirectory: mode => this.change(async signal => {
       const root = mode === 'default' ? this.ports.defaultRoot : await this.ports.chooseDirectory()
       if (!root) throw new ResourceError('cancelled')
@@ -139,6 +133,23 @@ export class AddonResourceSession {
       signal.throwIfAborted()
       await this.port.reveal(path)
     }),
+  }
+
+  /** 设置页只展示来自受信清单的来源名称，不发送 URL 和文件表。 */
+  sources(target: AddonResourceTarget): string[] {
+    const entry = this.versions.find(v => v.manifest.resource === target.resource && v.manifest.version === target.version)
+    return entry?.manifest.sources?.map(source => source.id) ?? []
+  }
+
+  /** 设置页在系统确认期间关闭时，批准也不能再删除；setup 旧调用不受影响。 */
+  remove(target: AddonResourceTarget, task?: AddonResourceTask) {
+    return this.change(async signal => {
+      const { manifest, service } = this.find(target)
+      if (!await this.ports.confirmRemoval(manifest)) throw new ResourceError('cancelled')
+      signal.throwIfAborted()
+      if (!await service.remove(signal)) throw new ResourceError('unavailable')
+      this.revision++
+    }, task)
   }
 
   reader(active: () => boolean, cleanup: Array<() => void>): AddonResourceReader {

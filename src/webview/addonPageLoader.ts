@@ -48,6 +48,7 @@ import type { AddonViewsRuntime } from './addonViews'
 import type { AddonBehaviorRuntime } from './addonBehaviors'
 import type { AddonBehaviorEnabledStateRuntime } from './addonBehaviorEnabledState'
 import type { AddonSettingsContextRuntime } from './addonSettingsContext'
+import type { AddonSettingsControlsRuntime } from './addonSettingsUi'
 import type { AddonCommandsRuntime } from './addonCommands'
 import type { AddonUiRuntime } from './addonUi'
 import { addonHostSettingGet } from '../shared/addonHostSettingsApi'
@@ -128,6 +129,7 @@ export interface AddonPageLoaderEnv {
   /** #553 设置页上下文 runtime（设置页由 settingsMain 构造注入；省略时
    *  SDK 不提供 settingsContext 面——编辑器页与旧装配/最小夹具兼容） */
   addonSettingsContext?: AddonSettingsContextRuntime
+  addonSettingsControls?: AddonSettingsControlsRuntime
   navigateSettings?: (message: Extract<WebviewToHost, { kind: 'addonSettings.navigate' }>) => void
   /** T10（#359）命令与菜单注册表（编辑器页由 main.ts 构造注入；省略时
    *  SDK 不提供 commands/menus 面，releaseLoad 时亦不做回收） */
@@ -606,6 +608,14 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
       ...(behaviorsFacet ? { behaviors: behaviorsFacet } : {}),
       ...(behaviorStateFacet ? { behaviorState: behaviorStateFacet } : {}),
       ...(settingsContextFacet ? { settingsContext: settingsContextFacet } : {}),
+      ...(page === 'settings' && env.addonSettingsControls ? {
+        settingsControls: env.addonSettingsControls.attach(loadRecord.addonId, loadRecord.generation, error => {
+          if (!isLoadActive(loadRecord)) return
+          let detail = 'unprintable callback error'
+          try { detail = String(error) } catch { /* 与 locale 回调异常同口径 */ }
+          reportRuntimeFault(loadRecord.addonId, 'settings-controls', detail)
+        }),
+      } : {}),
       ...(page === 'editor' && env.navigateSettings ? {
         settingsNavigation: {
           open: (target, toast) => {
@@ -838,6 +848,7 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
     // #553 设置页上下文订阅整组件回收（同款口径——查询返回页面级当前值，
     // 订阅不滞留进已释放的旧代次）
     env.addonSettingsContext?.releaseAddon(loadRecord.addonId)
+    if (page === 'settings') env.addonSettingsControls?.releaseAddon(loadRecord.addonId)
     // T10（#359）命令与菜单整组件回收（本页闭环——不依赖宿主消息到达）：
     // 撤命令、菜单与运行期操作表，并向宿主上报空表
     if (env.addonCommands) {

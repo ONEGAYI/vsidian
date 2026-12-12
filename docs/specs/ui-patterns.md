@@ -112,6 +112,7 @@ div.vsidian-settings-group            ← 卡片：10px 圆角、1px 描边、�
 
 - 设置行 `vsidian-settings-item`：`padding 18px 0`、行间分隔线、末行无线；label 两侧布局（文字 copy 左、控件右，gap 28px）；依赖条件不满足时统一灰化（opacity 0.55 + 控件禁用）。图形格式、图形主题和预览地图宽度使用 `dependsOnAny`：对应的两个开关都关闭时灰化，有任一开关可用并开启时恢复，保留已选值。
 - 控件：拨动开关 36×20 pill（`appearance:none` 纯 CSS，选中 focusBorder，120ms 过渡，保留 checkbox 语义）；select/text 圆角 2px（dropdown/input 变量族）；range 用 `accent-color` + 值文本 `tabular-nums`。**新控件类型先在本节登记形态再实现。**
+- 组件自绘页可选控件（#799）：原生 `details/summary` 行左侧箭头与 14px 名称负责展开，中间用 16px 线形图标配 12px 状态文字，右侧独立 36×20 开关。展开区缩进 20px，资源、权限行标题与状态并列，26px 操作按钮与版本选择器可折行；窄窗缩进减至 8px。状态图标用主题前景、提示和错误色，文字保留正文色，进度条使用焦点色。沿用 2px 焦点环，不增加嵌套卡片或公开 CSS 入口。
 - 主题单选（#546）：原生 radio 保留键盘语义，16×16px、`accent-color: var(--vscode-focusBorder)`；选项行用 18px 上下留白、8px gap、前景 tint 8% 分隔线，11px pill 来源/不可用徽章沿用既有档位。组头由外观大卡片承载，不嵌套新卡片；浏览器 `addonThemes` 钉住行距、控件几何、单选/禁用及语言切换。
 - 多行文本（#475 附加组件设置区，内部类 `vsidian-addons-setting-item > textarea`）：圆角 2px + `--vscode-input-*` 变量族对齐 select/text 档位；`width 100%` / `min-height 72px`（rows=4 语义兜底）/ `resize: vertical` 可拖高；占定义行整行（label 行下方），不进右槽。
 - 附加组件设置区定义行（#477 归型）：内部类 `vsidian-addons-setting-item` 复用本节标准设置行形态——`padding 18px 0`、行间分隔线（tint 8%）、末行无线，label 两侧布局沿用 `vsidian-settings-item-label`（copy 左、控件右）；标题行容器 `vsidian-addons-setting-title-row`（flex、gap 8px）承载标题 + 来源徽章同左列同行，描述独占行（三行挤压修复——徽章不挤占描述行）；布尔控件复用拨动开关档位类 `vsidian-settings-checkbox`（定义行、数组项、对象字段三路统一，语义仍 checkbox）；行内多段（label 行与整行控件、清除覆盖钮）纵排 gap 8px。

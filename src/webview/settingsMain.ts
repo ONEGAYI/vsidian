@@ -21,6 +21,7 @@ import { AddonSettingsAreaSection, ADDON_SETTINGS_SECTION_ID } from './addonSett
 import { installAddonPageLoader, type AddonPageLoaderHandle } from './addonPageLoader'
 import { AddonBehaviorEnabledStateRuntime } from './addonBehaviorEnabledState'
 import { AddonSettingsContextRuntime } from './addonSettingsContext'
+import { AddonSettingsControlsRuntime } from './addonSettingsUi'
 import { bootLocaleFromDocument, handleLocaleChangedMessage } from './localeBoot'
 import { installTooltipCard } from './tooltipCard'
 import { ToastChannel } from './toast'
@@ -55,11 +56,16 @@ const addonBehaviorEnabledState = new AddonBehaviorEnabledStateRuntime()
 // 定位目标的页面级缓存——AddOn 设置区分节上抛写入，装载器转成 SDK
 // settingsContext 面交付自绘页（组件不读平台私有 DOM）
 const addonSettingsContext = new AddonSettingsContextRuntime()
+const addonSettingsControls = new AddonSettingsControlsRuntime(
+  message => vscode.postMessage(message),
+  consumer => view.selectSection('permissions', 'consumer:' + consumer),
+)
 const addonLoader: AddonPageLoaderHandle = installAddonPageLoader({
   page: 'settings',
   mountContainer: addonSettingsHost,
   addonBehaviorEnabledState,
   addonSettingsContext,
+  addonSettingsControls,
   send: (outbound) => vscode.postMessage({ kind: 'addonPage.outbound', outbound }),
 })
 
@@ -199,6 +205,10 @@ window.addEventListener('message', (event) => {
   // 代次与释放由装载器自持；指令只在 trusted 桥消息内到达）
   if (isHostToWebview(event.data) && event.data.kind === 'addonPage.directive') {
     addonLoader.handleDirective(event.data.directive)
+    return
+  }
+  if (isHostToWebview(event.data) && event.data.kind === 'addonSettings.resourceState') {
+    addonSettingsControls.accept(event.data)
     return
   }
   // #476 行为禁用态广播（页面级 runtime 消费——设置页 SDK behaviorState

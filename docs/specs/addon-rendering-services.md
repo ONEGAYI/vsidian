@@ -131,6 +131,18 @@
 
 V08（#792）已实现为编辑器 `sdk.settingsNavigation?.open` 与自绘设置页 `sdk.settingsContext?.revealTarget`，轻提示是跳转的可选参数。见[详情规格 §3.1](addon-settings-detail.md)和[开发者指南 §3.4](../addons/developer-guide.md)。发行状态以 API 变更日志为准。
 
+#### 自绘设置控件（V09，[#799](https://github.com/ONEGAYI/vsidian/issues/799)）
+
+[设置页 SDK](../../src/shared/addonSettingsUi.ts) 提供可选的 `settingsControls`。组件可只用其中一项，也能继续全部自绘。展开行的开关由组件写入当前作用域，更新时保留原生展开状态和内容节点。关闭功能或走另一条路径时传 `required: false`，不对未使用的资源发出警告。[组合示例](../addons/developer-guide.md#36-组合自绘设置控件开发中)演示如何接入已有设置。
+
+运行包行直连 V06。宿主同时核对当前面板、已下发的装载代次和实际仍打开的组件。展示版本不等于切换版本；只对已安装的兼容版提供切换、打开目录和移除。移除沿用宿主确认，关闭设置页会使在途确认失效。内置和程序行没有下载、移除操作。权限行将主动申请或撤销交给组件已有的受控操作，不自行改权；「管理权限」按当前装载身份直达 V03。工具路径弹窗由 V11 接入。
+
+2026-12-12 在 Windows 验证：
+
+- `npx vitest run test/unit/addonWiring.test.ts test/unit/addonPageLoader.test.ts -t "#799"`：模拟网络和系统选择，真实资源目录与服务验证停用预下载、取消、拒绝与确认移除、过期装载拒收，页面侧验证可选消费和更新。
+- `node test/browser/addonSettingsContext.mjs`：真实设置页装载[公开消费夹具](../../test/fixtures/addon-v02/addon/settingsContextSettings.ts)，通过 390px 暗色与 1100px 亮色的中英文键盘、状态图标、进度、选版和权限定位检查。宿主消息由浏览器夹具提供。
+- `VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=#799` 运行 `npm run test:integration`。VS Code 1.82.3 中，编辑器请求实际展开并定位自绘行；同次装载的仅离线资源显示本机、未安装和导入动作。返回编辑器核对 `view.state.paint.toast`。真实系统确认、Remote SSH 和屏幕阅读器见[人工清单](manual-verification.md)。
+
 ## 6. 图形生命周期与导出
 
 - 沿用[图形化代码块交互](graphic-code-block-interaction.md)。实时预览中光标或选区触及围栏只显源码，不逐键渲染；离开后按视口恢复，保持查找显形、折叠和图形本体防误触。兼容大小写与别名的匹配须由使用方选择加入，不全局改写已有精确匹配规则；语言冲突沿用提供者选择和停用恢复。

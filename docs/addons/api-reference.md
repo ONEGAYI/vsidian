@@ -54,6 +54,7 @@
     - [`page-locale` 页面生效语言快照与订阅（locale）](#page-locale)
     - [`page-settings-context` 设置页上下文面（settingsContext）](#page-settings-context)
     - [`page-settings-navigation` 定位组件设置与目标页轻提示](#page-settings-navigation)
+    - [`page-settings-controls` 自绘设置页的可选控件（settingsControls）](#page-settings-controls)
     - [`page-load-protocol` 页面装载协议（指令与出站消息）](#page-load-protocol)
     - [`page-bridge` SDK 构建桥（vsidian-addon-sdk 虚拟模块）](#page-bridge)
     - [`document-navigation` 文档打开与定位（views.openDocument）](#document-navigation)
@@ -463,6 +464,8 @@ export interface VsidianAddonPageSdk {
    *  取得这些信息而不读取平台私有 DOM。onLocateTarget 订阅即回放当前
    *  挂起目标（页面装载晚于定位到达的补投；null 表示清除） */
   readonly settingsContext?: AddonSettingsContextFacet
+  /** #799 仅自绘设置页：可单独使用，也可继续全部自绘。 */
+  readonly settingsControls?: AddonSettingsControlsFacet
   /** #792 仅编辑器页：定位本组件设置，可在目标页提供一次轻提示。 */
   readonly settingsNavigation?: AddonSettingsNavigationFacet
   /** T10（#359）命令面（仅编辑器页；设置页为 undefined） */
@@ -618,6 +621,89 @@ export interface AddonSettingsToast {
 ```
 
 **验证**：`test/unit/addonPageLoader.test.ts`、`test/unit/addonRuntime.test.ts`、`test/unit/settingsPageHost.test.ts`、`test/unit/addonSettingsArea.test.ts`、`test/addonApi/publicApiConsumer.ts`、`test/browser/addonSettingsContext.mjs`、`test/integration/suite/addonT02Cases.ts`
+
+### `page-settings-controls` 自绘设置页的可选控件（settingsControls）
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：设置页 · **引入**：#799
+
+**目标**：自绘页可独立使用或组合展开设置、图文状态、资源行与权限行，也可完全自绘。平台继续管理外壳、作用域、总开关和故障恢复。
+
+语义要点：
+- **适用模式**：仅设置页。expandable 的开关和收展互不联动，开关写入由组件处理。package 只管理本组件登记的运行资源，普通停用仍可预下载；bundled、tool 不提供下载或移除。
+- **生命周期**：资源行装载只核对本地状态；下载、导入和移除由用户触发，移除在宿主确认。dispose 撤下单项，页面释放时回收订阅，旧代次不再触发操作。
+- **错误与拒绝**：下载失败可重试或导入。权限行的 request、revoke 只通知组件，不能替代宿主裁决；管理入口按装载身份定位使用方。组件动作回调异常上报宿主。
+- **多语言与本地化**：组件文案支持 AddonLocalizedText，动作、状态图标和短文字跟随设置页语言与主题。
+- **呈现形态**：将 element 挂入组件自己的根；展开行的 content 可放任意控件，element.open 控制展开，update 保留展开状态。缺失资源在 required=false 时用中性状态。
+
+签名事实源：`src/shared/addonSettingsUi.ts`
+
+```ts
+export interface AddonSettingsControlsFacet {
+  expandable(options: AddonExpandableSetting): AddonExpandableControl
+  status(options: AddonSettingStatus): AddonSettingsControl<AddonSettingStatus>
+  resource(options: AddonResourceItem): AddonSettingsControl<AddonResourceItem>
+  permission(options: AddonPermissionItem): AddonSettingsControl<AddonPermissionItem>
+}
+
+export interface AddonSettingsControl<T> {
+  readonly element: HTMLElement
+  /** 替换显示参数和回调，不替换根节点。 */
+  update(options: T): void
+  /** 撤下控件并解除订阅；页面卸载时统一回收。 */
+  dispose(): void
+}
+
+export interface AddonExpandableControl extends AddonSettingsControl<AddonExpandableSetting> {
+  /** 默认收起。直接读写 open 或向设置定位面传入内容区内的落点。 */
+  readonly element: HTMLDetailsElement
+  readonly content: HTMLElement
+}
+
+export interface AddonExpandableSetting {
+  readonly label: AddonLocalizedText
+  readonly status?: AddonSettingStatus
+  readonly toggle?: {
+    readonly checked: boolean
+    readonly label?: AddonLocalizedText
+    onChange(checked: boolean): void
+  }
+}
+
+export interface AddonSettingStatus {
+  readonly tone: 'neutral' | 'ready' | 'busy' | 'warning' | 'error'
+  readonly text: AddonLocalizedText
+}
+
+export type AddonResourceItem = {
+  readonly label: AddonLocalizedText
+  readonly description?: AddonLocalizedText
+} & (
+  | { readonly kind: 'bundled'; openDirectory?(): void }
+  | { readonly kind: 'tool'; readonly status: AddonSettingStatus; configure(): void; openDirectory?(): void }
+  | {
+    readonly kind: 'package'
+    /** 本组件在 setup.runtimeResources 登记的资源名与可选来源 ID。 */
+    readonly resource: string
+    readonly source?: string
+    /** 未选路径传 false：缺失为中性提示，仍可预下载。 */
+    readonly required?: boolean
+    /** 已核实状态供组件汇总当前所选方案；不含文件内容或下载地址。 */
+    onState?(state: AddonResourceState): void
+  }
+)
+
+/** 申请、撤销只通知组件。实际授权必须走宿主受控操作，再将权威状态传回 update。 */
+export type AddonPermissionItem = {
+  readonly operation: 'read' | 'execute'
+  readonly source: AddonLocalizedText
+  readonly target: AddonLocalizedText
+} & (
+  | { readonly granted: false; request?(): void }
+  | { readonly granted: true; revoke?(): void }
+)
+```
+
+**验证**：`test/addonApi/publicApiConsumer.ts`、`test/unit/addonPageLoader.test.ts`、`test/unit/addonWiring.test.ts`、`test/browser/addonSettingsContext.mjs`、`test/integration/suite/addonT02Cases.ts`
 
 ### `page-load-protocol` 页面装载协议（指令与出站消息）
 

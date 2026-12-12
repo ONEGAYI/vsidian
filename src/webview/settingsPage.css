@@ -559,6 +559,59 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
   color: var(--vscode-button-foreground, #fff); background: var(--vscode-button-background, #0078d4);
   border-color: transparent; }
 .vsidian-addons-actions button.vsidian-addons-primary:hover { background: var(--vscode-button-hoverBackground, #006ab8); }
+
+/* #799 自绘页公共行：原生收展、独立拨动开关；不继承「依赖禁用」的灰化。 */
+.vsidian-control-section, .vsidian-control-row { min-width: 0; overflow-wrap: anywhere; }
+.vsidian-control-section + .vsidian-control-section,
+.vsidian-control-row + .vsidian-control-row {
+  border-top: 1px solid color-mix(in srgb, var(--vsidian-settings-tint) 8%, transparent);
+}
+.vsidian-control-section > summary {
+  list-style: none; display: flex; gap: 14px; align-items: center; padding: 18px 0; cursor: pointer;
+}
+.vsidian-control-section > summary:focus-visible, .vsidian-control-row select:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder); outline-offset: 3px;
+}
+.vsidian-control-name, .vsidian-control-label { font-size: 14px; font-weight: 500; }
+.vsidian-control-name {
+  display: flex; flex: 1; align-items: center; min-width: 0; gap: 10px;
+}
+.vsidian-control-name::before {
+  content: ''; width: 7px; height: 7px; margin: 0 2px; flex: none;
+  border: solid currentColor; border-width: 0 1.7px 1.7px 0; transform: rotate(-45deg);
+}
+.vsidian-control-section[open] > summary > .vsidian-control-name::before { transform: rotate(45deg); }
+.vsidian-control-section > summary > .vsidian-control-status { cursor: default; max-width: 50%; }
+.vsidian-control-content { padding-left: 20px; }
+.vsidian-control-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 14px 0;
+}
+.vsidian-control-label { flex: 1 1 170px; min-width: 0; }
+.vsidian-control-detail, .vsidian-control-error {
+  color: var(--vscode-descriptionForeground); font-size: 13px; font-weight: 400; line-height: 1.65; margin-top: 3px;
+}
+.vsidian-control-error { color: var(--vscode-errorForeground); }
+.vsidian-control-status {
+  display: inline-flex; min-width: 0; align-items: center; gap: 6px; font-size: 12px; overflow-wrap: anywhere;
+}
+.vsidian-control-status svg {
+  width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
+  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; color: var(--vscode-descriptionForeground);
+}
+.vsidian-control-status[data-tone='ready'] svg { color: var(--vscode-testing-iconPassed, var(--vscode-focusBorder)); }
+.vsidian-control-status[data-tone='busy'] svg { color: var(--vscode-focusBorder); }
+.vsidian-control-status[data-tone='warning'] svg { color: var(--vscode-editorWarning-foreground, currentColor); }
+.vsidian-control-status[data-tone='error'] svg { color: var(--vscode-errorForeground); }
+.vsidian-control-row > .vsidian-addons-actions { align-items: center; min-width: 0; padding: 0; }
+.vsidian-control-row > .vsidian-addons-actions:empty { display: none; }
+.vsidian-control-row .vsidian-settings-select { max-width: 100%; min-height: 26px; margin: 0; }
+.vsidian-control-row progress { width: 108px; max-width: 100%; accent-color: var(--vscode-focusBorder); }
+.vsidian-control-row :disabled { opacity: 0.55; cursor: default; }
+@media (max-width: 700px) {
+  .vsidian-control-section > summary { gap: 8px; }
+  .vsidian-control-content { padding-left: 8px; }
+}
+
 .vsidian-addons-apiversion { min-height: 20px; margin: 8px 0 0;
   color: var(--vscode-descriptionForeground, #666); }
 /* ---- #351 T02 运行生命周期：组件行按钮组与组件设置页挂载区（内部样式，

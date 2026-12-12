@@ -64,6 +64,10 @@
 - 自绘页切好页签再调用 `revealTarget`。只有当前目标原对象、本装载代次的挂载根、已接入当前详情且可见的控件才成功。平台展开包含落点的原生 `details`，沿用 1.5 秒唯一描边和设置页 ToastChannel。旧目标、复制对象、重复确认与切页后的迟到结果均无效。提示不写入设置或 UI 恢复状态。
 - 可复验入口：`node test/browser/addonSettingsContext.mjs` 校验分组/定义、装载前改目标、重复跳转、绘制与切换回收。设置 `VSIDIAN_TEST_CASES=#792` 后运行 `npm run test:integration`，T02 夹具从真实编辑器命令触发 SDK 调用，回报设置控件实绘，返回编辑器检查 `view.state.paint.toast`。
 
+### 3.2 自绘页的可选控件（V09 / #799）
+
+设置页可用 `sdk.settingsControls` 在自己的挂载根组合展开行、图文状态、资源和权限行。平台不为自绘组件额外生成一份表单。原生展开行可直接接 §3.1 的定位；开关只通知组件，作用域与保存仍沿用 §3 和 §7。控件与本次装载一起回收。资源与权限操作、验证入口见[公共渲染服务 §5.2](addon-rendering-services.md#52-设置操作q10q31)。
+
 ## 4. 明确不包含
 
 - 不迁移设置存储（user=globalState / workspace=workspaceState 的结构 version 1 冻结不动）。

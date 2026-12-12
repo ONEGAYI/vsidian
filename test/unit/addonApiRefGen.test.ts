@@ -104,6 +104,20 @@ describe('addonApiCatalog 清单自洽与台账诚实性', () => {
     ]))
   })
 
+  it('#799 自绘控件仅设置页提供，四个工厂、更新与释放都进入公开契约', () => {
+    const entry = ADDON_API_ENTRIES.find(item => item.id === 'page-settings-controls')
+    expect(entry).toMatchObject({
+      group: 'page-sdk', layer: 'stable-candidate', endpoints: ['settings-page'], introduced: '#799',
+      signatures: [{ module: 'src/shared/addonSettingsUi.ts', symbols: expect.arrayContaining([
+        'AddonSettingsControlsFacet', 'AddonSettingsControl', 'AddonSettingStatus', 'AddonResourceItem',
+        'AddonExpandableSetting', 'AddonExpandableControl', 'AddonPermissionItem',
+      ]) }],
+    })
+    expect(entry?.verification).toEqual(expect.arrayContaining([
+      'test/addonApi/publicApiConsumer.ts', 'test/browser/addonSettingsContext.mjs', 'test/integration/suite/addonT02Cases.ts',
+    ]))
+  })
+
   it('#582 页面语言已随 1.3.0 发行落账（双页面稳定面）', () => {
     const entry = ADDON_API_ENTRIES.find((item) => item.id === 'page-locale')
     expect(entry).toMatchObject({

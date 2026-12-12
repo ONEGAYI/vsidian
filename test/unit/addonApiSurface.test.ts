@@ -184,6 +184,12 @@ describe('附加组件公开声明消费面（T13）', () => {
       'sdk.settingsNavigation?.open(', 'context.revealTarget?.(']) expect(source).toContain(pinned)
   })
 
+  it('#799 自绘控件可选，公开组合不要求组件读取平台私有 DOM', () => {
+    const source = readFileSync(consumerPath, 'utf8')
+    for (const token of ["| 'settingsControls'", 'sdkWithoutControlsCompatible', 'ui.expandable(', 'ui.status(',
+      'ui.resource(', 'ui.permission(']) expect(source).toContain(token)
+  })
+
   it('#582 页面语言通过公开声明消费，兼容旧 SDK 的可选性有编译期保护', () => {
     const source = readFileSync(consumerPath, 'utf8')
     const sf = ts.createSourceFile(consumerPath, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)

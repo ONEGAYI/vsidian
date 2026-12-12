@@ -25,6 +25,7 @@ import {
   type AddonStatusEntry,
 } from '../../shared/addonIdentity'
 import { type AddonPageDirective, type AddonLoadManifest } from '../../shared/addonPage'
+import { SettingsResourcePanel } from './addonSettingsResources'
 import {
   addonSettingValueMatches,
   resolveAddonSettingLayer,
@@ -1129,8 +1130,14 @@ export function createAddonWiring(
   // 此处注入 webview 绑定端口运行同一实现（单元测试以可控验证 promise 复用）
   interface SettingsPanelRecord extends SettingsPanelReconcileRecord {
     webview: vscode.Webview
+    resources?: SettingsResourcePanel
   }
   let settingsPanel: SettingsPanelRecord | undefined
+  const releaseResources = (record = settingsPanel): void => {
+    if (!record?.resources) return
+    record.resources.dispose()
+    record.resources = undefined
+  }
 
   /** 设置面板对账端口（指令/广播经面板 webview；manifest 地址由其铸造） */
   const settingsReconcilePortsOf = (record: SettingsPanelRecord): SettingsPanelReconcilePorts => ({
@@ -1145,6 +1152,8 @@ export function createAddonWiring(
   })
 
   const pushSettingsDirectives = (record: SettingsPanelRecord): void => {
+    const pushed = record.pushed
+    if (pushed && !runtime.settingsResources(pushed.addonId, pushed.generation)) releaseResources(record)
     pushSettingsPanelDirectives(settingsReconcilePortsOf(record), record)
   }
 
@@ -1169,6 +1178,7 @@ export function createAddonWiring(
     }
     const ensureRecord = (): SettingsPanelRecord => {
       if (!settingsPanel || settingsPanel.webview !== webview) {
+        releaseResources()
         settingsPanel = { webview, ...createSettingsPanelRecord() }
       }
       return settingsPanel
@@ -1177,8 +1187,23 @@ export function createAddonWiring(
       case 'addonPage.ready': {
         const record = ensureRecord()
         // 面板重载 = 新装载器：对账基线归零后全量重推（同编辑器面板语义）
+        releaseResources(record)
         record.pushed = null
         pushSettingsDirectives(record)
+        return true
+      }
+      case 'addonSettings.resources': {
+        const record = settingsPanel
+        const { addonId, generation } = message
+        if (!record || webview !== record.webview || record.pushed?.addonId !== addonId ||
+            record.pushed.generation !== generation) return true
+        const session = runtime.settingsResources(addonId, generation)
+        if (!session) return true
+        record.resources ??= new SettingsResourcePanel(session, snapshot => {
+          void webview.postMessage({ kind: 'addonSettings.resourceState', addonId, generation, snapshot })
+            .then(undefined, error => log(`settings-resources: ${String(error)}`))
+        })
+        void record.resources.run(message)
         return true
       }
       case 'addonPage.outbound': {
@@ -1359,9 +1384,11 @@ export function createAddonWiring(
     },
     settingsResourceRoots: settingsCapableRoots,
     attachSettingsPanel: (webview) => {
+      releaseResources()
       settingsPanel = { webview, ...createSettingsPanelRecord() }
     },
     settingsPanelDisposed: () => {
+      releaseResources()
       settingsPanel = undefined
       runtime.settingsPanelGone()
     },
@@ -1607,6 +1634,7 @@ export function createAddonWiring(
     // #353 T04：设置变化（成功保存后）→ 设置页 addons.settingsState 常规推送
     onSettingsChanged: (listener) => settingsService.onChanged(() => listener()),
     dispose: () => {
+      releaseResources()
       offRuntimeChanged()
       offCommandCatalogChanged()
       offBehaviorCatalogChanged()

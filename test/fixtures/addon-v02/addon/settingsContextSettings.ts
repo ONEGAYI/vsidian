@@ -78,6 +78,36 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
   context.onScopeChange((scope) => render(scope, context.locateTarget()))
   context.onLocateTarget((target) => render(context.scopeState(), target))
   root.append(scopeLine, locateLine, localeLine, draft, group)
+  // #799 既有自绘内容不改。另用可选标准控件组合一组；状态来自组件而非私有 DOM。
+  const ui = sdk.settingsControls
+  if (ui) {
+    const title = { zh: '图表', en: 'Charts' }
+    const model = (checked: boolean) => ({
+      label: title,
+      status: checked
+        ? { tone: 'ready' as const, text: { zh: '已启用', en: 'Enabled' } }
+        : { tone: 'neutral' as const, text: { zh: '已关闭', en: 'Off' } },
+      toggle: { checked, onChange: (value: boolean) => {
+        row.update(model(value))
+        pack.update({ ...runtime, required: value })
+      } },
+    })
+    const row = ui.expandable(model(false))
+    row.element.className += ' scx-charts'
+    const runtime = {
+      kind: 'package' as const, resource: 'engine', label: { zh: '便携运行包', en: 'Portable runtime' },
+      description: { zh: '引擎、字体和模板', en: 'Engine, fonts and templates' },
+    }
+    const pack = ui.resource({ ...runtime, required: false })
+    const bundled = ui.resource({ kind: 'bundled', label: { zh: '语法解析器', en: 'Syntax parser' } })
+    const scope = { operation: 'read' as const, source: 'notes/diagram.md', target: '../assets/series.csv' }
+    // 浏览器示例用组件自己的状态模拟请求回执；控件本身无授权能力。
+    const request = () => access.update({ ...scope, granted: true, revoke })
+    const revoke = () => access.update({ ...scope, granted: false, request })
+    const access = ui.permission({ ...scope, granted: false, request })
+    row.content.append(pack.element, bundled.element, access.element)
+    root.append(row.element)
+  }
   // #792 等控件挂好再订阅。无须读平台 DOM，也不自行计时、弹气泡或猜滚动容器。
   context.onLocateTarget((target) => {
     if (target?.kind === 'def' && target.key === 'source') context.revealTarget?.(target, source)
