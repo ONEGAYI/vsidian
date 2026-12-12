@@ -32,6 +32,7 @@ export interface AddonResourcePorts {
 type Failure = Extract<AddonResourceResult<never>, { ok: false }>['reason']
 type Listener = (state: AddonResourceState) => void
 type Source = NonNullable<Parameters<AddonResourceManager['download']>[1]>['source']
+type CustomSource = Parameters<NonNullable<AddonResourceManager['setCustomSource']>>[0]
 type Version = { manifest: AddonResourceManifest; service?: RuntimeResourceService }
 
 class ResourceError extends Error {
@@ -81,6 +82,8 @@ function downloadSources(manifest: AddonResourceManifest, source: Source) {
 
 export class AddonResourceSession {
   private readonly listeners = new Set<Listener>()
+  private readonly sourceListeners = new Set<Listener>()
+  private customSource: CustomSource
   private readonly lifetime = new AbortController()
   private readonly relative: string
   private versions: Version[] = []
@@ -110,6 +113,7 @@ export class AddonResourceSession {
 
   readonly manager: AddonResourceManager = {
     register: manifests => this.register(manifests),
+    setCustomSource: source => this.setCustomSource(source),
     check: () => this.result(() => this.scan()),
     onChanged: listener => this.subscribe(listener),
     download: (target, options) => this.change(signal => this.download(target, options?.source, options, signal), options),
@@ -140,7 +144,39 @@ export class AddonResourceSession {
     }),
   }
 
-  /** 设置页只展示来自受信清单的来源名称，不发送 URL 和文件表。 */
+  /** 来源只在宿主内存中保留。登记不改清单顺序或已安装状态，不触发阅读器重绘。 */
+  private async setCustomSource(source: CustomSource) {
+    const next = source === undefined ? undefined : { id: source?.id, baseUrl: source?.baseUrl }
+    const previous = this.customSource
+    const result = await this.change(async () => {
+      if (next) {
+        const { id, baseUrl } = next
+        if (typeof id !== 'string' || !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(id) ||
+            this.versions.some(v => v.manifest.sources?.some(s => s.id === id)) ||
+            typeof baseUrl !== 'string' || !/^https:\/\/[^/\\\s]/i.test(baseUrl)) {
+          throw new ResourceError('invalid-manifest')
+        }
+        let root: URL
+        try { root = new URL(checkedResourceUrl(baseUrl)) } catch { throw new ResourceError('invalid-manifest') }
+        if (root.username || root.password || root.search || root.hash) throw new ResourceError('invalid-manifest')
+      }
+      this.customSource = next
+    })
+    if (result.ok && (previous?.id !== next?.id || previous?.baseUrl !== next?.baseUrl)) {
+      for (const listener of this.sourceListeners) listener(result.value)
+    }
+    return result
+  }
+
+  get customSourceId(): string | undefined { return this.customSource?.id }
+
+  /** 资源未变而来源变化时也刷新标准控件；不向页面发送 URL 和文件表。 */
+  onSettingsChanged(listener: Listener): { dispose(): void } {
+    const subscription = this.subscribe(listener)
+    this.sourceListeners.add(listener)
+    return { dispose: () => { this.sourceListeners.delete(listener); subscription.dispose() } }
+  }
+
   sources(target: AddonResourceTarget): string[] {
     const entry = this.versions.find(v => v.manifest.resource === target.resource && v.manifest.version === target.version)
     return entry?.manifest.sources?.map(source => source.id) ?? []
@@ -190,6 +226,8 @@ export class AddonResourceSession {
     this.lifetime.abort()
     this.watcher?.dispose()
     this.listeners.clear()
+    this.sourceListeners.clear()
+    this.customSource = undefined
   }
 
   private register(input: readonly AddonResourceManifest[]): AddonResourceResult<void> {
@@ -336,6 +374,12 @@ export class AddonResourceSession {
   }
 
   private async download(target: AddonResourceTarget | undefined, source: Source, task: AddonResourceTask | undefined, signal: AbortSignal) {
+    // 只解析显式选择的 ID；不将临时来源追加到默认候选，也不回退至其他来源。
+    const resolved = this.customSource && source === this.customSource.id ? this.customSource : source
+    // 旧设置页可能在来源被清除后才发出请求。即便本机已装好，也不能把失效的 ID 当作成功。
+    if (typeof resolved === 'string' && !this.versions.some(v => v.manifest.sources?.some(s => s.id === resolved))) {
+      throw new ResourceError('download-failed')
+    }
     const seen = new Set<string>()
     for (const { manifest, service } of target ? [this.find(target)] : this.versions) {
       if (!service || seen.has(manifest.resource)) continue
@@ -343,7 +387,7 @@ export class AddonResourceSession {
       signal.throwIfAborted()
       if (await service.verify()) continue
       let installed = false
-      for (const urls of downloadSources(manifest, source)) {
+      for (const urls of downloadSources(manifest, resolved)) {
         try {
           await service.download({ kind: 'files', urls }, this.progress(manifest, task, signal))
           this.revision++

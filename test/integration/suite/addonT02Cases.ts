@@ -35,7 +35,7 @@ interface FixtureReport {
   markColor?: string
   logoLoaded?: boolean
   locale?: string
-  phase?: 'initial' | 'change'
+  phase?: 'initial' | 'change' | 'added' | 'cleared'
   changeCount?: number
   instanceId?: string
   generation?: number
@@ -562,6 +562,14 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
         pack.resourceText.includes(copy['addons.control.import']) && !pack.resourceText.includes(copy['addons.control.remove']),
         `未安装时绘制缺失状态和导入入口，不应显示移除：${JSON.stringify(pack)}`)
       console.log('[#799] 组件资源行实际绘制', JSON.stringify(pack))
+      assert(pack.resourceText && !pack.resourceText.includes(copy['addons.control.download']), '清单未声明来源，不能自动显示下载')
+      for (const phase of ['added', 'cleared']) {
+        const row = await pollDiag('设置行随自定义下载源更新 ' + phase, async () => (await fixtureStats()).reportsLog.find(
+          r => r.instanceId === paint.instanceId && (r.topic === 'toolError' || (r.topic === 'customSource' && r.phase === phase))))
+        assert(row.ok && row.visible && row.resourceText?.includes(copy['addons.control.download']) === (phase === 'added'),
+          '只在已登记且显式选中时提供下载：' + JSON.stringify(row))
+        console.log('[#799] 自定义下载源实际绘制', JSON.stringify(row))
+      }
       for (const tool of ['xelatex', 'xdvipdfmx', 'pdftocairo']) {
         const sample = await pollDiag('工具识别与复查 ' + tool, async () => (await fixtureStats()).reportsLog.find(
           r => r.instanceId === paint.instanceId && (r.topic === 'toolError' || r.tool === tool)))

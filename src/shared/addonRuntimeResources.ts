@@ -53,6 +53,9 @@ export interface AddonResourceObserver {
 export interface AddonResourceManager extends AddonResourceObserver {
   /** setup 内一次登记所有版本，每种资源按推荐顺序排列。 */
   register(manifests: readonly AddonResourceManifest[]): AddonResourceResult<void>
+  /** 登记清单后，可在本代 setup 内设置或替换一个显式 HTTPS 来源；undefined 清除。
+   *  来源 ID 不能与清单重名。标准控件与批量下载须显式传该 ID，自动选择不使用它。 */
+  setCustomSource?(source: { readonly id: string; readonly baseUrl: string } | undefined): Promise<AddonResourceResult<AddonResourceState>>
   /** 不传目标：预下载每种资源的首个兼容版。不传来源：按声明顺序尝试。 */
   download(target?: AddonResourceTarget, options?: AddonResourceTask & {
     readonly source?: string | { readonly baseUrl: string }

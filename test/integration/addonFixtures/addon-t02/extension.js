@@ -67,6 +67,11 @@ async function activate(context) {
         resource: 'chart', version: '1', compatible: true, platform: 'any', arch: 'any',
         files: [{ name: 'data.bin', size: 3, sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' }],
       }])
+      // 只取宿主提供的 HTTPS 根。页面请求切换 ID，不传 URL，不触发下载。
+      setupCtx.channel.handle('t02.customSource', async enabled => {
+        const source = enabled === true ? { id: 'custom', baseUrl: 'https://fixture.invalid/custom/' } : undefined
+        return (await setupCtx.runtimeResources?.setCustomSource?.(source))?.ok === true
+      })
       setupCtx.channel.handle('t02.settingsEcho', (payload) => {
         stats.settingsEchoCalls++
         return { echoed: payload, scope: 'setup' }

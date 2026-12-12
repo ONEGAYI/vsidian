@@ -19,6 +19,7 @@
 - `sdk.renderers.references` 新增可选的 [`watch` 和 `cachePartition`](docs/addons/developer-guide.md#39-订阅文件变化与隔离缓存开发中)。渲染器可订阅本次挂载实际读取的文件，区分变更、删除和暂时不可访问，按可见性重绘。跨挂载缓存可按真实来源分区，复用前仍须核对授权和依赖（[#804](https://github.com/ONEGAYI/vsidian/issues/804)）。
 - 编辑器页可用 `sdk.settingsNavigation?.open(target, toast?)` 定位本组件已登记的定义或分组，并在目标页显示本地化轻提示。基础表单自动定位；自绘页在控件就绪后将 `onLocateTarget` 收到的原对象和控件传给 `sdk.settingsContext.revealTarget?.(target, element)`。两个入口均为可选稳定能力，旧宿主需先检测；既有搜索、作用域和设置读写方式不变（[#792](https://github.com/ONEGAYI/vsidian/issues/792)）。
 - 宿主新增可选的 [运行资源接口](docs/addons/developer-guide.md#35-预备运行资源按需读文件开发中)（[#797](https://github.com/ONEGAYI/vsidian/issues/797)）。`setup.runtimeResources` 管理本组件的锁定版本、预下载、目录和离线 ZIP；`enable.runtimeResources` 订阅状态并按名读取已验证文件，停用即失效。兼容旧宿主时先检测该入口。
+- 宿主可用 `setup.runtimeResources.setCustomSource?.({ id, baseUrl })` 登记本次接入的 HTTPS 下载根，传 `undefined` 清除。标准资源行和批量预下载显式选用来源 ID，自动下载候选不变；旧的单次 `source: { baseUrl }` 调用仍可用（[#799](https://github.com/ONEGAYI/vsidian/issues/799)、[#797](https://github.com/ONEGAYI/vsidian/issues/797)）。
 
 ## 1.8.0 - 2026-12-03
 

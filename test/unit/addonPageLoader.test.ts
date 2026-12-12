@@ -1439,6 +1439,33 @@ describe('#799 可选设置控件', () => {
     expect(manage).toHaveBeenCalledTimes(1)
   })
 
+  it('自定义下载源只在显式选中且 ID 有效时显示；控件不把根地址带回宿主', async () => {
+    const { ui, root, runtime, send, release } = await setup()
+    const model = { kind: 'package' as const, resource: 'engine', label: 'Chart' }
+    const automatic = ui.resource(model)
+    const custom = ui.resource({ ...model, source: 'custom' })
+    root.append(automatic.element, custom.element)
+    const accept = (customSourceId?: string) => runtime.accept({
+      kind: 'addonSettings.resourceState', addonId: ADDON_ID, generation: 1,
+      snapshot: { state: { host: 'test', remote: false, directory: '/model', customSourceId,
+        versions: [{ resource: 'engine', version: '1', status: 'missing', selected: false, sources: [] }] } },
+    })
+    const download = () => custom.element.querySelector<HTMLButtonElement>('[data-action="download"]')
+    accept()
+    expect(download()).toBeNull()
+    accept('custom')
+    expect(automatic.element.querySelector('[data-action="download"]')).toBeNull()
+    expect(download()?.textContent).toBe('下载')
+    download()!.click()
+    expect(send).toHaveBeenLastCalledWith({ kind: 'addonSettings.resources', action: 'download',
+      addonId: ADDON_ID, generation: 1, resource: model.resource, version: '1', source: 'custom' })
+    accept('other')
+    expect(download()).toBeNull()
+    accept()
+    expect(download()).toBeNull()
+    await release()
+  })
+
   it('资源回调能按当前路径更新控件，后续绘制不覆盖选择；代次释放后拒收', async () => {
     const { ui, root, runtime, release } = await setup()
     const onState = vi.fn(() => {

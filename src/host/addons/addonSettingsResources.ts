@@ -13,7 +13,7 @@ export class SettingsResourcePanel {
     private readonly session: AddonResourceSession,
     private readonly post: (snapshot: SettingsResourceSnapshot) => void,
   ) {
-    this.subscription = session.manager.onChanged(state => {
+    this.subscription = session.onSettingsChanged(state => {
       if (this.disposed) return
       // 保留在途导入中已提交的版本；取消时也不能退回操作前的陈旧快照。
       this.snapshot = { state: this.describe(state), task: this.snapshot.task }
@@ -22,7 +22,8 @@ export class SettingsResourcePanel {
   }
 
   private describe(state: AddonResourceState) {
-    return { ...state, versions: state.versions.map(v => ({ ...v, sources: this.session.sources(v) })) }
+    return { ...state, customSourceId: this.session.customSourceId,
+      versions: state.versions.map(v => ({ ...v, sources: this.session.sources(v) })) }
   }
 
   dispose(): void {

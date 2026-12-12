@@ -8,6 +8,8 @@ export type SettingsResourceCommand =
 
 export interface SettingsResourceSnapshot {
   state?: Omit<AddonResourceState, 'versions'> & {
+    /** 只供显式选择，不计入各版本可自动尝试的清单来源。 */
+    customSourceId?: string
     versions: readonly (AddonResourceVersion & { sources: readonly string[] })[]
   }
   task?: AddonResourceTarget & {
@@ -40,6 +42,7 @@ export function isSettingsResourceSnapshot(value: unknown): value is SettingsRes
   if (!record(value)) return false
   const { state, task, error } = value
   return (state === undefined || (record(state) && typeof state.host === 'string' &&
+    (state.customSourceId === undefined || typeof state.customSourceId === 'string') &&
     typeof state.remote === 'boolean' && typeof state.directory === 'string' && Array.isArray(state.versions) &&
     state.versions.every(row => record(row) && target(row) && typeof row.selected === 'boolean' &&
       ['missing', 'ready', 'invalid', 'incompatible', 'inaccessible'].some(status => row.status === status) &&

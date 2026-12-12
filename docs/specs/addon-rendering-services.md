@@ -161,11 +161,13 @@ V08（#792）已实现为编辑器 `sdk.settingsNavigation?.open` 与自绘设�
 
 运行包行直连 V06。宿主同时核对当前面板、已下发的装载代次和实际仍打开的组件。展示版本不等于切换版本；只对已安装的兼容版提供切换、打开目录和移除。移除沿用宿主确认，关闭设置页会使在途确认失效。内置和程序行没有下载、移除操作。权限行将主动申请或撤销交给组件已有的受控操作，不自行改权；「管理权限」按当前装载身份直达 V03。工具路径弹窗由 V11 接入。
 
+R05 消费补充（[#797](https://github.com/ONEGAYI/vsidian/issues/797)、[#799](https://github.com/ONEGAYI/vsidian/issues/799)）：[宿主](../../src/host/addons/addonRuntimeResources.ts)的可选 `setup.runtimeResources.setCustomSource` 为本代组件登记一个显式 HTTPS 根，机器配置由组件保存和恢复。不能覆盖清单来源。设置或清除后，已打开的资源行按 ID 刷新，无需重新挂载；页面不传 URL。显式选择与自动选择分开，未选的自定义源不进入自动候选，失效 ID 不回退到默认源。单包与批量仍走同一可信清单校验。
+
 2026-12-12 在 Windows 验证：
 
-- `npx vitest run test/unit/addonWiring.test.ts test/unit/addonPageLoader.test.ts -t "#799"`：模拟网络和系统选择，真实资源目录与服务验证停用预下载、取消、拒绝与确认移除、过期装载拒收，页面侧验证可选消费和更新。
+- `npx vitest run test/unit/addonWiring.test.ts test/unit/addonPageLoader.test.ts -t "#799|自定义下载源"`：模拟网络和系统选择，真实资源目录与服务验证停用预下载、取消、拒绝与确认移除、过期装载拒收、按 ID 更新与清除自定义源、失败不回退及按代次隔离。
 - `node test/browser/addonSettingsContext.mjs`：真实设置页装载[公开消费夹具](../../test/fixtures/addon-v02/addon/settingsContextSettings.ts)，通过 390px 暗色与 1100px 亮色的中英文键盘、状态图标、进度、选版和权限定位检查。宿主消息由浏览器夹具提供。
-- `VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=#799` 运行 `npm run test:integration`。VS Code 1.82.3 中，编辑器请求实际展开并定位自绘行；同次装载的仅离线资源显示本机、未安装和导入动作。返回编辑器核对 `view.state.paint.toast`。真实系统确认、Remote SSH 和屏幕阅读器见[人工清单](manual-verification.md)。
+- `VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=#799` 运行 `npm run test:integration`。Windows 独立隐藏桌面的 VS Code 1.82.3 中，编辑器请求实际展开并定位自绘行；同次装载的资源行在设置、清除自定义源前后依次显示「导入 → 下载和导入 → 导入」，不联网。返回编辑器核对 `view.state.paint.toast`。真实系统确认、Remote SSH 和屏幕阅读器见[人工清单](manual-verification.md)。
 
 #### 系统工具路径（V11，[#801](https://github.com/ONEGAYI/vsidian/issues/801)）
 

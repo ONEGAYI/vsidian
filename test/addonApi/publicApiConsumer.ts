@@ -861,6 +861,14 @@ export type HostContextShapes = {
 }
 
 export const resourceManagerPinned: Equals<AddonSetupContext['runtimeResources'], AddonResourceManager | undefined> = true
+export const legacyResourceManager = (manager: Omit<AddonResourceManager, 'setCustomSource'>): AddonResourceManager => manager
+/** #799 HTTPS 根来自组件在执行机保存的配置；页面及批量下载仅按 ID 选择。 */
+export async function configureResourceMirror(resources: AddonResourceManager, baseUrl: string | undefined) {
+  if (!resources.setCustomSource) return
+  const result = await resources.setCustomSource(baseUrl === undefined ? undefined : { id: 'custom', baseUrl })
+  if (!result.ok || baseUrl === undefined) return
+  return () => resources.download(undefined, { source: 'custom' })
+}
 export const resourceReaderPinned: Equals<AddonEnableContext['runtimeResources'], AddonResourceReader | undefined> = true
 
 export function manageResources(context: AddonSetupContext, manifests: readonly AddonResourceManifest[]) {

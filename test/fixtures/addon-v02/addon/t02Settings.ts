@@ -57,9 +57,13 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
   const group = ui.expandable({ label: { zh: COPY['zh-cn'].group, en: COPY.en.group } })
   const flag = document.createElement('p')
   let resourceStatus: string | undefined
+  let resourceUpdates = 0
   const pack = ui.resource({
-    kind: 'package', resource: 'chart', label: { zh: '图表运行包', en: 'Chart runtime' },
-    onState: state => { resourceStatus = state.versions.find(v => v.resource === 'chart')?.status },
+    kind: 'package', resource: 'chart', source: 'custom', label: { zh: '图表运行包', en: 'Chart runtime' },
+    onState: state => {
+      resourceUpdates++
+      resourceStatus = state.versions.find(v => v.resource === 'chart')?.status
+    },
   })
   group.content.append(flag, pack.element)
   root.append(group.element)
@@ -100,6 +104,23 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
 
   // #792 模拟异步自绘。只把属于本组件的实际控件交给平台，并从控件本身读绘制结果。
   const settings = sdk.settingsContext
+  const reportSources = async () => {
+    for (const enabled of [true, false]) {
+      const count = resourceUpdates
+      const result = await sdk.channel.request('t02.customSource', enabled)
+      if (!result.ok || result.result !== true) throw new Error('自定义下载源登记失败')
+      for (let i = 0; i < 120 && resourceUpdates === count && !disposed; i++) {
+        await new Promise(resolve => requestAnimationFrame(resolve))
+      }
+      if (disposed) return
+      const rect = pack.element.getBoundingClientRect()
+      await sdk.channel.request('t02.report', {
+        topic: 'customSource', instanceId, phase: enabled ? 'added' : 'cleared',
+        ok: resourceUpdates > count, resourceText: pack.element.innerText,
+        visible: rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight,
+      })
+    }
+  }
   // #801 仅测试夹具：经公开控件与宿主交互；探针按原生语义和可见文字点击，未安装时只验证零候选。
   const reportTools = async () => {
     const labels = locale.get() === 'zh-cn'
@@ -175,7 +196,7 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
           resourceStatus, resourceText: pack.element.innerText,
           visible: box.height > 0 && box.top >= 0 && box.bottom <= innerHeight &&
             cs.visibility === 'visible' && cs.color !== 'rgba(0, 0, 0, 0)',
-        }).then(reportTools).catch(error =>
+        }).then(reportSources).then(reportTools).catch(error =>
           sdk.channel.request('t02.report', { topic: 'toolError', instanceId, detail: String(error) }))
       }
       requestAnimationFrame(() => reportPack(120))

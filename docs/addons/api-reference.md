@@ -3407,7 +3407,7 @@ export type AddonExecutionFailure = AddonReferenceFailure | 'restricted' | 'unco
 - **坐标与数据形状**：清单按资源和精确版本列出平台、架构、兼容性、文件相对名、大小、SHA-256 及可选 HTTPS 来源。目录由用户在执行机选择，首选版本按机器保存。单包与整包 ZIP 仅包含本组件的已核准文件，不迁移授权、路径或设置。
 - **生命周期**：每代 setup 一次登记。停用保留管理、预下载和目录监听；旧 enable 读取和订阅立即失效。故障或注册释放时中止管理操作，撤下全部订阅。移除需用户在宿主确认，不改功能开关。
 - **错误与拒绝**：操作失败返回 ok: false 及原因，不触发组件暂停。未声明的文件、越界或不完整的包不提供读取。下载及 ZIP 操作支持取消和分包进度，取消不回滚已完整提交的版本。回调异常归因至当前组件。
-- **自动规则**：登记、目录变化和 check 都只检查本机。按手选版本优先、清单顺序兜底选择合格版本。缺包不自动联网；用户主动下载时可指定来源或自定义 HTTPS 根，未指定则按清单顺序尝试。不传下载目标时预取每种资源首个兼容版。
+- **自动规则**：登记、目录变化和 check 都只检查本机。按手选版本优先、清单顺序兜底选择合格版本。缺包不自动联网；用户主动下载时可指定来源或自定义 HTTPS 根，未指定则按清单顺序尝试。不传下载目标时预取每种资源首个兼容版。可选的 setCustomSource 为当前 setup 单独设置一个与清单不重名的 HTTPS 根，传 undefined 清除。页面控件与批量下载须显式指定该 ID；自定义源不参与自动选择，失败不回退。
 
 签名事实源：`src/shared/addonRuntimeResources.ts`
 
@@ -3467,6 +3467,9 @@ export interface AddonResourceObserver {
 export interface AddonResourceManager extends AddonResourceObserver {
   /** setup 内一次登记所有版本，每种资源按推荐顺序排列。 */
   register(manifests: readonly AddonResourceManifest[]): AddonResourceResult<void>
+  /** 登记清单后，可在本代 setup 内设置或替换一个显式 HTTPS 来源；undefined 清除。
+   *  来源 ID 不能与清单重名。标准控件与批量下载须显式传该 ID，自动选择不使用它。 */
+  setCustomSource?(source: { readonly id: string; readonly baseUrl: string } | undefined): Promise<AddonResourceResult<AddonResourceState>>
   /** 不传目标：预下载每种资源的首个兼容版。不传来源：按声明顺序尝试。 */
   download(target?: AddonResourceTarget, options?: AddonResourceTask & {
     readonly source?: string | { readonly baseUrl: string }
@@ -3534,7 +3537,7 @@ export interface AddonEnableContext extends AddonRegistrationContext {
 }
 ```
 
-**验证**：`test/unit/addonWiring.test.ts`、`test/unit/jiebaResourceService.test.ts`、`test/addonApi/publicApiConsumer.ts`、`test/integration/suite/addonStorageCases.ts`
+**验证**：`test/unit/addonWiring.test.ts`、`test/unit/jiebaResourceService.test.ts`、`test/addonApi/publicApiConsumer.ts`、`test/unit/addonPageLoader.test.ts`、`test/integration/suite/addonStorageCases.ts`、`test/integration/suite/addonT02Cases.ts`
 
 ## 6. 命令/菜单/界面
 
