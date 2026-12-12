@@ -217,6 +217,7 @@ vsidian/
     │   ├── refExpansion.ts            # 引用递归路径与容量预算
     │   ├── refText.ts                 # 可读文本锚点与准入共享内核
     │   ├── relocationScan.ts          # 嵌入重定位逐字检索预算
+    │   ├── rendererExecution.ts       # 渲染程序和执行请求契约
     │   ├── rendererReferences.ts      # 围栏引用公开契约与协议
     │   ├── semverRange.ts             # API 版本范围语义子集求值器
     │   ├── settings.ts                # 设置定义与读写纯逻辑
