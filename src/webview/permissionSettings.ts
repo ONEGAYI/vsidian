@@ -1,5 +1,5 @@
 import { t } from '../shared/i18n'
-import { isPermissionExpansion, type PermissionRow } from '../shared/permissions'
+import { formatConsumerLabel, isPermissionExpansion, type PermissionRow } from '../shared/permissions'
 import { isHostToWebview } from '../shared/protocol'
 import { groupIcon, type SettingsPageBridge, type SettingsPageSection } from './settingsPageView'
 
@@ -68,12 +68,19 @@ export class PermissionSection implements SettingsPageSection {
 
   private item(row: PermissionRow): HTMLElement {
     const item = element('div', 'vsidian-settings-item vsidian-permission')
-    const name = row.consumer === 'builtin.image' ? t('permissions.images') : row.consumer
+    const name = row.consumer === 'builtin.image'
+      ? t('permissions.images')
+      : (row.consumerLabel ?? formatConsumerLabel(row.consumer))
     item.append(element('div', 'vsidian-settings-item-title', t('permissions.consumer', { name })))
     const details = element('dl', 'vsidian-permission-details')
     details.append(element('dt', '', t('permissions.target.' + row.kind)), element('dd', '', row.target))
-    details.append(element('dt', '', t('permissions.source', { scope: t('permissions.scope.' + row.scope) })),
-      element('dd', '', row.scopePath ?? ''))
+    if (row.scopePath) {
+      details.append(element('dt', '', t('permissions.source', { scope: t('permissions.scope.' + row.scope) })),
+        element('dd', '', row.scopePath))
+    } else {
+      details.append(element('dt', '', t('permissions.scopeLabel')),
+        element('dd', '', t('permissions.scope.' + row.scope)))
+    }
     if (row.scope !== 'note') details.append(element('dt', '', t('permissions.original')), element('dd', '', row.source))
     item.append(details)
 

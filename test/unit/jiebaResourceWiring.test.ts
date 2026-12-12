@@ -5,6 +5,10 @@ import { RuntimeResourceService } from '../../src/host/runtimeResourceService'
 import { createSettingsPage } from '../../src/host/settingsPage'
 import { SettingsService } from '../../src/host/settingsService'
 import { PRODUCTION_SETTING_DEFINITIONS } from '../../src/shared/settings'
+import { formatJiebaErrorDetail } from '../../src/shared/jiebaManifest'
+import { installLocale } from '../../src/shared/i18n'
+import { zhCn } from '../../src/shared/locales/zh-cn'
+import { en } from '../../src/shared/locales/en'
 
 const host = vi.hoisted(() => ({
   withProgress: vi.fn(), warn: vi.fn(), info: vi.fn(), rename: vi.fn(), command: vi.fn(),
@@ -164,5 +168,16 @@ describe('设置页的 Jieba 资源任务（#791）', () => {
     } finally {
       request.mockRestore()
     }
+  })
+
+  it('将常见技术报错映射为本地化可读说明，并去掉前导 Error: 前缀', () => {
+    installLocale('zh-cn', zhCn)
+    expect(formatJiebaErrorDetail('jieba_rs_wasm.js: sha256 mismatch')).toBe('文件校验未通过（jieba_rs_wasm.js）')
+    expect(formatJiebaErrorDetail('Error: resource directory does not match manifest')).toBe('资源目录内容与清单不符')
+    expect(formatJiebaErrorDetail('Error: EACCES permission denied')).toBe('EACCES permission denied')
+    installLocale('en', en)
+    expect(formatJiebaErrorDetail('jieba_rs_wasm.js: sha256 mismatch')).toBe('Checksum mismatch (jieba_rs_wasm.js)')
+    expect(formatJiebaErrorDetail('Error: resource directory does not match manifest')).toBe('Resource folder contents do not match manifest')
+    installLocale('zh-cn', zhCn)
   })
 })

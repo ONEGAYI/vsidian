@@ -6,7 +6,9 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { hostname, platform } from 'node:os'
 import type { AddonResourceManifest } from '../shared/addonRuntimeResources'
 import { t } from '../shared/i18n'
+import { formatAddonDisplayName, formatHostLabel } from '../shared/permissions'
 import { AddonResourceSession, type ResourcePreferences } from './addons/addonRuntimeResources'
+import { currentRemoteName, resolveAddonDisplayName } from './permissionWiring'
 import { MAX_RESOURCE_ZIP_BYTES } from './runtimeResourceZip'
 import { fetchResourceBytes, type RuntimeResourcePort, type RuntimeResourceTask } from './runtimeResourceService'
 
@@ -191,9 +193,11 @@ export function createAddonResourceSession(
   context: vscode.ExtensionContext, addonId: string, fault: (error: unknown) => void,
 ): AddonResourceSession {
   const host = hostname()
-  const remote = Boolean(vscode.env.remoteName)
+  const remote = Boolean(currentRemoteName())
   const key = `vsidian.runtimeResources.${remote ? 'remote' : 'local'}.${host}.${addonId}`
-  const filters = { [t('host.runtimeZip')]: ['zip'] }
+  const hostLabel = () => formatHostLabel(host, currentRemoteName())
+  const addonLabel = () => formatAddonDisplayName(addonId, resolveAddonDisplayName(addonId))
+  const zipFilters = () => ({ [t('host.runtimeZip')]: ['zip'] })
   // 1.82.3 本地存储可为 vscode-userdata:，选择器返回 file:。SSH 扩展宿主也把远端
   // 文件映射为 file:，客户端路径则为 vscode-local:，不能把后者交给远端文件系统。
   const storage = context.globalStorageUri
@@ -217,13 +221,13 @@ export function createAddonResourceSession(
     watch: watchRuntimeResources,
     async chooseDirectory() {
       const [uri] = await vscode.window.showOpenDialog({
-        title: t('host.runtimeFolder', { addonId, host }), canSelectFiles: false, canSelectFolders: true,
+        title: t('host.runtimeFolder', { addon: addonLabel(), host: hostLabel() }), canSelectFiles: false, canSelectFolders: true,
       }) ?? []
       return uri ? local(uri).fsPath : undefined
     },
     async readZip(signal) {
       const [uri] = await vscode.window.showOpenDialog({
-        title: t('host.runtimeImport', { addonId, host }), canSelectFiles: true, canSelectFolders: false, filters,
+        title: t('host.runtimeImport', { addon: addonLabel(), host: hostLabel() }), canSelectFiles: true, canSelectFolders: false, filters: zipFilters(),
       }) ?? []
       if (!uri) return undefined
       signal.throwIfAborted()
@@ -233,7 +237,7 @@ export function createAddonResourceSession(
       return vscode.workspace.fs.readFile(uri)
     },
     async writeZip(bytes, signal) {
-      const uri = await vscode.window.showSaveDialog({ title: t('host.runtimeExport', { addonId, host }), filters })
+      const uri = await vscode.window.showSaveDialog({ title: t('host.runtimeExport', { addon: addonLabel(), host: hostLabel() }), filters: zipFilters() })
       if (!uri) return false
       signal.throwIfAborted()
       await vscode.workspace.fs.writeFile(local(uri), bytes)
@@ -242,7 +246,7 @@ export function createAddonResourceSession(
     async confirmRemoval({ resource, version }) {
       const confirm = t('host.runtimeRemove')
       return await vscode.window.showWarningMessage(
-        t('host.runtimeConfirm', { addonId, resource, version, host }), { modal: true }, confirm,
+        t('host.runtimeConfirm', { addon: addonLabel(), resource, version, host: hostLabel() }), { modal: true }, confirm,
       ) === confirm
     },
   }, fault)

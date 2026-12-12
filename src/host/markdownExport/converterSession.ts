@@ -309,7 +309,19 @@ async function openSession(
         if (languages.has(language)) fence.preserve = true
         if (!language || !enabled(language)) return undefined
         const fail = (reason: string) => {
-          const path = fence.origin ? `${relPath(source)}:${fence.origin.line} → ${relPath(outer)}#${fence.ordinal}` : relPath(source)
+          let path: string
+          if (!fence.origin) {
+            path = relPath(source)
+          } else {
+            const sourceLoc = `${relPath(source)}:${fence.origin.line}`
+            path = source === outer
+              ? sourceLoc
+              : t('host.markdownExport.fenceEmbedLocation', {
+                  source: sourceLoc,
+                  outer: relPath(outer),
+                  ordinal: fence.ordinal ?? 1,
+                })
+          }
           context.warn(source, t('host.markdownExport.fenceConversionFailed', { path, language, reason }))
         }
         if (languages.has(language) && index === undefined) {

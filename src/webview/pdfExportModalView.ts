@@ -261,7 +261,10 @@ function issueList(issues: readonly { kind: string; item: string; reason: string
   for (const issue of issues) {
     const kindText = t(ISSUE_KIND_KEYS[issue.kind] ?? 'pdfExport.issues.kind.unknown')
     const reasonText = t(ISSUE_REASON_KEYS[issue.reason] ?? 'pdfExport.issues.reason.unknown')
-    list.appendChild(el('li', CLASS.issueItem, `${kindText} · ${issue.item} · ${reasonText}`))
+    const line = issue.reason === 'source-preserved'
+      ? t('pdfExport.issues.itemWithPreserved', { kind: kindText, item: issue.item, reason: reasonText })
+      : `${kindText} · ${issue.item} · ${reasonText}`
+    list.appendChild(el('li', CLASS.issueItem, line))
   }
   return list
 }

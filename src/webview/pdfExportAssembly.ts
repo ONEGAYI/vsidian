@@ -167,7 +167,9 @@ function mountExportGraphics(root: HTMLElement, graphics: readonly PdfExportGrap
     source.removeAttribute(EXPORT_FENCE_ATTR)
     if (!graphic) continue
     if ('failure' in graphic) {
-      failures.push({ kind: 'graphic', item: graphic.item + ' · ' + graphic.failure, reason: 'source-preserved' })
+      const failure = graphic.failure.trim().replace(/[。.]+$/u, '')
+      const item = failure ? `${graphic.item} — ${failure}` : graphic.item
+      failures.push({ kind: 'graphic', item, reason: 'source-preserved' })
       continue
     }
     const img = document.createElement('img')

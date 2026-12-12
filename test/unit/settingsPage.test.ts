@@ -82,6 +82,42 @@ describe('#795 权限管理页', () => {
     expect(parent.textContent).toContain(zhCn['permissions.emptyExecute'])
     dispose()
   })
+
+  it('权限卡片展示可读使用方名、无重复词的适用范围与无空单元格的全局范围', () => {
+    const postMessage = vi.fn()
+    const section = new PermissionSection({ postMessage })
+    const parent = document.createElement('div')
+    const dispose = section.mount(parent)
+    section.handleHostMessage({
+      kind: 'permissions.state',
+      host: '本机（dev）',
+      records: [
+        {
+          id: 10, consumer: 'addon:onegayi.demo', consumerLabel: 'Demo Add-on (onegayi.demo)',
+          operation: 'read', source: '/notes/a.md', scope: 'directory', scopePath: '/notes',
+          target: '/shared/pic.png', kind: 'file', options: ['global'],
+        },
+        {
+          id: 11, consumer: 'addon:onegayi.fallback',
+          operation: 'read', source: '/notes/b.md', scope: 'global',
+          target: '/shared', kind: 'directory', options: [],
+        },
+      ],
+    })
+    const items = parent.querySelectorAll<HTMLElement>('.vsidian-permission')
+    expect(items).toHaveLength(2)
+    expect(items[0]!.textContent).toContain('Demo Add-on (onegayi.demo)')
+    expect(items[0]!.textContent).not.toContain('addon:onegayi.demo')
+    expect(items[0]!.textContent).toContain('适用范围：当前目录及子目录')
+    expect(items[0]!.textContent).not.toContain('来源：来源')
+    expect(items[0]!.textContent).toContain(zhCn['permissions.original'])
+    expect(items[1]!.textContent).toContain('onegayi.fallback')
+    expect(items[1]!.textContent).not.toContain('addon:onegayi.fallback')
+    const dds = [...items[1]!.querySelectorAll('dd')].map(el => el.textContent)
+    expect(dds).toContain(zhCn['permissions.scope.global'])
+    expect(dds.every(text => (text ?? '').length > 0)).toBe(true)
+    dispose()
+  })
 })
 
 const FIXTURE_DEFS: readonly SettingDefinition[] = [

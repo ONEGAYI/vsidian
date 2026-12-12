@@ -213,7 +213,7 @@ describe('图表弹窗（契约 4–6）', () => {
       openGraphicPopup('empty-diagram', 'diagram')
       await settle()
       expect(document.querySelector('.vsidian-diagram-toolbar [data-vsidian-command]')).toBeNull()
-      expect(document.querySelector('.vsidian-diagram-error')?.textContent).toBe(t('graphic.exportFailed'))
+      expect(document.querySelector('.vsidian-diagram-error')?.textContent).toBe(t('graphic.popupRenderFailed'))
     } finally {
       dispose()
     }

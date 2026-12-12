@@ -258,7 +258,12 @@ export async function prepareExportBatch(
           return { status: 'denied', diagnostics: [] }
         }
         const result = await execution.run(origin, job, { signal: operation.signal })
-        if (result.status !== 'ok') failure = t('host.exportPreflight.runFailed')
+        if (result.status !== 'ok') {
+          const failedTool = result.tool ?? (job.steps.length === 1 ? job.steps[0].tool : undefined)
+          failure = failedTool
+            ? t('host.exportPreflight.runToolFailed', { tool: failedTool })
+            : t('host.exportPreflight.runFailed')
+        }
         return result
       },
     }

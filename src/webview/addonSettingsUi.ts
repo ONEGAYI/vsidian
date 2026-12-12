@@ -277,7 +277,10 @@ class PageControls implements AddonSettingsControlsFacet {
         const location = t(state.remote ? 'addons.control.remote' : 'addons.control.local', { host: state.host })
         title.append(node('div', 'vsidian-control-detail', location))
         if (state.path) title.append(node('div', 'vsidian-control-path', state.path))
-        if (state.missingRuntime) title.append(node('div', 'vsidian-control-path', state.missingRuntime))
+        if (state.missingRuntime) {
+          title.append(node('div', 'vsidian-control-error vsidian-control-path',
+            t('addons.tool.missingRuntime', { file: state.missingRuntime })))
+        }
         const tone = state.status === 'available' && !state.missingRuntime ? 'ready' : options.required === false ? 'neutral' : 'warning'
         paintStatus(status, { tone, text: state.missingRuntime ? t('addons.tool.incomplete') : t('addons.tool.' + state.status) })
         actions.append(this.button(element, 'configure', () => {

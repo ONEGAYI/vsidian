@@ -168,7 +168,9 @@ export function createSettingsPage(
   let ready = false
   const postPermissions = () => {
     if (panel && ready && permissions) void panel.webview.postMessage({
-      kind: 'permissions.state', host: permissions.host, records: permissions.service.list(),
+      kind: 'permissions.state',
+      host: permissions.host,
+      records: permissions.listRows ? permissions.listRows() : permissions.service.list(),
     })
   }
   if (permissions) context.subscriptions.push({ dispose: permissions.service.onChange(() => {

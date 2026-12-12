@@ -7,6 +7,7 @@
 // 文案就地切换为「从本地安装」；#631 新增「打开资源目录」按钮。文案一律
 // t() 取词（wordSegment.* / setting.* 词条）。
 import { t } from '../shared/i18n'
+import { formatJiebaErrorDetail } from '../shared/jiebaManifest'
 import { isHostToWebview } from '../shared/protocol'
 import {
   JIEBA_CUSTOM_URL_KEY,
@@ -351,5 +352,5 @@ function noticeText(notice: NonNullable<WordSegmentStateMessage['notice']>): str
     'delete-failed': 'wordSegment.noticeDeleteFailed',
     'load-failed': 'wordSegment.noticeLoadFailed',
   }
-  return t(keyByKind[notice.kind], notice.detail === undefined ? {} : { detail: notice.detail })
+  return t(keyByKind[notice.kind], notice.detail === undefined ? {} : { detail: formatJiebaErrorDetail(notice.detail) })
 }

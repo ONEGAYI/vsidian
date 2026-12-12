@@ -145,11 +145,11 @@ describe('PDF 导出模态视图：预览宽度与缩放条', () => {
     view.applyState(stateWithPreview({ batch: { mode: 'batch', phase: 'done', items: [], strategy: 'rename',
       currentIndex: 2, total: 2, results } }))
     const rows = host.querySelectorAll('.vsidian-pdfexport-batch-table tr')
-    expect(host.querySelector('.vsidian-pdfexport-batch-summary')?.textContent).toContain('1 项警告')
+    expect(host.querySelector('.vsidian-pdfexport-batch-summary')?.textContent).toContain('1 条警告')
     expect(rows[0]?.textContent).not.toContain('警告')
     expect(rows[1]?.textContent).toContain('警告')
     expect(rows[1]?.textContent).toContain('b.pdf')
-    expect(rows[1]?.textContent).toContain('/vault/图.md:7 · plot · 未获准 · 已保留源码')
+    expect(rows[1]?.textContent).toContain('/vault/图.md:7 · plot · 未获准（已保留源码）')
   })
 
   it('预览列宽按当前纸面宽派生（A4 纵向 794px；A3 横向随参数更新）', () => {
