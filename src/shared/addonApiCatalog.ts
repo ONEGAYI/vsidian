@@ -1324,7 +1324,7 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     },
     verification: ['test/addonApi/publicApiConsumer.ts', 'test/unit/exportPreflight.test.ts', 'test/unit/addonExportConverters.test.ts',
       'test/unit/rendererReferences.test.ts', 'test/integration/renderSourceProbe/extension.cjs', 'test/integration/renderSourceProbe/suite.mjs',
-      'test/integration/renderSourceProbe/runProbe.mjs'],
+      'test/integration/renderSourceProbe/runProbe.mjs', 'test/release/markdownExportBuild.test.mjs'],
     introduced: '#806（V16，开发中）',
   },
   {

@@ -235,6 +235,12 @@ R05 消费补充（[#797](https://github.com/ONEGAYI/vsidian/issues/797)、[#799
 - `npx vitest run test/unit/exportPreflight.test.ts test/unit/addonExportConverters.test.ts test/unit/rendererReferences.test.ts` 验证读取与执行隔离、换程序、换提供者、撤权、晚到回包、隐式依赖、超时和取消。与 V12 的本机执行服务组合验证时，以外部合成文本和已配置的 `findstr.exe` 为例，五轮选择（只读、只执行、都允许、空选、取消）中只有都允许时执行一次并读到样例。组合测试的选择由夹具提供，未模拟沙箱。
 - 本节验收共享宿主接缝。目录 Markdown 的展开映射与实物由 [V17](https://github.com/ONEGAYI/vsidian/issues/807) 核对，PDF 各输出模式的装配及实物由 [V18](https://github.com/ONEGAYI/vsidian/issues/808) 核对。SSH 与人工操作见[人工清单](manual-verification.md)。
 
+### 6.4 通用 Markdown 目录导出（V17，[#807](https://github.com/ONEGAYI/vsidian/issues/807)）
+
+目录导出与编辑器共享权限、来源和执行服务。[快照适配](../../src/host/markdownExport/fenceSnapshots.ts)先锁定磁盘原文；[图表会话](../../src/host/markdownExport/converterSession.ts)按实际来源与行号对应 `scanExportFences`，只对选中的闭合围栏预检。旧围栏转换器也收到实际来源，仍按原请求形状调用。开关、失败与取消规则见[通用 Markdown 导出](markdown-export.md#导出选项与图表)。
+
+复现：准备好子模块与依赖后，运行 `node esbuild.mjs` 和 `node test/integration/renderSourceProbe/runProbe.mjs --markdown`。Windows 隔离桌面、VS Code 1.82.3 的公开组件样例使用工作区导出命令和实际多选框。A 与 B 各有一段 `./same.svg`，A 另嵌入 B。三处输出合并为两条待确认项：Esc 后输出目录为空；只选 A，嵌入和独立的 B 均保留围栏；全选后从 A 的两条图像链接读到 A-61、B-93，从 B 读到 B-93。结果在 `out/test/render-source-probe/run-*/report.json`、`markdown-0` 至 `markdown-2`。
+
 ## 7. 验证与范围外
 
 以真实宿主、公开 SDK 消费样例、双模式绘制层和实际导出产物为验收入口。权限与路径判定、资源校验及迁移失败用小范围契约测试覆盖。具体任务、阻塞关系和跨仓复验见[实施拆分](batch-2026-12-block-renderers.md)。在实现切片同步现行规格、手工验收及 API 台账；本规划不改现有发布契约。

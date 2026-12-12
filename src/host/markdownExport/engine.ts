@@ -9,7 +9,7 @@ import {
 import { resolveVaultLinkFile } from '../../shared/vaultLink'
 import type { ExportEvent, ExportOptions, ExportRuntime, WikiTargetResolver, exportVault as linkedExportVault } from '../../../vendor/obsidian-export/cli-ts/dist/index.js'
 import { readVaultText, withVaultNoteReads, type StagingWrites, type VaultIdentity } from './bundleBoundary'
-import { createHostDiagramSessionFactory } from './converterSession'
+import { createHostDiagramSessionFactory, MarkdownPreflightCancelled } from './converterSession'
 
 type ExportVault = (options: ExportOptions, runtime?: ExportRuntime, vaultIdentity?: VaultIdentity, stagingWrites?: StagingWrites) =>
   ReturnType<typeof linkedExportVault>
@@ -37,7 +37,7 @@ export type MarkdownExportDirectoryResult = {
 }
 
 type HostSessionOptions = Parameters<typeof createHostDiagramSessionFactory>[0]
-type DiagramServices = Pick<HostSessionOptions, 'converters' | 'resolveTheme' | 'reportAddonFault'>
+type DiagramServices = Pick<HostSessionOptions, 'converters' | 'resolveTheme' | 'reportAddonFault' | 'prepare'>
 export type MarkdownExportSettings = HostSessionOptions['settings'] & Pick<ExportOptions, 'comments' | 'frontmatter'>
 
 export function readMarkdownExportSettings(snapshot: Readonly<SettingsPayload> = {}): MarkdownExportSettings {
@@ -128,6 +128,9 @@ function runtime(input: ExportBase, emit: (event: ExportEvent) => void): ExportR
 
 function propagateSourceFailure(error: unknown, signal?: AbortSignal): void {
   checkCancelled(signal)
+  if (error instanceof MarkdownPreflightCancelled) {
+    throw new MarkdownExportEngineError('cancelled', 'Markdown export was cancelled', { cause: error })
+  }
   const relativePath = outsideVaultAlias(error)
   if (relativePath !== undefined) {
     throw new MarkdownExportEngineError('outside-vault', 'Bundled engine refused a file outside the vault', {

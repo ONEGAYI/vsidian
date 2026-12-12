@@ -1,7 +1,7 @@
 // #790 V00：独立观察探针。校验样本与各观察面真实到达；缺少来源、资产串用
 // 等待修复的现象只写入报告，不能变成要求旧缺陷一直存在的回归断言。
 import assert from 'node:assert/strict'
-import { readFile, writeFile, copyFile, mkdir, rmdir, unlink } from 'node:fs/promises'
+import { readFile, writeFile, copyFile, mkdir, rmdir, unlink, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import * as vscode from 'vscode'
 import { createMarkdownExportDirectoryRunner, createMarkdownExportRunner } from '../../../src/host/markdownExport/engine'
@@ -13,6 +13,7 @@ const references = process.env.V04_REFERENCES === '1'
 const aliases = process.env.V10_ALIASES === '1'
 const dependencies = process.env.V14_DEPENDENCIES === '1'
 const preflight = process.env.V16_PREFLIGHT === '1'
+const markdownBatch = process.env.V17_MARKDOWN === '1'
 const vaultRoot = path.join(dir, 'vault')
 const A = path.join(vaultRoot, 'a', 'A.md')
 const B = path.join(vaultRoot, 'b', 'B.md')
@@ -96,6 +97,50 @@ async function pdf() {
   const payload = JSON.parse(done.lastHtml.match(/window\.__vsidianPdfExportInput = (.*);<\/script>/)[1])
   const inputs = payload.docs.map(({ fsPath, version }) => ({ file: path.relative(vaultRoot, fsPath), version }))
   return { version: done.capturedVersion, inputs, embeds: done.embedStats, pages }
+}
+
+// #807 走公开宿主命令、组件注册与真实目录发布；从产物链接反查每个围栏使用了哪份图片。
+async function markdownPreflight(calls) {
+  assert.equal(vscode.workspace.getConfiguration('files').get('simpleDialog.enable'), true)
+  const results = []
+  for (const index of [0, 1, 2]) {
+    await waitFor('目录导出第 ' + index + ' 轮', () => readFile(path.join(dir, 'request-' + index)).catch(() => null))
+    const start = calls.length
+    const ok = await vscode.commands.executeCommand('onegayi.vsidian.markdownExport.workspace', uri)
+    const output = path.join(dir, 'markdown-' + index)
+    const round = calls.slice(start)
+    const plans = round.filter(c => c.op === 'preflight')
+    const converted = round.filter(c => c.op === 'converted')
+    assert.equal(ok, index !== 0)
+    assert.equal(plans.length, 3)
+    assert.ok(plans.every(c => c.location.purpose === 'markdown' && c.location.from === 5 && c.code === './same.svg'))
+    assert.equal(converted.length, [0, 1, 3][index])
+    for (const c of converted) assert.ok(plans.some(plan =>
+      plan.note === c.note && plan.code === c.code && plan.format === c.format && plan.theme === c.theme &&
+      plan.location.from === c.location.from && plan.location.version === c.location.version))
+    assert.equal(round.filter(c => c.op === 'closed').length, Number(ok))
+    if (!ok) {
+      assert.deepEqual(await readdir(output), [])
+      results.push({ cancelled: true })
+      continue
+    }
+    const notes = {}
+    for (const name of ['A', 'B']) {
+      const folder = path.join(output, name.toLowerCase())
+      const text = await readFile(path.join(folder, name + '.md'), 'utf8')
+      const images = []
+      for (const match of text.matchAll(/!\[.*?\]\((assets\/[^)]+)\)/g)) {
+        const svg = await readFile(path.join(folder, match[1]), 'utf8')
+        images.push(svg.match(/A-61|B-93/)?.[0])
+      }
+      assert.deepEqual(images, [...(name === 'A' ? ['A-61'] : []), ...(index === 2 ? ['B-93'] : [])])
+      assert.equal(text.split('```v00\n./same.svg\n```').length - 1, Number(index === 1))
+      notes[name] = { text, images }
+    }
+    results.push({ notes })
+  }
+  assert.deepEqual(await command('permissions'), [])
+  return results
 }
 
 // #804 只改依赖，不改笔记；同名的 A / B 分别验证目标、真实绘制与视口生命周期。
@@ -266,7 +311,7 @@ export async function run() {
         await observe(mode + 'Cleared', v => base(v) && primary(v) && alias(v))
         assert.equal(views[mode + 'Cleared'].graphic.popupButtons, views[mode + 'Added'].graphic.popupButtons)
       }
-      if (mode === 'reading') {
+      if (mode === 'reading' && !markdownBatch) {
         // 注册晚于引用块首次切分时，先记录原状。仅修改 B（保留围栏），触发新版本重切块。
         await observe('firstReading', v => ready(v) && drawn(v) >= (references ? 2 : 1))
         const before = calls.length
@@ -310,6 +355,10 @@ export async function run() {
         }
         await post({ ...popup, action: 'close' })
       }
+    }
+    if (markdownBatch) {
+      report.markdown = await markdownPreflight(calls)
+      return
     }
     if (preflight) {
       assert.ok(calls.some(c => c.op === 'ready'))
