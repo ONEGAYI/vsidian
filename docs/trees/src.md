@@ -92,6 +92,9 @@ vsidian/
     │   ├── previewSourceImages.ts        # 预览图片来源验证
     │   ├── proxyAgent.ts                 # 外链抓取代理接入（CONNECT 隧道）
     │   ├── refEditPorts.ts               # 引用编辑端口绑定注册表
+    │   ├── rendererReferences.ts         # 组件文件访问与授权裁决
+    │   ├── rendererSourceHost.ts         # 围栏来源凭据与撤销
+    │   ├── resourceSnapshot.ts           # 已批准文件的限量快照
     │   ├── runtimeResourceService.ts     # 运行资源锁版安装与恢复
     │   ├── runtimeResourceWiring.ts      # 运行资源存储与宿主交互
     │   ├── runtimeResourceZip.ts         # 运行资源 ZIP 交换格式
@@ -210,6 +213,7 @@ vsidian/
     │   ├── refExpansion.ts            # 引用递归路径与容量预算
     │   ├── refText.ts                 # 可读文本锚点与准入共享内核
     │   ├── relocationScan.ts          # 嵌入重定位逐字检索预算
+    │   ├── rendererReferences.ts      # 围栏引用公开契约与协议
     │   ├── semverRange.ts             # API 版本范围语义子集求值器
     │   ├── settings.ts                # 设置定义与读写纯逻辑
     │   ├── skeletonTiming.ts          # 骨架屏撤除计算与装配常量（#292）
@@ -385,6 +389,7 @@ vsidian/
         ├── readingVirtualView.ts         # 阅读视图虚拟化装配层
         ├── refContentInstance.ts         # 引用内容实例与挂载生命周期
         ├── refReadingContent.ts          # 引用内容只读 Reading 装配
+        ├── rendererSources.ts            # 挂载来源与组件访问桥
         ├── richPasteDialog.css           # 粘贴询问主题与零特异性样式
         ├── richPasteDialog.ts            # 粘贴格式询问会话模态
         ├── richPastePlan.ts              # 富文本粘贴两阶段计划

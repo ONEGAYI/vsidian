@@ -17,6 +17,7 @@ import { EditorView, keymap } from '@codemirror/view'
 import { defaultKeymap } from '@codemirror/commands'
 import { WebviewSyncController } from '../../src/webview/syncController'
 import { graphicSvgCountByOwner } from '../../src/webview/graphicRenderers'
+import { installRendererSources } from '../../src/webview/rendererSources'
 import { addonCm6LanguageSubset, installAddonPageLoader, type AddonPageLoaderHandle } from '../../src/webview/addonPageLoader'
 import { setAddonRenderersBridge, type AddonRenderersOutboundMessage } from '../../src/webview/addonRenderers'
 import { setThemeEnvironmentHub } from '../../src/webview/addonThemeEnvironment'
@@ -115,6 +116,33 @@ const collectOutbound = () => {
 }
 
 Object.assign(window, {
+  // #796 只替换跨进程传输；真实浏览器中的授权动作、来源与退场仍走生产路径。
+  installReferenceProbe() {
+    const id = 'fixture.graph'
+    const sources = installRendererSources(message => {
+      if (message.kind === 'rendererSource.bind') {
+        sources.receive({ kind: 'rendererSource.bound', id: message.id, token: 'fixture' })
+      } else if (message.kind === 'rendererSource.access') {
+        sources.receive({ kind: 'rendererSource.result', id: message.id, reqId: message.reqId,
+          result: message.action === 'request' ? { status: 'allowed', data: 'QQ==' } : { status: 'permission-required' } })
+      }
+    })
+    const refs = sources.forAddon(id, 1, () => true)
+    addonRenderers.register(id, 1, {
+      rendererId: 'graph', label: 'Probe', languages: ['t09draw'], modes: ['live'], exportFormats: [], usesSource: true,
+      mount(container, _code, { source }) {
+        const button = document.createElement('button')
+        button.id = 'request-resource'
+        button.textContent = 'Request'
+        button.addEventListener('click', async e => {
+          const results = await Promise.all([refs.request(source!, '../outside.csv', e), refs.request(source!, '../outside.csv', e)])
+          button.textContent = results.map(r => r.status).join('/')
+        })
+        container.appendChild(button)
+      },
+    })
+    return id
+  },
   initDoc(text: string) {
     controller.handleHostMessage({ kind: 'init', sessionId: 'v02-addon', docUri: 'file:///v02-addon.md', version: 1, text })
   },

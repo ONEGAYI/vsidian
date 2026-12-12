@@ -2218,7 +2218,7 @@ export class EmbedCardManager {
     if (this.lastSettings !== undefined) {
       inst.applySettings(this.lastSettings)
     }
-    inst.setSession(live.portId, live.docUri)
+    inst.setSession(live.portId, live.docUri, true)
     hostHandle.liveEl.appendChild(inst.getView()!.dom)
     // P2-10 嵌入内右键菜单：转发根（根打开统一菜单并捕获实例目标）。
     // 监听随 contentDOM 生命周期（view.destroy 移除 DOM，无需解绑）
@@ -4138,7 +4138,10 @@ export class EmbedCardManager {
       this.watchEntry(handle.entry, sourceLeaseId)
       return true
     }
-    const mounted = preview ? admit(loaded.text.length * 2 + 512) : handle.content.render(loaded, admit)
+    const mounted = preview ? admit(loaded.text.length * 2 + 512) : handle.content.render(loaded, admit, () => {
+      // 重新核算切块预算；不重复使用首次打开时的临时来源租约。
+      if (handle.entry.loaded === loaded) this.applyLoaded(handle, loaded)
+    })
     if (!mounted) {
       releaseRefSourceLease(this.context, sourceLeaseId)
       handle.entry.loaded = null

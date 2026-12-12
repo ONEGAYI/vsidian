@@ -108,6 +108,10 @@ import { ImageRefreshCoordinator } from './imageRefreshCoordinator'
 import { resolveWorkspaceImage, statImageTarget } from './workspaceImage'
 import { ImageAccessService, externalImagePath, sourceImageTargets, type ImageGrantChoice } from './imageAccess'
 import { createPermissionWiring, type PermissionWiring } from './permissionWiring'
+import { RendererReferences, type RendererOrigin } from './rendererReferences'
+import { RendererSourceHost } from './rendererSourceHost'
+import { scanFenceSpans } from '../shared/mermaid'
+import type { RendererBinding, RendererReply } from '../shared/rendererReferences'
 import { admitHoverWatch, connectHoverEvents, HoverRefreshCoordinator, shouldForwardHoverDocChange } from './hoverRefreshCoordinator'
 import { selectTextWatchEvictions } from '../shared/hoverRefresh'
 import { escapeGlobFilenameLiteral } from '../shared/globLiteral'
@@ -336,6 +340,7 @@ interface PanelRetentionHandle {
   entry: SessionEntry
   docNavRequests: Map<number, AbortController>
   cancelDocNavRequests(): void
+  rendererSources?: RendererSourceHost
   unloadSidebarPage(): void
   /** 每次启动独立；休眠空壳不接收或发出旧页面请求。 */
   pageToken: symbol | undefined
@@ -565,6 +570,13 @@ export function createTextEditorProvider(
 } {
   const sessions = new Map<string, SessionEntry>()
   const permissions = settings?.permissions ?? createPermissionWiring(context)
+  const references = new RendererReferences(permissions.service, async paths => {
+    const options = (['once', 'file', 'directory'] as const).map(kind => ({ title: t(`imageAccess.${kind}`), kind }))
+    const chosen = await vscode.window.showWarningMessage(t('rendererAccess.confirm', { consumer: paths.consumer }), {
+      modal: true, detail: t('rendererAccess.detail', { host: permissions.host, ...paths }),
+    }, ...options)
+    return chosen?.kind
+  })
   let testImageChoice: ImageGrantChoice | undefined
   const imageAccess = new ImageAccessService(permissions.service, async paths => {
     if (process.env.VSIDIAN_TEST_HOOKS === '1') {
@@ -775,6 +787,42 @@ export function createTextEditorProvider(
   // 同一会话——「宿主每个 B 只有一个权威 DocumentSession」），虚拟面板的
   // send 把编辑通道事件包成 refEdit.push 回来源面板（白名单见 refEditPorts）。
   const refPorts = new RefEditPortRegistry()
+  const rendererFences = new WeakMap<vscode.TextDocument, { version: number; spans: ReturnType<typeof scanFenceSpans> }>()
+  const rendererOrigin = async (
+    ctx: PanelRetentionHandle, binding: RendererBinding, active: () => boolean,
+  ): Promise<RendererOrigin | undefined> => {
+    const { target, version, from, code, language, addonId } = binding
+    if (!active() || !addons?.isRendererCurrent(binding)) return
+    let note = ctx.document
+    let retained = () => true
+    if (target.kind === 'reading') {
+      const grant = ctx.entry.session.rendererSource(ctx.sessionId, target.occurrence)
+      if (!grant || grant.version !== version) return
+      retained = grant.current
+      note = await vscode.workspace.openTextDocument(vscode.Uri.file(grant.fsPath))
+    } else if (target.kind === 'live') {
+      const lookup = () => refPorts.lookup(target.portId, ctx.sessionId, ctx.docUri)
+      const port = lookup()
+      const entry = port && sessions.get(port.targetUri)
+      if (!port || !entry) return
+      retained = () => lookup() === port && ctx.entry.session.hasHoverSourcePin(ctx.sessionId, port.fsPath, port.occurrence)
+      note = entry.doc
+    }
+    await sessions.get(note.uri.toString())?.session.whenEditsSettled()
+    const root = linkContextOf(note).rootDir
+    const current = () => active() && retained() && !note.isClosed && note.version === version &&
+      addons.isRendererCurrent(binding) && linkContextOf(note).rootDir === root
+    if (!current()) return
+    let cache = rendererFences.get(note)
+    if (cache?.version !== version) {
+      const text = new NewlineCoordinator().toLfText(note.getText())
+      cache = { version, spans: scanFenceSpans(text.split('\n'), 0) }
+      rendererFences.set(note, cache)
+    }
+    if (!cache.spans.some(span => span.from === from && span.info.trim() === language && span.code === code)) return
+    const source = !note.isUntitled && (note.uri.scheme === 'file' || note.uri.scheme === 'vscode-remote') ? note.uri.fsPath : ''
+    return { source, root, addonId, current }
+  }
   let retentionBudgetOverride: Partial<RetentionBudgetConfig> | null = null
   const effectiveRetentionConfig = (values: SettingsPayload | undefined = settings?.service.getSnapshot()): RetentionBudgetConfig => {
     const config = retentionBudgetFromSettings(values)
@@ -1004,6 +1052,8 @@ export function createTextEditorProvider(
     })
   }
   const retirePanelPage = (ctx: PanelRetentionHandle): void => {
+    ctx.rendererSources?.clear()
+    ctx.rendererSources = undefined
     ctx.gitGutterLive = false
     stopGitGutterWatch(ctx)
     const token = ctx.pageToken
@@ -4185,6 +4235,7 @@ export function createTextEditorProvider(
           continue
         }
         const staleKey = panelStateKey(docUri, staleSessionId)
+        panelRetentionHandles.get(staleKey)?.rendererSources?.clear()
         panelRetentionHandles.get(staleKey)?.cancelDocNavRequests()
         unregisterPanelRetention(staleKey)
         pendingPdfStyleProbes.get(staleKey)?.finish(null)
@@ -4713,6 +4764,7 @@ export function createTextEditorProvider(
       }
 
       const docNavRequests = new Map<number, AbortController>()
+      const hiddenRendererChanges = new Set<RendererReply>()
       const cancelDocNavRequests = (): void => {
         for (const controller of docNavRequests.values()) controller.abort()
         docNavRequests.clear()
@@ -4758,6 +4810,19 @@ export function createTextEditorProvider(
         if (valid) {
           if (handleHibernateControlMessage(retentionHandle, panelKey, message, isCurrentPage)) return
           switch (message.kind) {
+            case 'rendererSource.bind':
+            case 'rendererSource.release':
+            case 'rendererSource.access': {
+              if (!retentionHandle.pageReady) return
+              retentionHandle.rendererSources ??= new RendererSourceHost(references, permissions.service,
+                binding => rendererOrigin(retentionHandle, binding, isCurrentPage),
+                reply => {
+                  if (!webviewPanel.visible && reply.kind === 'rendererSource.invalidate') hiddenRendererChanges.add(reply)
+                  send(reply)
+                })
+              void retentionHandle.rendererSources.handle(message)
+              return
+            }
             case 'minimap.width.set': {
               if (!settings || !retentionHandle.pageReady) return
               void settings.service.apply({ [MINIMAP_WIDTH_KEY]: message.width }).then((result) => {
@@ -5532,6 +5597,8 @@ export function createTextEditorProvider(
             entry.session.postToPanel(sessionId, { kind: 'image.permissions', revokedId })
           }
           hiddenChanges.delete(webviewPanel)
+          for (const reply of hiddenRendererChanges) entry.session.postToPanel(sessionId, reply)
+          hiddenRendererChanges.clear()
         } else if (wasVisible) {
           // 分组或焦点变化不算重新隐藏，不延长 TTL 或改变 LRU 顺序。
           retentionBudget.markHidden(panelKey, estimateOnHide(retentionHandle))
@@ -5545,6 +5612,7 @@ export function createTextEditorProvider(
         }
       })
       const closeSub = webviewPanel.onDidDispose(() => {
+        retentionHandle.rendererSources?.clear()
         unregisterPanelRetention(panelKey)
         pendingPdfStyleProbes.get(panelKey)?.finish(null)
         fileSidebar.dispose()

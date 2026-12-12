@@ -364,6 +364,43 @@ function mountModel(sdk: VsidianAddonPageSdk, enabled: boolean, save: (checked: 
 
 见[公开声明](api-reference.md#page-settings-controls)、[浏览器组合样例](../../test/fixtures/addon-v02/addon/settingsContextSettings.ts)和[真实宿主资源行](../../test/fixtures/addon-v02/addon/t02Settings.ts)。
 
+## 3.7 从围栏所在的笔记读取文件（开发中）
+
+A 嵌入 B，两篇笔记都有引用 `./data.csv` 的围栏。给提供者加上 `usesSource: true`，然后把 `context.source` 原样传回本组件的 `sdk.renderers.references`。即使只打开了 A，B 内的围栏、弹窗和单图导出也会读取 B 旁的文件。
+
+```ts
+const refs = sdk.renderers?.references
+if (refs) sdk.renderers?.register({
+  rendererId: 'table', label: 'CSV', languages: ['csv-data'],
+  modes: ['live', 'reading'], exportFormats: [], usesSource: true,
+  mount(container, code, { source }) {
+    container.textContent = code
+    if (!source) return
+    const file = code.trim()
+    const show = async (event?: Event) => {
+      const result = event
+        ? await refs.request(source, file, event)
+        : await refs.read(source, file)
+      if (result.status === 'allowed') {
+        container.textContent = new TextDecoder().decode(result.bytes)
+      } else if (result.status === 'permission-required') {
+        const button = document.createElement('button')
+        button.textContent = '允许访问'
+        button.onclick = e => { void show(e) }
+        container.append(button)
+      }
+    }
+    void show()
+  },
+})
+```
+
+- **静默查询或读取**：`query` 只查状态，`read` 在允许时返回 `Uint8Array`（单次最多 12,000,000 字节）。输入是执行宿主上的路径原文，不接受 URL。资源根为最具体的所属工作区文件夹，单文件取笔记目录。相对和绝对外部路径都要授权；没有授权就返回 `permission-required`，不探测目标。
+- **主动申请**：只在本次挂载内真实点击或确认键的事件处理器中同步调用 `request`。每次事件只允许申请一次。用户在宿主确认来源与目标，选择仅本次、此文件或所在目录。「仅本次」的字节就在此次返回值中，下次读取不沿用。持久记录可在「权限管理」扩大来源或撤销，其他组件和内置图片不共享。
+- **处理失效**：`refresh` 同样接收上下文，弹窗和单图调用 `exportSvg(code, language, context?)`。每次挂载与取图的句柄独立，不能复制、序列化或跨组件转交。用 `onDidInvalidate(source, listener)` 清理关联任务和缓存，返回值可 `dispose()`。无来源或未保存先保留源码；收到 `expired` 不回填旧结果，等平台重新挂载。拒绝、未找到、不可访问和超限分别为 `denied`、`not-found`、`inaccessible`、`too-large`。
+
+旧宿主先检测 `references`；不选择 `usesSource` 的渲染器仍只收到原挂载上下文与两个取图参数。参见[可编译示例](../../test/addonApi/publicApiConsumer.ts)和[公开消费夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)。
+
 ## 4. 视图身份与扩展槽（契约）
 
 本节是跨六组能力的横向契约：视图实例如何被识别、扩展装配到哪些实例、以及移植 Obsidian 插件时的换算口径。变更这些条款视为契约演进（声明面版本 + 迁移说明），不得顺手改。

@@ -1713,6 +1713,8 @@ function applyHoverContent(state: HoverPopupState, message: Extract<HoverPreview
     // 同 fsPath 未保存刷新也必须先续交根 B 的来源，再挂子卡发 C 请求。
     ensureWatch(state, message.target.fsPath, message.sourceLeaseId)
     return true
+  }, () => {
+    if (popup === state && state.display === 'content') requestReload(state, true)
   })
   if (!rendered) {
     if (context) releaseRefSourceLease(context, message.sourceLeaseId)

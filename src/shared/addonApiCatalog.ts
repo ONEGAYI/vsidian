@@ -1076,6 +1076,26 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
   },
   // ---- ⑤ 渲染提供者 ----
   {
+    id: 'renderer-references',
+    group: 'renderers',
+    title: '以围栏实际来源读取文件',
+    layer: 'stable-candidate',
+    endpoints: ['editor-page'],
+    signatures: [{
+      module: 'src/shared/rendererReferences.ts',
+      symbols: ['AddonRendererSource', 'AddonRendererReferences', 'AddonReferenceQuery', 'AddonReferenceRead', 'AddonReferenceFailure'],
+    }],
+    purpose: '使用 sdk.renderers.references 按本次围栏的真实来源访问文件。组件无需提交文档路径、执行宿主或使用方身份。',
+    semantics: {
+      modes: '提供者选择 usesSource: true 后，编辑器内的 mount/refresh 和 exportSvg 第三个参数可含 source。未选择时照旧调用。A 引用 B 时以 B 为来源，弹窗和单图操作同样沿用打开处。',
+      lifecycle: '传入平台签发的原对象。每次挂载或取图独立；改版、释放、换代、撤销后丢弃旧结果。onDidInvalidate 用于释放关联资源。',
+      errors: 'query 和 read 不弹窗。相对路径从来源目录起算，工作区外笔记默认只读本目录及子目录。相对和绝对路径越界时均需授权；request 只接受挂载内的真实主动操作，宿主确认后读一次或按所选范围记住。单次最多 12,000,000 字节。无来源、过期、未授权、拒绝、未找到、不可访问和超限分别返回状态。',
+    },
+    verification: ['test/unit/rendererSources.test.ts', 'test/unit/rendererReferences.test.ts', 'test/browser/addonRendererTakeover.mjs',
+      'test/integration/renderSourceProbe/referenceEditor.mjs', 'test/integration/renderSourceProbe/suite.mjs'],
+    introduced: '#796（V04，开发中）',
+  },
+  {
     id: 'renderers-register',
     group: 'renderers',
     title: '渲染提供者注册',

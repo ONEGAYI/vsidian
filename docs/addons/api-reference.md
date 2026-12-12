@@ -79,6 +79,7 @@
     - [`settings-definitions` 可序列化设置定义与值校验](#settings-definitions)
     - [`settings-scope` 作用范围解析与存储](#settings-scope)
   - [5. 渲染提供者](#5-渲染提供者)
+    - [`renderer-references` 以围栏实际来源读取文件](#renderer-references)
     - [`renderers-register` 渲染提供者注册](#renderers-register)
     - [`renderer-selection` 确定性选择、自动接管与首选恢复](#renderer-selection)
     - [`themes-register` 主题目录登记与唯一选择](#themes-register)
@@ -2499,6 +2500,49 @@ export function parseAddonSettingsStore(raw: unknown): Record<string, Record<str
 
 **能力范围**：代码块渲染候选登记、确定性选择与自动接管
 
+### `renderer-references` 以围栏实际来源读取文件
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#796（V04，开发中）
+
+**目标**：使用 sdk.renderers.references 按本次围栏的真实来源访问文件。组件无需提交文档路径、执行宿主或使用方身份。
+
+语义要点：
+- **适用模式**：提供者选择 usesSource: true 后，编辑器内的 mount/refresh 和 exportSvg 第三个参数可含 source。未选择时照旧调用。A 引用 B 时以 B 为来源，弹窗和单图操作同样沿用打开处。
+- **生命周期**：传入平台签发的原对象。每次挂载或取图独立；改版、释放、换代、撤销后丢弃旧结果。onDidInvalidate 用于释放关联资源。
+- **错误与拒绝**：query 和 read 不弹窗。相对路径从来源目录起算，工作区外笔记默认只读本目录及子目录。相对和绝对路径越界时均需授权；request 只接受挂载内的真实主动操作，宿主确认后读一次或按所选范围记住。单次最多 12,000,000 字节。无来源、过期、未授权、拒绝、未找到、不可访问和超限分别返回状态。
+
+签名事实源：`src/shared/rendererReferences.ts`
+
+```ts
+/** 平台签发的围栏实例句柄。仅原对象可用；不序列化、不可跨组件或跨挂载复用。 */
+export interface AddonRendererSource {
+  /** 本次挂载或取图的局部标识，不是可长期复用的缓存键。 */
+  readonly id: string
+}
+
+/** 引用为执行宿主路径原文，不接受 URL。宿主确定来源、组件和可用范围。 */
+export interface AddonRendererReferences {
+  /** 静默检查；缺少越界授权时不探测目标。 */
+  query(source: AddonRendererSource, reference: string): Promise<AddonReferenceQuery>
+  /** 只用现有授权读取，不弹窗。 */
+  read(source: AddonRendererSource, reference: string): Promise<AddonReferenceRead>
+  /** 仅从本次挂载内的可信点击或确认按键同步调用。宿主确认后读取本次内容。 */
+  request(source: AddonRendererSource, reference: string, event: Event): Promise<AddonReferenceRead>
+  /** 挂载退场、换代或撤权时失效。失效后不可再复用已缓存的结果。 */
+  onDidInvalidate(source: AddonRendererSource, listener: () => void): { dispose(): void }
+}
+
+export type AddonReferenceQuery = { status: 'allowed' } | { status: AddonReferenceFailure }
+
+export type AddonReferenceRead = { status: 'allowed'; bytes: Uint8Array } | { status: AddonReferenceFailure }
+
+/** 查询与读取共用的状态；只有已核准的读取能返回文件内容。 */
+export type AddonReferenceFailure =
+  | 'no-source' | 'expired' | 'permission-required' | 'denied' | 'not-found' | 'inaccessible' | 'too-large'
+```
+
+**验证**：`test/unit/rendererSources.test.ts`、`test/unit/rendererReferences.test.ts`、`test/browser/addonRendererTakeover.mjs`、`test/integration/renderSourceProbe/referenceEditor.mjs`、`test/integration/renderSourceProbe/suite.mjs`
+
 ### `renderers-register` 渲染提供者注册
 
 **分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#358（T09）
@@ -2515,6 +2559,8 @@ export function parseAddonSettingsStore(raw: unknown): Record<string, Record<str
 ```ts
 /** SDK renderers 面（仅编辑器页提供）：登记提供者，返回释放句柄 */
 export interface AddonRenderersFacet {
+  /** 以平台提供的围栏来源查询、读取或主动请求外部文件。 */
+  readonly references?: AddonRendererReferences
   /** 声明非法或代次已终结时拒绝（no-op 句柄；不构成组件故障） */
   register(spec: AddonRendererRegistration): { dispose(): void }
 }
@@ -2526,6 +2572,8 @@ export interface AddonRenderersFacet {
  * 才对挂载生效（顺序由宿主决定，不靠脚本装载竞速）。
  */
 export interface AddonRendererRegistration extends AddonRendererProviderInfo {
+  /** 选择接收来源句柄。旧提供者的挂载上下文与取图参数保持原样。 */
+  usesSource?: true
   /** 容器内挂载（同步入口；异步装载由组件自行管理，结果只进本容器——
    *  平台保证容器不跨生效代次复用，旧代次容器退场即与组件代码无关） */
   mount(container: HTMLElement, code: string, ctx: AddonRendererMountContext): void
@@ -2534,7 +2582,7 @@ export interface AddonRendererRegistration extends AddonRendererProviderInfo {
   /** 释放（接管切换、容器退场、停用或故障；重复释放无害） */
   release?(container: HTMLElement, ctx: AddonRendererMountContext): void
   /** 取导出 SVG 字符串（exportFormats 含 'svg' 时必须提供；弹窗与导出共用） */
-  exportSvg?(code: string, language: string): Promise<string>
+  exportSvg?(code: string, language: string, context?: AddonRendererMountContext): Promise<string>
 }
 
 /** 组件页面代码注册的提供者声明（可序列化部分——上报宿主参与选择） */
@@ -2553,6 +2601,8 @@ export interface AddonRendererProviderInfo {
 
 /** 渲染挂载上下文（mount/refresh/release 回调入参；页面端执行） */
 export interface AddonRendererMountContext {
+  /** 仅在真实来源可绑定时提供；释放后失效。 */
+  readonly source?: AddonRendererSource
   language: string
   /** 目标视图模式（组件未支持的模式不会收到调用） */
   mode: AddonRendererMode

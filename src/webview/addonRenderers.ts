@@ -61,6 +61,7 @@ export interface AddonRenderersBridgeHandle {
   applyTable(payload: unknown): boolean
   /** 某语言当前生效代次（迟到结果拒收守卫） */
   epochOf(language: string): number
+  generationOf(addonId: string): number | undefined
   /** 渲染型围栏语言集（内置 ∪ 可用组件语言；fence 判定与卡片标签消费） */
   renderedFenceLanguages(): ReadonlySet<string>
   /** 渲染型围栏显示名（内置标签表优先，附加语言取生效候选声明；无则 undefined） */
@@ -297,6 +298,9 @@ export function installAddonRenderersBridge(
     },
     epochOf(language) {
       return epochs.get(language) ?? 0
+    },
+    generationOf(addonId) {
+      return local.get(addonId)?.generation
     },
     renderedFenceLanguages() {
       const languages = new Set<string>(builtinRendererLanguages())

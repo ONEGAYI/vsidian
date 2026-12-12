@@ -98,6 +98,7 @@ import { planTableRegionReplace, type TableRegion } from './tableRegion'
 import { ImageResourceManager } from './imageResource'
 import { createImagePaste, imagePasteCanInsertAt } from './imagePaste'
 import { registerImagePopupSource, unregisterImagePopupSource, type ImagePopupSource } from './imagePopup'
+import { setRendererFrame, rendererSources } from './rendererSources'
 import { closeFmPopoverForView, hasDirtyFmPopoverDraft, registerFmPopoverLifecycle, unregisterFmPopoverLifecycle } from './frontmatterPopover'
 import { createWikilinkSuggest, type WikilinkSuggestController } from './wikilinkSuggest'
 
@@ -841,6 +842,7 @@ export class LiveEditorInstance {
       // 此入口也被 CM6 updateListener 调用；不能在更新栈内再 dispatch。
       queueMicrotask(() => this.flushGitGutterUpdate())
     }
+    if (this.view) rendererSources?.settled(this.view)
     if (this.pendingInputNotified) {
       this.pendingInputNotified = false
       this.deps.onLocalInputSettled?.()
@@ -872,7 +874,7 @@ export class LiveEditorInstance {
   }
 
   /** 目标会话身份（根在收到 init 时设置；出站消息自此携带实例目标） */
-  setSession(sessionId: string, docUri: string): void {
+  setSession(sessionId: string, docUri: string, reference = false): void {
     if (this.deps.enableGitGutter && (sessionId !== this.sessionId || docUri !== this.docUri)) {
       this.gitGutterGeneration = 0
       this.gitGutterPending = undefined
@@ -882,6 +884,18 @@ export class LiveEditorInstance {
     }
     this.sessionId = sessionId
     this.docUri = docUri
+    const view = this.view
+    if (view) setRendererFrame(view, () => {
+      if (view !== this.view || this.sessionId !== sessionId) return
+      const doc = view.state.doc
+      const version = this.baseVersion
+      return {
+        view, version, revision: doc, text: () => doc.toString(),
+        target: reference ? { kind: 'live', portId: sessionId } : { kind: 'main' },
+        current: () => this.view === view && this.sessionId === sessionId && this.baseVersion === version &&
+          view.state.doc === doc && !this.suspended && !this.hasPendingLocalInput(),
+      }
+    })
   }
 
   /** #161 测试钩子配套：宿主注入 image.paste 绕过拦截侧登记时补记在途
@@ -940,6 +954,7 @@ export class LiveEditorInstance {
       closeFmPopoverForView(this.view)
       unregisterFmPopoverLifecycle(this.view)
       unregisterImagePopupSource(this.view)
+      setRendererFrame(this.view)
       this.view.destroy()
     }
     this.view = undefined
@@ -1896,6 +1911,7 @@ export class LiveEditorInstance {
       this.deps.onExternalDocSettled?.({ reason: message.reason, paste: message.paste, revealHistory: revealHistory ? true : undefined })
     }
     this.flushGitGutterUpdate()
+    if (this.view && !this.hasPendingLocalInput()) rendererSources?.settled(this.view)
   }
 
   /** session.suspended（宿主通知：面板处于暂停状态，典型为 webview

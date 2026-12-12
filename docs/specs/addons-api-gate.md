@@ -133,6 +133,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **自绘设置控件重锚**（V09 / #799，2026-12-12）：功能提交 `ab2b3623f23355981ae1d27e100db53648589ecd` 为 `VsidianAddonPageSdk` 追加可选的 `settingsControls`，并以 `page-settings-controls` 登记独立的设置页控件声明。旧基线 `28fd66b6` 可信复验通过；候选比较仅该 SDK 声明触发 `signature-declaration-changed`（`out/test/v09/preanchor.json`）。从功能提交发射新基线，复验 41 条目、7 组、25 个签名模块，兼容检查十项通过。旧调用、9 条发行记录、检查器与版本常量均不变；新增能力列入 Unreleased。
 
+**按围栏来源读取与授权重锚**（V04 / [#796](https://github.com/ONEGAYI/vsidian/issues/796)，2026-12-12）：功能提交 `1b75e1f6d2497d917750869be93a5ed8efc7c996` 增加 `renderer-references` 条目。旧锚 `28fd66b6` 从 Git 对象复验通过，候选比较仅报告 `renderers-register` 三处声明变化：`AddonRenderersFacet.references`、`AddonRendererRegistration.usesSource` 和取图第三参数、`AddonRendererMountContext.source`（`out/test/v04/preanchor.json`）。这些均为可选项；未选择的提供者仍使用原调用方式。按字节冻结规则从功能提交重新发射 bootstrap 基线，复验及十项兼容检查通过（41 条目、7 组、25 个签名模块）。保留 9 条版本台账、1.8.0 版本常量与原检查规则，新增能力列入 Unreleased。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
