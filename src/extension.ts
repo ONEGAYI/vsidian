@@ -109,8 +109,9 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
   registerMarkdownExportCommand(context, VIEW_TYPE, settingsService, addons.exportConverters)
   const permissions = createPermissionWiring(context)
   const rendering = createRendererExecution(permissions, addons.editorBridge)
+  const exportPreflight = createExportPreflight(permissions, rendering)
   if (process.env.VSIDIAN_TEST_HOOKS === '1' && process.env.V16_PREFLIGHT === '1') {
-    registerPreflightProbe(context, addons.exportConverters, createExportPreflight(permissions, rendering))
+    registerPreflightProbe(context, addons.exportConverters, exportPreflight)
   }
   const settingsPage = createSettingsPage(
     context,
@@ -148,6 +149,7 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
     page: settingsPage,
     permissions,
     rendering,
+    pdfGraphics: { converters: addons.exportConverters, prepare: exportPreflight },
     // #236 查找选项持久化：workspaceState（工作区级记忆——对齐 VSCode
     // storageService WORKSPACE 级口径；各工作区独立记忆）
     findOptions: createFindOptionsStore(context.workspaceState),

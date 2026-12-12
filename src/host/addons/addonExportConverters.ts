@@ -122,6 +122,12 @@ export class AddonExportConverterService {
     return false
   }
 
+  /** 没有选择加入的组件时，PDF 沿用逐篇捕获与预览字节复用路径。 */
+  hasPreflight(): boolean {
+    for (const entry of this.entries) if (entry.addonId && entry.declaration.preflight) return true
+    return false
+  }
+
   private register(addonId: string | undefined, declaration: AddonExportConverterDeclaration): RegistrationHandle {
     let entry: Registration
     try {

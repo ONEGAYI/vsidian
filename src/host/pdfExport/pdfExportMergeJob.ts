@@ -32,6 +32,7 @@ import {
 } from './pdfExportJob'
 import type { PdfBatchCapturedDoc } from './pdfExportBatchJob'
 import type { ResolveBrowserResult } from './browserFind'
+import { PdfExportGraphics, type PdfGraphicServices } from './pdfExportGraphics'
 import type {
   PdfExportDocEntry,
   PdfExportEmbedEntry,
@@ -127,6 +128,7 @@ export function buildPdfMergePayload(
 }
 
 export interface PdfMergeJobPorts {
+  graphics?: PdfGraphicServices
   resolveBrowser(configuredPath: string | undefined): Promise<ResolveBrowserResult>
   createSession(executablePath: string): BrowserExportSession
   /** 准备阶段固定输入（T04 批量同端口：已打开未保存权威文本 + 嵌入预取） */
@@ -172,6 +174,7 @@ export const mergeDefaultFileName = (items: readonly PdfBatchItem[]): string =>
   (docNameOf(items[0]?.fsPath ?? '')).replace(/\.(md|markdown)$/i, '') || 'merged'
 
 export class PdfMergeJob {
+  private graphics?: PdfExportGraphics
   private _state: PdfMergeJobState = { phase: 'idle', currentIndex: 0, total: 0 }
   private running = false
   private cancelRequested = false
@@ -200,6 +203,7 @@ export class PdfMergeJob {
   cancel(): void {
     if (!this.running) return
     this.cancelRequested = true
+    this.graphics?.cancel()
     this.choiceResolver?.(false)
     this.choiceResolver = undefined
     this.activeSession?.cancel()
@@ -216,12 +220,12 @@ export class PdfMergeJob {
   async run(plan: PdfMergeRunPlan): Promise<PdfMergeJobState> {
     if (this.running) return this._state
     this.running = true
+    const graphics = this.graphics = new PdfExportGraphics(this.ports.graphics)
     this.cancelRequested = false
     this.resumeAll = false
     this._state = { phase: 'capturing', currentIndex: 0, total: plan.items.length }
     this.onStateChange?.(this._state)
     const finish = (): PdfMergeJobState => {
-      this.running = false
       this.activeSession = undefined
       this.choiceResolver = undefined
       return this._state
@@ -267,7 +271,10 @@ export class PdfMergeJob {
           }
           captured.push(outcome)
         }
-        const payload = buildPdfMergePayload([captured[0]!, ...captured.slice(1)], plan.window, plan.pageBreak)
+        const input = buildPdfMergePayload([captured[0]!, ...captured.slice(1)], plan.window, plan.pageBreak)
+        if (!await graphics.prepare([input], plan.options)) return cancelledResult('user')
+        const payload = await graphics.render(input)
+        if (!graphics.current()) return cancelledResult('user')
         // ---- 两段式（T02 单文档同款，单会话承载合并产物）----
         const session = this.ports.createSession(resolved.browser.executablePath)
         this.activeSession = session
@@ -276,7 +283,7 @@ export class PdfMergeJob {
             payload: { ...payload, mermaidUri: '', resBase: '', locale: this.ports.locale() },
             options: plan.options,
           })
-          if (this.cancelRequested) throw new MergeCancelled()
+          if (!graphics.current()) throw new MergeCancelled()
           this.setState({ phase: 'running' })
           if (rendered.failures.length > 0 && !this.resumeAll) {
             this.setState({ phase: 'awaiting-resources', resourceIssues: rendered.failures })
@@ -287,6 +294,7 @@ export class PdfMergeJob {
             if (!choice || this.cancelRequested) throw new MergeCancelled()
             this.setState({ phase: 'running', resourceIssues: undefined })
           }
+          if (!graphics.current()) throw new MergeCancelled()
           const printed = await session.finalizePrint(plan.options)
           bytes = printed.bytes
           bookmarks = printed.bookmarks
@@ -297,7 +305,7 @@ export class PdfMergeJob {
           return finish()
         }
         session.dispose()
-        if (this.cancelRequested) {
+        if (!graphics.current()) {
           // finalizePrint 正常返回与取消的边缘竞态：按取消收口，产物不落盘
           return cancelledResult('user')
         }
@@ -310,7 +318,7 @@ export class PdfMergeJob {
         return finish()
       }
       // 双轴评审 P2-004：对话框 await 期间已取消/关闭 → 迟到路径不提交产物
-      if (this.cancelRequested) {
+      if (!graphics.current()) {
         return cancelledResult('user')
       }
       try {
@@ -324,7 +332,13 @@ export class PdfMergeJob {
       }
       this.setState({ phase: 'done', savedPath: target, currentName: undefined })
       return finish()
+    } catch (error) {
+      if (this.cancelRequested) return cancelledResult('user')
+      this.setState({ phase: 'failed', failReason: mapBrowserErrorToFailReason(error), currentName: undefined })
+      return finish()
     } finally {
+      await graphics.dispose()
+      this.graphics = undefined
       this.running = false
       this.activeSession = undefined
       this.choiceResolver = undefined

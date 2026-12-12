@@ -79,6 +79,7 @@ vsidian/
     │   │   ├── exportResourceServer.ts # 导出页资源服务
     │   │   ├── pdfExportBatchJob.ts    # 批量导出执行器
     │   │   ├── pdfExportEmbeds.ts      # 嵌入目标预取
+    │   │   ├── pdfExportGraphics.ts    # PDF 围栏预检与图形交付
     │   │   ├── pdfExportHtml.ts        # CSS @page 剥离
     │   │   ├── pdfExportJob.ts         # 单文档导出任务
     │   │   ├── pdfExportMergeJob.ts    # 合并导出执行器

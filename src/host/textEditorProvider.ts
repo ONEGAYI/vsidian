@@ -130,6 +130,7 @@ import type { SnippetLinkList } from '../shared/cssSnippets'
 import type { SettingsPageHandle } from './settingsPage'
 import { createPdfExportModal, type PdfBatchDocCaptureOutcome, type PdfExportDocumentSource, type PdfExportEmbedReadOutcome, type PdfExportSnippetEntry, type PdfExportStyleSnapshot } from './pdfExport/pdfExportModal'
 import { prefetchEmbedTargets } from './pdfExport/pdfExportEmbeds'
+import type { PdfGraphicServices } from './pdfExport/pdfExportGraphics'
 import { readPdfRemoteTestHooks } from './pdfExport/pdfRemoteTestHooks'
 import { runDiagramExport } from './diagramExportHost'
 import { runImageExport } from './imageExportHost'
@@ -174,6 +175,7 @@ export interface SettingsWiring {
   page: SettingsPageHandle
   permissions: PermissionWiring
   rendering?: ReturnType<typeof createRendererExecution>
+  pdfGraphics?: PdfGraphicServices
   /** #236 查找选项持久化（workspaceState 工作区级记忆）：get 应答与
    *  set 保存后广播的存储权威 */
   findOptions: FindOptionsStore
@@ -5711,19 +5713,20 @@ export function createTextEditorProvider(
         return { ok: false, reason: 'not-found' }
       }
       const lfText = doc.getText().replace(/\r\n?/g, '\n')
+      const version = doc.version
       const docName = path.basename(doc.uri.fsPath || fsPath)
       const embeds = await prefetchEmbedTargets(lfText, { readTarget: (inner) => readPdfEmbedTarget(doc!, inner) })
       return {
         ok: true,
         docName,
-        capturedVersion: doc.version,
+        capturedVersion: version,
         payload: {
           docs: [
             {
               fsPath: doc.uri.fsPath.replaceAll('\\', '/'),
               docName,
               text: lfText,
-              version: doc.version,
+              version,
             },
             ...embeds.embeds.map((e) => ({
               fsPath: e.fsPath,
@@ -6444,6 +6447,7 @@ export function createTextEditorProvider(
     () => settings?.service.getSnapshot() ?? {},
     (section) => settings?.page.openWithSection(section),
     {
+      graphics: settings?.pdfGraphics,
       outWebviewDir: path.join(context.extensionUri.fsPath, 'out', 'webview'),
       // T04（#624）批量条目捕获：provider capturePdfBatchDoc（已打开未保存
       // 权威文本 + 嵌入预取；未打开走工作区读取通道）

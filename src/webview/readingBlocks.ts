@@ -275,8 +275,10 @@ function embedLinesOfParagraph(text: string, start: number, end: number): EmbedL
  * 把 LF 全文切分为阅读块序列（单调有序、互不重叠）。
  * 解析与渲染在切块时一次完成（块携带 html），#7 挂载路径不再解析。
  */
-export function splitReadingBlocks(text: string): ReadingBlock[] {
-  return splitBlocks(text, buildLineBounds(text))
+export function splitReadingBlocks(text: string, exportFence?: ReadingRenderEnv['exportFence']): ReadingBlock[] {
+  const env = buildLineBounds(text)
+  if (exportFence) env.exportFence = exportFence
+  return splitBlocks(text, env)
 }
 
 /** Live 的配对 HTML 只渲染文档片段，但仍可借用全文的 Markdown 引用定义。 */
@@ -603,6 +605,11 @@ function pushBlock(
   }
 
   if (opener.type === 'fence') {
+    if (env.exportFence?.(start) !== undefined) {
+      // 整图及其源码回退共用同一个槽，不能切成多片或另行启动内置渲染。
+      blocks.push({ kind: 'code-block', start, end, html: renderTokenHtml(md, group, env) })
+      return
+    }
     // #60：mermaid 围栏整块成块（html 为挂载后渲染的容器，见 fence 渲染
     // 规则）——豁免 60 行切片（大图不得拆碎）与代码块语义
     if (isRenderedFenceInfo(opener.info ?? '')) {

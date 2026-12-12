@@ -216,6 +216,59 @@ beforeEach(() => {
 })
 
 describe('PDF 导出模态预览竞态（#007 渲染期改选）', () => {
+  it('#808 窗口样式捕获中换清单，旧合并不得用新清单的文档发起预检', async () => {
+    const { panel } = makePanel()
+    const vscode = await import('vscode')
+    vi.mocked(vscode.window.createWebviewPanel).mockReturnValue(panel as never)
+    let finish!: () => void
+    const capture = vi.fn(async () => ({ ok: false as const, reason: 'not-found' }))
+    const handle = createPdfExportModal({ extensionUri: { fsPath: '/ext', path: '/ext' } } as never,
+      () => SETTINGS as never, () => undefined, {
+        outWebviewDir: '/ext/out', resolveResource: async () => ({ ok: false, reason: 'not-found' }),
+        capturePdfBatchDoc: capture,
+        captureBatchWindowInput: () => new Promise(resolve => {
+          finish = () => resolve({ style: null, snippets: [], breaks: false })
+        }),
+      })
+    const open = async (name: string) => {
+      handle.openMerge()
+      handle.injectMessage({ kind: 'pdfExportModal.batch.addFiles', paths: ['/ws/' + name] })
+      await vi.waitFor(() => expect(handle.getInfo().batch?.items[0]?.relPath).toBe(name))
+    }
+    await open('A.md')
+    handle.injectMessage({ kind: 'pdfExportModal.merge.run', params: {}, pageBreak: true })
+    await open('B.md')
+    finish()
+    await flush()
+    expect(capture).not.toHaveBeenCalled()
+    expect(handle.getInfo().batch?.phase).toBe('editing')
+    handle.close()
+  })
+
+  it('#808 后开的 B 已就绪时，较早 A 的迟到捕获不能改写固定输入或重新渲染', async () => {
+    const { panel } = makePanel()
+    const vscode = await import('vscode')
+    vi.mocked(vscode.window.createWebviewPanel).mockReturnValue(panel as never)
+    let finishStyle!: (style: null) => void
+    const slow = { ...makeSource('/ws/A.md', 'OLD ![[stale]]'),
+      requestStyleSnapshot: vi.fn(() => new Promise<null>(resolve => { finishStyle = resolve })) }
+    const handle = createPdfExportModal({ extensionUri: { fsPath: '/ext', path: '/ext' } } as never,
+      () => SETTINGS as never, () => undefined, {
+        outWebviewDir: '/ext/out', resolveResource: async () => ({ ok: false, reason: 'not-found' }),
+        capturePdfBatchDoc: async () => ({ ok: false, reason: 'not-found' }),
+        captureBatchWindowInput: async () => ({ style: null, snippets: [], breaks: false }),
+      })
+    handle.open(slow)
+    await vi.waitFor(() => expect(slow.requestStyleSnapshot).toHaveBeenCalledOnce())
+    handle.open(makeSource('/ws/B.md', 'NEW'))
+    await vi.waitFor(() => expect(handle.getInfo().preview.phase).toBe('ready'))
+    finishStyle(null)
+    await flush()
+    expect(handle.getInfo()).toMatchObject({ docName: 'B.md', embedStats: { failures: 0 } })
+    expect(sessionState.printed).toEqual(['NEW'])
+    handle.close()
+  })
+
   it('模态的打开设置消息请求直达「导出」分页', async () => {
     const { panel } = makePanel()
     const vscode = await import('vscode')
@@ -259,8 +312,11 @@ describe('PDF 导出模态预览竞态（#007 渲染期改选）', () => {
     await vi.waitFor(() => expect(source.requestStyleSnapshot).toHaveBeenCalledTimes(1))
     expect(source.protectPanel).toHaveBeenCalledTimes(1)
     expect(release).not.toHaveBeenCalled()
+    // #808：S1 正文与版本须一起固定，不把取样式期间的新版本 S2 标给旧围栏。
+    Object.defineProperty(source.document, 'version', { value: 2 })
     finishStyle(null)
     await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1))
+    expect(handle.getInfo().capturedVersion).toBe(1)
   })
 
   it('渲染在途改选后，迟到字节不以新选择发布，且最新选择补发一轮', async () => {

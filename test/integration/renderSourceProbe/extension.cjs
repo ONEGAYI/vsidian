@@ -34,6 +34,34 @@ exports.activate = async context => {
         })
         calls.push({ op: 'ready' })
       }
+      if (process.env.V18_PDF === '1' && runtime.exportConverters?.supportsPreflight) {
+        control.restricted = true
+        runtime.exportConverters.register({
+          id: 'pdf', kind: 'code-fence', title: 'PDF chart', languages: ['v00'], formats: ['svg'],
+          preflight({ target, location, theme, format }) {
+            calls.push({ op: 'preflight', note: target.notePath, location, theme, format })
+            return { reads: control.restricted ? [target.source, '../../outside.csv'] : [target.source] }
+          },
+          createSession() {
+            calls.push({ op: 'open' })
+            return {
+              async convert({ target, format, location, output, theme }, signal) {
+                calls.push({ op: 'convert', note: target.notePath, source: target.source, theme, format, location })
+                if (control.hold) {
+                  await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+                  calls.push({ op: 'aborted' })
+                }
+                if (control.restricted) await output.read('../../outside.csv')
+                if (target.source === 'ASYNC-FAIL') return { ok: false, reason: 'rejected fixture' }
+                if (target.source === 'BAD-SVG') return { ok: true, format, bytes: Buffer.from('not an image') }
+                const image = await output.read(target.source)
+                return image.status === 'allowed' ? { ok: true, format, bytes: image.bytes } : { ok: false, reason: image.status }
+              },
+              dispose() { calls.push({ op: 'closed' }) },
+            }
+          },
+        })
+      }
       runtime.channel.handle('trace', payload => {
         calls.push(payload)
         return payload.op === 'capability' && process.env.V10_ALIASES === '1' ? 'aliases' : true

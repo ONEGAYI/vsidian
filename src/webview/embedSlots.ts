@@ -24,10 +24,9 @@
 //   vsidian-reading-embed-mixed）+ data-vsidian-embed-inner / src 锚点，
 //   EmbedCardManager.mountCardInto 与子卡 mountChildFrom 原样复用；卸载
 //   以 data-vsidian-embed-promoted 查询配对（promotedHostsOf）。
-import { imageAltRangesInLine, normalizeReferenceLabel, scanEmbedsInLine } from '../shared/wikilink'
-import { scanEmbedsInTableRow } from '../shared/tableCellEmbed'
-import { chainAt, frontmatterRange, lineHasTableRow, markdownTreeParser } from '../shared/markdownDoc'
-import { refEmbedTargetIsImage } from '../shared/refContent'
+import { markdownTreeParser } from '../shared/markdownDoc'
+import { visibleEmbedOccurrences, type EmbedSlotOccurrence } from '../shared/refExpansion'
+export type { EmbedSlotOccurrence }
 import { READING_CLASS_NAMES } from './readingView'
 import { READING_MARKDOWN_CLASS_NAMES, createMarkdownRenderer } from './readingMarkdown'
 import type { Tree } from '@lezer/common'
@@ -41,26 +40,9 @@ export const EMBED_SLOT_CLASS = READING_MARKDOWN_CLASS_NAMES.embedSlot
 /** 混排宿主修饰类（叠加在 vsidian-reading-embed 上的公开样式入口） */
 export const EMBED_MIXED_HOST_CLASS = READING_CLASS_NAMES.embedMixed
 
-/** occurrence 扫描的语法排除上下文（lezer 节点名）：代码族对齐
- *  vaultLinkExtract 的 INLINE_SCAN_CODE_CONTEXTS；注释/frontmatter 与渲染
- *  侧剥离同源。#248 起 Table 退役——表格内容行（TableRow/TableHeader）的
- *  格内嵌入改走 scanEmbedsInTableRow 的格内解码扫描（inner 解码语义、
- *  区间源文），与 markdown-it 占位（格内重解析）配对同源 */
-const OCCURRENCE_EXCLUDED = new Set([
-  'FencedCode', 'CodeBlock', 'CodeText', 'CodeMark', 'CodeInfo', 'InlineCode',
-  'HTMLBlock', 'Comment', 'CommentBlock',
-])
-
 /** 提升时需要拆壳的行内格式标签（占位提出到块级父直下；code 内不会有
  *  占位，列入仅防御） */
 const INLINE_SPLIT_TAGS = new Set(['STRONG', 'EM', 'MARK', 'DEL', 'B', 'I', 'SPAN'])
-
-/** 块区间内的嵌入出现（原文 LF 坐标；inner 未 trim——与扫描器一致） */
-export interface EmbedSlotOccurrence {
-  inner: string
-  start: number
-  end: number
-}
 
 /** 同一文档连续块挂载共用一棵 lezer 树（块级解析一次；文本变化即失效） */
 let cachedTree: { text: string; tree: Tree } | null = null
@@ -131,39 +113,8 @@ export function blockEmbedOccurrences(
   if (!text.slice(blockStart, blockEnd).includes('![[')) {
     return []
   }
-  const tree = treeFor(text)
-  const fm = frontmatterRange(text)
-  const out: EmbedSlotOccurrence[] = []
-  let base = blockStart
-  for (const line of text.slice(blockStart, blockEnd).split('\n')) {
-    if (line.includes('![[')) {
-      // 表格行判定按行区间相交（#610 审查；行首链查不到容器内表格）
-      const isTableRow = lineHasTableRow(tree, base, base + line.length)
-      const altRanges = imageAltRangesInLine(line, 0, (label) =>
-        (references ?? referenceLabelsOf(text)).has(normalizeReferenceLabel(label)))
-      const hits = isTableRow ? scanEmbedsInTableRow(line, 0) : scanEmbedsInLine(line, 0)
-      for (const hit of hits) {
-        if (fm !== null && base + hit.from < fm.end) {
-          continue
-        }
-        if (chainAt(tree, base + hit.from).some((node) => OCCURRENCE_EXCLUDED.has(node.name))) {
-          continue
-        }
-        if (altRanges.some((r) => hit.from >= r.from && hit.from < r.to)) {
-          continue
-        }
-        // #336（P3-04）图片嵌入不产占位 span（inline 规则产出 <img> 走图片
-        // 管线）——occurrence 扫描同步跳过，否则 pairEmbedSlots 两侧数量不
-        // 等触发整块降级（同段 markdown 嵌入卡片连带丢失）
-        if (refEmbedTargetIsImage(hit.inner)) {
-          continue
-        }
-        out.push({ inner: hit.inner, start: base + hit.from, end: base + hit.to })
-      }
-    }
-    base += line.length + 1
-  }
-  return out
+  return visibleEmbedOccurrences(text, blockStart, blockEnd, treeFor(text),
+    key => (references ?? referenceLabelsOf(text)).has(key))
 }
 
 /**

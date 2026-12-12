@@ -27,6 +27,7 @@ import {
   type PdfExportInputPayload,
 } from './pdfExportJob'
 import type { ResolveBrowserResult } from './browserFind'
+import { PdfExportGraphics, type PdfGraphicServices } from './pdfExportGraphics'
 import type { PdfExportFailureItem } from '../../shared/pdfExportPayload'
 import type { PdfExportOptions } from '../../shared/pdfExportOptions'
 import { nextTargetAfterCollision, type PdfBatchConflictStrategy, type PdfBatchItem, type PdfBatchMappingEntry, type PdfBatchResultEntry } from '../../shared/pdfExportBatch'
@@ -43,6 +44,7 @@ export interface PdfBatchCapturedDoc {
 }
 
 export interface PdfBatchJobPorts {
+  graphics?: PdfGraphicServices
   resolveBrowser(configuredPath: string | undefined): Promise<ResolveBrowserResult>
   createSession(executablePath: string): BrowserExportSession
   /** 准备阶段固定输入：已打开文档用未保存权威文本，未打开走工作区读取
@@ -98,6 +100,7 @@ export class PdfBatchJob {
   /** resume-all 已选择：后续缺资源自动继续不再暂停 */
   private resumeAll = false
   private activeSession: BrowserExportSession | undefined
+  private graphics?: PdfExportGraphics
   private choiceResolver: ((choice: 'resume' | 'resume-all' | false) => void) | undefined
   onStateChange?: (state: PdfBatchJobState) => void
 
@@ -120,6 +123,7 @@ export class PdfBatchJob {
   cancel(): void {
     if (!this.running) return
     this.cancelRequested = true
+    this.graphics?.cancel()
     this.choiceResolver?.(false)
     this.choiceResolver = undefined
     this.activeSession?.cancel()
@@ -136,12 +140,12 @@ export class PdfBatchJob {
   async run(plan: PdfBatchRunPlan): Promise<PdfBatchJobState> {
     if (this.running) return this._state
     this.running = true
+    const graphics = this.graphics = new PdfExportGraphics(this.ports.graphics)
     this.cancelRequested = false
     this.resumeAll = false
     this._state = { phase: 'running', currentIndex: 0, total: plan.items.length, results: [] }
     this.onStateChange?.(this._state)
     const finish = (): PdfBatchJobState => {
-      this.running = false
       this.activeSession = undefined
       this.choiceResolver = undefined
       return this._state
@@ -154,7 +158,34 @@ export class PdfBatchJob {
       }
       const executablePath = resolved.browser.executablePath
       const results: PdfBatchResultEntry[] = []
+      const capture = async (item: PdfBatchItem) => {
+        try {
+          const entry = await this.ports.captureDoc(item.fsPath)
+          if ('payload' in entry) return entry
+        } catch { /* 单项失败在结果表登记，继续其余文档。 */ }
+      }
+      // 有预检消费者时才需要提前固定全批。未参与输出的跳过项不读取、不申请。
+      const fixed = new Map<string, PdfBatchCapturedDoc | undefined>()
+      if (this.ports.graphics?.converters.hasPreflight()) {
+        const payloads: PdfExportInputPayload[] = []
+        for (const item of plan.items) {
+          const mapping = plan.mapping.get(item.id)
+          if (!mapping || mapping.action === 'skip') continue
+          if (this.cancelRequested) break
+          const entry = await capture(item)
+          fixed.set(item.id, entry)
+          if (entry) payloads.push(entry.payload)
+        }
+        if (!await graphics.prepare(payloads, plan.options)) {
+          this.setState({ phase: 'cancelled' })
+          return finish()
+        }
+      }
       for (let index = 0; index < plan.items.length; index++) {
+        if (this.cancelRequested) {
+          this.setState({ phase: 'cancelled', currentName: undefined })
+          return finish()
+        }
         const item = plan.items[index]!
         const mapping = plan.mapping.get(item.id)
         if (!mapping) continue // 防御：无映射条目不执行（正常流不会发生）
@@ -167,13 +198,8 @@ export class PdfBatchJob {
           continue
         }
         // ---- 准备阶段固定输入（已打开未保存权威文本 / 工作区读取通道）----
-        let captured: PdfBatchCapturedDoc | { ok: false; reason: string }
-        try {
-          captured = await this.ports.captureDoc(item.fsPath)
-        } catch {
-          captured = { ok: false, reason: 'read-failed' }
-        }
-        if (!('payload' in captured) || !captured.payload) {
+        const captured = fixed.has(item.id) ? fixed.get(item.id) : await capture(item)
+        if (!captured) {
           results.push({ ...base, status: 'failed', failReason: 'capture-failed' })
           this.setState({ results: [...results] })
           continue
@@ -183,11 +209,13 @@ export class PdfBatchJob {
         this.activeSession = session
         let bytes: Buffer
         try {
+          const payload = await graphics.render(captured.payload)
+          if (!graphics.current()) throw new BatchCancelled()
           const rendered = await session.renderPage({
-            payload: { ...captured.payload, mermaidUri: '', resBase: '', locale: this.ports.locale() },
+            payload: { ...payload, mermaidUri: '', resBase: '', locale: this.ports.locale() },
             options: plan.options,
           })
-          if (this.cancelRequested) throw new BatchCancelled()
+          if (!graphics.current()) throw new BatchCancelled()
           if (rendered.failures.length > 0 && !this.resumeAll) {
             this.setState({ phase: 'awaiting-resources', resourceIssues: rendered.failures })
             const choice = await new Promise<'resume' | 'resume-all' | false>((resolve) => {
@@ -199,6 +227,7 @@ export class PdfBatchJob {
           }
           // T05 起 finalizePrint 返回 { bytes, bookmarks }：批量逐文件产物
           // 不写书签（书签定位按单份产物正文——合并书签归 T06）
+          if (!graphics.current()) throw new BatchCancelled()
           bytes = (await session.finalizePrint(plan.options)).bytes
         } catch (error) {
           session.dispose()
@@ -212,7 +241,7 @@ export class PdfBatchJob {
           continue
         }
         session.dispose()
-        if (this.cancelRequested) {
+        if (!graphics.current()) {
           // finalizePrint 正常返回与取消的边缘竞态：按取消收口，产物不落盘
           results.push({ ...base, status: 'cancelled' })
           this.setState({ phase: 'cancelled', results: [...results], currentName: undefined })
@@ -242,7 +271,13 @@ export class PdfBatchJob {
       }
       this.setState({ phase: 'done', currentIndex: plan.items.length, currentName: undefined, resourceIssues: undefined })
       return finish()
+    } catch (error) {
+      this.setState(this.cancelRequested ? { phase: 'cancelled' } :
+        { phase: 'failed', failReason: mapBrowserErrorToFailReason(error) })
+      return finish()
     } finally {
+      await graphics.dispose()
+      this.graphics = undefined
       this.running = false
       this.activeSession = undefined
       this.choiceResolver = undefined

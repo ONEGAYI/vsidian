@@ -7,6 +7,7 @@ import * as vscode from 'vscode'
 import { createMarkdownExportDirectoryRunner, createMarkdownExportRunner } from '../../../src/host/markdownExport/engine'
 import { AddonExportConverterService } from '../../../src/host/addons/addonExportConverters'
 import { extractPdfEvidence, exportFailFastError } from '../suite/pdfExportEvidence'
+import { runPdfProbe } from './pdfProbe.mjs'
 
 const dir = process.env.V00_DIR
 const references = process.env.V04_REFERENCES === '1'
@@ -286,6 +287,11 @@ export async function run() {
       assert.deepEqual([...new Set(views[mode].images.map(i => i.path + ':' + i.width))].sort(),
         ['a/same.svg:61', 'b/same.svg:93'])
       views[mode].ports = (await command('refPortStats')).size
+      if (process.env.V18_PDF === '1') {
+        report.pdf = {}
+        await runPdfProbe({ A, B, calls, control, dir, command, post, waitFor, results: report.pdf })
+        return
+      }
       if (preflight) continue
       if (references && mode === 'live') {
         const pos = (await readFile(A, 'utf8')).indexOf('./same.svg')

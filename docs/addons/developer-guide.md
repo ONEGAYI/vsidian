@@ -296,6 +296,7 @@ enable(context) {
 - `target.notePath` 指向围栏所在的笔记。A 嵌入 B 时，B 内的引用从 B 所在目录起算。`location` 包含 `purpose`（`markdown` 或 `pdf`）、本轮固定的 `version` 和开围栏行首的 `from`（整篇 LF 文本中的 UTF-16 偏移）。格式、主题和目标与转换阶段相同。
 - 每图最多声明 128 条 `reads`（每条最多 32,768 个 UTF-16 码元）和 8 个 `tools`。需要外部程序时同时声明登记名，再经 `output.run(job)` 提交输入和预期产物，见[编译样例](../../test/addonApi/publicApiConsumer.ts)中的 `consumeExportPreflight`。文件读取不能代替程序授权。无外部需求返回 `{}`。
 - 预检和转换回调各有时限。只在当次 `convert` 内使用 `output`，不要跨图保存。用户取消后没有产物；拒绝的围栏不会调用转换。运行时才发现的依赖只能静默使用已有权限；失败时返回 `{ ok: false, reason }`，不要从缓存补图。未加入预检的旧提供者保持原行为。
+- **PDF**：在 `location?.purpose === 'pdf'` 时使用请求中的 `target.source`，不要重新读取笔记。它可能来自尚未保存的嵌入、选区或合并清单。请返回可独立显示的 SVG 或 PNG；PDF 优先请求 SVG，按选定主题传入 `theme`。预览不自动申请权限，正式输出另建会话，不能假定预览时的许可仍有效。见[四种实际导出用例](../../test/integration/renderSourceProbe/pdfProbe.mjs)。
 
 ## 3.4 从编辑器直达组件设置（#792，开发中）
 

@@ -78,6 +78,7 @@ import { PdfExportJob, PdfExportTargetExistsError, type PdfExportInput, type Pdf
 import { PdfBatchJob, type PdfBatchRunPlan, type PdfBatchCapturedDoc } from './pdfExportBatchJob'
 import { PdfMergeJob, buildPdfMergePayload, type PdfMergeRunPlan } from './pdfExportMergeJob'
 import { PdfPreviewJob } from './pdfExportPreviewJob'
+import type { PdfGraphicServices } from './pdfExportGraphics'
 import { createBrowserExportSession } from './pdfExportSession'
 import { resolveExportBrowser } from './browserFind'
 import { createPdfRemoteAdapter, type PdfRemoteAdapter } from './pdfRemoteAdapter'
@@ -139,6 +140,7 @@ export interface PdfBatchWindowCapture {
 
 /** 会话装配依赖（extension.ts 注入：产物目录 + 资源解析端口） */
 export interface PdfExportModalSessionDeps {
+  graphics?: PdfGraphicServices
   outWebviewDir: string
   /** 资源解析（classifyImageTarget + stat；provider/extension 装配） */
   resolveResource(src: string, sourceFsPath: string | undefined): Promise<
@@ -332,6 +334,12 @@ export function createPdfExportModal(
   let embedStats: PdfExportModalInfo['embedStats']
   /** 最近一次捕获的选区片段数（观测面；0=全文导出） */
   let fragmentCount = 0
+  const adoptFixedInput = (input: PdfExportInput) => {
+    fixedInput = input
+    const { embeds, mediaEmbeds, embedFailures, fragments } = input.payload
+    embedStats = { embeds: embeds.length, mediaEmbeds: mediaEmbeds.length, failures: embedFailures.length }
+    fragmentCount = fragments?.length ?? 0
+  }
   /** 当前任务参与文档身份集（资源服务 knownDocFsPaths 数据源——任务发起
    *  前登记、终态后清空） */
   const knownDocFsPaths = new Set<string>()
@@ -433,6 +441,7 @@ export function createPdfExportModal(
     }
 
   const job = new PdfExportJob({
+    graphics: sessionDeps.graphics,
     resolveBrowser: resolveBrowserPort,
     createSession: createSessionPort,
     showSaveDialog: saveDialogPort,
@@ -496,6 +505,7 @@ export function createPdfExportModal(
    *  反复启动生成任务）。 */
   let pendingPreview: { params: unknown; pageBreak: boolean } | undefined
   let previewStore: {
+    hasGraphics: boolean
     generation: number
     fingerprint: string
     bytes: Buffer
@@ -527,6 +537,7 @@ export function createPdfExportModal(
   }
 
   const previewJob = new PdfPreviewJob({
+    graphics: sessionDeps.graphics,
     resolveBrowser: resolveBrowserPort,
     createSession: createSessionPort,
     locale: () => hostLocale(getSettingsSnapshot()),
@@ -716,6 +727,8 @@ export function createPdfExportModal(
    *  产物代次指纹严格相等才复用——过期 PDF 不得当作当前设置结果 */
   const previewReusable = (options: PdfExportOptions, pageBreak: boolean): PdfExportPrecomputed | undefined => {
     if (previewStore === undefined || previewPhase !== 'ready' || previewBusy) return undefined
+    // 预览不持有已结束的授权或转换会话。组件撤下或刚装入时也不能沿用上一轮字节。
+    if (previewStore.hasGraphics || sessionDeps.graphics?.converters.hasPreflight()) return undefined
     const target = previewTargetOf()
     if (target === undefined) return undefined
     if (pdfPreviewFingerprint({ options, target, pageBreak, today: hostToday() }) !== previewStore.fingerprint) {
@@ -784,8 +797,9 @@ export function createPdfExportModal(
     options: PdfExportOptions,
     pageBreak: boolean,
     target: PdfPreviewTarget,
+    hasGraphics = false,
   ): void => {
-    previewStore = { generation, fingerprint, bytes, bookmarks, failures, options, pageBreak, target }
+    previewStore = { generation, fingerprint, bytes, bookmarks, failures, options, pageBreak, target, hasGraphics }
     previewPhase = 'ready'
     previewFailReason = undefined
     notifyState()
@@ -843,7 +857,7 @@ export function createPdfExportModal(
           // 新一轮固定内容：按 open 时刻的选区重新捕获全文并切片（钳制兜底）
           const input = await captureInput(source, activeSelection)
           if (gen !== previewGen || token !== previewResetToken) return
-          fixedInput = input
+          adoptFixedInput(input)
           payload = input.payload
         } else if (mode === 'batch') {
           const item = lockedBatchItem
@@ -929,7 +943,7 @@ export function createPdfExportModal(
           return
         }
         if (result.ok) {
-          adoptPreviewBytes(gen, fingerprint, result.bytes, result.bookmarks, result.failures, params, pageBreak, fingerprintTarget)
+          adoptPreviewBytes(gen, fingerprint, result.bytes, result.bookmarks, result.failures, params, pageBreak, fingerprintTarget, result.hasGraphics)
         } else if (result.reason === 'cancelled') {
           previewPhase = previewStore !== undefined ? 'ready' : 'idle'
         } else {
@@ -1077,6 +1091,7 @@ export function createPdfExportModal(
   }
 
   const batchJob = new PdfBatchJob({
+    graphics: sessionDeps.graphics,
     resolveBrowser: resolveBrowserPort,
     createSession: createSessionPort,
     captureDoc: makeCaptureDocPort(),
@@ -1102,6 +1117,7 @@ export function createPdfExportModal(
   // ---- T06（#626）合并模式执行器：同一清单数据面按合并语义消费（单产物
   //  两段式；保存对话框/写盘/释放与单文档同口径——取消/失败不留伪成功） ----
   const mergeJob = new PdfMergeJob({
+    graphics: sessionDeps.graphics,
     resolveBrowser: resolveBrowserPort,
     createSession: createSessionPort,
     captureDoc: makeCaptureDocPort(),
@@ -1115,6 +1131,19 @@ export function createPdfExportModal(
       knownDocFsPaths.clear()
     }
     notifyState()
+  }
+
+  // 捕获窗口样式时尚未进入 job。取消、关闭、换清单或重新发起后，不得用迟到的
+  // 快照读取新清单或申请权限。预览捕获另有独立的代次守卫。
+  let windowRequest = 0
+  const captureExportWindow = async () => {
+    const request = ++windowRequest
+    const token = previewResetToken
+    const items = batchItems
+    const input = await sessionDeps.captureBatchWindowInput()
+    if (request !== windowRequest || token !== previewResetToken || items !== batchItems) return
+    batchWindowCapture = input
+    return input
   }
 
   /** T06（#626）合并执行：窗口级固定输入一次捕获（style 兜底）+ 全部主条目
@@ -1144,8 +1173,8 @@ export function createPdfExportModal(
       lastHtml = undefined
       lastSnapshot = undefined
       hookedSaveTarget = undefined
-      const raw = await sessionDeps.captureBatchWindowInput()
-      batchWindowCapture = raw
+      const raw = await captureExportWindow()
+      if (!raw) return
       plan = {
         items: batchItems,
         options: params,
@@ -1221,7 +1250,7 @@ export function createPdfExportModal(
     cancelInFlightPreview()
     previewLastExportReused = false
     batchResults = []
-    batchWindowCapture = await sessionDeps.captureBatchWindowInput()
+    if (!await captureExportWindow()) return
     const plan: PdfBatchRunPlan = {
       items: batchItems,
       mapping: new Map((batchMapping ?? []).map((entry) => [entry.id, entry])),
@@ -1261,7 +1290,7 @@ export function createPdfExportModal(
     batchPhase = 'running'
     notifyState()
     void (async () => {
-      batchWindowCapture = await sessionDeps.captureBatchWindowInput()
+      if (!await captureExportWindow()) return
       knownDocFsPaths.add(item.fsPath)
       notifyState()
       await batchJob.run({
@@ -1388,28 +1417,27 @@ export function createPdfExportModal(
   const readFixedInput = async (source: PdfExportDocumentSource, selection?: readonly PdfSelectionRange[]): Promise<PdfExportInput> => {
     await source.session.whenEditsSettled()
     const lfText = source.document.getText().replace(/\r\n?/g, '\n')
+    const version = source.document.version
     const docName = path.basename(source.uri.fsPath || 'document.md')
     const [embeds, style, snippets] = await Promise.all([
       prefetchEmbedTargets(lfText, { readTarget: (inner) => source.readEmbedTarget(inner) }),
       source.requestStyleSnapshot().catch(() => null),
       source.snippetEntries().catch(() => [] as PdfExportSnippetEntry[]),
     ])
-    embedStats = { embeds: embeds.embeds.length, mediaEmbeds: embeds.mediaEmbeds.length, failures: embeds.embedFailures.length }
     const fragments = selection !== undefined ? sliceSelectionFragments(lfText, selection) : undefined
-    fragmentCount = fragments?.length ?? 0
     if (fragments !== undefined && fragments.length === 0) {
       throw new Error('pdf-export-empty-selection')
     }
     return {
       docName,
-      capturedVersion: source.document.version,
+      capturedVersion: version,
       payload: {
         docs: [
           {
             fsPath: source.uri.fsPath.replaceAll('\\', '/'),
             docName,
             text: lfText,
-            version: source.document.version,
+            version,
           },
           ...embeds.embeds.map((entry) => ({
             fsPath: entry.fsPath,
@@ -1581,6 +1609,7 @@ export function createPdfExportModal(
         return
       }
       case 'pdfExportModal.batch.cancel': {
+        windowRequest++
         if (mode === 'merge' && mergeJob.isRunning) {
           mergeJob.cancel()
           return
@@ -1713,14 +1742,15 @@ export function createPdfExportModal(
         // 导出直接消费预览管线字节——与预览同源同代次，过期预览不进导出
         const reuse = previewReusable(params, false)
         previewLastExportReused = reuse !== undefined
+        const token = previewResetToken
         void job.run(fixedInput, params, browserPath.trim() || undefined, reuse).then((result) => {
-          if (result.kind === 'done') {
+          if (result.kind === 'done' && token === previewResetToken) {
             void vscode.window.showInformationMessage(t('pdfExport.savedTo', { path: result.state.savedPath ?? '' }))
             // 导出产物回填预览（单文档 run 返回字节；指纹不同才更新推送）
             const target = previewTargetOf()
             if (result.bytes !== undefined && target !== undefined && !previewBusy) {
               const fingerprint = pdfPreviewFingerprint({ options: params, target, today: hostToday() })
-              if (previewStore?.fingerprint !== fingerprint) {
+              if (previewStore?.fingerprint !== fingerprint || previewStore.hasGraphics || result.hasGraphics) {
                 adoptPreviewBytes(
                   ++previewGen,
                   fingerprint,
@@ -1730,6 +1760,7 @@ export function createPdfExportModal(
                   params,
                   false,
                   target,
+                  result.hasGraphics,
                 )
               }
             }
@@ -1837,15 +1868,18 @@ export function createPdfExportModal(
     sourceDirForDialog = source.uri.scheme === 'file'
       ? vscode.Uri.file(path.dirname(source.uri.fsPath))
       : vscode.workspace.workspaceFolders?.[0]?.uri
-    // 重新执行命令 = 新一轮输入：在途预览让位（迟到回包按代次丢弃）
-    cancelInFlightPreview()
+    // 重新执行命令 = 新一轮输入。捕获本身也在代次内：旧样式或嵌入迟到时
+    // 不能给新文档登记旧围栏，捕获期间也不能对上一轮固定输入发起导出。
+    job.cancel()
+    resetPreviewSession()
+    const token = previewResetToken
+    fixedInput = undefined
     activeSource = source
     activeSelection = selection
     if (mode !== 'document') {
       // 清单模式 → 单文档：取消在途清单任务，清单丢弃（重开清单 = 空清单）
       batchJob.cancel()
       mergeJob.cancel()
-      resetPreviewSession()
       mode = 'document'
       batchPromotedFromDocument = false
     }
@@ -1854,7 +1888,8 @@ export function createPdfExportModal(
     embedStats = undefined
     fragmentCount = 0
     void captureInput(source, selection).then((input) => {
-      fixedInput = input
+      if (token !== previewResetToken) return
+      adoptFixedInput(input)
       notifyState()
       // 验收统一页：单文档导出进入即加载预览（用刚捕获的固定输入，不重复
       // 读取；参数取设置页默认值——与 webview 首次渲染一致）
@@ -1863,6 +1898,7 @@ export function createPdfExportModal(
         refreshPreview(defaults, false, { payload: input.payload })
       }
     }, (error) => {
+      if (token !== previewResetToken) return
       // 防御兜底：归一化后空选区（命令层已拦截）按无有效选区呈现，不开
       // 选区导出任务（不误触发全文导出）
       if (error instanceof Error && error.message === 'pdf-export-empty-selection') {

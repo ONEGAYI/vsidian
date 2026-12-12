@@ -164,7 +164,10 @@ describe('会话（renderPage/finalizePrint/cancel）', () => {
     h.setHandler(PDF_EXECUTOR_COMMANDS.queryTask, (): PdfRemoteQueryTaskResult => ({ known: true, phase: 'rendering', pending: [] }))
     const adapter = createPdfRemoteAdapter({ ...h.deps, budgets: fastBudgets })
     const session = adapter.createSession('C:/portable/chrome.exe')
-    const result = await session.renderPage({ payload: samplePayload(), options: { paper: 'a4' } as never })
+    const payload = samplePayload()
+    // #808：经工作区宿主批准的图形只向本机生成端传输已固定的图片字节。
+    payload.graphics = [{ section: 0, from: 4, item: '/d/a.md:2 · plot', format: 'png', data: 'AQID' }]
+    const result = await session.renderPage({ payload, options: { paper: 'a4' } as never })
     expect(result.ready).toBe(true)
     const request = h.calls.find((c) => c.command === PDF_EXECUTOR_COMMANDS.renderPage)!.arg as PdfRemoteRenderPageRequest
     // 双轴评审 P2-005：ping 阶段解析的本机可执行路径必须带到 renderPage，
@@ -173,6 +176,8 @@ describe('会话（renderPage/finalizePrint/cancel）', () => {
     expect(request.knownDocFsPaths).toEqual(['/d/a.md'])
     expect(request.pageLabel).toEqual({ pre: '第 ', mid: ' 页 / 共 ', post: ' 页' })
     expect(request.payload.docs[0]!.text).toBe('# t')
+    expect(JSON.parse(JSON.stringify(request.payload)).graphics).toEqual(payload.graphics)
+    expect(h.calls.some(c => c.command === PDF_EXECUTOR_COMMANDS.provideResources)).toBe(false)
     // 双轴评审 P1：远端身份在 renderPage 咽喉统一标注（页面据此不给远端 fsPath 产 file:/// 链接）
     expect(request.payload.remoteFs).toBe(true)
     expect(typeof request.taskId).toBe('string')
