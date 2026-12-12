@@ -171,6 +171,10 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 比较报告见 `out/test/merge-v14/preanchor-v10.json` 与 `preanchor-v14.json`。按字节冻结规则单独重锚，保护 45 条目、7 组、27 个声明模块。9 条版本记录、完整性清单、检查器与已发行 API 1.8.0 不变。
 
+**围栏输出预检重锚**（V16 / [#806](https://github.com/ONEGAYI/vsidian/issues/806)，2026-12-12）：功能提交 `0992f5460c55e3f0313d5409c41bf9c3b6aabd0d` 在 `export-converters` 增加可选的 `supportsPreflight`、`preflight` 和请求中的 `location`、`output`，声明校验只允许围栏转换器选择加入。旧锚 `b9afca38` 从 Git 对象复验通过，候选比较仅报告这四处签名文本变化（`out/test/v16/preanchor.json`）。旧提供者不必声明需求，原有调用、格式和会话条件不变。
+
+按字节冻结规则从功能提交独立发射 bootstrap 基线，新增 `export-preflight`，复验 46 条目、7 组、28 个签名模块与 9 条版本记录，十项兼容检查通过。保留检查器与已发行 API 1.8.0，新增能力记入 Unreleased。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：

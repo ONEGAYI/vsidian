@@ -5,8 +5,8 @@
     "mode": "bootstrap",
     "anchor": {
       "kind": "commit",
-      "sha": "b9afca380b793cbe184740c78f1892fcc1905919",
-      "ref": "b9afca380b793cbe184740c78f1892fcc1905919",
+      "sha": "0992f5460c55e3f0313d5409c41bf9c3b6aabd0d",
+      "ref": "0992f5460c55e3f0313d5409c41bf9c3b6aabd0d",
       "catalogPath": "src/shared/addonApiCatalog.ts"
     },
     "note": "bootstrap 显式初始基线：锚点是提交（不是发行标签），在首个真实发行前建立——不伪造已发布锚点。首个稳定 API 发行时应以 release 模式重新锚定。",
@@ -1401,6 +1401,55 @@
       "introduced": "#732（API 1.8.0）"
     },
     {
+      "id": "export-preflight",
+      "group": "renderers",
+      "title": "按实际围栏来源预检批量输出",
+      "layer": "stable-candidate",
+      "endpoints": [
+        "host"
+      ],
+      "purpose": "在同一扩展宿主通过 context.exportConverters.register 为围栏转换器声明预检需求，按用户本次确认的范围读取文件或运行已登记的程序。",
+      "semantics": {
+        "modes": "先检测 context.exportConverters?.supportsPreflight。仅 code-fence 声明可带 preflight；带此回调的转换器选择加入目录 Markdown 和 PDF 的快照输出，不影响旧转换器、单篇 Markdown 与编辑器渲染。",
+        "coordinates": "预检与转换使用同一目标、协商后的格式、主题及 location。notePath 是实际包含围栏的笔记；location 给出输出用途、固定版本和 LF 全文中的 UTF-16 行首偏移。预检只声明 reads（最多 128 个引用，每个最多 32768 个码元）、tools（最多 8 个登记名）。",
+        "autoRules": "按执行宿主、使用方、来源、目标和操作集中确认缺少的权限，程序还绑定实际身份。勾选只在本批声明过该项的围栏中有效，不写入授权表。读取不产生执行权。运行中新发现的越界依赖仅使用已有许可，不追加弹窗。",
+        "lifecycle": "预检不创建转换会话，单次回调默认限时 30 秒。获准后按原会话协议调用 convert，仅此次回调可用 output.read 和 output.run。取消、释放、撤权、来源或提供者失效后不能再交付相关产物。",
+        "errors": "取消预检不创建产物。拒绝某项、请求无效、超时或转换失败时保留对应源码并逐位置报告，其他图继续。预检抛错按组件归因；预检后不将申请或授权转交给替补提供者。"
+      },
+      "signatures": [
+        {
+          "module": "src/shared/addonExportApi.ts",
+          "symbols": [
+            "AddonExportLocation",
+            "AddonExportPreflightRequest",
+            "AddonExportNeeds",
+            "AddonExportOutput"
+          ]
+        },
+        {
+          "module": "src/shared/rendererExecution.ts",
+          "symbols": [
+            "AddonExecutionJob",
+            "AddonExecutionInput",
+            "AddonExecutionStep",
+            "AddonExecutionResult",
+            "AddonExecutionDiagnostic",
+            "AddonExecutionFailure"
+          ]
+        }
+      ],
+      "verification": [
+        "test/addonApi/publicApiConsumer.ts",
+        "test/unit/exportPreflight.test.ts",
+        "test/unit/addonExportConverters.test.ts",
+        "test/unit/rendererReferences.test.ts",
+        "test/integration/renderSourceProbe/extension.cjs",
+        "test/integration/renderSourceProbe/suite.mjs",
+        "test/integration/renderSourceProbe/runProbe.mjs"
+      ],
+      "introduced": "#806（V16，开发中）"
+    },
+    {
       "id": "runtime-resources",
       "group": "renderers",
       "title": "运行资源的安装、迁移与受控读取",
@@ -1866,13 +1915,25 @@
       "AddonExportEmbedTarget": "export interface AddonExportEmbedTarget {\n  readonly kind: 'embed-file'\n  readonly fsPath: string\n  readonly relPath: string\n  readonly ext: string\n  readonly text: string\n  /** 平台已知类型提示（例如 'excalidraw'）。 */\n  readonly detectedKind?: string\n}",
       "AddonExportCodeFenceTarget": "export interface AddonExportCodeFenceTarget {\n  readonly kind: 'code-fence'\n  readonly language: string\n  readonly info: string\n  readonly source: string\n  readonly notePath: string\n}",
       "AddonExportTarget": "export type AddonExportTarget = AddonExportEmbedTarget | AddonExportCodeFenceTarget",
-      "AddonExportConvertRequest": "export interface AddonExportConvertRequest {\n  readonly target: AddonExportTarget\n  readonly format: AddonExportFormat\n  readonly theme: AddonExportTheme\n}",
+      "AddonExportConvertRequest": "export interface AddonExportConvertRequest {\n  readonly target: AddonExportTarget\n  readonly format: AddonExportFormat\n  readonly theme: AddonExportTheme\n  /** 仅选择加入预检的围栏转换器收到。 */\n  readonly location?: AddonExportLocation\n  readonly output?: AddonExportOutput\n}",
       "AddonExportConvertResult": "export type AddonExportConvertResult =\n  | { readonly ok: true; readonly format: AddonExportFormat; readonly bytes: Uint8Array; readonly alt?: string }\n  | { readonly ok: false; readonly reason: string }",
       "AddonExportConverterSession": "export interface AddonExportConverterSession {\n  convert(request: AddonExportConvertRequest, signal: AbortSignal): Promise<AddonExportConvertResult>\n  dispose(): void | Promise<void>\n}",
-      "AddonExportConverterDeclaration": "export interface AddonExportConverterDeclaration {\n  readonly id: string\n  readonly title: string\n  readonly kind: 'embed-file' | 'code-fence'\n  readonly languages?: readonly string[]\n  /** 仅供 embed-file：小写、带点的文件后缀，可包含多段（如 '.excalidraw.md'）。 */\n  readonly extensions?: readonly string[]\n  matches?(target: AddonExportEmbedTarget): boolean\n  readonly formats: readonly AddonExportFormat[]\n  createSession(signal: AbortSignal): Promise<AddonExportConverterSession> | AddonExportConverterSession\n}",
-      "AddonExportConvertersContextApi": "export interface AddonExportConvertersContextApi {\n  register(declaration: AddonExportConverterDeclaration): { dispose(): void }\n}",
+      "AddonExportConverterDeclaration": "export interface AddonExportConverterDeclaration {\n  readonly id: string\n  readonly title: string\n  readonly kind: 'embed-file' | 'code-fence'\n  readonly languages?: readonly string[]\n  /** 仅供 embed-file：小写、带点的文件后缀，可包含多段（如 '.excalidraw.md'）。 */\n  readonly extensions?: readonly string[]\n  matches?(target: AddonExportEmbedTarget): boolean\n  readonly formats: readonly AddonExportFormat[]\n  /** 仅供 code-fence；选择加入 Markdown 与 PDF 的批量预检。 */\n  preflight?(request: AddonExportPreflightRequest, signal: AbortSignal): AddonExportNeeds | Promise<AddonExportNeeds>\n  createSession(signal: AbortSignal): Promise<AddonExportConverterSession> | AddonExportConverterSession\n}",
+      "AddonExportConvertersContextApi": "export interface AddonExportConvertersContextApi {\n  readonly supportsPreflight?: true\n  register(declaration: AddonExportConverterDeclaration): { dispose(): void }\n}",
       "isValidAddonExportConverterId": "export function isValidAddonExportConverterId(id: string): boolean {\n  return /^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)\n}",
-      "validateAddonExportConverterDeclaration": "export function validateAddonExportConverterDeclaration(decl: unknown): decl is AddonExportConverterDeclaration {\n  if (typeof decl !== 'object' || decl === null || Array.isArray(decl)) return false\n  const { id, title, kind, languages, extensions, matches, formats, createSession } = decl as Record<string, unknown>\n  if (typeof id !== 'string' || !isValidAddonExportConverterId(id) ||\n      typeof title !== 'string' || title.trim() === '' ||\n      !isUniqueList(formats, (value) => value === 'svg' || value === 'png') ||\n      typeof createSession !== 'function') return false\n  if (kind === 'embed-file') {\n    return typeof matches === 'function' && (extensions === undefined || isUniqueList(extensions, value =>\n      typeof value === 'string' && value.toLowerCase() === value && /^\\.[^.\\s/\\\\]+(?:\\.[^.\\s/\\\\]+)*$/u.test(value)))\n  }\n  return kind === 'code-fence' && !('extensions' in decl) && isUniqueList(languages, (value) =>\n    typeof value === 'string' && value !== '' && value.trim() === value && value.toLowerCase() === value)\n}"
+      "validateAddonExportConverterDeclaration": "export function validateAddonExportConverterDeclaration(decl: unknown): decl is AddonExportConverterDeclaration {\n  if (typeof decl !== 'object' || decl === null || Array.isArray(decl)) return false\n  const { id, title, kind, languages, extensions, matches, formats, createSession } = decl as Record<string, unknown>\n  if (typeof id !== 'string' || !isValidAddonExportConverterId(id) ||\n      typeof title !== 'string' || title.trim() === '' ||\n      !isUniqueList(formats, (value) => value === 'svg' || value === 'png') ||\n      typeof createSession !== 'function') return false\n  if ('preflight' in decl && decl.preflight !== undefined &&\n      (kind !== 'code-fence' || typeof decl.preflight !== 'function')) return false\n  if (kind === 'embed-file') {\n    return typeof matches === 'function' && (extensions === undefined || isUniqueList(extensions, value =>\n      typeof value === 'string' && value.toLowerCase() === value && /^\\.[^.\\s/\\\\]+(?:\\.[^.\\s/\\\\]+)*$/u.test(value)))\n  }\n  return kind === 'code-fence' && !('extensions' in decl) && isUniqueList(languages, (value) =>\n    typeof value === 'string' && value !== '' && value.trim() === value && value.toLowerCase() === value)\n}",
+      "AddonExportLocation": "/** 对应本次导出固定输入中的一个围栏。from 为原笔记 LF 全文中的 UTF-16 偏移。 */\nexport interface AddonExportLocation {\n  readonly purpose: 'markdown' | 'pdf'\n  readonly version: string | number\n  readonly from: number\n}",
+      "AddonExportPreflightRequest": "export interface AddonExportPreflightRequest {\n  readonly target: AddonExportCodeFenceTarget\n  readonly format: AddonExportFormat\n  readonly theme: AddonExportTheme\n  readonly location: AddonExportLocation\n}",
+      "AddonExportNeeds": "/** 只声明本图需要的引用原文和 setup.tools 登记的程序名，不在预检时读文件或运行工具。 */\nexport interface AddonExportNeeds {\n  readonly reads?: readonly string[]\n  readonly tools?: readonly string[]\n}",
+      "AddonExportOutput": "/** 只在此次 convert 返回前有效；使用宿主核定的实际来源，不会触发逐图授权。 */\nexport interface AddonExportOutput {\n  read(reference: string): Promise<AddonReferenceRead>\n  run(job: AddonExecutionJob): Promise<AddonExecutionResult>\n}"
+    },
+    "src/shared/rendererExecution.ts": {
+      "AddonExecutionJob": "export interface AddonExecutionJob {\n  /** 初始输入供各步骤共用。reference 仍按来源和读取授权逐项核验。 */\n  readonly inputs: readonly AddonExecutionInput[]\n  readonly steps: readonly AddonExecutionStep[]\n  /** 每个程序的时限，默认 30 秒，上限 60 秒。 */\n  readonly timeoutMs?: number\n}",
+      "AddonExecutionInput": "export type AddonExecutionInput = { readonly name: string } & (\n  | { readonly text: string }\n  | { readonly bytes: Uint8Array }\n  | { readonly reference: string }\n)",
+      "AddonExecutionStep": "export interface AddonExecutionStep {\n  /** setup.tools.register 登记的名称，不是路径。 */\n  readonly tool: string\n  /** 本步允许交给后续工具及调用者的顶层文件。 */\n  readonly outputs: readonly string[]\n}",
+      "AddonExecutionResult": "export type AddonExecutionResult = { diagnostics: readonly AddonExecutionDiagnostic[] } & (\n  | { status: 'ok'; outputs: readonly { name: string; bytes: Uint8Array }[] }\n  | { status: AddonExecutionFailure; tool?: string; reference?: string }\n)",
+      "AddonExecutionDiagnostic": "export interface AddonExecutionDiagnostic {\n  tool: string\n  exitCode?: number\n  stdout: string\n  stderr: string\n}",
+      "AddonExecutionFailure": "export type AddonExecutionFailure = AddonReferenceFailure | 'restricted' | 'unconfigured' | 'unavailable'\n  | 'timeout' | 'cancelled' | 'error' | 'limit' | 'missing-output'"
     },
     "src/shared/addonRuntimeResources.ts": {
       "AddonResourceTarget": "/** 宿主运行资源稳定接口（#797）。调用者身份由注册代次绑定，不走页面传参。 */\nexport interface AddonResourceTarget {\n  readonly resource: string\n  readonly version: string\n}",
