@@ -143,7 +143,7 @@ export class PdfExportGraphics {
       const index = page.offset + i
       const result = await batch.render(index)
       if (!result) continue // 内置 Mermaid、旧转换器及普通代码照旧。
-      const item = fence.target.notePath + ':' + fence.line + ' · ' + fence.target.language
+      const item = `${fence.target.language} (${fence.target.notePath}:${fence.line})`
       const slot = { section, embed, from: slotFrom, item }
       results.set(index, result.ok
         ? { ...slot, format: result.format, data: Buffer.from(result.bytes).toString('base64'), alt: result.alt }

@@ -148,7 +148,7 @@ describe('#808 受控图形只在对应围栏上装配，解码落定才可打�
       embeds: [{ ...doc, inner: 'b', fsPath: '/vault/b.md' }],
       graphics: [
         { from: 0, section: 0, embed: { inner: 'b', occurrence: 0 }, item: 'b.md:1', format: 'png', data: 'YWJj' },
-        { from: 0, section: 0, embed: { inner: 'b', occurrence: 1 }, item: 'b.md:1', failure: 'denied' },
+        { from: 0, section: 0, embed: { inner: 'b', occurrence: 1 }, item: 'b.md:1', failure: 'denied.' },
       ],
     })
     const img = root.querySelector('img')!
@@ -156,7 +156,7 @@ describe('#808 受控图形只在对应围栏上装配，解码落定才可打�
     Object.defineProperty(img, 'naturalWidth', { value: 8 })
     img.dispatchEvent(new Event('load'))
     expect(evaluateExportReadiness(handle)).toMatchObject({
-      asyncReady: true, failures: [{ kind: 'graphic', item: expect.stringContaining('b.md:1 · denied') }],
+      asyncReady: true, failures: [{ kind: 'graphic', item: 'b.md:1 — denied', reason: 'source-preserved' }],
     })
     expect(root.querySelectorAll('pre code')).toHaveLength(2)
     expect(root.querySelectorAll('img')).toHaveLength(1)

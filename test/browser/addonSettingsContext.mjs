@@ -226,9 +226,9 @@ try {
   }, { status, task, error, previous })
   const actions = () => page.evaluate(() => window.sentMessages.filter(m => m.kind === 'addonSettings.resources').map(m => m.action))
   await snapshot('missing')
-  assert.equal(await charts.locator('[data-tone="warning"]').count(), 0, '关闭时未下载只提示状态')
+  assert.equal(await charts.locator('[data-tone="warning"]').count(), 0, '关闭时未安装只提示状态')
   await toggle.press('Space')
-  assert.equal(await charts.locator('[data-tone="warning"]').innerText(), '未下载')
+  assert.equal(await charts.locator('[data-tone="warning"]').innerText(), '未安装')
   await toggle.press('Space')
   assert.deepEqual(await actions(), ['check'], '进入、展开、开关均不下载')
   await button('下载').press('Enter')
@@ -307,7 +307,7 @@ try {
   await auto()
   await reply((await latest()).request, { candidates: [one], state: old })
   assert.equal(await input.inputValue(), one.path)
-  await clickIn('还原')
+  await clickIn('恢复原路径')
   assert.equal(await input.inputValue(), manual)
   await auto()
   await input.fill('/manual/change')
@@ -333,7 +333,7 @@ try {
   await toolRow('xelatex').getByRole('button', { name: '重新检测' }).click()
   await reply((await latest()).request, { state: { ...old, status: 'available', path: manual, missingRuntime: '../tex/draw.sty' } })
   const incomplete = await toolRow('xelatex').innerText()
-  assert.match(incomplete, /运行文件不可用/)
+  assert.match(incomplete, /缺少依赖文件/)
   assert.ok(incomplete.includes('../tex/draw.sty') && incomplete.includes(manual))
   await toolRow('xelatex').getByRole('button', { name: '重新检测' }).click()
   await reply((await latest()).request, { state: { ...old, status: 'available', path: manual } })
@@ -422,7 +422,7 @@ try {
       })
       await charts.screenshot({ path: path.join(artifacts, `settings-controls-${theme}-${lang}.jpg`), quality: 78 })
       assert.deepEqual(result, { ink: true, fits: true, toggle: 36,
-        text: lang === 'en' ? ['Off', 'Not installed', 'Built in', 'Not granted'] : ['已关闭', '未下载', '已内置', '未授权'],
+        text: lang === 'en' ? ['Off', 'Not installed', 'Built in', 'Not granted'] : ['已关闭', '未安装', '已内置', '未授权'],
         textColor: dark ? 'rgb(221, 221, 221)' : 'rgb(48, 52, 59)',
         focus: [LOCALE_MESSAGES[lang]['addons.control.import'], 'solid', '2px'] }, '状态与动作实际可见且有键盘焦点')
       const dict = LOCALE_MESSAGES[lang]

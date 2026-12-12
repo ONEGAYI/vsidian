@@ -379,14 +379,14 @@ try {
         rootFsPath: 'D:/笔记', relPath: name + '.md' })),
       results: ['A', 'B'].map((name, index) => ({ id: 'b' + (index + 1), fsPath: name + '.md', docName: name + '.md',
         targetPath: 'D:/output/' + name + '.pdf', status: 'success',
-        resourceIssues: index ? [{ kind: 'graphic', item: 'D:/笔记/图表.md:7 · plot · 本次导出未获所需权限。', reason: 'source-preserved' }] : [],
+        resourceIssues: index ? [{ kind: 'graphic', item: 'plot (D:/笔记/图表.md:7) — 本次导出未允许所需权限', reason: 'source-preserved' }] : [],
       })),
     },
   })
   const warning = page.locator('.vsidian-pdfexport-batch-table tr').nth(1)
   await warning.locator('li').waitFor()
-  assert.match(await page.locator('.vsidian-pdfexport-batch-summary').textContent(), /1 项警告/)
-  assert.match(await warning.textContent(), /已保存，有警告.*B\.pdf.*图表\.md:7.*未获所需权限.*已保留源码/)
+  assert.match(await page.locator('.vsidian-pdfexport-batch-summary').textContent(), /1 条警告/)
+  assert.match(await warning.textContent(), /已保存，有警告.*B\.pdf.*plot \(D:\/笔记\/图表\.md:7\) — 本次导出未允许所需权限（已保留源码）/)
   assert.ok(await warning.locator('li').evaluate(node => {
     const rect = node.getBoundingClientRect()
     const style = getComputedStyle(node)

@@ -11,6 +11,8 @@
 // custom（用户自托管目录基址 + 文件名拼接，基址必须 https）、local
 //（#630 本地离线安装——目录或 .tgz 文件路径，零网络请求；路径在宿主侧
 // 解析，Remote SSH 场景为远程机路径）。
+import { t } from './i18n'
+
 export const JIEBA_WASM_PACKAGE = 'jieba-wasm'
 export const JIEBA_WASM_VERSION = '2.4.0'
 
@@ -117,4 +119,36 @@ export function planJiebaLocalInstall(localPath: string): JiebaLocalPlan {
     return { ok: false, reason: 'invalid-local-path' }
   }
   return { ok: true, kind: 'local', path: trimmed }
+}
+
+/**
+ * 将 Jieba 与运行资源服务抛出的常见技术错误映射为可读的本地化说明，
+ * 同时剥离前导 `Error:` 前缀；无法识别的底层错误保留清理后的原文。
+ */
+export function formatJiebaErrorDetail(detail: string): string {
+  const cleaned = detail.trim().replace(/^Error:\s*/i, '')
+  if (!cleaned) return ''
+  let match = /^([^:]+):\s*sha256 mismatch$/i.exec(cleaned)
+  if (match) return t('wordSegment.error.sha256Mismatch', { file: match[1].trim() })
+  match = /^([^:]+):\s*size \d+ != manifest \d+$/i.exec(cleaned)
+  if (match) return t('wordSegment.error.sizeMismatch', { file: match[1].trim() })
+  if (/^(?:resource directory does not match manifest|unexpected resource entry|resource files do not match manifest)$/i.test(cleaned)) {
+    return t('wordSegment.error.directoryMismatch')
+  }
+  if (/^(?:invalid HTTPS resource source|invalid download source:)/i.test(cleaned)) {
+    return t('wordSegment.error.invalidHttpsUrl')
+  }
+  if (/^invalid local path:/i.test(cleaned)) {
+    return t('wordSegment.error.invalidLocalPath')
+  }
+  match = /^local path not accessible:\s*(.+)$/i.exec(cleaned)
+  if (match) return t('wordSegment.error.localPathNotAccessible', { path: match[1].trim() })
+  match = /^local directory missing file:\s*(.+)$/i.exec(cleaned)
+  if (match) return t('wordSegment.error.localMissingFile', { file: match[1].trim() })
+  match = /^tarball missing entry:\s*(.+)$/i.exec(cleaned)
+  if (match) return t('wordSegment.error.tarballMissingEntry', { file: match[1].trim() })
+  if (/exceeds local read limit|resource size exceeds/i.test(cleaned)) {
+    return t('wordSegment.error.sizeExceedsLimit')
+  }
+  return cleaned
 }

@@ -11,6 +11,8 @@ import {
 import type { AddonExportConverterDeclaration, AddonExportConverterSession, AddonExportOutput } from '../../src/shared/addonExportApi'
 import type { AddonExecutionJob } from '../../src/shared/rendererExecution'
 import { createExportPreflight } from '../../src/host/exportPreflightWiring'
+import { installLocale } from '../../src/shared/i18n'
+import { zhCn } from '../../src/shared/locales/zh-cn'
 
 const show = vi.hoisted(() => vi.fn())
 vi.mock('vscode', () => ({
@@ -56,6 +58,7 @@ describe('#806 汇总本次图形输出权限，逐个报告未获准的围栏',
     pool, format: 'png', theme: 'dark', purpose: 'pdf', signal: stop.signal,
   })
   beforeEach(async () => {
+    installLocale('zh-cn', zhCn)
     dir = await realpath(await mkdtemp(join(tmpdir(), 'vsidian-output-')))
     a = join(dir, 'a', 'A.md')
     b = join(dir, 'b', 'B.md')
@@ -290,10 +293,42 @@ describe('#806 汇总本次图形输出权限，逐个报告未获准的围栏',
       pool, signal: stop.signal, purpose: 'markdown', format: 'svg', theme: 'light',
     })).toBeUndefined()
     const [rows, options, token] = show.mock.calls[0]
-    expect(rows[0]).toMatchObject({ picked: false, description: request.consumer })
-    expect(rows[0].detail).toBe([shared, path, a].join(' ← '))
+    expect(rows[0]).toMatchObject({ picked: false, description: 'one' })
+    expect(rows[0].detail).toContain(shared)
+    expect(rows[0].detail).toContain(path)
+    expect(rows[0].detail).toContain(a)
+    expect(rows[0].detail).not.toContain('←')
     expect(options.canPickMany).toBe(true)
     expect(token.isCancellationRequested).toBe(true)
     expect(open).not.toHaveBeenCalled()
+  })
+  it('执行项使用宿主提供的组件显示名；运行失败时提示具体程序名', async () => {
+    const request = { operation: 'execute', target: shared, source: a, consumer: 'addon:one', program: 'v1' } as const
+    const prepare = createExportPreflight({
+      service: authority,
+      host: '本机（dev）',
+      consumerLabel: () => 'Block Renderers (one)',
+    }, {
+      references: services.references,
+      execution: {
+        identify: async () => ({ status: 'allowed', request, path: shared }),
+        run: async () => ({ status: 'error', tool: 'plot', diagnostics: [] }),
+      },
+    })
+    install('one', 'chart', () => ({ tools: ['plot'] }))
+    convert.mockImplementationOnce(async ({ output }) => {
+      await output!.run({ inputs: [], steps: [{ tool: 'plot', outputs: [] }] })
+      return svg('ignored')
+    })
+    show.mockImplementationOnce(async rows => rows)
+    const batch = (await prepare(scan(a, chart('x')), {
+      pool, signal: stop.signal, purpose: 'markdown', format: 'svg', theme: 'light',
+    }))!
+    const [rows] = show.mock.calls[0]
+    expect(rows[0]).toMatchObject({ description: 'Block Renderers (one)' })
+    expect(rows[0].detail).toContain(shared)
+    expect(rows[0].detail).toContain(a)
+    expect(await batch.render(0)).toMatchObject({ ok: false, reason: expect.stringContaining('plot') })
+    batch.dispose()
   })
 })

@@ -375,7 +375,7 @@ test('真实锁定引擎检查笔记和附件库边界，不改变忽略规则',
           const [, image] = markdown.match(/!\[.*?\]\((assets\/[^)]+)\)/)
           assert.equal(await readFile(path.join(destinationDir, image), 'utf8'), svg)
         } else {
-          await assert.rejects(work, { code: 'failed', message: /no longer valid/ })
+          await assert.rejects(work, { code: 'failed', message: /permissions were revoked during export/ })
           assert.deepEqual(await readdir(destinationDir), [])
         }
         assert.equal(reads, 1)
@@ -468,7 +468,7 @@ test('真实锁定引擎检查笔记和附件库边界，不改变忽略规则',
           },
         }, run)
         if (action === 'expired') {
-          await assert.rejects(work, { code: 'failed', message: /no longer valid/ })
+          await assert.rejects(work, { code: 'failed', message: /permissions were revoked during export/ })
           assert.deepEqual(await readdir(output), [])
           continue
         }
@@ -507,7 +507,11 @@ test('真实锁定引擎检查笔记和附件库边界，不改变忽略规则',
           expected.map(label => settings.diagramFormat === 'png' ? png : Buffer.from('<svg>' + label + '</svg>')))
         assert.equal(text.split(fence).length - 1, 3 - expected.length)
         assert.equal(result.warnings.filter(w => w.includes('b/B.md:13')).length, action === 'all' ? 0 : 2)
-        if (action === 'fail') assert.equal(result.warnings.filter(w => w.includes('declined')).length, 3)
+        if (action === 'fail') {
+          assert.equal(result.warnings.filter(w => w.includes('declined')).length, 3)
+          assert.ok(result.warnings.some(w => w.includes('a/A.md:3') && !w.includes('a/A.md#')))
+          assert.equal(result.warnings.filter(w => w.includes('b/B.md:13 (embedded in a/A.md, #')).length, 2)
+        }
       }
     })
     await t.test('#807 旧围栏转换器获得内层真实路径；同码不同来源不复用，预检型组件不执行未闭合围栏', async () => {

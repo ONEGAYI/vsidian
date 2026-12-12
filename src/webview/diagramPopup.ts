@@ -237,7 +237,7 @@ async function loadSnapshot(p: PopupState): Promise<void> {
     const error = document.createElement('div')
     error.className = DIAGRAM_POPUP_CLASS_NAMES.error
     error.setAttribute('role', 'note')
-    error.textContent = result.ok ? t('graphic.exportFailed') : result.message
+    error.textContent = result.ok ? t('graphic.popupRenderFailed') : result.message
     p.media.appendChild(error)
     for (const btn of p.toolbar.querySelectorAll('button')) {
       // 错误态保留 close 与 refresh：源码在外部被修好后可原地重取

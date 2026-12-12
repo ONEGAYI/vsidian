@@ -7,9 +7,11 @@
 // #631 打开资源目录走 revealFileInOS（cssSnippetWiring 同款）。
 import * as vscode from 'vscode'
 import { hostname } from 'node:os'
-import { JIEBA_MANIFEST_FILES, JIEBA_WASM_PACKAGE, type JiebaSourceMode } from '../shared/jiebaManifest'
+import { formatJiebaErrorDetail, JIEBA_MANIFEST_FILES, JIEBA_WASM_PACKAGE, type JiebaSourceMode } from '../shared/jiebaManifest'
+import { formatHostLabel } from '../shared/permissions'
 import { JiebaResourceService, type JiebaResourcePort, type JiebaResourceState } from './jiebaResourceService'
 import { createRuntimeResourcePort, watchRuntimeResources, withResourceProgress } from './runtimeResourceWiring'
+import { currentRemoteName } from './permissionWiring'
 import { WORD_SEGMENT_SOURCE_DEFAULT, WORD_SEGMENT_SOURCE_KEY, JIEBA_CUSTOM_URL_KEY, JIEBA_LOCAL_PATH_KEY } from '../shared/settings'
 import type { SettingsService } from './settingsService'
 import { t } from '../shared/i18n'
@@ -76,17 +78,17 @@ export function createJiebaWiring(
     } else if (notice.kind === 'install-failed' || notice.kind === 'download-failed') {
       const key = notice.kind === 'install-failed' ? 'host.jiebaInstallFailed' : 'host.jiebaDownloadFailed'
       void vscode.window.showWarningMessage(t(key, {
-        detail: notice.detail,
+        detail: formatJiebaErrorDetail(notice.detail),
         fallback: t(installed ? 'host.jiebaKept' : 'host.jiebaBuiltin'),
       }))
     } else if (notice.kind === 'deleted') {
       void vscode.window.showInformationMessage(t('host.jiebaDeleted'))
     } else if (notice.kind === 'delete-failed') {
       void vscode.window.showWarningMessage(
-        t('host.jiebaDeleteFailed', { detail: notice.detail }))
+        t('host.jiebaDeleteFailed', { detail: formatJiebaErrorDetail(notice.detail) }))
     } else if (notice.kind === 'load-failed') {
       void vscode.window.showWarningMessage(
-        t('host.jiebaLoadFailed', { detail: notice.detail ?? '' }))
+        t('host.jiebaLoadFailed', { detail: formatJiebaErrorDetail(notice.detail ?? '') }))
     }
   })
   // 先监听后扫描，避免漏掉启动期间的目录复制。已存在的只读目录无需任何写入。
@@ -111,12 +113,16 @@ export function createJiebaWiring(
       if (!installed || status !== 'idle') return
       const confirm = t('host.runtimeRemove')
       const answer = await vscode.window.showWarningMessage(
-        t('host.jiebaConfirmRemoval', { version, host: hostname() }), { modal: true }, confirm)
+        t('host.jiebaConfirmRemoval', { version, host: formatHostLabel(hostname(), currentRemoteName()) }),
+        { modal: true },
+        confirm,
+      )
       if (answer === confirm && !disposed) await service.delete()
     },
     openInstallDirectory() {
       void service.openInstallDirectory().catch(error => {
-        void vscode.window.showWarningMessage(t('host.jiebaOpenFailed', { detail: String(error) }))
+        const raw = error instanceof Error ? error.message : String(error)
+        void vscode.window.showWarningMessage(t('host.jiebaOpenFailed', { detail: formatJiebaErrorDetail(raw) }))
       })
     },
     stateFor(webview) {

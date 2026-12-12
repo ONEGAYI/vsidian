@@ -95,7 +95,7 @@ export function openToolPicker(
       else if (!candidates.length) feedback.textContent = word('none')
       else if (candidates.length === 1) {
         fill(candidates[0].path)
-        feedback.textContent = version(candidates[0]) + ' · ' + word('found')
+        feedback.textContent = t('addons.tool.foundWithVersion', { version: version(candidates[0]) })
       } else {
         feedback.textContent = word('choose')
         candidates.forEach(offer)

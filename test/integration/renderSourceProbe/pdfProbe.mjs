@@ -163,7 +163,7 @@ export async function runPdfProbe({ A, B, calls, control, dir, command, post, wa
   await until('首份文件降级', s => s.batch.phase === 'awaiting-resources')
   await inject('batch.resume', { all: true })
   const warned = await until('继续全部后逐份保留警告', s => s.batch.phase === 'done' && s.lastPaint?.issueItems?.length === 4)
-  assert.match(warned.lastPaint.batchSummaryText, /4 项警告|Warnings: 4/)
+  assert.match(warned.lastPaint.batchSummaryText, /4 条警告|Warnings: 4/)
   results.batchWarningSummary = warned.lastPaint.batchSummaryText
   results.batchWarnings = warned.batch.results.map(row => row.resourceIssues)
   for (const row of warned.batch.results) {
