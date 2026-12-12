@@ -6,9 +6,11 @@
 // 导出经 setDiagramExportSender 注入的出站通道交宿主另存为（SVG 矢量、
 // PNG 光栅化失败时按规格降级为仅 SVG 并提示）。
 import { t } from '../shared/i18n'
-import { locateGraphicFenceCode } from '../shared/mermaid'
+import { locateGraphicFenceCode, GRAPHIC_LANG_ATTR, MERMAID_CLASS_NAMES, MERMAID_CODE_ATTR } from '../shared/mermaid'
 import { claimPopup, releasePopup } from './popupMutex'
-import { effectiveGraphicRendererFor, effectiveGraphicSvgExport } from './graphicRenderers'
+import { effectiveGraphicRendererFor, effectiveGraphicSvgExport, hasEffectiveGraphicRenderer, renderGraphicBlockInto } from './graphicRenderers'
+import { GRAPHIC_CHROME_CLASS_NAMES, wrapGraphicFrame } from './graphicBlockChrome'
+import type { RendererFrame, SourceLease } from './rendererSources'
 import type { AddonRendererMode } from '../shared/addonRenderers'
 import {
   rasterizeDiagramPng,
@@ -89,6 +91,8 @@ function sendExport(format: 'svg' | 'png', language: string, content: string): v
 // ---- 单例浮层状态 ----
 
 interface PopupState {
+  source?: RendererFrame
+  lease?: SourceLease
   overlay: HTMLElement
   stage: HTMLElement
   media: HTMLElement
@@ -127,6 +131,7 @@ export function closeDiagramPopup(): void {
   }
   const p = popup
   popup = null
+  p.lease?.release()
   releasePopup(closeDiagramPopup)
   for (const cleanup of p.cleanups) {
     cleanup()
@@ -193,10 +198,16 @@ const TB_ICON = {
 
 async function loadSnapshot(p: PopupState): Promise<void> {
   const seq = ++p.loadSeq
+  p.lease?.release()
+  p.lease = undefined
   const canvasBackground = getComputedStyle(document.body).getPropertyValue('--vscode-editor-background')
   const renderer = effectiveGraphicRendererFor(p.language, p.mode)
   const result = renderer
-    ? await renderer.renderSvg(p.code)
+    ? await renderer.renderSvg(p.code, {
+        frame: p.source,
+        retain: lease => { p.lease = lease },
+        invalidate: () => { if (popup === p && seq === p.loadSeq) closeDiagramPopup() },
+      })
     : { ok: false as const, message: t('decor.mermaidUnavailable') }
   if (popup !== p || seq !== p.loadSeq) {
     return // 已关闭或已有更新的装载在途
@@ -286,9 +297,10 @@ async function exportPng(p: PopupState): Promise<void> {
   if (!p.svg) {
     return
   }
+  const seq = p.loadSeq
   const serialized = serializeDiagramSvg(p.svg, p.intrinsic)
   const dataUrl = await rasterizeDiagramPng(serialized, p.intrinsic)
-  if (popup !== p) {
+  if (popup !== p || seq !== p.loadSeq) {
     return // 光栅化期间弹窗已关闭：放弃在途导出（用户已取消意图）
   }
   if (!dataUrl) {
@@ -308,7 +320,7 @@ async function exportPng(p: PopupState): Promise<void> {
 export function openGraphicPopup(
   language: string,
   code: string,
-  opts: { docSource?: () => string | null; mode?: AddonRendererMode } = {},
+  opts: { docSource?: () => string | null; mode?: AddonRendererMode; source?: RendererFrame } = {},
 ): void {
   closeDiagramPopup()
   const mode: AddonRendererMode = opts.mode ?? 'reading'
@@ -348,6 +360,7 @@ export function openGraphicPopup(
     code,
     mode,
     instanceDocSource: opts.docSource ?? null,
+    source: opts.source,
     svg: null,
     intrinsic: POPUP_FALLBACK_SIZE,
     transform: { scale: 1, panX: 0, panY: 0 },
@@ -534,4 +547,27 @@ export function openGraphicPopup(
   popup = state
   stage.focus()
   void loadSnapshot(state)
+}
+
+/** 主文、引用阅读共用的挂载和弹窗装配；刷新只向打开处取文，不回退到活动面板。 */
+export function mountReadingGraphics(el: HTMLElement, source?: RendererFrame): void {
+  const frame: RendererFrame | undefined = source && (() => {
+    const snapshot = source()
+    if (snapshot) return { ...snapshot, position: () => Number(el.dataset['vsidianSrcStart']) }
+  })
+  renderGraphicBlockInto(el, undefined, 'reading', frame)
+  const selector = `.${MERMAID_CLASS_NAMES.diagram}[${MERMAID_CODE_ATTR}]`
+  const targets = [...(el.matches(selector) ? [el] : []), ...el.querySelectorAll<HTMLElement>(selector)]
+  for (const inner of targets) {
+    if (inner.parentElement?.classList.contains(GRAPHIC_CHROME_CLASS_NAMES.frame)) continue
+    const language = (inner.getAttribute(GRAPHIC_LANG_ATTR) ?? 'mermaid').trim()
+    if (!hasEffectiveGraphicRenderer(language, 'reading')) continue
+    const code = inner.getAttribute(MERMAID_CODE_ATTR) ?? ''
+    wrapGraphicFrame(inner, {
+      onPopup: () => openGraphicPopup(language, code, {
+        mode: 'reading', source: frame, ...(frame && { docSource: () => frame()?.text() ?? null }),
+      }),
+      popupEnabled: effectiveGraphicSvgExport(language, 'reading'),
+    })
+  }
 }

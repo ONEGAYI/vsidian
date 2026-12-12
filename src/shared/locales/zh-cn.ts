@@ -1031,6 +1031,8 @@ export const zhCn: Record<MessageKey, string> = {
   'imageAccess.unsafe': '无法确认图片格式或真实路径，请检查文件与链接',
   'imageAccess.large': '图片超过 12 MB，无法在此处加载',
   'imageAccess.confirm': '允许 Vsidian 为这篇笔记读取外部图片？',
+  'rendererAccess.confirm': '允许 {consumer} 为这篇笔记读取外部文件？',
+  'rendererAccess.detail': '执行宿主：{host}\n仅此笔记：{source}\n目标文件：{target}\n\n允许目录时，此组件还可为这篇笔记读取以下目录及其子目录中的其他文件：\n{directory}',
   'imageAccess.detail': '执行宿主：{host}\n仅此笔记：{source}\n图片文件：{target}\n\n允许目录时，这篇笔记还可读取以下目录及其子目录中的图片：\n{directory}',
   'imageAccess.once': '仅本次',
   'imageAccess.file': '始终允许此文件',

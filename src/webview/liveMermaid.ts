@@ -24,7 +24,8 @@ import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemir
 import { liveDecorationsField, selectionTouchesRange } from './liveDecorations'
 import { hitIntersectsRange, hitRangesOf, hitRevealField, type HitRange } from './hitReveal'
 import { codeCardFoldField } from './codeCardState'
-import { hasEffectiveGraphicRenderer, effectiveGraphicSvgExport, renderGraphicIntoContainer } from './graphicRenderers'
+import { hasEffectiveGraphicRenderer, effectiveGraphicSvgExport, renderGraphicIntoContainer, releaseGraphicBlocks } from './graphicRenderers'
+import { liveRendererFrame } from './rendererSources'
 import { buildGraphicChrome, GRAPHIC_CHROME_CLASS_NAMES } from './graphicBlockChrome'
 import { openGraphicPopup } from './diagramPopup'
 import {
@@ -88,7 +89,7 @@ export class LiveMermaidWidget extends WidgetType {
     return 1
   }
 
-  toDOM(): HTMLElement {
+  toDOM(editor?: EditorView): HTMLElement {
     const inner = document.createElement('div')
     inner.className = MERMAID_CLASS_NAMES.diagram
     // 只读图形承接鼠标焦点，原生文字选区不进入 CM6 正文选区管线。
@@ -97,6 +98,7 @@ export class LiveMermaidWidget extends WidgetType {
     inner.setAttribute(MERMAID_STATE_ATTR, 'pending')
     const frame = document.createElement('div')
     frame.className = GRAPHIC_CHROME_CLASS_NAMES.frame
+    const source = editor && liveRendererFrame(editor, () => frame.isConnected ? editor.posAtDOM(frame) : -1)
     frame.appendChild(inner)
     frame.appendChild(
       buildGraphicChrome({
@@ -130,6 +132,7 @@ export class LiveMermaidWidget extends WidgetType {
           const view = EditorView.findFromDOM(frame)
           openGraphicPopup(this.language, this.code, {
             mode: 'live',
+            source,
             ...(view ? { docSource: () => view.state.doc.toString() } : {}),
           })
         },
@@ -137,8 +140,12 @@ export class LiveMermaidWidget extends WidgetType {
         popupEnabled: effectiveGraphicSvgExport(this.language, 'live'),
       }),
     )
-    renderGraphicIntoContainer(inner, this.code, this.language, 'live')
+    renderGraphicIntoContainer(inner, this.code, this.language, 'live', source)
     return frame
+  }
+
+  destroy(frame: HTMLElement): void {
+    releaseGraphicBlocks(frame)
   }
 
   ignoreEvent(): boolean {

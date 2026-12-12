@@ -9,6 +9,7 @@ import { AddonExportConverterService } from '../../../src/host/addons/addonExpor
 import { extractPdfEvidence, exportFailFastError } from '../suite/pdfExportEvidence'
 
 const dir = process.env.V00_DIR
+const references = process.env.V04_REFERENCES === '1'
 const vaultRoot = path.join(dir, 'vault')
 const A = path.join(vaultRoot, 'a', 'A.md')
 const B = path.join(vaultRoot, 'b', 'B.md')
@@ -122,48 +123,80 @@ export async function run() {
     console.log('[V00]', key, JSON.stringify(views[key]))
   }
   try {
-    report.markdown = await markdown(host.extensionPath)
-    console.log('[V00] Markdown', JSON.stringify(report.markdown))
+    if (!references) {
+      report.markdown = await markdown(host.extensionPath)
+      console.log('[V00] Markdown', JSON.stringify(report.markdown))
+    }
     await command('resetLastMode')
     await vscode.commands.executeCommand('vscode.openWith', uri, 'onegayi.vsidian.editor')
+    if (references) assert.equal((await waitFor('references', () => calls.find(c => c.op === 'capability'))).available, true)
     for (const mode of ['live', 'reading']) {
       if (mode === 'reading') await post({ kind: 'view.mode.set', mode })
       const ready = v => v.mode === mode && v.images.length >= 2 && v.images.every(img => img.width) &&
         v.embeds.some(e => e.internalMode === mode && e.note.endsWith('B.md'))
       const drawn = v => v.marks?.filter(m => m.mode === mode && m.state === 'rendered' &&
-        m.color === 'rgb(9, 96, 246)').length
+        (references ? ['rgb(223, 70, 9)', 'rgb(22, 76, 185)'].includes(m.color) : m.color === 'rgb(9, 96, 246)')).length
       if (mode === 'reading') {
         // 注册晚于引用块首次切分时，先记录原状。仅修改 B（保留围栏），触发新版本重切块。
-        await observe('firstReading', v => ready(v) && drawn(v) >= 1)
+        await observe('firstReading', v => ready(v) && drawn(v) >= (references ? 2 : 1))
+        const before = calls.length
         const target = await vscode.workspace.openTextDocument(vscode.Uri.file(B))
         const edit = new vscode.WorkspaceEdit()
         edit.insert(target.uri, target.positionAt(target.getText().length), '\nB-UNSAVED\n')
         assert.ok(await vscode.workspace.applyEdit(edit))
         assert.ok(target.isDirty)
+        if (references) await waitFor('B 换版并重新挂载', () => calls.slice(before)
+          .some(c => c.op === 'mount' && c.mode === 'reading' && c.name === 'B-93'))
       }
       await observe(mode, v => ready(v) && drawn(v) >= 2)
+      if (references) {
+        for (const color of ['rgb(223, 70, 9)', 'rgb(22, 76, 185)']) assert.ok(views[mode].marks.some(m => m.color === color))
+      }
       // 内部编辑器挂载时可能仍有同目标的阅读图槽；按路径核对所有已解码槽位。
       assert.deepEqual([...new Set(views[mode].images.map(i => i.path + ':' + i.width))].sort(),
         ['a/same.svg:61', 'b/same.svg:93'])
       views[mode].ports = (await command('refPortStats')).size
+      if (references && mode === 'live') {
+        const pos = (await readFile(A, 'utf8')).indexOf('./same.svg')
+        await post({ kind: 'contextMenu.test.contextMenu', pos })
+        await post({ kind: 'contextMenu.test.menuClick', command: 'graphicExportSvg' })
+        const single = await waitFor('主文单图直出', async () => (await command('takeDiagramExportLog', uri.toString()))[0])
+        assert.equal(single.format, 'svg')
+        assert.ok(single.content.includes('A-61'))
+        report.direct = single.content
+      }
       // 按钮顺序包含图片。夹具将每篇的围栏排在本篇图片之前。
-      for (const index of mode === 'live' ? [0, 2] : [0]) {
-        const popup = { kind: 'graphic.test.popup', view: mode, index }
+      for (const index of mode === 'live' || references ? [0, 2] : [0]) {
+        const popup = { kind: 'graphic.test.popup', view: mode, index, visibleOnly: true }
         const before = calls.filter(c => c.op === 'exportSvg').length
         await post(popup)
         await observe(mode + index, v => v.graphic?.overlaySvg && v.graphic.overlayVisible)
         await post({ ...popup, action: 'refresh' })
         await waitFor('弹窗刷新回调', () => calls.filter(c => c.op === 'exportSvg').length >= before + 2)
+        if (references) {
+          const name = index === 0 ? 'A-61' : 'B-93'
+          assert.deepEqual(calls.filter(c => c.op === 'exportSvg').slice(before).map(c => [c.name, c.mode]), [[name, mode], [name, mode]])
+        }
         await post({ ...popup, action: 'close' })
       }
     }
     const hover = { kind: 'hover.test.pointer', index: 0, ctrlKey: true }
     await post({ ...hover, action: 'enter' })
-    await observe('hover', v => v.hover?.endsWith('B.md') && v.hoverPaint?.imageWidth === 93)
+    await observe('hover', v => v.hover?.endsWith('B.md') && v.hoverPaint?.imageWidth === 93 &&
+      (!references || v.marks?.filter(m => m.color === 'rgb(22, 76, 185)').length >= 2))
     await post({ ...hover, action: 'leave' })
     await waitFor('悬停关闭', async () => !(await inspect())?.hover)
-    report.pdf = await pdf()
-    console.log('[V00] PDF', JSON.stringify(report.pdf))
+    if (references) {
+      assert.ok(calls.some(c => c.op === 'invalidated' && c.status === 'expired'))
+      for (const call of calls.filter(c => c.name)) {
+        assert.equal(call.external, 'permission-required')
+        assert.equal(call.silent, 'denied')
+        assert.equal(call.forged, 'expired')
+      }
+    } else {
+      report.pdf = await pdf()
+      console.log('[V00] PDF', JSON.stringify(report.pdf))
+    }
     delete report.last
   } finally {
     await writeFile(path.join(dir, 'report.json'), JSON.stringify(report, null, 2))

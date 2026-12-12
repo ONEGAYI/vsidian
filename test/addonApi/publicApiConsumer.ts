@@ -469,7 +469,33 @@ export type SettingsContextShapes = {
   unsubscribeReturn: ReturnType<AddonSettingsContextFacet['onLocateTarget']>
 }
 /** renderers 面 */
-export type RenderersSurface = Pick<AddonRenderersFacet, 'register'>
+export type RenderersSurface = Pick<AddonRenderersFacet, 'register' | 'references'>
+export type RendererReferenceSurface = Pick<NonNullable<AddonRenderersFacet['references']>,
+  'query' | 'read' | 'request' | 'onDidInvalidate'>
+
+export function sourceRenderer(sdk: VsidianAddonPageSdk): void {
+  const refs = sdk.renderers?.references
+  if (!refs) return
+  sdk.renderers?.register({
+    rendererId: 'external', label: 'External data', languages: ['external-data'],
+    modes: ['live', 'reading'], exportFormats: [], usesSource: true,
+    mount(container, code, { source }) {
+      if (!source) return
+      const read = async (event?: Event) => {
+        const result = event ? await refs.request(source, code, event) : await refs.read(source, code)
+        if (result.status === 'allowed') container.textContent = new TextDecoder().decode(result.bytes)
+        if (result.status === 'permission-required') {
+          const button = document.createElement('button')
+          button.textContent = 'Allow access'
+          button.onclick = e => { void read(e) }
+          container.replaceChildren(button)
+        }
+      }
+      refs.onDidInvalidate(source, () => container.replaceChildren())
+      void read()
+    },
+  })
+}
 /** 宿主导出 API */
 export type ExportsSurface = Pick<VsidianAddonExports, 'apiVersion' | 'registerAddon'>
 /** 注册定义两段生命周期 */

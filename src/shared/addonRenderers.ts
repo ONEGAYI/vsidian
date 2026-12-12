@@ -15,6 +15,7 @@
 // 身份约定：提供者稳定 ID = `${addonId}/${rendererId}`；内置实现恒为
 // 'builtin'（批次视作 0——任何新安装批次默认序上都排在其后）。
 import { ADDON_DISPLAY_TEXT_MAX } from './addonCommands'
+import type { AddonRendererSource, AddonRendererReferences } from './rendererReferences'
 import { RENDERED_FENCE_LABELS } from './mermaid'
 
 /** 内置提供者稳定 ID（始终可用；对内置图形语言即 graphicRenderers 注册表） */
@@ -54,6 +55,8 @@ export interface AddonRendererCandidate extends AddonRendererProviderInfo {
 
 /** 渲染挂载上下文（mount/refresh/release 回调入参；页面端执行） */
 export interface AddonRendererMountContext {
+  /** 仅在真实来源可绑定时提供；释放后失效。 */
+  readonly source?: AddonRendererSource
   language: string
   /** 目标视图模式（组件未支持的模式不会收到调用） */
   mode: AddonRendererMode
@@ -66,6 +69,8 @@ export interface AddonRendererMountContext {
  * 才对挂载生效（顺序由宿主决定，不靠脚本装载竞速）。
  */
 export interface AddonRendererRegistration extends AddonRendererProviderInfo {
+  /** 选择接收来源句柄。旧提供者的挂载上下文与取图参数保持原样。 */
+  usesSource?: true
   /** 容器内挂载（同步入口；异步装载由组件自行管理，结果只进本容器——
    *  平台保证容器不跨生效代次复用，旧代次容器退场即与组件代码无关） */
   mount(container: HTMLElement, code: string, ctx: AddonRendererMountContext): void
@@ -74,11 +79,13 @@ export interface AddonRendererRegistration extends AddonRendererProviderInfo {
   /** 释放（接管切换、容器退场、停用或故障；重复释放无害） */
   release?(container: HTMLElement, ctx: AddonRendererMountContext): void
   /** 取导出 SVG 字符串（exportFormats 含 'svg' 时必须提供；弹窗与导出共用） */
-  exportSvg?(code: string, language: string): Promise<string>
+  exportSvg?(code: string, language: string, context?: AddonRendererMountContext): Promise<string>
 }
 
 /** SDK renderers 面（仅编辑器页提供）：登记提供者，返回释放句柄 */
 export interface AddonRenderersFacet {
+  /** 以平台提供的围栏来源查询、读取或主动请求外部文件。 */
+  readonly references?: AddonRendererReferences
   /** 声明非法或代次已终结时拒绝（no-op 句柄；不构成组件故障） */
   register(spec: AddonRendererRegistration): { dispose(): void }
 }

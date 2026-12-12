@@ -818,6 +818,18 @@ export class DocumentSession {
     return panel.hoverSourcePins.get(fsPath)?.has(instanceId) === true
   }
 
+  /** 只有当前 occurrence 持有的宿主租约可给引用阅读围栏签发来源。换版同路径也不能续用原对象。 */
+  rendererSource(sessionId: string, occurrence: string): { fsPath: string; version: number; current(): boolean } | undefined {
+    const panel = this.panels.get(sessionId)
+    const grant = panel?.hoverParentGrants.get(occurrence)
+    if (!panel || !grant || !this.hasHoverSourcePin(sessionId, grant.fsPath, occurrence)) return
+    return {
+      fsPath: grant.fsPath, version: grant.version,
+      current: () => this.hasHoverSourcePin(sessionId, grant.fsPath, occurrence) &&
+        panel.hoverParentGrants.get(occurrence) === grant,
+    }
+  }
+
   /** 只有本面板成功送达的目标可持有；来源租约按目标精确转交到 occurrence。 */
   retainHoverSource(sessionId: string, fsPath: string, instanceId: string, sourceLeaseId?: string): boolean {
     const panel = this.panels.get(sessionId)

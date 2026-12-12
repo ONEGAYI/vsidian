@@ -58,6 +58,7 @@ import { AddonCommandService } from './addonCommandService'
 import { AddonRendererService, type AddonRendererPersistencePort } from './addonRendererService'
 import { AddonPasteRuleService } from './addonPasteRuleService'
 import { isAddonRenderersRegisteredPayload, type RendererThemeSelectionContext } from '../../shared/addonRenderers'
+import type { RendererBinding } from '../../shared/rendererReferences'
 import {
   addonThemeEnvironmentEqual,
   addonThemeEnvironmentOf,
@@ -115,6 +116,7 @@ export interface AddonEditorBridge {
   /** #543 T03 编辑器面代次校验（导航请求的代次硬边界：旧代次在途请求
    *  拒收 view-disposed；未接入附加组件时恒 false） */
   isEditorGenerationCurrent(addonId: string, generation: number): boolean
+  isRendererCurrent(binding: RendererBinding): boolean
 }
 
 /** 设置页面板接线（settingsPage 消费） */
@@ -1121,6 +1123,13 @@ export function createAddonWiring(
     },
     // #543 T03：导航请求的代次校验（runtime 硬边界——旧代次拒收）
     isEditorGenerationCurrent: (addonId, generation) => runtime.isEditorGenerationCurrent(addonId, generation),
+    isRendererCurrent: ({ addonId, generation, providerId, mode, language }) => {
+      if (!runtime.isEditorGenerationCurrent(addonId, generation)) return false
+      const table = rendererService.effectiveTable(rendererAvailability, themeContextOf())
+      return table.languages.some(row => row.language === language && row.effective === providerId) &&
+        table.providers.some(provider => provider.providerId === providerId && provider.addonId === addonId &&
+          provider.modes.includes(mode))
+    },
   }
 
   // ---- 设置页面板桥（#351；单面板，隐藏即销毁重开重载） ----

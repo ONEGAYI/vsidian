@@ -1086,6 +1086,8 @@ export const en = {
   'imageAccess.unsafe': 'Check the image format and the file’s actual path',
   'imageAccess.large': 'Images over 12 MB cannot be loaded here',
   'imageAccess.confirm': 'Allow Vsidian to read an external image for this note?',
+  'rendererAccess.confirm': 'Allow {consumer} to read an external file for this note?',
+  'rendererAccess.detail': 'Host: {host}\nThis note only: {source}\nFile: {target}\n\nAllowing the folder also lets this add-on read other files in this folder and its subfolders for this note:\n{directory}',
   'imageAccess.detail': 'Host: {host}\nThis note only: {source}\nImage file: {target}\n\nAllowing the folder also lets this note read images in this folder and its subfolders:\n{directory}',
   'imageAccess.once': 'Allow once',
   'imageAccess.file': 'Always allow this file',

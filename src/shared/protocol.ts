@@ -23,6 +23,7 @@ import { isAddonSettingsLocateTarget, isAddonSettingsToast, type AddonSettingsLo
 import { isAddonBehaviorEnabledStateBroadcast, isAddonBehaviorInfo, parseAddonBehaviorStateStore } from './addonBehaviors'
 import { parseBehaviorQueryFilter, type BehaviorQueryFilter } from './behaviorFilterQuery'
 import { isAddonRenderersRegisteredPayload, isAddonRenderersTablePayload } from './addonRenderers'
+import { isRendererRequest, isRendererReply, type RendererRequest, type RendererReply } from './rendererReferences'
 import { isAddonPasteRulesSnapshot } from './addonPasteRules'
 import { isAddonThemeEnvironmentPayload, isAddonThemesStatePayload } from './addonThemes'
 import { isAddonSettingDefinition, isAddonSettingGroupDeclaration, isAddonSettingSearchEntry, isAddonSettingStoredValue } from './addonSettings'
@@ -177,6 +178,7 @@ export interface GitGutterUpdateMessage {
 }
 
 export type HostToWebview =
+  | RendererReply
   | GitGutterUpdateMessage
   | { kind: 'paste.preferences.result'; reqId: number; ok: boolean }
   | WorkspaceFilesSnapshot
@@ -404,6 +406,7 @@ export type HostToWebview =
       kind: 'graphic.test.popup'
       view: 'live' | 'reading'
       index: number
+      visibleOnly?: boolean
       action?: 'export-svg' | 'export-png' | 'refresh' | 'close'
     }
   /** 测试钩子（#212）：按序号点击图片 popup 按钮（驱动与用户点击相同的
@@ -1430,6 +1433,7 @@ export type RefEditHostEvent = Extract<
 export type WebviewToHost = WebviewMessage & { pageId?: string; bootId?: string }
 
 type WebviewMessage =
+  | RendererRequest
   | { kind: 'paste.preferences.set'; reqId: number; preserveFormatting: boolean }
   | WorkspaceFilesRequest
   /** #543 T03 附加组件文档打开与定位请求（页面级——views 面 openDocument
@@ -5811,6 +5815,10 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
       )
     case 'addons.commandCatalogGet':
       return true
+    case 'rendererSource.bind':
+    case 'rendererSource.access':
+    case 'rendererSource.release':
+      return isRendererRequest(v)
     case 'addonRenderers.registered':
       // #358 T09 渲染候选上报内层守卫（单一事实源在 shared/addonRenderers）
       return isAddonRenderersRegisteredPayload(v.payload)
@@ -6180,6 +6188,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
     case 'graphic.test.popup':
       return (
         (v.view === 'live' || v.view === 'reading') &&
+        (v.visibleOnly === undefined || typeof v.visibleOnly === 'boolean') &&
         isNonNegativeInt(v.index) &&
         (v.action === undefined || v.action === 'export-svg' || v.action === 'export-png' ||
           v.action === 'refresh' || v.action === 'close')
@@ -6918,6 +6927,10 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
     case 'addonCommand.execute':
       // #359 T10 组件命令执行转发（命名空间命令 ID）
       return isString(v.commandId)
+    case 'rendererSource.bound':
+    case 'rendererSource.invalidate':
+    case 'rendererSource.result':
+      return isRendererReply(v)
     case 'addonRenderers.table':
       // #358 T09 生效表内层守卫（单一事实源在 shared/addonRenderers）
       return isAddonRenderersTablePayload(v.table)

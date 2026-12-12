@@ -1,0 +1,88 @@
+import type { AddonRendererMode } from './addonRenderers'
+
+/** 平台签发的围栏实例句柄。仅原对象可用；不序列化、不可跨组件或跨挂载复用。 */
+export interface AddonRendererSource {
+  /** 本次挂载或取图的局部标识，不是可长期复用的缓存键。 */
+  readonly id: string
+}
+
+/** 查询与读取共用的状态；只有已核准的读取能返回文件内容。 */
+export type AddonReferenceFailure =
+  | 'no-source' | 'expired' | 'permission-required' | 'denied' | 'not-found' | 'inaccessible' | 'too-large'
+
+export type AddonReferenceQuery = { status: 'allowed' } | { status: AddonReferenceFailure }
+export type AddonReferenceRead = { status: 'allowed'; bytes: Uint8Array } | { status: AddonReferenceFailure }
+
+/** 引用为执行宿主路径原文，不接受 URL。宿主确定来源、组件和可用范围。 */
+export interface AddonRendererReferences {
+  /** 静默检查；缺少越界授权时不探测目标。 */
+  query(source: AddonRendererSource, reference: string): Promise<AddonReferenceQuery>
+  /** 只用现有授权读取，不弹窗。 */
+  read(source: AddonRendererSource, reference: string): Promise<AddonReferenceRead>
+  /** 仅从本次挂载内的可信点击或确认按键同步调用。宿主确认后读取本次内容。 */
+  request(source: AddonRendererSource, reference: string, event: Event): Promise<AddonReferenceRead>
+  /** 挂载退场、换代或撤权时失效。失效后不可再复用已缓存的结果。 */
+  onDidInvalidate(source: AddonRendererSource, listener: () => void): { dispose(): void }
+}
+
+// 以下为平台内部桥协议，不向组件下发真实来源路径或传输凭据。
+export type RendererTarget = { kind: 'main' } | { kind: 'live'; portId: string } | { kind: 'reading'; occurrence: string }
+
+export interface RendererBinding {
+  addonId: string
+  generation: number
+  providerId: string
+  mode: AddonRendererMode
+  language: string
+  code: string
+  from: number
+  version: number
+  target: RendererTarget
+}
+
+export type ReferenceAction = 'query' | 'read' | 'request'
+export type ReferenceResult = { status: 'allowed'; data?: string } | { status: AddonReferenceFailure }
+export const REFERENCE_MAX_BYTES = 12_000_000
+
+export type RendererRequest =
+  | { kind: 'rendererSource.bind'; id: string; binding: RendererBinding }
+  | { kind: 'rendererSource.release'; id: string }
+  | { kind: 'rendererSource.access'; id: string; reqId: number; token: string; addonId: string;
+      generation: number; action: ReferenceAction; reference: string }
+
+export type RendererReply =
+  | { kind: 'rendererSource.bound'; id: string; token?: string; reason?: 'no-source' | 'expired' }
+  | { kind: 'rendererSource.invalidate'; id: string }
+  | { kind: 'rendererSource.result'; id: string; reqId: number; result: ReferenceResult }
+
+const short = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 2048
+const index = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+
+export function isRendererRequest(value: unknown): value is RendererRequest {
+  const m = value as RendererRequest
+  if (!short(m?.id)) return false
+  if (m.kind === 'rendererSource.release') return true
+  if (m.kind === 'rendererSource.access') {
+    return index(m.reqId) && short(m.token) && short(m.addonId) && index(m.generation) &&
+      (m.action === 'query' || m.action === 'read' || m.action === 'request') &&
+      typeof m.reference === 'string' && m.reference.length <= 32768
+  }
+  if (m.kind !== 'rendererSource.bind') return false
+  const b = m.binding
+  return short(b?.addonId) && index(b.generation) && short(b.providerId) && short(b.language) &&
+    (b.mode === 'reading' || b.mode === 'live') && typeof b.code === 'string' && b.code.length <= 2_000_000 &&
+    index(b.from) && index(b.version) &&
+    (b.target?.kind === 'main' || b.target?.kind === 'reading' && b.mode === 'reading' && short(b.target.occurrence) ||
+      b.target?.kind === 'live' && b.mode === 'live' && short(b.target.portId))
+}
+
+export function isRendererReply(value: unknown): value is RendererReply {
+  const m = value as RendererReply
+  if (!short(m?.id)) return false
+  if (m.kind === 'rendererSource.invalidate') return true
+  if (m.kind === 'rendererSource.bound') return short(m.token) || m.reason === 'expired' || m.reason === 'no-source'
+  if (m.kind !== 'rendererSource.result' || !index(m.reqId)) return false
+  return m.result?.status === 'allowed'
+    ? m.result.data === undefined || typeof m.result.data === 'string' && m.result.data.length <= REFERENCE_MAX_BYTES * 4 / 3
+    : ['no-source', 'expired', 'permission-required', 'denied', 'not-found', 'inaccessible', 'too-large'].includes(m.result?.status)
+}

@@ -216,6 +216,7 @@ import { resetMermaidLoadFailure, setMermaidDarkTheme } from './mermaidRender'
 import { collectReadingStyleSnapshot } from './readingStyleSnapshot'
 import {
   closeDiagramPopup,
+  mountReadingGraphics,
   DIAGRAM_POPUP_CLASS_NAMES,
   isDiagramPopupOpen,
   openGraphicPopup,
@@ -232,13 +233,13 @@ import {
   effectiveGraphicSvgExport,
   graphicRendererContentEl,
   graphicSvgCountByOwner,
-  hasEffectiveGraphicRenderer,
   refreshAddonGraphicBlocks,
   remountChangedGraphicBlocks,
-  renderGraphicBlockInto,
+  releaseGraphicBlocks,
 } from './graphicRenderers'
 import { addonRenderersBridge, type AddonRenderersTableChange } from './addonRenderers'
-import { GRAPHIC_CHROME_CLASS_NAMES, buildImageChrome, markImageFrameSized, wrapGraphicFrame } from './graphicBlockChrome'
+import { GRAPHIC_CHROME_CLASS_NAMES, buildImageChrome, markImageFrameSized } from './graphicBlockChrome'
+import { liveRendererFrame, rendererSources, type RendererFrame, type SourceLease } from './rendererSources'
 import {
   closeImagePopup,
   isImagePopupOpen,
@@ -1574,7 +1575,6 @@ export class WebviewSyncController {
         tableLayout.mountWithin(el, text)
         stickyHeader.mountWithin(el)
         this.mountReadingVisuals(el)
-        this.decorateGraphicChromeBlock(el)
         // #212 图片按钮组：非链接/非表格图片包 frame 挂 popup 按钮
         //（live 侧由 widget 装饰自带；阅读 img 不能有子元素，经 frame 包裹）
         this.decorateImageChromeBlock(el)
@@ -1595,6 +1595,7 @@ export class WebviewSyncController {
           for (const code of this.readingCodeBlocksIn(el)) horizontalScroll.untrack(code)
         }
         this.images?.detachWithin(el)
+        releaseGraphicBlocks(el)
         disposeHtmlResourcesOf(el) // #570：块级资源订阅退订（迟到结果不回写）
         this.embedCards?.unmountBlock(el)
       },
@@ -2746,6 +2747,7 @@ export class WebviewSyncController {
     }
     this.minimap?.invalidatePalette()
     remountChangedGraphicBlocks(document.body ?? document)
+    rendererSources?.ownersChanged()
     this.live?.applyRendererLanguagesChanged()
     this.embedCards?.applyRendererLanguagesChanged()
     this.refreshReading()
@@ -4403,7 +4405,10 @@ export class WebviewSyncController {
           const buttons = scope?.querySelectorAll<HTMLButtonElement>(
             `.${GRAPHIC_CHROME_CLASS_NAMES.popup}`,
           )
-          buttons?.[message.index]?.click()
+          // 同一引用的阅读壳与内部 Live 可能并存。可选按可见按钮定位；原索引仍含隐藏项。
+          const candidates = message.visibleOnly && buttons
+            ? [...buttons].filter(button => button.getClientRects().length > 0) : buttons
+          candidates?.[message.index]?.click()
         }
         break
       }
@@ -5040,7 +5045,7 @@ export class WebviewSyncController {
   private mountReadingVisuals(el: HTMLElement): void {
     mountCalloutIcons(el)
     if (this.images) prepareHtmlResources(el, { images: this.images })
-    renderGraphicBlockInto(el)
+    mountReadingGraphics(el, this.view ? liveRendererFrame(this.view) : undefined)
   }
 
   private createMinimapPreview(
@@ -8993,6 +8998,7 @@ export class WebviewSyncController {
       this.bridge.postMessage({ kind: 'clipboard.write', text: graphic.code })
       return
     }
+    const source = liveRendererFrame(view, () => view.state.doc.line(graphic.lines.start + 1).from)
     if (command === 'graphicPopup') {
       // gate 与 popup 按钮装配同口径（openGraphicPopup 内部复核并早退，
       // 不虚占弹窗互斥位）
@@ -9001,12 +9007,13 @@ export class WebviewSyncController {
       }
       openGraphicPopup(graphic.language, graphic.code, {
         mode: 'live',
+        source,
         // 弹窗刷新按目标视图全文重定位（P2-10：嵌入内部 Live 的图形块归 B）
         docSource: () => view.state.doc.toString(),
       })
       return
     }
-    void this.exportGraphicDirect(command === 'graphicExportSvg' ? 'svg' : 'png', graphic)
+    void this.exportGraphicDirect(command === 'graphicExportSvg' ? 'svg' : 'png', graphic, source)
   }
 
   /** 键位/命令面板入口：目标 = 焦点实例光标（或选区头）所在图形块，经打开
@@ -9033,31 +9040,34 @@ export class WebviewSyncController {
   }
 
   /** 导出直发（不经弹窗）：取图 → 序列化/光栅化 → diagram.export 出站 */
-  private async exportGraphicDirect(format: 'svg' | 'png', graphic: GraphicMenuHit): Promise<void> {
+  private async exportGraphicDirect(format: 'svg' | 'png', graphic: GraphicMenuHit, frame?: RendererFrame): Promise<void> {
     const renderer = effectiveGraphicRendererFor(graphic.language, 'live')
-    if (!renderer || !graphic.svgExport) {
-      return
+    if (!renderer || !graphic.svgExport) return
+    let lease: SourceLease | undefined
+    try {
+      const result = await renderer.renderSvg(graphic.code, {
+        frame, retain: value => { lease = value }, invalidate: () => {},
+      })
+      if (!result.ok || (lease && !lease.current())) {
+        this.toast?.show(t('graphic.exportFailed'), 'error')
+        return
+      }
+      const intrinsic = readSvgIntrinsicSize(result.svg)
+      const serialized = serializeDiagramSvg(result.svg, intrinsic)
+      if (format === 'svg') {
+        this.sendGraphicDiagramExport('svg', graphic.language, serialized)
+        return
+      }
+      const dataUrl = await rasterizeDiagramPng(serialized, intrinsic)
+      if (lease && !lease.current()) return
+      if (!dataUrl) {
+        this.toast?.show(t('graphic.exportPngUnavailable'), 'warning')
+        return
+      }
+      this.sendGraphicDiagramExport('png', graphic.language, dataUrl.slice('data:image/png;base64,'.length))
+    } finally {
+      lease?.release()
     }
-    const result = await renderer.renderSvg(graphic.code)
-    if (!result.ok) {
-      // 错误降级源码等渲染失败：无图可导，明确提示不静默（弹窗内同场景
-      // 为错误框呈现；复用 graphic.* 键族）
-      this.toast?.show(t('graphic.exportFailed'), 'error')
-      return
-    }
-    const intrinsic = readSvgIntrinsicSize(result.svg)
-    const serialized = serializeDiagramSvg(result.svg, intrinsic)
-    if (format === 'svg') {
-      this.sendGraphicDiagramExport('svg', graphic.language, serialized)
-      return
-    }
-    const dataUrl = await rasterizeDiagramPng(serialized, intrinsic)
-    if (!dataUrl) {
-      this.toast?.show(t('graphic.exportPngUnavailable'), 'warning')
-      return
-    }
-    this.sendGraphicDiagramExport('png', graphic.language,
-      dataUrl.slice('data:image/png;base64,'.length))
   }
 
   /** 图形簇导出出站（文件名与弹窗工具条导出同式 `${language}-diagram.${format}`，
@@ -13363,37 +13373,6 @@ export class WebviewSyncController {
   private setBannerVisible(visible: boolean): void {
     if (this.banner) {
       this.banner.style.display = visible ? 'flex' : 'none'
-    }
-  }
-
-  /** #111 阅读视图图形化代码块按钮组：挂载钩子把渲染容器包进定位 frame
-   *  并挂 popup 按钮（幂等；仅对 webview 侧有渲染管线的语言生效）。 */
-  private decorateGraphicChromeBlock(el: HTMLElement): void {
-    if (!(el instanceof HTMLElement)) {
-      return
-    }
-    const targets = [
-      ...(el.matches(`.${MERMAID_CLASS_NAMES.diagram}[${MERMAID_CODE_ATTR}]`)
-        ? [el as HTMLElement]
-        : []),
-      ...Array.from(el.querySelectorAll<HTMLElement>(`.${MERMAID_CLASS_NAMES.diagram}[${MERMAID_CODE_ATTR}]`)),
-    ]
-    for (const inner of targets) {
-      if (inner.parentElement?.classList.contains(GRAPHIC_CHROME_CLASS_NAMES.frame)) {
-        continue
-      }
-      const language = (inner.getAttribute(GRAPHIC_LANG_ATTR) ?? 'mermaid').trim()
-      if (!hasEffectiveGraphicRenderer(language, 'reading')) {
-        continue
-      }
-      const code = inner.getAttribute(MERMAID_CODE_ATTR) ?? ''
-      wrapGraphicFrame(inner, {
-        onPopup: () => {
-          openGraphicPopup(language, code, { mode: 'reading' })
-        },
-        // #358 T09：生效提供者无 svg 取图能力时不装弹窗按钮
-        popupEnabled: effectiveGraphicSvgExport(language, 'reading'),
-      })
     }
   }
 

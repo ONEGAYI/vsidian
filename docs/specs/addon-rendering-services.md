@@ -78,6 +78,14 @@
 - 撤销先关读口，再保存。图片按授权编号撤下快照，在途候选换请求号重查。晚到的读取结果、授权确认和扩大来源确认均不能恢复旧权。保活页面重新可见时补送失效；同机其他窗口在查询或重新获焦时核对存储。保存失败恢复原状态并通知用户。
 - 复现：`npx vitest run test/unit/imageAccess.test.ts test/unit/imageResource.test.ts test/unit/settingsPage.test.ts` 覆盖范围、跨机、迟到结果与回滚；`node test/browser/run.mjs --suite=settingsPage,imageRefresh,imagePopup,imageEmbedParity` 核对明暗、窄窗和双语。以 `VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=#795` 运行 `npm run test:integration`。VS Code 1.82.3 上，A 嵌入 B 后同一张 79 px 外部图按「仅 B → 所属工作区 → 撤销 → 重开」分别画出 1、2、0、0 处。系统确认框以测试选项替代；真实 SSH 和系统交互见[人工清单](manual-verification.md)。
 
+#### V04 实施落档：围栏来源、读取与授权（[#796](https://github.com/ONEGAYI/vsidian/issues/796)）
+
+- **组件入口**：[公开消费样例](../addons/developer-guide.md#36-从围栏所在的笔记读取文件开发中)选择 `usesSource: true`，用 `sdk.renderers.references` 和回调中的原始 `source` 查询、读取、主动申请与订阅失效。不选择时挂载上下文和两参数 `exportSvg` 均不变。新增稳定接口尚未发行。
+- **来源**：[编辑器](../../src/host/textEditorProvider.ts)只从当前面板、绑定到该面板的内部 Live 端口或引用阅读 occurrence 的在场租约取来源。按来源文档的 LF 版本、围栏起点、语言与源码复核，再由[页面专属凭据表](../../src/host/rendererSourceHost.ts)绑定当前组件与装载代次，回包前重新验证。挂载、弹窗刷新和单图操作分别持有短期凭据；编辑器装饰与阅读切块不缓存凭据。引用阅读在生效语言变化时重新切块和检查预算。
+- **权限**：[宿主读取口](../../src/host/rendererReferences.ts)按 `addon:<组件 ID>`、来源和实际目标查 `read`。缺许可的外部文件不探测，链接、别名和多重硬链接不放行。只有挂载内的真实点击或确认键可申请。宿主展示执行机、组件、来源和文件 / 目录，读取成功才保存所选的持久记录。一次性结果不复用。撤销时收回相关凭据、重挂在场容器并关闭使用该授权的图表弹窗。单次文件上限 12,000,000 字节；文件路径原文上限 32,768 个 UTF-16 码元，绑定源码上限 2,000,000 个码元。
+- **复现**：先运行 `node esbuild.mjs`，再运行 `node test/integration/renderSourceProbe/runProbe.mjs --references`。在 Windows / VS Code 1.82.3 上，[公开夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)在 Live 和首次阅读都画出橙色 A、蓝色 B，悬停时增加一个蓝色 B。两个模式的主文和引用弹窗（含刷新）分别取得 A-61 和 B-93，主文菜单直出的 SVG 含 A-61。脚本申请、伪造句柄与未授权越界读取分别得到 `denied`、`expired` 和 `permission-required`。原始记录在 `out/test/render-source-probe/run-*/report.json`。不带参数仍运行 [V00 观测](../research/render-source-v00.md)。
+- **邻接检查**：`npx vitest run test/unit/rendererReferences.test.ts test/unit/rendererSources.test.ts` 验证两组件与图片隔离、越界零探测、授权时效和链接；`node test/browser/run.mjs --suite=addonRendererTakeover,graphicPopup` 用 Chromium 验证鼠标和键盘申请、事件不可复用及旧渲染器。设置 `VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=#358,#794,#795` 后运行 `npm run test:integration`，旧提供者、图片和撤销 8 项通过。系统确认框与真实 SSH 见[人工清单](manual-verification.md)。
+
 ### 4.3 执行服务与验证边界
 
 外部程序来自对应宿主的检测结果或用户机器级配置，不从笔记、工作区项目文件或下载包接收任意命令。区分程序与参数；在独立临时目录处理经批准的输入与输出，限制外部命令、文件访问、运行时间与资源，处理取消、子进程、标准输出和错误、退出码及清场。**路径预检查和临时目录不能代替执行隔离**。P0 分别验证 Windows 本地和 Remote SSH 的实际边界，包括间接文件读取；无法兑现边界的组合不得自动执行，列为该路线的阻塞条件。

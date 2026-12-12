@@ -43,6 +43,7 @@ import type { WebviewToHost } from '../shared/protocol'
 import type { AddonRendererRegistration } from '../shared/addonRenderers'
 import type { AddonSdkRefViewsFacet } from '../shared/addonRefViews'
 import type { AddonRenderersBridgeHandle } from './addonRenderers'
+import { rendererSources } from './rendererSources'
 import type { AddonRefViewsRuntime } from './addonRefViews'
 import type { AddonViewsRuntime } from './addonViews'
 import type { AddonBehaviorRuntime } from './addonBehaviors'
@@ -648,6 +649,7 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
       ...(page === 'editor' && env.addonRenderers
         ? {
             renderers: {
+              references: rendererSources?.forAddon(loadRecord.addonId, loadRecord.generation, () => isLoadActive(loadRecord)),
               register: (spec: AddonRendererRegistration) => {
                 const bridge = env.addonRenderers!
                 if (!isLoadActive(loadRecord)) {

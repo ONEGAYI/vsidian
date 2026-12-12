@@ -1,6 +1,6 @@
-import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import { isFileNotFound, isImageFileExtension, type ImageAccess } from '../shared/imageRefresh'
+import { isImageFileExtension, type ImageAccess } from '../shared/imageRefresh'
+import { readResourceSnapshot } from './resourceSnapshot'
 import { frontmatterRange, markdownTreeParser } from '../shared/markdownDoc'
 import { IMAGE_PASTE_LIMITS } from '../shared/protocol'
 import { normalizeReferenceLabel } from '../shared/wikilink'
@@ -73,7 +73,6 @@ export interface ImageAccessRequest {
 
 const blocked: ImageAccessResult = { ok: false, reason: 'blocked' }
 const unsafe: ImageAccessResult = { ...blocked, access: { kind: 'unsafe' } }
-const snapshotMaxBytes = IMAGE_PASTE_LIMITS.dataBase64MaxChars * 3 / 4
 
 /** 只交付受限图片快照。既不扩大 localResourceRoots，也不让可复用的磁盘 URI 脱离此次授权。 */
 export class ImageAccessService {
@@ -124,39 +123,13 @@ export class ImageAccessService {
 
 /** 提示中的规范路径必须就是磁盘真实对象。遇到链接/别名时失败关闭，不把授权延伸到链接目标。 */
 async function readImageSnapshot(source: string, target: string, allowed: () => boolean): Promise<ImageAccessResult> {
-  const direct = async (file: string) => path.relative(file, await fs.realpath(file)) === ''
-  try {
-    if (!await direct(source) || !allowed() || !await direct(target)) return unsafe
-    const stat = await fs.stat(target, { bigint: true })
-    if (!stat.isFile() || !allowed()) return unsafe
-    if (stat.size > snapshotMaxBytes) return { ...blocked, access: { kind: 'large' } }
-    const file = await fs.open(target, 'r')
-    try {
-      const same = async () => {
-        const entry = await file.stat({ bigint: true })
-        const actual = await fs.stat(target, { bigint: true })
-        return actual.dev === stat.dev && actual.ino === stat.ino &&
-          entry.dev === stat.dev && entry.ino === stat.ino && entry.size === stat.size &&
-          entry.mtimeNs === stat.mtimeNs && await direct(target) && await direct(source) && allowed()
-      }
-      if (!await same()) return unsafe
-      const bytes = Buffer.alloc(Number(stat.size))
-      let offset = 0
-      while (offset < bytes.length) {
-        const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset)
-        if (!bytesRead || !allowed()) return unsafe
-        offset += bytesRead
-      }
-      if (!await same()) return unsafe
-      const mime = imageMime(bytes, path.extname(target).toLowerCase())
-      if (!mime) return unsafe
-      return { ok: true, src: 'data:' + mime + ';base64,' + bytes.toString('base64'), fsPath: target }
-    } finally {
-      await file.close()
-    }
-  } catch (error) {
-    return { ok: false, reason: isFileNotFound(error) ? 'not-found' : 'inaccessible' }
-  }
+  const snapshot = await readResourceSnapshot(source, target, allowed, IMAGE_PASTE_LIMITS.dataBase64MaxChars * 3 / 4)
+  if (snapshot.status === 'denied') return unsafe
+  if (snapshot.status === 'large') return { ...blocked, access: { kind: 'large' } }
+  if (snapshot.status !== 'allowed') return { ok: false, reason: snapshot.status }
+  const mime = imageMime(snapshot.bytes, path.extname(target).toLowerCase())
+  if (!mime) return unsafe
+  return { ok: true, src: 'data:' + mime + ';base64,' + snapshot.bytes.toString('base64'), fsPath: target }
 }
 
 /** 不把改了后缀的任意文件作为 data: 内容交给页面。解码仍交给 img。 */
