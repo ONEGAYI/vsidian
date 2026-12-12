@@ -361,7 +361,7 @@ export function createSettingsPage(
         void jieba?.download()
         return
       case 'wordSegment.delete':
-        void jieba?.service.delete()
+        void jieba?.remove()
         return
       case 'wordSegment.openDirectory':
         // #631 打开资源目录（revealFileInOS，无应答）

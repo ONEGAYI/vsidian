@@ -53,7 +53,7 @@ it('jieba 端到端不复用前项遗留的 LF 空标签，仍执行真实下载
   visit(source)
   expect(body).toBeDefined()
   const code = ts.transpile(`return (${body!.getText(source)})();`, { target: ts.ScriptTarget.ES2022 })
-  const run = new Function('openWithEditor', 'waitSessionReady', 'waitViewState', 'tabsOf', 'wsUri', 'vscode', 'CMD', 'poll', 'assert', code)
+  const run = new Function('openWithEditor', 'waitSessionReady', 'waitViewState', 'tabsOf', 'wsUri', 'vscode', 'CMD', 'poll', 'assert', 'checkJiebaMigration', code)
   let opened: string | undefined
   let engine = 'builtin'
   let downloadSource = 'jsdelivr'
@@ -95,7 +95,8 @@ it('jieba 端到端不复用前项遗留的 LF 空标签，仍执行真实下载
     } },
   }, { sessionState: 'session', getJiebaState: 'status', setSettings: 'set', injectSettingsPageMessage: 'settingsMessage' },
   async (_label: string, sample: () => Promise<unknown>) => expect(await sample()).toBeDefined(),
-  (condition: unknown, message: string) => expect(condition, message).toBeTruthy())
+  (condition: unknown, message: string) => expect(condition, message).toBeTruthy(),
+  (file: string) => expect(file).toBe(opened))
   expect(attempts).toEqual(['custom', 'jsdelivr', 'custom'])
   expect(installed).toBe(true)
   expect(engine).toBe('builtin')

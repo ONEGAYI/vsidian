@@ -89,7 +89,6 @@ export class AddonResourceSession {
   private directory = ''
   private ready = Promise.resolve()
   private watcher?: { dispose(): void }
-  private refresh?: ReturnType<typeof setTimeout>
   private changing = false
   private revision = 0
   private scanId = 0
@@ -120,9 +119,7 @@ export class AddonResourceSession {
       const { manifest, service } = this.find(target)
       if (!await this.ports.confirmRemoval(manifest)) throw new ResourceError('cancelled')
       signal.throwIfAborted()
-      if (!await service.verify()) throw new ResourceError('unavailable')
-      signal.throwIfAborted()
-      await this.port.rmdir(service.directory)
+      if (!await service.remove(signal)) throw new ResourceError('unavailable')
       this.revision++
     }),
     chooseDirectory: mode => this.change(async signal => {
@@ -176,7 +173,6 @@ export class AddonResourceSession {
   dispose(): void {
     this.lifetime.abort()
     this.watcher?.dispose()
-    clearTimeout(this.refresh)
     this.listeners.clear()
   }
 
@@ -198,7 +194,6 @@ export class AddonResourceSession {
 
   private bind(root: string, port: RuntimeResourcePort, manifests: AddonResourceManifest[]): void {
     this.watcher?.dispose()
-    clearTimeout(this.refresh)
     this.port = port
     this.directory = join(root, this.relative)
     this.versions = manifests.map(manifest => ({
@@ -213,10 +208,7 @@ export class AddonResourceSession {
     // 监听基目录先存在，首批复制和运行期补齐文件均能被发现。
     try { await this.port.mkdirp(this.relative) } catch { return } // 不监听不可信目录，扫描报告不可访问
     if (!this.lifetime.signal.aborted) {
-      this.watcher = this.ports.watch(this.directory, () => {
-        clearTimeout(this.refresh)
-        this.refresh = setTimeout(() => { void this.manager.check() }, 150)
-      })
+      this.watcher = this.ports.watch(this.directory, () => { void this.manager.check() })
     }
   }
 

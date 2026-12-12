@@ -167,6 +167,14 @@ export class RuntimeResourceService {
     return true
   }
 
+  /** 确认后重新核对整版，不能递归删除期间混入的未登记文件。 */
+  async remove(signal?: AbortSignal): Promise<boolean> {
+    if (!await this.verify()) return false
+    signal?.throwIfAborted()
+    await this.port.rmdir(this.directory)
+    return true
+  }
+
   async download(source: RuntimeResourceSource, task: RuntimeResourceTask = {}): Promise<string> {
     task.signal?.throwIfAborted()
     if (source.kind === 'archive') {
@@ -175,7 +183,7 @@ export class RuntimeResourceService {
       return this.install(source.extract(bytes), task)
     }
     const urls = this.files.map(file => checkedResourceUrl(source.urls.get(file.name)))
-    return this.stage((file, index) => this.port.fetchBytes(urls[index], file.size, task.signal), task)
+    return this.installFiles((file, index) => this.port.fetchBytes(urls[index], file.size, task.signal), task)
   }
 
   /** 目录、归档等已收集的文件也必须经过相同的安装与校验路径。 */
@@ -183,12 +191,13 @@ export class RuntimeResourceService {
     if (files.size !== this.files.length || this.files.some(file => !files.has(file.name))) {
       throw new Error('resource files do not match manifest')
     }
-    return this.stage(async file => files.get(file.name)!, task)
+    return this.installFiles(async file => files.get(file.name)!, task)
   }
 
-  private async stage(
+  /** 本地目录和逐文件下载逐项供给字节，统一在采集前后检查取消，校验失败即停止。 */
+  async installFiles(
     read: (file: RuntimeResourceFile, index: number) => Promise<Uint8Array>,
-    { signal, onProgress }: RuntimeResourceTask,
+    { signal, onProgress }: RuntimeResourceTask = {},
   ): Promise<string> {
     signal?.throwIfAborted()
     // 独立目录避免多个窗口并行写到或清理对方的暂存文件。

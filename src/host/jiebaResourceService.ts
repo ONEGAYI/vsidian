@@ -1,5 +1,5 @@
-// Jieba 适配层：保留 #239/#630 的设置源、npm 包内路径、本地读取、安装位置
-// 和分词状态。下载、锁版校验、暂存提交与目录打开共用运行资源服务（#791）。
+// Jieba 适配层：保留旧设置与 npm 包布局。安装、存量复核、目录定位均走
+// 运行资源服务；内置资源以原目录为准，接管不搬文件、不写迁移标记（#798）。
 import {
   JIEBA_MANIFEST_FILES,
   JIEBA_WASM_PACKAGE,
@@ -10,13 +10,11 @@ import {
   type JiebaSourceMode,
 } from '../shared/jiebaManifest'
 import { extractTarEntries } from './jiebaTar'
+import { t } from '../shared/i18n'
 import {
   RuntimeResourceService, type RuntimeResourcePort, type RuntimeResourceTask,
 } from './runtimeResourceService'
-export { sha256Hex } from './runtimeResourceService'
 
-/** globalStorage 相对路径（端口实现负责拼到存储根） */
-export const JIEBA_INSTALL_DIR = `${JIEBA_WASM_PACKAGE}/${JIEBA_WASM_VERSION}`
 const LEGACY_STAGING_DIR = `${JIEBA_WASM_PACKAGE}/.staging`
 
 /** #630 评审 C1：local 源单文件读取上限。锁定清单两文件合计约 4 MB，
@@ -61,8 +59,6 @@ export interface JiebaResourceState {
 
 export type JiebaSourceReader = () => { mode: JiebaSourceMode; customUrl: string; localPath: string }
 
-export type JiebaManifestEntry = JiebaManifestFile
-
 export class JiebaResourceService {
   private state: JiebaResourceState = {
     installed: false,
@@ -73,17 +69,22 @@ export class JiebaResourceService {
   private readonly listeners = new Set<() => void>()
   private readonly resource: RuntimeResourceService
   private revision = 0
+  private removing = false
 
   constructor(
     private readonly port: JiebaResourcePort,
     private readonly sourceOf: JiebaSourceReader,
     /** 清单注入（测试用小清单；生产缺省用锁定清单） */
-    private readonly manifest: readonly JiebaManifestEntry[] = JIEBA_MANIFEST_FILES,
+    private readonly manifest: readonly JiebaManifestFile[] = JIEBA_MANIFEST_FILES,
   ) {
     this.resource = new RuntimeResourceService(port, {
       owner: 'builtin', resource: JIEBA_WASM_PACKAGE, version: JIEBA_WASM_VERSION,
       platform: 'any', arch: 'any', files: manifest,
     })
+  }
+
+  get directory(): string {
+    return this.resource.directory
   }
 
   getState(): JiebaResourceState {
@@ -99,10 +100,10 @@ export class JiebaResourceService {
     for (const listener of this.listeners) listener()
   }
 
-  /** 启动校验和打开目录前的复核均不得覆盖期间已完成的安装或删除，
-   *  也不重播上次安装通知。 */
+  /** 启动、复制监听、打开目录可能重叠。只接收最新一轮，安装完成时另行裁决。 */
   private async checkInstalled(check: () => Promise<boolean>): Promise<boolean> {
-    const revision = this.revision
+    if (this.removing || this.state.status === 'downloading') return this.state.installed
+    const revision = ++this.revision
     const installed = await check()
     if (revision !== this.revision) return this.state.installed
     if (installed !== this.state.installed) {
@@ -116,16 +117,6 @@ export class JiebaResourceService {
     return this.checkInstalled(() => this.resource.verify())
   }
 
-  /** 目录删除（不存在视为成功——幂等清理）。幂等由两侧兑现：服务层
-   *  stat 前检避免常规路径对不存在目标发起删除（首次下载 staging/版本
-   *  目录均不存在，直接 rmdir 会以 ENOENT 误报下载失败）；实现侧仍须
-   *  容忍 FileNotFound（覆盖 stat→rmdir 竞态窗口）。 */
-  private async rmdirIfExists(path: string): Promise<void> {
-    if (await this.port.stat(path)) {
-      await this.port.rmdir(path)
-    }
-  }
-
   async openInstallDirectory(): Promise<void> {
     if (this.state.installed) await this.checkInstalled(() => this.resource.openDirectory())
   }
@@ -137,17 +128,22 @@ export class JiebaResourceService {
    * 失败或取消均复核已有副本，取消不报错。并发下载直接忽略。
    */
   async download(task: RuntimeResourceTask = {}): Promise<void> {
-    if (this.state.status === 'downloading') return
+    if (this.removing || this.state.status === 'downloading') return
+    this.revision++
     this.state = { ...this.state, status: 'downloading', notice: null }
     this.changed()
-    const source = this.sourceOf()
-    const local = source.mode === 'local'
+    let local = false
     try {
+      task.signal?.throwIfAborted()
+      const source = this.sourceOf()
+      local = source.mode === 'local'
       const version = local
-        ? await this.resource.install(await this.collectLocalFiles(source.localPath), task)
+        ? await this.installLocal(source.localPath, task)
         : await this.downloadRemote(source, task)
       // #239 旧固定暂存目录的孤儿文件不能混入新安装；仅成功后尽力清理。
-      await this.rmdirIfExists(LEGACY_STAGING_DIR).catch(() => {})
+      try {
+        if (await this.port.stat(LEGACY_STAGING_DIR)) await this.port.rmdir(LEGACY_STAGING_DIR)
+      } catch { /* 旧版暂存清理失败不改变本次提交结果。 */ }
       this.state = {
         ...this.state,
         installed: true,
@@ -162,16 +158,13 @@ export class JiebaResourceService {
           : { kind: 'download-failed', detail: errorMessage(error) },
       }
     } finally {
-      this.revision++
       this.state = { ...this.state, status: 'idle' }
       this.changed()
     }
   }
 
-  /** local 源文件收集（#630）：目录形态按 `目录/清单名` 逐文件读取（每
-   *  文件 stat 先行——缺文件报路径、超上限先拒，评审 C1）、普通文件按
-   *  npm tarball 解包提取 package/ 前缀条目。路径按宿主侧文件系统解析。 */
-  private async collectLocalFiles(localPath: string): Promise<Map<string, Uint8Array>> {
+  /** 外部目录只取清单名；npm 原包与 npmmirror 共用提取器。 */
+  private async installLocal(localPath: string, task: RuntimeResourceTask): Promise<string> {
     const plan = planJiebaLocalInstall(localPath)
     if (!plan.ok) {
       throw new Error(`invalid local path: ${plan.reason}`)
@@ -183,25 +176,26 @@ export class JiebaResourceService {
       throw new Error(`invalid local path: ${plan.path}`)
     }
     const rootStat = await this.port.statExternal(base)
+    task.signal?.throwIfAborted()
     if (rootStat === null) {
       throw new Error(`local path not accessible: ${plan.path}`)
     }
     if (rootStat.kind === 'directory') {
-      const files = new Map<string, Uint8Array>()
-      for (const file of this.manifest) {
+      return this.resource.installFiles(async file => {
         const filePath = `${base}/${file.name}`
         const fileStat = await this.port.statExternal(filePath)
+        task.signal?.throwIfAborted()
         if (fileStat === null || fileStat.kind !== 'file') {
           throw new Error(`local directory missing file: ${filePath}`)
         }
         assertWithinLocalLimit(file.name, fileStat.size)
-        const bytes = await this.port.readExternal(filePath)
-        files.set(file.name, bytes)
-      }
-      return files
+        return this.port.readExternal(filePath)
+      }, task)
     }
     assertWithinLocalLimit(base, rootStat.size)
-    return this.collectFromTarball(await this.port.readExternal(base))
+    const bytes = await this.port.readExternal(base)
+    task.signal?.throwIfAborted()
+    return this.resource.install(this.collectFromTarball(bytes), task)
   }
 
   private async downloadRemote(
@@ -239,13 +233,19 @@ export class JiebaResourceService {
 
   /** 删除已下载资源（引擎回退 builtin 由编辑器侧按 installed=false 处理） */
   async delete(): Promise<void> {
-    if (this.state.status === 'downloading') return
+    if (this.removing || this.state.status === 'downloading') return
+    this.removing = true
+    this.revision++
     try {
-      await this.rmdirIfExists(JIEBA_INSTALL_DIR)
-      this.revision++
+      if (await this.port.stat(this.directory) && !await this.resource.remove()) {
+        this.state = { ...this.state, installed: false }
+        throw new Error(t('host.jiebaDirectoryChanged'))
+      }
       this.state = { ...this.state, installed: false, notice: { kind: 'deleted' } }
     } catch (error) {
       this.state = { ...this.state, notice: { kind: 'delete-failed', detail: errorMessage(error) } }
+    } finally {
+      this.removing = false
     }
     this.changed()
   }
@@ -253,6 +253,8 @@ export class JiebaResourceService {
   /** 编辑器侧加载失败回报（wordSegment.loadResult）：宿主转发用户提示并
    *  记入 notice（资源在宿主侧校验通过、webview 运行时不兼容的场景） */
   reportLoadFailed(detail?: string): void {
+    // notice 会随着 state 再送到所有编辑器，不能把同次失败回报再次广播。
+    if (!this.state.installed || this.state.notice?.kind === 'load-failed') return
     this.state = { ...this.state, notice: { kind: 'load-failed', detail } }
     this.changed()
   }

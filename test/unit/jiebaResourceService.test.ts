@@ -7,23 +7,22 @@
 import { gzipSync } from 'node:zlib'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  JIEBA_INSTALL_DIR,
   JIEBA_LOCAL_READ_LIMIT_BYTES,
   JiebaResourceService,
-  sha256Hex,
-  type JiebaManifestEntry,
   type JiebaResourcePort,
 } from '../../src/host/jiebaResourceService'
 import { extractTarEntries } from '../../src/host/jiebaTar'
 import {
-  RuntimeResourceService, fetchResourceBytes, type RuntimeResourceManifest,
+  RuntimeResourceService, fetchResourceBytes, sha256Hex, type RuntimeResourceManifest,
 } from '../../src/host/runtimeResourceService'
-import { planJiebaDownload, planJiebaLocalInstall } from '../../src/shared/jiebaManifest'
+import { planJiebaDownload, planJiebaLocalInstall, type JiebaManifestFile } from '../../src/shared/jiebaManifest'
 
+// 存量路径不能从新实现派生，否则错误搬迁也会在测试中一同改道。
+const JIEBA_INSTALL_DIR = 'jieba-wasm/2.4.0'
 const STAGING_DIR = 'jieba-wasm/.staging'
 const PAYLOAD_A = new TextEncoder().encode('jieba test payload a')
 
-const MINIFEST_ONE_FILE: readonly JiebaManifestEntry[] = [
+const MINIFEST_ONE_FILE: readonly JiebaManifestFile[] = [
   { name: 'a.js', npmPath: 'pkg/web/a.js', sha256: sha256Hex(PAYLOAD_A), size: PAYLOAD_A.length },
 ]
 
@@ -434,6 +433,100 @@ describe('JiebaResourceService.delete（真实 fs 语义下）', () => {
     await service.delete()
     expect(service.getState().notice?.kind).toBe('deleted')
     expect(service.getState().installed).toBe(false)
+  })
+})
+
+describe('Jieba 存量接管（#798）', () => {
+  const directory = JIEBA_INSTALL_DIR
+  const installed = directory + '/a.js'
+
+  it('直接接管旧版只读目录，启动与打开不读下载源；离线重装失败仍能使用原件', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    await fs.mkdirp(directory)
+    await fs.write(installed, PAYLOAD_A)
+    const readOnly = async (): Promise<never> => { throw new Error('read only') }
+    const fetch = vi.spyOn(fs, 'fetchBytes')
+    const mkdir = vi.spyOn(fs, 'mkdirp').mockImplementation(readOnly)
+    const rename = vi.spyOn(fs, 'rename').mockImplementation(readOnly)
+    const remove = vi.spyOn(fs, 'rmdir').mockImplementation(readOnly)
+    const source = vi.fn(() => ({ mode: 'local' as const, localPath: 'D:/old.tgz', customUrl: '' }))
+    fs.externalFiles.set('D:/old.tgz', buildTarball([['package/pkg/web/a.js', PAYLOAD_A]]))
+    const service = new JiebaResourceService(fs, source, MINIFEST_ONE_FILE)
+    expect(await service.verifyInstalled()).toBe(true)
+    await service.openInstallDirectory()
+    expect(source).not.toHaveBeenCalled()
+    expect(mkdir).not.toHaveBeenCalled()
+    expect(service.getState()).toMatchObject({ installed: true, notice: null })
+    await service.download()
+    expect(service.getState()).toMatchObject({ installed: true, notice: { kind: 'install-failed', detail: 'read only' } })
+    await service.openInstallDirectory()
+    expect(fs.reveal.mock.calls).toEqual([[directory], [directory]])
+    expect(fetch).not.toHaveBeenCalled()
+    expect(rename).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+    expect(fs.files.get(installed)).toBe(PAYLOAD_A)
+  })
+
+  it('后一次复核发现损坏时，迟到的启动检查不能把资源重新标成可用', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    const service = createService(fs)
+    let release!: () => void
+    const stale = new Promise<Uint8Array>(resolve => { release = () => resolve(PAYLOAD_A) })
+    const read = vi.spyOn(fs, 'read').mockReturnValueOnce(stale)
+    const startup = service.verifyInstalled()
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+    expect(await service.verifyInstalled()).toBe(false)
+    release()
+    expect(await startup).toBe(false)
+    expect(service.getState().installed).toBe(false)
+  })
+
+  it('设置页确认删除后资源若已变动，不删除未通过复核的文件', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    await fs.mkdirp(directory)
+    await fs.write(installed, PAYLOAD_A)
+    const service = createService(fs)
+    expect(await service.verifyInstalled()).toBe(true)
+    const modified = new Uint8Array(PAYLOAD_A.length)
+    await fs.write(installed, modified)
+    await service.delete()
+    expect(service.getState()).toMatchObject({ installed: false, notice: { kind: 'delete-failed' } })
+    expect(fs.files.get(installed)).toBe(modified)
+  })
+
+  it('装载失败回报经状态广播回流时只通知一次，不重试到死循环', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    const service = createService(fs)
+    await service.download()
+    const notified = vi.fn()
+    service.onStateChanged(notified)
+    service.reportLoadFailed('wasm init')
+    service.reportLoadFailed('wasm init')
+    expect(notified).toHaveBeenCalledOnce()
+    expect(service.getState().notice?.kind).toBe('load-failed')
+  })
+
+  it('从目录读取中取消后不再采集后续文件，保留原件且不报错', async () => {
+    const fs = new FakeVscodeFs(PAYLOAD_A)
+    const other = { ...MINIFEST_ONE_FILE[0], name: 'b.wasm', npmPath: 'pkg/web/b.wasm' }
+    const manifest = [...MINIFEST_ONE_FILE, other]
+    await fs.mkdirp(directory)
+    fs.externalDirs.add('D:/offline')
+    for (const file of manifest) {
+      await fs.write(directory + '/' + file.name, PAYLOAD_A)
+      fs.externalFiles.set('D:/offline/' + file.name, PAYLOAD_A)
+    }
+    const controller = new AbortController()
+    const read = vi.spyOn(fs, 'readExternal').mockImplementationOnce(async () => {
+      controller.abort()
+      return PAYLOAD_A
+    })
+    const service = new JiebaResourceService(fs,
+      () => ({ mode: 'local', localPath: 'D:/offline', customUrl: '' }), manifest)
+    await service.download({ signal: controller.signal })
+    expect(read).toHaveBeenCalledExactlyOnceWith('D:/offline/a.js')
+    expect(service.getState()).toMatchObject({ installed: true, status: 'idle', notice: null })
+    expect([...fs.dirs]).toEqual([directory])
   })
 })
 

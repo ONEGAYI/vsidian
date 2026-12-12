@@ -93,7 +93,17 @@
 
 启动与文件监听只核对已登记的目录。目录内多出未知文件、链接、缺失核准文件或摘要不符，整版不可用。ZIP 为本组件单版或所有已验证版本的标准 ZIP32 存储包（最多 512 MiB）；只接受平台导出的完整原包。先校验全部条目，再逐版经 V05 暂存提交。完成提交后取消不会删除已验证副本。只通过宿主选择器指定导入、导出和自定义目录，不跨组件搬运。
 
-验证入口：`npx vitest run test/unit/addonWiring.test.ts` 覆盖公开入口、停用预下载、版本选择、目录迁移、ZIP 与失效；`VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=附加组件运行资源` 运行 `npm run test:integration`，在真实 VS Code 宿主验证目录监听、半包、复制完成后读取及篡改失效。Jieba 存量适配归 V07。
+验证入口：`npx vitest run test/unit/addonWiring.test.ts` 覆盖公开入口、停用预下载、版本选择、目录迁移、ZIP 与失效；`VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=附加组件运行资源` 运行 `npm run test:integration`，在真实 VS Code 宿主验证目录监听、半包、复制完成后读取及篡改失效。
+
+#### Jieba 存量原位接管（V07，#798）
+
+内置清单直接使用执行宿主的 `globalStorage/jieba-wasm/2.4.0`。不复制、不写迁移标记、不改设置键。目录监听不可用时仍从原路径启动复核。jsDelivr、npmmirror、自定义 HTTPS、本地目录和 npm `.tgz` 都由运行资源服务按清单暂存、校验及提交。取消或失败后复核原件；无合格副本才回退内置分词。移除前确认主机和版本，再复核目录，避免误删混入的文件。
+
+2026-12-12 在 Windows / VS Code 1.82.3 验证：
+
+- **跨构建重启**：在独立用户目录的普通窗口用 `fb232dfe` 宿主从真实 npm 包安装，保存 jieba 引擎、自定义下载源、URL 和本地路径。关闭后换用本次构建，沿用该用户目录。扩展宿主的下载请求为零，四项设置和两个文件的修改时间不变，Webview 报告 `jiebaEngine=jieba`、`paint.textVisible=true`。再分别通过 npmmirror 和自定义 HTTPS 源重装，均复用原件。跨重启须使用普通窗口，1.82.3 的 `--extensionTestsPath` 模式不持久化这些设置。
+- **运行中恢复**：设置 `VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=jieba 端到端,附加组件运行资源` 后运行 `npm run test:integration`。本次另将 `VSIDIAN_TEST_JIEBA_TGZ` 指向 [jieba-wasm 2.4.0 原包](https://registry.npmmirror.com/jieba-wasm/-/jieba-wasm-2.4.0.tgz)的本地绝对路径。两项通过，覆盖 jsDelivr、本地目录、重装失败、额外文件保护、等长损坏与修复后的实际引擎和正文绘制。未指定本地包时从目录修复。
+- **故障与取消**：`npx vitest run test/unit/jiebaResourceService.test.ts test/unit/jiebaResourceWiring.test.ts test/unit/wordMotion.test.ts` 覆盖只读目录、监听失败、过期检查、取消、打开目录命令、移除确认及迟到的 Webview 加载结果。系统文件管理器表现与 Remote SSH 见[人工验证清单](manual-verification.md)。
 
 ### 5.2 设置操作（Q10、Q31）
 
