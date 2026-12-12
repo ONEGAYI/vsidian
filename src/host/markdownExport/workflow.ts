@@ -5,6 +5,8 @@ import {
 import { lstat, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { isMarkdownFilePath } from '../../shared/pdfExportBatch'
+import { t } from '../../shared/i18n'
+import type { MarkdownPublicationGuard } from './converterSession'
 import { MarkdownExportEngineError, type MarkdownExportDirectoryResult, type MarkdownExportDirectoryRunner, type MarkdownExportRunner } from './engine'
 
 type WorkflowInput = Omit<Parameters<MarkdownExportRunner>[0], 'vaultRoot' | 'vaultIdentity' | 'stagingWrites'> & {
@@ -250,8 +252,13 @@ function copyIntoHandle(source: number, target: number): void {
 
 async function publishDirectory(
   staging: PublishedEntry, target: PublishedEntry, subdirName?: string, signal?: AbortSignal, onCleanupError?: (error: unknown) => void,
+  guard?: MarkdownPublicationGuard,
 ): Promise<void> {
   const published: PublishedEntry[] = []
+  function checkPublication(): void {
+    throwIfCancelled(signal)
+    if (guard && !guard.current()) throw new MarkdownExportEngineError('failed', t('host.exportPreflight.expired'))
+  }
   function createDirectory(parent: PublishedEntry, name: string): PublishedEntry {
     const path = join(parent.path, name)
     assertDirectoryChain(parent)
@@ -323,8 +330,10 @@ async function publishDirectory(
   async function publishEntries(sourceDir: PublishedEntry, parent: PublishedEntry): Promise<void> {
     const names = await readdir(sourceDir.path)
     const checkParents = () => {
+      // 异步返回后先核验路径，不能让同时发生的撤权掩盖暂存目录被替换、误删他人文件。
       assertDirectoryChain(parent)
       assertDirectoryChain(sourceDir, changedStaging)
+      checkPublication()
     }
     checkParents()
     for (const name of names) {
@@ -342,9 +351,9 @@ async function publishDirectory(
     }
   }
   try {
-    throwIfCancelled(signal)
+    checkPublication()
     await publishEntries(staging, subdirName === undefined ? target : createDirectory(target, subdirName))
-    throwIfCancelled(signal)
+    checkPublication()
   } catch (error) {
     // Node 18 无相对目录句柄的 *at 操作；逐级核验与删除放在同一同步段。
     for (const { path, info, parent } of published.reverse()) {
@@ -409,6 +418,7 @@ export async function exportSavedMarkdownDirectory(input: DirectoryWorkflowInput
     const stage = await stageDirectory(target, direct, onCleanupError)
     const staging = stage.path
     let discardStage = true
+    let publication: MarkdownPublicationGuard | undefined
     function preserveStage(error: unknown): void {
       discardStage = false
       onCleanupError?.(error)
@@ -419,7 +429,7 @@ export async function exportSavedMarkdownDirectory(input: DirectoryWorkflowInput
       const result = await run({
         ...processInput, vaultRoot: canonicalVault, startAt: canonicalStart, destination: staging, onProgress: progress,
         vaultIdentity: { canonicalRoot: canonicalVault, dev: vaultInfo.dev, ino: vaultInfo.ino },
-        stagingWrites: { exclusiveOutput: true, onOutputChanged: preserveStage },
+        stagingWrites: { exclusiveOutput: true, onOutputChanged: preserveStage, holdForPublication: guard => { publication = guard } },
       })
       throwIfCancelled(signal)
       if (result.failed) throw new MarkdownExportDirectoryFailure(result)
@@ -434,12 +444,13 @@ export async function exportSavedMarkdownDirectory(input: DirectoryWorkflowInput
         if (names.some(name => name !== ownStage)) throw new MarkdownExportWorkflowError('output-exists')
       }
       assertDirectoryChain(stage, changedStaging)
-      await publishDirectory(stage, target, subdirName, signal, onCleanupError)
+      await publishDirectory(stage, target, subdirName, signal, onCleanupError, publication)
       return { ...result, destination: subdirName ? join(destinationDir, subdirName) : destinationDir }
     } catch (error) {
       if (error instanceof StagedEntryChanged) preserveStage(error)
       throw error
     } finally {
+      try { await publication?.release() } catch (error) { onCleanupError?.(error) }
       if (discardStage) {
         try {
           assertDirectoryChain(stage)
