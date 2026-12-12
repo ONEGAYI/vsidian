@@ -4,6 +4,8 @@ import type { RendererBinding, RendererReply, RendererRequest, ReferenceResult }
 import type { PermissionRequest, PermissionService } from './permissionService'
 import type { RendererOrigin, RendererReferences } from './rendererReferences'
 import { RendererDependencies, type RendererDependency } from './rendererDependencies'
+import type { RendererExecution } from './rendererExecution'
+import type { ExecutionResult } from '../shared/rendererExecution'
 
 interface Lease {
   binding: RendererBinding
@@ -12,6 +14,7 @@ interface Lease {
   requests: Map<string, PermissionRequest>
   reads: Map<string, RendererDependency>
   watches: Map<number, { dispose(): void }>
+  runs: Map<number, AbortController>
   requesting: number
   stop?(): void
 }
@@ -26,6 +29,7 @@ export class RendererSourceHost {
     private readonly resolve: (binding: RendererBinding) => Promise<RendererOrigin | undefined>,
     private readonly send: (reply: RendererReply) => void,
     readonly dependencies = new RendererDependencies(),
+    private readonly execution?: Pick<RendererExecution, 'handle'>,
   ) {}
 
   private release(id: string): void {
@@ -34,6 +38,7 @@ export class RendererSourceHost {
     this.leases.delete(id)
     lease.stop?.()
     for (const watch of lease.watches.values()) watch.dispose()
+    for (const run of lease.runs.values()) run.abort()
   }
 
   clear(): void {
@@ -43,7 +48,7 @@ export class RendererSourceHost {
   private async bind(id: string, binding: RendererBinding): Promise<void> {
     if (this.leases.has(id)) return
     const lease: Lease = { binding, token: randomUUID(), requests: new Map(), requesting: 0,
-      reads: new Map(), watches: new Map() }
+      reads: new Map(), watches: new Map(), runs: new Map() }
     this.leases.set(id, lease)
     const origin = await this.resolve(binding).catch(() => undefined)
     if (this.leases.get(id) !== lease) return
@@ -55,7 +60,7 @@ export class RendererSourceHost {
     lease.origin = {
       ...origin,
       current: () => this.leases.get(id) === lease && origin.current(),
-      track: query => lease.requests.set(query.target, query),
+      track: query => lease.requests.set(JSON.stringify([query.operation, query.target, query.program]), query),
       readDependency: (reference, dependency) => lease.reads.set(reference, dependency),
     }
     lease.stop = this.permissions.onChange(change => {
@@ -93,7 +98,31 @@ export class RendererSourceHost {
       lease.watches.set(watchId, watch)
       return watch.ready
     }
-    const { reqId, action, reference } = message
+    const { reqId } = message
+    if (message.kind === 'rendererSource.cancel') {
+      if (matches) lease.runs.get(reqId)?.abort()
+      return
+    }
+    if (message.kind === 'rendererSource.execute') {
+      let result: ExecutionResult = { status: 'expired', diagnostics: [] }
+      if (matches && lease.origin?.current() && this.execution && !lease.runs.has(reqId)) {
+        const controller = new AbortController()
+        lease.runs.set(reqId, controller)
+        if (message.command.action === 'request') lease.requesting++
+        try {
+          result = await this.execution.handle(lease.origin, message.command, controller.signal)
+        } catch {
+          result = { status: 'unavailable', diagnostics: [] }
+        } finally {
+          lease.runs.delete(reqId)
+          if (message.command.action === 'request') lease.requesting--
+        }
+        if (!lease.origin.current()) result = { status: 'expired', diagnostics: [] }
+      }
+      this.send({ kind: 'rendererSource.executed', id, reqId, result })
+      return
+    }
+    const { action, reference } = message
     let result: ReferenceResult = { status: 'expired' }
     if (matches && lease.origin?.current()) {
       if (action === 'request') lease.requesting++

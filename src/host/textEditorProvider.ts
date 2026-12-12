@@ -108,7 +108,8 @@ import { ImageRefreshCoordinator } from './imageRefreshCoordinator'
 import { resolveWorkspaceImage, statImageTarget } from './workspaceImage'
 import { ImageAccessService, externalImagePath, sourceImageTargets, type ImageGrantChoice } from './imageAccess'
 import { createPermissionWiring, type PermissionWiring } from './permissionWiring'
-import { RendererReferences, type RendererOrigin } from './rendererReferences'
+import type { RendererOrigin } from './rendererReferences'
+import { createRendererExecution } from './rendererExecutionWiring'
 import { RendererSourceHost } from './rendererSourceHost'
 import { scanFenceSpans } from '../shared/mermaid'
 import type { RendererBinding, RendererReply } from '../shared/rendererReferences'
@@ -172,6 +173,7 @@ export interface SettingsWiring {
   keybindings: KeybindingService
   page: SettingsPageHandle
   permissions: PermissionWiring
+  rendering?: ReturnType<typeof createRendererExecution>
   /** #236 查找选项持久化（workspaceState 工作区级记忆）：get 应答与
    *  set 保存后广播的存储权威 */
   findOptions: FindOptionsStore
@@ -571,13 +573,7 @@ export function createTextEditorProvider(
 } {
   const sessions = new Map<string, SessionEntry>()
   const permissions = settings?.permissions ?? createPermissionWiring(context)
-  const references = new RendererReferences(permissions.service, async paths => {
-    const options = (['once', 'file', 'directory'] as const).map(kind => ({ title: t(`imageAccess.${kind}`), kind }))
-    const chosen = await vscode.window.showWarningMessage(t('rendererAccess.confirm', { consumer: paths.consumer }), {
-      modal: true, detail: t('rendererAccess.detail', { host: permissions.host, ...paths }),
-    }, ...options)
-    return chosen?.kind
-  })
+  const { references, execution } = settings?.rendering ?? createRendererExecution(permissions, addons)
   let testImageChoice: ImageGrantChoice | undefined
   const imageAccess = new ImageAccessService(permissions.service, async paths => {
     if (process.env.VSIDIAN_TEST_HOOKS === '1') {
@@ -4817,6 +4813,8 @@ export function createTextEditorProvider(
             case 'rendererSource.release':
             case 'rendererSource.watch':
             case 'rendererSource.unwatch':
+            case 'rendererSource.execute':
+            case 'rendererSource.cancel':
             case 'rendererSource.access': {
               if (!retentionHandle.pageReady) return
               retentionHandle.rendererSources ??= new RendererSourceHost(references, permissions.service,
@@ -4824,7 +4822,7 @@ export function createTextEditorProvider(
                 reply => {
                   if (!webviewPanel.visible && reply.kind === 'rendererSource.invalidate') hiddenRendererChanges.add(reply)
                   send(reply)
-                })
+                }, undefined, execution)
               if (message.kind === 'rendererSource.watch') void retentionHandle.rendererSources.dependencies.setVisible(webviewPanel.visible)
               void retentionHandle.rendererSources.handle(message)
               return

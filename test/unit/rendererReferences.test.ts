@@ -6,6 +6,7 @@ import { PermissionService, type PermissionGrant } from '../../src/host/permissi
 import { RendererReferences } from '../../src/host/rendererReferences'
 import { addonPermissionConsumer } from '../../src/shared/permissions'
 import { RendererSourceHost } from '../../src/host/rendererSourceHost'
+import type { RendererExecution } from '../../src/host/rendererExecution'
 import { RendererDependencies } from '../../src/host/rendererDependencies'
 import type { RendererBinding, RendererReply } from '../../src/shared/rendererReferences'
 import { isHostToWebview, isWebviewToHost } from '../../src/shared/protocol'
@@ -166,7 +167,7 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
     expect(await bind(source, 'one.graph', 'ssh-b', 1)).not.toBe(key)
   })
 
-  async function subscribedHost() {
+  async function subscribedHost(execution?: Pick<RendererExecution, 'handle'>) {
     const replies: RendererReply[] = []
     const close = vi.fn()
     let emit!: (name: string | null) => void
@@ -175,7 +176,7 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
       return close
     })
     const deps = new RendererDependencies(start)
-    const host = new RendererSourceHost(service, permissions, async () => origin(), reply => replies.push(reply), deps)
+    const host = new RendererSourceHost(service, permissions, async () => origin(), reply => replies.push(reply), deps, execution)
     const binding: RendererBinding = {
       addonId: 'one.graph', providerId: 'one.graph/id', generation: 2, mode: 'reading', language: 'chart',
       code: 'same.csv', from: 4, version: 1, target: { kind: 'reading', occurrence: 'B' },
@@ -192,8 +193,39 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
     const watch = { kind: 'rendererSource.watch', ...key, watchId: 2, reference: './same.csv' } as const
     const stop = { kind: 'rendererSource.unwatch', ...key, watchId: 2 } as const
     const notice = { kind: 'rendererSource.dependency', id, watchId: 2, change: 'changed' } as const
-    return { host, deps, read, watch, stop, notice, replies, start, close, emit: (name: string | null) => emit(name) }
+    return { host, deps, key, read, watch, stop, notice, replies, start, close, emit: (name: string | null) => emit(name) }
   }
+
+  it('#802/#804 同一来源撤权同时收回文件监听与在途执行，不回填迟到产物', async () => {
+    let finish!: () => void
+    const cancelled = vi.fn()
+    const handle = vi.fn<RendererExecution['handle']>(async (note, _command, signal) => {
+      // 同一目标另有程序身份，不能覆盖此前的文件读取授权。
+      note.track?.({ consumer: addonPermissionConsumer(note.addonId), operation: 'execute',
+        source: note.source, target: outside, program: 'draw' })
+      signal.addEventListener('abort', cancelled, { once: true })
+      await new Promise<void>(resolve => { finish = resolve })
+      return { status: 'ok', outputs: [], diagnostics: [] }
+    })
+    const { host, key, read, watch, replies, close } = await subscribedHost({ handle })
+    try {
+      choose.mockResolvedValueOnce('file')
+      expect(await read(outside, 'request')).toMatchObject({ result: { status: 'allowed' } })
+      await host.handle({ ...watch, reference: outside })
+      const pending = host.handle({ ...key, kind: 'rendererSource.execute', reqId: 3,
+        command: { action: 'run', job: { inputs: [], steps: [{ tool: 'draw', outputs: [] }] } } })
+      expect(handle).toHaveBeenCalledOnce()
+      await permissions.revoke(permissions.list()[0]!.id)
+      expect(close).toHaveBeenCalledOnce()
+      expect(cancelled).toHaveBeenCalledOnce()
+      finish()
+      await pending
+      expect(replies).toEqual([
+        { kind: 'rendererSource.invalidate', id: key.id },
+        { kind: 'rendererSource.executed', id: key.id, reqId: 3, result: { status: 'expired', diagnostics: [] } },
+      ])
+    } finally { finish?.(); host.clear() }
+  })
 
   it('#804 订阅不是探测口：只接受本次读回的引用；查询、缺失、未批准和仅本次均不建立监听', async () => {
     const { host, deps, read, watch, stop, notice, replies, start } = await subscribedHost()

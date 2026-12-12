@@ -1,5 +1,7 @@
 import { access, constants, realpath, stat } from 'node:fs/promises'
-import { basename, delimiter, dirname, isAbsolute, join, normalize, relative, sep } from 'node:path'
+import type { BigIntStats } from 'node:fs'
+import { basename, delimiter, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
+import { isProgramProfile, type AddonProgramProfile } from '../../shared/rendererExecution'
 import {
   isToolName, type AddonToolManager, type AddonToolState, type ToolCandidate, type ToolCommand, type ToolReply,
 } from '../../shared/addonTools'
@@ -21,6 +23,14 @@ interface ToolLocation {
   realPath: string
   identity: string
 }
+
+export interface RendererProgram extends ToolLocation {
+  readonly profile: AddonProgramProfile
+  readonly runtimeIdentity: readonly string[]
+  readonly runtimeRoot: string
+}
+
+export const toolFileIdentity = (info: BigIntStats) => [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':')
 
 const windows = process.platform === 'win32'
 const filename = (tool: string) => windows ? tool + '.exe' : tool
@@ -48,7 +58,7 @@ function candidate({ path }: ToolLocation): ToolCandidate {
 
 /** 一次组件注册一份。只找文件，不启动候选（包括 --version），不写授权和工作区设置。 */
 export class AddonToolSession {
-  private readonly tools = new Set<string>()
+  private readonly tools = new Map<string, AddonProgramProfile | undefined>()
   private readonly listeners = new Set<(state: AddonToolState) => void>()
   private disposed = false
 
@@ -56,9 +66,14 @@ export class AddonToolSession {
     private readonly fault: (error: unknown) => void) {}
 
   readonly manager: AddonToolManager = {
-    register: tool => {
+    register: (tool, profile) => {
       if (this.disposed || !isToolName(tool) || this.tools.has(tool)) return false
-      this.tools.add(tool)
+      if (profile !== undefined && !isProgramProfile(profile)) return false
+      this.tools.set(tool, profile && {
+        args: [...profile.args], runtime: [...(profile.runtime ?? [])],
+        runtimePaths: Object.fromEntries(Object.entries(profile.runtimePaths ?? {}).map(([key, paths]) => [key, [...paths]])),
+        windowsRuntimeAlias: profile.windowsRuntimeAlias,
+      })
       return true
     },
     check: async tool => (await this.check(tool))?.state,
@@ -91,7 +106,7 @@ export class AddonToolSession {
       const info = await stat(realPath, { bigint: true })
       if (!info.isFile()) return
       await access(realPath, constants.X_OK)
-      const identity = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':')
+      const identity = toolFileIdentity(info)
       return { path, realPath, identity }
     } catch { return undefined }
   }
@@ -132,6 +147,35 @@ export class AddonToolSession {
   /** V12 只传本组件登记的名称。调用前后仍须核对来源、执行权限、文件身份与运行代次。 */
   async resolve(tool: string): Promise<ToolLocation | undefined> {
     return (await this.check(tool))?.location
+  }
+
+  /** 只接受组件宿主声明、用户已保存的组合。安装清单最多从 bin/<平台> 回到安装根。 */
+  async program(tool: string): Promise<RendererProgram | undefined> {
+    const profile = this.tools.get(tool)
+    if (!profile) return
+    const location = await this.resolve(tool)
+    if (!location) return
+    const bin = dirname(location.path)
+    const depth = canonical(basename(bin)) === 'bin' ? 1 : canonical(basename(dirname(bin))) === 'bin' ? 2 : 0
+    const roots = await this.blockedRoots()
+    const files = profile.runtime ?? []
+    let runtimeRoot = bin
+    const runtimeIdentity: string[] = []
+    let size = 0n
+    try {
+      for (const file of files) {
+        const target = resolve(bin, file)
+        if (file.startsWith('../'.repeat(depth + 1)) || excluded(target, roots) ||
+          relative(target, await realpath(target))) return
+        const folder = resolve(bin, file.startsWith('../../') ? '../..' : file.startsWith('../') ? '..' : '.')
+        if (dirname(folder) === folder) return
+        if (folder.length < runtimeRoot.length) runtimeRoot = folder
+        const info = await stat(target, { bigint: true })
+        if (!info.isFile() || info.nlink !== 1n || (size += info.size) > 256_000_000n) return
+        runtimeIdentity.push(toolFileIdentity(info))
+      }
+    } catch { return }
+    if (this.tools.get(tool) === profile) return { ...location, profile, runtimeRoot, runtimeIdentity }
   }
 
   async run(command: ToolCommand, current: () => boolean): Promise<ToolReply> {

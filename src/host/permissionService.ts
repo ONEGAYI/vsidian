@@ -8,6 +8,8 @@ export interface PermissionRequest {
   operation: PermissionOperation
   source: string
   target: string
+  /** 仅执行记录携带；多调用名、文件身份或固定参数变化均不继承旧授权。 */
+  program?: string
 }
 
 export interface PermissionGrant extends PermissionRequest {
@@ -56,7 +58,7 @@ function validRecord(r: PermissionGrant): boolean {
 }
 
 function recordKey(r: PermissionGrant): string {
-  return JSON.stringify([r.consumer, r.operation, r.source, r.scope ?? 'note', r.workspace, r.kind, r.target])
+  return JSON.stringify([r.consumer, r.operation, r.source, r.scope ?? 'note', r.workspace, r.kind, r.target, r.program])
 }
 
 /** 本机权限表。记录号在本次激活内不复用，晚到的 UI 操作无法指向一条新权限。
@@ -128,7 +130,7 @@ export class PermissionService {
   }
 
   private matches(r: PermissionGrant, request: PermissionRequest): boolean {
-    if (r.operation !== request.operation || r.consumer !== request.consumer) return false
+    if (r.operation !== request.operation || r.consumer !== request.consumer || r.program !== request.program) return false
     if (r.kind === 'directory' ? !inside(r.target, request.target) : r.target !== request.target) return false
     switch (r.scope) {
       case 'global': return true
@@ -184,13 +186,34 @@ export class PermissionService {
     }
   }
 
-  /** 经宿主确认的单篇授权。当前来源失效时不提交排队的操作。 */
-  grant(request: PermissionRequest, kind: PermissionTarget, current = () => true): Promise<number | undefined> {
+  workspace(source: string): string | undefined {
+    const root = this.workspaceOf(source)
+    return root && validPath(root) && inside(root, source) ? root : undefined
+  }
+
+  /** 只有明确选择来源目录或工作区的程序许可才带编译根；不授予普通引用读取。 */
+  compilationRoot(request: PermissionRequest): string | undefined {
+    if (request.operation !== 'execute') return
+    const id = this.find(request)
+    const grant = id === undefined ? undefined : this.records.get(id)
+    return grant?.scope === 'directory' ? path.dirname(grant.source)
+      : grant?.scope === 'workspace' ? grant.workspace : undefined
+  }
+
+  /** 默认单篇。执行确认一次展示真实作用范围，避免先记单篇、再异步扩大。 */
+  grant(request: PermissionRequest, kind: PermissionTarget, current = () => true,
+    scope: 'note' | 'directory' | 'workspace' = 'note'): Promise<number | undefined> {
     const { consumer, operation, source, target } = request
     const grant: PermissionGrant = { host: this.host, consumer, operation, source, kind,
       target: kind === 'directory' ? path.dirname(target) : target }
+    if (kind === 'program') {
+      grant.program = request.program
+      grant.scope = scope
+      if (scope === 'workspace') grant.workspace = this.workspace(source)
+    }
     return this.write(async () => {
       if (!current() || !validRecord(grant) || !validPath(target)) return
+      if (grant.workspace && grant.workspace !== this.workspace(source)) return
       const existing = this.find(request)
       if (existing !== undefined) return existing
       const id = ++this.seq

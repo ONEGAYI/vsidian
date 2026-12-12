@@ -327,6 +327,8 @@ export async function run() {
         assert.equal(call.external, 'permission-required')
         assert.equal(call.silent, 'denied')
         assert.equal(call.forged, 'expired')
+        assert.equal(call.checked, 'unconfigured')
+        assert.equal(call.simulated, 'denied')
       }
       if (aliases) control.update?.(null)
     } else {

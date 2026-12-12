@@ -1,4 +1,5 @@
 import type { AddonRendererMode } from './addonRenderers'
+import { isExecutionCommand, isExecutionResult, type ExecutionCommand, type ExecutionResult } from './rendererExecution'
 
 /** 平台签发的围栏实例句柄。仅原对象可用；不序列化、不可跨组件或跨挂载复用。 */
 export interface AddonRendererSource {
@@ -67,11 +68,14 @@ export type RendererRequest =
   | (Credential & { kind: 'rendererSource.access'; reqId: number; action: ReferenceAction; reference: string })
   | (Credential & { kind: 'rendererSource.watch'; watchId: number; reference: string })
   | (Credential & { kind: 'rendererSource.unwatch'; watchId: number })
+  | (Credential & { kind: 'rendererSource.execute'; reqId: number; command: ExecutionCommand })
+  | (Credential & { kind: 'rendererSource.cancel'; reqId: number })
 
 export type RendererReply =
   | { kind: 'rendererSource.bound'; id: string; token?: string; partition?: string; reason?: 'no-source' | 'expired' }
   | { kind: 'rendererSource.invalidate'; id: string }
   | { kind: 'rendererSource.dependency'; id: string; watchId: number; change: AddonRendererDependencyChange['kind'] }
+  | { kind: 'rendererSource.executed'; id: string; reqId: number; result: ExecutionResult }
   | { kind: 'rendererSource.result'; id: string; reqId: number; result: ReferenceResult }
 
 const short = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 2048
@@ -81,6 +85,10 @@ export function isRendererRequest(value: unknown): value is RendererRequest {
   const m = value as RendererRequest
   if (!short(m?.id)) return false
   if (m.kind === 'rendererSource.release') return true
+  if (m.kind === 'rendererSource.execute' || m.kind === 'rendererSource.cancel') {
+    return index(m.reqId) && short(m.token) && short(m.addonId) && index(m.generation) &&
+      (m.kind === 'rendererSource.cancel' || isExecutionCommand(m.command))
+  }
   if (m.kind === 'rendererSource.access' || m.kind === 'rendererSource.watch' || m.kind === 'rendererSource.unwatch') {
     if (!short(m.token) || !short(m.addonId) || !index(m.generation)) return false
     if (m.kind === 'rendererSource.unwatch') return index(m.watchId)
@@ -101,6 +109,7 @@ export function isRendererReply(value: unknown): value is RendererReply {
   const m = value as RendererReply
   if (!short(m?.id)) return false
   if (m.kind === 'rendererSource.invalidate') return true
+  if (m.kind === 'rendererSource.executed') return index(m.reqId) && isExecutionResult(m.result)
   if (m.kind === 'rendererSource.dependency') return index(m.watchId) &&
     (m.change === 'changed' || m.change === 'deleted' || m.change === 'inaccessible')
   if (m.kind === 'rendererSource.bound') return short(m.token)

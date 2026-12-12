@@ -660,6 +660,7 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
         ? {
             renderers: {
               references: rendererSources?.forAddon(loadRecord.addonId, loadRecord.generation, () => isLoadActive(loadRecord)),
+              execution: rendererSources?.executionFor(loadRecord.addonId, loadRecord.generation, () => isLoadActive(loadRecord)),
               register: (spec: AddonRendererRegistration) => {
                 const bridge = env.addonRenderers!
                 if (!isLoadActive(loadRecord)) {

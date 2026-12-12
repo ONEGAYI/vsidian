@@ -81,6 +81,7 @@
     - [`settings-scope` 作用范围解析与存储](#settings-scope)
   - [5. 渲染提供者](#5-渲染提供者)
     - [`renderer-aliases` 按提供者匹配大小写与热更新别名](#renderer-aliases)
+    - [`renderer-execution` 按来源和程序授权的受控执行](#renderer-execution)
     - [`renderer-references` 以围栏实际来源读取文件](#renderer-references)
     - [`renderer-dependencies` 订阅已读依赖与区分缓存来源](#renderer-dependencies)
     - [`renderers-register` 渲染提供者注册](#renderers-register)
@@ -2178,7 +2179,7 @@ export interface AddonStorageFsPort {
 /** 宿主的 setup 代次内有效。手动停用不影响配置；不接受工作区路径、参数或命令行。 */
 export interface AddonToolManager {
   /** 不带目录和扩展名的程序名；重复、非法或代次已释放时拒绝。 */
-  register(tool: string): boolean
+  register(tool: string, profile?: AddonProgramProfile): boolean
   /** 只复核本宿主已保存的路径。未登记或已释放时返回 undefined。 */
   check(tool: string): Promise<AddonToolState | undefined>
   /** 设置页保存或重新检测后通知。 */
@@ -2587,6 +2588,82 @@ export interface AddonRendererHandle {
 
 **验证**：`test/addonApi/publicApiConsumer.ts`、`test/unit/addonRendererService.test.ts`、`test/unit/addonRenderersWeb.test.ts`、`test/unit/addonRendererTakeover.test.ts`、`test/integration/renderSourceProbe/referenceEditor.mjs`、`test/integration/renderSourceProbe/suite.mjs`
 
+### `renderer-execution` 按来源和程序授权的受控执行
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码、编辑器页 · **引入**：#802（V12，开发中）
+
+**目标**：宿主 setup.tools.register 的可选第二参数固定程序参数与安装清单。选择 usesSource 的编辑器提供者通过 sdk.renderers.execution 查询或运行，只传程序名、本轮输入及预期输出。
+
+语义要点：
+- **适用模式**：可用路径和读取授权都不等于执行权。query 和不带 event 的 run 不弹窗；本次挂载内的真实点击或确认键可发起整链申请，每个缺权程序单独确认。受限模式不执行。
+- **坐标与数据形状**：输入文件名相对于本次私有工作目录；reference 按实际笔记静默读取。每一步在干净目录运行，只交接初始输入与指名的产物。最多 8 步，输入和总输出各限 12,000,000 字节。
+- **生命周期**：授权区分执行机、组件、来源和程序身份。仅本次不存储；换代、释放、撤权会取消在途任务并使旧结果失效。程序、参数、安装清单或文件身份改变须重新授权。
+- **错误与拒绝**：失败返回状态、相应步骤或引用以及已完成的诊断。隔离不可用不裸跑，超时和取消不伪造程序退出码；无配置、无权、失败或缺少产物应保留源码。
+
+签名事实源：`src/shared/rendererExecution.ts`
+
+```ts
+/** 由组件宿主在 setup 时固定。不从工作区设置、围栏或页面接收命令行。 */
+export interface AddonProgramProfile {
+  readonly args: readonly string[]
+  /** 相对于程序目录的安装文件白名单，使用 /。最多上行两级，不能越过安装根。 */
+  readonly runtime?: readonly string[]
+  /** 工具自有的搜索路径变量。值相对于私有安装副本根，. 表示副本根；不能改系统环境。 */
+  readonly runtimePaths?: Readonly<Record<string, readonly string[]>>
+  /** 仅 Windows：兼容会枚举程序所在盘符各级祖先的工具。临时别名由宿主分配。 */
+  readonly windowsRuntimeAlias?: true
+}
+
+export type AddonExecutionInput = { readonly name: string } & (
+  | { readonly text: string }
+  | { readonly bytes: Uint8Array }
+  | { readonly reference: string }
+)
+
+export interface AddonExecutionStep {
+  /** setup.tools.register 登记的名称，不是路径。 */
+  readonly tool: string
+  /** 本步允许交给后续工具及调用者的顶层文件。 */
+  readonly outputs: readonly string[]
+}
+
+export interface AddonExecutionJob {
+  /** 初始输入供各步骤共用。reference 仍按来源和读取授权逐项核验。 */
+  readonly inputs: readonly AddonExecutionInput[]
+  readonly steps: readonly AddonExecutionStep[]
+  /** 每个程序的时限，默认 30 秒，上限 60 秒。 */
+  readonly timeoutMs?: number
+}
+
+export type AddonExecutionFailure = AddonReferenceFailure | 'restricted' | 'unconfigured' | 'unavailable'
+  | 'timeout' | 'cancelled' | 'error' | 'limit' | 'missing-output'
+
+export type AddonExecutionQuery = { status: 'allowed' } | { status: AddonExecutionFailure; tool?: string }
+
+export interface AddonExecutionDiagnostic {
+  tool: string
+  exitCode?: number
+  stdout: string
+  stderr: string
+}
+
+export type AddonExecutionResult = { diagnostics: readonly AddonExecutionDiagnostic[] } & (
+  | { status: 'ok'; outputs: readonly { name: string; bytes: Uint8Array }[] }
+  | { status: AddonExecutionFailure; tool?: string; reference?: string }
+)
+
+export interface AddonRendererExecution {
+  /** 静默检查各程序的路径、身份与已有授权，不启动程序。 */
+  query(source: AddonRendererSource, tools: readonly string[]): Promise<AddonExecutionQuery>
+  /** 不给 event 则始终静默。申请须在当前挂载内的可信点击/确认键回调中同步发起。 */
+  run(source: AddonRendererSource, job: AddonExecutionJob, options?: {
+    event?: Event; signal?: AbortSignal
+  }): Promise<AddonExecutionResult>
+}
+```
+
+**验证**：`test/addonApi/publicApiConsumer.ts`、`test/unit/rendererExecution.test.ts`、`test/unit/addonTools.test.ts`、`test/unit/rendererSources.test.ts`、`test/integration/rendererSandbox.mjs`、`test/integration/renderSourceProbe/referenceEditor.mjs`、`test/browser/addonRendererTakeover.mjs`
+
 ### `renderer-references` 以围栏实际来源读取文件
 
 **分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#796（V04，开发中）
@@ -2675,6 +2752,8 @@ export interface AddonRendererDependencyChange {
 export interface AddonRenderersFacet {
   /** 以平台提供的围栏来源查询、读取或主动请求外部文件。 */
   readonly references?: AddonRendererReferences
+  /** 按当前来源申请或使用已登记程序的执行权。 */
+  readonly execution?: AddonRendererExecution
   /** 声明非法或代次已终结时拒绝（no-op 句柄；不构成组件故障） */
   register(spec: AddonRendererRegistration): AddonRendererHandle
 }

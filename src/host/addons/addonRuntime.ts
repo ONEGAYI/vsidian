@@ -329,6 +329,11 @@ export class AddonRuntime {
     if (load?.addonId === addonId && load.generation === generation) return this.records.get(addonId)?.tools
   }
 
+  rendererTools(addonId: string): AddonToolSession | undefined {
+    const record = this.records.get(addonId)
+    if (record?.runState === 'enabled') return record.tools
+  }
+
   /** 期望装载的设置页计划（无打开项为 null） */
   desiredSettingsLoad(): AddonSettingsLoadPlan | null {
     const addonId = this.settingsOpenAddon

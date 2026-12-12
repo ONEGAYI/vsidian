@@ -1,0 +1,211 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { PermissionService, type PermissionGrant } from '../../src/host/permissionService'
+import { RendererExecution, type ExecutionChoice } from '../../src/host/rendererExecution'
+import { RendererReferences } from '../../src/host/rendererReferences'
+import { AddonToolSession } from '../../src/host/addons/addonTools'
+import type { SandboxStep, StepResult } from '../../src/host/rendererSandbox'
+import { isExecutionJob, isProgramProfile } from '../../src/shared/rendererExecution'
+
+describe('#802 受控执行只接受登记的参数和相对文件名', () => {
+  const steps = [{ tool: 'draw', outputs: ['chart.svg'] }]
+  const job = { inputs: [{ name: 'a.txt', text: 'data' }], steps }
+  it('允许单层及子目录，拒绝绝对路径、设备、别名、可执行依赖和输出覆盖', () => {
+    expect(isExecutionJob(job)).toBe(true)
+    expect(isExecutionJob({ ...job, inputs: [{ name: 'data/test.csv', reference: '../file' }] })).toBe(true)
+    for (const name of ['../escape', 'data//test', 'a:b', 'C:/a', '/tmp/data', 'aux.png', 'x\\y', 'x. ', 'a.dll', 'chart.SVG']) {
+      expect(isExecutionJob({ ...job, inputs: [{ name, text: 'x' }] }), name).toBe(false)
+    }
+    for (const patch of [{ tool: 'a.exe' }, { args: ['-e', 'user'] }, { outputs: ['../escape'] }, { outputs: ['sub/file'] }]) {
+      expect(isExecutionJob({ ...job, steps: [{ ...steps[0], ...patch }] })).toBe(false)
+    }
+    for (const bad of [{ timeoutMs: 0 }, { timeoutMs: 60001 }, { steps: [] }, { steps: Array(9).fill(steps[0]) },
+      { inputs: [{ name: 'a', text: 'x', reference: 'y' }] }, { inputs: [{ name: 'a', data: '#!' }] }]) {
+      expect(isExecutionJob({ ...job, ...bad })).toBe(false)
+    }
+  })
+  it('程序配置来自组件宿主，安装清单不允许向上逃出两级或追加绝对路径', () => {
+    expect(isProgramProfile({ args: ['-o', '图.svg'], runtime: ['core.dll', '../../share/core.dat'] })).toBe(true)
+    for (const file of ['../../../x', 'a/../b', 'a\\b', '/file', 'D:/file', '../file:stream', '../con.ini']) {
+      expect(isProgramProfile({ args: [], runtime: [file] })).toBe(false)
+    }
+    expect(isProgramProfile({ args: ['\0'] })).toBe(false)
+    const profile = { args: [], windowsRuntimeAlias: true, runtimePaths: { RESOURCES: ['.', 'share/tools'] } }
+    expect(isProgramProfile(profile)).toBe(true)
+    for (const runtimePaths of [{ PATH: ['.'] }, { ROOT: ['../data'] }, { ROOT: ['a;outside'] }, { LD_PRELOAD: ['.'] }]) {
+      expect(isProgramProfile({ ...profile, runtimePaths })).toBe(false)
+    }
+    expect(isProgramProfile({ ...profile, windowsRuntimeAlias: 'C:' })).toBe(false)
+  })
+})
+
+describe('#802 权限、绑定和受限窗口', () => {
+  const choose = vi.fn<() => Promise<ExecutionChoice | undefined>>()
+  const runner = vi.fn<(steps: readonly SandboxStep[]) => Promise<StepResult[]>>()
+  let root: string, source: string, tool: string, workspace: string | undefined
+  let permissions: PermissionService, execution: RendererExecution, tools: AddonToolSession
+  let grants: PermissionGrant[], trusted: boolean, active: boolean
+  const origin = () => ({ source, addonId: 'demo', root: workspace ?? join(root, 'notes'), current: () => active })
+  const job = { inputs: [{ name: 'main.txt', text: 'sample' }], steps: [{ tool: 'draw', outputs: ['chart.svg'] }] }
+  const options = { request: true }
+  const ok = { status: 'ok', exitCode: 0, stdout: '', stderr: '', outputs: new Map([['chart.svg', Buffer.from('<svg/>')]]) } as const
+  beforeEach(async () => {
+    root = await realpath(await mkdtemp(join(tmpdir(), 'execution-')))
+    source = join(root, 'notes', 'B.md')
+    workspace = undefined
+    await mkdir(join(root, 'notes'))
+    await mkdir(join(root, 'install'))
+    await writeFile(source, 'B')
+    grants = []
+    trusted = active = true
+    choose.mockReset()
+    runner.mockReset().mockResolvedValue([ok])
+    const values = new Map<string, unknown>()
+    permissions = new PermissionService('local', {
+      read: () => grants, write: async next => { grants = next },
+    }, () => workspace)
+    tools = new AddonToolSession('demo', {
+      identity: 'local', host: 'local', remote: false, blockedRoots: () => [], path: () => '',
+      get: key => values.get(key), update: async (key, value) => { values.set(key, value) }, reveal: async () => {},
+    }, vi.fn())
+    for (const name of ['draw', 'convert', 'detect']) {
+      const file = join(root, 'install', process.platform === 'win32' ? name + '.exe' : name)
+      if (name === 'draw') tool = file
+      await writeFile(file, 'example', { mode: 0o755 })
+      tools.manager.register(name, name === 'detect' ? undefined : { args: ['--input', 'main.txt'] })
+      await tools.run({ action: 'save', tool: name, path: file }, () => true)
+    }
+    execution = new RendererExecution(permissions, new RendererReferences(permissions, async () => undefined),
+      (_addonId, tool) => tools.program(tool), () => trusted, choose, runner)
+  })
+  afterEach(async () => { await rm(root, { recursive: true, force: true }) })
+  it('读取权、仅检测配置、静默检查、受限模式、不在场来源均不调用程序', async () => {
+    await permissions.grant({ consumer: 'addon:demo', source, operation: 'read', target: tool }, 'file')
+    expect(await execution.query(origin(), ['detect'])).toMatchObject({ status: 'unconfigured' })
+    expect(await execution.query(origin(), ['draw'])).toEqual({ status: 'permission-required', tool: 'draw' })
+    expect(await execution.run(origin(), job)).toMatchObject({ status: 'permission-required' })
+    expect(await execution.run({ ...origin(), source: '' }, job, options)).toMatchObject({ status: 'no-source' })
+    trusted = false
+    expect(await execution.run(origin(), job, options)).toMatchObject({ status: 'restricted' })
+    trusted = true
+    active = false
+    expect(await execution.run(origin(), job, options)).toMatchObject({ status: 'expired' })
+    expect(choose).not.toHaveBeenCalled()
+    expect(runner).not.toHaveBeenCalled()
+  })
+  it('仅本次只交付当次结果，整条链获准后才启动；单文件没有工作区选项', async () => {
+    choose.mockResolvedValueOnce('once').mockResolvedValueOnce(undefined)
+    const chain = { ...job, steps: [...job.steps, { tool: 'convert', outputs: ['final.svg'] }] }
+    expect(await execution.run(origin(), chain, options)).toMatchObject({ status: 'denied', tool: 'convert' })
+    expect(choose).toHaveBeenCalledWith(expect.objectContaining({ source, target: tool, workspace: undefined }))
+    expect(runner).not.toHaveBeenCalled()
+    choose.mockResolvedValueOnce('once')
+    const result = await execution.run(origin(), job, options)
+    expect(result).toMatchObject({ status: 'ok', outputs: [{ name: 'chart.svg', bytes: new Uint8Array(Buffer.from('<svg/>')) }] })
+    expect(await execution.run(origin(), job)).toMatchObject({ status: 'permission-required' })
+    expect(grants).toHaveLength(0)
+    expect(runner).toHaveBeenCalledTimes(1)
+  })
+  it('工作区范围按真实来源匹配，跨组件/程序不共享；同路径重配也不继承旧身份', async () => {
+    workspace = join(root, 'notes')
+    choose.mockResolvedValueOnce('workspace')
+    expect(await execution.run(origin(), job, options)).toMatchObject({ status: 'ok' })
+    expect(permissions.list()).toMatchObject([{ operation: 'execute', scope: 'workspace', target: tool }])
+    source = join(workspace, 'A.md')
+    await writeFile(source, 'A')
+    expect(await execution.query(origin(), ['draw'])).toEqual({ status: 'allowed' })
+    expect(await execution.query(origin(), ['convert'])).toMatchObject({ status: 'permission-required' })
+    expect(await execution.query({ ...origin(), addonId: 'other' }, ['draw'])).toMatchObject({ status: 'permission-required' })
+    await writeFile(tool, 'different executable')
+    await tools.run({ action: 'save', tool: 'draw', path: tool }, () => true)
+    expect(await execution.query(origin(), ['draw'])).toMatchObject({ status: 'permission-required' })
+  })
+  it('单篇授权、来源退场和程序撤销阻止迟到结果；申请期间换程序不记权', async () => {
+    choose.mockImplementationOnce(async () => { await writeFile(tool, 'other'); return 'note' })
+    expect(await execution.run(origin(), job, options)).toMatchObject({ status: 'expired' })
+    expect(grants).toHaveLength(0)
+    await tools.run({ action: 'save', tool: 'draw', path: tool }, () => true)
+    choose.mockResolvedValueOnce('note')
+    runner.mockImplementationOnce(async ([step]) => {
+      expect(step.signal?.aborted).toBe(false)
+      await permissions.revoke(permissions.list()[0].id)
+      expect(step.signal?.aborted).toBe(true)
+      return [ok]
+    })
+    expect(await execution.run(origin(), job, options)).toMatchObject({ status: 'expired', diagnostics: [] })
+    expect(grants).toHaveLength(0)
+  })
+  it('执行权不替代文件授权；只交付已核实的引用，执行期间撤销读取也要立即取消', async () => {
+    const target = join(root, 'external.csv')
+    await writeFile(target, 'approved')
+    const use = { ...job, inputs: [{ name: 'input/data.csv', reference: '../external.csv' }] }
+    choose.mockResolvedValueOnce('directory')
+    expect(await execution.run(origin(), job, options)).toMatchObject({ status: 'ok' })
+    expect(await execution.run(origin(), use)).toMatchObject({ status: 'permission-required', reference: '../external.csv' })
+    const grant = await permissions.grant({ consumer: 'addon:demo', operation: 'read', source, target }, 'file')
+    runner.mockImplementationOnce(async ([step]) => {
+      expect(step.inputs.get('input/data.csv')?.toString()).toBe('approved')
+      await permissions.revoke(grant!)
+      expect(step.signal?.aborted).toBe(true)
+      return [ok]
+    })
+    expect(await execution.run(origin(), use)).toMatchObject({ status: 'expired' })
+  })
+  it('仅编译时可用明确批准的来源目录，跨程序链不把单个工具的目录权传给另一个', async () => {
+    choose.mockResolvedValueOnce('directory')
+    expect(await execution.run(origin(), job, options)).toMatchObject({ status: 'ok' })
+    const folder = join(root, 'notes', 'child')
+    await mkdir(folder)
+    source = join(folder, 'C.md')
+    await writeFile(source, 'C')
+    await writeFile(join(root, 'notes', 'points.csv'), 'v12')
+    const use = { ...job, inputs: [{ name: 'data.csv', reference: '../points.csv' }] }
+    const note = { ...origin(), root: folder }
+    expect(await execution.run(note, use)).toMatchObject({ status: 'ok' })
+    expect(await execution.run(note, { ...use, steps: [...use.steps, { tool: 'convert', outputs: [] }] }))
+      .toMatchObject({ status: 'permission-required', tool: 'convert' })
+    const refs = new RendererReferences(permissions, async () => undefined)
+    expect(await refs.access(note, '../points.csv', 'read')).toEqual({ status: 'permission-required' })
+  })
+  it('拒绝跨步骤的总产物超限，避免输出大于桥的接收预算', async () => {
+    const outputs = new Map([['first', Buffer.alloc(6_000_001)]])
+    runner.mockResolvedValueOnce([{ ...ok, outputs }, { ...ok, outputs: new Map([['next', Buffer.alloc(6_000_000)]]) }])
+    choose.mockResolvedValue('once')
+    expect(await execution.run(origin(), { inputs: [], steps: [
+      { tool: 'draw', outputs: ['first'] }, { tool: 'convert', outputs: ['next'] },
+    ] }, options)).toMatchObject({ status: 'limit' })
+  })
+  it('同一宿主最多两条链并行，排队中取消的第三条不启动', async () => {
+    choose.mockResolvedValue('note')
+    await execution.run(origin(), job, options)
+    const release: (() => void)[] = []
+    runner.mockClear().mockImplementation(async () => {
+      await new Promise<void>(resolve => release.push(resolve))
+      return [ok]
+    })
+    const first = execution.run(origin(), job), second = execution.run(origin(), job)
+    await vi.waitFor(() => expect(release).toHaveLength(2))
+    const controller = new AbortController()
+    const third = execution.run(origin(), job, { signal: controller.signal })
+    await new Promise(resolve => setTimeout(resolve, 120))
+    controller.abort()
+    release.forEach(done => done())
+    expect((await third).status).toBe('cancelled')
+    await Promise.all([first, second])
+    expect(runner).toHaveBeenCalledTimes(2)
+  })
+  it('宿主直接消费和页面桥共用校验；批次一次性许可不跨程序，畸形输入不抛出', async () => {
+    const identity = await execution.identify(origin(), 'draw')
+    if (identity.status !== 'allowed') throw Error()
+    const allowed = { ...origin(), allowsOnce: (query: { program?: string }) => identity.request.program === query.program }
+    const signal = new AbortController().signal
+    const result = await execution.handle(allowed, { action: 'run', job }, signal)
+    expect(result).toMatchObject({ status: 'ok', outputs: [{ name: 'chart.svg', data: 'PHN2Zy8+' }] })
+    expect(await execution.query(allowed, ['convert'])).toMatchObject({ status: 'permission-required' })
+    expect(await execution.run(allowed, { ...job, inputs: [null!] })).toMatchObject({ status: 'denied' })
+    expect(choose).not.toHaveBeenCalled()
+    expect(grants).toHaveLength(0)
+  })
+})
