@@ -289,12 +289,21 @@ try {
       ['折行', 560, '这是文档的最后一行。'.repeat(18), 0],
       ['末尾空行', 560, '> [!note] 文末提示\n> 这是文档的最后一行。\n', 0],
     ]) {
+      // 先固定滚动口，再挂新文档。否则紧接 resize 的单次大滚轮
+      // 可能仍按旧滚动范围被截断；末行虽已挂载，视口却没有触底。
+      await page.setViewportSize({ width: 900, height })
       await page.evaluate((text) => window.resetViewportDoc(text), longDoc + tail)
-      await liveScroller.locator('.cm-line').first().waitFor()
+      await page.waitForFunction(() => {
+        const scroller = document.querySelector('.vsidian-view-live .cm-scroller')
+        return scroller && scroller.scrollHeight > scroller.clientHeight + 1000 &&
+          parseFloat(scroller.style.getPropertyValue('--_vsidian-live-end-space')) > 0
+      })
+      // 第一帧提交包含文末留白的布局，再送真实滚轮；不重发输入来掩盖未触底。
+      await page.evaluate(() => new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve))))
       const lastLine = scenario === '末尾空行'
         ? liveScroller.locator('.cm-content > .cm-line:last-child')
         : liveScroller.locator('.cm-line').filter({ hasText: '这是文档的最后一行。' })
-      await page.setViewportSize({ width: 900, height })
       const box = await liveScroller.boundingBox()
       await page.mouse.move(box.x + 60, box.y + 100)
       await page.mouse.wheel(0, 100_000)
@@ -302,6 +311,12 @@ try {
       await page.waitForFunction(() => {
         const scroller = document.querySelector('.vsidian-view-live .cm-scroller')
         return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1
+      }).catch(async (cause) => {
+        const scroll = await liveScroller.evaluate((el) => ({
+          top: el.scrollTop, height: el.clientHeight, fullHeight: el.scrollHeight,
+          endSpace: el.style.getPropertyValue('--_vsidian-live-end-space'),
+        }))
+        throw new Error(`Live 滚轮未触底（${theme} / ${scenario}）：${JSON.stringify(scroll)}`, { cause })
       })
       const readTailPaint = () => lastLine.evaluate((line) => {
         const scroller = line.closest('.cm-scroller')
