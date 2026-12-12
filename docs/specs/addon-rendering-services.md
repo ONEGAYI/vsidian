@@ -103,9 +103,11 @@
 
 2026-12-12 复验：
 
-1. 在仓库根创建 `out/test/v12/`，运行 `npx esbuild test/integration/rendererSandbox.mjs --platform=node --target=node18 --bundle --format=esm --outfile=out/test/v12/native.mjs`，用装有 GCC 的普通用户运行 `node out/test/v12/native.mjs`。Windows 11 x64 和 Ubuntu 24.04 x64（WSL 2，bubblewrap 0.9.0、Python 3.12、Landlock ABI 3）均通过。[固定样例](../../test/integration/rendererSandbox.mjs)编译两支本轮程序，用测试存储和选择器替代系统确认。实测受限模式、只读授权不能执行、单文件仅本次、工作区持久授权和逐程序撤销；越界读写、间接读取、目录别名、调用外部命令、子进程和修改安装文件均未放行，第二步只收到指定产物。退出码 7、错误输出、日志超限、循环启动后超时与取消分别断言，逐次检查临时根清除。Windows 同时覆盖临时别名开启和关闭。
+1. 以装有 GCC 的普通用户复验。Windows 在仓库根运行 `node test/integration/rendererSandboxDesktop.mjs`，[入口](../../test/integration/rendererSandboxDesktop.mjs)强制使用独立非交互桌面，报告写入 `out/test/renderer-sandbox/run-*/host.log`。Linux 运行 `npx esbuild test/integration/rendererSandbox.mjs --platform=node --target=node18 --bundle --format=esm --outfile=out/test/v12/native.mjs`，再执行 `node out/test/v12/native.mjs`。Windows 11 x64 和 Ubuntu 24.04 x64（WSL 2，bubblewrap 0.9.0、Python 3.12、Landlock ABI 3）均通过。[固定样例](../../test/integration/rendererSandbox.mjs)编译两支本轮程序，用测试存储和选择器替代系统确认。实测受限模式、只读授权不能执行、单文件仅本次、工作区持久授权和逐程序撤销；越界读写、间接读取、目录别名、调用外部命令、子进程和修改安装文件均未放行，第二步只收到指定产物。退出码 7、错误输出、日志超限、循环启动后超时与取消分别断言，逐次检查临时根清除。Windows 同时覆盖临时别名开启和关闭。
 2. `node esbuild.mjs` 后执行 `node test/integration/renderSourceProbe/runProbe.mjs --references`。VS Code 1.82.3 的公开组件在 Live、阅读、嵌入、悬停、弹窗及单图操作均收到 `unconfigured`，脚本模拟申请收到 `denied`；两色围栏按原来源绘制。另用 `node test/browser/run.mjs --suite=addonRendererTakeover` 核对真实手势与事件复用，用 `npx vitest run test/unit/rendererExecution.test.ts test/unit/rendererSources.test.ts test/unit/addonTools.test.ts` 复核文件身份替换、撤权、过期及桥接预算。真实确认框与跨机验证见[人工清单](manual-verification.md)和 V13。
-3. **工具兼容性**：本机 TeX Live 2025 的 `xdvipdfmx` 依赖库虽可读取，LPAC 加载 `kpathsealibw64.dll` 仍报访问被拒绝；不为此放宽隔离。组件侧固定样例另验 XeLaTeX → dvisvgm 组合；生产消费与工具专属清单归 R07，不在平台硬编码语言分支。
+3. **工具兼容性**：本机 TeX Live 2025 的 `xdvipdfmx` 依赖库虽可读取，LPAC 加载 `kpathsealibw64.dll` 仍报访问被拒绝；不为此放宽隔离。改用[组件侧固定样例](https://github.com/ONEGAYI/vsidian-block-renderers/issues/1#issuecomment-7646083702)，在独立非交互窗口站调用生产 `RendererExecution.run`，XeLaTeX → dvisvgm 两步均退出 0。SVG 有 29 条路径、1 个内嵌 PNG，无外部引用和私有路径；核对了中文、公式、橙色图例与五点折线。组件装包联验和工具专属清单归 R07。
+
+**Windows 非交互桌面回归**：在宿主独立桌面中，静态链接 USER32 的程序曾在进入 `main` 前退出 `0xC0000142`，标准输出和错误流都为空。启动器现在按步骤在非交互窗口站新建独立桌面，用 [STARTUPINFO 指定桌面](https://learn.microsoft.com/windows/win32/winstation/thread-connection-to-a-desktop)，仅在新桌面的创建描述符中给本步 LPAC SID [读取和写入对象](https://learn.microsoft.com/windows/win32/winstation/desktop-security-and-access-rights)的权限。仍只继承三条标准流，不改已有桌面、窗口站或安装目录权限。测试用例核对实际窗口站、各步独立桌面，并断言创建窗口、安装钩子和切换桌面的访问请求均被拒绝。程序退出后关闭桌面和窗口站句柄，初始化失败不回退到用户桌面。
 
 #### V13 实施落档：Remote SSH 执行与失联（[#803](https://github.com/ONEGAYI/vsidian/issues/803)）
 
