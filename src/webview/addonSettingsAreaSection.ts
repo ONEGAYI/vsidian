@@ -35,6 +35,8 @@ import { groupIcon, type SettingsPageBridge, type SettingsPageSection } from './
 import { createScalarDefinitionControl, createScalarItemControl, scalarItemFallback } from './addonSettingsControls'
 import { captureSectionRebuildAnchor, restoreSectionRebuildAnchor, captureLocalFocusKey, restoreLocalFocusKey, REBUILD_FOCUS_ATTR } from './sectionRebuildGuard'
 import type { AddonSettingsContextRuntime } from './addonSettingsContext'
+import type { AddonSettingsLocateTarget, AddonSettingsToast } from '../shared/addonSettingsContextApi'
+import type { ToastChannel } from './toast'
 
 type AddonsStateMessage = Extract<import('../shared/protocol').HostToWebview, { kind: 'addons.state' }>
 type AddonSettingsStateMessage = Extract<import('../shared/protocol').HostToWebview, { kind: 'addons.settingsState' }>
@@ -45,6 +47,7 @@ const ENABLED_KEY = '__enabled__'
 
 /** 定位高亮一次性退场时限（#462 档位语义：约 1.5s 后摘除，推送重渲染不重现） */
 const LOCATED_FADE_MS = 1500
+const LOCATE_TOAST_KEY = 'addon-settings-locate'
 
 /** 全局搜索定位入口 id（hub = 组件清单；area = 打开中的组件详情） */
 export const ADDON_SETTINGS_SECTION_ID = 'addon-settings'
@@ -54,7 +57,19 @@ export const ADDON_SETTINGS_SECTION_AREA_ENTRY = 'area'
 /** #472 跨组件定位目标（focusEntry 形状 addon:<addonId>/def:<定义键> 或
  *  addon:<addonId>/group:<组键>——沿 addon:<id> 前缀先例层进；组件 ID 是
  *  publisher.name 形状不含斜杠，首个斜杠即分隔位） */
-type AddonFocusTarget = { addonId: string; kind: 'def' | 'group'; key: string }
+type AddonFocusTarget = AddonSettingsLocateTarget & { addonId: string; toast?: AddonSettingsToast | null }
+
+/** 编辑器发起的跳转只服务仍在运行且仍有该设置的组件；手动搜索不受此限制。 */
+function canNavigate(target: AddonFocusTarget, addon: AddonSettingsAreaPayload | null | undefined): boolean {
+  if (!addon || addon.addonId !== target.addonId) return false
+  if (target.toast === undefined) return true
+  const entries = target.kind === 'def' ? addon.definitions : addon.groups
+  return !addon.faulted && addon.enabled.effective && !!entries?.some((entry) => entry.key === target.key)
+}
+
+function useCustomPage(addon: AddonSettingsAreaPayload): boolean {
+  return addon.hasCustomPage && !addon.faulted
+}
 
 /** 解析定位入口（非 addon: 前缀或形状不合法返回 undefined） */
 function parseAddonFocusEntry(focusEntry: string | undefined): AddonFocusTarget | undefined {
@@ -88,14 +103,14 @@ export class AddonSettingsAreaSection implements SettingsPageSection {
   /** #472 跨组件定位挂起（目标组件设置区未开：已发 settingsOpen，等
    *  settingsState 应答渲染后定位；只消费一次——此后常规推送不重现） */
   private pendingFocus: AddonFocusTarget | undefined
-  /** #472 挂起定位的消费渲染标记（一次读一次清）：消费渲染等价显式定位
-   *  ——跳过 #467 滚动/焦点守卫，否则 restore 会把 scrollIntoView 写回 */
-  private consumingPendingFocus = false
+  /** 组件定位在自绘控件就绪前或反馈显示期间仍可能因停用、撤销定义而失效。 */
+  private navigation: AddonFocusTarget | undefined
   /** #472 定位高亮目标（退场时限内推送重渲染保持——定位后排定一次性
    *  退场（#462 语义），摘除高亮类时一并清空；时限外推送不再重现） */
   private locatedTarget: AddonFocusTarget | undefined
   /** #472 定位高亮退场计时器（实例级，跨分页挂载/卸载存续，保证最终退场） */
   private locatedFadeTimer: ReturnType<typeof setTimeout> | undefined
+  private locatedElement: HTMLElement | undefined
   /** #553 详情内容视图（有自绘页组件）：page = 自绘页优先；basics = 基础
    *  设置次级表单。本地 UI 态（推送重渲染保持；切换组件/重开复位 page） */
   private detailView: 'page' | 'basics' = 'page'
@@ -119,6 +134,7 @@ export class AddonSettingsAreaSection implements SettingsPageSection {
      *  生产 settingsMain 构造注入，与装载器 env 同一实例；缺省时详情
      *  仍优先呈现自绘页，只是不向页面交付上下文） */
     private readonly settingsContext?: AddonSettingsContextRuntime,
+    private readonly toast?: Pick<ToastChannel, 'show' | 'dismiss'>,
   ) {}
 
   /** #554 侧栏组件条目当前项（settingsState.open 的只读派生视图）：
@@ -158,25 +174,24 @@ export class AddonSettingsAreaSection implements SettingsPageSection {
     return list
   }
 
-  mount(parent: HTMLElement, focusEntry?: string): (() => void) | undefined {
+  mount(parent: HTMLElement, focusEntry?: string, addonToast?: AddonSettingsToast | null): (leaving?: boolean) => void {
     this.parent = parent
-    // #472 跨组件定位（全局搜索命中 def/group 级条目）：记定位态并排定
-    // 一次性退场；目标组件设置区未开时先请求打开（应答后渲染定位）
-    const target = parseAddonFocusEntry(focusEntry)
-    if (target) {
-      this.locatedTarget = target
-      this.scheduleLocatedFade()
-      if (this.settingsState?.open !== target.addonId) {
+    const parsed = parseAddonFocusEntry(focusEntry)
+    const target = parsed && { ...parsed, toast: addonToast }
+    if (focusEntry !== undefined) {
+      const waiting = this.pendingFocus !== undefined
+      this.pendingFocus = undefined
+      this.dismissFeedback()
+      if (!target || waiting || this.settingsState?.open !== target.addonId) {
+        this.settingsContext?.clearLocateTarget()
         this.pendingFocus = target
-        this.send({ kind: 'addons.settingsOpen', addonId: target.addonId })
-      } else {
-        // #553 详情已开：定位目标立即交给自绘页（有自绘页且未故障时）
-        this.deliverLocateToPage(target, this.settingsState)
+        if (target) this.send({ kind: 'addons.settingsOpen', addonId: target.addonId })
       }
     }
-    this.render(focusEntry)
-    return () => {
+    this.render(focusEntry, this.pendingFocus ? undefined : target)
+    return (leaving = true) => {
       this.parent = undefined
+      if (leaving) this.cancelNavigation()
     }
   }
 
@@ -205,58 +220,66 @@ export class AddonSettingsAreaSection implements SettingsPageSection {
         this.detailView = 'page'
         this.openPageRequested = undefined
         this.closePageRequested = undefined
+        this.dismissFeedback()
         this.settingsContext?.clearLocateTarget()
       }
       this.settingsState = message
-      // #472 挂起定位消费：目标组件设置区已开（settingsOpen 应答到达）——
-      // 本次渲染按定位语义走（等价显式 focusEntry）；pending 清空（此后
-      // 推送不重现）。应答晚于退场时限到达时定位态已被清——按挂起目标
-      // 重立并重排退场（高亮寿命从定位渲染起算，不从发请求起算）
-      if (this.pendingFocus !== undefined && message.open === this.pendingFocus.addonId) {
-        if (this.locatedTarget === undefined) {
-          this.locatedTarget = this.pendingFocus
-          this.scheduleLocatedFade()
-        }
-        // #553 挂起定位到达：目标交给自绘页（有自绘页且未故障时——否则
-        // 走既有表单 located 描边，见 appendDefinitionGroups）
-        this.deliverLocateToPage(this.pendingFocus, message)
-        this.pendingFocus = undefined
-        this.consumingPendingFocus = true
-      }
-      this.render()
+      // 高亮寿命从落点真正可用时开始，不从打开详情的请求时刻算起。
+      const target = message.open === this.pendingFocus?.addonId ? this.pendingFocus : undefined
+      if (target) this.pendingFocus = undefined
+      if (this.navigation && !canNavigate(this.navigation, message.addon)) this.cancelNavigation()
+      this.render(undefined, target)
       // #554 当前组件变化（或关闭）→ 侧栏组件条目唯一选中同步重建（宿主
       // 推送链路：settingsMain 接视图 refreshSidebar——本分页不直接改侧栏）
       this.onSidebarCurrentChange?.()
     }
   }
 
-  /** #472 排定定位高亮一次性退场：约 1.5s 后摘除设置区已渲染的 located
-   *  类（定义行与组容器）并清定位态——此后推送重渲染不再重现 */
-  private scheduleLocatedFade(): void {
-    if (this.locatedFadeTimer !== undefined) {
-      clearTimeout(this.locatedFadeTimer)
-    }
-    this.locatedFadeTimer = setTimeout(() => {
-      this.locatedFadeTimer = undefined
-      this.locatedTarget = undefined
-      this.parent?.querySelectorAll('.vsidian-addons-settings .vsidian-settings-item-located').forEach((el) => {
-        el.classList.remove('vsidian-settings-item-located')
-      })
-    }, LOCATED_FADE_MS)
+  private cancelNavigation(): void {
+    this.pendingFocus = undefined
+    this.settingsContext?.clearLocateTarget()
+    this.dismissFeedback()
   }
 
-  /** #553 定位目标交给自绘页（有自绘页且未故障时）：详情切自绘页视图，
-   *  目标经上下文面按 addonId 定向交付（#555：只投给目标组件——切换窗口
-   *  期仍装载的旧组件不收别人的目标）——平台不切回自己的表单（表单
-   *  located 描边只留给无自绘页组件，见 appendDefinitionGroups 的
-   *  markLocated 短路） */
-  private deliverLocateToPage(target: AddonFocusTarget, payload: AddonSettingsStateMessage | undefined): void {
-    const addon = payload?.addon
-    if (!addon || addon.addonId !== target.addonId || !addon.hasCustomPage || addon.faulted) {
-      return
+  private dismissFeedback(): void {
+    this.navigation = undefined
+    this.clearHighlight()
+    this.toast?.dismiss(LOCATE_TOAST_KEY)
+  }
+
+  private clearHighlight(): void {
+    clearTimeout(this.locatedFadeTimer)
+    this.locatedFadeTimer = undefined
+    this.locatedTarget = undefined
+    this.locatedElement?.classList.remove('vsidian-settings-item-located')
+    this.locatedElement = undefined
+    // 基础表单可能已随状态推送重建，当前行已不再是最初的节点。
+    this.parent?.querySelector('.vsidian-addons-settings .vsidian-settings-item-located')
+      ?.classList.remove('vsidian-settings-item-located')
+  }
+
+  private presentFocus(target: AddonFocusTarget, element: HTMLElement): void {
+    this.locatedElement = element
+    element.classList.add('vsidian-settings-item-located')
+    element.scrollIntoView?.({ block: 'center' })
+    this.locatedFadeTimer = setTimeout(() => this.clearHighlight(), LOCATED_FADE_MS)
+    if (target.toast) {
+      const { text, severity } = target.toast
+      this.toast?.show(resolveLocalizedText(text, currentLocaleLang()), severity, LOCATE_TOAST_KEY)
     }
-    this.detailView = 'page'
-    this.settingsContext?.deliverLocateTarget(target.addonId, { kind: target.kind, key: target.key })
+  }
+
+  /** #553 自绘控件由组件切好页签再交回；不猜测其私有布局或等待固定帧数。 */
+  private revealCustomTarget(target: AddonFocusTarget, element: HTMLElement): boolean {
+    if (!this.parent?.contains(element) || !this.addonSettingsHost?.contains(element) ||
+        this.settingsState?.open !== target.addonId || this.detailView !== 'page') return false
+    for (let node: HTMLElement | null = element; node && node !== this.addonSettingsHost; node = node.parentElement) {
+      if (node instanceof HTMLDetailsElement) node.open = true
+    }
+    const rect = element.getBoundingClientRect()
+    if (!rect.width || !rect.height || getComputedStyle(element).visibility !== 'visible') return false
+    this.presentFocus(target, element)
+    return true
   }
 
   /** #553 自绘页挂载中的组件 ID（addons.state 与 settingsState 双源取
@@ -287,7 +310,7 @@ export class AddonSettingsAreaSection implements SettingsPageSection {
     }
     const self = addon.addonId
     const mounted = this.mountedPageOf(payload)
-    const wantPage = addon.hasCustomPage && !addon.faulted
+    const wantPage = useCustomPage(addon)
     if (mounted === self) {
       this.openPageRequested = undefined
     }
@@ -322,7 +345,7 @@ export class AddonSettingsAreaSection implements SettingsPageSection {
     return el
   }
 
-  private render(focusEntry?: string): void {
+  private render(focusEntry?: string, requested?: AddonFocusTarget): void {
     const parent = this.parent
     if (!parent) {
       return
@@ -330,9 +353,17 @@ export class AddonSettingsAreaSection implements SettingsPageSection {
     // #467 同分页推送重渲染保持滚动与焦点（守卫说明见 sectionRebuildGuard）；
     // 显式定位渲染（focusEntry 在场）不恢复——定位语义优先；#472 挂起定位
     // 的消费渲染同豁免（consumed 一次读一次清），否则 restore 把定位滚动写回
-    const locating = focusEntry !== undefined || this.consumingPendingFocus
-    this.consumingPendingFocus = false
+    const locating = focusEntry !== undefined || requested !== undefined
     const anchor = locating ? undefined : captureSectionRebuildAnchor(parent)
+    const addon = this.settingsState?.addon
+    const target = requested && canNavigate(requested, addon) ? requested : undefined
+    if (requested && !target) this.settingsContext?.clearLocateTarget()
+    const custom = addon && useCustomPage(addon)
+    if (target) {
+      if (target.toast !== undefined) this.navigation = target
+      if (custom) this.detailView = 'page'
+      else this.locatedTarget = target
+    }
     parent.replaceChildren()
     // ---- 组件详情：基础设置区打开（settingsState.open）或组件设置页挂载
     //      在场（openAddonSettingsPage，设置区未承载时的 T02 回退） ----
@@ -343,8 +374,14 @@ export class AddonSettingsAreaSection implements SettingsPageSection {
       // 作用于游离子树，无可滚动祖先——真实布局下不滚动）；且只在显式
       // 定位渲染滚（#467 契约）——退场窗口内常规推送重渲染保持高亮但不
       // 重放滚动
-      if (locating) {
-        settingsArea.querySelector('.vsidian-settings-item-located')?.scrollIntoView?.({ block: 'nearest' })
+      if (target) {
+        if (custom) {
+          this.settingsContext?.deliverLocateTarget(target.addonId, { kind: target.kind, key: target.key },
+            (element) => this.revealCustomTarget(target, element))
+        } else {
+          const row = settingsArea.querySelector<HTMLElement>('.vsidian-settings-item-located')
+          if (row) this.presentFocus(target, row)
+        }
       }
     } else if (this.state && this.addonSettingsHost) {
       const openId = this.state.openAddonSettingsPage ?? null
@@ -401,6 +438,7 @@ export class AddonSettingsAreaSection implements SettingsPageSection {
       copy.append(name, desc)
       // 停用与故障组件仍可配置（ADR Q23：打开设置区不解禁、不重试）
       label.append(copy, this.button(t('addons.openSettingsArea'), () => {
+        this.cancelNavigation()
         this.send({ kind: 'addons.settingsOpen', addonId: entry.id })
       }, '', { [REBUILD_FOCUS_ATTR]: `hub-open:${entry.id}` }))
       item.append(label)
@@ -423,7 +461,7 @@ export class AddonSettingsAreaSection implements SettingsPageSection {
       return null
     }
     const addon = payload.addon
-    const customFirst = addon.hasCustomPage && !addon.faulted
+    const customFirst = useCustomPage(addon)
     // #553 打开语义对账（自动开页/残留撤除）与上下文快照同步（渲染副作用，
     // 转移守卫幂等——重复推送不重发消息、等值不分发）
     this.reconcileAddonPage(payload)
@@ -445,6 +483,7 @@ export class AddonSettingsAreaSection implements SettingsPageSection {
     heading.className = 'vsidian-settings-group-title'
     heading.textContent = t(customFirst ? 'addons.settingsDetailTitle' : 'addons.settingsAreaTitle', { label: addon.label })
     head.append(heading, this.button(t('addons.closeSettingsArea'), () => {
+      this.cancelNavigation()
       // closeAddonPage 无条件连带发（不按 mountedPageOf 判定）：open 请求
       // 在途（应答未达）时渲染闭包 payload 看不到挂载，按挂载可见性判定
       // 会漏发 close——宿主侧页仍会挂载，回退落入 T02 裸挂载视图。宿主
@@ -525,6 +564,7 @@ export class AddonSettingsAreaSection implements SettingsPageSection {
       viewTabs.setAttribute('role', 'tablist')
       for (const view of ['page', 'basics'] as const) {
         const tab = this.button(t(view === 'page' ? 'addons.detailCustomViewTab' : 'addons.detailBasicsViewTab'), () => {
+          if (view !== this.detailView) this.cancelNavigation()
           this.detailView = view
           this.render()
         }, 'vsidian-addons-detail-tab')

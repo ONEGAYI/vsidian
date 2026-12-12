@@ -21,7 +21,7 @@ import type { AddonSyntaxFacet } from './addonSyntaxApi'
 import type { AddonSdkRefViewsFacet } from './addonRefViews'
 import type { AddonRenderersFacet } from './addonRenderers'
 import type { AddonThemeEnvironmentFacet } from './addonThemes'
-import type { AddonSettingsContextFacet } from './addonSettingsContextApi'
+import type { AddonSettingsContextFacet, AddonSettingsNavigationFacet } from './addonSettingsContextApi'
 import type { AddonViewHandle, AddonViewsFacet, AddonViewIdentityFacet } from './addonEditApi'
 import type { AddonBehaviorsFacet, AddonBehaviorStateFacet } from './addonBehaviors'
 import type {
@@ -180,6 +180,8 @@ export interface VsidianAddonPageSdk {
    *  取得这些信息而不读取平台私有 DOM。onLocateTarget 订阅即回放当前
    *  挂起目标（页面装载晚于定位到达的补投；null 表示清除） */
   readonly settingsContext?: AddonSettingsContextFacet
+  /** #792 仅编辑器页：定位本组件设置，可在目标页提供一次轻提示。 */
+  readonly settingsNavigation?: AddonSettingsNavigationFacet
   /** T10（#359）命令面（仅编辑器页；设置页为 undefined） */
   readonly commands?: AddonSdkCommandsFacet
   /** T10（#359）菜单面（仅编辑器页；设置页为 undefined） */

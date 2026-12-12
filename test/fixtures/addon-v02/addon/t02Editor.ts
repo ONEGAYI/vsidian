@@ -23,6 +23,15 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
   const { StateField } = cm6.state
   const { ViewPlugin, Decoration, EditorView } = cm6.view
 
+  // #792 真实命令回调只走公开 SDK；不依赖私有命令、设置面板状态或 DOM。
+  sdk.commands?.register({
+    id: 'locateFlag', title: sdk.locale?.get() === 'zh-cn' ? '定位 T02 开关' : 'Locate T02 flag',
+    mode: 'both', writes: false,
+  }, () => {
+    sdk.settingsNavigation?.open({ kind: 'def', key: 't02.flag' },
+      { severity: 'warning', text: { zh: '请检查 T02 开关', en: 'Check the T02 flag' } })
+  })
+
   const docLength = StateField.define<number>({
     create: (state) => state.doc.length,
     update: (value, transaction) => (transaction.docChanged ? transaction.state.doc.length : value),

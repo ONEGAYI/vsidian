@@ -24,6 +24,7 @@ function makePanel() {
   let onViewState: ((event: { webviewPanel: { visible: boolean } }) => void) | undefined
   const sent: unknown[] = []
   const webview = {
+    options: { enableScripts: true, localResourceRoots: ['extension/out'] },
     cspSource: 'vscode-resource:',
     asWebviewUri: () => 'vscode-resource:/settings',
     onDidReceiveMessage: () => ({ dispose: () => {} }),
@@ -205,6 +206,79 @@ describe('设置页异步回信与面板生命周期', () => {
     expect(fresh.sent).toContainEqual({ kind: 'settings.focusSection', section: 'export' })
     expect(fresh.sent.some((m) => (m as { entry?: unknown }).entry === undefined
       && (m as { kind?: string }).kind === 'settings.focusSection')).toBe(true)
+  })
+
+  it('#792 面板先开、组件后注册，定位前补齐已登记设置页的脚本许可目录', () => {
+    const { panel } = makePanel()
+    vscodeMock.createWebviewPanel.mockReturnValue(panel)
+    const roots: string[] = []
+    const page = createSettingsPage({ extensionUri: 'extension' } as never,
+      { getSnapshot: () => ({}) } as never, { getSnapshot: () => ({}) } as never,
+      undefined, undefined, undefined, undefined, undefined, {
+        settingsResourceRoots: () => roots, attachSettingsPanel: () => {},
+      } as never)
+    page.open()
+    page.injectMessage({ kind: 'settings.get' })
+    roots.push('fixture.demo/dist')
+    page.openWithSection('addon-settings', 'addon:fixture.demo/def:flag', { isCurrent: () => true })
+    expect(panel.webview.options).toEqual({ enableScripts: true, localResourceRoots: ['extension/out', 'fixture.demo/dist'] })
+  })
+
+  it('#792 关闭已定位的组件页，卸载同步推送不应再访问已销毁面板；允许再次打开', () => {
+    const first = makePanel()
+    const next = makePanel()
+    vscodeMock.createWebviewPanel.mockReturnValueOnce(first.panel).mockReturnValueOnce(next.panel)
+    const page = createSettingsPage({ extensionUri: 'extension' } as never,
+      { getSnapshot: () => ({}) } as never, { getSnapshot: () => ({}) } as never,
+      undefined, undefined, undefined, undefined, undefined, {
+        settingsResourceRoots: () => [], attachSettingsPanel: () => {},
+        settingsPanelDisposed: () => page.notifyAddonsChanged(),
+        getState: () => ({ kind: 'addons.state' }),
+      } as never)
+    page.open()
+    expect(() => page.close()).not.toThrow()
+    page.openWithSection('addon-settings', 'addon:fixture.demo/def:flag', { isCurrent: () => true })
+    page.injectMessage({ kind: 'settings.get' })
+    expect(next.sent).toContainEqual({ kind: 'settings.focusSection', section: 'addon-settings',
+      entry: 'addon:fixture.demo/def:flag', addonToast: null })
+  })
+
+  it('#792 组件反馈只随最新有效定位投递一次，隐藏重载、未就绪关闭不回放', () => {
+    const first = makePanel()
+    const second = makePanel()
+    vscodeMock.createWebviewPanel.mockReturnValueOnce(first.panel).mockReturnValueOnce(second.panel)
+    const page = createSettingsPage({ extensionUri: 'extension' } as never,
+      { getSnapshot: () => ({}) } as never, { getSnapshot: () => ({}) } as never)
+    let valid = true
+    const toast = { severity: 'warning', text: { zh: '请先配置路径', en: 'Set the path' } } as const
+    const jump = (key: string) => page.openWithSection('addon-settings', 'addon:fixture.demo/def:' + key,
+      { toast, isCurrent: () => valid })
+    const messages = (p: ReturnType<typeof makePanel>) =>
+      p.sent.filter((m) => (m as { kind: string }).kind === 'settings.focusSection')
+    jump('old')
+    jump('path')
+    expect(messages(first)).toEqual([])
+    page.injectMessage({ kind: 'settings.get' })
+    page.injectMessage({ kind: 'settings.get' })
+    expect(messages(first)).toEqual([{ kind: 'settings.focusSection', section: 'addon-settings',
+      entry: 'addon:fixture.demo/def:path', addonToast: toast }])
+    jump('path')
+    expect(messages(first)).toHaveLength(2)
+    page.openWithSection('addon-settings', 'addon:fixture.demo/def:path', { isCurrent: () => valid })
+    expect(messages(first).at(-1)).toEqual({ kind: 'settings.focusSection', section: 'addon-settings',
+      entry: 'addon:fixture.demo/def:path', addonToast: null })
+    first.panel.setHidden()
+    jump('stale')
+    valid = false
+    page.injectMessage({ kind: 'settings.get' })
+    expect(messages(first)).toHaveLength(3)
+    valid = true
+    first.panel.setHidden()
+    jump('closed')
+    page.close()
+    page.open()
+    page.injectMessage({ kind: 'settings.get' })
+    expect(messages(second)).toEqual([])
   })
 })
 

@@ -566,6 +566,12 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
    同口径——全部内部类名，不入 styleContract 清单）。#465 起为组件详情
    子页唯一内容（整页呈现，不再悬在管理列表下方） ---- */
 .vsidian-addons-settings { display: flex; flex-direction: column; gap: 10px; }
+/* #792 定位到末行时，滚动区须先为底部轻提示留出两行文案的空间；
+ * 描边先退场，提示仍在时保持滚动余量，避免末行被压回气泡下方。 */
+.vsidian-addons-settings:has(.vsidian-settings-item-located),
+#app:has(.vsidian-toast) .vsidian-addons-settings {
+  padding-bottom: calc(var(--vsidian-toast-bottom-offset) + 2 * var(--vsidian-toast-padding-block) + 3 * var(--vsidian-toast-font-size));
+}
 .vsidian-addons-settings-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .vsidian-addons-settings-head h3 { margin: 0; }
 .vsidian-addons-settings-head button { min-height: 26px; padding: 3px 10px;

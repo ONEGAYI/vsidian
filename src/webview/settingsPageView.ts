@@ -8,6 +8,7 @@ import { t, onLocaleChanged } from '../shared/i18n'
 import type { MessageKey } from '../shared/locales/en'
 import { bindLocale } from './localeDom'
 import { isHostToWebview } from '../shared/protocol'
+import type { AddonSettingsToast } from '../shared/addonSettingsContextApi'
 import {
   DEFAULT_EDITOR_GUARD_KEY,
   EXPORT_SETTINGS_SECTION_ID,
@@ -102,8 +103,8 @@ export interface SettingsPageSection {
    * 索引维护）维持整页一张容器语言。缺省 false。
    */
   readonly bare?: boolean
-  /** 返回清理函数；focusEntry 为全局搜索定位到的入口。 */
-  mount(parent: HTMLElement, focusEntry?: string): void | (() => void)
+  /** 清理时区分切页与原页重绘；组件轻提示只跟随本次显式定位。 */
+  mount(parent: HTMLElement, focusEntry?: string, addonToast?: AddonSettingsToast | null): void | ((leaving?: boolean) => void)
   /**
    * 会话内恢复（PR #346 方案 A）：捕获分页内输入态（settings.uiState 的
    * state 透传载荷，宿主不解释内容）。无输入态的分页不实现；实现须在
@@ -358,7 +359,7 @@ export class SettingsPageView {
   private programmaticScrollAnchor: number | null = null
   /** 当前分页内容卸载器集合（标准分页 mount 与编辑器页委托组 mount 的
    *  清理函数逐个收集）：编辑器页多委托组并存，重渲染/切页时全部执行 */
-  private sectionDisposers: Array<() => void> = []
+  private sectionDisposers: Array<(leaving: boolean) => void> = []
   private offLocale: (() => void) | undefined
 
   constructor(private readonly bridge: SettingsPageBridge,
@@ -466,12 +467,17 @@ export class SettingsPageView {
    *  state（可选，PR #346）：恢复的分页内输入态载荷——在 mount 之前应用
    *  （mount 按已恢复字段渲染）；entry 在场时不应用（显式定位语义优先，
    *  防御性跳过——协议约定二者不同时携带） */
-  selectSection(id: string, entry?: string, scroll?: number, state?: unknown): void {
+  selectSection(id: string, entry?: string, scroll?: number, state?: unknown, addonToast?: AddonSettingsToast | null): void {
     if (this.generalGroups.some((g) => g.legacySectionId === id)) id = 'general'
     if (this.editorGroups.some((g) => g.legacySectionId === id)) id = 'editor'
     const known = this.categories().some((c) => c.id === id)
     if (!known) return
     this.active = id
+    // 显式定位不能被仍在显示的搜索结果或同页尚未完成的恢复滚动盖住。
+    if (entry !== undefined) {
+      if (this.search) this.search.value = ''
+      this.clearPendingScroll()
+    }
     if (state !== undefined && entry === undefined) {
       this.sections.find((s) => s.id === id)?.restoreState?.(state)
     }
@@ -480,7 +486,7 @@ export class SettingsPageView {
     // 随后「应用成功 → scroll 事件 → 上报正确值」自愈，异步页应用被钳
     // 无自愈，代报防止宿主记忆被洗
     this.restoreScrollTarget = scroll ?? null
-    this.render(entry)
+    this.render(entry, addonToast)
     const target = this.restoreScrollTarget
     this.restoreScrollTarget = null
     if (target !== null && this.mainEl) {
@@ -498,7 +504,7 @@ export class SettingsPageView {
     // 会话内恢复：scroll 可选透传（面板重开/重载后恢复滚动位置）、
     // state（PR #346）可选透传（分页内输入态回放，selectSection 内应用）
     if (message.kind === 'settings.focusSection') {
-      this.selectSection(message.section, message.entry, message.scroll, message.state)
+      this.selectSection(message.section, message.entry, message.scroll, message.state, message.addonToast)
       return
     }
     if (message.kind === 'settings.snapshot' || message.kind === 'settings.changed') {
@@ -622,7 +628,7 @@ export class SettingsPageView {
     }
     return [...builtIn, ...trailingSections]
   }
-  private render(focusEntry?: string): void {
+  private render(focusEntry?: string, addonToast?: AddonSettingsToast | null): void {
     if (!this.listEl) return
     // #596 render 头统一卸载补放观察：内容即将重建，旧观察不再有意义；
     // 分页/搜索上下文变化（条件③）同时清 pending——补放只属于恢复流所在
@@ -639,13 +645,13 @@ export class SettingsPageView {
     this.lastRenderKey = renderKey
     if (contextChanged) this.clearPendingScroll()
     if (contextChanged && this.mainEl) this.setMainScrollProgrammatically(0)
-    for (const dispose of this.sectionDisposers) dispose()
+    for (const dispose of this.sectionDisposers) dispose(contextChanged)
     this.sectionDisposers = []
     // #96 默认分组 = 首个分类（有常规定义时即「常规」）；active 指向已
     // 消失的分类时回落首个（定义表运行时可变：测试 fixture 注册/注销）
     const active = this.categories().find((c) => c.id === this.active) ?? this.categories()[0]
     this.renderNav(active, query)
-    this.renderContent(focusEntry, query, active)
+    this.renderContent(focusEntry, query, active, addonToast)
     // #596：同上下文重渲染后 pending 仍存活（上下文变化的清除在头部）——
     // 重挂观察续放（内容重建后高度回落，再起高时补放）
     if (this.pendingScroll !== null) this.armPendingScroll(this.pendingScroll)
@@ -902,6 +908,7 @@ export class SettingsPageView {
     focusEntry: string | undefined,
     query: string,
     active: { id: string } | undefined,
+    addonToast?: AddonSettingsToast | null,
   ): void {
     if (!this.listEl) return
     const list = this.listEl
@@ -976,7 +983,7 @@ export class SettingsPageView {
       // bare 分页直挂内容；其余分页用大卡片。先 mount 才能取得页签内挂载点。
       const content = element('div', section.bare ? 'vsidian-settings-section-bare' : 'vsidian-settings-section-content')
       list.append(content)
-      const dispose = section.mount(content, focusEntry)
+      const dispose = section.mount(content, focusEntry, addonToast)
       if (dispose) this.sectionDisposers.push(dispose)
       // #332 分页内嵌标准设置行组：视图统一装配（h3 组容器 + 标准行，依赖
       // 灰化与快照回推共用既有链路）；空组跳过（fixture 只含部分前缀时不占位）

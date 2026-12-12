@@ -14,6 +14,7 @@ import { ensureSyntaxTree, syntaxTree, syntaxTreeAvailable } from '@codemirror/l
 import { AddonBehaviorRuntime } from '../../src/webview/addonBehaviors'
 import { AddonBehaviorEnabledStateRuntime } from '../../src/webview/addonBehaviorEnabledState'
 import { AddonSettingsContextRuntime } from '../../src/webview/addonSettingsContext'
+import { isWebviewToHost } from '../../src/shared/protocol'
 import { addonInstanceIdField, createAddonViewIdentityFacet, setAddonInstanceId } from '../../src/webview/addonViewIdentity'
 import { AddonCommandsRuntime } from '../../src/webview/addonCommands'
 import { AddonUiRuntime } from '../../src/webview/addonUi'
@@ -1314,6 +1315,32 @@ describe('T07 主题环境面', () => {
     })
     await handle.load({ ...manifest(), page: 'settings' })
     expect(captured?.themeEnvironment).toBeUndefined()
+  })
+})
+
+describe('#792 编辑器 SDK 发起本组件设置跳转', () => {
+  it('按装载身份发送，拒绝无效文案/目标，卸载后不再发消息', async () => {
+    const navigateSettings = vi.fn()
+    const h = harness({ navigateSettings })
+    let sdk!: VsidianAddonPageSdk
+    registerFactory(h, (value) => { sdk = value })
+    await h.handle.load(manifest())
+    const target = { kind: 'group', key: 'tools', addonId: 'foreign.addon' } as const
+    const toast = { severity: 'warning', text: { zh: '请先配置路径', en: 'Set the path' } } as const
+    const open = sdk.settingsNavigation?.open
+    expect(open?.(target, toast)).toBe(true)
+    const request = navigateSettings.mock.calls[0]![0]
+    expect(request).toEqual({ kind: 'addonSettings.navigate', addonId: ADDON_ID, generation: 1,
+      target: { kind: 'group', key: 'tools' }, toast })
+    expect(isWebviewToHost(request)).toBe(true)
+    expect(isWebviewToHost({ ...request, generation: -1 })).toBe(false)
+    expect(isWebviewToHost({ ...request, target: { kind: 'other', key: 'tools' } })).toBe(false)
+    expect(isWebviewToHost({ ...request, toast: { severity: 'bad', text: 'text' } })).toBe(false)
+    expect(open?.({ kind: 'def', key: '' })).toBe(false)
+    expect(open?.(target, { severity: 'error', text: { en: ' ' } })).toBe(false)
+    await h.handle.unload(ADDON_ID, 1)
+    expect(open?.(target, toast)).toBe(false)
+    expect(navigateSettings).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -15,6 +15,10 @@ Unreleased 段**——发布脚本与契约检查器提取/解析时均跳过 Un
 
 ## Unreleased - 开发中
 
+### 新增
+
+- 附加组件可以从编辑器直接打开自己的设置，展开并短暂高亮对应分组或设置项。下载、导入或配置路径的提示只在目标就绪后显示一次，切换组件时自动撤下（[#792](https://github.com/ONEGAYI/vsidian/issues/792)）。
+
 ### 改进
 
 - 在「中文分词」下载 jieba 资源时，可从 VS Code 进度通知取消。下载中断或校验失败时保留原有可用资源；未安装时仍可使用内置分词（[#791](https://github.com/ONEGAYI/vsidian/issues/791)）。

@@ -17,6 +17,7 @@ import type { DefaultEditorDisplayState, DefaultEditorDisplayStatus } from './ed
 import type { AddonStatusEntry, AddonStatusKind } from './addonIdentity'
 import { isEditOriginMeta, type EditOriginList, type EditOriginMeta } from './editOrigin'
 import { isAddonLoaderStats, isAddonPageDirective, isAddonPageOutbound } from './addonPage'
+import { isAddonSettingsLocateTarget, isAddonSettingsToast, type AddonSettingsLocateTarget, type AddonSettingsToast } from './addonSettingsContextApi'
 import { isAddonBehaviorEnabledStateBroadcast, isAddonBehaviorInfo, parseAddonBehaviorStateStore } from './addonBehaviors'
 import { parseBehaviorQueryFilter, type BehaviorQueryFilter } from './behaviorFilterQuery'
 import { isAddonRenderersRegisteredPayload, isAddonRenderersTablePayload } from './addonRenderers'
@@ -860,6 +861,8 @@ export type HostToWebview =
       kind: 'settings.focusSection'
       section: string
       entry?: string
+      /** #792 组件主动定位：null 表示不提示。搜索与恢复消息不携带此字段。 */
+      addonToast?: AddonSettingsToast | null
       scroll?: number
       state?: unknown
     }
@@ -2467,6 +2470,8 @@ type WebviewMessage =
   /** #351 T02 页面装载器就绪上报（编辑器/设置页 webview 安装装载器后与
    *  webview 重载后各发一次）：宿主按当前期望装载清单幂等推送指令 */
   | { kind: 'addonPage.ready' }
+  /** #792 编辑器装载器注入所属组件与代次；目标不能指定其他组件。 */
+  | { kind: 'addonSettings.navigate'; addonId: string; generation: number; target: AddonSettingsLocateTarget; toast?: AddonSettingsToast }
   /** #351 T02 页面装载器出站消息（内层为 AddonPageOutbound：loaded/
    *  unloaded/faulted/channel.request）；宿主路由通道请求并回执 */
   | { kind: 'addonPage.outbound'; outbound: import('./addonPage').AddonPageOutbound }
@@ -5752,6 +5757,9 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
     case 'addons.settingsClearOverride':
       // #353 T04 清除某设置键的工作区覆盖
       return isString(v.addonId) && isString(v.key)
+    case 'addonSettings.navigate':
+      return isString(v.addonId) && isPositiveInt(v.generation) && isAddonSettingsLocateTarget(v.target) &&
+        (v.toast === undefined || isAddonSettingsToast(v.toast))
     case 'addonPage.outbound':
       // #351 T02 出站消息内层守卫（单一事实源在 shared/addonPage）
       return isAddonPageOutbound(v.outbound)
@@ -6459,6 +6467,8 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       // state（PR #346）可选透传载荷（分页内输入态回放），同与 entry 不同时
       // 使用（互斥由发送方保证，形态层只拦不可序列化值）
       return isString(v.section) && (v.entry === undefined || isString(v.entry)) &&
+        (v.addonToast === undefined || (v.section === 'addon-settings' && isString(v.entry) &&
+          v.scroll === undefined && v.state === undefined && (v.addonToast === null || isAddonSettingsToast(v.addonToast)))) &&
         (v.scroll === undefined || isNonNegativeInt(v.scroll)) &&
         (v.state === undefined || isOpaqueStatePayload(v.state))
     case 'settings.changed':

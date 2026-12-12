@@ -29,7 +29,7 @@ import {
   addonSettingValueMatches,
   resolveAddonSettingLayer,
 } from '../../shared/addonSettings'
-import type { AddonSettingsStatePayload, AddonSettingsAreaPayload } from '../../shared/protocol'
+import type { AddonSettingsStatePayload, AddonSettingsAreaPayload, WebviewToHost } from '../../shared/protocol'
 import { isWebviewToHost } from '../../shared/protocol'
 import { AddonCoordinator, type AddonExtensionLike } from './addonCoordinator'
 import { AddonRegistry, createDefaultRegistryPorts, type AddonDefinition } from './addonRegistry'
@@ -267,7 +267,11 @@ function createSettingsPersistence(context: vscode.ExtensionContext): AddonSetti
 /** #546 T07 起接收宿主设置服务（hostSettings——与下方组件设置服务
  * settingsService 是两个服务）：主题唯一首选（appearance.theme）经标准
  * 设置链路持久化，本接线读快照驱动生效表与设置页目录载荷，并订阅变化。 */
-export function createAddonWiring(context: vscode.ExtensionContext, hostSettings: SettingsService): AddonWiring {
+export function createAddonWiring(
+  context: vscode.ExtensionContext,
+  hostSettings: SettingsService,
+  navigateSettings?: (message: Extract<WebviewToHost, { kind: 'addonSettings.navigate' }>, isCurrent: () => boolean) => void,
+): AddonWiring {
   const channel = vscode.window.createOutputChannel(t('host.addonsChannelName'))
   const log = (message: string): void => {
     channel.appendLine(`[${new Date().toISOString()}] ${message}`)
@@ -1035,6 +1039,13 @@ export function createAddonWiring(context: vscode.ExtensionContext, hostSettings
       postThemeEnvironmentTo(record.webview)
       return true
     }
+    if (message.kind === 'addonSettings.navigate') {
+      const { addonId, generation, target } = message
+      // 本面板必须确实下发过这一代；设置页握手可能晚于组件撤销，再验一次。
+      const isCurrent = () => runtime.canNavigateSettings(addonId, generation, target)
+      if (record.pushed.get(addonId) === generation && isCurrent()) navigateSettings?.(message, isCurrent)
+      return true
+    }
     if (message.kind === 'addonRenderers.registered') {
       handleRendererRegistered(message)
       return true
@@ -1135,8 +1146,8 @@ export function createAddonWiring(context: vscode.ExtensionContext, hostSettings
     pushSettingsPanelDirectives(settingsReconcilePortsOf(record), record)
   }
 
-  /** 全部可打开设置页的组件资源根（面板 open 时并入许可面——避免运行中
-   *  重赋 options；目录集合只增不减直至重开） */
+  /** 全部可打开设置页的组件资源根（面板 open 时并入；#792 组件定位前
+   *  补入迟注册的页面目录，目录集合只增不减直至重开） */
   const settingsCapableRoots = (): vscode.Uri[] => {
     const plans: Array<{ entryFsPath: string; cssFsPaths: readonly string[]; resourceBaseFsPath: string | null }> = []
     for (const entry of getState().addons) {

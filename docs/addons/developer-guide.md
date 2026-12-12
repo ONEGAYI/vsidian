@@ -140,6 +140,7 @@ function observePageLocale(
 | 输入行为 | 行为禁用态只读可见（灰态同步） | `sdk.behaviorState.enabledState` / `onEnabledChange` | 两端页面 |
 | 页面 SDK（生效语言，开发中） | 组件文案与平台同步，原地更新且保留状态 | `sdk.locale.get/onChange` | 编辑器页与设置页 |
 | 页面 SDK（设置上下文） | 详情自绘页的作用域对齐与搜索定位承接 | `sdk.settingsContext.*` | 设置页 |
+| 页面 SDK（设置跳转） | 打开自己的设置，定位后显示轻提示 | `sdk.settingsNavigation?.open` → `sdk.settingsContext?.revealTarget` | 编辑器页 → 设置页 |
 | 设置 | 定义、读写、作用范围、设置页 | `ctx.settings.*` | 宿主 |
 | 渲染提供者 | 代码块渲染候选与自动接管 | `sdk.renderers.register` | 编辑器页 |
 | 渲染提供者（1.8.0） | 通用 Markdown 导出的嵌入图稿和围栏图形转换 | `ctx.exportConverters.register` | 宿主 |
@@ -263,6 +264,41 @@ enable(context) {
 
 完整签名见生成参考中的 `export-converters` 条目。
 
+## 3.4 从编辑器直达组件设置（#792，开发中）
+
+缺少运行资源时，让用户决定是否前往设置。在按钮或命令回调中调用 `open`，不要在渲染回调中自动跳转。目标必须是本组件用 `context.settings.registerDefinitions` 登记的定义键（`def`）或分组键（`group`）。平台绑定组件身份，调用者不用拼路由。
+
+```ts
+// 编辑器页：仅在宿主提供此能力时显示跳转按钮。
+const navigation = sdk.settingsNavigation
+if (navigation) {
+  configureButton.addEventListener('click', () => {
+    navigation.open({ kind: 'def', key: 'source' }, {
+      severity: 'warning',
+      text: { zh: '请下载或导入运行资源', en: 'Download or import the runtime files.' },
+    })
+  })
+}
+```
+
+第二个参数可省略。`severity` 可选 `neutral`、`warning` 或 `error`；`text` 可以是纯文本或语言映射，按目标页当前语言选值。`open` 返回 `true` 表示已发送；参数无效或组件已卸载时返回 `false`。宿主再核对运行代次和目标，拒绝过期请求。
+
+**平台表单自动展开、滚动和高亮**。有自绘页时，沿用 `onLocateTarget` 订阅；切好自己的页签并把控件挂到 `sdk.mountRoot()` 下，再把原目标对象和实际元素交回平台：
+
+```ts
+// 设置页：sourceRow 已挂载。订阅会补投装载前收到的目标。
+const context = sdk.settingsContext
+if (context) {
+  sdk.onDispose(context.onLocateTarget((target) => {
+    if (target?.kind !== 'def' || target.key !== 'source') return
+    if (context.revealTarget) context.revealTarget(target, sourceRow)
+    else sourceRow.scrollIntoView({ block: 'center' }) // 旧宿主的搜索定位
+  }))
+}
+```
+
+平台展开原生 `details`，只高亮一个落点并按需提示。异步创建控件时保留收到的 `target`，不要复制或改用稍后读到的其他目标。非当前目标、重复确认、页外或尚未显示的元素返回 `false`；未就绪的控件挂好后可重试。再次主动跳转同一键会收到新对象。见[完整声明](api-reference.md#page-settings-navigation)和[自绘页消费夹具](../../test/fixtures/addon-v02/addon/settingsContextSettings.ts)。
+
 ## 4. 视图身份与扩展槽（契约）
 
 本节是跨六组能力的横向契约：视图实例如何被识别、扩展装配到哪些实例、以及移植 Obsidian 插件时的换算口径。变更这些条款视为契约演进（声明面版本 + 迁移说明），不得顺手改。
@@ -382,7 +418,7 @@ defineAddonPage('publisher.my-addon', (sdk) => {
 
 | 样例 | 演示内容 | 源码 |
 | --- | --- | --- |
-| T02 主样例 | 两段生命周期、双页面入口、设置定义 | `test/fixtures/addon-v02/addon/t02Editor.ts`、`t02Settings.ts` |
+| T02 主样例 | 两段生命周期、双页面入口、设置定义、定位设置项与目标页反馈 | `test/fixtures/addon-v02/addon/t02Editor.ts`、`t02Settings.ts` |
 | T06 编辑样例 | views 面、快照、提交、选区、joinPrevious | `test/fixtures/addon-v02/addon/t06Editor.ts` |
 | T07 输入行为样例 | behaviors 注册与事件上报（**输入类样板**） | `test/fixtures/addon-v02/addon/t07Editor.ts` |
 | T09 渲染样例 | renderers 注册、挂载、导出（**渲染类样板**） | `test/fixtures/addon-v02/addon/t09Renderer.ts` |

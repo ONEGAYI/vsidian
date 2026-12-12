@@ -41,7 +41,9 @@ import type {
 import type {
   AddonSettingsContextFacet,
   AddonSettingsLocateTarget,
+  AddonSettingsNavigationFacet,
   AddonSettingsScopeSnapshot,
+  AddonSettingsToast,
 } from '../../src/shared/addonSettingsContextApi'
 import type {
   AddonMarkdownPreviewProvider,
@@ -385,6 +387,7 @@ export type SdkSurface = Pick<
   | 'behaviors'
   | 'behaviorState'
   | 'settingsContext'
+  | 'settingsNavigation'
   | 'commands'
   | 'menus'
   | 'renderers'
@@ -447,6 +450,17 @@ export type PinnedSettingsLocateKinds = 'def' | 'group'
 export const settingsLocateKindsPinned: Equals<AddonSettingsLocateTarget['kind'], PinnedSettingsLocateKinds> = true
 export const settingsScopeSample: AddonSettingsScopeSnapshot = { scope: 'workspace', hasWorkspace: true }
 export const settingsLocateSample: AddonSettingsLocateTarget = { kind: 'def', key: 'theme' }
+/** #792 旧页面结构仍可赋值；定位用的是组件自己的注册键，不传组件 ID。 */
+export const sdkWithoutNavigationCompatible = (sdk: Omit<VsidianAddonPageSdk, 'settingsNavigation'>): VsidianAddonPageSdk => sdk
+export const contextWithoutRevealCompatible = (context: Omit<AddonSettingsContextFacet, 'revealTarget'>): AddonSettingsContextFacet => context
+export const navigationOptionalPinned: Equals<VsidianAddonPageSdk['settingsNavigation'], AddonSettingsNavigationFacet | undefined> = true
+export const settingsToastSample: AddonSettingsToast = { severity: 'warning', text: { zh: '请先配置路径', en: 'Set the path' } }
+export const openSettingsSample = (sdk: VsidianAddonPageSdk): boolean =>
+  sdk.settingsNavigation?.open({ kind: 'group', key: 'tools' }, settingsToastSample) ?? false
+export const revealSettingsSample = (context: AddonSettingsContextFacet, tools: HTMLElement): (() => void) =>
+  context.onLocateTarget((target) => {
+    if (target?.kind === 'group' && target.key === 'tools') context.revealTarget?.(target, tools)
+  })
 /** 订阅回退签名（返回退订函数——两面同形） */
 export type SettingsContextShapes = {
   scopeCallbackParam: Parameters<Parameters<AddonSettingsContextFacet['onScopeChange']>[0]>[0]

@@ -50,6 +50,7 @@ const PLAIN_ID = 'fixture.plain-b'
 
 const DEFINITIONS = [
   { key: 'flag', title: '开关项', description: '开关项描述', type: 'boolean', default: true },
+  { key: 'source', title: '资源路径', group: 'runtime', type: 'string', default: '' },
 ]
 
 /** 页内 mock 宿主状态（回灌应答的数据源——消息构造在 evaluate 内联） */
@@ -96,10 +97,12 @@ try {
           window.__hostState.mountedPage = message.addonId
           window.__loadGeneration += 1
           post(window.__addonsState())
-          post({ kind: 'addonPage.directive', directive: { type: 'addon.load', manifest: {
+          const load = { kind: 'addonPage.directive', directive: { type: 'addon.load', manifest: {
             addonId: message.addonId, generation: window.__loadGeneration, page: 'settings',
             scriptUri: window.__scriptUrl, cssUris: [window.__cssUrl],
-          } } })
+          } } }
+          if (window.__holdLoad) window.__releaseLoad = () => post(load)
+          else post(load)
           return
         }
         if (message.kind === 'addons.closeAddonPage') {
@@ -158,6 +161,7 @@ try {
           faulted: window.__hostState.faulted, hasCustomPage: open === 'vsidian-test-fixture.settings-context' && !window.__hostState.faulted,
           ...(window.__hostState.faulted ? { faultReason: 'setup 异常：boom' } : {}),
           enabled: window.__hostState.enabled, definitions: window.__defs, values,
+          groups: [{ key: 'runtime', title: '运行资源' }],
         },
         openAddonSettingsPage: window.__hostState.mountedPage,
         ...(window.__hostState.notice !== undefined ? { notice: window.__hostState.notice } : {}),
@@ -268,6 +272,10 @@ try {
   // ---- 4. 故障暂停：自绘代码撤下（卸载指令 → 夹具移除），基础控件 + 排障块呈现 ----
   await page.evaluate(() => {
     window.__hostState.faulted = true
+    window.dispatchEvent(new MessageEvent('message', { source: window, data: {
+      kind: 'addonPage.directive', directive: { type: 'addon.unload',
+        addonId: window.__hostState.mountedPage, generation: window.__loadGeneration },
+    } }))
     window.__hostState.mountedPage = null
     post0()
     function post0() {
@@ -296,12 +304,10 @@ try {
   await page.evaluate(() => { window.sentMessages.length = 0 })
   await page.getByRole('button', { name: 'PlainB', exact: true }).click()
   await page.waitForFunction((id) => window.sentMessages.some((m) => m.kind === 'addons.settingsOpen' && m.addonId === id), PLAIN_ID)
-  await page.evaluate(() => {
-    const post = (message) => window.dispatchEvent(new MessageEvent('message', { source: window, data: message }))
-    window.__hostState.open = 'fixture.plain-b'
-    window.__hostState.mountedPage = null
-    post(window.__settingsState())
-  })
+  // 等原桥对账完成，提前把 mountedPage 置空会跳过旧代次的真实卸载。
+  await page.waitForFunction(() => window.sentMessages.some((m) =>
+    m.kind === 'addonPage.outbound' && m.outbound.type === 'addon.unloaded' && m.outbound.outcome.ok),
+  undefined, { timeout: 5000 })
   await page.locator('.vsidian-addons-settings input[data-addon-setting="flag"]').waitFor()
   assert.equal(await area.locator('.scx-settings-root').count(), 0, '切换组件后他组件自绘内容让位')
   assert.equal(await area.locator('.vsidian-addons-detail-tab').count(), 0, '无自绘页组件为整页表单形态')
@@ -309,8 +315,69 @@ try {
   const closedPage = await page.evaluate(() => window.sentMessages.some((m) => m.kind === 'addons.closeAddonPage'))
   assert.equal(closedPage, true, '切换到无自绘页组件时撤下残留挂载（单一组件身份）')
 
+  // ---- 7. #792 真实装载器慢启动、重复跳转、重绘与跨组件反馈回收 ----
+  await page.setViewportSize({ width: 1000, height: 480 })
+  await page.evaluate(() => {
+    window.__holdLoad = true
+    window.__toastCount = 0
+    new MutationObserver((changes) => {
+      for (const change of changes) for (const node of change.addedNodes) {
+        if (node.classList?.contains('vsidian-toast')) window.__toastCount++
+      }
+    }).observe(document.querySelector('.vsidian-toast-container'), { childList: true })
+  })
+  const navigate = async (addon, entry, text) => page.evaluate(({ addon, entry, text }) => {
+    window.dispatchEvent(new MessageEvent('message', { source: window, data: {
+      kind: 'settings.focusSection', section: 'addon-settings', entry: `addon:${addon}/${entry}`,
+      addonToast: { severity: 'warning', text: { zh: text, en: 'Check the path' } },
+    } }))
+  }, { addon, entry, text })
+  const toast = page.locator('.vsidian-toast')
+  const paint = async (target, text, count) => {
+    await toast.filter({ hasText: text }).waitFor({ timeout: 5000 })
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.vsidian-toast')).opacity === '1')
+    const state = await page.evaluate(() => {
+      const located = document.querySelectorAll('.vsidian-settings-item-located')
+      const row = located[0]
+      const toast = document.querySelector('.vsidian-toast')
+      const box = row?.getBoundingClientRect()
+      const bubble = toast.getBoundingClientRect()
+      return { count: located.length, outline: row && getComputedStyle(row).outlineColor,
+        width: row && getComputedStyle(row).outlineWidth, inView: box?.height > 0 && box.top > 0 && box.bottom < bubble.top,
+        background: getComputedStyle(toast).backgroundColor, toastCount: window.__toastCount,
+        toastInView: bubble.height > 0 && bubble.bottom <= innerHeight, scrolled: document.querySelector('.vsidian-settings-main').scrollTop > 0 }
+    })
+    await page.screenshot({ path: path.join(artifacts, `settings-navigation-${count}.jpg`), quality: 82 })
+    assert.deepEqual(state, { count: 1, outline: 'rgb(38, 135, 212)', width: '1px', inView: true,
+      background: 'rgb(255, 247, 219)', toastCount: count, toastInView: true, scrolled: true }, '唯一落点已滚入视口、描边和提示均真实绘制')
+    assert.equal(await target.count(), 1, '只高亮对应行或组')
+    assert.equal(await toast.count(), 1)
+  }
+  await navigate(ADDON_ID, 'group:runtime', '旧目标')
+  await page.waitForFunction(() => !!window.__releaseLoad, undefined, { timeout: 5000 })
+  await navigate(ADDON_ID, 'def:source', '请先下载或导入运行资源')
+  assert.equal(await toast.count(), 0, '装载未完成时不提前提示')
+  await page.evaluate(() => window.__releaseLoad())
+  await paint(fixtureRoot.locator('details[open] .scx-source.vsidian-settings-item-located'), '请先下载或导入运行资源', 1)
+  await page.evaluate(() => {
+    for (const data of [window.__addonsState(), window.__settingsState()]) {
+      window.dispatchEvent(new MessageEvent('message', { source: window, data }))
+    }
+  })
+  assert.equal(await page.evaluate(() => window.__toastCount), 1, '常规回显不重放提示')
+  await navigate(ADDON_ID, 'group:runtime', '请选择运行资源')
+  await paint(fixtureRoot.locator('details[open].vsidian-settings-item-located'), '请选择运行资源', 2)
+  await navigate(ADDON_ID, 'group:runtime', '请选择运行资源')
+  await paint(fixtureRoot.locator('details[open].vsidian-settings-item-located'), '请选择运行资源', 3)
+  await area.locator('.vsidian-settings-item-located').waitFor({ state: 'detached', timeout: 3000 })
+  await page.getByRole('button', { name: 'PlainB', exact: true }).click()
+  await area.locator('input[data-addon-setting="flag"]').waitFor()
+  assert.equal(await toast.count(), 0, '切到另一组件即撤下旧提示')
+  await navigate(PLAIN_ID, 'def:source', '请填写路径')
+  await paint(area.locator('.vsidian-settings-item-located [data-addon-setting="source"]'), '请填写路径', 4)
+
   assert.deepEqual(errors, [], '页面不得有未捕获异常')
-  console.log('[#553/#582] 组件设置详情浏览器回归通过（首帧语言/zh↔en 绘制/实例与草稿保留/次级页签/作用域与定位交付/故障恢复/切换组件）')
+  console.log('[#553/#582/#792] 组件设置详情浏览器回归通过（双语/实例与草稿/作用域/故障恢复/慢装载与重复跳转/唯一高亮/目标页轻提示）')
 } finally {
   assetServer.close()
   await browser.close()

@@ -17,8 +17,8 @@ import type {
 
 const ADDON_ID = 'vsidian-test-fixture.settings-context'
 const COPY = {
-  en: { language: 'Component language: English', draft: 'Unsaved draft' },
-  'zh-cn': { language: '组件语言：简体中文', draft: '未保存的草稿' },
+  en: { language: 'Component language: English', draft: 'Unsaved draft', group: 'Runtime', source: 'Source path' },
+  'zh-cn': { language: '组件语言：简体中文', draft: '未保存的草稿', group: '运行资源', source: '资源路径' },
 }
 
 defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
@@ -42,12 +42,20 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
   const draft = document.createElement('input')
   draft.className = 'scx-draft'
   draft.type = 'text'
+  const group = document.createElement('details')
+  group.className = 'scx-resources'
+  const summary = document.createElement('summary')
+  const source = document.createElement('p')
+  source.className = 'scx-source'
+  group.append(summary, source)
   const renderLocale = (lang: string): void => {
     const copy = lang === 'zh-cn' ? COPY['zh-cn'] : COPY.en
     localeLine.textContent = copy.language
     localeLine.dataset.locale = lang
     draft.setAttribute('aria-label', copy.draft)
     draft.placeholder = copy.draft
+    summary.textContent = copy.group
+    source.textContent = copy.source
   }
   renderLocale(locale.get())
   locale.onChange(renderLocale)
@@ -69,5 +77,10 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
   render(context.scopeState(), context.locateTarget())
   context.onScopeChange((scope) => render(scope, context.locateTarget()))
   context.onLocateTarget((target) => render(context.scopeState(), target))
-  root.append(scopeLine, locateLine, localeLine, draft)
+  root.append(scopeLine, locateLine, localeLine, draft, group)
+  // #792 等控件挂好再订阅。无须读平台 DOM，也不自行计时、弹气泡或猜滚动容器。
+  context.onLocateTarget((target) => {
+    if (target?.kind === 'def' && target.key === 'source') context.revealTarget?.(target, source)
+    if (target?.kind === 'group' && target.key === 'runtime') context.revealTarget?.(target, group)
+  })
 })

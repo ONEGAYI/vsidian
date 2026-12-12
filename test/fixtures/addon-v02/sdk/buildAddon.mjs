@@ -54,7 +54,7 @@ const T12_EDITOR_CSS = '.t12-box { background-color: rgb(12, 200, 96); color: rg
 const THEME_EDITOR_CSS = '.theme-box { background-color: rgb(0, 138, 123); color: rgb(255, 255, 255); padding: 4px 8px; display: inline-block; }\n'
 /** #553 设置页上下文夹具组件样式：作用域回显行（绘制层断言锚——计算色
  * rgb(178, 74, 214)（紫），与 t02/t09/t12/theme 标记色区分） */
-const SETTINGS_CONTEXT_CSS = '.scx-scope { color: rgb(178, 74, 214); }\n.scx-locate { color: rgb(178, 74, 214); }\n'
+const SETTINGS_CONTEXT_CSS = '.scx-scope { color: rgb(178, 74, 214); }\n.scx-locate { color: rgb(178, 74, 214); }\n.scx-resources { margin-top: 20px; }\n'
 
 /** 断言产物不含 CM6 运行时标记（组件未重打包共享运行时） */
 export function assertNoCm6Runtime(productPath) {

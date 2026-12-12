@@ -5,7 +5,7 @@
 // 提供（编辑器页 sdk.settingsContext 为 undefined）；数据源是设置页
 // webview 的页面级 runtime（src/webview/addonSettingsContext.ts，由
 // settingsMain 构造注入装载器 env），组件不读取平台私有 DOM 获取这些
-// 信息。仍是候选 API：字段与接口名随公开声明冻结，不冒充已发布稳定 API。
+// 信息。#792 编辑器页经 settingsNavigation 请求定位，复用同一目标形状。
 //
 // 生命周期口径（与 behaviorState 只读面同款）：
 // - 查询（scopeState/locateTarget）不做代次守卫——只读无副作用，已释放
@@ -15,6 +15,9 @@
 //   的 releaseAddon 整组回收；
 // - onLocateTarget 订阅即回放当前挂起目标（页面装载晚于定位到达的补投
 //   ——搜索跳转可在装载完成前发起；null 表示清除）。
+
+import { isUsableLocalizedText } from './localizedText'
+import type { AddonLocalizedText } from './addonSettings'
 
 /** 作用域快照：当前生效的作用范围标签 + 工作区在场状态 */
 export interface AddonSettingsScopeSnapshot {
@@ -31,6 +34,30 @@ export interface AddonSettingsLocateTarget {
   readonly key: string
 }
 
+/** 组件自有文案，按目标设置页的生效语言选值。 */
+export interface AddonSettingsToast {
+  readonly severity: 'neutral' | 'warning' | 'error'
+  readonly text: AddonLocalizedText
+}
+
+/** 仅编辑器页。由用户操作触发；目标限定本组件已注册的定义或分组。 */
+export interface AddonSettingsNavigationFacet {
+  /** true 仅表示已发送；宿主仍会复核代次和目标，成功定位后才显示提示。 */
+  open(target: AddonSettingsLocateTarget, toast?: AddonSettingsToast): boolean
+}
+
+export function isAddonSettingsLocateTarget(value: unknown): value is AddonSettingsLocateTarget {
+  return typeof value === 'object' && value !== null && 'kind' in value &&
+    (value.kind === 'def' || value.kind === 'group') &&
+    'key' in value && typeof value.key === 'string' && value.key.length > 0
+}
+
+export function isAddonSettingsToast(value: unknown): value is AddonSettingsToast {
+  return typeof value === 'object' && value !== null && 'severity' in value &&
+    (value.severity === 'neutral' || value.severity === 'warning' || value.severity === 'error') &&
+    'text' in value && isUsableLocalizedText(value.text)
+}
+
 /** 设置页上下文面（仅设置页提供；编辑器页为 undefined） */
 export interface AddonSettingsContextFacet {
   /** 当前作用域快照（拉取式——重复读取同代次内一致，页面级当前值） */
@@ -42,4 +69,7 @@ export interface AddonSettingsContextFacet {
   /** 订阅定位目标交付：订阅时如有挂起目标先回放一次（补投），此后每次
    *  交付（含 null 清除）通知；返回退订函数（重复退订无害） */
   onLocateTarget(listener: (target: AddonSettingsLocateTarget | null) => void): () => void
+  /** #792 自绘页切好页签、挂好控件后传回原目标对象与本页元素。平台展开
+   *  details、滚动、高亮并按需提示；非当前、重复或不可见的落点返回 false。 */
+  revealTarget?(target: AddonSettingsLocateTarget, element: HTMLElement): boolean
 }

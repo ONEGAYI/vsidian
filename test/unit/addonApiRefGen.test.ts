@@ -92,6 +92,18 @@ describe('addonApiCatalog 清单自洽与台账诚实性', () => {
     }
   })
 
+  it('#792 设置跳转和目标页轻提示直接登记在稳定面，包含双端消费与宿主证据', () => {
+    const entry = ADDON_API_ENTRIES.find((item) => item.id === 'page-settings-navigation')
+    expect(entry).toMatchObject({
+      group: 'page-sdk', layer: 'stable-candidate', endpoints: ['editor-page', 'settings-page'],
+      signatures: [{ module: 'src/shared/addonSettingsContextApi.ts', symbols: ['AddonSettingsNavigationFacet', 'AddonSettingsToast'] }],
+      introduced: '#792',
+    })
+    expect(entry?.verification).toEqual(expect.arrayContaining([
+      'test/addonApi/publicApiConsumer.ts', 'test/browser/addonSettingsContext.mjs', 'test/integration/suite/addonT02Cases.ts',
+    ]))
+  })
+
   it('#582 页面语言已随 1.3.0 发行落账（双页面稳定面）', () => {
     const entry = ADDON_API_ENTRIES.find((item) => item.id === 'page-locale')
     expect(entry).toMatchObject({

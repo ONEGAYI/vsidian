@@ -136,7 +136,7 @@ vsidian/
     │   ├── addonRefViews.ts           # 组件只读引用请求契约
     │   ├── addonRenderers.ts          # 渲染提供者共享契约
     │   ├── addonSettings.ts           # 复杂设置共享模型
-    │   ├── addonSettingsContextApi.ts # 设置页上下文面公开契约
+    │   ├── addonSettingsContextApi.ts # 组件设置上下文与定位公开契约
     │   ├── addonStorage.ts            # 数据目录形状与守卫
     │   ├── addonSyntaxApi.ts          # 附加组件语法查询与组合判定
     │   ├── addonThemes.ts             # 主题身份选择及环境契约

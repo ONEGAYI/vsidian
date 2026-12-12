@@ -97,7 +97,9 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
   // start() 内部 fire-and-forget（先订阅 extensions.onDidChange 再扫描；
   // 协调先等自身 API 公布——不被下方 activate 返回等待，无互等）
   // #546 T07 起注入设置服务：主题唯一首选经标准设置链路读取与订阅
-  const addons = createAddonWiring(context, settingsService)
+  const addons = createAddonWiring(context, settingsService, ({ addonId, target, toast }, isCurrent) => {
+    settingsPage.openWithSection('addon-settings', `addon:${addonId}/${target.kind}:${target.key}`, { toast, isCurrent })
+  })
   context.subscriptions.push(addons.exportConverters.registerBuiltinConverter(
     createMermaidExportConverter(() => openMermaidExportWorker(context.extensionUri)),
   ))

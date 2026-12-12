@@ -128,6 +128,7 @@ const addonSettingsArea = new AddonSettingsAreaSection(
   addonSettingsHost,
   () => refreshSidebar(),
   addonSettingsContext,
+  toast,
 )
 
 const view = new SettingsPageView(

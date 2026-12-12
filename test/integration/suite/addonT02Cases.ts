@@ -41,6 +41,7 @@ interface FixtureReport {
   titleText?: string
   titleColor?: string
   visible?: boolean
+  outline?: { style: string; cssWidth: string; color: string; dpr: number }
 }
 
 interface FixtureStats {
@@ -520,6 +521,41 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
       await setLanguage(typeof originalLanguage === 'string' ? originalLanguage : 'auto')
     }
     console.log('[#582] 组件设置页 en→zh→en 真宿主语言消费通过（标题/计算色/可见性/同实例热更）')
+  }],
+
+  ['附加组件 V08：从编辑器公开 SDK 打开设置并定位自绘控件（#792）', async () => {
+    await ensureEnabled()
+    await vscode.commands.executeCommand('onegayi.vsidian._test.closeSettingsPage')
+    const previous = new Set((await fixtureStats()).reportsLog.map((report) => report.instanceId))
+    const commandId = `${ADDON_ID}.locateFlag`
+    try {
+      await openEditorAndWaitLoad('lf.md')
+      await pollDiag('定位命令注册', async () => {
+        const state = await vscode.commands.executeCommand<{ catalog: Array<{ commandId: string }> }>(
+          'onegayi.vsidian._test.addonCommands')
+        return state?.catalog.some((entry) => entry.commandId === commandId) || undefined
+      })
+      assert(await vscode.commands.executeCommand(commandId), '真实组件命令应投递到活动编辑器')
+      const paint = await pollDiag('设置控件展开与定位绘制', async () => (await fixtureStats()).reportsLog.find(
+        (report) => report.topic === 'settingsNavigation' && !previous.has(report.instanceId)))
+      // 非整数缩放会将 1 CSS px 取整为设备像素（150% 时读回 0.666667px）。
+      const outline = paint.outline
+      assert(paint.ok && paint.visible && outline?.style === 'solid' && outline.color !== 'rgba(0, 0, 0, 0)' &&
+        Math.round(Number.parseFloat(outline.cssWidth) * outline.dpr) >= 1,
+        `设置控件应展开、进入视口并有可见描边：${JSON.stringify(paint)}`)
+      console.log('[#792] 自绘设置页实际绘制', JSON.stringify(paint))
+      await vscode.commands.executeCommand('onegayi.vsidian._test.closeSettingsPage')
+      const editorToast = await pollDiag('返回编辑器后读取 view.state.paint.toast', async () => {
+        const view = await vscode.commands.executeCommand<{ paint?: { toast?: { visible: boolean; text: string } } }>(
+          'onegayi.vsidian._test.requestViewState', wsUri('lf.md').toString(), 0)
+        return view?.paint?.toast
+      })
+      assert(!editorToast.visible || !editorToast.text.includes('T02'), '仅在目标设置页提示，编辑器不残留组件气泡')
+    } finally {
+      await vscode.commands.executeCommand('onegayi.vsidian._test.addonSettingsCloseArea')
+      await vscode.commands.executeCommand('onegayi.vsidian._test.closeSettingsPage')
+      await closeEditor('lf.md')
+    }
   }],
 
   ['附加组件 T02：停用偏好持久层写入（重启语义由单测钉住）（#351）', async () => {
