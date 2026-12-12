@@ -11,6 +11,7 @@ import { sha256Hex } from '../../src/host/runtimeResourceService'
 import type { AddonResourceManager, AddonResourceReader, AddonResourceState } from '../../src/shared/addonRuntimeResources'
 
 const vscodeMock = vi.hoisted(() => ({
+  env: { remoteName: undefined as string | undefined },
   getExtension: vi.fn(),
   open: vi.fn(), save: vi.fn(), warn: vi.fn(),
   resourceReads: vi.fn(),
@@ -29,7 +30,7 @@ vi.mock('vscode', () => {
     toString: () => `file://${path}`,
   })
   return {
-    env: { remoteName: undefined },
+    env: vscodeMock.env,
     commands: vscodeMock.commands,
     window: {
       showOpenDialog: vscodeMock.open,
@@ -98,7 +99,7 @@ function memoryStorage(): SettingsStorage {
 }
 
 /** 构造真实 wiring：context 用内存 Memento 假件，hostSettings 用真实服务 */
-function makeWiring(root = '/test/storage') {
+function makeWiring(root = '/test/storage', storageScheme = 'file', authority = '') {
   const memento = () => {
     const map = new Map<string, unknown>()
     return { get: (key: string) => map.get(key), update: async (key: string, value: unknown) => { map.set(key, value) } }
@@ -107,7 +108,7 @@ function makeWiring(root = '/test/storage') {
     subscriptions: [] as Array<{ dispose(): void }>,
     globalState: memento(),
     workspaceState: memento(),
-    globalStorageUri: { scheme: 'file', path: root, fsPath: root, toString: () => 'file://' + root },
+    globalStorageUri: { scheme: storageScheme, authority, path: root, fsPath: root, toString: () => storageScheme + '://' + authority + root },
     extensionUri: { scheme: 'file', path: '/test/ext', fsPath: '/test/ext', toString: () => 'file:///test/ext' },
   }
   return createAddonWiring(context as never, new SettingsService(memoryStorage()))
@@ -308,7 +309,7 @@ describe('运行资源：公开 setup/enable 经真实目录和 ZIP（#797）', 
   let reader: AddonResourceReader | undefined
   const states: AddonResourceState[] = []
   const directory = (version: string, base = root) => join(base, 'runtime-resources', id, 'engine', version)
-  const fsUri = (fsPath: string) => ({ scheme: 'file', fsPath, path: fsPath })
+  const fsUri = (fsPath: string) => ({ scheme: 'file', authority: '', fsPath, path: fsPath })
   function enable(enabled: boolean) {
     wiring.page.handleSettingsMessage({ postMessage: async () => true } as never, { kind: 'addons.setEnabled', addonId: id, enabled })
   }
@@ -346,6 +347,7 @@ describe('运行资源：公开 setup/enable 经真实目录和 ZIP（#797）', 
   })
   afterEach(async () => {
     wiring.dispose()
+    vscodeMock.env.remoteName = undefined
     vscodeMock.getExtension.mockReset()
     vi.restoreAllMocks()
     await rm(root, { recursive: true, force: true })
@@ -627,6 +629,62 @@ describe('运行资源：公开 setup/enable 经真实目录和 ZIP（#797）', 
     })
     expect(await manager.importZip()).toEqual({ ok: false, reason: 'released' })
     expect(vscodeMock.resourceReads).not.toHaveBeenCalledWith(path)
+  })
+
+  it('1.82.3 实装中拒绝另一宿主或非文件的对话框结果，即使与存储协议相同', async () => {
+    wiring.dispose()
+    wiring = makeWiring(root, 'vscode-userdata')
+    await copy('2')
+    register()
+    const archive = fsUri(join(root, 'local.zip'))
+    for (const foreign of [
+      { ...archive, scheme: 'vscode-local' },
+      { ...archive, scheme: 'vscode-remote', authority: 'ssh-remote+other' },
+      { ...archive, authority: 'other' },
+      { ...archive, scheme: 'vscode-userdata' },
+    ]) {
+      vscodeMock.save.mockResolvedValueOnce(foreign)
+      expect(await manager.exportZip(target)).toMatchObject({ ok: false, reason: 'io' })
+      await expect(stat(archive.fsPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+  })
+
+  it('1.82.3 实装的 vscode-userdata 存储可通过本机 file 选择器导出、迁移和导入', async () => {
+    wiring.dispose()
+    wiring = makeWiring(root, 'vscode-userdata')
+    await copy('2')
+    register()
+    const archive = fsUri(join(root, 'local.zip'))
+    const folder = fsUri(join(root, 'offline'))
+    await mkdir(folder.fsPath)
+    vscodeMock.save.mockResolvedValueOnce(archive)
+    expect(await manager.exportZip(target)).toMatchObject({ ok: true })
+    vscodeMock.open.mockResolvedValueOnce([folder]).mockResolvedValueOnce([archive])
+    expect(await manager.chooseDirectory()).toMatchObject({ ok: true })
+    expect(await manager.importZip()).toMatchObject({ ok: true })
+    expect(await readFile(join(directory('2', folder.fsPath), file.name))).toEqual(bytes)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('SSH 选择器接受执行机 file 或已知远端，拒绝客户端和其他 SSH 主机', async () => {
+    wiring.dispose()
+    vscodeMock.env.remoteName = 'ssh-remote'
+    const authority = 'ssh-remote+studio'
+    wiring = makeWiring(root, 'vscode-remote', authority)
+    await copy('2')
+    register()
+    const archive = fsUri(join(root, 'remote.zip'))
+    vscodeMock.save.mockResolvedValueOnce(archive)
+    expect(await manager.exportZip()).toMatchObject({ ok: true })
+    for (const uri of [
+      { ...archive, scheme: 'vscode-local' },
+      { ...archive, scheme: 'vscode-remote', authority: 'ssh-remote+other' },
+    ]) {
+      vscodeMock.open.mockResolvedValueOnce([uri])
+      expect(await manager.importZip()).toMatchObject({ ok: false, reason: 'io' })
+    }
+    vscodeMock.open.mockResolvedValueOnce([{ ...archive, scheme: 'vscode-remote', authority }])
+    expect(await manager.importZip()).toMatchObject({ ok: true })
   })
 
   it('单包与全量 ZIP 可脱机搬运；目录更改与移除由用户确认，未批准内容不导出', async () => {
