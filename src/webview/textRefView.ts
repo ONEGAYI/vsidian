@@ -4,12 +4,14 @@
 // 行挂载，全文模型与 DOM 常驻分开）。
 //
 // 只读边界：不创建任何输入端口（无 textarea/contenteditable），选择/复制
-// 走浏览器原生文本选择；本类不监听键盘、不冒泡写意图。
+// 短选保留原生；选中行出窗前交接为绝对行列。不冒泡写意图。
 //
 // 呈现对齐口径（#335 验证路线）：字体/字号/连字用语言级生效值（载荷携带，
 // 缺省回落 webview CSS 变量族——与工作台同源）；token 颜色全部来自宿主
 // 外观服务的计算值（内联 color，不硬编码配色）；无 token 数据时纯文本
 // 呈现（= editor.foreground，与原生无高亮文件一致，不算降级）。
+import { ReadingDragScrollSelection } from './readingDragScrollSelection'
+import { TextLogicalSelection } from './textLogicalSelection'
 import { decodeTextTokenRuns, type TextTokenRun } from '../shared/refText'
 
 /** 文本视图稳定类名（样式契约登记于 main.css 的 text-hover 段） */
@@ -51,6 +53,8 @@ export class TextRefView {
   private readonly codeEl: HTMLElement
   private readonly linesEl: HTMLElement
   private readonly windowEl: HTMLElement
+  private readonly selection: TextLogicalSelection
+  private readonly drag: ReadingDragScrollSelection
   private lines: string[] = []
   private doc: TextRefViewDocument | null = null
   private lineHeight = 21
@@ -65,6 +69,7 @@ export class TextRefView {
   constructor(
     private readonly contentEl: HTMLElement,
     private readonly scrollEl: HTMLElement,
+    private readonly sharedDrag?: ReadingDragScrollSelection,
   ) {
     this.viewEl = document.createElement('div')
     this.viewEl.className = TEXT_VIEW_CLASS_NAMES.view
@@ -84,6 +89,10 @@ export class TextRefView {
     this.viewEl.appendChild(this.gutterEl)
     this.viewEl.appendChild(this.codeEl)
     this.contentEl.appendChild(this.viewEl)
+    this.drag = sharedDrag ?? new ReadingDragScrollSelection(this.windowEl, scrollEl)
+    this.selection = new TextLogicalSelection(this.windowEl, this.drag,
+      () => this.doc!.beginLine + this.firstRendered, () => this.doc!.beginLine, () => this.lines, this.onScroll)
+    scrollEl.addEventListener('scroll', this.onScroll, { passive: true })
   }
 
   /** 装载文档：字体/行号/虚拟化重置；不定位（定位由挂载方调度） */
@@ -91,6 +100,7 @@ export class TextRefView {
     if (this.disposed) {
       return
     }
+    this.clear()
     this.doc = doc
     this.lines = doc.text === '' ? [''] : doc.text.split('\n')
     this.tmColors = []
@@ -125,6 +135,8 @@ export class TextRefView {
         byLine.set(run.line, [run])
       }
     }
+    const previous = layer === 'textmate' ? this.tmRunsByLine : this.semRunsByLine
+    const palette = layer === 'textmate' ? this.tmColors : this.semColors
     if (layer === 'textmate') {
       this.tmColors = colors
       this.tmRunsByLine = byLine
@@ -132,8 +144,21 @@ export class TextRefView {
       this.semColors = colors
       this.semRunsByLine = byLine
     }
-    this.renderWindow()
+    this.selection.recolor(() => {
+      for (let i = this.firstRendered; i <= this.lastRendered; i++) {
+        const prev = previous.get(i) ?? []
+        const next = byLine.get(i) ?? []
+        if (prev.length === next.length && prev.every((run, j) =>
+          run.start === next[j].start && run.length === next[j].length &&
+          run.fontStyleBits === next[j].fontStyleBits && palette[run.colorIdx] === colors[next[j].colorIdx])) continue
+        const row = this.windowEl.children[i - this.firstRendered] as HTMLElement
+        row.replaceChildren()
+        this.appendLineSpans(row, i, this.lines[i])
+      }
+    })
   }
+
+  private readonly onScroll = (): void => this.renderWindow()
 
   /** 重算虚拟窗口（滚动/尺寸变化后调用；幂等） */
   updateNow(): void {
@@ -162,6 +187,7 @@ export class TextRefView {
   }
 
   clear(): void {
+    this.drag.clear()
     this.windowEl.textContent = ''
     this.gutterWindowEl.textContent = ''
     this.lines = []
@@ -179,7 +205,10 @@ export class TextRefView {
       return
     }
     this.disposed = true
+    this.scrollEl.removeEventListener('scroll', this.onScroll)
     this.clear()
+    this.selection.dispose()
+    if (!this.sharedDrag) this.drag.dispose()
     this.viewEl.remove()
   }
 
@@ -196,29 +225,42 @@ export class TextRefView {
     // 两条容器路径（浮层 applyDisplay / 嵌入卡 applyDisplay）都会在滚动
     // 区显式恢复可见后同步 updateNow 重算窗口；200 为无布局环境保底。
     const viewport = Math.max(this.scrollEl.clientHeight, 200)
-    const first = Math.max(0, Math.floor(scrollTop / this.lineHeight) - VISIBLE_BUFFER_LINES)
+    const first = Math.min(this.lines.length - 1, Math.max(0, Math.floor(scrollTop / this.lineHeight) - VISIBLE_BUFFER_LINES))
     const last = Math.min(this.lines.length - 1, Math.ceil((scrollTop + viewport) / this.lineHeight) + VISIBLE_BUFFER_LINES)
-    this.firstRendered = first
-    this.lastRendered = last
-    this.windowEl.style.transform = `translateY(${first * this.lineHeight}px)`
-    this.gutterWindowEl.style.transform = `translateY(${first * this.lineHeight}px)`
-    this.windowEl.textContent = ''
-    this.gutterWindowEl.textContent = ''
+    if (first === this.firstRendered && last === this.lastRendered) return
+    const leaving: HTMLElement[] = []
+    const numbers: Element[] = []
+    for (let i = this.firstRendered; i <= this.lastRendered; i++) {
+      if (i >= first && i <= last) continue
+      const index = i - this.firstRendered
+      leaving.push(this.windowEl.children[index] as HTMLElement)
+      if (this.doc.lineNumbers) numbers.push(this.gutterWindowEl.children[index])
+    }
+    if (leaving.length) {
+      this.selection.beforeRecycle(leaving)
+      for (const row of leaving) row.remove()
+      for (const number of numbers) number.remove()
+    }
+    this.windowEl.style.transform = this.gutterWindowEl.style.transform = `translateY(${first * this.lineHeight}px)`
     for (let i = first; i <= last; i++) {
+      if (this.firstRendered <= i && i <= this.lastRendered) continue
       const lineText = this.lines[i] ?? ''
       const row = document.createElement('div')
       row.className = TEXT_VIEW_CLASS_NAMES.line
       row.style.height = `${this.lineHeight}px`
       this.appendLineSpans(row, i, lineText)
-      this.windowEl.appendChild(row)
+      this.windowEl.insertBefore(row, this.windowEl.children.item(i - first))
       if (this.doc.lineNumbers) {
         const gutterRow = document.createElement('div')
         gutterRow.className = TEXT_VIEW_CLASS_NAMES.gutterLine
         gutterRow.style.height = `${this.lineHeight}px`
         gutterRow.textContent = String(this.doc.beginLine + i)
-        this.gutterWindowEl.appendChild(gutterRow)
+        this.gutterWindowEl.insertBefore(gutterRow, this.gutterWindowEl.children.item(i - first))
       }
     }
+    this.firstRendered = first
+    this.lastRendered = last
+    this.drag.refresh()
   }
 
   /** 单行 span 装配：语法层切分基底 + 语义层区间覆盖（原生同构叠加） */

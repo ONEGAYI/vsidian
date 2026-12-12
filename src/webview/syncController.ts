@@ -310,7 +310,6 @@ import { ReadingTableLayout, READING_TABLE_SELECTOR } from './readingTable'
 import { ReadingTableStickyHeader, READING_TABLE_HEADER_STUCK_CLASS } from './readingTableStickyHeader'
 import { ReadingHorizontalScroll } from './readingHorizontalScroll'
 import { ReadingTableSelection } from './readingTableSelection'
-import { ReadingDragScrollSelection } from './readingDragScrollSelection'
 import { READING_MARKDOWN_CLASS_NAMES } from './readingMarkdown'
 import {
   BACKLINK_CLASS_NAMES,
@@ -845,7 +844,6 @@ export class WebviewSyncController {
   /** 阅读视图虚拟化控制器（#7：接管阅读容器的按需挂载/回收/锚点定位） */
   private readingView: VirtualReadingView | undefined
   private readingTableSelection: ReadingTableSelection | undefined
-  private readingDragScroll: ReadingDragScrollSelection | undefined
   private readingTableLayout: ReadingTableLayout | undefined
   private readingTableStickyHeader: ReadingTableStickyHeader | undefined
   private readingHorizontalScroll: ReadingHorizontalScroll | undefined
@@ -1556,8 +1554,6 @@ export class WebviewSyncController {
     setLiveEmbedCards(this.embedCards)
     const tableSelection = new ReadingTableSelection(this.readingContainer, () => this.view!.state.doc.toString())
     this.readingTableSelection = tableSelection
-    const readingDragScroll = new ReadingDragScrollSelection(this.readingContainer)
-    this.readingDragScroll = readingDragScroll
     const horizontalScroll = new ReadingHorizontalScroll(this.readingContainer)
     this.readingHorizontalScroll = horizontalScroll
     const tableLayout = new ReadingTableLayout(horizontalScroll)
@@ -1565,6 +1561,8 @@ export class WebviewSyncController {
     const stickyHeader = new ReadingTableStickyHeader(this.readingContainer)
     this.readingTableStickyHeader = stickyHeader
     this.readingView = new VirtualReadingView(this.readingContainer, {
+      hiddenForCopy: block => block.kind === 'frontmatter' ? this.readingFmFolded :
+        block.kind === 'code-block' && (this.live?.codeCardConfigSnapshot.card ?? true) && this.readingCodeFold.has(block.start),
       // #567（T02）主文档身份标记（T01 探针 b2 隔离基座）：html 块渲染根
       // 挂 data-vsidian-doc-scope="doc"（嵌入实例的目标身份键随 T04 装载
       // 器接线）
@@ -1618,7 +1616,6 @@ export class WebviewSyncController {
       onLayoutChanged: () => {
         stickyHeader.refresh()
         horizontalScroll.refresh()
-        readingDragScroll.refresh()
         this.minimap?.schedule()
       },
     })
@@ -1669,7 +1666,7 @@ export class WebviewSyncController {
         return
       }
       event.preventDefault()
-      if (this.readingDragScroll?.consumeDragScrolled()) {
+      if (this.readingView?.dragScroll?.consumeDragScrolled()) {
         return
       }
       const href = anchor.getAttribute('href')
@@ -2476,8 +2473,6 @@ export class WebviewSyncController {
     this.readingView = undefined
     this.readingTableSelection?.dispose()
     this.readingTableSelection = undefined
-    this.readingDragScroll?.dispose()
-    this.readingDragScroll = undefined
     this.readingTableLayout?.dispose()
     this.readingTableLayout = undefined
     this.readingTableStickyHeader?.dispose()
@@ -4991,7 +4986,7 @@ export class WebviewSyncController {
     }
     const readingHadFocus = document.activeElement === this.readingContainer
     this.readingTableSelection?.clear()
-    this.readingDragScroll?.clear()
+    this.readingView?.clearSelection()
     // #571（T06）切离 Reading：隐藏阅读容器内的媒体暂停（块 DOM 常驻
     // display:none 不自动停——与切离 Live 对称；只停不释放，切回不重置）
     if (this.readingContainer) {
@@ -11568,6 +11563,7 @@ export class WebviewSyncController {
     decorateReadingFrontmatterCard(block, {
       folded: this.readingFmFolded,
       onFoldToggle: () => {
+        this.readingView?.clearSelection()
         this.readingFmFolded = !this.readingFmFolded
         this.decorateReadingFrontmatterBlock(block)
       },
@@ -11605,6 +11601,7 @@ export class WebviewSyncController {
       folded: this.readingCodeFold.has(srcStart),
       onCopy: (code) => this.postCodeCopy(code),
       onFoldToggle: () => {
+        this.readingView?.clearSelection()
         if (!this.readingCodeFold.delete(srcStart)) {
           this.readingCodeFold.add(srcStart)
         }
@@ -12951,7 +12948,7 @@ export class WebviewSyncController {
       // #419 阅读态标题折叠绘制观测（仅 reading 模式且装配折叠交互时
       //  采集；Live 模式缺省不参与断言）
       ...(this.viewMode === 'reading' && this.readingView
-        ? { readingFold: this.readingView.collectFoldPaint() }
+        ? { readingFold: this.readingView.collectFoldPaint(), readingSelection: this.readingView.selectionPaint() }
         : {}),
       // #655（T04）callout 折叠绘制观测（Live 侧箭头/收起区间）与阅读侧
       //  收起呈现（仅 reading 模式采集）

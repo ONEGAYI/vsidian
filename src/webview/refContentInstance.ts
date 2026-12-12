@@ -757,7 +757,7 @@ export class RefContentMount {
       this.target = null
       return false
     }
-    this.textView = new TextRefView(this.options.contentEl, this.options.scrollEl)
+    this.textView = new TextRefView(this.options.contentEl, this.options.scrollEl, this.dragScroll)
     this.textView.setDocument({
       text: loaded.text,
       languageId: loaded.languageId,
@@ -767,9 +767,6 @@ export class RefContentMount {
       locateLine: loaded.locateLine,
       font: loaded.font,
       lineNumbers: loaded.lineNumbers,
-    })
-    this.listen(this.options.scrollEl, 'scroll', () => {
-      this.textView?.updateNow()
     })
     // 首开定位（延迟一帧等浮层布局建立；与 markdown 的 scheduleRefLocate
     // 同款取消语义——用户滚动/交互取消定位）

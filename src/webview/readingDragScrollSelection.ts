@@ -1,14 +1,16 @@
 // Reading 与只读引用视图的拖选静止滚屏跟随控制器：
 //
 // Chromium 原生文本选择在按住鼠标左键不动仅滚动时不会更新 Selection，直到
-// 下一次 mousemove 才刷新。本模块保持原生 Selection 锚点不变，在滚动与虚拟
+// 下一次 mousemove 才刷新。原生阶段保持 Selection 锚点不变，在滚动与虚拟
 // 视口新块挂载后经 caretPositionFromPoint（兼容回退 caretRangeFromPoint，
-// 覆盖 VSCode 1.82 / Chromium 114 下界）与 Selection.extend 实时延伸选区，
+// 覆盖 VSCode 1.82 / Chromium 114 下界）与 Selection.extend 实时延伸选区。
+// 回收交接后只报告终点和刷新投影，不再读取原生锚点。
 // 同时排除滚动条轨道、嵌套嵌入卡与已有选区内部的单击按下，并向上层暴露
 // consumeDragScrolled 供链接点击防误跳。
+import type { DomCaret } from './virtualSelection'
 import { READING_CLASS_NAMES } from './readingView'
 
-const READING_EXCLUDED_START_SELECTOR = 'input, textarea, button, select, option, summary, [contenteditable="true"]'
+const READING_EXCLUDED_START_SELECTOR = 'input, textarea, button, select, option, summary, [contenteditable="true"], .vsidian-text-gutter'
 const READING_ISOLATED_HOST_SELECTOR = '.vsidian-embed-card, .vsidian-hover-popup'
 const READING_EXCLUDED_CARET_SELECTOR = [
   `.${READING_CLASS_NAMES.spacer}`,
@@ -90,11 +92,22 @@ function clampPointToScrollableContent(el: HTMLElement, x: number, y: number): {
 export class ReadingDragScrollSelection {
   private readonly listeners = new AbortController()
   private active: { x: number; y: number } | null = null
-  private startCaret: { node: Node; offset: number } | null = null
+  private startCaret: DomCaret | null = null
+  private edgeFrame = 0
+  private lastScrollTop = 0
   private lastPointerType: string | null = null
   private dragScrolled = false
   private pending = false
   private disposed = false
+  logical?: { readonly active: boolean; extend(caret: DomCaret): void; refresh(): void; clear(): void; flush(): void }
+
+  get dragging(): boolean { return this.active !== null }
+  get start(): DomCaret | null { return this.startCaret }
+  releaseStart(): void { this.startCaret = null }
+
+  onScrollbar(event: MouseEvent): boolean {
+    return event.target === this.scrollEl && isOnElementScrollbar(this.scrollEl, event.clientX, event.clientY)
+  }
 
   constructor(
     private readonly root: HTMLElement,
@@ -109,11 +122,11 @@ export class ReadingDragScrollSelection {
     root.addEventListener('mousedown', this.onMouseDown, { signal })
     doc.addEventListener('pointermove', this.onMove, { capture: true, signal })
     doc.addEventListener('mousemove', this.onMove, { capture: true, signal })
-    doc.addEventListener('pointerup', this.endActive, { capture: true, signal })
-    doc.addEventListener('mouseup', this.endActive, { capture: true, signal })
+    doc.addEventListener('pointerup', this.onUp, { capture: true, signal })
+    doc.addEventListener('mouseup', this.onUp, { capture: true, signal })
     doc.addEventListener('pointercancel', this.endActive, { capture: true, signal })
     doc.addEventListener('dragstart', this.endActive, { capture: true, signal })
-    win?.addEventListener('blur', this.clear, { signal })
+    win?.addEventListener('blur', this.endActive, { signal })
     scrollEl.addEventListener('scroll', this.onScroll, { capture: true, passive: true, signal })
     if (root !== scrollEl) {
       root.addEventListener('scroll', this.onScroll, { capture: true, passive: true, signal })
@@ -127,15 +140,26 @@ export class ReadingDragScrollSelection {
   }
 
   clear = (): void => {
-    this.active = null
-    this.startCaret = null
+    this.endActive()
+    this.logical?.clear()
     this.lastPointerType = null
     this.dragScrolled = false
+  }
+
+  private readonly onUp = (): void => {
+    // 最后一次滚动和松手可在同一帧到达。先交接并完成挂载，再冻结端点。
+    if (this.active && this.logical && this.scrollEl.scrollTop !== this.lastScrollTop) {
+      this.logical.flush()
+      this.extendNow()
+    }
+    this.endActive()
   }
 
   private readonly endActive = (): void => {
     this.active = null
     this.startCaret = null
+    if (this.edgeFrame) this.root.ownerDocument.defaultView?.cancelAnimationFrame(this.edgeFrame)
+    this.edgeFrame = 0
   }
 
   /** 读取并消费最近一次手势是否发生过滚屏延伸选区，供 Reading 链接 click 防误跳。 */
@@ -147,8 +171,11 @@ export class ReadingDragScrollSelection {
 
   /** 虚拟阅读视口完成新块挂载/重排后由宿主回调，使快速长滚下新进视口的块立即跟入选区。 */
   refresh(): void {
-    if (this.disposed || !this.active) return
-    this.extendNow()
+    if (this.disposed) return
+    if (this.active) {
+      this.lastScrollTop = this.scrollEl.scrollTop
+      this.extendNow()
+    } else this.logical?.refresh()
   }
 
   private readonly onPointerDown = (event: PointerEvent): void => {
@@ -174,6 +201,7 @@ export class ReadingDragScrollSelection {
       return
     }
     this.active = { x: event.clientX, y: event.clientY }
+    this.lastScrollTop = this.scrollEl.scrollTop
     // <a href> 在 Chromium 中默认可拖拽，mousedown 时不会自动落原生 caret；
     // 提前记下起点文本偏移，供滚屏时补锚并阻止滚回松手误触发 click。
     const startCaret = caretFromPoint(this.root.ownerDocument, event.clientX, event.clientY)
@@ -186,10 +214,32 @@ export class ReadingDragScrollSelection {
   private readonly onMove = (event: MouseEvent): void => {
     if (!this.active) return
     if ((event.buttons & 1) === 0) {
-      this.active = null
+      this.endActive()
       return
     }
     this.active = { x: event.clientX, y: event.clientY }
+    if (this.logical?.active) {
+      // 交接后鼠标默认动作会从已失效的 DOM 起点重新选字。
+      if (event.type === 'mousemove') event.preventDefault()
+      this.extendNow()
+    }
+    if (this.logical && !this.edgeFrame) this.scheduleEdgeScroll()
+  }
+
+  private scheduleEdgeScroll(): void {
+    const win = this.root.ownerDocument.defaultView
+    if (!win?.requestAnimationFrame || !this.active || !this.scrollEl.clientHeight) return
+    const rect = this.scrollEl.getBoundingClientRect()
+    const y = this.active.y
+    const dy = y < rect.top + 16 ? y - rect.top - 16 : Math.max(0, y - rect.bottom + 16)
+    if (!dy) return
+    this.edgeFrame = win.requestAnimationFrame(() => {
+      this.edgeFrame = 0
+      if (!this.active) return
+      const top = this.scrollEl.scrollTop
+      this.scrollEl.scrollTop += Math.sign(dy) * Math.min(40, Math.ceil(Math.abs(dy)))
+      if (this.scrollEl.scrollTop !== top) this.scheduleEdgeScroll()
+    })
   }
 
   private readonly onScroll = (event: Event): void => {
@@ -213,6 +263,16 @@ export class ReadingDragScrollSelection {
     const doc = this.root.ownerDocument
     const sel = doc.getSelection()
     if (!sel) return
+    const clamped = clampPointToScrollableContent(this.scrollEl, point.x, point.y)
+    const caret = caretFromPoint(doc, clamped.x, clamped.y)
+    if (this.logical?.active) {
+      if (caret && this.root.contains(caret.node)) this.logical.extend(caret)
+      this.logical.refresh()
+      this.dragScrolled = true
+      return
+    }
+    // DOM 删除把 Range 迁到父容器并不意味着用户在该容器按下。
+    if (sel.anchorNode === this.root || (this.startCaret && !this.root.contains(this.startCaret.node))) return
     if (sel.rangeCount === 0 || !sel.anchorNode || !this.root.contains(sel.anchorNode)) {
       const start = this.startCaret
       if (!start || !this.root.contains(start.node)) return
@@ -223,8 +283,6 @@ export class ReadingDragScrollSelection {
       }
     }
     if (!sel.anchorNode || insideNestedIsolatedHost(this.root, sel.anchorNode)) return
-    const clamped = clampPointToScrollableContent(this.scrollEl, point.x, point.y)
-    const caret = caretFromPoint(doc, clamped.x, clamped.y)
     if (!caret || !this.root.contains(caret.node)) return
     if (insideNestedIsolatedHost(this.root, caret.node)) return
     const caretEl = caret.node instanceof Element ? caret.node : caret.node.parentElement

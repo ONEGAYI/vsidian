@@ -155,7 +155,7 @@ export function belongsToNativeMarkdownBlock(el: HTMLElement): boolean {
 }
 
 /** Consume private render-time markers without wrapping or changing the author's DOM. */
-function applyNativeHtmlFolds(root: HTMLElement, body: NonNullable<ReadingBlock['htmlBody']>, slots: HTMLElement[]): void {
+export function applyNativeHtmlFolds(root: HTMLElement, body: NonNullable<ReadingBlock['htmlBody']>, slots: HTMLElement[]): void {
   const attr = nativeHtmlSourceAttr(body.marker)
   const hidden = body.hiddenStarts
   const toRemove: Element[] = []

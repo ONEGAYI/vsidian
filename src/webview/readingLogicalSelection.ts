@@ -1,0 +1,93 @@
+import type { ReadingBlock } from './readingBlocks'
+import type { ReadingDragScrollSelection } from './readingDragScrollSelection'
+import { readingCaret, readingOffset, serializeReadingSelection, type ReadingVisibility } from './readingSelectionSerialize'
+import { VirtualSelection, type DomCaret } from './virtualSelection'
+
+const ACTIVE = 'vsidian-reading-logical-selection'
+
+interface Point { version: number; srcStart: number; offset: number }
+
+/** 块序列只含可见块。每次换文档或有效折叠失效，绝不借用模式定位锚点。 */
+export class ReadingLogicalSelection extends VirtualSelection<Point> {
+  private version = 0
+
+  constructor(root: HTMLElement, drag: ReadingDragScrollSelection,
+    private readonly blocks: () => readonly ReadingBlock[],
+    private readonly visibility: () => ReadingVisibility, flush: () => void) {
+    super(root, drag, flush)
+  }
+
+  override beforeRecycle(leaving: readonly HTMLElement[]): void {
+    if (this.active) return
+    // 表格矩形格区活跃时由 ReadingTableSelection 持有，离屏按表格契约清除，不劫持为线性逻辑选区。
+    if (this.root.querySelector('.vsidian-reading-table-region-active')) return
+    super.beforeRecycle(leaving)
+    if (this.active) this.root.classList.add(ACTIVE)
+  }
+
+  override clear(): void {
+    if (this.active) this.root.classList.remove(ACTIVE)
+    super.clear()
+  }
+
+  invalidate(): void {
+    this.version++
+    this.drag.clear()
+  }
+
+  protected compare(a: Point, b: Point): number {
+    return a.srcStart - b.srcStart || a.offset - b.offset
+  }
+
+  protected read(caret: DomCaret, anchor?: Point): Point | null {
+    let el = caret.node instanceof Element ? caret.node : caret.node.parentElement
+    if (!el) return null
+    if (el.closest('.vsidian-embed-card')) {
+      // 卡内起选属于子文档。从主文扫入则按方向吸附到最外层引用的边界，
+      // 不能用卡片当前装载的文字或 UI 长度计算偏移。
+      if (!anchor) return null
+      let host: Element | null = null
+      for (let p: Element | null = el; p && p !== this.root; p = p.parentElement) {
+        if (p.hasAttribute('data-vsidian-embed-inner')) host = p
+      }
+      if (!host) return null
+      const before = this.read({ node: host, offset: 0 })
+      if (!before || this.compare(anchor, before) > 0) return before
+      return this.read({ node: host, offset: host.childNodes.length })
+    }
+    if (el.closest('.vsidian-hover-popup, input, textarea, button, select')) return null
+    if (el === this.root) {
+      // selectNode / 三击可在块间落下边界；只在交接前解释，绝不在回收后拿它续选。
+      const nodes = [...this.root.childNodes]
+      const isBlock = (n: Node): n is HTMLElement => n instanceof HTMLElement && n.hasAttribute('data-vsidian-src-start')
+      const next = nodes.slice(caret.offset).find(isBlock)
+      const block = next ?? nodes.reverse().find(isBlock)
+      if (!block) return null
+      el = block
+      caret = { node: block, offset: next ? 0 : block.childNodes.length }
+    }
+    while (el && el.parentElement !== this.root) el = el.parentElement
+    if (!(el instanceof HTMLElement) || !el.hasAttribute('data-vsidian-src-start')) return null
+    const offset = readingOffset(el, caret)
+    return offset === null ? null : { version: this.version, srcStart: Number(el.dataset.vsidianSrcStart), offset }
+  }
+
+  protected clip(point: Point, edge: 'start' | 'end'): DomCaret | null {
+    if (point.version !== this.version) return null
+    const forward = edge === 'start'
+    // 仅扫描当前连续挂载窗，不保留任何屏外节点。
+    const children = this.root.children
+    for (let i = 0; i < children.length; i++) {
+      const el = children[forward ? i : children.length - 1 - i] as HTMLElement
+      if (!el.hasAttribute('data-vsidian-src-start')) continue
+      const start = Number(el.dataset.vsidianSrcStart)
+      if (start === point.srcStart) return readingCaret(el, point.offset)
+      if (forward ? start > point.srcStart : start < point.srcStart) return readingCaret(el, forward ? 0 : Infinity)
+    }
+    return null
+  }
+
+  protected serialize(from: Point, to: Point) {
+    return serializeReadingSelection(this.blocks(), from, to, this.visibility())
+  }
+}

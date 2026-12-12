@@ -2,6 +2,7 @@
 // WebviewSyncController（Live 与 Reading 双模式共用），暴露坐标、选区、
 // 表格格区、绘制层与出站消息读数；输入完全由真实鼠标按键与滚轮驱动。
 import 'katex/dist/katex.min.css'
+import { TextRefView } from '../../src/webview/textRefView'
 import { EditorView, keymap } from '@codemirror/view'
 import { defaultKeymap } from '@codemirror/commands'
 import { WebviewSyncController } from '../../src/webview/syncController'
@@ -27,6 +28,14 @@ function editorView(): EditorView {
 }
 
 Object.assign(window, {
+  controller,
+  mountText(scroll: HTMLElement, text: string) {
+    const content = scroll.appendChild(document.createElement('div'))
+    const v = new TextRefView(content, scroll)
+    v.setDocument({ text, font: {}, lineNumbers: true, languageId: 'ts', hasWindow: true,
+      beginLine: 501, endLine: 500 + text.split('\n').length, locateLine: 501 })
+    return v
+  },
   initDoc(text: string, mode: 'live' | 'reading' = 'live') {
     hostMessages.length = 0
     controller.handleHostMessage({

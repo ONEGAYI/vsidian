@@ -3,42 +3,10 @@
 // 链接起点不误跳/表格格区扩展与滚出转线性/已有选区点击不破坏/松手后滚轮不扩选）
 // 与 Reading 模式（正文原生选区与表格格区矩形拖选）。
 import assert from 'node:assert/strict'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { readFile } from 'node:fs/promises'
-import { build, artifactPath, chromium } from './runtime.mjs'
+import { chromium } from './runtime.mjs'
+import { buildSelectionFixture } from './selectionBuild.mjs'
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-const bundle = artifactPath(root, 'dragScrollSelection/dragScrollSelection.js')
-
-const katexFontStrip = {
-  name: 'katex-font-fallback-strip',
-  setup(b) {
-    b.onLoad({ filter: /katex\.min\.css$/ }, async (args) => ({
-      contents: (await readFile(args.path, 'utf8')).replace(
-        /,\s*url\([^)]+\.(?:woff|ttf)\)\s*format\((["']?)(?:woff|truetype)\1\)/g, ''),
-      loader: 'css',
-    }))
-  },
-}
-const katexMinJs = {
-  name: 'katex-min-js',
-  setup(b) {
-    b.onResolve({ filter: /^katex$/ }, () => ({
-      path: path.resolve(root, 'node_modules/katex/dist/katex.min.js'),
-    }))
-  },
-}
-
-await build({
-  entryPoints: [path.join(root, 'test/browser/dragScrollSelectionFixture.ts')],
-  bundle: true,
-  outfile: bundle,
-  format: 'iife',
-  loader: { '.woff2': 'file', '.svg': 'file' },
-  assetNames: 'assets/[name]',
-  plugins: [katexFontStrip, katexMinJs],
-})
+const bundle = await buildSelectionFixture('dragScrollSelection')
 
 const LONG_DOC = Array.from({ length: 180 }, (_, i) =>
   `Line ${String(i + 1).padStart(3, '0')} alpha beta gamma delta epsilon`,
