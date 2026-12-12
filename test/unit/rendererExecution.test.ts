@@ -1,14 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { PermissionService, type PermissionGrant } from '../../src/host/permissionService'
+import type { PermissionWiring } from '../../src/host/permissionWiring'
 import { RendererExecution, type ExecutionChoice } from '../../src/host/rendererExecution'
+import { createRendererExecution } from '../../src/host/rendererExecutionWiring'
 import { RendererReferences } from '../../src/host/rendererReferences'
 import { AddonToolSession } from '../../src/host/addons/addonTools'
 import { runIsolated, type SandboxStep, type StepResult } from '../../src/host/rendererSandbox'
+import { installLocale } from '../../src/shared/i18n'
+import { en } from '../../src/shared/locales/en'
+import { zhCn } from '../../src/shared/locales/zh-cn'
 import { isExecutionJob, isProgramProfile } from '../../src/shared/rendererExecution'
 
+const warningDialog = vi.hoisted(() => vi.fn())
+vi.mock('vscode', () => ({
+  window: { showWarningMessage: warningDialog },
+  workspace: { isTrusted: true },
+}))
 vi.mock('node:fs/promises', { spy: true })
 
 describe('#802 受控执行只接受登记的参数和相对文件名', () => {
@@ -244,5 +254,174 @@ describe('#802 权限、绑定和受限窗口', () => {
     expect(await execution.run(allowed, { ...job, inputs: [null!] })).toMatchObject({ status: 'denied' })
     expect(choose).not.toHaveBeenCalled()
     expect(grants).toHaveLength(0)
+  })
+})
+
+describe('#814 执行确认弹窗：固定 A 内嵌 B 来源时中英文范围说明与单篇/目录/工作区一一对应', () => {
+  let root: string, workspaceDir: string, noteA: string, noteB: string, noteB2: string, toolPath: string
+  let grants: PermissionGrant[], workspace: string | undefined
+  let service: PermissionService, tools: AddonToolSession
+  const addonId = 'onegayi.latex-addon'
+  const job = {
+    // 借未授权外部引用在落库授权后即刻中止，不启动沙箱子进程。
+    inputs: [{ name: 'input.csv', reference: '../../unapproved.csv' }],
+    steps: [{ tool: 'xelatex', outputs: ['diagram.svg'] }],
+  }
+
+  const originFor = (source: string) => ({
+    source,
+    addonId,
+    root: workspace ?? dirname(source),
+    current: () => true,
+  })
+
+  const buildWiring = () => {
+    const permissions = {
+      service,
+      host: 'Local (dev-box)',
+      consumerLabel: (consumer: string) => consumer === `addon:${addonId}` ? 'LaTeX Block Renderer' : consumer,
+      listRows: () => service.list(),
+      confirmExpansion: async () => undefined,
+    } as unknown as PermissionWiring
+    const addons = { rendererProgram: async (_id: string, tool: string) => tools.program(tool) }
+    return createRendererExecution(permissions, addons as never)
+  }
+
+  beforeEach(async () => {
+    root = await realpath(await mkdtemp(join(tmpdir(), 'exec-dialog-')))
+    workspaceDir = join(root, 'vault')
+    noteA = join(workspaceDir, 'A.md')
+    noteB = join(workspaceDir, 'sub', 'B.md')
+    noteB2 = join(workspaceDir, 'sub', 'B2.md')
+    workspace = workspaceDir
+    await mkdir(join(workspaceDir, 'sub'), { recursive: true })
+    await mkdir(join(root, 'install'), { recursive: true })
+    await writeFile(noteA, '![[sub/B.md]]')
+    await writeFile(noteB, '```latex\n% B\n```')
+    await writeFile(noteB2, '```latex\n% B2\n```')
+    await writeFile(join(root, 'unapproved.csv'), 'data')
+    grants = []
+    warningDialog.mockReset()
+    service = new PermissionService('local', {
+      read: () => grants,
+      write: async next => { grants = next },
+    }, () => workspace)
+    const values = new Map<string, unknown>()
+    tools = new AddonToolSession(addonId, {
+      identity: 'local', host: 'local', remote: false, blockedRoots: () => [], path: () => '',
+      get: key => values.get(key), update: async (key, value) => { values.set(key, value) }, reveal: async () => {},
+    }, vi.fn())
+    toolPath = join(root, 'install', process.platform === 'win32' ? 'xelatex.exe' : 'xelatex')
+    await writeFile(toolPath, 'binary', { mode: 0o755 })
+    tools.manager.register('xelatex', { args: ['-interaction=nonstopmode', 'main.tex'] })
+    await tools.run({ action: 'save', tool: 'xelatex', path: toolPath }, () => true)
+  })
+
+  afterEach(async () => {
+    installLocale('zh-cn', zhCn)
+    await rm(root, { recursive: true, force: true })
+  })
+
+  it.each([
+    {
+      locale: 'en' as const,
+      dict: en,
+      sourcePrefix: 'Source note: ',
+      forbiddenSource: 'Current note:',
+      noteBtn: 'Always allow for this note',
+      dirBtn: 'Always allow for this folder',
+      wsBtn: 'Always allow for this workspace',
+      noteScopeLine: 'Always allow for this note: only the source note above',
+      dirScopePrefix: 'Always allow for this folder: ',
+      wsScopePrefix: 'Always allow for this workspace: ',
+      forbiddenBlanket: 'If you choose always allow, the scope covers:',
+    },
+    {
+      locale: 'zh-cn' as const,
+      dict: zhCn,
+      sourcePrefix: '来源笔记：',
+      forbiddenSource: '当前笔记：',
+      noteBtn: '始终允许此笔记',
+      dirBtn: '始终允许此目录',
+      wsBtn: '始终允许此工作区',
+      noteScopeLine: '始终允许此笔记：仅上述来源笔记',
+      dirScopePrefix: '始终允许此目录：',
+      wsScopePrefix: '始终允许此工作区：',
+      forbiddenBlanket: '选择持久允许时，对应范围如下：',
+    },
+  ])('$locale 模式下清晰标示来源笔记 B 并按单篇、目录、工作区分别生效', async c => {
+    installLocale(c.locale, c.dict)
+    const { execution, references } = buildWiring()
+
+    for (const pick of ['note', 'directory', 'workspace'] as const) {
+      grants = []
+      service.refresh()
+      warningDialog.mockReset().mockImplementationOnce(
+        async (_msg: string, _opts: { modal: boolean; detail: string }, ...items: { title: string; kind: ExecutionChoice }[]) =>
+          items.find(item => item.kind === pick),
+      )
+
+      const result = await execution.run(originFor(noteB), job, { request: true })
+      expect(result).toMatchObject({ status: 'permission-required', reference: '../../unapproved.csv' })
+      expect(warningDialog).toHaveBeenCalledTimes(1)
+
+      const [, opts, ...items] = warningDialog.mock.calls[0] as [
+        string,
+        { modal: boolean; detail: string },
+        ...{ title: string; kind: ExecutionChoice }[],
+      ]
+      expect(opts.modal).toBe(true)
+      expect(opts.detail).toContain(`${c.sourcePrefix}${noteB}`)
+      expect(opts.detail).not.toContain(c.forbiddenSource)
+      expect(opts.detail).not.toContain(c.forbiddenBlanket)
+      expect(opts.detail).toContain(c.noteScopeLine)
+      expect(opts.detail).toContain(`${c.dirScopePrefix}${dirname(noteB)}`)
+      expect(opts.detail).toContain(`${c.wsScopePrefix}${workspaceDir}`)
+      expect(items.map(item => item.title)).toEqual([
+        expect.any(String),
+        c.noteBtn,
+        c.dirBtn,
+        c.wsBtn,
+      ])
+
+      const rows = service.list()
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({
+        operation: 'execute',
+        source: noteB,
+        scope: pick,
+        scopePath: pick === 'note' ? noteB : pick === 'directory' ? dirname(noteB) : workspaceDir,
+      })
+
+      expect((await execution.query(originFor(noteB), ['xelatex'])).status).toBe('allowed')
+      expect((await execution.query(originFor(noteB2), ['xelatex'])).status).toBe(
+        pick === 'note' ? 'permission-required' : 'allowed',
+      )
+      expect((await execution.query(originFor(noteA), ['xelatex'])).status).toBe(
+        pick === 'workspace' ? 'allowed' : 'permission-required',
+      )
+    }
+
+    // 单文件（无工作区）不展示工作区按钮，也不展示工作区范围行
+    workspace = undefined
+    grants = []
+    service.refresh()
+    warningDialog.mockReset().mockResolvedValueOnce(undefined)
+    expect(await execution.run(originFor(noteB), job, { request: true })).toMatchObject({ status: 'denied', tool: 'xelatex' })
+    const [, soloOpts, ...soloItems] = warningDialog.mock.calls[0] as [
+      string,
+      { modal: boolean; detail: string },
+      ...{ title: string; kind: ExecutionChoice }[],
+    ]
+    expect(soloItems.map(item => item.kind)).toEqual(['once', 'note', 'directory'])
+    expect(soloOpts.detail).not.toContain(c.wsScopePrefix)
+    expect(soloOpts.detail).toContain(c.noteScopeLine)
+
+    // 外部文件读取确认框同样标明来源笔记 B，不误称当前笔记
+    warningDialog.mockReset().mockResolvedValueOnce(undefined)
+    expect(await references.access(originFor(noteB), '../../unapproved.csv', 'request')).toEqual({ status: 'denied' })
+    const [, refOpts] = warningDialog.mock.calls[0] as [string, { modal: boolean; detail: string }]
+    expect(refOpts.detail).toContain(`${c.sourcePrefix}${noteB}`)
+    expect(refOpts.detail).not.toContain(c.forbiddenSource)
   })
 })
