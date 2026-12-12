@@ -266,6 +266,11 @@ await scenario('#796 只有本次操作能申请：脚本点击和事件复用�
   await button.evaluate(el => { el.textContent = 'Request' })
   await button.press('Enter')
   await page.waitForFunction(() => document.querySelector('#request-resource')?.textContent === 'allowed/denied', null, { timeout: 5000 })
+  const run = page.locator('#request-execution')
+  await run.evaluate(el => el.click())
+  await page.waitForFunction(() => document.querySelector('#request-execution')?.textContent === 'denied/denied')
+  await run.click()
+  await page.waitForFunction(() => document.querySelector('#request-execution')?.textContent === 'ok/denied')
 })
 
 await browser.close()

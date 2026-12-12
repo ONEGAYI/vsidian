@@ -1,4 +1,5 @@
 import type { AddonRendererMode } from './addonRenderers'
+import { isExecutionCommand, isExecutionResult, type ExecutionCommand, type ExecutionResult } from './rendererExecution'
 
 /** 平台签发的围栏实例句柄。仅原对象可用；不序列化、不可跨组件或跨挂载复用。 */
 export interface AddonRendererSource {
@@ -47,12 +48,16 @@ export const REFERENCE_MAX_BYTES = 12_000_000
 export type RendererRequest =
   | { kind: 'rendererSource.bind'; id: string; binding: RendererBinding }
   | { kind: 'rendererSource.release'; id: string }
+  | { kind: 'rendererSource.execute'; id: string; reqId: number; token: string; addonId: string;
+      generation: number; command: ExecutionCommand }
+  | { kind: 'rendererSource.cancel'; id: string; reqId: number; token: string; addonId: string; generation: number }
   | { kind: 'rendererSource.access'; id: string; reqId: number; token: string; addonId: string;
       generation: number; action: ReferenceAction; reference: string }
 
 export type RendererReply =
   | { kind: 'rendererSource.bound'; id: string; token?: string; reason?: 'no-source' | 'expired' }
   | { kind: 'rendererSource.invalidate'; id: string }
+  | { kind: 'rendererSource.executed'; id: string; reqId: number; result: ExecutionResult }
   | { kind: 'rendererSource.result'; id: string; reqId: number; result: ReferenceResult }
 
 const short = (v: unknown): v is string => typeof v === 'string' && !!v && v.length <= 2048
@@ -62,6 +67,10 @@ export function isRendererRequest(value: unknown): value is RendererRequest {
   const m = value as RendererRequest
   if (!short(m?.id)) return false
   if (m.kind === 'rendererSource.release') return true
+  if (m.kind === 'rendererSource.execute' || m.kind === 'rendererSource.cancel') {
+    return index(m.reqId) && short(m.token) && short(m.addonId) && index(m.generation) &&
+      (m.kind === 'rendererSource.cancel' || isExecutionCommand(m.command))
+  }
   if (m.kind === 'rendererSource.access') {
     return index(m.reqId) && short(m.token) && short(m.addonId) && index(m.generation) &&
       (m.action === 'query' || m.action === 'read' || m.action === 'request') &&
@@ -80,6 +89,7 @@ export function isRendererReply(value: unknown): value is RendererReply {
   const m = value as RendererReply
   if (!short(m?.id)) return false
   if (m.kind === 'rendererSource.invalidate') return true
+  if (m.kind === 'rendererSource.executed') return index(m.reqId) && isExecutionResult(m.result)
   if (m.kind === 'rendererSource.bound') return short(m.token) || m.reason === 'expired' || m.reason === 'no-source'
   if (m.kind !== 'rendererSource.result' || !index(m.reqId)) return false
   return m.result?.status === 'allowed'

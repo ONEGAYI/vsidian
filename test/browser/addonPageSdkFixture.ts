@@ -125,9 +125,14 @@ Object.assign(window, {
       } else if (message.kind === 'rendererSource.access') {
         sources.receive({ kind: 'rendererSource.result', id: message.id, reqId: message.reqId,
           result: message.action === 'request' ? { status: 'allowed', data: 'QQ==' } : { status: 'permission-required' } })
+      } else if (message.kind === 'rendererSource.execute') {
+        sources.receive({ kind: 'rendererSource.executed', id: message.id, reqId: message.reqId,
+          result: message.command.action === 'request' ? { status: 'ok', diagnostics: [], outputs: [] }
+            : { status: 'permission-required', diagnostics: [] } })
       }
     })
     const refs = sources.forAddon(id, 1, () => true)
+    const execution = sources.executionFor(id, 1, () => true)
     addonRenderers.register(id, 1, {
       rendererId: 'graph', label: 'Probe', languages: ['t09draw'], modes: ['live'], exportFormats: [], usesSource: true,
       mount(container, _code, { source }) {
@@ -139,6 +144,15 @@ Object.assign(window, {
           button.textContent = results.map(r => r.status).join('/')
         })
         container.appendChild(button)
+        const run = document.createElement('button')
+        run.id = 'request-execution'
+        run.textContent = 'Run'
+        run.addEventListener('click', async event => {
+          const pending = execution.run(source!, { inputs: [], steps: [{ tool: 'draw', outputs: [] }] }, { event })
+          const again = refs.request(source!, '../file', event)
+          run.textContent = (await pending).status + '/' + (await again).status
+        })
+        container.appendChild(run)
       },
     })
     return id

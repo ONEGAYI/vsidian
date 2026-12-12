@@ -145,6 +145,7 @@ function observePageLocale(
 | 设置 | 定义、读写、作用范围、设置页 | `ctx.settings.*` | 宿主 |
 | 设置（开发中） | 登记、选择和复查系统工具路径 | [`setup.tools` 与 `settingsControls.resource`](#为每个系统工具提供配置入口) | 宿主与设置页 |
 | 渲染提供者 | 代码块渲染候选与自动接管 | `sdk.renderers.register` | 编辑器页 |
+| 渲染提供者（开发中） | 查询执行权、运行程序与取消 | [`sdk.renderers.execution`](#38-按来源运行已登记的程序开发中) | 宿主与编辑器页 |
 | 渲染提供者（1.8.0） | 通用 Markdown 导出的嵌入图稿和围栏图形转换 | `ctx.exportConverters.register` | 宿主 |
 | 渲染提供者（开发中） | 预下载和离线搬运运行资源，按名读文件 | `ctx.runtimeResources` | 宿主 |
 | 命令/菜单/界面 | 命令、菜单项、按钮、面板 | `sdk.commands` / `sdk.menus` / `sdk.ui` | 编辑器页 |
@@ -432,6 +433,35 @@ if (refs) sdk.renderers?.register({
 - **处理失效**：`refresh` 同样接收上下文，弹窗和单图调用 `exportSvg(code, language, context?)`。每次挂载与取图的句柄独立，不能复制、序列化或跨组件转交。用 `onDidInvalidate(source, listener)` 清理关联任务和缓存，返回值可 `dispose()`。无来源或未保存先保留源码；收到 `expired` 不回填旧结果，等平台重新挂载。拒绝、未找到、不可访问和超限分别为 `denied`、`not-found`、`inaccessible`、`too-large`。
 
 旧宿主先检测 `references`；不选择 `usesSource` 的渲染器仍只收到原挂载上下文与两个取图参数。参见[可编译示例](../../test/addonApi/publicApiConsumer.ts)和[公开消费夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)。
+
+## 3.8 按来源运行已登记的程序（开发中）
+
+把参数放在组件宿主的 `setup` 里，把围栏正文当作输入文件。以下假设工具 `draw` 读取 `main.txt` 和 `points.csv` 后写出 `out.svg`。仍须提供[系统工具配置入口](#为每个系统工具提供配置入口)，由用户选择并保存程序路径。
+
+```ts
+function setup(ctx: AddonSetupContext) {
+  ctx.tools?.register('draw', { args: ['--input', 'main.txt', '--output', 'out.svg'] })
+}
+
+// 来自 usesSource: true 的挂载回调；只有用户点击「允许执行」时传 event。
+async function draw(sdk: VsidianAddonPageSdk, source: AddonRendererSource, code: string,
+                    signal: AbortSignal, event?: Event) {
+  const execution = sdk.renderers?.execution
+  if (!execution) return
+  return execution.run(source, {
+    inputs: [{ name: 'main.txt', text: code }, { name: 'points.csv', reference: './points.csv' }],
+    steps: [{ tool: 'draw', outputs: ['out.svg'] }],
+    timeoutMs: 15_000,
+  }, { signal, event })
+}
+```
+
+- **何时确认**：`query(source, ['draw'])` 只检查路径、程序身份和现有授权，不能据此断定隔离环境已就绪。静默 `run` 遇到缺权会返回 `permission-required`。如返回 `tool`，在真实点击或确认键回调里直接传入该事件重试，不能先 `await`。如返回 `reference`，用[独立的读取申请](#37-从围栏所在的笔记读取文件开发中)取得本次字节并传 `{ name, bytes }`。一个事件只能申请一次，不能转用。仅本次的结果不供另一操作复用。
+- **串接工具**：每个工具分别登记、配置并授权。初始输入可带子目录，用 `/` 分隔；请将外部引用改为隔离目录内的名字。只有 `outputs` 指定的顶层文件交接给后续步骤。所有文件名须互不冲突；不接受绝对路径、上行、链接或可执行依赖作为输入。初始输入与全链产物各最多 12,000,000 字节。最多 8 步，每步默认 30 秒、上限 60 秒。
+- **程序依赖**：`runtime` 列出相对程序目录的安装文件，最多 4,096 个、合计 256,000,000 字节。程序位于 `bin/` 或 `bin/<平台>/` 时允许分别上行一级或两级至安装根。私有副本中程序位于 `bin/host/`，保留安装文件的相对布局。工具特有的搜索变量可用 `runtimePaths: { DRAW_DATA: ['share/data', '.'] }` 指向副本内目录，`.` 表示副本根。只有启动时会枚举安装路径祖先的 Windows 程序才需 `windowsRuntimeAlias: true`。不向程序开放原安装目录或笔记目录；未登记的宏包、字体、动态库等不可依赖。仅传程序名的旧登记继续只支持检测和配置。
+- **处理结果**：仅在 `status === 'ok'` 时按 `outputs[].name` 取 `bytes`，按输出格式校验后再使用。失败保留源码；`diagnostics` 按步骤提供程序名、退出码（如有）和标准输出、错误输出。释放时取消本次 `AbortController`，并订阅 `references.onDidInvalidate` 丢弃旧图和缓存。不要在拒绝、撤销、受限模式、隔离不可用或程序失败时改走裸进程。
+
+参见[全部签名和状态](api-reference.md#renderer-execution)、[隔离要求与复验](../specs/addon-rendering-services.md#43-执行服务与验证边界)和[公开消费样例](../../test/addonApi/publicApiConsumer.ts)。
 
 ## 4. 视图身份与扩展槽（契约）
 

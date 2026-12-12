@@ -59,6 +59,7 @@ vsidian/
     │   ├── jiebaTar.ts                   # npm tarball 最小提取器
     │   ├── keybindingService.ts          # 快捷键全局存储服务
     │   ├── linkTarget.ts                 # 宿主侧链接目标分类纯逻辑（#10）
+    │   ├── linuxRendererLauncher.ts      # Linux 渲染进程隔离
     │   ├── markdownExport/               # 通用 Markdown 导出宿主
     │   │   ├── bundleBoundary.ts   # 引擎笔记读取边界
     │   │   ├── command.ts          # 导出命令与交互
@@ -93,7 +94,10 @@ vsidian/
     │   ├── previewSourceImages.ts        # 预览图片来源验证
     │   ├── proxyAgent.ts                 # 外链抓取代理接入（CONNECT 隧道）
     │   ├── refEditPorts.ts               # 引用编辑端口绑定注册表
+    │   ├── rendererExecution.ts          # 按来源和程序核验执行权
+    │   ├── rendererExecutionWiring.ts    # 程序执行和授权接线
     │   ├── rendererReferences.ts         # 组件文件访问与授权裁决
+    │   ├── rendererSandbox.ts            # 外部程序隔离执行和回收
     │   ├── rendererSourceHost.ts         # 围栏来源凭据与撤销
     │   ├── resourceSnapshot.ts           # 已批准文件的限量快照
     │   ├── runtimeResourceService.ts     # 运行资源锁版安装与恢复
@@ -124,6 +128,7 @@ vsidian/
     │   ├── wikilinkBlockSource.ts        # 块联想宿主查询编排
     │   ├── wikilinkHeadingSource.ts      # 标题联想宿主查询编排
     │   ├── wikilinkTarget.ts             # 宿主侧双链目标解析纯逻辑（#11）
+    │   ├── windowsRendererLauncher.ts    # Windows 渲染进程隔离
     │   ├── workspaceFilesSidebar.ts      # 左栏文件管理宿主
     │   └── workspaceImage.ts             # 图片目标读取与资源地址生成
     ├── pdfExecutor/ # PDF 本机执行端扩展

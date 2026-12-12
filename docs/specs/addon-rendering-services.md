@@ -90,6 +90,22 @@
 
 外部程序来自对应宿主的检测结果或用户机器级配置，不从笔记、工作区项目文件或下载包接收任意命令。区分程序与参数；在独立临时目录处理经批准的输入与输出，限制外部命令、文件访问、运行时间与资源，处理取消、子进程、标准输出和错误、退出码及清场。**路径预检查和临时目录不能代替执行隔离**。P0 分别验证 Windows 本地和 Remote SSH 的实际边界，包括间接文件读取；无法兑现边界的组合不得自动执行，列为该路线的阻塞条件。
 
+#### V12 实施落档：逐程序执行（[#802](https://github.com/ONEGAYI/vsidian/issues/802)）
+
+[公开调用](../addons/developer-guide.md#38-按来源运行已登记的程序开发中)复用 V04 的来源租约和 V11 的机器级工具路径。[执行服务](../../src/host/rendererExecution.ts)对预检提供 `identify`，对单次调用和导出提供 `run`。静默预检不产生授权，正式运行再核对。程序身份绑定调用名、入口、真实文件、固定参数、运行文件清单与每个文件的设备、节点、长度和时间。用户选择目录或工作区后，整链共同拥有的编译根才可用于本轮文件读取；独立读取接口不扩权。上行及绝对引用仍按来源授权后交付副本。撤销执行权或已读取文件的授权都使在途任务失效。
+
+[隔离执行器](../../src/host/rendererSandbox.ts)每条链使用一个临时根，每步重建独立的只读安装副本和可写工作目录。只有申请的输入和命名产物进入下一步。程序从核实身份的文件句柄复制，页面不给命令行、宿主路径或任意环境。每个宿主实例最多并行 2 条链，另容纳 16 条等待。每步输出和错误流合计上限 128,000 字节，内存或地址空间上限 512 MiB；临时工作目录运行期间巡检顶层、退出后复核整树（512 项，64,000,000 字节），不是磁盘硬配额。超时、取消、撤权先停进程，等待结束并回收临时目录后再交付。不能隔离就拒绝，不回退到直接执行。
+
+- **Windows x64**：[启动器](../../src/host/windowsRendererLauncher.ts)使用系统 .NET Framework 4 的 64 位编译器，在本次私有目录编译随包的固定源码。[LPAC](https://learn.microsoft.com/windows/win32/secauthz/implementing-an-appcontainer) 不授予网络等额外能力；启动属性将程序直接放进[仅一个进程、关闭即终止的 Job](https://learn.microsoft.com/windows/win32/procthread/job-objects)，并禁止启动子进程。每次新建独立应用配置，只对本次副本赋权，工作区或用户安装 ACL 不改。工具需要枚举盘符祖先时可选择临时[本会话路径别名](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-definedosdevicew)，只指向安装副本，不用盘符，不覆盖已有名字。清场按原值移除并核对无残留，同时核对程序退出、应用配置目录与 SID 映射。宿主断开时启动器读到 EOF 后执行同一清场。
+- **Linux x64 普通用户**：[启动器](../../src/host/linuxRendererLauncher.ts)要求可使用无特权用户名字空间的 [bubblewrap](https://github.com/containers/bubblewrap)、系统 Python 3、[Landlock ABI 3](https://docs.kernel.org/userspace-api/landlock.html) 和 x86-64 glibc 加载器。隔离网络、进程与挂载；只挂载必要的系统库、启动用 Python、本步安装文件和工作副本。Landlock 限制可执行目标，进程数上限阻止创建子进程。Linux 初验为本机 WSL，不代表 VS Code Remote SSH 断连已验。
+- **异常中断**：硬关机或强制杀死启动器可能中断清场。若宿主日志出现 `sandbox cleanup required`，先按日志路径核实本次临时根、`profile` 和 `owned` 中的新建记录与 SID，确认程序已退出。仅在核实本次启动器来源后，在原登录用户和原临时目录中无参运行该启动器以按记录回收；核对目录、映射及可选别名不再存在后再清理该临时根。无创建凭据或身份不一致时保留现场，不批量删除、不手改映射。
+
+2026-12-12 复验：
+
+1. 在仓库根创建 `out/test/v12/`，运行 `npx esbuild test/integration/rendererSandbox.mjs --platform=node --target=node18 --bundle --format=esm --outfile=out/test/v12/native.mjs`，用装有 GCC 的普通用户运行 `node out/test/v12/native.mjs`。Windows 11 x64 和 Ubuntu 24.04 x64（WSL 2，bubblewrap 0.9.0、Python 3.12、Landlock ABI 3）均通过。[固定样例](../../test/integration/rendererSandbox.mjs)编译两支本轮程序，用测试存储和选择器替代系统确认。实测受限模式、只读授权不能执行、单文件仅本次、工作区持久授权和逐程序撤销；越界读写、间接读取、目录别名、调用外部命令、子进程和修改安装文件均未放行，第二步只收到指定产物。退出码 7、错误输出、日志超限、循环启动后超时与取消分别断言，逐次检查临时根清除。Windows 同时覆盖临时别名开启和关闭。
+2. `node esbuild.mjs` 后执行 `node test/integration/renderSourceProbe/runProbe.mjs --references`。VS Code 1.82.3 的公开组件在 Live、阅读、嵌入、悬停、弹窗及单图操作均收到 `unconfigured`，脚本模拟申请收到 `denied`；两色围栏按原来源绘制。另用 `node test/browser/run.mjs --suite=addonRendererTakeover` 核对真实手势与事件复用，用 `npx vitest run test/unit/rendererExecution.test.ts test/unit/rendererSources.test.ts test/unit/addonTools.test.ts` 复核文件身份替换、撤权、过期及桥接预算。真实确认框与跨机验证见[人工清单](manual-verification.md)和 V13。
+3. **工具兼容性**：本机 TeX Live 2025 的 `xdvipdfmx` 依赖库虽可读取，LPAC 加载 `kpathsealibw64.dll` 仍报访问被拒绝；不为此放宽隔离。组件侧固定样例另验 XeLaTeX → dvisvgm 组合；生产消费与工具专属清单归 R07，不在平台硬编码语言分支。
+
 ## 5. 运行资源与公共控件
 
 ### 5.1 分发、迁移与恢复（Q7–Q14、Q17–Q18、Q34）

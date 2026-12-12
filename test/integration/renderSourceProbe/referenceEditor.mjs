@@ -3,6 +3,7 @@ import { defineAddonPage } from 'vsidian-addon-sdk'
 
 defineAddonPage('vsidian-test-fixture.source-probe', sdk => {
   const refs = sdk.renderers.references
+  const execution = sdk.renderers.execution
   const trace = data => sdk.channel.request('trace', data)
   void trace({ op: 'capability', available: !!refs })
   const svgOf = async (op, code, context) => {
@@ -14,8 +15,11 @@ defineAddonPage('vsidian-test-fixture.source-probe', sdk => {
     const external = await refs.read(source, '../../outside.csv')
     const forged = await refs.read({ ...source }, code)
     const silent = await refs.request(source, '../../outside.csv', new MouseEvent('click'))
+    const checked = await execution.query(source, ['probe'])
+    const simulated = await execution.run(source, { inputs: [], steps: [{ tool: 'probe', outputs: [] }] },
+      { event: new MouseEvent('click') })
     await trace({ op, mode, name, status: result.status, external: external.status,
-      forged: forged.status, silent: silent.status, id: source.id })
+      forged: forged.status, silent: silent.status, checked: checked.status, simulated: simulated.status, id: source.id })
     return svg
   }
 

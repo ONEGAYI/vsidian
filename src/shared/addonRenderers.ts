@@ -16,6 +16,7 @@
 // 'builtin'（批次视作 0——任何新安装批次默认序上都排在其后）。
 import { ADDON_DISPLAY_TEXT_MAX } from './addonCommands'
 import type { AddonRendererSource, AddonRendererReferences } from './rendererReferences'
+import type { AddonRendererExecution } from './rendererExecution'
 import { RENDERED_FENCE_LABELS } from './mermaid'
 
 /** 内置提供者稳定 ID（始终可用；对内置图形语言即 graphicRenderers 注册表） */
@@ -86,6 +87,8 @@ export interface AddonRendererRegistration extends AddonRendererProviderInfo {
 export interface AddonRenderersFacet {
   /** 以平台提供的围栏来源查询、读取或主动请求外部文件。 */
   readonly references?: AddonRendererReferences
+  /** 按当前来源申请或使用已登记程序的执行权。 */
+  readonly execution?: AddonRendererExecution
   /** 声明非法或代次已终结时拒绝（no-op 句柄；不构成组件故障） */
   register(spec: AddonRendererRegistration): { dispose(): void }
 }

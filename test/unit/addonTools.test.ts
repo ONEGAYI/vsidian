@@ -98,6 +98,28 @@ describe('#801 只从执行机检查已登记的工具，不运行候选', () =>
     values.set(write.mock.calls[0][0], { path: join(second, program) })
     expect(await reading).toBeUndefined()
   })
+  it('#802 只有固定执行配置可调用，安装文件更换、跨根或链接均不能沿用旧授权', async () => {
+    const session = start()
+    const path = join(first, program)
+    const library = join(first, 'engine.dll')
+    await writeFile(path, 'manual', { mode: 0o755 })
+    await writeFile(library, 'library')
+    const profile = { args: ['--draw'], runtime: ['engine.dll'] }
+    expect(session.manager.register('draw', profile)).toBe(true)
+    await session.run({ action: 'save', tool: 'draw', path }, () => true)
+    profile.args[0] = 'changed'
+    profile.runtime[0] = 'changed'
+    const before = await session.program('draw')
+    expect(before?.profile.args).toEqual(['--draw'])
+    await writeFile(library, 'library2')
+    expect((await session.program('draw'))?.runtimeIdentity).not.toEqual(before?.runtimeIdentity)
+    await rm(library)
+    await symlink(join(root, 'project', program), library)
+    expect(await session.program('draw')).toBeUndefined()
+    const escaped = start()
+    escaped.manager.register('draw', { args: [], runtime: ['../../project/' + program] })
+    expect(await escaped.program('draw')).toBeUndefined()
+  })
 
   it('多调用名程序保留调用入口和真实文件，目标重定向到工作区时拒绝', async () => {
     const session = start()

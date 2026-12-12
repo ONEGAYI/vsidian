@@ -120,6 +120,7 @@ export interface AddonEditorBridge {
    *  拒收 view-disposed；未接入附加组件时恒 false） */
   isEditorGenerationCurrent(addonId: string, generation: number): boolean
   isRendererCurrent(binding: RendererBinding): boolean
+  rendererProgram?(addonId: string, tool: string): ReturnType<AddonToolSession['program']>
 }
 
 /** 设置页面板接线（settingsPage 消费） */
@@ -1138,6 +1139,7 @@ export function createAddonWiring(
     },
     // #543 T03：导航请求的代次校验（runtime 硬边界——旧代次拒收）
     isEditorGenerationCurrent: (addonId, generation) => runtime.isEditorGenerationCurrent(addonId, generation),
+    rendererProgram: async (addonId, tool) => runtime.rendererTools(addonId)?.program(tool),
     isRendererCurrent: ({ addonId, generation, providerId, mode, language }) => {
       if (!runtime.isEditorGenerationCurrent(addonId, generation)) return false
       const table = rendererService.effectiveTable(rendererAvailability, themeContextOf())

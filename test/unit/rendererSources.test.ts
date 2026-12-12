@@ -64,6 +64,37 @@ describe('#796 公开页面来源是绑定原对象、组件、代次与本次�
     lease.release()
     next.lease.release()
   })
+  it('#802 执行共用原始来源和手势，不信任仿造句柄；取消必须配对本轮调用', async () => {
+    const { bridge, lease, outbound } = fixture()
+    const sdk = bridge.executionFor('foo', 2, () => true)
+    const { source } = lease
+    const job = { inputs: [{ name: 'input', bytes: new Uint8Array([66]) }], steps: [{ tool: 'draw', outputs: ['a.svg'] }] }
+    expect(await sdk.query({ ...source }, ['draw'])).toEqual({ status: 'expired' })
+    expect(await sdk.run(source, job, { event: new MouseEvent('click') })).toMatchObject({ status: 'denied' })
+    expect(outbound).toHaveLength(0)
+    const waiting = sdk.query(source, ['draw'])
+    await vi.waitFor(() => expect(outbound).toHaveLength(1))
+    const { id } = outbound[0]
+    bridge.receive({ kind: 'rendererSource.bound', id, token: 'opaque' })
+    await vi.waitFor(() => expect(outbound).toHaveLength(2))
+    bridge.receive({ kind: 'rendererSource.executed', id, reqId: 1, result: { status: 'allowed', diagnostics: [] } })
+    expect(await waiting).toEqual({ status: 'allowed' })
+    const result = sdk.run(source, job)
+    await vi.waitFor(() => expect(outbound).toHaveLength(3))
+    expect(outbound[2]).toMatchObject({ kind: 'rendererSource.execute', token: 'opaque', reqId: 2,
+      command: { action: 'run', job: { inputs: [{ name: 'input', data: 'Qg==' }] } } })
+    bridge.receive({ kind: 'rendererSource.executed', id, reqId: 2, result: { status: 'ok', diagnostics: [],
+      outputs: [{ name: 'a.svg', data: 'Qw==' }] } })
+    expect(await result).toMatchObject({ status: 'ok', outputs: [{ name: 'a.svg', bytes: new Uint8Array([67]) }] })
+    const controller = new AbortController()
+    const abort = sdk.run(source, job, { signal: controller.signal })
+    await vi.waitFor(() => expect(outbound).toHaveLength(4))
+    controller.abort()
+    expect(outbound.at(-1)).toMatchObject({ kind: 'rendererSource.cancel', reqId: 3, token: 'opaque' })
+    bridge.receive({ kind: 'rendererSource.executed', id, reqId: 3, result: { status: 'cancelled', diagnostics: [] } })
+    expect(await abort).toMatchObject({ status: 'cancelled' })
+    lease.release()
+  })
   it('同版同码围栏复用位置表，凭据仍按实际围栏分开签发', async () => {
     const source = '~~~chart\nsame\n~~~\n'
     const text = vi.fn(() => source + source)

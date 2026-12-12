@@ -13,6 +13,7 @@ import { createTextEditorProvider, VIEW_TYPE } from './host/textEditorProvider'
 import { SettingsService } from './host/settingsService'
 import { createSettingsPage } from './host/settingsPage'
 import { createPermissionWiring } from './host/permissionWiring'
+import { createRendererExecution } from './host/rendererExecutionWiring'
 import { CssSnippetService } from './host/cssSnippetService'
 import { createSnippetFsPort, createSnippetPageWiring } from './host/cssSnippetWiring'
 import { cssSnippetEnvStamp } from './shared/cssSnippetEnv'
@@ -106,6 +107,7 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
   ))
   registerMarkdownExportCommand(context, VIEW_TYPE, settingsService, addons.exportConverters)
   const permissions = createPermissionWiring(context)
+  const rendering = createRendererExecution(permissions, addons.editorBridge)
   const settingsPage = createSettingsPage(
     context,
     settingsService,
@@ -141,6 +143,7 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
     keybindings: keybindingService,
     page: settingsPage,
     permissions,
+    rendering,
     // #236 查找选项持久化：workspaceState（工作区级记忆——对齐 VSCode
     // storageService WORKSPACE 级口径；各工作区独立记忆）
     findOptions: createFindOptionsStore(context.workspaceState),

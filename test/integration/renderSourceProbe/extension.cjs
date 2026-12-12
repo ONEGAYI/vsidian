@@ -5,7 +5,9 @@ exports.activate = async context => {
   const host = await vscode.extensions.getExtension('onegayi.vsidian').activate()
   const calls = []
   const handle = host.registerAddon({ id: context.extension.id }, {
-    setup() {},
+    setup({ tools }) {
+      if (process.env.V04_REFERENCES === '1') tools?.register('probe', { args: [] })
+    },
     enable(runtime) {
       runtime.pages.registerEditor({ entry: 'dist/editor.js' })
       runtime.channel.handle('trace', payload => {

@@ -1,3 +1,5 @@
+import type { AddonProgramProfile } from './rendererExecution'
+
 /** #801 只报告路径状态，不是程序的执行许可。 */
 export interface AddonToolState {
   readonly tool: string
@@ -11,7 +13,7 @@ export interface AddonToolState {
 /** 宿主的 setup 代次内有效。手动停用不影响配置；不接受工作区路径、参数或命令行。 */
 export interface AddonToolManager {
   /** 不带目录和扩展名的程序名；重复、非法或代次已释放时拒绝。 */
-  register(tool: string): boolean
+  register(tool: string, profile?: AddonProgramProfile): boolean
   /** 只复核本宿主已保存的路径。未登记或已释放时返回 undefined。 */
   check(tool: string): Promise<AddonToolState | undefined>
   /** 设置页保存或重新检测后通知。 */

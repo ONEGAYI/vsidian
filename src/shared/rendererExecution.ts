@@ -6,6 +6,10 @@ export interface AddonProgramProfile {
   readonly args: readonly string[]
   /** 相对于程序目录的安装文件白名单，使用 /。最多上行两级，不能越过安装根。 */
   readonly runtime?: readonly string[]
+  /** 工具自有的搜索路径变量。值相对于私有安装副本根，. 表示副本根；不能改系统环境。 */
+  readonly runtimePaths?: Readonly<Record<string, readonly string[]>>
+  /** 仅 Windows：兼容会枚举程序所在盘符各级祖先的工具。临时别名由宿主分配。 */
+  readonly windowsRuntimeAlias?: true
 }
 
 export type AddonExecutionInput = { readonly name: string } & (
@@ -81,8 +85,19 @@ export function isProgramProfile(value: unknown): value is AddonProgramProfile {
   return Array.isArray(p?.args) && p.args.length <= 128 &&
     p.args.every((v: unknown) => typeof v === 'string' && v.length <= 2048 && !/[\x00-\x1f]/.test(v)) &&
     p.args.join(' ').length < 16000 &&
+    (p.windowsRuntimeAlias === undefined || p.windowsRuntimeAlias === true) &&
+    (p.runtimePaths === undefined || validRuntimePaths(p.runtimePaths)) &&
     (p.runtime === undefined || Array.isArray(p.runtime) && p.runtime.length <= 4096 &&
       p.runtime.every((v: unknown) => typeof v === 'string' && safeName(v.replace(/^(?:\.\.\/){1,2}/, ''), true)))
+}
+
+function validRuntimePaths(paths: AddonProgramProfile['runtimePaths']): boolean {
+  if (!paths || typeof paths !== 'object' || Array.isArray(paths) || Object.keys(paths).length > 16) return false
+  const reserved = /^(?:(?:LD_|DYLD_|NODE_|PYTHON|COMPLUS_|DOTNET_|COR_|APPDOMAIN_|LC_).*|PATH|SYSTEMROOT|WINDIR|HOME|TMP|TEMP|TMPDIR|USERPROFILE|LOCALAPPDATA|APPDATA|COMSPEC|SHELL|LANG)$/
+  let total = 0
+  return Object.entries(paths).every(([key, dirs]) => /^[A-Z][A-Z0-9_]{1,63}$/.test(key) && !reserved.test(key) &&
+    Array.isArray(dirs) && dirs.length > 0 && dirs.length <= 8 &&
+    dirs.every(dir => (dir === '.' || safeName(dir, true) && !dir.includes(';')) && (total += dir.length) <= 4096))
 }
 
 const data = (v: unknown): v is string => typeof v === 'string' && v.length <= 16_000_000 &&

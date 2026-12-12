@@ -1,6 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { scanFenceSpans } from '../shared/mermaid'
 import type { AddonRendererMode } from '../shared/addonRenderers'
+import type { AddonRendererExecution, ExecutionCommand, ExecutionResult } from '../shared/rendererExecution'
 import {
   isRendererRequest, type AddonRendererReferences, type AddonRendererSource,
   type ReferenceAction, type ReferenceResult, type RendererBinding,
@@ -49,11 +50,27 @@ interface ActiveSource extends SourceLease {
   listeners: Set<() => void>
   invalidate(): void
   access(action: ReferenceAction, reference: string): Promise<ReferenceResult>
+  token(): Promise<{ token: string } | { status: 'no-source' | 'expired' | 'denied' }>
+  executions: Map<number, (result: ExecutionResult) => void>
   bound?(reply: Extract<RendererReply, { kind: 'rendererSource.bound' }>): void
   pending: Map<number, (result: ReferenceResult) => void>
 }
 
 const expired = { status: 'expired' } as const
+
+function decode(data: string) {
+  const binary = atob(data)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return bytes
+}
+
+function encode(bytes: Uint8Array) {
+  if (bytes.length > 12_000_000) throw new RangeError()
+  let text = ''
+  for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  return btoa(text)
+}
 
 export class RendererSources {
   private readonly fences = new WeakMap<object, ReturnType<typeof scanFenceSpans>>()
@@ -73,18 +90,68 @@ export class RendererSources {
     }
   }
 
-  forAddon(addonId: string, generation: number, active: () => boolean): AddonRendererReferences {
-    const lookup = (source: AddonRendererSource) => {
-      const record = source && this.active.get(source.id)
-      return record && record.source === source && record.addonId === addonId && record.generation === generation && active()
-        ? record : undefined
+  private lookup(source: AddonRendererSource, addonId: string, generation: number, active: () => boolean) {
+    const record = source && this.active.get(source.id)
+    return record && record.source === source && record.addonId === addonId && record.generation === generation && active()
+      ? record : undefined
+  }
+
+  private consume(record: ActiveSource, event?: Event) {
+    return !!event && this.gestures.delete(event) && !!record.container && event.composedPath().includes(record.container)
+  }
+
+  executionFor(addonId: string, generation: number, active: () => boolean): AddonRendererExecution {
+    const invoke = async (source: AddonRendererSource, command: ExecutionCommand, event?: Event,
+      signal?: AbortSignal): Promise<ExecutionResult> => {
+      if (!source) return { status: 'no-source', diagnostics: [] }
+      const record = this.lookup(source, addonId, generation, active)
+      if (!record) return { status: 'expired', diagnostics: [] }
+      if (command.action === 'request' && !this.consume(record, event)) return { status: 'denied', diagnostics: [] }
+      if (signal?.aborted) return { status: 'cancelled', diagnostics: [] }
+      const bound = await record.token()
+      if ('status' in bound) return { ...bound, diagnostics: [] }
+      if (signal?.aborted) return { status: 'cancelled', diagnostics: [] }
+      const reqId = ++this.requestSeq
+      const auth = { reqId, token: bound.token, id: source.id, addonId, generation }
+      const message = { kind: 'rendererSource.execute', ...auth, command } as const
+      if (!isRendererRequest(message)) return { status: 'denied', diagnostics: [] }
+      const cancel = () => this.send({ kind: 'rendererSource.cancel', ...auth })
+      const result = await new Promise<ExecutionResult>(resolve => {
+        signal?.addEventListener('abort', cancel, { once: true })
+        record.executions.set(reqId, resolve)
+        this.send(message)
+      })
+      signal?.removeEventListener('abort', cancel)
+      if (signal?.aborted) return { status: 'cancelled', diagnostics: [] }
+      return active() && record.current() ? result : { status: 'expired', diagnostics: [] }
     }
+    return {
+      query: async (source, tools) => {
+        const result = await invoke(source, { action: 'query', tools })
+        if (result.status === 'allowed') return { status: 'allowed' }
+        if (result.status === 'ok') return { status: 'denied' }
+        return { status: result.status, ...(result.tool ? { tool: result.tool } : {}) }
+      },
+      run: async (source, job, options) => {
+        try {
+          const inputs = job.inputs.map(input => 'bytes' in input ? { name: input.name, data: encode(input.bytes) } : input)
+          const result = await invoke(source, { action: options?.event ? 'request' : 'run', job: { ...job, inputs } },
+            options?.event, options?.signal)
+          if (result.status === 'allowed') return { status: 'denied', diagnostics: [] }
+          if (result.status !== 'ok') return result
+          return { ...result, outputs: result.outputs.map(({ name, data }) => ({ name, bytes: decode(data) })) }
+        } catch (error) { return { status: error instanceof RangeError ? 'too-large' : 'denied', diagnostics: [] } }
+      },
+    }
+  }
+
+  forAddon(addonId: string, generation: number, active: () => boolean): AddonRendererReferences {
+    const lookup = (source: AddonRendererSource) => this.lookup(source, addonId, generation, active)
     const run = async (source: AddonRendererSource, reference: string, action: ReferenceAction, event?: Event): Promise<ReferenceResult> => {
       if (!source) return { status: 'no-source' }
       const record = lookup(source)
       if (!record) return expired
-      if (action === 'request' && (!event || !this.gestures.delete(event) || !record.container ||
-          !event.composedPath().includes(record.container))) return { status: 'denied' }
+      if (action === 'request' && !this.consume(record, event)) return { status: 'denied' }
       const result = await record.access(action, reference)
       return active() && record.current() ? result : expired
     }
@@ -93,10 +160,7 @@ export class RendererSources {
       if (result.status !== 'allowed') return result
       if (result.data === undefined) return { status: 'inaccessible' } as const
       try {
-        const binary = atob(result.data)
-        const bytes = new Uint8Array(binary.length)
-        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-        return { status: 'allowed', bytes } as const
+        return { status: 'allowed', bytes: decode(result.data) } as const
       } catch {
         return { status: 'inaccessible' } as const
       }
@@ -126,6 +190,7 @@ export class RendererSources {
     let binding: Promise<Extract<RendererReply, { kind: 'rendererSource.bound' }>> | undefined
     const record: ActiveSource = {
       source: Object.freeze({ id }), addonId, generation, container, view: snapshot?.view, listeners: new Set(), pending: new Map(),
+      executions: new Map(),
       current: () => this.active.get(id) === record && owner() &&
         (!container || container.isConnected) && (!snapshot || snapshot.current()),
       release: () => {
@@ -133,6 +198,8 @@ export class RendererSources {
         if (binding) this.send({ kind: 'rendererSource.release', id })
         record.bound?.({ kind: 'rendererSource.bound', id, reason: 'expired' })
         for (const done of record.pending.values()) done(expired)
+        for (const done of record.executions.values()) done({ status: 'expired', diagnostics: [] })
+        record.executions.clear()
         for (const listener of record.listeners) {
           try { listener() } catch { /* 观察回调不干扰其他实例的释放。 */ }
         }
@@ -143,7 +210,7 @@ export class RendererSources {
         record.release()
         invalidate()
       },
-      access: async (action, reference) => {
+      token: async () => {
         // CM 与阅读视口在 mount 返回后才把节点放入文档、设定实时位置。
         await Promise.resolve()
         if (!snapshot) return { status: 'no-source' }
@@ -167,6 +234,12 @@ export class RendererSources {
         }
         const { token, reason } = await binding
         if (!token || !record.current()) return { status: reason ?? 'expired' }
+        return { token }
+      },
+      access: async (action, reference) => {
+        const bound = await record.token()
+        if ('status' in bound) return bound
+        const { token } = bound
         const reqId = ++this.requestSeq
         const request = { kind: 'rendererSource.access', id, token, reqId, addonId, generation, action, reference } as const
         if (!isRendererRequest(request)) return { status: 'denied' }
@@ -183,6 +256,10 @@ export class RendererSources {
     switch (reply.kind) {
       case 'rendererSource.bound': record.bound?.(reply); break
       case 'rendererSource.invalidate': record.invalidate(); break
+      case 'rendererSource.executed':
+        record.executions.get(reply.reqId)?.(reply.result)
+        record.executions.delete(reply.reqId)
+        break
       case 'rendererSource.result':
         record.pending.get(reply.reqId)?.(reply.result)
         record.pending.delete(reply.reqId)
