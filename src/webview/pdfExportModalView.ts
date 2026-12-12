@@ -26,6 +26,7 @@ import {
 } from '../shared/pdfExportOptions'
 import { pdfPreviewFingerprint, pdfPreviewTargetKey, type PdfPreviewTarget } from '../shared/pdfExportPreview'
 import {
+  summarizeBatchResults,
   type PdfBatchConflictStrategy,
   type PdfBatchItem,
   type PdfBatchMappingEntry,
@@ -254,6 +255,17 @@ const ISSUE_REASON_KEYS: Record<string, string> = {
   'read-failed': 'pdfExport.issues.reason.readFailed',
 }
 
+/** 暂停确认和最终结果共用同一份位置与原因。 */
+function issueList(issues: readonly { kind: string; item: string; reason: string }[]): HTMLElement {
+  const list = el('ul', CLASS.issuesList)
+  for (const issue of issues) {
+    const kindText = t(ISSUE_KIND_KEYS[issue.kind] ?? 'pdfExport.issues.kind.unknown')
+    const reasonText = t(ISSUE_REASON_KEYS[issue.reason] ?? 'pdfExport.issues.reason.unknown')
+    list.appendChild(el('li', CLASS.issueItem, `${kindText} · ${issue.item} · ${reasonText}`))
+  }
+  return list
+}
+
 /** 阶段标签 + 细节文案（拼接模板由字典词条托管，不按语言分支） */
 function phaseWithDetail(phaseKey: string, detailKey: string): string {
   return t('pdfExport.phaseWithDetail', { phase: t(phaseKey), detail: t(detailKey) })
@@ -329,6 +341,11 @@ export class PdfExportModalView {
       this.currentParams = { ...state.defaults }
     }
     this.syncPreviewTarget()
+    // 同一目标撤权时身份不变；宿主已收回指纹和字节，页面也立即撤下旧画布。
+    if (this.previewArtifactUrl && state.preview && state.preview.fingerprint === undefined &&
+        (state.preview.phase === 'idle' || state.preview.generation !== this.previewArtifactGen)) {
+      this.dropPreviewArtifact()
+    }
     // 等新产物的骨架只在「确实还有一轮在跑」时延续：宿主放弃了一轮（目标
     // 中途变化且无待补选）会回到 idle/failed——此时不能永远停在骨架
     if (this.previewArtifactUrl === '' && state.preview !== undefined
@@ -546,7 +563,7 @@ export class PdfExportModalView {
    *  首帧落定前保持骨架覆盖（不出现空白画布），落定后撤除并回显缩放条。 */
   applyPreviewArtifact(generation: number, base64: string): void {
     const s = this.state
-    if (s?.preview === undefined || generation !== s.preview.generation) return
+    if (s?.preview === undefined || s.preview.phase === 'idle' || generation !== s.preview.generation) return
     const binary = atob(base64)
     const bytes = new Uint8Array(binary.length)
     for (let i = 0; i < binary.length; i++) {
@@ -567,11 +584,12 @@ export class PdfExportModalView {
     const view = this.ensurePreviewView()
     const width = Math.max(240, scroll.clientWidth - 16 || this.printPageSize().widthPx)
     void view.show(url, 1, width).finally(() => {
-      this.previewLoading = false
       if (prevUrl !== '') {
         URL.revokeObjectURL(prevUrl)
         this.previewBlobUrlsAlive--
       }
+      if (this.previewView !== view || this.previewArtifactUrl !== url) return
+      this.previewLoading = false
       this.updateZoomUi()
       this.render()
     })
@@ -983,15 +1001,7 @@ export class PdfExportModalView {
       // 正文保留可见降级说明（页面侧已渲染说明块），取消走既有释放链路
       const issues = el('div', CLASS.issues)
       issues.appendChild(el('div', CLASS.issuesTitle, t('pdfExport.issues.title')))
-      const list = el('ul', CLASS.issuesList)
-      for (const issue of this.state?.resourceIssues ?? []) {
-        const item = el('li', CLASS.issueItem)
-        const kindText = t(ISSUE_KIND_KEYS[issue.kind] ?? 'pdfExport.issues.kind.unknown')
-        const reasonText = t(ISSUE_REASON_KEYS[issue.reason] ?? 'pdfExport.issues.reason.unknown')
-        item.textContent = `${kindText} · ${issue.item} · ${reasonText}`
-        list.appendChild(item)
-      }
-      issues.appendChild(list)
+      issues.appendChild(issueList(this.state?.resourceIssues ?? []))
       const resumeButton = el('button', CLASS.resumeButton, t('pdfExport.resume')) as HTMLButtonElement
       resumeButton.addEventListener('click', () => {
         this.options.postMessage({ kind: 'pdfExportModal.resume' })
@@ -1549,15 +1559,16 @@ export class PdfExportModalView {
     const wrap = el('div', CLASS.previewPlaceholder)
     wrap.classList.add(CLASS.batchList)
     wrap.appendChild(el('h2', CLASS.batchSectionTitle, t('pdfExport.batch.resultsTitle')))
-    const counts = { total: batch.results.length, success: 0, failed: 0, skipped: 0, cancelled: 0 }
-    for (const entry of batch.results) counts[entry.status]++
-    wrap.appendChild(el('p', CLASS.batchSummary, t('pdfExport.batch.summary', {
+    const counts = summarizeBatchResults(batch.results)
+    const summary = t('pdfExport.batch.summary', {
       success: String(counts.success),
       failed: String(counts.failed),
       skipped: String(counts.skipped),
       cancelled: String(counts.cancelled),
       total: String(counts.total),
-    })))
+    })
+    wrap.appendChild(el('p', CLASS.batchSummary,
+      counts.warnings ? t('pdfExport.batch.withWarnings', { summary, count: counts.warnings }) : summary))
     const retryable = batch.phase === 'done' || batch.phase === 'cancelled' || batch.phase === 'failed'
     const table = el('table', CLASS.batchTable)
     const body = el('tbody', '')
@@ -1567,9 +1578,10 @@ export class PdfExportModalView {
       const statusKey = entry.status === 'failed' && entry.failReason === 'capture-failed'
         ? 'pdfExport.batch.captureFailed'
         : `pdfExport.batch.status.${entry.status}`
-      const statusCell = el('td', '', t(statusKey))
+      const statusCell = el('td', '', t(entry.resourceIssues?.length ? 'pdfExport.batch.status.warning' : statusKey))
       row.appendChild(statusCell)
       const pathCell = el('td', CLASS.batchItemRoot, entry.targetPath ?? (entry.failReason ? t(FAIL_REASON_KEYS[entry.failReason] ?? 'pdfExport.fail.internal') : ''))
+      if (entry.resourceIssues?.length) pathCell.appendChild(issueList(entry.resourceIssues))
       row.appendChild(pathCell)
       if (retryable && entry.status === 'failed') {
         const actionCell = el('td', '')
@@ -1594,15 +1606,7 @@ export class PdfExportModalView {
   private buildBatchIssues(batch: NonNullable<PdfExportModalStateMessage['batch']>): HTMLElement {
     const issues = el('div', CLASS.issues)
     issues.appendChild(el('div', CLASS.issuesTitle, t('pdfExport.batch.awaitingResources')))
-    const list = el('ul', CLASS.issuesList)
-    for (const issue of batch.resourceIssues ?? []) {
-      const item = el('li', CLASS.issueItem)
-      const kindText = t(ISSUE_KIND_KEYS[issue.kind] ?? 'pdfExport.issues.kind.unknown')
-      const reasonText = t(ISSUE_REASON_KEYS[issue.reason] ?? 'pdfExport.issues.reason.unknown')
-      item.textContent = `${kindText} · ${issue.item} · ${reasonText}`
-      list.appendChild(item)
-    }
-    issues.appendChild(list)
+    issues.appendChild(issueList(batch.resourceIssues ?? []))
     const actions = el('div', CLASS.batchAddRow)
     const resume = el('button', CLASS.resumeButton, t('pdfExport.resume')) as HTMLButtonElement
     resume.addEventListener('click', () => {

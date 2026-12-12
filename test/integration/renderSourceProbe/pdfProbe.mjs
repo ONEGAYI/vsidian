@@ -73,6 +73,16 @@ export async function runPdfProbe({ A, B, calls, control, dir, command, post, wa
     const done = await until('写入 ' + name, s => s.phase === 'done')
     await evidence(name, done.savedPath, i === 1 ? ['A-61'] : [], i, i === 1 ? ['B-93'] : ['A-61', 'B-93'])
     results[name].issues = info.resourceIssues
+    if (i === 1) {
+      const painted = await until('仅本次许可的输出已绘制', s => s.preview.generation > preview.preview.generation &&
+        s.lastPaint?.previewArtifactGeneration === s.preview.generation && s.lastPaint.previewPdf?.nonWhiteRatio > 0)
+      await inject('get')
+      const cleared = await until('重挂不复用临时许可，释放已绘画布', s => !s.preview.byteLength &&
+        s.lastPaint?.previewCanvasCount === 0 && s.lastPaint?.previewBlobUrlsAlive === 0)
+      assert.equal(cleared.lastHtml, undefined)
+      assert.equal(cleared.lastSnapshot, undefined)
+      results.partial.preview = { before: painted.lastPaint.previewCanvasCount, after: cleared.lastPaint.previewCanvasCount }
+    }
   }
   assert.deepEqual(await command('permissions'), [])
 
@@ -145,6 +155,23 @@ export async function runPdfProbe({ A, B, calls, control, dir, command, post, wa
   await evidence('batch-B', batch.results[1].targetPath, ['B-93', 'B-AFTER'], 0, ['A-61'])
 
   await editBoth(currentA, currentB + '\n~~~v00\nASYNC-FAIL\n~~~\n\n~~~v00\nBAD-SVG\n~~~\n')
+  await inject('batch.cancel')
+  await inject('batch.run')
+  await until('带降级的批次输出路径', s => s.batch.phase === 'confirm')
+  await inject('batch.confirm', { params: { theme: 'light' } })
+  await until('首份文件降级', s => s.batch.phase === 'awaiting-resources')
+  await inject('batch.resume', { all: true })
+  const warned = await until('继续全部后逐份保留警告', s => s.batch.phase === 'done' && s.lastPaint?.issueItems?.length === 4)
+  assert.match(warned.lastPaint.batchSummaryText, /4 项警告|Warnings: 4/)
+  results.batchWarningSummary = warned.lastPaint.batchSummaryText
+  results.batchWarnings = warned.batch.results.map(row => row.resourceIssues)
+  for (const row of warned.batch.results) {
+    assert.equal(row.status, 'success')
+    assert.equal(row.resourceIssues.length, 2)
+    assert.ok(row.resourceIssues.some(issue => issue.item.includes('B.md:7') && issue.item.includes('rejected fixture')))
+    assert.ok(row.resourceIssues.some(issue => issue.item.includes('B.md:11') && issue.reason === 'load-failed'))
+  }
+
   await list('merge', [B, A])
   await inject('merge.run', { params: { theme: 'light', bookmarksEnabled: true }, pageBreak: true })
   const issues = (await until('合并降级', s => s.batch.phase === 'awaiting-resources')).batch.resourceIssues

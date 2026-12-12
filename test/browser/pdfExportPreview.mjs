@@ -360,8 +360,43 @@ try {
     '纸面尺寸超出窄面板时应横向可滚动，而不是被裁掉')
   passed++
 
+  // #808：同一目标的预览失效后，旧画布被移除，迟到字节不再落地。
+  await page.evaluate(({ s, b64 }) => {
+    window.postMessage(s, '*')
+    window.postMessage({ kind: 'pdfExportModal.previewArtifact', generation: 1, base64: b64 }, '*')
+  }, { s: state({ phase: 'idle', generation: 2 }), b64: sample.bytes.toString('base64') })
+  await page.locator('.vsidian-pdfexport-preview-stage--empty').waitFor()
+  assert.equal(await page.locator('.vsidian-pdfexport-preview-scroll canvas').count(), 0)
+  passed++
+
+  // 继续全部后，第二份 PDF 的降级位置在对应结果行真实绘制。
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.evaluate(s => window.postMessage(s, '*'), {
+    ...state({ phase: 'idle', generation: 2 }),
+    batch: {
+      mode: 'batch', phase: 'done', strategy: 'rename', currentIndex: 2, total: 2,
+      items: ['A', 'B'].map((name, index) => ({ id: 'b' + (index + 1), fsPath: 'D:/笔记/' + name + '.md',
+        rootFsPath: 'D:/笔记', relPath: name + '.md' })),
+      results: ['A', 'B'].map((name, index) => ({ id: 'b' + (index + 1), fsPath: name + '.md', docName: name + '.md',
+        targetPath: 'D:/output/' + name + '.pdf', status: 'success',
+        resourceIssues: index ? [{ kind: 'graphic', item: 'D:/笔记/图表.md:7 · plot · 本次导出未获所需权限。', reason: 'source-preserved' }] : [],
+      })),
+    },
+  })
+  const warning = page.locator('.vsidian-pdfexport-batch-table tr').nth(1)
+  await warning.locator('li').waitFor()
+  assert.match(await page.locator('.vsidian-pdfexport-batch-summary').textContent(), /1 项警告/)
+  assert.match(await warning.textContent(), /已保存，有警告.*B\.pdf.*图表\.md:7.*未获所需权限.*已保留源码/)
+  assert.ok(await warning.locator('li').evaluate(node => {
+    const rect = node.getBoundingClientRect()
+    const style = getComputedStyle(node)
+    return style.visibility === 'visible' && style.color !== 'transparent' && rect.width > 100 && rect.height > 10 &&
+      rect.top >= 0 && rect.bottom <= window.innerHeight
+  }))
+  await page.screenshot({ path: artifactPath(root, 'pdfExportPreview/warnings.jpg'), quality: 76 })
+  passed++
   assert.deepEqual(errors, [], `页面不应有未捕获异常：${errors.join(' | ')}`)
-  console.log(`pdfExportPreview: ${passed}/8 场景通过`)
+  console.log(`pdfExportPreview: ${passed}/10 场景通过`)
 } finally {
   await browser.close()
 }

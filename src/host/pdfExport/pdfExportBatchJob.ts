@@ -208,6 +208,7 @@ export class PdfBatchJob {
         const session = this.ports.createSession(executablePath)
         this.activeSession = session
         let bytes: Buffer
+        let resourceIssues: PdfExportFailureItem[]
         try {
           const payload = await graphics.render(captured.payload)
           if (!graphics.current()) throw new BatchCancelled()
@@ -216,6 +217,7 @@ export class PdfBatchJob {
             options: plan.options,
           })
           if (!graphics.current()) throw new BatchCancelled()
+          resourceIssues = rendered.failures
           if (rendered.failures.length > 0 && !this.resumeAll) {
             this.setState({ phase: 'awaiting-resources', resourceIssues: rendered.failures })
             const choice = await new Promise<'resume' | 'resume-all' | false>((resolve) => {
@@ -266,7 +268,8 @@ export class PdfBatchJob {
           this.setState({ results: [...results] })
           continue
         }
-        results.push({ ...base, status: 'success', targetPath: landed.targetPath })
+        results.push({ ...base, status: 'success', targetPath: landed.targetPath,
+          ...(resourceIssues.length > 0 && { resourceIssues }) })
         this.setState({ results: [...results] })
       }
       this.setState({ phase: 'done', currentIndex: plan.items.length, currentName: undefined, resourceIssues: undefined })

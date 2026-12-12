@@ -273,6 +273,8 @@ R05 消费补充（[#797](https://github.com/ONEGAYI/vsidian/issues/797)、[#799
 | `batch-A.pdf`、`batch-B.pdf` | 三次预检先于同一转换会话。A 含两图，B 只有蓝图，使用新一轮的未保存正文。 |
 | `merged.pdf` | B、A 各占一页，3 个标题书签写入，B 的蓝图出现两次。B 第 7 行的异步失败和第 11 行的坏 SVG 共报告四处，两页均有源码。 |
 
+同一入口还核对「仅本次」许可的预览：重挂后画布从 1 张降至 0，Blob 全部释放。批量选择「继续导出全部」后，A、B 两份结果各自保留 B 第 7、11 行的警告。持久授权撤销、跨窗口复核和异步清理期间撤权由 [宿主竞态用例](../../test/unit/pdfExportModalPreviewRace.test.ts) 驱动实际权限服务验证。
+
 **边界**：`npx vitest run test/unit/pdfExportBatchJob.test.ts test/unit/pdfExportAssembly.test.ts test/unit/pdfExportModalPreviewRace.test.ts test/unit/pdfRemoteAdapter.test.ts` 覆盖 PNG 协商、跳过项、伪围栏、重复嵌入、长代码块、撤下转换器、换批次和远端命令载荷。远端为端口测试，SSH 实机与实际组件见[人工清单](manual-verification.md)。
 
 ## 7. 验证与范围外

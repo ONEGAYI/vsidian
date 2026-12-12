@@ -299,6 +299,8 @@ export const zhCn: Record<MessageKey, string> = {
   'pdfExport.batch.resultsTitle': '导出结果',
   'pdfExport.batch.summary': '成功 {success}，失败 {failed}，跳过 {skipped}，取消 {cancelled}（共 {total} 项）',
   'pdfExport.batch.status.success': '成功',
+  'pdfExport.batch.status.warning': '已保存，有警告',
+  'pdfExport.batch.withWarnings': '{summary} · {count} 项警告',
   'pdfExport.batch.status.failed': '失败',
   'pdfExport.batch.status.skipped': '跳过',
   'pdfExport.batch.status.cancelled': '已取消',

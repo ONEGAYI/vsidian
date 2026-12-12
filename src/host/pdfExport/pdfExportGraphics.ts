@@ -160,6 +160,10 @@ export class PdfExportGraphics {
     return !this.stop.signal.aborted && this.delivered.every(index => this.batch?.current(index))
   }
 
+  retainPreviewLease() {
+    return this.delivered.length ? this.batch?.retainPermissions(this.delivered) : undefined
+  }
+
   async dispose(): Promise<void> {
     this.batch?.dispose()
     await this.pool?.dispose()

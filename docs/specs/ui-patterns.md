@@ -257,6 +257,7 @@ aside（批量模式侧区）
 ```
 
 - 「继续导出全部」按钮的悬停提示经 `data-tooltip`（#300 唯一承载——模态 webview 随 T04 装配 `installTooltipCard()`，设置页同款）。
+- 有资源降级的结果行显示「已保存，有警告」，在目标路径下复用 T02 资源列表逐项说明；汇总追加警告条数。`pdfExportPreview` 用真实画布核对预览失效后页面撤下，并核对第二份文件的警告在对应行可见。
 - 绘制层断言：集成用例「PDF 导出（#624 T04）」core 组经 `_test.pdfExportModal.report` 探针断言清单行文本与添加/操作按钮可见性（batchItemRels/batchAddButtons/batchResumeAllButton 等）——非 DOM 存在性。
 
 **合并模式分区（T06/#626，2026-10-21；2026-10-22 统一页复核后清单移入侧栏）**：同一面板的合并清单形态（`onegayi.vsidian.pdfExport.merge` 命令打开）——与批量模式共用同一清单组件（同一数据面：增删/调序/目录收集）与侧区参数档位，全部复用既有档位，零新档位：
