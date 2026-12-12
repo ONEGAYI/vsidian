@@ -495,6 +495,32 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     introduced: '#553',
   },
   {
+    id: 'page-settings-navigation',
+    group: 'page-sdk',
+    title: '定位组件设置与目标页轻提示',
+    layer: 'stable-candidate',
+    endpoints: ['editor-page', 'settings-page'],
+    signatures: [{
+      module: 'src/shared/addonSettingsContextApi.ts',
+      symbols: ['AddonSettingsNavigationFacet', 'AddonSettingsToast'],
+    }],
+    purpose: '编辑器中的用户操作经 sdk.settingsNavigation.open 打开或复用设置页，定位本组件已登记的定义或分组，可在落点显示一条轻提示。',
+    semantics: {
+      modes: '编辑器页（实时预览、阅读模式）发起；基础表单自动定位，自绘页经 sdk.settingsContext.onLocateTarget 收到目标，切好页签并挂好控件后调用 revealTarget。两个新增入口都可选，兼容旧宿主。',
+      coordinates: '目标复用 AddonSettingsLocateTarget：def 指定义键，group 指分组键。组件 ID 与装载代次由平台注入。revealTarget 只接收当前目标原对象和本代次 mountRoot 内的元素。',
+      localization: '可选提示指定 neutral、warning 或 error。text 沿用 AddonLocalizedText，按目标页当前语言解析为纯文本。',
+      presentation: '定位时展开包含落点的 details，滚动到唯一落点并短暂高亮；仅在目标设置页显示提示，不抢焦点。',
+      lifecycle: '装载前挂起最新请求；再次主动定位同一键仍生效。状态推送、重复确认及订阅回放不重弹。切页、切换组件或关闭详情时撤下旧反馈。',
+      errors: 'open 为 true 表示已发送，不代表宿主已接受。无效载荷或已释放时返回 false；宿主拒收失效代次、停用组件或未登记目标。revealTarget 对非当前目标、不在场元素与已成功定位的请求返回 false。',
+    },
+    verification: [
+      'test/unit/addonPageLoader.test.ts', 'test/unit/addonRuntime.test.ts', 'test/unit/settingsPageHost.test.ts',
+      'test/unit/addonSettingsArea.test.ts', 'test/addonApi/publicApiConsumer.ts',
+      'test/browser/addonSettingsContext.mjs', 'test/integration/suite/addonT02Cases.ts',
+    ],
+    introduced: '#792',
+  },
+  {
     id: 'page-load-protocol',
     group: 'page-sdk',
     title: '页面装载协议（指令与出站消息）',

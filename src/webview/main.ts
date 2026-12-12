@@ -234,6 +234,7 @@ const addonLoader = installAddonPageLoader({
   hostSettingsSnapshot: () => controller.settingsSnapshotNow(),
   // #546 T07 主题环境面：SDK themeEnvironment 的后端（hub 页面级一份）
   themeEnvironment,
+  navigateSettings: postMessage,
   send: (outbound) => postMessage({ kind: 'addonPage.outbound', outbound }),
 })
 // T12（#361）：故障上报槽接线（装载器在场后升级生效）——各 runtime 与

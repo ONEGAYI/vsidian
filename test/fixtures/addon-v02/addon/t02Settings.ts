@@ -12,8 +12,8 @@ import type { VsidianAddonPageSdk } from '../../../../src/shared/addonPage'
 
 const ADDON_ID = 'vsidian-test-fixture.addon-t02'
 const COPY = {
-  en: { title: 'T02 test addon settings', echo: 'Echo' },
-  'zh-cn': { title: 'T02 测试组件设置', echo: '回声' },
+  en: { title: 'T02 test addon settings', echo: 'Echo', group: 'Options', flag: 'T02 flag' },
+  'zh-cn': { title: 'T02 测试组件设置', echo: '回声', group: '选项', flag: 'T02 开关' },
 }
 
 defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
@@ -52,6 +52,11 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
     void sdk.channel.request('t02.settingsEcho', { phase: 'click' })
   })
   root.append(ping)
+  const group = document.createElement('details')
+  const summary = document.createElement('summary')
+  const flag = document.createElement('p')
+  group.append(summary, flag)
+  root.append(group)
 
   // 每次工厂调用独有身份，用于区分热更与意外重新装载（代次号本身不够）。
   const instanceId = `${sdk.addon.generation}:${Date.now()}:${Math.random()}`
@@ -62,6 +67,8 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
     const copy = lang === 'zh-cn' ? COPY['zh-cn'] : COPY.en
     title.textContent = copy.title
     ping.textContent = copy.echo
+    summary.textContent = copy.group
+    flag.textContent = copy.flag
     const changeCount = changes
     // 工厂可能先于详情挂载运行；仅在可见后上报，60 帧仍未挂载则回报
     // visible=false 供失败诊断，不把 jsdom/脱离文档的 DOM 当作绘制证据。
@@ -85,6 +92,23 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
   }
   renderLocale(locale.get(), 'initial')
   locale.onChange((lang) => { changes += 1; renderLocale(lang, 'change') })
+
+  // #792 模拟异步自绘。只把属于本组件的实际控件交给平台，并从控件本身读绘制结果。
+  const settings = sdk.settingsContext
+  settings?.onLocateTarget((target) => {
+    if (target?.kind !== 'def' || target.key !== 't02.flag') return
+    requestAnimationFrame(() => {
+      if (disposed) return
+      const ok = settings.revealTarget?.(target, flag)
+      const rect = flag.getBoundingClientRect()
+      const style = getComputedStyle(flag)
+      void sdk.channel.request('t02.report', {
+        topic: 'settingsNavigation', ok, instanceId,
+        visible: group.open && rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight,
+        outline: { style: style.outlineStyle, cssWidth: style.outlineWidth, color: style.outlineColor, dpr: devicePixelRatio },
+      })
+    })
+  })
 
   // 装载即发一次 setup scope 通道请求（回执结局经 t02.report 上报——
   // 宿主侧可数，断言「停用后设置通道仍服务」用同一 topic）

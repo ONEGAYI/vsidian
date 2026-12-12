@@ -89,6 +89,8 @@
 - `PermissionItem`：展示范围和状态、申请、撤销、跳转到权限管理。
 - `SettingsNavigation` 与 `Toast`：从缺失提示主动前往设置，打开正确组件、展开、滚动并短暂高亮唯一目标，在目标页提示下载、导入或配置路径。不在编辑器等待气泡消失，不因重复渲染反复弹出。
 
+V08（#792）已实现为编辑器 `sdk.settingsNavigation?.open` 与自绘设置页 `sdk.settingsContext?.revealTarget`，轻提示是跳转的可选参数。见[详情规格 §3.1](addon-settings-detail.md)和[开发者指南 §3.4](../addons/developer-guide.md)。发行状态以 API 变更日志为准。
+
 ## 6. 图形生命周期与导出
 
 - 沿用[图形化代码块交互](graphic-code-block-interaction.md)。实时预览中光标或选区触及围栏只显源码，不逐键渲染；离开后按视口恢复，保持查找显形、折叠和图形本体防误触。兼容大小写与别名的匹配须由使用方选择加入，不全局改写已有精确匹配规则；语言冲突沿用提供者选择和停用恢复。

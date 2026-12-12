@@ -30,6 +30,7 @@ import type {
 } from './addonRegistry'
 import { resolveAddonPageEntry } from './addonPageRegistry'
 import type { AddonSettingsService } from './addonSettingsService'
+import type { AddonSettingsLocateTarget } from '../../shared/addonSettingsContextApi'
 import { AddonStorageService } from './addonStorageService'
 import type { AddonPasteRuleService } from './addonPasteRuleService'
 import { AddonExportConverterService } from './addonExportConverters'
@@ -340,6 +341,12 @@ export class AddonRuntime {
       return false
     }
     return record.editorGeneration === generation
+  }
+
+  canNavigateSettings(addonId: string, generation: number, target: AddonSettingsLocateTarget): boolean {
+    if (!this.isEditorGenerationCurrent(addonId, generation)) return false
+    const entries = target.kind === 'def' ? this.ports.settings.definitionsOf(addonId) : this.ports.settings.groupsOf(addonId)
+    return entries.some((entry) => entry.key === target.key)
   }
 
   // ---- webview 出站消息（面板桥转发） ----

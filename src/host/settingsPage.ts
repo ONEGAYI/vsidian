@@ -29,6 +29,9 @@ import type { IndexStateMessage } from './vaultIndexMaintenance'
 import type { JiebaWiring } from './jiebaResourceWiring'
 import type { EditorGuardWiring } from './editorGuardWiring'
 import type { AddonPageWiring } from './addons/addonWiring'
+import type { AddonSettingsToast } from '../shared/addonSettingsContextApi'
+
+type AddonNavigation = { toast?: AddonSettingsToast; isCurrent: () => boolean }
 
 /** #128 CSS 片段管理接线（extension.ts 注入）：设置页面板的片段消息处理
  *  与状态推送。目录选择对话框（chooseDirectory）经回调进宿主 vscode 层——
@@ -132,7 +135,7 @@ export interface SettingsPageHandle {
    * #231：entry 可选——分页内进一步定位的条目 id（外观分页按条目归属
    * 路由页内页签），缺省时消息不带该字段（向后兼容）
    */
-  openWithSection(section: string, entry?: string): void
+  openWithSection(section: string, entry?: string, addon?: AddonNavigation): void
 }
 
 export function createSettingsPage(
@@ -203,7 +206,23 @@ export function createSettingsPage(
   }
   // #132：ready 前收到的分页定位请求（settings.get 应答后补发）；
   // #231：定位携带可选 entry（外观分页内页签/条目路由），挂起与补发同形态
-  let pendingSection: { section: string; entry?: string } | undefined
+  let pendingSection: { section: string; entry?: string; addon?: AddonNavigation } | undefined
+  const postFocus = ({ section, entry, addon }: NonNullable<typeof pendingSection>): void => {
+    if (addon && !addon.isCurrent()) return
+    // 面板可能早于组件注册。只补宿主已核准的组件资源根，不接受页面传路径。
+    if (addon && panel && addons) {
+      const webview = panel.webview
+      const roots = webview.options.localResourceRoots ?? []
+      const known = new Set(roots.map((root) => root.toString()))
+      const extra = addons.settingsResourceRoots().filter((root) => !known.has(root.toString()))
+      if (extra.length) webview.options = { ...webview.options, localResourceRoots: [...roots, ...extra] }
+    }
+    void panel?.webview.postMessage({
+      kind: 'settings.focusSection', section,
+      ...(entry !== undefined ? { entry } : {}),
+      ...(addon ? { addonToast: addon.toast ?? null } : {}),
+    })
+  }
   // 会话内恢复：webview 最近上报的 UI 态（settings.uiState）。存活于扩展
   // 宿主内存（会话级，非 workspaceState——跨会话不恢复）；面板关闭不清除，
   // 重开/隐藏重载的 settings.get 握手时按它补发恢复定位。state（PR #346）
@@ -249,11 +268,7 @@ export function createSettingsPage(
         if (pendingSection !== undefined) {
           const pending = pendingSection
           pendingSection = undefined
-          void current?.webview.postMessage({
-            kind: 'settings.focusSection',
-            section: pending.section,
-            ...(pending.entry !== undefined ? { entry: pending.entry } : {}),
-          })
+          postFocus(pending)
         } else if (lastUiState) {
           // 会话内恢复：无显式定位请求时按 webview 上报的记忆恢复分页、
           // 滚动与分页内输入态（面板关闭重开与隐藏重载共用 settings.get
@@ -500,6 +515,7 @@ export function createSettingsPage(
   const disposeSub = () => {
     panel = undefined
     ready = false
+    pendingSection = undefined
   }
 
   const open = (): void => {
@@ -542,9 +558,9 @@ export function createSettingsPage(
     created.onDidDispose(() => {
       messageSub.dispose()
       viewStateSub.dispose()
-      // #351 T02：面板销毁——组件设置页装载意图终结（重开由用户重新打开）
-      addons?.settingsPanelDisposed()
+      // 卸载组件页会同步广播状态；先摘除已销毁的面板，避免推送回旧 webview。
       disposeSub()
+      addons?.settingsPanelDisposed()
     })
   }
 
@@ -553,19 +569,11 @@ export function createSettingsPage(
    * 进一步定位的条目 id（外观分页按条目归属路由页内页签）。entry 缺省时
    * 消息不带该字段（#132 起的既有形态，向后兼容）
    */
-  const openWithSection = (section: string, entry?: string): void => {
+  const openWithSection = (section: string, entry?: string, addon?: AddonNavigation): void => {
     open()
-    const current = panel
-    if (!current) return
-    if (ready) {
-      void current.webview.postMessage({
-        kind: 'settings.focusSection',
-        section,
-        ...(entry !== undefined ? { entry } : {}),
-      })
-    } else {
-      pendingSection = { section, entry }
-    }
+    const focus = { section, entry, addon }
+    pendingSection = ready ? undefined : focus
+    if (ready) postFocus(focus)
   }
 
   return {

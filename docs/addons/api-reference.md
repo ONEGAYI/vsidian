@@ -53,6 +53,7 @@
     - [`page-sdk` 注入组件工厂的页面 SDK](#page-sdk)
     - [`page-locale` 页面生效语言快照与订阅（locale）](#page-locale)
     - [`page-settings-context` 设置页上下文面（settingsContext）](#page-settings-context)
+    - [`page-settings-navigation` 定位组件设置与目标页轻提示](#page-settings-navigation)
     - [`page-load-protocol` 页面装载协议（指令与出站消息）](#page-load-protocol)
     - [`page-bridge` SDK 构建桥（vsidian-addon-sdk 虚拟模块）](#page-bridge)
     - [`document-navigation` 文档打开与定位（views.openDocument）](#document-navigation)
@@ -457,6 +458,8 @@ export interface VsidianAddonPageSdk {
    *  取得这些信息而不读取平台私有 DOM。onLocateTarget 订阅即回放当前
    *  挂起目标（页面装载晚于定位到达的补投；null 表示清除） */
   readonly settingsContext?: AddonSettingsContextFacet
+  /** #792 仅编辑器页：定位本组件设置，可在目标页提供一次轻提示。 */
+  readonly settingsNavigation?: AddonSettingsNavigationFacet
   /** T10（#359）命令面（仅编辑器页；设置页为 undefined） */
   readonly commands?: AddonSdkCommandsFacet
   /** T10（#359）菜单面（仅编辑器页；设置页为 undefined） */
@@ -556,6 +559,9 @@ export interface AddonSettingsContextFacet {
   /** 订阅定位目标交付：订阅时如有挂起目标先回放一次（补投），此后每次
    *  交付（含 null 清除）通知；返回退订函数（重复退订无害） */
   onLocateTarget(listener: (target: AddonSettingsLocateTarget | null) => void): () => void
+  /** #792 自绘页切好页签、挂好控件后传回原目标对象与本页元素。平台展开
+   *  details、滚动、高亮并按需提示；非当前、重复或不可见的落点返回 false。 */
+  revealTarget?(target: AddonSettingsLocateTarget, element: HTMLElement): boolean
 }
 
 /** 作用域快照：当前生效的作用范围标签 + 工作区在场状态 */
@@ -575,6 +581,38 @@ export interface AddonSettingsLocateTarget {
 ```
 
 **验证**：`test/unit/addonPageLoader.test.ts`、`test/browser/addonSettingsContext.mjs`
+
+### `page-settings-navigation` 定位组件设置与目标页轻提示
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页、设置页 · **引入**：#792
+
+**目标**：编辑器中的用户操作经 sdk.settingsNavigation.open 打开或复用设置页，定位本组件已登记的定义或分组，可在落点显示一条轻提示。
+
+语义要点：
+- **适用模式**：编辑器页（实时预览、阅读模式）发起；基础表单自动定位，自绘页经 sdk.settingsContext.onLocateTarget 收到目标，切好页签并挂好控件后调用 revealTarget。两个新增入口都可选，兼容旧宿主。
+- **坐标与数据形状**：目标复用 AddonSettingsLocateTarget：def 指定义键，group 指分组键。组件 ID 与装载代次由平台注入。revealTarget 只接收当前目标原对象和本代次 mountRoot 内的元素。
+- **生命周期**：装载前挂起最新请求；再次主动定位同一键仍生效。状态推送、重复确认及订阅回放不重弹。切页、切换组件或关闭详情时撤下旧反馈。
+- **错误与拒绝**：open 为 true 表示已发送，不代表宿主已接受。无效载荷或已释放时返回 false；宿主拒收失效代次、停用组件或未登记目标。revealTarget 对非当前目标、不在场元素与已成功定位的请求返回 false。
+- **多语言与本地化**：可选提示指定 neutral、warning 或 error。text 沿用 AddonLocalizedText，按目标页当前语言解析为纯文本。
+- **呈现形态**：定位时展开包含落点的 details，滚动到唯一落点并短暂高亮；仅在目标设置页显示提示，不抢焦点。
+
+签名事实源：`src/shared/addonSettingsContextApi.ts`
+
+```ts
+/** 仅编辑器页。由用户操作触发；目标限定本组件已注册的定义或分组。 */
+export interface AddonSettingsNavigationFacet {
+  /** true 仅表示已发送；宿主仍会复核代次和目标，成功定位后才显示提示。 */
+  open(target: AddonSettingsLocateTarget, toast?: AddonSettingsToast): boolean
+}
+
+/** 组件自有文案，按目标设置页的生效语言选值。 */
+export interface AddonSettingsToast {
+  readonly severity: 'neutral' | 'warning' | 'error'
+  readonly text: AddonLocalizedText
+}
+```
+
+**验证**：`test/unit/addonPageLoader.test.ts`、`test/unit/addonRuntime.test.ts`、`test/unit/settingsPageHost.test.ts`、`test/unit/addonSettingsArea.test.ts`、`test/addonApi/publicApiConsumer.ts`、`test/browser/addonSettingsContext.mjs`、`test/integration/suite/addonT02Cases.ts`
 
 ### `page-load-protocol` 页面装载协议（指令与出站消息）
 

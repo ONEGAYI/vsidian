@@ -31,6 +31,8 @@ type LocateListener = (target: AddonSettingsLocateTarget | null) => void
 export class AddonSettingsContextRuntime {
   private scope: AddonSettingsScopeSnapshot = { scope: 'user', hasWorkspace: true }
   private locate: AddonSettingsLocateTarget | null = null
+  /** #792 目标快照可回放；其定位副作用仅在本次目标首次成功落地时执行。 */
+  private reveal: ((element: HTMLElement) => boolean) | undefined
   /** #555 定位目标归属（目标组件 ID；null = 无归属——locate 必为 null） */
   private locateAddonId: string | null = null
   private readonly scopeListeners = new Map<string, Set<ScopeListener>>()
@@ -59,9 +61,10 @@ export class AddonSettingsContextRuntime {
    *  据此重新滚动/高亮，重复定位的幂等处理由组件自行承担。
    *  #555 起按 addonId 定向：切换窗口期旧组件未及卸载（仍装载、订阅在
    *  场）时不再收到别人的目标——归属正确性优先于广播的简单性 */
-  deliverLocateTarget(addonId: string, target: AddonSettingsLocateTarget): void {
+  deliverLocateTarget(addonId: string, target: AddonSettingsLocateTarget, reveal?: (element: HTMLElement) => boolean): void {
     this.locate = target
     this.locateAddonId = addonId
+    this.reveal = reveal
     const callbacks = this.locateListeners.get(addonId)
     if (callbacks === undefined) {
       return
@@ -75,10 +78,20 @@ export class AddonSettingsContextRuntime {
     }
   }
 
+  revealTarget(addonId: string, target: AddonSettingsLocateTarget, element: HTMLElement): boolean {
+    // 用对象身份区别「同键再次点击」和上一轮控件的迟到通知。
+    if (this.locateAddonId !== addonId || this.locate !== target || !this.reveal) return false
+    const reveal = this.reveal
+    if (!reveal(element)) return false
+    if (this.reveal === reveal) this.reveal = undefined
+    return true
+  }
+
   /** 清除定位目标（详情关闭/切换组件——归属组件据此退场页内定位态）：
    *  null 通知只投给上一归属组件，不惊动他组件订阅者 */
   clearLocateTarget(): void {
     this.locate = null
+    this.reveal = undefined
     const owner = this.locateAddonId
     this.locateAddonId = null
     if (owner === null) {

@@ -38,7 +38,8 @@ import type { AddonHostSettingsFacet } from '../shared/addonHostSettingsApi'
 import type { AddonThemeEnvironmentFacet } from '../shared/addonThemes'
 import type { AddonSyntaxFacet } from '../shared/addonSyntaxApi'
 import type { AddonBehaviorsFacet, AddonBehaviorStateFacet } from '../shared/addonBehaviors'
-import type { AddonSettingsContextFacet } from '../shared/addonSettingsContextApi'
+import { isAddonSettingsLocateTarget, isAddonSettingsToast, type AddonSettingsContextFacet } from '../shared/addonSettingsContextApi'
+import type { WebviewToHost } from '../shared/protocol'
 import type { AddonRendererRegistration } from '../shared/addonRenderers'
 import type { AddonSdkRefViewsFacet } from '../shared/addonRefViews'
 import type { AddonRenderersBridgeHandle } from './addonRenderers'
@@ -127,6 +128,7 @@ export interface AddonPageLoaderEnv {
   /** #553 设置页上下文 runtime（设置页由 settingsMain 构造注入；省略时
    *  SDK 不提供 settingsContext 面——编辑器页与旧装配/最小夹具兼容） */
   addonSettingsContext?: AddonSettingsContextRuntime
+  navigateSettings?: (message: Extract<WebviewToHost, { kind: 'addonSettings.navigate' }>) => void
   /** T10（#359）命令与菜单注册表（编辑器页由 main.ts 构造注入；省略时
    *  SDK 不提供 commands/menus 面，releaseLoad 时亦不做回收） */
   addonCommands?: AddonCommandsRuntime
@@ -543,6 +545,9 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
               ? env.addonSettingsContext!.subscribeScope(loadRecord.addonId, listener)
               : () => {}),
             locateTarget: () => env.addonSettingsContext!.currentLocateTarget(loadRecord.addonId),
+            revealTarget: (target, element) => isLoadActive(loadRecord) && element instanceof HTMLElement &&
+              element.isConnected && loadRecord.mountRoots.some((root) => root.contains(element)) &&
+              env.addonSettingsContext!.revealTarget(loadRecord.addonId, target, element),
             onLocateTarget: (listener) => {
               if (!isLoadActive(loadRecord)) {
                 return () => {}
@@ -601,6 +606,20 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
       ...(behaviorsFacet ? { behaviors: behaviorsFacet } : {}),
       ...(behaviorStateFacet ? { behaviorState: behaviorStateFacet } : {}),
       ...(settingsContextFacet ? { settingsContext: settingsContextFacet } : {}),
+      ...(page === 'editor' && env.navigateSettings ? {
+        settingsNavigation: {
+          open: (target, toast) => {
+            if (!isLoadActive(loadRecord) || !isAddonSettingsLocateTarget(target) ||
+              (toast !== undefined && !isAddonSettingsToast(toast))) return false
+            env.navigateSettings!({
+              kind: 'addonSettings.navigate', addonId: loadRecord.addonId, generation: loadRecord.generation,
+              target: { kind: target.kind, key: target.key },
+              ...(toast ? { toast: { severity: toast.severity, text: toast.text } } : {}),
+            })
+            return true
+          },
+        },
+      } : {}),
       ...(themeEnvironmentFacet ? { themeEnvironment: themeEnvironmentFacet } : {}),
       ...(env.addonCommands && page === 'editor' ? {
         commands: {

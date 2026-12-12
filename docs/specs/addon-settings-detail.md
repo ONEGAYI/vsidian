@@ -25,34 +25,44 @@
 
 ## 3. 页面上下文（SDK `settingsContext` 面）
 
-公开契约在 `src/shared/addonSettingsContextApi.ts`（候选 API，未发行）；仅设置页提供（编辑器页 `undefined`）；数据源是设置页 webview 的页面级 runtime（`src/webview/addonSettingsContext.ts`，settingsMain 构造注入装载器 env 与分页构造）。
+公开契约在 `src/shared/addonSettingsContextApi.ts`。`settingsContext` 仅设置页提供（编辑器页 `undefined`）；数据源是设置页 webview 的页面级 runtime（`src/webview/addonSettingsContext.ts`，settingsMain 构造注入装载器 env 与分页构造）。
 
 | 成员 | 语义 |
 | --- | --- |
 | `scopeState()` | 当前作用域快照：`{ scope: 'user' \| 'workspace', hasWorkspace: boolean }`（拉取式，页面级当前值） |
 | `onScopeChange(listener)` | 作用域/工作区变化订阅，返回退订函数。数据流：分页作用域标签点击与 settingsState 推送的 `hasWorkspace` → runtime `applyScope`（等值不分发）→ facet 分发 |
-| `locateTarget()` | 当前未消费的搜索定位目标：`{ kind: 'def' \| 'group', key }` 或 null |
+| `locateTarget()` | 当前搜索或组件跳转目标：`{ kind: 'def' \| 'group', key }` 或 null |
 | `onLocateTarget(listener)` | 定位目标交付订阅（null = 清除）。**订阅即回放**当前挂起目标——页面装载晚于定位到达的补投（搜索跳转可在装载完成前发起） |
+| `revealTarget?(target, element)` | #792：页面将原目标对象与已挂载元素交还平台，首次有效确认后展开、滚动并短暂高亮；同一目标的后续回放不重复产生反馈 |
 
 **代次边界**（与 behaviorState 只读面同款两分）：查询不做代次守卫（只读无副作用）；订阅过装载器 `isLoadActive` 守卫——已释放代次的迟到登记为 no-op 退订；释放时点已有的订阅由 `releaseLoad` 的 `releaseAddon` 整组回收；回调异常只吞不升级（观察面口径）。
 
 **定位交付流**（复用 #472 `locatedTarget`/`pendingFocus` 机制）：
 
 ```
-全局搜索点击 def/group 条目 → focusEntry → AddonSettingsAreaSection.mount 解析
+全局搜索或 sdk.settingsNavigation.open → focusEntry → AddonSettingsAreaSection.mount 解析
   ├─ 目标组件详情未开 → pendingFocus + addons.settingsOpen（既有链路）
-  │    └─ settingsState 应答 → pendingFocus 消费 → deliverLocateToPage
-  └─ 目标组件详情已开 → deliverLocateToPage（立即）
-deliverLocateToPage（有自绘页且未故障时）：
-  detailView = 'page'（视图保持/切回自绘页——平台不切回自己的表单）
-  settingsContext.deliverLocateTarget(addonId, { kind, key }) → runtime 定向交付（目标组件）→ facet 订阅者
+  │    └─ settingsState 应答 → 消费一次 pendingFocus → render
+  └─ 目标组件详情已开 → render（立即）
+详情挂载后：
+  ├─ 基础表单 → presentFocus（已登记行或组）
+  └─ 自绘页 → detailView = 'page' → deliverLocateTarget → 定向订阅（可回放）
+              → 组件切换页签并挂载控件 → revealTarget → presentFocus
 ```
 
 - 无自绘页组件沿用既有表单 located 描边 + 滚动（#472 语义不动）。
-- 定位目标在 runtime 内按「最新一份」持有并记录归属组件（addonId），直到被替换或清除（详情关闭/切换组件时 `clearLocateTarget()`——不把上一组件的目标串给下一组件）；不设一次性消费时限（慢装载由订阅回放覆盖）。页面重装载会重新收到当前目标（罕见且无害，已知边界）。
+- 定位目标在 runtime 内按「最新一份」持有并记录归属组件（addonId），直到被替换或清除（详情关闭、切换组件、切换详情视图或离开分页）。慢装载由订阅回放覆盖，不设固定时限。目标快照可回放，已成功确认的定位及提示不重放。
 - 定位交付不做等值去重：重复定位（用户重复点击同一搜索命中）是有效信号，组件需据此重新滚动/高亮，幂等处理由组件自行承担（与 `applyScope` 的「等值不分发」口径刻意不同）。
 - 定位交付**按 addonId 定向**（#555 修复：此前向全部组件订阅者集广播——切换窗口期旧组件未及卸载时会收到别人的目标，归属正确性失守）；目标组件未装载时目标按归属缓存，其装载后经「订阅即回放」补投；查询（`locateTarget()`）同样按归属过滤——组件只看到自己的目标，null 清除只投给上一归属组件。
 - 全局搜索索引不新增内容：继续只索引已注册定义/分组（#472 边界）——规则文件与组件私有业务数据不进索引。
+
+### 3.1 从编辑器发起定位（V08 / #792）
+
+- `sdk.settingsNavigation?.open(target, toast?)` 由用户操作触发，仅编辑器页提供。装载器绑定组件 ID、编辑器代次，面板桥校验该面板的下发记录、启用状态与已登记的分组或定义。旧宿主可做特性检测，现有搜索入口不要求新参数，停用后的手动配置照常可用。
+- 宿主复用设置面板；尚未就绪或隐藏重载时仅保留最新请求，`settings.get` 握手后重新核验再投递。迟注册的组件资源根在定位前补入。关闭面板先清引用及挂起请求，再卸载组件，避免同步状态回推已释放面板。
+- `settings.focusSection` 的 `addonToast` 只随当前跳转传递：缺省沿用原搜索入口，null 表示组件跳转不提示。显式定位清空遮挡的搜索结果，取消旧滚动恢复。目标页已打开时同样生效；重绘不重复滚动、提示或续期。
+- 自绘页切好页签再调用 `revealTarget`。只有当前目标原对象、本装载代次的挂载根、已接入当前详情且可见的控件才成功。平台展开包含落点的原生 `details`，沿用 1.5 秒唯一描边和设置页 ToastChannel。旧目标、复制对象、重复确认与切页后的迟到结果均无效。提示不写入设置或 UI 恢复状态。
+- 可复验入口：`node test/browser/addonSettingsContext.mjs` 校验分组/定义、装载前改目标、重复跳转、绘制与切换回收。设置 `VSIDIAN_TEST_CASES=#792` 后运行 `npm run test:integration`，T02 夹具从真实编辑器命令触发 SDK 调用，回报设置控件实绘，返回编辑器检查 `view.state.paint.toast`。
 
 ## 4. 明确不包含
 
@@ -63,7 +73,7 @@ deliverLocateToPage（有自绘页且未故障时）：
 
 ## 5. 实施落档约定（后续变更必读）
 
-- **详情形态判定单一入口**在 `renderSettingsArea` 的 `customFirst`（`hasCustomPage && !faulted`）——新增呈现分支须保持平台外壳（标题/返回、作用域标签、总开关、故障块）恒在场。
+- **详情形态判定单一入口**在 `useCustomPage`（`hasCustomPage && !faulted`），供渲染、定位和开合对账共用。新增呈现分支须保持平台外壳（标题/返回、作用域标签、总开关、故障块）恒在场。
 - **自绘页开合对账单一入口**在 `reconcileAddonPage`（含 `openPageRequested`/`closePageRequested` 去重）——不得在别处再发 `addons.openAddonPage`/`addons.closeAddonPage`（T02 回退挂载区的关闭按钮除外）。
 - **上下文数据上抛单一入口**在 `AddOn 设置区分页`（`applyScope`/`deliverLocateTarget`）——装载器与 SDK 面只消费不写。
 - 新增设置页可见文字一律 i18n（`addons.*` 词条族，两语言包 parity）；详情双视图页签形态沿用 ui-patterns §2.2 登记档位（与作用域标签同款 pill）。
