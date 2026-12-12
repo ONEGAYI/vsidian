@@ -5,8 +5,8 @@
     "mode": "bootstrap",
     "anchor": {
       "kind": "commit",
-      "sha": "28fd66b68636a4f7b5d393e88de735660f3d1673",
-      "ref": "28fd66b68636a4f7b5d393e88de735660f3d1673",
+      "sha": "1b75e1f6d2497d917750869be93a5ed8efc7c996",
+      "ref": "1b75e1f6d2497d917750869be93a5ed8efc7c996",
       "catalogPath": "src/shared/addonApiCatalog.ts"
     },
     "note": "bootstrap 显式初始基线：锚点是提交（不是发行标签），在首个真实发行前建立——不伪造已发布锚点。首个稳定 API 发行时应以 release 模式重新锚定。",
@@ -1058,6 +1058,41 @@
       "introduced": "#353（T04）"
     },
     {
+      "id": "renderer-references",
+      "group": "renderers",
+      "title": "以围栏实际来源读取文件",
+      "layer": "stable-candidate",
+      "endpoints": [
+        "editor-page"
+      ],
+      "purpose": "使用 sdk.renderers.references 按本次围栏的真实来源访问文件。组件无需提交文档路径、执行宿主或使用方身份。",
+      "semantics": {
+        "modes": "提供者选择 usesSource: true 后，编辑器内的 mount/refresh 和 exportSvg 第三个参数可含 source。未选择时照旧调用。A 引用 B 时以 B 为来源，弹窗和单图操作同样沿用打开处。",
+        "lifecycle": "传入平台签发的原对象。每次挂载或取图独立；改版、释放、换代、撤销后丢弃旧结果。onDidInvalidate 用于释放关联资源。",
+        "errors": "query 和 read 不弹窗。相对路径从来源目录起算，工作区外笔记默认只读本目录及子目录。相对和绝对路径越界时均需授权；request 只接受挂载内的真实主动操作，宿主确认后读一次或按所选范围记住。单次最多 12,000,000 字节。无来源、过期、未授权、拒绝、未找到、不可访问和超限分别返回状态。"
+      },
+      "signatures": [
+        {
+          "module": "src/shared/rendererReferences.ts",
+          "symbols": [
+            "AddonRendererSource",
+            "AddonRendererReferences",
+            "AddonReferenceQuery",
+            "AddonReferenceRead",
+            "AddonReferenceFailure"
+          ]
+        }
+      ],
+      "verification": [
+        "test/unit/rendererSources.test.ts",
+        "test/unit/rendererReferences.test.ts",
+        "test/browser/addonRendererTakeover.mjs",
+        "test/integration/renderSourceProbe/referenceEditor.mjs",
+        "test/integration/renderSourceProbe/suite.mjs"
+      ],
+      "introduced": "#796（V04，开发中）"
+    },
+    {
       "id": "renderers-register",
       "group": "renderers",
       "title": "渲染提供者注册",
@@ -1643,11 +1678,18 @@
       "serializeAddonSettingsStore": "/** 序列化整层存储（写入持久层的唯一形态） */\nexport function serializeAddonSettingsStore(values: Record<string, Record<string, AddonSettingValue>>): AddonSettingsStoreV1 {\n  return { version: ADDON_SETTINGS_STORE_VERSION, values }\n}",
       "parseAddonSettingsStore": "/**\n * 解析整层存储（fail-safe）：version 未知、形态不符或任何键的值形态非法\n * → 整层回 null（调用方按空层处理，不写回、不删除用户数据）。\n * version 1 为首个格式，无存量迁移；未来 v2 起在此按旧版逐级转换。\n */\nexport function parseAddonSettingsStore(raw: unknown): Record<string, Record<string, AddonSettingValue>> | null {\n  if (!isRecord(raw) || raw.version !== ADDON_SETTINGS_STORE_VERSION || !isRecord(raw.values)) {\n    return null\n  }\n  const values: Record<string, Record<string, AddonSettingValue>> = {}\n  for (const [addonId, layer] of Object.entries(raw.values)) {\n    if (!isRecord(layer)) return null\n    const perAddon: Record<string, AddonSettingValue> = {}\n    for (const [key, value] of Object.entries(layer)) {\n      if (!isAddonSettingStoredValue(value)) return null\n      perAddon[key] = value\n    }\n    values[addonId] = perAddon\n  }\n  return values\n}"
     },
+    "src/shared/rendererReferences.ts": {
+      "AddonRendererSource": "/** 平台签发的围栏实例句柄。仅原对象可用；不序列化、不可跨组件或跨挂载复用。 */\nexport interface AddonRendererSource {\n  /** 本次挂载或取图的局部标识，不是可长期复用的缓存键。 */\n  readonly id: string\n}",
+      "AddonRendererReferences": "/** 引用为执行宿主路径原文，不接受 URL。宿主确定来源、组件和可用范围。 */\nexport interface AddonRendererReferences {\n  /** 静默检查；缺少越界授权时不探测目标。 */\n  query(source: AddonRendererSource, reference: string): Promise<AddonReferenceQuery>\n  /** 只用现有授权读取，不弹窗。 */\n  read(source: AddonRendererSource, reference: string): Promise<AddonReferenceRead>\n  /** 仅从本次挂载内的可信点击或确认按键同步调用。宿主确认后读取本次内容。 */\n  request(source: AddonRendererSource, reference: string, event: Event): Promise<AddonReferenceRead>\n  /** 挂载退场、换代或撤权时失效。失效后不可再复用已缓存的结果。 */\n  onDidInvalidate(source: AddonRendererSource, listener: () => void): { dispose(): void }\n}",
+      "AddonReferenceQuery": "export type AddonReferenceQuery = { status: 'allowed' } | { status: AddonReferenceFailure }",
+      "AddonReferenceRead": "export type AddonReferenceRead = { status: 'allowed'; bytes: Uint8Array } | { status: AddonReferenceFailure }",
+      "AddonReferenceFailure": "/** 查询与读取共用的状态；只有已核准的读取能返回文件内容。 */\nexport type AddonReferenceFailure =\n  | 'no-source' | 'expired' | 'permission-required' | 'denied' | 'not-found' | 'inaccessible' | 'too-large'"
+    },
     "src/shared/addonRenderers.ts": {
-      "AddonRenderersFacet": "/** SDK renderers 面（仅编辑器页提供）：登记提供者，返回释放句柄 */\nexport interface AddonRenderersFacet {\n  /** 声明非法或代次已终结时拒绝（no-op 句柄；不构成组件故障） */\n  register(spec: AddonRendererRegistration): { dispose(): void }\n}",
-      "AddonRendererRegistration": "/**\n * 组件页面代码注册渲染提供者的完整形状（技术方案 5.3「renderers.register」\n * 的候选草案）。回调留在 webview 内执行——桥只把可序列化声明\n * （AddonRendererProviderInfo）上报宿主参与选择；宿主的生效表广播回来后\n * 才对挂载生效（顺序由宿主决定，不靠脚本装载竞速）。\n */\nexport interface AddonRendererRegistration extends AddonRendererProviderInfo {\n  /** 容器内挂载（同步入口；异步装载由组件自行管理，结果只进本容器——\n   *  平台保证容器不跨生效代次复用，旧代次容器退场即与组件代码无关） */\n  mount(container: HTMLElement, code: string, ctx: AddonRendererMountContext): void\n  /** 就地刷新（热切换重派发等；缺省走 release + mount） */\n  refresh?(container: HTMLElement, code: string, ctx: AddonRendererMountContext): void\n  /** 释放（接管切换、容器退场、停用或故障；重复释放无害） */\n  release?(container: HTMLElement, ctx: AddonRendererMountContext): void\n  /** 取导出 SVG 字符串（exportFormats 含 'svg' 时必须提供；弹窗与导出共用） */\n  exportSvg?(code: string, language: string): Promise<string>\n}",
+      "AddonRenderersFacet": "/** SDK renderers 面（仅编辑器页提供）：登记提供者，返回释放句柄 */\nexport interface AddonRenderersFacet {\n  /** 以平台提供的围栏来源查询、读取或主动请求外部文件。 */\n  readonly references?: AddonRendererReferences\n  /** 声明非法或代次已终结时拒绝（no-op 句柄；不构成组件故障） */\n  register(spec: AddonRendererRegistration): { dispose(): void }\n}",
+      "AddonRendererRegistration": "/**\n * 组件页面代码注册渲染提供者的完整形状（技术方案 5.3「renderers.register」\n * 的候选草案）。回调留在 webview 内执行——桥只把可序列化声明\n * （AddonRendererProviderInfo）上报宿主参与选择；宿主的生效表广播回来后\n * 才对挂载生效（顺序由宿主决定，不靠脚本装载竞速）。\n */\nexport interface AddonRendererRegistration extends AddonRendererProviderInfo {\n  /** 选择接收来源句柄。旧提供者的挂载上下文与取图参数保持原样。 */\n  usesSource?: true\n  /** 容器内挂载（同步入口；异步装载由组件自行管理，结果只进本容器——\n   *  平台保证容器不跨生效代次复用，旧代次容器退场即与组件代码无关） */\n  mount(container: HTMLElement, code: string, ctx: AddonRendererMountContext): void\n  /** 就地刷新（热切换重派发等；缺省走 release + mount） */\n  refresh?(container: HTMLElement, code: string, ctx: AddonRendererMountContext): void\n  /** 释放（接管切换、容器退场、停用或故障；重复释放无害） */\n  release?(container: HTMLElement, ctx: AddonRendererMountContext): void\n  /** 取导出 SVG 字符串（exportFormats 含 'svg' 时必须提供；弹窗与导出共用） */\n  exportSvg?(code: string, language: string, context?: AddonRendererMountContext): Promise<string>\n}",
       "AddonRendererProviderInfo": "/** 组件页面代码注册的提供者声明（可序列化部分——上报宿主参与选择） */\nexport interface AddonRendererProviderInfo {\n  /** 局部稳定 ID（非空；与组件 ID 组成持久提供者身份，不以显示名作存储键） */\n  rendererId: string\n  /** 用户可读名称（必填——对齐行为注册「名称必填」约定） */\n  label: string\n  /** 支持语言（trim 后 info 全等、大小写敏感——与 RENDERED_FENCE_LABELS 同口径） */\n  languages: readonly string[]\n  /** 支持模式（非空子集；未支持的模式不调用其入口） */\n  modes: readonly AddonRendererMode[]\n  /** 图形导出能力（弹窗/导出链路的降级依据） */\n  exportFormats: readonly AddonRendererExportFormat[]\n}",
-      "AddonRendererMountContext": "/** 渲染挂载上下文（mount/refresh/release 回调入参；页面端执行） */\nexport interface AddonRendererMountContext {\n  language: string\n  /** 目标视图模式（组件未支持的模式不会收到调用） */\n  mode: AddonRendererMode\n}",
+      "AddonRendererMountContext": "/** 渲染挂载上下文（mount/refresh/release 回调入参；页面端执行） */\nexport interface AddonRendererMountContext {\n  /** 仅在真实来源可绑定时提供；释放后失效。 */\n  readonly source?: AddonRendererSource\n  language: string\n  /** 目标视图模式（组件未支持的模式不会收到调用） */\n  mode: AddonRendererMode\n}",
       "AddonRendererCandidate": "/** 宿主侧已知候选（声明 + 归属组件） */\nexport interface AddonRendererCandidate extends AddonRendererProviderInfo {\n  addonId: string\n  /** 稳定提供者 ID：`${addonId}/${rendererId}` */\n  providerId: string\n}",
       "BUILTIN_RENDERER_PROVIDER_ID": "/** 内置提供者稳定 ID（始终可用；对内置图形语言即 graphicRenderers 注册表） */\nexport const BUILTIN_RENDERER_PROVIDER_ID = 'builtin'",
       "RendererSelectionInput": "/** 选择输入（纯函数：候选、可用性谓词、内置语言、首选与批次；#546 起含主题例外上下文） */\nexport interface RendererSelectionInput {\n  candidates: readonly AddonRendererCandidate[]\n  isAvailable: (candidate: AddonRendererCandidate) => boolean\n  /** 内置图形语言（graphicRenderers 注册表键集） */\n  builtinLanguages: readonly string[]\n  preferred: Readonly<Record<string, string>>\n  batches: Readonly<Record<string, number>>\n  /** #546 T07 主题例外（缺省无主题语义——普通渲染器行为不变） */\n  theme?: RendererThemeSelectionContext\n}",
