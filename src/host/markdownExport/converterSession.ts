@@ -10,6 +10,12 @@ import type { MarkdownDiagramSession, MarkdownFence, MarkdownSnapshot } from './
 
 export class MarkdownPreflightCancelled extends Error {}
 
+/** 会话清理后仍须复核已写入暂存区的图片，直到目录发布或回滚结束。 */
+export interface MarkdownPublicationGuard {
+  current(): boolean
+  release(): Promise<void>
+}
+
 interface DiagramSettings {
   convertEmbeddedDrawings: boolean
   renderMermaid: boolean
@@ -20,6 +26,7 @@ interface DiagramSettings {
 interface HostDiagramSessionOptions {
   converters: AddonExportConverterService
   prepare?: ReturnType<typeof createExportPreflight>
+  holdForPublication?(guard: MarkdownPublicationGuard): void
   settings: DiagramSettings
   resolveTheme: (theme: DiagramSettings['diagramTheme']) => AddonExportTheme
   vaultRoot: string
@@ -146,7 +153,8 @@ function indexDirectoryOutputs(root: string, files: readonly string[]) {
 }
 
 async function openSession(
-  { converters, settings, resolveTheme, vaultRoot, readFileText, writeBytes, reportAddonFault, prepare }: HostDiagramSessionOptions,
+  { converters, settings, resolveTheme, vaultRoot, readFileText, writeBytes, reportAddonFault, prepare,
+    holdForPublication }: HostDiagramSessionOptions,
   context: DiagramSessionContext,
 ): Promise<MarkdownDiagramSession> {
   const signal = context.signal ?? new AbortController().signal
@@ -341,12 +349,26 @@ async function openSession(
         return { url: context.imageUrl(asset.path, destination), alt: result.alt ?? t('host.markdownExport.diagramAlt', { language }) }
       },
       async close() {
-        try {
-          // 图已写到暂存区后撤权，不能发布含过期图或孤立图片的目录。
-          for (const index of delivered) if (!batch?.current(index)) throw Error(t('host.exportPreflight.expired'))
-        } finally {
+        const release = async () => {
           batch?.dispose()
           await pool.dispose()
+        }
+        let retained = false
+        try {
+          if (!batch || !delivered.size) return
+          // dispose 回调也可能导致撤权或组件停用。先结束转换，保留批次订阅与登记代次。
+          await pool.finishSessions()
+          const current = () => {
+            for (const index of delivered) if (!batch?.current(index)) return false
+            return true
+          }
+          if (!current()) throw Error(t('host.exportPreflight.expired'))
+          if (holdForPublication) {
+            holdForPublication({ current, release })
+            retained = true
+          }
+        } finally {
+          if (!retained) await release()
         }
       },
     }

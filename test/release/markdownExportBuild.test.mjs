@@ -314,6 +314,74 @@ test('真实锁定引擎检查笔记和附件库边界，不改变忽略规则',
     installHostLocale('en')
     const converters = new AddonExportConverterService()
     const services = { converters, resolveTheme: theme => theme }
+    for (const when of ['dispose', 'destination-check', 'unrelated']) {
+      await t.test(`#807 暂存到发布之间撤权：${when}`, async () => {
+        const { prepareExportBatch, PermissionService, RendererReferences } = createRequire(import.meta.url)(hostBundle)
+        const vault = path.join(root, 'revocation-' + when)
+        const destinationDir = vault + '-out'
+        const source = path.join(vault, 'A.md')
+        const target = path.join(root, 'protected.svg')
+        const svg = '<svg>private</svg>'
+        await mkdir(path.join(vault, '.git'), { recursive: true })
+        await mkdir(destinationDir)
+        await writeFile(source, '~~~plot\n../protected.svg\n~~~')
+        await writeFile(target, svg)
+        let grants = []
+        const permissions = new PermissionService('local', {
+          read: () => grants, write: async rows => { grants = rows },
+        }, () => undefined)
+        const request = { operation: 'read', consumer: 'addon:fixture.plot', source, target }
+        const used = await permissions.grant(request, 'file')
+        const unrelated = await permissions.grant({ ...request, source: path.join(vault, 'B.md') }, 'file')
+        assert.ok(used && unrelated)
+        const registry = new AddonExportConverterService()
+        let disposed = 0, reads = 0
+        registry.registerAddonConverter('fixture.plot', {
+          id: 'plot', kind: 'code-fence', title: 'Plot', languages: ['plot'], formats: ['svg'],
+          preflight: ({ target }) => ({ reads: [target.source] }),
+          createSession: () => ({
+            async convert({ output, target, format }) {
+              const result = await output.read(target.source)
+              if (result.status !== 'allowed') return { ok: false, reason: result.status }
+              reads++
+              return { ok: true, format, bytes: result.bytes }
+            },
+            async dispose() {
+              disposed++
+              await Promise.resolve()
+              if (when === 'dispose') await permissions.revoke(used)
+              if (when === 'unrelated') await permissions.revoke(unrelated)
+            },
+          }),
+        })
+        const run = createMarkdownExportDirectoryRunner(root, {
+          ...services, converters: registry,
+          prepare: (fences, context) => prepareExportBatch({
+            permissions, references: new RendererReferences(permissions, async () => assert.fail()),
+            rootOf: () => vault, choose: async () => assert.fail(),
+          }, fences, context),
+        })
+        let calls = 0
+        const work = exportSavedMarkdownDirectory({
+          workspaceRoot: vault, startAt: vault, destinationDir,
+          beforeRun() {
+            // 另一窗口修改共享记录，只能通过发布阶段的 refresh 发现。
+            if (++calls === 2 && when === 'destination-check') grants = []
+          },
+        }, run)
+        if (when === 'unrelated') {
+          await work
+          const markdown = await readFile(path.join(destinationDir, 'A.md'), 'utf8')
+          const [, image] = markdown.match(/!\[.*?\]\((assets\/[^)]+)\)/)
+          assert.equal(await readFile(path.join(destinationDir, image), 'utf8'), svg)
+        } else {
+          await assert.rejects(work, { code: 'failed', message: /no longer valid/ })
+          assert.deepEqual(await readdir(destinationDir), [])
+        }
+        assert.equal(reads, 1)
+        assert.equal(disposed, 1)
+      })
+    }
     await t.test('#807 只预检实际展开的围栏；同码嵌入按原笔记位置出图、拒绝或取消', async () => {
       const { prepareExportBatch, PermissionService, RendererReferences } = createRequire(import.meta.url)(hostBundle)
       const vault = path.join(root, 'fence-vault')

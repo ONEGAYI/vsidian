@@ -143,6 +143,47 @@ describe('注册与选择', () => {
 })
 
 describe('导出执行池', () => {
+  it('#807 预览可在池释放后单独复核同一登记；替代提供者和注销都会使旧图失效', async () => {
+    const service = new AddonExportConverterService()
+    const handle = service.registerAddonConverter('plot', { ...fence('plot'), preflight: () => ({}) })
+    const pool = service.createExecutionPool({ signal: new AbortController().signal })
+    if (codeRequest.target.kind !== 'code-fence') throw Error()
+    const plan = await pool.preflight({ ...codeRequest, target: codeRequest.target,
+      location: { purpose: 'pdf', from: 0, version: 1 } })
+    await pool.dispose()
+    if (!plan?.ok) throw Error('missing plan')
+    expect(plan.current()).toBe(false)
+    expect(plan.providerCurrent?.()).toBe(true)
+    expect(plan.providerSignal?.aborted).toBe(false)
+    service.registerAddonConverter('other', fence('other'))
+    expect(plan.providerCurrent?.()).toBe(false)
+    handle.dispose()
+    expect(plan.providerSignal?.aborted).toBe(true)
+  })
+  it('#807 清理会话后不能再转换，但已交付计划仍能复核登记，直至池释放', async () => {
+    const service = new AddonExportConverterService()
+    const dispose = vi.fn()
+    const createSession = vi.fn(() => ({ convert: async () => success('diagram'), dispose }))
+    service.registerAddonConverter('plot', { ...fence('plot'), preflight: () => ({}), createSession })
+    const pool = service.createExecutionPool({ signal: new AbortController().signal })
+    if (codeRequest.target.kind !== 'code-fence') throw Error()
+    const request = { ...codeRequest, target: codeRequest.target, location: { purpose: 'markdown', from: 0, version: '1' } as const }
+    const plan = await pool.preflight(request)
+    if (!plan?.ok) throw Error('missing plan')
+    const convert = () => plan.convert({ read: vi.fn(), run: vi.fn() }, new AbortController().signal)
+    try {
+      expect(await convert()).toMatchObject({ ok: true })
+      await pool.finishSessions()
+      expect(dispose).toHaveBeenCalledOnce()
+      expect(plan.current()).toBe(true)
+      expect(await convert()).toMatchObject({ ok: false })
+      expect(await pool.preflight(request)).toMatchObject({ ok: false })
+      expect(createSession).toHaveBeenCalledOnce()
+      service.clearAddon('plot')
+      expect(plan.current()).toBe(false)
+    } finally { await pool.dispose() }
+    expect(dispose).toHaveBeenCalledOnce()
+  })
   it('#806 先按选中提供者与实际格式预检，普通转换口不能跳过预检，旧申请不交给重注册的同 ID', async () => {
     const service = new AddonExportConverterService()
     const createSession = vi.fn(() => ({ convert: async () => success('new', 'png'), dispose() {} }))

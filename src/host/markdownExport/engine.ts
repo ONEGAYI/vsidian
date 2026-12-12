@@ -19,7 +19,7 @@ export type MarkdownExportProgress = { completed: number; total: number; diagram
 type ExportBase = {
   vaultRoot: string
   vaultIdentity?: VaultIdentity
-  stagingWrites?: StagingWrites
+  stagingWrites?: StagingWrites & Pick<HostSessionOptions, 'holdForPublication'>
   destination: string
   settings?: MarkdownExportSettings
   signal?: AbortSignal
@@ -319,6 +319,7 @@ function createRunner<T extends ExportBase, R>(
     if (!input.vaultIdentity && (!services || input.createDiagramSession)) return exportStaged(engine, input)
     const createDiagramSession = input.createDiagramSession ?? (services && createHostDiagramSessionFactory({
       ...services, vaultRoot: input.vaultRoot, settings: input.settings ?? readMarkdownExportSettings(), readFileText: readVaultText,
+      holdForPublication: input.stagingWrites?.holdForPublication,
       async writeBytes(file, bytes, signal) {
         signal?.throwIfAborted()
         await mkdir(dirname(file), { recursive: true })
