@@ -87,6 +87,14 @@
 
 验证入口：`npx vitest run test/unit/jiebaResourceService.test.ts test/unit/jiebaResourceWiring.test.ts` 覆盖中断、取消、损坏和目录提交；设置 `VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=jieba 端到端` 运行 `npm run test:integration`，真实下载并断言 Webview 的分词引擎及初装、重装失败后的正文绘制。
 
+#### 离线搬运与受控读取实施记录（V06，#797）
+
+[宿主运行资源接口](../../src/shared/addonRuntimeResources.ts) 随组件注册代次隔离；[消费样例](../addons/developer-guide.md#34-预备运行资源按需读文件开发中) 区分普通停用仍保留的管理与仅本次运行有效的读取。默认目录为执行宿主的 `globalStorage/runtime-resources/<组件 ID>`；用户可改存储根，目录和版本偏好留在执行机。旧调用无需声明清单。开发中，未计入正式发行。
+
+启动与文件监听只核对已登记的目录。目录内多出未知文件、链接、缺失核准文件或摘要不符，整版不可用。ZIP 为本组件单版或所有已验证版本的标准 ZIP32 存储包（最多 512 MiB）；只接受平台导出的完整原包。先校验全部条目，再逐版经 V05 暂存提交。完成提交后取消不会删除已验证副本。只通过宿主选择器指定导入、导出和自定义目录，不跨组件搬运。
+
+验证入口：`npx vitest run test/unit/addonWiring.test.ts` 覆盖公开入口、停用预下载、版本选择、目录迁移、ZIP 与失效；`VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=附加组件运行资源` 运行 `npm run test:integration`，在真实 VS Code 宿主验证目录监听、半包、复制完成后读取及篡改失效。Jieba 存量适配归 V07。
+
 ### 5.2 设置操作（Q10、Q31）
 
 平台保留设置外壳、作用域、总开关和故障恢复，提供下列可组合控件或同等能力；名称是设计索引，不是已发出的 SDK 符号。

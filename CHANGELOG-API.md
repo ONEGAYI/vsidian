@@ -8,6 +8,8 @@
 
 ## Unreleased - 开发中
 
+- 宿主新增可选的 [运行资源接口](docs/addons/developer-guide.md#34-预备运行资源按需读文件开发中)（[#797](https://github.com/ONEGAYI/vsidian/issues/797)）。`setup.runtimeResources` 管理本组件的锁定版本、预下载、目录和离线 ZIP；`enable.runtimeResources` 订阅状态并按名读取已验证文件，停用即失效。兼容旧宿主时先检测该入口。
+
 ## 1.8.0 - 2026-12-03
 
 随 Vsidian 1.14.0 发行，既有接口保持兼容。无新增实验入口。

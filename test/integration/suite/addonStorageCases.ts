@@ -13,10 +13,12 @@
 // - _test.addonRuntimeStatus：runState === 'enabled' 非 faulted、
 //   faultReason 为空（修复前该链路 faulted：list 对未建目录 error 拒绝）。
 import * as vscode from 'vscode'
+import type { AddonResourceState } from '../../../src/shared/addonRuntimeResources'
 
 const ADDON_ID = 'vsidian-test-fixture.addon-storage'
 
 interface FixtureStats {
+  resourceState?: AddonResourceState
   activateCount: number
   setupCount: number
   enableCount: number
@@ -84,5 +86,33 @@ export const addonStorageCases: Array<[string, () => Promise<void>]> = [
     assert(status.runState === 'enabled', `组件应为 enabled 非 faulted，实际 ${JSON.stringify(status)}`)
     assert(!status.faultReason, `不应有故障原因，实际 ${JSON.stringify(status.faultReason)}`)
     console.log('[#461] 全新 profile 首启存储链路通过（list 空清单 → 种子路径 → 不 faulted）')
+  }],
+  ['附加组件运行资源：公开接口发现脱机复制，损坏即停用（#797）', async () => {
+    await poll('资源夹具已接入', async () => (await fixtureStats()).lastRegisterResult?.ok || undefined)
+    const request = async (topic: string) => {
+      const reply = await vscode.commands.executeCommand<{ ok: boolean; result?: unknown }>(
+        'onegayi.vsidian._test.addonChannelRequest', { addonId: ADDON_ID, topic },
+      )
+      assert(reply.ok, `资源通道异常：${JSON.stringify(reply)}`)
+      return reply.result
+    }
+    const waitState = (status: string) => poll('等待目录变化：' + status, async () => {
+      const state = (await fixtureStats()).resourceState
+      return state?.versions[0]?.status === status ? state : undefined
+    })
+    assert(await request('resources.register') === true, '可经 setup 声明离线资源')
+    const initial = await waitState('missing')
+    assert(initial.directory.endsWith(ADDON_ID), '目录仅属于当前组件')
+    const version = vscode.Uri.joinPath(vscode.Uri.file(initial.directory), 'model', '1')
+    const file = vscode.Uri.joinPath(version, 'data.bin')
+    await vscode.workspace.fs.createDirectory(version)
+    await vscode.workspace.fs.writeFile(file, Buffer.from('ab'))
+    await waitState('invalid')
+    await vscode.workspace.fs.writeFile(file, Buffer.from('abc'))
+    const ready = await waitState('ready')
+    assert(ready.versions[0].selected && await request('resources.read') === 'abc', '复制完成后按名读回实际字节')
+    await vscode.workspace.fs.writeFile(file, Buffer.from('xyz'))
+    assert(await request('resources.read') === 'unavailable', '同长度篡改不可读取')
+    await waitState('invalid')
   }],
 ]

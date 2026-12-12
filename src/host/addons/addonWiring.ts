@@ -34,6 +34,7 @@ import { isWebviewToHost } from '../../shared/protocol'
 import { AddonCoordinator, type AddonExtensionLike } from './addonCoordinator'
 import { AddonRegistry, createDefaultRegistryPorts, type AddonDefinition } from './addonRegistry'
 import { AddonRuntime, type AddonPreferenceStore } from './addonRuntime'
+import { createAddonResourceSession } from '../runtimeResourceWiring'
 import type { AddonExportConverterService } from './addonExportConverters'
 import {
   createEditorPanelRecord,
@@ -392,6 +393,7 @@ export function createAddonWiring(context: vscode.ExtensionContext, hostSettings
     },
   })
   const runtime = new AddonRuntime({
+    runtimeResources: (addonId, fault) => createAddonResourceSession(context, addonId, fault),
     apiVersion: ADDON_API_VERSION,
     preferences: preferenceStore,
     settings: settingsService,

@@ -26,6 +26,7 @@ vsidian/
     │   │   ├── addonRegistry.ts               # 附加组件注册表校验链
     │   │   ├── addonRendererService.ts        # 宿主渲染服务
     │   │   ├── addonRuntime.ts                # 运行生命周期状态机
+    │   │   ├── addonRuntimeResources.ts       # 组件运行资源管理与代次隔离
     │   │   ├── addonSettingsPanelReconcile.ts # 设置面板装载对账纯模块
     │   │   ├── addonSettingsService.ts        # 附加组件设置服务
     │   │   ├── addonStorageService.ts         # 组件数据目录服务
@@ -88,7 +89,8 @@ vsidian/
     │   ├── proxyAgent.ts                 # 外链抓取代理接入（CONNECT 隧道）
     │   ├── refEditPorts.ts               # 引用编辑端口绑定注册表
     │   ├── runtimeResourceService.ts     # 运行资源锁版安装与恢复
-    │   ├── runtimeResourceWiring.ts      # 运行资源存储与任务通知
+    │   ├── runtimeResourceWiring.ts      # 运行资源存储与宿主交互
+    │   ├── runtimeResourceZip.ts         # 运行资源 ZIP 交换格式
     │   ├── searchReveal.ts               # 搜索定位恢复纯逻辑（#318）
     │   ├── settingsPage.ts               # 独立设置页面板装配
     │   ├── settingsService.ts            # 宿主设置服务
@@ -135,6 +137,7 @@ vsidian/
     │   ├── addonPasteRules.ts         # 粘贴规则共享契约
     │   ├── addonRefViews.ts           # 组件只读引用请求契约
     │   ├── addonRenderers.ts          # 渲染提供者共享契约
+    │   ├── addonRuntimeResources.ts   # 运行资源公开 API 类型
     │   ├── addonSettings.ts           # 复杂设置共享模型
     │   ├── addonSettingsContextApi.ts # 设置页上下文面公开契约
     │   ├── addonStorage.ts            # 数据目录形状与守卫

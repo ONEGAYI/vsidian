@@ -1144,6 +1144,36 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     verification: ['test/unit/addonExportConverters.test.ts', 'test/unit/addonRuntime.test.ts', 'test/unit/addonWiring.test.ts', 'test/addonApi/publicApiConsumer.ts'],
     introduced: '#732（API 1.8.0）',
   },
+  {
+    id: 'runtime-resources',
+    group: 'renderers',
+    title: '运行资源的安装、迁移与受控读取',
+    layer: 'stable-candidate',
+    endpoints: ['host'],
+    signatures: [
+      {
+        module: 'src/shared/addonRuntimeResources.ts',
+        symbols: [
+          'AddonResourceTarget', 'AddonResourceFile', 'AddonResourceManifest', 'AddonResourceVersion',
+          'AddonResourceState', 'AddonResourceResult', 'AddonResourceTask', 'AddonResourceObserver',
+          'AddonResourceManager', 'AddonResourceReader',
+        ],
+      },
+      {
+        module: 'src/host/addons/addonRegistry.ts',
+        symbols: ['AddonSetupContext', 'AddonEnableContext'],
+      },
+    ],
+    purpose: '宿主按组件隔离运行资源。setup 声明锁定版本并管理设备上的副本；enable 读取可用版本内经验证的单个文件。旧宿主可先检测 context.runtimeResources。',
+    semantics: {
+      lifecycle: '每代 setup 一次登记。停用保留管理、预下载和目录监听；旧 enable 读取和订阅立即失效。故障或注册释放时中止管理操作，撤下全部订阅。移除需用户在宿主确认，不改功能开关。',
+      coordinates: '清单按资源和精确版本列出平台、架构、兼容性、文件相对名、大小、SHA-256 及可选 HTTPS 来源。目录由用户在执行机选择，首选版本按机器保存。单包与整包 ZIP 仅包含本组件的已核准文件，不迁移授权、路径或设置。',
+      autoRules: '登记、目录变化和 check 都只检查本机。按手选版本优先、清单顺序兜底选择合格版本。缺包不自动联网；用户主动下载时可指定来源或自定义 HTTPS 根，未指定则按清单顺序尝试。不传下载目标时预取每种资源首个兼容版。',
+      errors: '操作失败返回 ok: false 及原因，不触发组件暂停。未声明的文件、越界或不完整的包不提供读取。下载及 ZIP 操作支持取消和分包进度，取消不回滚已完整提交的版本。回调异常归因至当前组件。',
+    },
+    verification: ['test/unit/addonWiring.test.ts', 'test/unit/jiebaResourceService.test.ts', 'test/addonApi/publicApiConsumer.ts', 'test/integration/suite/addonStorageCases.ts'],
+    introduced: '#797（开发中）',
+  },
   // ---- ⑥ 命令/菜单/界面 ----
   {
     id: 'commands-register',

@@ -1,13 +1,63 @@
 // 安装、检查和打开目录都在同一执行宿主的存储根下进行。
 import * as vscode from 'vscode'
+import { lstat, readdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { hostname } from 'node:os'
+import { t } from '../shared/i18n'
+import { AddonResourceSession, type ResourcePreferences } from './addons/addonRuntimeResources'
+import { MAX_RESOURCE_ZIP_BYTES } from './runtimeResourceZip'
 import { fetchResourceBytes, type RuntimeResourcePort, type RuntimeResourceTask } from './runtimeResourceService'
 
-export function createRuntimeResourcePort(root: vscode.Uri): RuntimeResourcePort {
+/** 用户可直接复制到的目录：受信名称也不能沿链接越界。逐段检查而非只看末端。 */
+async function checkPath(root: string, relative: string, size?: number | 'absent'): Promise<void> {
+  const segments = relative.split('/')
+  let path = root
+  for (const [i, segment] of segments.entries()) {
+    path = join(path, segment)
+    const info = await lstat(path).catch(error => {
+      if (error.code === 'ENOENT') return undefined
+      throw error
+    })
+    if (!info) return
+    const file = size !== undefined && i === segments.length - 1
+    if (file ? !info.isFile() || info.nlink !== 1 || info.size !== size : !info.isDirectory()) {
+      throw new Error('unexpected resource entry')
+    }
+  }
+}
+
+/** 严格目录用于支持自动发现的资源；存量入口沿用原有目录规则。 */
+export function createRuntimeResourcePort(root: vscode.Uri, strict = false): RuntimeResourcePort {
   const uri = (relative: string) => vscode.Uri.joinPath(root, ...relative.split('/'))
   const fs = vscode.workspace.fs
+  const check = (path: string, size?: number | 'absent') => strict ? checkPath(root.fsPath, path, size) : undefined
   return {
     fetchBytes: fetchResourceBytes,
+    inspect: strict ? async (path, files, mode) => {
+      // 仅遍历清单列出的目录，未声明项（包括额外目录或可执行文件）使整包失效。
+      const children = new Map<string, Set<string>>()
+      for (const file of files) {
+        let parent = path
+        for (const segment of file.name.split('/')) {
+          if (!children.has(parent)) children.set(parent, new Set())
+          children.get(parent)!.add(segment)
+          parent += '/' + segment
+        }
+      }
+      for (const [dir, expected] of children) {
+        await check(dir)
+        const entries = await readdir(uri(dir).fsPath, { withFileTypes: true }).catch(error => {
+          if (mode === 'repair' && error.code === 'ENOENT') return []
+          throw error
+        })
+        if ((mode !== 'repair' && entries.length !== expected.size) || entries.some(entry =>
+          !expected.has(entry.name) || (children.has(dir + '/' + entry.name) ? !entry.isDirectory() : !entry.isFile()))) {
+          throw new Error('resource directory does not match manifest')
+        }
+      }
+    } : undefined,
     async stat(path) {
+      await check(path)
       try {
         await fs.stat(uri(path))
         return true
@@ -16,10 +66,21 @@ export function createRuntimeResourcePort(root: vscode.Uri): RuntimeResourcePort
         throw error
       }
     },
-    read: async path => fs.readFile(uri(path)),
-    write: (path, bytes) => fs.writeFile(uri(path), bytes),
-    mkdirp: path => fs.createDirectory(uri(path)),
+    async read(path, size) {
+      await check(path, size)
+      return fs.readFile(uri(path))
+    },
+    async write(path, bytes) {
+      // 写入只发生在独占暂存区；任何已存在的普通文件或链接一律拒绝。
+      await check(path, 'absent')
+      await fs.writeFile(uri(path), bytes)
+    },
+    async mkdirp(path) {
+      await check(path)
+      await fs.createDirectory(uri(path))
+    },
     async rmdir(path) {
+      await check(path)
       try {
         await fs.delete(uri(path), { recursive: true, useTrash: false })
       } catch (error) {
@@ -27,9 +88,75 @@ export function createRuntimeResourcePort(root: vscode.Uri): RuntimeResourcePort
         if ((error as { code?: string }).code !== 'FileNotFound') throw error
       }
     },
-    rename: (from, to) => fs.rename(uri(from), uri(to), { overwrite: false }),
-    reveal: path => vscode.commands.executeCommand<void>('revealFileInOS', uri(path)),
+    async rename(from, to) {
+      await check(from)
+      await check(to)
+      await fs.rename(uri(from), uri(to), { overwrite: false })
+    },
+    async reveal(path) {
+      await check(path)
+      await vscode.commands.executeCommand<void>('revealFileInOS', uri(path))
+    },
   }
+}
+
+/** 根和首选版本随执行机保存；不接工作区参数、设置同步或迁移包。 */
+export function createAddonResourceSession(
+  context: vscode.ExtensionContext, addonId: string, fault: (error: unknown) => void,
+): AddonResourceSession {
+  const host = hostname()
+  const remote = Boolean(vscode.env.remoteName)
+  const key = `vsidian.runtimeResources.${remote ? 'remote' : 'local'}.${host}.${addonId}`
+  const filters = { [t('host.runtimeZip')]: ['zip'] }
+  const local = (uri: vscode.Uri) => {
+    if (uri.scheme !== context.globalStorageUri.scheme || uri.authority !== context.globalStorageUri.authority) {
+      throw new Error('resource location is not on execution host')
+    }
+    return uri
+  }
+  return new AddonResourceSession(addonId, {
+    host, remote, defaultRoot: context.globalStorageUri.fsPath,
+    preferences: context.globalState.get<ResourcePreferences>(key) ?? {},
+    save: value => context.globalState.update(key, value),
+    storage: root => createRuntimeResourcePort(vscode.Uri.file(root), true),
+    watch(directory, changed) {
+      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(directory), '**/*'))
+      watcher.onDidCreate(changed)
+      watcher.onDidChange(changed)
+      watcher.onDidDelete(changed)
+      return watcher
+    },
+    async chooseDirectory() {
+      const [uri] = await vscode.window.showOpenDialog({
+        title: t('host.runtimeFolder', { addonId, host }), canSelectFiles: false, canSelectFolders: true,
+      }) ?? []
+      return uri ? local(uri).fsPath : undefined
+    },
+    async readZip(signal) {
+      const [uri] = await vscode.window.showOpenDialog({
+        title: t('host.runtimeImport', { addonId, host }), canSelectFiles: true, canSelectFolders: false, filters,
+      }) ?? []
+      if (!uri) return undefined
+      signal.throwIfAborted()
+      const info = await lstat(local(uri).fsPath)
+      if (!info.isFile() || info.size > MAX_RESOURCE_ZIP_BYTES) throw new Error('invalid resource archive')
+      signal.throwIfAborted()
+      return vscode.workspace.fs.readFile(uri)
+    },
+    async writeZip(bytes, signal) {
+      const uri = await vscode.window.showSaveDialog({ title: t('host.runtimeExport', { addonId, host }), filters })
+      if (!uri) return false
+      signal.throwIfAborted()
+      await vscode.workspace.fs.writeFile(local(uri), bytes)
+      return true
+    },
+    async confirmRemoval({ resource, version }) {
+      const confirm = t('host.runtimeRemove')
+      return await vscode.window.showWarningMessage(
+        t('host.runtimeConfirm', { addonId, resource, version, host }), { modal: true }, confirm,
+      ) === confirm
+    },
+  }, fault)
 }
 
 export function withResourceProgress<T>(

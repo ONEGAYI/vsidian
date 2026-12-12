@@ -81,6 +81,7 @@
     - [`renderer-selection` 确定性选择、自动接管与首选恢复](#renderer-selection)
     - [`themes-register` 主题目录登记与唯一选择](#themes-register)
     - [`export-converters` 通用 Markdown 导出转换提供者](#export-converters)
+    - [`runtime-resources` 运行资源的安装、迁移与受控读取](#runtime-resources)
   - [6. 命令/菜单/界面](#6-命令菜单界面)
     - [`commands-register` 命令注册与统一快捷键](#commands-register)
     - [`menus-register` 菜单项注册](#menus-register)
@@ -259,6 +260,8 @@ export interface AddonDefinition {
 /** 轻量接入上下文（setup 生命周期：设置定义 + 自己的设置入口 + 设置通信。
  *  普通功能停用后保留；故障暂停时回收组件代码——迟到注册被拒） */
 export interface AddonSetupContext extends AddonRegistrationContext {
+  /** 组件运行资源管理；手动停用仍可离线安装和预下载。 */
+  readonly runtimeResources?: AddonResourceManager
   /** 设置能力面（T04 起含读写与事件；定义归组件隔离范围） */
   readonly settings: AddonSettingsContextApi
   /** #404 组件数据目录（globalStorage 语义的隔离可写目录 + 文件监听；
@@ -271,6 +274,8 @@ export interface AddonSetupContext extends AddonRegistrationContext {
 /** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +
  *  清理回调。开启时装配；关闭或故障时释放所属注册） */
 export interface AddonEnableContext extends AddonRegistrationContext {
+  /** 仅本次运行代次可用的受控资源读取。 */
+  readonly runtimeResources?: AddonResourceReader
   /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，
    *  第二个登记拒绝） */
   readonly pages: {
@@ -2762,6 +2767,8 @@ export interface AddonThemesStatePayload {
 /** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +
  *  清理回调。开启时装配；关闭或故障时释放所属注册） */
 export interface AddonEnableContext extends AddonRegistrationContext {
+  /** 仅本次运行代次可用的受控资源读取。 */
+  readonly runtimeResources?: AddonResourceReader
   /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，
    *  第二个登记拒绝） */
   readonly pages: {
@@ -2884,6 +2891,8 @@ export function validateAddonExportConverterDeclaration(decl: unknown): decl is 
 /** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +
  *  清理回调。开启时装配；关闭或故障时释放所属注册） */
 export interface AddonEnableContext extends AddonRegistrationContext {
+  /** 仅本次运行代次可用的受控资源读取。 */
+  readonly runtimeResources?: AddonResourceReader
   /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，
    *  第二个登记拒绝） */
   readonly pages: {
@@ -2907,6 +2916,143 @@ export interface AddonEnableContext extends AddonRegistrationContext {
 ```
 
 **验证**：`test/unit/addonExportConverters.test.ts`、`test/unit/addonRuntime.test.ts`、`test/unit/addonWiring.test.ts`、`test/addonApi/publicApiConsumer.ts`
+
+### `runtime-resources` 运行资源的安装、迁移与受控读取
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码 · **引入**：#797（开发中）
+
+**目标**：宿主按组件隔离运行资源。setup 声明锁定版本并管理设备上的副本；enable 读取可用版本内经验证的单个文件。旧宿主可先检测 context.runtimeResources。
+
+语义要点：
+- **坐标与数据形状**：清单按资源和精确版本列出平台、架构、兼容性、文件相对名、大小、SHA-256 及可选 HTTPS 来源。目录由用户在执行机选择，首选版本按机器保存。单包与整包 ZIP 仅包含本组件的已核准文件，不迁移授权、路径或设置。
+- **生命周期**：每代 setup 一次登记。停用保留管理、预下载和目录监听；旧 enable 读取和订阅立即失效。故障或注册释放时中止管理操作，撤下全部订阅。移除需用户在宿主确认，不改功能开关。
+- **错误与拒绝**：操作失败返回 ok: false 及原因，不触发组件暂停。未声明的文件、越界或不完整的包不提供读取。下载及 ZIP 操作支持取消和分包进度，取消不回滚已完整提交的版本。回调异常归因至当前组件。
+- **自动规则**：登记、目录变化和 check 都只检查本机。按手选版本优先、清单顺序兜底选择合格版本。缺包不自动联网；用户主动下载时可指定来源或自定义 HTTPS 根，未指定则按清单顺序尝试。不传下载目标时预取每种资源首个兼容版。
+
+签名事实源：`src/shared/addonRuntimeResources.ts`
+
+```ts
+/** 宿主运行资源稳定接口（#797）。调用者身份由注册代次绑定，不走页面传参。 */
+export interface AddonResourceTarget {
+  readonly resource: string
+  readonly version: string
+}
+
+export interface AddonResourceFile {
+  readonly name: string
+  readonly size: number
+  readonly sha256: string
+}
+
+export interface AddonResourceManifest extends AddonResourceTarget {
+  /** 由组件声明此版与自身是否兼容；平台及架构另由宿主核对，可填 any。 */
+  readonly compatible: boolean
+  readonly platform: string
+  readonly arch: string
+  readonly files: readonly AddonResourceFile[]
+  /** 每个 HTTPS 来源按文件名列出 URL。未提供时只能离线安装或主动指定自定义源。 */
+  readonly sources?: readonly { readonly id: string; readonly urls: Readonly<Record<string, string>> }[]
+}
+
+export interface AddonResourceVersion extends AddonResourceTarget {
+  readonly status: 'ready' | 'missing' | 'invalid' | 'incompatible' | 'inaccessible'
+  readonly selected: boolean
+}
+
+export interface AddonResourceState {
+  /** 当前执行宿主和组件专属目录，用于显示和定位；不能代替受控读取。 */
+  readonly host: string
+  readonly remote: boolean
+  readonly directory: string
+  readonly versions: readonly AddonResourceVersion[]
+}
+
+export type AddonResourceResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly reason: 'released' | 'busy' | 'cancelled' | 'invalid-manifest' | 'unavailable'
+      | 'invalid-package' | 'download-failed' | 'io' }
+
+export interface AddonResourceTask {
+  readonly signal?: AbortSignal
+  /** 每个资源包单独计数。 */
+  onProgress?(progress: AddonResourceTarget & { completed: number; total: number }): void
+}
+
+export interface AddonResourceObserver {
+  /** 仅校验本机副本，不触发下载。 */
+  check(): Promise<AddonResourceResult<AddonResourceState>>
+  onChanged(listener: (state: AddonResourceState) => void): { dispose(): void }
+}
+
+export interface AddonResourceManager extends AddonResourceObserver {
+  /** setup 内一次登记所有版本，每种资源按推荐顺序排列。 */
+  register(manifests: readonly AddonResourceManifest[]): AddonResourceResult<void>
+  /** 不传目标：预下载每种资源的首个兼容版。不传来源：按声明顺序尝试。 */
+  download(target?: AddonResourceTarget, options?: AddonResourceTask & {
+    readonly source?: string | { readonly baseUrl: string }
+  }): Promise<AddonResourceResult<AddonResourceState>>
+  /** 两个 ZIP 操作都由用户在执行宿主选择文件；省略导出目标即导出本组件所有可用版本。 */
+  importZip(task?: AddonResourceTask): Promise<AddonResourceResult<AddonResourceState>>
+  exportZip(target?: AddonResourceTarget, task?: AddonResourceTask): Promise<AddonResourceResult<AddonResourceState>>
+  select(target: AddonResourceTarget): Promise<AddonResourceResult<AddonResourceState>>
+  /** 由宿主发起二次确认。 */
+  remove(target: AddonResourceTarget): Promise<AddonResourceResult<AddonResourceState>>
+  /** 在执行宿主选择存储根或恢复默认。不搬动原目录。 */
+  chooseDirectory(mode?: 'pick' | 'default'): Promise<AddonResourceResult<AddonResourceState>>
+  openDirectory(target?: AddonResourceTarget): Promise<AddonResourceResult<AddonResourceState>>
+}
+
+export interface AddonResourceReader extends AddonResourceObserver {
+  /** 仅 enable 当代可用。核验整包后只交付所选版本中的指定文件。 */
+  read(resource: string, name: string): Promise<AddonResourceResult<{ version: string; bytes: Uint8Array }>>
+}
+```
+
+签名事实源：`src/host/addons/addonRegistry.ts`
+
+```ts
+/** 轻量接入上下文（setup 生命周期：设置定义 + 自己的设置入口 + 设置通信。
+ *  普通功能停用后保留；故障暂停时回收组件代码——迟到注册被拒） */
+export interface AddonSetupContext extends AddonRegistrationContext {
+  /** 组件运行资源管理；手动停用仍可离线安装和预下载。 */
+  readonly runtimeResources?: AddonResourceManager
+  /** 设置能力面（T04 起含读写与事件；定义归组件隔离范围） */
+  readonly settings: AddonSettingsContextApi
+  /** #404 组件数据目录（globalStorage 语义的隔离可写目录 + 文件监听；
+   *  富结构数据（规则对象等）归本面，不并入设置存储的一层边界） */
+  readonly storage: AddonStorageFacet
+  /** 设置生命周期通道（归 setup 所在的生命周期） */
+  readonly channel: AddonChannelRegistry
+}
+
+/** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +
+ *  清理回调。开启时装配；关闭或故障时释放所属注册） */
+export interface AddonEnableContext extends AddonRegistrationContext {
+  /** 仅本次运行代次可用的受控资源读取。 */
+  readonly runtimeResources?: AddonResourceReader
+  /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，
+   *  第二个登记拒绝） */
+  readonly pages: {
+    registerEditor(entry: AddonPageEntryInput): AddonRegistrationHandle
+  }
+  /** #546 T07 主题元数据登记（宿主运行功能阶段——不依赖先开编辑器页面；
+   *  登记只进目录与选择，实际渲染执行仍归页面 renderers 注册） */
+  readonly themes: AddonThemesRegistrationFacet
+  /** #404 组件数据目录（与 setup 上下文同一实例——数据能力与功能开关无关） */
+  readonly storage: AddonStorageFacet
+  /** 运行生命周期通道（停用即注销） */
+  readonly channel: AddonChannelRegistry
+  /** #541 T01 粘贴转换规则登记（有效规则广播到已开与新开编辑器页面，
+   *  在富文本粘贴的 HTML→Markdown 遍历中消费） */
+  readonly paste: AddonPasteRulesContextApi
+  /** 通用 Markdown 导出的宿主转换提供者登记，随 enable 代次释放。 */
+  readonly exportConverters: AddonExportConvertersContextApi
+  /** 登记清理回调（停用/故障/代次终结时执行；重复释放无害） */
+  onDispose(callback: () => void): void
+}
+```
+
+**验证**：`test/unit/addonWiring.test.ts`、`test/unit/jiebaResourceService.test.ts`、`test/addonApi/publicApiConsumer.ts`、`test/integration/suite/addonStorageCases.ts`
 
 ## 6. 命令/菜单/界面
 
