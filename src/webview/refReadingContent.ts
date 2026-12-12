@@ -79,6 +79,7 @@ export function createSourcedImageManager(deps: {
   occurrence: string
 }): ImageResourceManager {
   return new ImageResourceManager({
+    manageAccess: () => deps.send({ kind: 'settings.open', section: 'permissions' }),
     isDirectSrc: isDirectImageSrc,
     allocateRequestId: nextSharedImageRequestId,
     requestHost: (src, reqId, access) => {

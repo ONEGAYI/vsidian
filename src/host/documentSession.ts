@@ -199,7 +199,7 @@ export interface PanelPort {
   ): void
   /** #33 打开 Vsidian 设置页（vscode 层注入：createWebviewPanel；设置页
    *  不依赖文档会话，与 link.activate 同为面板级 UI 意图端口） */
-  openSettings?(): void
+  openSettings?(section?: 'permissions'): void
   /** 工具栏导出按钮的 PDF 菜单入口（vscode 层注入：与四个导出命令同一执行体） */
   openPdfExport?(mode: PdfExportEntryMode): void
   /** 工具栏导出按钮的通用 Markdown 导出入口（vscode 层注入：与命令面板同一执行体） */
@@ -1011,7 +1011,7 @@ export class DocumentSession {
       case 'settings.open':
         // #33 打开设置页：不依赖文档状态（无文档语义在宿主层闭合），
         // 暂停态同样放行（与 link.activate 同口径的只读交互）
-        panel.port.openSettings?.()
+        panel.port.openSettings?.(message.section)
         return Promise.resolve()
       case 'pdfExport.open':
         // 工具栏导出按钮的下拉菜单：四个 mode 汇入 provider 注入的同一

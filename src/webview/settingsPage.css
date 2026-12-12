@@ -529,14 +529,31 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
   .vsidian-style-ref-list { overflow: visible; }
 }
 
+/* 权限管理（#795）：路径成列，窄窗纵排；操作按钮沿用组件管理页次级档位。 */
+.vsidian-permissions-host { margin: 0 0 14px; font-size: 13px; overflow-wrap: anywhere; }
+.vsidian-permission { overflow-wrap: anywhere; }
+.vsidian-permission-details {
+  display: grid; grid-template-columns: fit-content(42%) minmax(0, 1fr);
+  gap: 6px 20px; margin: 10px 0 14px; font-size: 13px; line-height: 1.65;
+}
+.vsidian-permission-details dt { color: var(--vscode-descriptionForeground); }
+.vsidian-permission-details dd { margin: 0; }
+.vsidian-permission-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.vsidian-permission-actions select { min-height: 26px; margin: 0; max-width: 100%; }
+@media (max-width: 700px) {
+  .vsidian-permission-details { display: block; }
+  .vsidian-permission-details dt:not(:first-child) { margin-top: 8px; }
+}
 /* ---- #350 T01「附加组件」分页：状态列表与 VSCode 管理入口（内部样式，
    非公开样式契约入口——设置页域与 defedit/index 族同层） ---- */
 .vsidian-addons-list { display: flex; flex-direction: column; gap: 10px; }
 .vsidian-addons-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 0 6px; }
+.vsidian-permission-actions button,
 .vsidian-addons-actions button { min-height: 26px; padding: 3px 10px;
   border: 1px solid var(--vscode-button-border, var(--vscode-panel-border, #cbd0d8)); border-radius: 6px;
   color: var(--vscode-button-secondaryForeground, inherit);
   background: var(--vscode-button-secondaryBackground, transparent); cursor: pointer; }
+.vsidian-permission-actions button:hover,
 .vsidian-addons-actions button:hover { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-list-hoverBackground, #e9ebef)); }
 .vsidian-addons-actions button.vsidian-addons-primary {
   color: var(--vscode-button-foreground, #fff); background: var(--vscode-button-background, #0078d4);

@@ -7,6 +7,7 @@
 
 import type { SettingsPayload } from './settings'
 import type { ImageAccess } from './imageRefresh'
+import { isPermissionExpansion, isPermissionRow, type PermissionExpansion, type PermissionRow } from './permissions'
 import type { GitGutterLayer, GitGutterResult } from './gitGutterDiff'
 import { isMinimapWidth, MINIMAP_SNAPSHOT_LIMIT } from './minimapPlan'
 import { isFormatOperationId, type FormatOperationId } from './formatOperations'
@@ -421,7 +422,10 @@ export type HostToWebview =
   | { kind: 'codecard.test.fold'; index: number }
   | { kind: 'codecard.test.wrap'; index: number }
   /** #794 测试钩子：按绘制顺序点击真实的允许访问按钮。 */
-  | { kind: 'image.test.access'; index: number }
+  | { kind: 'image.test.access'; index: number; manage?: boolean }
+  /** 权限变化只向编辑器发失效标记；完整路径和身份仅送设置页。 */
+  | { kind: 'image.permissions'; revokedId?: number }
+  | { kind: 'permissions.state'; host: string; records: PermissionRow[] }
   /** 图片解析结果（#10）：reqId 对应 image.request。ok 时 src 为可直接作
    *  img.src 的地址——工作区文件经 asWebviewUri 的 webview 资源 URI
    *  （本地与远程工作区同通道；#201 起拼 ?v=<代次> 缓存击穿参数）；失败
@@ -2107,7 +2111,10 @@ type WebviewMessage =
   /** 打开 Vsidian 设置页（#33）：编辑器工具栏「设置」按钮 → 宿主
    *  createWebviewPanel。无 sessionId/docUri——打开设置页不依赖任何文档
    *  会话（无文档打开时同样可用） */
-  | { kind: 'settings.open' }
+  | { kind: 'settings.open'; section?: 'permissions' }
+  | { kind: 'permissions.get' }
+  | { kind: 'permissions.revoke'; id: number }
+  | { kind: 'permissions.expand'; id: number; scope: PermissionExpansion }
   /** T01（#621）PDF 导出模态状态拉取（装载/重载 ready 回填）：宿主以
    *  pdfExportModal.state 应答（阶段、默认参数与浏览器路径设置回显） */
   | { kind: 'pdfExportModal.get' }
@@ -3146,7 +3153,7 @@ export interface GitGutterPaintProbe {
 }
 
 export interface PaintProbe {
-  imageAccess?: { count: number; file: string; reason: string; button: string; background: string; widths: number[] }
+  imageAccess?: { count: number; file: string; reason: string; button: string; manage: string; background: string; widths: number[] }
   /** 主 Live 装订线的真实尺寸、计算样式与视口内命中（不枚举隐藏源码行）。 */
   gitGutter?: GitGutterPaintProbe
   /** 显式 view.state 请求才读回地图 Canvas 像素。 */
@@ -4530,7 +4537,7 @@ function isPaintProbe(v: unknown): v is PaintProbe {
     )) &&
     (v.imageAccess === undefined || (
       isObject(v.imageAccess) && isNonNegativeInt(v.imageAccess.count) && isString(v.imageAccess.file) &&
-      isString(v.imageAccess.reason) && isString(v.imageAccess.button) && isString(v.imageAccess.background) &&
+      isString(v.imageAccess.reason) && isString(v.imageAccess.button) && isString(v.imageAccess.manage) && isString(v.imageAccess.background) &&
       Array.isArray(v.imageAccess.widths) && v.imageAccess.widths.every(isNonNegativeInt)
     )) &&
     (v.imageChrome === undefined || (
@@ -5064,6 +5071,12 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
     case 'sync.test.close':
       return isString(v.sessionId) && isString(v.docUri)
     case 'settings.open':
+      return v.section === undefined || v.section === 'permissions'
+    case 'permissions.revoke':
+      return isPositiveInt(v.id)
+    case 'permissions.expand':
+      return isPositiveInt(v.id) && isPermissionExpansion(v.scope)
+    case 'permissions.get':
       return true
     case 'pdfExportModal.get':
       return true
@@ -6180,6 +6193,11 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
         (v.action === undefined || v.action === 'export' || v.action === 'refresh' || v.action === 'close')
       )
     case 'image.test.access':
+      return isNonNegativeInt(v.index) && (v.manage === undefined || typeof v.manage === 'boolean')
+    case 'image.permissions':
+      return v.revokedId === undefined || isPositiveInt(v.revokedId)
+    case 'permissions.state':
+      return isString(v.host) && Array.isArray(v.records) && v.records.every(isPermissionRow)
     case 'codecard.test.fold':
     case 'codecard.test.wrap':
       return isNonNegativeInt(v.index)
@@ -6190,6 +6208,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       if (v.access !== undefined) {
         if (!isObject(v.access)) return false
         const { kind, source, target } = v.access
+        if (v.access.grantId !== undefined && !isPositiveInt(v.access.grantId)) return false
         if (kind === 'save' || kind === 'unsafe' || kind === 'large') {
           if (v.ok !== false) return false
         } else if (!isString(source) || !source || !isString(target) || !target ||

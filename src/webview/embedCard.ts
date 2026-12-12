@@ -2022,6 +2022,7 @@ export class EmbedCardManager {
     const instanceLive = live
     const entryRef = entry
     live.images = new ImageResourceManager({
+      manageAccess: () => this.context.send({ kind: 'settings.open', section: 'permissions' }),
       isDirectSrc: isDirectImageSrc,
       // P2-11：请求经目标端口（refEdit.message 信封内 image.request，docUri
       // = B 规范 URI——B 会话按自身守卫并以 B 目录/根边界解析；sessionId

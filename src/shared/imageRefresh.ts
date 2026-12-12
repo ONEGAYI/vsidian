@@ -16,7 +16,7 @@ export const IMAGE_VERIFY_INTERVAL_MS = 30_000
 
 /** 仅 Markdown 越界图片经宿主确认后装载。来源及目标由宿主填写，webview 不回传范围。 */
 export type ImageAccess =
-  | { kind: 'required' | 'once' | 'file' | 'directory'; source: string; target: string }
+  | { kind: 'required' | 'once' | 'file' | 'directory'; source: string; target: string; grantId?: number }
   | { kind: 'save' | 'unsafe' | 'large' }
 
 /** 文件事件去抖（工程初值）：成组事件归并为一次核验 */

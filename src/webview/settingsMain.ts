@@ -12,6 +12,7 @@ import { AppearanceSection } from './appearanceSettings'
 import { AddonThemesStore, ThemeSelectionSection } from './themeSettings'
 import { IndexMaintenanceSection } from './indexMaintenanceSettings'
 import { ExportSettingsSection } from './exportSettings'
+import { PermissionSection } from './permissionSettings'
 import { WordSegmentSection } from './wordSegmentSettings'
 import { DefaultEditorSection } from './defaultEditorSettings'
 import { AddonSection } from './addonSettingsSection'
@@ -131,10 +132,11 @@ const addonSettingsArea = new AddonSettingsAreaSection(
   toast,
 )
 
+const permissions = new PermissionSection({ postMessage: message => vscode.postMessage(message) })
 const view = new SettingsPageView(
   { postMessage: (message) => vscode.postMessage(message) },
   PRODUCTION_SETTING_DEFINITIONS,
-  [keybindings, appearance, indexMaintenance, exportSection, addons, addonBehaviors, addonSettingsArea],
+  [keybindings, appearance, indexMaintenance, exportSection, permissions, addons, addonBehaviors, addonSettingsArea],
   [wordSegment],
   [defaultEditor],
   // #554 组件条目唯一选中：详情分页（addon-settings）下以「组件设置」
@@ -235,6 +237,7 @@ window.addEventListener('message', (event) => {
   snippets.handleHostMessage(event.data)
   styleRef.handleHostMessage(event.data)
   indexMaintenance.handleHostMessage(event.data)
+  permissions.handleHostMessage(event.data)
   wordSegment.handleHostMessage(event.data)
   defaultEditor.handleHostMessage(event.data)
   addons.handleHostMessage(event.data)

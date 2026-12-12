@@ -86,6 +86,8 @@ vsidian/
     │   │   ├── pdfOutlineWrite.ts      # 书签写入 pdf-lib
     │   │   ├── pdfRemoteAdapter.ts     # PDF 远端会话适配器
     │   │   └── pdfRemoteTestHooks.ts   # remote e2e 钩子标记
+    │   ├── permissionService.ts          # 按来源和使用方隔离的权限表
+    │   ├── permissionWiring.ts           # 执行宿主权限存储与确认接线
     │   ├── previewSourceImages.ts        # 预览图片来源验证
     │   ├── proxyAgent.ts                 # 外链抓取代理接入（CONNECT 隧道）
     │   ├── refEditPorts.ts               # 引用编辑端口绑定注册表
@@ -199,6 +201,7 @@ vsidian/
     │   ├── pdfOutline.ts              # 书签树与定位纯逻辑
     │   ├── pdfRemote.ts               # PDF 跨宿主协议事实源
     │   ├── pdfTextNormalize.ts        # PDF 文本归一纯逻辑
+    │   ├── permissions.ts             # 权限管理页记录与来源范围校验
     │   ├── protocol.ts                # 消息协议单一事实源
     │   ├── refContent.ts              # 引用内容类型分派共享内核（#333）
     │   ├── refExpansion.ts            # 引用递归路径与容量预算
@@ -359,6 +362,7 @@ vsidian/
         ├── pdfRender.ts                  # PDF 渲染器（全文按页滚动）
         ├── pdfWorkerEntry.ts             # PDF.js worker 独立产物入口
         ├── perfProbe.ts                  # webview 性能探针（#5）
+        ├── permissionSettings.ts         # 资源访问与程序执行权限管理分页
         ├── popupMutex.ts                 # 图表与图片弹窗互斥
         ├── quickActionState.ts           # 快速操作状态判定
         ├── readingBlocks.ts              # markdown-it 阅读块切分

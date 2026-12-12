@@ -295,7 +295,7 @@ import {
   dynamicRenderedFenceLanguageSnapshot,
   setDynamicRenderedFenceLanguages,
 } from '../shared/mermaid'
-import { IMAGE_CLASS_NAMES, ImageResourceManager, isDirectImageSrc, nextSharedImageRequestId } from './imageResource'
+import { IMAGE_CLASS_NAMES, ImageResourceManager, isDirectImageSrc, nextSharedImageRequestId, refreshImagePermissions } from './imageResource'
 import { ImageVerifyScheduler } from './imageVerifyScheduler'
 import { runPerfProbe } from './perfProbe'
 import { runReadingPerfProbe } from './readingProbe'
@@ -1400,6 +1400,7 @@ export class WebviewSyncController {
     setCalloutIconDiagnosticsSink((stage, data) => this.diagnostics.record(stage, data))
     initCalloutIconStyleWatch()
     this.images = new ImageResourceManager({
+      manageAccess: () => this.bridge.postMessage({ kind: 'settings.open', section: 'permissions' }),
       // http/https 图源直连（可加载性由 webview CSP 决定），其余经宿主解析
       isDirectSrc: isDirectImageSrc,
       allocateRequestId: nextSharedImageRequestId,
@@ -4414,9 +4415,13 @@ export class WebviewSyncController {
         // 通知性消息（#212）：与 diagram.export.result 同口径——失败/取消
         // 由宿主通知呈现，弹窗侧无 UI 反馈需求
         break
+      case 'image.permissions':
+        refreshImagePermissions(message.revokedId)
+        break
       case 'image.test.access': {
         const scope = this.viewMode === 'reading' ? this.readingContainer : this.view?.contentDOM
-        Array.from(scope?.querySelectorAll<HTMLButtonElement>('.vsidian-image-access button') ?? [])
+        const selector = message.manage ? '.vsidian-image-access-manage' : '.vsidian-image-access button:first-of-type'
+        Array.from(scope?.querySelectorAll<HTMLButtonElement>(selector) ?? [])
           .filter(button => hitPaintedElement(button))[message.index]?.click()
         break
       }
@@ -11655,7 +11660,9 @@ export class WebviewSyncController {
       .filter(el => hitPaintedElement(el.querySelector('button')))
     const first = prompts[0]
     const button = first?.querySelector('button')
+    const manage = first?.querySelector<HTMLButtonElement>('.vsidian-image-access-manage')
     const imageAccess = {
+      manage: manage && hitPaintedElement(manage) ? manage.textContent ?? '' : '',
       count: prompts.length, file: first?.querySelector('bdi')?.textContent ?? '',
       reason: first?.querySelector('span')?.textContent ?? '', button: button?.textContent ?? '',
       background: button ? getComputedStyle(button).backgroundColor : '',

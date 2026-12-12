@@ -12,6 +12,7 @@ import * as vscode from 'vscode'
 import { createTextEditorProvider, VIEW_TYPE } from './host/textEditorProvider'
 import { SettingsService } from './host/settingsService'
 import { createSettingsPage } from './host/settingsPage'
+import { createPermissionWiring } from './host/permissionWiring'
 import { CssSnippetService } from './host/cssSnippetService'
 import { createSnippetFsPort, createSnippetPageWiring } from './host/cssSnippetWiring'
 import { cssSnippetEnvStamp } from './shared/cssSnippetEnv'
@@ -104,6 +105,7 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
     createMermaidExportConverter(() => openMermaidExportWorker(context.extensionUri)),
   ))
   registerMarkdownExportCommand(context, VIEW_TYPE, settingsService, addons.exportConverters)
+  const permissions = createPermissionWiring(context)
   const settingsPage = createSettingsPage(
     context,
     settingsService,
@@ -119,6 +121,8 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
     editorGuard,
     // #350 T01 附加组件：设置页「附加组件」分页的状态与 VSCode 管理入口
     addons.page,
+    undefined,
+    permissions,
   )
   indexMaintenance.onStateChanged(() => settingsPage.notifyIndexChanged())
   jieba.service.onStateChanged(() => settingsPage.notifyWordSegmentChanged())
@@ -136,6 +140,7 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
     service: settingsService,
     keybindings: keybindingService,
     page: settingsPage,
+    permissions,
     // #236 查找选项持久化：workspaceState（工作区级记忆——对齐 VSCode
     // storageService WORKSPACE 级口径；各工作区独立记忆）
     findOptions: createFindOptionsStore(context.workspaceState),

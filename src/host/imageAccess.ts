@@ -6,6 +6,7 @@ import { IMAGE_PASTE_LIMITS } from '../shared/protocol'
 import { normalizeReferenceLabel } from '../shared/wikilink'
 import { classifyImageTarget, planPathTextOf, type LinkContext, type ImageResolution } from './linkTarget'
 import { extractVaultEdges } from './vaultLinkExtract'
+import { type PermissionRequest, type PermissionService, unsafePermissionText as unsafeText } from './permissionService'
 
 /** escape 还包含 ADS、尾点、空路径等无效形态；只有明确的相对越根图片才可申请。 */
 export function externalImagePath(src: string, ctx: LinkContext): string | undefined {
@@ -21,9 +22,6 @@ export function externalImagePath(src: string, ctx: LinkContext): string | undef
   const rel = ops.relative(ctx.rootDir, file)
   if (rel.startsWith('..' + ops.sep)) return file
 }
-
-// 控制字符/双向重排字符会让系统确认框显示与访问对象不同的路径。
-const unsafeText = /[\x00-\x1f\x7f\u2028-\u202e\u2066-\u2069]/
 
 /** 仅按当前版本实际的图片引用授予资格。普通 refdef 必须由图片语法使用。 */
 export function sourceImageTargets(text: string, source: string, ctx: LinkContext): ReadonlySet<string> {
@@ -63,16 +61,7 @@ export function sourceImageTargets(text: string, source: string, ctx: LinkContex
   return targets
 }
 
-export interface ImageGrant {
-  host: string
-  consumer: 'builtin.image'
-  operation: 'read'
-  source: string
-  kind: 'file' | 'directory'
-  target: string
-}
-
-export type ImageGrantChoice = 'once' | ImageGrant['kind']
+export type ImageGrantChoice = 'once' | 'file' | 'directory'
 export type ImageAccessResult = ImageResolution & { access?: ImageAccess }
 export interface ImageAccessRequest {
   source: string
@@ -89,44 +78,47 @@ const snapshotMaxBytes = IMAGE_PASTE_LIMITS.dataBase64MaxChars * 3 / 4
 /** 只交付受限图片快照。既不扩大 localResourceRoots，也不让可复用的磁盘 URI 脱离此次授权。 */
 export class ImageAccessService {
   constructor(
-    private readonly host: string,
-    private readonly store: { read(): ImageGrant[]; write(records: ImageGrant[]): PromiseLike<void> },
+    private readonly permissions: PermissionService,
     private readonly choose: (paths: { source: string; target: string; directory: string }) => PromiseLike<ImageGrantChoice | undefined>,
   ) {}
 
-  private matches(source: string, target: string): boolean {
-    const records = this.store.read()
-    return Array.isArray(records) && records.some(item => {
-      if (item?.host !== this.host || item.consumer !== 'builtin.image' || item.operation !== 'read' ||
-          item.source !== source || typeof item.target !== 'string' || !path.isAbsolute(item.target)) return false
-      if (item.kind === 'file') return item.target === target
-      const rel = path.relative(item.target, target)
-      return item.kind === 'directory' && !!rel && !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep)
+  async resolve(request: ImageAccessRequest): Promise<ImageAccessResult> {
+    // 另一面板可在系统确认框尚未返回时批准又撤销。同一引用的旧确认此后也必须失效。
+    let revoked = false
+    const query = { consumer: 'builtin.image', operation: 'read', source: request.source, target: request.target } as const
+    const stop = this.permissions.onChange(change => {
+      if (change.revoked && change.affects(query)) revoked = true
     })
+    try {
+      return await this.read(query, request.action, () => !revoked && request.current())
+    } finally {
+      stop()
+    }
   }
 
-  async resolve(request: ImageAccessRequest): Promise<ImageAccessResult> {
-    const { source, target, current } = request
+  private async read(query: PermissionRequest, action: ImageAccessRequest['action'], current: () => boolean): Promise<ImageAccessResult> {
+    const { source, target } = query
     if (!current() || unsafeText.test(source) || unsafeText.test(target) || !path.isAbsolute(source) ||
         !path.isAbsolute(target) || !isImageFileExtension(target)) return blocked
     const directory = path.dirname(target)
+    let grantId = this.permissions.find(query)
     let choice: ImageGrantChoice | undefined
-    if (!this.matches(source, target)) {
-      if (request.action === 'request') choice = await this.choose({ source, target, directory })
+    if (grantId === undefined) {
+      if (action === 'request') choice = await this.choose({ source, target, directory })
       if (!choice) return { ok: false, reason: 'outside-workspace', access: { kind: 'required', source, target } }
     }
-    const allowed = () => current() && (choice !== undefined || this.matches(source, target))
+    const allowed = () => current() && (choice !== undefined || this.permissions.find(query) === grantId)
     if (!allowed()) return blocked
     const snapshot = await readImageSnapshot(source, target, allowed)
     if (!allowed()) return blocked
-    if (!snapshot.ok || !choice) return snapshot
+    if (!snapshot.ok) return snapshot
+    if (!choice) return { ...snapshot, access: { kind: 'file', source, target, grantId } }
     const scope = choice === 'directory' ? directory : target
-    if (choice !== 'once' && !this.matches(source, target)) {
-      const grant: ImageGrant = { host: this.host, consumer: 'builtin.image', operation: 'read', source, kind: choice, target: scope }
-      await this.store.write([...this.store.read(), grant])
-      if (!current() || !this.matches(source, target)) return blocked
+    if (choice !== 'once') {
+      grantId = await this.permissions.grant(query, choice, current)
+      if (!current() || grantId === undefined || this.permissions.find(query) !== grantId) return blocked
     }
-    return { ...snapshot, access: { kind: choice, source, target: scope } }
+    return { ...snapshot, access: { kind: choice, source, target: scope, grantId } }
   }
 }
 

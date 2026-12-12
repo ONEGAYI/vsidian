@@ -8,7 +8,6 @@
 import * as vscode from 'vscode'
 import { randomUUID } from 'node:crypto'
 import * as fsp from 'node:fs/promises'
-import { hostname } from 'node:os'
 import * as path from 'node:path'
 import { DocumentSession, type AuthorizedHoverRead, type FilePreviewOrigin, type HostDocumentPort, type HostHistoryGroupResult, type PanelPort, type SessionNotice } from './documentSession'
 import { AddonHistoryCoordinator, type AddonHistorySnapshotData } from './addonHistoryCoordinator'
@@ -107,7 +106,8 @@ import { vaultIdentityToFsPath, type VaultIndexService } from './vaultIndexServi
 import type { IndexMaintenance } from './vaultIndexMaintenance'
 import { ImageRefreshCoordinator } from './imageRefreshCoordinator'
 import { resolveWorkspaceImage, statImageTarget } from './workspaceImage'
-import { ImageAccessService, externalImagePath, sourceImageTargets, type ImageGrant, type ImageGrantChoice } from './imageAccess'
+import { ImageAccessService, externalImagePath, sourceImageTargets, type ImageGrantChoice } from './imageAccess'
+import { createPermissionWiring, type PermissionWiring } from './permissionWiring'
 import { admitHoverWatch, connectHoverEvents, HoverRefreshCoordinator, shouldForwardHoverDocChange } from './hoverRefreshCoordinator'
 import { selectTextWatchEvictions } from '../shared/hoverRefresh'
 import { escapeGlobFilenameLiteral } from '../shared/globLiteral'
@@ -166,6 +166,7 @@ export interface SettingsWiring {
   service: SettingsService
   keybindings: KeybindingService
   page: SettingsPageHandle
+  permissions: PermissionWiring
   /** #236 查找选项持久化（workspaceState 工作区级记忆）：get 应答与
    *  set 保存后广播的存储权威 */
   findOptions: FindOptionsStore
@@ -563,26 +564,37 @@ export function createTextEditorProvider(
   capturePdfBatchDoc(fsPath: string): Promise<PdfBatchDocCaptureOutcome>
 } {
   const sessions = new Map<string, SessionEntry>()
-  const imageGrantsKey = 'vsidian.imageAccess.v1'
-  // 机器侧 globalState 不登记到设置同步。SSH 按实际扩展宿主分开，同一客户端也不能借权。
-  const imageHost = [vscode.env.machineId, vscode.env.remoteName ?? null, hostname()]
+  const permissions = settings?.permissions ?? createPermissionWiring(context)
   let testImageChoice: ImageGrantChoice | undefined
-  const imageAccess = new ImageAccessService(JSON.stringify(imageHost), {
-    read: () => context.globalState.get<ImageGrant[]>(imageGrantsKey, []),
-    write: records => context.globalState.update(imageGrantsKey, records),
-  }, async paths => {
+  const imageAccess = new ImageAccessService(permissions.service, async paths => {
     if (process.env.VSIDIAN_TEST_HOOKS === '1') {
       const choice = testImageChoice
       testImageChoice = undefined
       return choice
     }
-    const host = [vscode.env.remoteName, hostname()].filter(Boolean).join(' · ')
+    const host = permissions.host
     const options = (['once', 'file', 'directory'] as const).map(kind => ({ title: t(`imageAccess.${kind}`), kind }))
     const chosen = await vscode.window.showWarningMessage(t('imageAccess.confirm'), {
       modal: true, detail: t('imageAccess.detail', { host, ...paths }),
     }, ...options)
     return chosen?.kind
   })
+  // 保活页面隐藏时可能收不到消息。记录丢失的失效事件，在重新可见时先重判。
+  const hiddenChanges = new WeakMap<vscode.WebviewPanel, Set<number | undefined>>()
+  context.subscriptions.push({ dispose: permissions.service.onChange(change => {
+    if (change.consumer !== 'builtin.image' || change.operation !== 'read') return
+    const revokedId = change.revoked ? change.id : undefined
+    for (const { session, panels } of sessions.values()) {
+      for (const [id, panel] of panels) {
+        if (!panel.visible) {
+          const changes = hiddenChanges.get(panel) ?? new Set()
+          changes.add(revokedId)
+          hiddenChanges.set(panel, changes)
+        }
+        session.postToPanel(id, { kind: 'image.permissions', revokedId })
+      }
+    }
+  }) })
   const imageSources = new WeakMap<vscode.TextDocument, { version: number; root: string; targets: ReadonlySet<string> }>()
   const imageAccessFor = (document: vscode.TextDocument): NonNullable<PanelPort['resolveImageAccess']> => input => {
     const { source, src, action } = input
@@ -1970,6 +1982,7 @@ export function createTextEditorProvider(
       if (!state.focused) {
         return
       }
+      permissions.service.refresh()
       const now = Date.now()
       if (now - lastImageWakeAt < IMAGE_WAKE_MIN_GAP_MS) {
         return
@@ -4580,7 +4593,8 @@ export function createTextEditorProvider(
         // #33 设置端口：工具栏 settings.open 与 init 后 settings.get 的
         // 面板级处理（与 link.activate 同模式；settings.set 只存在于
         // 设置页 webview 链路，不经文档会话）
-        openSettings: () => settings?.page.open(),
+        openSettings: section => section === 'permissions'
+          ? settings?.page.openWithSection(section, 'consumer:builtin.image') : settings?.page.open(),
         // 工具栏导出按钮的菜单入口：四个 mode 与命令面板四个命令同一执行
         // 体（openPdfExportEntry 在本文件后段定义并赋值到该 let——注入时
         // 尚未初始化，调用发生在用户点击时，闭包取值已就绪）
@@ -5514,6 +5528,10 @@ export function createTextEditorProvider(
           clearHibernateRetry(retentionHandle)
           const { shouldWake } = retentionBudget.markVisible(panelKey)
           if (shouldWake) wakePanelPage(retentionHandle)
+          for (const revokedId of hiddenChanges.get(webviewPanel) ?? []) {
+            entry.session.postToPanel(sessionId, { kind: 'image.permissions', revokedId })
+          }
+          hiddenChanges.delete(webviewPanel)
         } else if (wasVisible) {
           // 分组或焦点变化不算重新隐藏，不延长 TTL 或改变 LRU 顺序。
           retentionBudget.markHidden(panelKey, estimateOnHide(retentionHandle))
