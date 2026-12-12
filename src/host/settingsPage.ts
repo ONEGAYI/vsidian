@@ -464,6 +464,7 @@ export function createSettingsPage(
       case 'addonPage.ready':
       case 'addonPage.outbound':
       case 'addonSettings.resources':
+      case 'addonSettings.tool':
         if (current) {
           addons?.handleSettingsMessage(current.webview, message)
         }

@@ -86,6 +86,8 @@ import { createAddonWiring } from '../../src/host/addons/addonWiring'
 import { AddonRuntime } from '../../src/host/addons/addonRuntime'
 import { SettingsService, type SettingsStorage } from '../../src/host/settingsService'
 import type { AddonChannelOutcome, AddonPageDirective } from '../../src/shared/addonPage'
+import type { AddonToolManager, ToolReply } from '../../src/shared/addonTools'
+import { isHostToWebview } from '../../src/shared/protocol'
 
 function memoryStorage(): SettingsStorage {
   const map = new Map<string, unknown>()
@@ -223,6 +225,69 @@ describe('编辑器组件通道按页面代次投递', () => {
       expect(dispatch).toHaveBeenCalledTimes(2)
     } finally { wiring.dispose(); dispatch.mockRestore() }
   })
+})
+
+it('#801 已停用仍可配置，拒收非当前面板、未登记、越权动作和迟到保存', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'tools-'))
+  const id = 'fixture.tools'
+  const wiring = makeWiring(join(root, 'storage'))
+  const path = join(root, process.platform === 'win32' ? 'draw.exe' : 'draw')
+  let generation = 0
+  let manager: AddonToolManager | undefined
+  const replies: ToolReply[] = []
+  const webview = {
+    asWebviewUri: (uri: unknown) => uri,
+    postMessage: async (m: { kind: string; directive?: AddonPageDirective; reply: ToolReply }) => {
+      if (m.directive?.type === 'addon.load') generation = m.directive.manifest.generation
+      if (m.kind === 'addonSettings.toolState' && isHostToWebview(m)) replies.push(m.reply)
+      return true
+    },
+  } as never
+  const send = (command: unknown, owner = id, at = generation, page = webview) =>
+    wiring.page.handleSettingsMessage(page, { kind: 'addonSettings.tool', addonId: owner, generation: at, request: 7, command })
+  try {
+    await writeFile(join(root, 'settings.js'), '')
+    await writeFile(path, 'manual', { mode: 0o755 })
+    vscodeMock.getExtension.mockImplementation((addonId: string) => ({
+      id: addonId, extensionUri: { fsPath: root }, packageJSON: { vsidianAddon: { manifestVersion: 1, api: '^1.8.0' } },
+    }))
+    wiring.page.handleSettingsMessage(webview, { kind: 'addons.setEnabled', addonId: id, enabled: false })
+    wiring.exports.registerAddon({ id }, {
+      setup(ctx) {
+        ctx.settings.registerPage({ entry: 'settings.js' })
+        manager = ctx.tools
+        manager?.register('draw')
+      },
+    })
+    expect(manager).toBeDefined()
+    wiring.page.attachSettingsPanel(webview)
+    expect(wiring.page.openAddonSettingsPage(id)).toBe('ok')
+    await vi.waitFor(() => expect(generation).toBeGreaterThan(0))
+    const save = { action: 'save', tool: 'draw', path }
+    expect(send({ ...save, action: 'run' })).toBe(false)
+    expect(send({ ...save, action: 'detect' })).toBe(false)
+    expect(send({ ...save, tool: '../draw' })).toBe(false)
+    send(save, 'fixture.other')
+    send(save, id, generation + 1)
+    send(save, id, generation, {} as never)
+    send({ action: 'check', tool: 'other' })
+    await vi.waitFor(() => expect(replies).toEqual([{ error: 'unknown' }]))
+    expect(await manager!.check('draw')).toMatchObject({ status: 'unconfigured' })
+    expect(send(save)).toBe(true)
+    await vi.waitFor(() => expect(replies.at(-1)?.state).toMatchObject({ status: 'available', path, remote: false }))
+    await mkdir(join(root, 'other'))
+    const other = join(root, 'other', process.platform === 'win32' ? 'draw.exe' : 'draw')
+    await writeFile(other, 'replacement', { mode: 0o755 })
+    send({ ...save, path: other })
+    wiring.page.handleSettingsMessage(webview, { kind: 'addons.closeAddonPage' })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(await manager!.check('draw')).toMatchObject({ status: 'available', path })
+    expect(replies).toHaveLength(2)
+  } finally {
+    wiring.dispose()
+    vscodeMock.getExtension.mockReset()
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 describe('运行资源：公开 setup/enable 经真实目录和 ZIP（#797）', () => {

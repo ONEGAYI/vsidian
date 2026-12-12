@@ -100,6 +100,59 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
 
   // #792 模拟异步自绘。只把属于本组件的实际控件交给平台，并从控件本身读绘制结果。
   const settings = sdk.settingsContext
+  // #801 仅测试夹具：经公开控件与宿主交互；探针按原生语义和可见文字点击，未安装时只验证零候选。
+  const reportTools = async () => {
+    const labels = locale.get() === 'zh-cn'
+      ? ['配置', '自动识别', '保存', '取消', '重新检测']
+      : ['Configure', 'Auto-detect', 'Save', 'Cancel', 'Check again']
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+    const wait = async (ready: () => boolean) => {
+      for (let i = 0; !disposed && i < 240; i++) {
+        await frame()
+        if (ready()) return
+      }
+      throw new Error('等待工具控件超时')
+    }
+    const press = (parent: HTMLElement, index: number) => {
+      const button = [...parent.querySelectorAll('button')].find(b => b.innerText === labels[index])
+      if (!button) throw new Error('缺少工具动作：' + labels[index])
+      button.click()
+      return button
+    }
+    for (const tool of ['xelatex', 'xdvipdfmx', 'pdftocairo']) {
+      let updates = 0
+      const row = ui.resource({ kind: 'tool', tool, label: tool, onState: () => { updates++ } })
+      group.content.append(row.element)
+      await wait(() => updates > 0)
+      row.element.scrollIntoView({ block: 'center' })
+      press(row.element, 0)
+      const dialog = document.querySelector<HTMLDialogElement>('dialog[open]')!
+      const detect = press(dialog, 1)
+      await wait(() => !detect.disabled)
+      const bounds = detect.getBoundingClientRect()
+      const style = getComputedStyle(detect)
+      const visible = dialog.open && style.visibility === 'visible' && style.color !== 'rgba(0, 0, 0, 0)' &&
+        bounds.height > 0 && bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight
+      const candidates = [...dialog.querySelectorAll<HTMLInputElement>('input[type="radio"]')]
+      const input = dialog.querySelector<HTMLInputElement>('input[type="text"]')!
+      const initial = input.value
+      if (candidates.length) candidates[0].click()
+      const path = input.value
+      const feedback = dialog.querySelector<HTMLElement>('[role="status"]')!.innerText
+      const before = await sdk.channel.request('t02.toolStatus', { tool })
+      press(dialog, path ? 2 : 3)
+      await wait(() => !dialog.open)
+      const count = updates
+      press(row.element, 4)
+      await wait(() => updates > count)
+      const after = await sdk.channel.request('t02.toolStatus', { tool })
+      await sdk.channel.request('t02.report', {
+        topic: 'settingsTool', instanceId, tool, visible, initial, path, feedback,
+        options: candidates.map(radio => radio.parentElement!.textContent),
+        before: before.ok ? before.result : null, after: after.ok ? after.result : null,
+      })
+    }
+  }
   settings?.onLocateTarget((target) => {
     if (target?.kind !== 'def' || target.key !== 't02.flag') return
     requestAnimationFrame(() => {
@@ -122,7 +175,8 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
           resourceStatus, resourceText: pack.element.innerText,
           visible: box.height > 0 && box.top >= 0 && box.bottom <= innerHeight &&
             cs.visibility === 'visible' && cs.color !== 'rgba(0, 0, 0, 0)',
-        })
+        }).then(reportTools).catch(error =>
+          sdk.channel.request('t02.report', { topic: 'toolError', instanceId, detail: String(error) }))
       }
       requestAnimationFrame(() => reportPack(120))
     })

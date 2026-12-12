@@ -456,6 +456,18 @@ export const settingsLocateSample: AddonSettingsLocateTarget = { kind: 'def', ke
 export const sdkWithoutNavigationCompatible = (sdk: Omit<VsidianAddonPageSdk, 'settingsNavigation'>): VsidianAddonPageSdk => sdk
 /** #799 只经公开 SDK 组合。不提供控件的宿主与不使用控件的旧组件无需改动。 */
 export const sdkWithoutControlsCompatible = (sdk: Omit<VsidianAddonPageSdk, 'settingsControls'>): VsidianAddonPageSdk => sdk
+export const setupWithoutToolsCompatible = (setup: Omit<AddonSetupContext, 'tools'>): AddonSetupContext => setup
+export function registerTool(setup: AddonSetupContext, refresh: (available: boolean) => void) {
+  if (!setup.tools?.register('draw')) return
+  setup.tools.onChanged(({ tool, status }) => { if (tool === 'draw') refresh(status === 'available') })
+  return setup.tools.check('draw')
+}
+export function toolRow(sdk: VsidianAddonPageSdk, configure: () => void) {
+  const ui = sdk.settingsControls
+  if (!ui) return
+  if (ui.toolPicker) return ui.resource({ kind: 'tool', tool: 'draw', label: 'Draw', required: false })
+  return ui.resource({ kind: 'tool', label: 'Draw', status: { tone: 'neutral', text: 'Draw' }, configure })
+}
 export function mountSettingsControls(sdk: VsidianAddonPageSdk, onChange: (checked: boolean) => void) {
   const ui = sdk.settingsControls
   if (!ui) return

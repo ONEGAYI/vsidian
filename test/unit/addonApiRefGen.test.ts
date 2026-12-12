@@ -118,6 +118,16 @@ describe('addonApiCatalog 清单自洽与台账诚实性', () => {
     ]))
   })
 
+  it('#801 外部工具只提供登记、状态与设置页配置，不暴露执行入口', () => {
+    expect(ADDON_API_ENTRIES.find(entry => entry.id === 'tool-paths')).toMatchObject({
+      group: 'settings', layer: 'stable-candidate', endpoints: ['host', 'settings-page'], introduced: '#801',
+      signatures: [
+        { module: 'src/shared/addonTools.ts', symbols: ['AddonToolManager', 'AddonToolState'] },
+        { module: 'src/shared/addonSettingsUi.ts', symbols: ['AddonToolResourceItem'] },
+      ],
+    })
+  })
+
   it('#582 页面语言已随 1.3.0 发行落账（双页面稳定面）', () => {
     const entry = ADDON_API_ENTRIES.find((item) => item.id === 'page-locale')
     expect(entry).toMatchObject({

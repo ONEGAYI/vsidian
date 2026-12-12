@@ -21,6 +21,7 @@
 //   （addonRuntime.test.ts），此处钉住「偏好写入持久层」。
 import * as vscode from 'vscode'
 import { LOCALE_MESSAGES } from '../../../src/shared/locales'
+import type { AddonToolState } from '../../../src/shared/addonTools'
 
 const VIEW_TYPE = 'onegayi.vsidian.editor'
 const ADDON_ID = 'vsidian-test-fixture.addon-t02'
@@ -43,6 +44,14 @@ interface FixtureReport {
   visible?: boolean
   resourceStatus?: string
   resourceText?: string
+  tool?: string
+  path?: string
+  initial?: string
+  options?: string[]
+  feedback?: string
+  detail?: string
+  before?: AddonToolState
+  after?: AddonToolState
   outline?: { style: string; cssWidth: string; color: string; dpr: number }
 }
 
@@ -525,7 +534,7 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
     console.log('[#582] 组件设置页 en→zh→en 真宿主语言消费通过（标题/计算色/可见性/同实例热更）')
   }],
 
-  ['附加组件 V08/V09：从编辑器公开 SDK 打开设置并定位自绘控件（#792、#799）', async () => {
+  ['附加组件 V08/V09/V11：从编辑器公开 SDK 打开设置并定位自绘控件（#792、#799、#801）', async () => {
     await ensureEnabled()
     await vscode.commands.executeCommand('onegayi.vsidian._test.closeSettingsPage')
     const previous = new Set((await fixtureStats()).reportsLog.map((report) => report.instanceId))
@@ -553,6 +562,23 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
         pack.resourceText.includes(copy['addons.control.import']) && !pack.resourceText.includes(copy['addons.control.remove']),
         `未安装时绘制缺失状态和导入入口，不应显示移除：${JSON.stringify(pack)}`)
       console.log('[#799] 组件资源行实际绘制', JSON.stringify(pack))
+      for (const tool of ['xelatex', 'xdvipdfmx', 'pdftocairo']) {
+        const sample = await pollDiag('工具识别与复查 ' + tool, async () => (await fixtureStats()).reportsLog.find(
+          r => r.instanceId === paint.instanceId && (r.topic === 'toolError' || r.tool === tool)))
+        console.log('[#801] 设置页工具实际绘制', JSON.stringify(sample))
+        assert(sample.visible && sample.before?.status === 'unconfigured' && sample.before.host &&
+          sample.after?.tool === tool && sample.after.host === sample.before.host, '识别可见，未保存前无配置，复查使用同一执行宿主')
+        if (sample.options?.length) {
+          assert(!sample.initial && sample.options.length > 1 && sample.path && sample.options[0].includes(sample.path),
+            '多候选应展示完整路径，默认不代选')
+        }
+        if (sample.path) {
+          assert(sample.after.status === 'available' && sample.after.path === sample.path, '主动保存才生效，复查不替换路径')
+        } else {
+          assert(sample.after.status === 'unconfigured' && sample.feedback === copy['addons.tool.none'], '未命中可手填，取消无配置')
+          assert(process.env.VSIDIAN_TEST_NATIVE_TOOLS !== '1', '已指定实机取证但未找到程序：' + tool)
+        }
+      }
       await vscode.commands.executeCommand('onegayi.vsidian._test.closeSettingsPage')
       const editorToast = await pollDiag('返回编辑器后读取 view.state.paint.toast', async () => {
         const view = await vscode.commands.executeCommand<{ paint?: { toast?: { visible: boolean; text: string } } }>(

@@ -32,6 +32,7 @@ vsidian/
     │   │   ├── addonSettingsService.ts        # 附加组件设置服务
     │   │   ├── addonStorageService.ts         # 组件数据目录服务
     │   │   ├── addonThemeService.ts           # 组件主题目录与代次回收
+    │   │   ├── addonTools.ts                  # 组件系统工具路径与文件身份复核
     │   │   └── addonWiring.ts                 # 宿主装配与面板桥
     │   ├── cssSnippetService.ts          # CSS 片段宿主权威服务
     │   ├── cssSnippetWiring.ts           # CSS 片段 vscode 层装配
@@ -149,6 +150,7 @@ vsidian/
     │   ├── addonStorage.ts            # 数据目录形状与守卫
     │   ├── addonSyntaxApi.ts          # 附加组件语法查询与组合判定
     │   ├── addonThemes.ts             # 主题身份选择及环境契约
+    │   ├── addonTools.ts              # 组件系统工具状态与配置协议
     │   ├── addonUi.ts                 # 附加组件界面贡献共享形状与校验
     │   ├── behaviorFilterQuery.ts     # 行为筛选查询与分页纯函数
     │   ├── blockId.ts                 # 块 id 与块边界单一事实源
@@ -252,6 +254,7 @@ vsidian/
         ├── addonSettingsSection.ts       # 设置页附加组件分页
         ├── addonSettingsUi.ts            # 组件自绘设置页的可组合控件
         ├── addonThemeEnvironment.ts      # 页面明暗快照与订阅
+        ├── addonToolPicker.ts            # 系统工具识别与路径草稿弹窗
         ├── addonUi.ts                    # 编辑器页界面贡献运行时
         ├── addonViewIdentity.ts          # 编辑器实例身份状态字段
         ├── addonViews.ts                 # 页面级视图句柄注册表

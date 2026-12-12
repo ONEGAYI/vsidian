@@ -207,7 +207,7 @@ window.addEventListener('message', (event) => {
     addonLoader.handleDirective(event.data.directive)
     return
   }
-  if (isHostToWebview(event.data) && event.data.kind === 'addonSettings.resourceState') {
+  if (isHostToWebview(event.data) && (event.data.kind === 'addonSettings.resourceState' || event.data.kind === 'addonSettings.toolState')) {
     addonSettingsControls.accept(event.data)
     return
   }

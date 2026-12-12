@@ -18,6 +18,7 @@
 // - 日常安装态日志写入 VSCode 输出通道（标明组件 ID、阶段与原因）。
 import * as vscode from 'vscode'
 import path from 'node:path'
+import { hostname } from 'node:os'
 import { realpath as fsRealpath } from 'node:fs/promises'
 import {
   ADDON_API_VERSION,
@@ -26,6 +27,7 @@ import {
 } from '../../shared/addonIdentity'
 import { type AddonPageDirective, type AddonLoadManifest } from '../../shared/addonPage'
 import { SettingsResourcePanel } from './addonSettingsResources'
+import { AddonToolSession } from './addonTools'
 import {
   addonSettingValueMatches,
   resolveAddonSettingLayer,
@@ -398,6 +400,18 @@ export function createAddonWiring(
     },
   })
   const runtime = new AddonRuntime({
+    tools: (addonId, fault, resources) => new AddonToolSession(addonId, {
+      host: hostname(), remote: Boolean(vscode.env.remoteName),
+      identity: JSON.stringify([vscode.env.machineId, vscode.env.remoteName ?? null, hostname()]),
+      path: () => process.env.PATH ?? '',
+      blockedRoots: () => [
+        context.globalStorageUri.fsPath, ...(resources ? [resources.packageRoot] : []),
+        ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath),
+      ],
+      get: key => context.globalState.get(key),
+      update: (key, value) => context.globalState.update(key, value),
+      reveal: file => vscode.commands.executeCommand<void>('revealFileInOS', vscode.Uri.file(file)),
+    }, fault),
     runtimeResources: (addonId, fault) => createAddonResourceSession(context, addonId, fault),
     apiVersion: ADDON_API_VERSION,
     preferences: preferenceStore,
@@ -1190,6 +1204,21 @@ export function createAddonWiring(
         releaseResources(record)
         record.pushed = null
         pushSettingsDirectives(record)
+        return true
+      }
+      case 'addonSettings.tool': {
+        const record = settingsPanel
+        const pushed = record?.pushed
+        const { addonId, generation, request, command } = message
+        if (!record || webview !== record.webview || pushed?.addonId !== addonId || pushed.generation !== generation) return true
+        const session = runtime.settingsTools(addonId, generation)
+        if (!session) return true
+        // 同一组件代次也可能经历设置面板重载。写入前、投递前都核对原装载对象。
+        const current = () => record === settingsPanel && record.pushed === pushed &&
+          session === runtime.settingsTools(addonId, generation)
+        void session.run(command, current).then(async reply => {
+          if (current()) await webview.postMessage({ kind: 'addonSettings.toolState', addonId, generation, request, reply })
+        }).catch(error => log('settings-tools: ' + String(error)))
         return true
       }
       case 'addonSettings.resources': {
