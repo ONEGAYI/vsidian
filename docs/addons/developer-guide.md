@@ -145,6 +145,7 @@ function observePageLocale(
 | 设置 | 定义、读写、作用范围、设置页 | `ctx.settings.*` | 宿主 |
 | 设置（开发中） | 登记、选择和复查系统工具路径 | [`setup.tools` 与 `settingsControls.resource`](#为每个系统工具提供配置入口) | 宿主与设置页 |
 | 渲染提供者 | 代码块渲染候选与自动接管 | `sdk.renderers.register` | 编辑器页 |
+| 渲染提供者（开发中） | 忽略大小写、热更新同一提供者的别名 | [`aliases`、`caseInsensitive`、`updateAliases`](#38-热更新围栏别名开发中) | 编辑器页 |
 | 渲染提供者（1.8.0） | 通用 Markdown 导出的嵌入图稿和围栏图形转换 | `ctx.exportConverters.register` | 宿主 |
 | 渲染提供者（开发中） | 预下载和离线搬运运行资源，按名读文件 | `ctx.runtimeResources` | 宿主 |
 | 命令/菜单/界面 | 命令、菜单项、按钮、面板 | `sdk.commands` / `sdk.menus` / `sdk.ui` | 编辑器页 |
@@ -432,6 +433,33 @@ if (refs) sdk.renderers?.register({
 - **处理失效**：`refresh` 同样接收上下文，弹窗和单图调用 `exportSvg(code, language, context?)`。每次挂载与取图的句柄独立，不能复制、序列化或跨组件转交。用 `onDidInvalidate(source, listener)` 清理关联任务和缓存，返回值可 `dispose()`。无来源或未保存先保留源码；收到 `expired` 不回填旧结果，等平台重新挂载。拒绝、未找到、不可访问和超限分别为 `denied`、`not-found`、`inaccessible`、`too-large`。
 
 旧宿主先检测 `references`；不选择 `usesSource` 的渲染器仍只收到原挂载上下文与两个取图参数。参见[可编译示例](../../test/addonApi/publicApiConsumer.ts)和[公开消费夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)。
+
+## 3.8 热更新围栏别名（开发中）
+
+要让 `signal`、`Signal` 和 `SIG` 交给同一个渲染器，只注册一次。下面的提供者把 `sig` 作为别名，允许混合大小写。需要区分大小写时，省略 `caseInsensitive` 即可。
+
+```ts
+const renderer = sdk.renderers?.register({
+  rendererId: 'signal', label: 'Signal',
+  languages: ['signal'], aliases: ['sig'], caseInsensitive: true,
+  modes: ['live', 'reading'], exportFormats: [],
+  mount(container, code, { language }) {
+    // 围栏写的是 SIG，这里拿到的也是 SIG。
+    container.textContent = language + ': ' + code
+  },
+})
+
+// 设置变更时，在每个已装载的编辑器页传入完整列表。
+function applyAliases(next: readonly string[]) {
+  return renderer?.updateAliases?.(next) ?? false
+}
+```
+
+- `applyAliases(['scope'])` 撤下 `sig`、加入 `scope`；传 `[]` 只保留 `signal`。要停用整个类型，调用 `renderer?.dispose()`。不要给每个别名创建不同的 `rendererId`。
+- 旧宿主的句柄没有 `updateAliases`。新宿主返回 `true` 表示本页已接受更新，最终显示仍由宿主按提供者首选和发现批次决定。旧句柄或非法更新返回 `false`。主标记与别名合计最多 32 个，每个不超过 64 个 UTF-16 码元；别名不能留空或重复。
+- 匹配整个标记，先去掉两端空白，选择忽略大小写时再用 `toLowerCase()` 比较。`SIG extra` 不匹配 `sig`。旧精确提供者和内置 `mermaid` 仍只接管自己的拼写。重加别名后，之前的首选可恢复；撤下后不要继续使用旧挂载的来源句柄。
+
+见[公开签名](api-reference.md#renderer-aliases)和[可运行的消费样例](../../test/integration/renderSourceProbe/referenceEditor.mjs)。
 
 ## 4. 视图身份与扩展槽（契约）
 

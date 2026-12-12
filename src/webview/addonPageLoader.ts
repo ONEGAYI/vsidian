@@ -137,7 +137,7 @@ export interface AddonPageLoaderEnv {
   addonCommands?: AddonCommandsRuntime
   /** T09（#358）渲染提供者桥（编辑器页由 main.ts 构造注入；省略时 SDK
    *  不提供 renderers 面——注册拒绝为 no-op 句柄） */
-  addonRenderers?: Pick<AddonRenderersBridgeHandle, 'register' | 'disposeRenderer' | 'releaseGeneration'>
+  addonRenderers?: Pick<AddonRenderersBridgeHandle, 'register' | 'disposeRenderer' | 'releaseGeneration' | 'updateAliases'>
   /** T05（#544）只读引用视图运行时（编辑器页由 main.ts 构造注入；省略
    *  时 SDK 不提供 refViews 面；releaseLoad 时整组件回收其浮窗与嵌入挂载） */
   addonRefViews?: Pick<AddonRefViewsRuntime, 'requestPopup' | 'releaseAddon' | 'mountEmbed'>
@@ -672,11 +672,15 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
                   return { dispose: () => {} }
                 }
                 const rendererId = spec.rendererId
+                let disposed = false
                 return {
+                  updateAliases: (aliases: readonly string[]) => !disposed && isLoadActive(loadRecord) &&
+                    bridge.updateAliases(loadRecord.addonId, loadRecord.generation, rendererId, aliases),
                   dispose: () => {
-                    if (!isLoadActive(loadRecord)) {
+                    if (disposed || !isLoadActive(loadRecord)) {
                       return
                     }
+                    disposed = true
                     bridge.disposeRenderer(loadRecord.addonId, loadRecord.generation, rendererId)
                   },
                 }

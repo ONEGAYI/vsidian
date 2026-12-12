@@ -170,6 +170,16 @@ V08（#792）已实现为编辑器 `sdk.settingsNavigation?.open` 与自绘设�
 - [PDF 导出](pdf-export.md)：支持当前文档、选区、批量和合并，遵循原有输入版本、引用来源、资源路径和远程执行边界。保留实际来源与请求样式，等待成功或明确失败，不能把未完成占位当作图。
 - 批量处理先按使用方、来源、目标和操作去重汇总缺失授权。允许集中处理、拒绝部分、继续或取消；继续时未授权的图保留源码并记录逐项警告，其余图照常输出。运行中遇到未预见的受限依赖，不自动放行或连续弹窗。导出不改原文。
 
+### 6.1 代码块提供者的别名和大小写（V10，[#800](https://github.com/ONEGAYI/vsidian/issues/800)）
+
+选择加入的提供者在现有 [`sdk.renderers.register`](../addons/developer-guide.md#38-热更新围栏别名开发中) 上声明 `aliases` 或 `caseInsensitive`，句柄的 `updateAliases` 整组替换别名。所有拼写共用同一个 `addonId/rendererId`、发现批次与回调。匹配完整的围栏标记；原始大小写和别名继续用于来源、弹窗定位与取图。开发中，未计入正式发行。
+
+[宿主选择](../../src/shared/addonRenderers.ts)对已知拼写按可用候选、主题例外、精确首选和批次处理；对其他拼写，只在选择忽略大小写的候选之间选择。只有这些候选的首选可以用于其他拼写；若有多条历史首选，先取实际拼写，再取小写键或最先保留的一条。页面和宿主复用同一查找规则。引用阅读的切块缓存随匹配规则更新；撤下别名会释放旧挂载，旧来源随即失效。重复释放不会撤下同 ID 的新注册。
+
+在 Windows / VS Code 1.82.3 运行 `node esbuild.mjs` 后，再运行 `node test/integration/renderSourceProbe/runProbe.mjs --aliases`。[公开夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)把 A 的 `V00` 和 B 的 `PiC` 交给同一提供者。实测两种模式内不改笔记就能加、删和恢复 `pic`。删除后 B 的蓝色标记退回普通代码，重新加入后恢复 B-93；A 的旧精确首选保持黄色，清除后恢复橙色 A-61。切到无 SVG 能力的首选时，弹窗按钮减少一个。内置 Mermaid 始终有可见 SVG。首次阅读、悬停、主文与嵌入弹窗及刷新均按实际来源出图；旧来源返回 `expired`。证据在 `out/test/render-source-probe/run-*/report.json`。
+
+邻接验证：同一入口的 `--references` 保持 V04 行为；`VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=#358` 下运行 `node test/integration/runTest.mjs`，旧提供者 5 项通过；`node test/browser/run.mjs --suite=addonRendererTakeover,graphicPopup,mermaidPaint` 三组通过。安装态及远端按[人工清单](manual-verification.md)与 V19 复验。
+
 ## 7. 验证与范围外
 
 以真实宿主、公开 SDK 消费样例、双模式绘制层和实际导出产物为验收入口。权限与路径判定、资源校验及迁移失败用小范围契约测试覆盖。具体任务、阻塞关系和跨仓复验见[实施拆分](batch-2026-12-block-renderers.md)。在实现切片同步现行规格、手工验收及 API 台账；本规划不改现有发布契约。

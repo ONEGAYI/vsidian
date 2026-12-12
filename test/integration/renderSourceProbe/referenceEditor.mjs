@@ -1,10 +1,10 @@
 // #796 消费者只用公开页面 SDK，不接收笔记路径、授权记录或测试侧文件结果。
 import { defineAddonPage } from 'vsidian-addon-sdk'
 
-defineAddonPage('vsidian-test-fixture.source-probe', sdk => {
+defineAddonPage('vsidian-test-fixture.source-probe', async sdk => {
   const refs = sdk.renderers.references
   const trace = data => sdk.channel.request('trace', data)
-  void trace({ op: 'capability', available: !!refs })
+  const aliases = (await trace({ op: 'capability', available: !!refs })).result === 'aliases'
   const svgOf = async (op, code, context) => {
     if (!refs || !context?.source) throw Error('missing source')
     const { source, mode } = context
@@ -14,13 +14,14 @@ defineAddonPage('vsidian-test-fixture.source-probe', sdk => {
     const external = await refs.read(source, '../../outside.csv')
     const forged = await refs.read({ ...source }, code)
     const silent = await refs.request(source, '../../outside.csv', new MouseEvent('click'))
-    await trace({ op, mode, name, status: result.status, external: external.status,
+    await trace({ op, mode, language: context.language, name, status: result.status, external: external.status,
       forged: forged.status, silent: silent.status, id: source.id })
     return svg
   }
 
-  sdk.renderers.register({
+  const handle = sdk.renderers.register({
     usesSource: true,
+    ...(aliases && { caseInsensitive: true, aliases: [] }),
     rendererId: 'reference', label: 'V04', languages: ['v00'], modes: ['live', 'reading'], exportFormats: ['svg'],
     mount(container, code, context) {
       if (!context.source || !refs) return
@@ -38,10 +39,32 @@ defineAddonPage('vsidian-test-fixture.source-probe', sdk => {
         container.appendChild(marker)
       })
     },
+    release(_container, context) {
+      if (aliases) void trace({ op: 'release', language: context.language, id: context.source?.id })
+    },
     async exportSvg(code, _language, context) {
       const svg = await svgOf('exportSvg', code, context)
       if (!svg.includes('A-61') && !svg.includes('B-93')) throw Error('no approved fixture')
       return svg
     },
   })
+  if (!aliases) return
+  sdk.renderers.register({
+    rendererId: 'legacy', label: 'Exact', languages: ['V00'], modes: ['live', 'reading'], exportFormats: [],
+    mount(container, _code, context) {
+      const marker = document.createElement('span')
+      marker.style.backgroundColor = 'rgb(216, 170, 20)'
+      marker.textContent = context.language
+      container.appendChild(marker)
+    },
+  })
+  async function followAliases() {
+    for (;;) {
+      const reply = await sdk.channel.request('nextAliases', null, { timeoutMs: 60000 })
+      if (!reply.ok || reply.result === null) return
+      const accepted = handle.updateAliases?.(reply.result)
+      await trace({ op: 'aliases', accepted })
+    }
+  }
+  void followAliases()
 })

@@ -80,6 +80,7 @@
     - [`settings-definitions` 可序列化设置定义与值校验](#settings-definitions)
     - [`settings-scope` 作用范围解析与存储](#settings-scope)
   - [5. 渲染提供者](#5-渲染提供者)
+    - [`renderer-aliases` 按提供者匹配大小写与热更新别名](#renderer-aliases)
     - [`renderer-references` 以围栏实际来源读取文件](#renderer-references)
     - [`renderers-register` 渲染提供者注册](#renderers-register)
     - [`renderer-selection` 确定性选择、自动接管与首选恢复](#renderer-selection)
@@ -2560,6 +2561,31 @@ export function parseAddonSettingsStore(raw: unknown): Record<string, Record<str
 
 **能力范围**：代码块渲染候选登记、确定性选择与自动接管
 
+### `renderer-aliases` 按提供者匹配大小写与热更新别名
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#800（V10，开发中）
+
+**目标**：sdk.renderers.register 可用 aliases 扩展语言标记，用 caseInsensitive: true 让本提供者忽略大小写。两项均可省略或单独使用。回调接收去掉两端空白的围栏原拼写。取图与来源校验遵循相同选择。
+
+语义要点：
+- **适用模式**：实时预览、阅读及其中的引用视图按提供者声明的 modes 分派。默认区分大小写，始终匹配完整标记，不截取首词。
+- **生命周期**：检测句柄上的 updateAliases，传入全部新别名或 [] 清空。返回 true 表示本页接受声明，生效以宿主选择为准。失去接管的挂载与来源失效；重加别名沿用首选。dispose 幂等，旧句柄不影响同 ID 的新注册。
+- **错误与拒绝**：languages 与 aliases 合计最多 32 项，每项非空且最多 64 个 UTF-16 码元。别名不得与语言或其他别名重复，按 trim 后原文或 toLowerCase() 比较。无效更新或失效句柄返回 false，不撤销原声明。无效注册仍返回空操作句柄。
+- **自动规则**：所有别名共用同一提供者身份和发现批次。先按实际拼写应用原有首选；其余拼写只继承选择忽略大小写的提供者的首选。未选中时仍按原默认序竞争。内置 Mermaid、旧提供者和主题声明不扩大匹配范围。
+
+签名事实源：`src/shared/addonRenderers.ts`
+
+```ts
+/** 一个提供者只有一个注册句柄；更新不替换提供者、回调或发现批次。 */
+export interface AddonRendererHandle {
+  /** 全量替换别名（[] 清空）。本页声明非法或句柄失效时返回 false，保留原声明。 */
+  updateAliases?(aliases: readonly string[]): boolean
+  dispose(): void
+}
+```
+
+**验证**：`test/addonApi/publicApiConsumer.ts`、`test/unit/addonRendererService.test.ts`、`test/unit/addonRenderersWeb.test.ts`、`test/unit/addonRendererTakeover.test.ts`、`test/integration/renderSourceProbe/referenceEditor.mjs`、`test/integration/renderSourceProbe/suite.mjs`
+
 ### `renderer-references` 以围栏实际来源读取文件
 
 **分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#796（V04，开发中）
@@ -2622,7 +2648,7 @@ export interface AddonRenderersFacet {
   /** 以平台提供的围栏来源查询、读取或主动请求外部文件。 */
   readonly references?: AddonRendererReferences
   /** 声明非法或代次已终结时拒绝（no-op 句柄；不构成组件故障） */
-  register(spec: AddonRendererRegistration): { dispose(): void }
+  register(spec: AddonRendererRegistration): AddonRendererHandle
 }
 
 /**
@@ -2651,8 +2677,12 @@ export interface AddonRendererProviderInfo {
   rendererId: string
   /** 用户可读名称（必填——对齐行为注册「名称必填」约定） */
   label: string
-  /** 支持语言（trim 后 info 全等、大小写敏感——与 RENDERED_FENCE_LABELS 同口径） */
+  /** 支持语言（默认 trim 后 info 全等、大小写敏感） */
   languages: readonly string[]
+  /** 同一提供者的额外语言标记；与 languages 合计最多 32 项。 */
+  aliases?: readonly string[]
+  /** 仅此提供者对语言和别名按 trim().toLowerCase() 全等匹配。 */
+  caseInsensitive?: boolean
   /** 支持模式（非空子集；未支持的模式不调用其入口） */
   modes: readonly AddonRendererMode[]
   /** 图形导出能力（弹窗/导出链路的降级依据） */
@@ -2743,13 +2773,18 @@ export interface AddonRendererLanguageSelection {
  *   可用时回落内置 default 显示（无内置则普通代码块），不由同语言普通
  *   提供者接管；宿主层保留主题首选与本会话已知语言范围。
  */
-export function selectEffectiveRenderers(input: RendererSelectionInput): { languages: AddonRendererLanguageSelection[] } {
+export function selectEffectiveRenderers(input: RendererSelectionInput): {
+  languages: AddonRendererLanguageSelection[]
+  foldedLanguages?: AddonRendererLanguageSelection[]
+} {
   const languageSet = new Set<string>()
+  const folded = new Set<string>()
   for (const candidate of input.candidates) {
-    for (const language of candidate.languages) {
+    for (const language of rendererLanguages(candidate)) {
       const normalized = normalizeRendererLanguage(language)
       if (normalized !== '') {
         languageSet.add(normalized)
+        if (candidate.caseInsensitive) folded.add(normalized.toLowerCase())
       }
     }
   }
@@ -2759,58 +2794,68 @@ export function selectEffectiveRenderers(input: RendererSelectionInput): { langu
   for (const language of [...(input.theme?.activeThemeLanguages ?? []), ...(input.theme?.unavailableThemeLanguages ?? [])]) {
     languageSet.add(normalizeRendererLanguage(language))
   }
+  // 保留旧首选的原拼写。只有选择加入的提供者可将其首选用于其他拼写；
+  // 同组存在多条历史记录时，原拼写优先，其余拼写按小写键、首条记录的顺序取值。
+  const foldedPreferences = new Map<string, string>()
+  for (const [language, provider] of Object.entries(input.preferred)) {
+    const key = language.toLowerCase()
+    if (!folded.has(key)) continue
+    languageSet.add(language)
+    if ((!foldedPreferences.has(key) || key === language) &&
+        input.candidates.some(c => c.providerId === provider && c.caseInsensitive && rendererMatchesLanguage(c, language))) {
+      foldedPreferences.set(key, provider)
+    }
+  }
   const batchOf = (candidate: AddonRendererCandidate): number => input.batches[candidate.addonId] ?? 0
   const themed = input.theme?.themedProviderIds
   const activeThemeProvider = input.theme?.activeThemeProviderId
   /** 主题提供者全部退出一般竞争；选中项仅在上方声明语言分支生效 */
   const excludedByTheme = (candidate: AddonRendererCandidate): boolean =>
     themed !== undefined && themed.has(candidate.providerId)
-  const languages: AddonRendererLanguageSelection[] = []
-  for (const language of [...languageSet].sort()) {
+  const choose = (language: string, foldedOnly: boolean): AddonRendererLanguageSelection => {
     const available = input.candidates.filter(
-      (candidate) =>
-        candidate.languages.some((l) => normalizeRendererLanguage(l) === language) && input.isAvailable(candidate),
+      candidate => (!foldedOnly || candidate.caseInsensitive) && rendererMatchesLanguage(candidate, language) &&
+        input.isAvailable(candidate),
     )
-    const builtinAvailable = input.builtinLanguages.some((l) => normalizeRendererLanguage(l) === language)
+    const builtinAvailable = !foldedOnly && input.builtinLanguages.some((l) => normalizeRendererLanguage(l) === language)
     // #546 T07：已选主题的声明语言由主题/内置二选一；不可用时不进入
     // 普通提供者竞争（其余语言继续下方一般规则）。
-    if (input.theme?.activeThemeLanguages?.includes(language) || input.theme?.unavailableThemeLanguages?.includes(language)) {
-      const activeThemeCandidate = activeThemeProvider === undefined ? undefined : available.find(
-        (c) => c.providerId === activeThemeProvider && c.languages.some((l) => normalizeRendererLanguage(l) === language),
-      )
-      languages.push({
+    if (!foldedOnly && (input.theme?.activeThemeLanguages?.includes(language) || input.theme?.unavailableThemeLanguages?.includes(language))) {
+      const activeThemeCandidate = available.find(c => c.providerId === activeThemeProvider)
+      return {
         language,
         effective: activeThemeCandidate?.providerId ?? (builtinAvailable ? BUILTIN_RENDERER_PROVIDER_ID : 'none'),
         source: activeThemeCandidate ? 'user' : 'auto',
-      })
-      continue
+      }
     }
     const preferred = input.preferred[language]
     if (preferred === BUILTIN_RENDERER_PROVIDER_ID && builtinAvailable) {
-      languages.push({ language, effective: BUILTIN_RENDERER_PROVIDER_ID, source: 'user' })
-      continue
+      return { language, effective: BUILTIN_RENDERER_PROVIDER_ID, source: 'user' }
     }
     // #546 T07：renderer 显式首选不能指向主题关联提供者（绕过主题单选）
-    const preferredCandidate = preferred === undefined ? undefined : available.find((c) => c.providerId === preferred && !excludedByTheme(c))
+    const ordinary = available.filter(c => !excludedByTheme(c))
+    const preferredCandidate = ordinary.find(c => c.providerId === preferred) ??
+      ordinary.find(c => c.providerId === foldedPreferences.get(language.toLowerCase()))
     if (preferredCandidate) {
-      languages.push({ language, effective: preferredCandidate.providerId, source: 'user' })
-      continue
+      return { language, effective: preferredCandidate.providerId, source: 'user' }
     }
     // 确定性默认序：内置视作批次 0、ID 'builtin'，与组件候选合并排序取末位
     // （主题关联提供者退出竞争——excludedByTheme 过滤）
-    const ordered = [...available.filter((c) => !excludedByTheme(c))].sort((a, b) => batchOf(a) - batchOf(b) || (a.providerId < b.providerId ? -1 : 1))
+    const ordered = ordinary.sort((a, b) => batchOf(a) - batchOf(b) || (a.providerId < b.providerId ? -1 : 1))
     const last = ordered[ordered.length - 1]
     if (last !== undefined && batchOf(last) > 0) {
-      languages.push({ language, effective: last.providerId, source: 'auto' })
-      continue
+      return { language, effective: last.providerId, source: 'auto' }
     }
-    languages.push({
+    return {
       language,
       effective: builtinAvailable ? BUILTIN_RENDERER_PROVIDER_ID : 'none',
       source: 'auto',
-    })
+    }
   }
-  return { languages }
+  return {
+    languages: [...languageSet].sort().map(language => choose(language, false)),
+    ...(folded.size && { foldedLanguages: [...folded].sort().map(language => choose(language, true)) }),
+  }
 }
 
 /**
