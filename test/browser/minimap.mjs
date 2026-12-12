@@ -10,6 +10,7 @@ const bundle = artifactPath(root, 'minimap/minimap.js')
 const evidence = process.env.VSIDIAN_MINIMAP_EVIDENCE ?? path.join(root, 'out/test/minimap-verify')
 const isolatedTyping = process.env.VSIDIAN_TEST_MINIMAP_TYPING_PERF === '1'
 const isolatedScrollbars = process.env.VSIDIAN_TEST_MINIMAP_SCROLLBARS === '1'
+const isolatedSlowDense = process.env.VSIDIAN_TEST_MINIMAP_DENSE_SLOW === '1'
 await build({ entryPoints: [path.join(root, 'test/browser/minimapFixture.ts')], outfile: bundle,
   bundle: true, format: 'iife', loader: { '.svg': 'file', '.woff2': 'file', '.woff': 'file', '.ttf': 'file' },
   assetNames: 'assets/[name]' })
@@ -1540,6 +1541,11 @@ async function verifyDenseOffscreen() {
   const imageRequested = new Promise(resolve => { markImageRequested = resolve })
   const mediaRequests = []
   const dense = await editorPage(lines.join('\n'), { width: 1160, height: 665 }, 2, async page => {
+    if (isolatedSlowDense) {
+      // 单跑密集场景，复现慢 CPU 下绘制探针与离屏采样争抢主线程，不干扰键入计时。
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 3 })
+    }
     await page.route(fixtureUrl('/stage-forbidden-*'), route => {
       mediaRequests.push(route.request().url())
       return route.abort()
@@ -1584,16 +1590,21 @@ async function verifyDenseOffscreen() {
     assert.equal(await onScreen('def station_12'), false)
     assert.equal(await onScreen('Station matrix 12'), false)
     await check('offscreen complete previews', async () => {
+      // paint() 同步采集 view.state 并读回整张画布。默认逐帧轮询在慢机上会
+      // 挤掉队列挂载和捕获所需的空闲片；两次探针之间留出多个无读回的帧。
       try {
         await dense.waitForFunction(expected => {
           const p = window.minimapFixture.paint()
           return expected.every(r => p.renderedSpans.some(s => s.fromLine === r.fromLine &&
             s.toLine === r.toLine && s.origin === 'preview'))
-        }, expected, { timeout: 6200 })
-      } catch {
+        }, expected, { polling: 100, timeout: 6200 })
+      } catch (error) {
+        if (error.name !== 'TimeoutError') throw error
         const p = await probe(dense)
-        const missing = expected.filter(r => !exactSpan(p, r))
-        throw new Error('short/missing ranges ' + JSON.stringify(missing) + '; mounts=' + p.previewMounts)
+        const missing = expected.filter(r => exactSpan(p, r)?.origin !== 'preview')
+        const last = p.renderedSpans.filter(s => s.origin === 'preview').at(-1)
+        throw new Error('short/missing ranges ' + JSON.stringify(missing) + '; mounts=' + p.previewMounts +
+          '; last preview=' + last?.toLine + '; window=' + p.firstSourceLine + '–' + p.lastSourceLine)
       }
       const p = await probe(dense)
       assert.ok(p.previewMounts > 10, 'a fixed ten-element cutoff must not stop the rest of the map')
@@ -2746,7 +2757,10 @@ async function verifyFunctionalMinimap() {
 try {
   fixture = await startFixtureScriptServer(bundle)
   if (process.env.VSIDIAN_TEST_MINIMAP_GIT === '1') await verifyGitMinimap()
-  else if (isolatedTyping) await verifyPlainTyping(true)
+  else if (isolatedSlowDense) {
+    await verifyDenseOffscreen()
+    pass('慢 CPU 下密集富块持续预渲染、保留整块并核验实绘')
+  } else if (isolatedTyping) await verifyPlainTyping(true)
   else {
     await verifyForcedColorScrollbars()
     await verifyNativeScrollbars()
