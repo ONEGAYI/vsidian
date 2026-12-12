@@ -14,7 +14,8 @@ const root = path.resolve(fixture, '../../..')
 const aliases = process.argv.includes('--aliases')
 const dependencies = process.argv.includes('--dependencies')
 const markdown = process.argv.includes('--markdown')
-const preflight = markdown || process.argv.includes('--preflight')
+const pdf = process.argv.includes('--pdf')
+const preflight = pdf || markdown || process.argv.includes('--preflight')
 const references = aliases || dependencies || preflight || process.argv.includes('--references')
 const out = path.join(root, 'out/test/render-source-probe')
 await mkdir(out, { recursive: true })
@@ -66,9 +67,10 @@ try {
   const host = runTestHost({ executable, args, reportPath: path.join(dir, 'host.log'),
     env: { ...portable.env, V00_DIR: dir, V04_REFERENCES: references ? '1' : '0',
       V10_ALIASES: aliases ? '1' : '0', V14_DEPENDENCIES: dependencies ? '1' : '0',
-      V16_PREFLIGHT: preflight ? '1' : '0',
+      V16_PREFLIGHT: preflight && !pdf ? '1' : '0',
       V17_MARKDOWN: markdown ? '1' : '0',
-      VSIDIAN_TEST_HOOKS: '1' }, timeoutMs: preflight ? 60000 : 210000 })
+      V18_PDF: pdf ? '1' : '0',
+      VSIDIAN_TEST_HOOKS: '1' }, timeoutMs: preflight && !pdf ? 60000 : 210000 })
   if (preflight) {
     try { await choosePermissions(port) } finally { await host }
   }

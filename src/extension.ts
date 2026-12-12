@@ -149,6 +149,7 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
     page: settingsPage,
     permissions,
     rendering,
+    pdfGraphics: { converters: addons.exportConverters, prepare: exportPreflight },
     // #236 查找选项持久化：workspaceState（工作区级记忆——对齐 VSCode
     // storageService WORKSPACE 级口径；各工作区独立记忆）
     findOptions: createFindOptionsStore(context.workspaceState),

@@ -49,6 +49,8 @@ export interface ExportPreflightServices {
 }
 
 export interface ExportBatchOptions {
+  /** PDF 被动预览只用已有许可，缺项就地保留源码。正式输出再整批确认。 */
+  preview?: boolean
   purpose: AddonExportLocation['purpose']
   theme: AddonExportTheme
   format: AddonExportFormat
@@ -250,7 +252,7 @@ export async function prepareExportBatch(
       if (!item.origin.current()) continue
       for (const [key, row] of item.needs) if (permissions.find(row) === undefined) missing.set(key, row)
     }
-    if (missing.size) {
+    if (missing.size && !options.preview) {
       const selected = await services.choose([...missing.values()], signal)
       if (!selected || closed) return
       const allowed = new Set(selected)

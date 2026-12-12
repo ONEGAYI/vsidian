@@ -241,6 +241,7 @@ const ISSUE_KIND_KEYS: Record<string, string> = {
 }
 
 const ISSUE_REASON_KEYS: Record<string, string> = {
+  'source-preserved': 'pdfExport.issues.reason.sourcePreserved',
   'not-found': 'pdfExport.issues.reason.notFound',
   inaccessible: 'pdfExport.issues.reason.inaccessible',
   blocked: 'pdfExport.issues.reason.blocked',

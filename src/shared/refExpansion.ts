@@ -1,6 +1,63 @@
-import { scanEmbedsInLine } from './wikilink'
+import type { Tree } from '@lezer/common'
+import { imageAltRangesInLine, normalizeReferenceLabel, scanEmbedsInLine } from './wikilink'
 import { scanEmbedsInTableRow } from './tableCellEmbed'
-import { chainAt, frontmatterRange, markdownTreeParser } from './markdownDoc'
+import { chainAt, frontmatterRange, lineHasTableRow, markdownTreeParser } from './markdownDoc'
+import { refEmbedTargetIsImage } from './refContent'
+
+/** occurrence 扫描的语法排除上下文（lezer 节点名）：代码族对齐
+ *  vaultLinkExtract 的 INLINE_SCAN_CODE_CONTEXTS；注释/frontmatter 与渲染
+ *  侧剥离同源。#248 起 Table 退役——表格内容行（TableRow/TableHeader）的
+ *  格内嵌入改走 scanEmbedsInTableRow 的格内解码扫描（inner 解码语义、
+ *  区间源文），与 markdown-it 占位（格内重解析）配对同源 */
+const OCCURRENCE_EXCLUDED = new Set([
+  'FencedCode', 'CodeBlock', 'CodeText', 'CodeMark', 'CodeInfo', 'InlineCode',
+  'HTMLBlock', 'Comment', 'CommentBlock',
+])
+
+/** 块区间内的嵌入出现（原文 LF 坐标；inner 未 trim——与扫描器一致） */
+export interface EmbedSlotOccurrence {
+  inner: string
+  start: number
+  end: number
+}
+
+/** 阅读挂载和宿主导出共享同一套出现判定。调用方传入已解析的树和文档级引用定义。 */
+export function visibleEmbedOccurrences(
+  text: string, blockStart: number, blockEnd: number, tree: Tree, hasReference: (key: string) => boolean,
+): EmbedSlotOccurrence[] {
+  const fm = frontmatterRange(text)
+  const out: EmbedSlotOccurrence[] = []
+  let base = blockStart
+  for (const line of text.slice(blockStart, blockEnd).split('\n')) {
+    if (line.includes('![[')) {
+      // 表格行判定按行区间相交（#610 审查；行首链查不到容器内表格）
+      const isTableRow = lineHasTableRow(tree, base, base + line.length)
+      const altRanges = imageAltRangesInLine(line, 0, (label) =>
+        hasReference(normalizeReferenceLabel(label)))
+      const hits = isTableRow ? scanEmbedsInTableRow(line, 0) : scanEmbedsInLine(line, 0)
+      for (const hit of hits) {
+        if (fm !== null && base + hit.from < fm.end) {
+          continue
+        }
+        if (chainAt(tree, base + hit.from).some((node) => OCCURRENCE_EXCLUDED.has(node.name))) {
+          continue
+        }
+        if (altRanges.some((r) => hit.from >= r.from && hit.from < r.to)) {
+          continue
+        }
+        // #336（P3-04）图片嵌入不产占位 span（inline 规则产出 <img> 走图片
+        // 管线）——occurrence 扫描同步跳过，否则 pairEmbedSlots 两侧数量不
+        // 等触发整块降级（同段 markdown 嵌入卡片连带丢失）
+        if (refEmbedTargetIsImage(hit.inner)) {
+          continue
+        }
+        out.push({ inner: hit.inner, start: base + hit.from, end: base + hit.to })
+      }
+    }
+    base += line.length + 1
+  }
+  return out
+}
 
 export const REF_EXPANSION_LIMITS = {
   defaultDepth: 3,
@@ -76,9 +133,7 @@ export function validChildSource(
   if (!aligned) return false
   const fm = frontmatterRange(current.text)
   if (fm && start < fm.end) return false
-  const excluded = new Set(['FencedCode', 'CodeBlock', 'InlineCode', 'CodeText', 'CodeMark',
-    'CodeInfo', 'HTMLBlock', 'Comment', 'CommentBlock'])
-  return !nodeNames.some((name) => excluded.has(name))
+  return !nodeNames.some((name) => OCCURRENCE_EXCLUDED.has(name))
 }
 
 type LimitKey = 'treeInstances' | 'panelInstances' | 'treeBytes' | 'panelBytes' | 'concurrentReads'

@@ -265,6 +265,7 @@ export const en = {
   'pdfExport.issues.reason.nonMarkdown': 'not a Markdown file',
   'pdfExport.issues.reason.readFailed': 'read failed',
   'pdfExport.issues.reason.unknown': 'unknown reason',
+  'pdfExport.issues.reason.sourcePreserved': 'source code retained',
   /** Export-page fallback notices (visible text inside the page body, kept when export continues) */
   'pdfExport.mediaNotice.media': 'Audio and video are not embedded in PDF — original file: ',
   'pdfExport.mediaNotice.iframe': 'Web content is not embedded in PDF — original URL: ',

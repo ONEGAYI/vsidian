@@ -21,10 +21,12 @@ import {
   type PdfExportInputPayload,
 } from './pdfExportJob'
 import type { ResolveBrowserResult } from './browserFind'
+import { PdfExportGraphics, type PdfGraphicServices } from './pdfExportGraphics'
 import type { PdfExportFailureItem } from '../../shared/pdfExportPayload'
 import type { PdfExportOptions } from '../../shared/pdfExportOptions'
 
 export interface PdfPreviewJobPorts {
+  graphics?: PdfGraphicServices
   resolveBrowser(configuredPath: string | undefined): Promise<ResolveBrowserResult>
   createSession(executablePath: string): BrowserExportSession
   /** UI 语言（payload.locale 装配） */
@@ -47,6 +49,7 @@ export type PdfPreviewRunResult =
       bookmarks: PdfBookmarkReport
       /** renderPage 的缺资源清单（预览已自动继续——正文含可见降级说明） */
       failures: PdfExportFailureItem[]
+      hasGraphics?: boolean
     }
   | { ok: false; reason: PdfPreviewFailReason; detail?: string }
 
@@ -54,6 +57,7 @@ export class PdfPreviewJob {
   private running = false
   private cancelRequested = false
   private activeSession: BrowserExportSession | undefined
+  private graphics?: PdfExportGraphics
 
   constructor(private readonly ports: PdfPreviewJobPorts) {}
 
@@ -65,6 +69,7 @@ export class PdfPreviewJob {
   cancel(): void {
     if (!this.running || this.cancelRequested) return
     this.cancelRequested = true
+    this.graphics?.cancel()
     this.activeSession?.cancel()
   }
 
@@ -79,6 +84,7 @@ export class PdfPreviewJob {
       return { ok: false, reason: 'busy' }
     }
     this.running = true
+    const graphics = this.graphics = new PdfExportGraphics(this.ports.graphics)
     this.cancelRequested = false
     try {
       const resolved = await this.ports.resolveBrowser(request.browserPath)
@@ -87,27 +93,31 @@ export class PdfPreviewJob {
       }
       const session = this.ports.createSession(resolved.browser.executablePath)
       this.activeSession = session
-      if (this.cancelRequested) {
+      if (!graphics.current()) {
         // 会话建立前已请求取消（模态关闭/导出让位的竞态窗口）：复投取消，
         // 不进入 renderPage（挂起态无人再杀）
         session.dispose()
         return { ok: false, reason: 'cancelled' }
       }
       try {
+        if (!await graphics.prepare([request.payload], request.options, true)) return { ok: false, reason: 'cancelled' }
+        const payload = await graphics.render(request.payload)
+        if (!graphics.current()) return { ok: false, reason: 'cancelled' }
         const rendered = await session.renderPage({
-          payload: { ...request.payload, mermaidUri: '', resBase: '', locale: this.ports.locale() },
+          payload: { ...payload, mermaidUri: '', resBase: '', locale: this.ports.locale() },
           options: request.options,
         })
-        if (this.cancelRequested) {
+        if (!graphics.current()) {
           return { ok: false, reason: 'cancelled' }
         }
         // 缺资源不等待用户选择：预览自动继续（页面降级说明保留在场），
         // failures 如实随结果上报——最终导出仍按导出 job 语义暂停问询
         const printed = await session.finalizePrint(request.options)
-        if (this.cancelRequested) {
+        if (!graphics.current()) {
           return { ok: false, reason: 'cancelled' }
         }
-        return { ok: true, bytes: printed.bytes, bookmarks: printed.bookmarks, failures: rendered.failures }
+        return { ok: true, bytes: printed.bytes, bookmarks: printed.bookmarks, failures: rendered.failures,
+          ...(payload.graphics?.length && { hasGraphics: true }) }
       } finally {
         session.dispose()
       }
@@ -121,6 +131,8 @@ export class PdfPreviewJob {
         detail: error instanceof Error ? error.message : String(error),
       }
     } finally {
+      await graphics.dispose()
+      this.graphics = undefined
       this.running = false
       this.activeSession = undefined
     }

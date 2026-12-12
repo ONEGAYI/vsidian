@@ -3,8 +3,14 @@
 // 取消保留已完成、resume/resume-all 缺资源选择与配对释放。
 // 浏览器链路经 BrowserExportSession 端口替身注入（T01/T02 单测同模式）。
 import { describe, expect, it, vi } from 'vitest'
+import { dirname, normalize, resolve } from 'node:path'
+import { AddonExportConverterService } from '../../src/host/addons/addonExportConverters'
+import { prepareExportBatch, type ExportPreflightServices } from '../../src/host/exportPreflight'
+import { PermissionService } from '../../src/host/permissionService'
+import { RendererReferences } from '../../src/host/rendererReferences'
 import { PdfExportBrowserError, PdfExportTargetExistsError, type BrowserExportSession } from '../../src/host/pdfExport/pdfExportJob'
 import { PdfBatchJob, type PdfBatchJobPorts } from '../../src/host/pdfExport/pdfExportBatchJob'
+import { PdfPreviewJob } from '../../src/host/pdfExport/pdfExportPreviewJob'
 import { planBatchMapping, type PdfBatchConflictStrategy, type PdfBatchItem } from '../../src/shared/pdfExportBatch'
 import { PDF_EXPORT_OPTIONS_DEFAULTS } from '../../src/shared/pdfExportOptions'
 import type { PdfExportInputPayload } from '../../src/host/pdfExport/pdfExportJob'
@@ -122,6 +128,134 @@ const planOf = (names: string[], existing: ReadonlySet<string> = new Set(), stra
   const mapping = new Map(planBatchMapping(items, 'D:/out', strategy, existing).map((e) => [e.id, e]))
   return { items, mapping, options: { ...PDF_EXPORT_OPTIONS_DEFAULTS }, strategy, browserPath: undefined }
 }
+
+describe('#808 PDF 整批先固定输入并集中预检，再逐份交付', () => {
+  const plan = planOf(['a.md', 'b.md', 'skip.md'], new Set(['d:/out/skip.pdf']), 'skip')
+  function configured() {
+    const h = makeHarness([])
+    const calls: string[] = []
+    const payloads: PdfExportInputPayload[] = []
+    const permissions = new PermissionService('machine', { read: () => [], write: async () => {} }, () => {})
+    const choose = vi.fn<ExportPreflightServices['choose']>(async rows => rows.slice(0, 1))
+    const converters = new AddonExportConverterService()
+    const services = { choose, permissions, rootOf: dirname, references: new RendererReferences(permissions, async () => undefined) }
+    const dispose = vi.fn()
+    const handle = converters.registerAddonConverter('fixture', {
+      kind: 'code-fence', id: 'chart', title: 'Chart', formats: ['png'], languages: ['chart'],
+      preflight(request) {
+        calls.push('preflight:' + request.target.source)
+        return { reads: ['../shared.csv'] }
+      },
+      createSession() {
+        calls.push('session')
+        return {
+          async convert({ target, format, theme, location, output }) {
+            if (target.kind !== 'code-fence' || !output) throw Error('missing output')
+            calls.push([target.source, format, theme, location?.purpose, location?.version, location?.from].join(':'))
+            return { ok: true, format, bytes: Buffer.from('chart') }
+          },
+          dispose,
+        }
+      },
+    })
+    h.ports.graphics = { converters, prepare: (fences, options) => prepareExportBatch(services, fences, options) }
+    const capture = h.ports.captureDoc
+    h.ports.captureDoc = async file => {
+      const doc = await capture(file)
+      if ('payload' in doc) {
+        const name = doc.docName
+        calls.push('capture:' + name)
+        doc.payload.docs[0] = { docName: name, version: 7, fsPath: resolve('vault', name).replaceAll('\\', '/'),
+          text: ['# 😄', '', '~~~Chart', name, '~~~'].join('\n') }
+        doc.payload.style.dark = true
+      }
+      return doc
+    }
+    const session = h.ports.createSession
+    h.ports.createSession = path => {
+      const s = session(path)
+      const render = s.renderPage
+      s.renderPage = async input => {
+        payloads.push(input.payload)
+        return render(input)
+      }
+      return s
+    }
+    return { ...h, events: calls, payloads, choose, dispose, handle }
+  }
+
+  it('跳过项不捕获，同一目标按来源两行确认；拒绝保留源码，产物不跨篇', async () => {
+    const h = configured()
+    expect((await h.job.run(plan)).phase).toBe('done')
+    expect(h.events).toEqual(['capture:a.md', 'capture:b.md', 'preflight:a.md', 'preflight:b.md', 'session', 'a.md:png:dark:pdf:7:6'])
+    expect(h.choose).toHaveBeenCalledOnce()
+    expect(h.choose.mock.calls[0][0].map(row => row.source)).toEqual(h.payloads.map(p => normalize(p.docs[0].fsPath)))
+    expect(h.payloads[0].graphics).toMatchObject([{ from: 6, format: 'png', data: Buffer.from('chart').toString('base64') }])
+    expect(h.payloads[1].graphics).toMatchObject([{ from: 6, failure: expect.any(String), item: expect.stringContaining('b.md:3') }])
+    expect(h.payloads[1].docs[0].text).toContain('~~~Chart')
+    expect(h.dispose).toHaveBeenCalledOnce()
+  })
+
+  it('取消选择不创建转换或打印会话，也不写盘', async () => {
+    const h = configured()
+    h.choose.mockResolvedValueOnce(undefined)
+    expect((await h.job.run(plan)).phase).toBe('cancelled')
+    expect(h.events).not.toContain('session')
+    expect(h.payloads).toEqual([])
+    expect(h.calls.writeFile).toEqual([])
+  })
+
+  it('被动预览不弹框，只预检严格选区中的完整围栏和真正展开的重复嵌入', async () => {
+    const h = configured()
+    const payload = payloadOf('main.md')
+    const prefix = '~~~chart\noutside\n~~~\n\n![[hidden]]\n\n'
+    const body = ['~~~chart', 'selected', '~~~', '', '`![[hidden]]`', '', '![[b]]', '', '![[b]]',
+      '', '~~~text', '![[hidden]]', '~~~', '', '~~~chart', 'partial'].join('\n')
+    const doc = payload.docs[0]
+    doc.fsPath = resolve('vault', 'main.md')
+    doc.text = prefix + body + '\n~~~'
+    payload.fragments = [{ start: prefix.length, end: prefix.length + body.length, text: body }]
+    payload.embeds = ['b', 'hidden'].map(inner => ({ inner, fsPath: resolve('vault', inner + '.md'), docName: inner,
+      text: '~~~chart\n' + inner + '\n~~~', version: 9 }))
+    const result = await new PdfPreviewJob(h.ports).run({ payload, options: plan.options, browserPath: undefined })
+    expect(result.ok).toBe(true)
+    expect(h.choose).not.toHaveBeenCalled()
+    expect(h.events).toEqual(['preflight:selected', 'preflight:b', 'preflight:b'])
+    expect(h.payloads[0].graphics?.map(g => [g.from, g.embed?.inner, g.embed?.occurrence])).toEqual([
+      [prefix.length, undefined, undefined], [0, 'b', 0], [0, 'b', 1],
+    ])
+    expect(h.payloads[0].graphics?.every(g => 'failure' in g)).toBe(true)
+    expect(payload).not.toHaveProperty('graphics')
+  })
+
+  it('打印中提供者撤下，旧字节不得保存，未开始文件不生成', async () => {
+    const h = configured()
+    const session = h.ports.createSession
+    h.ports.createSession = path => {
+      const s = session(path)
+      const print = s.finalizePrint
+      s.finalizePrint = async options => { h.handle.dispose(); return print(options) }
+      return s
+    }
+    expect((await h.job.run(plan)).phase).toBe('cancelled')
+    expect(h.calls.writeFile).toEqual([])
+    expect(h.dispose).toHaveBeenCalledOnce()
+  })
+
+  it('从较大代码示例中选出的伪围栏不是源文中可授权的图形', async () => {
+    const h = configured()
+    const payload = payloadOf('main.md')
+    const text = '~~~chart\nnot a real chart\n~~~'
+    const doc = payload.docs[0]
+    const prefix = '~~~~text\n'
+    doc.fsPath = resolve('vault', doc.docName)
+    doc.text = prefix + text + '\n~~~~'
+    payload.fragments = [{ start: prefix.length, end: prefix.length + text.length, text }]
+    await new PdfPreviewJob(h.ports).run({ payload, options: plan.options, browserPath: undefined })
+    expect(h.events).toEqual([])
+    expect(h.payloads[0].graphics).toBeUndefined()
+  })
+})
 
 describe('批量执行：逐文件两段式循环', () => {
   it('三文件全部成功：每文件一次会话与写入，终态 done', async () => {

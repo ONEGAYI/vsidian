@@ -255,6 +255,7 @@ export const zhCn: Record<MessageKey, string> = {
   'pdfExport.issues.reason.nonMarkdown': '非 Markdown 文件',
   'pdfExport.issues.reason.readFailed': '读取失败',
   'pdfExport.issues.reason.unknown': '原因未知',
+  'pdfExport.issues.reason.sourcePreserved': '已保留源码',
   /** 导出页降级说明（页面正文内的可见文字——继续导出时保留） */
   'pdfExport.mediaNotice.media': '音频和视频不会嵌入 PDF，原文件：',
   'pdfExport.mediaNotice.iframe': '网页内容不会嵌入 PDF，原始地址：',

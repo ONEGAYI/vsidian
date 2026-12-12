@@ -297,6 +297,7 @@ enable(context) {
 - **目录 Markdown**：按[导出设置](../specs/markdown-export.md#导出选项与图表)，启用「转换嵌入图稿和组件图形代码块」后参与预检；`mermaid`、`mmd` 只看「渲染 Mermaid」。`target.source` 为围栏内的 LF 源码，不含序列化器额外添加的换行。`location.version` 是本批磁盘快照的标识，不是编辑器版本。B 同时被嵌入和独立导出时，即使收到相同位置也要逐次响应。示例见[公开消费夹具](../../test/integration/renderSourceProbe/extension.cjs)；在本体仓库运行 `node test/integration/renderSourceProbe/runProbe.mjs --markdown` 核对[实际产物](../specs/addon-rendering-services.md#64-通用-markdown-目录导出v17807)。
 - 每图最多声明 128 条 `reads`（每条最多 32,768 个 UTF-16 码元）和 8 个 `tools`。需要外部程序时同时声明登记名，再经 `output.run(job)` 提交输入和预期产物，见[编译样例](../../test/addonApi/publicApiConsumer.ts)中的 `consumeExportPreflight`。文件读取不能代替程序授权。无外部需求返回 `{}`。
 - 预检和转换回调各有时限。只在当次 `convert` 内使用 `output`，不要跨图保存。用户取消后没有产物；拒绝的围栏不会调用转换。运行时才发现的依赖只能静默使用已有权限；失败时返回 `{ ok: false, reason }`，不要从缓存补图。未加入预检的旧提供者保持原行为。
+- **PDF**：在 `location?.purpose === 'pdf'` 时使用请求中的 `target.source`，不要重新读取笔记。它可能来自尚未保存的嵌入、选区或合并清单。请返回可独立显示的 SVG 或 PNG；PDF 优先请求 SVG，按选定主题传入 `theme`。预览不自动申请权限，正式输出另建会话，不能假定预览时的许可仍有效。见[四种实际导出用例](../../test/integration/renderSourceProbe/pdfProbe.mjs)。
 
 ## 3.4 从编辑器直达组件设置（#792，开发中）
 

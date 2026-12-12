@@ -244,6 +244,24 @@ R05 消费补充（[#797](https://github.com/ONEGAYI/vsidian/issues/797)、[#799
 
 复现：准备好子模块与依赖后，运行 `node esbuild.mjs` 和 `node test/integration/renderSourceProbe/runProbe.mjs --markdown`。Windows 隔离桌面、VS Code 1.82.3 的公开组件样例使用工作区导出命令和实际多选框。A 与 B 各有一段 `./same.svg`，A 另嵌入 B。三处输出合并为两条待确认项：Esc 后输出目录为空；只选 A，嵌入和独立的 B 均保留围栏；全选后从 A 的两条图像链接读到 A-61、B-93，从 B 读到 B-93。结果在 `out/test/render-source-probe/run-*/report.json`、`markdown-0` 至 `markdown-2`。
 
+### 6.5 PDF 中的组件图形（V18，[#808](https://github.com/ONEGAYI/vsidian/issues/808)）
+
+四个 PDF 入口与预览复用本节的集中预检。组件按 `location.purpose === 'pdf'` 识别本次请求。固定版本、选区边界、装配与跨宿主职责见 [PDF 导出 §3.4](pdf-export.md#34-组件图形v18808)。
+
+**实物复现**：在备好锁定依赖、导出子模块和本机 Chrome 或 Edge 的 Windows 工作树，设置 `VSIDIAN_TEST_HOST_MODE=desktop`，运行 `node esbuild.mjs` 和 `node test/integration/renderSourceProbe/runProbe.mjs --pdf`。使用 VS Code 1.82.3 的独立测试桌面；[公开夹具](../../test/integration/renderSourceProbe/extension.cjs)注册转换器，[用例](../../test/integration/renderSourceProbe/pdfProbe.mjs)通过实际命令导出，保存位置使用临时目录钩子。在 `out/test/render-source-probe/run-*/` 查看报告、选择器截图和 PDF。用 `pdftoppm -jpeg -scale-to 800 merged.pdf merged` 可逐页复核。
+
+2026-12-12，Windows、VS Code 1.82.3、HeadlessChrome 158：先核对实时预览 A 橙、B 蓝的绘制，再用未保存修改删掉普通图片对照，确保 PDF 中的颜色和文字只来自围栏。自动预览不申请缺失许可，正式输出用原生多选。Esc 不开会话，转换中取消触发中止信号，均无保存目标。七份 PDF 核对了文字与栅格化页面：
+
+| 文件 | 实际输出 |
+| --- | --- |
+| `current.pdf` | A 和嵌入的 B 都读取各自的 `./same.svg`，分别显示橙色 A-61、蓝色 B-93；使用捕获时的 v2，不含后来 v3 追加的文字。 |
+| `partial.pdf`、`denied.pdf` | 只准 A 时 B 第 3 行保留源码；空选继续时两处都是源码，均列出实际路径与行号。 |
+| `selection.pdf` | 两段选区只有 A-61 和 A-AFTER，未带入标题或 B；转换回调位置仍是原文 LF 偏移 11。 |
+| `batch-A.pdf`、`batch-B.pdf` | 三次预检先于同一转换会话。A 含两图，B 只有蓝图，使用新一轮的未保存正文。 |
+| `merged.pdf` | B、A 各占一页，3 个标题书签写入，B 的蓝图出现两次。B 第 7 行的异步失败和第 11 行的坏 SVG 共报告四处，两页均有源码。 |
+
+**边界**：`npx vitest run test/unit/pdfExportBatchJob.test.ts test/unit/pdfExportAssembly.test.ts test/unit/pdfExportModalPreviewRace.test.ts test/unit/pdfRemoteAdapter.test.ts` 覆盖 PNG 协商、跳过项、伪围栏、重复嵌入、长代码块、撤下转换器、换批次和远端命令载荷。远端为端口测试，SSH 实机与实际组件见[人工清单](manual-verification.md)。
+
 ## 7. 验证与范围外
 
 以真实宿主、公开 SDK 消费样例、双模式绘制层和实际导出产物为验收入口。权限与路径判定、资源校验及迁移失败用小范围契约测试覆盖。具体任务、阻塞关系和跨仓复验见[实施拆分](batch-2026-12-block-renderers.md)。在实现切片同步现行规格、手工验收及 API 台账；本规划不改现有发布契约。
