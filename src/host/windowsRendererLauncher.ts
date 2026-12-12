@@ -65,6 +65,26 @@ class Launcher {
     static extern uint WaitForSingleObject(IntPtr process, uint milliseconds);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern IntPtr CreateWindowStation(string name, uint flags, uint access, IntPtr security);
+    [DllImport("user32.dll", SetLastError=true)]
+    static extern IntPtr GetProcessWindowStation();
+    [DllImport("user32.dll", SetLastError=true)]
+    static extern bool SetProcessWindowStation(IntPtr station);
+    [DllImport("user32.dll", SetLastError=true)]
+    static extern bool CloseWindowStation(IntPtr station);
+    [DllImport("user32.dll", SetLastError=true)]
+    static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, uint flags, uint access, ref Security security);
+    [StructLayout(LayoutKind.Sequential)]
+    struct Security {
+        public int size;
+        public IntPtr descriptor;
+        public int inherit;
+    }
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool GetUserObjectInformation(IntPtr handle, int index, System.Text.StringBuilder text, uint size, out uint needed);
 
     static void Check(bool ok, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0) {
         if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error(), "sandbox:" + line + ":" + Marshal.GetLastWin32Error());
@@ -132,10 +152,17 @@ class Launcher {
         var list = Marshal.AllocHGlobal(bytes);
         Check(InitializeProcThreadAttributeList(list, 5, 0, ref bytes));
         File.WriteAllBytes("stdin", new byte[0]);
-        using (var input = File.OpenRead("stdin")) Start(args, list, job, sid, input);
+        IntPtr station = IntPtr.Zero, desktop = IntPtr.Zero;
+        try {
+            IntPtr name = PrepareDesktop(sid, ref station, ref desktop);
+            using (var input = File.OpenRead("stdin")) Start(args, list, job, sid, input, name);
+        } finally {
+            try { if (desktop != IntPtr.Zero) Check(CloseDesktop(desktop)); }
+            finally { if (station != IntPtr.Zero) Check(CloseWindowStation(station)); }
+        }
     }
-    static void Start(string[] args, IntPtr list, IntPtr job, IntPtr sid, FileStream input) {
-        var start = new Startup { size = Marshal.SizeOf(typeof(Startup)), attributes = list, flags = 0x100,
+    static void Start(string[] args, IntPtr list, IntPtr job, IntPtr sid, FileStream input, IntPtr desktopName) {
+        var start = new Startup { size = Marshal.SizeOf(typeof(Startup)), attributes = list, flags = 0x100, desktop = desktopName,
             input = input.SafeFileHandle.DangerousGetHandle(), output = GetStdHandle(-11), error = GetStdHandle(-12) };
         foreach (var h in new [] { start.input, start.output, start.error }) Check(SetHandleInformation(h, 1, 1));
         // This single-use launcher owns the pointers and attribute buffers until process exit.
@@ -170,6 +197,38 @@ class Launcher {
         uint code;
         Check(GetExitCodeProcess(child.process, out code));
         File.WriteAllText("exit", code.ToString());
+    }
+    // USER32 connects before main. Never grant access to the editor desktop, even on a hidden station.
+    // https://learn.microsoft.com/windows/win32/winstation/process-connection-to-a-window-station
+    static IntPtr PrepareDesktop(IntPtr sid, ref IntPtr station, ref IntPtr desktop) {
+        const uint readAttributes = 2, createDesktop = 8, createWindow = 2;
+        IntPtr original = GetProcessWindowStation();
+        Check(original != IntPtr.Zero);
+        station = CreateWindowStation(null, 0, readAttributes | createDesktop, IntPtr.Zero);
+        Check(station != IntPtr.Zero);
+        var name = new System.Text.StringBuilder(512);
+        uint needed;
+        Check(GetUserObjectInformation(station, 2, name, 1024, out needed));
+        if (name.Length == 0 || String.Equals(name.ToString(), "WinSta0", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("interactive station");
+        string desktopName = "VsidianRenderer-" + Guid.NewGuid().ToString("N");
+        // Protected DACL only on this fresh desktop. The LPAC gets DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS,
+        // not window creation, hooks, desktop switching or permissions on the station.
+        var descriptor = new RawSecurityDescriptor("D:P(A;;GA;;;SY)(A;;GA;;;" +
+            WindowsIdentity.GetCurrent().User.Value + ")(A;;0x81;;;" + new SecurityIdentifier(sid).Value + ")");
+        byte[] sd = new byte[descriptor.BinaryLength];
+        descriptor.GetBinaryForm(sd, 0);
+        var sa = new Security { size = Marshal.SizeOf(typeof(Security)), descriptor = Marshal.AllocHGlobal(sd.Length) };
+        Marshal.Copy(sd, 0, sa.descriptor, sd.Length);
+        Check(SetProcessWindowStation(station));
+        try {
+            desktop = CreateDesktop(desktopName, IntPtr.Zero, IntPtr.Zero, 0, createWindow, ref sa);
+            Check(desktop != IntPtr.Zero);
+        } finally {
+            Marshal.FreeHGlobal(sa.descriptor);
+            Check(SetProcessWindowStation(original));
+        }
+        return Marshal.StringToHGlobalUni(name.ToString() + "\\" + desktopName);
     }
     static void Cleanup(string name) {
         string[] record = File.ReadAllLines("owned");

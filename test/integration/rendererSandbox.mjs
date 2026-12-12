@@ -1,4 +1,4 @@
-// #802：真实边界验证。先在 Windows 构建，再将单文件复制到 Linux 普通用户的临时目录执行。
+// #802：Windows 用 rendererSandboxDesktop.mjs 在独立桌面执行；Linux 用打包后的单文件。
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
@@ -36,6 +36,16 @@ int main(int argc, char **argv) {
   fprintf(stderr, "probe running\n"); fflush(stderr);
   if (strcmp(argv[1], "verify") && !getenv("RESOURCE_ROOT")) return 26;
 #ifdef _WIN32
+  // Link user32 at startup as native typesetters do, without creating a window.
+  char station[128], desktop[128];
+  DWORD size;
+  if (!GetUserObjectInformationA(GetProcessWindowStation(), UOI_NAME, station, sizeof station, &size) ||
+      !GetUserObjectInformationA(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, desktop, sizeof desktop, &size)) return 28;
+  fprintf(stderr, "station=%s desktop=%s\n", station, desktop);
+  if (!_stricmp(station, "WinSta0") || strncmp(desktop, "VsidianRenderer-", 16)) return 29;
+  if (OpenDesktopA(desktop, 0, FALSE, DESKTOP_CREATEWINDOW) ||
+      OpenDesktopA(desktop, 0, FALSE, DESKTOP_HOOKCONTROL) ||
+      OpenDesktopA(desktop, 0, FALSE, DESKTOP_SWITCHDESKTOP)) return 30;
   if ((strstr(argv[0], "VsidianRun") != NULL) != (getenv("RESOURCE_ROOT") != NULL)) return 27;
 #endif
   if (getenv("RESOURCE_ROOT")) {
@@ -81,7 +91,7 @@ int main(int argc, char **argv) {
   puts("child denied");
   return 0;
 }`)
-  execFileSync('gcc', ['probe.c', '-o', sample], { cwd: root })
+  execFileSync('gcc', ['probe.c', '-o', sample, ...(windows ? ['-luser32'] : [])], { cwd: root })
   const verify = join(root, windows ? 'verify.exe' : 'verify')
   await writeFile(verify, await readFile(sample), { mode: 0o755 })
   const source = join(root, 'B.md')
@@ -150,10 +160,16 @@ int main(int argc, char **argv) {
   assert.equal((await service.run(origin, job, { request: true })).status, 'restricted')
   trusted = true
   assert.equal((await service.run(origin, job)).status, 'permission-required')
+  const desktops = new Set()
   for (workspace of [undefined, root]) {
     const result = await service.run(origin, job, { request: true })
     console.log(workspace ? 'workspace' : 'single file', result.status, result.diagnostics)
     assert.equal(result.status, 'ok')
+    if (windows) for (const step of result.diagnostics) {
+      const name = step.stderr.match(/desktop=(VsidianRenderer-[0-9a-f]{32})/)?.[1]
+      assert(name && !desktops.has(name), 'each program invocation must have its own desktop')
+      desktops.add(name)
+    }
     assert.equal(Buffer.from(result.outputs[1].bytes).toString(), 'declared only')
     assert.equal((await service.query(origin, ['probe', 'verify'])).status, workspace ? 'allowed' : 'permission-required')
     assert.deepEqual(await readdir(root), before)
