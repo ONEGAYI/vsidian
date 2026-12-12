@@ -133,6 +133,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **自绘设置控件重锚**（V09 / #799，2026-12-12）：功能提交 `ab2b3623f23355981ae1d27e100db53648589ecd` 为 `VsidianAddonPageSdk` 追加可选的 `settingsControls`，并以 `page-settings-controls` 登记独立的设置页控件声明。旧基线 `28fd66b6` 可信复验通过；候选比较仅该 SDK 声明触发 `signature-declaration-changed`（`out/test/v09/preanchor.json`）。从功能提交发射新基线，复验 41 条目、7 组、25 个签名模块，兼容检查十项通过。旧调用、9 条发行记录、检查器与版本常量均不变；新增能力列入 Unreleased。
 
+**系统工具路径重锚**（V11 / #801，2026-12-12）：功能提交 `887f08c4899513358c3665a0e02c925f7909296f` 为 `AddonSetupContext` 增加可选 `tools`，为 `AddonSettingsControlsFacet` 增加可选 `toolPicker` 和 `resource` 的工具名重载，保留原有调用方式。旧锚 `ab2b3623` 复验通过，候选仅签名文本校验失败（`out/test/v11/preanchor.json`，两个声明、三个条目引用）。从功能提交单独发射基线，新增 `tool-paths`，保护 42 条目、7 组、26 个声明模块；基线复验与兼容检查十项通过。检查器、9 条发行记录与宿主 API 1.8.0 不变，新增能力记入 Unreleased。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
