@@ -11,6 +11,7 @@ import { installLocale } from '../../src/shared/i18n'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 import { isHostToWebview } from '../../src/shared/protocol'
 import { AppearanceSection, routeAppearanceTab } from '../../src/webview/appearanceSettings'
+import { EditorThemeSelectionSection } from '../../src/webview/editorThemeSettings'
 import { AddonThemesStore, ThemeSelectionSection } from '../../src/webview/themeSettings'
 import { CssSnippetSettingsSection } from '../../src/webview/cssSnippetSettings'
 import { StyleReferenceSection } from '../../src/webview/styleReferenceSettings'
@@ -40,12 +41,18 @@ beforeAll(() => {
 function makeAppearance(focusEntry?: string) {
   const sent: unknown[] = []
   const bridge = { postMessage: (m: unknown) => { sent.push(m) } }
+  const editorThemes = new EditorThemeSelectionSection(bridge)
   const snippets = new CssSnippetSettingsSection(bridge)
   const styleRef = new StyleReferenceSection(bridge, FIXTURE_STYLE_DATA)
-  const appearance = new AppearanceSection(snippets, styleRef, new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }))
+  const appearance = new AppearanceSection(
+    editorThemes,
+    new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }),
+    snippets,
+    styleRef,
+  )
   const parent = document.createElement('div')
   const dispose = appearance.mount(parent, focusEntry)
-  return { appearance, snippets, styleRef, parent, sent, dispose }
+  return { appearance, editorThemes, snippets, styleRef, parent, sent, dispose }
 }
 
 /** 模拟宿主下发 snippets.state（经协议校验的正式形态，与生产消息同源） */
@@ -76,34 +83,47 @@ function tabOf(parent: HTMLElement, id: string): HTMLButtonElement {
 }
 
 describe('搜索定位路由（routeAppearanceTab 纯函数）', () => {
-  it('按条目归属落页签：片段文件与目录行 → CSS 片段；overview → 样式参考；契约条目 → 详细查询；无定位默认 CSS 片段', () => {
-    expect(routeAppearanceTab(undefined)).toBe('cssSnippets')
+  it('按作用类型落页签：无定位与编辑器主题 → 编辑器主题；图表主题 → 图表主题；片段 → CSS 片段；overview → 样式参考；契约条目 → 详细查询', () => {
+    expect(routeAppearanceTab(undefined)).toBe('editorTheme')
+    expect(routeAppearanceTab('appearance.editorTheme')).toBe('editorTheme')
+    expect(routeAppearanceTab('appearance.theme')).toBe('presets')
+    expect(routeAppearanceTab('appearance.mermaidTheme')).toBe('presets')
     expect(routeAppearanceTab('directory')).toBe('cssSnippets')
     expect(routeAppearanceTab('snippet:github.css')).toBe('cssSnippets')
     expect(routeAppearanceTab('overview')).toBe('overview')
-    expect(routeAppearanceTab('appearance.mermaidTheme')).toBe('presets')
     expect(routeAppearanceTab('outline-search-hit')).toBe('detail')
     expect(routeAppearanceTab('any-contract-entry')).toBe('detail')
   })
 })
 
-describe('三页签结构与默认页签', () => {
-  it('挂载即三页签齐备（顺序与文案沿用现有键），默认落在 CSS 片段页签', () => {
+describe('五页签结构与默认页签', () => {
+  it('挂载即五页签齐备（按作用类型排序），默认落在编辑器主题页签', () => {
     const { parent } = makeAppearance()
     const tabs = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-style-ref-tab')]
     expect(tabs.map((b) => b.textContent)).toEqual([
-      zhCn['cssSnippets.title'], zhCn['styleRef.tabOverview'], zhCn['styleRef.tabDetail'], zhCn['appearance.themes'],
+      zhCn['appearance.editorTheme'],
+      zhCn['appearance.themes'],
+      zhCn['cssSnippets.title'],
+      zhCn['styleRef.tabOverview'],
+      zhCn['styleRef.tabDetail'],
     ])
-    expect(tabOf(parent, 'cssSnippets').getAttribute('aria-selected')).toBe('true')
+    expect(tabOf(parent, 'editorTheme').getAttribute('aria-selected')).toBe('true')
+    expect(tabOf(parent, 'presets').getAttribute('aria-selected')).toBe('false')
+    expect(tabOf(parent, 'cssSnippets').getAttribute('aria-selected')).toBe('false')
     expect(tabOf(parent, 'overview').getAttribute('aria-selected')).toBe('false')
     expect(tabOf(parent, 'detail').getAttribute('aria-selected')).toBe('false')
     expect(parent.querySelector('[role="tablist"]')!.getAttribute('aria-label')).toBe(zhCn['styleRef.tabNav'])
-    // 可见面板：CSS 片段目录行与动作按钮对用户可见；总表/详细查询隐藏
+    // 可见面板：编辑器主题默认展示；其余隐藏
+    expect(parent.querySelector('.vsidian-appearance-editor-theme')!.hasAttribute('hidden')).toBe(false)
+    expect(parent.querySelector('.vsidian-appearance-presets')!.hasAttribute('hidden')).toBe(true)
+    expect(parent.querySelector('.vsidian-appearance-snippets')!.hasAttribute('hidden')).toBe(true)
+    expect(parent.querySelector('.vsidian-style-ref-overview')!.hasAttribute('hidden')).toBe(true)
+    expect(parent.querySelector('.vsidian-style-ref-detail')!.hasAttribute('hidden')).toBe(true)
+    // 切到 CSS 片段页签可见目录行与动作按钮
+    tabOf(parent, 'cssSnippets').click()
     expect(parent.querySelector('.vsidian-appearance-snippets')!.hasAttribute('hidden')).toBe(false)
     expect(parent.querySelector('.vsidian-css-snippets-actions')!.textContent)
       .toContain(zhCn['cssSnippets.chooseDirectory'])
-    expect(parent.querySelector('.vsidian-style-ref-overview')!.hasAttribute('hidden')).toBe(true)
-    expect(parent.querySelector('.vsidian-style-ref-detail')!.hasAttribute('hidden')).toBe(true)
   })
 
   it('切到样式参考：总表可见（版本说明 + 变量别名总表），其余页签隐藏；切回 CSS 片段恢复', () => {
@@ -228,7 +248,7 @@ describe('会话内恢复：页签选择经 state 载荷 capture/restore', () =>
     appearance.restoreState!('overview')
     appearance.restoreState!({ tab: 'nonsense' })
     appearance.restoreState!({ tab: 3 })
-    expect(appearance.captureState!()).toEqual({ tab: 'cssSnippets' })
+    expect(appearance.captureState!()).toEqual({ tab: 'editorTheme' })
   })
 
   it('显式定位优先于恢复：mount 带 focusEntry 时按路由落页签，不按 activeTab', () => {

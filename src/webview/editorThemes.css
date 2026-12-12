@@ -1,0 +1,439 @@
+/* 内置编辑器视觉主题样式表（打包合入 out/webview/main.css 与 out/webview/settings.css，
+   编辑器 webview、设置页 webview 与 PDF 导出页共用）：
+   - 与 src/webview/main.css 分文件存放，保持 main.css 公开样式契约与既有契约测试零触碰。
+   - 层叠与公开契约纪律：
+     1. Obsidian 别名变量（--h1-color..--h6-color / --table-background / --code-background /
+        --text-highlight-bg）以 :where(html[...]) 零特异性定义——用户 CSS 片段写 :root 即可直接覆盖；
+     2. --vscode-* 语义变量以 :where(body[...]) 零特异性定义（覆盖 VS Code 注入在 <html> 上的内联变量），
+        用户 CSS 片段写 body { ... } 即可覆盖；
+     3. #app 变量层严格按最小必要特异性拆分：常规变量仅用 (1,0,0) 追平 main.css 的 #app，
+        仅 main.css 在 body.vscode-light #app 覆盖的亮色变量保留 (1,1,1)；
+     4. 全部视觉装饰走公开变量（行内代码底色走 --code-background、Callout 3px 左彩条走
+        --callout-border-width: 1px 1px 1px 3px），零硬编码绕过；不修改 ui-patterns 既有组件几何/圆角；
+     5. 表面精修规则全部将选择器整段收入 :where(...)（特异性 (0,0,0)），文档 <style> 与用户片段必胜；
+        .tok-* 保持 (0,1,0) 并经 :where(:not([data-vsidian-graphic-provider] *)) 隔离附加组件渲染容器。
+   - 主题「折光」（refraction）：自动跟随 VS Code 生效明暗极性（含 HC 浅色保护）——
+     · 浅色：折光 · 暖纸（Ember Paper）
+     · 深色（body.vscode-dark / body.vscode-high-contrast:not(.vscode-light)）：折光 · 暗金（Dark Folio） */
+
+/* ============================================================================
+   折光 · 暖纸（Light / Ember Paper）
+   ============================================================================ */
+
+/* Obsidian 别名变量层（零特异性，置于 html，用户片段 :root 即可直接覆盖） */
+:where(html[data-vsidian-editor-theme='refraction']) {
+  --h1-color: #3a2416;
+  --h2-color: #5a3218;
+  --h3-color: #6b4a33;
+  --h4-color: #7c5a41;
+  --h5-color: #8c6b52;
+  --h6-color: #8e7a69;
+  --table-background: #faf4ec;
+  --code-background: #f3ebe1;
+  --text-highlight-bg: rgba(236, 104, 46, 0.22);
+}
+
+/* VS Code 语义变量层（零特异性，置于 body 以覆盖 <html> 内联注入的宿主变量） */
+:where(body[data-vsidian-editor-theme='refraction']) {
+  --vscode-editor-background: #fdfbf7;
+  --vscode-editor-foreground: #2b1d14;
+  --vscode-foreground: #2b1d14;
+  --vscode-descriptionForeground: #8e7a69;
+  --vscode-icon-foreground: #7a604b;
+
+  --vscode-sideBar-background: #f8f2ea;
+  --vscode-sideBar-foreground: #4a3526;
+  --vscode-sideBarSectionHeader-border: #e6dace;
+  --vscode-panel-border: #e6dace;
+  --vscode-editorGroup-border: #e6dace;
+  --vscode-widget-border: #dfd0be;
+  --vscode-editorWidget-border: #dfd0be;
+  --vscode-editorWidget-background: #fffaf5;
+  --vscode-editorWidget-foreground: #2b1d14;
+  --vscode-editorWidget-editableBackground: #fdfbf7;
+  --vscode-editorHoverWidget-background: #fffaf5;
+  --vscode-editorHoverWidget-border: #e2d3c3;
+  --vscode-editorHoverWidget-foreground: #2b1d14;
+  --vscode-editorHoverWidget-highlightForeground: #c4561e;
+  --vscode-editorHoverWidget-statusBarBackground: #f8f2ea;
+  --vscode-menu-background: #fffaf4;
+  --vscode-menu-foreground: #3a2416;
+  --vscode-menu-border: #dfd0be;
+  --vscode-menu-separatorBackground: #ece0d3;
+  --vscode-menu-selectionBackground: #f5e4d2;
+  --vscode-menu-selectionForeground: #2b1d14;
+  --vscode-widget-shadow: rgba(55, 30, 10, 0.22);
+
+  --vscode-focusBorder: #ec682e;
+  --vscode-editorCursor-foreground: #ec682e;
+  --vscode-editor-selectionBackground: rgba(236, 104, 46, 0.17);
+  --vscode-editor-inactiveSelectionBackground: rgba(180, 145, 110, 0.18);
+  --vscode-editor-lineHighlightBackground: rgba(236, 104, 46, 0.055);
+  --vscode-editor-findMatchHighlightBackground: rgba(236, 104, 46, 0.24);
+  --vscode-textLink-foreground: #c4561e;
+  --vscode-list-hoverBackground: #f3e8dc;
+  --vscode-list-hoverForeground: #2b1d14;
+  --vscode-list-activeSelectionBackground: #f2dec9;
+  --vscode-list-activeSelectionForeground: #2b1d14;
+  --vscode-list-focusBackground: #f5e4d2;
+  --vscode-list-focusForeground: #2b1d14;
+  --vscode-list-dropBackground: rgba(236, 104, 46, 0.14);
+  --vscode-toolbar-hoverBackground: #efe3d5;
+  --vscode-toolbar-activeBackground: rgba(236, 104, 46, 0.16);
+
+  --vscode-input-background: #fbf6ef;
+  --vscode-input-foreground: #2b1d14;
+  --vscode-input-border: #dfd0be;
+  --vscode-input-placeholderForeground: #b09c89;
+  --vscode-inputOption-activeBackground: rgba(236, 104, 46, 0.18);
+  --vscode-inputOption-activeForeground: #7a3f17;
+  --vscode-button-background: #ec682e;
+  --vscode-button-foreground: #fffaf5;
+  --vscode-button-hoverBackground: #d95a22;
+  --vscode-button-secondaryBackground: #f3e9dd;
+  --vscode-button-secondaryForeground: #4a3526;
+  --vscode-button-secondaryHoverBackground: #eadbc9;
+  --vscode-button-border: #dfd0be;
+  --vscode-dropdown-background: #fbf6ef;
+  --vscode-dropdown-foreground: #2b1d14;
+  --vscode-dropdown-border: #dfd0be;
+  --vscode-inputValidation-infoBackground: #f8efe4;
+  --vscode-inputValidation-warningBackground: #fdf1e3;
+  --vscode-inputValidation-warningBorder: #d0884a;
+  --vscode-inputValidation-warningForeground: #7a4218;
+  --vscode-inputValidation-errorBackground: #faeae7;
+  --vscode-inputValidation-errorBorder: #c9432e;
+  --vscode-statusBarItem-errorBackground: #c4493b;
+  --vscode-statusBarItem-errorForeground: #fffaf5;
+
+  --vscode-editorLineNumber-foreground: #b8a796;
+  --vscode-editorLineNumber-activeForeground: #8e6b4f;
+  --vscode-editorIndentGuide-background: rgba(180, 155, 130, 0.28);
+  --vscode-textCodeBlock-background: #f6efe6;
+  --vscode-textPreformat-foreground: #9a5a2c;
+  --vscode-textBlockQuote-background: rgba(200, 118, 58, 0.07);
+  --vscode-textBlockQuote-foreground: #4a3526;
+
+  --vscode-minimap-background: #faf4ec;
+  --vscode-minimapSlider-background: rgba(236, 104, 46, 0.36);
+  --vscode-minimapSlider-hoverBackground: rgba(236, 104, 46, 0.56);
+  --vscode-scrollbarSlider-background: rgba(154, 122, 98, 0.28);
+  --vscode-scrollbarSlider-hoverBackground: rgba(154, 122, 98, 0.45);
+  --vscode-scrollbarSlider-activeBackground: rgba(236, 104, 46, 0.55);
+
+  --vscode-editorGutter-addedBackground: #5c9a68;
+  --vscode-editorGutter-addedSecondaryBackground: #7cb386;
+  --vscode-editorGutter-modifiedBackground: #d88a3c;
+  --vscode-editorGutter-modifiedSecondaryBackground: #e6ad70;
+  --vscode-editorGutter-deletedBackground: #c9543e;
+  --vscode-editorGutter-deletedSecondaryBackground: #dc7e6c;
+  --vscode-sash-hoverBorder: #ec682e;
+  --vscode-testing-iconPassed: #5c9a68;
+  --vscode-errorForeground: #c9432e;
+  --vscode-editorError-foreground: #c9432e;
+  --vscode-editorWarning-foreground: #c8763a;
+  --vscode-symbolIcon-fieldForeground: #9a5a2c;
+  --vscode-settings-checkboxBackground: #fdfbf7;
+  --vscode-settings-checkboxForeground: #ec682e;
+}
+
+/* #app 变量层（浅色，特异性仅 (1,0,0) 追平 main.css 的 #app；后载片段 #app 即可覆写） */
+:where(body[data-vsidian-editor-theme='refraction']) #app {
+  --vsidian-live-code-background: var(--code-background);
+  --vsidian-quote-bar-color: #c8763a;
+  --vsidian-hr-color: #e2d3c3;
+  --vsidian-code-card-border: #e6dace;
+  --vsidian-minimap-border: #ede2d4;
+  --vsidian-anchor-flash-background: rgba(236, 104, 46, 0.16);
+  --vsidian-backlink-hit-bg: rgba(236, 104, 46, 0.2);
+
+  --callout-radius: 12px;
+  /* 走公开 --callout-border-width 消费链实现 1px 暖色边框 + 3px 左侧强调彩条（零 box-shadow 绕过） */
+  --callout-border-width: 1px 1px 1px 3px;
+  --callout-border-opacity: 0.42;
+  --callout-blend-mode: darken;
+  --callout-default: #c8763a;
+  --callout-info: #b8864a;
+  --callout-summary: #4f8c7a;
+  --callout-todo: #c46c32;
+  --callout-tip: #648f62;
+  --callout-important: #c8663a;
+  --callout-success: #5c9a68;
+  --callout-question: #c9883a;
+  --callout-warning: #d0653a;
+  --callout-fail: #c4493b;
+  --callout-error: #c4493b;
+  --callout-bug: #c4493b;
+  --callout-example: #8b6399;
+  --callout-quote: #8e7a69;
+}
+
+/* 仅对 main.css 中 body.vscode-light #app 显式覆盖的亮色变量追平 (1,1,1) 特异性 */
+body:is(.vscode-light, .vscode-high-contrast-light):where([data-vsidian-editor-theme='refraction']) #app {
+  --vsidian-quote-bar-color: #c8763a;
+  --callout-blend-mode: darken;
+  --callout-default: #c8763a;
+  --callout-info: #b8864a;
+  --callout-summary: #4f8c7a;
+  --callout-todo: #c46c32;
+  --callout-tip: #648f62;
+  --callout-important: #c8663a;
+  --callout-success: #5c9a68;
+  --callout-question: #c9883a;
+  --callout-warning: #d0653a;
+  --callout-fail: #c4493b;
+  --callout-error: #c4493b;
+  --callout-bug: #c4493b;
+  --callout-example: #8b6399;
+}
+
+/* ============================================================================
+   折光 · 暗金（Dark / Dark Folio，HC 浅色不误判为暗色）
+   ============================================================================ */
+
+:where(html[data-vsidian-editor-theme='refraction']:has(> body.vscode-dark, > body.vscode-high-contrast:not(.vscode-light))) {
+  --h1-color: #f5c478;
+  --h2-color: #edb574;
+  --h3-color: #e6cfb0;
+  --h4-color: #d8bfa0;
+  --h5-color: #c8b093;
+  --h6-color: #b59f85;
+  --table-background: #26231f;
+  --code-background: #2d2823;
+  --text-highlight-bg: rgba(245, 196, 120, 0.26);
+}
+
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) {
+  --vscode-editor-background: #1e1c1a;
+  --vscode-editor-foreground: #e8dfd4;
+  --vscode-foreground: #e8dfd4;
+  --vscode-descriptionForeground: #9e9182;
+  --vscode-icon-foreground: #b8aa99;
+
+  --vscode-sideBar-background: #181614;
+  --vscode-sideBar-foreground: #cfc3b4;
+  --vscode-sideBarSectionHeader-border: #2f2b27;
+  --vscode-panel-border: #2f2b27;
+  --vscode-editorGroup-border: #2f2b27;
+  --vscode-widget-border: #3a352f;
+  --vscode-editorWidget-border: #3a352f;
+  --vscode-editorWidget-background: #24211e;
+  --vscode-editorWidget-foreground: #e8dfd4;
+  --vscode-editorWidget-editableBackground: #1e1c1a;
+  --vscode-editorHoverWidget-background: #24211e;
+  --vscode-editorHoverWidget-border: #3a352f;
+  --vscode-editorHoverWidget-foreground: #e8dfd4;
+  --vscode-editorHoverWidget-highlightForeground: #f5c478;
+  --vscode-editorHoverWidget-statusBarBackground: #1b1917;
+  --vscode-menu-background: #24211e;
+  --vscode-menu-foreground: #e8dfd4;
+  --vscode-menu-border: #3a352f;
+  --vscode-menu-separatorBackground: #322e29;
+  --vscode-menu-selectionBackground: #362c22;
+  --vscode-menu-selectionForeground: #f5c478;
+  --vscode-widget-shadow: rgba(0, 0, 0, 0.48);
+
+  --vscode-focusBorder: #f5c478;
+  --vscode-editorCursor-foreground: #ec682e;
+  --vscode-editor-selectionBackground: rgba(245, 196, 120, 0.22);
+  --vscode-editor-inactiveSelectionBackground: rgba(180, 155, 125, 0.16);
+  --vscode-editor-lineHighlightBackground: rgba(245, 196, 120, 0.05);
+  --vscode-editor-findMatchHighlightBackground: rgba(245, 196, 120, 0.28);
+  --vscode-textLink-foreground: #f0a45d;
+  --vscode-list-hoverBackground: #2b2621;
+  --vscode-list-hoverForeground: #f5ede2;
+  --vscode-list-activeSelectionBackground: #362c22;
+  --vscode-list-activeSelectionForeground: #f5c478;
+  --vscode-list-focusBackground: #362c22;
+  --vscode-list-focusForeground: #f5c478;
+  --vscode-list-dropBackground: rgba(245, 196, 120, 0.16);
+  --vscode-toolbar-hoverBackground: #2d2823;
+  --vscode-toolbar-activeBackground: rgba(245, 196, 120, 0.16);
+
+  --vscode-input-background: #25221f;
+  --vscode-input-foreground: #e8dfd4;
+  --vscode-input-border: #3b352f;
+  --vscode-input-placeholderForeground: #7d7266;
+  --vscode-inputOption-activeBackground: rgba(245, 196, 120, 0.18);
+  --vscode-inputOption-activeForeground: #f5c478;
+  --vscode-button-background: #d97732;
+  --vscode-button-foreground: #fffaf5;
+  --vscode-button-hoverBackground: #ec682e;
+  --vscode-button-secondaryBackground: #2c2722;
+  --vscode-button-secondaryForeground: #e8dfd4;
+  --vscode-button-secondaryHoverBackground: #38312a;
+  --vscode-button-border: #3b352f;
+  --vscode-dropdown-background: #25221f;
+  --vscode-dropdown-foreground: #e8dfd4;
+  --vscode-dropdown-border: #3b352f;
+  --vscode-inputValidation-infoBackground: #2a241e;
+  --vscode-inputValidation-warningBackground: #30261b;
+  --vscode-inputValidation-warningBorder: #c88d4b;
+  --vscode-inputValidation-warningForeground: #f0c080;
+  --vscode-inputValidation-errorBackground: #35211f;
+  --vscode-inputValidation-errorBorder: #e57b68;
+  --vscode-statusBarItem-errorBackground: #c4493b;
+  --vscode-statusBarItem-errorForeground: #fffaf5;
+
+  --vscode-editorLineNumber-foreground: #655c52;
+  --vscode-editorLineNumber-activeForeground: #c4b099;
+  --vscode-editorIndentGuide-background: rgba(180, 160, 138, 0.18);
+  --vscode-textCodeBlock-background: #25221f;
+  --vscode-textPreformat-foreground: #f0b678;
+  --vscode-textBlockQuote-background: rgba(213, 166, 115, 0.08);
+  --vscode-textBlockQuote-foreground: #d8cec2;
+
+  --vscode-minimap-background: #1a1816;
+  --vscode-minimapSlider-background: rgba(245, 196, 120, 0.42);
+  --vscode-minimapSlider-hoverBackground: rgba(245, 196, 120, 0.65);
+  --vscode-scrollbarSlider-background: rgba(180, 160, 138, 0.22);
+  --vscode-scrollbarSlider-hoverBackground: rgba(180, 160, 138, 0.36);
+  --vscode-scrollbarSlider-activeBackground: rgba(245, 196, 120, 0.48);
+
+  --vscode-editorGutter-addedBackground: #76b582;
+  --vscode-editorGutter-addedSecondaryBackground: #5c9166;
+  --vscode-editorGutter-modifiedBackground: #e2a458;
+  --vscode-editorGutter-modifiedSecondaryBackground: #b88240;
+  --vscode-editorGutter-deletedBackground: #e57b68;
+  --vscode-editorGutter-deletedSecondaryBackground: #bd5d4d;
+  --vscode-sash-hoverBorder: #f5c478;
+  --vscode-testing-iconPassed: #76b582;
+  --vscode-errorForeground: #eb7c6c;
+  --vscode-editorError-foreground: #eb7c6c;
+  --vscode-editorWarning-foreground: #e2a458;
+  --vscode-symbolIcon-fieldForeground: #e2b27e;
+  --vscode-settings-checkboxBackground: #1e1c1a;
+  --vscode-settings-checkboxForeground: #f5c478;
+}
+
+/* #app 变量层（深色，特异性匹配 main.css 的 #app (1,0,0)） */
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) #app {
+  --vsidian-live-code-background: var(--code-background);
+  --vsidian-quote-bar-color: #d5a673;
+  --vsidian-hr-color: #3a342e;
+  --vsidian-code-card-border: #35312b;
+  --vsidian-minimap-border: #2b2723;
+  --vsidian-anchor-flash-background: rgba(245, 196, 120, 0.16);
+  --vsidian-backlink-hit-bg: rgba(245, 196, 120, 0.22);
+
+  --callout-radius: 12px;
+  --callout-border-width: 1px 1px 1px 3px;
+  --callout-border-opacity: 0.45;
+  --callout-blend-mode: lighten;
+  --callout-default: #d5a673;
+  --callout-info: #e2b27e;
+  --callout-summary: #8ac2b4;
+  --callout-todo: #dfb07a;
+  --callout-tip: #a5c9aa;
+  --callout-important: #e89c6b;
+  --callout-success: #8bc495;
+  --callout-question: #e5b869;
+  --callout-warning: #eb9e79;
+  --callout-fail: #e57b70;
+  --callout-error: #e57b70;
+  --callout-bug: #e57b70;
+  --callout-example: #c4a2db;
+  --callout-quote: #9e9182;
+}
+
+/* ============================================================================
+   折光表面精修（全段 :where 归零特异性 (0,0,0)，文档 <style> 与用户片段必胜）
+   ============================================================================ */
+
+/* 标题字重与舒展字距（Live & Reading 双视图同源，零特异性） */
+:where(body[data-vsidian-editor-theme='refraction'] :is(.vsidian-header-1, .vsidian-reading-heading-1)) {
+  font-weight: 700;
+  letter-spacing: 0.015em;
+}
+
+:where(body[data-vsidian-editor-theme='refraction'] :is(.vsidian-header-2, .vsidian-reading-heading-2)) {
+  font-weight: 700;
+  letter-spacing: 0.018em;
+}
+
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light)) :is(.vsidian-header-1, .vsidian-reading-heading-1)) {
+  font-weight: 750;
+  letter-spacing: 0.025em;
+}
+
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light)) :is(.vsidian-header-2, .vsidian-reading-heading-2)) {
+  letter-spacing: 0.028em;
+}
+
+/* 表格表头暖色文字（零特异性：文档 <style> th { color: ... } 或用户片段必胜） */
+:where(body[data-vsidian-editor-theme='refraction'] #app .cm-editor .cm-scroller .vsidian-table-grid-row.vsidian-table-header-line > .vsidian-table-grid-cell),
+:where(body[data-vsidian-editor-theme='refraction'] #app .vsidian-view-reading .vsidian-reading-block table th) {
+  color: #7a3f17;
+}
+
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light)) #app .cm-editor .cm-scroller .vsidian-table-grid-row.vsidian-table-header-line > .vsidian-table-grid-cell),
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light)) #app .vsidian-view-reading .vsidian-reading-block table th) {
+  color: #edb574;
+}
+
+/* 行内代码前景色（底色完全经公开 --code-background 变量消费链驱动，零特异性） */
+:where(body[data-vsidian-editor-theme='refraction'] #app .cm-editor .cm-scroller .vsidian-inline-code),
+:where(body[data-vsidian-editor-theme='refraction'] #app .vsidian-view-reading .vsidian-reading-block :not(pre) > code) {
+  color: var(--vscode-textPreformat-foreground);
+}
+
+/* 标志性「折光」炽橙细光标 + 微光（仅 (0,2,0) 追平 CM6 光标层，不含 #app ID 特异性） */
+:where(body[data-vsidian-editor-theme='refraction'] #app .cm-editor) .cm-cursorLayer .cm-cursor {
+  border-left: 2px solid var(--vscode-editorCursor-foreground, #ec682e);
+  box-shadow: 0 0 8px rgba(236, 104, 46, 0.36);
+}
+
+:where(body[data-vsidian-editor-theme='refraction'] #app .cm-editor .cm-content) {
+  caret-color: var(--vscode-editorCursor-foreground, #ec682e);
+}
+
+/* 嵌入卡片暖纸 / 暗金底色与边框（零特异性，保持 ui-patterns 既有圆角档位不改形） */
+:where(body[data-vsidian-editor-theme='refraction'] .vsidian-embed-card) {
+  background-color: #fbf6ef;
+  border-color: #e6dace;
+}
+
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light)) .vsidian-embed-card) {
+  background-color: #24211e;
+  border-color: #35312b;
+}
+
+/* 代码块语法高亮（.tok-*）暖纸 / 暗金调和色板：
+   保持 (0,1,0) 追平 main.css（用户裸 .tok-* 后载必胜），同时排除附加组件渲染容器 */
+:where(body[data-vsidian-editor-theme='refraction']) .tok-keyword:where(:not([data-vsidian-graphic-provider] *)) { color: #b44b1e; }
+:where(body[data-vsidian-editor-theme='refraction']) .tok-atom:where(:not([data-vsidian-graphic-provider] *)),
+:where(body[data-vsidian-editor-theme='refraction']) .tok-bool:where(:not([data-vsidian-graphic-provider] *)),
+:where(body[data-vsidian-editor-theme='refraction']) .tok-meta:where(:not([data-vsidian-graphic-provider] *)) { color: #9a5a2c; }
+:where(body[data-vsidian-editor-theme='refraction']) .tok-string:where(:not([data-vsidian-graphic-provider] *)) { color: #4d7a58; }
+:where(body[data-vsidian-editor-theme='refraction']) .tok-string2:where(:not([data-vsidian-graphic-provider] *)) { color: #a64935; }
+:where(body[data-vsidian-editor-theme='refraction']) .tok-comment:where(:not([data-vsidian-graphic-provider] *)) { color: #9a8978; }
+:where(body[data-vsidian-editor-theme='refraction']) .tok-number:where(:not([data-vsidian-graphic-provider] *)) { color: #a85c24; }
+:where(body[data-vsidian-editor-theme='refraction']) .tok-inserted:where(:not([data-vsidian-graphic-provider] *)) { color: #457a52; }
+:where(body[data-vsidian-editor-theme='refraction']) .tok-deleted:where(:not([data-vsidian-graphic-provider] *)) { color: #b84232; }
+:where(body[data-vsidian-editor-theme='refraction']) .tok-typeName:where(:not([data-vsidian-graphic-provider] *)),
+:where(body[data-vsidian-editor-theme='refraction']) .tok-className:where(:not([data-vsidian-graphic-provider] *)),
+:where(body[data-vsidian-editor-theme='refraction']) .tok-namespace:where(:not([data-vsidian-graphic-provider] *)) { color: #3b747a; }
+:where(body[data-vsidian-editor-theme='refraction']) .tok-macroName:where(:not([data-vsidian-graphic-provider] *)) { color: #84548a; }
+:where(body[data-vsidian-editor-theme='refraction']) .tok-variableName2:where(:not([data-vsidian-graphic-provider] *)) { color: #8c5228; }
+:where(body[data-vsidian-editor-theme='refraction']) .tok-propertyName:where(:not([data-vsidian-graphic-provider] *)) { color: #4a3526; }
+:where(body[data-vsidian-editor-theme='refraction']) .tok-function:where(:not([data-vsidian-graphic-provider] *)) { color: #7a451c; }
+:where(body[data-vsidian-editor-theme='refraction']) .tok-invalid:where(:not([data-vsidian-graphic-provider] *)) { color: #b83a2a; text-decoration: underline wavy #b83a2a; }
+
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-keyword:where(:not([data-vsidian-graphic-provider] *)) { color: #e89c6b; }
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-atom:where(:not([data-vsidian-graphic-provider] *)),
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-bool:where(:not([data-vsidian-graphic-provider] *)),
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-meta:where(:not([data-vsidian-graphic-provider] *)) { color: #e2b27e; }
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-string:where(:not([data-vsidian-graphic-provider] *)) { color: #a5c9aa; }
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-string2:where(:not([data-vsidian-graphic-provider] *)) { color: #e58e7c; }
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-comment:where(:not([data-vsidian-graphic-provider] *)) { color: #8c8073; }
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-number:where(:not([data-vsidian-graphic-provider] *)) { color: #dfb57a; }
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-inserted:where(:not([data-vsidian-graphic-provider] *)) { color: #8bc495; }
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-deleted:where(:not([data-vsidian-graphic-provider] *)) { color: #e57b70; }
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-typeName:where(:not([data-vsidian-graphic-provider] *)),
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-className:where(:not([data-vsidian-graphic-provider] *)),
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-namespace:where(:not([data-vsidian-graphic-provider] *)) { color: #8ac2b4; }
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-macroName:where(:not([data-vsidian-graphic-provider] *)) { color: #c4a2db; }
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-variableName2:where(:not([data-vsidian-graphic-provider] *)) { color: #e6cfb0; }
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-propertyName:where(:not([data-vsidian-graphic-provider] *)) { color: #ddd2c5; }
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-function:where(:not([data-vsidian-graphic-provider] *)) { color: #f5c478; }
+:where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-invalid:where(:not([data-vsidian-graphic-provider] *)) { color: #f08a7e; text-decoration-color: #f08a7e; }

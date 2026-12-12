@@ -14,6 +14,7 @@
 // jsdom 可单测（getComputedStyle 对自定义属性的枚举在 jsdom 支持有限，
 // 测试经注入的枚举函数替身）。
 
+import { readEditorThemeFromDocument } from './editorThemeDom'
 import type { PdfExportStyleSnapshot } from '../shared/pdfExportPayload'
 
 /** 收集变量名清单的注入点（生产 = getComputedStyle 枚举全部属性） */
@@ -46,8 +47,10 @@ export function collectReadingStyleSnapshot(): PdfExportStyleSnapshot | null {
   }
   const readingEl = document.querySelector<HTMLElement>('.vsidian-view-reading') ?? document.body
   const readingStyle = window.getComputedStyle(readingEl)
+  const editorTheme = readEditorThemeFromDocument()
   return {
     dark,
+    ...(editorTheme !== 'default' ? { editorTheme } : {}),
     vars,
     reading: {
       fontFamily: readingStyle.fontFamily || undefined,

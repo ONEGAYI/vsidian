@@ -20,6 +20,7 @@ import { randomUUID } from 'node:crypto'
 import { cssAtPageRuleOf, type PdfExportOptions } from '../../shared/pdfExportOptions'
 import { buildLocaleIslandHtml } from '../../shared/locales/island'
 import { LOCALE_MESSAGES } from '../../shared/locales'
+import { editorThemeHtmlAttr, normalizeEditorTheme } from '../../shared/editorThemes'
 import type { PdfExportPagePayload } from '../../shared/pdfExportPayload'
 import { stripAtPageRules } from './pdfExportHtml'
 
@@ -88,10 +89,13 @@ export function buildPdfExportPageHtml(input: PdfExportPageAssemblyInput): strin
   // 值（否则强制亮色仍会带着暗色背景变量）。follow 保持既有跟随语义。
   const forcedTheme = options.theme === 'follow' ? undefined : options.theme
   const dark = forcedTheme === undefined ? payload.style.dark : forcedTheme === 'dark'
+  const editorTheme = normalizeEditorTheme(payload.style.editorTheme)
+  const editorThemeAttr = editorThemeHtmlAttr(editorTheme)
   const styleVars = forcedTheme === undefined
     ? payload.style.vars
     : Object.fromEntries(
-      Object.entries(payload.style.vars).filter(([name]) => !name.startsWith('--vscode-')),
+      Object.entries(payload.style.vars).filter(([name]) =>
+        !name.startsWith('--vscode-') && !(editorTheme !== 'default' && /^--h[1-6]-color$/.test(name))),
     )
   const varsBlock = [
     cssVarBlockOf(dark ? BASE_VARS_DARK : BASE_VARS_LIGHT),
@@ -120,7 +124,7 @@ export function buildPdfExportPageHtml(input: PdfExportPageAssemblyInput): strin
   ].join('; ')
   const bodyClass = dark ? 'vscode-dark' : 'vscode-light'
   return `<!DOCTYPE html>
-<html lang="${payload.locale}">
+<html lang="${payload.locale}"${editorThemeAttr}>
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
@@ -137,7 +141,7 @@ ${printAdaptCss(options)}
 </style>
 ${snippetCss !== '' ? `<style>\n${snippetCss}\n</style>` : ''}
 </head>
-<body class="${bodyClass}">
+<body class="${bodyClass}"${editorThemeAttr}>
 <div id="app" style="${readingFont}"></div>
 ${buildLocaleIslandHtml(payload.locale, LOCALE_MESSAGES[payload.locale])}
 <script nonce="${nonce}">window.__vsidianPdfExportInput = ${payloadJson};</script>

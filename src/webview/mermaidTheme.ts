@@ -66,3 +66,63 @@ export function buildDarkMermaidThemeVariables(palette: Partial<VscodeMermaidPal
     edgeLabelBackground: background,
   }
 }
+
+/** 内置「折光」主题的 Mermaid 色板（浅色 = 暖纸，深色 = 暗金；均满足 WCAG AA 可读性） */
+export function buildRefractionMermaidThemeVariables(dark: boolean): Record<string, string> {
+  if (dark) {
+    return {
+      background: '#1e1c1a',
+      primaryColor: '#2d261f',
+      primaryTextColor: '#e8dfd4',
+      primaryBorderColor: '#d5a673',
+      secondaryColor: '#242c25',
+      secondaryTextColor: '#e8dfd4',
+      secondaryBorderColor: '#8eb894',
+      tertiaryColor: '#312820',
+      tertiaryTextColor: '#e8dfd4',
+      tertiaryBorderColor: '#e2b27e',
+      mainBkg: '#2d261f',
+      nodeBorder: '#d5a673',
+      clusterBkg: '#24211e',
+      clusterBorder: '#3a352f',
+      lineColor: '#c4ab8e',
+      signalColor: '#e8dfd4',
+      signalTextColor: '#e8dfd4',
+      textColor: '#e8dfd4',
+      edgeLabelBackground: '#1e1c1a',
+      actorBkg: '#2d261f',
+      actorBorder: '#d5a673',
+      actorTextColor: '#e8dfd4',
+      noteBkgColor: '#312820',
+      noteBorderColor: '#e2b27e',
+      noteTextColor: '#e8dfd4',
+    }
+  }
+  return {
+    background: '#fdfbf7',
+    primaryColor: '#f5e5d5',
+    primaryTextColor: '#2b1d14',
+    primaryBorderColor: '#c8763a',
+    secondaryColor: '#e8efe5',
+    secondaryTextColor: '#2b1d14',
+    secondaryBorderColor: '#6a9468',
+    tertiaryColor: '#f6ebd8',
+    tertiaryTextColor: '#2b1d14',
+    tertiaryBorderColor: '#b88446',
+    mainBkg: '#f5e5d5',
+    nodeBorder: '#c8763a',
+    clusterBkg: '#faf4ec',
+    clusterBorder: '#e2d3c3',
+    lineColor: '#8c6950',
+    signalColor: '#2b1d14',
+    signalTextColor: '#2b1d14',
+    textColor: '#2b1d14',
+    edgeLabelBackground: '#fdfbf7',
+    actorBkg: '#f5e5d5',
+    actorBorder: '#c8763a',
+    actorTextColor: '#2b1d14',
+    noteBkgColor: '#f6ebd8',
+    noteBorderColor: '#b88446',
+    noteTextColor: '#2b1d14',
+  }
+}

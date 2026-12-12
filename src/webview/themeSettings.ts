@@ -196,6 +196,11 @@ export class ThemeSelectionSection {
       group.setAttribute('tabindex', '-1')
     }
 
+    const hint = document.createElement('p')
+    hint.className = 'vsidian-addons-group-description'
+    hint.textContent = t('appearance.diagramTheme.hint')
+    group.append(hint)
+
     // 首选不可用回落提示（保留首选的回显——不静默换主题；#535 后退役的
     // 退役历史值同样按「未知首选不可用」呈现）
     if (state && state.preferred !== DEFAULT_THEME_ID && !state.preferredAvailable) {

@@ -153,6 +153,7 @@ vsidian/
     │   ├── docStyle.ts                # 文档样式收集/改写核心与身份键（纯逻辑）
     │   ├── editorGuard.ts             # 默认编辑器守护共享纯逻辑
     │   ├── editOrigin.ts              # T03可选编辑来源元数据
+    │   ├── editorThemes.ts            # 内置编辑器视觉主题元数据
     │   ├── findOptions.ts             # 查找选项三开关单一事实源
     │   ├── formatOperations.ts        # 格式操作注册清单
     │   ├── frontmatterTable.ts        # frontmatter 表格化纯逻辑
@@ -242,7 +243,7 @@ vsidian/
         ├── addonViewIdentity.ts          # 编辑器实例身份状态字段
         ├── addonViews.ts                 # 页面级视图句柄注册表
         ├── anchorFlash.ts                # 跳转目标高亮装饰状态
-        ├── appearanceSettings.ts         # 外观分页与预设主题
+        ├── appearanceSettings.ts         # 外观分页五页签按作用分流
         ├── backlinkGrouping.ts           # 反链面板分组排序过滤纯函数
         ├── backlinkPanel.ts              # 反链面板 DOM 与四态渲染（#197）
         ├── behaviorQueryBuilder.ts       # 行为筛选积木查询编辑器
@@ -267,6 +268,9 @@ vsidian/
         ├── diagramPopup.ts               # 图表弹窗全屏浮层
         ├── diagramPopupGeometry.ts       # 弹窗几何纯函数
         ├── docStyleLoader.ts             # 文档样式装载器（产物生命周期）
+        ├── editorThemeDom.ts             # 编辑器主题DOM根属性同步
+        ├── editorThemes.css              # 内置编辑器双态主题样式
+        ├── editorThemeSettings.ts        # 编辑器主题单选页签体
         ├── embedCard.ts                  # Reading 嵌入卡片管理器
         ├── embedSlots.ts                 # 混排嵌入识别配对与DOM提升纯逻辑
         ├── exportSettings.ts             # 独立导出设置分页
@@ -402,7 +406,7 @@ vsidian/
         ├── targetTip.ts                  # 跳转目标提示：浮层不将现时的目标位置浮标
         ├── taskToggle.ts                 # 任务勾选解析纯函数（#9）
         ├── textRefView.ts                # 文本只读视图（虚拟化着色渲染）
-        ├── themeSettings.ts              # 统一主题单选页签
+        ├── themeSettings.ts              # 图表主题单选页签体
         ├── toast.css                     # 轻提示主题与公开样式变量
         ├── toast.ts                      # 编辑器独立轻提示通道
         ├── tooltipCard.css               # 悬停提示共享样式

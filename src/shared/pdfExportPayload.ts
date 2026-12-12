@@ -12,6 +12,8 @@
 //
 // 零依赖（webview 与宿主两端共用，不引 node:/DOM API）。
 
+import type { EditorThemeId } from './editorThemes'
+
 /** 参与导出的文档条目（主文档 + 每个成功预取的嵌入目标一份） */
 export interface PdfExportDocEntry {
   /** 规范绝对身份（`/` 分隔；嵌入目标 B 的原文档身份——资源以它解析） */
@@ -51,6 +53,8 @@ export interface PdfExportEmbedPrefetchFailure {
 /** 阅读样式快照：编辑器面板 webview 的主题变量计算值 + 阅读正文外观 */
 export interface PdfExportStyleSnapshot {
   dark: boolean
+  /** 编辑器内置视觉主题（可选向后兼容；缺省即 default） */
+  editorTheme?: EditorThemeId
   /** 主体 CSS 自定义属性计算值（--vscode-* 与 --h1-color 等引用族） */
   vars: Record<string, string>
   /** 阅读正文计算外观（导出页正文样式跟随） */

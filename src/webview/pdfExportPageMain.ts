@@ -14,7 +14,8 @@
 //   notifyHtmlResourceResult 进 hub。
 import './pdfExportPage.css'
 import { bootLocaleFromDocument } from './localeBoot'
-import { setMermaidDarkTheme } from './mermaidRender'
+import { normalizeEditorTheme } from '../shared/editorThemes'
+import { setMermaidDarkTheme, setMermaidEditorTheme } from './mermaidRender'
 import { evaluateExportReadiness, mountExportDocument, type PdfExportAssemblyHandle } from './pdfExportAssembly'
 import type { PdfExportPagePayload, PdfExportReadyState } from '../shared/pdfExportPayload'
 
@@ -39,7 +40,12 @@ function boot(): void {
     return
   }
   bootLocaleFromDocument()
-  setMermaidDarkTheme(payload.style.dark)
+  // 导出页可强制亮/暗覆盖（options.theme = light | dark），Mermaid 极性须以实际挂载的 body 类为准
+  const bodyClass = document.body.classList
+  const effectiveDark = bodyClass.contains('vscode-dark') ||
+    (bodyClass.contains('vscode-high-contrast') && !bodyClass.contains('vscode-light'))
+  setMermaidDarkTheme(effectiveDark)
+  setMermaidEditorTheme(normalizeEditorTheme(payload.style.editorTheme))
   g.__vsidianMermaidUri = payload.mermaidUri
   const resUrl = (src: string, sourceFsPath: string | undefined): string => {
     const q = new URLSearchParams({ src })

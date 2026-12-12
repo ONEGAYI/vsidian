@@ -593,18 +593,77 @@ try {
     const focus = await search.evaluate(el => ({ style: getComputedStyle(el).outlineStyle, width: getComputedStyle(el).outlineWidth }))
     assert.equal(focus.style, 'solid')
     assert.equal(focus.width, '2px')
-    // #231 外观合并分页：侧栏入口改「外观」，页签机制扩为三页签——
-    // CSS 片段（默认）/ 样式参考总表 / 详细查询（类目 + 分页 + 聚合搜索 + 导出）
+    // 外观分页按作用类型分五页签：
+    // 编辑器主题（默认）/ 图表主题 / CSS 片段 / 样式参考 / 详细查询
     await page.getByRole('button', { name: zhCn['appearance.title'], exact: true }).click()
     const refTabs = page.locator('.vsidian-style-ref-tab')
     await refTabs.first().waitFor()
-    assert.equal(await refTabs.count(), 4)
-    assert.equal(await refTabs.nth(0).textContent(), zhCn['cssSnippets.title'])
-    assert.equal(await refTabs.nth(1).textContent(), zhCn['styleRef.tabOverview'])
-    assert.equal(await refTabs.nth(2).textContent(), zhCn['styleRef.tabDetail'])
-    assert.equal(await refTabs.nth(3).textContent(), zhCn['appearance.themes'])
-    await refTabs.nth(3).click()
-    // #535 T08：内置单选只剩 default（旧预设已随内核退役）
+    assert.equal(await refTabs.count(), 5)
+    assert.equal(await refTabs.nth(0).textContent(), zhCn['appearance.editorTheme'])
+    assert.equal(await refTabs.nth(1).textContent(), zhCn['appearance.themes'])
+    assert.equal(await refTabs.nth(2).textContent(), zhCn['cssSnippets.title'])
+    assert.equal(await refTabs.nth(3).textContent(), zhCn['styleRef.tabOverview'])
+    assert.equal(await refTabs.nth(4).textContent(), zhCn['styleRef.tabDetail'])
+    assert.equal(await refTabs.nth(0).getAttribute('aria-selected'), 'true')
+    // 默认首签「编辑器主题」绘制层与交互：default + refraction，组头 palette 图标，切换持久化回显
+    const editorDefaultRadio = page.locator('.vsidian-appearance-editor-theme input[value=default]')
+    const editorRefractionRadio = page.locator('.vsidian-appearance-editor-theme input[value=refraction]')
+    assert.equal(await editorDefaultRadio.isVisible(), true)
+    assert.equal(await editorRefractionRadio.isVisible(), true)
+    assert.equal(await editorDefaultRadio.isChecked(), true)
+    const editorThemePaint = await editorDefaultRadio.evaluate(el => {
+      const h3 = el.closest('[role="tabpanel"]').querySelector('h3')
+      const headingBox = h3.getBoundingClientRect()
+      const icon = h3.querySelector('svg')
+      const iconBox = icon.getBoundingClientRect()
+      const range = document.createRange()
+      range.selectNodeContents([...h3.childNodes].find(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim()))
+      const headingStyle = getComputedStyle(h3)
+      return { width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height, fg: getComputedStyle(el).color,
+        bg: getComputedStyle(el).backgroundColor, heading: h3.textContent,
+        headingBorder: headingStyle.borderBottomWidth,
+        marginLeft: headingStyle.marginLeft, marginRight: headingStyle.marginRight,
+        iconWidth: iconBox.width, iconHeight: iconBox.height,
+        iconLeft: iconBox.left - headingBox.left,
+        textLeft: range.getBoundingClientRect().left - headingBox.left,
+        iconStroke: getComputedStyle(icon).stroke, iconFill: getComputedStyle(icon).fill }
+    })
+    assert.equal(editorThemePaint.width, 16)
+    assert.equal(editorThemePaint.height, 16)
+    assert.notEqual(editorThemePaint.fg, editorThemePaint.bg)
+    assert.equal(editorThemePaint.heading, zhCn['appearance.editorTheme'])
+    assert.equal(editorThemePaint.headingBorder, '1px')
+    assert.equal(editorThemePaint.marginLeft, '-20px')
+    assert.equal(editorThemePaint.marginRight, '-20px')
+    assert.equal(editorThemePaint.iconWidth, 16)
+    assert.equal(editorThemePaint.iconHeight, 16)
+    assert.equal(Math.round(editorThemePaint.iconLeft), 20)
+    assert.equal(Math.round(editorThemePaint.textLeft), 44)
+    assert.equal(editorThemePaint.iconStroke, expectedFg)
+    assert.equal(editorThemePaint.iconFill, 'none')
+    await editorRefractionRadio.check()
+    await page.waitForFunction(() => window.savedSettings['appearance.editorTheme'] === 'refraction', null, { timeout: 8000 })
+    assert.equal(await editorRefractionRadio.isChecked(), true)
+    // 设置页自身同步应用内置折光主题（绘制层：暖纸 / 暗金底色与侧栏色即时切换）
+    const settingsRefractionPaint = await page.evaluate(() => ({
+      attr: document.body.getAttribute('data-vsidian-editor-theme'),
+      bodyBg: getComputedStyle(document.body).backgroundColor,
+      sidebarBg: getComputedStyle(document.querySelector('.vsidian-settings-sidebar')).backgroundColor,
+    }))
+    assert.equal(settingsRefractionPaint.attr, 'refraction')
+    assert.equal(settingsRefractionPaint.bodyBg, theme === 'light' ? 'rgb(253, 251, 247)' : 'rgb(30, 28, 26)')
+    assert.equal(settingsRefractionPaint.sidebarBg, theme === 'light' ? 'rgb(248, 242, 234)' : 'rgb(24, 22, 20)')
+    await page.screenshot({ path: path.join(artifacts, `editor-theme-${theme}.png`) })
+    await editorDefaultRadio.check()
+    await page.waitForFunction(() => window.savedSettings['appearance.editorTheme'] === 'default', null, { timeout: 8000 })
+    const settingsRestoredPaint = await page.evaluate(() => ({
+      attr: document.body.getAttribute('data-vsidian-editor-theme'),
+      bodyBg: getComputedStyle(document.body).backgroundColor,
+    }))
+    assert.equal(settingsRestoredPaint.attr, null)
+    assert.equal(settingsRestoredPaint.bodyBg, theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(30, 30, 30)')
+    await refTabs.nth(1).click()
+    // #535 T08：图表主题页签内置单选只剩 default（旧预设已随内核退役）
     const defaultRadio = page.locator('.vsidian-appearance-presets input[value=default]')
     const retiredRadio = page.locator('.vsidian-appearance-presets input[value=retired-preset]')
     assert.equal(await defaultRadio.isVisible(), true)
@@ -645,32 +704,39 @@ try {
     assert.equal(await page.locator('[data-setting-key="appearance.mermaidTheme"]').count(), 0)
     await page.getByRole('button', { name: zhCn['appearance.title'], exact: true }).click()
     assert.equal(await defaultRadio.isChecked(), true, '重开外观页应回显已保存的 default')
+    await search.fill(zhCn['setting.editorTheme.title'])
+    const editorThemeResult = page.locator('.vsidian-settings-result').filter({ has: page.locator('strong', { hasText: zhCn['setting.editorTheme.title'] }) })
+    assert.equal(await editorThemeResult.count(), 1)
+    assert.match(await editorThemeResult.innerText(), new RegExp(escapeRegExp(zhCn['appearance.title'])))
+    await editorThemeResult.click()
+    assert.equal(await refTabs.nth(0).getAttribute('aria-selected'), 'true')
+    assert.equal(await editorDefaultRadio.isVisible(), true, '搜索定位应进入编辑器主题页签')
     await search.fill(zhCn['setting.theme.title'])
     const presetResult = page.locator('.vsidian-settings-result').filter({ hasText: zhCn['setting.theme.title'] })
     assert.equal(await presetResult.count(), 1)
     assert.match(await presetResult.innerText(), new RegExp(escapeRegExp(zhCn['appearance.title'])))
     await presetResult.click()
-    assert.equal(await refTabs.nth(3).getAttribute('aria-selected'), 'true')
-    assert.equal(await defaultRadio.isVisible(), true, '搜索定位应进入主题页签')
-    await refTabs.nth(0).click()
-    // 默认落 CSS 片段页签：总表与详细查询面板均隐藏；进「样式参考」总表后
+    assert.equal(await refTabs.nth(1).getAttribute('aria-selected'), 'true')
+    assert.equal(await defaultRadio.isVisible(), true, '搜索定位应进入图表主题页签')
+    await refTabs.nth(2).click()
+    // 落 CSS 片段页签：总表与详细查询面板均隐藏；进「样式参考」总表后
     // 总表可见、详细查询仍隐藏；页签 pill 形态（绘制层）
     assert.equal(await page.locator('.vsidian-style-ref-overview').isVisible(), false)
     assert.equal(await page.locator('.vsidian-style-ref-detail').isVisible(), false)
-    const tabPaint = await refTabs.nth(1).evaluate(el => ({ radius: getComputedStyle(el).borderRadius }))
+    const tabPaint = await refTabs.nth(3).evaluate(el => ({ radius: getComputedStyle(el).borderRadius }))
     assert.equal(tabPaint.radius, '999px')
-    await refTabs.nth(1).click()
+    await refTabs.nth(3).click()
     await page.waitForFunction(() => window.styleRefRequests >= 1, null, { timeout: 8000 })
     await page.locator('.vsidian-style-ref-vars').waitFor()
-    assert.equal(await refTabs.nth(1).getAttribute('aria-selected'), 'true')
-    assert.equal(await refTabs.nth(0).getAttribute('aria-selected'), 'false')
+    assert.equal(await refTabs.nth(3).getAttribute('aria-selected'), 'true')
+    assert.equal(await refTabs.nth(2).getAttribute('aria-selected'), 'false')
     assert.equal(await page.locator('.vsidian-style-ref-overview').isVisible(), true)
     assert.equal(await page.locator('.vsidian-style-ref-detail').isVisible(), false)
-    await refTabs.nth(2).click()
-    assert.equal(await refTabs.nth(2).getAttribute('aria-selected'), 'true')
-    assert.equal(await refTabs.nth(1).getAttribute('aria-selected'), 'false')
+    await refTabs.nth(4).click()
+    assert.equal(await refTabs.nth(4).getAttribute('aria-selected'), 'true')
+    assert.equal(await refTabs.nth(3).getAttribute('aria-selected'), 'false')
     assert.equal(await page.locator('.vsidian-style-ref-overview').isVisible(), false)
-    const activeTabPaint = await refTabs.nth(2).evaluate(el => getComputedStyle(el).backgroundColor)
+    const activeTabPaint = await refTabs.nth(4).evaluate(el => getComputedStyle(el).backgroundColor)
     assert.equal(activeTabPaint, theme === 'light' ? 'rgb(224, 228, 235)' : 'rgb(55, 61, 73)')
     // #155 跟进（绘制层）：详细查询页签下主区收起滚动，类目栏与条目列表各自
     // 独立 overflow；过滤/搜索/导出工具行固定在列表滚动区之外
@@ -691,10 +757,10 @@ try {
     assert.equal(refScrollProbe.listOverflow, 'auto')
     assert.equal(refScrollProbe.barAboveList, true, '工具行应固定在列表滚动区之外')
     // 页签往返：切回总表主区恢复整块滚动，再进详细查询恢复内部滚动
-    await refTabs.nth(1).click()
+    await refTabs.nth(3).click()
     assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.vsidian-settings-main')).overflowY), 'auto')
     assert.equal(await page.locator('.vsidian-style-ref-overview').isVisible(), true)
-    await refTabs.nth(2).click()
+    await refTabs.nth(4).click()
     assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.vsidian-settings-main')).overflowY), 'hidden')
     const catsNav = page.locator('.vsidian-style-ref-cats')
     await catsNav.waitFor()
@@ -735,12 +801,12 @@ try {
     await page.getByRole('button', { name: zhCn['styleRef.exportJson'], exact: true }).click()
     assert.equal(await page.evaluate(() => window.sentMessages.some(m => m.kind === 'styleRef.export')), true)
     await page.screenshot({ path: path.join(artifacts, `settings-${theme}-style-ref.png`) })
-    // #231：CSS 片段为外观分页第一页签；远程缓存说明为 callout 形态
+    // CSS 片段为外观分页第三页签；远程缓存说明为 callout 形态
     // （左强调条 + 圆角色底，绘制层）。页签选择会话内记忆（PR #346）：
-    // 用例此前停在「详细查询」，侧栏重入外观后保持该页签——显式点回
-    // 第一页签再断言 callout
+    // 用例此前停在「详细查询」，侧栏重入外观后保持该页签——显式点到
+    // 「CSS 片段」页签再断言 callout
     await page.getByRole('button', { name: zhCn['appearance.title'], exact: true }).click()
-    await page.locator('.vsidian-style-ref-tab').nth(0).click()
+    await page.locator('.vsidian-style-ref-tab').nth(2).click()
     const remoteNote = page.locator('.vsidian-css-snippets-remote-note')
     await remoteNote.waitFor()
     const calloutPaint = await remoteNote.evaluate(el => {
@@ -861,7 +927,7 @@ try {
       main: getComputedStyle(document.querySelector('.vsidian-settings-main')).overflowY,
     })), { sidebar: 'visible', main: 'auto' })
     await page.getByRole('button', { name: zhCn['appearance.title'], exact: true }).click()
-    await page.locator('.vsidian-style-ref-tab').nth(2).click()
+    await page.locator('.vsidian-style-ref-tab').nth(4).click()
     assert.equal(await page.evaluate(() =>
       getComputedStyle(document.querySelector('.vsidian-settings-main')).overflowY), 'auto',
     '窄屏下详细查询页签应恢复整页滚动')
