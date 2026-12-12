@@ -112,7 +112,8 @@ vsidian/
     │   ├── wikilinkBlockSource.ts        # 块联想宿主查询编排
     │   ├── wikilinkHeadingSource.ts      # 标题联想宿主查询编排
     │   ├── wikilinkTarget.ts             # 宿主侧双链目标解析纯逻辑（#11）
-    │   └── workspaceFilesSidebar.ts      # 左栏文件管理宿主
+    │   ├── workspaceFilesSidebar.ts      # 左栏文件管理宿主
+    │   └── workspaceImage.ts             # 图片目标读取与资源地址生成
     ├── pdfExecutor/ # PDF 本机执行端扩展
     │   ├── extension.ts     # PDF 执行端扩展入口
     │   ├── package.json     # PDF 执行端清单模板

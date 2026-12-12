@@ -31,7 +31,6 @@ import {
   appendImageVersionStamp,
   classifyImageTarget,
   classifyLinkTarget,
-  imageBlockReasonOf,
   linkPathTextOf,
   type ImageResolution,
   type LinkContext,
@@ -105,6 +104,7 @@ import type { CssSnippetService } from './cssSnippetService'
 import { vaultIdentityToFsPath, type VaultIndexService } from './vaultIndexService'
 import type { IndexMaintenance } from './vaultIndexMaintenance'
 import { ImageRefreshCoordinator } from './imageRefreshCoordinator'
+import { resolveWorkspaceImage, statImageTarget } from './workspaceImage'
 import { admitHoverWatch, connectHoverEvents, HoverRefreshCoordinator, shouldForwardHoverDocChange } from './hoverRefreshCoordinator'
 import { selectTextWatchEvictions } from '../shared/hoverRefresh'
 import { escapeGlobFilenameLiteral } from '../shared/globLiteral'
@@ -1795,19 +1795,7 @@ export function createTextEditorProvider(
   const IMAGE_EVENT_LOG_LIMIT = 8 // 环形上限（RENAME_LOG_LIMIT 同形态）：会话生命周期内无界增长
   const imageRefresh = new ImageRefreshCoordinator(
     {
-      statTarget: async (fsPath) => {
-        try {
-          const st = await vscode.workspace.fs.stat(vscode.Uri.file(fsPath))
-          if ((st.type & vscode.FileType.File) === 0) {
-            return { kind: 'missing' } as const
-          }
-          return { kind: 'ok', mtimeMs: st.mtime, size: st.size } as const
-        } catch (err) {
-          return isFileNotFound(err)
-            ? ({ kind: 'missing' } as const)
-            : ({ kind: 'inaccessible' } as const)
-        }
-      },
+      statTarget: (fsPath) => statImageTarget(vscode.Uri.file(fsPath)),
       resolveTarget: () => null, // 各会话按自身 linkCtx 覆盖（openEntry 注入）
       invalidateTarget: (fsPath) => {
         imageRefreshEvents.push(fsPath)
@@ -4468,8 +4456,7 @@ export function createTextEditorProvider(
           }
         }
         return resolveWorkspaceImage(
-          src,
-          sourceCtx,
+          classifyImageTarget(src, sourceCtx),
           webviewPanel.webview,
           imageRefresh.versions,
           entry.session.getImageGeneration(),
@@ -5114,8 +5101,7 @@ export function createTextEditorProvider(
                   },
                   resolveImage: (src) =>
                     resolveWorkspaceImage(
-                      src,
-                      bLinkCtx,
+                      classifyImageTarget(src, bLinkCtx),
                       webviewPanel.webview,
                       imageRefresh.versions,
                       bEntry.session.getImageGeneration(),
@@ -7728,67 +7714,6 @@ async function revealLinkAnchor(
       const lfOffset = new NewlineCoordinator(doc.getText()).hostOffsetToLf(offset.offset)
       ready.entry.session.postToPanel(ready.sessionId, { kind: 'view.locate', offset: lfOffset })
     }
-  }
-}
-
-/**
- * 工作区图片解析（#10；#201 升级）：白名单分类 → stat 三态探测（保留
- * mtime/size 进版本表——不再只验存在性；FileNotFound=not-found，其他失败
- * =inaccessible 不冒充删除）→ asWebviewUri 拼 `?v=<代次>` 缓存击穿参数
- * （版本表已观测变化代次，单调递增；webview 资源服务不承诺无缓存——
- * buildSnippetLinkList 同款防御）。本地与远程（SSH）工作区同通道——
- * webview 资源服务按远程权威路由（真实远程宿主表现属 #15 人工验证项）。
- * #208：generation 为会话资源代次（手动刷新自增；0 = 未刷新初值），URI
- * 戳取「版本表观测代次 + 会话代次」之和——两个失效源（自动观测 / 手动
- * 刷新）任一推进，和必换新（CSP 匹配不含 query，不受影响）。仅工作区
- * 相对路径图源经此通道——HTTPS 直连不经宿主，无代次语义。
- */
-async function resolveWorkspaceImage(
-  src: string,
-  ctx: LinkContext,
-  webview: vscode.Webview,
-  versions: ImageVersionTable,
-  generation: number,
-  sourceImageAlias?: (uri: vscode.Uri) => vscode.Uri | undefined,
-): Promise<ImageResolution> {
-  const target = classifyImageTarget(src, ctx)
-  if (target.kind === 'blocked') {
-    return {
-      ok: false,
-      reason: imageBlockReasonOf(target),
-      detail: target.scheme ?? target.detail,
-    }
-  }
-  const uri = vscode.Uri.file(target.fsPath)
-  let stat: vscode.FileStat
-  try {
-    stat = await vscode.workspace.fs.stat(uri)
-  } catch (err) {
-    if (isFileNotFound(err)) {
-      versions.recordMissing(target.fsPath)
-      return { ok: false, reason: 'not-found', detail: target.fsPath, fsPath: target.fsPath }
-    }
-    // SSH 断连/权限错误等不可访问：不得冒充文件删除（#194 图片节）
-    return { ok: false, reason: 'inaccessible', detail: target.fsPath, fsPath: target.fsPath }
-  }
-  if ((stat.type & vscode.FileType.File) === 0) {
-    // 目录等非普通文件：按找不到处理（不是可呈现的图片目标）
-    versions.recordMissing(target.fsPath)
-    return { ok: false, reason: 'not-found', detail: target.fsPath, fsPath: target.fsPath }
-  }
-  const { generation: observed } = versions.recordObservation(target.fsPath, {
-    mtimeMs: stat.mtime,
-    size: stat.size,
-  })
-  return {
-    ok: true,
-    // 戳 = 版本表观测代次 + 会话代次（两个单调失效源之和）：自动观测与
-    // 手动刷新任一推进，和必增大——URI 换新即击穿 webview 资源缓存
-    src: appendImageVersionStamp(
-      webview.asWebviewUri((target.kind === 'workspace' && sourceImageAlias?.(uri)) || uri).toString(),
-      observed + generation,
-    ),
-    fsPath: target.fsPath,
   }
 }
 
