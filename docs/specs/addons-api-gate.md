@@ -135,6 +135,13 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **按围栏来源读取与授权重锚**（V04 / [#796](https://github.com/ONEGAYI/vsidian/issues/796)，2026-12-12）：功能提交 `1b75e1f6d2497d917750869be93a5ed8efc7c996` 增加 `renderer-references` 条目。旧锚 `28fd66b6` 从 Git 对象复验通过，候选比较仅报告 `renderers-register` 三处声明变化：`AddonRenderersFacet.references`、`AddonRendererRegistration.usesSource` 和取图第三参数、`AddonRendererMountContext.source`（`out/test/v04/preanchor.json`）。这些均为可选项；未选择的提供者仍使用原调用方式。按字节冻结规则从功能提交重新发射 bootstrap 基线，复验及十项兼容检查通过（41 条目、7 组、25 个签名模块）。保留 9 条版本台账、1.8.0 版本常量与原检查规则，新增能力列入 Unreleased。
 
+**围栏来源与自绘设置控件的组合重锚**（V04 / #796、V09 / #799，2026-12-12）：以合并提交 `9b2b985bf8ba5147357dca055435158ae28d83e2` 为 bootstrap 锚点，同时保护 `renderer-references` 和 `page-settings-controls`。两份旧基线均从 Git 对象复验通过；组合实现与它们的差异仅触发签名文本检查：
+
+- 相对 V09（`ab2b3623`），V04 扩展 `AddonRenderersFacet`、`AddonRendererRegistration` 和 `AddonRendererMountContext`，新增的来源能力与取图参数均为可选项。
+- 相对 V04（`1b75e1f6`），V09 为 `VsidianAddonPageSdk` 增加可选的 `settingsControls`。
+
+两份原始比较报告为 `out/test/merge-v04-v09/preanchor-v09.json` 与 `preanchor-v04.json`。按字节冻结规则单独发射组合基线（42 条目、7 组、26 个签名模块），保留 9 条版本记录与原有检查规则。两项能力均列入 Unreleased，已发行 API 仍为 1.8.0。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
