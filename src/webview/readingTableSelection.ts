@@ -1,4 +1,5 @@
 import { readReadingTableCells, READING_TABLE_SELECTOR } from './readingTable'
+import { READING_TABLE_HEADER_STUCK_CLASS } from './readingTableStickyHeader'
 import {
   normalizeTableRegion, serializeTableRegionCells, TABLE_REGION_CLASSES, tableRegionCellClasses, type TableRegion,
 } from './tableRegion'
@@ -11,6 +12,8 @@ const REGION_ACTIVE = 'vsidian-reading-table-region-active'
 export class ReadingTableSelection {
   private readonly listeners = new AbortController()
   private anchor: { cell: HTMLTableCellElement; table: HTMLTableElement } | null = null
+  private lastPoint: { x: number; y: number } | null = null
+  private scrollPending = false
   private selected: { table: HTMLTableElement; region: TableRegion } | null = null
   private painted: HTMLTableCellElement[] = []
 
@@ -19,6 +22,7 @@ export class ReadingTableSelection {
     const doc = root.ownerDocument
     doc.addEventListener('pointerdown', this.onDown, { capture: true, signal })
     doc.addEventListener('mousemove', this.onMove, { capture: true, signal })
+    doc.addEventListener('scroll', this.onScroll, { capture: true, passive: true, signal })
     doc.addEventListener('pointerup', this.onUp, { signal })
     doc.addEventListener('pointercancel', this.clear, { signal })
     doc.addEventListener('selectionchange', this.onSelectionChange, { signal })
@@ -40,6 +44,7 @@ export class ReadingTableSelection {
 
   clear = (): void => {
     this.anchor = null
+    this.lastPoint = null
     this.clearPaint()
   }
 
@@ -61,17 +66,20 @@ export class ReadingTableSelection {
         event.target.closest('.vsidian-embed-card, .vsidian-reading-html, input, textarea, button, select')) return
     const cell = event.target.closest<HTMLTableCellElement>('td, th')
     const table = cell?.closest<HTMLTableElement>('table')
-    if (cell && table?.matches(READING_TABLE_SELECTOR)) this.anchor = { cell, table }
+    if (cell && table?.matches(READING_TABLE_SELECTOR)) {
+      this.anchor = { cell, table }
+      this.lastPoint = { x: event.clientX, y: event.clientY }
+    }
   }
 
-  private readonly onMove = (event: MouseEvent): void => {
-    if (!this.anchor || !(event.buttons & 1)) return
+  private updateAtTarget(target: EventTarget | null): void {
+    if (!this.anchor) return
     const { cell, table } = this.anchor
-    if (!(event.target instanceof Element) || !table.contains(event.target)) {
+    if (!(target instanceof Element) || !table.contains(target)) {
       this.clear()
       return
     }
-    const end = event.target.closest<HTMLTableCellElement>('td, th')
+    const end = target.closest<HTMLTableCellElement>('td, th')
     if (end?.closest('table') !== table) return
     if (end === cell) {
       this.clearPaint()
@@ -101,9 +109,54 @@ export class ReadingTableSelection {
     }
   }
 
+  private readonly onMove = (event: MouseEvent): void => {
+    if (!this.anchor || !(event.buttons & 1)) return
+    this.lastPoint = { x: event.clientX, y: event.clientY }
+    this.updateAtTarget(event.target)
+  }
+
+  private readonly onScroll = (event: Event): void => {
+    if (!this.anchor || !this.lastPoint) return
+    const doc = this.root.ownerDocument
+    const target = event.target
+    if (target !== doc && !(target instanceof Node && target.contains(this.anchor.table))) return
+    if (this.scrollPending) return
+    this.scrollPending = true
+    // 等同步 scroll 监听（含 ReadingTableStickyHeader 刷新表头平移）全部落定后再命中。
+    queueMicrotask(() => {
+      this.scrollPending = false
+      if (!this.anchor || !this.lastPoint) return
+      const hit = this.hitOnScroll(doc, this.lastPoint.x, this.lastPoint.y, this.anchor.table)
+      if (hit) this.updateAtTarget(hit)
+    })
+  }
+
+  private hitOnScroll(doc: Document, x: number, y: number, table: HTMLTableElement): Element | null {
+    if (typeof doc.elementsFromPoint === 'function') {
+      const stack = doc.elementsFromPoint(x, y)
+      // 冻结表头（thead.vsidian-reading-table-header-stuck）通过平移盖在表体上方，
+      // 滚屏拖选穿透它取其下方的真实 tbody 单元格，避免终点被困在表头第 0 行。
+      let stuckFallback: Element | null = null
+      for (const el of stack) {
+        if (!table.contains(el)) continue
+        const cell = el.closest<HTMLTableCellElement>('td, th')
+        if (!cell || cell.closest('table') !== table) continue
+        if (cell.closest(`thead.${READING_TABLE_HEADER_STUCK_CLASS}`)) {
+          stuckFallback ??= cell
+          continue
+        }
+        return cell
+      }
+      if (stuckFallback) return stuckFallback
+      return stack[0] ?? null
+    }
+    return typeof doc.elementFromPoint === 'function' ? doc.elementFromPoint(x, y) : null
+  }
+
   private readonly onUp = (event: PointerEvent): void => {
     if (!this.anchor || event.pointerType !== 'mouse') return
     this.anchor = null
+    this.lastPoint = null
     if (this.selected) this.root.ownerDocument.getSelection()?.removeAllRanges()
   }
 

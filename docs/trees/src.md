@@ -342,6 +342,7 @@ vsidian/
         ├── liveCalloutWrap.ts            # Callout wrapper 容器扩展
         ├── liveCodeCard.ts               # Live 代码块卡片装饰
         ├── liveDecorations.ts            # 语法树驱动 Live 装饰（#8）
+        ├── liveDragScrollSelection.ts    # Live 拖选静止滚屏的选区跟随
         ├── liveEmbed.ts                  # Live 嵌入装饰与源码显隐
         ├── liveEntities.ts               # 实时预览字符实体显隐
         ├── liveGitGutter.ts              # 实时预览 Git 装订线
@@ -393,6 +394,7 @@ vsidian/
         ├── quickActionState.ts           # 快速操作状态判定
         ├── readingBlocks.ts              # markdown-it 阅读块切分
         ├── readingCodeCard.ts            # 阅读代码块卡片增强
+        ├── readingDragScrollSelection.ts # Reading 拖选静止滚屏的选区跟随
         ├── readingFind.ts                # 阅读查找源坐标与字符高亮
         ├── readingFindSource.ts          # 阅读查找只读源码浮层
         ├── readingHorizontalScroll.ts    # 阅读视口横向滚动条

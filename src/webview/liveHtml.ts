@@ -713,10 +713,17 @@ export function prepareHtmlWidgetContent(
   opts: HtmlWidgetContentOptions = {},
 ): void {
   prepareHtmlWidgetResources(content, view, opts.protected === true)
-  // #742 干净单击判定：记下左键按下点，抬起点位移超过阈值即为拖选（只选中文字，不跳转）
-  let press: { x: number; y: number } | null = null
+  // #742 干净单击判定：记下左键按下点与滚动偏移，抬起点位移超阈值或发生滚屏即为拖选（不跳转）
+  let press: { x: number; y: number; scrollTop: number; scrollLeft: number } | null = null
   content.addEventListener('mousedown', (event) => {
-    press = event.button === 0 && !event.altKey ? { x: event.clientX, y: event.clientY } : null
+    press = event.button === 0 && !event.altKey
+      ? {
+          x: event.clientX,
+          y: event.clientY,
+          scrollTop: view?.scrollDOM.scrollTop ?? 0,
+          scrollLeft: view?.scrollDOM.scrollLeft ?? 0,
+        }
+      : null
   })
   content.addEventListener('click', (event) => {
     const target = event.target
@@ -727,8 +734,11 @@ export function prepareHtmlWidgetContent(
     if (embed && content.contains(embed)) return
     event.preventDefault() // 不意外跳转（任何情形都不让 webview 原生导航接管）
     const href = htmlLinkNavigationHref(anchor)
+    const scrolled = press !== null && view !== undefined &&
+      (Math.abs(view.scrollDOM.scrollTop - press.scrollTop) > 1 ||
+        Math.abs(view.scrollDOM.scrollLeft - press.scrollLeft) > 1)
     // Alt+单击是编辑器手势（添加光标），不作链接激活
-    if (opts.activateLink && href !== null && !event.altKey && htmlLinkClickIsClean(press, event)) {
+    if (opts.activateLink && href !== null && !event.altKey && !scrolled && htmlLinkClickIsClean(press, event)) {
       opts.activateLink(href)
     }
     press = null

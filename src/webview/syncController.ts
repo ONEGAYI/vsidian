@@ -310,6 +310,7 @@ import { ReadingTableLayout, READING_TABLE_SELECTOR } from './readingTable'
 import { ReadingTableStickyHeader, READING_TABLE_HEADER_STUCK_CLASS } from './readingTableStickyHeader'
 import { ReadingHorizontalScroll } from './readingHorizontalScroll'
 import { ReadingTableSelection } from './readingTableSelection'
+import { ReadingDragScrollSelection } from './readingDragScrollSelection'
 import { READING_MARKDOWN_CLASS_NAMES } from './readingMarkdown'
 import {
   BACKLINK_CLASS_NAMES,
@@ -844,6 +845,7 @@ export class WebviewSyncController {
   /** 阅读视图虚拟化控制器（#7：接管阅读容器的按需挂载/回收/锚点定位） */
   private readingView: VirtualReadingView | undefined
   private readingTableSelection: ReadingTableSelection | undefined
+  private readingDragScroll: ReadingDragScrollSelection | undefined
   private readingTableLayout: ReadingTableLayout | undefined
   private readingTableStickyHeader: ReadingTableStickyHeader | undefined
   private readingHorizontalScroll: ReadingHorizontalScroll | undefined
@@ -1554,6 +1556,8 @@ export class WebviewSyncController {
     setLiveEmbedCards(this.embedCards)
     const tableSelection = new ReadingTableSelection(this.readingContainer, () => this.view!.state.doc.toString())
     this.readingTableSelection = tableSelection
+    const readingDragScroll = new ReadingDragScrollSelection(this.readingContainer)
+    this.readingDragScroll = readingDragScroll
     const horizontalScroll = new ReadingHorizontalScroll(this.readingContainer)
     this.readingHorizontalScroll = horizontalScroll
     const tableLayout = new ReadingTableLayout(horizontalScroll)
@@ -1614,6 +1618,7 @@ export class WebviewSyncController {
       onLayoutChanged: () => {
         stickyHeader.refresh()
         horizontalScroll.refresh()
+        readingDragScroll.refresh()
         this.minimap?.schedule()
       },
     })
@@ -1664,6 +1669,9 @@ export class WebviewSyncController {
         return
       }
       event.preventDefault()
+      if (this.readingDragScroll?.consumeDragScrolled()) {
+        return
+      }
       const href = anchor.getAttribute('href')
       if (href === null) {
         return // 渲染层已净化的危险链接（无 href）
@@ -2468,6 +2476,8 @@ export class WebviewSyncController {
     this.readingView = undefined
     this.readingTableSelection?.dispose()
     this.readingTableSelection = undefined
+    this.readingDragScroll?.dispose()
+    this.readingDragScroll = undefined
     this.readingTableLayout?.dispose()
     this.readingTableLayout = undefined
     this.readingTableStickyHeader?.dispose()
@@ -4981,6 +4991,7 @@ export class WebviewSyncController {
     }
     const readingHadFocus = document.activeElement === this.readingContainer
     this.readingTableSelection?.clear()
+    this.readingDragScroll?.clear()
     // #571（T06）切离 Reading：隐藏阅读容器内的媒体暂停（块 DOM 常驻
     // display:none 不自动停——与切离 Live 对称；只停不释放，切回不重置）
     if (this.readingContainer) {

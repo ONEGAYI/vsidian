@@ -13,6 +13,7 @@ import { FM_SCAN_LIMIT, type SourceRange } from '../shared/markdownDoc'
 import { FM_CARD_CLASS_NAMES } from './frontmatterDecorations'
 // 与装饰模块互引，仅在打开或回流时读取 field。
 import { liveDecorationsField } from './liveDecorations'
+import { liveDragScrollSelection } from './liveDragScrollSelection'
 
 export const FM_POPOVER_CLASS_NAMES = {
   popover: 'vsidian-fm-popover',
@@ -408,6 +409,7 @@ function openFmPopover(view: EditorView, anchor: HTMLElement): void {
     doc,
     extensions: [
       yamlLanguage, syntaxHighlighting(classHighlighter), lineNumbers(), indentUnit.of('  '), history(),
+      liveDragScrollSelection,
       EditorView.editorAttributes.of({ class: 'vsidian-fm-pop-input' }),
       EditorView.contentAttributes.of({ 'aria-label': t('frontmatter.sourceLabel') }),
       keymap.of([

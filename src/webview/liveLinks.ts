@@ -25,6 +25,7 @@ import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } fr
 import type { SyntaxNode, Tree } from '@lezer/common'
 import { chainAt, visitRange, type SourceRange } from '../shared/markdownDoc'
 import { inlineCompositionSelection, inlineSourceTouchesRange, liveDecorationsField, selectionTouchesRange, type InlineCompositionSelection } from './liveDecorations'
+import { captureLivePointerPress, isCleanLivePointerClick, type LivePointerPress } from './liveDragScrollSelection'
 import { hitIntersectsRange, hitRangesOf, hitRevealField, type HitRange } from './hitReveal'
 import { applyPercentWidthOnImageLoad, IMAGE_CLASS_NAMES, type ImageResourceManager } from './imageResource'
 import { imageSizeAttrs, sameImageSize, splitAliasAndSize, type ImageSize } from '../shared/imageSize'
@@ -1050,7 +1051,7 @@ export function createLinkInteractions(opts: {
   toast?: (text: string, severity: 'neutral' | 'warning' | 'error', key?: string) => void
 }): Extension {
   const onMouseDown = makeLinkMouseDownHandler(opts.postActivate, opts.postActivateWikilink)
-  let pendingClick: { target: 'wikilink' | 'link'; pos: number; x: number; y: number } | null = null
+  let pendingClick: ({ target: 'wikilink' | 'link'; pos: number } & LivePointerPress) | null = null
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet
@@ -1150,13 +1151,16 @@ export function createLinkInteractions(opts: {
           // 无链接命中且不在网格内：正文默认行为（返回 false 不处理）。
           if (!rendered) return false
           const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
-          if (pos !== null) pendingClick = { target: rendered, pos, x: event.clientX, y: event.clientY }
+          if (pos !== null) {
+            pendingClick = { target: rendered, pos, ...captureLivePointerPress(view, event) }
+          }
           return false
         },
         mouseup(event: MouseEvent, view: EditorView) {
           const pending = pendingClick
           pendingClick = null
-          if (!pending || event.button !== 0 || event.altKey || !linkClickIsClean(pending, event)) return false
+          if (!pending || event.button !== 0 || event.altKey ||
+              !isCleanLivePointerClick(view, pending, event, LINK_CLICK_SLOP)) return false
           // #152：树驱动链接未命中再试宽松链接（行扫描；含 pos-1 边界重试）。
           // 嵌入（#217）与双链共享 wikilink 渲染类——渲染态点击目标同族，
           // 双链未命中再试嵌入激活
