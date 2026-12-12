@@ -155,6 +155,13 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 从功能提交 `3133797b727fbd58d305041ff1fdd872f08ed57b` 独立发射 bootstrap 基线，纳入 `renderer-aliases`，复验 43 条目、7 组、26 个签名模块与 9 条版本记录；兼容检查十项通过。新能力列入 Unreleased，保留 API 1.8.0、既有发行记录和检查规则。
 
+**围栏别名与系统工具路径的组合重锚**（V10 / #800，2026-12-12）：以合并提交 `4048e3a17228fd1b443f9f0499594c62a8d43b3d` 为 bootstrap 锚点，同时保护 `renderer-aliases` 与 `tool-paths`。两份旧基线均从原 Git 对象复验通过。组合后仅签名文本检查报告差异：
+
+- 相对 V11（`08d7cdfa`），V10 扩展 `AddonRenderersFacet`、`AddonRendererProviderInfo` 和 `selectEffectiveRenderers`，原精确匹配和按来源取图仍可使用。
+- 相对 V10（`3133797b`），V11 扩展 `AddonSetupContext` 和 `AddonSettingsControlsFacet`，涉及三处签名引用。原工具行不要求登记工具名。
+
+原始比较见 `out/test/merge-v10/preanchor-v11.json` 与 `preanchor-v10.json`。按字节冻结规则独立发射组合基线，含 44 条目、7 组、27 个声明模块。9 条版本记录、完整性清单、检查器和已发行 API 1.8.0 保持不变。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
