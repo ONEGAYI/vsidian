@@ -10,7 +10,8 @@ import { stat as localStat } from 'node:fs/promises'
 import { t } from '../shared/i18n'
 import { IMAGE_PASTE_LIMITS, type ImageExportFailReason, type ImageExportPayload } from '../shared/protocol'
 import { isImageFileExtension } from '../shared/imageRefresh'
-import { classifyImageTarget, type LinkContext } from './linkTarget'
+import type { LinkContext } from './linkTarget'
+import { imageTargetForRead } from './workspaceImage'
 
 export interface ImageExportOutcome {
   ok: boolean
@@ -105,7 +106,7 @@ export async function runImageExport(
     }
     source = vscode.Uri.file(fsPath)
   } else {
-    const target = classifyImageTarget(payload.src, linkCtx)
+    const target = await imageTargetForRead(payload.src, linkCtx)
     if (target.kind !== 'workspace') {
       // 外链/逃逸/空目标：webview 侧已禁用外链按钮，到达即异常载荷。
       finish({ ok: false, reason: 'invalid' })
