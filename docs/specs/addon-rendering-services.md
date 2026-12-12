@@ -76,6 +76,7 @@
 - 「管理权限」直达「设置 → 权限管理」内当前使用方的首条记录。权限按读取与执行分组。选择「扩大来源」后，宿主根据原始笔记推导可选目录或所属工作区文件夹，展示使用方、原始笔记、新范围和不变的目标；再次确认才保存。读取还可扩至当前宿主所有笔记。单文件无工作区选项。
 - [权限服务](../../src/host/permissionService.ts)保留 V02 的单篇记录与存储键。使用方、操作、来源、目标、执行宿主独立匹配；工作区范围固定到批准时所属的最具体文件夹。接入方使用 [同一宿主实例](../../src/host/permissionWiring.ts) 的 `find` 核验，`grant` 保存已确认的单篇授权，`onChange` 订阅撤销并用 `affects` 识别受影响任务；路径真实性和来源租约由使用方在访问时复核。此处是宿主内部接口；组件调用与程序执行由 V04、V12 分别接入。
 - 撤销先关读口，再保存。图片按授权编号撤下快照，在途候选换请求号重查。晚到的读取结果、授权确认和扩大来源确认均不能恢复旧权。保活页面重新可见时补送失效；同机其他窗口在查询或重新获焦时核对存储。保存失败恢复原状态并通知用户。
+- 在 VS Code 1.82.3 连续确认两个工具时，第二次保存成功后仍可能收到第一次写入的回显。原键读取兼容 V02 的记录数组，下一笔更新将记录与写入实例、递增序号放在同一份快照中。已处理的旧回显不会让第二项失效，也不能恢复已撤销的权限；另一窗口的新撤销即使与旧列表内容相同也会生效。
 - 复现：`npx vitest run test/unit/imageAccess.test.ts test/unit/imageResource.test.ts test/unit/settingsPage.test.ts` 覆盖范围、跨机、迟到结果与回滚；`node test/browser/run.mjs --suite=settingsPage,imageRefresh,imagePopup,imageEmbedParity` 核对明暗、窄窗和双语。以 `VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=#795` 运行 `npm run test:integration`。VS Code 1.82.3 上，A 嵌入 B 后同一张 79 px 外部图按「仅 B → 所属工作区 → 撤销 → 重开」分别画出 1、2、0、0 处。系统确认框以测试选项替代；真实 SSH 和系统交互见[人工清单](manual-verification.md)。
 
 #### V04 实施落档：围栏来源、读取与授权（[#796](https://github.com/ONEGAYI/vsidian/issues/796)）

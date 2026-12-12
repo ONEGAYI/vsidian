@@ -2,17 +2,14 @@ import * as vscode from 'vscode'
 import { hostname } from 'node:os'
 import { t } from '../shared/i18n'
 import type { PermissionRow } from '../shared/permissions'
-import { PermissionService, type PermissionGrant } from './permissionService'
+import { PermissionService, permissionStore } from './permissionService'
 
 /** 权限服务在执行宿主创建一次。沿用 V02 记录，不把机器身份交给 Webview 或登记设置同步。 */
 export function createPermissionWiring(context: vscode.ExtensionContext) {
-  const key = 'vsidian.imageAccess.v1'
   const host = [vscode.env.remoteName, hostname()].filter(Boolean).join(' · ')
   const identity = JSON.stringify([vscode.env.machineId, vscode.env.remoteName ?? null, hostname()])
-  const service = new PermissionService(identity, {
-    read: () => context.globalState.get<PermissionGrant[]>(key, []),
-    write: records => context.globalState.update(key, records),
-  }, source => vscode.workspace.getWorkspaceFolder(vscode.Uri.file(source))?.uri.fsPath)
+  const service = new PermissionService(identity, permissionStore(context.globalState),
+    source => vscode.workspace.getWorkspaceFolder(vscode.Uri.file(source))?.uri.fsPath)
 
   let testExpansion = false
   if (process.env.VSIDIAN_TEST_HOOKS === '1') {
