@@ -687,6 +687,72 @@ describe('#742 渲染区点击保护：判定矩阵', () => {
     expect(activated, 'Alt+单击是编辑器手势，不激活').toHaveLength(2)
   })
 
+  it('#816 受保护块级 HTML 链接按住后往返滚屏回原位，松手不得误激活；随后正常单击照常激活', () => {
+    const view = new EditorView({ extensions: [liveHtmlDocScope('ref:scroll-roundtrip')] })
+    const content = document.createElement('div')
+    content.innerHTML = '<div><a id="lnk" href="https://example.org/link">块级链接</a></div>'
+    const activated: string[] = []
+    try {
+      prepareHtmlWidgetContent(content, view, { protected: true, activateLink: (href) => activated.push(href) })
+      const link = content.querySelector('a')!
+      // 模拟按住链接原地滚出 +180 再滚回 0（净偏移为 0），随后松手触发 click
+      link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 20, clientY: 20 }))
+      view.scrollDOM.scrollTop = 180
+      view.scrollDOM.dispatchEvent(new Event('scroll'))
+      view.scrollDOM.scrollTop = 0
+      view.scrollDOM.dispatchEvent(new Event('scroll'))
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, clientX: 20, clientY: 20 }))
+      const blockedClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, clientX: 20, clientY: 20 })
+      link.dispatchEvent(blockedClick)
+      expect(blockedClick.defaultPrevented).toBe(true)
+      expect(activated, '往返滚动回原位后松手不得激活链接').toEqual([])
+
+      // 正向对照：随后干净单击仍正常激活
+      link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 20, clientY: 20 }))
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, clientX: 20, clientY: 20 }))
+      link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, clientX: 20, clientY: 20 }))
+      expect(activated, '随后正常单击应正常激活一次').toEqual(['https://example.org/link'])
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('#816 块级 HTML 链接所属内层滚动口往返滚动阻断激活，不相干兄弟滚动口不误伤正常单击', () => {
+    const outer = document.createElement('div')
+    const scroller = document.createElement('div')
+    const siblingScroller = document.createElement('div')
+    const content = document.createElement('div')
+    content.innerHTML = '<div><a href="https://example.org/inner">内层链接</a></div>'
+    scroller.append(content)
+    outer.append(scroller, siblingScroller)
+    document.body.append(outer)
+    const activated: string[] = []
+    try {
+      prepareHtmlWidgetContent(content, undefined, { protected: true, activateLink: (href) => activated.push(href) })
+      const link = content.querySelector('a')!
+
+      // 内层所属滚动口 0 -> 120 -> 0 往返滚动：应阻断
+      link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 16, clientY: 16 }))
+      scroller.scrollTop = 120
+      scroller.dispatchEvent(new Event('scroll'))
+      scroller.scrollTop = 0
+      scroller.dispatchEvent(new Event('scroll'))
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, clientX: 16, clientY: 16 }))
+      link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, clientX: 16, clientY: 16 }))
+      expect(activated, '所属内层滚动口发生往返滚动后不得激活').toEqual([])
+
+      // 不相干兄弟滚动口滚动：不得误拦正常单击
+      link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 16, clientY: 16 }))
+      siblingScroller.scrollTop = 200
+      siblingScroller.dispatchEvent(new Event('scroll'))
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, clientX: 16, clientY: 16 }))
+      link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, clientX: 16, clientY: 16 }))
+      expect(activated, '不相干兄弟滚动口滚动不应阻断正常单击').toEqual(['https://example.org/inner'])
+    } finally {
+      outer.remove()
+    }
+  })
+
   it('#742 卡内页内链接把原锚点交给宿主，DOM 仍保留文档作用域', () => {
     const view = new EditorView({ extensions: [liveHtmlDocScope('ref:test')] })
     const content = document.createElement('div')

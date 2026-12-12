@@ -7,6 +7,7 @@ import { defaultKeymap } from '@codemirror/commands'
 import { WebviewSyncController } from '../../src/webview/syncController'
 import { tableRegionField } from '../../src/webview/tableRegionSelection'
 import { TABLE_REGION_CLASSES } from '../../src/webview/tableRegion'
+import { LIVE_HTML_CLASS_NAMES } from '../../src/webview/liveHtml'
 import '../../src/webview/main.css'
 
 const hostMessages: unknown[] = []
@@ -117,6 +118,12 @@ Object.assign(window, {
   },
   readingLinkCoords() {
     const link = document.querySelector<HTMLElement>('.vsidian-view-reading a[href]')
+    if (!link) return null
+    const rect = link.getBoundingClientRect()
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+  },
+  liveHtmlLinkCoords() {
+    const link = document.querySelector<HTMLElement>(`.${LIVE_HTML_CLASS_NAMES.host} a[href]`)
     if (!link) return null
     const rect = link.getBoundingClientRect()
     return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }

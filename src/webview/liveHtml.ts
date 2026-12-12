@@ -707,23 +707,108 @@ export function htmlLinkClickIsClean(
   return press !== null && linkClickIsClean(press, click)
 }
 
+interface HtmlPointerPress {
+  readonly x: number
+  readonly y: number
+  scrolled: boolean
+  readonly scrollOrigins: Map<Element, { readonly top: number; readonly left: number }>
+  guard: AbortController | null
+}
+
+function collectHtmlScrollOrigins(
+  target: Element,
+  content: HTMLElement,
+  view: EditorView | undefined,
+): Map<Element, { readonly top: number; readonly left: number }> {
+  const origins = new Map<Element, { readonly top: number; readonly left: number }>()
+  const add = (el: Element | null | undefined): void => {
+    if (!el || origins.has(el)) return
+    origins.set(el, { top: el.scrollTop, left: el.scrollLeft })
+  }
+  for (let cur: Element | null = target; cur !== null; cur = cur.parentElement) add(cur)
+  for (let cur: Element | null = content; cur !== null; cur = cur.parentElement) add(cur)
+  add(content.ownerDocument.scrollingElement)
+  add(view?.scrollDOM)
+  return origins
+}
+
+function scrollOriginMoved(
+  el: Element,
+  origin: { readonly top: number; readonly left: number },
+): boolean {
+  return Math.abs(el.scrollTop - origin.top) > 1 || Math.abs(el.scrollLeft - origin.left) > 1
+}
+
+function anyHtmlScrollOriginMoved(
+  origins: Map<Element, { readonly top: number; readonly left: number }>,
+): boolean {
+  for (const [el, origin] of origins) {
+    if (scrollOriginMoved(el, origin)) return true
+  }
+  return false
+}
+
 export function prepareHtmlWidgetContent(
   content: HTMLElement,
   view: EditorView | undefined,
   opts: HtmlWidgetContentOptions = {},
 ): void {
   prepareHtmlWidgetResources(content, view, opts.protected === true)
-  // #742 干净单击判定：记下左键按下点与滚动偏移，抬起点位移超阈值或发生滚屏即为拖选（不跳转）
-  let press: { x: number; y: number; scrollTop: number; scrollLeft: number } | null = null
+  // #742/#816 干净单击判定：记下左键按下点并在手势期间监听实际所属滚动口，
+  // 一旦发生过滚动（含往返滚回原位）即粘住 scrolled，防止松手误激活链接。
+  let press: HtmlPointerPress | null = null
+  const stopGuard = (current: HtmlPointerPress | null): void => {
+    if (!current?.guard) return
+    current.guard.abort()
+    current.guard = null
+  }
   content.addEventListener('mousedown', (event) => {
-    press = event.button === 0 && !event.altKey
-      ? {
-          x: event.clientX,
-          y: event.clientY,
-          scrollTop: view?.scrollDOM.scrollTop ?? 0,
-          scrollLeft: view?.scrollDOM.scrollLeft ?? 0,
-        }
-      : null
+    stopGuard(press)
+    const target = event.target
+    if (event.button !== 0 || event.altKey || !(target instanceof Element)) {
+      press = null
+      return
+    }
+    const embed = target.closest(`[${NATIVE_EMBED_SCOPE_ATTR}]`)
+    if (embed && content.contains(embed)) {
+      press = null
+      return
+    }
+    const doc = content.ownerDocument
+    const win = doc.defaultView
+    const guard = new AbortController()
+    const { signal } = guard
+    const current: HtmlPointerPress = {
+      x: event.clientX,
+      y: event.clientY,
+      scrolled: false,
+      scrollOrigins: collectHtmlScrollOrigins(target, content, view),
+      guard,
+    }
+    press = current
+    const onScroll = (scrollEvent: Event): void => {
+      if (press !== current || current.scrolled) return
+      const scrollTarget = scrollEvent.target === doc
+        ? (doc.scrollingElement ?? doc.documentElement)
+        : scrollEvent.target instanceof Element ? scrollEvent.target : null
+      if (!scrollTarget) return
+      const origin = current.scrollOrigins.get(scrollTarget)
+      if (!origin || !scrollOriginMoved(scrollTarget, origin)) return
+      current.scrolled = true
+      stopGuard(current)
+    }
+    doc.addEventListener('scroll', onScroll, { capture: true, passive: true, signal })
+    // 兼容 view.scrollDOM 尚未挂入 document（或独立子树）的场景
+    view?.scrollDOM.addEventListener('scroll', onScroll, { passive: true, signal })
+    const endTracking = (): void => {
+      stopGuard(current)
+    }
+    doc.addEventListener('mouseup', endTracking, { capture: true, signal })
+    doc.addEventListener('pointercancel', endTracking, { capture: true, signal })
+    win?.addEventListener('blur', () => {
+      stopGuard(current)
+      if (press === current) press = null
+    }, { signal })
   })
   content.addEventListener('click', (event) => {
     const target = event.target
@@ -733,15 +818,15 @@ export function prepareHtmlWidgetContent(
     const embed = target.closest(`[${NATIVE_EMBED_SCOPE_ATTR}]`)
     if (embed && content.contains(embed)) return
     event.preventDefault() // 不意外跳转（任何情形都不让 webview 原生导航接管）
+    const current = press
+    press = null
+    stopGuard(current)
     const href = htmlLinkNavigationHref(anchor)
-    const scrolled = press !== null && view !== undefined &&
-      (Math.abs(view.scrollDOM.scrollTop - press.scrollTop) > 1 ||
-        Math.abs(view.scrollDOM.scrollLeft - press.scrollLeft) > 1)
+    const scrolled = current !== null && (current.scrolled || anyHtmlScrollOriginMoved(current.scrollOrigins))
     // Alt+单击是编辑器手势（添加光标），不作链接激活
-    if (opts.activateLink && href !== null && !event.altKey && !scrolled && htmlLinkClickIsClean(press, event)) {
+    if (opts.activateLink && href !== null && !event.altKey && !scrolled && htmlLinkClickIsClean(current, event)) {
       opts.activateLink(href)
     }
-    press = null
   })
 }
 

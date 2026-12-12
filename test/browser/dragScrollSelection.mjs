@@ -503,6 +503,55 @@ try {
     assert.equal(after.to, before.to, 'blur 后滚轮不得凭空扩展选区')
   })
 
+  await scenario('Live 受保护块级 HTML 链接按住原地往返滚屏回原位，松手不误激活且随后正常单击照常激活', {
+    doc: `<div><a href="https://example.org/link">Protected HTML Link</a></div>\n\n${LONG_DOC}`,
+  }, async (page) => {
+    // 初始把光标落在下方正文行，确保块级 HTML 以受保护渲染态呈现
+    const bodyOffset = (`<div><a href="https://example.org/link">Protected HTML Link</a></div>\n\n`).length + 5
+    await page.evaluate((o) => window.selectRange(o, o), bodyOffset)
+    await settle(page)
+    const pt = await page.evaluate(() => window.liveHtmlLinkCoords())
+    assert.ok(pt, '受保护块级 HTML 链接坐标必须可得')
+
+    await page.mouse.move(pt.x, pt.y)
+    await page.mouse.down()
+    await settle(page)
+    await page.mouse.wheel(0, 180)
+    await page.waitForTimeout(120)
+    await settle(page)
+    const mid = await page.evaluate(() => window.readEditor())
+    assert.ok(mid.scrollTop >= 80, `向下滚轮后应真实滚动，实际 scrollTop=${mid.scrollTop}`)
+
+    await page.mouse.wheel(0, -180)
+    await page.waitForTimeout(120)
+    await settle(page)
+    const back = await page.evaluate(() => window.readEditor())
+    assert.ok(back.scrollTop <= 2, `向上滚回后应回到顶部原位，实际 scrollTop=${back.scrollTop}`)
+
+    await page.mouse.up()
+    await settle(page)
+    const afterRoundTrip = await page.evaluate(() => window.readHostMessages())
+    const roundTripActivations = afterRoundTrip.filter((m) => m.kind === 'link.activate')
+    assert.equal(
+      roundTripActivations.length,
+      0,
+      `块级 HTML 链接按住滚出再滚回原位松手不得激活链接，实际消息 ${JSON.stringify(afterRoundTrip)}`,
+    )
+
+    // 正向对照：随后正常单击同一链接必须照常激活一次
+    const ptAgain = await page.evaluate(() => window.liveHtmlLinkCoords())
+    assert.ok(ptAgain, '正向对照时链接坐标必须可得')
+    await page.mouse.click(ptAgain.x, ptAgain.y)
+    await settle(page)
+    const afterCleanClick = await page.evaluate(() => window.readHostMessages())
+    const cleanActivations = afterCleanClick.filter((m) => m.kind === 'link.activate')
+    assert.equal(
+      cleanActivations.length,
+      1,
+      `正向对照：干净单击块级 HTML 链接必须激活一次，实际消息 ${JSON.stringify(afterCleanClick)}`,
+    )
+  })
+
   console.log(`\n[拖选滚屏] ${passed}/${total} 场景全部通过`)
 } finally {
   await browser.close()
