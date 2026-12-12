@@ -1351,10 +1351,11 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     semantics: {
       lifecycle: '每代 setup 一次登记。停用保留管理、预下载和目录监听；旧 enable 读取和订阅立即失效。故障或注册释放时中止管理操作，撤下全部订阅。移除需用户在宿主确认，不改功能开关。',
       coordinates: '清单按资源和精确版本列出平台、架构、兼容性、文件相对名、大小、SHA-256 及可选 HTTPS 来源。目录由用户在执行机选择，首选版本按机器保存。单包与整包 ZIP 仅包含本组件的已核准文件，不迁移授权、路径或设置。',
-      autoRules: '登记、目录变化和 check 都只检查本机。按手选版本优先、清单顺序兜底选择合格版本。缺包不自动联网；用户主动下载时可指定来源或自定义 HTTPS 根，未指定则按清单顺序尝试。不传下载目标时预取每种资源首个兼容版。',
+      autoRules: '登记、目录变化和 check 都只检查本机。按手选版本优先、清单顺序兜底选择合格版本。缺包不自动联网；用户主动下载时可指定来源或自定义 HTTPS 根，未指定则按清单顺序尝试。不传下载目标时预取每种资源首个兼容版。可选的 setCustomSource 为当前 setup 单独设置一个与清单不重名的 HTTPS 根，传 undefined 清除。页面控件与批量下载须显式指定该 ID；自定义源不参与自动选择，失败不回退。',
       errors: '操作失败返回 ok: false 及原因，不触发组件暂停。未声明的文件、越界或不完整的包不提供读取。下载及 ZIP 操作支持取消和分包进度，取消不回滚已完整提交的版本。回调异常归因至当前组件。',
     },
-    verification: ['test/unit/addonWiring.test.ts', 'test/unit/jiebaResourceService.test.ts', 'test/addonApi/publicApiConsumer.ts', 'test/integration/suite/addonStorageCases.ts'],
+    verification: ['test/unit/addonWiring.test.ts', 'test/unit/jiebaResourceService.test.ts', 'test/addonApi/publicApiConsumer.ts',
+      'test/unit/addonPageLoader.test.ts', 'test/integration/suite/addonStorageCases.ts', 'test/integration/suite/addonT02Cases.ts'],
     introduced: '#797（开发中）',
   },
   // ---- ⑥ 命令/菜单/界面 ----

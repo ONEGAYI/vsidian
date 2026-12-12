@@ -339,7 +339,8 @@ class PageControls implements AddonSettingsControlsFacet {
           queueMicrotask(() => {
             if (this.snapshot?.state !== state || resource !== options.resource) return
             this.invoke(element, () => notify({
-              ...state, versions: state.versions.map(({ sources: _, ...v }) => v),
+              host: state.host, remote: state.remote, directory: state.directory,
+              versions: state.versions.map(({ sources: _, ...v }) => v),
             }))
           })
         }
@@ -403,7 +404,9 @@ class PageControls implements AddonSettingsControlsFacet {
       actions.append(this.button(element, 'open', () => this.send({ action: 'open', ...target })),
         this.button(element, 'remove', () => this.send({ action: 'remove', ...target })))
     } else if (current.status !== 'incompatible') {
-      if (current.sources.length && (!options.source || current.sources.includes(options.source))) {
+      const available = options.source === undefined ? current.sources.length > 0 :
+        current.sources.includes(options.source) || options.source === state.customSourceId
+      if (available) {
         actions.append(this.button(element, 'download', () => this.send({ action: 'download', ...target, source: options.source })))
       }
       actions.append(this.button(element, 'import', () => this.send({ action: 'import', ...target })))

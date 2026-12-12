@@ -401,9 +401,73 @@ describe('运行资源：公开 setup/enable 经真实目录和 ZIP（#797）', 
     expect(await reader!.read('engine', file.name)).toMatchObject({ ok: false })
   })
 
+  it('自定义下载源按 setup 代次独立登记；停用时可按 ID 预下载全部，不参与自动回退', async () => {
+    enable(false)
+    const registration = register()
+    const entry = { id: 'custom', baseUrl: 'https://mirror.invalid/v1' }
+    const first = manager.setCustomSource!(entry)
+    entry.baseUrl = 'https://other.invalid/'
+    expect(await first).toMatchObject({ ok: true })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(await manager.download(target)).toEqual({ ok: false, reason: 'download-failed' })
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual([source.urls[file.name]])
+    vi.mocked(fetch).mockClear().mockImplementation(async () => new Response(bytes))
+    expect(await manager.download(undefined, { source: 'custom' })).toMatchObject({ ok: true })
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual(Array(2).fill('https://mirror.invalid/v1/' + file.name))
+    expect(await readFile(join(directory('2'), file.name))).toEqual(bytes)
+    const original = manager
+    register('fixture.other')
+    expect(await manager.download(target, { source: 'custom' })).toEqual({ ok: false, reason: 'download-failed' })
+    registration.dispose?.()
+    expect(await original.setCustomSource!(entry)).toEqual({ ok: false, reason: 'released' })
+    register()
+    expect(await manager.download(previous, { source: 'custom' })).toEqual({ ok: false, reason: 'download-failed' })
+    expect(await manager.download(target, { source: 'custom' })).toEqual({ ok: false, reason: 'download-failed' })
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('自定义下载源拒绝非法根和清单重名；更换、清除后旧 ID 不得触发网络或回退', async () => {
+    register()
+    const baseUrl = 'https://mirror.invalid/packs/'
+    for (const candidate of [
+      { id: 'cdn', baseUrl }, { id: ' ', baseUrl }, { id: baseUrl, baseUrl },
+      { id: 'custom', baseUrl: 'http://mirror.invalid/' }, { id: 'custom', baseUrl: 'bad url' },
+      { id: 'custom', baseUrl: 'https://user:pass@mirror.invalid/' },
+    ]) {
+      expect(await manager.setCustomSource!(candidate)).toEqual({ ok: false, reason: 'invalid-manifest' })
+    }
+    expect(await manager.setCustomSource!({ id: 'custom', baseUrl })).toMatchObject({ ok: true })
+    expect(await manager.setCustomSource!({ id: 'second', baseUrl })).toMatchObject({ ok: true })
+    expect(await manager.download(target, { source: 'custom' })).toEqual({ ok: false, reason: 'download-failed' })
+    expect(fetch).not.toHaveBeenCalled()
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('fake'))
+    expect(await manager.download(target, { source: 'second' })).toEqual({ ok: false, reason: 'download-failed' })
+    expect(await manager.setCustomSource!(undefined)).toMatchObject({ ok: true })
+    expect(await manager.download(target, { source: 'second' })).toEqual({ ok: false, reason: 'download-failed' })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledWith(baseUrl + file.name, expect.anything())
+  })
+
+  it('自定义下载源可同名换根；下载期间不能切换来源', async () => {
+    register()
+    const baseUrl = 'https://mirror.invalid/next'
+    const setting = { id: 'custom', baseUrl }
+    expect(await manager.setCustomSource!({ ...setting, baseUrl: 'https://old.invalid/' })).toMatchObject({ ok: true })
+    expect(await manager.setCustomSource!(setting)).toMatchObject({ ok: true })
+    const changes: string[] = []
+    vi.mocked(fetch).mockImplementation(async () => {
+      const update = await manager.setCustomSource!(undefined)
+      if (!update.ok) changes.push(update.reason)
+      return new Response(bytes)
+    })
+    expect(await manager.download(target, { source: 'custom' })).toMatchObject({ ok: true })
+    expect(changes).toEqual(['busy'])
+    expect(fetch).toHaveBeenCalledWith(baseUrl + '/' + file.name, expect.anything())
+  })
+
   it('#799 设置页资源只接本组件在场代次；普通停用可下载，取消/确认移除由宿主裁决', async () => {
     const snapshots: Array<{
-      state?: AddonResourceState; task?: { action: string; completed?: number }; error?: string
+      state?: AddonResourceState & { customSourceId?: string }; task?: { action: string; completed?: number }; error?: { reason: string }
     }> = []
     let generation = 0
     const webview = {
@@ -427,7 +491,8 @@ describe('运行资源：公开 setup/enable 经真实目录和 ZIP（#797）', 
     wiring.exports.registerAddon({ id }, {
       setup(ctx) {
         ctx.settings.registerPage({ entry: 'settings.js' })
-        ctx.runtimeResources!.register(manifests)
+        manager = ctx.runtimeResources!
+        manager.register(manifests)
       },
     })
     wiring.page.attachSettingsPanel(webview)
@@ -435,6 +500,18 @@ describe('运行资源：公开 setup/enable 经真实目录和 ZIP（#797）', 
     await vi.waitFor(() => expect(generation).toBeGreaterThan(0))
     expect(send('check')).toBe(true)
     await vi.waitFor(() => expect(status()).toBe('missing'))
+    const from = (source: unknown) => wiring.page.handleSettingsMessage(webview, {
+      kind: 'addonSettings.resources', addonId: id, generation, action: 'download', source, ...target,
+    })
+    const custom = { id: 'custom', baseUrl: 'https://mirror.invalid/alternate/' }
+    expect(await manager.setCustomSource!(custom)).toMatchObject({ ok: true })
+    expect(snapshots.at(-1)?.state?.customSourceId).toBe('custom')
+    expect(JSON.stringify(snapshots)).not.toContain('mirror.invalid')
+    expect(from({ baseUrl: custom.baseUrl })).toBe(false)
+    expect(await manager.setCustomSource!(undefined)).toMatchObject({ ok: true })
+    expect(snapshots.at(-1)?.state?.customSourceId).toBeUndefined()
+    from('custom')
+    await vi.waitFor(() => expect(snapshots.at(-1)?.error?.reason).toBe('download-failed'))
     expect(send('unknown')).toBe(false)
     send('download', generation + 1)
     send('download', generation, 'fixture.other')
@@ -450,9 +527,11 @@ describe('运行资源：公开 setup/enable 经真实目录和 ZIP（#797）', 
     expect(snapshots.at(-1)?.error).toBeUndefined()
     vi.mocked(fetch).mockClear()
     vi.mocked(fetch).mockImplementation(async () => new Response(bytes))
-    send('download')
+    expect(await manager.setCustomSource!(custom)).toMatchObject({ ok: true })
+    from('custom')
     await vi.waitFor(() => expect(status()).toBe('ready'))
     expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledWith(custom.baseUrl + file.name, expect.anything())
     expect(snapshots.some(s => s.task?.action === 'download' && s.task.completed === 1)).toBe(true)
     vscodeMock.warn.mockClear().mockResolvedValueOnce(undefined).mockImplementationOnce(async (_text, _options, confirm) => confirm)
     send('remove')
