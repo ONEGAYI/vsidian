@@ -76,6 +76,22 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
     expect(choose).toHaveBeenCalledTimes(1)
     for (const fn of [fs.realpath, fs.stat, fs.open]) expect(fn).not.toHaveBeenCalled()
   })
+  it('#806 预检与读取用同一目标；只在当前批次命中本次选择，不探测或保存其他文件', async () => {
+    const request = { consumer: 'addon:one.graph', operation: 'read', source, target: outside }
+    expect(service.plan(origin(), '../data.csv')).toEqual({ request, external: true })
+    expect(service.plan(origin(), outside)).toEqual({ request, external: true })
+    expect(service.plan(origin(), './same.csv')).toMatchObject({ external: false })
+    expect(service.plan(origin(), '../wrong\u0000')).toEqual({ status: 'denied' })
+    const readDependency = vi.fn()
+    const note = { ...origin(), readDependency, allowsOnce: (r: { target: string }) => r.target === outside }
+    expect(await service.access(note, '../unknown.csv', 'read')).toEqual({ status: 'permission-required' })
+    for (const fn of [fs.realpath, fs.stat, fs.open]) expect(fn).not.toHaveBeenCalled()
+    expect(await service.access(note, '../data.csv', 'read')).toEqual({ status: 'allowed', data: 'ZXh0ZXJuYWw=' })
+    expect(await service.access(origin(), outside, 'read')).toEqual({ status: 'permission-required' })
+    expect(choose).not.toHaveBeenCalled()
+    expect(readDependency).not.toHaveBeenCalled()
+    expect(grants).toHaveLength(0)
+  })
   it('仅本次返回本轮字节；持久权限仅限当前组件与来源，撤销立即关门', async () => {
     choose.mockResolvedValueOnce('once').mockResolvedValueOnce('file')
     const allowed = { status: 'allowed', data: 'ZXh0ZXJuYWw=' }

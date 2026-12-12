@@ -148,6 +148,7 @@ function observePageLocale(
 | 渲染提供者（开发中） | 忽略大小写、热更新同一提供者的别名 | [`aliases`、`caseInsensitive`、`updateAliases`](#38-热更新围栏别名开发中) | 编辑器页 |
 | 渲染提供者（开发中） | 查询执行权、运行程序与取消 | [`sdk.renderers.execution`](#310-按来源运行已登记的程序开发中) | 宿主与编辑器页 |
 | 渲染提供者（1.8.0） | 通用 Markdown 导出的嵌入图稿和围栏图形转换 | `ctx.exportConverters.register` | 宿主 |
+| 渲染提供者（开发中） | 围栏输出前汇总读取与执行权限 | `ctx.exportConverters?.supportsPreflight`、`preflight`、`request.output` | 宿主 |
 | 渲染提供者（开发中） | 预下载和离线搬运运行资源，按名读文件 | `ctx.runtimeResources` | 宿主 |
 | 命令/菜单/界面 | 命令、菜单项、按钮、面板 | `sdk.commands` / `sdk.menus` / `sdk.ui` | 编辑器页 |
 | 粘贴转换 | 声明式粘贴规则：来源特化元素恢复为 Markdown 结构 | `ctx.paste.registerRules`（enable 生命周期） | 宿主 |
@@ -235,7 +236,7 @@ defineAddonPage(ADDON_ID, async (sdk) => {
 
 ## 3.3 通用 Markdown 导出的图形转换（API 1.8.0）
 
-在宿主的 `enable` 回调中登记转换器。它只服务通用 Markdown 导出，不接管编辑器中的图形显示或 PDF 导出。1.7.0 及更早宿主未提供此能力；需要兼容旧宿主时，先检查 `context.exportConverters` 再调用。
+在宿主的 `enable` 回调中登记转换器。默认只服务通用 Markdown 导出，不接管编辑器中的图形显示或 PDF 导出。1.7.0 及更早宿主未提供此能力；需要兼容旧宿主时，先检查 `context.exportConverters` 再调用。
 
 下面将 Mermaid 围栏转换为 SVG，`renderSvg` 代表组件自己的渲染函数（返回 `Uint8Array`）：
 
@@ -268,6 +269,33 @@ enable(context) {
 - **失败与接管**：无法转换某一目标时返回 `{ ok: false, reason }`，平台不会改用其他转换器。未捕获的匹配、建会话或转换异常会暂停组件，并重新选择提供者处理当前目标与后续目标；在途组件停用或注销也会重新选择。整次导出取消时不再尝试。无效、重复或已结束代次的注册返回空操作句柄，显式 `dispose()` 可提前注销。
 
 完整签名见生成参考中的 `export-converters` 条目。
+
+### 围栏输出前集中确认权限（开发中）
+
+如果围栏指向一个数据文件，在 `preflight` 中只声明引用原文，不探测文件。选择加入后，平台先集中确认本次目录 Markdown 或 PDF 输出所缺的权限，再按实际来源调用 `convert`。下例中，`drawSvg` 是组件自己的绘图函数。
+
+```ts
+enable(context) {
+  if (!context.exportConverters?.supportsPreflight) return
+  context.exportConverters.register({
+    id: 'plot', title: 'Plot', kind: 'code-fence', languages: ['plot'], formats: ['svg'],
+    preflight: ({ target }) => ({ reads: [target.source] }),
+    createSession: () => ({
+      async convert({ target, format, theme, output }, signal) {
+        if (target.kind !== 'code-fence' || !output) return { ok: false, reason: 'missing snapshot' }
+        const data = await output.read(target.source)
+        if (data.status !== 'allowed') return { ok: false, reason: data.status }
+        return { ok: true, format, bytes: await drawSvg(data.bytes, theme, signal) }
+      },
+      dispose() {},
+    }),
+  })
+}
+```
+
+- `target.notePath` 指向围栏所在的笔记。A 嵌入 B 时，B 内的引用从 B 所在目录起算。`location` 包含 `purpose`（`markdown` 或 `pdf`）、本轮固定的 `version` 和开围栏行首的 `from`（整篇 LF 文本中的 UTF-16 偏移）。格式、主题和目标与转换阶段相同。
+- 每图最多声明 128 条 `reads`（每条最多 32,768 个 UTF-16 码元）和 8 个 `tools`。需要外部程序时同时声明登记名，再经 `output.run(job)` 提交输入和预期产物，见[编译样例](../../test/addonApi/publicApiConsumer.ts)中的 `consumeExportPreflight`。文件读取不能代替程序授权。无外部需求返回 `{}`。
+- 预检和转换回调各有时限。只在当次 `convert` 内使用 `output`，不要跨图保存。用户取消后没有产物；拒绝的围栏不会调用转换。运行时才发现的依赖只能静默使用已有权限；失败时返回 `{ ok: false, reason }`，不要从缓存补图。未加入预检的旧提供者保持原行为。
 
 ## 3.4 从编辑器直达组件设置（#792，开发中）
 

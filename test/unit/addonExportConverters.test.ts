@@ -35,6 +35,11 @@ describe('转换器声明校验', () => {
     expect(validateAddonExportConverterDeclaration(fence('addon'))).toBe(true)
     expect(validateAddonExportConverterDeclaration(embed('drawing', () => true))).toBe(true)
   })
+  it('#806 预检仅允许围栏转换器以回调形式声明', () => {
+    expect(validateAddonExportConverterDeclaration({ ...fence('ok'), preflight: () => ({}) })).toBe(true)
+    expect(validateAddonExportConverterDeclaration({ ...fence('bad'), preflight: true })).toBe(false)
+    expect(validateAddonExportConverterDeclaration({ ...embed('drawing', () => true), preflight: () => ({}) })).toBe(false)
+  })
 
   it('拒绝不合法的字段、不完整数组与不匹配的类型', () => {
     const good = fence('addon')
@@ -138,6 +143,56 @@ describe('注册与选择', () => {
 })
 
 describe('导出执行池', () => {
+  it('#806 先按选中提供者与实际格式预检，普通转换口不能跳过预检，旧申请不交给重注册的同 ID', async () => {
+    const service = new AddonExportConverterService()
+    const createSession = vi.fn(() => ({ convert: async () => success('new', 'png'), dispose() {} }))
+    const preflight = vi.fn(() => ({ reads: ['../outside.csv'] }))
+    const declaration = { ...fence('new'), formats: ['png'] as const, preflight, createSession }
+    const old = service.registerAddonConverter('one', declaration)
+    const pool = service.createExecutionPool({ signal: new AbortController().signal })
+    try {
+      expect(await pool.convert(codeRequest)).toMatchObject({ ok: false })
+      const location = { purpose: 'pdf', version: 3, from: 19 } as const
+      const plan = await pool.preflight({ ...codeRequest, target: { ...codeRequest.target, kind: 'code-fence',
+        language: 'chart', info: 'chart', source: 'x', notePath: '/x' }, location })
+      expect(plan).toBeUndefined()
+      if (codeRequest.target.kind !== 'code-fence') throw Error()
+      const request = { ...codeRequest, target: codeRequest.target, location }
+      const matched = await pool.preflight(request)
+      expect(matched).toMatchObject({ ok: true, addonId: 'one', needs: { reads: ['../outside.csv'] } })
+      expect(preflight).toHaveBeenCalledExactlyOnceWith({ ...request, format: 'png' }, expect.any(AbortSignal))
+      expect(createSession).not.toHaveBeenCalled()
+      old.dispose()
+      service.registerAddonConverter('one', declaration)
+      if (!matched?.ok) throw Error()
+      expect(matched.current()).toBe(false)
+      expect(await matched.convert({ read: vi.fn(), run: vi.fn() }, new AbortController().signal)).toMatchObject({ ok: false })
+      expect(createSession).not.toHaveBeenCalled()
+    } finally { await pool.dispose() }
+  })
+  it('#806 旧提供者无需预检；预检挂起受本次时限和注销约束，取消不算组件故障', async () => {
+    vi.useFakeTimers()
+    const fault = vi.fn()
+    const service = new AddonExportConverterService(fault)
+    service.registerAddonConverter('old', fence('old'))
+    const pool = service.createExecutionPool({ signal: new AbortController().signal, timeoutMs: 20 })
+    if (codeRequest.target.kind !== 'code-fence') throw Error()
+    const request = { ...codeRequest, target: codeRequest.target,
+      location: { purpose: 'markdown', from: 0, version: 'v1' } as const }
+    expect(await pool.preflight(request)).toBeUndefined()
+    const handle = service.registerAddonConverter('new', {
+      ...fence('new'), preflight: () => new Promise<never>(() => {}),
+    })
+    const pending = pool.preflight(request)
+    await vi.advanceTimersByTimeAsync(21)
+    expect(await pending).toEqual({ ok: false, reason: t('host.addonExportConverterTimeout') })
+    const waiting = pool.preflight(request)
+    handle.dispose()
+    expect(await waiting).toMatchObject({ ok: false })
+    expect(fault).not.toHaveBeenCalled()
+    expect(await pool.convert(codeRequest)).toMatchObject(success('old'))
+    await pool.dispose()
+  })
   it('惰性建会话，并发与后续请求都复用；协商首个支持格式，保留目标和主题', async () => {
     const service = new AddonExportConverterService()
     const unused = vi.fn(fence('unused').createSession)

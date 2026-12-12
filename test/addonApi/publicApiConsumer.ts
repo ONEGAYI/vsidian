@@ -907,6 +907,31 @@ export function consumeExportConverters(
   return context.exportConverters.register(declaration)
 }
 
+/** #806：兼容旧宿主。只声明原文和登记名；来源、程序位置、参数与用户选择均由平台核实。 */
+export function consumeExportPreflight(context: AddonEnableContext) {
+  if (!context.exportConverters?.supportsPreflight) return
+  return context.exportConverters.register({
+    id: 'sample.plot', title: 'Plot', kind: 'code-fence', languages: ['plot'], formats: ['svg'],
+    preflight: ({ target }) => ({ reads: [target.source], tools: ['plot'] }),
+    createSession: () => ({
+      async convert({ target, format, location, output }, signal) {
+        if (target.kind !== 'code-fence' || !output || !location) return { ok: false, reason: 'missing snapshot' }
+        const data = await output.read(target.source)
+        if (data.status !== 'allowed') return { ok: false, reason: data.status }
+        signal.throwIfAborted()
+        const result = await output.run({
+          inputs: [{ name: 'data.csv', bytes: data.bytes }],
+          steps: [{ tool: 'plot', outputs: ['plot.svg'] }],
+        })
+        if (result.status !== 'ok') return { ok: false, reason: result.status }
+        const chart = result.outputs.find(file => file.name === 'plot.svg')
+        return chart ? { ok: true, format, bytes: chart.bytes } : { ok: false, reason: 'missing output' }
+      },
+      dispose() {},
+    }),
+  })
+}
+
 /** 语义清单与台账的公开数据形状（生成器消费的同一份） */
 export type CatalogShapes = {
   group: AddonApiGroup

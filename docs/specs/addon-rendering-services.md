@@ -205,6 +205,22 @@ V08（#792）已实现为编辑器 `sdk.settingsNavigation?.open` 与自绘设�
 - **组合复验**：`node test/integration/renderSourceProbe/runProbe.mjs --aliases --dependencies` 同时启用 V10 和 V14。Windows / VS Code 1.82.3 上，撤下 `pic` 后释放的旧挂载未收到依赖通知；重加别名后，修改 B 旁的文件只重绘可见的 `PiC`。重开时夹具向新页面补发别名，A、B 的分区分别保持不变。
 - **邻接检查**：`npx vitest run test/unit/rendererReferences.test.ts test/unit/rendererSources.test.ts test/unit/imageAccess.test.ts test/unit/imageRefreshCoordinator.test.ts` 覆盖跨组件和跨执行机隔离、路径重定向、撤销、释放与迟到事件。`node test/browser/run.mjs --suite=addonRendererTakeover,graphicPopup` 回归既有渲染器和弹窗。真实 SSH 断连见[人工清单](manual-verification.md)。
 
+### 6.3 输出前集中确认权限（V16，[#806](https://github.com/ONEGAYI/vsidian/issues/806)）
+
+**组件接入**：[开发者指南](../addons/developer-guide.md#围栏输出前集中确认权限开发中)和[编译样例](../../test/addonApi/publicApiConsumer.ts)使用同一 `context.exportConverters.register`。检测 `supportsPreflight` 后再登记带 `preflight` 的围栏转换器。只在 `convert` 内调用 `output.read` 或 `output.run`。未选择加入的提供者不接收新增字段，沿用原有的会话与故障回退。新增稳定能力列入 Unreleased。
+
+**导出接入**：[宿主工厂](../../src/host/exportPreflightWiring.ts)接收编辑器所用的权限、引用与执行服务。[预检](../../src/host/exportPreflight.ts)先固定每个位置的提供者、格式、主题、来源和版本。按同一执行机上的组件、来源笔记、实际目标和操作去重。执行另核对程序身份，列表保留实际位置和调用入口。外部文件在获准前不探测。缺少许可才显示一次多选，默认全不选；Enter 继续，Esc 取消输出。不写授权表，撤销已有权利立即终止相关转换。运行中新发现的受限依赖不追加弹窗，组件忽略拒绝并返回缓存也不能交付。
+
+1. 从每篇实际来源的固定输入调用 `scanExportFences({ fsPath, text, version })`，按本次选区、嵌入与图形开关保留需要输出的出现项。同一篇 B 由 A 引入两次就保留两项，不从 A 的展开文本猜 B。偏移一律是原笔记的 LF 坐标。
+2. 对整个任务调用一次 `createExportPreflight(permissions, rendering)(fences, { pool, signal, purpose, format, theme })`，传入本次任务信号和用该信号创建的执行池。返回 `undefined` 时取消，不发布结果。
+3. 按出现序号调用一次 `batch.render(index)`。未接管返回 `undefined`，走旧路径；失败保留源码，`batch.warnings` 按出现序号包含实际路径、行号、偏移和原因。成功沿用转换器的格式与字节结果；交付前再查 `batch.current(index)`。任务收尾释放 `batch.dispose()` 并等待 `pool.dispose()`。
+
+**复现与边界**：
+
+- 在装好锁定依赖的工作树运行 `node esbuild.mjs` 和 `node test/integration/renderSourceProbe/runProbe.mjs --preflight`。Windows / VS Code 1.82.3、Node 18.15.0 实测，公开组件在两种视图中分别画出 A-61 和 B-93。使用 A v1、带未保存修改的 B v2、重复的 B v2 三个位置，共显示两条外部读取请求。Esc 不创建转换会话；仅选 A 取得 A-61 SVG，两个 B 都报告第 3 行未获准；空选继续报告三处拒绝。没有持久授权。原生选择截图、报告与宿主日志见 `out/test/render-source-probe/run-*/`。
+- `npx vitest run test/unit/exportPreflight.test.ts test/unit/addonExportConverters.test.ts test/unit/rendererReferences.test.ts` 验证读取与执行隔离、换程序、换提供者、撤权、晚到回包、隐式依赖、超时和取消。与 V12 的本机执行服务组合验证时，以外部合成文本和已配置的 `findstr.exe` 为例，五轮选择（只读、只执行、都允许、空选、取消）中只有都允许时执行一次并读到样例。组合测试的选择由夹具提供，未模拟沙箱。
+- 本节验收共享宿主接缝。目录 Markdown 的展开映射与实物由 [V17](https://github.com/ONEGAYI/vsidian/issues/807) 核对，PDF 各输出模式的装配及实物由 [V18](https://github.com/ONEGAYI/vsidian/issues/808) 核对。SSH 与人工操作见[人工清单](manual-verification.md)。
+
 ## 7. 验证与范围外
 
 以真实宿主、公开 SDK 消费样例、双模式绘制层和实际导出产物为验收入口。权限与路径判定、资源校验及迁移失败用小范围契约测试覆盖。具体任务、阻塞关系和跨仓复验见[实施拆分](batch-2026-12-block-renderers.md)。在实现切片同步现行规格、手工验收及 API 台账；本规划不改现有发布契约。
