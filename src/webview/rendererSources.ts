@@ -1,6 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { scanFenceSpans } from '../shared/mermaid'
-import type { AddonRendererMode } from '../shared/addonRenderers'
+import { mapContentOffsetToDoc } from '../shared/math'
+import type { AddonRendererMode, AddonRendererMountContext } from '../shared/addonRenderers'
 import type { AddonRendererExecution, ExecutionCommand, ExecutionResult } from '../shared/rendererExecution'
 import {
   EXECUTION_LEASE_MS, isRendererRequest, type AddonRendererDependencyChange, type AddonRendererReferences, type AddonRendererSource,
@@ -38,6 +39,7 @@ export function liveRendererFrame(view: EditorView, position?: () => number): Re
 
 export interface SourceLease {
   source: AddonRendererSource
+  revealLine?: AddonRendererMountContext['revealLine']
   current(): boolean
   release(): void
 }
@@ -276,6 +278,18 @@ export class RendererSources {
     const id = this.page + ':' + ++this.seq
     const addonId = providerId.slice(0, providerId.indexOf('/'))
     const snapshot = frame()
+    const fence = (exact: boolean) => {
+      if (!snapshot) return
+      let index = snapshot.revision && this.fences.get(snapshot.revision)
+      if (!index) {
+        index = scanFenceSpans(snapshot.text().split('\n'), 0)
+        if (snapshot.revision) this.fences.set(snapshot.revision, index)
+      }
+      let position: number | undefined
+      try { position = snapshot.position?.() } catch { return }
+      const spans = index.filter(span => span.info.trim() === language && span.code === code)
+      return spans.find(s => s.from === position) ?? (!exact && spans.length === 1 ? spans[0] : undefined)
+    }
     let binding: Promise<Extract<RendererReply, { kind: 'rendererSource.bound' }>> | undefined
     const record: ActiveSource = {
       source: Object.freeze({ id }), addonId, generation, container, view: snapshot?.view, listeners: new Set(), pending: new Map(),
@@ -309,15 +323,7 @@ export class RendererSources {
         if (!snapshot) return { reason: 'no-source' }
         if (!record.current()) return { reason: 'expired' }
         if (!binding) {
-          let index = snapshot.revision && this.fences.get(snapshot.revision)
-          if (!index) {
-            index = scanFenceSpans(snapshot.text().split('\n'), 0)
-            if (snapshot.revision) this.fences.set(snapshot.revision, index)
-          }
-          const spans = index.filter(span => span.info.trim() === language && span.code === code)
-          let position: number | undefined
-          try { position = snapshot.position?.() } catch { return { reason: 'expired' } }
-          const span = spans.find(s => s.from === position) ?? (spans.length === 1 ? spans[0] : undefined)
+          const span = fence(false)
           if (!span) return { reason: 'expired' }
           const info: RendererBinding = { addonId, generation, providerId, language, code, mode,
             target: snapshot.target, version: snapshot.version, from: span.from }
@@ -335,6 +341,20 @@ export class RendererSources {
         if (!isRendererRequest(request)) return { status: 'denied' }
         return new Promise(resolve => { record.pending.set(reqId, resolve); this.send(request) })
       },
+    }
+    const view = snapshot?.view
+    if (view && snapshot.position && container && mode === 'live') {
+      record.revealLine = (line, event) => {
+        if (!Number.isSafeInteger(line) || line < 1 || !record.current() || view.composing || !this.consume(record, event)) return false
+        // 只能移动挂点所属视图的光标；不能猜测挂点或将越界行钳到闭围栏。
+        const span = fence(true)
+        const segment = span?.lineMap[line - 1]
+        if (!span || !segment) return false
+        const anchor = mapContentOffsetToDoc(span.lineMap, segment.contentOffset)
+        view.dispatch({ selection: { anchor }, scrollIntoView: true })
+        view.focus()
+        return true
+      }
     }
     this.active.set(id, record)
     return record

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
+import type { EditorView } from '@codemirror/view'
 import { RendererSources, type RendererFrame } from '../../src/webview/rendererSources'
 import type { RendererRequest } from '../../src/shared/rendererReferences'
 
@@ -15,6 +16,41 @@ describe('#796 公开页面来源是绑定原对象、组件、代次与本次�
     const sdk = bridge.forAddon('foo', 2, () => true)
     return { outbound, bridge, container, lease, sdk, expire: () => { active = false } }
   }
+
+  it('定位只认本次 Live 的按钮手势和当前挂点，行号从围栏正文起算，不落到同码邻居或引用前缀', () => {
+    const text = '~~~chart\nA\nBB\n~~~\n\n> ~~~chart\n> A\n> BB\n> ~~~'
+    const element = document.body.appendChild(document.createElement('div'))
+    const bridge = new RendererSources(vi.fn())
+    const view = { dispatch: vi.fn(), focus: vi.fn() }
+    let pos = text.indexOf('> ~~~chart')
+    const frame: RendererFrame = () => ({ current: () => true, text: () => text, target: { kind: 'main' },
+      version: 1, position: () => pos, view: view as unknown as EditorView })
+    const lease = bridge.create('foo/bar', 2, 'chart', 'A\nBB', 'live', frame, element, () => true, vi.fn())
+    const click = (target: HTMLElement = element) => {
+      const event = { isTrusted: true, type: 'click', composedPath: () => [target] } as unknown as Event
+      bridge.capture(event)
+      return event
+    }
+    expect(lease.revealLine).toBeTypeOf('function')
+    const reveal = lease.revealLine!
+    for (const line of [0, -1, 1.5, 3, NaN]) expect(reveal(line, click())).toBe(false)
+    expect(reveal(2, new MouseEvent('click'))).toBe(false)
+    expect(reveal(2, click(document.body))).toBe(false)
+    expect(view.dispatch).not.toHaveBeenCalled()
+    const gesture = click()
+    expect(reveal(2, gesture)).toBe(true)
+    expect(view.dispatch).toHaveBeenCalledWith({ selection: { anchor: text.lastIndexOf('BB') }, scrollIntoView: true })
+    expect(view.focus).toHaveBeenCalledOnce()
+    expect(reveal(2, gesture)).toBe(false)
+    pos++
+    expect(reveal(1, click())).toBe(false)
+    pos = 0
+    lease.release()
+    expect(reveal(1, click())).toBe(false)
+    expect(view.dispatch).toHaveBeenCalledOnce()
+    expect(fixture().lease.revealLine).toBeUndefined()
+    element.remove()
+  })
 
   it('空来源、形似对象、跨组件、过期、模拟授权均不出站', async () => {
     const { outbound, lease, sdk, bridge, expire } = fixture()

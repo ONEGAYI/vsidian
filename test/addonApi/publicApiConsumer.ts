@@ -536,8 +536,15 @@ export function sourceRenderer(sdk: VsidianAddonPageSdk): void {
   sdk.renderers?.register({
     rendererId: 'external', label: 'External data', languages: ['external-data'],
     modes: ['live', 'reading'], exportFormats: [], usesSource: true,
-    mount(container, code, { source }) {
+    mount(container, code, { source, revealLine }) {
       if (!source) return
+      if (code.includes('\n') && revealLine) {
+        const button = document.createElement('button')
+        button.textContent = 'Unexpected second line'
+        button.onclick = event => { revealLine(2, event) }
+        container.replaceChildren(button)
+        return
+      }
       let revision = 0
       let watch: { dispose(): void } | undefined
       const read = async (event?: Event) => {
