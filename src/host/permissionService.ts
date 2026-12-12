@@ -1,5 +1,5 @@
 import * as path from 'node:path'
-import { createHmac } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import type { PermissionExpansion, PermissionOperation, PermissionRow, PermissionScope, PermissionTarget } from '../shared/permissions'
 
 /** 所有路径和使用方都从宿主绑定点取得。调用方在实际访问前仍须复核真实路径和来源租约。 */
@@ -32,6 +32,47 @@ export interface PermissionChange {
 interface PermissionStore {
   read(): PermissionGrant[]
   write(records: PermissionGrant[]): PromiseLike<void>
+}
+
+interface PermissionSnapshot {
+  writer: string
+  revision: number
+  records: PermissionGrant[]
+}
+
+/** VS Code 1.82 可能在第二次 update 已成功后才回送第一次的全量快照。
+ * 只忽略已处理的写入，不按内容去重：另一窗口确实可以撤销回一模一样的列表。 */
+export function permissionStore(state: {
+  get(key: string): unknown
+  update(key: string, value: unknown): PromiseLike<void>
+}): PermissionStore {
+  const key = 'vsidian.imageAccess.v1'
+  const writer = randomUUID()
+  const seen = new Map<string, number>()
+  let current: PermissionGrant[] = []
+  return {
+    read() {
+      const value = state.get(key) as PermissionSnapshot | PermissionGrant[] | undefined
+      // 首次写入前兼容旧版数组。升级后的空表也有版本，旧回显不能复活已撤销项。
+      if (Array.isArray(value)) {
+        if (!seen.size) current = value
+      } else if (!value || typeof value.writer !== 'string' || !Number.isSafeInteger(value.revision) ||
+          !Array.isArray(value.records)) {
+        current = []
+      } else if (value.revision > (seen.get(value.writer) ?? 0)) {
+        seen.set(value.writer, value.revision)
+        current = value.records
+      }
+      return current
+    },
+    async write(records) {
+      const revision = (seen.get(writer) ?? 0) + 1
+      // update 可能先更新内存再报告失败；这次写入的回显不作为另一个窗口的授权。
+      seen.set(writer, revision)
+      await state.update(key, { writer, revision, records })
+      current = records
+    },
+  }
 }
 
 // 防止控制/双向重排字符在确认框中伪装实际路径或使用方。

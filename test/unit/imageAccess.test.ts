@@ -7,7 +7,7 @@ import {
   ImageAccessService, externalImagePath, sourceImageTargets,
   type ImageGrantChoice,
 } from '../../src/host/imageAccess'
-import { PermissionService, type PermissionGrant } from '../../src/host/permissionService'
+import { PermissionService, permissionStore, type PermissionGrant } from '../../src/host/permissionService'
 
 vi.mock('node:fs/promises', { spy: true })
 
@@ -211,6 +211,65 @@ describe('只为真实来源本轮装载或按当前笔记记住许可（#794）
     await a.grant({ ...request, consumer: 'addon.alpha' }, 'file')
     expect(permissions().find(request)).toBeUndefined()
     expect(b.list().map(row => row.consumer)).toEqual(['addon.alpha'])
+  })
+  it('#802 连续批准两项程序，晚到的首笔回显不是撤权；另一窗口实际撤销同样的内容仍须生效', async () => {
+    const first = { consumer: 'addon:demo', operation: 'execute', source, target, program: 'draw' } as const
+    const second = { ...first, target: path.join(root, 'convert'), program: 'convert' }
+    let saved: unknown = []
+    const state = {
+      get: () => saved,
+      update: async (_key: string, value: unknown) => { saved = structuredClone(value) },
+    }
+    const open = () => new PermissionService('local', permissionStore(state), () => undefined)
+    const a = open()
+    await a.grant(first, 'program')
+    const earlier = structuredClone(saved)
+    const id = await a.grant(second, 'program')
+    expect(id).toBeDefined()
+    const latest = structuredClone(saved)
+    const listener = vi.fn()
+    a.onChange(listener)
+    saved = earlier
+    expect(a.find(second)).toBe(id)
+    expect(listener).not.toHaveBeenCalled()
+    saved = latest
+    const b = open()
+    await b.revoke(b.find(second)!)
+    expect(a.find(second)).toBeUndefined()
+    expect(listener).toHaveBeenCalledWith(expect.objectContaining({ id, revoked: true }))
+    saved = structuredClone(latest)
+    expect(a.find(second)).toBeUndefined()
+    expect(a.find(first)).toBeDefined()
+  })
+  it('#795 旧版图片许可可读，撤销后旧存储回显不应恢复授权', async () => {
+    const request = { consumer: 'builtin.image', operation: 'read', source, target } as const
+    const legacy = [{ ...request, host: 'local', kind: 'file' }]
+    let value: unknown = legacy
+    const state = { get: () => value, update: async (_: string, v: unknown) => { value = v } }
+    const p = new PermissionService('local', permissionStore(state), () => undefined)
+    const id = p.find(request)
+    expect(id).toBeDefined()
+    await p.revoke(id!)
+    const empty = structuredClone(value)
+    value = structuredClone(legacy)
+    expect(p.find(request)).toBeUndefined()
+    value = empty
+    expect(new PermissionService('local', permissionStore(state), () => undefined).list()).toEqual([])
+  })
+  it('#795 已进入内存但未保存成功的许可不能借回显生效', async () => {
+    const request = { consumer: 'builtin.image', operation: 'read', source, target } as const
+    let value: unknown
+    let fail = true
+    const state = { get: () => value, update: async (_: string, v: unknown) => {
+      value = structuredClone(v)
+      if (fail) throw new Error('storage error')
+    } }
+    const p = new PermissionService('local', permissionStore(state), () => undefined)
+    await expect(p.grant(request, 'file')).rejects.toThrow('storage error')
+    expect(p.find(request)).toBeUndefined()
+    fail = false
+    expect(await p.grant(request, 'file')).toBeDefined()
+    expect(p.find(request)).toBeDefined()
   })
   it('确认期间来源失效则停止；过期请求不再弹窗', async () => {
     let current = true

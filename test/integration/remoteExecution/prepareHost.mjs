@@ -6,12 +6,11 @@ import { homedir, hostname, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import * as vscode from 'vscode'
 import { AddonToolSession } from '../../../src/host/addons/addonTools'
-import { PermissionService } from '../../../src/host/permissionService'
+import { PermissionService, permissionStore } from '../../../src/host/permissionService'
 import { RendererExecution } from '../../../src/host/rendererExecution'
 
 const host = require('./out/extension.js')
 export const deactivate = host.deactivate
-const key = 'vsidian.imageAccess.v1'
 
 export async function activate(context) {
   const api = await host.activate(context)
@@ -28,9 +27,7 @@ export async function activate(context) {
     blockedRoots: () => [root, context.globalStorageUri.fsPath],
     get: k => globalState.get(k), update: (k, value) => globalState.update(k, value),
   }
-  const permissions = machine => new PermissionService(machine, {
-    read: () => globalState.get(key, []), write: rows => globalState.update(key, rows),
-  }, () => root)
+  const permissions = machine => new PermissionService(machine, permissionStore(globalState), () => root)
   const records = permissions(identity)
   const refresh = () => vscode.commands.executeCommand('onegayi.vsidian._test.permissions')
   async function identify({ addonId, note, tool, profile }, setup = false) {
