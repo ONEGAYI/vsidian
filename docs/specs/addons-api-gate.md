@@ -184,6 +184,13 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 按字节冻结规则从功能提交独立发射 bootstrap 基线，新增 `export-preflight`，复验 46 条目、7 组、28 个签名模块与 9 条版本记录，十项兼容检查通过。保留检查器与已发行 API 1.8.0，新增能力记入 Unreleased。
 
+**输出预检与受控执行的组合重锚**（V16 / #806，2026-12-12）：以合并提交 `c1052eed6dd854ca1dea93d6451f8678f802250e` 为 bootstrap 锚点，同时保护 `export-preflight` 和 `renderer-execution`。两份原基线均已从各自 Git 对象复验。组合后仅签名文本检查报告差异：
+
+- 相对 V12 集成基线（`4e044547`），V16 扩展了转换请求、转换器声明、登记上下文及声明校验。预检由围栏转换器选择加入，旧提供者沿用原流程。
+- 相对 V16（`0992f546`），V12 增加可选的工具登记配置与渲染器执行入口。单参数登记仍只检测程序，不授予执行权。
+
+原始比较见 `out/test/merge-v16/preanchor-v12.json` 与 `preanchor-v16.json`。按字节冻结规则独立重锚，保护两侧 47 个条目的并集，覆盖 7 组、28 个声明模块。9 条版本记录、完整性清单、检查器及已发行 API 1.8.0 不变。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
