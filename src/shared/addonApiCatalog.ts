@@ -1138,6 +1138,23 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     introduced: '#796（V04，开发中）',
   },
   {
+    id: 'renderer-dependencies',
+    group: 'renderers',
+    title: '订阅已读依赖与区分缓存来源',
+    layer: 'stable-candidate',
+    endpoints: ['editor-page'],
+    signatures: [{ module: 'src/shared/rendererReferences.ts', symbols: ['AddonRendererDependencyChange'] }],
+    purpose: 'sdk.renderers.references 增加可选 watch 和 cachePartition。按实际来源隔离缓存，只通知本次挂载主动订阅的已读文件。',
+    semantics: {
+      modes: '在 live 或 reading 挂载内成功读取后，将原 source 和引用原文传给 watch。取图快照不订阅。cachePartition 可用于挂载和取图，返回按执行宿主、组件、来源笔记区分的不透明分区，重开同一笔记仍可复用；无有效来源时返回 undefined。它不是访问凭据，命中仍须复核权限、内容和依赖。',
+      lifecycle: '屏外先以 visible: false 通知失效，回到视口以 visible: true 补送最新状态。组件应取消过期任务，只对可见且有权的结果重绘。dispose 解除单项订阅；编辑显形、退场、换代和撤权沿用来源失效，自动释放。',
+      errors: '变更或恢复可读为 changed，明确删除为 deleted，暂不可读或路径复核失败为 inaccessible。未读、仅查询、未获准或仅本次读取不建立订阅，不主动申请授权。',
+    },
+    verification: ['test/addonApi/publicApiConsumer.ts', 'test/unit/rendererReferences.test.ts', 'test/unit/rendererSources.test.ts',
+      'test/integration/renderSourceProbe/referenceEditor.mjs', 'test/integration/renderSourceProbe/suite.mjs'],
+    introduced: '#804（V14，开发中）',
+  },
+  {
     id: 'renderers-register',
     group: 'renderers',
     title: '渲染提供者注册',

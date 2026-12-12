@@ -1,4 +1,5 @@
 import * as path from 'node:path'
+import { createHmac } from 'node:crypto'
 import type { PermissionExpansion, PermissionOperation, PermissionRow, PermissionScope, PermissionTarget } from '../shared/permissions'
 
 /** 所有路径和使用方都从宿主绑定点取得。调用方在实际访问前仍须复核真实路径和来源租约。 */
@@ -104,6 +105,11 @@ export class PermissionService {
   onChange(listener: (change: PermissionChange) => void): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+
+  /** 使用与授权记录一致的执行宿主身份做分区；只输出不透明缓存键，不生成可用于访问的凭据。 */
+  cachePartition(consumer: string, source: string): string {
+    return createHmac('sha256', this.host).update(JSON.stringify(['renderer.v1', consumer, path.normalize(source)])).digest('hex')
   }
 
   private changed(id: number, record: PermissionGrant, revoked = false): void {

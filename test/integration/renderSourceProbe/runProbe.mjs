@@ -11,7 +11,8 @@ import { buildTestHostArgs, cleanupTestDirs, createPortableShardHost, runTestHos
 const fixture = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(fixture, '../../..')
 const aliases = process.argv.includes('--aliases')
-const references = aliases || process.argv.includes('--references')
+const dependencies = process.argv.includes('--dependencies')
+const references = aliases || dependencies || process.argv.includes('--references')
 const out = path.join(root, 'out/test/render-source-probe')
 await mkdir(out, { recursive: true })
 const dir = await mkdtemp(path.join(out, 'run-'))
@@ -25,6 +26,7 @@ for (const [name, width, color] of [['A', 61, '#df4609'], ['B', 93, '#164cb9']])
   const lines = ['# ' + name, '', '```' + language, './same.svg', '```', '', '![control](./same.svg)', '']
   if (name === 'A') lines.push('[[../b/B]]', '', '![[../b/B]]', '')
   if (aliases && name === 'A') lines.push('```mermaid', 'graph LR; A-->B', '```', '')
+  if (name === 'A' && dependencies) lines.push(...Array.from({ length: 100 }, (_, i) => 'row ' + i + '\n'))
   await mkdir(folder, { recursive: true })
   await writeFile(path.join(folder, name + '.md'), lines.join('\n'))
   await writeFile(path.join(folder, 'same.svg'), svg)
@@ -45,7 +47,8 @@ try {
   })
   const code = await runTestHost({ executable, args, reportPath: path.join(dir, 'host.log'),
     env: { ...portable.env, V00_DIR: dir, V04_REFERENCES: references ? '1' : '0',
-      V10_ALIASES: aliases ? '1' : '0', VSIDIAN_TEST_HOOKS: '1' }, timeoutMs: 210000 })
+      V10_ALIASES: aliases ? '1' : '0', V14_DEPENDENCIES: dependencies ? '1' : '0',
+      VSIDIAN_TEST_HOOKS: '1' }, timeoutMs: 210000 })
   assert.equal(code, 0, '见 host.log 与 report.json')
 } finally {
   for (const error of cleanupTestDirs([portable.portableDir], dir)) console.warn(error)

@@ -497,7 +497,12 @@ export type SettingsContextShapes = {
 /** renderers 面 */
 export type RenderersSurface = Pick<AddonRenderersFacet, 'register' | 'references'>
 export type RendererReferenceSurface = Pick<NonNullable<AddonRenderersFacet['references']>,
-  'query' | 'read' | 'request' | 'onDidInvalidate'>
+  'query' | 'read' | 'request' | 'onDidInvalidate' | 'watch' | 'cachePartition'>
+export const referencesWithoutDependenciesCompatible = (
+  refs: Omit<RendererReferenceSurface, 'watch' | 'cachePartition'>,
+): NonNullable<AddonRenderersFacet['references']> => refs
+export const partitionOptionalPinned: Equals<ReturnType<NonNullable<RendererReferenceSurface['cachePartition']>>,
+  Promise<string | undefined>> = true
 
 /** #800 旧的精确注册形状仍可用，新句柄按能力检测。 */
 export const legacyRendererFacet: AddonRenderersFacet = { register: () => ({ dispose() {} }) }
@@ -518,9 +523,20 @@ export function sourceRenderer(sdk: VsidianAddonPageSdk): void {
     modes: ['live', 'reading'], exportFormats: [], usesSource: true,
     mount(container, code, { source }) {
       if (!source) return
+      let revision = 0
+      let watch: { dispose(): void } | undefined
       const read = async (event?: Event) => {
+        const current = ++revision
         const result = event ? await refs.request(source, code, event) : await refs.read(source, code)
-        if (result.status === 'allowed') container.textContent = new TextDecoder().decode(result.bytes)
+        if (current !== revision) return
+        if (result.status === 'allowed') {
+          watch ??= refs.watch?.(source, code, ({ kind, visible }) => {
+            ++revision
+            container.textContent = code
+            if (visible && kind === 'changed') void read()
+          })
+          container.textContent = new TextDecoder().decode(result.bytes)
+        }
         if (result.status === 'permission-required') {
           const button = document.createElement('button')
           button.textContent = 'Allow access'
@@ -528,7 +544,11 @@ export function sourceRenderer(sdk: VsidianAddonPageSdk): void {
           container.replaceChildren(button)
         }
       }
-      refs.onDidInvalidate(source, () => container.replaceChildren())
+      refs.onDidInvalidate(source, () => {
+        ++revision
+        watch?.dispose()
+        container.replaceChildren()
+      })
       void read()
     },
   })

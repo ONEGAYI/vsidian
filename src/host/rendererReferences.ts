@@ -3,6 +3,7 @@ import { addonPermissionConsumer } from '../shared/permissions'
 import { REFERENCE_MAX_BYTES, type ReferenceAction, type ReferenceResult } from '../shared/rendererReferences'
 import { type PermissionRequest, type PermissionService, unsafePermissionText } from './permissionService'
 import { readResourceSnapshot } from './resourceSnapshot'
+import type { RendererDependency } from './rendererDependencies'
 
 /** 由编辑器或导出会话核实的来源。current 覆盖当前页面、使用方、来源和内容版本。 */
 export interface RendererOrigin {
@@ -11,6 +12,7 @@ export interface RendererOrigin {
   root: string
   current(): boolean
   track?(request: PermissionRequest): void
+  readDependency?(reference: string, dependency: RendererDependency): void
 }
 
 export type ReferenceChoice = 'once' | 'file' | 'directory'
@@ -76,7 +78,13 @@ export class RendererReferences {
         grant = await this.permissions.grant(request, choice, current)
         if (!current() || grant === undefined || this.permissions.find(request) !== grant) return { status: 'expired' }
       }
-      return action === 'query' ? { status: 'allowed' } : { status: 'allowed', data: result.bytes.toString('base64') }
+      if (action === 'query') return { status: 'allowed' }
+      // 请求表还包括未获准的引用。只有已交付字节且仍能独立复查授权的依赖可订阅。
+      if (choice !== 'once') origin.readDependency?.(reference, {
+        source, target, version: result.version,
+        current: () => origin.current() && (!external || this.permissions.find(request) === grant),
+      })
+      return { status: 'allowed', data: result.bytes.toString('base64') }
     } catch {
       return { status: 'inaccessible' }
     } finally {

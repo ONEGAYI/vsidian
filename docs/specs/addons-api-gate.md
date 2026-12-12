@@ -162,6 +162,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 原始比较见 `out/test/merge-v10/preanchor-v11.json` 与 `preanchor-v10.json`。按字节冻结规则独立发射组合基线，含 44 条目、7 组、27 个声明模块。9 条版本记录、完整性清单、检查器和已发行 API 1.8.0 保持不变。
 
+**围栏依赖订阅与缓存分区重锚**（V14 / [#804](https://github.com/ONEGAYI/vsidian/issues/804)，2026-12-12）：功能提交 `679a52f08ec3411017c13c4517dafd181a2de90d` 增加 `renderer-dependencies` 条目。旧锚 `9b2b985b` 从 Git 对象复验通过，候选比较只有 `renderer-references` 的 `AddonRendererReferences` 签名文本不同（`out/test/v14/preanchor.json`）：追加可选 `watch`、`cachePartition`，原调用方式及生效条件不变。从功能提交发射 bootstrap 基线并复验，通过十项兼容检查（43 条目、7 组、26 个签名模块）。保留 9 条版本记录、1.8.0 版本常量和原检查规则，新增能力列入 Unreleased。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：

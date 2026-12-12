@@ -459,7 +459,40 @@ function applyAliases(next: readonly string[]) {
 - 旧宿主的句柄没有 `updateAliases`。新宿主返回 `true` 表示本页已接受更新，最终显示仍由宿主按提供者首选和发现批次决定。旧句柄或非法更新返回 `false`。主标记与别名合计最多 32 个，每个不超过 64 个 UTF-16 码元；别名不能留空或重复。
 - 匹配整个标记，先去掉两端空白，选择忽略大小写时再用 `toLowerCase()` 比较。`SIG extra` 不匹配 `sig`。旧精确提供者和内置 `mermaid` 仍只接管自己的拼写。重加别名后，之前的首选可恢复；撤下后不要继续使用旧挂载的来源句柄。
 
-见[公开签名](api-reference.md#renderer-aliases)和[可运行的消费样例](../../test/integration/renderSourceProbe/referenceEditor.mjs)。
+见[公开签名](api-reference.md#renderer-aliases-按提供者匹配大小写与热更新别名)和[可运行的消费样例](../../test/integration/renderSourceProbe/referenceEditor.mjs)。
+
+## 3.9 订阅文件变化与隔离缓存（开发中）
+
+如果 [§3.7](#37-从围栏所在的笔记读取文件开发中) 中的 CSV 会被其他程序改写，可在挂载中成功读取后调用 `refs.watch?.(source, file, listener)`。对每个实际用于绘图的文件订阅一次，传入读取时的引用原文。只查询、未获准的读取和「仅本次」不建立监听。弹窗与导出按快照取图，不随文件变更重绘。
+
+```ts
+// 放在 mount 中；refs、source、file 和 container 沿用 §3.7 的 CSV 示例。
+let revision = 0
+let watch: { dispose(): void } | undefined
+const draw = async () => {
+  const current = ++revision
+  const result = await refs.read(source, file)
+  if (current !== revision || result.status !== 'allowed') return
+  watch ??= refs.watch?.(source, file, ({ kind, visible }) => {
+    ++revision
+    container.textContent = code
+    if (kind === 'changed' && visible) void draw()
+  })
+  container.textContent = new TextDecoder().decode(result.bytes)
+}
+refs.onDidInvalidate(source, () => {
+  ++revision
+  watch?.dispose()
+  container.replaceChildren()
+})
+void draw()
+```
+
+- **先让旧结果失效**：`deleted` 表示已删除，`inaccessible` 表示暂不可访问或路径不再安全。文件改变或恢复可读都会收到 `changed`。屏外收到 `visible: false` 时只作废旧任务和缓存；重回视口会以 `visible: true` 补送最新状态。异步编译还要在回填前检查任务序号。
+- **停止订阅**：不再使用文件时调用 `watch?.dispose()`。光标进入围栏、挂载退场、组件停用或授权撤销会自动清理，监听器不会再收到文件事件。离开源码态由新挂载重新读取。
+- **跨挂载缓存**：用 `await refs.cachePartition?.(source)` 取得按执行宿主、组件和实际笔记区分的稳定分区。若返回 `undefined`，不要跨挂载复用。分区没有路径信息或访问权限，也不标识某次渲染。还需比对源码、引擎、配置和外观；复用前先按当前来源重读实际依赖，核对版本或内容。不要用 `source.id` 作持久键。
+
+完整示例见[公开消费夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)，状态契约见[API 参考](api-reference.md#renderer-dependencies-订阅已读依赖与区分缓存来源)。
 
 ## 4. 视图身份与扩展槽（契约）
 

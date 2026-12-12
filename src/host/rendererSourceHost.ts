@@ -1,13 +1,17 @@
 import { randomUUID } from 'node:crypto'
+import { addonPermissionConsumer } from '../shared/permissions'
 import type { RendererBinding, RendererReply, RendererRequest, ReferenceResult } from '../shared/rendererReferences'
 import type { PermissionRequest, PermissionService } from './permissionService'
 import type { RendererOrigin, RendererReferences } from './rendererReferences'
+import { RendererDependencies, type RendererDependency } from './rendererDependencies'
 
 interface Lease {
   binding: RendererBinding
   token: string
   origin?: RendererOrigin
   requests: Map<string, PermissionRequest>
+  reads: Map<string, RendererDependency>
+  watches: Map<number, { dispose(): void }>
   requesting: number
   stop?(): void
 }
@@ -21,11 +25,15 @@ export class RendererSourceHost {
     private readonly permissions: PermissionService,
     private readonly resolve: (binding: RendererBinding) => Promise<RendererOrigin | undefined>,
     private readonly send: (reply: RendererReply) => void,
+    readonly dependencies = new RendererDependencies(),
   ) {}
 
   private release(id: string): void {
-    this.leases.get(id)?.stop?.()
+    const lease = this.leases.get(id)
+    if (!lease) return
     this.leases.delete(id)
+    lease.stop?.()
+    for (const watch of lease.watches.values()) watch.dispose()
   }
 
   clear(): void {
@@ -34,7 +42,8 @@ export class RendererSourceHost {
 
   private async bind(id: string, binding: RendererBinding): Promise<void> {
     if (this.leases.has(id)) return
-    const lease: Lease = { binding, token: randomUUID(), requests: new Map(), requesting: 0 }
+    const lease: Lease = { binding, token: randomUUID(), requests: new Map(), requesting: 0,
+      reads: new Map(), watches: new Map() }
     this.leases.set(id, lease)
     const origin = await this.resolve(binding).catch(() => undefined)
     if (this.leases.get(id) !== lease) return
@@ -47,6 +56,7 @@ export class RendererSourceHost {
       ...origin,
       current: () => this.leases.get(id) === lease && origin.current(),
       track: query => lease.requests.set(query.target, query),
+      readDependency: (reference, dependency) => lease.reads.set(reference, dependency),
     }
     lease.stop = this.permissions.onChange(change => {
       // 新增授权刷新其他在场挂载；申请者自行消费本次结果，撤销则无条件收回。
@@ -55,18 +65,37 @@ export class RendererSourceHost {
       this.release(id)
       this.send({ kind: 'rendererSource.invalidate', id })
     })
-    this.send({ kind: 'rendererSource.bound', id, token: lease.token })
+    const partition = this.permissions.cachePartition(addonPermissionConsumer(origin.addonId), origin.source)
+    this.send({ kind: 'rendererSource.bound', id, token: lease.token, partition })
   }
 
   async handle(message: RendererRequest): Promise<void> {
     const { id } = message
     if (message.kind === 'rendererSource.release') return this.release(id)
     if (message.kind === 'rendererSource.bind') return this.bind(id, message.binding)
-    const { reqId, action, token, addonId, generation, reference } = message
+    const { token, addonId, generation } = message
     const lease = this.leases.get(id)
+    const matches = lease?.token === token && lease.binding.addonId === addonId && lease.binding.generation === generation
+    if (message.kind === 'rendererSource.unwatch') {
+      if (matches) {
+        lease.watches.get(message.watchId)?.dispose()
+        lease.watches.delete(message.watchId)
+      }
+      return
+    }
+    if (message.kind === 'rendererSource.watch') {
+      const { watchId, reference } = message
+      if (!matches || lease.watches.has(watchId)) return
+      const dependency = lease.reads.get(reference)
+      if (!dependency?.current()) return
+      const watch = this.dependencies.listen(dependency, change =>
+        this.send({ kind: 'rendererSource.dependency', id, watchId, change }))
+      lease.watches.set(watchId, watch)
+      return watch.ready
+    }
+    const { reqId, action, reference } = message
     let result: ReferenceResult = { status: 'expired' }
-    if (lease?.token === token && lease.binding.addonId === addonId &&
-        lease.binding.generation === generation && lease.origin?.current()) {
+    if (matches && lease.origin?.current()) {
       if (action === 'request') lease.requesting++
       try {
         result = await this.references.access(lease.origin, reference, action)
