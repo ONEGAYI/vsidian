@@ -1133,6 +1133,7 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
       modes: '可用路径和读取授权都不等于执行权。query 和不带 event 的 run 不弹窗；本次挂载内的真实点击或确认键可发起整链申请，每个缺权程序单独确认。受限模式不执行。',
       coordinates: '输入文件名相对于本次私有工作目录；reference 按实际笔记静默读取。每一步在干净目录运行，只交接初始输入与指名的产物。最多 8 步，输入和总输出各限 12,000,000 字节。',
       lifecycle: '授权区分执行机、组件、来源和程序身份。仅本次不存储；换代、释放、撤权会取消在途任务并使旧结果失效。程序、参数、安装清单或文件身份改变须重新授权。',
+      autoRules: '整链有持久执行许可时 query 和 run 的成功结果可含 engineKey。只作程序版本分区，不能代替授权。复用前按实际调用顺序重新查询并核实输入；仅本次、分区缺失或不符均不能复用。',
       errors: '失败返回状态、相应步骤或引用以及已完成的诊断。隔离不可用不裸跑，超时和取消不伪造程序退出码；无配置、无权、失败或缺少产物应保留源码。',
     },
     verification: ['test/addonApi/publicApiConsumer.ts', 'test/unit/rendererExecution.test.ts', 'test/unit/addonTools.test.ts',

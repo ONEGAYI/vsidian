@@ -36,7 +36,8 @@ export interface AddonExecutionJob {
 export type AddonExecutionFailure = AddonReferenceFailure | 'restricted' | 'unconfigured' | 'unavailable'
   | 'timeout' | 'cancelled' | 'error' | 'limit' | 'missing-output'
 
-export type AddonExecutionQuery = { status: 'allowed' } | { status: AddonExecutionFailure; tool?: string }
+/** engineKey 是已获持久授权的程序链分区。缓存命中前仍须重新查询，并验证全部文件依赖。 */
+export type AddonExecutionQuery = { status: 'allowed'; engineKey?: string } | { status: AddonExecutionFailure; tool?: string }
 
 export interface AddonExecutionDiagnostic {
   tool: string
@@ -46,7 +47,7 @@ export interface AddonExecutionDiagnostic {
 }
 
 export type AddonExecutionResult = { diagnostics: readonly AddonExecutionDiagnostic[] } & (
-  | { status: 'ok'; outputs: readonly { name: string; bytes: Uint8Array }[] }
+  | { status: 'ok'; outputs: readonly { name: string; bytes: Uint8Array }[]; engineKey?: string }
   | { status: AddonExecutionFailure; tool?: string; reference?: string }
 )
 
@@ -67,8 +68,8 @@ export type ExecutionCommand = { action: 'query'; tools: readonly string[] }
   | { action: 'run' | 'request'; job: ExecutionJob }
 
 export type ExecutionResult = { diagnostics: readonly AddonExecutionDiagnostic[] } & (
-  | { status: 'allowed' }
-  | { status: 'ok'; outputs: { name: string; data: string }[] }
+  | { status: 'allowed'; engineKey?: string }
+  | { status: 'ok'; outputs: { name: string; data: string }[]; engineKey?: string }
   | { status: AddonExecutionFailure; tool?: string; reference?: string }
 )
 
@@ -136,6 +137,8 @@ export function isExecutionResult(value: unknown): value is ExecutionResult {
   if (!Array.isArray(r?.diagnostics) || r.diagnostics.length > 8 || !r.diagnostics.every(d => isToolName(d?.tool) &&
     (d.exitCode === undefined || Number.isSafeInteger(d.exitCode)) && typeof d.stdout === 'string' &&
     typeof d.stderr === 'string' && d.stdout.length + d.stderr.length <= 128_000)) return false
+  if ((r.status === 'allowed' || r.status === 'ok') && r.engineKey !== undefined &&
+      (typeof r.engineKey !== 'string' || !/^[a-f0-9]{64}$/.test(r.engineKey))) return false
   if (r.status === 'allowed') return true
   if (r.status === 'ok') {
     let total = 0

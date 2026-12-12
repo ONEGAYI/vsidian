@@ -189,7 +189,7 @@ export class RendererSources {
     return {
       query: async (source, tools) => {
         const result = await invoke(source, { action: 'query', tools })
-        if (result.status === 'allowed') return { status: 'allowed' }
+        if (result.status === 'allowed') return { status: 'allowed', ...(result.engineKey && { engineKey: result.engineKey }) }
         if (result.status === 'ok') return { status: 'denied' }
         return { status: result.status, ...(result.tool ? { tool: result.tool } : {}) }
       },
