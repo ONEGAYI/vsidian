@@ -389,7 +389,7 @@ export class LiveImageWidget extends WidgetType {
         })
       }
       return image
-    })
+    }, { markdown: true })
     return span
   }
 

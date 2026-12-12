@@ -6,6 +6,7 @@
 // 设计依据：探索笔记 02 §5（协议设计建议）、§6（陷阱清单）。
 
 import type { SettingsPayload } from './settings'
+import type { ImageAccess } from './imageRefresh'
 import type { GitGutterLayer, GitGutterResult } from './gitGutterDiff'
 import { isMinimapWidth, MINIMAP_SNAPSHOT_LIMIT } from './minimapPlan'
 import { isFormatOperationId, type FormatOperationId } from './formatOperations'
@@ -418,16 +419,19 @@ export type HostToWebview =
    *  的处理器链路：effect → codeCardFoldField 视图态切换） */
   | { kind: 'codecard.test.fold'; index: number }
   | { kind: 'codecard.test.wrap'; index: number }
+  /** #794 测试钩子：按绘制顺序点击真实的允许访问按钮。 */
+  | { kind: 'image.test.access'; index: number }
   /** 图片解析结果（#10）：reqId 对应 image.request。ok 时 src 为可直接作
    *  img.src 的地址——工作区文件经 asWebviewUri 的 webview 资源 URI
    *  （本地与远程工作区同通道；#201 起拼 ?v=<代次> 缓存击穿参数）；失败
    *  附原因码供错误态与重试呈现（#201 新增 inaccessible：SSH 断连/权限
    *  错误等不可访问，不得冒充 not-found） */
-  | { kind: 'image.result'; reqId: number; ok: true; src: string }
+  | { kind: 'image.result'; reqId: number; ok: true; src: string; access?: ImageAccess }
   | {
       kind: 'image.result'
       reqId: number
       ok: false
+      access?: ImageAccess
       reason: 'blocked' | 'outside-workspace' | 'not-found' | 'read-error' | 'inaccessible'
       detail?: string
     }
@@ -1892,6 +1896,10 @@ type WebviewMessage =
       src: string
       /** #220 来源文档（悬停浮层内图片） */
       sourceDocUri?: string
+      /** 越界申请只来自 Markdown 图片。普通挂载只能查询，主动操作仍须宿主确认。 */
+      access?: 'check' | 'request'
+      /** 引用阅读的真实挂载实例，宿主用活动来源租约复核。 */
+      occurrence?: string
     }
   /** #570（T05）HTML/CSS 资源 URL 解析请求：原生 HTML 的 srcset/媒体属性
    *  与文档样式 url()/@import/@font-face 的相对目标按**来源文档**解析为
@@ -3133,6 +3141,7 @@ export interface GitGutterPaintProbe {
 }
 
 export interface PaintProbe {
+  imageAccess?: { count: number; file: string; reason: string; button: string; background: string; widths: number[] }
   /** 主 Live 装订线的真实尺寸、计算样式与视口内命中（不枚举隐藏源码行）。 */
   gitGutter?: GitGutterPaintProbe
   /** 显式 view.state 请求才读回地图 Canvas 像素。 */
@@ -4514,6 +4523,11 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       typeof v.graphic.overlayVisible === 'boolean' &&
       typeof v.graphic.overlaySvg === 'boolean'
     )) &&
+    (v.imageAccess === undefined || (
+      isObject(v.imageAccess) && isNonNegativeInt(v.imageAccess.count) && isString(v.imageAccess.file) &&
+      isString(v.imageAccess.reason) && isString(v.imageAccess.button) && isString(v.imageAccess.background) &&
+      Array.isArray(v.imageAccess.widths) && v.imageAccess.widths.every(isNonNegativeInt)
+    )) &&
     (v.imageChrome === undefined || (
       isObject(v.imageChrome) &&
       isNonNegativeInt(v.imageChrome.frames) &&
@@ -5474,6 +5488,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
         isString(v.docUri) &&
         isPositiveInt(v.reqId) &&
         isString(v.src) &&
+        (v.access === undefined || v.access === 'check' || v.access === 'request') &&
+        (v.occurrence === undefined || (isString(v.occurrence) && !!v.occurrence && !!v.sourceDocUri)) &&
         (v.sourceDocUri === undefined || (typeof v.sourceDocUri === 'string' && v.sourceDocUri.length > 0))
       )
     case 'htmlResource.request':
@@ -6155,12 +6171,21 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
         isNonNegativeInt(v.index) &&
         (v.action === undefined || v.action === 'export' || v.action === 'refresh' || v.action === 'close')
       )
+    case 'image.test.access':
     case 'codecard.test.fold':
     case 'codecard.test.wrap':
       return isNonNegativeInt(v.index)
     case 'image.result':
       if (!isPositiveInt(v.reqId)) {
         return false
+      }
+      if (v.access !== undefined) {
+        if (!isObject(v.access)) return false
+        const { kind, source, target } = v.access
+        if (kind === 'save' || kind === 'unsafe' || kind === 'large') {
+          if (v.ok !== false) return false
+        } else if (!isString(source) || !source || !isString(target) || !target ||
+          (v.ok ? kind !== 'once' && kind !== 'file' && kind !== 'directory' : kind !== 'required')) return false
       }
       if (v.ok === true) {
         return isString(v.src)

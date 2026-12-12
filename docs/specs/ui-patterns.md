@@ -293,6 +293,7 @@ aside（合并模式侧区）
 | 悬停弹窗（hover-popup） | 480px 宽、圆角 8px、阴影 §1.3、z-index 9000 | [hover-preview-embed.md](hover-preview-embed.md) |
 | 网页摘要卡片 | 沿用悬停弹窗外壳；顶栏左侧为 16px 站点图标与域名，悬停或键盘聚焦时用统一提示显示被预览链接的完整地址。右侧保留「打开」，不显示文档编辑按钮。滚动区为可选的 3:1 通栏封面、前景色半粗标题和说明色摘要；无图不留空位 | [hover-preview-embed.md](hover-preview-embed.md)「外链形态、网络与退回」；`webLinkCard` 浏览器套件 |
 | 模态（图片/图表弹窗） | 全屏 overlay z-10000 + 背板 `blur(16px) saturate(150%)` 55% 黑 | [image-popup.md](image-popup.md)、[graphic-code-block-interaction.md](graphic-code-block-interaction.md) |
+| 越界图片授权（#794） | 沿用图片相框 8px 圆角与主题边线。文件名、13px 说明、6px 圆角的主题按钮随宽度折行；允许访问由宿主确认，不在正文复刻系统对话框 | [来源与权限](addon-rendering-services.md#42-授权交互与存储)；`paint.imageAccess` |
 | toast（轻提示） | `--vsidian-toast-*` 公开变量（radius 8px、明暗两套阴影）。#474 形态演进（两 webview 通用）：气泡顶部倒计时条（深色左端锚定、右端向左收缩，悬停/聚焦暂停；2026-10-15 方向修正）+ 气泡内撤销按钮（次级按钮 6px 档）；pointer-events 仅对带撤销按钮的气泡放开（` :has(action)` 限定，无按钮气泡保持穿透） | toast.css 头注；styleContract toast 类目 |
 
 图表弹窗的透明 SVG 画布衬取图时的 `--vscode-editor-background`，与图形配色一起保留为快照，刷新时同步更新；图内主题自带背景优先。图表主题（含组件版 Codex，#535 起内核色板已删）的白色／深灰背景及明暗配色属于图内容呈现，由主题提供方定义；不扩展浮层 UI 的色彩档位。图片弹窗不补这层 SVG 画布。弹窗左键拖动仅平移；常态图形仍可选字，交互口径见上述图形化代码块规格。

@@ -992,6 +992,7 @@ interface ViewState {
       overlaySvg: boolean
     }
     /** #212 图片按钮组与图片弹窗绘制（排除链接内嵌/表格内不发射形态） */
+    imageAccess?: { count: number; file: string; reason: string; button: string; background: string; widths: number[] }
     imageChrome?: {
       frames: number
       editButtons: number
@@ -1542,6 +1543,7 @@ async function waitViewState(
         jiebaEngine: s['jiebaEngine'],
         find: s['find'],
         imageStates: s['imageStates'],
+        imageAccess: paint?.['imageAccess'],
         imageProbe: s['imageProbe'],
         readingEmbed: s['readingEmbed'],
         liveEmbedReveal: s['liveEmbedReveal'],
@@ -4125,6 +4127,93 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(disk === IMAGES_DOC_TEXT, '图片链路不得写磁盘')
   }],
 
+  ['越界图片原位授权：工作区外单文件、同目录恢复、HTML 不借权（#794）', async () => {
+    const base = await mkdtemp(nodePath.join(nodePath.dirname(wsDir), 'vsidian-image-'))
+    const note = vscode.Uri.file(nodePath.join(base, 'notes', 'a.md'))
+    const text = ['# 单文件', '![A](../pics/a.svg)', '![[../pics/b.svg]]', '![C](../pics/c.svg)',
+      '<img src="../pics/a.svg">', '[普通链接](../pics/b.svg)', ''].join('\n\n')
+    const actual = async () => vscode.commands.executeCommand<ViewState>(CMD.viewState, note.toString(), 0)
+    let last: ViewState | undefined
+    const wait = async (mode: 'live' | 'reading', prompts: number, loaded: number) => {
+      try {
+        return await poll('图片授权绘制与真实解码', async () => {
+          last = await actual()
+          return last?.viewMode === mode && last.paint?.imageAccess?.count === prompts &&
+            last.imageStates?.loaded === loaded && last.imageStates.loading === 0 ? last : undefined
+        }, 20000)
+      } catch (error) {
+        throw new Error(String(error) + JSON.stringify({ mode: last?.viewMode, paint: last?.paint?.imageAccess,
+          slots: last?.imageProbe, states: last?.imageStates, entries: last?.imageEntries }))
+      }
+    }
+    const choose = async (choice: 'once' | 'file' | 'directory') => {
+      // 只替换宿主系统对话框的选项，点击、来源校验、磁盘读取、状态存储和图像解码走真实链路。
+      await vscode.commands.executeCommand('onegayi.vsidian._test.nextImageAccessChoice', choice)
+      await vscode.commands.executeCommand(CMD.postToPanel, note.toString(), { kind: 'image.test.access', index: 0 })
+    }
+    try {
+      await mkdir(nodePath.dirname(note.fsPath))
+      await mkdir(nodePath.join(base, 'pics'))
+      await writeFile(note.fsPath, text)
+      for (const [name, width] of [['a', 43], ['b', 59], ['c', 71]] as const) {
+        await writeFile(nodePath.join(base, 'pics', name + '.svg'),
+          '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="24"><rect width="100%" height="100%" fill="blue"/></svg>')
+      }
+      assert(!vscode.workspace.getWorkspaceFolder(note), '样例应没有所属工作区')
+      await vscode.commands.executeCommand('vscode.openWith', note, VIEW_TYPE)
+      const view = await wait('live', 3, 0)
+      const prompt = view.paint!.imageAccess!
+      assert(prompt.file === 'a.svg' && !!prompt.reason && !!prompt.button &&
+        !!prompt.background && prompt.background !== 'rgba(0, 0, 0, 0)', '按钮和提示应实际绘制：' + JSON.stringify(prompt))
+      await choose('once')
+      const once = await wait('live', 2, 1)
+      assert(once.imageProbe?.some(slot => slot.naturalWidth === 43), '仅本次应加载第一张图片')
+      await vscode.commands.executeCommand('onegayi.vsidian.toggleViewMode')
+      await wait('reading', 3, 0)
+      await choose('file')
+      await wait('reading', 2, 1)
+      await choose('directory')
+      const granted = await wait('reading', 0, 3)
+      const widths = granted.imageProbe?.filter(slot => slot.state === 'loaded').map(slot => slot.naturalWidth)
+      assert(widths?.join() === '43,59,71', '同范围图片应原位恢复且不串图：' + JSON.stringify(widths))
+      assert(granted.imageStates?.error === 1, '同名 HTML 图片不借权')
+      await vscode.commands.executeCommand('onegayi.vsidian.mode.toLive', note)
+      const back = await wait('live', 0, 3)
+      assert(back.text === text && (await readFile(note.fsPath, 'utf8')) === text, '授权不得改写笔记')
+    } finally {
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor')
+      await rm(base, { recursive: true, force: true })
+    }
+  }],
+  ['越界图片按嵌入笔记隔离：B 允许后 A 的同名图仍等待（#794）', async () => {
+    const dir = await mkdtemp(nodePath.join(nodePath.dirname(wsDir), 'vsidian-embed-pics-'))
+    const a = 'image-access-a.md'
+    const b = 'image-access-b.md'
+    const image = '![同一张](../' + nodePath.basename(dir) + '/same.svg)'
+    const observed = (v: ViewState, prompts: number, loaded: number) =>
+      v.paint?.imageAccess?.count === prompts &&
+      v.paint.imageAccess.widths.filter(width => width === 87).length === loaded
+    try {
+      await writeFile(nodePath.join(dir, 'same.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="87" height="24"><circle cx="12" cy="12" r="12"/></svg>')
+      await writeFile(wsUri(a).fsPath, ['# A', image, '![[image-access-b]]', ''].join('\n\n'))
+      await writeFile(wsUri(b).fsPath, ['# B', image, ''].join('\n\n'))
+      await openWithEditor(a)
+      await waitSessionReady(a)
+      await waitViewState(a, v => v.viewMode === 'live' && observed(v, 2, 0))
+      await vscode.commands.executeCommand('onegayi.vsidian._test.nextImageAccessChoice', 'file')
+      await vscode.commands.executeCommand(CMD.postToPanel, wsUri(a).toString(), { kind: 'image.test.access', index: 1 })
+      const live = await waitViewState(a, v => observed(v, 1, 1))
+      assert(live.imageProbe?.[0]?.state === 'error', '内部 Live 只应允许 B')
+      await vscode.commands.executeCommand('onegayi.vsidian.mode.toReading', wsUri(a))
+      const reading = await waitViewState(a, v => v.viewMode === 'reading' && observed(v, 1, 1))
+      assert(reading.imageProbe?.[0]?.state === 'error', '只读嵌入应使用 B 的授权，A 仍需主动操作')
+    } finally {
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor')
+      await rm(wsUri(a).fsPath, { force: true })
+      await rm(wsUri(b).fsPath, { force: true })
+      await rm(dir, { recursive: true, force: true })
+    }
+  }],
   ['图片弹窗与防误触：loaded 图挂按钮组、弹窗浮层绘制可见、导出消息经宿主日志，零写回（#212）', async () => {
     await openWithEditor('images.md')
     await waitSessionReady('images.md')

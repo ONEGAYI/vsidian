@@ -574,6 +574,7 @@ export class RefContentMount {
       session: this.options.session,
       send: this.options.send,
       sourceDocUri: () => this.target?.fsPath ?? '',
+      occurrence: this.instance.source.occurrence,
     })
     // #570（T05）：属性资源订阅面（B 身份）+ 文档样式资源端口（同身份——
     // B 的 <style> 产物内 url()/字体按 B 目录解析，与 img 管理器同一身份面）

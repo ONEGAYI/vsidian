@@ -14,6 +14,7 @@
 import {
   ImageResourceManager,
   isDirectImageSrc,
+  nextSharedImageRequestId,
 } from './imageResource'
 import { prepareHtmlResources, type HtmlResourceBinding, type HtmlResourceSubscribe } from './htmlResourceMount'
 import { READING_CLASS_NAMES } from './readingView'
@@ -75,10 +76,12 @@ export function createSourcedImageManager(deps: {
   send(message: WebviewToHost): void
   /** 当前引用目标 fsPath（成功回包送达后非空；空串时请求侧自行放弃） */
   sourceDocUri(): string
+  occurrence: string
 }): ImageResourceManager {
   return new ImageResourceManager({
     isDirectSrc: isDirectImageSrc,
-    requestHost: (src, reqId) => {
+    allocateRequestId: nextSharedImageRequestId,
+    requestHost: (src, reqId, access) => {
       const session = deps.session()
       const source = deps.sourceDocUri()
       if (!session.sessionId || !session.docUri || !source) {
@@ -91,6 +94,8 @@ export function createSourcedImageManager(deps: {
         reqId,
         src,
         sourceDocUri: source,
+        access,
+        occurrence: deps.occurrence,
       })
     },
   })

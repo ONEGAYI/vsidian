@@ -45,6 +45,7 @@ vsidian/
     │   ├── hostLocale.ts                 # 生效语言宿主装配解析帮手
     │   ├── hoverDocAccess.ts             # 悬停预览文档访问纯逻辑
     │   ├── hoverRefreshCoordinator.ts    # 引用视图刷新协调器（宿主）
+    │   ├── imageAccess.ts                # 越界相对图片授权与受控读取
     │   ├── imageExportHost.ts            # 宿主图片导出执行壳
     │   ├── imagePasteHost.ts             # 图片粘贴落盘执行壳（#161）
     │   ├── imagePastePlan.ts             # 图片粘贴纯逻辑（#161）

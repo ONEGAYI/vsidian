@@ -511,6 +511,10 @@ describe('新增协议消息结构校验', () => {
   it('image.request：合法通过；reqId 非正整数或缺 src 拒绝', () => {
     const base = { kind: 'image.request', sessionId: 's1', docUri: DOC_URI, reqId: 1, src: './a.png' }
     expect(isWebviewToHost(base)).toBe(true)
+    expect(isWebviewToHost({ ...base, access: 'request' })).toBe(true)
+    expect(isWebviewToHost({ ...base, access: 'directory' })).toBe(false)
+    expect(isWebviewToHost({ ...base, occurrence: 'b' })).toBe(false)
+    expect(isWebviewToHost({ ...base, access: 'check', sourceDocUri: '/b.md', occurrence: 'b' })).toBe(true)
     expect(isWebviewToHost({ ...base, reqId: 0 })).toBe(false)
     expect(isWebviewToHost({ ...base, reqId: -1 })).toBe(false)
     expect(isWebviewToHost({ ...base, src: 5 })).toBe(false)
