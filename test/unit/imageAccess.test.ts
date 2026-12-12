@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os'
 import { classifyImageTarget, classifyLinkTarget, type LinkContext } from '../../src/host/linkTarget'
 import {
   ImageAccessService, externalImagePath, sourceImageTargets,
-  type ImageGrant, type ImageGrantChoice,
+  type ImageGrantChoice,
 } from '../../src/host/imageAccess'
+import { PermissionService, type PermissionGrant } from '../../src/host/permissionService'
 
 vi.mock('node:fs/promises', { spy: true })
 
@@ -40,14 +41,16 @@ describe('只为真实来源本轮装载或按当前笔记记住许可（#794）
   let root: string
   let source: string
   let target: string
-  let records: ImageGrant[]
+  let records: PermissionGrant[]
   let ctx: LinkContext
   const choose = vi.fn<() => Promise<ImageGrantChoice | undefined>>()
   const store = {
     read: () => records,
-    write: vi.fn(async (items: ImageGrant[]) => { records = items }),
+    write: vi.fn(async (items: PermissionGrant[]) => { records = items }),
   }
-  const service = (host = 'ssh-a') => new ImageAccessService(host, store, choose)
+  const permissions = (host = 'ssh-a', workspace = (_: string): string | undefined => undefined) =>
+    new PermissionService(host, store, workspace)
+  const service = (host = 'ssh-a') => new ImageAccessService(permissions(host), choose)
   const resolve = (action: 'request' | 'check', file = target, note = source, host = 'ssh-a', current = () => true) =>
     service(host).resolve({ action, source: note, target: file, current })
   beforeEach(async () => {
@@ -94,9 +97,120 @@ describe('只为真实来源本轮装载或按当前笔记记住许可（#794）
     expect(await resolve('check', path.join(root, 'assets2', 'c.svg'))).toMatchObject(blocked)
     expect(await resolve('check', target, path.join(root, 'notes', 'b.md'))).toMatchObject(blocked)
     expect(await resolve('check', target, source, 'ssh-b')).toMatchObject(blocked)
-    records = records.map(entry => ({ ...entry, consumer: 'addon.private' } as unknown as ImageGrant))
+    records = records.map(entry => ({ ...entry, consumer: 'addon.private' }))
     expect(await resolve('check')).toMatchObject(blocked)
     expect(choose).toHaveBeenCalledTimes(1)
+  })
+  it('#795 来源扩展必须单独确认，不捎带目标目录；撤销和重开同样收回，跨机不互改', async () => {
+    choose.mockResolvedValue('file')
+    await resolve('request')
+    await resolve('request', target, source, 'ssh-b')
+    const p = permissions()
+    const b = path.join(root, 'notes', 'b.md')
+    const c = path.join(root, 'notes2', 'c.md')
+    const other = path.join(root, 'assets', 'b.svg')
+    await fs.writeFile(b, '')
+    await fs.mkdir(path.dirname(c))
+    await fs.writeFile(c, '')
+    await fs.copyFile(target, other)
+    const query = { consumer: 'builtin.image', operation: 'read', source: b, target } as const
+    const [row] = p.list()
+    expect(p.list()).toHaveLength(1)
+    expect(row).toMatchObject({ scope: 'note', source, target, kind: 'file', consumer: 'builtin.image', operation: 'read' })
+    expect(row!.options).toEqual(['directory', 'global'])
+    expect(p.find(query)).toBeUndefined()
+    const confirm = vi.fn(async () => false)
+    expect(await p.expand(row!.id, 'workspace', confirm)).toBe(false)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(await p.expand(row!.id, 'directory', confirm)).toBe(false)
+    expect(p.find(query)).toBeUndefined()
+    expect(await p.expand(row!.id, 'directory', async () => true)).toBe(true)
+    expect((await resolve('check', target, b)).ok).toBe(true)
+    expect((await resolve('check', target, c)).ok).toBe(false)
+    expect((await resolve('check', other, b)).ok).toBe(false)
+    expect(await p.expand(row!.id, 'global', async () => true)).toBe(true)
+    expect((await resolve('check', target, c)).ok).toBe(true)
+    expect(p.find({ ...query, consumer: 'addon.alpha' })).toBeUndefined()
+    expect(p.find({ ...query, operation: 'execute' })).toBeUndefined()
+    expect(await p.revoke(row!.id)).toBe(true)
+    expect((await resolve('check')).ok).toBe(false)
+    expect((await resolve('check', target, source, 'ssh-b')).ok).toBe(true)
+  })
+  it('#795 来源工作区固定到批准时所属根，换根不继承；执行与访问分组、使用方独立', async () => {
+    let workspace = root
+    const p = permissions('ssh-a', () => workspace)
+    const query = { consumer: 'addon.alpha', operation: 'execute', source, target } as const
+    await p.grant(query, 'program')
+    const [row] = p.list()
+    expect(row?.options).toEqual(['directory', 'workspace'])
+    expect(await p.expand(row!.id, 'global', async () => true)).toBe(false)
+    expect(await p.expand(row!.id, 'workspace', async () => true)).toBe(true)
+    const sibling = { ...query, source: path.join(root, 'other', 'c.md') }
+    expect(p.find(sibling)).toBeDefined()
+    expect(p.find({ ...sibling, consumer: 'addon.beta' })).toBeUndefined()
+    expect(p.find({ ...sibling, operation: 'read' })).toBeUndefined()
+    expect(p.find({ ...sibling, source: root + '-copy/b.md' })).toBeUndefined()
+    workspace = path.dirname(root)
+    expect(p.find(sibling)).toBeUndefined()
+    expect(permissions('ssh-a', () => workspace).find(sibling)).toBeUndefined()
+  })
+  it('#795 撤销立即阻断磁盘读取，迟到的扩大确认和旧代次快照都不能恢复授权', async () => {
+    choose.mockResolvedValue('file')
+    await resolve('request')
+    const p = permissions()
+    const id = p.list()[0]!.id
+    const listener = vi.fn()
+    p.onChange(listener)
+    let complete!: (result: boolean) => void
+    const stale = p.expand(id, 'directory', () => new Promise(resolve => { complete = resolve }))
+    const inFlight = new ImageAccessService(p, choose).resolve({ source, target, action: 'check', current: () => true })
+    await p.revoke(id)
+    complete(true)
+    expect(await stale).toBe(false)
+    expect(await inFlight).toMatchObject({ ok: false })
+    expect(listener).toHaveBeenCalledWith(expect.objectContaining({ id, revoked: true, consumer: 'builtin.image' }))
+    expect(records).toHaveLength(0)
+  })
+  it('#795 另一面板撤销后，先前尚未返回的图片确认不能再写回授权', async () => {
+    let accept!: (result: ImageGrantChoice) => void
+    choose.mockImplementationOnce(() => new Promise(resolve => { accept = resolve }))
+    const p = permissions()
+    const images = new ImageAccessService(p, choose)
+    const request = { source, target, action: 'request', current: () => true } as const
+    const late = images.resolve(request)
+    choose.mockResolvedValueOnce('directory')
+    expect((await images.resolve(request)).ok).toBe(true)
+    await p.revoke(p.list()[0]!.id)
+    accept('file')
+    expect((await late).ok).toBe(false)
+    expect(records).toEqual([])
+  })
+  it('#795 撤销写盘中立即拒绝访问，保存失败恢复原权限并允许重试', async () => {
+    const p = permissions()
+    const request = { consumer: 'builtin.image', operation: 'read', source, target } as const
+    const id = await p.grant(request, 'file')
+    expect(id).toBeDefined()
+    store.write.mockRejectedValueOnce(new Error('disk error'))
+    const revoke = p.revoke(id!)
+    expect(p.find(request)).toBeUndefined()
+    await expect(revoke).rejects.toThrow('disk error')
+    expect(p.find(request)).toBe(id)
+    expect(await p.revoke(id!)).toBe(true)
+    expect(p.find(request)).toBeUndefined()
+  })
+  it('#795 同宿主另一窗口撤销后不再命中，旧窗口写其他记录不能复活已撤销项', async () => {
+    const a = permissions()
+    const request = { consumer: 'builtin.image', operation: 'read', source, target } as const
+    const id = await a.grant(request, 'file')
+    const listener = vi.fn()
+    a.onChange(listener)
+    const b = permissions()
+    await b.revoke(b.list()[0]!.id)
+    expect(a.find(request)).toBeUndefined()
+    expect(listener).toHaveBeenCalledWith(expect.objectContaining({ id, revoked: true }))
+    await a.grant({ ...request, consumer: 'addon.alpha' }, 'file')
+    expect(permissions().find(request)).toBeUndefined()
+    expect(b.list().map(row => row.consumer)).toEqual(['addon.alpha'])
   })
   it('确认期间来源失效则停止；过期请求不再弹窗', async () => {
     let current = true

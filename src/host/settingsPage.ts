@@ -22,6 +22,7 @@ import { LOCALE_MESSAGES, type LocaleCode } from '../shared/locales'
 import { buildLocaleIslandHtml } from '../shared/locales/island'
 import { hostLocale } from './hostLocale'
 import type { SettingsService } from './settingsService'
+import type { PermissionWiring } from './permissionWiring'
 import type { SettingsPayload } from '../shared/settings'
 import type { KeybindingService } from './keybindingService'
 import type { CssSnippetState } from '../shared/cssSnippets'
@@ -160,9 +161,18 @@ export function createSettingsPage(
   /** 设置页「样式参考」按需数据读取器（缺省从随包 media/style-reference/ 读取；
    *  测试可注入短路） */
   loadStyleRefData?: (includeEn: boolean) => Promise<StyleReferenceDataPayload | null>,
+  permissions?: PermissionWiring,
 ): SettingsPageHandle {
   let panel: vscode.WebviewPanel | undefined
   let ready = false
+  const postPermissions = () => {
+    if (panel && ready && permissions) void panel.webview.postMessage({
+      kind: 'permissions.state', host: permissions.host, records: permissions.service.list(),
+    })
+  }
+  if (permissions) context.subscriptions.push({ dispose: permissions.service.onChange(() => {
+    if (lastUiState?.section === 'permissions') postPermissions()
+  }) })
   let cachedStyleRefBase: Omit<StyleReferenceDataPayload, 'enOverrides' | 'hasEnOverrides'> | undefined
   let cachedStyleRefEn: Readonly<Record<string, StyleContractEntryOverride>> | undefined
 
@@ -335,6 +345,23 @@ export function createSettingsPage(
         void readStyleRefData(includeEn).then((data) => {
           if (!current || panel !== current) return
           void current.webview.postMessage({ kind: 'styleRef.data', data })
+        })
+        return
+      }
+      case 'permissions.get':
+        postPermissions()
+        return
+      case 'permissions.expand':
+      case 'permissions.revoke': {
+        if (!current || !ready || !permissions || lastUiState?.section !== 'permissions') return
+        const update = message.kind === 'permissions.revoke' ? permissions.service.revoke(message.id)
+          : permissions.service.expand(message.id, message.scope, async row =>
+            await permissions.confirmExpansion(row) && panel === current && ready && lastUiState?.section === 'permissions')
+        void update.then(changed => {
+          if (!changed && current === panel) postPermissions()
+        }).catch(() => {
+          void vscode.window.showErrorMessage(t('permissions.saveFailed'))
+          if (current === panel) postPermissions()
         })
         return
       }

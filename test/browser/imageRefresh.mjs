@@ -147,6 +147,11 @@ try {
   await allow.waitFor({ state: 'visible', timeout: 3000 })
   assert.equal(await allow.count(), 1)
   const prompt = page.locator('.vsidian-image-access')
+  const manage = prompt.getByRole('button', { name: '管理权限', exact: true })
+  const beforeManage = (await imageRequests()).length
+  await manage.press('Enter')
+  assert.ok(await page.evaluate(() => window.readHostMessages().some(m => m.kind === 'settings.open' && m.section === 'permissions')))
+  assert.equal((await imageRequests()).length, beforeManage, '管理入口不得发起授权')
   await prompt.screenshot({ path: artifactPath(root, 'imageRefresh/permission.jpg'), quality: 78 })
   await allow.click()
   const first = (await imageRequests()).at(-1)

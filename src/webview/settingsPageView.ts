@@ -72,7 +72,7 @@ export interface SettingsPageSection {
    *  'keyboard' 为快捷键分页的字形（#264 中文分词分页退役——其曾占位借
    *  用的 keyboard 槽位随之消失）；'inputCursor' 为「输入行为管理」分页
    *  字形（#466：输入框 + I 型光标，git 合并形 merge 随更名退役） */
-  icon: 'keyboard' | 'editor' | 'palette' | 'folderCog' | 'blocks' | 'inputCursor' | 'sliders' | 'export'
+  icon: 'keyboard' | 'editor' | 'palette' | 'folderCog' | 'blocks' | 'inputCursor' | 'sliders' | 'export' | 'shield'
   entries: readonly { id: string; title: string; description?: string }[]
   /** 可选：搜索输入时按需预热外部/延迟条目数据（如样式参考按需拉取） */
   prepareSearchEntries?(): void

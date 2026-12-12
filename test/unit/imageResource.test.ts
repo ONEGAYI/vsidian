@@ -6,7 +6,7 @@
 // 本层不写文档：任何路径都不得产生 edit.request（由使用方保证，本层只管
 // 资源状态）。
 import { describe, it, expect, vi } from 'vitest'
-import { ImageResourceManager, applyPercentWidthOnImageLoad, nextSharedImageRequestId } from '../../src/webview/imageResource'
+import { ImageResourceManager, applyPercentWidthOnImageLoad, nextSharedImageRequestId, refreshImagePermissions } from '../../src/webview/imageResource'
 import { t } from '../../src/shared/i18n'
 
 function makeManager() {
@@ -29,7 +29,9 @@ function state(el: HTMLElement): string {
 describe('图片原位授权（#794）', () => {
   function create() {
     const requests: { src: string; reqId: number; access?: string }[] = []
+    const manageAccess = vi.fn()
     const manager = new ImageResourceManager({ isDirectSrc: () => false, allocateRequestId: nextSharedImageRequestId,
+      manageAccess,
       requestHost: (src, reqId, access) => requests.push({ src, reqId, access }) })
     const host = document.createElement('div')
     document.body.append(host)
@@ -45,8 +47,50 @@ describe('图片原位授权（#794）', () => {
         access: { kind: 'required', source, target } })
     const button = () => host.querySelector<HTMLButtonElement>('.vsidian-image-access button')!
     const close = () => { manager.dispose(); host.remove() }
-    return { requests, manager, host, attach, offer, button, close }
+    return { requests, manager, host, attach, offer, button, close, manageAccess }
   }
+  it('#795 管理入口不触发申请；来源扩大后在场图重新核验，撤权撤下正文和弹窗，不复用迟到结果', () => {
+    const a = create()
+    const b = create()
+    const first = a.attach('../pics/a.png')
+    const frame = document.createElement('span')
+    frame.className = 'vsidian-image vsidian-image-sized'
+    first.replaceWith(frame)
+    frame.append(first)
+    const popup = a.attach('../pics/a.png')
+    const embedded = b.attach('../pics/a.png')
+    a.offer(0)
+    b.offer(0, '/pics/a.png', '/notes/b.md')
+    const manage = a.host.querySelector<HTMLButtonElement>('.vsidian-image-access-manage')!
+    expect(manage.textContent).toBe(t('permissions.manage'))
+    manage.click()
+    expect(a.manageAccess).toHaveBeenCalledOnce()
+    expect(a.requests).toHaveLength(1)
+    refreshImagePermissions()
+    for (const h of [a, b]) {
+      expect(h.requests[1]?.access).toBe('check')
+      h.manager.handleResult({ reqId: h.requests[1]!.reqId, ok: true, src: 'data:stored',
+        access: { kind: 'file', source: '/notes/a.md', target: '/pics/a.png', grantId: 1 } })
+    }
+    const other = a.attach('../pics/b.png')
+    a.manager.handleResult({ reqId: a.requests[2]!.reqId, ok: true, src: 'data:other',
+      access: { kind: 'file', source: '/notes/a.md', target: '/pics/b.png', grantId: 2 } })
+    for (const el of [first, popup, embedded]) expect(el.getAttribute('src')).toBe('data:stored')
+    b.manager.invalidate(['../pics/a.png'])
+    const stale = b.requests.at(-1)!.reqId
+    refreshImagePermissions(1)
+    expect(other.getAttribute('src')).toBe('data:other')
+    b.manager.handleResult({ reqId: stale, ok: true, src: 'data:late' })
+    expect(b.requests.at(-1)?.reqId).not.toBe(stale)
+    for (const h of [a, b]) {
+      h.offer(h.requests.length - 1)
+      expect(h.button()).not.toBeNull()
+    }
+    for (const el of [first, popup, embedded]) expect(el.hasAttribute('src')).toBe(false)
+    expect(frame.classList.contains('vsidian-image-sized')).toBe(false)
+    a.close()
+    b.close()
+  })
   it('主动点击才申请；取消保留原位，HTML 同 src 与后续独立操作不借权', () => {
     const h = create()
     const a = h.attach('../pics/a.png')

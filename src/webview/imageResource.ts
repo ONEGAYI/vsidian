@@ -105,6 +105,7 @@ export interface ImageManagerDeps {
   isDirectSrc(src: string): boolean
   /** 发起宿主解析请求（非直连图源；reqId 由管理器分配并自增） */
   requestHost(src: string, reqId: number, access?: 'check' | 'request'): void
+  manageAccess?(): void
   /** 主文、悬停和引用阅读共用 image.result 通道，不能各从 1 起号。 */
   allocateRequestId?(): number
   /** 首个非直连条目建立（#201 周期核验调度启动数据源） */
@@ -188,6 +189,12 @@ export function nextSharedImageRequestId(): number { return ++sharedImageSeq }
 // 仅对当前页面还在等待的槽位广播；每个命中项重新请求，宿主仍复核其来源。
 type ImageScope = Extract<ImageAccess, { source: string }>
 const waitingAccess = new Set<(scope: ImageScope) => void>()
+const activeManagers = new Set<ImageResourceManager>()
+
+/** 面板内只有一个宿主桥；嵌入、悬停、弹窗和主编辑器各自重走原来源通道。 */
+export function refreshImagePermissions(revokedId?: number): void {
+  for (const manager of activeManagers) manager.recheckPermissions(revokedId)
+}
 function imageKey(raw: string, markdown: boolean): string { return (markdown ? 'md:' : 'raw:') + raw }
 
 export class ImageResourceManager {
@@ -380,7 +387,7 @@ export class ImageResourceManager {
       } else {
         matched.status = 'ok'
         matched.src = msg.src
-        matched.access = undefined
+        matched.access = msg.access
       }
       for (const slot of matched.waiters) {
         const record = this.slots.get(slot)
@@ -412,6 +419,18 @@ export class ImageResourceManager {
     for (const raw of srcs) {
       this.rebuildEntry(imageKey(normalizeImgSrc(raw), false))
       this.rebuildEntry(imageKey(normalizeImgSrc(raw), true))
+    }
+  }
+
+  recheckPermissions(revokedId?: number): void {
+    for (const [key, entry] of [...this.entries]) {
+      if (!entry.markdown || entry.direct || entry.status === 'once') continue
+      // 尚未收到图片结果时不知道记录号，越界候选必须也换 reqId，迟到结果才不会复活。
+      const pending = entry.status === 'pending' && (entry.rawSrc.includes('..') || /%2e/i.test(entry.rawSrc))
+      const grantId = entry.access && 'grantId' in entry.access ? entry.access.grantId : undefined
+      if (revokedId === undefined ? entry.access?.kind === 'required' : pending || grantId === revokedId) {
+        this.rebuildEntry(key)
+      }
     }
   }
 
@@ -489,9 +508,11 @@ export class ImageResourceManager {
     }
     if (has && !this.activityNotified) {
       this.activityNotified = true
+      activeManagers.add(this)
       this.deps.onBecomeActive?.()
     } else if (!has && this.activityNotified) {
       this.activityNotified = false
+      activeManagers.delete(this)
       this.deps.onBecomeIdle?.()
     }
   }
@@ -619,6 +640,9 @@ export class ImageResourceManager {
 
   /** 只在主动点击时申请。阅读模式保留原 img，Live 在原 widget 内等待。 */
   private showAccess(slot: HTMLElement, record: SlotRecord, access: ImageScope): void {
+    // 撤权清除 src 不一定触发 img.error；不能让已解码时的贴图宽度继续约束提示。
+    const frame = slot instanceof HTMLImageElement ? slot.parentElement : slot
+    frame?.classList.remove(IMAGE_CLASS_NAMES.sized)
     const prompt = document.createElement('span')
     prompt.className = 'vsidian-image-access'
     const file = document.createElement('bdi')
@@ -637,6 +661,19 @@ export class ImageResourceManager {
       if (this.slots.get(slot) === record && prompt.isConnected) this.rebuildEntry(key, true)
     })
     prompt.append(file, reason, button)
+    if (this.deps.manageAccess) {
+      const manage = document.createElement('button')
+      manage.type = 'button'
+      manage.className = 'vsidian-image-access-manage'
+      bindLocale(manage, 'text', 'permissions.manage')
+      manage.addEventListener('mousedown', event => { event.preventDefault(); event.stopPropagation() })
+      manage.addEventListener('click', event => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (this.slots.get(slot) === record && prompt.isConnected) this.deps.manageAccess?.()
+      })
+      prompt.append(manage)
+    }
     slot.dataset['vsidianAccess'] = 'required'
     if (slot instanceof HTMLImageElement) slot.after(prompt)
     else slot.replaceChildren(prompt)

@@ -992,7 +992,7 @@ interface ViewState {
       overlaySvg: boolean
     }
     /** #212 图片按钮组与图片弹窗绘制（排除链接内嵌/表格内不发射形态） */
-    imageAccess?: { count: number; file: string; reason: string; button: string; background: string; widths: number[] }
+    imageAccess?: { count: number; file: string; reason: string; button: string; manage: string; background: string; widths: number[] }
     imageChrome?: {
       frames: number
       editButtons: number
@@ -4183,6 +4183,60 @@ export const cases: Array<[string, () => Promise<void>]> = [
     } finally {
       await vscode.commands.executeCommand('workbench.action.closeActiveEditor')
       await rm(base, { recursive: true, force: true })
+    }
+  }],
+  ['权限管理：从嵌入图直达设置、显式扩大来源，撤销立刻收回两处已绘制图（#795）', async () => {
+    const dir = await mkdtemp(nodePath.join(nodePath.dirname(wsDir), 'vsidian-permission-'))
+    const a = 'permission-a.md'
+    const b = 'permission-b.md'
+    const target = vscode.Uri.file(nodePath.join(dir, 'share.svg')).fsPath
+    const image = '![共享图](../' + nodePath.basename(dir) + '/share.svg)'
+    // 设置页移到相邻分组后编辑器只剩一半宽度，两个换行后的英文提示都需留在首屏。
+    const text = ['A', image, '![[permission-b]]', ''].join('\n')
+    const drawn = (count: number) => waitViewState(a, v => v.paint?.imageAccess?.count === 2 - count &&
+      v.paint.imageAccess.widths.filter(w => w === 79).length === count)
+    const click = (index: number, manage = false) => vscode.commands.executeCommand(CMD.postToPanel, wsUri(a).toString(),
+      { kind: 'image.test.access', index, manage })
+    const ready = () => poll('跳转到权限管理页', async () => {
+      const page = await vscode.commands.executeCommand<{ ready: boolean; uiState?: { section: string } }>(CMD.settingsPageInfo)
+      return page?.ready && page.uiState?.section === 'permissions' ? page : undefined
+    })
+    try {
+      await writeFile(target, '<svg xmlns="http://www.w3.org/2000/svg" width="79" height="18"><rect width="100%" height="100%" fill="blue"/></svg>')
+      await writeFile(wsUri(a).fsPath, text)
+      await writeFile(wsUri(b).fsPath, ['B', image, ''].join('\n'))
+      await openWithEditor(a)
+      await waitSessionReady(a)
+      const initial = await drawn(0)
+      assert(initial.paint?.imageAccess?.manage, '管理权限按钮应绘制可见')
+      await vscode.commands.executeCommand('onegayi.vsidian._test.nextImageAccessChoice', 'file')
+      await click(1)
+      const one = await drawn(1)
+      assert(one.imageProbe?.[0]?.state === 'error', '给 B 的授权不能自动扩大给 A')
+      await click(0, true)
+      await ready()
+      await vscode.commands.executeCommand('workbench.action.moveEditorToNextGroup')
+      await ready()
+      await drawn(1)
+      const records = await vscode.commands.executeCommand<import('../../../src/shared/permissions').PermissionRow[]>('onegayi.vsidian._test.permissions')
+      const row = records.find(r => r.target === target)
+      assert(row?.source === wsUri(b).fsPath && row.scope === 'note' && row.options.includes('workspace'), '应保留 B 与所属工作区选项：' + JSON.stringify({ records, target }))
+      await vscode.commands.executeCommand('onegayi.vsidian._test.nextPermissionExpansion', true)
+      await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'permissions.expand', id: row.id, scope: 'workspace' })
+      await drawn(2)
+      await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'permissions.revoke', id: row.id })
+      const revoked = await drawn(0)
+      assert(revoked.text === text && await readDisk(a) === text, '撤销不应改写笔记')
+      await vscode.commands.executeCommand(CMD.closeSettingsPage)
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+      await openWithEditor(a)
+      await waitSessionReady(a)
+      await drawn(0)
+    } finally {
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+      await rm(wsUri(a).fsPath, { force: true })
+      await rm(wsUri(b).fsPath, { force: true })
+      await rm(dir, { recursive: true, force: true })
     }
   }],
   ['越界图片按嵌入笔记隔离：B 允许后 A 的同名图仍等待（#794）', async () => {
