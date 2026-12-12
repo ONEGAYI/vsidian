@@ -103,6 +103,7 @@ export class ReadingDragScrollSelection {
 
   get dragging(): boolean { return this.active !== null }
   get start(): DomCaret | null { return this.startCaret }
+  get viewportEl(): HTMLElement { return this.scrollEl }
   releaseStart(): void { this.startCaret = null }
 
   onScrollbar(event: MouseEvent): boolean {

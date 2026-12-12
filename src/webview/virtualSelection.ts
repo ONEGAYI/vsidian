@@ -101,7 +101,7 @@ export abstract class VirtualSelection<P> {
   paint(): { visibleRects: number } | undefined {
     if (!this.range) return undefined
     const rects = this.projection?.getClientRects?.() ?? []
-    const viewport = this.root.getBoundingClientRect()
+    const viewport = this.drag.viewportEl.getBoundingClientRect()
     return { visibleRects: Array.from(rects).filter(r => r.width > 0 && r.height > 0 &&
       r.bottom > viewport.top && r.top < viewport.bottom && r.right > viewport.left && r.left < viewport.right).length }
   }
@@ -143,13 +143,20 @@ export abstract class VirtualSelection<P> {
     const doc = this.root.ownerDocument
     const sel = doc.getSelection()
     if ((sel?.rangeCount ? sel.getRangeAt(0) : undefined) !== this.projection) return
-    for (const el of [event.target, doc.activeElement]) {
-      if (!(el instanceof Element) || el === doc.body || el === doc.documentElement) continue
-      if (!this.root.contains(el) && !el.contains(this.root)) return
-      const control = el.closest(controls)
+    const target = event.target
+    if (target instanceof Element && target !== doc.body && target !== doc.documentElement) {
+      if (!this.root.contains(target) && !target.contains(this.root)) return
+      const control = target.closest(controls)
       if (control && !control.contains(this.root)) return
-      const nested = el.closest('.vsidian-embed-card, .vsidian-hover-popup')
-      if (nested && this.root.contains(nested)) return
+      const nested = target.closest('.vsidian-embed-card, .vsidian-hover-popup')
+      if (nested && nested !== this.root && this.root.contains(nested)) return
+    }
+    const active = doc.activeElement
+    if (active instanceof Element && active !== doc.body && active !== doc.documentElement) {
+      const control = active.closest(controls)
+      if (control && !control.contains(this.root)) return
+      const nested = active.closest('.vsidian-embed-card, .vsidian-hover-popup')
+      if (nested && nested !== this.root && this.root.contains(nested)) return
     }
     const { anchor, head } = this.range
     const order = this.compare(anchor, head)

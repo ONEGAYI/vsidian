@@ -2,6 +2,7 @@
 import { afterEach, expect, it } from 'vitest'
 import { createReadingContainer, createReadingBlockElement } from '../../src/webview/readingView'
 import { VirtualReadingView } from '../../src/webview/readingVirtualView'
+import { ReadingDragScrollSelection } from '../../src/webview/readingDragScrollSelection'
 import { decorateReadingCodeCard } from '../../src/webview/readingCodeCard'
 import { splitReadingBlocks } from '../../src/webview/readingBlocks'
 import { readingOffset, readingCaret, serializeReadingSelection } from '../../src/webview/readingSelectionSerialize'
@@ -196,4 +197,44 @@ it('表格矩形格区活跃期间发生回收时，不劫持原生表内选区�
     view.updateNow()
     expect(view.selectionPaint()).toBeUndefined()
   } finally { view.dispose() }
+})
+
+it('嵌入卡与悬停浮层内的外部 scrollEl 虚拟阅读视图支持回收前交接且与外层/子卡隔离', () => {
+  for (const hostClass of ['vsidian-embed-card', 'vsidian-hover-popup']) {
+    const host = document.createElement('div')
+    host.className = hostClass
+    const scrollEl = document.createElement('div')
+    const contentEl = document.createElement('div')
+    scrollEl.append(contentEl)
+    host.append(scrollEl)
+    document.body.append(host)
+    Object.defineProperty(scrollEl, 'clientHeight', { value: 200, configurable: true })
+    const sharedDrag = new ReadingDragScrollSelection(contentEl, scrollEl)
+    const view = new VirtualReadingView(contentEl, { scrollEl, dragScroll: sharedDrag, bufferPx: 0 })
+    try {
+      view.setDocument(Array.from({ length: 180 }, (_, i) => `CardPara ${String(i + 1).padStart(3, '0')} body`).join('\n\n'))
+      const p = contentEl.querySelectorAll('p')
+      document.getSelection()!.setBaseAndExtent(p[1].firstChild!, 4, p[4].firstChild!, 8)
+      scrollEl.scrollTop = 2400
+      view.updateNow()
+      expect(p[1].isConnected).toBe(false)
+      expect(view.selectionPaint()).toBeDefined()
+      const event = new Event('copy', { bubbles: true, cancelable: true })
+      const data = new Map<string, string>()
+      Object.defineProperty(event, 'clipboardData', { value: { setData: data.set.bind(data) } })
+      contentEl.dispatchEvent(event)
+      expect(data.get('text/plain')).toBe([
+        'Para 002 body',
+        'CardPara 003 body',
+        'CardPara 004 body',
+        'CardPara',
+      ].join('\n\n'))
+    } finally {
+      view.dispose()
+      // 共享 dragScroll 由宿主拥有，view.dispose() 后应清除 logical 而不破坏宿主 dragScroll 清理
+      expect(sharedDrag.logical).toBeUndefined()
+      sharedDrag.dispose()
+      host.remove()
+    }
+  }
 })

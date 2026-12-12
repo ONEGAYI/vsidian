@@ -42,9 +42,10 @@ export class ReadingLogicalSelection extends VirtualSelection<Point> {
   protected read(caret: DomCaret, anchor?: Point): Point | null {
     let el = caret.node instanceof Element ? caret.node : caret.node.parentElement
     if (!el) return null
-    if (el.closest('.vsidian-embed-card')) {
-      // 卡内起选属于子文档。从主文扫入则按方向吸附到最外层引用的边界，
-      // 不能用卡片当前装载的文字或 UI 长度计算偏移。
+    const nestedCard = el.closest('.vsidian-embed-card')
+    if (nestedCard && nestedCard !== this.root && this.root.contains(nestedCard)) {
+      // 嵌套子卡内起选属于子文档。从当前文档扫入子卡则按方向吸附到最外层引用边界，
+      // 不能用子卡当前装载的文字或 UI 长度计算偏移。
       if (!anchor) return null
       let host: Element | null = null
       for (let p: Element | null = el; p && p !== this.root; p = p.parentElement) {
@@ -55,7 +56,9 @@ export class ReadingLogicalSelection extends VirtualSelection<Point> {
       if (!before || this.compare(anchor, before) > 0) return before
       return this.read({ node: host, offset: host.childNodes.length })
     }
-    if (el.closest('.vsidian-hover-popup, input, textarea, button, select')) return null
+    const nestedPopup = el.closest('.vsidian-hover-popup')
+    if ((nestedPopup && nestedPopup !== this.root && this.root.contains(nestedPopup)) ||
+        el.closest('input, textarea, button, select')) return null
     if (el === this.root) {
       // selectNode / 三击可在块间落下边界；只在交接前解释，绝不在回收后拿它续选。
       const nodes = [...this.root.childNodes]

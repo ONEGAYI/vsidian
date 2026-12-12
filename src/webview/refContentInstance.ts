@@ -512,10 +512,11 @@ export class RefContentMount {
   private createVirtualView(): VirtualReadingView {
     return new VirtualReadingView(this.options.contentEl, {
       scrollEl: this.options.scrollEl,
+      dragScroll: this.dragScroll,
+      hiddenForCopy: (block) => block.kind === 'frontmatter' && !this.instance.fmExpanded,
       onBlockMounted: (el) => this.mountBlock(el),
       onBlockUnmounted: (el) => this.unmountBlock(el),
       onCalloutFoldToggle: (key) => this.toggleCalloutFold(key),
-      onLayoutChanged: () => this.dragScroll?.refresh(),
     })
   }
 
@@ -986,7 +987,10 @@ export class RefContentMount {
       // 在场（折叠状态机仍按 occurrence 实例独立）
       fm: this.target ? {
         expanded: () => this.instance.fmExpanded,
-        toggle: () => (this.instance.fmExpanded = !this.instance.fmExpanded),
+        toggle: () => {
+          this.view?.clearSelection()
+          return (this.instance.fmExpanded = !this.instance.fmExpanded)
+        },
       } : null,
       onDispose: (cleanup) => cleanups.push(cleanup),
       // #570（T05）：HTML 资源（srcset/媒体属性）按装载目标 B/C 身份订阅

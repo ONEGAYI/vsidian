@@ -418,6 +418,53 @@ try {
     assert(await page.evaluate(() => getSelection().isCollapsed))
   }, '![[a.txt#range=501-710]]\n\n' + doc)
 
+  await scenario('vsidianPR816-001：主 Reading 嵌入 Markdown 引用卡内 300 段长滚跨回收，主子隔离且双向/重挂完整复制', async page => {
+    const cardRows = Array.from({ length: 300 }, (_, i) => 'CardPara ' + String(i + 1).padStart(3, '0') + ' embed alpha beta.')
+    const cardDoc = cardRows.map(row => row.replace('alpha', '**alpha**')).join('\n\n')
+    await page.evaluate(text => {
+      const req = window.readHostMessages().findLast(m => m.kind === 'hover.request')
+      if (!req) throw new Error('missing hover.request for b.md')
+      window.controller.handleHostMessage({
+        kind: 'hover.result', reqId: req.reqId, instanceId: req.instanceId, ok: true, contentKind: 'markdown',
+        target: { fsPath: 'D:/notes/b.md', relPath: 'b.md' }, version: 3, text,
+        range: { start: 0, end: text.length }, scope: { kind: 'full' },
+      })
+    }, cardDoc)
+    const cardScroll = root + ' .vsidian-embed-card-scroll'
+    const cardP = page.locator(cardScroll + ' p')
+    await cardP.nth(1).waitFor()
+    const start = await point(cardP.nth(1), 4)
+    await down(page, start)
+    await wheel(page, 180, cardScroll)
+    assert.match(await page.evaluate(() => getSelection().toString()), /^Para 002/)
+    await wheel(page, 3300, cardScroll)
+    assert.equal(await cardP.filter({ hasText: 'CardPara 002' }).count(), 0, '卡内起始段必须已被回收')
+    const end = await hit(page, start)
+    const last = cardRows.indexOf(end.row)
+    assert(last > 40, `卡内长滚终点应跨出虚拟窗口，实际 last=${last}`)
+    const expected = cardRows.slice(1, last + 1)
+    expected[0] = expected[0].slice(4)
+    expected[last - 1] = end.row.slice(0, end.col)
+    // 主 Reading 与子卡片选区严格隔离：主文档 painting 仍为空，且卡内挂载块保持虚拟化上限
+    assert.equal((await state(page)).paint, undefined)
+    const mountedInCard = await page.locator(cardScroll + ' .vsidian-reading-block').count()
+    assert(mountedInCard > 0 && mountedInCard < 65, `卡内挂载块数应受虚拟化约束，实际 ${mountedInCard}`)
+    await page.mouse.up()
+    await settle(page)
+    const copied = await readCopy(page)
+    assert.equal(copied.text, expected.join('\n\n'))
+    assert.deepEqual(copied.paragraphs, expected)
+    assert.equal(copied.bold, expected.length - 1)
+    // 滚回卡内顶部重挂：保留起点且不扩选
+    await scroll(page, 0, cardScroll)
+    assert.match(await page.evaluate(() => getSelection().toString()), /^Para 002/)
+    assert.equal((await readCopy(page)).text, copied.text)
+    // 切离 Reading 模式清掉卡内子选区，且不留陈旧拦截
+    await page.evaluate(() => window.controller.handleHostMessage({ kind: 'view.mode.set', mode: 'live' }))
+    await settle(page)
+    assert(await page.evaluate(() => getSelection().isCollapsed), '切模式必须清理 Markdown 引用卡子选区')
+  }, '![[b.md]]\n\n' + doc)
+
   await scenario('重挂原本展开的 details 不是折叠变化；实际折叠时才清选', async page => {
     const pt = await point(page.locator(root + ' p').first(), 4)
     await down(page, pt)

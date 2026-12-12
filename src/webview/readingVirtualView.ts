@@ -81,6 +81,8 @@ export interface ReadingViewStats {
 export interface VirtualReadingViewOptions {
   /** 主文档额外的块内折叠（卡片状态由控制器持有）。 */
   hiddenForCopy?: (block: ReadingBlock) => boolean
+  /** 宿主共享的拖选滚屏控制器（引用卡/悬停预览传入，生命周期归调用方）。 */
+  dragScroll?: ReadingDragScrollSelection
   /** #272 被动观测现有 scroll/rAF 链；没有回调时不取诊断数据。 */
   onDiagnostic?: (stage: string, data: DiagnosticEvent['data']) => void
   /** 滚动及裁剪宿主；缺省为内容容器（主阅读视图既有形态）。 */
@@ -154,6 +156,7 @@ function scheduleFrame(fn: () => void): () => void {
  */
 export class VirtualReadingView {
   readonly dragScroll?: ReadingDragScrollSelection
+  private readonly ownsDragScroll: boolean
   private readonly selection?: ReadingLogicalSelection
   private readonly container: HTMLElement
   private readonly scrollEl: HTMLElement
@@ -236,9 +239,11 @@ export class VirtualReadingView {
     this.container = container ?? createReadingContainer()
     this.scrollEl = options.scrollEl ?? this.container
     this.fixedBufferPx = options.bufferPx
-    if (!options.scrollEl) {
-      this.dragScroll = new ReadingDragScrollSelection(this.container)
-      this.selection = new ReadingLogicalSelection(this.container, this.dragScroll, () => this.blocks, () => ({
+    const drag = options.dragScroll ?? (!options.scrollEl ? new ReadingDragScrollSelection(this.container) : undefined)
+    this.ownsDragScroll = !options.dragScroll && drag !== undefined
+    if (drag) {
+      this.dragScroll = drag
+      this.selection = new ReadingLogicalSelection(this.container, drag, () => this.blocks, () => ({
         callouts: new Set(this.calloutFolds.filter(f => f.folded).map(f => f.span.key)),
         details: this.nativeDetailsOpen,
         hidden: this.hooks.hiddenForCopy,
@@ -1110,7 +1115,7 @@ export class VirtualReadingView {
     this.cancelFrame = null
     this.pendingFrame = false
     this.selection?.dispose()
-    this.dragScroll?.dispose()
+    if (this.ownsDragScroll) this.dragScroll?.dispose()
     this.findSource.dispose()
     this.observer?.disconnect()
     this.observer = null
