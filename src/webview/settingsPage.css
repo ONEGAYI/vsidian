@@ -479,7 +479,7 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
   margin: 14px 0 4px; flex: none; }
 .vsidian-style-ref-page-btn { min-height: 26px; padding: 3px 12px; cursor: pointer;
   border: 1px solid var(--vscode-panel-border, #d9dde3); border-radius: 6px;
-  color: var(--vscode-button-foreground, #fff); background: var(--vscode-button-secondaryBackground, #313136); }
+  color: var(--vscode-button-secondaryForeground, var(--vscode-button-foreground, #fff)); background: var(--vscode-button-secondaryBackground, #313136); }
 .vsidian-style-ref-page-btn:hover:not(:disabled) { background: var(--vscode-button-secondaryHoverBackground, #3c3c3c); }
 .vsidian-style-ref-page-btn:disabled { opacity: 0.45; cursor: default; }
 .vsidian-style-ref-page-indicator { color: var(--vscode-descriptionForeground, #666); font-size: 12.5px; }
@@ -631,21 +631,31 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
 
 /* ---- #546 T07 外观「主题」页签体：统一主题单选列表（ui-patterns §2.2
  * 组卡片 + §2.3 设置行节奏；主题变量取色，无硬编码色值） ---- */
-.vsidian-theme-options { display: flex; flex-direction: column; margin-top: 6px; }
-.vsidian-theme-option {
+.vsidian-theme-options,
+.vsidian-editor-theme-options { display: flex; flex-direction: column; margin-top: 6px; }
+.vsidian-theme-option,
+.vsidian-editor-theme-option {
   display: flex; align-items: center; gap: 8px; padding: 18px 0;
   border-bottom: 1px solid color-mix(in srgb, var(--vsidian-settings-tint) 8%, transparent);
   cursor: pointer;
 }
-.vsidian-theme-option:last-child { border-bottom: none; }
+.vsidian-theme-option:last-child,
+.vsidian-editor-theme-option:last-child { border-bottom: none; }
 /* 真 radio 键盘可达（不隐藏控件——focus-visible 焦点环走浏览器原生 accent
  * 形态，与既有 checkbox 拨动开关的可达性基线一致） */
-.vsidian-theme-option input[type='radio'] {
+.vsidian-theme-option input[type='radio'],
+.vsidian-editor-theme-option input[type='radio'] {
   accent-color: var(--vscode-focusBorder);
   width: 16px; height: 16px; flex: none; margin: 0;
 }
-.vsidian-theme-option-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vsidian-theme-option-source { flex: none; }
+.vsidian-theme-option-name,
+.vsidian-editor-theme-option-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vsidian-theme-option-source,
+.vsidian-editor-theme-option-source { flex: none; }
+.vsidian-editor-theme-option { align-items: flex-start; }
+.vsidian-editor-theme-option input[type='radio'] { margin-top: 2px; }
+.vsidian-editor-theme-option-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.vsidian-editor-theme-option-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .vsidian-theme-option:has(input:disabled) { opacity: 0.55; cursor: default; }
 .vsidian-theme-option-unavailable { flex: none; color: var(--vscode-descriptionForeground); }
 .vsidian-theme-fallback { margin: 10px 0 0; }

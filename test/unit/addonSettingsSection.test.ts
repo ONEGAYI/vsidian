@@ -16,6 +16,7 @@ import { KeybindingSettingsSection } from '../../src/webview/keybindingSettings'
 import { CssSnippetSettingsSection } from '../../src/webview/cssSnippetSettings'
 import { StyleReferenceSection } from '../../src/webview/styleReferenceSettings'
 import { AppearanceSection } from '../../src/webview/appearanceSettings'
+import { EditorThemeSelectionSection } from '../../src/webview/editorThemeSettings'
 import { AddonThemesStore, ThemeSelectionSection } from '../../src/webview/themeSettings'
 import { IndexMaintenanceSection } from '../../src/webview/indexMaintenanceSettings'
 import { AddonSection, ADDONS_SECTION_LIST_ENTRY, ADDONS_SECTION_MANAGE_ENTRY } from '../../src/webview/addonSettingsSection'
@@ -48,7 +49,12 @@ function makeView(addonSettingsHost?: HTMLElement): {
   const view = new SettingsPageView(bridge, PRODUCTION_SETTING_DEFINITIONS,
     [
       new KeybindingSettingsSection(bridge),
-      new AppearanceSection(new CssSnippetSettingsSection(bridge), new StyleReferenceSection(bridge), new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} })),
+      new AppearanceSection(
+        new EditorThemeSelectionSection(bridge),
+        new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }),
+        new CssSnippetSettingsSection(bridge),
+        new StyleReferenceSection(bridge),
+      ),
       new IndexMaintenanceSection(bridge),
       addons,
       behaviors,

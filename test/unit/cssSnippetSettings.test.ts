@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { CssSnippetSettingsSection } from '../../src/webview/cssSnippetSettings'
 import { AppearanceSection } from '../../src/webview/appearanceSettings'
+import { EditorThemeSelectionSection } from '../../src/webview/editorThemeSettings'
 import { AddonThemesStore, ThemeSelectionSection } from '../../src/webview/themeSettings'
 import { StyleReferenceSection } from '../../src/webview/styleReferenceSettings'
 import { SettingsPageView } from '../../src/webview/settingsPageView'
@@ -51,12 +52,15 @@ beforeEach(() => {
 describe('分页注册与空状态', () => {
   // #231 外观合并：CSS 片段不再作为独立侧栏分类注册，改为外观分页的第一
   // 页签体（heading/subtitle 呈现外观标题与描述，默认页签即本页内容）
-  it('外观合并后（#231）：侧栏无独立「CSS 片段」分类，内容作为外观分页默认页签呈现', () => {
+  it('外观合并后（#231）：侧栏无独立「CSS 片段」分类，内容作为外观分页的「CSS 片段」页签呈现', () => {
     const sent: unknown[] = []
     const bridge = { postMessage: (m: unknown) => { sent.push(m) } }
     const appearance = new AppearanceSection(
-      new CssSnippetSettingsSection(bridge), new StyleReferenceSection(bridge),
-      new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }))
+      new EditorThemeSelectionSection(bridge),
+      new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }),
+      new CssSnippetSettingsSection(bridge),
+      new StyleReferenceSection(bridge),
+    )
     const view = new SettingsPageView({ postMessage: (m) => { sent.push(m) } }, [], [appearance])
     const root = document.createElement('div')
     view.mount(root)
@@ -68,7 +72,8 @@ describe('分页注册与空状态', () => {
     appearanceNav!.click()
     expect(root.querySelector('.vsidian-settings-heading')?.textContent).toBe(zhCn['appearance.title'])
     expect(root.querySelector('.vsidian-settings-subtitle')?.textContent).toBe(zhCn['appearance.description'])
-    // 默认页签 = CSS 片段：目录行与动作按钮对用户可见
+    // 切到 CSS 片段页签：目录行与动作按钮对用户可见
+    root.querySelector<HTMLButtonElement>('.vsidian-style-ref-tab[data-tab="cssSnippets"]')!.click()
     expect(root.querySelector('.vsidian-appearance-snippets')!.hasAttribute('hidden')).toBe(false)
     expect(root.querySelector('.vsidian-css-snippets-actions')!.textContent)
       .toContain(zhCn['cssSnippets.chooseDirectory'])

@@ -18,6 +18,7 @@ import type { MessageKey } from './locales/en'
 import { isMinimapWidth, MINIMAP_WIDTH_DEFAULT, MINIMAP_WIDTH_MAX, MINIMAP_WIDTH_MIN, MINIMAP_WIDTH_STEP } from './minimapPlan'
 import { JIEBA_SOURCE_MODES, type JiebaSourceMode } from './jiebaManifest'
 import { WIKILINK_INSERT_PATH_MODES, type WikilinkInsertPathMode } from './wikilinkInsertMode'
+import { EDITOR_THEME_DEFAULT, EDITOR_THEME_IDS, type EditorThemeId } from './editorThemes'
 import {
   PDF_EXPORT_CUSTOM_MM_MAX,
   PDF_EXPORT_CUSTOM_MM_MIN,
@@ -239,6 +240,21 @@ export const APPEARANCE_THEME_MAX_LENGTH = 192
 export function appearanceThemePatch(themeRef: string): Record<string, string> {
   return {
     [APPEARANCE_THEME_KEY]: themeRef,
+  }
+}
+
+/**
+ * 内置编辑器视觉主题设置键：值域 `'default' | 'refraction'`（默认跟随
+ * VS Code；折光自动随 VS Code 明暗切换暖纸 / 暗金）。与 `appearance.theme`
+ * （图表/代码块组件主题）独立解耦，由设置页「外观 → 编辑器主题」页签单选
+ * 控制，不走标准设置行；用户 CSS 片段层叠优先级恒高于内置编辑器主题。
+ */
+export const APPEARANCE_EDITOR_THEME_KEY = 'appearance.editorTheme'
+export const APPEARANCE_EDITOR_THEME_DEFAULT: EditorThemeId = EDITOR_THEME_DEFAULT
+
+export function appearanceEditorThemePatch(themeId: EditorThemeId): Record<string, string> {
+  return {
+    [APPEARANCE_EDITOR_THEME_KEY]: themeId,
   }
 }
 
@@ -742,6 +758,20 @@ export const PRODUCTION_SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     maxLength: APPEARANCE_THEME_MAX_LENGTH,
     titleKey: 'setting.theme.title',
     descriptionKey: 'setting.theme.description',
+  },
+  {
+    // 内置编辑器整体视觉主题：与图表/代码块主题（appearance.theme）按作用
+    // 类型解耦，由「外观 → 编辑器主题」页签自绘单选承载。
+    key: APPEARANCE_EDITOR_THEME_KEY,
+    type: 'string',
+    default: APPEARANCE_EDITOR_THEME_DEFAULT,
+    enum: EDITOR_THEME_IDS,
+    titleKey: 'setting.editorTheme.title',
+    descriptionKey: 'setting.editorTheme.description',
+    optionLabelKeys: {
+      default: 'setting.editorTheme.default',
+      refraction: 'setting.editorTheme.refraction',
+    },
   },
   {
     key: SYMBOL_AUTOCOMPLETE_KEY,

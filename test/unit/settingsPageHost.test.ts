@@ -121,6 +121,55 @@ describe('设置页异步回信与面板生命周期', () => {
     expect(panel.webview.html).toContain('"lang":"en"')
   })
 
+  it('open() 按 appearance.editorTheme 首帧注入 data-vsidian-editor-theme（防闪白）', () => {
+    const { panel: refractionPanel } = makePanel()
+    vscodeMock.createWebviewPanel.mockReturnValue(refractionPanel)
+    const refractionService = {
+      getSnapshot: () => ({ 'appearance.editorTheme': 'refraction' }),
+      apply: () => Promise.resolve({ ok: true as const, values: {} }),
+    }
+    const refractionPage = createSettingsPage({ extensionUri: 'extension' } as never, refractionService as never,
+      { getSnapshot: () => ({}) } as never)
+    refractionPage.open()
+    expect(refractionPanel.webview.html).toContain('<html lang="en" data-vsidian-editor-theme="refraction">')
+    expect(refractionPanel.webview.html).toContain('<body data-vsidian-editor-theme="refraction">')
+
+    const { panel: defaultPanel } = makePanel()
+    vscodeMock.createWebviewPanel.mockReturnValue(defaultPanel)
+    const defaultService = {
+      getSnapshot: () => ({ 'appearance.editorTheme': 'default' }),
+      apply: () => Promise.resolve({ ok: true as const, values: {} }),
+    }
+    const defaultPage = createSettingsPage({ extensionUri: 'extension' } as never, defaultService as never,
+      { getSnapshot: () => ({}) } as never)
+    defaultPage.open()
+    expect(defaultPanel.webview.html).not.toContain('data-vsidian-editor-theme')
+  })
+
+  it('面板隐藏时若编辑器主题已变化，自动刷新缓存 HTML 防重载首帧闪旧主题', () => {
+    const { panel } = makePanel()
+    vscodeMock.createWebviewPanel.mockReturnValue(panel)
+    let currentTheme = 'default'
+    const service = {
+      getSnapshot: () => ({ 'appearance.editorTheme': currentTheme }),
+      apply: () => Promise.resolve({ ok: true as const, values: { 'appearance.editorTheme': currentTheme } }),
+    }
+    const page = createSettingsPage({ extensionUri: 'extension' } as never, service as never,
+      { getSnapshot: () => ({}) } as never)
+    page.open()
+    const htmlBefore = panel.webview.html
+    expect(htmlBefore).not.toContain('data-vsidian-editor-theme')
+
+    // 主题切换后尚未隐藏：不重刷可见面板 HTML（热切由 webview JS 承接）
+    currentTheme = 'refraction'
+    expect(panel.webview.html).toBe(htmlBefore)
+
+    // 面板隐藏后立即同步缓存 HTML，下次切回重载即直接按新主题首绘
+    panel.setHidden()
+    expect(panel.webview.html).toContain('<html lang="en" data-vsidian-editor-theme="refraction">')
+    expect(panel.webview.html).toContain('<body data-vsidian-editor-theme="refraction">')
+  })
+
   it('notifyLocaleChanged：向自身面板发 locale.changed 携完整新包，标题同步新语言（#96）', () => {
     // 宿主装配（真实链路由 provider 先 installHostLocale 再通知；此处直接
     // 模拟两态：zh 开面板 → 切 en）

@@ -9,10 +9,19 @@
 // decor）；#95 补设置页框架、快捷键分页、设置项定义（setting.*）与宿主消息
 // （host.*）词条（键前缀分组见规格「字典架构」表）。
 export const en = {
-  'appearance.themes': 'Themes',
-  'setting.theme.title': 'Theme selection',
+  'appearance.editorTheme': 'Editor theme',
+  'appearance.editorTheme.hint': 'Applies to the document, sidebars, overlays, minimap, settings page, default Mermaid diagrams, and "Follow editor" PDF export. Follows the active VS Code light or dark polarity; enabled CSS snippets take higher precedence.',
+  'setting.editorTheme.title': 'Editor theme',
+  'setting.editorTheme.description': 'Choose a built-in visual theme for the Vsidian editor and settings page (includes Refraction Ember Paper / Dark Folio; adapts automatically to VS Code light or dark mode, and custom CSS snippets can override it).',
+  'setting.editorTheme.default': 'Default (follow VS Code)',
+  'setting.editorTheme.defaultDesc': 'Uses the active VS Code color theme variables without built-in visual overrides.',
+  'setting.editorTheme.refraction': 'Refraction',
+  'setting.editorTheme.refractionDesc': 'Warm Ember Paper in light mode and burnished Dark Folio gold in dark mode.',
+  'appearance.themes': 'Diagram themes',
+  'appearance.diagramTheme.hint': 'Applies to code block and diagram renderers such as Mermaid, including the built-in Default and installed add-on themes.',
+  'setting.theme.title': 'Diagram theme',
   // #535 T08：内核 Codex 退役后值域不再含内置 Codex（组件版经附加组件提供）
-  'setting.theme.description': 'Choose a theme for the editor and diagrams, including the built-in Default and add-on themes (installing a new theme does not switch automatically).',
+  'setting.theme.description': 'Choose a rendering theme for code blocks and diagrams, including the built-in Default and add-on themes (installing a new theme does not switch automatically).',
   'setting.theme.defaultOption': 'Default',
   'appearance.theme.sourceBuiltin': 'Built-in',
   'appearance.theme.unavailable': 'Unavailable',

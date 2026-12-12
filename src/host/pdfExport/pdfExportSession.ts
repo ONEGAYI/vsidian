@@ -160,10 +160,13 @@ export function createBrowserExportSession(
         } else {
           mergeMeta = undefined
         }
+        const effectiveDark = input.options.theme === 'follow'
+          ? input.payload.style.dark
+          : input.options.theme === 'dark'
         hfContext = {
           docTitle: (input.payload.docs[0]?.docName ?? 'document').replace(/\.md$/i, ''),
           dateText: '',
-          dark: input.payload.style.dark,
+          dark: effectiveDark,
           pageLabel: deps.pageLabel ?? {
             pre: t('pdfExport.pageNumber.pre'),
             mid: t('pdfExport.pageNumber.mid'),

@@ -41,7 +41,7 @@ import * as nodeHttps from 'node:https'
 import * as nodePath from 'node:path'
 import { LOCALE_MESSAGES, resolveLocale } from '../../../src/shared/locales'
 import type { HostToWebview, HtmlFadedPaint, HoverPreviewPdfProbe, PaintProbe, ReadingEmbedPdfProbe } from '../../../src/shared/protocol'
-import { GIT_GUTTER_KEY, READING_TABLE_STICKY_HEADER_DEFAULT, READING_TABLE_STICKY_HEADER_KEY, TAB_RETENTION_ENABLED_KEY } from '../../../src/shared/settings'
+import { APPEARANCE_EDITOR_THEME_KEY, GIT_GUTTER_KEY, READING_TABLE_STICKY_HEADER_DEFAULT, READING_TABLE_STICKY_HEADER_KEY, TAB_RETENTION_ENABLED_KEY } from '../../../src/shared/settings'
 import type { DiagnosticSnapshot } from '../../../src/shared/testDiagnostics'
 import { ADDON_API_VERSION } from '../../../src/shared/addonIdentity'
 import { OBSIDIAN_ALIAS_PROBES } from '../../../src/shared/obsidianAlias'
@@ -1084,6 +1084,8 @@ interface ViewState {
       statusText: string | null
       names: string[] | null
     }
+    /** 内置编辑器视觉主题绘制层探针 */
+    editorTheme?: PaintProbe['editorTheme']
   }
   /** #53 右侧栏观测：布局态与绘制层证据（结构见 src/shared/protocol.ts SidebarProbe） */
   sidebar?: {
@@ -21600,6 +21602,34 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await closeFixtureTab()
       await waitSettings({ [GIT_GUTTER_KEY]: false })
       await rm(repo, { recursive: true, force: true })
+    }
+  }],
+  ['内置编辑器主题（折光）：设置热广播切换真实绘制色值并支持恢复默认', async () => {
+    const file = 'editor-theme-refraction.md'
+    const uri = wsUri(file)
+    await vscode.workspace.fs.writeFile(uri, Buffer.from('# 折光标题\n\n正文段落。\n', 'utf8'))
+    try {
+      await waitSettings({ [APPEARANCE_EDITOR_THEME_KEY]: 'default' })
+      await openWithEditor(file)
+      await waitSessionReady(file)
+      const baseline = await waitViewState(file, (v) => v.paint?.editorTheme?.id === 'default')
+
+      await waitSettings({ [APPEARANCE_EDITOR_THEME_KEY]: 'refraction' })
+      const applied = await waitViewState(file, (v) => v.paint?.editorTheme?.id === 'refraction')
+      const expectedBg = applied.paint?.darkTheme ? 'rgb(30, 28, 26)' : 'rgb(253, 251, 247)'
+      const expectedH1 = applied.paint?.darkTheme ? 'rgb(245, 196, 120)' : 'rgb(58, 36, 22)'
+      assert(applied.paint?.editorTheme?.backgroundColor === expectedBg,
+        `折光背景色应匹配当前极性（期望 ${expectedBg}，实际 ${applied.paint?.editorTheme?.backgroundColor}）`)
+      assert(applied.paint?.editorTheme?.heading1Color === expectedH1,
+        `折光 H1 色应匹配当前极性（期望 ${expectedH1}，实际 ${applied.paint?.editorTheme?.heading1Color}）`)
+
+      await waitSettings({ [APPEARANCE_EDITOR_THEME_KEY]: 'default' })
+      const restored = await waitViewState(file, (v) => v.paint?.editorTheme?.id === 'default')
+      assert(restored.paint?.editorTheme?.backgroundColor === baseline.paint?.editorTheme?.backgroundColor,
+        '切回 default 后背景色应恢复基线')
+    } finally {
+      await waitSettings({ [APPEARANCE_EDITOR_THEME_KEY]: 'default' })
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors')
     }
   }],
   // 保活用例保持在总表末尾。

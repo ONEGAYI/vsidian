@@ -248,7 +248,9 @@ const names = ['textHover', 'tableCaret', 'tableInput', 'blockquoteTablePaint', 
   // 页面按纸面宽封顶并居中、HiDPI 后备尺寸、缩放条/Ctrl+滚轮、扫光骨架）。
   // 排在最末：短套件且不扰动既有长套件的启动顺序（symbolInput 等长套件
   // 在受限 CI runner 上接近单脚本预算，插入中段会改变并发重叠）。
-  'pdfExportPreview']
+  'pdfExportPreview',
+  // 内置编辑器主题（「折光 · 暖纸 / 暗金」）真实 Chromium 绘制层与用户片段覆写优先序
+  'editorThemes']
 // 分组（仿集成 VSIDIAN_TEST_GROUP）：缺省 all 全量（本地习惯不变）；CI 的
 // browser job 跑 core，独立非必需的 browser-sensitive job 跑敏感名单。
 // 名单与维护口径见 test/browser/groups.mjs 与 docs/specs/integration-test-groups.md。

@@ -26,6 +26,7 @@ import { isAddonSettingDefinition, isAddonSettingGroupDeclaration, isAddonSettin
 import { ADDON_DEFAULT_BINDINGS_MAX } from './addonCommands'
 import { isAddonDocNavLocate, isAddonDocNavResult, type AddonDocNavLocate, type AddonDocNavResult } from './addonNavApi'
 import type { PdfExportOptions } from './pdfExportOptions'
+import { isEditorThemeId, type EditorThemeId } from './editorThemes'
 import { isWebPreviewImageSrc } from './webLink'
 import type { StyleContractCategory, StyleContractEntry } from './styleContract'
 import type { StyleContractEntryOverride } from './styleContractEn'
@@ -2163,6 +2164,7 @@ type WebviewMessage =
       kind: 'pdfExport.styleSnapshot.report'
       requestId: number
       dark: boolean
+      editorTheme?: EditorThemeId
       vars: Record<string, string>
       fontFamily?: string
       fontSize?: string
@@ -3135,6 +3137,8 @@ export interface GitGutterPaintProbe {
 export interface PaintProbe {
   /** 主 Live 装订线的真实尺寸、计算样式与视口内命中（不枚举隐藏源码行）。 */
   gitGutter?: GitGutterPaintProbe
+  /** 内置编辑器视觉主题绘制层实测（default / refraction 与真实计算色）。 */
+  editorTheme?: { id: string; backgroundColor: string; color: string; heading1Color: string }
   /** 显式 view.state 请求才读回地图 Canvas 像素。 */
   minimap?: MinimapPaintProbe
   /** 工具栏文件夹导出项在菜单打开时可命中，关闭时不可见。 */
@@ -4366,6 +4370,9 @@ function isPaintProbe(v: unknown): v is PaintProbe {
     isObject(v) &&
     typeof v.textVisible === 'boolean' &&
     (v.gitGutter === undefined || isGitGutterPaint(v.gitGutter)) &&
+    (v.editorTheme === undefined || (isObject(v.editorTheme) &&
+      isString(v.editorTheme.id) && isString(v.editorTheme.backgroundColor) &&
+      isString(v.editorTheme.color) && isString(v.editorTheme.heading1Color))) &&
     (v.minimap === undefined || (isObject(v.minimap) &&
       typeof v.minimap.visible === 'boolean' && typeof v.minimap.sliderPainted === 'boolean' &&
       (v.minimap.scrollbarPainted === undefined || typeof v.minimap.scrollbarPainted === 'boolean') &&
@@ -5059,7 +5066,9 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
     case 'pdfExportModal.resume':
       return true
     case 'pdfExport.styleSnapshot.report':
-      return isPositiveInt(v.requestId) && typeof v.dark === 'boolean' && isObject(v.vars) &&
+      return isPositiveInt(v.requestId) && typeof v.dark === 'boolean' &&
+        (v.editorTheme === undefined || isEditorThemeId(v.editorTheme)) &&
+        isObject(v.vars) &&
         Object.entries(v.vars).every(([key, value]) => key.startsWith('--') && isString(value)) &&
         (v.fontFamily === undefined || isString(v.fontFamily)) &&
         (v.fontSize === undefined || isString(v.fontSize)) &&

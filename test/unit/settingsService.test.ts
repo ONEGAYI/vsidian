@@ -75,6 +75,7 @@ describe('快照读取', () => {
       // #535 T08：旧 Mermaid 预设键定义已删除，快照不再含该键；统一主题
       // 首选默认 default（新键唯一权威）
       'appearance.theme': 'default',
+      'appearance.editorTheme': 'default',
       'editor.symbolAutocomplete': true,
       'editor.symbolSelectionWrap': true,
       'editor.symbolTabEscape': true,
