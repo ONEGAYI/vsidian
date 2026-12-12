@@ -120,6 +120,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **1.8.0 发行重锚（2026-12-03）**：Vsidian 1.14.0 发行通用 Markdown 导出转换器（`exportConverters`）。发布提交 `05d44c8f02d98563f22b51c49e6f0d0e4a6a61b0` 将宿主 `ADDON_API_VERSION` 升至 1.8.0，更新 `export-converters` 条目发行口径与 `introduced`，并追加 1.8.0 发行记录。重锚前检查如实报告 `ADDON_API_VERSION` 声明变更与 `export-converters` `modes` 语义改写两项（`out/test/1.8.0-pre-reanchor.log`）。从该提交重新发射基线（38 条目 / 7 组 / 9 条发行台账 / 23 签名模块）；保留既有接口签名、历史台账和检查规则。
 
+**组件设置跳转重锚（V08 / #792，2026-12-12）**：功能提交 `51b5e30a7219055401e38587fcdcddfdbe06d1f5` 在 `VsidianAddonPageSdk` 增加可选 `settingsNavigation`，在 `AddonSettingsContextFacet` 增加可选 `revealTarget`。旧锚点 `05d44c8f` 可信复验通过，重锚前仅这两处声明触发 `signature-declaration-changed`（`out/test/v08/preanchor.json`）。按字节冻结规则从功能提交重新发射，新增 `page-settings-navigation` 条目，共 39 条目、7 组、23 签名模块。保留原有调用、9 条版本记录和检查规则；宿主 API 仍为 1.8.0，新能力记入 Unreleased。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
