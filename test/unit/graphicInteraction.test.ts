@@ -2,14 +2,15 @@
 // edit 按钮迁移编辑入口、popup 打开/关闭/刷新/导出消息、阅读视图按钮组
 // 形态（popup-only）。真实键鼠与观感回归在 test/browser 与集成层。
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
 import {
   __resetMermaidRenderStateForTest,
   __setMermaidApiForTest,
   type MermaidApi,
 } from '../../src/webview/mermaidRender'
-import { closeDiagramPopup, isDiagramPopupOpen } from '../../src/webview/diagramPopup'
+import { closeDiagramPopup, isDiagramPopupOpen, openGraphicPopup } from '../../src/webview/diagramPopup'
+import { __registerGraphicRendererForTest } from '../../src/webview/graphicRenderers'
 import { mermaidFencesField } from '../../src/webview/liveMermaid'
 import type { WebviewToHost } from '../../src/shared/protocol'
 
@@ -73,6 +74,7 @@ function mountDoc(bridge: VsCodeBridge, text = DOC): WebviewSyncController {
 
 afterEach(() => {
   closeDiagramPopup()
+  vi.unstubAllGlobals()
   __resetMermaidRenderStateForTest()
   document.body.textContent = ''
 })
@@ -199,6 +201,22 @@ describe('图表弹窗（契约 4–6）', () => {
     expect(api.renders.at(-1)).toBe('C-->D')
     expect(document.querySelector('.vsidian-diagram-media svg')).not.toBeNull()
     expect(isDiagramPopupOpen()).toBe(true)
+  })
+
+  it('提供者未交付 SVG 时不出现空白弹窗和无效的复制按钮', async () => {
+    vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn() } })
+    const dispose = __registerGraphicRendererForTest('empty-diagram', {
+      renderInto() {},
+      async renderSvg() { return { ok: true, svg: '' } },
+    })
+    try {
+      openGraphicPopup('empty-diagram', 'diagram')
+      await settle()
+      expect(document.querySelector('.vsidian-diagram-toolbar [data-vsidian-command]')).toBeNull()
+      expect(document.querySelector('.vsidian-diagram-error')?.textContent).toBe(t('graphic.exportFailed'))
+    } finally {
+      dispose()
+    }
   })
 
   it('装载失败错误态：close/refresh 保留可用（外部修好源码可原地重取），导出禁用', async () => {
@@ -328,22 +346,22 @@ describe('阅读视图：按钮组形态（契约 1 的阅读侧）', () => {
   })
 })
 
-// ---- #438 图形专属簇（graphicOps 右键四项：呈现 gate 与执行通道）----
+// ---- #438、#805 图形专属簇（graphicOps：呈现 gate 与执行通道）----
 // 菜单注入通道（contextMenu.test.*）驱动：渲染态 DOM 探针进快照 → 簇呈现
-// 与置灰；四项执行（弹窗单例 / 导出直发出站 / PNG 降级 toast / 复制源码
+// 与置灰；命令执行（弹窗单例 / 导出直发出站 / PNG 降级 toast / 复制源码
 // 桥写）；执行前锚点重验。导出载荷形态经宿主侧既有校验器复检
 // （validateDiagramExportPayload，纯逻辑 node 直驱）。
 import { validateDiagramExportPayload } from '../../src/host/diagramExportValidate'
 import { t } from '../../src/shared/i18n'
 
-describe('图形专属簇（#438）：渲染态 gate 与四项执行', () => {
+describe('图形专属簇（#438、#805）：渲染态 gate 与命令执行', () => {
   const menuEl = () => document.querySelector<HTMLElement>('.vsidian-context-menu')
   const buttonOf = (command: string) =>
     menuEl()?.querySelector<HTMLButtonElement>(`button[data-vsidian-command="${command}"]`)
   const openMenuAt = (c: ReturnType<typeof mountDoc>, pos: number) =>
     c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos })
 
-  it('渲染成功态：四项全亮；快照负载携带 rendered=true（DOM 探针）', async () => {
+  it('无 Web 剪贴板时保留四项；快照负载携带 rendered=true（DOM 探针）', async () => {
     mockMermaid()
     const { bridge } = makeBridge()
     const c = mountDoc(bridge)
@@ -352,11 +370,60 @@ describe('图形专属簇（#438）：渲染态 gate 与四项执行', () => {
     const snapshot = c.getContextMenuSnapshot()
     expect(snapshot?.zone).toBe('graphic')
     expect(snapshot?.graphic?.rendered).toBe(true)
+    expect(buttonOf('graphicCopyImage')).toBeNull()
+    expect(buttonOf('graphicCopySvg')).toBeNull()
     for (const command of ['graphicPopup', 'graphicExportSvg', 'graphicExportPng', 'graphicCopySource']) {
       expect(buttonOf(command), `${command} 应在 graphicOps 簇中`).toBeTruthy()
       expect(buttonOf(command)!.disabled, `${command} 渲染成功态应可用`).toBe(false)
     }
     c.handleHostMessage({ kind: 'contextMenu.test.menuClose' })
+  })
+
+  it('右键与光标命令都复制独立 SVG；缺少图片剪贴板时不虚设图片操作', async () => {
+    const writeText = vi.fn(async (_svg: string) => {})
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    mockMermaid()
+    const { bridge, sent } = makeBridge()
+    const c = mountDoc(bridge)
+    await settle()
+    openMenuAt(c, DOC.indexOf('A-->B'))
+    expect(buttonOf('graphicCopyImage')).toBeNull()
+    expect(buttonOf('graphicCopySvg')?.textContent).toContain(t('contextMenu.graphicCopySvg'))
+    buttonOf('graphicCopySvg')!.click()
+    await settle()
+    const svg = writeText.mock.calls[0]?.[0]
+    expect(svg).toContain('width="120"')
+    expect(svg).toContain('<g id="n1">')
+    const view = c.getView()!
+    view.dispatch({ selection: { anchor: DOC.indexOf('A-->B') } })
+    c.handleHostMessage({ kind: 'ui.command', op: 'graphicCopySvg' })
+    await settle()
+    expect(writeText).toHaveBeenCalledTimes(2)
+    expect(writeText).toHaveBeenLastCalledWith(svg)
+    expect(sent.filter(m => ['edit.request', 'clipboard.write', 'diagram.export'].includes(m.kind))).toHaveLength(0)
+    expect(view.state.doc.toString()).toBe(DOC)
+  })
+
+  it('剪贴板拒绝写入：菜单原位报错，弹窗内提示；不拿源码或导出来替代', async () => {
+    const writeText = vi.fn(async () => { throw new Error('denied') })
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    mockMermaid()
+    const { bridge, sent } = makeBridge()
+    const c = mountDoc(bridge)
+    await settle()
+    openMenuAt(c, DOC.indexOf('A-->B'))
+    buttonOf('graphicCopySvg')!.click()
+    await settle()
+    expect(document.querySelector('.vsidian-toast[data-severity="error"]')?.textContent).toBe(t('graphic.copyFailed'))
+    c.handleHostMessage({ kind: 'graphic.test.popup', view: 'live', index: 0 })
+    await settle()
+    const toolbar = document.querySelector('.vsidian-diagram-toolbar')!
+    expect(toolbar.querySelector('[data-vsidian-command="graphicCopyImage"]')).toBeNull()
+    toolbar.querySelector<HTMLButtonElement>('[data-vsidian-command="graphicCopySvg"]')!.click()
+    await settle()
+    expect(document.querySelector('.vsidian-diagram-note')?.textContent).toBe(t('graphic.copyFailed'))
+    expect(writeText).toHaveBeenCalledTimes(2)
+    expect(sent.filter(m => ['clipboard.write', 'diagram.export'].includes(m.kind))).toHaveLength(0)
   })
 
   it('错误降级块：弹窗/导出三项置灰、复制源码仍亮（探针 rendered=false）', async () => {

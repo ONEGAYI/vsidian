@@ -13,6 +13,9 @@ import { GRAPHIC_CHROME_CLASS_NAMES, wrapGraphicFrame } from './graphicBlockChro
 import type { RendererFrame, SourceLease } from './rendererSources'
 import type { AddonRendererMode } from '../shared/addonRenderers'
 import {
+  copyDiagram,
+  diagramCopyCapabilities,
+  type DiagramCopyFormat,
   rasterizeDiagramPng,
   readSvgIntrinsicSize,
   serializeDiagramSvg,
@@ -46,6 +49,12 @@ export const DIAGRAM_POPUP_CLASS_NAMES = {
   exportPng: 'vsidian-diagram-export-png',
   close: 'vsidian-diagram-close',
 } as const
+
+/** 复用正文菜单命令标记。换语言时，已打开工具条也按同一对命令刷新。 */
+export const DIAGRAM_COPY_BUTTONS = [
+  { format: 'image', command: 'graphicCopyImage' },
+  { format: 'svg', command: 'graphicCopySvg' },
+] as const
 
 /** 导出出站消息（宿主侧补 sessionId/docUri 后走 diagram.export） */
 export interface DiagramExportRequest {
@@ -163,7 +172,7 @@ function zoomBy(p: PopupState, factor: number, anchor?: { x: number; y: number }
 }
 
 function toolbarButton(
-  className: string,
+  target: string | { command: string },
   label: string,
   icon: string,
   onClick: () => void,
@@ -171,7 +180,8 @@ function toolbarButton(
 ): HTMLButtonElement {
   const btn = document.createElement('button')
   btn.type = 'button'
-  btn.className = className
+  if (typeof target === 'string') btn.className = target
+  else btn.dataset['vsidianCommand'] = target.command
   btn.setAttribute('aria-label', label)
   btn.setAttribute('data-tooltip', label)
 
@@ -192,12 +202,18 @@ const TB_ICON = {
     '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 0 1 9.4-3.9L13.5 5.5"></path><path d="M13.5 2.5v3h-3"></path><path d="M13.5 8a5.5 5.5 0 0 1-9.4 3.9L2.5 10.5"></path><path d="M2.5 13.5v-3h3"></path></svg>',
   download:
     '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v7.5"></path><path d="M5 7.5l3 3 3-3"></path><path d="M2.5 13.5h11"></path></svg>',
+  copyImage:
+    '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 11V2h9"/><rect x="4.5" y="4.5" width="10" height="9.5" rx="1"/><circle cx="11.5" cy="7.5" r=".7"/><path d="m5 12 3-3 4.5 4.5"/></svg>',
+  copySvg:
+    '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 11V2h9M7 6 4 9.5 7 13M11.5 6l3 3.5-3 3.5M10 5l-1.5 9"/></svg>',
   close:
     '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"></path></svg>',
 }
 
 async function loadSnapshot(p: PopupState): Promise<void> {
   const seq = ++p.loadSeq
+  for (const button of p.toolbar.querySelectorAll('button[data-vsidian-command]')) button.remove()
+  dismissPopupNote(p)
   p.lease?.release()
   p.lease = undefined
   const canvasBackground = getComputedStyle(document.body).getPropertyValue('--vscode-editor-background')
@@ -212,13 +228,16 @@ async function loadSnapshot(p: PopupState): Promise<void> {
   if (popup !== p || seq !== p.loadSeq) {
     return // 已关闭或已有更新的装载在途
   }
-  if (!result.ok) {
+  const tpl = document.createElement('template')
+  if (result.ok) tpl.innerHTML = result.svg
+  // 提供者可能自行处理错误并返回空串或占位文字；没有图就不显示复制入口。
+  if (!result.ok || !tpl.content.querySelector('svg')) {
     p.svg = null
     p.media.textContent = ''
     const error = document.createElement('div')
     error.className = DIAGRAM_POPUP_CLASS_NAMES.error
     error.setAttribute('role', 'note')
-    error.textContent = result.message
+    error.textContent = result.ok ? t('graphic.exportFailed') : result.message
     p.media.appendChild(error)
     for (const btn of p.toolbar.querySelectorAll('button')) {
       // 错误态保留 close 与 refresh：源码在外部被修好后可原地重取
@@ -233,12 +252,18 @@ async function loadSnapshot(p: PopupState): Promise<void> {
     return
   }
   p.svg = result.svg
+  const capabilities = diagramCopyCapabilities()
+  const before = p.toolbar.querySelector(`.${DIAGRAM_POPUP_CLASS_NAMES.exportSvg}`)
+  for (const { format, command } of DIAGRAM_COPY_BUTTONS) {
+    if (!capabilities[format]) continue
+    const button = toolbarButton({ command }, t(`contextMenu.${command}`),
+      format === 'image' ? TB_ICON.copyImage : TB_ICON.copySvg, () => void copySnapshot(p, format))
+    p.toolbar.insertBefore(button, before)
+  }
   // 画布与图形配色一起保留为快照，刷新时再按当前宿主主题重取。
   p.media.style.setProperty('--vscode-editor-background', canvasBackground)
   p.intrinsic = readSvgIntrinsicSize(result.svg) ?? POPUP_FALLBACK_SIZE
   p.media.textContent = ''
-  const tpl = document.createElement('template')
-  tpl.innerHTML = result.svg
   p.media.appendChild(tpl.content)
   for (const btn of p.toolbar.querySelectorAll('button')) {
     btn.disabled = false
@@ -291,6 +316,16 @@ function showPopupNote(p: PopupState, message: string): void {
 
 function dismissPopupNote(p: PopupState): void {
   p.note?.click()
+}
+
+async function copySnapshot(p: PopupState, format: DiagramCopyFormat): Promise<void> {
+  if (!p.svg) return
+  const seq = p.loadSeq
+  const current = () => popup === p && seq === p.loadSeq && (!p.lease || p.lease.current())
+  const ok = await copyDiagram(format, p.svg, p.intrinsic, current)
+  if (current()) {
+    showPopupNote(p, t(!ok ? 'graphic.copyFailed' : format === 'image' ? 'graphic.imageCopied' : 'graphic.svgCopied'))
+  }
 }
 
 async function exportPng(p: PopupState): Promise<void> {

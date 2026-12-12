@@ -7,6 +7,7 @@ import * as vscode from 'vscode'
 import { createMarkdownExportDirectoryRunner, createMarkdownExportRunner } from '../../../src/host/markdownExport/engine'
 import { AddonExportConverterService } from '../../../src/host/addons/addonExportConverters'
 import { extractPdfEvidence, exportFailFastError } from '../suite/pdfExportEvidence'
+import { withClipboardLock } from '../suite/clipboardLock'
 
 const dir = process.env.V00_DIR
 const references = process.env.V04_REFERENCES === '1'
@@ -262,9 +263,45 @@ export async function run() {
       console.log('[V00] Markdown', JSON.stringify(report.markdown))
     }
     await command('resetLastMode')
+    if (process.env.V15_CLIPBOARD === '1') {
+      await writeFile(path.join(dir, 'workbench-ready'), 'ok')
+      await waitFor('驱动器接入', () => readFile(path.join(dir, 'attached')).catch(() => null))
+    }
     await vscode.commands.executeCommand('vscode.openWith', uri, 'onegayi.vsidian.editor')
     if (references) assert.equal((await waitFor('references', () => calls.find(c => c.op === 'capability'))).available, true)
     if (dependencies) assert.equal(calls.find(c => c.op === 'capability').watch, true)
+    if (process.env.V15_CLIPBOARD === '1') {
+      // 驱动器只在本宿主确认独立窗口站、三张图均已就绪且取得跨工作树互斥量后操作。
+      await observe('live', v => v.graphic?.popupButtons >= 3 && v.marks?.some(m => m.color === 'rgb(223, 70, 9)') &&
+        v.marks.some(m => m.color === 'rgb(22, 76, 185)'))
+      const original = await readFile(A, 'utf8')
+      await withClipboardLock(async () => {
+        const log = await readFile(path.join(dir, 'host.log'), 'utf8')
+        assert.match(log, /desktop verified: (?!WinSta0\\)[^\\\s]+\\VsidianTest-[a-f0-9]+/i)
+        await writeFile(path.join(dir, 'clipboard-ready'), 'ok')
+        const result = await waitFor('单图复制', () =>
+          readFile(path.join(dir, 'clipboard-done'), 'utf8').catch(() => null), 90000)
+        assert.equal(result, 'ok')
+      })
+      const exports = []
+      await waitFor('SVG 与 PNG 出站', async () => {
+        exports.push(...await command('takeDiagramExportLog', uri.toString()))
+        return exports.length >= 4
+      })
+      report.exports = []
+      for (const { format, fileName, content } of exports) {
+        assert.ok(['v00-diagram', 'mermaid-diagram'].some(name => fileName === name + '.' + format))
+        const bytes = Buffer.from(content, format === 'svg' ? 'utf8' : 'base64')
+        if (format === 'png') assert.equal(bytes.subarray(1, 4).toString(), 'PNG')
+        else assert.ok(content.includes(fileName.startsWith('v00-') ? 'A-61' : 'flowchart'))
+        await writeFile(path.join(dir, fileName), bytes)
+        report.exports.push(fileName)
+      }
+      assert.deepEqual(report.exports.sort(), ['mermaid-diagram.png', 'mermaid-diagram.svg', 'v00-diagram.png', 'v00-diagram.svg'])
+      assert.ok(calls.some(call => call.op === 'exportSvg' && call.mode === 'reading' && call.name === 'B-93'))
+      assert.equal((await vscode.workspace.openTextDocument(uri)).getText(), original)
+      return
+    }
     for (const mode of ['live', 'reading']) {
       if (mode === 'reading') await post({ kind: 'view.mode.set', mode })
       const ready = v => v.mode === mode && v.images.length >= 2 && v.images.every(img => img.width) &&

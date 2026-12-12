@@ -683,6 +683,16 @@
         "category": "Vsidian"
       },
       {
+        "command": "onegayi.vsidian.graphic.copyImage",
+        "title": "%command.graphic.copyImage.title%",
+        "category": "Vsidian"
+      },
+      {
+        "command": "onegayi.vsidian.graphic.copySvg",
+        "title": "%command.graphic.copySvg.title%",
+        "category": "Vsidian"
+      },
+      {
         "command": "onegayi.vsidian.html.editSource",
         "title": "%command.html.editSource.title%",
         "category": "Vsidian"

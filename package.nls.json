@@ -125,5 +125,7 @@
   "command.graphic.exportSvg.title": "Export graphic at cursor as SVG",
   "command.graphic.exportPng.title": "Export graphic at cursor as PNG",
   "command.graphic.copySource.title": "Copy source of graphic at cursor",
+  "command.graphic.copyImage.title": "Copy graphic at cursor as image",
+  "command.graphic.copySvg.title": "Copy SVG source of graphic at cursor",
   "command.html.editSource.title": "Edit current HTML source"
 }

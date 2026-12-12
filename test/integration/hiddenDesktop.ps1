@@ -148,6 +148,8 @@ public static class HiddenDesktopHost {
                 if (!GetUserObjectInformation(station, 2, stationNameBuffer, 1024, out needed))
                     throw new Win32Exception(Marshal.GetLastWin32Error(), "Get window station name failed");
                 stationName = stationNameBuffer.ToString();
+                if (String.IsNullOrEmpty(stationName) || String.Equals(stationName, "WinSta0", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Refusing to share the interactive clipboard in desktop mode");
                 if (!SetProcessWindowStation(station)) throw new Win32Exception(Marshal.GetLastWin32Error(), "SetProcessWindowStation failed");
                 try {
                     desktop = CreateDesktop(name, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
@@ -169,7 +171,10 @@ public static class HiddenDesktopHost {
             error = InheritableStdHandle(-12);
             var startup = new STARTUPINFO();
             startup.cb = Marshal.SizeOf(typeof(STARTUPINFO));
-            if (mode == "desktop") startup.lpDesktop = stationName + "\\" + name;
+            if (mode == "desktop") {
+                startup.lpDesktop = stationName + "\\" + name;
+                Console.Error.WriteLine("[testHost] desktop verified: " + startup.lpDesktop);
+            }
             startup.dwFlags = 0x100; // STARTF_USESTDHANDLES
             startup.hStdInput = input;
             startup.hStdOutput = output;

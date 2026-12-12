@@ -990,6 +990,9 @@ export const zhCn: Record<MessageKey, string> = {
   'graphic.popupClose': '关闭',
   'graphic.exportPngUnavailable': '当前环境暂不支持导出 PNG，可改用导出 SVG。',
   'graphic.exportFailed': '图表导出失败',
+  'graphic.copyFailed': '复制失败，请改用导出 SVG 或 PNG。',
+  'graphic.imageCopied': '已复制图片',
+  'graphic.svgCopied': '已复制 SVG 源码',
   'graphic.exportSvgFilter': 'SVG 文件',
   'graphic.exportPngFilter': 'PNG 图片',
   'graphic.popupExportImage': '另存原图副本',
@@ -1417,6 +1420,8 @@ export const zhCn: Record<MessageKey, string> = {
   'contextMenu.graphicExportSvg': '导出 SVG',
   'contextMenu.graphicExportPng': '导出 PNG',
   'contextMenu.graphicCopySource': '复制源码',
+  'contextMenu.graphicCopyImage': '复制图片',
+  'contextMenu.graphicCopySvg': '复制 SVG 源码',
   /** 块级原生 HTML（#567/T02；#742 起渲染区受点击保护，入口只剩按钮与光标移入） */
   'html.blockTooltip': 'HTML 区块——移入光标或点按钮编辑源码',
   /** 命令面板/快捷键页操作名（keybindings 注册表 titleKey） */
@@ -1426,6 +1431,8 @@ export const zhCn: Record<MessageKey, string> = {
   'command.graphic.exportSvg.title': '导出光标处图表为 SVG',
   'command.graphic.exportPng.title': '导出光标处图表为 PNG',
   'command.graphic.copySource.title': '复制光标处图表源码',
+  'command.graphic.copyImage.title': '复制光标处图表为图片',
+  'command.graphic.copySvg.title': '复制光标处图表的 SVG 源码',
   // ---- #567（T02）块级 HTML 源码编辑操作（默认未绑定，仅 Live 正文） ----
   'command.html.editSource.title': '编辑当前 HTML 源码',
 

@@ -9247,18 +9247,18 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const post = (message: Record<string, unknown>) =>
       vscode.commands.executeCommand(CMD.postToPanel, uri, message)
 
-    // 1) 有效块右键（第一块 graph TD 内容行）：簇四项在场且全亮（绘制层）
+    // 1) 有效块右键（第一块 graph TD 内容行）：包含图像、SVG 复制，六项在场且全亮（绘制层）
     const firstBlockAnchor = diskBefore.indexOf('graph TD')
     await post({ kind: 'contextMenu.test.contextMenu', pos: firstBlockAnchor })
     const valid = await waitViewState('mermaid.md', (v) =>
-      v.paint?.contextMenu?.graphicOps != null && v.paint.contextMenu.graphicOps.commands.length === 4, 0, 60000)
+      v.paint?.contextMenu?.graphicOps != null, 0, 60000)
     const validCluster = valid.paint!.contextMenu!.graphicOps!
     assert(valid.paint!.contextMenu!.visible === true, '绘制层：菜单浮层应实际可见')
     assert(JSON.stringify(validCluster.commands) ===
-      JSON.stringify(['graphicPopup', 'graphicExportSvg', 'graphicExportPng', 'graphicCopySource']),
-      `有效块：graphicOps 四项平铺在场（实际 ${JSON.stringify(validCluster.commands)}）`)
+      JSON.stringify(['graphicPopup', 'graphicExportSvg', 'graphicExportPng', 'graphicCopySource', 'graphicCopyImage', 'graphicCopySvg']),
+      `有效块：graphicOps 六项平铺在场（实际 ${JSON.stringify(validCluster.commands)}）`)
     assert(validCluster.disabled.length === 0,
-      `渲染成功 + svg 能力在场：四项应全亮（实际置灰 ${JSON.stringify(validCluster.disabled)}）`)
+      `渲染成功 + svg 能力在场：六项应全亮（实际置灰 ${JSON.stringify(validCluster.disabled)}）`)
 
     // 2) 弹窗预览（menuClick graphicPopup）：复用既有弹窗——浮层在场且
     //    SVG 装载（paint.graphic 绘制层），随后经钩子关闭

@@ -6230,6 +6230,8 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
   transform: translateX(-50%);
   display: flex;
   align-items: center;
+  width: max-content;
+  max-width: calc(100% - 24px);
   gap: 2px;
   padding: 4px 6px;
   border-radius: 10px;

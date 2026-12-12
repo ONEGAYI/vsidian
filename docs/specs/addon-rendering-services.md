@@ -200,6 +200,12 @@ R05 消费补充（[#797](https://github.com/ONEGAYI/vsidian/issues/797)、[#799
 - [PDF 导出](pdf-export.md)：支持当前文档、选区、批量和合并，遵循原有输入版本、引用来源、资源路径和远程执行边界。保留实际来源与请求样式，等待成功或明确失败，不能把未完成占位当作图。
 - 批量处理先按使用方、来源、目标和操作去重汇总缺失授权。允许集中处理、拒绝部分、继续或取消；继续时未授权的图保留源码并记录逐项警告，其余图照常输出。运行中遇到未预见的受限依赖，不自动放行或连续弹窗。导出不改原文。
 
+### 单图复制与导出（V15）
+
+[#805](https://github.com/ONEGAYI/vsidian/issues/805) 沿用已有 `exportFormats: ['svg']` 与 `exportSvg`。实时预览右键按当前实例的来源取图，图表弹窗复制当前快照。图片为两倍内在尺寸的 PNG，SVG 文本与单图导出共用序列化。原「复制源码」仍取开闭围栏之间的原文。渲染失败或缺少 SVG 能力时隐藏两个新操作；剪贴板能力按图片、文本分别判断，写入失败在原视图提示。详见[图表交互约定](graphic-code-block-interaction.md#交互行为)。
+
+在 Windows 独立工作树执行 `node esbuild.mjs` 后，运行 `node test/integration/renderSourceProbe/runProbe.mjs --clipboard`。入口强制使用独立窗口站，在确认隔离并持有剪贴板互斥锁后才执行复制。真实 VS Code 1.82.3 中，Mermaid 与[公开样例](../../test/integration/renderSourceProbe/referenceEditor.mjs)均通过原文、SVG 文本和 Ctrl+V 图片检查；阅读模式嵌入 B 的同码围栏粘贴为蓝色 B-93，主文是橙色 A-61。宿主测试钩子截获两种格式的另存为请求，在 `out/test/render-source-probe/run-*/` 留下 SVG、PNG、截图、`clipboard.json` 与 `report.json`。系统另存为对话框和安装态另见[人工清单](manual-verification.md)。
+
 ### 6.1 代码块提供者的别名和大小写（V10，[#800](https://github.com/ONEGAYI/vsidian/issues/800)）
 
 选择加入的提供者在现有 [`sdk.renderers.register`](../addons/developer-guide.md#38-热更新围栏别名开发中) 上声明 `aliases` 或 `caseInsensitive`，句柄的 `updateAliases` 整组替换别名。所有拼写共用同一个 `addonId/rendererId`、发现批次与回调。匹配完整的围栏标记；原始大小写和别名继续用于来源、弹窗定位与取图。开发中，未计入正式发行。

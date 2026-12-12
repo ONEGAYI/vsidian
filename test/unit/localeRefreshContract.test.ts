@@ -11,7 +11,7 @@
 //   「生产 builder/widget.toDOM 直构 + 挂同一 document 查询域」的等价
 //   形态用例覆盖（见文件末 describe）。
 // - 大纲面板随编辑器控制器装配（buildSidebar 内建骨架），不单列用例。
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
 import { SettingsPageView } from '../../src/webview/settingsPageView'
 import { KeybindingSettingsSection } from '../../src/webview/keybindingSettings'
@@ -505,6 +505,8 @@ describe('按需控件换包后就地重刷（#101 第三部分契约）', () =>
     // 生产路径直开：openGraphicPopup 构建 overlay 挂 body 直下（document
     // 级扫描可达），mermaid 经 mock API 渲染成功（成功态无错误占位干扰）
     installLocale('zh-cn', zhCn)
+    vi.stubGlobal('navigator', { clipboard: { write: vi.fn(), writeText: vi.fn() } })
+    vi.stubGlobal('ClipboardItem', class {})
     __setMermaidApiForTest({
       initialize() {},
       async render() {
@@ -530,8 +532,18 @@ describe('按需控件换包后就地重刷（#101 第三部分契约）', () =>
       expect(overlay.querySelector<HTMLButtonElement>(
         `.${DIAGRAM_POPUP_CLASS_NAMES.close}`)!.getAttribute('data-tooltip'),
       ).toBe(zhCn['graphic.popupClose'])
+      const copyButtons = ['graphicCopyImage', 'graphicCopySvg'] as const
+      for (const id of copyButtons) {
+        const btn = overlay.querySelector(`button[data-vsidian-command="${id}"]`)!
+        expect(btn.getAttribute('data-tooltip')).toBe(zhCn[`contextMenu.${id}`])
+      }
       switchToEnglish()
       expect(overlay.getAttribute('aria-label')).toBe(en['graphic.popup'])
+      for (const id of copyButtons) {
+        const btn = overlay.querySelector(`button[data-vsidian-command="${id}"]`)!
+        expect(btn.getAttribute('data-tooltip')).toBe(en[`contextMenu.${id}`])
+        expect(btn.getAttribute('aria-label')).toBe(en[`contextMenu.${id}`])
+      }
       const toolbarCases: Array<[string, string]> = [
         [DIAGRAM_POPUP_CLASS_NAMES.zoomOut, en['graphic.popupZoomOut']],
         [DIAGRAM_POPUP_CLASS_NAMES.zoomIn, en['graphic.popupZoomIn']],
@@ -549,6 +561,7 @@ describe('按需控件换包后就地重刷（#101 第三部分契约）', () =>
       }
       expectNoStaleZh(overlay, '图表弹窗')
     } finally {
+      vi.unstubAllGlobals()
       closeDiagramPopup()
       detach()
     }

@@ -75,6 +75,7 @@ describe('图表弹窗 CSS 契约（#111 契约 4–5）', () => {
 
   it('工具条底部居中胶囊、按钮配色走主题变量', () => {
     expect(rule('.vsidian-diagram-toolbar')).toMatch(/bottom:\s*18px/)
+    expect(rule('.vsidian-diagram-toolbar')).toMatch(/max-width:\s*calc\(100% - 24px\)/)
     expect(rule('.vsidian-diagram-toolbar')).toMatch(/transform:\s*translateX\(-50%\)/)
     expect(rule('.vsidian-diagram-toolbar')).toMatch(
       /background:\s*var\(--vscode-editorWidget-background/,

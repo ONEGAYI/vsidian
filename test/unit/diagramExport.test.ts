@@ -1,11 +1,15 @@
 // 图表导出序列化契约（工单 #111）：内在尺寸读取与独立 SVG 文档序列化。
 // 光栅化走真实浏览器（test/browser），此处钉住纯逻辑。
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  copyDiagram,
+  diagramCopyCapabilities,
   readSvgIntrinsicSize,
   serializeDiagramSvg,
 } from '../../src/webview/diagramExport'
+
+afterEach(() => { vi.unstubAllGlobals() })
 
 const SAMPLE =
   '<svg id="mmd-r1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 150" ' +
@@ -40,5 +44,21 @@ describe('serializeDiagramSvg', () => {
     const out = serializeDiagramSvg('<svg id="a"></svg>', null)
     expect(out).toContain('width="960"')
     expect(out).toContain('height="540"')
+  })
+})
+
+describe('图形剪贴板（#805）', () => {
+  it('剪贴板声明不支持 PNG 时不显示图片操作，SVG 仍可用', () => {
+    vi.stubGlobal('navigator', { clipboard: { write: vi.fn(), writeText: vi.fn() } })
+    vi.stubGlobal('ClipboardItem', class { static supports() { return false } })
+    expect(diagramCopyCapabilities()).toEqual({ image: false, svg: true })
+  })
+
+  it('无效产物、过期来源都不污染剪贴板', async () => {
+    const writeText = vi.fn()
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    expect(await copyDiagram('svg', 'not an SVG', null, () => true)).toBe(false)
+    expect(await copyDiagram('svg', SAMPLE, null, () => false)).toBe(false)
+    expect(writeText).not.toHaveBeenCalled()
   })
 })
