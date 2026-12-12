@@ -190,6 +190,7 @@ R05 消费补充（[#797](https://github.com/ONEGAYI/vsidian/issues/797)、[#799
 - VS Code 1.82.3 实装中，快速保存两个程序后，`globalState` 曾短暂回显仅含第一个程序的旧快照，重启也可能丢失配置。宿主改在 `globalStorageUri/tool-paths` 中按键独立写入、原子替换。没有该文件时兼容旧 `globalState` 键；新记录损坏或不可读不沿用旧值。每次使用仍重新检查入口和实际程序身份。
 - [宿主路径服务](../../src/host/addons/addonTools.ts) 仅接受绝对路径和已登记的程序名。逐项查宿主 `PATH`，不调用 shell 或程序本身；Windows 只查 `.exe`，Unix 检查可执行位。调用入口和链接目标都排除工作区及组件运行资源目录。展示安装目录的版本线索，不把目录年份当成程序版本。
 - V12 使用本次注册的 `record.tools?.resolve(name)`，仅在已保存的路径仍匹配时取得 `path`（保留多调用名）、`realPath` 和 `identity`（文件设备、节点、大小与时间）。换路径、换文件、重定向链接或释放组件后不能使用旧结果。执行前仍须复核调用代次、实际目标、来源和授权，并落实第 4.3 节 的隔离。
+- R10 复用系统图前，按运行步骤原顺序查询程序。只对有持久执行权的程序链返回可选 `engineKey`，绑定来源、组件、执行机和已核实的程序及安装文件身份；执行与查询使用同一分区算法。键只参与缓存比对，不能申请权限或替代依赖检查。
 
 复现：`npx vitest run test/unit/addonTools.test.ts test/unit/addonWiring.test.ts test/unit/addonPageLoader.test.ts -t "#801"` 验证跨机、跨组件、手填、文件替换、链接和过期装载；`node test/browser/addonSettingsContext.mjs` 验证 390px 暗色和 1100px 亮色的中英文候选、零结果、还原、迟到响应和键盘焦点。设置 `VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=#801` 运行 `npm run test:integration`，在三项都已安装的机器上加 `VSIDIAN_TEST_NATIVE_TOOLS=1` 强制检查实际命中。
 

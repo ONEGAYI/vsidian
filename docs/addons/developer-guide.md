@@ -552,6 +552,8 @@ void draw()
 
 把参数放在组件宿主的 `setup` 里，把围栏正文当作输入文件。以下假设工具 `draw` 读取 `main.txt` 和 `points.csv` 后写出 `out.svg`。仍须提供[系统工具配置入口](#为每个系统工具提供配置入口)，由用户选择并保存程序路径。
 
+**复用已生成的图**：整条程序链都有持久执行许可时，成功的 `run` 可返回 `engineKey`。复用前按原步骤的程序顺序调用 `query(source, ['draw'])`，只有状态为 `allowed` 且两次都有相同的键时，程序版本这一项才通过。还要检查源码、绘图设置、外部文件内容和读取权限。键不包含可读路径，换程序、参数或安装依赖会变化；仅本次执行、缺键或旧版宿主不复用。
+
 ```ts
 function setup(ctx: AddonSetupContext) {
   ctx.tools?.register('draw', { args: ['--input', 'main.txt', '--output', 'out.svg'] })

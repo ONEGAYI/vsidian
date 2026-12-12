@@ -496,6 +496,11 @@ export type SettingsContextShapes = {
 }
 /** renderers 面 */
 export type RenderersSurface = Pick<AddonRenderersFacet, 'register' | 'references'>
+export async function sameProgram(sdk: VsidianAddonPageSdk,
+  source: Parameters<NonNullable<AddonRenderersFacet['execution']>['run']>[0], previousKey?: string) {
+  const check = await sdk.renderers?.execution?.query(source, ['draw'])
+  return !!previousKey && check?.status === 'allowed' && previousKey === check.engineKey
+}
 export const registerProgram = (setup: AddonSetupContext) => setup.tools?.register('draw', {
   args: ['--input', 'main.txt', '--output', 'out.svg'], runtime: ['core.dat'],
   runtimePaths: { RESOURCE_ROOT: ['.'] }, windowsRuntimeAlias: true,

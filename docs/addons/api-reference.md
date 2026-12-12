@@ -2600,6 +2600,7 @@ export interface AddonRendererHandle {
 - **坐标与数据形状**：输入文件名相对于本次私有工作目录；reference 按实际笔记静默读取。每一步在干净目录运行，只交接初始输入与指名的产物。最多 8 步，输入和总输出各限 12,000,000 字节。
 - **生命周期**：授权区分执行机、组件、来源和程序身份。仅本次不存储；换代、释放、撤权会取消在途任务并使旧结果失效。程序、参数、安装清单或文件身份改变须重新授权。
 - **错误与拒绝**：失败返回状态、相应步骤或引用以及已完成的诊断。隔离不可用不裸跑，超时和取消不伪造程序退出码；无配置、无权、失败或缺少产物应保留源码。
+- **自动规则**：整链有持久执行许可时 query 和 run 的成功结果可含 engineKey。只作程序版本分区，不能代替授权。复用前按实际调用顺序重新查询并核实输入；仅本次、分区缺失或不符均不能复用。
 
 签名事实源：`src/shared/rendererExecution.ts`
 
@@ -2639,7 +2640,8 @@ export interface AddonExecutionJob {
 export type AddonExecutionFailure = AddonReferenceFailure | 'restricted' | 'unconfigured' | 'unavailable'
   | 'timeout' | 'cancelled' | 'error' | 'limit' | 'missing-output'
 
-export type AddonExecutionQuery = { status: 'allowed' } | { status: AddonExecutionFailure; tool?: string }
+/** engineKey 是已获持久授权的程序链分区。缓存命中前仍须重新查询，并验证全部文件依赖。 */
+export type AddonExecutionQuery = { status: 'allowed'; engineKey?: string } | { status: AddonExecutionFailure; tool?: string }
 
 export interface AddonExecutionDiagnostic {
   tool: string
@@ -2649,7 +2651,7 @@ export interface AddonExecutionDiagnostic {
 }
 
 export type AddonExecutionResult = { diagnostics: readonly AddonExecutionDiagnostic[] } & (
-  | { status: 'ok'; outputs: readonly { name: string; bytes: Uint8Array }[] }
+  | { status: 'ok'; outputs: readonly { name: string; bytes: Uint8Array }[]; engineKey?: string }
   | { status: AddonExecutionFailure; tool?: string; reference?: string }
 )
 
@@ -3383,7 +3385,7 @@ export interface AddonExecutionStep {
 }
 
 export type AddonExecutionResult = { diagnostics: readonly AddonExecutionDiagnostic[] } & (
-  | { status: 'ok'; outputs: readonly { name: string; bytes: Uint8Array }[] }
+  | { status: 'ok'; outputs: readonly { name: string; bytes: Uint8Array }[]; engineKey?: string }
   | { status: AddonExecutionFailure; tool?: string; reference?: string }
 )
 

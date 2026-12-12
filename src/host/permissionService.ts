@@ -151,8 +151,8 @@ export class PermissionService {
   }
 
   /** 使用与授权记录一致的执行宿主身份做分区；只输出不透明缓存键，不生成可用于访问的凭据。 */
-  cachePartition(consumer: string, source: string): string {
-    return createHmac('sha256', this.host).update(JSON.stringify(['renderer.v1', consumer, path.normalize(source)])).digest('hex')
+  cachePartition(consumer: string, source: string, ...identity: string[]): string {
+    return createHmac('sha256', this.host).update(JSON.stringify(['renderer.v1', consumer, path.normalize(source), ...identity])).digest('hex')
   }
 
   private changed(id: number, record: PermissionGrant, revoked = false): void {

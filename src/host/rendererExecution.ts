@@ -98,6 +98,12 @@ export class RendererExecution {
     return this.permissions.find(request) !== undefined || origin.allowsOnce?.(request) === true
   }
 
+  /** 用本次实际检查过的程序及安装清单分区，不把路径或权限记录暴露给页面。 */
+  private engineKey(origin: Origin, tools: Map<string, Identity>, order: readonly string[]) {
+    const ids = order.map(name => tools.get(name)!.request.program!)
+    return this.permissions.cachePartition(addonPermissionConsumer(origin.addonId), origin.source, 'engine.v1', ...ids)
+  }
+
   async query(origin: Origin, tools: readonly string[]): Promise<AddonExecutionQuery> {
     if (!isExecutionCommand({ action: 'query', tools })) return { status: 'denied' }
     const checks = new Map<string, Identity>()
@@ -109,7 +115,8 @@ export class RendererExecution {
     for (const [tool, { request }] of checks) {
       if (!this.allowed(origin, request)) return { status: 'permission-required', tool }
     }
-    return origin.current() ? { status: 'allowed' } : { status: 'expired' }
+    if (!origin.current()) return { status: 'expired' }
+    return { status: 'allowed', ...(!origin.allowsOnce && { engineKey: this.engineKey(origin, checks, tools) }) }
   }
 
   /** 宿主导出从已核实的来源快照调用。不给 request 时即使缺权限也绝不弹框。 */
@@ -244,7 +251,8 @@ export class RendererExecution {
         outputs.push({ name, bytes: new Uint8Array(bytes) })
       }
     }
-    return { status: 'ok', outputs, diagnostics }
+    return { status: 'ok', outputs, diagnostics,
+      ...(!once.size && !origin.allowsOnce && { engineKey: this.engineKey(origin, tools, job.steps.map(s => s.tool)) }) }
   }
 
   async handle(origin: Origin, command: ExecutionCommand, signal: AbortSignal): Promise<ExecutionResult> {

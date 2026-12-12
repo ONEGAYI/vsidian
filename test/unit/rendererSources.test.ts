@@ -200,8 +200,9 @@ describe('#796 公开页面来源是绑定原对象、组件、代次与本次�
     const { id } = outbound[0]
     bridge.receive({ kind: 'rendererSource.bound', id, token: 'opaque' })
     await vi.waitFor(() => expect(outbound).toHaveLength(2))
-    bridge.receive({ kind: 'rendererSource.executed', id, reqId: 1, result: { status: 'allowed', diagnostics: [] } })
-    expect(await waiting).toEqual({ status: 'allowed' })
+    const engineKey = 'f'.repeat(64)
+    bridge.receive({ kind: 'rendererSource.executed', id, reqId: 1, result: { status: 'allowed', engineKey, diagnostics: [] } })
+    expect(await waiting).toEqual({ status: 'allowed', engineKey })
     const result = sdk.run(source, job)
     await vi.waitFor(() => expect(outbound).toHaveLength(3))
     expect(outbound[2]).toMatchObject({ kind: 'rendererSource.execute', token: 'opaque', reqId: 2,
