@@ -3,7 +3,7 @@
 // 结果写脱离节点不回潮）、live 装饰发射 gate、内置 mermaid 扫描跳过组件
 // 容器。
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { EditorSelection, EditorState } from '@codemirror/state'
 import {
   GRAPHIC_LANG_ATTR,
@@ -25,6 +25,7 @@ import {
   remountGraphicContainer,
   renderGraphicIntoContainer,
   refreshAddonGraphicBlocks,
+  releaseGraphicBlocks,
 } from '../../src/webview/graphicRenderers'
 import { buildMermaidDecorationRanges, LiveMermaidWidget, mermaidFencesField } from '../../src/webview/liveMermaid'
 import { setAddonRenderersBridge, type AddonRenderersBridgeHandle, type AddonRenderersOutboundMessage } from '../../src/webview/addonRenderers'
@@ -161,6 +162,42 @@ describe('生效提供者分派（两表适配）', () => {
 })
 
 describe('容器所有权热切换（旧结果不回潮）', () => {
+  it('#804 有来源的阅读图等待可见，未进入视口就退场不触发 mount/refresh/release 或迟到回调', () => {
+    const observers: Array<(visible: boolean) => void> = []
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: IntersectionObserverCallback) {
+        observers.push(visible => callback([{ isIntersecting: visible } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver))
+      }
+      observe() {}
+      disconnect() {}
+    })
+    const root = document.body.appendChild(document.createElement('div'))
+    try {
+      const { bridge } = harness()
+      const log: MountRecord[] = []
+      bridge.register('pub.a', 1, recordingSpec('r1', ['draw'], log, { usesSource: true }))
+      bridge.applyTable(table([{ language: 'draw', effective: 'pub.a/r1' }]))
+      const mount = () => renderGraphicIntoContainer(root.appendChild(document.createElement('div')),
+        'code', 'draw', 'reading', () => undefined)
+      mount()
+      refreshAddonGraphicBlocks(root)
+      releaseGraphicBlocks(root)
+      expect(log).toEqual([])
+      mount()
+      observers[0]!(true)
+      observers[1]!(false)
+      expect(log).toEqual([])
+      observers[1]!(true)
+      observers[1]!(true)
+      releaseGraphicBlocks(root)
+      expect(log.map(r => r.event)).toEqual(['mount', 'release'])
+    } finally {
+      root.remove()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('#800 接管同一语言的提供者取图能力不同，Live 不复用旧按钮组', () => {
     const { bridge } = harness()
     bridge.register('pub.a', 1, specOf('svg', ['signal']))

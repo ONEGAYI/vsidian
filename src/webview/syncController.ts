@@ -240,6 +240,7 @@ import {
   refreshAddonGraphicBlocks,
   remountChangedGraphicBlocks,
   releaseGraphicBlocks,
+  releaseReadingSources,
 } from './graphicRenderers'
 import { addonRenderersBridge, type AddonRenderersTableChange } from './addonRenderers'
 import { GRAPHIC_CHROME_CLASS_NAMES, buildImageChrome, markImageFrameSized } from './graphicBlockChrome'
@@ -5016,6 +5017,7 @@ export class WebviewSyncController {
   /** 容器显隐（稳定类名 vsidian-view-live / vsidian-view-reading） */
   private applyModeDom(mode: ViewMode, report = true): void {
     if (mode !== this.viewMode) {
+      if (mode === 'live' && this.readingContainer) releaseReadingSources(this.readingContainer)
       this.clearViewport()
     }
     this.viewMode = mode

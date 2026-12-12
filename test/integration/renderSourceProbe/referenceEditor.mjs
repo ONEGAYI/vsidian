@@ -32,6 +32,8 @@ defineAddonPage('vsidian-test-fixture.source-probe', async sdk => {
     mount(container, code, context) {
       if (!context.source || !refs) return
       const { source, mode } = context
+      // 直接数入口；失效的旧挂载可能在异步读回之前就退场。
+      void trace({ op: 'mountStart', id: source.id, mode, code, language: context.language })
       let revision = 0
       let watch
       refs.onDidInvalidate(context.source, async () => {

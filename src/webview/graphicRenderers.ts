@@ -183,6 +183,7 @@ function addonRegistrationAsGraphicRenderer(
 
 const frames = new WeakMap<HTMLElement, RendererFrame>()
 const mounted = new WeakMap<HTMLElement, { lease?: SourceLease; registration: AddonRendererRegistration }>()
+const awaitingViewport = new WeakMap<HTMLElement, IntersectionObserver>()
 
 function sourceFor(
   registration: AddonRendererRegistration, providerId: string, language: string, code: string, mode: AddonRendererMode,
@@ -220,6 +221,13 @@ export function graphicProviderAddonOwnerOf(el: HTMLElement): string | null {
  *  本轮其余容器的联动/热切换）——劣质组件 refresh 抛错后走兜底重挂的
  *  release 是高概率连带抛错点 */
 function releaseOwner(container: HTMLElement): void {
+  const pending = awaitingViewport.get(container)
+  if (pending) {
+    awaitingViewport.delete(container)
+    pending.disconnect()
+    container.removeAttribute(GRAPHIC_PROVIDER_ATTR)
+    return // 尚未调用组件 mount，没有组件实例需要 release。
+  }
   const mount = mounted.get(container)
   mounted.delete(container)
   mount?.lease?.release()
@@ -258,10 +266,32 @@ export function renderGraphicIntoContainer(
   container.setAttribute(GRAPHIC_LANG_ATTR, lang)
   container.setAttribute(MERMAID_CODE_ATTR, code)
   container.setAttribute(GRAPHIC_MODE_ATTR, mode)
+  renderGraphic(container, code, lang, mode, frame, false)
+}
+
+function renderGraphic(
+  container: HTMLElement, code: string, lang: string, mode: AddonRendererMode,
+  frame: RendererFrame | undefined, enteredViewport: boolean,
+): void {
   const resolved = addonRenderersBridge()?.resolve(lang, mode)
   if (resolved?.kind === 'addon') {
     container.setAttribute(GRAPHIC_PROVIDER_ATTR, resolved.providerId)
     container.setAttribute(MERMAID_STATE_ATTR, 'pending')
+    // 主阅读和引用卡都会预挂载隐藏块；先等实际进入视口，再按当时的生效提供者取来源。
+    // 已挂载后普通滚动沿用依赖通知的可见性语义，不能因短暂滚出就重复编译。
+    if (!enteredViewport && mode === 'reading' && frame && resolved.registration.usesSource &&
+        typeof IntersectionObserver === 'function') {
+      if (awaitingViewport.has(container)) return
+      const observer = new IntersectionObserver((entries, current) => {
+        if (awaitingViewport.get(container) !== current || !entries.at(-1)?.isIntersecting || !container.isConnected) return
+        awaitingViewport.delete(container)
+        current.disconnect()
+        renderGraphic(container, code, lang, mode, frame, true)
+      })
+      awaitingViewport.set(container, observer)
+      observer.observe(container)
+      return
+    }
     try {
       const lease = sourceFor(resolved.registration, resolved.providerId, lang, code, mode, frame, container, () => {
         if (container.isConnected && mounted.get(container)?.lease === lease) remountGraphicContainer(container, mode)
@@ -372,6 +402,13 @@ export function releaseGraphicBlocks(root: ParentNode): void {
   for (const el of root.querySelectorAll<HTMLElement>(`[${GRAPHIC_PROVIDER_ATTR}]`)) releaseOwner(el)
 }
 
+/** 主阅读切走后下一次进入按新文档重建。只收回阅读的来源挂载，不动持续保留的媒体或编辑器。 */
+export function releaseReadingSources(root: ParentNode): void {
+  for (const el of root.querySelectorAll<HTMLElement>(`[${GRAPHIC_MODE_ATTR}="reading"]`)) {
+    if (mounted.get(el)?.lease || awaitingViewport.has(el)) releaseOwner(el)
+  }
+}
+
 /** 临时挂载的调用方在通用分派完成后才能读取实物。 */
 export function graphicBlocksPending(root: ParentNode): boolean {
   return Array.from(root.querySelectorAll(`[${GRAPHIC_LANG_ATTR}]`)).some(el =>
@@ -405,7 +442,7 @@ export function refreshAddonGraphicBlocks(root: ParentNode): void {
   const containers = Array.from(root.querySelectorAll<HTMLElement>(`[${GRAPHIC_PROVIDER_ATTR}]`))
   for (const el of containers) {
     const providerId = el.getAttribute(GRAPHIC_PROVIDER_ATTR)
-    if (!providerId || providerId === 'builtin') {
+    if (!providerId || providerId === 'builtin' || awaitingViewport.has(el)) {
       continue
     }
     const separator = providerId.indexOf('/')

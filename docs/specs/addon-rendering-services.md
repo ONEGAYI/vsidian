@@ -233,6 +233,8 @@ R05 消费补充（[#797](https://github.com/ONEGAYI/vsidian/issues/797)、[#799
 - **视口与缓存**：隐藏面板暂停核验，恢复时补查。已挂载的屏外围栏先收到 `visible: false`，回到视口补送最新状态；进入源码态释放挂载。组件负责取消旧任务和重绘。`references.cachePartition` 根据执行宿主、使用方和实际笔记生成不透明分区，不包含短期凭据、源码版本或授权状态。命中仍须重新核对权限、源码、外观、配置和所用文件。
 - **复现**：运行 `node esbuild.mjs`、`node test/integration/renderSourceProbe/runProbe.mjs --dependencies`。Windows / VS Code 1.82.3 上，[公开夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)的 `view.state.paint.renderers` 显示：改 B 只使可见 B 从蓝色变为绿色，屏外 A 回到视口才由橙色变为紫色。删除 A 的依赖、同名目录占位和恢复依次得到三种通知。编辑 A 期间仅 B 重画，离开后 A 取得新内容；关闭重开两篇笔记的分区仍各自稳定。原始记录见 `out/test/render-source-probe/run-*/report.json`。
 - **组合复验**：`node test/integration/renderSourceProbe/runProbe.mjs --aliases --dependencies` 同时启用 V10 和 V14。Windows / VS Code 1.82.3 上，撤下 `pic` 后释放的旧挂载未收到依赖通知；重加别名后，修改 B 旁的文件只重绘可见的 `PiC`。重开时夹具向新页面补发别名，A、B 的分区分别保持不变。
+- **切换与实际挂载次数**：阅读切回 Live 时，释放主阅读容器内的来源挂载并取消待挂载的观察。阅读预挂载块和嵌入卡内使用来源的提供者首次进入视口才运行 `mount`。在围栏内连续编辑两笔，直接统计组件入口：独立探针修复前记录到 4 次隐藏阅读挂载，修复后独立和组合探针均为 0 次，光标离开后对应 Live 围栏只挂载 1 次。远处阅读锚点往返 Live 保持原位，滚回文首才绘制该图。
+- **回调异常**：`watch` 和 `onDidInvalidate` 的同步异常及异步拒绝均按当前装载记录交给 `reportRuntimeFault`，不打断后续清理。已退订文件或旧装载的迟到拒绝不影响当前组件。运行 `npx vitest run test/unit/addonPageLoader.test.ts test/unit/addonRendererTakeover.test.ts -t "#804"` 可复验代次、故障上报及待挂载回收。
 - **邻接检查**：`npx vitest run test/unit/rendererReferences.test.ts test/unit/rendererSources.test.ts test/unit/imageAccess.test.ts test/unit/imageRefreshCoordinator.test.ts` 覆盖跨组件和跨执行机隔离、路径重定向、撤销、释放与迟到事件。`node test/browser/run.mjs --suite=addonRendererTakeover,graphicPopup` 回归既有渲染器和弹窗。真实 SSH 断连见[人工清单](manual-verification.md)。
 
 ### 6.3 输出前集中确认权限（V16，[#806](https://github.com/ONEGAYI/vsidian/issues/806)）

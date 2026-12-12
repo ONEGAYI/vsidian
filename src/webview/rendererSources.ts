@@ -55,7 +55,7 @@ interface ActiveSource extends SourceLease {
   watches: Map<number, DependencyListener>
   intersection?: IntersectionObserver
   visible: boolean
-  listeners: Set<() => void>
+  listeners: Map<() => void, () => void>
   invalidate(): void
   bind(): Promise<{ token?: string; partition?: string; reason?: 'no-source' | 'expired' | 'denied' }>
   access(action: ReferenceAction, reference: string): Promise<ReferenceResult>
@@ -206,8 +206,22 @@ export class RendererSources {
     }
   }
 
-  forAddon(addonId: string, generation: number, active: () => boolean): AddonRendererReferences {
+  forAddon(
+    addonId: string, generation: number, active: () => boolean,
+    reportFault?: (stage: string, error: unknown) => void,
+  ): AddonRendererReferences {
     const lookup = (source: AddonRendererSource) => this.lookup(source, addonId, generation, active)
+    // 失效通知在来源释放后执行，归因看原装载记录，不查已删除的来源或同 ID 新代。
+    const notify = (stage: string, callback: () => void, current?: () => boolean) => {
+      const failed = (error: unknown) => {
+        if (active() && (!current || current())) reportFault?.(stage, error)
+      }
+      try {
+        void Promise.resolve(callback()).catch(failed)
+      } catch (error) {
+        failed(error)
+      }
+    }
     const run = async (source: AddonRendererSource, reference: string, action: ReferenceAction, event?: Event): Promise<ReferenceResult> => {
       if (!source) return { status: 'no-source' }
       const record = lookup(source)
@@ -241,7 +255,7 @@ export class RendererSources {
       },
       onDidInvalidate: (source, listener) => {
         const record = lookup(source)
-        record?.listeners.add(listener)
+        record?.listeners.set(listener, () => notify('renderer-onDidInvalidate', listener))
         return { dispose: () => { record?.listeners.delete(listener) } }
       },
       watch: (source, reference, listener) => {
@@ -254,7 +268,7 @@ export class RendererSources {
         record.watches.set(key.watchId, {
           notify(change) {
             if (!active() || !record.current()) return
-            try { listener(change) } catch { /* 单个观察者不阻断其他依赖。 */ }
+            notify('renderer-watch', () => listener(change), () => record.watches.has(key.watchId) && record.current())
           },
         })
         observeMount(record)
@@ -292,7 +306,7 @@ export class RendererSources {
     }
     let binding: Promise<Extract<RendererReply, { kind: 'rendererSource.bound' }>> | undefined
     const record: ActiveSource = {
-      source: Object.freeze({ id }), addonId, generation, container, view: snapshot?.view, listeners: new Set(), pending: new Map(),
+      source: Object.freeze({ id }), addonId, generation, container, view: snapshot?.view, listeners: new Map(), pending: new Map(),
       watches: new Map(), visible: true, executions: new Map(),
       current: () => this.active.get(id) === record && owner() &&
         (!container || container.isConnected) && (!snapshot || snapshot.current()),
@@ -307,9 +321,7 @@ export class RendererSources {
         for (const done of record.pending.values()) done(expired)
         for (const done of record.executions.values()) done({ status: 'expired', diagnostics: [] })
         record.executions.clear()
-        for (const listener of record.listeners) {
-          try { listener() } catch { /* 观察回调不干扰其他实例的释放。 */ }
-        }
+        for (const listener of record.listeners.values()) listener()
         record.listeners.clear()
         record.pending.clear()
       },
