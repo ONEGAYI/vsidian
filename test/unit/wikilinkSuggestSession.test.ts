@@ -152,6 +152,12 @@ const ITEM = '.vsidian-wikilink-suggest-item'
 const ACTIVE = '.vsidian-wikilink-suggest-item-active'
 const STATUS = '.vsidian-wikilink-suggest-status'
 
+function suggestPaint({ controller, sent }: ReturnType<typeof setup>) {
+  controller.handleHostMessage({ kind: 'view.state.request' })
+  const state = [...sent].reverse().find((message) => message.kind === 'view.state')
+  return state?.kind === 'view.state' ? state.paint?.wikilinkSuggest : undefined
+}
+
 function popupState() {
   const el = document.querySelector<HTMLElement>(POPUP)
   if (!el) {
@@ -504,6 +510,67 @@ describe('转阶段：# / ^ / |（真实 keydown，无需先 Enter）', () => {
 })
 
 describe('invalidate 失效窗 × 位置语义（PR648-002）', () => {
+  const png = 'T02素材-配图.png'
+  const image: WikilinkCandidateItem = {
+    ...FANGAN, id: `/vault/联想目录/${png}`, name: png, dir: '联想目录',
+    relPath: `联想目录/${png}`, insertPath: png, alias: png,
+  }
+
+  it.each([
+    { target: png, items: [image], reason: 'target-not-md', status: 'headingNotMd' },
+    { target: '不存在目标.md', items: [], reason: 'target-not-found', status: 'headingNotFound' },
+  ] as const)('#379 T04：读回新鲜枚举后失效，手写 $target 只按一次 # 仍查原目标', ({
+    target, items, reason, status,
+  }) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const prefix = '来源正文\n[['
+    const ctx = setup(`${prefix}]]`)
+    const { controller, sent, view } = ctx
+    try {
+      typeAt(view, prefix.length, target)
+      respond(controller, sent, [...items])
+      expect(suggestPaint(ctx)).toMatchObject({ fileResultFresh: true, activeIndex: items.length ? 0 : null })
+      controller.handleHostMessage({ kind: 'wikilink.invalidate' })
+      expect(suggestPaint(ctx)?.fileResultFresh).toBe(false)
+      controller.handleHostMessage({ kind: 'table.test.key', key: '#' })
+      // 让失效定时器及文件应答都走完：旧实现会重查文件并回到 fresh，却没写入 #。
+      vi.advanceTimersByTime(300)
+      respond(controller, sent, [...items])
+      expect({
+        text: view.state.doc.toString(), head: view.state.selection.main.head,
+        fileResultFresh: suggestPaint(ctx)?.fileResultFresh,
+        files: queries(sent).length, headings: headingQueries(sent).length,
+      }).toEqual({
+        text: `${prefix}${target}#]]`, head: prefix.length + target.length + 1,
+        fileResultFresh: false, files: 1, headings: 1,
+      })
+      expect(lastHeadingQuery(sent)).toMatchObject({ target, query: '' })
+      respondHeadingUnavailable(controller, sent, reason)
+      expect(suggestPaint(ctx)?.statusText).toBe(zhCn[`wikilinkSuggest.status.${status}`])
+    } finally {
+      controller.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['#', '^', '|'])('F7：文件名相同但插入路径不同，失效窗内 %s 不提交旧路径并重查', (key) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const { controller, sent, view } = setup('[[]]')
+    try {
+      typeAt(view, 2, FANGAN.name)
+      respond(controller, sent, [FANGAN])
+      controller.handleHostMessage({ kind: 'wikilink.invalidate' })
+      controller.handleHostMessage({ kind: 'table.test.key', key })
+      expect(view.state.doc.toString()).toBe(`[[${FANGAN.name}]]`)
+      expect(queries(sent)).toHaveLength(2)
+      expect(headingQueries(sent)).toHaveLength(0)
+      expect(blockQueries(sent)).toHaveLength(0)
+    } finally {
+      controller.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   /** 失效窗内中部按键的手动编辑放行夹具：开高亮会话→失效→移中部 */
   const setupStaleMid = (
     doc: string,
@@ -645,12 +712,9 @@ describe('确认与光标位置（文件字段整体替换）', () => {
 
   it('评审 F7：失效到达后的 300ms 重查窗内 Enter 不提交旧候选（吞键并立即重查）', () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
-    const { controller, sent, view } = setup('[[Aa]]')
-    const resultFresh = () => {
-      controller.handleHostMessage({ kind: 'view.state.request' })
-      const state = [...sent].reverse().find((message) => message.kind === 'view.state')
-      return state?.kind === 'view.state' ? state.paint?.wikilinkSuggest?.fileResultFresh : undefined
-    }
+    const ctx = setup('[[Aa]]')
+    const { controller, sent, view } = ctx
+    const resultFresh = () => suggestPaint(ctx)?.fileResultFresh
     try {
       locate(controller, 4)
       typeAt(view, 4, 'x')

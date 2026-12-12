@@ -577,7 +577,8 @@ export class WikilinkSuggestController {
    * 每 300ms 至多一次。
    */
   handleInvalidate(): void {
-    if (!this.session || this.deps.isSuspended() || !this.deps.isLiveActive()) {
+    const session = this.session
+    if (!session || this.deps.isSuspended() || !this.deps.isLiveActive()) {
       return
     }
     // 评审 F7：失效即时生效——去抖窗内旧候选不得被确认提交（确认入口
@@ -588,19 +589,11 @@ export class WikilinkSuggestController {
     }
     this.invalidateTimer = setTimeout(() => {
       this.invalidateTimer = undefined
-      const session = this.session
-      if (!session || this.deps.isSuspended() || !this.deps.isLiveActive()) {
+      // 转阶段或改词会重建会话并自行查询，旧定时器不能再重发新会话的请求。
+      if (this.session !== session || this.deps.isSuspended() || !this.deps.isLiveActive()) {
         return
       }
-      this.morePending = false
-      const curStage = session.origin.stage
-      if (curStage === 'file') {
-        this.sendQuery(session.query, session.generation, 0)
-      } else if (curStage === 'heading') {
-        this.sendHeadingQuery(session.query, session.target, session.generation)
-      } else {
-        this.sendBlockQuery(session.query, session.target, session.generation)
-      }
+      this.refreshCurrentStageQuery()
     }, 300)
   }
 
@@ -1201,20 +1194,19 @@ export class WikilinkSuggestController {
     if (key === '^' && field.stage === 'block') {
       return false
     }
-    // 评审 F7（阶段转换入口）+ PR648-002：失效窗吞键仅限会消费候选的
-    // 路径——文件字段末的 #／^／|（消费高亮候选）。中部三键是手动编辑
-    // （不消费候选、不依赖枚举新鲜度），放行原位插入，不为过期候选的
-    // 提交风险买单；Enter/Tab 不进本分支——文件阶段的过期保护在
-    // confirm() 内的同源 resultStale 守卫（吞键并立即重查），块阶段为
-    // 宿主侧目标版本守卫（#380 T05 既有语义）。标题/块阶段此处不拦
-    if (this.resultStale && field.stage === 'file' && head >= field.fileTo) {
-      this.requeryNow()
-      return true
-    }
-    const item: WikilinkPlanItem | null = field.stage === 'file' &&
+    let item: WikilinkPlanItem | null = field.stage === 'file' &&
       this.result?.stage === 'file' && this.result.status === 'ready' && this.activeIndex !== null
       ? this.result.items[this.activeIndex] ?? null
       : null
+    // F7：只有字段末的补全会用旧路径改写原文时才拦截。无高亮、路径已写全
+    // 或光标在字段中部时，按手写输入规划分隔符，不提交过期候选。
+    if (this.resultStale && item) {
+      if (head === field.fileTo && item.insertPath !== view.state.sliceDoc(field.innerFrom, field.fileTo)) {
+        this.requeryNow()
+        return true
+      }
+      item = null
+    }
     // #379 T04：| 在标题阶段接受真实高亮（替换锚点字段）
     const headingItem: WikilinkHeadingPlanItem | null = key === '|' && field.stage === 'heading'
       ? this.headingActiveItem()

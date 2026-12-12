@@ -20673,18 +20673,21 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await typeText(target)
       let last: ViewState | undefined
       try {
-        // 文件枚举失效时 # 会被 F7 守卫消费并重查，不能把随后出现的文件
-        // 空态误当成标题状态超时。等当前输入的新鲜枚举，再只按一次 #。
+        // 固定 CI 的竞态窗口：就绪快照返回后、按键到达前索引失效。
+        // 路径已写全或没有命中时，无需接受旧候选，一次 # 就应查询原目标。
         await poll(`${target} 文件枚举新鲜`, async () => {
           last = (await vscode.commands.executeCommand(CMD.viewState, uri)) as ViewState
           return last.text === `来源正文\n[[${target}]]` &&
             last.paint?.wikilinkSuggest?.fileResultFresh === true ? true : undefined
         })
+        await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'wikilink.invalidate' })
         await pressKey('#')
+        const expected = `来源正文\n[[${target}#]]`
         await poll(label, async () => {
           last = (await vscode.commands.executeCommand(CMD.viewState, uri)) as ViewState
           const s = last.paint?.wikilinkSuggest
-          return s?.statusText && status.test(s.statusText) ? s : undefined
+          return doc.getText() === expected && last.text === expected &&
+            last.selectionOffset === expected.length - 2 && s?.statusText && status.test(s.statusText) ? s : undefined
         })
       } catch (error) {
         console.error('[#379 T04] 目标状态最后观测', JSON.stringify({

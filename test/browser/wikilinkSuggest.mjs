@@ -512,6 +512,23 @@ try {
     )
   })
 
+  for (const [key, suffix] of [['#', '#'], ['^', '#^'], ['|', '|']]) {
+    await scenario(`失效窗内路径已写全：一次 ${key} 保留原路径并转阶段`, { doc: '', cursor: 0 }, async (page) => {
+      const file = fangan()
+      await page.keyboard.type(`[[${file.insertPath}`)
+      await page.evaluate((item) => window.respondQuery([item]), file)
+      assert.equal((await popup(page)).activeIndex, 0)
+      await page.evaluate(() => window.sendInvalidate())
+      await page.keyboard.press(key)
+      const after = await read(page)
+      assert.equal(after.text, `[[${file.insertPath}${suffix}]]`)
+      assert.equal(after.head, after.text.length - 2)
+      if (key === '#') assert.equal(await page.evaluate(() => window.lastHeadingQuery()?.target), file.insertPath)
+      if (key === '^') assert.equal(await page.evaluate(() => window.lastBlockQuery()?.target), file.insertPath)
+      if (key === '|') assert.equal((await popup(page)).open, false)
+    })
+  }
+
   await scenario('无高亮按 #：不补文件名，保留原输入并出站标题查询（目标=原输入）', { doc: '', cursor: 0 }, async (page) => {
     await page.keyboard.type('[[方')
     await page.evaluate(() => window.respondQuery([]))
