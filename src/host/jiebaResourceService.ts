@@ -1,30 +1,23 @@
-// jieba-wasm 资源宿主服务（#239）：下载（按锁定清单 sha256 校验）→
-// globalStorage 落盘 → 删除与状态权威。纯逻辑 + 端口注入（settingsService
-// 同模式，单测注入假端口/假 fetch），vscode 层装配见
-// host/jiebaResourceWiring.ts。
-//
-// 下载执行在宿主侧（Remote SSH 场景在远程机执行，用户决策钉住）；失败
-// 或校验不符清理 staging 不留半成品文件。提交原子性：写满 staging 目录
-// 后一次性 rename 到版本目录（旧版本先删）——中断最坏残留整个 staging
-// 目录，下次下载前先清。#630 起 local 源离线安装走同一 staging/提交
-// 链路（notice 用 installed/install-failed 区分于网络档）。
-//
-// 已安装判定：版本目录两文件在场且 sha256 逐一与清单相符（启动时校验
-// 一次；磁盘损坏/篡改视为未安装）。资源 URI 由 vscode 层逐 webview 构造
-// （asWebviewUri 前缀面板私有），本服务只管文件与状态。
-import { createHash } from 'node:crypto'
+// Jieba 适配层：保留 #239/#630 的设置源、npm 包内路径、本地读取、安装位置
+// 和分词状态。下载、锁版校验、暂存提交与目录打开共用运行资源服务（#791）。
 import {
   JIEBA_MANIFEST_FILES,
+  JIEBA_WASM_PACKAGE,
   JIEBA_WASM_VERSION,
   planJiebaDownload,
   planJiebaLocalInstall,
+  type JiebaManifestFile,
   type JiebaSourceMode,
 } from '../shared/jiebaManifest'
 import { extractTarEntries } from './jiebaTar'
+import {
+  RuntimeResourceService, type RuntimeResourcePort, type RuntimeResourceTask,
+} from './runtimeResourceService'
+export { sha256Hex } from './runtimeResourceService'
 
 /** globalStorage 相对路径（端口实现负责拼到存储根） */
-export const JIEBA_INSTALL_DIR = `jieba-wasm/${JIEBA_WASM_VERSION}`
-const JIEBA_STAGING_DIR = 'jieba-wasm/.staging'
+export const JIEBA_INSTALL_DIR = `${JIEBA_WASM_PACKAGE}/${JIEBA_WASM_VERSION}`
+const LEGACY_STAGING_DIR = `${JIEBA_WASM_PACKAGE}/.staging`
 
 /** #630 评审 C1：local 源单文件读取上限。锁定清单两文件合计约 4 MB，
  *  上限留两个数量级余量；超限（误指大文件/恶意构造）在读取前拒绝，
@@ -34,15 +27,7 @@ export const JIEBA_LOCAL_READ_LIMIT_BYTES = 64 * 1024 * 1024
 /** 文件系统/下载端口（vscode 层用 vscode.workspace.fs + 全局 fetch 实现；
  *  relative path 相对 globalStorage 根；vscode.workspace.fs 返回
  *  Thenable，端口契约放宽为 PromiseLike（服务内 await 消费） */
-export interface JiebaResourcePort {
-  fetchBytes(url: string): Promise<Uint8Array>
-  stat(relativePath: string): Promise<boolean>
-  read(relativePath: string): Promise<Uint8Array>
-  write(relativePath: string, bytes: Uint8Array): PromiseLike<void>
-  mkdirp(relativePath: string): PromiseLike<void>
-  /** 目录删除（不存在视为成功——幂等清理） */
-  rmdir(relativePath: string): PromiseLike<void>
-  rename(fromPath: string, toPath: string): PromiseLike<void>
+export interface JiebaResourcePort extends RuntimeResourcePort {
   /** #630 local 源外部路径形态探测：file=普通文件（tarball）、
    *  directory=目录（内含清单同名文件）、null=不存在；size 供读取前
    *  上限检查（评审 C1）。非 FileNotFound 的错误（权限/卷离线等）由
@@ -76,16 +61,7 @@ export interface JiebaResourceState {
 
 export type JiebaSourceReader = () => { mode: JiebaSourceMode; customUrl: string; localPath: string }
 
-export interface JiebaManifestEntry {
-  name: string
-  npmPath: string
-  sha256: string
-  size: number
-}
-
-export function sha256Hex(bytes: Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex')
-}
+export type JiebaManifestEntry = JiebaManifestFile
 
 export class JiebaResourceService {
   private state: JiebaResourceState = {
@@ -95,13 +71,20 @@ export class JiebaResourceService {
     notice: null,
   }
   private readonly listeners = new Set<() => void>()
+  private readonly resource: RuntimeResourceService
+  private revision = 0
 
   constructor(
     private readonly port: JiebaResourcePort,
     private readonly sourceOf: JiebaSourceReader,
     /** 清单注入（测试用小清单；生产缺省用锁定清单） */
     private readonly manifest: readonly JiebaManifestEntry[] = JIEBA_MANIFEST_FILES,
-  ) {}
+  ) {
+    this.resource = new RuntimeResourceService(port, {
+      owner: 'builtin', resource: JIEBA_WASM_PACKAGE, version: JIEBA_WASM_VERSION,
+      platform: 'any', arch: 'any', files: manifest,
+    })
+  }
 
   getState(): JiebaResourceState {
     return { ...this.state }
@@ -116,20 +99,21 @@ export class JiebaResourceService {
     for (const listener of this.listeners) listener()
   }
 
-  /** 启动校验：版本目录两文件在场且哈希相符才视为已安装（篡改/损坏视为
-   *  未安装，不自动删除——用户可显式重下或删除） */
-  async verifyInstalled(): Promise<boolean> {
-    let installed = false
-    try {
-      installed = await this.verifyFiles()
-    } catch {
-      installed = false
-    }
+  /** 启动校验和打开目录前的复核均不得覆盖期间已完成的安装或删除，
+   *  也不重播上次安装通知。 */
+  private async checkInstalled(check: () => Promise<boolean>): Promise<boolean> {
+    const revision = this.revision
+    const installed = await check()
+    if (revision !== this.revision) return this.state.installed
     if (installed !== this.state.installed) {
-      this.state = { ...this.state, installed }
+      this.state = { ...this.state, installed, notice: null }
       this.changed()
     }
     return installed
+  }
+
+  verifyInstalled(): Promise<boolean> {
+    return this.checkInstalled(() => this.resource.verify())
   }
 
   /** 目录删除（不存在视为成功——幂等清理）。幂等由两侧兑现：服务层
@@ -142,62 +126,43 @@ export class JiebaResourceService {
     }
   }
 
-  private async verifyFiles(): Promise<boolean> {
-    for (const file of this.manifest) {
-      const path = `${JIEBA_INSTALL_DIR}/${file.name}`
-      if (!(await this.port.stat(path))) return false
-      const bytes = await this.port.read(path)
-      if (bytes.length !== file.size || sha256Hex(bytes) !== file.sha256) return false
-    }
-    return true
+  async openInstallDirectory(): Promise<void> {
+    if (this.state.installed) await this.checkInstalled(() => this.resource.openDirectory())
   }
 
   /**
    * 下载/离线安装（设置页按钮驱动）：入口读一次源设置快照（评审 C2——
    * 采集中途用户切档不改变本次操作的采集源与 notice 归类）→ 收集文件
-   * （网络档取 URL 集下载、local 档读本地路径）→ 文件级 sha256 校验 →
-   * staging 落盘 → rename 提交。任一步失败清理 staging，状态 notice 记
-   * detail（宿主层据此通知；网络档 downloaded/download-failed、local 档
-   * installed/install-failed）。并发调用（downloading 中）直接忽略。
+   * （网络档取 URL 集下载、local 档读本地路径）→ 通用资源服务完成安装。
+   * 失败或取消均复核已有副本，取消不报错。并发下载直接忽略。
    */
-  async download(): Promise<void> {
+  async download(task: RuntimeResourceTask = {}): Promise<void> {
     if (this.state.status === 'downloading') return
     this.state = { ...this.state, status: 'downloading', notice: null }
     this.changed()
     const source = this.sourceOf()
     const local = source.mode === 'local'
     try {
-      const files = local
-        ? await this.collectLocalFiles(source.localPath)
-        : await this.collectRemoteFiles(source)
-      await this.rmdirIfExists(JIEBA_STAGING_DIR)
-      await this.port.mkdirp(JIEBA_STAGING_DIR)
-      for (const [name, bytes] of files) {
-        await this.port.write(`${JIEBA_STAGING_DIR}/${name}`, bytes)
-      }
-      await this.rmdirIfExists(JIEBA_INSTALL_DIR)
-      await this.port.rename(JIEBA_STAGING_DIR, JIEBA_INSTALL_DIR)
+      const version = local
+        ? await this.resource.install(await this.collectLocalFiles(source.localPath), task)
+        : await this.downloadRemote(source, task)
+      // #239 旧固定暂存目录的孤儿文件不能混入新安装；仅成功后尽力清理。
+      await this.rmdirIfExists(LEGACY_STAGING_DIR).catch(() => {})
       this.state = {
         ...this.state,
         installed: true,
-        notice: local
-          ? { kind: 'installed', version: JIEBA_WASM_VERSION }
-          : { kind: 'downloaded', version: JIEBA_WASM_VERSION },
+        notice: local ? { kind: 'installed', version } : { kind: 'downloaded', version },
       }
     } catch (error) {
-      try {
-        await this.port.rmdir(JIEBA_STAGING_DIR)
-      } catch {
-        // 清理失败不掩盖下载/安装失败本身（残留目录下次下载/安装前再清）
-      }
       this.state = {
         ...this.state,
-        installed: await this.verifyFiles().catch(() => false),
-        notice: local
+        installed: await this.resource.verify(),
+        notice: task.signal?.aborted ? null : local
           ? { kind: 'install-failed', detail: errorMessage(error) }
           : { kind: 'download-failed', detail: errorMessage(error) },
       }
     } finally {
+      this.revision++
       this.state = { ...this.state, status: 'idle' }
       this.changed()
     }
@@ -205,8 +170,7 @@ export class JiebaResourceService {
 
   /** local 源文件收集（#630）：目录形态按 `目录/清单名` 逐文件读取（每
    *  文件 stat 先行——缺文件报路径、超上限先拒，评审 C1）、普通文件按
-   *  npm tarball 解包提取 package/ 前缀条目；逐文件 sha256 校验与网络
-   *  下载同构（assertManifestFile）。路径按宿主侧文件系统解析。 */
+   *  npm tarball 解包提取 package/ 前缀条目。路径按宿主侧文件系统解析。 */
   private async collectLocalFiles(localPath: string): Promise<Map<string, Uint8Array>> {
     const plan = planJiebaLocalInstall(localPath)
     if (!plan.ok) {
@@ -232,7 +196,6 @@ export class JiebaResourceService {
         }
         assertWithinLocalLimit(file.name, fileStat.size)
         const bytes = await this.port.readExternal(filePath)
-        assertManifestFile(file, bytes)
         files.set(file.name, bytes)
       }
       return files
@@ -241,26 +204,25 @@ export class JiebaResourceService {
     return this.collectFromTarball(await this.port.readExternal(base))
   }
 
-  private async collectRemoteFiles(
+  private async downloadRemote(
     source: { mode: JiebaSourceMode; customUrl: string },
-  ): Promise<Map<string, Uint8Array>> {
+    task: RuntimeResourceTask,
+  ): Promise<string> {
     const plan = planJiebaDownload(source.mode, source.customUrl, this.manifest)
     if (!plan.ok) {
       throw new Error(`invalid download source: ${plan.reason}`)
     }
     if (plan.kind === 'files') {
-      const files = new Map<string, Uint8Array>()
-      for (const { file, url } of plan.files) {
-        const bytes = await this.port.fetchBytes(url)
-        assertManifestFile(file, bytes)
-        files.set(file.name, bytes)
-      }
-      return files
+      const urls = new Map(plan.files.map(({ file, url }) => [file.name, url]))
+      return this.resource.download({ kind: 'files', urls }, task)
     }
-    return this.collectFromTarball(await this.port.fetchBytes(plan.tarballUrl))
+    return this.resource.download({
+      kind: 'archive', url: plan.tarballUrl, maxBytes: JIEBA_LOCAL_READ_LIMIT_BYTES,
+      extract: bytes => this.collectFromTarball(bytes),
+    }, task)
   }
 
-  /** tarball 提取 + 清单校验（npmmirror 网络档与 local tgz 档共用，
+  /** tarball 提取（npmmirror 网络档与 local tgz 档共用，
    *  两处语义要求严格同构——评审 A2；解压输出上限见 jiebaTar C1 防御） */
   private collectFromTarball(gzipped: Uint8Array): Map<string, Uint8Array> {
     const entries = extractTarEntries(gzipped)
@@ -270,7 +232,6 @@ export class JiebaResourceService {
       if (!bytes) {
         throw new Error(`tarball missing entry: package/${file.npmPath}`)
       }
-      assertManifestFile(file, bytes)
       files.set(file.name, bytes)
     }
     return files
@@ -281,6 +242,7 @@ export class JiebaResourceService {
     if (this.state.status === 'downloading') return
     try {
       await this.rmdirIfExists(JIEBA_INSTALL_DIR)
+      this.revision++
       this.state = { ...this.state, installed: false, notice: { kind: 'deleted' } }
     } catch (error) {
       this.state = { ...this.state, notice: { kind: 'delete-failed', detail: errorMessage(error) } }
@@ -293,15 +255,6 @@ export class JiebaResourceService {
   reportLoadFailed(detail?: string): void {
     this.state = { ...this.state, notice: { kind: 'load-failed', detail } }
     this.changed()
-  }
-}
-
-function assertManifestFile(file: { name: string; sha256: string; size: number }, bytes: Uint8Array): void {
-  if (bytes.length !== file.size) {
-    throw new Error(`${file.name}: size ${bytes.length} != manifest ${file.size}`)
-  }
-  if (sha256Hex(bytes) !== file.sha256) {
-    throw new Error(`${file.name}: sha256 mismatch`)
   }
 }
 

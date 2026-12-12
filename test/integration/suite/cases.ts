@@ -9249,11 +9249,26 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await openWithEditor(file)
     await waitSessionReady(file)
     await waitViewState(file, v => v.jiebaEngine === 'builtin')
+    // #791：空自定义基址确定性失败，不依赖第二个外网域名。初装失败仍使用
+    // 内置分词；已装后失败不能撤回原资源或打断正在显示的正文。
+    const expectRejectedDownload = async (installed: boolean) => {
+      await vscode.commands.executeCommand(CMD.setSettings, { 'editor.wordSegmentSource': 'custom' })
+      await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'wordSegment.download' })
+      await poll('无效自定义源拒绝安装', async () => {
+        const state = await jiebaState()
+        return state.status === 'idle' && state.notice?.kind === 'download-failed' &&
+          state.notice.detail?.includes('invalid-custom-url') && state.installed === installed ? true : undefined
+      })
+      const engine = installed ? 'jieba' : 'builtin'
+      await waitViewState(file, v => v.jiebaEngine === engine && v.paint?.textVisible === true)
+    }
     try {
       assert(!(await jiebaState()).installed, 'jieba 用例应从未安装的资源开始')
       // 引擎选 jieba（资源未就位时 wordMotion 仍以 builtin 服务命令；资源
       // 经 wordSegment.state 到达后按需装载）
       await vscode.commands.executeCommand(CMD.setSettings, { 'editor.wordSegmentEngine': 'jieba' })
+      await expectRejectedDownload(false)
+      await vscode.commands.executeCommand(CMD.setSettings, { 'editor.wordSegmentSource': 'jsdelivr' })
       // 走产品消息触发宿主真实下载（jsdelivr 直下 + sha256 校验 + 落
       // globalStorage）——集成宿主便携目录每次全新，必为未安装态起步，
       // 每轮真实拉取约 4MB（**本套件唯一的外网下载依赖**：jsdelivr 不可达
@@ -9282,9 +9297,11 @@ export const cases: Array<[string, () => Promise<void>]> = [
       } catch (err) {
         throw new Error(`${(err as Error).message}；宿主 jieba 状态=${JSON.stringify(await jiebaState())}`)
       }
+      await expectRejectedDownload(true)
     } finally {
-      // 引擎键恢复默认（每用例前的设置重置面不含本键，显式复位避免跨用例泄漏）
-      await vscode.commands.executeCommand(CMD.setSettings, { 'editor.wordSegmentEngine': 'builtin' })
+      await vscode.commands.executeCommand(CMD.setSettings, {
+        'editor.wordSegmentEngine': 'builtin', 'editor.wordSegmentSource': 'jsdelivr',
+      })
     }
   }],
   ['快速操作条：流内绘制、选区按钮与标题菜单写回（#89）', async () => {
