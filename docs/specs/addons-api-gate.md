@@ -191,6 +191,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 原始比较见 `out/test/merge-v16/preanchor-v12.json` 与 `preanchor-v16.json`。按字节冻结规则独立重锚，保护两侧 47 个条目的并集，覆盖 7 组、28 个声明模块。9 条版本记录、完整性清单、检查器及已发行 API 1.8.0 不变。
 
+**自定义运行资源来源重锚**（V09 / #799、V06 / #797，2026-12-12）：功能提交 `6599a450fc9c6f5389be0396a52e405283db44e6` 为 `AddonResourceManager` 增加可选的 `setCustomSource`，并在 `runtime-resources.autoRules` 说明显式来源与自动候选的区别。旧锚 `c1052eed` 可信复验通过；候选比较只报上述签名与语义文本两处变化（`out/test/v09src/preanchor.json`）。由功能提交独立发射基线，仍为 47 条目、7 组、28 个签名模块、9 条版本记录，复验及十项兼容检查通过。保留旧调用、检查器和发行台账，能力列入 Unreleased。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
