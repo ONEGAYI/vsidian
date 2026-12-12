@@ -283,7 +283,7 @@ function icon(kind: keyof typeof ICON_PATHS): SVGSVGElement {
  *  （文件与链接分页首组）——旧 links 断链环字形原样再登记（lucide link
  *  线性化），组语义收敛到内部链接生成单一职责。 */
 export type SettingsGroupIcon =
-  | 'display' | 'layoutMinimap' | 'livePreview' | 'openBook' | 'editing' | 'codeblock' | 'image'
+  | 'palette' | 'display' | 'layoutMinimap' | 'livePreview' | 'openBook' | 'editing' | 'codeblock' | 'image'
   | 'typewriter' | 'wordSegment' | 'pointerLink' | 'table' | 'layers' | 'shield'
   | 'dbLink' | 'inputCursor' | 'sliders' | 'link' | 'export' | 'markdownExport' | 'pdfExport'
 

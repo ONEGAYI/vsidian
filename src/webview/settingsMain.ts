@@ -9,6 +9,7 @@ import { KeybindingSettingsSection } from './keybindingSettings'
 import { CssSnippetSettingsSection } from './cssSnippetSettings'
 import { StyleReferenceSection } from './styleReferenceSettings'
 import { AppearanceSection } from './appearanceSettings'
+import { EditorThemeSelectionSection } from './editorThemeSettings'
 import { AddonThemesStore, ThemeSelectionSection } from './themeSettings'
 import { IndexMaintenanceSection } from './indexMaintenanceSettings'
 import { ExportSettingsSection } from './exportSettings'
@@ -29,6 +30,7 @@ import { isTrustedHostMessageSource } from './untrustedFrame'
 import { isHostToWebview } from '../shared/protocol'
 import { setRuntimeOperations } from '../shared/keybindings'
 import './settingsPage.css'
+import './editorThemes.css'
 
 declare function acquireVsCodeApi(): {
   postMessage(message: unknown): void
@@ -80,15 +82,18 @@ const styleRef = new StyleReferenceSection(
   undefined,
   () => refreshSearch(),
 )
-// #546 T07 主题目录 store + 主题单选页签体（目录权威在宿主，装载即拉取
+// 外观「编辑器主题」单选页签体（内置视觉主题，authority 在 settings.snapshot/changed）
+const editorThemeSelection = new EditorThemeSelectionSection({
+  postMessage: (message) => vscode.postMessage(message),
+})
+// #546 T07 主题目录 store + 「图表主题」单选页签体（目录权威在宿主，装载即拉取
 // addons.themesGet；addons.themesState 推送对账）
 const themesStore = new AddonThemesStore()
 const themeSelection = new ThemeSelectionSection(themesStore, {
   postMessage: (message) => vscode.postMessage(message),
 })
-// #231 外观合并：CSS 片段与样式参考合并为一条「外观」（扁平四页签，组合
-// 复用上述分页作为页签体；第四页签「主题」为统一主题单选）；侧栏位于快捷键之后
-const appearance = new AppearanceSection(snippets, styleRef, themeSelection)
+// 外观分页按作用类型分 5 页签：编辑器主题 / 图表主题 / CSS 片段 / 样式参考 / 详细查询
+const appearance = new AppearanceSection(editorThemeSelection, themeSelection, snippets, styleRef)
 // #198 索引维护：排除模式编辑与清理/重建操作（状态权威在宿主，index.state
 // 推送回显）。#332 起分页改名「文件与链接」并承接图片/引用视图两组标准行
 // （defsGroups），本分页自有内容降为页内「索引维护」二级组
@@ -243,6 +248,7 @@ window.addEventListener('message', (event) => {
     themesStore.applyAddonLabels(event.data.addons.map((entry) => ({ id: entry.id, label: entry.label })))
   }
   view.handleHostMessage(event.data)
+  editorThemeSelection.handleHostMessage(event.data)
   keybindings.handleHostMessage(event.data)
   snippets.handleHostMessage(event.data)
   styleRef.handleHostMessage(event.data)

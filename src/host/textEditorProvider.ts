@@ -151,7 +151,8 @@ import { WorkspaceFilesSidebar } from './workspaceFilesSidebar'
 import { sanitizeFindOptions, type FindOptions } from '../shared/findOptions'
 import { t } from '../shared/i18n'
 import type { MessageKey } from '../shared/locales/en'
-import { EMBED_MAX_DEPTH_DEFAULT, EMBED_MAX_DEPTH_KEY, MINIMAP_WIDTH_KEY, READABLE_LINE_WIDTH_KEY, PASTE_PRESERVE_FORMATTING_KEY, PASTE_ASK_BEFORE_KEY, SEARCH_REVEAL_HINT_DEFAULT, SEARCH_REVEAL_HINT_KEY, READING_BREAKS_KEY } from '../shared/settings'
+import { APPEARANCE_EDITOR_THEME_KEY, EMBED_MAX_DEPTH_DEFAULT, EMBED_MAX_DEPTH_KEY, MINIMAP_WIDTH_KEY, READABLE_LINE_WIDTH_KEY, PASTE_PRESERVE_FORMATTING_KEY, PASTE_ASK_BEFORE_KEY, SEARCH_REVEAL_HINT_DEFAULT, SEARCH_REVEAL_HINT_KEY, READING_BREAKS_KEY } from '../shared/settings'
+import { editorThemeHtmlAttr, normalizeEditorTheme, type EditorThemeId } from '../shared/editorThemes'
 import { isMarkdownFilePath } from '../shared/pdfExportBatch'
 import type { JiebaWiring } from './jiebaResourceWiring'
 import type { AddonEditorBridge } from './addons/addonWiring'
@@ -4139,6 +4140,7 @@ export function createTextEditorProvider(
     const snapshot = settings?.service.getSnapshot()
     panel.webview.html = buildWebviewHtml(panel.webview, context.extensionUri, hostLocale(snapshot), pageId, {
       readableLineWidthPx: readableLineWidthPreset(snapshot?.[READABLE_LINE_WIDTH_KEY]),
+      editorTheme: normalizeEditorTheme(snapshot?.[APPEARANCE_EDITOR_THEME_KEY]),
       holdSkeleton: opts?.holdSkeleton,
     })
   }
@@ -4874,7 +4876,9 @@ export function createTextEditorProvider(
           const pending = pendingPdfStyleProbes.get(panelKey)
           if (pending?.requestId !== message.requestId || pending.pageToken !== token) return
           const deliver = (): void => pending.finish({
-            dark: message.dark, vars: message.vars,
+            dark: message.dark,
+            ...(message.editorTheme !== undefined ? { editorTheme: message.editorTheme } : {}),
+            vars: message.vars,
             reading: { fontFamily: message.fontFamily, fontSize: message.fontSize, lineHeight: message.lineHeight },
           })
           if (pdfStyleReplyGate) pdfStyleReplyGate.deliver = deliver
@@ -7872,8 +7876,9 @@ function buildWebviewHtml(
   locale: LocaleCode,
   pageId: string,
   // #292 装配参数：readableLineWidthPx = 非 0 档可读行宽预写 #app 内联变量
-  // （消除骨架期宽度回跳）；holdSkeleton 只为显式预约的测试面板冻结撤除
-  initial: { readableLineWidthPx?: number | null; holdSkeleton?: boolean } = {},
+  // （消除骨架期宽度回跳）；editorTheme = 预写内置编辑器主题属性消除首帧闪白；
+  // holdSkeleton 只为显式预约的测试面板冻结撤除
+  initial: { readableLineWidthPx?: number | null; editorTheme?: EditorThemeId; holdSkeleton?: boolean } = {},
 ): string {
   const nonce = randomUUID()
   const katexUri = webview.asWebviewUri(
@@ -7914,8 +7919,9 @@ function buildWebviewHtml(
   // 联网字体；脚本面维持 nonce 门控）——期望形态由 test/unit/editorCsp.test.ts
   // 钉住，真实宿主内生效由集成测试验证
   const csp = buildEditorCsp(webview.cspSource, nonce)
+  const editorThemeAttr = editorThemeHtmlAttr(initial.editorTheme)
   return `<!DOCTYPE html>
-<html lang="${locale}">
+<html lang="${locale}"${editorThemeAttr}>
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
@@ -7926,7 +7932,7 @@ ${buildSkeletonStyleHtml()}
 <link href="${probeCssUri}" rel="preload" as="style" data-vsidian-startup-style>
 <title>Vsidian</title>
 </head>
-<body>
+<body${editorThemeAttr}>
 ${buildAppOpenTag(initial.readableLineWidthPx)}
 ${buildLocaleIslandHtml(locale, LOCALE_MESSAGES[locale])}
 <script nonce="${nonce}">window.__vsidianMermaidUri = "${mermaidUri}";window.__vsidianPdfAssets = ${JSON.stringify(pdfAssets)};${initial.holdSkeleton ? `window.${SKELETON_HOLD_GLOBAL} = true;` : ''}window.${SKELETON_SHOWN_AT_GLOBAL} = performance.now();</script>

@@ -30,8 +30,13 @@
 // 经 mermaidTheme 以 --vscode-* 色板对齐正文（#110）；初始明暗态由
 // syncController mount 时播种（observer 只覆盖运行中的变化）。
 import { GRAPHIC_PROVIDER_ATTR, MERMAID_CLASS_NAMES, MERMAID_CODE_ATTR, MERMAID_STATE_ATTR } from '../shared/mermaid'
+import { EDITOR_THEME_DEFAULT, type EditorThemeId } from '../shared/editorThemes'
 import { t } from '../shared/i18n'
-import { buildDarkMermaidThemeVariables, resolveVscodeMermaidPalette } from './mermaidTheme'
+import {
+  buildDarkMermaidThemeVariables,
+  buildRefractionMermaidThemeVariables,
+  resolveVscodeMermaidPalette,
+} from './mermaidTheme'
 
 /** mermaid API 面（仅本模块消费的能力；真实实现来自懒加载的全局） */
 export interface MermaidApi {
@@ -61,6 +66,7 @@ let loadPromise: Promise<MermaidApi | null> | null = null
 let loadFailed = false
 let initialized = false
 let dark = false
+let editorTheme: EditorThemeId = EDITOR_THEME_DEFAULT
 /** 主题代次戳：setMermaidDarkTheme 递增；缓存条目记录写入时的代次 */
 let themeGen = 0
 let renderSeq = 0
@@ -100,9 +106,11 @@ function initializeMermaid(): void {
   const config: Record<string, unknown> = {
     securityLevel: 'strict',
     startOnLoad: false,
-    theme: dark ? 'dark' : 'default',
+    theme: editorTheme === 'refraction' ? 'base' : dark ? 'dark' : 'default',
   }
-  if (dark) {
+  if (editorTheme === 'refraction') {
+    config['themeVariables'] = buildRefractionMermaidThemeVariables(dark)
+  } else if (dark) {
     // #110：暗色分支注入对齐正文的 themeVariables（--vscode-* 色板，缺失走
     // 兜底）；亮色分支维持现状不注入。每次 initialize 重新解析——切换主题
     // 时 --vscode-* 计算值已随宿主更新
@@ -374,6 +382,16 @@ export function setMermaidDarkTheme(next: boolean): void {
   invalidateMermaidRender()
 }
 
+/** 内置编辑器主题联动：切换 default / refraction 时重配内置 Mermaid 色板并
+ *  重绘当前文档内的内置容器（跳过附加组件拥有的容器；等值跳过）。 */
+export function setMermaidEditorTheme(next: EditorThemeId): void {
+  if (next === editorTheme) {
+    return
+  }
+  editorTheme = next
+  invalidateMermaidRender()
+}
+
 function invalidateMermaidRender(): void {
   themeGen += 1
   if (api) {
@@ -425,6 +443,11 @@ export function mermaidDarkTheme(): boolean {
   return dark
 }
 
+/** 当前内置编辑器主题观测（测试与探针） */
+export function mermaidEditorTheme(): EditorThemeId {
+  return editorTheme
+}
+
 /** #208 懒加载失败终态重置（手动刷新通道）：重新允许注入尝试，并对
  *  文档内已降级（error 态）的 Mermaid 容器立即重画。终态原本的理由是
  *  「资源 URI 固定，重注入无意义」；手动刷新代表用户显式重试意志（且
@@ -466,6 +489,7 @@ export function __resetMermaidRenderStateForTest(): void {
   loadFailed = false
   initialized = false
   dark = false
+  editorTheme = EDITOR_THEME_DEFAULT
   themeGen = 0
   renderSeq = 0
   instanceSeq = 0

@@ -42,6 +42,7 @@ import { installTooltipCard } from './tooltipCard'
 import { isTrustedHostMessageSource } from './untrustedFrame'
 import { isHostToWebview, isWebviewToHost } from '../shared/protocol'
 import './main.css'
+import './editorThemes.css'
 // #59 KaTeX 基础样式：esbuild 合并进 main.css，字体（仅 woff2）经 CSS url()
 // 产物化到 out/webview/assets/（CSP font-src 已放行 cspSource 域）
 import 'katex/dist/katex.min.css'

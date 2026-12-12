@@ -23,7 +23,8 @@ import { buildLocaleIslandHtml } from '../shared/locales/island'
 import { hostLocale } from './hostLocale'
 import type { SettingsService } from './settingsService'
 import type { PermissionWiring } from './permissionWiring'
-import type { SettingsPayload } from '../shared/settings'
+import { APPEARANCE_EDITOR_THEME_KEY, type SettingsPayload } from '../shared/settings'
+import { editorThemeHtmlAttr, normalizeEditorTheme, type EditorThemeId } from '../shared/editorThemes'
 import type { KeybindingService } from './keybindingService'
 import type { CssSnippetState } from '../shared/cssSnippets'
 import type { IndexStateMessage } from './vaultIndexMaintenance'
@@ -566,10 +567,13 @@ export function createSettingsPage(
       },
     )
     panel = created
+    const initialSnapshot = service.getSnapshot()
+    let renderedEditorTheme = normalizeEditorTheme(initialSnapshot[APPEARANCE_EDITOR_THEME_KEY])
     created.webview.html = buildSettingsPageHtml(
       created.webview,
       context.extensionUri,
-      hostLocale(service.getSnapshot()),
+      hostLocale(initialSnapshot),
+      renderedEditorTheme,
     )
     // #351 T02：设置页面板在场标记（装载器就绪消息经 handleSettingsMessage
     // 路由；指令推送由 wiring 的 runtime.onChanged 驱动）
@@ -579,9 +583,24 @@ export function createSettingsPage(
     // 重置 ready——stale-ready 窗口（webview 已卸载、重载握手未到）内
     // openWithSection 的立即 postMessage 会落入已卸载的 webview 而丢失，
     // 改走 pendingSection 挂起、重载握手补发；重载完成经 settings.get 重新
-    // 置位。重置同时让恢复补发不覆盖此期间的显式定位请求
+    // 置位。重置同时让恢复补发不覆盖此期间的显式定位请求。
+    // 若面板可见期间切换过内置编辑器主题，趁隐藏时同步刷新缓存 HTML，避免
+    // 下次切回标签页重载时首帧闪旧主题。
     const viewStateSub = created.onDidChangeViewState((event) => {
-      if (!event.webviewPanel.visible) ready = false
+      if (!event.webviewPanel.visible) {
+        ready = false
+        const snapshot = service.getSnapshot()
+        const latestTheme = normalizeEditorTheme(snapshot[APPEARANCE_EDITOR_THEME_KEY])
+        if (latestTheme !== renderedEditorTheme) {
+          renderedEditorTheme = latestTheme
+          created.webview.html = buildSettingsPageHtml(
+            created.webview,
+            context.extensionUri,
+            hostLocale(snapshot),
+            renderedEditorTheme,
+          )
+        }
+      }
     })
     created.onDidDispose(() => {
       messageSub.dispose()
@@ -699,6 +718,7 @@ function buildSettingsPageHtml(
   webview: vscode.Webview,
   extensionUri: vscode.Uri,
   locale: LocaleCode,
+  editorTheme?: EditorThemeId,
 ): string {
   const nonce = randomUUID()
   const scriptUri = webview.asWebviewUri(
@@ -714,8 +734,9 @@ function buildSettingsPageHtml(
     `script-src ${webview.cspSource} 'nonce-${nonce}'`,
     `style-src ${webview.cspSource}`,
   ].join('; ')
+  const editorThemeAttr = editorThemeHtmlAttr(editorTheme)
   return `<!DOCTYPE html>
-<html lang="${locale}">
+<html lang="${locale}"${editorThemeAttr}>
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
@@ -723,7 +744,7 @@ function buildSettingsPageHtml(
 <link href="${styleUri}" rel="stylesheet">
 <title>${settingsPageTitle()}</title>
 </head>
-<body>
+<body${editorThemeAttr}>
 <div id="app"></div>
 ${buildLocaleIslandHtml(locale, LOCALE_MESSAGES[locale])}
 <script nonce="${nonce}" src="${scriptUri}"></script>

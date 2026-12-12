@@ -5,12 +5,21 @@
 import type { MessageKey } from './en'
 
 export const zhCn: Record<MessageKey, string> = {
-  // #546 T07 外观第四页签原位更名「主题」（统一主题单选入口）
-  'appearance.themes': '主题',
-  'appearance.codeblockRendering': '代码块渲染',
-  'setting.theme.title': '主题选择',
+  'appearance.editorTheme': '编辑器主题',
+  'appearance.editorTheme.hint': '作用于编辑器正文、侧栏、浮窗、预览地图、设置页、默认 Mermaid 图表及「跟随编辑器」的 PDF 导出；随 VS Code 明暗自动切换，用户启用的 CSS 片段优先级更高。',
+  'setting.editorTheme.title': '编辑器主题',
+  'setting.editorTheme.description': '选择 Vsidian 编辑器与设置页的内置视觉主题（内置「折光」暖纸 / 暗金双态主题；随当前 VS Code 明暗自动切换，自定义 CSS 片段可覆盖内置主题）。',
+  'setting.editorTheme.default': '默认（跟随 VS Code）',
+  'setting.editorTheme.defaultDesc': '使用当前 VS Code 颜色主题变量，不额外覆写编辑器配色。',
+  'setting.editorTheme.refraction': '折光',
+  'setting.editorTheme.refractionDesc': '暖纸与暗金双态主题：浅色模式呈暖纸，深色模式呈暗金。',
+  // #546 T07 外观「图表主题」页签（按作用类型与编辑器主题分立，承载组件与代码块渲染主题）
+  'appearance.themes': '图表主题',
+  'appearance.diagramTheme.hint': '作用于 Mermaid 等代码块与图形渲染器，包含内置默认主题和附加组件提供的主题（如 Codex）。',
+  'setting.theme.title': '图表主题',
   // #535 T08：内核 Codex 退役后值域不再含内置 Codex（组件版经附加组件提供）
-  'setting.theme.description': '选择编辑器与图表的统一主题，包含内置默认主题和附加组件提供的主题（安装新主题后不会自动切换）。',
+  'setting.theme.description': '选择代码块与图表的渲染主题，包含内置默认主题和附加组件提供的主题（安装新主题后不会自动切换）。',
+  'appearance.codeblockRendering': '代码块渲染',
   'setting.theme.defaultOption': '默认',
   'appearance.theme.sourceBuiltin': '内置',
   'appearance.theme.unavailable': '不可用',

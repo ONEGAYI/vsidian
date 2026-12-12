@@ -17,6 +17,7 @@ import { installLocale } from '../../src/shared/i18n'
 import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 import { AppearanceSection } from '../../src/webview/appearanceSettings'
+import { EditorThemeSelectionSection } from '../../src/webview/editorThemeSettings'
 import { AddonThemesStore, ThemeSelectionSection } from '../../src/webview/themeSettings'
 import { CssSnippetSettingsSection } from '../../src/webview/cssSnippetSettings'
 import { StyleReferenceSection } from '../../src/webview/styleReferenceSettings'
@@ -1265,8 +1266,11 @@ describe('外观合并分页（#231）', () => {
   } {
     const snippets = new CssSnippetSettingsSection({ postMessage() {} })
     const appearance = new AppearanceSection(
-      snippets, new StyleReferenceSection({ postMessage() {} }, FIXTURE_STYLE_DATA),
-      new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }))
+      new EditorThemeSelectionSection({ postMessage() {} }),
+      new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }),
+      snippets,
+      new StyleReferenceSection({ postMessage() {} }, FIXTURE_STYLE_DATA),
+    )
     const view = new SettingsPageView({ postMessage() {} }, PRODUCTION_SETTING_DEFINITIONS, [
       new KeybindingSettingsSection({ postMessage() {} }),
       appearance,
@@ -1424,8 +1428,11 @@ describe('会话内恢复：uiState 上报与 focusSection.scroll 应用（面�
     const sent: unknown[] = []
     const snippets = new CssSnippetSettingsSection({ postMessage() {} })
     const appearance = new AppearanceSection(
-      snippets, new StyleReferenceSection({ postMessage() {} }, FIXTURE_STYLE_DATA),
-      new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }))
+      new EditorThemeSelectionSection({ postMessage() {} }),
+      new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }),
+      snippets,
+      new StyleReferenceSection({ postMessage() {} }, FIXTURE_STYLE_DATA),
+    )
     const view = new SettingsPageView(
       { postMessage: (m) => sent.push(m) },
       PRODUCTION_SETTING_DEFINITIONS,
@@ -1449,7 +1456,7 @@ describe('会话内恢复：uiState 上报与 focusSection.scroll 应用（面�
     clickNav(parent, zhCn['appearance.title'])
     expect(uiStateMessages(sent).at(-1)).toEqual({
       kind: 'settings.uiState', section: 'appearance', scrollTop: 0,
-      state: { tab: 'cssSnippets' },
+      state: { tab: 'editorTheme' },
     })
   })
 
@@ -1548,8 +1555,11 @@ describe('会话内恢复：state 载荷（分页内输入态上报与恢复，�
     const sent: unknown[] = []
     const snippets = new CssSnippetSettingsSection({ postMessage() {} })
     const appearance = new AppearanceSection(
-      snippets, new StyleReferenceSection({ postMessage() {} }, FIXTURE_STYLE_DATA),
-      new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }))
+      new EditorThemeSelectionSection({ postMessage() {} }),
+      new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }),
+      snippets,
+      new StyleReferenceSection({ postMessage() {} }, FIXTURE_STYLE_DATA),
+    )
     const view = new SettingsPageView(
       { postMessage: (m) => sent.push(m) },
       PRODUCTION_SETTING_DEFINITIONS,
@@ -1822,8 +1832,11 @@ describe('#596 恢复滚动补放：pending 状态机（异步内容未起高时
     const sent: unknown[] = []
     const snippets = new CssSnippetSettingsSection({ postMessage() {} })
     const appearance = new AppearanceSection(
-      snippets, new StyleReferenceSection({ postMessage() {} }, FIXTURE_STYLE_DATA),
-      new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }))
+      new EditorThemeSelectionSection({ postMessage() {} }),
+      new ThemeSelectionSection(new AddonThemesStore(), { postMessage: () => {} }),
+      snippets,
+      new StyleReferenceSection({ postMessage() {} }, FIXTURE_STYLE_DATA),
+    )
     const view = new SettingsPageView(
       { postMessage: (m) => sent.push(m) },
       PRODUCTION_SETTING_DEFINITIONS,
@@ -1886,7 +1899,7 @@ describe('#596 恢复滚动补放：pending 状态机（异步内容未起高时
     view.handleHostMessage({ kind: 'settings.focusSection', section: 'appearance', scroll: 120 })
     expect(main.scrollTop).toBe(50) // 应用被钳：内容未起高
     expect(uiStateMessages(sent).at(-1)).toMatchObject({
-      kind: 'settings.uiState', section: 'appearance', scrollTop: 120, state: { tab: 'cssSnippets' },
+      kind: 'settings.uiState', section: 'appearance', scrollTop: 120, state: { tab: 'editorTheme' },
     })
     // 钳位之后没有任何 0/50 实测值上报（render 尾上报先于补放完成，是记忆污染点）
     expect(uiStateMessages(sent).every((m) => m.scrollTop === 120)).toBe(true)

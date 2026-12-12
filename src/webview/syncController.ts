@@ -74,7 +74,9 @@ import { mathBlocksField } from './liveMath'
 import { planRichPaste, prepareRichPaste, richPasteDistributionMatches } from './richPastePlan'
 import type { AddonPasteRule } from '../shared/addonPasteRules'
 import type { ClipboardSnapshot } from './clipboardPaste'
-import { PASTE_PRESERVE_FORMATTING_KEY, PASTE_EMPHASIS_BOUNDARY_KEY, PASTE_ASK_BEFORE_KEY, PASTE_SPLIT_UNDO_KEY } from '../shared/settings'
+import { PASTE_PRESERVE_FORMATTING_KEY, PASTE_EMPHASIS_BOUNDARY_KEY, PASTE_ASK_BEFORE_KEY, PASTE_SPLIT_UNDO_KEY, APPEARANCE_EDITOR_THEME_KEY } from '../shared/settings'
+import { EDITOR_THEME_DEFAULT, type EditorThemeId } from '../shared/editorThemes'
+import { applyEditorThemeToDocument, readEditorThemeFromDocument } from './editorThemeDom'
 import { isHttpLinkHref } from '../shared/webLink'
 import type { HostToWebview, PasteStage, PdfExportEntryMode } from '../shared/protocol'
 import type { TableEditOp } from '../shared/protocol'
@@ -212,7 +214,7 @@ import { revealInlineHtmlSourceAtCursor } from './liveInlineHtml'
 // #163 验收反馈：跳转目标高亮（view.locate 通道；半透黄经变量暴露，
 // 用户任意操作后消失）
 import { anchorFlashClear, anchorFlashRangeOf, anchorFlashSet } from './anchorFlash'
-import { resetMermaidLoadFailure, setMermaidDarkTheme } from './mermaidRender'
+import { resetMermaidLoadFailure, setMermaidDarkTheme, setMermaidEditorTheme } from './mermaidRender'
 import { collectReadingStyleSnapshot } from './readingStyleSnapshot'
 import {
   closeDiagramPopup,
@@ -1220,6 +1222,7 @@ export class WebviewSyncController {
   /** 上次应用值（跳过等值 reconfigure；undefined = 尚未应用过）。CM6
    *  dark 声明的 Compartment 随实例（P2-02），根只存观测值驱动 mermaid */
   private hostDarkApplied: boolean | undefined
+  private editorThemeApplied: EditorThemeId = EDITOR_THEME_DEFAULT
   /** body 主题 class 观察者：宿主切换明暗主题时热跟随 */
   private hostThemeObserver: MutationObserver | undefined
 
@@ -2025,6 +2028,8 @@ export class WebviewSyncController {
     // 触发，暗色环境从打开起 class 不变，不播种则首渲染按浅色主题出图
     // （浅色墨水叠暗底不可读）
     setMermaidDarkTheme(this.hostDarkApplied)
+    this.editorThemeApplied = readEditorThemeFromDocument()
+    setMermaidEditorTheme(this.editorThemeApplied)
     this.applyModeDom(this.viewMode)
     // #292 空窗②收编：骨架移入当前模式容器（只盖内容区、与工具栏共存），
     // 在 ready 出站前完成（宿主收到 ready 才发 init 全文）
@@ -2954,6 +2959,7 @@ export class WebviewSyncController {
             kind: 'pdfExport.styleSnapshot.report',
             requestId: message.requestId,
             dark: snapshot.dark,
+            ...(snapshot.editorTheme !== undefined ? { editorTheme: snapshot.editorTheme } : {}),
             vars: snapshot.vars,
             ...(snapshot.reading.fontFamily !== undefined ? { fontFamily: snapshot.reading.fontFamily } : {}),
             ...(snapshot.reading.fontSize !== undefined ? { fontSize: snapshot.reading.fontSize } : {}),
@@ -3018,6 +3024,7 @@ export class WebviewSyncController {
         // P2-04：嵌入内部 Live 实例的设置热重配（Live 扩展组随实例）
         this.embedCards?.applySettings(message.values)
         this.applyReadableLineWidthSetting()
+        this.applyEditorThemeSetting()
         this.minimap?.applySettings(message.values[MINIMAP_LIVE_ENABLED_KEY],
           message.values[MINIMAP_READING_ENABLED_KEY], message.values[MINIMAP_WIDTH_KEY])
         this.readingTableLayout?.setMode(message.values[READING_TABLE_LAYOUT_KEY] === 'single-line'
@@ -11426,6 +11433,17 @@ export class WebviewSyncController {
     revealInlineHtmlSourceAtCursor(resolved.view)
   }
 
+  /** 内置编辑器视觉主题热应用：同步根属性、内置 Mermaid 配色与预览地图色板。 */
+  private applyEditorThemeSetting(): void {
+    const next = applyEditorThemeToDocument(this.settings?.[APPEARANCE_EDITOR_THEME_KEY])
+    const changed = next !== this.editorThemeApplied
+    this.editorThemeApplied = next
+    setMermaidEditorTheme(next)
+    if (changed) {
+      this.minimap?.invalidatePalette()
+    }
+  }
+
   /**
    * 应用可读行宽设置（#175；settings.snapshot / settings.changed 到达时）：
    * - 非 0 档：把两模式限宽变量（--vsidian-reading-max-width /
@@ -12782,8 +12800,21 @@ export class WebviewSyncController {
       ? view.contentDOM.querySelector<HTMLElement>('.cm-line.vsidian-list-bullet')
       : null
     const listMarkerStyle = listLine && hitPaintedElement(listLine) ? getComputedStyle(listLine, '::before') : null
+    const bodyStyle = getComputedStyle(document.body)
+    const appStyle = this.rootEl ? getComputedStyle(this.rootEl) : bodyStyle
+    const h1El = this.viewMode === 'reading'
+      ? this.readingContainer?.querySelector<HTMLElement>('.vsidian-reading-heading-1')
+      : view.contentDOM.querySelector<HTMLElement>('.vsidian-header-1')
     return {
       textVisible,
+      editorTheme: {
+        id: this.editorThemeApplied,
+        backgroundColor: bodyStyle.backgroundColor,
+        color: bodyStyle.color,
+        heading1Color: h1El
+          ? getComputedStyle(h1El).color
+          : appStyle.getPropertyValue('--vsidian-heading-color-1').trim(),
+      },
       liveListMarker: listMarkerStyle ? {
         content: listMarkerStyle.content,
         color: listMarkerStyle.color,
