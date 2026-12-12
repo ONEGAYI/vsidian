@@ -1883,6 +1883,262 @@ async function verifyPlainTyping(measureLatency) {
   pass(inputScenario)
 }
 
+// 直接采窄画布的像素，位置预期来自同帧地图窗口，不从 Git 标记计划回读。
+async function gitSample(page) {
+  return page.evaluate(() => {
+    const paint = window.minimapFixture.paint()
+    const el = document.querySelector('.vsidian-minimap-git')
+    const colors = {}
+    if (el) {
+      const ctx = el.getContext('2d')
+      const rgba = ctx.getImageData(0, 0, el.width, el.height).data
+      for (let i = 0; i < rgba.length; i += 4) {
+        if (!rgba[i + 3]) continue
+        const name = rgba.slice(i, i + 3).join(',')
+        const color = colors[name] ??= { first: el.height, last: -1, count: 0 }
+        const y = Math.floor(i / 4 / el.width)
+        color.first = Math.min(color.first, y)
+        color.last = Math.max(color.last, y)
+        color.count++
+      }
+    }
+    return { paint, colors }
+  })
+}
+
+const added = '18,155,79', modified = '32,131,224', deleted = '219,53,67'
+const gitTheme = {
+  'editorGutter-addedBackground': 'rgb(' + added + ')',
+  'editorGutter-modifiedBackground': 'rgb(' + modified + ')',
+  'editorGutter-deletedBackground': 'rgb(' + deleted + ')',
+}
+const applyGitTheme = page => page.evaluate(colors => {
+  for (const [key, value] of Object.entries(colors)) document.body.style.setProperty('--vscode-' + key, value)
+}, gitTheme)
+
+async function verifyGitMarkers() {
+  const rows = plainLines(170).split('\n')
+  const baseline = ['removed first', ...rows.flatMap((line, i) =>
+    i === 5 ? ['before edit'] : i === 23 ? [] : i === 55 ? [line, 'removed here'] : [line]), 'removed last'].join('\n')
+  const page = await editorPage(rows.join('\n'), { width: 980, height: 610 }, 2)
+  const map = page.locator(mapSelector)
+  const publish = () => page.evaluate(text => window.minimapFixture.gitDiff(text), baseline)
+  const clear = async () => {
+    await settle(page)
+    assert.equal((await probe(page)).gitPixels, 0)
+    assert.equal(await page.locator('.vsidian-minimap-git').count(), 0)
+  }
+  try {
+    await applyGitTheme(page)
+    await publish()
+    await clear()
+    const before = await page.locator(liveSelector).boundingBox()
+    await set(page, { 'editor.gitGutter': true })
+    await publish()
+    await settle(page)
+    const { paint, colors } = await gitSample(page)
+    assert.deepEqual(await page.locator(liveSelector).boundingBox(), before)
+    assert.equal(paint.gitPixels, 6 * (4 + 4 + 3 * 2))
+    assert.equal(colors[added].first, 23 * 4)
+    assert.equal(colors[modified].first, 5 * 4)
+    assert.deepEqual(colors[deleted], { first: 0, last: 170 * 4 - 1, count: 36 })
+    assert.ok(paint.cursorPixels > 0 && paint.scrollbarPainted)
+    const rect = await map.boundingBox()
+    const point = await page.evaluate(() => {
+      const el = document.querySelector('.vsidian-minimap-git')
+      const box = el.getBoundingClientRect()
+      return { x: box.x, width: box.width,
+        grip: document.elementFromPoint(box.x + 1, box.y + 47).matches('.vsidian-minimap-resizer') }
+    })
+    assert.deepEqual(point, { x: rect.x, width: 3, grip: true })
+    // 截图左边第一列还能看见颜色，防止分隔线/滑块覆盖实际墨迹。
+    for (const forcedColors of ['none', 'active']) {
+      await page.emulateMedia({ forcedColors })
+      await settle(page)
+      const png = await page.screenshot({ clip: rect, path: path.join(evidence, 'git-' + forcedColors + '.png') })
+      const samples = await page.evaluate(async source => {
+        const img = new Image()
+        img.src = 'data:image/png;base64,' + source
+        await img.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = img.width
+        canvas.height = img.height
+        const ctx = canvas.getContext('2d')
+        ctx.drawImage(img, 0, 0)
+        return [0, 21, 93, 223, 679].map(y => ctx.getImageData(0, y, 1, 1).data.slice(0, 3).join(','))
+      }, png.toString('base64'))
+      assert.deepEqual(samples, [deleted, modified, added, deleted, deleted], forcedColors)
+    }
+    await page.emulateMedia({ forcedColors: 'none' })
+    await capture(page, 'git-live')
+    console.log('[minimap Git] left edge, DPR 2:', JSON.stringify(colors))
+    pass('Git 实绘：行号关闭，首行前删、改、增、中段删除与文末锚点，强制颜色和正文零位移')
+
+    await page.mouse.move(rect.x + 1, rect.y + 47)
+    await page.mouse.down()
+    await page.mouse.move(rect.x - 59, rect.y + 47)
+    await settle(page)
+    const resized = await gitSample(page)
+    assert.equal((await map.boundingBox()).width, 160)
+    within(resized.colors[added].first, 2 * mapYFor(resized.paint, 24, 0))
+    await page.mouse.up()
+    await page.mouse.move(40, 40)
+    await set(page, { 'editor.minimapWidth': 100, 'editor.lineNumbers': true })
+    await page.evaluate(() => window.minimapFixture.git([{ line: 9, bar: { kind: 'added', layer: 'unstaged' },
+      stagedBar: { kind: 'modified', layer: 'staged' } }]))
+    await settle(page)
+    const dual = await gitSample(page)
+    assert.equal(dual.colors[added].first, Math.round(2 * mapYFor(dual.paint, 9, 0)))
+    assert.ok(dual.colors[modified].count > 0 && dual.colors[modified].count < dual.colors[added].count)
+    assert.ok(!dual.colors[deleted], 'Git-only updates clear old deletions and preserve both layers')
+    await switchTheme(page, 'dark')
+    await set(page, { 'appearance.editorTheme': 'refraction' })
+    await settle(page)
+    const themed = await gitSample(page)
+    for (const layer of ['unstaged', 'staged']) {
+      const selector = '.vsidian-git-gutter-marker[data-line="9"] .vsidian-git-gutter-bar[data-layer="' + layer + '"]'
+      const color = await page.locator(selector).evaluate(el => getComputedStyle(el).color.match(/\d+/g).join(','))
+      assert.ok(themed.colors[color]?.count > 0, 'Refraction matches the Live ' + layer + ' gutter: ' + color)
+    }
+    await capture(page, 'git-refraction')
+    await page.evaluate(() => window.minimapFixture.snippet('#app { --vsidian-git-gutter-modified-staged: rgb(115,72,197) }'))
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('#app')).getPropertyValue('--vsidian-git-gutter-modified-staged').includes('197'))
+    await settle(page)
+    assert.ok((await gitSample(page)).colors['115,72,197']?.count > 0, 'staged color responds to a live snippet')
+    await set(page, { 'editor.minimapLive': false })
+    await clear()
+    assert.equal((await map.boundingBox()).width, 9)
+    await set(page, { 'editor.minimapLive': true })
+    await settle(page)
+    assert.ok((await probe(page)).gitPixels > 0)
+    await page.setViewportSize({ width: 330, height: 610 })
+    await clear()
+    await page.setViewportSize({ width: 980, height: 610 })
+    await settle(page)
+    assert.ok((await probe(page)).gitPixels > 0)
+    await mode(page, 'reading')
+    await publish()
+    await clear()
+    assert.ok((await probe(page)).visible)
+    await mode(page, 'live')
+    await clear()
+    await publish()
+    await settle(page)
+    assert.ok((await probe(page)).gitPixels > 0)
+    await set(page, { 'editor.gitGutter': false })
+    await clear()
+    await set(page, { 'editor.gitGutter': true })
+    await publish()
+    await settle(page)
+    assert.ok((await probe(page)).gitPixels > 0)
+    await page.evaluate(doc => window.minimapFixture.init(doc, 'other'), rows.join('\n'))
+    await publish()
+    await clear()
+    await page.evaluate(() => {
+      window.minimapFixture.git([{ line: 2, bar: { kind: 'added', layer: 'unstaged' } }], 'other')
+      window.minimapFixture.cursor(1)
+    })
+    await settle(page)
+    assert.ok((await probe(page)).gitPixels > 0)
+    await page.keyboard.press('Enter')
+    await clear()
+    pass('Git 变更条：分隔条拖动、双层更新、片段换色、开关、窄窗、阅读模式、切文档与换行清理')
+  } finally { await page.close() }
+}
+
+async function verifyGitWindow() {
+  const text = ['# Section', 'hidden', 'another hidden line', '# Next', '', plainLines(9_995)].join('\n')
+  const page = await editorPage(text, { width: 980, height: 580 }, 1)
+  try {
+    await applyGitTheme(page)
+    await set(page, { 'editor.gitGutter': true })
+    await page.evaluate(() => window.minimapFixture.git([
+      { line: 3, bar: { kind: 'modified', layer: 'unstaged' } },
+      { line: 108, bar: { kind: 'added', layer: 'unstaged' } },
+      { line: 10_000, deletedBottom: { layer: 'unstaged', deletedCount: 2 } },
+    ]))
+    await settle(page)
+    const start = await gitSample(page)
+    // 已拍摄的标题可能比普通行高。折叠后其快照也可能跨越隐藏行，以下用最后一个
+    // 完整缩印的实测底边作参照，只对它与第 108 行之间仍可见的普通行乘行距。
+    const checkAfterFold = ({ paint, colors }) => {
+      const span = paint.renderedSpans.filter(s => s.toLine < 108).at(-1)
+      const after = span ? span.y + span.height : -paint.offset
+      const first = (span?.toLine ?? 0) + 1
+      const hidden = Math.max(0, 4 - Math.max(2, first))
+      within(colors[added].first, 2 * (after + (108 - first - hidden) * paint.rowPitch))
+    }
+    within(start.colors[modified].first, 2 * mapYFor(start.paint, 3, 0))
+    within(start.colors[added].first, 2 * mapYFor(start.paint, 108, 0))
+    assert.ok(!start.colors[deleted])
+    await page.evaluate(() => { window.minimapFixture.cursor(1); window.minimapFixture.foldTitle() })
+    await settle(page)
+    const folded = await gitSample(page)
+    assert.equal(folded.paint.visibleLines, 9_998)
+    assert.equal(folded.colors[modified].first, 0)
+    checkAfterFold(folded)
+    assert.ok(folded.paint.cursorPixels > 0)
+    await page.evaluate(() => window.minimapFixture.specimen(6))
+    await spanAt(page, 6, 'mounted')
+    const rich = await gitSample(page)
+    assert.ok(rich.colors[added].first > folded.colors[added].first)
+    checkAfterFold(rich)
+    await page.locator('[data-specimen]').evaluate(el => { el.style.height = '360px' })
+    await page.waitForFunction(() => window.minimapFixture.paint().renderedSpans.some(s => s.fromLine === 6 && s.naturalHeight >= 360))
+    const reflow = await gitSample(page)
+    assert.ok(reflow.colors[added].first > rich.colors[added].first)
+    checkAfterFold(reflow)
+    await page.locator(liveSelector).evaluate(el => { el.scrollTop = el.scrollHeight })
+    await page.waitForFunction(() => window.minimapFixture.paint().lastSourceLine === 10_000)
+    const end = await gitSample(page)
+    assert.ok(!end.colors[modified] && !end.colors[added])
+    const h = await page.locator(canvasSelector).evaluate(el => el.height)
+    assert.equal(end.colors[deleted].last, h - 1)
+    console.log('[minimap Git] folded/reflow/EOF (raster pixels):', folded.colors[added].first,
+      rich.colors[added].first, reflow.colors[added].first, end.colors[deleted].last, 'of', h)
+    pass('Git 万行窗口：折叠聚合、正文屏外、富块重排、窗口裁切与文末删除')
+  } finally { await page.close() }
+}
+
+async function verifyGitCompression() {
+  // 富块来自生产离屏采集：200 行源码只渲染一行公式。
+  const formula = ['$$', ...Array(197).fill(' '), 'x^2', '$$']
+  const page = await editorPage([plainLines(78), '', ...formula, '', plainLines(400)].join('\n'),
+    { width: 980, height: 580 }, 2)
+  try {
+    await switchTheme(page, 'dark')
+    await applyGitTheme(page)
+    await set(page, { 'editor.gitGutter': true })
+    await page.evaluate(() => {
+      window.minimapFixture.git([
+        { line: 80, bar: { kind: 'added', layer: 'unstaged' } },
+        { line: 81, bar: { kind: 'modified', layer: 'unstaged' } },
+        { line: 82, deletedBottom: { layer: 'unstaged', deletedCount: 2 } },
+        { line: 279, bar: { kind: 'added', layer: 'unstaged' } },
+      ])
+    })
+    const span = await spanAt(page, 150, 'preview')
+    assert.deepEqual([span.fromLine, span.toLine], [80, 279])
+    assert.ok(span.height > 1 && span.height * 2 * 3 / 200 < 0.5)
+    const ink = await gitSample(page)
+    assert.equal(ink.colors[deleted].first, Math.round(span.y * 2))
+    assert.ok(!ink.colors[modified], 'compressed deletion takes priority on the same pixel')
+    assert.equal(ink.colors[added].first, Math.floor((span.y + span.height * 199.5 / 200) * 2))
+    await page.evaluate(() => window.minimapFixture.git([]))
+    await settle(page)
+    const clean = await probe(page)
+    assert.equal(clean.gitPixels, 0)
+    assert.ok(clean.inkPixels > 0 && clean.renderedSpans.some(s => s.toLine === 279))
+    pass('Git 暗色地图：200 行源码压缩到单行公式缩印，同像素删除优先，清空变更保留缩印')
+  } finally { await page.close() }
+}
+
+async function verifyGitMinimap() {
+  await verifyGitMarkers()
+  await verifyGitWindow()
+  await verifyGitCompression()
+}
+
 async function verifyFunctionalMinimap() {
   const failures = []
   for (const [name, test] of [
@@ -2489,11 +2745,15 @@ async function verifyFunctionalMinimap() {
 
 try {
   fixture = await startFixtureScriptServer(bundle)
-  if (isolatedTyping) await verifyPlainTyping(true)
+  if (process.env.VSIDIAN_TEST_MINIMAP_GIT === '1') await verifyGitMinimap()
+  else if (isolatedTyping) await verifyPlainTyping(true)
   else {
     await verifyForcedColorScrollbars()
     await verifyNativeScrollbars()
-    if (!isolatedScrollbars) await verifyFunctionalMinimap()
+    if (!isolatedScrollbars) {
+      await verifyGitMinimap()
+      await verifyFunctionalMinimap()
+    }
   }
   assert.deepEqual(errors, [])
   pass('零页面异常')

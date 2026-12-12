@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { isWebviewToHost } from '../../src/shared/protocol'
 import {
   MINIMAP_BASE_CANVAS_WIDTH, MINIMAP_MAX_COLUMNS, normalizeMinimapWidth, shouldShowMinimap, minimapPrefix, minimapScaleForWidth,
-  classifyMinimapLine, projectMinimapLines, planMinimapViewport, planMinimapScrollbar,
+  classifyMinimapLine, planMinimapGit, projectMinimapLines, planMinimapViewport, planMinimapScrollbar,
   minimapProgressAtY, minimapRowAtY, minimapPositionAtY, projectMinimapHeights,
 } from '../../src/shared/minimapPlan'
 
@@ -35,6 +35,71 @@ describe('minimapPlan', () => {
     const large = projectMinimapLines(100_000, [{ from: 2, to: 99_999 }])
     expect([large.lines, large.rowToSource(2), large.sourceToRow(100_000)]).toEqual([3, 99_999, 3])
     expect(projectMinimapLines(1, []).rowToSource(1)).toBe(1)
+  })
+
+  it('maps Git bars and deletion edges to the same folded rows, preserving both layers', () => {
+    const visible = projectMinimapLines(12, [{ from: 3, to: 11 }])
+    const box = planMinimapViewport(20, visible.lines, 0, 3, 0)
+    const ink = planMinimapGit([
+      { line: 1, deletedTop: { layer: 'unstaged', deletedCount: 4 } },
+      { line: 5, bar: { kind: 'modified', layer: 'unstaged' }, stagedBar: { kind: 'added', layer: 'staged' } },
+      { line: 9, deletedBottom: { layer: 'staged', deletedCount: 1 } },
+      { line: 12, deletedBottom: { layer: 'unstaged', deletedCount: 3 } },
+    ], visible, box, 2, 40)
+    expect(ink.unstaged.slice(0, 2)).toEqual(['deleted', 'deleted'])
+    expect(ink.unstaged.slice(4, 8)).toEqual(Array(4).fill('modified'))
+    expect(ink.staged.slice(4, 8)).toEqual(['added', 'added', 'deleted', 'deleted'])
+    expect(ink.unstaged.slice(14, 16)).toEqual(['deleted', 'deleted'])
+    expect(ink.unstaged.filter(Boolean)).toHaveLength(8)
+  })
+
+  it('resolves compressed snapshot collisions per layer, with deletion before modification before addition', () => {
+    const visible = projectMinimapLines(100_000, [])
+    const heights = projectMinimapHeights(visible, 2, [{ fromLine: 2, toLine: 90_001, mapHeight: 10 }])
+    const box = planMinimapViewport(20, visible.lines, 0, 4, 0, 1, heights)
+    const ink = planMinimapGit([
+      { line: 2, bar: { kind: 'added', layer: 'unstaged' } },
+      { line: 10, bar: { kind: 'modified', layer: 'unstaged' }, stagedBar: { kind: 'added', layer: 'staged' } },
+      { line: 15, deletedBottom: { layer: 'staged', deletedCount: 1 } },
+      { line: 90_001, deletedBottom: { layer: 'unstaged', deletedCount: 1 } },
+      { line: 100_000, bar: { kind: 'added', layer: 'unstaged' } },
+    ], visible, box, 2, 40)
+    expect(ink.unstaged[4]).toBe('modified')
+    expect(ink.staged[4]).toBe('deleted')
+    expect(ink.unstaged[23]).toBe('deleted')
+    expect(ink.unstaged.filter(Boolean)).toHaveLength(2)
+  })
+
+  it('bounds projection of dense staged changes, including a folded range ending at EOF', () => {
+    const visible = projectMinimapLines(100_000, [{ from: 5, to: 100_001 }])
+    const heights = projectMinimapHeights(visible, 2, [{ fromLine: 4, toLine: 100_000, mapHeight: 480 }])
+    const box = planMinimapViewport(500, visible.lines, 0, 4, 0, 1, heights)
+    const bar = { layer: 'staged', kind: 'added' } as const
+    const changes = Array.from({ length: 100_000 }, (_, i) => ({ line: i + 1, bar }))
+    const project = visible.projectBoundary
+    let projections = 0
+    visible.projectBoundary = source => { projections++; return project(source) }
+    const ink = planMinimapGit(changes, visible, box, 2, 1000)
+    expect(ink.staged.filter(Boolean)).toHaveLength(972)
+    expect(projections).toBeLessThan(10)
+    expect(changes[0]).toEqual({ line: 1, bar })
+    const plain = projectMinimapLines(changes.length, [])
+    const middle = planMinimapViewport(400, plain.lines, 50_000, 50_020, 0.5)
+    expect(planMinimapGit(changes, plain, middle, 2, 800).staged.filter(Boolean)).toHaveLength(800)
+  })
+
+  it('clips both ends of a tall rendered row without pinning off-window deletions to the viewport', () => {
+    const visible = projectMinimapLines(3, [])
+    const heights = projectMinimapHeights(visible, 2, [{ fromLine: 2, toLine: 2, mapHeight: 90 }])
+    const box = planMinimapViewport(20, 3, 1.4, 1.6, 0.5, 1, heights)
+    const deleted = { layer: 'unstaged', deletedCount: 1 } as const
+    const ink = planMinimapGit([
+      { line: 1, deletedBottom: deleted },
+      { line: 2, deletedTop: deleted, deletedBottom: deleted, bar: { layer: 'staged', kind: 'modified' } },
+      { line: 3, deletedBottom: deleted },
+    ], visible, box, 2, 40)
+    expect(ink.unstaged.filter(Boolean)).toHaveLength(0)
+    expect(ink.staged.filter(Boolean)).toHaveLength(40)
   })
 
   it('identifies the exact visible parts of one block independently of folds elsewhere', () => {
