@@ -5,8 +5,8 @@
     "mode": "bootstrap",
     "anchor": {
       "kind": "commit",
-      "sha": "493136ba540b5c1d43e5d21aa0dd88b83aec7dd6",
-      "ref": "493136ba540b5c1d43e5d21aa0dd88b83aec7dd6",
+      "sha": "fe2024089434a57bdfeaa73a3c6305fd5b640b18",
+      "ref": "fe2024089434a57bdfeaa73a3c6305fd5b640b18",
       "catalogPath": "src/shared/addonApiCatalog.ts"
     },
     "note": "bootstrap 显式初始基线：锚点是提交（不是发行标签），在首个真实发行前建立——不伪造已发布锚点。首个稳定 API 发行时应以 release 模式重新锚定。",
@@ -331,6 +331,7 @@
         "modes": "仅设置页。expandable 的开关和收展互不联动，开关写入由组件处理。package 只管理本组件登记的运行资源，普通停用仍可预下载；bundled、tool 不提供下载或移除。",
         "presentation": "将 element 挂入组件自己的根；展开行的 content 可放任意控件，element.open 控制展开，update 保留展开状态。缺失资源在 required=false 时用中性状态。",
         "localization": "组件文案支持 AddonLocalizedText，动作、状态图标和短文字跟随设置页语言与主题。",
+        "autoRules": "没有单条授权数据时，使用可选 managePermissions() 直接定位本组件；不构造虚假的权限行，不授予访问权。",
         "lifecycle": "资源行装载只核对本地状态；下载、导入和移除由用户触发，移除在宿主确认。dispose 撤下单项，页面释放时回收订阅，旧代次不再触发操作。",
         "errors": "下载失败可重试或导入。权限行的 request、revoke 只通知组件，不能替代宿主裁决；管理入口按装载身份定位使用方。组件动作回调异常上报宿主。"
       },
@@ -906,7 +907,8 @@
         "coordinates": "路径按机器、组件、程序分开保存，不进入工作区和资源包。Windows 查同名 .exe，Unix 保留入口与实际目标。排除工作区及其链接目标。",
         "presentation": "显示宿主和路径。识别只填草稿；多项显示完整路径和可得的安装目录版本线索，零项可手填。保存才生效，取消、重新检测和过期识别均不覆盖原值。",
         "lifecycle": "登记及订阅随 setup 存续；普通停用仍可配置。旧面板、过期装载和未登记程序无权操作。控件 onState 回传已核对的路径状态。",
-        "errors": "未登记或已释放时 check 返回 undefined。unconfigured 为未保存，unavailable 为无法定位，changed 需重新确认，available 只表示路径核验通过。"
+        "errors": "未登记或已释放时 check 返回 undefined。unconfigured 为未保存，unavailable 为无法定位，changed 需重新确认，available 只表示路径核验通过。",
+        "autoRules": "程序路径已通过但登记的运行文件不可用时，missingRuntime 报告首个有问题的清单相对名；修复安装后重新检测，不必重配路径。"
       },
       "signatures": [
         {
@@ -1788,7 +1790,7 @@
       "AddonSettingsToast": "/** 组件自有文案，按目标设置页的生效语言选值。 */\nexport interface AddonSettingsToast {\n  readonly severity: 'neutral' | 'warning' | 'error'\n  readonly text: AddonLocalizedText\n}"
     },
     "src/shared/addonSettingsUi.ts": {
-      "AddonSettingsControlsFacet": "export interface AddonSettingsControlsFacet {\n  /** 旧宿主只有组件自备 configure 的资源行。 */\n  readonly toolPicker?: true\n  expandable(options: AddonExpandableSetting): AddonExpandableControl\n  status(options: AddonSettingStatus): AddonSettingsControl<AddonSettingStatus>\n  resource(options: AddonToolResourceItem): AddonSettingsControl<AddonToolResourceItem>\n  resource(options: AddonResourceItem): AddonSettingsControl<AddonResourceItem>\n  permission(options: AddonPermissionItem): AddonSettingsControl<AddonPermissionItem>\n}",
+      "AddonSettingsControlsFacet": "export interface AddonSettingsControlsFacet {\n  /** 旧宿主只有组件自备 configure 的资源行。 */\n  readonly toolPicker?: true\n  /** 打开权限管理并定位到本组件，无需持有单条权限记录。旧代次调用无效。 */\n  managePermissions?(): void\n  expandable(options: AddonExpandableSetting): AddonExpandableControl\n  status(options: AddonSettingStatus): AddonSettingsControl<AddonSettingStatus>\n  resource(options: AddonToolResourceItem): AddonSettingsControl<AddonToolResourceItem>\n  resource(options: AddonResourceItem): AddonSettingsControl<AddonResourceItem>\n  permission(options: AddonPermissionItem): AddonSettingsControl<AddonPermissionItem>\n}",
       "AddonSettingsControl": "export interface AddonSettingsControl<T> {\n  readonly element: HTMLElement\n  /** 替换显示参数和回调，不替换根节点。 */\n  update(options: T): void\n  /** 撤下控件并解除订阅；页面卸载时统一回收。 */\n  dispose(): void\n}",
       "AddonExpandableControl": "export interface AddonExpandableControl extends AddonSettingsControl<AddonExpandableSetting> {\n  /** 默认收起。直接读写 open 或向设置定位面传入内容区内的落点。 */\n  readonly element: HTMLDetailsElement\n  readonly content: HTMLElement\n}",
       "AddonExpandableSetting": "export interface AddonExpandableSetting {\n  readonly label: AddonLocalizedText\n  readonly status?: AddonSettingStatus\n  readonly toggle?: {\n    readonly checked: boolean\n    readonly label?: AddonLocalizedText\n    onChange(checked: boolean): void\n  }\n}",
@@ -1898,8 +1900,8 @@
       "AddonStorageFsPort": "/** 文件系统端口（vscode 层实现 = vscode.workspace.fs；路径为正斜杠\n * 归一后的绝对文件系统路径；FileType 沿用 vscode 枚举数值——File=1、\n * Directory=2，与下方 FILE_TYPE 常量对齐） */\nexport interface AddonStorageFsPort {\n  readFile(path: string): Promise<Uint8Array>\n  writeFile(path: string, content: Uint8Array): Promise<void>\n  delete(path: string): Promise<void>\n  readDirectory(path: string): Promise<Array<[string, number]>>\n  createDirectory(path: string): Promise<void>\n}"
     },
     "src/shared/addonTools.ts": {
-      "AddonToolManager": "/** 宿主的 setup 代次内有效。手动停用不影响配置；不接受工作区路径、参数或命令行。 */\nexport interface AddonToolManager {\n  /** 不带目录和扩展名的程序名；重复、非法或代次已释放时拒绝。 */\n  register(tool: string, profile?: AddonProgramProfile): boolean\n  /** 只复核本宿主已保存的路径。未登记或已释放时返回 undefined。 */\n  check(tool: string): Promise<AddonToolState | undefined>\n  /** 设置页保存或重新检测后通知。 */\n  onChanged(listener: (state: AddonToolState) => void): { dispose(): void }\n}",
-      "AddonToolState": "/** #801 只报告路径状态，不是程序的执行许可。 */\nexport interface AddonToolState {\n  readonly tool: string\n  readonly host: string\n  readonly remote: boolean\n  readonly status: 'unconfigured' | 'available' | 'unavailable' | 'changed'\n  /** 保存过的完整路径。程序不再可用时保留，方便更正。 */\n  readonly path?: string\n}"
+      "AddonToolManager": "/** 宿主的 setup 代次内有效。手动停用不影响配置；不接受工作区路径、参数或命令行。 */\nexport interface AddonToolManager {\n  /** 不带目录和扩展名的程序名；重复、非法或代次已释放时拒绝。 */\n  register(tool: string, profile?: AddonProgramProfile): boolean\n  /** 复核本宿主已保存的路径和登记的运行文件。未登记或已释放时返回 undefined。 */\n  check(tool: string): Promise<AddonToolState | undefined>\n  /** 设置页保存或重新检测后通知。 */\n  onChanged(listener: (state: AddonToolState) => void): { dispose(): void }\n}",
+      "AddonToolState": "/** #801 只报告路径状态，不是程序的执行许可。 */\nexport interface AddonToolState {\n  readonly tool: string\n  readonly host: string\n  readonly remote: boolean\n  readonly status: 'unconfigured' | 'available' | 'unavailable' | 'changed'\n  /** 保存过的完整路径。程序不再可用时保留，方便更正。 */\n  readonly path?: string\n  /** 路径已核验，但登记的某项运行文件缺失或不可用；只报告清单中的相对名称。 */\n  readonly missingRuntime?: string\n}"
     },
     "src/shared/addonBehaviors.ts": {
       "AddonBehaviorsFacet": "/** SDK behaviors 面（仅编辑器页提供；设置页为 undefined）。register 与\n *  onChanged 分开注册——onChanged 不是原输入链的第二写入口 */\nexport interface AddonBehaviorsFacet {\n  /** 登记输入行为（稳定局部 ID + 必填名称 + 可选说明/例子/独占组/撤回\n   *  声明 + 业务回调）；名称缺失拒绝，说明/例子缺失允许 */\n  register(registration: AddonBehaviorRegistration): AddonBehaviorRegisterResult\n  /** 观察用户输入（只读事件；不进入修饰链） */\n  onChanged(callback: (event: AddonBehaviorChangeEvent) => void): () => void\n}",

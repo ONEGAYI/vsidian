@@ -395,11 +395,13 @@ function mountModel(sdk: VsidianAddonPageSdk, enabled: boolean, save: (checked: 
 - **独立使用**：四种工厂都返回 `element`、`update(完整参数)`、`dispose()`。可把 `ui.status({ tone: 'ready', text: { zh: '就绪', en: 'Ready' } })` 单独挂入自绘布局。展开行另有 `content` 和原生 `element.open`；把 `pack.element` 交给 §3.4 的 `revealTarget` 即可连同父行一起展开。更新文案或开关不替换展开区内容。旧宿主没有 `settingsControls` 时沿用自绘入口。
 - **资源种类**：`bundled` 显示「已内置」；`tool` 接收组件提供的 `status`、`configure` 和可选的 `openDirectory`，不提供卸载。只有 `package` 接入本组件的运行资源清单。进入页面仅检查本地副本；有受信来源才显示下载，`source` 可指定来源 ID。导入由用户在执行机选择 ZIP，移除需要宿主再次确认。先在列表查看版本，点「使用此版本」才切换。
 - **汇总缺失**：组件根据已选引擎、开关和 `onState(state)` 回传的 `state.versions` 计算行头 `status`；未选路径传 `required: false`，仍可提前准备资源。
-- **权限**：`ui.permission({ operation: 'read', source, target, granted: false, request })` 展示来源范围与目标。只有点击才触发组件的 `request`；宿主裁决后再用 `update` 传回真实状态。已授权时可传 `granted: true, revoke`。省略回调时仅保留「管理权限」，平台按当前装载的组件身份定位记录。控件不能授予读取或执行权。
+- **权限**：只想从设置页打开本组件的授权列表时，先检查 `ui.managePermissions` 是否可用，再把它绑定到按钮点击。不必填入来源或猜测授权状态。已知单项状态时，`ui.permission({ operation: 'read', source, target, granted: false, request })` 展示来源范围与目标。只有点击才触发组件的 `request`；宿主裁决后再用 `update` 传回真实状态。已授权时可传 `granted: true, revoke`。省略回调时仅保留「管理权限」，平台按当前装载的组件身份定位记录。控件不能授予读取或执行权。
 
 见[公开声明](api-reference.md#page-settings-controls)、[浏览器组合样例](../../test/fixtures/addon-v02/addon/settingsContextSettings.ts)和[真实宿主资源行](../../test/fixtures/addon-v02/addon/t02Settings.ts)。
 
 ### 为每个系统工具提供配置入口
+
+程序路径和安装依赖是两项检查。`state.status === 'available'` 表示入口路径通过，若同时返回 `state.missingRuntime`，说明登记的运行文件缺失或不可用。平台控件会显示该文件的相对名。补齐后按「重新检测」即可，不必重新选择程序。未登记安装清单的旧组件不受影响。
 
 宿主在 `setup` 里用程序名登记工具，不接受来自笔记的命令或路径。名称限 1–80 个英文字母、数字、`_`、`+` 和 `-`，首字符必须是字母或数字。Windows 自动查找对应的 `.exe`，不需要登记后缀。组件停用时也可配置。
 

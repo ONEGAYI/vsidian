@@ -1362,6 +1362,29 @@ describe('#799 可选设置控件', () => {
     return { ui: sdk.settingsControls!, root, runtime, send, manage, release, h }
   }
 
+  it('没有单项授权数据时可直接定位自身权限，页面退场后不再跳转', async () => {
+    const { ui, send, manage, release } = await setup()
+    ui.managePermissions!()
+    expect(manage).toHaveBeenCalledWith('addon:' + ADDON_ID)
+    await release()
+    ui.managePermissions!()
+    expect(manage).toHaveBeenCalledTimes(1)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('路径仍在而运行文件不可用时，展示具体缺项和重新检测，不误报可用', async () => {
+    const { ui, send, runtime, root, release } = await setup()
+    const row = ui.resource({ kind: 'tool', label: 'Draw', tool: 'draw' })
+    root.append(row.element)
+    runtime.accept({ kind: 'addonSettings.toolState', addonId: ADDON_ID, generation: 1, request: send.mock.calls[0][0].request,
+      reply: { state: { tool: 'draw', host: 'ci', remote: true, status: 'available', path: '/bin/draw', missingRuntime: 'draw.sty' } } })
+    expect(row.element.textContent).toContain('draw.sty')
+    expect(row.element.textContent).not.toContain('路径可用')
+    expect(row.element.querySelector('[data-tone="warning"]')).toBeTruthy()
+    expect(row.element.querySelector('[data-action="recheck"]')).toBeTruthy()
+    await release()
+  })
+
   it('#801 工具各自核对已存路径，跨工具、跨代、释放后的复查不能覆盖新状态', async () => {
     const { ui, root, runtime, send, release } = await setup()
     expect(ui.toolPicker).toBe(true)

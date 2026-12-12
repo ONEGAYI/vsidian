@@ -640,6 +640,7 @@ export interface AddonSettingsToast {
 - **适用模式**：仅设置页。expandable 的开关和收展互不联动，开关写入由组件处理。package 只管理本组件登记的运行资源，普通停用仍可预下载；bundled、tool 不提供下载或移除。
 - **生命周期**：资源行装载只核对本地状态；下载、导入和移除由用户触发，移除在宿主确认。dispose 撤下单项，页面释放时回收订阅，旧代次不再触发操作。
 - **错误与拒绝**：下载失败可重试或导入。权限行的 request、revoke 只通知组件，不能替代宿主裁决；管理入口按装载身份定位使用方。组件动作回调异常上报宿主。
+- **自动规则**：没有单条授权数据时，使用可选 managePermissions() 直接定位本组件；不构造虚假的权限行，不授予访问权。
 - **多语言与本地化**：组件文案支持 AddonLocalizedText，动作、状态图标和短文字跟随设置页语言与主题。
 - **呈现形态**：将 element 挂入组件自己的根；展开行的 content 可放任意控件，element.open 控制展开，update 保留展开状态。缺失资源在 required=false 时用中性状态。
 
@@ -649,6 +650,8 @@ export interface AddonSettingsToast {
 export interface AddonSettingsControlsFacet {
   /** 旧宿主只有组件自备 configure 的资源行。 */
   readonly toolPicker?: true
+  /** 打开权限管理并定位到本组件，无需持有单条权限记录。旧代次调用无效。 */
+  managePermissions?(): void
   expandable(options: AddonExpandableSetting): AddonExpandableControl
   status(options: AddonSettingStatus): AddonSettingsControl<AddonSettingStatus>
   resource(options: AddonToolResourceItem): AddonSettingsControl<AddonToolResourceItem>
@@ -2172,6 +2175,7 @@ export interface AddonStorageFsPort {
 - **坐标与数据形状**：路径按机器、组件、程序分开保存，不进入工作区和资源包。Windows 查同名 .exe，Unix 保留入口与实际目标。排除工作区及其链接目标。
 - **生命周期**：登记及订阅随 setup 存续；普通停用仍可配置。旧面板、过期装载和未登记程序无权操作。控件 onState 回传已核对的路径状态。
 - **错误与拒绝**：未登记或已释放时 check 返回 undefined。unconfigured 为未保存，unavailable 为无法定位，changed 需重新确认，available 只表示路径核验通过。
+- **自动规则**：程序路径已通过但登记的运行文件不可用时，missingRuntime 报告首个有问题的清单相对名；修复安装后重新检测，不必重配路径。
 - **呈现形态**：显示宿主和路径。识别只填草稿；多项显示完整路径和可得的安装目录版本线索，零项可手填。保存才生效，取消、重新检测和过期识别均不覆盖原值。
 
 签名事实源：`src/shared/addonTools.ts`
@@ -2181,7 +2185,7 @@ export interface AddonStorageFsPort {
 export interface AddonToolManager {
   /** 不带目录和扩展名的程序名；重复、非法或代次已释放时拒绝。 */
   register(tool: string, profile?: AddonProgramProfile): boolean
-  /** 只复核本宿主已保存的路径。未登记或已释放时返回 undefined。 */
+  /** 复核本宿主已保存的路径和登记的运行文件。未登记或已释放时返回 undefined。 */
   check(tool: string): Promise<AddonToolState | undefined>
   /** 设置页保存或重新检测后通知。 */
   onChanged(listener: (state: AddonToolState) => void): { dispose(): void }
@@ -2195,6 +2199,8 @@ export interface AddonToolState {
   readonly status: 'unconfigured' | 'available' | 'unavailable' | 'changed'
   /** 保存过的完整路径。程序不再可用时保留，方便更正。 */
   readonly path?: string
+  /** 路径已核验，但登记的某项运行文件缺失或不可用；只报告清单中的相对名称。 */
+  readonly missingRuntime?: string
 }
 ```
 

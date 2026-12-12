@@ -104,7 +104,7 @@ export class AddonToolSession {
       })
       return true
     },
-    check: async tool => (await this.check(tool))?.state,
+    check: async tool => (await this.installation(tool))?.state,
     onChanged: listener => {
       if (!this.disposed) this.listeners.add(listener)
       return { dispose: () => this.listeners.delete(listener) }
@@ -179,10 +179,23 @@ export class AddonToolSession {
 
   /** 只接受组件宿主声明、用户已保存的组合。安装清单最多从 bin/<平台> 回到安装根。 */
   async program(tool: string): Promise<RendererProgram | undefined> {
+    return (await this.installation(tool))?.program
+  }
+
+  private async installation(tool: string): Promise<{
+    state: AddonToolState; location?: ToolLocation; program?: RendererProgram
+  } | undefined> {
+    const checked = await this.check(tool)
     const profile = this.tools.get(tool)
-    if (!profile) return
-    const location = await this.resolve(tool)
-    if (!location) return
+    if (!checked?.location || !profile) return checked
+    const { location } = checked
+    const runtime = await this.runtimeFiles(location, profile)
+    if (this.tools.get(tool) !== profile) return
+    if ('missingRuntime' in runtime) return { ...checked, state: { ...checked.state, ...runtime } }
+    return { ...checked, program: { ...location, profile, ...runtime } }
+  }
+
+  private async runtimeFiles(location: ToolLocation, profile: AddonProgramProfile) {
     const bin = dirname(location.path)
     const depth = canonical(basename(bin)) === 'bin' ? 1 : canonical(basename(dirname(bin))) === 'bin' ? 2 : 0
     const roots = await this.blockedRoots()
@@ -190,20 +203,20 @@ export class AddonToolSession {
     let runtimeRoot = bin
     const runtimeIdentity: string[] = []
     let size = 0n
-    try {
-      for (const file of files) {
+    for (const file of files) {
+      try {
         const target = resolve(bin, file)
         if (file.startsWith('../'.repeat(depth + 1)) || excluded(target, roots) ||
-          relative(target, await realpath(target))) return
+          relative(target, await realpath(target))) return { missingRuntime: file }
         const folder = resolve(bin, file.startsWith('../../') ? '../..' : file.startsWith('../') ? '..' : '.')
-        if (dirname(folder) === folder) return
+        if (dirname(folder) === folder) return { missingRuntime: file }
         if (folder.length < runtimeRoot.length) runtimeRoot = folder
         const info = await stat(target, { bigint: true })
-        if (!info.isFile() || info.nlink !== 1n || (size += info.size) > 256_000_000n) return
+        if (!info.isFile() || info.nlink !== 1n || (size += info.size) > 256_000_000n) return { missingRuntime: file }
         runtimeIdentity.push(toolFileIdentity(info))
-      }
-    } catch { return }
-    if (this.tools.get(tool) === profile) return { ...location, profile, runtimeRoot, runtimeIdentity }
+      } catch { return { missingRuntime: file } }
+    }
+    return { runtimeRoot, runtimeIdentity }
   }
 
   async run(command: ToolCommand, current: () => boolean): Promise<ToolReply> {
@@ -217,7 +230,7 @@ export class AddonToolSession {
         if (!active()) return { error: 'unknown' }
         await this.ports.update(this.key(tool), location)
       }
-      const checked = await this.check(tool)
+      const checked = await this.installation(tool)
       if (!checked || !active()) return { error: 'unknown' }
       const { state, location } = checked
       if (action === 'detect') return { state, candidates: await this.detect(tool) }

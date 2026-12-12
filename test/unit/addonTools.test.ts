@@ -121,6 +121,22 @@ describe('#801 只从执行机检查已登记的工具，不运行候选', () =>
     expect(await escaped.program('draw')).toBeUndefined()
   })
 
+  it('#802 已保存路径和安装文件分开报告；补齐依赖后复查即可恢复，不需要重新保存或批准', async () => {
+    const session = start()
+    const path = join(first, program)
+    await writeFile(path, 'draw', { mode: 0o755 })
+    session.manager.register('draw', { args: [], runtime: ['draw.sty'] })
+    const result = await session.run({ action: 'save', tool: 'draw', path }, () => true)
+    expect(result.state).toMatchObject({ path, status: 'available', missingRuntime: 'draw.sty' })
+    expect(await session.manager.check('draw')).toEqual(result.state)
+    expect(await session.program('draw')).toBeUndefined()
+    await writeFile(join(first, 'draw.sty'), 'loaded')
+    const checked = await session.run({ action: 'check', tool: 'draw' }, () => true)
+    expect(checked.state).toMatchObject({ path, status: 'available' })
+    expect(checked.state).not.toHaveProperty('missingRuntime')
+    expect(await session.program('draw')).toMatchObject({ path })
+    expect(write).toHaveBeenCalledOnce()
+  })
   it('多调用名程序保留调用入口和真实文件，目标重定向到工作区时拒绝', async () => {
     const session = start()
     session.manager.register('draw')

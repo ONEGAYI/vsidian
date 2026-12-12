@@ -330,6 +330,15 @@ try {
   assert.deepEqual((await latest()).command, { tool: 'xelatex', action: 'check' })
   await reply((await latest()).request, { state: { ...old, path: manual, status: 'unavailable' } })
   assert.ok((await toolRow('xelatex').innerText()).includes(manual))
+  await toolRow('xelatex').getByRole('button', { name: '重新检测' }).click()
+  await reply((await latest()).request, { state: { ...old, status: 'available', path: manual, missingRuntime: '../tex/draw.sty' } })
+  const incomplete = await toolRow('xelatex').innerText()
+  assert.match(incomplete, /运行文件不可用/)
+  assert.ok(incomplete.includes('../tex/draw.sty') && incomplete.includes(manual))
+  await toolRow('xelatex').getByRole('button', { name: '重新检测' }).click()
+  await reply((await latest()).request, { state: { ...old, status: 'available', path: manual } })
+  assert.match(await toolRow('xelatex').innerText(), /路径可用/)
+  assert.doesNotMatch(await toolRow('xelatex').innerText(), /draw\.sty/)
   await tools.locator('summary').press('Enter')
 
   // ---- #582 真实 SDK 语言消费：首帧与热切换，同一组件实例保留草稿 ----

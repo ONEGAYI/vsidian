@@ -10,6 +10,7 @@
 
 ### 新增
 
+- 自绘设置页可用 `settingsControls.managePermissions?.()` 直达本组件授权列表。程序路径可用但安装不全时，`AddonToolState.missingRuntime` 可报告首个不可用的运行文件，修复后可重新检测（[#799](https://github.com/ONEGAYI/vsidian/issues/799)、[#801](https://github.com/ONEGAYI/vsidian/issues/801)）。
 - [受控执行](docs/addons/developer-guide.md#310-按来源运行已登记的程序开发中)的 `query` 与 `run` 成功时可返回程序链分区键 `engineKey`。用于区分实际授权的引擎和依赖版本；仅本次执行不提供，不取代读取或执行授权（[#802](https://github.com/ONEGAYI/vsidian/issues/802)）。
 - 选择 `usesSource` 的渲染器可在 Live 的 `mount` 和 `refresh` 中用可选的 [`revealLine(line, event)`](docs/addons/developer-guide.md#从诊断跳到围栏正文) 从诊断定位到本次围栏的正文。旧提供者和取图回调不变（[#796](https://github.com/ONEGAYI/vsidian/issues/796)）。
 - 宿主围栏转换器可检测 `context.exportConverters?.supportsPreflight`，在 `register` 中提供 [`preflight`](docs/addons/developer-guide.md#围栏输出前集中确认权限开发中) 声明本图的引用与程序。转换请求增加可选的 `location`、`output.read` 和 `output.run`。批次按实际来源确认一次，部分拒绝只影响相应围栏；旧转换器无需变更（[#806](https://github.com/ONEGAYI/vsidian/issues/806)）。
