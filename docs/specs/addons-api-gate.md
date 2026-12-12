@@ -144,6 +144,13 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **系统工具路径重锚**（V11 / #801，2026-12-12）：功能提交 `887f08c4899513358c3665a0e02c925f7909296f` 为 `AddonSetupContext` 增加可选 `tools`，为 `AddonSettingsControlsFacet` 增加可选 `toolPicker` 和 `resource` 的工具名重载，保留原有调用方式。旧锚 `ab2b3623` 复验通过，候选仅签名文本校验失败（`out/test/v11/preanchor.json`，两个声明、三个条目引用）。从功能提交单独发射基线，新增 `tool-paths`，保护 42 条目、7 组、26 个声明模块；基线复验与兼容检查十项通过。检查器、9 条发行记录与宿主 API 1.8.0 不变，新增能力记入 Unreleased。
 
+**系统工具路径与围栏来源的组合重锚**（V11 / #801，2026-12-12）：以合并提交 `08d7cdfa4b816d1f1d244d4d92999fecf88d6886` 为 bootstrap 锚点，同时保护 `tool-paths`、`renderer-references` 和已有的 `page-settings-controls`。两份原基线均从各自 Git 对象复验通过，对比组合实现时仅签名文本检查报告差异：
+
+- 相对 V04/V09（`9b2b985b`），V11 扩展 `AddonSetupContext` 和 `AddonSettingsControlsFacet`，涉及三个条目中的三处签名引用。保留原有工具行的 `status` 与 `configure` 调用方式。
+- 相对 V11（`887f08c4`），V04 为 `AddonRenderersFacet`、`AddonRendererRegistration` 和 `AddonRendererMountContext` 增加可选来源能力。
+
+原始比较见 `out/test/merge-v11/preanchor-v04v09.json` 与 `preanchor-v11.json`。组合基线按字节冻结规则单独发射，含 43 条目、7 组、27 个声明模块。9 条版本记录、完整性清单、检查器和已发行 API 1.8.0 保持不变。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
