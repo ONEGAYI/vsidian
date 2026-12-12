@@ -100,7 +100,7 @@ Install [Vsidian Agent Bridge](https://github.com/ONEGAYI/vsidian-agent-bridge) 
 
 Install [Vsidian Excalidraw](https://github.com/ONEGAYI/vsidian-excalidraw) to edit the same drawing in VS Code and Obsidian. With Vsidian 1.10.0 or later, a standalone `![[Drawing]]` in a note shows a read-only preview.
 
-See the [add-on developer guide](https://github.com/ONEGAYI/vsidian/blob/main/docs/addons/developer-guide.md). The current stable API is 1.8.0. Compatibility commitments began with 1.1.0.
+See the [add-on developer guide](https://github.com/ONEGAYI/vsidian/blob/main/docs/addons/developer-guide.md). The current stable API is 1.9.0. Compatibility commitments began with 1.1.0.
 
 ## More features
 

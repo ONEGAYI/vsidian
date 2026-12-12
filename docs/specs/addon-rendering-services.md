@@ -82,7 +82,7 @@
 
 #### V04 实施落档：围栏来源、读取与授权（[#796](https://github.com/ONEGAYI/vsidian/issues/796)）
 
-- **组件入口**：[公开消费样例](../addons/developer-guide.md#37-从围栏所在的笔记读取文件开发中)选择 `usesSource: true`，用 `sdk.renderers.references` 和回调中的原始 `source` 查询、读取、主动申请与订阅失效。不选择时挂载上下文和两参数 `exportSvg` 均不变。新增稳定接口尚未发行。
+- **组件入口**：[公开消费样例](../addons/developer-guide.md#37-从围栏所在的笔记读取文件api-190)选择 `usesSource: true`，用 `sdk.renderers.references` 和回调中的原始 `source` 查询、读取、主动申请与订阅失效。不选择时挂载上下文和两参数 `exportSvg` 均不变。随 API 1.9.0（Vsidian 1.18.0）发行。
 - **来源**：[编辑器](../../src/host/textEditorProvider.ts)只从当前面板、绑定到该面板的内部 Live 端口或引用阅读 occurrence 的在场租约取来源。按来源文档的 LF 版本、围栏起点、语言与源码复核，再由[页面专属凭据表](../../src/host/rendererSourceHost.ts)绑定当前组件与装载代次，回包前重新验证。挂载、弹窗刷新和单图操作分别持有短期凭据；编辑器装饰与阅读切块不缓存凭据。引用阅读在生效语言变化时重新切块和检查预算。
 - **嵌入停留后再授权**：主文 A 与被嵌入的 B 都等待执行授权时，给 A 的工作区授权如果覆盖 B，B 应自动恢复，不需要切换视图。仅授权 A 时，B 仍需单独确认。VS Code 可能已经回收没有独立标签页的 B 文档；重新绑定、访问或核验依赖时，只按仍在场的 B 重开宿主确认的 URI，核对版本和完整正文，再按原规则检查权限。版本号同为 1 也不能接受内容不同的替换文件。
 - **复验**：Windows、VS Code 1.82.3、[混合样例](https://github.com/ONEGAYI/vsidian-block-renderers/blob/6762f5fc/examples/mixed.md)与系统 LaTeX。三处 TikZ 都显示需执行权限后停留 188 秒，在 A 上给两个程序分别选「工作区文件夹」。修复前 B 收到刷新但来源绑定返回 `expired`；修复后不切换模式即显示 A 橙柱上升、B 蓝柱下降。另以「仅此笔记」复核 B 仍须独立确认。[单测](../../test/unit/rendererReferences.test.ts)直接模拟模型回收，无需等计时器。
@@ -96,7 +96,7 @@
 
 #### V12 实施落档：逐程序执行（[#802](https://github.com/ONEGAYI/vsidian/issues/802)）
 
-[公开调用](../addons/developer-guide.md#310-按来源运行已登记的程序开发中)复用 V04 的来源租约和 V11 的机器级工具路径。[执行服务](../../src/host/rendererExecution.ts)对预检提供 `identify`，对单次调用和导出提供 `run`。静默预检不产生授权，正式运行再核对。程序身份绑定调用名、入口、真实文件、固定参数、运行文件清单与每个文件的设备、节点、长度和时间。用户选择目录或工作区后，整链共同拥有的编译根才可用于本轮文件读取；独立读取接口不扩权。上行及绝对引用仍按来源授权后交付副本。撤销执行权或已读取文件的授权都使在途任务失效。
+[公开调用](../addons/developer-guide.md#310-按来源运行已登记的程序api-190)复用 V04 的来源租约和 V11 的机器级工具路径。[执行服务](../../src/host/rendererExecution.ts)对预检提供 `identify`，对单次调用和导出提供 `run`。静默预检不产生授权，正式运行再核对。程序身份绑定调用名、入口、真实文件、固定参数、运行文件清单与每个文件的设备、节点、长度和时间。用户选择目录或工作区后，整链共同拥有的编译根才可用于本轮文件读取；独立读取接口不扩权。上行及绝对引用仍按来源授权后交付副本。撤销执行权或已读取文件的授权都使在途任务失效。
 
 [隔离执行器](../../src/host/rendererSandbox.ts)每条链使用一个临时根，每步重建独立的只读安装副本和可写工作目录。只有申请的输入和命名产物进入下一步。程序从核实身份的文件句柄复制，页面不给命令行、宿主路径或任意环境。每个宿主实例最多并行 2 条链，另容纳 16 条等待。每步输出和错误流合计上限 128,000 字节，内存或地址空间上限 512 MiB；临时工作目录运行期间巡检顶层、退出后复核整树（512 项，64,000,000 字节），不是磁盘硬配额。超时、取消、撤权先停进程，等待结束并回收临时目录后再交付。不能隔离就拒绝，不回退到直接执行。
 
@@ -143,7 +143,7 @@ Remote SSH 断开时，远端扩展宿主可能继续运行。[来源租约](../
 
 #### 离线搬运与受控读取实施记录（V06，#797）
 
-[宿主运行资源接口](../../src/shared/addonRuntimeResources.ts) 随组件注册代次隔离；[消费样例](../addons/developer-guide.md#35-预备运行资源按需读文件开发中) 区分普通停用仍保留的管理与仅本次运行有效的读取。默认目录为执行宿主的 `globalStorage/runtime-resources/<组件 ID>`；用户可改存储根，目录和版本偏好留在执行机。旧调用无需声明清单。开发中，未计入正式发行。
+[宿主运行资源接口](../../src/shared/addonRuntimeResources.ts) 随组件注册代次隔离；[消费样例](../addons/developer-guide.md#35-预备运行资源按需读文件api-190) 区分普通停用仍保留的管理与仅本次运行有效的读取。默认目录为执行宿主的 `globalStorage/runtime-resources/<组件 ID>`；用户可改存储根，目录和版本偏好留在执行机。旧调用无需声明清单。随 API 1.9.0（Vsidian 1.18.0）发行。
 
 启动与文件监听只核对已登记的目录。目录内多出未知文件、链接、缺失核准文件或摘要不符，整版不可用。ZIP 为本组件单版或所有已验证版本的标准 ZIP32 存储包（最多 512 MiB）；只接受平台导出的完整原包。先校验全部条目，再逐版经 V05 暂存提交。完成提交后取消不会删除已验证副本。只通过宿主选择器指定导入、导出和自定义目录，不跨组件搬运。
 
@@ -177,7 +177,7 @@ V08（#792）已实现为编辑器 `sdk.settingsNavigation?.open` 与自绘设�
 
 #### 自绘设置控件（V09，[#799](https://github.com/ONEGAYI/vsidian/issues/799)）
 
-[设置页 SDK](../../src/shared/addonSettingsUi.ts) 提供可选的 `settingsControls`。组件可只用其中一项，也能继续全部自绘。展开行的开关由组件写入当前作用域，更新时保留原生展开状态和内容节点。关闭功能或走另一条路径时传 `required: false`，不对未使用的资源发出警告。[组合示例](../addons/developer-guide.md#36-组合自绘设置控件开发中)演示如何接入已有设置。
+[设置页 SDK](../../src/shared/addonSettingsUi.ts) 提供可选的 `settingsControls`。组件可只用其中一项，也能继续全部自绘。展开行的开关由组件写入当前作用域，更新时保留原生展开状态和内容节点。关闭功能或走另一条路径时传 `required: false`，不对未使用的资源发出警告。[组合示例](../addons/developer-guide.md#36-组合自绘设置控件api-190)演示如何接入已有设置。
 
 运行包行直连 V06。宿主同时核对当前面板、已下发的装载代次和实际仍打开的组件。展示版本不等于切换版本；只对已安装的兼容版提供切换、打开目录和移除。移除沿用宿主确认，关闭设置页会使在途确认失效。内置和程序行没有下载、移除操作。权限行将主动申请或撤销交给组件已有的受控操作，不自行改权；「管理权限」按当前装载身份直达 V03。工具路径弹窗由 V11 接入。
 
@@ -221,7 +221,7 @@ R05 消费补充（[#797](https://github.com/ONEGAYI/vsidian/issues/797)、[#799
 
 ### 6.1 代码块提供者的别名和大小写（V10，[#800](https://github.com/ONEGAYI/vsidian/issues/800)）
 
-选择加入的提供者在现有 [`sdk.renderers.register`](../addons/developer-guide.md#38-热更新围栏别名开发中) 上声明 `aliases` 或 `caseInsensitive`，句柄的 `updateAliases` 整组替换别名。所有拼写共用同一个 `addonId/rendererId`、发现批次与回调。匹配完整的围栏标记；原始大小写和别名继续用于来源、弹窗定位与取图。开发中，未计入正式发行。
+选择加入的提供者在现有 [`sdk.renderers.register`](../addons/developer-guide.md#38-热更新围栏别名api-190) 上声明 `aliases` 或 `caseInsensitive`，句柄的 `updateAliases` 整组替换别名。所有拼写共用同一个 `addonId/rendererId`、发现批次与回调。匹配完整的围栏标记；原始大小写和别名继续用于来源、弹窗定位与取图。随 API 1.9.0（Vsidian 1.18.0）发行。
 
 [宿主选择](../../src/shared/addonRenderers.ts)对已知拼写按可用候选、主题例外、精确首选和批次处理；对其他拼写，只在选择忽略大小写的候选之间选择。只有这些候选的首选可以用于其他拼写；若有多条历史首选，先取实际拼写，再取小写键或最先保留的一条。页面和宿主复用同一查找规则。引用阅读的切块缓存随匹配规则更新；撤下别名会释放旧挂载，旧来源随即失效。重复释放不会撤下同 ID 的新注册。
 
@@ -231,7 +231,7 @@ R05 消费补充（[#797](https://github.com/ONEGAYI/vsidian/issues/797)、[#799
 
 ### 6.2 按来源订阅依赖（V14，[#804](https://github.com/ONEGAYI/vsidian/issues/804)）
 
-- **公开入口**：[开发者指南 §3.9](../addons/developer-guide.md#39-订阅文件变化与隔离缓存开发中)和[可编译消费例](../../test/addonApi/publicApiConsumer.ts)。成功读取后按引用原文调用 `references.watch`。宿主为每次挂载分开保存授权请求和成功读取的文件；查询、被拒、读取失败及仅本次许可不能建立订阅。订阅前、核验中与回报前检查来源和持续授权。撤权、换代及退场沿用 V04 的失效与释放机制。
+- **公开入口**：[开发者指南 §3.9](../addons/developer-guide.md#39-订阅文件变化与隔离缓存api-190)和[可编译消费例](../../test/addonApi/publicApiConsumer.ts)。成功读取后按引用原文调用 `references.watch`。宿主为每次挂载分开保存授权请求和成功读取的文件；查询、被拒、读取失败及仅本次许可不能建立订阅。订阅前、核验中与回报前检查来源和持续授权。撤权、换代及退场沿用 V04 的失效与释放机制。
 - **新鲜度**：[依赖核验](../../src/host/rendererDependencies.ts)和[图片刷新](../../src/host/imageRefreshCoordinator.ts)共用 400 ms 事件合并、30 秒周期核验和 5 秒唤醒节流。精确事件即使元数据不变也通知；无事件时比较文件身份、大小和修改时间。恢复可读通知 `changed`，删除与不可访问分别通知 `deleted`、`inaccessible`，状态未变不重复通知。与图片的工作区扩展名监听不同，依赖只在实际执行宿主非递归监听已读文件所在目录，按文件名过滤，不枚举目录，单文件同样生效。
 - **视口与缓存**：隐藏面板暂停核验，恢复时补查。已挂载的屏外围栏先收到 `visible: false`，回到视口补送最新状态；进入源码态释放挂载。组件负责取消旧任务和重绘。`references.cachePartition` 根据执行宿主、使用方和实际笔记生成不透明分区，不包含短期凭据、源码版本或授权状态。命中仍须重新核对权限、源码、外观、配置和所用文件。
 - **复现**：运行 `node esbuild.mjs`、`node test/integration/renderSourceProbe/runProbe.mjs --dependencies`。Windows / VS Code 1.82.3 上，[公开夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)的 `view.state.paint.renderers` 显示：改 B 只使可见 B 从蓝色变为绿色，屏外 A 回到视口才由橙色变为紫色。删除 A 的依赖、同名目录占位和恢复依次得到三种通知。编辑 A 期间仅 B 重画，离开后 A 取得新内容；关闭重开两篇笔记的分区仍各自稳定。原始记录见 `out/test/render-source-probe/run-*/report.json`。
@@ -242,7 +242,7 @@ R05 消费补充（[#797](https://github.com/ONEGAYI/vsidian/issues/797)、[#799
 
 ### 6.3 输出前集中确认权限（V16，[#806](https://github.com/ONEGAYI/vsidian/issues/806)）
 
-**组件接入**：[开发者指南](../addons/developer-guide.md#围栏输出前集中确认权限开发中)和[编译样例](../../test/addonApi/publicApiConsumer.ts)使用同一 `context.exportConverters.register`。检测 `supportsPreflight` 后再登记带 `preflight` 的围栏转换器。只在 `convert` 内调用 `output.read` 或 `output.run`。未选择加入的提供者不接收新增字段，沿用原有的会话与故障回退。新增稳定能力列入 Unreleased。
+**组件接入**：[开发者指南](../addons/developer-guide.md#围栏输出前集中确认权限api-190)和[编译样例](../../test/addonApi/publicApiConsumer.ts)使用同一 `context.exportConverters.register`。检测 `supportsPreflight` 后再登记带 `preflight` 的围栏转换器。只在 `convert` 内调用 `output.read` 或 `output.run`。未选择加入的提供者不接收新增字段，沿用原有的会话与故障回退。随 API 1.9.0（Vsidian 1.18.0）发行。
 
 **导出接入**：[宿主工厂](../../src/host/exportPreflightWiring.ts)接收编辑器所用的权限、引用与执行服务。[预检](../../src/host/exportPreflight.ts)先固定每个位置的提供者、格式、主题、来源和版本。按同一执行机上的组件、来源笔记、实际目标和操作去重。执行另核对程序身份，列表保留实际位置和调用入口。外部文件在获准前不探测。缺少许可才显示一次多选，默认全不选；Enter 继续，Esc 取消输出。不写授权表，撤销已有权利立即终止相关转换。运行中新发现的受限依赖不追加弹窗，组件忽略拒绝并返回缓存也不能交付。
 

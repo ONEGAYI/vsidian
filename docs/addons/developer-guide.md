@@ -1,6 +1,6 @@
 # Vsidian 附加组件开发指南
 
-状态：**公开 API 开发指南（2026-10-08 随 T13 #362 建立；当前发行 1.8.0）**。稳定 API 自 1.1.0（2026-10-16）起随 Vsidian 本体发行并提供兼容承诺（变更记录见仓库根 [CHANGELOG-API.md](../../CHANGELOG-API.md)）；SDK 包与独立示例仓库尚未提供。接口签名与逐条语义以[公开 API 参考](api-reference.md)为准（该文档从事实源生成，不手改）。
+状态：**公开 API 开发指南（2026-10-08 随 T13 #362 建立；当前发行 1.9.0）**。稳定 API 自 1.1.0（2026-10-16）起随 Vsidian 本体发行并提供兼容承诺（变更记录见仓库根 [CHANGELOG-API.md](../../CHANGELOG-API.md)）；SDK 包与独立示例仓库尚未提供。接口签名与逐条语义以[公开 API 参考](api-reference.md)为准（该文档从事实源生成，不手改）。
 
 本文回答「一个附加组件从零到跑起来要做什么」：接入流程、两端代码形态、六组能力怎么用、去哪抄样例、怎么调试、版本怎么算。规则依据是 [ADR-0012](../adr/0012-vsidian-addons-distribution-api-governance.md) 与[规格](../specs/vsidian-addons.md)；技术路线见[技术方案](../design/vsidian-addon-api.md)。
 
@@ -140,16 +140,16 @@ function observePageLocale(
 | 输入行为 | 行为禁用态只读可见（灰态同步） | `sdk.behaviorState.enabledState` / `onEnabledChange` | 两端页面 |
 | 页面 SDK（生效语言，开发中） | 组件文案与平台同步，原地更新且保留状态 | `sdk.locale.get/onChange` | 编辑器页与设置页 |
 | 页面 SDK（设置上下文） | 详情自绘页的作用域对齐与搜索定位承接 | `sdk.settingsContext.*` | 设置页 |
-| 页面 SDK（设置跳转） | 打开自己的设置，定位后显示轻提示 | `sdk.settingsNavigation?.open` → `sdk.settingsContext?.revealTarget` | 编辑器页 → 设置页 |
-| 页面 SDK（设置控件） | 展开设置、图文状态、资源与权限行 | [`sdk.settingsControls`](#36-组合自绘设置控件开发中) | 设置页 |
+| 页面 SDK（设置跳转，1.9.0） | 打开自己的设置，定位后显示轻提示 | `sdk.settingsNavigation?.open` → `sdk.settingsContext?.revealTarget` | 编辑器页 → 设置页 |
+| 页面 SDK（设置控件，1.9.0） | 展开设置、图文状态、资源与权限行 | [`sdk.settingsControls`](#36-组合自绘设置控件api-190) | 设置页 |
 | 设置 | 定义、读写、作用范围、设置页 | `ctx.settings.*` | 宿主 |
-| 设置（开发中） | 登记、选择和复查系统工具路径 | [`setup.tools` 与 `settingsControls.resource`](#为每个系统工具提供配置入口) | 宿主与设置页 |
+| 设置（1.9.0） | 登记、选择和复查系统工具路径 | [`setup.tools` 与 `settingsControls.resource`](#为每个系统工具提供配置入口) | 宿主与设置页 |
 | 渲染提供者 | 代码块渲染候选与自动接管 | `sdk.renderers.register` | 编辑器页 |
-| 渲染提供者（开发中） | 忽略大小写、热更新同一提供者的别名 | [`aliases`、`caseInsensitive`、`updateAliases`](#38-热更新围栏别名开发中) | 编辑器页 |
-| 渲染提供者（开发中） | 查询执行权、运行程序与取消 | [`sdk.renderers.execution`](#310-按来源运行已登记的程序开发中) | 宿主与编辑器页 |
+| 渲染提供者（1.9.0） | 忽略大小写、热更新同一提供者的别名 | [`aliases`、`caseInsensitive`、`updateAliases`](#38-热更新围栏别名api-190) | 编辑器页 |
+| 渲染提供者（1.9.0） | 查询执行权、运行程序与取消 | [`sdk.renderers.execution`](#310-按来源运行已登记的程序api-190) | 宿主与编辑器页 |
 | 渲染提供者（1.8.0） | 通用 Markdown 导出的嵌入图稿和围栏图形转换 | `ctx.exportConverters.register` | 宿主 |
-| 渲染提供者（开发中） | 围栏输出前汇总读取与执行权限 | `ctx.exportConverters?.supportsPreflight`、`preflight`、`request.output` | 宿主 |
-| 渲染提供者（开发中） | 预下载和离线搬运运行资源，按名读文件 | `ctx.runtimeResources` | 宿主 |
+| 渲染提供者（1.9.0） | 围栏输出前汇总读取与执行权限 | `ctx.exportConverters?.supportsPreflight`、`preflight`、`request.output` | 宿主 |
+| 渲染提供者（1.9.0） | 预下载和离线搬运运行资源，按名读文件 | `ctx.runtimeResources` | 宿主 |
 | 命令/菜单/界面 | 命令、菜单项、按钮、面板 | `sdk.commands` / `sdk.menus` / `sdk.ui` | 编辑器页 |
 | 粘贴转换 | 声明式粘贴规则：来源特化元素恢复为 Markdown 结构 | `ctx.paste.registerRules`（enable 生命周期） | 宿主 |
 | 页面 SDK（引用） | 只读引用浮窗请求与本次请求关闭句柄 | `sdk.refViews.requestPopup` | 编辑器页 |
@@ -270,7 +270,7 @@ enable(context) {
 
 完整签名见生成参考中的 `export-converters` 条目。
 
-### 围栏输出前集中确认权限（开发中）
+### 围栏输出前集中确认权限（API 1.9.0）
 
 如果围栏指向一个数据文件，在 `preflight` 中只声明引用原文，不探测文件。选择加入后，平台先集中确认本次目录 Markdown 或 PDF 输出所缺的权限，再按实际来源调用 `convert`。下例中，`drawSvg` 是组件自己的绘图函数。
 
@@ -299,7 +299,7 @@ enable(context) {
 - 预检和转换回调各有时限。只在当次 `convert` 内使用 `output`，不要跨图保存。用户取消后没有产物；拒绝的围栏不会调用转换。运行时才发现的依赖只能静默使用已有权限；失败时返回 `{ ok: false, reason }`，不要从缓存补图。未加入预检的旧提供者保持原行为。
 - **PDF**：在 `location?.purpose === 'pdf'` 时使用请求中的 `target.source`，不要重新读取笔记。它可能来自尚未保存的嵌入、选区或合并清单。请返回可独立显示的 SVG 或 PNG；PDF 优先请求 SVG，按选定主题传入 `theme`。预览不自动申请权限，正式输出另建会话，不能假定预览时的许可仍有效。见[四种实际导出用例](../../test/integration/renderSourceProbe/pdfProbe.mjs)。
 
-## 3.4 从编辑器直达组件设置（#792，开发中）
+## 3.4 从编辑器直达组件设置（API 1.9.0）
 
 缺少运行资源时，让用户决定是否前往设置。在按钮或命令回调中调用 `open`，不要在渲染回调中自动跳转。目标必须是本组件用 `context.settings.registerDefinitions` 登记的定义键（`def`）或分组键（`group`）。平台绑定组件身份，调用者不用拼路由。
 
@@ -334,9 +334,9 @@ if (context) {
 
 平台展开原生 `details`，只高亮一个落点并按需提示。异步创建控件时保留收到的 `target`，不要复制或改用稍后读到的其他目标。非当前目标、重复确认、页外或尚未显示的元素返回 `false`；未就绪的控件挂好后可重试。再次主动跳转同一键会收到新对象。见[完整声明](api-reference.md#page-settings-navigation)和[自绘页消费夹具](../../test/fixtures/addon-v02/addon/settingsContextSettings.ts)。
 
-## 3.5 预备运行资源，按需读文件（开发中）
+## 3.5 预备运行资源，按需读文件（API 1.9.0）
 
-组件停用时也可预下载。用 `setup` 管理，只有当前 `enable` 可以读取文件内容。两处都先检查可选能力；已发行的 API 1.8.0 尚无此入口。下面的离线样例只需一个内容为 `abc` 的三字节文件。
+组件停用时也可预下载。用 `setup` 管理，只有当前 `enable` 可以读取文件内容。两处都先检查可选能力；1.8.0 及更早宿主无此入口。下面的离线样例只需一个内容为 `abc` 的三字节文件。
 
 ```ts
 setup(ctx) {
@@ -371,7 +371,7 @@ enable(ctx) {
 - **单包与整包**：`exportZip(target)` 导出指定版本，`exportZip()` 导出本组件全部可用版本。目标机用 `importZip()` 选择原 ZIP，不要解压后重新压缩。平台只接收自身的标准 ZIP32 存储格式（上限 512 MiB），整批通过路径、大小、摘要和完整性检查后逐版暂存提交。迁移物不含源地址、绝对路径、授权、缓存或偏好。
 - **机器范围**：`chooseDirectory()` 由用户在执行机选存储根，其下使用 `runtime-resources/<组件 ID>`；`chooseDirectory('default')` 恢复默认，不搬动原文件。`openDirectory()` 打开组件目录，传目标打开已校验的版本目录。`remove(target)` 会请求用户确认。Remote SSH 下在远端管理，请显示 `host`、`remote` 和 `directory`，不要把本机路径发给远端。
 
-## 3.6 组合自绘设置控件（开发中）
+## 3.6 组合自绘设置控件（API 1.9.0）
 
 要让用户先备好运行包、稍后再启用功能，把资源行放在展开区，别随开关移除它。下面的设置页沿用 §3.5 登记的 `model`。`save` 是组件自己的开关写入回调：读取 `sdk.settingsContext.scopeState()` 的当前层，经组件的设置通道调用宿主 `ctx.settings.update`。保存后、保存失败或切换作用域时，把当前层的实际值传给返回的刷新函数。
 
@@ -432,7 +432,7 @@ function mountCompiler(sdk: VsidianAddonPageSdk, selected: boolean) {
 
 控件 `onState` 和宿主 `tools.onChanged` 接收已核对的状态。`unconfigured` 表示尚未保存；`unavailable` 表示找不到原文件或不可访问；`changed` 表示目标或文件身份变化，需要重新确认路径；`available` 仅表示文件位置已核对。`tools.check(name)` 不弹窗，未登记或已释放时返回 `undefined`。**路径可用不代表有权执行**。见[公开契约](api-reference.md#tool-paths)。
 
-## 3.7 从围栏所在的笔记读取文件（开发中）
+## 3.7 从围栏所在的笔记读取文件（API 1.9.0）
 
 A 嵌入 B，两篇笔记都有引用 `./data.csv` 的围栏。给提供者加上 `usesSource: true`，然后把 `context.source` 原样传回本组件的 `sdk.renderers.references`。即使只打开了 A，B 内的围栏、弹窗和单图导出也会读取 B 旁的文件。
 
@@ -490,7 +490,7 @@ if (context.revealLine) {
 
 只提供 `mount` 的组件保留 `exportFormats: []`。实时预览中的「复制源码」仍取围栏内原文。见[公开消费夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)与[独立窗口站验证入口](../specs/addon-rendering-services.md#单图复制与导出v15)。
 
-## 3.8 热更新围栏别名（开发中）
+## 3.8 热更新围栏别名（API 1.9.0）
 
 要让 `signal`、`Signal` 和 `SIG` 交给同一个渲染器，只注册一次。下面的提供者把 `sig` 作为别名，允许混合大小写。需要区分大小写时，省略 `caseInsensitive` 即可。
 
@@ -517,9 +517,9 @@ function applyAliases(next: readonly string[]) {
 
 见[公开签名](api-reference.md#renderer-aliases-按提供者匹配大小写与热更新别名)和[可运行的消费样例](../../test/integration/renderSourceProbe/referenceEditor.mjs)。
 
-## 3.9 订阅文件变化与隔离缓存（开发中）
+## 3.9 订阅文件变化与隔离缓存（API 1.9.0）
 
-如果 [§3.7](#37-从围栏所在的笔记读取文件开发中) 中的 CSV 会被其他程序改写，可在挂载中成功读取后调用 `refs.watch?.(source, file, listener)`。对每个实际用于绘图的文件订阅一次，传入读取时的引用原文。只查询、未获准的读取和「仅本次」不建立监听。弹窗与导出按快照取图，不随文件变更重绘。
+如果 [§3.7](#37-从围栏所在的笔记读取文件api-190) 中的 CSV 会被其他程序改写，可在挂载中成功读取后调用 `refs.watch?.(source, file, listener)`。对每个实际用于绘图的文件订阅一次，传入读取时的引用原文。只查询、未获准的读取和「仅本次」不建立监听。弹窗与导出按快照取图，不随文件变更重绘。
 
 ```ts
 // 放在 mount 中；refs、source、file 和 container 沿用 §3.7 的 CSV 示例。
@@ -550,7 +550,7 @@ void draw()
 
 完整示例见[公开消费夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)，状态契约见[API 参考](api-reference.md#renderer-dependencies-订阅已读依赖与区分缓存来源)。
 
-## 3.10 按来源运行已登记的程序（开发中）
+## 3.10 按来源运行已登记的程序（API 1.9.0）
 
 把参数放在组件宿主的 `setup` 里，把围栏正文当作输入文件。以下假设工具 `draw` 读取 `main.txt` 和 `points.csv` 后写出 `out.svg`。仍须提供[系统工具配置入口](#为每个系统工具提供配置入口)，由用户选择并保存程序路径。
 
@@ -574,7 +574,7 @@ async function draw(sdk: VsidianAddonPageSdk, source: AddonRendererSource, code:
 }
 ```
 
-- **何时确认**：`query(source, ['draw'])` 只检查路径、程序身份和现有授权，不能据此断定隔离环境已就绪。静默 `run` 遇到缺权会返回 `permission-required`。如返回 `tool`，在真实点击或确认键回调里直接传入该事件重试，不能先 `await`。如返回 `reference`，用[独立的读取申请](#37-从围栏所在的笔记读取文件开发中)取得本次字节并传 `{ name, bytes }`。一个事件只能申请一次，不能转用。仅本次的结果不供另一操作复用。
+- **何时确认**：`query(source, ['draw'])` 只检查路径、程序身份和现有授权，不能据此断定隔离环境已就绪。静默 `run` 遇到缺权会返回 `permission-required`。如返回 `tool`，在真实点击或确认键回调里直接传入该事件重试，不能先 `await`。如返回 `reference`，用[独立的读取申请](#37-从围栏所在的笔记读取文件api-190)取得本次字节并传 `{ name, bytes }`。一个事件只能申请一次，不能转用。仅本次的结果不供另一操作复用。
 - **串接工具**：每个工具分别登记、配置并授权。初始输入可带子目录，用 `/` 分隔；请将外部引用改为隔离目录内的名字。只有 `outputs` 指定的顶层文件交接给后续步骤。所有文件名须互不冲突；不接受绝对路径、上行、链接或可执行依赖作为输入。初始输入与全链产物各最多 12,000,000 字节。最多 8 步，每步默认 30 秒、上限 60 秒。
 - **程序依赖**：`runtime` 列出相对程序目录的安装文件，最多 4,096 个、合计 256,000,000 字节。程序位于 `bin/` 或 `bin/<平台>/` 时允许分别上行一级或两级至安装根。私有副本中程序位于 `bin/host/`，保留安装文件的相对布局。工具特有的搜索变量可用 `runtimePaths: { DRAW_DATA: ['share/data', '.'] }` 指向副本内目录，`.` 表示副本根。只有启动时会枚举安装路径祖先的 Windows 程序才需 `windowsRuntimeAlias: true`。不向程序开放原安装目录或笔记目录；未登记的宏包、字体、动态库等不可依赖。仅传程序名的旧登记继续只支持检测和配置。
 - **处理结果**：仅在 `status === 'ok'` 时按 `outputs[].name` 取 `bytes`，按输出格式校验后再使用。失败保留源码；`diagnostics` 按步骤提供程序名、退出码（如有）和标准输出、错误输出。释放时取消本次 `AbortController`，并订阅 `references.onDidInvalidate` 丢弃旧图和缓存。不要在拒绝、撤销、受限模式、隔离不可用或程序失败时改走裸进程。
@@ -746,7 +746,7 @@ const result = await sdk.views?.openDocument({
 
 ## 7. 版本、兼容与迁移
 
-- **API 版本独立于 Vsidian 本体版本**：兼容判定看清单 `api` 范围与宿主稳定 API 版本（当前 1.8.0，随 Vsidian 1.14.0 发行；兼容承诺自 1.1.0 起）。`inlineMath` 自 1.5.0 可用，`blockMath` 自 1.6.0 可用，`registerMarkdownPreview` 自 1.7.0 可用，`exportConverters` 自 1.8.0 可用。组件的核心功能依赖某个入口时，可声明相应的最低版本；可选能力可以先检测宿主是否提供。
+- **API 版本独立于 Vsidian 本体版本**：兼容判定看清单 `api` 范围与宿主稳定 API 版本（当前 1.9.0，随 Vsidian 1.18.0 发行；兼容承诺自 1.1.0 起）。`inlineMath` 自 1.5.0 可用，`blockMath` 自 1.6.0 可用，`registerMarkdownPreview` 自 1.7.0 可用，`exportConverters` 自 1.8.0 可用，`runtimeResources`、`setup.tools`、`settingsNavigation`、`settingsControls`、`renderers.references`、`renderers.execution`、`aliases`/`caseInsensitive` 与 `exportConverters.supportsPreflight` 自 1.9.0 可用。组件的核心功能依赖某个入口时，可声明相应的最低版本；可选能力可以先检测宿主是否提供。
 - **实验入口另行声明**：`experimental.cm6`、`experimental.headingFold` 等入口可能随版本调整，不随稳定 API 弃用期限承诺；使用前必须在清单声明兼容范围。
 - **稳定移除规则**：稳定 API 确需移除时，先发布弃用说明与替代方案；从弃用版本实际发布日起，同时满足两个后续 API 次版本和 30 天才允许移除。
 - **发行记录**：稳定 API 自 1.1.0 起随本体发行，各版日期见 [API 变更记录](../../CHANGELOG-API.md)。experimental 实验入口维持候选状态。迁移内容在出现破坏性变更时补充。
