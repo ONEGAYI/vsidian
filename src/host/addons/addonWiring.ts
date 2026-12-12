@@ -27,7 +27,7 @@ import {
 } from '../../shared/addonIdentity'
 import { type AddonPageDirective, type AddonLoadManifest } from '../../shared/addonPage'
 import { SettingsResourcePanel } from './addonSettingsResources'
-import { AddonToolSession } from './addonTools'
+import { AddonToolSession, toolLocationStore } from './addonTools'
 import {
   addonSettingValueMatches,
   resolveAddonSettingLayer,
@@ -411,8 +411,7 @@ export function createAddonWiring(
         context.globalStorageUri.fsPath, ...(resources ? [resources.packageRoot] : []),
         ...(vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath),
       ],
-      get: key => context.globalState.get(key),
-      update: (key, value) => context.globalState.update(key, value),
+      ...toolLocationStore(context.globalStorageUri.fsPath, context.globalState),
       reveal: file => vscode.commands.executeCommand<void>('revealFileInOS', vscode.Uri.file(file)),
     }, fault),
     runtimeResources: (addonId, fault) => createAddonResourceSession(context, addonId, fault),

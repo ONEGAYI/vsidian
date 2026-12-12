@@ -186,7 +186,8 @@ R05 消费补充（[#797](https://github.com/ONEGAYI/vsidian/issues/797)、[#799
 
 #### 系统工具路径（V11，[#801](https://github.com/ONEGAYI/vsidian/issues/801)）
 
-- 宿主 `setup.tools?.register(name)` 声明程序，设置页通过 [`settingsControls.resource`](../addons/developer-guide.md#为每个系统工具提供配置入口) 组合。本地及远程都按执行宿主检查，机器身份、组件与程序名共同确定 `globalState` 键，设置同步、工作区覆盖和离线包均不参与。先核对当前面板及装载代次，保存前再次核对；识别、取消和复查都不写入。
+- 宿主 `setup.tools?.register(name)` 声明程序，设置页通过 [`settingsControls.resource`](../addons/developer-guide.md#为每个系统工具提供配置入口) 组合。本地及远程都按执行宿主检查，机器身份、组件与程序名共同确定存储键，设置同步、工作区覆盖和离线包均不参与。先核对当前面板及装载代次，保存前再次核对；识别、取消和复查都不写入。
+- VS Code 1.82.3 实装中，快速保存两个程序后，`globalState` 曾短暂回显仅含第一个程序的旧快照，重启也可能丢失配置。宿主改在 `globalStorageUri/tool-paths` 中按键独立写入、原子替换。没有该文件时兼容旧 `globalState` 键；新记录损坏或不可读不沿用旧值。每次使用仍重新检查入口和实际程序身份。
 - [宿主路径服务](../../src/host/addons/addonTools.ts) 仅接受绝对路径和已登记的程序名。逐项查宿主 `PATH`，不调用 shell 或程序本身；Windows 只查 `.exe`，Unix 检查可执行位。调用入口和链接目标都排除工作区及组件运行资源目录。展示安装目录的版本线索，不把目录年份当成程序版本。
 - V12 使用本次注册的 `record.tools?.resolve(name)`，仅在已保存的路径仍匹配时取得 `path`（保留多调用名）、`realPath` 和 `identity`（文件设备、节点、大小与时间）。换路径、换文件、重定向链接或释放组件后不能使用旧结果。执行前仍须复核调用代次、实际目标、来源和授权，并落实第 4.3 节 的隔离。
 

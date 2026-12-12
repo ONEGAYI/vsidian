@@ -258,6 +258,7 @@ it('#801 已停用仍可配置，拒收非当前面板、未登记、越权动�
         ctx.settings.registerPage({ entry: 'settings.js' })
         manager = ctx.tools
         manager?.register('draw')
+        manager?.register('convert')
       },
     })
     expect(manager).toBeDefined()
@@ -284,6 +285,23 @@ it('#801 已停用仍可配置，拒收非当前面板、未登记、越权动�
     await new Promise(resolve => setImmediate(resolve))
     expect(await manager!.check('draw')).toMatchObject({ status: 'available', path })
     expect(replies).toHaveLength(2)
+    // VS Code 1.82.3 可能让先前整份 Memento 回显覆盖另一条已保存的路径。
+    wiring.page.openAddonSettingsPage(id)
+    const convert = join(root, process.platform === 'win32' ? 'convert.exe' : 'convert')
+    await writeFile(convert, 'convert', { mode: 0o755 })
+    expect(send({ action: 'save', tool: 'convert', path: convert })).toBe(true)
+    await vi.waitFor(() => expect(replies.at(-1)?.state).toMatchObject({ status: 'available', path: convert }))
+    const reopened = makeWiring(join(root, 'storage'))
+    try {
+      let tools: AddonToolManager | undefined
+      reopened.exports.registerAddon({ id }, { setup(ctx) {
+        tools = ctx.tools
+        tools?.register('draw')
+        tools?.register('convert')
+      } })
+      expect(await tools!.check('draw')).toMatchObject({ status: 'available', path })
+      expect(await tools!.check('convert')).toMatchObject({ status: 'available', path: convert })
+    } finally { reopened.dispose() }
   } finally {
     wiring.dispose()
     vscodeMock.getExtension.mockReset()

@@ -6,7 +6,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir, hostname, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import * as vscode from 'vscode'
-import { AddonToolSession } from '../../../src/host/addons/addonTools'
+import { AddonToolSession, toolLocationStore } from '../../../src/host/addons/addonTools'
 import { PermissionService, permissionStore } from '../../../src/host/permissionService'
 import { RendererExecution } from '../../../src/host/rendererExecution'
 
@@ -25,7 +25,7 @@ export async function activate(context) {
     identity, host: hostname(), remote: true,
     path: () => process.env.PATH,
     blockedRoots: () => [root, context.globalStorageUri.fsPath],
-    get: k => globalState.get(k), update: (k, value) => globalState.update(k, value),
+    ...toolLocationStore(context.globalStorageUri.fsPath, globalState),
   }
   // 模拟再次打开时已有机器配置；在组件首次检查工具前保存，不替它申请执行许可。
   const config = context.asAbsolutePath('configureTools.json')
