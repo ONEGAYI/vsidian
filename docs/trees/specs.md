@@ -20,6 +20,7 @@ vsidian/
         ├── addon-navigation.md                   # 组件导航与普通链接行号规格
         ├── addon-paste-conversion.md             # 组件声明式粘贴转换规格
         ├── addon-reference-views.md              # 组件只读引用浮窗与嵌入规格
+        ├── addon-rendering-services.md           # 附加组件公共渲染服务规格
         ├── addon-settings-detail.md              # 组件设置详情自绘页优先规格
         ├── addon-settings-grouping.md            # 附加组件设置分组规格
         ├── addon-themes.md                       # 组件主题与内核退役规格
@@ -35,6 +36,7 @@ vsidian/
         ├── batch-2026-10-vscode-ops.md           # 2026-10 编辑器操作批次实施树
         ├── batch-2026-10-vsidian-addons.md       # 附加组件验证与实施批次索引
         ├── batch-2026-10-wikilink-completion.md  # 双链输入联想实施批次
+        ├── batch-2026-12-block-renderers.md      # 图形渲染双仓计划及决策索引
         ├── behavior-manage-pagination.md         # 行为管理分页与筛选规格
         ├── blockquote-accent-bar.md              # 引用块紫色提示边条规格
         ├── blockquote-table.md                   # 引用块内表格规格
