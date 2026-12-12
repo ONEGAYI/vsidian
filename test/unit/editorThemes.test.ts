@@ -358,6 +358,29 @@ describe('控制器热应用、PDF 导出透传与 editorThemes.css 契约', () 
     for (const block of wrapBlocks) {
       expect(block).not.toMatch(/(?:^|[;\s])margin(?:-(?:top|bottom))?\s*:/)
     }
+    // 校验明暗两态主/次按钮普通与悬停态均满足 WCAG 2.2 AA ≥ 4.5:1（vsidianPR812-001）
+    const blocks = [
+      { name: '暖纸（浅色）', match: css.match(/:where\(body\[data-vsidian-editor-theme='refraction'\]\)\s*\{([^}]*)\}/)?.[1] },
+      { name: '暗金（深色）', match: css.match(/:where\(body\[data-vsidian-editor-theme='refraction'\]:is\([^\n]+\)\)\s*\{([^}]*)\}/)?.[1] },
+    ]
+    for (const { name, match } of blocks) {
+      expect(match, `${name} body 变量块应存在`).toBeTruthy()
+      const pick = (varName: string) => {
+        const hit = match!.match(new RegExp(`${varName}:\\s*(#[0-9a-fA-F]{6})\\b`))?.[1]
+        expect(hit, `${name} 应定义 ${varName}`).toBeTruthy()
+        return hit!
+      }
+      const fg = pick('--vscode-button-foreground')
+      const bg = pick('--vscode-button-background')
+      const hoverBg = pick('--vscode-button-hoverBackground')
+      const secFg = pick('--vscode-button-secondaryForeground')
+      const secBg = pick('--vscode-button-secondaryBackground')
+      const secHoverBg = pick('--vscode-button-secondaryHoverBackground')
+      expect(contrast(fg, bg), `${name} 主按钮普通态`).toBeGreaterThanOrEqual(4.5)
+      expect(contrast(fg, hoverBg), `${name} 主按钮悬停态`).toBeGreaterThanOrEqual(4.5)
+      expect(contrast(secFg, secBg), `${name} 次按钮普通态`).toBeGreaterThanOrEqual(4.5)
+      expect(contrast(secFg, secHoverBg), `${name} 次按钮悬停态`).toBeGreaterThanOrEqual(4.5)
+    }
   })
 
   it('EditorThemeSelectionSection 支持搜索「折光」/「Refraction」并在搜索定位后聚焦组容器', () => {

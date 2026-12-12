@@ -29,10 +29,17 @@ const HOST_LIGHT_VARS = `
     --vscode-editor-foreground: rgb(31, 31, 31);
     --vscode-editorCursor-foreground: rgb(0, 0, 0);
     --vscode-textLink-foreground: rgb(0, 106, 177);
+    --vscode-button-background: rgb(0, 90, 158);
+    --vscode-button-foreground: rgb(255, 255, 255);
+    --vscode-button-hoverBackground: rgb(0, 69, 120);
   }
 `
 
 const DOC = [
+  '---',
+  'title: 折光笔记',
+  '---',
+  '',
   '# 折光主题主标题',
   '',
   '正文段落含 `inlineCode` 与 [外链](https://example.com)。',
@@ -220,8 +227,94 @@ try {
   assert.equal(restored?.editorTheme?.backgroundColor, 'rgb(255, 255, 255)', '切回 default 后背景应恢复宿主白底')
   assert.equal(restored?.editorTheme?.heading1Color, 'rgb(31, 31, 31)', '切回 default 后 H1 应恢复宿主前景')
 
+  // ---- 6. 真实 YAML 属性浮层主按钮（保存 + 确认保存）WCAG 2.2 对比度回归（vsidianPR812-001）----
+  // 覆盖：暖纸 / 暗金 / 高对比浅色 / 高对比深色 / Default 控制组，实测普通态与悬停态 ≥ 4.5:1
+  const parseRgb = (cssColor) => {
+    const m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(cssColor)
+    assert.ok(m, `无法解析计算色值: ${cssColor}`)
+    return [Number(m[1]), Number(m[2]), Number(m[3])]
+  }
+  const contrastRatio = (fgCss, bgCss) => {
+    const lum = (css) => {
+      const [r, g, b] = parseRgb(css).map((v) => {
+        const c = v / 255
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+      })
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    const l1 = lum(fgCss)
+    const l2 = lum(bgCss)
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+  }
+  const measureButtonContrast = async (selector) => {
+    const locator = page.locator(selector)
+    await locator.waitFor({ state: 'visible' })
+    assert.equal(await locator.isEnabled(), true, `${selector} 应处于可用态`)
+    // 先移开指针采样普通态
+    await page.mouse.move(4, 4)
+    const normal = await locator.evaluate((el) => {
+      const s = getComputedStyle(el)
+      return { color: s.color, bg: s.backgroundColor }
+    })
+    await locator.hover()
+    const hovered = await locator.evaluate((el) => {
+      const s = getComputedStyle(el)
+      return { color: s.color, bg: s.backgroundColor }
+    })
+    return {
+      normal,
+      hovered,
+      normalRatio: contrastRatio(normal.color, normal.bg),
+      hoverRatio: contrastRatio(hovered.color, hovered.bg),
+    }
+  }
+
+  // 打开 YAML 属性浮层并修改草稿使「保存」按钮启用（不保存回文档）
+  await page.locator('button.vsidian-fm-edit').click()
+  const fmPopover = page.locator('.vsidian-fm-popover')
+  await fmPopover.waitFor({ state: 'visible' })
+  await fmPopover.locator('.vsidian-fm-pop-source .cm-content').click()
+  await page.keyboard.type('x')
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('.vsidian-fm-pop-save')
+    return btn !== null && !btn.disabled
+  })
+
+  const matrix = [
+    { label: 'Default 控制组（浅色宿主蓝）', theme: 'default', classes: ['vscode-light'], expectBg: 'rgb(0, 90, 158)', expectHoverBg: 'rgb(0, 69, 120)' },
+    { label: '折光 · 暖纸（vscode-light）', theme: 'refraction', classes: ['vscode-light'] },
+    { label: '折光 · 高对比浅色（vscode-light + vscode-high-contrast）', theme: 'refraction', classes: ['vscode-light', 'vscode-high-contrast'] },
+    { label: '折光 · 暗金（vscode-dark）', theme: 'refraction', classes: ['vscode-dark'] },
+    { label: '折光 · 高对比深色（vscode-high-contrast）', theme: 'refraction', classes: ['vscode-high-contrast'] },
+  ]
+  for (const row of matrix) {
+    await page.evaluate(({ theme, classes }) => {
+      document.body.className = classes.join(' ')
+      window.pushSettings({ 'appearance.editorTheme': theme }, true)
+    }, row)
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    const saveMetrics = await measureButtonContrast('.vsidian-fm-pop-footer .vsidian-fm-pop-save')
+    assert.ok(saveMetrics.normalRatio >= 4.5,
+      `${row.label} YAML 保存按钮普通态对比度不足 4.5:1：${saveMetrics.normalRatio.toFixed(2)}:1（${saveMetrics.normal.color} on ${saveMetrics.normal.bg}）`)
+    assert.ok(saveMetrics.hoverRatio >= 4.5,
+      `${row.label} YAML 保存按钮悬停态对比度不足 4.5:1：${saveMetrics.hoverRatio.toFixed(2)}:1（${saveMetrics.hovered.color} on ${saveMetrics.hovered.bg}）`)
+    if (row.expectBg) {
+      assert.equal(saveMetrics.normal.bg, row.expectBg, `${row.label} 应由宿主接管按钮底色`)
+      assert.equal(saveMetrics.hovered.bg, row.expectHoverBg, `${row.label} 应由宿主接管悬停底色`)
+    }
+    // 弹出确认关闭保护，同测确认框主按钮（.vsidian-fm-pop-confirm-save）
+    await page.keyboard.press('Escape')
+    const confirmMetrics = await measureButtonContrast('.vsidian-fm-pop-confirm .vsidian-fm-pop-confirm-save')
+    assert.ok(confirmMetrics.normalRatio >= 4.5,
+      `${row.label} 确认保存按钮普通态对比度不足 4.5:1：${confirmMetrics.normalRatio.toFixed(2)}:1`)
+    assert.ok(confirmMetrics.hoverRatio >= 4.5,
+      `${row.label} 确认保存按钮悬停态对比度不足 4.5:1：${confirmMetrics.hoverRatio.toFixed(2)}:1`)
+    await page.keyboard.press('Escape')
+    await page.locator('.vsidian-fm-pop-confirm').waitFor({ state: 'hidden' })
+  }
+
   assert.deepEqual(errors, [], '无页面运行时错误')
-  console.log('[editorThemes][PASS] 折光双态（暖纸/暗金）、光标、Callout、阅读模式与用户 CSS 片段优先序全通过')
+  console.log('[editorThemes][PASS] 折光双态（暖纸/暗金）、光标、Callout、主按钮对比度（≥4.5:1）、阅读模式与用户 CSS 片段优先序全通过')
 } finally {
   await browser.close()
 }

@@ -479,7 +479,7 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
   margin: 14px 0 4px; flex: none; }
 .vsidian-style-ref-page-btn { min-height: 26px; padding: 3px 12px; cursor: pointer;
   border: 1px solid var(--vscode-panel-border, #d9dde3); border-radius: 6px;
-  color: var(--vscode-button-foreground, #fff); background: var(--vscode-button-secondaryBackground, #313136); }
+  color: var(--vscode-button-secondaryForeground, var(--vscode-button-foreground, #fff)); background: var(--vscode-button-secondaryBackground, #313136); }
 .vsidian-style-ref-page-btn:hover:not(:disabled) { background: var(--vscode-button-secondaryHoverBackground, #3c3c3c); }
 .vsidian-style-ref-page-btn:disabled { opacity: 0.45; cursor: default; }
 .vsidian-style-ref-page-indicator { color: var(--vscode-descriptionForeground, #666); font-size: 12.5px; }

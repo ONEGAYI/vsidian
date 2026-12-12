@@ -87,9 +87,9 @@
   --vscode-input-placeholderForeground: #b09c89;
   --vscode-inputOption-activeBackground: rgba(236, 104, 46, 0.18);
   --vscode-inputOption-activeForeground: #7a3f17;
-  --vscode-button-background: #ec682e;
+  --vscode-button-background: #b84714;
   --vscode-button-foreground: #fffaf5;
-  --vscode-button-hoverBackground: #d95a22;
+  --vscode-button-hoverBackground: #9c3a0f;
   --vscode-button-secondaryBackground: #f3e9dd;
   --vscode-button-secondaryForeground: #4a3526;
   --vscode-button-secondaryHoverBackground: #eadbc9;
@@ -256,9 +256,9 @@ body:is(.vscode-light, .vscode-high-contrast-light):where([data-vsidian-editor-t
   --vscode-input-placeholderForeground: #7d7266;
   --vscode-inputOption-activeBackground: rgba(245, 196, 120, 0.18);
   --vscode-inputOption-activeForeground: #f5c478;
-  --vscode-button-background: #d97732;
+  --vscode-button-background: #b24514;
   --vscode-button-foreground: #fffaf5;
-  --vscode-button-hoverBackground: #ec682e;
+  --vscode-button-hoverBackground: #c04c17;
   --vscode-button-secondaryBackground: #2c2722;
   --vscode-button-secondaryForeground: #e8dfd4;
   --vscode-button-secondaryHoverBackground: #38312a;
