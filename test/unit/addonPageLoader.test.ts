@@ -22,6 +22,7 @@ import { addonInstanceIdField, createAddonViewIdentityFacet, setAddonInstanceId 
 import { AddonCommandsRuntime } from '../../src/webview/addonCommands'
 import { AddonUiRuntime } from '../../src/webview/addonUi'
 import { installAddonRenderersBridge } from '../../src/webview/addonRenderers'
+import { installRendererSources } from '../../src/webview/rendererSources'
 import { installThemeEnvironmentHub } from '../../src/webview/addonThemeEnvironment'
 import {
   ADDON_PAGE_REGISTRY_GLOBAL,
@@ -318,6 +319,81 @@ describe('T02 生产装载器：装载与身份', () => {
 })
 
 describe('T12 运行期故障上报：reportRuntimeFault（上报与回收分离）', () => {
+  async function rendererFixture() {
+    const h = harness({ addonRenderers: installAddonRenderersBridge(() => {}) })
+    const container = document.body.appendChild(document.createElement('div'))
+    const subscriptions: number[] = []
+    const sources = installRendererSources(message => {
+      if (message.kind === 'rendererSource.bind') {
+        sources.receive({ kind: 'rendererSource.bound', id: message.id, token: 'bound' })
+      } else if (message.kind === 'rendererSource.access') {
+        sources.receive({ kind: 'rendererSource.result', id: message.id, reqId: message.reqId, result: { status: 'allowed', data: '' } })
+      } else if (message.kind === 'rendererSource.watch') subscriptions.push(message.watchId)
+    })
+    let sdk!: VsidianAddonPageSdk
+    registerFactory(h, value => { sdk = value })
+    await h.handle.load(manifest())
+    const refs = sdk.renderers!.references!
+    const lease = sources.create(ADDON_ID + '/chart', 1, 'chart', 'data', 'reading',
+      () => ({ current: () => true, target: { kind: 'main' }, text: () => '~~~chart\ndata\n~~~', version: 1 }),
+      container, () => true, () => {})
+    const source = lease.source
+    await refs.read(source, 'data')
+    const change = () => sources.receive({ kind: 'rendererSource.dependency', id: source.id, change: 'changed', watchId: subscriptions[0]! })
+    const faults = () => h.sent.filter(message => message.type === 'addon.faulted')
+    return { h, refs, source, change, faults, release() { lease.release(); container.remove() } }
+  }
+  it.each(['watch', 'onDidInvalidate'] as const)('#804 组件 %s 抛错归属当前代次；继续清理其余监听，单代只上报一次', async stage => {
+    const { refs, source, change, release, faults } = await rendererFixture()
+    const cleanup = vi.fn()
+    const fail = () => { throw Error('bad callback') }
+    if (stage === 'watch') refs.watch!(source, 'data', fail)
+    else refs.onDidInvalidate(source, fail)
+    refs.onDidInvalidate(source, cleanup)
+    if (stage === 'watch') { change(); change() }
+    release()
+    expect(cleanup).toHaveBeenCalledOnce()
+    expect(faults()).toEqual([expect.objectContaining({
+      addonId: ADDON_ID, generation: 1, reason: 'renderer-' + stage + ': Error: bad callback',
+    })])
+    expect(await refs.read(source, 'data')).toEqual({ status: 'expired' })
+  })
+  it('#804 异步监听拒绝同样上报；卸载中的旧代清理和迟到拒绝不能误暂停新代', async () => {
+    const { h, refs, source, change, release, faults } = await rendererFixture()
+    let reject!: (error: Error) => void
+    const pending = new Promise<void>((_, fail) => { reject = fail })
+    refs.watch!(source, 'data', () => pending)
+    refs.onDidInvalidate(source, () => { throw Error('old cleanup') })
+    change()
+    await h.handle.unload(ADDON_ID, 1)
+    registerFactory(h, () => {})
+    await h.handle.load(manifest({ generation: 2 }))
+    release()
+    reject(Error('late'))
+    await settle()
+    expect(faults()).toEqual([])
+    expect(h.handle.stats().active).toEqual([{ addonId: ADDON_ID, generation: 2 }])
+
+    const current = await rendererFixture()
+    current.refs.onDidInvalidate(current.source, async () => { throw Error('async cleanup') })
+    current.release()
+    await settle()
+    expect(current.faults()).toEqual([expect.objectContaining({ generation: 1, reason: 'renderer-onDidInvalidate: Error: async cleanup' })])
+  })
+  it('#804 已退订文件的异步拒绝不影响同代继续使用的挂载', async () => {
+    const { refs, source, change, release, faults } = await rendererFixture()
+    let reject!: (error: Error) => void
+    const pending = new Promise<void>((_, fail) => { reject = fail })
+    const subscription = refs.watch!(source, 'data', () => pending)
+    change()
+    subscription.dispose()
+    reject(Error('late file change'))
+    await settle()
+    expect(faults()).toEqual([])
+    expect(await refs.read(source, 'data')).toMatchObject({ status: 'allowed' })
+    release()
+  })
+
   it('活跃装载上报 faulted（stage 与 detail 拼进 reason）且保持在场（本页回收等宿主指令）', async () => {
     const h = harness()
     registerFactory(h, () => {})

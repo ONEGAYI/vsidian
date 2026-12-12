@@ -659,7 +659,8 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
       ...(page === 'editor' && env.addonRenderers
         ? {
             renderers: {
-              references: rendererSources?.forAddon(loadRecord.addonId, loadRecord.generation, () => isLoadActive(loadRecord)),
+              references: rendererSources?.forAddon(loadRecord.addonId, loadRecord.generation, () => isLoadActive(loadRecord),
+                (stage, error) => reportRuntimeFault(loadRecord.addonId, stage, String(error))),
               execution: rendererSources?.executionFor(loadRecord.addonId, loadRecord.generation, () => isLoadActive(loadRecord)),
               register: (spec: AddonRendererRegistration) => {
                 const bridge = env.addonRenderers!

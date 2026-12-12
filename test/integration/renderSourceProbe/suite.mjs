@@ -145,7 +145,7 @@ async function markdownPreflight(calls) {
   return results
 }
 
-// #804 只改依赖，不改笔记；同名的 A / B 分别验证目标、真实绘制与视口生命周期。
+// #804 同名的 A / B 分别验证目标、真实绘制与视口生命周期。
 async function dependencyProbe(calls, observe, update) {
   const a = path.join(vaultRoot, 'a', 'same.svg')
   const b = path.join(vaultRoot, 'b', 'same.svg')
@@ -198,13 +198,46 @@ async function dependencyProbe(calls, observe, update) {
   await observe('editing', v => !paint('live', orange)(v) && paint('live', green)(v))
   await waitFor('源码显形释放旧实例', () => calls.find(c => c.op === 'invalidated' && c.id === current.id))
   const editing = calls.length
+  const doc = await vscode.workspace.openTextDocument(uri)
+  const fileAt = doc.getText().indexOf('./same.svg')
+  assert.ok(fileAt > 0)
+  // 真实 CM6 编辑 → 权威版本更新。保留引用语义，不能靠无效路径阻止组件启动。
+  for (let index = 1; index <= 2; index++) {
+    await post({ kind: 'sync.test.edit', offset: fileAt, text: './' })
+    await waitFor('围栏编辑写回第 ' + index + ' 笔', () => doc.getText().startsWith('./'.repeat(index + 1) + 'same.svg', fileAt))
+  }
+  assert.ok(await doc.save())
   await writeFile(a, originalA.replace('A-61', 'A-63'))
   await writeFile(b, originalB)
   await observe('editedDependency', v => paint('live', blue)(v) && !paint('live', purple)(v))
+  const starts = from => calls.slice(from).filter(c => c.op === 'mountStart')
+  assert.deepEqual(starts(editing), [], '围栏编辑中不能重挂隐藏阅读容器或启动新图')
+  assert.ok(calls.slice(0, editing).some(c => c.op === 'invalidated' && c.id === invalid.id),
+    '切离阅读时该挂载应已释放')
   assert.ok(!calls.slice(editing).some(c => c.id === current.id || (c.mode === 'live' && c.name === 'A-63')))
   await post({ kind: 'viewport.test.position', cursorLine: 1 })
   await observe('exitEditing', paint('live', purple, blue))
   assert.ok(calls.slice(editing).some(c => c.op === 'mount' && c.mode === 'live' && c.name === 'A-63'))
+  assert.deepEqual(starts(editing).map(c => [c.mode, c.code]), [['live', './././same.svg']])
+  const returning = calls.length
+  await post({ kind: 'view.mode.set', mode: 'reading' })
+  await observe('readingAgain', paint('reading', purple, blue))
+  assert.deepEqual(starts(returning).filter(c => c.code === './././same.svg').map(c => c.mode), ['reading'])
+  const anchor = doc.getText().indexOf('row 45\n')
+  assert.ok(anchor > fileAt)
+  await post({ kind: 'viewport.test.position', scrollNearLine: doc.positionAt(anchor).line + 1 })
+  await observe('readingAway', v => v.mode === 'reading' && v.readingAnchorStart === anchor)
+  await post({ kind: 'view.mode.set', mode: 'live' })
+  await observe('liveAtAnchor', v => v.mode === 'live' && v.selectionHead === anchor)
+  const awayAgain = calls.length
+  await post({ kind: 'view.mode.set', mode: 'reading' })
+  await observe('restoredAnchor', v => v.mode === 'reading' && v.readingAnchorStart === anchor)
+  assert.ok(!starts(awayAgain).some(c => c.code === './././same.svg' && c.mode === 'reading'),
+    '从远处切回阅读不应先绘制文首的旧图')
+  await post({ kind: 'viewport.test.position', scrollNearLine: 1 })
+  await observe('readingBack', paint('reading', purple, blue))
+  await post({ kind: 'view.mode.set', mode: 'live' })
+  await observe('liveBack', paint('live', purple, blue))
   const partitions = prefix => new Set(calls.filter(c => c.name?.startsWith(prefix)).map(c => c.partition))
   const keys = [partitions('A-'), partitions('B-')]
   assert.ok(keys.every(set => set.size === 1 && !set.has(undefined)))
@@ -234,10 +267,11 @@ export async function run() {
       (aliases || c.language === 'v00'))
     return {
       mode: v.viewMode, marks, graphic: v.paint?.graphic, readingAnchorStart: v.readingAnchorStart,
+      selectionHead: v.selectionHead,
       ...(aliases && { builtin: v.paint?.renderers?.builtinSvg, cards: v.paint?.code?.labels,
         cardVisible: v.paint?.code?.visible }),
-      embeds: v.readingEmbed.map(({ internalMode, state, note, liveBound, textLen }) =>
-        ({ internalMode, state, note, liveBound, textLen })),
+      embeds: v.readingEmbed.map(({ rootHost, internalMode, state, note, liveBound, textLen }) =>
+        ({ rootHost, internalMode, state, note, liveBound, textLen })),
       images: v.imageProbe.map(img => ({
         path: img.src?.split('?')[0].split('/').slice(-2).join('/'), width: img.naturalWidth,
       })),
@@ -306,7 +340,7 @@ export async function run() {
     for (const mode of ['live', 'reading']) {
       if (mode === 'reading') await post({ kind: 'view.mode.set', mode })
       const ready = v => v.mode === mode && v.images.length >= 2 && v.images.every(img => img.width) &&
-        v.embeds.some(e => e.internalMode === mode && e.note.endsWith('B.md'))
+        v.embeds.some(e => e.rootHost === mode && e.internalMode === mode && e.note.endsWith('B.md'))
       const drawn = v => v.marks?.filter(m => m.mode === mode && m.state === 'rendered' &&
         (references ? ['rgb(223, 70, 9)', 'rgb(22, 76, 185)'].includes(m.color) : m.color === 'rgb(9, 96, 246)')).length
       if (aliases) {
@@ -320,8 +354,8 @@ export async function run() {
         // 引用阅读按 #220 只绘制普通 pre/code，不装卡头。嵌入正文应从 B-93 恢复为 ./same.svg。
         const ordinary = v => !v.marks.some(m => m.language === 'PiC') && (mode === 'live'
           ? v.cardVisible && v.cards.some(label => label.toLowerCase() === 'pic')
-          : v.embeds.some(e => e.internalMode === mode && e.note.endsWith('B.md') &&
-              e.textLen === views.readingPreferred.embeds.find(before => before.note === e.note).textLen +
+          : v.embeds.some(e => e.rootHost === mode && e.internalMode === mode && e.note.endsWith('B.md') &&
+              e.textLen === views.readingPreferred.embeds.find(before => before.rootHost === mode && before.note === e.note).textLen +
                 './same.svg'.length - 'B-93'.length))
         const base = v => ready(v) && v.builtin > 0 && v.marks.some(m => m.language === 'mermaid' &&
           m.mode === mode && m.state === 'rendered' && m.provider === 'builtin')
