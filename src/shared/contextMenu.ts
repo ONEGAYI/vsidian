@@ -309,6 +309,8 @@ const graphicRenderable = (ctx: MenuContextSnapshot): boolean => {
   const graphic = ctx.graphic
   return graphic !== undefined && graphic.svgExport && graphic.rendered !== false
 }
+const graphicCopyable = (ctx: MenuContextSnapshot): boolean =>
+  graphicZone(ctx) && graphicRenderable(ctx)
 
 /** 文本格式子项（簇 2.1）——id/command/iconKey 与 formatOperations 同名 */
 const textFormatChildren: readonly MenuItemDescriptor[] = [
@@ -475,6 +477,8 @@ export const CONTEXT_MENU_ITEMS = [
   { id: 'graphicExportSvg', group: 'graphicOps', order: 1, command: 'graphicExportSvg', labelKey: 'contextMenu.graphicExportSvg', iconKey: 'exportSvg', when: graphicZone, enable: graphicRenderable },
   { id: 'graphicExportPng', group: 'graphicOps', order: 2, command: 'graphicExportPng', labelKey: 'contextMenu.graphicExportPng', iconKey: 'exportPng', when: graphicZone, enable: graphicRenderable },
   { id: 'graphicCopySource', group: 'graphicOps', order: 3, command: 'graphicCopySource', labelKey: 'contextMenu.graphicCopySource', iconKey: 'copy', when: graphicZone },
+  { id: 'graphicCopyImage', group: 'graphicOps', order: 4, command: 'graphicCopyImage', labelKey: 'contextMenu.graphicCopyImage', iconKey: 'copy', when: graphicCopyable },
+  { id: 'graphicCopySvg', group: 'graphicOps', order: 5, command: 'graphicCopySvg', labelKey: 'contextMenu.graphicCopySvg', iconKey: 'copy', when: graphicCopyable },
   // ---- 簇 2：块与格式（全部带子菜单）----
   { id: 'textFormat', group: 'blockFormat', order: 0, command: 'textFormat', labelKey: 'contextMenu.textFormat', iconKey: 'textFormat', enable: enabledOutsideStructure, children: textFormatChildren },
   { id: 'paragraphStyle', group: 'blockFormat', order: 1, command: 'paragraphStyle', labelKey: 'contextMenu.paragraphStyle', iconKey: 'paragraphStyle', enable: enabledOutsideStructure, children: paragraphChildren },
@@ -819,11 +823,18 @@ export function buildContextMenuModel(
   ctx: MenuContextSnapshot,
   hints?: Readonly<Record<string, string>>,
   copyTableRegion = false,
+  graphicClipboard?: { image: boolean; svg: boolean },
 ): readonly RenderedMenuGroup[] {
   seedBuiltin()
   const builtinIds = new Set(flattenDefs(CONTEXT_MENU_ITEMS).map((def) => def.id))
   const topDefs = CONTEXT_MENU_ITEMS.map(def => {
     const resolved = deepResolve(def)
+    // #805 平台剪贴板能力不进入组件公开谓词快照。保留注册方的显隐及处理器覆写。
+    if (resolved.when === graphicCopyable && !resolved.handler &&
+        ((resolved.command === 'graphicCopyImage' && !graphicClipboard?.image) ||
+         (resolved.command === 'graphicCopySvg' && !graphicClipboard?.svg))) {
+      return { ...resolved, hidden: true }
+    }
     // 格区只扩展内置复制的默认启用条件，不进公开谓词快照，也不覆盖注册方的决定。
     return copyTableRegion && resolved.id === 'copy' && resolved.command === 'copy' &&
       resolved.enable === hasSelection && resolved.handler === undefined

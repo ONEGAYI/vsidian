@@ -1045,6 +1045,9 @@ export const en = {
   'graphic.popupClose': 'Close',
   'graphic.exportPngUnavailable': 'PNG export is unavailable here; use SVG export instead.',
   'graphic.exportFailed': 'Diagram export failed',
+  'graphic.copyFailed': 'Copy failed. Try exporting as SVG or PNG.',
+  'graphic.imageCopied': 'Image copied',
+  'graphic.svgCopied': 'SVG source copied',
   'graphic.exportSvgFilter': 'SVG file',
   'graphic.exportPngFilter': 'PNG image',
   'graphic.popupExportImage': 'Save a copy of the original image',
@@ -1477,6 +1480,8 @@ export const en = {
   'contextMenu.graphicExportSvg': 'Export as SVG',
   'contextMenu.graphicExportPng': 'Export as PNG',
   'contextMenu.graphicCopySource': 'Copy source',
+  'contextMenu.graphicCopyImage': 'Copy image',
+  'contextMenu.graphicCopySvg': 'Copy SVG source',
   /** 块级原生 HTML（#567/T02；#742 起渲染区受点击保护，入口只剩按钮与光标移入） */
   'html.blockTooltip': 'HTML block — move the cursor in or use the button to edit source',
   /** 命令面板/快捷键页操作名（keybindings 注册表 titleKey） */
@@ -1486,6 +1491,8 @@ export const en = {
   'command.graphic.exportSvg.title': 'Export graphic at cursor as SVG',
   'command.graphic.exportPng.title': 'Export graphic at cursor as PNG',
   'command.graphic.copySource.title': 'Copy source of graphic at cursor',
+  'command.graphic.copyImage.title': 'Copy graphic at cursor as image',
+  'command.graphic.copySvg.title': 'Copy SVG source of graphic at cursor',
   // ---- #567（T02）块级 HTML 源码编辑操作（默认未绑定，仅 Live 正文） ----
   'command.html.editSource.title': 'Edit current HTML source',
 

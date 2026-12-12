@@ -491,7 +491,8 @@ try {
     undefined, { timeout: 30000 })
   await page.locator('.vsidian-mermaid').first().click({ button: 'right', position: { x: 40, y: 40 } })
   state = await page.evaluate(() => window.readMenu())
-  // 簇位：链接簇后、块与格式簇前；四项平铺全亮（渲染成功 + svg 能力在场）
+  // 本页为非安全上下文，不具备 Web 剪贴板；保留既有四项并隐藏两种图形复制。
+  assert.ok(!state.topCommands.includes('graphicCopyImage') && !state.topCommands.includes('graphicCopySvg'))
   assert.deepEqual(state.topCommands.slice(0, 7), [
     'wikilink', 'link', 'copyBlockLink',
     'graphicPopup', 'graphicExportSvg', 'graphicExportPng', 'graphicCopySource',

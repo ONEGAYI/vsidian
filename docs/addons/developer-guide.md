@@ -467,6 +467,12 @@ if (refs) sdk.renderers?.register({
 
 旧宿主先检测 `references`；不选择 `usesSource` 的渲染器仍只收到原挂载上下文与两个取图参数。参见[可编译示例](../../test/addonApi/publicApiConsumer.ts)和[公开消费夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)。
 
+### 让图表支持复制与单图导出
+
+在 `sdk.renderers.register` 中声明 `exportFormats: ['svg']`，并由 `exportSvg` 返回完整 SVG。平台用同一份产物提供弹窗、SVG 和 PNG 文件导出，以及「复制图片」和「复制 SVG 源码」。无需注册菜单、读写剪贴板或声明 PNG。引用其他文件的图表应使用本次回调的 `context.source`，不能复用另一篇同码围栏的产物。
+
+只提供 `mount` 的组件保留 `exportFormats: []`。实时预览中的「复制源码」仍取围栏内原文。见[公开消费夹具](../../test/integration/renderSourceProbe/referenceEditor.mjs)与[独立窗口站验证入口](../specs/addon-rendering-services.md#单图复制与导出v15)。
+
 ## 3.8 热更新围栏别名（开发中）
 
 要让 `signal`、`Signal` 和 `SIG` 交给同一个渲染器，只注册一次。下面的提供者把 `sig` 作为别名，允许混合大小写。需要区分大小写时，省略 `caseInsensitive` 即可。

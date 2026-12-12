@@ -259,7 +259,7 @@ export const UI_OPERATIONS = [
   { id: 'copyTableMarkdown', command: 'onegayi.vsidian.table.copyMarkdown', titleKey: 'command.table.copyMarkdown.title', mode: 'live', writes: false, defaults: [] },
   { id: 'tableQuoteRemove', command: 'onegayi.vsidian.table.quoteRemove', titleKey: 'command.table.quoteRemove.title', mode: 'live', writes: true, defaults: [] },
   { id: 'tableQuoteAdd', command: 'onegayi.vsidian.table.quoteAdd', titleKey: 'command.table.quoteAdd.title', mode: 'live', writes: true, defaults: [] },
-  // #438 图形块场景簇四操作（右键菜单项的键位评估记录）：全部只读/导出
+  // #438、#805 图形块场景簇（右键菜单项的键位评估记录）：全部只读/导出
   // （writes: false），仅 Live 生效（阅读不接管右键、图形交互以 live 呈现态
   // 为前提），默认不占键位——菜单是主入口，弹窗预览有键盘可达价值、导出/
   // 复制同口径登记，键位留给用户按需绑定。目标 = 光标所在图形块（无目标
@@ -268,6 +268,8 @@ export const UI_OPERATIONS = [
   { id: 'graphicExportSvg', command: 'onegayi.vsidian.graphic.exportSvg', titleKey: 'command.graphic.exportSvg.title', mode: 'live', writes: false, defaults: [] },
   { id: 'graphicExportPng', command: 'onegayi.vsidian.graphic.exportPng', titleKey: 'command.graphic.exportPng.title', mode: 'live', writes: false, defaults: [] },
   { id: 'graphicCopySource', command: 'onegayi.vsidian.graphic.copySource', titleKey: 'command.graphic.copySource.title', mode: 'live', writes: false, defaults: [] },
+  { id: 'graphicCopyImage', command: 'onegayi.vsidian.graphic.copyImage', titleKey: 'command.graphic.copyImage.title', mode: 'live', writes: false, defaults: [] },
+  { id: 'graphicCopySvg', command: 'onegayi.vsidian.graphic.copySvg', titleKey: 'command.graphic.copySvg.title', mode: 'live', writes: false, defaults: [] },
   // #567（T02）块级 HTML「编辑当前 HTML 源码」：渲染区右上角编辑按钮与
   // 渲染内容普通点击的键位可达入口（三入口同一执行体 runHtmlEditSource
   // ——命中当前片段即选中完整源码）。只读选区操作（writes: false——不

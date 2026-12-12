@@ -226,6 +226,8 @@ import {
   setDiagramPopupDocSource,
 } from './diagramPopup'
 import {
+  copyDiagram,
+  diagramCopyCapabilities,
   rasterizeDiagramPng,
   readSvgIntrinsicSize,
   serializeDiagramSvg,
@@ -625,6 +627,12 @@ const liveEndSpace = ViewPlugin.fromClass(class {
 
 /** 正文菜单启用态与执行目标来自同一次观察。DOM 选区本身可能先于菜单失效。 */
 type LiveContextMenuSnapshot = MenuContextSnapshot & { renderedSelectionAtOpen: boolean }
+
+type GraphicCommand = Extract<(typeof CONTEXT_MENU_ITEMS)[number], { group: 'graphicOps' }>['command']
+const graphicOpsCommands = CONTEXT_MENU_ITEMS.filter(def => def.group === 'graphicOps').map(def => def.command)
+function isGraphicCommand(command: string): command is GraphicCommand {
+  return graphicOpsCommands.some(id => id === command)
+}
 
 function isLiveEditorTextInput(view: EditorView, target: EventTarget | null): boolean {
   return target === view.contentDOM || (target instanceof HTMLTextAreaElement &&
@@ -1323,13 +1331,12 @@ export class WebviewSyncController {
       else if (id === 'openLink' || id === 'copyLinkAddress' || id === 'copyLinkText') {
         this.runLinkSceneKeyCommand(id)
       }
-      // #438 图形块场景簇四操作：本地分支直执行（只读/导出零写回，不出站
+      // #438、#805 图形块场景簇：本地分支直执行（只读/导出零写回，不出站
       // 宿主往返；命令面板入口经 ui.command 回发与本入口共用 runGraphicOp
       // ——目标按焦点实例光标解析，非图形块静默）。router 已按注册表
       // mode: live 过滤路由（嵌入焦点下按实例 live 放行）；目标与模式门控
       // 在执行体 actionTarget/targetEditable 实例级判定（#437/#439 同法）
-      else if (id === 'graphicPopup' || id === 'graphicExportSvg' ||
-        id === 'graphicExportPng' || id === 'graphicCopySource') {
+      else if (isGraphicCommand(id)) {
         this.runGraphicOpAtCursor(id)
       }
       // #359 T10 附加组件命令：本地分支直执行（回调在本页，不出站宿主往返
@@ -3797,10 +3804,14 @@ export class WebviewSyncController {
           case 'tableQuoteAdd': this.runTableClusterAtCursor('tableQuoteAdd'); break
           // #438 图形块场景簇（命令面板入口；快捷键走 router 本地分支直达，
           // 两入口共用 runGraphicOp——目标按光标解析，非图形块静默）
-          case 'graphicPopup': this.runGraphicOpAtCursor('graphicPopup'); break
-          case 'graphicExportSvg': this.runGraphicOpAtCursor('graphicExportSvg'); break
-          case 'graphicExportPng': this.runGraphicOpAtCursor('graphicExportPng'); break
-          case 'graphicCopySource': this.runGraphicOpAtCursor('graphicCopySource'); break
+          case 'graphicPopup':
+          case 'graphicExportSvg':
+          case 'graphicExportPng':
+          case 'graphicCopySource':
+          case 'graphicCopyImage':
+          case 'graphicCopySvg':
+            this.runGraphicOpAtCursor(message.op)
+            break
         }
         break
       case 'addonCommand.execute':
@@ -8694,7 +8705,8 @@ export class WebviewSyncController {
     this.closeOutlineMenu()
     const hints = contextMenuKeybindingHints(this.keybindingOverrides)
     const copyTableRegion = !snapshot.renderedSelectionAtOpen && hasCopyableTableRegion(view.state)
-    const menu = buildMenuDom(buildContextMenuModel(snapshot, hints, copyTableRegion), {
+    const clipboard = snapshot.graphic?.svgExport ? diagramCopyCapabilities() : undefined
+    const menu = buildMenuDom(buildContextMenuModel(snapshot, hints, copyTableRegion, clipboard), {
       onCommand: (command) => this.runContextMenuCommand(command),
     })
     this.contextMenuView = view
@@ -8909,8 +8921,7 @@ export class WebviewSyncController {
       return
     }
     // #438 图形专属簇（快照负载随菜单打开时采集；执行器内部重验 gate）
-    if (command === 'graphicPopup' || command === 'graphicExportSvg' ||
-        command === 'graphicExportPng' || command === 'graphicCopySource') {
+    if (isGraphicCommand(command)) {
       const graphic = menuSnapshot?.graphic
       if (graphic !== undefined) {
         this.runGraphicOp(command, graphic, view)
@@ -8999,8 +9010,7 @@ export class WebviewSyncController {
   // enable 是打开时的采集快照，提供者热切换后以当下为准 ----
 
   /** 图形簇单命令执行（菜单分支与 runGraphicOpAtCursor 汇入此处） */
-  private runGraphicOp(command: 'graphicPopup' | 'graphicExportSvg' | 'graphicExportPng' | 'graphicCopySource',
-    graphic: GraphicMenuHit, view: EditorView): void {
+  private runGraphicOp(command: GraphicCommand, graphic: GraphicMenuHit, view: EditorView): void {
     if (command === 'graphicCopySource') {
       this.bridge.postMessage({ kind: 'clipboard.write', text: graphic.code })
       return
@@ -9020,7 +9030,7 @@ export class WebviewSyncController {
       })
       return
     }
-    void this.exportGraphicDirect(command === 'graphicExportSvg' ? 'svg' : 'png', graphic, source)
+    void this.outputGraphicDirect(command, graphic, source)
   }
 
   /** 键位/命令面板入口：目标 = 焦点实例光标（或选区头）所在图形块，经打开
@@ -9028,7 +9038,7 @@ export class WebviewSyncController {
    *  的「无目标不误开」同口径）。目标与模式按焦点实例判定（actionTarget——
    *  宿主 Reading + 嵌入手动 Live 是合法组合，router 已按嵌入焦点放行；
    *  与 #437 表格簇/#439 链接项同法，主正文目标仍要求宿主 Live） */
-  private runGraphicOpAtCursor(command: string): void {
+  private runGraphicOpAtCursor(command: GraphicCommand): void {
     const resolved = this.actionTarget()
     if (!resolved) {
       return
@@ -9042,36 +9052,52 @@ export class WebviewSyncController {
     if (snapshot === null || snapshot.graphic === undefined) {
       return
     }
-    this.runGraphicOp(command as 'graphicPopup' | 'graphicExportSvg' | 'graphicExportPng' | 'graphicCopySource',
-      snapshot.graphic, view)
+    this.runGraphicOp(command, snapshot.graphic, view)
   }
 
-  /** 导出直发（不经弹窗）：取图 → 序列化/光栅化 → diagram.export 出站 */
-  private async exportGraphicDirect(format: 'svg' | 'png', graphic: GraphicMenuHit, frame?: RendererFrame): Promise<void> {
+  /** 不经弹窗的复制与导出共用当前视图的取图路径；光栅化完成前不释放来源。 */
+  private async outputGraphicDirect(
+    command: Exclude<GraphicCommand, 'graphicPopup' | 'graphicCopySource'>, graphic: GraphicMenuHit, frame?: RendererFrame,
+  ): Promise<void> {
+    const copy = command === 'graphicCopyImage' ? 'image' : command === 'graphicCopySvg' ? 'svg' : undefined
+    const failed = () => this.toast?.show(t(copy ? 'graphic.copyFailed' : 'graphic.exportFailed'), 'error', 'diagram')
     const renderer = effectiveGraphicRendererFor(graphic.language, 'live')
-    if (!renderer || !graphic.svgExport) return
+    if (!renderer || !graphic.svgExport || !effectiveGraphicSvgExport(graphic.language, 'live') ||
+        (copy && !diagramCopyCapabilities()[copy])) {
+      if (copy) failed()
+      return
+    }
     let lease: SourceLease | undefined
+    const current = () => !lease || lease.current()
     try {
       const result = await renderer.renderSvg(graphic.code, {
         frame, retain: value => { lease = value }, invalidate: () => {},
       })
-      if (!result.ok || (lease && !lease.current())) {
-        this.toast?.show(t('graphic.exportFailed'), 'error')
+      if (!result.ok || !current()) {
+        failed()
         return
       }
       const intrinsic = readSvgIntrinsicSize(result.svg)
+      if (copy) {
+        if (await copyDiagram(copy, result.svg, intrinsic, current)) {
+          this.toast?.show(t(copy === 'image' ? 'graphic.imageCopied' : 'graphic.svgCopied'), 'neutral', 'diagram')
+        } else failed()
+        return
+      }
       const serialized = serializeDiagramSvg(result.svg, intrinsic)
-      if (format === 'svg') {
+      if (command === 'graphicExportSvg') {
         this.sendGraphicDiagramExport('svg', graphic.language, serialized)
         return
       }
       const dataUrl = await rasterizeDiagramPng(serialized, intrinsic)
-      if (lease && !lease.current()) return
+      if (!current()) return
       if (!dataUrl) {
         this.toast?.show(t('graphic.exportPngUnavailable'), 'warning')
         return
       }
       this.sendGraphicDiagramExport('png', graphic.language, dataUrl.slice('data:image/png;base64,'.length))
+    } catch {
+      failed()
     } finally {
       lease?.release()
     }
@@ -12521,9 +12547,6 @@ export class WebviewSyncController {
     // #438 图形专属簇观测：graphicOps 组命令集（注册表驱动，不手写第二
     // 份）——菜单内在场者与置灰者（集成绘制层断言钉簇呈现与置灰态；簇
     // 不在场 = null）
-    const graphicOpsCommands = CONTEXT_MENU_ITEMS
-      .filter((def) => def.group === 'graphicOps')
-      .map((def) => def.command)
     const graphicOpsButtons = contextMenuEl
       ? graphicOpsCommands
           .map((command) => contextMenuEl.querySelector<HTMLButtonElement>(

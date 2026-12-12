@@ -415,6 +415,7 @@ test('Windows 独立桌面启动器原样传递真实进程输出和非零退出
   })
   assert.equal(code, 23)
   assert.match(output, /desktop probe/)
+  assert.match(diagnostics, /desktop verified: (?!WinSta0\\)[^\\\s]+\\VsidianTest-[a-f0-9]+/i)
   assert.match(diagnostics, /观察期间前台 PID/)
 })
 

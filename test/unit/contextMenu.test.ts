@@ -1165,14 +1165,13 @@ describe('命令分派契约（三簇叶命令可执行；显式分支另有面�
     // contextMenuPanel.test.ts 逐项覆盖（cut/copy/paste/selectAll/
     // copyHeadingLink/copyBlockLink/insertTable/openLink/copyLinkAddress/
     // copyLinkText + bold 代表 formatOperations 同路径 + #437 表格簇 13 项 +
-    // #438 图形簇 4 项）；本契约防「新增描述符忘接分派」的回归。
+    // #438、#805 图形簇 6 项）；本契约防「新增描述符忘接分派」的回归。
     const explicit = new Set(['cut', 'copy', 'paste', 'pastePlain', 'selectAll', 'copyHeadingLink', 'copyBlockLink', 'insertTable', 'openLink', 'copyLinkAddress', 'copyLinkText',
       // #437 表格簇：结构六操作（TABLE_STRUCTURE_COMMANDS）+ 新七命令
       'insertRowAbove', 'insertRowBelow', 'insertColumnLeft', 'insertColumnRight',
       'deleteRow', 'deleteColumn', 'deleteTable', 'selectTableRow', 'selectTableColumn',
       'selectWholeTable', 'copyTableMarkdown', 'tableQuoteRemove', 'tableQuoteAdd',
-      // #438 图形簇四项
-      'graphicPopup', 'graphicExportSvg', 'graphicExportPng', 'graphicCopySource'])
+      'graphicPopup', 'graphicExportSvg', 'graphicExportPng', 'graphicCopySource', 'graphicCopyImage', 'graphicCopySvg'])
     for (const def of flattenItems(CONTEXT_MENU_ITEMS)) {
       if (def.children && def.children.length > 0) {
         continue // 父项点击只展开不执行（无叶命令）
@@ -1209,8 +1208,8 @@ describe('图形专属簇（#438：弹窗/导出/复制的谓词矩阵与簇位�
       },
     })
   /** graphicOps 簇 → command → enable 映射（不在场 = undefined） */
-  const graphicStates = (ctx: MenuContextSnapshot): Record<string, boolean | undefined> => {
-    const group = buildContextMenuModel(ctx).find((g) => g.id === 'graphicOps')
+  const graphicStates = (ctx: MenuContextSnapshot, clipboard = { image: true, svg: true }): Record<string, boolean | undefined> => {
+    const group = buildContextMenuModel(ctx, undefined, false, clipboard).find((g) => g.id === 'graphicOps')
     if (!group) {
       return {}
     }
@@ -1226,16 +1225,27 @@ describe('图形专属簇（#438：弹窗/导出/复制的谓词矩阵与簇位�
     expect(buildContextMenuModel(fenceCtx).find((g) => g.id === 'graphicOps')).toBeUndefined()
   })
 
-  it('渲染成功 + svg 能力在场：四项全亮（平铺四项，组内序即呈现序）', () => {
+  it('渲染成功 + svg 和剪贴板能力在场：六项全亮（组内序即呈现序）', () => {
     const states = graphicStates(graphicCtx())
     expect(Object.keys(states)).toEqual([
-      'graphicPopup', 'graphicExportSvg', 'graphicExportPng', 'graphicCopySource',
+      'graphicPopup', 'graphicExportSvg', 'graphicExportPng', 'graphicCopySource', 'graphicCopyImage', 'graphicCopySvg',
     ])
     expect(Object.values(states).every((enabled) => enabled === true)).toBe(true)
   })
 
+  it('图片与文本剪贴板按实际能力分别显隐，不改变原有围栏源码项', () => {
+    for (const image of [true, false]) for (const svg of [true, false]) {
+      const states = graphicStates(graphicCtx(), { image, svg })
+      expect(states.graphicCopyImage).toBe(image ? true : undefined)
+      expect(states.graphicCopySvg).toBe(svg ? true : undefined)
+      expect(states.graphicCopySource).toBe(true)
+    }
+  })
+
   it('错误降级（rendered=false）：弹窗/导出三项置灰、复制源码仍亮——置灰不隐藏', () => {
     const states = graphicStates(graphicCtx({ rendered: false }))
+    expect(states.graphicCopyImage).toBeUndefined()
+    expect(states.graphicCopySvg).toBeUndefined()
     expect(states['graphicPopup']).toBe(false)
     expect(states['graphicExportSvg']).toBe(false)
     expect(states['graphicExportPng']).toBe(false)
@@ -1244,6 +1254,8 @@ describe('图形专属簇（#438：弹窗/导出/复制的谓词矩阵与簇位�
 
   it('附加组件渲染器无 svg 能力（svgExport=false）：三项置灰、复制源码亮（gate 与按钮同口径）', () => {
     const states = graphicStates(graphicCtx({ svgExport: false, rendered: undefined }))
+    expect(states.graphicCopyImage).toBeUndefined()
+    expect(states.graphicCopySvg).toBeUndefined()
     expect(states['graphicPopup']).toBe(false)
     expect(states['graphicExportSvg']).toBe(false)
     expect(states['graphicExportPng']).toBe(false)

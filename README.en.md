@@ -54,7 +54,7 @@ Preview and edit one note from inside another, or export a document with equatio
 
 - **Tables**: in live preview, edit cells, drag to select and copy a rectangle, and add, delete, or reorder rows and columns, including in lists and quotes. In reading view, you can also select and copy a rectangle, and headers stay visible by default as you scroll through long Markdown tables.
 - **Callouts**: type `> [!note]` or preview the colors of 13 built-in types in the context menu. Callouts can fold or nest and render in hover previews, embeds, and PDF exports.
-- **Math and diagrams**: KaTeX and Mermaid render in both views. Zoom diagrams in a full-screen viewer or export them as SVG or PNG.
+- **Math and diagrams**: KaTeX and Mermaid render in both views. In the full-screen viewer, zoom in, copy an image or its SVG source, or export an SVG or PNG file.
 - **Code cards**: get line numbers, a language badge, copy and fold buttons, and syntax colors from the VS Code theme.
 - **Native HTML**: both views render supported inline and block HTML, including document styles, `<details>`, media, iframes, SVG, and MathML. Scripts and unsafe attributes are removed.
 - **Frontmatter**: view YAML as a property table and add, change, or remove properties in a popover.

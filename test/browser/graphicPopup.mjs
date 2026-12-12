@@ -82,6 +82,16 @@ const browser = await chromium.launch({
 try {
   const page = await browser.newPage({ viewport: { width: 900, height: 700 } })
   await page.goto(pageBase + '/')
+  // 浏览器回归只拦截写端，真实系统剪贴板读回只在 --clipboard 的独立窗口站进行。
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      async writeText(svg) { window.copiedSvg = svg },
+      async write([item]) {
+        const png = await item.getType('image/png')
+        window.copiedPng = [...new Uint8Array(await png.slice(0, 8).arrayBuffer())]
+      },
+    } })
+  })
   await page.evaluate((doc) => {
     window.initQuick(doc)
     const view = window.controller.getView()
@@ -141,6 +151,21 @@ try {
   await popupBtn.click()
   await page.waitForFunction(() => document.querySelector('.vsidian-diagram-media svg') !== null)
   assert.ok(await page.locator('.vsidian-diagram-overlay').isVisible(), '浮层应可见')
+  const toolbar = page.locator('.vsidian-diagram-toolbar')
+  for (const command of ['graphicCopyImage', 'graphicCopySvg']) {
+    const button = toolbar.locator(`button[data-vsidian-command="${command}"]`)
+    assert.ok(await button.isVisible(), command)
+    assert.ok(await button.getAttribute('data-tooltip'))
+    assert.equal(await button.getAttribute('aria-label'), await button.getAttribute('data-tooltip'))
+    await button.click()
+  }
+  await page.waitForFunction(() => window.copiedPng && window.copiedSvg)
+  assert.deepEqual(await page.evaluate(() => window.copiedPng), [137, 80, 78, 71, 13, 10, 26, 10])
+  assert.match(await page.evaluate(() => window.copiedSvg), /<svg[^>]*[\s\S]*开始/)
+  await page.setViewportSize({ width: 320, height: 560 })
+  const narrowBar = await toolbar.boundingBox()
+  assert.ok(narrowBar.x >= 0 && narrowBar.x + narrowBar.width <= 320, '窄分栏中图表工具条不能遮掉首尾按钮')
+  await page.setViewportSize({ width: 900, height: 700 })
 
   // 4b) 片段样式保持（#133）：注入弹窗样式（真实片段等效），断言打开在场
   //     即着色；刷新（原地重取源码）后浮层重建内容但样式不丢

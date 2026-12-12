@@ -114,6 +114,8 @@ Remove-Item Env:VSIDIAN_TEST_MINIMAP_TYPING_PERF
 
 ### Windows 剪贴板族诊断与互斥（2026-10-10）
 
+2026-12-12 补充（#805）：`desktop` 启动前拒绝交互窗口站 `WinSta0` 或空名称，记录实际站名与桌面。独立的[图表复制探针](addon-rendering-services.md#单图复制与导出v15)强制走该路径，检查启动日志并持有 `withClipboardLock` 后才操作剪贴板。该探针不属于分片用例集。
+
 **本轮确认了产品兼容缺陷、测试驱动问题和共享资源干扰**。基线为 `7011adee`，宿主为真实 VSCode 1.82.3，开发态加载独立工作树的 `out/extension.js` 与 `out/webview/`。
 
 - #318 的旧哨兵以 NUL 开头，Windows `CF_UNICODETEXT` 在 NUL 处终止。独立宿主探针与 Win32 回读均得到空串，9 次采样全部复现；普通文本哨兵能完整回读。生产哨兵改为普通文本，定义归 `host/searchReveal.ts`，单测钉住 Windows 回读兼容性与「不能冒充匹配输出」两项约束。

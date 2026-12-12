@@ -21,7 +21,7 @@ import { refreshFmPopoverLocale } from './frontmatterPopover'
 import { GRAPHIC_CHROME_CLASS_NAMES } from './graphicBlockChrome'
 import { LIVE_CLASS_NAMES } from './liveDecorations'
 import { refreshTableWarningLocale } from './liveLineNumbers'
-import { DIAGRAM_POPUP_CLASS_NAMES } from './diagramPopup'
+import { DIAGRAM_COPY_BUTTONS, DIAGRAM_POPUP_CLASS_NAMES } from './diagramPopup'
 import { EMBED_CARD_CLASS_NAMES, embedModeTooltipKey } from './embedCard'
 import { HOVER_POPUP_CLASS_NAMES } from './hoverPopup'
 import { LIVE_HTML_CLASS_NAMES } from './liveHtml'
@@ -147,7 +147,7 @@ export function refreshOnDemandControlLocale(root: ParentNode): void {
   }
   refreshTableWarningLocale(root)
   // 图表弹窗（openGraphicPopup 固化；overlay 挂 body 直下，document 级
-  // 扫描可达）：对话框可访问名 + 工具条 7 按钮双写（title/aria-label
+  // 扫描可达）：对话框可访问名 + 工具条按钮双写（data-tooltip/aria-label
   // 同词，与常驻侧 bindLocaleAttrs 同口径）。zoomLabel 是百分数字（与
   // 语言无关）；错误占位/降级提示条是瞬态文本（5 秒自消或下次装载重建）
   for (const el of root.querySelectorAll<HTMLElement>(`.${DIAGRAM_POPUP_CLASS_NAMES.overlay}`)) {
@@ -157,6 +157,10 @@ export function refreshOnDemandControlLocale(root: ParentNode): void {
   rewriteButtonLocale(root, `.${DIAGRAM_POPUP_CLASS_NAMES.zoomIn}`, () => t('graphic.popupZoomIn'))
   rewriteButtonLocale(root, `.${DIAGRAM_POPUP_CLASS_NAMES.reset}`, () => t('graphic.popupReset'))
   rewriteButtonLocale(root, `.${DIAGRAM_POPUP_CLASS_NAMES.refresh}`, () => t('graphic.popupRefresh'))
+  for (const { command } of DIAGRAM_COPY_BUTTONS) {
+    rewriteButtonLocale(root, `.${DIAGRAM_POPUP_CLASS_NAMES.toolbar} button[data-vsidian-command="${command}"]`,
+      () => t(`contextMenu.${command}`))
+  }
   rewriteButtonLocale(root, `.${DIAGRAM_POPUP_CLASS_NAMES.exportSvg}`, () => t('graphic.popupExportSvg'))
   rewriteButtonLocale(root, `.${DIAGRAM_POPUP_CLASS_NAMES.exportPng}`, () => t('graphic.popupExportPng'))
   rewriteButtonLocale(root, `.${DIAGRAM_POPUP_CLASS_NAMES.close}`, () => t('graphic.popupClose'))
