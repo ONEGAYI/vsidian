@@ -87,6 +87,7 @@
     - [`renderer-selection` 确定性选择、自动接管与首选恢复](#renderer-selection)
     - [`themes-register` 主题目录登记与唯一选择](#themes-register)
     - [`export-converters` 通用 Markdown 导出转换提供者](#export-converters)
+    - [`export-preflight` 按实际围栏来源预检批量输出](#export-preflight)
     - [`runtime-resources` 运行资源的安装、迁移与受控读取](#runtime-resources)
   - [6. 命令/菜单/界面](#6-命令菜单界面)
     - [`commands-register` 命令注册与统一快捷键](#commands-register)
@@ -3145,6 +3146,9 @@ export interface AddonExportConvertRequest {
   readonly target: AddonExportTarget
   readonly format: AddonExportFormat
   readonly theme: AddonExportTheme
+  /** 仅选择加入预检的围栏转换器收到。 */
+  readonly location?: AddonExportLocation
+  readonly output?: AddonExportOutput
 }
 
 export type AddonExportConvertResult =
@@ -3165,10 +3169,13 @@ export interface AddonExportConverterDeclaration {
   readonly extensions?: readonly string[]
   matches?(target: AddonExportEmbedTarget): boolean
   readonly formats: readonly AddonExportFormat[]
+  /** 仅供 code-fence；选择加入 Markdown 与 PDF 的批量预检。 */
+  preflight?(request: AddonExportPreflightRequest, signal: AbortSignal): AddonExportNeeds | Promise<AddonExportNeeds>
   createSession(signal: AbortSignal): Promise<AddonExportConverterSession> | AddonExportConverterSession
 }
 
 export interface AddonExportConvertersContextApi {
+  readonly supportsPreflight?: true
   register(declaration: AddonExportConverterDeclaration): { dispose(): void }
 }
 
@@ -3183,6 +3190,8 @@ export function validateAddonExportConverterDeclaration(decl: unknown): decl is 
       typeof title !== 'string' || title.trim() === '' ||
       !isUniqueList(formats, (value) => value === 'svg' || value === 'png') ||
       typeof createSession !== 'function') return false
+  if ('preflight' in decl && decl.preflight !== undefined &&
+      (kind !== 'code-fence' || typeof decl.preflight !== 'function')) return false
   if (kind === 'embed-file') {
     return typeof matches === 'function' && (extensions === undefined || isUniqueList(extensions, value =>
       typeof value === 'string' && value.toLowerCase() === value && /^\.[^.\s/\\]+(?:\.[^.\s/\\]+)*$/u.test(value)))
@@ -3223,6 +3232,91 @@ export interface AddonEnableContext extends AddonRegistrationContext {
 ```
 
 **验证**：`test/unit/addonExportConverters.test.ts`、`test/unit/addonRuntime.test.ts`、`test/unit/addonWiring.test.ts`、`test/addonApi/publicApiConsumer.ts`
+
+### `export-preflight` 按实际围栏来源预检批量输出
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码 · **引入**：#806（V16，开发中）
+
+**目标**：在同一扩展宿主通过 context.exportConverters.register 为围栏转换器声明预检需求，按用户本次确认的范围读取文件或运行已登记的程序。
+
+语义要点：
+- **适用模式**：先检测 context.exportConverters?.supportsPreflight。仅 code-fence 声明可带 preflight；带此回调的转换器选择加入目录 Markdown 和 PDF 的快照输出，不影响旧转换器、单篇 Markdown 与编辑器渲染。
+- **坐标与数据形状**：预检与转换使用同一目标、协商后的格式、主题及 location。notePath 是实际包含围栏的笔记；location 给出输出用途、固定版本和 LF 全文中的 UTF-16 行首偏移。预检只声明 reads（最多 128 个引用，每个最多 32768 个码元）、tools（最多 8 个登记名）。
+- **生命周期**：预检不创建转换会话，单次回调默认限时 30 秒。获准后按原会话协议调用 convert，仅此次回调可用 output.read 和 output.run。取消、释放、撤权、来源或提供者失效后不能再交付相关产物。
+- **错误与拒绝**：取消预检不创建产物。拒绝某项、请求无效、超时或转换失败时保留对应源码并逐位置报告，其他图继续。预检抛错按组件归因；预检后不将申请或授权转交给替补提供者。
+- **自动规则**：按执行宿主、使用方、来源、目标和操作集中确认缺少的权限，程序还绑定实际身份。勾选只在本批声明过该项的围栏中有效，不写入授权表。读取不产生执行权。运行中新发现的越界依赖仅使用已有许可，不追加弹窗。
+
+签名事实源：`src/shared/addonExportApi.ts`
+
+```ts
+/** 对应本次导出固定输入中的一个围栏。from 为原笔记 LF 全文中的 UTF-16 偏移。 */
+export interface AddonExportLocation {
+  readonly purpose: 'markdown' | 'pdf'
+  readonly version: string | number
+  readonly from: number
+}
+
+export interface AddonExportPreflightRequest {
+  readonly target: AddonExportCodeFenceTarget
+  readonly format: AddonExportFormat
+  readonly theme: AddonExportTheme
+  readonly location: AddonExportLocation
+}
+
+/** 只声明本图需要的引用原文和 setup.tools 登记的程序名，不在预检时读文件或运行工具。 */
+export interface AddonExportNeeds {
+  readonly reads?: readonly string[]
+  readonly tools?: readonly string[]
+}
+
+/** 只在此次 convert 返回前有效；使用宿主核定的实际来源，不会触发逐图授权。 */
+export interface AddonExportOutput {
+  read(reference: string): Promise<AddonReferenceRead>
+  run(job: AddonExecutionJob): Promise<AddonExecutionResult>
+}
+```
+
+签名事实源：`src/shared/rendererExecution.ts`
+
+```ts
+export interface AddonExecutionJob {
+  /** 初始输入供各步骤共用。reference 仍按来源和读取授权逐项核验。 */
+  readonly inputs: readonly AddonExecutionInput[]
+  readonly steps: readonly AddonExecutionStep[]
+  /** 每个程序的时限，默认 30 秒，上限 60 秒。 */
+  readonly timeoutMs?: number
+}
+
+export type AddonExecutionInput = { readonly name: string } & (
+  | { readonly text: string }
+  | { readonly bytes: Uint8Array }
+  | { readonly reference: string }
+)
+
+export interface AddonExecutionStep {
+  /** setup.tools.register 登记的名称，不是路径。 */
+  readonly tool: string
+  /** 本步允许交给后续工具及调用者的顶层文件。 */
+  readonly outputs: readonly string[]
+}
+
+export type AddonExecutionResult = { diagnostics: readonly AddonExecutionDiagnostic[] } & (
+  | { status: 'ok'; outputs: readonly { name: string; bytes: Uint8Array }[] }
+  | { status: AddonExecutionFailure; tool?: string; reference?: string }
+)
+
+export interface AddonExecutionDiagnostic {
+  tool: string
+  exitCode?: number
+  stdout: string
+  stderr: string
+}
+
+export type AddonExecutionFailure = AddonReferenceFailure | 'restricted' | 'unconfigured' | 'unavailable'
+  | 'timeout' | 'cancelled' | 'error' | 'limit' | 'missing-output'
+```
+
+**验证**：`test/addonApi/publicApiConsumer.ts`、`test/unit/exportPreflight.test.ts`、`test/unit/addonExportConverters.test.ts`、`test/unit/rendererReferences.test.ts`、`test/integration/renderSourceProbe/extension.cjs`、`test/integration/renderSourceProbe/suite.mjs`、`test/integration/renderSourceProbe/runProbe.mjs`
 
 ### `runtime-resources` 运行资源的安装、迁移与受控读取
 

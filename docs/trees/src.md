@@ -42,6 +42,8 @@ vsidian/
     │   ├── editorCsp.ts                  # 编辑器 CSP 装配纯模块（#130）
     │   ├── editorGuardService.ts         # 默认编辑器守护宿主服务
     │   ├── editorGuardWiring.ts          # 默认编辑器守护 vscode 层装配
+    │   ├── exportPreflight.ts            # 批量图形授权与产物会话
+    │   ├── exportPreflightWiring.ts      # 批量图形权限选择接线
     │   ├── findOptionsStore.ts           # 查找选项持久化存取
     │   ├── gitGutterService.ts           # 宿主Git基线与会话协调
     │   ├── gotoLine.ts                   # 跳转到行纯逻辑（#638）

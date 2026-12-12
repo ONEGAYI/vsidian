@@ -11,6 +11,8 @@ export interface RendererOrigin {
   source: string
   root: string
   current(): boolean
+  /** 仅由宿主导出快照签发，限本次操作中已确认的精确请求。 */
+  allowsOnce?(request: PermissionRequest): boolean
   track?(request: PermissionRequest): void
   readDependency?(reference: string, dependency: RendererDependency): void
 }
@@ -42,7 +44,9 @@ export class RendererReferences {
       PromiseLike<ReferenceChoice | undefined>,
   ) {}
 
-  async access(origin: RendererOrigin, reference: string, action: ReferenceAction): Promise<ReferenceResult> {
+  /** 预检只解析路径，不探测文件。真正读取仍会复核来源、目标和当前授权。 */
+  plan(origin: RendererOrigin, reference: string):
+    { request: PermissionRequest; external: boolean } | { status: 'expired' | 'no-source' | 'denied' } {
     const { source, root, addonId } = origin
     if (!origin.current()) return { status: 'expired' }
     if (!source || !path.isAbsolute(source) || !path.isAbsolute(root)) return { status: 'no-source' }
@@ -51,7 +55,14 @@ export class RendererReferences {
         !inside(root, source) || target === root) return { status: 'denied' }
     const consumer = addonPermissionConsumer(addonId)
     const request: PermissionRequest = { consumer, source, operation: 'read', target }
-    const external = !inside(root, target)
+    return { request, external: !inside(root, target) }
+  }
+
+  async access(origin: RendererOrigin, reference: string, action: ReferenceAction): Promise<ReferenceResult> {
+    const plan = this.plan(origin, reference)
+    if ('status' in plan) return plan
+    const { request, external } = plan
+    const { source, target, consumer } = request
     origin.track?.(request)
     let revoked = false
     const stop = this.permissions.onChange(change => {
@@ -61,14 +72,16 @@ export class RendererReferences {
     try {
       let grant = external ? this.permissions.find(request) : undefined
       if (!current()) return { status: 'expired' }
-      let choice: ReferenceChoice | undefined
-      if (external && grant === undefined) {
+      const once = external && grant === undefined && origin.allowsOnce?.(request)
+      let choice: ReferenceChoice | undefined = once ? 'once' : undefined
+      if (external && grant === undefined && !once) {
         if (action !== 'request') return { status: 'permission-required' }
         choice = await this.choose({ consumer, source, target, directory: path.dirname(target) })
         if (!current()) return { status: 'expired' }
         if (!choice) return { status: 'denied' }
       }
-      const allowed = () => current() && (!external || choice !== undefined || this.permissions.find(request) === grant)
+      const allowed = () => current() && (once ? origin.allowsOnce?.(request) === true :
+        !external || choice !== undefined || this.permissions.find(request) === grant)
       const result = await readResourceSnapshot(source, target, allowed, REFERENCE_MAX_BYTES, {
         rejectHardLinks: true, query: action === 'query',
       })

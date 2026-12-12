@@ -10,6 +10,7 @@
 
 ### 新增
 
+- 宿主围栏转换器可检测 `context.exportConverters?.supportsPreflight`，在 `register` 中提供 [`preflight`](docs/addons/developer-guide.md#围栏输出前集中确认权限开发中) 声明本图的引用与程序。转换请求增加可选的 `location`、`output.read` 和 `output.run`。批次按实际来源确认一次，部分拒绝只影响相应围栏；旧转换器无需变更（[#806](https://github.com/ONEGAYI/vsidian/issues/806)）。
 - [代码块渲染器](docs/addons/developer-guide.md#38-热更新围栏别名开发中)可分别选择 `aliases` 和 `caseInsensitive: true`。注册句柄可选的 `updateAliases(next)` 原位替换别名，不改变提供者身份。旧注册仍精确匹配，回调保留围栏的实际拼写（[#800](https://github.com/ONEGAYI/vsidian/issues/800)）。
 - 自绘设置页新增可选的 [`sdk.settingsControls`](docs/addons/developer-guide.md#36-组合自绘设置控件开发中)，可独立使用 `expandable`、`status`、`resource` 和 `permission`。运行包行直接管理本组件已登记的资源；权限行不代替宿主授权。完整自绘和旧 SDK 调用方式不变（[#799](https://github.com/ONEGAYI/vsidian/issues/799)）。
 - [系统工具路径](docs/addons/developer-guide.md#为每个系统工具提供配置入口)（[#801](https://github.com/ONEGAYI/vsidian/issues/801)）：宿主用可选的 `setup.tools` 登记和复查程序。设置页检测 `settingsControls.toolPicker` 后，可向 `resource` 传入已登记的 `tool`；保留原有 `status` 和 `configure` 调用方式。路径只记在执行机，不代表执行授权。

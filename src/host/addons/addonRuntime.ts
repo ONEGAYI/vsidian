@@ -711,6 +711,7 @@ export class AddonRuntime {
         },
       },
       exportConverters: {
+        supportsPreflight: true,
         register: (declaration) => {
           if (!this.isLive(record, addonId) || record.run !== run) {
             this.ports.log('late-registration-rejected', addonId, 'export-converters')

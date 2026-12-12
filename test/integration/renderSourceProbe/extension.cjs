@@ -9,6 +9,29 @@ exports.activate = async context => {
     setup() {},
     enable(runtime) {
       runtime.pages.registerEditor({ entry: 'dist/editor.js' })
+      if (process.env.V16_PREFLIGHT === '1' && runtime.exportConverters?.supportsPreflight) {
+        runtime.exportConverters.register({
+          id: 'v00', kind: 'code-fence', title: 'Source probe', languages: ['v00'], formats: ['svg'],
+          preflight({ target, location }) {
+            calls.push({ op: 'preflight', note: target.notePath, location })
+            return { reads: [target.source, '../../outside.csv'] }
+          },
+          createSession() {
+            calls.push({ op: 'open' })
+            return {
+              async convert({ target, format, output }) {
+                const data = await output.read('../../outside.csv')
+                const svg = await output.read(target.source)
+                calls.push({ op: 'output', note: target.notePath, file: data.status, svg: svg.status })
+                if (data.status !== 'allowed' || svg.status !== 'allowed') return { ok: false, reason: 'not approved' }
+                return { ok: true, format, bytes: svg.bytes }
+              },
+              dispose() { calls.push({ op: 'closed' }) },
+            }
+          },
+        })
+        calls.push({ op: 'ready' })
+      }
       runtime.channel.handle('trace', payload => {
         calls.push(payload)
         return payload.op === 'capability' && process.env.V10_ALIASES === '1' ? 'aliases' : true

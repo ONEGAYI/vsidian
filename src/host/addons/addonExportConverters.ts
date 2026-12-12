@@ -8,11 +8,14 @@ import {
   type AddonExportConverterSession,
   type AddonExportEmbedTarget,
   type AddonExportFormat,
+  type AddonExportNeeds,
+  type AddonExportOutput,
+  type AddonExportPreflightRequest,
   type AddonExportTarget,
 } from '../../shared/addonExportApi'
 import { t } from '../../shared/i18n'
 
-export type AddonExportFaultPhase = 'matches' | 'createSession' | 'convert' | 'dispose'
+export type AddonExportFaultPhase = 'matches' | 'preflight' | 'createSession' | 'convert' | 'dispose'
 export type AddonExportFaultHandler = (addonId: string, phase: AddonExportFaultPhase, error: unknown) => void
 
 export interface AddonExportExecutionOptions {
@@ -28,8 +31,18 @@ export type AddonExportExecutionResult = (
   | Extract<AddonExportConvertResult, { ok: false }>
 ) & { readonly fellBackFrom?: AddonExportFormat }
 
+export type AddonFencePlan = {
+  ok: true
+  addonId: string
+  needs: AddonExportNeeds
+  current(): boolean
+  convert(output: AddonExportOutput, signal: AbortSignal): Promise<AddonExportExecutionResult>
+} | { ok: false; reason: string }
+
 export interface AddonExportExecutionPool {
   matchesEmbed(target: AddonExportEmbedTarget): boolean
+  /** 未加入预检的旧转换器不在此处执行，保持原 Markdown 调用方式。 */
+  preflight(request: AddonExportPreflightRequest): Promise<AddonFencePlan | undefined>
   /** 未匹配到提供者返回 undefined；选中后的失败由导出方决定如何降级。 */
   convert(request: AddonExportConvertRequest): Promise<AddonExportExecutionResult | undefined>
   dispose(): Promise<void>
@@ -113,7 +126,7 @@ export class AddonExportConverterService {
     let entry: Registration
     try {
       if (!validateAddonExportConverterDeclaration(declaration)) return NOOP_HANDLE
-      const { id, title, kind, formats, languages, extensions, matches, createSession } = declaration
+      const { id, title, kind, formats, languages, extensions, matches, preflight, createSession } = declaration
       if ([...this.entries].some((registered) => registered.addonId === addonId && registered.declaration.id === id)) {
         return NOOP_HANDLE
       }
@@ -124,6 +137,7 @@ export class AddonExportConverterService {
           id, title, kind, formats: [...formats],
           ...(kind === 'code-fence' ? { languages: [...languages!] } : { matches: matches!.bind(declaration) }),
           ...(extensions ? { extensions: [...extensions] } : {}),
+          ...(preflight ? { preflight: preflight.bind(declaration) } : {}),
           createSession: createSession.bind(declaration),
         },
         lifetime: new AbortController(),
@@ -194,6 +208,7 @@ function createPool(
   fault: (entry: Registration, phase: AddonExportFaultPhase, error: unknown) => void,
 ): AddonExportExecutionPool {
   const sessions = new Map<Registration, SessionSlot>()
+  const inspecting = new Set<AbortController>()
   const matchedEmbeds = new WeakMap<AddonExportEmbedTarget, Registration>()
   const disposals = new Set<Promise<void>>()
   let closed = signal.aborted
@@ -224,6 +239,7 @@ function createPool(
   const dispose = async (): Promise<void> => {
     closed = true
     signal.removeEventListener('abort', onAbort)
+    for (const operation of inspecting) operation.abort()
     for (const [entry, slot] of sessions) retire(entry, slot)
     await Promise.all(disposals)
   }
@@ -255,22 +271,58 @@ function createPool(
     return slot
   }
 
-  return {
+  const cancelled = () => ({ ok: false, reason: t('host.addonExportConverterCancelled') } as const)
+  const pool = {
+    async preflight(request: AddonExportPreflightRequest): Promise<AddonFencePlan | undefined> {
+      if (isClosed()) return cancelled()
+      const entry = createSelector()(request.target, isClosed)
+      if (!entry?.addonId || !entry.declaration.preflight) return
+      const current = () => !isClosed() && !entry.lifetime.signal.aborted &&
+        createSelector()(request.target, isClosed) === entry
+      const operation = new AbortController()
+      const stop = () => operation.abort()
+      const timer = setTimeout(() => operation.abort(TIMEOUT), timeoutMs)
+      inspecting.add(operation)
+      entry.lifetime.signal.addEventListener('abort', stop, { once: true })
+      const { formats } = entry.declaration
+      const format = formats.includes(request.format) ? request.format : formats[0]
+      try {
+        const needs = await waitFor(Promise.resolve(entry.declaration.preflight({ ...request, format }, operation.signal)), operation.signal)
+        if (!current()) return cancelled()
+        return {
+          ok: true, addonId: entry.addonId, needs, current,
+          // 仅允许原登记消费本次请求。即便同名组件重注册，也不能沿用上一代的选择。
+          convert: async (output, signal) => current() && !signal.aborted
+            ? await pool.convert(request, { entry, output, signal }) ?? cancelled() : cancelled(),
+        }
+      } catch (error) {
+        if (!current()) return cancelled()
+        if (operation.signal.reason === TIMEOUT) return { ok: false, reason: t('host.addonExportConverterTimeout') }
+        fault(entry, 'preflight', error)
+        return { ok: false, reason: t('host.addonExportConverterFailed') }
+      } finally {
+        clearTimeout(timer)
+        inspecting.delete(operation)
+        entry.lifetime.signal.removeEventListener('abort', stop)
+      }
+    },
     matchesEmbed(target) {
       const entry = !isClosed() && createSelector()(target, isClosed)
       if (!entry || isClosed()) return false
       matchedEmbeds.set(target, entry)
       return true
     },
-    async convert(request) {
-      const cancelled = () => ({ ok: false, reason: t('host.addonExportConverterCancelled') } as const)
+    async convert(request: AddonExportConvertRequest, approved?: {
+      entry: Registration; output: AddonExportOutput; signal: AbortSignal
+    }): Promise<AddonExportExecutionResult | undefined> {
       if (isClosed()) return cancelled()
       const matched = request.target.kind === 'embed-file' ? matchedEmbeds.get(request.target) : undefined
-      let entry = matched && !matched.lifetime.signal.aborted ? matched : createSelector()(request.target, isClosed)
+      let entry = approved?.entry ?? (matched && !matched.lifetime.signal.aborted ? matched : createSelector()(request.target, isClosed))
       const attempted = new Set<Registration>()
       let retrySelect: SelectProvider | undefined
       let failure: Extract<AddonExportExecutionResult, { ok: false }> | undefined
       while (entry && !isClosed()) {
+        if (entry.declaration.preflight && !approved) return { ok: false, reason: t('host.exportPreflight.required') }
         attempted.add(entry)
         const { formats } = entry.declaration
         const format = formats.includes(request.format) ? request.format : formats[0]
@@ -279,6 +331,7 @@ function createPool(
         const operation = new AbortController()
         const onRetire = () => operation.abort()
         slot.lifetime.signal.addEventListener('abort', onRetire, { once: true })
+        approved?.signal.addEventListener('abort', onRetire, { once: true })
         const timer = setTimeout(() => operation.abort(TIMEOUT), timeoutMs)
         let phase: AddonExportFaultPhase = 'createSession'
         try {
@@ -287,7 +340,7 @@ function createPool(
           phase = 'convert'
           const result = await waitFor(Promise.resolve().then(() => {
             operation.signal.throwIfAborted()
-            return session.convert({ ...request, format }, operation.signal)
+            return session.convert({ ...request, format, ...(approved && { output: approved.output }) }, operation.signal)
           }), operation.signal)
           operation.signal.throwIfAborted()
           // 内置浏览器渲染器的 PNG 光栅化可能不可用；外部组件仍遵循已协商的公开格式契约。
@@ -315,9 +368,10 @@ function createPool(
           retire(entry, slot)
         } finally {
           clearTimeout(timer)
+          approved?.signal.removeEventListener('abort', onRetire)
           slot.lifetime.signal.removeEventListener('abort', onRetire)
         }
-        if (isClosed()) return cancelled()
+        if (isClosed() || approved) return failure ?? cancelled()
         // 首次回退时固定候选范围：重新选择当前可用的提供者，但连续新登记不能无限延长同一目标。
         retrySelect ??= createSelector()
         entry = retrySelect(request.target, isClosed, attempted)
@@ -325,7 +379,8 @@ function createPool(
       return isClosed() ? cancelled() : failure
     },
     dispose,
-  }
+  } satisfies AddonExportExecutionPool
+  return pool
 }
 
 async function waitFor<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {

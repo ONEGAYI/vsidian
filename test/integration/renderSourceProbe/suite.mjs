@@ -12,6 +12,7 @@ const dir = process.env.V00_DIR
 const references = process.env.V04_REFERENCES === '1'
 const aliases = process.env.V10_ALIASES === '1'
 const dependencies = process.env.V14_DEPENDENCIES === '1'
+const preflight = process.env.V16_PREFLIGHT === '1'
 const vaultRoot = path.join(dir, 'vault')
 const A = path.join(vaultRoot, 'a', 'A.md')
 const B = path.join(vaultRoot, 'b', 'B.md')
@@ -285,6 +286,7 @@ export async function run() {
       assert.deepEqual([...new Set(views[mode].images.map(i => i.path + ':' + i.width))].sort(),
         ['a/same.svg:61', 'b/same.svg:93'])
       views[mode].ports = (await command('refPortStats')).size
+      if (preflight) continue
       if (references && mode === 'live') {
         const pos = (await readFile(A, 'utf8')).indexOf('./same.svg')
         await post({ kind: 'contextMenu.test.contextMenu', pos })
@@ -308,6 +310,31 @@ export async function run() {
         }
         await post({ ...popup, action: 'close' })
       }
+    }
+    if (preflight) {
+      assert.ok(calls.some(c => c.op === 'ready'))
+      const [sourceA, sourceB] = [A, B].map(file => vscode.Uri.file(file).fsPath)
+      const execute = async index => {
+        await waitFor('预检第 ' + index + ' 轮', () => readFile(path.join(dir, 'request-' + index)).catch(() => null), 10000)
+        return command('exportPreflight', [sourceA, sourceB, sourceB])
+      }
+      report.cancelled = await execute(0) === undefined
+      assert.equal(report.cancelled, true)
+      assert.equal(calls.filter(c => c.op === 'open').length, 0)
+      report.partial = await execute(1)
+      assert.deepEqual(report.partial.warnings.map(w => [w.index, w.source, w.line]), [[1, sourceB, 3], [2, sourceB, 3]])
+      assert.deepEqual(report.partial.results.map(r => r.ok), [true, false, false])
+      const svg = Buffer.from(report.partial.results[0].bytes).toString()
+      assert.ok(svg.includes('A-61'))
+      assert.equal(calls.find(c => c.op === 'preflight' && c.note === sourceB).location.version,
+        (await vscode.workspace.openTextDocument(vscode.Uri.file(B))).version)
+      assert.deepEqual(calls.filter(c => c.op === 'output'), [{ op: 'output', note: sourceA, file: 'allowed', svg: 'allowed' }])
+      assert.equal(calls.filter(c => c.op === 'closed').length, 1)
+      report.denied = await execute(2)
+      assert.deepEqual(report.denied.warnings.map(w => w.index), [0, 1, 2])
+      assert.equal(calls.filter(c => c.op === 'open').length, 1)
+      assert.deepEqual(await command('permissions'), [])
+      return
     }
     const hover = { kind: 'hover.test.pointer', index: 0, ctrlKey: true }
     await post({ ...hover, action: 'enter' })

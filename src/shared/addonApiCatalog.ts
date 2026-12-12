@@ -1275,6 +1275,36 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     introduced: '#732（API 1.8.0）',
   },
   {
+    id: 'export-preflight',
+    group: 'renderers',
+    title: '按实际围栏来源预检批量输出',
+    layer: 'stable-candidate',
+    endpoints: ['host'],
+    signatures: [
+      {
+        module: 'src/shared/addonExportApi.ts',
+        symbols: ['AddonExportLocation', 'AddonExportPreflightRequest', 'AddonExportNeeds', 'AddonExportOutput'],
+      },
+      {
+        module: 'src/shared/rendererExecution.ts',
+        symbols: ['AddonExecutionJob', 'AddonExecutionInput', 'AddonExecutionStep', 'AddonExecutionResult',
+          'AddonExecutionDiagnostic', 'AddonExecutionFailure'],
+      },
+    ],
+    purpose: '在同一扩展宿主通过 context.exportConverters.register 为围栏转换器声明预检需求，按用户本次确认的范围读取文件或运行已登记的程序。',
+    semantics: {
+      modes: '先检测 context.exportConverters?.supportsPreflight。仅 code-fence 声明可带 preflight；带此回调的转换器选择加入目录 Markdown 和 PDF 的快照输出，不影响旧转换器、单篇 Markdown 与编辑器渲染。',
+      coordinates: '预检与转换使用同一目标、协商后的格式、主题及 location。notePath 是实际包含围栏的笔记；location 给出输出用途、固定版本和 LF 全文中的 UTF-16 行首偏移。预检只声明 reads（最多 128 个引用，每个最多 32768 个码元）、tools（最多 8 个登记名）。',
+      autoRules: '按执行宿主、使用方、来源、目标和操作集中确认缺少的权限，程序还绑定实际身份。勾选只在本批声明过该项的围栏中有效，不写入授权表。读取不产生执行权。运行中新发现的越界依赖仅使用已有许可，不追加弹窗。',
+      lifecycle: '预检不创建转换会话，单次回调默认限时 30 秒。获准后按原会话协议调用 convert，仅此次回调可用 output.read 和 output.run。取消、释放、撤权、来源或提供者失效后不能再交付相关产物。',
+      errors: '取消预检不创建产物。拒绝某项、请求无效、超时或转换失败时保留对应源码并逐位置报告，其他图继续。预检抛错按组件归因；预检后不将申请或授权转交给替补提供者。',
+    },
+    verification: ['test/addonApi/publicApiConsumer.ts', 'test/unit/exportPreflight.test.ts', 'test/unit/addonExportConverters.test.ts',
+      'test/unit/rendererReferences.test.ts', 'test/integration/renderSourceProbe/extension.cjs', 'test/integration/renderSourceProbe/suite.mjs',
+      'test/integration/renderSourceProbe/runProbe.mjs'],
+    introduced: '#806（V16，开发中）',
+  },
+  {
     id: 'runtime-resources',
     group: 'renderers',
     title: '运行资源的安装、迁移与受控读取',

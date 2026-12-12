@@ -13,6 +13,8 @@ import { createTextEditorProvider, VIEW_TYPE } from './host/textEditorProvider'
 import { SettingsService } from './host/settingsService'
 import { createSettingsPage } from './host/settingsPage'
 import { createPermissionWiring } from './host/permissionWiring'
+import { createExportPreflight, registerPreflightProbe } from './host/exportPreflightWiring'
+import { RendererReferences } from './host/rendererReferences'
 import { CssSnippetService } from './host/cssSnippetService'
 import { createSnippetFsPort, createSnippetPageWiring } from './host/cssSnippetWiring'
 import { cssSnippetEnvStamp } from './shared/cssSnippetEnv'
@@ -106,6 +108,11 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
   ))
   registerMarkdownExportCommand(context, VIEW_TYPE, settingsService, addons.exportConverters)
   const permissions = createPermissionWiring(context)
+  if (process.env.VSIDIAN_TEST_HOOKS === '1' && process.env.V16_PREFLIGHT === '1') {
+    registerPreflightProbe(context, addons.exportConverters, createExportPreflight(permissions, {
+      references: new RendererReferences(permissions.service, async () => undefined),
+    }))
+  }
   const settingsPage = createSettingsPage(
     context,
     settingsService,

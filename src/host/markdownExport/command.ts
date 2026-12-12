@@ -24,6 +24,7 @@ const CAN_EXPORT = 'vsidianMarkdownExport.canExport'
 const TITLE = 'command.markdownExport.currentDocument.title'
 const ADDON_FAULT_PHASE_KEYS: Record<AddonExportFaultPhase, MessageKey> = {
   matches: 'host.markdownExport.addonFaultPhaseMatches',
+  preflight: 'host.markdownExport.addonFaultPhasePreflight',
   createSession: 'host.markdownExport.addonFaultPhaseCreateSession',
   convert: 'host.markdownExport.addonFaultPhaseConvert',
   dispose: 'host.markdownExport.addonFaultPhaseDispose',
