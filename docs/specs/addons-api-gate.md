@@ -195,6 +195,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **从渲染诊断定位源码**（V04 / #796、Block Renderers R09，2026-12-12）：旧锚 `6599a450` 可信复验通过，候选仅 `renderers-register` 的 `AddonRendererMountContext` 新增可选 `revealLine` 引起签名文本变化。原调用方式与生效条件不变。由功能提交 `452cfb7bca7f09df6fb66cb13ddd5b2560997143` 独立发射基线（47 条目、7 组、28 个签名模块），复验与十项兼容检查均通过。新增能力列入 Unreleased，保留 9 条发行记录、API 1.8.0 与检查规则。
 
+**程序链缓存身份**（V12 / #802、Block Renderers R10，2026-12-12）：旧锚 `452cfb7b` 复验通过；候选只报告 `AddonExecutionQuery` 与 `AddonExecutionResult` 的签名文本变化，后者在预检与受控执行中共用。可选的 `engineKey` 参与程序版本比对，不改变原调用和权限。由 `493136ba540b5c1d43e5d21aa0dd88b83aec7dd6` 重新发射基线，复验及十项兼容检查通过（47 条目、7 组、28 个签名模块）。保留 API 1.8.0、9 条发行记录和检查器，新增项列入 Unreleased。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
