@@ -26,14 +26,14 @@ async function checkPath(root: string, relative: string, size?: number | 'absent
   }
 }
 
-/** 严格目录用于支持自动发现的资源；存量入口沿用原有目录规则。 */
-export function createRuntimeResourcePort(root: vscode.Uri, strict = false): RuntimeResourcePort {
+/** 内置与组件资源共用目录准入；检查执行机文件，读写仍沿用原存储 URI。 */
+export function createRuntimeResourcePort(root: vscode.Uri): RuntimeResourcePort {
   const uri = (relative: string) => vscode.Uri.joinPath(root, ...relative.split('/'))
   const fs = vscode.workspace.fs
-  const check = (path: string, size?: number | 'absent') => strict ? checkPath(root.fsPath, path, size) : undefined
+  const check = (path: string, size?: number | 'absent') => checkPath(root.fsPath, path, size)
   return {
     fetchBytes: fetchResourceBytes,
-    inspect: strict ? async (path, files, mode) => {
+    async inspect(path, files, mode) {
       // 仅遍历清单列出的目录，未声明项（包括额外目录或可执行文件）使整包失效。
       const children = new Map<string, Set<string>>()
       for (const file of files) {
@@ -55,7 +55,7 @@ export function createRuntimeResourcePort(root: vscode.Uri, strict = false): Run
           throw new Error('resource directory does not match manifest')
         }
       }
-    } : undefined,
+    },
     async stat(path) {
       await check(path)
       try {
@@ -100,6 +100,20 @@ export function createRuntimeResourcePort(root: vscode.Uri, strict = false): Run
   }
 }
 
+/** 复制、改写与删除均合并到同一轮复核；释放监听时也撤销待执行的复核。 */
+export function watchRuntimeResources(directory: string, changed: () => void): { dispose(): void } {
+  const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(directory), '**/*'))
+  let refresh: ReturnType<typeof setTimeout> | undefined
+  const schedule = () => {
+    clearTimeout(refresh)
+    refresh = setTimeout(changed, 150)
+  }
+  watcher.onDidCreate(schedule)
+  watcher.onDidChange(schedule)
+  watcher.onDidDelete(schedule)
+  return { dispose() { clearTimeout(refresh); watcher.dispose() } }
+}
+
 /** 根和首选版本随执行机保存；不接工作区参数、设置同步或迁移包。 */
 export function createAddonResourceSession(
   context: vscode.ExtensionContext, addonId: string, fault: (error: unknown) => void,
@@ -118,14 +132,8 @@ export function createAddonResourceSession(
     host, remote, defaultRoot: context.globalStorageUri.fsPath,
     preferences: context.globalState.get<ResourcePreferences>(key) ?? {},
     save: value => context.globalState.update(key, value),
-    storage: root => createRuntimeResourcePort(vscode.Uri.file(root), true),
-    watch(directory, changed) {
-      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(directory), '**/*'))
-      watcher.onDidCreate(changed)
-      watcher.onDidChange(changed)
-      watcher.onDidDelete(changed)
-      return watcher
-    },
+    storage: root => createRuntimeResourcePort(vscode.Uri.file(root)),
+    watch: watchRuntimeResources,
     async chooseDirectory() {
       const [uri] = await vscode.window.showOpenDialog({
         title: t('host.runtimeFolder', { addonId, host }), canSelectFiles: false, canSelectFolders: true,

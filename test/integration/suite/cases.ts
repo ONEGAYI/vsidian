@@ -1678,6 +1678,63 @@ const TASK_DOC_SECOND_TOGGLED = [
   '',
 ].join('\n')
 
+/** #798：复用 #239 已在隔离 profile 下载、校验并实际加载的两个文件，
+ * 不给 CI 增加网络依赖。可额外提供本地 npm 原包验证 .tgz 入口。 */
+async function checkJiebaMigration(file: string): Promise<void> {
+  const { globalStorageUri } = await vscode.commands.executeCommand<{ globalStorageUri: string }>(
+    'onegayi.vsidian._test.getSnippetEnv')
+  const directory = nodePath.join(vscode.Uri.parse(globalStorageUri).fsPath, 'jieba-wasm', '2.4.0')
+  const folder = await mkdtemp(nodePath.join(wsDir, 'jieba-local-'))
+  const names = ['jieba_rs_wasm.js', 'jieba_rs_wasm_bg.wasm']
+  const stamps = async () => Promise.all(names.map(async name => (await stat(nodePath.join(directory, name))).mtimeMs))
+  const before = await stamps()
+  for (const name of names) {
+    await writeFile(nodePath.join(folder, name), await readFile(nodePath.join(directory, name)))
+  }
+  const engine = (installed: boolean) => waitViewState(file,
+    v => v.jiebaEngine === (installed ? 'jieba' : 'builtin') && v.paint?.textVisible === true)
+  const install = async (localPath: string, expected: 'installed' | 'install-failed', installed = true) => {
+    const patch = { 'editor.wordSegmentSource': 'local', 'editor.wordSegmentJiebaLocalPath': localPath }
+    await vscode.commands.executeCommand(CMD.setSettings, patch)
+    await waitSettings(patch)
+    await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'wordSegment.download' })
+    await poll(`本地安装 ${expected}`, async () => {
+      const state = await vscode.commands.executeCommand<{
+        installed: boolean; status: string; notice: { kind: string } | null
+      }>(CMD.getJiebaState)
+      if (state.status !== 'idle' || !state.notice) return
+      assert(state.installed === installed && state.notice.kind === expected, `本地安装后状态异常：${JSON.stringify(state)}`)
+      return true
+    })
+    await engine(installed)
+  }
+  try {
+    await install(folder, 'installed')
+    await install(nodePath.join(folder, 'missing.tgz'), 'install-failed')
+    assert((await stamps()).every((value, i) => value === before[i]), '合格存量不应被重写')
+    // 文件管理器中混入未知文件，既不能提供代码给 Webview，也不能在修复中误删。
+    const extra = nodePath.join(directory, 'not-in-manifest.tmp')
+    await writeFile(extra, 'keep', { flag: 'wx' })
+    await engine(false)
+    await install(folder, 'install-failed', false)
+    assert(await readFile(extra, 'utf8') === 'keep', '目录修复不得清除用户的其他文件')
+    await rm(extra)
+    await engine(true)
+    // 等长损坏，目录监听应撤销资源。用本地包修复，保持原笔记打开。
+    const wasm = nodePath.join(directory, names[1])
+    const damaged = await readFile(wasm)
+    damaged[0] ^= 1
+    await writeFile(wasm, damaged)
+    await engine(false)
+    const tgz = process.env['VSIDIAN_TEST_JIEBA_TGZ']
+    await install(tgz || folder, 'installed')
+    assert((await readFile(wasm)).equals(await readFile(nodePath.join(folder, names[1]))), '必须恢复原版 WASM')
+    console.log(`[集成测试][#798] 旧目录原位复用、本地目录、失败回退、监听失效与${tgz ? '.tgz' : '目录'}修复通过`)
+  } finally {
+    await vscode.commands.executeCommand(CMD.setSettings, { 'editor.wordSegmentJiebaLocalPath': '' })
+  }
+}
+
 /** 用例表：名称 -> 执行函数 */
 
 export const cases: Array<[string, () => Promise<void>]> = [
@@ -9387,6 +9444,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
         throw new Error(`${(err as Error).message}；宿主 jieba 状态=${JSON.stringify(await jiebaState())}`)
       }
       await expectRejectedDownload(true)
+      await checkJiebaMigration(file)
     } finally {
       await vscode.commands.executeCommand(CMD.setSettings, {
         'editor.wordSegmentEngine': 'builtin', 'editor.wordSegmentSource': 'jsdelivr',

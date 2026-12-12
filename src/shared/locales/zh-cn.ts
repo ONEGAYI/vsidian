@@ -1521,6 +1521,8 @@ export const zhCn: Record<MessageKey, string> = {
   'host.jiebaKept': '已保留原有的 jieba 资源。',
   'host.jiebaBuiltin': '按词移动继续使用内置分词。',
   'host.jiebaOpenFailed': '无法打开 jieba 资源目录：{detail}',
+  'host.jiebaConfirmRemoval': '从 {host} 移除 jieba {version}？分词设置会保留，按词移动将使用内置分词。',
+  'host.jiebaDirectoryChanged': '资源目录未通过校验，已保留所有文件',
   'host.jiebaDeleted': 'jieba 资源已删除，按词移动已恢复使用内置分词。',
   'host.jiebaDeleteFailed': 'jieba 资源删除失败：{detail}。',
   'host.jiebaLoadFailed': 'jieba 加载失败：{detail}。已继续使用内置分词。',

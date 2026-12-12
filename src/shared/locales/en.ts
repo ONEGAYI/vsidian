@@ -1580,6 +1580,8 @@ export const en = {
   'host.jiebaKept': 'The existing jieba resources were kept.',
   'host.jiebaBuiltin': 'Word motion keeps using built-in segmentation.',
   'host.jiebaOpenFailed': 'Could not open the jieba resources folder: {detail}',
+  'host.jiebaConfirmRemoval': 'Remove jieba {version} from {host}? Your settings will be kept. Word motion will use built-in segmentation.',
+  'host.jiebaDirectoryChanged': 'The resource folder failed verification. All files were kept',
   'host.jiebaDeleted': 'jieba resources deleted. Word motion reverted to built-in segmentation.',
   'host.jiebaDeleteFailed': 'Failed to delete jieba resources: {detail}.',
   'host.jiebaLoadFailed': 'Failed to load jieba: {detail}. Built-in segmentation remains active.',
