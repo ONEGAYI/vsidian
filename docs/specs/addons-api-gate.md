@@ -120,6 +120,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **1.8.0 发行重锚（2026-12-03）**：Vsidian 1.14.0 发行通用 Markdown 导出转换器（`exportConverters`）。发布提交 `05d44c8f02d98563f22b51c49e6f0d0e4a6a61b0` 将宿主 `ADDON_API_VERSION` 升至 1.8.0，更新 `export-converters` 条目发行口径与 `introduced`，并追加 1.8.0 发行记录。重锚前检查如实报告 `ADDON_API_VERSION` 声明变更与 `export-converters` `modes` 语义改写两项（`out/test/1.8.0-pre-reanchor.log`）。从该提交重新发射基线（38 条目 / 7 组 / 9 条发行台账 / 23 签名模块）；保留既有接口签名、历史台账和检查规则。
 
+**运行资源接口重锚（2026-12-12，#797）**：功能提交 `2ef61268d31b4dd6b27bba9752302cbc16889733` 在 `AddonSetupContext` 和 `AddonEnableContext` 增加只读可选的 `runtimeResources`，登记稳定面 `runtime-resources`。旧锚 `05d44c8f` 可信复验通过；变更前后比较只有签名文本检查失败（`out/test/v06-check-compat.log`）：`addon-definition` 两个上下文各一处，`themes-register` 与 `export-converters` 共享运行上下文各一处。其他分项通过，旧成员与生效条件均保留。按字节冻结规则从上列已提交对象发射 bootstrap 基线（39 条目、7 组、24 签名模块、9 条发行台账）。不改检查器或已发行记录；宿主 API 仍为 1.8.0，本项列入 Unreleased。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
