@@ -32,6 +32,7 @@ const VALUE_IMPORT_ALLOWED = new Set([
   'src/shared/addonUi',
   'src/shared/addonPasteRules',
   'src/shared/addonExportApi',
+  'src/shared/addonRuntimeResources',
   'src/shared/addonRefViews',
   'src/shared/addonSettingsContextApi',
   'src/shared/officialAddons',

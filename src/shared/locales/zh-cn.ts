@@ -1498,6 +1498,12 @@ export const zhCn: Record<MessageKey, string> = {
   'wordSegment.noticeDeleteFailed': '删除失败：{detail}',
   'wordSegment.noticeLoadFailed': '资源加载失败，已恢复使用内置分词。{detail}',
   /** 宿主通知（下载/删除结果） */
+  'host.runtimeZip': '运行资源包（ZIP）',
+  'host.runtimeFolder': '在 {host} 上为 {addonId} 选择资源存储目录',
+  'host.runtimeImport': '在 {host} 上为 {addonId} 导入运行资源',
+  'host.runtimeExport': '在 {host} 上导出 {addonId} 的运行资源',
+  'host.runtimeRemove': '移除',
+  'host.runtimeConfirm': '从 {host} 移除 {addonId} 的运行资源 {resource} {version}？组件设置将保留。',
   'host.jiebaDownloaded': '已安装 jieba {version}，按词移动已切换为 jieba 词典分词。',
   'host.jiebaDownloadFailed': 'jieba 资源下载失败：{detail}。{fallback}',
   'host.jiebaInstalled': '已从本地安装 jieba {version}，按词移动已切换为 jieba 词典分词。',

@@ -22,6 +22,7 @@ import {
   type AddonStatusKind,
 } from '../../src/shared/addonIdentity'
 import type { AddonApiEntry, AddonApiGroup, AddonApiReleaseRecord } from '../../src/shared/addonApiCatalog'
+import type { AddonResourceManager, AddonResourceManifest, AddonResourceReader } from '../../src/shared/addonRuntimeResources'
 import type { AddonDocNavRequest, AddonDocNavResult, AddonDocNavLocate, AddonDocNavRejection } from '../../src/shared/addonNavApi'
 import type {
   AddonChannelOutcome,
@@ -759,6 +760,23 @@ export type UiShapes = { button: AddonUiButtonDefinition; panel: AddonUiPanelDef
 export type HostContextShapes = {
   setup: AddonSetupContext
   enable: AddonEnableContext
+}
+
+export const resourceManagerPinned: Equals<AddonSetupContext['runtimeResources'], AddonResourceManager | undefined> = true
+export const resourceReaderPinned: Equals<AddonEnableContext['runtimeResources'], AddonResourceReader | undefined> = true
+
+export function manageResources(context: AddonSetupContext, manifests: readonly AddonResourceManifest[]) {
+  const resources = context.runtimeResources
+  if (!resources?.register(manifests).ok) return
+  context.channel.handle('resources.check', () => resources.check())
+  context.channel.handle('resources.prepare', () => resources.download())
+  context.channel.handle('resources.import', () => resources.importZip())
+  context.channel.handle('resources.export', () => resources.exportZip())
+}
+
+export async function consumeModel(context: AddonEnableContext): Promise<Uint8Array | undefined> {
+  const result = await context.runtimeResources?.read('model', 'data.bin')
+  return result?.ok ? result.value.bytes : undefined
 }
 
 export const exportConvertersPinned: Equals<AddonEnableContext['exportConverters'], AddonExportConvertersContextApi> = true

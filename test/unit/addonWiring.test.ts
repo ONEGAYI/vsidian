@@ -3,10 +3,18 @@
 // tag，@keyword: 不是 workbench.extensions.search 的合法修饰符（整串被当
 // 字面文本搜索，结果恒为空）。经 vi.mock('vscode') 装配真实
 // createAddonWiring，钉住 openSearch 传给宿主命令的查询串。
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdtemp, mkdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { sha256Hex } from '../../src/host/runtimeResourceService'
+import type { AddonResourceManager, AddonResourceReader, AddonResourceState } from '../../src/shared/addonRuntimeResources'
 
 const vscodeMock = vi.hoisted(() => ({
   getExtension: vi.fn(),
+  open: vi.fn(), save: vi.fn(), warn: vi.fn(),
+  resourceReads: vi.fn(),
+  watchers: new Set<() => void>(),
   commands: {
     registerCommand: vi.fn(() => ({ dispose: () => {} })),
     executeCommand: vi.fn((_command: string, _arg?: unknown) => Promise.resolve()),
@@ -21,8 +29,12 @@ vi.mock('vscode', () => {
     toString: () => `file://${path}`,
   })
   return {
+    env: { remoteName: undefined },
     commands: vscodeMock.commands,
     window: {
+      showOpenDialog: vscodeMock.open,
+      showSaveDialog: vscodeMock.save,
+      showWarningMessage: vscodeMock.warn,
       createOutputChannel: () => ({ appendLine: () => {}, show: () => {}, dispose: () => {} }),
       onDidChangeActiveColorTheme: () => ({ dispose: () => {} }),
       activeColorTheme: { kind: 1 },
@@ -32,18 +44,28 @@ vi.mock('vscode', () => {
       workspaceFolders: undefined,
       workspaceFile: undefined,
       fs: {
-        readFile: async () => new Uint8Array(),
-        writeFile: async () => {},
-        delete: async () => {},
+        readFile: ({ fsPath }: { fsPath: string }) => {
+          vscodeMock.resourceReads(fsPath)
+          return readFile(fsPath)
+        },
+        writeFile: ({ fsPath }: { fsPath: string }, data: Uint8Array) => writeFile(fsPath, data),
+        delete: ({ fsPath }: { fsPath: string }) => rm(fsPath, { recursive: true }),
+        stat: async ({ fsPath }: { fsPath: string }) => stat(fsPath).catch(error => {
+          if (error.code === 'ENOENT') error.code = 'FileNotFound'
+          throw error
+        }),
+        rename: (from: { fsPath: string }, to: { fsPath: string }) => rename(from.fsPath, to.fsPath),
         readDirectory: async () => [],
-        createDirectory: async () => {},
+        createDirectory: ({ fsPath }: { fsPath: string }) => mkdir(fsPath, { recursive: true }),
       },
-      createFileSystemWatcher: () => ({
-        onDidCreate: () => ({ dispose: () => {} }),
-        onDidChange: () => ({ dispose: () => {} }),
-        onDidDelete: () => ({ dispose: () => {} }),
-        dispose: () => {},
-      }),
+      createFileSystemWatcher: () => {
+        const callbacks = new Set<() => void>()
+        const listen = (fn: () => void) => { callbacks.add(fn); vscodeMock.watchers.add(fn) }
+        return {
+          onDidCreate: listen, onDidChange: listen, onDidDelete: listen,
+          dispose: () => callbacks.forEach(fn => vscodeMock.watchers.delete(fn)),
+        }
+      },
     },
     RelativePattern: class {
       constructor(public base: unknown, public pattern: string) {}
@@ -74,7 +96,7 @@ function memoryStorage(): SettingsStorage {
 }
 
 /** 构造真实 wiring：context 用内存 Memento 假件，hostSettings 用真实服务 */
-function makeWiring() {
+function makeWiring(root = '/test/storage') {
   const memento = () => {
     const map = new Map<string, unknown>()
     return { get: (key: string) => map.get(key), update: async (key: string, value: unknown) => { map.set(key, value) } }
@@ -83,7 +105,7 @@ function makeWiring() {
     subscriptions: [] as Array<{ dispose(): void }>,
     globalState: memento(),
     workspaceState: memento(),
-    globalStorageUri: { scheme: 'file', path: '/test/storage', fsPath: '/test/storage', toString: () => 'file:///test/storage' },
+    globalStorageUri: { scheme: 'file', path: root, fsPath: root, toString: () => 'file://' + root },
     extensionUri: { scheme: 'file', path: '/test/ext', fsPath: '/test/ext', toString: () => 'file:///test/ext' },
   }
   return createAddonWiring(context as never, new SettingsService(memoryStorage()))
@@ -200,5 +222,253 @@ describe('编辑器组件通道按页面代次投递', () => {
         addonId: 'fixture.demo', generation: 1, requestId, topic: 'test', payload: null } })
       expect(dispatch).toHaveBeenCalledTimes(2)
     } finally { wiring.dispose(); dispatch.mockRestore() }
+  })
+})
+
+describe('运行资源：公开 setup/enable 经真实目录和 ZIP（#797）', () => {
+  const id = 'fixture.offline'
+  const target = { resource: 'engine', version: '2' }
+  const previous = { resource: 'engine', version: '1' }
+  const bytes = Buffer.from('good')
+  const file = { name: 'data/model', size: bytes.length, sha256: sha256Hex(bytes) }
+  const source = { id: 'cdn', urls: { [file.name]: 'https://fixture.invalid/model' } }
+  const manifest = { ...target, compatible: true, platform: 'any', arch: 'any', files: [file], sources: [source] }
+  const manifests = [
+    manifest, { ...manifest, ...previous }, { ...manifest, resource: 'font' },
+    { ...manifest, version: '0', compatible: false }, { ...manifest, version: '3', arch: 'other' },
+  ]
+  let root: string
+  let wiring: ReturnType<typeof makeWiring>
+  let manager: AddonResourceManager
+  let reader: AddonResourceReader | undefined
+  const states: AddonResourceState[] = []
+  const directory = (version: string, base = root) => join(base, 'runtime-resources', id, 'engine', version)
+  const fsUri = (fsPath: string) => ({ scheme: 'file', fsPath, path: fsPath })
+  function enable(enabled: boolean) {
+    wiring.page.handleSettingsMessage({ postMessage: async () => true } as never, { kind: 'addons.setEnabled', addonId: id, enabled })
+  }
+  function register(owner = id) {
+    const registration = wiring.exports.registerAddon({ id: owner }, {
+      setup(context) {
+        manager = context.runtimeResources!
+        manager.onChanged(state => states.push(state))
+        manager.register(manifests)
+      },
+      enable(context) { reader = context.runtimeResources },
+    })
+    expect(registration.ok).toBe(true)
+    expect(manager?.register).toBeTypeOf('function')
+    return registration
+  }
+  async function copy(version: string, base = root) {
+    const dir = directory(version, base)
+    await mkdir(join(dir, 'data'), { recursive: true })
+    await writeFile(join(dir, file.name), bytes)
+  }
+  function notify() { for (const changed of vscodeMock.watchers) changed() }
+  const current = () => states.at(-1)?.versions.find(row => row.resource === 'engine' && row.selected)?.version
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'vsidian-resources-'))
+    reader = undefined
+    states.length = 0
+    vscodeMock.getExtension.mockImplementation((addonId: string) => ({
+      id: addonId, extensionUri: { fsPath: '/addons/offline' },
+      packageJSON: { vsidianAddon: { manifestVersion: 1, api: '^1.8.0' } },
+    }))
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('unexpected network') })
+    wiring = makeWiring(root)
+  })
+  afterEach(async () => {
+    wiring.dispose()
+    vscodeMock.getExtension.mockReset()
+    vi.restoreAllMocks()
+    await rm(root, { recursive: true, force: true })
+    expect(vscodeMock.watchers.size).toBe(0)
+  })
+
+  it('启动识别、运行中复制、半包和不兼容，保留手选旧版且逐次验读', async () => {
+    await copy('1')
+    await copy('0')
+    await copy('3')
+    await mkdir(directory('2'), { recursive: true })
+    const registration = register()
+    await vi.waitFor(() => expect(current()).toBe('1'))
+    expect(states.at(-1)?.versions.map(row => row.status)).toEqual(['invalid', 'ready', 'missing', 'incompatible', 'incompatible'])
+    await copy('2')
+    notify()
+    await vi.waitFor(() => expect(current()).toBe('2'))
+    expect(await manager.select(previous)).toMatchObject({ ok: true })
+    expect(current()).toBe('1')
+    registration.dispose?.()
+    register()
+    await vi.waitFor(() => expect(vscodeMock.watchers.size).toBeGreaterThan(0))
+    expect(await reader!.read('engine', file.name)).toMatchObject({ ok: true, value: { version: '1' } })
+    expect(await reader!.read('engine', '../outside')).toMatchObject({ ok: false })
+    await writeFile(join(directory('1'), file.name), 'fake')
+    expect(await reader!.read('engine', file.name)).toMatchObject({ ok: true, value: { version: '2' } })
+    await writeFile(join(directory('2'), 'extra.exe'), 'not-declared')
+    expect(await reader!.read('engine', file.name)).toMatchObject({ ok: false })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('普通停用仍可预下载每类首选，旧句柄、在途读取及其他组件均无权', async () => {
+    enable(false)
+    const registration = register()
+    expect(reader).toBeUndefined()
+    vi.mocked(fetch).mockImplementation(async () => new Response(bytes))
+    const onProgress = vi.fn()
+    expect(await manager.download(undefined, { onProgress })).toMatchObject({ ok: true })
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(onProgress).toHaveBeenCalledTimes(2)
+    enable(true)
+    const old = reader!
+    expect(await old.read('engine', file.name)).toMatchObject({ ok: true })
+    const pending = old.read('engine', file.name)
+    enable(false)
+    enable(true)
+    expect(await pending).toEqual({ ok: false, reason: 'released' })
+    expect(await old.read('engine', file.name)).toEqual({ ok: false, reason: 'released' })
+    const oldManager = manager
+    registration.dispose?.()
+    expect(await oldManager.check()).toEqual({ ok: false, reason: 'released' })
+    register('fixture.other')
+    expect(await reader!.read('engine', file.name)).toMatchObject({ ok: false })
+  })
+
+  it('下载取消保留原版本，自定义来源不能跳过 HTTPS 和摘要校验', async () => {
+    await copy('1')
+    register()
+    const source = { baseUrl: 'https://fixture.invalid/custom/' }
+    const controller = new AbortController()
+    vi.mocked(fetch).mockImplementation(async () => new Response(bytes))
+    const cancelled = await manager.download(target, {
+      source, signal: controller.signal, onProgress: () => controller.abort(),
+    })
+    expect(cancelled).toEqual({ ok: false, reason: 'cancelled' })
+    expect(fetch).toHaveBeenCalledWith(source.baseUrl + file.name, expect.anything())
+    expect(await manager.download(target, { source: { baseUrl: 'http://fixture.invalid/' } }))
+      .toEqual({ ok: false, reason: 'download-failed' })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    vi.mocked(fetch).mockImplementation(async () => new Response('fake'))
+    expect(await manager.download(target, { source: 'cdn' })).toEqual({ ok: false, reason: 'download-failed' })
+    expect(await reader!.read('engine', file.name)).toMatchObject({ ok: true, value: { version: '1' } })
+    await expect(stat(directory('2'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('清单整批拒绝并可更正；首次来源失败换源，不采信登记后的篡改', async () => {
+    wiring.exports.registerAddon({ id }, {
+      setup(context) { manager = context.runtimeResources! },
+      enable(context) { reader = context.runtimeResources },
+    })
+    const bad = [
+      { ...manifest, version: '../evil' },
+      { ...manifest, resource: 'ENGINE' },
+      { ...manifest, ...previous, files: [file, { ...file, name: 'data' }] },
+      { ...manifest, ...previous, files: [{ ...file, name: '../evil' }] },
+    ]
+    for (const item of bad) {
+      expect(manager.register([manifest, item])).toEqual({ ok: false, reason: 'invalid-manifest' })
+    }
+    const first = { id: 'release', urls: { [file.name]: 'https://fixture.invalid/release' } }
+    expect(manager.register([{ ...manifest, sources: [first, source] }])).toMatchObject({ ok: true })
+    first.urls[file.name] = 'https://other.invalid/mutated'
+    vi.mocked(fetch).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(new Response(bytes))
+    expect(await manager.download(target)).toMatchObject({ ok: true })
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual(['https://fixture.invalid/release', source.urls[file.name]])
+    expect(await reader!.read('engine', file.name)).toMatchObject({ ok: true })
+  })
+
+  it('不以修复为名删除目录内未声明的数据；故障暂停撤回监听及资源操作', async () => {
+    await copy('2')
+    const unknown = join(directory('2'), 'keep.txt')
+    await writeFile(unknown, 'preserve')
+    register()
+    vi.mocked(fetch).mockImplementation(async () => new Response(bytes))
+    expect(await manager.download(target)).toMatchObject({ ok: false })
+    expect(await readFile(unknown, 'utf8')).toBe('preserve')
+    const old = reader!
+    old.onChanged(() => { throw new Error('fixture fault') })
+    await copy('1')
+    await manager.check()
+    expect(await old.read('engine', file.name)).toEqual({ ok: false, reason: 'released' })
+    expect(await manager.check()).toEqual({ ok: false, reason: 'released' })
+    expect(vscodeMock.watchers.size).toBe(0)
+  })
+
+  it('注册已释放，迟到的 ZIP 选择结果不能再读取文件', async () => {
+    const registration = register()
+    const path = join(root, 'late.zip')
+    await writeFile(path, bytes)
+    vscodeMock.open.mockImplementationOnce(async () => {
+      registration.dispose?.()
+      return [fsUri(path)]
+    })
+    expect(await manager.importZip()).toEqual({ ok: false, reason: 'released' })
+    expect(vscodeMock.resourceReads).not.toHaveBeenCalledWith(path)
+  })
+
+  it('单包与全量 ZIP 可脱机搬运；目录更改与移除由用户确认，未批准内容不导出', async () => {
+    await copy('1')
+    await copy('2')
+    const zip = join(root, 'one.zip')
+    const all = join(root, 'all.zip')
+    const custom = join(root, 'custom')
+    await mkdir(custom)
+    register()
+    vscodeMock.save.mockResolvedValueOnce(fsUri(zip)).mockResolvedValueOnce(fsUri(all))
+    expect(await manager.exportZip(previous)).toMatchObject({ ok: true })
+    expect(await manager.exportZip()).toMatchObject({ ok: true })
+    expect((await readFile(all)).includes(Buffer.from(root))).toBe(false)
+    vscodeMock.open.mockResolvedValueOnce([fsUri(custom)])
+    expect(await manager.chooseDirectory()).toMatchObject({ ok: true, value: { directory: join(custom, 'runtime-resources', id) } })
+    expect(current()).toBeUndefined()
+    vscodeMock.open.mockResolvedValueOnce([fsUri(zip)]).mockResolvedValueOnce([fsUri(all)])
+    expect(await manager.importZip()).toMatchObject({ ok: true })
+    expect(current()).toBe('1')
+    expect(await manager.importZip()).toMatchObject({ ok: true })
+    expect(current()).toBe('2')
+    expect(await manager.openDirectory(target)).toMatchObject({ ok: true })
+    expect(vscodeMock.commands.executeCommand).toHaveBeenCalledWith('revealFileInOS', expect.objectContaining({
+      fsPath: expect.stringMatching(/engine[\\/]2$/),
+    }))
+    vscodeMock.warn.mockResolvedValueOnce(undefined).mockImplementationOnce(async (_text, _options, confirm) => confirm)
+    expect(await manager.remove(target)).toEqual({ ok: false, reason: 'cancelled' })
+    expect(current()).toBe('2')
+    expect(await manager.remove(target)).toMatchObject({ ok: true })
+    expect(current()).toBe('1')
+    expect(await readFile(join(directory('2'), file.name))).toEqual(bytes)
+    expect(await manager.chooseDirectory('default')).toMatchObject({ ok: true })
+    expect(current()).toBe('2')
+    register('fixture.other')
+    vscodeMock.open.mockResolvedValueOnce([fsUri(zip)])
+    expect(await manager.importZip()).toEqual({ ok: false, reason: 'invalid-package' })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('越界 ZIP、摘要损坏及链接目录不能提供文件，导入整包先全检', async () => {
+    await copy('1')
+    await copy('2')
+    register()
+    const archive = join(root, 'transfer.zip')
+    vscodeMock.save.mockResolvedValueOnce(fsUri(archive))
+    expect(await manager.exportZip()).toMatchObject({ ok: true })
+    const original = await readFile(archive)
+    await rm(directory('1'), { recursive: true })
+    await rm(directory('2'), { recursive: true })
+    for (const hit of [original.indexOf(Buffer.from(id)), original.lastIndexOf(bytes), original.lastIndexOf(Buffer.from(id))]) {
+      expect(hit).toBeGreaterThan(0)
+      const broken = Buffer.from(original)
+      broken.write('../', hit)
+      await writeFile(archive, broken)
+      vscodeMock.open.mockResolvedValueOnce([fsUri(archive)])
+      expect(await manager.importZip()).toMatchObject({ ok: false, reason: 'invalid-package' })
+      await expect(stat(directory('2'))).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    await copy('1')
+    await symlink(directory('1'), directory('2'), 'junction')
+    expect(await manager.select(target)).toMatchObject({ ok: false })
+    expect(await manager.exportZip(target)).toMatchObject({ ok: false })
+    expect(fetch).not.toHaveBeenCalled()
   })
 })

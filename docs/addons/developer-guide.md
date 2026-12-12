@@ -144,6 +144,7 @@ function observePageLocale(
 | 设置 | 定义、读写、作用范围、设置页 | `ctx.settings.*` | 宿主 |
 | 渲染提供者 | 代码块渲染候选与自动接管 | `sdk.renderers.register` | 编辑器页 |
 | 渲染提供者（1.8.0） | 通用 Markdown 导出的嵌入图稿和围栏图形转换 | `ctx.exportConverters.register` | 宿主 |
+| 渲染提供者（开发中） | 预下载和离线搬运运行资源，按名读文件 | `ctx.runtimeResources` | 宿主 |
 | 命令/菜单/界面 | 命令、菜单项、按钮、面板 | `sdk.commands` / `sdk.menus` / `sdk.ui` | 编辑器页 |
 | 粘贴转换 | 声明式粘贴规则：来源特化元素恢复为 Markdown 结构 | `ctx.paste.registerRules`（enable 生命周期） | 宿主 |
 | 页面 SDK（引用） | 只读引用浮窗请求与本次请求关闭句柄 | `sdk.refViews.requestPopup` | 编辑器页 |
@@ -298,6 +299,41 @@ if (context) {
 ```
 
 平台展开原生 `details`，只高亮一个落点并按需提示。异步创建控件时保留收到的 `target`，不要复制或改用稍后读到的其他目标。非当前目标、重复确认、页外或尚未显示的元素返回 `false`；未就绪的控件挂好后可重试。再次主动跳转同一键会收到新对象。见[完整声明](api-reference.md#page-settings-navigation)和[自绘页消费夹具](../../test/fixtures/addon-v02/addon/settingsContextSettings.ts)。
+
+## 3.5 预备运行资源，按需读文件（开发中）
+
+组件停用时也可预下载。用 `setup` 管理，只有当前 `enable` 可以读取文件内容。两处都先检查可选能力；已发行的 API 1.8.0 尚无此入口。下面的离线样例只需一个内容为 `abc` 的三字节文件。
+
+```ts
+setup(ctx) {
+  const resources = ctx.runtimeResources
+  if (!resources) return
+  const registration = resources.register([{
+    resource: 'model', version: '1', compatible: true, platform: 'any', arch: 'any',
+    files: [{ name: 'data.bin', size: 3, sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' }],
+  }])
+  if (!registration.ok) return
+  ctx.channel.handle('model.status', () => resources.check())
+  ctx.channel.handle('model.import', () => resources.importZip())
+},
+enable(ctx) {
+  const resources = ctx.runtimeResources
+  if (!resources) return
+  resources.onChanged(() => refreshVisibleModels())
+  ctx.channel.handle('model.render', async () => {
+    const result = await resources.read('model', 'data.bin')
+    return result.ok ? renderModel(result.value.bytes) : { reason: result.reason }
+  })
+}
+```
+
+`refreshVisibleModels` 与 `renderModel` 是组件自己的刷新、渲染逻辑。宿主通道返回 JSON，不把文件路径当作 Webview 资源地址。
+
+- **复制目录**：`check()` 的成功结果中，`value.directory` 是执行机的组件专属目录。把文件复制到其下的 `model/1/data.bin`。启动扫描和运行期监听都不联网。用 `onChanged` 订阅变化，用 `check` 主动复查；`versions` 列出每版状态，`selected` 为当前可读版本。只有清单中列出的普通文件可用，不能带额外文件或链接。
+- **兼容与切换**：一次登记所有版本，同一资源按推荐顺序排列，平台和架构分别以 Node 的 `process.platform`、`process.arch` 或 `any` 表示。版本号是精确标识，不排序。用 `select({ resource: 'model', version: '1' })` 选择已装兼容版。首选失效时使用下一可用版本，修复后恢复首选。资源名、版本及每段文件名使用英文字母、数字、下划线、连字符或 `@`，非首位还可含点和加号；目录分隔符用 `/`。避免 Windows 保留名、尾点和大小写冲突。
+- **预下载**：给清单加 `sources: [{ id: 'cdn', urls: { 'data.bin': 'https://example.org/model/data.bin' } }]`。只在用户操作后调用 `download()`，按声明顺序尝试来源，预取各资源首个兼容版。单包用 `download(target, { source: 'cdn', signal, onProgress })`；自定义源传 `source: { baseUrl }`，宿主在 HTTPS 目录下追加文件名。来源只能提供字节，安装依据始终来自组件随代码提供的锁定清单。失败或取消时按返回的 `reason` 显示重试、导入或现有版本。
+- **单包与整包**：`exportZip(target)` 导出指定版本，`exportZip()` 导出本组件全部可用版本。目标机用 `importZip()` 选择原 ZIP，不要解压后重新压缩。平台只接收自身的标准 ZIP32 存储格式（上限 512 MiB），整批通过路径、大小、摘要和完整性检查后逐版暂存提交。迁移物不含源地址、绝对路径、授权、缓存或偏好。
+- **机器范围**：`chooseDirectory()` 由用户在执行机选存储根，其下使用 `runtime-resources/<组件 ID>`；`chooseDirectory('default')` 恢复默认，不搬动原文件。`openDirectory()` 打开组件目录，传目标打开已校验的版本目录。`remove(target)` 会请求用户确认。Remote SSH 下在远端管理，请显示 `host`、`remote` 和 `directory`，不要把本机路径发给远端。
 
 ## 4. 视图身份与扩展槽（契约）
 

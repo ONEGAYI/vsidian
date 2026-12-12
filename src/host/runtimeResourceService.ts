@@ -1,19 +1,16 @@
 // 宿主运行资源（#791）：只有受信清单决定写哪些文件、写到哪里。
 // 来源只提供字节；解包适配器不能向安装器传入新的校验依据或落盘路径。
 import { createHash, randomUUID } from 'node:crypto'
+import type { AddonResourceFile } from '../shared/addonRuntimeResources'
 
-export interface RuntimeResourceFile {
-  readonly name: string
-  readonly size: number
-  readonly sha256: string
-}
+export type RuntimeResourceFile = AddonResourceFile
 
 export interface RuntimeResourceManifest {
   /** 由宿主绑定，不能取自下载物或页面消息。内置资源保留原 globalStorage 路径。 */
   readonly owner: 'builtin' | { readonly addonId: string }
   readonly resource: string
   readonly version: string
-  readonly platform: NodeJS.Platform | 'any'
+  readonly platform: string
   readonly arch: string
   readonly files: readonly RuntimeResourceFile[]
 }
@@ -38,7 +35,9 @@ export interface RuntimeResourceTask {
 export interface RuntimeResourcePort {
   fetchBytes(url: string, limit: number, signal?: AbortSignal): Promise<Uint8Array>
   stat(path: string): Promise<boolean>
-  read(path: string): Promise<Uint8Array>
+  read(path: string, expectedSize?: number): Promise<Uint8Array>
+  /** 从目录自动发现资源时，还需排除清单外文件和链接。 */
+  inspect?(directory: string, files: readonly RuntimeResourceFile[], mode?: 'repair'): Promise<void>
   write(path: string, bytes: Uint8Array): PromiseLike<void>
   mkdirp(path: string): PromiseLike<void>
   rmdir(path: string): PromiseLike<void>
@@ -50,28 +49,28 @@ export function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-function verifyFile(file: RuntimeResourceFile, bytes: Uint8Array): void {
+export function verifyResourceFile(file: RuntimeResourceFile, bytes: Uint8Array): void {
   if (bytes.length !== file.size) {
     throw new Error(`${file.name}: size ${bytes.length} != manifest ${file.size}`)
   }
   if (sha256Hex(bytes) !== file.sha256) throw new Error(`${file.name}: sha256 mismatch`)
 }
 
-function assertSegment(value: string): void {
-  if (!/^[a-zA-Z0-9_@-][a-zA-Z0-9_@.+-]*$/.test(value) || value.endsWith('.') ||
+export function assertResourceSegment(value: string): void {
+  if (typeof value !== 'string' || !/^[a-zA-Z0-9_@-][a-zA-Z0-9_@.+-]*$/.test(value) || value.endsWith('.') ||
       /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(value)) {
     throw new Error('invalid resource path')
   }
 }
 
-function checkedUrl(value: string | undefined): string {
+export function checkedResourceUrl(value: string | undefined): string {
   if (!value || new URL(value).protocol !== 'https:') throw new Error('invalid HTTPS resource source')
   return value
 }
 
 /** 不相信 Content-Length（可能缺失、压缩或与响应不一致），按实际输出限流。 */
 export async function fetchResourceBytes(url: string, limit: number, signal?: AbortSignal): Promise<Uint8Array> {
-  const response = await fetch(checkedUrl(url), { signal })
+  const response = await fetch(checkedResourceUrl(url), { signal })
   if (!response.ok || !response.body || (response.url && new URL(response.url).protocol !== 'https:')) {
     await response.body?.cancel()
     throw new Error(`HTTP ${response.status}`)
@@ -92,6 +91,34 @@ export async function fetchResourceBytes(url: string, limit: number, signal?: Ab
   return Buffer.concat(chunks, length)
 }
 
+export function runtimeTargetMatches({ platform, arch }: Pick<RuntimeResourceManifest, 'platform' | 'arch'>): boolean {
+  return (platform === 'any' || platform === process.platform) && (arch === 'any' || arch === process.arch)
+}
+
+/** 大小写冲突和同名文件/目录即使在 Linux 上也拒绝，保证目录可搬运。 */
+export function checkedResourceFiles(files: readonly RuntimeResourceFile[]): RuntimeResourceFile[] {
+  const names = new Set<string>()
+  const paths = new Map<string, string>()
+  if (!Array.isArray(files) || !files.length) throw new Error('empty resource manifest')
+  return files.map(({ name, size, sha256 }) => {
+    let path = ''
+    for (const segment of name.split('/')) {
+      assertResourceSegment(segment)
+      path = path ? path + '/' + segment : segment
+      const key = path.toLowerCase()
+      if (names.has(key) || (paths.has(key) && (paths.get(key) !== path || path === name))) {
+        throw new Error('conflicting resource paths')
+      }
+      paths.set(key, path)
+    }
+    if (!Number.isSafeInteger(size) || size < 0 || typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
+      throw new Error('invalid resource manifest')
+    }
+    names.add(name.toLowerCase())
+    return { name, size, sha256 }
+  })
+}
+
 /** 每个实例只负责一个使用方的一份锁版清单；来源、进度与取消属于单次操作。 */
 export class RuntimeResourceService {
   readonly directory: string
@@ -100,38 +127,38 @@ export class RuntimeResourceService {
   private readonly version: string
 
   constructor(private readonly port: RuntimeResourcePort, manifest: RuntimeResourceManifest) {
-    const { owner, resource, version, platform, arch } = manifest
-    if ((platform !== 'any' && platform !== process.platform) || (arch !== 'any' && arch !== process.arch)) {
+    const { owner, resource, version } = manifest
+    if (!runtimeTargetMatches(manifest)) {
       throw new Error('incompatible resource target')
     }
-    if (owner !== 'builtin') assertSegment(owner.addonId)
-    assertSegment(resource)
-    assertSegment(version)
+    if (owner !== 'builtin') assertResourceSegment(owner.addonId)
+    assertResourceSegment(resource)
+    assertResourceSegment(version)
     this.base = owner === 'builtin' ? resource : `runtime-resources/${owner.addonId}/${resource}`
     this.directory = `${this.base}/${version}`
     this.version = version
-    // 快照隔离异步下载期间的变动；大小写冲突即使在 Linux 上也拒绝。
-    const names = new Set<string>()
-    if (!manifest.files.length) throw new Error('empty resource manifest')
-    this.files = manifest.files.map(({ name, size, sha256 }) => {
-      name.split('/').forEach(assertSegment)
-      if (names.has(name.toLowerCase()) || !Number.isSafeInteger(size) || size < 0 || !/^[a-f0-9]{64}$/.test(sha256)) {
-        throw new Error('invalid resource manifest')
-      }
-      names.add(name.toLowerCase())
-      return { name, size, sha256 }
-    })
+    this.files = checkedResourceFiles(manifest.files)
   }
 
   async verify(): Promise<boolean> {
     try {
-      for (const file of this.files) {
-        verifyFile(file, await this.port.read(`${this.directory}/${file.name}`))
-      }
+      await this.readVerified([])
       return true
     } catch {
       return false
     }
+  }
+
+  /** 精确读取时重新验证整份清单，只保留要求的字节，不发放路径或长期句柄。 */
+  async readVerified(names?: readonly string[]): Promise<Map<string, Uint8Array>> {
+    const result = new Map<string, Uint8Array>()
+    await this.port.inspect?.(this.directory, this.files)
+    for (const file of this.files) {
+      const bytes = await this.port.read(`${this.directory}/${file.name}`, file.size)
+      verifyResourceFile(file, bytes)
+      if (names === undefined || names.includes(file.name)) result.set(file.name, bytes)
+    }
+    return result
   }
 
   async openDirectory(): Promise<boolean> {
@@ -143,11 +170,11 @@ export class RuntimeResourceService {
   async download(source: RuntimeResourceSource, task: RuntimeResourceTask = {}): Promise<string> {
     task.signal?.throwIfAborted()
     if (source.kind === 'archive') {
-      const bytes = await this.port.fetchBytes(checkedUrl(source.url), source.maxBytes, task.signal)
+      const bytes = await this.port.fetchBytes(checkedResourceUrl(source.url), source.maxBytes, task.signal)
       task.signal?.throwIfAborted()
       return this.install(source.extract(bytes), task)
     }
-    const urls = this.files.map(file => checkedUrl(source.urls.get(file.name)))
+    const urls = this.files.map(file => checkedResourceUrl(source.urls.get(file.name)))
     return this.stage((file, index) => this.port.fetchBytes(urls[index], file.size, task.signal), task)
   }
 
@@ -172,15 +199,16 @@ export class RuntimeResourceService {
         signal?.throwIfAborted()
         const bytes = await read(file, index)
         signal?.throwIfAborted()
-        verifyFile(file, bytes)
+        verifyResourceFile(file, bytes)
         const path = `${stage}/${file.name}`
         if (file.name.includes('/')) await this.port.mkdirp(path.slice(0, path.lastIndexOf('/')))
         await this.port.write(path, bytes)
         signal?.throwIfAborted()
-        verifyFile(file, await this.port.read(path))
+        verifyResourceFile(file, await this.port.read(path, file.size))
         onProgress?.({ completed: index + 1, total: this.files.length })
       }
       signal?.throwIfAborted()
+      await this.port.inspect?.(stage, this.files)
       await this.commit(stage, signal)
       return this.version
     } finally {
@@ -195,7 +223,12 @@ export class RuntimeResourceService {
     signal?.throwIfAborted()
     if (reusable) return
     const backup = `${this.base}/.previous-${randomUUID()}`
-    if (exists) await this.port.rename(this.directory, backup)
+    if (exists) {
+      // 可修补缺文件的半包，但清单外文件不能随旧目录被递归清理。
+      await this.port.inspect?.(this.directory, this.files, 'repair')
+      signal?.throwIfAborted()
+      await this.port.rename(this.directory, backup)
+    }
     try {
       signal?.throwIfAborted()
       // 唯一提交点。之后到达的取消不改变已提交的结果。

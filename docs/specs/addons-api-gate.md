@@ -122,6 +122,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **组件设置跳转重锚（V08 / #792，2026-12-12）**：功能提交 `51b5e30a7219055401e38587fcdcddfdbe06d1f5` 在 `VsidianAddonPageSdk` 增加可选 `settingsNavigation`，在 `AddonSettingsContextFacet` 增加可选 `revealTarget`。旧锚点 `05d44c8f` 可信复验通过，重锚前仅这两处声明触发 `signature-declaration-changed`（`out/test/v08/preanchor.json`）。按字节冻结规则从功能提交重新发射，新增 `page-settings-navigation` 条目，共 39 条目、7 组、23 签名模块。保留原有调用、9 条版本记录和检查规则；宿主 API 仍为 1.8.0，新能力记入 Unreleased。
 
+**运行资源接口重锚（2026-12-12，#797）**：功能提交 `2ef61268d31b4dd6b27bba9752302cbc16889733` 在 `AddonSetupContext` 和 `AddonEnableContext` 增加只读可选的 `runtimeResources`，登记稳定面 `runtime-resources`。旧锚 `05d44c8f` 可信复验通过；变更前后比较只有签名文本检查失败（`out/test/v06-check-compat.log`）：`addon-definition` 两个上下文各一处，`themes-register` 与 `export-converters` 共享运行上下文各一处。其他分项通过，旧成员与生效条件均保留。按字节冻结规则从上列已提交对象发射 bootstrap 基线（39 条目、7 组、24 签名模块、9 条发行台账）。不改检查器或已发行记录；宿主 API 仍为 1.8.0，本项列入 Unreleased。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：

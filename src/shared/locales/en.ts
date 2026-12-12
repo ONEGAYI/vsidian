@@ -1557,6 +1557,12 @@ export const en = {
   'wordSegment.noticeDeleteFailed': 'Delete failed: {detail}',
   'wordSegment.noticeLoadFailed': 'Failed to load resources; built-in segmentation is active. {detail}',
   /** 宿主通知（下载/删除结果） */
+  'host.runtimeZip': 'Runtime resources (ZIP)',
+  'host.runtimeFolder': 'Choose where to store resources for {addonId} on {host}',
+  'host.runtimeImport': 'Import resources for {addonId} on {host}',
+  'host.runtimeExport': 'Export resources for {addonId} on {host}',
+  'host.runtimeRemove': 'Remove',
+  'host.runtimeConfirm': 'Remove {resource} {version} for {addonId} from {host}? Your add-on settings will be kept.',
   'host.jiebaDownloaded': 'Installed jieba {version}. Word motion now uses jieba.',
   'host.jiebaDownloadFailed': 'Failed to download jieba resources: {detail}. {fallback}',
   'host.jiebaInstalled': 'Installed jieba {version} from local files. Word motion now uses jieba.',
