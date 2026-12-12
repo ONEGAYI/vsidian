@@ -241,6 +241,37 @@ describe('只为真实来源本轮装载或按当前笔记记住许可（#794）
     expect(a.find(second)).toBeUndefined()
     expect(a.find(first)).toBeDefined()
   })
+  it('#795 另一窗口在本次保存回执之前撤权，期间查询和自身旧回显都不能吞掉撤权', async () => {
+    const request = { consumer: 'builtin.image', operation: 'read', source, target } as const
+    const second = { ...request, consumer: 'addon:demo' }
+    let value: unknown = []
+    let hold = false
+    let resume!: () => void
+    const update = async (_: string, v: unknown) => {
+      value = structuredClone(v)
+      if (hold) await new Promise<void>(resolve => { resume = resolve })
+    }
+    const open = () => new PermissionService('local', permissionStore({ get: () => value, update }), () => undefined)
+    const a = open()
+    const id = await a.grant(request, 'file')
+    const b = open()
+    const notifications = vi.fn()
+    a.onChange(notifications)
+    hold = true
+    const writing = a.grant(second, 'file')
+    await vi.waitFor(() => expect(resume).toBeTypeOf('function'))
+    const echoed = structuredClone(value)
+    hold = false
+    expect(await b.revoke(b.find(request)!)).toBe(true)
+    a.refresh()
+    resume()
+    await writing
+    expect(notifications).toHaveBeenCalledWith(expect.objectContaining({ id, revoked: true }))
+    expect(a.find(request)).toBeUndefined()
+    value = echoed
+    expect(a.find(request)).toBeUndefined()
+    expect(a.find(second)).toBeDefined()
+  })
   it('#795 旧版图片许可可读，撤销后旧存储回显不应恢复授权', async () => {
     const request = { consumer: 'builtin.image', operation: 'read', source, target } as const
     const legacy = [{ ...request, host: 'local', kind: 'file' }]

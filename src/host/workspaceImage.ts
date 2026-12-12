@@ -1,7 +1,41 @@
 import * as vscode from 'vscode'
+import { lstat, readlink, realpath } from 'node:fs/promises'
+import * as path from 'node:path'
 import { isFileNotFound, type ImageStatOutcome } from '../shared/imageRefresh'
 import type { ImageVersionTable } from './imageVersioning'
-import { appendImageVersionStamp, imageBlockReasonOf, type ImageResolution, type ImageTarget } from './linkTarget'
+import { appendImageVersionStamp, classifyImageTarget, imageBlockReasonOf, type ImageResolution, type ImageTarget, type LinkContext } from './linkTarget'
+
+export async function imageTargetForRead(src: string, context: LinkContext): Promise<ImageTarget> {
+  const target = classifyImageTarget(src, context)
+  if (target.kind !== 'workspace') return target
+  // 只在实际装载时做文件系统检查，索引提取仍是纯分类。先看链接自身再决定
+  // 能否走下一段，避免 realpath(整条用户路径) 在拒绝之前已探测到根外文件。
+  const ops = context.isWindowsHost ? path.win32 : path.posix
+  const blocked = { kind: 'blocked', reason: 'escape', detail: src } as const
+  try {
+    const root = await realpath(context.rootDir)
+    const parts = ops.relative(context.rootDir, target.fsPath).split(ops.sep)
+    let current = root
+    let links = 0
+    while (parts.length) {
+      const next = ops.join(current, parts.shift()!)
+      if (!(await lstat(next)).isSymbolicLink()) {
+        current = next
+        continue
+      }
+      if (++links > 40) return blocked
+      const destination = ops.resolve(current, await readlink(next))
+      const rel = ops.relative(root, destination)
+      if (ops.isAbsolute(rel) || rel === '..' || rel.startsWith('..' + ops.sep)) return blocked
+      parts.unshift(...rel.split(ops.sep))
+      current = root
+    }
+    return ops.relative(current, await realpath(target.fsPath)) === '' ? target : blocked
+  } catch (error) {
+    // 缺失仍交原 stat 三态处理，以保留后续恢复和版本反查。
+    return isFileNotFound(error) ? target : blocked
+  }
+}
 
 /** 装载与刷新共用的探测口径。目录视为缺失；断连、权限错误不冒充删除。 */
 export async function statImageTarget(uri: vscode.Uri): Promise<ImageStatOutcome> {

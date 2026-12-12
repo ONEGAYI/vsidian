@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as vscode from 'vscode'
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { ImageVersionTable } from '../../src/host/imageVersioning'
 import { classifyImageTarget, type LinkContext } from '../../src/host/linkTarget'
-import { resolveWorkspaceImage } from '../../src/host/workspaceImage'
+import { imageTargetForRead, resolveWorkspaceImage } from '../../src/host/workspaceImage'
 
 const stat = vi.hoisted(() => vi.fn())
 vi.mock('vscode', () => ({
@@ -22,6 +25,34 @@ beforeEach(() => {
 })
 
 describe('图片分类与宿主读取（#793）', () => {
+  it('#794 根内路径经链接出界不能探测、映射或登记，根内链接和显式绝对路径仍可读', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'vsidian-image-'))
+    const dir = join(root, 'notes')
+    const local = join(dir, 'data')
+    const outside = join(root, 'other')
+    const ctx = { docDir: dir, rootDir: dir, isWindowsHost: process.platform === 'win32' }
+    try {
+      for (const parent of [local, outside]) {
+        await mkdir(parent, { recursive: true })
+        await writeFile(join(parent, 'a.png'), 'fixture')
+      }
+      await symlink(outside, join(dir, 'jump'), 'junction')
+      await symlink(local, join(dir, 'inside'), 'junction')
+      await symlink(outside, join(local, 'next'), 'junction')
+      const versions = new ImageVersionTable(ctx.isWindowsHost)
+      const alias = vi.fn()
+      const load = async (src: string) => resolveWorkspaceImage(await imageTargetForRead(src, ctx), webview, versions, 0, alias)
+      for (const src of ['./jump/a.png', './jump/missing.png', './inside/next/a.png']) {
+        expect(await load(src)).toMatchObject({ ok: false, reason: 'outside-workspace' })
+      }
+      expect(stat).not.toHaveBeenCalled()
+      expect(webview.asWebviewUri).not.toHaveBeenCalled()
+      expect(alias).not.toHaveBeenCalled()
+      expect(versions.snapshot()).toEqual({})
+      expect(await load('./inside/a.png')).toMatchObject({ ok: true })
+      expect(await load(join(dir, 'jump', 'a.png'))).toMatchObject({ ok: true })
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
   it.each([
     [single, '../assets/a.png', 'outside-workspace', '../assets/a.png'],
     [remote, '../../outside.png', 'outside-workspace', '../../outside.png'],

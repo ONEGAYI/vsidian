@@ -29,7 +29,6 @@ import {
 } from '../shared/settings'
 import {
   appendImageVersionStamp,
-  classifyImageTarget,
   classifyLinkTarget,
   linkPathTextOf,
   planPathTextOf,
@@ -105,7 +104,7 @@ import type { CssSnippetService } from './cssSnippetService'
 import { vaultIdentityToFsPath, type VaultIndexService } from './vaultIndexService'
 import type { IndexMaintenance } from './vaultIndexMaintenance'
 import { ImageRefreshCoordinator } from './imageRefreshCoordinator'
-import { resolveWorkspaceImage, statImageTarget } from './workspaceImage'
+import { imageTargetForRead, resolveWorkspaceImage, statImageTarget } from './workspaceImage'
 import { ImageAccessService, externalImagePath, sourceImageTargets, type ImageGrantChoice } from './imageAccess'
 import { createPermissionWiring, type PermissionWiring } from './permissionWiring'
 import type { RendererOrigin } from './rendererReferences'
@@ -2708,8 +2707,8 @@ export function createTextEditorProvider(
       isWindowsHost,
       verifyImages: (items) =>
         imageRefresh.verify(items, {
-          resolveTarget: (src) => {
-            const target = classifyImageTarget(src, linkContextOf(doc))
+          resolveTarget: async (src) => {
+            const target = await imageTargetForRead(src, linkContextOf(doc))
             // #556 T3：绝对图源（跨根/外部）同经失效通道核验（T2 的外部
             // 目标 onTargetChange 三态覆盖到图片版本戳——stale/删除后刷新）
             return target.kind === 'workspace' || target.kind === 'absolute' ? target.fsPath : null
@@ -4573,7 +4572,7 @@ export function createTextEditorProvider(
           }
         }
         return resolveWorkspaceImage(
-          classifyImageTarget(src, sourceCtx),
+          await imageTargetForRead(src, sourceCtx),
           webviewPanel.webview,
           imageRefresh.versions,
           entry.session.getImageGeneration(),
@@ -5240,9 +5239,9 @@ export function createTextEditorProvider(
                       send(wrapped)
                     }
                   },
-                  resolveImage: (src) =>
+                  resolveImage: async (src) =>
                     resolveWorkspaceImage(
-                      classifyImageTarget(src, bLinkCtx),
+                      await imageTargetForRead(src, bLinkCtx),
                       webviewPanel.webview,
                       imageRefresh.versions,
                       bEntry.session.getImageGeneration(),
@@ -6476,7 +6475,7 @@ export function createTextEditorProvider(
         if (!ctxDoc) {
           return { ok: false as const, reason: 'blocked' as const }
         }
-        const target = classifyImageTarget(src, linkContextOfPath(sourceFsPath ?? ctxDoc.uri.fsPath))
+        const target = await imageTargetForRead(src, linkContextOfPath(sourceFsPath ?? ctxDoc.uri.fsPath))
         if (target.kind === 'blocked') {
           return { ok: false as const, reason: 'blocked' as const }
         }
