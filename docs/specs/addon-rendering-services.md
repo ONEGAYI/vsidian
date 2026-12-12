@@ -279,3 +279,31 @@ R05 消费补充（[#797](https://github.com/ONEGAYI/vsidian/issues/797)、[#799
 以真实宿主、公开 SDK 消费样例、双模式绘制层和实际导出产物为验收入口。权限与路径判定、资源校验及迁移失败用小范围契约测试覆盖。具体任务、阻塞关系和跨仓复验见[实施拆分](batch-2026-12-block-renderers.md)。在实现切片同步现行规格、手工验收及 API 台账；本规划不改现有发布契约。
 
 范围外：任意代码执行平台、上传笔记源码的在线渲染、把系统 TeX 打进资源包、跨机同步授权、首版自动传送远端资源、替第三方扩展建立第二个 SDK、修改所有 Markdown 链接的访问规则。
+
+### 7.1 联合实装与旧组件兼容性（V19，[#809](https://github.com/ONEGAYI/vsidian/issues/809)）
+
+2026-12-12，Windows 11 x64、VS Code 1.82.3。**Easy Typing 与 Block Renderers 同窗启用**：旧输入规则生效，修改可保存，波形和内置 Mermaid 在实时预览、阅读模式都可见，撤销图片读取权不影响两张图表。
+
+| 受测 VSIX | 构建与兼容边界 |
+| --- | --- |
+| Vsidian 1.17.0 | `8e1dc668`，5,797,773 字节。合入 `b904b2fb` 只改了文件树说明。API 1.8.0 加未发行的稳定接口，不能用同版号的市场包替代。 |
+| ONEGAYI.vsidian-easy-typing 0.2.1 | 既有包，132,056 字节，声明 API `^1.1.0` 和实验入口，未重新构建。 |
+| ONEGAYI.vsidian-block-renderers 0.1.0 | [`be19ad06`](https://github.com/ONEGAYI/vsidian-block-renderers/commit/be19ad06d9b89b73c4f01f0bbcc079077923cdef)，187,976 字节，声明 API `^1.8.0`。与 [R14 实装](https://github.com/ONEGAYI/vsidian-block-renderers/blob/be19ad06/docs/research/r14.md)的 `dc382f71` 相比，28 个包内文件仅 `extension/readme.md` 不同。 |
+
+#### 复验同一篇笔记
+
+1. 在备好锁定依赖和子模块的本体工作树运行 `npm run release:check`，组件按[本地构建](https://github.com/ONEGAYI/vsidian-block-renderers/blob/be19ad06/README.md#本地构建)打包。用全新用户数据和扩展目录依次安装上表三包。本次安装和启动均走 [testHost](../../test/integration/testHost.mjs) 的 `desktop` 模式，确认窗口站不是 `WinSta0`。设置 `window.dialogStyle` 为 `custom`，不启用扩展测试钩子。
+2. 新建 `notes/A.md`，首行写「你好」，下方依次放入 [mixed.md](https://github.com/ONEGAYI/vsidian-block-renderers/blob/be19ad06/examples/mixed.md) 的 WaveDrom、Mermaid 围栏和两行图片 `![A](../pics/a.svg)`、`![[../pics/b.svg]]`，各段空行分隔。在与 `notes` 同级的 `pics` 目录分别放入 43 × 24 px 橙色 SVG 和 59 × 24 px 蓝色 SVG。
+3. 不打开文件夹，单独打开 `A.md`。用 `onegayi.vsidian.mode.toLive` 进入实时预览，首行末尾逐次键入两个「。」并保存。磁盘首行变为 `你好.`，其余字节未变。波形可辨 TRIGGER、clk、en；流程图从「时钟上升沿」经「检查使能」指向「同步采样 A 和 B」。
+4. 两张图片初始均待授权。对 `a.svg` 取消仍为两处提示；选「仅本次」只有橙块解码；切阅读后恢复两处提示。对 `a.svg` 选「始终允许此文件」只恢复 43 px 橙块。从 `b.svg` 打开「管理权限」，只有一条本体图片代表 `A.md` 读取 `a.svg` 的记录。撤销并点回 `A.md` 标签，阅读和实时预览都恢复两处提示，波形、流程图和磁盘内容不变。
+
+此前用 Ctrl+W 关闭设置时画面已返回，自动化按键调用超时；上述结果来自新配置下点击标签的完整流程。
+
+#### 双仓证据与未验组合
+
+- **本体回归**：`a73cc00b` 的 Linux 真宿主分片覆盖 [Jieba 装载、图片撤权和旧渲染器接管与恢复](https://github.com/ONEGAYI/vsidian/actions/runs/48953934248/job/150567467838)、[嵌入图片来源隔离和设置定位](https://github.com/ONEGAYI/vsidian/actions/runs/48953934248/job/150567467896)、[Mermaid 双模式绘制与资源损坏失效](https://github.com/ONEGAYI/vsidian/actions/runs/48953934248/job/150567467858)、[单文件图片、Mermaid 切换与故障回退](https://github.com/ONEGAYI/vsidian/actions/runs/48953934248/job/150567467911)。定向复验：设置 `VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_CASES=#794,#795,jieba 端到端,#797,#358,#60,#801`，运行 `npm run test:integration`。CI 分片中的 [#365](../../test/integration/suite/addonT16InstalledCases.ts) 因非安装态跳过，不作安装证据。
+- **存量升级**：见 §5.1 V07。Windows 从 `fb232dfe` 升级到 V07 构建，Jieba 2.4.0 两个文件的修改时间和四项设置不变，下载请求为零，分词引擎和正文绘制正常。
+- **契约门禁**：本体 [`b904b2fb` CI](https://github.com/ONEGAYI/vsidian/actions/runs/48957114227/attempts/2) 通过；仅 Linux 3/4 因 #375 双面板就绪超时复跑，[原因未定](https://github.com/ONEGAYI/vsidian/issues/684#issuecomment-7649179268)。`npm run check:addonapi:baseline`、`npm run check:addonapi`、`npm run check:addoncompat` 核对 47 条、7 组，10 项通过；`npm run check:stylecontract:baseline`、`npm run check:stylecontract` 核对 257 条，8 项通过，18 条未入基线快照的发行记录告警均经 CHANGELOG 与标签交叉验证。组件 `npm test` 通过 57/57。
+- **样例和输出**：[R14 九份样例](https://github.com/ONEGAYI/vsidian-block-renderers/blob/be19ad06/docs/research/r14.md)覆盖 WaveDrom 3.11.1、便携 TikZJax Next 0.4.0 / 0.3.0 和系统 TeX Live 2025。研发包替换保留 0.3.0 和工作区宏，目录导出得到 15 张 SVG、7 处源码回退；完整文档和外部引用走系统路线。[R12 单图](https://github.com/ONEGAYI/vsidian-block-renderers/blob/be19ad06/docs/research/r12.md)实测 Mermaid 和半加器粘贴及另存的 PNG 分别为 546 × 140、322 × 194。
+- **PDF**：[R13 六份成品](https://github.com/ONEGAYI/vsidian-block-renderers/blob/be19ad06/docs/research/r13.md)使用本体 `a73cc00b` 和组件测试包 `for-r13-v2`，只批准主文时嵌入笔记 B 保留源码，两篇均批准后蓝柱和草稿洋红线可见。合入包调整了转换器启停与配置更新条件；这六份不是上表组合的 PDF，须按 R13 两个入口复验成品。
+- **Remote SSH**：按 [V13](../research/renderer-ssh-v13.md) 和[组件外部数据用例](https://github.com/ONEGAYI/vsidian-block-renderers/blob/be19ad06/docs/research/r08.md#复验)，本体 `b904b2fb` 和组件 `dc382f71` 在一次性 WSL 2 Ubuntu 24.04 上运行，Windows 客户端通过 Remote - SSH 0.106.1 连接。测试宿主预置远端程序路径并增删授权。未授权和撤权时无解码图，批准及恢复后宽 298 px；改表并断连，远端运行目录清零，重连后固有宽 547 px、布局宽 524 px，测试环境清场。未验证异机部署、远端真实授权框、远端 ZIP 迁移及九份样例的远端全量运行；本地脱机副本只断开浏览器上下文网络，未验证整机断网或市场升级。
