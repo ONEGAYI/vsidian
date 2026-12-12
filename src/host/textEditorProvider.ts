@@ -109,7 +109,7 @@ import { ImageAccessService, externalImagePath, sourceImageTargets, type ImageGr
 import { createPermissionWiring, type PermissionWiring } from './permissionWiring'
 import type { RendererOrigin } from './rendererReferences'
 import { createRendererExecution } from './rendererExecutionWiring'
-import { RendererSourceHost } from './rendererSourceHost'
+import { rendererDocument, RendererSourceHost } from './rendererSourceHost'
 import { scanFenceSpans } from '../shared/mermaid'
 import type { RendererBinding, RendererReply } from '../shared/rendererReferences'
 import { admitHoverWatch, connectHoverEvents, HoverRefreshCoordinator, shouldForwardHoverDocChange } from './hoverRefreshCoordinator'
@@ -808,9 +808,8 @@ export function createTextEditorProvider(
     }
     await sessions.get(note.uri.toString())?.session.whenEditsSettled()
     const root = linkContextOf(note).rootDir
-    const current = () => active() && retained() && !note.isClosed && note.version === version &&
-      addons.isRendererCurrent(binding) && linkContextOf(note).rootDir === root
-    if (!current()) return
+    const pinned = () => active() && retained() && addons.isRendererCurrent(binding) && linkContextOf(note).rootDir === root
+    if (!pinned() || note.version !== version || (target.kind === 'main' && note.isClosed)) return
     let cache = rendererFences.get(note)
     if (cache?.version !== version) {
       const text = new NewlineCoordinator().toLfText(note.getText())
@@ -819,7 +818,9 @@ export function createTextEditorProvider(
     }
     if (!cache.spans.some(span => span.from === from && span.info.trim() === language && span.code === code)) return
     const source = !note.isUntitled && (note.uri.scheme === 'file' || note.uri.scheme === 'vscode-remote') ? note.uri.fsPath : ''
-    return { source, root, addonId, current }
+    const guard = rendererDocument(note, version, pinned,
+      target.kind === 'main' ? undefined : old => vscode.workspace.openTextDocument(old.uri))
+    return { source, root, addonId, ...guard }
   }
   let retentionBudgetOverride: Partial<RetentionBudgetConfig> | null = null
   const effectiveRetentionConfig = (values: SettingsPayload | undefined = settings?.service.getSnapshot()): RetentionBudgetConfig => {

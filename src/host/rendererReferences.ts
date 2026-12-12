@@ -11,6 +11,8 @@ export interface RendererOrigin {
   source: string
   root: string
   current(): boolean
+  /** 仅编辑器里的引用可尝试重新取得被宿主回收的文档，不能代替 current 和权限复查。 */
+  reopen?(): Promise<void>
   /** 仅由宿主导出快照签发，限本次操作中已确认的精确请求。 */
   allowsOnce?(request: PermissionRequest): boolean
   track?(request: PermissionRequest): void
@@ -94,7 +96,7 @@ export class RendererReferences {
       if (action === 'query') return { status: 'allowed' }
       // 请求表还包括未获准的引用。只有已交付字节且仍能独立复查授权的依赖可订阅。
       if (choice !== 'once') origin.readDependency?.(reference, {
-        source, target, version: result.version,
+        source, target, version: result.version, reopen: origin.reopen,
         current: () => origin.current() && (!external || this.permissions.find(request) === grant),
       })
       return { status: 'allowed', data: result.bytes.toString('base64') }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { PermissionService, type PermissionGrant } from '../../src/host/permissionService'
 import { RendererReferences } from '../../src/host/rendererReferences'
 import { addonPermissionConsumer } from '../../src/shared/permissions'
-import { RendererSourceHost } from '../../src/host/rendererSourceHost'
+import { rendererDocument, RendererSourceHost } from '../../src/host/rendererSourceHost'
 import type { RendererExecution } from '../../src/host/rendererExecution'
 import { RendererDependencies } from '../../src/host/rendererDependencies'
 import type { RendererBinding, RendererReply } from '../../src/shared/rendererReferences'
@@ -119,6 +119,88 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
     choose.mockImplementation(async () => { active = false; return 'directory' })
     expect(await service.access(origin(), outside, 'request')).toEqual({ status: 'expired' })
     expect(grants).toHaveLength(0)
+  })
+  it('工作区授权后重新挂载已被回收的嵌入 B，仍只读取 B 的同名依赖', async () => {
+    const A = path.join(root, 'A.md')
+    await fs.writeFile(path.join(root, 'same.csv'), 'A-61')
+    const authority = new PermissionService('local', {
+      read: () => grants, write: async next => { grants = next },
+    }, () => root)
+    const sourceDoc = { uri: source, version: 1, isClosed: false, getText: () => 'B' }
+    let model = sourceDoc
+    const open = vi.fn(async () => model)
+    const replies: RendererReply[] = []
+    const program = { consumer: addonPermissionConsumer('one.graph'), target: path.join(root, 'tool'),
+      operation: 'execute' as const, program: 'tool-v1' }
+    const dependencies = new RendererDependencies(() => () => {})
+    const host = new RendererSourceHost(new RendererReferences(authority, choose), authority, async () => {
+      const guard = rendererDocument(sourceDoc, 1, () => active, open)
+      return { ...origin(), root, ...guard }
+    }, reply => replies.push(reply), dependencies, { async handle(note) {
+      const query = { ...program, source: note.source }
+      note.track?.(query)
+      return { status: authority.find(query) === undefined ? 'permission-required' : 'allowed', diagnostics: [] }
+    } })
+    const bind = async (id: string) => {
+      const addonId = 'one.graph', generation = 1
+      await host.handle({ kind: 'rendererSource.bind', id, binding: { addonId, generation,
+        providerId: 'one.graph/id', mode: 'live', target: { kind: 'live', portId: 'B' },
+        code: 'same.csv', language: 'chart', version: 1, from: 0 } })
+      const bound = replies.pop()
+      if (bound?.kind !== 'rendererSource.bound' || !bound.token) throw Error('B 没有重新绑定')
+      return { id, generation, addonId, token: bound.token }
+    }
+    const before = await bind('first')
+    const query = { kind: 'rendererSource.execute', reqId: 1, command: { action: 'query', tools: ['draw'] } } as const
+    await host.handle({ ...query, ...before })
+    expect(replies.pop()).toMatchObject({ result: { status: 'permission-required' } })
+    sourceDoc.isClosed = true
+    model = { ...sourceDoc, isClosed: false }
+    await authority.grant({ ...program, source: A }, 'program', () => true, 'workspace')
+    expect(replies.pop()).toEqual({ kind: 'rendererSource.invalidate', id: 'first' })
+    const after = await bind('second')
+    await host.handle({ ...query, ...after })
+    expect(replies.pop()).toMatchObject({ result: { status: 'allowed' } })
+    const read = { kind: 'rendererSource.access', reqId: 2, reference: 'same.csv', action: 'read' } as const
+    model.isClosed = true
+    model = { ...sourceDoc, isClosed: false }
+    await host.handle({ ...read, ...before })
+    expect(replies.pop()).toMatchObject({ result: { status: 'expired' } })
+    await host.handle({ ...read, ...after })
+    expect(replies.pop()).toMatchObject({ result: { status: 'allowed', data: 'Qi05Mw==' } })
+    expect(open).toHaveBeenCalledTimes(2)
+    await host.handle({ ...after, kind: 'rendererSource.watch', watchId: 1, reference: 'same.csv' })
+    model.isClosed = true
+    model = { ...sourceDoc, isClosed: false }
+    await fs.writeFile(path.join(root, 'notes', 'same.csv'), 'B-UPDATED')
+    await dependencies.verify()
+    expect(replies.pop()).toEqual({ kind: 'rendererSource.dependency', id: 'second', watchId: 1, change: 'changed' })
+    model.isClosed = true
+    model = { ...sourceDoc, isClosed: false, getText: () => 'B changed' }
+    await host.handle({ ...read, ...after })
+    expect(replies.pop()).toMatchObject({ result: { status: 'expired' } })
+    expect(choose).not.toHaveBeenCalled()
+    host.clear()
+  })
+  it('重开只能接续仍在场的同一份笔记，版本、URI、正文或所属端口变化均不放行', async () => {
+    const original = { uri: source, version: 1, isClosed: true, getText: () => 'B' }
+    const open = vi.fn(async () => ({ ...original, isClosed: false }))
+    const guard = rendererDocument(original, 1, () => active, open)
+    for (const patch of [{ version: 2 }, { uri: outside }, { getText: () => 'different' }]) {
+      open.mockResolvedValueOnce({ ...original, ...patch, isClosed: false })
+      await guard.reopen?.()
+      expect(guard.current()).toBe(false)
+    }
+    open.mockRejectedValueOnce(new Error('unavailable'))
+    await guard.reopen?.()
+    expect(guard.current()).toBe(false)
+    const pending = guard.reopen?.()
+    active = false
+    await pending
+    await guard.reopen?.()
+    expect(open).toHaveBeenCalledTimes(5)
+    active = true
+    expect(guard.current()).toBe(false)
   })
   it('宿主签发的凭据只给该组件、该代次和挂载；退场、撤销、迟到审批失效', async () => {
     const replies: RendererReply[] = []

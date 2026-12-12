@@ -10,6 +10,7 @@ export interface RendererDependency {
   target: string
   version: string
   current(): boolean
+  reopen?(): Promise<void>
 }
 
 type Change = AddonRendererDependencyChange['kind']
@@ -118,6 +119,10 @@ export class RendererDependencies {
     if (item.running) await item.running
     if (!this.visible || item.running) return
     const { dependency, group } = item
+    if (group.subscriptions.has(item) && !dependency.current() && dependency.reopen) {
+      await dependency.reopen()
+      if (!this.visible || item.running) return
+    }
     const active = () => group.subscriptions.has(item) && dependency.current()
     if (!active()) return item.dispose()
     const event = item.event

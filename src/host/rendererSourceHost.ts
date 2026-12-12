@@ -10,6 +10,30 @@ import { RendererDependencies, type RendererDependency } from './rendererDepende
 import type { RendererExecution } from './rendererExecution'
 import type { ExecutionResult } from '../shared/rendererExecution'
 
+/** 嵌入卡还在场时，VS Code 可能已回收没有独立标签页的目标文档。
+ *  只为原来的引用重开宿主确认的 URI；重开后的版本号可能从头计数，故还须核对正文。 */
+export function rendererDocument<T extends {
+  uri: { toString(): string }; version: number; isClosed: boolean; getText(): string
+}>(initial: T, version: number, retained: () => boolean, open?: (doc: T) => PromiseLike<T>) {
+  let document = initial
+  const current = () => !document.isClosed && document.version === version && retained()
+  if (!open) return { current }
+  return { current, reopen: async () => {
+    const old = document
+    if (!old.isClosed || old.version !== version || !retained()) return
+    let fresh: T
+    try {
+      fresh = await open(old)
+    } catch {
+      return // 文件已删除或暂不可访问，旧模型保持失效。
+    }
+    if (old === document && !fresh.isClosed && fresh.version === version &&
+        fresh.uri.toString() === old.uri.toString() && retained() && fresh.getText() === old.getText()) {
+      document = fresh
+    }
+  } }
+}
+
 interface Lease {
   binding: RendererBinding
   token: string
@@ -98,6 +122,10 @@ export class RendererSourceHost {
     this.leases.set(id, lease)
     const origin = await this.resolve(binding).catch(() => undefined)
     if (this.leases.get(id) !== lease) return
+    if (origin && !origin.current() && origin.reopen) {
+      await origin.reopen()
+      if (this.leases.get(id) !== lease) return
+    }
     if (!origin || !origin.current() || origin.addonId !== binding.addonId || !origin.source) {
       this.release(id)
       this.send({ kind: 'rendererSource.bound', id, reason: origin?.source === '' ? 'no-source' : 'expired' })
@@ -151,7 +179,7 @@ export class RendererSourceHost {
     }
     if (message.kind === 'rendererSource.execute') {
       let result: ExecutionResult = { status: 'expired', diagnostics: [] }
-      if (matches && lease.origin?.current() && this.execution && !lease.runs.has(reqId)) {
+      if (matches && lease.origin && this.execution && !lease.runs.has(reqId)) {
         const controller = new AbortController()
         lease.runs.set(reqId, controller)
         if (this.probe) {
@@ -160,7 +188,10 @@ export class RendererSourceHost {
         }
         if (message.command.action === 'request') lease.requesting++
         try {
-          result = await this.execution.handle(lease.origin, message.command, controller.signal)
+          if (!lease.origin.current()) await lease.origin.reopen?.()
+          if (!controller.signal.aborted && lease.origin.current()) {
+            result = await this.execution.handle(lease.origin, message.command, controller.signal)
+          }
           if (this.probe && (result.status === 'ok' || result.status === 'allowed') && lease.origin.current()) {
             await this.checkClient()
             if (controller.signal.aborted) result = { status: 'cancelled', diagnostics: [] }
@@ -180,6 +211,7 @@ export class RendererSourceHost {
     }
     const { action, reference } = message
     let result: ReferenceResult = { status: 'expired' }
+    if (matches && lease.origin && !lease.origin.current()) await lease.origin.reopen?.()
     if (matches && lease.origin?.current()) {
       if (action === 'request') lease.requesting++
       try {
