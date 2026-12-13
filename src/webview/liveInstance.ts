@@ -2363,9 +2363,9 @@ export class LiveEditorInstance {
    *  T06（#355）origins：SDK applyEdits 事务（addonEditOriginTag）的来源
    *  列表随事务传入；暂缓窗口内 joinPrevious 并入同组队尾段（合并笔），
    *  正常路径逐笔出站（各自成条目、同组连续撤回）。
-   *  符号原始键入（#597）与晚到的起始符定稿都暂缓，让内置加工合并进同一写回。 */
+   *  符号原始键入（#597）、晚到的起始符及格内定稿都暂缓，让内置加工合并进同一写回。 */
   private recordLocalChangeSet(
-    changeSet: ChangeSet, changes: SerChange[], origins?: EditOriginMeta[], defer?: 'typed-symbol' | 'compose-symbol',
+    changeSet: ChangeSet, changes: SerChange[], origins?: EditOriginMeta[], defer?: 'typed-symbol' | 'compose-commit',
   ): void {
     if (changes.length === 0 || !this.sessionId) {
       if (origins !== undefined) {
@@ -2387,7 +2387,7 @@ export class LiveEditorInstance {
     // 标记来自用户主动移光标（或组合开始时刻的停顿回看）；时间停顿仅在
     // 非组合态回看——组合进行中不切段（原子性），组合间停顿已在
     // compositionstart 的 markPauseBoundary 判定过
-    const composingInput = this.composing || defer === 'compose-symbol'
+    const composingInput = this.composing || defer === 'compose-commit'
     const segmentBoundary = !!paste || !!plainPasteFeedback || this.undoCursorBoundary ||
       (!composingInput && this.lastLocalInputAt !== null &&
         Date.now() - this.lastLocalInputAt >= UNDO_SEGMENT_PAUSE_MS)
@@ -2718,7 +2718,10 @@ export class LiveEditorInstance {
       this.reportBlankCompositionSnapshot(true)
       return true
     }
-    this.recordLocalChangeSet(net!, changes)
+    // 单格在 compositionend 当场结清候选，但出站仍等行为链与符号兜底，
+    // 让后续组件事务有独立的来源和撤销段，不被当作本轮候选吸收。
+    this.recordLocalChangeSet(net!, changes, undefined,
+      pending.independent && !pending.region ? 'compose-commit' : undefined)
     this.reportBlankCompositionSnapshot(false)
     return true
   }
@@ -3369,7 +3372,7 @@ export class LiveEditorInstance {
             localChanges,
             changes,
             addonTag?.origins,
-            lateSymbolCommit ? 'compose-symbol'
+            lateSymbolCommit ? 'compose-commit'
               : tr.annotation(symbolRawInput) === true || hasTypedAutoclosePending(tr) ? 'typed-symbol' : undefined,
           )
         }
@@ -3474,6 +3477,12 @@ export class LiveEditorInstance {
           const cellCommit = tableCellCompositionCommits.get(event)
           const fromTable = this.blankComposition !== null || this.compositionInTableRegion
           this.compositionInTableRegion = false
+          // 独立输入框已将最终正文和选区写入 CM6 才转发 compositionend。
+          // 此处关闭本轮单格缓冲，否则定稿修饰或下一轮输入可能抢在 flush
+          // 定时器前到达。矩形替换、并发全文冲突仍由原来的 flush 路径处理。
+          if (this.blankComposition?.independent && !this.blankComposition.region && !this.pendingFull) {
+            this.finishBlankComposition()
+          }
           // CM6 可能到 compositionend 后置 flush 才派发定稿事务。保留净变更
           // 到这个微任务再读取；Prec.highest 保证本任务仍先于内置补全/包裹。
           queueMicrotask(() => {
