@@ -75,6 +75,8 @@
   "command.gotoLine.title": "Go to line",
   "command.ui.sidebarToggle.title": "Expand or collapse the right sidebar",
   "command.ui.workspaceFilesToggle.title": "Expand or collapse the left sidebar",
+  "command.ui.showFiles.title": "Show Files in the left sidebar",
+  "command.ui.sourceControl.title": "Show Git Source Control in the left sidebar",
   "command.ui.outlineToggle.title": "Show or hide the outline",
   "command.ui.outlineSearch.title": "Search headings",
   "command.ui.outlineJumpBottom.title": "Jump to end of note",

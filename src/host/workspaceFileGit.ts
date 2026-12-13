@@ -1,13 +1,20 @@
 import * as vscode from 'vscode'
 import { execFile } from 'node:child_process'
 import { dirname, join } from 'node:path'
+import { t } from '../shared/i18n'
+import { readStagedTypeChanges } from './gitHistory'
 import type { WorkspaceFilesSnapshot, WorkspaceGitState } from '../shared/protocol'
 
-// vscode.git API v1 (extensions/git/src/api/git.d.ts)。只读取仓库已有快照，不触发 status/diff。
-interface Change { uri: vscode.Uri; renameUri?: vscode.Uri; status: number }
-interface Repository {
+// vscode.git API v1，取两个宿主版本共用的子集。文件树只读快照，写操作仅由源代码管理页发起。
+export interface Change { uri: vscode.Uri; originalUri?: vscode.Uri; renameUri?: vscode.Uri; status: number }
+export interface GitRef { name?: string; commit?: string; type: number }
+export interface Repository {
   rootUri: vscode.Uri
+  inputBox: { value: string }
   state: {
+    HEAD?: GitRef & { upstream?: { name: string; remote: string }; ahead?: number; behind?: number }
+    remotes: { name: string }[]
+    rebaseCommit?: unknown
     onDidChange: vscode.Event<void>
     indexChanges: readonly Change[]
     workingTreeChanges: readonly Change[]
@@ -15,9 +22,24 @@ interface Repository {
     mergeChanges: readonly Change[]
   }
   checkIgnore?(paths: string[]): Promise<Set<string>>
+  status(): Promise<void>
+  add(paths: string[]): Promise<void>
+  revert(paths: string[]): Promise<void>
+  clean(paths: string[]): Promise<void>
+  commit(message: string, options: { all?: boolean | 'tracked'; amend?: boolean; signoff?: boolean; signCommit?: boolean; postCommitCommand: null }): Promise<void>
+  createBranch(name: string, checkout: boolean): Promise<void>
+  checkout(name: string): Promise<void>
+  getRefs(query: { pattern?: string }): Promise<GitRef[]>
+  fetch(): Promise<void>
+  pull(): Promise<void>
+  push(remote?: string, branch?: string, upstream?: boolean): Promise<void>
 }
-interface GitApi {
+export interface GitApi {
   git?: { path: string }
+  state?: 'uninitialized' | 'initialized'
+  onDidChangeState?: vscode.Event<string>
+  toGitUri(uri: vscode.Uri, ref: string): vscode.Uri
+  init(root: vscode.Uri): Promise<Repository | null>
   repositories: readonly Repository[]
   onDidOpenRepository: vscode.Event<Repository>
   onDidCloseRepository: vscode.Event<Repository>
@@ -43,9 +65,10 @@ const key = (path: string) => process.platform === 'win32' || process.platform =
 
 // 仅在受信任的 file 仓库复用内置扩展选定的 Git。旧 API 的两处缺口都按仓库
 // 批查，用 NUL 分隔保留空格、中文与换行；不为单个文件启动进程。
-function gitPaths(binary: string, cwd: string, query: { ignore: string[] } | { untracked: AbortSignal }): Promise<Set<string>> {
+function gitPaths(binary: string, cwd: string, query: { ignore: string[] } | { untracked: AbortSignal; path?: string }): Promise<Set<string>> {
   return new Promise((resolve, reject) => {
-    const args = 'ignore' in query ? ['check-ignore', '-z', '--stdin'] : ['ls-files', '-z', '--others', '--exclude-standard']
+    const args = 'ignore' in query ? ['check-ignore', '-z', '--stdin'] :
+      ['--literal-pathspecs', 'ls-files', '-z', '--others', '--exclude-standard', ...(query.path ? ['--', query.path] : [])]
     const child = execFile(binary, args, {
       signal: 'untracked' in query ? query.untracked : undefined,
       cwd, encoding: 'utf8', timeout: 3000, windowsHide: true, maxBuffer: 8 * 1024 * 1024,
@@ -58,6 +81,40 @@ function gitPaths(binary: string, cwd: string, query: { ignore: string[] } | { u
   })
 }
 
+/** 旧版 separate 无实时 API。回收前必须有该路径仍是未跟踪项的正面证据，不能靠排除法。 */
+export async function stillUntracked(api: GitApi, repo: Repository, path: string) {
+  const binary = api.git?.path
+  if (!binary || !vscode.workspace.isTrusted || repo.rootUri.scheme !== 'file') return false
+  const paths = await gitPaths(binary, repo.rootUri.fsPath, { untracked: new AbortController().signal, path })
+  return paths.has(path)
+}
+
+// Git 在拆分分组之前截断。MM、RM 各是一条，D 与同名 ?? 却是两条；
+// API v1 不公开 didHitLimit，恰好达到上限也不能证明状态完整。
+export function atStatusLimit(repo: Repository, separateCount = repo.state.untrackedChanges?.length ?? 0) {
+  const limit = vscode.workspace.getConfiguration('git', repo.rootUri).get<number>('statusLimit', 10000)
+  if (limit <= 0) return false
+  const { indexChanges, workingTreeChanges, mergeChanges } = repo.state
+  let count = indexChanges.length + mergeChanges.length + separateCount
+  if (count + workingTreeChanges.length < limit) return false
+  const path = (c: Change) => (c.renameUri ?? c.uri).toString()
+  const staged = new Set(indexChanges.map(path))
+  for (const change of workingTreeChanges) {
+    if (change.status === 7 || change.status === 8 || !staged.has(path(change))) count++
+  }
+  return count >= limit
+}
+
+// 旧宿主 separate 组不在 API 中。提交前重新读取，不能复用确认弹窗之前的补查结果。
+export async function legacySeparateCount(api: GitApi, repo: Repository) {
+  const config = vscode.workspace.getConfiguration('git', repo.rootUri)
+  if (repo.state.untrackedChanges !== undefined || config.get('untrackedChanges') !== 'separate' ||
+      config.get<number>('statusLimit', 10000) <= 0) return
+  if (!api.git?.path || !vscode.workspace.isTrusted || repo.rootUri.scheme !== 'file') throw new Error(t('scm.incomplete'))
+  const paths = await gitPaths(api.git.path, repo.rootUri.fsPath, { untracked: new AbortController().signal })
+  return paths.size
+}
+
 /** 文件栏打开期间共享一份索引。目录从变更路径向上聚合，和树是否展开无关。 */
 export class WorkspaceFileGit implements vscode.Disposable {
   private readonly extensionListener: vscode.Disposable
@@ -65,6 +122,27 @@ export class WorkspaceFileGit implements vscode.Disposable {
   private apiListeners?: vscode.Disposable
   private repositoryListeners?: vscode.Disposable
   private api?: GitApi
+  // API.repositories 每次访问都重建包装对象。让快照、未跟踪补查和操作校验共用订阅时的同一组。
+  private subscribed: readonly Repository[] = []
+  private readonly versions = new WeakMap<Repository, number>()
+  version(repo: Repository) { return this.versions.get(repo) ?? 0 }
+  get repositories() { return this.subscribed }
+  private pending = true
+  private readonly extra = new Map<Repository, Change[]>()
+  private readonly totals = new Map<Repository, number | undefined>()
+  private readonly verifiedTypes = new WeakSet<Repository>()
+  incomplete(repo: Repository) { return !this.verifiedTypes.has(repo) || this.totals.get(repo) === undefined }
+  get changeCount(): number | undefined {
+    let count = 0
+    for (const [repo, total] of this.totals) {
+      if (total === undefined || !this.verifiedTypes.has(repo)) return undefined
+      count += total
+    }
+    return count
+  }
+  get source() { return this.api }
+  get loading() { return this.pending || this.api?.state === 'uninitialized' }
+  separate(repo: Repository) { return repo.state.untrackedChanges ?? this.extra.get(repo) }
   private generation = 0
   private readonly changes = new Map<string, WorkspaceGitState>()
   private ignored = new Map<string, boolean>()
@@ -77,16 +155,21 @@ export class WorkspaceFileGit implements vscode.Disposable {
 
   private connect(): void {
     const generation = ++this.generation
+    this.pending = true
     this.enablement?.dispose()
     this.bind(undefined)
     const extension = vscode.extensions.getExtension<GitExtension>('vscode.git')
-    if (!extension) return
+    if (!extension) { this.pending = false; this.refresh(); return }
     void Promise.resolve(extension.activate()).then(git => {
-      if (generation !== this.generation || !git) return
+      if (generation !== this.generation) return
+      this.pending = false
+      if (!git) { this.refresh(); return }
       const update = () => this.bind(git.enabled ? git.getAPI(1) : undefined)
       this.enablement = git.onDidChangeEnablement?.(update)
       update()
-    }).catch(() => { /* Git 不可用时保留普通文件树。 */ })
+    }).catch(() => {
+      if (generation === this.generation) { this.pending = false; this.refresh() }
+    })
   }
 
   private bind(api: GitApi | undefined): void {
@@ -95,32 +178,69 @@ export class WorkspaceFileGit implements vscode.Disposable {
     const subscribe = () => {
       this.repositoryListeners?.dispose()
       const repositories = api?.repositories ?? []
-      const update = () => this.rebuild(repositories)
-      this.repositoryListeners = vscode.Disposable.from(...repositories.map(repo => repo.state.onDidChange(update)))
-      update()
+      this.subscribed = repositories
+      this.repositoryListeners = vscode.Disposable.from(...repositories.map(repo => this.watchRepository(repo)))
+      this.rebuild(repositories)
     }
-    if (api) this.apiListeners = vscode.Disposable.from(api.onDidOpenRepository(subscribe), api.onDidCloseRepository(subscribe))
+    if (api) this.apiListeners = vscode.Disposable.from(api.onDidOpenRepository(subscribe), api.onDidCloseRepository(subscribe),
+      ...(api.onDidChangeState ? [api.onDidChangeState(subscribe)] : []))
     subscribe()
+  }
+
+  private watchRepository(repo: Repository): vscode.Disposable {
+    // 1.82.3 先按原始状态截断，再漏掉暂存 T；即使 API 只剩一行也不能据此确认完整。
+    // 每个仓库只在自身状态更新时批查一次，页签切换、其他仓库刷新不重复查询。
+    let check: AbortController | undefined
+    const verifyTypes = () => {
+      check?.abort()
+      this.verifiedTypes.delete(repo)
+      const binary = this.api?.git?.path
+      if (!binary || repo.rootUri.scheme !== 'file' || !vscode.workspace.isTrusted || atStatusLimit(repo)) return
+      check = new AbortController()
+      const { signal } = check
+      void readStagedTypeChanges(binary, repo.rootUri.fsPath, signal).then(paths => {
+        if (signal.aborted) return
+        if (paths.length) {
+          const reported = new Set(repo.state.indexChanges.filter(c => c.status === 11).map(c => c.uri.fsPath))
+          if (paths.some(path => !reported.has(path))) return
+        }
+        this.verifiedTypes.add(repo)
+        this.refresh()
+      }).catch(() => { /* 无法证明完整时保留可见分组，但不显示部分总数。 */ })
+    }
+    verifyTypes()
+    const listener = repo.state.onDidChange(() => {
+      this.versions.set(repo, this.version(repo) + 1)
+      verifyTypes()
+      this.rebuild(this.subscribed)
+    })
+    return { dispose: () => { check?.abort(); listener.dispose() } }
   }
 
   private rebuild(repositories: readonly Repository[]): void {
     this.untrackedScan?.abort()
     this.untrackedScan = undefined
-    const hadChanges = this.changes.size > 0 || this.ignored.size > 0
+    this.extra.clear()
+    this.totals.clear()
     this.changes.clear()
     this.ignored = new Map()
     for (const repo of repositories) {
       const { indexChanges, workingTreeChanges, untrackedChanges, mergeChanges } = repo.state
       const mode = vscode.workspace.getConfiguration('git', repo.rootUri).get<string>('untrackedChanges', 'mixed')
+      const files = new Set<string>()
       const record = (change: Change, status = states[change.status]) => {
         const uri = change.renameUri ?? change.uri
         if (!status || uri.scheme !== 'file' || (status === 'untracked' && mode === 'hidden')) return
-        this.mark(key(uri.fsPath), status)
+        const path = key(uri.fsPath)
+        if (status !== 'ignored') files.add(path)
+        this.mark(path, status)
       }
       for (const change of indexChanges) record(change)
       for (const change of untrackedChanges ?? []) record(change)
       for (const change of workingTreeChanges) record(change)
       for (const change of mergeChanges) record(change, 'conflict')
+      this.totals.set(repo, (mode === 'separate' && untrackedChanges === undefined) ||
+        atStatusLimit(repo) ? undefined : files.size)
       // 1.82.3 的 separate 组既不在 workingTreeChanges 中，也未暴露给 API v1。
       // 新 API 的空数组是权威结果。不要用「不在变更列表」猜测 U。
       const binary = this.api?.git?.path
@@ -129,16 +249,21 @@ export class WorkspaceFileGit implements vscode.Disposable {
         const { signal } = this.untrackedScan ??= new AbortController()
         const root = repo.rootUri.fsPath
         void gitPaths(binary, root, { untracked: signal }).then(paths => {
-          if (signal.aborted || !paths.size) return
+          if (signal.aborted) return
+          const entries: Change[] = []
           for (const relative of paths) {
             const path = key(join(root, relative))
+            files.add(path)
+            entries.push({ uri: vscode.Uri.file(join(root, relative)), status: 7 })
             if (!this.changes.has(path)) this.mark(path, 'untracked')
           }
+          this.extra.set(repo, entries)
+          this.totals.set(repo, atStatusLimit(repo, entries.length) ? undefined : files.size)
           this.refresh()
         }).catch(() => { /* 旧查询被替换或 Git 不可用时，保留内置快照中的确定状态。 */ })
       }
     }
-    if (hadChanges || repositories.length) this.refresh()
+    if (!this.pending) this.refresh()
   }
 
   private mark(path: string, status: WorkspaceGitState): void {

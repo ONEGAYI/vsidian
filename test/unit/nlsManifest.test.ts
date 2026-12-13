@@ -70,8 +70,9 @@ describe('manifest NLS：package.json 引用契约', () => {
     // + VSCode 编辑器操作六命令（按行滚动上下 / 上下插入空行 / 上下移动当前行）
     // + #330 左侧文件栏开关一命令 + 通用 Markdown 导出三命令 + 切换预览地图一命令
     // + #805 图形复制两命令（复制图片 / 复制 SVG 源码）
+    // + #820 左侧栏两命令（显示文件 / 显示源代码管理）
     //  ——新增/删减命令须同步本断言）
-    expect(commands.length).toBe(127)
+    expect(commands.length).toBe(129)
     const literal = commands.filter((c) => !/^%.+%$/.test(c.title))
     expect(
       literal.map((c) => `${c.command}: ${c.title}`),

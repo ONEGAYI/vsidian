@@ -433,6 +433,16 @@
         "category": "Vsidian"
       },
       {
+        "command": "onegayi.vsidian.ui.showFiles",
+        "title": "%command.ui.showFiles.title%",
+        "category": "Vsidian"
+      },
+      {
+        "command": "onegayi.vsidian.ui.sourceControl",
+        "title": "%command.ui.sourceControl.title%",
+        "category": "Vsidian"
+      },
+      {
         "command": "onegayi.vsidian.ui.outlineToggle",
         "title": "%command.ui.outlineToggle.title%",
         "category": "Vsidian"

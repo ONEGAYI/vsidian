@@ -10,6 +10,7 @@ import {
 } from '../shared/protocol'
 import { classifyLocalRefContentKind } from '../shared/refContent'
 import { WorkspaceFileGit } from './workspaceFileGit'
+import { SourceControl } from './sourceControl'
 
 const OPEN_KEY = 'vsidian.workspaceFiles.open'
 const LAYOUT_KEY = 'vsidian.workspaceFiles.layout'
@@ -27,6 +28,7 @@ type PhysicalRoots = ReadonlyMap<string, vscode.Uri | null | undefined>
 const NO_PHYSICAL_ROOTS: PhysicalRoots = new Map()
 interface AssetAlias { owner: string; uri: vscode.Uri; source: vscode.Uri; root: vscode.Uri; active(): boolean }
 interface Client {
+  draftOwner: string
   uri: vscode.Uri
   panel: vscode.WebviewPanel
   ready: boolean
@@ -148,10 +150,14 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
   private lastDocument: string | undefined
   private subscriptions: vscode.Disposable | undefined
   private git?: WorkspaceFileGit
+  private readonly scm: SourceControl
   private refreshTimer: ReturnType<typeof setTimeout> | undefined
   private actionPending = false
 
-  constructor(private readonly store: vscode.Memento, private readonly hostKind: vscode.ExtensionKind) {
+  constructor(private readonly store: vscode.Memento, private readonly hostKind: vscode.ExtensionKind,
+    pending: (uri: vscode.Uri) => boolean = () => false) {
+    this.scm = new SourceControl(store, () => this.refresh(), uri =>
+      this.canUseTrash(uri) && vscode.workspace.getConfiguration('files', uri).get<boolean>('enableTrash', true), pending)
     this.open = store.get(OPEN_KEY) === true
     const folded = store.get<WorkspaceFilesSnapshot['folded']>(FOLDED_KEY)
     this.folded = { opened: folded?.opened === true, workspace: folded?.workspace === true }
@@ -165,6 +171,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
   attach(uri: vscode.Uri, panel: vscode.WebviewPanel) {
     const mediaRoot = vscode.Uri.from({ scheme: MEDIA_SCHEME, path: `/${randomUUID()}` })
     const client: Client = {
+      draftOwner: randomUUID(),
       uri, panel, ready: false, generation: 0, loaded: false,
       wasVisible: panel.visible, revealOnRender: false, targets: new Map(), mediaRoot, assets: new Map(),
     }
@@ -313,6 +320,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
   }
 
   private revealDocument(uri: vscode.Uri): void {
+    this.scm.focus(uri)
     if (this.lastDocument === uri.toString()) return
     this.lastDocument = uri.toString()
     const root = vscode.workspace.getWorkspaceFolder(uri)?.uri
@@ -350,6 +358,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
   }
 
   private stopWatching(): void {
+    this.scm.stop()
     this.subscriptions?.dispose()
     this.git = undefined
     this.subscriptions = undefined
@@ -414,9 +423,10 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     const generation = ++client.generation
     const snapshot: WorkspaceFilesSnapshot = {
       kind: 'workspaceFiles.snapshot', open: this.open, loading: false, canCreate: false, entries: [], tabs: [],
+      scm: this.git && this.scm.snapshot(this.git, client.draftOwner),
       folded: this.folded,
     }
-    if (!this.open) {
+    if (!this.open || snapshot.scm?.active) {
       client.loaded = false
       client.targets.clear()
       client.assets.clear()
@@ -559,8 +569,10 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
 
   private request(client: Client, request: WorkspaceFilesRequest): void {
     if (!client.ready || !client.panel.active || this.clients.get(client.panel) !== client) return
-    if (request.kind === 'workspaceFiles.toggle') {
-      this.open = !this.open
+    const tab = request.kind === 'workspaceFiles.scm' && (request.action === 'files' || request.action === 'git')
+    if (request.kind === 'workspaceFiles.toggle' || tab) {
+      if (tab) this.scm.select(request.action === 'git')
+      this.open = tab || !this.open
       const open = this.open
       void Promise.resolve(this.store.update(OPEN_KEY, open)).catch(() =>
         vscode.window.showWarningMessage(t('workspaceFiles.storageFailed')))
@@ -574,8 +586,18 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
       return
     }
     if (!this.open) return
-    if (request.kind === 'workspaceFiles.fold') return this.fold(request.section, request.collapsed)
     if (request.kind === 'workspaceFiles.resize') return this.resize(request)
+    if (request.kind === 'workspaceFiles.scm') {
+      const valid = () => this.open && this.scm.active && client.ready && client.panel.visible &&
+        this.clients.get(client.panel) === client
+      if (valid()) {
+        void this.scm.handle(request, valid, client.draftOwner)
+        if (request.action === 'draft' && this.clients.size > 1) this.scheduleRefresh()
+      }
+      return
+    }
+    if (this.scm.active) return
+    if (request.kind === 'workspaceFiles.fold') return this.fold(request.section, request.collapsed)
     if (request.kind === 'workspaceFiles.refresh') {
       this.listings.clear()
       this.physicalSnapshot = undefined

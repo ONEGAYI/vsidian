@@ -117,7 +117,9 @@ try {
       --vscode-list-activeSelectionForeground: #fff; --vscode-list-hoverBackground: #303030;
       --vscode-list-dropBackground: #314963;
       --vscode-focusBorder: #007fd4; --vscode-descriptionForeground: #a5a5a5;
-      --vscode-menu-background: #2e3033; --vscode-errorForeground: #f48771; }
+      --vscode-menu-background: #2e3033; --vscode-errorForeground: #f48771;
+      --vscode-charts-orange: #e49933; --vscode-gitDecoration-modifiedResourceForeground:#e1c064;
+      --vscode-gitDecoration-untrackedResourceForeground:#73c991; }
     </style><div id="app"></div>`)
   await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
   await page.addScriptTag({ path: output })
@@ -154,7 +156,120 @@ try {
   const tabActions = editors.locator('.vsidian-file-section-actions')
   const opacity = el => el.evaluate(node => Number(getComputedStyle(node).opacity), undefined, { timeout: 1500 })
   assert.equal(zhCn['workspaceFiles.opened'], '打开的编辑器')
-  assert.equal(await left.locator('.vsidian-file-sidebar-header button').count(), 0)
+  assert.equal(await left.locator('.vsidian-file-sidebar-header [role=tab]').count(), 2)
+  assert.equal(await left.getByRole('tab', { name: '文件' }).getAttribute('aria-selected'), 'true')
+  await left.getByRole('tab', { name: '源代码管理' }).click()
+  await waitMessage({ kind: 'workspaceFiles.scm', action: 'git' })
+  const repo = { id: 'a', name: '毕业论文', path: '/notes/毕业论文', branch: 'master', upstream: 'origin/master',
+    ahead: 1, behind: 0, draft: '', draftVersion: 0, busy: false, revision: 'r', folded: [], changes: [
+      { id: 's', group: 'index', path: '研究/绪论.md', status: 'M' },
+      { id: 'w', group: 'work', path: '研究/绪论.md', status: 'M' },
+      { id: 'u', group: 'work', path: '摘要.md', status: 'U' },
+    ] }
+  const history = ['合并章节', '补充实验数据', '修正摘要', '整理参考文献', '添加图表', '初始化笔记库'].map((summary, i) => ({
+    hash: String(i), parents: [['1','2'],['3'],['4'],['4'],['5'],[]][i], summary,
+    refs: i === 0 ? ['master'] : [], current: i === 0, direction: i === 0 ? 'out' : undefined,
+  }))
+  const gitState = { active: true, count: 2, status: 'ready', repos: [repo, { ...repo, id: 'b', name: 'CirFix', changes: [], folded: ['repo'] }],
+    graph: { repo: 'a', pinned: false, commits: history, more: false }, folded: [], scroll: [0, 0] }
+  const showGit = () => send({ kind: 'workspaceFiles.snapshot', open: true, loading: false, canCreate: false, entries: [], tabs: [], scm: gitState })
+  await showGit()
+  const scm = left.locator('.vsidian-scm')
+  assert.equal(await workspace.isVisible(), false)
+  assert.equal(await left.locator('.vsidian-scm-count').innerText(), '2')
+  assert.equal(await scm.locator('.vsidian-scm-file').count(), 3)
+  assert.equal(await scm.locator('.vsidian-scm-commit-row svg circle').count(), history.length)
+  await scm.locator('[data-action=pickRepo]').click()
+  assert.equal((await lastMessage()).action, 'pickRepo')
+  await scm.locator('.vsidian-scm-file').nth(1).click({ modifiers: ['Control'] })
+  assert.deepEqual((await lastMessage()).ids, ['w'])
+  assert.equal((await lastMessage()).beside, true)
+  const input = scm.locator('textarea:visible').first()
+  await input.fill('docs: 更新实验分析')
+  await showGit()
+  assert.equal(await input.inputValue(), 'docs: 更新实验分析', '旧快照不得清掉刚输入的草稿')
+  repo.draft = 'docs: 更新实验分析'
+  repo.draftVersion = 1
+  await showGit()
+  assert.equal(await input.evaluate(el => el === document.activeElement), true)
+  await input.press('Control+Enter')
+  assert.equal((await lastMessage()).action, 'commit')
+  assert.equal((await lastMessage()).repo, 'a')
+  const gitHandle = scm.locator('[role=separator]')
+  const gripPos = await gitHandle.boundingBox()
+  const splitCount = () => page.evaluate(() => window.messages.filter(m => m.action === 'split').length)
+  const initialSplits = await splitCount()
+  await page.mouse.move(gripPos.x + 20, gripPos.y + 3)
+  await page.mouse.down()
+  await page.mouse.move(gripPos.x + 20, gripPos.y + 38)
+  await page.mouse.down({button:'right'})
+  await page.mouse.up({button:'right'})
+  await page.mouse.up()
+  assert.equal(await splitCount(),initialSplits,'Git 分隔条混按必须取消，不提交尺寸')
+  assert.equal((await gitHandle.boundingBox()).y,gripPos.y)
+  repo.conflict = { token: 'test-version', texts: ['另一份内容',repo.draft] }
+  await showGit()
+  assert.equal(await input.inputValue(), repo.draft)
+  assert.ok(await scm.locator('[data-action=commit]').first().isDisabled())
+  await left.screenshot({ path: artifactPath(root, 'workspaceFiles/scm-recovery.jpg'), quality: 82 })
+  await scm.locator('.vsidian-scm-recovery button').nth(1).click()
+  assert.equal((await lastMessage()).action,'resolveDraft')
+  delete repo.conflict
+  await showGit()
+  await scm.locator('[data-action=pickBranch]').focus()
+  await page.keyboard.press('Enter')
+  assert.equal((await lastMessage()).action, 'pickBranch')
+  await page.mouse.move(400, 200)
+  await left.screenshot({ path: artifactPath(root, 'workspaceFiles/scm.jpg'), quality: 80 })
+  await scm.locator('.vsidian-scm-file').nth(1).press('Space')
+  await scm.locator('.vsidian-scm-file').nth(2).click({ modifiers: ['Shift'] })
+  await scm.locator('.vsidian-scm-change').nth(2).hover()
+  await scm.locator('.vsidian-scm-change').nth(2).locator('[data-action=stage]').click()
+  assert.deepEqual((await lastMessage()).ids, ['w', 'u'])
+  await scm.locator('[role=separator]').press('ArrowDown')
+  assert.equal((await lastMessage()).action, 'split')
+  await scm.locator('.vsidian-scm-commit-row').first().click()
+  assert.equal((await lastMessage()).action, 'details')
+  const theme = await page.addStyleTag({content: `body {
+    --vscode-sideBar-background: #f9f9fb; --vscode-editor-background: #fff; --vscode-sideBar-foreground: #222;
+    --vscode-focusBorder: #0067c0; --vscode-descriptionForeground:#565656; --vscode-panel-border:#e3e3e3;
+    --vscode-list-hoverBackground:#e3e4e6; --vscode-charts-orange:#d67900;
+    --vscode-gitDecoration-modifiedResourceForeground:#756e00; --vscode-gitDecoration-untrackedResourceForeground:#14733b; }` })
+  await send({ kind: 'workspaceFiles.layout', layout: { width: 334, openedHeight: null } })
+  const moreRows = ['CONTRACT.md','ISSUES.md','README.md','glitch-ledger.md'].map((name,i) =>
+    ({ id:'f'+i, path:'研究/原始资料/'+name, status:'M', group:'work' }))
+  repo.changes.push(...moreRows)
+  repo.revision = 'updated'
+  gitState.count += moreRows.length
+  await showGit()
+  await scm.locator('.vsidian-scm-change').nth(2).hover()
+  await left.screenshot({ path: artifactPath(root, 'workspaceFiles/scm-light.jpg'), quality: 82 })
+  await send({ kind: 'workspaceFiles.layout', layout: { width: 200, openedHeight: null } })
+  for (const name of ['pickRepo','pickBranch','locate','fetch','pull','push']) {
+    assert.ok(await scm.locator('[data-action=' + name + ']').evaluate(btn => {
+      const r = btn.getBoundingClientRect()
+      return btn.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+    }), '最窄栏图表工具可用：' + name)
+  }
+  await theme.evaluate(style => style.remove())
+  await send({ kind: 'workspaceFiles.layout', layout: { width: 280, openedHeight: null } })
+  gitState.graph.commits = Array.from({ length:120 }, (_,i) => ({
+    hash: String(i), parents: i === 119 ? [] : [String(i+1)], current:i === 96, refs:[], summary:'修改 ' + i,
+  }))
+  gitState.graph.restore = { token:'next-page', hash:'96',offset:4 }
+  await showGit()
+  const activeRevision = scm.locator('.vsidian-scm-commit-row[aria-current=true]')
+  assert.ok(await activeRevision.evaluate(row => {
+    const r = row.getBoundingClientRect()
+    return row.contains(document.elementFromPoint(r.left + 20,r.top + 12))
+  }), '用提交号恢复大于一页的历史，而不是滚到首屏')
+  await scm.locator('.vsidian-scm-graph .vsidian-scm-list').evaluate(list => { list.scrollTop = 90 * 24 + 5 })
+  await page.waitForFunction(() => window.messages.some(m => m.action === 'scroll' && m.anchor?.hash === '90' && m.anchor.offset === 5),
+    undefined, { timeout: 1500 })
+  console.log('[PASS] 左栏双页签、Git 提交框、分组多选、图表连线与窄栏工具')
+  await left.getByRole('tab', { name: '文件' }).click()
+  await waitMessage({ kind: 'workspaceFiles.scm', action: 'files' })
+  await state(true)
   assert.equal(await left.locator('.vsidian-file-section').count(), 2)
   await page.mouse.move(550, 200)
   assert.equal(await opacity(header), 0)
@@ -198,7 +313,8 @@ try {
   assert.equal(await leftToggle.getAttribute('aria-label'), zhCn['workspaceFiles.collapse'])
   await assertToggleIcon(leftToggle, 'left', true)
   await assertToggleIcon(rightToggle, 'right', false)
-  assert.equal(await left.getByText(zhCn['workspaceFiles.title'], { exact: true }).isVisible(), true)
+  assert.equal(await left.getByText(zhCn['workspaceFiles.title'], { exact: true }).count(), 0, '文件总标题由页签替代')
+  assert.equal(await left.getByRole('tab', { name: zhCn['workspaceFiles.title'], exact: true }).isVisible(), true)
   assert.equal(await left.getByText(zhCn['workspaceFiles.opened'], { exact: true }).isVisible(), true)
   const tree = left.locator('.vsidian-file-tree')
   const current = tree.getByRole('button', { name: '随记.md', exact: true })
@@ -274,7 +390,7 @@ try {
   assert.deepEqual(await tree.locator('.vsidian-file-git').allTextContents(), ['A', 'R', 'D', 'D', '!', 'M'])
   assert.equal(await tree.locator('[data-git="ignored"]').getAttribute('aria-description'), zhCn['workspaceFiles.git.ignored'])
   await state(true, entries)
-  assert.equal(await left.locator('.vsidian-file-git').count(), 0)
+  assert.equal(await left.locator('.vsidian-file-git').count(), 0, '切换回文件时释放隐藏的 Git 列表')
   await dir.focus()
   await page.keyboard.press('Enter')
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.activate', id: 'folder' })
@@ -424,7 +540,7 @@ try {
   assert.equal(await left.getByRole('button', { name: /^草稿\.md/ }).isVisible(), true)
 
   await page.setViewportSize({ width: 540, height: 230 })
-  assert.ok(await left.getByText(zhCn['workspaceFiles.title'], { exact: true }).isVisible())
+  assert.ok(await left.getByRole('tab', { name: zhCn['workspaceFiles.title'], exact: true }).isVisible())
   await current.click({ button: 'right', position: { x: 110, y: 12 }, timeout: 3000 })
   assert.equal(await fileMenu.evaluate(menu => {
     const box = menu.getBoundingClientRect()

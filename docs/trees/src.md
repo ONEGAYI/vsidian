@@ -45,7 +45,9 @@ vsidian/
     │   ├── exportPreflight.ts            # 批量图形授权与产物会话
     │   ├── exportPreflightWiring.ts      # 批量图形权限选择接线
     │   ├── findOptionsStore.ts           # 查找选项持久化存取
+    │   ├── gitActions.ts                 # 源代码管理的 Git 操作与原生跳转
     │   ├── gitGutterService.ts           # 宿主Git基线与会话协调
+    │   ├── gitHistory.ts                 # 提交图分页、历史文件与索引读取
     │   ├── gotoLine.ts                   # 跳转到行纯逻辑（#638）
     │   ├── hostLocale.ts                 # 生效语言宿主装配解析帮手
     │   ├── hoverDocAccess.ts             # 悬停预览文档访问纯逻辑
@@ -112,6 +114,7 @@ vsidian/
     │   ├── settingsPage.ts               # 独立设置页面板装配
     │   ├── settingsService.ts            # 宿主设置服务
     │   ├── skeletonScreen.ts             # 骨架屏内联装配纯逻辑（#292）
+    │   ├── sourceControl.ts              # 多仓库源代码管理与图表状态
     │   ├── styleReferenceExport.ts       # 契约 JSON 导出宿主执行壳
     │   ├── styleReferenceExportPlan.ts   # 契约 JSON 导出纯规划逻辑
     │   ├── textAppearance/               # 宿主文本外观服务目录
@@ -134,8 +137,8 @@ vsidian/
     │   ├── wikilinkHeadingSource.ts      # 标题联想宿主查询编排
     │   ├── wikilinkTarget.ts             # 宿主侧双链目标解析纯逻辑（#11）
     │   ├── windowsRendererLauncher.ts    # Windows 渲染进程隔离
-    │   ├── workspaceFileGit.ts           # 文件栏 Git 状态与目录汇总
-    │   ├── workspaceFilesSidebar.ts      # 左栏文件管理宿主
+    │   ├── workspaceFileGit.ts           # 左栏共享 Git 状态与目录汇总
+    │   ├── workspaceFilesSidebar.ts      # 左侧栏与文件管理宿主
     │   └── workspaceImage.ts             # 图片目标读取与资源地址生成
     ├── pdfExecutor/ # PDF 本机执行端扩展
     │   ├── extension.ts     # PDF 执行端扩展入口
@@ -232,6 +235,7 @@ vsidian/
     │   ├── semverRange.ts             # API 版本范围语义子集求值器
     │   ├── settings.ts                # 设置定义与读写纯逻辑
     │   ├── skeletonTiming.ts          # 骨架屏撤除计算与装配常量（#292）
+    │   ├── sourceControl.ts           # 源代码管理协议和拓扑连线
     │   ├── styleContract.ts           # 公开样式契约清单单一事实源
     │   ├── styleContractEn.ts         # 样式参考条目英文覆盖单一事实源
     │   ├── symbols.ts                 # 符号注册表单一事实源（#123）
@@ -423,6 +427,8 @@ vsidian/
         ├── settingsPage.css              # 设置页样式
         ├── settingsPageView.ts           # 设置页 webview 视图
         ├── snippetLoader.ts              # CSS 片段 link 装配器
+        ├── sourceControl.css             # 源代码管理页与左栏页签样式
+        ├── sourceControlView.ts          # 左栏页签与 Git 管理视图
         ├── styleGuideData.ts             # 设置页样式参考数据（生成）
         ├── styleReferenceSettings.ts     # 外观页样式参考页签体
         ├── symbolAutocomplete.ts         # 符号自动补全编辑器适配层（#123）
@@ -463,7 +469,7 @@ vsidian/
         ├── wordMotion.ts                 # 词级移动命令与引擎配置
         ├── wordSegmentSettings.ts        # 设置页中文分词分页
         ├── workspaceFileIcons.ts         # 左栏文件类型图标匹配
-        ├── workspaceFilesLayout.ts       # 文件侧栏宽高分隔条
-        └── workspaceFilesView.ts         # 文件侧栏可折叠栏目视图
+        ├── workspaceFilesLayout.ts       # 左栏共用拖动事务与文件栏尺寸
+        └── workspaceFilesView.ts         # 左侧栏与文件管理视图
 <!-- file-tree:tree^id=src:end -->
 ```

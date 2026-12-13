@@ -7,13 +7,45 @@ import { bindLocale } from './localeDom'
 
 const RESIZE_STEP = 8
 type Geometry = { min: number; max: number; size: number }
-type ResizeGesture = {
-  handle: HTMLElement
-  dimension: WorkspaceFilesDimension
-  pointerId: number
-  start: number
-  geometry: Geometry
-  size: number
+type ResizeGesture = { dimension: WorkspaceFilesDimension; size: number; cancel(): void }
+interface SplitDrag { move(event: PointerEvent): void; finish(commit: boolean): void }
+
+/** 左栏各分隔条只在主键正常放开时提交；混按、Esc、失焦、失去捕获统一回滚。 */
+export function bindSplitDrag(handle: HTMLElement, start: (event: PointerEvent) => SplitDrag | undefined): () => void {
+  let active: { id: number; drag: SplitDrag } | undefined
+  function finish(commit: boolean) {
+    if (!active) return
+    const { id, drag } = active
+    active = undefined
+    window.removeEventListener('blur', cancel)
+    handle.classList.remove('vsidian-file-resizer-active')
+    if (handle.hasPointerCapture(id)) handle.releasePointerCapture(id)
+    drag.finish(commit)
+  }
+  function cancel() { finish(false) }
+  handle.addEventListener('pointerdown', e => {
+    if (active || handle.hidden || !e.isPrimary || e.button !== 0 || e.buttons !== 1) return
+    const drag = start(e)
+    if (!drag) return
+    active = { id: e.pointerId, drag }
+    e.preventDefault()
+    handle.focus({ preventScroll: true })
+    handle.setPointerCapture(e.pointerId)
+    handle.classList.add('vsidian-file-resizer-active')
+    window.addEventListener('blur', cancel)
+  })
+  handle.addEventListener('pointermove', e => {
+    if (active?.id !== e.pointerId) return
+    if (e.buttons !== 1) cancel()
+    else active.drag.move(e)
+  })
+  handle.addEventListener('pointerup', e => {
+    if (active?.id === e.pointerId) finish(e.button === 0 && e.buttons === 0)
+  })
+  const lost = (e: PointerEvent) => { if (active?.id === e.pointerId) cancel() }
+  handle.addEventListener('pointercancel', lost)
+  handle.addEventListener('lostpointercapture', lost)
+  return cancel
 }
 
 /** 两个分隔条共用一套拖动事务：移动只改画面，落定才同步到宿主。 */
@@ -98,43 +130,28 @@ export class WorkspaceFilesLayoutControls {
     const coordinate = (event: PointerEvent) => width
       ? event.clientX * (getComputedStyle(this.aside).direction === 'rtl' ? -1 : 1)
       : event.clientY
-    handle.addEventListener('pointerdown', event => {
-      if (this.aside.inert || handle.hidden || this.gesture || event.button !== 0 || event.buttons !== 1 || !event.isPrimary) return
-      event.preventDefault()
+    const cancel = bindSplitDrag(handle, event => {
+      if (this.aside.inert || this.gesture) return
       closeHoverPopupIfAnchorWithin(this.aside)
-      handle.focus({ preventScroll: true })
-      const geometry = this.geometry(dimension)
-      this.gesture = { handle, dimension, pointerId: event.pointerId, start: coordinate(event), geometry, size: geometry.size }
-      handle.setPointerCapture(event.pointerId)
-      handle.classList.add('vsidian-file-resizer-active')
+      const start = coordinate(event)
+      const { min, max, size } = this.geometry(dimension)
+      const gesture = this.gesture = { dimension, size, cancel }
       if (width) this.aside.classList.add('vsidian-file-sidebar-resizing')
-      window.addEventListener('blur', this.cancel)
+      return {
+        move: e => {
+          const value = Math.max(min, Math.min(max, Math.round(size + coordinate(e) - start)))
+          if (gesture.size === value) return
+          gesture.size = value
+          this.render()
+        },
+        finish: commit => {
+          this.gesture = undefined
+          this.aside.classList.remove('vsidian-file-sidebar-resizing')
+          if (commit && gesture.size !== size) this.commit(dimension, gesture.size)
+          else this.render()
+        },
+      }
     })
-    handle.addEventListener('pointermove', event => {
-      const gesture = this.gesture
-      if (gesture?.pointerId !== event.pointerId) return
-      // 同一指针的第二个鼠标键变化会送 pointermove，而不另送 pointerdown。
-      if (event.buttons !== 1) return this.cancel()
-      const { min, max, size } = gesture.geometry
-      const value = Math.max(min, Math.min(max, Math.round(size + coordinate(event) - gesture.start)))
-      if (gesture.size === value) return
-      gesture.size = value
-      this.render()
-    })
-    handle.addEventListener('pointerup', event => {
-      const gesture = this.gesture
-      if (gesture?.pointerId !== event.pointerId) return
-      if (event.button !== 0 || event.buttons !== 0) return this.cancel()
-      const { size, geometry } = gesture
-      this.finish()
-      if (size === geometry.size) this.render()
-      else this.commit(dimension, size)
-    })
-    const lost = (event: PointerEvent) => {
-      if (this.gesture?.pointerId === event.pointerId) this.cancel()
-    }
-    handle.addEventListener('pointercancel', lost)
-    handle.addEventListener('lostpointercapture', lost)
     handle.addEventListener('dblclick', () => {
       if (!this.aside.inert && !handle.hidden && !this.gesture) this.commit(dimension, WORKSPACE_FILES_DIMENSIONS[dimension].default)
     })
@@ -186,19 +203,5 @@ export class WorkspaceFilesLayoutControls {
     this.send(dimension, size)
   }
 
-  private finish(): void {
-    const gesture = this.gesture
-    if (!gesture) return
-    this.gesture = undefined
-    window.removeEventListener('blur', this.cancel)
-    gesture.handle.classList.remove('vsidian-file-resizer-active')
-    this.aside.classList.remove('vsidian-file-sidebar-resizing')
-    if (gesture.handle.hasPointerCapture(gesture.pointerId)) gesture.handle.releasePointerCapture(gesture.pointerId)
-  }
-
-  private readonly cancel = (): void => {
-    if (!this.gesture) return
-    this.finish()
-    this.render()
-  }
+  private cancel(): void { this.gesture?.cancel() }
 }

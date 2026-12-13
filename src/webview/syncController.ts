@@ -3701,6 +3701,8 @@ export class WebviewSyncController {
           case 'pastePlain': this.requestClipboardPaste({ plain: true }); break
           case 'sidebarToggle': this.toggleSidebar(); break
           case 'workspaceFilesToggle': this.bridge.postMessage({ kind: 'workspaceFiles.toggle' }); break
+          case 'showFiles': this.bridge.postMessage({ kind: 'workspaceFiles.scm', action: 'files' }); break
+          case 'sourceControl': this.bridge.postMessage({ kind: 'workspaceFiles.scm', action: 'git' }); break
           case 'outlineToggle':
             if (!this.sidebarOpen && !this.outlineActive) this.toggleSidebar()
             this.toggleOutline()
@@ -4006,6 +4008,26 @@ export class WebviewSyncController {
       }
       case 'workspaceFiles.test.contextMenu': {
         this.workspaceFilesView?.dispatchContextMenuForTest(message.id)
+        break
+      }
+      case 'workspaceFiles.test.scm': {
+        const graph = ['pull','pickRepo','pickBranch'].includes(message.action)
+        const scope = this.workspaceFilesView?.element.querySelector<HTMLElement>(
+          `${graph ? 'header' : 'section'}[data-repository="${CSS.escape(message.repo)}"]`)
+        if (message.action === 'diff') {
+          const rows = scope?.querySelectorAll<HTMLButtonElement>('.vsidian-scm-file')
+          const row = Array.from(rows ?? []).reverse().find(btn => btn.querySelector('.vsidian-file-name')?.textContent === message.name)
+          row?.dispatchEvent(new MouseEvent('click', { bubbles:true, ctrlKey:message.beside }))
+        } else if (message.action === 'draft') {
+          const input = scope?.querySelector('textarea')
+          if (input) {
+            input.value = 'docs: fixture'
+            input.dispatchEvent(new Event('input'))
+          }
+        } else {
+          const prefix = message.action === 'stage' || message.action === 'unstage' ? '.vsidian-scm-change ' : ''
+          scope?.querySelector<HTMLButtonElement>(prefix + `button[data-action="${message.action}"]`)?.click()
+        }
         break
       }
       case 'workspaceFiles.test.tab': {
@@ -11755,6 +11777,13 @@ export class WebviewSyncController {
     const gitBadge = currentFile?.querySelector<HTMLElement>('.vsidian-file-git')
     const workspaceFiles: PaintProbe['workspaceFiles'] = {
       snapshotOpen: files?.snapshotOpen,
+      scmSelected: hitPaintedElement(files?.header.querySelector('[data-page="git"][aria-selected="true"]')),
+      scmBadgePainted: hitPaintedElement(files?.header.querySelector('.vsidian-scm-count')),
+      scmFilePainted: hitPaintedElement(files?.element.querySelector('.vsidian-scm-file')),
+      scmGraphPainted: hitPaintedElement(files?.element.querySelector('.vsidian-scm-commit-row')),
+      scmPinned: hitPaintedElement(files?.element.querySelector('[data-action=pickRepo][aria-pressed=true]')),
+      scmFiltered: hitPaintedElement(files?.element.querySelector('[data-action=pickBranch][aria-pressed=true]')),
+      scmConflict: hitPaintedElement(files?.element.querySelector('.vsidian-scm-file[data-git=conflict]')),
       togglePainted: hitPaintedElement(this.workspaceFilesToggleBtn),
       panelPainted: hitPaintedElement(files?.header),
       currentFilePainted: hitPaintedElement(currentFile),
