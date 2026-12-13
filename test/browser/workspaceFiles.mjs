@@ -924,7 +924,8 @@ try {
   const widthHandle = left.getByRole('separator', { name: zhCn['workspaceFiles.resizeWidth'] })
   const heightHandle = left.getByRole('separator', { name: zhCn['workspaceFiles.resizeOpened'] })
   const opened = left.getByRole('list', { name: zhCn['workspaceFiles.opened'], exact: true })
-  const longName = 'glitch-boundary-map-review-notes.md'
+  // 在 CI 的窄字形下也必须超过 280px 栏宽，避免把文字自然宽度当作行末留白。
+  const longName = 'glitch-boundary-map-review-notes-for-all-experiment-branches.md'
   const longTab = { id: 'long-tab', name: longName }
   const nested = [entries[0], { ...folder, expanded: true, name: 'Glitch 剧本设计' },
     { ...folder, id: 'playbooks', expanded: true, name: 'playbooks', level: 2 },
