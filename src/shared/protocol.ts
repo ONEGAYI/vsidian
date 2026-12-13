@@ -614,7 +614,7 @@ export type HostToWebview =
    *  宿主内的菜单装配 */
   | { kind: 'contextMenu.test.contextMenu'; pos: number }
   | { kind: 'workspaceFiles.test.contextMenu'; id: string }
-  | { kind: 'region.test.focus'; control: 'scrollbar' | 'treeAction' }
+  | { kind: 'region.test.focus'; control: 'scrollbar' | 'treeAction' | 'readingScrollbar' }
   | { kind: 'workspaceFiles.test.tab'; id: string; action: 'activate' | 'close' }
   /** 测试钩子（#183）：点击菜单中 command 对应的真实按钮（与用户点击同一
    *  处理器；command 取菜单项描述符的 command——含运行期注册项，通道为
@@ -5935,7 +5935,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
     case 'workspaceFiles.test.contextMenu':
       return typeof v.id === 'string' && v.id.length > 0
     case 'region.test.focus':
-      return v.control === 'scrollbar' || v.control === 'treeAction'
+      return v.control === 'scrollbar' || v.control === 'treeAction' || v.control === 'readingScrollbar'
     case 'workspaceFiles.test.tab':
       return typeof v.id === 'string' && v.id.length > 0 && (v.action === 'activate' || v.action === 'close')
     case 'addonDocNav.result':

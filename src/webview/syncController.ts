@@ -3999,6 +3999,7 @@ export class WebviewSyncController {
       }
       case 'region.test.focus': {
         const control = message.control === 'treeAction' ? this.workspaceFilesView?.treeActions[0] :
+          message.control === 'readingScrollbar' ? this.readingHorizontalScroll?.activeRails[0]?.scrollbar :
           this.mainEl?.querySelector<HTMLElement>('.vsidian-minimap-scrollbar')
         control?.focus({ preventScroll: true })
         break
@@ -11990,7 +11991,8 @@ export class WebviewSyncController {
     let readingScrollbarAtCodeBottom = false
     let readingScrollbarAtContainerBottom = false
     for (const { scope, scrollbar, surface } of readingScroll?.activeRails ?? []) {
-      if (!hitPaintedElement(scrollbar) || getComputedStyle(scrollbar).overflowX !== 'scroll') continue
+      const railStyle = getComputedStyle(scrollbar)
+      if (Number(railStyle.opacity) === 0 || railStyle.overflowX !== 'scroll' || !hitPaintedElement(scrollbar)) continue
       const bottom = scrollbar.getBoundingClientRect().bottom
       const atScopeBottom = Math.abs(bottom - (scope.getBoundingClientRect().top + scope.clientTop + scope.clientHeight)) < 2
       const inNote = scope === this.readingContainer

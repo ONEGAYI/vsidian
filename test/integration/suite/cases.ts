@@ -1579,6 +1579,16 @@ async function waitViewState(
   }
 }
 
+// 阅读横条按视口异步挂载，宿主无物理鼠标。聚焦实际横条后沿用原绘制与位置断言。
+async function waitReadingScrollbar(file: string, match: (view: ViewState) => boolean): Promise<void> {
+  const uri = wsUri(file).toString()
+  await waitViewState(file, view => {
+    if (match(view)) return true
+    void vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'region.test.focus', control: 'readingScrollbar' })
+    return false
+  })
+}
+
 /** 新 webview 在收到文件栏快照前也不绘制文件栏；收起须同时确认宿主状态。 */
 function workspaceFilesPaintMatches(view: ViewState, open: boolean): boolean {
   const files = view.paint?.workspaceFiles
@@ -5106,7 +5116,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       assert(saved.ok, '保持单行应可通过正式设置链路保存')
       const snapshot = await vscode.commands.executeCommand<Record<string, unknown>>(CMD.getSettings)
       assert(snapshot['editor.readingTableLayout'] === 'single-line', '设置须能从存储回读')
-      await waitViewState('table.md', (v) => v.settings?.['editor.readingTableLayout'] === 'single-line' &&
+      await waitReadingScrollbar('table.md', (v) => v.settings?.['editor.readingTableLayout'] === 'single-line' &&
         v.paint?.table?.readingScrollbarAtBottom === true)
     } finally {
       await vscode.commands.executeCommand(CMD.setSettings, {
@@ -9778,7 +9788,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'settings.snapshot', values: { 'editor.readableLineWidth': 100 },
     })
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'codecard.test.wrap', index: 0 })
-    await waitViewState('code-card.md', (v) =>
+    await waitReadingScrollbar('code-card.md', (v) =>
       v.paint?.code?.readingScrollbarAtCodeBottom === true && v.paint.code.readingScrollbarAtBottom === false)
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'codecard.test.wrap', index: 0 })
     await waitViewState('code-card.md', (v) =>
@@ -9816,7 +9826,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand(CMD.postToPanel, nestedUri, { kind: 'view.mode.set', mode: 'reading' })
     await waitViewState(nestedFile, (v) => v.viewMode === 'reading' && v.paint?.code?.visible === true)
     await vscode.commands.executeCommand(CMD.postToPanel, nestedUri, { kind: 'codecard.test.wrap', index: 0 })
-    await waitViewState(nestedFile, (v) => v.paint?.code?.readingScrollbarAtContainerBottom === true &&
+    await waitReadingScrollbar(nestedFile, (v) => v.paint?.code?.readingScrollbarAtContainerBottom === true &&
       v.paint.code.readingScrollbarAtBottom === false && v.paint.code.readingScrollbarAtCodeBottom === false)
   }],
 
