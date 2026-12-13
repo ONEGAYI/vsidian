@@ -15,7 +15,7 @@
 import { resolveCodeLanguage } from '../shared/codeLangs'
 import { EMPTY_CODE_HIGHLIGHTING, HIGHLIGHT_CACHE_LIMIT, HIGHLIGHT_MAX_LINES, hasHighlightEngine, highlightCode, splitRangeAtLineBreaks, type CodeHighlighting, type CodeTokenRange } from './codeHighlight'
 import { MARKDOWN_CODE_QUOTE_LINE } from './codeLanguages/markdown'
-import { NESTED_MARKDOWN_FENCE_ATTR } from './readingMarkdown'
+import { NESTED_FENCE_END_ATTR, NESTED_FENCE_START_ATTR, NESTED_MARKDOWN_FENCE_ATTR } from './readingMarkdown'
 import type { ReadingBlock, ReadingCodeFence } from './readingBlocks'
 import {
   CODE_CARD_CLASS_NAMES,
@@ -71,6 +71,10 @@ function readingCodeHighlighting(block: HTMLElement, languageId: string, code: s
  *  被 token span 改写后的 DOM） */
 const CODE_SRC_ATTR = 'data-vsidian-code-src'
 const CODE_INFO_ATTR = 'data-vsidian-code-info'
+const NESTED_TRAIL_NL_ATTR = 'data-vsidian-nested-trail-nl'
+
+/** 列表/引用内嵌套围栏的动态阅读卡片外壳标记（开启卡片时包壳，关闭时拆壳） */
+export const NESTED_CODE_CARD_ATTR = 'data-vsidian-nested-code-card'
 
 /** 阅读卡片块级类（选择器映射表登记：vsidian-reading-code-block 的卡片化外壳） */
 export const READING_CODE_CARD_CLASS = 'vsidian-reading-code-card'
@@ -112,26 +116,101 @@ export function isReadingCodeBlock(block: HTMLElement): boolean {
   return block.classList.contains('vsidian-reading-code-block') && block.querySelector('pre > code') !== null
 }
 
-const paintedNestedFences = new WeakSet<HTMLElement>()
+/** 嵌套元素是否归属当前阅读块所在视图（不穿透进入嵌套的嵌入卡片或悬停浮层）。 */
+export function ownedByReadingBlock(block: HTMLElement, target: HTMLElement): boolean {
+  const reading = block.closest('.vsidian-view-reading')
+  if (target.closest('.vsidian-view-reading') !== reading) return false
+  return target.closest('.vsidian-embed-card, .vsidian-hover-popup') ===
+    block.closest('.vsidian-embed-card, .vsidian-hover-popup')
+}
 
-/** A nested Markdown fence is enhanced in place, without taking over its parent block. */
-export function refreshNestedMarkdownFences(block: HTMLElement, highlight: boolean): boolean {
-  let changed = false
-  for (const codeEl of block.querySelectorAll<HTMLElement>(`pre > code[${NESTED_MARKDOWN_FENCE_ATTR}]`)) {
-    if (paintedNestedFences.has(codeEl) === highlight) continue
-    const raw = codeEl.textContent ?? ''
-    if (highlight) {
-      const code = raw.replace(/\n$/, '')
-      const highlighting = highlightCode('markdown', code)
-      rebuildPlainCode(codeEl, code, highlighting)
-      // The stock renderer includes a terminal newline; keep it in the DOM
-      // without painting a new blank row after the code.
-      if (code.length < raw.length) (highlighting.quoteLineStarts.length ? codeEl.lastElementChild! : codeEl).append('\n')
-      paintedNestedFences.add(codeEl)
-    } else {
-      codeEl.textContent = raw
+function captureCodeSnapshot(codeEl: HTMLElement): void {
+  if (codeEl.hasAttribute(CODE_SRC_ATTR)) return
+  const raw = codeEl.textContent ?? ''
+  if ((codeEl.hasAttribute(NESTED_FENCE_START_ATTR) || codeEl.hasAttribute(NESTED_MARKDOWN_FENCE_ATTR)) &&
+      raw.endsWith('\n')) {
+    codeEl.setAttribute(NESTED_TRAIL_NL_ATTR, '1')
+  }
+  // markdown-it 的 fence token.content 恒含一个尾随换行（CommonMark 语
+  // 义）；剥掉以对齐 Live 侧 FenceSpan.code 的代码体口径（复制逐字节一致）
+  codeEl.setAttribute(CODE_SRC_ATTR, raw.replace(/\n$/, ''))
+  const match = /language-([\w#+.-]+)/.exec(codeEl.className)
+  codeEl.setAttribute(CODE_INFO_ATTR, match?.[1] ?? '')
+}
+
+const paintedNestedFences = new WeakMap<HTMLElement, boolean>()
+
+/**
+ * 同步列表/引用等容器内嵌套围栏的卡片外壳：
+ * - cardEnabled=true：将每个归属本块的 `pre > code[data-vsidian-nested-fence-start]`
+ *   包裹在 `.vsidian-reading-code-block[data-vsidian-nested-code-card]` 中供卡片增强；
+ * - cardEnabled=false：拆掉动态外壳，使 `<pre>` 还原为容器直接子元素（如 `li > pre`），
+ *   并清除旧朴素着色标记以便随后按 highlight 开关就地重绘。
+ */
+export function syncNestedReadingCodeCardWrappers(
+  block: HTMLElement,
+  cardEnabled: boolean,
+): { wrappers: HTMLElement[]; unwrapped: HTMLElement[] } {
+  const wrappers: HTMLElement[] = []
+  const unwrapped: HTMLElement[] = []
+  if (cardEnabled) {
+    for (const codeEl of block.querySelectorAll<HTMLElement>(`pre > code[${NESTED_FENCE_START_ATTR}]`)) {
+      const pre = codeEl.parentElement
+      if (!(pre instanceof HTMLPreElement) || !ownedByReadingBlock(block, pre)) continue
+      captureCodeSnapshot(codeEl)
       paintedNestedFences.delete(codeEl)
+      const parent = pre.parentElement
+      if (parent instanceof HTMLElement && parent.hasAttribute(NESTED_CODE_CARD_ATTR)) {
+        wrappers.push(parent)
+        continue
+      }
+      const wrapper = block.ownerDocument.createElement('div')
+      wrapper.className = 'vsidian-reading-code-block'
+      wrapper.setAttribute(NESTED_CODE_CARD_ATTR, '')
+      wrapper.dataset['vsidianSrcStart'] = codeEl.getAttribute(NESTED_FENCE_START_ATTR) ?? '-1'
+      const end = codeEl.getAttribute(NESTED_FENCE_END_ATTR)
+      if (end !== null) wrapper.dataset['vsidianSrcEnd'] = end
+      pre.replaceWith(wrapper)
+      wrapper.appendChild(pre)
+      wrappers.push(wrapper)
     }
+    return { wrappers, unwrapped }
+  }
+  for (const wrapper of [...block.querySelectorAll<HTMLElement>(`.vsidian-reading-code-block[${NESTED_CODE_CARD_ATTR}]`)]) {
+    if (!ownedByReadingBlock(block, wrapper)) continue
+    const pre = wrapper.querySelector<HTMLPreElement>(':scope > pre')
+    const codeEl = pre?.querySelector<HTMLElement>(':scope > code')
+    if (codeEl) paintedNestedFences.delete(codeEl)
+    if (pre) wrapper.replaceWith(pre)
+    unwrapped.push(wrapper)
+  }
+  return { wrappers, unwrapped }
+}
+
+/** 列表/引用内未包卡片的嵌套围栏朴素高亮（覆盖全部已注册语言与 Markdown 浅渲染，保留原始尾换行）。 */
+export function refreshNestedPlainFences(block: HTMLElement, highlight: boolean): boolean {
+  let changed = false
+  const selector = `pre > code[${NESTED_FENCE_START_ATTR}], pre > code[${NESTED_MARKDOWN_FENCE_ATTR}]`
+  for (const codeEl of block.querySelectorAll<HTMLElement>(selector)) {
+    if (!ownedByReadingBlock(block, codeEl)) continue
+    if (codeEl.closest(`.${READING_CODE_CARD_CLASS}`) !== null) continue
+    if (paintedNestedFences.get(codeEl) === highlight) continue
+    captureCodeSnapshot(codeEl)
+    const code = codeEl.getAttribute(CODE_SRC_ATTR) ?? ''
+    const info = codeEl.getAttribute(CODE_INFO_ATTR) ?? ''
+    const trail = codeEl.getAttribute(NESTED_TRAIL_NL_ATTR) === '1'
+    const lang = resolveCodeLanguage(info) ?? (codeEl.hasAttribute(NESTED_MARKDOWN_FENCE_ATTR) ? resolveCodeLanguage('markdown') : null)
+    if (highlight && lang && hasHighlightEngine(lang.id)) {
+      const highlighting = highlightCode(lang.id, code)
+      rebuildPlainCode(codeEl, code, highlighting)
+      if (trail) {
+        const target = highlighting.quoteLineStarts.length ? codeEl.lastElementChild : null
+        ;(target ?? codeEl).append('\n')
+      }
+    } else {
+      codeEl.textContent = trail ? `${code}\n` : code
+    }
+    paintedNestedFences.set(codeEl, highlight)
     changed = true
   }
   return changed
@@ -146,13 +225,7 @@ export function decorateReadingCodeCard(block: HTMLElement, opts: ReadingCodeCar
   if (!codeEl) {
     return
   }
-  if (!codeEl.hasAttribute(CODE_SRC_ATTR)) {
-    // markdown-it 的 fence token.content 恒含一个尾随换行（CommonMark 语
-    // 义）；剥掉以对齐 Live 侧 FenceSpan.code 的代码体口径（复制逐字节一致）
-    codeEl.setAttribute(CODE_SRC_ATTR, (codeEl.textContent ?? '').replace(/\n$/, ''))
-    const match = /language-([\w#+.-]+)/.exec(codeEl.className)
-    codeEl.setAttribute(CODE_INFO_ATTR, match?.[1] ?? '')
-  }
+  captureCodeSnapshot(codeEl)
   const code = codeEl.getAttribute(CODE_SRC_ATTR) ?? ''
   const info = codeEl.getAttribute(CODE_INFO_ATTR) ?? ''
   const lang = resolveCodeLanguage(info)

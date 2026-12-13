@@ -581,4 +581,23 @@ describe('special-language complete contexts (#390)', () => {
       }
     }
   })
+
+  it('列表内非 Markdown 围栏在引用内容中保留朴素形态并支持语法高亮', () => {
+    const source = [
+      '- 项：',
+      '',
+      '  ```verilog',
+      '  always @(*) begin',
+      "    y = 1'b0;",
+      '  end',
+      '  ```',
+    ].join('\n')
+    const el = createReadingBlockElement(splitReadingBlocks(source)[0]!, source)
+    const code = el.querySelector('ul > li > pre > code')!
+    expect(code.textContent).toBe("always @(*) begin\n  y = 1'b0;\nend\n")
+    mountRefContentBlock(el, { images: null, codeHighlight: true, fm: null })
+    expect(el.querySelector(`.${CODE_CARD_CLASS_NAMES.header}`)).toBeNull()
+    expect(code.querySelector('.tok-keyword')?.textContent).toBe('always')
+    expect(code.textContent).toBe("always @(*) begin\n  y = 1'b0;\nend\n")
+  })
 })

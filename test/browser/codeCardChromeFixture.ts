@@ -101,10 +101,29 @@ Object.assign(window, {
     controller.handleHostMessage({ kind: 'init', sessionId: 'code-card', docUri: 'file:///code-card.md', version: 1, text })
   },
   codePaint,
+  firstCodeTextX(line: Element): number | null {
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentElement?.closest('.vsidian-code-card-linenumber') !== null) continue
+      if (!node.textContent) continue
+      const range = document.createRange()
+      range.setStart(node, 0)
+      range.setEnd(node, 1)
+      return range.getBoundingClientRect().left
+    }
+    return null
+  },
   readCodeCopy: () => copiedCode,
+  clearCodeCopy() {
+    copiedCode = undefined
+  },
   reportCodePaint() {
     controller.handleHostMessage({ kind: 'view.state.request' })
     return viewState?.paint?.code?.tokenPaint
+  },
+  reportCodePaintSummary() {
+    controller.handleHostMessage({ kind: 'view.state.request' })
+    return viewState?.paint?.code
   },
   mountCodeReference,
   setCodeReferenceHighlight(enabled: boolean) {

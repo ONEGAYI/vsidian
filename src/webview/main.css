@@ -4021,6 +4021,8 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
   background-color: var(--vsidian-code-card-background, rgba(128, 128, 128, 0.12));
   box-shadow: inset 1px 0 0 var(--vsidian-code-card-border, rgb(127, 127, 127)),
     inset -1px 0 0 var(--vsidian-code-card-border, rgb(127, 127, 127));
+  /* 列表缩进卡片左偏移（按块注入，非列表回落 0px；封顶 50% 防极深嵌套压瘪正文） */
+  margin-left: min(var(--vsidian-code-card-offset, 0px), 50%);
   /* #191 悬挂缩进修复折行窜行：续行退到内容盒左缘（x=0）窜入卡内行号区
      ——padding-left 把内容盒推到文本列、text-indent 负值把首行拉回行盒
      左缘。首行完全原位（行号 x=0、文本列不变，#189 决议不被破坏），
@@ -4086,6 +4088,7 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
    CM6 模型，不经挂载层，保留上方 margin 形态 */
 #app .vsidian-code-card-header-mount {
   padding-top: 4px;
+  padding-left: min(var(--vsidian-code-card-offset, 0px), 50%);
 }
 
 #app .vsidian-code-card-header-mount > .vsidian-code-card-header {
@@ -4143,6 +4146,8 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
 #app .vsidian-code-card-header .vsidian-code-card-wrap:focus-visible,
 #app .vsidian-code-card-header.vsidian-code-card-reveal .vsidian-code-card-copy,
 #app .vsidian-code-card-header.vsidian-code-card-reveal .vsidian-code-card-wrap,
+#app .vsidian-view-reading .vsidian-reading-code-card:hover .vsidian-code-card-copy,
+#app .vsidian-view-reading .vsidian-reading-code-card:hover .vsidian-code-card-wrap,
 #app .vsidian-view-reading .vsidian-reading-block.vsidian-reading-code-card:hover .vsidian-code-card-copy,
 #app .vsidian-view-reading .vsidian-reading-block.vsidian-reading-code-card:hover .vsidian-code-card-wrap {
   opacity: 1;
@@ -6606,6 +6611,7 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
 /* ---- 阅读视图代码块卡片（#84）----
    与 Live 同类名（头部/行号/复制/折叠/徽标/tok 走上文泛化规则）；此处
    补块级外壳：卡片底色与圆角、pre 融入卡片、行结构与收起态。 */
+#app .vsidian-view-reading .vsidian-reading-code-card,
 #app .vsidian-view-reading .vsidian-reading-block.vsidian-reading-code-card {
   background-color: var(--vsidian-code-card-background, rgba(128, 128, 128, 0.12));
   /* A87（2026-11-01）卡壳外缘边线（与 Live 侧行级/header 边线同源变量；
@@ -6614,6 +6620,11 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
   border-radius: 6px;
 }
 
+#app .vsidian-view-reading .vsidian-reading-code-card[data-vsidian-nested-code-card] {
+  margin: 0.4em 0;
+}
+
+#app .vsidian-view-reading .vsidian-reading-code-card > pre,
 #app .vsidian-view-reading .vsidian-reading-block.vsidian-reading-code-card > pre {
   margin: 0;
   border-radius: 0 0 6px 6px;
@@ -6626,6 +6637,7 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
 
 /* 阅读卡片头部横带左右同步 24px（与代码区内边距同列起笔；上下 5px/4px
    与两视图共享基础规则保持——只覆盖横向） */
+#app .vsidian-view-reading .vsidian-reading-code-card .vsidian-code-card-header,
 #app .vsidian-view-reading .vsidian-reading-block.vsidian-reading-code-card .vsidian-code-card-header {
   padding-left: 24px;
   padding-right: 24px;
@@ -6736,6 +6748,7 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
   pointer-events: inherit;
 }
 
+#app .vsidian-view-reading .vsidian-reading-code-card .vsidian-reading-code-line,
 #app .vsidian-view-reading .vsidian-reading-block.vsidian-reading-code-card .vsidian-reading-code-line {
   display: block;
   min-height: 1.5em;
@@ -6745,6 +6758,7 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
    内部交互态类，不入公开样式契约）——pre 横向滚动、头部横带不受滚动影响
    （在 pre 外）。大围栏 60 行分片各有独立 pre；横条操作当前分片但只贴
    围栏真正的末尾。卡内行号 2026-10 起阅读侧不再发射。---- */
+#app .vsidian-view-reading.vsidian-reading-nowrap .vsidian-reading-code-card > pre,
 #app .vsidian-view-reading.vsidian-reading-nowrap .vsidian-reading-block.vsidian-reading-code-card > pre {
   white-space: pre;
   overflow-x: auto;
@@ -6773,6 +6787,7 @@ body.vscode-high-contrast #app .vsidian-find .vsidian-find-in-selection { backgr
 }
 
 /* 收起态：代码体隐藏，仅留头部横带（视图态，不持久化） */
+#app .vsidian-view-reading .vsidian-reading-code-card.vsidian-code-card-folded > pre,
 #app .vsidian-view-reading .vsidian-reading-block.vsidian-code-card-folded > pre {
   display: none;
 }

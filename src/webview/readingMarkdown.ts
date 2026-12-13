@@ -55,6 +55,8 @@ export interface ReadingRenderEnv {
 
 export const READING_TABLE_CELL_SOURCE = 'data-vsidian-table-cell-source'
 export const NESTED_MARKDOWN_FENCE_ATTR = 'data-vsidian-nested-markdown-fence'
+export const NESTED_FENCE_START_ATTR = 'data-vsidian-nested-fence-start'
+export const NESTED_FENCE_END_ATTR = 'data-vsidian-nested-fence-end'
 export const EXPORT_FENCE_ATTR = 'data-vsidian-export-fence'
 
 /** 读取 stock table 已接受的行。和它的 escapedSplit 同口径：紧邻反斜杠
@@ -157,10 +159,24 @@ function installMermaidFenceRenderer(md: InstanceType<typeof MarkdownIt>): void 
       }
     }
     if (!isRenderedFenceInfo(token.info ?? '')) {
-      // Nested list/quote fences keep their pre/code, rather than gaining a
-      // reading card. Mark only actual Markdown fence tokens for the mount hook.
-      if (token.level > 0 && resolveCodeLanguage(token.info)?.id === 'markdown') {
-        token.attrSet(NESTED_MARKDOWN_FENCE_ATTR, '')
+      // 列表/引用内的围栏代码块保留原始 li > pre > code 结构输出，通过锚点
+      // 属性交由主阅读挂载层按 codeblock.card 开关动态包壳卡片或朴素着色；
+      // 缩进代码块（code_block）与作者原生 pre 不走本规则，天然排除。
+      if (token.level > 0) {
+        if (token.map && bounds && Array.isArray(bounds.lineStarts)) {
+          const base = typeof bounds.baseLine === 'number' ? bounds.baseLine : 0
+          const startLine = token.map[0] ?? 0
+          const lastLine = Math.max(startLine, (token.map[1] ?? startLine + 1) - 1)
+          const start = bounds.lineStarts[startLine + base]
+          const end = bounds.lineEnds[lastLine + base] ?? start
+          if (typeof start === 'number') {
+            token.attrSet(NESTED_FENCE_START_ATTR, String(start))
+            token.attrSet(NESTED_FENCE_END_ATTR, String(end))
+          }
+        }
+        if (resolveCodeLanguage(token.info)?.id === 'markdown') {
+          token.attrSet(NESTED_MARKDOWN_FENCE_ATTR, '')
+        }
       }
       return defaultFence!(tokens, idx, options, env, self)
     }

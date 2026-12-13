@@ -35,6 +35,7 @@
 // 闭）时 live 终止降级显源码、阅读侧引用内 fence 以空内容自动闭合——
 // 降级方向安全。
 
+import type { SyntaxNode, Tree } from '@lezer/common'
 import { stripQuoteLayers, stripQuotePrefix, type ContentLineMapEntry } from './math'
 
 /** #60 Mermaid 稳定类名（live widget 与阅读 fence 容器共用；Obsidian
@@ -140,6 +141,27 @@ export interface FenceSpan {
   /** 内容行 → 原文行偏移映射（#674 T06；形状与折算公式见 math.ts 的
    *  ContentLineMapEntry——两扫描产物共用同一映射语义，不建第二份派生） */
   lineMap: ContentLineMapEntry[]
+  /** 列表容器内独立缩进围栏的视觉缩进列数（用于卡片左缩进与容器前导空白隐藏；
+   *  顶层 0–3 空格围栏与纯引用内围栏均不设，保持既有行为） */
+  listIndentCols?: number
+  /** 正文与闭围栏行需剥离的列表缩进列数（仅与 listIndentCols 不同时设，如同行 `- ```js`） */
+  bodyIndentCols?: number
+  /** 同行列表开围栏（如 `- ```js`）中开围栏符号相对开围栏行首的 UTF-16 偏移 */
+  openMarkOffset?: number
+  /** 围栏所在的引用前缀层数（>0 时区分引用前缀与列表缩进区间） */
+  quoteDepth?: number
+  /** CommonMark 精确去缩进后的复制/图形源码（仅因跨界 Tab 局部消耗与 code 不同时设） */
+  copyCode?: string
+}
+
+/** 围栏用于复制或图形渲染的 CommonMark 去缩进源码（无跨界 Tab 时直接复用 code）。 */
+export function fenceCopyCode(span: Pick<FenceSpan, 'code' | 'copyCode'>): string {
+  return span.copyCode ?? span.code
+}
+
+/** 围栏正文与闭围栏行需剥离/隐藏的列表视觉缩进列数。 */
+export function fenceBodyIndentCols(span: Pick<FenceSpan, 'listIndentCols' | 'bodyIndentCols'>): number {
+  return span.bodyIndentCols ?? span.listIndentCols ?? 0
 }
 
 /** 窗口末尾仍开放的围栏（增量重建延伸扫描的驱动信息；也作为续扫输入——
@@ -220,16 +242,19 @@ export function scanFenceSpans(lines: readonly string[], firstLineStart: number)
  * 场景）；多围栏且旧内容已不在（无法判定弹窗对应哪个）返回 null，
  * 调用方回退打开时快照。纯函数，node 单测直驱。
  */
-export function locateGraphicFenceCode(doc: string, language: string, prevCode: string): string | null {
-  const spans = scanFenceSpans(doc.split('\n'), 0)
+export function locateGraphicFenceCodeInSpans(
+  spans: readonly FenceSpan[],
+  language: string,
+  prevCode: string,
+): string | null {
   const lang = language.trim()
   const same = spans.filter((span) => span.rendered && span.info.trim() === lang)
   for (const span of same) {
-    if (span.code === prevCode) {
+    if (fenceCopyCode(span) === prevCode) {
       return prevCode
     }
   }
-  return same.length === 1 ? same[0]!.code : null
+  return same.length === 1 ? fenceCopyCode(same[0]!) : null
 }
 
 /** 同 scanFenceSpans，另回报窗口末尾的开放围栏状态（增量重建延伸用）。
@@ -345,4 +370,306 @@ export function scanFencesDetailed(
         }
       : null,
   }
+}
+
+interface TreeDocLike {
+  readonly lines: number
+  readonly length: number
+  line(n: number): { readonly number: number; readonly from: number; readonly to: number; readonly text: string }
+  lineAt(pos: number): { readonly number: number; readonly from: number; readonly to: number; readonly text: string }
+  sliceString(from: number, to: number): string
+}
+
+const TREE_FENCE_CONTAINERS = new Set(['Document', 'Blockquote', 'BulletList', 'OrderedList', 'ListItem'])
+
+function visualColumnAt(line: string, offset: number): number {
+  let col = 0
+  for (let i = 0; i < offset && i < line.length; i++) {
+    col += line[i] === '\t' ? 4 - (col % 4) : 1
+  }
+  return col
+}
+
+/** 从 line[startIndex] 起消耗至多 maxCols 视觉列的空白：
+ *  - chars：不劈开跨界 Tab 的字符数，保证 lineMap 严格映射不变式；
+ *  - copyText：按 CommonMark §2.2 局部消耗跨界 Tab（展开剩余空格）后的正文。 */
+function consumeVisualIndent(
+  line: string,
+  startIndex: number,
+  maxCols: number,
+  leadingVirtualSpaces = 0,
+): { chars: number; copyText: string } {
+  if (maxCols <= 0) {
+    const rest = line.slice(startIndex)
+    return { chars: 0, copyText: leadingVirtualSpaces > 0 ? ' '.repeat(leadingVirtualSpaces) + rest : rest }
+  }
+  let consumed = 0
+  if (leadingVirtualSpaces > 0) {
+    if (leadingVirtualSpaces >= maxCols) {
+      return {
+        chars: 0,
+        copyText: ' '.repeat(leadingVirtualSpaces - maxCols) + line.slice(startIndex),
+      }
+    }
+    consumed = leadingVirtualSpaces
+  }
+  const baseCol = visualColumnAt(line, startIndex)
+  let i = startIndex
+  let charsEnd = startIndex
+  let extraSpaces = 0
+  while (i < line.length && consumed < maxCols) {
+    const ch = line[i]
+    if (ch !== ' ' && ch !== '\t') break
+    const step = ch === '\t' ? 4 - ((baseCol + (consumed - leadingVirtualSpaces)) % 4) : 1
+    if (consumed + step > maxCols) {
+      // 跨界 Tab：lineMap 不劈单字符，copyText 消耗该 Tab 并展开剩余视觉列为空格
+      extraSpaces = consumed + step - maxCols
+      i += 1
+      consumed = maxCols
+      break
+    }
+    consumed += step
+    i += 1
+    charsEnd = i
+  }
+  const copyText = (extraSpaces > 0 ? ' '.repeat(extraSpaces) : '') + line.slice(i)
+  return { chars: charsEnd - startIndex, copyText }
+}
+
+/** 单行引用前缀与列表容器前导空白边界（供树提取与 Live 卡片隐藏共用）。 */
+export function stripLineIndentChars(
+  lineText: string,
+  quoteDepth: number,
+  listIndentCols: number,
+  knownQuotePrefixLen?: number,
+): { quotePrefixLen: number; indentEnd: number } {
+  let quotePrefixLen: number
+  if (knownQuotePrefixLen !== undefined) {
+    quotePrefixLen = Math.min(Math.max(knownQuotePrefixLen, 0), lineText.length)
+  } else if (quoteDepth > 0) {
+    const consumed = stripQuoteLayers(lineText, quoteDepth)
+    if (consumed !== null) {
+      quotePrefixLen = lineText.length - consumed.length
+    } else {
+      // 深层列表（≥4 列缩进）内的引用行：先越过外层列表前导空白再剥 quoteDepth 层 >
+      const leading = /^[ \t]*/.exec(lineText)?.[0].length ?? 0
+      const nested = stripQuoteLayers(lineText.slice(leading), quoteDepth)
+      quotePrefixLen = nested === null ? 0 : lineText.length - nested.length
+    }
+  } else {
+    quotePrefixLen = 0
+  }
+  const listChars = listIndentCols > 0 ? consumeVisualIndent(lineText, quotePrefixLen, listIndentCols).chars : 0
+  return { quotePrefixLen, indentEnd: quotePrefixLen + listChars }
+}
+
+/** 基于 Lezer 语法树上的真实 QuoteMark 节点计算某行的引用前缀结束位，
+ *  统一覆盖顶层引用、引用内列表以及列表内引用（含 4+ 列深层缩进引用）。 */
+function quotePrefixOnLine(
+  tree: Tree,
+  line: { readonly from: number; readonly to: number; readonly text: string },
+  quoteDepth: number,
+): { prefixLen: number; virtualSpaces: number } | null {
+  if (quoteDepth <= 0) return { prefixLen: 0, virtualSpaces: 0 }
+  const marks: number[] = []
+  tree.iterate({
+    from: line.from,
+    to: line.to,
+    enter(ref) {
+      if (ref.name === 'QuoteMark' && ref.from >= line.from && ref.to <= line.to) {
+        marks.push(ref.to - line.from)
+      }
+    },
+  })
+  if (marks.length < quoteDepth) return null
+  const markEnd = marks[quoteDepth - 1]!
+  const next = line.text[markEnd]
+  if (next === ' ') {
+    return { prefixLen: markEnd + 1, virtualSpaces: 0 }
+  }
+  if (next === '\t') {
+    // CommonMark：> 后紧跟 Tab 时消耗 1 列可选空格，剩余视觉列展开为空格供后续正文使用
+    const step = 4 - (visualColumnAt(line.text, markEnd) % 4)
+    return { prefixLen: markEnd + 1, virtualSpaces: Math.max(0, step - 1) }
+  }
+  return { prefixLen: markEnd, virtualSpaces: 0 }
+}
+
+/** 检测开围栏行引用前缀与开围栏标记之间是否仅含空白与 ListMark（如 `- ```js` / `1. ```js`）。 */
+function inlineListOpenPrefix(
+  tree: Tree,
+  openLine: { readonly from: number; readonly text: string },
+  openQuoteLen: number,
+  openMarkOffset: number,
+): { firstListMarkOffset: number } | null {
+  const startPos = openLine.from + openQuoteLen
+  const endPos = openLine.from + openMarkOffset
+  const ranges: Array<{ from: number; to: number }> = []
+  tree.iterate({
+    from: startPos,
+    to: endPos,
+    enter(ref) {
+      if (ref.name === 'ListMark' && ref.from >= startPos && ref.to <= endPos) {
+        ranges.push({ from: ref.from - openLine.from, to: ref.to - openLine.from })
+      }
+    },
+  })
+  if (ranges.length === 0) return null
+  ranges.sort((a, b) => a.from - b.from)
+  let cursor = openQuoteLen
+  for (const r of ranges) {
+    if (r.from < cursor) continue
+    if (!/^[ \t]*$/.test(openLine.text.slice(cursor, r.from))) return null
+    cursor = r.to
+  }
+  if (!/^[ \t]*$/.test(openLine.text.slice(cursor, openMarkOffset))) return null
+  return { firstListMarkOffset: ranges[0]!.from }
+}
+
+/**
+ * 从 Lezer 增量语法树提取 [from, to] 内已闭合围栏（含深层列表 ≥4 空格、
+ * 列表内引用与同行列表开围栏）：
+ * - 只下潜可包含围栏的容器节点，跳过段落/标题/表格等叶块；
+ * - 顶层与纯引用内围栏保持与 scanFencesDetailed 一致的坐标、code 与无列表缩进语义；
+ * - 列表项内独立缩进围栏记录 listIndentCols 并在正文剥离对应视觉列空白；
+ * - 同行开围栏（如 `- ```js` / `1. ```js`）记录 openMarkOffset 与 bodyIndentCols，
+ *   保持开围栏行列表标记不受替换冲突、正文正常剥离缩进。
+ */
+export function extractFenceSpansFromTree(
+  doc: TreeDocLike,
+  tree: Tree,
+  from = 0,
+  to = doc.length,
+): FenceSpan[] {
+  const spans: FenceSpan[] = []
+  const visit = (node: SyntaxNode, quoteDepth: number, inList: boolean): void => {
+    if (TREE_FENCE_CONTAINERS.has(node.name)) {
+      const nextQuote = quoteDepth + (node.name === 'Blockquote' ? 1 : 0)
+      const nextList = inList || node.name === 'ListItem'
+      for (let child = node.childAfter(from); child && child.from <= to; child = child.nextSibling) {
+        visit(child, nextQuote, nextList)
+      }
+      return
+    }
+    if (node.name !== 'FencedCode') return
+    const first = node.firstChild
+    const last = node.lastChild
+    if (!first || !last || first === last || first.name !== 'CodeMark' || last.name !== 'CodeMark') return
+    const openLine = doc.lineAt(first.from)
+    if (openLine.from < from || openLine.from > to) return
+    const closeLine = doc.lineAt(last.from)
+    if (closeLine.number <= openLine.number) return
+
+    const openQuote = quotePrefixOnLine(tree, openLine, quoteDepth)
+    const closeQuote = quotePrefixOnLine(tree, closeLine, quoteDepth)
+    if (openQuote === null || closeQuote === null) return
+
+    const openQuoteLen = openQuote.prefixLen
+    const openMarkOffset = first.from - openLine.from
+    if (openMarkOffset < openQuoteLen) return
+    const beforeMark = openLine.text.slice(openQuoteLen, openMarkOffset)
+    const openIndentCols = visualColumnAt(openLine.text, openMarkOffset) -
+      (visualColumnAt(openLine.text, openQuoteLen) - openQuote.virtualSpaces)
+
+    let listIndentCols = 0
+    let bodyIndentCols = 0
+    let inlineOpenMarkOffset: number | undefined
+    if (/^[ \t]*$/.test(beforeMark)) {
+      if (inList && openIndentCols > 0) {
+        listIndentCols = openIndentCols
+        bodyIndentCols = openIndentCols
+      }
+    } else if (inList) {
+      const inlineList = inlineListOpenPrefix(tree, openLine, openQuoteLen, openMarkOffset)
+      if (!inlineList) return
+      inlineOpenMarkOffset = openMarkOffset
+      bodyIndentCols = openIndentCols
+      const outerCols = visualColumnAt(openLine.text, inlineList.firstListMarkOffset) -
+        (visualColumnAt(openLine.text, openQuoteLen) - openQuote.virtualSpaces)
+      listIndentCols = Math.max(0, outerCols)
+    } else {
+      return
+    }
+
+    const openMarkText = doc.sliceString(first.from, first.to)
+    const ch = openMarkText[0]
+    if (ch !== '`' && ch !== '~') return
+    const info = doc.sliceString(first.to, openLine.to)
+
+    const codeLines: string[] = []
+    const copyLines: string[] = []
+    let copyDiffers = false
+    const lineMap: ContentLineMapEntry[] = []
+    let contentLen = 0
+    for (let n = openLine.number + 1; n < closeLine.number; n++) {
+      const line = doc.line(n)
+      const q = quotePrefixOnLine(tree, line, quoteDepth)
+      if (q === null) return
+      const { chars, copyText } = consumeVisualIndent(line.text, q.prefixLen, bodyIndentCols, q.virtualSpaces)
+      const indentEnd = q.prefixLen + chars
+      const bare = line.text.slice(indentEnd)
+      codeLines.push(bare)
+      copyLines.push(copyText)
+      if (copyText !== bare) copyDiffers = true
+      lineMap.push({ contentOffset: contentLen, lineStart: line.from, prefixLen: indentEnd })
+      contentLen += bare.length + 1
+    }
+
+    const span: FenceSpan = {
+      from: openLine.from,
+      to: closeLine.to,
+      char: ch,
+      run: openMarkText.length,
+      rendered: isRenderedFenceInfo(info),
+      info,
+      code: codeLines.join('\n'),
+      lineMap,
+    }
+    if (listIndentCols > 0) span.listIndentCols = listIndentCols
+    if (bodyIndentCols > 0 && bodyIndentCols !== listIndentCols) span.bodyIndentCols = bodyIndentCols
+    if (inlineOpenMarkOffset !== undefined) span.openMarkOffset = inlineOpenMarkOffset
+    if (quoteDepth > 0) span.quoteDepth = quoteDepth
+    if (copyDiffers) span.copyCode = copyLines.join('\n')
+    spans.push(span)
+  }
+  visit(tree.topNode, 0, false)
+  return spans
+}
+
+/** 基于纯文本与外部传入的 Lezer 树构造轻量文档视图，供无 CM6 场景复用树提取。 */
+export function extractFenceSpansFromParsedText(doc: string, tree: Tree): FenceSpan[] {
+  const lineTexts = doc.split('\n')
+  const lineStarts: number[] = new Array(lineTexts.length)
+  const lineEnds: number[] = new Array(lineTexts.length)
+  let offset = 0
+  for (let i = 0; i < lineTexts.length; i++) {
+    lineStarts[i] = offset
+    offset += lineTexts[i]!.length
+    lineEnds[i] = offset
+    offset += 1
+  }
+  const makeLine = (idx: number) => ({
+    number: idx + 1,
+    from: lineStarts[idx]!,
+    to: lineEnds[idx]!,
+    text: lineTexts[idx]!,
+  })
+  const docLike: TreeDocLike = {
+    lines: lineTexts.length,
+    length: doc.length,
+    line: (n: number) => makeLine(n - 1),
+    lineAt(pos: number) {
+      const clamped = Math.min(Math.max(pos, 0), doc.length)
+      let lo = 0
+      let hi = lineTexts.length - 1
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1
+        if (lineStarts[mid]! <= clamped) lo = mid
+        else hi = mid - 1
+      }
+      return makeLine(lo)
+    },
+    sliceString: (from: number, to: number) => doc.slice(from, to),
+  }
+  return extractFenceSpansFromTree(docLike, tree)
 }

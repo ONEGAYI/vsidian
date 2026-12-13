@@ -84,6 +84,10 @@ export interface VirtualReadingViewOptions {
   revealFootnoteSource?: (from: number) => void
   /** 主文档额外的块内折叠（卡片状态由控制器持有）。 */
   hiddenForCopy?: (block: ReadingBlock) => boolean
+  /** 主文档已折叠的代码卡起点集（供虚拟化跨窗复制同步跳过折叠的嵌套代码卡）。 */
+  foldedCodesForCopy?: () => ReadonlySet<number> | undefined
+  /** 主文档当前是否开启代码块卡片（供离屏复制与在屏嵌套代码卡尾换行口径对齐）。 */
+  codeCardForCopy?: () => boolean
   /** 宿主共享的拖选滚屏控制器（引用卡/悬停预览传入，生命周期归调用方）。 */
   dragScroll?: ReadingDragScrollSelection
   /** #272 被动观测现有 scroll/rAF 链；没有回调时不取诊断数据。 */
@@ -248,6 +252,8 @@ export class VirtualReadingView {
       this.dragScroll = drag
       this.selection = new ReadingLogicalSelection(this.container, drag, () => this.blocks, () => ({
         callouts: new Set(this.calloutFolds.filter(f => f.folded).map(f => f.span.key)),
+        foldedCodes: this.hooks.foldedCodesForCopy?.(),
+        codeCard: this.hooks.codeCardForCopy?.(),
         details: this.nativeDetailsOpen,
         hidden: this.hooks.hiddenForCopy,
       }), () => this.updateNow())
