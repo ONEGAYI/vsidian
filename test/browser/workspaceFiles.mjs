@@ -572,17 +572,47 @@ try {
   assert.ok(await treeScroller.evaluate(el => el.scrollTop > 0))
   await treeScroller.evaluate(el => { el.scrollTop = 0 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
+  // Playwright 往返可能比反向后的短过渡还慢。每次指针跨过边界时在页面内
+  // 读取真实 CSS 过渡；前两次固定在各自中点，下一次必须接住该透明度。
+  const reversal = await workspace.evaluateHandle(region => {
+    const rail = region.querySelector('.vsidian-overlay-scrollbar')
+    const samples = []
+    const sample = () => {
+      const transition = rail.getAnimations().find(a => a.transitionProperty === 'opacity')
+      if (!transition) {
+        samples.push(null)
+        return
+      }
+      const frames = transition.effect.getKeyframes()
+      if (samples.length < 2) {
+        transition.pause()
+        transition.currentTime = transition.effect.getComputedTiming().duration / 2
+      }
+      samples.push({ from: Number(frames[0].opacity), to: Number(frames.at(-1).opacity),
+        opacity: Number(getComputedStyle(rail).opacity) })
+      if (samples.length === 3) region.removeEventListener('pointerenter', sample)
+    }
+    region.addEventListener('pointerenter', sample)
+    region.addEventListener('pointerleave', sample, { once: true })
+    return samples
+  })
   await treeScroller.hover()
-  await page.waitForFunction(() => {
-    const rail = document.querySelector('.vsidian-file-workspace .vsidian-overlay-scrollbar')
-    return +getComputedStyle(rail).opacity > 0.25 && +getComputedStyle(rail).opacity < 1
-  }, undefined, { timeout: 1500 })
   await page.mouse.move(600, 200)
-  assert.ok((await opacity(treeRail)) > 0, '退出从当前透明度反向，不跳变')
   await treeScroller.hover()
+  const samples = await reversal.jsonValue()
+  await reversal.dispose()
+  const [enter, leave, back] = samples
+  assert.deepEqual(samples.map(item => item?.to), [1, 0, 1], JSON.stringify(samples))
+  assert.equal(enter.from, 0)
+  assert.ok(enter.opacity > 0 && enter.opacity < 1, JSON.stringify(samples))
+  assert.ok(leave.opacity > 0 && leave.opacity < enter.opacity, JSON.stringify(samples))
+  assert.ok(Math.abs(leave.from - enter.opacity) < 0.001, '退出从当前透明度反向，不跳变')
+  assert.ok(Math.abs(back.from - leave.opacity) < 0.001, '重新进入从渐隐中点继续')
   await page.waitForFunction(() => getComputedStyle(document.querySelector('.vsidian-file-workspace .vsidian-overlay-scrollbar')).opacity === '1')
   await page.screenshot({ path: path.join(path.dirname(output), 'files-sections.jpg'), quality: 86,
     clip: { x: 0, y: 0, width: 280, height: 460 } })
+  await page.mouse.move(600, 200)
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.vsidian-file-workspace .vsidian-overlay-scrollbar')).opacity === '0')
   await page.emulateMedia({ reducedMotion: 'reduce' })
   const oldHeight = (await opened.boundingBox()).height
   const widthAt = await center(widthHandle)
