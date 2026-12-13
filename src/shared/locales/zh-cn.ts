@@ -1053,6 +1053,7 @@ export const zhCn: Record<MessageKey, string> = {
   'permissions.detail': '当前设备：{host}\n使用方：{consumer}\n首次授权笔记：{source}\n\n新的适用范围：{scope}\n{operation}：{target}',
   'permissions.accept': '允许更多笔记',
   'permissions.saveFailed': '无法保存权限变更，已恢复原来的授权。',
+  'permissions.programRecoveryFailed': '程序授权保存失败，无法确认是否已撤回。当前窗口已拦截这批授权，程序未运行。请在其他窗口或重新打开后到「权限管理」核对。',
   'imageAccess.save': '请先保存笔记，再加载相对路径图片',
   'imageAccess.unsafe': '无法确认图片格式或实际文件路径，请检查文件与链接',
   'imageAccess.large': '图片超过 12 MB，无法在此处加载',

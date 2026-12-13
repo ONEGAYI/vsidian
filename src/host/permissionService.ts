@@ -17,6 +17,8 @@ export interface PermissionRequest {
 interface CommittedGrant extends PermissionRequest {
   host: string
   kind: PermissionTarget
+  /** 标记新增程序所属的一次确认。只用于回执隔离和失败回收，不作为授权匹配依据。 */
+  batchId?: string
   tool?: string
   entryPath?: string
   /** 省略兼容 #794 的单篇图片记录；扩大后仍保留原始来源。 */
@@ -24,7 +26,7 @@ interface CommittedGrant extends PermissionRequest {
   workspace?: string
 }
 
-// 暂存项使用独立类型，旧版也会因 kind 不匹配而拒绝。批号只用于清理本次预存。
+// 暂存项使用独立类型，旧版也会因 kind 不匹配而拒绝。
 export type PermissionGrant = CommittedGrant | (Omit<CommittedGrant, 'kind'> & {
   kind: 'pending-program'
   batchId: string
@@ -40,7 +42,7 @@ export interface PermissionChange {
 }
 
 interface PermissionStore {
-  read(): PermissionGrant[]
+  read(mode?: 'recovery'): PermissionGrant[]
   write(records: PermissionGrant[]): PromiseLike<void>
 }
 
@@ -61,7 +63,7 @@ export function permissionStore(state: {
   const seen = new Map<string, number>()
   let current: PermissionGrant[] = []
   return {
-    read() {
+    read(mode) {
       const value = state.get(key) as PermissionSnapshot | PermissionGrant[] | undefined
       // 首次写入前兼容旧版数组。升级后的空表也有版本，旧回显不能复活已撤销项。
       if (Array.isArray(value)) {
@@ -69,6 +71,9 @@ export function permissionStore(state: {
       } else if (!value || typeof value.writer !== 'string' || !Number.isSafeInteger(value.revision) ||
           !Array.isArray(value.records)) {
         current = []
+      } else if (mode === 'recovery' && value.writer === writer && value.revision === seen.get(writer)) {
+        // 仅供失败回收检查本次 update 已改写的可读值。正常读取仍屏蔽失败回显。
+        return value.records
       } else if (value.revision > (seen.get(value.writer) ?? 0)) {
         seen.set(value.writer, value.revision)
         current = value.records
@@ -112,6 +117,9 @@ function recordKey(r: CommittedGrant): string {
   return JSON.stringify([r.consumer, r.operation, r.source, r.scope ?? 'note', r.workspace, r.kind, r.target, r.program])
 }
 
+// 同一扩展宿主内多个读取实例可能共享先更新、后回执的存储。未获成功回执前不接受该批次。
+const unconfirmedBatches = new Set<string>()
+
 /** 本机权限表。记录号在本次激活内不复用，晚到的 UI 操作无法指向一条新权限。
  * 读取和执行独立匹配；一次性操作从不经过持久化接口。 */
 export class PermissionService {
@@ -127,6 +135,7 @@ export class PermissionService {
     private readonly host: string,
     private readonly store: PermissionStore,
     private readonly workspaceOf: (source: string) => string | undefined,
+    private readonly onRecoveryFailure?: () => void,
   ) {
     this.refresh()
   }
@@ -141,6 +150,11 @@ export class PermissionService {
     const fresh = new Map<string, CommittedGrant>()
     for (const r of Array.isArray(stored) ? stored : []) {
       if (r?.host !== this.host || !validRecord(r)) continue
+      if (r.batchId && unconfirmedBatches.has(r.batchId)) {
+        // 回执完成不一定更换数组对象，下次读取仍须重新判定。
+        this.observed = undefined
+        continue
+      }
       fresh.set(recordKey(r), r)
     }
     const removed: [number, CommittedGrant][] = []
@@ -228,6 +242,26 @@ export class PermissionService {
     return result
   }
 
+  private async commitPrograms(batchId: string, kept: PermissionGrant[], added: CommittedGrant[]): Promise<void> {
+    for (const grant of added) grant.batchId = batchId
+    unconfirmedBatches.add(batchId)
+    try {
+      await this.store.write([...kept, ...added])
+    } catch (error) {
+      // 拒绝不等于未修改存储。不要用提交前的 kept 覆盖并发变更，也不能按路径删除别人新批的许可。
+      try {
+        const latest = this.store.read('recovery')
+        const clean = latest.filter(item => item?.host !== this.host || item.batchId !== batchId)
+        if (clean.length !== latest.length) await this.store.write(clean)
+      } catch {
+        this.onRecoveryFailure?.()
+      }
+      // 即使回收成功，其他实例也可能晚收到失败快照。保留失败批号至本次宿主退出。
+      throw error
+    }
+    unconfirmedBatches.delete(batchId)
+  }
+
   private async save(changes: ReadonlyMap<number, CommittedGrant | undefined>,
     approve?: () => boolean): Promise<void> {
     const others = this.store.read().filter(item => item?.host !== this.host)
@@ -253,7 +287,7 @@ export class PermissionService {
           return
         }
         // 复核通过后同步发起唯一一次整批生效写入。只提交本地已核实的程序，不信任回读的字段。
-        await this.store.write([...kept, ...added])
+        await this.commitPrograms(batchId, kept, added)
       } else await this.store.write(snapshot)
       this.observed = snapshot
       this.records.clear()
@@ -348,6 +382,7 @@ export class PermissionService {
       if (!this.row(id, record).options.includes(scope)) return false
       const workspace = scope === 'workspace' ? this.workspaceOf(record.source) : undefined
       const next = { ...record, scope, workspace }
+      delete next.batchId // 独立确认的新范围不属于原批次
       if (!validRecord(next)) return false
       changes.set(id, next)
     }

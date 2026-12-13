@@ -29,7 +29,8 @@ export function createPermissionWiring(context: vscode.ExtensionContext) {
   const hostName = hostname()
   const identity = JSON.stringify([vscode.env.machineId, vscode.env.remoteName ?? null, hostName])
   const service = new PermissionService(identity, permissionStore(context.globalState),
-    source => vscode.workspace.getWorkspaceFolder(vscode.Uri.file(source))?.uri.fsPath)
+    source => vscode.workspace.getWorkspaceFolder(vscode.Uri.file(source))?.uri.fsPath,
+    () => { void vscode.window.showErrorMessage(t('permissions.programRecoveryFailed')) })
 
   const consumerLabel = (consumer: string) => formatConsumerLabel(consumer, resolveAddonDisplayName)
   const hostLabel = () => formatHostLabel(hostName, currentRemoteName())

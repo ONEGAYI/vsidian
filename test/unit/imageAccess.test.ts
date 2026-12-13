@@ -355,6 +355,110 @@ describe('只为真实来源本轮装载或按当前笔记记住许可（#794）
     expect(reopened.list()).toHaveLength(4)
     for (const request of requests) expect(reopened.compilationRoot(request)).toBe(path.dirname(source))
   })
+  it.each(['store', 'memento'])('#827 %s 最终写入先改可读值再拒绝：重开只认旧许可，不发布失败批次', async backend => {
+    const read = { consumer: 'builtin.image', operation: 'read', source, target } as const
+    const prior = { consumer: 'addon:demo', operation: 'execute', source, target, program: 'prior' } as const
+    const requests = ['a', 'b'].map(program => ({ ...prior, program, target: target + program }))
+    let value: unknown = []
+    let writes = 0
+    let rejectAt = 0
+    const save = async (next: unknown) => {
+      value = structuredClone(next)
+      if (++writes === rejectAt) throw new Error('commit rejected after echo')
+    }
+    const open = () => new PermissionService('local', backend === 'store'
+      ? { read: () => value as PermissionGrant[], write: save }
+      : permissionStore({ get: () => value, update: (_key, next) => save(next) }), () => undefined)
+    const a = open()
+    await a.grant(read, 'file')
+    await a.grant(prior, 'program')
+    const changed = vi.fn()
+    a.onChange(changed)
+    rejectAt = writes + 2
+    await expect(a.grantAll(requests, 'program', () => true, 'directory')).rejects.toThrow('commit rejected after echo')
+    for (const p of [a, open()]) {
+      expect(p.list()).toHaveLength(2)
+      expect(p.find(prior)).toBeDefined()
+      expect(p.find(read)).toBeDefined()
+      for (const request of requests) {
+        expect(p.find(request)).toBeUndefined()
+        expect(p.compilationRoot(request)).toBeUndefined()
+      }
+    }
+    const raw = backend === 'store' ? value : (value as { records: PermissionGrant[] }).records
+    expect(raw).toHaveLength(2)
+    expect(changed).not.toHaveBeenCalled()
+    await a.grantAll(requests, 'program', () => true, 'directory')
+    expect(open().list()).toHaveLength(4)
+  })
+  it('#827 最终回执未到时其他读取方不能提前使用，回执成功后可直接复核', async () => {
+    const request = { consumer: 'addon:demo', operation: 'execute', source, target, program: 'draw' } as const
+    let observer!: PermissionService
+    let visible!: number
+    store.write.mockImplementationOnce(async snapshot => { records = structuredClone(snapshot) })
+      .mockImplementationOnce(async snapshot => {
+        records = structuredClone(snapshot)
+        observer = permissions()
+        visible = observer.list().length
+      })
+    await permissions().grant(request, 'program')
+    expect(visible).toBe(0)
+    expect(observer.find(request)).toBeDefined()
+  })
+  it('#827 回收后迟到的失败快照不能让同一宿主的其他实例激活该批次', async () => {
+    const request = { consumer: 'addon:demo', operation: 'execute', source, target, program: 'draw' } as const
+    let echo!: PermissionGrant[]
+    store.write.mockImplementationOnce(async snapshot => { records = structuredClone(snapshot) })
+      .mockImplementationOnce(async snapshot => {
+        records = echo = structuredClone(snapshot)
+        throw new Error('commit failed')
+      })
+    await expect(permissions().grant(request, 'program')).rejects.toThrow('commit failed')
+    expect(records).toHaveLength(0)
+    records = echo
+    expect(permissions().find(request)).toBeUndefined()
+  })
+  it('#827 最终回显后拒绝且回收也拒绝时，提醒用户并在同一宿主中继续拒绝该批次', async () => {
+    const request = { consumer: 'addon:demo', operation: 'execute', source, target, program: 'draw' } as const
+    store.write.mockImplementationOnce(async snapshot => { records = structuredClone(snapshot) })
+      .mockImplementationOnce(async snapshot => {
+        records = structuredClone(snapshot)
+        throw new Error('commit failed')
+      }).mockRejectedValueOnce(new Error('cleanup failed'))
+    const warn = vi.fn()
+    const a = new PermissionService('ssh-a', store, () => undefined, warn)
+    await expect(a.grant(request, 'program')).rejects.toThrow('commit failed')
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(a.find(request)).toBeUndefined()
+    const b = permissions()
+    expect(b.find(request)).toBeUndefined()
+    await b.grant(request, 'program')
+    expect(permissions().find(request)).toBeDefined()
+    expect(records).toHaveLength(1)
+  })
+  it('#827 最终回执失败时只清除失败批次，不覆盖其他窗口的撤销或同目标独立授权', async () => {
+    const read = { consumer: 'builtin.image', operation: 'read', source, target } as const
+    const draw = { consumer: 'addon:demo', operation: 'execute', source, target, program: 'draw' } as const
+    const convert = { ...draw, program: 'convert', target: target + '-2' }
+    const a = permissions()
+    await a.grant(read, 'file')
+    store.write.mockImplementationOnce(async snapshot => { records = structuredClone(snapshot) })
+      .mockImplementationOnce(async snapshot => {
+        records = structuredClone(snapshot)
+        const b = permissions()
+        await b.revoke(b.find(read)!)
+        await b.grant(draw, 'program')
+        await permissions('other').grant(read, 'file')
+        throw new Error('late rejection')
+      })
+    await expect(a.grantAll([draw, convert], 'program', () => true, 'note')).rejects.toThrow('late rejection')
+    for (const p of [a, permissions()]) {
+      expect(p.find(read)).toBeUndefined()
+      expect(p.find(draw)).toBeDefined()
+      expect(p.find(convert)).toBeUndefined()
+    }
+    expect(permissions('other').find(read)).toBeDefined()
+  })
   it('#827 迟到的授权回执只回收本批新增项，不复活并发撤销或误删同目标重新授权', async () => {
     let value: unknown = []
     let release!: () => void

@@ -1108,6 +1108,7 @@ export const en = {
   'permissions.detail': 'Device: {host}\nUsed by: {consumer}\nOriginally granted for: {source}\n\nNew scope: {scope}\n{operation}: {target}',
   'permissions.accept': 'Allow more notes',
   'permissions.saveFailed': 'Could not save permissions. The previous grants have been restored.',
+  'permissions.programRecoveryFailed': 'Could not save program permissions or confirm their removal. This window blocked the new grants and did not run the programs. Check Permissions in other windows and after reopening.',
   'imageAccess.save': 'Save this note before loading relative images',
   'imageAccess.unsafe': 'Cannot verify the image format or actual file path. Check the file and link',
   'imageAccess.large': 'Images over 12 MB cannot be loaded here',
