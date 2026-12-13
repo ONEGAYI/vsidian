@@ -149,6 +149,7 @@ import { buildLocaleIslandHtml } from '../shared/locales/island'
 import { hostLocale } from './hostLocale'
 import type { FindOptionsStore } from './findOptionsStore'
 import { WorkspaceFilesSidebar } from './workspaceFilesSidebar'
+import { registerEmptyGitSide } from './gitActions'
 import { sanitizeFindOptions, type FindOptions } from '../shared/findOptions'
 import { t } from '../shared/i18n'
 import type { MessageKey } from '../shared/locales/en'
@@ -666,8 +667,17 @@ export function createTextEditorProvider(
   const latestExplicitModeSeq = new Map<string, number>()
   const inFlightExplicitMode = new Map<string, { mode: 'live' | 'reading'; seq: number }>()
   const exportProtectedPanels = new Map<string, number>()
-  const workspaceFiles = new WorkspaceFilesSidebar(context.workspaceState, context.extension.extensionKind)
-  context.subscriptions.push(workspaceFiles, workspaceFiles.registerMediaResources())
+  const workspaceFiles = new WorkspaceFilesSidebar(context.workspaceState, context.extension.extensionKind, uri => {
+    const target = uri.toString()
+    for (const ctx of panelRetentionHandles.values()) {
+      if (ctx.docUri === target && (!ctx.entry.session.canHibernatePanel(ctx.sessionId) || ctx.asyncPageWrites.size)) return true
+      for (const binding of refPorts.panelBindings(ctx.sessionId, ctx.docUri)) {
+        if (binding.targetUri === target && sessions.get(target)?.session.canHibernatePanel(binding.virtualSessionId) === false) return true
+      }
+    }
+    return false
+  })
+  context.subscriptions.push(workspaceFiles, workspaceFiles.registerMediaResources(), registerEmptyGitSide())
   const trackNativeDiff = createNativeDiffFallback(context)
   // ---- #351 T02 附加组件面板刷新：runtime 状态变化（启停/故障/注册/代次）
   // → 已开面板的资源许可面（localResourceRoots 只在集合变化时重赋——
@@ -4855,6 +4865,7 @@ export function createTextEditorProvider(
               break
             }
             case 'workspaceFiles.toggle':
+            case 'workspaceFiles.scm':
             case 'workspaceFiles.fold':
             case 'workspaceFiles.editorAction':
             case 'workspaceFiles.refresh':

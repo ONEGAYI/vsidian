@@ -75,6 +75,8 @@
   "command.gotoLine.title": "跳转到行",
   "command.ui.sidebarToggle.title": "展开或收起右侧栏",
   "command.ui.workspaceFilesToggle.title": "展开或收起左侧栏",
+  "command.ui.showFiles.title": "在左侧栏显示文件",
+  "command.ui.sourceControl.title": "在左侧栏显示 Git 源代码管理",
   "command.ui.outlineToggle.title": "显示或隐藏大纲",
   "command.ui.outlineSearch.title": "搜索大纲标题",
   "command.ui.outlineJumpBottom.title": "跳转到笔记末尾",

@@ -104,6 +104,7 @@ vsidian/
         ├── search-reveal.md                      # 外部搜索导航定位恢复规格
         ├── settings-page-visual-refresh.md       # 设置页视觉刷新规格（#155）
         ├── skeleton-screen.md                    # 编辑器初开骨架屏加载规格
+        ├── source-control.md                     # 左侧栏页签与Git源代码管理规格
         ├── style-contract-gate.md                # 契约门禁 CI 接线与远端配置文档
         ├── style-reference-i18n.md               # 样式参考条目双语化规格
         ├── symbol-input.md                       # 符号输入与行内围栏扩展约定落档

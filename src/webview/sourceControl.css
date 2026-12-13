@@ -1,0 +1,241 @@
+/* 内部左栏页签；不改动已公开的右侧栏选择器。 */
+.vsidian-file-sidebar.vsidian-show-scm > .vsidian-file-section { display: none; }
+.vsidian-file-sidebar-header .vsidian-scm-tab,
+.vsidian-scm button {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  box-sizing: border-box;
+  gap: 4px;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.vsidian-file-sidebar-header .vsidian-scm-tab {
+  height: 24px;
+  min-width: 26px;
+  justify-content: center;
+  padding-inline: 5px;
+  margin-inline-end: 4px;
+}
+.vsidian-file-sidebar-header .vsidian-scm-tab:is(:hover, [aria-selected=true]),
+.vsidian-scm button:not(:disabled):hover {
+  background: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, currentColor 13%, transparent));
+}
+.vsidian-file-sidebar-header .vsidian-scm-tab:focus-visible,
+.vsidian-scm button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+.vsidian-scm-count, .vsidian-scm-number, .vsidian-scm-ref {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+  min-width: 17px;
+  box-sizing: border-box;
+  text-align: center;
+  padding-inline: 5px;
+  border-radius: 999px;
+  background: var(--vscode-activityBarBadge-background, var(--vscode-focusBorder));
+  color: var(--vscode-activityBarBadge-foreground, var(--vscode-button-foreground, Canvas));
+}
+.vsidian-scm {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  font-size: 13px;
+  user-select: none;
+  container-type: inline-size;
+  --scm-lane-0: var(--vscode-scmGraph-historyItemRefColor, var(--vscode-focusBorder));
+  --scm-lane-1: var(--vscode-charts-orange, var(--vscode-editorWarning-foreground, Highlight));
+  --scm-lane-2: var(--vscode-charts-purple, var(--vscode-textLink-foreground, Highlight));
+  --scm-lane-3: var(--vscode-charts-green, var(--vscode-gitDecoration-addedResourceForeground, Highlight));
+  --scm-lane-4: var(--vscode-charts-red, var(--vscode-errorForeground));
+}
+.vsidian-scm-section {
+  display: flex;
+  flex-direction: column;
+  min-height: min(28px, 40%);
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+}
+.vsidian-scm-changes { flex: 0 1 var(--scm-top, 58%); }
+.vsidian-scm-graph, .vsidian-scm-single .vsidian-scm-section { flex: 1; }
+.vsidian-scm-single .vsidian-scm-section:has(> .vsidian-scm-list[hidden]) { flex: 0 0 28px; }
+.vsidian-scm-single .vsidian-scm-graph { border-top: 1px solid var(--vscode-panel-border); }
+.vsidian-scm-list {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding-inline: 5px 10px;
+  padding-bottom: 6px;
+}
+.vsidian-scm-section:hover > .vsidian-overlay-scrollbar {
+  opacity: 1;
+  pointer-events: auto;
+}
+.vsidian-scm-bar, .vsidian-scm-change, .vsidian-scm-actions {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.vsidian-scm-bar { height: 26px; flex: none; }
+.vsidian-scm-section > .vsidian-scm-bar {
+  height: 28px;
+  padding-inline: 6px;
+}
+.vsidian-scm .vsidian-scm-fold { flex: 1; padding-inline: 2px; height: 24px; }
+.vsidian-scm-section > .vsidian-scm-bar > .vsidian-scm-fold { font-weight: 600; }
+.vsidian-file-sidebar .vsidian-scm-fold svg:first-child { width: 13px; height: 13px; }
+.vsidian-scm .vsidian-scm-tool {
+  flex: 0 0 24px;
+  height: 24px;
+  justify-content: center;
+  padding-inline: 3px;
+}
+.vsidian-scm .vsidian-scm-tool:has(span) {
+  flex: 0 1 auto;
+  max-width: 35%;
+  min-width: 22px;
+  white-space: nowrap;
+}
+.vsidian-scm .vsidian-scm-ellipsis, .vsidian-scm-ref {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.vsidian-scm-repository { margin-inline-start: 9px; }
+.vsidian-scm-repository + .vsidian-scm-repository { margin-top: 4px; }
+.vsidian-scm-repository[aria-busy=true] .vsidian-scm-groups { opacity: .7; }
+.vsidian-scm .vsidian-scm-tool[data-action=branch] { max-width: 31%; color: var(--vscode-descriptionForeground); }
+.vsidian-scm-form { display: grid; gap: 7px; padding: 3px 2px 6px 13px; }
+.vsidian-scm-message {
+  box-sizing: border-box;
+  width: 100%;
+  display: block;
+  resize: none;
+  min-height: 28px;
+  min-width: 0;
+  padding: 4px 6px;
+  color: var(--vscode-input-foreground, inherit);
+  background: var(--vscode-input-background, var(--vscode-editor-background));
+  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+  border-radius: 4px;
+  outline: none;
+  font: inherit;
+  line-height: 18px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  user-select: text;
+}
+.vsidian-scm-message::placeholder { color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground)); white-space: nowrap; }
+.vsidian-scm-message:focus { border-color: var(--vscode-focusBorder); }
+.vsidian-scm-recovery {
+  border-inline-start: 2px solid var(--vscode-editorWarning-foreground, var(--vscode-focusBorder));
+  min-width: 0;
+}
+.vsidian-scm-draft {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  padding: 4px 10px;
+}
+.vsidian-scm-submit {
+  display: flex;
+  overflow: hidden;
+  border-radius: 4px;
+}
+.vsidian-scm-submit button.vsidian-scm-tool, .vsidian-scm button.vsidian-scm-action {
+  height: 26px;
+  background: var(--vscode-button-background, var(--vscode-focusBorder));
+  color: var(--vscode-button-foreground, Canvas);
+}
+.vsidian-scm-submit button.vsidian-scm-tool { border-radius: 0; }
+.vsidian-scm-submit .vsidian-scm-tool[data-action=commit] { flex: 1; max-width: none; }
+.vsidian-scm-submit .vsidian-scm-tool[data-action=commitMenu] {
+  flex-basis: 26px;
+  border-inline-start: 1px solid var(--vscode-button-separator, color-mix(in srgb, currentColor 50%, transparent));
+}
+.vsidian-scm button:disabled { cursor: default; opacity: .5; }
+.vsidian-scm button.vsidian-scm-action { margin: 4px 6px; padding-inline: 12px; justify-content: center; }
+.vsidian-scm .vsidian-scm-submit button:not(:disabled):hover,
+.vsidian-scm button.vsidian-scm-action:not(:disabled):hover {
+  background: var(--vscode-button-hoverBackground, var(--vscode-button-background, Highlight));
+}
+.vsidian-scm-group { margin-left: 10px; }
+.vsidian-scm-number { margin-inline: 4px 2px; }
+.vsidian-scm-change { height: 24px; margin-left: 12px; }
+.vsidian-scm-change:hover, .vsidian-scm-change:focus-within { background: var(--vscode-list-hoverBackground); border-radius: 4px; }
+.vsidian-scm-change .vsidian-scm-file { overflow: hidden; padding-inline: 3px; gap: 5px; }
+.vsidian-scm-change .vsidian-file-detail { flex-shrink: 3; }
+.vsidian-scm-change .vsidian-scm-file[aria-pressed=true] {
+  background: var(--vscode-list-activeSelectionBackground);
+  color: var(--vscode-list-activeSelectionForeground);
+}
+.vsidian-scm-actions {
+  flex: none;
+  overflow: hidden;
+  max-width: 0;
+  opacity: 0;
+  transition: opacity var(--_vsidian-region-fade);
+}
+.vsidian-scm :is(.vsidian-scm-change,.vsidian-scm-group):is(:hover,:focus-within) .vsidian-scm-actions {
+  max-width: none;
+  opacity: 1;
+}
+.vsidian-scm-actions .vsidian-scm-tool { flex-basis: 22px; height: 22px; }
+.vsidian-scm-note {
+  color: var(--vscode-descriptionForeground);
+  padding: 5px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.vsidian-scm-graph > .vsidian-scm-bar > .vsidian-scm-fold { flex: 0 1 50px; min-width: 18px; }
+.vsidian-scm-graph .vsidian-scm-tool[data-action=pickRepo] { flex: 1; }
+.vsidian-scm-graph .vsidian-scm-tool[data-action=pickBranch] { max-width: 27%; }
+.vsidian-scm-graph .vsidian-scm-list { padding-inline-start: 7px; }
+.vsidian-scm .vsidian-scm-commit-row, .vsidian-scm .vsidian-scm-history-file {
+  height: 24px;
+  display: flex;
+  width: 100%;
+  overflow: hidden;
+  gap: 6px;
+  align-items: center;
+}
+.vsidian-scm .vsidian-scm-commit-row svg {
+  flex: none;
+  height: 24px;
+  stroke-linecap: butt;
+  stroke-width: 1.75;
+}
+.vsidian-scm-commit-row .vsidian-scm-ellipsis { flex: 1; }
+.vsidian-scm-ref { background: var(--scm-lane-0); max-width: 42%; }
+.vsidian-scm-direction { font-weight: 600; color: var(--vscode-textLink-foreground, var(--vscode-focusBorder)); }
+.vsidian-scm-details {
+  padding: 6px 8px;
+  margin: 0 0 3px 7px;
+  border-inline-start: 2px solid var(--scm-lane-0);
+  background: var(--vscode-editor-background);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.vsidian-scm-details .vsidian-scm-note { padding: 2px 0; }
+@container (max-width: 249px) {
+  .vsidian-scm-graph > .vsidian-scm-bar > .vsidian-scm-fold { flex-basis: 18px; }
+  .vsidian-scm-graph > .vsidian-scm-bar > .vsidian-scm-fold span { display: none; }
+  .vsidian-scm-repository { margin: 0; }
+  .vsidian-scm .vsidian-scm-tool[data-action=branch] { max-width: 22px; }
+  .vsidian-scm .vsidian-scm-tool[data-action=sync] span { display: none; }
+}

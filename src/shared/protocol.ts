@@ -6,6 +6,7 @@
 // 设计依据：探索笔记 02 §5（协议设计建议）、§6（陷阱清单）。
 
 import type { SettingsPayload } from './settings'
+import { isScmRequest, isScmSnapshot, type ScmSnapshot, type ScmRequest } from './sourceControl'
 import type { ImageAccess } from './imageRefresh'
 import { isPermissionExpansion, isPermissionRow, type PermissionExpansion, type PermissionRow } from './permissions'
 import type { GitGutterLayer, GitGutterResult } from './gitGutterDiff'
@@ -124,6 +125,7 @@ export function isWorkspaceFilesLayout(value: unknown): value is WorkspaceFilesL
 
 /** 左侧栏只回传本面板快照中的条目 ID；一切文件操作由宿主解析。 */
 export type WorkspaceFilesRequest =
+  | ScmRequest
   | { kind: 'workspaceFiles.toggle' }
   | { kind: 'workspaceFiles.fold'; section: 'opened' | 'workspace'; collapsed: boolean }
   | { kind: 'workspaceFiles.editorAction'; action: 'new' | 'save' | 'close'; id: string }
@@ -165,6 +167,7 @@ export interface WorkspaceFileEntry extends WorkspaceFileTab {
 
 export interface WorkspaceFilesSnapshot {
   kind: 'workspaceFiles.snapshot'
+  scm?: ScmSnapshot
   folded?: { opened: boolean; workspace: boolean }
   open: boolean
   loading: boolean
@@ -614,6 +617,8 @@ export type HostToWebview =
    *  宿主内的菜单装配 */
   | { kind: 'contextMenu.test.contextMenu'; pos: number }
   | { kind: 'workspaceFiles.test.contextMenu'; id: string }
+  | { kind: 'workspaceFiles.test.scm'; action: 'stage' | 'unstage' | 'draft' | 'commit' | 'publish' | 'pull' | 'pickRepo' | 'pickBranch'; repo: string }
+  | { kind: 'workspaceFiles.test.scm'; action: 'diff'; repo: string; name: string; beside: boolean }
   | { kind: 'region.test.focus'; control: 'scrollbar' | 'treeAction' | 'readingScrollbar' }
   | { kind: 'workspaceFiles.test.tab'; id: string; action: 'activate' | 'close' }
   /** 测试钩子（#183）：点击菜单中 command 对应的真实按钮（与用户点击同一
@@ -3187,6 +3192,8 @@ export interface PaintProbe {
     menuExportPainted?: boolean
     widthHandlePainted?: boolean; heightHandlePainted?: boolean; previewTabPainted?: boolean
     currentIconPainted?: boolean; currentGitBadge?: string
+    scmSelected?: boolean; scmBadgePainted?: boolean; scmFilePainted?: boolean; scmGraphPainted?: boolean
+    scmPinned?: boolean; scmFiltered?: boolean; scmConflict?: boolean
   }
   /** Live 文末：真实行盒、文字命中与下方留白（按需视口探针）。 */
   liveEnd?: { lineTopPx: number; endGapPx: number; textPainted: boolean; blankBelow: boolean }
@@ -4439,6 +4446,8 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       typeof v.workspaceFiles.togglePainted === 'boolean' &&
       typeof v.workspaceFiles.panelPainted === 'boolean' &&
       typeof v.workspaceFiles.currentFilePainted === 'boolean' &&
+      ['scmSelected','scmBadgePainted','scmFilePainted','scmGraphPainted','scmPinned','scmFiltered','scmConflict'].every(k =>
+        !isObject(v.workspaceFiles) || v.workspaceFiles[k] === undefined || typeof v.workspaceFiles[k] === 'boolean') &&
       (v.workspaceFiles.treeActionsPainted === undefined || typeof v.workspaceFiles.treeActionsPainted === 'boolean') &&
       (v.workspaceFiles.menuPainted === undefined || typeof v.workspaceFiles.menuPainted === 'boolean') &&
       (v.workspaceFiles.menuExportPainted === undefined || typeof v.workspaceFiles.menuExportPainted === 'boolean') &&
@@ -5014,6 +5023,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
     case 'panel.input.busy':
     case 'panel.input.idle':
       return isPositiveInt(v.probeId)
+    case 'workspaceFiles.scm':
+      return isScmRequest(v)
     case 'ready':
     case 'workspaceFiles.toggle':
     case 'workspaceFiles.refresh':
@@ -5927,6 +5938,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       return isWorkspaceFilesLayout(v.layout)
     case 'workspaceFiles.snapshot':
       return typeof v.open === 'boolean' && typeof v.loading === 'boolean' && typeof v.canCreate === 'boolean' &&
+        (v.scm === undefined || isScmSnapshot(v.scm)) &&
         (v.folded === undefined || (isObject(v.folded) && typeof v.folded.opened === 'boolean' && typeof v.folded.workspace === 'boolean')) &&
         (v.revealCurrent === undefined || typeof v.revealCurrent === 'boolean') &&
         Array.isArray(v.tabs) && v.tabs.every(isWorkspaceFileTab) && Array.isArray(v.entries) &&
@@ -5938,6 +5950,11 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
           (row.unreadable === undefined || typeof row.unreadable === 'boolean') && isWorkspaceFileTab(row))
     case 'workspaceFiles.test.contextMenu':
       return typeof v.id === 'string' && v.id.length > 0
+    case 'workspaceFiles.test.scm':
+      return isString(v.repo) && (v.action === 'stage' || v.action === 'unstage' || v.action === 'draft' ||
+        v.action === 'commit' || v.action === 'publish' || v.action === 'pull' ||
+        v.action === 'pickRepo' || v.action === 'pickBranch' ||
+        (v.action === 'diff' && isString(v.name) && typeof v.beside === 'boolean'))
     case 'region.test.focus':
       return v.control === 'scrollbar' || v.control === 'treeAction' || v.control === 'readingScrollbar'
     case 'workspaceFiles.test.tab':

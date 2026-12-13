@@ -19,6 +19,8 @@ const mock = vi.hoisted(() => ({
   remoteName: undefined as string | undefined,
   filesEnableTrash: true,
   untrackedMode: 'mixed',
+  statusLimit: 10000,
+  postCommitCommand: 'none',
   tabGroups: [] as unknown[],
   showNotebook: vi.fn(), closeTab: vi.fn(),
   trusted: false,
@@ -54,6 +56,7 @@ vi.mock('vscode', async () => {
     FileSystemError,
     FileType: { File: 1, Directory: 2, SymbolicLink: 64 },
     ExtensionKind: { UI: 1, Workspace: 2 },
+    ViewColumn: { Active: -1, Beside: -2 },
     extensions: { getExtension: mock.git, onDidChange: disposable },
     env: { get remoteName() { return mock.remoteName } },
     Disposable: { from: (...items: vscode.Disposable[]) => ({ dispose: () => items.forEach(item => item?.dispose()) }) },
@@ -71,6 +74,8 @@ vi.mock('vscode', async () => {
       getConfiguration: (section?: string) => ({ get: (key: string, fallback?: unknown) => {
         const name = section ? `${section}.${key}` : key
         if (name === 'git.untrackedChanges') return mock.untrackedMode
+        if (name === 'git.statusLimit') return mock.statusLimit
+        if (name === 'git.postCommitCommand') return mock.postCommitCommand
         return name === 'files.enableTrash' ? mock.filesEnableTrash : fallback
       } }),
       asRelativePath: ({ path }: { path: string }) => path.replace('/notes/', ''),
@@ -98,6 +103,8 @@ vi.mock('vscode', async () => {
 import * as vscode from 'vscode'
 import { WorkspaceFilesSidebar } from '../../src/host/workspaceFilesSidebar'
 import { WorkspaceFileGit } from '../../src/host/workspaceFileGit'
+import { openChange, openHistory } from '../../src/host/gitActions'
+import type { GitApi } from '../../src/host/workspaceFileGit'
 import { previewSourceImagePaths } from '../../src/host/previewSourceImages'
 import type { HostToWebview, WorkspaceFilesSnapshot } from '../../src/shared/protocol'
 import { isHostToWebview, isWebviewToHost } from '../../src/shared/protocol'
@@ -128,6 +135,8 @@ beforeEach(() => {
   mock.trusted = false
   mock.filesEnableTrash = true
   mock.untrackedMode = 'mixed'
+  mock.statusLimit = 10000
+  mock.postCommitCommand = 'none'
   mock.tabGroups.length = 0
   files.clear()
   for (const [path, type] of Object.entries({ '/notes': dirType, '/notes/start.md': fileType,
@@ -305,6 +314,419 @@ it.each(['同名', '源变成链接', '包含真实根'])('移动文件夹前复
   await new Promise(resolve => setTimeout(resolve, 10))
   expect(mock.applyEdit).not.toHaveBeenCalled()
   expect(mock.renameFile).not.toHaveBeenCalled()
+})
+
+function scmFixture() {
+  mock.trusted = true
+  const event = () => ({ dispose() {} })
+  const repositories = ['/notes', '/notes/sub'].map(path => ({
+    rootUri: makeUri(path), inputBox: { value: '' }, status: vi.fn(async () => {}),
+    getObjectDetails: vi.fn(async () => ({ mode:'100644', object:'original' })),
+    getRefs: vi.fn(async () => [{ type: 0, name: 'feature', commit: 'a'.repeat(40) }]),
+    state: {
+      onDidChange: event, HEAD: { name: 'main', commit: 'b'.repeat(40) }, refs: [], remotes: [], mergeChanges: [],
+      indexChanges: [{ uri: makeUri(path + '/start.md'), status: 0 }],
+      workingTreeChanges: [{ uri: makeUri(path + '/start.md'), status: 5 }, { uri: makeUri(path + '/new.md'), status: 7 }],
+    },
+    add: vi.fn(), commit: vi.fn(), clean: vi.fn(), push: vi.fn(), pull: vi.fn(), checkout: vi.fn(), createBranch: vi.fn(),
+  }))
+  // 内置 Git 每次读 repositories 都创建新的 API 包装，不能按包装对象比较仓库。
+  const api = { get repositories() { return repositories.map(repo => ({ ...repo })) },
+    onDidOpenRepository: event, onDidCloseRepository: event, getRepository: () => repositories[0] }
+  mock.git.mockReturnValue({ activate: async () => ({ enabled: true, getAPI: () => api }) })
+  const client = mount()
+  client.request({ kind: 'workspaceFiles.scm', action: 'git' })
+  return { client, repositories }
+}
+
+it.each(['stage','unstage','discard'] as const)('文件名 [ab].md 不能作为模式扩大 %s 范围', async action => {
+  const { client, repositories: [a] } = scmFixture()
+  const uri = makeUri('/notes/[ab].md')
+  files.set(uri.path, fileType)
+  a.state.indexChanges[0].uri = a.state.workingTreeChanges[0].uri = uri
+  const revert = vi.fn()
+  Object.assign(a, { revert })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(4))
+  const info = client.snapshot()!.scm!.repos[0]
+  mock.warn.mockImplementation(async (_message, _opts, yes) => yes)
+  client.request({ kind: 'workspaceFiles.scm', action, repo: info.id, revision:info.revision,
+    ids:[info.changes[action === 'unstage' ? 0 : 1].id] })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos[0].busy).toBe(false))
+  expect(a.add).not.toHaveBeenCalled()
+  expect(revert).not.toHaveBeenCalled()
+  expect(a.clean).not.toHaveBeenCalled()
+  expect(mock.error).toHaveBeenCalledOnce()
+})
+
+it('Git 变更上限：未证明列表完整前隐藏角标且阻止智能提交', async () => {
+  mock.statusLimit = 1
+  const {client, repositories:[a]} = scmFixture()
+  a.state.indexChanges.length = 0
+  a.state.workingTreeChanges.length = 1
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos).toHaveLength(2))
+  const info = client.snapshot()!.scm!.repos[0]
+  mock.warn.mockImplementation(async (_message, _opts, yes) => yes)
+  client.request({ kind: 'workspaceFiles.scm', action:'draft', repo:info.id, base: 0, previous:'', text:'too many' })
+  client.request({ kind: 'workspaceFiles.scm', action:'commit', repo:info.id, revision:info.revision, text:'too many' })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos[0].busy).toBe(false))
+  expect(a.commit).not.toHaveBeenCalled()
+  expect(info.incomplete).toBe(true)
+  expect(client.snapshot()?.scm?.count).toBeUndefined()
+})
+
+it('确认保存后才触达状态上限，也不能把截断列表当成整库提交', async () => {
+  const {client, repositories:[a]} = scmFixture()
+  a.state.indexChanges.length = 0
+  a.state.workingTreeChanges.length = 0
+  mock.statusLimit = 1
+  const doc = { uri:makeUri('/notes/start.md'), isDirty:true, save:async ():Promise<boolean> => {
+    doc.isDirty = false
+    a.state.workingTreeChanges.push({ uri:doc.uri, status:5 })
+    return true
+  } }
+  mock.textDocuments.push(doc)
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos).toHaveLength(2))
+  const info = client.snapshot()!.scm!.repos[0]
+  mock.warn.mockImplementation(async (_msg,_opts,yes) => yes)
+  client.request({ kind:'workspaceFiles.scm', action:'draft', repo:info.id, base:0, previous:'', text:'save' })
+  client.request({ kind:'workspaceFiles.scm', action:'commit', repo:info.id, revision:info.revision, text:'save' })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos[0].busy).toBe(false))
+  expect(doc.isDirty).toBe(false)
+  expect(a.commit).not.toHaveBeenCalled()
+})
+
+it('提交确认时同一路径的新暂存版本不能顶替已审阅版本', async () => {
+  const {client, repositories:[a]} = scmFixture()
+  let object = 'v1'
+  Object.assign(a, { getObjectDetails: async () => ({ mode:'100644', object }) })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(4))
+  const info = client.snapshot()!.scm!.repos[0]
+  mock.textDocuments.push({ uri: makeUri('/notes/start.md'), isDirty: true })
+  mock.warn.mockImplementationOnce(async (_msg,_opts,_save,direct) => { object = 'v2'; return direct })
+  client.request({ kind:'workspaceFiles.scm', action:'draft', repo:info.id, base: 0, previous:'', text:'first' })
+  client.request({ kind:'workspaceFiles.scm', action:'commit', repo:info.id, revision:info.revision, text:'first' })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos[0].busy).toBe(false))
+  expect(mock.warn).toHaveBeenCalledOnce()
+  expect(a.commit).not.toHaveBeenCalled()
+  expect(client.snapshot()?.scm?.repos[0].draft).toBe('first')
+})
+
+it('用户已配置提交后推送：推送拒绝不再提交，清除已成功提交的草稿', async () => {
+  mock.postCommitCommand = 'push'
+  const {client, repositories:[a]} = scmFixture()
+  Object.assign(a.state.HEAD, { upstream: { remote:'origin', name:'main' } })
+  a.push.mockRejectedValueOnce(new Error('rejected'))
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(4))
+  const info = client.snapshot()!.scm!.repos[0]
+  client.request({ kind:'workspaceFiles.scm', action:'draft', repo:info.id, base: 0, previous:'', text:'send' })
+  client.request({ kind:'workspaceFiles.scm', action:'commit', repo:info.id, revision:info.revision, text:'send' })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos[0].busy).toBe(false))
+  expect(a.commit).toHaveBeenCalledOnce()
+  expect(a.push).toHaveBeenCalledWith('origin','main')
+  expect(mock.error).toHaveBeenCalledWith('scm.postFailed')
+  expect(client.snapshot()?.scm?.repos[0].draft).toBe('')
+})
+
+it('工作区重命名后继续修改必须用新路径的索引对比，历史增删显示空侧而非打开单文件', async () => {
+  const api = { toGitUri: (uri: vscode.Uri, ref: string) => ({ path: uri.path, ref }) } as unknown as GitApi
+  const uri = makeUri('/notes/after.md')
+  const original = makeUri('/notes/before.md')
+  const target = { row:{ id:'w', path:'after.md', group:'work', status:'M' }, uri, original, status:5 } as const
+  await openChange(api, target, true, false)
+  expect(mock.open).toHaveBeenLastCalledWith('vscode.diff', { path:uri.path, ref:'' }, uri, expect.any(String), expect.objectContaining({viewColumn:-2}))
+  await openChange(api, { ...target, row:{ ...target.row, group:'index', status:'A' } },false,false)
+  expect(mock.open).toHaveBeenLastCalledWith('vscode.diff', expect.objectContaining({scheme:'vsidian-git-empty'}),
+    { path:uri.path, ref:'' }, expect.any(String), expect.objectContaining({viewColumn:-1}))
+  await openHistory(api, makeUri('/notes'), { path:'after.md', status:'A' }, 'first', undefined, true)
+  expect(mock.open).toHaveBeenLastCalledWith('vscode.diff', expect.objectContaining({scheme:'vsidian-git-empty'}),
+    { path:uri.path, ref:'first' }, expect.any(String), expect.objectContaining({viewColumn:-2}))
+  await openHistory(api, makeUri('/notes'), { path:'after.md', status:'D' }, 'second','first',false)
+  expect(mock.open).toHaveBeenLastCalledWith('vscode.diff', { path:uri.path, ref:'first' },
+    expect.objectContaining({scheme:'vsidian-git-empty'}), expect.any(String), expect.any(Object))
+})
+
+it('两个面板从同一草稿版本输入时保留两份，过期选择不覆盖更新后的草稿', async () => {
+  const {client:a} = scmFixture()
+  await vi.waitFor(() => expect(a.snapshot()?.scm?.count).toBe(4))
+  const b = mount('/notes/other.md')
+  await b.loaded()
+  const repo = a.snapshot()!.scm!.repos[0].id
+  a.request({ kind:'workspaceFiles.scm', action:'draft', repo, base:0, previous:'', text:'draft A' })
+  b.request({ kind:'workspaceFiles.scm', action:'draft', repo, base:0, previous:'', text:'draft B' })
+  const info = () => b.snapshot()!.scm!.repos[0]
+  await vi.waitFor(() => expect(info().conflict?.texts).toEqual(['draft A','draft B']))
+  expect(info().draft).toBe('draft B')
+  expect(a.snapshot()?.scm?.repos[0].draft).toBe('draft A')
+  const stale = info().conflict!.token
+  b.request({ kind:'workspaceFiles.scm', action:'draft', repo, base:1, previous:'draft B', text:'draft B2' })
+  b.request({ kind:'workspaceFiles.scm', action:'resolveDraft', repo, token:stale, index:0 })
+  await vi.waitFor(() => expect(info().conflict?.texts).toEqual(['draft A','draft B2']))
+  b.request({ kind:'workspaceFiles.scm', action:'resolveDraft', repo, token:info().conflict!.token, index:1 })
+  expect(info().conflict).toBeUndefined()
+  expect(a.snapshot()?.scm?.repos[0].draft).toBe('draft B2')
+  expect(isWebviewToHost({ kind:'workspaceFiles.scm', action:'draft', repo, previous:'', text:'no base' })).toBe(false)
+})
+
+it('源代码管理：两组独立条目、角标去重、图表固定 A 不改变提交 B 的目标', async () => {
+  const { client, repositories: [a,b] } = scmFixture()
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(4))
+  const snapshot = client.snapshot()!
+  expect(isHostToWebview(snapshot)).toBe(true)
+  const [first, second] = snapshot.scm!.repos
+  expect(first.changes.map(row => row.group)).toEqual(['index', 'work', 'work'])
+  mock.showQuickPick.mockImplementationOnce((items) => items[1])
+  client.request({ kind: 'workspaceFiles.scm', action: 'pickRepo' })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.graph?.pinned).toBe(true))
+  expect(mock.showQuickPick.mock.calls[0][0].map((item: {description: string}) => item.description).slice(1)).toEqual(['/notes','/notes/sub'])
+  client.request({ kind: 'workspaceFiles.scm', action: 'draft', repo: second.id, text: 'only B', base: 0, previous: '' })
+  client.request({ kind: 'workspaceFiles.scm', action: 'commit', repo: second.id, revision: second.revision, text: 'only B' })
+  await vi.waitFor(() => expect(b.commit).toHaveBeenCalledOnce())
+  expect(b.commit.mock.calls[0][0]).toBe('only B')
+  expect(a.commit).not.toHaveBeenCalled()
+  expect(client.snapshot()?.scm?.graph?.repo).toBe(first.id)
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos[1].draft).toBe(''))
+  client.request({ kind: 'workspaceFiles.scm', action: 'stage', repo: first.id, revision: first.revision, ids: [second.changes[1].id] })
+  expect(a.add).not.toHaveBeenCalled()
+  expect(isWebviewToHost({ kind: 'workspaceFiles.scm', action: 'discard', repo: first.id, ids: [] })).toBe(false)
+  expect(isWebviewToHost({ kind: 'workspaceFiles.scm', action: 'run', text: 'clean' })).toBe(false)
+})
+
+it('真实历史：当前提交在第二页时可定位，关闭重开后按提交号恢复视口', async () => {
+  const cwd = await mkdtemp(join(tmpdir(),'vsidian-history-'))
+  try {
+    execFileSync('git',['init','-q'],{ cwd })
+    const history = Array.from({length:130}, (_, i) =>
+      'commit refs/heads/main\ncommitter Test <test@example.invalid> ' + (1700000000+i) + ' +0000\ndata 4\ntest\n').join('')
+    execFileSync('git',['fast-import','--quiet'],{ cwd, input:history })
+    const id = (name:string) => execFileSync('git',['rev-parse',name],{cwd,encoding:'utf8'}).trim()
+    const head = id('main~100')
+    const other = id('main~90')
+    const event = () => ({ dispose() {} })
+    const repo = { rootUri:makeUri(cwd), getRefs:async () => [{type:1,name:'origin/main',commit:id('main')}],
+      state:{ onDidChange:event, HEAD:{name:'main',commit:head,behind:100,upstream:{remote:'origin',name:'main'}},
+        indexChanges:[],workingTreeChanges:[],mergeChanges:[],remotes:[] } }
+    const api = { git:{path:'git'}, repositories:[repo], getRepository:() => repo, onDidOpenRepository:event, onDidCloseRepository:event }
+    mock.git.mockReturnValue({ activate:async () => ({enabled:true,getAPI:() => api}) })
+    mock.trusted = true
+    const client = mount()
+    const graph = () => client.snapshot()?.scm?.graph
+    client.request({ kind:'workspaceFiles.scm', action:'git' })
+    await vi.waitFor(() => expect(graph()?.commits).toHaveLength(80))
+    const info = client.snapshot()!.scm!.repos[0]
+    client.request({ kind:'workspaceFiles.scm',action:'locate',repo:info.id,revision:info.revision })
+    await vi.waitFor(() => expect(graph()?.restore?.hash).toBe(head))
+    expect(graph()?.commits.some(c => c.current)).toBe(true)
+    client.request({kind:'workspaceFiles.scm',action:'scroll',top:10,bottom:2165,anchor:{repo:info.id,hash:other,offset:5}})
+    client.request({kind:'workspaceFiles.scm', action:'files'})
+    client.request({kind:'workspaceFiles.scm', action:'git'})
+    await vi.waitFor(() => expect(graph()?.restore).toMatchObject({ hash:other,offset:5 }))
+    expect(graph()?.commits.some(c => c.hash === other)).toBe(true)
+  } finally { await rm(cwd, {recursive:true,force:true}) }
+})
+
+it('历史分支筛选读取真实引用，取消不改选择，筛选不改变 HEAD', async () => {
+  const { client, repositories: [a] } = scmFixture()
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(4))
+  const repo = client.snapshot()!.scm!.repos[0]
+  const pick = () => client.request({ kind:'workspaceFiles.scm', action:'pickBranch', repo: repo.id, revision: repo.revision })
+  mock.showQuickPick.mockImplementationOnce(items => items[1])
+  pick()
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.graph?.branch).toBe('feature'))
+  pick()
+  await vi.waitFor(() => expect(mock.showQuickPick).toHaveBeenCalledTimes(2))
+  expect(a.state.HEAD.name).toBe('main')
+  expect(client.snapshot()?.scm?.graph?.branch).toBe('feature')
+})
+
+it('提交时选择保存会整份重新暂存已暂存的文件，保存失败则留稿', async () => {
+  const { client, repositories: [a] } = scmFixture()
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(4))
+  const repo = client.snapshot()!.scm!.repos[0]
+  const message = 'docs: save staged'
+  client.request({ kind: 'workspaceFiles.scm', action: 'draft', repo: repo.id, text: message, base: 0, previous: '' })
+  const save = vi.fn().mockResolvedValueOnce(false).mockImplementation(async () => {
+    mock.textDocuments[0].isDirty = false
+    return true
+  })
+  mock.textDocuments.push({ uri: makeUri('/notes/start.md'), isDirty: true, save })
+  mock.warn.mockImplementation(async (_msg, _opts, yes) => yes)
+  const submit = () => client.request({ kind: 'workspaceFiles.scm', action: 'commit', repo: repo.id, revision: repo.revision, text: message })
+  submit()
+  await vi.waitFor(() => expect(mock.error).toHaveBeenCalled())
+  expect(a.commit).not.toHaveBeenCalled()
+  expect(client.snapshot()?.scm?.repos[0].draft).toBe(message)
+  submit()
+  await vi.waitFor(() => expect(a.commit).toHaveBeenCalledOnce())
+  expect(a.add).toHaveBeenCalledWith(['/notes/start.md'])
+})
+
+it.each(['branch','upstream','index'] as const)('刷新计时器尚未触发时，旧快照也不能写入已变化的 %s', async change => {
+  const { client, repositories: [a] } = scmFixture()
+  const upstream = { name: 'main', remote: 'origin' }
+  Object.assign(a.state.HEAD, { upstream })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(4))
+  const { id: repo, revision } = client.snapshot()!.scm!.repos[0]
+  if (change === 'branch') a.state.HEAD.name = 'after'
+  if (change === 'upstream') upstream.remote = 'other'
+  if (change === 'index') {
+    client.request({ kind: 'workspaceFiles.scm', action: 'draft', repo, base: 0, previous: '', text: 'expected' })
+    a.state.indexChanges.push({ uri: makeUri('/notes/other.md'), status: 1 })
+    client.request({ kind: 'workspaceFiles.scm', action: 'commit', repo, revision, text: 'expected' })
+  } else {
+    client.request({ kind: 'workspaceFiles.scm', action: 'push', repo, revision })
+  }
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos[0].busy).toBe(false))
+  expect(a.push).not.toHaveBeenCalled()
+  expect(a.commit).not.toHaveBeenCalled()
+  expect(mock.error).toHaveBeenCalledOnce()
+})
+
+it('混选放弃：回收新文件期间已跟踪文件又被编辑，必须留下最新内容', async () => {
+  const { client, repositories: [a] } = scmFixture()
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(4))
+  const repo = client.snapshot()!.scm!.repos[0]
+  let mtime = 1
+  mock.stat.mockImplementation(async (uri: vscode.Uri) =>
+    ({ type: fileType, mtime: uri.path.endsWith('start.md') ? mtime : 1, size: 20 }))
+  mock.warn.mockImplementationOnce(async (_message, _options, yes) => yes)
+  mock.remove.mockImplementationOnce(async () => { mtime++ })
+  client.request({ kind: 'workspaceFiles.scm', action: 'discard', repo: repo.id, revision: repo.revision,
+    ids: repo.changes.filter(f => f.group === 'work').map(f => f.id) })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos[0].busy).toBe(false))
+  expect(mock.remove).toHaveBeenCalledWith(matchingUri('/notes/new.md'), { useTrash: true, recursive: false })
+  expect(a.clean).not.toHaveBeenCalled()
+  expect(mock.error).toHaveBeenCalledOnce()
+})
+
+it.each([false, true])('旧宿主 separate 分组放弃前重新查询 Git（确认中暂存=%s）', async staged => {
+  const root = await mkdtemp(join(tmpdir(), 'vsidian-discard-'))
+  const path = join(root, '新 文件.md')
+  const run = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' })
+  try {
+    run('init')
+    await writeFile(path, 'draft')
+    mock.untrackedMode = 'separate'
+    mock.trusted = true
+    const event = () => ({ dispose() {} })
+    const repo = { rootUri: makeUri(root), state: { onDidChange: event, indexChanges: [], workingTreeChanges: [], mergeChanges: [] },
+      getRefs: async () => [], status: async () => {} }
+    const api = { git: { path: 'git' }, repositories: [repo], getRepository: () => repo, onDidOpenRepository: event, onDidCloseRepository: event }
+    mock.git.mockReturnValue({ activate: async () => ({ enabled: true, getAPI: () => api }) })
+    const client = mount()
+    client.request({ kind: 'workspaceFiles.scm', action:'git' })
+    await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(1))
+    const info = client.snapshot()!.scm!.repos[0]
+    mock.stat.mockResolvedValue({ type:fileType, mtime:1, size:5 })
+    mock.warn.mockImplementation(async (_message, _opts, yes) => {
+      if (staged) run('add', '--', path)
+      return yes
+    })
+    client.request({ kind:'workspaceFiles.scm', action:'discard', repo:info.id, revision:info.revision, ids:[info.changes[0].id] })
+    await vi.waitFor(() => expect(client.snapshot()?.scm?.repos[0].busy).toBe(false))
+    expect(mock.warn).toHaveBeenCalledOnce()
+    expect(mock.remove).toHaveBeenCalledTimes(staged ? 0 : 1)
+  } finally { await rm(root, { recursive:true, force:true }) }
+})
+
+it('保存确认期间暂存区新增其他路径：不得把新文件混入这次提交', async () => {
+  const { client, repositories: [a] } = scmFixture()
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(4))
+  const repo = client.snapshot()!.scm!.repos[0]
+  mock.textDocuments.push({ uri: makeUri('/notes/start.md'), isDirty: true })
+  mock.warn.mockImplementation(async (_msg, _opts, _save, direct) => {
+    a.state.indexChanges.push({ uri: makeUri('/notes/surprise'), status: 1 })
+    return direct
+  })
+  client.request({ kind: 'workspaceFiles.scm', action: 'draft', repo: repo.id, text: 'original', base: 0, previous: '' })
+  client.request({ kind: 'workspaceFiles.scm', action: 'commit', repo: repo.id, revision: repo.revision, text: 'original' })
+  await vi.waitFor(() => expect(mock.warn).toHaveBeenCalled())
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos[0].busy).toBe(false))
+  expect(a.commit).not.toHaveBeenCalled()
+  expect(client.snapshot()?.scm?.repos[0].draft).toBe('original')
+})
+
+it('文件页只取已聚合的角标，切换标签或调整文件栏不再读取整个工作树变更列表', async () => {
+  const { client, repositories: [a] } = scmFixture()
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(4))
+  client.request({ kind: 'workspaceFiles.scm', action:'files' })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.active).toBe(false))
+  const rows = a.state.workingTreeChanges
+  const read = vi.fn(() => rows)
+  Object.defineProperty(a.state, 'workingTreeChanges', { get: read })
+  client.request({ kind: 'workspaceFiles.fold', section: 'opened', collapsed: true })
+  await vi.waitFor(() => expect(client.snapshot()?.folded?.opened).toBe(true))
+  expect(client.snapshot()?.scm?.count).toBe(4)
+  expect(read).not.toHaveBeenCalled()
+})
+
+it('无暂存更改时默认先询问，确认后提交所有，取消时不调用 Git', async () => {
+  const { client, repositories: [a] } = scmFixture()
+  a.state.indexChanges.length = 0
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(4))
+  const repo = client.snapshot()!.scm!.repos[0]
+  client.request({ kind: 'workspaceFiles.scm', action:'draft', repo:repo.id, text:'all', base: 0, previous:'' })
+  const submit = () => client.request({ kind: 'workspaceFiles.scm', action:'commit', repo:repo.id, revision:repo.revision, text:'all' })
+  submit()
+  await vi.waitFor(() => expect(mock.warn).toHaveBeenCalled())
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos[0].busy).toBe(false))
+  expect(a.commit).not.toHaveBeenCalled()
+  mock.warn.mockImplementationOnce(async (_msg, _opts, ok) => ok)
+  submit()
+  await vi.waitFor(() => expect(a.commit).toHaveBeenCalledWith('all', expect.objectContaining({ all:true })))
+})
+
+it('切换分支只使用原生选择器返回的本地分支，同步拉取失败时不推送', async () => {
+  const { client, repositories: [a] } = scmFixture()
+  Object.assign(a.state.HEAD, { upstream: { remote: 'origin', name: 'main' } })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(4))
+  const repo = client.snapshot()!.scm!.repos[0]
+  mock.showQuickPick.mockImplementationOnce(items => items[1])
+  client.request({ kind: 'workspaceFiles.scm', action:'branch', repo:repo.id, revision:repo.revision })
+  await vi.waitFor(() => expect(a.checkout).toHaveBeenCalledWith('feature'))
+  mock.warn.mockImplementationOnce(async (_msg, _opts, ok) => ok)
+  a.pull.mockRejectedValueOnce(new Error('conflict'))
+  client.request({ kind:'workspaceFiles.scm', action:'sync', repo:repo.id, revision:repo.revision })
+  await vi.waitFor(() => expect(mock.error).toHaveBeenCalled())
+  expect(a.pull).toHaveBeenCalledOnce()
+  expect(a.push).not.toHaveBeenCalled()
+})
+
+it('放弃确认期间从已跟踪变成未跟踪：不将过期路径传给清理操作', async () => {
+  const { client, repositories: [a] } = scmFixture()
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(4))
+  const info = client.snapshot()!.scm!.repos[0]
+  mock.warn.mockImplementation(async (_msg, _opts, yes) => { a.state.workingTreeChanges[0].status = 7; return yes })
+  client.request({ kind: 'workspaceFiles.scm', action:'discard', repo:info.id, revision:info.revision, ids:[info.changes[1].id] })
+  await vi.waitFor(() => expect(a.status).toHaveBeenCalledOnce())
+  expect(a.clean).not.toHaveBeenCalled()
+  expect(mock.remove).not.toHaveBeenCalled()
+})
+
+it('未跟踪文件远端不永久删除；暂存不保存未写盘的输入，提交取消不丢稿', async () => {
+  sidebar.dispose()
+  sidebar = makeSidebar(vscode.ExtensionKind.Workspace)
+  const { client, repositories: [a] } = scmFixture()
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(4))
+  const repo = () => client.snapshot()!.scm!.repos[0]
+  const send = (action: 'stage'|'discard', index: number) => client.request({
+    kind: 'workspaceFiles.scm', action, repo: repo().id, revision: repo().revision, ids: [repo().changes[index].id],
+  })
+  mock.warn.mockImplementation(async (_message, _opts, yes) => yes)
+  send('discard', 2)
+  await vi.waitFor(() => expect(repo().busy).toBe(false))
+  expect(mock.remove).not.toHaveBeenCalled()
+  expect(a.clean).not.toHaveBeenCalled()
+  const save = vi.fn()
+  mock.textDocuments.push({ uri: makeUri('/notes/start.md'), isDirty: true, save })
+  send('stage', 1)
+  await vi.waitFor(() => expect(a.add).toHaveBeenCalledWith(['/notes/start.md']))
+  expect(save).not.toHaveBeenCalled()
+  client.request({ kind: 'workspaceFiles.scm', action: 'draft', repo: repo().id, text: 'keep me', base: 0, previous: '' })
+  mock.warn.mockReset()
+  client.request({ kind: 'workspaceFiles.scm', action: 'commit', repo: repo().id, revision: repo().revision, text: 'keep me' })
+  await vi.waitFor(() => expect(mock.warn).toHaveBeenCalled())
+  expect(a.commit).not.toHaveBeenCalled()
+  expect(repo().draft).toBe('keep me')
 })
 
 it('同一仓库的标签、文件和折叠目录同步 Git 状态；忽略项不冒泡；收起即退订', async () => {

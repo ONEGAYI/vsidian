@@ -10,6 +10,7 @@ import { closeHoverPopupIfAnchorWithin, hoverPreviewAnchorEnter, hoverPreviewAnc
 import { buildMenuDom } from './contextMenuDom'
 import { WorkspaceFilesLayoutControls } from './workspaceFilesLayout'
 import { attachOverlayScrollbar } from './overlayScrollbar'
+import { SourceControlView } from './sourceControlView'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 const FILE_DRAG_TYPE = 'application/vnd.vsidian.workspace-file'
@@ -125,6 +126,7 @@ export function buildWorkspaceFileMenu(entry: WorkspaceFileEntry, onAction: (act
 
 /** 只消费宿主已授权的条目；视图不拼路径、不推测当前文件或文件操作结果。 */
 export class WorkspaceFilesView {
+  private readonly scm: SourceControlView
   readonly element: HTMLElement
   readonly header: HTMLElement
   readonly treeActions: readonly HTMLButtonElement[]
@@ -156,12 +158,11 @@ export class WorkspaceFilesView {
     this.element.id = 'vsidian-file-sidebar'
     this.element.className = 'vsidian-file-sidebar'
     this.element.inert = true
-    bindLocale(this.element, 'aria-label', 'workspaceFiles.title')
+    bindLocale(this.element, 'aria-label', 'scm.left')
 
     this.header = document.createElement('header')
     this.header.className = 'vsidian-file-sidebar-header'
-    const label = document.createElement('span')
-    bindLocale(label, 'text', 'workspaceFiles.title')
+    this.scm = new SourceControlView(this.header, action => send({ kind: 'workspaceFiles.scm', ...action }))
     this.createButtons = [
       actionButton('filePlus', 'workspaceFiles.createFile', () => send({ kind: 'workspaceFiles.create', entry: 'file' })),
       actionButton('folderPlus', 'workspaceFiles.createFolder', () => send({ kind: 'workspaceFiles.create', entry: 'folder' })),
@@ -172,7 +173,6 @@ export class WorkspaceFilesView {
     ]
     const buttons = [...this.createButtons, ...this.treeActions]
     buttons.forEach(button => { button.disabled = true })
-    this.header.append(label)
 
     this.scroll = document.createElement('div')
     this.scroll.className = 'vsidian-file-sidebar-scroll'
@@ -211,7 +211,7 @@ export class WorkspaceFilesView {
     this.workspace.section.append(this.scroll)
     this.layout = new WorkspaceFilesLayoutControls(body, this.element, this.opened.section, this.openedList,
       (dimension, value) => this.send({ kind: 'workspaceFiles.resize', dimension, value }))
-    this.element.append(this.header, this.opened.section, this.layout.heightHandle, this.workspace.section, this.layout.widthHandle)
+    this.element.append(this.header, this.opened.section, this.layout.heightHandle, this.workspace.section, this.scm.element, this.layout.widthHandle)
     this.releaseRails = [attachOverlayScrollbar(this.openedList, 'workspaceFiles.opened'),
       attachOverlayScrollbar(this.scroll, 'workspaceFiles.workspace')]
     this.bindTreeDrag()
@@ -223,6 +223,7 @@ export class WorkspaceFilesView {
       this.iconsLoading = true
       void import('./workspaceFileIcons').then(({ paintFileIcon }) => {
         this.paintIcon = paintFileIcon
+        this.scm.loadIcons(paintFileIcon)
         for (const rows of [this.tabRows, this.treeRows, this.rootRows]) {
           for (const { glyph, tab, kind } of rows.values()) {
             paintFileIcon(glyph, tab.name, kind, 'expanded' in tab && tab.expanded)
@@ -231,6 +232,19 @@ export class WorkspaceFilesView {
       }).catch(error => console.warn('Great Icons', error)).finally(() => { this.iconsLoading = false })
     }
     this.element.inert = !snapshot.open
+    const isGit = snapshot.open && !!snapshot.scm?.active
+    this.element.classList.toggle('vsidian-show-scm', isGit)
+    this.scm.apply(snapshot.scm)
+    if (isGit) {
+      this.cancelFileClick()
+      this.clearFileDrag()
+      this.layout.setVisible(true, false)
+      this.hovered = undefined
+      closeHoverPopupIfAnchorWithin(this.openedList)
+      closeHoverPopupIfAnchorWithin(this.scroll)
+      this.revealedFile = undefined
+      return
+    }
     if (!snapshot.open) {
       this.cancelFileClick()
       this.clearFileDrag()
@@ -295,6 +309,7 @@ export class WorkspaceFilesView {
     this.cancelFileClick()
     this.clearFileDrag()
     this.layout.dispose()
+    this.scm.dispose()
     for (const release of this.releaseRails) release()
     this.element.remove()
   }
@@ -330,6 +345,7 @@ export class WorkspaceFilesView {
   }
 
   handleLocalKey(event: KeyboardEvent): boolean {
+    if (event.target instanceof Element && (this.scm.element.contains(event.target) || this.header.contains(event.target))) return true
     if (this.layout.handleKeydown(event)) return true
     if (event.key === 'Escape' && (this.dragSource || this.pendingOpen)) {
       event.preventDefault()

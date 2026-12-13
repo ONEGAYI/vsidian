@@ -1,4 +1,5 @@
 @import './regionChrome.css';
+@import './sourceControl.css';
 /* webview 全局布局样式：颜色与字体跟随 VSCode CSS 变量。
    CM6 自身的编辑器样式（.cm-editor 等）由 @codemirror/view 内建注入。 */
 html,
@@ -1040,13 +1041,6 @@ body.vscode-light #app {
   gap: 2px;
   padding-inline: 12px 8px;
   box-shadow: inset 0 -1px var(--vscode-panel-border);
-}
-
-.vsidian-file-sidebar-header > span {
-  flex: 1;
-  white-space: nowrap;
-  font-size: 13px;
-  font-weight: 600;
 }
 
 .vsidian-file-sidebar-scroll {

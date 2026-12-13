@@ -128,6 +128,8 @@ export const UI_OPERATIONS = [
   { id: 'pastePlain', command: 'onegayi.vsidian.clipboard.pastePlain', titleKey: 'command.clipboard.pastePlain.title', mode: 'live', writes: true, defaults: ['ctrl+shift+v', 'shift+meta+v'] },
   { id: 'sidebarToggle', command: 'onegayi.vsidian.ui.sidebarToggle', titleKey: 'command.ui.sidebarToggle.title', mode: 'both', writes: false, defaults: [] },
   { id: 'workspaceFilesToggle', command: 'onegayi.vsidian.ui.workspaceFilesToggle', titleKey: 'command.ui.workspaceFilesToggle.title', mode: 'both', writes: false, defaults: [] },
+  { id: 'showFiles', command: 'onegayi.vsidian.ui.showFiles', titleKey: 'command.ui.showFiles.title', mode: 'both', writes: false, defaults: [] },
+  { id: 'sourceControl', command: 'onegayi.vsidian.ui.sourceControl', titleKey: 'command.ui.sourceControl.title', mode: 'both', writes: false, defaults: [] },
   { id: 'outlineToggle', command: 'onegayi.vsidian.ui.outlineToggle', titleKey: 'command.ui.outlineToggle.title', mode: 'both', writes: false, defaults: [] },
   { id: 'outlineSearch', command: 'onegayi.vsidian.ui.outlineSearch', titleKey: 'command.ui.outlineSearch.title', mode: 'both', writes: false, defaults: [] },
   { id: 'outlineJumpBottom', command: 'onegayi.vsidian.ui.outlineJumpBottom', titleKey: 'command.ui.outlineJumpBottom.title', mode: 'both', writes: false, defaults: [] },

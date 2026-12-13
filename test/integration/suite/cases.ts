@@ -21877,6 +21877,24 @@ export const cases: Array<[string, () => Promise<void>]> = [
       try {
         await waitViewState(file, v => v.paint?.workspaceFiles?.currentIconPainted === true &&
           v.paint.workspaceFiles.currentGitBadge === 'M')
+        assert(await vscode.commands.executeCommand('onegayi.vsidian.ui.sourceControl'), '进入源代码管理')
+        await waitViewState(file, v => v.paint?.workspaceFiles?.scmSelected === true &&
+          v.paint.workspaceFiles.scmBadgePainted === true && v.paint.workspaceFiles.scmFilePainted === true &&
+          v.paint.workspaceFiles.scmGraphPainted === true && !v.paint.workspaceFiles.currentFilePainted)
+        const clickGit = (action: 'stage' | 'unstage') =>
+          vscode.commands.executeCommand<boolean>(CMD.postToPanel, uri.toString(), {
+            kind: 'workspaceFiles.test.scm', action, repo: vscode.Uri.file(repo).toString(),
+          })
+        assert(await clickGit('stage'), '向源代码管理页发送暂存点击')
+        await poll('从更改行暂存工作区内容', () =>
+          git('diff', '--name-only', '--', 'tracked.md').length === 0 || undefined)
+        await poll('从已暂存行取消暂存', async () => {
+          if (!git('diff','--cached','--name-only','--','tracked.md').length) return true
+          await clickGit('unstage')
+          return undefined
+        })
+        assert(await vscode.commands.executeCommand('onegayi.vsidian.ui.showFiles'), '返回文件页')
+        await waitViewState(file, v => v.paint?.workspaceFiles?.currentFilePainted === true)
         git('add', '--', 'tracked.md')
         git('-c', 'user.name=Vsidian Test', '-c', 'user.email=vsidian@example.invalid', 'commit', '-m', 'test: clean working tree')
         await repository.status()
@@ -21890,6 +21908,170 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await closeFixtureTab()
       await waitSettings({ [GIT_GUTTER_KEY]: false, 'editor.minimapLive': previous['editor.minimapLive'] })
       await rm(repo, { recursive: true, force: true })
+    }
+  }],
+  ['源代码管理：独立草稿、提交、发布和拉取仅作用于临时工作树与本地裸远程', async () => {
+    const root = await mkdtemp(nodePath.join(wsDir, 'scm-local-'))
+    const repo = nodePath.join(root, 'work')
+    // 两个辅助仓库放在主夹具的 .git 内，不让工作区扫描把它们当作待管理的仓库。
+    const remote = nodePath.join(repo, '.git', 'local.git')
+    const other = nodePath.join(repo, '.git', 'other')
+    const note = nodePath.join(repo, '正文.md')
+    const file = nodePath.relative(wsDir, note)
+    const uri = wsUri(file)
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'commit.gpgsign=false',
+      '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'protocol.allow=never',
+      '-c', 'protocol.file.allow=always', ...args], { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
+    const click = (action: string) => vscode.commands.executeCommand(CMD.postToPanel, uri.toString(),
+      { kind: 'workspaceFiles.test.scm', action, repo: vscode.Uri.file(repo).toString() })
+    try {
+      git(root, 'init', repo)
+      git(root, 'init', '--bare', remote)
+      for (const [key, value] of [['user.name','Fixture'], ['user.email','fixture@example.invalid'], ['commit.gpgsign','false'],
+        ['core.hooksPath', nodePath.join(root,'no-hooks')], ['protocol.allow','never'], ['protocol.file.allow','always']]) {
+        git(repo, 'config', key, value)
+      }
+      git(repo, 'remote', 'add', 'origin', remote)
+      await writeFile(note, '# One\n')
+      git(repo, 'add', '.')
+      git(repo, 'commit', '-m', 'base')
+      await writeFile(note, '# Two\n')
+      git(repo, 'add', '.')
+      const api = (await vscode.extensions.getExtension<{
+        getAPI(version: 1): { openRepository(root: vscode.Uri): Promise<{ status(): Promise<void> } | null> }
+      }>('vscode.git')!.activate()).getAPI(1)
+      const working = await api.openRepository(vscode.Uri.file(repo))
+      assert(working, '内置 Git 识别临时仓库')
+      await working.status()
+      await openWithEditor(file)
+      await waitSessionReady(file)
+      await vscode.commands.executeCommand('onegayi.vsidian.ui.sourceControl')
+      await waitViewState(file, v => !!v.paint?.workspaceFiles?.scmGraphPainted && !!v.paint.workspaceFiles.scmFilePainted)
+      await click('draft')
+      await vscode.commands.executeCommand('onegayi.vsidian.ui.showFiles')
+      await waitViewState(file, v => !!v.paint?.workspaceFiles?.currentFilePainted)
+      await vscode.commands.executeCommand('onegayi.vsidian.ui.sourceControl')
+      await waitViewState(file, v => !!v.paint?.workspaceFiles?.scmGraphPainted && !!v.paint.workspaceFiles.scmFilePainted)
+      await click('commit')
+      await poll('原生 Git 以切换页签前的消息提交', () =>
+        git(repo, 'log', '-1', '--format=%s') === 'docs: fixture' || undefined)
+      await waitViewState(file, v => v.paint?.workspaceFiles?.scmFilePainted === false && !!v.paint.workspaceFiles.scmGraphPainted)
+      assert(git(repo, 'show', 'HEAD:正文.md') === '# Two', '新提交内容')
+      await click('publish')
+      const branch = git(repo, 'branch', '--show-current')
+      await poll('发布到临时本地远程', () => git(remote, 'branch', '--list', branch).length > 0 || undefined)
+      git(root, 'clone', '-b', branch, remote, other)
+      await writeFile(nodePath.join(other,'incoming.txt'), 'incoming')
+      git(other, 'add', '.')
+      git(other, 'commit', '-m', 'incoming')
+      git(other, 'push', 'origin', branch)
+      await working.status()
+      await click('pull')
+      await poll('拉取另一个工作副本的提交', () => git(repo, 'log', '-1', '--format=%s') === 'incoming' || undefined)
+      assert(await readFile(nodePath.join(repo, 'incoming.txt'), 'utf8') === 'incoming', '拉取的文件内容')
+    } finally {
+      await vscode.commands.executeCommand('onegayi.vsidian.ui.showFiles')
+      await closeFixtureFileSidebar(file)
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 })
+    }
+  }],
+  ['源代码管理：原生选择器、改名和新增文件对比以及冲突入口', async () => {
+    const repo = await mkdtemp(nodePath.join(wsDir, 'native-scm-'))
+    const root = vscode.Uri.file(repo)
+    const file = nodePath.relative(wsDir, nodePath.join(repo, 'main.md'))
+    const git = (...args: string[]) => execFileSync('git', ['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+      '-c','commit.gpgsign=false','-c','core.autocrlf=false','-c','core.hooksPath=' + nodePath.join(repo,'unused'), ...args],
+      { cwd:repo, encoding:'utf8', stdio:'pipe' }).trim()
+    const click = (action: string, opts: Record<string,unknown> = {}) => vscode.commands.executeCommand(CMD.postToPanel,
+      wsUri(file).toString(), { kind:'workspaceFiles.test.scm', repo:root.toString(), action, ...opts })
+    const pick = async (action: 'pickRepo' | 'pickBranch') => {
+      await click(action)
+      await poll('原生 Quick Pick 接受第一项非自动选择：' + action, async () => {
+        const state = await vscode.commands.executeCommand<ViewState>(CMD.viewState,wsUri(file).toString())
+        const files = state?.paint?.workspaceFiles
+        if (action === 'pickRepo' ? files?.scmPinned : files?.scmFiltered) return true
+        await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext')
+        await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem')
+        return undefined
+      }, 8000)
+    }
+    const diff = async (name:string, beside:boolean, expected:string[]) => {
+      await click('diff', {name,beside})
+      const tab = await poll('源代码管理原生 Diff：' + name, () => {
+        const tab = vscode.window.tabGroups.activeTabGroup.activeTab
+        if (!(tab?.input instanceof vscode.TabInputTextDiff)) return
+        const docs = [tab.input.original,tab.input.modified].map(side => vscode.window.visibleTextEditors
+          .find(e => e.document.uri.toString() === side.toString())?.document.getText())
+        return docs.every((value,i) => value === expected[i]) ? tab : undefined
+      },10000)
+      assert((tab.group.viewColumn !== vscode.ViewColumn.One) === beside, '单击当前组、Ctrl+单击旁组')
+      await vscode.window.tabGroups.close(tab)
+      await openWithEditor(file)
+      await waitViewState(file,v => !!v.paint?.workspaceFiles?.scmSelected)
+    }
+    try {
+      git('init')
+      await writeFile(wsUri(file).fsPath, '# Overview\n')
+      await writeFile(nodePath.join(repo,'before.md'), 'index\n')
+      await writeFile(nodePath.join(repo,'conflict.txt'), 'base\n')
+      git('add','.')
+      git('commit','-m','base')
+      const branch = git('branch','--show-current')
+      git('checkout','-b','side-test')
+      await writeFile(nodePath.join(repo,'conflict.txt'), 'incoming\n')
+      git('commit','-am','incoming')
+      git('checkout',branch)
+      await writeFile(nodePath.join(repo,'conflict.txt'), 'local\n')
+      git('commit','-am','local')
+      git('mv','before.md','renamed.md')
+      await writeFile(nodePath.join(repo,'renamed.md'), 'work\n')
+      await writeFile(nodePath.join(repo,'added.md'), 'new\n')
+      git('add','--','added.md')
+      const api = (await vscode.extensions.getExtension<{
+        getAPI(version:1): { openRepository(root:vscode.Uri): Promise<{status():Promise<void>} | null> }
+      }>('vscode.git')!.activate()).getAPI(1)
+      const working = await api.openRepository(root)
+      assert(working, '内置 Git 应识别原生入口夹具')
+      await working.status()
+      await openWithEditor(file)
+      await waitSessionReady(file)
+      await vscode.commands.executeCommand('onegayi.vsidian.ui.sourceControl')
+      await waitViewState(file, v => !!v.paint?.workspaceFiles?.scmGraphPainted && !!v.paint.workspaceFiles.scmFilePainted)
+      await pick('pickRepo')
+      await pick('pickBranch')
+      assert(git('branch','--show-current') === branch, '图表筛选不切换实际分支')
+      await diff('added.md',false,['','new\n'])
+      await diff('renamed.md',true,['index\n','work\n'])
+      git('add','.')
+      git('commit','-m','rename')
+      try { git('merge','side-test') } catch { /* 下一行验证确实发生合并冲突 */ }
+      assert(git('diff','--name-only','--diff-filter=U') === 'conflict.txt','创建真实的双边冲突')
+      await working.status()
+      await waitViewState(file,v => !!v.paint?.workspaceFiles?.scmConflict)
+      await click('diff',{name:'conflict.txt',beside:false})
+      await poll('原生合并编辑器打开冲突双方', () => {
+        const inputs = vscode.window.visibleTextEditors.filter(e =>
+          e.document.uri.path.toLowerCase().startsWith(root.path.toLowerCase() + '/conflict.txt'))
+        return (inputs.some(e => e.document.getText() === 'incoming\n') && inputs.some(e => e.document.getText() === 'local\n')) || undefined
+      },10000)
+      // 在独立测试宿主内完成夹具的合并。直接关掉此编辑器会触发不可自动确认的脏结果弹窗。
+      await vscode.commands.executeCommand('merge.acceptAllInput1')
+      await vscode.commands.executeCommand('mergeEditor.acceptMerge')
+      await poll('合并结果已保存至临时仓库', async () => {
+        const saved = await readFile(nodePath.join(repo,'conflict.txt'), 'utf8')
+        return (saved === 'incoming\n' || saved === 'local\n') || undefined
+      })
+      console.log('[SCM] 原生 Quick Pick、两组 Diff 版本与合并结果匹配')
+    } finally {
+      await vscode.commands.executeCommand('workbench.action.closeQuickOpen')
+      if (vscode.window.tabGroups.activeTabGroup.activeTab?.input instanceof vscode.TabInputCustom) {
+        await vscode.commands.executeCommand('onegayi.vsidian.ui.showFiles')
+        await waitViewState(file, v => !!v.paint?.workspaceFiles?.currentFilePainted)
+        await closeFixtureFileSidebar(file)
+      }
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+      await rm(repo, { recursive:true, force:true, maxRetries:5, retryDelay:150 })
     }
   }],
   ['内置编辑器主题（折光）：设置热广播切换真实绘制色值并支持恢复默认', async () => {
