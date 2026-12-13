@@ -35,11 +35,20 @@ Git 装订线（#782 T03）的真实 Git 仓库用例归入 core：经 `view.sta
 
 - `integration_shard` 仍是四个独立 runner，各设置 `VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_SHARD=k/4` 和 `VSIDIAN_TEST_SHARD_STRATEGY=duration`。
 - `integration-sensitive` 是第五组，设置 `VSIDIAN_TEST_GROUP=sensitive`，不注入 shard；单独创建 fixture、便携目录及真实 1.82.3 宿主。
+- 四片、第五组与 `text-appearance` 共用 Ubuntu 24.04 宿主库安装步骤。`apt-get update` 和 `install` 只读 runner 的 `ubuntu.sources`；必需源缺失或更新失败仍中止。背景：[主线分片 2/4](https://github.com/ONEGAYI/vsidian/actions/runs/49132252364/job/151137917075) 曾因不提供本次依赖的 Microsoft 源返回 403，在启动测试前退出。
 - 必需检查 `integration` 只汇总 `integration_shard`，不依赖敏感组。保留远端现有 `unit / integration / style-contract` 名称和保护配置。
 - 第五组不用 `continue-on-error`，不自动重试，不放宽断言。失败保留 job 红灯、完整逐项结果和非零退出码，整轮 workflow 可为 failure；第五组不在必需名单，故不阻断上述必需检查已通过的 PR。
 - 核心分片上传 `integration-core-s<片号>-a<attempt>`，第五组上传 `integration-sensitive-a<attempt>`。无论成败均尝试上传，重跑不覆盖旧 attempt 的证据。
 
 此处“强制”表示纳入现有必需检查，不承诺这些用例已经全部稳定；“敏感”表示基于证据的临时豁免，不能用来自动归类未来的新失败。
+
+## V01 跨文档探针：首栏就绪后再分栏（#375，2026-12-14）
+
+[主线分片 3/4](https://github.com/ONEGAYI/vsidian/actions/runs/49132252364/job/151137917074) 在补写块 ID 前等待 A 双面板超时。原报告没有记录两个面板各自的状态。
+
+在 Ubuntu 24.04、Xvfb、VS Code 1.82.3 的独立便携目录中单跑 `V01 跨文档`，开启宿主 trace 并改变标签激活到分栏的间隔。旧驱动在 84 ms 的一个样本中复现同一超时（20,994 ms）：两个 Webview 外壳都报告就绪，且都等待 Service Worker 接管，但只有一组 `main.css` 和 `main.js` 请求；首栏已就绪，第二栏的 `readyCount` 始终为 0。相邻的 83、85 ms 样本通过，不能用固定延时保证就绪。
+
+`probe375.ts` 改等首栏的 Vsidian `ready` 再开旁观栏，确认原请求方仍在且两个独立面板均就绪后才写 B。两阶段共用 20 秒，失败记录 `[V01][cross-panels]`。同样的 83、84、85 ms 对照均有两组资源请求并完成撤销和重做；去掉临时延时与跟踪后，按原分片前七项顺序通过，跨文档用时 1,427 ms。该用例仍在 core。
 
 ## 本地入口与报告
 
