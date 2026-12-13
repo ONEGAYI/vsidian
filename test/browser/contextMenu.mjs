@@ -149,7 +149,7 @@ try {
   passed++
   console.log('[统一菜单回归][PASS] 分组线绘制 + 提示列右对齐小字 + 未绑定不占位')
 
-  // ---- 场景 C：图标资产接线（#184：28 枚 mask 有 url + 真实加载 + 真实绘制 + H1 徽标——#656 callout 转正后 27+1） ----
+  // ---- 场景 C：图标资产接线（#184：29 枚 mask 有 url + 真实加载 + 真实绘制 + H1 徽标——含 Callout 与脚注） ----
   const iconState = await page.evaluate(() => {
     const icons = [...document.querySelectorAll('.vsidian-context-menu [data-icon]')]
     return {
@@ -159,14 +159,15 @@ try {
       badge: window.readMenu().badgeOf('heading1'),
     }
   })
-  assert.equal(new Set(iconState.keys).size, 28, `菜单应引用 28 枚接线图标（实际 ${JSON.stringify([...new Set(iconState.keys)])}）`)
+  assert.equal(new Set(iconState.keys).size, 29, `菜单应引用 29 枚接线图标（实际 ${JSON.stringify([...new Set(iconState.keys)])}）`)
+  assert.ok(iconState.keys.includes('footnote'))
   assert.deepEqual(iconState.noUrl, [], `全部图标位 mask 应有资产 url（缺 ${JSON.stringify(iconState.noUrl)}）`)
   assert.deepEqual(iconState.notLight, [], `默认亮色页面应指向 light 资产（偏 ${JSON.stringify(iconState.notLight)}）`)
   assert.equal(iconState.badge, 'H1', '段落设置 H1 档用文字徽标（不经生图）')
   await page.waitForFunction(() =>
     performance.getEntriesByType('resource').filter((entry) =>
-      entry.name.endsWith('.svg') && entry.name.includes('/light-')).length >= 28)
-  assert.ok(iconRequests.filter((name) => name.startsWith('light-')).length >= 28,
+      entry.name.endsWith('.svg') && entry.name.includes('/light-')).length >= 29)
+  assert.ok(iconRequests.filter((name) => name.startsWith('light-')).length >= 29,
     `亮色图标资产应真实网络加载（实际 ${iconRequests.length} 次）`)
   // 顶级项图标真实绘制（mask 遮罩后非纯背景——照 quickActions 像素分析先例）
   const iconPaint = async (selector) => {
@@ -197,7 +198,7 @@ try {
   const clipboard = await iconPaint(".vsidian-context-menu [data-icon='paste']")
   assert.ok(clipboard.colors > 2 && clipboard.paintedPixels > 4, `paste 图标应真实绘制（${JSON.stringify(clipboard)}）`)
   passed++
-  console.log('[统一菜单回归][PASS] 图标接线：28 枚 mask 资产、真实加载与绘制、H1 徽标')
+  console.log('[统一菜单回归][PASS] 图标接线：29 枚 mask 资产、真实加载与绘制、H1 徽标')
 
   // #441：从真实右键菜单截图数墨迹像素；mask url 存在但资产未加载时也必须失败。
   const assertSceneIconPaint = async (entries) => {
@@ -248,12 +249,12 @@ try {
       notDark: icons.filter((el) => !getComputedStyle(el).maskImage.includes('dark-')).map((el) => el.dataset['icon']),
     }
   })
-  assert.equal(darkState.uniqueKeys, 28, '暗色页应同样引用 28 枚接线图标')
+  assert.equal(darkState.uniqueKeys, 29, '暗色页应同样引用 29 枚接线图标')
   assert.deepEqual(darkState.notDark, [], `暗色主题应指向 dark 资产（偏 ${JSON.stringify(darkState.notDark)}）`)
   await darkPage.waitForFunction(() =>
     performance.getEntriesByType('resource').filter((entry) =>
-      entry.name.endsWith('.svg') && entry.name.includes('/dark-')).length >= 28)
-  assert.ok(darkRequests.filter((name) => name.startsWith('dark-')).length >= 28,
+      entry.name.endsWith('.svg') && entry.name.includes('/dark-')).length >= 29)
+  assert.ok(darkRequests.filter((name) => name.startsWith('dark-')).length >= 29,
     `暗色图标资产应真实网络加载（实际 ${darkRequests.length} 次）`)
   assert.deepEqual(darkErrors, [], '暗色页无未捕获异常')
   await darkPage.close()

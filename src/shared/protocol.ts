@@ -3177,6 +3177,7 @@ export interface GitGutterPaintProbe {
 }
 
 export interface PaintProbe {
+  footnotes?: { labels: string; raised: boolean; tinted: boolean; backs: number }
   imageAccess?: { count: number; file: string; reason: string; button: string; manage: string; background: string; widths: number[] }
   /** 主 Live 装订线的真实尺寸、计算样式与视口内命中（不枚举隐藏源码行）。 */
   gitGutter?: GitGutterPaintProbe
@@ -3198,6 +3199,8 @@ export interface PaintProbe {
     currentFileEndInset?: number
     scmSelected?: boolean; scmBadgePainted?: boolean; scmFilePainted?: boolean; scmGraphPainted?: boolean
     scmHashCopyPainted?: boolean; scmCodePainted?: boolean
+    /** 当前图表仓库已结束写入和暂存检查，实际可命中的远程操作。 */
+    scmRemoteReady?: 'publish' | 'sync'
     scmPinned?: boolean; scmFiltered?: boolean; scmConflict?: boolean
   }
   /** Live 文末：真实行盒、文字命中与下方留白（按需视口探针）。 */
@@ -4451,6 +4454,7 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       typeof v.workspaceFiles.togglePainted === 'boolean' &&
       typeof v.workspaceFiles.panelPainted === 'boolean' &&
       typeof v.workspaceFiles.currentFilePainted === 'boolean' &&
+      (v.workspaceFiles.scmRemoteReady === undefined || v.workspaceFiles.scmRemoteReady === 'publish' || v.workspaceFiles.scmRemoteReady === 'sync') &&
       ['scmSelected','scmBadgePainted','scmFilePainted','scmGraphPainted','scmHashCopyPainted','scmCodePainted','scmPinned','scmFiltered','scmConflict'].every(k =>
         !isObject(v.workspaceFiles) || v.workspaceFiles[k] === undefined || typeof v.workspaceFiles[k] === 'boolean') &&
       (v.workspaceFiles.treeActionsPainted === undefined || typeof v.workspaceFiles.treeActionsPainted === 'boolean') &&

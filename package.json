@@ -658,6 +658,16 @@
         "category": "Vsidian"
       },
       {
+        "command": "onegayi.vsidian.footnote.delete",
+        "title": "%command.footnote.delete.title%",
+        "category": "Vsidian"
+      },
+      {
+        "command": "onegayi.vsidian.footnote.insert",
+        "title": "%command.footnote.insert.title%",
+        "category": "Vsidian"
+      },
+      {
         "command": "onegayi.vsidian.callout.insert",
         "title": "%command.callout.insert.title%",
         "category": "Vsidian"

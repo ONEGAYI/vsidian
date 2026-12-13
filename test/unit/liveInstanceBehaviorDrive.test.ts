@@ -134,6 +134,61 @@ describe('T07 liveInstance 行为链驱动检测', () => {
     expect(drives).toEqual([{ instanceId: 'main', userEvent: 'input.type.compose', inputText: '你好', replaced: null }])
   })
 
+  it.each([
+    { label: '空白行规范化后紧接第二轮', row: ' | | ', selected: '' },
+    { label: '直接替换普通格选区', row: '| | | 旧 |', selected: '旧' },
+  ])('独立格内 IME：$label，组件修饰不能被已结束的组合拒绝', async ({ row, selected }) => {
+    const header = 'a|b|c\n---|---|---\n'
+    const text = header + row
+    const { instance, runtime, edits, chains } = setupBehaviorChain(text)
+    const view = instance.getView()!
+    const from = selected ? text.indexOf(selected) : text.length
+    view.dispatch({ selection: { anchor: from, head: from + selected.length } })
+    view.focus()
+    await flushMicrotasks()
+    const input = view.dom.querySelector<HTMLTextAreaElement>('.' + TABLE_CELL_INPUT_CLASS)!
+    expect(document.activeElement).toBe(input)
+    const calls: AddonInputContext[] = []
+    runtime.bindOpIdAllocator('test.typing', () => 'g1-op1')
+    runtime.register('test.typing', 1, {
+      id: 'inline-code', name: 'Inline code',
+      onInput(context: AddonInputContext) {
+        calls.push(context)
+        const count = selected ? 1 : 2
+        const end = context.snapshot.selections[0]!.head
+        if (context.snapshot.text.slice(end - count, end) !== '·'.repeat(count)) return null
+        return { changes: [{ offset: end - count, length: count, text: '``' }],
+          selection: { anchor: end - count + 1, head: end - count + 1 } }
+      },
+    })
+    const commit = async () => {
+      input.dispatchEvent(new CompositionEvent('compositionstart'))
+      input.setRangeText('·', input.selectionStart, input.selectionEnd, 'end')
+      input.dispatchEvent(new InputEvent('input', { data: '·', isComposing: true }))
+      input.dispatchEvent(new CompositionEvent('compositionend', { data: '·' }))
+      // 只让微任务运行，保证下一轮输入早于上一轮 setTimeout(0) 的出站。
+      await flushMicrotasks()
+    }
+    if (!selected) {
+      await commit()
+      expect(view.state.doc.toString()).toBe(header + '| | | · |')
+      expect(calls).toHaveLength(0)
+    }
+    await commit()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({ inputText: '·', userEvent: 'input.type.compose',
+      replaced: selected ? { from, to: from + 1, text: selected } : null })
+    expect(view.state.doc.toString()).toBe(header + '| | | `` |')
+    expect(input.value).toBe('``')
+    await vi.waitFor(() => expect(edits()).toHaveLength(1), { interval: 1 })
+    expect(edits()[0]!.origin).toBeUndefined()
+    instance.handleEditAck({ kind: 'edit.ack', seq: edits()[0]!.seq, ok: true, version: 2 })
+    expect(edits()[1]?.origin).toMatchObject({ addonId: 'test.typing', opId: 'g1-op1' })
+    instance.handleEditAck({ kind: 'edit.ack', seq: edits()[1]!.seq, ok: true, version: 3 })
+    await Promise.all(chains)
+    expect(runtime.stats().trace.map(r => r.outcome)).toEqual(['ok'])
+  })
+
   it('格内 IME 文本只在组合结束时同步：驱动一次并携带被替换的原文', async () => {
     const text = '| A | B |\n| --- | --- |\n| word | 邻格 |\n'
     const { instance, drives } = setup(text)

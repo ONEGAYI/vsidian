@@ -186,6 +186,7 @@ vsidian/
     │   ├── editOrigin.ts              # T03可选编辑来源元数据
     │   ├── editorThemes.ts            # 内置编辑器视觉主题元数据
     │   ├── findOptions.ts             # 查找选项三开关单一事实源
+    │   ├── footnotes.ts               # 脚注语法与文档级引用索引
     │   ├── formatOperations.ts        # 格式操作注册清单
     │   ├── frontmatterTable.ts        # frontmatter 表格化纯逻辑
     │   ├── gitGutterDiff.ts           # 双层Git行级差异内核
@@ -350,6 +351,7 @@ vsidian/
         ├── liveDragScrollSelection.ts    # Live 拖选静止滚屏的选区跟随
         ├── liveEmbed.ts                  # Live 嵌入装饰与源码显隐
         ├── liveEntities.ts               # 实时预览字符实体显隐
+        ├── liveFootnotes.ts              # 脚注实时预览、联想及编辑
         ├── liveGitGutter.ts              # 实时预览 Git 装订线
         ├── liveHtml.ts                   # Live 块级 HTML 片段替换装饰
         ├── liveInlineHtml.ts             # 行内 HTML Live 装饰

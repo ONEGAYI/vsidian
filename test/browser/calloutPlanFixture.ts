@@ -7,6 +7,8 @@ import { WebviewSyncController } from '../../src/webview/syncController'
 import { keymap } from '@codemirror/view'
 import { defaultKeymap } from '@codemirror/commands'
 import { bootLocaleFromDocument } from '../../src/webview/localeBoot'
+import { installTooltipCard } from '../../src/webview/tooltipCard'
+import { footnotePreview } from '../../src/webview/readingBlocks'
 import '../../src/webview/main.css'
 
 bootLocaleFromDocument()
@@ -65,6 +67,7 @@ function readMenu() {
 }
 
 Object.assign(window, {
+  installTooltipCard: () => installTooltipCard({ footnotePreview }),
   controller,
   readMenu,
   initCalloutPlan(text: string) {

@@ -112,7 +112,7 @@ const VIEWPORT_MERMAID_DOC = readFileSync(new URL('./viewport-mermaid.md', impor
 // #6 锚点恢复：无特殊语法的多段落（块边界清晰）
 const MODE_ANCHOR_DOC = '模式锚点第一段文字\n\n中间段落文本\n\n最后段落结束\n'
 // #8 双模式显示一致性样例：覆盖标题/粗斜体/列表/任务/引用/行内代码/围栏/
-// frontmatter/水平线 + 代码内伪语法 + 未支持语法（脚注、原始 HTML）
+// frontmatter/水平线 + 代码内伪语法 + 未定义脚注、原始 HTML
 const SYNTAX_DOC = [
   '---',
   'title: 语法样例',
@@ -146,7 +146,7 @@ const SYNTAX_DOC = [
   '',
   '---',
   '',
-  '未支持语法样例：脚注 [^1] 文本。',
+  '未定义引用样例：脚注 [^1] 文本。',
   '',
   '<script>alert(1)</script> 与 <b>原始 HTML</b>',
   '',
@@ -1332,6 +1332,7 @@ export async function writeFixtures(wsDir, { generatePerfSample, generateReading
   writeFileSync(path.join(wsDir, 'viewport-mermaid.md'), VIEWPORT_MERMAID_DOC, 'utf8')
   writeFileSync(path.join(wsDir, 'viewport-fast-mermaid.md'), VIEWPORT_MERMAID_DOC, 'utf8')
   writeFileSync(path.join(wsDir, 'mode-anchor.md'), MODE_ANCHOR_DOC, 'utf8')
+  writeFileSync(path.join(wsDir, 'footnotes.md'), '正文[^甲]，重复[^甲]和行内^[一条注]。\n\n[^甲]: 说明\n  续行\n', 'utf8')
   writeFileSync(path.join(wsDir, 'syntax.md'), SYNTAX_DOC, 'utf8')
   writeFileSync(path.join(wsDir, 'fence-chunk.md'), FENCE_CHUNK_DOC, 'utf8')
   writeFileSync(path.join(wsDir, 'task.md'), TASK_DOC, 'utf8')

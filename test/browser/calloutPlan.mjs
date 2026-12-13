@@ -212,10 +212,10 @@ try {
   await page.evaluate((pos) => window.post({ kind: 'contextMenu.test.contextMenu', pos }), paraPos)
   // 键盘：顶级可达项 = wikilink、insertExternalLink、copyBlockLink（孤立
   // 段有块目标）、textFormat、paragraphStyle、insert——ArrowDown×6 到
-  // insert → ArrowRight 进二级 → 二级 5 项（table/hr/code/math/callout）
-  // Down×4 到 Callout → ArrowRight 进三级首项
+  // insert → ArrowRight 进二级 → 二级 6 项（脚注/table/hr/code/math/callout）
+  // Down×5 到 Callout → ArrowRight 进三级首项
   const menu = page.locator('.vsidian-context-menu')
-  for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowRight', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowRight']) {
+  for (const key of [...Array(6).fill('ArrowDown'), 'ArrowRight', ...Array(5).fill('ArrowDown'), 'ArrowRight']) {
     // page.keyboard.press：事件派发到当前焦点元素（locator.press 会先聚焦
     // 容器，每键都从容器起点重走——无法形成连续导航）
     await page.keyboard.press(key)

@@ -10,6 +10,19 @@ import { readingOffset, readingCaret, serializeReadingSelection } from '../../sr
 const root = createReadingContainer()
 afterEach(() => { root.remove(); root.scrollTop = 0 })
 
+it('同一 EOF 的脚注分片选区只复制起止两片之间的正文', () => {
+  const text = Array.from({ length: 98 }, (_, n) => '段^[注释' + (n + 1) + ']').join('\n\n')
+  const pages = splitReadingBlocks(text).filter(block => block.footnotePage)
+  const parts = pages.slice(1, 3).map(block => createReadingBlockElement(block, text))
+  const start = Number(parts[0]!.dataset.vsidianFootnoteKey)
+  const end = Number(parts[1]!.dataset.vsidianFootnoteKey)
+  const copy = serializeReadingSelection(pages, { srcStart: start, offset: 0 }, { srcStart: end, offset: 3 })
+  const first = pages[1]!.footnotePage!.first
+  expect(copy.text.startsWith('注释' + first)).toBe(true)
+  expect(copy.text.endsWith(('注释' + pages[2]!.footnotePage!.first).slice(0, 3))).toBe(true)
+  expect(copy.text.match(/注释/g)).toHaveLength(pages[1]!.footnotePage!.rows + 1)
+})
+
 it('实际渲染端点往返：实体、代理对、元素边界、强调和链接', () => {
   const source = 'a&amp;😀**bold** [link](https://example.org/)'
   const blocks = splitReadingBlocks(source)

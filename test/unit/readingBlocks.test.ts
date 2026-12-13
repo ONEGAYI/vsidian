@@ -5,7 +5,7 @@
 // - 语义切块：标题（ATX+Setext）/段落/列表（整体一块，li 自带锚点）/引用
 //   /围栏代码/水平线/frontmatter；嵌套结构语义渲染
 // - 大围栏按行细分（FENCE_CHUNK_LINES）：细分后仍是普通块（#7 机制不变）
-// - 未支持语法保留原文（脚注等按普通段落渲染——局部源码降级）
+// - 未定义的脚注保留原文（按普通段落渲染——局部源码降级）
 // - 块携带内部 HTML：html:false 的 markdown-it 渲染产物（转义源文）
 import { describe, it, expect, afterEach } from 'vitest'
 import {
@@ -234,7 +234,7 @@ describe('splitReadingBlocks：语义切块与源锚点', () => {
     expect(code.html).not.toContain('```code')
   })
 
-  it('未支持语法（脚注 [^1]）按普通段落渲染——保留原文', () => {
+  it('未定义的脚注 [^1] 按普通段落渲染——保留原文', () => {
     const blocks2 = splitReadingBlocks('脚注样式 [^1] 文本\n')
     expect(blocks2).toHaveLength(1)
     expect(blocks2[0]!.kind).toBe('paragraph')

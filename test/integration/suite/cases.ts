@@ -835,6 +835,7 @@ interface ViewState {
     visibleLineNumbers?: string[]
     tableFallbackWarningLines?: string[]
     headingFold?: PaintProbe['headingFold']
+    footnotes?: PaintProbe['footnotes']
     gitGutter?: PaintProbe['gitGutter']
     darkTheme: boolean
     caretColor: string | null
@@ -1562,6 +1563,7 @@ async function waitViewState(
         html: paint?.['html'],
         docStyle: paint?.['docStyle'],
         workspaceFiles: paint?.['workspaceFiles'],
+        footnotes: paint?.['footnotes'],
         gitGutter: paint?.['gitGutter'],
         sidebar: s['sidebar'],
         hoverPopupPaint: paint?.['hoverPopup'],
@@ -3627,6 +3629,32 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(reading.readingSyntax!.taskCheckboxes === 2, `阅读侧围栏内伪任务被误判：${reading.readingSyntax!.taskCheckboxes}`)
   }],
 
+  ['脚注：双视图编号可命中，跳转控件可见；插入引用和定义一步撤销', async () => {
+    const name = 'footnotes.md'
+    await openWithEditor(name)
+    await waitSessionReady(name)
+    const uri = wsUri(name).toString()
+    for (const mode of ['live', 'reading']) {
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.mode.set', mode })
+      const state = await waitViewState(name, v => v.viewMode === mode && v.paint?.footnotes?.labels === '1,1,2')
+      const paint = state.paint!.footnotes!
+      assert(paint.raised && paint.tinted, mode + ' 脚注应为带底色的小上标')
+      assert(paint.backs === 2 + Number(mode === 'reading'), mode + ' 回跳控件应逐次可命中')
+    }
+    const session = await vscode.commands.executeCommand(CMD.sessionState, uri) as SessionState
+    assert(session.appliedEdits === 0, '脚注呈现不得写文档')
+    const doc = await vscode.workspace.openTextDocument(wsUri(name))
+    const original = doc.getText()
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.mode.set', mode: 'live' })
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.locate', offset: 1 })
+    await waitViewState(name, v => v.viewMode === 'live' && v.selectionOffset === 1)
+    await vscode.commands.executeCommand('onegayi.vsidian.footnote.insert')
+    const expected = original.slice(0, 1) + '[^1]' + original.slice(1) + '\n[^1]: '
+    await waitViewState(name, v => v.text === expected && doc.getText() === expected && v.selectionOffset === expected.length)
+    await vscode.commands.executeCommand('undo')
+    await waitViewState(name, v => v.text === original && doc.getText() === original)
+  }],
+
   ['未支持语法局部源码降级：保留文本、无整篇重写、HTML 不执行（#8）', async () => {
     await openWithEditor('syntax.md')
     await waitSessionReady('syntax.md')
@@ -3634,15 +3662,14 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const doc = await vscode.workspace.openTextDocument(wsUri('syntax.md'))
     const disk = doc.getText()
     const live = await waitViewState('syntax.md', (v) => (v.liveSyntax?.headingLines ?? 0) === 3)
-    // 脚注 [^1] 与原始 HTML 在 live 侧无任何装饰（不产生 span/隐藏）
-    // ——liveSyntax 计数不含脚注/HTML 语法（其只按普通段落装饰为 0 类）
+    // 未定义的脚注保持原文。
     assert(live.text.includes('脚注 [^1] 文本'), '脚注文本保留')
     await vscode.commands.executeCommand('onegayi.vsidian.toggleViewMode')
     const reading = await poll('阅读模式读取', async () => {
       const v = (await vscode.commands.executeCommand(CMD.viewState, uri, 0)) as ViewState | undefined
       return v?.viewMode === 'reading' && v.readingSyntax !== undefined ? v : undefined
     })
-    // 脚注按普通段落渲染（保留文本）；原始 HTML 被转义为纯文本（无脚本元素）
+    // 未定义的脚注按普通段落渲染；原始 HTML 不执行。
     assert(reading.text === disk, '阅读渲染不得改写文档文本（无整篇格式化重写）')
     const st = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
     assert(st.appliedEdits === 0, '源码降级不产生写回')
@@ -22018,17 +22045,22 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await click('commit')
       await poll('原生 Git 以切换页签前的消息提交', () =>
         git(repo, 'log', '-1', '--format=%s') === 'docs: fixture' || undefined)
-      await waitViewState(file, v => v.paint?.workspaceFiles?.scmFilePainted === false && !!v.paint.workspaceFiles.scmGraphPainted)
+      await waitViewState(file, v => v.paint?.workspaceFiles?.scmFilePainted === false &&
+        !!v.paint.workspaceFiles.scmGraphPainted && v.paint.workspaceFiles.scmRemoteReady === 'publish')
       assert(git(repo, 'show', 'HEAD:正文.md') === '# Two', '新提交内容')
       await click('publish')
       const branch = git(repo, 'branch', '--show-current')
       await poll('发布到临时本地远程', () => git(remote, 'branch', '--list', branch).length > 0 || undefined)
+      // 远端分支已出现不代表图表已收到带上游的新版本。先等同一仓库的发布按钮
+      // 切换为可用的同步按钮，再执行阻塞扩展宿主的 clone / push，避免用旧版本拉取。
+      await waitViewState(file, v => v.paint?.workspaceFiles?.scmRemoteReady === 'sync')
       git(root, 'clone', '-b', branch, remote, other)
       await writeFile(nodePath.join(other,'incoming.txt'), 'incoming')
       git(other, 'add', '.')
       git(other, 'commit', '-m', 'incoming')
       git(other, 'push', 'origin', branch)
-      await working.status()
+      // 另一个副本只改变远端。本地 status 不会拉取它，反而会重启暂存检查，
+      // 在拉取按钮发出请求与宿主校验之间改变仓库版本。
       await click('pull')
       await poll('拉取另一个工作副本的提交', () => git(repo, 'log', '-1', '--format=%s') === 'incoming' || undefined)
       assert(await readFile(nodePath.join(repo, 'incoming.txt'), 'utf8') === 'incoming', '拉取的文件内容')
@@ -22043,6 +22075,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
   }],
   ['源代码管理：原生选择器、改名和新增文件对比以及冲突入口', async () => {
     const repo = await mkdtemp(nodePath.join(wsDir, 'native-scm-'))
+    const peer = await mkdtemp(nodePath.join(wsDir, 'a-peer-scm-'))
     const root = vscode.Uri.file(repo)
     const file = nodePath.relative(wsDir, nodePath.join(repo, 'main.md'))
     const git = (...args: string[]) => execFileSync('git', ['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
@@ -22050,13 +22083,13 @@ export const cases: Array<[string, () => Promise<void>]> = [
       { cwd:repo, encoding:'utf8', stdio:'pipe' }).trim()
     const click = (action: string, opts: Record<string,unknown> = {}) => vscode.commands.executeCommand(CMD.postToPanel,
       wsUri(file).toString(), { kind:'workspaceFiles.test.scm', repo:root.toString(), action, ...opts })
-    const pick = async (action: 'pickRepo' | 'pickBranch', index: number) => {
+    const pick = async (action: 'pickRepo' | 'pickBranch', steps = 1) => {
       await click(action)
-      await poll(`原生 Quick Pick 接受 ${action} 第 ${index} 项（自动为 0）`, async () => {
+      await poll('原生 Quick Pick 选择目标项：' + action, async () => {
         const state = await vscode.commands.executeCommand<ViewState>(CMD.viewState,wsUri(file).toString())
         const files = state?.paint?.workspaceFiles
         if (action === 'pickRepo' ? files?.scmPinned : files?.scmFiltered) return true
-        for (let i = 0; i < index; i++) await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext')
+        for (let i = 0; i < steps; i++) await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext')
         await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem')
         return undefined
       }, 8000)
@@ -22076,6 +22109,15 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await waitViewState(file,v => !!v.paint?.workspaceFiles?.scmSelected)
     }
     try {
+      const api = (await vscode.extensions.getExtension<{
+        getAPI(version:1): {
+          repositories: readonly { rootUri: vscode.Uri }[]
+          openRepository(root:vscode.Uri): Promise<{status():Promise<void>} | null>
+        }
+      }>('vscode.git')!.activate()).getAPI(1)
+      // 同一宿主的 Git 对比用例会留下已打开的仓库。独立运行也要覆盖目标不是首项的情况。
+      git('-C', peer, 'init')
+      assert(await api.openRepository(vscode.Uri.file(peer)), '内置 Git 应先打开另一个仓库')
       git('init')
       await writeFile(wsUri(file).fsPath, '# Overview\n')
       await writeFile(nodePath.join(repo,'before.md'), 'index\n')
@@ -22093,12 +22135,6 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await writeFile(nodePath.join(repo,'renamed.md'), 'work\n')
       await writeFile(nodePath.join(repo,'added.md'), 'new\n')
       git('add','--','added.md')
-      const api = (await vscode.extensions.getExtension<{
-        getAPI(version:1): {
-          readonly repositories: readonly { rootUri: vscode.Uri }[]
-          openRepository(root:vscode.Uri): Promise<{status():Promise<void>} | null>
-        }
-      }>('vscode.git')!.activate()).getAPI(1)
       const working = await api.openRepository(root)
       assert(working, '内置 Git 应识别原生入口夹具')
       await working.status()
@@ -22106,13 +22142,12 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await waitSessionReady(file)
       await vscode.commands.executeCommand('onegayi.vsidian.ui.sourceControl')
       await waitViewState(file, v => !!v.paint?.workspaceFiles?.scmGraphPainted && !!v.paint.workspaceFiles.scmFilePainted)
-      // 同片的 Git diff 用例也会打开仓库。原生列表在「自动」之后按内置 Git
-      // 的顺序列出仓库；固定本夹具，否则后续针对 root 的分支按钮不存在。
+      // 原生选择器以「自动」开头，随后按内置 Git 的仓库顺序排列。固定其他仓库时，
+      // 下一步按 root 定位的分支按钮就不属于当前图表了。
       const repoIndex = api.repositories.findIndex(r => r.rootUri.toString() === root.toString())
-      assert(repoIndex >= 0, '原生 Quick Pick 必须列出当前夹具仓库')
-      console.log(`[SCM] 目标仓库在 Git 列表中的位置：${repoIndex + 1}/${api.repositories.length}`)
+      assert(repoIndex > 0, '夹具应覆盖目标仓库不是第一项')
       await pick('pickRepo', repoIndex + 1)
-      await pick('pickBranch', 1)
+      await pick('pickBranch')
       assert(git('branch','--show-current') === branch, '图表筛选不切换实际分支')
       await diff('added.md',false,['','new\n'])
       await diff('renamed.md',true,['index\n','work\n'])
@@ -22144,6 +22179,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
         await closeFixtureFileSidebar(file)
       }
       await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+      await rm(peer, { recursive:true, force:true, maxRetries:5, retryDelay:150 })
       await rm(repo, { recursive:true, force:true, maxRetries:5, retryDelay:150 })
     }
   }],

@@ -54,6 +54,7 @@ import {
   computeMountWindow,
   diffWindow,
   estimateBlockHeightPx,
+  readingBlockKey,
   recalibrate,
   type HeightCalibration,
   type HeightSample,
@@ -79,6 +80,8 @@ export interface ReadingViewStats {
 }
 
 export interface VirtualReadingViewOptions {
+  /** 脚注回跳时先展开引用所在的折叠区。 */
+  revealFootnoteSource?: (from: number) => void
   /** 主文档额外的块内折叠（卡片状态由控制器持有）。 */
   hiddenForCopy?: (block: ReadingBlock) => boolean
   /** 宿主共享的拖选滚屏控制器（引用卡/悬停预览传入，生命周期归调用方）。 */
@@ -164,7 +167,7 @@ export class VirtualReadingView {
 
   /** 块模型与高度表（解析与挂载分离：滚动只读不改块模型） */
   private blocks: ReadingBlock[] = []
-  private blocksByStart = new Map<number, ReadingBlock>()
+  private blocksByKey = new Map<number, ReadingBlock>()
   private text = ''
   private heights: number[] = []
   private tops: number[] = [0]
@@ -194,7 +197,7 @@ export class VirtualReadingView {
   private elements = new Map<number, HTMLElement>()
   private nativeMarkdownPanes = new Map<HTMLElement, NativeMarkdownPane[]>()
   private readonly nativeDetailsOpen = new Map<number, boolean>()
-  /** #419 实测高度按块 start 保留（keyed by block.start——折叠过滤使可见
+  /** #419 实测高度按块顺序键保留（正文 start、文末按脚注分片区分——折叠过滤使可见
    *  序列索引漂移，按索引的实测集会失真；重建时先取实测再回估计。语义
    *  对象于旧 measured 索引集：heights 为实测 ⟺ 本表有记录） */
   private measuredHeights = new Map<number, number>()
@@ -250,6 +253,7 @@ export class VirtualReadingView {
       }), () => this.updateNow())
     }
     this.hooks = options
+    this.container.addEventListener('click', this.onFootnoteClick)
     this.onFoldToggle = options.onFoldToggle
     this.onCalloutFoldToggle = options.onCalloutFoldToggle
     this.onDiagnostic = options.onDiagnostic
@@ -465,20 +469,20 @@ export class VirtualReadingView {
     this.locateSnap = null
     this.findSource.hide()
     // 视口锚定信息（折叠切换的视觉位置保持）：锚点块 start + 块内偏移
-    let anchorStart: number | null = null
+    let anchorBlock: ReadingBlock | undefined
     let offsetInBlock = 0
     if (preserveViewport) {
       const scrollTop = this.contentScrollTop()
       const idx = anchorIndexAtScroll(this.tops, this.heights, scrollTop)
       if (idx !== null && this.blocks[idx]) {
-        anchorStart = this.blocks[idx]!.start
+        anchorBlock = this.blocks[idx]
         offsetInBlock = scrollTop - this.tops[idx]!
       }
     }
     this.blocks = this.filterVisibleBlocks(this.allBlocks)
-    this.blocksByStart = new Map(this.blocks.map(block => [block.start, block]))
+    this.blocksByKey = new Map(this.blocks.map(block => [readingBlockKey(block), block]))
     this.heights = this.blocks.map(
-      (b) => this.measuredHeights.get(b.start) ?? estimateBlockHeightPx(b, this.text, this.calib),
+      (b) => this.measuredHeights.get(readingBlockKey(b)) ?? estimateBlockHeightPx(b, this.text, this.calib),
     )
     this.tops = blockTops(this.heights)
     // C-9：旧挂载元素逐个解除观察后再丢弃——ResizeObserver 对元素是
@@ -523,10 +527,10 @@ export class VirtualReadingView {
     }
     this.virtualized = true
     this.updateNow()
-    if (anchorStart !== null) {
+    if (anchorBlock) {
       // 视觉位置恢复：锚点块若被折叠隐藏则 floor 到其前可见块（折叠标题）
-      const idx = blockIndexForOffset(this.blocks, anchorStart)
-      if (idx !== null) {
+      const idx = anchorBlock.footnotePage ? this.blocks.indexOf(anchorBlock) : blockIndexForOffset(this.blocks, anchorBlock.start)
+      if (idx !== null && idx >= 0) {
         this.setContentScrollTop(this.tops[idx]! + offsetInBlock)
         this.updateNow()
       }
@@ -673,6 +677,33 @@ export class VirtualReadingView {
     return block.start
   }
 
+  private readonly onFootnoteClick = (event: MouseEvent): void => {
+    const button = event.target instanceof Element &&
+      event.target.closest<HTMLElement>('button[data-vsidian-footnote-ref], button[data-vsidian-footnote-back]')
+    const owned = (el: HTMLElement) => el.closest('[data-vsidian-mode="reading"]') === this.container
+    if (!button || event.defaultPrevented || event.altKey || !owned(button)) return
+    const back = button.hasAttribute('data-vsidian-footnote-back')
+    const id = Number(back ? button.dataset.vsidianFootnoteBack : button.dataset.vsidianFootnoteNumber)
+    if (!Number.isSafeInteger(id) || id < 0) return
+    event.preventDefault()
+    this.locateSnap = null
+    if (back) {
+      this.hooks.revealFootnoteSource?.(id)
+      this.scrollToOffset(id)
+      this.locateSnap = null
+    } else if (this.virtualized) {
+      // 首次命中为含正文的分片，同号续片只有回链。不能用公共的 EOF 锚点跳转。
+      const idx = this.blocks.findIndex(b => b.footnotePage && b.footnotePage.first <= id && id <= b.footnotePage.last)
+      if (idx < 0) return
+      this.mountTargetWindow(idx)
+    }
+    const attr = back ? 'data-vsidian-footnote-ref' : 'data-vsidian-footnote-item'
+    const target = [...this.container.querySelectorAll<HTMLElement>(`[${attr}="${id}"]`)].find(owned)
+    if (!target) return
+    target.focus({ preventScroll: true })
+    target.scrollIntoView({ block: 'center', inline: 'nearest' })
+  }
+
   /** 滚动到源 start 对应块（虚拟模式下先按高度表估计定位再实测修正） */
   scrollToSrcStart(srcStart: number): void {
     this.locateSnap = null
@@ -687,16 +718,7 @@ export class VirtualReadingView {
     if (idx === null) {
       return
     }
-    // 第一遍：按当前高度表估计定位 → 挂载目标窗口并实测（含标定重估，
-    // 远距离跳转时未测前缀的累计估计误差被压缩到缓冲范围内）
-    this.setContentScrollTop(this.tops[idx] ?? 0)
-    this.updateNow()
-    // 第二遍：实测/重估后的顶部位置修正
-    const corrected = this.tops[idx] ?? 0
-    if (Math.abs(this.contentScrollTop() - corrected) > 0.5) {
-      this.setContentScrollTop(corrected)
-      this.updateNow()
-    }
+    this.mountTargetWindow(idx)
     const root = this.elements.get(idx)
     const nested = root && this.nativeMarkdownPanes.get(root)?.find(({ blocks }) =>
       blocks[0]!.start <= srcStart && srcStart <= blocks.at(-1)!.end)
@@ -718,6 +740,17 @@ export class VirtualReadingView {
     // 按目标块真实位置再吸附，未命中（仍偏）则再补一轮
     const request = this.locateSnap = { top: this.scrollEl.scrollTop }
     this.scheduleLocateSnap(idx, srcStart, 2, request)
+  }
+
+  /** 先按估计定位并挂载，再按实测修正；定位片内元素由调用方完成。 */
+  private mountTargetWindow(idx: number): void {
+    this.setContentScrollTop(this.tops[idx] ?? 0)
+    this.updateNow()
+    const corrected = this.tops[idx] ?? 0
+    if (Math.abs(this.contentScrollTop() - corrected) > 0.5) {
+      this.setContentScrollTop(corrected)
+      this.updateNow()
+    }
   }
 
   /** 目标块真实布局位置吸附 scrollTop（返回是否发生了校正） */
@@ -783,7 +816,7 @@ export class VirtualReadingView {
 
   /** 只借现成块模型和折叠态，不加入阅读窗口、观察器或滚动表。 */
   createMinimapSample(start: number, end: number): HTMLElement | undefined {
-    const block = this.blocksByStart.get(start)
+    const block = this.blocksByKey.get(start)
     if (!block || block.end < end || block.kind === 'embed') return undefined
     const el = createReadingSnapshotElement(block, this.text, this.hooks.docScope)
     decorateCalloutFoldControlsIn(el, this.calloutFolds, () => undefined, { start, end: block.end })
@@ -857,7 +890,7 @@ export class VirtualReadingView {
   }
 
   private paintFindBlock(el: HTMLElement): void {
-    const block = this.blocksByStart.get(Number(el.dataset['vsidianSrcStart']))
+    const block = this.blocksByKey.get(Number(el.dataset.vsidianFootnoteKey ?? el.dataset.vsidianSrcStart))
     if (block) {
       const visible = highlightReadingMatches(el, block, this.text, this.findMatches, this.findIndex)
       const current = this.findMatches[this.findIndex]
@@ -1115,6 +1148,7 @@ export class VirtualReadingView {
     this.cancelFrame = null
     this.pendingFrame = false
     this.selection?.dispose()
+    this.container.removeEventListener('click', this.onFootnoteClick)
     if (this.ownsDragScroll) this.dragScroll?.dispose()
     this.findSource.dispose()
     this.observer?.disconnect()
@@ -1440,7 +1474,7 @@ export class VirtualReadingView {
     for (const [i, el] of this.elements) {
       const h = outerHeight(el)
       if (h > 0) {
-        const blockStart = this.blocks[i]!.start
+        const blockStart = readingBlockKey(this.blocks[i]!)
         if (h !== this.heights[i]) {
           blockHeightsChanged = true
           if (refIdx !== null && i < refIdx && this.measuredHeights.has(blockStart)) measuredAboveChanged = true
@@ -1471,7 +1505,7 @@ export class VirtualReadingView {
         // 把翻转转译成对用户滚轮的回吐（长文档滚不到底的恒差根因）
         for (let i = 0; i < this.blocks.length; i++) {
           const block = this.blocks[i]!
-          if (!this.measuredHeights.has(block.start)) {
+          if (!this.measuredHeights.has(readingBlockKey(block))) {
             this.heights[i] = estimateBlockHeightPx(block, this.text, this.calib)
           }
         }
@@ -1526,7 +1560,7 @@ export class VirtualReadingView {
         // measuredHeights 有记录（#259 判据的不变量）。缺此回填时，隐藏期全量
         // 渲染 → 可见晋升的块在 heights 持实测值、measuredHeights 无记录，其后
         // 首次 drift 重估会把实测值换回估计值。
-        this.measuredHeights.set(this.blocks[idx]!.start, h)
+        this.measuredHeights.set(readingBlockKey(this.blocks[idx]!), h)
       }
       idx += 1
     }

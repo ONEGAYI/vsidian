@@ -1,5 +1,6 @@
 import { escapeHtml } from '../shared/frontmatterTable'
 import type { ReadingBlock } from './readingBlocks'
+import { readingBlockKey } from './readingViewport'
 import { applyNativeHtmlFolds, nativeDetailsStart } from './readingView'
 import type { DomCaret } from './virtualSelection'
 
@@ -172,11 +173,12 @@ export function serializeReadingSelection(
   const plain: string[] = [], rich: string[] = []
   let previous: ReadingBlock | undefined
   for (const block of blocks) {
-    if (block.start < from.srcStart) continue
-    if (block.start > to.srcStart) break
+    const key = readingBlockKey(block)
+    if (key < from.srcStart) continue
+    if (key > to.srcStart) break
     if (visibility.hidden?.(block)) continue
-    const start = block.start === from.srcStart ? from.offset : 0
-    const end = block.start === to.srcStart ? to.offset : Infinity
+    const start = key === from.srcStart ? from.offset : 0
+    const end = key === to.srcStart ? to.offset : Infinity
     const el = fragment(doc, block, visibility)
     if (block.kind === 'code-block') {
       // 与卡片增强同样去掉渲染器尾 LF。片间 LF 恰好补一次，不输出分片标题或按钮。
