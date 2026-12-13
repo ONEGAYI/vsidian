@@ -46,7 +46,7 @@ export function createPermissionWiring(context: vscode.ExtensionContext) {
     )
   }
 
-  const confirmExpansion = async (row: PermissionRow) => {
+  const confirmExpansion = async (row: PermissionRow, targets: readonly string[]) => {
     if (process.env.VSIDIAN_TEST_HOOKS === '1') {
       const allow = testExpansion
       testExpansion = false
@@ -58,7 +58,7 @@ export function createPermissionWiring(context: vscode.ExtensionContext) {
       host: hostLabel(),
       scope,
       source: row.source,
-      target: row.target,
+      target: targets.join('\n'),
       consumer: consumerLabel(row.consumer),
       operation: t(`permissions.target.${row.kind}`),
     })

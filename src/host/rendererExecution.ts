@@ -16,13 +16,15 @@ export type ExecutionChoice = 'once' | 'note' | 'directory' | 'workspace'
 export interface ExecutionConfirmation {
   consumer: string
   source: string
-  tool: string
-  path: string
-  target: string
   directory: string
   workspace?: string
-  count: number
-  runtimeRoot: string
+  programs: readonly {
+    tool: string
+    path: string
+    target: string
+    count: number
+    runtimeRoot: string
+  }[]
 }
 type Origin = RendererOrigin & { allowsOnce?(request: PermissionRequest): boolean }
 type Identity = { status: 'allowed'; request: PermissionRequest; path: string; program: RendererProgram }
@@ -186,21 +188,32 @@ export class RendererExecution {
       if (id.status !== 'allowed') return failed(id.status, tool)
       tools.set(tool, id)
     }
-    for (const [tool, id] of tools) {
-      const query = id.request
-      if (this.allowed(origin, query)) continue
-      if (!request) return failed('permission-required', tool)
+    // 一次 run 只确认一次。已授权步骤不加入选择，不能借此扩大原来的授权范围。
+    const missing = [...tools].filter(([, id]) => !this.allowed(origin, id.request))
+    if (missing.length) {
+      const first = missing[0][0]
+      if (!request) return failed('permission-required', first)
       if (!current()) return failed('expired')
       const workspace = this.permissions.workspace(source)
-      const choice = await this.choose({ consumer: addonPermissionConsumer(addonId), source, tool,
-        path: id.path, target: query.target, directory: dirname(source), workspace,
-        count: id.program.runtimeIdentity.length, runtimeRoot: id.program.runtimeRoot })
-      if (!choice) return failed('denied', tool)
-      if (!await stillSame(tool, id) || (choice === 'workspace' && (!workspace || this.permissions.workspace(source) !== workspace))) {
-        return failed('expired', tool)
+      const programs = missing.map(([tool, { path, request, program }]) => ({
+        tool, path, target: request.target, count: program.runtimeIdentity.length, runtimeRoot: program.runtimeRoot,
+      }))
+      const choice = await this.choose({ consumer: addonPermissionConsumer(addonId), source, programs,
+        directory: dirname(source), workspace })
+      if (!choice) return failed('denied', first)
+      // 对话框等待期间任意一步换了身份，都不能凭旧确认写入其余步骤。
+      for (const [tool, id] of tools) {
+        if (!await stillSame(tool, id)) return failed('expired', tool)
       }
-      if (choice === 'once') once.add(tool)
-      else if (await this.permissions.grant(query, 'program', current, choice) === undefined) return failed('expired', tool)
+      if (choice === 'once') {
+        for (const [tool] of missing) once.add(tool)
+      } else {
+        const validScope = () => current() && (choice !== 'workspace' ||
+          !!workspace && this.permissions.workspace(source) === workspace)
+        if (!await this.permissions.grantAll(missing.map(([, id]) => id.request), 'program', validScope, choice)) {
+          return failed('expired', first)
+        }
+      }
     }
 
     // 所有编译根均为该笔记的祖先。只取全链共同拥有、且不收窄默认边界的那一段。

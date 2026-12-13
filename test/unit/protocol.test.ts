@@ -9,6 +9,16 @@ import {
 
 const validChange: SerChange = { offset: 3, length: 0, text: '中文' }
 
+it('权限操作只接受单条编号或互不重复的组编号，不能同时携带两种选择', () => {
+  for (const command of [{ kind: 'permissions.revoke' }, { kind: 'permissions.expand', scope: 'directory' }]) {
+    expect(isWebviewToHost({ ...command, id: 1 })).toBe(true)
+    expect(isWebviewToHost({ ...command, ids: [1, 2] })).toBe(true)
+    for (const selection of [{ id: 1, ids: [1, 2] }, { ids: [2, 2] }, { ids: [] }, { ids: [1, '2'] }, { ids: [1, 0] }]) {
+      expect(isWebviewToHost({ ...command, ...selection })).toBe(false)
+    }
+  }
+})
+
 it('R4-1：编辑页和脚本启动身份可随上行消息携带，字段在场时必须是字符串', () => {
   expect(isWebviewToHost({ kind: 'ready' })).toBe(true)
   expect(isWebviewToHost({ kind: 'ready', pageId: '1' })).toBe(true)

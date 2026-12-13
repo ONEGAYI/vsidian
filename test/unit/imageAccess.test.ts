@@ -154,6 +154,41 @@ describe('只为真实来源本轮装载或按当前笔记记住许可（#794）
     expect(p.find(sibling)).toBeUndefined()
     expect(permissions('ssh-a', () => workspace).find(sibling)).toBeUndefined()
   })
+  it('旧版分条授权一组一次扩大和撤销；禁止跨使用方拼组、使用过期编号或扩大未显示的目标', async () => {
+    const p = permissions()
+    const query = { consumer: 'addon.alpha', operation: 'execute', source, target } as const
+    const a = (await p.grant(query, 'program'))!
+    const b = (await p.grant({ ...query, target: target + '-2' }, 'program'))!
+    const c = (await p.grant({ ...query, consumer: 'addon.beta' }, 'program'))!
+    const confirm = vi.fn(async () => true)
+    expect(await p.expand([a, c], 'directory', confirm)).toBe(false)
+    expect(await p.revoke([a, c])).toBe(false)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(await p.expand([a, b], 'directory', confirm)).toBe(true)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ scope: 'directory' }), [target, target + '-2'])
+    expect(p.list().map(r => r.scope)).toEqual(['directory', 'directory', 'note'])
+    const revoking = p.revoke([a, b])
+    expect(p.list().map(r => r.id)).toEqual([c])
+    expect(await revoking).toBe(true)
+    expect(await p.revoke([a, c])).toBe(false)
+    expect(p.list().map(r => r.id)).toEqual([c])
+  })
+  it('整组写盘失败不会留下部分授权，撤销失败恢复全组', async () => {
+    const p = permissions()
+    const queries = [target, target + '-2'].map(target => ({ consumer: 'addon.alpha', operation: 'execute' as const, source, target }))
+    const grant = () => p.grantAll(queries, 'program', () => true, 'note')
+    store.write.mockRejectedValueOnce(new Error('storage error'))
+    await expect(grant()).rejects.toThrow('storage error')
+    expect(p.list()).toHaveLength(0)
+    const ids = (await grant())!
+    expect(ids).toHaveLength(2)
+    store.write.mockRejectedValueOnce(new Error('storage error'))
+    await expect(p.revoke(ids)).rejects.toThrow('storage error')
+    expect(queries.map(q => p.find(q))).toEqual(ids)
+    expect(await p.revoke(ids)).toBe(true)
+    expect(p.list()).toHaveLength(0)
+  })
   it('#795 撤销立即阻断磁盘读取，迟到的扩大确认和旧代次快照都不能恢复授权', async () => {
     choose.mockResolvedValue('file')
     await resolve('request')

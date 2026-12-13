@@ -123,19 +123,52 @@ describe('#802 权限、绑定和受限窗口', () => {
     expect(choose).not.toHaveBeenCalled()
     expect(runner).not.toHaveBeenCalled()
   })
-  it('仅本次只交付当次结果，整条链获准后才启动；单文件没有工作区选项', async () => {
-    choose.mockResolvedValueOnce('once').mockResolvedValueOnce(undefined)
-    const chain = { ...job, steps: [...job.steps, { tool: 'convert', outputs: ['final.svg'] }] }
-    expect(await execution.run(origin(), chain, options)).toMatchObject({ status: 'denied', tool: 'convert' })
-    expect(choose).toHaveBeenCalledWith(expect.objectContaining({ source, target: tool, workspace: undefined }))
+  const chain = { ...job, steps: [...job.steps, { tool: 'convert', outputs: ['final.svg'] }, { tool: 'draw', outputs: [] }] }
+  it('任意多步任务只确认一次，重复程序按首次出现去重；取消整链不启动，单文件没有工作区选项', async () => {
+    choose.mockResolvedValueOnce(undefined)
+    expect(await execution.run(origin(), chain, options)).toMatchObject({ status: 'denied', tool: 'draw' })
+    expect(choose).toHaveBeenCalledTimes(1)
+    expect(choose).toHaveBeenCalledWith(expect.objectContaining({ source, workspace: undefined,
+      programs: [expect.objectContaining({ tool: 'draw', target: tool }), expect.objectContaining({ tool: 'convert' })],
+    }))
     expect(runner).not.toHaveBeenCalled()
+    expect(grants).toHaveLength(0)
+  })
+  it('仅本次覆盖同一任务全部步骤，不记权也不交付持久缓存键', async () => {
     choose.mockResolvedValueOnce('once')
-    const result = await execution.run(origin(), job, options)
-    expect(result).toMatchObject({ status: 'ok', outputs: [{ name: 'chart.svg', bytes: new Uint8Array(Buffer.from('<svg/>')) }] })
+    runner.mockResolvedValueOnce(chain.steps.map(() => ok))
+    const result = await execution.run(origin(), chain, options)
+    expect(choose).toHaveBeenCalledTimes(1)
+    expect(result.status).toBe('ok')
+    if (result.status === 'ok') expect(result.outputs[0]).toEqual({ name: 'chart.svg', bytes: new Uint8Array(Buffer.from('<svg/>')) })
     expect(result).not.toHaveProperty('engineKey')
-    expect(await execution.run(origin(), job)).toMatchObject({ status: 'permission-required' })
+    expect(await execution.run(origin(), chain)).toMatchObject({ status: 'permission-required' })
     expect(grants).toHaveLength(0)
     expect(runner).toHaveBeenCalledTimes(1)
+  })
+  it('持久确认一次写入全部程序，逐个可撤销，再申请只展示缺权项且不扩大已有范围', async () => {
+    const changes: number[] = []
+    permissions.onChange(() => changes.push(grants.length))
+    choose.mockResolvedValueOnce('note')
+    runner.mockResolvedValue(chain.steps.map(() => ok))
+    expect(await execution.run(origin(), chain, options)).toMatchObject({ status: 'ok', engineKey: expect.any(String) })
+    expect(choose).toHaveBeenCalledTimes(1)
+    expect(changes).toEqual([2, 2])
+    await permissions.revoke(permissions.list()[1].id)
+    expect(await execution.query(origin(), ['draw', 'convert'])).toEqual({ status: 'permission-required', tool: 'convert' })
+    choose.mockResolvedValueOnce('directory')
+    expect(await execution.run(origin(), chain, options)).toMatchObject({ status: 'ok' })
+    expect(choose).toHaveBeenLastCalledWith(expect.objectContaining({ programs: [expect.objectContaining({ tool: 'convert' })] }))
+    expect(permissions.list().map(row => row.scope)).toEqual(['note', 'directory'])
+    expect((await execution.run(origin(), chain, options)).status).toBe('ok')
+    expect(choose).toHaveBeenCalledTimes(2)
+  })
+  it('确认时后一个程序被替换，前一个程序也不能留下授权', async () => {
+    const converter = (await tools.program('convert'))!
+    choose.mockImplementation(async () => { await writeFile(converter.path, 'replaced'); return 'note' })
+    expect(await execution.run(origin(), chain, options)).toMatchObject({ status: 'expired' })
+    expect(grants).toHaveLength(0)
+    expect(runner).not.toHaveBeenCalled()
   })
   it('工作区范围按真实来源匹配，跨组件/程序不共享；同路径重配也不继承旧身份', async () => {
     workspace = join(root, 'notes')
@@ -320,6 +353,27 @@ describe('#814 执行确认弹窗：固定 A 内嵌 B 来源时中英文范围�
   afterEach(async () => {
     installLocale('zh-cn', zhCn)
     await rm(root, { recursive: true, force: true })
+  })
+
+  it('多程序共用一个范围选择，确认框列出两个调用名和真实路径', async () => {
+    installLocale('zh-cn', zhCn)
+    const second = join(root, 'install', process.platform === 'win32' ? 'convert.exe' : 'convert')
+    await writeFile(second, 'binary2', { mode: 0o755 })
+    tools.manager.register('convert', { args: [] })
+    await tools.run({ action: 'save', tool: 'convert', path: second }, () => true)
+    warningDialog.mockResolvedValue({ kind: 'workspace' })
+    const { execution } = buildWiring()
+    const result = await execution.run(originFor(noteB), { ...job,
+      steps: [...job.steps, { tool: 'convert', outputs: ['out.png'] }],
+    }, { request: true })
+    expect(result).toMatchObject({ status: 'permission-required', reference: '../../unapproved.csv' })
+    expect(warningDialog).toHaveBeenCalledTimes(1)
+    const [title, { detail }] = warningDialog.mock.calls[0]
+    expect(title).toContain('xelatex → convert')
+    expect(detail).toContain(toolPath)
+    expect(detail).toContain(second)
+    expect(detail.split('来源笔记：')).toHaveLength(2)
+    expect(service.list().map(row => row.scope)).toEqual(['workspace', 'workspace'])
   })
 
   it.each([

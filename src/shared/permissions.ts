@@ -21,6 +21,22 @@ export interface PermissionRow {
   options: PermissionExpansion[]
 }
 
+/** 兼容旧版逐程序记录。只合并同一来源、同一范围的执行许可，读取许可保持逐项。 */
+export function permissionGroupKey(row: PermissionRow): string {
+  return row.operation === 'execute'
+    ? JSON.stringify([row.consumer, row.source, row.scope, row.scopePath])
+    : String(row.id)
+}
+
+export type PermissionSelection = { id: number } | { ids: number[] }
+
+export function isPermissionSelection(value: { id?: unknown; ids?: unknown }): boolean {
+  const valid = (id: unknown) => typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+  if (!('ids' in value)) return valid(value.id)
+  const { ids } = value
+  return !('id' in value) && Array.isArray(ids) && ids.length > 1 && ids.every(valid) && new Set(ids).size === ids.length
+}
+
 export function isPermissionExpansion(value: unknown): value is PermissionExpansion {
   return value === 'directory' || value === 'workspace' || value === 'global'
 }

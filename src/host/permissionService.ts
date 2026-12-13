@@ -1,6 +1,7 @@
 import * as path from 'node:path'
 import { createHmac, randomUUID } from 'node:crypto'
-import type { PermissionExpansion, PermissionOperation, PermissionRow, PermissionScope, PermissionTarget } from '../shared/permissions'
+import { permissionGroupKey, type PermissionExpansion, type PermissionOperation, type PermissionRow,
+  type PermissionScope, type PermissionTarget } from '../shared/permissions'
 
 /** 所有路径和使用方都从宿主绑定点取得。调用方在实际访问前仍须复核真实路径和来源租约。 */
 export interface PermissionRequest {
@@ -212,18 +213,20 @@ export class PermissionService {
     return result
   }
 
-  private async save(id: number, next?: PermissionGrant): Promise<void> {
+  private async save(changes: ReadonlyMap<number, PermissionGrant | undefined>): Promise<void> {
     const others = this.store.read().filter(item => item?.host !== this.host)
     const records = new Map(this.records)
-    if (next) records.set(id, next)
-    else records.delete(id)
+    for (const [id, next] of changes) {
+      if (next) records.set(id, next)
+      else records.delete(id)
+    }
     const snapshot = [...others, ...records.values()]
     this.saving = true
     try {
       await this.store.write(snapshot)
       this.observed = snapshot
-      if (next) this.records.set(id, next)
-      else this.records.delete(id)
+      this.records.clear()
+      for (const [id, record] of records) this.records.set(id, record)
     } finally {
       this.saving = false
       this.refresh()
@@ -245,60 +248,104 @@ export class PermissionService {
   }
 
   /** 默认单篇。执行确认一次展示真实作用范围，避免先记单篇、再异步扩大。 */
-  grant(request: PermissionRequest, kind: PermissionTarget, current = () => true,
+  async grant(request: PermissionRequest, kind: PermissionTarget, current = () => true,
     scope: 'note' | 'directory' | 'workspace' = 'note'): Promise<number | undefined> {
-    const { consumer, operation, source, target } = request
-    const grant: PermissionGrant = { host: this.host, consumer, operation, source, kind,
-      target: kind === 'directory' ? path.dirname(target) : target }
-    if (kind === 'program') {
-      grant.program = request.program
-      grant.scope = scope
-      if (scope === 'workspace') grant.workspace = this.workspace(source)
-    }
+    return (await this.grantAll([request], kind, current, scope))?.[0]
+  }
+
+  /** 一次确认对应一次写入。全部记录可见后才逐项通知，仍按各自身份匹配和撤销。 */
+  grantAll(requests: readonly PermissionRequest[], kind: PermissionTarget, current: () => boolean,
+    scope: 'note' | 'directory' | 'workspace'): Promise<number[] | undefined> {
+    const pending = requests.map(request => {
+      const { consumer, operation, source, target } = request
+      const grant: PermissionGrant = { host: this.host, consumer, operation, source, kind,
+        target: kind === 'directory' ? path.dirname(target) : target }
+      if (kind === 'program') {
+        grant.program = request.program
+        grant.scope = scope
+        if (scope === 'workspace') grant.workspace = this.workspace(source)
+      }
+      return { request, grant }
+    })
     return this.write(async () => {
-      if (!current() || !validRecord(grant) || !validPath(target)) return
-      if (grant.workspace && grant.workspace !== this.workspace(source)) return
-      const existing = this.find(request)
-      if (existing !== undefined) return existing
-      const id = ++this.seq
-      await this.save(id, grant)
-      if (this.records.get(id) !== grant) return
-      this.changed(id, grant)
-      return id
+      const changes = new Map<number, PermissionGrant>()
+      const ids: number[] = []
+      for (const { request, grant } of pending) {
+        if (!validRecord(grant) || !validPath(request.target)) return
+        if (grant.workspace && grant.workspace !== this.workspace(grant.source)) return
+        const existing = this.find(request)
+        if (existing !== undefined) ids.push(existing)
+        else {
+          const id = ++this.seq
+          changes.set(id, grant)
+          ids.push(id)
+        }
+      }
+      if (!current()) return
+      if (changes.size) await this.save(changes)
+      for (const [id, grant] of changes) if (this.records.get(id) !== grant) return
+      for (const [id, grant] of changes) this.changed(id, grant)
+      return ids
     })
   }
 
-  async expand(id: number, scope: PermissionExpansion, confirm: (next: PermissionRow) => PromiseLike<boolean>): Promise<boolean> {
+  /** 不信任页面拼出的组，也不让一次操作触及页面快照之外的新记录。 */
+  private selection(ids: number | readonly number[]) {
     this.refresh()
-    const record = this.records.get(id)
-    if (!record || this.revoking.has(id) || !this.row(id, record).options.includes(scope)) return false
-    const workspace = scope === 'workspace' ? this.workspaceOf(record.source) : undefined
-    const next = { ...record, scope, workspace }
-    if (!validRecord(next) || !await confirm(this.row(id, next))) return false
+    const selected = new Map<number, PermissionGrant>()
+    let key: string | undefined
+    for (const id of typeof ids === 'number' ? [ids] : ids) {
+      const record = this.records.get(id)
+      if (!record || this.revoking.has(id) || selected.has(id)) return
+      const group = permissionGroupKey(this.row(id, record))
+      if (key !== undefined && group !== key) return
+      key = group
+      selected.set(id, record)
+    }
+    return selected.size ? selected : undefined
+  }
+
+  async expand(ids: number | readonly number[], scope: PermissionExpansion,
+    confirm: (next: PermissionRow, targets: readonly string[]) => PromiseLike<boolean>): Promise<boolean> {
+    const selected = this.selection(ids)
+    if (!selected) return false
+    const changes = new Map<number, PermissionGrant>()
+    for (const [id, record] of selected) {
+      if (!this.row(id, record).options.includes(scope)) return false
+      const workspace = scope === 'workspace' ? this.workspaceOf(record.source) : undefined
+      const next = { ...record, scope, workspace }
+      if (!validRecord(next)) return false
+      changes.set(id, next)
+    }
+    const [first, next] = changes.entries().next().value!
+    if (!await confirm(this.row(first, next), [...changes.values()].map(r => r.target))) return false
     return this.write(async () => {
-      if (this.records.get(id) !== record || this.revoking.has(id) ||
-          (workspace && workspace !== this.workspaceOf(record.source))) return false
-      await this.save(id, next)
-      if (this.records.get(id) !== next) return false
-      if (!this.revoking.has(id)) this.changed(id, next)
+      for (const [id, record] of selected) {
+        if (this.records.get(id) !== record || this.revoking.has(id) ||
+            (next.workspace && next.workspace !== this.workspaceOf(record.source))) return false
+      }
+      await this.save(changes)
+      for (const [id, grant] of changes) if (this.records.get(id) !== grant) return false
+      for (const [id, grant] of changes) if (!this.revoking.has(id)) this.changed(id, grant)
       return true
     })
   }
 
-  async revoke(id: number): Promise<boolean> {
-    this.refresh()
-    const record = this.records.get(id)
-    if (!record || this.revoking.has(id)) return false
+  async revoke(ids: number | readonly number[]): Promise<boolean> {
+    const selected = this.selection(ids)
+    if (!selected) return false
     // 先关读口、通知消费者清场，再等写盘；失败恢复权威态并由设置页提示。
-    this.revoking.add(id)
-    this.changed(id, record, true)
+    for (const id of selected.keys()) this.revoking.add(id)
+    for (const [id, record] of selected) this.changed(id, record, true)
     try {
-      await this.write(() => this.save(id))
+      await this.write(() => this.save(new Map([...selected.keys()].map(id => [id, undefined]))))
       return true
     } finally {
-      this.revoking.delete(id)
-      const remaining = this.records.get(id)
-      if (remaining) this.changed(id, remaining)
+      for (const id of selected.keys()) this.revoking.delete(id)
+      for (const id of selected.keys()) {
+        const remaining = this.records.get(id)
+        if (remaining) this.changed(id, remaining)
+      }
     }
   }
 }

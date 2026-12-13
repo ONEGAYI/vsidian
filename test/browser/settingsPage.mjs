@@ -1003,14 +1003,14 @@ try {
       const item = rows.nth(index)
       const text = await item.innerText()
       assert.ok(text.includes(row.target) && text.includes(row.scopePath))
-      const head = item.locator('..').locator('h3')
-      assert.equal(await head.innerText(), zhCn['permissions.' + row.operation])
+      const head = item.locator('..').locator('.vsidian-settings-group-title')
+      assert.equal(await head.locator('h3').innerText(), zhCn['permissions.' + row.operation])
       assert.ok(await countInk(await head.locator('svg').screenshot()) > 10)
       const shape = await head.evaluate(el => {
         const icon = el.querySelector('svg').getBoundingClientRect()
         const cs = getComputedStyle(el)
         const range = document.createRange()
-        range.selectNodeContents(el.lastChild)
+        range.selectNodeContents(el.querySelector('h3'))
         const left = el.getBoundingClientRect().left
         return [icon.width, Math.round(icon.left - left), Math.round(range.getBoundingClientRect().left - left), cs.marginLeft, cs.borderBottomWidth]
       })
@@ -1024,6 +1024,25 @@ try {
       { kind: 'permissions.expand', id: 1, scope: 'directory' }, { kind: 'permissions.revoke', id: 2 },
     ])
     assert.equal(await choose.inputValue(), '')
+    records.push({ ...records[1], id: 3, target: '/opt/graphics/bin/diagram-converter' },
+      { ...records[1], id: 4, consumer: 'addon:other.graph', consumerLabel: 'Different graph (other.graph)', target: '/bin/other' })
+    await sendRecords()
+    const filter = page.locator('.vsidian-permission-filter').last()
+    assert.equal(await rows.count(), 3)
+    assert.ok(await filter.isVisible())
+    assert.ok(await filter.evaluate(el => {
+      const rect = el.getBoundingClientRect(), title = el.parentElement.querySelector('h3').getBoundingClientRect()
+      const head = el.parentElement.getBoundingClientRect()
+      return rect.left > title.right && Math.round(head.right - rect.right) === 20 &&
+        rect.height >= 26 && getComputedStyle(el).borderRadius === '2px'
+    }))
+    await filter.selectOption('example.tool')
+    assert.equal(await rows.count(), 2)
+    assert.match(await rows.nth(1).innerText(), /diagram-compiler[\s\S]*diagram-converter/)
+    assert.equal(await rows.nth(1).locator('.vsidian-permission-actions button').count(), 1)
+    await filter.selectOption('addon:other.graph')
+    assert.match(await rows.nth(1).innerText(), /Different graph/)
+    await filter.selectOption('')
     await page.screenshot({ path: path.join(artifacts, `settings-${theme}-permissions.jpg`), quality: 78 })
     await page.evaluate(messages => window.dispatchEvent(new MessageEvent('message', {
       source: window, data: { kind: 'locale.changed', lang: 'en', messages },
@@ -1031,7 +1050,12 @@ try {
     await sendRecords()
     await page.setViewportSize({ width: 360, height: 760 })
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+    assert.equal(await filter.locator('option').first().innerText(), en['permissions.allConsumers'])
+    assert.ok(await filter.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.clientWidth > 60))
     assert.ok(await page.getByRole('button', { name: en['permissions.revoke'], exact: true }).first().isVisible())
+    await rows.nth(1).locator('..').screenshot({
+      path: path.join(artifacts, `settings-${theme}-programs-en.jpg`), quality: 78,
+    })
     await rows.first().locator('..').screenshot({
       path: path.join(artifacts, `settings-${theme}-permissions-en.jpg`), quality: 78,
     })
