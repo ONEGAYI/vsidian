@@ -175,6 +175,110 @@ describe('gateSubmit（HistoryBoundaryUnavailable 四形态）', () => {
 })
 
 describe('外部回流补完（F2/F3/F4）', () => {
+  it('跨过 512 笔的同段键入不丢段首；组内中止后按剩余步数重做和撤销', async () => {
+    const h = harness()
+    let version = 0
+    forward(h, ++version)
+    for (let i = 0; i < 513; i++) h.coord.observeChange({ version: ++version, typingKey: 'panel-1:1:1' })
+    expect(h.coord.planCompletion('undo')).toEqual({ steps: 513 })
+    expect(h.coord.observe().entries.length).toBeLessThanOrEqual(512)
+    await h.coord.runTypingHistory('undo', async () => {
+      for (let i = 0; i < 7; i++) backflow(h, ++version, 'undo')
+      return { executedSteps: 7, aborted: 'route-unavailable' }
+    })
+    expect(h.coord.planCompletion('undo')).toEqual({ steps: 506 })
+    expect(h.coord.planCompletion('redo')).toEqual({ steps: 7 })
+    expect(h.coord.gateSubmit(ORIGIN_B)).toBe(false)
+    const revived = harness({ version, restore: h.coord.serialize(version, '未撤完'), initialText: '未撤完' })
+    expect(revived.coord.planCompletion('redo')).toEqual({ steps: 7 })
+    revived.coord.observeChange({ version: ++version, typingKey: 'panel-1:1:1' })
+    expect(revived.coord.planCompletion('redo')).toEqual({ reject: 'empty' })
+    backflow(revived, ++version, 'undo')
+    expect(revived.coord.planCompletion('undo')).toEqual({ steps: 506 })
+  })
+
+  it('无法和已知修改对账的原生撤销不触发补撤', async () => {
+    const h = harness()
+    h.coord.observeChange({ version: 1, typingKey: 'p:1:1' })
+    h.coord.observeChange({ version: 2, typingKey: 'p:1:1' })
+    h.coord.observeChange({ version: 3, reason: 'undo', historySpan: 0 })
+    await settle()
+    expect(h.runHistorySteps).not.toHaveBeenCalled()
+    expect(h.coord.planCompletion('undo')).toEqual({ reject: 'mapping-lost' })
+  })
+
+  it('多步执行期间版本虽然加一但逆增量不符，下一步必须中止', async () => {
+    const h = harness()
+    for (let version = 1; version <= 3; version++) h.coord.observeChange({ version, typingKey: 'p:1:1' })
+    const checks: boolean[] = []
+    await h.coord.runTypingHistory('undo', async () => {
+      checks.push(h.coord.canExecuteHistoryStep('undo', 3, 3))
+      h.coord.observeChange({ version: 4, reason: 'undo', historySpan: 1 })
+      checks.push(h.coord.canExecuteHistoryStep('undo', 2, 4))
+      h.coord.observeChange({ version: 5, reason: 'undo', historySpan: 0 })
+      checks.push(h.coord.canExecuteHistoryStep('undo', 1, 5))
+      return { executedSteps: 2, aborted: 'version-mismatch' }
+    })
+    expect(checks).toEqual([true, true, false])
+  })
+
+  it.each([false, true])('优先重做旧历史，再重做本次键入段（恢复快照：%s）', async restore => {
+    const h = harness()
+    h.coord.observeChange({ version: 1, typingKey: 'panel-1:1:1' })
+    h.coord.observeChange({ version: 2, typingKey: 'panel-1:1:1' })
+    backflow(h, 3, 'undo')
+    backflow(h, 4, 'undo')
+    backflow(h, 5, 'undo') // 越过已知区，还有一次旧历史待重做
+    await settle()
+    const current = restore
+      ? harness({ version: 5, restore: h.coord.serialize(5, '旧'), initialText: '旧' }) : h
+    const run = vi.fn(async (steps: number) => {
+      for (let i = 0; i < steps; i++) backflow(current, 7 + i, 'redo')
+      return { executedSteps: steps }
+    })
+    expect(current.coord.planCompletion('redo')).toEqual({ steps: 0 })
+    expect(current.coord.runTypingHistory('redo', run)).toBeUndefined()
+    backflow(current, 6, 'redo')
+    expect(current.coord.appliedCount).toBe(0)
+    expect(current.coord.planCompletion('redo')).toEqual({ steps: 2 })
+    expect(await current.coord.runTypingHistory('redo', run)).toBe(true)
+    expect(run.mock.calls).toEqual([[2]])
+    expect(current.coord.appliedCount).toBe(2)
+    expect(current.coord.lost).toBe(false)
+  })
+
+  it('同段键入按组撤销、重做；不跨面板、外来修改或撤销后新分支，也不作组件原子组', async () => {
+    const h = harness()
+    let version = 0
+    const type = (typingKey: string) => h.coord.observeChange({ version: ++version, typingKey })
+    h.runHistorySteps.mockImplementation(async (op: 'undo' | 'redo', steps: number) => {
+      for (let i = 0; i < steps; i++) backflow(h, ++version, op)
+      return { executedSteps: steps }
+    })
+    type('panel-1:1:1')
+    type('panel-2:1:1')
+    forward(h, ++version)
+    type('panel-2:1:1')
+    type('panel-2:1:1')
+    type('panel-2:1:1')
+    expect(h.coord.gateSubmit(ORIGIN_B)).toBe(false)
+    backflow(h, ++version, 'undo')
+    await settle()
+    expect(h.coord.appliedCount).toBe(3)
+    backflow(h, ++version, 'redo')
+    await settle()
+    expect(h.coord.appliedCount).toBe(6)
+    expect(h.runHistorySteps.mock.calls).toEqual([['undo', 2], ['redo', 2]])
+    backflow(h, ++version, 'undo')
+    await settle()
+    backflow(h, ++version, 'undo')
+    type('panel-2:1:1')
+    expect(h.coord.planCompletion('undo')).toEqual({ steps: 1 })
+    backflow(h, ++version, 'undo')
+    await settle()
+    expect(h.coord.appliedCount).toBe(2)
+  })
+
   it('ABCD 序列：外部单步 undo 触发组补完，一次撤完 C+D；再撤 A+B', async () => {
     const h = harness({ version: 0 })
     h.attribute(1, ORIGIN_A)
@@ -351,6 +455,25 @@ describe('外部回流补完（F2/F3/F4）', () => {
 })
 
 describe('持久化快照恢复', () => {
+  it('磁盘文件已变时不沿用旧组，重新打开后的新键入仍可按段撤销', async () => {
+    const old = harness()
+    old.attribute(1, ORIGIN_A)
+    forward(old, 1)
+    const h = harness({ version: 1, restore: old.coord.serialize(1, '旧'), initialText: '新' })
+    expect(h.coord.gateSubmit(ORIGIN_B)).toBe(false)
+    h.coord.observeChange({ version: 2, typingKey: 'panel-1:1:1' })
+    h.coord.observeChange({ version: 3, typingKey: 'panel-1:1:1' })
+    expect(h.coord.planCompletion('undo')).toEqual({ steps: 2 })
+    const run = vi.fn(async (steps: number) => {
+      for (let i = 0; i < steps; i++) backflow(h, 4 + i, 'undo')
+      return { executedSteps: steps }
+    })
+    await h.coord.runTypingHistory('undo', run)
+    expect(run).toHaveBeenCalledWith(2)
+    expect(h.coord.appliedCount).toBe(0)
+    expect(h.coord.gateSubmit(ORIGIN_B)).toBe(false)
+  })
+
   it('当前文本与保存态一致 → 采信指针继续；不一致 → 保守 lost', () => {
     const textA = 'state-after-a'
     const snap: AddonHistorySnapshotData = {

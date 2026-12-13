@@ -17,7 +17,7 @@
 //   版本重定位，消除并发窗口
 // - 面板关闭/断连（onDidDispose → detachPanel）时存在未确认输入必须通知，
 //   不得静默丢弃（SSH 断开不得误报已保存）
-import { Text } from '@codemirror/state'
+import { ChangeSet, Text } from '@codemirror/state'
 import {
   isWebviewToHost,
   type DiagramExportFailReason,
@@ -299,6 +299,10 @@ export interface DocumentSessionOptions {
    *  放行路径）。仅在权威端口返回已执行（true）时触发；排在 queue 串行
    *  链之后，观察到的是该次历史操作落定后的权威文本 */
   onHistoryApplied?: (op: 'undo' | 'redo') => void
+  /** 已在编辑队列内：协调器只为跨多笔的键入段调用 run，其余走原生单步。 */
+  runTypingHistory?(
+    op: DocumentChangeReason, run: (steps: number) => Promise<HostHistoryGroupResult>,
+  ): Promise<boolean> | undefined
   /** T03（#352）来源归属确认：带 origin 的编辑经真实写回且确认（回流
    *  匹配或兜底确认）后恰好触发一次；失败/拒绝/重放不触发。公开编辑
    *  API 的历史协调（T06）按 version 对位来源记录，替代 V01 探针的文本
@@ -344,6 +348,7 @@ interface QueuedEdit {
 interface PendingEdit {
   seq: number
   originReadyCount: number
+  typingSegment?: number
   changes: SerChange[]
   confirmed: boolean
   paste?: PasteHistory
@@ -528,6 +533,9 @@ export class DocumentSession {
   private readonly pendingExternal: { version: number; changes: SerChange[]; history?: ExternalHistory }[] = []
   /** 显式请求的落点归发起实例，即使排队期间切栏，或引用编辑临时激活目标文档。 */
   private historyRequest?: HistoryRevealTarget & { op: DocumentChangeReason }
+  private batchingTypingHistory = false
+  /** provider 在文档回流后同步读取；仅当前已确认版本可参与键入分组。 */
+  private confirmedTyping?: { version: number; key: string }
   private readonly pasteHistory: PasteHistoryTracker
   /** 换行协调：webview 侧统一 LF 坐标，宿主侧负责与权威文本的 CRLF 双向转换 */
   private readonly newline = new NewlineCoordinator()
@@ -1334,7 +1342,8 @@ export class DocumentSession {
         return this.runAfterEdits(async () => {
           this.historyRequest = { op, sessionId, readyCount }
           try {
-            const executed = await (op === 'undo' ? this.doc.undo(origin) : this.doc.redo(origin))
+            const grouped = this.options.runTypingHistory?.(op, steps => this.applyTypingGroup(op, steps, panel))
+            const executed = await (grouped ?? (op === 'undo' ? this.doc.undo(origin) : this.doc.redo(origin)))
             // #380 T05：只在历史实际执行后触发块 ID 撤回协调。
             if (executed) this.options.onHistoryApplied?.(op)
           } finally {
@@ -1927,8 +1936,9 @@ export class DocumentSession {
   /**
    * 宿主文档变更事件入口（provider 接到 onDidChangeTextDocument 后调用）。
    * 自家 applyEdit 的回流交由 confirmPending 按发起代次确认与广播；其余视为外部变更广播。
+   * 仅历史回流返回与实际增量对账的条目数，供历史协调器识别源码合并笔。
    */
-  handleDocChanged(changes: SerChange[], version: number, reason?: DocumentChangeReason, activeHistoryPanelId?: string): void {
+  handleDocChanged(changes: SerChange[], version: number, reason?: DocumentChangeReason, activeHistoryPanelId?: string): number | undefined {
     // VSCode 的 dirty 状态变化也触发 onDidChangeTextDocument：没有内容变更，
     // 版本不推进。它不属于文本同步，不能进入版本日志或广播为外部修改；
     // 否则 IME 会缓冲这个空事件，确认时把待发候选误判为外部冲突。
@@ -1961,11 +1971,13 @@ export class DocumentSession {
       // 外部变更广播（#48）：存在「已应用未确认」pending 的窗口期先暂存，
       // 由确认路径（回流匹配 / applyEdit resolve 兜底）补发
       const paste = this.pasteHistory.observe(lfChanges, this.newline.toLfText(this.doc.getText()), reason)
+      const historySpan = this.pasteHistory.historySpan
       const request = this.historyRequest
       const target = request && request.op === reason ? request :
         activeHistoryPanelId === undefined ? undefined : this.panels.get(activeHistoryPanelId)
       const revealIn = target && { sessionId: target.sessionId, readyCount: target.readyCount }
       this.queueExternalBroadcast(version, lfChanges, reason === undefined ? undefined : { reason, paste, revealIn })
+      return historySpan
     } finally {
       this.newline.rebuild(this.doc.getText())
     }
@@ -2530,6 +2542,11 @@ export class DocumentSession {
     kind: 'init' | 'doc.resync',
     initialViewMode?: 'live' | 'reading',
   ): void {
+    // 新面板可能加载组内的中间版本，先广播此前增量，不能跨全文快照合并。
+    if (this.batchingTypingHistory) {
+      this.batchingTypingHistory = false
+      this.flushPendingExternal()
+    }
     const version = this.doc.version
     const text = this.newline.toLfText(this.doc.getText())
     panel.syncedLfDoc = Text.of(text.split('\n'))
@@ -2677,6 +2694,7 @@ export class DocumentSession {
       return
     }
     const pending: PendingEdit = { seq: message.seq, originReadyCount, changes: mapped, confirmed: false,
+      typingSegment: message.typingSegment,
       ...(message.paste ? { paste: { ...message.paste, sessionId: panel.sessionId } } : {}),
       ...(origins !== undefined ? { origin: origins } : {}) }
     panel.pending.push(pending)
@@ -2879,6 +2897,12 @@ export class DocumentSession {
 
   private confirmPending(panel: PanelEntry, pending: PendingEdit, version: number): void {
     pending.confirmed = true
+    if (pending.typingSegment !== undefined) {
+      this.confirmedTyping = {
+        version,
+        key: `${panel.sessionId}:${pending.originReadyCount}:${pending.typingSegment}`,
+      }
+    }
     const index = panel.pending.indexOf(pending)
     if (index >= 0) {
       panel.pending.splice(index, 1)
@@ -2930,6 +2954,47 @@ export class DocumentSession {
       this.attributed.shift()
     }
     this.options.onEditAttributed?.(record)
+  }
+
+  typingKeyAtVersion(version: number): string | undefined {
+    return this.confirmedTyping?.version === version ? this.confirmedTyping.key : undefined
+  }
+
+  /** 宿主逐步核对版本和粘贴历史，页面只接收整段的净增量，光标一次到位。
+   *  途中若切换了写入来源或净抵消，仍按原序广播，保留全部版本推进。 */
+  private async applyTypingGroup(
+    op: DocumentChangeReason, steps: number, panel: PanelEntry,
+  ): Promise<HostHistoryGroupResult> {
+    const start = this.doc.version
+    const length = panel.syncedLfDoc?.length
+    this.batchingTypingHistory = length !== undefined && panel.syncedLfVersion === start && !this.pendingExternal.length
+    try {
+      const result = await (op === 'undo'
+        ? this.doc.undoGroup?.(steps, panel.refOrigin)
+        : this.doc.redoGroup?.(steps, panel.refOrigin))
+      return result ?? { executedSteps: 0, aborted: 'route-unavailable' }
+    } finally {
+      const batch = this.pendingExternal
+      const combine = this.batchingTypingHistory && batch.length > 1 && batch.every((item, i) =>
+        item.version === start + i + 1 && item.history?.reason === op && !item.history.paste)
+      this.batchingTypingHistory = false
+      if (combine && length !== undefined) {
+        let net = ChangeSet.empty(length)
+        for (const item of batch) {
+          net = net.compose(ChangeSet.of(item.changes.map(c => ({
+            from: c.offset, to: c.offset + c.length, insert: c.text,
+          })), net.newLength))
+        }
+        if (!net.empty) {
+          const changes: SerChange[] = []
+          net.iterChanges((from, to, _a, _b, insert) => {
+            changes.push({ offset: from, length: to - from, text: insert.toString() })
+          })
+          batch.splice(0, batch.length, { ...batch[batch.length - 1]!, changes })
+        }
+      }
+      this.flushPendingExternal()
+    }
   }
 
   /** T03（#352）按落定版本查询来源归属（未携带 origin 的版本返回
@@ -3007,7 +3072,7 @@ export class DocumentSession {
    *  保证恢复时全文对齐不受过期增量影响）。原位清空（splice）保持数组
    *  引用稳定，广播期间重入的入队写进同一数组、不会重复消费。 */
   private flushPendingExternal(): void {
-    if (this.pendingExternal.length === 0 || this.hasUnconfirmedPending()) {
+    if (this.batchingTypingHistory || this.pendingExternal.length === 0 || this.hasUnconfirmedPending()) {
       return
     }
     const queued = this.pendingExternal.splice(0)

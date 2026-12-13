@@ -2792,6 +2792,57 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await poll('CRLF 撤销恢复原文（行尾保持）', () => (doc.getText() === original ? true : undefined), 15000)
   }],
 
+  ['连续键入逐字落地后仍按停顿整段撤销和重做', async () => {
+    const file = 'undo-typing.md'
+    const uri = wsUri(file).toString()
+    await openWithEditor(file)
+    await waitSessionReady(file)
+    const doc = await vscode.workspace.openTextDocument(wsUri(file))
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.locate', offset: 2 })
+    await waitViewState(file, v => v.selectionHead === 2)
+    const type = async (text: string, expected: string) => {
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.domType', text })
+      // 每个字都等宿主确认，但不把通用 poll 的 150ms 采样间隔算进停顿。
+      const deadline = Date.now() + 4000
+      while (doc.getText() !== expected + '\n' && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      assert(doc.getText() === expected + '\n', `宿主应收到 ${expected}，实际 ${doc.getText()}`)
+    }
+    await type('甲', '原文甲')
+    await new Promise(resolve => setTimeout(resolve, 550))
+    await type('a', '原文甲a')
+    await type('b', '原文甲ab')
+    await type('c', '原文甲abc')
+    const history = async (op: 'undo' | 'redo', expected: string) => {
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.history', op })
+      try {
+        await poll(`${op} 整段后应为 ${expected}`, () => doc.getText() === expected + '\n' ? true : undefined, 4000)
+      } catch (err) {
+        const state = await vscode.commands.executeCommand('onegayi.vsidian._test.addonHistory.t06State', uri)
+        throw new Error(`${err}；实际 ${JSON.stringify(doc.getText())}，宿主历史 ${JSON.stringify(state)}`)
+      }
+      await waitViewState(file, v => v.text === expected + '\n' && v.selectionHead === expected.length)
+    }
+    await history('undo', '原文甲')
+    await history('redo', '原文甲abc')
+    // 源码分栏两次变更只产生一笔原生撤销，不能让 Live 的历史指针落后一格。
+    const liveColumn = vscode.window.tabGroups.activeTabGroup.viewColumn
+    await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preview: false })
+    await vscode.commands.executeCommand('cursorEnd')
+    for (const text of ['x', 'y']) await vscode.commands.executeCommand('type', { text })
+    await poll('源码分栏连续键入', () => doc.getText() === '原文甲abcxy\n' ? true : undefined)
+    await vscode.commands.executeCommand('undo')
+    await poll('源码一次撤掉 xy', () => doc.getText() === '原文甲abc\n' ? true : undefined)
+    await vscode.commands.executeCommand('vscode.openWith', wsUri(file), VIEW_TYPE, liveColumn)
+    await waitViewState(file, v => v.text === '原文甲abc\n')
+    await history('undo', '原文甲')
+    await history('redo', '原文甲abc')
+    await vscode.commands.executeCommand('undo')
+    await poll('宿主全局撤销同样按段回退', () => doc.getText() === '原文甲\n' ? true : undefined)
+    await history('undo', '原文')
+  }],
+
   ['宿主全局 undo/redo 命令作用于同一文档历史（命令面板路径）', async () => {
     await openWithEditor('undo2.md')
     const session = await waitSessionReady('undo2.md')

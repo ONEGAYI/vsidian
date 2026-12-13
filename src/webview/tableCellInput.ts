@@ -102,7 +102,11 @@ export function createTableCellInput({ editableGridCellAt, deleteGridCellBreak, 
       this.caret.className = 'vsidian-table-cell-input-caret'
       this.caret.setAttribute('aria-hidden', 'true')
       view.dom.append(this.input, this.caret)
-      this.input.addEventListener('input', () => this.commit())
+      this.input.addEventListener('input', event => {
+        // 普通文本由 textarea 原生粘贴，不经过转发到正文的富文本路径。
+        const paste = event instanceof InputEvent && event.inputType === 'insertFromPaste'
+        this.commit(false, paste ? 'input.paste' : undefined)
+      })
       this.input.addEventListener('beforeinput', () => this.syncSelection(true))
       this.input.addEventListener('select', () => {
         this.syncSelection()

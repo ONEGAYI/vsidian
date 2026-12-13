@@ -6,6 +6,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { Text } from '@codemirror/state'
 import { DocumentSession, type HostDocumentPort, type PanelPort, type SessionNotice } from '../../src/host/documentSession'
 import { PasteHistoryTracker } from '../../src/host/pasteHistoryTracker'
+import { AddonHistoryCoordinator } from '../../src/host/addonHistoryCoordinator'
 import type { RefReadOutcome } from '../../src/host/hoverDocAccess'
 import { HOVER_REFRESH_DEFAULTS } from '../../src/shared/hoverRefresh'
 import type { HostToWebview, SerChange, WebviewToHost } from '../../src/shared/protocol'
@@ -1581,6 +1582,98 @@ describe('来源编辑队列的读写边界', () => {
 })
 
 describe('history.request（撤销/重做转发到权威栈）', () => {
+  it('源码 xy 合并为一次撤销后，Live 仍整段撤销 abc、保留 P；重做也按实际宿主单位', async () => {
+    const s = setup('')
+    const id = s.attach()
+    await readyPanel(s, id)
+    const history = new AddonHistoryCoordinator({
+      originAt: () => undefined,
+      runHistorySteps: async () => { throw new Error('显式整段操作不应再补撤') },
+    }, { version: s.doc.version })
+    const observe = (changes: SerChange[], version: number, reason?: 'undo' | 'redo') => {
+      const historySpan = s.session.handleDocChanged(changes, version, reason)
+      history.observeChange({ version, reason, historySpan, typingKey: s.session.typingKeyAtVersion(version) })
+    }
+    s.doc.onDocChanged(observe)
+    await editOnce(s, id, 1, 'P')
+    for (const [i, text] of Array.from('abc').entries()) {
+      await s.send(id, { kind: 'edit.request', sessionId: id, docUri: DOC_URI, seq: i + 2,
+        baseVersion: s.doc.version, changes: [{ offset: i + 1, length: 0, text }], typingSegment: 1 })
+    }
+    const change = (offset: number, length: number, text: string, reason?: 'undo' | 'redo') => {
+      const changes = [{ offset, length, text }]
+      s.doc.content = applyToText(s.doc.content, changes)
+      observe(changes, ++s.doc.ver, reason)
+    }
+    change(4, 0, 'x')
+    change(5, 0, 'y')
+    change(4, 2, '', 'undo')
+    expect(history.planCompletion('undo')).toEqual({ steps: 3 })
+    await history.runTypingHistory('undo', async steps => {
+      for (let i = 0; i < steps; i++) change(s.doc.content.length - 1, 1, '', 'undo')
+      return { executedSteps: steps }
+    })
+    expect(s.doc.content).toBe('P')
+    expect(history.planCompletion('undo')).toEqual({ steps: 0 })
+    await history.runTypingHistory('redo', async steps => {
+      for (const text of 'abc') change(s.doc.content.length, 0, text, 'redo')
+      return { executedSteps: steps }
+    })
+    change(4, 0, 'xy', 'redo')
+    expect(s.doc.content).toBe('Pabcxy')
+    expect(history.planCompletion('redo')).toEqual({ reject: 'empty' })
+    expect(history.lost).toBe(false)
+  })
+
+  it('连按两次按段推进，撤销和重做每段只回显一个净增量，不跨 CRLF 或相邻段', async () => {
+    const doc = new FakeDoc('甲\r\n')
+    const sent: HostToWebview[] = []
+    const history: AddonHistoryCoordinator = new AddonHistoryCoordinator({
+      originAt: () => undefined,
+      runHistorySteps: (op, steps) => session.runHistorySteps(op, steps),
+    }, { version: doc.version })
+    const group = async (op: 'undo' | 'redo', steps: number) => {
+      let executedSteps = 0
+      while (executedSteps < steps && await doc[op]()) executedSteps++
+      return { executedSteps }
+    }
+    const session: DocumentSession = new DocumentSession(Object.assign(doc, {
+      undoGroup: (steps: number) => group('undo', steps),
+      redoGroup: (steps: number) => group('redo', steps),
+    }), {
+      docUri: DOC_URI,
+      runTypingHistory: (op, run) => history.runTypingHistory(op, run),
+    })
+    let reason: 'undo' | 'redo' | undefined
+    doc.onDocChanged((changes, version) => {
+      session.handleDocChanged(changes, version, reason)
+      history.observeChange({ version, reason, typingKey: session.typingKeyAtVersion(version) })
+    })
+    const id = session.attachPanel({ send: m => sent.push(m) })
+    await session.handleWebviewMessage({ kind: 'ready' }, id)
+    for (const [i, text] of Array.from('abcd').entries()) {
+      await session.handleWebviewMessage({
+        kind: 'edit.request', sessionId: id, docUri: DOC_URI, seq: i + 1, baseVersion: doc.version,
+        changes: [{ offset: i + 2, length: 0, text }], typingSegment: i < 2 ? 1 : 2,
+      }, id)
+    }
+    const request = (op: 'undo' | 'redo') => session.handleWebviewMessage({ kind: 'history.request', op }, id)
+    reason = 'undo'
+    await Promise.all([request('undo'), request('undo')])
+    await session.whenEditsSettled()
+    expect(doc.content).toBe('甲\r\n')
+    reason = 'redo'
+    await Promise.all([request('redo'), request('redo')])
+    expect(doc.content).toBe('甲\r\nabcd')
+    expect(sent.filter(m => m.kind === 'doc.changed')).toMatchObject([
+      { reason: 'undo', version: 7, revealHistory: true, changes: [{ offset: 4, length: 2, text: '' }] },
+      { reason: 'undo', version: 9, revealHistory: true, changes: [{ offset: 2, length: 2, text: '' }] },
+      { reason: 'redo', version: 11, revealHistory: true, changes: [{ offset: 2, length: 0, text: 'ab' }] },
+      { reason: 'redo', version: 13, revealHistory: true, changes: [{ offset: 4, length: 0, text: 'cd' }] },
+    ])
+    expect(history.lost).toBe(false)
+  })
+
   async function editOnce(s: ReturnType<typeof setup>, id: string, seq: number, text: string) {
     await s.send(id, {
       kind: 'edit.request', sessionId: id, docUri: DOC_URI, seq, baseVersion: s.doc.ver,

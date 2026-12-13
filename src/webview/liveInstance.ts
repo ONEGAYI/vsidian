@@ -216,9 +216,8 @@ export interface AddonEditSubmission {
 }
 
 /** #153 撤销分段停顿阈值（ms）：连续输入停顿达到该时长，或用户主动移
- *  光标（点击 / 方向键选区移动），下一笔输入即开新撤销段——每段独立一笔
- *  edit.request = 一条宿主 undo 记录，对齐 VSCode 原生「停顿数百毫秒或
- *  光标变化即新段」的可预期手感。数值以 VSCode 手感对齐为起点，验收阶段
+ *  光标（点击 / 方向键选区移动），下一笔输入即开新撤销段。段号随即时和
+ *  暂缓两条路径出站，让宿主把已确认的多笔键入作为同一撤销单位。验收阶段
  *  按真实手感校准仅调此常量；如需暴露为用户设置另开工单。IME 组合进行
  *  中不切段（一次组合的提交永不跨段，切分点最早落在组合提交之后）；
  *  触碰暂缓/组合攒批继续承担传输合并，但不再决定撤销分段（分段边界以
@@ -656,7 +655,10 @@ export class LiveEditorInstance {
    *  （段出站时附到 sentTxns 与 edit.request）。T06（#355）origins 随段
    *  携带；同组段在此合并（原子段 + 并入的 joinPrevious 段拼接来源列表
    *  出站 = 一条宿主历史项，逐次来源保留） */
-  private deferredSegments: { changes: ChangeSet; paste?: PasteStage; plainPasteFeedback?: string; origins?: EditOriginMeta[] }[] = []
+  private deferredSegments: { changes: ChangeSet; typingSegment?: number; paste?: PasteStage; plainPasteFeedback?: string; origins?: EditOriginMeta[] }[] = []
+  /** 键入段跨 ACK 延续；粘贴、命令、组件修饰都不参与。 */
+  private nextTypingSegment = 1
+  private typingSegment?: number
   /** #153 撤销分段：最近一笔本地输入（含组合候选事务）的时间戳；null
    *  表示尚无本地输入（不启动停顿计时）。停顿判定是惰性的——只在下一笔
    *  输入/组合开始时回看间隔，不设分段定时器 */
@@ -1737,6 +1739,7 @@ export class LiveEditorInstance {
     text: string,
     opts: { restoreAnchor?: boolean; source?: 'resync' | 'init' | 'ack-fail' } = {},
   ): void {
+    if (!this.composing) this.typingSegment = undefined
     if (opts.source === 'resync' && this.deferredLocal && !this.suspended) {
       // 主动全文与尚未发送的本地输入无法自动合并；保留本地快照供恢复。
       this.enterSuspended()
@@ -1866,6 +1869,8 @@ export class LiveEditorInstance {
       return
     }
     this.lastDocChangedVersion = message.version
+    // 组合中的外部变更会缓冲到上屏后；不能把候选和定稿拆成两笔。
+    if (!this.composing) this.typingSegment = undefined
     // #314：外部增量过版本防线即作废未落定的 rich 粘贴反馈（对齐 main
     // 版在暂停判定前的时机；暂停/暂缓分支同样先作废再退出）
     this.deps.onExternalDocArrived?.()
@@ -2365,7 +2370,12 @@ export class LiveEditorInstance {
    *  正常路径逐笔出站（各自成条目、同组连续撤回）。
    *  符号原始键入（#597）与晚到的起始符定稿都暂缓，让内置加工合并进同一写回。 */
   private recordLocalChangeSet(
-    changeSet: ChangeSet, changes: SerChange[], origins?: EditOriginMeta[], defer?: 'typed-symbol' | 'compose-symbol',
+    changeSet: ChangeSet, changes: SerChange[],
+    { typed, origins, defer }: {
+      typed: boolean
+      origins?: EditOriginMeta[]
+      defer?: 'typed-symbol' | 'compose-symbol'
+    },
   ): void {
     if (changes.length === 0 || !this.sessionId) {
       if (origins !== undefined) {
@@ -2391,6 +2401,13 @@ export class LiveEditorInstance {
     const segmentBoundary = !!paste || !!plainPasteFeedback || this.undoCursorBoundary ||
       (!composingInput && this.lastLocalInputAt !== null &&
         Date.now() - this.lastLocalInputAt >= UNDO_SEGMENT_PAUSE_MS)
+    const typing = (typed || this.composing || defer) && !origins && !paste && !plainPasteFeedback
+    if (!typing) {
+      this.typingSegment = undefined
+    } else if (segmentBoundary || this.typingSegment === undefined) {
+      this.typingSegment = this.nextTypingSegment++
+    }
+    const typingSegment = this.typingSegment
     this.undoCursorBoundary = false
     this.lastLocalInputAt = Date.now()
     if (defer || this.composing || this.deferredLocal || (
@@ -2417,12 +2434,12 @@ export class LiveEditorInstance {
       const mergeIntoPreviousSegment = mergedChanges !== undefined && !mergedChanges.empty
       // SDK 修饰与用户输入是不同撤回单位，双向都不合并；joinPrevious
       // 仅并入同组队尾 SDK 段（上方合并判定）。
-      const startsNewSegment = segmentBoundary || origins !== undefined || lastSegment?.origins !== undefined
-      if (this.deferredLocal && startsNewSegment && !mergeIntoPreviousSegment) {
-        // #153：分段边界落地——本笔开新撤销段（切分点落在字符边界，两段
-        // 定义域依次衔接，出站坐标由 sendDeferredLocal 依次映射）
-        this.deferredSegments.push({ changes: changeSet, ...(paste ? { paste } : {}), ...(plainPasteFeedback ? { plainPasteFeedback } : {}), ...(origins ? { origins } : {}) })
-      } else if (this.deferredSegments.length > 0) {
+      const startsNewSegment = segmentBoundary || origins !== undefined || lastSegment?.origins !== undefined ||
+        lastSegment?.typingSegment !== typingSegment
+      if (!lastSegment || (startsNewSegment && !mergeIntoPreviousSegment)) {
+        // 段号在输入时确定，不能在 ACK 到达时从实例上取最新段号。
+        this.deferredSegments.push({ changes: changeSet, typingSegment, paste, plainPasteFeedback, origins })
+      } else {
         const last = this.deferredSegments.length - 1
         const segment = this.deferredSegments[last]!
         if (mergeIntoPreviousSegment && segment.origins !== undefined) {
@@ -2435,8 +2452,6 @@ export class LiveEditorInstance {
         } else {
           this.deferredSegments[last] = { ...segment, changes: segment.changes.compose(changeSet) }
         }
-      } else {
-        this.deferredSegments = [{ changes: changeSet, ...(paste ? { paste } : {}), ...(plainPasteFeedback ? { plainPasteFeedback } : {}), ...(origins ? { origins } : {}) }]
       }
       // 独立的晚到定稿与组合候选同样允许映射非重叠外部增量；如果已经有
       // #4 的非组合暂缓队列，不能仅凭这次定稿就改变整队的冲突口径。
@@ -2479,6 +2494,7 @@ export class LiveEditorInstance {
     this.deps.send({
       kind: 'edit.request', sessionId: this.sessionId, docUri: this.docUri,
       seq: this.seq, baseVersion: this.baseVersion, changes: baseChanges,
+      ...(typingSegment !== undefined ? { typingSegment } : {}),
       ...(paste ? { paste } : {}),
       ...originField,
     })
@@ -2568,6 +2584,7 @@ export class LiveEditorInstance {
         seq: this.seq,
         baseVersion: this.baseVersion,
         changes,
+        ...(segment.typingSegment !== undefined ? { typingSegment: segment.typingSegment } : {}),
         ...(segment.paste ? { paste: segment.paste } : {}),
         ...originField,
       })
@@ -2718,7 +2735,7 @@ export class LiveEditorInstance {
       this.reportBlankCompositionSnapshot(true)
       return true
     }
-    this.recordLocalChangeSet(net!, changes)
+    this.recordLocalChangeSet(net!, changes, { typed: true })
     this.reportBlankCompositionSnapshot(false)
     return true
   }
@@ -2855,6 +2872,7 @@ export class LiveEditorInstance {
     // #314：撤销意图进入即作废未落定的 rich 反馈（对齐 main 版时机——
     // 撤销回流会重写粘贴历史，不再提示「已保留格式」）
     this.deps.onHistoryIntent?.()
+    if (!this.composing) this.typingSegment = undefined
     if (!this.suspended && this.hasUnlandedLocalEdits()) {
       this.pendingHistoryOps.push(op)
       // 主动推进出站（暂缓集/缓冲有 flush 定时兜底，这里确保已调度）
@@ -2993,6 +3011,14 @@ export class LiveEditorInstance {
       const { target } = event
       // HTML 等部件可让 CM6 忽略鼠标事件。按实际所属实例交还选区，不能等 CM6 的冒泡处理器。
       if (this.view && target instanceof Element && liveViewAtDom(target) === this.view) giveSelectionToUser()
+    }
+    // 格内左右键、Home/End 等由独立 textarea 原生处理，不会冒泡到正文。
+    const captureCellNavigation = (event: KeyboardEvent) => {
+      const target = event.target
+      if (!event.isComposing && target instanceof Element && target.parentElement === this.view?.dom &&
+          target.classList.contains(TABLE_CELL_INPUT_CLASS) && (UNDO_SEGMENT_NAV_KEYS.has(event.key) || event.key === 'Tab')) {
+        this.markUndoSegmentBoundary()
+      }
     }
     const captureCompositionStart = () => {
       if (this.isHibernateWriteBlocked()) return
@@ -3365,13 +3391,17 @@ export class LiveEditorInstance {
             )) ||
             (this.symbolSelectionWrapOn && findSelectionWrapEntry(committedText) !== null)
           )
-          this.recordLocalChangeSet(
-            localChanges,
-            changes,
-            addonTag?.origins,
-            lateSymbolCommit ? 'compose-symbol'
+          // 上屏后、组合 flush 前的无事件微任务仍可能是符号配对的后半笔。
+          // 只在原组合段仍待发时沿用它，不能把普通命令并到已确认的键入。
+          const finishingComposition = this.deferredFromComposition && this.flushTimer !== undefined &&
+            this.typingSegment !== undefined && tr.annotation(Transaction.userEvent) === undefined
+          this.recordLocalChangeSet(localChanges, changes, {
+            typed: finishingComposition || tr.isUserEvent('input.type') ||
+              tr.isUserEvent('delete.backward') || tr.isUserEvent('delete.forward'),
+            origins: addonTag?.origins,
+            defer: lateSymbolCommit ? 'compose-symbol'
               : tr.annotation(symbolRawInput) === true || hasTypedAutoclosePending(tr) ? 'typed-symbol' : undefined,
-          )
+          })
         }
       }),
       // #597 键入路径兜底入队点（typedAutocloseScheduler/typedWrapScheduler）：
@@ -3401,6 +3431,7 @@ export class LiveEditorInstance {
       ])),
       ViewPlugin.fromClass(class {
         constructor(private readonly view: EditorView) {
+          view.dom.addEventListener('keydown', captureCellNavigation, true)
           view.contentDOM.addEventListener('compositionstart', captureCompositionStart, true)
           view.contentDOM.addEventListener('compositionend', captureCompositionEnd, true)
           view.contentDOM.addEventListener('mousedown', captureSelectionGesture, true)
@@ -3408,6 +3439,7 @@ export class LiveEditorInstance {
         }
 
         destroy() {
+          this.view.dom.removeEventListener('keydown', captureCellNavigation, true)
           this.view.contentDOM.removeEventListener('compositionstart', captureCompositionStart, true)
           this.view.contentDOM.removeEventListener('compositionend', captureCompositionEnd, true)
           this.view.contentDOM.removeEventListener('mousedown', captureSelectionGesture, true)
@@ -3464,6 +3496,8 @@ export class LiveEditorInstance {
           const data = event.data
           this.compositionCommittedText = data || null
           this.composing = false
+          // 组合间的停顿从上屏算起，而非最后一次候选变化。
+          if (this.typingSegment !== undefined) this.lastLocalInputAt = Date.now()
           // #495 多选区组合定稿的光标补偿：DOM 组合已结束，写回选区不再
           // 中断 IME（组合进行中改选区会被浏览器当作取消组合——这是补偿
           // 放在 compositionend 而非事务过滤器的缘故）
@@ -3497,7 +3531,10 @@ export class LiveEditorInstance {
             this.markUndoSegmentBoundary()
           }
         },
-        blur: giveSelectionToUser,
+        blur: () => {
+          giveSelectionToUser()
+          this.markUndoSegmentBoundary()
+        },
       })),
       // #351 T02 附加组件扩展槽（数组末尾，见 addonExtensionCompartment 注释）
       this.addonExtensionCompartment.of([]),

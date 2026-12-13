@@ -1135,6 +1135,7 @@ export async function writeFixtures(wsDir, { generatePerfSample, generateReading
   writeFileSync(path.join(wsDir, 'quick-actions-crlf.md'), CRLF_DOC, 'utf8')
   writeFileSync(path.join(wsDir, 'split.md'), SPLIT_DOC, 'utf8')
   writeFileSync(path.join(wsDir, 'undo.md'), UNDO_DOC, 'utf8')
+  writeFileSync(path.join(wsDir, 'undo-typing.md'), '原文\n', 'utf8')
   writeFileSync(path.join(wsDir, 'undo2.md'), UNDO2_DOC, 'utf8')
   writeFileSync(path.join(wsDir, 'undo3.md'), UNDO3_DOC, 'utf8')
   writeFileSync(path.join(wsDir, 'undo4.md'), UNDO4_DOC, 'utf8')

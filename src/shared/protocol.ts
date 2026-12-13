@@ -1503,6 +1503,8 @@ type WebviewMessage =
       baseVersion: number
       changes: SerChange[]
       paste?: PasteStage
+      /** 同一页面代次内的键入段号。只标记键入，不携带宿主历史步数。 */
+      typingSegment?: number
       /** T03（#352）可选来源与原子操作归属元数据：公开编辑 API（T06）的
        *  提交通道携带；旧调用缺省不携带，行为不变。经真实写回/回流确认后
        *  由宿主按 ack version 对位归属（DocumentSession.onEditAttributed）。
@@ -5091,6 +5093,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
         isNonNegativeInt(v.baseVersion) &&
         isSerChangeArray(v.changes) &&
         (v.paste === undefined || isPasteStage(v.paste)) &&
+        (v.typingSegment === undefined ||
+          (isPositiveInt(v.typingSegment) && v.origin === undefined && v.paste === undefined)) &&
         // T03（#352）可选来源元数据：在场即须形状合法，非法整条拒绝。
         // T06（#355）接受数组形态（同组未提交合并笔，逐项校验）
         (v.origin === undefined || isEditOriginMeta(v.origin) ||
