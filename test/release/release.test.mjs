@@ -25,7 +25,7 @@ function katexFontEntries() {
 const QUICK_ICON_KEYS = [
   'bold', 'italic', 'strikethrough', 'inlineCode', 'heading',
   'bulletList', 'orderedList', 'taskList', 'quote', 'codeBlock',
-  'link', 'clearInline', 'table', 'inlineMath', 'blockMath',
+  'link', 'clearInline', 'table', 'inlineMath', 'blockMath', 'footnote',
   'highlight', 'horizontalRule',
   'normalText', 'textFormat', 'paragraphStyle', 'comment',
   'externalLink', 'cut', 'copy', 'paste', 'selectAll', 'insertPlus',
@@ -353,7 +353,7 @@ test('VSIX 检查：缺少任一 KaTeX 字体报错（公式回落系统字体�
 })
 
 test('VSIX 检查：缺少任一快速操作 SVG 报错', () => {
-  for (const key of ['blockMath', ...QUICK_ICON_KEYS.slice(-13)]) {
+  for (const key of ['blockMath', 'footnote', ...QUICK_ICON_KEYS.slice(-13)]) {
     for (const theme of ['light', 'dark']) {
       const name = `${theme}-${key}.svg`
       const missing = makeEntries().filter((entry) => entry.name !== `extension/out/webview/assets/${name}`)

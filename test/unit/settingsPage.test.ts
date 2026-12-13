@@ -68,7 +68,7 @@ describe('#795 权限管理页', () => {
     expect(groups[1]?.textContent).toContain(exec.consumer)
     expect(groups[1]?.textContent).toContain(exec.target)
     expect(groups[1]?.textContent).toContain(exec.source)
-    const select = groups[0]!.querySelector('select')!
+    const select = groups[0]!.querySelector<HTMLSelectElement>('.vsidian-permission-actions select')!
     expect([...select.options].map(o => o.value)).toEqual(['', 'directory', 'global'])
     expect(postMessage).toHaveBeenCalledTimes(1)
     select.value = 'global'
@@ -80,6 +80,70 @@ describe('#795 权限管理页', () => {
     expect(postMessage).toHaveBeenLastCalledWith({ kind: 'permissions.revoke', id: 2 })
     update([row])
     expect(parent.textContent).toContain(zhCn['permissions.emptyExecute'])
+    dispose()
+  })
+
+  it('旧版逐程序记录按使用方、来源和范围合并；筛选只影响当前组，更新保留选择，最后一项消失后复位', () => {
+    const postMessage = vi.fn()
+    const section = new PermissionSection({ postMessage })
+    const parent = document.createElement('div')
+    const dispose = section.mount(parent)
+    const base = { source: '/notes/B.md', scope: 'note', scopePath: '/notes/B.md', options: ['directory'],
+      kind: 'program', operation: 'execute', consumer: 'addon:diagram', consumerLabel: 'Diagram (diagram)' }
+    const rows = [{ ...base, id: 1, target: '/tools/compile' },
+      { ...base, id: 2, target: '/tools/convert' },
+      { ...base, id: 3, target: '/tools/compile', consumer: 'addon:other', consumerLabel: 'Other (other)' },
+      { ...base, id: 4, target: '/tools/convert', scope: 'directory', scopePath: '/notes', options: [] },
+      { ...base, id: 5, target: '/tools/compile', source: '/notes/C.md', scopePath: '/notes/C.md' },
+      { ...base, id: 6, target: '/data/table', operation: 'read', kind: 'file' }]
+    const update = (records: unknown[]) => section.handleHostMessage({ kind: 'permissions.state', host: 'local', records })
+    update(rows)
+    const execute = () => parent.querySelectorAll('.vsidian-settings-group')[1]!
+    const items = () => execute().querySelectorAll<HTMLElement>('.vsidian-permission')
+    expect(items()).toHaveLength(4)
+    const first = items()[0]!
+    expect(first.textContent).toContain('/tools/compile')
+    expect(first.textContent).toContain('/tools/convert')
+    expect(first.querySelectorAll('.vsidian-settings-item-title')).toHaveLength(1)
+    const expand = first.querySelector('select')!
+    expand.value = 'directory'
+    expand.dispatchEvent(new Event('change'))
+    expect(postMessage).toHaveBeenLastCalledWith({ kind: 'permissions.expand', ids: [1, 2], scope: 'directory' })
+    first.querySelector<HTMLButtonElement>('.vsidian-permission-actions button')!.click()
+    expect(postMessage).toHaveBeenLastCalledWith({ kind: 'permissions.revoke', ids: [1, 2] })
+    const filter = () => execute().querySelector<HTMLSelectElement>('.vsidian-permission-filter')!
+    expect([...filter().options].map(o => o.value)).toEqual(['', 'addon:diagram', 'addon:other'])
+    filter().value = 'addon:other'
+    filter().dispatchEvent(new Event('change'))
+    expect(items()).toHaveLength(1)
+    expect(items()[0]!.textContent).toContain('Other (other)')
+    expect(parent.textContent).toContain('/data/table')
+    update(rows)
+    expect(filter().value).toBe('addon:other')
+    update(rows.filter(row => row.id !== 3))
+    expect(filter().value).toBe('')
+    expect(items()).toHaveLength(3)
+    dispose()
+  })
+
+  it('同一路径的不同调用入口与旧身份可区分，单项撤销只提交该记录', () => {
+    const postMessage = vi.fn()
+    const section = new PermissionSection({ postMessage })
+    const parent = document.createElement('div')
+    const dispose = section.mount(parent)
+    const row = { operation: 'execute', source: '/notes/b.md', scope: 'note', scopePath: '/notes/b.md',
+      target: '/tools/multi', consumer: 'addon:example', kind: 'program', options: [] }
+    section.handleHostMessage({ kind: 'permissions.state', host: 'local', records: [
+      { ...row, id: 1 }, { ...row, id: 2, tool: 'draw', entryPath: '/bin/draw' },
+      { ...row, id: 3, tool: 'convert', entryPath: '/bin/convert' }, { ...row, id: 4, tool: 'draw', entryPath: '/bin/draw' },
+    ] })
+    const buttons = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-permission-target button')]
+    expect(new Set(buttons.map(b => b.getAttribute('aria-label'))).size).toBe(4)
+    expect(buttons[2].getAttribute('aria-label')).toContain('/bin/convert')
+    expect(parent.textContent).toContain('/tools/multi')
+    expect(parent.textContent).toContain('/bin/draw')
+    buttons[1].click()
+    expect(postMessage).toHaveBeenLastCalledWith({ kind: 'permissions.revoke', id: 2 })
     dispose()
   })
 
