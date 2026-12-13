@@ -11823,6 +11823,12 @@ export class WebviewSyncController {
     const currentFile = files?.currentFile()
     const fileIcon = currentFile?.querySelector<HTMLImageElement>('img.vsidian-file-kind-icon')
     const gitBadge = currentFile?.querySelector<HTMLElement>('.vsidian-file-git')
+    const graphRepo = files?.element.querySelector<HTMLElement>('header[data-repository]')?.dataset.repository
+    const repoSection = graphRepo ? files?.element.querySelector(`section[data-repository="${CSS.escape(graphRepo)}"]`) : null
+    // 提交菜单不依赖草稿是否为空，但在仓库忙碌或暂存检查尚未完成时禁用。
+    const remote = repoSection?.querySelector('button[data-action=commitMenu]:enabled')
+      ? repoSection.querySelector<HTMLButtonElement>('button[data-action=publish]:enabled, button[data-action=sync]:enabled')
+      : null
     const rootTitle = files?.element.querySelector<HTMLElement>('.vsidian-file-section-header .vsidian-file-root')
     const rootName = rootTitle?.querySelector<HTMLElement>('.vsidian-file-name')
     const workspaceFiles: PaintProbe['workspaceFiles'] = {
@@ -11833,6 +11839,8 @@ export class WebviewSyncController {
       scmGraphPainted: hitPaintedElement(files?.element.querySelector('.vsidian-scm-commit-row')),
       scmHashCopyPainted: hitPaintedElement(files?.element.querySelector('[data-action=copyHash]')),
       scmCodePainted: hitPaintedElement(files?.element.querySelector('.vsidian-scm-details code')),
+      scmRemoteReady: remote && hitPaintedElement(remote)
+        ? (remote.dataset.action === 'publish' ? 'publish' : 'sync') : undefined,
       scmPinned: hitPaintedElement(files?.element.querySelector('[data-action=pickRepo][aria-pressed=true]')),
       scmFiltered: hitPaintedElement(files?.element.querySelector('[data-action=pickBranch][aria-pressed=true]')),
       scmConflict: hitPaintedElement(files?.element.querySelector('.vsidian-scm-file[data-git=conflict]')),

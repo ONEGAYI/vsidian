@@ -21994,17 +21994,22 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await click('commit')
       await poll('原生 Git 以切换页签前的消息提交', () =>
         git(repo, 'log', '-1', '--format=%s') === 'docs: fixture' || undefined)
-      await waitViewState(file, v => v.paint?.workspaceFiles?.scmFilePainted === false && !!v.paint.workspaceFiles.scmGraphPainted)
+      await waitViewState(file, v => v.paint?.workspaceFiles?.scmFilePainted === false &&
+        !!v.paint.workspaceFiles.scmGraphPainted && v.paint.workspaceFiles.scmRemoteReady === 'publish')
       assert(git(repo, 'show', 'HEAD:正文.md') === '# Two', '新提交内容')
       await click('publish')
       const branch = git(repo, 'branch', '--show-current')
       await poll('发布到临时本地远程', () => git(remote, 'branch', '--list', branch).length > 0 || undefined)
+      // 远端分支已出现不代表图表已收到带上游的新版本。先等同一仓库的发布按钮
+      // 切换为可用的同步按钮，再执行阻塞扩展宿主的 clone / push，避免用旧版本拉取。
+      await waitViewState(file, v => v.paint?.workspaceFiles?.scmRemoteReady === 'sync')
       git(root, 'clone', '-b', branch, remote, other)
       await writeFile(nodePath.join(other,'incoming.txt'), 'incoming')
       git(other, 'add', '.')
       git(other, 'commit', '-m', 'incoming')
       git(other, 'push', 'origin', branch)
-      await working.status()
+      // 另一个副本只改变远端。本地 status 不会拉取它，反而会重启暂存检查，
+      // 在拉取按钮发出请求与宿主校验之间改变仓库版本。
       await click('pull')
       await poll('拉取另一个工作副本的提交', () => git(repo, 'log', '-1', '--format=%s') === 'incoming' || undefined)
       assert(await readFile(nodePath.join(repo, 'incoming.txt'), 'utf8') === 'incoming', '拉取的文件内容')
