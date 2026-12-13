@@ -103,6 +103,9 @@ vi.mock('vscode', async () => {
       textDocuments: io.documents, getConfiguration: () => ({ get: (_key: string, fallback: unknown) => fallback }),
       onDidChangeWorkspaceFolders: event, onDidSaveTextDocument: event, onDidChangeConfiguration: event,
       onDidCloseTextDocument: event, registerFileSystemProvider: event,
+      registerTextDocumentContentProvider: vi.fn<typeof vscode.workspace.registerTextDocumentContentProvider>(
+        () => ({ dispose: vi.fn() }),
+      ),
       onDidChangeTextDocument: (receive: (event: unknown) => void) => { io.documentChanges.push(receive); return event() },
     },
     EventEmitter: class { event = event; dispose() {} },
@@ -178,9 +181,9 @@ function fakePanel() {
 
 let provider: ReturnType<typeof createTextEditorProvider>
 type AddonPanelHandler = NonNullable<Parameters<typeof createTextEditorProvider>[6]>['handlePanelMessage']
-function fixture(withAddons: boolean | AddonPanelHandler = false) {
+function fixture(withAddons: boolean | AddonPanelHandler = false, subscriptions: vscode.Disposable[] = []) {
   const memento = { get: () => undefined, update: async () => {} }
-  const context = { workspaceState: memento, globalState: memento, subscriptions: [],
+  const context = { workspaceState: memento, globalState: memento, subscriptions,
     extensionUri: vscode.Uri.file(EXT_ROOT), globalStorageUri: vscode.Uri.file(STORE_ROOT),
     extension: { extensionKind: vscode.ExtensionKind.Workspace } } as unknown as vscode.ExtensionContext
   provider = createTextEditorProvider(context, undefined, undefined, undefined, undefined, undefined, withAddons ? {
@@ -283,6 +286,7 @@ beforeEach(() => {
   io.commands.clear()
   io.documents.length = 0
   io.documentChanges.length = 0
+  vi.mocked(vscode.workspace.registerTextDocumentContentProvider).mockClear()
   io.execute.mockReset().mockResolvedValue(undefined)
   io.stat.mockReset().mockResolvedValue({ type: 1 })
   io.writeFile.mockReset().mockResolvedValue(undefined)
@@ -308,6 +312,22 @@ afterEach(async () => {
 })
 
 describe('编辑器保活的代次边界', () => {
+  it('Git 空白对比侧只注册一次，由扩展订阅释放', async () => {
+    const subscriptions: vscode.Disposable[] = []
+    fixture(false, subscriptions)
+    const register = vi.mocked(vscode.workspace.registerTextDocumentContentProvider)
+    expect(register).toHaveBeenCalledOnce()
+    const [scheme, content] = register.mock.calls[0]
+    expect(scheme).toBe('vsidian-git-empty')
+    expect(await content.provideTextDocumentContent(vscode.Uri.from({ scheme, path: '/new.md' }),
+      {} as vscode.CancellationToken)).toBe('')
+    const registration = register.mock.results[0].value
+    expect(subscriptions).toContain(registration)
+    expect(registration.dispose).not.toHaveBeenCalled()
+    for (const item of subscriptions) item.dispose()
+    expect(registration.dispose).toHaveBeenCalledOnce()
+  })
+
   function holdHibernateCommitAck(page: ReturnType<typeof fakePanel>, link: ReturnType<typeof connectEditor>) {
     page.show(false)
     const probeId = page.probe()!.probeId
