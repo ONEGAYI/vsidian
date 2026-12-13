@@ -104,7 +104,7 @@ import * as vscode from 'vscode'
 import { WorkspaceFilesSidebar } from '../../src/host/workspaceFilesSidebar'
 import { WorkspaceFileGit } from '../../src/host/workspaceFileGit'
 import { openChange, openHistory } from '../../src/host/gitActions'
-import type { GitApi } from '../../src/host/workspaceFileGit'
+import type { Change, GitApi } from '../../src/host/workspaceFileGit'
 import { previewSourceImagePaths } from '../../src/host/previewSourceImages'
 import type { HostToWebview, WorkspaceFilesSnapshot } from '../../src/shared/protocol'
 import { isHostToWebview, isWebviewToHost } from '../../src/shared/protocol'
@@ -356,6 +356,112 @@ it.each(['stage','unstage','discard'] as const)('文件名 [ab].md 不能作为�
   expect(revert).not.toHaveBeenCalled()
   expect(a.clean).not.toHaveBeenCalled()
   expect(mock.error).toHaveBeenCalledOnce()
+})
+
+// 复用真实 Git 索引，只模拟宿主 API 可见的分组和写操作入口。
+async function withGitIndex(run: (fixture: {
+  git: (...args: string[]) => string
+  uri: (name: string) => vscode.Uri
+  start: (indexChanges: Change[], workingTreeChanges?: Change[]) => {
+    client: ReturnType<typeof mount>; status: ReturnType<typeof vi.fn>; commit: ReturnType<typeof vi.fn>
+  }
+}) => Promise<void>) {
+  const cwd = await mkdtemp(join(tmpdir(), 'vsidian-index-'))
+  const uri = (name: string) => makeUri(join(cwd, name))
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' }).trimEnd()
+  try {
+    git('init', '-q')
+    await writeFile(uri('a.md').fsPath, 'b.md')
+    await writeFile(uri('b.md').fsPath, 'original')
+    git('add', '.')
+    git('commit', '-qm', 'base')
+    const start = (indexChanges: Change[], workingTreeChanges: Change[] = []) => {
+      mock.trusted = true
+      const event = () => ({ dispose() {} })
+      const repo = { rootUri: makeUri(cwd), inputBox: { value: '' }, status: vi.fn(), commit: vi.fn(),
+        state: { onDidChange: event, indexChanges, workingTreeChanges, mergeChanges: [], remotes: [] },
+        getRefs: async () => [] }
+      const api = { git: { path: 'git' }, repositories: [repo], getRepository: () => repo,
+        onDidOpenRepository: event, onDidCloseRepository: event }
+      mock.git.mockReturnValue({ activate: async () => ({ enabled: true, getAPI: () => api }) })
+      const client = mount()
+      client.request({ kind: 'workspaceFiles.scm', action: 'git' })
+      return { client, status: repo.status, commit: repo.commit }
+    }
+    await run({ git, uri, start })
+  } finally { await rm(cwd, { recursive: true, force: true }) }
+}
+
+it('旧宿主 separate：提交前补查同名未跟踪项，复核原始状态条数', () => withGitIndex(async ({ git, uri, start }) => {
+  mock.untrackedMode = 'separate'
+  mock.statusLimit = 5
+  git('rm', '--cached', 'a.md', 'b.md')
+  const { client, status, commit } = start(['a.md', 'b.md'].map(name => ({ uri: uri(name), status: 2 })))
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(2))
+  const { id: repo, revision, changes } = client.snapshot()!.scm!.repos[0]
+  expect(changes).toHaveLength(4)
+  status.mockResolvedValueOnce(undefined).mockImplementationOnce(() => writeFile(uri('z.md').fsPath, 'new'))
+  client.request({ kind:'workspaceFiles.scm', action:'draft', repo, base:0, previous:'', text:'late' })
+  client.request({ kind:'workspaceFiles.scm', action:'commit', repo, revision, text:'late' })
+  await vi.waitFor(() => expect(status).toHaveBeenCalledTimes(2))
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos[0].busy).toBe(false))
+  expect(git('status', '--porcelain', '-uall').split('\n')).toEqual(['D  a.md','D  b.md','?? a.md','?? b.md','?? z.md'])
+  expect(commit).not.toHaveBeenCalled()
+}))
+
+it.each(['mixed', 'separate'])('Git 状态截断：暂存删除与同名未跟踪是两条记录（%s）', async mode => {
+  mock.untrackedMode = mode
+  mock.statusLimit = 3
+  const { client, repositories: [a, b] } = scmFixture()
+  // Git 截取 D a、D b、?? a；其后的 ?? b、?? z 不在 API 快照内。
+  const [first, second] = a.state.workingTreeChanges
+  a.state.indexChanges = [first, second].map(({ uri }) => ({ uri, status: 2 }))
+  const untracked = [{ uri: first.uri, status: 7 }]
+  a.state.workingTreeChanges = mode === 'mixed' ? untracked : []
+  if (mode === 'separate') {
+    Object.assign(a.state, { untrackedChanges: untracked })
+    Object.assign(b.state, { untrackedChanges: [] })
+  }
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos).toHaveLength(2))
+  const { id: repo, revision, incomplete } = client.snapshot()!.scm!.repos[0]
+  client.request({ kind:'workspaceFiles.scm', action:'draft', repo, base:0, previous:'', text:'partial' })
+  client.request({ kind:'workspaceFiles.scm', action:'commit', repo, revision, text:'partial' })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos[0].busy).toBe(false))
+  expect(a.commit).not.toHaveBeenCalled()
+  expect(incomplete).toBe(true)
+  expect(client.snapshot()?.scm?.count).toBeUndefined()
+  expect(client.snapshot()?.scm?.repos[0].draft).toBe('partial')
+})
+
+it('Git 状态上限：MM 与另一未跟踪文件仅占两条，分组虽有三行仍可提交', async () => {
+  mock.statusLimit = 3
+  const { client, repositories: [a] } = scmFixture()
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(4))
+  const { id: repo, revision, incomplete } = client.snapshot()!.scm!.repos[0]
+  expect(incomplete).toBe(false)
+  client.request({ kind:'workspaceFiles.scm', action:'draft', repo, base:0, previous:'', text:'staged' })
+  client.request({ kind:'workspaceFiles.scm', action:'commit', repo, revision, text:'staged' })
+  await vi.waitFor(() => expect(a.commit).toHaveBeenCalledOnce())
+})
+
+it('提交前再次刷新时出现与暂存删除同名的未跟踪项，按原始状态上限拦截', async () => {
+  mock.statusLimit = 2
+  const { client, repositories: [a] } = scmFixture()
+  const staged = a.state.indexChanges[0]
+  staged.status = 2
+  a.state.workingTreeChanges.length = 0
+  a.status.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+    a.state.workingTreeChanges.push({ uri: staged.uri, status: 7 })
+  })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos).toHaveLength(2))
+  const { id: repo, revision, incomplete } = client.snapshot()!.scm!.repos[0]
+  expect(incomplete).toBe(false)
+  client.request({ kind:'workspaceFiles.scm', action:'draft', repo, base:0, previous:'', text:'late' })
+  client.request({ kind:'workspaceFiles.scm', action:'commit', repo, revision, text:'late' })
+  await vi.waitFor(() => expect(a.status).toHaveBeenCalledTimes(2))
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos[0].busy).toBe(false))
+  expect(a.commit).not.toHaveBeenCalled()
 })
 
 it('Git 变更上限：未证明列表完整前隐藏角标且阻止智能提交', async () => {

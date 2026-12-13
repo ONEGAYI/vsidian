@@ -1,6 +1,7 @@
 import * as vscode from 'vscode'
 import { execFile } from 'node:child_process'
 import { dirname, join } from 'node:path'
+import { t } from '../shared/i18n'
 import type { WorkspaceFilesSnapshot, WorkspaceGitState } from '../shared/protocol'
 
 // vscode.git API v1，取两个宿主版本共用的子集。文件树只读快照，写操作仅由源代码管理页发起。
@@ -88,10 +89,30 @@ export async function stillUntracked(api: GitApi, repo: Repository, path: string
   return paths.has(path)
 }
 
-// API v1 不公开 didHitLimit；到达上限时截断与刚好相等不可区分，不能拿子集做整库提交。
-export function atStatusLimit(repo: Repository, files: number) {
+// Git 在拆分分组之前截断。MM、RM 各是一条，D 与同名 ?? 却是两条；
+// API v1 不公开 didHitLimit，恰好达到上限也不能证明状态完整。
+export function atStatusLimit(repo: Repository, separateCount = repo.state.untrackedChanges?.length ?? 0) {
   const limit = vscode.workspace.getConfiguration('git', repo.rootUri).get<number>('statusLimit', 10000)
-  return limit > 0 && files >= limit
+  if (limit <= 0) return false
+  const { indexChanges, workingTreeChanges, mergeChanges } = repo.state
+  let count = indexChanges.length + mergeChanges.length + separateCount
+  if (count + workingTreeChanges.length < limit) return false
+  const path = (c: Change) => (c.renameUri ?? c.uri).toString()
+  const staged = new Set(indexChanges.map(path))
+  for (const change of workingTreeChanges) {
+    if (change.status === 7 || change.status === 8 || !staged.has(path(change))) count++
+  }
+  return count >= limit
+}
+
+// 旧宿主 separate 组不在 API 中。提交前重新读取，不能复用确认弹窗之前的补查结果。
+export async function legacySeparateCount(api: GitApi, repo: Repository) {
+  const config = vscode.workspace.getConfiguration('git', repo.rootUri)
+  if (repo.state.untrackedChanges !== undefined || config.get('untrackedChanges') !== 'separate' ||
+      config.get<number>('statusLimit', 10000) <= 0) return
+  if (!api.git?.path || !vscode.workspace.isTrusted || repo.rootUri.scheme !== 'file') throw new Error(t('scm.incomplete'))
+  const paths = await gitPaths(api.git.path, repo.rootUri.fsPath, { untracked: new AbortController().signal })
+  return paths.size
 }
 
 /** 文件栏打开期间共享一份索引。目录从变更路径向上聚合，和树是否展开无关。 */
@@ -191,7 +212,7 @@ export class WorkspaceFileGit implements vscode.Disposable {
       for (const change of workingTreeChanges) record(change)
       for (const change of mergeChanges) record(change, 'conflict')
       this.totals.set(repo, (mode === 'separate' && untrackedChanges === undefined) ||
-        atStatusLimit(repo, files.size) ? undefined : files.size)
+        atStatusLimit(repo) ? undefined : files.size)
       // 1.82.3 的 separate 组既不在 workingTreeChanges 中，也未暴露给 API v1。
       // 新 API 的空数组是权威结果。不要用「不在变更列表」猜测 U。
       const binary = this.api?.git?.path
@@ -209,7 +230,7 @@ export class WorkspaceFileGit implements vscode.Disposable {
             if (!this.changes.has(path)) this.mark(path, 'untracked')
           }
           this.extra.set(repo, entries)
-          this.totals.set(repo, atStatusLimit(repo, files.size) ? undefined : files.size)
+          this.totals.set(repo, atStatusLimit(repo, entries.length) ? undefined : files.size)
           this.refresh()
         }).catch(() => { /* 旧查询被替换或 Git 不可用时，保留内置快照中的确定状态。 */ })
       }

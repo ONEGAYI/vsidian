@@ -2,7 +2,7 @@ import * as vscode from 'vscode'
 import { basename, isAbsolute, relative, sep } from 'node:path'
 import { t } from '../shared/i18n'
 import type { ChangeRow, HistoryFile, RepoAction } from '../shared/sourceControl'
-import { atStatusLimit, stillUntracked, type GitApi, type Repository } from './workspaceFileGit'
+import { atStatusLimit, legacySeparateCount, stillUntracked, type GitApi, type Repository } from './workspaceFileGit'
 import { readIndexVersions } from './gitHistory'
 
 export function inside(root: vscode.Uri, file: vscode.Uri) {
@@ -192,22 +192,20 @@ export async function commitChanges(ctx: ActionContext, message: string, amend: 
   const original = scope(index())
   const versions = await indexedVersions(repo, api)
   const checkIndex = async (restaged: string[] = []) => {
-    const latest = await indexedVersions(repo, api)
+    const [latest, separateCount] = await Promise.all([indexedVersions(repo, api), legacySeparateCount(api, repo)])
     if (latest.size !== versions.size) changed()
     for (const [path, version] of versions) {
       if (restaged.includes(path)) versions.set(path, latest.get(path) ?? changed())
       else if (latest.get(path) !== version) changed()
     }
-    assertReady()
+    assertReady(separateCount)
   }
   const inRepo = (uri: vscode.Uri) => inside(repo.rootUri, uri) && api.getRepository(uri)?.rootUri.toString() === repo.rootUri.toString()
-  const assertReady = () => {
+  const assertReady = (separateCount?: number) => {
     verify()
     if (head !== repo.state.HEAD?.commit || repo.state.mergeChanges.length || repo.state.rebaseCommit ||
         currentDraft() !== message || original !== scope(index())) changed()
-    const paths = new Set([...index(), ...repo.state.workingTreeChanges, ...(repo.state.untrackedChanges ?? [])]
-      .map(c => (c.renameUri ?? c.uri).toString()))
-    if (atStatusLimit(repo, paths.size)) throw new Error(t('scm.incomplete'))
+    if (atStatusLimit(repo, separateCount)) throw new Error(t('scm.incomplete'))
     if (vscode.workspace.textDocuments.some(doc => inRepo(doc.uri) && pending(doc.uri))) throw new Error(t('scm.dirty'))
   }
   assertReady()

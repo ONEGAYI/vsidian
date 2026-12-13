@@ -114,8 +114,7 @@ function targetRows(git: WorkspaceFileGit, repo: Repository, canTrash: (uri: vsc
   for (const c of repo.state.workingTreeChanges) add(c, 'work')
   const separate = git.separate(repo)
   for (const c of separate ?? []) add(c, 'untracked')
-  const count = new Set([...targets.values()].map(f => f.uri.toString())).size
-  return { targets, incomplete: (mode === 'separate' && !separate) || atStatusLimit(repo, count) }
+  return { targets, incomplete: (mode === 'separate' && !separate) || atStatusLimit(repo, separate?.length) }
 }
 
 /** 每个工作区一份。只在有可见 Git 页的情况下读历史；旧查询的回执不能替换新的仓库。 */
