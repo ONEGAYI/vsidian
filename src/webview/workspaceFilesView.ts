@@ -1,6 +1,6 @@
 import {
   isWorkspaceFileAction, WORKSPACE_FILE_ACTIONS, type WorkspaceFileAction,
-  type WorkspaceFileEntry, type WorkspaceFileTab, type WorkspaceFilesRequest, type WorkspaceFilesSnapshot,
+  type WorkspaceFileEntry, type WorkspaceFileTab, type WorkspaceFilesRequest, type WorkspaceFilesSnapshot, type WorkspaceGitState,
 } from '../shared/protocol'
 import { buildMenuModel, PLAIN_MENU_LINE, type MenuItemDescriptor } from '../shared/contextMenu'
 import type { MessageKey } from '../shared/locales/en'
@@ -15,10 +15,12 @@ const FILE_DRAG_TYPE = 'application/vnd.vsidian.workspace-file'
 // 打开另一文档会换 webview。给原按钮留出常规 500ms 双击窗口及事件余量，
 // 让 Chromium 的 dblclick 在换页前决定是否保留，避免第二击落到移位后的树行。
 const FILE_CLICK_WAIT_MS = 550
-// 16px 线框图标槽；目录用展开箭头单独表达开合态。
+const GIT_BADGES: Record<WorkspaceGitState, string> = {
+  modified: 'M', stagedModified: 'M', added: 'A', deleted: 'D', stagedDeleted: 'D',
+  renamed: 'R', untracked: 'U', conflict: '!', ignored: '',
+}
+// 工具栏和目录箭头沿用 16px 线框图标；文件类型使用独立的彩色图标集。
 const FILE_ICONS = {
-  file: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M8 13h8 M8 17h6',
-  folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
   chevron: 'm10 6 6 6-6 6',
   filePlus: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M12 11v7 M8.5 14.5h7',
   folderPlus: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M12 10v7 M8.5 13.5h7',
@@ -51,6 +53,8 @@ function actionButton(key: keyof typeof FILE_ICONS, label: MessageKey, action: (
 interface FileRow {
   element: HTMLLIElement
   button: HTMLButtonElement
+  glyph: HTMLImageElement
+  badge?: HTMLSpanElement
   name: HTMLSpanElement
   detail?: HTMLSpanElement
   manage?: HTMLButtonElement
@@ -105,6 +109,8 @@ export class WorkspaceFilesView {
   private readonly status: HTMLElement
   private readonly tabRows = new Map<string, FileRow>()
   private readonly treeRows = new Map<string, FileRow>()
+  private paintIcon?: typeof import('./workspaceFileIcons').paintFileIcon
+  private iconsLoading = false
   private hovered: FileRow | undefined
   private pendingOpen: { row: FileRow; timer: ReturnType<typeof setTimeout> } | undefined
   private dragSource: FileRow | undefined
@@ -168,6 +174,17 @@ export class WorkspaceFilesView {
 
   apply(snapshot: WorkspaceFilesSnapshot): void {
     this.lastSnapshotOpen = snapshot.open
+    if (snapshot.open && !this.paintIcon && !this.iconsLoading) {
+      this.iconsLoading = true
+      void import('./workspaceFileIcons').then(({ paintFileIcon }) => {
+        this.paintIcon = paintFileIcon
+        for (const rows of [this.tabRows, this.treeRows]) {
+          for (const { glyph, tab, kind } of rows.values()) {
+            paintFileIcon(glyph, tab.name, kind, 'expanded' in tab && tab.expanded)
+          }
+        }
+      }).catch(error => console.warn('Great Icons', error)).finally(() => { this.iconsLoading = false })
+    }
     this.element.inert = !snapshot.open
     if (!snapshot.open) {
       this.cancelFileClick()
@@ -331,13 +348,15 @@ export class WorkspaceFilesView {
       if (!directory) chevron.classList.add('vsidian-file-chevron-spacer')
       button.append(chevron)
     }
-    const glyph = icon(directory ? 'folder' : 'file')
+    const glyph = document.createElement('img')
+    glyph.alt = ''
+    glyph.draggable = false
     glyph.classList.add('vsidian-file-kind-icon')
     const name = document.createElement('span')
     name.className = 'vsidian-file-name'
     button.append(glyph, name)
     element.append(button)
-    const row: FileRow = { element, button, name, kind, tab }
+    const row: FileRow = { element, button, glyph, name, kind, tab }
     button.addEventListener('click', event => this.activateRow(row, event))
     if (!kind || kind === 'file') button.addEventListener('dblclick', () => {
       this.cancelFileClick()
@@ -461,9 +480,13 @@ export class WorkspaceFilesView {
   private acceptsDrop(row: FileRow): boolean {
     const entry = row.tab
     const source = this.dragSource?.tab
-    return !!source && 'kind' in source && !!source.move && !this.element.inert &&
-      'kind' in entry && (entry.kind === 'root' || entry.kind === 'folder') &&
-      !entry.unreadable && entry.move?.scope === source.move.scope && entry.move.directory !== source.move.directory
+    if (!source || !('kind' in source) || !source.move || this.element.inert ||
+        !('kind' in entry) || entry.kind === 'file' || entry.unreadable || entry.move?.scope !== source.move.scope) return false
+    const from = source.move.directory
+    const to = entry.move.directory
+    if (source.kind === 'file') return to !== from
+    const parent = from.slice(0, from.lastIndexOf('/')) || '/'
+    return to !== from && to !== parent && !to.startsWith(from + '/')
   }
 
   private highlightDrop(row?: FileRow): void {
@@ -481,9 +504,10 @@ export class WorkspaceFilesView {
   private updateRow(row: FileRow, tab: WorkspaceFileTab | WorkspaceFileEntry, entry?: WorkspaceFileEntry): void {
     const { element, button, name } = row
     if (row.tab.previewKind !== tab.previewKind) closeHoverPopupIfAnchorWithin(element)
-    if (entry) element.style.paddingInlineStart = `${Math.min(entry.level, 8) * 12}px`
-    if (entry?.kind === 'file') button.draggable = entry.move !== undefined
-    if (!entry) {
+    if (entry) {
+      element.style.paddingInlineStart = `${Math.min(entry.level, 8) * 12}px`
+      button.draggable = entry.kind !== 'root' && !!entry.move && entry.actions.includes('rename')
+    } else {
       button.classList.toggle('vsidian-file-preview-tab', tab.isPreview === true)
       if (row.close && row.tab.name !== tab.name) {
         bindLocaleAttrs(row.close, 'workspaceFiles.closeTab', { name: tab.name })
@@ -495,17 +519,19 @@ export class WorkspaceFilesView {
     if (tab.detail) button.dataset.tooltip = entry ? tab.detail : `${tab.name} · ${tab.detail}`
     else delete button.dataset.tooltip
     if (name.textContent !== tab.name) name.textContent = tab.name
+    this.paintIcon?.(row.glyph, tab.name, entry?.kind, entry?.expanded)
     if (!entry && tab.detail) {
       if (!row.detail) {
         row.detail = document.createElement('span')
         row.detail.className = 'vsidian-file-detail'
-        button.append(row.detail)
+        button.insertBefore(row.detail, row.badge ?? null)
       }
       if (row.detail.textContent !== tab.detail) row.detail.textContent = tab.detail
     } else {
       row.detail?.remove()
       row.detail = undefined
     }
+    this.updateGit(row, tab.git)
     if (entry && entry.actions.length > 0) {
       if (!row.manage) {
         row.manage = actionButton('more', 'workspaceFiles.manage', () => this.send({ kind: 'workspaceFiles.manage', id: tab.id }), tab.name)
@@ -528,5 +554,28 @@ export class WorkspaceFilesView {
       row.status = undefined
     }
     row.tab = tab
+  }
+
+  private updateGit(row: FileRow, git: WorkspaceGitState | undefined): void {
+    const { button } = row
+    if (button.dataset.git === git) return
+    row.badge?.remove()
+    row.badge = undefined
+    if (!git) {
+      delete button.dataset.git
+      button.removeAttribute('aria-description')
+      return
+    }
+    button.dataset.git = git
+    const directory = row.kind === 'root' || row.kind === 'folder'
+    const label: MessageKey = directory && git !== 'ignored' ? 'workspaceFiles.git.contains' : `workspaceFiles.git.${git}`
+    button.setAttribute('aria-description', t(label))
+    if (git === 'ignored') return
+    row.badge = document.createElement('span')
+    row.badge.className = 'vsidian-file-git'
+    row.badge.setAttribute('aria-hidden', 'true')
+    row.badge.textContent = directory ? '●' : GIT_BADGES[git]
+    bindLocale(row.badge, 'data-tooltip', label)
+    button.append(row.badge)
   }
 }

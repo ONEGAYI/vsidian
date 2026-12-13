@@ -9,6 +9,7 @@ import {
   type WorkspaceFileEntry, type WorkspaceFilesLayout, type WorkspaceFilesRequest, type WorkspaceFilesSnapshot,
 } from '../shared/protocol'
 import { classifyLocalRefContentKind } from '../shared/refContent'
+import { WorkspaceFileGit } from './workspaceFileGit'
 
 const OPEN_KEY = 'vsidian.workspaceFiles.open'
 const LAYOUT_KEY = 'vsidian.workspaceFiles.layout'
@@ -144,6 +145,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
   private readonly listings = new Map<string, Promise<[string, vscode.FileType][]>>()
   private lastDocument: string | undefined
   private subscriptions: vscode.Disposable | undefined
+  private git?: WorkspaceFileGit
   private refreshTimer: ReturnType<typeof setTimeout> | undefined
   private actionPending = false
 
@@ -324,7 +326,9 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
   private startWatching(): void {
     if (this.subscriptions) return
     const watcher = vscode.workspace.createFileSystemWatcher('**/*', false, true, false)
+    this.git = new WorkspaceFileGit(() => this.scheduleRefresh())
     this.subscriptions = vscode.Disposable.from(
+      this.git,
       watcher,
       watcher.onDidCreate(uri => this.invalidate(uri)),
       watcher.onDidDelete(uri => this.invalidate(uri)),
@@ -343,6 +347,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
 
   private stopWatching(): void {
     this.subscriptions?.dispose()
+    this.git = undefined
     this.subscriptions = undefined
     clearTimeout(this.refreshTimer)
     this.refreshTimer = undefined
@@ -441,6 +446,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     if (generation !== client.generation || this.clients.get(client.panel) !== client || !client.panel.visible) return
     if (this.groupOf(client) !== group) return this.scheduleRefresh()
     snapshot.entries = trees.flat()
+    this.git?.decorate(snapshot, targets)
     snapshot.canCreate = roots.some(root => isWritable(root.uri))
     if (client.revealOnRender) {
       snapshot.revealCurrent = true
@@ -464,7 +470,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
       detail: vscode.workspace.asRelativePath(uri), current: kind === 'file' && sameUri(uri, current) }
     if (row.actions.includes(kind === 'file' ? 'rename' : 'createFile')) {
       const directory = kind === 'file' ? parentOf(uri) : uri
-      row.move = { scope: originOf(directory), directory: JSON.stringify([pathIdentity(directory), directory.query, directory.fragment]) }
+      row.move = { scope: originOf(directory), directory: pathIdentity(directory) }
     }
     if (kind === 'file') {
       row.previewKind = previewKindOf(uri)
@@ -588,7 +594,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
       await this.runFileAction(client, request.id, request.action)
       return
     }
-    if (request.kind === 'workspaceFiles.move') return this.moveFile(client, request.id, request.directoryId)
+    if (request.kind === 'workspaceFiles.move') return this.moveEntry(client, request.id, request.directoryId)
     const target = client.targets.get(request.id)
     if (!target) return
     const isDirectory = target.kind === 'folder' || target.kind === 'root'
@@ -758,12 +764,13 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     await this.applyRename(target.uri, uri)
   }
 
-  private async moveFile(client: Client, id: string, directoryId: string): Promise<void> {
+  private async moveEntry(client: Client, id: string, directoryId: string): Promise<void> {
     const source = client.targets.get(id)
     const directory = client.targets.get(directoryId)
-    if (source?.kind !== 'file' || (directory?.kind !== 'folder' && directory?.kind !== 'root') ||
+    if ((source?.kind !== 'file' && source?.kind !== 'folder') || (directory?.kind !== 'folder' && directory?.kind !== 'root') ||
         !sameOrigin(source.uri, directory.uri) || sameUri(parentOf(source.uri), directory.uri) ||
-        !this.fileActions(source).includes('rename') || !isWritable(directory.uri)) return
+        (source.kind === 'folder' && contains(source.uri, directory.uri)) ||
+        !this.fileActions(source, this.physicalRootsForSnapshot()).includes('rename') || !isWritable(directory.uri)) return
     const fromRoot = vscode.workspace.getWorkspaceFolder(source.uri)?.uri
     const toRoot = vscode.workspace.getWorkspaceFolder(directory.uri)?.uri
     if (!fromRoot || !toRoot) return
@@ -771,8 +778,9 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     if (!sameUri(parentOf(to), directory.uri)) return
     await this.requireMissing(to, source.name)
     // 查重的异步间隙也可能更换祖先目录；把实际路径复核放在写入前。
-    await Promise.all([
-      verifyTreePath(source.uri, vscode.FileType.File, fromRoot),
+    const [physical] = await Promise.all([
+      source.kind === 'folder' ? readPhysicalRoots() : undefined,
+      verifyTreePath(source.uri, source.kind === 'folder' ? vscode.FileType.Directory : vscode.FileType.File, fromRoot),
       verifyTreePath(directory.uri, vscode.FileType.Directory, toRoot),
     ])
 
@@ -784,10 +792,10 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
       return currentRoot !== undefined && sameUri(root, currentRoot)
     }
     if (!this.open || !client.panel.active || this.clients.get(client.panel) !== client ||
-        currentSource?.kind !== 'file' || !sameUri(currentSource.uri, source.uri) ||
+        currentSource?.kind !== source.kind || !sameUri(currentSource.uri, source.uri) ||
         currentDirectory?.kind !== directory.kind || !sameUri(currentDirectory.uri, directory.uri) ||
         !inSameRoot(source.uri, fromRoot) || !inSameRoot(directory.uri, toRoot) ||
-        !this.fileActions(source).includes('rename') || !isWritable(directory.uri)) return
+        !this.fileActions(source, physical).includes('rename') || !isWritable(directory.uri)) return
     await this.applyRename(source.uri, to)
     this.expandDirectory(directory.uri)
   }
@@ -801,6 +809,13 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     const edit = new vscode.WorkspaceEdit()
     edit.renameFile(from, to, { overwrite: false })
     if (!await vscode.workspace.applyEdit(edit)) throw vscode.FileSystemError.Unavailable(from)
+    // 同一目录的展开状态随移动/改名迁移，不把旧目录的枚举缓存带过去。
+    const prefix = from.toString()
+    for (const [key, expanded] of [...this.expandedFolders]) {
+      if (key !== prefix && !key.startsWith(prefix + '/')) continue
+      this.expandedFolders.delete(key)
+      this.expandedFolders.set(to.toString() + key.slice(prefix.length), expanded)
+    }
     this.invalidate(from)
     this.invalidate(to)
     this.scheduleRefresh()

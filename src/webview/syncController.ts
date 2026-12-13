@@ -11738,11 +11738,16 @@ export class WebviewSyncController {
     const files = this.workspaceFilesView
     const fileMenu = this.workspaceFilesMenuEntry ? this.contextMenuEl : undefined
     const previewTab = files?.previewTabName()
+    const currentFile = files?.currentFile()
+    const fileIcon = currentFile?.querySelector<HTMLImageElement>('img.vsidian-file-kind-icon')
+    const gitBadge = currentFile?.querySelector<HTMLElement>('.vsidian-file-git')
     const workspaceFiles: PaintProbe['workspaceFiles'] = {
       snapshotOpen: files?.snapshotOpen,
       togglePainted: hitPaintedElement(this.workspaceFilesToggleBtn),
       panelPainted: hitPaintedElement(files?.header),
-      currentFilePainted: hitPaintedElement(files?.currentFile()),
+      currentFilePainted: hitPaintedElement(currentFile),
+      currentIconPainted: !!fileIcon?.naturalWidth && hitPaintedElement(fileIcon),
+      currentGitBadge: !gitBadge ? '' : hitPaintedElement(gitBadge) ? gitBadge.textContent ?? '' : undefined,
       treeActionsPainted: files?.treeActions.every(button => hitPaintedElement(button)) ?? false,
       menuPainted: hitPaintedElement(fileMenu, fileMenu),
       menuExportPainted: hitPaintedElement(fileMenu?.querySelector<HTMLElement>('[data-vsidian-command="exportMarkdown"]')),

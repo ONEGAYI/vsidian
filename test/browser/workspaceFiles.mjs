@@ -14,8 +14,8 @@ await build({ entryPoints: [path.join(root, 'test/browser/workspaceFilesFixture.
 const createActions = ['createFile', 'createFolder']
 const folderActions = [...createActions, 'exportMarkdown']
 const fileActions = ['rename', 'trash']
-const rootMove = { scope: 'file://', directory: 'root' }
-const folderMove = { ...rootMove, directory: 'folder' }
+const rootMove = { scope: 'file://', directory: '/root' }
+const folderMove = { ...rootMove, directory: '/root/资料' }
 const folder = { id: 'folder', name: '资料', level: 1, kind: 'folder', expanded: false, actions: [...folderActions, ...fileActions], move: folderMove }
 const file = { id: 'current', name: '随记.md', level: 1, kind: 'file', current: true, actions: fileActions, previewKind: 'markdown', move: rootMove }
 const child = { id: 'child', name: '参考文献.md', level: 2, kind: 'file', actions: fileActions, previewKind: 'markdown', move: folderMove }
@@ -98,11 +98,71 @@ try {
     (await page.locator('.vsidian-toolbar').boundingBox()).height)
 
   const dir = tree.getByRole('button', { name: '资料', exact: true })
+  const changed = [
+    entries[0], { ...folder, git: 'modified' }, { ...file, git: 'modified' },
+    ...['样本.schema.json', '图.excalidraw.md', '研究.canvas', '索引.base', '参考资料.pdf', '原始照片.JPG', '未知.xyzzy']
+      .map((name, index) => ({ ...file, name, id: 'sample-' + index, current: false, git: index === 0 ? 'untracked' : undefined })),
+  ]
+  await state(true, changed, [{ ...tabs[0], git: 'modified' }, { ...tabs[1], git: 'modified' }])
+  await page.waitForFunction(() => {
+    const icons = [...document.querySelectorAll('.vsidian-file-tree img.vsidian-file-kind-icon')]
+    return icons.length === 10 && icons.every(img => img.complete && img.naturalWidth > 0)
+  }, undefined, { timeout: 3000 })
+  const iconIds = () => tree.locator('img.vsidian-file-kind-icon').evaluateAll(images => images.map(img => {
+    const box = img.getBoundingClientRect()
+    return box.width === 16 && box.height === 16 && !img.draggable ? img.dataset.icon : null
+  }))
+  const glyphs = await iconIds()
+  assert.equal(new Set(glyphs).size, 10)
+  assert.deepEqual(glyphs.slice(2), ['_f_markdown', '_f_json', '_f_excalidraw', '_f_graphviz', '_f_database', '_f_pdf', '_f_image', '_file'])
+  await page.mouse.move(480, 500)
+  for (const light of [false, true]) {
+    const color = light ? 'rgb(117, 110, 0)' : 'rgb(225, 192, 100)'
+    await page.evaluate(({ light, color }) => {
+      const s = document.body.style
+      s.setProperty('--vscode-gitDecoration-modifiedResourceForeground', color)
+      s.setProperty('--vscode-gitDecoration-untrackedResourceForeground', light ? '#14733b' : '#73c991')
+      s.setProperty('--vscode-sideBar-background', light ? '#f9f9fb' : '#242424')
+      s.setProperty('--vscode-sideBar-foreground', light ? '#222' : '#ddd')
+      s.setProperty('--vscode-descriptionForeground', light ? '#565656' : '#aaa')
+    }, { light, color })
+    assert.equal(await dir.locator('.vsidian-file-name').evaluate(el => getComputedStyle(el).color), color)
+    assert.equal(await current.locator('.vsidian-file-name').evaluate(el => getComputedStyle(el).color), 'rgb(255, 255, 255)')
+    assert.deepEqual(await tree.locator('.vsidian-file-git').allTextContents(), ['●', 'M', 'U'])
+    assert.deepEqual(await left.locator('.vsidian-file-opened .vsidian-file-git').allTextContents(), ['M', 'M'])
+    assert.ok(await left.locator('.vsidian-file-git').evaluateAll(items => items.every(el => {
+      const r = el.getBoundingClientRect()
+      return r.width > 0 && r.right <= el.parentElement.getBoundingClientRect().right &&
+        el.closest('.vsidian-file-row').getBoundingClientRect().right - r.right <= 10 &&
+        el.parentElement.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+    })))
+    await page.screenshot({ path: path.join(path.dirname(output), 'file-icons-' + (light ? 'light' : 'dark') + '.jpg'),
+      quality: 88, clip: { x: 0, y: 0, width: 280, height: 440 } })
+  }
+  await current.hover()
+  assert.ok(await current.evaluate(el => {
+    const badge = el.querySelector('.vsidian-file-git').getBoundingClientRect()
+    const action = el.parentElement.querySelector('.vsidian-file-action')
+    const box = action.getBoundingClientRect()
+    return badge.right <= box.left && action.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+  }), '悬停时管理按钮不挡住状态')
+  await page.evaluate(() => {
+    for (const name of [...document.body.style]) {
+      if (name.startsWith('--vscode-')) document.body.style.removeProperty(name)
+    }
+  })
+  const moreStates = ['ignored', 'added', 'renamed', 'deleted', 'stagedDeleted', 'conflict', 'stagedModified']
+  await state(true, [entries[0], ...moreStates.map((git, i) => ({ ...changed[i + 3], git }))])
+  assert.deepEqual(await tree.locator('.vsidian-file-git').allTextContents(), ['A', 'R', 'D', 'D', '!', 'M'])
+  assert.equal(await tree.locator('[data-git="ignored"]').getAttribute('aria-description'), zhCn['workspaceFiles.git.ignored'])
+  await state(true, entries)
+  assert.equal(await left.locator('.vsidian-file-git').count(), 0)
   await dir.focus()
   await page.keyboard.press('Enter')
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.activate', id: 'folder' })
   await state(true, [entries[0], { ...folder, expanded: true }, child, file])
   assert.equal(await dir.getAttribute('aria-expanded'), 'true')
+  assert.notEqual((await iconIds())[1], glyphs[1], '原地切换文件夹图标')
   assert.equal(await dir.evaluate(el => el === document.activeElement), true, '刷新不得打断键盘导航')
   await tree.getByRole('button', { name: '参考文献.md', exact: true }).click()
   await waitMessage({ kind: 'workspaceFiles.activate', id: 'child', mode: 'preview' })
@@ -552,6 +612,19 @@ try {
   assert.equal((await moveRequests()).length, 2, '不移动到原目录、文件，或响应外部拖放与取消手势')
   assert.equal(await tree.locator('.vsidian-file-drop-target').count(), 0)
   console.log('[PASS] 鼠标拖文件到子目录或根；落点着色，取消和无效目标不提交')
+
+  const archive = { ...folder, id: 'archive', name: '归档', move: { ...rootMove, directory: '/root/归档' } }
+  const sub = { ...folder, id: 'sub', name: '子级', level: 2, move: { ...rootMove, directory: '/root/资料/子级' } }
+  await state(true, [entries[0], { ...folder, expanded: true }, sub, archive])
+  for (const dest of [rootRow, tree.getByRole('button', { name: '子级', exact: true })]) {
+    await drag(dir, dest)
+    assert.equal(await tree.locator('.vsidian-file-drop-target').count(), 0)
+    await page.mouse.up()
+  }
+  assert.equal((await moveRequests()).length, 2)
+  await drag(dir, tree.getByRole('button', { name: '归档', exact: true }))
+  await page.mouse.up()
+  await waitMessage({ kind: 'workspaceFiles.move', id: folder.id, directoryId: archive.id })
 
   await state(true, entries, [tabs[0], { ...tabs[1], isPreview: true }])
   const previewTab = opened.getByRole('button', { name: /^草稿\.md/ })

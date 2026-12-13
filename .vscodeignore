@@ -64,6 +64,9 @@ media/vsidian-icon.png
 # 快速操作图标的 SVG/PNG 制作源仅存仓库；CSS 引用的 SVG 经 esbuild 进入 out/webview/assets。
 media/quick-actions/**
 
+# 文件图标经动态导入进入 out/webview/chunks；原始许可随包保留。
+media/great-icons/theme.json
+
 # 样式参考独立 HTML 仅存仓库：无运行时加载方（契约检查器校验仓库副本）；
 # 同目录的 style-reference.json（中文基准与导出 JSON 数据源）与
 # style-reference-en.json（英文覆盖按需数据）保留入包供设置页按需读取。

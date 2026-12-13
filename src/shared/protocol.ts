@@ -135,9 +135,15 @@ export type WorkspaceFilesRequest =
   | { kind: 'workspaceFiles.action'; id: string; action: WorkspaceFileAction }
   | { kind: 'workspaceFiles.create'; entry: 'file' | 'folder' }
 
+export const WORKSPACE_GIT_STATES = [
+  'modified', 'added', 'deleted', 'renamed', 'stagedModified', 'stagedDeleted', 'untracked', 'ignored', 'conflict',
+] as const
+export type WorkspaceGitState = typeof WORKSPACE_GIT_STATES[number]
+
 export interface WorkspaceFileTab {
   id: string
   name: string
+  git?: WorkspaceGitState
   detail?: string
   current?: boolean
   isPreview?: boolean
@@ -151,7 +157,7 @@ export interface WorkspaceFileEntry extends WorkspaceFileTab {
   expanded?: boolean
   unreadable?: boolean
   actions: WorkspaceFileAction[]
-  /** 宿主给出同源移动范围；文件的 directory 指其所在目录，目录行指自身。 */
+  /** 同源的规范路径只供判断落点；文件取父目录，目录取自身。操作仍只接受快照 ID。 */
   move?: { scope: string; directory: string }
 }
 
@@ -3176,6 +3182,7 @@ export interface PaintProbe {
     togglePainted: boolean; panelPainted: boolean; currentFilePainted: boolean; treeActionsPainted?: boolean; menuPainted?: boolean
     menuExportPainted?: boolean
     widthHandlePainted?: boolean; heightHandlePainted?: boolean; previewTabPainted?: boolean
+    currentIconPainted?: boolean; currentGitBadge?: string
   }
   /** Live 文末：真实行盒、文字命中与下方留白（按需视口探针）。 */
   liveEnd?: { lineTopPx: number; endGapPx: number; textPainted: boolean; blankBelow: boolean }
@@ -4429,6 +4436,8 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       (v.workspaceFiles.menuExportPainted === undefined || typeof v.workspaceFiles.menuExportPainted === 'boolean') &&
       (v.workspaceFiles.widthHandlePainted === undefined || typeof v.workspaceFiles.widthHandlePainted === 'boolean') &&
       (v.workspaceFiles.heightHandlePainted === undefined || typeof v.workspaceFiles.heightHandlePainted === 'boolean') &&
+      (v.workspaceFiles.currentIconPainted === undefined || typeof v.workspaceFiles.currentIconPainted === 'boolean') &&
+      (v.workspaceFiles.currentGitBadge === undefined || isString(v.workspaceFiles.currentGitBadge)) &&
       (v.workspaceFiles.previewTabPainted === undefined || typeof v.workspaceFiles.previewTabPainted === 'boolean'))) &&
     (v.liveEnd === undefined || (isObject(v.liveEnd) &&
       typeof v.liveEnd.lineTopPx === 'number' && Number.isFinite(v.liveEnd.lineTopPx) &&
@@ -5883,6 +5892,7 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
 
 function isWorkspaceFileTab(v: unknown): v is WorkspaceFileTab {
   return isObject(v) && isString(v.id) && isString(v.name) &&
+    (v.git === undefined || WORKSPACE_GIT_STATES.some(state => state === v.git)) &&
     (v.detail === undefined || isString(v.detail)) && (v.current === undefined || typeof v.current === 'boolean') &&
     (v.isPreview === undefined || typeof v.isPreview === 'boolean') &&
     (v.previewKind === undefined || (isRefContentKind(v.previewKind) && v.previewKind !== 'web'))

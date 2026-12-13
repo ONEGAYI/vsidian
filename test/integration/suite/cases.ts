@@ -14753,11 +14753,25 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await ensureDirMoveFixture()
     // 目标父目录先建（renameFile 不自动创建父目录）
     await vscode.workspace.fs.createDirectory(wsUri('sub'))
+    const toggle = 'onegayi.vsidian.ui.workspaceFilesToggle'
+    let opened = false
     try {
-      // 目录 move 到更深位置：外部引用者（will 原子）+ 目录内上行出链（did 独立）
-      const edit = new vscode.WorkspaceEdit()
-      edit.renameFile(wsUri('dir-move'), wsUri('sub/dir-move'), { overwrite: false })
-      assert(await vscode.workspace.applyEdit(edit), '目录 move 应成功应用')
+      // 从文件侧栏的真实消息入口进入同一笔目录 rename，验证两端改写。
+      await openWithEditor('lf.md')
+      await waitSessionReady('lf.md')
+      const entry = wsUri('lf.md')
+      const root = vscode.workspace.getWorkspaceFolder(entry)!.uri
+      const id = (path: string) => `tree:${root.toString()}|${wsUri(path).toString()}`
+      assert(await vscode.commands.executeCommand(toggle), '展开左侧文件栏')
+      opened = true
+      await waitViewState('lf.md', v => v.paint?.workspaceFiles?.currentIconPainted === true)
+      assert(await vscode.commands.executeCommand(CMD.injectWebviewReceived, entry.toString(), {
+        kind: 'workspaceFiles.move', id: id('dir-move'), directoryId: id('sub'),
+      }), '提交目录移动')
+      await poll('目录原路径退场且新路径包含原文件', async () => {
+        const exists = (path: string) => Promise.resolve(vscode.workspace.fs.stat(wsUri(path))).then(() => true, () => false)
+        return !await exists('dir-move') && await exists('sub/dir-move/inner-a.md') ? true : undefined
+      })
       // 外部引用者四边按新位置重算（will 通道）
       await poll('目录 move 引用者改写', async () => {
         const text = (await vscode.workspace.openTextDocument(wsUri('dir-ref.md'))).getText()
@@ -14782,6 +14796,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
         throw new Error(`${(err as Error).message}；log实况=${JSON.stringify(await vscode.commands.executeCommand('onegayi.vsidian._test.getRenameRefLog'))}`)
       })
     } finally {
+      if (opened) await vscode.commands.executeCommand(toggle)
       // 现场还原（外部 fs 通道 + 覆盖写回原始内容，索引经 watcher 自愈）
       await Promise.resolve(vscode.commands.executeCommand('workbench.action.closeAllEditors')).catch(() => {})
       await Promise.resolve(vscode.workspace.fs.writeFile(wsUri('dir-ref.md'), Buffer.from(DIR_REF_DOC_TEXT, 'utf8'))).catch(() => {})
@@ -21820,6 +21835,27 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await waitSettings({ [GIT_GUTTER_KEY]: false })
       await waitViewState(file, v => v.settings?.[GIT_GUTTER_KEY] === false && empty(v) &&
         v.paint?.minimap?.visible === true && v.paint.minimap.gitPixels === 0)
+
+      // 关闭正文行级提示后，文件栏仍应独立接收仓库快照，提交后清掉 M。
+      const gitExtension = await vscode.extensions.getExtension<{
+        getAPI(version: 1): { openRepository(root: vscode.Uri): Promise<{ status(): Promise<void> } | null> }
+      }>('vscode.git')!.activate()
+      const repository = await gitExtension.getAPI(1).openRepository(vscode.Uri.file(repo))
+      assert(repository, '内置 Git 应打开装订线夹具')
+      await repository.status()
+      const toggle = 'onegayi.vsidian.ui.workspaceFilesToggle'
+      assert(await vscode.commands.executeCommand(toggle), '打开文件侧栏')
+      try {
+        await waitViewState(file, v => v.paint?.workspaceFiles?.currentIconPainted === true &&
+          v.paint.workspaceFiles.currentGitBadge === 'M')
+        git('add', '--', 'tracked.md')
+        git('-c', 'user.name=Vsidian Test', '-c', 'user.email=vsidian@example.invalid', 'commit', '-m', 'test: clean working tree')
+        await repository.status()
+        await waitViewState(file, v => v.paint?.workspaceFiles?.currentIconPainted === true &&
+          v.paint.workspaceFiles.currentGitBadge === '' && empty(v))
+      } finally {
+        await vscode.commands.executeCommand(toggle)
+      }
     } finally {
       if (document?.isDirty) await document.save()
       await closeFixtureTab()
