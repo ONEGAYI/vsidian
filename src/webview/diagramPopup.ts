@@ -6,7 +6,8 @@
 // 导出经 setDiagramExportSender 注入的出站通道交宿主另存为（SVG 矢量、
 // PNG 光栅化失败时按规格降级为仅 SVG 并提示）。
 import { t } from '../shared/i18n'
-import { locateGraphicFenceCode, GRAPHIC_LANG_ATTR, MERMAID_CLASS_NAMES, MERMAID_CODE_ATTR } from '../shared/mermaid'
+import { locateGraphicFenceCode } from '../shared/markdownDoc'
+import { GRAPHIC_LANG_ATTR, MERMAID_CLASS_NAMES, MERMAID_CODE_ATTR } from '../shared/mermaid'
 import { claimPopup, releasePopup } from './popupMutex'
 import { effectiveGraphicRendererFor, effectiveGraphicSvgExport, hasEffectiveGraphicRenderer, renderGraphicBlockInto } from './graphicRenderers'
 import { GRAPHIC_CHROME_CLASS_NAMES, wrapGraphicFrame } from './graphicBlockChrome'

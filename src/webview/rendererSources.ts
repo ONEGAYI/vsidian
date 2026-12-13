@@ -1,5 +1,6 @@
 import type { EditorView } from '@codemirror/view'
-import { scanFenceSpans } from '../shared/mermaid'
+import { extractFenceSpansFromText } from '../shared/markdownDoc'
+import { fenceCopyCode } from '../shared/mermaid'
 import { mapContentOffsetToDoc } from '../shared/math'
 import type { AddonRendererMode, AddonRendererMountContext } from '../shared/addonRenderers'
 import type { AddonRendererExecution, ExecutionCommand, ExecutionResult } from '../shared/rendererExecution'
@@ -103,7 +104,7 @@ function encode(bytes: Uint8Array) {
 }
 
 export class RendererSources {
-  private readonly fences = new WeakMap<object, ReturnType<typeof scanFenceSpans>>()
+  private readonly fences = new WeakMap<object, ReturnType<typeof extractFenceSpansFromText>>()
   private readonly page = crypto.getRandomValues(new Uint32Array(4)).join('-')
   private readonly active = new Map<string, ActiveSource>()
   private readonly monitored = new Set<ActiveSource>()
@@ -296,12 +297,12 @@ export class RendererSources {
       if (!snapshot) return
       let index = snapshot.revision && this.fences.get(snapshot.revision)
       if (!index) {
-        index = scanFenceSpans(snapshot.text().split('\n'), 0)
+        index = extractFenceSpansFromText(snapshot.text())
         if (snapshot.revision) this.fences.set(snapshot.revision, index)
       }
       let position: number | undefined
       try { position = snapshot.position?.() } catch { return }
-      const spans = index.filter(span => span.info.trim() === language && span.code === code)
+      const spans = index.filter(span => span.info.trim() === language && fenceCopyCode(span) === code)
       return spans.find(s => s.from === position) ?? (!exact && spans.length === 1 ? spans[0] : undefined)
     }
     let binding: Promise<Extract<RendererReply, { kind: 'rendererSource.bound' }>> | undefined

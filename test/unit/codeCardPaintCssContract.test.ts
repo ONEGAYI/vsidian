@@ -97,8 +97,29 @@ describe('代码块卡片 CSS 契约（#79）', () => {
   it('块顶间距入模形态（2026-10-30 偏移修复）：live 侧由挂载层 padding 等值承担、横带 margin 归零——间距若回迁横带自身 margin 会折叠出行盒、不进 CM6 高度记账，块内行点击/拖选落点将系统性偏下', () => {
     expect(rule('#app .vsidian-code-card-header-mount'))
       .toMatch(/padding-top:\s*4px/)
+    expect(rule('#app .vsidian-code-card-header-mount'))
+      .toMatch(/padding-left:\s*min\(var\(--vsidian-code-card-offset,\s*0px\),\s*50%\)/)
+    expect(rule('#app .cm-editor .cm-scroller .cm-line.vsidian-code-card-line'))
+      .toMatch(/margin-left:\s*min\(var\(--vsidian-code-card-offset,\s*0px\),\s*50%\)/)
     expect(rule('#app .vsidian-code-card-header-mount > .vsidian-code-card-header'))
       .toMatch(/margin-top:\s*0/)
+  })
+
+  it('阅读嵌套代码块卡片（列表/引用内）复用完整卡壳、内边距、悬停显钮、折行与折叠样式', () => {
+    expect(rule('#app .vsidian-view-reading .vsidian-reading-block.vsidian-reading-code-card'))
+      .toContain('#app .vsidian-view-reading .vsidian-reading-code-card,')
+    expect(rule('#app .vsidian-view-reading .vsidian-reading-block.vsidian-reading-code-card > pre'))
+      .toContain('#app .vsidian-view-reading .vsidian-reading-code-card > pre,')
+    expect(rule('#app .vsidian-view-reading .vsidian-reading-block.vsidian-reading-code-card .vsidian-code-card-header'))
+      .toContain('#app .vsidian-view-reading .vsidian-reading-code-card .vsidian-code-card-header,')
+    expect(rule('#app .vsidian-view-reading .vsidian-reading-block.vsidian-reading-code-card .vsidian-reading-code-line'))
+      .toContain('#app .vsidian-view-reading .vsidian-reading-code-card .vsidian-reading-code-line,')
+    expect(rule('#app .vsidian-view-reading.vsidian-reading-nowrap .vsidian-reading-block.vsidian-reading-code-card > pre'))
+      .toContain('#app .vsidian-view-reading.vsidian-reading-nowrap .vsidian-reading-code-card > pre,')
+    expect(rule('#app .vsidian-view-reading .vsidian-reading-block.vsidian-code-card-folded > pre'))
+      .toContain('#app .vsidian-view-reading .vsidian-reading-code-card.vsidian-code-card-folded > pre,')
+    expect(rule('#app .vsidian-view-reading .vsidian-reading-code-card[data-vsidian-nested-code-card]'))
+      .toMatch(/margin:\s*0\.4em 0/)
   })
 
   it('语言标签加粗；按钮区内联排布（#81 复用容器）', () => {

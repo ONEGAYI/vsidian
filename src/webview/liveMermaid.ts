@@ -32,9 +32,12 @@ import {
   MERMAID_CLASS_NAMES,
   MERMAID_CODE_ATTR,
   MERMAID_STATE_ATTR,
+  extractFenceSpansFromTree,
+  fenceCopyCode,
   scanFencesDetailed,
   type FenceSpan,
 } from '../shared/mermaid'
+import type { Tree } from '@lezer/common'
 
 /** 无锚点围栏时的增量回溯窗口（行）：覆盖绝大多数围栏的开启行；更长围栏
  *  的远端击键按已知限制降级（文档装载/resync 的全量扫描恢复） */
@@ -121,7 +124,7 @@ export class LiveMermaidWidget extends WidgetType {
           const pos = view.posAtDOM(frame)
           const table = view.state.field(mermaidFencesField, false)
           const fence = table?.spans.find(
-            (f) => f.code === this.code && f.from <= pos && pos <= f.to,
+            (f) => fenceCopyCode(f) === this.code && f.from <= pos && pos <= f.to,
           )
           if (fence) {
             view.dispatch({ selection: { anchor: fence.from, head: fence.to } })
@@ -225,6 +228,41 @@ export interface MermaidFenceTable {
  * （只扫新行段、开放状态延续）到闭合、文末或熔断上限。窗口外的旧围栏
  * 坐标已映射，原样保留。
  */
+interface MappedFence {
+  from: number
+  to: number
+  span: FenceSpan
+}
+
+function mapFenceSpans(spans: readonly FenceSpan[], changes: Transaction['changes']): MappedFence[] {
+  return spans.map((span) => ({
+    from: changes.mapPos(span.from, 1),
+    to: changes.mapPos(span.to, -1),
+    span,
+  }))
+}
+
+function preserveMappedFence(m: MappedFence, changes: Transaction['changes']): FenceSpan {
+  const preserved: FenceSpan = {
+    from: m.from,
+    to: m.to,
+    char: m.span.char,
+    run: m.span.run,
+    rendered: m.span.rendered,
+    info: m.span.info,
+    code: m.span.code,
+    // 窗口外保留围栏：lineMap 锚点随编辑映射到新坐标（from/to 同源
+    // mapPos，assoc 与 from 一致——锚点处无编辑时为恒等映射）
+    lineMap: m.span.lineMap.map((e) => ({ ...e, lineStart: changes.mapPos(e.lineStart, 1) })),
+  }
+  if (m.span.listIndentCols !== undefined) preserved.listIndentCols = m.span.listIndentCols
+  if (m.span.bodyIndentCols !== undefined) preserved.bodyIndentCols = m.span.bodyIndentCols
+  if (m.span.openMarkOffset !== undefined) preserved.openMarkOffset = m.span.openMarkOffset
+  if (m.span.quoteDepth !== undefined) preserved.quoteDepth = m.span.quoteDepth
+  if (m.span.copyCode !== undefined) preserved.copyCode = m.span.copyCode
+  return preserved
+}
+
 function rebuildFences(prev: MermaidFenceTable, tr: Transaction): MermaidFenceTable {
   const changes = tr.changes
   const doc = tr.state.doc
@@ -237,11 +275,7 @@ function rebuildFences(prev: MermaidFenceTable, tr: Transaction): MermaidFenceTa
   if (seedTo < 0) {
     return prev
   }
-  const mapped = prev.spans.map((s) => ({
-    from: changes.mapPos(s.from, 1),
-    to: changes.mapPos(s.to, -1),
-    span: s,
-  }))
+  const mapped = mapFenceSpans(prev.spans, changes)
   for (const m of mapped) {
     if (m.to >= seedFrom && m.from <= seedTo) {
       seedFrom = Math.min(seedFrom, m.from)
@@ -314,18 +348,7 @@ function rebuildFences(prev: MermaidFenceTable, tr: Transaction): MermaidFenceTa
       continue
     }
     if (m.to <= windowStart || m.from > windowEnd) {
-      out.push({
-        from: m.from,
-        to: m.to,
-        char: m.span.char,
-        run: m.span.run,
-        rendered: m.span.rendered,
-        info: m.span.info,
-        code: m.span.code,
-        // 窗口外保留围栏：lineMap 锚点随编辑映射到新坐标（from/to 同源
-        // mapPos，assoc 与 from 一致——锚点处无编辑时为恒等映射）
-        lineMap: m.span.lineMap.map((e) => ({ ...e, lineStart: changes.mapPos(e.lineStart, 1) })),
-      })
+      out.push(preserveMappedFence(m, changes))
     }
   }
   out.push(...scan.spans)
@@ -333,20 +356,98 @@ function rebuildFences(prev: MermaidFenceTable, tr: Transaction): MermaidFenceTa
   return { spans: out, trailingOpenStart }
 }
 
-/** 全文档围栏表（#60）：docChanged 时增量重建；选区/视口变化零成本；
+/** 基于 Lezer 增量树按受影响顶层容器窗口重建围栏表（窗口外旧围栏直接映射复用）。 */
+function rebuildFencesFromTree(
+  prev: MermaidFenceTable,
+  tr: Transaction,
+  tree: Tree,
+  oldTree: Tree | undefined,
+): MermaidFenceTable {
+  const changes = tr.changes
+  const doc = tr.state.doc
+  let windowFrom = doc.length + 1
+  let windowTo = -1
+  let oldSeedFrom = tr.startState.doc.length + 1
+  let oldSeedTo = -1
+  changes.iterChangedRanges((fromA, toA, fromB, toB) => {
+    oldSeedFrom = Math.min(oldSeedFrom, fromA)
+    oldSeedTo = Math.max(oldSeedTo, toA)
+    windowFrom = Math.min(windowFrom, fromB)
+    windowTo = Math.max(windowTo, toB)
+  })
+  if (windowTo < 0) return prev
+
+  // 旧顶层容器被拆散时（如删掉列表标记使后续围栏退化为缩进代码块，或删去未闭合围栏符），
+  // 须将旧容器映射后的整段区间并入初始重扫窗口以清掉过期围栏。
+  if (oldTree && oldSeedTo >= 0) {
+    const oldProbe = Math.max(0, oldSeedFrom - 1)
+    for (let child = oldTree.topNode.childAfter(oldProbe); child && child.from <= oldSeedTo + 1; child = child.nextSibling) {
+      windowFrom = Math.min(windowFrom, changes.mapPos(child.from, 1))
+      windowTo = Math.max(windowTo, changes.mapPos(child.to, -1))
+    }
+  }
+
+  const mapped = mapFenceSpans(prev.spans, changes)
+
+  // 不动点扩展：交替吸收与窗口相交的旧围栏和新顶层节点，直到边界收敛，
+  // 确保围栏开闭奇偶级联翻转时不会残留窗口外幽灵旧围栏或漏掉新围栏。
+  let expanded = true
+  while (expanded) {
+    expanded = false
+    for (const m of mapped) {
+      if (m.to >= windowFrom && m.from <= windowTo) {
+        if (m.from < windowFrom) { windowFrom = m.from; expanded = true }
+        if (m.to > windowTo) { windowTo = m.to; expanded = true }
+      }
+    }
+    const probeFrom = Math.max(0, windowFrom - 1)
+    for (let child = tree.topNode.childAfter(probeFrom); child && child.from <= windowTo + 1; child = child.nextSibling) {
+      if (child.from < windowFrom) { windowFrom = child.from; expanded = true }
+      if (child.to > windowTo) { windowTo = child.to; expanded = true }
+    }
+  }
+  windowFrom = doc.lineAt(Math.min(Math.max(windowFrom, 0), doc.length)).from
+  windowTo = doc.lineAt(Math.min(Math.max(windowTo, 0), doc.length)).to
+
+  const out: FenceSpan[] = []
+  for (const m of mapped) {
+    if (m.from >= m.to) continue
+    if (m.to < windowFrom || m.from > windowTo) {
+      out.push(preserveMappedFence(m, changes))
+    }
+  }
+  out.push(...extractFenceSpansFromTree(doc, tree, windowFrom, windowTo))
+  out.sort((a, b) => a.from - b.from)
+  return { spans: out, trailingOpenStart: null }
+}
+
+/** 全文档围栏表（#60）：liveDecorationsField 在场时消费增量 Lezer 树以覆盖
+ *  深层列表围栏与容器缩进；独立挂载时回退行扫描器。纯选区/视口变化零成本；
  *  #358 T09 生效提供者变化（渲染型围栏语言集变更）时全量重扫 */
 export const mermaidFencesField = StateField.define<MermaidFenceTable>({
   create(state) {
+    const deco = state.field(liveDecorationsField, false)
+    if (deco) {
+      return { spans: extractFenceSpansFromTree(state.doc, deco.tree), trailingOpenStart: null }
+    }
     const scan = scanFencesDetailed(docLines(state.doc), 0)
     return { spans: scan.spans, trailingOpenStart: scan.open?.from ?? null }
   },
   update(value, tr) {
+    const deco = tr.state.field(liveDecorationsField, false)
     if (tr.effects.some((effect) => effect.is(rendererLanguagesChanged))) {
+      if (deco) {
+        return { spans: extractFenceSpansFromTree(tr.state.doc, deco.tree), trailingOpenStart: null }
+      }
       const scan = scanFencesDetailed(docLines(tr.state.doc), 0)
       return { spans: scan.spans, trailingOpenStart: scan.open?.from ?? null }
     }
     if (!tr.docChanged) {
       return value
+    }
+    if (deco) {
+      const oldDeco = tr.startState.field(liveDecorationsField, false)
+      return rebuildFencesFromTree(value, tr, deco.tree, oldDeco?.tree)
     }
     return rebuildFences(value, tr)
   },
@@ -389,7 +490,8 @@ export function buildMermaidDecorationRanges(
     if (folded.has(fence.from)) {
       continue
     }
-    out.push(mermaidWidgetDeco(fence.code, fence.info.trim()).range(fence.from, fence.to))
+    const replaceFrom = fence.from + (fence.openMarkOffset ?? 0)
+    out.push(mermaidWidgetDeco(fenceCopyCode(fence), fence.info.trim()).range(replaceFrom, fence.to))
   }
   return out
 }

@@ -3,7 +3,7 @@ import { afterEach, expect, it } from 'vitest'
 import { createReadingContainer, createReadingBlockElement } from '../../src/webview/readingView'
 import { VirtualReadingView } from '../../src/webview/readingVirtualView'
 import { ReadingDragScrollSelection } from '../../src/webview/readingDragScrollSelection'
-import { decorateReadingCodeCard } from '../../src/webview/readingCodeCard'
+import { decorateReadingCodeCard, refreshNestedPlainFences, syncNestedReadingCodeCardWrappers } from '../../src/webview/readingCodeCard'
 import { splitReadingBlocks } from '../../src/webview/readingBlocks'
 import { readingOffset, readingCaret, serializeReadingSelection } from '../../src/webview/readingSelectionSerialize'
 
@@ -250,4 +250,73 @@ it('嵌入卡与悬停浮层内的外部 scrollEl 虚拟阅读视图支持回收
       host.remove()
     }
   }
+})
+
+it('松散列表嵌套代码块：卡片开启/关闭态在屏偏移与离屏序列化一致，折叠过滤跳过收起代码', () => {
+  const source = [
+    '- item',
+    '',
+    '  ```js',
+    '  AB',
+    '  ```',
+    '',
+    '- next',
+  ].join('\n')
+  const blocks = splitReadingBlocks(source)
+  const listBlock = blocks[0]!
+
+  // 卡片开启态：在屏包壳增强后，选至 A 后（offset）再经离屏 serializeReadingSelection 必须精确停在 A，不多出 B
+  const cardEl = createReadingBlockElement(listBlock, source)
+  const { wrappers } = syncNestedReadingCodeCardWrappers(cardEl, true)
+  expect(wrappers).toHaveLength(1)
+  decorateReadingCodeCard(wrappers[0]!, {
+    config: { card: true, copyButton: true, highlight: true },
+    folded: false,
+    onCopy() {},
+    onFoldToggle() {},
+  })
+  const codeText = wrappers[0]!.querySelector('.vsidian-reading-code-line')!
+  const textNode = document.createTreeWalker(codeText, NodeFilter.SHOW_TEXT).nextNode()!
+  const offsetAfterA = readingOffset(cardEl, { node: textNode, offset: 1 })!
+  expect(offsetAfterA).toBe('item\nA'.length)
+  expect(readingCaret(cardEl, offsetAfterA)).toEqual({ node: textNode, offset: 1 })
+  expect(serializeReadingSelection(blocks, { srcStart: listBlock.start, offset: 0 }, { srcStart: listBlock.start, offset: offsetAfterA }).text)
+    .toBe('item\nA')
+  const nextText = cardEl.querySelectorAll('li > p')[1]!.firstChild!
+  const offsetAfterNext = readingOffset(cardEl, { node: nextText, offset: 4 })!
+  expect(serializeReadingSelection(blocks, { srcStart: listBlock.start, offset: 0 }, { srcStart: listBlock.start, offset: offsetAfterNext }).text)
+    .toBe('item\nAB\n\nnext')
+
+  // 卡片关闭态（朴素 pre）：离屏按 codeCard: false 对齐，同样不丢不偏
+  const bareEl = createReadingBlockElement(listBlock, source)
+  refreshNestedPlainFences(bareEl, true)
+  const bareText = document.createTreeWalker(bareEl.querySelector('pre > code')!, NodeFilter.SHOW_TEXT).nextNode()!
+  const bareAfterA = readingOffset(bareEl, { node: bareText, offset: 1 })!
+  expect(bareAfterA).toBe('item\nA'.length)
+  expect(serializeReadingSelection(
+    blocks,
+    { srcStart: listBlock.start, offset: 0 },
+    { srcStart: listBlock.start, offset: bareAfterA },
+    { codeCard: false },
+  ).text).toBe('item\nA')
+
+  // 折叠嵌套代码卡：在屏折叠态偏移与离屏 foldedCodes 序列化完全对齐，且不输出代码体
+  const nestedStart = Number(wrappers[0]!.dataset['vsidianSrcStart'])
+  decorateReadingCodeCard(wrappers[0]!, {
+    config: { card: true, copyButton: true, highlight: true },
+    folded: true,
+    onCopy() {},
+    onFoldToggle() {},
+  })
+  const foldedNextOffset = readingOffset(cardEl, { node: nextText, offset: 4 })!
+  expect(readingCaret(cardEl, foldedNextOffset)).toEqual({ node: nextText, offset: 4 })
+  const foldedCopy = serializeReadingSelection(
+    blocks,
+    { srcStart: listBlock.start, offset: 0 },
+    { srcStart: listBlock.start, offset: foldedNextOffset },
+    { foldedCodes: new Set([nestedStart]) },
+  )
+  expect(foldedCopy.text).toBe('item\n\n\nnext')
+  expect(foldedCopy.text.length).toBe(foldedNextOffset)
+  expect(foldedCopy.html).not.toContain('AB')
 })

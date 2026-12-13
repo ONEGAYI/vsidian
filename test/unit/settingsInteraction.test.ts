@@ -403,3 +403,87 @@ describe('reading breaks setting re-renders mounted view (#423)', () => {
     }
   })
 })
+
+describe('nested reading code cards inside lists and quotes', () => {
+  it('renders list/quote fenced code blocks as full reading cards, preserves bare li > pre when card is off, and keeps references bare', () => {
+    const { bridge, sent } = makeBridge()
+    const parent = document.createElement('div')
+    document.body.appendChild(parent)
+    const c = new WebviewSyncController(bridge)
+    c.mount(parent)
+    const source = [
+      '- 一级项：',
+      '',
+      '  ```verilog',
+      '  always @(*) begin',
+      "    y = 1'b0;",
+      '  end',
+      '  ```',
+      '  - 二级项：',
+      '',
+      '    ```js',
+      '    const nested = 1;',
+      '    ```',
+      '',
+      '- 缩进代码块项：',
+      '',
+      '      plain indented code',
+      '',
+      '> 引用内围栏：',
+      '> ```python',
+      '> def f():',
+      '>   return 1',
+      '> ```',
+    ].join('\n')
+    c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: source })
+    c.handleHostMessage({ kind: 'view.mode.set', mode: 'reading' })
+    const reading = parent.querySelector<HTMLElement>('.vsidian-view-reading')!
+    const apply = (kind: 'settings.snapshot' | 'settings.changed', values: SettingsPayload) =>
+      c.handleHostMessage({ kind, values })
+    try {
+      const cards = [...reading.querySelectorAll<HTMLElement>('.vsidian-reading-code-card')]
+      expect(cards).toHaveLength(3)
+      // 一级列表 Verilog、二级列表 JS、引用内 Python 全部渲染为卡片并带语言标签与语法高亮
+      expect(cards.map((card) => card.querySelector('.vsidian-code-card-header-label')?.textContent)).toEqual([
+        'VVerilog',
+        'JSJavaScript',
+        'PYPython',
+      ])
+      expect(cards[0]!.querySelector('.tok-keyword')?.textContent).toBe('always')
+      expect(cards[1]!.querySelector('.tok-keyword')?.textContent).toBe('const')
+      expect(cards[2]!.querySelector('.tok-keyword')?.textContent).toBe('def')
+
+      // 缩进代码块（非围栏）不升级为卡片，保持裸 li > pre > code
+      const indentedLi = [...reading.querySelectorAll('li')].find((li) => li.textContent?.includes('缩进代码块项'))!
+      expect(indentedLi.querySelector('.vsidian-reading-code-card')).toBeNull()
+      expect(indentedLi.querySelector(':scope > pre > code')?.textContent).toContain('plain indented code')
+
+      // 点击嵌套卡片的复制按钮产出剥离列表缩进的纯净代码体
+      ;(cards[0]!.querySelector('.vsidian-code-card-copy') as HTMLButtonElement).click()
+      const copied = sent.filter((m): m is Extract<WebviewToHost, { kind: 'codeblock.copy' }> => m.kind === 'codeblock.copy').at(-1)
+      expect(copied?.text).toBe("always @(*) begin\n  y = 1'b0;\nend")
+
+      // 折叠第二个嵌套卡片，再关卡片/重开卡片后折叠态保持
+      ;(cards[1]!.querySelector('.vsidian-code-card-fold') as HTMLButtonElement).click()
+      expect(cards[1]!.classList.contains('vsidian-code-card-folded')).toBe(true)
+
+      // 关闭 codeblock.card：拆壳还原为 li > pre > code 直接子元素，同时保留朴素高亮
+      apply('settings.changed', { 'codeblock.card': false, 'codeblock.highlight': true })
+      expect(reading.querySelectorAll('.vsidian-reading-code-card')).toHaveLength(0)
+      expect(reading.querySelectorAll('.vsidian-code-card-header')).toHaveLength(0)
+      const bareLiPre = reading.querySelector('ul > li > pre > code.language-verilog')
+      expect(bareLiPre).not.toBeNull()
+      expect(bareLiPre!.querySelector('.tok-keyword')?.textContent).toBe('always')
+
+      // 重新开启 codeblock.card：恢复全部 3 张嵌套卡片，原折叠态保持
+      apply('settings.changed', { 'codeblock.card': true, 'codeblock.highlight': true })
+      const restored = [...reading.querySelectorAll<HTMLElement>('.vsidian-reading-code-card')]
+      expect(restored).toHaveLength(3)
+      expect(restored[1]!.classList.contains('vsidian-code-card-folded')).toBe(true)
+      expect(restored[0]!.classList.contains('vsidian-code-card-folded')).toBe(false)
+    } finally {
+      c.dispose()
+      parent.remove()
+    }
+  })
+})

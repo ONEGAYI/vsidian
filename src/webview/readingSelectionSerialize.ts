@@ -1,5 +1,6 @@
 import { escapeHtml } from '../shared/frontmatterTable'
 import type { ReadingBlock } from './readingBlocks'
+import { NESTED_FENCE_START_ATTR } from './readingMarkdown'
 import { readingBlockKey } from './readingViewport'
 import { applyNativeHtmlFolds, nativeDetailsStart } from './readingView'
 import type { DomCaret } from './virtualSelection'
@@ -7,12 +8,15 @@ import type { DomCaret } from './virtualSelection'
 interface Boundary { srcStart: number; offset: number }
 export interface ReadingVisibility {
   callouts?: ReadonlySet<number>
+  foldedCodes?: ReadonlySet<number>
+  /** 主阅读卡片总开关（默认 true）；用于对齐嵌套围栏在屏/离屏的尾换行口径。 */
+  codeCard?: boolean
   hidden?: (block: ReadingBlock) => boolean
   details?: ReadonlyMap<number, boolean>
 }
 
 const semantic = new Set('p h1 h2 h3 h4 h5 h6 strong em b i s del u mark sup sub a code pre blockquote ol ul li table thead tbody tfoot tr td th'.split(' '))
-const skip = 'script,style,iframe,object,embed,button,input,textarea,select,svg,[hidden],.vsidian-code-card-header,.callout-icon,.vsidian-reading-spacer'
+const skip = 'script,style,iframe,object,embed,button,input,textarea,select,svg,[hidden],.vsidian-code-card-header,.vsidian-code-card-folded > pre,.callout-icon,.vsidian-reading-spacer'
 
 function atomic(el: Element): string | undefined {
   const ref = el.getAttribute('data-vsidian-embed-inner')
@@ -105,6 +109,7 @@ function scan(root: HTMLElement, request: { read?: DomCaret; locate?: number; fr
       index++
       if (closed && child.nodeName !== 'SUMMARY') continue
       if (child instanceof Element) {
+        if (child.matches(skip)) continue
         if (collapsed && child.classList.contains('callout-content')) continue
         if (previous) {
           if (child.matches('th,td') && previous.matches('th,td')) emit('\t')
@@ -161,6 +166,18 @@ function fragment(doc: Document, block: ReadingBlock, visibility: ReadingVisibil
   if (visibility.callouts?.size) {
     for (const callout of el.querySelectorAll<HTMLElement>('.callout[data-vsidian-src-start]')) {
       if (visibility.callouts.has(Number(callout.dataset.vsidianSrcStart))) callout.classList.add('is-collapsed')
+    }
+  }
+  const cardOn = visibility.codeCard !== false
+  for (const code of el.querySelectorAll<HTMLElement>(`pre > code[${NESTED_FENCE_START_ATTR}]`)) {
+    const start = Number(code.getAttribute(NESTED_FENCE_START_ATTR))
+    if (visibility.foldedCodes?.has(start)) {
+      if (code.parentElement) code.parentElement.hidden = true
+      continue
+    }
+    if (cardOn && code.textContent?.endsWith('\n')) {
+      // 在屏嵌套代码卡与顶层代码卡一致剥除 markdown-it 的尾 LF，离屏同步剥除以保持端点偏移零错位
+      code.textContent = code.textContent.slice(0, -1)
     }
   }
   return el

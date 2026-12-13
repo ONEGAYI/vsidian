@@ -620,3 +620,71 @@ describe('全文替换的选区归一：CM6 反向映射 Range 不滞留', () =>
       .toBe(true)
   })
 })
+
+describe('隐藏态视口防膨胀：!inView 下全文替换与大范围外部变更不整篇挂载', () => {
+  function makeLines(count: number, prefix: string): string {
+    return Array.from({ length: count }, (_, i) => `${prefix} ${i + 1}`).join('\n')
+  }
+
+  function enterHiddenState(instance: LiveEditorInstance, host: HTMLElement): void {
+    host.style.display = 'none'
+    // 驱动一次同步测量：jsdom 下 display:none / 0×0 布局会把 CM6 viewState.inView 置为 false
+    const view = instance.view! as unknown as {
+      measure(force?: boolean): void
+      inView: boolean
+    }
+    view.measure(true)
+    expect(view.inView).toBe(false)
+  }
+
+  it('!inView 下 handleFullSync 替换为 4097 行长围栏时，隐藏 Live 视口与挂载 DOM 保持有界', () => {
+    const sent: WebviewToHost[] = []
+    const doc4096 = ['```tcl', makeLines(4096, '# filler'), '```'].join('\n')
+    const doc4097 = ['```tcl', makeLines(4097, '# filler'), '```'].join('\n')
+    const { instance, host } = mountInstance(sent, 'sess-hidden-full', doc4096)
+
+    enterHiddenState(instance, host)
+    instance.handleFullSync(2, doc4097, {})
+
+    const view = instance.view!
+    expect(view.state.doc.lines).toBe(4099)
+    expect(view.viewport.to - view.viewport.from).toBeLessThan(view.state.doc.length)
+    expect(host.querySelectorAll('.cm-line').length).toBeLessThan(300)
+  })
+
+  it('!inView 下大范围外部 doc.changed 替换为 4000 行时，挂载 DOM 同样保持有界', () => {
+    const sent: WebviewToHost[] = []
+    const { instance, host } = mountInstance(sent, 'sess-hidden-delta', 'seed line 1\nseed line 2')
+
+    enterHiddenState(instance, host)
+    const hugeInsert = makeLines(4000, 'external line')
+    instance.handleDocChanged({
+      kind: 'doc.changed',
+      version: 2,
+      origin: 'external',
+      changes: [{ offset: 0, length: instance.view!.state.doc.length, text: hugeInsert }],
+    })
+
+    const view = instance.view!
+    expect(view.state.doc.lines).toBe(4000)
+    expect(view.viewport.to - view.viewport.from).toBeLessThan(view.state.doc.length)
+    expect(host.querySelectorAll('.cm-line').length).toBeLessThan(300)
+  })
+
+  it('!inView 下短文档常规小改不破坏全文同步与视口范围', () => {
+    const sent: WebviewToHost[] = []
+    const { instance, host } = mountInstance(sent, 'sess-hidden-small', 'line 1\nline 2\nline 3')
+
+    enterHiddenState(instance, host)
+    instance.handleDocChanged({
+      kind: 'doc.changed',
+      version: 2,
+      origin: 'external',
+      changes: [{ offset: 7, length: 6, text: 'line two' }],
+    })
+
+    const view = instance.view!
+    expect(view.state.doc.toString()).toBe('line 1\nline two\nline 3')
+    expect(host.querySelectorAll('.cm-line').length).toBe(3)
+  })
+})

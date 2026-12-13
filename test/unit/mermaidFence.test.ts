@@ -1,9 +1,9 @@
 // Mermaid 围栏形态学契约测试（工单 #60）：shared/mermaid.ts 的 info 识别与
 // CommonMark 围栏状态机行扫描。live 装饰与阅读渲染共用同一判定口径。
 import { describe, expect, it } from 'vitest'
+import { locateGraphicFenceCode } from '../../src/shared/markdownDoc'
 import {
   isRenderedFenceInfo,
-  locateGraphicFenceCode,
   scanFenceSpans,
   scanFencesDetailed,
   type FenceSpan,
@@ -372,5 +372,36 @@ describe('locateGraphicFenceCode（弹窗刷新重定位，#111 契约 4）', ()
     expect(locateGraphicFenceCode(doc, 'mermaid', 'gone')).toBe(null)
     expect(locateGraphicFenceCode('```plantuml\nP\n```\n', 'mermaid', 'P')).toBe(null)
     expect(locateGraphicFenceCode('', 'mermaid', 'P')).toBe(null)
+  })
+
+  it('深层列表 4 列缩进图与顶层图共存：刷新列表图精确命中自身，不误取顶层图', () => {
+    const doc = [
+      '- 外层',
+      '  - 内层：',
+      '',
+      '    ```mermaid',
+      '    graph TD',
+      '      A-->B',
+      '    ```',
+      '',
+      '```mermaid',
+      'graph LR',
+      '  X-->Y',
+      '```',
+    ].join('\n')
+    expect(locateGraphicFenceCode(doc, 'mermaid', 'graph TD\n  A-->B')).toBe('graph TD\n  A-->B')
+    expect(locateGraphicFenceCode(doc, 'mermaid', 'graph LR\n  X-->Y')).toBe('graph LR\n  X-->Y')
+    // 唯一深层列表图被改写时仍可重定位到最新源码
+    const singleNested = '- 外层\n  - 内层：\n\n    ```mermaid\n    graph TD\n      C-->D\n    ```\n'
+    expect(locateGraphicFenceCode(singleNested, 'mermaid', 'graph TD\n  A-->B')).toBe('graph TD\n  C-->D')
+  })
+
+  it('列表内引用与同行列表围栏中的图形块同样可重定位，且 2 列 Tab 局部消耗一致', () => {
+    const quotedInList = '- 外层\n  - 内层：\n\n    > ```mermaid\n    > graph TD\n    >   A-->B\n    > ```'
+    expect(locateGraphicFenceCode(quotedInList, 'mermaid', 'old')).toBe('graph TD\n  A-->B')
+    const inlineList = '- ```mermaid\n  graph LR\n  A-->B\n  ```'
+    expect(locateGraphicFenceCode(inlineList, 'mermaid', 'old')).toBe('graph LR\nA-->B')
+    const partialTab = '- item\n\n  ```mermaid\n\tA-->B\n  ```'
+    expect(locateGraphicFenceCode(partialTab, 'mermaid', 'old')).toBe('  A-->B')
   })
 })

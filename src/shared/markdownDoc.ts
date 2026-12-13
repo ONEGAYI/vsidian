@@ -32,6 +32,7 @@ import { scanMathInLine, type MathLinkLabel, type MathLinkRanges, type QuoteMark
 import { normalizeReferenceLabel } from './wikilink'
 import { isStandaloneHtmlClosingLine } from './htmlInline'
 import { childListContentColumn, LIST_INDENT_COLUMNS, listMarkerEndAt } from './listPrefix'
+import { extractFenceSpansFromParsedText, locateGraphicFenceCodeInSpans, type FenceSpan } from './mermaid'
 
 /** 源文本区间（UTF-16 offset，end 不含）——与协议 SerChange 坐标同构 */
 export interface SourceRange {
@@ -476,4 +477,14 @@ export function tableNodeOnLine(tree: Tree, from: number, to: number): SyntaxNod
  *  审查：vaultLinkExtract 与 liveEmbed/embedSlots 的行首假设同源缺陷）。 */
 export function lineHasTableRow(tree: Tree, from: number, to: number): boolean {
   return findInTableContainers(tree.topNode, from, to, (name) => TABLE_ROW_NODE_NAMES.has(name)) !== null
+}
+
+/** 基于 markdownTreeParser 提取纯文本文档中全部已闭合围栏（含深层列表与引用嵌套）。 */
+export function extractFenceSpansFromText(doc: string): FenceSpan[] {
+  return extractFenceSpansFromParsedText(doc, markdownTreeParser.parse(doc))
+}
+
+/** 图形化围栏源码重定位（#111 弹窗刷新语义）：复用语法树围栏提取以同步覆盖深层列表围栏。 */
+export function locateGraphicFenceCode(doc: string, language: string, prevCode: string): string | null {
+  return locateGraphicFenceCodeInSpans(extractFenceSpansFromText(doc), language, prevCode)
 }
