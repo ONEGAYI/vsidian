@@ -4,8 +4,8 @@
 //   live/reading 容器）+ vsidian-sidebar（侧栏：自有顶栏 + 空面板容器）
 // - 左侧设置入口图标化为齿轮（内联 SVG + aria-label + title），保留
 //   settings.open 出站行为；不再有文字「设置」
-// - 侧栏切换按钮位于主编辑区顶栏右端（toolbar 最后子元素），两态图标竖线
-//   的粗细差异唯一来源是 CSS（vsidian-sidebar-open 类切换），可访问名称
+// - 右侧栏切换按钮位于主编辑区顶栏右端，左右图标由 CSS 在细竖线与
+//   侧栏侧实心填色之间切换，右侧栏按钮的可访问名称
 //   随状态变化（收起=「展开右侧栏」，展开=「收起右侧栏」）并同步
 //   aria-expanded
 // - 侧栏是纯 webview 视图状态：切换零写回（无 edit.request、文本不变）、
@@ -176,7 +176,7 @@ describe('左侧设置入口齿轮图标化（#53）', () => {
 })
 
 describe('侧栏切换按钮（#53）', () => {
-  it('切换按钮位于主编辑区顶栏右端（最后一个按钮）且含两态图标 SVG', () => {
+  it('切换按钮位于主编辑区顶栏右端（最后一个按钮）', () => {
     const h = makeBridge()
     const { parent } = mountSidebar(h)
     const toolbar = parent.querySelector<HTMLElement>('.vsidian-main .vsidian-toolbar')!
@@ -189,13 +189,28 @@ describe('侧栏切换按钮（#53）', () => {
       (el): el is HTMLButtonElement => el instanceof HTMLButtonElement,
     )
     expect(buttons.at(-1) === btn, '切换按钮应为顶栏最后一个按钮（右端）').toBe(true)
-    const bar = btn!.querySelector<SVGElement>('.vsidian-sidebar-icon-bar')
-    const frame = btn!.querySelector<SVGElement>('.vsidian-sidebar-icon-frame')
-    expect(bar, '图标应含竖线 vsidian-sidebar-icon-bar').toBeTruthy()
-    expect(frame, '图标应含外框 vsidian-sidebar-icon-frame').toBeTruthy()
-    // 线宽差异唯一来源是样式表：SVG 属性上不写 stroke-width
-    expect(bar!.getAttribute('stroke-width')).toBeNull()
-    expect(frame!.getAttribute('stroke-width')).toBeNull()
+  })
+
+  it('左右图标沿 x=8 镜像：收起保留原竖线，展开填色相对外框内缘内缩 1px 至 7 / 9', () => {
+    const { parent } = mountSidebar(makeBridge())
+    const attrs = (el: Element) => Object.fromEntries([...el.attributes].map(a => [a.name, a.value]))
+    for (const [prefix, barX, fillX] of [
+      ['vsidian-file-sidebar', '5', '3.5'],
+      ['vsidian-sidebar', '11', '9'],
+    ] as const) {
+      const svg = parent.querySelector(`.${prefix}-toggle svg`)!
+      expect(attrs(svg)).toEqual({
+        viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor',
+        'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+      })
+      // 填色在外框下方；子元素的线宽与填色均留给样式表。
+      expect([...svg.children].map(el => el.localName)).toEqual(['rect', 'rect', 'line'])
+      expect([...svg.children].map(attrs)).toEqual([
+        { class: `${prefix}-icon-fill`, stroke: 'none', x: fillX, y: '4.5', width: '3.5', height: '7', rx: '0.6' },
+        { class: `${prefix}-icon-frame`, x: '1.75', y: '2.75', width: '12.5', height: '10.5', rx: '1.5' },
+        { class: `${prefix}-icon-bar`, x1: barX, x2: barX, y1: '2.75', y2: '13.25' },
+      ])
+    }
   })
 
   it('默认收起：无 open 类、可访问名称为「展开右侧栏」、aria-expanded false', () => {
@@ -351,6 +366,8 @@ describe('view.state 的 sidebar 观测（jsdom 无布局的容错口径）', ()
     expect(probe!.settingsAriaLabel).toBe('打开 Vsidian 设置')
     // jsdom 无布局/无 CSS 引擎：绘制命中与线宽读取容错为 false/null（真宿主断言见集成）
     expect(probe!.toggleBarStrokeWidth === null || typeof probe!.toggleBarStrokeWidth === 'string').toBe(true)
+    expect(probe!.toggleBarVisible).toBe(false)
+    expect(probe!.toggleFillColor).toBeNull()
     expect(probe!.mainWidthPx === null || probe!.mainWidthPx === 0).toBe(true)
   })
 })

@@ -1756,9 +1756,7 @@ body.vscode-high-contrast #app .vsidian-quick-actions [data-icon='horizontalRule
   display: none;
 }
 
-/* 两态图标线宽（用户截图规格：收起=右侧竖线较细，展开=右侧竖线较粗）。
-   差异唯一来源是这两条类切换规则——SVG 属性上不写 stroke-width，
-   样式失效时两态同值（集成绘制断言据此暴露） */
+/* 左右侧栏各自切换细竖线与实心色块；外框始终覆盖在色块上，线宽不变。 */
 .vsidian-toolbar .vsidian-sidebar-toggle .vsidian-sidebar-icon-frame {
   stroke-width: 1.5px;
 }
@@ -1767,16 +1765,45 @@ body.vscode-high-contrast #app .vsidian-quick-actions [data-icon='horizontalRule
   stroke-width: 1.5px;
 }
 
+.vsidian-toolbar .vsidian-sidebar-toggle .vsidian-sidebar-icon-fill {
+  display: none;
+  fill: none;
+}
+
 #app .vsidian-body.vsidian-sidebar-open .vsidian-toolbar .vsidian-sidebar-toggle .vsidian-sidebar-icon-bar {
-  stroke-width: 3px;
+  display: none;
+}
+
+#app .vsidian-body.vsidian-sidebar-open .vsidian-toolbar .vsidian-sidebar-toggle .vsidian-sidebar-icon-fill {
+  display: inline;
+  fill: currentColor;
 }
 
 .vsidian-file-sidebar-toggle :is(.vsidian-file-sidebar-icon-frame, .vsidian-file-sidebar-icon-bar) {
   stroke-width: 1.5px;
 }
 
+.vsidian-file-sidebar-toggle .vsidian-file-sidebar-icon-fill {
+  display: none;
+  fill: none;
+}
+
 .vsidian-file-sidebar-toggle[aria-expanded='true'] .vsidian-file-sidebar-icon-bar {
-  stroke-width: 3px;
+  display: none;
+}
+
+.vsidian-file-sidebar-toggle[aria-expanded='true'] .vsidian-file-sidebar-icon-fill {
+  display: inline;
+  fill: currentColor;
+}
+
+/* 快速操作开关：顶条收起为空心细条、展开填满前景色，与左右侧栏同源双态语言。 */
+.vsidian-toolbar .vsidian-quick-toggle .vsidian-quick-icon-bar {
+  fill: none;
+}
+
+.vsidian-toolbar .vsidian-quick-toggle[aria-expanded='true'] .vsidian-quick-icon-bar {
+  fill: currentColor;
 }
 
 /* ---- #54 大纲面板 ----

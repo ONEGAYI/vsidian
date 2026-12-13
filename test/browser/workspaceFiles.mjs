@@ -22,6 +22,90 @@ const child = { id: 'child', name: '参考文献.md', level: 2, kind: 'file', ac
 const entries = [{ id: 'root', name: '笔记工作区', level: 0, kind: 'root', expanded: true, actions: createActions, move: rootMove }, folder, file]
 const tabs = [{ id: 'tab-current', name: '随记.md', current: true },
   { id: 'tab-other', name: '草稿.md', detail: '论文', current: false, previewKind: 'markdown' }]
+
+async function assertToggleIcon(toggle, side, open) {
+  const icon = await toggle.evaluate(button => {
+    const frame = button.querySelector('[class$="-icon-frame"]')
+    const bar = button.querySelector('[class$="-icon-bar"]')
+    const fill = button.querySelector('[class$="-icon-fill"]')
+    const lineStyle = getComputedStyle(bar)
+    const fillStyle = getComputedStyle(fill)
+    const box = el => {
+      const { x, y, width, height } = el.getBBox()
+      return { x, y, width, height }
+    }
+    return {
+      foreground: getComputedStyle(button).color,
+      background: getComputedStyle(document.body).backgroundColor,
+      frameStroke: getComputedStyle(frame).strokeWidth,
+      frame: box(frame),
+      bar: {
+        x1: bar.x1.baseVal.value, x2: bar.x2.baseVal.value, width: lineStyle.strokeWidth,
+        visible: lineStyle.display !== 'none' && bar.getBoundingClientRect().height > 0,
+      },
+      fill: box(fill),
+      fillVisible: fillStyle.display !== 'none' && fill.getBoundingClientRect().width > 0,
+      fillColor: fillStyle.fill,
+    }
+  })
+  const x = side === 'left' ? 5 : 11
+  assert.equal(icon.frameStroke, '1.5px')
+  assert.deepEqual(icon.bar, { x1: x, x2: x, width: '1.5px', visible: !open })
+  assert.equal(icon.fillVisible, open)
+  assert.equal(icon.fillColor, open ? icon.foreground : 'none')
+  if (!open) return
+
+  // 外框内缘 x=2.5..13.5、y=3.5..12.5；填色块向内缩 1px 勾出外框边线，左栏 x=3.5..7、右栏 x=9..12.5。
+  const { fill, frame, foreground, background } = icon
+  assert.equal(fill.width, 3.5)
+  assert.equal(fill.height, 7)
+  assert.equal(fill.y - frame.y, 1.75)
+  assert.equal((frame.y + frame.height) - (fill.y + fill.height), 1.75)
+  if (side === 'left') {
+    assert.equal(fill.x - frame.x, 1.75)
+    assert.equal(fill.x + fill.width, 7)
+  } else {
+    assert.equal((frame.x + frame.width) - (fill.x + fill.width), 1.75)
+    assert.equal(fill.x, 9)
+  }
+
+  // 解码实绘 PNG：验证实心块、留空区及色块与外框间的勾边分隔；右栏按 x=8 镜像取样。
+  await toggle.page().mouse.move(660, 240)
+  const png = await toggle.locator('svg').screenshot({
+    path: path.join(path.dirname(output), `files-toggle-${side}.png`), scale: 'css',
+  })
+  const pixels = await toggle.page().evaluate(async bytes => {
+    const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }))
+    const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
+    ctx.drawImage(bitmap, 0, 0)
+    return [...ctx.getImageData(0, 0, bitmap.width, bitmap.height).data]
+  }, [...png])
+  assert.equal(pixels.length, 16 * 16 * 4)
+  assert.notEqual(foreground, background)
+  const rgbAt = (px, py) => {
+    const offset = (py * 16 + px) * 4
+    return `rgb(${pixels.slice(offset, offset + 3).join(', ')})`
+  }
+  for (let y = 5; y <= 10; y++) {
+    for (const col of [4, 5, 6, 7, 8, 9, 10, 11, 12]) {
+      const px = side === 'left' ? col : 15 - col
+      assert.equal(rgbAt(px, y), col <= 6 ? foreground : background, `${side} 栏图标像素 (${px}, ${y})`)
+    }
+    // 色块与外框之间留有 1px 背景边线，紧邻外框内缘的两列不能粘成纯前景色。
+    for (const gapCol of [2, 3]) {
+      const px = side === 'left' ? gapCol : 15 - gapCol
+      assert.notEqual(rgbAt(px, y), foreground, `${side} 栏图标外框与色块间应保留勾边 (${px}, ${y})`)
+    }
+  }
+  for (const col of [4, 5, 6]) {
+    const px = side === 'left' ? col : 15 - col
+    for (const gapRow of [3, 4, 11, 12]) {
+      assert.notEqual(rgbAt(px, gapRow), foreground, `${side} 栏图标上下外框与色块间应保留勾边 (${px}, ${gapRow})`)
+    }
+  }
+  console.log(`[PASS] ${side} 栏展开：x=${fill.x}..${fill.x + fill.width}（内缩 1px 勾边）；实心 ${foreground}，留空 ${background}`)
+}
+
 const browser = await chromium.launch({ headless: true, ignoreDefaultArgs: ['--hide-scrollbars'], channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 780 }, reducedMotion: 'reduce' })
@@ -57,11 +141,8 @@ try {
   assert.equal(await leftToggle.getAttribute('aria-label'), zhCn['workspaceFiles.expand'])
   assert.equal(await left.locator('button:visible').count(), 0, '收起的栏不能露出新建按钮')
   assert.equal((await main.boundingBox()).x, 0)
-  const iconLine = (target) => target.locator('line').evaluate(el => ({
-    x: Number(el.getAttribute('x1')), width: getComputedStyle(el).strokeWidth,
-  }))
-  assert.deepEqual(await iconLine(leftToggle), { x: 5, width: '1.5px' })
-  assert.deepEqual(await iconLine(rightToggle), { x: 11, width: '1.5px' })
+  await assertToggleIcon(leftToggle, 'left', false)
+  await assertToggleIcon(rightToggle, 'right', false)
   assert.ok((await leftToggle.boundingBox()).x < (await page.locator('.vsidian-settings-toggle').boundingBox()).x)
 
   await leftToggle.click()
@@ -115,7 +196,8 @@ try {
     }), true, '两个动作复用可命中的 16px 栏头图标槽')
   }
   assert.equal(await leftToggle.getAttribute('aria-label'), zhCn['workspaceFiles.collapse'])
-  assert.deepEqual(await iconLine(leftToggle), { x: 5, width: '3px' })
+  await assertToggleIcon(leftToggle, 'left', true)
+  await assertToggleIcon(rightToggle, 'right', false)
   assert.equal(await left.getByText(zhCn['workspaceFiles.title'], { exact: true }).isVisible(), true)
   assert.equal(await left.getByText(zhCn['workspaceFiles.opened'], { exact: true }).isVisible(), true)
   const tree = left.locator('.vsidian-file-tree')
@@ -319,7 +401,7 @@ try {
   await send({ kind: 'view.mode.set', mode: 'reading' })
   await page.locator('.vsidian-reading-block').first().waitFor({ state: 'visible' })
   assert.ok((await main.boundingBox()).width < initialWidth, '两栏应能同时打开')
-  assert.deepEqual(await iconLine(rightToggle), { x: 11, width: '3px' })
+  await assertToggleIcon(rightToggle, 'right', true)
   assert.equal(await current.isVisible(), true, '阅读模式同样能用左栏')
   await current.click({ button: 'right' })
   assert.equal(await fileMenu.isVisible(), true, '阅读模式只接管左侧文件树本身的右键')
@@ -356,6 +438,7 @@ try {
   assert.equal(await fileMenu.count(), 0, '收起左栏后不留过期菜单')
   assert.equal(await leftToggle.getAttribute('aria-expanded'), 'false')
   assert.equal(await rightToggle.getAttribute('aria-expanded'), 'true', '关左栏不关右栏')
+  await assertToggleIcon(leftToggle, 'left', false)
 
   await page.setViewportSize({ width: 1440, height: 780 })
   const longTree = [entries[0], ...Array.from({ length: 60 }, (_, i) => ({ ...child, level: 1,

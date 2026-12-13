@@ -3848,10 +3848,8 @@ export interface OccurrenceProbe {
 /**
  * 右侧栏观测（#53）：布局态与绘制层证据。命中类字段（*Painted）走
  * elementFromPoint——侧栏/按钮只有真实绘制（非 display:none、非零尺寸、
- * 无覆盖遮挡）时才可能命中，几何或存在性探针测不出样式失效；线宽字段
- * 是 computed stroke-width 文本（图标两态粗细差异的唯一来源是样式表的
- * vsidian-sidebar-open 类规则）。jsdom 无布局与 CSS 引擎：命中恒 false、
- * 线宽/宽度容错为 null，真宿主断言见集成。
+ * 无覆盖遮挡）时才可能命中。图标的竖线与填色块常驻 DOM，需结合计算样式
+ * 和实绘尺寸区分两态；保留线宽字段，兼容旧版探针。
  */
 export interface SidebarProbe {
   /** 侧栏展开态（状态机实值） */
@@ -3862,10 +3860,14 @@ export interface SidebarProbe {
   togglePainted: boolean
   /** 齿轮设置按钮中心点命中自身（图标化入口真实可见） */
   settingsPainted: boolean
-  /** 切换图标竖线 computed stroke-width（收起细线 1.5px / 展开粗线 3px） */
+  /** 切换图标竖线 computed stroke-width（收起 1.5px，展开时隐藏） */
   toggleBarStrokeWidth: string | null
   /** 切换图标外框 computed stroke-width（两态恒定对照） */
   toggleFrameStrokeWidth: string | null
+  /** 竖线未被 display 隐藏且有实际高度 */
+  toggleBarVisible?: boolean
+  /** 有实际宽度的可见色块的计算填色；隐藏、无填色或无布局时为 null */
+  toggleFillColor?: string | null
   /** 主编辑区内容宽度 px（收起=全宽；展开=随侧栏收缩）；无布局为 null */
   mainWidthPx: number | null
   /** 侧栏宽度 px（收起时元素不占位为 0）；无布局为 null */
@@ -4226,7 +4228,7 @@ function isLineGutterProbe(v: unknown): v is LineGutterProbe {
   )
 }
 
-/** #53 右侧栏观测校验：open/命中布尔、线宽与名称字符串或 null、宽度非负数或 null */
+/** #53 右侧栏观测校验：兼容未回报竖线可见性与填色的旧 webview */
 function isSidebarProbe(v: unknown): v is SidebarProbe {
   return (
     isObject(v) &&
@@ -4236,6 +4238,8 @@ function isSidebarProbe(v: unknown): v is SidebarProbe {
     typeof v.settingsPainted === 'boolean' &&
     isNullOrString(v.toggleBarStrokeWidth) &&
     isNullOrString(v.toggleFrameStrokeWidth) &&
+    (v.toggleBarVisible === undefined || typeof v.toggleBarVisible === 'boolean') &&
+    (v.toggleFillColor === undefined || isNullOrString(v.toggleFillColor)) &&
     (v.mainWidthPx === null || isNonNegativeNumber(v.mainWidthPx)) &&
     (v.sidebarWidthPx === null || isNonNegativeNumber(v.sidebarWidthPx)) &&
     isNullOrString(v.toggleAriaLabel) &&
