@@ -57,9 +57,10 @@ const states: readonly WorkspaceGitState[] = [
   'modified', 'deleted', 'untracked', 'ignored', 'added', 'renamed',
   'modified', // TYPE_CHANGED (11)：工作树条目类型改变也用 M，冲突仍由 mergeChanges 覆盖。
 ]
-const priority: Record<WorkspaceGitState, number> = {
-  ignored: 0, untracked: 1, added: 2, renamed: 3, stagedModified: 4,
-  stagedDeleted: 5, modified: 6, deleted: 7, conflict: 8,
+// 与 vscode.git 的 resourceDecoration.propagate 一致，删除和忽略只装饰条目本身。
+const folderPriority: Record<WorkspaceGitState, number> = {
+  ignored: 0, deleted: 0, stagedDeleted: 0,
+  untracked: 1, added: 2, renamed: 3, stagedModified: 4, modified: 5, conflict: 6,
 }
 const key = (path: string) => process.platform === 'win32' || process.platform === 'darwin' ? path.toLowerCase() : path
 
@@ -233,12 +234,14 @@ export class WorkspaceFileGit implements vscode.Disposable {
         if (!status || uri.scheme !== 'file' || (status === 'untracked' && mode === 'hidden')) return
         const path = key(uri.fsPath)
         if (status !== 'ignored') files.add(path)
-        this.mark(path, status)
+        this.changes.set(path, status)
       }
       for (const change of indexChanges) record(change)
       for (const change of untrackedChanges ?? []) record(change)
       for (const change of workingTreeChanges) record(change)
       for (const change of mergeChanges) record(change, 'conflict')
+      // 先处理同一路径的覆盖关系，否则已暂存修改、工作树删除时目录会残留修改色。
+      for (const path of files) this.markParents(path)
       this.totals.set(repo, (mode === 'separate' && untrackedChanges === undefined) ||
         atStatusLimit(repo) ? undefined : files.size)
       // 1.82.3 的 separate 组既不在 workingTreeChanges 中，也未暴露给 API v1。
@@ -255,7 +258,10 @@ export class WorkspaceFileGit implements vscode.Disposable {
             const path = key(join(root, relative))
             files.add(path)
             entries.push({ uri: vscode.Uri.file(join(root, relative)), status: 7 })
-            if (!this.changes.has(path)) this.mark(path, 'untracked')
+            if (!this.changes.has(path) || this.changes.get(path) === 'stagedDeleted') {
+              this.changes.set(path, 'untracked')
+              this.markParents(path)
+            }
           }
           this.extra.set(repo, entries)
           this.totals.set(repo, atStatusLimit(repo, entries.length) ? undefined : files.size)
@@ -266,14 +272,13 @@ export class WorkspaceFileGit implements vscode.Disposable {
     if (!this.pending) this.refresh()
   }
 
-  private mark(path: string, status: WorkspaceGitState): void {
-    // 暂存、工作树、冲突依次覆盖同一文件；忽略项不向父目录传播。
-    this.changes.set(path, status)
-    if (status === 'ignored') return
+  private markParents(path: string): void {
+    const status = this.changes.get(path)
+    if (!status || !folderPriority[status]) return
     while (dirname(path) !== path) {
       path = dirname(path)
       const prev = this.changes.get(path)
-      if (prev && priority[prev] >= priority[status]) break
+      if (prev && folderPriority[prev] >= folderPriority[status]) break
       this.changes.set(path, status)
     }
   }

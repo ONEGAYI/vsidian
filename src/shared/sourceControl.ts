@@ -42,6 +42,7 @@ export interface GraphCommit {
   hash: string
   parents: string[]
   summary: string
+  referenceDefinitions?: string
   refs: string[]
   current: boolean
   direction?: 'in' | 'out'
@@ -123,7 +124,8 @@ function validGraph(v: unknown) {
     (v.restore === undefined || (record(v.restore) && str(v.restore.token) && str(v.restore.hash) && natural(v.restore.offset))) &&
     (v.loading === undefined || bool(v.loading)) && optional(v.error) && optional(v.expanded) &&
     Array.isArray(v.commits) && v.commits.every((c: unknown) => record(c) && str(c.hash) && strings(c.parents) &&
-      str(c.summary) && strings(c.refs) && bool(c.current) && (c.direction === undefined || c.direction === 'in' || c.direction === 'out')) &&
+      str(c.summary) && optional(c.referenceDefinitions) && strings(c.refs) && bool(c.current) &&
+      (c.direction === undefined || c.direction === 'in' || c.direction === 'out')) &&
     (v.details === undefined || (record(v.details) && str(v.details.author) && str(v.details.message) && str(v.details.date) &&
       bool(v.details.shallow) && Array.isArray(v.details.files) && v.details.files.every(validFile)))
 }

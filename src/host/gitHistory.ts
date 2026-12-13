@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { t } from '../shared/i18n'
+import { markdownTreeParser } from '../shared/markdownDoc'
 import type { CommitDetails, GraphCommit, HistoryFile } from '../shared/sourceControl'
 
 // 内置 API v1 在 1.82.3 没有 refNames/skip。仅用内置扩展选定的 Git 做有界只读查询。
@@ -48,6 +49,27 @@ export async function readIndexVersions(binary: string, cwd: string) {
   return versions
 }
 
+/** %s 没有正文中的引用定义。只对疑似引用式链接的摘要按页补查一次，不把整篇消息留在图表快照。 */
+async function readSummaryReferences(source: HistorySource, commits: GraphCommit[]) {
+  const candidates = new Map<string, GraphCommit>()
+  for (const commit of commits) {
+    if (commit.summary.includes('[') && /\](?!\()/.test(commit.summary)) candidates.set(commit.hash, commit)
+  }
+  if (!candidates.size) return
+  const fields = (await run(source, ['show', '-s', '--no-show-signature', '--no-color', '-z',
+    '--format=%H%x00%B', ...candidates.keys(), '--'])).split('\0')
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const commit = candidates.get(fields[i])
+    const message = fields[i + 1]
+    if (!commit || !message.includes(']:')) continue
+    const definitions: string[] = []
+    markdownTreeParser.parse(message).iterate({ enter(node) {
+      if (node.name === 'LinkReference') definitions.push(message.slice(node.from, node.to))
+    } })
+    if (definitions.length) commit.referenceDefinitions = definitions.join('\n\n')
+  }
+}
+
 /** 两个起点分别标 1、2，拓扑序中子节点先到，父节点同时收到两侧即共同历史。 */
 export async function readCommits(source: HistorySource, size: number, cursor?: Cursor) {
   const { head, upstream, filter } = source
@@ -66,6 +88,13 @@ export async function readCommits(source: HistorySource, size: number, cursor?: 
     for (const parent of parents) frontier.set(parent, side | (frontier.get(parent) ?? 0))
     commits.push({ hash, parents, summary: tokens[i+2], refs: [], current: hash === head,
       direction: tips.length < 2 ? undefined : side === 1 ? 'out' : side === 2 ? 'in' : undefined })
+  }
+  try {
+    await readSummaryReferences(source, commits)
+  } catch (error) {
+    if (source.signal.aborted) throw error
+    // 超长正文等原因导致补查失败时，保留已经读到的提交与分页，摘要显示引用原文。
+    console.warn('[vsidian] Git summary reference lookup failed', error)
   }
   return { commits, more: tokens.length > size * 3 + 1, cursor: { skip: skip + commits.length, frontier } }
 }
