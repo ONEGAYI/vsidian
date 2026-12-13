@@ -335,6 +335,7 @@ function scmFixture() {
     const repo = repositories.find(r => r.rootUri.fsPath === cwd)!
     return new Map(repo.state.indexChanges.map(c => [c.uri.fsPath, c.status === 2 ? 'deleted' : '100644:' + repo.indexObject]))
   })
+  vi.spyOn(history, 'readStagedTypeChanges').mockResolvedValue([])
   vi.spyOn(history, 'readCommits').mockResolvedValue({ commits: [], more: false, cursor: { skip: 0, frontier: new Map() } })
   // 内置 Git 每次读 repositories 都创建新的 API 包装，不能按包装对象比较仓库。
   const api = { git: { path: 'git' }, get repositories() { return repositories.map(repo => ({ ...repo })) },
@@ -387,7 +388,7 @@ async function withGitIndex(run: (fixture: {
       const event = () => ({ dispose() {} })
       const repo = { rootUri: makeUri(cwd), inputBox: { value: '' }, status: vi.fn(), commit: vi.fn(),
         state: { onDidChange: event, indexChanges, workingTreeChanges, mergeChanges: [], remotes: [] },
-        getRefs: async () => [] }
+        getRefs: async () => [], checkIgnore: async () => new Set<string>() }
       const api = { git: { path: 'git' }, repositories: [repo], getRepository: () => repo,
         onDidOpenRepository: event, onDidCloseRepository: event }
       mock.git.mockReturnValue({ activate: async () => ({ enabled: true, getAPI: () => api }) })
@@ -396,22 +397,80 @@ async function withGitIndex(run: (fixture: {
       return { client, status: repo.status, commit: repo.commit }
     }
     await run({ git, uri, start })
-  } finally { await rm(cwd, { recursive: true, force: true }) }
+  } finally {
+    sidebar.dispose()
+    await rm(cwd, { recursive: true, force: true, maxRetries: 3 })
+  }
 }
+
+it('类型补查失败时隐藏总数，旧请求迟到不能把它恢复，新状态可以重新核实', async () => {
+  mock.trusted = true
+  const event = () => ({ dispose() {} })
+  let changed!: () => void
+  const repo = { rootUri: makeUri('/notes'), state: {
+    onDidChange: (fn: () => void) => { changed = fn; return event() },
+    indexChanges: [], workingTreeChanges: [{ uri: makeUri('/notes/b.md'), status: 5 }], mergeChanges: [],
+  } }
+  const api = { git: { path: 'git' }, repositories: [repo], onDidOpenRepository: event, onDidCloseRepository: event }
+  mock.git.mockReturnValue({ activate: async () => ({ enabled: true, getAPI: () => api }) })
+  let finish!: (paths: string[]) => void
+  const first = new Promise<string[]>(resolve => { finish = resolve })
+  const check = vi.spyOn(history, 'readStagedTypeChanges').mockReturnValueOnce(first)
+    .mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce([])
+  const git = new WorkspaceFileGit(vi.fn())
+  try {
+    await vi.waitFor(() => expect(check).toHaveBeenCalledOnce())
+    expect(git.changeCount).toBeUndefined()
+    changed()
+    expect(check.mock.calls[0][2].aborted).toBe(true)
+    finish([])
+    await first
+    expect(git.changeCount).toBeUndefined()
+    changed()
+    await vi.waitFor(() => expect(git.changeCount).toBe(1))
+  } finally { git.dispose() }
+})
+
+it('真实索引：旧宿主截断后漏报暂存 T，不能把剩余的一行当成总数', () => withGitIndex(async ({ git, uri, start }) => {
+  mock.statusLimit = 2
+  git('config', 'core.symlinks', 'false')
+  git('update-index', '--cacheinfo', '120000,' + git('rev-parse', ':a.md') + ',a.md')
+  await writeFile(uri('b.md').fsPath, 'modified')
+  await writeFile(uri('c.md').fsPath, 'new')
+  expect(git('status', '--porcelain', '-uall').split('\n')).toEqual(['T  a.md', ' M b.md', '?? c.md'])
+  const check = vi.spyOn(history, 'readStagedTypeChanges')
+  const { client } = start([], [{ uri: uri('b.md'), status: 5 }])
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.repos[0]?.changes).toHaveLength(1))
+  expect(await check.mock.results[0].value).toEqual([uri('a.md').fsPath])
+  const scm = client.snapshot()!.scm!
+  expect(scm.count).toBeUndefined()
+  expect(scm.repos[0].incomplete).toBe(true)
+  client.request({ kind:'workspaceFiles.scm', action:'files' })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.active).toBe(false))
+  expect(client.snapshot()?.scm?.count).toBeUndefined()
+  expect(check).toHaveBeenCalledOnce()
+}))
+
+it('真实索引：宿主已报告暂存 T 时保留完整角标', () => withGitIndex(async ({ git, uri, start }) => {
+  git('update-index', '--cacheinfo', '120000,' + git('rev-parse', ':a.md') + ',a.md')
+  const { client } = start([{ uri: uri('a.md'), status: 11 }])
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(1))
+  expect(client.snapshot()?.scm?.repos[0].incomplete).toBe(false)
+}))
 
 it.each([true, false])('真实索引：宿主遗漏暂存类型变更时不允许提交（另有可见暂存项=%s）', staged =>
   withGitIndex(async ({ git, uri, start }) => {
     mock.statusLimit = 0
-    // 不依赖 Windows 创建符号链接的权限，直接在索引中把普通文件改为链接。
-    git('update-index', '--cacheinfo', '120000,' + git('rev-parse', ':a.md') + ',a.md')
     await writeFile(uri('b.md').fsPath, 'changed')
     if (staged) git('add', 'b.md')
-    const before = git('diff', '--cached', '--name-status')
-    expect(before.split('\n')).toEqual(staged ? ['T\ta.md', 'M\tb.md'] : ['T\ta.md'])
     const b = uri('b.md')
     const { client, commit } = start(staged ? [{ uri: b, status: 0 }] : [], staged ? [] : [{ uri: b, status: 5 }])
     await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(1))
     const { id: repo, revision } = client.snapshot()!.scm!.repos[0]
+    // 在快照之后制造隐藏 T，确保提交入口有独立的索引对账，不依赖角标检查。
+    git('update-index', '--cacheinfo', '120000,' + git('rev-parse', ':a.md') + ',a.md')
+    const before = git('diff', '--cached', '--name-status')
+    expect(before.split('\n')).toEqual(staged ? ['T\ta.md', 'M\tb.md'] : ['T\ta.md'])
     mock.warn.mockImplementation(async (_msg, _opts, yes) => yes)
     client.request({ kind:'workspaceFiles.scm', action:'draft', repo, base:0, previous:'', text:'visible' })
     client.request({ kind:'workspaceFiles.scm', action:'commit', repo, revision, text:'visible' })

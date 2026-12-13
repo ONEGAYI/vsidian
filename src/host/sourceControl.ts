@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { basename, relative, sep } from 'node:path'
 import { t } from '../shared/i18n'
 import type { ChangeStatus, GitGraph, Group, RepoAction, RepoInfo, ScmRequest, ScmSnapshot } from '../shared/sourceControl'
-import { atStatusLimit, type Change, type GitApi, type GitRef, type Repository, type WorkspaceFileGit } from './workspaceFileGit'
+import type { Change, GitApi, GitRef, Repository, WorkspaceFileGit } from './workspaceFileGit'
 import { changed, changeFiles, commitChanges, inside, openChange, openHistory, repoAction, type GitTarget } from './gitActions'
 import { readCommits, readDetails, type Cursor, type HistorySource } from './gitHistory'
 
@@ -112,9 +112,8 @@ function targetRows(git: WorkspaceFileGit, repo: Repository, canTrash: (uri: vsc
   for (const c of repo.state.mergeChanges) add(c, 'merge')
   for (const c of repo.state.indexChanges) add(c, 'index')
   for (const c of repo.state.workingTreeChanges) add(c, 'work')
-  const separate = git.separate(repo)
-  for (const c of separate ?? []) add(c, 'untracked')
-  return { targets, incomplete: (mode === 'separate' && !separate) || atStatusLimit(repo, separate?.length) }
+  for (const c of git.separate(repo) ?? []) add(c, 'untracked')
+  return { targets, incomplete: git.incomplete(repo) }
 }
 
 /** 每个工作区一份。只在有可见 Git 页的情况下读历史；旧查询的回执不能替换新的仓库。 */

@@ -2,6 +2,7 @@ import * as vscode from 'vscode'
 import { execFile } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { t } from '../shared/i18n'
+import { readStagedTypeChanges } from './gitHistory'
 import type { WorkspaceFilesSnapshot, WorkspaceGitState } from '../shared/protocol'
 
 // vscode.git API v1，取两个宿主版本共用的子集。文件树只读快照，写操作仅由源代码管理页发起。
@@ -129,10 +130,12 @@ export class WorkspaceFileGit implements vscode.Disposable {
   private pending = true
   private readonly extra = new Map<Repository, Change[]>()
   private readonly totals = new Map<Repository, number | undefined>()
+  private readonly verifiedTypes = new WeakSet<Repository>()
+  incomplete(repo: Repository) { return !this.verifiedTypes.has(repo) || this.totals.get(repo) === undefined }
   get changeCount(): number | undefined {
     let count = 0
-    for (const total of this.totals.values()) {
-      if (total === undefined) return undefined
+    for (const [repo, total] of this.totals) {
+      if (total === undefined || !this.verifiedTypes.has(repo)) return undefined
       count += total
     }
     return count
@@ -176,16 +179,42 @@ export class WorkspaceFileGit implements vscode.Disposable {
       this.repositoryListeners?.dispose()
       const repositories = api?.repositories ?? []
       this.subscribed = repositories
-      const update = () => this.rebuild(repositories)
-      this.repositoryListeners = vscode.Disposable.from(...repositories.map(repo => repo.state.onDidChange(() => {
-        this.versions.set(repo, this.version(repo) + 1)
-        update()
-      })))
-      update()
+      this.repositoryListeners = vscode.Disposable.from(...repositories.map(repo => this.watchRepository(repo)))
+      this.rebuild(repositories)
     }
     if (api) this.apiListeners = vscode.Disposable.from(api.onDidOpenRepository(subscribe), api.onDidCloseRepository(subscribe),
       ...(api.onDidChangeState ? [api.onDidChangeState(subscribe)] : []))
     subscribe()
+  }
+
+  private watchRepository(repo: Repository): vscode.Disposable {
+    // 1.82.3 先按原始状态截断，再漏掉暂存 T；即使 API 只剩一行也不能据此确认完整。
+    // 每个仓库只在自身状态更新时批查一次，页签切换、其他仓库刷新不重复查询。
+    let check: AbortController | undefined
+    const verifyTypes = () => {
+      check?.abort()
+      this.verifiedTypes.delete(repo)
+      const binary = this.api?.git?.path
+      if (!binary || repo.rootUri.scheme !== 'file' || !vscode.workspace.isTrusted || atStatusLimit(repo)) return
+      check = new AbortController()
+      const { signal } = check
+      void readStagedTypeChanges(binary, repo.rootUri.fsPath, signal).then(paths => {
+        if (signal.aborted) return
+        if (paths.length) {
+          const reported = new Set(repo.state.indexChanges.filter(c => c.status === 11).map(c => c.uri.fsPath))
+          if (paths.some(path => !reported.has(path))) return
+        }
+        this.verifiedTypes.add(repo)
+        this.refresh()
+      }).catch(() => { /* 无法证明完整时保留可见分组，但不显示部分总数。 */ })
+    }
+    verifyTypes()
+    const listener = repo.state.onDidChange(() => {
+      this.versions.set(repo, this.version(repo) + 1)
+      verifyTypes()
+      this.rebuild(this.subscribed)
+    })
+    return { dispose: () => { check?.abort(); listener.dispose() } }
   }
 
   private rebuild(repositories: readonly Repository[]): void {

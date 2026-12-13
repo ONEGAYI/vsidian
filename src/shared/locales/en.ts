@@ -1316,7 +1316,7 @@ export const en = {
   'scm.untrusted': 'Trust this workspace to use source control.',
   'scm.empty': 'No Git repositories found',
   'scm.clean': 'No changes',
-  'scm.incomplete': 'The change list may be incomplete. Check the Git status limit or refresh before committing.',
+  'scm.incomplete': 'The change list may be incomplete. Refresh the repository or check the index and Git status limit in native Source Control before committing.',
   'scm.indexMismatch': 'The Git index does not match the staged changes in the sidebar. Check the index in native Source Control before committing.',
   'scm.pathPattern': 'Stopped because Git may interpret this path as a pattern. Use literal pathspecs for {path}.',
   'scm.postFailed': 'Local commit succeeded. The follow-up action failed; do not commit again: {reason}',

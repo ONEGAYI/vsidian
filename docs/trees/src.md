@@ -47,7 +47,7 @@ vsidian/
     │   ├── findOptionsStore.ts           # 查找选项持久化存取
     │   ├── gitActions.ts                 # 源代码管理的 Git 操作与原生跳转
     │   ├── gitGutterService.ts           # 宿主Git基线与会话协调
-    │   ├── gitHistory.ts                 # 提交图分页与历史文件读取
+    │   ├── gitHistory.ts                 # 提交图分页、历史文件与索引读取
     │   ├── gotoLine.ts                   # 跳转到行纯逻辑（#638）
     │   ├── hostLocale.ts                 # 生效语言宿主装配解析帮手
     │   ├── hoverDocAccess.ts             # 悬停预览文档访问纯逻辑

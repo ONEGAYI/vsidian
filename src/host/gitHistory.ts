@@ -27,6 +27,13 @@ function run(source: Pick<HistorySource, 'cwd' | 'binary' | 'signal'>, args: str
 }
 export interface Cursor { skip: number; frontier: Map<string, number> }
 
+/** 旧宿主会丢弃暂存的 T；只取这类路径，不重复遍历工作树或读取文件正文。 */
+export async function readStagedTypeChanges(binary: string, cwd: string, signal: AbortSignal) {
+  const raw = await run({ binary, cwd, signal },
+    ['diff', '--cached', '--name-only', '--diff-filter=T', '--no-renames', '--no-ext-diff', '-z', '--'])
+  return raw.split('\0').filter(Boolean).map(path => join(cwd, path))
+}
+
 /** 批量核对索引只取 Git 原有的模式和对象号，避免对每个暂存文件分别启动多次 Git。 */
 export async function readIndexVersions(binary: string, cwd: string) {
   const raw = await run({ binary, cwd, signal: new AbortController().signal },

@@ -1256,7 +1256,7 @@ export const zhCn: Record<MessageKey, string> = {
   'scm.untrusted': '信任此工作区后才能使用源代码管理。',
   'scm.empty': '未检测到 Git 仓库',
   'scm.clean': '没有更改',
-  'scm.incomplete': '更改列表可能不完整，已暂停提交。请检查 Git 状态上限或刷新仓库。',
+  'scm.incomplete': '更改列表可能不完整，已暂停提交。请刷新仓库，或在原生源代码管理中核对暂存区和 Git 状态上限。',
   'scm.indexMismatch': '实际暂存内容与侧栏列表不一致，已暂停提交。请在原生源代码管理中核对暂存区。',
   'scm.pathPattern': 'Git 可能把此路径当成匹配模式，已停止操作。请使用 Git 的字面路径模式处理：{path}',
   'scm.postFailed': '本地提交已成功，后续操作失败。请勿重复提交：{reason}',
