@@ -33,6 +33,7 @@ interface GitExtension {
 const states: readonly WorkspaceGitState[] = [
   'stagedModified', 'added', 'stagedDeleted', 'renamed', 'renamed',
   'modified', 'deleted', 'untracked', 'ignored', 'added', 'renamed',
+  'modified', // TYPE_CHANGED (11)：工作树条目类型改变也用 M，冲突仍由 mergeChanges 覆盖。
 ]
 const priority: Record<WorkspaceGitState, number> = {
   ignored: 0, untracked: 1, added: 2, renamed: 3, stagedModified: 4,

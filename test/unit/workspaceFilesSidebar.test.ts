@@ -348,6 +348,29 @@ it('同一仓库的标签、文件和折叠目录同步 Git 状态；忽略项�
   expect(dispose).toHaveBeenCalledOnce()
 })
 
+it('工作树 TYPE_CHANGED (11) 和普通修改一样标记已打开文件及折叠目录，冲突优先', async () => {
+  const uri = makeUri('/notes/drafts/old.md')
+  let changed!: () => void
+  const event = () => ({ dispose() {} })
+  const state = {
+    indexChanges: [], workingTreeChanges: [{ uri, status: 11 }], mergeChanges: [] as { uri: vscode.Uri; status: number }[],
+    onDidChange: (fn: () => void) => { changed = fn; return event() },
+  }
+  const repo = { rootUri: makeUri('/notes'), state }
+  const api = { repositories: [repo], onDidOpenRepository: event, onDidCloseRepository: event, getRepository: () => repo }
+  mock.git.mockReturnValue({ activate: async () => ({ enabled: true, getAPI: () => api }) })
+  mock.tabGroups.push({ viewColumn: 2, tabs: [{ label: 'old.md', input: new vscode.TabInputCustom(uri, 'test') }] })
+  const client = mount()
+  client.request({ kind: 'workspaceFiles.toggle' })
+  const folder = () => client.snapshot()?.entries.find(row => row.name === 'drafts')
+  await vi.waitFor(() => expect(client.snapshot()?.tabs[0]?.git).toBe('modified'))
+  expect(folder()).toMatchObject({ expanded: false, git: 'modified' })
+  state.mergeChanges.push({ uri, status: 18 })
+  changed()
+  await vi.waitFor(() => expect(folder()?.git).toBe('conflict'))
+  expect(client.snapshot()?.tabs[0]?.git).toBe('conflict')
+})
+
 it('最低宿主的 Git API 没有 checkIgnore 时批量识别含空格、中文的忽略项', async () => {
   const root = await mkdtemp(join(tmpdir(), 'vsidian-sidebar-'))
   const event = () => ({ dispose() {} })
