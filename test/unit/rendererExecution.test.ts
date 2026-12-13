@@ -185,6 +185,7 @@ describe('#802 权限、绑定和受限窗口', () => {
     expect(await execution.query(origin(), ['draw'])).toMatchObject({ status: 'permission-required' })
   })
   it('只有持久授权可得到与实际执行相同的引擎分区；切换工具再授权也不复用旧身份', async () => {
+    installLocale('zh-cn', zhCn)
     choose.mockResolvedValueOnce('note')
     const first = await execution.run(origin(), job, options)
     if (first.status !== 'ok') throw Error(first.status)
@@ -200,6 +201,15 @@ describe('#802 权限、绑定和受限窗口', () => {
     if (second.status !== 'ok') throw Error(second.status)
     expect(second.engineKey).toMatch(/^[a-f0-9]{64}$/)
     expect(second.engineKey).not.toEqual(first.engineKey)
+    const entries = permissions.list()
+    expect(entries).toHaveLength(2)
+    expect(entries.map(row => row.tool)).toEqual(['draw', 'draw'])
+    const confirm = vi.fn(async (_row: unknown, _targets: readonly string[]) => false)
+    await permissions.expand(entries.map(r => r.id), 'directory', confirm)
+    expect(confirm).toHaveBeenCalledWith(expect.anything(), [
+      expect.stringContaining('draw'), expect.stringContaining('draw'),
+    ])
+    expect(confirm.mock.calls[0][1]).toEqual(entries.map(row => 'draw · 授权 #' + row.id + ' · ' + tool))
     expect(await execution.query(origin(), ['draw'])).toEqual({ status: 'allowed', engineKey: second.engineKey })
   })
   it('单篇授权、来源退场和程序撤销阻止迟到结果；申请期间换程序不记权', async () => {

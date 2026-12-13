@@ -1035,6 +1035,7 @@ export const zhCn: Record<MessageKey, string> = {
   'permissions.filter': '{operation}：按使用方筛选',
   'permissions.allConsumers': '全部使用方',
   'permissions.revokeGroup': '撤销整组',
+  'permissions.record': '授权 #{id}',
   'permissions.revokeProgram': '撤销对 {target} 的授权',
   'permissions.target.file': '读取文件',
   'permissions.target.directory': '读取目录及子目录',

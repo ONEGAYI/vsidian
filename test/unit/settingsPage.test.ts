@@ -126,6 +126,27 @@ describe('#795 权限管理页', () => {
     dispose()
   })
 
+  it('同一路径的不同调用入口与旧身份可区分，单项撤销只提交该记录', () => {
+    const postMessage = vi.fn()
+    const section = new PermissionSection({ postMessage })
+    const parent = document.createElement('div')
+    const dispose = section.mount(parent)
+    const row = { operation: 'execute', source: '/notes/b.md', scope: 'note', scopePath: '/notes/b.md',
+      target: '/tools/multi', consumer: 'addon:example', kind: 'program', options: [] }
+    section.handleHostMessage({ kind: 'permissions.state', host: 'local', records: [
+      { ...row, id: 1 }, { ...row, id: 2, tool: 'draw', entryPath: '/bin/draw' },
+      { ...row, id: 3, tool: 'convert', entryPath: '/bin/convert' }, { ...row, id: 4, tool: 'draw', entryPath: '/bin/draw' },
+    ] })
+    const buttons = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-permission-target button')]
+    expect(new Set(buttons.map(b => b.getAttribute('aria-label'))).size).toBe(4)
+    expect(buttons[2].getAttribute('aria-label')).toContain('/bin/convert')
+    expect(parent.textContent).toContain('/tools/multi')
+    expect(parent.textContent).toContain('/bin/draw')
+    buttons[1].click()
+    expect(postMessage).toHaveBeenLastCalledWith({ kind: 'permissions.revoke', id: 2 })
+    dispose()
+  })
+
   it('权限卡片展示可读使用方名、无重复词的适用范围与无空单元格的全局范围', () => {
     const postMessage = vi.fn()
     const section = new PermissionSection({ postMessage })

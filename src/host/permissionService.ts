@@ -1,6 +1,7 @@
 import * as path from 'node:path'
 import { createHmac, randomUUID } from 'node:crypto'
-import { permissionGroupKey, type PermissionExpansion, type PermissionOperation, type PermissionRow,
+import { isToolName } from '../shared/addonTools'
+import { permissionGroupKey, permissionTargets, type PermissionExpansion, type PermissionOperation, type PermissionRow,
   type PermissionScope, type PermissionTarget } from '../shared/permissions'
 
 /** 所有路径和使用方都从宿主绑定点取得。调用方在实际访问前仍须复核真实路径和来源租约。 */
@@ -16,6 +17,8 @@ export interface PermissionRequest {
 export interface PermissionGrant extends PermissionRequest {
   host: string
   kind: PermissionTarget
+  tool?: string
+  entryPath?: string
   /** 省略兼容 #794 的单篇图片记录；扩大后仍保留原始来源。 */
   scope?: PermissionScope
   workspace?: string
@@ -195,7 +198,12 @@ export class PermissionService {
       if (folder && validPath(folder) && inside(folder, source)) options.push('workspace')
     }
     if (operation === 'read' && scope !== 'global') options.push('global')
-    return { id, consumer, operation, source, scope, scopePath, target, kind, options }
+    const row: PermissionRow = { id, consumer, operation, source, scope, scopePath, target, kind, options }
+    if (kind === 'program') {
+      if (isToolName(r.tool)) row.tool = r.tool
+      if (r.entryPath && validPath(r.entryPath)) row.entryPath = r.entryPath
+    }
+    return row
   }
 
   list(): PermissionRow[] {
@@ -254,7 +262,8 @@ export class PermissionService {
   }
 
   /** 一次确认对应一次写入。全部记录可见后才逐项通知，仍按各自身份匹配和撤销。 */
-  grantAll(requests: readonly PermissionRequest[], kind: PermissionTarget, current: () => boolean,
+  grantAll(requests: readonly (PermissionRequest & Pick<PermissionGrant, 'tool' | 'entryPath'>)[],
+    kind: PermissionTarget, current: () => boolean,
     scope: 'note' | 'directory' | 'workspace'): Promise<number[] | undefined> {
     const pending = requests.map(request => {
       const { consumer, operation, source, target } = request
@@ -262,6 +271,8 @@ export class PermissionService {
         target: kind === 'directory' ? path.dirname(target) : target }
       if (kind === 'program') {
         grant.program = request.program
+        if (request.tool) grant.tool = request.tool
+        if (request.entryPath && request.entryPath !== target) grant.entryPath = request.entryPath
         grant.scope = scope
         if (scope === 'workspace') grant.workspace = this.workspace(source)
       }
@@ -318,7 +329,8 @@ export class PermissionService {
       changes.set(id, next)
     }
     const [first, next] = changes.entries().next().value!
-    if (!await confirm(this.row(first, next), [...changes.values()].map(r => r.target))) return false
+    const targets = permissionTargets([...changes].map(([id, grant]) => this.row(id, grant)))
+    if (!await confirm(this.row(first, next), targets)) return false
     return this.write(async () => {
       for (const [id, record] of selected) {
         if (this.records.get(id) !== record || this.revoking.has(id) ||

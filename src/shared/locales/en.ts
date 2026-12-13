@@ -1090,6 +1090,7 @@ export const en = {
   'permissions.filter': '{operation}: filter by consumer',
   'permissions.allConsumers': 'All consumers',
   'permissions.revokeGroup': 'Revoke group',
+  'permissions.record': 'Grant #{id}',
   'permissions.revokeProgram': 'Revoke access to {target}',
   'permissions.target.file': 'Read file',
   'permissions.target.directory': 'Read folder and subfolders',

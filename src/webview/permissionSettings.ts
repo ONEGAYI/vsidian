@@ -1,5 +1,5 @@
 import { t } from '../shared/i18n'
-import { formatConsumerLabel, isPermissionExpansion, permissionGroupKey, type PermissionOperation,
+import { formatConsumerLabel, isPermissionExpansion, permissionGroupKey, permissionTargets, type PermissionOperation,
   type PermissionRow, type PermissionSelection } from '../shared/permissions'
 import { isHostToWebview } from '../shared/protocol'
 import { groupIcon, type SettingsPageBridge, type SettingsPageSection } from './settingsPageView'
@@ -110,7 +110,9 @@ export class PermissionSection implements SettingsPageSection {
     item.append(element('div', 'vsidian-settings-item-title', t('permissions.consumer', { name })))
     const details = element('dl', 'vsidian-permission-details')
     const targets = element('dd', 'vsidian-permission-targets')
-    for (const { id, target } of rows) {
+    const labels = permissionTargets(rows)
+    for (const [index, { id }] of rows.entries()) {
+      const target = labels[index]
       const line = element('div', 'vsidian-permission-target')
       line.append(element('span', '', target))
       if (rows.length > 1) {

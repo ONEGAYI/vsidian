@@ -1040,6 +1040,24 @@ try {
     assert.equal(await rows.count(), 2)
     assert.match(await rows.nth(1).innerText(), /diagram-compiler[\s\S]*diagram-converter/)
     assert.equal(await rows.nth(1).locator('.vsidian-permission-actions button').count(), 1)
+    const revokeOne = page.getByRole('button', {
+      name: zhCn['permissions.revokeProgram'].replace('{target}', records[2].target), exact: true,
+    })
+    await revokeOne.scrollIntoViewIfNeeded()
+    assert.ok(await revokeOne.evaluate(el => {
+      const r = el.getBoundingClientRect()
+      return r.height >= 26 && el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+    }))
+    await revokeOne.click()
+    assert.deepEqual(await page.evaluate(() => window.sentMessages.filter(m => m.kind === 'permissions.revoke').at(-1)),
+      { kind: 'permissions.revoke', id: 3 })
+    const [removed] = records.splice(2, 1)
+    await sendRecords()
+    assert.equal(await filter.inputValue(), 'example.tool')
+    assert.match(await rows.nth(1).innerText(), /diagram-compiler/)
+    assert.doesNotMatch(await rows.nth(1).innerText(), /diagram-converter/)
+    records.splice(2, 0, removed)
+    await sendRecords()
     await filter.selectOption('addon:other.graph')
     assert.match(await rows.nth(1).innerText(), /Different graph/)
     await filter.selectOption('')

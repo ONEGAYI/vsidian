@@ -210,7 +210,8 @@ export class RendererExecution {
       } else {
         const validScope = () => current() && (choice !== 'workspace' ||
           !!workspace && this.permissions.workspace(source) === workspace)
-        if (!await this.permissions.grantAll(missing.map(([, id]) => id.request), 'program', validScope, choice)) {
+        const grants = missing.map(([tool, id]) => ({ ...id.request, tool, entryPath: id.path }))
+        if (!await this.permissions.grantAll(grants, 'program', validScope, choice)) {
           return failed('expired', first)
         }
       }
