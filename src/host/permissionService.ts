@@ -1,6 +1,8 @@
 import * as path from 'node:path'
 import { createHmac, randomUUID } from 'node:crypto'
-import type { PermissionExpansion, PermissionOperation, PermissionRow, PermissionScope, PermissionTarget } from '../shared/permissions'
+import { isToolName } from '../shared/addonTools'
+import { permissionGroupKey, permissionTargets, type PermissionExpansion, type PermissionOperation, type PermissionRow,
+  type PermissionScope, type PermissionTarget } from '../shared/permissions'
 
 /** 所有路径和使用方都从宿主绑定点取得。调用方在实际访问前仍须复核真实路径和来源租约。 */
 export interface PermissionRequest {
@@ -12,13 +14,23 @@ export interface PermissionRequest {
   program?: string
 }
 
-export interface PermissionGrant extends PermissionRequest {
+interface CommittedGrant extends PermissionRequest {
   host: string
   kind: PermissionTarget
+  /** 标记新增程序所属的一次确认。只用于回执隔离和失败回收，不作为授权匹配依据。 */
+  batchId?: string
+  tool?: string
+  entryPath?: string
   /** 省略兼容 #794 的单篇图片记录；扩大后仍保留原始来源。 */
   scope?: PermissionScope
   workspace?: string
 }
+
+// 暂存项使用独立类型，旧版也会因 kind 不匹配而拒绝。
+export type PermissionGrant = CommittedGrant | (Omit<CommittedGrant, 'kind'> & {
+  kind: 'pending-program'
+  batchId: string
+})
 
 export interface PermissionChange {
   id: number
@@ -30,7 +42,7 @@ export interface PermissionChange {
 }
 
 interface PermissionStore {
-  read(): PermissionGrant[]
+  read(mode?: 'recovery'): PermissionGrant[]
   write(records: PermissionGrant[]): PromiseLike<void>
 }
 
@@ -51,7 +63,7 @@ export function permissionStore(state: {
   const seen = new Map<string, number>()
   let current: PermissionGrant[] = []
   return {
-    read() {
+    read(mode) {
       const value = state.get(key) as PermissionSnapshot | PermissionGrant[] | undefined
       // 首次写入前兼容旧版数组。升级后的空表也有版本，旧回显不能复活已撤销项。
       if (Array.isArray(value)) {
@@ -59,6 +71,9 @@ export function permissionStore(state: {
       } else if (!value || typeof value.writer !== 'string' || !Number.isSafeInteger(value.revision) ||
           !Array.isArray(value.records)) {
         current = []
+      } else if (mode === 'recovery' && value.writer === writer && value.revision === seen.get(writer)) {
+        // 仅供失败回收检查本次 update 已改写的可读值。正常读取仍屏蔽失败回显。
+        return value.records
       } else if (value.revision > (seen.get(value.writer) ?? 0)) {
         seen.set(value.writer, value.revision)
         current = value.records
@@ -86,7 +101,7 @@ function inside(root: string, file: string): boolean {
   return !!rel && !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep)
 }
 
-function validRecord(r: PermissionGrant): boolean {
+function validRecord(r: PermissionGrant): r is CommittedGrant {
   if (!r || typeof r.consumer !== 'string' || !r.consumer || unsafePermissionText.test(r.consumer) ||
       !validPath(r.source) || !validPath(r.target)) return false
   if (r.operation === 'read' ? r.kind !== 'file' && r.kind !== 'directory'
@@ -98,14 +113,17 @@ function validRecord(r: PermissionGrant): boolean {
   }
 }
 
-function recordKey(r: PermissionGrant): string {
+function recordKey(r: CommittedGrant): string {
   return JSON.stringify([r.consumer, r.operation, r.source, r.scope ?? 'note', r.workspace, r.kind, r.target, r.program])
 }
+
+// 同一扩展宿主内多个读取实例可能共享先更新、后回执的存储。未获成功回执前不接受该批次。
+const unconfirmedBatches = new Set<string>()
 
 /** 本机权限表。记录号在本次激活内不复用，晚到的 UI 操作无法指向一条新权限。
  * 读取和执行独立匹配；一次性操作从不经过持久化接口。 */
 export class PermissionService {
-  private readonly records = new Map<number, PermissionGrant>()
+  private readonly records = new Map<number, CommittedGrant>()
   private readonly revoking = new Set<number>()
   private readonly listeners = new Set<(change: PermissionChange) => void>()
   private seq = 0
@@ -117,6 +135,7 @@ export class PermissionService {
     private readonly host: string,
     private readonly store: PermissionStore,
     private readonly workspaceOf: (source: string) => string | undefined,
+    private readonly onRecoveryFailure?: () => void,
   ) {
     this.refresh()
   }
@@ -128,11 +147,17 @@ export class PermissionService {
     const stored = this.store.read()
     if (this.observed === stored) return
     this.observed = stored
-    const fresh = new Map<string, PermissionGrant>()
+    const fresh = new Map<string, CommittedGrant>()
     for (const r of Array.isArray(stored) ? stored : []) {
-      if (r?.host === this.host && validRecord(r)) fresh.set(recordKey(r), r)
+      if (r?.host !== this.host || !validRecord(r)) continue
+      if (r.batchId && unconfirmedBatches.has(r.batchId)) {
+        // 回执完成不一定更换数组对象，下次读取仍须重新判定。
+        this.observed = undefined
+        continue
+      }
+      fresh.set(recordKey(r), r)
     }
-    const removed: [number, PermissionGrant][] = []
+    const removed: [number, CommittedGrant][] = []
     for (const [id, record] of this.records) {
       if (fresh.delete(recordKey(record))) continue
       this.records.delete(id)
@@ -157,7 +182,7 @@ export class PermissionService {
     return createHmac('sha256', this.host).update(JSON.stringify(['renderer.v1', consumer, path.normalize(source), ...identity])).digest('hex')
   }
 
-  private changed(id: number, record: PermissionGrant, revoked = false): void {
+  private changed(id: number, record: CommittedGrant, revoked = false): void {
     const { consumer, operation } = record
     for (const listener of this.listeners) listener({
       id, consumer, operation, revoked, affects: request => this.matches(record, request),
@@ -172,7 +197,7 @@ export class PermissionService {
     }
   }
 
-  private matches(r: PermissionGrant, request: PermissionRequest): boolean {
+  private matches(r: CommittedGrant, request: PermissionRequest): boolean {
     if (r.operation !== request.operation || r.consumer !== request.consumer || r.program !== request.program) return false
     if (r.kind === 'directory' ? !inside(r.target, request.target) : r.target !== request.target) return false
     switch (r.scope) {
@@ -183,7 +208,7 @@ export class PermissionService {
     }
   }
 
-  private row(id: number, r: PermissionGrant): PermissionRow {
+  private row(id: number, r: CommittedGrant): PermissionRow {
     const { consumer, operation, source, target, kind, scope = 'note' } = r
     const scopePath = scope === 'note' ? source : scope === 'directory' ? path.dirname(source)
       : scope === 'workspace' ? r.workspace : undefined
@@ -194,7 +219,12 @@ export class PermissionService {
       if (folder && validPath(folder) && inside(folder, source)) options.push('workspace')
     }
     if (operation === 'read' && scope !== 'global') options.push('global')
-    return { id, consumer, operation, source, scope, scopePath, target, kind, options }
+    const row: PermissionRow = { id, consumer, operation, source, scope, scopePath, target, kind, options }
+    if (kind === 'program') {
+      if (isToolName(r.tool)) row.tool = r.tool
+      if (r.entryPath && validPath(r.entryPath)) row.entryPath = r.entryPath
+    }
+    return row
   }
 
   list(): PermissionRow[] {
@@ -212,18 +242,56 @@ export class PermissionService {
     return result
   }
 
-  private async save(id: number, next?: PermissionGrant): Promise<void> {
+  private async commitPrograms(batchId: string, kept: PermissionGrant[], added: CommittedGrant[]): Promise<void> {
+    for (const grant of added) grant.batchId = batchId
+    unconfirmedBatches.add(batchId)
+    try {
+      await this.store.write([...kept, ...added])
+    } catch (error) {
+      // 拒绝不等于未修改存储。不要用提交前的 kept 覆盖并发变更，也不能按路径删除别人新批的许可。
+      try {
+        const latest = this.store.read('recovery')
+        const clean = latest.filter(item => item?.host !== this.host || item.batchId !== batchId)
+        if (clean.length !== latest.length) await this.store.write(clean)
+      } catch {
+        this.onRecoveryFailure?.()
+      }
+      // 即使回收成功，其他实例也可能晚收到失败快照。保留失败批号至本次宿主退出。
+      throw error
+    }
+    unconfirmedBatches.delete(batchId)
+  }
+
+  private async save(changes: ReadonlyMap<number, CommittedGrant | undefined>,
+    approve?: () => boolean): Promise<void> {
     const others = this.store.read().filter(item => item?.host !== this.host)
     const records = new Map(this.records)
-    if (next) records.set(id, next)
-    else records.delete(id)
+    for (const [id, next] of changes) {
+      if (next) records.set(id, next)
+      else records.delete(id)
+    }
     const snapshot = [...others, ...records.values()]
     this.saving = true
     try {
-      await this.store.write(snapshot)
+      if (approve) {
+        const batchId = randomUUID()
+        const added = [...changes.values()].filter((item): item is CommittedGrant => !!item)
+        const pending: PermissionGrant[] = added.map(item => ({ ...item, kind: 'pending-program', batchId }))
+        await this.store.write([...others, ...this.records.values(), ...pending])
+        // 预存回执前，任何窗口都不能使用候选授权。回执后从最新快照移除本批暂存项，
+        // 不恢复旧快照。取消或批次被替换时不提交，即使清理失败也只会留下不可用的暂存项。
+        const latest = this.store.read()
+        const kept = latest.filter(item => item?.host !== this.host || item.kind !== 'pending-program' || item.batchId !== batchId)
+        if (latest.length - kept.length !== added.length || !approve()) {
+          if (kept.length !== latest.length) await this.store.write(kept)
+          return
+        }
+        // 复核通过后同步发起唯一一次整批生效写入。只提交本地已核实的程序，不信任回读的字段。
+        await this.commitPrograms(batchId, kept, added)
+      } else await this.store.write(snapshot)
       this.observed = snapshot
-      if (next) this.records.set(id, next)
-      else this.records.delete(id)
+      this.records.clear()
+      for (const [id, record] of records) this.records.set(id, record)
     } finally {
       this.saving = false
       this.refresh()
@@ -245,60 +313,109 @@ export class PermissionService {
   }
 
   /** 默认单篇。执行确认一次展示真实作用范围，避免先记单篇、再异步扩大。 */
-  grant(request: PermissionRequest, kind: PermissionTarget, current = () => true,
+  async grant(request: PermissionRequest, kind: PermissionTarget, current = () => true,
     scope: 'note' | 'directory' | 'workspace' = 'note'): Promise<number | undefined> {
-    const { consumer, operation, source, target } = request
-    const grant: PermissionGrant = { host: this.host, consumer, operation, source, kind,
-      target: kind === 'directory' ? path.dirname(target) : target }
-    if (kind === 'program') {
-      grant.program = request.program
-      grant.scope = scope
-      if (scope === 'workspace') grant.workspace = this.workspace(source)
-    }
+    return (await this.grantAll([request], kind, current, scope))?.[0]
+  }
+
+  /** 一次确认对应一次整批生效。全部记录可见后才逐项通知，仍按各自身份匹配和撤销。 */
+  grantAll(requests: readonly (PermissionRequest & Pick<PermissionGrant, 'tool' | 'entryPath'>)[],
+    kind: PermissionTarget, current: () => boolean,
+    scope: 'note' | 'directory' | 'workspace'): Promise<number[] | undefined> {
+    const pending = requests.map(request => {
+      const { consumer, operation, source, target } = request
+      const grant: CommittedGrant = { host: this.host, consumer, operation, source, kind,
+        target: kind === 'directory' ? path.dirname(target) : target }
+      if (kind === 'program') {
+        grant.program = request.program
+        if (request.tool) grant.tool = request.tool
+        if (request.entryPath && request.entryPath !== target) grant.entryPath = request.entryPath
+        grant.scope = scope
+        if (scope === 'workspace') grant.workspace = this.workspace(source)
+      }
+      return { request, grant }
+    })
     return this.write(async () => {
-      if (!current() || !validRecord(grant) || !validPath(target)) return
-      if (grant.workspace && grant.workspace !== this.workspace(source)) return
-      const existing = this.find(request)
-      if (existing !== undefined) return existing
-      const id = ++this.seq
-      await this.save(id, grant)
-      if (this.records.get(id) !== grant) return
-      this.changed(id, grant)
-      return id
+      const changes = new Map<number, CommittedGrant>()
+      const ids: number[] = []
+      for (const { request, grant } of pending) {
+        if (!validRecord(grant) || !validPath(request.target)) return
+        if (grant.workspace && grant.workspace !== this.workspace(grant.source)) return
+        const existing = this.find(request)
+        if (existing !== undefined) ids.push(existing)
+        else {
+          const id = ++this.seq
+          changes.set(id, grant)
+          ids.push(id)
+        }
+      }
+      if (!current()) return
+      if (changes.size) await this.save(changes, kind === 'program' ? current : undefined)
+      for (const [id, grant] of changes) if (this.records.get(id) !== grant) return
+      for (const [id, grant] of changes) this.changed(id, grant)
+      return ids
     })
   }
 
-  async expand(id: number, scope: PermissionExpansion, confirm: (next: PermissionRow) => PromiseLike<boolean>): Promise<boolean> {
+  /** 不信任页面拼出的组，也不让一次操作触及页面快照之外的新记录。 */
+  private selection(ids: number | readonly number[]) {
     this.refresh()
-    const record = this.records.get(id)
-    if (!record || this.revoking.has(id) || !this.row(id, record).options.includes(scope)) return false
-    const workspace = scope === 'workspace' ? this.workspaceOf(record.source) : undefined
-    const next = { ...record, scope, workspace }
-    if (!validRecord(next) || !await confirm(this.row(id, next))) return false
+    const selected = new Map<number, CommittedGrant>()
+    let key: string | undefined
+    for (const id of typeof ids === 'number' ? [ids] : ids) {
+      const record = this.records.get(id)
+      if (!record || this.revoking.has(id) || selected.has(id)) return
+      const group = permissionGroupKey(this.row(id, record))
+      if (key !== undefined && group !== key) return
+      key = group
+      selected.set(id, record)
+    }
+    return selected.size ? selected : undefined
+  }
+
+  async expand(ids: number | readonly number[], scope: PermissionExpansion,
+    confirm: (next: PermissionRow, targets: readonly string[]) => PromiseLike<boolean>): Promise<boolean> {
+    const selected = this.selection(ids)
+    if (!selected) return false
+    const changes = new Map<number, CommittedGrant>()
+    for (const [id, record] of selected) {
+      if (!this.row(id, record).options.includes(scope)) return false
+      const workspace = scope === 'workspace' ? this.workspaceOf(record.source) : undefined
+      const next = { ...record, scope, workspace }
+      delete next.batchId // 独立确认的新范围不属于原批次
+      if (!validRecord(next)) return false
+      changes.set(id, next)
+    }
+    const [first, next] = changes.entries().next().value!
+    const targets = permissionTargets([...changes].map(([id, grant]) => this.row(id, grant)))
+    if (!await confirm(this.row(first, next), targets)) return false
     return this.write(async () => {
-      if (this.records.get(id) !== record || this.revoking.has(id) ||
-          (workspace && workspace !== this.workspaceOf(record.source))) return false
-      await this.save(id, next)
-      if (this.records.get(id) !== next) return false
-      if (!this.revoking.has(id)) this.changed(id, next)
+      for (const [id, record] of selected) {
+        if (this.records.get(id) !== record || this.revoking.has(id) ||
+            (next.workspace && next.workspace !== this.workspaceOf(record.source))) return false
+      }
+      await this.save(changes)
+      for (const [id, grant] of changes) if (this.records.get(id) !== grant) return false
+      for (const [id, grant] of changes) if (!this.revoking.has(id)) this.changed(id, grant)
       return true
     })
   }
 
-  async revoke(id: number): Promise<boolean> {
-    this.refresh()
-    const record = this.records.get(id)
-    if (!record || this.revoking.has(id)) return false
+  async revoke(ids: number | readonly number[]): Promise<boolean> {
+    const selected = this.selection(ids)
+    if (!selected) return false
     // 先关读口、通知消费者清场，再等写盘；失败恢复权威态并由设置页提示。
-    this.revoking.add(id)
-    this.changed(id, record, true)
+    for (const id of selected.keys()) this.revoking.add(id)
+    for (const [id, record] of selected) this.changed(id, record, true)
     try {
-      await this.write(() => this.save(id))
+      await this.write(() => this.save(new Map([...selected.keys()].map(id => [id, undefined]))))
       return true
     } finally {
-      this.revoking.delete(id)
-      const remaining = this.records.get(id)
-      if (remaining) this.changed(id, remaining)
+      for (const id of selected.keys()) this.revoking.delete(id)
+      for (const id of selected.keys()) {
+        const remaining = this.records.get(id)
+        if (remaining) this.changed(id, remaining)
+      }
     }
   }
 }

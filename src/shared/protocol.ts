@@ -8,7 +8,7 @@
 import type { SettingsPayload } from './settings'
 import { isScmRequest, isScmSnapshot, type ScmSnapshot, type ScmRequest } from './sourceControl'
 import type { ImageAccess } from './imageRefresh'
-import { isPermissionExpansion, isPermissionRow, type PermissionExpansion, type PermissionRow } from './permissions'
+import { isPermissionExpansion, isPermissionRow, isPermissionSelection, type PermissionExpansion, type PermissionRow, type PermissionSelection } from './permissions'
 import type { GitGutterLayer, GitGutterResult } from './gitGutterDiff'
 import { isMinimapWidth, MINIMAP_SNAPSHOT_LIMIT } from './minimapPlan'
 import { isFormatOperationId, type FormatOperationId } from './formatOperations'
@@ -2132,8 +2132,8 @@ type WebviewMessage =
    *  会话（无文档打开时同样可用） */
   | { kind: 'settings.open'; section?: 'permissions' }
   | { kind: 'permissions.get' }
-  | { kind: 'permissions.revoke'; id: number }
-  | { kind: 'permissions.expand'; id: number; scope: PermissionExpansion }
+  | ({ kind: 'permissions.revoke' } & PermissionSelection)
+  | ({ kind: 'permissions.expand'; scope: PermissionExpansion } & PermissionSelection)
   /** T01（#621）PDF 导出模态状态拉取（装载/重载 ready 回填）：宿主以
    *  pdfExportModal.state 应答（阶段、默认参数与浏览器路径设置回显） */
   | { kind: 'pdfExportModal.get' }
@@ -5133,9 +5133,9 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
     case 'settings.open':
       return v.section === undefined || v.section === 'permissions'
     case 'permissions.revoke':
-      return isPositiveInt(v.id)
+      return isPermissionSelection(v)
     case 'permissions.expand':
-      return isPositiveInt(v.id) && isPermissionExpansion(v.scope)
+      return isPermissionSelection(v) && isPermissionExpansion(v.scope)
     case 'permissions.get':
       return true
     case 'pdfExportModal.get':

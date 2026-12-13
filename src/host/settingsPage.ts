@@ -357,9 +357,10 @@ export function createSettingsPage(
       case 'permissions.expand':
       case 'permissions.revoke': {
         if (!current || !ready || !permissions || lastUiState?.section !== 'permissions') return
-        const update = message.kind === 'permissions.revoke' ? permissions.service.revoke(message.id)
-          : permissions.service.expand(message.id, message.scope, async row =>
-            await permissions.confirmExpansion(row) && panel === current && ready && lastUiState?.section === 'permissions')
+        const ids = 'ids' in message ? message.ids : message.id
+        const update = message.kind === 'permissions.revoke' ? permissions.service.revoke(ids)
+          : permissions.service.expand(ids, message.scope, async (row, targets) =>
+            await permissions.confirmExpansion(row, targets) && panel === current && ready && lastUiState?.section === 'permissions')
         void update.then(changed => {
           if (!changed && current === panel) postPermissions()
         }).catch(() => {

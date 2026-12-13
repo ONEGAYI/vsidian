@@ -153,7 +153,7 @@ const REQUIRED_KATEX_FONTS = KATEX_FONT_FAMILIES.map(
 const QUICK_ACTION_ICON_KEYS = [
   'bold', 'italic', 'strikethrough', 'inlineCode', 'heading',
   'bulletList', 'orderedList', 'taskList', 'quote', 'codeBlock',
-  'link', 'clearInline', 'table', 'inlineMath', 'blockMath',
+  'link', 'clearInline', 'table', 'inlineMath', 'blockMath', 'footnote',
   'highlight', 'horizontalRule',
   // #185 右键菜单图标接入同一图标集（部分复用上列既有键，此处为新增键）
   'normalText', 'textFormat', 'paragraphStyle', 'comment',

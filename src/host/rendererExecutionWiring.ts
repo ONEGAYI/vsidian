@@ -27,12 +27,15 @@ export function createRendererExecution(permissions: PermissionWiring, addons?: 
   const execution = new RendererExecution(permissions.service, references,
     async (addonId, tool) => addons?.rendererProgram?.(addonId, tool), () => vscode.workspace.isTrusted,
     async paths => {
-      const { workspace, consumer, tool, source, path, target, directory, count, runtimeRoot } = paths
+      const { workspace, consumer, programs, source, directory } = paths
       const choices: ExecutionChoice[] = ['once', 'note', 'directory']
-      const lines = [t('rendererExecution.detail', { host: permissions.host, source, target })]
-      if (path !== target) lines.push(t('rendererExecution.entryPath', { path }))
-      if (count === 1) lines.push(t('rendererExecution.runtimeFileOne', { runtimeRoot }))
-      else if (count > 1) lines.push(t('rendererExecution.runtimeFiles', { count, runtimeRoot }))
+      const lines = [t('rendererExecution.detail', { host: permissions.host, source })]
+      for (const { tool, path, target, count, runtimeRoot } of programs) {
+        lines.push('', t('rendererExecution.program', { tool, target }))
+        if (path !== target) lines.push(t('rendererExecution.entryPath', { path }))
+        if (count === 1) lines.push(t('rendererExecution.runtimeFileOne', { runtimeRoot }))
+        else if (count > 1) lines.push(t('rendererExecution.runtimeFiles', { count, runtimeRoot }))
+      }
       lines.push('', t('rendererExecution.scopeHint', { directory }))
       if (workspace) {
         choices.push('workspace')
@@ -40,7 +43,7 @@ export function createRendererExecution(permissions: PermissionWiring, addons?: 
       }
       const options = choices.map(kind => ({ kind, title: t(EXECUTION_BUTTON_KEY[kind]) }))
       const chosen = await vscode.window.showWarningMessage(
-        t('rendererExecution.confirm', { consumer: formatConsumer(consumer), tool }),
+        t('rendererExecution.confirm', { consumer: formatConsumer(consumer), tool: programs.map(p => p.tool).join(' → ') }),
         { modal: true, detail: lines.join('\n') },
         ...options,
       )

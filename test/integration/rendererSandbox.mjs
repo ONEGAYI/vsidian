@@ -148,7 +148,7 @@ int main(int argc, char **argv) {
   const choices = []
   const service = new RendererExecution(permissions, new RendererReferences(permissions, assert.fail),
     (_id, tool) => tools.program(tool), () => trusted, async paths => {
-      choices.push(paths.tool)
+      choices.push(paths.programs.map(program => program.tool))
       assert.equal(paths.workspace, workspace)
       return workspace ? 'workspace' : 'once'
     }, steps => runIsolated(steps, root))
@@ -174,10 +174,10 @@ int main(int argc, char **argv) {
     assert.equal((await service.query(origin, ['probe', 'verify'])).status, workspace ? 'allowed' : 'permission-required')
     assert.deepEqual(await readdir(root), before)
   }
-  assert.deepEqual(choices, ['probe', 'verify', 'probe', 'verify'])
+  assert.deepEqual(choices, [['probe', 'verify'], ['probe', 'verify']])
   await permissions.revoke(permissions.list().find(r => r.target === verify).id)
   assert.deepEqual(await service.query(origin, ['verify']), { status: 'permission-required', tool: 'verify' })
-  assert.deepEqual(await service.query(origin, ['probe']), { status: 'allowed' })
+  assert.equal((await service.query(origin, ['probe'])).status, 'allowed')
   assert.equal((await service.run(origin, job)).status, 'permission-required')
   console.log('PASS:', process.platform, process.arch,
     'denied read/write/indirect/command/child; timeout/cancel/limits; read-only runtime; single file/workspace/trust; per-program revoke; cleanup')
