@@ -112,6 +112,7 @@ See the [add-on developer guide](https://github.com/ONEGAYI/vsidian/blob/main/do
 | Check off tasks | Optional web-link preview cards | Show the link destination on hover |
 | Continue lists and quotes with `Enter`, indent with `Tab` | Copy a block link like `[[Note#^id]]` | Restore Vsidian as the default Markdown editor |
 | Apply formatting from the quick-action bar | Jump to a line with `[text](note.md:103)` | Refresh images and diagrams from the toolbar |
+| Footnotes: `[^` suggestions, hover peek, and round-trip jumps | Grouped permission management for external files and tools | Pause-grouped undo and redo for continuous typing |
 
 See the [feature guide](https://github.com/ONEGAYI/vsidian/blob/main/docs/features.md) for full behavior and settings (in Chinese).
 
