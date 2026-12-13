@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
 // 撤销分段的时间停顿驱动契约（工单 #153，规格以票内冻结评论为准）：
 // - 撤销分段不再由 ack 往返驱动：连续输入停顿 ≥500ms，或用户主动移光标
-//   （点击/方向键），即开新撤销段；每段独立一笔 edit.request = 一条宿主
-//   undo 记录，一次 Ctrl+Z 撤一个可预期单位
-// - 停顿阈值内连续输入仍合并为单笔传输（传输效率不回退；纯输入导致的
-//   光标后移不触发分段）
+//   （点击/方向键），即开新撤销段；同段可以跨越多次宿主确认。
+// - 同段的暂缓输入仍合并传输；纯输入导致的光标后移不触发分段。
 // - IME 组合原子：组合进行中（compositionstart..compositionend）不切段，
 //   候选间隔超过阈值也保持一次组合一笔事务
 // - 组合间按时间分段：切分点最早落在上一组合提交（compositionend 净输入
@@ -117,6 +115,95 @@ afterEach(() => {
 })
 
 describe('#153 时间停顿驱动的撤销分段', () => {
+  it('格内连续换行、退格再换行，各自独立于相邻键入', () => {
+    const { bridge, sent } = makeBridge()
+    const c = mount(bridge)
+    const source = '| 左 | 中 | 右 |\n| --- | --- | --- |\n| 甲 | 乙 | 丙 |\n'
+    init(c, source)
+    const view = c.getView()!
+    view.dispatch({ selection: { anchor: source.indexOf('中') + 1 } })
+    useSegmentClock()
+    const enter = () => c.handleHostMessage({ kind: 'table.test.key', key: 'enter' })
+    enter()
+    expect(view.state.doc.toString()).toBe(source.replace('中', '中<br>'))
+    c.handleHostMessage({ kind: 'edit.ack', seq: 1, ok: true, version: 2 })
+    const to = view.state.selection.main.head
+    view.dispatch({ changes: { from: to - 4, to }, selection: { anchor: to - 4 }, userEvent: 'delete.backward' })
+    c.handleHostMessage({ kind: 'edit.ack', seq: 2, ok: true, version: 3 })
+    enter()
+    enter()
+    c.handleHostMessage({ kind: 'edit.ack', seq: 3, ok: true, version: 4 })
+    const edits = editRequests(sent)
+    expect(edits).toHaveLength(4)
+    expect(edits[1]!.typingSegment).toBeDefined()
+    expect(edits.filter((_, i) => i !== 1).every(e => e.typingSegment === undefined)).toBe(true)
+  })
+
+  it('快速确认、触碰暂缓和连续上屏共用输入段；恰好 500ms、导航和粘贴各自断开', async () => {
+    const { bridge, sent } = makeBridge()
+    const c = mount(bridge)
+    init(c, '')
+    useSegmentClock()
+    const view = c.getView()!
+    const type = (insert: string, userEvent = 'input.type') => {
+      const from = view.state.doc.length
+      view.dispatch({ changes: { from, insert }, selection: { anchor: from + insert.length }, userEvent })
+    }
+    const ack = (seq: number) => c.handleHostMessage({ kind: 'edit.ack', seq, ok: true, version: seq + 1 })
+    type('a')
+    ack(1)
+    await vi.advanceTimersByTimeAsync(499)
+    type('b')
+    type('c')
+    ack(2)
+    ack(3)
+    for (const [i, text] of ['你', '好'].entries()) {
+      await vi.advanceTimersByTimeAsync(100)
+      startComposition(c)
+      type(text, 'input.type.compose')
+      endComposition(c)
+      await vi.advanceTimersByTimeAsync(1)
+      ack(i + 4)
+    }
+    await vi.advanceTimersByTimeAsync(499)
+    type('d')
+    ack(6)
+    pressArrow(c)
+    type('e')
+    ack(7)
+    clickContent(c)
+    type('f')
+    type('粘贴', 'input.paste')
+    type('g')
+    ack(8)
+    ack(9)
+    ack(10)
+    const requests = editRequests(sent)
+    expect(requests.map(r => r.changes[0]?.text)).toEqual(['a', 'b', 'c', '你', '好', 'd', 'e', 'f', '粘贴', 'g'])
+    const segments = requests.map(r => r.typingSegment)
+    expect(segments[0]).toBeDefined()
+    expect(segments.slice(0, 5)).toEqual(Array(5).fill(segments[0]))
+    expect(segments[8]).toBeUndefined()
+    expect(new Set(segments.slice(4)).size).toBe(6)
+  })
+
+  it('两次候选间收到外部增量，不把同一组合拆成两笔写回', async () => {
+    const { bridge, sent } = makeBridge()
+    const c = mount(bridge)
+    init(c, 'abc')
+    useSegmentClock()
+    const view = c.getView()!
+    startComposition(c)
+    view.dispatch({ changes: { from: 3, insert: 'ni' }, userEvent: 'input.type.compose' })
+    c.handleHostMessage({ kind: 'doc.changed', version: 2, origin: 'external',
+      changes: [{ offset: 0, length: 0, text: '外' }] })
+    view.dispatch({ changes: { from: 3, to: 5, insert: '你' }, userEvent: 'input.type.compose' })
+    endComposition(c)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(view.state.doc.toString()).toBe('外abc你')
+    expect(editRequests(sent)).toMatchObject([{ baseVersion: 2, changes: [{ offset: 4, length: 0, text: '你' }] }])
+  })
+
   it('停顿 ≥500ms 后的输入开新段：暂缓集按切分点拆两笔依次出站，坐标依次映射', async () => {
     const { bridge, sent } = makeBridge()
     const c = mount(bridge)

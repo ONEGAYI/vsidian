@@ -165,6 +165,16 @@ describe('isWebviewToHost', () => {
     }
   })
 
+  it('键入段只接受正整数，不能混入附加组件来源', () => {
+    const request = { kind: 'edit.request', sessionId: 's', docUri: 'u', seq: 1, baseVersion: 1,
+      changes: [{ offset: 0, length: 0, text: 'a' }], typingSegment: 1 }
+    expect(isWebviewToHost(request)).toBe(true)
+    for (const typingSegment of [0, -1, 0.1, '1']) {
+      expect(isWebviewToHost({ ...request, typingSegment })).toBe(false)
+    }
+    expect(isWebviewToHost({ ...request, origin: { addonId: 'a.b', opId: 'x', undo: 'atomic' } })).toBe(false)
+  })
+
   it('接受合法 edit.request', () => {
     expect(
       isWebviewToHost({

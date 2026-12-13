@@ -79,6 +79,31 @@ try {
   assert.equal((await read()).text, emptied.replace('\n|  |  |', ''), '首格退格直接删空行')
   console.log('PASS 源码两侧隔离、方向键与删除保护、空行首列退格')
 
+  await init()
+  await page.locator('.vsidian-table-grid-row').last().locator('.vsidian-table-grid-cell').first().click()
+  const ack = async () => page.evaluate(() => {
+    const edit = window.__lastHostMessage
+    if (edit.kind !== 'edit.request') throw new Error('预期格内写回，收到 ' + edit.kind)
+    window.ackEdit(edit.seq)
+    return edit.typingSegment
+  })
+  await page.keyboard.insertText('ab')
+  const firstSegment = await ack()
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.insertText('c')
+  const secondSegment = await ack()
+  await input.evaluate(el => {
+    el.setRangeText('贴', el.selectionStart, el.selectionEnd, 'end')
+    el.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste', data: '贴', bubbles: true }))
+  })
+  const pasteSegment = await ack()
+  await page.keyboard.insertText('d')
+  const lastSegment = await ack()
+  assert.equal(await input.inputValue(), 'ac贴db')
+  assert.deepEqual([firstSegment !== secondSegment, pasteSegment, secondSegment !== lastSegment],
+    [true, undefined, true], '格内左右键断段，纯文本粘贴不并入前后键入')
+  console.log('PASS 格内移动与纯文本粘贴撤销边界')
+
   const actualSpace = source.replace('|| y |', '|a|  |')
   await init(actualSpace)
   await page.locator('.vsidian-table-grid-row').last().locator('.vsidian-table-grid-cell').first().click()

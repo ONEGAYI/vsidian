@@ -1730,12 +1730,17 @@ export function createTextEditorProvider(
     executeStep = () => vscode.commands.executeCommand(op).then(() => true, () => false),
   ): Promise<HostHistoryGroupResult> => {
     let executed = 0
+    const startVersion = doc.version
     for (let i = 0; i < steps; i++) {
       if (!canExecuteStep()) return { executedSteps: executed, aborted: 'route-unavailable' }
-      const beforeVersion = doc.version
+      const beforeVersion = startVersion + i
+      if (doc.version !== beforeVersion ||
+          getEntry(doc.uri)?.historyCoordinator?.canExecuteHistoryStep(op, steps - i, beforeVersion) === false) {
+        return { executedSteps: executed, aborted: 'version-mismatch' }
+      }
       const ran = await executeStep()
       if (!ran) break
-      if (!await waitForDocVersion(doc, beforeVersion + 1, 4000)) {
+      if (!await waitForDocVersion(doc, beforeVersion + 1, 4000) || doc.version !== beforeVersion + 1) {
         return { executedSteps: executed, aborted: 'version-mismatch' }
       }
       executed += 1
@@ -2571,9 +2576,9 @@ export function createTextEditorProvider(
         // 景）时携带 origin 走临时激活路由（一次激活执行整组、恢复来源
         // A、F1 脏态收口）；主文档（无绑定）不传 origin，由 undoGroup 按
         // 活动 custom editor 直连执行
-        runHistorySteps: (op, steps) => {
+        enqueueHistory: (op, task) => {
           const sources = refPorts.byTarget(doc.uri.fsPath)
-          return fresh.session.runHistorySteps(op, steps,
+          return fresh.session.enqueueHistory(op, task,
             sources.length > 0 ? { docUri: sources[0]!.panelDocUri } : undefined)
         },
         originAt: (version) => {
@@ -2709,6 +2714,7 @@ export function createTextEditorProvider(
       },
       // T06（#355）joinPrevious 业务闸门（协调器归属判定：无可确认前项拒绝）
       onOriginGate: (origin) => coordinator.gateSubmit(origin),
+      runTypingHistory: (op, run) => coordinator.runTypingHistory(op, run),
       getEmbedDepthLimit: () => {
         const value = settings?.service.getSnapshot()[EMBED_MAX_DEPTH_KEY]
         return typeof value === 'number' ? value : EMBED_MAX_DEPTH_DEFAULT
@@ -5847,7 +5853,7 @@ export function createTextEditorProvider(
           sessionId: activeHistoryPanelId ?? null,
         })
       }
-      entry.session.handleDocChanged(
+      const historySpan = entry.session.handleDocChanged(
         event.contentChanges.map((c) => ({
           offset: c.rangeOffset,
           length: c.rangeLength,
@@ -5882,6 +5888,8 @@ export function createTextEditorProvider(
         entry.historyCoordinator.observeChange({
           version: event.document.version,
           reason,
+          historySpan,
+          typingKey: entry.session.typingKeyAtVersion(event.document.version),
         })
         entry.scheduleHistorySnapshot?.()
       }

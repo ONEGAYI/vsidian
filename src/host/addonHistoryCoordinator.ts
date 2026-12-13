@@ -10,10 +10,10 @@
 //   空日志 / 仅外来写入 / 组顶被打断 / 映射失配四种形态都拒绝。
 // - **外部回流补完（F3 前置检查 + F4 版本吸收）**：原生入口（webview
 //   Ctrl+Z / 宿主单步）撤销/重做落在修饰组中部时，协调器自动补完剩余
-//   组步骤（经 DocumentSession.runHistorySteps 串行执行）；自驱步骤的
-//   回流按预期版本集合吸收，不当作外部对账。
+//   组步骤（经 DocumentSession.enqueueHistory 串行执行）；自驱步骤的
+//   回流按预期版本与实际方向吸收，不当作外部对账。
 // - **撤回单位**：同组条目（组首 atomic 提交 + 其后 joinPrevious 各自成条
-//   或合并笔）连续撤回/重做；外来条目恒为单步单位。
+//   或合并笔）连续撤回/重做。Live 连续键入以独立段号成组，其他外来条目单步。
 // - **持久化快照**：条目边界文本指纹（FNV-1a 64）+ 应用指针；重启恢复
 //   以当前权威文本指纹对账——恰为某条目边界即归位继续，否则保守 lost
 //   （V01 矩阵 12 语义：拒绝分组协调 ≠ 历史为空，宿主原生单步仍可用）。
@@ -31,8 +31,10 @@ export type CoordinatorOriginLookup = (version: number) =>
   { origin: EditOriginMeta; joined?: EditOriginMeta[] } | undefined
 
 export interface AddonHistoryCoordinatorPorts {
-  /** 组历史执行（DocumentSession.runHistorySteps——session 队列串行链） */
-  runHistorySteps(op: 'undo' | 'redo', steps: number): Promise<HostHistoryGroupResult>
+  /** 占到文档队列位置后才做补完计划；run 在该位置直接执行，不能再次入队。 */
+  enqueueHistory(
+    op: 'undo' | 'redo', task: (run: (steps: number) => Promise<HostHistoryGroupResult>) => Promise<void>,
+  ): Promise<void>
   /** 版本 → 来源归属查询（DocumentSession.editOriginAtVersion + joined） */
   originAt: CoordinatorOriginLookup
   /** 持久化快照保存（provider 注入 workspaceState；缺省不存） */
@@ -46,12 +48,20 @@ interface CoordinatorEntry {
   /** 落定版本（归属对位锚 = 该笔 edit.ack(ok) 同源 version） */
   version: number
   owner: 'addon' | 'foreign'
-  /** 组身份（owner=addon 必填）：组首 atomic 提交的 opId——同组 = 一个撤回单位 */
+  /** 组件组首的 opId。用户键入对组件仍是 foreign，不可作为 joinPrevious 目标。 */
   groupId?: string
+  /** 连续键入只占一个条目；记录实际 WorkspaceEdit 步数，不保留逐字副本。 */
+  typingSteps?: number
   /** 本条目是否组首（atomic 建组） */
   atomic?: boolean
   /** 并入本条目的 joinPrevious opId 列表（合并笔：逐次来源保留） */
   joinedOpIds?: string[]
+}
+
+/** 一段键入以条目本身为组，组件组则可跨多条目。 */
+type HistoryGroup = CoordinatorEntry | string
+function groupOf(entry: CoordinatorEntry | undefined): HistoryGroup | undefined {
+  return entry?.typingSteps ? entry : entry?.groupId
 }
 
 /** 持久化快照（workspaceState 载荷形态）：entries + 应用指针 + 保存时刻
@@ -59,6 +69,10 @@ interface CoordinatorEntry {
 export interface AddonHistorySnapshotData {
   entries: CoordinatorEntry[]
   applied: number
+  /** 已完整应用的条目之后，下一键入段已应用的原生步数。 */
+  partial?: number
+  /** 指针已越过已知区底部时，记录仍需原生单步重做的旧历史。 */
+  oldRegionDepth?: number
   lost: boolean
   /** 快照保存时刻的权威版本（恢复后仅作观测） */
   version: number
@@ -89,16 +103,21 @@ const ENTRY_LIMIT = 512
 export class AddonHistoryCoordinator {
   private entries: CoordinatorEntry[] = []
   private applied = 0
+  private partial = 0
+  /** 快照失配时不导入旧条目、继续拒绝组件归组；本次会话仍能从空表
+   *  记录新键入。运行中版本链断裂（lostFlag）则停止一切分组。 */
+  private readonly staleSnapshot: boolean = false
   private lostFlag = false
   /** 版本对位链：下一条预期回流的版本号（缺口/超前即失配） */
   private expectedNextVersion: number
+  private lastTypingKey?: string
   /** 协调器创建前旧历史区的已撤深度（外部 undo 越过条目区底部时累计，
    *  redo 先消费旧区再回条目区——宿主栈序的精确镜像，防止指针错位） */
   private oldRegionDepth = 0
-  /** 在途自驱组执行（F4 吸收集合 + 核对材料） */
-  private selfDriven: { op: 'undo' | 'redo'; expectVersions: Set<number>; absorbed: number } | null = null
-  /** 补完链（防重入：上一次补完未落定不再叠发） */
-  private completionChain: Promise<void> = Promise.resolve()
+  /** 尚在队列中等待的原生补完，仅同组同向的后续单步可沿用。 */
+  private queuedCompletion?: { op: 'undo' | 'redo'; group: HistoryGroup }
+  /** 在途自驱组执行；只接受连续版本的同向回流。 */
+  private selfDriven: { op: 'undo' | 'redo'; steps: number; absorbed: number } | null = null
 
   constructor(
     private readonly ports: AddonHistoryCoordinatorPorts,
@@ -113,26 +132,30 @@ export class AddonHistoryCoordinator {
       if (snap.textHash !== undefined && snap.textHash === textFingerprint(initial.initialText)) {
         this.entries = snap.entries.map((e) => ({ ...e }))
         this.applied = Math.min(snap.applied, this.entries.length)
+        this.partial = snap.partial ?? 0
+        this.oldRegionDepth = snap.oldRegionDepth ?? 0
         this.expectedNextVersion = initial.version + 1
         this.ports.log?.('addon-history-restored', `entries=${this.entries.length} applied=${this.applied}`)
       } else {
-        this.lostFlag = true
+        this.staleSnapshot = true
         this.ports.log?.('addon-history-restore-lost', 'current text differs from persisted state')
       }
     }
   }
 
   get lost(): boolean {
-    return this.lostFlag
+    return this.staleSnapshot || this.lostFlag
   }
 
   get appliedCount(): number {
-    return this.applied
+    let count = this.partial
+    for (let i = 0; i < this.applied; i++) count += this.entries[i]!.typingSteps ?? 1
+    return count
   }
 
   /** 观测快照（测试钩子与诊断） */
   observe(): { entries: readonly CoordinatorEntry[]; applied: number; lost: boolean; expectedNextVersion: number } {
-    return { entries: this.entries, applied: this.applied, lost: this.lostFlag, expectedNextVersion: this.expectedNextVersion }
+    return { entries: this.entries, applied: this.applied, lost: this.lost, expectedNextVersion: this.expectedNextVersion }
   }
 
   /**
@@ -145,7 +168,7 @@ export class AddonHistoryCoordinator {
     if (origin.undo !== 'joinPrevious') {
       return true
     }
-    if (this.lostFlag) {
+    if (this.lost || this.partial) {
       return false
     }
     const top = this.entries[this.applied - 1]
@@ -157,21 +180,8 @@ export class AddonHistoryCoordinator {
    * contentChanges 为空的事件不喂）。返回是否保持健康（lost 后仍可喂，
    * 幂等拒绝）。
    */
-  observeChange(change: { version: number; reason?: 'undo' | 'redo' }): void {
+  observeChange(change: { version: number; reason?: 'undo' | 'redo'; typingKey?: string; historySpan?: number }): void {
     if (this.lostFlag) {
-      return
-    }
-    // F4 自驱吸收：版本恰为本次补完的预期步骤——按方向推进指针，不作
-    // 外部对账（否则指针双移动，V01 F4）
-    if (this.selfDriven !== null && this.selfDriven.expectVersions.has(change.version)) {
-      this.selfDriven.expectVersions.delete(change.version)
-      this.selfDriven.absorbed += 1
-      this.expectedNextVersion = change.version + 1
-      if (this.selfDriven.op === 'undo') {
-        this.applied = Math.max(0, this.applied - 1)
-      } else {
-        this.applied = Math.min(this.entries.length, this.applied + 1)
-      }
       return
     }
     if (change.version !== this.expectedNextVersion) {
@@ -180,21 +190,37 @@ export class AddonHistoryCoordinator {
       return
     }
     this.expectedNextVersion = change.version + 1
-    if (change.reason === undefined) {
-      this.noteForward(change.version)
+    // 反向回流可能已经回到原端点，此时根本不会再触发补完。须在移动指针前
+    // 作废旧意图，不能只等下一次入队替换；新写入也会截断旧历史分支。
+    if (this.queuedCompletion?.op !== change.reason) this.queuedCompletion = undefined
+    const driven = this.selfDriven && this.selfDriven.absorbed < this.selfDriven.steps ? this.selfDriven : null
+    if (driven && change.reason !== driven.op) {
+      this.markLost('unexpected document change during history group execution')
       return
     }
-    this.noteHistoryBackflow(change.reason)
+    if (change.reason === undefined) {
+      this.noteForward(change.version, change.typingKey)
+      return
+    }
+    this.lastTypingKey = undefined
+    const span = change.historySpan ?? 1
+    if (span !== 1 && (driven || !this.collapseNativeSpan(change.reason, span))) {
+      this.markLost('native history delta did not match the tracked entries')
+      return
+    }
+    // 自驱和外部单步只推进一次同一指针；自驱不再递归发起补完。
+    if (driven) driven.absorbed++
+    this.noteHistoryBackflow(change.reason, !driven)
   }
 
   /** 归属登记（onEditAttributed 观测面——前向条目的归属对位补充；正常
    *  顺序下 observeChange 已按查询面对位，本方法兜底迟到的兜底确认归属） */
   noteAttribution(version: number, origin: EditOriginMeta, joined?: EditOriginMeta[]): void {
-    if (this.lostFlag) {
+    if (this.lost) {
       return
     }
     const entry = this.entries.find((e) => e.version === version)
-    if (!entry || entry.owner !== 'foreign') {
+    if (!entry || entry.owner !== 'foreign' || entry.typingSteps !== undefined) {
       return // addon 条目已在 noteForward 对位（或版本未知——版本链已守）
     }
     const classified = this.classifyAddonEntry(origin, joined)
@@ -203,23 +229,43 @@ export class AddonHistoryCoordinator {
     }
   }
 
-  /** 补完剩余步数查询面（测试钩子与诊断）：当前指针状态下所属组在作用
-   *  方向上的连续条目数（外来条目/无组身份为 0；指针越界为 empty） */
+  /** 诊断、快捷键和外部补完共用同一计划。旧区重做先原生单步推进，
+   *  旧快照失效时只有当前会话已确认的键入段可信。 */
+  private planGroup(op: 'undo' | 'redo') {
+    if (this.lostFlag) return { reject: 'mapping-lost' } as const
+    if (op === 'redo' && this.oldRegionDepth > 0) return { steps: 0 } as const
+    const head = this.entries[op === 'undo' && !this.partial ? this.applied - 1 : this.applied]
+    if (this.staleSnapshot && !head?.typingSteps) return { reject: 'mapping-lost' } as const
+    if (!head) return { reject: 'empty' } as const
+    if (head.typingSteps) {
+      const steps = op === 'undo' ? this.partial || head.typingSteps : head.typingSteps - this.partial
+      return { group: head, steps }
+    }
+    const group = head.groupId
+    return { group, steps: group === undefined ? 0 : this.contiguousGroupCount(op, group) }
+  }
+
   planCompletion(op: 'undo' | 'redo'): { steps: number } | { reject: CoordinatorReject } {
-    if (this.lostFlag) {
-      return { reject: 'mapping-lost' }
-    }
-    if (op === 'undo' && this.applied === 0) {
-      return { reject: 'empty' }
-    }
-    if (op === 'redo' && this.applied >= this.entries.length) {
-      return { reject: 'empty' }
-    }
-    const head = op === 'undo' ? this.entries[this.applied - 1] : this.entries[this.applied]
-    if (head === undefined || head.groupId === undefined) {
-      return { steps: 0 }
-    }
-    return { steps: this.contiguousGroupCount(op, head.groupId) }
+    const plan = this.planGroup(op)
+    return plan.reject ? { reject: plan.reject } : { steps: plan.steps }
+  }
+
+  /** 已在文档队列内的快捷键请求必须就地执行整段。若先单步再把余步
+   *  排到队尾，连按两次时第二次会先消费第一段的一步。 */
+  runTypingHistory(
+    op: 'undo' | 'redo', run: (steps: number) => Promise<HostHistoryGroupResult>,
+  ): Promise<boolean> | undefined {
+    if (this.selfDriven) return
+    const plan = this.planGroup(op)
+    if (typeof plan.group === 'object' && plan.steps > 1) return this.runGroup(op, plan.steps, run)
+  }
+
+  /** 版本推进不等于完成预期的撤销。每次再发原生命令前核对上一笔实际
+   *  回流；未经过协调器的原生探针仍由端口自行核对路由和版本。 */
+  canExecuteHistoryStep(op: 'undo' | 'redo', remaining: number, version: number): boolean {
+    const group = this.selfDriven
+    return !group || (!this.lostFlag && group.op === op && group.steps - group.absorbed === remaining &&
+      version + 1 === this.expectedNextVersion)
   }
 
   /** 持久化快照：以当前权威全文指纹为对账锚（保存态 = 指针态——恢复
@@ -228,7 +274,9 @@ export class AddonHistoryCoordinator {
     return {
       entries: this.entries.map((e) => ({ ...e })),
       applied: this.applied,
-      lost: this.lostFlag,
+      partial: this.partial,
+      oldRegionDepth: this.oldRegionDepth,
+      lost: this.lost,
       version,
       textHash: textFingerprint(text),
     }
@@ -245,15 +293,20 @@ export class AddonHistoryCoordinator {
 
   // ---- 内部 ----
 
-  /** 前向写入条目（归属对位：查询面命中即 addon，否则 foreign） */
-  private noteForward(version: number): void {
+  /** 只有文档版本连续、同页同段的键入可以相接。撤销后另起分支，即使
+   *  页面尚未收到回流、仍带上一段号，也不接到旧分支。 */
+  private noteForward(version: number, typingKey?: string): void {
     // 新写入截断可重做尾部（Undo 后新写的宿主语义——V01 场景 6）：协调器
     // 条目的 redo 区与旧区已撤条目（oldRegionDepth）一并作废
+    if (this.partial) {
+      this.entries[this.applied++]!.typingSteps = this.partial
+      this.partial = 0
+    }
     if (this.applied < this.entries.length) {
       this.entries.length = this.applied
     }
     this.oldRegionDepth = 0
-    const attribution = this.ports.originAt(version)
+    const attribution = this.staleSnapshot ? undefined : this.ports.originAt(version)
     let entry: CoordinatorEntry
     if (attribution) {
       const classified = this.classifyAddonEntry(attribution.origin, attribution.joined)
@@ -262,9 +315,17 @@ export class AddonHistoryCoordinator {
         // 迟到归属兜底（noteAttribution）可矫正
         ? { version, owner: 'foreign' }
         : { version, owner: 'addon', ...classified }
+    } else if (typingKey !== undefined) {
+      const top = this.entries[this.applied - 1]
+      if (this.lastTypingKey === typingKey && top?.typingSteps) {
+        top.typingSteps++
+        return
+      }
+      entry = { version, owner: 'foreign', typingSteps: 1 }
     } else {
       entry = { version, owner: 'foreign' }
     }
+    this.lastTypingKey = typingKey
     this.entries.push(entry)
     this.applied = this.entries.length
     while (this.entries.length > ENTRY_LIMIT) {
@@ -299,18 +360,35 @@ export class AddonHistoryCoordinator {
     return null
   }
 
-  /** 外部单步撤销/重做回流对账 + 组补完发起（F3 前置检查在补完执行时点） */
-  private noteHistoryBackflow(reason: 'undo' | 'redo'): void {
+  /** 源码编辑器可把多次变更合为一个原生历史项。只有实际增量精确匹配、
+   *  整段均为无组外来写入时才合并，重做也只占一步。 */
+  private collapseNativeSpan(op: 'undo' | 'redo', span: number): boolean {
+    if (span < 2 || this.partial || this.oldRegionDepth) return false
+    const start = op === 'undo' ? this.applied - span : this.applied
+    if (start < 0 || start + span > this.entries.length) return false
+    for (let i = start; i < start + span; i++) {
+      if (groupOf(this.entries[i]) !== undefined) return false
+    }
+    this.entries.splice(start, span - 1)
+    if (op === 'undo') this.applied -= span - 1
+    return true
+  }
+
+  /** 指针只跨过完整条目；组内中断时 partial 精确保留键入段内的位置。 */
+  private noteHistoryBackflow(reason: 'undo' | 'redo', complete: boolean): void {
     if (reason === 'undo') {
-      if (this.applied === 0) {
+      if (!this.partial && this.applied === 0) {
         // 条目区已撤空：外部 undo 作用于协调器创建前的旧历史区——累计
         // 深度（redo 先回旧区再回条目区；宿主栈序镜像），不 lost
         this.oldRegionDepth += 1
         return
       }
-      const undone = this.entries[this.applied - 1]!
-      this.applied -= 1
-      this.considerCompletion('undo', undone.groupId)
+      if (!this.partial) {
+        this.applied--
+        this.partial = this.entries[this.applied]!.typingSteps ?? 1
+      }
+      this.partial--
+      if (complete) this.considerCompletion('undo', groupOf(this.entries[this.applied]))
       return
     }
     // redo：先消费旧区已撤条目（宿主栈序），再进条目区
@@ -323,65 +401,61 @@ export class AddonHistoryCoordinator {
       return
     }
     const redone = this.entries[this.applied]!
-    this.applied += 1
-    this.considerCompletion('redo', redone.groupId)
+    if (++this.partial === (redone.typingSteps ?? 1)) {
+      this.applied++
+      this.partial = 0
+    }
+    if (complete) this.considerCompletion('redo', groupOf(redone))
   }
 
   /** 只补已被撤销/重做的组，不能从移动后的指针重新选择相邻组。 */
-  private considerCompletion(op: 'undo' | 'redo', groupId: string | undefined): void {
-    const next = op === 'undo' ? this.entries[this.applied - 1] : this.entries[this.applied]
-    if (groupId === undefined || next?.groupId !== groupId) {
+  private considerCompletion(op: 'undo' | 'redo', groupId: HistoryGroup | undefined): void {
+    if (groupId === undefined || this.planGroup(op).group !== groupId) {
       return
     }
-    this.completionChain = this.completionChain.then(() => this.runCompletion(op, groupId))
+    if (this.queuedCompletion?.op === op && this.queuedCompletion.group === groupId) return
+    const intent = { op, group: groupId }
+    this.queuedCompletion = intent
+    // 已排队的 Live 请求优先消费同段剩余步数。轮到原生补完时若已跨段，
+    // 直接退出，既不占用前一请求的回流，也不多撤下一段。
+    void this.ports.enqueueHistory(op, async run => {
+      if (this.queuedCompletion !== intent) return
+      this.queuedCompletion = undefined
+      const plan = this.planGroup(op)
+      if (plan.group === groupId) await this.runGroup(op, plan.steps, run)
+    }).catch(err => this.markLost(`history queue failed: ${String(err)}`))
   }
 
-  /** 自驱补完执行（runHistorySteps 串行链；F3 前置检查 + F4 吸收） */
-  private async runCompletion(op: 'undo' | 'redo', groupId: string): Promise<void> {
-    if (this.lostFlag) {
-      return
-    }
-    // F2/F3：执行时重算。其间若同组已被另一次历史操作完成，不再补撤。
-    const steps = this.contiguousGroupCount(op, groupId)
-    if (steps === 0) return
-    const startVersion = this.expectedNextVersion - 1
-    this.selfDriven = {
-      op,
-      expectVersions: new Set(Array.from({ length: steps }, (_, i) => startVersion + 1 + i)),
-      absorbed: 0,
-    }
+  private async runGroup(
+    op: 'undo' | 'redo', steps: number, run: (steps: number) => Promise<HostHistoryGroupResult>,
+  ): Promise<boolean> {
+    this.selfDriven = { op, steps, absorbed: 0 }
     let result: HostHistoryGroupResult
     try {
-      result = await this.ports.runHistorySteps(op, steps)
+      result = await run(steps)
     } catch (err) {
       this.selfDriven = null
       this.markLost(`补完执行异常：${String(err)}`)
-      return
+      return false
     }
     const absorbed = this.selfDriven.absorbed
     this.selfDriven = null
-    if (this.lostFlag) {
-      return
-    }
     if (result.aborted !== undefined) {
-      if (absorbed !== result.executedSteps) {
-        this.markLost(`补完核对失配：absorbed=${absorbed} executed=${result.executedSteps}`)
-      }
       this.ports.log?.('addon-history-aborted', `${op} steps=${steps} executed=${result.executedSteps} reason=${result.aborted}`)
-      return
     }
-    if (absorbed !== result.executedSteps || result.executedSteps !== steps) {
+    if (absorbed !== result.executedSteps || (!result.aborted && result.executedSteps !== steps)) {
       this.markLost(`补完核对失配：absorbed=${absorbed} executed=${result.executedSteps} planned=${steps}`)
     }
+    return result.executedSteps > 0
   }
 
   /** 指针起属于指定组的连续条目数。指针落在别组或空栈时为零。 */
   private contiguousGroupCount(op: 'undo' | 'redo', groupId: string): number {
     let count = 0
     if (op === 'undo') {
-      for (let i = this.applied - 1; this.entries[i]?.groupId === groupId; i--) count++
+      for (let i = this.applied - 1; groupOf(this.entries[i]) === groupId; i--) count++
     } else {
-      for (let i = this.applied; this.entries[i]?.groupId === groupId; i++) count++
+      for (let i = this.applied; groupOf(this.entries[i]) === groupId; i++) count++
     }
     return count
   }

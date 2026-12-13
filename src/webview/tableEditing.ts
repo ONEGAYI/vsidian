@@ -832,6 +832,9 @@ const selectGridCell: Command = (view) => {
   return true
 }
 
+/** 格内换行是独立操作；保留 input.type 供格内保护与输入行为链识别。 */
+export const gridBreakEdit = Annotation.define<boolean>()
+
 /** 回车在格内写 `<br>`，维持 Markdown 表格的一格一源行；真实 `\n`
  * 会把此格后半段变成下一源行，下一次解析便丢失原表格形状。
  * 光标放在 br 之后，交给装饰层的原生 br 显示为下一视觉行。 */
@@ -856,14 +859,14 @@ const insertGridCellBreak: Command = (view) => {
     const right = after ? ticks + after + ticks : ''
     view.dispatch({ changes: { from: code.from, to: code.to, insert: left + '<br>' + right + (!native && code.to === cell.to ? ' ' : '') },
       selection: EditorSelection.create([EditorSelection.cursor(code.from + left.length + 4 + (after ? ticks.length : 0), 1)]),
-      userEvent: 'input.type', scrollIntoView: true })
+      annotations: gridBreakEdit.of(true), userEvent: 'input.type', scrollIntoView: true })
     return true
   }
   // 非独立输入仍需文字节点锚定格尾 br；独立输入由统一隔离规则补空格。
   const padding = !native && to === cell.to ? ' ' : ''
   view.dispatch({ changes: { from, to, insert: '<br>' + padding },
     selection: EditorSelection.create([EditorSelection.cursor(from + 4, 1)]),
-    userEvent: 'input.type', scrollIntoView: true })
+    annotations: gridBreakEdit.of(true), userEvent: 'input.type', scrollIntoView: true })
   return true
 }
 
@@ -1055,6 +1058,7 @@ const normalizeBlankRowInput = EditorState.transactionFilter.of((tr) => {
     selection: { anchor: plan.selection },
     annotations: [
       ...(event ? [Transaction.userEvent.of(event)] : []),
+      ...(tr.annotation(gridBreakEdit) ? [gridBreakEdit.of(true)] : []),
       ...(independent ? [independentTableInput.of(independent)] : []),
       blankRowRawInput.of({ inputText: independent?.text ?? tr.annotation(cellInputEscaped) ?? text, insertAt: plan.insertAt }),
     ],

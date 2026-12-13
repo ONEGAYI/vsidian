@@ -594,7 +594,7 @@ describe('T07 liveInstance 行为链驱动检测', () => {
     let version = 2
     let hostText = ''
     const { edits, instance, runtime, chains } = setupBehaviorChain(hostText, version)
-    const history = new AddonHistoryCoordinator({ originAt: () => undefined, runHistorySteps: vi.fn() }, { version: 0 })
+    const history = new AddonHistoryCoordinator({ originAt: () => undefined, enqueueHistory: vi.fn() }, { version: 0 })
     history.observeChange({ version }) // 制造版本缺口，用生产历史闸门裁决每笔请求
 
     const observed: string[] = []

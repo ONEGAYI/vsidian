@@ -10,10 +10,15 @@ export class PasteHistoryTracker {
   private current: Text
   private readonly undo: Entry[] = []
   private readonly redo: Entry[] = []
+  /** 最近一次原生回流精确匹配的条目数。0 表示已知记录不符；无记录时
+   *  不推断合并步数（例如首次打开前已有的历史）。 */
+  private matchedSpan?: number
+  get historySpan(): number | undefined { return this.matchedSpan }
 
   constructor(text: string) { this.current = Text.of(text.split('\n')) }
 
   observe(changes: SerChange[], afterText: string, reason?: DocumentChangeReason, paste?: PasteHistory): PasteHistory | undefined {
+    this.matchedSpan = reason && (reason === 'undo' ? this.undo : this.redo).length > 0 ? 0 : undefined
     let actual: ChangeSet
     let after: Text
     try {
@@ -44,6 +49,7 @@ export class PasteHistoryTracker {
       composed = composed ? composed.compose(part) : part
       if (JSON.stringify(composed.toJSON()) !== JSON.stringify(actual.toJSON())) continue
       const qualified = i === source.length - 1 ? entry.paste : undefined
+      this.matchedSpan = source.length - i
       source.splice(i)
       target.push(reason === 'undo'
         ? { forward: inverse, inverse: actual, ...(qualified ? { paste: qualified } : {}) }

@@ -104,6 +104,20 @@ describe('单段包裹：一次包裹一笔事务、保持原文选中', () => {
     expect(ranges(view)).toEqual([{ from: 8, to: 12 }])
   })
 
+  it('上一键尚未确认时，连续两次包裹各自是一笔撤销', async () => {
+    const { view, controller, sent } = setup('text')
+    select(view, 0, 4)
+    await typeOverSelection(view, '*')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await typeOverSelection(view, '*')
+    controller.handleHostMessage({ kind: 'edit.ack', seq: 1, ok: true, version: 2 })
+    const requests = editRequests(sent)
+    expect(requests).toHaveLength(2)
+    expect(requests[0]!.changes).toEqual([{ offset: 0, length: 4, text: '*text*' }])
+    expect(requests[1]!.changes).toEqual([{ offset: 1, length: 4, text: '*text*' }])
+    expect(requests[1]!.typingSegment).not.toBe(requests[0]!.typingSegment)
+  })
+
   it('宿主撤销回流后再次键入仍包裹原选区，可重复撤销与包裹', async () => {
     const { controller, view, sent } = setup('hello text')
     select(view, 6, 10)

@@ -36,6 +36,8 @@ const tableRuleReplacements: AddonInputContext['replaced'][] = []
 Object.assign(window, { initTable(text: string) {
   controller.handleHostMessage({ kind: 'init', sessionId: 'native-input',
     docUri: 'file:///table.md', version: 1, text })
+}, ackEdit(seq: number) {
+  controller.handleHostMessage({ kind: 'edit.ack', seq, ok: true, version: seq + 1 })
 }, registerTableInlineCodeRule() {
   const views = new AddonViewRegistry()
   const runtime = new AddonBehaviorRuntime({

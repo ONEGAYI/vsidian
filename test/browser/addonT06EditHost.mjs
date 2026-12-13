@@ -7,7 +7,7 @@
 // 真实 edit.request/ack 管线），历史断言经生产协调器观测
 // _test.addonHistory.t06State。宿主伴随套件：test/integration/addonT06EditHostSuite.ts。
 // 场景（V01 键盘矩阵的生产 SDK 版）：
-// 1. 真实键盘输入成外来单步：t06State 记 foreign 条目，一次 Ctrl+Z 恰一笔 Undo；
+// 1. 真实键盘输入仍属 foreign：单次键入撤一步，连续键入按段撤销和重做；
 // 2. SDK 修饰组（atomic + joinPrevious 两笔提交）经真实 Ctrl+Z 一次撤整组
 //    （事件级 2 笔 Undo、webview 逐步回流）；
 // 3. IME 组合期 229 键不触发撤销；定稿落盘后撤销紧随其后（安全收尾）；
@@ -195,6 +195,29 @@ try {
   assert.equal((await command('events')).filter((e) => e.reason === 1).length - undoEvents0, 1, '一次 Ctrl+Z 恰一笔真实 Undo 事件')
   assert.equal(await paintText(), T0, 'webview 生产控制器回流到基态')
   console.log('[PASS] 真实键盘输入成外来单步（生产 SDK 视角：t06State 记 foreign，一次 Ctrl+Z 恰一步）')
+
+  // 逐字等宿主落地，排除因在途输入暂缓而碰巧合成一笔的情况。
+  await type('甲')
+  await waitText(T0 + '甲')
+  await new Promise(resolve => setTimeout(resolve, 550))
+  await call('Input.insertText', { text: '乙' })
+  await waitText(T0 + '甲乙')
+  await call('Input.insertText', { text: '丙' })
+  await waitText(T0 + '甲乙丙')
+  assert.deepEqual((await command('events')).slice(-3).map(e => e.text),
+    [T0 + '甲', T0 + '甲乙', T0 + '甲乙丙'], '三次键入均已写回权威文档')
+  assert.deepEqual((await command('t06State')).entries.map(e => e.owner),
+    ['foreign', 'foreign'], '三个宿主事件按两段记录，两段均为用户键入')
+  await press('z')
+  await waitText(T0 + '甲')
+  assert.equal(await paintText(), T0 + '甲')
+  await press('y')
+  await waitText(T0 + '甲乙丙')
+  await press('z')
+  await press('z')
+  await waitText(T0)
+  assert.equal(await paintText(), T0)
+  console.log('[PASS] 连续键入经真实 Ctrl+Z / Ctrl+Y 按停顿分段，连按不串段')
 
   // ---- 2. SDK 修饰组：真实 Ctrl+Z 一次 = 撤整组（A+B 两步）----
   await applyEdits('甲A')

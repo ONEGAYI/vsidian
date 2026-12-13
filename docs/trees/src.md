@@ -10,7 +10,7 @@ vsidian/
     ├── host/        # 宿主端实现
     │   ├── absoluteResourceRoots.ts      # 绝对路径资源许可面推导
     │   ├── addonDocNav.ts                # 附加组件文档导航执行
-    │   ├── addonHistoryCoordinator.ts    # 附加组件历史协调器
+    │   ├── addonHistoryCoordinator.ts    # 键入与附加组件历史协调器
     │   ├── addonHistoryProbe.ts          # V01历史分组宿主探针
     │   ├── addons/                       # 附加组件宿主端实现
     │   │   ├── addonBehaviorCatalogService.ts # 行为注册目录宿主服务
@@ -74,7 +74,7 @@ vsidian/
     │   │   └── workflow.ts         # 库根选择与独占输出
     │   ├── nativeDiffFallback.ts         # 旧版宿主 Git 对比视图退让
     │   ├── panelRetentionBudget.ts       # 编辑器后台保活调度器
-    │   ├── pasteHistoryTracker.ts        # 宿主粘贴阶段历史解释
+    │   ├── pasteHistoryTracker.ts        # 粘贴阶段与原生历史对账
     │   ├── pdfExport/                    # PDF 导出宿主端链路
     │   │   ├── browserFind.ts          # 导出浏览器发现三通道
     │   │   ├── browserLauncher.ts      # CDP 浏览器会话管理
