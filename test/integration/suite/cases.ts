@@ -1585,6 +1585,13 @@ function workspaceFilesPaintMatches(view: ViewState, open: boolean): boolean {
   return files?.snapshotOpen === open && files.panelPainted === open
 }
 
+// 命令返回仅表示已分发到 webview。关掉编辑器前必须等宿主收到 toggle，
+// 并把开合状态回传；否则同一分片随后打开的窄分屏会被文件栏遮住。
+async function closeFixtureFileSidebar(file: string): Promise<void> {
+  assert(await vscode.commands.executeCommand('onegayi.vsidian.ui.workspaceFilesToggle'), '收起夹具文件栏')
+  await waitViewState(file, view => workspaceFilesPaintMatches(view, false))
+}
+
 /** #128 CSS 片段宿主权威状态（_test 观测钩子） */
 interface SnippetState {
   available: boolean
@@ -14796,7 +14803,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
         throw new Error(`${(err as Error).message}；log实况=${JSON.stringify(await vscode.commands.executeCommand('onegayi.vsidian._test.getRenameRefLog'))}`)
       })
     } finally {
-      if (opened) await vscode.commands.executeCommand(toggle)
+      if (opened) await closeFixtureFileSidebar('lf.md')
       // 现场还原（外部 fs 通道 + 覆盖写回原始内容，索引经 watcher 自愈）
       await Promise.resolve(vscode.commands.executeCommand('workbench.action.closeAllEditors')).catch(() => {})
       await Promise.resolve(vscode.workspace.fs.writeFile(wsUri('dir-ref.md'), Buffer.from(DIR_REF_DOC_TEXT, 'utf8'))).catch(() => {})
@@ -21793,7 +21800,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await waitSettings({ [GIT_GUTTER_KEY]: false, 'editor.minimapLive': true })
       await openWithEditor(file)
       await waitSessionReady(file)
-      await waitViewState(file, empty)
+      const initial = await waitViewState(file, v => empty(v) && v.paint?.workspaceFiles?.snapshotOpen !== undefined)
+      if (initial.paint?.workspaceFiles?.snapshotOpen) await closeFixtureFileSidebar(file)
       await waitSettings({ [GIT_GUTTER_KEY]: true })
       await waitViewState(file, v => v.paint?.gitGutter?.enabled === true && v.paint.gitGutter.mounted)
 
@@ -21854,7 +21862,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
         await waitViewState(file, v => v.paint?.workspaceFiles?.currentIconPainted === true &&
           v.paint.workspaceFiles.currentGitBadge === '' && empty(v))
       } finally {
-        await vscode.commands.executeCommand(toggle)
+        await closeFixtureFileSidebar(file)
       }
     } finally {
       if (document?.isDirty) await document.save()
