@@ -621,6 +621,31 @@ describe('special-language complete contexts (#390)', () => {
         ['> - x', '>   > y', '>   >    ~~~python', '>   > \tdef f():', '>   > \t    return 1', '>   >    ~~~'].join('\n'),
         'def f():\n   return 1',
       ],
+      [
+        '零额外缩进嵌套引用紧跟 Tab（> 后无空格）',
+        ['> - x', '>   > y', '>   > ~~~python', '>   > if True:', '>   >\tprint(1)', '>   >   print(2)', '>   > ~~~'].join('\n'),
+        'if True:\n  print(1)\n  print(2)',
+      ],
+      [
+        '零额外缩进嵌套引用纯空格对照',
+        ['> - x', '>   > y', '>   > ~~~python', '>   > if True:', '>   >   print(1)', '>   >   print(2)', '>   > ~~~'].join('\n'),
+        'if True:\n  print(1)\n  print(2)',
+      ],
+      [
+        '纯引用紧跟 Tab（> 后无空格）',
+        ['> ~~~python', '> if True:', '>\tprint(1)', '>   print(2)', '> ~~~'].join('\n'),
+        'if True:\n  print(1)\n  print(2)',
+      ],
+      [
+        'Callout 引用紧跟 Tab（> 后无空格）',
+        ['> [!note]', '> ~~~python', '> if True:', '>\tprint(1)', '>   print(2)', '> ~~~'].join('\n'),
+        'if True:\n  print(1)\n  print(2)',
+      ],
+      [
+        '引用后有空格再跟 Tab（字面 Tab 完整保留）',
+        ['> ~~~mk', '> all:', '> \t@echo hi', '> ~~~'].join('\n'),
+        'all:\n\t@echo hi',
+      ],
     ]
     for (const [label, source, expected] of cases) {
       const span = extractFenceSpansFromText(source)[0]!

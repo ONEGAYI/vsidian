@@ -1555,10 +1555,13 @@ try {
   await listPage.waitForFunction(() =>
     !document.querySelectorAll('.vsidian-view-reading .vsidian-reading-code-card')[1]?.classList.contains('vsidian-code-card-folded'))
 
-  // 引用→列表→引用嵌套围栏（含真实 Tab 与纯空格对照）：双视图实际点击复制按钮的出站消息逐字节一致（vsidianPR826-001）
-  for (const [label, tabDoc] of [
-    ['真实 Tab', ['> - x', '>   > y', '>   >    ~~~python', '>   > \tprint(1)', '>   >    ~~~'].join('\n')],
-    ['纯空格对照', ['> - x', '>   > y', '>   >    ~~~python', '>   >    print(1)', '>   >    ~~~'].join('\n')],
+  // 引用→列表→引用嵌套围栏（含额外缩进 Tab 与零额外缩进 `>Tab` 边界及纯空格对照）：
+  // 双视图实际点击复制按钮的出站消息逐字节一致且原文不被改写（vsidianPR826-001）
+  for (const [label, tabDoc, expected] of [
+    ['真实 Tab（3 列额外缩进）', ['> - x', '>   > y', '>   >    ~~~python', '>   > \tprint(1)', '>   >    ~~~'].join('\n'), 'print(1)'],
+    ['纯空格对照（3 列额外缩进）', ['> - x', '>   > y', '>   >    ~~~python', '>   >    print(1)', '>   >    ~~~'].join('\n'), 'print(1)'],
+    ['零额外缩进紧跟 >Tab', ['> - x', '>   > y', '>   > ~~~python', '>   > if True:', '>   >\tprint(1)', '>   >   print(2)', '>   > ~~~'].join('\n'), 'if True:\n  print(1)\n  print(2)'],
+    ['零额外缩进纯空格对照', ['> - x', '>   > y', '>   > ~~~python', '>   > if True:', '>   >   print(1)', '>   >   print(2)', '>   > ~~~'].join('\n'), 'if True:\n  print(1)\n  print(2)'],
   ]) {
     await listPage.evaluate((text) => {
       window.initCode(text)
@@ -1578,10 +1581,12 @@ try {
     await readCard.hover()
     await readCard.locator('button.vsidian-code-card-copy').click()
     const readCopied = await listPage.evaluate(() => window.readCodeCopy())
+    const docAfter = await listPage.evaluate(() => window.controller.getView().state.doc.toString())
 
-    assert.equal(liveCopied, 'print(1)', `Live ${label} 应复制纯净 print(1)`)
-    assert.equal(readCopied, 'print(1)', `Reading ${label} 应复制纯净 print(1)`)
+    assert.equal(liveCopied, expected, `Live ${label} 复制内容不符`)
+    assert.equal(readCopied, expected, `Reading ${label} 复制内容不符`)
     assert.equal(readCopied, liveCopied, `两视图 ${label} 实际按钮复制消息应逐字节一致`)
+    assert.equal(docAfter, tabDoc, `${label} 双视图切换与复制不得改写源码`)
   }
   await listPage.close()
 
