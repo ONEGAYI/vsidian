@@ -22050,13 +22050,13 @@ export const cases: Array<[string, () => Promise<void>]> = [
       { cwd:repo, encoding:'utf8', stdio:'pipe' }).trim()
     const click = (action: string, opts: Record<string,unknown> = {}) => vscode.commands.executeCommand(CMD.postToPanel,
       wsUri(file).toString(), { kind:'workspaceFiles.test.scm', repo:root.toString(), action, ...opts })
-    const pick = async (action: 'pickRepo' | 'pickBranch') => {
+    const pick = async (action: 'pickRepo' | 'pickBranch', index: number) => {
       await click(action)
-      await poll('原生 Quick Pick 接受第一项非自动选择：' + action, async () => {
+      await poll(`原生 Quick Pick 接受 ${action} 第 ${index} 项（自动为 0）`, async () => {
         const state = await vscode.commands.executeCommand<ViewState>(CMD.viewState,wsUri(file).toString())
         const files = state?.paint?.workspaceFiles
         if (action === 'pickRepo' ? files?.scmPinned : files?.scmFiltered) return true
-        await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext')
+        for (let i = 0; i < index; i++) await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext')
         await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem')
         return undefined
       }, 8000)
@@ -22094,7 +22094,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await writeFile(nodePath.join(repo,'added.md'), 'new\n')
       git('add','--','added.md')
       const api = (await vscode.extensions.getExtension<{
-        getAPI(version:1): { openRepository(root:vscode.Uri): Promise<{status():Promise<void>} | null> }
+        getAPI(version:1): {
+          readonly repositories: readonly { rootUri: vscode.Uri }[]
+          openRepository(root:vscode.Uri): Promise<{status():Promise<void>} | null>
+        }
       }>('vscode.git')!.activate()).getAPI(1)
       const working = await api.openRepository(root)
       assert(working, '内置 Git 应识别原生入口夹具')
@@ -22103,8 +22106,13 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await waitSessionReady(file)
       await vscode.commands.executeCommand('onegayi.vsidian.ui.sourceControl')
       await waitViewState(file, v => !!v.paint?.workspaceFiles?.scmGraphPainted && !!v.paint.workspaceFiles.scmFilePainted)
-      await pick('pickRepo')
-      await pick('pickBranch')
+      // 同片的 Git diff 用例也会打开仓库。原生列表在「自动」之后按内置 Git
+      // 的顺序列出仓库；固定本夹具，否则后续针对 root 的分支按钮不存在。
+      const repoIndex = api.repositories.findIndex(r => r.rootUri.toString() === root.toString())
+      assert(repoIndex >= 0, '原生 Quick Pick 必须列出当前夹具仓库')
+      console.log(`[SCM] 目标仓库在 Git 列表中的位置：${repoIndex + 1}/${api.repositories.length}`)
+      await pick('pickRepo', repoIndex + 1)
+      await pick('pickBranch', 1)
       assert(git('branch','--show-current') === branch, '图表筛选不切换实际分支')
       await diff('added.md',false,['','new\n'])
       await diff('renamed.md',true,['index\n','work\n'])
