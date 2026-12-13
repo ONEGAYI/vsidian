@@ -487,6 +487,9 @@ export class SourceControl {
           await changeFiles(ctx, action, rows)
         } else if (action === 'commit' || action === 'amend') {
           if (info.incomplete) throw new Error(t('scm.incomplete'))
+          if (info.changes.filter(row => row.group === 'index').length !== repo.state.indexChanges.length) {
+            throw new Error(t('scm.indexMismatch'))
+          }
           const mem = this.layout.repos[id]
           if (mem.conflict) throw new Error(t('scm.conflict'))
           const message = 'text' in request ? request.text : mem.draft

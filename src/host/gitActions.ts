@@ -157,21 +157,22 @@ export async function changeFiles(ctx: ActionContext, action: 'stage' | 'unstage
   }
 }
 
-/** 索引条目即使文件名和状态都不变，内容也可能在确认框打开期间被另一次暂存替换。
- * 只读取 Git 已有的对象标识与模式，不读取正文。 */
+/** 旧版内置 Git 可能漏报暂存类型变更，甚至返回空组。不能只比较两次索引是否
+ * 一样，也不能逐一查询已知文件来证明没有额外路径。 */
 async function indexedVersions(repo: Repository, api: GitApi) {
-  const versions = new Map<string, string>()
-  const rows = repo.state.indexChanges
-  if (rows.length && api.git?.path && repo.rootUri.scheme === 'file' && vscode.workspace.isTrusted) {
-    return readIndexVersions(api.git.path, repo.rootUri.fsPath)
+  if (!api.git?.path || repo.rootUri.scheme !== 'file' || !vscode.workspace.isTrusted) {
+    throw new Error(t('scm.useNative'))
   }
-  for (let i = 0; i < rows.length; i += 8) {
-    await Promise.all(rows.slice(i, i + 8).map(async row => {
-      const path = (row.renameUri ?? row.uri).fsPath
-      if (row.status === 2) { versions.set(path, 'deleted'); return }
-      const { object, mode } = await repo.getObjectDetails('', path)
-      versions.set(path, mode + ':' + object)
-    }))
+  const expected = new Map<string, boolean>()
+  for (const row of repo.state.indexChanges) {
+    // --no-renames 将改名拆成删除和新增；复制只新增目标。
+    if (row.status === 3) expected.set((row.originalUri ?? row.uri).fsPath, true)
+    expected.set((row.renameUri ?? row.uri).fsPath, row.status === 2)
+  }
+  const versions = await readIndexVersions(api.git.path, repo.rootUri.fsPath)
+  if (versions.size !== expected.size) throw new Error(t('scm.indexMismatch'))
+  for (const [path, version] of versions) {
+    if (expected.get(path) !== (version === 'deleted')) throw new Error(t('scm.indexMismatch'))
   }
   return versions
 }
@@ -188,7 +189,7 @@ export async function commitChanges(ctx: ActionContext, message: string, amend: 
   // 原生保存、修改上次提交、智能提交都可能让出控制权。不能提交用户在另一个
   // 窗口随后加入的路径，也不能因暂存区被清空意外改成一次全部提交。
   const scope = (changes: ReturnType<typeof index>) => JSON.stringify(changes.map(change =>
-    [(change.renameUri ?? change.uri).toString(), change.status]).sort())
+    [(change.renameUri ?? change.uri).toString(), change.originalUri?.toString(), change.status]).sort())
   const original = scope(index())
   const versions = await indexedVersions(repo, api)
   const checkIndex = async (restaged: string[] = []) => {

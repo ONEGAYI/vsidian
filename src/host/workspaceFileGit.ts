@@ -21,7 +21,6 @@ export interface Repository {
     mergeChanges: readonly Change[]
   }
   checkIgnore?(paths: string[]): Promise<Set<string>>
-  getObjectDetails(treeish: string, path: string): Promise<{ mode: string; object: string }>
   status(): Promise<void>
   add(paths: string[]): Promise<void>
   revert(paths: string[]): Promise<void>
