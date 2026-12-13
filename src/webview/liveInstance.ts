@@ -250,6 +250,61 @@ function isNativeSelectionReport(view: EditorView, selection: EditorSelection): 
   return native?.anchor === selection.main.anchor && native.head === selection.main.head
 }
 
+/** 隐藏态（!inView）视口高度上限（4 * CM6 VP.Margin = 4000px，对齐可见态
+ *  上下各 2 * VP.Margin 的收敛边界）。 */
+const HIDDEN_VIEWPORT_MAX_HEIGHT_PX = 4000
+/** CM6 6.43.13 HeightMap QueryType.ByPos 枚举值。 */
+const CM6_QUERY_TYPE_BY_POS = 0
+
+interface Cm6ViewportRange {
+  readonly from: number
+  readonly to: number
+}
+
+interface Cm6HiddenViewState {
+  readonly inView: boolean
+  readonly printing?: boolean
+  readonly heightOracle: unknown
+  readonly heightMap: {
+    lineAt(pos: number, type: number, oracle: unknown, top: number, offset: number): {
+      readonly top: number
+      readonly bottom: number
+    }
+  }
+  viewportIsAppropriate(range: Cm6ViewportRange, bias?: number): boolean
+}
+
+/** CM6 6.43.13 的 ViewState.viewportIsAppropriate 在 !inView 时无条件返回
+ *  true：当 Live 处于隐藏（如阅读模式 display:none 或嵌入卡离屏）且发生全文
+ *  替换或大范围外部变更时，mapViewport 会把旧视口膨胀为整篇文档并同步挂载
+ *  全部 .cm-line / .cm-gutterElement，切回可见时触发整树布局与数千次
+ *  removeChild 卡顿。仅在 !inView 且非打印态、且映射视口高度超过可见态同等
+ *  上限时返回 false，交给 CM6 既有 getViewport() 收敛回有界窗口；常规小幅
+ *  变更与可见态行为不变。升级 CM6 时由 liveInstance 单测与 codeCardChrome 校验。 */
+function guardHiddenViewport(view: EditorView): void {
+  const viewState = (view as unknown as { readonly viewState?: Cm6HiddenViewState }).viewState
+  if (
+    !viewState ||
+    typeof viewState.viewportIsAppropriate !== 'function' ||
+    typeof viewState.heightMap?.lineAt !== 'function'
+  ) {
+    return
+  }
+  const original = viewState.viewportIsAppropriate
+  viewState.viewportIsAppropriate = function guardedViewportIsAppropriate(
+    this: Cm6HiddenViewState,
+    range: Cm6ViewportRange,
+    bias = 0,
+  ): boolean {
+    if (!this.inView && !this.printing) {
+      const fromLine = this.heightMap.lineAt(range.from, CM6_QUERY_TYPE_BY_POS, this.heightOracle, 0, 0)
+      const toLine = this.heightMap.lineAt(range.to, CM6_QUERY_TYPE_BY_POS, this.heightOracle, 0, 0)
+      return toLine.bottom - fromLine.top <= HIDDEN_VIEWPORT_MAX_HEIGHT_PX
+    }
+    return original.call(this, range, bias)
+  }
+}
+
 /** ChangeSet 展开的段表（定义域系坐标）：fromA/toA 为定义域区间，insLen 插入长度 */
 interface ChainSection {
   fromA: number
@@ -776,6 +831,7 @@ export class LiveEditorInstance {
         }
       },
     })
+    guardHiddenViewport(this.view)
     registerFmPopoverLifecycle(this.view, {
       onHibernateInputChanged: () => this.deps.onHibernateInputChanged?.(),
       isHibernateWriteBlocked: () => this.isHibernateWriteBlocked(),

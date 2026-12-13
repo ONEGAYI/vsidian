@@ -2,7 +2,8 @@ import { isAbsolute, normalize } from 'node:path'
 import type { AddonExportCodeFenceTarget, AddonExportLocation, AddonExportNeeds, AddonExportOutput, AddonExportTheme, AddonExportFormat } from '../shared/addonExportApi'
 import type { AddonExecutionFailure, AddonExecutionJob, AddonExecutionResult } from '../shared/rendererExecution'
 import { isToolName } from '../shared/addonTools'
-import { scanFenceSpans } from '../shared/mermaid'
+import { extractFenceSpansFromText } from '../shared/markdownDoc'
+import { fenceCopyCode } from '../shared/mermaid'
 import { t } from '../shared/i18n'
 import type { AddonExportExecutionPool, AddonExportExecutionResult, AddonFencePlan } from './addons/addonExportConverters'
 import { unsafePermissionText, type PermissionRequest, type PermissionService } from './permissionService'
@@ -18,12 +19,14 @@ export interface ExportFence {
 
 export function scanExportFences(snapshot: { fsPath: string; text: string; version: string | number }): ExportFence[] {
   const { fsPath: notePath, version } = snapshot
-  const lines = snapshot.text.replace(/\r\n?/g, '\n').split('\n')
+  const normalized = snapshot.text.replace(/\r\n?/g, '\n')
+  const lines = normalized.split('\n')
   let i = 0, offset = 0
-  return scanFenceSpans(lines, 0).map(({ info, code, from }) => {
+  return extractFenceSpansFromText(normalized).map((span) => {
+    const { info, from } = span
     while (offset < from) offset += lines[i++].length + 1
     const language = info.trim().split(/\s+/u, 1)[0].toLowerCase()
-    const target = Object.freeze({ kind: 'code-fence', info, language, source: code, notePath } as const)
+    const target = Object.freeze({ kind: 'code-fence', info, language, source: fenceCopyCode(span), notePath } as const)
     return Object.freeze({ target, version, from, line: i + 1 })
   })
 }

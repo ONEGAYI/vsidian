@@ -26,7 +26,13 @@ import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, typ
 import { liveDecorationsField } from './liveDecorations'
 import { hitIntersectsRange, hitRangesOf, hitRevealField, type HitRange } from './hitReveal'
 import { mermaidFencesField, rendererLanguagesChanged } from './liveMermaid'
-import { RENDERED_FENCE_LABELS, type FenceSpan } from '../shared/mermaid'
+import {
+  RENDERED_FENCE_LABELS,
+  fenceBodyIndentCols,
+  fenceCopyCode,
+  stripLineIndentChars,
+  type FenceSpan,
+} from '../shared/mermaid'
 import { mapContentOffsetToDoc } from '../shared/math'
 import { effectiveGraphicLabel, hasEffectiveGraphicRenderer } from './graphicRenderers'
 import { resolveCodeLanguage } from '../shared/codeLangs'
@@ -167,6 +173,7 @@ export class CodeCardHeaderWidget extends WidgetType {
     readonly languageId: string | null,
     readonly copy: boolean,
     readonly folded = false,
+    readonly offset = '',
   ) {
     super()
   }
@@ -176,7 +183,8 @@ export class CodeCardHeaderWidget extends WidgetType {
       other.label === this.label &&
       other.languageId === this.languageId &&
       other.copy === this.copy &&
-      other.folded === this.folded
+      other.folded === this.folded &&
+      other.offset === this.offset
     )
   }
 
@@ -188,6 +196,9 @@ export class CodeCardHeaderWidget extends WidgetType {
     // 有 tile 标记，findFromDOM 不向上遍历
     const mount = document.createElement('div')
     mount.className = CODE_CARD_CLASS_NAMES.headerMount
+    if (this.offset) {
+      mount.style.setProperty('--vsidian-code-card-offset', this.offset)
+    }
     const div = document.createElement('div')
     div.className = CODE_CARD_CLASS_NAMES.header
     div.setAttribute('data-vsidian-code-lang', this.languageId ?? '')
@@ -208,7 +219,7 @@ export class CodeCardHeaderWidget extends WidgetType {
         const view = EditorView.findFromDOM(mount)
         if (!view) return
         const fence = fenceAt(view, view.posAtDOM(mount))
-        if (fence) view.dispatch({ effects: codeCardCopyRequest.of(fence.code) })
+        if (fence) view.dispatch({ effects: codeCardCopyRequest.of(fenceCopyCode(fence)) })
       }))
     }
     // 折叠切换闭包：按钮与整条热区共用同一入口（#190）。A87 三轮起事务
@@ -403,14 +414,23 @@ const fenceHideDeco = Decoration.replace({})
 const codeSelectionDeco = Decoration.mark({ class: CODE_CARD_CLASS_NAMES.selection })
 
 const cardLineDecos = new Map<string, ReturnType<typeof Decoration.line>>()
+/** 列表缩进列数 → Live 卡片左偏移（em 与正文字号同源，保证 header 与代码行左缘像素级对齐） */
+export function codeCardOffsetForColumns(cols: number | undefined): string {
+  if (!cols || cols <= 0) return ''
+  return `${Number((cols * 0.6).toFixed(2))}em`
+}
+
 /** 卡片行装饰（#189）：attributes 携带按块计算的 --vsidian-code-indent
- *  （围栏符号与代码文本列对齐的缩进值；缓存键须含缩进——不同列宽块
- *  产出不同实例，RangeSet.eq 前提） */
-function cardLineDeco(cls: string, indent: string): ReturnType<typeof Decoration.line> {
-  const key = `${cls}\u0000${indent}`
+ *  （围栏符号与代码文本列对齐的缩进值）及列表内卡片的 --vsidian-code-card-offset；
+ *  缓存键须含缩进与偏移（RangeSet.eq 前提） */
+function cardLineDeco(cls: string, indent: string, offset = ''): ReturnType<typeof Decoration.line> {
+  const key = `${cls}\u0000${indent}\u0000${offset}`
   let deco = cardLineDecos.get(key)
   if (!deco) {
-    deco = Decoration.line({ class: cls, attributes: { style: `--vsidian-code-indent: ${indent}` } })
+    const style = offset
+      ? `--vsidian-code-indent: ${indent}; --vsidian-code-card-offset: ${offset}`
+      : `--vsidian-code-indent: ${indent}`
+    deco = Decoration.line({ class: cls, attributes: { style } })
     cardLineDecos.set(key, deco)
   }
   return deco
@@ -432,8 +452,9 @@ export function headerDeco(
   languageId: string | null,
   copy: boolean,
   folded: boolean,
+  offset = '',
 ): ReturnType<typeof Decoration.widget> {
-  const key = `${label}\u0000${languageId ?? ''}\u0000${copy ? 1 : 0}\u0000${folded ? 1 : 0}`
+  const key = `${label}\u0000${languageId ?? ''}\u0000${copy ? 1 : 0}\u0000${folded ? 1 : 0}\u0000${offset}`
   const hit = headerDecos.get(key)
   if (hit) {
     // LRU 位置维护：Map 迭代序即插入序，命中条目先删再插移到最新端
@@ -442,7 +463,7 @@ export function headerDeco(
     return hit
   }
   const deco = Decoration.widget({
-    widget: new CodeCardHeaderWidget(label, languageId, copy, folded),
+    widget: new CodeCardHeaderWidget(label, languageId, copy, folded, offset),
     block: true,
     side: -1,
   })
@@ -597,15 +618,44 @@ export function buildCodeCardDecorations(
     }
     const openLine = doc.lineAt(fence.from)
     const closeLine = doc.lineAt(Math.min(fence.to, doc.length))
+    const listCols = fence.listIndentCols ?? 0
+    const bodyCols = fenceBodyIndentCols(fence)
+    const openMarkOffset = fence.openMarkOffset
+    const quoteDepth = fence.quoteDepth ?? 0
+    const offset = codeCardOffsetForColumns(listCols)
+    const hideListIndent = config.card && !isFolded && (bodyCols > 0 || listCols > 0)
+    const indentHideRange = (
+      line: { from: number; text: string },
+      cols: number,
+    ): { from: number; to: number } | null => {
+      if (cols <= 0) return null
+      const { quotePrefixLen, indentEnd } = stripLineIndentChars(line.text, quoteDepth, cols)
+      const hideFrom = line.from + quotePrefixLen
+      const hideTo = line.from + indentEnd
+      if (hideTo <= hideFrom || hitIntersectsRange(hits, hideFrom, hideTo)) return null
+      return { from: hideFrom, to: hideTo }
+    }
     const numbersOn = config.card && config.lineNumbers && closeLine.number > openLine.number + 1
     // drawSelection 位于正文背景下；代码主题允许不透明底色，选区在文字层补绘。
-    // 行号启用时逐行补绘，避免跨行 mark 包住后续行行首的行号 widget。
+    // 行号启用或列表缩进隐藏时逐行补绘，避免跨行 mark 包住行首行号 widget 或隐藏缩进。
+    const perLineSelection = numbersOn || hideListIndent
     for (const range of selection.ranges) {
       const to = Math.min(range.to, fence.to)
       for (let from = Math.max(range.from, fence.from); from < to;) {
-        const end = numbersOn ? Math.min(to, doc.lineAt(from).to) : to
-        if (end > from) out.push(codeSelectionDeco.range(from, end))
-        from = end + 1
+        if (!perLineSelection) {
+          out.push(codeSelectionDeco.range(from, to))
+          break
+        }
+        const line = doc.lineAt(from)
+        const end = Math.min(to, line.to)
+        let start = from
+        if (hideListIndent) {
+          const lineCols = line.number === openLine.number && openMarkOffset !== undefined ? listCols : bodyCols
+          const hidden = indentHideRange(line, lineCols)
+          if (hidden) start = Math.max(start, hidden.to)
+        }
+        if (end > start) out.push(codeSelectionDeco.range(start, end))
+        from = line.to + 1
       }
     }
     const lang = resolveCodeLanguage(fence.info)
@@ -636,7 +686,7 @@ export function buildCodeCardDecorations(
     // 复制按钮两态常驻（编辑态同样发射——渲染型围栏只有编辑态卡片）；
     // 收起态不发射（规格）
     const copy = config.copyButton && !isFolded
-    out.push(headerDeco(label, lang?.id ?? null, copy, isFolded).range(fence.from, fence.from))
+    out.push(headerDeco(label, lang?.id ?? null, copy, isFolded, offset).range(fence.from, fence.from))
     if (isFolded) {
       // 整块收起：replace 覆盖开围栏行行首到闭围栏行行尾含换行（行完全
       // 消失，仅留上方头部横带）；行类/行号/围栏清空装饰均不再发射
@@ -648,6 +698,10 @@ export function buildCodeCardDecorations(
     // 文本同在 x=0）。代码行同值复用为续行悬挂缩进的列宽基准（#191）
     const widthCh = Math.max(2, String(closeLine.number - openLine.number - 1).length)
     const indent = numbersOn ? `calc(${widthCh}ch + 24px)` : '0px'
+    const emitListIndentHide = (line: { from: number; text: string }, cols: number) => {
+      const hidden = indentHideRange(line, cols)
+      if (hidden) out.push(fenceHideDeco.range(hidden.from, hidden.to))
+    }
     for (let n = openLine.number; n <= closeLine.number; n++) {
       const line = doc.line(n)
       const cls = [
@@ -657,16 +711,30 @@ export function buildCodeCardDecorations(
       ]
         .filter(Boolean)
         .join(' ')
-      out.push(cardLineDeco(cls, indent).range(line.from, line.from))
+      out.push(cardLineDeco(cls, indent, offset).range(line.from, line.from))
     }
     if (numbersOn) {
       for (let n = openLine.number + 1; n < closeLine.number; n++) {
         out.push(linenumberDeco(n - openLine.number, widthCh).range(doc.line(n).from))
       }
     }
+    if (bodyCols > 0) {
+      for (let n = openLine.number + 1; n < closeLine.number; n++) {
+        emitListIndentHide(doc.line(n), bodyCols)
+      }
+    }
     if (!editing) {
-      out.push(fenceHideDeco.range(openLine.from, openLine.to))
+      // 同行列表开围栏（如 `- ```js`）仅清空从围栏标记开始的部分，保留前缀 ListMark 装饰
+      const openHideFrom = openMarkOffset !== undefined ? openLine.from + openMarkOffset : openLine.from
+      if (openLine.to > openHideFrom) out.push(fenceHideDeco.range(openHideFrom, openLine.to))
       out.push(fenceHideDeco.range(closeLine.from, closeLine.to))
+    } else {
+      if (openMarkOffset !== undefined) {
+        if (listCols > 0) emitListIndentHide(openLine, listCols)
+      } else if (bodyCols > 0) {
+        emitListIndentHide(openLine, bodyCols)
+      }
+      if (bodyCols > 0) emitListIndentHide(closeLine, bodyCols)
     }
   }
   return out
@@ -718,6 +786,11 @@ function patchMappedCardDecorations(
     const fence = after[i]!
     if (tr.changes.mapPos(prev.from, 1) !== fence.from || tr.changes.mapPos(prev.to, -1) !== fence.to ||
         prev.info !== fence.info || prev.rendered !== fence.rendered ||
+        (prev.listIndentCols ?? 0) !== (fence.listIndentCols ?? 0) ||
+        fenceBodyIndentCols(prev) !== fenceBodyIndentCols(fence) ||
+        prev.openMarkOffset !== fence.openMarkOffset ||
+        (prev.quoteDepth ?? 0) !== (fence.quoteDepth ?? 0) ||
+        prev.copyCode !== fence.copyCode ||
         (prev.from < oldFmEnd) !== (fence.from < newFmEnd)) return null
     if (fence.from < newFmEnd) continue
 
@@ -732,7 +805,7 @@ function patchMappedCardDecorations(
         changedRows ||= !edit.sameLine
       }
       const lang = config.highlight ? resolveCodeLanguage(fence.info) : null
-      if (changedRows || (lang && hasCardHighlight(lang.id))) {
+      if (changedRows || fenceBodyIndentCols(fence) > 0 || fence.openMarkOffset !== undefined || (lang && hasCardHighlight(lang.id))) {
         patches.push({ kind: 'rebuild', fence })
         continue
       }
@@ -754,7 +827,7 @@ function patchMappedCardDecorations(
       isEditing ||= hitIntersectsRange(hits, fence.from, fence.to)
       if (wasEditing === isEditing) continue
     }
-    if (folded || fence.rendered) {
+    if (folded || fence.rendered || fenceBodyIndentCols(fence) > 0 || fence.openMarkOffset !== undefined) {
       patches.push({ kind: 'rebuild', fence })
     } else if (config.card) {
       patches.push({ kind: 'visibility', fence, hide: !isEditing })

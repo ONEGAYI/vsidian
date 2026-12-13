@@ -110,7 +110,8 @@ import { createPermissionWiring, type PermissionWiring } from './permissionWirin
 import type { RendererOrigin } from './rendererReferences'
 import { createRendererExecution } from './rendererExecutionWiring'
 import { rendererDocument, RendererSourceHost } from './rendererSourceHost'
-import { scanFenceSpans } from '../shared/mermaid'
+import { extractFenceSpansFromText } from '../shared/markdownDoc'
+import { fenceCopyCode } from '../shared/mermaid'
 import type { RendererBinding, RendererReply } from '../shared/rendererReferences'
 import { admitHoverWatch, connectHoverEvents, HoverRefreshCoordinator, shouldForwardHoverDocChange } from './hoverRefreshCoordinator'
 import { selectTextWatchEvictions } from '../shared/hoverRefresh'
@@ -795,7 +796,7 @@ export function createTextEditorProvider(
   // 同一会话——「宿主每个 B 只有一个权威 DocumentSession」），虚拟面板的
   // send 把编辑通道事件包成 refEdit.push 回来源面板（白名单见 refEditPorts）。
   const refPorts = new RefEditPortRegistry()
-  const rendererFences = new WeakMap<vscode.TextDocument, { version: number; spans: ReturnType<typeof scanFenceSpans> }>()
+  const rendererFences = new WeakMap<vscode.TextDocument, { version: number; spans: ReturnType<typeof extractFenceSpansFromText> }>()
   const rendererOrigin = async (
     ctx: PanelRetentionHandle, binding: RendererBinding, active: () => boolean,
   ): Promise<RendererOrigin | undefined> => {
@@ -823,10 +824,10 @@ export function createTextEditorProvider(
     let cache = rendererFences.get(note)
     if (cache?.version !== version) {
       const text = new NewlineCoordinator().toLfText(note.getText())
-      cache = { version, spans: scanFenceSpans(text.split('\n'), 0) }
+      cache = { version, spans: extractFenceSpansFromText(text) }
       rendererFences.set(note, cache)
     }
-    if (!cache.spans.some(span => span.from === from && span.info.trim() === language && span.code === code)) return
+    if (!cache.spans.some(span => span.from === from && span.info.trim() === language && fenceCopyCode(span) === code)) return
     const source = !note.isUntitled && (note.uri.scheme === 'file' || note.uri.scheme === 'vscode-remote') ? note.uri.fsPath : ''
     const guard = rendererDocument(note, version, pinned,
       target.kind === 'main' ? undefined : old => vscode.workspace.openTextDocument(old.uri))

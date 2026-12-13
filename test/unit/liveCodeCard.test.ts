@@ -1401,3 +1401,293 @@ describe('special-language Live continuity (#390)', () => {
     expect(items.some((item) => item.from <= position && item.to >= position + fixture.word.length && item.cls?.split(' ').includes(fixture.cls))).toBe(true)
   })
 })
+
+describe('列表缩进代码块卡片（左缩进、容器空白隐藏与深层列表识别）', () => {
+  const LIST_L1 = [
+    '- **已敏化**：例如：',
+    '',
+    '  ```verilog',
+    '  always @(*) begin',
+    "    y = 1'b0;",
+    '  end',
+    '  ```',
+  ].join('\n')
+
+  const LIST_L2 = [
+    '- 外层',
+    '  - 内层：',
+    '',
+    '    ```verilog',
+    '    always @(*) begin',
+    "      y = 1'b0;",
+    '    end',
+    '    ```',
+  ].join('\n')
+
+  const LIST_ORDERED = [
+    '10. 有序项：',
+    '',
+    '    ```js',
+    '    const value = 42;',
+    '    ```',
+  ].join('\n')
+
+  it('一级列表 2 空格缩进围栏：卡片与头部携带偏移变量、隐藏前导列表空白、高亮对准且复制剥离列表缩进', () => {
+    const items = decos(LIST_L1, 0)
+    const header = items.find((i) => i.block && i.widget)
+    expect(header).toBeDefined()
+    expect(header!.widget!.label).toBe('Verilog')
+    const headerDom = header!.widget!.toDOM()
+    expect(headerDom.style.getPropertyValue('--vsidian-code-card-offset')).toBe('1.2em')
+
+    const cardLines = items.filter((i) => i.cls?.includes(CODE_CARD_CLASS_NAMES.line))
+    expect(cardLines).toHaveLength(5)
+    for (const row of cardLines) {
+      expect(row.attrs?.['style']).toContain('--vsidian-code-card-offset: 1.2em')
+    }
+
+    // 呈现态：两条围栏行整行隐藏，三条代码行各自隐藏前导 2 空格列表缩进
+    const hides = items.filter((i) => i.hide)
+    const open = lineOf(LIST_L1, 3)
+    const body1 = lineOf(LIST_L1, 4)
+    const body2 = lineOf(LIST_L1, 5)
+    const body3 = lineOf(LIST_L1, 6)
+    const close = lineOf(LIST_L1, 7)
+    expect(hides).toEqual([
+      expect.objectContaining({ from: open.from, to: open.to }),
+      expect.objectContaining({ from: body1.from, to: body1.from + 2 }),
+      expect.objectContaining({ from: body2.from, to: body2.from + 2 }),
+      expect.objectContaining({ from: body3.from, to: body3.from + 2 }),
+      expect.objectContaining({ from: close.from, to: close.to }),
+    ])
+
+    // 语法高亮精准落在关键词位置（不被列表前导缩进偏移）
+    const alwaysAt = LIST_L1.indexOf('always')
+    const endAt = LIST_L1.indexOf('end')
+    expect(items.some((i) => i.from === alwaysAt && i.to === alwaysAt + 'always'.length && i.cls?.includes('tok-keyword'))).toBe(true)
+    expect(items.some((i) => i.from === endAt && i.to === endAt + 'end'.length && i.cls?.includes('tok-keyword'))).toBe(true)
+
+    // 编辑态：光标落入代码行内部，开闭围栏行显形但同样隐藏前导 2 空格，代码行前导 2 空格保持隐藏
+    const editingItems = decos(LIST_L1, alwaysAt + 2)
+    expect(editingItems.filter((i) => i.hide)).toEqual([
+      expect.objectContaining({ from: open.from, to: open.from + 2 }),
+      expect.objectContaining({ from: body1.from, to: body1.from + 2 }),
+      expect.objectContaining({ from: body2.from, to: body2.from + 2 }),
+      expect.objectContaining({ from: body3.from, to: body3.from + 2 }),
+      expect.objectContaining({ from: close.from, to: close.from + 2 }),
+    ])
+
+    // 复制按钮产出剥离列表缩进的纯净代码体
+    const copy = vi.fn()
+    const view = new EditorView({
+      doc: LIST_L1,
+      parent: document.body,
+      extensions: [
+        liveDecorationsField,
+        mermaidFencesField,
+        liveCodeCard,
+        codeCardConfigFacet.of({ card: true, lineNumbers: true, copyButton: true, highlight: true }),
+        EditorView.updateListener.of((update) => {
+          for (const tr of update.transactions) {
+            for (const eff of tr.effects) {
+              if (eff.is(codeCardCopyRequest)) copy(eff.value)
+            }
+          }
+        }),
+      ],
+    })
+    try {
+      view.dom.querySelector<HTMLButtonElement>(`.${CODE_CARD_CLASS_NAMES.copy}`)!.click()
+      expect(copy).toHaveBeenCalledExactlyOnceWith("always @(*) begin\n  y = 1'b0;\nend")
+    } finally {
+      view.destroy()
+    }
+  })
+
+  it('二级列表与有序列表的 4 空格缩进围栏正常识别为缩进卡片，顶层 4 空格缩进仍排除', () => {
+    for (const [doc, label] of [[LIST_L2, 'Verilog'], [LIST_ORDERED, 'JavaScript']] as const) {
+      const items = decos(doc, 0)
+      const header = items.find((i) => i.block && i.widget)
+      expect(header, label).toBeDefined()
+      expect(header!.widget!.label).toBe(label)
+      expect(header!.widget!.toDOM().style.getPropertyValue('--vsidian-code-card-offset')).toBe('2.4em')
+      const cardLines = items.filter((i) => i.cls?.includes(CODE_CARD_CLASS_NAMES.line))
+      expect(cardLines.length).toBeGreaterThanOrEqual(3)
+      for (const row of cardLines) {
+        expect(row.attrs?.['style']).toContain('--vsidian-code-card-offset: 2.4em')
+      }
+    }
+    // 顶层 4 空格仍为缩进代码块，不产出卡片
+    expect(decos('    ```verilog\n    always @(*) begin\n    end\n    ```', 0)).toHaveLength(0)
+  })
+
+  it('三层列表 6 空格缩进围栏及后续同级子项：正常成卡、缩进 3.6em 且不吞后续列表项', () => {
+    const doc = [
+      '- 一级',
+      '  - 二级',
+      '    - 三级：',
+      '',
+      '      ```verilog',
+      '      assign #(2, 5) y = a;',
+      '      if (sel) y = a; else #5 y = a;',
+      '      ```',
+      '',
+      '    - 后续同级三级项',
+    ].join('\n')
+    const items = decos(doc, 0)
+    const header = items.find((i) => i.block && i.widget)
+    expect(header).toBeDefined()
+    expect(header!.widget!.label).toBe('Verilog')
+    expect(header!.widget!.toDOM().style.getPropertyValue('--vsidian-code-card-offset')).toBe('3.6em')
+    const cardLines = items.filter((i) => i.cls?.includes(CODE_CARD_CLASS_NAMES.line))
+    expect(cardLines).toHaveLength(4) // 仅覆盖开围栏 + 2 代码行 + 闭围栏，不吞后续同级项
+    const body1 = lineOf(doc, 6)
+    expect(items.some((i) => i.hide && i.from === body1.from && i.to === body1.from + 6)).toBe(true)
+    const assignAt = doc.indexOf('assign')
+    expect(items.some((i) => i.from === assignAt && i.to === assignAt + 6 && i.cls?.includes('tok-keyword'))).toBe(true)
+  })
+
+  it('引用内列表缩进围栏：隐藏区间避开 QuoteMark 前缀且高亮精确对齐', () => {
+    const doc = [
+      '> - 项',
+      '>',
+      '>   ```js',
+      '>   const answer = 1;',
+      '>   ```',
+    ].join('\n')
+    const items = decos(doc, 0)
+    const header = items.find((i) => i.block && i.widget)
+    expect(header).toBeDefined()
+    expect(header!.widget!.toDOM().style.getPropertyValue('--vsidian-code-card-offset')).toBe('1.2em')
+    const codeLine = lineOf(doc, 4)
+    // `> ` (2 chars) 由 QuoteMark 隐藏；列表缩进 `  ` (2 chars) 从 offset +2 到 +4 隐藏，不重叠
+    const bodyHide = items.filter((i) => i.hide && i.from >= codeLine.from && i.to <= codeLine.to)
+    expect(bodyHide).toEqual([expect.objectContaining({ from: codeLine.from + 2, to: codeLine.from + 4 })])
+    const constAt = doc.indexOf('const')
+    expect(items.some((i) => i.from === constAt && i.to === constAt + 5 && i.cls?.includes('tok-keyword'))).toBe(true)
+  })
+
+  it('增删列表标记改变围栏归属时，增量维护与全量重建等价', () => {
+    const buildState = (doc: string) => EditorState.create({
+      doc,
+      extensions: [
+        liveDecorationsField,
+        mermaidFencesField,
+        codeCardConfigFacet.of({ card: true, lineNumbers: true, copyButton: true, highlight: true }),
+        codeCardFoldField,
+        codeCardDecorations,
+      ],
+      selection: EditorSelection.single(0),
+    })
+    let state = buildState(LIST_L2)
+    expect(state.field(mermaidFencesField).spans).toHaveLength(1)
+    // 删除两层标记后变成顶层段落 + 顶层 4 空格缩进代码块 → 不再是围栏
+    const stripped = LIST_L2.replace('- 外层\n  - 内层：', '普通段落\n普通行')
+    state = state.update({ changes: { from: 0, to: LIST_L2.indexOf('\n\n'), insert: '普通段落\n普通行' } }).state
+    expect(state.doc.toString()).toBe(stripped)
+    const fullAfterStrip = buildState(stripped)
+    expect(state.field(mermaidFencesField).spans).toEqual(fullAfterStrip.field(mermaidFencesField).spans)
+    expect(itemsOf(state.field(codeCardDecorations))).toEqual(itemsOf(fullAfterStrip.field(codeCardDecorations)))
+    expect(state.field(mermaidFencesField).spans).toHaveLength(0)
+
+    // 再恢复列表结构 → 重新识别为缩进卡片，增量 == 全量
+    state = state.update({ changes: { from: 0, to: '普通段落\n普通行'.length, insert: '- 外层\n  - 内层：' } }).state
+    const fullRestored = buildState(LIST_L2)
+    expect(state.field(mermaidFencesField).spans).toEqual(fullRestored.field(mermaidFencesField).spans)
+    expect(itemsOf(state.field(codeCardDecorations))).toEqual(itemsOf(fullRestored.field(codeCardDecorations)))
+    expect(state.field(mermaidFencesField).spans).toHaveLength(1)
+  })
+
+  it('级联围栏奇偶翻转时，增量重建与全量重建等价且不残留幽灵旧围栏', () => {
+    const buildState = (doc: string) => EditorState.create({
+      doc,
+      extensions: [
+        liveDecorationsField,
+        mermaidFencesField,
+        codeCardConfigFacet.of({ card: true, lineNumbers: true, copyButton: true, highlight: true }),
+        codeCardFoldField,
+        codeCardDecorations,
+      ],
+      selection: EditorSelection.single(0),
+    })
+    const initial = 'X\n\n~~~\nA\n~~~\n\n~~~\nB\n~~~'
+    let state = buildState(initial)
+    expect(state.field(mermaidFencesField).spans).toHaveLength(2)
+
+    // 将首字符 X 替换为 ~~~：围栏配对沿整篇级联翻转，增量必须与全量完全一致
+    state = state.update({ changes: { from: 0, to: 1, insert: '~~~' } }).state
+    const flipped = '~~~\n\n~~~\nA\n~~~\n\n~~~\nB\n~~~'
+    expect(state.doc.toString()).toBe(flipped)
+    const fullFlipped = buildState(flipped)
+    expect(state.field(mermaidFencesField).spans).toEqual(fullFlipped.field(mermaidFencesField).spans)
+    expect(itemsOf(state.field(codeCardDecorations))).toEqual(itemsOf(fullFlipped.field(codeCardDecorations)))
+    expect(state.field(mermaidFencesField).spans).toHaveLength(2)
+
+    // 再改回 X：恢复两张原围栏卡片，增量 == 全量
+    state = state.update({ changes: { from: 0, to: 3, insert: 'X' } }).state
+    const fullRestored = buildState(initial)
+    expect(state.field(mermaidFencesField).spans).toEqual(fullRestored.field(mermaidFencesField).spans)
+    expect(itemsOf(state.field(codeCardDecorations))).toEqual(itemsOf(fullRestored.field(codeCardDecorations)))
+  })
+
+  it('列表内引用围栏（1 层与 2 层 4 空格缩进）：Live 正常识别卡片、高亮与纯净代码', () => {
+    for (const doc of [
+      '- 一级项\n\n  > ```js\n  > const q1 = 1;\n  > ```',
+      '- 外层\n  - 二级项\n\n    > ```js\n    > const q2 = 2;\n    > ```',
+    ]) {
+      const items = decos(doc, 0)
+      const header = items.find((i) => i.block && i.widget)
+      expect(header, doc).toBeDefined()
+      expect(header!.widget!.label).toBe('JavaScript')
+      const constAt = doc.indexOf('const')
+      expect(items.some((i) => i.from === constAt && i.to === constAt + 5 && i.cls?.includes('tok-keyword')), doc).toBe(true)
+    }
+  })
+
+  it('同行开围栏（无序 `- ~~~js` 与有序 `1. ```js`）：正常成卡、保留列表标记且正文剥离缩进', () => {
+    const bullet = '- ~~~js\n  const x = 1;\n  ~~~'
+    const ordered = '1. ```js\n   const y = 2;\n   ```'
+    for (const [doc, openMarkStart, bodyIndent] of [[bullet, 2, 2], [ordered, 3, 3]] as const) {
+      const items = decos(doc, doc.length)
+      const header = items.find((i) => i.block && i.widget)
+      expect(header, doc).toBeDefined()
+      expect(header!.widget!.label).toBe('JavaScript')
+      // 呈现态开围栏只隐藏从围栏标记开始的部分，不与 ListMark 装饰重叠
+      const openLine = lineOf(doc, 1)
+      const openHides = items.filter((i) => i.hide && i.from >= openLine.from && i.to <= openLine.to)
+      expect(openHides, doc).toEqual([expect.objectContaining({ from: openLine.from + openMarkStart, to: openLine.to })])
+      const bodyLine = lineOf(doc, 2)
+      expect(items.some((i) => i.hide && i.from === bodyLine.from && i.to === bodyLine.from + bodyIndent), doc).toBe(true)
+      const constAt = doc.indexOf('const')
+      expect(items.some((i) => i.from === constAt && i.to === constAt + 5 && i.cls?.includes('tok-keyword')), doc).toBe(true)
+    }
+  })
+
+  it('2 列列表围栏正文以 Tab 起头：Live 复制按 CommonMark 局部消耗 Tab 展开为 2 个空格', () => {
+    const doc = '- item\n\n  ```txt\n\tfoo\n  ```'
+    const copy = vi.fn()
+    const view = new EditorView({
+      doc,
+      parent: document.body,
+      extensions: [
+        liveDecorationsField,
+        mermaidFencesField,
+        liveCodeCard,
+        codeCardConfigFacet.of({ card: true, lineNumbers: true, copyButton: true, highlight: true }),
+        EditorView.updateListener.of((update) => {
+          for (const tr of update.transactions) {
+            for (const eff of tr.effects) {
+              if (eff.is(codeCardCopyRequest)) copy(eff.value)
+            }
+          }
+        }),
+      ],
+    })
+    try {
+      view.dom.querySelector<HTMLButtonElement>(`.${CODE_CARD_CLASS_NAMES.copy}`)!.click()
+      expect(copy).toHaveBeenCalledExactlyOnceWith('  foo')
+    } finally {
+      view.destroy()
+    }
+  })
+})

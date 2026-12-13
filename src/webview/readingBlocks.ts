@@ -32,7 +32,7 @@ import { stripHtmlComments } from './htmlComment'
 import { stripBlockIdMarks } from './blockIdStrip'
 import { parseWikilinkInner, soleEmbedOfLine } from '../shared/wikilink'
 import { refEmbedTargetIsImage } from '../shared/refContent'
-import { isRenderedFenceInfo } from '../shared/mermaid'
+import { extractFenceSpansFromParsedText, fenceBodyIndentCols, fenceCopyCode, isRenderedFenceInfo } from '../shared/mermaid'
 import { codeInfoFirstWord } from '../shared/codeLangs'
 import { buildFrontmatterTableHtml, escapeHtml, frontmatterFencedSpans, parseFrontmatterTable } from '../shared/frontmatterTable'
 import { highlightCode } from './codeHighlight'
@@ -504,6 +504,24 @@ function splitBody(
   const ids = readingOmissions()
   const stripped = stripBlockIdMarks(withoutComments, ids.add)
   env.tableSourceOffset = offset => bodyStart + footnotes.offsets.sourceAt(comments.sourceAt(ids.sourceAt(offset)))
+  // 嵌套围栏含 Tab 时（如引用→列表→引用、或引用标记 `>` 紧跟 Tab 半消费制表位），
+  // markdown-it 15 的制表位展开在嵌套容器里可能偏错；按源码起止锚点懒复用与
+  // Live 同源的树提取去缩进口径（放行带额外缩进或引用消费产出 copyCode 的候选），
+  // 保证双视图渲染与复制逐字节一致。
+  let nestedFenceContents: Map<string, string> | undefined
+  env.nestedFenceContent = (start, end) => {
+    if (!text.slice(start, end).includes('\t')) return undefined
+    if (!nestedFenceContents) {
+      nestedFenceContents = new Map()
+      const tree = htmlPlan?.tree ?? markdownTreeParser.parse(text)
+      for (const span of extractFenceSpansFromParsedText(text, tree)) {
+        if (fenceBodyIndentCols(span) <= 0 && span.copyCode === undefined) continue
+        const content = span.lineMap.length > 0 ? `${fenceCopyCode(span)}\n` : ''
+        nestedFenceContents.set(`${span.from}:${span.to}`, content)
+      }
+    }
+    return nestedFenceContents.get(`${start}:${end}`)
+  }
   const { parseText, marker } = protectCodePipes(stripped)
   const tokens = md.parse(parseText, env as unknown as Env)
   if (marker) {

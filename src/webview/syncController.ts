@@ -99,8 +99,9 @@ import { externalSync, builtinEditOrigin, symbolRawInput, addonEditEpoch, LiveEd
 
 export { externalSync, builtinEditOrigin, symbolRawInput, addonEditEpoch }
 import {
-  decorateReadingCodeCard, isReadingCodeBlock, readingCodeScrollDock, refreshNestedMarkdownFences,
-  READING_CODE_CARD_CLASS, READING_CODE_NOWRAP_CLASS,
+  decorateReadingCodeCard, isReadingCodeBlock, ownedByReadingBlock, readingCodeScrollDock,
+  refreshNestedPlainFences, syncNestedReadingCodeCardWrappers,
+  NESTED_CODE_CARD_ATTR, READING_CODE_CARD_CLASS, READING_CODE_NOWRAP_CLASS,
 } from './readingCodeCard'
 import {
   isHostToWebview,
@@ -1567,6 +1568,8 @@ export class WebviewSyncController {
       revealFootnoteSource: from => { if (this.view) this.unfoldAllAround(this.view, from) },
       hiddenForCopy: block => block.kind === 'frontmatter' ? this.readingFmFolded :
         block.kind === 'code-block' && (this.live?.codeCardConfigSnapshot.card ?? true) && this.readingCodeFold.has(block.start),
+      foldedCodesForCopy: () => (this.live?.codeCardConfigSnapshot.card ?? true) ? this.readingCodeFold : undefined,
+      codeCardForCopy: () => this.live?.codeCardConfigSnapshot.card ?? true,
       // #567（T02）主文档身份标记（T01 探针 b2 隔离基座）：html 块渲染根
       // 挂 data-vsidian-doc-scope="doc"（嵌入实例的目标身份键随 T04 装载
       // 器接线）
@@ -1608,9 +1611,7 @@ export class WebviewSyncController {
         tableLayout.releaseWithin(el)
         stickyHeader.releaseWithin(el)
         horizontalScroll.untrack(el)
-        if (el.classList.contains(READING_CLASS_NAMES.html)) {
-          for (const code of this.readingCodeBlocksIn(el)) horizontalScroll.untrack(code)
-        }
+        for (const code of this.readingCodeBlocksIn(el)) horizontalScroll.untrack(code)
         this.images?.detachWithin(el)
         releaseGraphicBlocks(el)
         disposeHtmlResourcesOf(el) // #570：块级资源订阅退订（迟到结果不回写）
@@ -5135,6 +5136,7 @@ export class WebviewSyncController {
     shell.classList.toggle(READING_CODE_NOWRAP_CLASS, !this.readingCodeWrapOn)
     const config = this.live?.codeCardConfigSnapshot ?? { card: true, copyButton: true, highlight: true }
     for (const el of elements) {
+      if (!isReadingCodeBlock(el)) syncNestedReadingCodeCardWrappers(el, config.card)
       for (const code of this.readingCodeBlocksIn(el)) {
         const srcStart = Number(code.dataset['vsidianSrcStart']) + (exact ? 0 : start)
         decorateReadingCodeCard(code, {
@@ -5142,7 +5144,7 @@ export class WebviewSyncController {
           onCopy() {}, onFoldToggle() {},
         })
       }
-      refreshNestedMarkdownFences(el, config.highlight)
+      refreshNestedPlainFences(el, config.highlight)
     }
     shell.append(...elements)
     const state = this.view?.state
@@ -11641,17 +11643,23 @@ export class WebviewSyncController {
     })
   }
 
-  /** 只承接带可信源锚点的 Markdown 子块，作者的原生 pre 不挂代码卡。 */
+  /** 只承接带可信源锚点的 Markdown 代码块与动态嵌套围栏，作者原生 pre 与嵌入引用不挂代码卡。 */
   private readingCodeBlocksIn(block: HTMLElement): HTMLElement[] {
     if (isReadingCodeBlock(block)) return [block]
-    return block.classList.contains(READING_CLASS_NAMES.html)
-      ? [...block.querySelectorAll<HTMLElement>('.vsidian-reading-code-block[data-vsidian-src-start]')]
-      : []
+    const selector = block.classList.contains(READING_CLASS_NAMES.html)
+      ? '.vsidian-reading-code-block[data-vsidian-src-start]'
+      : `.vsidian-reading-code-block[${NESTED_CODE_CARD_ATTR}]`
+    return [...block.querySelectorAll<HTMLElement>(selector)].filter((code) => ownedByReadingBlock(block, code))
   }
 
   private decorateReadingCodesIn(block: HTMLElement): void {
+    const config = this.live?.codeCardConfigSnapshot ?? { card: true, copyButton: true, highlight: true }
+    if (!isReadingCodeBlock(block)) {
+      const { unwrapped } = syncNestedReadingCodeCardWrappers(block, config.card)
+      for (const old of unwrapped) this.readingHorizontalScroll?.untrack(old)
+    }
     for (const code of this.readingCodeBlocksIn(block)) this.decorateReadingCodeCardBlock(code)
-    if (refreshNestedMarkdownFences(block, this.live?.codeCardHighlightEnabled ?? true) &&
+    if (refreshNestedPlainFences(block, config.highlight) &&
         this.readingContainer?.contains(block)) {
       this.readingView?.refreshFindHighlights(block)
     }
@@ -11696,7 +11704,9 @@ export class WebviewSyncController {
     } else {
       this.readingHorizontalScroll?.untrack(block)
     }
-    if (this.readingContainer?.contains(block)) this.readingView?.refreshFindHighlights(block)
+    if (this.readingContainer?.contains(block)) {
+      this.readingView?.refreshFindHighlights(block.closest<HTMLElement>(`.${READING_CLASS_NAMES.block}`) ?? block)
+    }
   }
 
   /** #191 阅读折行容器类落位（幂等）：仅关闭态挂 vsidian-reading-nowrap，

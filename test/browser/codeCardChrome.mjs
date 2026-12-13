@@ -767,6 +767,10 @@ try {
       i === 64 ? 'set message "paint_limit_after_sixty"' : `# limit filler ${i + 1}`)
     const source = ['```tcl', ...body, '```'].join('\n')
     await page.evaluate((source) => window.initCode(source), source)
+    // 4096 轮结束于 reading 隐藏态：4097 全文装载时隐藏 Live 容器不得因 !inView 整篇挂载数千行
+    const mountedLiveLines = await page.evaluate(() => document.querySelectorAll('#app .vsidian-view-live .cm-line').length)
+    assert.ok(mountedLiveLines < 300,
+      `#389 ${lineCount} 行全文装载后 Live 视口应保持虚拟化有界（实际挂载 ${mountedLiveLines} 行）`)
     for (const mode of ['live', 'reading']) {
       await page.evaluate((mode) => window.setCodeMode(mode), mode)
       await page.evaluate((offset) => window.locateCode(offset), source.indexOf('paint_limit_after_sixty'))
@@ -1101,6 +1105,9 @@ try {
       paintColors.dark[language.kind], `#391 Markdown reference/${language.id}`)
   }
 
+  // 释放首张测试页，避免多页同时驻留后台观察器与画布
+  await page.close()
+
   // Markdown remains executable by neither the link handler nor the task
   // widget. Observe actual glyphs and pixels, including a lazy quote row.
   const mdPage = await browser.newPage({ viewport: { width: 760, height: 640 } })
@@ -1342,9 +1349,249 @@ try {
   const tailPixel = await quotePaint(tail)
   if (tailPixel.join() !== expectedQuote.join()) quoteFailures.push(new Error(`quote tail: ${tailPixel}`))
   if (quoteFailures.length) throw new AggregateError(quoteFailures, 'Markdown quote background must paint in every visible state')
+  await mdPage.close()
+
+  // 列表缩进代码块（一级 2 空格 / 二级 4 空格 / 有序 4 空格）双视图绘制层回归：
+  // - Live：卡片左边线随列表缩进，头部与代码行左右缘对齐，行号与代码首字保持 16px（无多余列表空格），
+  //   编辑态点击不跳动且围栏符号对齐代码首字，复制剥离列表缩进。
+  // - Reading：列表内围栏完整渲染为卡片（边线、语言头、语法高亮、缩进层级、复制、折叠与拆壳还原）。
+  const listPage = await browser.newPage({ viewport: { width: 900, height: 760 } })
+  listPage.on('pageerror', (error) => errors.push(error.message))
+  await listPage.setContent('<div id="app"></div>')
+  await listPage.addStyleTag({ path: output.replace(/\.js$/, '.css') })
+  await listPage.addScriptTag({ path: output })
+  await listPage.evaluate(() => {
+    document.body.classList.add('vscode-dark')
+    document.body.style.setProperty('--vscode-editor-background', '#1e1e1e')
+    document.body.style.setProperty('--vscode-editor-foreground', '#d4d4d4')
+    document.body.style.setProperty('--vscode-textCodeBlock-background', '#252526')
+    document.body.style.setProperty('--vscode-editorLineNumber-foreground', '#858585')
+  })
+  const listCodeDoc = [
+    '顶层对照：',
+    '',
+    '```verilog',
+    'assign top_sig = a & b;',
+    '```',
+    '',
+    '- **已敏化**（一级列表 2 空格缩进）：例如：',
+    '',
+    '  ```verilog',
+    '  always @(*) begin // 敏感列表含 sel、a、b',
+    "    y = 1'b0;       // 先赋默认值 0",
+    '    if (sel) y = a;',
+    '    else     y = b;',
+    '  end',
+    '  ```',
+    '  - **判定条件**（二级列表 4 空格缩进）：',
+    '',
+    '    ```verilog',
+    '    assign sub_sig = en & a;',
+    '    ```',
+    '',
+    '10. 有序列表项（4 空格缩进）：',
+    '',
+    '    ```js',
+    '    const orderedItem = 1;',
+    '    ```',
+  ].join('\n')
+  await listPage.evaluate((text) => {
+    window.initCode(text)
+    window.controller.handleHostMessage({
+      kind: 'settings.snapshot',
+      values: { 'codeblock.card': true, 'codeblock.lineNumbers': true, 'codeblock.copyButton': true, 'codeblock.highlight': true, 'editor.lineNumbers': true },
+    })
+  }, listCodeDoc)
+  await listPage.waitForFunction(() => document.querySelectorAll('.vsidian-view-live .vsidian-code-card-header').length === 4)
+  await listPage.screenshot({ path: artifactPath(root, 'codeCardChrome/list-code-card-live.jpg'), quality: 80 })
+
+  const liveListMetrics = await listPage.evaluate(() => {
+    const headers = [...document.querySelectorAll('.vsidian-view-live .vsidian-code-card-header')]
+    const readCard = (idx) => {
+      const header = headers[idx]
+      const mount = header.parentElement
+      const openLine = mount.nextElementSibling
+      const firstCode = openLine.nextElementSibling
+      const ln = firstCode.querySelector('.vsidian-code-card-linenumber')
+      const headerRect = header.getBoundingClientRect()
+      const lineRect = firstCode.getBoundingClientRect()
+      const lnRect = ln.getBoundingClientRect()
+      return {
+        label: header.querySelector('.vsidian-code-card-header-label')?.textContent,
+        headerLeft: headerRect.left,
+        headerRight: headerRect.right,
+        lineLeft: lineRect.left,
+        lineRight: lineRect.right,
+        lnLeft: lnRect.left,
+        lnRight: lnRect.right,
+        textLeft: window.firstCodeTextX(firstCode),
+      }
+    }
+    const endLine = [...document.querySelectorAll('.vsidian-view-live .cm-line.vsidian-code-card-line')]
+      .find((el) => el.textContent?.includes('end') && !el.textContent?.includes('always'))
+    const secondLine = [...document.querySelectorAll('.vsidian-view-live .cm-line.vsidian-code-card-line')]
+      .find((el) => el.textContent?.includes("y = 1'b0;"))
+    const cards = [0, 1, 2, 3].map(readCard)
+    // 定位第二行非空首字 `y`（跳过 2 空格代码内缩进），验证代码内缩进被完整保留
+    const secondNonSpaceX = (() => {
+      if (!secondLine) return null
+      const walker = document.createTreeWalker(secondLine, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.parentElement?.closest('.vsidian-code-card-linenumber') !== null) continue
+        const idx = (node.textContent ?? '').search(/\S/)
+        if (idx < 0) continue
+        const range = document.createRange()
+        range.setStart(node, idx)
+        range.setEnd(node, idx + 1)
+        return range.getBoundingClientRect().left
+      }
+      return null
+    })()
+    return {
+      cards,
+      paint: window.reportCodePaintSummary(),
+      endLeft: endLine ? window.firstCodeTextX(endLine) : null,
+      yIndentDelta: secondNonSpaceX !== null && cards[1].textLeft !== null ? secondNonSpaceX - cards[1].textLeft : null,
+    }
+  })
+  assert.equal(liveListMetrics.paint?.visible, true, 'Live 列表代码卡片 paint.code 应可见')
+  assert.equal(liveListMetrics.paint?.headerCount, 4, 'Live 列表代码卡片 paint.code.headerCount 应为 4')
+  assert.deepEqual(liveListMetrics.paint?.labels, ['Verilog', 'Verilog', 'Verilog', 'JavaScript'])
+  assert.ok((liveListMetrics.paint?.tokenCount ?? 0) > 0, 'Live 列表代码卡片 paint.code.tokenCount 应 > 0')
+  const [liveTop, liveL1, liveL2, liveOrd] = liveListMetrics.cards
+  assert.ok(liveL1.headerLeft > liveTop.headerLeft + 10,
+    `Live 一级列表卡片左边线应向右缩进：L1=${liveL1.headerLeft} vs top=${liveTop.headerLeft}`)
+  assert.ok(liveL2.headerLeft > liveL1.headerLeft + 10,
+    `Live 二级列表卡片左边线应进一步缩进：L2=${liveL2.headerLeft} vs L1=${liveL1.headerLeft}`)
+  assert.ok(Math.abs(liveOrd.headerLeft - liveL2.headerLeft) < 1,
+    `Live 有序列表 4 空格卡片应与二级列表 4 空格左缘一致：ord=${liveOrd.headerLeft} vs L2=${liveL2.headerLeft}`)
+  for (const [name, card] of [['top', liveTop], ['L1', liveL1], ['L2', liveL2], ['ord', liveOrd]]) {
+    assert.ok(Math.abs(card.headerLeft - card.lineLeft) < 1,
+      `Live ${name} 卡片头部左缘与代码行左缘须对齐：${card.headerLeft} vs ${card.lineLeft}`)
+    assert.ok(Math.abs(card.headerRight - card.lineRight) < 1,
+      `Live ${name} 卡片头部右缘与代码行右缘须对齐：${card.headerRight} vs ${card.lineRight}`)
+    assert.ok(Math.abs((card.lnLeft - card.lineLeft) - 8) < 1,
+      `Live ${name} 行号距卡片左缘应为 8px：${card.lnLeft - card.lineLeft}`)
+    assert.ok(Math.abs((card.textLeft - card.lnRight) - 16) < 1.5,
+      `Live ${name} 代码首字距行号右缘应为 16px（无多余列表前导空白）：${card.textLeft - card.lnRight}`)
+  }
+  assert.ok(Math.abs((liveListMetrics.endLeft ?? -1) - liveL1.textLeft) < 1,
+    `Live 一级列表代码末行 end 应与首行 always 同列：${liveListMetrics.endLeft} vs ${liveL1.textLeft}`)
+  assert.ok((liveListMetrics.yIndentDelta ?? 0) > 8,
+    `Live 一级列表代码内部 2 空格缩进应被保留（y 应右移于 always）：delta=${liveListMetrics.yIndentDelta}`)
+
+  // 点击进入一级列表代码行编辑态：文字不跳动且显形开围栏与 always 对齐；点击复制按钮产出纯净代码
+  await listPage.locator('.vsidian-view-live .cm-line.vsidian-code-card-line', { hasText: 'always @(*) begin' }).click()
+  await listPage.waitForFunction(() =>
+    [...document.querySelectorAll('.vsidian-view-live .cm-line.vsidian-code-card-edge-top')]
+      .some((el) => el.textContent?.includes('```verilog')))
+  const liveL1Edit = await listPage.evaluate(() => {
+    const open = [...document.querySelectorAll('.vsidian-view-live .cm-line.vsidian-code-card-edge-top')]
+      .find((el) => el.textContent?.includes('```verilog'))
+    const code = open.nextElementSibling
+    return { fenceX: window.firstCodeTextX(open), codeX: window.firstCodeTextX(code) }
+  })
+  assert.ok(Math.abs(liveL1Edit.codeX - liveL1.textLeft) < 1,
+    `Live 列表卡片进编辑态代码列不得跳动：编辑=${liveL1Edit.codeX} vs 呈现=${liveL1.textLeft}`)
+  assert.ok(Math.abs(liveL1Edit.fenceX - liveL1Edit.codeX) < 1,
+    `Live 列表卡片编辑态开围栏应与代码首字对齐：围栏=${liveL1Edit.fenceX} vs 代码=${liveL1Edit.codeX}`)
+  const l1HeaderLoc = listPage.locator('.vsidian-view-live .vsidian-code-card-header').nth(1)
+  await listPage.evaluate(() => window.clearCodeCopy())
+  await l1HeaderLoc.hover()
+  await l1HeaderLoc.locator('button.vsidian-code-card-copy').click()
+  assert.equal(await listPage.evaluate(() => window.readCodeCopy()),
+    "always @(*) begin // 敏感列表含 sel、a、b\n  y = 1'b0;       // 先赋默认值 0\n  if (sel) y = a;\n  else     y = b;\nend",
+    'Live 列表卡片复制应剥离列表缩进')
+
+  // 切换到 Reading 视图：全部 4 处代码块渲染为完整卡片并逐级缩进
+  await listPage.evaluate(() => window.setCodeMode('reading'))
+  await listPage.waitForFunction(() => document.querySelectorAll('.vsidian-view-reading .vsidian-reading-code-card').length === 4)
+  await listPage.screenshot({ path: artifactPath(root, 'codeCardChrome/list-code-card-reading.jpg'), quality: 80 })
+  const readingListProbe = await listPage.evaluate(() => {
+    const cards = [...document.querySelectorAll('.vsidian-view-reading .vsidian-reading-code-card')]
+    return {
+      paint: window.reportCodePaintSummary(),
+      cards: cards.map((card) => {
+        const rect = card.getBoundingClientRect()
+        const style = getComputedStyle(card)
+        const header = card.querySelector('.vsidian-code-card-header')
+        const kw = card.querySelector('.tok-keyword')
+        return {
+          label: header?.querySelector('.vsidian-code-card-header-label')?.textContent,
+          left: rect.left,
+          borderTopWidth: style.borderTopWidth,
+          hasKeyword: !!kw,
+          kwColor: kw ? getComputedStyle(kw).color : null,
+        }
+      }),
+    }
+  })
+  assert.equal(readingListProbe.paint?.visible, true, 'Reading 列表代码卡片 paint.code 应可见')
+  assert.equal(readingListProbe.paint?.headerCount, 4, 'Reading 列表代码卡片 paint.code.headerCount 应为 4')
+  assert.deepEqual(readingListProbe.paint?.labels, ['Verilog', 'Verilog', 'Verilog', 'JavaScript'])
+  assert.equal(readingListProbe.paint?.cardLineCount, 8, 'Reading 4 张卡片总代码行应为 1+5+1+1=8')
+  assert.ok((readingListProbe.paint?.tokenCount ?? 0) > 0, 'Reading 列表代码卡片 paint.code.tokenCount 应 > 0')
+  const readingListMetrics = readingListProbe.cards
+  const [readTop, readL1, readL2, readOrd] = readingListMetrics
+  assert.deepEqual(readingListMetrics.map((c) => c.label), ['VVerilog', 'VVerilog', 'VVerilog', 'JSJavaScript'])
+  assert.ok(readL1.left > readTop.left + 10, `Reading 一级列表卡片应缩进：L1=${readL1.left} vs top=${readTop.left}`)
+  assert.ok(readL2.left > readL1.left + 10, `Reading 二级列表卡片应进一步缩进：L2=${readL2.left} vs L1=${readL1.left}`)
+  assert.ok(readOrd.left > readTop.left + 10, `Reading 有序列表卡片应缩进：ord=${readOrd.left} vs top=${readTop.left}`)
+  for (const card of readingListMetrics) {
+    assert.equal(card.borderTopWidth, '1px', `Reading 卡片应绘制 1px 外边框：${JSON.stringify(card)}`)
+    assert.ok(card.hasKeyword && card.kwColor === 'rgb(197, 134, 192)', `Reading 列表卡片关键词应高亮：${JSON.stringify(card)}`)
+  }
+  const readL1Card = listPage.locator('.vsidian-view-reading .vsidian-reading-code-card').nth(1)
+  await listPage.evaluate(() => window.clearCodeCopy())
+  await readL1Card.hover()
+  await readL1Card.locator('button.vsidian-code-card-copy').click()
+  assert.equal(await listPage.evaluate(() => window.readCodeCopy()),
+    "always @(*) begin // 敏感列表含 sel、a、b\n  y = 1'b0;       // 先赋默认值 0\n  if (sel) y = a;\n  else     y = b;\nend",
+    'Reading 列表卡片复制应与 Live 逐字节一致（新消息实发）')
+  await readL1Card.locator('button.vsidian-code-card-fold').click()
+  await listPage.waitForFunction(() =>
+    document.querySelectorAll('.vsidian-view-reading .vsidian-reading-code-card')[1]?.classList.contains('vsidian-code-card-folded'))
+  await readL1Card.locator('button.vsidian-code-card-fold').click()
+  await listPage.waitForFunction(() =>
+    !document.querySelectorAll('.vsidian-view-reading .vsidian-reading-code-card')[1]?.classList.contains('vsidian-code-card-folded'))
+
+  // 引用→列表→引用嵌套围栏（含额外缩进 Tab 与零额外缩进 `>Tab` 边界及纯空格对照）：
+  // 双视图实际点击复制按钮的出站消息逐字节一致且原文不被改写（vsidianPR826-001）
+  for (const [label, tabDoc, expected] of [
+    ['真实 Tab（3 列额外缩进）', ['> - x', '>   > y', '>   >    ~~~python', '>   > \tprint(1)', '>   >    ~~~'].join('\n'), 'print(1)'],
+    ['纯空格对照（3 列额外缩进）', ['> - x', '>   > y', '>   >    ~~~python', '>   >    print(1)', '>   >    ~~~'].join('\n'), 'print(1)'],
+    ['零额外缩进紧跟 >Tab', ['> - x', '>   > y', '>   > ~~~python', '>   > if True:', '>   >\tprint(1)', '>   >   print(2)', '>   > ~~~'].join('\n'), 'if True:\n  print(1)\n  print(2)'],
+    ['零额外缩进纯空格对照', ['> - x', '>   > y', '>   > ~~~python', '>   > if True:', '>   >   print(1)', '>   >   print(2)', '>   > ~~~'].join('\n'), 'if True:\n  print(1)\n  print(2)'],
+  ]) {
+    await listPage.evaluate((text) => {
+      window.initCode(text)
+      window.setCodeMode('live')
+    }, tabDoc)
+    await listPage.waitForFunction(() => document.querySelectorAll('.vsidian-view-live .vsidian-code-card-header').length === 1)
+    await listPage.evaluate(() => window.clearCodeCopy())
+    const liveHdr = listPage.locator('.vsidian-view-live .vsidian-code-card-header').first()
+    await liveHdr.hover()
+    await liveHdr.locator('button.vsidian-code-card-copy').click()
+    const liveCopied = await listPage.evaluate(() => window.readCodeCopy())
+
+    await listPage.evaluate(() => window.setCodeMode('reading'))
+    await listPage.waitForFunction(() => document.querySelectorAll('.vsidian-view-reading .vsidian-reading-code-card').length === 1)
+    await listPage.evaluate(() => window.clearCodeCopy())
+    const readCard = listPage.locator('.vsidian-view-reading .vsidian-reading-code-card').first()
+    await readCard.hover()
+    await readCard.locator('button.vsidian-code-card-copy').click()
+    const readCopied = await listPage.evaluate(() => window.readCodeCopy())
+    const docAfter = await listPage.evaluate(() => window.controller.getView().state.doc.toString())
+
+    assert.equal(liveCopied, expected, `Live ${label} 复制内容不符`)
+    assert.equal(readCopied, expected, `Reading ${label} 复制内容不符`)
+    assert.equal(readCopied, liveCopied, `两视图 ${label} 实际按钮复制消息应逐字节一致`)
+    assert.equal(docAfter, tabDoc, `${label} 双视图切换与复制不得改写源码`)
+  }
+  await listPage.close()
 
   assert.deepEqual(errors, [], '页面不得有脚本错误')
-  console.log('codeCardChrome: 断言通过（围栏对齐、折叠与折行、文字着色、Markdown 浅渲染、长围栏跨片无接缝及末尾可达）')
+  console.log('codeCardChrome: 断言通过（围栏对齐、折叠与折行、文字着色、Markdown 浅渲染、长围栏跨片无接缝、列表缩进双视图卡片及末尾可达）')
 } finally {
   await browser.close()
 }
