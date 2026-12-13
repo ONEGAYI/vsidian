@@ -2894,7 +2894,7 @@ export class WebviewSyncController {
           // 显式模式命令唤醒休眠标签时优先于旧页面 getState()；在首份全文装载
           // 与 reportViewState 前对齐视图模式，避免首帧闪回旧模式或误上报旧态。
           if (this.viewMode !== message.viewMode) {
-            this.applyModeDom(message.viewMode, false)
+            this.applyModeDom(message.viewMode)
           } else {
             this.persistState()
           }
@@ -4963,6 +4963,13 @@ export class WebviewSyncController {
     // #140 Popover 改版：属性编辑浮层仅服务 live 表格卡片，切到阅读即关
     closeFmPopover()
     if (this.view) selectTableRegion(this.view, null)
+    this.activateView(next)
+    // 宿主用主动回报更新模式缓存，也可能将它作为 view.state.request 后的首份新快照。
+    // 等正文和锚点同步切换完再回报，避免新模式携带空的或上次挂载的阅读正文。
+    if (this.sessionId) this.reportViewState()
+  }
+
+  private activateView(next: ViewMode): void {
     if (next === 'reading') {
       // 在选定内容中查找是 live 选区语义（阅读只读无选区交互）：进入即复位
       if (this.findInSelection) {
@@ -5053,7 +5060,7 @@ export class WebviewSyncController {
   }
 
   /** 容器显隐（稳定类名 vsidian-view-live / vsidian-view-reading） */
-  private applyModeDom(mode: ViewMode, report = true): void {
+  private applyModeDom(mode: ViewMode): void {
     if (mode !== this.viewMode) {
       if (mode === 'live' && this.readingContainer) releaseReadingSources(this.readingContainer)
       this.clearViewport()
@@ -5092,12 +5099,6 @@ export class WebviewSyncController {
       refreshElementLocale(this.viewToggleBtn)
     }
     this.persistState()
-    // 模式变化主动回报（宿主缓存常新：表格结构命令在 reading 面板上据此
-    // 给出可见反馈，不再静默丢弃）。握手前（无 sessionId）不回报——宿主
-    // 尚不认识此面板，mount 阶段的 DOM 初始化不算模式变化
-    if (report && this.sessionId) {
-      this.reportViewState()
-    }
   }
 
   private mountReadingVisuals(el: HTMLElement): void {

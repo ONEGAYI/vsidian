@@ -47,11 +47,12 @@ it('表格行列绘制验收等待抓手挂载后再发送一次选择，不把�
   expect(clicks).toEqual(['row', 'column'])
 })
 
-function readingPoll(label: string): (state: unknown) => Promise<unknown> {
+function readingPoll(label: string, field = ''): (state: unknown) => Promise<unknown> {
   const callbacks: ts.Expression[] = []
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'poll' &&
-      ts.isStringLiteral(node.arguments[0]!) && node.arguments[0].text === label) callbacks.push(node.arguments[1]!)
+      ts.isStringLiteral(node.arguments[0]!) && node.arguments[0].text === label &&
+      node.arguments[1]?.getText(source).includes(field)) callbacks.push(node.arguments[1])
     ts.forEachChild(node, visit)
   }
   visit(source)
@@ -86,18 +87,48 @@ it.each(['阅读模式语义', '阅读模式 frontmatter'])(
   },
 )
 
-it('阅读表格采样拒绝默认的 0 张表，等到目标表格挂载（#446 / #12）', () => {
+it.each(['readingStrongDecorationColor', 'readingHeadingDecorationColor'])(
+  '阅读样式 %s 等到目标挂载，错误颜色仍交给原断言（#8 / #6）', async (field) => {
+    const sample = readingPoll('阅读模式样式探针', field)
+    await expect(sample({ viewMode: 'reading' })).resolves.toBeUndefined()
+    await expect(sample({ viewMode: 'reading', cssProbe: { [field]: null } })).resolves.toBeUndefined()
+    const cssProbe = { [field]: 'rgb(255, 0, 0)' }
+    await expect(sample({ viewMode: 'live', cssProbe })).resolves.toBeUndefined()
+    const ready = { viewMode: 'reading', cssProbe }
+    await expect(sample(ready)).resolves.toBe(ready)
+  },
+)
+
+function viewStateMatch(file: string, field: string): (state: unknown) => boolean {
   const callbacks: ts.Expression[] = []
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'waitViewState' &&
-      ts.isStringLiteral(node.arguments[0]!) && node.arguments[0].text === 'table.md' &&
-      node.arguments[1]?.getText(source).includes('readingSyntax')) callbacks.push(node.arguments[1])
+      ts.isStringLiteral(node.arguments[0]!) && node.arguments[0].text === file &&
+      node.arguments[1]?.getText(source).includes(field)) callbacks.push(node.arguments[1])
     ts.forEachChild(node, visit)
   }
   visit(source)
   expect(callbacks).toHaveLength(1)
   const code = ts.transpile(`return (${callbacks[0]!.getText(source)})(state);`, { target: ts.ScriptTarget.ES2022 })
-  const sample = new Function('state', code)
+  return new Function('state', code) as (state: unknown) => boolean
+}
+
+it('Live 样式采样等待同一帧的粗体、行内码与 HTML 注释全部挂载（#8）', () => {
+  const sample = viewStateMatch('syntax.md', 'liveStrongDecorationColor')
+  const cssProbe = {
+    liveStrongDecorationColor: 'rgb(255, 0, 0)',
+    liveInlineCodeDecorationColor: 'rgb(10, 11, 12)',
+    liveHtmlCommentDecorationColor: 'rgb(34, 35, 36)',
+  }
+  for (const field of Object.keys(cssProbe)) {
+    expect(sample({ viewMode: 'live', cssProbe: { ...cssProbe, [field]: null } })).toBe(false)
+  }
+  expect(sample({ viewMode: 'reading', cssProbe })).toBe(false)
+  expect(sample({ viewMode: 'live', cssProbe })).toBe(true)
+})
+
+it('阅读表格采样拒绝默认的 0 张表，等到目标表格挂载（#446 / #12）', () => {
+  const sample = viewStateMatch('table.md', 'readingSyntax')
   expect(sample({ viewMode: 'reading', readingSyntax: { tables: 0 } })).toBe(false)
   expect(sample({ viewMode: 'reading', readingSyntax: { tables: 1 } })).toBe(true)
 })
