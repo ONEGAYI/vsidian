@@ -125,6 +125,8 @@ export function isWorkspaceFilesLayout(value: unknown): value is WorkspaceFilesL
 /** 左侧栏只回传本面板快照中的条目 ID；一切文件操作由宿主解析。 */
 export type WorkspaceFilesRequest =
   | { kind: 'workspaceFiles.toggle' }
+  | { kind: 'workspaceFiles.fold'; section: 'opened' | 'workspace'; collapsed: boolean }
+  | { kind: 'workspaceFiles.editorAction'; action: 'new' | 'save' | 'close'; id: string }
   | { kind: 'workspaceFiles.refresh' }
   | { kind: 'workspaceFiles.collapseAll' }
   | { kind: 'workspaceFiles.resize'; dimension: WorkspaceFilesDimension; value: number | null }
@@ -135,9 +137,15 @@ export type WorkspaceFilesRequest =
   | { kind: 'workspaceFiles.action'; id: string; action: WorkspaceFileAction }
   | { kind: 'workspaceFiles.create'; entry: 'file' | 'folder' }
 
+export const WORKSPACE_GIT_STATES = [
+  'modified', 'added', 'deleted', 'renamed', 'stagedModified', 'stagedDeleted', 'untracked', 'ignored', 'conflict',
+] as const
+export type WorkspaceGitState = typeof WORKSPACE_GIT_STATES[number]
+
 export interface WorkspaceFileTab {
   id: string
   name: string
+  git?: WorkspaceGitState
   detail?: string
   current?: boolean
   isPreview?: boolean
@@ -151,12 +159,13 @@ export interface WorkspaceFileEntry extends WorkspaceFileTab {
   expanded?: boolean
   unreadable?: boolean
   actions: WorkspaceFileAction[]
-  /** 宿主给出同源移动范围；文件的 directory 指其所在目录，目录行指自身。 */
+  /** 同源的规范路径只供判断落点；文件取父目录，目录取自身。操作仍只接受快照 ID。 */
   move?: { scope: string; directory: string }
 }
 
 export interface WorkspaceFilesSnapshot {
   kind: 'workspaceFiles.snapshot'
+  folded?: { opened: boolean; workspace: boolean }
   open: boolean
   loading: boolean
   canCreate: boolean
@@ -605,6 +614,7 @@ export type HostToWebview =
    *  宿主内的菜单装配 */
   | { kind: 'contextMenu.test.contextMenu'; pos: number }
   | { kind: 'workspaceFiles.test.contextMenu'; id: string }
+  | { kind: 'region.test.focus'; control: 'scrollbar' | 'treeAction' | 'readingScrollbar' }
   | { kind: 'workspaceFiles.test.tab'; id: string; action: 'activate' | 'close' }
   /** 测试钩子（#183）：点击菜单中 command 对应的真实按钮（与用户点击同一
    *  处理器；command 取菜单项描述符的 command——含运行期注册项，通道为
@@ -3176,6 +3186,7 @@ export interface PaintProbe {
     togglePainted: boolean; panelPainted: boolean; currentFilePainted: boolean; treeActionsPainted?: boolean; menuPainted?: boolean
     menuExportPainted?: boolean
     widthHandlePainted?: boolean; heightHandlePainted?: boolean; previewTabPainted?: boolean
+    currentIconPainted?: boolean; currentGitBadge?: string
   }
   /** Live 文末：真实行盒、文字命中与下方留白（按需视口探针）。 */
   liveEnd?: { lineTopPx: number; endGapPx: number; textPainted: boolean; blankBelow: boolean }
@@ -4433,6 +4444,8 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       (v.workspaceFiles.menuExportPainted === undefined || typeof v.workspaceFiles.menuExportPainted === 'boolean') &&
       (v.workspaceFiles.widthHandlePainted === undefined || typeof v.workspaceFiles.widthHandlePainted === 'boolean') &&
       (v.workspaceFiles.heightHandlePainted === undefined || typeof v.workspaceFiles.heightHandlePainted === 'boolean') &&
+      (v.workspaceFiles.currentIconPainted === undefined || typeof v.workspaceFiles.currentIconPainted === 'boolean') &&
+      (v.workspaceFiles.currentGitBadge === undefined || isString(v.workspaceFiles.currentGitBadge)) &&
       (v.workspaceFiles.previewTabPainted === undefined || typeof v.workspaceFiles.previewTabPainted === 'boolean'))) &&
     (v.liveEnd === undefined || (isObject(v.liveEnd) &&
       typeof v.liveEnd.lineTopPx === 'number' && Number.isFinite(v.liveEnd.lineTopPx) &&
@@ -5008,6 +5021,10 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
       return true
     case 'workspaceFiles.resize':
       return (v.dimension === 'width' || v.dimension === 'openedHeight') && isWorkspaceFilesSize(v.dimension, v.value)
+    case 'workspaceFiles.fold':
+      return (v.section === 'opened' || v.section === 'workspace') && typeof v.collapsed === 'boolean'
+    case 'workspaceFiles.editorAction':
+      return (v.action === 'new' || v.action === 'save' || v.action === 'close') && typeof v.id === 'string' && v.id.length > 0
     case 'workspaceFiles.activate':
       return typeof v.id === 'string' && v.id.length > 0 &&
         (v.mode === undefined || ((v.mode === 'preview' || v.mode === 'keep') && v.expanded === undefined)) &&
@@ -5887,6 +5904,7 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
 
 function isWorkspaceFileTab(v: unknown): v is WorkspaceFileTab {
   return isObject(v) && isString(v.id) && isString(v.name) &&
+    (v.git === undefined || WORKSPACE_GIT_STATES.some(state => state === v.git)) &&
     (v.detail === undefined || isString(v.detail)) && (v.current === undefined || typeof v.current === 'boolean') &&
     (v.isPreview === undefined || typeof v.isPreview === 'boolean') &&
     (v.previewKind === undefined || (isRefContentKind(v.previewKind) && v.previewKind !== 'web'))
@@ -5909,6 +5927,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       return isWorkspaceFilesLayout(v.layout)
     case 'workspaceFiles.snapshot':
       return typeof v.open === 'boolean' && typeof v.loading === 'boolean' && typeof v.canCreate === 'boolean' &&
+        (v.folded === undefined || (isObject(v.folded) && typeof v.folded.opened === 'boolean' && typeof v.folded.workspace === 'boolean')) &&
         (v.revealCurrent === undefined || typeof v.revealCurrent === 'boolean') &&
         Array.isArray(v.tabs) && v.tabs.every(isWorkspaceFileTab) && Array.isArray(v.entries) &&
         v.entries.every((row: unknown) => isObject(row) &&
@@ -5919,6 +5938,8 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
           (row.unreadable === undefined || typeof row.unreadable === 'boolean') && isWorkspaceFileTab(row))
     case 'workspaceFiles.test.contextMenu':
       return typeof v.id === 'string' && v.id.length > 0
+    case 'region.test.focus':
+      return v.control === 'scrollbar' || v.control === 'treeAction' || v.control === 'readingScrollbar'
     case 'workspaceFiles.test.tab':
       return typeof v.id === 'string' && v.id.length > 0 && (v.action === 'activate' || v.action === 'close')
     case 'addonDocNav.result':

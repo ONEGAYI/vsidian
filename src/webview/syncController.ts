@@ -165,6 +165,7 @@ import { onLocaleChanged, t } from '../shared/i18n'
 import type { MessageKey } from '../shared/locales/en'
 import { bindLocale, bindLocaleAttrs, bindLocaleFn, bindLocaleFnAttrs, refreshElementLocale } from './localeDom'
 import { buildWorkspaceFileMenu, WorkspaceFilesView } from './workspaceFilesView'
+import { attachOverlayScrollbar } from './overlayScrollbar'
 import { refreshOnDemandControlLocale } from './localeOnDemand'
 import {
   FIND_CLASS_NAMES,
@@ -893,6 +894,7 @@ export class WebviewSyncController {
   /** 主编辑区顶栏的侧栏切换按钮（可访问名称随状态变化） */
   private sidebarToggleBtn: HTMLButtonElement | undefined
   private workspaceFilesView: WorkspaceFilesView | undefined
+  private sidebarRails: Array<() => void> = []
   private workspaceFilesMenuEntry: WorkspaceFileEntry | undefined
   private workspaceFilesToggleBtn: HTMLButtonElement | undefined
   /** 侧栏是纯 webview 视图状态（与 viewMode 同类）：切换零写回、
@@ -2483,6 +2485,7 @@ export class WebviewSyncController {
     this.readingContainer = undefined
     this.sidebarToggleBtn = undefined
     this.workspaceFilesView?.dispose()
+    for (const release of this.sidebarRails.splice(0)) release()
     this.workspaceFilesView = undefined
     this.workspaceFilesToggleBtn = undefined
     this.outlineToggleBtn = undefined
@@ -3992,6 +3995,13 @@ export class WebviewSyncController {
         if (snapshot) {
           this.openContextMenu(snapshot, 24, 24, view)
         }
+        break
+      }
+      case 'region.test.focus': {
+        const control = message.control === 'treeAction' ? this.workspaceFilesView?.treeActions[0] :
+          message.control === 'readingScrollbar' ? this.readingHorizontalScroll?.activeRails[0]?.scrollbar :
+          this.mainEl?.querySelector<HTMLElement>('.vsidian-minimap-scrollbar')
+        control?.focus({ preventScroll: true })
         break
       }
       case 'workspaceFiles.test.contextMenu': {
@@ -6805,6 +6815,8 @@ export class WebviewSyncController {
     panelHost.appendChild(panel)
     panelHost.appendChild(this.backlinksPanelEl!)
     panelHost.appendChild(this.outlinksPanelEl!)
+    this.sidebarRails = [panel, this.backlinksPanelEl!, this.outlinksPanelEl!].map(surface =>
+      attachOverlayScrollbar(surface, 'sidebar.scrollbar'))
     sidebar.appendChild(bar)
     sidebar.appendChild(toolbar.row)
     sidebar.appendChild(slider.row)
@@ -11738,12 +11750,18 @@ export class WebviewSyncController {
     const files = this.workspaceFilesView
     const fileMenu = this.workspaceFilesMenuEntry ? this.contextMenuEl : undefined
     const previewTab = files?.previewTabName()
+    const currentFile = files?.currentFile()
+    const fileIcon = currentFile?.querySelector<HTMLImageElement>('img.vsidian-file-kind-icon')
+    const gitBadge = currentFile?.querySelector<HTMLElement>('.vsidian-file-git')
     const workspaceFiles: PaintProbe['workspaceFiles'] = {
       snapshotOpen: files?.snapshotOpen,
       togglePainted: hitPaintedElement(this.workspaceFilesToggleBtn),
       panelPainted: hitPaintedElement(files?.header),
-      currentFilePainted: hitPaintedElement(files?.currentFile()),
-      treeActionsPainted: files?.treeActions.every(button => hitPaintedElement(button)) ?? false,
+      currentFilePainted: hitPaintedElement(currentFile),
+      currentIconPainted: !!fileIcon?.naturalWidth && hitPaintedElement(fileIcon),
+      currentGitBadge: !gitBadge ? '' : hitPaintedElement(gitBadge) ? gitBadge.textContent ?? '' : undefined,
+      treeActionsPainted: files?.treeActions.every(button => hitPaintedElement(button) &&
+        Number(getComputedStyle(button.parentElement!).opacity) > 0) ?? false,
       menuPainted: hitPaintedElement(fileMenu, fileMenu),
       menuExportPainted: hitPaintedElement(fileMenu?.querySelector<HTMLElement>('[data-vsidian-command="exportMarkdown"]')),
       widthHandlePainted: hitPaintedElement(files?.layout.widthHandle),
@@ -11973,7 +11991,8 @@ export class WebviewSyncController {
     let readingScrollbarAtCodeBottom = false
     let readingScrollbarAtContainerBottom = false
     for (const { scope, scrollbar, surface } of readingScroll?.activeRails ?? []) {
-      if (!hitPaintedElement(scrollbar) || getComputedStyle(scrollbar).overflowX !== 'scroll') continue
+      const railStyle = getComputedStyle(scrollbar)
+      if (Number(railStyle.opacity) === 0 || railStyle.overflowX !== 'scroll' || !hitPaintedElement(scrollbar)) continue
       const bottom = scrollbar.getBoundingClientRect().bottom
       const atScopeBottom = Math.abs(bottom - (scope.getBoundingClientRect().top + scope.clientTop + scope.clientHeight)) < 2
       const inNote = scope === this.readingContainer

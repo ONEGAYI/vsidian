@@ -801,7 +801,14 @@ async function verifyNativeScrollbars() {
         }
         assert.equal(await nativePixels(), 0, 'native thumb stays hidden with the map closed')
         assert.equal(normal, 0, profile + ' native scrollbar stays hidden with the map closed in ' + next)
-        assert.ok(await page.locator('.vsidian-minimap-scrollbar').isVisible(), 'our scrollbar stays visible with the map closed')
+        const rail = page.locator('.vsidian-minimap-scrollbar')
+        await page.evaluate(() => document.activeElement?.blur())
+        await page.mouse.move(4, 2)
+        await page.waitForFunction(() => getComputedStyle(document.querySelector('.vsidian-minimap-scrollbar')).opacity === '0', undefined, { timeout: 2000 })
+        assert.equal((await probe(page)).scrollbarPainted, false, '移出正文不画竖条')
+        await page.mouse.move(120, 125)
+        await page.waitForFunction(() => getComputedStyle(document.querySelector('.vsidian-minimap-scrollbar')).opacity === '1')
+        assert.ok(await rail.isVisible() && (await probe(page)).scrollbarPainted, '关闭地图仍可移入正文唤起滚条')
         await set(page, { [key]: true })
         await settle(page)
         const dom = await scroll.evaluate(el => ({
@@ -996,6 +1003,7 @@ async function verifyForcedColorScrollbars() {
             gutter: el.offsetWidth - el.clientWidth, scrollable: el.scrollHeight > el.clientHeight,
           }))
           assert.deepEqual(native, { gutter: 0, scrollable: true }, label + ': native vertical gutter')
+          await page.waitForFunction(() => getComputedStyle(document.querySelector('.vsidian-minimap-scrollbar')).opacity === '1')
           const start = await paint(label)
           await writeFile(path.join(evidence, label + '.json'), JSON.stringify({ palette, native, start }, null, 2))
           assert.notDeepEqual(start.thumb, start.track, label + ': thumb must paint against the rail')
@@ -1941,6 +1949,7 @@ async function verifyGitMarkers() {
   }
   try {
     await applyGitTheme(page)
+    await page.mouse.move(125, 125)
     await publish()
     await clear()
     const before = await page.locator(liveSelector).boundingBox()

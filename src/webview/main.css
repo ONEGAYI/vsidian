@@ -1,3 +1,4 @@
+@import './regionChrome.css';
 /* webview 全局布局样式：颜色与字体跟随 VSCode CSS 变量。
    CM6 自身的编辑器样式（.cm-editor 等）由 @codemirror/view 内建注入。 */
 html,
@@ -810,14 +811,14 @@ body.vscode-light #app {
   bottom: var(--_vsidian-scroll-step);
   right: 0;
   width: var(--_vsidian-minimap-rail);
-  background: color-mix(in srgb, var(--vscode-editor-foreground, CanvasText) 4%, transparent);
+  background: transparent;
 }
 
 .vsidian-minimap-scrollbar-thumb {
   border-radius: 999px;
   position: absolute;
   inset-inline: 1px;
-  background: var(--vscode-scrollbarSlider-background, color-mix(in srgb, CanvasText 25%, transparent));
+  background: var(--_vsidian-scroll-thumb);
 }
 
 .vsidian-minimap-scroll-step {
@@ -849,7 +850,8 @@ body.vscode-light #app {
 }
 .vsidian-minimap-scroll-step:hover { color: var(--vscode-scrollbarSlider-hoverBackground, CanvasText); }
 .vsidian-minimap-scroll-step:active { color: var(--vscode-scrollbarSlider-activeBackground, CanvasText); }
-.vsidian-minimap-scroll-step[aria-disabled="true"] { opacity: 0.4; cursor: default; }
+.vsidian-minimap-scroll-step[aria-disabled="true"] { cursor: default; }
+.vsidian-minimap-scroll-step[aria-disabled="true"]::before { opacity: 0.4; }
 
 .vsidian-minimap-scrollbar-thumb:hover {
   background: var(--vscode-scrollbarSlider-hoverBackground, color-mix(in srgb, CanvasText 42%, transparent));
@@ -880,7 +882,8 @@ body.vscode-light #app {
 
   .vsidian-minimap-scroll-step { background-color: Canvas; color: CanvasText; }
   .vsidian-minimap-scroll-step:is(:hover, :active) { color: Highlight; }
-  .vsidian-minimap-scroll-step[aria-disabled="true"] { color: GrayText; opacity: 1; }
+  .vsidian-minimap-scroll-step[aria-disabled="true"] { color: GrayText; }
+  .vsidian-minimap-scroll-step[aria-disabled="true"]::before { opacity: 1; }
 
   .vsidian-minimap :is(.vsidian-minimap-scrollbar, .vsidian-minimap-scroll-step):focus-visible {
     outline-color: Highlight;
@@ -1049,8 +1052,8 @@ body.vscode-light #app {
 .vsidian-file-sidebar-scroll {
   flex: 1;
   min-height: 0;
-  overflow: auto;
-  padding: 6px;
+  overflow: hidden auto;
+  padding-block: 2px 6px;
 }
 
 .vsidian-file-sidebar ul {
@@ -1059,33 +1062,54 @@ body.vscode-light #app {
   list-style: none;
 }
 
-.vsidian-file-opened {
+.vsidian-file-section {
+  position: relative;
   display: flex;
   flex-direction: column;
-  flex: 0 0 auto;
   min-height: 0;
-  max-height: 62vh;
-  padding: 6px;
+  padding-inline: 6px 14px;
 }
 
-.vsidian-file-opened[hidden] { display: none; }
+.vsidian-file-sidebar [hidden] { display: none !important; }
+.vsidian-file-workspace { flex: 1 1 auto; }
+.vsidian-workspace-folded .vsidian-file-workspace { flex: none; }
+.vsidian-file-section + .vsidian-file-resizer-height[hidden] + .vsidian-file-workspace {
+  box-shadow: inset 0 1px var(--vscode-panel-border);
+}
+.vsidian-file-section-header {
+  display: flex;
+  align-items: center;
+  flex: 0 0 28px;
+  min-width: 0;
+}
+.vsidian-file-section-header > ul { flex: 1; min-width: 0; }
+.vsidian-file-section-header .vsidian-file-kind-icon { display: none; }
+.vsidian-file-section-header .vsidian-file-entry {
+  padding-inline: 2px;
+  font-weight: 600;
+}
+.vsidian-file-section-actions { display: flex; flex: none; }
+.vsidian-file-section-actions .vsidian-file-action { width: 24px; flex-basis: 24px; justify-content: center; }
+.vsidian-file-opened {
+  flex: 0 0 auto;
+  max-height: min(60vh, max(28px, 100% - 162px));
+}
+.vsidian-workspace-folded .vsidian-file-opened:has(ul:not([hidden])) {
+  flex: 1;
+  max-height: none;
+}
+.vsidian-workspace-folded .vsidian-file-opened ul { flex: 1; max-height: none; }
 
 .vsidian-file-opened ul {
+  padding-inline-start: 12px;
   height: var(--_vsidian-file-opened-height, auto);
   max-height: var(--_vsidian-file-opened-height, min(144px, 24vh));
   min-height: 0;
-  overflow: auto;
-}
-
-.vsidian-file-opened h2 {
-  flex: none;
-  margin: 4px 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--vscode-descriptionForeground);
+  overflow: hidden auto;
 }
 
 .vsidian-file-row {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1129,6 +1153,36 @@ body.vscode-light #app {
 
 .vsidian-file-root { font-weight: 600; }
 
+.vsidian-file-sidebar img.vsidian-file-kind-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  object-fit: contain;
+}
+
+.vsidian-file-entry[data-git='modified'] { --_file-git: var(--vscode-gitDecoration-modifiedResourceForeground); }
+.vsidian-file-entry[data-git='stagedModified'] { --_file-git: var(--vscode-gitDecoration-stageModifiedResourceForeground, var(--vscode-gitDecoration-modifiedResourceForeground)); }
+.vsidian-file-entry[data-git='added'] { --_file-git: var(--vscode-gitDecoration-addedResourceForeground); }
+.vsidian-file-entry[data-git='deleted'] { --_file-git: var(--vscode-gitDecoration-deletedResourceForeground); }
+.vsidian-file-entry[data-git='stagedDeleted'] { --_file-git: var(--vscode-gitDecoration-stageDeletedResourceForeground, var(--vscode-gitDecoration-deletedResourceForeground)); }
+.vsidian-file-entry[data-git='renamed'] { --_file-git: var(--vscode-gitDecoration-renamedResourceForeground); }
+.vsidian-file-entry[data-git='untracked'] { --_file-git: var(--vscode-gitDecoration-untrackedResourceForeground); }
+.vsidian-file-entry[data-git='conflict'] { --_file-git: var(--vscode-gitDecoration-conflictingResourceForeground, var(--vscode-errorForeground)); }
+.vsidian-file-entry[data-git='ignored'] { --_file-git: var(--vscode-gitDecoration-ignoredResourceForeground, var(--vscode-descriptionForeground)); }
+
+.vsidian-file-entry[data-git]:not([aria-current]) :is(.vsidian-file-name, .vsidian-file-detail, .vsidian-file-git) {
+  color: var(--_file-git, inherit);
+}
+
+.vsidian-file-git {
+  margin-inline-start: auto;
+  flex: 0 0 14px;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+}
+.vsidian-file-entry[aria-expanded] .vsidian-file-git { font-size: 12px; opacity: 0.65; }
+
 .vsidian-file-entry:hover {
   background: var(--vscode-list-hoverBackground);
   color: var(--vscode-list-hoverForeground, inherit);
@@ -1139,29 +1193,33 @@ body.vscode-light #app {
   color: var(--vscode-list-activeSelectionForeground);
 }
 
-.vsidian-file-tree .vsidian-file-entry.vsidian-file-drop-target {
+.vsidian-file-workspace .vsidian-file-entry.vsidian-file-drop-target {
   background: var(--vscode-list-dropBackground, var(--vscode-list-activeSelectionBackground));
 }
 
-.vsidian-file-opened .vsidian-file-row { position: relative; }
-
-.vsidian-file-opened .vsidian-file-entry { padding-inline-end: 28px; }
+.vsidian-file-row:has(.vsidian-file-action) .vsidian-file-entry:not([data-git]),
+.vsidian-file-row:is(:hover, :focus-within):has(.vsidian-file-action) .vsidian-file-entry { padding-inline-end: 28px; }
 
 .vsidian-file-opened .vsidian-file-preview-tab .vsidian-file-name { font-style: italic; }
 
-.vsidian-file-opened .vsidian-file-row .vsidian-file-close {
+.vsidian-file-row .vsidian-file-action {
   position: absolute;
   inset-block-start: 1px;
   inset-inline-end: 0;
   width: 22px;
+  height: 22px;
+  opacity: 0;
+}
+
+.vsidian-file-row:not(:hover, :focus-within) :is(.vsidian-file-close, .vsidian-file-entry[data-git] + .vsidian-file-action) {
   pointer-events: none;
 }
 
-.vsidian-file-opened .vsidian-file-row:is(:hover, :focus-within) .vsidian-file-close {
-  pointer-events: auto;
+.vsidian-file-row:is(:hover, :focus-within) .vsidian-file-action {
+  opacity: 1;
 }
 
-.vsidian-file-opened .vsidian-file-row:has(.vsidian-file-entry[aria-current='page']) .vsidian-file-close {
+.vsidian-file-row:has(.vsidian-file-entry[aria-current='page']) .vsidian-file-action {
   color: var(--vscode-list-activeSelectionForeground);
 }
 
@@ -1174,16 +1232,6 @@ body.vscode-light #app {
 .vsidian-toolbar .vsidian-file-sidebar-toggle:focus-visible {
   outline: 2px solid var(--vscode-focusBorder);
   outline-offset: -2px;
-}
-
-.vsidian-file-row .vsidian-file-action {
-  flex-basis: 22px;
-  height: 22px;
-  opacity: 0;
-}
-
-.vsidian-file-row:is(:hover, :focus-within) .vsidian-file-action {
-  opacity: 1;
 }
 
 .vsidian-file-sidebar svg {
@@ -1276,6 +1324,7 @@ body.vscode-light #app {
    flex:1 + min-height:0 在此约束内滚动，无此约束时面板长到内容高度，
    overflow-y 永不激活（超长大纲被裁到不可达，P1-1 回归） */
 #app .vsidian-sidebar .vsidian-sidebar-panel {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
