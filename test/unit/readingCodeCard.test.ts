@@ -17,7 +17,10 @@ import {
   READING_CODE_LINE_CLASS,
   decorateReadingCodeCard,
   isReadingCodeBlock,
+  syncNestedReadingCodeCardWrappers,
 } from '../../src/webview/readingCodeCard'
+import { extractFenceSpansFromText } from '../../src/shared/markdownDoc'
+import { fenceCopyCode } from '../../src/shared/mermaid'
 import { CODE_CARD_CLASS_NAMES } from '../../src/webview/liveCodeCard'
 import { splitReadingBlocks } from '../../src/webview/readingBlocks'
 import { createReadingBlockElement } from '../../src/webview/readingView'
@@ -599,5 +602,52 @@ describe('special-language complete contexts (#390)', () => {
     expect(el.querySelector(`.${CODE_CARD_CLASS_NAMES.header}`)).toBeNull()
     expect(code.querySelector('.tok-keyword')?.textContent).toBe('always')
     expect(code.textContent).toBe("always @(*) begin\n  y = 1'b0;\nend\n")
+  })
+
+  it('引用→列表→引用嵌套围栏含真实 Tab 与纯空格对照：Reading 卡片复制与 Live 去缩进口径逐字节一致（vsidianPR826-001）', () => {
+    const cases: Array<[string, string, string]> = [
+      [
+        '单行真实 Tab',
+        ['> - x', '>   > y', '>   >    ~~~python', '>   > \tprint(1)', '>   >    ~~~'].join('\n'),
+        'print(1)',
+      ],
+      [
+        '单行纯空格对照',
+        ['> - x', '>   > y', '>   >    ~~~python', '>   >    print(1)', '>   >    ~~~'].join('\n'),
+        'print(1)',
+      ],
+      [
+        '多行真实 Tab（保留相对缩进）',
+        ['> - x', '>   > y', '>   >    ~~~python', '>   > \tdef f():', '>   > \t    return 1', '>   >    ~~~'].join('\n'),
+        'def f():\n   return 1',
+      ],
+    ]
+    for (const [label, source, expected] of cases) {
+      const span = extractFenceSpansFromText(source)[0]!
+      expect(span, label).toBeDefined()
+      expect(fenceCopyCode(span), `Live ${label}`).toBe(expected)
+      // 保留逐字符 lineMap 不变式（不劈字符、不改源码）
+      const codeLines = span.code.split('\n')
+      span.lineMap.forEach((entry, idx) => {
+        const lineEnd = source.indexOf('\n', entry.lineStart)
+        const slice = source.slice(entry.lineStart + entry.prefixLen, lineEnd < 0 ? source.length : lineEnd)
+        expect(slice, `lineMap[${idx}] ${label}`).toBe(codeLines[idx])
+      })
+
+      const block = splitReadingBlocks(source)[0]!
+      const el = createReadingBlockElement(block, source)
+      const { wrappers } = syncNestedReadingCodeCardWrappers(el, true)
+      expect(wrappers, label).toHaveLength(1)
+      const copied = vi.fn()
+      decorateReadingCodeCard(wrappers[0]!, {
+        config: { card: true, copyButton: true, highlight: true },
+        folded: false,
+        onCopy: copied,
+        onFoldToggle() {},
+      })
+      wrappers[0]!.querySelector<HTMLButtonElement>(`.${CODE_CARD_CLASS_NAMES.copy}`)!.click()
+      expect(copied, `Reading ${label}`).toHaveBeenCalledExactlyOnceWith(expected)
+      expect(copied.mock.calls[0]![0], `双视图逐字节一致 ${label}`).toBe(fenceCopyCode(span))
+    }
   })
 })

@@ -1546,6 +1546,35 @@ try {
   await readL1Card.locator('button.vsidian-code-card-fold').click()
   await listPage.waitForFunction(() =>
     !document.querySelectorAll('.vsidian-view-reading .vsidian-reading-code-card')[1]?.classList.contains('vsidian-code-card-folded'))
+
+  // 引用→列表→引用嵌套围栏（含真实 Tab 与纯空格对照）：双视图实际点击复制按钮的出站消息逐字节一致（vsidianPR826-001）
+  for (const [label, tabDoc] of [
+    ['真实 Tab', ['> - x', '>   > y', '>   >    ~~~python', '>   > \tprint(1)', '>   >    ~~~'].join('\n')],
+    ['纯空格对照', ['> - x', '>   > y', '>   >    ~~~python', '>   >    print(1)', '>   >    ~~~'].join('\n')],
+  ]) {
+    await listPage.evaluate((text) => {
+      window.initCode(text)
+      window.setCodeMode('live')
+    }, tabDoc)
+    await listPage.waitForFunction(() => document.querySelectorAll('.vsidian-view-live .vsidian-code-card-header').length === 1)
+    await listPage.evaluate(() => window.clearCodeCopy())
+    const liveHdr = listPage.locator('.vsidian-view-live .vsidian-code-card-header').first()
+    await liveHdr.hover()
+    await liveHdr.locator('button.vsidian-code-card-copy').click()
+    const liveCopied = await listPage.evaluate(() => window.readCodeCopy())
+
+    await listPage.evaluate(() => window.setCodeMode('reading'))
+    await listPage.waitForFunction(() => document.querySelectorAll('.vsidian-view-reading .vsidian-reading-code-card').length === 1)
+    await listPage.evaluate(() => window.clearCodeCopy())
+    const readCard = listPage.locator('.vsidian-view-reading .vsidian-reading-code-card').first()
+    await readCard.hover()
+    await readCard.locator('button.vsidian-code-card-copy').click()
+    const readCopied = await listPage.evaluate(() => window.readCodeCopy())
+
+    assert.equal(liveCopied, 'print(1)', `Live ${label} 应复制纯净 print(1)`)
+    assert.equal(readCopied, 'print(1)', `Reading ${label} 应复制纯净 print(1)`)
+    assert.equal(readCopied, liveCopied, `两视图 ${label} 实际按钮复制消息应逐字节一致`)
+  }
   await listPage.close()
 
   assert.deepEqual(errors, [], '页面不得有脚本错误')

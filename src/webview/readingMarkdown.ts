@@ -50,6 +50,8 @@ export interface ReadingRenderEnv {
   htmlBlockEnds?: ReadonlyMap<number, number>
   /** 核心解析输入中的字符位置 → 预处理前的全文位置，供表格格界记录。 */
   tableSourceOffset?: (offset: number) => number
+  /** 按嵌套围栏源起止偏移查询与 Live 树提取同源的 CommonMark 去缩进内容（含尾随 LF）。 */
+  nestedFenceContent?: (start: number, end: number) => string | undefined
   references?: Record<string, unknown>
 }
 
@@ -158,31 +160,45 @@ function installMermaidFenceRenderer(md: InstanceType<typeof MarkdownIt>): void 
         return '<pre ' + EXPORT_FENCE_ATTR + '="' + slot + '"><code>' + escapeHtml(token.content) + '</code></pre>\n'
       }
     }
+    let nestedRange: { start: number; end: number } | undefined
+    if (token.level > 0 && token.map && bounds && Array.isArray(bounds.lineStarts)) {
+      const base = typeof bounds.baseLine === 'number' ? bounds.baseLine : 0
+      const startLine = token.map[0] ?? 0
+      const lastLine = Math.max(startLine, (token.map[1] ?? startLine + 1) - 1)
+      const start = bounds.lineStarts[startLine + base]
+      const end = bounds.lineEnds[lastLine + base] ?? start
+      if (typeof start === 'number') {
+        nestedRange = { start, end }
+      }
+    }
+    const syncedContent = nestedRange ? bounds?.nestedFenceContent?.(nestedRange.start, nestedRange.end) : undefined
     if (!isRenderedFenceInfo(token.info ?? '')) {
       // 列表/引用内的围栏代码块保留原始 li > pre > code 结构输出，通过锚点
       // 属性交由主阅读挂载层按 codeblock.card 开关动态包壳卡片或朴素着色；
       // 缩进代码块（code_block）与作者原生 pre 不走本规则，天然排除。
       if (token.level > 0) {
-        if (token.map && bounds && Array.isArray(bounds.lineStarts)) {
-          const base = typeof bounds.baseLine === 'number' ? bounds.baseLine : 0
-          const startLine = token.map[0] ?? 0
-          const lastLine = Math.max(startLine, (token.map[1] ?? startLine + 1) - 1)
-          const start = bounds.lineStarts[startLine + base]
-          const end = bounds.lineEnds[lastLine + base] ?? start
-          if (typeof start === 'number') {
-            token.attrSet(NESTED_FENCE_START_ATTR, String(start))
-            token.attrSet(NESTED_FENCE_END_ATTR, String(end))
-          }
+        if (nestedRange) {
+          token.attrSet(NESTED_FENCE_START_ATTR, String(nestedRange.start))
+          token.attrSet(NESTED_FENCE_END_ATTR, String(nestedRange.end))
         }
         if (resolveCodeLanguage(token.info)?.id === 'markdown') {
           token.attrSet(NESTED_MARKDOWN_FENCE_ATTR, '')
+        }
+      }
+      if (syncedContent !== undefined) {
+        const original = token.content
+        token.content = syncedContent
+        try {
+          return defaultFence!(tokens, idx, options, env, self)
+        } finally {
+          token.content = original
         }
       }
       return defaultFence!(tokens, idx, options, env, self)
     }
     // 去掉尾部换行与 live 侧围栏内容口径对齐（缓存键一致）；属性内换行
     // 转义为 &#10;（innerHTML 解析回 \n，html 字符串本身保持单行可读）
-    const code = token.content.replace(/\n$/, '')
+    const code = (syncedContent ?? token.content).replace(/\n$/, '')
     const attr = escapeHtml(code).replaceAll('\n', '&#10;')
     return `<div class="${MERMAID_CLASS_NAMES.diagram}" ${GRAPHIC_LANG_ATTR}="${escapeHtml(token.info.trim())}" ${MERMAID_CODE_ATTR}="${attr}" ${MERMAID_STATE_ATTR}="pending"></div>\n`
   }
