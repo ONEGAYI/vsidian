@@ -22010,6 +22010,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
   }],
   ['源代码管理：原生选择器、改名和新增文件对比以及冲突入口', async () => {
     const repo = await mkdtemp(nodePath.join(wsDir, 'native-scm-'))
+    const peer = await mkdtemp(nodePath.join(wsDir, 'a-peer-scm-'))
     const root = vscode.Uri.file(repo)
     const file = nodePath.relative(wsDir, nodePath.join(repo, 'main.md'))
     const git = (...args: string[]) => execFileSync('git', ['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
@@ -22017,13 +22018,13 @@ export const cases: Array<[string, () => Promise<void>]> = [
       { cwd:repo, encoding:'utf8', stdio:'pipe' }).trim()
     const click = (action: string, opts: Record<string,unknown> = {}) => vscode.commands.executeCommand(CMD.postToPanel,
       wsUri(file).toString(), { kind:'workspaceFiles.test.scm', repo:root.toString(), action, ...opts })
-    const pick = async (action: 'pickRepo' | 'pickBranch') => {
+    const pick = async (action: 'pickRepo' | 'pickBranch', steps = 1) => {
       await click(action)
-      await poll('原生 Quick Pick 接受第一项非自动选择：' + action, async () => {
+      await poll('原生 Quick Pick 选择目标项：' + action, async () => {
         const state = await vscode.commands.executeCommand<ViewState>(CMD.viewState,wsUri(file).toString())
         const files = state?.paint?.workspaceFiles
         if (action === 'pickRepo' ? files?.scmPinned : files?.scmFiltered) return true
-        await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext')
+        for (let i = 0; i < steps; i++) await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext')
         await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem')
         return undefined
       }, 8000)
@@ -22043,6 +22044,15 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await waitViewState(file,v => !!v.paint?.workspaceFiles?.scmSelected)
     }
     try {
+      const api = (await vscode.extensions.getExtension<{
+        getAPI(version:1): {
+          repositories: readonly { rootUri: vscode.Uri }[]
+          openRepository(root:vscode.Uri): Promise<{status():Promise<void>} | null>
+        }
+      }>('vscode.git')!.activate()).getAPI(1)
+      // 同一宿主的 Git 对比用例会留下已打开的仓库。独立运行也要覆盖目标不是首项的情况。
+      git('-C', peer, 'init')
+      assert(await api.openRepository(vscode.Uri.file(peer)), '内置 Git 应先打开另一个仓库')
       git('init')
       await writeFile(wsUri(file).fsPath, '# Overview\n')
       await writeFile(nodePath.join(repo,'before.md'), 'index\n')
@@ -22060,9 +22070,6 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await writeFile(nodePath.join(repo,'renamed.md'), 'work\n')
       await writeFile(nodePath.join(repo,'added.md'), 'new\n')
       git('add','--','added.md')
-      const api = (await vscode.extensions.getExtension<{
-        getAPI(version:1): { openRepository(root:vscode.Uri): Promise<{status():Promise<void>} | null> }
-      }>('vscode.git')!.activate()).getAPI(1)
       const working = await api.openRepository(root)
       assert(working, '内置 Git 应识别原生入口夹具')
       await working.status()
@@ -22070,7 +22077,11 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await waitSessionReady(file)
       await vscode.commands.executeCommand('onegayi.vsidian.ui.sourceControl')
       await waitViewState(file, v => !!v.paint?.workspaceFiles?.scmGraphPainted && !!v.paint.workspaceFiles.scmFilePainted)
-      await pick('pickRepo')
+      // 原生选择器以「自动」开头，随后按内置 Git 的仓库顺序排列。固定其他仓库时，
+      // 下一步按 root 定位的分支按钮就不属于当前图表了。
+      const repoIndex = api.repositories.findIndex(r => r.rootUri.toString() === root.toString())
+      assert(repoIndex > 0, '夹具应覆盖目标仓库不是第一项')
+      await pick('pickRepo', repoIndex + 1)
       await pick('pickBranch')
       assert(git('branch','--show-current') === branch, '图表筛选不切换实际分支')
       await diff('added.md',false,['','new\n'])
@@ -22103,6 +22114,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
         await closeFixtureFileSidebar(file)
       }
       await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+      await rm(peer, { recursive:true, force:true, maxRetries:5, retryDelay:150 })
       await rm(repo, { recursive:true, force:true, maxRetries:5, retryDelay:150 })
     }
   }],
