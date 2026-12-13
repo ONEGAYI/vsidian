@@ -18,7 +18,7 @@ body {
   transition: opacity var(--_vsidian-region-fade);
 }
 .vsidian-file-section:hover .vsidian-region-affordance,
-.vsidian-sidebar-panel:hover > .vsidian-region-affordance,
+.vsidian-sidebar:hover > .vsidian-sidebar-panel > .vsidian-region-affordance,
 .vsidian-region-affordance:is(:focus-visible, :has(:focus-visible), .vsidian-scroll-dragging),
 .vsidian-editor-row:hover .vsidian-minimap :is(.vsidian-minimap-scrollbar, .vsidian-minimap-scroll-step),
 .vsidian-minimap:is([data-dragging], :has(.vsidian-minimap-scrollbar:focus, .vsidian-minimap-scroll-step:focus)) :is(.vsidian-minimap-scrollbar, .vsidian-minimap-scroll-step),
