@@ -1,6 +1,6 @@
 import * as vscode from 'vscode'
 import { execFile } from 'node:child_process'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { WorkspaceFilesSnapshot, WorkspaceGitState } from '../shared/protocol'
 
 // vscode.git API v1 (extensions/git/src/api/git.d.ts)。只读取仓库已有快照，不触发 status/diff。
@@ -41,18 +41,20 @@ const priority: Record<WorkspaceGitState, number> = {
 }
 const key = (path: string) => process.platform === 'win32' || process.platform === 'darwin' ? path.toLowerCase() : path
 
-// 1.82.3 的 Git API 尚未导出 checkIgnore。只在受信任的本地文件系统仓库复用
-// 内置扩展已经选择的 Git；NUL 分隔的 stdin 避开参数长度、空格和换行歧义。
-function checkIgnored(binary: string, cwd: string, paths: string[]): Promise<Set<string>> {
+// 仅在受信任的 file 仓库复用内置扩展选定的 Git。旧 API 的两处缺口都按仓库
+// 批查，用 NUL 分隔保留空格、中文与换行；不为单个文件启动进程。
+function gitPaths(binary: string, cwd: string, query: { ignore: string[] } | { untracked: AbortSignal }): Promise<Set<string>> {
   return new Promise((resolve, reject) => {
-    const child = execFile(binary, ['check-ignore', '-z', '--stdin'], {
+    const args = 'ignore' in query ? ['check-ignore', '-z', '--stdin'] : ['ls-files', '-z', '--others', '--exclude-standard']
+    const child = execFile(binary, args, {
+      signal: 'untracked' in query ? query.untracked : undefined,
       cwd, encoding: 'utf8', timeout: 3000, windowsHide: true, maxBuffer: 8 * 1024 * 1024,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' },
     }, (error, output) => {
-      if (error && error.code !== 1) reject(error)
+      if (error && !('ignore' in query && error.code === 1)) reject(error)
       else resolve(new Set(output.split('\0').filter(Boolean)))
     })
-    child.stdin?.on('error', reject).end(paths.join('\0') + '\0')
+    if ('ignore' in query) child.stdin?.on('error', reject).end(query.ignore.join('\0') + '\0')
   })
 }
 
@@ -66,6 +68,7 @@ export class WorkspaceFileGit implements vscode.Disposable {
   private generation = 0
   private readonly changes = new Map<string, WorkspaceGitState>()
   private ignored = new Map<string, boolean>()
+  private untrackedScan?: AbortController
 
   constructor(private readonly refresh: () => void) {
     this.extensionListener = vscode.extensions.onDidChange(() => this.connect())
@@ -101,31 +104,53 @@ export class WorkspaceFileGit implements vscode.Disposable {
   }
 
   private rebuild(repositories: readonly Repository[]): void {
+    this.untrackedScan?.abort()
+    this.untrackedScan = undefined
     const hadChanges = this.changes.size > 0 || this.ignored.size > 0
     this.changes.clear()
     this.ignored = new Map()
     for (const repo of repositories) {
       const { indexChanges, workingTreeChanges, untrackedChanges, mergeChanges } = repo.state
+      const mode = vscode.workspace.getConfiguration('git', repo.rootUri).get<string>('untrackedChanges', 'mixed')
       const record = (change: Change, status = states[change.status]) => {
         const uri = change.renameUri ?? change.uri
-        if (!status || uri.scheme !== 'file') return
-        let path = key(uri.fsPath)
-        // 暂存、工作树、冲突依次覆盖同一文件；忽略项不向父目录传播。
-        this.changes.set(path, status)
-        if (status === 'ignored') return
-        while (dirname(path) !== path) {
-          path = dirname(path)
-          const prev = this.changes.get(path)
-          if (prev && priority[prev] >= priority[status]) break
-          this.changes.set(path, status)
-        }
+        if (!status || uri.scheme !== 'file' || (status === 'untracked' && mode === 'hidden')) return
+        this.mark(key(uri.fsPath), status)
       }
       for (const change of indexChanges) record(change)
       for (const change of untrackedChanges ?? []) record(change)
       for (const change of workingTreeChanges) record(change)
       for (const change of mergeChanges) record(change, 'conflict')
+      // 1.82.3 的 separate 组既不在 workingTreeChanges 中，也未暴露给 API v1。
+      // 新 API 的空数组是权威结果。不要用「不在变更列表」猜测 U。
+      const binary = this.api?.git?.path
+      if (mode === 'separate' && untrackedChanges === undefined && binary &&
+          repo.rootUri.scheme === 'file' && vscode.workspace.isTrusted) {
+        const { signal } = this.untrackedScan ??= new AbortController()
+        const root = repo.rootUri.fsPath
+        void gitPaths(binary, root, { untracked: signal }).then(paths => {
+          if (signal.aborted || !paths.size) return
+          for (const relative of paths) {
+            const path = key(join(root, relative))
+            if (!this.changes.has(path)) this.mark(path, 'untracked')
+          }
+          this.refresh()
+        }).catch(() => { /* 旧查询被替换或 Git 不可用时，保留内置快照中的确定状态。 */ })
+      }
     }
     if (hadChanges || repositories.length) this.refresh()
+  }
+
+  private mark(path: string, status: WorkspaceGitState): void {
+    // 暂存、工作树、冲突依次覆盖同一文件；忽略项不向父目录传播。
+    this.changes.set(path, status)
+    if (status === 'ignored') return
+    while (dirname(path) !== path) {
+      path = dirname(path)
+      const prev = this.changes.get(path)
+      if (prev && priority[prev] >= priority[status]) break
+      this.changes.set(path, status)
+    }
   }
 
   decorate(snapshot: WorkspaceFilesSnapshot, targets: ReadonlyMap<string, { uri: vscode.Uri }>): void {
@@ -151,7 +176,7 @@ export class WorkspaceFileGit implements vscode.Disposable {
     }
     // 未改动与忽略项都不一定在状态列表。按仓库批查可见路径，不阻塞目录首绘。
     for (const { repo, paths } of batches.values()) {
-      const pending = repo.checkIgnore ? repo.checkIgnore(paths) : checkIgnored(this.api.git!.path, repo.rootUri.fsPath, paths)
+      const pending = repo.checkIgnore ? repo.checkIgnore(paths) : gitPaths(this.api.git!.path, repo.rootUri.fsPath, { ignore: paths })
       void pending.then(ignored => {
         if (this.ignored !== cache || !ignored.size) return
         for (const path of ignored) cache.set(key(path), true)
@@ -162,6 +187,7 @@ export class WorkspaceFileGit implements vscode.Disposable {
 
   dispose(): void {
     this.generation++
+    this.untrackedScan?.abort()
     this.ignored = new Map()
     this.extensionListener.dispose()
     this.enablement?.dispose()

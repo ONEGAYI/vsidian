@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -18,6 +18,7 @@ const mock = vi.hoisted(() => ({
   rootAuthority: '',
   remoteName: undefined as string | undefined,
   filesEnableTrash: true,
+  untrackedMode: 'mixed',
   tabGroups: [] as unknown[],
   showNotebook: vi.fn(), closeTab: vi.fn(),
   trusted: false,
@@ -67,8 +68,11 @@ vi.mock('vscode', async () => {
       getWorkspaceFolder: ({ path, scheme, authority }: { path: string; scheme: string; authority: string }) => folders().reverse().find(folder =>
         scheme === folder.uri.scheme && authority === folder.uri.authority &&
         (path === folder.uri.path || path.startsWith(`${folder.uri.path}/`))),
-      getConfiguration: (section?: string) => ({ get: (key: string, fallback?: unknown) =>
-        (section ? `${section}.${key}` : key) === 'files.enableTrash' ? mock.filesEnableTrash : fallback }),
+      getConfiguration: (section?: string) => ({ get: (key: string, fallback?: unknown) => {
+        const name = section ? `${section}.${key}` : key
+        if (name === 'git.untrackedChanges') return mock.untrackedMode
+        return name === 'files.enableTrash' ? mock.filesEnableTrash : fallback
+      } }),
       asRelativePath: ({ path }: { path: string }) => path.replace('/notes/', ''),
       fs: { readDirectory: mock.readDirectory, stat: mock.stat, createDirectory: mock.createDirectory, delete: mock.remove,
         readFile: mock.readFile,
@@ -123,6 +127,7 @@ beforeEach(() => {
   mock.remoteName = undefined
   mock.trusted = false
   mock.filesEnableTrash = true
+  mock.untrackedMode = 'mixed'
   mock.tabGroups.length = 0
   files.clear()
   for (const [path, type] of Object.entries({ '/notes': dirType, '/notes/start.md': fileType,
@@ -369,6 +374,69 @@ it('工作树 TYPE_CHANGED (11) 和普通修改一样标记已打开文件及折
   changed()
   await vi.waitFor(() => expect(folder()?.git).toBe('conflict'))
   expect(client.snapshot()?.tabs[0]?.git).toBe('conflict')
+})
+
+it('独立未跟踪组：旧 API separate 从实际 Git 补齐，mixed 与新版用快照，hidden 清空', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'vsidian-untracked-'))
+  const target = (path: string) => makeUri(join(root, path))
+  const note = 'drafts/新 笔记.md'
+  const apiOnly = { uri: target('api-only.md'), status: 7 }
+  const event = () => ({ dispose() {} })
+  let changed!: () => void
+  const state = {
+    onDidChange: (fn: () => void) => { changed = fn; return event() },
+    indexChanges: [], mergeChanges: [], workingTreeChanges: [] as typeof apiOnly[],
+    untrackedChanges: undefined as typeof apiOnly[] | undefined,
+  }
+  const repo = { rootUri: makeUri(root), state, checkIgnore: async () => new Set<string>() }
+  const api = { git: { path: 'git' }, repositories: [repo], onDidOpenRepository: event, onDidCloseRepository: event, getRepository: () => repo }
+  mock.git.mockReturnValue({ activate: async () => ({ enabled: true, getAPI: () => api }) })
+  mock.trusted = true
+  mock.untrackedMode = 'separate'
+  const refresh = vi.fn()
+  let git: WorkspaceFileGit | undefined
+  try {
+    execFileSync('git', ['init', '--quiet'], { cwd: root })
+    await mkdir(join(root, 'drafts'))
+    await writeFile(join(root, '.gitignore'), '*.tmp\n')
+    await writeFile(join(root, 'tracked.md'), 'clean')
+    execFileSync('git', ['add', '--', '.gitignore', 'tracked.md'], { cwd: root })
+    await writeFile(join(root, note), 'new')
+    await writeFile(join(root, 'ignored.tmp'), 'ignored')
+    git = new WorkspaceFileGit(refresh)
+    const paths = [note, 'tracked.md', 'ignored.tmp', 'drafts', 'api-only.md']
+    const targets = new Map(paths.map(path => [path, { uri: target(path) }]))
+    const statuses = () => {
+      const snapshot: WorkspaceFilesSnapshot = {
+        kind: 'workspaceFiles.snapshot', open: true, canCreate: true, loading: false,
+        tabs: paths.slice(0, 3).map(id => ({ id, name: id })),
+        entries: [{ id: 'drafts', name: 'drafts', level: 1, kind: 'folder', expanded: false, actions: [] },
+          { id: 'api-only.md', name: 'api-only.md', level: 1, kind: 'file', actions: [] }],
+      }
+      git!.decorate(snapshot, targets)
+      return [...snapshot.tabs, ...snapshot.entries].map(row => row.git)
+    }
+    await vi.waitFor(() => expect(statuses()).toEqual(['untracked', undefined, undefined, 'untracked', undefined]))
+
+    mock.untrackedMode = 'mixed'
+    state.workingTreeChanges = [apiOnly]
+    changed()
+    expect(statuses()).toEqual([undefined, undefined, undefined, undefined, 'untracked'])
+    mock.untrackedMode = 'separate'
+    state.workingTreeChanges = []
+    state.untrackedChanges = [apiOnly]
+    changed()
+    expect(statuses()).toEqual([undefined, undefined, undefined, undefined, 'untracked'])
+    state.untrackedChanges = undefined
+    changed()
+    mock.untrackedMode = 'hidden'
+    changed()
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(statuses()).toEqual(paths.map(() => undefined))
+  } finally {
+    git?.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 it('最低宿主的 Git API 没有 checkIgnore 时批量识别含空格、中文的忽略项', async () => {
