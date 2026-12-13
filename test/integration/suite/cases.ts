@@ -7346,7 +7346,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await waitViewState('lf.md', v => v.paint?.workspaceFiles?.currentIconPainted === true)
       await vscode.commands.executeCommand(CMD.postToPanel, first.toString(), { kind: 'region.test.focus', control: 'treeAction' })
       await waitViewState('lf.md', v => v.paint?.workspaceFiles?.panelPainted === true &&
-        v.paint.workspaceFiles.treeActionsPainted === true && v.paint.workspaceFiles.currentFilePainted && v.paint.textVisible)
+        v.paint.workspaceFiles.treeActionsPainted === true && v.paint.workspaceFiles.currentFilePainted &&
+        v.paint.workspaceFiles.currentFileEndInset !== undefined && v.paint.workspaceFiles.currentFileEndInset >= 0 &&
+        v.paint.workspaceFiles.currentFileEndInset <= 16 && v.paint.textVisible)
       assert(await vscode.commands.executeCommand(CMD.postToPanel, first.toString(), {
         kind: 'workspaceFiles.test.contextMenu', id: `tree:${root.toString()}|${second.toString()}`,
       }), '从目标树条目打开右键菜单')
@@ -21929,6 +21931,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       '-c', 'protocol.file.allow=always', ...args], { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
     const click = (action: string) => vscode.commands.executeCommand(CMD.postToPanel, uri.toString(),
       { kind: 'workspaceFiles.test.scm', action, repo: vscode.Uri.file(repo).toString() })
+    let sidebarOpened = false
     try {
       git(root, 'init', repo)
       git(root, 'init', '--bare', remote)
@@ -21939,7 +21942,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       git(repo, 'remote', 'add', 'origin', remote)
       await writeFile(note, '# One\n')
       git(repo, 'add', '.')
-      git(repo, 'commit', '-m', 'base')
+      git(repo, 'commit', '-m', 'base: `note`')
       await writeFile(note, '# Two\n')
       git(repo, 'add', '.')
       const api = (await vscode.extensions.getExtension<{
@@ -21950,11 +21953,15 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await working.status()
       await openWithEditor(file)
       await waitSessionReady(file)
-      await vscode.commands.executeCommand('onegayi.vsidian.ui.sourceControl')
+      assert(await vscode.commands.executeCommand('onegayi.vsidian.ui.sourceControl'), '打开源代码管理')
+      sidebarOpened = true
       await waitViewState(file, v => !!v.paint?.workspaceFiles?.scmGraphPainted && !!v.paint.workspaceFiles.scmFilePainted)
+      await click('details')
+      await waitViewState(file, v => !!v.paint?.workspaceFiles?.scmHashCopyPainted && !!v.paint.workspaceFiles.scmCodePainted)
       await click('draft')
       await vscode.commands.executeCommand('onegayi.vsidian.ui.showFiles')
-      await waitViewState(file, v => !!v.paint?.workspaceFiles?.currentFilePainted)
+      await waitViewState(file, v => !!v.paint?.workspaceFiles?.currentFilePainted &&
+        v.paint.workspaceFiles.currentGitBadge === 'M' && v.paint.workspaceFiles.neutralRootPainted === true)
       await vscode.commands.executeCommand('onegayi.vsidian.ui.sourceControl')
       await waitViewState(file, v => !!v.paint?.workspaceFiles?.scmGraphPainted && !!v.paint.workspaceFiles.scmFilePainted)
       await click('commit')
@@ -21975,8 +21982,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await poll('拉取另一个工作副本的提交', () => git(repo, 'log', '-1', '--format=%s') === 'incoming' || undefined)
       assert(await readFile(nodePath.join(repo, 'incoming.txt'), 'utf8') === 'incoming', '拉取的文件内容')
     } finally {
-      await vscode.commands.executeCommand('onegayi.vsidian.ui.showFiles')
-      await closeFixtureFileSidebar(file)
+      if (sidebarOpened) {
+        await vscode.commands.executeCommand('onegayi.vsidian.ui.showFiles')
+        await closeFixtureFileSidebar(file)
+      }
       await vscode.commands.executeCommand('workbench.action.closeAllEditors')
       await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 })
     }
