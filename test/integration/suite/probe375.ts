@@ -64,10 +64,12 @@ function wsUri(name: string): vscode.Uri {
   return vscode.Uri.file(`${wsDir}/${name}`)
 }
 
+const POLL_TIMEOUT_MS = 20000
+
 async function poll<T>(
   label: string,
   fn: () => T | undefined | Promise<T | undefined>,
-  timeoutMs = 20000,
+  timeoutMs = POLL_TIMEOUT_MS,
 ): Promise<T> {
   const start = Date.now()
   for (;;) {
@@ -136,6 +138,29 @@ async function waitActiveCustomTab(file: string): Promise<void> {
     if (!tab || !(tab.input instanceof vscode.TabInputCustom)) return undefined
     return norm(tab.input.uri.toString()) === target ? true : undefined
   })
+}
+
+/** 标签激活早于 webview 的 ready。先让请求方完成握手，再打开旁观栏；
+ *  两次等待共享原双面板预算，不让两栏同时冷启动。 */
+async function openSourcePair(file: string): Promise<void> {
+  await openWith(file)
+  await waitActiveCustomTab(file)
+  const deadline = Date.now() + POLL_TIMEOUT_MS
+  let panels: SessionInfo['panels'] = []
+  const waitReady = (count: 1 | 2) => poll(count === 1 ? 'A 首面板就绪' : 'A 双面板就绪', async () => {
+    const info = await sessionInfo(file)
+    panels = info.panels
+    return info.found && panels.length === count && panels.every(p => p.ready) ? panels : undefined
+  }, deadline - Date.now())
+  try {
+    const [source] = await waitReady(1)
+    await openWith(file, true)
+    const [left, right] = await waitReady(2)
+    assert(left.sessionId === source.sessionId && right.sessionId !== source.sessionId, '分栏应保留原请求方并新增旁观面板')
+  } catch (error) {
+    logEv('cross-panels', { panels })
+    throw error
+  }
 }
 
 /** webview 视图文本同步等待（accept 广播 / undo 回流的既有管线证据）。
@@ -359,13 +384,7 @@ export const probe375Cases: Array<[string, () => Promise<void>]> = [
     const bReasons = trackReasons(bDoc.uri.toString())
     try {
       // 双面板：面板 0 为接受请求方，面板 1 为旁观面板（视图同步断言落点）
-      await openWith(aFile)
-      await waitActiveCustomTab(aFile)
-      await openWith(aFile, true)
-      await poll('A 双面板就绪', async () => {
-        const info = await sessionInfo(aFile)
-        return info.found && info.panels.filter((p) => p.ready).length >= 2 ? info : undefined
-      })
+      await openSourcePair(aFile)
       const bVer0 = bDoc.version
 
       // 1. 目标补 ID（普通可写、版本未变路径）

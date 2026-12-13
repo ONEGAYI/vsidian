@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { parse } from 'yaml'
@@ -434,6 +435,27 @@ it('按耗时分片恰好覆盖 core，片内仍按登记顺序执行', () => {
   }
   expect(slices[0]!.selected).not.toEqual(selectIntegrationCases(all, { group: 'core', shard: '1/4' }).selected)
   expect(() => selectIntegrationCases(all, { shardStrategy: 'typo' })).toThrow(/VSIDIAN_TEST_SHARD_STRATEGY/)
+})
+
+it.runIf(process.platform === 'linux')('真宿主 CI 刷新和安装都只读 Ubuntu 源，不依赖 runner 的第三方源', () => {
+  const { jobs } = parse(readFileSync('.github/workflows/ci.yml', 'utf8'))
+  const source = '/etc/apt/sources.list.d/ubuntu.sources'
+  for (const job of [jobs.integration_shard, jobs['integration-sensitive'], jobs['text-appearance']]) {
+    expect(job['runs-on']).toBe('ubuntu-24.04')
+    const step = job.steps.find((s: { run?: string }) => s.run?.includes('apt-get'))
+    // 在 Bash 中展开真实命令；用现有文件代替 runner 的源清单，只记录 sudo 参数。
+    const commands = execFileSync('bash', ['-ec', `
+      sudo() { echo "$@"; }
+      ${step.run.replaceAll(source, 'package.json')}
+    `], { encoding: 'utf8' }).trim().split('\n')
+    expect(commands).toHaveLength(2)
+    expect(commands[0]).toMatch(/\bupdate\b/)
+    expect(commands[1]).toMatch(/\binstall\b.*\bxvfb\b/)
+    for (const command of commands) {
+      expect(command).toContain('-o Dir::Etc::sourcelist=package.json')
+      expect(command).toContain('-o Dir::Etc::sourceparts=-')
+    }
+  }
 })
 
 it('CI 分开运行四个强制分片和第五组，敏感失败不被汇总或吞掉，双方留报告', () => {
