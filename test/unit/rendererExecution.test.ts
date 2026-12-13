@@ -124,6 +124,43 @@ describe('#802 权限、绑定和受限窗口', () => {
     expect(runner).not.toHaveBeenCalled()
   })
   const chain = { ...job, steps: [...job.steps, { tool: 'convert', outputs: ['final.svg'] }, { tool: 'draw', outputs: [] }] }
+  it.each(['cancelled', 'expired', 'ok'] as const)('#827 持久授权保存等待期间 %s：回执前不可见，提交前失效不留授权', async status => {
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    let started!: () => void
+    const saving = new Promise<void>(resolve => { started = resolve })
+    const store = {
+      read: () => grants,
+      write: vi.fn(async (snapshot: PermissionGrant[]) => {
+        started()
+        await wait
+        grants = structuredClone(snapshot)
+      }),
+    }
+    const service = new PermissionService('local', store, () => workspace)
+    const changes: number[] = []
+    service.onChange(() => changes.push(service.list().length))
+    const executor = new RendererExecution(service, new RendererReferences(service, async () => undefined),
+      (_id, name) => tools.program(name), () => trusted, choose, runner)
+    choose.mockResolvedValueOnce('note')
+    runner.mockResolvedValueOnce(chain.steps.map(() => ok))
+    const abort = new AbortController()
+    const running = executor.run(origin(), chain, { request: true, signal: abort.signal })
+    await saving
+    expect(service.list()).toEqual([])
+    expect(changes).toEqual([])
+    if (status === 'cancelled') abort.abort()
+    if (status === 'expired') active = false
+    release()
+    expect((await running).status).toBe(status)
+    const count = status === 'ok' ? 2 : 0
+    expect(grants).toHaveLength(count)
+    expect(service.list()).toHaveLength(count)
+    expect(new PermissionService('local', store, () => workspace).list()).toHaveLength(count)
+    expect(changes).toEqual(count ? [2, 2] : [])
+    expect(runner).toHaveBeenCalledTimes(count ? 1 : 0)
+    if (count) expect(store.write).toHaveBeenCalledTimes(1)
+  })
   it('任意多步任务只确认一次，重复程序按首次出现去重；取消整链不启动，单文件没有工作区选项', async () => {
     choose.mockResolvedValueOnce(undefined)
     expect(await execution.run(origin(), chain, options)).toMatchObject({ status: 'denied', tool: 'draw' })

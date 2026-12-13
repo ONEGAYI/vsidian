@@ -307,6 +307,66 @@ describe('只为真实来源本轮装载或按当前笔记记住许可（#794）
     expect(a.find(request)).toBeUndefined()
     expect(a.find(second)).toBeDefined()
   })
+  it('#827 回收写入失败时本窗口也不得激活失效授权，后续成功写入清除残留', async () => {
+    const service = permissions()
+    const request = { consumer: 'addon:demo', operation: 'execute', source, target, program: 'draw' } as const
+    const changed = vi.fn()
+    service.onChange(changed)
+    let current = true
+    store.write.mockImplementationOnce(async snapshot => {
+      records = structuredClone(snapshot)
+      current = false
+    }).mockRejectedValueOnce(new Error('cleanup failed'))
+    await expect(service.grant(request, 'program', () => current)).rejects.toThrow('cleanup failed')
+    expect(service.list()).toEqual([])
+    expect(changed).not.toHaveBeenCalled()
+    await service.grant({ ...request, program: 'other' }, 'program')
+    expect(permissions().find(request)).toBeUndefined()
+    expect(records).toHaveLength(1)
+  })
+  it('#827 迟到的授权回执只回收本批新增项，不复活并发撤销或误删同目标重新授权', async () => {
+    let value: unknown = []
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    let hold = false
+    const update = async (_key: string, snapshot: unknown) => {
+      value = structuredClone(snapshot)
+      if (hold) await wait
+    }
+    const open = (host = 'local') => new PermissionService(host, permissionStore({ get: () => value, update }), () => undefined)
+    const a = open()
+    const read = { consumer: 'builtin.image', operation: 'read', source, target } as const
+    const draw = { consumer: 'addon:demo', operation: 'execute', source, target, program: 'draw' } as const
+    const convert = { ...draw, program: 'convert', target: target + '-2' }
+    const prior = { ...draw, program: 'prior', target: target + '-prior' }
+    await a.grant(read, 'file')
+    await a.grant(prior, 'program')
+    const before = value
+    let current = true
+    hold = true
+    const pending = a.grantAll([prior, draw, convert], 'program', () => current, 'note')
+    await vi.waitFor(() => expect(value).not.toBe(before))
+    const lateEcho = structuredClone(value)
+    hold = false
+    current = false
+    const b = open()
+    await b.revoke(b.find(read)!)
+    await b.revoke(b.find(draw)!)
+    await b.grant(draw, 'program')
+    await open('other').grant(read, 'file')
+    release()
+    expect(await pending).toBeUndefined()
+    for (const p of [a, open()]) {
+      expect(p.find(draw)).toBeDefined()
+      expect(p.find(prior)).toBeDefined()
+      expect(p.find(convert)).toBeUndefined()
+      expect(p.find(read)).toBeUndefined()
+    }
+    expect(open('other').find(read)).toBeDefined()
+    value = lateEcho
+    expect(a.find(convert)).toBeUndefined()
+    expect(a.find(read)).toBeUndefined()
+  })
   it('#795 旧版图片许可可读，撤销后旧存储回显不应恢复授权', async () => {
     const request = { consumer: 'builtin.image', operation: 'read', source, target } as const
     const legacy = [{ ...request, host: 'local', kind: 'file' }]
