@@ -3288,7 +3288,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const uri = wsUri('mode.md').toString()
 
     // live：探针片段经 .vsidian-heading-line-1 命中（text-decoration-color 无视觉影响）
-    const liveView = await waitViewState('mode.md', (v) => v.cssProbe?.liveHeadingDecorationColor !== undefined && v.viewMode === 'live')
+    const liveView = await waitViewState('mode.md', (v) =>
+      v.viewMode === 'live' && typeof v.cssProbe?.liveHeadingDecorationColor === 'string')
     assert(
       liveView.cssProbe!.liveHeadingDecorationColor === 'rgb(1, 2, 3)',
       `live 一级标题应被测试片段命中 rgb(1, 2, 3)，实际 ${liveView.cssProbe!.liveHeadingDecorationColor}`,
@@ -3298,7 +3299,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand('onegayi.vsidian.toggleViewMode')
     const readingView = await poll('阅读模式样式探针', async () => {
       const v = (await vscode.commands.executeCommand(CMD.viewState, uri, 0)) as ViewState | undefined
-      return v?.viewMode === 'reading' && v.cssProbe?.readingHeadingDecorationColor !== undefined ? v : undefined
+      return v?.viewMode === 'reading' && typeof v.cssProbe?.readingHeadingDecorationColor === 'string' ? v : undefined
     })
     assert(
       readingView.cssProbe!.readingHeadingDecorationColor === 'rgb(4, 5, 6)',
@@ -3617,8 +3618,12 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await openWithEditor('syntax.md')
     await waitSessionReady('syntax.md')
     const uri = wsUri('syntax.md').toString()
-    // live：视口内粗体/行内码/代码行（DOM 渲染限于视口，样例首屏含目标）
-    const live = await waitViewState('syntax.md', (v) => v.cssProbe?.liveStrongDecorationColor !== undefined && v.viewMode === 'live')
+    // 未挂载的目标回报 null；同一帧取齐计算色后再逐项断言，不等待特定颜色。
+    const live = await waitViewState('syntax.md', (v) =>
+      v.viewMode === 'live' &&
+      typeof v.cssProbe?.liveStrongDecorationColor === 'string' &&
+      typeof v.cssProbe.liveInlineCodeDecorationColor === 'string' &&
+      typeof v.cssProbe.liveHtmlCommentDecorationColor === 'string')
     assert(
       live.cssProbe!.liveStrongDecorationColor === 'rgb(7, 8, 9)',
       `live 粗体 span 应被片段命中 rgb(7, 8, 9)，实际 ${live.cssProbe!.liveStrongDecorationColor}`,
@@ -3635,7 +3640,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand('onegayi.vsidian.toggleViewMode')
     const reading = await poll('阅读模式样式探针', async () => {
       const v = (await vscode.commands.executeCommand(CMD.viewState, uri, 0)) as ViewState | undefined
-      return v?.viewMode === 'reading' && v.cssProbe?.readingStrongDecorationColor !== undefined ? v : undefined
+      return v?.viewMode === 'reading' && typeof v.cssProbe?.readingStrongDecorationColor === 'string' ? v : undefined
     })
     assert(
       reading.cssProbe!.readingStrongDecorationColor === 'rgb(16, 17, 18)',

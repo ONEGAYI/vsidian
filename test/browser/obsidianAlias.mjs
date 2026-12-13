@@ -77,9 +77,16 @@ try {
     assert.equal(strike?.alias, true, 'Obsidian 原名类 cm-strikethrough 应同元素命中')
   }
 
-  // reading 视图
-  await page.evaluate(() => window.setAliasMode('reading'))
-  await page.waitForTimeout(150)
+  // 宿主可能先读到切换时主动推送的 view.state，而非随后请求的快照。
+  // 直接检查第一份回报，避免再次请求掩盖正文挂载前的空探针。
+  const firstReading = await page.evaluate(() => {
+    const before = window.aliasSent().length
+    window.setAliasMode('reading')
+    const state = window.aliasSent().slice(before).find(m => m.kind === 'view.state')
+    return { mode: state?.viewMode, strong: state?.cssProbe?.readingStrongDecorationColor }
+  })
+  assert.deepEqual(firstReading, { mode: 'reading', strong: 'rgb(16, 17, 18)' },
+    '切换后的首份主动回报应采到当前阅读正文的 strong 样式')
   await checkView('reading', '切阅读')
 
   // 明暗主题：探针保持命中 + 高亮变量浅色分支取值变化（变量桥双主题分支）
