@@ -114,6 +114,8 @@ export class AddonHistoryCoordinator {
   /** 协调器创建前旧历史区的已撤深度（外部 undo 越过条目区底部时累计，
    *  redo 先消费旧区再回条目区——宿主栈序的精确镜像，防止指针错位） */
   private oldRegionDepth = 0
+  /** 尚在队列中等待的原生补完，仅同组同向的后续单步可沿用。 */
+  private queuedCompletion?: { op: 'undo' | 'redo'; group: HistoryGroup }
   /** 在途自驱组执行；只接受连续版本的同向回流。 */
   private selfDriven: { op: 'undo' | 'redo'; steps: number; absorbed: number } | null = null
 
@@ -188,6 +190,9 @@ export class AddonHistoryCoordinator {
       return
     }
     this.expectedNextVersion = change.version + 1
+    // 反向回流可能已经回到原端点，此时根本不会再触发补完。须在移动指针前
+    // 作废旧意图，不能只等下一次入队替换；新写入也会截断旧历史分支。
+    if (this.queuedCompletion?.op !== change.reason) this.queuedCompletion = undefined
     const driven = this.selfDriven && this.selfDriven.absorbed < this.selfDriven.steps ? this.selfDriven : null
     if (driven && change.reason !== driven.op) {
       this.markLost('unexpected document change during history group execution')
@@ -408,9 +413,14 @@ export class AddonHistoryCoordinator {
     if (groupId === undefined || this.planGroup(op).group !== groupId) {
       return
     }
+    if (this.queuedCompletion?.op === op && this.queuedCompletion.group === groupId) return
+    const intent = { op, group: groupId }
+    this.queuedCompletion = intent
     // 已排队的 Live 请求优先消费同段剩余步数。轮到原生补完时若已跨段，
     // 直接退出，既不占用前一请求的回流，也不多撤下一段。
     void this.ports.enqueueHistory(op, async run => {
+      if (this.queuedCompletion !== intent) return
+      this.queuedCompletion = undefined
       const plan = this.planGroup(op)
       if (plan.group === groupId) await this.runGroup(op, plan.steps, run)
     }).catch(err => this.markLost(`history queue failed: ${String(err)}`))

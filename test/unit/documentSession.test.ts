@@ -1582,7 +1582,7 @@ describe('来源编辑队列的读写边界', () => {
 })
 
 describe('history.request（撤销/重做转发到权威栈）', () => {
-  it.each(['undo', 'redo'] as const)('原生 %s 后的补完不占用排在前面的 Live 请求，二者共同完成当前段', async op => {
+  async function holdTypingHistory(op: 'undo' | 'redo') {
     const doc = new FakeDoc('P')
     const history: AddonHistoryCoordinator = new AddonHistoryCoordinator({
       originAt: () => undefined,
@@ -1591,6 +1591,7 @@ describe('history.request（撤销/重做转发到权威栈）', () => {
     let reason: 'undo' | 'redo' | undefined
     const groups: number[] = []
     const group = async (action: 'undo' | 'redo', steps: number) => {
+      reason = action
       groups.push(steps)
       for (let i = 0; i < steps; i++) {
         if (!history.canExecuteHistoryStep(action, steps - i, doc.version) || !await doc[action]()) {
@@ -1623,19 +1624,76 @@ describe('history.request（撤销/重做转发到权威栈）', () => {
     let release!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })
     const held = session.runAfterEdits(() => gate)
+    const native = async (action: 'undo' | 'redo') => {
+      reason = action
+      expect(await doc[action]()).toBe(true)
+    }
+    const drain = async () => {
+      release()
+      await held
+      await session.whenEditsSettled()
+    }
+    return { doc, history, request, native, groups, drain }
+  }
+
+  it.each(['undo', 'redo'] as const)('原生 %s 后的补完不占用排在前面的 Live 请求，二者共同完成当前段', async op => {
+    const { doc, history, request, native, groups, drain } = await holdTypingHistory(op)
     const live = request(op)
     try {
-      await doc[op]() // 原生单步先到；补完排在 Live 请求之后
+      await native(op) // 原生单步先到；补完排在 Live 请求之后
       await Promise.resolve()
     } finally {
-      release()
+      await drain()
     }
-    await Promise.all([held, live])
-    await session.whenEditsSettled()
+    await live
     expect(doc.content).toBe(op === 'undo' ? 'P' : 'Pabcd')
     expect(groups).toEqual([3])
     expect(history.lost).toBe(false)
     expect(history.planCompletion(op === 'undo' ? 'redo' : 'undo')).toEqual({ steps: 4 })
+  })
+
+  it.each(['undo', 'redo'] as const)('队列等待中原生 %s 已被反向操作抵消，不再重放整段', async op => {
+    const { doc, history, native, groups, drain } = await holdTypingHistory(op)
+    const before = doc.content
+    try {
+      await native(op)
+      await native(op === 'undo' ? 'redo' : 'undo')
+      expect(doc.content).toBe(before)
+    } finally {
+      await drain()
+    }
+    expect(doc.content).toBe(before)
+    expect(groups).toEqual([])
+    expect(history.lost).toBe(false)
+    expect(history.planCompletion(op)).toEqual({ steps: 4 })
+  })
+
+  it.each(['undo', 'redo'] as const)('原生 %s 连续两步后反向一步，只补最后方向剩余的一步', async op => {
+    const { doc, history, native, groups, drain } = await holdTypingHistory(op)
+    const before = doc.content
+    try {
+      await native(op)
+      await native(op)
+      await native(op === 'undo' ? 'redo' : 'undo')
+    } finally {
+      await drain()
+    }
+    expect(groups).toEqual([1])
+    expect(doc.content).toBe(before)
+    expect(history.lost).toBe(false)
+  })
+
+  it('同向原生撤销推进时，保留排队位置并重算剩余步数', async () => {
+    const { doc, history, native, groups, drain } = await holdTypingHistory('undo')
+    try {
+      await native('undo')
+      await native('undo')
+    } finally {
+      await drain()
+    }
+    expect(groups).toEqual([2])
+    expect(doc.content).toBe('P')
+    expect(history.lost).toBe(false)
   })
 
   it('源码 xy 合并为一次撤销后，Live 仍整段撤销 abc、保留 P；重做也按实际宿主单位', async () => {
