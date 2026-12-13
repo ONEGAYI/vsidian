@@ -14,17 +14,21 @@ export interface PermissionRequest {
   program?: string
 }
 
-export interface PermissionGrant extends PermissionRequest {
+interface CommittedGrant extends PermissionRequest {
   host: string
   kind: PermissionTarget
-  /** 仅用于识别尚在等待回执的新增程序授权，不参与权限匹配或页面展示。 */
-  batchId?: string
   tool?: string
   entryPath?: string
   /** 省略兼容 #794 的单篇图片记录；扩大后仍保留原始来源。 */
   scope?: PermissionScope
   workspace?: string
 }
+
+// 暂存项使用独立类型，旧版也会因 kind 不匹配而拒绝。批号只用于清理本次预存。
+export type PermissionGrant = CommittedGrant | (Omit<CommittedGrant, 'kind'> & {
+  kind: 'pending-program'
+  batchId: string
+})
 
 export interface PermissionChange {
   id: number
@@ -92,7 +96,7 @@ function inside(root: string, file: string): boolean {
   return !!rel && !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep)
 }
 
-function validRecord(r: PermissionGrant): boolean {
+function validRecord(r: PermissionGrant): r is CommittedGrant {
   if (!r || typeof r.consumer !== 'string' || !r.consumer || unsafePermissionText.test(r.consumer) ||
       !validPath(r.source) || !validPath(r.target)) return false
   if (r.operation === 'read' ? r.kind !== 'file' && r.kind !== 'directory'
@@ -104,16 +108,15 @@ function validRecord(r: PermissionGrant): boolean {
   }
 }
 
-function recordKey(r: PermissionGrant): string {
+function recordKey(r: CommittedGrant): string {
   return JSON.stringify([r.consumer, r.operation, r.source, r.scope ?? 'note', r.workspace, r.kind, r.target, r.program])
 }
 
 /** 本机权限表。记录号在本次激活内不复用，晚到的 UI 操作无法指向一条新权限。
  * 读取和执行独立匹配；一次性操作从不经过持久化接口。 */
 export class PermissionService {
-  private readonly records = new Map<number, PermissionGrant>()
+  private readonly records = new Map<number, CommittedGrant>()
   private readonly revoking = new Set<number>()
-  private readonly failedRollbacks = new Set<string>()
   private readonly listeners = new Set<(change: PermissionChange) => void>()
   private seq = 0
   private writes = Promise.resolve()
@@ -135,13 +138,12 @@ export class PermissionService {
     const stored = this.store.read()
     if (this.observed === stored) return
     this.observed = stored
-    const fresh = new Map<string, PermissionGrant>()
+    const fresh = new Map<string, CommittedGrant>()
     for (const r of Array.isArray(stored) ? stored : []) {
       if (r?.host !== this.host || !validRecord(r)) continue
-      if (r.batchId && this.failedRollbacks.has(r.batchId)) continue
       fresh.set(recordKey(r), r)
     }
-    const removed: [number, PermissionGrant][] = []
+    const removed: [number, CommittedGrant][] = []
     for (const [id, record] of this.records) {
       if (fresh.delete(recordKey(record))) continue
       this.records.delete(id)
@@ -166,7 +168,7 @@ export class PermissionService {
     return createHmac('sha256', this.host).update(JSON.stringify(['renderer.v1', consumer, path.normalize(source), ...identity])).digest('hex')
   }
 
-  private changed(id: number, record: PermissionGrant, revoked = false): void {
+  private changed(id: number, record: CommittedGrant, revoked = false): void {
     const { consumer, operation } = record
     for (const listener of this.listeners) listener({
       id, consumer, operation, revoked, affects: request => this.matches(record, request),
@@ -181,7 +183,7 @@ export class PermissionService {
     }
   }
 
-  private matches(r: PermissionGrant, request: PermissionRequest): boolean {
+  private matches(r: CommittedGrant, request: PermissionRequest): boolean {
     if (r.operation !== request.operation || r.consumer !== request.consumer || r.program !== request.program) return false
     if (r.kind === 'directory' ? !inside(r.target, request.target) : r.target !== request.target) return false
     switch (r.scope) {
@@ -192,7 +194,7 @@ export class PermissionService {
     }
   }
 
-  private row(id: number, r: PermissionGrant): PermissionRow {
+  private row(id: number, r: CommittedGrant): PermissionRow {
     const { consumer, operation, source, target, kind, scope = 'note' } = r
     const scopePath = scope === 'note' ? source : scope === 'directory' ? path.dirname(source)
       : scope === 'workspace' ? r.workspace : undefined
@@ -226,8 +228,8 @@ export class PermissionService {
     return result
   }
 
-  private async save(changes: ReadonlyMap<number, PermissionGrant | undefined>,
-    approval?: { batchId: string; current: () => boolean }): Promise<void> {
+  private async save(changes: ReadonlyMap<number, CommittedGrant | undefined>,
+    approve?: () => boolean): Promise<void> {
     const others = this.store.read().filter(item => item?.host !== this.host)
     const records = new Map(this.records)
     for (const [id, next] of changes) {
@@ -237,20 +239,22 @@ export class PermissionService {
     const snapshot = [...others, ...records.values()]
     this.saving = true
     try {
-      await this.store.write(snapshot)
-      // 存储不可中止。回执后、发布前同步复核；清理期间仍处于 saving，页面和执行器均看不到候选记录。
-      if (approval && !approval.current()) {
-        const { batchId } = approval
-        // 另一窗口可能已撤销、重新批准同一程序，或改写了其他授权。只从最新快照剔除本批。
+      if (approve) {
+        const batchId = randomUUID()
+        const added = [...changes.values()].filter((item): item is CommittedGrant => !!item)
+        const pending: PermissionGrant[] = added.map(item => ({ ...item, kind: 'pending-program', batchId }))
+        await this.store.write([...others, ...this.records.values(), ...pending])
+        // 预存回执前，任何窗口都不能使用候选授权。回执后从最新快照移除本批暂存项，
+        // 不恢复旧快照。取消或批次被替换时不提交，即使清理失败也只会留下不可用的暂存项。
         const latest = this.store.read()
-        const kept = latest.filter(item => item?.host !== this.host || item.batchId !== batchId)
-        if (kept.length !== latest.length) {
-          this.failedRollbacks.add(batchId)
-          await this.store.write(kept)
-          this.failedRollbacks.delete(batchId)
+        const kept = latest.filter(item => item?.host !== this.host || item.kind !== 'pending-program' || item.batchId !== batchId)
+        if (latest.length - kept.length !== added.length || !approve()) {
+          if (kept.length !== latest.length) await this.store.write(kept)
+          return
         }
-        return
-      }
+        // 复核通过后同步发起唯一一次整批生效写入。只提交本地已核实的程序，不信任回读的字段。
+        await this.store.write([...kept, ...added])
+      } else await this.store.write(snapshot)
       this.observed = snapshot
       this.records.clear()
       for (const [id, record] of records) this.records.set(id, record)
@@ -280,13 +284,13 @@ export class PermissionService {
     return (await this.grantAll([request], kind, current, scope))?.[0]
   }
 
-  /** 一次确认对应一次写入。全部记录可见后才逐项通知，仍按各自身份匹配和撤销。 */
+  /** 一次确认对应一次整批生效。全部记录可见后才逐项通知，仍按各自身份匹配和撤销。 */
   grantAll(requests: readonly (PermissionRequest & Pick<PermissionGrant, 'tool' | 'entryPath'>)[],
     kind: PermissionTarget, current: () => boolean,
     scope: 'note' | 'directory' | 'workspace'): Promise<number[] | undefined> {
     const pending = requests.map(request => {
       const { consumer, operation, source, target } = request
-      const grant: PermissionGrant = { host: this.host, consumer, operation, source, kind,
+      const grant: CommittedGrant = { host: this.host, consumer, operation, source, kind,
         target: kind === 'directory' ? path.dirname(target) : target }
       if (kind === 'program') {
         grant.program = request.program
@@ -298,8 +302,7 @@ export class PermissionService {
       return { request, grant }
     })
     return this.write(async () => {
-      const approval = kind === 'program' ? { batchId: randomUUID(), current } : undefined
-      const changes = new Map<number, PermissionGrant>()
+      const changes = new Map<number, CommittedGrant>()
       const ids: number[] = []
       for (const { request, grant } of pending) {
         if (!validRecord(grant) || !validPath(request.target)) return
@@ -308,13 +311,12 @@ export class PermissionService {
         if (existing !== undefined) ids.push(existing)
         else {
           const id = ++this.seq
-          if (approval) grant.batchId = approval.batchId
           changes.set(id, grant)
           ids.push(id)
         }
       }
       if (!current()) return
-      if (changes.size) await this.save(changes, approval)
+      if (changes.size) await this.save(changes, kind === 'program' ? current : undefined)
       for (const [id, grant] of changes) if (this.records.get(id) !== grant) return
       for (const [id, grant] of changes) this.changed(id, grant)
       return ids
@@ -324,7 +326,7 @@ export class PermissionService {
   /** 不信任页面拼出的组，也不让一次操作触及页面快照之外的新记录。 */
   private selection(ids: number | readonly number[]) {
     this.refresh()
-    const selected = new Map<number, PermissionGrant>()
+    const selected = new Map<number, CommittedGrant>()
     let key: string | undefined
     for (const id of typeof ids === 'number' ? [ids] : ids) {
       const record = this.records.get(id)
@@ -341,13 +343,11 @@ export class PermissionService {
     confirm: (next: PermissionRow, targets: readonly string[]) => PromiseLike<boolean>): Promise<boolean> {
     const selected = this.selection(ids)
     if (!selected) return false
-    const changes = new Map<number, PermissionGrant>()
+    const changes = new Map<number, CommittedGrant>()
     for (const [id, record] of selected) {
       if (!this.row(id, record).options.includes(scope)) return false
       const workspace = scope === 'workspace' ? this.workspaceOf(record.source) : undefined
       const next = { ...record, scope, workspace }
-      // 单独确认过的新范围不再归原始授权事务所有。
-      delete next.batchId
       if (!validRecord(next)) return false
       changes.set(id, next)
     }

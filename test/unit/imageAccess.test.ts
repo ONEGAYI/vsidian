@@ -307,7 +307,7 @@ describe('只为真实来源本轮装载或按当前笔记记住许可（#794）
     expect(a.find(request)).toBeUndefined()
     expect(a.find(second)).toBeDefined()
   })
-  it('#827 回收写入失败时本窗口也不得激活失效授权，后续成功写入清除残留', async () => {
+  it('#827 回收写入失败时当前窗口和重开后的实例都不能激活失效授权，后续成功写入清除残留', async () => {
     const service = permissions()
     const request = { consumer: 'addon:demo', operation: 'execute', source, target, program: 'draw' } as const
     const changed = vi.fn()
@@ -320,9 +320,40 @@ describe('只为真实来源本轮装载或按当前笔记记住许可（#794）
     await expect(service.grant(request, 'program', () => current)).rejects.toThrow('cleanup failed')
     expect(service.list()).toEqual([])
     expect(changed).not.toHaveBeenCalled()
+    const reopened = permissions()
+    expect(reopened.list()).toEqual([])
+    expect(reopened.find(request)).toBeUndefined()
+    expect(reopened.compilationRoot(request)).toBeUndefined()
     await service.grant({ ...request, program: 'other' }, 'program')
     expect(permissions().find(request)).toBeUndefined()
     expect(records).toHaveLength(1)
+  })
+  it('#827 预存后提交失败：重开保留旧许可而不接受暂存项，重新申请可以正常提交整批', async () => {
+    const read = { consumer: 'builtin.image', operation: 'read', source, target } as const
+    const prior = { consumer: 'addon:demo', operation: 'execute', source, target, program: 'prior' } as const
+    const requests = ['a', 'b'].map(program => ({ ...prior, program, target: target + program }))
+    const service = permissions()
+    await service.grant(read, 'file')
+    await service.grant(prior, 'program')
+    const notify = vi.fn()
+    service.onChange(notify)
+    store.write.mockImplementationOnce(async snapshot => {
+      records = structuredClone(snapshot)
+      expect(permissions().list()).toHaveLength(2)
+    }).mockRejectedValueOnce(new Error('commit failed'))
+    await expect(service.grantAll(requests, 'program', () => true, 'directory')).rejects.toThrow('commit failed')
+    expect(notify).not.toHaveBeenCalled()
+    const b = permissions()
+    expect(b.find(read)).toBeDefined()
+    expect(b.find(prior)).toBeDefined()
+    for (const request of requests) {
+      expect(b.find(request)).toBeUndefined()
+      expect(b.compilationRoot(request)).toBeUndefined()
+    }
+    expect(await b.grantAll(requests, 'program', () => true, 'directory')).toHaveLength(2)
+    const reopened = permissions()
+    expect(reopened.list()).toHaveLength(4)
+    for (const request of requests) expect(reopened.compilationRoot(request)).toBe(path.dirname(source))
   })
   it('#827 迟到的授权回执只回收本批新增项，不复活并发撤销或误删同目标重新授权', async () => {
     let value: unknown = []
@@ -350,8 +381,9 @@ describe('只为真实来源本轮装载或按当前笔记记住许可（#794）
     hold = false
     current = false
     const b = open()
+    expect(b.find(draw)).toBeUndefined()
+    expect(b.find(convert)).toBeUndefined()
     await b.revoke(b.find(read)!)
-    await b.revoke(b.find(draw)!)
     await b.grant(draw, 'program')
     await open('other').grant(read, 'file')
     release()

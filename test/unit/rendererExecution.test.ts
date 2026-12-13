@@ -159,7 +159,13 @@ describe('#802 权限、绑定和受限窗口', () => {
     expect(new PermissionService('local', store, () => workspace).list()).toHaveLength(count)
     expect(changes).toEqual(count ? [2, 2] : [])
     expect(runner).toHaveBeenCalledTimes(count ? 1 : 0)
-    if (count) expect(store.write).toHaveBeenCalledTimes(1)
+    if (count) {
+      // 一次确认、一次整批生效。预存回执前，即使别的窗口读到副本也没有执行权。
+      expect(choose).toHaveBeenCalledTimes(1)
+      const visible = store.write.mock.calls.map(([snapshot]) =>
+        new PermissionService('local', { ...store, read: () => structuredClone(snapshot) }, () => workspace).list().length)
+      expect(visible).toEqual([0, 2])
+    }
   })
   it('任意多步任务只确认一次，重复程序按首次出现去重；取消整链不启动，单文件没有工作区选项', async () => {
     choose.mockResolvedValueOnce(undefined)
