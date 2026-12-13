@@ -835,6 +835,7 @@ interface ViewState {
     visibleLineNumbers?: string[]
     tableFallbackWarningLines?: string[]
     headingFold?: PaintProbe['headingFold']
+    footnotes?: PaintProbe['footnotes']
     gitGutter?: PaintProbe['gitGutter']
     darkTheme: boolean
     caretColor: string | null
@@ -1562,6 +1563,7 @@ async function waitViewState(
         html: paint?.['html'],
         docStyle: paint?.['docStyle'],
         workspaceFiles: paint?.['workspaceFiles'],
+        footnotes: paint?.['footnotes'],
         gitGutter: paint?.['gitGutter'],
         sidebar: s['sidebar'],
         hoverPopupPaint: paint?.['hoverPopup'],
@@ -3576,6 +3578,32 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(reading.readingSyntax!.taskCheckboxes === 2, `阅读侧围栏内伪任务被误判：${reading.readingSyntax!.taskCheckboxes}`)
   }],
 
+  ['脚注：双视图编号可命中，跳转控件可见；插入引用和定义一步撤销', async () => {
+    const name = 'footnotes.md'
+    await openWithEditor(name)
+    await waitSessionReady(name)
+    const uri = wsUri(name).toString()
+    for (const mode of ['live', 'reading']) {
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.mode.set', mode })
+      const state = await waitViewState(name, v => v.viewMode === mode && v.paint?.footnotes?.labels === '1,1,2')
+      const paint = state.paint!.footnotes!
+      assert(paint.raised && paint.tinted, mode + ' 脚注应为带底色的小上标')
+      assert(paint.backs === 2 + Number(mode === 'reading'), mode + ' 回跳控件应逐次可命中')
+    }
+    const session = await vscode.commands.executeCommand(CMD.sessionState, uri) as SessionState
+    assert(session.appliedEdits === 0, '脚注呈现不得写文档')
+    const doc = await vscode.workspace.openTextDocument(wsUri(name))
+    const original = doc.getText()
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.mode.set', mode: 'live' })
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.locate', offset: 1 })
+    await waitViewState(name, v => v.viewMode === 'live' && v.selectionOffset === 1)
+    await vscode.commands.executeCommand('onegayi.vsidian.footnote.insert')
+    const expected = original.slice(0, 1) + '[^1]' + original.slice(1) + '\n[^1]: '
+    await waitViewState(name, v => v.text === expected && doc.getText() === expected && v.selectionOffset === expected.length)
+    await vscode.commands.executeCommand('undo')
+    await waitViewState(name, v => v.text === original && doc.getText() === original)
+  }],
+
   ['未支持语法局部源码降级：保留文本、无整篇重写、HTML 不执行（#8）', async () => {
     await openWithEditor('syntax.md')
     await waitSessionReady('syntax.md')
@@ -3583,15 +3611,14 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const doc = await vscode.workspace.openTextDocument(wsUri('syntax.md'))
     const disk = doc.getText()
     const live = await waitViewState('syntax.md', (v) => (v.liveSyntax?.headingLines ?? 0) === 3)
-    // 脚注 [^1] 与原始 HTML 在 live 侧无任何装饰（不产生 span/隐藏）
-    // ——liveSyntax 计数不含脚注/HTML 语法（其只按普通段落装饰为 0 类）
+    // 未定义的脚注保持原文。
     assert(live.text.includes('脚注 [^1] 文本'), '脚注文本保留')
     await vscode.commands.executeCommand('onegayi.vsidian.toggleViewMode')
     const reading = await poll('阅读模式读取', async () => {
       const v = (await vscode.commands.executeCommand(CMD.viewState, uri, 0)) as ViewState | undefined
       return v?.viewMode === 'reading' && v.readingSyntax !== undefined ? v : undefined
     })
-    // 脚注按普通段落渲染（保留文本）；原始 HTML 被转义为纯文本（无脚本元素）
+    // 未定义的脚注按普通段落渲染；原始 HTML 不执行。
     assert(reading.text === disk, '阅读渲染不得改写文档文本（无整篇格式化重写）')
     const st = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
     assert(st.appliedEdits === 0, '源码降级不产生写回')

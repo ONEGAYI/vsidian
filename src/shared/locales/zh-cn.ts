@@ -1608,6 +1608,13 @@ export const zhCn: Record<MessageKey, string> = {
   'calloutfold.fold': '折叠此 Callout',
   'calloutfold.unfold': '展开此 Callout',
   // ---- #656（T05）Callout 源文操作：命令标题与三级类型菜单文案 ----
+  'footnote.jump': '转到脚注 {number}',
+  'footnote.back': '返回引用 {target}',
+  'footnote.edit': '编辑行内脚注 {number}',
+  'command.footnote.delete.title': '删除脚注和引用',
+  'footnote.new': '新建脚注',
+  'command.footnote.insert.title': '插入脚注',
+  'contextMenu.footnote': '脚注',
   'command.callout.insert.title': '插入／转换 Callout',
   'command.callout.changeType.title': '修改当前 Callout 类型',
   'contextMenu.insertCallout': 'Callout',

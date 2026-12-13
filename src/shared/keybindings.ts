@@ -291,6 +291,8 @@ export const UI_OPERATIONS = [
   // 最内层时等价改类型 note（幂等零编辑），不再包一层（规格 §6.1）。Live
   // 写操作（结构敏感区静默沿安全矩阵），默认不占键位——三级菜单是主入口，
   // 键位留给用户按需绑定（评估记录见 docs/specs/keybindings.md）
+  { id: 'footnoteDelete', command: 'onegayi.vsidian.footnote.delete', titleKey: 'command.footnote.delete.title', mode: 'live', writes: true, defaults: [] },
+  { id: 'footnoteInsert', command: 'onegayi.vsidian.footnote.insert', titleKey: 'command.footnote.insert.title', mode: 'live', writes: true, defaults: [] },
   { id: 'calloutInsert', command: 'onegayi.vsidian.callout.insert', titleKey: 'command.callout.insert.title', mode: 'live', writes: true, defaults: [] },
   // #656（Callout T05）「修改当前 callout 类型」：焦点光标最内层 callout
   // 经宿主输入框（showInputBox 现有输入框架）改写类型标识（保留标题／

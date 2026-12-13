@@ -19,6 +19,7 @@
 // - 类名映射 Obsidian 同款选择器，见 docs/design/obsidian-selector-map.md
 import { nativeHtmlSourceAttr, nativeHtmlTextPrefix, splitReadingBlocks, type ReadingBlock } from './readingBlocks'
 import { bindReadingCodeContext } from './readingCodeCard'
+import { readingBlockKey } from './readingViewport'
 import { applyObsidianDomAlias } from '../shared/obsidianAlias'
 import { convertTaskItems, sanitizeReadingDom } from './readingMarkdown'
 import { htmlBlockRenderHtml } from './htmlSanitize'
@@ -209,6 +210,7 @@ export function createReadingBlockElement(
   if (block.htmlAlign !== undefined) el.setAttribute('align', block.htmlAlign)
   el.dataset['vsidianSrcStart'] = String(block.start)
   el.dataset['vsidianSrcEnd'] = String(block.end)
+  if (block.footnotePage) el.dataset.vsidianFootnoteKey = String(readingBlockKey(block))
   if (docScope !== undefined) {
     el.dataset['vsidianDocScope'] = docScope
   }

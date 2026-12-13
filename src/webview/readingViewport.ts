@@ -41,8 +41,14 @@ export const HEADING_HEIGHT_SCALES: Record<number, number> = {
 /** 块级垂直间距估计（px）：块底 margin 0.75em + 标题额外上下 margin */
 const MARGIN_PX = { block: 12, heading: 24, code: 16 } as const
 
+/** 内部顺序键只用于展示块缓存和线性选区。脚注分片始终排在 EOF，不能拿此键作源坐标。 */
+export function readingBlockKey(block: ReadingBlock): number {
+  return block.start + (block.footnotePage?.index ?? 0)
+}
+
 /** 块内行数（LF 计数 + 1；块源区间取自全文 text） */
 export function blockLineCount(block: ReadingBlock, text: string): number {
+  if (block.footnotePage) return block.footnotePage.rows
   const slice = text.slice(block.start, block.end)
   let lines = 1
   for (let i = 0; i < slice.length; i++) {

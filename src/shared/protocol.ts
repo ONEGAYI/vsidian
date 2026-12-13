@@ -3175,6 +3175,7 @@ export interface GitGutterPaintProbe {
 }
 
 export interface PaintProbe {
+  footnotes?: { labels: string; raised: boolean; tinted: boolean; backs: number }
   imageAccess?: { count: number; file: string; reason: string; button: string; manage: string; background: string; widths: number[] }
   /** 主 Live 装订线的真实尺寸、计算样式与视口内命中（不枚举隐藏源码行）。 */
   gitGutter?: GitGutterPaintProbe

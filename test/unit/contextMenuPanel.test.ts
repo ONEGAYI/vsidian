@@ -535,6 +535,36 @@ describe('格式命令与插入表格（复用快速操作条执行路径）', (
     expect(h.sent.filter((m) => m.kind === 'edit.request')).toHaveLength(1)
   })
 
+  it.each(['$x$', '`x`', '```\nx\n```', '$$\nx\n$$', '---\na:\n  sub: x\n---\n正文', '[^a]: x'])(
+    '无编号的上下文不插入孤立定义：%s', (doc) => {
+      const h = makeBridge()
+      const { c } = mountPanel(h, doc)
+      const view = c.getView()!
+      view.dispatch({ selection: { anchor: doc.indexOf('x') + 1 } })
+      expect(view.state.selection.main.head).toBe(doc.indexOf('x') + 1)
+      c.handleHostMessage({ kind: 'ui.command', op: 'footnoteInsert' })
+      expect(view.state.doc.toString()).toBe(doc)
+      expect(h.sent.filter(m => m.kind === 'edit.request')).toHaveLength(0)
+    })
+
+  it('脚注插在命中处且避开已有标签，一次写回；重复引用只在最后一次移除定义', () => {
+    const h = makeBridge()
+    const doc = '甲[^1]乙[^1]丙\n\n[^1]: 说明\n  续行'
+    const { c } = mountPanel(h, doc)
+    const view = c.getView()!
+    const click = (pos: number, command: string) => {
+      c.handleHostMessage({ kind: 'contextMenu.test.contextMenu', pos })
+      c.handleHostMessage({ kind: 'contextMenu.test.menuClick', command })
+    }
+    click(6, 'footnoteInsert')
+    expect(view.state.doc.toString()).toBe('甲[^1]乙[^2][^1]丙\n\n[^1]: 说明\n  续行\n\n[^2]: ')
+    expect(h.sent.filter(m => m.kind === 'edit.request')).toHaveLength(1)
+    click(2, 'footnoteDelete')
+    expect(view.state.doc.toString()).toBe('甲乙[^2][^1]丙\n\n[^1]: 说明\n  续行\n\n[^2]: ')
+    click(7, 'footnoteDelete')
+    expect(view.state.doc.toString()).toBe('甲乙[^2]丙\n\n[^2]: ')
+  })
+
   it('menuClick insertTable：与快速操作条建表同源入口（光标处建表写回）', () => {
     const h = makeBridge()
     const doc = '正文一行\n'

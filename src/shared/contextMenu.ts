@@ -183,6 +183,8 @@ export interface MenuContextSnapshot {
   graphic?: GraphicMenuHit
   /** callout 命中负载（#656/T05；仅 zone='normal'） */
   callout?: CalloutMenuHit
+  footnote?: boolean
+  canInsertFootnote?: boolean
 }
 
 /** 上下文谓词（纯函数；输入只认 MenuContextSnapshot） */
@@ -286,7 +288,7 @@ export const CONTEXT_MENU_ICON_KEYS = [
   // #438 图形专属簇新登记（资产生成与 CSS 接线归图标票 #441——渲染层
   // 无规则时留空降级，资产后补即生效）
   'popupPreview', 'exportSvg', 'exportPng',
-  // 备用（项不做，显式记账）
+  // media 备用，脚注与 Callout 已接线
   'media', 'footnote', 'callout',
   // #437 表格专属簇（资产归 #441 后补；渲染层无规则时留空降级）
   'insertRowAbove', 'insertRowBelow', 'insertColumnLeft', 'insertColumnRight',
@@ -402,6 +404,8 @@ const calloutTypeChildren: readonly MenuItemDescriptor[] = [
 
 /** 插入子项（簇 2.3；表格与快速操作条建表同源入口 command=insertTable） */
 const insertChildren: readonly MenuItemDescriptor[] = [
+  { id: 'insertFootnote', group: 'blockFormat', order: -1, command: 'footnoteInsert', labelKey: 'contextMenu.footnote', iconKey: 'footnote',
+    enable: (ctx: MenuContextSnapshot) => enabledOutsideStructure(ctx) && ctx.canInsertFootnote !== false },
   { id: 'insertTable', group: 'blockFormat', order: 0, command: 'insertTable', labelKey: 'format.insertTable', iconKey: 'table', enable: enabledOutsideStructure },
   { id: 'horizontalRule', group: 'blockFormat', order: 1, command: 'horizontalRule', labelKey: 'format.horizontalRule', iconKey: 'horizontalRule', enable: enabledOutsideStructure },
   { id: 'codeBlock', group: 'blockFormat', order: 2, command: 'codeBlock', labelKey: 'format.codeBlock', iconKey: 'codeBlock', enable: enabledOutsideStructure },
@@ -489,6 +493,7 @@ export const CONTEXT_MENU_ITEMS = [
   { id: 'paste', group: 'clipboard', order: 2, command: 'paste', labelKey: 'contextMenu.paste', iconKey: 'paste' },
   { id: 'pastePlain', group: 'clipboard', order: 3, command: 'pastePlain', labelKey: 'contextMenu.pastePlain', iconKey: 'pastePlain' },
   { id: 'selectAll', group: 'clipboard', order: 4, command: 'selectAll', labelKey: 'contextMenu.selectAll', iconKey: 'selectAll' },
+  { id: 'footnoteDelete', group: 'clipboard', order: 5, command: 'footnoteDelete', labelKey: 'command.footnote.delete.title', iconKey: 'footnote', danger: true, when: (ctx: MenuContextSnapshot) => ctx.footnote === true },
 ] as const satisfies readonly MenuItemDescriptor[]
 
 // ---- 覆写层（模块私有 Map + 访问器；内置 = 第一个注册者，无第二套渲染路径）----

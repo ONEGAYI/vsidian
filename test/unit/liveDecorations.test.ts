@@ -8,7 +8,7 @@
 //   受影响行（键入不遍历全文）；结构编辑（围栏开闭等）按需扩展重建范围
 // - 增量结果与全量重建对拍一致（固定编辑序列，RangeSet.eq）
 // - 间接装饰（ViewPlugin 纯数据输入）：视口内标题行强调与活动提示
-// - 未支持语法（脚注等）保留原文：无装饰即局部源码降级，不触发整篇重写
+// - 未定义的脚注保留原文：无装饰即局部源码降级，不触发整篇重写
 // 依据：docs/adr/0005-viewport-rendering.md、docs/specs/mvp.md「MVP 性能契约」。
 import { describe, it, expect, vi } from 'vitest'
 import { EditorSelection, EditorState, RangeSet, Text, type Transaction } from '@codemirror/state'
@@ -258,7 +258,7 @@ describe('buildLivePreviewDecorations：全量构建（树驱动语义）', () =
     expect(coveredTexts(set, LIVE_CLASS_NAMES.hrLine, FULL_DOC)).toEqual(['---'])
   })
 
-  it('未支持语法（脚注）保留原文：无装饰、无改写', () => {
+  it('未定义脚注保留原文：无装饰、无改写', () => {
     const c = byClass(set)
     const footnotePos = FULL_DOC.indexOf('[^1]')
     // 脚注区间内不存在任何隐藏/替换（源码原样呈现）

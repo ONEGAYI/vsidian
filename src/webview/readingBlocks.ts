@@ -18,9 +18,12 @@
 //   语义一致的边界）
 // - 大围栏按行细分：超过 FENCE_CHUNK_LINES 行的围栏按块切分为多个挂载
 //   单位（#7「超大单块」限制的缓解；细分后仍按 #7 机制挂载/回收）
-// - 未支持语法（脚注 [^1]、定义列表等）由 markdown-it 按普通段落文本
+// - 未定义的脚注及未支持语法（定义列表等）由 markdown-it 按普通段落文本
 //   渲染——保留原文的局部源码降级，不触发整篇改写
-import { frontmatterRange, markdownTreeParser, type SourceRange } from '../shared/markdownDoc'
+import { Text } from '@codemirror/state'
+import { frontmatterRange, markdownTreeParser, parsedQuoteMarks, type SourceRange } from '../shared/markdownDoc'
+import { indexFootnotes, type Footnote } from '../shared/footnotes'
+import { scanMathRanges } from '../shared/math'
 import { classifyHtmlDivBlock, htmlDivWrappersOf, isPureStyleHtmlBlock, nativeHtmlContentTokens, pairedHtmlBoundaryPlan, standaloneHtmlDivTag, topLevelHtmlBlockSpansOfTree, type PairedHtmlBlock } from '../shared/htmlBlock'
 import { htmlBlockRenderHtml } from './htmlSanitize'
 import { maskCodeSpanPipes, quoteTableRowsDegraded } from '../shared/tableCells'
@@ -49,6 +52,7 @@ export type ReadingBlockKind =
   | 'frontmatter'
   | 'heading'
   | 'paragraph'
+  | 'footnotes'
   | 'list'
   | 'blockquote'
   | 'code-block'
@@ -95,6 +99,8 @@ export interface ReadingBlock {
   references?: ReadonlySet<string>
   /** 渲染器接受且隐藏的引用定义区间；同名非法定义不在其中。 */
   referenceDefinitions?: readonly { from: number; to: number }[]
+  /** 文末所有分片的真实源码锚点都是 EOF；index 仅区分展示顺序，绝不写回源码。 */
+  footnotePage?: { index: number; first: number; last: number; rows: number }
   /** 分片上下文：完整围栏界限、本片正文首字符（全文坐标）与是否最后一片。 */
   codeContext?: { fence: ReadingCodeFence; from: number; last: boolean }
 }
@@ -349,10 +355,10 @@ function readingOmissions() {
   const points: Array<{ offset: number; removed: number }> = []
   let removed = 0
   return {
-    add(from: number, to: number) {
+    add(from: number, to: number, replacementLength = 0) {
       if (from === to) return
-      const offset = from - removed
-      removed += to - from
+      const offset = from - removed + replacementLength
+      removed += to - from - replacementLength
       points.push({ offset, removed })
     },
     sourceAt(offset: number): number {
@@ -366,6 +372,92 @@ function readingOmissions() {
       return offset + (points[lo - 1]?.removed ?? 0)
     },
   }
+}
+
+/** 定义迁至文末，但原位保留换行。行内注可能含链接、代码和表格管道，
+ * 在分块前一次替换成文档私有的槽，表格格界经 sourceAt 反投真实位置。 */
+function prepareFootnotes(text: string, lines: string[], bodyStart: number, env: ReadingRenderEnv) {
+  const offsets = readingOmissions()
+  const body = text.slice(bodyStart)
+  if (!/\[\^|\^\[/.test(body)) return { body, offsets, notes: [] }
+  const tree = markdownTreeParser.parse(text)
+  const math = scanMathRanges(lines, 0, undefined, parsedQuoteMarks(tree)).filter(hit =>
+    text.indexOf('\n', hit.from) >= 0 && text.indexOf('\n', hit.from) < hit.to)
+  const { definitions, refs, notes } = indexFootnotes(Text.of(lines), tree, frontmatterRange(text), math)
+  let prefix = '[\ue001'
+  while (body.includes(prefix)) prefix += '\ue001'
+  const buttons: string[] = []
+  env.footnotes = { prefix, buttons }
+  let source = '', cursor = bodyStart
+  for (const span of [...definitions, ...refs].sort((a, b) => a.from - b.from)) {
+    source += text.slice(cursor, span.from)
+    if ('note' in span) {
+      const { number, body } = span.note
+      const label = escapeHtml(t('footnote.jump', { number }))
+      const slot = prefix + buttons.length + ']'
+      buttons.push(`<button type="button" class="vsidian-footnote-ref" data-vsidian-footnote-ref="${span.from}" data-vsidian-footnote-number="${number}" aria-label="${label}" data-tooltip="${escapeHtml(body)}">${number}</button>`)
+      source += slot
+      offsets.add(span.from - bodyStart, span.to - bodyStart, slot.length)
+    } else {
+      const breaks = text.slice(span.from, span.to).match(/\n/g)?.length ?? 0
+      source += '\n'.repeat(breaks)
+      offsets.add(span.from - bodyStart, span.to - bodyStart, breaks)
+    }
+    cursor = span.to
+  }
+  return { body: source + text.slice(cursor), offsets, notes }
+}
+
+/** 悬停只保留排版，不挂载资源、交互控件或来自文档的属性。 */
+export function footnotePreview(value: string): DocumentFragment {
+  const template = document.createElement('template')
+  template.innerHTML = md.renderInline(stripHtmlComments(value))
+  for (const el of Array.from(template.content.querySelectorAll('*')).reverse()) {
+    if (el.tagName === 'IMG') el.replaceWith(el.getAttribute('alt') ?? '')
+    else if (/^(STRONG|EM|S|CODE|MARK|BR|SUP|SUB)$/.test(el.tagName)) {
+      for (const attr of el.getAttributeNames()) el.removeAttribute(attr)
+    } else el.replaceWith(...el.childNodes)
+  }
+  return template.content
+}
+
+function footnoteBacklink(note: Footnote, index: number): string {
+  const repeated = note.references.length > 1
+  const target = repeated ? `${note.number}.${index + 1}` : String(note.number)
+  const label = escapeHtml(t('footnote.back', { target }))
+  return `<button type="button" class="vsidian-footnote-back" data-vsidian-footnote-back="${note.references[index]!.from}" aria-label="${label}" data-tooltip="${label}">↩${repeated ? `<sup>${index + 1}</sup>` : ''}</button>`
+}
+
+/** 按回链而非定义数切片，一条注释被引用上千次时也不整组挂载。 */
+const FOOTNOTE_PAGE_SIZE = 24
+function appendFootnotes(blocks: ReadingBlock[], notes: Footnote[], eof: number, env: ReadingRenderEnv): void {
+  let index = 0, first = 0, last = 0, links = 0
+  const items: string[] = []
+  const flush = () => {
+    if (!items.length) return
+    blocks.push({
+      kind: 'footnotes', start: eof, end: eof,
+      footnotePage: { index: index++, first, last, rows: items.length },
+      html: `<ol class="vsidian-footnotes" start="${first}">${items.join('')}</ol>`,
+    })
+    items.length = links = 0
+  }
+  for (const note of notes) {
+    for (let i = 0; i < note.references.length;) {
+      if (links === FOOTNOTE_PAGE_SIZE) flush()
+      if (!items.length) first = note.number
+      last = note.number
+      const opening = i === 0
+        ? `<li tabindex="-1" data-vsidian-footnote-item="${note.number}">${md.renderInline(stripHtmlComments(note.body), { references: env.references } as Env)}`
+        : '<li class="vsidian-footnote-continuation">'
+      const count = Math.min(FOOTNOTE_PAGE_SIZE - links, note.references.length - i)
+      const back = Array.from({ length: count }, (_, k) => footnoteBacklink(note, i + k))
+      items.push(`${opening} ${back.join(' ')}</li>`)
+      i += count
+      links += count
+    }
+  }
+  flush()
 }
 
 /** body 切分：baseLine 为 body 首行的 0 基行号（token.map 加该基值） */
@@ -400,9 +492,10 @@ function splitBody(
   }
   // 剥离注释和块 ID 保留行号，但会缩短行内偏移；表格格界需要回投到原文。
   const comments = readingOmissions()
-  const withoutComments = stripHtmlComments(body, (from, to) => {
+  const footnotes = prepareFootnotes(text, lines, bodyStart, env)
+  const withoutComments = stripHtmlComments(footnotes.body, (from, to) => {
     for (let start = from; start < to;) {
-      const nextLine = body.indexOf('\n', start)
+      const nextLine = footnotes.body.indexOf('\n', start)
       const end = nextLine >= 0 && nextLine < to ? nextLine : to
       comments.add(start, end)
       start = end + 1
@@ -410,7 +503,7 @@ function splitBody(
   })
   const ids = readingOmissions()
   const stripped = stripBlockIdMarks(withoutComments, ids.add)
-  env.tableSourceOffset = offset => bodyStart + comments.sourceAt(ids.sourceAt(offset))
+  env.tableSourceOffset = offset => bodyStart + footnotes.offsets.sourceAt(comments.sourceAt(ids.sourceAt(offset)))
   const { parseText, marker } = protectCodePipes(stripped)
   const tokens = md.parse(parseText, env as unknown as Env)
   if (marker) {
@@ -487,6 +580,7 @@ function splitBody(
     to: env.lineEnds[token.map![1] - 1 + baseLine]!,
   }))
   if (definitions.length) for (const block of blocks) block.referenceDefinitions = definitions
+  if (footnotes.notes.length) appendFootnotes(blocks, footnotes.notes, text.length, env)
   return blocks
 }
 

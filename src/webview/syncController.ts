@@ -196,6 +196,7 @@ import { planOverlayAnchorRight } from './overlayAnchor'
 import { liveDecorationsField, LIVE_CLASS_NAMES, selectionTouchesRange, TaskCheckboxWidget } from './liveDecorations'
 import { liveCalloutWrap } from './liveCalloutWrap'
 import { setOccurrenceHitActive } from './hitReveal'
+import { canInsertFootnote, deleteFootnote, footnoteAt, footnotePointerPosition, insertFootnote } from './liveFootnotes'
 import { LINK_MOD_CLASS, LINK_CLASS_NAMES, WIKILINK_CLASS_NAMES, activateLinkAtPos, activateLooseLinkAtPos, activateWikilinkAtPos, menuLinkHitAtPos } from './liveLinks'
 import { MATH_CLASS_NAMES } from '../shared/math'
 import { liveEmbedCardsHostMark, liveEmbedSpansField, setLiveEmbedCards } from './liveEmbed'
@@ -628,7 +629,7 @@ const liveEndSpace = ViewPlugin.fromClass(class {
 })
 
 /** 正文菜单启用态与执行目标来自同一次观察。DOM 选区本身可能先于菜单失效。 */
-type LiveContextMenuSnapshot = MenuContextSnapshot & { renderedSelectionAtOpen: boolean }
+type LiveContextMenuSnapshot = MenuContextSnapshot & { renderedSelectionAtOpen: boolean; pos: number }
 
 type GraphicCommand = Extract<(typeof CONTEXT_MENU_ITEMS)[number], { group: 'graphicOps' }>['command']
 const graphicOpsCommands = CONTEXT_MENU_ITEMS.filter(def => def.group === 'graphicOps').map(def => def.command)
@@ -1300,6 +1301,8 @@ export class WebviewSyncController {
       else if (id === 'calloutToggleFold') {
         this.runCalloutToggleCommand()
       }
+      else if (id === 'footnoteDelete') this.runFootnoteDelete()
+      else if (id === 'footnoteInsert') this.runFootnoteInsert()
       // #656（T05）Callout 源文操作两项：本地分支直执行（写操作走 CM6
       // 事务 → edit.request 标准出站链，一步宿主撤销；router 按注册表
       // mode: live 路由）。插入/转换按焦点光标定目标（callout 内幂等改
@@ -1563,6 +1566,7 @@ export class WebviewSyncController {
     const stickyHeader = new ReadingTableStickyHeader(this.readingContainer)
     this.readingTableStickyHeader = stickyHeader
     this.readingView = new VirtualReadingView(this.readingContainer, {
+      revealFootnoteSource: from => { if (this.view) this.unfoldAllAround(this.view, from) },
       hiddenForCopy: block => block.kind === 'frontmatter' ? this.readingFmFolded :
         block.kind === 'code-block' && (this.live?.codeCardConfigSnapshot.card ?? true) && this.readingCodeFold.has(block.start),
       // #567（T02）主文档身份标记（T01 探针 b2 隔离基座）：html 块渲染根
@@ -3784,6 +3788,8 @@ export class WebviewSyncController {
           case 'calloutToggleFold': this.runCalloutToggleCommand(); break
           // #656（T05）Callout 源文操作两项的命令面板入口（快捷键走 router
           // 本地分支直达），与本地分支共用同一执行体
+          case 'footnoteDelete': this.runFootnoteDelete(); break
+          case 'footnoteInsert': this.runFootnoteInsert(); break
           case 'calloutInsert': this.runCalloutInsertCommand(); break
           case 'calloutChangeType': this.runCalloutChangeTypeCommand(); break
           // VSCode 编辑器操作族（命令面板入口；快捷键走 router 本地分支直达，
@@ -8534,7 +8540,7 @@ export class WebviewSyncController {
     if (!view || this.viewMode !== 'live') {
       return
     }
-    const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
+    const pos = footnotePointerPosition(event) ?? view.posAtCoords({ x: event.clientX, y: event.clientY })
     if (pos === null) {
       return
     }
@@ -8553,7 +8559,7 @@ export class WebviewSyncController {
     // precise=false：估计定位——嵌入编辑器在卡片限高滚动容器内，CM6 视口
     // 测量不感知外部裁剪，精确模式对可视但越其视口的行返回 null；右键
     // 菜单只需行级 zone/块目标，估计位置语义充分（主正文路径不变）
-    const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
+    const pos = footnotePointerPosition(event) ?? view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
     if (pos === null) {
       return
     }
@@ -8608,6 +8614,9 @@ export class WebviewSyncController {
       // #742 剪切/复制跟随本实例的当前选区：渲染区只单击时，即使正文留有旧选区也置灰。
       hasSelection: rendered === null ? !selection.empty : !rendered.isCollapsed,
       renderedSelectionAtOpen: rendered !== null,
+      pos,
+      footnote: zone === 'normal' && !!footnoteAt(view.state, pos),
+      canInsertFootnote: zone === 'normal' && canInsertFootnote(view.state, selection.empty ? pos : selection.to),
       blockTarget: contextMenuBlockTargetAt(lines, lineIndex, fmEndLine),
       line: zone === 'normal' ? menuLineStructureOf(lines[lineIndex] ?? '') : PLAIN_MENU_LINE,
       ...(selectionLines !== undefined ? { selectionLines } : {}),
@@ -9004,6 +9013,14 @@ export class WebviewSyncController {
         console.error('[vsidian] 全选失败（选区坐标与当前文档不匹配）', error)
       }
       view.focus()
+      return
+    }
+    if (command === 'footnoteInsert') {
+      this.runFootnoteInsert({ view, embed }, menuSnapshot?.pos)
+      return
+    }
+    if (command === 'footnoteDelete') {
+      if (menuSnapshot?.footnote && this.targetEditable(view, embed)) deleteFootnote(view, menuSnapshot.pos)
       return
     }
     if (command === 'insertTable') {
@@ -11336,6 +11353,21 @@ export class WebviewSyncController {
     unfoldCalloutAround(view, from, to)
   }
 
+  private runFootnoteDelete(): void {
+    const target = this.actionTarget()
+    if (target && this.targetEditable(target.view, target.embed)) {
+      deleteFootnote(target.view, target.view.state.selection.main.head)
+    }
+  }
+
+  private runFootnoteInsert(target = this.actionTarget(), hit?: number): void {
+    if (!target || !this.targetEditable(target.view, target.embed)) return
+    const { view } = target
+    const sel = view.state.selection.main
+    const pos = sel.empty ? hit ?? sel.head : sel.to
+    if (canInsertFootnote(view.state, pos)) insertFootnote(view, pos)
+  }
+
   // ---- #656（T05）Callout 源文操作执行族（规格 callout.md §6）----
   // 三入口共用：三级菜单/标题右键子菜单（runContextMenuCommand 的
   // calloutType: 前缀分支，目标 = 打开菜单时捕获的命中位置）、键位/命令
@@ -11755,6 +11787,15 @@ export class WebviewSyncController {
   private collectPaint(): PaintProbe {
     const view = this.view
     const imageScope = this.viewMode === 'reading' ? this.readingContainer : view?.contentDOM
+    const refs = Array.from(imageScope?.querySelectorAll<HTMLElement>('.vsidian-footnote-ref') ?? [])
+      .filter(el => hitPaintedElement(el))
+    const footnotes = refs.length ? {
+      labels: refs.map(el => el.textContent).join(','),
+      raised: refs.every(el => parseFloat(getComputedStyle(el).verticalAlign) > 0),
+      tinted: refs.every(el => getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)'),
+      backs: Array.from(imageScope?.querySelectorAll<HTMLElement>('.vsidian-footnote-back') ?? [])
+        .filter(el => hitPaintedElement(el)).length,
+    } : undefined
     const prompts = Array.from(imageScope?.querySelectorAll<HTMLElement>('.vsidian-image-access') ?? [])
       .filter(el => hitPaintedElement(el.querySelector('button')))
     const first = prompts[0]
@@ -12971,6 +13012,7 @@ export class WebviewSyncController {
       },
       imageChrome,
       imageAccess,
+      footnotes,
       // #567（T02）块级原生 HTML 绘制观测（live：.vsidian-live-html /
       // reading：.vsidian-reading-html；无渲染根时缺省）
       // #568 起 html 探针含行内面：块或行内任一在场即产出

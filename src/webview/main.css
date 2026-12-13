@@ -2894,9 +2894,9 @@ body.vscode-high-contrast #app {
   height: 100%;
 }
 
-/* #441 图标接线（40 枚，含表格 10 枚与图形块 3 枚）：菜单挂 body
+/* #441 图标接线：菜单挂 body
    （不在 #app 内），规则不带 #app 前缀；两套资源与快速操作条同一 18px
-   画布资产族，mask 跟随前景色。备用 3 key（media/footnote/callout）
+   画布资产族，mask 跟随前景色。备用 key（media）
    资产在场但菜单不引用——规格「扩展约定」显式记账，两表同步
    由 test/unit/contextMenu.test.ts 钉住。 */
 .vsidian-context-menu [data-icon='link'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-link.svg'); }
@@ -2942,6 +2942,7 @@ body.vscode-high-contrast #app {
 .vsidian-context-menu [data-icon='exportPng'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-exportPng.svg'); }
 /* #656（T05）Callout 菜单接线：备用资产转正（此前登记不引用——两表同步
    约定的显式记账位，本票起菜单引用） */
+.vsidian-context-menu [data-icon='footnote'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-footnote.svg'); }
 .vsidian-context-menu [data-icon='callout'] { --vsidian-context-icon: url('../../media/quick-actions/light/light-callout.svg'); }
 
 body.vscode-dark .vsidian-context-menu [data-icon='link'],
@@ -3024,6 +3025,8 @@ body.vscode-dark .vsidian-context-menu [data-icon='exportSvg'],
 body.vscode-high-contrast .vsidian-context-menu [data-icon='exportSvg'] { --vsidian-context-icon: url('../../media/quick-actions/dark/dark-exportSvg.svg'); }
 body.vscode-dark .vsidian-context-menu [data-icon='exportPng'],
 body.vscode-high-contrast .vsidian-context-menu [data-icon='exportPng'] { --vsidian-context-icon: url('../../media/quick-actions/dark/dark-exportPng.svg'); }
+body.vscode-dark .vsidian-context-menu [data-icon='footnote'],
+body.vscode-high-contrast .vsidian-context-menu [data-icon='footnote'] { --vsidian-context-icon: url('../../media/quick-actions/dark/dark-footnote.svg'); }
 body.vscode-dark .vsidian-context-menu [data-icon='callout'],
 body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidian-context-icon: url('../../media/quick-actions/dark/dark-callout.svg'); }
 
@@ -4327,6 +4330,104 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
 #app .cm-editor .cm-scroller .vsidian-task-checkbox:focus-visible {
   outline: 1px solid var(--vscode-focusBorder, #4fc1ff);
   outline-offset: 1px;
+}
+
+.vsidian-footnote-suggest {
+  position: fixed;
+  visibility: hidden;
+  z-index: 9500;
+  box-sizing: border-box;
+  width: min(320px, 95vw);
+  max-height: min(240px, 45vh);
+  padding: 4px;
+  overflow-y: auto;
+  border-radius: 6px;
+  color: var(--vscode-editorHoverWidget-foreground, var(--vsidian-tooltip-foreground));
+  background: var(--vscode-editorHoverWidget-background, var(--vsidian-tooltip-background));
+  border: 1px solid var(--vscode-editorHoverWidget-border, transparent);
+  box-shadow: 0 3px 10px var(--vscode-widget-shadow);
+  font: 13px/1.5 var(--vscode-font-family, sans-serif);
+}
+.vsidian-footnote-suggest [role='option'] {
+  display: flex;
+  gap: 10px;
+  padding: 4px 8px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.vsidian-footnote-suggest [aria-selected='true'] {
+  background: var(--vscode-list-focusBackground, var(--vscode-list-activeSelectionBackground));
+  color: var(--vscode-list-focusForeground, inherit);
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+.vsidian-footnote-suggest [role='option']:hover { background: var(--vscode-list-hoverBackground); }
+.vsidian-footnote-suggest :is(b, span) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.vsidian-footnote-suggest b { flex: 0 0 auto; max-width: 50%; }
+.vsidian-footnote-suggest span { opacity: .8; }
+
+.vsidian-tooltip.vsidian-footnote-preview {
+  padding: 8px 12px;
+  max-height: 40vh;
+  overflow-y: auto;
+  white-space: pre-line;
+}
+
+/* 脚注：行盒内抬高编号，不改变相邻行的基线；回跳与正文链接同色。 */
+#app .vsidian-footnote-ref,
+#app .vsidian-footnote-back {
+  appearance: none;
+  border: 0;
+  border-radius: 4px;
+  padding: 0 .32em;
+  margin: 0 .1em;
+  color: var(--vscode-textLink-foreground, currentColor);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+#app .vsidian-footnote-ref {
+  font-size: .75em;
+  font-weight: 600;
+  line-height: 1.25;
+  vertical-align: .4em;
+  background: color-mix(in srgb, currentColor 13%, transparent);
+}
+#app .vsidian-footnote-source,
+#app .vsidian-footnotes li::marker {
+  color: var(--vscode-textLink-foreground);
+}
+#app .vsidian-footnote-marker .vsidian-footnote-back {
+  font-size: .9em;
+  font-weight: 600;
+}
+#app .vsidian-footnote-ref:hover,
+#app .vsidian-footnote-back:hover,
+#app .vsidian-footnotes li:focus {
+  background: color-mix(in srgb, var(--vscode-textLink-foreground, currentColor) 20%, transparent);
+}
+#app .vsidian-footnote-ref:focus-visible,
+#app .vsidian-footnote-back:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 3px;
+}
+#app .vsidian-view-reading .vsidian-reading-block ol.vsidian-footnotes {
+  font-size: .9em;
+}
+#app .vsidian-view-reading .vsidian-reading-block ol.vsidian-footnotes[start="1"]:has(> [data-vsidian-footnote-item="1"]) {
+  border-top: 1px solid var(--vscode-panel-border, currentColor);
+  margin-top: 1.5em;
+  padding-top: 1em;
+}
+#app .vsidian-footnotes .vsidian-footnote-continuation { list-style: none; }
+#app .vsidian-footnotes li {
+  margin-bottom: .5em;
+  border-radius: 4px;
+  outline: none;
 }
 
 /* ---- #10：链接（live 视图）----

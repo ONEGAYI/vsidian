@@ -39,6 +39,7 @@ import {
 import { bootLocaleFromDocument, handleLocaleChangedMessage } from './localeBoot'
 import { t } from '../shared/i18n'
 import { installTooltipCard } from './tooltipCard'
+import { footnotePreview } from './readingBlocks'
 import { isTrustedHostMessageSource } from './untrustedFrame'
 import { isHostToWebview, isWebviewToHost } from '../shared/protocol'
 import './main.css'
@@ -111,7 +112,7 @@ const postMessage = (message: unknown): void =>
 
 // #300 统一自绘悬停提示：document 级委托监听 [data-tooltip]，独立于
 // 控制器生命周期（webview 存续期常驻）
-installTooltipCard()
+installTooltipCard({ footnotePreview })
 
 const controller = new WebviewSyncController({
   postMessage,
