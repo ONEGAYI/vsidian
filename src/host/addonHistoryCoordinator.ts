@@ -190,7 +190,7 @@ export class AddonHistoryCoordinator {
     this.expectedNextVersion = change.version + 1
     const driven = this.selfDriven && this.selfDriven.absorbed < this.selfDriven.steps ? this.selfDriven : null
     if (driven && change.reason !== driven.op) {
-      this.markLost('组历史执行中插入其他文档变更')
+      this.markLost('unexpected document change during history group execution')
       return
     }
     if (change.reason === undefined) {
@@ -200,7 +200,7 @@ export class AddonHistoryCoordinator {
     this.lastTypingKey = undefined
     const span = change.historySpan ?? 1
     if (span !== 1 && (driven || !this.collapseNativeSpan(change.reason, span))) {
-      this.markLost('原生历史增量与可确认条目不符')
+      this.markLost('native history delta did not match the tracked entries')
       return
     }
     // 自驱和外部单步只推进一次同一指针；自驱不再递归发起补完。
