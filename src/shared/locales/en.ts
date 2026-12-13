@@ -1370,6 +1370,7 @@ export const en = {
   'scm.noHistory': 'No commits yet',
   'scm.shallow': 'Parent unavailable at a shallow clone boundary.',
   'scm.base': 'Compared with {hash}',
+  'scm.copyHash': 'Click to copy the full hash. Ctrl+click to copy the first 8 characters.',
   'scm.in': 'Incoming Changes',
   'scm.out': 'Outgoing Changes',
   'scm.split': 'Resize changes and graph',

@@ -1,6 +1,7 @@
 import { installLocale } from '../../src/shared/i18n'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 import { WebviewSyncController } from '../../src/webview/syncController'
+import { installTooltipCard } from '../../src/webview/tooltipCard'
 import '../../src/webview/main.css'
 
 installLocale('zh-cn', zhCn)
@@ -18,6 +19,6 @@ controller.handleHostMessage({
     Array.from({ length: 48 }, (_, i) => '\n\n## 材料 ' + (i + 1)).join(''),
 })
 Object.assign(window, {
-  messages,
+  messages, installTooltipCard,
   filesReceive: (message: unknown) => controller.handleHostMessage(message),
 })

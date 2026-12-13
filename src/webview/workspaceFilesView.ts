@@ -10,7 +10,7 @@ import { closeHoverPopupIfAnchorWithin, hoverPreviewAnchorEnter, hoverPreviewAnc
 import { buildMenuDom } from './contextMenuDom'
 import { WorkspaceFilesLayoutControls } from './workspaceFilesLayout'
 import { attachOverlayScrollbar } from './overlayScrollbar'
-import { SourceControlView } from './sourceControlView'
+import { SourceControlView, type CommitHost } from './sourceControlView'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 const FILE_DRAG_TYPE = 'application/vnd.vsidian.workspace-file'
@@ -93,7 +93,7 @@ interface FileRow {
   kind?: WorkspaceFileEntry['kind']
 }
 
-interface FileMenuHost {
+interface WorkspaceFilesHost extends CommitHost {
   open(entry: WorkspaceFileEntry, anchor: HTMLButtonElement, x: number, y: number): void
   isOpen(): boolean
 }
@@ -153,7 +153,7 @@ export class WorkspaceFilesView {
   private revealedFile: string | undefined
   private lastSnapshotOpen: boolean | undefined
 
-  constructor(body: HTMLElement, private readonly send: (request: WorkspaceFilesRequest) => void, private readonly menu: FileMenuHost) {
+  constructor(body: HTMLElement, private readonly send: (request: WorkspaceFilesRequest) => void, private readonly host: WorkspaceFilesHost) {
     this.element = document.createElement('aside')
     this.element.id = 'vsidian-file-sidebar'
     this.element.className = 'vsidian-file-sidebar'
@@ -162,7 +162,7 @@ export class WorkspaceFilesView {
 
     this.header = document.createElement('header')
     this.header.className = 'vsidian-file-sidebar-header'
-    this.scm = new SourceControlView(this.header, action => send({ kind: 'workspaceFiles.scm', ...action }))
+    this.scm = new SourceControlView(this.header, action => send({ kind: 'workspaceFiles.scm', ...action }), host)
     this.createButtons = [
       actionButton('filePlus', 'workspaceFiles.createFile', () => send({ kind: 'workspaceFiles.create', entry: 'file' })),
       actionButton('folderPlus', 'workspaceFiles.createFolder', () => send({ kind: 'workspaceFiles.create', entry: 'folder' })),
@@ -363,7 +363,7 @@ export class WorkspaceFilesView {
 
   private preview(row: FileRow): void {
     const { id, name, previewKind } = row.tab
-    if (!previewKind || this.element.inert || this.menu.isOpen() || this.dragSource || this.layout.resizing) return
+    if (!previewKind || this.element.inert || this.host.isOpen() || this.dragSource || this.layout.resizing) return
     hoverPreviewAnchorEnter(row.button, {
       target: name, workspaceFile: { id, kind: previewKind, sidebar: this.element }, sourceStart: 0, sourceEnd: 0,
       openAction: () => this.send({ kind: 'workspaceFiles.activate', id }),
@@ -467,7 +467,7 @@ export class WorkspaceFilesView {
         closeHoverPopupIfAnchorWithin(this.element)
         const rect = button.getBoundingClientRect()
         const pointer = event instanceof MouseEvent && (event.clientX !== 0 || event.clientY !== 0)
-        this.menu.open(row.tab, button, pointer ? event.clientX : rect.left, pointer ? event.clientY : rect.bottom)
+        this.host.open(row.tab, button, pointer ? event.clientX : rect.left, pointer ? event.clientY : rect.bottom)
       }
       element.addEventListener('contextmenu', open)
       element.addEventListener('keydown', event => {
@@ -608,7 +608,8 @@ export class WorkspaceFilesView {
       row.detail?.remove()
       row.detail = undefined
     }
-    this.updateGit(row, tab.git)
+    // 根节点是仓库标题，不把后代的 Git 状态画在标题上。
+    if (row.kind !== 'root') this.updateGit(row, tab.git)
     // 单根标题已提供栏目操作，其他操作仍可经标题右键或 Shift+F10 访问。
     if (entry && entry.actions.length > 0 && !button.hasAttribute('aria-controls')) {
       if (!row.manage) {
@@ -645,7 +646,7 @@ export class WorkspaceFilesView {
       return
     }
     button.dataset.git = git
-    const directory = row.kind === 'root' || row.kind === 'folder'
+    const directory = row.kind === 'folder'
     const label: MessageKey = directory && git !== 'ignored' ? 'workspaceFiles.git.contains' : `workspaceFiles.git.${git}`
     button.setAttribute('aria-description', t(label))
     if (git === 'ignored') return

@@ -617,7 +617,7 @@ export type HostToWebview =
    *  宿主内的菜单装配 */
   | { kind: 'contextMenu.test.contextMenu'; pos: number }
   | { kind: 'workspaceFiles.test.contextMenu'; id: string }
-  | { kind: 'workspaceFiles.test.scm'; action: 'stage' | 'unstage' | 'draft' | 'commit' | 'publish' | 'pull' | 'pickRepo' | 'pickBranch'; repo: string }
+  | { kind: 'workspaceFiles.test.scm'; action: 'stage' | 'unstage' | 'draft' | 'commit' | 'publish' | 'pull' | 'pickRepo' | 'pickBranch' | 'details'; repo: string }
   | { kind: 'workspaceFiles.test.scm'; action: 'diff'; repo: string; name: string; beside: boolean }
   | { kind: 'region.test.focus'; control: 'scrollbar' | 'treeAction' | 'readingScrollbar' }
   | { kind: 'workspaceFiles.test.tab'; id: string; action: 'activate' | 'close' }
@@ -3193,8 +3193,11 @@ export interface PaintProbe {
     togglePainted: boolean; panelPainted: boolean; currentFilePainted: boolean; treeActionsPainted?: boolean; menuPainted?: boolean
     menuExportPainted?: boolean
     widthHandlePainted?: boolean; heightHandlePainted?: boolean; previewTabPainted?: boolean
-    currentIconPainted?: boolean; currentGitBadge?: string
+    currentIconPainted?: boolean; currentGitBadge?: string; neutralRootPainted?: boolean
+    /** 当前文件行内容区末端到左栏外缘的距离，含边线与操作预留。 */
+    currentFileEndInset?: number
     scmSelected?: boolean; scmBadgePainted?: boolean; scmFilePainted?: boolean; scmGraphPainted?: boolean
+    scmHashCopyPainted?: boolean; scmCodePainted?: boolean
     scmPinned?: boolean; scmFiltered?: boolean; scmConflict?: boolean
   }
   /** Live 文末：真实行盒、文字命中与下方留白（按需视口探针）。 */
@@ -4448,7 +4451,7 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       typeof v.workspaceFiles.togglePainted === 'boolean' &&
       typeof v.workspaceFiles.panelPainted === 'boolean' &&
       typeof v.workspaceFiles.currentFilePainted === 'boolean' &&
-      ['scmSelected','scmBadgePainted','scmFilePainted','scmGraphPainted','scmPinned','scmFiltered','scmConflict'].every(k =>
+      ['scmSelected','scmBadgePainted','scmFilePainted','scmGraphPainted','scmHashCopyPainted','scmCodePainted','scmPinned','scmFiltered','scmConflict'].every(k =>
         !isObject(v.workspaceFiles) || v.workspaceFiles[k] === undefined || typeof v.workspaceFiles[k] === 'boolean') &&
       (v.workspaceFiles.treeActionsPainted === undefined || typeof v.workspaceFiles.treeActionsPainted === 'boolean') &&
       (v.workspaceFiles.menuPainted === undefined || typeof v.workspaceFiles.menuPainted === 'boolean') &&
@@ -4457,6 +4460,8 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       (v.workspaceFiles.heightHandlePainted === undefined || typeof v.workspaceFiles.heightHandlePainted === 'boolean') &&
       (v.workspaceFiles.currentIconPainted === undefined || typeof v.workspaceFiles.currentIconPainted === 'boolean') &&
       (v.workspaceFiles.currentGitBadge === undefined || isString(v.workspaceFiles.currentGitBadge)) &&
+      (v.workspaceFiles.neutralRootPainted === undefined || typeof v.workspaceFiles.neutralRootPainted === 'boolean') &&
+      (v.workspaceFiles.currentFileEndInset === undefined || Number.isFinite(v.workspaceFiles.currentFileEndInset)) &&
       (v.workspaceFiles.previewTabPainted === undefined || typeof v.workspaceFiles.previewTabPainted === 'boolean'))) &&
     (v.liveEnd === undefined || (isObject(v.liveEnd) &&
       typeof v.liveEnd.lineTopPx === 'number' && Number.isFinite(v.liveEnd.lineTopPx) &&
@@ -5957,7 +5962,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
     case 'workspaceFiles.test.scm':
       return isString(v.repo) && (v.action === 'stage' || v.action === 'unstage' || v.action === 'draft' ||
         v.action === 'commit' || v.action === 'publish' || v.action === 'pull' ||
-        v.action === 'pickRepo' || v.action === 'pickBranch' ||
+        v.action === 'pickRepo' || v.action === 'pickBranch' || v.action === 'details' ||
         (v.action === 'diff' && isString(v.name) && typeof v.beside === 'boolean'))
     case 'region.test.focus':
       return v.control === 'scrollbar' || v.control === 'treeAction' || v.control === 'readingScrollbar'

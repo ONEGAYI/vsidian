@@ -1,12 +1,17 @@
+import MarkdownIt from 'markdown-it'
 import { t, onLocaleChanged } from '../shared/i18n'
 import type { MessageKey } from '../shared/locales/en'
-import { graphLanes, type ChangeRow, type GitGraph, type Group, type RepoInfo, type ScmAction, type ScmSnapshot } from '../shared/sourceControl'
+import { COMMIT_MARKDOWN_OPTIONS, graphLanes, type ChangeRow, type GitGraph, type GraphCommit, type Group, type RepoInfo, type ScmAction, type ScmSnapshot } from '../shared/sourceControl'
 import { bindLocale, bindLocaleAttrs } from './localeDom'
 import { attachOverlayScrollbar } from './overlayScrollbar'
 import { bindSplitDrag } from './workspaceFilesLayout'
 
 type Send = (action: ScmAction) => void
 type Paint = typeof import('./workspaceFileIcons').paintFileIcon
+export interface CommitHost {
+  copyText(text: string): void
+  openWebLink(href: string): void
+}
 const paths = {
   files: 'M8 2h8l5 5v11H8z M16 2v6h5 M4 6H3v16h13v-1',
   git: 'M6 3a2.5 2.5 0 1 0 .01 0M6 8v8m0 0a2.5 2.5 0 1 0 .01 0M18 3a2.5 2.5 0 1 0 .01 0M18 8c0 6-8 3-11 8',
@@ -22,6 +27,7 @@ const paths = {
   sync: 'M21 9A9 9 0 0 0 5 6M21 3v6h-6M3 15a9 9 0 0 0 16 3M3 21v-6h6',
   locate: 'M12 2a10 10 0 1 0 .01 0M12 7a5 5 0 1 0 .01 0M12 12h.1',
   graph: 'M6 3v18M18 3v7c0 4-12 1-12 8M15 4h6M3 6h6',
+  copy: 'M9 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2ZM16 5V4a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v11a2 2 0 0 0 1 1.73',
 } as const
 const svgNS = 'http://www.w3.org/2000/svg'
 type Icon = keyof typeof paths
@@ -52,7 +58,7 @@ function button(cls: string, title: string, click: (e: MouseEvent) => void) {
   btn.onclick = click
   return btn
 }
-function tool(key: Label, symbol: Icon, click: () => void, text?: string) {
+function tool(key: Label, symbol: Icon, click: (e: MouseEvent) => void, text?: string) {
   const btn = button('vsidian-scm-tool', t(key), click)
   btn.dataset.action = key.slice(4)
   btn.append(icon(symbol))
@@ -71,6 +77,52 @@ function fold(label: string, closed: boolean, click: () => void) {
   return btn
 }
 function note(text: string) { return el('div', 'vsidian-scm-note', text) }
+
+let commitMarkdown: InstanceType<typeof MarkdownIt> | undefined
+
+/** 提交来自任意仓库，不套用笔记的 HTML、资源和链接解析。摘要在按钮内，只渲染行内格式。 */
+function commitMessage(text: string, { host, referenceDefinitions }: { host?: CommitHost; referenceDefinitions?: GraphCommit['referenceDefinitions'] }) {
+  const md = commitMarkdown ??= new MarkdownIt(COMMIT_MARKDOWN_OPTIONS)
+  const node = host ? el('div', 'vsidian-scm-body') : el('span', 'vsidian-scm-ellipsis')
+  // 在惰性模板内先替换图片，避免展开历史就请求远程资源。
+  const template = document.createElement('template')
+  template.innerHTML = host ? md.render(text) : md.renderInline(text, { references: referenceDefinitions })
+  for (const image of template.content.querySelectorAll('img')) image.replaceWith(image.alt)
+  for (const link of template.content.querySelectorAll('a')) {
+    const href = link.getAttribute('href') ?? ''
+    if (!/^https?:\/\//i.test(href)) {
+      if (host && href && href !== link.textContent) link.append(' (' + href + ')')
+      link.replaceWith(...link.childNodes)
+      continue
+    }
+    const parts = [link.textContent?.trim(), link.getAttribute('title')?.trim(), href]
+    const tip = [...new Set(parts.filter(Boolean))].join(' · ')
+    if (!host) {
+      const label = el('span', 'vsidian-scm-link')
+      label.dataset.tooltip = tip
+      label.append(...link.childNodes)
+      link.replaceWith(label)
+      continue
+    }
+    link.removeAttribute('title')
+    link.dataset.tooltip = tip
+    link.onclick = event => {
+      event.preventDefault()
+      host.openWebLink(href)
+    }
+  }
+  node.append(template.content)
+  return node
+}
+
+function commitHash(hash: string, host: CommitHost) {
+  const row = el('div', 'vsidian-scm-hash')
+  const value = el('span', 'vsidian-scm-ellipsis', hash)
+  value.dataset.tooltip = hash
+  row.append(value, tool('scm.copyHash', 'copy', event => host.copyText(event.ctrlKey ? hash.slice(0, 8) : hash)))
+  return row
+}
+
 function port(key: 'changes'|'graph') {
   const section = el('section','vsidian-scm-section vsidian-scm-' + key)
   const header = el('header','vsidian-scm-bar')
@@ -97,6 +149,7 @@ class RepositoryView {
   private readonly header = el('header','vsidian-scm-bar')
   private readonly form = el('div','vsidian-scm-form')
   private readonly input = el('textarea','vsidian-scm-message')
+  private readonly placeholder = el('span', 'vsidian-scm-placeholder vsidian-scm-ellipsis')
   private readonly recovery = el('div','vsidian-scm-recovery')
   private readonly list = el('div','vsidian-scm-groups')
   private readonly commit = tool('scm.commit', 'commit', () => this.submit(), t('scm.commit'))
@@ -112,6 +165,9 @@ class RepositoryView {
     const split = el('div','vsidian-scm-submit')
     split.append(this.commit, this.options)
     this.input.rows = 1
+    // Chromium 聚焦时会硬裁剪原生占位文字。用 :placeholder-shown 控制同格提示，不参与草稿测高。
+    this.input.placeholder = ' '
+    this.placeholder.setAttribute('aria-hidden', 'true')
     this.input.addEventListener('compositionstart', () => { this.composing = true })
     this.input.addEventListener('compositionend', () => { this.composing = false })
     this.input.addEventListener('input', () => {
@@ -129,7 +185,7 @@ class RepositoryView {
         if (!e.repeat) this.submit()
       }
     })
-    this.form.append(this.input, this.recovery, split)
+    this.form.append(this.input, this.placeholder, this.recovery, split)
     this.element.append(this.header, this.form, this.list)
   }
   private submit() {
@@ -139,8 +195,12 @@ class RepositoryView {
     const blocked = this.info.busy || !!this.info.conflict || !!this.info.incomplete
     this.commit.disabled = blocked || !this.input.value.trim() || this.info.changes.some(row => row.group === 'merge')
     this.options.disabled = blocked
+    this.fitInput()
+  }
+  fitInput() {
+    if (this.form.hidden) return
     this.input.style.height = 'auto'
-    this.input.style.height = Math.min(108, this.input.scrollHeight + 2) + 'px'
+    if (this.input.value) this.input.style.height = Math.min(108, this.input.scrollHeight + 2) + 'px'
   }
   update(info: RepoInfo, paint?: Paint) {
     this.info = info
@@ -167,8 +227,8 @@ class RepositoryView {
     if (this.stamp === stamp) return
     this.stamp = stamp
     const branch = info.branch || t('scm.noBranch')
-    this.input.placeholder = t('scm.message', { branch })
-    this.input.setAttribute('aria-label', this.input.placeholder)
+    this.placeholder.textContent = t('scm.message', { branch })
+    this.input.setAttribute('aria-label', this.placeholder.textContent)
     const title = fold(info.name, closed, () => this.send({ action: 'fold', section: 'repo', repo: info.id }))
     title.dataset.tooltip = info.path
     title.insertBefore(icon('repo'), title.lastChild)
@@ -288,6 +348,7 @@ export class SourceControlView {
   private readonly split = el('div','vsidian-file-resizer vsidian-file-resizer-height')
   private readonly badge = el('span','vsidian-scm-count')
   private readonly views = new Map<string,RepositoryView>()
+  private readonly inputResize?: ResizeObserver
   private readonly tabs: HTMLButtonElement[] = []
   private readonly unsubscribe: () => void
   private paint?: Paint
@@ -297,7 +358,7 @@ export class SourceControlView {
   private readonly cancelDrag: () => void
   private scrollFrame = 0
 
-  constructor(header: HTMLElement, private readonly send: Send) {
+  constructor(header: HTMLElement, private readonly send: Send, private readonly host: CommitHost) {
     header.setAttribute('role','tablist')
     bindLocale(header, 'aria-label', 'scm.left')
     for (const page of ['files','git'] as const) {
@@ -321,6 +382,16 @@ export class SourceControlView {
     this.element.hidden = true
     this.element.append(this.changes.section, this.split, this.graph.section)
     this.cancelDrag = this.bindSplit()
+    // 侧栏拖宽和窄窗覆盖会改变草稿折行，无需等待下一次 Git 快照或输入事件。
+    if (typeof ResizeObserver !== 'undefined') {
+      let width = 0
+      this.inputResize = new ResizeObserver(([entry]) => {
+        if (width === entry.contentRect.width) return
+        width = entry.contentRect.width
+        if (width) for (const view of this.views.values()) view.fitInput()
+      })
+      this.inputResize.observe(this.changes.list)
+    }
     this.unsubscribe = onLocaleChanged(() => {
       this.views.clear()
       this.changes.list.replaceChildren()
@@ -349,6 +420,7 @@ export class SourceControlView {
   }
   dispose() {
     this.cancelDrag()
+    this.inputResize?.disconnect()
     this.unsubscribe()
     this.changes.dispose()
     this.graph.dispose()
@@ -508,14 +580,14 @@ export class SourceControlView {
         dir.dataset.tooltip = t(`scm.${commit.direction}`)
         btn.append(dir)
       }
-      btn.append(el('span','vsidian-scm-ellipsis',commit.summary))
+      btn.append(commitMessage(commit.summary, { referenceDefinitions: commit.referenceDefinitions }))
       if (commit.refs.length) btn.append(el('span','vsidian-scm-ref',commit.refs.join(' · ')))
       list.append(btn)
       if (graph.expanded !== commit.hash) return
       const d = graph.details
       if (!d) { list.append(note(t('scm.loading'))); return }
       const block = el('div','vsidian-scm-details')
-      block.append(el('strong','',d.author), note(d.date), note(commit.hash), el('div','',d.message))
+      block.append(el('strong','',d.author), note(d.date), commitHash(commit.hash, this.host), commitMessage(d.message, { host: this.host }))
       if (d.shallow) block.append(note(t('scm.shallow')))
       else if (commit.parents.length > 1) block.append(note(t('scm.base',{ hash:commit.parents[0].slice(0,8) })))
       d.files.forEach((file,index) => {
