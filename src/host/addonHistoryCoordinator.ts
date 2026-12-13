@@ -10,7 +10,7 @@
 //   空日志 / 仅外来写入 / 组顶被打断 / 映射失配四种形态都拒绝。
 // - **外部回流补完（F3 前置检查 + F4 版本吸收）**：原生入口（webview
 //   Ctrl+Z / 宿主单步）撤销/重做落在修饰组中部时，协调器自动补完剩余
-//   组步骤（经 DocumentSession.runHistorySteps 串行执行）；自驱步骤的
+//   组步骤（经 DocumentSession.enqueueHistory 串行执行）；自驱步骤的
 //   回流按预期版本与实际方向吸收，不当作外部对账。
 // - **撤回单位**：同组条目（组首 atomic 提交 + 其后 joinPrevious 各自成条
 //   或合并笔）连续撤回/重做。Live 连续键入以独立段号成组，其他外来条目单步。
@@ -31,8 +31,10 @@ export type CoordinatorOriginLookup = (version: number) =>
   { origin: EditOriginMeta; joined?: EditOriginMeta[] } | undefined
 
 export interface AddonHistoryCoordinatorPorts {
-  /** 组历史执行（DocumentSession.runHistorySteps——session 队列串行链） */
-  runHistorySteps(op: 'undo' | 'redo', steps: number): Promise<HostHistoryGroupResult>
+  /** 占到文档队列位置后才做补完计划；run 在该位置直接执行，不能再次入队。 */
+  enqueueHistory(
+    op: 'undo' | 'redo', task: (run: (steps: number) => Promise<HostHistoryGroupResult>) => Promise<void>,
+  ): Promise<void>
   /** 版本 → 来源归属查询（DocumentSession.editOriginAtVersion + joined） */
   originAt: CoordinatorOriginLookup
   /** 持久化快照保存（provider 注入 workspaceState；缺省不存） */
@@ -114,8 +116,6 @@ export class AddonHistoryCoordinator {
   private oldRegionDepth = 0
   /** 在途自驱组执行；只接受连续版本的同向回流。 */
   private selfDriven: { op: 'undo' | 'redo'; steps: number; absorbed: number } | null = null
-  /** 补完链（防重入：上一次补完未落定不再叠发） */
-  private completionChain: Promise<void> = Promise.resolve()
 
   constructor(
     private readonly ports: AddonHistoryCoordinatorPorts,
@@ -408,15 +408,12 @@ export class AddonHistoryCoordinator {
     if (groupId === undefined || this.planGroup(op).group !== groupId) {
       return
     }
-    this.completionChain = this.completionChain.then(() => this.runCompletion(op, groupId))
-  }
-
-  /** 自驱补完执行（runHistorySteps 串行链；F3 前置检查 + F4 吸收） */
-  private async runCompletion(op: 'undo' | 'redo', groupId: HistoryGroup): Promise<void> {
-    // F2/F3：执行时重算。其间若同组已被另一次历史操作完成，不再补撤。
-    const plan = this.planGroup(op)
-    if (plan.group !== groupId) return
-    await this.runGroup(op, plan.steps, count => this.ports.runHistorySteps(op, count))
+    // 已排队的 Live 请求优先消费同段剩余步数。轮到原生补完时若已跨段，
+    // 直接退出，既不占用前一请求的回流，也不多撤下一段。
+    void this.ports.enqueueHistory(op, async run => {
+      const plan = this.planGroup(op)
+      if (plan.group === groupId) await this.runGroup(op, plan.steps, run)
+    }).catch(err => this.markLost(`history queue failed: ${String(err)}`))
   }
 
   private async runGroup(

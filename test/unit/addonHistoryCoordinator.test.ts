@@ -39,7 +39,7 @@ function harness(initial: { version: number; restore?: AddonHistorySnapshotData;
   const saved: AddonHistorySnapshotData[] = []
   const attributions = new Map<number, { origin: EditOriginMeta; joined?: EditOriginMeta[] }>()
   const ports: AddonHistoryCoordinatorPorts = {
-    runHistorySteps: (op, steps) => runHistorySteps(op, steps),
+    enqueueHistory: (op, task) => Promise.resolve().then(() => task(steps => runHistorySteps(op, steps))),
     originAt: (version) => attributions.get(version),
     save: (snap) => saved.push(snap),
     log: () => {},

@@ -3013,15 +3013,19 @@ export class DocumentSession {
     steps: number,
     origin?: { docUri: string },
   ): Promise<HostHistoryGroupResult> {
-    const run = this.queue.then(() => {
-      // 显式分支调用：三元取方法引用会丢 this 绑定
-      if (op === 'undo') {
-        return this.doc.undoGroup ? this.doc.undoGroup(steps, origin) : undefined
-      }
-      return this.doc.redoGroup ? this.doc.redoGroup(steps, origin) : undefined
-    })
-    this.queue = run.then(() => undefined, () => undefined)
-    return run.then((result) => result ?? { executedSteps: 0, aborted: 'route-unavailable' })
+    return this.enqueueHistory(op, run => run(steps), origin)
+  }
+
+  /** 计划、回流归属和执行共享一个队列槽，等待期间不标记自驱。 */
+  enqueueHistory<T>(
+    op: DocumentChangeReason,
+    task: (run: (steps: number) => Promise<HostHistoryGroupResult>) => Promise<T>,
+    origin?: { docUri: string },
+  ): Promise<T> {
+    return this.runAfterEdits(() => task(async steps => {
+      const result = await (op === 'undo' ? this.doc.undoGroup?.(steps, origin) : this.doc.redoGroup?.(steps, origin))
+      return result ?? { executedSteps: 0, aborted: 'route-unavailable' }
+    }))
   }
 
   /** 广播一笔外部变更（doc.changed）给全部 ready 面板；exclude 排除变更

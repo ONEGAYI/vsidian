@@ -1582,13 +1582,69 @@ describe('来源编辑队列的读写边界', () => {
 })
 
 describe('history.request（撤销/重做转发到权威栈）', () => {
+  it.each(['undo', 'redo'] as const)('原生 %s 后的补完不占用排在前面的 Live 请求，二者共同完成当前段', async op => {
+    const doc = new FakeDoc('P')
+    const history: AddonHistoryCoordinator = new AddonHistoryCoordinator({
+      originAt: () => undefined,
+      enqueueHistory: (action, task) => session.enqueueHistory(action, task),
+    }, { version: doc.version })
+    let reason: 'undo' | 'redo' | undefined
+    const groups: number[] = []
+    const group = async (action: 'undo' | 'redo', steps: number) => {
+      groups.push(steps)
+      for (let i = 0; i < steps; i++) {
+        if (!history.canExecuteHistoryStep(action, steps - i, doc.version) || !await doc[action]()) {
+          return { executedSteps: i, aborted: 'version-mismatch' as const }
+        }
+      }
+      return { executedSteps: steps }
+    }
+    const session: DocumentSession = new DocumentSession(Object.assign(doc, {
+      undoGroup: (steps: number) => group('undo', steps),
+      redoGroup: (steps: number) => group('redo', steps),
+    }), { docUri: DOC_URI, runTypingHistory: (action, run) => history.runTypingHistory(action, run) })
+    doc.onDocChanged((changes, version) => {
+      const historySpan = session.handleDocChanged(changes, version, reason)
+      history.observeChange({ version, reason, historySpan, typingKey: session.typingKeyAtVersion(version) })
+    })
+    const id = session.attachPanel({ send: () => {} })
+    const request = (action: 'undo' | 'redo') => session.handleWebviewMessage({ kind: 'history.request', op: action }, id)
+    await session.handleWebviewMessage({ kind: 'ready' }, id)
+    for (const [i, text] of Array.from('abcd').entries()) {
+      await session.handleWebviewMessage({ kind: 'edit.request', sessionId: id, docUri: DOC_URI,
+        seq: i + 1, baseVersion: doc.version, changes: [{ offset: i + 1, length: 0, text }], typingSegment: 1 }, id)
+    }
+    if (op === 'redo') {
+      reason = 'undo'
+      await request('undo')
+      groups.length = 0
+    }
+    reason = op
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const held = session.runAfterEdits(() => gate)
+    const live = request(op)
+    try {
+      await doc[op]() // 原生单步先到；补完排在 Live 请求之后
+      await Promise.resolve()
+    } finally {
+      release()
+    }
+    await Promise.all([held, live])
+    await session.whenEditsSettled()
+    expect(doc.content).toBe(op === 'undo' ? 'P' : 'Pabcd')
+    expect(groups).toEqual([3])
+    expect(history.lost).toBe(false)
+    expect(history.planCompletion(op === 'undo' ? 'redo' : 'undo')).toEqual({ steps: 4 })
+  })
+
   it('源码 xy 合并为一次撤销后，Live 仍整段撤销 abc、保留 P；重做也按实际宿主单位', async () => {
     const s = setup('')
     const id = s.attach()
     await readyPanel(s, id)
     const history = new AddonHistoryCoordinator({
       originAt: () => undefined,
-      runHistorySteps: async () => { throw new Error('显式整段操作不应再补撤') },
+      enqueueHistory: async () => { throw new Error('显式整段操作不应再补撤') },
     }, { version: s.doc.version })
     const observe = (changes: SerChange[], version: number, reason?: 'undo' | 'redo') => {
       const historySpan = s.session.handleDocChanged(changes, version, reason)
@@ -1630,7 +1686,7 @@ describe('history.request（撤销/重做转发到权威栈）', () => {
     const sent: HostToWebview[] = []
     const history: AddonHistoryCoordinator = new AddonHistoryCoordinator({
       originAt: () => undefined,
-      runHistorySteps: (op, steps) => session.runHistorySteps(op, steps),
+      enqueueHistory: (op, task) => session.enqueueHistory(op, task),
     }, { version: doc.version })
     const group = async (op: 'undo' | 'redo', steps: number) => {
       let executedSteps = 0

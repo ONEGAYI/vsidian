@@ -2576,9 +2576,9 @@ export function createTextEditorProvider(
         // 景）时携带 origin 走临时激活路由（一次激活执行整组、恢复来源
         // A、F1 脏态收口）；主文档（无绑定）不传 origin，由 undoGroup 按
         // 活动 custom editor 直连执行
-        runHistorySteps: (op, steps) => {
+        enqueueHistory: (op, task) => {
           const sources = refPorts.byTarget(doc.uri.fsPath)
-          return fresh.session.runHistorySteps(op, steps,
+          return fresh.session.enqueueHistory(op, task,
             sources.length > 0 ? { docUri: sources[0]!.panelDocUri } : undefined)
         },
         originAt: (version) => {
