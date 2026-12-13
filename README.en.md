@@ -25,7 +25,7 @@ Preview and edit one note from inside another, or export a document with equatio
 ![Typing bold text and a wikilink in live preview, then moving the cursor away to render it](docs/images/readme/live-preview-en.gif)
 
 - **Switch views**: edit in live preview, read without editing in reading view, or switch to source mode. Vsidian remembers your last mode and scroll position across windows.
-- **Manage files in the left sidebar**: see file types and Git status, switch tabs, or drag files and folders to move them and update references. Hold `Ctrl` (or `⌘` on macOS) and hover to preview a file without opening a tab.
+- **Left sidebar for files and Git source control**: switch between **Files** and **Source Control**—browse files with type icons and Git status, drag files and folders to move them and update references (hold `Ctrl` or `⌘` to preview on hover), or stage, commit, switch branches, and inspect commit history with incoming and outgoing changes per repository.
 - **Render what’s on screen**: live preview and reading view render content around the viewport instead of drawing the whole document at once.
 - **Keep familiar editing controls**: use multiple cursors, select the next match with `Ctrl+D`, find and replace with regex, or jump to a line with `Ctrl+G`.
 - **Write in Chinese or English**: the interface supports both languages. In Chinese text, `Ctrl+arrow` moves by word, with an optional jieba segmenter.
