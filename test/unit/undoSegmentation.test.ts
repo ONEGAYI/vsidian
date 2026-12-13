@@ -115,6 +115,30 @@ afterEach(() => {
 })
 
 describe('#153 时间停顿驱动的撤销分段', () => {
+  it('格内连续换行、退格再换行，各自独立于相邻键入', () => {
+    const { bridge, sent } = makeBridge()
+    const c = mount(bridge)
+    const source = '| 左 | 中 | 右 |\n| --- | --- | --- |\n| 甲 | 乙 | 丙 |\n'
+    init(c, source)
+    const view = c.getView()!
+    view.dispatch({ selection: { anchor: source.indexOf('中') + 1 } })
+    useSegmentClock()
+    const enter = () => c.handleHostMessage({ kind: 'table.test.key', key: 'enter' })
+    enter()
+    expect(view.state.doc.toString()).toBe(source.replace('中', '中<br>'))
+    c.handleHostMessage({ kind: 'edit.ack', seq: 1, ok: true, version: 2 })
+    const to = view.state.selection.main.head
+    view.dispatch({ changes: { from: to - 4, to }, selection: { anchor: to - 4 }, userEvent: 'delete.backward' })
+    c.handleHostMessage({ kind: 'edit.ack', seq: 2, ok: true, version: 3 })
+    enter()
+    enter()
+    c.handleHostMessage({ kind: 'edit.ack', seq: 3, ok: true, version: 4 })
+    const edits = editRequests(sent)
+    expect(edits).toHaveLength(4)
+    expect(edits[1]!.typingSegment).toBeDefined()
+    expect(edits.filter((_, i) => i !== 1).every(e => e.typingSegment === undefined)).toBe(true)
+  })
+
   it('快速确认、触碰暂缓和连续上屏共用输入段；恰好 500ms、导航和粘贴各自断开', async () => {
     const { bridge, sent } = makeBridge()
     const c = mount(bridge)

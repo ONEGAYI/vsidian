@@ -91,7 +91,7 @@ import { listEditing } from './listEditing'
 import { indentEditing } from './indentEditing'
 import { fenceEscape } from './fenceEscape'
 import { findDecorations } from './findSession'
-import { blankRowInputPlan, blankRowRawInput, clampExternalCursor, planIndependentBlankRowInput, tableEditing, tableRowsAt } from './tableEditing'
+import { blankRowInputPlan, blankRowRawInput, clampExternalCursor, gridBreakEdit, planIndependentBlankRowInput, tableEditing, tableRowsAt } from './tableEditing'
 import { TABLE_CELL_INPUT_CLASS } from './tableCellInput'
 import { restoreTableCellBodies, tableCellBodyAfterEdit, tableCellBodyOf, tableCellCompositionCommits, tableCellInputPreparation, tableCellInputRange, tableLogicalInput, type TableCellCompositionCommit } from './tableCellInputState'
 import { tableRegionField } from './tableRegionSelection'
@@ -3397,15 +3397,16 @@ export class LiveEditorInstance {
             this.typingSegment !== undefined && tr.annotation(Transaction.userEvent) === undefined
           // #124 每次包裹独立撤销。只在原始选区替换之前和内置重建之后
           // 切段，不拆开一次包裹里的两笔事务。
-          if (tr.annotation(symbolRawInput) && !tr.startState.selection.main.empty) this.markUndoSegmentBoundary()
+          const cellBreak = tr.annotation(gridBreakEdit)
+          if (cellBreak || (tr.annotation(symbolRawInput) && !tr.startState.selection.main.empty)) this.markUndoSegmentBoundary()
           this.recordLocalChangeSet(localChanges, changes, {
-            typed: finishingComposition || tr.isUserEvent('input.type') ||
-              tr.isUserEvent('delete.backward') || tr.isUserEvent('delete.forward'),
+            typed: !cellBreak && (finishingComposition || tr.isUserEvent('input.type') ||
+              tr.isUserEvent('delete.backward') || tr.isUserEvent('delete.forward')),
             origins: addonTag?.origins,
             defer: lateSymbolCommit ? 'compose-symbol'
               : tr.annotation(symbolRawInput) === true || hasTypedAutoclosePending(tr) ? 'typed-symbol' : undefined,
           })
-          if (tr.annotation(builtinEditOrigin) && !tr.newSelection.main.empty) this.markUndoSegmentBoundary()
+          if (cellBreak || (tr.annotation(builtinEditOrigin) && !tr.newSelection.main.empty)) this.markUndoSegmentBoundary()
         }
       }),
       // #597 键入路径兜底入队点（typedAutocloseScheduler/typedWrapScheduler）：
