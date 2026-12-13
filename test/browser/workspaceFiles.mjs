@@ -175,7 +175,7 @@ try {
     hash: i === 0 ? hash : String(i), parents: [['1','2'],['3'],['4'],['4'],['5'],[]][i], summary,
     refs: i === 0 ? ['master'] : [], current: i === 0, direction: i === 0 ? 'out' : undefined,
   }))
-  history[0].referenceDefinitions = '[ref]: https://example.org/chapters'
+  history[0].referenceDefinitions = { REF: { href: 'https://example.org/chapters', title: '当前章节' } }
   const gitState = { active: true, count: 2, status: 'ready', repos: [repo, { ...repo, id: 'b', name: 'CirFix', changes: [], folded: ['repo'] }],
     graph: { repo: 'a', pinned: false, commits: history, more: false }, folded: [], scroll: [0, 0] }
   const showGit = () => send({ kind: 'workspaceFiles.snapshot', open: true, loading: false, canCreate: false, entries: [], tabs: [], scm: gitState })
@@ -271,8 +271,8 @@ try {
   const details = {
     author: 'ONEGAYI', date: '2026-12-13 19:12:16 +0800', shallow: false,
     message: history[0].summary + '\n\n## 事件追踪\n\n- **合并**两条分支\n- 对比 `pulse` 和 `delta`\n\n' +
-      '> 保留原始数据\n\n[实验**记录**](https://example.org/log "脉冲追踪")\n\n```ts\nconst delta = 1\n```\n\n' +
-      history[0].referenceDefinitions,
+      '> [ref]:\n> https://example.org/chapters "当前章节"\n>\n> 保留原始数据\n\n' +
+      '[ref]: https://example.org/archive "归档"\n\n[实验**记录**](https://example.org/log "脉冲追踪")\n\n```ts\nconst delta = 1\n```',
     files: [{ path: '实验记录.md', status: 'M' }],
   }
   const expandedGraph = { ...gitState, folded: ['changes'], graph: { ...gitState.graph, expanded: hash, details } }
@@ -321,9 +321,11 @@ try {
   const webLink = block.getByRole('link', { name: '实验记录' })
   const summary = scm.locator('.vsidian-scm-commit-row').first()
   assert.equal(await summary.locator('a').count(), 0, '摘要内不能嵌套可点击的链接')
+  const chapterTip = '章节 · 当前章节 · https://example.org/chapters'
   assert.deepEqual(await block.locator('a').evaluateAll(links => links.map(link => link.dataset.tooltip)),
-    ['章节 · https://example.org/chapters', '实验记录 · 脉冲追踪 · https://example.org/log'])
-  await hoverTip(summary.getByText('章节', { exact: true }), '章节 · https://example.org/chapters')
+    [chapterTip, '实验记录 · 脉冲追踪 · https://example.org/log'])
+  await hoverTip(summary.getByText('章节', { exact: true }), chapterTip)
+  await hoverTip(block.getByRole('link', { name: '章节' }), chapterTip)
   await hoverTip(webLink, '实验记录 · 脉冲追踪 · https://example.org/log')
   assert.equal(await page.evaluate(() => window.messages.some(m => m.kind === 'link.activate')), false)
   await page.screenshot({ path: artifactPath(root, 'workspaceFiles/scm-link.jpg'), quality: 88,
@@ -332,6 +334,8 @@ try {
   assert.deepEqual(await page.evaluate(() => window.messages.filter(m => m.kind === 'clipboard.write').map(m => m.text)),
     [hash, hash.slice(0, 8)], '点击复制完整哈希，Ctrl+点击只复制前 8 位')
   assert.equal(await block.locator('[title]').count(), 0)
+  await block.getByRole('link', { name: '章节' }).click()
+  assert.equal(await page.evaluate(() => window.messages.filter(m => m.kind === 'link.activate').at(-1)?.href), 'https://example.org/chapters')
   await webLink.click()
   assert.equal(await page.evaluate(() => window.messages.filter(m => m.kind === 'link.activate').at(-1)?.href), 'https://example.org/log')
   await block.locator('.vsidian-scm-history-file').click({ modifiers: ['Control'] })

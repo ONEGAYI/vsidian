@@ -1,7 +1,7 @@
-import MarkdownIt, { type Env } from 'markdown-it'
+import MarkdownIt from 'markdown-it'
 import { t, onLocaleChanged } from '../shared/i18n'
 import type { MessageKey } from '../shared/locales/en'
-import { graphLanes, type ChangeRow, type GitGraph, type Group, type RepoInfo, type ScmAction, type ScmSnapshot } from '../shared/sourceControl'
+import { COMMIT_MARKDOWN_OPTIONS, graphLanes, type ChangeRow, type GitGraph, type GraphCommit, type Group, type RepoInfo, type ScmAction, type ScmSnapshot } from '../shared/sourceControl'
 import { bindLocale, bindLocaleAttrs } from './localeDom'
 import { attachOverlayScrollbar } from './overlayScrollbar'
 import { bindSplitDrag } from './workspaceFilesLayout'
@@ -81,14 +81,12 @@ function note(text: string) { return el('div', 'vsidian-scm-note', text) }
 let commitMarkdown: InstanceType<typeof MarkdownIt> | undefined
 
 /** 提交来自任意仓库，不套用笔记的 HTML、资源和链接解析。摘要在按钮内，只渲染行内格式。 */
-function commitMessage(text: string, { host, referenceDefinitions }: { host?: CommitHost; referenceDefinitions?: string }) {
-  const md = commitMarkdown ??= new MarkdownIt({ html: false, breaks: true })
-  const env: Env = {}
-  if (referenceDefinitions) md.parse(referenceDefinitions, env)
+function commitMessage(text: string, { host, referenceDefinitions }: { host?: CommitHost; referenceDefinitions?: GraphCommit['referenceDefinitions'] }) {
+  const md = commitMarkdown ??= new MarkdownIt(COMMIT_MARKDOWN_OPTIONS)
   const node = host ? el('div', 'vsidian-scm-body') : el('span', 'vsidian-scm-ellipsis')
   // 在惰性模板内先替换图片，避免展开历史就请求远程资源。
   const template = document.createElement('template')
-  template.innerHTML = host ? md.render(text) : md.renderInline(text, env)
+  template.innerHTML = host ? md.render(text) : md.renderInline(text, { references: referenceDefinitions })
   for (const image of template.content.querySelectorAll('img')) image.replaceWith(image.alt)
   for (const link of template.content.querySelectorAll('a')) {
     const href = link.getAttribute('href') ?? ''

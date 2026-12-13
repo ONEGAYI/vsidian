@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readCommits, readDetails, readIndexVersions } from '../../src/host/gitHistory'
-import { graphLanes } from '../../src/shared/sourceControl'
+import { graphLanes, isScmSnapshot } from '../../src/shared/sourceControl'
 
 it('真实分叉与合并：左右方向、跨页连线、根提交和包含空格的重命名', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'vsidian-graph-'))
@@ -25,15 +25,20 @@ it('真实分叉与合并：左右方向、跨页连线、根提交和包含空�
     const feature = git('rev-parse','HEAD')
     git('checkout','-q','main')
     git('commit','--allow-empty','-m','changes [登录][issue]', '-m',
-      '不能把整段正文发往摘要\n\n```md\n[issue]: https://example.org/code\n```\n\n[issue]: https://example.org/42 "登录问题"')
+      '不能把整段正文发往摘要\n\n```md\n[issue]: https://example.org/code\n```\n\n' +
+      '> [issue]:\n> https://example.org/42 "登录问题"\n\n[ISSUE]: https://example.org/archive "归档"')
     const main = git('rev-parse','HEAD')
     const options = { cwd, binary: 'git', head: main, upstream: feature, signal: new AbortController().signal }
     const first = await readCommits(options, 2)
     expect(first.more).toBe(true)
     expect(first.commits.find(c => c.hash === main)?.direction).toBe('out')
     expect(first.commits.find(c => c.hash === feature)?.direction).toBe('in')
-    expect(first.commits.find(c => c.hash === main)?.referenceDefinitions).toBe('[issue]: https://example.org/42 "登录问题"')
-    expect(first.commits.find(c => c.hash === feature)?.referenceDefinitions).toBe('[issue]: https://example.org/1')
+    expect(first.commits.find(c => c.hash === main)?.referenceDefinitions).toEqual({
+      ISSUE: { href: 'https://example.org/42', title: '登录问题' },
+    })
+    expect(first.commits.find(c => c.hash === feature)?.referenceDefinitions).toEqual({
+      ISSUE: { href: 'https://example.org/1', title: '' },
+    })
     git('merge','--no-ff','-m','merge','feature')
     const merge = git('rev-parse','HEAD')
     const page = await readCommits({ ...options, head: merge }, 10)
@@ -46,4 +51,17 @@ it('真实分叉与合并：左右方向、跨页连线、根提交和包含空�
     expect((await readDetails(options, root)).files[0]).toMatchObject({ status: 'A', path: '笔记 A.md' })
     await expect(readDetails(options, '--all')).rejects.toThrow()
   } finally { await rm(cwd, { recursive: true, force: true }) }
+})
+
+it('提交图快照只接受带地址与标题的引用定义表', () => {
+  const valid = (referenceDefinitions: unknown) => isScmSnapshot({
+    active: true, status: 'ready', repos: [], folded: [], scroll: [0, 0],
+    graph: { repo: 'a', pinned: false, more: false, commits: [
+      { hash: 'abc', parents: [], summary: '[章节][ref]', refs: [], current: true, referenceDefinitions },
+    ] },
+  })
+  expect(valid(undefined)).toBe(true)
+  expect(valid({ REF: { href: 'https://example.org/current', title: 'Current docs' } })).toBe(true)
+  expect(valid({ REF: { href: 'https://example.org/current', title: 1 } })).toBe(false)
+  expect(valid([])).toBe(false)
 })

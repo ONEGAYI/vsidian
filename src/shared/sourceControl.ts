@@ -38,11 +38,13 @@ export interface CommitDetails {
   files: HistoryFile[]
   shallow: boolean
 }
+export const COMMIT_MARKDOWN_OPTIONS = { html: false, breaks: true } as const
 export interface GraphCommit {
   hash: string
   parents: string[]
   summary: string
-  referenceDefinitions?: string
+  /** 按 Markdown 规范化标签索引的首个有效定义，不能脱离原容器重解析源码片段。 */
+  referenceDefinitions?: Record<string, { href: string; title: string }>
   refs: string[]
   current: boolean
   direction?: 'in' | 'out'
@@ -119,12 +121,16 @@ export function isScmRequest(v: Record<string, unknown>): boolean {
 function validFile(v: unknown): v is Record<string, unknown> {
   return record(v) && str(v.path) && optional(v.oldPath) && str(v.status) && /^[MADRCU!]$/.test(v.status)
 }
+function validReferences(v: unknown) {
+  return v === undefined || (record(v) && !Array.isArray(v) &&
+    Object.values(v).every(ref => record(ref) && str(ref.href) && str(ref.title)))
+}
 function validGraph(v: unknown) {
   return record(v) && str(v.repo) && bool(v.pinned) && optional(v.branch) && bool(v.more) &&
     (v.restore === undefined || (record(v.restore) && str(v.restore.token) && str(v.restore.hash) && natural(v.restore.offset))) &&
     (v.loading === undefined || bool(v.loading)) && optional(v.error) && optional(v.expanded) &&
     Array.isArray(v.commits) && v.commits.every((c: unknown) => record(c) && str(c.hash) && strings(c.parents) &&
-      str(c.summary) && optional(c.referenceDefinitions) && strings(c.refs) && bool(c.current) &&
+      str(c.summary) && validReferences(c.referenceDefinitions) && strings(c.refs) && bool(c.current) &&
       (c.direction === undefined || c.direction === 'in' || c.direction === 'out')) &&
     (v.details === undefined || (record(v.details) && str(v.details.author) && str(v.details.message) && str(v.details.date) &&
       bool(v.details.shallow) && Array.isArray(v.details.files) && v.details.files.every(validFile)))
