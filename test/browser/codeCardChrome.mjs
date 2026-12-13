@@ -767,6 +767,10 @@ try {
       i === 64 ? 'set message "paint_limit_after_sixty"' : `# limit filler ${i + 1}`)
     const source = ['```tcl', ...body, '```'].join('\n')
     await page.evaluate((source) => window.initCode(source), source)
+    // 4096 轮结束于 reading 隐藏态：4097 全文装载时隐藏 Live 容器不得因 !inView 整篇挂载数千行
+    const mountedLiveLines = await page.evaluate(() => document.querySelectorAll('#app .vsidian-view-live .cm-line').length)
+    assert.ok(mountedLiveLines < 300,
+      `#389 ${lineCount} 行全文装载后 Live 视口应保持虚拟化有界（实际挂载 ${mountedLiveLines} 行）`)
     for (const mode of ['live', 'reading']) {
       await page.evaluate((mode) => window.setCodeMode(mode), mode)
       await page.evaluate((offset) => window.locateCode(offset), source.indexOf('paint_limit_after_sixty'))
@@ -1101,6 +1105,9 @@ try {
       paintColors.dark[language.kind], `#391 Markdown reference/${language.id}`)
   }
 
+  // 释放首张测试页，避免多页同时驻留后台观察器与画布
+  await page.close()
+
   // Markdown remains executable by neither the link handler nor the task
   // widget. Observe actual glyphs and pixels, including a lazy quote row.
   const mdPage = await browser.newPage({ viewport: { width: 760, height: 640 } })
@@ -1342,6 +1349,7 @@ try {
   const tailPixel = await quotePaint(tail)
   if (tailPixel.join() !== expectedQuote.join()) quoteFailures.push(new Error(`quote tail: ${tailPixel}`))
   if (quoteFailures.length) throw new AggregateError(quoteFailures, 'Markdown quote background must paint in every visible state')
+  await mdPage.close()
 
   // 列表缩进代码块（一级 2 空格 / 二级 4 空格 / 有序 4 空格）双视图绘制层回归：
   // - Live：卡片左边线随列表缩进，头部与代码行左右缘对齐，行号与代码首字保持 16px（无多余列表空格），
