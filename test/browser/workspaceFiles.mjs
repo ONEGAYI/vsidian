@@ -23,6 +23,15 @@ const entries = [{ id: 'root', name: '笔记工作区', level: 0, kind: 'root', 
 const tabs = [{ id: 'tab-current', name: '随记.md', current: true },
   { id: 'tab-other', name: '草稿.md', detail: '论文', current: false, previewKind: 'markdown' }]
 
+async function paintedPixels(page, png) {
+  return page.evaluate(async bytes => {
+    const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }))
+    const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
+    ctx.drawImage(bitmap, 0, 0)
+    return [...ctx.getImageData(0, 0, bitmap.width, bitmap.height).data]
+  }, [...png])
+}
+
 async function assertToggleIcon(toggle, side, open) {
   const icon = await toggle.evaluate(button => {
     const frame = button.querySelector('[class$="-icon-frame"]')
@@ -74,12 +83,7 @@ async function assertToggleIcon(toggle, side, open) {
   const png = await toggle.locator('svg').screenshot({
     path: path.join(path.dirname(output), `files-toggle-${side}.png`), scale: 'css',
   })
-  const pixels = await toggle.page().evaluate(async bytes => {
-    const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }))
-    const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
-    ctx.drawImage(bitmap, 0, 0)
-    return [...ctx.getImageData(0, 0, bitmap.width, bitmap.height).data]
-  }, [...png])
+  const pixels = await paintedPixels(toggle.page(), png)
   assert.equal(pixels.length, 16 * 16 * 4)
   assert.notEqual(foreground, background)
   const rgbAt = (px, py) => {
@@ -166,10 +170,12 @@ try {
       { id: 'w', group: 'work', path: '研究/绪论.md', status: 'M' },
       { id: 'u', group: 'work', path: '摘要.md', status: 'U' },
     ] }
-  const history = ['合并章节', '补充实验数据', '修正摘要', '整理参考文献', '添加图表', '初始化笔记库'].map((summary, i) => ({
-    hash: String(i), parents: [['1','2'],['3'],['4'],['4'],['5'],[]][i], summary,
+  const hash = '8e59d8e8af831aa93c6a38fda3975b5db33160c1'
+  const history = ['合并 `delta` [章节][ref]', '补充实验数据', '修正摘要', '整理参考文献', '添加图表', '初始化笔记库'].map((summary, i) => ({
+    hash: i === 0 ? hash : String(i), parents: [['1','2'],['3'],['4'],['4'],['5'],[]][i], summary,
     refs: i === 0 ? ['master'] : [], current: i === 0, direction: i === 0 ? 'out' : undefined,
   }))
+  history[0].referenceDefinitions = { REF: { href: 'https://example.org/chapters', title: '当前章节' } }
   const gitState = { active: true, count: 2, status: 'ready', repos: [repo, { ...repo, id: 'b', name: 'CirFix', changes: [], folded: ['repo'] }],
     graph: { repo: 'a', pinned: false, commits: history, more: false }, folded: [], scroll: [0, 0] }
   const showGit = () => send({ kind: 'workspaceFiles.snapshot', open: true, loading: false, canCreate: false, entries: [], tabs: [], scm: gitState })
@@ -179,13 +185,45 @@ try {
   assert.equal(await left.locator('.vsidian-scm-count').innerText(), '2')
   assert.equal(await scm.locator('.vsidian-scm-file').count(), 3)
   assert.equal(await scm.locator('.vsidian-scm-commit-row svg circle').count(), history.length)
+  assert.deepEqual(await scm.locator('.vsidian-scm-commit-row .vsidian-scm-link').allTextContents(), ['章节'],
+    '未展开的摘要也能解析提交正文里的引用定义')
   await scm.locator('[data-action=pickRepo]').click()
   assert.equal((await lastMessage()).action, 'pickRepo')
   await scm.locator('.vsidian-scm-file').nth(1).click({ modifiers: ['Control'] })
   assert.deepEqual((await lastMessage()).ids, ['w'])
   assert.equal((await lastMessage()).beside, true)
   const input = scm.locator('textarea:visible').first()
+  const messageHint = scm.locator('.vsidian-scm-placeholder').first()
+  await send({ kind: 'workspaceFiles.layout', layout: { width: 200, openedHeight: null } })
+  const checkEmptyMessage = async () => {
+    assert.deepEqual(await input.evaluate(el => {
+      return {
+        height: el.offsetHeight, horizontalBar: el.offsetHeight - el.clientHeight > 2,
+        verticalBar: el.offsetWidth - el.clientWidth > 2,
+      }
+    }), { height: 28, horizontalBar: false, verticalBar: false }, '窄栏中的空提交框不能出现横向或纵向滚动条')
+    const fullLabel = zhCn['scm.message'].replace('{branch}', 'master')
+    assert.equal(await input.getAttribute('aria-label'), fullLabel)
+    assert.equal(await messageHint.textContent(), fullLabel)
+    assert.ok(await messageHint.evaluate(el => {
+      const style = getComputedStyle(el)
+      const rect = el.getBoundingClientRect()
+      return rect.width > 0 && el.scrollWidth > el.clientWidth && style.textOverflow === 'ellipsis' &&
+        style.whiteSpace === 'nowrap' && style.overflowX === 'hidden' &&
+        document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === el.previousElementSibling
+    }), '提示文字单行省略，点击仍命中输入框')
+    // 只截提示的文字区域，不把边框或底下的输入框当作文字可见的证据。
+    const pixels = await paintedPixels(page, await messageHint.screenshot({ scale: 'css' }))
+    const reds = pixels.filter((_, i) => i % 4 === 0)
+    assert.ok(Math.max(...reds) - Math.min(...reds) > 40, '空提交框内应有清晰可见的提示文字')
+  }
+  await left.screenshot({ path: artifactPath(root, 'workspaceFiles/scm-placeholder.jpg'), quality: 90 })
+  await checkEmptyMessage()
+  await input.focus()
+  await checkEmptyMessage()
+  await send({ kind: 'workspaceFiles.layout', layout: { width: 280, openedHeight: null } })
   await input.fill('docs: 更新实验分析')
+  assert.ok(await messageHint.isHidden())
   await showGit()
   assert.equal(await input.inputValue(), 'docs: 更新实验分析', '旧快照不得清掉刚输入的草稿')
   repo.draft = 'docs: 更新实验分析'
@@ -230,6 +268,80 @@ try {
   assert.equal((await lastMessage()).action, 'split')
   await scm.locator('.vsidian-scm-commit-row').first().click()
   assert.equal((await lastMessage()).action, 'details')
+  const details = {
+    author: 'ONEGAYI', date: '2026-12-13 19:12:16 +0800', shallow: false,
+    message: history[0].summary + '\n\n## 事件追踪\n\n- **合并**两条分支\n- 对比 `pulse` 和 `delta`\n\n' +
+      '> [ref]:\n> https://example.org/chapters "当前章节"\n>\n> 保留原始数据\n\n' +
+      '[ref]: https://example.org/archive "归档"\n\n[实验**记录**](https://example.org/log "脉冲追踪")\n\n```ts\nconst delta = 1\n```',
+    files: [{ path: '实验记录.md', status: 'M' }],
+  }
+  const expandedGraph = { ...gitState, folded: ['changes'], graph: { ...gitState.graph, expanded: hash, details } }
+  const showDetails = () => send({ kind: 'workspaceFiles.snapshot', open: true, loading: false,
+    canCreate: false, entries: [], tabs: [], scm: expandedGraph })
+  await showDetails()
+  const block = scm.locator('.vsidian-scm-details')
+  assert.deepEqual(await block.locator('li code').allTextContents(), ['pulse', 'delta'], '提交正文渲染列表与行内代码')
+  assert.deepEqual(await scm.locator('.vsidian-scm-commit-row code').allTextContents(), ['delta'])
+  assert.equal(await block.locator('h2').innerText(), '事件追踪')
+  assert.equal(await block.locator('li strong').innerText(), '合并')
+  assert.equal(await block.locator('li').first().evaluate(el => getComputedStyle(el).listStyleType), 'disc', '不能沿用文件树的无标记列表')
+  assert.equal(await block.locator('blockquote').innerText(), '保留原始数据')
+  assert.match(await block.locator('pre code').innerText(), /const delta = 1/)
+  const hashText = block.getByText(hash, { exact: true })
+  const copyHash = block.locator('[data-action=copyHash]')
+  const assertHashRow = async () => {
+    assert.ok(await hashText.evaluate(el => {
+      const style = getComputedStyle(el)
+      return el.scrollWidth > el.clientWidth && style.whiteSpace === 'nowrap' &&
+        style.textOverflow === 'ellipsis' && style.overflowX === 'hidden'
+    }), '哈希必须单行省略且保留原文')
+    const label = await hashText.boundingBox()
+    const btn = await copyHash.boundingBox()
+    assert.ok(btn.x >= label.x + label.width - 1 && Math.abs(btn.y + btn.height / 2 - label.y - label.height / 2) < 1)
+    assert.ok(await copyHash.evaluate(el => {
+      const r = el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+    }), '窄栏中按钮在哈希右侧且可命中')
+  }
+  await assertHashRow()
+  await page.mouse.move(550, 200)
+  await left.screenshot({ path: artifactPath(root, 'workspaceFiles/scm-details.jpg'), quality: 85 })
+  const hoverTip = async (target, text) => {
+    await target.hover()
+    await page.waitForFunction(value => document.querySelector('.vsidian-tooltip--shown .vsidian-tooltip-text')?.textContent === value,
+      text, { timeout: 2500 })
+  }
+  // 只在悬停场景装配真实提示，避免键盘焦点提示覆盖其他场景的下一行。
+  await page.evaluate(() => { window.disposeTips = window.installTooltipCard() })
+  await hoverTip(hashText, hash)
+  assert.match(zhCn['scm.copyHash'], /点击.*完整.*Ctrl.*点击.*8 位/)
+  await hoverTip(copyHash, zhCn['scm.copyHash'])
+  await copyHash.click()
+  await copyHash.click({ modifiers: ['Control'] })
+  const webLink = block.getByRole('link', { name: '实验记录' })
+  const summary = scm.locator('.vsidian-scm-commit-row').first()
+  assert.equal(await summary.locator('a').count(), 0, '摘要内不能嵌套可点击的链接')
+  const chapterTip = '章节 · 当前章节 · https://example.org/chapters'
+  assert.deepEqual(await block.locator('a').evaluateAll(links => links.map(link => link.dataset.tooltip)),
+    [chapterTip, '实验记录 · 脉冲追踪 · https://example.org/log'])
+  await hoverTip(summary.getByText('章节', { exact: true }), chapterTip)
+  await hoverTip(block.getByRole('link', { name: '章节' }), chapterTip)
+  await hoverTip(webLink, '实验记录 · 脉冲追踪 · https://example.org/log')
+  assert.equal(await page.evaluate(() => window.messages.some(m => m.kind === 'link.activate')), false)
+  await page.screenshot({ path: artifactPath(root, 'workspaceFiles/scm-link.jpg'), quality: 88,
+    clip: { x: 0, y: 58, width: 320, height: 365 } })
+  await page.evaluate(() => window.disposeTips())
+  assert.deepEqual(await page.evaluate(() => window.messages.filter(m => m.kind === 'clipboard.write').map(m => m.text)),
+    [hash, hash.slice(0, 8)], '点击复制完整哈希，Ctrl+点击只复制前 8 位')
+  assert.equal(await block.locator('[title]').count(), 0)
+  await block.getByRole('link', { name: '章节' }).click()
+  assert.equal(await page.evaluate(() => window.messages.filter(m => m.kind === 'link.activate').at(-1)?.href), 'https://example.org/chapters')
+  await webLink.click()
+  assert.equal(await page.evaluate(() => window.messages.filter(m => m.kind === 'link.activate').at(-1)?.href), 'https://example.org/log')
+  await block.locator('.vsidian-scm-history-file').click({ modifiers: ['Control'] })
+  assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.scm', action: 'historyDiff', repo: 'a',
+    revision: 'r', hash, index: 0, beside: true })
+  await showGit()
   const theme = await page.addStyleTag({content: `body {
     --vscode-sideBar-background: #f9f9fb; --vscode-editor-background: #fff; --vscode-sideBar-foreground: #222;
     --vscode-focusBorder: #0067c0; --vscode-descriptionForeground:#565656; --vscode-panel-border:#e3e3e3;
@@ -251,6 +363,32 @@ try {
       return btn.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
     }), '最窄栏图表工具可用：' + name)
   }
+  const longMessage = 'docs: ' + '更新实验分析'.repeat(6) + '\n\n' + 'delta'.repeat(30)
+  await input.fill(longMessage)
+  assert.equal(await input.inputValue(), longMessage)
+  assert.ok(await input.evaluate(el => el.offsetHeight === 108 && el.scrollHeight > el.clientHeight &&
+    el.scrollWidth <= el.clientWidth && getComputedStyle(el).overflowY === 'auto'), '长草稿折行并可以纵向滚动')
+  await input.fill('')
+  await checkEmptyMessage()
+  await showDetails()
+  await assertHashRow()
+  await page.mouse.move(550, 200)
+  await left.screenshot({ path: artifactPath(root, 'workspaceFiles/scm-details-narrow.jpg'), quality: 85 })
+  const imageRequests = []
+  await page.route('https://example.org/a.png', route => {
+    imageRequests.push(route.request().url())
+    return route.fulfill({ status: 404 })
+  })
+  details.message = '<img src=x onerror=alert(1)>\n\n![示意图](https://example.org/a.png)\n\n' +
+    '[命令](command:bad) [文件](file:///test) [迁移说明](docs/migration.md)\n\n```\n' + 'x'.repeat(150) + '\n```'
+  await showDetails()
+  const messageBody = block.locator('.vsidian-scm-body')
+  assert.equal(await messageBody.locator('img, a, [onerror]').count(), 0, '提交消息不加载图片、执行 HTML 或激活非网页链接')
+  assert.match(await messageBody.innerText(), /<img src=x onerror=alert\(1\)>/)
+  assert.match(await messageBody.innerText(), /示意图/)
+  assert.ok((await messageBody.innerText()).includes('docs/migration.md'), '不能打开本地链接时仍保留目标路径')
+  assert.ok(await block.evaluate(el => el.scrollWidth <= el.clientWidth), '200px 宽度下长代码不撑出详情')
+  console.log('[PASS] Git 提交 Markdown、哈希单行截断、两处悬停与全长/短哈希复制')
   await theme.evaluate(style => style.remove())
   await send({ kind: 'workspaceFiles.layout', layout: { width: 280, openedHeight: null } })
   gitState.graph.commits = Array.from({ length:120 }, (_,i) => ({
@@ -266,6 +404,41 @@ try {
   await scm.locator('.vsidian-scm-graph .vsidian-scm-list').evaluate(list => { list.scrollTop = 90 * 24 + 5 })
   await page.waitForFunction(() => window.messages.some(m => m.action === 'scroll' && m.anchor?.hash === '90' && m.anchor.offset === 5),
     undefined, { timeout: 1500 })
+  assert.deepEqual(imageRequests, [], '替换图片前也不能加载提交中的远程资源')
+  // 变更列表、图表都溢出时，滑块的中心必须交给滚条而非整个侧栏的拖宽手柄。
+  repo.changes.push(...Array.from({ length: 16 }, (_, i) => ({ id: 'scroll-' + i, path: i + '.md', status: 'M', group: 'work' })))
+  repo.revision = 'overflow'
+  await showGit()
+  for (const section of ['changes', 'graph']) {
+    const region = scm.locator('.vsidian-scm-' + section)
+    await region.locator(':scope > header').hover()
+    const grip = region.locator('.vsidian-overlay-scrollbar > span')
+    await grip.waitFor({ state: 'visible', timeout: 2000 })
+    const list = region.locator('.vsidian-scm-list')
+    const before = await list.evaluate(el => el.scrollTop)
+    const box = await grip.boundingBox({ timeout: 2000 })
+    const x = box.x + box.width / 2, y = box.y + box.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 10, y + (before > 0 ? -20 : 20), { steps: 3 })
+    await page.mouse.up()
+    assert.notEqual(await list.evaluate(el => el.scrollTop), before, section + ' 滑块中央应可拖动')
+    assert.equal((await left.boundingBox()).width, 280, '拖滚条不得改变侧栏宽度')
+  }
+  const wrapDraft = 'feat: 统一事件主体裁决并补齐稳态核对说明'
+  const measureDraft = async width => {
+    await send({ kind: 'workspaceFiles.layout', layout: { width, openedHeight: null } })
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    return input.evaluate(el => [el.offsetHeight, el.scrollHeight <= el.clientHeight])
+  }
+  await send({ kind: 'workspaceFiles.layout', layout: { width: 480, openedHeight: null } })
+  await input.fill(wrapDraft)
+  const narrow = await measureDraft(200)
+  const wide = await measureDraft(480)
+  assert.ok(narrow[0] > 28 && narrow[1], '拖窄后短草稿应自动增高，无需滚动即可看全')
+  assert.deepEqual(wide, [28, true], '拖宽后短草稿恢复单行')
+  assert.equal(await input.inputValue(), wrapDraft)
+  await send({ kind: 'workspaceFiles.layout', layout: { width: 280, openedHeight: null } })
   console.log('[PASS] 左栏双页签、Git 提交框、分组多选、图表连线与窄栏工具')
   await left.getByRole('tab', { name: '文件' }).click()
   await waitMessage({ kind: 'workspaceFiles.scm', action: 'files' })
@@ -331,7 +504,7 @@ try {
 
   const dir = tree.getByRole('button', { name: '资料', exact: true })
   const changed = [
-    entries[0], { ...folder, git: 'modified' }, { ...file, git: 'modified' },
+    { ...entries[0], git: 'conflict' }, { ...folder, git: 'modified' }, { ...file, git: 'modified' },
     ...['样本.schema.json', '图.excalidraw.md', '研究.canvas', '索引.base', '参考资料.pdf', '原始照片.JPG', '未知.xyzzy']
       .map((name, index) => ({ ...file, name, id: 'sample-' + index, current: false, git: index === 0 ? 'untracked' : undefined })),
   ]
@@ -360,6 +533,11 @@ try {
       s.setProperty('--vscode-descriptionForeground', light ? '#565656' : '#aaa')
       s.setProperty('--vscode-panel-border', light ? '#e3e3e3' : '#393939')
     }, { light, color })
+    const title = workspace.locator('.vsidian-file-root')
+    assert.equal(await title.locator('.vsidian-file-name').evaluate(el => getComputedStyle(el).color),
+      await workspace.evaluate(el => getComputedStyle(el).color), '仓库总标题不跟随后代的 Git 颜色')
+    assert.equal(await title.locator('.vsidian-file-git').count(), 0)
+    assert.equal(await title.getAttribute('aria-description'), null)
     assert.equal(await dir.locator('.vsidian-file-name').evaluate(el => getComputedStyle(el).color), color)
     assert.equal(await current.locator('.vsidian-file-name').evaluate(el => getComputedStyle(el).color), 'rgb(255, 255, 255)')
     assert.deepEqual(await tree.locator('.vsidian-file-git').allTextContents(), ['●', 'M', 'U'])
@@ -657,8 +835,13 @@ try {
   await page.mouse.move(650, 60)
 
   await page.keyboard.down(modifier)
-  for (const noPreview of [dir, tree.getByRole('button', { name: manageLabel('随记.md'), exact: true }),
-    left.getByRole('button', { name: '无标题-1', exact: true })]) {
+  const manageCurrent = tree.getByRole('button', { name: manageLabel('随记.md'), exact: true })
+  for (const noPreview of [dir, manageCurrent, left.getByRole('button', { name: '无标题-1', exact: true })]) {
+    // 隐藏的按钮不拦截文件名；从行尾进入，显示后再悬停实际按钮。
+    if (noPreview === manageCurrent) {
+      const rect = await current.boundingBox()
+      await page.mouse.move(rect.x + rect.width - 11, rect.y + rect.height / 2)
+    }
     await noPreview.hover()
     await page.waitForTimeout(370)
     assert.equal((await requests()).length, 1, '目录、管理按钮和未命名标签不触发预览')
@@ -745,15 +928,46 @@ try {
   const widthHandle = left.getByRole('separator', { name: zhCn['workspaceFiles.resizeWidth'] })
   const heightHandle = left.getByRole('separator', { name: zhCn['workspaceFiles.resizeOpened'] })
   const opened = left.getByRole('list', { name: zhCn['workspaceFiles.opened'], exact: true })
-  const manyTabs = [...tabs, ...Array.from({ length: 22 }, (_, i) => ({ id: `tab-${i}`, name: `临时笔记 ${i}.md` }))]
-  await state(true, [...entries, ...inserted], manyTabs)
-  await layout()
+  // 在 CI 的窄字形下也必须超过 280px 栏宽，避免把文字自然宽度当作行末留白。
+  const longName = 'glitch-boundary-map-review-notes-for-all-experiment-branches.md'
+  const longTab = { id: 'long-tab', name: longName }
+  const nested = [entries[0], { ...folder, expanded: true, name: 'Glitch 剧本设计' },
+    { ...folder, id: 'playbooks', expanded: true, name: 'playbooks', level: 2 },
+    { ...folder, id: 'design', expanded: true, name: 'design-agent', level: 3 },
+    { ...file, name: longName, level: 4 }, { ...child, name: 'glitch-prune-eval.md', level: 4 }]
+  const manyTabs = [...tabs, longTab, ...Array.from({ length: 22 }, (_, i) => ({ id: `tab-${i}`, name: `临时笔记 ${i}.md` }))]
+  const longFile = tree.getByRole('button', { name: longName, exact: true })
+  const longEditor = opened.getByRole('button', { name: longName, exact: true })
   await page.mouse.move(640, 220)
   await page.evaluate(() => document.activeElement?.blur())
+  const checkNameSpace = async (button, maxGap) => {
+    const metrics = await button.evaluate(el => {
+      const name = el.querySelector('.vsidian-file-name')
+      const end = el.closest('.vsidian-file-sidebar').getBoundingClientRect().right
+      const rect = name.getBoundingClientRect()
+      return { gap: end - rect.right, clipped: name.scrollWidth > name.clientWidth,
+        hit: el.contains(document.elementFromPoint(rect.right - 2, rect.y + rect.height / 2)) }
+    })
+    assert.ok(metrics.clipped && metrics.hit && metrics.gap <= maxGap,
+      '长文件名应使用隐藏按钮腾出的宽度，末端可点击：' + JSON.stringify(metrics))
+  }
+  await layout(200)
+  await state(true, nested, [longTab])
+  await page.waitForFunction(() => !document.querySelector('.vsidian-file-section .vsidian-overlay-scrollbar:not([hidden])'))
+  for (const row of [longFile, longEditor]) await checkNameSpace(row, 10)
+  await state(true, [...nested, ...inserted], manyTabs)
+  await layout()
   const treeScroller = tree.locator('..')
   const rails = left.locator('.vsidian-overlay-scrollbar')
   await page.waitForFunction(() => document.querySelectorAll('.vsidian-file-sidebar .vsidian-overlay-scrollbar:not([hidden])').length === 2)
   const treeRail = workspace.locator('.vsidian-overlay-scrollbar')
+  for (const row of [longFile, longEditor]) await checkNameSpace(row, 16)
+  for (const rail of [treeRail, editors.locator('.vsidian-overlay-scrollbar')]) {
+    const bar = await rail.boundingBox()
+    const edge = await widthHandle.boundingBox()
+    assert.ok(bar.width === 9 && Math.abs(bar.x + bar.width - edge.x) < 1 && edge.width >= 3 &&
+      (await left.boundingBox()).width - bar.x - bar.width <= 4, '滚条紧邻拖宽边，不得重合或留空')
+  }
   for (const scroller of [opened, treeScroller]) assert.equal(await scroller.evaluate(el => el.offsetWidth - el.clientWidth), 0)
   assert.deepEqual(await rails.evaluateAll(nodes => nodes.map(el => getComputedStyle(el).opacity)), ['0', '0'])
   await editorsTitle.hover()
@@ -765,6 +979,21 @@ try {
   await treeScroller.hover()
   assert.equal(await opacity(treeRail), 1)
   assert.equal(await opacity(editors.locator('.vsidian-overlay-scrollbar')), 0)
+  await longFile.hover()
+  const manageLong = tree.getByRole('button', { name: manageLabel(longName), exact: true })
+  await manageLong.focus()
+  await page.mouse.move(640, 220)
+  assert.ok(await manageLong.evaluate(action => {
+    const r = action.getBoundingClientRect()
+    const name = action.parentElement.querySelector('.vsidian-file-name').getBoundingClientRect()
+    return name.right <= r.left && getComputedStyle(action).opacity === '1' &&
+      action.contains(document.elementFromPoint(r.right - 1, r.top + r.height / 2))
+  }), '键盘聚焦时行尾操作不盖住文字，右边缘仍可点击')
+  await page.evaluate(() => document.activeElement.blur())
+  await workspace.locator('.vsidian-file-section-header').hover()
+  await checkNameSpace(longFile, 16)
+  await page.screenshot({ path: artifactPath(root, 'workspaceFiles/files-compact.jpg'), quality: 90,
+    clip: { x: 0, y: Math.floor((await workspace.boundingBox()).y), width: 280, height: 154 } })
   const thumb = treeRail.locator('span')
   const grip = await center(thumb)
   await page.mouse.move(grip.x, grip.y)

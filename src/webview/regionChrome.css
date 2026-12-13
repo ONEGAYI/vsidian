@@ -37,7 +37,8 @@ body {
   touch-action: none;
   user-select: none;
 }
-.vsidian-file-section > .vsidian-overlay-scrollbar { inset-inline-end: 6px; }
+.vsidian-file-sidebar .vsidian-overlay-scrollbar { inset-inline-end: var(--_file-resize-edge); }
+.vsidian-file-sidebar .vsidian-overlay-scrollbar > span { margin-inline: 2px 0; }
 .vsidian-overlay-scrollbar > span {
   display: block;
   margin-inline: 1px;

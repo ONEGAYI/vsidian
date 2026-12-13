@@ -980,6 +980,34 @@ it('同一仓库的标签、文件和折叠目录同步 Git 状态；忽略项�
   expect(dispose).toHaveBeenCalledOnce()
 })
 
+it('删除只装饰文件；目录按每个文件的最终状态汇总，修改优先于未跟踪', async () => {
+  const change = (name: string, status: number) => ({ uri: makeUri('/notes/' + name), status })
+  const event = () => ({ dispose() {} })
+  const state = {
+    indexChanges: [change('drafts/old.md', 0), change('schemas/removed.md', 2), change('empty/staged.md', 2)],
+    workingTreeChanges: [change('drafts/old.md', 6), change('drafts/deep/new.md', 7),
+      change('schemas/new.json', 7), change('mixed/new.md', 7), change('mixed/tracked.md', 5),
+      change('mixed/gone.md', 6), change('empty/gone.md', 6)],
+    mergeChanges: [], onDidChange: event,
+  }
+  const repo = { rootUri: makeUri('/notes'), state }
+  const api = { repositories: [repo], onDidOpenRepository: event, onDidCloseRepository: event, getRepository: () => repo }
+  mock.git.mockReturnValue({ activate: async () => ({ enabled: true, getAPI: () => api }) })
+  for (const name of ['schemas', 'mixed', 'empty']) files.set('/notes/' + name, dirType)
+  mock.tabGroups.push({ viewColumn: 2, tabs: [state.workingTreeChanges[0], state.indexChanges[1]].map(({ uri }) => ({
+    label: uri.path, input: new vscode.TabInputCustom(uri, 'test'),
+  })) })
+  const client = mount()
+  client.request({ kind: 'workspaceFiles.toggle' })
+  await vi.waitFor(() => expect(client.snapshot()?.tabs.map(row => row.git)).toEqual(['deleted', 'stagedDeleted']))
+  const folder = (name: string) => client.snapshot()?.entries.find(row => row.name === name)
+  expect(folder('drafts')).toMatchObject({ git: 'untracked' })
+  expect(folder('schemas')).toMatchObject({ git: 'untracked' })
+  expect(folder('mixed')).toMatchObject({ git: 'modified' })
+  expect(folder('empty')).toBeDefined()
+  expect(folder('empty')?.git).toBeUndefined()
+})
+
 it('工作树 TYPE_CHANGED (11) 和普通修改一样标记已打开文件及折叠目录，冲突优先', async () => {
   const uri = makeUri('/notes/drafts/old.md')
   let changed!: () => void
@@ -1012,7 +1040,7 @@ it('独立未跟踪组：旧 API separate 从实际 Git 补齐，mixed 与新版
   let changed!: () => void
   const state = {
     onDidChange: (fn: () => void) => { changed = fn; return event() },
-    indexChanges: [], mergeChanges: [], workingTreeChanges: [] as typeof apiOnly[],
+    indexChanges: [] as typeof apiOnly[], mergeChanges: [], workingTreeChanges: [] as typeof apiOnly[],
     untrackedChanges: undefined as typeof apiOnly[] | undefined,
   }
   const repo = { rootUri: makeUri(root), state, checkIgnore: async () => new Set<string>() }
@@ -1045,6 +1073,11 @@ it('独立未跟踪组：旧 API separate 从实际 Git 补齐，mixed 与新版
     }
     await vi.waitFor(() => expect(statuses()).toEqual(['untracked', undefined, undefined, 'untracked', undefined]))
 
+    // 暂存删除后同名文件重新出现，旧 API 补查的 U 与新 API 的未跟踪组一致。
+    state.indexChanges = [{ uri: target(note), status: 2 }]
+    changed()
+    await vi.waitFor(() => expect(statuses()).toEqual(['untracked', undefined, undefined, 'untracked', undefined]))
+    state.indexChanges = []
     mock.untrackedMode = 'mixed'
     state.workingTreeChanges = [apiOnly]
     changed()

@@ -1769,6 +1769,10 @@ export class WebviewSyncController {
     this.workspaceFilesView = new WorkspaceFilesView(this.bodyEl, message => this.bridge.postMessage(message), {
       open: (entry, anchor, x, y) => this.openWorkspaceFileMenu(entry, anchor, x, y),
       isOpen: () => this.workspaceFilesMenuEntry !== undefined,
+      copyText: text => this.bridge.postMessage({ kind: 'clipboard.write', text }),
+      openWebLink: href => this.bridge.postMessage({
+        kind: 'link.activate', sessionId: this.sessionId, docUri: this.docUri, href, srcStart: 0, srcEnd: 0,
+      }),
     })
     this.bodyEl.appendChild(this.workspaceFilesView.element)
     this.bodyEl.appendChild(this.mainEl)
@@ -4017,10 +4021,12 @@ export class WebviewSyncController {
         break
       }
       case 'workspaceFiles.test.scm': {
-        const graph = ['pull','pickRepo','pickBranch'].includes(message.action)
+        const graph = ['pull','pickRepo','pickBranch','details'].includes(message.action)
         const scope = this.workspaceFilesView?.element.querySelector<HTMLElement>(
           `${graph ? 'header' : 'section'}[data-repository="${CSS.escape(message.repo)}"]`)
-        if (message.action === 'diff') {
+        if (message.action === 'details') {
+          scope?.parentElement?.querySelector<HTMLButtonElement>('.vsidian-scm-commit-row')?.click()
+        } else if (message.action === 'diff') {
           const rows = scope?.querySelectorAll<HTMLButtonElement>('.vsidian-scm-file')
           const row = Array.from(rows ?? []).reverse().find(btn => btn.querySelector('.vsidian-file-name')?.textContent === message.name)
           row?.dispatchEvent(new MouseEvent('click', { bubbles:true, ctrlKey:message.beside }))
@@ -11817,20 +11823,28 @@ export class WebviewSyncController {
     const currentFile = files?.currentFile()
     const fileIcon = currentFile?.querySelector<HTMLImageElement>('img.vsidian-file-kind-icon')
     const gitBadge = currentFile?.querySelector<HTMLElement>('.vsidian-file-git')
+    const rootTitle = files?.element.querySelector<HTMLElement>('.vsidian-file-section-header .vsidian-file-root')
+    const rootName = rootTitle?.querySelector<HTMLElement>('.vsidian-file-name')
     const workspaceFiles: PaintProbe['workspaceFiles'] = {
       snapshotOpen: files?.snapshotOpen,
       scmSelected: hitPaintedElement(files?.header.querySelector('[data-page="git"][aria-selected="true"]')),
       scmBadgePainted: hitPaintedElement(files?.header.querySelector('.vsidian-scm-count')),
       scmFilePainted: hitPaintedElement(files?.element.querySelector('.vsidian-scm-file')),
       scmGraphPainted: hitPaintedElement(files?.element.querySelector('.vsidian-scm-commit-row')),
+      scmHashCopyPainted: hitPaintedElement(files?.element.querySelector('[data-action=copyHash]')),
+      scmCodePainted: hitPaintedElement(files?.element.querySelector('.vsidian-scm-details code')),
       scmPinned: hitPaintedElement(files?.element.querySelector('[data-action=pickRepo][aria-pressed=true]')),
       scmFiltered: hitPaintedElement(files?.element.querySelector('[data-action=pickBranch][aria-pressed=true]')),
       scmConflict: hitPaintedElement(files?.element.querySelector('.vsidian-scm-file[data-git=conflict]')),
       togglePainted: hitPaintedElement(this.workspaceFilesToggleBtn),
       panelPainted: hitPaintedElement(files?.header),
       currentFilePainted: hitPaintedElement(currentFile),
+      currentFileEndInset: files && currentFile ? Math.round(files.element.getBoundingClientRect().right -
+        currentFile.getBoundingClientRect().right + parseFloat(getComputedStyle(currentFile).paddingInlineEnd)) : undefined,
       currentIconPainted: !!fileIcon?.naturalWidth && hitPaintedElement(fileIcon),
       currentGitBadge: !gitBadge ? '' : hitPaintedElement(gitBadge) ? gitBadge.textContent ?? '' : undefined,
+      neutralRootPainted: !!rootTitle && !!rootName && hitPaintedElement(rootName, rootTitle) &&
+        !rootTitle.querySelector('.vsidian-file-git') && getComputedStyle(rootName).color === getComputedStyle(rootTitle).color,
       treeActionsPainted: files?.treeActions.every(button => hitPaintedElement(button) &&
         Number(getComputedStyle(button.parentElement!).opacity) > 0) ?? false,
       menuPainted: hitPaintedElement(fileMenu, fileMenu),

@@ -918,6 +918,7 @@ body.vscode-light #app {
 
 /* 文件侧栏：与右栏共享 280px 默认档和顶栏高度，不改右栏的变量或结构。 */
 #app .vsidian-file-sidebar {
+  --_file-resize-edge: 6px;
   position: relative;
   display: flex;
   flex: 0 0 auto;
@@ -930,6 +931,11 @@ body.vscode-light #app {
   color: var(--vscode-sideBar-foreground, var(--vscode-editor-foreground));
   background: var(--vscode-sideBar-background, var(--vscode-editor-background));
   transition: width 0.15s ease-out;
+}
+
+/* 列表有滚条时，外侧保留独立的拖宽边，滚条热区紧挨它，不叠到正文装订线上。 */
+#app .vsidian-file-sidebar:has(.vsidian-overlay-scrollbar:not([hidden])) {
+  --_file-resize-edge: 3px;
 }
 
 #app .vsidian-file-sidebar-open .vsidian-file-sidebar {
@@ -992,7 +998,7 @@ body.vscode-light #app {
   position: absolute;
   inset-block: 0;
   inset-inline-end: 0;
-  width: 6px;
+  width: var(--_file-resize-edge);
   z-index: 1;
   cursor: col-resize;
 }
@@ -1050,7 +1056,7 @@ body.vscode-light #app {
   padding-block: 2px 6px;
 }
 
-.vsidian-file-sidebar ul {
+.vsidian-file-section ul {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1061,7 +1067,12 @@ body.vscode-light #app {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding-inline: 6px 14px;
+  padding-inline: 6px;
+}
+
+/* 只给确实溢出的列表让位，滚条渐显时不改变行宽。 */
+.vsidian-file-section:has(> .vsidian-overlay-scrollbar:not([hidden])) > .vsidian-overlay-scrollport {
+  margin-inline-end: 6px;
 }
 
 .vsidian-file-sidebar [hidden] { display: none !important; }
@@ -1191,8 +1202,8 @@ body.vscode-light #app {
   background: var(--vscode-list-dropBackground, var(--vscode-list-activeSelectionBackground));
 }
 
-.vsidian-file-row:has(.vsidian-file-action) .vsidian-file-entry:not([data-git]),
-.vsidian-file-row:is(:hover, :focus-within):has(.vsidian-file-action) .vsidian-file-entry { padding-inline-end: 28px; }
+.vsidian-file-row .vsidian-file-entry { padding-inline-end: 3px; }
+.vsidian-file-row:is(:hover, :focus-within):has(.vsidian-file-action) .vsidian-file-entry { padding-inline-end: 25px; }
 
 .vsidian-file-opened .vsidian-file-preview-tab .vsidian-file-name { font-style: italic; }
 
@@ -1205,7 +1216,7 @@ body.vscode-light #app {
   opacity: 0;
 }
 
-.vsidian-file-row:not(:hover, :focus-within) :is(.vsidian-file-close, .vsidian-file-entry[data-git] + .vsidian-file-action) {
+.vsidian-file-row:not(:hover, :focus-within) .vsidian-file-action {
   pointer-events: none;
 }
 

@@ -1310,6 +1310,7 @@ export const zhCn: Record<MessageKey, string> = {
   'scm.noHistory': '尚无提交',
   'scm.shallow': '浅克隆边界，无法读取父提交。',
   'scm.base': '对比基准：{hash}',
+  'scm.copyHash': '点击复制完整哈希，Ctrl + 点击复制前 8 位短哈希',
   'scm.in': '传入的更改',
   'scm.out': '传出的更改',
   'scm.split': '调整更改与图表的高度',
