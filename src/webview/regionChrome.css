@@ -1,0 +1,92 @@
+/* ui-patterns §1.7：区域的进入/离开只改透明度，允许 CSS 从中间值反向。 */
+:root {
+  --_vsidian-region-fade: 150ms ease-out;
+}
+body {
+  --_vsidian-scroll-thumb: color-mix(in srgb, var(--vscode-scrollbarSlider-background,
+    color-mix(in srgb, var(--vscode-editor-foreground, CanvasText) 46%, transparent)) 72%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --_vsidian-region-fade: 0s linear; }
+}
+
+.vsidian-region-affordance,
+.vsidian-minimap :is(.vsidian-minimap-scrollbar, .vsidian-minimap-scroll-step),
+.vsidian-main > .vsidian-reading-scrollbar {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--_vsidian-region-fade);
+}
+.vsidian-file-section:hover .vsidian-region-affordance,
+.vsidian-sidebar-panel:hover > .vsidian-region-affordance,
+.vsidian-region-affordance:is(:focus-visible, :has(:focus-visible), .vsidian-scroll-dragging),
+.vsidian-editor-row:hover .vsidian-minimap :is(.vsidian-minimap-scrollbar, .vsidian-minimap-scroll-step),
+.vsidian-minimap:is([data-dragging], :has(.vsidian-minimap-scrollbar:focus, .vsidian-minimap-scroll-step:focus)) :is(.vsidian-minimap-scrollbar, .vsidian-minimap-scroll-step),
+.vsidian-main:has(> .vsidian-editor-row:hover, > .vsidian-reading-scrollbar:hover) > .vsidian-reading-scrollbar,
+.vsidian-main > .vsidian-reading-scrollbar:is(:focus-visible, :active) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.vsidian-overlay-scrollport { scrollbar-color: auto; }
+.vsidian-overlay-scrollport::-webkit-scrollbar { width: 0; }
+.vsidian-overlay-scrollbar {
+  position: absolute;
+  inset-inline-end: 0;
+  width: 9px;
+  touch-action: none;
+  user-select: none;
+}
+.vsidian-file-section > .vsidian-overlay-scrollbar { inset-inline-end: 6px; }
+.vsidian-overlay-scrollbar > span {
+  display: block;
+  margin-inline: 1px;
+  border-radius: 999px;
+  background: var(--_vsidian-scroll-thumb);
+  transition: background-color var(--_vsidian-region-fade);
+}
+.vsidian-overlay-scrollbar:hover > span {
+  background: var(--vscode-scrollbarSlider-hoverBackground, color-mix(in srgb, currentColor 45%, transparent));
+}
+.vsidian-overlay-scrollbar.vsidian-scroll-dragging > span {
+  background: var(--vscode-scrollbarSlider-activeBackground, color-mix(in srgb, currentColor 60%, transparent));
+}
+.vsidian-overlay-scrollbar:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder, Highlight);
+  outline-offset: -2px;
+}
+
+/* 其余原生滚动口不替换滚动引擎。动画在滚动口上插值，供滚条伪元素继承。 */
+@property --_vsidian-reveal {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: 0%;
+}
+:is(.vsidian-settings-sidebar, .vsidian-settings-main, .vsidian-addon-panel-body,
+    .vsidian-hover-popup-scroll, .vsidian-embed-card-scroll, .vsidian-fm-popover,
+    .vsidian-fm-pop-error, .vsidian-reading-find-source, .vsidian-math-block, .katex-block, .vsidian-mermaid,
+    .vsidian-wikilink-suggest-list, .vsidian-context-menu, .vsidian-context-menu-submenu,
+    .cm-scroller, .vsidian-view-reading, .vsidian-reading-table > table, .vsidian-reading-code-card > pre,
+    .vsidian-style-ref-cats, .vsidian-style-ref-list, .vsidian-style-ref-entry pre,
+    .vsidian-pdfexport-preview-scroll, .vsidian-pdfexport-side, .vsidian-pdfexport-export-list-items, .vsidian-pdfexport-batch-list) {
+  --_vsidian-reveal: 0%;
+  scrollbar-color: auto;
+  transition: --_vsidian-reveal var(--_vsidian-region-fade);
+  &:hover { --_vsidian-reveal: 100%; }
+  /* 正文只改墨色，保留宿主横条高度和自绘竖条的零宽原生槽。 */
+  &::-webkit-scrollbar { background: transparent; }
+  &:not(.cm-scroller, .vsidian-view-reading)::-webkit-scrollbar { width: 9px; height: 9px; }
+  &::-webkit-scrollbar-track { background: transparent; }
+  &::-webkit-scrollbar-thumb {
+    background-color: color-mix(in srgb, var(--_vsidian-scroll-thumb) var(--_vsidian-reveal), transparent);
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background-clip: padding-box;
+  }
+  &::-webkit-scrollbar-thumb:hover { background-color: var(--vscode-scrollbarSlider-hoverBackground, currentColor); }
+  &::-webkit-scrollbar-thumb:active { background-color: var(--vscode-scrollbarSlider-activeBackground, currentColor); }
+}
+@media (forced-colors: active) {
+  .vsidian-overlay-scrollbar > span { background-color: CanvasText; }
+  .vsidian-overlay-scrollbar:is(:hover, .vsidian-scroll-dragging) > span { background-color: Highlight; }
+}

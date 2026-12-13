@@ -9,6 +9,7 @@ import { bindLocale, bindLocaleAttrs, bindLocaleFn, refreshElementLocale } from 
 import { closeHoverPopupIfAnchorWithin, hoverPreviewAnchorEnter, hoverPreviewAnchorLeave, repositionHoverPopupIfAnchorWithin } from './hoverPopup'
 import { buildMenuDom } from './contextMenuDom'
 import { WorkspaceFilesLayoutControls } from './workspaceFilesLayout'
+import { attachOverlayScrollbar } from './overlayScrollbar'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 const FILE_DRAG_TYPE = 'application/vnd.vsidian.workspace-file'
@@ -28,6 +29,8 @@ const FILE_ICONS = {
   collapseAll: 'M7 18v1a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-1 M5 3h11a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M7 10.5h7',
   more: 'M5 12h.01 M12 12h.01 M19 12h.01',
   close: 'M6 6l12 12M18 6L6 18',
+  saveAll: 'M4 4h12l4 4v12H4z M8 4v6h7V4 M8 20v-6h8v6 M2 8v14h14',
+  closeAll: 'M6 3h15v15H6z M3 6v15h15 M10 7l7 7m0-7-7 7',
 } as const
 
 function icon(key: keyof typeof FILE_ICONS): SVGSVGElement {
@@ -48,6 +51,31 @@ function actionButton(key: keyof typeof FILE_ICONS, label: MessageKey, action: (
   button.appendChild(icon(key))
   button.addEventListener('click', action)
   return button
+}
+
+/** 两个栏目共用标题、开合键和操作区；单根时直接把可右键、可投放的根行提升到标题。 */
+function fileSection(key: 'opened' | 'workspace', buttons: readonly HTMLButtonElement[], send: (message: WorkspaceFilesRequest) => void) {
+  const section = document.createElement('section')
+  section.className = 'vsidian-file-section vsidian-file-' + key
+  bindLocale(section, 'aria-label', `workspaceFiles.${key}`)
+  const header = document.createElement('header')
+  header.className = 'vsidian-file-section-header'
+  const toggle = document.createElement('button')
+  toggle.type = 'button'
+  toggle.className = 'vsidian-file-entry vsidian-file-section-toggle'
+  const chevron = icon('chevron')
+  chevron.classList.add('vsidian-file-chevron')
+  const label = document.createElement('span')
+  label.className = 'vsidian-file-name'
+  bindLocale(label, 'text', `workspaceFiles.${key}`)
+  toggle.append(chevron, label)
+  toggle.addEventListener('click', () => send({ kind: 'workspaceFiles.fold', section: key, collapsed: toggle.ariaExpanded === 'true' }))
+  const actions = document.createElement('div')
+  actions.className = 'vsidian-file-section-actions vsidian-region-affordance'
+  actions.append(...buttons)
+  header.append(toggle, actions)
+  section.append(header)
+  return { section, header, toggle, actions }
 }
 
 interface FileRow {
@@ -103,7 +131,11 @@ export class WorkspaceFilesView {
   readonly layout: WorkspaceFilesLayoutControls
   private readonly tree: HTMLElement
   private readonly scroll: HTMLElement
-  private readonly opened: HTMLElement
+  private readonly opened: ReturnType<typeof fileSection>
+  private readonly workspace: ReturnType<typeof fileSection>
+  private readonly rootList = document.createElement('ul')
+  private readonly rootRows = new Map<string, FileRow>()
+  private readonly releaseRails: Array<() => void>
   private readonly openedList: HTMLElement
   private readonly createButtons: HTMLButtonElement[]
   private readonly status: HTMLElement
@@ -140,7 +172,7 @@ export class WorkspaceFilesView {
     ]
     const buttons = [...this.createButtons, ...this.treeActions]
     buttons.forEach(button => { button.disabled = true })
-    this.header.append(label, ...buttons)
+    this.header.append(label)
 
     this.scroll = document.createElement('div')
     this.scroll.className = 'vsidian-file-sidebar-scroll'
@@ -149,14 +181,20 @@ export class WorkspaceFilesView {
       bindLocale(ul, 'aria-label', key)
       return ul
     }
-    this.opened = document.createElement('section')
-    this.opened.className = 'vsidian-file-opened'
-    const openedLabel = document.createElement('h2')
-    bindLocale(openedLabel, 'text', 'workspaceFiles.opened')
+    const editorAction = (action: 'new' | 'save' | 'close') => {
+      const id = this.tabRows.keys().next().value
+      if (id) send({ kind: 'workspaceFiles.editorAction', action, id })
+    }
+    this.opened = fileSection('opened', [
+      actionButton('filePlus', 'workspaceFiles.editors.new', () => editorAction('new')),
+      actionButton('saveAll', 'workspaceFiles.editors.save', () => editorAction('save')),
+      actionButton('closeAll', 'workspaceFiles.editors.close', () => editorAction('close')),
+    ], send)
     this.openedList = list('workspaceFiles.opened')
     this.openedList.id = 'vsidian-file-opened-list'
-    this.opened.append(openedLabel, this.openedList)
-    this.opened.hidden = true
+    this.opened.toggle.setAttribute('aria-controls', this.openedList.id)
+    this.opened.section.append(this.openedList)
+    this.opened.section.hidden = true
 
     this.tree = list('workspaceFiles.workspace')
     this.tree.className = 'vsidian-file-tree'
@@ -166,9 +204,16 @@ export class WorkspaceFilesView {
     this.status.hidden = true
     bindLocaleFn(this.status, 'text', () => t(this.loading ? 'workspaceFiles.loading' : 'workspaceFiles.noFolder'))
     this.scroll.append(this.tree, this.status)
-    this.layout = new WorkspaceFilesLayoutControls(body, this.element, this.opened, this.openedList,
+    this.scroll.id = 'vsidian-workspace-file-scroll'
+    this.workspace = fileSection('workspace', buttons, send)
+    this.workspace.toggle.setAttribute('aria-controls', this.scroll.id)
+    this.workspace.header.prepend(this.rootList)
+    this.workspace.section.append(this.scroll)
+    this.layout = new WorkspaceFilesLayoutControls(body, this.element, this.opened.section, this.openedList,
       (dimension, value) => this.send({ kind: 'workspaceFiles.resize', dimension, value }))
-    this.element.append(this.header, this.opened, this.layout.heightHandle, this.scroll, this.layout.widthHandle)
+    this.element.append(this.header, this.opened.section, this.layout.heightHandle, this.workspace.section, this.layout.widthHandle)
+    this.releaseRails = [attachOverlayScrollbar(this.openedList, 'workspaceFiles.opened'),
+      attachOverlayScrollbar(this.scroll, 'workspaceFiles.workspace')]
     this.bindTreeDrag()
   }
 
@@ -178,7 +223,7 @@ export class WorkspaceFilesView {
       this.iconsLoading = true
       void import('./workspaceFileIcons').then(({ paintFileIcon }) => {
         this.paintIcon = paintFileIcon
-        for (const rows of [this.tabRows, this.treeRows]) {
+        for (const rows of [this.tabRows, this.treeRows, this.rootRows]) {
           for (const { glyph, tab, kind } of rows.values()) {
             paintFileIcon(glyph, tab.name, kind, 'expanded' in tab && tab.expanded)
           }
@@ -201,10 +246,23 @@ export class WorkspaceFilesView {
     const oldViewport = this.scroll.getBoundingClientRect()
     const currentWasVisible = !!oldRow && oldRow.height > 0 && oldViewport.height > 0 &&
       oldRow.top + oldRow.height / 2 >= oldViewport.top && oldRow.top + oldRow.height / 2 <= oldViewport.bottom
-    this.opened.hidden = snapshot.tabs.length === 0
-    this.layout.setVisible(snapshot.open, !this.opened.hidden)
+    const roots = snapshot.entries.filter(entry => entry.kind === 'root')
+    const single = roots.length === 1 ? roots[0] : undefined
+    this.opened.section.hidden = snapshot.tabs.length === 0
+    this.openedList.hidden = !!snapshot.folded?.opened
+    this.opened.toggle.setAttribute('aria-expanded', String(!this.openedList.hidden))
+    this.scroll.hidden = single ? !single.expanded : !!snapshot.folded?.workspace
+    this.workspace.toggle.hidden = !!single
+    this.workspace.toggle.setAttribute('aria-expanded', String(!this.scroll.hidden))
+    this.rootList.hidden = !single
+    this.element.classList.toggle('vsidian-workspace-folded', this.scroll.hidden)
+    this.layout.setVisible(snapshot.open, !this.opened.section.hidden && !this.openedList.hidden && !this.scroll.hidden)
+    if (this.openedList.hidden) closeHoverPopupIfAnchorWithin(this.openedList)
+    if (this.scroll.hidden) closeHoverPopupIfAnchorWithin(this.scroll)
+    if (this.pendingOpen?.row.button.closest('[hidden]')) this.cancelFileClick()
     this.updateRows(this.openedList, this.tabRows, snapshot.tabs)
-    this.updateRows(this.tree, this.treeRows, snapshot.entries)
+    this.updateRows(this.rootList, this.rootRows, single ? [single] : [])
+    this.updateRows(this.tree, this.treeRows, single ? snapshot.entries.filter(row => row !== single) : snapshot.entries)
     if (this.dragSource && !this.dragSource.button.draggable) this.clearFileDrag()
     if (this.dropTarget && !this.acceptsDrop(this.dropTarget)) this.highlightDrop()
     this.loading = snapshot.loading
@@ -237,6 +295,7 @@ export class WorkspaceFilesView {
     this.cancelFileClick()
     this.clearFileDrag()
     this.layout.dispose()
+    for (const release of this.releaseRails) release()
     this.element.remove()
   }
 
@@ -254,7 +313,7 @@ export class WorkspaceFilesView {
 
   /** 宿主测试不能发送物理鼠标事件，派发到真实文件树按钮的同一入口。 */
   dispatchContextMenuForTest(id: string): void {
-    const button = this.treeRows.get(id)?.button
+    const button = (this.treeRows.get(id) ?? this.rootRows.get(id))?.button
     if (!button) return
     button.scrollIntoView({ block: 'nearest' })
     button.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
@@ -280,7 +339,7 @@ export class WorkspaceFilesView {
       return true
     }
     const target = event.target
-    if (this.element.inert || !(target instanceof Element) || !this.tree.contains(target)) return false
+    if (this.element.inert || !(target instanceof Element) || !this.workspace.section.contains(target)) return false
     if (isFileMenuKey(event)) return target.closest('.vsidian-file-row') !== null
     return event.key === 'Enter' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
       target.matches('button.vsidian-file-entry:not([aria-expanded])')
@@ -314,6 +373,7 @@ export class WorkspaceFilesView {
           this.removeRow(row)
         }
         row = this.makeRow(tab, entry?.kind)
+        if (rows === this.rootRows) row.button.setAttribute('aria-controls', this.scroll.id)
         rows.set(tab.id, row)
       }
       this.updateRow(row, tab, entry)
@@ -435,15 +495,16 @@ export class WorkspaceFilesView {
   }
 
   private bindTreeDrag(): void {
+    const region = this.workspace.section
     const rowFor = (target: EventTarget | null) => {
       const id = target instanceof Element ? target.closest<HTMLElement>('[data-file-id]')?.dataset.fileId : undefined
-      return id ? this.treeRows.get(id) : undefined
+      return id ? this.treeRows.get(id) ?? this.rootRows.get(id) : undefined
     }
     const destination = (event: DragEvent) => {
       const row = rowFor(event.target)
       return row && event.dataTransfer?.types.includes(FILE_DRAG_TYPE) && this.acceptsDrop(row) ? row : undefined
     }
-    this.tree.addEventListener('dragstart', event => {
+    region.addEventListener('dragstart', event => {
       const row = rowFor(event.target)
       if (!row || event.target !== row.button || !row.button.draggable || !event.dataTransfer || this.element.inert) return
       this.cancelFileClick()
@@ -454,19 +515,19 @@ export class WorkspaceFilesView {
       event.dataTransfer.effectAllowed = 'move'
       event.dataTransfer.setData(FILE_DRAG_TYPE, 'move')
     })
-    this.tree.addEventListener('dragover', event => {
+    region.addEventListener('dragover', event => {
       const target = destination(event)
       this.highlightDrop(target)
       if (!target || !event.dataTransfer) return
       event.preventDefault()
       event.dataTransfer.dropEffect = 'move'
     })
-    this.tree.addEventListener('dragleave', event => {
+    region.addEventListener('dragleave', event => {
       if (this.dropTarget && rowFor(event.target) === this.dropTarget && rowFor(event.relatedTarget) !== this.dropTarget) {
         this.highlightDrop()
       }
     })
-    this.tree.addEventListener('drop', event => {
+    region.addEventListener('drop', event => {
       const source = this.dragSource
       const target = destination(event)
       this.clearFileDrag()
@@ -474,7 +535,7 @@ export class WorkspaceFilesView {
       event.preventDefault()
       this.send({ kind: 'workspaceFiles.move', id: source.tab.id, directoryId: target.tab.id })
     })
-    this.tree.addEventListener('dragend', () => this.clearFileDrag())
+    region.addEventListener('dragend', () => this.clearFileDrag())
   }
 
   private acceptsDrop(row: FileRow): boolean {
@@ -532,7 +593,8 @@ export class WorkspaceFilesView {
       row.detail = undefined
     }
     this.updateGit(row, tab.git)
-    if (entry && entry.actions.length > 0) {
+    // 单根标题已提供栏目操作，其他操作仍可经标题右键或 Shift+F10 访问。
+    if (entry && entry.actions.length > 0 && !button.hasAttribute('aria-controls')) {
       if (!row.manage) {
         row.manage = actionButton('more', 'workspaceFiles.manage', () => this.send({ kind: 'workspaceFiles.manage', id: tab.id }), tab.name)
         row.manage.dataset.fileFocus = `manage:${tab.id}`

@@ -3779,7 +3779,7 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
       "live",
       "reading"
     ],
-    "states": "Live/Reading 主视图常驻，关闭地图或窄窗时仍保留 9px 自绘滚条；不影响横向滚动。",
+    "states": "Live/Reading 主视图保留 9px 自绘轨道，关闭地图或窄窗时仍可用。指针进入正文区域时渐显，离开时渐隐；键盘聚焦或拖动时保持可见。",
     "dom": "预览地图容器右侧上下箭头之间的轨道，内含可拖动的竖向滑块；关闭缩略图时父容器收为 9px。",
     "example": ".vsidian-minimap-scrollbar {\n  background: var(--vscode-editor-background);\n}",
     "obsidian": {
@@ -3803,7 +3803,7 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
       "live",
       "reading"
     ],
-    "states": "上下端为圆角；常态、悬停与拖动沿用主题滚动条配色；内容无需滚动时占满上下箭头之间的轨道。",
+    "states": "随轨道渐显和渐隐，上下端为圆角；使用半透明主题色，悬停和拖动时增强对比；内容无需滚动时占满上下箭头之间的轨道。",
     "dom": "右侧滚动轨道内的滑块元素。",
     "example": ".vsidian-minimap-scrollbar-thumb {\n  background: var(--vscode-scrollbarSlider-background);\n}",
     "obsidian": {
@@ -6360,7 +6360,7 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
   },
   "minimap-scrollbar": {
     "purpose": "Vertical scroll track at the right edge of the minimap. Click or use the keyboard to scroll the note.",
-    "states": "Always replaces the main Live/Reading vertical scrollbar, retaining a 9px custom scrollbar when the thumbnail closes or the viewport narrows. Horizontal scrolling is unchanged.",
+    "states": "A 9px track remains available in Live and Reading, even with the minimap closed or in a narrow pane. It fades in and out as the pointer enters and leaves the editor and stays visible during keyboard focus or dragging.",
     "dom": "Track between the up/down buttons at the right edge of the minimap container, containing the thumb. Its parent shrinks to 9px when the thumbnail closes.",
     "obsidian": {
       "counterpart": "No counterpart"
@@ -6368,7 +6368,7 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
   },
   "minimap-scrollbar-thumb": {
     "purpose": "Vertical thumb synchronized with the body viewport size and scroll position.",
-    "states": "Has rounded ends and uses the theme scrollbar colors at rest, on hover, and while dragging. Fills the track between the arrow buttons when the note does not scroll.",
+    "states": "Fades with the track. Rounded ends and translucent theme colors gain contrast on hover and during dragging. Fills the track between the arrows when the note does not scroll.",
     "dom": "Thumb element inside the right-hand scrollbar track.",
     "obsidian": {
       "counterpart": "No counterpart"

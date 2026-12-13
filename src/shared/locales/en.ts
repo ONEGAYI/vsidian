@@ -436,6 +436,7 @@ export const en = {
   'minimap.scrollUp': 'Scroll up',
   'minimap.scrollDown': 'Scroll down',
   'minimap.scrollbar': 'Minimap scrollbar',
+  'sidebar.scrollbar': 'Sidebar scrollbar',
   'setting.readableLineWidthFill': 'Fill',
   /** #318 search reveal open hint (editor.searchRevealHint) */
   'setting.searchRevealHint.title': 'Show "Locate" prompt when opening from search',
@@ -1307,6 +1308,9 @@ export const en = {
   'workspaceFiles.collapse': 'Collapse the left sidebar',
   'workspaceFiles.title': 'Files',
   'workspaceFiles.opened': 'Open editors',
+  'workspaceFiles.editors.new': 'New untitled file',
+  'workspaceFiles.editors.save': 'Save all files in this group',
+  'workspaceFiles.editors.close': 'Close all files in this group',
   'workspaceFiles.resizeWidth': 'Resize the files sidebar',
   'workspaceFiles.resizeOpened': 'Resize the open editors list',
   'workspaceFiles.closeTab': 'Close {name}',

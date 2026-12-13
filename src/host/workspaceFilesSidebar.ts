@@ -13,6 +13,7 @@ import { WorkspaceFileGit } from './workspaceFileGit'
 
 const OPEN_KEY = 'vsidian.workspaceFiles.open'
 const LAYOUT_KEY = 'vsidian.workspaceFiles.layout'
+const FOLDED_KEY = 'vsidian.workspaceFiles.folded'
 const MEDIA_SCHEME = 'vsidian-file-preview'
 const ASSET_ALIAS_LIMIT = 256
 const nameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
@@ -135,6 +136,7 @@ function isFileName(name: string): boolean {
 export class WorkspaceFilesSidebar implements vscode.Disposable {
   private open: boolean
   private layout: WorkspaceFilesLayout
+  private folded: NonNullable<WorkspaceFilesSnapshot['folded']>
   private readonly clients = new Map<vscode.WebviewPanel, Client>()
   private readonly groupIds = new WeakMap<vscode.TabGroup, number>()
   private nextGroupId = 0
@@ -151,6 +153,8 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
 
   constructor(private readonly store: vscode.Memento, private readonly hostKind: vscode.ExtensionKind) {
     this.open = store.get(OPEN_KEY) === true
+    const folded = store.get<WorkspaceFilesSnapshot['folded']>(FOLDED_KEY)
+    this.folded = { opened: folded?.opened === true, workspace: folded?.workspace === true }
     const saved = store.get(LAYOUT_KEY)
     this.layout = isWorkspaceFilesLayout(saved) ? saved : {
       width: WORKSPACE_FILES_DIMENSIONS.width.default,
@@ -410,6 +414,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     const generation = ++client.generation
     const snapshot: WorkspaceFilesSnapshot = {
       kind: 'workspaceFiles.snapshot', open: this.open, loading: false, canCreate: false, entries: [], tabs: [],
+      folded: this.folded,
     }
     if (!this.open) {
       client.loaded = false
@@ -477,7 +482,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
       return [row]
     }
     const expansion = kind === 'root' ? this.expandedRoots : this.expandedFolders
-    row.expanded = expansion.get(key) ?? (kind === 'root' && singleRoot)
+    row.expanded = kind === 'root' && singleRoot ? !this.folded.workspace : expansion.get(key) ?? false
     if (!row.expanded) return [row]
 
     let children: [string, vscode.FileType][]
@@ -544,6 +549,14 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     return this.previewTarget(client, id)
   }
 
+  private fold(section: 'opened' | 'workspace', collapsed: boolean): void {
+    if (this.folded[section] === collapsed) return
+    this.folded = { ...this.folded, [section]: collapsed }
+    void Promise.resolve(this.store.update(FOLDED_KEY, this.folded)).catch(() =>
+      vscode.window.showWarningMessage(t('workspaceFiles.storageFailed')))
+    this.refresh()
+  }
+
   private request(client: Client, request: WorkspaceFilesRequest): void {
     if (!client.ready || !client.panel.active || this.clients.get(client.panel) !== client) return
     if (request.kind === 'workspaceFiles.toggle') {
@@ -561,6 +574,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
       return
     }
     if (!this.open) return
+    if (request.kind === 'workspaceFiles.fold') return this.fold(request.section, request.collapsed)
     if (request.kind === 'workspaceFiles.resize') return this.resize(request)
     if (request.kind === 'workspaceFiles.refresh') {
       this.listings.clear()
@@ -584,7 +598,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
 
   private async perform(client: Client, request: Extract<WorkspaceFilesRequest,
     { kind: 'workspaceFiles.activate' | 'workspaceFiles.manage' | 'workspaceFiles.create' | 'workspaceFiles.action' |
-      'workspaceFiles.move' | 'workspaceFiles.closeTab' }>): Promise<void> {
+      'workspaceFiles.move' | 'workspaceFiles.closeTab' | 'workspaceFiles.editorAction' }>): Promise<void> {
     if (request.kind === 'workspaceFiles.create') {
       const directory = await this.defaultDirectory(client)
       if (directory) await this.create(client, directory, request.entry)
@@ -597,6 +611,27 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     if (request.kind === 'workspaceFiles.move') return this.moveEntry(client, request.id, request.directoryId)
     const target = client.targets.get(request.id)
     if (!target) return
+    if (request.kind === 'workspaceFiles.editorAction') {
+      if (target.kind !== 'tab' || !this.findTab(client, target)) return
+      if (request.action === 'new') {
+        await vscode.commands.executeCommand('workbench.action.files.newUntitledFile')
+        return
+      }
+      // 只处理本组快照内仍然存在的文件标签。关闭交给宿主确认，不执行整窗命令。
+      const tabs = target.group.tabs.filter(isFileTab).filter(tab => {
+        const id = `tab:${editorOf(tab)}|${tab.input.uri.toString()}|group:${this.groupIds.get(target.group)}`
+        return client.targets.has(id)
+      })
+      if (request.action === 'close') {
+        await vscode.window.tabGroups.close(tabs)
+        return
+      }
+      const files = new Set(tabs.map(tab => tab.input.uri.toString()))
+      for (const doc of [...vscode.workspace.textDocuments, ...vscode.workspace.notebookDocuments]) {
+        if (files.has(doc.uri.toString()) && doc.isDirty && !await doc.save()) break
+      }
+      return
+    }
     const isDirectory = target.kind === 'folder' || target.kind === 'root'
     if (request.kind === 'workspaceFiles.activate' &&
         ((request.expanded !== undefined && !isDirectory) || (request.mode !== undefined && isDirectory))) return
@@ -623,6 +658,10 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
       else await this.openFile(client, target.uri, request.mode !== 'keep')
     } else {
       const key = target.uri.toString()
+      if (target.kind === 'root' && vscode.workspace.workspaceFolders?.length === 1) {
+        if (this.folded.workspace) this.listings.delete(key)
+        return this.fold('workspace', request.expanded === undefined ? !this.folded.workspace : !request.expanded)
+      }
       const expansion = target.kind === 'root' ? this.expandedRoots : this.expandedFolders
       const expanded = expansion.get(key) ?? (target.kind === 'root' && vscode.workspace.workspaceFolders?.length === 1)
       const next = request.expanded ?? !expanded

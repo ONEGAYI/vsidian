@@ -1,3 +1,4 @@
+@import './regionChrome.css';
 /* PDF 导出模态样式（T01/#621）——ui-patterns 档位：
  * - 色彩全主题变量（--vscode-*），明暗自适应，零硬编码色值；
  * - 圆角档位：select/number 输入 2px（VSCode 原生控件观感）、按钮 6px、

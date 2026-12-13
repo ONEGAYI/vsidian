@@ -50,9 +50,9 @@ export class WorkspaceFilesLayoutControls {
     this.render()
   }
 
-  setVisible(open: boolean, hasTabs: boolean): void {
-    this.heightHandle.hidden = !hasTabs
-    if (!open || (!hasTabs && this.gesture?.dimension === 'openedHeight')) this.cancel()
+  setVisible(open: boolean, canResizeEditors: boolean): void {
+    this.heightHandle.hidden = !canResizeEditors
+    if (!open || (!canResizeEditors && this.gesture?.dimension === 'openedHeight')) this.cancel()
   }
 
   dispose(): void {

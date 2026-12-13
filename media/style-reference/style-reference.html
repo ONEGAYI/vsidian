@@ -3393,7 +3393,7 @@ ul.legend { padding-left: 18px; font-size: 13px; }
       <h3><code>.vsidian-minimap-scrollbar</code><span class="eid">minimap-scrollbar</span></h3>
       <p class="purpose">地图最右侧的竖向滚动轨；点击轨道或聚焦后按键盘方向键可滚动正文。</p>
       <p class="views"><span class="badge">实时预览</span><span class="badge">阅读</span> <span class="support support-none">none</span></p>
-<p class="states">状态：Live/Reading 主视图常驻，关闭地图或窄窗时仍保留 9px 自绘滚条；不影响横向滚动。</p>
+<p class="states">状态：Live/Reading 主视图保留 9px 自绘轨道，关闭地图或窄窗时仍可用。指针进入正文区域时渐显，离开时渐隐；键盘聚焦或拖动时保持可见。</p>
       <p class="obsidian">Obsidian 对应：无对应物</p>
 
       <p class="dom">DOM 关系：预览地图容器右侧上下箭头之间的轨道，内含可拖动的竖向滑块；关闭缩略图时父容器收为 9px。</p>
@@ -3407,7 +3407,7 @@ ul.legend { padding-left: 18px; font-size: 13px; }
       <h3><code>.vsidian-minimap-scrollbar-thumb</code><span class="eid">minimap-scrollbar-thumb</span></h3>
       <p class="purpose">与当前正文视口大小及滚动位置同步的竖向滚动滑块。</p>
       <p class="views"><span class="badge">实时预览</span><span class="badge">阅读</span> <span class="support support-none">none</span></p>
-<p class="states">状态：上下端为圆角；常态、悬停与拖动沿用主题滚动条配色；内容无需滚动时占满上下箭头之间的轨道。</p>
+<p class="states">状态：随轨道渐显和渐隐，上下端为圆角；使用半透明主题色，悬停和拖动时增强对比；内容无需滚动时占满上下箭头之间的轨道。</p>
       <p class="obsidian">Obsidian 对应：无对应物</p>
 
       <p class="dom">DOM 关系：右侧滚动轨道内的滑块元素。</p>

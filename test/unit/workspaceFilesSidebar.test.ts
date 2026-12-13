@@ -8,7 +8,7 @@ const mock = vi.hoisted(() => ({
   readDirectory: vi.fn(), stat: vi.fn(), realpath: vi.fn(), createDirectory: vi.fn(), remove: vi.fn(),
   applyEdit: vi.fn(), createFile: vi.fn(), renameFile: vi.fn(), open: vi.fn(),
   showInputBox: vi.fn(), showQuickPick: vi.fn(), warn: vi.fn(), error: vi.fn(),
-  textDocuments: [] as Array<{ uri: unknown; isDirty: boolean }>,
+  textDocuments: [] as Array<{ uri: unknown; isDirty: boolean; save?: () => Promise<boolean> }>,
   notebookDocuments: [] as Array<{ uri: unknown; isDirty: boolean }>,
   watchCreate: vi.fn(), watchDelete: vi.fn(),
   mediaProvider: vi.fn(), readFile: vi.fn(),
@@ -482,6 +482,53 @@ it('快照区分移动范围，并把同一目录的多根视图映射到同一�
   client.request({ kind: 'workspaceFiles.move', id: source.id, directoryId: destination.id })
   expect(mock.stat).not.toHaveBeenCalled()
   expect(mock.renameFile).not.toHaveBeenCalled()
+})
+
+it('两个栏目独立收折，切换笔记不重开工作区，展开后恢复子树', async () => {
+  const client = mount('/notes/drafts/old.md')
+  client.request({ kind: 'workspaceFiles.toggle' })
+  const root = await client.id('notes')
+  client.request({ kind: 'workspaceFiles.fold', section: 'opened', collapsed: true })
+  await vi.waitFor(() => expect(client.snapshot()?.folded?.opened).toBe(true))
+  expect(client.snapshot()?.entries.some(entry => entry.name === 'old.md')).toBe(true)
+  client.request({ kind: 'workspaceFiles.activate', id: root })
+  await vi.waitFor(() => expect(client.snapshot()?.entries).toHaveLength(1))
+  const next = mount()
+  expect((await next.loaded()).folded).toEqual({ opened: true, workspace: true })
+  next.request({ kind: 'workspaceFiles.fold', section: 'workspace', collapsed: false })
+  await vi.waitFor(() => expect(next.snapshot()?.entries.some(entry => entry.name === 'old.md')).toBe(true))
+  expect(next.snapshot()?.folded?.opened).toBe(true)
+  expect(isWebviewToHost({ kind: 'workspaceFiles.fold', section: 'other', collapsed: true })).toBe(false)
+})
+
+it('编辑器栏目命令只作用于当前组，关闭不波及其他分组和未列出的标签', async () => {
+  const tab = { label: 'start.md', input: new vscode.TabInputCustom(makeUri('/notes/start.md'), 'vsidian') }
+  const group = { viewColumn: 2, tabs: [tab, { input: {} }] }
+  const save = vi.fn(async () => true)
+  const saveOther = vi.fn(async () => true)
+  mock.textDocuments.push({ uri: tab.input.uri, isDirty: true, save },
+    { uri: makeUri('/elsewhere.md'), isDirty: true, save: saveOther })
+  mock.tabGroups.push(group, { viewColumn: 1, tabs: [tab] })
+  const client = mount()
+  client.request({ kind: 'workspaceFiles.toggle' })
+  const id = (await client.loaded()).tabs[0]!.id
+  const run = async (action: 'new' | 'save' | 'close') => {
+    const message = { kind: 'workspaceFiles.editorAction', action, id } as const
+    expect(isWebviewToHost(message)).toBe(true)
+    client.request(message)
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+  await run('new')
+  expect(mock.open.mock.calls[0]?.[0]).toBe('workbench.action.files.newUntitledFile')
+  await run('save')
+  expect(save).toHaveBeenCalledOnce()
+  expect(saveOther).not.toHaveBeenCalled()
+  await run('close')
+  expect(mock.closeTab.mock.calls[0]?.[0]).toEqual([tab])
+  client.setColumn(1)
+  await run('close')
+  expect(mock.closeTab).toHaveBeenCalledOnce()
+  expect(isWebviewToHost({ kind: 'workspaceFiles.editorAction', action: 'other', id })).toBe(false)
 })
 
 it('已打开列表取 VS Code 的临时状态，中键和关闭按钮命中当前组的实时标签', async () => {

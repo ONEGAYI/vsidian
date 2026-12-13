@@ -22,7 +22,7 @@ const child = { id: 'child', name: '参考文献.md', level: 2, kind: 'file', ac
 const entries = [{ id: 'root', name: '笔记工作区', level: 0, kind: 'root', expanded: true, actions: createActions, move: rootMove }, folder, file]
 const tabs = [{ id: 'tab-current', name: '随记.md', current: true },
   { id: 'tab-other', name: '草稿.md', detail: '论文', current: false, previewKind: 'markdown' }]
-const browser = await chromium.launch({ headless: true, channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
+const browser = await chromium.launch({ headless: true, ignoreDefaultArgs: ['--hide-scrollbars'], channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 780 }, reducedMotion: 'reduce' })
   await page.setContent(`<style>
@@ -67,7 +67,41 @@ try {
   await leftToggle.click()
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.toggle' })
   await state(true)
-  const header = left.locator('.vsidian-file-sidebar-header')
+  const workspace = left.locator('.vsidian-file-workspace')
+  const editors = left.locator('.vsidian-file-opened')
+  const header = workspace.locator('.vsidian-file-section-actions')
+  const tabActions = editors.locator('.vsidian-file-section-actions')
+  const opacity = el => el.evaluate(node => Number(getComputedStyle(node).opacity), undefined, { timeout: 1500 })
+  assert.equal(zhCn['workspaceFiles.opened'], '打开的编辑器')
+  assert.equal(await left.locator('.vsidian-file-sidebar-header button').count(), 0)
+  assert.equal(await left.locator('.vsidian-file-section').count(), 2)
+  await page.mouse.move(550, 200)
+  assert.equal(await opacity(header), 0)
+  assert.equal(await opacity(tabActions), 0)
+  const editorsTitle = editors.getByRole('button', { name: zhCn['workspaceFiles.opened'], exact: true })
+  await editorsTitle.hover()
+  assert.equal(await opacity(tabActions), 1)
+  assert.equal(await opacity(header), 0)
+  for (const action of ['new', 'save', 'close']) {
+    await tabActions.getByRole('button', { name: zhCn['workspaceFiles.editors.' + action] }).click()
+    assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.editorAction', action, id: tabs[0].id })
+  }
+  await editorsTitle.click()
+  assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.fold', section: 'opened', collapsed: true })
+  await send({ kind: 'workspaceFiles.snapshot', open: true, canCreate: true, loading: false, entries, tabs,
+    folded: { opened: true, workspace: false } })
+  assert.equal(await editorsTitle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await editors.locator('ul').isVisible(), false)
+  assert.equal(await workspace.locator('.vsidian-file-sidebar-scroll').isVisible(), true)
+  await editorsTitle.press('Enter')
+  assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.fold', section: 'opened', collapsed: false })
+  await state(true, [{ ...entries[0], expanded: false }])
+  assert.equal(await workspace.locator('.vsidian-file-sidebar-scroll').isVisible(), false)
+  assert.equal(await editors.locator('ul').isVisible(), true)
+  await state(true)
+  await workspace.getByRole('button', { name: '笔记工作区', exact: true }).hover()
+  assert.equal(await opacity(header), 1)
+  assert.equal(await opacity(tabActions), 0)
   const refresh = header.getByRole('button', { name: zhCn['workspaceFiles.refresh'] })
   const collapseAll = header.getByRole('button', { name: zhCn['workspaceFiles.collapseAll'] })
   assert.deepEqual(await header.getByRole('button').evaluateAll(buttons => buttons.map(el => el.getAttribute('aria-label'))),
@@ -106,15 +140,16 @@ try {
   await state(true, changed, [{ ...tabs[0], git: 'modified' }, { ...tabs[1], git: 'modified' }])
   await page.waitForFunction(() => {
     const icons = [...document.querySelectorAll('.vsidian-file-tree img.vsidian-file-kind-icon')]
-    return icons.length === 10 && icons.every(img => img.complete && img.naturalWidth > 0)
+    return icons.length === 9 && icons.every(img => img.complete && img.naturalWidth > 0)
   }, undefined, { timeout: 3000 })
   const iconIds = () => tree.locator('img.vsidian-file-kind-icon').evaluateAll(images => images.map(img => {
     const box = img.getBoundingClientRect()
     return box.width === 16 && box.height === 16 && !img.draggable ? img.dataset.icon : null
   }))
   const glyphs = await iconIds()
-  assert.equal(new Set(glyphs).size, 10)
-  assert.deepEqual(glyphs.slice(2), ['_f_markdown', '_f_json', '_f_excalidraw', '_f_graphviz', '_f_database', '_f_pdf', '_f_image', '_file'])
+  assert.equal(new Set(glyphs).size, 9)
+  assert.deepEqual(glyphs.slice(1), ['_f_markdown', '_f_json', '_f_excalidraw', '_f_graphviz', '_f_database', '_f_pdf', '_f_image', '_file'])
+  await page.evaluate(() => document.activeElement?.blur())
   await page.mouse.move(480, 500)
   for (const light of [false, true]) {
     const color = light ? 'rgb(117, 110, 0)' : 'rgb(225, 192, 100)'
@@ -125,6 +160,7 @@ try {
       s.setProperty('--vscode-sideBar-background', light ? '#f9f9fb' : '#242424')
       s.setProperty('--vscode-sideBar-foreground', light ? '#222' : '#ddd')
       s.setProperty('--vscode-descriptionForeground', light ? '#565656' : '#aaa')
+      s.setProperty('--vscode-panel-border', light ? '#e3e3e3' : '#393939')
     }, { light, color })
     assert.equal(await dir.locator('.vsidian-file-name').evaluate(el => getComputedStyle(el).color), color)
     assert.equal(await current.locator('.vsidian-file-name').evaluate(el => getComputedStyle(el).color), 'rgb(255, 255, 255)')
@@ -162,12 +198,13 @@ try {
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.activate', id: 'folder' })
   await state(true, [entries[0], { ...folder, expanded: true }, child, file])
   assert.equal(await dir.getAttribute('aria-expanded'), 'true')
-  assert.notEqual((await iconIds())[1], glyphs[1], '原地切换文件夹图标')
+  assert.notEqual((await iconIds())[0], glyphs[0], '原地切换文件夹图标')
   assert.equal(await dir.evaluate(el => el === document.activeElement), true, '刷新不得打断键盘导航')
   await tree.getByRole('button', { name: '参考文献.md', exact: true }).click()
   await waitMessage({ kind: 'workspaceFiles.activate', id: 'child', mode: 'preview' })
   await left.getByRole('button', { name: /^草稿\.md/ }).click()
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.activate', id: 'tab-other' })
+  await workspace.hover()
   await left.getByRole('button', { name: zhCn['workspaceFiles.createFile'], exact: true }).click()
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.create', entry: 'file' })
   await current.hover()
@@ -230,7 +267,7 @@ try {
   }), true, '目录导出项在绘制层可点击')
   await exportItem.click()
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.action', id: 'folder', action: 'exportMarkdown' })
-  await tree.getByRole('button', { name: '笔记工作区', exact: true }).click({ button: 'right' })
+  await workspace.getByRole('button', { name: '笔记工作区', exact: true }).click({ button: 'right' })
   const rootMenu = page.getByRole('menu', { name: manageLabel('笔记工作区') })
   assert.deepEqual(await rootMenu.getByRole('menuitem').allTextContents(), [
     zhCn['workspaceFiles.collapseFolder'],
@@ -254,6 +291,20 @@ try {
   console.log('[PASS] 文件树右键菜单：定位与主题绘制、键盘还焦、权限和目标变化')
 
   await rightToggle.click()
+  const outline = page.locator('.vsidian-outline-panel')
+  const rightRail = page.locator('.vsidian-sidebar-panel > .vsidian-overlay-scrollbar:not([hidden])')
+  await rightRail.waitFor({ state: 'visible', timeout: 2000 })
+  assert.equal(await outline.evaluate(el => el.offsetWidth - el.clientWidth), 0)
+  assert.equal(await opacity(rightRail), 0)
+  await outline.hover()
+  assert.equal(await opacity(rightRail), 1)
+  await rightRail.focus()
+  await page.keyboard.press('End')
+  assert.ok(await outline.evaluate(el => el.scrollTop > 0))
+  await page.keyboard.press('Home')
+  await page.evaluate(() => document.activeElement?.blur())
+  await page.mouse.move(600, 200)
+  assert.equal(await opacity(rightRail), 0)
   await send({ kind: 'view.mode.set', mode: 'reading' })
   await page.locator('.vsidian-reading-block').first().waitFor({ state: 'visible' })
   assert.ok((await main.boundingBox()).width < initialWidth, '两栏应能同时打开')
@@ -266,6 +317,7 @@ try {
   await page.screenshot({ path: path.join(path.dirname(output), 'files-sidebar.png'),
     clip: { x: 0, y: 0, width: 1440, height: 420 } })
   await header.screenshot({ path: path.join(path.dirname(output), 'files-sidebar-actions.png') })
+  await workspace.hover()
   await refresh.click()
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.refresh' })
   await state(true, [entries[0], { ...folder, expanded: true }, { ...child, name: '更新后的文件.md' }, file])
@@ -486,6 +538,45 @@ try {
   const manyTabs = [...tabs, ...Array.from({ length: 22 }, (_, i) => ({ id: `tab-${i}`, name: `临时笔记 ${i}.md` }))]
   await state(true, [...entries, ...inserted], manyTabs)
   await layout()
+  await page.mouse.move(640, 220)
+  await page.evaluate(() => document.activeElement?.blur())
+  const treeScroller = tree.locator('..')
+  const rails = left.locator('.vsidian-overlay-scrollbar')
+  await page.waitForFunction(() => document.querySelectorAll('.vsidian-file-sidebar .vsidian-overlay-scrollbar:not([hidden])').length === 2)
+  const treeRail = workspace.locator('.vsidian-overlay-scrollbar')
+  for (const scroller of [opened, treeScroller]) assert.equal(await scroller.evaluate(el => el.offsetWidth - el.clientWidth), 0)
+  assert.deepEqual(await rails.evaluateAll(nodes => nodes.map(el => getComputedStyle(el).opacity)), ['0', '0'])
+  await editorsTitle.hover()
+  assert.equal(await opacity(editors.locator('.vsidian-overlay-scrollbar')), 1)
+  assert.equal(await opacity(tabActions), 1)
+  assert.equal(await opacity(header), 0)
+  await page.screenshot({ path: path.join(path.dirname(output), 'files-editors.jpg'), quality: 86,
+    clip: { x: 0, y: 0, width: 280, height: 460 } })
+  await treeScroller.hover()
+  assert.equal(await opacity(treeRail), 1)
+  assert.equal(await opacity(editors.locator('.vsidian-overlay-scrollbar')), 0)
+  const thumb = treeRail.locator('span')
+  const grip = await center(thumb)
+  await page.mouse.move(grip.x, grip.y)
+  await page.mouse.down()
+  await page.mouse.move(600, grip.y + 45, { steps: 5 })
+  assert.equal(await opacity(treeRail), 1)
+  await page.mouse.up()
+  assert.ok(await treeScroller.evaluate(el => el.scrollTop > 0))
+  await treeScroller.evaluate(el => { el.scrollTop = 0 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await treeScroller.hover()
+  await page.waitForFunction(() => {
+    const rail = document.querySelector('.vsidian-file-workspace .vsidian-overlay-scrollbar')
+    return +getComputedStyle(rail).opacity > 0.25 && +getComputedStyle(rail).opacity < 1
+  }, undefined, { timeout: 1500 })
+  await page.mouse.move(600, 200)
+  assert.ok((await opacity(treeRail)) > 0, '退出从当前透明度反向，不跳变')
+  await treeScroller.hover()
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.vsidian-file-workspace .vsidian-overlay-scrollbar')).opacity === '1')
+  await page.screenshot({ path: path.join(path.dirname(output), 'files-sections.jpg'), quality: 86,
+    clip: { x: 0, y: 0, width: 280, height: 460 } })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   const oldHeight = (await opened.boundingBox()).height
   const widthAt = await center(widthHandle)
   await page.mouse.move(widthAt.x, widthAt.y)
@@ -501,7 +592,6 @@ try {
   await waitMessage({ kind: 'workspaceFiles.resize', dimension: 'width', value: 368 })
   assert.equal((await opened.boundingBox()).height, oldHeight)
 
-  const treeScroller = tree.locator('..')
   const treeHeight = (await treeScroller.boundingBox()).height
   const heightAt = await center(heightHandle)
   await page.mouse.move(heightAt.x, heightAt.y)
@@ -570,9 +660,10 @@ try {
   const foreign = { ...entries[0], id: 'foreign', name: '另一个文件系统', move: { scope: 'file://another-server', directory: 'remote-root' } }
   const nestedRoot = { ...entries[0], id: 'nested-root', name: '资料（另一工作区根）', move: folderMove }
   await state(true, [entries[0], { ...folder, expanded: true }, child, file, foreign, nestedRoot])
-  const rootRow = tree.getByRole('button', { name: '笔记工作区', exact: true })
+  const rootRow = workspace.getByRole('button', { name: '笔记工作区', exact: true })
   const foreignRow = tree.getByRole('button', { name: foreign.name, exact: true })
   const nestedRootRow = tree.getByRole('button', { name: nestedRoot.name, exact: true })
+  assert.ok(await nestedRootRow.locator('.vsidian-file-kind-icon').isVisible(), '多根工作区保留独立根目录图标')
   const childRow = tree.getByRole('button', { name: child.name, exact: true })
   const moveRequests = () => page.evaluate(() => window.messages.filter(m => m.kind === 'workspaceFiles.move'))
   const drag = async (source, destination) => {

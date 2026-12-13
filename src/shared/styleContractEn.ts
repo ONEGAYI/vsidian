@@ -73,13 +73,13 @@ export const STYLE_CONTRACT_EN_OVERRIDES: Readonly<Record<string, StyleContractE
   },
   'minimap-scrollbar': {
     purpose: 'Vertical scroll track at the right edge of the minimap. Click or use the keyboard to scroll the note.',
-    states: 'Always replaces the main Live/Reading vertical scrollbar, retaining a 9px custom scrollbar when the thumbnail closes or the viewport narrows. Horizontal scrolling is unchanged.',
+    states: 'A 9px track remains available in Live and Reading, even with the minimap closed or in a narrow pane. It fades in and out as the pointer enters and leaves the editor and stays visible during keyboard focus or dragging.',
     dom: 'Track between the up/down buttons at the right edge of the minimap container, containing the thumb. Its parent shrinks to 9px when the thumbnail closes.',
     obsidian: { counterpart: 'No counterpart' },
   },
   'minimap-scrollbar-thumb': {
     purpose: 'Vertical thumb synchronized with the body viewport size and scroll position.',
-    states: 'Has rounded ends and uses the theme scrollbar colors at rest, on hover, and while dragging. Fills the track between the arrow buttons when the note does not scroll.',
+    states: 'Fades with the track. Rounded ends and translucent theme colors gain contrast on hover and during dragging. Fills the track between the arrows when the note does not scroll.',
     dom: 'Thumb element inside the right-hand scrollbar track.',
     obsidian: { counterpart: 'No counterpart' },
   },

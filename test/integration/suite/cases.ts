@@ -6755,6 +6755,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await openWithEditor(first)
       await waitSessionReady(first)
       await vscode.commands.executeCommand('onegayi.vsidian.mode.toLive', wsUri(first))
+      const focusScrollbar = (file: string) => vscode.commands.executeCommand(CMD.postToPanel,
+        wsUri(file).toString(), { kind: 'region.test.focus', control: 'scrollbar' })
+      await focusScrollbar(first)
       await waitViewState(first, v => v.viewMode === 'live' && !!v.paint?.minimap?.visible &&
         v.paint.minimap.inkPixels > 0 && v.paint.minimap.sliderPainted &&
         v.paint.minimap.scrollbarPainted === true && v.paint.minimap.nativeVerticalGutter === 0)
@@ -6769,6 +6772,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
         await waitViewState(file, v => modeSettings(v, false, true) && v.paint?.minimap?.visible === false)
       }
 
+      await focusScrollbar(second)
       await waitViewState(second, v => v.paint?.minimap?.visible === false &&
         v.paint.minimap.scrollbarPainted === true && v.paint.minimap.nativeVerticalGutter === 0)
       await vscode.commands.executeCommand('onegayi.vsidian.mode.toReading', wsUri(second))
@@ -6779,6 +6783,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       for (const file of [first, second]) {
         await waitViewState(file, v => modeSettings(v, false, false) && v.paint?.minimap?.visible === false)
       }
+      await focusScrollbar(second)
       await waitViewState(second, v => v.viewMode === 'reading' && v.paint?.minimap?.visible === false &&
         v.paint.minimap.scrollbarPainted === true && v.paint.minimap.nativeVerticalGutter === 0)
       await toggle()
@@ -7321,6 +7326,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(workspaceFilesPaintMatches(initial, false), '左侧栏缺省收起')
     assert(await vscode.commands.executeCommand(toggle), '左侧栏命令应注册到活动编辑器')
     try {
+      await waitViewState('lf.md', v => v.paint?.workspaceFiles?.currentIconPainted === true)
+      await vscode.commands.executeCommand(CMD.postToPanel, first.toString(), { kind: 'region.test.focus', control: 'treeAction' })
       await waitViewState('lf.md', v => v.paint?.workspaceFiles?.panelPainted === true &&
         v.paint.workspaceFiles.treeActionsPainted === true && v.paint.workspaceFiles.currentFilePainted && v.paint.textVisible)
       assert(await vscode.commands.executeCommand(CMD.postToPanel, first.toString(), {

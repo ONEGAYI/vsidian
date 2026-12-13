@@ -125,6 +125,8 @@ export function isWorkspaceFilesLayout(value: unknown): value is WorkspaceFilesL
 /** 左侧栏只回传本面板快照中的条目 ID；一切文件操作由宿主解析。 */
 export type WorkspaceFilesRequest =
   | { kind: 'workspaceFiles.toggle' }
+  | { kind: 'workspaceFiles.fold'; section: 'opened' | 'workspace'; collapsed: boolean }
+  | { kind: 'workspaceFiles.editorAction'; action: 'new' | 'save' | 'close'; id: string }
   | { kind: 'workspaceFiles.refresh' }
   | { kind: 'workspaceFiles.collapseAll' }
   | { kind: 'workspaceFiles.resize'; dimension: WorkspaceFilesDimension; value: number | null }
@@ -163,6 +165,7 @@ export interface WorkspaceFileEntry extends WorkspaceFileTab {
 
 export interface WorkspaceFilesSnapshot {
   kind: 'workspaceFiles.snapshot'
+  folded?: { opened: boolean; workspace: boolean }
   open: boolean
   loading: boolean
   canCreate: boolean
@@ -611,6 +614,7 @@ export type HostToWebview =
    *  宿主内的菜单装配 */
   | { kind: 'contextMenu.test.contextMenu'; pos: number }
   | { kind: 'workspaceFiles.test.contextMenu'; id: string }
+  | { kind: 'region.test.focus'; control: 'scrollbar' | 'treeAction' }
   | { kind: 'workspaceFiles.test.tab'; id: string; action: 'activate' | 'close' }
   /** 测试钩子（#183）：点击菜单中 command 对应的真实按钮（与用户点击同一
    *  处理器；command 取菜单项描述符的 command——含运行期注册项，通道为
@@ -5013,6 +5017,10 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
       return true
     case 'workspaceFiles.resize':
       return (v.dimension === 'width' || v.dimension === 'openedHeight') && isWorkspaceFilesSize(v.dimension, v.value)
+    case 'workspaceFiles.fold':
+      return (v.section === 'opened' || v.section === 'workspace') && typeof v.collapsed === 'boolean'
+    case 'workspaceFiles.editorAction':
+      return (v.action === 'new' || v.action === 'save' || v.action === 'close') && typeof v.id === 'string' && v.id.length > 0
     case 'workspaceFiles.activate':
       return typeof v.id === 'string' && v.id.length > 0 &&
         (v.mode === undefined || ((v.mode === 'preview' || v.mode === 'keep') && v.expanded === undefined)) &&
@@ -5915,6 +5923,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       return isWorkspaceFilesLayout(v.layout)
     case 'workspaceFiles.snapshot':
       return typeof v.open === 'boolean' && typeof v.loading === 'boolean' && typeof v.canCreate === 'boolean' &&
+        (v.folded === undefined || (isObject(v.folded) && typeof v.folded.opened === 'boolean' && typeof v.folded.workspace === 'boolean')) &&
         (v.revealCurrent === undefined || typeof v.revealCurrent === 'boolean') &&
         Array.isArray(v.tabs) && v.tabs.every(isWorkspaceFileTab) && Array.isArray(v.entries) &&
         v.entries.every((row: unknown) => isObject(row) &&
@@ -5925,6 +5934,8 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
           (row.unreadable === undefined || typeof row.unreadable === 'boolean') && isWorkspaceFileTab(row))
     case 'workspaceFiles.test.contextMenu':
       return typeof v.id === 'string' && v.id.length > 0
+    case 'region.test.focus':
+      return v.control === 'scrollbar' || v.control === 'treeAction'
     case 'workspaceFiles.test.tab':
       return typeof v.id === 'string' && v.id.length > 0 && (v.action === 'activate' || v.action === 'close')
     case 'addonDocNav.result':
