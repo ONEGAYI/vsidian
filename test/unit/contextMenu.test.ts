@@ -986,8 +986,8 @@ describe('图标资产两表同步（#184：规格「扩展约定」两表同步
   )
   const root = path.resolve(process.cwd())
 
-  it('被描述符引用的图标 key 恰 41 枚（27 既有 + #441 表格簇 10 枚 + 图形簇 3 枚 + #656 callout 转正）', () => {
-    expect(referenced.size).toBe(41)
+  it('被描述符引用的图标 key 恰 42 枚（27 既有 + 10 表格 + 3 图形 + callout + 脚注）', () => {
+    expect(referenced.size).toBe(42)
   })
 
   it('每个被引用 key 都有明暗两套 SVG 资产文件', () => {
@@ -999,8 +999,9 @@ describe('图标资产两表同步（#184：规格「扩展约定」两表同步
     }
   })
 
-  it('备用 key（media/footnote）不被任何描述符引用；callout 已于 #656 转正接线', () => {
-    for (const key of ['media', 'footnote']) {
+  it('media 仍备用；脚注与 callout 在插入菜单接线', () => {
+    expect(referenced.has('footnote')).toBe(true)
+    for (const key of ['media']) {
       expect(referenced.has(key), `备用 key ${key} 不应被描述符引用`).toBe(false)
       // 资产在表登记（KEYS 同步）：备用资产文件同样在场
       expect(existsSync(path.join(root, 'media/quick-actions/light', `light-${key}.svg`)),
@@ -1167,6 +1168,7 @@ describe('命令分派契约（三簇叶命令可执行；显式分支另有面�
     // copyLinkText + bold 代表 formatOperations 同路径 + #437 表格簇 13 项 +
     // #438、#805 图形簇 6 项）；本契约防「新增描述符忘接分派」的回归。
     const explicit = new Set(['cut', 'copy', 'paste', 'pastePlain', 'selectAll', 'copyHeadingLink', 'copyBlockLink', 'insertTable', 'openLink', 'copyLinkAddress', 'copyLinkText',
+      'footnoteInsert', 'footnoteDelete',
       // #437 表格簇：结构六操作（TABLE_STRUCTURE_COMMANDS）+ 新七命令
       'insertRowAbove', 'insertRowBelow', 'insertColumnLeft', 'insertColumnRight',
       'deleteRow', 'deleteColumn', 'deleteTable', 'selectTableRow', 'selectTableColumn',

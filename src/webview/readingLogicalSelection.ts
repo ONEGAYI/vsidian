@@ -5,6 +5,10 @@ import { VirtualSelection, type DomCaret } from './virtualSelection'
 
 const ACTIVE = 'vsidian-reading-logical-selection'
 
+function selectionKey(el: HTMLElement): number {
+  return Number(el.dataset.vsidianFootnoteKey ?? el.dataset.vsidianSrcStart)
+}
+
 interface Point { version: number; srcStart: number; offset: number }
 
 /** 块序列只含可见块。每次换文档或有效折叠失效，绝不借用模式定位锚点。 */
@@ -72,7 +76,7 @@ export class ReadingLogicalSelection extends VirtualSelection<Point> {
     while (el && el.parentElement !== this.root) el = el.parentElement
     if (!(el instanceof HTMLElement) || !el.hasAttribute('data-vsidian-src-start')) return null
     const offset = readingOffset(el, caret)
-    return offset === null ? null : { version: this.version, srcStart: Number(el.dataset.vsidianSrcStart), offset }
+    return offset === null ? null : { version: this.version, srcStart: selectionKey(el), offset }
   }
 
   protected clip(point: Point, edge: 'start' | 'end'): DomCaret | null {
@@ -83,7 +87,7 @@ export class ReadingLogicalSelection extends VirtualSelection<Point> {
     for (let i = 0; i < children.length; i++) {
       const el = children[forward ? i : children.length - 1 - i] as HTMLElement
       if (!el.hasAttribute('data-vsidian-src-start')) continue
-      const start = Number(el.dataset.vsidianSrcStart)
+      const start = selectionKey(el)
       if (start === point.srcStart) return readingCaret(el, point.offset)
       if (forward ? start > point.srcStart : start < point.srcStart) return readingCaret(el, forward ? 0 : Infinity)
     }

@@ -198,6 +198,8 @@ function withTwoColumnListChildren(parser: MarkdownParser): MarkdownParser {
   return configured
 }
 
+export const FOOTNOTE_DEFINITION = /^( {0,3})\[\^([^\s\[\]]+)\]:[ \t]*/
+
 export const markdownTreeParser: MarkdownParser = withTwoColumnListChildren(baseMarkdownParser.configure([
   GFM,
   Subscript,
@@ -213,6 +215,24 @@ export const markdownTreeParser: MarkdownParser = withTwoColumnListChildren(base
         return cx.parentType().name === 'ListItem' &&
           (line as ContextLine).depth === cx.depth &&
           listMarkerEndAt(line.text, line.pos) >= 0 && line.text.slice(line.pos) !== '-'
+      },
+    }, {
+      // 「[^名]: 无空格的中文正文」也符合 CommonMark 引用定义。只把正文
+      // 交给行内语法，避免整段成为 URL；普通 [ref]: 地址仍走原规则。
+      name: 'VsidianFootnoteDefinition',
+      before: 'HTMLBlock',
+      endLeaf(cx, line) {
+        return line.next === 91 && cx.parentType().name === 'Document' && FOOTNOTE_DEFINITION.test(line.text)
+      },
+      parse(cx, line) {
+        if (line.next !== 91 || cx.parentType().name !== 'Document') return false
+        const match = FOOTNOTE_DEFINITION.exec(line.text)
+        if (!match) return false
+        const start = cx.lineStart
+        const children = cx.parser.parseInline(line.text.slice(match[0].length), start + match[0].length)
+        cx.nextLine()
+        cx.addElement(cx.elt('Paragraph', start, cx.prevLineEnd(), children))
+        return true
       },
     }, {
       name: 'VsidianHtmlClosingLine',

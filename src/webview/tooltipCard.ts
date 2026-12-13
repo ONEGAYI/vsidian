@@ -58,6 +58,8 @@ function inLiveRegion(node: EventTarget | null, anchor: Element | null, containe
 }
 
 export interface TooltipCardOptions {
+  /** 仅编辑器的脚注可用；其余提示始终按纯文本处理。 */
+  footnotePreview?: (value: string) => DocumentFragment
   /** 出现延迟注入覆盖（测试）；生产走 CSS 变量读取 */
   showDelayMs?: number
   /** 挂载根注入（测试）；生产 #app ?? document.body */
@@ -125,7 +127,10 @@ export function installTooltipCard(options: TooltipCardOptions = {}): () => void
   const render = (target: Element): boolean => {
     const value = target.getAttribute(TOOLTIP_ATTR) ?? ''
     if (value === '') return false
-    text.textContent = value
+    const preview = target.classList.contains('vsidian-footnote-ref') && options.footnotePreview
+    container.classList.toggle('vsidian-footnote-preview', !!preview)
+    if (preview) text.replaceChildren(preview(value))
+    else text.textContent = value
     keys.textContent = ''
     for (const part of (target.getAttribute(TOOLTIP_KEYS_ATTR) ?? '').split(TOOLTIP_KEYS_SEPARATOR)) {
       if (part === '') continue

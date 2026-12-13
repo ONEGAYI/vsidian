@@ -38,6 +38,8 @@ import { resolveCodeLanguage } from '../shared/codeLangs'
 
 /** 渲染环境：行首/行尾 offset 表（lineStarts[i]/lineEnds[i] 为第 i 行界） */
 export interface ReadingRenderEnv {
+  /** 仅本篇笔记有效的行内脚注槽，值为受信渲染器生成的按钮。 */
+  footnotes?: { prefix: string; buttons: string[] }
   /** 仅 PDF 独立装配：真实 fence token 的 LF 行首 → 本轮图形输出序号。 */
   exportFence?: (from: number) => number | undefined
   lineStarts: number[]
@@ -849,6 +851,19 @@ export function createMarkdownRenderer(opts?: { breaks?: boolean }): InstanceTyp
   // #567（T02）容器内 html_block 字面化：顶层块由切块层消费（不进本渲染
   // 器）；引用/列表等容器内到达本规则的块保持转义源文（降级方向安全）
   md.renderer.rules['html_block'] = (tokens, idx) => escapeHtml(tokens[idx]!.content)
+  // 在普通链接之前消费完整槽位，避免与相邻脚注组成引用式链接。
+  md.inline.ruler.before('link', 'vsidian_footnote', (state, silent) => {
+    const slots = (state.env as unknown as ReadingRenderEnv).footnotes
+    if (!slots || !state.src.startsWith(slots.prefix, state.pos)) return false
+    const close = state.src.indexOf(']', state.pos + slots.prefix.length)
+    if (close < 0 || close >= state.posMax) return false
+    const button = slots.buttons[Number(state.src.slice(state.pos + slots.prefix.length, close))]
+    if (!button) return false
+    if (!silent) state.push('vsidian_footnote', 'button', 0).content = button
+    state.pos = close + 1
+    return true
+  })
+  md.renderer.rules['vsidian_footnote'] = (tokens, idx) => tokens[idx]!.content
   // #11 双链规则先于 link（[t](u)）：`[[…]]` 在 CommonMark 中只是普通文本，
   // 必须在文本规则消费前拦截
   md.inline.ruler.before('link', 'vsidian_wikilink', vsidianWikilinkInlineRule)

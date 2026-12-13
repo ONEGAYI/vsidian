@@ -271,7 +271,7 @@ try {
 
   // ---- 场景 7：键盘导航——分隔线不进焦点序列、Enter 执行、Esc 关闭 ----
   await openTypeMenu(page, paraPos)
-  for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowRight', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowRight']) {
+  for (const key of [...Array(6).fill('ArrowDown'), 'ArrowRight', ...Array(5).fill('ArrowDown'), 'ArrowRight']) {
     await page.keyboard.press(key)
   }
   // 三级面内完整循环一圈：焦点始终在 button（分隔线 div 不可达）

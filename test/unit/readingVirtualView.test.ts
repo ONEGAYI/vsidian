@@ -20,6 +20,35 @@ import { Text } from '@codemirror/state'
 import { foldableSpansCached } from '../../src/webview/headingFold'
 import { markdownTreeParser } from '../../src/shared/markdownDoc'
 
+it('源文 HTML 的属性不能触发或劫持本笔记的脚注跳转，嵌套阅读实例各自定位', () => {
+  const root = createReadingContainer()
+  const inner = createReadingContainer()
+  const view = new VirtualReadingView(root)
+  const nested = new VirtualReadingView(inner)
+  const scroll = vi.fn()
+  const original = HTMLElement.prototype.scrollIntoView
+  HTMLElement.prototype.scrollIntoView = scroll
+  document.body.append(root)
+  try {
+    view.setDocument('<div data-fn-item="1" data-vsidian-footnote-item="1" tabindex="-1"><button data-fn-ref="0" data-fn-number="1" data-vsidian-footnote-ref="0" data-vsidian-footnote-number="1">假引用</button></div>\n\n外^[外注]')
+    root.querySelector<HTMLButtonElement>('div[data-fn-item] button')!.click()
+    expect(scroll).not.toHaveBeenCalled()
+    const outerRef = root.querySelector<HTMLButtonElement>('.vsidian-footnote-ref')!
+    const outerNote = root.querySelector('li')!
+    nested.setDocument('内^[内注]')
+    root.prepend(inner)
+    outerRef.click()
+    expect(document.activeElement).toBe(outerNote)
+    inner.querySelector<HTMLButtonElement>('.vsidian-footnote-ref')!.click()
+    expect(document.activeElement).toBe(inner.querySelector('li'))
+  } finally {
+    HTMLElement.prototype.scrollIntoView = original
+    nested.dispose()
+    view.dispose()
+    root.remove()
+  }
+})
+
 it('原生折叠区内的标题保留阅读定位锚点', () => {
   const container = createReadingContainer()
   const view = new VirtualReadingView(container)
