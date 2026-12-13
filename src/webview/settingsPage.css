@@ -1,3 +1,4 @@
+@import './regionChrome.css';
 /* 独立设置页：使用 VSCode 主题变量。#155 视觉刷新：左右两列各自独立滚动
  * （外层锁定视口高度，侧栏与主区各自 overflow-y）；全分页统一容器语言
  * （分组容器圆角色差，色差用前景色低占比叠加，任意主题自适应）；布尔
@@ -40,16 +41,6 @@ button:focus-visible, input:focus-visible {
   min-width: 0;
   padding: 28px clamp(24px, 5vw, 72px) 48px;
   overflow-y: auto;
-}
-/* 独立滚动条（#155）：细圆点样式，色随主题前景 */
-.vsidian-settings-sidebar::-webkit-scrollbar,
-.vsidian-settings-main::-webkit-scrollbar { width: 12px; }
-.vsidian-settings-sidebar::-webkit-scrollbar-thumb,
-.vsidian-settings-main::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--vsidian-settings-tint) 25%, transparent);
-  border: 3px solid transparent;
-  border-radius: 6px;
-  background-clip: padding-box;
 }
 .vsidian-settings-title { font-size: 17px; font-weight: 600; margin: 0 10px 26px; }
 .vsidian-settings-search-wrap { position: relative; }

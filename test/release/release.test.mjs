@@ -96,6 +96,7 @@ function makeEntries() {
     { size: 9200, name: 'extension/out/webview/pdfexportpage.esm.js' },
     { size: 1200, name: 'extension/out/webview/pdfexportpage.esm.css' },
     { size: 3898, name: 'extension/media/css-contract-probe.css' },
+    { size: 1100, name: 'extension/media/great-icons/LICENSE.txt' },
     // #145 契约 JSON 与英文覆盖按需数据（设置页按需读取 + 导出 JSON 同源）
     { size: 113123, name: 'extension/media/style-reference/style-reference.json' },
     { size: 204800, name: 'extension/media/style-reference/style-reference-en.json' },
@@ -424,6 +425,12 @@ test('VSIX 检查：缺少必需运行时资产报错（大小写不敏感匹配
   const result = inspectVsixEntries(entries, { iconPath: 'media/vsidian-icon-256.png' })
   assert.equal(result.ok, false)
   assert.ok(result.errors.some((e) => e.includes('package.nls.json')))
+})
+
+test('VSIX 检查：文件图标许可必须随包分发', () => {
+  const entries = makeEntries().filter(e => !e.name.includes('great-icons/'))
+  const result = inspectVsixEntries(entries, { iconPath: 'media/vsidian-icon-256.png' })
+  assert.ok(result.errors.some(e => e.toLowerCase().includes('great-icons/license.txt')))
 })
 
 test('VSIX 检查：README 大小写形态变化仍被接受', () => {

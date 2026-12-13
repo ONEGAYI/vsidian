@@ -111,6 +111,7 @@ const REQUIRED_EXTENSION = [
   'out/webview/pdfmain.js',
   'out/webview/pdfworker.js',
   'media/css-contract-probe.css',
+  'media/great-icons/LICENSE.txt',
   // #145 契约 JSON（AI 可读的机器清单，与 HTML/数据模块同源生成）：
   // 设置页「样式参考」按需读取中文基准与「导出 JSON」均复用此文件字节——
   // 缺失时导出与样式参考均报缺资产。（同目录的 style-reference.html 仅

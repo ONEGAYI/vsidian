@@ -682,7 +682,7 @@ export class EditorMinimap {
     const projection = this.projectionCache?.value
     const thumbRect = this.thumb.getBoundingClientRect()
     const thumbStyle = getComputedStyle(this.thumb)
-    const scrollbarPainted = thumbRect.width > 0 && thumbRect.height > 0 &&
+    const scrollbarPainted = Number(getComputedStyle(this.scrollbar).opacity) > 0 && thumbRect.width > 0 && thumbRect.height > 0 &&
       document.elementFromPoint(thumbRect.left + thumbRect.width / 2, thumbRect.top + thumbRect.height / 2) === this.thumb &&
       thumbStyle.visibility === 'visible' && thumbStyle.backgroundColor !== 'rgba(0, 0, 0, 0)'
     const nativeVerticalGutter = this.surface.offsetWidth - this.surface.clientWidth

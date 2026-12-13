@@ -26,7 +26,7 @@ const styleRefPayload = (includeEn) => ({
   hasEnOverrides: Boolean(includeEn),
 })
 const displayGroupKeys = ['settings.groupLayoutAndMinimap', 'settings.groupLivePreview', 'settings.groupReadingMode']
-const browser = await chromium.launch({ headless: true, channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
+const browser = await chromium.launch({ headless: true, ignoreDefaultArgs: ['--hide-scrollbars'], channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
 try {
   for (const theme of ['light', 'dark']) {
     const page = await browser.newPage({ viewport: { width: 1100, height: 720 } })
@@ -397,6 +397,21 @@ try {
     assert.equal(scrollProbe.headingMovedUp, true, '主区内容应随滚动移动')
     assert.equal(scrollProbe.sidebarNotScrollable, true, '侧栏内容不超一屏时应无滚动')
     assert.equal(scrollProbe.docNotScrollable, true, '页面根不应再整体滚动')
+    // 观察原生伪元素的实际像素。宿主的标准 scrollbar-color 不能让滚条常亮。
+    const hostScroll = await page.addStyleTag({ content: 'html { scrollbar-color: red blue }' })
+    const edge = () => page.screenshot({ clip: { x: 1091, y: 8, width: 9, height: 80 } })
+    const waitReveal = value => page.waitForFunction(expected => getComputedStyle(document.querySelector('.vsidian-settings-main'))
+      .getPropertyValue('--_vsidian-reveal').trim() === expected, value, { timeout: 2000 })
+    await page.mouse.move(100, 100)
+    await waitReveal('0%')
+    const hiddenEdge = await edge()
+    await page.mouse.move(700, 300)
+    await waitReveal('100%')
+    assert.ok(!(await edge()).equals(hiddenEdge), '进入主区时在右边距内实际绘制滑块')
+    await page.mouse.move(100, 100)
+    await waitReveal('0%')
+    assert.ok((await edge()).equals(hiddenEdge), '移入设置侧栏时主区滑块消失')
+    await hostScroll.evaluate(el => el.remove())
     // 还原探针段抬高的视口（后续断言沿用套件开头的 720px 基线）
     await page.setViewportSize({ width: 1100, height: 720 })
     // #155 分组容器色差（绘制层）：容器底色 = 前景 4% 叠加正文背景，

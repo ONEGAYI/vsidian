@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const mock = vi.hoisted(() => ({
   readDirectory: vi.fn(), stat: vi.fn(), realpath: vi.fn(), createDirectory: vi.fn(), remove: vi.fn(),
   applyEdit: vi.fn(), createFile: vi.fn(), renameFile: vi.fn(), open: vi.fn(),
   showInputBox: vi.fn(), showQuickPick: vi.fn(), warn: vi.fn(), error: vi.fn(),
-  textDocuments: [] as Array<{ uri: unknown; isDirty: boolean }>,
+  textDocuments: [] as Array<{ uri: unknown; isDirty: boolean; save?: () => Promise<boolean> }>,
   notebookDocuments: [] as Array<{ uri: unknown; isDirty: boolean }>,
   watchCreate: vi.fn(), watchDelete: vi.fn(),
   mediaProvider: vi.fn(), readFile: vi.fn(),
@@ -14,9 +18,11 @@ const mock = vi.hoisted(() => ({
   rootAuthority: '',
   remoteName: undefined as string | undefined,
   filesEnableTrash: true,
+  untrackedMode: 'mixed',
   tabGroups: [] as unknown[],
   showNotebook: vi.fn(), closeTab: vi.fn(),
   trusted: false,
+  git: vi.fn(),
 }))
 
 vi.mock('node:fs/promises', async (original) => ({
@@ -48,8 +54,9 @@ vi.mock('vscode', async () => {
     FileSystemError,
     FileType: { File: 1, Directory: 2, SymbolicLink: 64 },
     ExtensionKind: { UI: 1, Workspace: 2 },
+    extensions: { getExtension: mock.git, onDidChange: disposable },
     env: { get remoteName() { return mock.remoteName } },
-    Disposable: { from: disposable },
+    Disposable: { from: (...items: vscode.Disposable[]) => ({ dispose: () => items.forEach(item => item?.dispose()) }) },
     EventEmitter: class { event = disposable; dispose() {} },
     WorkspaceEdit: class { createFile = mock.createFile; renameFile = mock.renameFile },
     TabInputText: class {},
@@ -61,8 +68,11 @@ vi.mock('vscode', async () => {
       getWorkspaceFolder: ({ path, scheme, authority }: { path: string; scheme: string; authority: string }) => folders().reverse().find(folder =>
         scheme === folder.uri.scheme && authority === folder.uri.authority &&
         (path === folder.uri.path || path.startsWith(`${folder.uri.path}/`))),
-      getConfiguration: (section?: string) => ({ get: (key: string, fallback?: unknown) =>
-        (section ? `${section}.${key}` : key) === 'files.enableTrash' ? mock.filesEnableTrash : fallback }),
+      getConfiguration: (section?: string) => ({ get: (key: string, fallback?: unknown) => {
+        const name = section ? `${section}.${key}` : key
+        if (name === 'git.untrackedChanges') return mock.untrackedMode
+        return name === 'files.enableTrash' ? mock.filesEnableTrash : fallback
+      } }),
       asRelativePath: ({ path }: { path: string }) => path.replace('/notes/', ''),
       fs: { readDirectory: mock.readDirectory, stat: mock.stat, createDirectory: mock.createDirectory, delete: mock.remove,
         readFile: mock.readFile,
@@ -87,6 +97,7 @@ vi.mock('vscode', async () => {
 
 import * as vscode from 'vscode'
 import { WorkspaceFilesSidebar } from '../../src/host/workspaceFilesSidebar'
+import { WorkspaceFileGit } from '../../src/host/workspaceFileGit'
 import { previewSourceImagePaths } from '../../src/host/previewSourceImages'
 import type { HostToWebview, WorkspaceFilesSnapshot } from '../../src/shared/protocol'
 import { isHostToWebview, isWebviewToHost } from '../../src/shared/protocol'
@@ -116,6 +127,7 @@ beforeEach(() => {
   mock.remoteName = undefined
   mock.trusted = false
   mock.filesEnableTrash = true
+  mock.untrackedMode = 'mixed'
   mock.tabGroups.length = 0
   files.clear()
   for (const [path, type] of Object.entries({ '/notes': dirType, '/notes/start.md': fileType,
@@ -134,8 +146,8 @@ beforeEach(() => {
       return path.startsWith(prefix) && !name.includes('/') ? [[name, type]] : []
     })
   })
-  mock.watchCreate.mockImplementation(callback => { created = callback })
-  mock.watchDelete.mockImplementation(callback => { deleted = callback })
+  mock.watchCreate.mockImplementation(callback => { created = callback; return { dispose() {} } })
+  mock.watchDelete.mockImplementation(callback => { deleted = callback; return { dispose() {} } })
   mock.applyEdit.mockResolvedValue(true)
   initial.open = false
   initial.layout = undefined
@@ -237,20 +249,221 @@ it.each(['同名目标', '目标变成符号链接', '查重时目标变成符�
   expect(files.get('/notes/start.md')).toBe(fileType)
 })
 
-it('拖放不接受目录源、文件目的地、原目录或不在本面板快照中的 ID', async () => {
+it('拖放不接受根目录源、文件目的地、原目录或不在本面板快照中的 ID', async () => {
   const client = mount()
   client.request({ kind: 'workspaceFiles.toggle' })
   const id = await client.id('start.md')
   const dir = await client.id('drafts')
   const root = await client.id('notes')
   mock.stat.mockClear()
-  for (const [from, to] of [[dir, root], [id, id], [id, root], [id, '/notes/drafts'], ['/notes/start.md', dir]]) {
+  for (const [from, to] of [[root, dir], [dir, root], [id, id], [id, root], [id, '/notes/drafts'], ['/notes/start.md', dir]]) {
     client.request({ kind: 'workspaceFiles.move', id: from!, directoryId: to! })
     await Promise.resolve()
     await Promise.resolve()
   }
   expect(mock.renameFile).not.toHaveBeenCalled()
   expect(mock.stat).not.toHaveBeenCalled()
+})
+
+it('移动整个展开目录只提交一次 rename，保留子树展开并拒绝自身及后代', async () => {
+  files.set('/notes/drafts/sub', dirType)
+  files.set('/notes/archive', dirType)
+  const client = mount('/notes/drafts/old.md')
+  client.request({ kind: 'workspaceFiles.toggle' })
+  const id = await client.id('drafts')
+  for (const directoryId of [id, await client.id('sub')]) {
+    client.request({ kind: 'workspaceFiles.move', id, directoryId })
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+  expect(mock.renameFile).not.toHaveBeenCalled()
+  mock.renameFile.mockImplementation(() => {
+    for (const [path, type] of [...files]) {
+      if (!path.startsWith('/notes/drafts')) continue
+      files.delete(path)
+      files.set(path.replace('/notes/', '/notes/archive/'), type)
+    }
+  })
+  client.request({ kind: 'workspaceFiles.move', id, directoryId: await client.id('archive') })
+  await vi.waitFor(() => expect(mock.applyEdit).toHaveBeenCalledOnce())
+  expect(mock.renameFile).toHaveBeenCalledWith(matchingUri('/notes/drafts'), matchingUri('/notes/archive/drafts'), { overwrite: false })
+  await vi.waitFor(() => expect(client.snapshot()?.entries.find(row => row.name === 'old.md')?.level).toBe(3))
+})
+
+it.each(['同名', '源变成链接', '包含真实根'])('移动文件夹前复核%s', async reason => {
+  files.set('/notes/archive', dirType)
+  const client = mount()
+  client.request({ kind: 'workspaceFiles.toggle' })
+  const id = await client.id('drafts')
+  const directoryId = await client.id('archive')
+  if (reason === '同名') files.set('/notes/archive/drafts', dirType)
+  if (reason === '源变成链接') files.set('/notes/drafts', dirType | vscode.FileType.SymbolicLink)
+  if (reason === '包含真实根') {
+    mock.extraRoots.push('/alias')
+    mock.realpath.mockImplementation(async path => path === '/alias' ? '/notes/drafts/sub' : path)
+  }
+  client.request({ kind: 'workspaceFiles.move', id, directoryId })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  expect(mock.applyEdit).not.toHaveBeenCalled()
+  expect(mock.renameFile).not.toHaveBeenCalled()
+})
+
+it('同一仓库的标签、文件和折叠目录同步 Git 状态；忽略项不冒泡；收起即退订', async () => {
+  const dispose = vi.fn()
+  let changed!: () => void
+  const change = (path: string, status: number) => ({ uri: makeUri('/notes/' + path), status })
+  const state = {
+    onDidChange: (fn: () => void) => { changed = fn; return { dispose } },
+    mergeChanges: [change('drafts/deep/conflict.md', 17)],
+    indexChanges: [change('start.md', 1), change('drafts/old.md', 0)],
+    workingTreeChanges: [change('start.md', 5)], untrackedChanges: [change('new.json', 7)],
+  }
+  const checkIgnore = vi.fn(async () => new Set(['/notes/tmp']))
+  const repo = { rootUri: makeUri('/notes'), state, checkIgnore }
+  const event = () => ({ dispose() {} })
+  const api = { repositories: [repo], onDidOpenRepository: event, onDidCloseRepository: event, getRepository: () => repo }
+  mock.git.mockReturnValue({ activate: async () => ({ enabled: true, getAPI: () => api }) })
+  files.set('/notes/new.json', fileType)
+  files.set('/notes/tmp', dirType)
+  mock.tabGroups.push({ viewColumn: 2, tabs: [
+    { label: 'start.md', input: new vscode.TabInputCustom(makeUri('/notes/start.md'), 'test') },
+  ] })
+  const client = mount()
+  expect(mock.git).not.toHaveBeenCalled()
+  client.request({ kind: 'workspaceFiles.toggle' })
+  const git = (name: string) => client.snapshot()?.entries.find(entry => entry.name === name)?.git
+  await vi.waitFor(() => expect(git('start.md')).toBe('modified'))
+  expect(client.snapshot()?.tabs[0]?.git).toBe('modified')
+  expect(git('drafts')).toBe('conflict')
+  expect(git('notes')).toBe('conflict')
+  expect(git('new.json')).toBe('untracked')
+  await vi.waitFor(() => expect(git('tmp')).toBe('ignored'))
+  expect(isHostToWebview(client.snapshot())).toBe(true)
+  expect(isHostToWebview({ ...client.snapshot(), tabs: [{ id: 'x', name: 'x', git: 'bogus' }] })).toBe(false)
+  state.mergeChanges = []
+  state.workingTreeChanges = []
+  changed()
+  await vi.waitFor(() => expect(git('start.md')).toBe('added'))
+  expect(git('drafts')).toBe('stagedModified')
+  state.indexChanges = []
+  state.untrackedChanges = []
+  changed()
+  await vi.waitFor(() => expect(git('notes')).toBeUndefined())
+  expect(client.snapshot()?.tabs[0]?.git).toBeUndefined()
+  client.request({ kind: 'workspaceFiles.toggle' })
+  expect(dispose).toHaveBeenCalledOnce()
+})
+
+it('工作树 TYPE_CHANGED (11) 和普通修改一样标记已打开文件及折叠目录，冲突优先', async () => {
+  const uri = makeUri('/notes/drafts/old.md')
+  let changed!: () => void
+  const event = () => ({ dispose() {} })
+  const state = {
+    indexChanges: [], workingTreeChanges: [{ uri, status: 11 }], mergeChanges: [] as { uri: vscode.Uri; status: number }[],
+    onDidChange: (fn: () => void) => { changed = fn; return event() },
+  }
+  const repo = { rootUri: makeUri('/notes'), state }
+  const api = { repositories: [repo], onDidOpenRepository: event, onDidCloseRepository: event, getRepository: () => repo }
+  mock.git.mockReturnValue({ activate: async () => ({ enabled: true, getAPI: () => api }) })
+  mock.tabGroups.push({ viewColumn: 2, tabs: [{ label: 'old.md', input: new vscode.TabInputCustom(uri, 'test') }] })
+  const client = mount()
+  client.request({ kind: 'workspaceFiles.toggle' })
+  const folder = () => client.snapshot()?.entries.find(row => row.name === 'drafts')
+  await vi.waitFor(() => expect(client.snapshot()?.tabs[0]?.git).toBe('modified'))
+  expect(folder()).toMatchObject({ expanded: false, git: 'modified' })
+  state.mergeChanges.push({ uri, status: 18 })
+  changed()
+  await vi.waitFor(() => expect(folder()?.git).toBe('conflict'))
+  expect(client.snapshot()?.tabs[0]?.git).toBe('conflict')
+})
+
+it('独立未跟踪组：旧 API separate 从实际 Git 补齐，mixed 与新版用快照，hidden 清空', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'vsidian-untracked-'))
+  const target = (path: string) => makeUri(join(root, path))
+  const note = 'drafts/新 笔记.md'
+  const apiOnly = { uri: target('api-only.md'), status: 7 }
+  const event = () => ({ dispose() {} })
+  let changed!: () => void
+  const state = {
+    onDidChange: (fn: () => void) => { changed = fn; return event() },
+    indexChanges: [], mergeChanges: [], workingTreeChanges: [] as typeof apiOnly[],
+    untrackedChanges: undefined as typeof apiOnly[] | undefined,
+  }
+  const repo = { rootUri: makeUri(root), state, checkIgnore: async () => new Set<string>() }
+  const api = { git: { path: 'git' }, repositories: [repo], onDidOpenRepository: event, onDidCloseRepository: event, getRepository: () => repo }
+  mock.git.mockReturnValue({ activate: async () => ({ enabled: true, getAPI: () => api }) })
+  mock.trusted = true
+  mock.untrackedMode = 'separate'
+  const refresh = vi.fn()
+  let git: WorkspaceFileGit | undefined
+  try {
+    execFileSync('git', ['init', '--quiet'], { cwd: root })
+    await mkdir(join(root, 'drafts'))
+    await writeFile(join(root, '.gitignore'), '*.tmp\n')
+    await writeFile(join(root, 'tracked.md'), 'clean')
+    execFileSync('git', ['add', '--', '.gitignore', 'tracked.md'], { cwd: root })
+    await writeFile(join(root, note), 'new')
+    await writeFile(join(root, 'ignored.tmp'), 'ignored')
+    git = new WorkspaceFileGit(refresh)
+    const paths = [note, 'tracked.md', 'ignored.tmp', 'drafts', 'api-only.md']
+    const targets = new Map(paths.map(path => [path, { uri: target(path) }]))
+    const statuses = () => {
+      const snapshot: WorkspaceFilesSnapshot = {
+        kind: 'workspaceFiles.snapshot', open: true, canCreate: true, loading: false,
+        tabs: paths.slice(0, 3).map(id => ({ id, name: id })),
+        entries: [{ id: 'drafts', name: 'drafts', level: 1, kind: 'folder', expanded: false, actions: [] },
+          { id: 'api-only.md', name: 'api-only.md', level: 1, kind: 'file', actions: [] }],
+      }
+      git!.decorate(snapshot, targets)
+      return [...snapshot.tabs, ...snapshot.entries].map(row => row.git)
+    }
+    await vi.waitFor(() => expect(statuses()).toEqual(['untracked', undefined, undefined, 'untracked', undefined]))
+
+    mock.untrackedMode = 'mixed'
+    state.workingTreeChanges = [apiOnly]
+    changed()
+    expect(statuses()).toEqual([undefined, undefined, undefined, undefined, 'untracked'])
+    mock.untrackedMode = 'separate'
+    state.workingTreeChanges = []
+    state.untrackedChanges = [apiOnly]
+    changed()
+    expect(statuses()).toEqual([undefined, undefined, undefined, undefined, 'untracked'])
+    state.untrackedChanges = undefined
+    changed()
+    mock.untrackedMode = 'hidden'
+    changed()
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(statuses()).toEqual(paths.map(() => undefined))
+  } finally {
+    git?.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('最低宿主的 Git API 没有 checkIgnore 时批量识别含空格、中文的忽略项', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'vsidian-sidebar-'))
+  const event = () => ({ dispose() {} })
+  const repo = { rootUri: makeUri(root), state: { indexChanges: [], workingTreeChanges: [], mergeChanges: [], onDidChange: event } }
+  const api = { git: { path: 'git' }, repositories: [repo], onDidOpenRepository: event, onDidCloseRepository: event, getRepository: () => repo }
+  mock.trusted = true
+  mock.git.mockReturnValue({ activate: async () => ({ enabled: true, getAPI: () => api }) })
+  const refresh = vi.fn()
+  const git = new WorkspaceFileGit(refresh)
+  try {
+    execFileSync('git', ['init', '--quiet'], { cwd: root })
+    await writeFile(join(root, '.gitignore'), '*.tmp\n')
+    const tabs = ['未跟踪.md', '临时 文件.tmp', '另一个.tmp'].map(name => ({ name, id: name }))
+    const targets = new Map(tabs.map(tab => [tab.id, { uri: makeUri(join(root, tab.name)) }]))
+    const snapshot: WorkspaceFilesSnapshot = { kind: 'workspaceFiles.snapshot', open: true, canCreate: true, loading: false, tabs, entries: [] }
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalled())
+    git.decorate(snapshot, targets)
+    await vi.waitFor(() => {
+      git.decorate(snapshot, targets)
+      expect(snapshot.tabs.map(t => t.git)).toEqual([undefined, 'ignored', 'ignored'])
+    })
+  } finally {
+    git.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 it('快照区分移动范围，并把同一目录的多根视图映射到同一个落点身份', async () => {
@@ -269,6 +482,53 @@ it('快照区分移动范围，并把同一目录的多根视图映射到同一�
   client.request({ kind: 'workspaceFiles.move', id: source.id, directoryId: destination.id })
   expect(mock.stat).not.toHaveBeenCalled()
   expect(mock.renameFile).not.toHaveBeenCalled()
+})
+
+it('两个栏目独立收折，切换笔记不重开工作区，展开后恢复子树', async () => {
+  const client = mount('/notes/drafts/old.md')
+  client.request({ kind: 'workspaceFiles.toggle' })
+  const root = await client.id('notes')
+  client.request({ kind: 'workspaceFiles.fold', section: 'opened', collapsed: true })
+  await vi.waitFor(() => expect(client.snapshot()?.folded?.opened).toBe(true))
+  expect(client.snapshot()?.entries.some(entry => entry.name === 'old.md')).toBe(true)
+  client.request({ kind: 'workspaceFiles.activate', id: root })
+  await vi.waitFor(() => expect(client.snapshot()?.entries).toHaveLength(1))
+  const next = mount()
+  expect((await next.loaded()).folded).toEqual({ opened: true, workspace: true })
+  next.request({ kind: 'workspaceFiles.fold', section: 'workspace', collapsed: false })
+  await vi.waitFor(() => expect(next.snapshot()?.entries.some(entry => entry.name === 'old.md')).toBe(true))
+  expect(next.snapshot()?.folded?.opened).toBe(true)
+  expect(isWebviewToHost({ kind: 'workspaceFiles.fold', section: 'other', collapsed: true })).toBe(false)
+})
+
+it('编辑器栏目命令只作用于当前组，关闭不波及其他分组和未列出的标签', async () => {
+  const tab = { label: 'start.md', input: new vscode.TabInputCustom(makeUri('/notes/start.md'), 'vsidian') }
+  const group = { viewColumn: 2, tabs: [tab, { input: {} }] }
+  const save = vi.fn(async () => true)
+  const saveOther = vi.fn(async () => true)
+  mock.textDocuments.push({ uri: tab.input.uri, isDirty: true, save },
+    { uri: makeUri('/elsewhere.md'), isDirty: true, save: saveOther })
+  mock.tabGroups.push(group, { viewColumn: 1, tabs: [tab] })
+  const client = mount()
+  client.request({ kind: 'workspaceFiles.toggle' })
+  const id = (await client.loaded()).tabs[0]!.id
+  const run = async (action: 'new' | 'save' | 'close') => {
+    const message = { kind: 'workspaceFiles.editorAction', action, id } as const
+    expect(isWebviewToHost(message)).toBe(true)
+    client.request(message)
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+  await run('new')
+  expect(mock.open.mock.calls[0]?.[0]).toBe('workbench.action.files.newUntitledFile')
+  await run('save')
+  expect(save).toHaveBeenCalledOnce()
+  expect(saveOther).not.toHaveBeenCalled()
+  await run('close')
+  expect(mock.closeTab.mock.calls[0]?.[0]).toEqual([tab])
+  client.setColumn(1)
+  await run('close')
+  expect(mock.closeTab).toHaveBeenCalledOnce()
+  expect(isWebviewToHost({ kind: 'workspaceFiles.editorAction', action: 'other', id })).toBe(false)
 })
 
 it('已打开列表取 VS Code 的临时状态，中键和关闭按钮命中当前组的实时标签', async () => {

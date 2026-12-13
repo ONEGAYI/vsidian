@@ -4855,6 +4855,8 @@ export function createTextEditorProvider(
               break
             }
             case 'workspaceFiles.toggle':
+            case 'workspaceFiles.fold':
+            case 'workspaceFiles.editorAction':
             case 'workspaceFiles.refresh':
             case 'workspaceFiles.collapseAll':
             case 'workspaceFiles.resize':

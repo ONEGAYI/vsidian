@@ -134,6 +134,7 @@ vsidian/
     │   ├── wikilinkHeadingSource.ts      # 标题联想宿主查询编排
     │   ├── wikilinkTarget.ts             # 宿主侧双链目标解析纯逻辑（#11）
     │   ├── windowsRendererLauncher.ts    # Windows 渲染进程隔离
+    │   ├── workspaceFileGit.ts           # 文件栏 Git 状态与目录汇总
     │   ├── workspaceFilesSidebar.ts      # 左栏文件管理宿主
     │   └── workspaceImage.ts             # 图片目标读取与资源地址生成
     ├── pdfExecutor/ # PDF 本机执行端扩展
@@ -379,6 +380,7 @@ vsidian/
         ├── outlineSection.ts             # 大纲控制域纯函数
         ├── outlinkPanel.ts               # 出链面板 DOM 与四态渲染
         ├── overlayAnchor.ts              # 浮层右缘锚点计划纯函数
+        ├── overlayScrollbar.ts           # 侧栏滚动口的内嵌滑块
         ├── pdfExportAssembly.ts          # 导出页正文装配
         ├── pdfExportMain.ts              # 导出模态 webview 入口
         ├── pdfExportModal.css            # 导出模态样式
@@ -411,6 +413,7 @@ vsidian/
         ├── readingVirtualView.ts         # 阅读视图虚拟化装配层
         ├── refContentInstance.ts         # 引用内容实例与挂载生命周期
         ├── refReadingContent.ts          # 引用内容只读 Reading 装配
+        ├── regionChrome.css              # 区域控件与滚条隐显模式
         ├── rendererSources.ts            # 挂载来源与组件访问桥
         ├── richPasteDialog.css           # 粘贴询问主题与零特异性样式
         ├── richPasteDialog.ts            # 粘贴格式询问会话模态
@@ -459,7 +462,8 @@ vsidian/
         ├── wikilinkSuggest.ts            # 双链联想候选会话（含转阶段）
         ├── wordMotion.ts                 # 词级移动命令与引擎配置
         ├── wordSegmentSettings.ts        # 设置页中文分词分页
+        ├── workspaceFileIcons.ts         # 左栏文件类型图标匹配
         ├── workspaceFilesLayout.ts       # 文件侧栏宽高分隔条
-        └── workspaceFilesView.ts         # 左栏文件与标签视图
+        └── workspaceFilesView.ts         # 文件侧栏可折叠栏目视图
 <!-- file-tree:tree^id=src:end -->
 ```

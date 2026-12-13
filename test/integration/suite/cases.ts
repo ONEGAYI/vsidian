@@ -1579,10 +1579,27 @@ async function waitViewState(
   }
 }
 
+// 阅读横条按视口异步挂载，宿主无物理鼠标。聚焦实际横条后沿用原绘制与位置断言。
+async function waitReadingScrollbar(file: string, match: (view: ViewState) => boolean): Promise<void> {
+  const uri = wsUri(file).toString()
+  await waitViewState(file, view => {
+    if (match(view)) return true
+    void vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'region.test.focus', control: 'readingScrollbar' })
+    return false
+  })
+}
+
 /** 新 webview 在收到文件栏快照前也不绘制文件栏；收起须同时确认宿主状态。 */
 function workspaceFilesPaintMatches(view: ViewState, open: boolean): boolean {
   const files = view.paint?.workspaceFiles
   return files?.snapshotOpen === open && files.panelPainted === open
+}
+
+// 命令返回仅表示已分发到 webview。关掉编辑器前必须等宿主收到 toggle，
+// 并把开合状态回传；否则同一分片随后打开的窄分屏会被文件栏遮住。
+async function closeFixtureFileSidebar(file: string): Promise<void> {
+  assert(await vscode.commands.executeCommand('onegayi.vsidian.ui.workspaceFilesToggle'), '收起夹具文件栏')
+  await waitViewState(file, view => workspaceFilesPaintMatches(view, false))
 }
 
 /** #128 CSS 片段宿主权威状态（_test 观测钩子） */
@@ -5099,7 +5116,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       assert(saved.ok, '保持单行应可通过正式设置链路保存')
       const snapshot = await vscode.commands.executeCommand<Record<string, unknown>>(CMD.getSettings)
       assert(snapshot['editor.readingTableLayout'] === 'single-line', '设置须能从存储回读')
-      await waitViewState('table.md', (v) => v.settings?.['editor.readingTableLayout'] === 'single-line' &&
+      await waitReadingScrollbar('table.md', (v) => v.settings?.['editor.readingTableLayout'] === 'single-line' &&
         v.paint?.table?.readingScrollbarAtBottom === true)
     } finally {
       await vscode.commands.executeCommand(CMD.setSettings, {
@@ -6748,6 +6765,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await openWithEditor(first)
       await waitSessionReady(first)
       await vscode.commands.executeCommand('onegayi.vsidian.mode.toLive', wsUri(first))
+      const focusScrollbar = (file: string) => vscode.commands.executeCommand(CMD.postToPanel,
+        wsUri(file).toString(), { kind: 'region.test.focus', control: 'scrollbar' })
+      await focusScrollbar(first)
       await waitViewState(first, v => v.viewMode === 'live' && !!v.paint?.minimap?.visible &&
         v.paint.minimap.inkPixels > 0 && v.paint.minimap.sliderPainted &&
         v.paint.minimap.scrollbarPainted === true && v.paint.minimap.nativeVerticalGutter === 0)
@@ -6762,6 +6782,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
         await waitViewState(file, v => modeSettings(v, false, true) && v.paint?.minimap?.visible === false)
       }
 
+      await focusScrollbar(second)
       await waitViewState(second, v => v.paint?.minimap?.visible === false &&
         v.paint.minimap.scrollbarPainted === true && v.paint.minimap.nativeVerticalGutter === 0)
       await vscode.commands.executeCommand('onegayi.vsidian.mode.toReading', wsUri(second))
@@ -6772,6 +6793,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       for (const file of [first, second]) {
         await waitViewState(file, v => modeSettings(v, false, false) && v.paint?.minimap?.visible === false)
       }
+      await focusScrollbar(second)
       await waitViewState(second, v => v.viewMode === 'reading' && v.paint?.minimap?.visible === false &&
         v.paint.minimap.scrollbarPainted === true && v.paint.minimap.nativeVerticalGutter === 0)
       await toggle()
@@ -7314,6 +7336,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(workspaceFilesPaintMatches(initial, false), '左侧栏缺省收起')
     assert(await vscode.commands.executeCommand(toggle), '左侧栏命令应注册到活动编辑器')
     try {
+      await waitViewState('lf.md', v => v.paint?.workspaceFiles?.currentIconPainted === true)
+      await vscode.commands.executeCommand(CMD.postToPanel, first.toString(), { kind: 'region.test.focus', control: 'treeAction' })
       await waitViewState('lf.md', v => v.paint?.workspaceFiles?.panelPainted === true &&
         v.paint.workspaceFiles.treeActionsPainted === true && v.paint.workspaceFiles.currentFilePainted && v.paint.textVisible)
       assert(await vscode.commands.executeCommand(CMD.postToPanel, first.toString(), {
@@ -9764,7 +9788,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'settings.snapshot', values: { 'editor.readableLineWidth': 100 },
     })
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'codecard.test.wrap', index: 0 })
-    await waitViewState('code-card.md', (v) =>
+    await waitReadingScrollbar('code-card.md', (v) =>
       v.paint?.code?.readingScrollbarAtCodeBottom === true && v.paint.code.readingScrollbarAtBottom === false)
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'codecard.test.wrap', index: 0 })
     await waitViewState('code-card.md', (v) =>
@@ -9802,7 +9826,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand(CMD.postToPanel, nestedUri, { kind: 'view.mode.set', mode: 'reading' })
     await waitViewState(nestedFile, (v) => v.viewMode === 'reading' && v.paint?.code?.visible === true)
     await vscode.commands.executeCommand(CMD.postToPanel, nestedUri, { kind: 'codecard.test.wrap', index: 0 })
-    await waitViewState(nestedFile, (v) => v.paint?.code?.readingScrollbarAtContainerBottom === true &&
+    await waitReadingScrollbar(nestedFile, (v) => v.paint?.code?.readingScrollbarAtContainerBottom === true &&
       v.paint.code.readingScrollbarAtBottom === false && v.paint.code.readingScrollbarAtCodeBottom === false)
   }],
 
@@ -14753,11 +14777,25 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await ensureDirMoveFixture()
     // 目标父目录先建（renameFile 不自动创建父目录）
     await vscode.workspace.fs.createDirectory(wsUri('sub'))
+    const toggle = 'onegayi.vsidian.ui.workspaceFilesToggle'
+    let opened = false
     try {
-      // 目录 move 到更深位置：外部引用者（will 原子）+ 目录内上行出链（did 独立）
-      const edit = new vscode.WorkspaceEdit()
-      edit.renameFile(wsUri('dir-move'), wsUri('sub/dir-move'), { overwrite: false })
-      assert(await vscode.workspace.applyEdit(edit), '目录 move 应成功应用')
+      // 从文件侧栏的真实消息入口进入同一笔目录 rename，验证两端改写。
+      await openWithEditor('lf.md')
+      await waitSessionReady('lf.md')
+      const entry = wsUri('lf.md')
+      const root = vscode.workspace.getWorkspaceFolder(entry)!.uri
+      const id = (path: string) => `tree:${root.toString()}|${wsUri(path).toString()}`
+      assert(await vscode.commands.executeCommand(toggle), '展开左侧文件栏')
+      opened = true
+      await waitViewState('lf.md', v => v.paint?.workspaceFiles?.currentIconPainted === true)
+      assert(await vscode.commands.executeCommand(CMD.injectWebviewReceived, entry.toString(), {
+        kind: 'workspaceFiles.move', id: id('dir-move'), directoryId: id('sub'),
+      }), '提交目录移动')
+      await poll('目录原路径退场且新路径包含原文件', async () => {
+        const exists = (path: string) => Promise.resolve(vscode.workspace.fs.stat(wsUri(path))).then(() => true, () => false)
+        return !await exists('dir-move') && await exists('sub/dir-move/inner-a.md') ? true : undefined
+      })
       // 外部引用者四边按新位置重算（will 通道）
       await poll('目录 move 引用者改写', async () => {
         const text = (await vscode.workspace.openTextDocument(wsUri('dir-ref.md'))).getText()
@@ -14782,6 +14820,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
         throw new Error(`${(err as Error).message}；log实况=${JSON.stringify(await vscode.commands.executeCommand('onegayi.vsidian._test.getRenameRefLog'))}`)
       })
     } finally {
+      if (opened) await closeFixtureFileSidebar('lf.md')
       // 现场还原（外部 fs 通道 + 覆盖写回原始内容，索引经 watcher 自愈）
       await Promise.resolve(vscode.commands.executeCommand('workbench.action.closeAllEditors')).catch(() => {})
       await Promise.resolve(vscode.workspace.fs.writeFile(wsUri('dir-ref.md'), Buffer.from(DIR_REF_DOC_TEXT, 'utf8'))).catch(() => {})
@@ -21778,7 +21817,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await waitSettings({ [GIT_GUTTER_KEY]: false, 'editor.minimapLive': true })
       await openWithEditor(file)
       await waitSessionReady(file)
-      await waitViewState(file, empty)
+      const initial = await waitViewState(file, v => empty(v) && v.paint?.workspaceFiles?.snapshotOpen !== undefined)
+      if (initial.paint?.workspaceFiles?.snapshotOpen) await closeFixtureFileSidebar(file)
       await waitSettings({ [GIT_GUTTER_KEY]: true })
       await waitViewState(file, v => v.paint?.gitGutter?.enabled === true && v.paint.gitGutter.mounted)
 
@@ -21820,6 +21860,27 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await waitSettings({ [GIT_GUTTER_KEY]: false })
       await waitViewState(file, v => v.settings?.[GIT_GUTTER_KEY] === false && empty(v) &&
         v.paint?.minimap?.visible === true && v.paint.minimap.gitPixels === 0)
+
+      // 关闭正文行级提示后，文件栏仍应独立接收仓库快照，提交后清掉 M。
+      const gitExtension = await vscode.extensions.getExtension<{
+        getAPI(version: 1): { openRepository(root: vscode.Uri): Promise<{ status(): Promise<void> } | null> }
+      }>('vscode.git')!.activate()
+      const repository = await gitExtension.getAPI(1).openRepository(vscode.Uri.file(repo))
+      assert(repository, '内置 Git 应打开装订线夹具')
+      await repository.status()
+      const toggle = 'onegayi.vsidian.ui.workspaceFilesToggle'
+      assert(await vscode.commands.executeCommand(toggle), '打开文件侧栏')
+      try {
+        await waitViewState(file, v => v.paint?.workspaceFiles?.currentIconPainted === true &&
+          v.paint.workspaceFiles.currentGitBadge === 'M')
+        git('add', '--', 'tracked.md')
+        git('-c', 'user.name=Vsidian Test', '-c', 'user.email=vsidian@example.invalid', 'commit', '-m', 'test: clean working tree')
+        await repository.status()
+        await waitViewState(file, v => v.paint?.workspaceFiles?.currentIconPainted === true &&
+          v.paint.workspaceFiles.currentGitBadge === '' && empty(v))
+      } finally {
+        await closeFixtureFileSidebar(file)
+      }
     } finally {
       if (document?.isDirty) await document.save()
       await closeFixtureTab()
