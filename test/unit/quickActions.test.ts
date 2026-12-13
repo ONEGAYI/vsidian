@@ -37,6 +37,13 @@ describe('快速操作条', () => {
     const h = setup('文字')
     const toggle = h.parent.querySelector<HTMLButtonElement>('.vsidian-quick-toggle')!
     const bar = h.parent.querySelector<HTMLElement>('.vsidian-quick-actions')!
+    expect(toggle.textContent).toBe('')
+    const svg = toggle.querySelector('svg')
+    const topBar = toggle.querySelector('.vsidian-quick-icon-bar')
+    expect(svg?.getAttribute('viewBox')).toBe('0 0 24 24')
+    expect(svg?.getAttribute('aria-hidden')).toBe('true')
+    expect(topBar?.localName).toBe('rect')
+    expect(topBar?.getAttribute('fill')).toBeNull()
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     toggle.click()
     expect(toggle.getAttribute('aria-expanded')).toBe('true')

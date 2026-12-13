@@ -1096,6 +1096,8 @@ interface ViewState {
     settingsPainted: boolean
     toggleBarStrokeWidth: string | null
     toggleFrameStrokeWidth: string | null
+    toggleBarVisible?: boolean
+    toggleFillColor?: string | null
     mainWidthPx: number | null
     sidebarWidthPx: number | null
     resizerPainted: boolean
@@ -7661,10 +7663,14 @@ export const cases: Array<[string, () => Promise<void>]> = [
   // ---- #53 顶栏图标化与右侧栏布局 ----
 
   ['右侧栏收起→展开→收起循环：绘制层证据与图标两态线宽（#53）', async () => {
-    // 绘制层断言口径（视觉层断言必查）：侧栏可见性经 elementFromPoint 命中
-    // 证明（display:none、零尺寸或覆盖遮挡时命中失败）；图标两态粗细经
-    // computed stroke-width 证明（差异唯一来源是样式表的 open 类规则，
-    // 样式失效时两态同值）。DOM 存在性与几何坐标不能替代这些证据。
+    // 侧栏经 elementFromPoint 验证；图标以实际显示的竖线或填色块区分两态，
+    // 隐藏的竖线仍有 computed stroke-width，不能只读线宽。
+    const assertCollapsedIcon = (icon: NonNullable<ViewState['sidebar']>) => {
+      assert(icon.toggleFrameStrokeWidth === '1.5px', '收起态外框应为 1.5px')
+      assert(icon.toggleBarStrokeWidth === '1.5px' && icon.toggleBarVisible === true,
+        `收起态应显示 1.5px 细竖线：${JSON.stringify(icon)}`)
+      assert(icon.toggleFillColor === null, '收起态不应有侧栏填色')
+    }
     await openWithEditor('lf.md')
     await waitSessionReady('lf.md')
     const uri = wsUri('lf.md').toString()
@@ -7682,25 +7688,24 @@ export const cases: Array<[string, () => Promise<void>]> = [
       `齿轮可访问名称应为「${editorMessages()['sidebar.settings']}」，实际 ${String(collapsed.sidebar!.settingsAriaLabel)}`)
     assert(collapsed.sidebar!.toggleAriaLabel === editorMessages()['sidebar.expand'],
       `收起态切换按钮名称应为「${editorMessages()['sidebar.expand']}」，实际 ${String(collapsed.sidebar!.toggleAriaLabel)}`)
-    assert(Math.abs(parseFloat(collapsed.sidebar!.toggleBarStrokeWidth ?? 'x') - 1.5) < 0.01,
-      `收起态图标竖线应为细线 1.5px，实际 ${String(collapsed.sidebar!.toggleBarStrokeWidth)}`)
+    assertCollapsedIcon(collapsed.sidebar!)
     assert(collapsed.paint?.textVisible === true, '收起态正文应可见')
     const collapsedMainWidth = collapsed.sidebar!.mainWidthPx ?? 0
     assert(collapsedMainWidth > 0, '收起态主编辑区应有宽度')
 
-    // 展开：侧栏顶栏真实绘制于右侧空出区域，竖线变粗，主编辑区收缩。
+    // 展开：侧栏顶栏真实绘制于右侧空出区域，竖线切换为实心填色，主编辑区收缩。
     // 谓词等待动画终态（宽度过渡期间命中/宽度瞬时失真，轮询至到位）
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sidebar.test.click' })
     const opened = await waitViewState('lf.md', (v) => v.sidebar?.open === true &&
       v.sidebar.sidebarToolbarPainted === true && (v.sidebar.sidebarWidthPx ?? 0) > 200)
     assert(opened.sidebar!.sidebarToolbarPainted === true,
       `展开时侧栏顶栏应实际绘制（elementFromPoint 应命中侧栏：${JSON.stringify(opened.sidebar)}）`)
-    assert(Math.abs(parseFloat(opened.sidebar!.toggleBarStrokeWidth ?? 'x') - 3) < 0.01,
-      `展开态图标竖线应为粗线 3px，实际 ${String(opened.sidebar!.toggleBarStrokeWidth)}`)
-    // 外框线宽两态恒定（对照：证明粗细变化只发生在竖线）
-    assert(Math.abs(parseFloat(opened.sidebar!.toggleFrameStrokeWidth ?? 'x') -
-      parseFloat(collapsed.sidebar!.toggleFrameStrokeWidth ?? 'x')) < 0.01,
-      '图标外框线宽两态应恒定（差异只应在竖线）')
+    assert(opened.sidebar!.toggleBarVisible === false, '展开态应隐藏细竖线')
+    const color = opened.sidebar!.toggleFillColor
+    assert(typeof color === 'string' && color.trim() !== '' && color !== 'none',
+      `展开态应实际显示侧栏填色，实际 ${String(color)}`)
+    assert(opened.sidebar!.toggleFrameStrokeWidth === collapsed.sidebar!.toggleFrameStrokeWidth,
+      '展开态外框线宽应保持 1.5px')
     assert(opened.sidebar!.toggleAriaLabel === editorMessages()['sidebar.collapse'],
       `展开态切换按钮名称应为「${editorMessages()['sidebar.collapse']}」，实际 ${String(opened.sidebar!.toggleAriaLabel)}`)
     assert((opened.sidebar!.sidebarWidthPx ?? 0) > 200,
@@ -7724,8 +7729,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       v.sidebar.sidebarToolbarPainted === false &&
       Math.abs((v.sidebar.mainWidthPx ?? -999) - collapsedMainWidth) < 2)
     assert(recollapsed.sidebar!.sidebarToolbarPainted === false, '收起后侧栏顶栏应不可见')
-    assert(Math.abs(parseFloat(recollapsed.sidebar!.toggleBarStrokeWidth ?? 'x') - 1.5) < 0.01,
-      `收起回归后图标竖线应回细线 1.5px，实际 ${String(recollapsed.sidebar!.toggleBarStrokeWidth)}`)
+    assertCollapsedIcon(recollapsed.sidebar!)
     assert(recollapsed.sidebar!.toggleAriaLabel === editorMessages()['sidebar.expand'],
       `收起回归后名称应回「${editorMessages()['sidebar.expand']}」，实际 ${String(recollapsed.sidebar!.toggleAriaLabel)}`)
     assert(Math.abs((recollapsed.sidebar!.mainWidthPx ?? 0) - collapsedMainWidth) < 2,

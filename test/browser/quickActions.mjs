@@ -59,7 +59,24 @@ try {
     await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
     await page.addScriptTag({ path: output })
     await page.evaluate(() => window.initQuick('中文 English\n第二段'))
-    await page.locator('.vsidian-quick-toggle').click()
+    const quickToggle = page.locator('.vsidian-quick-toggle')
+    const quickToggleState = () => quickToggle.evaluate((button) => {
+      const svg = button.querySelector('svg')
+      const topBar = button.querySelector('.vsidian-quick-icon-bar')
+      const rect = svg.getBoundingClientRect()
+      return {
+        width: rect.width, height: rect.height,
+        color: getComputedStyle(button).color,
+        barFill: getComputedStyle(topBar).fill,
+      }
+    })
+    const toggleBefore = await quickToggleState()
+    assert.equal(toggleBefore.width, 16, '快速操作开关应为 16px 内联 SVG')
+    assert.equal(toggleBefore.height, 16)
+    assert.equal(toggleBefore.barFill, 'none', '收起态顶条应为空心')
+    await quickToggle.click()
+    const toggleAfter = await quickToggleState()
+    assert.equal(toggleAfter.barFill, toggleAfter.color, '展开态顶条应填满前景色')
     const bar = page.locator('.vsidian-quick-actions')
     assert.deepEqual(await bar.locator('[role="group"]').evaluateAll((nodes) =>
       nodes.map((node) => node.getAttribute('aria-label'))),

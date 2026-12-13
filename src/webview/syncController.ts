@@ -6327,7 +6327,7 @@ export class WebviewSyncController {
     bindLocaleAttrs(quickBtn, 'sidebar.quickActions')
     quickBtn.setAttribute('aria-controls', 'vsidian-quick-actions')
     quickBtn.setAttribute('aria-expanded', 'false')
-    quickBtn.textContent = '✎'
+    quickBtn.appendChild(createQuickActionsToggleIcon())
     // 与操作条内按钮一致：鼠标展开时保留正文焦点及表格矩形格区。
     // 只拦默认聚焦，不拦 click；Tab 聚焦后 Enter/Space 仍由原生按钮激活。
     quickBtn.addEventListener('mousedown', (event) => event.preventDefault())
@@ -6951,7 +6951,7 @@ export class WebviewSyncController {
     }
   }
 
-  /** 侧栏状态落 DOM：body 容器的 open 类（CSS 显隐与图标粗细的唯一开关）
+  /** 侧栏状态落 DOM：body 容器的 open 类（控制侧栏显隐与图标竖线/填色切换）
    *  与切换按钮的可访问状态同步（名称反映当前可执行的动作，经注册表回调
    *  重算——见 buildToolbar 的 sidebarLabel 登记） */
   private applySidebarDom(): void {
@@ -13019,18 +13019,13 @@ export class WebviewSyncController {
   /**
    * #53 右侧栏观测：布局态与绘制层证据（语义见 protocol.ts SidebarProbe）。
    * 命中类字段走 elementFromPoint——侧栏/按钮只有真实绘制（非 display:none、
-   * 非零尺寸、无覆盖遮挡）时才可能命中；线宽为 computed stroke-width 文本
-   * （两态差异唯一来源是样式表类规则）。jsdom 无布局与 CSS 引擎：命中恒
-   * false、线宽/名称容错为 null，真宿主断言见集成
+   * 非零尺寸、无覆盖遮挡）时才可能命中。图标不从 open 推断：竖线按高度、
+   * 色块按宽度结合计算样式判定；jsdom 无布局时分别回报 false 和 null。
    */
   private collectSidebar(): SidebarProbe {
-    const readStroke = (el: Element | null): string | null => {
-      if (!el) {
-        return null
-      }
+    const readStyle = (el: Element | null | undefined): CSSStyleDeclaration | null => {
       try {
-        const value = getComputedStyle(el).strokeWidth
-        return value === '' ? null : value
+        return el ? getComputedStyle(el) : null
       } catch {
         return null
       }
@@ -13046,6 +13041,11 @@ export class WebviewSyncController {
       }
     }
     const sidebarBar = this.sidebarEl?.querySelector<HTMLElement>('.vsidian-sidebar-toolbar') ?? null
+    const bar = this.sidebarToggleBtn?.querySelector('.vsidian-sidebar-icon-bar')
+    const frame = this.sidebarToggleBtn?.querySelector('.vsidian-sidebar-icon-frame')
+    const fill = this.sidebarToggleBtn?.querySelector('.vsidian-sidebar-icon-fill')
+    const barStyle = readStyle(bar)
+    const fillStyle = readStyle(fill)
     return {
       open: this.sidebarOpen,
       sidebarToolbarPainted: hitPaintedElement(sidebarBar, this.sidebarEl),
@@ -13053,12 +13053,13 @@ export class WebviewSyncController {
       settingsPainted: hitPaintedElement(
         this.toolbar?.querySelector<HTMLButtonElement>('button.vsidian-settings-toggle') ?? null,
       ),
-      toggleBarStrokeWidth: readStroke(
-        this.sidebarToggleBtn?.querySelector('.vsidian-sidebar-icon-bar') ?? null,
-      ),
-      toggleFrameStrokeWidth: readStroke(
-        this.sidebarToggleBtn?.querySelector('.vsidian-sidebar-icon-frame') ?? null,
-      ),
+      toggleBarStrokeWidth: barStyle?.strokeWidth || null,
+      toggleFrameStrokeWidth: readStyle(frame)?.strokeWidth || null,
+      toggleBarVisible: !!bar && !!barStyle && barStyle.display !== 'none' &&
+        bar.getBoundingClientRect().height > 0,
+      toggleFillColor: fill && fillStyle && fillStyle.display !== 'none' &&
+        fill.getBoundingClientRect().width > 0 && fillStyle.fill && fillStyle.fill !== 'none'
+        ? fillStyle.fill : null,
       mainWidthPx: widthOf(this.mainEl),
       sidebarWidthPx: widthOf(this.sidebarEl),
       resizerPainted: hitPaintedElement(this.sidebarResizerEl),
@@ -13805,6 +13806,43 @@ function hasOpaqueBackground(el: HTMLElement): boolean {
   return computedBackgroundAlpha(el) >= 0.99
 }
 
+/** 快速操作条切换图标：顶部操作条 + 下方 Aa 排版字形（24×24 内联 SVG）。
+ *  顶条收起空心、展开实心（随 aria-expanded='true' 经样式表切换），
+ *  子元素不写 fill 属性以维持「两态差异唯一来源是 CSS」契约。 */
+function createQuickActionsToggleIcon(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '2')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('aria-hidden', 'true')
+  const bar = document.createElementNS(SVG_NS, 'rect')
+  bar.setAttribute('class', 'vsidian-quick-icon-bar')
+  bar.setAttribute('x', '3')
+  bar.setAttribute('y', '3.3')
+  bar.setAttribute('width', '18')
+  bar.setAttribute('height', '3.2')
+  bar.setAttribute('rx', '1.6')
+  const letterA = document.createElementNS(SVG_NS, 'path')
+  letterA.setAttribute('d', 'M4 20 7.6 11h1.3l3.6 9')
+  const crossbar = document.createElementNS(SVG_NS, 'path')
+  crossbar.setAttribute('d', 'M5.4 17.2h5.7')
+  const bowl = document.createElementNS(SVG_NS, 'circle')
+  bowl.setAttribute('cx', '17.3')
+  bowl.setAttribute('cy', '17.4')
+  bowl.setAttribute('r', '2.6')
+  const stem = document.createElementNS(SVG_NS, 'path')
+  stem.setAttribute('d', 'M19.9 14.8V20')
+  svg.appendChild(bar)
+  svg.appendChild(letterA)
+  svg.appendChild(crossbar)
+  svg.appendChild(bowl)
+  svg.appendChild(stem)
+  return svg
+}
+
 /** 齿轮设置图标（#53：lucide-cog 意象，内联 SVG，不引入图标库）。
  *  线宽是图标自身笔画的恒定属性（stroke-width=2），不参与两态变化 */
 function createSettingsGearIcon(): SVGSVGElement {
@@ -13837,10 +13875,9 @@ function createSettingsGearIcon(): SVGSVGElement {
   return svg
 }
 
-/** 侧栏切换图标（#53：Obsidian side-bar-right / lucide panel-right 意象）：
- *  矩形外框 + 右侧竖线。两态粗细差异的唯一来源是样式表（收起细线 1.5px /
- *  展开粗线 3px，随 vsidian-sidebar-open 类切换），SVG 属性上不写
- *  stroke-width——样式失效时两态同值，集成绘制断言据此暴露 */
+/** 侧栏切换图标（#53）：CSS 在收起竖线和展开色块之间切换。
+ *  展开态色块相对外框内缘（x=2.5..13.5、y=3.5..12.5）内缩 1px 勾出背景边线，
+ *  左栏 x=3.5..7、右栏 x=9..12.5，关于 x=8 镜像。 */
 function createSidebarToggleIcon(side: 'left' | 'right' = 'right'): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, 'svg')
   svg.setAttribute('viewBox', '0 0 16 16')
@@ -13849,8 +13886,16 @@ function createSidebarToggleIcon(side: 'left' | 'right' = 'right'): SVGSVGElemen
   svg.setAttribute('stroke-linecap', 'round')
   svg.setAttribute('stroke-linejoin', 'round')
   svg.setAttribute('aria-hidden', 'true')
-  const frame = document.createElementNS(SVG_NS, 'rect')
   const prefix = side === 'left' ? 'vsidian-file-sidebar-icon' : 'vsidian-sidebar-icon'
+  const fill = document.createElementNS(SVG_NS, 'rect')
+  fill.setAttribute('class', `${prefix}-fill`)
+  fill.setAttribute('stroke', 'none')
+  fill.setAttribute('x', side === 'left' ? '3.5' : '9')
+  fill.setAttribute('y', '4.5')
+  fill.setAttribute('width', '3.5')
+  fill.setAttribute('height', '7')
+  fill.setAttribute('rx', '0.6')
+  const frame = document.createElementNS(SVG_NS, 'rect')
   frame.setAttribute('class', `${prefix}-frame`)
   frame.setAttribute('x', '1.75')
   frame.setAttribute('y', '2.75')
@@ -13864,6 +13909,7 @@ function createSidebarToggleIcon(side: 'left' | 'right' = 'right'): SVGSVGElemen
   bar.setAttribute('y1', '2.75')
   bar.setAttribute('x2', x)
   bar.setAttribute('y2', '13.25')
+  svg.appendChild(fill)
   svg.appendChild(frame)
   svg.appendChild(bar)
   return svg

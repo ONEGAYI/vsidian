@@ -1,6 +1,6 @@
-// 右侧栏布局 CSS 契约（#53）：钉住 main.css 的布局与图标线宽关键规则，
+// 侧栏布局 CSS 契约（#53）：钉住 main.css 的布局与图标关键规则，
 // 防止样式表被误删或只剩 DOM 类名而集成探针失效。断言对象对应用户可见
-// 效果的样式来源：侧栏占位/收起、主编辑区收缩、图标竖线两态粗细。
+// 效果的样式来源：侧栏占位/收起、主编辑区收缩、图标竖线与填色切换。
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -126,31 +126,53 @@ describe('侧栏布局骨架 CSS 契约（#53）', () => {
   })
 })
 
-describe('两态图标线宽差异的样式来源（#53）', () => {
-  it('收起态竖线细线 1.5px，展开态竖线粗线 3px，差异唯一来源是类切换规则', () => {
-    // 细线以 declaration 区分（粗线规则的选择器同以细线选择器文本结尾）
-    const thin = rule(
-      '.vsidian-toolbar .vsidian-sidebar-toggle .vsidian-sidebar-icon-bar',
-      /stroke-width:\s*1\.5px/,
-    )
-    expect(thin).toMatch(/stroke-width:\s*1\.5px/)
-    const thick = rule(
-      '#app .vsidian-body.vsidian-sidebar-open .vsidian-toolbar .vsidian-sidebar-toggle .vsidian-sidebar-icon-bar',
-    )
-    expect(thick).toMatch(/stroke-width:\s*3px/)
-    // 外框线宽恒定（对照：两态不变的视觉锚）
-    expect(rule('.vsidian-toolbar .vsidian-sidebar-toggle .vsidian-sidebar-icon-frame'))
-      .toMatch(/stroke-width:\s*1\.5px/)
+describe('两态图标的样式来源（#53）', () => {
+  const right = '.vsidian-toolbar .vsidian-sidebar-toggle .vsidian-sidebar-icon'
+  const left = '.vsidian-file-sidebar-toggle .vsidian-file-sidebar-icon'
+  const thin = /stroke-width:\s*1\.5px;/
+
+  it('两侧收起竖线与常驻外框均为 1.5px，右栏保留独立规则', () => {
+    expect(rule(right + '-frame')).toMatch(thin)
+    expect(rule(right + '-bar', thin)).not.toMatch(/display:\s*none/)
+    expect(rule('.vsidian-file-sidebar-toggle :is(.vsidian-file-sidebar-icon-frame, .vsidian-file-sidebar-icon-bar)'))
+      .toMatch(thin)
   })
 
-  it('SVG 构建不在属性上写 stroke-width（computed 差异只能来自样式表）', () => {
-    // 侧栏图标构建函数不携带 stroke-width 属性——若在属性上写死，
-    // 样式表失效时两态线宽仍可能相同，集成绘制断言失去意义
+  it.each([
+    ['右栏', right, '#app .vsidian-body.vsidian-sidebar-open ' + right],
+    ['左栏', left, ".vsidian-file-sidebar-toggle[aria-expanded='true'] .vsidian-file-sidebar-icon"],
+  ])('%s 收起时不填色，展开时隐藏竖线、显示前景色块，外框不变', (_, base, open) => {
+    // 右栏展开选择器也以默认选择器结尾，用声明区分。
+    const hidden = rule(base + '-fill', /fill:\s*none;/)
+    expect(hidden).toMatch(/display:\s*none;/)
+    expect(rule(open + '-bar')).toMatch(/display:\s*none;/)
+    const visible = rule(open + '-fill')
+    expect(visible).toMatch(/display:\s*inline;/)
+    expect(visible).toMatch(/fill:\s*currentColor;/)
+    expect(css).not.toContain(open + '-frame')
+  })
+
+  it('SVG 子元素不写 stroke-width 或 fill 属性，只有根元素声明 fill="none"', () => {
     const start = controllerSrc.indexOf('function createSidebarToggleIcon')
     expect(start, '图标构建函数应存在于 syncController').toBeGreaterThan(0)
     const next = controllerSrc.indexOf('\nfunction ', start + 1)
     const zone = controllerSrc.slice(start, next < 0 ? undefined : next)
-    expect(zone).not.toMatch(/stroke-width/i)
+    expect(zone).not.toMatch(/setAttribute\(\s*['"]stroke-width['"]/)
+    const fills = zone.matchAll(/(\w+)\.setAttribute\(\s*['"]fill['"]/g)
+    expect([...fills].map(match => match[1])).toEqual(['svg'])
+  })
+
+  it('快速操作开关顶条收起无填色、展开填满前景色，子元素不写 fill 属性', () => {
+    expect(rule('.vsidian-toolbar .vsidian-quick-toggle .vsidian-quick-icon-bar'))
+      .toMatch(/fill:\s*none;/)
+    expect(rule(".vsidian-toolbar .vsidian-quick-toggle[aria-expanded='true'] .vsidian-quick-icon-bar"))
+      .toMatch(/fill:\s*currentColor;/)
+    const start = controllerSrc.indexOf('function createQuickActionsToggleIcon')
+    expect(start, '快速操作图标构建函数应存在于 syncController').toBeGreaterThan(0)
+    const next = controllerSrc.indexOf('\nfunction ', start + 1)
+    const zone = controllerSrc.slice(start, next < 0 ? undefined : next)
+    const fills = zone.matchAll(/(\w+)\.setAttribute\(\s*['"]fill['"]/g)
+    expect([...fills].map(match => match[1])).toEqual(['svg'])
   })
 })
 
