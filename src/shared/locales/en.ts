@@ -1672,6 +1672,7 @@ export const en = {
   'footnote.edit': 'Edit inline footnote {number}',
   'command.footnote.delete.title': 'Delete footnote and reference',
   'footnote.new': 'New footnote',
+  'footnote.cannotInsert': 'Cannot insert footnote. Check the reference position and look for an unclosed code block at the end of the note.',
   'command.footnote.insert.title': 'Insert footnote',
   'contextMenu.footnote': 'Footnote',
   'command.callout.insert.title': 'Insert/convert callout',

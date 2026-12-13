@@ -1,4 +1,4 @@
-import { StateField, type ChangeSet, type EditorState, type Range } from '@codemirror/state'
+import { Facet, StateField, type ChangeSet, type EditorState, type Range } from '@codemirror/state'
 import { Decoration, EditorView, keymap, ViewPlugin, WidgetType, type ViewUpdate } from '@codemirror/view'
 import { footnoteLiteral, indexFootnotes, type FootnoteIndex } from '../shared/footnotes'
 import { escapeCellText, isEscapedAt } from '../shared/tableCells'
@@ -23,6 +23,8 @@ const footnotes = StateField.define<FootnoteIndex>({
   create: state => scan(state),
   update: (value, tr) => tr.docChanged ? scan(tr.state, value, tr.changes) : value,
 })
+
+export const footnoteWarning = Facet.define<(text: string) => void>()
 
 /** 导航仅改变当前 Live 实例的折叠、光标和滚动，不经宿主打开链接。 */
 function jump(view: EditorView, pos: number): void {
@@ -99,7 +101,7 @@ function decorate(view: EditorView) {
   return Decoration.set(out, true)
 }
 
-/** 检查新标记能否被同一份索引读回。联想时 [^ 已在文档中，命令则还没有。 */
+/** 引用位置初筛。联想时 [^ 已在文档中，命令则还没有。 */
 export function canInsertFootnote(state: EditorState, from: number, typing = false): boolean {
   const { tree, fm } = state.field(liveDecorationsField)
   const { doc } = state
@@ -332,9 +334,16 @@ export function insertFootnote(view: EditorView, pos: number, to = pos, label?: 
   const gap = to === doc.length ? '\n\n' : tail.endsWith('\n\n') ? '' : tail.endsWith('\n') ? '\n' : '\n\n'
   const append = gap + ref + ': '
   const anchor = doc.length - (to - pos) + ref.length + append.length
-  view.dispatch({
+  const tr = state.update({
     changes: [{ from: pos, to, insert: ref }, { from: doc.length, insert: append }],
     selection: { anchor }, scrollIntoView: true,
   })
+  // 文末可能仍在代码围栏里。用候选事务自己的索引确认这处引用确实指向新定义，
+  // 失败不派发，避免宿主收到半套脚注或多出撤销项。
+  if (!tr.state.field(footnotes).refs.some(r => r.from === pos && r.note.definition?.bodyFrom === anchor)) {
+    state.facet(footnoteWarning)[0]?.(t('footnote.cannotInsert'))
+    return
+  }
+  view.dispatch(tr)
   view.focus()
 }

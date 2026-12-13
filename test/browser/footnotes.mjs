@@ -1,7 +1,7 @@
 // 复用插入菜单的生产控制器 / edit.ack 宿主。跨屏用例不能依赖两端 DOM 同时在场。
 import assert from 'node:assert/strict'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build, artifactPath, chromium } from './runtime.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -9,13 +9,17 @@ const output = artifactPath(root, 'footnotes/footnotes.js')
 await build({ entryPoints: [path.join(root, 'test/browser/calloutPlanFixture.ts')],
   bundle: true, outfile: output, format: 'iife',
   loader: { '.svg': 'file' }, assetNames: 'assets/[name]' })
+const dict = artifactPath(root, 'footnotes/zh-cn.mjs')
+await build({ entryPoints: [path.join(root, 'src/shared/locales/zh-cn.ts')], bundle: true, outfile: dict, format: 'esm' })
+const { zhCn } = await import(pathToFileURL(dict).href)
 
 const browser = await chromium.launch({ headless: true, channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
 try {
   const page = await browser.newPage({ viewport: { width: 760, height: 490 } })
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
-  await page.setContent('<div id="app"></div>')
+  const island = JSON.stringify({ lang: 'zh-cn', messages: zhCn }).replace(/</g, '\\u003c')
+  await page.setContent(`<div id="app"></div><script type="application/json" id="vsidian-locale">${island}</script>`)
   await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
   await page.addScriptTag({ path: output })
   const text = '第一处[^甲]，第二处[^甲]。^[行内 **补注**] 尾。\n\n' +
@@ -111,6 +115,42 @@ try {
   await page.evaluate(() => window.locate(2))
   await page.keyboard.type('[^')
   assert.equal(await suggest.count(), 0, '行内公式不能生成脚注候选')
+  // 两个入口共用同一笔插入。先等手输内容已确认，避免把它的出站算在操作上。
+  const idle = () => page.waitForFunction(() => !window.controller.hasPendingLocalInput())
+  for (const fromSuggest of [false, true]) {
+    for (const closed of [true, false]) {
+      const source = 'Sentence here.\n\n```text\nsample' + (closed ? '\n```' : '')
+      await replaceDoc(source)
+      await page.evaluate(() => window.locate(8))
+      if (fromSuggest) {
+        await page.keyboard.type('[^new')
+        await suggest.waitFor({ timeout: 2000 })
+      }
+      await idle()
+      const before = await page.evaluate(() => window.readMenu())
+      const count = await edits()
+      if (fromSuggest) await page.keyboard.press('Enter')
+      else await page.evaluate(() => window.post({ kind: 'ui.command', op: 'footnoteInsert' }))
+      await idle()
+      const after = await page.evaluate(() => window.readMenu())
+      if (!closed) {
+        assert.equal(after.text, before.text, '未闭合的围栏不能吞掉脚注定义')
+        assert.deepEqual(after.selection, before.selection)
+        assert.equal(await edits(), count)
+        const warning = page.locator('.vsidian-toast[data-severity=warning]')
+        assert.equal(await warning.innerText({ timeout: 1000 }), zhCn['footnote.cannotInsert'])
+      } else {
+        const ref = fromSuggest ? '[^new]' : '[^1]'
+        assert.equal(after.text, 'Sentence' + ref + source.slice(8) + '\n\n' + ref + ': ')
+        assert.equal(after.selection.from, after.text.length)
+        assert.equal(await edits(), count + 1)
+        await mode('reading')
+        await read.first().waitFor({ timeout: 2000 })
+        assert.deepEqual(await read.allTextContents(), ['1'])
+        await mode('live')
+      }
+    }
+  }
   const mixed = '| 章节 | 位置 |\n| --- | --- |\n| 序言[^s] | ^[表格注] |\n\n> [!tip]\n> 详见[^s]\n\n尾注[^s]\n\n[^s]: 见**目录**。\n[^a|b]: 带管道'
   await replaceDoc(mixed)
   await page.locator('.vsidian-table-grid-cell .vsidian-footnote-ref').first().waitFor({ timeout: 2000 })

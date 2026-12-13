@@ -1613,6 +1613,7 @@ export const zhCn: Record<MessageKey, string> = {
   'footnote.edit': '编辑行内脚注 {number}',
   'command.footnote.delete.title': '删除脚注和引用',
   'footnote.new': '新建脚注',
+  'footnote.cannotInsert': '无法插入脚注。请检查引用位置和文末是否有未闭合的代码块。',
   'command.footnote.insert.title': '插入脚注',
   'contextMenu.footnote': '脚注',
   'command.callout.insert.title': '插入／转换 Callout',

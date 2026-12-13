@@ -60,7 +60,7 @@ import {
 } from '../shared/settings'
 import { liveDecorationsField, livePreviewDecorations, snapGridSelectionHead, tableCompositionSettled, tableContainerRenderFacet } from './liveDecorations'
 import { createLinkInteractions } from './liveLinks'
-import { liveFootnotes } from './liveFootnotes'
+import { footnoteWarning, liveFootnotes } from './liveFootnotes'
 import { liveMath, mathBlocksField } from './liveMath'
 import { liveEntities } from './liveEntities'
 import { liveMermaid, rendererLanguagesChanged } from './liveMermaid'
@@ -3062,6 +3062,7 @@ export class LiveEditorInstance {
       // 右键保选区（#186 bug 1）：右键 mousedown 在选区内 preventDefault
       contextMenuSelectionGuard,
       liveFootnotes,
+      footnoteWarning.of(text => this.deps.notifyToast?.(text, 'warning')),
       // #10 链接/图片：视口间接装饰（链接 span、图片 widget）+ Ctrl/Cmd
       // 单击跳转意图上报（执行归宿主）；#11 双链同通道（原始 target 上报）
       createLinkInteractions({
