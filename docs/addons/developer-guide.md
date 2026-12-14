@@ -26,7 +26,8 @@
 | 能力组 | 用途 | 关键入口 | 端归属 | 指南 |
 | --- | --- | --- | --- | --- |
 | 发现与安装 | 声明身份、兼容判定、注册接入 | `vsidianAddon` 清单、`registerAddon` | 宿主 | [入门](guide/getting-started.md#清单声明与兼容) |
-| 页面 SDK | 装载协议、视图/快照/提交、通道 | `defineAddonPage`、`sdk.views`、`sdk.channel` | 编辑器页 / 设置页 | [入门](guide/getting-started.md#页面代码与构建桥) |
+| 页面 SDK | 装载协议、生命周期与宿主通信通道 | `defineAddonPage`、`sdk.channel`、`sdk.onDispose` | 编辑器页 / 设置页 | [入门](guide/getting-started.md#页面代码与构建桥) |
+| 页面 SDK（视图与编辑） | 视图枚举、快照读取与可撤销文本提交 | `sdk.views` | 编辑器页 | [编辑与命令](guide/editing-behaviors-and-commands.md#编辑坐标选区与撤回) |
 | 页面 SDK（语言） | 与平台同步的生效语言（API 1.3.0 起） | `sdk.locale.get` / `onChange` | 编辑器页 / 设置页 | [设置与语言](guide/settings-and-ui.md#页面语言sdklocale) |
 | 页面 SDK（导航） | 从编辑器打开目标文档与定位（API 1.1.0 起） | `sdk.views.openDocument` | 编辑器页 | [编辑与命令](guide/editing-behaviors-and-commands.md#文档打开与定位) |
 | 页面 SDK（设置上下文） | 自绘页作用域对齐与搜索定位 | `sdk.settingsContext.*` | 设置页 | [设置与界面](guide/settings-and-ui.md#详情自绘页与设置上下文) |
