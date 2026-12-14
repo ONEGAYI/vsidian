@@ -10,6 +10,7 @@
 // - 横幅提供 copy / resume 按钮 → conflict.action 消息（宿主执行剪贴板与恢复）
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import type { WebviewToHost } from '../../src/shared/protocol'
 
 const DOC_URI = 'file:///d%3A/notes/s.md'
@@ -30,7 +31,7 @@ function makeBridge() {
 function mount(bridge: VsCodeBridge, parent?: HTMLElement): { c: WebviewSyncController; parent: HTMLElement } {
   const holder = parent ?? document.createElement('div')
   const c = new WebviewSyncController(bridge)
-  c.mount(holder)
+  mountTestController(c, holder)
   return { c, parent: holder }
 }
 

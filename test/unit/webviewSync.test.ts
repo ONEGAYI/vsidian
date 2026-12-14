@@ -7,6 +7,7 @@
 // - seq 经 bridge.setState 持久化，webview 重载后继续编号（宿主按 seq 去重）
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import { EditorSelection, StateField, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { __resetMermaidRenderStateForTest, mermaidDarkTheme } from '../../src/webview/mermaidRender'
@@ -41,7 +42,7 @@ function makeBridge() {
 
 function mount(bridge: VsCodeBridge): WebviewSyncController {
   const controller = new WebviewSyncController(bridge)
-  controller.mount(document.createElement('div'))
+  mountTestController(controller, document.createElement('div'))
   return controller
 }
 
@@ -397,7 +398,7 @@ describe('排序菜单真实点击次序（验收反馈：外点收起吞掉菜�
     // 挂进 document：外点收起监听在 document 捕获层，游离树里 pointerdown
     // 冒泡到不了 document（首版回路假绿的根因）
     document.body.appendChild(parent)
-    c.mount(parent)
+    mountTestController(c, parent)
     c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: '# 标题' })
     c.handleHostMessage({
       kind: 'backlinks.snapshot', docUri: DOC_URI, state: 'ready',
@@ -624,7 +625,7 @@ function setupPair(text: string, dirtyStateEvent = false, observe?: (m: WebviewT
     setState: () => undefined,
   }
   const controller = new WebviewSyncController(bridge)
-  controller.mount(document.createElement('div'))
+  mountTestController(controller, document.createElement('div'))
   session.handleWebviewMessage({ kind: 'ready' }, sessionId)
   controller.handleHostMessage(toWebview.at(-1)!)
   toWebview.length = 0

@@ -12,6 +12,7 @@
 //   firstPaintedOf 纯函数钉住「遍历候选取首个命中、全不命中回退首条」
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import { firstPaintedOf } from '../../src/webview/syncController'
 import { isWebviewToHost, type WebviewToHost } from '../../src/shared/protocol'
 import { installLocale } from '../../src/shared/i18n'
@@ -64,7 +65,7 @@ function mountProbe(h: BridgeHarness): WebviewSyncController {
   const c = new WebviewSyncController(h.bridge)
   parent = document.createElement('div')
   document.body.appendChild(parent)
-  c.mount(parent)
+  mountTestController(c, parent)
   c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
   return c
 }

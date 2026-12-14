@@ -9,6 +9,7 @@
 //   与 link.activate 同模式：真实 webview 消息与测试注入共用同一入口）
 import { describe, it, expect, vi } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import { DocumentSession, type HostDocumentPort, type PanelPort } from '../../src/host/documentSession'
 import type { HostToWebview, SettingsPayload, WebviewToHost } from '../../src/shared/protocol'
 import { installLocale } from '../../src/shared/i18n'
@@ -46,7 +47,7 @@ function makeBridge() {
 function mount(bridge: VsCodeBridge): WebviewSyncController {
   const controller = new WebviewSyncController(bridge)
   const parent = document.createElement('div')
-  controller.mount(parent)
+  mountTestController(controller, parent)
   return controller
 }
 
@@ -107,7 +108,7 @@ describe('工具栏设置入口（#33；#53 图标化）', () => {
     const { bridge, sent } = makeBridge()
     const parent = document.createElement('div')
     const c = new WebviewSyncController(bridge)
-    c.mount(parent)
+    mountTestController(c, parent)
     const btn = parent.querySelector<HTMLButtonElement>(
       '.vsidian-toolbar button.vsidian-settings-toggle',
     )
@@ -129,7 +130,7 @@ describe('工具栏设置入口（#33；#53 图标化）', () => {
     const { bridge } = makeBridge()
     const parent = document.createElement('div')
     const c = new WebviewSyncController(bridge)
-    c.mount(parent)
+    mountTestController(c, parent)
     expect(parent.querySelector('.vsidian-toolbar button.vsidian-file-sidebar-toggle')).toBeTruthy()
     expect(parent.querySelector('.vsidian-toolbar button.vsidian-settings-toggle')).toBeTruthy()
     expect(parent.querySelector('.vsidian-toolbar button.vsidian-sidebar-toggle')).toBeTruthy()
@@ -459,7 +460,9 @@ describe('nested reading code cards inside lists and quotes', () => {
       expect(indentedLi.querySelector(':scope > pre > code')?.textContent).toContain('plain indented code')
 
       // 点击嵌套卡片的复制按钮产出剥离列表缩进的纯净代码体
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       ;(cards[0]!.querySelector('.vsidian-code-card-copy') as HTMLButtonElement).click()
+      vi.advanceTimersToNextTimer() // 走完复制反馈的复原计时，再拆除卡片
       const copied = sent.filter((m): m is Extract<WebviewToHost, { kind: 'codeblock.copy' }> => m.kind === 'codeblock.copy').at(-1)
       expect(copied?.text).toBe("always @(*) begin\n  y = 1'b0;\nend")
 
@@ -482,6 +485,7 @@ describe('nested reading code cards inside lists and quotes', () => {
       expect(restored[1]!.classList.contains('vsidian-code-card-folded')).toBe(true)
       expect(restored[0]!.classList.contains('vsidian-code-card-folded')).toBe(false)
     } finally {
+      vi.useRealTimers()
       c.dispose()
       parent.remove()
     }

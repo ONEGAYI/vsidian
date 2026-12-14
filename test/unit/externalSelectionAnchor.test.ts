@@ -7,6 +7,7 @@
 import { describe, it, expect } from 'vitest'
 import { EditorSelection } from '@codemirror/state'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import type { WebviewToHost } from '../../src/shared/protocol'
 
 if (typeof Range !== 'undefined' && Range.prototype.getClientRects === undefined) {
@@ -24,7 +25,7 @@ function setup(text: string) {
     setState: () => {},
   }
   const controller = new WebviewSyncController(bridge)
-  controller.mount(document.createElement('div'))
+  mountTestController(controller, document.createElement('div'))
   controller.handleHostMessage({ kind: 'init', sessionId: 'anchor', docUri: 'file:///d%3A/a.md', version: 1, text })
   const view = controller.getView()!
   return { controller, view }

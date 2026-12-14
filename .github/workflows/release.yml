@@ -25,6 +25,12 @@ on:
         description: '要发布到 Marketplace 的 Release 标签（如 v0.1.0）'
         required: true
 
+# 同标签串行发布；用 queue: max 保住排队中的正式推送，避免被后来的手动补发替换。
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+  queue: max
+
 jobs:
   release:
     name: release
@@ -93,6 +99,7 @@ jobs:
         with:
           node-version: 22
       # 本 job 不 checkout（无 git 上下文），gh 必须以 -R 显式指定仓库
+      # 手动补发时若 Release 尚不存在，gh release download 非零退出，后续 vsce publish 不执行。
       - name: 从 Release 下载 VSIX
         env:
           GH_TOKEN: ${{ github.token }}

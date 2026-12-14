@@ -10,6 +10,7 @@
 // - 阅读模式下外部增量照常同步并重建阅读视图
 import { describe, it, expect, vi } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import type { WebviewToHost } from '../../src/shared/protocol'
 
 // jsdom 无布局：为 CM6 的视口测量（measureTextSize → Range.getClientRects）
@@ -59,7 +60,7 @@ function makeBridge(saved?: Record<string, unknown>): BridgeHarness {
 
 function mountMode(h: BridgeHarness, text = DOC, version = 1): WebviewSyncController {
   const c = new WebviewSyncController(h.bridge)
-  c.mount(document.createElement('div'))
+  mountTestController(c, document.createElement('div'))
   c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version, text })
   return c
 }
@@ -218,7 +219,7 @@ describe('切换入口迁移：webview 工具栏已移除（#38）', () => {
     const h = makeBridge()
     const parent = document.createElement('div')
     const c = new WebviewSyncController(h.bridge)
-    c.mount(parent)
+    mountTestController(c, parent)
     c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
     expect(parent.querySelector('button.vsidian-mode-toggle')).toBeNull()
     // 切到 reading 后同样不存在（模式按钮不因模式显隐回归）
@@ -232,7 +233,7 @@ describe('视图容器显隐与稳定类名', () => {
     const h = makeBridge()
     const parent = document.createElement('div')
     const c = new WebviewSyncController(h.bridge)
-    c.mount(parent)
+    mountTestController(c, parent)
     c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
     const live = parent.querySelector<HTMLElement>('.vsidian-view-live')
     const reading = parent.querySelector<HTMLElement>('.vsidian-view-reading')
@@ -439,7 +440,7 @@ describe('持久化与 webview 重载恢复', () => {
     // 模拟 webview 重载：同一持久化 state，全新的 controller/DOM
     const parent2 = document.createElement('div')
     const c2 = new WebviewSyncController(h.bridge)
-    c2.mount(parent2)
+    mountTestController(c2, parent2)
     c2.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
     const state = viewState(c2, h)
     expect(state.viewMode).toBe('reading')

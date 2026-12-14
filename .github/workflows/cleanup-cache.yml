@@ -1,0 +1,43 @@
+name: Cleanup PR cache
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+
+# 与 ci.yml 的 PR 运行共享并发组，先取消仍可能在 Post 阶段写回缓存的 CI。
+concurrency:
+  group: CI-refs/pull/${{ github.event.number }}/merge
+  cancel-in-progress: true
+
+jobs:
+  cleanup:
+    # Fork PR 的令牌通常只读，跳过整个任务，不掩盖同仓 PR 的权限错误。
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 清理已关闭 PR 的合并引用缓存
+        uses: actions/github-script@v8
+        env:
+          PR_REF: refs/pull/${{ github.event.number }}/merge
+        with:
+          script: |
+            const ref = process.env.PR_REF
+            // 先取完所有页再删除，避免分页期间列表缩短导致漏删。
+            const caches = await github.paginate('GET /repos/{owner}/{repo}/actions/caches', {
+              ...context.repo, ref, per_page: 100,
+            })
+            for (const cache of caches) {
+              if (cache.ref !== ref) continue
+              try {
+                await github.request('DELETE /repos/{owner}/{repo}/actions/caches/{cache_id}', {
+                  ...context.repo, cache_id: cache.id,
+                })
+              } catch (error) {
+                // 仅容忍枚举后已被回收的条目，权限或服务故障仍须可见。
+                if (error.status !== 404) throw error
+              }
+            }

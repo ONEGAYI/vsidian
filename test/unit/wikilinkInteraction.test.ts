@@ -12,6 +12,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { EditorView } from '@codemirror/view'
 import { EditorState } from '@codemirror/state'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import {
   WIKILINK_CLASS_NAMES,
   LiveWikilinkWidget,
@@ -69,7 +70,7 @@ let host: HTMLElement
 function mount(h: Harness, text = WIKILINK_DOC): WebviewSyncController {
   host = document.createElement('div')
   const c = new WebviewSyncController(h.bridge)
-  c.mount(host)
+  mountTestController(c, host)
   c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text })
   return c
 }

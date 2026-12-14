@@ -19,6 +19,7 @@ import {
   SIDEBAR_WIDTH_DEFAULT,
   type VsCodeBridge,
 } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import type { WebviewToHost } from '../../src/shared/protocol'
 import { installLocale } from '../../src/shared/i18n'
 import { zhCn } from '../../src/shared/locales/zh-cn'
@@ -62,7 +63,7 @@ function mountResize(
   const c = new WebviewSyncController(h.bridge)
   const parent = document.createElement('div')
   document.body.appendChild(parent)
-  c.mount(parent)
+  mountTestController(c, parent)
   c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text })
   if (openSidebar) {
     c.handleHostMessage({ kind: 'sidebar.test.click' })
@@ -388,7 +389,7 @@ describe('持久化与 webview 重载恢复', () => {
     const parent2 = document.createElement('div')
     document.body.appendChild(parent2)
     const c2 = new WebviewSyncController(h.bridge)
-    c2.mount(parent2)
+    mountTestController(c2, parent2)
     c2.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
     expect(widthVar(parent2)).toBe(350)
     // 恢复不产生额外持久化写（bridge state 原样）

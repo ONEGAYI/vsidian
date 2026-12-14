@@ -96,7 +96,9 @@ test('CI 浏览器两片和独立万行计时均须通过 browser 汇总，敏�
   const perf = jobs.browser_minimap_perf
   assert.equal(perf.needs, 'changes')
   assert.equal(perf['runs-on'], core['runs-on'])
-  assert.equal(perf.if, '${{ always() && (needs.changes.result != \'success\' || needs.changes.outputs.docs-only != \'true\') }}')
+  const missing = Object.keys(jobs.changes.outputs).map(key => "needs.changes.outputs." + key + " == ''").join(' || ')
+  assert.equal(perf.if, "${{ !cancelled() && (needs.changes.result != 'success' || "
+    + missing + " || needs.changes.outputs.run-browser != 'false') }}")
   assert.equal(jobs.browser.if, perf.if)
   assert.equal(core.if, perf.if)
   assert.equal(perf['continue-on-error'], undefined)
@@ -113,6 +115,8 @@ test('CI 浏览器两片和独立万行计时均须通过 browser 汇总，敏�
   assert.deepEqual(core.strategy.matrix.shard, [1, 2])
   assert.equal(core.strategy['fail-fast'], false)
   const sensitive = jobs['browser-sensitive']
+  assert.equal(sensitive.if, perf.if)
+  assert.equal(sensitive['continue-on-error'], undefined)
   assert.deepEqual(sensitive.container, core.container)
   const lock = JSON.parse(await readFile(path.join(root, 'package-lock.json'), 'utf8'))
   const version = lock.packages['node_modules/playwright'].version

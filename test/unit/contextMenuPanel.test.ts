@@ -9,6 +9,7 @@
 // 事务）、Esc/外点/命令后关闭、锚点过期防御、测试钩子（contextMenu.test.*）。
 import { describe, it, expect, afterEach } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import type { WebviewToHost } from '../../src/shared/protocol'
 import {
   __resetContextMenuRegistryForTest,
@@ -81,7 +82,7 @@ function mountPanel(h: BridgeHarness, text = DOC) {
   const parent = document.createElement('div')
   document.body.appendChild(parent)
   mountedParents.push(parent)
-  c.mount(parent)
+  mountTestController(c, parent)
   c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text })
   return { c, parent }
 }

@@ -10,6 +10,7 @@
 //   用户输入同一处理器链路
 import { describe, it, expect } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import type { WebviewToHost } from '../../src/shared/protocol'
 import { installLocale } from '../../src/shared/i18n'
 import { zhCn } from '../../src/shared/locales/zh-cn'
@@ -67,7 +68,7 @@ function makeBridge(saved?: Record<string, unknown>): BridgeHarness {
 function mountPanel(h: BridgeHarness, text = DOC) {
   const c = new WebviewSyncController(h.bridge)
   const parent = document.createElement('div')
-  c.mount(parent)
+  mountTestController(c, parent)
   c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text })
   c.handleHostMessage({ kind: 'sidebar.test.click' })
   return { c, parent }

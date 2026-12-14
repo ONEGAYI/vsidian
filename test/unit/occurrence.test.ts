@@ -14,6 +14,7 @@ import { EditorSelection } from '@codemirror/state'
 import { keymap } from '@codemirror/view'
 import { defaultKeymap } from '@codemirror/commands'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import { installLocale } from '../../src/shared/i18n'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 import type { WebviewToHost } from '../../src/shared/protocol'
@@ -49,7 +50,7 @@ function setup(text = DOC) {
   const controller = new WebviewSyncController(bridge)
   const host = document.createElement('div')
   document.body.append(host)
-  controller.mount(host, [keymap.of(defaultKeymap)])
+  mountTestController(controller, host, [keymap.of(defaultKeymap)])
   controller.handleHostMessage({ kind: 'init', sessionId: 'occurrence',
     docUri: 'file:///occurrence.md', version: 1, text })
   const view = controller.getView()!

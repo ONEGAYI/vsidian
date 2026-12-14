@@ -12,6 +12,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { EditorSelection } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import { headingFoldField, setHeadingFolds } from '../../src/webview/headingFold'
 import { calloutFoldField } from '../../src/webview/calloutFold'
 import { DocumentSession, type HostDocumentPort, type SessionNotice } from '../../src/host/documentSession'
@@ -43,7 +44,7 @@ function makeBridge() {
 
 function mount(bridge: VsCodeBridge): WebviewSyncController {
   const controller = new WebviewSyncController(bridge)
-  controller.mount(document.createElement('div'))
+  mountTestController(controller, document.createElement('div'))
   return controller
 }
 
@@ -576,7 +577,7 @@ function makeSeam(initial: string) {
       controller.handleHostMessage(m)
     },
   })
-  controller.mount(document.createElement('div'))
+  mountTestController(controller, document.createElement('div'))
   const settle = () => new Promise<void>((r) => setTimeout(r, 30))
   return { doc, session, controller, notices, hostToWebview, webviewToHost, settle }
 }

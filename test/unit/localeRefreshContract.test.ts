@@ -13,6 +13,7 @@
 // - 大纲面板随编辑器控制器装配（buildSidebar 内建骨架），不单列用例。
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import { SettingsPageView } from '../../src/webview/settingsPageView'
 import { KeybindingSettingsSection } from '../../src/webview/keybindingSettings'
 import { PRODUCTION_SETTING_DEFINITIONS } from '../../src/shared/settings'
@@ -153,7 +154,7 @@ describe('换包后 DOM 无旧语言残留（#101 常驻控件契约）', () => 
     const parent = document.createElement('div')
     const detach = attach(parent)
     try {
-      c.mount(parent)
+      mountTestController(c, parent)
       c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
       c.handleHostMessage({ kind: 'sidebar.test.click' }) // 展开侧栏：大纲骨架入树
       // 前置：确实装配的是 zh（防 vacuous pass 的正控制之一）
@@ -184,7 +185,7 @@ describe('换包后 DOM 无旧语言残留（#101 常驻控件契约）', () => 
     const parent = document.createElement('div')
     const detach = attach(parent)
     try {
-      c.mount(parent)
+      mountTestController(c, parent)
       c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
       switchToEnglish()
       const jump = parent.querySelector<HTMLButtonElement>('.vsidian-outline-jump-bottom')
@@ -203,7 +204,7 @@ describe('换包后 DOM 无旧语言残留（#101 常驻控件契约）', () => 
     const parent = document.createElement('div')
     const detach = attach(parent)
     try {
-      c.mount(parent)
+      mountTestController(c, parent)
       c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
       c.handleHostMessage({ kind: 'sidebar.test.click' }) // 展开侧栏：大纲工具条入树
       // 激活无匹配态：输入不命中任何标题的词（setOutlineSearch → 折叠落
@@ -271,7 +272,7 @@ describe('按需控件换包后就地重刷（#101 第三部分契约）', () =>
     const host = document.createElement('div')
     document.body.append(host)
     try {
-      c.mount(parent)
+      mountTestController(c, parent)
       c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
       host.append(
         new CodeCardHeaderWidget('ts', 'ts', true).toDOM(),
@@ -346,6 +347,7 @@ describe('按需控件换包后就地重刷（#101 第三部分契约）', () =>
       const remove = host.querySelector<HTMLButtonElement>('.vsidian-fm-delete')!
       expect(remove.getAttribute('data-tooltip')).toBe('删除属性区')
       const armed = new FmCardHeaderWidget(false).toDOM().querySelector<HTMLButtonElement>('.vsidian-fm-delete')!
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       armed.click()
       host.append(armed)
       expect(armed.textContent).toBe('确认删除')
@@ -406,7 +408,10 @@ describe('按需控件换包后就地重刷（#101 第三部分契约）', () =>
       expect(modeUnknown.getAttribute('data-tooltip')).toBe(en['embed.modeToLive'])
       expect(img.getAttribute('data-tooltip')).toBe(en['decor.imageError'].replace('{reason}', 'not found'))
       expectNoStaleZh(host, '按需控件（直构树）')
+      vi.advanceTimersByTime(2500)
+      expect(armed.getAttribute('aria-label')).toBe('Delete properties')
     } finally {
+      vi.useRealTimers()
       host.remove()
       detach()
     }
@@ -414,6 +419,8 @@ describe('按需控件换包后就地重刷（#101 第三部分契约）', () =>
 
   it('fm 降级轻提示：换包后就地重刷文案（#424：widget eq 短路物化 DOM 不重建）', () => {
     installLocale('zh-cn', zhCn)
+    // 挂载本用例自己的换包监听器，不能依赖上一个用例遗留的控制器。
+    mountTestController(new WebviewSyncController(makeBridge().bridge), document.createElement('div'))
     const host = document.createElement('div')
     document.body.append(host)
     try {
@@ -446,7 +453,7 @@ describe('按需控件换包后就地重刷（#101 第三部分契约）', () =>
     const parent = document.createElement('div')
     const detach = attach(parent)
     try {
-      c.mount(parent)
+      mountTestController(c, parent)
       c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
       renderMermaidInto(el, 'graph TD\n<<bad')
       await settle()
@@ -480,7 +487,7 @@ describe('按需控件换包后就地重刷（#101 第三部分契约）', () =>
     const host = document.createElement('div')
     document.body.append(host)
     try {
-      c.mount(parent)
+      mountTestController(c, parent)
       c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
       const calm = new EmptyTableCellWidget(false).toDOM()
       const active = new EmptyTableCellWidget(true).toDOM()
@@ -520,7 +527,7 @@ describe('按需控件换包后就地重刷（#101 第三部分契约）', () =>
     const parent = document.createElement('div')
     const detach = attach(parent)
     try {
-      c.mount(parent)
+      mountTestController(c, parent)
       c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
       openGraphicPopup('mermaid', 'graph TD\nA-->B')
       await settle()

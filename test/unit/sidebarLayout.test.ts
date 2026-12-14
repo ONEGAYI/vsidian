@@ -14,6 +14,7 @@
 // - sidebar.test.click 测试钩子驱动与用户点击同一处理器
 import { describe, it, expect } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import type { WebviewToHost } from '../../src/shared/protocol'
 import { installLocale } from '../../src/shared/i18n'
 import { zhCn } from '../../src/shared/locales/zh-cn'
@@ -64,7 +65,7 @@ function makeBridge(saved?: Record<string, unknown>): BridgeHarness {
 function mountSidebar(h: BridgeHarness, text = DOC): { c: WebviewSyncController; parent: HTMLElement } {
   const c = new WebviewSyncController(h.bridge)
   const parent = document.createElement('div')
-  c.mount(parent)
+  mountTestController(c, parent)
   c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text })
   return { c, parent }
 }
@@ -324,7 +325,7 @@ describe('持久化与 webview 重载恢复', () => {
     c.handleHostMessage({ kind: 'sidebar.test.click' })
     const parent2 = document.createElement('div')
     const c2 = new WebviewSyncController(h.bridge)
-    c2.mount(parent2)
+    mountTestController(c2, parent2)
     c2.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
     const state = viewState(c2, h)
     expect(state.sidebar?.open).toBe(true)

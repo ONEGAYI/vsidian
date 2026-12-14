@@ -5,6 +5,7 @@
 // 不误清（时间窗内的 scroll 忽略）。大纲点击不闪（有自己的常驻高亮）。
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import type { WebviewToHost } from '../../src/shared/protocol'
 
 if (typeof Range !== 'undefined' && Range.prototype.getClientRects === undefined) {
@@ -49,7 +50,7 @@ function mountPanel(h: BridgeHarness, text = DOC, mode: 'live' | 'reading' = 'li
   const parent = document.createElement('div')
   document.body.appendChild(parent)
   mountedParents.push(parent)
-  c.mount(parent)
+  mountTestController(c, parent)
   c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text })
   if (mode === 'reading') {
     c.handleHostMessage({ kind: 'view.mode.set', mode: 'reading' })

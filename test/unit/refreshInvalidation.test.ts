@@ -7,6 +7,7 @@
 // 故本文件用例先经按钮发出请求再回执。
 import { describe, it, expect, afterEach } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import {
   __resetMermaidRenderStateForTest,
   ensureMermaidApi,
@@ -49,7 +50,7 @@ function mountPanel(h: { bridge: VsCodeBridge }, text: string) {
   const parent = document.createElement('div')
   document.body.appendChild(parent)
   mountedParents.push(parent)
-  c.mount(parent)
+  mountTestController(c, parent)
   c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text })
   c.handleHostMessage({ kind: 'view.mode.set', mode: 'reading' })
   return { c, parent }
