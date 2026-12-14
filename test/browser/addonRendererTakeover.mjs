@@ -297,7 +297,7 @@ await scenario('Live 在图前后连续输入：图片不退场，原挂载仍�
 })
 
 // 上图越过挂载缓冲区后再回来，进入视口前只有空容器；下图始终可见。
-await scenario('Reading 上方图形回收和预挂载时，屏内图形跟随滚动不回跳', async page => {
+async function checkReadingGraphic(page, output) {
   await page.addStyleTag({ content: `
     #app .vsidian-view-reading { padding-top: 0; }
     #app .vsidian-view-reading .vsidian-reading-block p { margin: 0; }
@@ -356,7 +356,7 @@ await scenario('Reading 上方图形回收和预挂载时，屏内图形跟随�
   assert.ok(steps.every(s => s.stable && s.painted && Math.abs(s.error) <= 2), JSON.stringify(steps))
   // 上图从视口上缘进入时才调用组件。出图应向上展开，不把下方已读文字再推走。
   const marker = view.locator('strong')
-  const releaseImage = await page.evaluateHandle(() => window.holdNextReferenceImage())
+  const releaseDraw = await page.evaluateHandle(() => window.holdNextReferenceDraw())
   const capture = await marker.evaluateHandle(el => {
     const view = el.closest('.vsidian-view-reading')
     const lead = view.querySelector('.vsidian-reading-mermaid')
@@ -365,7 +365,8 @@ await scenario('Reading 上方图形回收和预挂载时，屏内图形跟随�
     const observer = new ResizeObserver(() => {
       if (lead.offsetHeight > 0) samples.push({
         y: el.getBoundingClientRect().top,
-        image: !!lead.querySelector('img[alt="t09draw"]')?.naturalWidth,
+        drawn: !!lead.querySelector('img[alt="t09draw"]')?.naturalWidth ||
+          !!lead.querySelector('.css-chart') || lead.textContent.includes('A,B'),
       })
     })
     observer.observe(lead)
@@ -376,7 +377,7 @@ await scenario('Reading 上方图形回收和预挂载时，屏内图形跟随�
       return { expected, samples, actual: el.getBoundingClientRect().top }
     }
   })
-  // 分两次真实布局：组件同步交付按钮，控件独立绘制后才允许图片进入 DOM。
+  // 分两次真实布局：组件同步交付按钮，控件独立绘制后才放行渲染结果。
   const lead = view.locator('.vsidian-reading-mermaid').first()
   await lead.locator('#request-execution').waitFor({ state: 'visible', timeout: 5000 })
   const controls = await lead.locator('.vsidian-mermaid').evaluate(async host => {
@@ -385,20 +386,54 @@ await scenario('Reading 上方图形回收和预挂载时，屏内图形跟随�
     return [host.dataset.vsidianMermaidState, host.querySelectorAll('button').length, host.querySelectorAll('img').length]
   })
   assert.deepEqual(controls, ['rendered', 2, 0])
-  await releaseImage.evaluate(release => release())
-  await releaseImage.dispose()
-  await lead.locator('img[alt="t09draw"]').evaluate(img => img.decode(), undefined, { timeout: 5000 })
+  await releaseDraw.evaluate((release, output) => {
+    if (output === 'image') return release()
+    release(host => {
+      if (output === 'text') {
+        host.style.whiteSpace = 'pre'
+        host.textContent = 'A,B\n1,2\n3,4'
+      } else {
+        const chart = document.createElement('div')
+        chart.className = 'css-chart'
+        chart.style.cssText = 'height:48px;background:navy'
+        host.appendChild(chart)
+      }
+    })
+  }, output)
+  await releaseDraw.dispose()
+  if (output === 'image') {
+    await lead.locator('img[alt="t09draw"]').evaluate(img => img.decode(), undefined, { timeout: 5000 })
+  }
   const reveal = await capture.evaluate(async finish => {
     await new Promise(requestAnimationFrame)
     await new Promise(requestAnimationFrame)
     return finish()
   })
   await capture.dispose()
-  assert.ok(reveal.samples.some(s => !s.image) && reveal.samples.some(s => s.image) &&
+  assert.ok(reveal.samples.some(s => !s.drawn) && reveal.samples.some(s => s.drawn) &&
     [...reveal.samples.map(s => s.y), reveal.actual].every(y => Math.abs(y - reveal.expected) <= 2),
     JSON.stringify(reveal))
-}, ['引言', '', '```t09draw', 'upstream\n'.repeat(10) + '```', '', '**间隔**', '',
-  '```t09draw', 'visible', '```', '', '*尾段*'].join('\n'))
+  // 已绘制的组件改变布局时，锚点应回到视口顶部，而不是继续追随图后正文。
+  const resize = await lead.evaluate(async block => {
+    const view = block.closest('.vsidian-view-reading')
+    const result = block.querySelector('.css-chart') ?? block.querySelector('.vsidian-mermaid')
+    view.scrollTop = 12
+    await new Promise(requestAnimationFrame)
+    await new Promise(requestAnimationFrame)
+    const before = result.getBoundingClientRect()
+    result.style.height = (before.height + 80) + 'px'
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame)
+    const after = result.getBoundingClientRect()
+    return { growth: after.height - before.height, shift: after.top - before.top, scrollTop: view.scrollTop }
+  })
+  assert.ok(resize.growth === 80 && Math.abs(resize.shift) <= 2 && resize.scrollTop === 12, JSON.stringify(resize))
+}
+
+for (const output of ['image', 'css', 'text']) {
+  await scenario(`Reading 图形回收、异步出图与调宽不回跳：${output}`, page => checkReadingGraphic(page, output),
+    ['引言', '', '```t09draw', 'upstream\n'.repeat(10) + '```', '', '**间隔**', '',
+      '```t09draw', 'visible', '```', '', '*尾段*'].join('\n'))
+}
 
 await scenario('Reading 回到文首和已出图后调宽：保留上方正文，不吸附到图后', async page => {
   await page.addStyleTag({ content: `

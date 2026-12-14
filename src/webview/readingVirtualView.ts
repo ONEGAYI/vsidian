@@ -203,7 +203,7 @@ export class VirtualReadingView {
   /** 高度表原点相对滚动口的偏移：容器内边距和首块折叠外边距。 */
   private flowInset = 0
   /** 从上方进入、尚未出图的围栏。只在本次出图期间以图后的正文为锚。 */
-  private readonly pendingAbove = new WeakSet<Element>()
+  private readonly pendingAbove = new WeakMap<Element, { text: Text; scrollTop: number } | null>()
   private nativeMarkdownPanes = new Map<HTMLElement, NativeMarkdownPane[]>()
   private readonly nativeDetailsOpen = new Map<number, boolean>()
   /** #419 实测高度按块顺序键保留（正文 start、文末按脚注分片区分——折叠过滤使可见
@@ -1497,36 +1497,48 @@ export class VirtualReadingView {
     return { heights, inset: Math.round(padding + edge - this.spacerTop.getBoundingClientRect().bottom) }
   }
 
-  // 组件 mount 返回即标记 rendered，按钮（含图标）和进度提示可能比图形早若干帧。
-  // 只认已布局的图形、数据表或失败时的源码/诊断；空壳不能结束图后锚定。
-  private hasGraphicResult(host: Element): boolean {
-    for (const node of host.querySelectorAll('img, svg, canvas, table, pre, [role="alert"]')) {
-      if (node.closest('button, [role="button"], [role="toolbar"], [role="status"], [role="progressbar"]')) continue
+  // mount 同步返回不等于出图。跳过控件及其图标，穿透包装层，允许组件用
+  // 纯文本或任意带布局的元素（包括纯 CSS 绘图）交付结果。
+  private graphicOutput(host: Element): Element | Text | null {
+    for (const node of host.childNodes) {
+      if (node instanceof Text && node.data.trim()) return node
+      if (!(node instanceof Element) ||
+          node.matches('button, input, select, textarea, progress, [role="button"], [role="toolbar"], [role="status"], [role="progressbar"]')) continue
       if (node instanceof HTMLImageElement) {
         if (!node.complete || !node.currentSrc) continue
-        if (!node.naturalWidth) return true // 已有图源且加载失败，不能继续等待出图
+        if (!node.naturalWidth) return node // 加载失败也是终态
       }
       const box = node.getBoundingClientRect()
-      if (box.width > 0 && box.height > 0) return true
+      if (node.childElementCount) {
+        if (this.graphicOutput(node)) return node
+      } else if (box.width > 0 && box.height > 0) return node
     }
-    return false
+    return null
   }
 
   private trackPendingGraphics(): void {
-    const top = this.scrollEl.scrollTop - this.flowInset
+    const scrollTop = this.scrollEl.scrollTop
+    const top = scrollTop - this.flowInset
     for (const [i, el] of this.elements) {
       if (this.blocks[i]!.kind !== 'mermaid') continue
-      if (top <= 0 || this.tops[i]! >= top + this.lastViewportHeight) {
+      const pending = this.pendingAbove.get(el)
+      if (top <= 0 || this.tops[i]! >= top + this.lastViewportHeight || (pending && pending.scrollTop !== scrollTop)) {
         this.pendingAbove.delete(el)
         continue
       }
-      if (this.tops[i + 1]! > top && !this.pendingAbove.has(el)) continue
+      if (this.tops[i + 1]! > top && pending === undefined) continue
       const host = el.querySelector(`[${MERMAID_STATE_ATTR}]`)
       const state = host?.getAttribute(MERMAID_STATE_ATTR)
       if (state === 'pending' || state === 'rendering') {
-        this.pendingAbove.add(el)
-      } else if (this.pendingAbove.has(el) && (!host || state !== 'rendered' || this.hasGraphicResult(host))) {
+        this.pendingAbove.set(el, null)
+      } else if (!host || state !== 'rendered') {
         this.pendingAbove.delete(el)
+      } else if (pending !== undefined) {
+        const output = this.graphicOutput(host)
+        // 直接写入的文字也可能是编译提示。只在原位置跟踪它被替换的那次出图，
+        // 同一文字重排、用户继续滚动均不再触发图后锚定。
+        if (output instanceof Text && !pending) this.pendingAbove.set(el, { text: output, scrollTop })
+        else if (output && output !== pending?.text) this.pendingAbove.delete(el)
       }
     }
   }
@@ -1561,7 +1573,9 @@ export class VirtualReadingView {
         const blockStart = readingBlockKey(block)
         if (h !== this.heights[i]) {
           blockHeightsChanged = true
-          if (refIdx !== null && i >= refIdx && prevScrollTop > this.flowInset && this.pendingAbove.has(el)) {
+          const pending = this.pendingAbove.get(el)
+          if (refIdx !== null && i >= refIdx && prevScrollTop > this.flowInset &&
+              (pending === null || (pending?.scrollTop === prevScrollTop && !el.contains(pending.text)))) {
             refIdx = i + 1
           }
           if (refIdx !== null && i < refIdx && this.measuredHeights.has(blockStart)) measuredAboveChanged = true
