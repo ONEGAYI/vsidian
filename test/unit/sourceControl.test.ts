@@ -9,7 +9,7 @@ import * as esbuild from 'esbuild'
 import MarkdownIt from 'markdown-it'
 import { readCommits, readCommitPreview, readDetails, readIndexVersions } from '../../src/host/gitHistory'
 import { extractCommitReferenceDefinitions, type CommitReferenceMap } from '../../src/host/commitReferenceDefinitions'
-import { COMMIT_MARKDOWN_OPTIONS, graphLanes, isScmSnapshot } from '../../src/shared/sourceControl'
+import { COMMIT_MARKDOWN_OPTIONS, graphLanes, isScmSnapshot, type GraphCommit } from '../../src/shared/sourceControl'
 
 // 通过标准输入一次导入真实提交，避免长消息受命令行长度、编码或提交钩子影响。
 const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}`
@@ -45,6 +45,8 @@ it('真实分叉与合并：左右方向、跨页连线、根提交和包含空�
     const options = { cwd, binary: 'git', head: main, upstream: feature, signal: new AbortController().signal }
     const first = await readCommits(options, 2)
     expect(first.more).toBe(true)
+    expect(first.nextCommit).toEqual({ hash: root, current: false })
+    expect(first.cursor.skip).toBe(2)
     expect(first.commits.find(c => c.hash === main)?.direction).toBe('out')
     expect(first.commits.find(c => c.hash === feature)?.direction).toBe('in')
     expect(first.commits.find(c => c.hash === main)?.referenceDefinitions).toEqual({
@@ -70,6 +72,101 @@ it('真实分叉与合并：左右方向、跨页连线、根提交和包含空�
       .toEqual({ files: 2, insertions: 2, deletions: 1 })
     await expect(readDetails(options, '--all')).rejects.toThrow()
   } finally { await rm(cwd, { recursive: true, force: true }) }
+})
+
+it('真实 Git：本地支线先占共同祖先列时，远程第一父链沿用该列并接续远程色', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'vsidian-upstream-'))
+  try {
+    const git = (args: string[], input?: string) => execFileSync('git', args, { cwd, input, encoding: 'utf8' }).trim()
+    git(['init', '-b', 'main'])
+    git(['fast-import', '--quiet'], [
+      commit('root', 'root'),
+      commit('base', 'base', 'from refs/heads/root'),
+      commit('remote', 'remote', 'from refs/heads/base'),
+      commit('topic', 'topic', 'from refs/heads/base'),
+      commit('main', 'merge', 'from refs/heads/remote', 'merge refs/heads/topic'),
+    ].join('\n'))
+    const [head, upstream] = git(['rev-parse', 'HEAD', 'remote']).split(/\r?\n/)
+    const source = { cwd, binary: 'git', head, upstream, signal: new AbortController().signal }
+    const first = await readCommits(source, 3)
+    const second = await readCommits(source, 3, first.cursor)
+    const commits = [...first.commits, ...second.commits]
+    expect(commits.map(c => c.summary)).toEqual(['merge', 'topic', 'remote', 'base', 'root'])
+    const lanes = graphLanes(commits, upstream)
+    const [, topic, remote, base, root] = lanes
+    expect(graphLanes(first.commits, upstream, first.nextCommit)).toEqual(lanes.slice(0, 3))
+    expect(remote.connected).toBe(false)
+    expect(base.column).toBe(topic.column)
+    expect(topic.continuations[topic.column]).toBe(topic.color)
+    expect(remote.edges).toContainEqual({ from: remote.column, to: base.column, color: 'remote' })
+    expect([remote.continuations[base.column], base.color, root.color]).toEqual(['remote', 'remote', 'remote'])
+  } finally { await rm(cwd, { recursive: true, force: true }) }
+})
+
+it('未推送合并与上游之间断线；复用同一列的新支线换色，翻页不重排', () => {
+  const commits: GraphCommit[] = [
+    ['merge'], ['remote', 'topic'], ['end'], ['remote'], ['base', 'older'], ['base'], [],
+  ].map((parents, i) => ({
+    hash: ['head', 'merge', 'topic', 'end', 'remote', 'older', 'base'][i], parents, current: i === 0,
+    direction: i < 4 ? 'out' : undefined, summary: '', refs: [],
+  }))
+  const lanes = graphLanes(commits, 'remote')
+  expect(lanes[2].edges).toEqual([
+    { from: 0, to: 0, color: lanes[0].color },
+    { from: 1, to: 1, color: lanes[2].color },
+  ])
+  expect(lanes[3].edges).toEqual([])
+  expect(lanes[4].connected).toBe(false)
+  expect(lanes[0].color).toBe(lanes[1].color)
+  expect(lanes[4].color).toBe(lanes[6].color)
+  expect(lanes[2].column).toBe(lanes[5].column)
+  expect(new Set(lanes.map(lane => lane.color)).size).toBe(4)
+  expect(lanes[1].edges).toContainEqual({ from: 0, to: 1, color: lanes[2].color })
+  expect(lanes[4].edges).toContainEqual({ from: 0, to: 1, color: lanes[5].color })
+  for (const size of [2, 3, 4]) expect(graphLanes(commits.slice(0, size), 'remote')).toEqual(lanes.slice(0, size))
+  expect(commits[1].parents).toEqual(['remote', 'topic'])
+})
+
+it('页尾同时通往上游和更早的祖先时，只断开上游，加载下一页不重画末行', () => {
+  const commits: GraphCommit[] = [
+    { hash: 'merge', parents: ['remote', 'topic'], direction: 'out', current: true, refs: [], summary: '' },
+    { hash: 'topic', parents: ['base'], direction: 'out', current: false, refs: [], summary: '' },
+    { hash: 'remote', parents: ['base'], current: false, refs: ['origin/main'], summary: '' },
+    { hash: 'base', parents: [], current: false, refs: [], summary: '' },
+  ]
+  const page = graphLanes(commits.slice(0, 2), 'remote', { hash: 'remote', current: false })
+  const full = graphLanes(commits, 'remote')
+  expect(page).toEqual(full.slice(0, 2))
+  expect(page[1].edges).toEqual([{ from: 1, to: 1, color: page[1].color }])
+  expect(full[2].connected).toBe(false)
+  expect(full[3].connected).toBe(true)
+})
+
+it('只断开传出到上游的边，保留同步后、无上游及双方分叉时的共同历史', () => {
+  const head = { hash: 'head', parents: ['base'], current: true, refs: ['main'], summary: '' }
+  const base = { hash: 'base', parents: [], current: false, refs: [], summary: '' }
+  const outgoing = { ...head, direction: 'out' as const }
+  expect(graphLanes([outgoing, base], 'base')[1].connected).toBe(false)
+  for (const tip of [undefined, 'head']) {
+    const [local, shared] = graphLanes([head, base], tip)
+    expect(shared.connected).toBe(true)
+    expect(shared.color).toBe(local.color)
+  }
+  const incoming = { ...head, hash: 'remote', current: false, direction: 'in' as const }
+  const [local, remote, common] = graphLanes([outgoing, incoming, base], 'remote')
+  expect(local.color).not.toBe(remote.color)
+  expect(common.connected).toBe(true)
+  expect(remote.edges).toHaveLength(2)
+})
+
+it('提交图快照校验下一页首项的提交号和当前提交标记', () => {
+  const valid = (nextCommit: unknown) => isScmSnapshot({
+    active: true, status: 'ready', repos: [], folded: [], scroll: [0, 0],
+    graph: { repo: 'a', pinned: false, more: true, commits: [], nextCommit },
+  })
+  expect(valid({ hash: 'abc', current: false })).toBe(true)
+  expect(valid({ hash: 7, current: true })).toBe(false)
+  expect(valid({ hash: 'abc', current: 'false' })).toBe(false)
 })
 
 it('提交图快照只接受带地址与标题的引用定义表', () => {

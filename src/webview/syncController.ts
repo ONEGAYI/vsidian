@@ -11852,6 +11852,7 @@ export class WebviewSyncController {
       scmBadgePainted: hitPaintedElement(files?.header.querySelector('.vsidian-scm-count')),
       scmFilePainted: hitPaintedElement(files?.element.querySelector('.vsidian-scm-file')),
       scmGraphPainted: hitPaintedElement(files?.element.querySelector('.vsidian-scm-commit-row')),
+      scmUpstreamGapPainted: upstreamGapPainted(files?.element),
       scmHashCopyPainted: hitPaintedElement(document.querySelector('.vsidian-scm-preview [data-action=copyHash]')),
       scmCodePainted: hitPaintedElement(document.querySelector('.vsidian-scm-preview code')),
       scmHistoryFilePainted: hitPaintedElement(files?.element.querySelector('.vsidian-scm-history-file')),
@@ -13858,6 +13859,21 @@ function collectHoverPopupPaint(): PaintProbe['hoverPopup'] {
     imageWidth: Array.from(el.querySelectorAll('img')).find(img => img.naturalWidth > 0 && hitPaintedElement(img))?.naturalWidth,
     nestedPdfPainted: pdfInk !== undefined && pdfInk[3] === 255 && Math.min(pdfInk[0]!, pdfInk[1]!, pdfInk[2]!) < 240,
   }
+}
+
+/** 直线历史的传出边界：两个节点异色、远程标签同色，接缝两侧没有伸入的图线。 */
+function upstreamGapPainted(sidebar?: HTMLElement) {
+  const badge = sidebar?.querySelector<HTMLElement>('.vsidian-scm-upstream')
+  const upstream = badge?.closest<HTMLElement>('.vsidian-scm-commit-row')
+  const local = upstream?.previousElementSibling
+  if (!badge || !upstream || !(local instanceof HTMLElement) || !local.matches('[aria-current=true]') ||
+      !hitPaintedElement(local) || !hitPaintedElement(badge)) return false
+  const a = local.querySelector('circle'), b = upstream.querySelector('circle')
+  if (!a || !b) return false
+  const color = getComputedStyle(b).stroke
+  return color !== getComputedStyle(a).stroke && color === getComputedStyle(badge).backgroundColor &&
+    [...local.querySelectorAll(':scope > svg path')].every(p => p.getBoundingClientRect().bottom < local.getBoundingClientRect().bottom) &&
+    [...upstream.querySelectorAll(':scope > svg path')].every(p => p.getBoundingClientRect().top > upstream.getBoundingClientRect().top)
 }
 
 /** 绘制层命中探测（#53 起 sidebar/outline 探针共用）：元素中心点

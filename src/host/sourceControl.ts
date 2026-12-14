@@ -261,18 +261,20 @@ export class SourceControl {
       return { repo: id, pinned: !!this.layout.pinned, branch: mem.branch, commits: [], more: false, loading: !error, error }
     }
     const refs = this.refs.value
-    const upstream = info.upstream ? refs.find(r => r.name === info.upstream)?.commit : undefined
+    const tracking = repo.state.HEAD?.upstream
+    const upstream = tracking ? refs.find(r => r.name === info.upstream && r.type === (tracking.remote === '.' ? 0 : 1))?.commit : undefined
     const filter = mem.branch ? refs.find(r => r.name === mem.branch && r.type !== 2)?.commit : undefined
+    const upstreamHash = !filter && tracking?.remote !== '.' ? upstream : undefined
     if (mem.branch && !filter) {
       mem.branch = undefined
       mem.anchor = undefined
       this.persist()
     }
-    const key = JSON.stringify([id, tip, upstream, mem.branch, filter, refs.map(r => [r.name, r.commit, r.type, r.remote]), binary])
+    const key = JSON.stringify([id, tip, upstream, upstreamHash, mem.branch, filter, refs.map(r => [r.name, r.commit, r.type, r.remote]), binary])
     if (this.history?.key !== key) {
       this.cancelHistory()
       const abort = new AbortController()
-      const graph: GitGraph = { repo: id, pinned: !!this.layout.pinned, branch: mem.branch, commits: [], more: false }
+      const graph: GitGraph = { repo: id, pinned: !!this.layout.pinned, branch: mem.branch, upstreamHash, commits: [], more: false }
       this.history = { key, graph, abort, refs, seek: mem.anchor, source: {
         cwd: repo.rootUri.fsPath, binary: binary ?? '', head: tip, filter, upstream, signal: abort.signal,
       } }
@@ -307,6 +309,7 @@ export class SourceControl {
         for (const commit of page.commits) commit.refs = labels.get(commit.hash) ?? []
         graph.commits.push(...page.commits)
         graph.more = page.more
+        graph.nextCommit = page.nextCommit
         history.cursor = page.cursor
         const seek = history.seek
         if (!seek) break

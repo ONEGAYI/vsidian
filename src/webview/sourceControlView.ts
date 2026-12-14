@@ -16,6 +16,7 @@ export interface CommitHost {
 const paths = {
   files: 'M8 2h8l5 5v11H8z M16 2v6h5 M4 6H3v16h13v-1',
   git: 'M6 3a2.5 2.5 0 1 0 .01 0M6 8v8m0 0a2.5 2.5 0 1 0 .01 0M18 3a2.5 2.5 0 1 0 .01 0M18 8c0 6-8 3-11 8',
+  cloud: 'M6 19a5 5 0 0 1-1-9.9A7 7 0 0 1 18.6 10a4.5 4.5 0 0 1-.1 9H6Z',
   repo: 'M5 3h14v18H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M3 19a2 2 0 0 1 2-2h14M8 5v9',
   arrow: 'm9 6 6 6-6 6', down: 'm5 9 7 7 7-7', commit: 'm4 12 5 5L20 6',
   refresh: 'M20 9a8.5 8.5 0 1 0 .5 6 M20 4v5h-5',
@@ -497,32 +498,43 @@ class RepositoryView {
 
 type Lane = ReturnType<typeof graphLanes>[number]
 const laneX = (slot: number) => 8 + slot * 12
-const laneColor = (i: number) => 'var(--scm-lane-' + (i % 5) + ')'
+const laneColor = (color: Lane['color']) =>
+  'var(--scm-lane-' + (typeof color === 'number' ? (color - 1) % 5 + 1 : color) + ')'
 const laneWidth = (lane: Lane) => laneX(Math.max(lane.column, ...lane.edges.flatMap(e => [e.from, e.to]))) + 8
-function laneSvg(lane: Lane, current: boolean) {
+function laneSvg(lane: Lane, commit: GraphCommit) {
   const svg = document.createElementNS(svgNS,'svg')
   svg.setAttribute('aria-hidden','true')
   const width = laneWidth(lane)
   svg.setAttribute('viewBox', '0 0 ' + width + ' 24')
   svg.style.width = width + 'px'
-  const line = (d: string, i: number) => {
+  if (commit.direction) svg.dataset.tooltip = t(`scm.${commit.direction}`)
+  const line = (d: string, color: Lane['color']) => {
     const path = document.createElementNS(svgNS, 'path')
     path.setAttribute('d', d)
-    path.style.stroke = laneColor(i)
+    path.style.stroke = laneColor(color)
     svg.append(path)
   }
-  if (lane.connected) line('M' + laneX(lane.column) + ' 0V12', lane.column)
-  for (const {from, to, color: i} of lane.edges) {
+  const x = laneX(lane.column)
+  const merge = commit.parents.length > 1
+  const ring = commit.current || merge
+  const gap = ring ? 6.5 : 5.5
+  if (lane.connected) line(`M${x} 0V${12 - gap}`, lane.color)
+  for (const {from, to, color} of lane.edges) {
     const a = laneX(from), b = laneX(to)
-    line('M' + a + (from === lane.column ? ' 12' : ' 0') + (a === b ? 'V24' : ' C' + a + ' 20 ' + b + ' 14 ' + b + ' 24'), i)
+    if (a === b) line(`M${a} ${from === lane.column ? 12 + gap : 0}V24`, color)
+    else line(`M${a + Math.sign(b - a) * gap} 14 Q${b} 16 ${b} 22V24`, color)
   }
-  const dot = document.createElementNS(svgNS, 'circle')
-  dot.setAttribute('cx',String(laneX(lane.column)))
-  dot.setAttribute('cy','12')
-  dot.setAttribute('r',current ? '5' : '3.5')
-  dot.style.stroke = laneColor(lane.column)
-  dot.style.fill = current ? 'var(--vscode-sideBar-background, Canvas)' : laneColor(lane.column)
-  svg.append(dot)
+  const dot = (radius: number, hollow: boolean) => {
+    const circle = document.createElementNS(svgNS, 'circle')
+    circle.setAttribute('cx', String(x))
+    circle.setAttribute('cy', '12')
+    circle.setAttribute('r', String(radius))
+    circle.style.stroke = laneColor(lane.color)
+    circle.style.fill = hollow ? 'none' : laneColor(lane.color)
+    svg.append(circle)
+  }
+  dot(ring ? 4.5 : 3.5, ring)
+  if (merge && !commit.current) dot(1.5, false)
   return svg
 }
 
@@ -770,11 +782,11 @@ export class SourceControlView {
     const commit = graph.commits[index]
     const lane = this.lanes[index]
     const block = el('div', 'vsidian-scm-details')
-    // 汇合后按目标列续线，不能让最后汇入边的颜色覆盖下一行的列色。
-    for (const column of new Set(lane.edges.map(edge => edge.to))) {
+    for (const [column, color] of lane.continuations.entries()) {
+      if (color === undefined) continue
       const line = el('span', 'vsidian-scm-continuation')
       line.style.left = laneX(column) + 'px'
-      line.style.background = laneColor(column)
+      line.style.background = laneColor(color)
       block.append(line)
     }
     block.style.paddingLeft = laneWidth(lane) + 'px'
@@ -805,9 +817,11 @@ export class SourceControlView {
     for (const op of ['fetch','pull','push'] as const) header.append(tool(`scm.${op}`,op,() => this.send({ action:op,...target })))
     const top = list.scrollTop
     list.replaceChildren()
-    this.lanes = graphLanes(graph.commits)
+    this.lanes = graphLanes(graph.commits, graph.upstreamHash, graph.nextCommit)
     graph.commits.forEach((commit,i) => {
-      const btn = button('vsidian-scm-commit-row',commit.summary + ' · ' + commit.hash, () => {
+      const direction = commit.direction ? t(`scm.${commit.direction}`) : ''
+      const label = [direction, commit.summary, commit.hash].filter(Boolean).join(' · ')
+      const btn = button('vsidian-scm-commit-row', label, () => {
         this.hover.onToggle(btn)
         this.send({ action:'details', ...target, hash:commit.hash })
       })
@@ -816,14 +830,22 @@ export class SourceControlView {
       this.hover.bind(btn)
       btn.dataset.hash = commit.hash
       if (commit.current) btn.setAttribute('aria-current','true')
-      btn.append(laneSvg(this.lanes[i],commit.current))
-      if (commit.direction) {
+      btn.append(laneSvg(this.lanes[i], commit))
+      if (commit.direction && commit.direction !== graph.commits[i - 1]?.direction) {
         const dir = el('span','vsidian-scm-direction', commit.direction === 'in' ? '↓' : '↑')
-        dir.dataset.tooltip = t(`scm.${commit.direction}`)
+        dir.dataset.tooltip = direction
         btn.append(dir)
       }
       btn.append(commitMessage(commit.summary, { referenceDefinitions: commit.referenceDefinitions }))
-      if (commit.refs.length) btn.append(el('span','vsidian-scm-ref',commit.refs.join(' · ')))
+      if (commit.refs.length) {
+        const badge = el('span', 'vsidian-scm-ref')
+        if (!commit.current && commit.hash === graph.upstreamHash && repo.upstream) {
+          badge.classList.add('vsidian-scm-upstream')
+          badge.append(icon('cloud'), el('span', 'vsidian-scm-ellipsis', repo.upstream))
+        } else badge.textContent = commit.refs.join(' · ')
+        badge.dataset.tooltip = commit.refs.join(' · ')
+        btn.append(badge)
+      }
       list.append(btn)
     })
     if (graph.loading) list.append(note(t('scm.loading')))
