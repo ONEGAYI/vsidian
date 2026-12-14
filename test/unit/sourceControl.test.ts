@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readCommits, readDetails, readIndexVersions } from '../../src/host/gitHistory'
+import { readCommits, readCommitPreview, readDetails, readIndexVersions } from '../../src/host/gitHistory'
 import { graphLanes, isScmSnapshot } from '../../src/shared/sourceControl'
 
 it('真实分叉与合并：左右方向、跨页连线、根提交和包含空格的重命名', async () => {
@@ -49,6 +49,17 @@ it('真实分叉与合并：左右方向、跨页连线、根提交和包含空�
     expect(lanes.slice(0,2)).toEqual(graphLanes(page.commits.slice(0,2)))
     expect((await readDetails(options, merge, main)).files[0]).toMatchObject({ path: '笔记 B.md', oldPath: '笔记 A.md', status: 'R' })
     expect((await readDetails(options, root)).files[0]).toMatchObject({ status: 'A', path: '笔记 A.md' })
+    expect(await readCommitPreview(options, merge, main)).toMatchObject({
+      author: 'Test', message: 'merge', stats: { files: 1, insertions: 0, deletions: 0 },
+    })
+    expect((await readCommitPreview(options, root)).stats).toEqual({ files: 1, insertions: 1, deletions: 0 })
+    expect((await readCommitPreview(options, main, root)).stats).toEqual({ files: 0, insertions: 0, deletions: 0 })
+    await writeFile(join(cwd, '笔记 B.md'), 'two\nthree\n')
+    await writeFile(join(cwd, '二进制'), Buffer.from([0, 1, 2]))
+    git('add', '.')
+    git('commit', '-m', 'edit')
+    expect((await readCommitPreview(options, git('rev-parse','HEAD'), merge)).stats)
+      .toEqual({ files: 2, insertions: 2, deletions: 1 })
     await expect(readDetails(options, '--all')).rejects.toThrow()
   } finally { await rm(cwd, { recursive: true, force: true }) }
 })

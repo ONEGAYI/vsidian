@@ -132,6 +132,8 @@ try {
       --vscode-list-activeSelectionForeground: #fff; --vscode-list-hoverBackground: #303030;
       --vscode-list-dropBackground: #314963;
       --vscode-focusBorder: #007fd4; --vscode-descriptionForeground: #a5a5a5;
+      --vscode-editorHoverWidget-background: #282828; --vscode-textLink-foreground: #4daafc;
+      --vscode-gitDecoration-addedResourceForeground: #81c68a;
       --vscode-menu-background: #2e3033; --vscode-errorForeground: #f48771;
       --vscode-charts-orange: #e49933; --vscode-gitDecoration-modifiedResourceForeground:#e1c064;
       --vscode-gitDecoration-untrackedResourceForeground:#73c991; }
@@ -280,20 +282,51 @@ try {
   assert.deepEqual((await lastMessage()).ids, ['w', 'u'])
   await scm.locator('[role=separator]').press('ArrowDown')
   assert.equal((await lastMessage()).action, 'split')
-  await scm.locator('.vsidian-scm-commit-row').first().click()
-  assert.equal((await lastMessage()).action, 'details')
-  const details = {
-    author: 'ONEGAYI', date: '2026-12-13 19:12:16 +0800', shallow: false,
+  const summary = scm.locator('.vsidian-scm-commit-row').first()
+  const block = page.locator('.vsidian-scm-preview')
+  const preview = {
+    author: 'ONEGAYI', date: '2026-12-13T19:12:16+08:00',
+    stats: { files: 2, insertions: 259, deletions: 246 }, github: 'https://github.com/owner/notes/commit/' + hash,
     message: history[0].summary + '\n\n## 事件追踪\n\n- **合并**两条分支\n- 对比 `pulse` 和 `delta`\n\n' +
       '> [ref]:\n> https://example.org/chapters "当前章节"\n>\n> 保留原始数据\n\n' +
       '[ref]: https://example.org/archive "归档"\n\n[实验**记录**](https://example.org/log "脉冲追踪")\n\n```ts\nconst delta = 1\n```',
-    files: [{ path: '实验记录.md', status: 'M' }],
   }
-  const expandedGraph = { ...gitState, folded: ['changes'], graph: { ...gitState.graph, expanded: hash, details } }
+  const details = { shallow: false, files: [{ path: '数据/实验记录.md', status: 'M' }, { path: '正文.md', status: 'A' }] }
+  const previewCount = () => page.evaluate(() => window.messages.filter(m => m.action === 'preview').length)
+  const hoverCommit = async row => {
+    const count = await previewCount()
+    await row.hover()
+    await page.waitForFunction(n => window.messages.filter(m => m.action === 'preview').length > n, count, { timeout: 2000 })
+    return page.evaluate(() => window.messages.filter(m => m.action === 'preview').at(-1))
+  }
+  const reply = (request, data = preview) => send({ kind: 'workspaceFiles.commitPreview', reqId: request.reqId,
+    hash: request.hash, preview: data })
+  const original = await summary.boundingBox()
+  const other = scm.locator('.vsidian-scm-commit-row').nth(1)
+  await reply(await hoverCommit(other), { ...preview, message: '另一条提交' })
+  const request = await hoverCommit(summary)
+  assert.equal(request.hash, hash)
+  await reply(request)
+  assert.equal(await summary.getAttribute('aria-expanded'), 'false')
+  assert.equal(await scm.locator('.vsidian-scm-history-file').count(), 0)
+  assert.deepEqual(await summary.boundingBox(), original, '悬停不改变图表布局')
+  assert.ok((await block.boundingBox()).x >= (await left.boundingBox()).width, '宽窗浮层在左栏外')
+  assert.match(await block.innerText(), /ONEGAYI[\s\S]*2 个文件[\s\S]*259[\s\S]*246[\s\S]*master/)
+  await summary.click()
+  assert.equal((await lastMessage()).action, 'details')
+  const expandedGraph = { ...gitState, graph: { ...gitState.graph, expanded: hash, details } }
   const showDetails = () => send({ kind: 'workspaceFiles.snapshot', open: true, loading: false,
     canCreate: false, entries: [], tabs: [], scm: expandedGraph })
   await showDetails()
-  const block = scm.locator('.vsidian-scm-details')
+  const files = scm.locator('.vsidian-scm-history-file')
+  assert.deepEqual(await files.locator('.vsidian-file-name').allTextContents(), ['实验记录.md', '正文.md'])
+  assert.equal(await summary.getAttribute('aria-expanded'), 'true')
+  assert.equal(await scm.locator('.vsidian-scm-body, [data-action=copyHash]').count(), 0, '只展开更改，不挤入提交消息')
+  assert.ok(await files.first().evaluate(el => {
+    const r = el.getBoundingClientRect()
+    return el.contains(document.elementFromPoint(r.x + 45, r.y + 12))
+  }), '首个历史文件可直接命中')
+  await block.hover()
   assert.deepEqual(await block.locator('li code').allTextContents(), ['pulse', 'delta'], '提交正文渲染列表与行内代码')
   assert.deepEqual(await scm.locator('.vsidian-scm-commit-row code').allTextContents(), ['delta'])
   assert.equal(await block.locator('h2').innerText(), '事件追踪')
@@ -303,12 +336,12 @@ try {
   assert.match(await block.locator('pre code').innerText(), /const delta = 1/)
   const hashText = block.getByText(hash, { exact: true })
   const copyHash = block.locator('[data-action=copyHash]')
-  const assertHashRow = async () => {
-    assert.ok(await hashText.evaluate(el => {
+  const assertHashRow = async (narrow = false) => {
+    assert.ok(await hashText.evaluate((el, narrow) => {
       const style = getComputedStyle(el)
-      return el.scrollWidth > el.clientWidth && style.whiteSpace === 'nowrap' &&
+      return (!narrow || el.scrollWidth > el.clientWidth) && style.whiteSpace === 'nowrap' &&
         style.textOverflow === 'ellipsis' && style.overflowX === 'hidden'
-    }), '哈希必须单行省略且保留原文')
+    }, narrow), '哈希必须单行显示，窄窗省略且保留原文')
     const label = await hashText.boundingBox()
     const btn = await copyHash.boundingBox()
     assert.ok(btn.x >= label.x + label.width - 1 && Math.abs(btn.y + btn.height / 2 - label.y - label.height / 2) < 1)
@@ -318,8 +351,8 @@ try {
     }), '窄栏中按钮在哈希右侧且可命中')
   }
   await assertHashRow()
-  await page.mouse.move(550, 200)
-  await left.screenshot({ path: artifactPath(root, 'workspaceFiles/scm-details.jpg'), quality: 85 })
+  await page.screenshot({ path: artifactPath(root, 'workspaceFiles/scm-details.jpg'), quality: 82,
+    clip: { x: 0, y: 270, width: 915, height: 510 } })
   const hoverTip = async (target, text) => {
     await target.hover()
     await page.waitForFunction(value => document.querySelector('.vsidian-tooltip--shown .vsidian-tooltip-text')?.textContent === value,
@@ -333,17 +366,16 @@ try {
   await copyHash.click()
   await copyHash.click({ modifiers: ['Control'] })
   const webLink = block.getByRole('link', { name: '实验记录' })
-  const summary = scm.locator('.vsidian-scm-commit-row').first()
   assert.equal(await summary.locator('a').count(), 0, '摘要内不能嵌套可点击的链接')
   const chapterTip = '章节 · 当前章节 · https://example.org/chapters'
-  assert.deepEqual(await block.locator('a').evaluateAll(links => links.map(link => link.dataset.tooltip)),
+  assert.deepEqual(await block.locator('.vsidian-scm-body a').evaluateAll(links => links.map(link => link.dataset.tooltip)),
     [chapterTip, '实验记录 · 脉冲追踪 · https://example.org/log'])
   await hoverTip(summary.getByText('章节', { exact: true }), chapterTip)
   await hoverTip(block.getByRole('link', { name: '章节' }), chapterTip)
   await hoverTip(webLink, '实验记录 · 脉冲追踪 · https://example.org/log')
   assert.equal(await page.evaluate(() => window.messages.some(m => m.kind === 'link.activate')), false)
   await page.screenshot({ path: artifactPath(root, 'workspaceFiles/scm-link.jpg'), quality: 88,
-    clip: { x: 0, y: 58, width: 320, height: 365 } })
+    clip: { x: 0, y: 260, width: 915, height: 520 } })
   await page.evaluate(() => window.disposeTips())
   assert.deepEqual(await page.evaluate(() => window.messages.filter(m => m.kind === 'clipboard.write').map(m => m.text)),
     [hash, hash.slice(0, 8)], '点击复制完整哈希，Ctrl+点击只复制前 8 位')
@@ -352,12 +384,58 @@ try {
   assert.equal(await page.evaluate(() => window.messages.filter(m => m.kind === 'link.activate').at(-1)?.href), 'https://example.org/chapters')
   await webLink.click()
   assert.equal(await page.evaluate(() => window.messages.filter(m => m.kind === 'link.activate').at(-1)?.href), 'https://example.org/log')
-  await block.locator('.vsidian-scm-history-file').click({ modifiers: ['Control'] })
+  await block.getByText('在 GitHub 上打开').click()
+  assert.equal(await page.evaluate(() => window.messages.filter(m => m.kind === 'link.activate').at(-1)?.href), preview.github)
+  await page.keyboard.press('Escape')
+  assert.ok(await block.isHidden())
+  await reply(await hoverCommit(summary))
+  assert.ok(await block.isVisible())
+  const otherRequest = await hoverCommit(other)
+  await reply(otherRequest, { ...preview, message: '另一条提交' })
+  await reply(request)
+  assert.equal(await block.locator('.vsidian-scm-body').innerText(), '另一条提交', '旧回包不能覆盖当前悬停行')
+  assert.equal(await summary.getAttribute('aria-expanded'), 'true')
+  await files.first().click({ modifiers: ['Control'] })
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.scm', action: 'historyDiff', repo: 'a',
     revision: 'r', hash, index: 0, beside: true })
+  await block.waitFor({ state: 'hidden', timeout: 1500 })
+  await summary.click()
+  assert.equal((await lastMessage()).action, 'details')
   await showGit()
+  assert.equal(await files.count(), 0)
+  assert.equal(await summary.getAttribute('aria-expanded'), 'false')
+  await page.mouse.move(1100, 500)
+  await block.waitFor({ state: 'hidden', timeout: 1500 })
+  const countBeforeFocus = await previewCount()
+  await page.keyboard.press('Tab')
+  await page.waitForFunction(n => window.messages.filter(m => m.action === 'preview').length > n, countBeforeFocus, { timeout: 2000 })
+  await reply(await lastMessage())
+  await page.keyboard.press('Tab')
+  assert.ok(await block.evaluate(el => el === document.activeElement), '从提交行按 Tab 可进入浮层')
+  await page.keyboard.press('Escape')
+  assert.ok(await other.evaluate(el => el === document.activeElement), '关闭浮层后焦点回到当前提交')
+  const continuation = async () => {
+    await send({ kind: 'workspaceFiles.snapshot', open: true, loading: false, canCreate: false, entries: [], tabs: [],
+      scm: { ...expandedGraph, graph: { ...expandedGraph.graph, expanded: '3' } } })
+    const lines = await scm.locator('.vsidian-scm-continuation').evaluateAll(nodes => nodes.map(line => {
+      const r = line.getBoundingClientRect()
+      const block = line.parentElement
+      const next = block.nextElementSibling.querySelector('circle')
+      const dot = next.getBoundingClientRect()
+      return {
+        connected: r.top === block.previousElementSibling.getBoundingClientRect().bottom &&
+          r.bottom === block.nextElementSibling.getBoundingClientRect().top && r.left + r.width / 2 === dot.left + dot.width / 2,
+        color: getComputedStyle(line).backgroundColor, next: getComputedStyle(next).stroke,
+      }
+    }))
+    assert.deepEqual(lines, [{ connected: true, color: 'rgb(228, 153, 51)', next: 'rgb(228, 153, 51)' }],
+      '分支汇合后，展开区同一目标列仅保留一条与下一行连续同色的线')
+    await showGit()
+  }
   const theme = await page.addStyleTag({content: `body {
     --vscode-sideBar-background: #f9f9fb; --vscode-editor-background: #fff; --vscode-sideBar-foreground: #222;
+    --vscode-editor-foreground: #222; --vscode-editorHoverWidget-background: #f9f9fb; --vscode-textLink-foreground: #0067c0;
+    --vscode-gitDecoration-addedResourceForeground:#14733b; --vscode-gitDecoration-deletedResourceForeground:#bf2020;
     --vscode-focusBorder: #0067c0; --vscode-descriptionForeground:#565656; --vscode-panel-border:#e3e3e3;
     --vscode-list-hoverBackground:#e3e4e6; --vscode-charts-orange:#d67900;
     --vscode-gitDecoration-modifiedResourceForeground:#756e00; --vscode-gitDecoration-untrackedResourceForeground:#14733b; }` })
@@ -384,27 +462,61 @@ try {
     el.scrollWidth <= el.clientWidth && getComputedStyle(el).overflowY === 'auto'), '长草稿折行并可以纵向滚动')
   await input.fill('')
   await checkEmptyMessage()
+  await page.setViewportSize({ width: 440, height: 740 })
+  const showGraphOnly = graph => send({ kind: 'workspaceFiles.snapshot', open: true, loading: false, canCreate: false,
+    entries: [], tabs: [], scm: { ...gitState, folded: ['changes'], graph } })
+  await showGraphOnly(gitState.graph)
+  await reply(await hoverCommit(summary))
+  assert.ok(await block.isVisible())
+  await summary.click()
+  await showGraphOnly(expandedGraph.graph)
+  assert.ok(await files.first().evaluate(el => {
+    const r = el.getBoundingClientRect()
+    return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+  }), '窄窗浮层不遮住刚展开的更改')
+  await files.first().click()
+  assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.scm', action: 'historyDiff', repo: 'a',
+    revision: 'updated', hash, index: 0, beside: false })
+  await showGraphOnly(gitState.graph)
+  const pending = await hoverCommit(summary)
+  await summary.click()
+  await showGraphOnly(expandedGraph.graph)
+  await reply(pending)
+  assert.ok(await block.isHidden(), '窄窗点击后，迟到的预览不能重新覆盖文件列表')
+  await page.mouse.move(380, 520)
+  await page.setViewportSize({ width: 330, height: 620 })
   await showDetails()
-  await assertHashRow()
-  await page.mouse.move(550, 200)
-  await left.screenshot({ path: artifactPath(root, 'workspaceFiles/scm-details-narrow.jpg'), quality: 85 })
+  await reply(await hoverCommit(summary), { ...preview, message: preview.message + '\n\n' + '- 逐项检查每一条记录。\n'.repeat(24) })
+  await block.hover()
+  await block.locator('[data-action=copyHash]').scrollIntoViewIfNeeded()
+  await assertHashRow(true)
+  assert.equal(await block.evaluate(el => getComputedStyle(el).color), 'rgb(34, 34, 34)')
+  assert.ok(await block.evaluate(el => {
+    const r = el.getBoundingClientRect()
+    return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && el.scrollTop > 0
+  }), '窄屏浮层留在视口内，长消息可以滚到末尾')
+  await page.screenshot({ path: artifactPath(root, 'workspaceFiles/scm-details-narrow.jpg'), quality: 82 })
+  await page.keyboard.press('Escape')
   const imageRequests = []
   await page.route('https://example.org/a.png', route => {
     imageRequests.push(route.request().url())
     return route.fulfill({ status: 404 })
   })
-  details.message = '<img src=x onerror=alert(1)>\n\n![示意图](https://example.org/a.png)\n\n' +
+  preview.message = '<img src=x onerror=alert(1)>\n\n![示意图](https://example.org/a.png)\n\n' +
     '[命令](command:bad) [文件](file:///test) [迁移说明](docs/migration.md)\n\n```\n' + 'x'.repeat(150) + '\n```'
-  await showDetails()
+  await reply(await hoverCommit(summary))
   const messageBody = block.locator('.vsidian-scm-body')
   assert.equal(await messageBody.locator('img, a, [onerror]').count(), 0, '提交消息不加载图片、执行 HTML 或激活非网页链接')
   assert.match(await messageBody.innerText(), /<img src=x onerror=alert\(1\)>/)
   assert.match(await messageBody.innerText(), /示意图/)
   assert.ok((await messageBody.innerText()).includes('docs/migration.md'), '不能打开本地链接时仍保留目标路径')
   assert.ok(await block.evaluate(el => el.scrollWidth <= el.clientWidth), '200px 宽度下长代码不撑出详情')
-  console.log('[PASS] Git 提交 Markdown、哈希单行截断、两处悬停与全长/短哈希复制')
+  await page.setViewportSize({ width: 1440, height: 780 })
+  await block.waitFor({ state: 'hidden', timeout: 1500 })
+  console.log('[PASS] Git 悬停预览与展开更改独立，Markdown、窄屏滚动、过期响应与全长/短哈希复制')
   await theme.evaluate(style => style.remove())
   await send({ kind: 'workspaceFiles.layout', layout: { width: 280, openedHeight: null } })
+  await continuation()
   gitState.graph.commits = Array.from({ length:120 }, (_,i) => ({
     hash: String(i), parents: i === 119 ? [] : [String(i+1)], current:i === 96, refs:[], summary:'修改 ' + i,
   }))
@@ -418,6 +530,29 @@ try {
   await scm.locator('.vsidian-scm-graph .vsidian-scm-list').evaluate(list => { list.scrollTop = 90 * 24 + 5 })
   await page.waitForFunction(() => window.messages.some(m => m.action === 'scroll' && m.anchor?.hash === '90' && m.anchor.offset === 5),
     undefined, { timeout: 1500 })
+  const graphList = scm.locator('.vsidian-scm-graph .vsidian-scm-list')
+  const lastVisibleHash = await graphList.evaluate(list => {
+    const bottom = list.getBoundingClientRect().bottom
+    return [...list.querySelectorAll('[data-hash]')].filter(row => row.getBoundingClientRect().bottom <= bottom).at(-1).dataset.hash
+  })
+  const beforeTabScroll = await graphList.evaluate(list => list.scrollTop)
+  await graphList.locator('[data-hash="' + lastVisibleHash + '"]').focus()
+  await page.keyboard.press('Tab')
+  const nextHash = String(Number(lastVisibleHash) + 1)
+  await page.waitForFunction(hash => document.activeElement.dataset.hash === hash &&
+    window.messages.some(m => m.action === 'preview' && m.hash === hash), nextHash, { timeout: 1800 })
+  assert.ok(await graphList.evaluate(list => list.scrollTop) > beforeTabScroll, 'Tab 自动滚动后仍可预览新行')
+  await page.keyboard.press('Escape')
+  await input.focus()
+  const mouseRow = graphList.locator('[data-hash="96"]')
+  const at = await mouseRow.boundingBox()
+  await reply(await hoverCommit(mouseRow))
+  await page.mouse.wheel(0, 72)
+  await page.waitForFunction(({ x, y }) => {
+    const hash = document.elementFromPoint(x, y)?.closest('[data-hash]')?.dataset.hash
+    return hash && hash !== '96' && window.messages.filter(m => m.action === 'preview').at(-1)?.hash === hash
+  }, { x: at.x + at.width / 2, y: at.y + at.height / 2 }, { timeout: 2000 })
+  assert.ok(await block.isHidden(), '滚轮跨行后，旧卡消失、指针不动也能请求新提交')
   assert.deepEqual(imageRequests, [], '替换图片前也不能加载提交中的远程资源')
   // 变更列表、图表都溢出时，滑块的中心必须交给滚条而非整个侧栏的拖宽手柄。
   repo.changes.push(...Array.from({ length: 16 }, (_, i) => ({ id: 'scroll-' + i, path: i + '.md', status: 'M', group: 'work' })))

@@ -2,10 +2,10 @@ import * as vscode from 'vscode'
 import { randomUUID } from 'node:crypto'
 import { basename, relative, sep } from 'node:path'
 import { t } from '../shared/i18n'
-import type { ChangeStatus, GitGraph, Group, RepoAction, RepoInfo, ScmRequest, ScmSnapshot } from '../shared/sourceControl'
+import type { ChangeStatus, CommitPreviewReply, GitGraph, Group, RepoAction, RepoInfo, ScmRequest, ScmSnapshot } from '../shared/sourceControl'
 import type { Change, GitApi, GitRef, Repository, WorkspaceFileGit } from './workspaceFileGit'
 import { changed, changeFiles, commitChanges, inside, openChange, openHistory, repoAction, type GitTarget } from './gitActions'
-import { readCommits, readDetails, type Cursor, type HistorySource } from './gitHistory'
+import { readCommits, readCommitPreview, readDetails, type Cursor, type HistorySource } from './gitHistory'
 
 const STORAGE = 'vsidian.sourceControl'
 interface RepoMemory {
@@ -74,6 +74,33 @@ const reason = (e: unknown) => e instanceof Error ? e.message : String(e)
 function upstreamOf(repo: Repository) {
   const upstream = repo.state.HEAD?.upstream
   return upstream && (upstream.remote === '.' ? upstream.name : upstream.remote + '/' + upstream.name)
+}
+/** 提交页跟随浏览范围。远程分支无法归属时，不借用当前检出分支的上游。 */
+function previewRemote(repo: Repository, history: History) {
+  const { HEAD, remotes } = repo.state
+  const { branch } = history.graph
+  if (branch) {
+    const refs = history.refs.filter(ref => ref.name === branch && ref.type !== 2)
+    if (refs.length !== 1) return
+    const ref = refs[0]
+    if (ref.type === 1) {
+      if (ref.remote) return remotes.find(r => r.name === ref.remote)
+      // API 的 remote 字段可缺省，仅接受唯一匹配的远程名前缀。
+      const matches = remotes.filter(r => branch.startsWith(r.name + '/'))
+      return matches.length === 1 ? matches[0] : undefined
+    }
+    if (branch !== HEAD?.name) return
+  }
+  const upstream = HEAD?.upstream?.remote
+  if (upstream) return remotes.find(r => r.name === upstream)
+  return remotes.find(r => r.name === 'origin') ??
+    (remotes.length === 1 ? remotes[0] : undefined)
+}
+/** 只从可辨认的 GitHub 远程拼出网页地址，不把 Git 连接串发给 webview。 */
+function githubCommit(repo: Repository, history: History, hash: string) {
+  const remote = previewRemote(repo, history)
+  const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(remote?.fetchUrl ?? '')
+  if (match && match[2] !== '.' && match[2] !== '..') return 'https://github.com/' + match[1] + '/' + match[2] + '/commit/' + hash
 }
 /** 冻结值，不能持有 Git 扩展会就地更新的 HEAD / Change 引用。 */
 function identity(repo: Repository, includeCommit: boolean) {
@@ -241,7 +268,7 @@ export class SourceControl {
       mem.anchor = undefined
       this.persist()
     }
-    const key = JSON.stringify([id, tip, upstream, mem.branch, filter, refs.map(r => [r.name, r.commit]), binary])
+    const key = JSON.stringify([id, tip, upstream, mem.branch, filter, refs.map(r => [r.name, r.commit, r.type, r.remote]), binary])
     if (this.history?.key !== key) {
       this.cancelHistory()
       const abort = new AbortController()
@@ -357,7 +384,7 @@ export class SourceControl {
     }
   }
 
-  async handle(request: ScmRequest, valid: () => boolean, owner: string) {
+  async handle(request: ScmRequest, valid: () => boolean, owner: string, reply: (message: CommitPreviewReply) => void) {
     try {
       if (request.action === 'trust') return await vscode.commands.executeCommand('workbench.trust.manage')
       if (request.action === 'enable') return await vscode.commands.executeCommand('workbench.extensions.search', '@builtin git')
@@ -452,6 +479,18 @@ export class SourceControl {
         if (item.revisionScope !== revisionScope(repo)) changed()
       }
       verifyScope()
+      if (request.action === 'preview') {
+        const history = this.history
+        if (!history || history.graph.repo !== id || this.layout.folded.includes('graph')) return
+        const { hash, reqId } = request
+        const commit = history.graph.commits.find(c => c.hash === hash)
+        if (!commit) return
+        const preview = await readCommitPreview(history.source, hash, commit.parents[0])
+        if (history !== this.history || !valid() || this.current.get(id)?.info.revision !== request.revision) return
+        preview.github = githubCommit(repo, history, hash)
+        reply({ kind: 'workspaceFiles.commitPreview', reqId, hash, preview })
+        return
+      }
       if (['pickBranch','more','details','locate','retry','historyDiff'].includes(request.action)) {
         return await this.graphAction(item, request)
       }
@@ -507,9 +546,11 @@ export class SourceControl {
         this.busy.delete(id)
       }
     } catch (error) {
-      void vscode.window.showErrorMessage(t('scm.failed', { reason: reason(error) }))
+      if (request.action === 'preview') {
+        if (valid()) reply({ kind: 'workspaceFiles.commitPreview', reqId: request.reqId, hash: request.hash })
+      } else void vscode.window.showErrorMessage(t('scm.failed', { reason: reason(error) }))
     } finally {
-      if (request.action !== 'scroll' && request.action !== 'draft') this.refresh()
+      if (request.action !== 'scroll' && request.action !== 'draft' && request.action !== 'preview') this.refresh()
     }
   }
 }

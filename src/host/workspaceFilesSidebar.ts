@@ -27,11 +27,13 @@ type Target = TreeTarget | { kind: 'tab'; uri: vscode.Uri; editor: string; group
 type PhysicalRoots = ReadonlyMap<string, vscode.Uri | null | undefined>
 const NO_PHYSICAL_ROOTS: PhysicalRoots = new Map()
 interface AssetAlias { owner: string; uri: vscode.Uri; source: vscode.Uri; root: vscode.Uri; active(): boolean }
+type SendPageReply = (message: HostToWebview) => void
 interface Client {
   draftOwner: string
   uri: vscode.Uri
   panel: vscode.WebviewPanel
-  ready: boolean
+  /** 每次 ready 取得独立的页面回执端口；普通快照刷新不改变它。 */
+  send?: SendPageReply
   generation: number
   loaded: boolean
   wasVisible: boolean
@@ -172,14 +174,14 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     const mediaRoot = vscode.Uri.from({ scheme: MEDIA_SCHEME, path: `/${randomUUID()}` })
     const client: Client = {
       draftOwner: randomUUID(),
-      uri, panel, ready: false, generation: 0, loaded: false,
+      uri, panel, generation: 0, loaded: false,
       wasVisible: panel.visible, revealOnRender: false, targets: new Map(), mediaRoot, assets: new Map(),
     }
     this.clients.set(panel, client)
     this.mediaClients.set(mediaRoot.path, client)
-    const resetPage = (ready: boolean): void => {
+    const resetPage = (send?: SendPageReply): void => {
       client.generation++
-      client.ready = ready
+      client.send = send
       client.loaded = false
       client.wasVisible = panel.visible
       client.revealOnRender = false
@@ -187,11 +189,11 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
       client.assets.clear()
     }
     return {
-      ready: (): void => {
-        resetPage(true)
+      ready: (send: SendPageReply): void => {
+        resetPage(send)
         this.viewChanged(client)
       },
-      unloadPage: (): void => resetPage(false),
+      unloadPage: (): void => resetPage(),
       viewChanged: (): void => this.viewChanged(client),
       request: (request: WorkspaceFilesRequest): void => this.request(client, request),
       previewTarget: async (id: string): Promise<string | undefined> => (await this.verifyPreviewTarget(client, id))?.fsPath,
@@ -293,7 +295,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     const becameVisible = !client.wasVisible && client.panel.visible
     client.wasVisible = client.panel.visible
     if (becameVisible) client.revealOnRender = true
-    if (!client.ready || !client.panel.visible || this.clients.get(client.panel) !== client) return
+    if (!client.send || !client.panel.visible || this.clients.get(client.panel) !== client) return
     this.postLayout(client)
     if (this.open) {
       this.startWatching()
@@ -304,7 +306,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
 
   private postLayout(client: Client): void {
     const message: HostToWebview = { kind: 'workspaceFiles.layout', layout: this.layout }
-    void client.panel.webview.postMessage(message)
+    client.send?.(message)
   }
 
   private resize({ dimension, value }: Extract<WorkspaceFilesRequest, { kind: 'workspaceFiles.resize' }>): void {
@@ -313,7 +315,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     if (!isWorkspaceFilesLayout(layout)) return
     this.layout = layout
     for (const client of this.clients.values()) {
-      if (client.ready && client.panel.visible) this.postLayout(client)
+      if (client.send && client.panel.visible) this.postLayout(client)
     }
     void Promise.resolve(this.store.update(LAYOUT_KEY, layout)).catch(() =>
       vscode.window.showWarningMessage(t('workspaceFiles.storageFailed')))
@@ -398,7 +400,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
 
   private refresh(): void {
     for (const client of this.clients.values()) {
-      if (client.ready && client.panel.visible) void this.render(client)
+      if (client.send && client.panel.visible) void this.render(client)
     }
   }
 
@@ -420,6 +422,8 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
   }
 
   private async render(client: Client): Promise<void> {
+    const send = client.send
+    if (!send) return
     const generation = ++client.generation
     const snapshot: WorkspaceFilesSnapshot = {
       kind: 'workspaceFiles.snapshot', open: this.open, loading: false, canCreate: false, entries: [], tabs: [],
@@ -430,7 +434,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
       client.loaded = false
       client.targets.clear()
       client.assets.clear()
-      void client.panel.webview.postMessage(snapshot)
+      send(snapshot)
       return
     }
     const tabs = new Map<string, Target>()
@@ -452,7 +456,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     const roots = vscode.workspace.workspaceFolders ?? []
     if (!client.loaded && roots.length) {
       client.targets = tabs
-      void client.panel.webview.postMessage({ ...snapshot, loading: true })
+      send({ ...snapshot, loading: true })
     }
     const targets = new Map(tabs)
     const physical = this.physicalRootsForSnapshot(roots)
@@ -472,7 +476,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     for (const [key, asset] of client.assets) {
       if (!targets.has(asset.owner) || !asset.active() || !sameUri(asset.root, this.sourceRoot(asset.source))) client.assets.delete(key)
     }
-    void client.panel.webview.postMessage(snapshot)
+    send(snapshot)
   }
 
   private async rows(root: vscode.Uri, target: TreeTarget, level: number, singleRoot: boolean,
@@ -537,7 +541,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
   }
 
   private previewTarget(client: Client, id: string): vscode.Uri | undefined {
-    if (!this.open || !client.ready || !client.panel.visible || this.clients.get(client.panel) !== client) return
+    if (!this.open || !client.send || !client.panel.visible || this.clients.get(client.panel) !== client) return
     const target = client.targets.get(id)
     if (!target || target.uri.scheme !== 'file') return
     const allowed = target.kind === 'tab' ? this.findTab(client, target) !== undefined :
@@ -568,7 +572,8 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
   }
 
   private request(client: Client, request: WorkspaceFilesRequest): void {
-    if (!client.ready || !client.panel.active || this.clients.get(client.panel) !== client) return
+    const send = client.send
+    if (!send || !client.panel.active || this.clients.get(client.panel) !== client) return
     const tab = request.kind === 'workspaceFiles.scm' && (request.action === 'files' || request.action === 'git')
     if (request.kind === 'workspaceFiles.toggle' || tab) {
       if (tab) this.scm.select(request.action === 'git')
@@ -588,10 +593,10 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
     if (!this.open) return
     if (request.kind === 'workspaceFiles.resize') return this.resize(request)
     if (request.kind === 'workspaceFiles.scm') {
-      const valid = () => this.open && this.scm.active && client.ready && client.panel.visible &&
+      const valid = () => this.open && this.scm.active && client.send === send && client.panel.visible &&
         this.clients.get(client.panel) === client
       if (valid()) {
-        void this.scm.handle(request, valid, client.draftOwner)
+        void this.scm.handle(request, valid, client.draftOwner, send)
         if (request.action === 'draft' && this.clients.size > 1) this.scheduleRefresh()
       }
       return

@@ -1,7 +1,8 @@
 import MarkdownIt from 'markdown-it'
-import { t, onLocaleChanged } from '../shared/i18n'
+import { t, currentLocaleLang, onLocaleChanged } from '../shared/i18n'
 import type { MessageKey } from '../shared/locales/en'
-import { COMMIT_MARKDOWN_OPTIONS, graphLanes, type ChangeRow, type GitGraph, type GraphCommit, type Group, type RepoInfo, type ScmAction, type ScmSnapshot } from '../shared/sourceControl'
+import { COMMIT_MARKDOWN_OPTIONS, graphLanes, type ChangeRow, type CommitPreviewReply, type GitGraph, type GraphCommit, type Group, type HistoryFile, type RepoInfo, type ScmAction, type ScmSnapshot } from '../shared/sourceControl'
+import { planHoverPopupPlacement } from './hoverPopupGeometry'
 import { bindLocale, bindLocaleAttrs } from './localeDom'
 import { attachOverlayScrollbar } from './overlayScrollbar'
 import { bindSplitDrag } from './workspaceFilesLayout'
@@ -27,6 +28,8 @@ const paths = {
   sync: 'M21 9A9 9 0 0 0 5 6M21 3v6h-6M3 15a9 9 0 0 0 16 3M3 21v-6h6',
   locate: 'M12 2a10 10 0 1 0 .01 0M12 7a5 5 0 1 0 .01 0M12 12h.1',
   graph: 'M6 3v18M18 3v7c0 4-12 1-12 8M15 4h6M3 6h6',
+  author: 'M12 3a4 4 0 1 0 0 8 4 4 0 1 0 0-8M4 21v-1a8 6 0 0 1 16 0v1',
+  revision: 'M2 12h5m10 0h5M12 7a5 5 0 1 0 0 10 5 5 0 1 0 0-10',
   copy: 'M9 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2ZM16 5V4a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v11a2 2 0 0 0 1 1.73',
 } as const
 const svgNS = 'http://www.w3.org/2000/svg'
@@ -115,12 +118,187 @@ function commitMessage(text: string, { host, referenceDefinitions }: { host?: Co
   return node
 }
 
-function commitHash(hash: string, host: CommitHost) {
+function commitHash(hash: string, host: CommitHost, github?: string) {
   const row = el('div', 'vsidian-scm-hash')
   const value = el('span', 'vsidian-scm-ellipsis', hash)
   value.dataset.tooltip = hash
-  row.append(value, tool('scm.copyHash', 'copy', event => host.copyText(event.ctrlKey ? hash.slice(0, 8) : hash)))
+  row.append(icon('revision'), value, tool('scm.copyHash', 'copy', event => host.copyText(event.ctrlKey ? hash.slice(0, 8) : hash)))
+  if (github) {
+    const link = el('a', 'vsidian-scm-github', t('scm.openGitHub'))
+    link.href = github
+    link.dataset.tooltip = github
+    link.append(icon('open'))
+    link.onclick = event => { event.preventDefault(); host.openWebLink(github) }
+    row.append(link)
+  }
   return row
+}
+
+function commitTime(date: string) {
+  const time = Date.parse(date)
+  if (!Number.isFinite(time)) return date
+  const locale = currentLocaleLang() || undefined
+  const seconds = (time - Date.now()) / 1000
+  const [unit, scale] = Math.abs(seconds) < 3600 ? ['minute', 60] as const :
+    Math.abs(seconds) < 86400 ? ['hour', 3600] as const : ['day', 86400] as const
+  const relative = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(Math.round(seconds / scale), unit)
+  const absolute = new Date(time).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })
+  return relative + ' (' + absolute + ')'
+}
+
+/** 浮层只属于发起悬停的面板。跨越栏边时保留短暂移入窗口，迟到的回复不能重新打开它。 */
+class CommitHover {
+  private readonly card = el('div', 'vsidian-scm-preview')
+  private anchor?: HTMLButtonElement
+  private request = 0
+  private showTimer?: number
+  private hideTimer?: number
+
+  constructor(private readonly host: CommitHost, private readonly load: (hash: string, reqId: number) => void) {
+    this.card.tabIndex = -1
+    this.card.id = 'vsidian-scm-preview'
+    this.card.setAttribute('role', 'group')
+    this.card.onmouseenter = this.retain
+    this.card.addEventListener('focusin', this.retain)
+    this.card.onmouseleave = this.leave
+    this.card.addEventListener('focusout', this.leave)
+  }
+
+  bind(row: HTMLButtonElement) {
+    row.onmouseenter = () => this.enter(row)
+    row.onmouseleave = this.leave
+    row.onfocus = () => { if (row.matches(':focus-visible')) this.enter(row) }
+    row.onblur = this.leave
+  }
+
+  private enter(row: HTMLButtonElement) {
+    // 从上一行直接移入时，也要撤销它的关闭计时，否则会取消新行的读取。
+    this.retain()
+    if (row === this.anchor) return
+    this.showTimer = window.setTimeout(() => {
+      this.close()
+      if (!row.isConnected || !row.dataset.hash) return
+      this.anchor = row
+      document.addEventListener('pointerdown', this.outside, true)
+      window.addEventListener('resize', this.close)
+      window.addEventListener('blur', this.close)
+      this.load(row.dataset.hash, ++this.request)
+    }, 320)
+  }
+
+  onScroll(list: HTMLElement) {
+    this.close()
+    // Tab 引起的自动滚动发生在 focus 之后；滚轮移行也不一定有新的鼠标移动事件。
+    const focus = document.activeElement
+    if (focus instanceof HTMLButtonElement && list.contains(focus) && focus.matches('[data-hash]:focus-visible')) {
+      const box = focus.getBoundingClientRect()
+      const port = list.getBoundingClientRect()
+      if (box.bottom > port.top && box.top < port.bottom) return this.enter(focus)
+    }
+    const hovered = list.querySelector<HTMLButtonElement>('.vsidian-scm-commit-row:hover')
+    if (hovered) this.enter(hovered)
+  }
+
+  private retain = () => {
+    clearTimeout(this.showTimer)
+    this.showTimer = undefined
+    clearTimeout(this.hideTimer)
+  }
+
+  private leave = () => {
+    this.retain()
+    if (!this.card.isConnected) { this.close(); return }
+    this.hideTimer = window.setTimeout(() => {
+      if (!this.card.matches(':hover, :focus-visible, :has(:focus-visible)') && !this.anchor?.matches(':hover, :focus-visible')) this.close()
+    }, 200)
+  }
+
+  private outside = (event: PointerEvent) => {
+    if (event.target instanceof Node && !this.card.contains(event.target) && !this.anchor?.contains(event.target)) this.close()
+  }
+
+  onToggle(row: HTMLButtonElement) {
+    // 右侧放不下时，浮层可能恰好占住下一行；点击优先露出文件，包括仍在等待的预览。
+    if (this.anchor !== row || !this.card.isConnected ||
+        this.card.getBoundingClientRect().left < row.getBoundingClientRect().right) this.close()
+  }
+
+  close = () => {
+    this.retain()
+    this.anchor?.removeAttribute('aria-describedby')
+    this.anchor = undefined
+    this.card.remove()
+    document.removeEventListener('pointerdown', this.outside, true)
+    window.removeEventListener('resize', this.close)
+    window.removeEventListener('blur', this.close)
+  }
+
+  handleKey(event: KeyboardEvent) {
+    const inside = event.target instanceof Node && this.card.contains(event.target)
+    if ((this.anchor || this.showTimer) && event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      if (inside) this.anchor?.focus({ preventScroll: true })
+      this.close()
+      return true
+    }
+    if (this.card.isConnected && event.target === this.anchor && event.key === 'Tab' && !event.shiftKey) {
+      event.preventDefault()
+      this.card.focus({ preventScroll: true })
+      return true
+    }
+    return inside
+  }
+
+  show({ reqId, hash, preview }: CommitPreviewReply, graph?: GitGraph) {
+    const row = this.anchor
+    if (!row?.isConnected || reqId !== this.request || row.dataset.hash !== hash) return
+    const commit = graph?.commits.find(c => c.hash === hash)
+    if (!commit) return
+    const card = this.card
+    card.replaceChildren()
+    if (preview) {
+      const meta = el('div', 'vsidian-scm-meta')
+      meta.append(icon('author'), el('strong', '', preview.author), el('time', '', commitTime(preview.date)))
+      card.append(meta, commitMessage(preview.message, { host: this.host }))
+      const { stats } = preview
+      if (stats) {
+        const changes = el('div', 'vsidian-scm-stats')
+        changes.append(el('span', '', t('scm.filesChanged', { count: stats.files })),
+          el('span', 'vsidian-scm-insertions', '+ ' + t('scm.insertions', { count: stats.insertions })),
+          el('span', 'vsidian-scm-deletions', '− ' + t('scm.deletions', { count: stats.deletions })))
+        card.append(changes)
+      }
+    } else card.append(note(t('scm.previewFailed')))
+    if (commit.refs.length) {
+      const refs = el('div', 'vsidian-scm-refs')
+      for (const ref of commit.refs) {
+        const badge = el('span', 'vsidian-scm-ref')
+        badge.append(icon('git'), ref)
+        refs.append(badge)
+      }
+      card.append(refs)
+    }
+    card.append(commitHash(hash, this.host, preview?.github))
+    row.setAttribute('aria-describedby', card.id)
+    card.setAttribute('aria-label', commit.summary)
+    // 直挂应用根，避免提交列表的裁切与侧栏容器查询产生的定位上下文。
+    const sidebar = row.closest('.vsidian-file-sidebar')!
+    const rightOf = sidebar.getBoundingClientRect().right
+    const space = innerWidth - rightOf - 16
+    const width = Math.min(560, space >= 320 ? space : innerWidth - 16)
+    card.style.width = width + 'px'
+    card.style.maxHeight = ''
+    sidebar.closest('#app')!.append(card)
+    card.scrollTop = 0
+    const placement = planHoverPopupPlacement({
+      anchor: row.getBoundingClientRect(), rightOf, viewport: { width: innerWidth, height: innerHeight },
+      size: { width, height: Math.min(card.offsetHeight, 560) },
+    })
+    card.style.left = placement.left + 'px'
+    card.style.top = placement.top + 'px'
+    card.style.maxHeight = placement.height + 'px'
+  }
 }
 
 function port(key: 'changes'|'graph') {
@@ -141,6 +319,15 @@ function rowIcon(path: string, paint?: Paint) {
   image.dataset.filename = path
   paint?.(image, path)
   return image
+}
+function fileButton(kind: 'file' | 'history-file', file: HistoryFile, paint: Paint | undefined, click: (e: MouseEvent) => void) {
+  const name = file.path.split('/').pop()!
+  const path = file.oldPath ? file.oldPath + ' → ' + file.path : file.path
+  const btn = button('vsidian-file-entry vsidian-scm-' + kind, path, click)
+  btn.dataset.git = statuses[file.status]
+  btn.append(rowIcon(name, paint), el('span', 'vsidian-file-name', name),
+    el('span', 'vsidian-file-detail', file.path.slice(0, -(name.length + 1))), el('span', 'vsidian-file-git', file.status))
+  return btn
 }
 
 /** 编辑框按仓库保留节点。刷新 Git 状态不替换正在组字的 textarea。 */
@@ -291,9 +478,7 @@ class RepositoryView {
     }
     rows.forEach((row, i) => {
       const wrap = el('div','vsidian-scm-change')
-      const name = row.path.split('/').pop()!
-      const detail = row.oldPath ? row.oldPath + ' → ' + row.path : row.path
-      const btn = button('vsidian-file-entry vsidian-scm-file', detail, e => {
+      const btn = fileButton('file', row, paint, e => {
         if (e.shiftKey) { select(i, true); return }
         anchor = i
         this.send({ action: 'diff', ...this.target, ids: [row.id], beside: e.ctrlKey || e.metaKey })
@@ -301,10 +486,8 @@ class RepositoryView {
       btn.addEventListener('keydown', e => {
         if (e.key === ' ') { e.preventDefault(); if (!e.repeat) select(i, e.shiftKey) }
       })
-      btn.dataset.git = group === 'index' && row.status === 'M' ? 'stagedModified' :
-        group === 'index' && row.status === 'D' ? 'stagedDeleted' : statuses[row.status]
-      btn.append(rowIcon(name,paint), el('span','vsidian-file-name',name),
-        el('span','vsidian-file-detail',row.path.slice(0, -(name.length + 1))), el('span','vsidian-file-git',row.status))
+      if (group === 'index' && row.status === 'M') btn.dataset.git = 'stagedModified'
+      if (group === 'index' && row.status === 'D') btn.dataset.git = 'stagedDeleted'
       buttons.push(btn)
       wrap.append(btn, actionButtons(row))
       this.list.append(wrap)
@@ -312,31 +495,33 @@ class RepositoryView {
   }
 }
 
-function laneSvg(lane: ReturnType<typeof graphLanes>[number], current: boolean) {
+type Lane = ReturnType<typeof graphLanes>[number]
+const laneX = (slot: number) => 8 + slot * 12
+const laneColor = (i: number) => 'var(--scm-lane-' + (i % 5) + ')'
+const laneWidth = (lane: Lane) => laneX(Math.max(lane.column, ...lane.edges.flatMap(e => [e.from, e.to]))) + 8
+function laneSvg(lane: Lane, current: boolean) {
   const svg = document.createElementNS(svgNS,'svg')
   svg.setAttribute('aria-hidden','true')
-  const x = (slot: number) => 8 + slot * 12
-  const color = (i: number) => 'var(--scm-lane-' + (i % 5) + ')'
-  const width = x(Math.max(lane.column, ...lane.edges.flatMap(e => [e.from,e.to]))) + 8
+  const width = laneWidth(lane)
   svg.setAttribute('viewBox', '0 0 ' + width + ' 24')
   svg.style.width = width + 'px'
   const line = (d: string, i: number) => {
     const path = document.createElementNS(svgNS, 'path')
     path.setAttribute('d', d)
-    path.style.stroke = color(i)
+    path.style.stroke = laneColor(i)
     svg.append(path)
   }
-  if (lane.connected) line('M' + x(lane.column) + ' 0V12', lane.column)
+  if (lane.connected) line('M' + laneX(lane.column) + ' 0V12', lane.column)
   for (const {from, to, color: i} of lane.edges) {
-    const a = x(from), b = x(to)
+    const a = laneX(from), b = laneX(to)
     line('M' + a + (from === lane.column ? ' 12' : ' 0') + (a === b ? 'V24' : ' C' + a + ' 20 ' + b + ' 14 ' + b + ' 24'), i)
   }
   const dot = document.createElementNS(svgNS, 'circle')
-  dot.setAttribute('cx',String(x(lane.column)))
+  dot.setAttribute('cx',String(laneX(lane.column)))
   dot.setAttribute('cy','12')
   dot.setAttribute('r',current ? '5' : '3.5')
-  dot.style.stroke = color(lane.column)
-  dot.style.fill = current ? 'var(--vscode-sideBar-background, Canvas)' : color(lane.column)
+  dot.style.stroke = laneColor(lane.column)
+  dot.style.fill = current ? 'var(--vscode-sideBar-background, Canvas)' : laneColor(lane.column)
   svg.append(dot)
   return svg
 }
@@ -354,11 +539,18 @@ export class SourceControlView {
   private paint?: Paint
   private state?: ScmSnapshot
   private graphStamp?: string
+  private lanes: Lane[] = []
+  private expandedStamp?: string
+  private readonly hover: CommitHover
   private dragging = false
   private readonly cancelDrag: () => void
   private scrollFrame = 0
 
-  constructor(header: HTMLElement, private readonly send: Send, private readonly host: CommitHost) {
+  constructor(header: HTMLElement, private readonly send: Send, host: CommitHost) {
+    this.hover = new CommitHover(host, (hash, reqId) => {
+      const repo = this.state?.repos.find(r => r.id === this.state?.graph?.repo)
+      if (repo) this.send({ action: 'preview', repo: repo.id, revision: repo.revision, hash, reqId })
+    })
     header.setAttribute('role','tablist')
     bindLocale(header, 'aria-label', 'scm.left')
     for (const page of ['files','git'] as const) {
@@ -399,6 +591,7 @@ export class SourceControlView {
       this.apply(this.state)
     })
     for (const list of [this.changes.list,this.graph.list]) list.onscroll = () => {
+      if (list === this.graph.list) this.hover.onScroll(list)
       if (this.scrollFrame || this.element.hidden) return
       this.scrollFrame = requestAnimationFrame(() => {
         this.scrollFrame = 0
@@ -419,6 +612,7 @@ export class SourceControlView {
     }
   }
   dispose() {
+    this.hover.close()
     this.cancelDrag()
     this.inputResize?.disconnect()
     this.unsubscribe()
@@ -426,6 +620,8 @@ export class SourceControlView {
     this.graph.dispose()
     if (this.scrollFrame) cancelAnimationFrame(this.scrollFrame)
   }
+  handleKey(event: KeyboardEvent) { return this.hover.handleKey(event) }
+  showPreview(message: CommitPreviewReply) { this.hover.show(message, this.state?.graph) }
   loadIcons(paint: Paint) {
     this.paint = paint
     for (const image of this.element.querySelectorAll<HTMLImageElement>('img[data-filename]')) paint(image, image.dataset.filename!)
@@ -487,6 +683,7 @@ export class SourceControlView {
     this.badge.hidden = !state?.count
     this.badge.textContent = String(state?.count ?? '')
     if (!state?.active) {
+      this.hover.close()
       this.cancelDrag()
       if (last?.active) {
         this.changes.dispose()
@@ -494,6 +691,7 @@ export class SourceControlView {
         this.views.clear()
         this.changes.list.replaceChildren()
         this.graph.list.replaceChildren()
+        this.lanes = []
         this.graphStamp = undefined
       }
       return
@@ -504,6 +702,7 @@ export class SourceControlView {
     const ready = state.status === 'ready'
     const topClosed = ready && state.folded.includes('changes')
     const bottomClosed = state.folded.includes('graph')
+    if (!ready || bottomClosed || !state.graph || last?.folded.includes('changes') !== topClosed) this.hover.close()
     this.changes.list.hidden = topClosed
     this.graph.section.hidden = !ready
     this.graph.list.hidden = bottomClosed
@@ -550,9 +749,48 @@ export class SourceControlView {
   }
 
   private renderGraph(repo: RepoInfo, graph: GitGraph) {
-    const stamp = JSON.stringify([graph, repo.revision, this.graph.list.hidden])
-    if (this.graphStamp === stamp) return
+    // 加载文件时只改展开区，保留悬停锚点、键盘焦点和滚动位置。
+    const { expanded, details, ...page } = graph
+    const stamp = JSON.stringify([page, repo.revision, this.graph.list.hidden])
+    const filesStamp = JSON.stringify([expanded, details])
+    if (this.graphStamp !== stamp) {
+      this.hover.close()
+      this.renderPage(repo, graph)
+    } else if (this.expandedStamp === filesStamp) return
     this.graphStamp = stamp
+    this.expandedStamp = filesStamp
+    const { list } = this.graph
+    list.querySelector('.vsidian-scm-commit-row[aria-expanded=true]')?.setAttribute('aria-expanded', 'false')
+    list.querySelector('.vsidian-scm-details')?.remove()
+    if (!expanded) return
+    const row = list.querySelector<HTMLButtonElement>(`[data-hash="${CSS.escape(expanded)}"]`)
+    const index = graph.commits.findIndex(c => c.hash === expanded)
+    if (!row || index < 0) return
+    row.setAttribute('aria-expanded', 'true')
+    const commit = graph.commits[index]
+    const lane = this.lanes[index]
+    const block = el('div', 'vsidian-scm-details')
+    // 汇合后按目标列续线，不能让最后汇入边的颜色覆盖下一行的列色。
+    for (const column of new Set(lane.edges.map(edge => edge.to))) {
+      const line = el('span', 'vsidian-scm-continuation')
+      line.style.left = laneX(column) + 'px'
+      line.style.background = laneColor(column)
+      block.append(line)
+    }
+    block.style.paddingLeft = laneWidth(lane) + 'px'
+    row.after(block)
+    if (!details) { block.append(note(t('scm.loading'))); return }
+    if (details.shallow) { block.append(note(t('scm.shallow'))); return }
+    if (commit.parents.length > 1) block.append(note(t('scm.base', { hash: commit.parents[0].slice(0,8) })))
+    if (!details.files.length) block.append(note(t('scm.clean')))
+    details.files.forEach((file, index) => {
+      const btn = fileButton('history-file', file, this.paint, e => this.send({ action: 'historyDiff',
+        repo: repo.id, revision: repo.revision, hash: expanded, index, beside: e.ctrlKey || e.metaKey }))
+      block.append(btn)
+    })
+  }
+
+  private renderPage(repo: RepoInfo, graph: GitGraph) {
     const target = { repo: repo.id, revision: repo.revision }
     const { list, header } = this.graph
     header.dataset.repository = repo.id
@@ -567,14 +805,18 @@ export class SourceControlView {
     for (const op of ['fetch','pull','push'] as const) header.append(tool(`scm.${op}`,op,() => this.send({ action:op,...target })))
     const top = list.scrollTop
     list.replaceChildren()
-    const lanes = graphLanes(graph.commits)
+    this.lanes = graphLanes(graph.commits)
     graph.commits.forEach((commit,i) => {
-      const btn = button('vsidian-scm-commit-row',commit.summary + ' · ' + commit.hash, () =>
-        this.send({ action:'details', ...target, hash:commit.hash }))
-      btn.setAttribute('aria-expanded', String(graph.expanded === commit.hash))
+      const btn = button('vsidian-scm-commit-row',commit.summary + ' · ' + commit.hash, () => {
+        this.hover.onToggle(btn)
+        this.send({ action:'details', ...target, hash:commit.hash })
+      })
+      delete btn.dataset.tooltip
+      btn.setAttribute('aria-expanded', 'false')
+      this.hover.bind(btn)
       btn.dataset.hash = commit.hash
       if (commit.current) btn.setAttribute('aria-current','true')
-      btn.append(laneSvg(lanes[i],commit.current))
+      btn.append(laneSvg(this.lanes[i],commit.current))
       if (commit.direction) {
         const dir = el('span','vsidian-scm-direction', commit.direction === 'in' ? '↓' : '↑')
         dir.dataset.tooltip = t(`scm.${commit.direction}`)
@@ -583,21 +825,6 @@ export class SourceControlView {
       btn.append(commitMessage(commit.summary, { referenceDefinitions: commit.referenceDefinitions }))
       if (commit.refs.length) btn.append(el('span','vsidian-scm-ref',commit.refs.join(' · ')))
       list.append(btn)
-      if (graph.expanded !== commit.hash) return
-      const d = graph.details
-      if (!d) { list.append(note(t('scm.loading'))); return }
-      const block = el('div','vsidian-scm-details')
-      block.append(el('strong','',d.author), note(d.date), commitHash(commit.hash, this.host), commitMessage(d.message, { host: this.host }))
-      if (d.shallow) block.append(note(t('scm.shallow')))
-      else if (commit.parents.length > 1) block.append(note(t('scm.base',{ hash:commit.parents[0].slice(0,8) })))
-      d.files.forEach((file,index) => {
-        const row = button('vsidian-scm-history-file', file.path, e => this.send({ action:'historyDiff', ...target,
-          hash:commit.hash, index, beside:e.ctrlKey || e.metaKey }))
-        row.append(rowIcon(file.path.split('/').pop()!,this.paint),el('span','vsidian-scm-ellipsis',file.path),
-          el('span','vsidian-file-git',file.status))
-        block.append(row)
-      })
-      list.append(block)
     })
     if (graph.loading) list.append(note(t('scm.loading')))
     else if (graph.error) list.append(note(graph.error),action('scm.retry', () => this.send({ action:'retry', ...target })))

@@ -3611,6 +3611,9 @@ export class WebviewSyncController {
       case 'workspaceFiles.layout':
         this.workspaceFilesView?.layout.apply(message.layout)
         break
+      case 'workspaceFiles.commitPreview':
+        this.workspaceFilesView?.scm.showPreview(message)
+        break
       case 'workspaceFiles.snapshot': {
         const files = this.workspaceFilesView
         const button = this.workspaceFilesToggleBtn
@@ -4020,11 +4023,13 @@ export class WebviewSyncController {
         break
       }
       case 'workspaceFiles.test.scm': {
-        const graph = ['pull','pickRepo','pickBranch','details'].includes(message.action)
+        const graph = ['pull','pickRepo','pickBranch','preview','details'].includes(message.action)
         const scope = this.workspaceFilesView?.element.querySelector<HTMLElement>(
           `${graph ? 'header' : 'section'}[data-repository="${CSS.escape(message.repo)}"]`)
-        if (message.action === 'details') {
-          scope?.parentElement?.querySelector<HTMLButtonElement>('.vsidian-scm-commit-row')?.click()
+        if (message.action === 'details' || message.action === 'preview') {
+          const row = scope?.parentElement?.querySelector<HTMLButtonElement>('.vsidian-scm-commit-row')
+          if (message.action === 'preview') row?.dispatchEvent(new MouseEvent('mouseenter'))
+          else row?.click()
         } else if (message.action === 'diff') {
           const rows = scope?.querySelectorAll<HTMLButtonElement>('.vsidian-scm-file')
           const row = Array.from(rows ?? []).reverse().find(btn => btn.querySelector('.vsidian-file-name')?.textContent === message.name)
@@ -11845,8 +11850,9 @@ export class WebviewSyncController {
       scmBadgePainted: hitPaintedElement(files?.header.querySelector('.vsidian-scm-count')),
       scmFilePainted: hitPaintedElement(files?.element.querySelector('.vsidian-scm-file')),
       scmGraphPainted: hitPaintedElement(files?.element.querySelector('.vsidian-scm-commit-row')),
-      scmHashCopyPainted: hitPaintedElement(files?.element.querySelector('[data-action=copyHash]')),
-      scmCodePainted: hitPaintedElement(files?.element.querySelector('.vsidian-scm-details code')),
+      scmHashCopyPainted: hitPaintedElement(document.querySelector('.vsidian-scm-preview [data-action=copyHash]')),
+      scmCodePainted: hitPaintedElement(document.querySelector('.vsidian-scm-preview code')),
+      scmHistoryFilePainted: hitPaintedElement(files?.element.querySelector('.vsidian-scm-history-file')),
       scmRemoteReady: remote && hitPaintedElement(remote)
         ? (remote.dataset.action === 'publish' ? 'publish' : 'sync') : undefined,
       scmPinned: hitPaintedElement(files?.element.querySelector('[data-action=pickRepo][aria-pressed=true]')),
