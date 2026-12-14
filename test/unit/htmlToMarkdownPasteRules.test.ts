@@ -507,7 +507,7 @@ describe('粘贴规则转换：边界与既有管线兼容', () => {
     expect(400 * (plainCount + linkCount)).toBeGreaterThan(ADDON_PASTE_RULES_EVAL_STEP_BUDGET)
   })
 
-  it('子内容超过全局节点预算后整次失败，不能用下一条静态产出掩盖', () => {
+  describe('子内容规则与静态回退', () => {
     const rules = [
       rule({ id: 'a-children', match: { tag: 'DIV' }, output: {
         kind: 'template', template: '{{body}}', slots: { body: { source: { kind: 'children' } } },
@@ -516,8 +516,17 @@ describe('粘贴规则转换：边界与既有管线兼容', () => {
         kind: 'template', template: '不能插入的半成品', slots: {},
       } }),
     ]
-    const html = '<div>' + '<span>x</span>'.repeat(50_001) + '</div>'
-    expect(() => convert(html, rules)).toThrow('Clipboard HTML exceeds node budget')
+    // DocumentFragment、div、span 和文本各占一个节点。用注释补足预算，避免 jsdom 处理五万个 span。
+    const bodyAtLimit = '<span>x</span>' + '<!---->'.repeat(100_000 - 4)
+
+    it('恰好用完全局节点预算时保留子内容', () => {
+      expect(convert(`<div>${bodyAtLimit}</div>`, rules)).toEqual({ markdown: 'x', hasFormatting: true })
+    })
+
+    it('子内容超过全局节点预算后整次失败，不能用下一条静态产出掩盖', () => {
+      const html = `<div>${bodyAtLimit}<span></span></div>`
+      expect(() => convert(html, rules)).toThrow('Clipboard HTML exceeds node budget')
+    })
   })
 
   it('模板切分只在本次转换复用，下次粘贴不持有上次规则缓存', () => {
