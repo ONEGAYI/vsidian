@@ -7,7 +7,7 @@ VSCode 扩展：在 VSCode 中提供类 Obsidian 的 Markdown 编辑体验。
 ## 约定
 
 ### 实现期红线（完整评审口径见 [CODING_STANDARDS.md](CODING_STANDARDS.md)）
-- **CI 敏感期处置**：纯文档提交（`.md`/`.txt`）直推 `main`（`ci.yml` 自动跳过全量检查）；代码变更以全绿为准，未定性 CI 抖动（`#684`）口径与跟踪见 [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md)。
+- **CI 处置与失败根因原则**：非契约纯文档提交（普通 `.md`/`.txt`）直推 `main`（`ci.yml` 自动跳过全量检查）；代码变更以全绿为准。**严禁将 CI 或本地测试的偶发失败视为正常抖动，严禁仅靠重跑（rerun）掩盖或放行**——凡遇失败须先读取原始日志/报告定位失败点，**优先查明根因并彻底修复根因**（区分产品缺陷与测试生命周期/竞态，按 TDD 补齐回归，禁放宽断言或堆盲目 `sleep`）；仅确证暂无法定因时按 [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md) 登记 `#684` 跟踪。
 - **产品一致性**：用户设置统一走 Vsidian 自有设置页（不复用 VSCode 设置中心）；所有用户可见文字与命令经 `src/shared/locales/` 与 `t()` 做 i18n（`package.nls.*.json` 由脚本生成）；可绑定操作登记于 `src/shared/keybindings.ts`；悬停提示唯一载体 `data-tooltip`（禁原生 `title`）。
 - **呈现与视觉层断言**：涉及呈现的新特性至少一条集成断言落在绘制层（`view.state.paint` 探针），自绘 UI 遵循技能 **ui-patterns** 与 [docs/specs/ui-patterns.md](docs/specs/ui-patterns.md)。
 

@@ -31,9 +31,10 @@
 - **检查器/基线/CI 工作流独立说明**：若 PR 改动了以下任一文件，**必须在 PR 描述中独立列出修改理由与保护效果**（与 `.github/workflows/ci.yml` 的 Step Summary 审查提示对应）：
   - `scripts/checkStyleContract.mjs`、`scripts/styleContractCheck.mjs`、`test/style-contract/`
   - `scripts/checkAddonApiCompat.mjs`、`scripts/addonApiCompatCheck.mjs`、`scripts/genAddonApiRef.mjs`、`src/shared/addonApiCatalog.ts`、`test/addon-api/`、`docs/addons/`
-  - `.github/workflows/ci.yml`、`.github/workflows/release.yml`
+  - `.github/workflows/ci.yml`、`.github/workflows/release.yml`、`scripts/ciChanges.mjs`
 
 ## 5. 测试与文件树维护核对
 
 - **行为变更 TDD**：可执行行为的新增或修复应附带验证预期行为的契约测试；涉及 webview 输入/光标行为变更，合并前须跑 `npm run test:browser`。
+- **CI / 测试失败根因修复**：严禁将偶发测试失败视作正常抖动并仅靠重跑放行；遇失败须基于原始日志查明并修复根因（产品缺陷修实现、测试竞态修清理或就绪契约），不得放宽断言或盲加 `sleep`。
 - **文件树同步**：凡新增、删除或移动文件/目录，必须经 `.agents/skills/file-tree/scripts/tree_tool.py` 同步 `tree.json` 并通过 `check --strict`，禁止手改 `AGENTS.md` 或 `docs/trees/*.md` 中的渲染块。
