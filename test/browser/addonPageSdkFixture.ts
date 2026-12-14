@@ -155,7 +155,7 @@ Object.assign(window, {
       invalidateReference: (index: number) => sources.receive({ kind: 'rendererSource.invalidate', id: referenceMounts[index] }),
     })
     addonRenderers.register(id, 1, {
-      rendererId: 'graph', label: 'Probe', languages: ['t09draw'], modes: ['live'], exportFormats: [], usesSource: true,
+      rendererId: 'graph', label: 'Probe', languages: ['t09draw'], modes: ['live', 'reading'], exportFormats: [], usesSource: true,
       release(_container, { source }) {
         if (source) referenceReleases.push(source.id)
       },

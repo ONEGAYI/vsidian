@@ -97,7 +97,9 @@ import { TABLE_CELL_INPUT_CLASS } from './tableCellInput'
 import { restoreTableCellBodies, tableCellBodyAfterEdit, tableCellBodyOf, tableCellCompositionCommits, tableCellInputPreparation, tableCellInputRange, tableLogicalInput, type TableCellCompositionCommit } from './tableCellInputState'
 import { tableRegionField } from './tableRegionSelection'
 import { planTableRegionReplace, type TableRegion } from './tableRegion'
-import { ImageResourceManager } from './imageResource'
+import { IMAGE_CLASS_NAMES, ImageResourceManager } from './imageResource'
+import { GRAPHIC_CHROME_CLASS_NAMES } from './graphicBlockChrome'
+import { MERMAID_CLASS_NAMES } from '../shared/mermaid'
 import { createImagePaste, imagePasteCanInsertAt } from './imagePaste'
 import { registerImagePopupSource, unregisterImagePopupSource, type ImagePopupSource } from './imagePopup'
 import { setRendererFrame, rendererSources } from './rendererSources'
@@ -496,6 +498,30 @@ interface BufferedIncremental {
   /** 本组之后、下一组之前收到的确认。回放时先推进本组坐标，再纳入确认链。 */
   ackSeqsAfter: number[]
 }
+
+// 图形围栏的外边距和独行图片的光标缓冲落在 CM 行上，不经过 widget.ignoreEvent。
+// 只认该行直接承载的块级图形，行内图片、链接和按钮仍走各自的交互路径。
+function inGraphicGap(line: Element | null, y: number): boolean {
+  const frame = line?.querySelector(`:scope > .${GRAPHIC_CHROME_CLASS_NAMES.frame}`)
+  if (!frame) return false
+  if (frame.firstElementChild?.classList.contains(MERMAID_CLASS_NAMES.diagram)) return true
+  if (!frame.classList.contains(IMAGE_CLASS_NAMES.block)) return false
+  const rect = frame.getBoundingClientRect()
+  return y < rect.top || y >= rect.bottom
+}
+
+const graphicLineGuard = EditorView.domEventHandlers({
+  mousedown(event) {
+    const line = event.target
+    if (!(line instanceof HTMLElement) || !line.classList.contains('cm-line')) return false
+    // 边界落在半像素时，浏览器可能命中下一行，但 CM 按整数坐标仍落在上一行。
+    const protectedGap = inGraphicGap(line, event.clientY) ||
+      (inGraphicGap(line.previousElementSibling, event.clientY) && event.clientY < line.getBoundingClientRect().top)
+    if (!protectedGap) return false
+    event.preventDefault()
+    return true
+  },
+})
 
 /** 右键保选区（#186 关键 bug 1）：Chrome contenteditable 上右键 mousedown
  *  的默认行为会把选区折叠/重定位到点击处——选好的单元格/文本选区被右键
@@ -3146,6 +3172,7 @@ export class LiveEditorInstance {
       announceTableWarnings,
       // 右键保选区（#186 bug 1）：右键 mousedown 在选区内 preventDefault
       contextMenuSelectionGuard,
+      graphicLineGuard,
       liveFootnotes,
       footnoteWarning.of(text => this.deps.notifyToast?.(text, 'warning')),
       // #10 链接/图片：视口间接装饰（链接 span、图片 widget）+ Ctrl/Cmd

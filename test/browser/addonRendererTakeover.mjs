@@ -296,6 +296,124 @@ await scenario('Live 在图前后连续输入：图片不退场，原挂载仍�
   assert.equal(await original.evaluate(el => el.isConnected), false)
 })
 
+// 上图越过挂载缓冲区后再回来，进入视口前只有空容器；下图始终可见。
+await scenario('Reading 上方图形回收和预挂载时，屏内图形跟随滚动不回跳', async page => {
+  await page.addStyleTag({ content: `
+    #app .vsidian-view-reading { padding-top: 0; }
+    #app .vsidian-view-reading .vsidian-reading-block p { margin: 0; }
+    #app .vsidian-view-reading .vsidian-reading-block:has(> p > strong) { height: 1260px; }
+    #app .vsidian-view-reading .vsidian-reading-block:has(> p > em) { height: 1200px; }
+  ` })
+  await page.evaluate(async () => {
+    await window.hostRendererStep([window.installReferenceProbe()])
+    window.switchMode('reading')
+  })
+  const view = page.locator('.vsidian-view-reading')
+  const images = view.locator('img[alt="t09draw"]')
+  await images.first().evaluate(img => img.decode())
+  await view.evaluate(el => {
+    const gap = el.querySelector('strong').closest('.vsidian-reading-block')
+    el.scrollTop += gap.getBoundingClientRect().top - el.getBoundingClientRect().top
+      + el.clientHeight * 1.5 - 50
+  })
+  await images.nth(1).evaluate(img => img.decode(), undefined, { timeout: 5000 })
+  const steps = await images.nth(1).evaluate(async img => {
+    const view = img.closest('.vsidian-view-reading')
+    const frame = () => new Promise(requestAnimationFrame)
+    const results = []
+    // 从回收线外 50px 返回线内 2px：此处图形自身的上边距大于这 2px，
+    // 若挂载窗口与锚定使用不同的原点，停手后仍会每帧反复回收、重挂。
+    for (const step of [100, -52, -48]) {
+      const before = img.getBoundingClientRect().top
+      view.scrollTop += step
+      const settled = new Set()
+      for (let f = 0; f < 7; f++) {
+        await frame()
+        if (f >= 3) settled.add(view.scrollTop)
+      }
+      const rect = img.getBoundingClientRect()
+      results.push({
+        error: rect.top - before + step,
+        stable: settled.size === 1,
+        blocks: view.querySelectorAll('.vsidian-reading-mermaid').length,
+        painted: document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === img,
+      })
+    }
+    return results
+  })
+  assert.deepEqual(steps.map(s => s.blocks), [1, 2, 2], '上图确实发生回收与预挂载')
+  assert.ok(steps.every(s => s.stable && s.painted && Math.abs(s.error) <= 2), JSON.stringify(steps))
+  // 上图从视口上缘进入时才调用组件。出图应向上展开，不把下方已读文字再推走。
+  const marker = view.locator('strong')
+  const capture = await marker.evaluateHandle(el => {
+    const view = el.closest('.vsidian-view-reading')
+    const lead = view.querySelector('.vsidian-reading-mermaid')
+    // 生产观察器在先；同一轮布局交付中取样，不能让下一帧的纠偏掩盖首帧跳动。
+    const samples = []
+    const observer = new ResizeObserver(() => {
+      if (lead.offsetHeight > 0) samples.push(el.getBoundingClientRect().top)
+    })
+    observer.observe(lead)
+    view.scrollTop += lead.getBoundingClientRect().top - view.getBoundingClientRect().top - 20
+    const expected = el.getBoundingClientRect().top
+    return () => {
+      observer.disconnect()
+      return { expected, samples, actual: el.getBoundingClientRect().top }
+    }
+  })
+  await view.locator('.vsidian-reading-mermaid').first().locator('img[alt="t09draw"]')
+    .evaluate(img => img.decode(), undefined, { timeout: 5000 })
+  const reveal = await capture.evaluate(async finish => {
+    await new Promise(requestAnimationFrame)
+    await new Promise(requestAnimationFrame)
+    return finish()
+  })
+  await capture.dispose()
+  assert.ok(reveal.samples.length && [...reveal.samples, reveal.actual].every(y => Math.abs(y - reveal.expected) <= 2),
+    JSON.stringify(reveal))
+}, ['引言', '', '```t09draw', 'upstream\n'.repeat(10) + '```', '', '**间隔**', '',
+  '```t09draw', 'visible', '```', '', '*尾段*'].join('\n'))
+
+await scenario('Reading 回到文首和已出图后调宽：保留上方正文，不吸附到图后', async page => {
+  await page.addStyleTag({ content: `
+    #app .vsidian-view-reading .vsidian-reading-block:has(> p > strong) { height: 280px; }
+  ` })
+  await page.evaluate(async () => {
+    await window.hostRendererStep([window.installReferenceProbe()])
+    window.switchMode('reading')
+  })
+  const view = page.locator('.vsidian-view-reading')
+  const image = view.locator('img[alt="t09draw"]')
+  const scroll = top => view.evaluate(async (el, y) => {
+    el.scrollTop = y
+    for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame)
+  }, top)
+  await image.evaluate(img => img.decode())
+  await scroll(1800)
+  await scroll(700)
+  assert.equal(await view.locator('.vsidian-reading-mermaid').count(), 1)
+  assert.equal(await image.count(), 0, '首图尚在视口上方等候重绘')
+  await scroll(0)
+  await image.evaluate(img => img.decode())
+  const home = await view.evaluate(async el => {
+    await new Promise(requestAnimationFrame)
+    await new Promise(requestAnimationFrame)
+    return el.scrollTop
+  })
+  await scroll(700)
+  await scroll(80)
+  const resize = await image.evaluate(async img => {
+    const view = img.closest('.vsidian-view-reading')
+    const before = img.getBoundingClientRect()
+    img.style.width = '360px'
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame)
+    const after = img.getBoundingClientRect()
+    return { growth: after.height - before.height, shift: after.top - before.top, top: view.scrollTop }
+  })
+  assert.equal(home, 0, '图形异步画出不能把文首标题挤出视口')
+  assert.ok(resize.growth > 50 && Math.abs(resize.shift) <= 2 && resize.top === 80, JSON.stringify(resize))
+}, '**引言**\n\n```t09draw\nhello\n```\n\n' + '正文\n\n'.repeat(140))
+
 const longDoc = DOC + '\n正文\n'.repeat(300) + '\n**far-marker**\n'
 await scenario('Live 屏外图形：在远处点击显露语法后滚回，直接显示原图', async page => {
   await page.evaluate(() => window.hostRendererStep([window.installReferenceProbe()]))

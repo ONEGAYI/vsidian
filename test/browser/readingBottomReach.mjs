@@ -75,6 +75,37 @@ async function sampleNearBottom(page) {
   }, marker)
 }
 
+// 直接跳至长文后段，前缀仍有大量未测块。滚入高段落密集区时，
+// 重新标定会让顶部占位的增量大于旧滚动范围的剩余量。
+async function sampleGrowingPrefix(page) {
+  await openReading(page, '短段\n\n'.repeat(200) + '**高段**\n\n'.repeat(60), `
+    #app .vsidian-editor-row { flex: 0 0 600px; }
+    #app .vsidian-view-reading .vsidian-reading-block { display: flow-root; margin: 0; height: 36px; }
+    #app .vsidian-view-reading .vsidian-reading-block:has(strong) { height: 72px; }
+    #app .vsidian-view-reading .vsidian-reading-block p { margin: 0; }
+  `)
+  return page.evaluate(async () => {
+    const view = document.querySelector('.vsidian-view-reading')
+    const frame = () => new Promise(requestAnimationFrame)
+    view.scrollTop = 6804
+    for (let i = 0; i < 4; i++) await frame()
+    const start = view.scrollTop
+    const errors = []
+    for (let i = 0; i < 10; i++) {
+      const block = document.elementFromPoint(view.getBoundingClientRect().x + view.clientWidth / 2,
+        view.getBoundingClientRect().y + 300)?.closest('.vsidian-reading-block')
+      if (!block) throw new Error('滚动过程中视口中央只剩空白占位')
+      const top = block.getBoundingClientRect().top
+      view.scrollTop += 72
+      for (let f = 0; f < 3; f++) {
+        await frame()
+        errors.push(block.isConnected ? block.getBoundingClientRect().top - top + 72 : Infinity)
+      }
+    }
+    return { shift: view.scrollTop - start - 720, maxError: Math.max(...errors.map(Math.abs)) }
+  })
+}
+
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
   const errors = []
@@ -190,6 +221,10 @@ try {
     && near.requested.tailPainted && near.frames.every(frame =>
       Math.abs(frame.top - near.requested.top) <= 2 && frame.gap > 2 && frame.tailPainted),
     JSON.stringify(near))
+  const prefixPage = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  prefixPage.on('pageerror', (error) => errors.push(error.message))
+  const prefix = await sampleGrowingPrefix(prefixPage)
+  check('B6 顶部占位大幅增长时逐帧保持正文落点', prefix.shift > 4000 && prefix.maxError <= 2, JSON.stringify(prefix))
   check('页面无脚本错误', errors.length === 0, JSON.stringify(errors))
   if (failures.length > 0) {
     console.error(`readingBottomReach: ${failures.length} 条断言红`)
