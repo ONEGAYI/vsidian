@@ -137,6 +137,8 @@ try {
       --vscode-gitDecoration-untrackedResourceForeground:#73c991; }
     </style><div id="app"></div>`)
   await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
+  await page.route('https://local-resource.example/note.png', route =>
+    route.fulfill({ contentType: 'image/png', path: path.join(root, 'media', 'vsidian-icon.png') }))
   await page.addScriptTag({ path: output })
   const send = (message) => page.evaluate((value) => window.filesReceive(value), message)
   const state = (open, customEntries = entries, customTabs = tabs) => send({
@@ -532,9 +534,11 @@ try {
   const glyphs = await iconIds()
   assert.equal(new Set(glyphs).size, 9)
   assert.deepEqual(glyphs.slice(1), ['_f_markdown', '_f_json', '_f_excalidraw', '_f_graphviz', '_f_database', '_f_pdf', '_f_image', '_file'])
-  // 模拟给所有图片加相框的 CSS 片段，选中和普通行都应透出行底色。
-  const frameStyle = await page.addStyleTag({ content: `
-    img {
+  // 通用图片片段应装饰正文图，但不能给选中行或普通行的图标加框。
+  const noteImage = main.locator('.cm-content .vsidian-image[data-vsidian-img-state="loaded"] > img')
+  await noteImage.waitFor({ state: 'visible', timeout: 3000 })
+  const addImageFrame = selector => page.addStyleTag({ content: `
+    ${selector} {
       background: white !important;
       border: 1px solid #0001 !important;
       border-radius: 4px !important;
@@ -569,12 +573,21 @@ try {
         el.closest('.vsidian-file-row').getBoundingClientRect().right - r.right <= 10 &&
         el.parentElement.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
     })))
-    await page.screenshot({ path: path.join(path.dirname(output), 'file-icons-' + (light ? 'light' : 'dark') + '.jpg'),
-      quality: 88, clip: { x: 0, y: 0, width: 280, height: 440 } })
-    await assertUnframedIcons(editors)
-    await assertUnframedIcons(tree)
+    for (const selector of ['img', '#app img']) {
+      const frameStyle = await addImageFrame(selector)
+      assert.deepEqual(await noteImage.evaluate(img => {
+        const s = getComputedStyle(img)
+        return [s.backgroundColor, s.borderWidth, s.borderRadius, s.boxShadow !== 'none']
+      }), ['rgb(255, 255, 255)', '1px', '4px', true], `${selector} 仍应为正文图片加框`)
+      await assertUnframedIcons(editors)
+      await assertUnframedIcons(tree)
+      if (selector === '#app img') {
+        await page.screenshot({ path: path.join(path.dirname(output), 'file-icons-' + (light ? 'light' : 'dark') + '.jpg'),
+          quality: 88, clip: { x: 0, y: 0, width: 280, height: 440 } })
+      }
+      await frameStyle.evaluate(el => el.remove())
+    }
   }
-  await frameStyle.evaluate(el => el.remove())
   await current.hover()
   assert.ok(await current.evaluate(el => {
     const badge = el.querySelector('.vsidian-file-git').getBoundingClientRect()

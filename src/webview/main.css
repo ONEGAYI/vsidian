@@ -1163,7 +1163,10 @@ body.vscode-light #app {
   height: 16px;
   flex: none;
   object-fit: contain;
-  /* 图标透出行底色，不套用 CSS 片段给所有 img 加的相框。 */
+}
+
+/* 仅隔离通用 img 和 #app img 片段的相框，图标透出行底色。 */
+#app .vsidian-file-sidebar img.vsidian-file-kind-icon {
   background: none !important;
   border: 0 !important;
   border-radius: 0 !important;
