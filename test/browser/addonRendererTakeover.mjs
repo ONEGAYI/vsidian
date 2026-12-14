@@ -310,7 +310,18 @@ await scenario('Reading 上方图形回收和预挂载时，屏内图形跟随�
   })
   const view = page.locator('.vsidian-view-reading')
   const images = view.locator('img[alt="t09draw"]')
-  await images.first().evaluate(img => img.decode())
+  await images.first().evaluate(async img => {
+    await img.decode()
+    // decode 完成不代表阅读高度表已消费首图的新尺寸。等同一轮 RO 和随后的
+    // 窗口测量，否则首次滚动补偿会把下面精确的 50px 起点推过回收线。
+    await new Promise(resolve => {
+      const observer = new ResizeObserver(() => {
+        observer.disconnect()
+        requestAnimationFrame(resolve)
+      })
+      observer.observe(img.closest('.vsidian-reading-mermaid'))
+    })
+  })
   await view.evaluate(el => {
     const gap = el.querySelector('strong').closest('.vsidian-reading-block')
     el.scrollTop += gap.getBoundingClientRect().top - el.getBoundingClientRect().top
