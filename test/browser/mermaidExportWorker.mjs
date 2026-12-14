@@ -47,9 +47,12 @@ try {
         contentType: 'text/html',
         body: '<!doctype html><meta charset="utf-8">' +
           `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}' ${origin}; style-src 'unsafe-inline'; img-src data:;">` +
-          '<body class="vscode-light">' + (mermaidModule ? `<script type="module" nonce="${nonce}" src="${mermaidModule}"></script>` : '') +
+          `<body class="vscode-light"><script nonce="${nonce}" src="/katex.min.js"></script>` +
+          (mermaidModule ? `<script type="module" nonce="${nonce}" src="${mermaidModule}"></script>` : '') +
           `<script type="module" nonce="${nonce}" src="/mermaidExportWorker.js"></script></body>`,
       })
+    } else if (pathname === '/katex.min.js') {
+      await route.fulfill({ path: path.join(root, 'node_modules/katex/dist/katex.min.js'), contentType: 'text/javascript' })
     } else if (pathname === '/hang.js') {
       await route.fulfill({ contentType: 'text/javascript', body:
         'globalThis.mermaid = { initialize() {}, render() { window.renderHung = true; return new Promise(() => {}); } };' })
@@ -99,6 +102,16 @@ try {
 
   const broken = await render(3, 'svg', 'light', 'not a mermaid diagram')
   assert.equal(typeof broken.error, 'string')
+  const media = await render(5, 'svg', 'dark', [
+    'flowchart LR',
+    '  A@{ img: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", w: 32, h: 32 }',
+    '  A --> B["fa:fa-car"] --> C["$$\\frac{1}{2}$$"]',
+  ].join('\n'))
+  assert.equal(media.format, 'svg', media.error)
+  assert.match(media.svg, /<image [^>]*href="data:image\/gif;base64,/)
+  assert.match(media.svg, /pele-icon[\s\S]*?<path/)
+  assert.match(media.svg, /pele-math[\s\S]*?<image [^>]*href="data:image\/png;base64,/)
+  assert.doesNotMatch(media.svg, /foreignObject/)
   await page.evaluate(() => { HTMLCanvasElement.prototype.getContext = () => null })
   const fallback = await render(4, 'png', 'light')
   assert.equal(fallback.format, 'svg', fallback.error)
@@ -156,6 +169,10 @@ try {
     assert.match(Buffer.from(result.bytes).toString(), /<text[\s\S]*Alpha/)
   }
   assert.equal(opened, 2, '同一替代 Worker 处理连续两张图')
+  const tooLarge = { ...request, target: { ...request.target, source: 'A'.repeat(50_001) } }
+  const limited = await session.convert(tooLarge, AbortSignal.timeout(15_000))
+  assert.equal(limited.ok, false)
+  assert.match(limited.reason, /图表源码超过/)
   session.dispose()
   assert.deepEqual(external, [])
   console.log('Mermaid 导出 Worker：离线出图、模块不可用本地化、挂起重建与复用，3 组场景通过')

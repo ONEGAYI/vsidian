@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { installLocale } from '../../src/shared/i18n'
 import { zhCn } from '../../src/shared/locales/zh-cn'
+import { en } from '../../src/shared/locales/en'
 
 // #94 起错误占位文案经 t() 取词：装配生产中文包，断言与字典同源
 installLocale('zh-cn', zhCn)
@@ -22,6 +23,7 @@ import {
   mermaidRenderStats,
   renderMermaidIn,
   renderMermaidInto,
+  refreshMermaidErrorLocale,
   resetMermaidLoadFailure,
   setMermaidDarkTheme,
   type MermaidApi,
@@ -72,6 +74,23 @@ afterEach(() => {
 })
 
 describe('renderMermaidInto：成功渲染与容器状态', () => {
+  it('适配层错误缓存稳定标识，换语言后重新取词且不重绘原图', async () => {
+    const api = makeApi(() => { throw new Error('diagram-source-limit') })
+    __setMermaidApiForTest(api)
+    const el = makeContainer('large')
+    try {
+      renderMermaidInto(el, 'large')
+      await settle()
+      expect(el.textContent).toContain('图表源码超过')
+      installLocale('en', en)
+      refreshMermaidErrorLocale(document.body)
+      await settle()
+      expect(el.textContent).toContain('Diagram source exceeds')
+      expect(api.rendered).toHaveLength(1)
+    } finally {
+      installLocale('zh-cn', zhCn)
+    }
+  })
   it('SVG 导出消费同一渲染缓存：同源码不重复 render（#535 后 preset 机制已随旧预设退役删除）', async () => {
     const codes: unknown[] = []
     __setMermaidApiForTest({

@@ -2,8 +2,7 @@
 // 管线——懒加载、按源文本 LRU 缓存、SVG 克隆 id 唯一性处理、错误降级与
 // 明暗主题联动。
 //
-// 加载链路（决策记录）：mermaid 不打进主 bundle（约 2.7MB 会让每个 webview
-// 启动都付出解析成本），独立产物 out/webview/mermaid.js 由宿主在
+// 加载链路（决策记录）：Pele 及图标不进主 bundle，独立产物 out/webview/mermaid.js 由宿主在
 // buildWebviewHtml 里经 nonce 内联脚本把资源 URI 写入全局
 // __vsidianMermaidUri（webview 无法自行构造 asWebviewUri 前缀）；本文档
 // 存在 mermaid 围栏的容器首次渲染时按需注入 <script> 加载（CSP 的
@@ -11,10 +10,9 @@
 // 回归验证；单测经 __setMermaidApiForTest 注入 mock。
 //
 // 渲染路径（设计使然绕过 markdown-it 净化链）：mermaid.render 产出 SVG 字符串
-// 后经 DOM API 插入专用容器——SVG 由 mermaid 自产 + securityLevel:'strict'
-// （用户文本转义、禁 click 交互）+ webview CSP 三层兜底，不经
-// sanitizeReadingDom（其会剥 SVG 内嵌 <style> 导致配色丢失）。围栏内链接
-// 点击不做跳转处理（strict 档下以纯文本呈现），见 #60 实施记录。
+// 后经 DOM API 插入专用容器——Pele 转义标签，固定禁用链接。
+// 图内 CSS 经离线 SVG 选择器匹配和属性白名单处理，图片沿用 webview CSP。
+// 此处只接收离线模块的输出，不对围栏源码使用 innerHTML。
 //
 // 缓存与 id 唯一性：渲染结果按源文本 LRU 缓存（同一图滚动往返不重渲染，
 // 失败同样缓存避免反复重试）。mermaid SVG 内部携带 id 属性与引用
@@ -22,7 +20,7 @@
 // 时把条目内出现的全部 id 值映射为新的实例 id（属性值与 #引用同步替换，
 // 前缀边界判定防误伤），保证文档内 id 唯一、<style> 选择器不串图。
 //
-// 主题联动：SVG 的主题样式在渲染时烘焙进内嵌 <style>，明暗切换时清空缓存
+// 主题联动：SVG 的主题样式在渲染时写入各图的 SVG 属性，明暗切换时清空缓存
 // 并重渲染当前在文档中的全部容器（live widget 与阅读容器共用同一 data 属性
 // 形态，统一扫描）。缓存条目携带主题代次戳（themeGen）：在途渲染完成时若
 // 代次已过（渲染期间切换了主题），结果应用到容器但不写缓存——否则后续
@@ -30,6 +28,7 @@
 // 经 mermaidTheme 以 --vscode-* 色板对齐正文（#110）；初始明暗态由
 // syncController mount 时播种（observer 只覆盖运行中的变化）。
 import { GRAPHIC_PROVIDER_ATTR, MERMAID_CLASS_NAMES, MERMAID_CODE_ATTR, MERMAID_STATE_ATTR } from '../shared/mermaid'
+import { mermaidErrorDetail } from '../shared/mermaidExportProtocol'
 import { EDITOR_THEME_DEFAULT, type EditorThemeId } from '../shared/editorThemes'
 import { t } from '../shared/i18n'
 import {
@@ -238,7 +237,7 @@ function applyEntry(container: HTMLElement, code: string, entry: CacheEntry): vo
     const message = document.createElement('div')
     message.className = 'vsidian-mermaid-error-message'
     message.setAttribute('role', 'note')
-    message.textContent = t('decor.mermaidError', { message: entry.message })
+    message.textContent = t('decor.mermaidError', { message: mermaidErrorDetail(entry.message) })
     const source = document.createElement('pre')
     source.className = 'vsidian-mermaid-error-source'
     const codeEl = document.createElement('code')
@@ -367,7 +366,7 @@ export async function renderMermaidSvg(code: string): Promise<MermaidSvgResult> 
     return { ok: false, message: t('decor.mermaidUnavailable') }
   }
   const entry = await renderCached(api, code)
-  return entry.kind === 'ok' ? { ok: true, svg: entry.svg } : { ok: false, message: entry.message }
+  return entry.kind === 'ok' ? { ok: true, svg: entry.svg } : { ok: false, message: mermaidErrorDetail(entry.message) }
 }
 
 /** 主题联动：切换明暗时递增主题代次、以新主题重新 initialize、清空缓存
