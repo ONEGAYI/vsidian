@@ -1134,6 +1134,9 @@ export const en = {
   'decor.unknownReason': 'unknown reason',
   'decor.mermaidUnavailable': 'Diagram renderer unavailable (mermaid.js failed to load)',
   'decor.mermaidError': 'Diagram failed to render: {message}',
+  'decor.mermaidSourceLimit': 'Diagram source exceeds 50,000 characters.',
+  'decor.mermaidOutputLimit': 'Diagram output exceeds 4,000,000 characters.',
+  'decor.mermaidInvalidSvg': 'The diagram did not produce valid SVG.',
 
   // ---- frontmatter.（#140 表格卡片：标题栏、修改按钮与 Popover 编辑）----
   /** 卡片标题栏文字（对齐 Obsidian Properties 面板） */

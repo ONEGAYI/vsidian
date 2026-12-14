@@ -367,7 +367,7 @@ vsidian/
         ├── main.css                      # webview 全局布局样式
         ├── main.ts                       # webview 启动入口
         ├── mathRenderCache.ts            # KaTeX 渲染 LRU 缓存共享模块
-        ├── mermaidEntry.ts               # Mermaid模块与ELK入口
+        ├── mermaidEntry.ts               # Mermaid 离线渲染入口
         ├── mermaidExportWorker.ts        # 离线 Mermaid 导出渲染脚本
         ├── mermaidRender.ts              # Mermaid 渲染管线（#60）
         ├── mermaidTheme.ts               # Mermaid 主题与暗色链路
@@ -397,6 +397,11 @@ vsidian/
         ├── pdfMainEntry.ts               # PDF.js 主库独立产物入口
         ├── pdfRender.ts                  # PDF 渲染器（全文按页滚动）
         ├── pdfWorkerEntry.ts             # PDF.js worker 独立产物入口
+        ├── pele/                         # Pele 图表渲染适配
+        │   ├── media.ts    # 节点图片、图标与公式
+        │   ├── runtime.ts  # 图型懒加载与逐图配置
+        │   ├── theme.ts    # 图型主题与布局映射
+        │   └── themeCss.ts # 图内样式隔离与选择器适配
         ├── perfProbe.ts                  # webview 性能探针（#5）
         ├── permissionSettings.ts         # 资源访问与程序执行权限管理分页
         ├── popupMutex.ts                 # 图表与图片弹窗互斥

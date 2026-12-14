@@ -4,8 +4,7 @@
 // 变量缺失（测试环境、宿主未注入）回退到与 Dark Modern 量级一致的暗色
 // 兜底；默认预设亮色分支不注入此色板（维持 #60 现状）。
 //
-// 只覆盖对齐正文所需的最小键集：其余变量由 mermaid dark 基底主题自行
-// 派生（本身已是暗色友好取值），避免整套主题硬编码后随上游版本漂移。
+// 只覆盖对齐正文所需的最小键集：其余取值由 Pele 适配层的暗色色板补齐。
 
 /** VSCode 侧取值来源（webview 由 VSCode 自动注入，宿主不手动注入） */
 export interface VscodeMermaidPalette {
@@ -55,9 +54,7 @@ export function buildDarkMermaidThemeVariables(palette: Partial<VscodeMermaidPal
     primaryColor: widgetBackground,
     primaryTextColor: foreground,
     primaryBorderColor: widgetBorder,
-    // mermaid dark 基底会把 primaryColor 压暗约 35% 再派生 mainBkg（实测
-    // #313131 → #1f2020，节点体块与画布近乎零色差）；直接覆写 mainBkg
-    // 保住节点体块感，描边与文字仍由前景色承担辨识
+    // 与 Mermaid 的 mainBkg 别名保持一致，节点底色直接取编辑器部件背景。
     mainBkg: widgetBackground,
     lineColor: foreground,
     signalColor: foreground,

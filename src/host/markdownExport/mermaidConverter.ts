@@ -3,7 +3,7 @@ import * as vscode from 'vscode'
 import type { AddonExportConverterDeclaration, AddonExportConverterSession, AddonExportConvertResult } from '../../shared/addonExportApi'
 import { escapeHtml } from '../../shared/frontmatterTable'
 import { t } from '../../shared/i18n'
-import type { MermaidExportRender } from '../../shared/mermaidExportProtocol'
+import { mermaidErrorDetail, type MermaidExportRender } from '../../shared/mermaidExportProtocol'
 
 export interface MermaidExportWorkerPort {
   start(): void
@@ -104,7 +104,7 @@ function createSession(openWorker: () => MermaidExportWorkerPort, lifetime: Abor
         const bytes = Buffer.from(payload.base64, 'base64')
         result = bytes.length ? { ok: true, format: 'png', bytes } : unavailable()
       } else if (typeof payload.error === 'string') {
-        result = failure('host.markdownExport.mermaidRenderFailed', { reason: payload.error })
+        result = failure('host.markdownExport.mermaidRenderFailed', { reason: mermaidErrorDetail(payload.error) })
       } else {
         result = unavailable()
       }

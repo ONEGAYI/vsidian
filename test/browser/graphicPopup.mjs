@@ -1,3 +1,4 @@
+import { checkPeleCompatibility } from './peleCompatibility.mjs'
 // 图形化代码块交互浏览器回归（工单 #111）：真实 Chromium + 真实 mermaid
 // 产物上的原生键鼠路径——按钮悬停显隐、禁点击、edit 迁移、弹窗滚轮缩放/
 // 拖拽平移/键盘/Esc、单击图本体不关闭、导出消息与 PNG 光栅化。页面经本地
@@ -278,11 +279,15 @@ try {
   const semanticPage = await browser.newPage({ viewport: { width: 1200, height: 800 } })
   await semanticPage.goto(pageBase + '/')
   await semanticPage.evaluate(() => {
-    window.initQuick('```mermaid\nflowchart LR\nA[开始]\n```\n\n结尾')
+    window.initQuick('```mermaid\nflowchart LR\nA[开始] --> B["fa:fa-car"] --> C["$$x^2$$"]\n```\n\n结尾')
     const view = window.controller.getView()
     view.dispatch({ selection: { anchor: view.state.doc.length } })
   })
   await semanticPage.waitForFunction(() => document.querySelector('.vsidian-mermaid')?.getAttribute('data-vsidian-mermaid-state') === 'rendered')
+  assert.equal(await semanticPage.evaluate(() => {
+    window.controller.handleHostMessage({ kind: 'view.state.request' })
+    return window.quickSent().at(-1).paint?.mermaid?.visible
+  }), true, '含公式和图标的真实图表已在正文中绘制')
   const semantic = await semanticPage.evaluate(async () => {
     const sequence = 'sequenceDiagram\nparticipant A\nparticipant B\nA->>B: hello'
     const normal = await window.mermaid.render('sequence-default', sequence)
@@ -308,6 +313,16 @@ try {
   assert.equal(semantic.thickWidth, '3.5px', '源码 ==> 的粗箭头语义保留')
   assert.notEqual(semantic.dashed, 'none', '源码虚线语义保留')
   assert.equal(semantic.override, true, 'frontmatter 可覆写配置')
+  await checkPeleCompatibility(semanticPage)
+  await semanticPage.evaluate(() => {
+    window.controller.handleHostMessage({ kind: 'settings.changed', values: { 'appearance.editorTheme': 'refraction' } })
+  })
+  await semanticPage.waitForFunction(() => {
+    const rect = document.querySelector('.vsidian-mermaid .node rect')
+    return rect && getComputedStyle(rect).fill === 'rgb(245, 229, 213)'
+  }, null, { timeout: 6000 })
+  assert.equal(await semanticPage.locator('.vsidian-mermaid svg.pele-flowchart').evaluate(svg => getComputedStyle(svg).backgroundColor),
+    'rgb(253, 251, 247)', '折光主题的暖纸画布和节点颜色随设置生效')
   await semanticPage.close()
 
   // 默认主题的透明 SVG 衬编辑器画布（明暗跟随宿主；#535 后单 default 档）。
@@ -347,7 +362,7 @@ try {
       await canvasPage.mouse.move(label.x + label.width - 1, label.y + label.height / 2, { steps: 12 })
       await canvasPage.mouse.up()
       await canvasPage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-      assert.ok(await canvasPage.evaluate(() => window.getSelection().toString().includes('开始')), `${host.name} 默认 HTML 标签应可原生拖选`)
+      assert.ok(await canvasPage.evaluate(() => window.getSelection().toString().includes('开始')), `${host.name} 默认 SVG 标签应可原生拖选`)
       assert.equal(await canvasPage.evaluate(() => window.controller.getView().state.selection.main.anchor), anchor, '默认标签拖选不移动正文光标')
       await canvasPage.locator('.vsidian-graphic-frame').hover()
       await canvasPage.locator('.vsidian-graphic-chrome-popup').click()

@@ -1079,6 +1079,9 @@ export const zhCn: Record<MessageKey, string> = {
   'decor.unknownReason': '未知原因',
   'decor.mermaidUnavailable': '图表渲染器不可用（mermaid.js 未能加载）',
   'decor.mermaidError': '图表渲染失败：{message}',
+  'decor.mermaidSourceLimit': '图表源码超过 50,000 个字符。',
+  'decor.mermaidOutputLimit': '图表输出超过 4,000,000 个字符。',
+  'decor.mermaidInvalidSvg': '图表未生成有效的 SVG。',
 
   // ---- frontmatter.（#140 表格卡片：标题栏、修改按钮与 Popover 编辑）----
   /** 卡片标题栏文字（对齐 Obsidian Properties 面板） */
