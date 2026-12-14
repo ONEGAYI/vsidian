@@ -3199,6 +3199,7 @@ export interface PaintProbe {
     /** 当前文件行内容区末端到左栏外缘的距离，含边线与操作预留。 */
     currentFileEndInset?: number
     scmSelected?: boolean; scmBadgePainted?: boolean; scmFilePainted?: boolean; scmGraphPainted?: boolean
+    scmUpstreamGapPainted?: boolean
     scmHashCopyPainted?: boolean; scmCodePainted?: boolean; scmHistoryFilePainted?: boolean
     /** 当前图表仓库已结束写入和暂存检查，实际可命中的远程操作。 */
     scmRemoteReady?: 'publish' | 'sync'
@@ -4456,7 +4457,7 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       typeof v.workspaceFiles.panelPainted === 'boolean' &&
       typeof v.workspaceFiles.currentFilePainted === 'boolean' &&
       (v.workspaceFiles.scmRemoteReady === undefined || v.workspaceFiles.scmRemoteReady === 'publish' || v.workspaceFiles.scmRemoteReady === 'sync') &&
-      ['scmSelected','scmBadgePainted','scmFilePainted','scmGraphPainted','scmHashCopyPainted','scmCodePainted','scmHistoryFilePainted','scmPinned','scmFiltered','scmConflict'].every(k =>
+      ['scmSelected','scmBadgePainted','scmFilePainted','scmGraphPainted','scmUpstreamGapPainted','scmHashCopyPainted','scmCodePainted','scmHistoryFilePainted','scmPinned','scmFiltered','scmConflict'].every(k =>
         !isObject(v.workspaceFiles) || v.workspaceFiles[k] === undefined || typeof v.workspaceFiles[k] === 'boolean') &&
       (v.workspaceFiles.treeActionsPainted === undefined || typeof v.workspaceFiles.treeActionsPainted === 'boolean') &&
       (v.workspaceFiles.menuPainted === undefined || typeof v.workspaceFiles.menuPainted === 'boolean') &&

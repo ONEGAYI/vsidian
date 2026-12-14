@@ -54,11 +54,13 @@
   font-size: 13px;
   user-select: none;
   container-type: inline-size;
-  --scm-lane-0: var(--vscode-scmGraph-historyItemRefColor, var(--vscode-focusBorder));
-  --scm-lane-1: var(--vscode-charts-orange, var(--vscode-editorWarning-foreground, Highlight));
-  --scm-lane-2: var(--vscode-charts-purple, var(--vscode-textLink-foreground, Highlight));
-  --scm-lane-3: var(--vscode-charts-green, var(--vscode-gitDecoration-addedResourceForeground, Highlight));
-  --scm-lane-4: var(--vscode-charts-red, var(--vscode-errorForeground));
+  --scm-lane-local: var(--vscode-scmGraph-historyItemRefColor, var(--vscode-charts-blue, var(--vscode-focusBorder)));
+  --scm-lane-remote: var(--vscode-scmGraph-historyItemRemoteRefColor, var(--vscode-charts-purple, var(--vscode-symbolIcon-keywordForeground, Highlight)));
+  --scm-lane-1: var(--vscode-scmGraph-foreground1, var(--vscode-charts-orange, var(--vscode-editorWarning-foreground, Highlight)));
+  --scm-lane-2: var(--vscode-scmGraph-foreground2, var(--vscode-charts-red, var(--vscode-errorForeground)));
+  --scm-lane-3: var(--vscode-scmGraph-foreground3, var(--vscode-charts-green, var(--vscode-gitDecoration-addedResourceForeground, Highlight)));
+  --scm-lane-4: var(--vscode-scmGraph-foreground4, var(--vscode-charts-yellow, var(--vscode-editorWarning-foreground, Highlight)));
+  --scm-lane-5: var(--vscode-scmGraph-foreground5, var(--vscode-charts-foreground, currentColor));
 }
 .vsidian-scm-section {
   display: flex;
@@ -223,26 +225,38 @@
   gap: 6px;
   align-items: center;
 }
-.vsidian-scm .vsidian-scm-commit-row svg {
+.vsidian-scm .vsidian-scm-commit-row > svg {
   flex: none;
   height: 24px;
   stroke-linecap: butt;
-  stroke-width: 1.75;
+  stroke-width: 1.2;
 }
 .vsidian-scm-commit-row .vsidian-scm-ellipsis { flex: 1; }
 .vsidian-scm-commit-row:is([aria-expanded=true], [aria-describedby]) {
   background: var(--vscode-list-hoverBackground);
 }
-.vsidian-scm-ref { background: var(--scm-lane-0); max-width: 42%; }
-.vsidian-scm-direction { font-weight: 600; color: var(--vscode-textLink-foreground, var(--vscode-focusBorder)); }
+.vsidian-scm-commit-row .vsidian-scm-ref {
+  background: var(--scm-lane-local);
+  color: var(--vscode-scmGraph-historyItemHoverLabelForeground, var(--vscode-sideBar-background, Canvas));
+  max-width: 42%;
+  font-weight: 500;
+}
+.vsidian-scm-commit-row .vsidian-scm-upstream {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--scm-lane-remote);
+}
+.vsidian-scm-upstream svg { width: 14px; height: 14px; }
+.vsidian-scm-direction { font-weight: 600; color: var(--scm-lane-local); }
 .vsidian-scm-details {
   position: relative;
 }
 .vsidian-scm-continuation {
   position: absolute;
   inset-block: 0;
-  width: 2px;
-  transform: translateX(-1px);
+  width: 1.2px;
+  transform: translateX(-50%);
   pointer-events: none;
 }
 .vsidian-scm-details .vsidian-scm-note { padding: 3px 6px; }

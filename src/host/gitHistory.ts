@@ -96,7 +96,10 @@ export async function readCommits(source: HistorySource, size: number, cursor?: 
     // 超长正文等原因导致补查失败时，保留已经读到的提交与分页，摘要显示引用原文。
     console.warn('[vsidian] Git summary reference lookup failed', error)
   }
-  return { commits, more: tokens.length > size * 3 + 1, cursor: { skip: skip + commits.length, frontier } }
+  // 用已有的第 size + 1 条记录确定分页接缝，不消费它，也不下发消息正文。
+  const nextHash = tokens[size * 3]
+  const nextCommit = nextHash ? { hash: objectId(nextHash), current: nextHash === head } : undefined
+  return { commits, more: !!nextCommit, ...(nextCommit && { nextCommit }), cursor: { skip: skip + commits.length, frontier } }
 }
 
 /** 两条路径共用第一父提交和浅克隆判断；浅边界不能当作根提交统计。 */

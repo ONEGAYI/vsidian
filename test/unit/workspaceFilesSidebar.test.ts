@@ -720,9 +720,12 @@ it('真实历史：当前提交在第二页时可定位，关闭重开后按提�
     const graph = () => client.snapshot()?.scm?.graph
     client.request({ kind:'workspaceFiles.scm', action:'git' })
     await vi.waitFor(() => expect(graph()?.commits).toHaveLength(80))
+    expect(graph()?.upstreamHash).toBe(id('main'))
+    expect(graph()?.nextCommit).toEqual({ hash: id('main~80'), current: false })
     const info = client.snapshot()!.scm!.repos[0]
     client.request({ kind:'workspaceFiles.scm',action:'locate',repo:info.id,revision:info.revision })
     await vi.waitFor(() => expect(graph()?.restore?.hash).toBe(head))
+    expect(graph()?.nextCommit).toBeUndefined()
     expect(graph()?.commits.some(c => c.current)).toBe(true)
     client.request({kind:'workspaceFiles.scm',action:'scroll',top:10,bottom:2165,anchor:{repo:info.id,hash:other,offset:5}})
     client.request({kind:'workspaceFiles.scm', action:'files'})
