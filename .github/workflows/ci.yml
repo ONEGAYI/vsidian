@@ -1,51 +1,12 @@
-# CI：push(main)、PR 与手动触发的持续集成。
-# unit 跑构建、类型检查与单元契约测试；integration 在 xvfb 虚拟显示下经
-# @vscode/test-electron 以真实 VSCode 1.82.3 宿主（#255 承诺下界）跑集成
-# 套件；四个 runner 按历史耗时分摊 core、每个 runner 仍只启动一个宿主；第五组
-# 独立运行敏感用例。浏览器 core 由两个 Playwright Chromium runner 分摊。
-# 直接安装 VS Code 宿主系统库的作业固定 Ubuntu 24.04，避免 ubuntu-latest
-# 切换发行版后，已验证的 apt 包名无法解析，导致真宿主测试尚未启动就中止。
-# job 名 unit / integration 同时是 main 分支保护的必需状态检查。
-# integration_shard 为矩阵 job，integration 汇总四片并保留稳定检查名；
-# 改名、增删必需检查前需同步分支保护规则，否则保护会因找不到检查而挂起。
-# integration-sensitive 不加入 integration 的 needs，也不吞退出码：第五组
-# 失败仍显示红灯并留报告，但不阻断现有必需检查。名单及退出条件见
-# docs/specs/integration-test-groups.md（2026-10-01 用户授权）。
-# browser 暂未纳入必需检查（2026-09 核查保护规则仅含 unit / integration）：
-# 其失败不阻塞合并但会在 PR 状态区显示；是否升为必需由维护者视其稳定性决定，
-# 升级前无需改本文件，仅在仓库设置中加入 browser 上下文。
-# browser 汇总两个 browser_shard（全量减敏感名单），browser-sensitive
-# 独立跑敏感名单（2026-10-14 建制，#272 抖动族
-# 在 browser 的在册未归因套件）；后者不加入任何 needs、不吞退出码——失败
-# 保留红灯与报告，不阻断必需检查。名单单一事实源在 test/browser/groups.mjs，
-# 维护口径与移入/移出条件见 docs/specs/integration-test-groups.md
-# 「浏览器测试分组」节；未归因跟踪在 #446。
-# style-contract（#135）为历史 CSS 契约兼容检查（#134 检查器的 CI 接线），
-# 与 unit / integration 同为合并必需检查候选：job 名即 required status check
-# 的 context 名（稳定、独立可查）。2026-09-27 实读远端保护规则仅含
-# unit / integration——把 style-contract 加入必需名单需仓库 admin 权限与
-# 用户授权，操作步骤见 docs/specs/style-contract-gate.md；名单更新前，
-# 其失败只显示在 PR 状态区，不阻塞合并（不得表述为已阻止合并）。
-# addon-api-contract（#363 T14）为附加组件公开 API 契约门禁（checkAddonApiCompat
-# 的 CI 接线），与 style-contract 同序同型：可信基线复验先于契约检查
-# （--verify-baseline 从 git 对象复验 bootstrap 基线锚点 abcbfdd7——候选
-# 篡改基线在契约检查之前即失败）。bootstrap 基线锚定的是集成分支提交
-# （非发行 tag）：合并采用 merge commit（非 squash），fetch-depth: 0 下对象
-# 恒可达。远端必需检查**待授权未配置**——操作步骤与诚实边界见
-# docs/specs/addons-api-gate.md，配置前其失败不阻塞合并。报告无论成败均
-# 上传（if: always()，名称带 attempt 号防 rerun 覆盖）。
-# 步骤序是防线核心（先证检查器可信，再信检查结果）：
-#   1. --verify-baseline 从 git 对象（v0.4.0 tag 固定 SHA）复验候选基线
-#      文件——候选篡改历史基线在契约检查之前即失败；
-#   2. 打印检查器/基线/工作流文件相对 PR 基点的变更统计到 step summary，
-#      变更本身不失败，但使「检查器/基线变更须独立说明审查」（AGENTS 硬
-#      约定）在 PR Summary 可见；
-#   3. 全量契约检查（基线比较 + 指南一致性 + 期限与发布记录三源交叉）。
-# 报告无论成败均上传（if: always()，沿用 browser job 报告上传先例）。
-# 纯文本文档豁免（2026-10-24 用户授权）：changes 探测 job 判定变更集是否
-# 仅含纯文本文档（**/*.md、**/*.txt，扩展名集合在该 job 内维护）——是则
-# 全部检查 job 跳过（skipped 满足必需检查，不挂起保护规则）；探测自身
-# fail-open，任何异常一律照常跑全量，不产生「探测失败→检查全跳」的绕过面。
+# CI：main 推送和 PR 均先运行 changes，避免入口路径过滤截断变更集或阻塞必需检查。
+# scripts/ciChanges.mjs 对所有文件取并集：契约文档只跑对应门禁，测试变更按域选取重任务，
+# 共享夹具、共享宿主和未知路径全跑。手动运行、基点缺失、空 diff、探测失败或缺少任一输出也全跑。
+# main 必需检查名固定为 unit / integration / style-contract。unit 汇总两片，integration
+# 汇总按耗时划分的四片 core；browser 汇总两片 core 及独立的万行计时。
+# 集成和浏览器敏感组独立留红、保留报告，不参与汇总。详见 docs/specs/integration-test-groups.md。
+# 真宿主固定 VS Code 1.82.3 与 Ubuntu 24.04，避免系统库包名随 ubuntu-latest 漂移。
+# 两项契约先从 git 对象复验基线，再展示门禁改动、执行全量检查并保留报告；
+# 保护配置与边界见 docs/specs/style-contract-gate.md、docs/specs/addons-api-gate.md。
 name: CI
 
 on:
@@ -54,76 +15,56 @@ on:
   pull_request:
   workflow_dispatch:
 
+# 关闭 PR 时 cleanup-cache.yml 以同组名取消此处的自动运行；手动运行单独分组。
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # 纯文本文档豁免探测：仅当「变更集非空且全部文件落在豁免扩展名内」才
-  # 输出 docs-only=true。豁免扩展名：**/*.md、**/*.txt。fail-open：手动
-  # 触发、基点不可得（before 全零的新建分支首推）、git diff 异常、空 diff
-  # 一律 false（照常全量）——豁免必须确证，不得推断。下游各 job 的 if 用
-  # always() && (探测非 success || 未豁免)：探测 job 自身失败时检查照常
-  # 执行，宁可多跑一轮也不静默放行。
   changes:
     name: changes
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      docs-only: ${{ steps.probe.outputs.docs-only }}
+      run-unit: ${{ steps.probe.outputs.run-unit }}
+      run-style-contract: ${{ steps.probe.outputs.run-style-contract }}
+      run-addon-api-contract: ${{ steps.probe.outputs.run-addon-api-contract }}
+      run-integration: ${{ steps.probe.outputs.run-integration }}
+      run-browser: ${{ steps.probe.outputs.run-browser }}
+      run-text-appearance: ${{ steps.probe.outputs.run-text-appearance }}
     steps:
       - uses: actions/checkout@v5
         with:
-          # 需要基点对象：PR 的 origin/<base> 与 push 的 event.before
           fetch-depth: 0
-      - name: 探测变更集是否仅含纯文本文档
+      - name: 按变更路径选择检查
         id: probe
-        shell: bash
-        run: |
-          verdict=false
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            RANGE="origin/${{ github.event.pull_request.base.ref }}...HEAD"
-          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
-            RANGE="${{ github.event.before }}..HEAD"
-          else
-            RANGE=""
-          fi
-          if [ -n "$RANGE" ]; then
-            # --no-renames：rename 检测下 --name-only 只显目标路径，
-            # 源码改名成 .md 会被误判纯文档而跳过全量（R2 vsidianPR647-002）；
-            # 关闭重命名后改名 = 旧路径删除 + 新路径新增，两侧路径都进判定
-            FILES=$(git -c core.quotepath=off diff --no-renames --name-only "$RANGE")
-            if [ -n "$FILES" ]; then
-              # 逐行判定用纯内建 case 通配，不走 grep：shell: bash 在
-              # -e -o pipefail 下「grep -v 无匹配」退出码 1 会经赋值语句
-              # 中止探测，docs-only=true 永远写不出（R1 vsidianPR647-001）
-              non_docs_found=false
-              while IFS= read -r line; do
-                case "$line" in
-                  *.md|*.txt) ;;
-                  *) non_docs_found=true; break ;;
-                esac
-              done <<EOF
-          $FILES
-          EOF
-              if [ "$non_docs_found" = false ]; then
-                verdict=true
-              fi
-            fi
-          fi
-          echo "docs-only=$verdict" >> "$GITHUB_OUTPUT"
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: node scripts/ciChanges.mjs
 
-  unit:
-    name: unit
+  # !cancelled() 允许上游失败后继续检查，但服从并发取消。分片、敏感组与汇总复用同域条件。
+  unit_shard:
+    name: unit shard ${{ matrix.shard }}/2
     runs-on: ubuntu-latest
     needs: changes
-    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.docs-only != 'true') }}
+    if: &run-unit >-
+      ${{ !cancelled() && (needs.changes.result != 'success' ||
+      needs.changes.outputs.run-unit == '' ||
+      needs.changes.outputs.run-style-contract == '' ||
+      needs.changes.outputs.run-addon-api-contract == '' ||
+      needs.changes.outputs.run-integration == '' ||
+      needs.changes.outputs.run-browser == '' ||
+      needs.changes.outputs.run-text-appearance == '' ||
+      needs.changes.outputs.run-unit != 'false') }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v5
         with:
-          # test:unit 链含 checkStyleContract 契约测试，需从 git 对象读
-          # 基线 sourceSha（75c3df7）的映射表原文做锚定复验；浅克隆缺对象
+          # 契约测试需要基线锚点的原文和历史标签；两片都使用导出子模块。
           fetch-depth: 0
           fetch-tags: true
           submodules: true
@@ -138,16 +79,50 @@ jobs:
         run: |
           npm ci
           npm run setup:markdown-export
-      - name: 构建与类型检查
-        run: npm run compile
-      - name: 单元测试
-        run: npm run test:unit
+      # 测试清单变化可能改变分片归属，两片都要为依赖 out/ 的契约测试准备完整产物。
+      - name: 生成资源并构建
+        run: npm run compile:build
+      - name: 恢复增量类型检查缓存
+        if: matrix.shard == 1
+        uses: actions/cache@v4
+        with:
+          path: out/.tsc.tsbuildinfo
+          key: tsc-${{ runner.os }}-${{ hashFiles('tsconfig.json', 'package-lock.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsc-${{ runner.os }}-${{ hashFiles('tsconfig.json', 'package-lock.json') }}-
+      - name: 增量类型检查
+        if: matrix.shard == 1
+        run: npx --no-install tsc --noEmit --incremental --tsBuildInfoFile out/.tsc.tsbuildinfo
+      - name: Vitest 分片
+        run: npx --no-install vitest run --shard=${{ matrix.shard }}/2
+      - name: Node 契约测试
+        if: matrix.shard == 2
+        run: npm run test:unit:node
+
+  unit:
+    name: unit
+    runs-on: ubuntu-latest
+    needs: [changes, unit_shard]
+    if: *run-unit
+    steps:
+      - name: 核验全部单元测试分片通过
+        env:
+          SHARD_RESULT: ${{ needs.unit_shard.result }}
+        run: test "$SHARD_RESULT" = success
 
   style-contract:
     name: style-contract
     runs-on: ubuntu-latest
     needs: changes
-    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.docs-only != 'true') }}
+    if: >-
+      ${{ !cancelled() && (needs.changes.result != 'success' ||
+      needs.changes.outputs.run-unit == '' ||
+      needs.changes.outputs.run-style-contract == '' ||
+      needs.changes.outputs.run-addon-api-contract == '' ||
+      needs.changes.outputs.run-integration == '' ||
+      needs.changes.outputs.run-browser == '' ||
+      needs.changes.outputs.run-text-appearance == '' ||
+      needs.changes.outputs.run-style-contract != 'false') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
@@ -179,7 +154,7 @@ jobs:
             echo "对比基点：\`$BASE\`（push(main) 时即 HEAD，diff 恒为空）"
             echo '```diff'
             git diff --stat "$BASE"...HEAD -- \
-              scripts/checkStyleContract.mjs scripts/styleContractCheck.mjs \
+              scripts/checkStyleContract.mjs scripts/styleContractCheck.mjs scripts/ciChanges.mjs \
               test/style-contract/ .github/workflows/ci.yml .github/workflows/release.yml
             echo '```'
             echo '以上文件若出现在本 PR 的变更中，须在 PR 描述独立列出理由与保护效果（AGENTS「公开样式契约」）。'
@@ -202,7 +177,15 @@ jobs:
     name: addon-api-contract
     runs-on: ubuntu-latest
     needs: changes
-    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.docs-only != 'true') }}
+    if: >-
+      ${{ !cancelled() && (needs.changes.result != 'success' ||
+      needs.changes.outputs.run-unit == '' ||
+      needs.changes.outputs.run-style-contract == '' ||
+      needs.changes.outputs.run-addon-api-contract == '' ||
+      needs.changes.outputs.run-integration == '' ||
+      needs.changes.outputs.run-browser == '' ||
+      needs.changes.outputs.run-text-appearance == '' ||
+      needs.changes.outputs.run-addon-api-contract != 'false') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
@@ -234,7 +217,7 @@ jobs:
             echo "对比基点：\`$BASE\`（push(main) 时即 HEAD，diff 恒为空）"
             echo '```diff'
             git diff --stat "$BASE"...HEAD -- \
-              scripts/checkAddonApiCompat.mjs scripts/addonApiCompatCheck.mjs \
+              scripts/checkAddonApiCompat.mjs scripts/addonApiCompatCheck.mjs scripts/ciChanges.mjs \
               scripts/genAddonApiRef.mjs src/shared/addonApiCatalog.ts \
               test/addon-api/ docs/addons/ .github/workflows/ci.yml
             echo '```'
@@ -258,7 +241,15 @@ jobs:
     name: integration shard ${{ matrix.shard }}/4
     runs-on: ubuntu-24.04
     needs: changes
-    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.docs-only != 'true') }}
+    if: &run-integration >-
+      ${{ !cancelled() && (needs.changes.result != 'success' ||
+      needs.changes.outputs.run-unit == '' ||
+      needs.changes.outputs.run-style-contract == '' ||
+      needs.changes.outputs.run-addon-api-contract == '' ||
+      needs.changes.outputs.run-integration == '' ||
+      needs.changes.outputs.run-browser == '' ||
+      needs.changes.outputs.run-text-appearance == '' ||
+      needs.changes.outputs.run-integration != 'false') }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -289,6 +280,13 @@ jobs:
           # ubuntu 24.04 起 ALSA/GTK/ATK 库迁入 *t64 实体包，旧名只剩虚包无法安装
           "${apt[@]}" install -y xvfb libnss3 libatk-bridge2.0-0t64 libdrm2 \
             libxkbcommon0 libgbm1 libasound2t64 libgtk-3-0t64 libsecret-1-0 libxkbfile1
+      # 仅复用下载目录，排除同级的报告、便携用户目录及扩展。
+      - &cache-vscode-host
+        name: 缓存 VS Code 1.82.3 测试宿主
+        uses: actions/cache@v4
+        with:
+          path: .vscode-test/vscode-linux-x64-1.82.3
+          key: vscode-host-linux-x64-1.82.3
       - name: 集成测试（真实 1.82.3 宿主）
         # 宿主的 15 分钟计时不含构建和下载。整步另设上限，避免占满 30 分钟作业、来不及上传报告。
         timeout-minutes: 20
@@ -309,7 +307,7 @@ jobs:
     name: integration-sensitive
     runs-on: ubuntu-24.04
     needs: changes
-    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.docs-only != 'true') }}
+    if: *run-integration
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -328,6 +326,7 @@ jobs:
           npm run setup:markdown-export
       - name: 安装 VSCode 宿主所需系统库
         run: *install-host-libs
+      - *cache-vscode-host
       - name: 第五组敏感用例（真实 1.82.3 宿主）
         timeout-minutes: 10
         env:
@@ -347,7 +346,7 @@ jobs:
     needs: [changes, integration_shard]
     # 豁免时本 job 与分片一并跳过（skipped 满足必需检查）；其余情况维持
     # 既有语义：无论分片成败都执行并显式核验，保留必需检查的失败可见性
-    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.docs-only != 'true') }}
+    if: *run-integration
     steps:
       - name: 核验全部集成测试分片通过
         env:
@@ -358,7 +357,15 @@ jobs:
     name: browser core ${{ matrix.shard }}/2
     runs-on: ubuntu-latest
     needs: changes
-    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.docs-only != 'true') }}
+    if: &run-browser >-
+      ${{ !cancelled() && (needs.changes.result != 'success' ||
+      needs.changes.outputs.run-unit == '' ||
+      needs.changes.outputs.run-style-contract == '' ||
+      needs.changes.outputs.run-addon-api-contract == '' ||
+      needs.changes.outputs.run-integration == '' ||
+      needs.changes.outputs.run-browser == '' ||
+      needs.changes.outputs.run-text-appearance == '' ||
+      needs.changes.outputs.run-browser != 'false') }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -399,7 +406,7 @@ jobs:
     name: browser minimap typing
     runs-on: ubuntu-latest
     needs: changes
-    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.docs-only != 'true') }}
+    if: *run-browser
     timeout-minutes: 15
     # 万行计时包含编辑器输入与两次 rAF，不能与 core 的其它 Chromium worker 共用 runner。
     container:
@@ -433,7 +440,7 @@ jobs:
     name: browser
     runs-on: ubuntu-latest
     needs: [changes, browser_shard, browser_minimap_perf]
-    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.docs-only != 'true') }}
+    if: *run-browser
     steps:
       - name: 核验浏览器 core 分片和万行键入计时均通过
         env:
@@ -450,7 +457,7 @@ jobs:
     name: browser-sensitive
     runs-on: ubuntu-latest
     needs: changes
-    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.docs-only != 'true') }}
+    if: *run-browser
     timeout-minutes: 15
     container:
       image: mcr.microsoft.com/playwright:v1.62.1-noble@sha256:dcc5531e97840b9b5e794f2814476b21571c5124a3fca2267d73041f56e7580e
@@ -495,7 +502,15 @@ jobs:
     name: text-appearance
     runs-on: ubuntu-24.04
     needs: changes
-    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.docs-only != 'true') }}
+    if: >-
+      ${{ !cancelled() && (needs.changes.result != 'success' ||
+      needs.changes.outputs.run-unit == '' ||
+      needs.changes.outputs.run-style-contract == '' ||
+      needs.changes.outputs.run-addon-api-contract == '' ||
+      needs.changes.outputs.run-integration == '' ||
+      needs.changes.outputs.run-browser == '' ||
+      needs.changes.outputs.run-text-appearance == '' ||
+      needs.changes.outputs.run-text-appearance != 'false') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -514,6 +529,7 @@ jobs:
           npm run setup:markdown-export
       - name: 安装 VSCode 宿主所需系统库
         run: *install-host-libs
+      - *cache-vscode-host
       - name: 真宿主文本外观对照（1.82.3，内置扩展在场）
         run: xvfb-run -a npm run test:text-appearance
       - name: 保存对照报告

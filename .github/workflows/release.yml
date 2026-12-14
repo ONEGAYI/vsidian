@@ -25,6 +25,11 @@ on:
         description: '要发布到 Marketplace 的 Release 标签（如 v0.1.0）'
         required: true
 
+# 推送标签与手动补发共用同一把锁，不能取消正在发布的版本。
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   release:
     name: release

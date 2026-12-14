@@ -470,6 +470,12 @@ it('CI 分开运行四个强制分片和第五组，敏感失败不被汇总或�
   expect(coreRun['timeout-minutes']).toBeLessThan(jobs.integration_shard['timeout-minutes'])
   expect(coreRun['continue-on-error']).toBeUndefined()
   expect(jobs.integration.needs).toEqual(['changes', 'integration_shard'])
+  expect(jobs.integration.name).toBe('integration')
+  expect(jobs.integration.steps[0].env.SHARD_RESULT).toBe('${{ needs.integration_shard.result }}')
+  expect(jobs.integration.steps[0].run).toBe('test "$SHARD_RESULT" = success')
+  const missing = Object.keys(jobs.changes.outputs).map(key => "needs.changes.outputs." + key + " == ''").join(' || ')
+  expect(jobs.integration.if).toBe("${{ !cancelled() && (needs.changes.result != 'success' || "
+    + missing + " || needs.changes.outputs.run-integration != 'false') }}")
   const sensitive = jobs['integration-sensitive']
   expect(sensitive).toBeDefined()
   const sensitiveRun = sensitive.steps.find((step: { run?: string }) => step.run === 'xvfb-run -a npm run test:integration')
@@ -479,6 +485,8 @@ it('CI 分开运行四个强制分片和第五组，敏感失败不被汇总或�
   expect(sensitive['continue-on-error']).toBeUndefined()
   expect(sensitiveRun['continue-on-error']).toBeUndefined()
   for (const job of [jobs.integration_shard, sensitive]) {
+    expect(job.needs).toBe('changes')
+    expect(job.if).toBe(jobs.integration.if)
     const upload = job.steps.find((step: { uses?: string }) => step.uses === 'actions/upload-artifact@v4')
     expect(upload.if).toBe('${{ always() }}')
     expect(upload.with.name).toContain('github.run_attempt')
