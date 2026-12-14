@@ -14,30 +14,33 @@ import type { ExecutionResult } from '../shared/rendererExecution'
  *  只为原来的引用重开宿主确认的 URI；重开后的版本号可能从头计数，故还须核对正文。 */
 export function rendererDocument<T extends {
   uri: { toString(): string }; version: number; isClosed: boolean; getText(): string
-}>(initial: T, version: number, retained: () => boolean, open?: (doc: T) => PromiseLike<T>) {
+}>(initial: T, version: number | (() => number | undefined), retained: () => boolean, open?: (doc: T) => PromiseLike<T>) {
   let document = initial
-  const current = () => !document.isClosed && document.version === version && retained()
+  const expected = typeof version === 'number' ? () => version : version
+  const current = () => !document.isClosed && retained() && document.version === expected()
   if (!open) return { current }
   return { current, reopen: async () => {
     const old = document
-    if (!old.isClosed || old.version !== version || !retained()) return
+    if (!old.isClosed || !retained() || old.version !== expected()) return
     let fresh: T
     try {
       fresh = await open(old)
     } catch {
       return // 文件已删除或暂不可访问，旧模型保持失效。
     }
-    if (old === document && !fresh.isClosed && fresh.version === version &&
+    if (old === document && !fresh.isClosed && fresh.version === expected() &&
         fresh.uri.toString() === old.uri.toString() && retained() && fresh.getText() === old.getText()) {
       document = fresh
     }
   } }
 }
 
+export type BoundRendererOrigin = RendererOrigin & { dispose?(): void }
+
 interface Lease {
   binding: RendererBinding
   token: string
-  origin?: RendererOrigin
+  origin?: BoundRendererOrigin
   requests: Map<string, PermissionRequest>
   reads: Map<string, RendererDependency>
   watches: Map<number, { dispose(): void }>
@@ -57,7 +60,7 @@ export class RendererSourceHost {
   constructor(
     private readonly references: RendererReferences,
     private readonly permissions: PermissionService,
-    private readonly resolve: (binding: RendererBinding) => Promise<RendererOrigin | undefined>,
+    private readonly resolve: (binding: RendererBinding, invalidate: () => void) => Promise<BoundRendererOrigin | undefined>,
     private readonly send: (reply: RendererReply) => void,
     readonly dependencies = new RendererDependencies(),
     private readonly execution?: Pick<RendererExecution, 'handle'>,
@@ -107,6 +110,7 @@ export class RendererSourceHost {
     this.leases.delete(id)
     this.stopMonitoring(id)
     lease.stop?.()
+    lease.origin?.dispose?.()
     for (const watch of lease.watches.values()) watch.dispose()
     for (const run of lease.runs.values()) run.abort()
   }
@@ -120,8 +124,14 @@ export class RendererSourceHost {
     const lease: Lease = { binding, token: randomUUID(), requests: new Map(), requesting: 0,
       reads: new Map(), watches: new Map(), runs: new Map() }
     this.leases.set(id, lease)
-    const origin = await this.resolve(binding).catch(() => undefined)
-    if (this.leases.get(id) !== lease) return
+    const invalidate = () => {
+      if (this.leases.get(id) !== lease) return
+      this.release(id)
+      this.send({ kind: 'rendererSource.invalidate', id })
+    }
+    const origin = await this.resolve(binding, invalidate).catch(() => undefined)
+    if (this.leases.get(id) !== lease) return origin?.dispose?.()
+    lease.origin = origin
     if (origin && !origin.current() && origin.reopen) {
       await origin.reopen()
       if (this.leases.get(id) !== lease) return
@@ -141,8 +151,7 @@ export class RendererSourceHost {
       // 新增授权刷新其他在场挂载；申请者自行消费本次结果，撤销则无条件收回。
       if (!change.revoked && lease.requesting > 0) return
       if (![...lease.requests.values()].some(change.affects)) return
-      this.release(id)
-      this.send({ kind: 'rendererSource.invalidate', id })
+      invalidate()
     })
     const partition = this.permissions.cachePartition(addonPermissionConsumer(origin.addonId), origin.source)
     this.send({ kind: 'rendererSource.bound', id, token: lease.token, partition, ...(this.probe && { remote: true }) })

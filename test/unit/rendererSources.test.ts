@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { EditorView } from '@codemirror/view'
 import { RendererSources, type RendererFrame } from '../../src/webview/rendererSources'
+import { extractFenceSpansFromText } from '../../src/shared/markdownDoc'
 import type { RendererRequest } from '../../src/shared/rendererReferences'
 
 describe('#796 公开页面来源是绑定原对象、组件、代次与本次实例的能力', () => {
@@ -64,6 +65,80 @@ describe('#796 公开页面来源是绑定原对象、组件、代次与本次�
     expect(await sdk.read(source, './file')).toEqual({ status: 'expired' })
     expect(outbound).toHaveLength(0)
     lease.release()
+  })
+  it('Live 同码围栏按挂点跟随输入，复用读回和最新行映射；取图快照、改码和撤权不跟随', async () => {
+    const out: RendererRequest[] = []
+    const bridge = new RendererSources(m => out.push(m))
+    const refs = bridge.forAddon('foo', 2, () => true)
+    const el = document.body.appendChild(document.createElement('div'))
+    const view = { dispatch: vi.fn(), focus: vi.fn() } as unknown as EditorView
+    const block = '~~~chart\nabc\n~~~\n'
+    let doc = block + block, pos = block.length, version = 1, pending = false
+    const text = vi.fn(() => doc)
+    const frame: RendererFrame = () => {
+      const base = version
+      return { view, version, text, position: () => pos, target: { kind: 'main' },
+        current: () => base === version && !pending, liveFences: extractFenceSpansFromText(doc) }
+    }
+    const invalidate = vi.fn()
+    const lease = bridge.create('foo/bar', 2, 'chart', 'abc', 'live', frame, el, () => true, invalidate)
+    const snapshot = bridge.create('foo/bar', 2, 'chart', 'abc', 'live', frame, undefined, () => true, vi.fn())
+    const id = lease.source.id
+    const read = refs.read(lease.source, 'data')
+    await vi.waitFor(() => expect(out[0]).toMatchObject({ kind: 'rendererSource.bind',
+      binding: { liveMount: true, version: 1, from: pos } }))
+    bridge.receive({ kind: 'rendererSource.bound', id, token: 'ok' })
+    await vi.waitFor(() => expect(out[1]?.kind).toBe('rendererSource.access'))
+    pending = true
+    doc = '甲\n' + doc
+    pos += 2
+    bridge.receive({ kind: 'rendererSource.result', id, reqId: 1, result: { status: 'allowed', data: 'QQ==' } })
+    expect(await read).toMatchObject({ status: 'allowed' })
+    pending = false
+    version++
+    bridge.settled(view)
+    await Promise.resolve()
+    expect(invalidate).not.toHaveBeenCalled()
+    expect(snapshot.current()).toBe(false)
+    const click = { isTrusted: true, type: 'click', composedPath: () => [el] } as unknown as Event
+    bridge.capture(click)
+    expect(lease.revealLine!(1, click)).toBe(true)
+    expect(view.dispatch).toHaveBeenCalledWith({ selection: { anchor: doc.lastIndexOf('abc') }, scrollIntoView: true })
+    expect(text).not.toHaveBeenCalled()
+    doc = doc.slice(0, pos) + block.replace('abc', 'def')
+    version++
+    expect(lease.current()).toBe(false)
+    bridge.receive({ kind: 'rendererSource.invalidate', id })
+    expect(invalidate).toHaveBeenCalledOnce()
+    expect(out.map(m => m.kind)).toEqual(['rendererSource.bind', 'rendererSource.access', 'rendererSource.release'])
+    snapshot.release()
+    el.remove()
+  })
+  it('未保存笔记的本地图形可保留，首次绑定过期则在输入落定后重试', async () => {
+    const view = {} as EditorView
+    const el = document.body.appendChild(document.createElement('div'))
+    const doc = '~~~chart\nx\n~~~'
+    for (const reason of ['no-source', 'expired'] as const) {
+      let version = 1
+      const bridge = new RendererSources(m => {
+        if (m.kind === 'rendererSource.bind') bridge.receive({ kind: 'rendererSource.bound', id: m.id, reason })
+      })
+      const frame: RendererFrame = () => {
+        const base = version
+        return { view, version, current: () => version === base, text: () => doc, target: { kind: 'main' },
+          liveFences: extractFenceSpansFromText(doc), position: () => 0 }
+      }
+      const invalidate = vi.fn()
+      const lease = bridge.create('foo/bar', 2, 'chart', 'x', 'live', frame, el, () => true, invalidate)
+      const refs = bridge.forAddon('foo', 2, () => true)
+      expect(await refs.cachePartition!(lease.source)).toBeUndefined()
+      version++
+      bridge.settled(view)
+      await Promise.resolve()
+      expect(invalidate).toHaveBeenCalledTimes(reason === 'no-source' ? 0 : 1)
+      lease.release()
+    }
+    el.remove()
   })
   it('读和查询复用同一来源；迟到结果不能交付，释放通知一次且旧句柄不复活', async () => {
     const { outbound, bridge, lease, sdk, expire } = fixture()

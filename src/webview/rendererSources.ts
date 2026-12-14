@@ -1,6 +1,6 @@
 import type { EditorView } from '@codemirror/view'
 import { extractFenceSpansFromText } from '../shared/markdownDoc'
-import { fenceCopyCode } from '../shared/mermaid'
+import { fenceCopyCode, type FenceSpan } from '../shared/mermaid'
 import { mapContentOffsetToDoc } from '../shared/math'
 import type { AddonRendererMode, AddonRendererMountContext } from '../shared/addonRenderers'
 import type { AddonRendererExecution, ExecutionCommand, ExecutionResult } from '../shared/rendererExecution'
@@ -18,6 +18,8 @@ export type RendererFrame = () => {
   text(): string
   position?(): number
   view?: EditorView
+  /** Live 视图已维护的增量围栏表。只用于在场的原挂点，不给取图快照续期。 */
+  liveFences?: readonly FenceSpan[]
   /** 不可变的 CM 文档或一次装载的引用正文，允许同一版本共享位置索引。 */
   revision?: object
 } | undefined
@@ -104,7 +106,7 @@ function encode(bytes: Uint8Array) {
 }
 
 export class RendererSources {
-  private readonly fences = new WeakMap<object, ReturnType<typeof extractFenceSpansFromText>>()
+  private readonly fences = new WeakMap<object, readonly FenceSpan[]>()
   private readonly page = crypto.getRandomValues(new Uint32Array(4)).join('-')
   private readonly active = new Map<string, ActiveSource>()
   private readonly monitored = new Set<ActiveSource>()
@@ -292,25 +294,42 @@ export class RendererSources {
   ): SourceLease {
     const id = this.page + ':' + ++this.seq
     const addonId = providerId.slice(0, providerId.indexOf('/'))
-    const snapshot = frame()
-    const fence = (exact: boolean) => {
-      if (!snapshot) return
-      let index = snapshot.revision && this.fences.get(snapshot.revision)
+    let snapshot = frame()
+    const view = snapshot?.view
+    const liveMount = !!(container && mode === 'live' && view && snapshot?.position && snapshot.liveFences)
+    const fence = (exact: boolean, at = snapshot) => {
+      if (!at) return
+      let index = liveMount ? at.liveFences : at.revision && this.fences.get(at.revision)
       if (!index) {
-        index = extractFenceSpansFromText(snapshot.text())
-        if (snapshot.revision) this.fences.set(snapshot.revision, index)
+        index = extractFenceSpansFromText(at.text())
+        if (at.revision) this.fences.set(at.revision, index)
       }
       let position: number | undefined
-      try { position = snapshot.position?.() } catch { return }
-      const spans = index.filter(span => span.info.trim() === language && fenceCopyCode(span) === code)
-      return spans.find(s => s.from === position) ?? (!exact && spans.length === 1 ? spans[0] : undefined)
+      try { position = at.position?.() } catch { return }
+      const matches = (span: FenceSpan) => span.info.trim() === language && fenceCopyCode(span) === code
+      const found = index.find(s => s.from + (liveMount ? s.openMarkOffset ?? 0 : 0) === position && matches(s))
+      if (found || exact) return found
+      const spans = index.filter(matches)
+      return spans.length === 1 ? spans[0] : undefined
     }
     let binding: Promise<Extract<RendererReply, { kind: 'rendererSource.bound' }>> | undefined
+    let retryOnSettle = false
+    let localOnly = false
+    const currentFrame = () => {
+      if (retryOnSettle) return false
+      if (!snapshot || snapshot.current()) return true
+      // 首次绑定需要已确认的版本；已有凭据的挂载在输入期间仍能接收依赖通知和在途结果。
+      if (!liveMount || (binding && !record.token && !localOnly)) return false
+      const next = frame()
+      if (!next?.liveFences || next.view !== view || (!binding && !next.current()) || !fence(true, next)) return false
+      snapshot = next
+      return true
+    }
     const record: ActiveSource = {
-      source: Object.freeze({ id }), addonId, generation, container, view: snapshot?.view, listeners: new Map(), pending: new Map(),
+      source: Object.freeze({ id }), addonId, generation, container, view, listeners: new Map(), pending: new Map(),
       watches: new Map(), visible: true, executions: new Map(),
       current: () => this.active.get(id) === record && owner() &&
-        (!container || container.isConnected) && (!snapshot || snapshot.current()),
+        (!container || container.isConnected) && currentFrame(),
       release: () => {
         if (!this.active.delete(id)) return
         this.stopMonitoring(record)
@@ -334,15 +353,25 @@ export class RendererSources {
         // CM 与阅读视口在 mount 返回后才把节点放入文档、设定实时位置。
         await Promise.resolve()
         if (!snapshot) return { reason: 'no-source' }
-        if (!record.current()) return { reason: 'expired' }
+        if (!record.current()) {
+          if (liveMount && !binding) retryOnSettle = true
+          return { reason: 'expired' }
+        }
         if (!binding) {
-          const span = fence(false)
+          const span = fence(liveMount)
           if (!span) return { reason: 'expired' }
           const info: RendererBinding = { addonId, generation, providerId, language, code, mode,
-            target: snapshot.target, version: snapshot.version, from: span.from }
+            target: snapshot.target, version: snapshot.version, from: span.from, ...(liveMount && { liveMount }) }
           const request = { kind: 'rendererSource.bind', id, binding: info } as const
           if (!isRendererRequest(request)) return { reason: 'denied' }
-          binding = new Promise(resolve => { record.bound = resolve; this.send(request) })
+          binding = new Promise(resolve => {
+            record.bound = reply => {
+              // 未保存的笔记可就地绘图，但没有宿主凭据；不同于绑定期间版本已过期。
+              localOnly = reply.reason === 'no-source'
+              resolve(reply)
+            }
+            this.send(request)
+          })
         }
         return binding
       },
@@ -355,8 +384,7 @@ export class RendererSources {
         return new Promise(resolve => { record.pending.set(reqId, resolve); this.send(request) })
       },
     }
-    const view = snapshot?.view
-    if (view && snapshot.position && container && mode === 'live') {
+    if (view && snapshot?.position && container && mode === 'live') {
       record.revealLine = (line, event) => {
         if (!Number.isSafeInteger(line) || line < 1 || !record.current() || view.composing || !this.consume(record, event)) return false
         // 只能移动挂点所属视图的光标；不能猜测挂点或将越界行钳到闭围栏。

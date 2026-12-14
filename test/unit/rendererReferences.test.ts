@@ -204,13 +204,15 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
   })
   it('宿主签发的凭据只给该组件、该代次和挂载；退场、撤销、迟到审批失效', async () => {
     const replies: RendererReply[] = []
-    const host = new RendererSourceHost(service, permissions, async () => origin(), reply => replies.push(reply))
+    const dispose = vi.fn()
+    const host = new RendererSourceHost(service, permissions, async () => ({ ...origin(), dispose }), reply => replies.push(reply))
     const binding: RendererBinding = {
       addonId: 'one.graph', providerId: 'one.graph/id', generation: 2, mode: 'reading', language: 'chart',
       code: 'same.csv', from: 4, version: 1, target: { kind: 'reading', occurrence: 'B' },
     }
     const bind = { kind: 'rendererSource.bind', id: 'mount', binding } as const
     expect(isWebviewToHost(bind)).toBe(true)
+    expect(isWebviewToHost({ ...bind, binding: { ...binding, liveMount: true } })).toBe(false)
     expect(isWebviewToHost({ ...bind, binding: { ...binding, target: { kind: 'reading', path: source } } })).toBe(false)
     await host.handle(bind)
     const bound = replies.pop()
@@ -229,12 +231,36 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
     expect(replies.pop()).toMatchObject({ result: { status: 'allowed' } })
     await permissions.revoke(permissions.list()[0]!.id)
     expect(replies.pop()).toEqual({ kind: 'rendererSource.invalidate', id: 'mount' })
+    expect(dispose).toHaveBeenCalledOnce()
     await host.handle(read)
     expect(replies.pop()).toMatchObject({ result: { status: 'expired' } })
     const pending = host.handle(bind)
     await host.handle({ kind: 'rendererSource.release', id: 'mount' })
     await pending
     expect(replies).toHaveLength(0)
+    host.clear()
+    expect(dispose).toHaveBeenCalledTimes(2)
+  })
+
+  it('外部替换使跟踪区间断开时通知页面；旧挂点的迟到通知不影响新挂点', async () => {
+    const replies: RendererReply[] = []
+    const lost: (() => void)[] = []
+    const host = new RendererSourceHost(service, permissions, async (_binding, invalidate) => {
+      lost.push(invalidate)
+      return origin()
+    }, reply => replies.push(reply))
+    const bind = { kind: 'rendererSource.bind', id: 'live', binding: {
+      addonId: 'one.graph', providerId: 'one.graph/id', generation: 1, mode: 'live', liveMount: true,
+      language: 'chart', code: 'same.csv', from: 0, version: 1, target: { kind: 'main' },
+    } } as const
+    await host.handle(bind)
+    lost[0]!()
+    await Promise.resolve()
+    expect(replies.pop()).toEqual({ kind: 'rendererSource.invalidate', id: 'live' })
+    await host.handle(bind)
+    lost[0]!()
+    await Promise.resolve()
+    expect(replies.pop()).toMatchObject({ kind: 'rendererSource.bound', id: 'live' })
     host.clear()
   })
 

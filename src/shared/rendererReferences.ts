@@ -49,6 +49,8 @@ export interface RendererBinding {
   from: number
   version: number
   target: RendererTarget
+  /** 只有 Live 正文挂载随原围栏移动，弹窗与取图仍固定版本。 */
+  liveMount?: true
 }
 
 export type ReferenceAction = 'query' | 'read' | 'request'
@@ -105,6 +107,7 @@ export function isRendererRequest(value: unknown): value is RendererRequest {
   if (m.kind !== 'rendererSource.bind') return false
   const b = m.binding
   return short(b?.addonId) && index(b.generation) && short(b.providerId) && short(b.language) &&
+    (b.liveMount === undefined || b.liveMount === true && b.mode === 'live') &&
     (b.mode === 'reading' || b.mode === 'live') && typeof b.code === 'string' && b.code.length <= 2_000_000 &&
     index(b.from) && index(b.version) &&
     (b.target?.kind === 'main' || b.target?.kind === 'reading' && b.mode === 'reading' && short(b.target.occurrence) ||

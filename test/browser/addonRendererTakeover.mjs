@@ -273,6 +273,29 @@ await scenario('#796 只有本次操作能申请：脚本点击和事件复用�
   await page.waitForFunction(() => document.querySelector('#request-execution')?.textContent === 'ok/denied')
 })
 
+await scenario('Live 在图前后连续输入：图片不退场，原挂载仍可请求资源；编辑围栏才释放', async page => {
+  await page.evaluate(() => window.hostRendererStep([window.installReferenceProbe()]))
+  const image = page.locator('img[alt="t09draw"]')
+  await image.evaluate(el => el.decode())
+  const original = await image.elementHandle()
+  await page.locator('.cm-content').focus()
+  let doc = DOC
+  for (const [before, text] of [[true, '甲'], [true, '乙'], [false, '丙']]) {
+    const offset = before ? doc.indexOf('\n') : doc.length
+    await page.evaluate(pos => window.focusEditorAt(pos), offset)
+    await page.keyboard.insertText(text)
+    assert.ok(await page.evaluate(() => window.settleInputs()))
+    doc = doc.slice(0, offset) + text + doc.slice(offset)
+    assert.equal(await page.evaluate(() => window.readEditor().text), doc)
+    assert.ok(await original.evaluate(el => el.isConnected && el.complete && el.naturalWidth === 96 &&
+      el.getBoundingClientRect().height > 0 && getComputedStyle(el).visibility === 'visible'), '正文输入不应清除已绘制图片')
+  }
+  await page.locator('#request-resource').click()
+  await page.waitForFunction(() => document.querySelector('#request-resource')?.textContent === 'allowed/denied')
+  await page.evaluate(pos => window.focusEditorAt(pos), doc.indexOf('hello-draw'))
+  assert.equal(await original.evaluate(el => el.isConnected), false)
+})
+
 await browser.close()
 assetServer.close()
 if (failed > 0) {

@@ -107,9 +107,8 @@ import { ImageRefreshCoordinator } from './imageRefreshCoordinator'
 import { imageTargetForRead, resolveWorkspaceImage, statImageTarget } from './workspaceImage'
 import { ImageAccessService, externalImagePath, sourceImageTargets, type ImageGrantChoice } from './imageAccess'
 import { createPermissionWiring, type PermissionWiring } from './permissionWiring'
-import type { RendererOrigin } from './rendererReferences'
 import { createRendererExecution } from './rendererExecutionWiring'
-import { rendererDocument, RendererSourceHost } from './rendererSourceHost'
+import { rendererDocument, RendererSourceHost, type BoundRendererOrigin } from './rendererSourceHost'
 import { extractFenceSpansFromText } from '../shared/markdownDoc'
 import { fenceCopyCode } from '../shared/mermaid'
 import type { RendererBinding, RendererReply } from '../shared/rendererReferences'
@@ -797,9 +796,18 @@ export function createTextEditorProvider(
   // send 把编辑通道事件包成 refEdit.push 回来源面板（白名单见 refEditPorts）。
   const refPorts = new RefEditPortRegistry()
   const rendererFences = new WeakMap<vscode.TextDocument, { version: number; spans: ReturnType<typeof extractFenceSpansFromText> }>()
+  const fencesOf = (note: vscode.TextDocument) => {
+    let cache = rendererFences.get(note)
+    if (cache?.version !== note.version) {
+      const text = new NewlineCoordinator().toLfText(note.getText())
+      cache = { version: note.version, spans: extractFenceSpansFromText(text) }
+      rendererFences.set(note, cache)
+    }
+    return cache.spans
+  }
   const rendererOrigin = async (
-    ctx: PanelRetentionHandle, binding: RendererBinding, active: () => boolean,
-  ): Promise<RendererOrigin | undefined> => {
+    ctx: PanelRetentionHandle, binding: RendererBinding, active: () => boolean, invalidate: () => void,
+  ): Promise<BoundRendererOrigin | undefined> => {
     const { target, version, from, code, language, addonId } = binding
     if (!active() || !addons?.isRendererCurrent(binding)) return
     let note = ctx.document
@@ -817,21 +825,25 @@ export function createTextEditorProvider(
       retained = () => lookup() === port && ctx.entry.session.hasHoverSourcePin(ctx.sessionId, port.fsPath, port.occurrence)
       note = entry.doc
     }
-    await sessions.get(note.uri.toString())?.session.whenEditsSettled()
+    const session = sessions.get(note.uri.toString())?.session
+    await session?.whenEditsSettled()
     const root = linkContextOf(note).rootDir
     const pinned = () => active() && retained() && addons.isRendererCurrent(binding) && linkContextOf(note).rootDir === root
     if (!pinned() || note.version !== version || (target.kind === 'main' && note.isClosed)) return
-    let cache = rendererFences.get(note)
-    if (cache?.version !== version) {
-      const text = new NewlineCoordinator().toLfText(note.getText())
-      cache = { version, spans: extractFenceSpansFromText(text) }
-      rendererFences.set(note, cache)
-    }
-    if (!cache.spans.some(span => span.from === from && span.info.trim() === language && fenceCopyCode(span) === code)) return
+    const match = (start: number) => fencesOf(note).find(span =>
+      span.from === start && span.info.trim() === language && fenceCopyCode(span) === code)
+    const span = match(from)
+    if (!span) return
     const source = !note.isUntitled && (note.uri.scheme === 'file' || note.uri.scheme === 'vscode-remote') ? note.uri.fsPath : ''
-    const guard = rendererDocument(note, version, pinned,
+    // 键入时只移动 LF 区间；实际使用凭据时再按新版本验证语法上下文，不能仅凭位置放行。
+    const range = binding.liveMount && binding.mode === 'live' ? session?.trackLfRange(from, span.to, invalidate) : undefined
+    const expected = range ? () => {
+      const anchor = range.current()
+      if (anchor && anchor.version === note.version && match(anchor.from)) return anchor.version
+    } : version
+    const guard = rendererDocument(note, expected, pinned,
       target.kind === 'main' ? undefined : old => vscode.workspace.openTextDocument(old.uri))
-    return { source, root, addonId, ...guard }
+    return { source, root, addonId, ...guard, dispose: range?.dispose }
   }
   let retentionBudgetOverride: Partial<RetentionBudgetConfig> | null = null
   const effectiveRetentionConfig = (values: SettingsPayload | undefined = settings?.service.getSnapshot()): RetentionBudgetConfig => {
@@ -4837,7 +4849,7 @@ export function createTextEditorProvider(
             case 'rendererSource.access': {
               if (!retentionHandle.pageReady) return
               retentionHandle.rendererSources ??= new RendererSourceHost(references, permissions.service,
-                binding => rendererOrigin(retentionHandle, binding, isCurrentPage),
+                (binding, invalidate) => rendererOrigin(retentionHandle, binding, isCurrentPage, invalidate),
                 reply => {
                   if (!webviewPanel.visible && reply.kind === 'rendererSource.invalidate') hiddenRendererChanges.add(reply)
                   send(reply)

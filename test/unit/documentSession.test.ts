@@ -197,6 +197,40 @@ async function readyPanel(s: ReturnType<typeof setup>, sessionId: string): Promi
   return init
 }
 
+describe('Live 图形挂点随权威文档的 LF 增量移动', () => {
+  it('前后同时编辑、换行和长时间输入都保留原围栏；删除时不借用同码邻居', async () => {
+    const block = '~~~chart\r\nx\r\n~~~'
+    const { session, doc } = setup('A\r\n' + block + '\r\n' + block)
+    const length = block.replaceAll('\r\n', '\n').length
+    const lost = vi.fn()
+    const first = session.trackLfRange(2, 2 + length, lost)
+    const second = session.trackLfRange(3 + length, 3 + 2 * length)
+    await doc.applyChanges([{ offset: doc.content.length, length: 0, text: '\r\nB' },
+      { offset: 1, length: 0, text: '甲\r\n乙' }])
+    expect(first.current()).toEqual({ version: 2, from: 5 })
+    for (let i = 0; i < 300; i++) await doc.applyChanges([{ offset: 0, length: 0, text: 'a' }])
+    expect(first.current()).toEqual({ version: 302, from: 305 })
+    expect(lost).not.toHaveBeenCalled()
+    await doc.applyChanges([{ offset: doc.content.indexOf(block), length: block.length + 2, text: '' }])
+    expect(first.current()).toBeUndefined()
+    expect(lost).toHaveBeenCalledOnce()
+    expect(second.current()).toEqual({ version: 303, from: 305 })
+    second.dispose()
+    expect(second.current()).toBeUndefined()
+  })
+
+  it('源码被修改后即使撤回也不复活；会话关闭时释放其余挂点', async () => {
+    const { session, doc } = setup('A\n~~~chart\nx\n~~~\nB')
+    const block = session.trackLfRange(2, doc.content.length - 2)
+    await doc.applyChanges([{ offset: doc.content.indexOf('x'), length: 1, text: 'y' }])
+    await doc.undo()
+    expect(block.current()).toBeUndefined()
+    const next = session.trackLfRange(2, doc.content.length - 2)
+    session.dispose()
+    expect(next.current()).toBeUndefined()
+  })
+})
+
 describe('面板休眠', () => {
   it('保留会话身份，终结选区请求及版本已变的定位，唤醒时恢复最新全文、语言与同步', async () => {
     const notices: SessionNotice[] = []
