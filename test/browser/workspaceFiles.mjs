@@ -32,6 +32,17 @@ async function paintedPixels(page, png) {
   }, [...png])
 }
 
+async function assertUnframedIcons(region) {
+  const styles = await region.locator('img.vsidian-file-kind-icon:visible').evaluateAll(images => images.map(img => {
+    const s = getComputedStyle(img)
+    return [s.backgroundColor, s.borderWidth, s.borderRadius, s.boxShadow]
+  }))
+  assert.ok(styles.length > 0, '应有可见的文件类型图标')
+  for (const style of styles) {
+    assert.deepEqual(style, ['rgba(0, 0, 0, 0)', '0px', '0px', 'none'], '文件和目录图标不应套用图片相框')
+  }
+}
+
 async function assertToggleIcon(toggle, side, open) {
   const icon = await toggle.evaluate(button => {
     const frame = button.querySelector('[class$="-icon-frame"]')
@@ -126,6 +137,8 @@ try {
       --vscode-gitDecoration-untrackedResourceForeground:#73c991; }
     </style><div id="app"></div>`)
   await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
+  await page.route('https://local-resource.example/note.png', route =>
+    route.fulfill({ contentType: 'image/png', path: path.join(root, 'media', 'vsidian-icon.png') }))
   await page.addScriptTag({ path: output })
   const send = (message) => page.evaluate((value) => window.filesReceive(value), message)
   const state = (open, customEntries = entries, customTabs = tabs) => send({
@@ -184,6 +197,7 @@ try {
   assert.equal(await workspace.isVisible(), false)
   assert.equal(await left.locator('.vsidian-scm-count').innerText(), '2')
   assert.equal(await scm.locator('.vsidian-scm-file').count(), 3)
+  await assertUnframedIcons(scm)
   assert.equal(await scm.locator('.vsidian-scm-commit-row svg circle').count(), history.length)
   assert.deepEqual(await scm.locator('.vsidian-scm-commit-row .vsidian-scm-link').allTextContents(), ['章节'],
     '未展开的摘要也能解析提交正文里的引用定义')
@@ -520,6 +534,17 @@ try {
   const glyphs = await iconIds()
   assert.equal(new Set(glyphs).size, 9)
   assert.deepEqual(glyphs.slice(1), ['_f_markdown', '_f_json', '_f_excalidraw', '_f_graphviz', '_f_database', '_f_pdf', '_f_image', '_file'])
+  // 通用图片片段应装饰正文图，但不能给选中行或普通行的图标加框。
+  const noteImage = main.locator('.cm-content .vsidian-image[data-vsidian-img-state="loaded"] > img')
+  await noteImage.waitFor({ state: 'visible', timeout: 3000 })
+  const addImageFrame = selector => page.addStyleTag({ content: `
+    ${selector} {
+      background: white !important;
+      border: 1px solid #0001 !important;
+      border-radius: 4px !important;
+      box-shadow: 0 2px 4px #0005 !important;
+    }
+  ` })
   await page.evaluate(() => document.activeElement?.blur())
   await page.mouse.move(480, 500)
   for (const light of [false, true]) {
@@ -548,8 +573,20 @@ try {
         el.closest('.vsidian-file-row').getBoundingClientRect().right - r.right <= 10 &&
         el.parentElement.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
     })))
-    await page.screenshot({ path: path.join(path.dirname(output), 'file-icons-' + (light ? 'light' : 'dark') + '.jpg'),
-      quality: 88, clip: { x: 0, y: 0, width: 280, height: 440 } })
+    for (const selector of ['img', '#app img']) {
+      const frameStyle = await addImageFrame(selector)
+      assert.deepEqual(await noteImage.evaluate(img => {
+        const s = getComputedStyle(img)
+        return [s.backgroundColor, s.borderWidth, s.borderRadius, s.boxShadow !== 'none']
+      }), ['rgb(255, 255, 255)', '1px', '4px', true], `${selector} 仍应为正文图片加框`)
+      await assertUnframedIcons(editors)
+      await assertUnframedIcons(tree)
+      if (selector === '#app img') {
+        await page.screenshot({ path: path.join(path.dirname(output), 'file-icons-' + (light ? 'light' : 'dark') + '.jpg'),
+          quality: 88, clip: { x: 0, y: 0, width: 280, height: 440 } })
+      }
+      await frameStyle.evaluate(el => el.remove())
+    }
   }
   await current.hover()
   assert.ok(await current.evaluate(el => {

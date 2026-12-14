@@ -1165,6 +1165,14 @@ body.vscode-light #app {
   object-fit: contain;
 }
 
+/* 仅隔离通用 img 和 #app img 片段的相框，图标透出行底色。 */
+#app .vsidian-file-sidebar img.vsidian-file-kind-icon {
+  background: none !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
 .vsidian-file-entry[data-git='modified'] { --_file-git: var(--vscode-gitDecoration-modifiedResourceForeground); }
 .vsidian-file-entry[data-git='stagedModified'] { --_file-git: var(--vscode-gitDecoration-stageModifiedResourceForeground, var(--vscode-gitDecoration-modifiedResourceForeground)); }
 .vsidian-file-entry[data-git='added'] { --_file-git: var(--vscode-gitDecoration-addedResourceForeground); }

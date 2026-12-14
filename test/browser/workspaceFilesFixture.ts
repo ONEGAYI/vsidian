@@ -16,6 +16,7 @@ controller.mount(document.getElementById('app')!)
 controller.handleHostMessage({
   kind: 'init', sessionId: 'files', docUri: 'file:///notes/随记.md', version: 1,
   text: '# 随记\n\n这是编辑区域。左侧浏览文件，右侧查看本篇笔记的大纲。\n\n## 写作材料\n\n正文在两侧栏之间重新排版。' +
+    '\n\n![正文图|32](https://local-resource.example/note.png)' +
     Array.from({ length: 48 }, (_, i) => '\n\n## 材料 ' + (i + 1)).join(''),
 })
 Object.assign(window, {
