@@ -126,15 +126,17 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
     const authority = new PermissionService('local', {
       read: () => grants, write: async next => { grants = next },
     }, () => root)
-    const sourceDoc = { uri: source, version: 1, isClosed: false, getText: () => 'B' }
+    const sourceDoc = { uri: source, version: 1, isClosed: false, getText: () => '~~~chart\nsame.csv\n~~~' }
     let model = sourceDoc
+    let anchor = { version: 1, from: 0 }
     const open = vi.fn(async () => model)
     const replies: RendererReply[] = []
     const program = { consumer: addonPermissionConsumer('one.graph'), target: path.join(root, 'tool'),
       operation: 'execute' as const, program: 'tool-v1' }
     const dependencies = new RendererDependencies(() => () => {})
     const host = new RendererSourceHost(new RendererReferences(authority, choose), authority, async () => {
-      const guard = rendererDocument(sourceDoc, 1, () => active, open)
+      const guard = rendererDocument(sourceDoc, doc =>
+        doc.getText().startsWith('~~~chart\nsame.csv\n~~~', anchor.from) ? anchor.version : undefined, () => active, open)
       return { ...origin(), root, ...guard }
     }, reply => replies.push(reply), dependencies, { async handle(note) {
       const query = { ...program, source: note.source }
@@ -172,11 +174,18 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
     await host.handle({ ...after, kind: 'rendererSource.watch', watchId: 1, reference: 'same.csv' })
     model.isClosed = true
     model = { ...sourceDoc, isClosed: false }
+    await dependencies.verify()
+    // 重新取得的 B 不再是最初的 TextDocument；只有新对象的版本、正文会随输入变化。
+    model.version++
+    model.getText = () => '甲\n' + sourceDoc.getText()
+    anchor = { version: 2, from: 2 }
+    await host.handle({ ...read, ...after })
+    expect(replies.pop()).toMatchObject({ result: { status: 'allowed', data: 'Qi05Mw==' } })
     await fs.writeFile(path.join(root, 'notes', 'same.csv'), 'B-UPDATED')
     await dependencies.verify()
     expect(replies.pop()).toEqual({ kind: 'rendererSource.dependency', id: 'second', watchId: 1, change: 'changed' })
     model.isClosed = true
-    model = { ...sourceDoc, isClosed: false, getText: () => 'B changed' }
+    model = { ...model, isClosed: false, getText: () => '乙\n' + sourceDoc.getText() }
     await host.handle({ ...read, ...after })
     expect(replies.pop()).toMatchObject({ result: { status: 'expired' } })
     expect(choose).not.toHaveBeenCalled()

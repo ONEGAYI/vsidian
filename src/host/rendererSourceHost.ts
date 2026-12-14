@@ -14,22 +14,25 @@ import type { ExecutionResult } from '../shared/rendererExecution'
  *  只为原来的引用重开宿主确认的 URI；重开后的版本号可能从头计数，故还须核对正文。 */
 export function rendererDocument<T extends {
   uri: { toString(): string }; version: number; isClosed: boolean; getText(): string
-}>(initial: T, version: number | (() => number | undefined), retained: () => boolean, open?: (doc: T) => PromiseLike<T>) {
+}>(initial: T, version: number | ((doc: T) => number | undefined), retained: (doc: T) => boolean,
+  open?: (doc: T) => PromiseLike<T>) {
   let document = initial
   const expected = typeof version === 'number' ? () => version : version
-  const current = () => !document.isClosed && retained() && document.version === expected()
+  // 引用重开后，跟踪区间、语法及资源根必须用同一份在场文档核验。
+  const matches = (doc: T) => retained(doc) && doc.version === expected(doc)
+  const current = () => !document.isClosed && matches(document)
   if (!open) return { current }
   return { current, reopen: async () => {
     const old = document
-    if (!old.isClosed || !retained() || old.version !== expected()) return
+    if (!old.isClosed || !matches(old)) return
     let fresh: T
     try {
       fresh = await open(old)
     } catch {
       return // 文件已删除或暂不可访问，旧模型保持失效。
     }
-    if (old === document && !fresh.isClosed && fresh.version === expected() &&
-        fresh.uri.toString() === old.uri.toString() && retained() && fresh.getText() === old.getText()) {
+    if (old === document && !fresh.isClosed && fresh.version === old.version &&
+        fresh.uri.toString() === old.uri.toString() && matches(fresh) && fresh.getText() === old.getText()) {
       document = fresh
     }
   } }

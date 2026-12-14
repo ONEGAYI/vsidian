@@ -828,18 +828,19 @@ export function createTextEditorProvider(
     const session = sessions.get(note.uri.toString())?.session
     await session?.whenEditsSettled()
     const root = linkContextOf(note).rootDir
-    const pinned = () => active() && retained() && addons.isRendererCurrent(binding) && linkContextOf(note).rootDir === root
-    if (!pinned() || note.version !== version || (target.kind === 'main' && note.isClosed)) return
-    const match = (start: number) => fencesOf(note).find(span =>
+    const pinned = (doc: vscode.TextDocument) =>
+      active() && retained() && addons.isRendererCurrent(binding) && linkContextOf(doc).rootDir === root
+    if (!pinned(note) || note.version !== version || (target.kind === 'main' && note.isClosed)) return
+    const match = (doc: vscode.TextDocument, start: number) => fencesOf(doc).find(span =>
       span.from === start && span.info.trim() === language && fenceCopyCode(span) === code)
-    const span = match(from)
+    const span = match(note, from)
     if (!span) return
     const source = !note.isUntitled && (note.uri.scheme === 'file' || note.uri.scheme === 'vscode-remote') ? note.uri.fsPath : ''
     // 键入时只移动 LF 区间；实际使用凭据时再按新版本验证语法上下文，不能仅凭位置放行。
     const range = binding.liveMount && binding.mode === 'live' ? session?.trackLfRange(from, span.to, invalidate) : undefined
-    const expected = range ? () => {
+    const expected = range ? (doc: vscode.TextDocument) => {
       const anchor = range.current()
-      if (anchor && anchor.version === note.version && match(anchor.from)) return anchor.version
+      if (anchor && anchor.version === doc.version && match(doc, anchor.from)) return anchor.version
     } : version
     const guard = rendererDocument(note, expected, pinned,
       target.kind === 'main' ? undefined : old => vscode.workspace.openTextDocument(old.uri))

@@ -63,6 +63,7 @@ interface ActiveSource extends SourceLease {
   bind(): Promise<{ token?: string; partition?: string; reason?: 'no-source' | 'expired' | 'denied' }>
   access(action: ReferenceAction, reference: string): Promise<ReferenceResult>
   executions: Map<number, (result: ExecutionResult) => void>
+  resumeBinding?(): void
   bound?(reply: Extract<RendererReply, { kind: 'rendererSource.bound' }>): void
   pending: Map<number, (result: ReferenceResult) => void>
 }
@@ -312,18 +313,45 @@ export class RendererSources {
       const spans = index.filter(matches)
       return spans.length === 1 ? spans[0] : undefined
     }
-    let binding: Promise<Extract<RendererReply, { kind: 'rendererSource.bound' }>> | undefined
-    let retryOnSettle = false
-    let localOnly = false
+    let binding: ReturnType<ActiveSource['bind']> | undefined
+    let bindingExpired = false
     const currentFrame = () => {
-      if (retryOnSettle) return false
       if (!snapshot || snapshot.current()) return true
-      // 首次绑定需要已确认的版本；已有凭据的挂载在输入期间仍能接收依赖通知和在途结果。
-      if (!liveMount || (binding && !record.token && !localOnly)) return false
+      if (!liveMount || bindingExpired) return false
       const next = frame()
-      if (!next?.liveFences || next.view !== view || (!binding && !next.current()) || !fence(true, next)) return false
+      if (!next?.liveFences || next.view !== view || !fence(true, next)) return false
       snapshot = next
       return true
+    }
+    // 同一挂载的首次请求共用一次等待。输入只移动围栏时，等权威版本确认再绑定，
+    // 不能让组件把临时的版本差当作缓存未命中而开始编译、随后又被重挂中断。
+    const bindCurrent = async (): ReturnType<ActiveSource['bind']> => {
+      let expiredVersion: number | undefined
+      while (record.current() && snapshot) {
+        if (liveMount && !snapshot.current()) {
+          await new Promise<void>(resolve => { record.resumeBinding = resolve })
+          record.resumeBinding = undefined
+          continue
+        }
+        // 宿主等待写回时可能已跨版。只对更新后的确认版本重试，同版拒绝不循环。
+        if (expiredVersion === snapshot.version) {
+          bindingExpired = true
+          break
+        }
+        const span = fence(liveMount)
+        if (!span) break
+        const info: RendererBinding = { addonId, generation, providerId, language, code, mode,
+          target: snapshot.target, version: snapshot.version, from: span.from, ...(liveMount && { liveMount }) }
+        const request = { kind: 'rendererSource.bind', id, binding: info } as const
+        if (!isRendererRequest(request)) return { reason: 'denied' }
+        const reply = await new Promise<Extract<RendererReply, { kind: 'rendererSource.bound' }>>(resolve => {
+          record.bound = resolve
+          this.send(request)
+        })
+        if (!liveMount || reply.reason !== 'expired') return reply
+        expiredVersion = info.version
+      }
+      return { reason: 'expired' }
     }
     const record: ActiveSource = {
       source: Object.freeze({ id }), addonId, generation, container, view, listeners: new Map(), pending: new Map(),
@@ -336,7 +364,8 @@ export class RendererSources {
         record.intersection?.disconnect()
         record.intersection = undefined
         record.watches.clear()
-        if (binding) this.send({ kind: 'rendererSource.release', id })
+        record.resumeBinding?.()
+        if (record.bound || record.token) this.send({ kind: 'rendererSource.release', id })
         record.bound?.({ kind: 'rendererSource.bound', id, reason: 'expired' })
         for (const done of record.pending.values()) done(expired)
         for (const done of record.executions.values()) done({ status: 'expired', diagnostics: [] })
@@ -353,27 +382,8 @@ export class RendererSources {
         // CM 与阅读视口在 mount 返回后才把节点放入文档、设定实时位置。
         await Promise.resolve()
         if (!snapshot) return { reason: 'no-source' }
-        if (!record.current()) {
-          if (liveMount && !binding) retryOnSettle = true
-          return { reason: 'expired' }
-        }
-        if (!binding) {
-          const span = fence(liveMount)
-          if (!span) return { reason: 'expired' }
-          const info: RendererBinding = { addonId, generation, providerId, language, code, mode,
-            target: snapshot.target, version: snapshot.version, from: span.from, ...(liveMount && { liveMount }) }
-          const request = { kind: 'rendererSource.bind', id, binding: info } as const
-          if (!isRendererRequest(request)) return { reason: 'denied' }
-          binding = new Promise(resolve => {
-            record.bound = reply => {
-              // 未保存的笔记可就地绘图，但没有宿主凭据；不同于绑定期间版本已过期。
-              localOnly = reply.reason === 'no-source'
-              resolve(reply)
-            }
-            this.send(request)
-          })
-        }
-        return binding
+        if (!record.current()) return { reason: 'expired' }
+        return binding ??= bindCurrent()
       },
       access: async (action, reference) => {
         const { token, reason } = await record.bind()
@@ -411,6 +421,7 @@ export class RendererSources {
         record.token = reply.token
         record.remote = reply.remote
         record.bound?.(reply)
+        record.bound = undefined
         break
       case 'rendererSource.pulse':
         if (this.monitored.has(record)) this.renew()
@@ -442,8 +453,9 @@ export class RendererSources {
     if (!this.active.size) return
     queueMicrotask(() => {
       for (const record of [...this.active.values()]) {
-        if (record.view !== view || !record.container || record.current()) continue
-        if (record.container.isConnected) record.invalidate()
+        if (record.view !== view || !record.container) continue
+        if (record.current()) record.resumeBinding?.()
+        else if (record.container.isConnected) record.invalidate()
         else record.release()
       }
     })

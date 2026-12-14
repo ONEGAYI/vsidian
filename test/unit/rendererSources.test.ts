@@ -114,6 +114,47 @@ describe('#796 公开页面来源是绑定原对象、组件、代次与本次�
     snapshot.release()
     el.remove()
   })
+  it.each(['输入中首次请求', '绑定回包晚于写回', '等待时释放'])('Live 首次取缓存：%s', async scenario => {
+    const out: RendererRequest[] = []
+    const bridge = new RendererSources(m => out.push(m))
+    const refs = bridge.forAddon('foo', 2, () => true)
+    const el = document.body.appendChild(document.createElement('div'))
+    const view = {} as EditorView
+    let prefix = '', version = 1, pending = false
+    const frame: RendererFrame = () => {
+      const base = version, doc = prefix + '~~~chart\nx\n~~~'
+      return { view, version, current: () => version === base && !pending, text: () => doc,
+        target: { kind: 'main' }, liveFences: extractFenceSpansFromText(doc), position: () => prefix.length }
+    }
+    const invalidate = vi.fn()
+    const lease = bridge.create('foo/bar', 2, 'chart', 'x', 'live', frame, el, () => true, invalidate)
+    const { id } = lease.source
+    const late = scenario === '绑定回包晚于写回'
+    pending = !late
+    const result = Promise.all([refs.cachePartition!(lease.source), refs.cachePartition!(lease.source)])
+    await Promise.resolve()
+    expect(out).toHaveLength(late ? 1 : 0)
+    if (scenario === '等待时释放') lease.release()
+    prefix = '甲\n'
+    version++
+    pending = false
+    bridge.settled(view)
+    await Promise.resolve()
+    expect(invalidate).not.toHaveBeenCalled()
+    if (late) bridge.receive({ kind: 'rendererSource.bound', id, reason: 'expired' })
+    if (scenario === '等待时释放') {
+      expect(await result).toEqual([undefined, undefined])
+      expect(out).toEqual([])
+    } else {
+      await vi.waitFor(() => expect(out.at(-1)).toMatchObject({ kind: 'rendererSource.bind', id,
+        binding: { version: 2, from: 2 } }))
+      expect(out).toHaveLength(late ? 2 : 1)
+      bridge.receive({ kind: 'rendererSource.bound', id, token: 'ok', partition: 'B' })
+      expect(await result).toEqual(['B', 'B'])
+      lease.release()
+    }
+    el.remove()
+  })
   it('未保存笔记的本地图形可保留，首次绑定过期则在输入落定后重试', async () => {
     const view = {} as EditorView
     const el = document.body.appendChild(document.createElement('div'))
