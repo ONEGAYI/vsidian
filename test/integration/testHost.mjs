@@ -152,6 +152,10 @@ export function evaluateHostReport(lines, exitCode) {
     return { ...verdict, reason: `报告 FAIL ${failCount} 项` }
   }
   if (doneCount >= planned) {
+    // 主动停止和 #211 的自然退出竞速不同，即使发生在末例 TIME 之后也要报错。
+    if ([124, 130, 143].includes(exitCode)) {
+      return { ...verdict, reason: `宿主超时或被中断（退出码 ${exitCode}），不能按收尾噪声放行` }
+    }
     return { ...verdict, ok: true, pardon: true, reason: `报告零失败且 ${doneCount}/${planned} 项全部取得终态（收尾退出噪声放行）` }
   }
   const parts = []
@@ -179,7 +183,8 @@ export function runTestHost({ executable, args, env, mode = resolveTestHostMode(
       Buffer.from(JSON.stringify({ executable, args, cwd: process.cwd(), mode, parentPid: process.pid }), 'utf8').toString('base64')]
     : args
   return new Promise((resolve, reject) => {
-    const child = spawn(command, commandArgs, { env, windowsHide: windowsWrapper })
+    // POSIX 下每片独占进程组，保留管道和引用；Windows 仍由包装层的 Job Object 回收进程树。
+    const child = spawn(command, commandArgs, { env, windowsHide: windowsWrapper, detached: !windowsWrapper })
     let stopCode = 0
     // 最近输出环形缓冲（超时/信号停止时随原因就地输出——分清「超时截断」
     // 与「真失败」、定位断点用例，不必回读报告；只留尾部行防复读洪流）
@@ -197,14 +202,32 @@ export function runTestHost({ executable, args, env, mode = resolveTestHostMode(
       const tail = tailLines.length > 0
         ? `[testHost] 最近输出（最后 ${tailLines.length} 行）：\n${tailLines.join('\n')}\n`
         : ''
-      report(head + tail)
+      // 原始输出已经逐块落盘，快照仅供终端查看，不能再向报告写一遍 START/TIME。
+      report(head)
       stderr.write(head + tail)
     }
     const stop = (code, reason) => {
       if (stopCode) return
       stopCode = code
       writeStop(reason)
-      child.kill()
+      if (windowsWrapper) {
+        child.kill()
+        return
+      }
+      // 单杀主进程无法结束持有 stdout/stderr 的后代，close 会一直等；卡住的宿主也可能不响应 TERM。
+      if (!child.pid) return
+      try {
+        process.kill(-child.pid, 'SIGKILL')
+      } catch (error) {
+        // 进程组可能已在超时边界退出。
+        if (error.code !== 'ESRCH') {
+          stderr.write(`[testHost] 结束宿主进程组失败：${error.message}\n`)
+          child.kill('SIGKILL')
+        }
+      }
+      // 独立会话也可能继承写端。停止后不再等它们发 EOF；正常退出仍由 close 排空输出。
+      child.stdout.destroy()
+      child.stderr.destroy()
     }
     const onSigint = () => stop(130, '收到 SIGINT')
     const onSigterm = () => stop(143, '收到 SIGTERM')

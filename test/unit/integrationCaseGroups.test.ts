@@ -465,6 +465,10 @@ it('CI 分开运行四个强制分片和第五组，敏感失败不被汇总或�
   const coreRun = jobs.integration_shard.steps.find((step: { run?: string }) => step.run === 'xvfb-run -a npm run test:integration')
   expect(coreRun.env.VSIDIAN_TEST_GROUP).toBe('core')
   expect(coreRun.env.VSIDIAN_TEST_SHARD_STRATEGY).toBe('duration')
+  // 步骤还包括构建与宿主下载：既不能抢在宿主 15 分钟预算之前，也不能耗尽作业的上传窗口。
+  expect(coreRun['timeout-minutes']).toBeGreaterThan(15)
+  expect(coreRun['timeout-minutes']).toBeLessThan(jobs.integration_shard['timeout-minutes'])
+  expect(coreRun['continue-on-error']).toBeUndefined()
   expect(jobs.integration.needs).toEqual(['changes', 'integration_shard'])
   const sensitive = jobs['integration-sensitive']
   expect(sensitive).toBeDefined()

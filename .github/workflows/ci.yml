@@ -290,6 +290,8 @@ jobs:
           "${apt[@]}" install -y xvfb libnss3 libatk-bridge2.0-0t64 libdrm2 \
             libxkbcommon0 libgbm1 libasound2t64 libgtk-3-0t64 libsecret-1-0 libxkbfile1
       - name: 集成测试（真实 1.82.3 宿主）
+        # 宿主的 15 分钟计时不含构建和下载。整步另设上限，避免占满 30 分钟作业、来不及上传报告。
+        timeout-minutes: 20
         env:
           VSIDIAN_TEST_GROUP: core
           VSIDIAN_TEST_SHARD: ${{ matrix.shard }}/4

@@ -28,11 +28,11 @@ function running(pid) {
   try { process.kill(pid, 0); return true } catch { return false }
 }
 
-async function waitUntil(check, timeoutMs = 3000) {
+async function waitUntil(check, timeoutMs = 3000, schedule = setTimeout) {
   const until = Date.now() + timeoutMs
   while (!check()) {
-    if (Date.now() > until) throw new Error('探针进程未在限时内启动')
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    if (Date.now() > until) throw new Error('等待探针进程状态变更超时')
+    await new Promise((resolve) => schedule(resolve, 50))
   }
 }
 
@@ -190,6 +190,17 @@ test('报告判定：全部计划用例取得终态且零 FAIL 的非零退出�
   assert.equal(verdict.pardon, true)
   assert.equal(verdict.failCount, 0)
   assert.equal(verdict.doneCount, 59)
+})
+
+test('报告判定：主动超时或中断不属于 #211，即使所有 TIME 已齐也必须失败', () => {
+  for (const code of [124, 130, 143]) {
+    const verdict = evaluateHostReport(reportLines({
+      plan: { executed: 1, total: 1 }, pass: ['已完成'], noiseExit: code,
+    }), code)
+    assert.equal(verdict.ok, false, `退出码 ${code} 不可放行`)
+    assert.equal(verdict.pardon, false)
+    assert.match(verdict.reason, new RegExp(String(code)))
+  }
 })
 
 test('报告判定：存在 FAIL 行时无论终态计数如何都判败；退出码 0 直接通过', () => {
@@ -610,7 +621,7 @@ test('Windows 启动器收到 SIGINT 后返回中断码并清理进程树', { sk
 // 快照契约只控制停止时刻，不把包装层/C#编译/管道抵达耗时混进700ms。
 // 仍跑真实子进程；先收齐目标输出，再推进受控时钟到699/700ms。
 // 用例5000ms上限约束就绪与清理；宿主timeoutMs仍为700。
-async function snapshotAfterOutput(t, script, marker) {
+async function snapshotAfterOutput(t, script, marker, reportPath) {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   let stdoutText = ''
   let stderrText = ''
@@ -622,6 +633,7 @@ async function snapshotAfterOutput(t, script, marker) {
     env: process.env,
     mode: 'foreground',
     timeoutMs: 700,
+    reportPath,
     stdout: { write: (chunk) => {
       stdoutText += chunk.toString()
       if (stdoutText.includes(marker)) outputReady()
@@ -639,8 +651,60 @@ async function snapshotAfterOutput(t, script, marker) {
   t.mock.timers.tick(1)
   assert.match(stderrText, /超过 700 ms/, '预算到期应立即报告停止')
   const code = await finished
-  return { code, stderrText }
+  return { code, stdoutText, stderrText }
 }
+
+test('Linux 宿主超时必须结束持有输出管道的后代，报告只计一次原始终态', {
+  skip: process.platform !== 'linux', timeout: 5000,
+}, async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-host-pipe-'))
+  const reportPath = path.join(dir, 'report.log')
+  const realTimer = setTimeout
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  // 模拟 Electron：后代继承管道且忽略 SIGTERM。旧启动器会一直等到探针自行退出。
+  const descendant = [
+    'process.on("SIGTERM", () => {})',
+    'console.log("descendant-pid", process.pid)',
+    'console.log("[集成测试] 执行 2/2 项")',
+    'console.log("[集成测试][START] first")',
+    'console.log("[集成测试][TIME] 10ms first")',
+    'console.log("[集成测试][START] pending")',
+    'setTimeout(() => console.error("descendant-survived"), 2500)',
+  ].join('; ')
+  const host = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}], { stdio: "inherit" })`
+  const { code, stderrText } = await snapshotAfterOutput(t, host, 'pending', reportPath)
+  assert.equal(code, 124)
+  assert.doesNotMatch(stderrText, /descendant-survived/)
+  assert.match(stderrText, /最近输出[\s\S]*pending/)
+  const report = readFileSync(reportPath, 'utf8')
+  // 仅关闭读端也会让 close 到达，必须另验同组后代已经停止执行（不等 PID 1 回收僵尸）。
+  const pid = /descendant-pid (\d+)/.exec(report)?.[1]
+  assert.ok(pid)
+  await waitUntil(() => !existsSync(`/proc/${pid}/exe`), 1000, realTimer)
+  assert.match(report, /宿主退出码 124/)
+  const verdict = evaluateHostReport(report.split('\n'), code)
+  assert.equal(verdict.doneCount, 1)
+  assert.deepEqual(verdict.missing, ['pending'])
+  assert.equal(verdict.ok, false)
+  assert.match(verdict.reason, /pending/)
+})
+
+test('Linux 宿主结束后，组外持管进程不能拖住超时收尾', {
+  skip: process.platform !== 'linux', timeout: 5000,
+}, async (t) => {
+  // 宿主先退，独立会话仍持有管道。只断开本端，不能按进程名或遍历系统进程清理。
+  const writer = [
+    'process.on("disconnect", () => console.log(process.pid, "writer-ready"))',
+    'setTimeout(() => console.error("waited-for-writer"), 2500)',
+  ].join('; ')
+  const host = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}],
+    { detached: true, stdio: ["ignore", "inherit", "inherit", "ipc"] }).unref(); process.exit(0)`
+  const { code, stdoutText, stderrText } = await snapshotAfterOutput(t, host, 'writer-ready')
+  assert.equal(code, 124)
+  assert.doesNotMatch(stderrText, /waited-for-writer/)
+  const pid = /(\d+) writer-ready/.exec(stdoutText)?.[1]
+  assert.ok(pid && existsSync(`/proc/${pid}/exe`), '不得误杀独立会话')
+})
 
 test('超时被杀时输出最近输出快照：就地分辨截断与定位断点（不依赖末尾报告汇总）', { timeout: 5000 }, async (t) => {
   // 本地全量单宿主默认 15 分钟预算被击穿时，只打一行「超过 N ms」需要人工

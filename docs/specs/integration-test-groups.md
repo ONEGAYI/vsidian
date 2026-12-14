@@ -39,8 +39,15 @@ Git 装订线（#782 T03）的真实 Git 仓库用例归入 core：经 `view.sta
 - 必需检查 `integration` 只汇总 `integration_shard`，不依赖敏感组。保留远端现有 `unit / integration / style-contract` 名称和保护配置。
 - 第五组不用 `continue-on-error`，不自动重试，不放宽断言。失败保留 job 红灯、完整逐项结果和非零退出码，整轮 workflow 可为 failure；第五组不在必需名单，故不阻断上述必需检查已通过的 PR。
 - 核心分片上传 `integration-core-s<片号>-a<attempt>`，第五组上传 `integration-sensitive-a<attempt>`。无论成败均尝试上传，重跑不覆盖旧 attempt 的证据。
+- 核心分片的宿主预算为 15 分钟；包含构建、下载的测试步骤限 20 分钟，整个作业仍限 30 分钟。步骤失败后由原上传步骤保存已生成的报告。
 
 此处“强制”表示纳入现有必需检查，不承诺这些用例已经全部稳定；“敏感”表示基于证据的临时豁免，不能用来自动归类未来的新失败。
+
+## 宿主超时后必须结束分片（#829，2026-12-14）
+
+[#829 合并后的 1/4](https://github.com/ONEGAYI/vsidian/actions/runs/49148535487/job/151189840349) 触发作业上限，未留下逐例日志；[同一代码树的 PR 运行](https://github.com/ONEGAYI/vsidian/actions/runs/49147792109) 完成了该片 121 项。无法从这两次运行确定主线最先停在哪一步。
+
+在 Ubuntu 24.04、Xvfb、VS Code 1.82.3 上，暂停主进程后，旧启动器到期仅发 SIGTERM，恢复进程后才返回。即使主进程已退出，继承输出管道的后代也能阻止 Node 收到 `close`。现在 POSIX 宿主各自建立进程组，超时或中断时强制结束本组、断开本端输出管道；正常退出仍排空输出。最近输出快照只回显到终端，报告中的 START、TIME 不重复计数。[主动停止不按收尾噪声放行](integration-host-teardown-noise.md)。
 
 ## V01 跨文档探针：首栏就绪后再分栏（#375，2026-12-14）
 
