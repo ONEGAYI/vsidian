@@ -897,7 +897,7 @@ function rewriteChangelogWithVersion(version, fn) {
         return
       }
     }
-    return new Error(`模拟树未在 CHANGELOG.md / CHANGELOG-HISTORY.md 找到版本 ${version}`)
+    throw new Error(`模拟树未在 CHANGELOG.md / CHANGELOG-HISTORY.md 找到版本 ${version}`)
   }
 }
 

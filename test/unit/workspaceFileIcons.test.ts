@@ -5,6 +5,12 @@ import { iconDefinitionToDataUri, paintFileIcon, resolveFileIconId, resolveIconD
 type ImportGreatIconsModule = {
   normalizeSvgIcon: (rawSvg: string, id?: string) => string
   formatIconDefinition: (iconPath: string, buffer: Buffer, id?: string) => string
+  buildSvgoInvocation: (
+    configPath: string,
+    inDir: string,
+    outDir: string,
+    platform?: NodeJS.Platform,
+  ) => { command: string; args?: string[]; options: { encoding: string; shell: boolean } }
 }
 
 const importerUrl = new URL('../../scripts/importGreatIcons.mjs', import.meta.url).href
@@ -40,22 +46,20 @@ describe('media/great-icons/theme.json 契约', () => {
     expect(svgEntries.length + pngEntries.length).toBe(entries.length)
   })
 
-  it('全部 249 枚 SVG 合法、保留 viewBox、无脚本/事件处理器/外链/巨型位图残留', () => {
+  it('全部 249 枚 SVG 合法、根标签保留 xmlns 与 viewBox、通过收紧后的安全校验且无巨型位图残留', async () => {
+    const { normalizeSvgIcon } = await loadImporter()
     const svgEntries = entries.filter(([, def]) => def.startsWith('<svg'))
     expect(svgEntries.length).toBe(249)
 
     for (const [id, svg] of svgEntries) {
       expect(svg.startsWith('<svg'), `${id} 必须以 <svg 开头`).toBe(true)
       expect(svg.endsWith('</svg>'), `${id} 必须以 </svg> 结尾`).toBe(true)
-      expect(svg, `${id} 必须保留 viewBox 以正确缩放`).toMatch(/\bviewBox\s*=\s*"[^"]+"/i)
-      expect(svg, `${id} 不得含 <script>`).not.toMatch(/<script\b/i)
-      expect(svg, `${id} 不得含事件处理器 on*`).not.toMatch(/\son[a-z]+\s*=/i)
-      expect(svg, `${id} 不得含 <foreignObject>`).not.toMatch(/<foreignObject\b/i)
-      expect(svg, `${id} 不得含内嵌位图 <image>`).not.toMatch(/<image\b/i)
-      expect(svg, `${id} 不得含 data:image/ 位图残片`).not.toMatch(/data:image\//i)
-      expect(svg, `${id} 不得含外部 href/src`).not.toMatch(/(?:href|src)\s*=\s*['"]\s*(?:https?:|\/\/|javascript:)/i)
-      expect(svg, `${id} 不得含外部 url()`).not.toMatch(/url\(\s*['"]?\s*https?:/i)
+      const openTag = svg.match(/^<svg\b[^>]*>/i)?.[0] ?? ''
+      expect(openTag, `${id} 根 <svg> 必须声明 xmlns`).toMatch(/\bxmlns\s*=\s*"http:\/\/www\.w3\.org\/2000\/svg"/i)
+      expect(openTag, `${id} 根 <svg> 必须保留 viewBox 以正确缩放`).toMatch(/\bviewBox\s*=\s*"[^"]+"/i)
       expect(svg, `${id} 路径中不得残留命令前孤立逗号`).not.toMatch(/\bd="[^"]*,\s*[a-zA-Z]/)
+      // 每枚 SVG 都必须通过收紧后的离线导入校验器且保持规范化幂等
+      expect(normalizeSvgIcon(svg, id), `${id} 应通过 normalizeSvgIcon 安全与结构校验`).toBe(svg)
     }
 
     // _f_singularity 已从 144 KiB 内嵌 PNG 假 SVG 矢量化为轻量真 SVG
@@ -180,11 +184,59 @@ describe('scripts/importGreatIcons.mjs 离线导入规范', () => {
     expect(pngDef).toBe(PNG_DATA_URI_PREFIX + pngBytes.toString('base64'))
   })
 
-  it('拒绝含脚本、事件处理器、外链或内嵌位图的不安全 SVG', async () => {
+  it('允许内部 # 片段 href/url()，拒绝实体混淆、非 # href/url()、data:text/html、@import 与根标签缺失 viewBox/xmlns', async () => {
     const { normalizeSvgIcon } = await loadImporter()
-    expect(() => normalizeSvgIcon('<svg viewBox="0 0 16 16"><script>alert(1)</script></svg>', 'bad')).toThrow()
-    expect(() => normalizeSvgIcon('<svg viewBox="0 0 16 16" onload="x()"><path d="M0 0"/></svg>', 'bad')).toThrow()
-    expect(() => normalizeSvgIcon('<svg viewBox="0 0 16 16"><image href="data:image/png;base64,AA=="/></svg>', 'bad')).toThrow()
-    expect(() => normalizeSvgIcon('<svg viewBox="0 0 16 16"><use href="https://evil.example/a.svg"/></svg>', 'bad')).toThrow()
+    const validInternal =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">' +
+      '<defs><linearGradient id="g-1"><stop offset="0%" stop-color="#fff"/></linearGradient>' +
+      '<path id="p.1" d="M0 0h16v16H0z"/></defs>' +
+      '<use href="#p.1" xlink:href="#p.1" fill="url(#g-1)"/></svg>'
+    expect(normalizeSvgIcon(validInternal, 'ok')).toBe(validInternal)
+
+    const wrap = (body: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">${body}</svg>`
+    const rejectedCases: Array<[string, string]> = [
+      ['脚本标签', wrap('<script>alert(1)</script>')],
+      ['事件处理器', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" onload="x()"><path d="M0 0"/></svg>'],
+      ['内嵌位图 image', wrap('<image href="data:image/png;base64,AA=="/>')],
+      ['外部 https href', wrap('<use href="https://evil.example/a.svg#x"/>')],
+      ['协议相对 xlink:href', wrap('<use xlink:href="//evil.example/a.svg#x"/>')],
+      ['相对文件 href', wrap('<use href="other.svg#x"/>')],
+      ['空 href', wrap('<use href=""/>')],
+      ['data:text/html href', wrap('<a href="data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;"><path d="M0 0"/></a>')],
+      ['数值实体混淆 javascript href', wrap('<a href="&#106;avascript:alert(1)"><path d="M0 0"/></a>')],
+      ['十六进制实体混淆 https href', wrap('<use xlink:href="&#x68;ttps://evil.example/a.svg"/>')],
+      ['命名实体 &colon; 混淆', wrap('<a href="javascript&colon;alert(1)"><path d="M0 0"/></a>')],
+      ['协议相对 url(//...)', wrap('<path fill="url(//evil.example/a.svg#g)" d="M0 0"/>')],
+      ['外部 url(https://...)', wrap('<path fill="url(https://evil.example/a.svg#g)" d="M0 0"/>')],
+      ['data:text/html url()', wrap('<path fill="url(data:text/html,foo)" d="M0 0"/>')],
+      ['CSS 转义混淆 url()', wrap('<style>path{fill:\\75rl(https://evil.example/a.svg#g)}</style><path d="M0 0"/>')],
+      ['CSS @import', wrap('<style>@import url("https://evil.example/a.css");</style><path d="M0 0"/>')],
+      ['CSS 转义混淆 @import', wrap('<style>@\\69mport "//evil.example/a.css";</style><path d="M0 0"/>')],
+      ['CSS 注释拆断 @import', wrap('<style>@/*x*/import "//evil.example/a.css";</style><path d="M0 0"/>')],
+      ['仅子元素含 viewBox 而根 <svg> 缺失', '<svg xmlns="http://www.w3.org/2000/svg"><symbol viewBox="0 0 16 16"><path d="M0 0"/></symbol></svg>'],
+      ['根 <svg> 缺失 xmlns', '<svg viewBox="0 0 16 16"><path d="M0 0"/></svg>'],
+    ]
+    for (const [label, payload] of rejectedCases) {
+      expect(() => normalizeSvgIcon(payload, label), `应拒绝：${label}`).toThrow()
+    }
+  })
+
+  it('buildSvgoInvocation 在 Windows 构造带引号整条命令（防 DEP0190 与空格路径），非 Windows 走直传参数数组', async () => {
+    const { buildSvgoInvocation } = await loadImporter()
+    const cfg = 'C:\\Users\\My User\\Temp\\svgo.config.cjs'
+    const inDir = 'C:\\Users\\My User\\Temp\\in dir'
+    const outDir = 'C:\\Users\\My User\\Temp\\out dir'
+
+    const win = buildSvgoInvocation(cfg, inDir, outDir, 'win32')
+    expect(win.args).toBeUndefined()
+    expect(win.options.shell).toBe(true)
+    expect(win.command).toContain(`--config "${cfg}"`)
+    expect(win.command).toContain(`-f "${inDir}"`)
+    expect(win.command).toContain(`-o "${outDir}"`)
+
+    const posix = buildSvgoInvocation('/tmp/my cfg.cjs', '/tmp/in dir', '/tmp/out dir', 'linux')
+    expect(posix.command).toBe('npx')
+    expect(posix.options.shell).toBe(false)
+    expect(posix.args).toEqual(['--yes', 'svgo@3.3.2', '--config', '/tmp/my cfg.cjs', '-f', '/tmp/in dir', '-o', '/tmp/out dir', '--quiet'])
   })
 })

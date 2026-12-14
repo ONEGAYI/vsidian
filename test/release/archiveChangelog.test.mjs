@@ -342,6 +342,16 @@ test('错误检测：单文件内部版本乱序与跨文件衔接乱序均被�
   assert.ok(crossDisorder.errors.some((e) => e.includes('衔接乱序')), JSON.stringify(crossDisorder.errors))
 })
 
+test('错误检测：变更链接注释块闭合后存在尾随非空内容时报错，避免归档静默丢弃', () => {
+  const primaryWithTrailing = `${makeChangelog({
+    sections: [makeSection('1.2.0', '2026-12-14'), makeSection('1.1.0', '2026-12-10')],
+    links: ['1.1.0: https://example.com/1.1.0', '1.2.0: https://example.com/1.2.0'],
+  })}\n## 1.0.0 - 2026-10-01\n\n- 误写在变更链接注释之后的段落\n`
+  const plan = planChangelogArchive({ primaryMd: primaryWithTrailing })
+  assert.equal(plan.ok, false)
+  assert.ok(plan.errors.some((e) => e.includes('尾随内容')), JSON.stringify(plan.errors))
+})
+
 test('检查检测：已存在历史归档但主文件缺少归档入口或残留归档版变更链接时报错', () => {
   const plan = planChangelogArchive({
     primaryMd: makeChangelog({

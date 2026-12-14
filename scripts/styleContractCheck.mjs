@@ -635,13 +635,11 @@ function extractTagSnapshotSection(snapshot, version) {
  * - CHANGELOG 新增版本：git tag 佐证存在才纳入受信任集合（本地正常演进即
  *   时可用），否则仅记 warning（保守：不作为期限计算的依据）。
  */
-export function assembleTrustedReleases(baseline, changelogInput, gitTagData, tagChangelogs = null, changelogHistoryMd = null) {
+export function assembleTrustedReleases(baseline, changelogMd, gitTagData, tagChangelogs = null, changelogHistoryMd = null) {
   const failures = []
   const warnings = []
   const ctx = { candidateVersion: 'release-records', baselineLabel: `${baseline.meta.baselineVersion} (${baseline.meta.sourceSha.slice(0, 7)})` }
-  const primaryMd = typeof changelogInput === 'object' && changelogInput !== null ? changelogInput.primary : changelogInput
-  const historyMd = typeof changelogInput === 'object' && changelogInput !== null ? (changelogInput.history ?? null) : changelogHistoryMd
-  const { releases: changelog, entriesByVersion, duplicates, primaryCount, historyCount } = parseCombinedChangelogReleases(primaryMd, historyMd)
+  const { releases: changelog, entriesByVersion, duplicates, primaryCount, historyCount } = parseCombinedChangelogReleases(changelogMd, changelogHistoryMd)
   for (const dup of duplicates) {
     failures.push(fail(
       ctx,
@@ -670,7 +668,7 @@ export function assembleTrustedReleases(baseline, changelogInput, gitTagData, ta
         warnings.push(`tag ${snap.tag} 的 CHANGELOG 快照不可用：跳过段落回填校验（CI 缓存/浅克隆场景可接受）`)
       } else {
         const snapshotBody = extractTagSnapshotSection(snapshot, version)
-        const candidateSections = extractCombinedChangelogSections(primaryMd, historyMd, version)
+        const candidateSections = extractCombinedChangelogSections(changelogMd, changelogHistoryMd, version)
         if (snapshotBody === null) {
           failures.push(fail(ctx, 'changelog-section-mutated', `版本 ${version} 的段落未见于 tag ${snap.tag} 时点快照`, { id: version, target: version }, `发布时刻经脚本强校验，tag 快照缺该版本段属异常形态`))
         } else {
@@ -708,7 +706,7 @@ export function assembleTrustedReleases(baseline, changelogInput, gitTagData, ta
       warnings.push(`版本 ${version} 仅见于候选 CHANGELOG 且无 tag 佐证：不纳入受信任发布记录（期限校验按未发布处理）`)
     }
   }
-  const detail = historyMd !== null && historyMd !== undefined
+  const detail = changelogHistoryMd !== null && changelogHistoryMd !== undefined
     ? `CHANGELOG.md ${primaryCount} 版 + CHANGELOG-HISTORY.md ${historyCount} 版`
     : `CHANGELOG.md ${primaryCount} 版`
   return { trusted, failures, warnings, detail }

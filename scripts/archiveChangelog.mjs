@@ -93,6 +93,10 @@ export function parseChangelogDocument(md, filename = 'CHANGELOG.md') {
           otherLinkLines.push(rawLine)
         }
       }
+      const trailing = lines.slice(linksEnd + 1).filter((l) => l.trim() !== '')
+      if (trailing.length > 0) {
+        errors.push(`${filename} 的变更链接注释块之后存在未归属的尾随内容：${trailing[0].trim()}`)
+      }
     }
     contentLines = lines.slice(0, linksStart)
   }

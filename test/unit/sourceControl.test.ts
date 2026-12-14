@@ -1,11 +1,14 @@
 import { it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { performance } from 'node:perf_hooks'
 import * as esbuild from 'esbuild'
 import MarkdownIt from 'markdown-it'
-import { extractCommitReferenceDefinitions, readCommits, readCommitPreview, readDetails, readIndexVersions } from '../../src/host/gitHistory'
+import { readCommits, readCommitPreview, readDetails, readIndexVersions } from '../../src/host/gitHistory'
+import { extractCommitReferenceDefinitions } from '../../src/host/commitReferenceDefinitions'
 import { COMMIT_MARKDOWN_OPTIONS, graphLanes, isScmSnapshot } from '../../src/shared/sourceControl'
 
 it('真实分叉与合并：左右方向、跨页连线、根提交和包含空格的重命名', async () => {
@@ -81,18 +84,24 @@ it('提交图快照只接受带地址与标题的引用定义表', () => {
   expect(valid([])).toBe(false)
 })
 
-it('extractCommitReferenceDefinitions 与 markdown-it 行为等价（容器上下文/多行/转义/标题/重名/实体/协议校验）', () => {
+it('extractCommitReferenceDefinitions 与 markdown-it 行为等价（含 html:false/裸 URL 反斜杠/authority 反斜杠/Setext 协作全边界）', () => {
   const md = new MarkdownIt(COMMIT_MARKDOWN_OPTIONS)
   const cases: ReadonlyArray<[string, string]> = [
     ['基本定义与三种标题引号', '[a]: https://example.org/1 "double"\n[b]: https://example.org/2 \'single\'\n[c]: https://example.org/3 (paren)'],
     ['尖括号 URL 含空格与转义右尖括号', '[a]: <https://example.org/a b> "t"\n[b]: <https://example.org/a\\>b>\n[c]: <> "empty"'],
     ['引用块与列表内多行标签/目标/标题', '> [foo\n> bar]:\n> https://example.org/q "line1\n>   line2"\n\n- [list]:\n  https://example.org/l\n  "in\n    list"'],
-    ['围栏代码/缩进代码/HTML 块内屏蔽', '```md\n[a]: https://example.org/code\n```\n\n~~~md\n[b]: https://example.org/tilde\n~~~\n\n    [c]: https://example.org/indent\n\n<div>\n[d]: https://example.org/html\n</div>'],
+    ['围栏代码与缩进代码内屏蔽', '```md\n[a]: https://example.org/code\n```\n\n~~~md\n[b]: https://example.org/tilde\n~~~\n\n    [c]: https://example.org/indent'],
+    ['html:false 对齐：跨空行 HTML 标签不吞后文定义', '<pre>\n\n[a]: https://a.com\n</pre>\n\n<script>\n\n[b]: https://b.com\n</script>\n\n<style>\n\n[c]: https://c.com\n</style>\n\n<!--\n\n[d]: https://d.com\n-->\n\n<?xml\n\n[e]: https://e.com\n?>'],
+    ['html:false 对齐：单行 HTML/注释按普通段落不放行紧邻定义', '<!-- note -->\n[a]: https://a.com\n\n<div>\n[b]: https://b.com\n</div>\n\n<div>hi</div>\n[c]: https://c.com'],
+    ['html:false 对齐：HTML 标签不打断跨行标题与段落', 'hello\n<div>\n[skip]: https://skip.com\n\n[a]: https://a.com\n"line1\n<div>\nline2"'],
+    ['裸 URL 反斜杠后接空格/换行/制表符', '[a]: https://a.com/p\\ "t"\n[b]: https://a.com/p\\ \n[c]: https://a.com/p\\\nnext\n\n[d]: https://a.com/p\\\\\nnext\n\n[e]: https://a.com/p\\ q\n\n[f]: https://a.com/p\\\t"t"'],
+    ['authority 含反斜杠不截断主机名（含 punycode 与 mailto）', '[a]: https://a.com\\foo/bar\n[b]: mailto:u@a.com\\foo\n[c]: https://例え.jp\\foo/bar\n[d]: //a.com\\foo/bar'],
     ['不可打断段落与连续多定义', 'paragraph\n[skip]: https://example.org/skip\n\n[first]: https://example.org/1\n[second]: https://example.org/2'],
     ['重名首定义优先与大小写折叠（含 ß/SS 与空白折叠）', '[  Foo \n  Bar ]: https://example.org/1\n[foo bar]: https://example.org/2\n[ß]: https://example.org/s1\n[SS]: https://example.org/s2'],
     ['转义与实体解码及 URL 编码/punycode/IPv6', '[a\\[b\\]]: https://例え.jp/路径?a=1&amp;b=2 "A &amp; B \\"q\\" &#39;c&#39; &notanentity;"\n[ipv6]: http://[::1]:8080/a%20b/100%done\n[mail]: mailto:u@例え.jp'],
     ['危险协议拒绝且不穿透紧邻定义', '[bad]: javascript:alert(1)\n[blocked]: https://example.org/blocked\n\n[ok]: https://example.org/ok\n[img]: data:image/png;base64,AAAA'],
-    ['多行标题失败回退与 Setext 下划线交互', '[a]: https://example.org/a\n"l1\nl2" bad\n===\n[b]: https://example.org/b\n\n[c]: https://example.org/c\n"l1\n===\nline2"\n\n[d]: https://example.org/d\n"unclosed\n==='],
+    ['Setext 下划线协作：[a]:\\n=== 与跨行未闭合/闭合标题', '[eq]:\n===\n\n[hr]:\n---\n\n[a]: https://a.com\n"unclosed\n===\n[b]: https://b.com\n\n[c]: https://c.com\n"l1\n===\nclose"\n[d]: https://d.com\n\n[e]: https://e.com\n"l1\nl2" bad\n===\n[f]: https://f.com'],
+    ['引用块内未闭合标题遇 Setext 保留相对缩进', '> [a]: https://a.com\n> "unclosed\n> ===\n> [b]: https://b.com\n\n> [c]: https://c.com\n> "unclosed\n> ===\n>     [indented]: https://i.com'],
     ['非尖括号不平衡括号与控制字符拒绝', '[a]: https://example.org/a(b\n\n[b]: https://example.org/a\x01b\n\n[c]: https://example.org/a(b(c))'],
     ['CRLF 与 NUL 归一', '[a]: https://example.org/1\r\n"t\u00001"\r\n\r\n> [b]:\r\n> https://example.org/2'],
   ]
@@ -103,7 +112,23 @@ it('extractCommitReferenceDefinitions 与 markdown-it 行为等价（容器上�
   }
 })
 
-it('宿主产物 extension.js 零 markdown-it 依赖', async () => {
+it('extractCommitReferenceDefinitions 大提交 8k+ 行保持 O(L) 线性毫秒级（防主线程卡死）', () => {
+  const inputs: ReadonlyArray<[string, string, number]> = [
+    ['8k 行未闭合标签', '[' + 'a\n'.repeat(8000) + '[ok]: https://a.com', 0],
+    ['8k 行未闭合多行标题', '[a]: https://a.com\n"' + 'x\n'.repeat(8000) + '\n\n[b]: https://b.com', 2],
+    ['2000 组重复未闭合标题 + Setext + 尾部引号', Array.from({ length: 2000 }, (_, i) => `[k${i}]: https://a.com/${i}\n"u\n===\n`).join('') + '"', 2000],
+    ['8k 条合法定义', Array.from({ length: 8000 }, (_, i) => `[k${i}]: https://example.org/${i}`).join('\n'), 8000],
+  ]
+  for (const [label, src, expectedKeys] of inputs) {
+    const t0 = performance.now()
+    const res = extractCommitReferenceDefinitions(src)
+    const elapsedMs = performance.now() - t0
+    expect(Object.keys(res ?? {}).length, label).toBe(expectedKeys)
+    expect(elapsedMs, `${label} 耗时 ${elapsedMs.toFixed(1)}ms 应保持线性毫秒级`).toBeLessThan(1000)
+  }
+})
+
+it('宿主产物 extension.js 零 markdown-it 依赖，且 mainFields:[module,main] CJS 打包产物运行正常', async () => {
   const repoRoot = resolve(__dirname, '../..')
   const result = await esbuild.build({
     absWorkingDir: repoRoot,
@@ -125,4 +150,51 @@ it('宿主产物 extension.js 零 markdown-it 依赖', async () => {
     .filter(([k]) => /(?:^|\/)node_modules\/markdown-it\//.test(k))
     .reduce((sum, [, v]) => sum + v.bytesInOutput, 0)
   expect(markdownItBytes).toBe(0)
+
+  // 同配置（mainFields: ['module', 'main'] + CJS + minify）内存打包烟测：覆盖 pdf-lib / yaml / commitReferenceDefinitions
+  const smoke = await esbuild.build({
+    stdin: {
+      contents: [
+        "export { writePdfOutline } from './src/host/pdfExport/pdfOutlineWrite.ts'",
+        "export { PDFDocument, PDFName, StandardFonts } from 'pdf-lib'",
+        "export { parse as parseYaml, stringify as stringifyYaml } from 'yaml'",
+        "export { extractCommitReferenceDefinitions } from './src/host/commitReferenceDefinitions.ts'",
+      ].join('\n'),
+      resolveDir: repoRoot,
+      sourcefile: 'host-cjs-smoke.ts',
+      loader: 'ts',
+    },
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node18',
+    mainFields: ['module', 'main'],
+    minify: true,
+    write: false,
+    logLevel: 'silent',
+  })
+  const mod = { exports: {} as Record<string, unknown> }
+  const req = createRequire(import.meta.url)
+  new Function('module', 'exports', 'require', smoke.outputFiles[0]!.text)(mod, mod.exports, req)
+
+  const { writePdfOutline, PDFDocument, PDFName, StandardFonts, parseYaml, stringifyYaml, extractCommitReferenceDefinitions: bundledExtract } = mod.exports as {
+    writePdfOutline: typeof import('../../src/host/pdfExport/pdfOutlineWrite').writePdfOutline
+    PDFDocument: typeof import('pdf-lib').PDFDocument
+    PDFName: typeof import('pdf-lib').PDFName
+    StandardFonts: typeof import('pdf-lib').StandardFonts
+    parseYaml: typeof import('yaml').parse
+    stringifyYaml: typeof import('yaml').stringify
+    extractCommitReferenceDefinitions: typeof extractCommitReferenceDefinitions
+  }
+  const doc = await PDFDocument.create()
+  const font = await doc.embedFont(StandardFonts.Helvetica)
+  doc.addPage([595, 842]).drawText('smoke', { size: 12, font })
+  const outlined = await writePdfOutline(await doc.save(), [{ title: '中文书签', level: 1, pageIndex: 0 }])
+  const loaded = await PDFDocument.load(outlined)
+  const oRef = loaded.catalog.get(PDFName.of('Outlines'))
+  expect(oRef).toBeDefined()
+  expect(stringifyYaml(parseYaml('k: v\n'))).toContain('k: v')
+  expect(bundledExtract('> [issue]:\n> https://example.org/42 "登录问题"')).toEqual({
+    ISSUE: { href: 'https://example.org/42', title: '登录问题' },
+  })
 })

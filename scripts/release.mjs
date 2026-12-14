@@ -344,7 +344,7 @@ export function extractLatestChangelog(content, expectedVersion) {
   if (version !== expectedVersion) {
     throw new Error(`CHANGELOG 最新段落为 ${version}，与 package.json 的 ${expectedVersion} 不一致`)
   }
-  const bodyEnd = lines.findIndex((l, i) => i > start && /^(?:## |<!-- )/.test(l))
+  const bodyEnd = lines.findIndex((l, i) => i > start && /^(?:## |<!-- (?:变更链接|历史版本归档入口))/.test(l))
   const body = lines.slice(start + 1, bodyEnd < 0 ? lines.length : bodyEnd).join('\n').trim()
   return { version, date, body: mergeSoftWraps(body) }
 }
