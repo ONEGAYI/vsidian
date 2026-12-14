@@ -98,12 +98,43 @@ try {
   await page.waitForTimeout(150)
   const after = await page.evaluate(() => ({
     anchor: window.controller.getView().state.selection.main.anchor,
-    rendered: document.querySelector('.vsidian-graphic-frame.vsidian-image') !== null,
+    rendered: document.querySelector('.vsidian-image-block img[alt="示例图"]') !== null,
     text: window.controller.getView().state.doc.toString(),
   }))
   check('3 点击图片光标不落位（吞点击）', after.anchor === anchorBefore, `anchor ${anchorBefore} → ${after.anchor}`)
   check('4 点击后渲染图在场（不退场显源码）', after.rendered, '')
   check('5 零写回（文档逐字节不变）', after.text === DOC, '')
+
+  // 独行图上下的光标缓冲区属于图片行，不能把它当图前/图后真正的空行。
+  const edges = await frame.evaluate(el => {
+    const line = el.closest('.cm-line')
+    const box = line.getBoundingClientRect()
+    const image = el.getBoundingClientRect()
+    return { x: image.left + image.width / 2, top: (box.top + image.top) / 2,
+      bottom: (image.bottom + box.bottom) / 2 }
+  })
+  const clickAt = async ({ x, y }) => {
+    await page.mouse.click(x, y)
+    return page.evaluate(() => window.controller.getView().state.selection.main.head)
+  }
+  const clickText = async pos => {
+    const point = await page.evaluate(offset => {
+      const rect = window.controller.getView().coordsAtPos(offset)
+      return { x: rect.left, y: (rect.top + rect.bottom) / 2 }
+    }, pos)
+    const head = await clickAt(point)
+    check('5a 相邻空行和混排图片两侧文字可落光标', head === pos, `期望 ${pos} 实际 ${head}`)
+  }
+  const beforeImage = DOC.indexOf('![示例图]') - 1
+  await clickText(beforeImage)
+  for (const edge of ['top', 'bottom']) {
+    const head = await clickAt({ x: edges.x, y: edges[edge] })
+    check(`5b 独行图 ${edge} 留白不显源码`, head === beforeImage &&
+      await page.locator('.vsidian-image-block img[alt="示例图"]').isVisible(), `head=${head}`)
+  }
+  await clickText(DOC.indexOf('行内混排') - 1)
+  await clickText(DOC.indexOf('混排'))
+  await clickText(DOC.indexOf('行内形态'))
 
   // 3) edit 按钮：光标落图片源码起点、源码显形
   await frame.hover()

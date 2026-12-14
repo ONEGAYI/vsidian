@@ -127,6 +127,40 @@ try {
   assert.equal(after.anchor, anchorBefore, '点击图形不得移动光标（禁点击进编辑）')
   assert.equal(after.rendered, true, '点击图形后渲染图仍在场')
 
+  // 上下留白属于围栏所在的 CM 行，不属于 widget。相邻空行则仍可落光标。
+  const edges = await frame.evaluate(el => {
+    const line = el.closest('.cm-line')
+    // 固定为半像素行底：浏览器可能把最后一个像素交给下一空行，而编辑器仍定位到围栏。
+    const bottom = line.getBoundingClientRect().bottom
+    el.style.marginBottom = `${parseFloat(getComputedStyle(el).marginBottom) + Math.ceil(bottom) + 0.5 - bottom}px`
+    const box = line.getBoundingClientRect()
+    const image = el.querySelector('.vsidian-mermaid').getBoundingClientRect()
+    const middle = node => {
+      const rect = node.getBoundingClientRect()
+      return rect.top + rect.height / 2
+    }
+    return {
+      x: image.left + image.width / 2,
+      above: middle(line.previousElementSibling), below: middle(line.nextElementSibling),
+      top: (box.top + image.top) / 2, bottom: (box.bottom + image.bottom) / 2,
+      end: box.bottom,
+    }
+  })
+  const clickLine = async y => {
+    await page.mouse.click(edges.x, y)
+    return page.evaluate(() => window.controller.getView().state.selection.main.head)
+  }
+  const blank = DOC.indexOf('\n\n') + 1
+  assert.equal(await clickLine(edges.above), blank, '图前空行可落光标')
+  for (const edge of ['top', 'bottom']) {
+    assert.equal(await clickLine(edges[edge]), blank, `点击图形 ${edge} 留白不得进入围栏`)
+    assert.ok(await frame.isVisible(), '边界点击后仍显示渲染图')
+  }
+  assert.equal(edges.end % 1, 0.5)
+  assert.equal(await clickLine(Math.floor(edges.end)), blank, '行底最后半像素仍属于图形留白')
+  assert.equal(await clickLine(Math.ceil(edges.end)), DOC.length, '图后空行首个完整像素可落光标')
+  assert.equal(await clickLine(edges.below), DOC.length, '图后空行可落光标')
+
   // 3) edit 按钮：原生点击后光标落围栏、源码显形（编辑入口迁移）
   await frame.hover()
   await editBtn.click()
@@ -356,7 +390,12 @@ try {
       await canvasPage.locator('.cm-content').screenshot({ path: path.join(presetArtifacts, `${host.name}-live-surround.png`) })
       await canvasPage.locator('.cm-content').focus()
       const anchor = await canvasPage.evaluate(() => window.controller.getView().state.selection.main.anchor)
-      const label = await canvasPage.locator('.node .label').first().boundingBox()
+      // SVG 元素盒可能比文本两端各宽 1px；按文字 Range 拖选，避免松手命中背景矩形。
+      const label = await canvasPage.locator('.node .label').first().evaluate(el => {
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        return range.getBoundingClientRect().toJSON()
+      })
       await canvasPage.mouse.move(label.x + 1, label.y + label.height / 2)
       await canvasPage.mouse.down()
       await canvasPage.mouse.move(label.x + label.width - 1, label.y + label.height / 2, { steps: 12 })

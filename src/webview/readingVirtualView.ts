@@ -21,6 +21,7 @@
 //   保持源位置锚点稳定）
 import { ReadingLogicalSelection } from './readingLogicalSelection'
 import { ReadingDragScrollSelection } from './readingDragScrollSelection'
+import { MERMAID_STATE_ATTR } from '../shared/mermaid'
 import { splitReadingBlocks, type ReadingBlock } from './readingBlocks'
 import {
   READING_CLASS_NAMES,
@@ -199,6 +200,10 @@ export class VirtualReadingView {
   /** 当前挂载窗口与元素表（索引 → 元素） */
   private mounted: MountWindow | null = null
   private elements = new Map<number, HTMLElement>()
+  /** 高度表原点相对滚动口的偏移：容器内边距和首块折叠外边距。 */
+  private flowInset = 0
+  /** 从上方进入、尚未出图的围栏。只在本次出图期间以图后的正文为锚。 */
+  private readonly pendingAbove = new WeakMap<Element, { text: Text; value: string; scrollTop: number } | null>()
   private nativeMarkdownPanes = new Map<HTMLElement, NativeMarkdownPane[]>()
   private readonly nativeDetailsOpen = new Map<number, boolean>()
   /** #419 实测高度按块顺序键保留（正文 start、文末按脚注分片区分——折叠过滤使可见
@@ -271,6 +276,13 @@ export class VirtualReadingView {
     if (typeof ResizeObserver === 'function') {
       this.observer = new ResizeObserver((entries) => {
         this.noteWidthDrift(entries)
+        // 图形在进入视口后才异步绘制。等到下一帧再补偿会先画出一帧
+        // 被挤下去的正文。这里只回填尺寸，不在观察回调里增删挂载节点。
+        if (entries.some(entry => this.pendingAbove.has(entry.target)) && this.container.clientHeight > 0 &&
+            this.measureAndStabilize(this.scrollEl.scrollTop, true)) {
+          this.hooks.onLayoutChanged?.()
+          this.dragScroll?.refresh()
+        }
         this.scheduleUpdate()
       })
       this.observer.observe(this.container)
@@ -583,7 +595,9 @@ export class VirtualReadingView {
     const buffer = this.bufferPx()
     const entirelyOffscreen = this.scrollEl !== this.container &&
       (scrollTop + viewport + buffer <= 0 || scrollTop - buffer >= this.tops.at(-1)!)
-    const next = entirelyOffscreen ? null : computeMountWindow(this.heights, scrollTop, viewport, buffer)
+    // 与锚定使用同一个高度表原点。首块切换会改变折叠外边距，不能把
+    // 随之产生的 scrollTop 补偿当成用户反向越过了回收线。
+    const next = entirelyOffscreen ? null : computeMountWindow(this.heights, scrollTop - this.flowInset, viewport, buffer)
     const { mount, recycle } = diffWindow(this.mounted, next)
     if (recycle.length > 0) {
       // 任何占位/资源释放/移除之前同步交接。DOM 删除会把 Range 重定位到父节点。
@@ -610,9 +624,8 @@ export class VirtualReadingView {
       this.reorderChildren()
     }
     this.mountOpenNativeMarkdown()
-    const blockHeightsChanged = this.measureAndStabilize(scrollTop, !this.skipStabilizeOnce)
+    const layoutChanged = this.measureAndStabilize(scrollTop, !this.skipStabilizeOnce)
     this.skipStabilizeOnce = false
-    const spacersChanged = this.updateSpacers()
     if (atBottom) {
       // 尾部首次实测可能把估计总高增大；保持“滚到末尾”的意图，
       // 并让新坐标再触发一次有限窗口差分。
@@ -624,7 +637,7 @@ export class VirtualReadingView {
     }
     this.updateFindSource()
     if (locateSnap && this.locateSnap === locateSnap) locateSnap.top = this.scrollEl.scrollTop
-    if (windowChanged || blockHeightsChanged || spacersChanged) {
+    if (windowChanged || layoutChanged) {
       this.hooks.onLayoutChanged?.()
       this.dragScroll?.refresh()
     }
@@ -771,7 +784,10 @@ export class VirtualReadingView {
     if (box.height <= 0) {
       return false
     }
-    const delta = el.getBoundingClientRect().top - box.top
+    const rect = el.getBoundingClientRect()
+    this.pendingAbove.delete(root)
+    // 零高待绘制块落在 -0.5px 也会错过首次可见通知，定位时向视口内取整。
+    const delta = block.kind === 'mermaid' && !rect.height ? Math.floor(rect.top - box.top) : rect.top - box.top
     if (Math.abs(delta) > 0.5) {
       const request = this.currentLocateSnap()
       this.scrollEl.scrollTop += delta
@@ -1458,6 +1474,82 @@ export class VirtualReadingView {
     place(this.spacerBottom)
   }
 
+  /** 主阅读窗口以相邻块顶边的间距计高。空图形可能是零高，内层 margin
+   *  又会与相邻块折叠，不能把 offsetHeight 和外边距逐项相加。外部滚动
+   *  宿主与无布局环境仍按单块外高回填。 */
+  private measureFlow(): { heights: number[]; inset: number } | undefined {
+    if (!this.mounted || this.scrollEl !== this.container || !this.spacerTop.offsetWidth) return
+    const { first, last } = this.mounted
+    const heights = new Array<number>(last - first + 1)
+    let edge = this.spacerBottom.getBoundingClientRect().top
+    for (let i = last; i >= first; i--) {
+      const box = this.elements.get(i)!.getBoundingClientRect()
+      // display:none（如纯样式块）的空矩形没有流内坐标，不能拿 0 作相邻边界。
+      if (!box.width && !box.height) {
+        heights[i - first] = 1
+        continue
+      }
+      heights[i - first] = Math.max(1, edge - box.top)
+      edge = box.top
+    }
+    const padding = Number.parseFloat(getComputedStyle(this.container).paddingTop) || 0
+    // 先对原点取整，再求新旧差值，避免往返时两个半像素被同向舍入。
+    return { heights, inset: Math.round(padding + edge - this.spacerTop.getBoundingClientRect().bottom) }
+  }
+
+  // mount 同步返回不等于出图。跳过控件及其图标，穿透包装层，允许组件用
+  // 纯文本或任意带布局的元素（包括纯 CSS 绘图）交付结果。
+  private graphicOutput(host: Element): Element | Text | null {
+    for (const node of host.childNodes) {
+      if (node instanceof Text && node.data.trim()) return node
+      if (!(node instanceof Element) ||
+          node.matches('button, input, select, textarea, progress, [role="button"], [role="toolbar"], [role="status"], [role="progressbar"]')) continue
+      if (node instanceof HTMLImageElement) {
+        if (!node.complete || !node.currentSrc) continue
+        if (!node.naturalWidth) return node // 加载失败也是终态
+      }
+      const box = node.getBoundingClientRect()
+      if (node.childElementCount) {
+        const result = this.graphicOutput(node)
+        if (result) return result
+      } else if (box.width > 0 && box.height > 0) {
+        // 包装元素可能不变，保留实际输出的文字节点而非其外壳。
+        return this.graphicOutput(node) ?? node
+      }
+    }
+    return null
+  }
+
+  private trackPendingGraphics(): void {
+    const scrollTop = this.scrollEl.scrollTop
+    const top = scrollTop - this.flowInset
+    for (const [i, el] of this.elements) {
+      if (this.blocks[i]!.kind !== 'mermaid') continue
+      const pending = this.pendingAbove.get(el)
+      if (top <= 0 || this.tops[i]! >= top + this.lastViewportHeight || (pending && pending.scrollTop !== scrollTop)) {
+        this.pendingAbove.delete(el)
+        continue
+      }
+      if (this.tops[i + 1]! > top && pending === undefined) continue
+      const host = el.querySelector(`[${MERMAID_STATE_ATTR}]`)
+      const state = host?.getAttribute(MERMAID_STATE_ATTR)
+      if (state === 'pending' || state === 'rendering') {
+        this.pendingAbove.set(el, null)
+      } else if (!host || state !== 'rendered') {
+        this.pendingAbove.delete(el)
+      } else if (pending !== undefined) {
+        const output = this.graphicOutput(host)
+        // 组件可替换加载提示，也可复用 Text 原地改写。只跟踪首次内容交付，
+        // 同一文字重排、用户继续滚动均不再触发图后锚定。
+        if (output instanceof Text && !pending) {
+          this.pendingAbove.set(el, { text: output, value: output.data, scrollTop })
+        } else if (output && (!pending || output !== pending.text || pending.text.data !== pending.value)) {
+          this.pendingAbove.delete(el)
+        }
+      }
+    }
+  }
+
   /**
    * 实测挂载块回填高度表，并做滚动锚定：视口顶块顶部位置因实测/尺寸变化
    * 发生偏移时平移 scrollTop 同量，保持视觉位置（图片加载防抖动的机制）。
@@ -1473,22 +1565,32 @@ export class VirtualReadingView {
       this.measuredHeights.clear()
     }
     const oldTops = this.tops
-    const refIdx = anchorIndexAtScroll(oldTops, this.heights, prevScrollTop)
+    let refIdx = anchorIndexAtScroll(oldTops, this.heights, prevScrollTop - this.flowInset)
     const samples: HeightSample[] = []
     let measuredAboveChanged = false
     let blockHeightsChanged = false
+    const flow = this.measureFlow()
+    const first = this.mounted?.first ?? 0
+    const insetDelta = (flow?.inset ?? 0) - this.flowInset
+    this.flowInset = flow?.inset ?? 0
     for (const [i, el] of this.elements) {
-      const h = outerHeight(el)
+      const block = this.blocks[i]!
+      const h = flow?.heights[i - first] ?? outerHeight(el)
       if (h > 0) {
-        const blockStart = readingBlockKey(this.blocks[i]!)
+        const blockStart = readingBlockKey(block)
         if (h !== this.heights[i]) {
           blockHeightsChanged = true
+          const pending = this.pendingAbove.get(el)
+          if (refIdx !== null && i >= refIdx && prevScrollTop > this.flowInset &&
+              (pending === null || (pending?.scrollTop === prevScrollTop &&
+                (!el.contains(pending.text) || pending.text.data !== pending.value)))) {
+            refIdx = i + 1
+          }
           if (refIdx !== null && i < refIdx && this.measuredHeights.has(blockStart)) measuredAboveChanged = true
         }
         this.heights[i] = h
         this.measuredHeights.set(blockStart, h)
       }
-      const block = this.blocks[i]!
       if (block.kind === 'paragraph') {
         let lines = 1
         for (let p = block.start; p < block.end; p++) {
@@ -1518,14 +1620,19 @@ export class VirtualReadingView {
       }
     }
     this.tops = blockTops(this.heights)
-    if (allowStabilize && refIdx !== null && this.contentScrollTop() === prevScrollTop &&
-      (this.scrollEl === this.container || measuredAboveChanged)) {
-      const delta = this.tops[refIdx]! - oldTops[refIdx]!
+    const stabilize = allowStabilize && this.contentScrollTop() === prevScrollTop &&
+      (this.scrollEl === this.container || measuredAboveChanged)
+    // 重估可能让顶部占位增长数屏。先建立最终滚动范围，否则浏览器会把
+    // 补偿值截在旧末端，下一帧按错误位置回收整窗。
+    const spacersChanged = this.updateSpacers()
+    if (stabilize && refIdx !== null) {
+      const delta = this.tops[refIdx]! - oldTops[refIdx]! + (refIdx > 0 ? insetDelta : 0)
       if (delta !== 0) {
         this.setContentScrollTop(prevScrollTop + delta)
       }
     }
-    return blockHeightsChanged
+    if (flow) this.trackPendingGraphics()
+    return blockHeightsChanged || spacersChanged
   }
 
   private updateSpacers(window = this.mounted, onlyGrow = false): boolean {

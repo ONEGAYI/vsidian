@@ -151,11 +151,19 @@ Object.assign(window, {
     })
     const refs = sources.forAddon(id, 1, () => true)
     const execution = sources.executionFor(id, 1, () => true)
+    type Draw = (host: HTMLElement) => void
+    let nextDraw: { ready: Promise<Draw | undefined>; label?: Node } | undefined
     Object.assign(window, {
       invalidateReference: (index: number) => sources.receive({ kind: 'rendererSource.invalidate', id: referenceMounts[index] }),
+      holdNextReferenceDraw(label?: Node) {
+        let release!: (draw?: Draw) => void
+        const ready = new Promise<Draw | undefined>(resolve => { release = resolve })
+        nextDraw = { ready, label }
+        return release
+      },
     })
     addonRenderers.register(id, 1, {
-      rendererId: 'graph', label: 'Probe', languages: ['t09draw'], modes: ['live'], exportFormats: [], usesSource: true,
+      rendererId: 'graph', label: 'Probe', languages: ['t09draw'], modes: ['live', 'reading'], exportFormats: [], usesSource: true,
       release(_container, { source }) {
         if (source) referenceReleases.push(source.id)
       },
@@ -164,7 +172,12 @@ Object.assign(window, {
         if (source) referenceMounts.push(source.id)
         // 模拟 Block Renderers：来源失效即清空，异步取回缓存分区后才显示图形。
         refs.onDidInvalidate(source!, () => container.replaceChildren())
-        void refs.cachePartition!(source!).then(() => {
+        const gate = nextDraw
+        nextDraw = undefined
+        if (gate?.label) container.append(gate.label)
+        void refs.cachePartition!(source!).then(async () => {
+          const draw = gate && await gate.ready
+          if (draw) return draw(container)
           const image = document.createElement('img')
           image.alt = 't09draw'
           image.src = 'data:image/svg+xml,' + encodeURIComponent(
