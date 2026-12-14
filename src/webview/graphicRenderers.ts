@@ -57,6 +57,7 @@ export interface GraphicFetch {
 
 /** 图形化代码块渲染管线（webview 侧能力面） */
 export interface GraphicRenderer {
+  usesSource?: boolean
   /** 容器内渲染（含降级态；live widget 内层容器与阅读挂载容器共用） */
   renderInto(container: HTMLElement, code: string): void
   /** 取渲染 SVG 字符串（缓存优先；图表弹窗与导出共用一条取图路径） */
@@ -151,6 +152,7 @@ function addonRegistrationAsGraphicRenderer(
   mode: AddonRendererMode,
 ): GraphicRenderer {
   return {
+    usesSource: registration.usesSource,
     renderInto(container: HTMLElement, code: string): void {
       container.setAttribute(GRAPHIC_PROVIDER_ATTR, providerId)
       try {
@@ -182,7 +184,14 @@ function addonRegistrationAsGraphicRenderer(
 // ---- 挂载与所有权（#358 T09） ----
 
 const frames = new WeakMap<HTMLElement, RendererFrame>()
-const mounted = new WeakMap<HTMLElement, { lease?: SourceLease; registration: AddonRendererRegistration }>()
+interface GraphicMount {
+  lease?: SourceLease
+  registration: AddonRendererRegistration
+  hasEmbed?: boolean
+  forgetFrame?: () => void
+}
+
+const mounted = new WeakMap<HTMLElement, GraphicMount>()
 const awaitingViewport = new WeakMap<HTMLElement, IntersectionObserver>()
 
 function sourceFor(
@@ -230,6 +239,7 @@ function releaseOwner(container: HTMLElement): void {
   }
   const mount = mounted.get(container)
   mounted.delete(container)
+  mount?.forgetFrame?.()
   mount?.lease?.release()
   const providerId = container.getAttribute(GRAPHIC_PROVIDER_ATTR)
   if (!providerId || providerId === 'builtin') {
@@ -294,7 +304,9 @@ function renderGraphic(
     }
     try {
       const lease = sourceFor(resolved.registration, resolved.providerId, lang, code, mode, frame, container, () => {
-        if (container.isConnected && mounted.get(container)?.lease === lease) remountGraphicContainer(container, mode)
+        if (mounted.get(container)?.lease !== lease) return
+        if (container.isConnected) remountGraphicContainer(container, mode)
+        else releaseOwner(container)
       })
       mounted.set(container, { lease, registration: resolved.registration })
       resolved.registration.mount(container, code, { language: lang, mode, ...mountSource(lease) })
@@ -394,6 +406,21 @@ export function renderGraphicBlockInto(
 
 function mountSource(lease?: SourceLease) {
   return lease && { source: lease.source, ...(lease.revealLine && { revealLine: lease.revealLine }) }
+}
+
+/** 引用子根脱树即由 refViews 收回，外层图形必须经 mount 重新装配。 */
+export function noteGraphicEmbed(subRoot: HTMLElement): void {
+  const host = subRoot.closest<HTMLElement>(`[${GRAPHIC_PROVIDER_ATTR}]`)
+  const mount = host && mounted.get(host)
+  if (mount) mount.hasEmbed = true
+}
+
+/** 暂存时登记退场清理，取回时再次核对来源并解除清理。 */
+export function retainGraphicSource(container: Element | null, forgetFrame?: () => void): boolean {
+  const mount = container instanceof HTMLElement && mounted.get(container)
+  if (!mount || mount.hasEmbed || !mount.lease?.current()) return false
+  mount.forgetFrame = forgetFrame
+  return true
 }
 
 /** 释放只在临时阶段挂载的提供者实例；不扫描或重挂任何主视图容器。 */

@@ -5,6 +5,8 @@
 // 层覆盖，浏览器层聚焦 webview 行为）。真实键盘（键入/Ctrl+S/Ctrl+Z）、
 // 模式记忆与编辑器无泄漏在此验证。
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { findBlockRange } from '../../src/host/wikilinkTarget'
+import { parseWikilinkInner } from '../../src/shared/wikilink'
 import type { SerChange, WebviewToHost } from '../../src/shared/protocol'
 import { liveEmbedSpansField } from '../../src/webview/liveEmbed'
 import { selectionTouchesRange } from '../../src/webview/liveDecorations'
@@ -76,6 +78,8 @@ function applyTo(text: string, changes: SerChange[]): string {
  *  版本等价（embedLive/embedLiveActions 既有断言不受影响） */
 const boundPorts = new Set<string>()
 let bindReqSeq = 0
+/** 在首次 init 和 CM6 测量之间注入其他视图的编辑。 */
+let afterFirstTargetInit: (() => void) | undefined
 /** P2-12 冲突 compare 请求观测（text 断言载体）与应答配置 */
 const conflictCompareRequests: Array<{ text: string }> = []
 let conflictCompareOk = true
@@ -114,10 +118,21 @@ async function fakeHostHandle(message: WebviewToHost): Promise<void> {
       return
     }
     case 'hover.request': {
-      if (message.target !== '目标笔记') {
+      const link = parseWikilinkInner(message.target)
+      if (link?.path !== '目标笔记' || link.heading !== null) {
         controller.handleHostMessage({
           kind: 'hover.result', reqId: message.reqId, instanceId: message.instanceId,
           ok: false, reason: 'not-found',
+        })
+        return
+      }
+      const range = link.blockId === null
+        ? { start: 0, end: bModel.content.length }
+        : findBlockRange(bModel.content, link.blockId)
+      if (!range) {
+        controller.handleHostMessage({
+          kind: 'hover.result', reqId: message.reqId, instanceId: message.instanceId,
+          ok: false, reason: 'anchor-missing', anchor: `^${link.blockId}`,
         })
         return
       }
@@ -129,8 +144,8 @@ async function fakeHostHandle(message: WebviewToHost): Promise<void> {
         target: { fsPath: B_FS, relPath: '目标笔记.md' },
         version: bModel.ver,
         text: bModel.content,
-        range: { start: 0, end: bModel.content.length },
-        scope: { kind: 'full' },
+        range,
+        scope: link.blockId === null ? { kind: 'full' } : { kind: 'block', anchor: `^${link.blockId}` },
         depth: 1,
         expansionPath: [],
         sourceLeaseId: `panel-1:source-${++bindReqSeq}`,
@@ -160,6 +175,9 @@ async function fakeHostHandle(message: WebviewToHost): Promise<void> {
       })
       // ready 握手的 init 推送（会话全文本）
       bPushTo(portId, { kind: 'init', sessionId: portId, docUri: B_DOC_URI, version: bModel.ver, text: bModel.content })
+      const afterInit = afterFirstTargetInit
+      afterFirstTargetInit = undefined
+      afterInit?.()
       return
     }
     case 'refEdit.unbind': {
@@ -361,7 +379,12 @@ Object.assign(window, {
     controller.handleHostMessage(message)
   },
   /** 装配父文档（Live 起步——内部模式继承验证的默认父态） */
-  initEmbedLiveDoc(text: string) {
+  initEmbedLiveDoc(text: string, targetText?: string, afterInit?: () => void) {
+    afterFirstTargetInit = afterInit
+    if (targetText !== undefined) {
+      bModel.content = targetText
+      bModel.savedContent = targetText
+    }
     controller.handleHostMessage({
       kind: 'init',
       sessionId: 'embed-live-itest',

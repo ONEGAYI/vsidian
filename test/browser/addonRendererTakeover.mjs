@@ -72,7 +72,7 @@ const DOC = ['# T09', '', '```mermaid', 'flowchart TD', '  A --> B', '```', '', 
 const browser = await chromium.launch({ headless: true, channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
 let passed = 0
 let failed = 0
-async function scenario(name, run) {
+async function scenario(name, run, doc = DOC) {
   const page = await browser.newPage({ viewport: { width: 900, height: 700 } })
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
@@ -93,7 +93,7 @@ async function scenario(name, run) {
     await page.evaluate((doc) => {
       window.initDoc(doc)
       window.focusEditorAt(0)
-    }, DOC)
+    }, doc)
     await run(page)
     assert.deepEqual(errors, [], `${name} 页面错误`)
     passed++
@@ -295,6 +295,114 @@ await scenario('Live 在图前后连续输入：图片不退场，原挂载仍�
   await page.evaluate(pos => window.focusEditorAt(pos), doc.indexOf('hello-draw'))
   assert.equal(await original.evaluate(el => el.isConnected), false)
 })
+
+const longDoc = DOC + '\n正文\n'.repeat(300) + '\n**far-marker**\n'
+await scenario('Live 屏外图形：在远处点击显露语法后滚回，直接显示原图', async page => {
+  await page.evaluate(() => window.hostRendererStep([window.installReferenceProbe()]))
+  const image = page.locator('img[alt="t09draw"]')
+  await image.evaluate(el => el.decode())
+  const original = await image.elementHandle()
+  const scroller = page.locator('.cm-scroller')
+  await scroller.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await image.waitFor({ state: 'detached', timeout: 5000 })
+  await page.getByText('far-marker', { exact: true }).click({ timeout: 5000 })
+  await page.locator('.cm-line').filter({ hasText: '**far-marker**' }).waitFor({ timeout: 5000 })
+  assert.equal(await page.evaluate(() => window.readEditor().text), longDoc)
+  await scroller.evaluate(el => { el.scrollTop = 0 })
+  await image.waitFor({ state: 'visible', timeout: 5000 })
+  assert.equal(await page.evaluate(() => window.referenceMounts()), 1, '滚回不应再次调用组件绘制')
+  const paint = await page.evaluate(() => window.rendererPaint().paint.renderers.containers
+    .find(item => item.mode === 'live' && item.language === 't09draw'))
+  assert.equal(paint.imageWidth, 96)
+  assert.ok(await original.evaluate(el => {
+    if (!el.isConnected || !el.complete || !el.checkVisibility({ checkVisibilityCSS: true })) return false
+    const box = el.getBoundingClientRect()
+    if (document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) !== el) return false
+    const context = document.createElement('canvas').getContext('2d')
+    context.drawImage(el, 0, 0)
+    return context.getImageData(48, 16, 1, 1).data.join() === '0,0,128,255'
+  }), '原图仍可见且实际绘制深蓝色')
+  await page.locator('#request-resource').click()
+  await page.waitForFunction(() => document.querySelector('#request-resource')?.textContent === 'allowed/denied')
+
+  await scroller.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await image.waitFor({ state: 'detached', timeout: 5000 })
+  await page.evaluate(() => window.invalidateReference(0))
+  await scroller.evaluate(el => { el.scrollTop = 0 })
+  await image.waitFor({ state: 'visible', timeout: 5000 })
+  assert.equal(await original.evaluate(el => el.isConnected), false, '屏外已撤权的挂载不能复用')
+  assert.equal(await page.evaluate(() => window.referenceMounts()), 2)
+}, longDoc)
+
+await scenario('折叠标题释放屏外与在场图形，包含引用子挂载的图形脱树后重新装配', async page => {
+  await page.evaluate(() => window.hostRendererStep([window.installReferenceProbe()]))
+  const image = page.locator('img[alt="t09draw"]')
+  const scroller = page.locator('.cm-scroller')
+  await image.waitFor({ state: 'visible' })
+  await scroller.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await image.waitFor({ state: 'detached', timeout: 5000 })
+  await page.evaluate(() => window.foldReference(0))
+  assert.deepEqual(await page.evaluate(() => window.releasedReferences()), [0])
+  await page.evaluate(() => window.foldReference())
+  await scroller.evaluate(el => { el.scrollTop = 0 })
+  await image.waitFor({ state: 'visible' })
+  await page.evaluate(() => window.foldReference(0))
+  assert.deepEqual(await page.evaluate(() => window.releasedReferences()), [0, 1])
+  await page.evaluate(() => window.foldReference())
+  assert.ok(await image.evaluate(el => window.mountReferenceChild(el.parentElement)))
+  await scroller.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await image.waitFor({ state: 'detached', timeout: 5000 })
+  assert.deepEqual(await page.evaluate(() => window.releasedReferences()), [0, 1, 2])
+  await scroller.evaluate(el => { el.scrollTop = 0 })
+  await image.waitFor({ state: 'visible' })
+  assert.equal(await page.evaluate(() => window.referenceMounts()), 4)
+}, longDoc)
+
+const section = '# 图\n\n~~~t09draw\nhello-draw\n~~~\n\n说明\n' + '正文\n'.repeat(200)
+await scenario('撤权立即让出屏外名额，超出上限只释放最早离开的有效图形', async page => {
+  await page.evaluate(() => window.hostRendererStep([window.installReferenceProbe()]))
+  const image = page.locator('img[alt="t09draw"]')
+  async function jump(index) {
+    await page.evaluate(pos => window.jumpToReference(pos), index * section.length + section.indexOf('说明'))
+    await image.waitFor({ state: 'visible' })
+  }
+  const first = await image.elementHandle()
+  for (let index = 1; index < 9; index++) await jump(index)
+  assert.deepEqual(await page.evaluate(() => window.releasedReferences()), [])
+  await page.evaluate(() => window.invalidateReference(4))
+  await jump(9)
+  assert.deepEqual(await page.evaluate(() => window.releasedReferences()), [4])
+  await jump(0)
+  assert.ok(await first.evaluate(el => el.isConnected))
+  await jump(10)
+  assert.deepEqual(await page.evaluate(() => window.releasedReferences()), [4, 1])
+}, section.repeat(11))
+
+await scenario('Live 同码图形：在屏外原图之前编辑，滚回仍保留各自的图片和编辑位置', async page => {
+  await page.evaluate(() => window.hostRendererStep([window.installReferenceProbe()]))
+  const scroller = page.locator('.cm-scroller')
+  const image = page.locator('img[alt="t09draw"]')
+  const first = await image.elementHandle()
+  await scroller.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await page.waitForFunction(() => document.querySelector('img[alt="t09draw"]')?.complete)
+  await page.waitForFunction(el => !el.isConnected, first, { timeout: 5000 })
+  const last = await image.elementHandle()
+  await scroller.evaluate(el => { el.scrollTop = 0 })
+  await page.waitForFunction(el => el.isConnected, first, { timeout: 5000 })
+  await page.locator('.cm-content').focus()
+  await page.evaluate(() => window.focusEditorAt(2))
+  await page.keyboard.insertText('甲')
+  assert.ok(await page.evaluate(() => window.settleInputs()))
+  await scroller.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await page.waitForFunction(el => el.isConnected && el.complete, last, { timeout: 5000 })
+  assert.equal(await page.evaluate(() => window.referenceMounts()), 2)
+  await image.hover()
+  await page.locator('.vsidian-graphic-chrome-edit').click()
+  const { text, from, to } = await page.evaluate(() => window.readEditor())
+  assert.equal(from, text.lastIndexOf('```t09draw'))
+  assert.equal(to, text.lastIndexOf('```') + 3)
+  assert.equal(await last.evaluate(el => el.isConnected), false)
+}, longDoc + '\n```t09draw\nhello-draw\n```\n')
 
 await browser.close()
 assetServer.close()

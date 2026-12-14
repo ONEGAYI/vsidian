@@ -392,8 +392,8 @@ interface EmbedLiveState {
   /** P2-11（#288）手动刷新 reqId 计数（refresh.request 经端口进 B 会话，
    *  与 refresh.invalidated 回包配对） */
   refreshReqSeq: number
-  /** 首开定位完成标记（init 后锚点定位/会话选区恢复只做一次） */
-  initialLocated: boolean
+  /** init 后只定位一次。块引用要等 CM6 测量后才完成内部滚动。 */
+  initialLocation: 'pending' | 'block-scroll' | 'done'
 }
 
 /** P2-10 嵌入实例的公开目标形状（菜单执行重验与操作分派的观测面） */
@@ -1952,7 +1952,7 @@ export class EmbedCardManager {
       lastSeenVersion: 0,
       images: null,
       refreshReqSeq: 0,
-      initialLocated: false,
+      initialLocation: 'pending',
     }
     this.context.send({
       kind: 'refEdit.bind',
@@ -2176,6 +2176,14 @@ export class EmbedCardManager {
       }
       this.requestClose(hit, 'delete')
       return false
+    }), EditorView.scrollHandler.of((view, range, { y }) => {
+      if (instanceLive.initialLocation !== 'block-scroll') return false
+      instanceLive.initialLocation = 'done'
+      if (y !== 'start') return false // 初始请求已被其他滚动替换
+      // 首帧前的编辑可能移动锚点，直接使用 CM6 映射后的 range。
+      // 只在内部视口置顶整行块（含代码卡片头），避免带动父文档。
+      view.scrollDOM.scrollTop = view.lineBlockAt(range.head).top / view.scaleY
+      return true
     }), remapLiveEmbeds.of(changes => {
       // 每个实例只在 docView 更新前迁移自己的直接子卡。
       this.remapChildSources(entryRef.hostId, changes)
@@ -2423,10 +2431,10 @@ export class EmbedCardManager {
   private locateLiveInstance(entry: EmbedEntry): void {
     const live = entry.live
     const view = live?.instance?.getView()
-    if (!live || !view || live.initialLocated) {
+    if (!live || !view || live.initialLocation !== 'pending') {
       return
     }
-    live.initialLocated = true
+    live.initialLocation = 'done'
     const loaded = entry.loaded
     // #338/#341：EmbedLoaded 联合收宽后此处只对 markdown 形态定位（text
     // 装载无 Markdown 选择器/端口、PDF 无文本坐标——live 视图本就不为
@@ -2437,7 +2445,13 @@ export class EmbedCardManager {
     if (loaded !== null && isRefLoadedMarkdown(loaded) &&
       loaded.range.start > 0 && loaded.range.start <= view.state.doc.length) {
       const at = loaded.range.start
-      view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at) })
+      // 默认的最近边缘定位可能只露出开围栏。块引用从块首向下展示正文。
+      const isBlock = loaded.scope === 'block'
+      if (isBlock) live.initialLocation = 'block-scroll'
+      view.dispatch({
+        selection: { anchor: at },
+        effects: EditorView.scrollIntoView(at, { y: isBlock ? 'start' : 'nearest' }),
+      })
       return
     }
     if (entry.liveSelection) {

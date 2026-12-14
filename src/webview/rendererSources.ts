@@ -17,6 +17,8 @@ export type RendererFrame = () => {
   current(): boolean
   text(): string
   position?(): number
+  /** 仅在原 Live 装饰仍在、容器由该视图暂存时有值。 */
+  offscreenPosition?(): number | undefined
   view?: EditorView
   /** Live 视图已维护的增量围栏表。只用于在场的原挂点，不给取图快照续期。 */
   liveFences?: readonly FenceSpan[]
@@ -31,12 +33,14 @@ export function setRendererFrame(view: EditorView, frame?: RendererFrame): void 
   else liveFrames.delete(view)
 }
 
-export function liveRendererFrame(view: EditorView, position?: () => number): RendererFrame | undefined {
+export function liveRendererFrame(
+  view: EditorView, position?: () => number, offscreenPosition?: () => number | undefined,
+): RendererFrame | undefined {
   const frame = liveFrames.get(view)
   if (!frame) return
   return () => {
     const snapshot = frame()
-    if (snapshot) return { ...snapshot, position }
+    if (snapshot) return { ...snapshot, position, offscreenPosition }
   }
 }
 
@@ -80,7 +84,7 @@ function observeMount(record: ActiveSource): void {
   record.intersection = new IntersectionObserver((entries, observer) => {
     if (observer !== record.intersection) return
     record.visible = entries.at(-1)?.isIntersecting === true
-    if (!record.visible) return
+    if (!record.visible || !record.container?.isConnected) return
     for (const watch of record.watches.values()) {
       const kind = watch.deferred
       watch.deferred = undefined
@@ -155,7 +159,8 @@ export class RendererSources {
   }
 
   private consume(record: ActiveSource, event?: Event) {
-    return !!event && this.gestures.delete(event) && !!record.container && event.composedPath().includes(record.container)
+    return !!event && this.gestures.delete(event) && !!record.container?.isConnected &&
+      event.composedPath().includes(record.container)
   }
 
   executionFor(addonId: string, generation: number, active: () => boolean): AddonRendererExecution {
@@ -306,7 +311,7 @@ export class RendererSources {
         if (at.revision) this.fences.set(at.revision, index)
       }
       let position: number | undefined
-      try { position = at.position?.() } catch { return }
+      try { position = (liveMount ? at.offscreenPosition?.() : undefined) ?? at.position?.() } catch { return }
       const matches = (span: FenceSpan) => span.info.trim() === language && fenceCopyCode(span) === code
       const found = index.find(s => s.from + (liveMount ? s.openMarkOffset ?? 0 : 0) === position && matches(s))
       if (found || exact) return found
@@ -316,8 +321,9 @@ export class RendererSources {
     let binding: ReturnType<ActiveSource['bind']> | undefined
     let bindingExpired = false
     const currentFrame = () => {
+      if (bindingExpired) return false
       if (!snapshot || snapshot.current()) return true
-      if (!liveMount || bindingExpired) return false
+      if (!liveMount) return false
       const next = frame()
       if (!next?.liveFences || next.view !== view || !fence(true, next)) return false
       snapshot = next
@@ -334,10 +340,7 @@ export class RendererSources {
           continue
         }
         // 宿主等待写回时可能已跨版。只对更新后的确认版本重试，同版拒绝不循环。
-        if (expiredVersion === snapshot.version) {
-          bindingExpired = true
-          break
-        }
+        if (expiredVersion === snapshot.version) break
         const span = fence(liveMount)
         if (!span) break
         const info: RendererBinding = { addonId, generation, providerId, language, code, mode,
@@ -351,13 +354,20 @@ export class RendererSources {
         if (!liveMount || reply.reason !== 'expired') return reply
         expiredVersion = info.version
       }
+      // 同版过期或原围栏已消失，缓存的绑定结果不能再用于下一次入场。
+      // 等待回包期间可能已滚出视口，此时也要归还暂存名额。
+      if (liveMount && this.active.get(id) === record) {
+        bindingExpired = true
+        if (!container.isConnected) record.invalidate()
+      }
       return { reason: 'expired' }
     }
     const record: ActiveSource = {
       source: Object.freeze({ id }), addonId, generation, container, view, listeners: new Map(), pending: new Map(),
       watches: new Map(), visible: true, executions: new Map(),
       current: () => this.active.get(id) === record && owner() &&
-        (!container || container.isConnected) && currentFrame(),
+        (!container || container.isConnected ||
+          (liveMount && snapshot?.offscreenPosition?.() !== undefined && view.dom.isConnected)) && currentFrame(),
       release: () => {
         if (!this.active.delete(id)) return
         this.stopMonitoring(record)
@@ -430,8 +440,16 @@ export class RendererSources {
       case 'rendererSource.dependency': {
         const watch = record.watches.get(reply.watchId)
         if (!watch) return
-        watch.deferred = record.visible ? undefined : reply.change
-        watch.notify({ kind: reply.change, visible: record.visible })
+        // 若回收与滚回发生在两次可见性采样之间，观察器可能一直报告可见。
+        // 在此期间收到变化时重新观察，保证补送不会漏掉。
+        const visible = record.visible && !!record.container?.isConnected
+        if (record.visible && !visible && record.intersection) {
+          record.intersection.disconnect()
+          record.intersection = undefined
+          observeMount(record)
+        }
+        watch.deferred = visible ? undefined : reply.change
+        watch.notify({ kind: reply.change, visible })
         break
       }
       case 'rendererSource.executed':
@@ -448,15 +466,14 @@ export class RendererSources {
     }
   }
 
-  /** CM 可以跨事务复用同一个装饰。只在权威文本落定后重挂仍在场的过期实例。 */
+  /** 权威文本落定后让挂载方处理失效，在场的重挂，暂存的立即释放。 */
   settled(view: EditorView): void {
     if (!this.active.size) return
     queueMicrotask(() => {
       for (const record of [...this.active.values()]) {
         if (record.view !== view || !record.container) continue
         if (record.current()) record.resumeBinding?.()
-        else if (record.container.isConnected) record.invalidate()
-        else record.release()
+        else record.invalidate()
       }
     })
   }

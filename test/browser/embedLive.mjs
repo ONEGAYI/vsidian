@@ -38,10 +38,59 @@ try {
   const page = await browser.newPage({ viewport: { width: 900, height: 640 } })
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
-  await page.setContent(`<html lang="zh-CN"><body>${islandHtml}<div id="app"></div></body></html>`)
-  await page.addStyleTag({ content: 'html, body { margin: 0; height: 100%; } #app { height: 100vh; }' })
-  await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-  await page.addScriptTag({ path: bundle })
+  const setupPage = async () => {
+    await page.setContent(`<html lang="zh-CN"><body>${islandHtml}<div id="app"></div></body></html>`)
+    await page.addStyleTag({ content: 'html, body { margin: 0; height: 100%; } #app { height: 100vh; }' })
+    await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
+    await page.addScriptTag({ path: bundle })
+  }
+
+  // 块定位不能只让开围栏在卡片底部露出一行。用宿主定位器解析独立的 ^sv。
+  for (const { name, tall, prefix = '' } of [
+    { name: '短代码块', tall: false },
+    { name: '长代码块', tall: true },
+    { name: '首帧前收到外部编辑', tall: false, prefix: '其他视图插入的段落\n\n' },
+  ]) {
+    await setupPage()
+    const code = [
+      '```systemverilog', 'module example;',
+      ...Array.from({ length: tall ? 80 : 5 }, (_, i) => `wire x${i};`),
+      'endmodule', '```',
+    ].join('\n')
+    const target = '前文\n\n'.repeat(60) + code + '\n\n^sv\n\n' + '后文\n\n'.repeat(60)
+    // 卡片下半部在父视口外，内部定位不应改变父文档的阅读位置。
+    const parent = '# 块嵌入\n\n' + '上文\n\n'.repeat(5) + '![[目标笔记#^sv]]\n\n下文'
+    await page.evaluate(({ parent, target, prefix }) => {
+      window.initEmbedLiveDoc(parent, target, () => {
+        if (prefix) window.embedTargetExternalEdit(0, 0, prefix)
+      })
+    }, { parent, target, prefix })
+    await page.waitForFunction(() => document.querySelector('.vsidian-embed-card-live .cm-scroller')?.scrollTop > 0,
+      undefined, { timeout: 5000 })
+    const parentScroll = await page.locator('.vsidian-view-live .cm-scroller').first().evaluate(el => el.scrollTop)
+    assert.equal(parentScroll, 0, '块定位只滚动嵌入视口')
+    const selection = await page.evaluate(() => window.embedSelectionInfo())
+    const start = prefix.length + target.indexOf(code)
+    assert.deepEqual(selection, { ranges: 1, from: start, to: start }, '光标停在块首，不选中代码')
+    const card = page.locator('.vsidian-embed-card-live')
+    const assertPainted = async (locator, label) => {
+      await locator.waitFor({ state: 'visible', timeout: 5000 })
+      const painted = await locator.evaluate(el => {
+        const box = el.getBoundingClientRect()
+        const clip = el.closest('.cm-scroller').getBoundingClientRect()
+        return box.top >= clip.top && box.bottom <= clip.bottom &&
+          el.contains(document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2))
+      })
+      assert.ok(painted, `${name}：${label} 应在嵌入视口内可见`)
+    }
+    await assertPainted(card.locator('.vsidian-code-card-header'), '代码卡片头')
+    await assertPainted(card.locator('.cm-line').filter({ hasText: 'module example;' }), '首行')
+    if (!tall) await assertPainted(card.locator('.cm-line').filter({ hasText: 'endmodule' }), '末行')
+    passed++
+  }
+  console.log('[嵌入Live][PASS] 独立块锚点：长短代码块及首帧前外部编辑均从卡片头显示')
+
+  await setupPage()
 
   const settle = (ms = 200) => page.waitForTimeout(ms)
   const cards = () => page.evaluate(() => window.embedLiveCards())
@@ -392,10 +441,7 @@ try {
   // ---- #381 T06 场景组：内部 Live 双链联想（B 归属 / 同名文件 / Esc 优先级 /
   //      格内转义竖线 / 端口释放关闭）。重开干净页面（同文档重 init 的
   //      双容器 handle 残留属既有挂载机制，不进本组断言口径）----
-  await page.setContent(`<html lang="zh-CN"><body>${islandHtml}<div id="app"></div></body></html>`)
-  await page.addStyleTag({ content: 'html, body { margin: 0; height: 100%; } #app { height: 100vh; }' })
-  await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-  await page.addScriptTag({ path: bundle })
+  await setupPage()
   await settle(200)
   // 候选：两个同名文件按目录区分（伪宿主以来源目录计算相对路径——B 与 A
   // 同目录时同形态；B 内接受只写 B，A 字节不变）

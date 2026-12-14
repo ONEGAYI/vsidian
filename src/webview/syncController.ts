@@ -238,6 +238,7 @@ import {
   effectiveGraphicSvgExport,
   graphicRendererContentEl,
   graphicSvgCountByOwner,
+  noteGraphicEmbed,
   refreshAddonGraphicBlocks,
   remountChangedGraphicBlocks,
   releaseGraphicBlocks,
@@ -2626,6 +2627,7 @@ export class WebviewSyncController {
     if (!manager || this.sessionId === '' || this.docUri === '') {
       return false
     }
+    noteGraphicEmbed(input.subRoot)
     manager.mountCardInto(input.subRoot, input.targetText, 0, 0, 'reading', {
       panelDocUri: this.docUri,
       // main 来源按面板文档解析；embed/hover 来源按其目标文档（R-U02）

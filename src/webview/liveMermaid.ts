@@ -14,17 +14,21 @@
 // 渲染与降级（mermaidRender.ts）：
 // - widget toDOM 产出稳定类名容器并携带源码 data 属性，异步渲染（缓存
 //   优先）；语法失败进 error 态（错误信息 + 源码可读，光标进入仍可编辑）
-// - 装饰实例按源码 LRU 缓存（同码复用，RangeSet.eq 前提）
+// - 普通装饰按源码 LRU 缓存，带来源的组件按围栏区间跟随编辑，不能跨挂点复用
 //
 // 抑制边界：frontmatter 内围栏不渲染（源码降级）；伪围栏（外层长围栏内、
 // 缩进 ≥4 视觉列）由围栏状态机天然不产出。已知差异（shared/mermaid.ts
 // 头注释）：引用行（> ```mermaid）live 不识别、阅读渲染——降级方向安全。
 import { RangeSet, StateEffect, StateField, type Extension, type Range, type Text, type Transaction } from '@codemirror/state'
-import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view'
+import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { liveDecorationsField, selectionTouchesRange } from './liveDecorations'
 import { hitIntersectsRange, hitRangesOf, hitRevealField, type HitRange } from './hitReveal'
 import { codeCardFoldField } from './codeCardState'
-import { hasEffectiveGraphicRenderer, effectiveGraphicSvgExport, renderGraphicIntoContainer, releaseGraphicBlocks } from './graphicRenderers'
+import { headingFoldDecorations } from './headingFold'
+import {
+  effectiveGraphicRendererFor, effectiveGraphicSvgExport, renderGraphicIntoContainer,
+  releaseGraphicBlocks, retainGraphicSource,
+} from './graphicRenderers'
 import { liveRendererFrame } from './rendererSources'
 import { buildGraphicChrome, GRAPHIC_CHROME_CLASS_NAMES } from './graphicBlockChrome'
 import { openGraphicPopup } from './diagramPopup'
@@ -77,17 +81,20 @@ export const rendererLanguagesChanged = StateEffect.define<null>()
  * 来源视图模式取同一生效者。
  */
 export class LiveMermaidWidget extends WidgetType {
-  private readonly popupEnabled: boolean
+  readonly popupEnabled: boolean
 
   constructor(
     readonly code: string,
     readonly language: string = 'mermaid',
+    readonly usesSource = false,
   ) {
     super()
     this.popupEnabled = effectiveGraphicSvgExport(language, 'live')
   }
 
   eq(other: LiveMermaidWidget): boolean {
+    // 带来源的装饰仅在原围栏上复用，不能把同码邻图的容器和权限一起移过来。
+    if (this.usesSource || other.usesSource) return this === other
     // 提供者热切换会替换内层渲染容器，但外层按钮由 widget 持有。
     return other.code === this.code && other.language === this.language && other.popupEnabled === this.popupEnabled
   }
@@ -97,6 +104,9 @@ export class LiveMermaidWidget extends WidgetType {
   }
 
   toDOM(editor?: EditorView): HTMLElement {
+    const cache = this.usesSource && editor ? editor.plugin(liveGraphicCache) : null
+    const saved = cache?.take(this)
+    if (saved) return saved
     const inner = document.createElement('div')
     inner.className = MERMAID_CLASS_NAMES.diagram
     // 只读图形承接鼠标焦点，原生文字选区不进入 CM6 正文选区管线。
@@ -105,7 +115,9 @@ export class LiveMermaidWidget extends WidgetType {
     inner.setAttribute(MERMAID_STATE_ATTR, 'pending')
     const frame = document.createElement('div')
     frame.className = GRAPHIC_CHROME_CLASS_NAMES.frame
-    const source = editor && liveRendererFrame(editor, () => frame.isConnected ? editor.posAtDOM(frame) : -1)
+    if (cache) frameOwners.set(frame, cache)
+    const source = editor && liveRendererFrame(editor, () => frame.isConnected ? editor.posAtDOM(frame) : -1,
+      cache ? () => cache.position(this, frame) : undefined)
     frame.appendChild(inner)
     frame.appendChild(
       buildGraphicChrome({
@@ -152,6 +164,7 @@ export class LiveMermaidWidget extends WidgetType {
   }
 
   destroy(frame: HTMLElement): void {
+    if (frameOwners.get(frame)?.keep(this, frame)) return
     releaseGraphicBlocks(frame)
   }
 
@@ -159,6 +172,88 @@ export class LiveMermaidWidget extends WidgetType {
     return true // #111：吞掉点击——图形本体不再触发光标落位/源码显形
   }
 }
+
+// CM6 会回收远离视口的 DOM，即使原装饰仍在。只暂存最近几张有来源的图，
+// 不把容器挂在隐藏文档里，也不把视图实例或来源放进全局的同码装饰缓存。
+const frameOwners = new WeakMap<HTMLElement, LiveGraphicCache>()
+const OFFSCREEN_GRAPHIC_LIMIT = 8
+
+class LiveGraphicCache {
+  private readonly saved = new Map<LiveMermaidWidget, HTMLElement>()
+  private index?: Map<LiveMermaidWidget, number>
+  private disposed = false
+
+  constructor(private readonly view: EditorView) {}
+
+  position(widget: LiveMermaidWidget, frame: HTMLElement): number | undefined {
+    return this.saved.get(widget) === frame ? this.positions().get(widget) : undefined
+  }
+
+  take(widget: LiveMermaidWidget): HTMLElement | undefined {
+    const frame = this.saved.get(widget)
+    if (!frame) return
+    const current = retainGraphicSource(frame.firstElementChild)
+    this.saved.delete(widget)
+    if (current) return frame
+    releaseGraphicBlocks(frame)
+  }
+
+  keep(widget: LiveMermaidWidget, frame: HTMLElement): boolean {
+    if (this.disposed || this.saved.has(widget)) return false
+    // destroy 时 CM 已解除旧挂点，不能再用 posAtDOM 猜测位置。只有新装饰集
+    // 仍包含原实例才是视口回收，编辑、查找显形、折叠等都走正常释放。
+    if (!this.positions().has(widget)) return false
+    this.saved.set(widget, frame)
+    if (!retainGraphicSource(frame.firstElementChild, () => this.saved.delete(widget))) {
+      this.saved.delete(widget)
+      return false
+    }
+    if (this.saved.size > OFFSCREEN_GRAPHIC_LIMIT) this.drop(this.saved.keys().next().value!)
+    return true
+  }
+
+  // 同一帧可能回收多个挂点。按需建立一次索引，不对每张图分别扫描全文。
+  private positions(): Map<LiveMermaidWidget, number> {
+    if (!this.index) {
+      this.index = new Map()
+      const ranges = this.view.state.field(mermaidDecorations)
+      // 标题折叠用独立的 replace 覆盖整节，原图形装饰本身不会消失。
+      const folds = this.view.state.field(headingFoldDecorations, false)?.iter()
+      for (const cursor = ranges.iter(); cursor.value; cursor.next()) {
+        const widget = cursor.value.spec.widget as LiveMermaidWidget
+        if (!widget.usesSource) continue
+        while (folds?.value && folds.to <= cursor.from) folds.next()
+        if (!folds?.value || folds.from >= cursor.to) this.index.set(widget, cursor.from)
+      }
+    }
+    return this.index
+  }
+
+  update({ state, startState }: ViewUpdate): void {
+    const changed = state.field(mermaidDecorations) !== startState.field(mermaidDecorations) ||
+      state.field(headingFoldDecorations, false) !== startState.field(headingFoldDecorations, false)
+    if (changed) this.index = undefined
+    if (!this.saved.size) return
+    const themeChanged = state.facet(EditorView.darkTheme) !== startState.facet(EditorView.darkTheme)
+    if (!themeChanged && !changed) return
+    for (const widget of this.saved.keys()) {
+      if (themeChanged || !this.positions().has(widget)) this.drop(widget)
+    }
+  }
+
+  private drop(widget: LiveMermaidWidget): void {
+    const frame = this.saved.get(widget)!
+    this.saved.delete(widget)
+    releaseGraphicBlocks(frame)
+  }
+
+  destroy(): void {
+    this.disposed = true
+    for (const widget of this.saved.keys()) this.drop(widget)
+  }
+}
+
+const liveGraphicCache = ViewPlugin.fromClass(LiveGraphicCache)
 
 const decoCache = new Map<string, ReturnType<typeof Decoration.replace>>()
 
@@ -455,6 +550,25 @@ export const mermaidFencesField = StateField.define<MermaidFenceTable>({
 
 // ---- 装饰构建 ----
 
+/** 对齐宿主 trackLfRange：只平移完整保留的围栏，起止边界外的插入不影响它。
+ *  单看映射后的两端和规范化源码，会把只改了围栏标记的区间当成原挂点。 */
+function unchangedSourceDecorations(value: DecorationSet, tr: Transaction): DecorationSet {
+  if (!tr.docChanged || !value.size) return value
+  const kept: Range<Decoration>[] = []
+  const old = value.iter()
+  tr.changes.iterGaps((from, mapped, length) => {
+    const end = from + length
+    while (old.value && old.from < end) {
+      if (old.value.spec.widget.usesSource && old.to <= end && tr.startState.doc.lineAt(old.from).from >= from) {
+        const shift = mapped - from
+        kept.push(old.value.range(old.from + shift, old.to + shift))
+      }
+      old.next()
+    }
+  })
+  return RangeSet.of(kept)
+}
+
 /**
  * mermaid 围栏装饰构建（#60 契约入口；纯数据输入，可单测直驱）：
  * 光标/选区触及围栏区间 → 不发射（源码显形，代码块卡片接管编辑态外壳）；
@@ -469,13 +583,18 @@ export function buildMermaidDecorationRanges(
   fences: readonly FenceSpan[],
   folded: ReadonlySet<number> = new Set<number>(),
   hits: readonly HitRange[] = [],
+  previous?: DecorationSet,
 ): Array<Range<Decoration>> {
   const out: Array<Range<Decoration>> = []
+  const old = previous?.iter()
   for (const fence of fences) {
     // #111 注册表（#358 T09 起为生效提供者判定）：仅发射当前生效管线
     // 可用的渲染型围栏（内置标签在但无任何可用管线的语言稳定降级为
     // 源码+卡片）
-    if (!fence.rendered || !hasEffectiveGraphicRenderer(fence.info.trim(), 'live')) {
+    if (!fence.rendered) continue
+    const language = fence.info.trim()
+    const renderer = effectiveGraphicRendererFor(language, 'live')
+    if (!renderer) {
       continue
     }
     if (fm && fence.from < fm.end) {
@@ -491,7 +610,18 @@ export function buildMermaidDecorationRanges(
       continue
     }
     const replaceFrom = fence.from + (fence.openMarkOffset ?? 0)
-    out.push(mermaidWidgetDeco(fenceCopyCode(fence), fence.info.trim()).range(replaceFrom, fence.to))
+    const code = fenceCopyCode(fence)
+    if (renderer.usesSource) {
+      // 光标移动或正文编辑后只沿用映射到原区间、语言与源码都未变的实例。
+      while (old?.value && old.from < replaceFrom) old.next()
+      const widget = old?.value?.spec.widget as LiveMermaidWidget | undefined
+      const same = old?.from === replaceFrom && old.to === fence.to && widget?.usesSource &&
+        widget.language === language && widget.code === code && widget.popupEnabled === effectiveGraphicSvgExport(language, 'live')
+      const deco = same ? old.value! : Decoration.replace({ widget: new LiveMermaidWidget(code, language, true) })
+      out.push(deco.range(replaceFrom, fence.to))
+    } else {
+      out.push(mermaidWidgetDeco(code, language).range(replaceFrom, fence.to))
+    }
   }
   return out
 }
@@ -546,6 +676,7 @@ export const mermaidDecorations = StateField.define<DecorationSet>({
         tr.state.field(mermaidFencesField).spans,
         tr.state.field(codeCardFoldField, false) ?? new Set<number>(),
         hitRangesOf(tr.state),
+        unchangedSourceDecorations(value, tr),
       ),
       true,
     )
@@ -554,4 +685,4 @@ export const mermaidDecorations = StateField.define<DecorationSet>({
 })
 
 /** live Mermaid 扩展装配：围栏表 StateField + 跨行块装饰 StateField */
-export const liveMermaid: Extension = [mermaidFencesField, mermaidDecorations]
+export const liveMermaid: Extension = [mermaidFencesField, mermaidDecorations, liveGraphicCache]

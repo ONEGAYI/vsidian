@@ -61,6 +61,46 @@ const browser = await chromium.launch({ headless: true,
   channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
 let passed = 0
 try {
+  // #842：从生产入口冷启动。直接注入已加载的 CSS 会绕过资源首次请求失败。
+  for (const failFirst of [true, false]) {
+    const startup = await browser.newPage()
+    const requests = []
+    await startup.route('https://modal.test/**', route => {
+      const url = new URL(route.request().url())
+      if (url.pathname === '/') return route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><html><head>
+          <link href="/pdfExport.css" rel="preload" as="style" data-vsidian-startup-style>
+          </head><body>${islandHtml}<div id="app"></div><script src="/pdfExport.js"></script></body></html>`,
+      })
+      if (url.pathname === '/pdfExport.js') return route.fulfill({ path: bundle, contentType: 'text/javascript' })
+      if (url.pathname !== '/pdfExport.css') return route.fulfill({ status: 404 })
+      requests.push(url.href)
+      if (failFirst && requests.length === 1) return route.fulfill({ status: 404 })
+      return route.fulfill({ path: cssPath, contentType: 'text/css' })
+    })
+    await startup.addInitScript(initial => {
+      window.__vsidianTestHooks = true
+      window.acquireVsCodeApi = () => ({
+        postMessage(message) {
+          if (message.kind === 'pdfExportModal.get') window.postMessage(initial, '*')
+          if (message.kind === '_test.pdfExportModal.report' && message.paint.runButtonDisabled === false) {
+            window.firstPaperPaint ??= message.paint.paperSelect
+          }
+        },
+      })
+    }, state({ phase: 'idle', generation: 0 }))
+    await startup.goto('https://modal.test/')
+    await startup.waitForFunction(() => window.firstPaperPaint, undefined, { timeout: 5000 })
+    const paper = await startup.evaluate(() => window.firstPaperPaint)
+    assert.equal(paper.visible, true, '纸张控件首帧应可见')
+    assert.equal(paper.display, 'block', '纸张控件首帧应已应用导出窗口的布局')
+    assert.equal(requests.length, failFirst ? 2 : 1, '只在首次装载失败时重取一次')
+    if (failFirst) assert.notEqual(requests[1], requests[0], '重取须绕过失败缓存')
+    await startup.close()
+    passed++
+  }
+
   // deviceScaleFactor 2：断言 HiDPI 后备尺寸与 CSS 尺寸分离（清晰度根因）
   const page = await browser.newPage({ viewport: { width: 1600, height: 900 }, deviceScaleFactor: 2 })
   const errors = []
@@ -396,7 +436,7 @@ try {
   await page.screenshot({ path: artifactPath(root, 'pdfExportPreview/warnings.jpg'), quality: 76 })
   passed++
   assert.deepEqual(errors, [], `页面不应有未捕获异常：${errors.join(' | ')}`)
-  console.log(`pdfExportPreview: ${passed}/10 场景通过`)
+  console.log(`pdfExportPreview: ${passed}/12 场景通过`)
 } finally {
   await browser.close()
 }

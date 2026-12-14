@@ -17,6 +17,7 @@ import { EditorView, keymap } from '@codemirror/view'
 import { defaultKeymap } from '@codemirror/commands'
 import { WebviewSyncController } from '../../src/webview/syncController'
 import { graphicSvgCountByOwner } from '../../src/webview/graphicRenderers'
+import { setHeadingFolds } from '../../src/webview/headingFold'
 import { installRendererSources } from '../../src/webview/rendererSources'
 import { addonCm6LanguageSubset, installAddonPageLoader, type AddonPageLoaderHandle } from '../../src/webview/addonPageLoader'
 import { setAddonRenderersBridge, type AddonRenderersOutboundMessage } from '../../src/webview/addonRenderers'
@@ -115,7 +116,24 @@ const collectOutbound = () => {
   }
 }
 
+const referenceMounts: string[] = []
+const referenceReleases: string[] = []
 Object.assign(window, {
+  referenceMounts: () => referenceMounts.length,
+  releasedReferences: () => referenceReleases.map(id => referenceMounts.indexOf(id)),
+  jumpToReference: (anchor: number) => findView()!.dispatch({ selection: { anchor }, scrollIntoView: true }),
+  foldReference: (heading?: number) => setHeadingFolds(findView()!, new Set(heading === undefined ? [] : [heading])),
+  rendererPaint() {
+    controller.handleHostMessage({ kind: 'view.state.request' })
+    return hostMessages.at(-1)
+  },
+  mountReferenceChild(container: HTMLElement) {
+    return controller.mountAddonRefEmbed({
+      subRoot: container.appendChild(document.createElement('div')), occurrence: 'addon-ref-1',
+      sourceDocUri: '', targetText: 'example', addonSource: { instanceId: 'main', sourceFsPath: '' },
+      onFirstOutcome: () => {},
+    })
+  },
   // #796 只替换跨进程传输；真实浏览器中的授权动作、来源与退场仍走生产路径。
   installReferenceProbe() {
     const id = 'fixture.graph'
@@ -133,9 +151,17 @@ Object.assign(window, {
     })
     const refs = sources.forAddon(id, 1, () => true)
     const execution = sources.executionFor(id, 1, () => true)
+    Object.assign(window, {
+      invalidateReference: (index: number) => sources.receive({ kind: 'rendererSource.invalidate', id: referenceMounts[index] }),
+    })
     addonRenderers.register(id, 1, {
       rendererId: 'graph', label: 'Probe', languages: ['t09draw'], modes: ['live'], exportFormats: [], usesSource: true,
+      release(_container, { source }) {
+        if (source) referenceReleases.push(source.id)
+      },
       mount(container, _code, { source }) {
+        // 缩略图的临时取样没有正文来源，不计入编辑器的挂载次数。
+        if (source) referenceMounts.push(source.id)
         // 模拟 Block Renderers：来源失效即清空，异步取回缓存分区后才显示图形。
         refs.onDidInvalidate(source!, () => container.replaceChildren())
         void refs.cachePartition!(source!).then(() => {
