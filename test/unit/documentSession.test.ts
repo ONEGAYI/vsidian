@@ -1620,7 +1620,7 @@ describe('来源编辑队列的读写边界', () => {
 })
 
 describe('V01 历史探针与会话写回', () => {
-  it('回流先发出 ack 时，等原子提交写回记账后再对位并接纳同组提交', async () => {
+  async function holdProbeWrite() {
     const doc = new FakeDoc('')
     const target = {
       uri: { toString: () => DOC_URI },
@@ -1644,9 +1644,20 @@ describe('V01 历史探针与会话写回', () => {
       await pending
       return ok
     }
+    await hub.attach(DOC_URI)
     vi.useFakeTimers()
+    function dispose() {
+      release()
+      hub.dispose()
+      session.dispose()
+      vi.useRealTimers()
+    }
+    return { hub, doc, release, dispose }
+  }
+
+  it('回流先发出 ack 时，等原子提交写回记账后再对位并接纳同组提交', async () => {
+    const { hub, doc, release, dispose } = await holdProbeWrite()
     try {
-      await hub.attach(DOC_URI)
       const a = hub.submit(DOC_URI, { opId: 'A', atomic: true, changes: [{ offset: 0, length: 0, text: 'a' }] })
       await vi.advanceTimersByTimeAsync(100)
       expect(doc.getText()).toBe('a')
@@ -1663,10 +1674,29 @@ describe('V01 历史探针与会话写回', () => {
         { owner: 'addon', opId: 'B', versionAfter: 3 },
       ])
     } finally {
+      dispose()
+    }
+  })
+
+  it('A 等待超时后迟到的写回仍归 A，不能占用排队中同形编辑 B 的意图', async () => {
+    const { hub, doc, release, dispose } = await holdProbeWrite()
+    try {
+      const changes = [{ offset: 0, length: 0, text: 'a' }]
+      const a = hub.submit(DOC_URI, { opId: 'A', atomic: true, changes })
+      const b = hub.submit(DOC_URI, { opId: 'B', atomic: true, changes })
+      await vi.advanceTimersByTimeAsync(5100)
+      await expect(a).resolves.toEqual({ ok: false, opId: 'A', reason: 'ack-timeout' })
+      expect(doc.getText()).toBe('a')
       release()
-      hub.dispose()
-      session.dispose()
-      vi.useRealTimers()
+      await vi.runAllTimersAsync()
+      expect(doc.getText()).toBe('aa')
+      expect(hub.state(DOC_URI).entries).toMatchObject([
+        { owner: 'addon', opId: 'A', versionAfter: 2 },
+        { owner: 'addon', opId: 'B', versionAfter: 3 },
+      ])
+      await expect(b).resolves.toMatchObject({ ok: true, opId: 'B', ackVersion: 3 })
+    } finally {
+      dispose()
     }
   })
 })

@@ -287,7 +287,7 @@ class AddonHistoryProbe {
     const virtualSessionId = this.ensurePanel(input.refOriginUri)
     const panel = this.panels.get(virtualSessionId)!
     const seq = panel.seq++
-    const edit = this.session.handleWebviewMessage({
+    await this.session.handleWebviewMessage({
       kind: 'edit.request',
       sessionId: virtualSessionId,
       docUri: this.uriStr,
@@ -296,11 +296,22 @@ class AddonHistoryProbe {
       changes: input.changes,
       ...(input.origin !== undefined ? { origin: input.origin } : {}),
     } satisfies WebviewToHost, virtualSessionId)
+    return panel.lastAck?.seq === seq ? panel.lastAck : undefined
+  }
+
+  /** 只限制调用方等回执的时间。超时不会取消在途写入，队尾必须跟随实际
+   *  记账任务，否则同形的下一笔提交会在上一笔返回前覆盖 pendingIntent。 */
+  private async enqueueSubmit<T>(submit: () => Promise<T>, timeoutResult: T): Promise<T> {
+    const previous = this.chain
+    const task = previous.then(submit)
+    this.chain = task.then(() => undefined, () => undefined)
+    // 先同步占住队尾，排到本笔再开始计时。
+    await previous
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       return await Promise.race([
-        edit.then(() => panel.lastAck?.seq === seq ? panel.lastAck : undefined),
-        new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 5000) }),
+        task,
+        new Promise<T>((resolve) => { timer = setTimeout(() => resolve(timeoutResult), 5000) }),
       ])
     } finally {
       clearTimeout(timer)
@@ -315,18 +326,16 @@ class AddonHistoryProbe {
     origin?: EditOriginMeta
     refOriginUri?: string
   }): Promise<{ ok: boolean; version?: number; reason?: string }> {
-    const task = this.chain.then(async (): Promise<{ ok: boolean; version?: number; reason?: string }> => {
+    return this.enqueueSubmit(async () => {
       const ack = await this.requestEdit(input)
       if (!ack) return { ok: false, reason: 'ack-timeout' }
       return ack.ok ? { ok: true, version: ack.version } : { ok: false, reason: 'ack-rejected' }
-    })
-    this.chain = task.then(() => undefined, () => undefined)
-    return task
+    }, { ok: false, reason: 'ack-timeout' })
   }
 
   /** 修饰提交：前一笔完成记账后再规划分组、登记本笔意图并按 ack 版本复核。 */
   submit(input: AddonHistorySubmitInput): Promise<AddonHistorySubmitResult> {
-    const task = this.chain.then(async (): Promise<AddonHistorySubmitResult> => {
+    return this.enqueueSubmit<AddonHistorySubmitResult>(async () => {
       const { opId, atomic, changes } = input
       const check = this.grouping.planSubmit(opId, atomic)
       if (!check.ok) {
@@ -346,9 +355,7 @@ class AddonHistoryProbe {
       } finally {
         this.pendingIntent = undefined
       }
-    })
-    this.chain = task.then(() => undefined, () => undefined)
-    return task
+    }, { ok: false, opId: input.opId, reason: 'ack-timeout' })
   }
 
   /** 组历史请求：经虚拟面板 history.request → 会话队列 → wrapper 展开执行。
