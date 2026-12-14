@@ -1,6 +1,6 @@
 import { it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readCommits, readCommitPreview, readDetails, readIndexVersions } from '../../src/host/gitHistory'
@@ -9,25 +9,33 @@ import { graphLanes, isScmSnapshot } from '../../src/shared/sourceControl'
 it('真实分叉与合并：左右方向、跨页连线、根提交和包含空格的重命名', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'vsidian-graph-'))
   try {
-    const git = (...args: string[]) => execFileSync('git', ['-c','user.name=Test','-c','user.email=test@example.invalid',
-      '-c','commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' }).trim()
-    git('init', '-b', 'main')
-    await writeFile(join(cwd, '笔记 A.md'), 'one')
-    git('add', '.')
-    git('commit','-m','root')
-    const root = git('rev-parse','HEAD')
-    git('checkout','-qb','feature')
-    git('mv','笔记 A.md','笔记 B.md')
+    const git = (args: string[], input?: string) => execFileSync('git', args, { cwd, input, encoding: 'utf8' }).trim()
+    // 一次导入真实提交图，避免逐个检出、提交和查询对象号的进程开销。
+    const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}`
+    const commit = (branch: string, message: string, ...changes: string[]) => [
+      `commit refs/heads/${branch}`, 'committer Test <test@example.invalid> 1700000000 +0000',
+      data(message + '\n'), ...changes, '',
+    ].join('\n')
+    const rename = 'R "笔记 A.md" "笔记 B.md"'
+    git(['init', '-b', 'root'])
+    git(['fast-import', '--quiet'], [
+      commit('root', 'root', 'M 100644 inline 笔记 A.md', data('one')),
+      commit('feature', 'rename [笔记][issue]\n\n[issue]: https://example.org/1', 'from refs/heads/root', rename),
+      commit('main', 'changes [登录][issue]\n\n' +
+        '不能把整段正文发往摘要\n\n```md\n[issue]: https://example.org/code\n```\n\n' +
+        '> [issue]:\n> https://example.org/42 "登录问题"\n\n[ISSUE]: https://example.org/archive "归档"', 'from refs/heads/root'),
+      commit('merged', 'merge', 'from refs/heads/main', 'merge refs/heads/feature', rename),
+      commit('edit', 'edit', 'from refs/heads/merged', 'M 100644 inline 笔记 B.md', data('two\nthree\n'),
+        'M 100644 inline 二进制', data('\x00\x01\x02')),
+    ].join('\n'))
+    // HEAD 留在根提交，将改名后的树读入真实索引，保留暂存区的新增和删除。
+    git(['read-tree', 'feature'])
+    const [root, feature, main, merge, edit, staged] = git([
+      'rev-parse', 'HEAD', 'feature', 'main', 'merged', 'edit', ':笔记 B.md',
+    ]).split(/\r?\n/)
     const index = await readIndexVersions('git', cwd)
-    expect(index.get(join(cwd,'笔记 B.md'))).toContain(git('rev-parse',':笔记 B.md'))
+    expect(index.get(join(cwd,'笔记 B.md'))).toContain(staged)
     expect(index.get(join(cwd,'笔记 A.md'))).toBe('deleted')
-    git('commit','-m','rename [笔记][issue]', '-m', '[issue]: https://example.org/1')
-    const feature = git('rev-parse','HEAD')
-    git('checkout','-q','main')
-    git('commit','--allow-empty','-m','changes [登录][issue]', '-m',
-      '不能把整段正文发往摘要\n\n```md\n[issue]: https://example.org/code\n```\n\n' +
-      '> [issue]:\n> https://example.org/42 "登录问题"\n\n[ISSUE]: https://example.org/archive "归档"')
-    const main = git('rev-parse','HEAD')
     const options = { cwd, binary: 'git', head: main, upstream: feature, signal: new AbortController().signal }
     const first = await readCommits(options, 2)
     expect(first.more).toBe(true)
@@ -39,8 +47,6 @@ it('真实分叉与合并：左右方向、跨页连线、根提交和包含空�
     expect(first.commits.find(c => c.hash === feature)?.referenceDefinitions).toEqual({
       ISSUE: { href: 'https://example.org/1', title: '' },
     })
-    git('merge','--no-ff','-m','merge','feature')
-    const merge = git('rev-parse','HEAD')
     const page = await readCommits({ ...options, head: merge }, 10)
     expect(page.commits.map(c => c.hash)).toHaveLength(4)
     expect(page.commits[0].parents).toEqual([main, feature])
@@ -54,11 +60,7 @@ it('真实分叉与合并：左右方向、跨页连线、根提交和包含空�
     })
     expect((await readCommitPreview(options, root)).stats).toEqual({ files: 1, insertions: 1, deletions: 0 })
     expect((await readCommitPreview(options, main, root)).stats).toEqual({ files: 0, insertions: 0, deletions: 0 })
-    await writeFile(join(cwd, '笔记 B.md'), 'two\nthree\n')
-    await writeFile(join(cwd, '二进制'), Buffer.from([0, 1, 2]))
-    git('add', '.')
-    git('commit', '-m', 'edit')
-    expect((await readCommitPreview(options, git('rev-parse','HEAD'), merge)).stats)
+    expect((await readCommitPreview(options, edit, merge)).stats)
       .toEqual({ files: 2, insertions: 2, deletions: 1 })
     await expect(readDetails(options, '--all')).rejects.toThrow()
   } finally { await rm(cwd, { recursive: true, force: true }) }
