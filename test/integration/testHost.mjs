@@ -2,11 +2,52 @@
 // reportPath：把本次宿主运行的完整 stdout/stderr 与退出码落盘为报告文件
 // （跑一次 = 留一份证据，复核与统计读文件、不重跑）；打开失败仅告警降级。
 import { spawn } from 'node:child_process'
+import { channel } from 'node:diagnostics_channel'
 import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const hiddenDesktopScript = path.join(path.dirname(fileURLToPath(import.meta.url)), 'hiddenDesktop.ps1')
+
+// @vscode/test-electron 3.1.0 在 Linux 把下载流 pipe 到 tar。断流只会拒绝
+// 下载，不会给 tar 送 EOF。重试可以成功，但旧 tar 会让启动器一直无法退出。
+// 只在下载期间记录子进程，在重试前或最终失败时关闭本次解包仍开着的输入。
+export async function downloadAndUnzipVSCode(options) {
+  const { downloadAndUnzipVSCode: download, makeConsoleReporter, ProgressReportStage } = await import('@vscode/test-electron')
+  if (process.platform !== 'linux') return download(options)
+
+  const reporter = options.reporter ?? await makeConsoleReporter()
+  const platform = options.platform ?? `linux-${process.arch === 'arm' ? 'armhf' : process.arch}`
+  const target = path.resolve(options.cachePath ?? '.vscode-test', `vscode-${platform}-${options.version}`)
+  const children = []
+  const remember = ({ process: child }) => children.push(child)
+  const closeInputs = () => {
+    for (const child of children.splice(0)) {
+      const args = child.spawnargs
+      if (child.spawnfile === 'tar' && args[1] === '-xzf' && args[2] === '-'
+          && args.at(-2) === '-C' && args.at(-1) === target && child.stdin?.writable) {
+        child.stdin.end()
+      }
+    }
+  }
+  const processes = channel('child_process')
+  processes.subscribe(remember)
+  try {
+    return await download({
+      ...options,
+      reporter: {
+        report(event) {
+          if (event.stage === ProgressReportStage.Retrying) closeInputs()
+          reporter.report(event)
+        },
+        error: err => reporter.error(err),
+      },
+    })
+  } finally {
+    processes.unsubscribe(remember)
+    closeInputs()
+  }
+}
 
 function writeReportAll(fd, data) {
   // writeSync 对普通文件也可能部分写入，循环写满

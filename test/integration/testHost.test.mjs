@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import childProcess, { spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { Readable } from 'node:stream'
+import { gzipSync } from 'node:zlib'
+import { SilentReporter } from '@vscode/test-electron'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { buildTestHostArgs, cleanupTestDirs, createPortableShardHost, evaluateHostReport, resolveTestHostMode, runTestHost, writeTestWorkspaceFile } from './testHost.mjs'
+import { buildTestHostArgs, cleanupTestDirs, createPortableShardHost, downloadAndUnzipVSCode, evaluateHostReport, resolveTestHostMode, runTestHost, writeTestWorkspaceFile } from './testHost.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -242,6 +246,41 @@ test('报告判定：报告缺计划行（执行 N/M）时不得放行非零退�
 test('runTest 非零退出的放行判定经 evaluateHostReport 而非内联数行', () => {
   const source = readFileSync(path.join(here, 'runTest.mjs'), 'utf8')
   assert.match(source, /evaluateHostReport\(/)
+})
+
+test('Linux 宿主下载断流：原有重试成功或最终失败都要关闭旧 tar 的输入', { skip: process.platform !== 'linux' }, async (t) => {
+  const cachePath = mkdtempSync(path.join(tmpdir(), 'vsidian-vscode-download-'))
+  const request = createRequire(import.meta.url)('@vscode/test-electron/out/request.js')
+  const starts = t.mock.method(childProcess, 'spawn')
+  const archive = gzipSync(Buffer.alloc(1024)) // 两个空块是合法的空 tar
+  let attempts = 0
+  let recover = false
+  t.mock.method(request, 'getJSON', async () => ['1.82.3'])
+  t.mock.method(request, 'getStream', async url => {
+    if (url !== 'fixture.tar.gz') return { statusCode: 302, headers: { location: 'fixture.tar.gz' }, destroy() {} }
+    const aborted = !recover || ++attempts === 1
+    const body = Readable.from((async function * () {
+      yield archive
+      if (aborted) throw new Error('aborted')
+    })())
+    body.headers = { 'content-length': archive.length }
+    return body
+  })
+  const options = { version: '1.82.3', cachePath, reporter: new SilentReporter(), timeout: 100 }
+  const extractors = () => starts.mock.calls.filter(call => call.arguments[0] === 'tar').map(call => call.result)
+  try {
+    await assert.rejects(downloadAndUnzipVSCode(options), /Failed to download/)
+    assert.ok(extractors().length > 0)
+    assert.ok(extractors().every(child => child.stdin.writableEnded), '下载失败后仍有 tar 在等输入')
+    recover = true
+    const executable = await downloadAndUnzipVSCode(options)
+    assert.equal(path.basename(executable), 'code')
+    assert.equal(attempts, 2)
+    assert.ok(extractors().every(child => child.stdin.writableEnded), '下载恢复后仍有 tar 在等输入')
+  } finally {
+    for (const child of extractors()) if (child.stdin.writable) child.stdin.end()
+    rmSync(cachePath, { recursive: true, force: true })
+  }
 })
 
 test('runTest 支持 VSIDIAN_TEST_VSCODE_PATH 指定已解压宿主跳过下载（下界验证通道）', () => {

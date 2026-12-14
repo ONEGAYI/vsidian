@@ -7,7 +7,6 @@
 // VSIDIAN_TEST_SHARD=k/N，并以独立便携目录隔离用户数据、扩展与主进程 IPC。
 // 缺省 N=1 保持原有单宿主行为与 integration-dev.log 报告名。
 // VSIDIAN_TEST_GROUP=all/core/sensitive：缺省全量；敏感组报告单独命名。
-import { downloadAndUnzipVSCode } from '@vscode/test-electron'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, lstatSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -16,7 +15,7 @@ import { generatePerfSample, generateReadingSample, generateMermaidDenseSample }
 import { writeFixtures, LARGE_DOC_LINES } from './fixtures.mjs'
 import { buildTestAddons } from '../fixtures/addon-v02/sdk/buildAddon.mjs'
 import { buildAllExamples, EXAMPLE_PROJECTS } from '../examples/tools/buildLib.mjs'
-import { buildTestHostArgs, cleanupTestDirs, createPortableShardHost, evaluateHostReport, resolveTestHostMode, runTestHost, writeTestWorkspaceFile } from './testHost.mjs'
+import { buildTestHostArgs, cleanupTestDirs, createPortableShardHost, downloadAndUnzipVSCode, evaluateHostReport, resolveTestHostMode, runTestHost, writeTestWorkspaceFile } from './testHost.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 

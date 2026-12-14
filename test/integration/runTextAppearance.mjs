@@ -11,8 +11,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { downloadAndUnzipVSCode } from '@vscode/test-electron'
-import { buildTestHostArgs, cleanupTestDirs, createPortableShardHost, resolveTestHostMode, runTestHost } from './testHost.mjs'
+import { buildTestHostArgs, cleanupTestDirs, createPortableShardHost, downloadAndUnzipVSCode, resolveTestHostMode, runTestHost } from './testHost.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
