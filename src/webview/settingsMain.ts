@@ -46,7 +46,8 @@ const vscode = acquireVsCodeApi()
 installTooltipCard()
 
 // #351 T02 附加组件页面装载器（设置页）：无 CM6 共享运行时（设置页 bundle
-// 不含 CM6——experimental.cm6 为 undefined，组件设置页不得声明 cm6 入口）。
+// 不含 CM6 与 rendererSources/@lezer/markdown——experimental.cm6 为 undefined，
+// 组件设置页不得声明 cm6 入口）。
 // 挂载容器为持久 host 元素（不随分页重渲染销毁——AddonSection 按当前打开
 // 的组件设置页把它装进分页内容区；面板隐藏即销毁的既有语义不变）
 const addonSettingsHost = document.createElement('div')

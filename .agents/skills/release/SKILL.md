@@ -13,7 +13,7 @@ VSIX 解压总量警告 15.0 MiB / 上限 15.5 MiB（#85 代码块高亮后基�
 
 ## 双重防线
 
-`.vscodeignore` 挡打包输入，`scripts/release.mjs` 的 `inspectVsixEntries` 检查最终产物（必需清单 + `out/` 白名单 + 禁止模式 + 体积阈值），每次发布前必跑（`npm run release:check`，或随 `npm run release` / CI 自动执行）。新增运行时资产时两处同步维护：`.vscodeignore` 放行 + `REQUIRED_EXTENSION` 登记；漏登记（缺失）与 out/ 未登记产物（多余，如调试遗留）都会被发布检查拦下（`.github/` 混入包内即此类事故，实测发生过）。字体只随包 woff2（chrome118 目标足够），`.woff`/`.ttf` 混入即硬错误——它是字体裁剪失效的信号。
+`.vscodeignore` 挡打包输入，`scripts/release.mjs` 的 `inspectVsixEntries` 检查最终产物（必需清单 + `out/` 白名单 + 禁止模式 + 体积阈值），每次发布前必跑（`npm run release:check`，或随 `npm run release` / CI 自动执行）。新增运行时资产时两处同步维护：`.vscodeignore` 放行 + `REQUIRED_EXTENSION` 登记；漏登记（缺失）与 out/ 未登记产物（多余，如调试遗留）都会被发布检查拦下（`.github/` 混入包内即此类事故，实测发生过）。`CHANGELOG-HISTORY.md` 仅面向仓库与 GitHub 查阅，在 `.vscodeignore` 显式排除并由 `FORBIDDEN_PATTERNS` 硬拦截出包。字体只随包 woff2（chrome118 目标足够），`.woff`/`.ttf` 混入即硬错误——它是字体裁剪失效的信号。
 
 ## 图标
 
@@ -21,7 +21,7 @@ VSIX 解压总量警告 15.0 MiB / 上限 15.5 MiB（#85 代码块高亮后基�
 
 ## 发布流程
 
-`CHANGELOG.md` 最新 `## <版本> - <日期>` 段落必须与 package.json `version` 一致（`scripts/release.mjs` 强校验，并以该段落作为 GitHub Release 说明；顶部常驻的 `## Unreleased` 段被提取跳过，可与版本段共存）。发版步骤：先按「CHANGELOG 用户可见性自查」过完 Unreleased 段自查，并按「API 变更日志与版本嗅探」记录 API 账与嗅探升版结论 → 升 `version` + **Unreleased 段转正**为 `## <版本> - <日期>`，并**同笔在顶部重建空的 `## Unreleased - 开发中` 段**（发布后批次条目自断有段可记——v0.5.0 后无人重建，四个批次把条目回填进已定案的 0.5.0 段，靠 0.6.0 手工迁回）→ **重跑 `npm run gen:styleguide`**（三份指南产物内嵌版本戳与 `generatedAt` 随版本段变化，须在版本段落定后跑——v0.5.0 实证漏跑 tag 推送失败；v0.6.0 实证转正前跑产出 fallback 日期，同样被 guide-consistency 拦）→ 连同指南产物提交 → `npm run release:check` 本地过检查（含与 CI 发布链相同的契约复验链）→ `git tag v<版本>` → `npm run release`（或推 tag 由 CI 执行）。已发布版本段落随 tag 定案不得回填删改：契约检查器 `changelog-section-mutated` 以 tag 时点快照比对段落正文（排版与折行差异豁免，条目增删必拦），本地与 CI 同拦。发布提交直推 main 会 bypass 远端必需状态检查——推送后跟踪该次 CI 运行至全绿再离手（失败先 `gh run rerun <id> --failed` 判别间歇性，非间歇失败需修复并重新评估 tag 指向）。
+`CHANGELOG.md` 最新 `## <版本> - <日期>` 段落必须与 package.json `version` 一致（`scripts/release.mjs` 强校验，并以该段落作为 GitHub Release 说明；顶部常驻的 `## Unreleased` 段被提取跳过，可与版本段共存）。发版步骤：先按「CHANGELOG 用户可见性自查」过完 Unreleased 段自查，并按「API 变更日志与版本嗅探」记录 API 账与嗅探升版结论 → 升 `version` + **Unreleased 段转正**为 `## <版本> - <日期>`，并**同笔在顶部重建空的 `## Unreleased - 开发中` 段**（发布后批次条目自断有段可记——v0.5.0 后无人重建，四个批次把条目回填进已定案的 0.5.0 段，靠 0.6.0 手工迁回）→ **运行 `npm run changelog:archive`**（将超出「最近 10 版 / 近 30 天 / 最近 2 个次版本」阈值的历史版本段落原文及对应变更链接幂等迁移至仓库根 `CHANGELOG-HISTORY.md`，主 `CHANGELOG.md` 末尾保留指向 GitHub 完整 `CHANGELOG-HISTORY.md` 的绝对 URL 入口；`npm run changelog:archive:check` 与 `scripts/release.mjs` 发版前会自动检查归档状态、重复与顺序，未归档或失序即拦截）→ **重跑 `npm run gen:styleguide`**（三份指南产物内嵌版本戳与 `generatedAt` 随版本段变化，须在版本段落定后跑——v0.5.0 实证漏跑 tag 推送失败；v0.6.0 实证转正前跑产出 fallback 日期，同样被 guide-consistency 拦）→ 连同指南产物与归档变更提交 → `npm run release:check` 本地过检查（含与 CI 发布链相同的契约复验链）→ `git tag v<版本>` → `npm run release`（或推 tag 由 CI 执行）。已发布版本段落随 tag 定案不得回填删改：契约检查器 `changelog-section-mutated` 联合校验 `CHANGELOG.md` 与 `CHANGELOG-HISTORY.md`，以 tag 时点快照比对段落正文（排版与折行差异豁免，条目增删必拦；搬迁进归档文件后修改同样拦截），本地与 CI 同拦。发布提交直推 main 会 bypass 远端必需状态检查——推送后跟踪该次 CI 运行至全绿再离手（失败先 `gh run rerun <id> --failed` 判别间歇性，非间歇失败需修复并重新评估 tag 指向）。
 
 ## CHANGELOG 用户可见性自查
 

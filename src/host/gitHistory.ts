@@ -1,8 +1,10 @@
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { t } from '../shared/i18n'
-import type { Env } from 'markdown-it'
-import { COMMIT_MARKDOWN_OPTIONS, type CommitDetails, type CommitPreview, type GraphCommit, type HistoryFile } from '../shared/sourceControl'
+import type { CommitDetails, CommitPreview, GraphCommit, HistoryFile } from '../shared/sourceControl'
+import { extractCommitReferenceDefinitions } from './commitReferenceDefinitions'
+
+export { extractCommitReferenceDefinitions }
 
 // 内置 API v1 在 1.82.3 没有 refNames/skip。仅用内置扩展选定的 Git 做有界只读查询。
 // 只接受宿主解析好的对象 ID，分支名、文件名和消息均不拼入命令行。
@@ -58,16 +60,13 @@ async function readSummaryReferences(source: HistorySource, commits: GraphCommit
   if (!candidates.size) return
   const fields = (await run(source, ['show', '-s', '--no-show-signature', '--no-color', '-z',
     '--format=%H%x00%B', ...candidates.keys(), '--'])).split('\0')
-  const { default: MarkdownIt } = await import('markdown-it')
-  const md = new MarkdownIt(COMMIT_MARKDOWN_OPTIONS)
   for (let i = 0; i + 1 < fields.length; i += 2) {
     const commit = candidates.get(fields[i])
     const message = fields[i + 1]
     if (!commit || !message.includes(']:')) continue
     // 必须保留引用块和列表等上下文，才能让多行定义和重名优先级与详情一致。
-    const env: Env = {}
-    md.parse(message, env)
-    if (env.references) commit.referenceDefinitions = env.references
+    const refs = extractCommitReferenceDefinitions(message)
+    if (refs) commit.referenceDefinitions = refs
   }
 }
 

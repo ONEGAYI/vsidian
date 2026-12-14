@@ -34,6 +34,7 @@ vsidian/
     │   │   ├── addonThemeService.ts           # 组件主题目录与代次回收
     │   │   ├── addonTools.ts                  # 组件系统工具路径与文件身份复核
     │   │   └── addonWiring.ts                 # 宿主装配与面板桥
+    │   ├── commitReferenceDefinitions.ts # 提交消息 Markdown 引用链接提取
     │   ├── cssSnippetService.ts          # CSS 片段宿主权威服务
     │   ├── cssSnippetWiring.ts           # CSS 片段 vscode 层装配
     │   ├── diagramExportHost.ts          # 宿主图表导出执行壳

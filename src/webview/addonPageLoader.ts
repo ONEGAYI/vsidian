@@ -43,7 +43,7 @@ import type { WebviewToHost } from '../shared/protocol'
 import type { AddonRendererRegistration } from '../shared/addonRenderers'
 import type { AddonSdkRefViewsFacet } from '../shared/addonRefViews'
 import type { AddonRenderersBridgeHandle } from './addonRenderers'
-import { rendererSources } from './rendererSources'
+import type { RendererSources } from './rendererSources'
 import type { AddonRefViewsRuntime } from './addonRefViews'
 import type { AddonViewsRuntime } from './addonViews'
 import type { AddonBehaviorRuntime } from './addonBehaviors'
@@ -138,6 +138,9 @@ export interface AddonPageLoaderEnv {
   /** T09（#358）渲染提供者桥（编辑器页由 main.ts 构造注入；省略时 SDK
    *  不提供 renderers 面——注册拒绝为 no-op 句柄） */
   addonRenderers?: Pick<AddonRenderersBridgeHandle, 'register' | 'disposeRenderer' | 'releaseGeneration' | 'updateAliases'>
+  /** 渲染来源与执行运行时（编辑器页由 main.ts 按需注入，避免设置页经本模块
+   *  静态拉入 rendererSources / markdownDoc / @lezer/markdown；设置页省略） */
+  rendererSources?: Pick<RendererSources, 'forAddon' | 'executionFor'>
   /** T05（#544）只读引用视图运行时（编辑器页由 main.ts 构造注入；省略
    *  时 SDK 不提供 refViews 面；releaseLoad 时整组件回收其浮窗与嵌入挂载） */
   addonRefViews?: Pick<AddonRefViewsRuntime, 'requestPopup' | 'releaseAddon' | 'mountEmbed'>
@@ -659,9 +662,9 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
       ...(page === 'editor' && env.addonRenderers
         ? {
             renderers: {
-              references: rendererSources?.forAddon(loadRecord.addonId, loadRecord.generation, () => isLoadActive(loadRecord),
+              references: env.rendererSources?.forAddon(loadRecord.addonId, loadRecord.generation, () => isLoadActive(loadRecord),
                 (stage, error) => reportRuntimeFault(loadRecord.addonId, stage, String(error))),
-              execution: rendererSources?.executionFor(loadRecord.addonId, loadRecord.generation, () => isLoadActive(loadRecord)),
+              execution: env.rendererSources?.executionFor(loadRecord.addonId, loadRecord.generation, () => isLoadActive(loadRecord)),
               register: (spec: AddonRendererRegistration) => {
                 const bridge = env.addonRenderers!
                 if (!isLoadActive(loadRecord)) {
