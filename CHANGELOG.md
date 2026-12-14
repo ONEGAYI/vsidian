@@ -15,13 +15,27 @@ Unreleased 段**——发布脚本与契约检查器提取/解析时均跳过 Un
 
 ## Unreleased - 开发中
 
+## 1.22.0 - 2026-12-14
+
+Vsidian 1.22.0 将 Mermaid 图表渲染引擎切换为按图型按需加载的 Pele，为流程图新增内嵌图片、Font Awesome 4 图标、公式与逐图自定义样式支持，显著减小扩展安装包体积，并修复实时预览图形滚回重绘、块引用嵌入定位、PDF 导出窗口样式加载及预览地图偶发空白问题。附加组件公开 API 本版无变更（仍为 1.10.0）。
+
 ### 改进
 
-- Mermaid 图表按图型加载，普通流程图首次打开时需要的脚本更小。流程图支持内嵌图片、Font Awesome 4 图标和 `$$…$$` 公式。图内颜色和字体可单独设置，个别图表的排布和换行会有变化。
+**Mermaid 图表按图型加载与流程图能力增强**（[#843](https://github.com/ONEGAYI/vsidian/pull/843)）
+
+- Mermaid 图表改由本地 Pele 引擎按图型按需加载，总图表脚本体积缩减超一半，普通流程图首次打开时加载的脚本更小。
+- 流程图新增支持内嵌图片、仅含单张 `<img>` 的旧标签、本地 Font Awesome 4 图标与 `$$…$$` 公式，节点文字颜色同步作用于图标与公式。
+- 支持在单张图表内通过 `frontmatter`、`%%{init}%%`、`classDef`、`style` 及常用 `themeCSS` 单独设置颜色和字体（流程图节点按自定义字号重新测量与折行），样式仅作用于当前图表。
+- 原 `layout: elk` 映射为圆角折线，个别图表的排布和换行可能较旧版有所变化。
+
+- 优化扩展打包体积：无损精简内置文件图标与样式参考数据，并将早期历史变更归档至独立文件，扩展安装包体积显著减小（[#840](https://github.com/ONEGAYI/vsidian/pull/840)）。
 
 ### 修复
 
-- 修复图表加载或正文滚动时，预览地图中的公式等内容偶尔空白或只显示一部分的问题。
+- 修复实时预览中已绘制的组件图形（如 TikZ）滚出视口再滚回时重新绘制并再次显示加载提示的问题（[#841](https://github.com/ONEGAYI/vsidian/pull/841)）。
+- 修复实时预览中块引用嵌入指向长文内的代码块时，未从目标块顶部显示导致正文被遮挡的问题（[#842](https://github.com/ONEGAYI/vsidian/pull/842)）。
+- 修复 PDF 导出窗口首次加载样式失败时控件排版错乱的问题（[#842](https://github.com/ONEGAYI/vsidian/pull/842)）。
+- 修复图表加载或正文滚动时，预览地图中的公式等内容偶尔空白或只显示一部分的问题（[#846](https://github.com/ONEGAYI/vsidian/pull/846)）。
 
 ## 1.21.0 - 2026-12-14
 
@@ -544,4 +558,5 @@ Vsidian 1.7.0：外链悬停升级为网页摘要卡片，图片相框与操作�
 1.19.0: https://github.com/ONEGAYI/vsidian/compare/v1.18.0...v1.19.0
 1.20.0: https://github.com/ONEGAYI/vsidian/compare/v1.19.0...v1.20.0
 1.21.0: https://github.com/ONEGAYI/vsidian/compare/v1.20.0...v1.21.0
+1.22.0: https://github.com/ONEGAYI/vsidian/compare/v1.21.0...v1.22.0
 -->
