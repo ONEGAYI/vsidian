@@ -203,7 +203,7 @@ export class VirtualReadingView {
   /** 高度表原点相对滚动口的偏移：容器内边距和首块折叠外边距。 */
   private flowInset = 0
   /** 从上方进入、尚未出图的围栏。只在本次出图期间以图后的正文为锚。 */
-  private readonly pendingAbove = new WeakMap<Element, { text: Text; scrollTop: number } | null>()
+  private readonly pendingAbove = new WeakMap<Element, { text: Text; value: string; scrollTop: number } | null>()
   private nativeMarkdownPanes = new Map<HTMLElement, NativeMarkdownPane[]>()
   private readonly nativeDetailsOpen = new Map<number, boolean>()
   /** #419 实测高度按块顺序键保留（正文 start、文末按脚注分片区分——折叠过滤使可见
@@ -1510,8 +1510,12 @@ export class VirtualReadingView {
       }
       const box = node.getBoundingClientRect()
       if (node.childElementCount) {
-        if (this.graphicOutput(node)) return node
-      } else if (box.width > 0 && box.height > 0) return node
+        const result = this.graphicOutput(node)
+        if (result) return result
+      } else if (box.width > 0 && box.height > 0) {
+        // 包装元素可能不变，保留实际输出的文字节点而非其外壳。
+        return this.graphicOutput(node) ?? node
+      }
     }
     return null
   }
@@ -1535,10 +1539,13 @@ export class VirtualReadingView {
         this.pendingAbove.delete(el)
       } else if (pending !== undefined) {
         const output = this.graphicOutput(host)
-        // 直接写入的文字也可能是编译提示。只在原位置跟踪它被替换的那次出图，
+        // 组件可替换加载提示，也可复用 Text 原地改写。只跟踪首次内容交付，
         // 同一文字重排、用户继续滚动均不再触发图后锚定。
-        if (output instanceof Text && !pending) this.pendingAbove.set(el, { text: output, scrollTop })
-        else if (output && output !== pending?.text) this.pendingAbove.delete(el)
+        if (output instanceof Text && !pending) {
+          this.pendingAbove.set(el, { text: output, value: output.data, scrollTop })
+        } else if (output && (!pending || output !== pending.text || pending.text.data !== pending.value)) {
+          this.pendingAbove.delete(el)
+        }
       }
     }
   }
@@ -1575,7 +1582,8 @@ export class VirtualReadingView {
           blockHeightsChanged = true
           const pending = this.pendingAbove.get(el)
           if (refIdx !== null && i >= refIdx && prevScrollTop > this.flowInset &&
-              (pending === null || (pending?.scrollTop === prevScrollTop && !el.contains(pending.text)))) {
+              (pending === null || (pending?.scrollTop === prevScrollTop &&
+                (!el.contains(pending.text) || pending.text.data !== pending.value)))) {
             refIdx = i + 1
           }
           if (refIdx !== null && i < refIdx && this.measuredHeights.has(blockStart)) measuredAboveChanged = true

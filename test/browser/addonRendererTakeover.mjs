@@ -356,7 +356,14 @@ async function checkReadingGraphic(page, output) {
   assert.ok(steps.every(s => s.stable && s.painted && Math.abs(s.error) <= 2), JSON.stringify(steps))
   // 上图从视口上缘进入时才调用组件。出图应向上展开，不把下方已读文字再推走。
   const marker = view.locator('strong')
-  const releaseDraw = await page.evaluateHandle(() => window.holdNextReferenceDraw())
+  const releaseDraw = await page.evaluateHandle(kind => {
+    if (!kind.startsWith('update-text')) return window.holdNextReferenceDraw()
+    const label = document.createTextNode('Loading…')
+    if (kind === 'update-text') return window.holdNextReferenceDraw(label)
+    const wrapper = document.createElement('span')
+    wrapper.append(label)
+    return window.holdNextReferenceDraw(wrapper)
+  }, output)
   const capture = await marker.evaluateHandle(el => {
     const view = el.closest('.vsidian-view-reading')
     const lead = view.querySelector('.vsidian-reading-mermaid')
@@ -389,7 +396,12 @@ async function checkReadingGraphic(page, output) {
   await releaseDraw.evaluate((release, output) => {
     if (output === 'image') return release()
     release(host => {
-      if (output === 'text') {
+      if (output.startsWith('update-text')) {
+        const label = output === 'update-text' ? host.firstChild : host.firstChild.firstChild
+        if (!(label instanceof Text) || label.data !== 'Loading…') throw new Error('缺少初始加载文字')
+        host.style.whiteSpace = 'pre'
+        label.data = 'A,B\n1,2\n3,4\n5,6\n7,8\n9,10'
+      } else if (output === 'text') {
         host.style.whiteSpace = 'pre'
         host.textContent = 'A,B\n1,2\n3,4'
       } else {
@@ -429,7 +441,7 @@ async function checkReadingGraphic(page, output) {
   assert.ok(resize.growth === 80 && Math.abs(resize.shift) <= 2 && resize.scrollTop === 12, JSON.stringify(resize))
 }
 
-for (const output of ['image', 'css', 'text']) {
+for (const output of ['image', 'css', 'text', 'update-text', 'update-text-wrapped']) {
   await scenario(`Reading 图形回收、异步出图与调宽不回跳：${output}`, page => checkReadingGraphic(page, output),
     ['引言', '', '```t09draw', 'upstream\n'.repeat(10) + '```', '', '**间隔**', '',
       '```t09draw', 'visible', '```', '', '*尾段*'].join('\n'))

@@ -152,12 +152,13 @@ Object.assign(window, {
     const refs = sources.forAddon(id, 1, () => true)
     const execution = sources.executionFor(id, 1, () => true)
     type Draw = (host: HTMLElement) => void
-    let nextDraw: Promise<Draw | undefined> | undefined
+    let nextDraw: { ready: Promise<Draw | undefined>; label?: Node } | undefined
     Object.assign(window, {
       invalidateReference: (index: number) => sources.receive({ kind: 'rendererSource.invalidate', id: referenceMounts[index] }),
-      holdNextReferenceDraw() {
+      holdNextReferenceDraw(label?: Node) {
         let release!: (draw?: Draw) => void
-        nextDraw = new Promise<Draw | undefined>(resolve => { release = resolve })
+        const ready = new Promise<Draw | undefined>(resolve => { release = resolve })
+        nextDraw = { ready, label }
         return release
       },
     })
@@ -173,8 +174,9 @@ Object.assign(window, {
         refs.onDidInvalidate(source!, () => container.replaceChildren())
         const gate = nextDraw
         nextDraw = undefined
+        if (gate?.label) container.append(gate.label)
         void refs.cachePartition!(source!).then(async () => {
-          const draw = gate && await gate
+          const draw = gate && await gate.ready
           if (draw) return draw(container)
           const image = document.createElement('img')
           image.alt = 't09draw'
