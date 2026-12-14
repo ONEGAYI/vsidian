@@ -101,6 +101,13 @@ it('extractCommitReferenceDefinitions 与 markdown-it 行为等价（含 html:fa
     ['转义与实体解码及 URL 编码/punycode/IPv6', '[a\\[b\\]]: https://例え.jp/路径?a=1&amp;b=2 "A &amp; B \\"q\\" &#39;c&#39; &notanentity;"\n[ipv6]: http://[::1]:8080/a%20b/100%done\n[mail]: mailto:u@例え.jp'],
     ['危险协议拒绝且不穿透紧邻定义', '[bad]: javascript:alert(1)\n[blocked]: https://example.org/blocked\n\n[ok]: https://example.org/ok\n[img]: data:image/png;base64,AAAA'],
     ['Setext 下划线协作：[a]:\\n=== 与跨行未闭合/闭合标题', '[eq]:\n===\n\n[hr]:\n---\n\n[a]: https://a.com\n"unclosed\n===\n[b]: https://b.com\n\n[c]: https://c.com\n"l1\n===\nclose"\n[d]: https://d.com\n\n[e]: https://e.com\n"l1\nl2" bad\n===\n[f]: https://f.com'],
+    ['PR #840-001 正向：引用块首行定义后接无 > 缩进未闭合标题 + Setext + 顶层定义', 'See [details][other]\n\n> [ticket]: https://example.org/guide\n "title\n====\n[other]: https://example.org/other'],
+    ['PR #840-001 反向：有序列表内缩进不足的 ==== 不得结束段落导致误提定义', 'See [details][other]\n\n1. [ticket]: https://example.org/guide\n   "title\n  ====\n  [other]: https://example.org/other'],
+    ['PR #840-001 衍生：引用块内有 > 未闭合标题后接无 > ==== 不结束段落；列表内足额缩进 ==== 正常结束', '> [ticket]: https://example.org/guide\n> "unclosed\n====\n[other]: https://example.org/other\n\n1. [t2]: https://example.org/g2\n   "title\n   ====\n   [o2]: https://example.org/o2'],
+    ['#27 边角 1：跨行未闭合标题 + === 后紧跟同名定义不反转首定义优先', '[a]: https://a.com\n"unclosed\n===\n[x]: https://first.com\n\npara with "\n\n[x]: https://second.com'],
+    ['#27 边角 2：未闭合标签或同行未闭合标题遇 === 不阻断 Setext 吞后续定义（正常 [feat] Title 同验）', '[unclosed\n===\n[b1]: https://b1.com\n\n[a]: https://a.com "unclosed\n===\n[b2]: https://b2.com\n\n[feat] Title\n===\n[b3]: https://b3.com'],
+    ['GFM 表格上下文与引用定义交互', '| a | b |\n| --- | --- |\n[x]: https://a.com\n\n| a | b |\n| --- | --- |\n\n[y]: https://b.com'],
+    ['嵌套有序列表内引用块按需剥离不泄漏内层 listIndent', '10. 100. > - para\n         > x\n      - [a]: https://a.com'],
     ['引用块内未闭合标题遇 Setext 保留相对缩进', '> [a]: https://a.com\n> "unclosed\n> ===\n> [b]: https://b.com\n\n> [c]: https://c.com\n> "unclosed\n> ===\n>     [indented]: https://i.com'],
     ['非尖括号不平衡括号与控制字符拒绝', '[a]: https://example.org/a(b\n\n[b]: https://example.org/a\x01b\n\n[c]: https://example.org/a(b(c))'],
     ['CRLF 与 NUL 归一', '[a]: https://example.org/1\r\n"t\u00001"\r\n\r\n> [b]:\r\n> https://example.org/2'],
@@ -112,12 +119,50 @@ it('extractCommitReferenceDefinitions 与 markdown-it 行为等价（含 html:fa
   }
 })
 
-it('extractCommitReferenceDefinitions 大提交 8k+ 行保持 O(L) 线性毫秒级（防主线程卡死）', () => {
+it('真实 Git 仓库 readCommits 与详情 MarkdownIt 对拍（PR #840-001 正反两例）', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'vsidian-refdef-pr840-'))
+  try {
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+      '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' }).trim()
+    git('init', '-b', 'main')
+    const posBody = '> [ticket]: https://example.org/guide\n "title\n====\n[other]: https://example.org/other'
+    const negBody = '1. [ticket]: https://example.org/guide\n   "title\n  ====\n  [other]: https://example.org/other'
+    git('commit', '--allow-empty', '-m', 'See [details][other]', '-m', posBody)
+    const posHash = git('rev-parse', 'HEAD')
+    git('commit', '--allow-empty', '-m', 'See [details][other]', '-m', negBody)
+    const negHash = git('rev-parse', 'HEAD')
+
+    const options = { cwd, binary: 'git', head: negHash, signal: new AbortController().signal }
+    const page = await readCommits(options, 10)
+    const md = new MarkdownIt(COMMIT_MARKDOWN_OPTIONS)
+
+    const expectedOf = (message: string) => {
+      const env: { references?: Record<string, { href: string; title: string }> } = {}
+      md.parse(message, env)
+      return env.references
+    }
+    const posPreview = await readCommitPreview(options, posHash)
+    const negPreview = await readCommitPreview(options, negHash)
+
+    const posCommit = page.commits.find(c => c.hash === posHash)
+    const negCommit = page.commits.find(c => c.hash === negHash)
+    expect(posCommit?.referenceDefinitions).toEqual(expectedOf(posPreview.message))
+    expect(posCommit?.referenceDefinitions?.OTHER).toEqual({ href: 'https://example.org/other', title: '' })
+    expect(negCommit?.referenceDefinitions).toEqual(expectedOf(negPreview.message))
+    expect(negCommit?.referenceDefinitions?.OTHER).toBeUndefined()
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+it('extractCommitReferenceDefinitions 大提交 16k+ 行保持 O(L) 线性毫秒级（防主线程卡死）', () => {
   const inputs: ReadonlyArray<[string, string, number]> = [
-    ['8k 行未闭合标签', '[' + 'a\n'.repeat(8000) + '[ok]: https://a.com', 0],
-    ['8k 行未闭合多行标题', '[a]: https://a.com\n"' + 'x\n'.repeat(8000) + '\n\n[b]: https://b.com', 2],
-    ['2000 组重复未闭合标题 + Setext + 尾部引号', Array.from({ length: 2000 }, (_, i) => `[k${i}]: https://a.com/${i}\n"u\n===\n`).join('') + '"', 2000],
-    ['8k 条合法定义', Array.from({ length: 8000 }, (_, i) => `[k${i}]: https://example.org/${i}`).join('\n'), 8000],
+    ['16k 行未闭合标签', '[' + 'a\n'.repeat(16000) + '[ok]: https://a.com', 0],
+    ['16k 行未闭合多行标题', '[a]: https://a.com\n"' + 'x\n'.repeat(16000) + '\n\n[b]: https://b.com', 2],
+    ['4000 组重复未闭合标题 + Setext + 尾部引号（12k 行）', Array.from({ length: 4000 }, (_, i) => `[k${i}]: https://a.com/${i}\n"u\n===\n`).join('') + '"', 4000],
+    ['4000 组重复 PR #840-001 引用块回退（16k 行）', Array.from({ length: 4000 }, (_, i) => `> [t${i}]: https://a.com/${i}\n "title\n====\n[o${i}]: https://b.com/${i}\n`).join(''), 8000],
+    ['99 层嵌套引用 + 16k 行惰性续行', '> '.repeat(99) + '[a]: https://a.com\n' + 'lazy\n'.repeat(16000), 1],
+    ['16k 条合法定义', Array.from({ length: 16000 }, (_, i) => `[k${i}]: https://example.org/${i}`).join('\n'), 16000],
   ]
   for (const [label, src, expectedKeys] of inputs) {
     const t0 = performance.now()

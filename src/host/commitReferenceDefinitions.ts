@@ -1,44 +1,26 @@
 import { domainToASCII } from 'node:url'
-import {
-  parser as baseMarkdownParser,
-  type BlockContext,
-  type LeafBlock,
-  type LeafBlockParser,
-  type Line,
-} from '@lezer/markdown'
 import { Parser as HtmlParser } from 'htmlparser2'
 import { normalizeReferenceLabel } from '../shared/wikilink'
 
 export type CommitReferenceMap = Record<string, { href: string; title: string }>
 
-interface ParsedRef {
-  label: string
-  href: string
-  title: string
-}
+type ParentType = 'root' | 'blockquote' | 'list' | 'paragraph' | 'reference' | 'table'
+type BlockRule = (state: BlockState, startLine: number, endLine: number, silent: boolean) => boolean
 
 const BAD_PROTO_RE = /^(?:vbscript|javascript|file|data):/
 const GOOD_DATA_RE = /^data:image\/(?:gif|png|jpeg|webp);/
 const UNESCAPE_ALL_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])|&([a-z#][a-z0-9]{1,31});/gi
 const DIGITAL_ENTITY_RE = /^#(?:x([a-f0-9]{1,8})|([0-9]{1,8}))$/i
-const SETEXT_UNDERLINE_RE = /^(?:=+|-+)[ \t]*$/
 const DEFAULT_URL_SAFE = new Set(Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789;/?:@&=+$,-_.!~*'()#"))
 // 对齐 mdurl.parse 的 nonHostChars：避免将含 \ 等非法主机字符的尾部传给 WHATWG domainToASCII 遭静默截断
 const NON_HOST_CHAR_RE = /[%/?;#'{}|\\^`<>" \r\n\t]/
-// CommonMark §4.7 规定链接标签最多 999 字符；对跨行标题同步施加有界上限防超大提交内存/重扫退化
+const MAX_NESTING = 100
+const MAX_AUTOCOMPLETED_CELLS = 0x10000
+// CommonMark §4.7 规定链接标签最多 999 字符，避免超长未闭合 '[' 扫描过多行
 const MAX_LABEL_CHARS = 999
-const MAX_MULTILINE_TITLE_LINES = 64
-const MAX_MULTILINE_TITLE_CHARS = 8192
 
-function isAsciiSpace(code: number): boolean {
+function isSpace(code: number): boolean {
   return code === 9 || code === 32
-}
-
-function isOnlyAsciiSpace(str: string, from: number): boolean {
-  for (let i = from; i < str.length; i++) {
-    if (!isAsciiSpace(str.charCodeAt(i))) return false
-  }
-  return true
 }
 
 function isValidEntityCode(code: number): boolean {
@@ -168,17 +150,16 @@ function validateLinkUrl(url: string): boolean {
 }
 
 /** 单行内解析链接目标（与 markdown-it parseLinkDestination 逐分支一致，不跨行吞字符）。 */
-function parseLinkDestinationInLine(line: string, start: number): { ok: boolean; pos: number; str: string } {
-  const max = line.length
+function parseLinkDestinationInSlice(src: string, start: number, max: number): { ok: boolean; pos: number; str: string } {
   let pos = start
   if (pos >= max) return { ok: false, pos: 0, str: '' }
-  if (line.charCodeAt(pos) === 60 /* '<' */) {
+  if (src.charCodeAt(pos) === 60 /* '<' */) {
     pos++
     while (pos < max) {
-      const code = line.charCodeAt(pos)
-      if (code === 60) return { ok: false, pos: 0, str: '' }
+      const code = src.charCodeAt(pos)
+      if (code === 10 || code === 60) return { ok: false, pos: 0, str: '' }
       if (code === 62 /* '>' */) {
-        return { ok: true, pos: pos + 1, str: unescapeMarkdown(line.slice(start + 1, pos)) }
+        return { ok: true, pos: pos + 1, str: unescapeMarkdown(src.slice(start + 1, pos)) }
       }
       if (code === 92 && pos + 1 < max) {
         pos += 2
@@ -190,11 +171,10 @@ function parseLinkDestinationInLine(line: string, start: number): { ok: boolean;
   }
   let level = 0
   while (pos < max) {
-    const code = line.charCodeAt(pos)
+    const code = src.charCodeAt(pos)
     if (code === 32 || code < 0x20 || code === 0x7f) break
     if (code === 92 && pos + 1 < max) {
-      if (line.charCodeAt(pos + 1) === 32) {
-        // 裸 URL 末尾反斜杠紧接空格时保留反斜杠并在空格处止步（与 markdown-it 一致）
+      if (src.charCodeAt(pos + 1) === 32) {
         pos++
         continue
       }
@@ -211,165 +191,620 @@ function parseLinkDestinationInLine(line: string, start: number): { ok: boolean;
     pos++
   }
   if (pos === start || level !== 0) return { ok: false, pos: 0, str: '' }
-  return { ok: true, pos, str: unescapeMarkdown(line.slice(start, pos)) }
+  return { ok: true, pos, str: unescapeMarkdown(src.slice(start, pos)) }
 }
 
-type TitleSegmentResult =
-  | { kind: 'closed'; content: string; endPos: number }
-  | { kind: 'continue'; content: string }
+type TitleLineScan =
+  | { kind: 'closed'; text: string; endPos: number }
+  | { kind: 'continue'; text: string }
   | { kind: 'invalid' }
 
-function scanTitleSegment(line: string, start: number, closeMarker: number): TitleSegmentResult {
+function scanTitleLine(src: string, start: number, max: number, closeMarker: number): TitleLineScan {
   let pos = start
-  while (pos < line.length) {
-    const code = line.charCodeAt(pos)
+  while (pos < max) {
+    const code = src.charCodeAt(pos)
     if (code === closeMarker) {
-      return { kind: 'closed', content: line.slice(start, pos), endPos: pos + 1 }
+      return { kind: 'closed', text: src.slice(start, pos), endPos: pos + 1 }
     }
     if (code === 40 && closeMarker === 41) {
       return { kind: 'invalid' }
     }
-    if (code === 92 && pos + 1 < line.length) {
+    if (code === 92 && pos + 1 < max) {
       pos += 2
       continue
     }
     pos++
   }
-  return { kind: 'continue', content: line.slice(start) }
+  return { kind: 'continue', text: src.slice(start, max) }
 }
 
-function countBlockquoteDepth(cx: BlockContext): number {
-  let quotes = 0
-  for (let d = 0; d < cx.depth; d++) {
-    if (cx.parentType(d).name === 'Blockquote') quotes++
+interface BlockquoteFrame {
+  readonly startLine: number
+  readonly outerEndLine: number
+  readonly outerBlkIndent: number
+  readonly outerListIndent: number
+  preparedEnd: number
+  ended: boolean
+  lastLineEmpty: boolean
+  readonly oldBMarks: number[]
+  readonly oldBSCount: number[]
+  readonly oldSCount: number[]
+  readonly oldTShift: number[]
+}
+
+/** 块级扫描状态（与 markdown-it StateBlock 行坐标语义同构，不构建 Token/行内树）。 */
+class BlockState {
+  readonly src: string
+  readonly bMarks: number[] = []
+  readonly eMarks: number[] = []
+  readonly tShift: number[] = []
+  readonly sCount: number[] = []
+  readonly bsCount: number[] = []
+  readonly refs: CommitReferenceMap = {}
+  /** 各标题闭合定界符（" / ' / )）最后一次出现的行号，用于跨行未闭合标题 O(1) 剪枝。 */
+  readonly lastCloseQuoteLine: Record<number, number> = { 34: -1, 39: -1, 41: -1 }
+  /** 活跃引用块的按需剥离栈：仅在规则实际访问某行时才剥离该行，杜绝重复引用块回退下的 O(L²) 扫描。 */
+  private readonly quoteFrames: BlockquoteFrame[] = []
+  private activeFrameLimit = 0
+  blkIndent = 0
+  line = 0
+  lineMax = 0
+  listIndent = -1
+  parentType: ParentType = 'root'
+  level = 0
+
+  constructor(src: string) {
+    this.src = src
+    const len = src.length
+    let start = 0
+    let indent = 0
+    let offset = 0
+    let indentFound = false
+    let lineIndex = 0
+    for (let pos = 0; pos < len; pos++) {
+      const ch = src.charCodeAt(pos)
+      if (ch === 34 || ch === 39 || ch === 41) {
+        this.lastCloseQuoteLine[ch] = lineIndex
+      }
+      if (!indentFound) {
+        if (isSpace(ch)) {
+          indent++
+          offset += ch === 9 ? 4 - (offset % 4) : 1
+          continue
+        }
+        indentFound = true
+      }
+      if (ch === 10 || pos === len - 1) {
+        if (ch !== 10) pos++
+        this.bMarks.push(start)
+        this.eMarks.push(pos)
+        this.tShift.push(indent)
+        this.sCount.push(offset)
+        this.bsCount.push(0)
+        indentFound = false
+        indent = 0
+        offset = 0
+        start = pos + 1
+        lineIndex++
+      }
+    }
+    this.bMarks.push(len)
+    this.eMarks.push(len)
+    this.tShift.push(0)
+    this.sCount.push(0)
+    this.bsCount.push(0)
+    this.lineMax = this.bMarks.length - 1
   }
-  return quotes
-}
 
-function isValidSetextUnderline(cx: BlockContext, line: Line, rest: string): boolean {
-  if (line.indent >= line.baseIndent + 4) return false
-  if (line.markers.length < countBlockquoteDepth(cx)) return false
-  return SETEXT_UNDERLINE_RE.test(rest)
-}
-
-interface ParseSession {
-  refs: CommitReferenceMap
-  pendingSegments: string[]
-  lastQuotePos: Record<number, number>
-}
-
-let activeSession: ParseSession | null = null
-
-function recordReference(ref: ParsedRef): void {
-  if (activeSession && !Object.prototype.hasOwnProperty.call(activeSession.refs, ref.label)) {
-    activeSession.refs[ref.label] = { href: ref.href, title: ref.title }
-  }
-}
-
-type RefState = 'label' | 'expect-dest' | 'expect-title' | 'in-title' | 'complete' | 'fallback-only' | 'failed'
-
-/**
- * O(L) 增量 CommonMark §4.7 引用定义状态机：
- * 每行仅扫描当前新增行字符，不重扫前文，彻底避免大提交 O(L²) 退化。
- */
-class CommitLinkReferenceParser implements LeafBlockParser {
-  private state: RefState = 'label'
-  private readonly labelChunks: string[] = []
-  private labelLen = 0
-  private label = ''
-  private destRef: ParsedRef | null = null
-  private completedRef: ParsedRef | null = null
-  private titleMarker = 0
-  private titleStartedSameLine = false
-  private readonly titleChunks: string[] = []
-  private titleChars = 0
-  private sawSetextInUnclosedTitle = false
-  private readonly linesAfterFirstSetext: string[] = []
-  private consumedCurrentLine = false
-
-  constructor(leaf: LeafBlock) {
-    this.processLabelLine(leaf.content, 1)
-  }
-
-  private emit(cx: BlockContext, leaf: LeafBlock, ref: ParsedRef): true {
-    recordReference(ref)
-    cx.addLeafElement(leaf, cx.elt('LinkReference', leaf.start, leaf.start + leaf.content.length))
+  /**
+   * 按需将所有活跃引用块帧推进至覆盖 `line`，并判断 `line` 是否仍处于当前块上界之内。
+   * 仅当某帧遇到空行、外层上界或引用块终止符时结束该帧；其余行按需逐行剥离。
+   */
+  ensureLine(line: number, endLine: number): boolean {
+    if (line >= endLine) return false
+    const limit = this.activeFrameLimit
+    for (let f = 0; f < limit; f++) {
+      const frame = this.quoteFrames[f]
+      if (line < frame.startLine) continue
+      while (!frame.ended && frame.preparedEnd <= line) {
+        const k = frame.preparedEnd
+        if (k >= frame.outerEndLine) {
+          frame.ended = true
+          break
+        }
+        const isOutdented = this.sCount[k] < frame.outerBlkIndent
+        let pos = this.bMarks[k] + this.tShift[k]
+        const max = this.eMarks[k]
+        if (pos >= max) {
+          frame.ended = true
+          break
+        }
+        if (this.src.charCodeAt(pos++) === 62 /* '>' */ && !isOutdented) {
+          let initial = this.sCount[k] + 1
+          let spaceAfterMarker: boolean
+          let adjustTab = false
+          if (this.src.charCodeAt(pos) === 32) {
+            pos++
+            initial++
+            spaceAfterMarker = true
+          } else if (this.src.charCodeAt(pos) === 9) {
+            spaceAfterMarker = true
+            if ((this.bsCount[k] + initial) % 4 === 3) {
+              pos++
+              initial++
+            } else {
+              adjustTab = true
+            }
+          } else {
+            spaceAfterMarker = false
+          }
+          let offset = initial
+          frame.oldBMarks.push(this.bMarks[k])
+          this.bMarks[k] = pos
+          while (pos < max) {
+            const ch = this.src.charCodeAt(pos)
+            if (isSpace(ch)) {
+              offset += ch === 9 ? 4 - ((offset + this.bsCount[k] + (adjustTab ? 1 : 0)) % 4) : 1
+            } else {
+              break
+            }
+            pos++
+          }
+          frame.lastLineEmpty = pos >= max
+          frame.oldBSCount.push(this.bsCount[k])
+          this.bsCount[k] = this.sCount[k] + 1 + (spaceAfterMarker ? 1 : 0)
+          frame.oldSCount.push(this.sCount[k])
+          this.sCount[k] = offset - initial
+          frame.oldTShift.push(this.tShift[k])
+          this.tShift[k] = pos - this.bMarks[k]
+          frame.preparedEnd++
+          continue
+        }
+        if (frame.lastLineEmpty) {
+          frame.ended = true
+          break
+        }
+        // 在外层缩进、列表缩进与 blockquote 语义下检测终止符（silent 规则仅读第 k 行，不触发更深帧）
+        const savedBlkIndent = this.blkIndent
+        const savedListIndent = this.listIndent
+        const savedParentType = this.parentType
+        const savedActiveLimit = this.activeFrameLimit
+        this.blkIndent = frame.outerBlkIndent
+        this.listIndent = frame.outerListIndent
+        this.parentType = 'blockquote'
+        this.activeFrameLimit = f
+        const terminated = matchesAny(BLOCKQUOTE_TERMINATORS, this, k, frame.outerEndLine)
+        this.blkIndent = savedBlkIndent
+        this.listIndent = savedListIndent
+        this.parentType = savedParentType
+        this.activeFrameLimit = savedActiveLimit
+        if (terminated) {
+          frame.ended = true
+          break
+        }
+        frame.oldBMarks.push(this.bMarks[k])
+        frame.oldBSCount.push(this.bsCount[k])
+        frame.oldTShift.push(this.tShift[k])
+        frame.oldSCount.push(this.sCount[k])
+        this.sCount[k] = -1
+        frame.preparedEnd++
+      }
+      if (line >= frame.preparedEnd) return false
+    }
     return true
   }
 
-  isBlockingSetext(): boolean {
-    if (this.consumedCurrentLine) {
-      this.consumedCurrentLine = false
-      return true
+  pushQuoteFrame(startLine: number, outerEndLine: number, outerBlkIndent: number, outerListIndent: number): BlockquoteFrame {
+    const frame: BlockquoteFrame = {
+      startLine,
+      outerEndLine,
+      outerBlkIndent,
+      outerListIndent,
+      preparedEnd: startLine,
+      ended: false,
+      lastLineEmpty: false,
+      oldBMarks: [],
+      oldBSCount: [],
+      oldSCount: [],
+      oldTShift: [],
     }
-    return this.state === 'label' || this.state === 'expect-dest' || this.state === 'in-title'
+    this.quoteFrames.push(frame)
+    this.activeFrameLimit = this.quoteFrames.length
+    return frame
   }
 
-  flushFallback(): void {
-    if (this.state === 'fallback-only' && this.destRef) {
-      recordReference(this.destRef)
-      this.destRef = null
-      this.state = 'failed'
+  popQuoteFrame(frame: BlockquoteFrame): void {
+    this.quoteFrames.pop()
+    this.activeFrameLimit = this.quoteFrames.length
+    for (let i = 0; i < frame.oldTShift.length; i++) {
+      const k = frame.startLine + i
+      this.bMarks[k] = frame.oldBMarks[i]
+      this.tShift[k] = frame.oldTShift[i]
+      this.sCount[k] = frame.oldSCount[i]
+      this.bsCount[k] = frame.oldBSCount[i]
     }
   }
 
-  private enqueueAfterSetext(): void {
-    if (!this.sawSetextInUnclosedTitle || this.linesAfterFirstSetext.length === 0) return
-    const tail = this.linesAfterFirstSetext.join('\n')
-    this.sawSetextInUnclosedTitle = false
-    this.linesAfterFirstSetext.length = 0
-    if (activeSession && tail.includes(']:')) {
-      activeSession.pendingSegments.push(tail)
-    }
+  /** 将当前活跃块推进至自然边界（仅在达到 MAX_NESTING 上限时调用）。 */
+  drainToEnd(from: number, endLine: number): number {
+    let line = from
+    while (this.ensureLine(line, endLine)) line++
+    return line
   }
 
-  private abortMultilineTitle(): void {
-    this.titleChunks.length = 0
-    this.titleChars = 0
-    if (this.titleStartedSameLine) {
-      this.state = 'failed'
-      return
-    }
-    if (this.sawSetextInUnclosedTitle && this.destRef) {
-      recordReference(this.destRef)
-      this.destRef = null
-      this.enqueueAfterSetext()
-      this.state = 'failed'
-      return
-    }
-    this.state = 'fallback-only'
+  isEmpty(line: number): boolean {
+    return this.bMarks[line] + this.tShift[line] >= this.eMarks[line]
   }
 
-  private processLabelLine(line: string, startPos: number): boolean {
-    let pos = startPos
-    while (pos < line.length) {
-      const ch = line.charCodeAt(pos)
-      if (ch === 91 /* '[' */) {
-        this.state = 'failed'
-        return false
+  skipEmptyLines(from: number, endLine: number): number {
+    for (; this.ensureLine(from, endLine); from++) {
+      if (this.bMarks[from] + this.tShift[from] < this.eMarks[from]) break
+    }
+    return from
+  }
+
+  skipSpaces(pos: number): number {
+    for (let max = this.src.length; pos < max; pos++) {
+      if (!isSpace(this.src.charCodeAt(pos))) break
+    }
+    return pos
+  }
+
+  skipChars(pos: number, code: number): number {
+    for (let max = this.src.length; pos < max; pos++) {
+      if (this.src.charCodeAt(pos) !== code) break
+    }
+    return pos
+  }
+
+  recordReference(label: string, href: string, title: string): void {
+    if (!Object.prototype.hasOwnProperty.call(this.refs, label)) {
+      this.refs[label] = { href, title }
+    }
+  }
+}
+
+function getTrimmedLine(state: BlockState, line: number): string {
+  const pos = state.bMarks[line] + state.tShift[line]
+  return state.src.slice(pos, state.eMarks[line])
+}
+
+function escapedSplit(str: string): string[] {
+  const result: string[] = []
+  const max = str.length
+  let pos = 0
+  let isEscaped = false
+  let lastPos = 0
+  let current = ''
+  while (pos < max) {
+    const ch = str.charCodeAt(pos)
+    if (ch === 124 /* '|' */) {
+      if (!isEscaped) {
+        result.push(current + str.substring(lastPos, pos))
+        current = ''
+        lastPos = pos + 1
+      } else {
+        current += str.substring(lastPos, pos - 1)
+        lastPos = pos
       }
+    }
+    isEscaped = ch === 92 /* '\\' */
+    pos++
+  }
+  result.push(current + str.substring(lastPos))
+  return result
+}
+
+function tableRule(state: BlockState, startLine: number, endLine: number, silent: boolean): boolean {
+  let nextLine = startLine + 1
+  if (!state.ensureLine(nextLine, endLine)) return false
+  if (state.sCount[nextLine] < state.blkIndent) return false
+  if (state.sCount[nextLine] - state.blkIndent >= 4) return false
+  let pos = state.bMarks[nextLine] + state.tShift[nextLine]
+  if (pos >= state.eMarks[nextLine]) return false
+  const firstCh = state.src.charCodeAt(pos++)
+  if (firstCh !== 124 && firstCh !== 45 && firstCh !== 58) return false
+  if (pos >= state.eMarks[nextLine]) return false
+  const secondCh = state.src.charCodeAt(pos++)
+  if (secondCh !== 124 && secondCh !== 45 && secondCh !== 58 && !isSpace(secondCh)) return false
+  if (firstCh === 45 && isSpace(secondCh)) return false
+  while (pos < state.eMarks[nextLine]) {
+    const ch = state.src.charCodeAt(pos)
+    if (ch !== 124 && ch !== 45 && ch !== 58 && !isSpace(ch)) return false
+    pos++
+  }
+  let lineText = getTrimmedLine(state, startLine + 1)
+  let columns = lineText.split('|')
+  let alignCount = 0
+  for (let i = 0; i < columns.length; i++) {
+    const t = columns[i].trim()
+    if (!t) {
+      if (i === 0 || i === columns.length - 1) continue
+      return false
+    }
+    if (!/^:?-+:?$/.test(t)) return false
+    alignCount++
+  }
+  lineText = getTrimmedLine(state, startLine).trim()
+  if (!lineText.includes('|')) return false
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false
+  columns = escapedSplit(lineText)
+  if (columns.length && columns[0] === '') columns.shift()
+  if (columns.length && columns[columns.length - 1] === '') columns.pop()
+  const columnCount = columns.length
+  if (columnCount === 0 || columnCount !== alignCount) return false
+  if (silent) return true
+
+  const oldParentType = state.parentType
+  state.parentType = 'table'
+  let autocompletedCells = 0
+  for (nextLine = startLine + 2; state.ensureLine(nextLine, endLine); nextLine++) {
+    if (state.sCount[nextLine] < state.blkIndent) break
+    if (matchesAny(BLOCKQUOTE_TERMINATORS, state, nextLine, endLine)) break
+    lineText = getTrimmedLine(state, nextLine).trim()
+    if (!lineText) break
+    if (state.sCount[nextLine] - state.blkIndent >= 4) break
+    columns = escapedSplit(lineText)
+    if (columns.length && columns[0] === '') columns.shift()
+    if (columns.length && columns[columns.length - 1] === '') columns.pop()
+    autocompletedCells += Math.max(0, columnCount - columns.length)
+    if (autocompletedCells > MAX_AUTOCOMPLETED_CELLS) break
+  }
+  state.parentType = oldParentType
+  state.line = nextLine
+  return true
+}
+
+function codeRule(state: BlockState, startLine: number, endLine: number): boolean {
+  if (state.sCount[startLine] - state.blkIndent < 4) return false
+  let nextLine = startLine + 1
+  let last = nextLine
+  while (state.ensureLine(nextLine, endLine)) {
+    if (state.isEmpty(nextLine)) {
+      nextLine++
+      continue
+    }
+    if (state.sCount[nextLine] - state.blkIndent >= 4) {
+      nextLine++
+      last = nextLine
+      continue
+    }
+    break
+  }
+  state.line = last
+  return true
+}
+
+function fenceRule(state: BlockState, startLine: number, endLine: number, silent: boolean): boolean {
+  let pos = state.bMarks[startLine] + state.tShift[startLine]
+  let max = state.eMarks[startLine]
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false
+  if (pos + 3 > max) return false
+  const marker = state.src.charCodeAt(pos)
+  if (marker !== 126 /* '~' */ && marker !== 96 /* '`' */) return false
+  let mem = pos
+  pos = state.skipChars(pos, marker)
+  const len = pos - mem
+  if (len < 3) return false
+  if (marker === 96 && state.src.slice(pos, max).includes('`')) return false
+  if (silent) return true
+
+  let nextLine = startLine
+  let haveEndMarker = false
+  for (;;) {
+    nextLine++
+    if (!state.ensureLine(nextLine, endLine)) break
+    pos = mem = state.bMarks[nextLine] + state.tShift[nextLine]
+    max = state.eMarks[nextLine]
+    if (pos < max && state.sCount[nextLine] < state.blkIndent) break
+    if (state.src.charCodeAt(pos) !== marker) continue
+    if (state.sCount[nextLine] - state.blkIndent >= 4) continue
+    pos = state.skipChars(pos, marker)
+    if (pos - mem < len) continue
+    pos = state.skipSpaces(pos)
+    if (pos < max) continue
+    haveEndMarker = true
+    break
+  }
+  state.line = nextLine + (haveEndMarker ? 1 : 0)
+  return true
+}
+
+function blockquoteRule(state: BlockState, startLine: number, endLine: number, silent: boolean): boolean {
+  const pos = state.bMarks[startLine] + state.tShift[startLine]
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false
+  if (state.src.charCodeAt(pos) !== 62 /* '>' */) return false
+  if (silent) return true
+
+  const oldParentType = state.parentType
+  const oldIndent = state.blkIndent
+  const frame = state.pushQuoteFrame(startLine, endLine, oldIndent, state.listIndent)
+  state.parentType = 'blockquote'
+  state.blkIndent = 0
+  state.level++
+  tokenizeBlocks(state, startLine, endLine)
+  state.level--
+  state.popQuoteFrame(frame)
+  state.parentType = oldParentType
+  state.blkIndent = oldIndent
+  return true
+}
+
+function hrRule(state: BlockState, startLine: number, _endLine: number, silent: boolean): boolean {
+  const max = state.eMarks[startLine]
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false
+  let pos = state.bMarks[startLine] + state.tShift[startLine]
+  const marker = state.src.charCodeAt(pos++)
+  if (marker !== 42 /* '*' */ && marker !== 45 /* '-' */ && marker !== 95 /* '_' */) return false
+  let cnt = 1
+  while (pos < max) {
+    const ch = state.src.charCodeAt(pos++)
+    if (ch !== marker && !isSpace(ch)) return false
+    if (ch === marker) cnt++
+  }
+  if (cnt < 3) return false
+  if (silent) return true
+  state.line = startLine + 1
+  return true
+}
+
+function skipBulletListMarker(state: BlockState, startLine: number): number {
+  const max = state.eMarks[startLine]
+  let pos = state.bMarks[startLine] + state.tShift[startLine]
+  const marker = state.src.charCodeAt(pos++)
+  if (marker !== 42 /* '*' */ && marker !== 45 /* '-' */ && marker !== 43 /* '+' */) return -1
+  if (pos < max && !isSpace(state.src.charCodeAt(pos))) return -1
+  return pos
+}
+
+function skipOrderedListMarker(state: BlockState, startLine: number): number {
+  const start = state.bMarks[startLine] + state.tShift[startLine]
+  const max = state.eMarks[startLine]
+  let pos = start
+  if (pos + 1 >= max) return -1
+  let ch = state.src.charCodeAt(pos++)
+  if (ch < 48 || ch > 57) return -1
+  for (;;) {
+    if (pos >= max) return -1
+    ch = state.src.charCodeAt(pos++)
+    if (ch >= 48 && ch <= 57) {
+      if (pos - start >= 10) return -1
+      continue
+    }
+    if (ch === 41 /* ')' */ || ch === 46 /* '.' */) break
+    return -1
+  }
+  if (pos < max && !isSpace(state.src.charCodeAt(pos))) return -1
+  return pos
+}
+
+function listRule(state: BlockState, startLine: number, endLine: number, silent: boolean): boolean {
+  let nextLine = startLine
+  if (state.sCount[nextLine] - state.blkIndent >= 4) return false
+  if (state.listIndent >= 0 && state.sCount[nextLine] - state.listIndent >= 4 && state.sCount[nextLine] < state.blkIndent) {
+    return false
+  }
+  const isTerminatingParagraph = silent && state.parentType === 'paragraph' && state.sCount[nextLine] >= state.blkIndent
+  let isOrdered = false
+  let posAfterMarker = skipOrderedListMarker(state, nextLine)
+  if (posAfterMarker >= 0) {
+    isOrdered = true
+    if (isTerminatingParagraph) {
+      const start = state.bMarks[nextLine] + state.tShift[nextLine]
+      if (Number(state.src.slice(start, posAfterMarker - 1)) !== 1) return false
+    }
+  } else {
+    posAfterMarker = skipBulletListMarker(state, nextLine)
+    if (posAfterMarker < 0) return false
+  }
+  if (isTerminatingParagraph && state.skipSpaces(posAfterMarker) >= state.eMarks[nextLine]) {
+    return false
+  }
+  if (silent) return true
+
+  const markerCharCode = state.src.charCodeAt(posAfterMarker - 1)
+  const oldParentType = state.parentType
+  state.parentType = 'list'
+
+  while (state.ensureLine(nextLine, endLine)) {
+    let pos = posAfterMarker
+    const max = state.eMarks[nextLine]
+    const initial = state.sCount[nextLine] + posAfterMarker - (state.bMarks[nextLine] + state.tShift[nextLine])
+    let offset = initial
+    while (pos < max) {
+      const ch = state.src.charCodeAt(pos)
+      if (ch === 9) offset += 4 - ((offset + state.bsCount[nextLine]) % 4)
+      else if (ch === 32) offset++
+      else break
+      pos++
+    }
+    const contentStart = pos
+    let indentAfterMarker = contentStart >= max ? 1 : offset - initial
+    if (indentAfterMarker > 4) indentAfterMarker = 1
+    const indent = initial + indentAfterMarker
+
+    const oldTShift = state.tShift[nextLine]
+    const oldSCount = state.sCount[nextLine]
+    const oldListIndent = state.listIndent
+    state.listIndent = state.blkIndent
+    state.blkIndent = indent
+    state.tShift[nextLine] = contentStart - state.bMarks[nextLine]
+    state.sCount[nextLine] = offset
+
+    state.level += 2
+    if (contentStart >= max && (!state.ensureLine(nextLine + 1, endLine) || state.isEmpty(nextLine + 1))) {
+      state.line = state.ensureLine(nextLine + 1, endLine) ? Math.min(state.line + 2, endLine) : nextLine + 1
+    } else {
+      tokenizeBlocks(state, nextLine, endLine)
+    }
+    state.level -= 2
+
+    state.blkIndent = state.listIndent
+    state.listIndent = oldListIndent
+    state.tShift[nextLine] = oldTShift
+    state.sCount[nextLine] = oldSCount
+
+    nextLine = state.line
+    if (!state.ensureLine(nextLine, endLine)) break
+    if (state.sCount[nextLine] < state.blkIndent) break
+    if (state.sCount[nextLine] - state.blkIndent >= 4) break
+    if (matchesAny(LIST_TERMINATORS, state, nextLine, endLine)) break
+    posAfterMarker = isOrdered ? skipOrderedListMarker(state, nextLine) : skipBulletListMarker(state, nextLine)
+    if (posAfterMarker < 0) break
+    if (markerCharCode !== state.src.charCodeAt(posAfterMarker - 1)) break
+  }
+
+  state.line = nextLine
+  state.parentType = oldParentType
+  return true
+}
+
+function getReferenceContinuationLine(state: BlockState, line: number, endLine: number): { start: number; end: number } | null {
+  if (!state.ensureLine(line, endLine) || state.isEmpty(line)) return null
+  const isContinuation = state.sCount[line] - state.blkIndent > 3 || state.sCount[line] < 0
+  if (!isContinuation) {
+    const oldParentType = state.parentType
+    state.parentType = 'reference'
+    const terminated = matchesAny(REFERENCE_TERMINATORS, state, line, endLine)
+    state.parentType = oldParentType
+    if (terminated) return null
+  }
+  return { start: state.bMarks[line] + state.tShift[line], end: state.eMarks[line] }
+}
+
+/**
+ * CommonMark §4.7 引用定义规则：
+ * 全程逐行增量扫描（无字符串重复拼接、无 O(L²) 重扫），配合 MAX_LABEL_CHARS 与
+ * lastCloseQuoteLine O(1) 剪枝，保证任意对抗输入总扫描字符数严格 O(N)。
+ */
+function referenceRule(state: BlockState, startLine: number, endLine: number, silent: boolean): boolean {
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false
+  const firstStart = state.bMarks[startLine] + state.tShift[startLine]
+  const firstEnd = state.eMarks[startLine]
+  if (firstStart >= firstEnd || state.src.charCodeAt(firstStart) !== 91 /* '[' */) return false
+
+  // 1. 逐行增量扫描标签 [label]:
+  let curLine = startLine
+  let lineStart = firstStart
+  let lineEnd = firstEnd
+  let pos = firstStart + 1
+  const labelChunks: string[] = []
+  let labelLen = 0
+  let colonPos = -1
+
+  for (;;) {
+    const chunkStart = pos
+    while (pos < lineEnd) {
+      const ch = state.src.charCodeAt(pos)
+      if (ch === 91 /* '[' */) return false
       if (ch === 93 /* ']' */) {
-        if (pos + 1 >= line.length || line.charCodeAt(pos + 1) !== 58 /* ':' */) {
-          this.state = 'failed'
-          return false
-        }
-        const part = line.slice(startPos, pos)
-        this.labelLen += part.length
-        if (this.labelLen > MAX_LABEL_CHARS) {
-          this.state = 'failed'
-          this.labelChunks.length = 0
-          return false
-        }
-        this.labelChunks.push(part)
-        const normalized = normalizeReferenceLabel(this.labelChunks.join('\n'))
-        this.labelChunks.length = 0
-        if (!normalized) {
-          this.state = 'failed'
-          return false
-        }
-        this.label = normalized
-        this.state = 'expect-dest'
-        return this.processDestLine(line, pos + 2)
+        if (pos + 1 >= lineEnd || state.src.charCodeAt(pos + 1) !== 58 /* ':' */) return false
+        const part = state.src.slice(chunkStart, pos)
+        labelLen += part.length
+        if (labelLen > MAX_LABEL_CHARS) return false
+        labelChunks.push(part)
+        colonPos = pos + 1
+        break
       }
       if (ch === 92 /* '\\' */) {
         pos += 2
@@ -377,279 +812,234 @@ class CommitLinkReferenceParser implements LeafBlockParser {
       }
       pos++
     }
-    const part = line.slice(startPos)
-    this.labelLen += part.length + 1
-    if (this.labelLen > MAX_LABEL_CHARS) {
-      this.state = 'failed'
-      this.labelChunks.length = 0
-      return false
-    }
-    this.labelChunks.push(part)
-    return true
+    if (colonPos >= 0) break
+    const part = state.src.slice(chunkStart, lineEnd)
+    labelLen += part.length + 1
+    if (labelLen > MAX_LABEL_CHARS) return false
+    labelChunks.push(part)
+    const next = getReferenceContinuationLine(state, curLine + 1, endLine)
+    if (!next) return false
+    curLine++
+    lineStart = next.start
+    lineEnd = next.end
+    pos = lineStart
   }
 
-  private processDestLine(line: string, startPos: number): boolean {
-    let pos = startPos
-    while (pos < line.length && isAsciiSpace(line.charCodeAt(pos))) pos++
-    if (pos >= line.length) return true
+  const label = normalizeReferenceLabel(labelChunks.join('\n'))
+  if (!label) return false
 
-    const dest = parseLinkDestinationInLine(line, pos)
-    if (!dest.ok) {
-      this.state = 'failed'
-      return false
-    }
-    const href = normalizeLinkUrl(dest.str)
-    if (!validateLinkUrl(href)) {
-      this.state = 'failed'
-      return false
-    }
+  // 2. 跳过冒号后的空白（允许跨最多一个续行到目标 URL）
+  pos = colonPos + 1
+  for (;;) {
+    while (pos < lineEnd && isSpace(state.src.charCodeAt(pos))) pos++
+    if (pos < lineEnd) break
+    const next = getReferenceContinuationLine(state, curLine + 1, endLine)
+    if (!next) return false
+    curLine++
+    lineStart = next.start
+    lineEnd = next.end
+    pos = lineStart
+  }
 
-    this.destRef = { label: this.label, href, title: '' }
-    let afterPos = dest.pos
-    while (afterPos < line.length && isAsciiSpace(line.charCodeAt(afterPos))) afterPos++
-    if (afterPos >= line.length) {
-      this.state = 'expect-title'
-      return true
-    }
-    if (afterPos === dest.pos) {
-      this.state = 'failed'
-      return false
-    }
-    const marker = line.charCodeAt(afterPos)
-    if (marker !== 34 && marker !== 39 && marker !== 40) {
-      this.state = 'failed'
-      return false
-    }
+  // 3. 单行解析目标 URL 并校验协议
+  const dest = parseLinkDestinationInSlice(state.src, pos, lineEnd)
+  if (!dest.ok) return false
+  const href = normalizeLinkUrl(dest.str)
+  if (!validateLinkUrl(href)) return false
+
+  const destEndLine = curLine + 1
+  let titlePos = dest.pos
+  while (titlePos < lineEnd && isSpace(state.src.charCodeAt(titlePos))) titlePos++
+
+  // 4. 解析可选标题（同行或下一续行）
+  let title = ''
+  let refEndLine = destEndLine
+
+  if (titlePos < lineEnd) {
+    // URL 同行仍有非空白：必须以空白分隔且构成合法标题，否则整条定义失败
+    if (titlePos === dest.pos) return false
+    const marker = state.src.charCodeAt(titlePos)
+    if (marker !== 34 && marker !== 39 && marker !== 40) return false
     const closeMarker = marker === 40 ? 41 : marker
-    const scan = scanTitleSegment(line, afterPos + 1, closeMarker)
-    if (scan.kind === 'invalid') {
-      this.state = 'failed'
-      return false
+    const parsed = parseMultilineTitle(state, curLine, titlePos + 1, lineEnd, closeMarker, endLine)
+    if (!parsed) return false
+    title = parsed.title
+    refEndLine = parsed.endLine
+  } else {
+    // URL 同行尾部已空：尝试从下一续行解析可选标题，失败则回退为无标题并停在 destEndLine
+    const next = getReferenceContinuationLine(state, destEndLine, endLine)
+    if (next && next.start < next.end) {
+      const marker = state.src.charCodeAt(next.start)
+      if (marker === 34 || marker === 39 || marker === 40) {
+        const closeMarker = marker === 40 ? 41 : marker
+        const parsed = parseMultilineTitle(state, destEndLine, next.start + 1, next.end, closeMarker, endLine)
+        if (parsed) {
+          title = parsed.title
+          refEndLine = parsed.endLine
+        }
+      }
     }
+  }
+
+  if (silent) return true
+  state.recordReference(label, href, title)
+  state.line = refEndLine
+  return true
+}
+
+function parseMultilineTitle(
+  state: BlockState,
+  startLine: number,
+  startPos: number,
+  firstEnd: number,
+  closeMarker: number,
+  endLine: number,
+): { title: string; endLine: number } | null {
+  const chunks: string[] = []
+  let curLine = startLine
+  let scanStart = startPos
+  let curEnd = firstEnd
+  const lastQuoteLine = state.lastCloseQuoteLine[closeMarker] ?? -1
+
+  for (;;) {
+    const scan = scanTitleLine(state.src, scanStart, curEnd, closeMarker)
+    if (scan.kind === 'invalid') return null
     if (scan.kind === 'closed') {
-      if (!isOnlyAsciiSpace(line, scan.endPos)) {
-        this.state = 'failed'
-        return false
-      }
-      this.completedRef = { label: this.label, href, title: unescapeMarkdown(scan.content) }
-      this.state = 'complete'
-      return true
+      let tail = scan.endPos
+      while (tail < curEnd && isSpace(state.src.charCodeAt(tail))) tail++
+      if (tail < curEnd) return null
+      chunks.push(scan.text)
+      return { title: unescapeMarkdown(chunks.join('\n')), endLine: curLine + 1 }
     }
-    this.titleMarker = closeMarker
-    this.titleStartedSameLine = true
-    this.titleChunks.length = 0
-    this.titleChunks.push(scan.content)
-    this.titleChars = scan.content.length
-    this.state = 'in-title'
-    return true
+    // 整篇后文已无匹配闭合定界符，O(1) 立即判定无法闭合，避免无意义前瞻扫描
+    if (curLine >= lastQuoteLine) return null
+    chunks.push(scan.text)
+    const next = getReferenceContinuationLine(state, curLine + 1, endLine)
+    if (!next) return null
+    curLine++
+    scanStart = next.start
+    curEnd = next.end
   }
+}
 
-  nextLine(cx: BlockContext, line: Line, leaf: LeafBlock): boolean {
-    this.consumedCurrentLine = false
-    if (this.state === 'failed' || this.state === 'fallback-only') return false
-    if (this.state === 'complete' && this.completedRef) {
-      return this.emit(cx, leaf, this.completedRef)
-    }
+function headingRule(state: BlockState, startLine: number, _endLine: number, silent: boolean): boolean {
+  let pos = state.bMarks[startLine] + state.tShift[startLine]
+  const max = state.eMarks[startLine]
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false
+  let ch = state.src.charCodeAt(pos)
+  if (ch !== 35 /* '#' */ || pos >= max) return false
+  let level = 1
+  ch = state.src.charCodeAt(++pos)
+  while (ch === 35 && pos < max && level <= 6) {
+    level++
+    ch = state.src.charCodeAt(++pos)
+  }
+  if (level > 6 || (pos < max && !isSpace(ch))) return false
+  if (silent) return true
+  state.line = startLine + 1
+  return true
+}
 
-    const rest = line.text.slice(line.pos)
-    if (this.state === 'label') {
-      this.consumedCurrentLine = this.processLabelLine(rest, 0)
-      return false
-    }
-    if (this.state === 'expect-dest') {
-      this.consumedCurrentLine = this.processDestLine(rest, 0)
-      return false
-    }
-    if (this.state === 'expect-title' && this.destRef) {
-      const marker = rest.length > 0 ? rest.charCodeAt(0) : 0
-      if (marker !== 34 && marker !== 39 && marker !== 40) {
-        return this.emit(cx, leaf, this.destRef)
-      }
-      const closeMarker = marker === 40 ? 41 : marker
-      const scan = scanTitleSegment(rest, 1, closeMarker)
-      if (scan.kind === 'invalid') {
-        return this.emit(cx, leaf, this.destRef)
-      }
-      if (scan.kind === 'closed') {
-        if (!isOnlyAsciiSpace(rest, scan.endPos)) {
-          return this.emit(cx, leaf, this.destRef)
-        }
-        this.completedRef = {
-          label: this.destRef.label,
-          href: this.destRef.href,
-          title: unescapeMarkdown(scan.content),
-        }
-        this.state = 'complete'
-        this.consumedCurrentLine = true
-        return false
-      }
-      this.titleMarker = closeMarker
-      this.titleStartedSameLine = false
-      this.titleChunks.length = 0
-      this.titleChunks.push(scan.content)
-      this.titleChars = scan.content.length
-      this.sawSetextInUnclosedTitle = false
-      this.linesAfterFirstSetext.length = 0
-      this.state = 'in-title'
-      this.consumedCurrentLine = true
-      return false
-    }
-    if (this.state === 'in-title' && this.destRef) {
-      if (!this.titleStartedSameLine) {
-        if (this.sawSetextInUnclosedTitle) {
-          // 保留相对当前容器的缩进（basePos 起），避免重解析时丢失 4 格缩进代码块语义
-          this.linesAfterFirstSetext.push(line.text.slice(line.basePos))
-        } else if (isValidSetextUnderline(cx, line, rest)) {
-          // 若整段后文已无匹配闭合引号，立即可判定标题必不闭合，当场移交 Setext 终结段落
-          const lastQuote = activeSession?.lastQuotePos[this.titleMarker] ?? -1
-          if (cx.lineStart > lastQuote) {
-            this.titleChunks.length = 0
-            this.titleChars = 0
-            this.state = 'fallback-only'
-            return false
+function lheadingRule(state: BlockState, startLine: number, endLine: number): boolean {
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false
+  const oldParentType = state.parentType
+  state.parentType = 'paragraph'
+  let matched = false
+  let nextLine = startLine + 1
+  for (; state.ensureLine(nextLine, endLine) && !state.isEmpty(nextLine); nextLine++) {
+    if (state.sCount[nextLine] - state.blkIndent > 3) continue
+    if (state.sCount[nextLine] >= state.blkIndent) {
+      let pos = state.bMarks[nextLine] + state.tShift[nextLine]
+      const max = state.eMarks[nextLine]
+      if (pos < max) {
+        const marker = state.src.charCodeAt(pos)
+        if (marker === 45 /* '-' */ || marker === 61 /* '=' */) {
+          pos = state.skipChars(pos, marker)
+          pos = state.skipSpaces(pos)
+          if (pos >= max) {
+            matched = true
+            break
           }
-          this.sawSetextInUnclosedTitle = true
         }
       }
-      const scan = scanTitleSegment(rest, 0, this.titleMarker)
-      if (scan.kind === 'invalid') {
-        this.abortMultilineTitle()
-        return false
-      }
-      if (scan.kind === 'closed') {
-        if (!isOnlyAsciiSpace(rest, scan.endPos)) {
-          this.abortMultilineTitle()
-          return false
-        }
-        this.titleChunks.push(scan.content)
-        const title = unescapeMarkdown(this.titleChunks.join('\n'))
-        this.titleChunks.length = 0
-        this.titleChars = 0
-        this.sawSetextInUnclosedTitle = false
-        this.linesAfterFirstSetext.length = 0
-        this.completedRef = { label: this.destRef.label, href: this.destRef.href, title }
-        this.state = 'complete'
-        this.consumedCurrentLine = true
-        return false
-      }
-      this.titleChunks.push(scan.content)
-      this.titleChars += scan.content.length + 1
-      if (this.titleChunks.length > MAX_MULTILINE_TITLE_LINES || this.titleChars > MAX_MULTILINE_TITLE_CHARS) {
-        this.abortMultilineTitle()
-        return false
-      }
-      this.consumedCurrentLine = true
-      return false
     }
-    return false
+    if (state.sCount[nextLine] < 0) continue
+    if (matchesAny(PARAGRAPH_TERMINATORS, state, nextLine, endLine)) break
   }
-
-  finish(cx: BlockContext, leaf: LeafBlock): boolean {
-    if (this.state === 'complete' && this.completedRef) {
-      return this.emit(cx, leaf, this.completedRef)
-    }
-    if (this.state === 'expect-title' && this.destRef) {
-      return this.emit(cx, leaf, this.destRef)
-    }
-    if (this.state === 'fallback-only') {
-      this.flushFallback()
-      return false
-    }
-    if (this.state === 'in-title' && !this.titleStartedSameLine && this.destRef) {
-      recordReference(this.destRef)
-      this.destRef = null
-      this.enqueueAfterSetext()
-      return false
-    }
-    return false
-  }
+  state.parentType = oldParentType
+  if (!matched) return false
+  state.line = nextLine + 1
+  return true
 }
 
-/** 配合 CommitLinkReferenceParser 的 Setext 下划线观测器：不截胡本行刚消费的 URL/进行中的多行标题，且先落盘已回退的定义。 */
-class CommitSetextHeadingParser implements LeafBlockParser {
-  private readonly refParser: CommitLinkReferenceParser | undefined
-
-  constructor(leaf: LeafBlock) {
-    this.refParser = leaf.parsers.find((p): p is CommitLinkReferenceParser => p instanceof CommitLinkReferenceParser)
+function paragraphRule(state: BlockState, startLine: number, endLine: number): boolean {
+  const oldParentType = state.parentType
+  state.parentType = 'paragraph'
+  let nextLine = startLine + 1
+  for (; state.ensureLine(nextLine, endLine) && !state.isEmpty(nextLine); nextLine++) {
+    if (state.sCount[nextLine] - state.blkIndent > 3) continue
+    if (state.sCount[nextLine] < 0) continue
+    if (matchesAny(PARAGRAPH_TERMINATORS, state, nextLine, endLine)) break
   }
-
-  nextLine(cx: BlockContext, line: Line, leaf: LeafBlock): boolean {
-    if (this.refParser?.isBlockingSetext()) return false
-    const rest = line.text.slice(line.pos)
-    if (!isValidSetextUnderline(cx, line, rest)) return false
-    this.refParser?.flushFallback()
-    const nodeType = rest.charCodeAt(0) === 61 /* '=' */ ? 'SetextHeading1' : 'SetextHeading2'
-    cx.nextLine()
-    cx.addLeafElement(leaf, cx.elt(nodeType, leaf.start, cx.prevLineEnd()))
-    return true
-  }
-
-  finish(): boolean {
-    return false
-  }
+  state.line = nextLine
+  state.parentType = oldParentType
+  return true
 }
 
-interface ConfigurableEndLeafParser {
-  endLeafBlock: Array<(cx: BlockContext, line: Line, leaf: LeafBlock) => boolean>
+// 规则顺序与中断表严格对齐 markdown-it default preset + { html: false }（无 html_block）
+const BLOCK_RULES: readonly BlockRule[] = [
+  tableRule,
+  codeRule,
+  fenceRule,
+  blockquoteRule,
+  hrRule,
+  listRule,
+  referenceRule,
+  headingRule,
+  lheadingRule,
+  paragraphRule,
+]
+const PARAGRAPH_TERMINATORS: readonly BlockRule[] = [tableRule, fenceRule, blockquoteRule, hrRule, listRule, headingRule]
+const REFERENCE_TERMINATORS: readonly BlockRule[] = [tableRule, fenceRule, blockquoteRule, hrRule, listRule, headingRule]
+const BLOCKQUOTE_TERMINATORS: readonly BlockRule[] = [fenceRule, blockquoteRule, hrRule, listRule, headingRule]
+const LIST_TERMINATORS: readonly BlockRule[] = [fenceRule, blockquoteRule, hrRule]
+
+function matchesAny(rules: readonly BlockRule[], state: BlockState, line: number, endLine: number): boolean {
+  for (let i = 0; i < rules.length; i++) {
+    if (rules[i](state, line, endLine, true)) return true
+  }
+  return false
 }
 
-const commitReferenceParser = baseMarkdownParser.configure({
-  // 对齐 COMMIT_MARKDOWN_OPTIONS ({ html: false, breaks: true })：禁用 HTMLBlock
-  remove: ['LinkReference', 'SetextHeading', 'HTMLBlock'],
-  parseBlock: [
-    {
-      name: 'LinkReference',
-      leaf(_cx, leaf) {
-        return leaf.content.charCodeAt(0) === 91 /* '[' */ ? new CommitLinkReferenceParser(leaf) : null
-      },
-    },
-    {
-      name: 'SetextHeading',
-      leaf(_cx, leaf) {
-        return new CommitSetextHeadingParser(leaf)
-      },
-    },
-  ],
-})
-
-// Lezer 的 remove: ['HTMLBlock'] 不会移除 DefaultEndLeaf 中的 isHTMLBlock 终止检查；
-// 仅在本私有实例上按探针精准剔除该项，避免 <div>/<!-- 等 HTML 行在 html: false 下错误打断段落或跨行标题。
-const privateEndLeaf = (commitReferenceParser as unknown as ConfigurableEndLeafParser).endLeafBlock
-const htmlEndLeafProbe = { text: '<div>', pos: 0, indent: 0, baseIndent: 0, next: 60, skipSpace: (p: number) => p } as unknown as Line
-;(commitReferenceParser as unknown as ConfigurableEndLeafParser).endLeafBlock = privateEndLeaf.filter((fn) => {
-  try {
-    return !fn(null as unknown as BlockContext, htmlEndLeafProbe, null as unknown as LeafBlock)
-  } catch {
-    return true
+function tokenizeBlocks(state: BlockState, startLine: number, endLine: number): void {
+  let line = startLine
+  while (state.ensureLine(line, endLine)) {
+    state.line = line = state.skipEmptyLines(line, endLine)
+    if (!state.ensureLine(line, endLine)) break
+    if (state.sCount[line] < state.blkIndent) break
+    if (state.level >= MAX_NESTING) {
+      state.line = state.drainToEnd(line, endLine)
+      break
+    }
+    for (let i = 0; i < BLOCK_RULES.length; i++) {
+      if (BLOCK_RULES[i](state, line, endLine, false)) break
+    }
+    line = state.line
+    if (state.ensureLine(line, endLine) && state.isEmpty(line)) {
+      line++
+      state.line = line
+    }
   }
-})
+}
 
 /**
- * 提取提交消息中的 Markdown 链接引用定义（CommonMark §4.7，保留围栏/缩进代码、
- * 引用块与列表上下文，对齐 COMMIT_MARKDOWN_OPTIONS 的 html: false 语义），
- * 避免宿主包引入 markdown-it。
+ * 提取提交消息中的 Markdown 链接引用定义（CommonMark §4.7 + GFM 表格块语义，
+ * 对齐 COMMIT_MARKDOWN_OPTIONS 的 html: false），避免宿主包引入 markdown-it。
  */
 export function extractCommitReferenceDefinitions(message: string): CommitReferenceMap | undefined {
   if (!message.includes(']:')) return undefined
   const normalized = message.replace(/\r\n?/g, '\n').replace(/\0/g, '\uFFFD')
-  const session: ParseSession = {
-    refs: {},
-    pendingSegments: [normalized],
-    lastQuotePos: {},
-  }
-  activeSession = session
-  try {
-    while (session.pendingSegments.length > 0) {
-      const seg = session.pendingSegments.shift()!
-      session.lastQuotePos = {
-        34: seg.lastIndexOf('"'),
-        39: seg.lastIndexOf("'"),
-        41: seg.lastIndexOf(')'),
-      }
-      commitReferenceParser.parse(seg)
-    }
-  } finally {
-    activeSession = null
-  }
-  return Object.keys(session.refs).length ? session.refs : undefined
+  const state = new BlockState(normalized)
+  tokenizeBlocks(state, 0, state.lineMax)
+  return Object.keys(state.refs).length ? state.refs : undefined
 }
