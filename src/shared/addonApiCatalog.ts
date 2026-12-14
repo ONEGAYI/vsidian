@@ -1156,7 +1156,7 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     purpose: '使用 sdk.renderers.references 按本次围栏的真实来源访问文件。组件无需提交文档路径、执行宿主或使用方身份。',
     semantics: {
       modes: '提供者选择 usesSource: true 后，编辑器内的 mount/refresh 和 exportSvg 第三个参数可含 source。未选择时照旧调用。A 引用 B 时以 B 为来源，弹窗和单图操作同样沿用打开处。',
-      lifecycle: '传入平台签发的原对象。每次挂载或取图独立；改版、释放、换代、撤销后丢弃旧结果。onDidInvalidate 用于释放关联资源。',
+      lifecycle: '传入平台签发的原对象，每次挂载或取图的来源独立。仅 Live 正文挂载可跨文档版本延续：围栏外编辑后，原挂点仍在、版本连续且同一围栏的语言和源码未变时，在途结果仍可交付，依赖订阅保留。阅读、弹窗和单图取图仍按原版本快照校验。围栏改写、挂载释放、组件换代或撤权后丢弃旧结果，用 onDidInvalidate 清理关联资源。',
       errors: 'query 和 read 不弹窗。相对路径从来源目录起算，工作区外笔记默认只读本目录及子目录。相对和绝对路径越界时均需授权；request 只接受挂载内的真实主动操作，宿主确认后读一次或按所选范围记住。单次最多 12,000,000 字节。无来源、过期、未授权、拒绝、未找到、不可访问和超限分别返回状态。',
     },
     verification: ['test/unit/rendererSources.test.ts', 'test/unit/rendererReferences.test.ts', 'test/browser/addonRendererTakeover.mjs',
