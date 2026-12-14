@@ -147,7 +147,7 @@ function observePageLocale(
 | 渲染提供者 | 代码块渲染候选与自动接管 | `sdk.renderers.register` | 编辑器页 |
 | 渲染提供者（1.9.0） | 忽略大小写、热更新同一提供者的别名 | [`aliases`、`caseInsensitive`、`updateAliases`](#38-热更新围栏别名api-190) | 编辑器页 |
 | 渲染提供者（1.9.0） | 查询执行权、运行程序与取消 | [`sdk.renderers.execution`](#310-按来源运行已登记的程序api-190) | 宿主与编辑器页 |
-| 渲染提供者（1.10.0） | 按已核验程序路径动态登记安装依赖 | [`setup.tools.registerDynamic`](#310-按来源运行已登记的程序api-190) | 宿主与编辑器页 |
+| 渲染提供者（1.10.0） | 按已核验程序路径动态登记安装依赖 | [`setup.tools?.registerDynamic`](#310-按来源运行已登记的程序api-190) | 宿主 setup |
 | 渲染提供者（1.8.0） | 通用 Markdown 导出的嵌入图稿和围栏图形转换 | `ctx.exportConverters.register` | 宿主 |
 | 渲染提供者（1.9.0） | 围栏输出前汇总读取与执行权限 | `ctx.exportConverters?.supportsPreflight`、`preflight`、`request.output` | 宿主 |
 | 渲染提供者（1.9.0） | 预下载和离线搬运运行资源，按名读文件 | `ctx.runtimeResources` | 宿主 |
