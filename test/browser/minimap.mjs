@@ -304,7 +304,7 @@ async function sampleBands(page, bands, minimumInk = 0) {
       const { color } = bands[index]
       const top = Math.max(0, Math.ceil(span.y * scale))
       const height = Math.min(el.height - top, Math.floor((span.y + span.height) * scale) - top)
-      if (height <= 0) return { width: el.width, count: 0, x0: el.width, x1: -1, inkHeight: 0, scanlines: [] }
+      if (height <= 0) return { span, width: el.width, count: 0, x0: el.width, x1: -1, inkHeight: 0, scanlines: [] }
       const rgba = ctx.getImageData(0, top, el.width, height).data
       let count = 0, x0 = el.width, x1 = -1, y0 = height, y1 = -1
       const scanlines = Array.from({ length: height }, () => 0)
@@ -320,7 +320,7 @@ async function sampleBands(page, bands, minimumInk = 0) {
         if (x < 5 || x > el.width - 6) continue
         count++; scanlines[y]++; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y)
       }
-      return { width: el.width, count, x0, x1, inkHeight: count ? y1 - y0 + 1 : 0, scanlines }
+      return { span, width: el.width, count, x0, x1, inkHeight: count ? y1 - y0 + 1 : 0, scanlines }
     })
     return samples.every(ink => ink.count >= minimumInk) && samples
   }, { selector: canvasSelector, bands, minimumInk })
@@ -334,6 +334,14 @@ async function sampleBands(page, bands, minimumInk = 0) {
 async function sampleBand(page, area, color) {
   const [ink] = await sampleBands(page, [{ area, color }])
   return ink
+}
+
+const mountedBand = (line, color) => ({ area: { line, origin: 'mounted' }, color })
+
+function checkFormula(ink) {
+  assert.ok(ink.count > 12 && ink.inkHeight >= 3, JSON.stringify(ink))
+  within((ink.x0 + ink.x1) / 2, ink.width / 2, Math.max(6, ink.width * 0.09))
+  assert.ok(ink.x0 > ink.width * 0.10, 'math ink must be centered, not indented like source')
 }
 
 async function verifyModifierKeepsSnapshots() {
@@ -1311,6 +1319,45 @@ async function verifySnapshotBudget(rowCount) {
   }
 }
 
+async function verifySnapshotWhileBlockMoves() {
+  const doc = ['Above the formulas', '', EQUATION, '', ...FRACTION].join('\n')
+  const page = await editorPage(doc, { width: 1320, height: 830 }, 2, page => set(page, {
+    'editor.minimapLive': false, 'editor.minimapReading': false, 'editor.readableLineWidth': 690,
+  }))
+  try {
+    await mode(page, 'reading')
+    const reader = page.locator(readingSelector)
+    await reader.locator('.katex-html').nth(1).waitFor()
+    const fraction = reader.locator('.vsidian-reading-math').nth(1)
+    const before = await fraction.evaluate(async el => {
+      await document.fonts.ready
+      const above = el.parentElement.querySelector('.vsidian-reading-paragraph')
+      const expanded = above.getBoundingClientRect().height + 158
+      const { getClientRects } = Range.prototype
+      Range.prototype.getClientRects = function () {
+        const rects = getClientRects.call(this)
+        if (el.contains(this.startContainer) && rects.length) {
+          Range.prototype.getClientRects = getClientRects
+          // 模拟前置图表在分式采样让出执行权时撑高。公式本身无 DOM 变更，也不改尺寸。
+          queueMicrotask(() => { above.style.height = expanded + 'px' })
+        }
+        return rects
+      }
+      return el.getBoundingClientRect().toJSON()
+    })
+    await set(page, { 'editor.minimapReading': true })
+    const [formulaInk, fractionInk] = await sampleBands(page, [3, 5].map(line => mountedBand(line, 'light-text')))
+    const after = await fraction.boundingBox()
+    within(after.y - before.y, 158)
+    within(after.height, before.height)
+    checkFormula(formulaInk)
+    checkFormula(fractionInk)
+    assert.ok(fractionInk.inkHeight >= 5, JSON.stringify(fractionInk))
+  } finally {
+    await page.close()
+  }
+}
+
 async function verifySnapshotWhileTextShrinks() {
   const green = [20, 199, 74]
   const doc = '<div id="capture-shrink" style="width:21.25ch; font:20px/20px monospace; ' +
@@ -2175,6 +2222,7 @@ async function verifyFunctionalMinimap() {
     ['等价 px / rem 的缩印比例一致，不受首块自定义宽度影响', verifyReadingRelativeColumnWidth],
     ['正文在空闲采样前缩短：旧窗口失效，新代码块正常绘制', verifySnapshotAfterDocumentShrink],
     ['正文文字在折行采样中缩短：中止旧快照，重拍新布局', verifySnapshotWhileTextShrinks],
+    ['前块撑高使采样中的分式平移：同帧核验两条公式的完整墨迹', verifySnapshotWhileBlockMoves],
     ['点击缩印期间替换正文不读取旧行号，下一帧仍可跳转', verifyClickDuringDocumentShrink],
     ['点击缩印期间折叠目标不消费旧动画帧的行位置', verifyClickDuringFold],
     ['Live 跳到未挂载的第 215 行：短段落，实测居中且光标不动', () => verifyDistantLiveJump(false)],
@@ -2577,7 +2625,7 @@ async function verifyFunctionalMinimap() {
   await mode(rich, 'reading')
   const textView = rich.locator(readingSelector)
   await textView.locator('.vsidian-mermaid svg').waitFor()
-  await textView.locator('.katex-html').first().waitFor()
+  await textView.locator('.katex-html').nth(1).waitFor()
   await rich.evaluate(async () => { await document.fonts.ready })
   await rich.waitForFunction(() => document.querySelector('.vsidian-editor-row img[alt="Wave chart"]')?.naturalWidth > 0)
   assert.equal(await rich.evaluate(line => window.minimapFixture.readingSpecimen(line), richLine('Custom view')), true)
@@ -2586,37 +2634,31 @@ async function verifyFunctionalMinimap() {
   const equationLine = richLine('$$ y_')
   const realFractionLine = richLines.indexOf(FRACTION[0]) + 1
   const callLine = richLine('> [!note]')
-  const diagram = await spanAt(rich, graphicLine, 'mounted')
-  const formula = await spanAt(rich, equationLine, 'mounted')
-  const frac = await spanAt(rich, realFractionLine, 'mounted')
   const folded = await spanAt(rich, callLine, 'mounted')
   const table = await spanAt(rich, richLine('| Phase'), 'mounted')
-  const picture = await spanAt(rich, richLine('<img'), 'mounted')
   await spanAt(rich, richLine('~~~ts'), 'mounted')
-  const custom = await spanAt(rich, richLine('Custom view'), 'mounted')
+  // 前块补图会改变后续所有 y。按源码行同帧读取位置与像素，不等墨迹达标才返回。
+  const diagramBand = mountedBand(graphicLine, 'diagram')
+  const equationBand = name => mountedBand(equationLine, name === 'dark' ? 'dark-text' : 'light-text')
+  const [diagramInk, imageInk, formulaInk, fractionInk, customInk] = await sampleBands(rich, [
+    diagramBand, mountedBand(richLine('<img'), [25, 109, 190]), equationBand('light'),
+    mountedBand(realFractionLine, 'light-text'), mountedBand(richLine('Custom view'), [247, 125, 53]),
+  ])
+  const diagram = diagramInk.span
   const mapCss = (await rich.locator(canvasSelector).boundingBox()).width
   const renderedBody = await textView.locator('.vsidian-reading-block').filter({ has: rich.locator('.vsidian-mermaid svg') }).boundingBox()
   within(diagram.naturalHeight, renderedBody.height, 1)
   within(diagram.height, renderedBody.height * mapCss / diagram.columnWidth, 0.25)
   assert.ok(diagram.height > 12 && table.height > 8 && folded.height < table.height)
-  const diagramInk = await sampleBand(rich, diagram, 'diagram')
   assert.ok(diagramInk.count > 30 && diagramInk.inkHeight > 3, JSON.stringify(diagramInk))
-  const imageInk = await sampleBand(rich, picture, [25, 109, 190])
   assert.ok(imageInk.count > 30, JSON.stringify(imageInk))
-  const checkFormula = async (span, dark) => {
-    const ink = await sampleBand(rich, span, dark ? 'dark-text' : 'light-text')
-    assert.ok(ink.count > 12 && ink.inkHeight >= 3, JSON.stringify(ink))
-    within((ink.x0 + ink.x1) / 2, ink.width / 2, Math.max(6, ink.width * 0.09))
-    assert.ok(ink.x0 > ink.width * 0.10, 'math ink must be centered, not indented like source')
-    return ink
-  }
-  assert.equal(formula.toLine, equationLine)
-  assert.equal(frac.toLine, realFractionLine + 2)
-  const formulaInk = await checkFormula(formula, false)
-  console.log('[formula ink]', JSON.stringify({ formula, formulaInk }))
-  const fractionInk = await checkFormula(frac, false)
+  assert.equal(formulaInk.span.toLine, equationLine)
+  assert.equal(fractionInk.span.toLine, realFractionLine + 2)
+  console.log('[formula ink]', JSON.stringify({ formulaInk, fractionInk }))
+  checkFormula(formulaInk)
+  checkFormula(fractionInk)
   assert.ok(fractionInk.inkHeight >= 5, 'fraction has separate vertically stacked ink')
-  assert.ok((await sampleBand(rich, custom, [247, 125, 53])).count > 30)
+  assert.ok(customInk.count > 30)
   const foldedCount = (await probe(rich)).visibleLines
   await textView.locator('.callout-fold').first().click()
   await rich.waitForFunction(({ line, height }) => window.minimapFixture.paint().renderedSpans.some(
@@ -2632,11 +2674,9 @@ async function verifyFunctionalMinimap() {
     await switchTheme(rich, name)
     await rich.evaluate(async () => { await document.fonts.ready })
     await settle(rich)
-    const diagram100 = await spanAt(rich, graphicLine, 'mounted')
-    const math100 = await spanAt(rich, equationLine, 'mounted')
     await spanAt(rich, richLine('Custom view'), 'mounted')
-    await checkFormula(math100, name === 'dark')
-    const ink100 = await sampleBand(rich, diagram100, 'diagram')
+    const [ink100, math100] = await sampleBands(rich, [diagramBand, equationBand(name)])
+    checkFormula(math100)
     assert.ok(ink100.count > 30)
     const richMap = rich.locator(mapSelector)
     const full = (await rich.screenshot()).toString('base64')
@@ -2650,13 +2690,11 @@ async function verifyFunctionalMinimap() {
     await rich.mouse.down()
     await rich.mouse.move(grip.x - 104, 150)
     await settle(rich)
-    const diagram200 = await spanAt(rich, graphicLine, 'mounted')
-    const math200 = await spanAt(rich, equationLine, 'mounted')
-    within(diagram200.height / diagram100.height, 191 / 91, 0.05)
-    within(math200.height / math100.height, 191 / 91, 0.05)
-    const ink200 = await sampleBand(rich, diagram200, 'diagram')
+    const [ink200, math200] = await sampleBands(rich, [diagramBand, equationBand(name)])
+    within(ink200.span.height / ink100.span.height, 191 / 91, 0.05)
+    within(math200.span.height / math100.span.height, 191 / 91, 0.05)
     assert.ok(ink200.count > 3 * ink100.count && ink200.inkHeight > 1.6 * ink100.inkHeight)
-    await checkFormula(math200, name === 'dark')
+    checkFormula(math200)
     await rich.mouse.up()
     await rich.mouse.move(20, 40)
     await settle(rich)
