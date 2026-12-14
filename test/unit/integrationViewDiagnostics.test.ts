@@ -103,6 +103,48 @@ it('jieba 端到端不复用前项遗留的 LF 空标签，仍执行真实下载
   expect(downloadSource).toBe('jsdelivr')
 })
 
+it.each([true, false])('T03 候选先于退格写回时，等宿主正文恢复再提交外部编辑（接受=%s）', async accepted => {
+  // 执行 T03 撤销之后的真实操作序列。初始正文与退格后相同，不能只等文本相等。
+  const start = source.text.indexOf("await poll('撤销 | 恢复块占位文本'")
+  const end = source.text.indexOf('const cleanup = new vscode.WorkspaceEdit()', start)
+  expect(start).toBeGreaterThan(0)
+  expect(end).toBeGreaterThan(start)
+  const code = ts.transpile(`return (async () => { ${source.text.slice(start, end)} })();`, { target: ts.ScriptTarget.ES2022 })
+  const run = new Function('vscode', 'CMD', 'uri', 'doc', 'afterCaret', 'typeText', 'pressKey', 'suggestPaint', 'poll', 'assert', code)
+  const afterCaret = '来源正文\n[[同目录目标.md#^]]'
+  const withX = '来源正文\n[[同目录目标.md#^x]]'
+  let text = afterCaret
+  const pending: string[] = []
+  const submissions: string[] = []
+  let visible = false
+  const result = run({
+    commands: { executeCommand: async () => {} },
+    WorkspaceEdit: class { insert() {} }, Position: class {},
+    workspace: { applyEdit: async () => {
+      submissions.push(text)
+      if (!accepted || pending.length) return false
+      text = '外部改动 ' + text
+      visible = false
+      return true
+    } },
+  }, { postToPanel: 'post' }, 'fixture:source', { getText: () => text }, afterCaret,
+  async () => { visible = true; pending.push(withX) },
+  async () => { pending.push(afterCaret) },
+  async () => visible ? { visible } : undefined,
+  async (label: string, sample: () => unknown) => {
+    for (;;) {
+      const value = await sample()
+      if (value !== undefined) return value
+      if (!pending.length) throw new Error(`等待超时：${label}`)
+      text = pending.shift()!
+    }
+  }, (condition: unknown, message: string) => { if (!condition) throw new Error(message) })
+  if (accepted) await result
+  else await expect(result).rejects.toThrow(/外部编辑被拒绝/)
+  expect(submissions).toEqual([afterCaret])
+  expect(pending).toEqual([])
+})
+
 it.each([
   { found: false, panels: [] },
   { found: true, panels: [{ sessionId: 'panel-1', ready: false, readyCount: 0 }] },

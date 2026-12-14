@@ -20497,10 +20497,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
     if (doc.getText() !== '来源正文\n') {
       const reset = new vscode.WorkspaceEdit()
       reset.replace(doc.uri, new vscode.Range(0, 0, doc.lineCount, 0), '来源正文\n')
-      await vscode.workspace.applyEdit(reset)
+      assert(await vscode.workspace.applyEdit(reset), 'T03 基线重置被拒绝')
     }
     await poll('T03 基线文本就绪', () => doc.getText() === '来源正文\n' ? true : undefined)
-    // 打开面板在重置之后（面板装载最新权威文本）
 
     const typeText = async (text: string) => {
       await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.domType', text })
@@ -20592,21 +20591,26 @@ export const cases: Array<[string, () => Promise<void>]> = [
     // 外部更新不重开：块占位重开后，宿主 WorkspaceEdit 直接改文档（另一编辑
     // 视角的正文变更）——候选关闭、无误写
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.locate', offset: afterCaret.length - 2 })
+    // 候选在 Webview 内先重开。输入 x 之前与退格之后的正文相同，须先观察宿主收到 x，
+    // 再等退格写回，否则外部编辑可能与退格基于同一文档版本提交。
     await typeText('x')
+    const withX = afterCaret.slice(0, -2) + 'x]]'
+    await poll('块占位输入 x 写回宿主', () => doc.getText() === withX ? true : undefined)
     await pressKey('backspace')
-    await poll('块占位重开', async () => {
+    await poll('块占位退格写回宿主且候选重开', async () => {
+      if (doc.getText() !== afterCaret) return undefined
       const s = await suggestPaint()
       return s && s.visible ? s : undefined
     })
     const externalEdit = new vscode.WorkspaceEdit()
     externalEdit.insert(doc.uri, new vscode.Position(0, 0), '外部改动 ')
-    await vscode.workspace.applyEdit(externalEdit)
+    assert(await vscode.workspace.applyEdit(externalEdit), 'T03 外部编辑被拒绝')
     await poll('外部更新后候选关闭', async () => (await suggestPaint()) === undefined ? true : undefined)
-    assert(doc.getText().startsWith('外部改动 来源正文'), '外部更新已应用')
+    assert(doc.getText() === '外部改动 ' + afterCaret, '外部更新已应用且双链未被改写')
     // 收尾清理外部改动（恢复 fixture；走同一外部链路）后保存
     const cleanup = new vscode.WorkspaceEdit()
     cleanup.delete(doc.uri, new vscode.Range(0, 0, 0, '外部改动 '.length))
-    await vscode.workspace.applyEdit(cleanup)
+    assert(await vscode.workspace.applyEdit(cleanup), 'T03 清理外部改动被拒绝')
     await poll('清理外部改动', () => doc.getText() === afterCaret ? true : undefined)
     await doc.save()
   }],
