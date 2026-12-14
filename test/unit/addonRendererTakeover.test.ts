@@ -27,7 +27,8 @@ import {
   refreshAddonGraphicBlocks,
   releaseGraphicBlocks,
 } from '../../src/webview/graphicRenderers'
-import { buildMermaidDecorationRanges, LiveMermaidWidget, mermaidFencesField } from '../../src/webview/liveMermaid'
+import { buildMermaidDecorationRanges, LiveMermaidWidget, mermaidDecorations, mermaidFencesField } from '../../src/webview/liveMermaid'
+import { liveDecorationsField } from '../../src/webview/liveDecorations'
 import { setAddonRenderersBridge, type AddonRenderersBridgeHandle, type AddonRenderersOutboundMessage } from '../../src/webview/addonRenderers'
 import type { AddonRendererRegistration } from '../../src/shared/addonRenderers'
 
@@ -139,6 +140,23 @@ describe('生效提供者分派（两表适配）', () => {
     renderGraphicIntoContainer(container, 'graph TD', 'mermaid', 'live')
     expect(container.getAttribute(GRAPHIC_PROVIDER_ATTR)).toBe('builtin')
     expect(container.getAttribute(MERMAID_STATE_ATTR)).not.toBe('error')
+  })
+
+  it('来源只跟随完整保留的围栏，语言和图内代码相同也不能沿用已改写的区间', () => {
+    const { bridge } = harness()
+    bridge.register('pub.a', 1, specOf('r1', ['mermaid'], { usesSource: true }))
+    bridge.applyTable(table([{ language: 'mermaid', effective: 'pub.a/r1' }]))
+    const block = '~~~mermaid\nA-->B\n~~~'
+    let state = EditorState.create({ doc: '前文\n' + block + '\n后文',
+      extensions: [liveDecorationsField, mermaidFencesField, mermaidDecorations] })
+    const widget = () => state.field(mermaidDecorations).iter().value!.spec.widget as LiveMermaidWidget
+    const original = widget()
+    expect(original.usesSource).toBe(true)
+    state = state.update({ changes: [{ from: 3, insert: '甲\n' }, { from: 3 + block.length, insert: '\n乙' }] }).state
+    expect(widget()).toBe(original)
+    state = state.update({ changes: { from: 5 + '~~~'.length, insert: ' ' } }).state
+    expect(widget().code).toBe(original.code)
+    expect(widget()).not.toBe(original)
   })
 
   it('live 发射 gate 按动态语言 + 生效管线：附加语言接入即发射、停用即回落源码', () => {

@@ -3,13 +3,17 @@
 // 拒绝）、自家编辑确认（edit.ack）与外部变更广播（doc.changed）。
 // 权威文档通过 HostDocumentPort 注入（vscode 层实现），此处用假文档驱动。
 import { describe, it, expect, vi } from 'vitest'
+import type { TextDocument } from 'vscode'
 import { Text } from '@codemirror/state'
 import { DocumentSession, type HostDocumentPort, type PanelPort, type SessionNotice } from '../../src/host/documentSession'
 import { PasteHistoryTracker } from '../../src/host/pasteHistoryTracker'
 import { AddonHistoryCoordinator } from '../../src/host/addonHistoryCoordinator'
+import { AddonHistoryProbeHub } from '../../src/host/addonHistoryProbe'
 import type { RefReadOutcome } from '../../src/host/hoverDocAccess'
 import { HOVER_REFRESH_DEFAULTS } from '../../src/shared/hoverRefresh'
 import type { HostToWebview, SerChange, WebviewToHost } from '../../src/shared/protocol'
+
+vi.mock('vscode', () => ({}))
 
 /** #333 类型化读取端口的成功桩（生产 readRefContentTarget 的出站形态：
  *  markdown kind 标记载荷） */
@@ -1612,6 +1616,88 @@ describe('来源编辑队列的读写边界', () => {
     await failed
     await later
     expect(s.doc.content).toBe('1abc2')
+  })
+})
+
+describe('V01 历史探针与会话写回', () => {
+  async function holdProbeWrite() {
+    const doc = new FakeDoc('')
+    const target = {
+      uri: { toString: () => DOC_URI },
+      get version() { return doc.version },
+      getText: () => doc.getText(),
+    } as TextDocument
+    const hub = new AddonHistoryProbeHub({
+      ensureSession: async () => ({ session, doc: target }),
+      isActiveCustomEditor: () => false,
+      isActiveNativeEditor: () => false,
+      executeNativeHistory: async () => false,
+      runNativeHistory: async () => undefined,
+    })
+    const session: DocumentSession = new DocumentSession(hub.wrapPort(doc, target), { docUri: DOC_URI })
+    doc.onDocChanged((changes, version) => session.handleDocChanged(changes, version))
+    const apply = doc.applyChanges.bind(doc)
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    doc.applyChanges = async (changes) => {
+      const ok = await apply(changes)
+      await pending
+      return ok
+    }
+    await hub.attach(DOC_URI)
+    vi.useFakeTimers()
+    function dispose() {
+      release()
+      hub.dispose()
+      session.dispose()
+      vi.useRealTimers()
+    }
+    return { hub, doc, release, dispose }
+  }
+
+  it('回流先发出 ack 时，等原子提交写回记账后再对位并接纳同组提交', async () => {
+    const { hub, doc, release, dispose } = await holdProbeWrite()
+    try {
+      const a = hub.submit(DOC_URI, { opId: 'A', atomic: true, changes: [{ offset: 0, length: 0, text: 'a' }] })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(doc.getText()).toBe('a')
+      expect(hub.state(DOC_URI).entries).toEqual([])
+      const b = hub.submit(DOC_URI, { opId: 'B', atomic: false, changes: [{ offset: 1, length: 0, text: 'b' }] })
+      release()
+      await vi.runAllTimersAsync()
+      const first = await a
+      if (!first.ok) throw new Error(first.reason)
+      expect(first).toMatchObject({ opId: 'A', ackVersion: 2 })
+      await expect(b).resolves.toMatchObject({ ok: true, opId: 'B', ackVersion: 3, groupId: first.groupId })
+      expect(hub.state(DOC_URI).entries).toMatchObject([
+        { owner: 'addon', opId: 'A', versionAfter: 2 },
+        { owner: 'addon', opId: 'B', versionAfter: 3 },
+      ])
+    } finally {
+      dispose()
+    }
+  })
+
+  it('A 等待超时后迟到的写回仍归 A，不能占用排队中同形编辑 B 的意图', async () => {
+    const { hub, doc, release, dispose } = await holdProbeWrite()
+    try {
+      const changes = [{ offset: 0, length: 0, text: 'a' }]
+      const a = hub.submit(DOC_URI, { opId: 'A', atomic: true, changes })
+      const b = hub.submit(DOC_URI, { opId: 'B', atomic: true, changes })
+      await vi.advanceTimersByTimeAsync(5100)
+      await expect(a).resolves.toEqual({ ok: false, opId: 'A', reason: 'ack-timeout' })
+      expect(doc.getText()).toBe('a')
+      release()
+      await vi.runAllTimersAsync()
+      expect(doc.getText()).toBe('aa')
+      expect(hub.state(DOC_URI).entries).toMatchObject([
+        { owner: 'addon', opId: 'A', versionAfter: 2 },
+        { owner: 'addon', opId: 'B', versionAfter: 3 },
+      ])
+      await expect(b).resolves.toMatchObject({ ok: true, opId: 'B', ackVersion: 3 })
+    } finally {
+      dispose()
+    }
   })
 })
 

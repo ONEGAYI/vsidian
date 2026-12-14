@@ -201,7 +201,7 @@ export const addonHistoryCases: Array<[string, () => Promise<void>]> = [
     // 连续非原子：A 原子 + B1/B2/B3 非原子同组 → 一次撤回 4 步
     for (const [opId, atomic, mark] of [['A', true, 'x1'], ['B1', false, 'y2'], ['B2', false, 'z3'], ['B3', false, 'w4']] as const) {
       const result = await submit(uri, doc, opId, atomic, mark)
-      assert(result.ok, `${opId} 提交应成功`)
+      assert(result.ok, `${opId} 提交应成功：${JSON.stringify(result)}`)
     }
     assert(doc.getText() === 'V01合并基\naAbBx1y2z3w4', '连续提交文本')
     state = await probeState(uri)
@@ -286,7 +286,8 @@ export const addonHistoryCases: Array<[string, () => Promise<void>]> = [
     assert(doc.getText() === T0, '初始基态')
 
     for (const [opId, atomic, mark] of [['A', true, 'aA'], ['B', false, 'bB'], ['C', true, 'cC'], ['D', false, 'dD']] as const) {
-      assert((await submit(uri, doc, opId, atomic, mark)).ok, `${opId} 提交应成功`)
+      const result = await submit(uri, doc, opId, atomic, mark)
+      assert(result.ok, `${opId} 提交应成功：${JSON.stringify(result)}`)
     }
     const atAbcd = doc.version
 
@@ -393,7 +394,8 @@ export const addonHistoryCases: Array<[string, () => Promise<void>]> = [
     assert(doc.getText() === T0, '初始基态')
 
     for (const [opId, atomic, mark] of [['A', true, 'aA'], ['B', false, 'bB'], ['C', true, 'cC'], ['D', false, 'dD']] as const) {
-      assert((await submit(uri, doc, opId, atomic, mark)).ok, `${opId} 提交应成功`)
+      const result = await submit(uri, doc, opId, atomic, mark)
+      assert(result.ok, `${opId} 提交应成功：${JSON.stringify(result)}`)
     }
     // webview 面板重载（B-2：同面板重复 ready）——宿主侧协调器与会话不动，
     // 分组映射应与宿主实际保留的历史继续对应

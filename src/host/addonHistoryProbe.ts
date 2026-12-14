@@ -58,7 +58,7 @@ export interface AddonHistorySubmitInput {
 
 export type AddonHistorySubmitResult =
   | { ok: true; opId: string; groupId: string; ackVersion: number; entrySeq: number }
-  | { ok: false; opId: string; reason: 'boundary-unavailable' | 'mapping-lost' | 'ack-timeout' | 'ack-rejected' | 'no-session' }
+  | { ok: false; opId: string; reason: 'boundary-unavailable' | 'mapping-lost' | 'ack-timeout' | 'ack-rejected' | 'entry-mismatch' | 'no-session' }
 
 export interface AddonHistoryExecReport {
   plan: AddonHistoryPlan
@@ -279,6 +279,45 @@ class AddonHistoryProbe {
     return panel.virtualSessionId
   }
 
+  /** 文档回流可能先发出 ack，recordApply 要等 applyChanges 返回才能记账。
+   *  因此等待本次会话任务完成，再读取同一 seq 的回执。 */
+  private async requestEdit(
+    input: Pick<AddonHistorySubmitInput, 'changes' | 'origin' | 'refOriginUri'>,
+  ): Promise<ProbePanel['lastAck']> {
+    const virtualSessionId = this.ensurePanel(input.refOriginUri)
+    const panel = this.panels.get(virtualSessionId)!
+    const seq = panel.seq++
+    await this.session.handleWebviewMessage({
+      kind: 'edit.request',
+      sessionId: virtualSessionId,
+      docUri: this.uriStr,
+      seq,
+      baseVersion: this.doc.version,
+      changes: input.changes,
+      ...(input.origin !== undefined ? { origin: input.origin } : {}),
+    } satisfies WebviewToHost, virtualSessionId)
+    return panel.lastAck?.seq === seq ? panel.lastAck : undefined
+  }
+
+  /** 只限制调用方等回执的时间。超时不会取消在途写入，队尾必须跟随实际
+   *  记账任务，否则同形的下一笔提交会在上一笔返回前覆盖 pendingIntent。 */
+  private async enqueueSubmit<T>(submit: () => Promise<T>, timeoutResult: T): Promise<T> {
+    const previous = this.chain
+    const task = previous.then(submit)
+    this.chain = task.then(() => undefined, () => undefined)
+    // 先同步占住队尾，排到本笔再开始计时。
+    await previous
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        task,
+        new Promise<T>((resolve) => { timer = setTimeout(() => resolve(timeoutResult), 5000) }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   /** T03（#352）真实管线直通提交（不经分组状态机对账）：生产 edit.request
    *  通道的观测面——ack 形态原样返回，纯选区短路、失败拒绝、正常确认都
    *  可见；归属对位由生产 onEditAttributed 通道（t03Attributions）断言 */
@@ -287,71 +326,36 @@ class AddonHistoryProbe {
     origin?: EditOriginMeta
     refOriginUri?: string
   }): Promise<{ ok: boolean; version?: number; reason?: string }> {
-    const virtualSessionId = this.ensurePanel(input.refOriginUri)
-    const panel = this.panels.get(virtualSessionId)!
-    const seq = panel.seq++
-    panel.lastAck = undefined
-    const task = this.chain.then(async (): Promise<{ ok: boolean; version?: number; reason?: string }> => {
-      void this.session.handleWebviewMessage({
-        kind: 'edit.request',
-        sessionId: virtualSessionId,
-        docUri: this.uriStr,
-        seq,
-        baseVersion: this.doc.version,
-        changes: input.changes,
-        ...(input.origin !== undefined ? { origin: input.origin } : {}),
-      } as WebviewToHost, virtualSessionId)
-      const ack = await waitFor(() => panel.lastAck, 5000)
-      if (!ack) {
-        return { ok: false, reason: 'ack-timeout' }
-      }
+    return this.enqueueSubmit(async () => {
+      const ack = await this.requestEdit(input)
+      if (!ack) return { ok: false, reason: 'ack-timeout' }
       return ack.ok ? { ok: true, version: ack.version } : { ok: false, reason: 'ack-rejected' }
-    })
-    this.chain = task.then(() => undefined, () => undefined)
-    return task
+    }, { ok: false, reason: 'ack-timeout' })
   }
 
-  /** 修饰提交：planSubmit → 真实 edit.request → ack 版本对位复核 */
-  submit(input: AddonHistorySubmitInput): Promise<AddonHistorySubmitResult> {    const check = this.grouping.planSubmit(input.opId, input.atomic)
-    if (!check.ok) {
-      this.lastRejection = check.reason
-      return Promise.resolve({ ok: false, opId: input.opId, reason: check.reason })
-    }
-    const virtualSessionId = this.ensurePanel(input.refOriginUri)
-    const panel = this.panels.get(virtualSessionId)!
-    const seq = panel.seq++
-    panel.lastAck = undefined
-    this.pendingIntent = { tag: { opId: input.opId, groupId: check.groupId, atomic: input.atomic }, changes: input.changes }
-    const task = this.chain.then(async (): Promise<AddonHistorySubmitResult> => {
-      void this.session.handleWebviewMessage({
-        kind: 'edit.request',
-        sessionId: virtualSessionId,
-        docUri: this.uriStr,
-        seq,
-        baseVersion: this.doc.version,
-        changes: input.changes,
-        ...(input.origin !== undefined ? { origin: input.origin } : {}),
-      } as WebviewToHost, virtualSessionId)
-      const ack = await waitFor(() => panel.lastAck, 5000)
-      if (!ack) {
+  /** 修饰提交：前一笔完成记账后再规划分组、登记本笔意图并按 ack 版本复核。 */
+  submit(input: AddonHistorySubmitInput): Promise<AddonHistorySubmitResult> {
+    return this.enqueueSubmit<AddonHistorySubmitResult>(async () => {
+      const { opId, atomic, changes } = input
+      const check = this.grouping.planSubmit(opId, atomic)
+      if (!check.ok) {
+        this.lastRejection = check.reason
+        return { ok: false, opId, reason: check.reason }
+      }
+      this.pendingIntent = { tag: { opId, groupId: check.groupId, atomic }, changes }
+      try {
+        const ack = await this.requestEdit(input)
+        if (!ack) return { ok: false, opId, reason: 'ack-timeout' }
+        if (!ack.ok) return { ok: false, opId, reason: 'ack-rejected' }
+        const entry = this.grouping.entryAtVersion(ack.version)
+        if (!entry || entry.opId !== opId) {
+          return { ok: false, opId, reason: 'entry-mismatch' }
+        }
+        return { ok: true, opId, groupId: check.groupId, ackVersion: ack.version, entrySeq: entry.seq }
+      } finally {
         this.pendingIntent = undefined
-        return { ok: false, opId: input.opId, reason: 'ack-timeout' }
       }
-      if (!ack.ok) {
-        // 冲突/失败：不留成功来源记录（条目未产生——applyChanges 未成功）
-        this.pendingIntent = undefined
-        return { ok: false, opId: input.opId, reason: 'ack-rejected' }
-      }
-      const entry = this.grouping.entryAtVersion(ack.version)
-      this.pendingIntent = undefined
-      if (!entry || entry.opId !== input.opId) {
-        // ack 版本对不上提交意图：不认领，避免错标他人条目
-        return { ok: false, opId: input.opId, reason: 'ack-rejected' }
-      }
-      return { ok: true, opId: input.opId, groupId: check.groupId, ackVersion: ack.version, entrySeq: entry.seq }
-    })
-    this.chain = task.then(() => undefined, () => undefined)
-    return task
+    }, { ok: false, opId: input.opId, reason: 'ack-timeout' })
   }
 
   /** 组历史请求：经虚拟面板 history.request → 会话队列 → wrapper 展开执行。
@@ -750,18 +754,6 @@ async function waitDocState(doc: vscode.TextDocument, version: number, text: str
     await sleep(40)
   }
   return doc.version === version && doc.getText() === text
-}
-
-async function waitFor<T>(read: () => T | undefined, timeoutMs: number): Promise<T | undefined> {
-  const until = Date.now() + timeoutMs
-  while (Date.now() < until) {
-    const value = read()
-    if (value !== undefined) {
-      return value
-    }
-    await sleep(40)
-  }
-  return undefined
 }
 
 function sleep(ms: number): Promise<void> {
