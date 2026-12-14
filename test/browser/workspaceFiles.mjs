@@ -32,6 +32,17 @@ async function paintedPixels(page, png) {
   }, [...png])
 }
 
+async function assertUnframedIcons(region) {
+  const styles = await region.locator('img.vsidian-file-kind-icon:visible').evaluateAll(images => images.map(img => {
+    const s = getComputedStyle(img)
+    return [s.backgroundColor, s.borderWidth, s.borderRadius, s.boxShadow]
+  }))
+  assert.ok(styles.length > 0, '应有可见的文件类型图标')
+  for (const style of styles) {
+    assert.deepEqual(style, ['rgba(0, 0, 0, 0)', '0px', '0px', 'none'], '文件和目录图标不应套用图片相框')
+  }
+}
+
 async function assertToggleIcon(toggle, side, open) {
   const icon = await toggle.evaluate(button => {
     const frame = button.querySelector('[class$="-icon-frame"]')
@@ -184,6 +195,7 @@ try {
   assert.equal(await workspace.isVisible(), false)
   assert.equal(await left.locator('.vsidian-scm-count').innerText(), '2')
   assert.equal(await scm.locator('.vsidian-scm-file').count(), 3)
+  await assertUnframedIcons(scm)
   assert.equal(await scm.locator('.vsidian-scm-commit-row svg circle').count(), history.length)
   assert.deepEqual(await scm.locator('.vsidian-scm-commit-row .vsidian-scm-link').allTextContents(), ['章节'],
     '未展开的摘要也能解析提交正文里的引用定义')
@@ -520,6 +532,15 @@ try {
   const glyphs = await iconIds()
   assert.equal(new Set(glyphs).size, 9)
   assert.deepEqual(glyphs.slice(1), ['_f_markdown', '_f_json', '_f_excalidraw', '_f_graphviz', '_f_database', '_f_pdf', '_f_image', '_file'])
+  // 模拟给所有图片加相框的 CSS 片段，选中和普通行都应透出行底色。
+  const frameStyle = await page.addStyleTag({ content: `
+    img {
+      background: white !important;
+      border: 1px solid #0001 !important;
+      border-radius: 4px !important;
+      box-shadow: 0 2px 4px #0005 !important;
+    }
+  ` })
   await page.evaluate(() => document.activeElement?.blur())
   await page.mouse.move(480, 500)
   for (const light of [false, true]) {
@@ -550,7 +571,10 @@ try {
     })))
     await page.screenshot({ path: path.join(path.dirname(output), 'file-icons-' + (light ? 'light' : 'dark') + '.jpg'),
       quality: 88, clip: { x: 0, y: 0, width: 280, height: 440 } })
+    await assertUnframedIcons(editors)
+    await assertUnframedIcons(tree)
   }
+  await frameStyle.evaluate(el => el.remove())
   await current.hover()
   assert.ok(await current.evaluate(el => {
     const badge = el.querySelector('.vsidian-file-git').getBoundingClientRect()

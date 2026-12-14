@@ -1163,6 +1163,11 @@ body.vscode-light #app {
   height: 16px;
   flex: none;
   object-fit: contain;
+  /* 图标透出行底色，不套用 CSS 片段给所有 img 加的相框。 */
+  background: none !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
 }
 
 .vsidian-file-entry[data-git='modified'] { --_file-git: var(--vscode-gitDecoration-modifiedResourceForeground); }
