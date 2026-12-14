@@ -22038,8 +22038,11 @@ export const cases: Array<[string, () => Promise<void>]> = [
       assert(await vscode.commands.executeCommand('onegayi.vsidian.ui.sourceControl'), '打开源代码管理')
       sidebarOpened = true
       await waitViewState(file, v => !!v.paint?.workspaceFiles?.scmGraphPainted && !!v.paint.workspaceFiles.scmFilePainted)
+      await click('preview')
+      await waitViewState(file, v => !!v.paint?.workspaceFiles?.scmHashCopyPainted && !!v.paint.workspaceFiles.scmCodePainted &&
+        v.paint.workspaceFiles.scmHistoryFilePainted === false)
       await click('details')
-      await waitViewState(file, v => !!v.paint?.workspaceFiles?.scmHashCopyPainted && !!v.paint.workspaceFiles.scmCodePainted)
+      await waitViewState(file, v => !!v.paint?.workspaceFiles?.scmHistoryFilePainted)
       await click('draft')
       await vscode.commands.executeCommand('onegayi.vsidian.ui.showFiles')
       await waitViewState(file, v => !!v.paint?.workspaceFiles?.currentFilePainted &&

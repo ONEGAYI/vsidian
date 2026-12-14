@@ -13,7 +13,7 @@ export interface Repository {
   inputBox: { value: string }
   state: {
     HEAD?: GitRef & { upstream?: { name: string; remote: string }; ahead?: number; behind?: number }
-    remotes: { name: string }[]
+    remotes: { name: string; fetchUrl?: string }[]
     rebaseCommit?: unknown
     onDidChange: vscode.Event<void>
     indexChanges: readonly Change[]

@@ -126,7 +126,7 @@ export function buildWorkspaceFileMenu(entry: WorkspaceFileEntry, onAction: (act
 
 /** 只消费宿主已授权的条目；视图不拼路径、不推测当前文件或文件操作结果。 */
 export class WorkspaceFilesView {
-  private readonly scm: SourceControlView
+  readonly scm: SourceControlView
   readonly element: HTMLElement
   readonly header: HTMLElement
   readonly treeActions: readonly HTMLButtonElement[]
@@ -234,7 +234,7 @@ export class WorkspaceFilesView {
     this.element.inert = !snapshot.open
     const isGit = snapshot.open && !!snapshot.scm?.active
     this.element.classList.toggle('vsidian-show-scm', isGit)
-    this.scm.apply(snapshot.scm)
+    this.scm.apply(snapshot.open ? snapshot.scm : undefined)
     if (isGit) {
       this.cancelFileClick()
       this.clearFileDrag()
@@ -345,6 +345,7 @@ export class WorkspaceFilesView {
   }
 
   handleLocalKey(event: KeyboardEvent): boolean {
+    if (this.scm.handleKey(event)) return true
     if (event.target instanceof Element && (this.scm.element.contains(event.target) || this.header.contains(event.target))) return true
     if (this.layout.handleKeydown(event)) return true
     if (event.key === 'Escape' && (this.dragSource || this.pendingOpen)) {

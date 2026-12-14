@@ -169,6 +169,7 @@ afterEach(() => { sidebar.dispose(); vi.restoreAllMocks() })
 
 function mount(document: string | vscode.Uri = '/notes/start.md') {
   let snapshot: WorkspaceFilesSnapshot | undefined
+  let preview: Extract<HostToWebview, { kind: 'workspaceFiles.commitPreview' }> | undefined
   let layout: Extract<HostToWebview, { kind: 'workspaceFiles.layout' }>['layout'] | undefined
   let active = true
   let visible = true
@@ -177,6 +178,7 @@ function mount(document: string | vscode.Uri = '/notes/start.md') {
     get active() { return active }, get visible() { return visible }, get viewColumn() { return column },
     webview: { postMessage: (message: HostToWebview) => {
       if (message.kind === 'workspaceFiles.snapshot') snapshot = message
+      if (message.kind === 'workspaceFiles.commitPreview') preview = message
       if (message.kind === 'workspaceFiles.layout') layout = message.layout
     } },
   } as unknown as vscode.WebviewPanel
@@ -188,7 +190,7 @@ function mount(document: string | vscode.Uri = '/notes/start.md') {
       return snapshot!
     })
   }
-  return { ...client, loaded, snapshot: () => snapshot, layout: () => layout, setActive: (value: boolean) => { active = value },
+  return { ...client, loaded, snapshot: () => snapshot, preview: () => preview, layout: () => layout, setActive: (value: boolean) => { active = value },
     setVisible: (value: boolean) => { visible = value; client.viewChanged() },
     setColumn: (value: number) => { column = value },
     id: async (name: string) => (await loaded()).entries.find(entry => entry.name === name)!.id }
@@ -727,6 +729,39 @@ it('真实历史：当前提交在第二页时可定位，关闭重开后按提�
     await vi.waitFor(() => expect(graph()?.restore).toMatchObject({ hash:other,offset:5 }))
     expect(graph()?.commits.some(c => c.hash === other)).toBe(true)
   } finally { await rm(cwd, {recursive:true,force:true}) }
+})
+
+it('悬停仅回送请求面板，不重绘图表、替换已展开提交或接受任意对象号', async () => {
+  const { client, repositories: [a] } = scmFixture()
+  const peer = mount()
+  const [first, second] = ['a', 'b'].map(c => c.repeat(40))
+  Object.assign(a.state, { remotes: [{ name: 'origin', fetchUrl: 'git@github.com:owner/notes.git' }] })
+  vi.mocked(history.readCommits).mockResolvedValue({
+    commits: [first, second].map(hash => ({ hash, summary: hash, refs: [], parents: [], current: hash === second })),
+    more: false, cursor: { skip: 2, frontier: new Map() },
+  })
+  vi.spyOn(history, 'readDetails').mockResolvedValue({ files: [{ path: 'one.md', status: 'A' }], shallow: false })
+  const read = vi.spyOn(history, 'readCommitPreview').mockResolvedValue({ author: 'A', message: 'B', date: '2026-12-13' })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.graph?.commits).toHaveLength(2))
+  const { id: repo, revision } = client.snapshot()!.scm!.repos[0]
+  const target = { kind: 'workspaceFiles.scm', repo, revision } as const
+  client.request({ ...target, action: 'details', hash: first })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.graph?.details?.files).toHaveLength(1))
+  const before = client.snapshot()
+  const request = { ...target, action: 'preview', hash: second, reqId: 4 } as const
+  expect(isWebviewToHost(request)).toBe(true)
+  expect(isWebviewToHost({ ...request, reqId: -1 })).toBe(false)
+  client.request(request)
+  await vi.waitFor(() => expect(client.preview()).toMatchObject({ reqId: 4, hash: second,
+    preview: { message: 'B', github: 'https://github.com/owner/notes/commit/' + second } }))
+  expect(isHostToWebview(client.preview())).toBe(true)
+  expect(isHostToWebview({ ...client.preview(), preview: { ...client.preview()?.preview, stats: { files: -1 } } })).toBe(false)
+  expect(client.snapshot()).toBe(before)
+  expect(before?.scm?.graph?.expanded).toBe(first)
+  expect(peer.preview()).toBeUndefined()
+  client.request({ ...request, hash: 'c'.repeat(40), reqId: 5 })
+  expect(read).toHaveBeenCalledOnce()
+  expect(mock.error).not.toHaveBeenCalled()
 })
 
 it('历史分支筛选读取真实引用，取消不改选择，筛选不改变 HEAD', async () => {

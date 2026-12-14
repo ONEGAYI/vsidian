@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { t } from '../shared/i18n'
 import type { Env } from 'markdown-it'
-import { COMMIT_MARKDOWN_OPTIONS, type CommitDetails, type GraphCommit, type HistoryFile } from '../shared/sourceControl'
+import { COMMIT_MARKDOWN_OPTIONS, type CommitDetails, type CommitPreview, type GraphCommit, type HistoryFile } from '../shared/sourceControl'
 
 // 内置 API v1 在 1.82.3 没有 refNames/skip。仅用内置扩展选定的 Git 做有界只读查询。
 // 只接受宿主解析好的对象 ID，分支名、文件名和消息均不拼入命令行。
@@ -100,16 +100,47 @@ export async function readCommits(source: HistorySource, size: number, cursor?: 
   return { commits, more: tokens.length > size * 3 + 1, cursor: { skip: skip + commits.length, frontier } }
 }
 
-export async function readDetails(source: HistorySource, hash: string, parent?: string): Promise<CommitDetails> {
+/** 两条路径共用第一父提交和浅克隆判断；浅边界不能当作根提交统计。 */
+async function comparison(source: HistorySource, hash: string, parent?: string) {
   const id = objectId(hash)
-  const [author, date, message] = (await run(source, ['show', '-s', '--no-show-signature',
-    '--format=%an%x00%ai%x00%B', id, '--'])).trimEnd().split('\0')
-  if (!parent) {
-    const header = (await run(source, ['cat-file', 'commit', id])).split('\n\n', 1)[0]
-    if (/^parent /m.test(header)) return { author, date, message, shallow: true, files: [] }
+  if (parent) return [objectId(parent), id]
+  const header = (await run(source, ['cat-file', 'commit', id])).split('\n\n', 1)[0]
+  return /^parent /m.test(header) ? undefined : [id]
+}
+
+/** 悬停只回送汇总，不把路径列表和整篇消息写入共享图表快照。 */
+export async function readCommitPreview(source: HistorySource, hash: string, parent?: string): Promise<CommitPreview> {
+  const [author, date, message] = (await run(source, ['show', '-s', '--no-show-signature', '--no-color',
+    '--format=%an%x00%aI%x00%B', objectId(hash), '--'])).trimEnd().split('\0')
+  const preview: CommitPreview = { author, date, message }
+  try {
+    const range = await comparison(source, hash, parent)
+    if (!range) return preview
+    const fields = (await run(source, ['diff-tree', '--no-commit-id', '--root', '--numstat', '-r', '-z',
+      '--no-ext-diff', '--no-textconv', '-M', ...range, '--'])).split('\0')
+    const stats = { files: 0, insertions: 0, deletions: 0 }
+    for (let i = 0; i < fields.length - 1; i++) {
+      const match = /^(\d+|-)\t(\d+|-)\t/.exec(fields[i])
+      if (!match) return preview
+      stats.files++
+      // 二进制文件只有文件数；改名记录的两个路径各自占一个 NUL 字段。
+      if (match[1] !== '-') stats.insertions += Number(match[1])
+      if (match[2] !== '-') stats.deletions += Number(match[2])
+      if (fields[i].length === match[0].length) i += 2
+    }
+    preview.stats = stats
+  } catch (error) {
+    if (source.signal.aborted) throw error
+    // 大提交的差异可能超过有界查询预算。仍可阅读提交消息，不虚报零更改。
   }
+  return preview
+}
+
+export async function readDetails(source: HistorySource, hash: string, parent?: string): Promise<CommitDetails> {
+  const range = await comparison(source, hash, parent)
+  if (!range) return { shallow: true, files: [] }
   const paths = (await run(source, ['diff-tree', '--no-commit-id', '--root', '--name-status', '-r', '-z',
-    '-M', ...(parent ? [objectId(parent)] : []), id, '--'])).split('\0')
+    '-M', ...range, '--'])).split('\0')
   const files: HistoryFile[] = []
   for (let i = 0; i < paths.length && paths[i];) {
     const kind = paths[i++][0]
@@ -117,5 +148,5 @@ export async function readDetails(source: HistorySource, hash: string, parent?: 
     const status = kind === 'A' || kind === 'D' || kind === 'C' || kind === 'R' ? kind : 'M'
     files.push({ path: paths[i++], oldPath, status })
   }
-  return { author, date, message, shallow: false, files }
+  return { shallow: false, files }
 }

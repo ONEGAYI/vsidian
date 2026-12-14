@@ -31,10 +31,20 @@ export interface HistoryFile {
   oldPath?: string
   status: ChangeStatus
 }
-export interface CommitDetails {
+export interface CommitPreview {
   author: string
   date: string
   message: string
+  stats?: { files: number; insertions: number; deletions: number }
+  github?: string
+}
+export interface CommitPreviewReply {
+  kind: 'workspaceFiles.commitPreview'
+  reqId: number
+  hash: string
+  preview?: CommitPreview
+}
+export interface CommitDetails {
   files: HistoryFile[]
   shallow: boolean
 }
@@ -85,6 +95,7 @@ export type ScmAction =
   | ({ action: 'commit' | 'amend'; text: string } & Target)
   | ({ action: 'diff' | 'open' | 'stage' | 'unstage' | 'discard'; ids: string[]; beside?: boolean } & Target)
   | ({ action: 'details'; hash: string } & Target)
+  | ({ action: 'preview'; hash: string; reqId: number } & Target)
   | ({ action: 'historyDiff'; hash: string; index: number; beside: boolean } & Target)
 export type ScmRequest = { kind: 'workspaceFiles.scm' } & ScmAction
 
@@ -114,9 +125,18 @@ export function isScmRequest(v: Record<string, unknown>): boolean {
       return strings(v.ids) && v.ids.length > 0 && new Set(v.ids).size === v.ids.length &&
         (v.beside === undefined || bool(v.beside))
     case 'details': return str(v.hash)
+    case 'preview': return str(v.hash) && natural(v.reqId)
     case 'historyDiff': return str(v.hash) && natural(v.index) && bool(v.beside)
     default: return REPO_ACTIONS.some(action => action === v.action)
   }
+}
+export function isCommitPreviewReply(v: Record<string, unknown>) {
+  if (!natural(v.reqId) || !str(v.hash)) return false
+  const p = v.preview
+  return p === undefined || (record(p) && str(p.author) && str(p.date) && str(p.message) &&
+    (p.github === undefined || (str(p.github) && p.github.startsWith('https://github.com/'))) &&
+    (p.stats === undefined || (record(p.stats) && natural(p.stats.files) &&
+      natural(p.stats.insertions) && natural(p.stats.deletions))))
 }
 function validFile(v: unknown): v is Record<string, unknown> {
   return record(v) && str(v.path) && optional(v.oldPath) && str(v.status) && /^[MADRCU!]$/.test(v.status)
@@ -132,7 +152,7 @@ function validGraph(v: unknown) {
     Array.isArray(v.commits) && v.commits.every((c: unknown) => record(c) && str(c.hash) && strings(c.parents) &&
       str(c.summary) && validReferences(c.referenceDefinitions) && strings(c.refs) && bool(c.current) &&
       (c.direction === undefined || c.direction === 'in' || c.direction === 'out')) &&
-    (v.details === undefined || (record(v.details) && str(v.details.author) && str(v.details.message) && str(v.details.date) &&
+    (v.details === undefined || (record(v.details) &&
       bool(v.details.shallow) && Array.isArray(v.details.files) && v.details.files.every(validFile)))
 }
 export function isScmSnapshot(v: unknown): v is ScmSnapshot {

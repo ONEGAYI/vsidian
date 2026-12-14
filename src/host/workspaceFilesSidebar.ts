@@ -591,7 +591,7 @@ export class WorkspaceFilesSidebar implements vscode.Disposable {
       const valid = () => this.open && this.scm.active && client.ready && client.panel.visible &&
         this.clients.get(client.panel) === client
       if (valid()) {
-        void this.scm.handle(request, valid, client.draftOwner)
+        void this.scm.handle(request, valid, client.draftOwner, message => { void client.panel.webview.postMessage(message) })
         if (request.action === 'draft' && this.clients.size > 1) this.scheduleRefresh()
       }
       return

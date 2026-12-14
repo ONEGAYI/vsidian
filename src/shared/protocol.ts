@@ -6,7 +6,7 @@
 // 设计依据：探索笔记 02 §5（协议设计建议）、§6（陷阱清单）。
 
 import type { SettingsPayload } from './settings'
-import { isScmRequest, isScmSnapshot, type ScmSnapshot, type ScmRequest } from './sourceControl'
+import { isCommitPreviewReply, isScmRequest, isScmSnapshot, type CommitPreviewReply, type ScmSnapshot, type ScmRequest } from './sourceControl'
 import type { ImageAccess } from './imageRefresh'
 import { isPermissionExpansion, isPermissionRow, isPermissionSelection, type PermissionExpansion, type PermissionRow, type PermissionSelection } from './permissions'
 import type { GitGutterLayer, GitGutterResult } from './gitGutterDiff'
@@ -198,6 +198,7 @@ export type HostToWebview =
   | GitGutterUpdateMessage
   | { kind: 'paste.preferences.result'; reqId: number; ok: boolean }
   | WorkspaceFilesSnapshot
+  | CommitPreviewReply
   | { kind: 'workspaceFiles.layout'; layout: WorkspaceFilesLayout }
   /** ready 后首发：全文 + 当前权威版本。fsPath（#577，可选）：当前文档的
    *  宿主权威 fsPath——webview 无法从 docUri 自行无歧义转换（盘符/UNC 的
@@ -617,7 +618,7 @@ export type HostToWebview =
    *  宿主内的菜单装配 */
   | { kind: 'contextMenu.test.contextMenu'; pos: number }
   | { kind: 'workspaceFiles.test.contextMenu'; id: string }
-  | { kind: 'workspaceFiles.test.scm'; action: 'stage' | 'unstage' | 'draft' | 'commit' | 'publish' | 'pull' | 'pickRepo' | 'pickBranch' | 'details'; repo: string }
+  | { kind: 'workspaceFiles.test.scm'; action: 'stage' | 'unstage' | 'draft' | 'commit' | 'publish' | 'pull' | 'pickRepo' | 'pickBranch' | 'preview' | 'details'; repo: string }
   | { kind: 'workspaceFiles.test.scm'; action: 'diff'; repo: string; name: string; beside: boolean }
   | { kind: 'region.test.focus'; control: 'scrollbar' | 'treeAction' | 'readingScrollbar' }
   | { kind: 'workspaceFiles.test.tab'; id: string; action: 'activate' | 'close' }
@@ -3198,7 +3199,7 @@ export interface PaintProbe {
     /** 当前文件行内容区末端到左栏外缘的距离，含边线与操作预留。 */
     currentFileEndInset?: number
     scmSelected?: boolean; scmBadgePainted?: boolean; scmFilePainted?: boolean; scmGraphPainted?: boolean
-    scmHashCopyPainted?: boolean; scmCodePainted?: boolean
+    scmHashCopyPainted?: boolean; scmCodePainted?: boolean; scmHistoryFilePainted?: boolean
     /** 当前图表仓库已结束写入和暂存检查，实际可命中的远程操作。 */
     scmRemoteReady?: 'publish' | 'sync'
     scmPinned?: boolean; scmFiltered?: boolean; scmConflict?: boolean
@@ -4455,7 +4456,7 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       typeof v.workspaceFiles.panelPainted === 'boolean' &&
       typeof v.workspaceFiles.currentFilePainted === 'boolean' &&
       (v.workspaceFiles.scmRemoteReady === undefined || v.workspaceFiles.scmRemoteReady === 'publish' || v.workspaceFiles.scmRemoteReady === 'sync') &&
-      ['scmSelected','scmBadgePainted','scmFilePainted','scmGraphPainted','scmHashCopyPainted','scmCodePainted','scmPinned','scmFiltered','scmConflict'].every(k =>
+      ['scmSelected','scmBadgePainted','scmFilePainted','scmGraphPainted','scmHashCopyPainted','scmCodePainted','scmHistoryFilePainted','scmPinned','scmFiltered','scmConflict'].every(k =>
         !isObject(v.workspaceFiles) || v.workspaceFiles[k] === undefined || typeof v.workspaceFiles[k] === 'boolean') &&
       (v.workspaceFiles.treeActionsPainted === undefined || typeof v.workspaceFiles.treeActionsPainted === 'boolean') &&
       (v.workspaceFiles.menuPainted === undefined || typeof v.workspaceFiles.menuPainted === 'boolean') &&
@@ -5949,6 +5950,8 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       return true
     case 'workspaceFiles.layout':
       return isWorkspaceFilesLayout(v.layout)
+    case 'workspaceFiles.commitPreview':
+      return isCommitPreviewReply(v)
     case 'workspaceFiles.snapshot':
       return typeof v.open === 'boolean' && typeof v.loading === 'boolean' && typeof v.canCreate === 'boolean' &&
         (v.scm === undefined || isScmSnapshot(v.scm)) &&
@@ -5966,7 +5969,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
     case 'workspaceFiles.test.scm':
       return isString(v.repo) && (v.action === 'stage' || v.action === 'unstage' || v.action === 'draft' ||
         v.action === 'commit' || v.action === 'publish' || v.action === 'pull' ||
-        v.action === 'pickRepo' || v.action === 'pickBranch' || v.action === 'details' ||
+        v.action === 'pickRepo' || v.action === 'pickBranch' || v.action === 'preview' || v.action === 'details' ||
         (v.action === 'diff' && isString(v.name) && typeof v.beside === 'boolean'))
     case 'region.test.focus':
       return v.control === 'scrollbar' || v.control === 'treeAction' || v.control === 'readingScrollbar'
