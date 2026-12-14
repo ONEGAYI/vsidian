@@ -16,8 +16,6 @@ const DEFAULT_URL_SAFE = new Set(Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi
 const NON_HOST_CHAR_RE = /[%/?;#'{}|\\^`<>" \r\n\t]/
 const MAX_NESTING = 100
 const MAX_AUTOCOMPLETED_CELLS = 0x10000
-// CommonMark §4.7 规定链接标签最多 999 字符，避免超长未闭合 '[' 扫描过多行
-const MAX_LABEL_CHARS = 999
 
 function isSpace(code: number): boolean {
   return code === 9 || code === 32
@@ -149,7 +147,7 @@ function validateLinkUrl(url: string): boolean {
   return BAD_PROTO_RE.test(str) ? GOOD_DATA_RE.test(str) : true
 }
 
-/** 单行内解析链接目标（与 markdown-it parseLinkDestination 逐分支一致，不跨行吞字符）。 */
+/** 与 markdown-it 一样，单行切片包含行尾 LF，但不含下一行的内容。 */
 function parseLinkDestinationInSlice(src: string, start: number, max: number): { ok: boolean; pos: number; str: string } {
   let pos = start
   if (pos >= max) return { ok: false, pos: 0, str: '' }
@@ -241,6 +239,8 @@ class BlockState {
   readonly sCount: number[] = []
   readonly bsCount: number[] = []
   readonly refs: CommitReferenceMap = {}
+  /** 最后一个未转义的 ]: 的右括号偏移。容器只剥离行首标记与缩进，不改变反斜杠奇偶性。 */
+  readonly lastLabelClose: number = -1
   /** 各标题闭合定界符（" / ' / )）最后一次出现的行号，用于跨行未闭合标题 O(1) 剪枝。 */
   readonly lastCloseQuoteLine: Record<number, number> = { 34: -1, 39: -1, 41: -1 }
   /** 活跃引用块的按需剥离栈：仅在规则实际访问某行时才剥离该行，杜绝重复引用块回退下的 O(L²) 扫描。 */
@@ -261,11 +261,15 @@ class BlockState {
     let offset = 0
     let indentFound = false
     let lineIndex = 0
+    let escaped = false
     for (let pos = 0; pos < len; pos++) {
       const ch = src.charCodeAt(pos)
       if (ch === 34 || ch === 39 || ch === 41) {
         this.lastCloseQuoteLine[ch] = lineIndex
+      } else if (ch === 93 && !escaped && src.charCodeAt(pos + 1) === 58) {
+        this.lastLabelClose = pos
       }
+      escaped = ch === 92 && !escaped
       if (!indentFound) {
         if (isSpace(ch)) {
           indent++
@@ -773,9 +777,9 @@ function getReferenceContinuationLine(state: BlockState, line: number, endLine: 
 }
 
 /**
- * CommonMark §4.7 引用定义规则：
- * 全程逐行增量扫描（无字符串重复拼接、无 O(L²) 重扫），配合 MAX_LABEL_CHARS 与
- * lastCloseQuoteLine O(1) 剪枝，保证任意对抗输入总扫描字符数严格 O(N)。
+ * 对齐 markdown-it 的 reference 块规则，不限制标签长度。
+ * 每次扫描止于首个未转义的 [ 或 ]。下一候选的行首 [ 必然未转义，即使剥离了
+ * 引用块或列表前缀也一样。因此各候选的扫描区间至多共享端点，末尾有 ]: 仍是 O(L)。
  */
 function referenceRule(state: BlockState, startLine: number, endLine: number, silent: boolean): boolean {
   if (state.sCount[startLine] - state.blkIndent >= 4) return false
@@ -785,64 +789,49 @@ function referenceRule(state: BlockState, startLine: number, endLine: number, si
 
   // 1. 逐行增量扫描标签 [label]:
   let curLine = startLine
-  let lineStart = firstStart
   let lineEnd = firstEnd
   let pos = firstStart + 1
+  if (pos > state.lastLabelClose) return false
   const labelChunks: string[] = []
-  let labelLen = 0
-  let colonPos = -1
 
   for (;;) {
     const chunkStart = pos
     while (pos < lineEnd) {
       const ch = state.src.charCodeAt(pos)
       if (ch === 91 /* '[' */) return false
-      if (ch === 93 /* ']' */) {
-        if (pos + 1 >= lineEnd || state.src.charCodeAt(pos + 1) !== 58 /* ':' */) return false
-        const part = state.src.slice(chunkStart, pos)
-        labelLen += part.length
-        if (labelLen > MAX_LABEL_CHARS) return false
-        labelChunks.push(part)
-        colonPos = pos + 1
-        break
-      }
-      if (ch === 92 /* '\\' */) {
-        pos += 2
-        continue
-      }
-      pos++
+      if (ch === 93 /* ']' */) break
+      pos += ch === 92 /* '\\' */ ? 2 : 1
     }
-    if (colonPos >= 0) break
-    const part = state.src.slice(chunkStart, lineEnd)
-    labelLen += part.length + 1
-    if (labelLen > MAX_LABEL_CHARS) return false
-    labelChunks.push(part)
+    if (pos < lineEnd) {
+      if (state.src.charCodeAt(pos + 1) !== 58 /* ':' */) return false
+      labelChunks.push(state.src.slice(chunkStart, pos))
+      break
+    }
+    labelChunks.push(state.src.slice(chunkStart, lineEnd))
     const next = getReferenceContinuationLine(state, curLine + 1, endLine)
     if (!next) return false
     curLine++
-    lineStart = next.start
     lineEnd = next.end
-    pos = lineStart
+    pos = next.start
   }
 
   const label = normalizeReferenceLabel(labelChunks.join('\n'))
   if (!label) return false
 
   // 2. 跳过冒号后的空白（允许跨最多一个续行到目标 URL）
-  pos = colonPos + 1
+  pos += 2 // 跳过 ]:
   for (;;) {
     while (pos < lineEnd && isSpace(state.src.charCodeAt(pos))) pos++
     if (pos < lineEnd) break
     const next = getReferenceContinuationLine(state, curLine + 1, endLine)
     if (!next) return false
     curLine++
-    lineStart = next.start
     lineEnd = next.end
-    pos = lineStart
+    pos = next.start
   }
 
   // 3. 单行解析目标 URL 并校验协议
-  const dest = parseLinkDestinationInSlice(state.src, pos, lineEnd)
+  const dest = parseLinkDestinationInSlice(state.src, pos, Math.min(lineEnd + 1, state.src.length))
   if (!dest.ok) return false
   const href = normalizeLinkUrl(dest.str)
   if (!validateLinkUrl(href)) return false
@@ -851,33 +840,29 @@ function referenceRule(state: BlockState, startLine: number, endLine: number, si
   let titlePos = dest.pos
   while (titlePos < lineEnd && isSpace(state.src.charCodeAt(titlePos))) titlePos++
 
-  // 4. 解析可选标题（同行或下一续行）
+  // 4. 裸 URL 末尾奇数个反斜杠已消耗 LF（titlePos > lineEnd），不能再取下一行。
+  const onDestLine = titlePos < lineEnd
+  if (titlePos === lineEnd) {
+    const next = getReferenceContinuationLine(state, destEndLine, endLine)
+    if (next) {
+      curLine++
+      titlePos = next.start
+      lineEnd = next.end
+    }
+  }
+
   let title = ''
   let refEndLine = destEndLine
-
   if (titlePos < lineEnd) {
-    // URL 同行仍有非空白：必须以空白分隔且构成合法标题，否则整条定义失败
-    if (titlePos === dest.pos) return false
-    const marker = state.src.charCodeAt(titlePos)
-    if (marker !== 34 && marker !== 39 && marker !== 40) return false
-    const closeMarker = marker === 40 ? 41 : marker
-    const parsed = parseMultilineTitle(state, curLine, titlePos + 1, lineEnd, closeMarker, endLine)
-    if (!parsed) return false
-    title = parsed.title
-    refEndLine = parsed.endLine
-  } else {
-    // URL 同行尾部已空：尝试从下一续行解析可选标题，失败则回退为无标题并停在 destEndLine
-    const next = getReferenceContinuationLine(state, destEndLine, endLine)
-    if (next && next.start < next.end) {
-      const marker = state.src.charCodeAt(next.start)
-      if (marker === 34 || marker === 39 || marker === 40) {
-        const closeMarker = marker === 40 ? 41 : marker
-        const parsed = parseMultilineTitle(state, destEndLine, next.start + 1, next.end, closeMarker, endLine)
-        if (parsed) {
-          title = parsed.title
-          refEndLine = parsed.endLine
-        }
-      }
+    const parsed = parseMultilineTitle(state, curLine, titlePos, lineEnd, endLine)
+    if (parsed && !parsed.hasTrailingText) {
+      // markdown-it 续行时推进位置，故仅在同行闭合时要求目标与标题间有空白。
+      if (titlePos === dest.pos && parsed.endLine === destEndLine) return false
+      title = parsed.title
+      refEndLine = parsed.endLine
+    } else if (onDestLine || parsed?.title === '') {
+      // 同行有非空白时回退也无效；续行空标题后有杂文时，markdown-it 的 if (title) 不回退。
+      return false
     }
   }
 
@@ -892,12 +877,14 @@ function parseMultilineTitle(
   startLine: number,
   startPos: number,
   firstEnd: number,
-  closeMarker: number,
   endLine: number,
-): { title: string; endLine: number } | null {
+): { title: string; endLine: number; hasTrailingText: boolean } | null {
+  const marker = state.src.charCodeAt(startPos)
+  if (marker !== 34 && marker !== 39 && marker !== 40) return null
+  const closeMarker = marker === 40 ? 41 : marker
   const chunks: string[] = []
   let curLine = startLine
-  let scanStart = startPos
+  let scanStart = startPos + 1
   let curEnd = firstEnd
   const lastQuoteLine = state.lastCloseQuoteLine[closeMarker] ?? -1
 
@@ -907,9 +894,8 @@ function parseMultilineTitle(
     if (scan.kind === 'closed') {
       let tail = scan.endPos
       while (tail < curEnd && isSpace(state.src.charCodeAt(tail))) tail++
-      if (tail < curEnd) return null
       chunks.push(scan.text)
-      return { title: unescapeMarkdown(chunks.join('\n')), endLine: curLine + 1 }
+      return { title: unescapeMarkdown(chunks.join('\n')), endLine: curLine + 1, hasTrailingText: tail < curEnd }
     }
     // 整篇后文已无匹配闭合定界符，O(1) 立即判定无法闭合，避免无意义前瞻扫描
     if (curLine >= lastQuoteLine) return null
