@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { EditorSelection, EditorState, StateEffect } from '@codemirror/state'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import { FORMAT_OPERATIONS } from '../../src/shared/formatOperations'
 import { selectTableRegion } from '../../src/webview/tableRegionSelection'
 import type { WebviewToHost } from '../../src/shared/protocol'
@@ -19,7 +20,7 @@ function setup(text: string) {
     setState: () => undefined,
   }
   const controller = new WebviewSyncController(bridge)
-  controller.mount(document.createElement('div'))
+  mountTestController(controller, document.createElement('div'))
   controller.handleHostMessage({ kind: 'init', sessionId: 'format', docUri: 'file:///format.md', version: 1, text })
   return { controller, sent, view: controller.getView()! }
 }

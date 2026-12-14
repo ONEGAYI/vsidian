@@ -7,6 +7,7 @@
 // ——断言面写反；本文件钉住修正后的语义。
 import { describe, it, expect, afterEach } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import { isWebviewToHost, type WebviewToHost } from '../../src/shared/protocol'
 import { installLocale } from '../../src/shared/i18n'
 import { zhCn } from '../../src/shared/locales/zh-cn'
@@ -37,7 +38,7 @@ function mountProbe(h: { bridge: VsCodeBridge; sent: WebviewToHost[] }): Webview
   const parent = document.createElement('div')
   document.body.appendChild(parent)
   cleanup.push(() => parent.remove())
-  c.mount(parent)
+  mountTestController(c, parent)
   c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
   return c
 }

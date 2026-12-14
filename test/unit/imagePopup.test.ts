@@ -7,6 +7,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import {
   closeImagePopup,
   isImagePopupOpen,
@@ -94,7 +95,7 @@ function mountDoc(h: Harness, text = DOC): WebviewSyncController {
   h.setController(c)
   const parent = document.createElement('div')
   document.body.appendChild(parent)
-  c.mount(parent)
+  mountTestController(c, parent)
   c.handleHostMessage({
     kind: 'init',
     sessionId: 's1',

@@ -10,6 +10,7 @@ import { keymap } from '@codemirror/view'
 import { defaultKeymap } from '@codemirror/commands'
 import { CJK_QUOTE_REVERSE_SCAN_LIMIT } from '../../src/shared/symbols'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import { addonEditOriginTag } from '../../src/webview/liveInstance'
 import { selectTableRegion } from '../../src/webview/tableRegionSelection'
 import type { WebviewToHost } from '../../src/shared/protocol'
@@ -28,7 +29,7 @@ function setup(text: string) {
   const controller = new WebviewSyncController(bridge)
   // 生产 main.ts 同款：defaultKeymap 提供 Backspace 默认删除（本套件断言
   // 「非自动来源不接管」时依赖它）
-  controller.mount(document.createElement('div'), [keymap.of(defaultKeymap)])
+  mountTestController(controller, document.createElement('div'), [keymap.of(defaultKeymap)])
   controller.handleHostMessage({ kind: 'init', sessionId: 'symbol', docUri: 'file:///symbol.md', version: 1, text })
   return { controller, sent, view: controller.getView()! }
 }
@@ -644,6 +645,8 @@ describe('输入法与粘贴', () => {
     // （真实链路即 CM6 的定稿 flush）原样放行；补全统一由 compositionend
     // 钩子的 attempt 触发（上一用例端到端覆盖）
     await typeText(view, 0, '（', 'input.type.compose')
+    expect(view.state.doc.toString()).toBe('（')
+    await new Promise(resolve => setTimeout(resolve, 0))
     expect(view.state.doc.toString()).toBe('（')
   })
 

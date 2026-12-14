@@ -16,6 +16,7 @@ import { installLocale } from '../../src/shared/i18n'
 import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 import { WebviewSyncController, createFontBoundingBoxMeasurer, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import { liveDecorationsField } from '../../src/webview/liveDecorations'
 import { getLineNumberGutterStats, liveLineNumbers } from '../../src/webview/liveLineNumbers'
 import { SHOW_LINE_NUMBERS_DEFAULT, SHOW_LINE_NUMBERS_KEY, TABLE_BLOCK_RENDER_KEY } from '../../src/shared/settings'
@@ -38,7 +39,7 @@ function makeBridge() {
 
 function mount(bridge: VsCodeBridge, parent = document.createElement('div')): WebviewSyncController {
   const controller = new WebviewSyncController(bridge)
-  controller.mount(parent)
+  mountTestController(controller, parent)
   return controller
 }
 

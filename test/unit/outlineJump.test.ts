@@ -10,6 +10,7 @@
 // - outline.test.itemClick 测试钩子驱动与用户点击同一委托处理器
 import { describe, it, expect, vi } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import type { WebviewToHost } from '../../src/shared/protocol'
 
 // jsdom 无布局：CM6 视口测量的零值 polyfill（与 outlinePanel.test.ts 同款）
@@ -56,7 +57,7 @@ function makeBridge(): BridgeHarness {
 function mountJump(h: BridgeHarness): { c: WebviewSyncController; parent: HTMLElement } {
   const c = new WebviewSyncController(h.bridge)
   const parent = document.createElement('div')
-  c.mount(parent)
+  mountTestController(c, parent)
   c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
   return { c, parent }
 }

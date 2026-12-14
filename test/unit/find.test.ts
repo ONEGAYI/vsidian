@@ -18,6 +18,7 @@
 //   模式切换保活查找会话，当前匹配位置经源锚点映射恢复
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import { findStateField } from '../../src/webview/findSession'
 import { FIND_OPTIONS_DEFAULT } from '../../src/shared/findOptions'
 import { installLocale } from '../../src/shared/i18n'
@@ -88,7 +89,7 @@ function mountFind(h: BridgeHarness, text = DOC, version = 1): WebviewSyncContro
   const c = new WebviewSyncController(h.bridge)
   parent = document.createElement('div')
   document.body.appendChild(parent) // 焦点断言需要真实挂载
-  c.mount(parent)
+  mountTestController(c, parent)
   c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version, text })
   return c
 }

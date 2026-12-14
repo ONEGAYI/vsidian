@@ -10,6 +10,7 @@
 // - 撤销：宿主 undo 广播回流后两种视图的勾选状态同步回退
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import type { WebviewToHost } from '../../src/shared/protocol'
 
 // jsdom 无布局：为 CM6 的视口测量提供零值 polyfill（真宿主有真实实现）
@@ -52,7 +53,7 @@ function makeHarness(text = DOC, version = 1): Harness {
   }
   const parent = document.createElement('div')
   const controller = new WebviewSyncController(bridge)
-  controller.mount(parent)
+  mountTestController(controller, parent)
   controller.handleHostMessage({
     kind: 'init',
     sessionId: 's1',

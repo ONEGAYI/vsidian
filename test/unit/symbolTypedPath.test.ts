@@ -16,6 +16,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EditorSelection, EditorState, StateEffect } from '@codemirror/state'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import { addonEditOriginTag } from '../../src/webview/liveInstance'
 import { planSelectionWrap } from '../../src/shared/symbolWrap'
 import { containerPrefixLen, splitTableRowCells } from '../../src/shared/tableCells'
@@ -52,7 +53,7 @@ function setup(text: string, onDrive?: DriveHook) {
     setState: () => {},
   }
   const controller = new WebviewSyncController(bridge)
-  controller.mount(document.createElement('div'))
+  mountTestController(controller, document.createElement('div'))
   controller.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text })
   if (onDrive) {
     controller.attachAddonBehaviorDrive((input) => {
@@ -830,6 +831,8 @@ describe('中文弯引号键（#749 审查修复）：非空跳过让位行为�
     expect(ime.drives[0]!.inputText).toBe('”')
     expect(ime.view.state.doc.toString()).toBe('“甲」')
     expect(ime.view.state.selection.main.head).toBe(3)
+    await new Promise(resolve => setTimeout(resolve, 0)) // 组合状态复位不能重复驱动
+    expect(ime.drives).toHaveLength(1)
   })
 
   it('多光标甲|\\n\\n乙| 直接键入 ” 先驱动行为链、无接管单笔出站可一次撤销，有接管则让位', async () => {

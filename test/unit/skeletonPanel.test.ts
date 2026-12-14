@@ -3,6 +3,7 @@
 // 测试冻结（hold）与 release、阅读恢复模式的收编落点、撤除后容器还原。
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import type { WebviewToHost } from '../../src/shared/protocol'
 import {
   SKELETON_ELEMENT_ID,
@@ -60,7 +61,7 @@ function mountPanel(h: BridgeHarness, opts: { hold?: boolean; shownAgoMs?: numbe
   }
   ;(globalThis as Record<string, unknown>)[SKELETON_SHOWN_AT_GLOBAL] =
     performance.now() - (opts.shownAgoMs ?? 10)
-  c.mount(parent)
+  mountTestController(c, parent)
   c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
   return { c, parent }
 }
@@ -133,7 +134,7 @@ describe('#292 骨架屏收编与撤除（jsdom 控制器）', () => {
     const parent = document.createElement('div')
     document.body.appendChild(parent)
     mountedParents.push(parent)
-    c.mount(parent)
+    mountTestController(c, parent)
     c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
     expect(skeletonIn(parent)).toBeNull()
     expect(parent.querySelector('.vsidian-skeleton-host')).toBeNull()

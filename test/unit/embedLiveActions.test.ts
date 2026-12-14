@@ -21,6 +21,7 @@ import {
   type EmbedCardContext,
 } from '../../src/webview/embedCard'
 import { WebviewSyncController } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import { closeFmPopover, isFmPopoverOpen, closeFmPopoverForView } from '../../src/webview/frontmatterPopover'
 import { UI_OPERATIONS, KEYBINDING_OPERATIONS } from '../../src/shared/keybindings'
 import { openGraphicPopup } from '../../src/webview/diagramPopup'
@@ -100,7 +101,7 @@ function setupController(opts: { quickActionsOpen?: boolean } = {}) {
   })
   const root = document.createElement('div')
   document.body.appendChild(root)
-  controller.mount(root)
+  mountTestController(controller, root)
   controller.handleHostMessage({
     kind: 'init', sessionId: SESSION.sessionId, docUri: SESSION.docUri,
     version: 1, text: A_TEXT,

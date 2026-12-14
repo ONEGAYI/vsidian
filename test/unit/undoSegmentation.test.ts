@@ -17,6 +17,7 @@
 //   会让守卫恒真且无收敛点释放（撤销无响应，迟到的释放撤掉新输入）
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import type { SerChange, WebviewToHost } from '../../src/shared/protocol'
 
 // jsdom 无布局：为 CM6 的视口测量（measureTextSize → Range.getClientRects）
@@ -45,7 +46,7 @@ function makeBridge() {
 
 function mount(bridge: VsCodeBridge): WebviewSyncController {
   const controller = new WebviewSyncController(bridge)
-  controller.mount(document.createElement('div'))
+  mountTestController(controller, document.createElement('div'))
   return controller
 }
 

@@ -32,6 +32,7 @@ import {
   tableRowsAt,
 } from '../../src/webview/tableEditing'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import { DocumentSession, type HostDocumentPort } from '../../src/host/documentSession'
 import type { HostToWebview, SerChange, WebviewToHost } from '../../src/shared/protocol'
 
@@ -393,7 +394,7 @@ async function setupLinked(text: string): Promise<LinkedPanel> {
   sessionId = session.attachPanel({
     send: (m: HostToWebview) => controller.handleHostMessage(m),
   })
-  controller.mount(document.createElement('div'))
+  mountTestController(controller, document.createElement('div'))
   await settle()
   return { controller, session, doc, hostSent, sessionId }
 }
@@ -573,6 +574,8 @@ describe('表格点阵与悬停控件', () => {
     view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
     expect(runTableRowMove(view, TABLE_DOC.indexOf('`x|y`'), 0)).toBe(false)
     view.contentDOM.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 0)) // 组合状态下一拍复位
+    expect(linked.doc.getText()).toBe(TABLE_DOC)
   })
 
   it('引用表拖拽交换列后光标跟随原格内容，不落入引用前缀区（#296 六轮）', () => {

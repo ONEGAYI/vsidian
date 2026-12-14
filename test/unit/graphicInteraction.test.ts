@@ -2,7 +2,7 @@
 // edit 按钮迁移编辑入口、popup 打开/关闭/刷新/导出消息、阅读视图按钮组
 // 形态（popup-only）。真实键鼠与观感回归在 test/browser 与集成层。
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
 import {
   __resetMermaidRenderStateForTest,
@@ -54,8 +54,11 @@ async function settle(times = 14): Promise<void> {
   }
 }
 
+const mounted: WebviewSyncController[] = []
+
 function mountDoc(bridge: VsCodeBridge, text = DOC): WebviewSyncController {
   const controller = new WebviewSyncController(bridge)
+  mounted.push(controller)
   const parent = document.createElement('div')
   document.body.appendChild(parent)
   controller.mount(parent)
@@ -72,11 +75,26 @@ function mountDoc(bridge: VsCodeBridge, text = DOC): WebviewSyncController {
   return controller
 }
 
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+})
+
 afterEach(() => {
-  closeDiagramPopup()
-  vi.unstubAllGlobals()
-  __resetMermaidRenderStateForTest()
-  document.body.textContent = ''
+  const controllers = mounted.splice(0)
+  try {
+    for (const controller of controllers) controller.dispose()
+    closeDiagramPopup()
+    // 只走完编辑器当帧的测量/焦点回调，不能把秒级 toast 跑到自然过期。
+    vi.advanceTimersByTime(16)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(controllers.every(c => !c.getView())).toBe(true)
+    expect(document.querySelector('.vsidian-toast-container')).toBeNull()
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    __resetMermaidRenderStateForTest()
+    document.body.textContent = ''
+  }
 })
 
 describe('Live 视图：按钮组与禁点击（契约 1–3）', () => {

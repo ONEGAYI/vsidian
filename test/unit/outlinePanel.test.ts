@@ -9,6 +9,7 @@
 // - outline.test.click 测试钩子驱动与用户点击同一处理器
 import { describe, it, expect, vi } from 'vitest'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import type { WebviewToHost } from '../../src/shared/protocol'
 import { installLocale } from '../../src/shared/i18n'
 import { zhCn } from '../../src/shared/locales/zh-cn'
@@ -77,7 +78,7 @@ function makeBridge(saved?: Record<string, unknown>): BridgeHarness {
 function mountOutline(h: BridgeHarness, text = DOC): { c: WebviewSyncController; parent: HTMLElement } {
   const c = new WebviewSyncController(h.bridge)
   const parent = document.createElement('div')
-  c.mount(parent)
+  mountTestController(c, parent)
   c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text })
   return { c, parent }
 }
@@ -416,7 +417,7 @@ describe('持久化与重载恢复', () => {
     openSidebar(c) // 展开但 active=false
     const parent2 = document.createElement('div')
     const c2 = new WebviewSyncController(h.bridge)
-    c2.mount(parent2)
+    mountTestController(c2, parent2)
     c2.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: DOC })
     const state = viewState(c2, h)
     expect(state.sidebar?.open).toBe(true)
@@ -670,7 +671,7 @@ describe('档位持久化与手动折叠存活（#67）', () => {
     // 重载：新 controller 同一 bridge state，档 2 恢复（条目按档 2 可见）
     const parent2 = document.createElement('div')
     const c2 = new WebviewSyncController(h.bridge)
-    c2.mount(parent2)
+    mountTestController(c2, parent2)
     c2.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: COLLAPSE_DOC })
     openSidebar(c2)
     const state = viewState(c2, h)
@@ -694,7 +695,7 @@ describe('档位持久化与手动折叠存活（#67）', () => {
     expect(collapseDom(parent).hiddenIndices()).toEqual([1, 2, 3, 4])
     const parent2 = document.createElement('div')
     const c2 = new WebviewSyncController(h.bridge)
-    c2.mount(parent2)
+    mountTestController(c2, parent2)
     c2.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text: COLLAPSE_DOC })
     openSidebar(c2)
     expect(collapseDom(parent2).hiddenIndices()).toEqual([]) // 档 5 精确集 = 全展开

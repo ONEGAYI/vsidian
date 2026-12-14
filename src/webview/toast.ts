@@ -17,6 +17,7 @@ export class ToastChannel {
   private readonly pending: Notice[] = []
   private timer: ReturnType<typeof setTimeout> | undefined
   private disposed = false
+  private wasConnected: boolean
   /** 悬停/聚焦双暂停源：指针与键盘焦点可交叠（悬停中点按钮），任一在场即暂停倒计时。 */
   private hoverPaused = false
   private focusPaused = false
@@ -27,12 +28,13 @@ export class ToastChannel {
   private armedAtMs = 0
 
   constructor(private readonly app: HTMLElement) {
-    this.container = document.createElement('div')
+    this.container = app.ownerDocument.createElement('div')
     this.container.className = 'vsidian-toast-container'
     this.container.setAttribute('role', 'status')
     this.container.setAttribute('aria-live', 'polite')
     this.container.setAttribute('aria-atomic', 'true')
     app.append(this.container)
+    this.wasConnected = this.container.isConnected
   }
 
   show(text: string, severity: ToastSeverity = 'neutral', key?: string, action?: ToastAction): void {
@@ -66,6 +68,7 @@ export class ToastChannel {
 
   /** 清当前气泡并推进队列；显式移除（dismiss/点击 action）不走退场动画。 */
   private advance(): void {
+    if (!this.ensureActive()) return
     this.clearCurrent()
     const next = this.pending.shift()
     if (next) this.present(next)
@@ -80,8 +83,28 @@ export class ToastChannel {
     this.container.replaceChildren()
   }
 
+  private get styleWindow(): Window | undefined {
+    const view = this.app.ownerDocument.defaultView
+    if (!view || view.closed || view.frameElement?.isConnected === false) return undefined
+    return typeof view.getComputedStyle === 'function' ? view : undefined
+  }
+
+  /** 允许离屏创建；一旦挂载，脱树或窗口卸载就终止整条队列，不能再续订计时。 */
+  private ensureActive(): boolean {
+    if (this.disposed) return false
+    const connected = this.container.isConnected
+    if (!this.styleWindow || (this.wasConnected && !connected) || this.container.parentNode !== this.app) {
+      this.dispose()
+      return false
+    }
+    this.wasConnected = connected
+    return true
+  }
+
   private duration(token: string, fallback: number, cssTime = false): number {
-    const raw = getComputedStyle(this.app).getPropertyValue(token).trim()
+    const view = this.styleWindow
+    if (!view) return fallback
+    const raw = view.getComputedStyle(this.app).getPropertyValue(token).trim()
     const value = Number.parseFloat(raw)
     if (!Number.isFinite(value) || value < 0) return fallback
     return Math.min(value * (cssTime && /^\d*\.?\d+s$/.test(raw) ? 1000 : 1), 60000)
@@ -92,7 +115,8 @@ export class ToastChannel {
     this.hoverPaused = false
     this.focusPaused = false
     this.leaving = false
-    const toast = document.createElement('div')
+    const doc = this.app.ownerDocument
+    const toast = doc.createElement('div')
     toast.className = 'vsidian-toast'
     toast.dataset['severity'] = notice.severity
     toast.append(notice.text)
@@ -102,13 +126,13 @@ export class ToastChannel {
       ? TOAST_ACTION_DURATION_MS
       : this.duration(`--vsidian-toast-${severity}duration`, fallback)
     // 倒计时条：所有 toast 都渲染；时长按气泡内联注入（不新增公开 CSS 变量）。
-    const bar = document.createElement('div')
+    const bar = doc.createElement('div')
     bar.className = 'vsidian-toast-timer'
     bar.style.animationDuration = `${durationMs}ms`
     toast.append(bar)
     if (notice.action) {
       const action = notice.action
-      const button = document.createElement('button')
+      const button = doc.createElement('button')
       button.type = 'button'
       button.className = 'vsidian-toast-action'
       button.textContent = action.label
@@ -129,6 +153,7 @@ export class ToastChannel {
   }
 
   private armTimer(ms: number): void {
+    if (!this.ensureActive()) return
     if (this.timer !== undefined) clearTimeout(this.timer)
     this.remainingMs = ms
     this.armedAtMs = Date.now()
@@ -148,6 +173,7 @@ export class ToastChannel {
   }
 
   private expire(): void {
+    if (!this.ensureActive()) return
     this.timer = undefined
     this.leaving = true
     this.activeToast?.classList.add('vsidian-toast--leaving')

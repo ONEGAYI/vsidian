@@ -10,6 +10,7 @@ import { EditorSelection } from '@codemirror/state'
 import { keymap } from '@codemirror/view'
 import { defaultKeymap } from '@codemirror/commands'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
+import { mountTestController } from './mountTestController'
 import type { WebviewToHost } from '../../src/shared/protocol'
 
 if (Range.prototype.getClientRects === undefined) {
@@ -25,7 +26,7 @@ function setup(text: string) {
   }
   const controller = new WebviewSyncController(bridge)
   // 生产 main.ts 同款：defaultKeymap 兜底（Backspace 等）
-  controller.mount(document.createElement('div'), [keymap.of(defaultKeymap)])
+  mountTestController(controller, document.createElement('div'), [keymap.of(defaultKeymap)])
   controller.handleHostMessage({ kind: 'init', sessionId: 'tab-escape', docUri: 'file:///tab-escape.md', version: 1, text })
   return { controller, sent, view: controller.getView()! }
 }
