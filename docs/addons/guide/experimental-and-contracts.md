@@ -1,0 +1,77 @@
+# 横向契约、实验入口与版本兼容
+
+返回[附加组件开发指南](../developer-guide.md)。本文汇总跨能力组的横向契约（原 `§4`）、实验入口边界与版本兼容/移除规则。变更横向契约视为契约演进，须随版本声明与迁移说明显式推进。
+
+## 扩展槽装配范围与视图身份
+
+- **扩展槽装配范围**（原 `§4.1`）：`sdk.registerExtension` 登记的 CM6 扩展**当前仅装配到主正文 Live 实例**，嵌入与悬停视图不经装配。但**不要在逻辑中推定回调的 `view` 一定是主正文**——装配范围变更属于 `experimental.cm6` 语义演进。
+- **视图身份反查**（原 `§4.2`，清单声明 `experimental: { viewIdentity: '^1.0.0' }`）：经 `sdk.experimental.viewIdentity.instanceIdOf(view)` 将 CM6 `EditorView` 反查为 views 面实例 ID（`'main'` 或 `'embed:<hostId>'`；非平台实例返回 `null`）。
+
+```ts
+defineAddonPage('publisher.my-addon', (sdk) => {
+  const identity = sdk.experimental.viewIdentity
+  sdk.registerExtension(keymap.of([{
+    key: 'Enter',
+    run: (view) => {
+      const instanceId = identity?.instanceIdOf(view)
+      if (!instanceId) return false
+      const folds = sdk.experimental.headingFold?.folds(instanceId)
+      return Boolean(folds)
+    },
+  }]))
+})
+```
+
+- **命令目标句柄**（原 `§4.3`）：见[编辑、输入行为与命令界面](editing-behaviors-and-commands.md#命令菜单面板与快捷键)。
+- **SDK 方法接收者绑定**（原 `§4.6`）：调用 SDK 各面方法请保持接收者绑定（写 `sdk.views.list()`，不要解构后裸调）；当前虽为闭包实现，但平台不承诺永久免绑定。
+
+## CM6 实验运行时与边界
+
+清单声明 `experimental: { cm6: '^1.1.0' }` 后经 `sdk.experimental.cm6` 获取共享运行时：
+
+- **暴露面**：`state` 与 `view` 为整模块命名空间；`language` 仅为语法树读取子集（`syntaxTree` / `ensureSyntaxTree` / `syntaxTreeAvailable`），不暴露 `LRLanguage`、`foldGutter`、`indentUnit` 等注册类成员（类型可 `import type`）。
+- **重要边界**：live 编辑器的 Markdown 语法树是内核私有增量解析，`syntaxTree()` 在 live 状态上**恒返回未解析空树**。行类型判定请改用 `experimental.syntax`。
+- **按键拦截与优先级**：经 `registerExtension` 挂 CM6 keymap 分两层——**普通 keymap** 在平台情境链不处理时接手（适合 Tabout 兜底）；**抢先层**用 `Prec.high` 包裹（返回 `false` 落穿平台链）。**撤销/重做**（`Mod-z` / `Shift-Mod-z` / `Mod-y`）是 `Prec.highest` 的平台保留键闸，addon 无法抢占；Esc 与宿主级快捷键同理不开放抢先。
+
+## 标题折叠与 hideTo 换算
+
+清单声明 `experimental: { headingFold: '^1.0.0' }`，**Live-only**（reading 态与 hover 只读视图拒绝 `read-only`，设置页不提供）：
+
+- 查询面 `folds(instanceId)` / `foldable(instanceId)` 共享同文档版本派生缓存（O(标题数) 过滤，热路径可直接调用，无需自建行门槛节流；返回逐项拷贝）。
+- 命令面 `apply(instanceId, op, options?)` 支持 `fold` / `unfold` / `toggle`（选区驱动）、`foldAll`（唯一接受 1–6 整数 `upToLevel`）与 `unfoldAll`；`foldAt` / `unfoldAt` 按区间键批量操作。折叠是视图态，零写回、不进撤销栈。
+- **`hideTo` 与 Obsidian 上游换算**（原 `§4.5`）：本平台 `hideTo` 位于下一标题行首（换行符之后），上游在末行行尾（换行符之前）。`hideFrom` 两侧一致。
+
+| 场景 | 上游行尾口径 |
+| --- | --- |
+| 区间被下一标题截断（常态） | `hideTo - 1` |
+| 折到文档末尾且以换行结尾 | `hideTo - 1` |
+| 折到文档末尾且无尾随换行 | `hideTo` |
+
+## 与 Obsidian 上游语义对照（experimental.syntax）
+
+清单声明 `experimental: { syntax: '^1.0.0' }`，**Live-only**，提供 µs 级单点查询（不暴露树/节点句柄，不扫描全文）：
+
+- `lineTypeAt(instanceId, pos)` 返回 `frontmatter` / `code` / `formula` / `table` / `heading` / `quote` / `list` / `text`；`inlineAt(instanceId, pos)` 返回 `code` / `formula` / `none`。`pos` 为全文 LF UTF-16 code unit 偏移（非负整数，越界钳制到文末）。
+- **判定链**：`lineTypeAt` 依次检查 frontmatter 区间 → 跨行 `$$` 块表（块级代码内不命中）→ 树链枚举（`code > table > heading > list > quote`）→ 单行闭合块 `$$x$$`（独占一行）→ `text`。`inlineAt` 依次检查 frontmatter（恒 `none`）→ 行内代码（`code`）→ 其余代码上下文（`none`）→ 公式块表/行内扫描（`formula`）→ `none`。
+- **移植对照**：
+  - **frontmatter**：文档头部 8192 字符有界扫描，区间按行级判定；fm 为源码态，`inlineAt` 恒 `none`。
+  - **公式**：段内 `text $$x$$ tail` 的行类型为 `text`（`inlineAt` 在公式位置为 `formula`）；独占一行的非空 `$$x$$` 为 `formula`；未闭合 `$$` 降级 `text`。
+  - **callout**：公开行类型枚举保持八值稳定，callout 行统一判 `quote`；需细分的组件请按标记行自判。
+  - **嵌套优先级**：引用内列表、列表内引用按 `code > table > heading > list > quote` 逐位置判定（如 `> - item` 的 `>` 处判 `quote`、内容处判 `list`）。
+- **`nodeNames` 诊断载荷**：祖先链节点名快照，**显式非稳定**，仅供诊断，勿用于逻辑分支。
+
+## 宿主设置白名单读取（experimental.hostSettings）
+
+清单声明 `experimental: { hostSettings: '^1.0.0' }`，仅编辑器页提供（不按视图模式门控）：
+
+- `get(key)` 同步读取白名单宿主设置当前生效值（首项 `editor.readingBreaks`）；白名单外拒绝 `invalid-key`，快照未达/缺键回定义表默认值。
+- **拉取式跟随热更**：无变更推送通知，宿主保存后下次 `get` 即新值，需即时感知时在输入回调中重读。
+
+## 版本兼容与移除规则
+
+- **API 版本独立于 Vsidian 本体版本**：兼容判定比较清单 `api` 范围与宿主 `ADDON_API_VERSION`（当前 `1.10.0`，随 Vsidian `1.21.0` 发行；兼容承诺自 `1.1.0` 起）。
+- **稳定能力引入速查**：`inlineMath`（1.5.0）、`blockMath`（1.6.0）、`registerMarkdownPreview`（1.7.0）、`exportConverters`（1.8.0）、`runtimeResources` / `setup.tools` / `settingsNavigation` / `settingsControls` / `renderers.references` / `renderers.execution` / `aliases` & `caseInsensitive` / `exportConverters.supportsPreflight`（1.9.0）、`setup.tools.registerDynamic` 与 Live 围栏来源跨文档版本延续（1.10.0）。
+- **实验入口**：`experimental.cm6`、`headingFold`、`viewIdentity`、`syntax`、`hostSettings` 维持候选状态，可能随版本调整，不随稳定 API 弃用期限承诺；使用前须在清单声明兼容范围。
+- **稳定移除双门槛**：先发布弃用说明与替代方案；自弃用版本实际发布日起，同时满足**至少两个后续 API 次版本**与**满 30 天**才允许移除（按独立 API 版本计算）。
+
+历史发行日期与逐版变更见 [CHANGELOG-API.md](../../../CHANGELOG-API.md)。

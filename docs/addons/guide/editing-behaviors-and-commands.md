@@ -1,0 +1,70 @@
+# 编辑、输入行为与命令界面
+
+返回[附加组件开发指南](../developer-guide.md)。本文汇总编辑坐标与撤回边界、文档导航、输入行为链、行为禁用态以及命令/菜单/界面与保留键契约。
+
+## 编辑坐标、选区与撤回
+
+- **坐标**：全文 UTF-16 code unit 偏移，页面全程 LF；快照的 `revision` 覆盖页面未确认输入窗口——旧快照提交拒绝 `stale-snapshot`，不自动重试。
+- **提交后选区**：`applyEdits` 的 `selection` 支持单对象（单选区）或数组（多光标原子回设，`mainIndex` 恒 0，空数组与越界均拒绝 `invalid-request`）；缺省则保持现有选区重定位。
+- **撤回边界**：`applyEdits` 默认独立原子撤回；传 `joinPrevious` 则并入同目标上次原子操作，无前项时拒绝 `history-boundary`。撤销/重做栈归宿主文本管线。
+- **目标归属**：操作始终归当前目标文档（在引用 B 中编辑不误改父 A）；按钮、面板与命令回调收到的句柄由平台解析当前活动视图。
+
+## 文档打开与定位
+
+编辑器页 `sdk.views.openDocument()` 按来源视图解析相对路径并打开目标（设置页不提供；支持从 Live、阅读、嵌入与悬停引用发起）：
+
+```ts
+const result = await sdk.views?.openDocument({
+  sourceInstanceId: 'main',
+  target: 'notes/target.md',
+  locate: { kind: 'line', line: 3 },
+})
+```
+
+- `target: ''` 表示来源文档自身。定位三选一：`line`（1-based 正整数，越界不钳到末行）、`heading` 或 `block`（不带 `^`）；后两者仅限 Markdown。
+- Markdown 由 Vsidian 打开并保留模式，其他可读文本走原生编辑器；图片与 PDF 不适用，不接受普通链接尾部行号语法。
+- 结果分别报告 `opened` 与 `located`，调用方自行呈现失败；来源释放、重载、停用或换代后在途请求失效。
+
+详见[公开 API 参考](../api-reference.md#document-navigation-文档打开与定位viewsopendocument)与夹具 [docNavEditor.ts](../../../test/fixtures/addon-v02/addon/docNavEditor.ts)。
+
+## 输入行为链
+
+### 触发面与优先序
+
+- **驱动事件**：普通键入（`input.type`）、删除白名单（`delete.backward` / `forward` / `selection` / `cut` / `line`；`delete.dedent` 不纳入）及 IME 组合定稿（`input.type.compose`、`inputText` 为净定稿文本）。
+- **不驱动场景**：IME 候选期、取消、空白格组合、以及块级代码上下文（frontmatter、围栏/缩进代码块、块级 HTML）；**行内代码内的键入与定稿照常驱动**。
+- **统一原始输入与单次驱动**：键入路径、表格空白行首笔规范化和 IME 定稿路径均只以原始输入驱动一次，内置补全/包裹退为携带内置来源标记（`builtinEditOrigin`）的微任务兜底，不会触发二次驱动。
+- **优先序**：行为链先、内置兜底。组件先改写区间则生效，内置包裹自动让位；无适用修饰时内置补全/包裹照常执行。
+- **上下文字段**：`inputText` 为插入侧净文本；`replaced` 为替换/删除侧（键入替换选区为被替换文本，删除为被删文本，事务前 LF 坐标；IME 定稿为被组合覆盖的文本，纯插入与迟入组合为 `null`）；`docUri` 为当前目标文档 URI。
+
+### 行为名多语言
+
+`sdk.behaviors.register({ id, name, onInput })` 的 `name` 支持单语言字符串或 BCP47 小写键映射（如 `{ en: 'Auto pairs', 'zh-cn': '括号补全' }`）：
+
+- 页面语言以 `zh` 开头按 `zh-cn` → `zh` → `en` 回退，其余试 `en`，全缺取字典序最小键值；切换语言后已注册行为名即时跟随。
+- 上限 32 项、键 ≤64 字符、值非空 ≤256 字符，规整后重复键会被拒绝。**注册后不得修改传入的 `name` 对象**（平台不深拷贝）。`description` / `examples` 当前仍为单语言字符串。
+
+## 行为禁用态只读可见
+
+编辑器页与设置页均提供只读的 `sdk.behaviorState`：
+
+- `enabledState()` 返回 `{ addonRunState: 'enabled' | 'user-disabled', disabled }`（本组件被禁行为的局部 ID 集）。
+- `onEnabledChange(cb)` 在宿主落库后即时通知并返回退订函数（组件释放时自动回收）。
+- 宿主层开关（组件停用或单项禁用）与组件自身规则开关相互独立，实际生效需两层同开；组件停用后设置页仍可查询与订阅。
+
+## 命令、菜单、面板与快捷键
+
+- **命名空间**：公开 ID 由平台注入 `<addonId>.<localId>`（局部 ID 禁点号），不存在覆写、隐藏或接管内置菜单项的入口。
+- **命令目标句柄**（原 `§4.3`）：`sdk.commands.register` 与界面按钮 `onClick` 回调均携带执行时刻的目标视图句柄（焦点在嵌入 Live 内时指向该嵌入实例，否则主正文，无活动视图为 `null`），组件不必再用 `document.activeElement` 探针防误写：
+
+```ts
+sdk.commands?.register({ id: 'format', title: '格式化', mode: 'live', writes: true }, (target) => {
+  if (!target || !target.info.editable) return
+  void target.editor.applyEdits({ /* ... */ })
+})
+```
+
+- **默认绑定的保留 `Tab` 与上限**（原 `§4.7`）：
+  - **裸 `Tab` 与 `Shift+Tab` 恒被拒绝**（`tab-forbidden`），因属于平台情境输入固定链（围栏越界 → 表格导航 → 行缩进）；`ctrl`/`alt`/`meta` + `Tab` 放行，但需实测目标环境是否被 VS Code 或系统占用。
+  - 已知边界：用户绑定通道（设置页键位捕获与存储）当前不拦截保留 `Tab`，请勿引导用户绑定裸 `Tab`/`Shift+Tab`。
+  - 默认绑定数组上限 **4 条**（`too-many`，按原始数组长度计，不折抵去重）。
