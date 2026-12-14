@@ -22071,6 +22071,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
       await click('pull')
       await poll('拉取另一个工作副本的提交', () => git(repo, 'log', '-1', '--format=%s') === 'incoming' || undefined)
       assert(await readFile(nodePath.join(repo, 'incoming.txt'), 'utf8') === 'incoming', '拉取的文件内容')
+      git(repo, 'commit', '--allow-empty', '-m', 'local only')
+      await working.status()
+      await waitViewState(file, v => !!v.paint?.workspaceFiles?.scmUpstreamGapPainted)
     } finally {
       if (sidebarOpened) {
         await vscode.commands.executeCommand('onegayi.vsidian.ui.showFiles')

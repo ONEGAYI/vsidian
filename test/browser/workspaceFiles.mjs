@@ -200,9 +200,74 @@ try {
   assert.equal(await left.locator('.vsidian-scm-count').innerText(), '2')
   assert.equal(await scm.locator('.vsidian-scm-file').count(), 3)
   await assertUnframedIcons(scm)
-  assert.equal(await scm.locator('.vsidian-scm-commit-row svg circle').count(), history.length)
+  assert.equal(await scm.locator('.vsidian-scm-commit-row > svg > circle:first-of-type').count(), history.length)
   assert.deepEqual(await scm.locator('.vsidian-scm-commit-row .vsidian-scm-link').allTextContents(), ['章节'],
     '未展开的摘要也能解析提交正文里的引用定义')
+  const palette = await page.addStyleTag({ content: `body {
+    --vscode-scmGraph-historyItemRefColor: #58a6ff; --vscode-scmGraph-historyItemRemoteRefColor: #b180d7;
+    --vscode-scmGraph-foreground1: #ffb000; --vscode-scmGraph-foreground2: #dc267f;
+  }` })
+  const series = [
+    ['整理实验记录', ['1']], ['合并实验脚本', ['5', '2']], ['统一术语', ['3']], ['重构主脚本', ['4']],
+    ['建立脚本组', ['5']], ['合并采样修复', ['8','6']], ['校验采样窗口', ['7']], ['补充方法说明', ['8']], ['初始化', []],
+  ].map(([summary, parents], i) => ({
+    summary, parents, hash: String(i), direction: i < 5 ? 'out' : undefined, current: i === 0,
+    refs: i === 0 ? ['master'] : i === 5 ? ['origin/HEAD', 'origin/master'] : [],
+  }))
+  const showSeries = expanded => send({ kind: 'workspaceFiles.snapshot', open: true, loading: false, canCreate: false,
+    entries: [], tabs: [], scm: { ...gitState, repos: [{ ...repo, ahead: 5 }],
+      graph: { ...gitState.graph, commits: series, upstreamHash: '5', expanded } } })
+  await showSeries()
+  const rows = scm.locator('.vsidian-scm-commit-row')
+  await scm.locator('.vsidian-scm-graph .vsidian-scm-list').screenshot({
+    path: artifactPath(root, 'workspaceFiles/scm-upstream.jpg'), quality: 88 })
+  const colors = await rows.evaluateAll(nodes => nodes.map(row => getComputedStyle(row.querySelector('circle')).stroke))
+  const local = 'rgb(88, 166, 255)', yellow = 'rgb(255, 176, 0)', remote = 'rgb(177, 128, 215)', pink = 'rgb(220, 38, 127)'
+  assert.deepEqual(colors, [local, local, yellow, yellow, yellow, remote, pink, pink, remote])
+  assert.deepEqual(await rows.nth(3).locator(':scope > svg path').evaluateAll(paths => paths
+    .filter(p => p.getBoundingClientRect().height === 24).map(p => getComputedStyle(p).stroke)),
+    [local], '本地支线旁的主线保留到断口前')
+  const upstreamBadge = rows.nth(5).locator('.vsidian-scm-ref')
+  assert.equal(await upstreamBadge.innerText(), 'origin/master')
+  assert.equal(await upstreamBadge.evaluate(el => getComputedStyle(el).backgroundColor), remote)
+  for (const [i, y] of [[4, 21], [5, 2]]) {
+    const rail = rows.nth(i).locator(':scope > svg')
+    const pixels = await paintedPixels(page, await rail.screenshot({ scale: 'css' }))
+    const width = pixels.length / 4 / 24
+    const line = pixels.slice(y * width * 4, (y + 1) * width * 4)
+    assert.ok(line.every((v, x) => v === line[x % 4]), '未推送末行和上游首行之间不应有连线')
+  }
+  await showSeries('4')
+  assert.equal(await scm.locator('.vsidian-scm-continuation').count(), 0, '展开未推送末行不能复接上游')
+  await showSeries('5')
+  assert.deepEqual(await scm.locator('.vsidian-scm-continuation').evaluateAll(lines =>
+    lines.map(line => getComputedStyle(line).backgroundColor)), [remote, pink], '展开合并行沿用实际的远程色和新支线色')
+  // 远程分支合并后，本地 HEAD 在第二列。页尾展开时也必须按下一行入线取色。
+  const incoming = [
+    ['远程合并', ['a', 'b']], ['支线更新', ['head']], ['主线更新', ['head']], ['本地版本', []],
+  ].map(([summary, parents], i) => ({
+    hash: ['remote', 'b', 'a', 'head'][i], summary, parents, current: i === 3,
+    refs: i === 0 ? ['origin/master'] : i === 3 ? ['master'] : [], direction: i < 3 ? 'in' : undefined,
+  }))
+  for (const more of [true, false]) {
+    await send({ kind: 'workspaceFiles.snapshot', open: true, loading: false, canCreate: false, entries: [], tabs: [],
+      scm: { ...gitState, repos: [{ ...repo, ahead: 0, behind: 3 }], graph: { ...gitState.graph,
+        commits: more ? incoming.slice(0, 3) : incoming, upstreamHash: 'remote', more, expanded: 'a',
+        nextCommit: more ? { hash: 'head', current: true } : undefined } } })
+    const lines = scm.locator('.vsidian-scm-continuation')
+    assert.deepEqual(await lines.evaluateAll(nodes => nodes.map(line => getComputedStyle(line).backgroundColor)),
+      [local], '传入合并汇入本地 HEAD 时，展开区只保留本地色续线，翻页前后相同')
+    if (!more) {
+      assert.ok(await lines.evaluate(line => {
+        const next = line.parentElement.nextElementSibling.querySelector('svg path')
+        const r = line.getBoundingClientRect(), edge = next.getBoundingClientRect()
+        return r.bottom === edge.top && r.left + r.width / 2 === edge.left &&
+          getComputedStyle(line).backgroundColor === getComputedStyle(next).stroke
+      }), '续线应与本地 HEAD 的实际入线同列、同色、首尾相接')
+    }
+  }
+  await palette.evaluate(el => el.remove())
+  await showGit()
   await scm.locator('[data-action=pickRepo]').click()
   assert.equal((await lastMessage()).action, 'pickRepo')
   await scm.locator('.vsidian-scm-file').nth(1).click({ modifiers: ['Control'] })

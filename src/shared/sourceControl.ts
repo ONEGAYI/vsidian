@@ -64,8 +64,12 @@ export interface GitGraph {
   repo: string
   pinned: boolean
   branch?: string
+  /** 自动范围的远程上游提交号，即使所在页尚未加载也可识别边界。 */
+  upstreamHash?: string
   commits: GraphCommit[]
   more: boolean
+  /** 下一页首项，仅供页尾断线和续线取色，不是已加载的提交。 */
+  nextCommit?: Pick<GraphCommit, 'hash' | 'current'>
   loading?: boolean
   error?: string
   expanded?: string
@@ -146,7 +150,8 @@ function validReferences(v: unknown) {
     Object.values(v).every(ref => record(ref) && str(ref.href) && str(ref.title)))
 }
 function validGraph(v: unknown) {
-  return record(v) && str(v.repo) && bool(v.pinned) && optional(v.branch) && bool(v.more) &&
+  return record(v) && str(v.repo) && bool(v.pinned) && optional(v.branch) && optional(v.upstreamHash) && bool(v.more) &&
+    (v.nextCommit === undefined || (v.more && record(v.nextCommit) && str(v.nextCommit.hash) && bool(v.nextCommit.current))) &&
     (v.restore === undefined || (record(v.restore) && str(v.restore.token) && str(v.restore.hash) && natural(v.restore.offset))) &&
     (v.loading === undefined || bool(v.loading)) && optional(v.error) && optional(v.expanded) &&
     Array.isArray(v.commits) && v.commits.every((c: unknown) => record(c) && str(c.hash) && strings(c.parents) &&
@@ -168,27 +173,46 @@ export function isScmSnapshot(v: unknown): v is ScmSnapshot {
         (f.noTrash === undefined || bool(f.noTrash)) && ['merge','index','work','untracked'].some(g => g === f.group)))
 }
 
-/** 拓扑序遍历：列槽保留到对应父提交出现。后续页只追加，既有节点不会换列。 */
-export function graphLanes(commits: readonly GraphCommit[]) {
-  const lanes: (string | null)[] = []
+type LaneColor = 'local' | 'remote' | number
+
+/** 列槽只管排布，颜色随分支延续；追加历史页不改变已有行。 */
+export function graphLanes(commits: readonly GraphCommit[], upstreamHash?: string, nextCommit?: GitGraph['nextCommit']) {
+  const lanes: ({ hash: string; color: LaneColor } | null)[] = []
+  let nextBranch = 0
+  const nodeColor = (commit: Pick<GraphCommit, 'hash' | 'current'>, inherited: LaneColor = 'local'): LaneColor =>
+    commit.current ? 'local' : commit.hash === upstreamHash ? 'remote' : inherited
   const vacant = () => {
     const i = lanes.indexOf(null)
     return i < 0 ? lanes.length : i
   }
-  return commits.map(commit => {
-    const slot = lanes.indexOf(commit.hash)
+  return commits.map((commit, index) => {
+    const slot = lanes.findIndex(lane => lane?.hash === commit.hash)
     const column = slot < 0 ? vacant() : slot
-    const edges: { from: number; to: number; color: number }[] = []
-    lanes.forEach((hash, i) => {
-      if (hash && i !== column) edges.push({ from: i, to: i, color: i })
+    const color = nodeColor(commit, lanes[column]?.color)
+    let edges: { from: number; to: number; color: LaneColor }[] = []
+    lanes.forEach((lane, i) => {
+      if (lane && i !== column) edges.push({ from: i, to: i, color: lane.color })
     })
     lanes[column] = null
     for (const [i, parent] of commit.parents.entries()) {
-      const existing = lanes.indexOf(parent)
+      const existing = lanes.findIndex(lane => lane?.hash === parent)
       const to = existing >= 0 ? existing : i === 0 ? column : vacant()
-      lanes[to] = parent
-      edges.push({ from: column, to, color: i ? to : column })
+      const target = lanes[to] ??= { hash: parent, color: i === 0 ? color : ++nextBranch }
+      edges.push({ from: column, to, color: i === 0 ? color : target.color })
     }
-    return { column, connected: slot >= 0, edges }
+    // 页尾与页内看同一个后继。未提供后继时，只在剩下的线全都通向上游时截断。
+    const next = commits[index + 1] ?? nextCommit
+    if (upstreamHash && commit.direction === 'out' &&
+        (next ? next.hash === upstreamHash : lanes.every(lane => !lane || lane.hash === upstreamHash))) {
+      const boundary = lanes.findIndex(lane => lane?.hash === upstreamHash)
+      if (boundary >= 0) {
+        edges = edges.filter(edge => edge.to !== boundary)
+        lanes[boundary] = null
+      }
+    }
+    // 汇合后每列只有一个目标。若下一行是 HEAD，入线随节点切为本地色。
+    const continuations = lanes.map(lane =>
+      lane && lane.hash === next?.hash ? nodeColor(next, lane.color) : lane?.color)
+    return { column, color, connected: slot >= 0, edges, continuations }
   })
 }
