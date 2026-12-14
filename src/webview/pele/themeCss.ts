@@ -1,9 +1,11 @@
 // themeCSS 只在尚未挂载的 SVG 文档里匹配。绝不将整段样式插入 webview，
 // 不允许导入、外部资源、脚本或影响页面布局的声明。
 import { parse, specificity, stringify } from 'parsel-js'
+import type { ParsedDiagramModel } from 'pele/core'
 
 const allowed = /^(?:fill|stroke|color|background-color|opacity|fill-opacity|stroke-opacity|stroke-width|stroke-dasharray|stroke-linecap|stroke-linejoin|font-size|font-weight|font-family|font-style|text-decoration|rx|ry)$/
 const unsafe = /[\\;{}<>@]|\/\*|\b(?:url|var|attr|image-set|expression)\s*\(/i
+const fontMetrics = ['font-size', 'font-weight', 'font-style']
 
 // 列表要按实际命中元素的选择器分别比较。稳定排序使同优先级仍按声明顺序覆盖。
 function orderedRules(sheet: CSSStyleSheet) {
@@ -25,9 +27,62 @@ function orderedRules(sheet: CSSStyleSheet) {
   return rules.sort(({ rank: a }, { rank: b }) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2])
 }
 
-export function applyDiagramCss(root: SVGSVGElement, css: string): void {
+// 使用同一组规则在预排版的真实节点上匹配，保留选择器优先级和 classDef / style。
+// Pele 会在测量和折行前读取每个节点的 styles，单独设置 SVG 文字样式则不会重新布局。
+export function prepareDiagramCss(css: string, model: ParsedDiagramModel, preview: () => SVGSVGElement) {
   const sheet = new CSSStyleSheet()
   sheet.replaceSync(css)
+  const rules = orderedRules(sheet)
+  const apply = (root: SVGSVGElement) => applyRules(root, rules)
+  if (model.type === 'flowchart' && rules.some(({ style }) => fontMetrics.some(key => style.getPropertyValue(key)))) {
+    const root = preview()
+    measureNodeFonts(root, model, apply(root))
+  }
+  return apply
+}
+
+function measureNodeFonts(
+  root: SVGSVGElement, model: Extract<ParsedDiagramModel, { type: 'flowchart' }>, matched: ReturnType<typeof applyRules>,
+) {
+  // 仅复制字体属性的继承链，让浏览器换算 em、百分比等相对值。图和标签内容始终不挂载。
+  const holder = document.createElement('div')
+  holder.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none'
+  const shadow = holder.attachShadow({ mode: 'closed' })
+  const samples = new Map<SVGElement, HTMLSpanElement>()
+  const sample = (el: SVGElement): HTMLSpanElement => {
+    const cached = samples.get(el)
+    if (cached) return cached
+    const parent = el.parentNode instanceof SVGElement ? sample(el.parentNode) : shadow
+    const span = document.createElement('span')
+    for (const key of fontMetrics) span.style.setProperty(key, el.style.getPropertyValue(key))
+    parent.append(span)
+    samples.set(el, span)
+    return span
+  }
+  const labels = []
+  for (const label of root.querySelectorAll<SVGTextElement>('.node > text.nodeLabel')) {
+    const node = model.nodes.get(label.parentElement!.getAttribute('data-id')!)
+    if (!node) continue
+    const keys = new Set<string>()
+    for (let el: Node | null = label; el instanceof SVGElement; el = el.parentNode) {
+      const styles = matched.get(el)
+      if (styles) for (const key of fontMetrics) if (styles.has(key)) keys.add(key)
+    }
+    if (keys.size) labels.push({ node, span: sample(label), keys })
+  }
+  if (!labels.length) return
+  document.body.append(holder)
+  try {
+    for (const { node, span, keys } of labels) {
+      const font = getComputedStyle(span)
+      for (const key of keys) node.styles.push(key + ':' + font.getPropertyValue(key))
+    }
+  } finally {
+    holder.remove()
+  }
+}
+
+function applyRules(root: SVGSVGElement, rules: ReturnType<typeof orderedRules>) {
   const doc = root.ownerDocument
   // 临时补上旧选择器所用的身份。Pele 的箭头是独立路径，甘特任务使用 data-id。
   const tasks = root.querySelectorAll<SVGElement>('.pele-task > rect')
@@ -41,7 +96,7 @@ export function applyDiagramCss(root: SVGSVGElement, css: string): void {
   // 保留 classDef / style 写入的行内样式。themeCSS 中同一属性可由后面的
   // 规则继续覆盖，!important 优先。所有规则匹配完成后再修改目标元素。
   const matched = new Map<SVGElement, Map<string, { value: string; priority: string }>>()
-  for (const { selector, style } of orderedRules(sheet)) {
+  for (const { selector, style } of rules) {
     const targets = new Set<SVGElement>()
     try {
       for (const el of doc.querySelectorAll<SVGElement>(selector)) targets.add(el)
@@ -72,4 +127,5 @@ export function applyDiagramCss(root: SVGSVGElement, css: string): void {
   for (const [el, declarations] of matched) {
     for (const [property, { value, priority }] of declarations) el.style.setProperty(property, value, priority)
   }
+  return matched
 }

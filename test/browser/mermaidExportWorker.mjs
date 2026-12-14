@@ -112,6 +112,23 @@ try {
   assert.match(media.svg, /pele-icon[\s\S]*?<path/)
   assert.match(media.svg, /pele-math[\s\S]*?<image [^>]*href="data:image\/png;base64,/)
   assert.doesNotMatch(media.svg, /foreignObject/)
+  const large = await render(6, 'svg', 'light', [
+    '---', 'config:', '  themeCSS: |', '    .nodeLabel { font-size: 42px }',
+    '---', 'flowchart LR', 'A["A long enough label"] --> B',
+  ].join('\n'))
+  assert.equal(large.format, 'svg', large.error)
+  assert.equal(await page.evaluate(xml => {
+    const doc = new DOMParser().parseFromString(xml, 'image/svg+xml')
+    const graph = document.importNode(doc.documentElement, true)
+    document.body.append(graph)
+    const label = graph.querySelector('[data-id="A"] .nodeLabel')
+    const box = label.getBoundingClientRect()
+    const frame = graph.getBoundingClientRect()
+    const fits = getComputedStyle(label).fontSize === '42px' && box.width > 0 && box.height > 0 &&
+      box.left >= frame.left && box.right <= frame.right && box.top >= frame.top && box.bottom <= frame.bottom
+    graph.remove()
+    return fits
+  }, large.svg), true, '离线 SVG 导出完整包含按图内 CSS 放大的标签')
   await page.evaluate(() => { HTMLCanvasElement.prototype.getContext = () => null })
   const fallback = await render(4, 'png', 'light')
   assert.equal(fallback.format, 'svg', fallback.error)

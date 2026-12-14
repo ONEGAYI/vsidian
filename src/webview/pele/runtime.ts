@@ -69,20 +69,25 @@ export async function renderDiagram(
   const config = configurations.get(model) ?? {}
   const theme = themeOptions(model.type, typeof site === 'function' ? site(model.type) : site, config)
   const media = await prepareMedia(model, source)
-  const rendered = render(model, {
-    idPrefix: id, autoDirection: false, links: false,
-    fontSize: theme.fontSize, fontFamily: theme.fontFamily, padding: theme.padding,
-    ...media.options,
-  })
-  const doc = new DOMParser().parseFromString(rendered.svg, 'image/svg+xml')
-  if (doc.documentElement.localName !== 'svg') throw new Error('diagram-invalid-svg')
-  const root = doc.documentElement as unknown as SVGSVGElement
-  root.id = id
-  applyTheme(root, theme)
-  if (theme.css) {
-    const { applyDiagramCss } = await import('./themeCss')
-    applyDiagramCss(root, theme.css)
+  const draw = (options?: RenderOptions) => {
+    const rendered = render(model, {
+      idPrefix: id, autoDirection: false, links: false,
+      fontSize: theme.fontSize, fontFamily: theme.fontFamily, padding: theme.padding,
+      ...options,
+    })
+    const doc = new DOMParser().parseFromString(rendered.svg, 'image/svg+xml')
+    if (doc.documentElement.localName !== 'svg') throw new Error('diagram-invalid-svg')
+    const root = doc.documentElement as unknown as SVGSVGElement
+    root.id = id
+    applyTheme(root, theme)
+    return root
   }
+  // 只有图内字体规则需要预排版。预排版不解析媒体，公式只按最终字号测量一次。
+  const applyCss = theme.css
+    ? (await import('./themeCss')).prepareDiagramCss(theme.css, model, draw)
+    : undefined
+  const root = draw(media.options)
+  applyCss?.(root)
   decorate?.(root, theme)
   await media.finish(root, theme.ink)
   const svg = new XMLSerializer().serializeToString(root)

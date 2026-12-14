@@ -87,6 +87,25 @@ export async function checkPeleCompatibility(page, entry = 'mermaid') {
       '---', 'config:', '  themeCSS: |', '    .node rect { fill: red; rx: 0; ry: 0 }',
       '    #unused, rect { fill: green }', '---', 'flowchart LR', 'A --> B',
     ].join('\n'))
+    // 字号必须同时参与折行、节点尺寸和画布布局。只检查计算样式会漏掉裁切。
+    const enlarged = await draw([
+      '---', 'config:', '  themeCSS: |', '    .nodeLabel { font-size: 42px }',
+      '---', 'flowchart LR', 'A["A long enough label"] --> B',
+    ].join('\n'))
+    const scoped = await draw([
+      '---', 'config:', '  fontSize: 20px', '  themeCSS: |',
+      '    .big .nodeLabel { font-size: 200%; font-weight: bold }',
+      '    .nodeLabel { font-size: 18px }', '---', 'flowchart LR',
+      'A["A long enough label"]:::big --> B --> C:::big', 'style C font-size:24px',
+    ].join('\n'))
+    const labelBounds = graph => [...graph.querySelectorAll('.node')].map(node => {
+      const label = node.querySelector('.nodeLabel')
+      const box = label.getBoundingClientRect()
+      const inside = outer => box.width > 0 && box.height > 0 &&
+        box.left >= outer.left && box.right <= outer.right && box.top >= outer.top && box.bottom <= outer.bottom
+      return [node.dataset.id, getComputedStyle(label).fontSize,
+        inside(node.querySelector('rect').getBoundingClientRect()), inside(graph.getBoundingClientRect())]
+    })
     const config = await draw([
       '---', 'config:', '  theme: forest', '  themeVariables:', '    primaryColor: "#9210fe"',
       '    fontSize: 22px', '  themeCSS: |', '    .node rect { stroke: #339900 !important; }',
@@ -111,6 +130,7 @@ export async function checkPeleCompatibility(page, entry = 'mermaid') {
       blackIcon: getComputedStyle(colored.querySelector('.pele-icon path')).fill,
       inBounds: circle.right <= sized.getBoundingClientRect().right && arrow.right <= circle.left + 1,
       fontSizes, specificity: shape(ordered).fill, radius: shape(ordered).rx,
+      enlarged: labelBounds(enlarged), scoped: labelBounds(scoped),
       pele: media.matches('svg.pele-flowchart'),
       image: media.querySelector('image')?.getAttribute('href') === pixel,
       dimensions: ['width', 'height', 'preserveAspectRatio'].map(k => media.querySelector('image')?.getAttribute(k)),
@@ -140,6 +160,8 @@ export async function checkPeleCompatibility(page, entry = 'mermaid') {
     svgImage: true, htmlImage: true, blocked: true,
     blackMath: true, whiteMath: true, blackIcon: 'rgb(0, 0, 0)', inBounds: true,
     fontSizes: [true, true, true, true], specificity: 'rgb(255, 0, 0)', radius: '0px',
+    enlarged: [['A', '42px', true, true], ['B', '42px', true, true]],
+    scoped: [['A', '40px', true, true], ['B', '18px', true, true], ['C', '24px', true, true]],
     pele: true, image: true, imagePixels: true, icons: true, iconPixels: true, noNavigation: true, safeImage: true,
     dimensions: ['48', '32', 'xMidYMid meet'],
     mathCount: 3, displayMath: true, nativeSvg: true, mathPixels: true,
