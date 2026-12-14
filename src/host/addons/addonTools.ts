@@ -89,6 +89,7 @@ export class AddonToolSession {
   private readonly tools = new Map<string, AddonProgramProfile | undefined>()
   private readonly resolvers = new Map<string, Parameters<NonNullable<AddonToolManager['registerDynamic']>>[2]>()
   private readonly listeners = new Set<(state: AddonToolState) => void>()
+  private readonly saveEpoch = new Map<string, number>()
   private disposed = false
 
   constructor(private readonly addonId: string, private readonly ports: ToolPorts,
@@ -121,6 +122,7 @@ export class AddonToolSession {
     this.disposed = true
     this.tools.clear()
     this.resolvers.clear()
+    this.saveEpoch.clear()
     this.listeners.clear()
   }
 
@@ -256,9 +258,13 @@ export class AddonToolSession {
         if (!location) return { error: 'invalid' }
         if (!active()) return { error: 'unknown' }
         await this.ports.update(this.key(tool), location)
+        if (this.disposed) return { error: 'unknown' }
+        // 同一路径重存也会刷新依赖。仅写入成功后淘汰在途复查，取消和写入失败不影响它。
+        this.saveEpoch.set(tool, (this.saveEpoch.get(tool) ?? 0) + 1)
       }
+      const epoch = this.saveEpoch.get(tool)
       const checked = await this.installation(tool, action === 'save' || action === 'check')
-      if (!checked || !active()) return { error: 'unknown' }
+      if (!checked || !active() || this.saveEpoch.get(tool) !== epoch) return { error: 'unknown' }
       const { state, location } = checked
       if (action === 'detect') return { state, candidates: await this.detect(tool) }
       if (action === 'open') {

@@ -124,7 +124,7 @@ describe('#801 只从执行机检查已登记的工具，不运行候选', () =>
     expect(await session.program('draw')).toBeUndefined()
   })
 
-  it.each(['reject', 'oversize', 'unsafe'])('旧清单复查迟到失败（%s）不能覆盖新安装', async failure => {
+  it.each(['reject', 'oversize', 'unsafe', 'same-path', 'invalid-save'])('旧清单复查迟到失败（%s）仅在成功保存后过期', async failure => {
     const session = start()
     const paths = [join(first, program), join(second, program)]
     for (const path of paths) await writeFile(path, 'draw', { mode: 0o755 })
@@ -139,15 +139,25 @@ describe('#801 只从执行机检查已登记的工具，不运行候选', () =>
     discover.mockImplementationOnce(async () => {
       started()
       await new Promise<void>(resolve => { finish = resolve })
-      if (failure === 'reject') throw Error('old installation')
+      if (failure !== 'oversize' && failure !== 'unsafe') throw Error('old installation')
       return failure === 'oversize' ? Array(4097).fill('x') : ['unsafe/../file']
     })
     const checking = session.run({ tool: 'draw', action: 'check' }, () => true)
     await pending
-    await save(paths[1])
+    const target = failure === 'same-path' ? paths[0] : paths[1]
+    const saved = await save(failure === 'invalid-save' ? join(root, 'missing', program) : target)
     finish()
-    expect((await checking).state).toBeUndefined()
-    expect(changed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: paths[1], status: 'available' }))
+    const late = await checking
+    if (failure === 'invalid-save') {
+      expect(saved.error).toBe('invalid')
+      expect(late.state).toMatchObject({ path: paths[0], status: 'unavailable' })
+      expect(changed).toHaveBeenCalledExactlyOnceWith(late.state)
+    } else {
+      expect(saved.state).toMatchObject({ path: target, status: 'available' })
+      expect(late.state).toBeUndefined()
+      expect(changed).toHaveBeenCalledExactlyOnceWith(saved.state)
+      expect((await session.manager.check('draw'))?.status).toBe('available')
+    }
   })
 
   it('#802 只有固定执行配置可调用，安装文件更换、跨根或链接均不能沿用旧授权', async () => {
