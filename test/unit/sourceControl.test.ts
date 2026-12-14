@@ -8,19 +8,20 @@ import { performance } from 'node:perf_hooks'
 import * as esbuild from 'esbuild'
 import MarkdownIt from 'markdown-it'
 import { readCommits, readCommitPreview, readDetails, readIndexVersions } from '../../src/host/gitHistory'
-import { extractCommitReferenceDefinitions } from '../../src/host/commitReferenceDefinitions'
+import { extractCommitReferenceDefinitions, type CommitReferenceMap } from '../../src/host/commitReferenceDefinitions'
 import { COMMIT_MARKDOWN_OPTIONS, graphLanes, isScmSnapshot } from '../../src/shared/sourceControl'
+
+// 通过标准输入一次导入真实提交，避免长消息受命令行长度、编码或提交钩子影响。
+const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}`
+const commit = (branch: string, message: string, ...changes: string[]) => [
+  `commit refs/heads/${branch}`, 'committer Test <test@example.invalid> 1700000000 +0000',
+  data(message + '\n'), ...changes, '',
+].join('\n')
 
 it('真实分叉与合并：左右方向、跨页连线、根提交和包含空格的重命名', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'vsidian-graph-'))
   try {
     const git = (args: string[], input?: string) => execFileSync('git', args, { cwd, input, encoding: 'utf8' }).trim()
-    // 一次导入真实提交图，避免逐个检出、提交和查询对象号的进程开销。
-    const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}`
-    const commit = (branch: string, message: string, ...changes: string[]) => [
-      `commit refs/heads/${branch}`, 'committer Test <test@example.invalid> 1700000000 +0000',
-      data(message + '\n'), ...changes, '',
-    ].join('\n')
     const rename = 'R "笔记 A.md" "笔记 B.md"'
     git(['init', '-b', 'root'])
     git(['fast-import', '--quiet'], [
@@ -84,8 +85,15 @@ it('提交图快照只接受带地址与标题的引用定义表', () => {
   expect(valid([])).toBe(false)
 })
 
+const commitMarkdown = new MarkdownIt(COMMIT_MARKDOWN_OPTIONS)
+
+function detailReferences(message: string) {
+  const env: { references?: CommitReferenceMap } = {}
+  commitMarkdown.parse(message, env)
+  return env.references
+}
+
 it('extractCommitReferenceDefinitions 与 markdown-it 行为等价（含 html:false/裸 URL 反斜杠/authority 反斜杠/Setext 协作全边界）', () => {
-  const md = new MarkdownIt(COMMIT_MARKDOWN_OPTIONS)
   const cases: ReadonlyArray<[string, string]> = [
     ['基本定义与三种标题引号', '[a]: https://example.org/1 "double"\n[b]: https://example.org/2 \'single\'\n[c]: https://example.org/3 (paren)'],
     ['尖括号 URL 含空格与转义右尖括号', '[a]: <https://example.org/a b> "t"\n[b]: <https://example.org/a\\>b>\n[c]: <> "empty"'],
@@ -113,43 +121,118 @@ it('extractCommitReferenceDefinitions 与 markdown-it 行为等价（含 html:fa
     ['CRLF 与 NUL 归一', '[a]: https://example.org/1\r\n"t\u00001"\r\n\r\n> [b]:\r\n> https://example.org/2'],
   ]
   for (const [name, src] of cases) {
-    const env: { references?: Record<string, { href: string; title: string }> } = {}
-    md.parse(src, env)
-    expect(extractCommitReferenceDefinitions(src), name).toEqual(env.references)
+    expect(extractCommitReferenceDefinitions(src), name).toEqual(detailReferences(src))
   }
 })
 
-it('真实 Git 仓库 readCommits 与详情 MarkdownIt 对拍（PR #840-001 正反两例）', async () => {
+it.each([1, 1000])('引用定义与 markdown-it 对拍：目标与标题边界（标签长度 %i）', length => {
+  const label = 'T'.repeat(length)
+  const fallback = `\n\n[${label}]: /b`
+  const cases: [string, string, string | undefined, string][] = [
+    ['续行空标题后有杂文，后定义胜出', '/a\n"" bad' + fallback, '/b', ''],
+    ['续行非空标题后有杂文，保留原目标', '/a\n"x" bad' + fallback, '/a', ''],
+    ['续行空标题后只有空白', '/a\n"" \t' + fallback, '/a', ''],
+    ['续行标题未闭合', '/a\n"open' + fallback, '/a', ''],
+    ['续行括号标题非法', '/a\n(x(y))' + fallback, '/a', ''],
+    ['同行非空标题后有杂文，不能回退', '/a "x" bad', undefined, ''],
+    ['紧邻目标的跨行标题', '</a>"x\ny"', '/a', 'x\ny'],
+    ['紧邻目标的单行标题', '</a>"x"', undefined, ''],
+    ['空格分隔的单行标题', '</a> "x"', '/a', 'x'],
+    ['紧邻目标的跨行标题未闭合', '</a>"x\ny', undefined, ''],
+    ['紧邻目标的跨行标题后有杂文', '</a>"x\ny" bad', undefined, ''],
+    ['单个反斜杠消耗换行', '/a\\\n"title"', '/a%5C', ''],
+    ['三个反斜杠后标题留在段落内，阻止紧邻定义', '/a' + '\\'.repeat(3) + '\n"title"\n[next]: /c', '/a%5C%5C', ''],
+    ['两个反斜杠保留换行', '/a\\\\\n"title"', '/a%5C', 'title'],
+    ['反斜杠与换行之间有空格', '/a\\ \n"title"', '/a%5C', 'title'],
+  ]
+  for (const [name, value, href, title] of cases) {
+    const src = `[${label}]: ${value}`
+    const expected = detailReferences(src)
+    expect(expected, name).toEqual(href === undefined ? undefined : { [label]: { href, title } })
+    expect.soft(extractCommitReferenceDefinitions(src), name).toEqual(expected)
+  }
+})
+
+const longLabels: [string, string][] = [
+  ['499 个 😀', '😀'.repeat(499)],
+  ['500 个 😀', '😀'.repeat(500)],
+  ['999 个 ASCII', 'a'.repeat(999)],
+  ['1000 个 ASCII', 'a'.repeat(1000)],
+  ['跨行 2500+ 字符', 'a'.repeat(1300) + '\n' + 'b'.repeat(1300)],
+]
+
+it.each(longLabels)('长标签与 markdown-it 对拍：%s', (_, label) => {
+  const src = `[${label}]: https://example.org/info`
+  const expected = detailReferences(src)
+  expect(expected).toBeDefined()
+  expect(extractCommitReferenceDefinitions(src)).toEqual(expected)
+})
+
+it('长标签与 markdown-it 对拍：转义、容器续行与非法闭合', () => {
+  const prefix = '长'.repeat(1200)
+  const cases: [string, string, boolean][] = [
+    ['奇数反斜杠转义括号，偶数反斜杠保留闭合', `[${prefix}\\[\\]:x\\\\]: /a`, true],
+    ['只有转义闭合', `[${prefix}\\]: /a`, false],
+    ['未转义的内层左括号', `[${prefix}[b]: /a`, false],
+    ['首个右括号不接冒号', `[${prefix}]x]: /a`, false],
+    ['引用块内转义换行', `> [${prefix}\\\n>   tail]: /a`, true],
+    ['列表续行，标题内还有闭合符', `1. [${prefix}\n   tail]: /a "[b]: /b"`, true],
+    ['嵌套引用与列表，闭合在行首', `> - [${prefix}\n>   ]:\n>   /a`, true],
+    ['续行被新列表项打断', `- [${prefix}\n- tail]: /a`, false],
+  ]
+  for (const [name, src, valid] of cases) {
+    const expected = detailReferences(src)
+    expect(!!expected, name).toBe(valid)
+    expect(extractCommitReferenceDefinitions(src), name).toEqual(expected)
+  }
+})
+
+it('固定种子随机对拍：长标签各行的转义奇偶、首个括号与容器前缀', () => {
+  let seed = 840002
+  const pick = <T>(items: T[]) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return items[(seed >>> 16) % items.length]
+  }
+  const slash = () => '\\'.repeat(pick([0, 1, 2, 3, 4]))
+  for (let i = 0; i < 128; i++) {
+    const [first, next] = pick([['', ''], ['> ', '> '], ['- ', '  '], ['> 1. ', '>    ']])
+    const label = pick(['a', 'ß', '😀']).repeat(1100) + slash() + pick(['[', ']:', 'x']) + slash()
+    const src = `${first}[${label}\n${next}tail${slash()}]: /info` + pick(['', '\n\n[ok]: /ok'])
+    expect(extractCommitReferenceDefinitions(src), '随机样本 ' + i).toEqual(detailReferences(src))
+  }
+})
+
+it('真实 Git 仓库摘要与详情成链一致（PR #840-001 引用块/列表与 #840-002 长标签）', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'vsidian-refdef-pr840-'))
   try {
-    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-      '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' }).trim()
-    git('init', '-b', 'main')
-    const posBody = '> [ticket]: https://example.org/guide\n "title\n====\n[other]: https://example.org/other'
-    const negBody = '1. [ticket]: https://example.org/guide\n   "title\n  ====\n  [other]: https://example.org/other'
-    git('commit', '--allow-empty', '-m', 'See [details][other]', '-m', posBody)
-    const posHash = git('rev-parse', 'HEAD')
-    git('commit', '--allow-empty', '-m', 'See [details][other]', '-m', negBody)
-    const negHash = git('rev-parse', 'HEAD')
-
-    const options = { cwd, binary: 'git', head: negHash, signal: new AbortController().signal }
-    const page = await readCommits(options, 10)
-    const md = new MarkdownIt(COMMIT_MARKDOWN_OPTIONS)
-
-    const expectedOf = (message: string) => {
-      const env: { references?: Record<string, { href: string; title: string }> } = {}
-      md.parse(message, env)
-      return env.references
+    const cases = [
+      { name: '引用块', label: 'other', href: 'https://example.org/other',
+        body: '> [ticket]: https://example.org/guide\n "title\n====\n[other]: https://example.org/other' },
+      { name: '有序列表', label: 'other', href: undefined,
+        body: '1. [ticket]: https://example.org/guide\n   "title\n  ====\n  [other]: https://example.org/other' },
+      ...longLabels.map(([name, label]) => ({
+        name, label: label.replace(/\n/g, ' '), href: 'https://example.org/info',
+        body: `[${label}]: https://example.org/info`,
+      })),
+    ]
+    const history = cases.map(({ label, body }) => commit('main', `See [details][${label}]\n\n${body}`))
+    const git = (args: string[], input?: string) => execFileSync('git', args, { cwd, input, encoding: 'utf8' }).trim()
+    git(['init', '-b', 'main'])
+    git(['fast-import', '--quiet'], history.reverse().join('\n'))
+    const options = { cwd, binary: 'git', head: git(['rev-parse', 'HEAD']), signal: new AbortController().signal }
+    const { commits } = await readCommits(options, cases.length)
+    expect(commits).toHaveLength(cases.length)
+    for (const [i, row] of commits.entries()) {
+      const { name, label, href } = cases[i]
+      const preview = await readCommitPreview(options, row.hash, row.parents[0])
+      const env: { references?: CommitReferenceMap } = {}
+      const detail = commitMarkdown.render(preview.message, env)
+      const expected = href ? `See <a href="${href}">details</a>` : 'See [details][other]'
+      expect(row.summary, name).toBe(`See [details][${label}]`)
+      expect(detail, name).toContain(`<p>${expected}</p>`)
+      expect.soft(row.referenceDefinitions, name).toEqual(env.references)
+      expect.soft(commitMarkdown.renderInline(row.summary, { references: row.referenceDefinitions }), name).toBe(expected)
     }
-    const posPreview = await readCommitPreview(options, posHash)
-    const negPreview = await readCommitPreview(options, negHash)
-
-    const posCommit = page.commits.find(c => c.hash === posHash)
-    const negCommit = page.commits.find(c => c.hash === negHash)
-    expect(posCommit?.referenceDefinitions).toEqual(expectedOf(posPreview.message))
-    expect(posCommit?.referenceDefinitions?.OTHER).toEqual({ href: 'https://example.org/other', title: '' })
-    expect(negCommit?.referenceDefinitions).toEqual(expectedOf(negPreview.message))
-    expect(negCommit?.referenceDefinitions?.OTHER).toBeUndefined()
   } finally {
     await rm(cwd, { recursive: true, force: true })
   }
@@ -158,6 +241,13 @@ it('真实 Git 仓库 readCommits 与详情 MarkdownIt 对拍（PR #840-001 正�
 it('extractCommitReferenceDefinitions 大提交 16k+ 行保持 O(L) 线性毫秒级（防主线程卡死）', () => {
   const inputs: ReadonlyArray<[string, string, number]> = [
     ['16k 行未闭合标签', '[' + 'a\n'.repeat(16000) + '[ok]: https://a.com', 0],
+    ['16k 字符单行有效标签', '[' + 'x'.repeat(16384) + ']: /info', 1],
+    ['16k 字符单行转义闭合无效', '[' + 'x'.repeat(16384) + '\\]: /info', 0],
+    ['16k 行跨行有效标签', '[' + 'a\n'.repeat(16000) + 'end]: /info', 1],
+    ['跨行未闭合后空行隔开有效定义', '[' + 'a\n'.repeat(16000) + '\n[ok]: https://a.com', 1],
+    ['16k 行开括号与 Setext 交替，末尾有合法闭合', '[open\n===\n'.repeat(8000) + '[ok]: https://a.com', 1],
+    ['嵌套引用块和列表中重复开括号', '> - [open\n>   ===\n'.repeat(8000) + '\n[ok]: https://a.com', 1],
+    ['16k 行只有转义闭合', '[open\n\\]: /info\n'.repeat(8000), 0],
     ['16k 行未闭合多行标题', '[a]: https://a.com\n"' + 'x\n'.repeat(16000) + '\n\n[b]: https://b.com', 2],
     ['4000 组重复未闭合标题 + Setext + 尾部引号（12k 行）', Array.from({ length: 4000 }, (_, i) => `[k${i}]: https://a.com/${i}\n"u\n===\n`).join('') + '"', 4000],
     ['4000 组重复 PR #840-001 引用块回退（16k 行）', Array.from({ length: 4000 }, (_, i) => `> [t${i}]: https://a.com/${i}\n "title\n====\n[o${i}]: https://b.com/${i}\n`).join(''), 8000],
