@@ -203,6 +203,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **Live 围栏来源生命周期重锚**（[PR #832](https://github.com/ONEGAYI/vsidian/pull/832)，2026-12-14）：旧锚 `cb6da407` 从 Git 对象复验通过，变更后仅 `renderer-references.lifecycle` 报 `semantics-text-changed`。原挂载可在围栏外编辑时跨文档版本接收结果和依赖通知，不能跨围栏、挂载或授权复用；阅读与取图仍固定版本。此次延长同一来源的有效期，不增加权限或移除接口，按兼容性修订记入 Unreleased，随下次发行升 API 次版本。本次保留 API 1.9.0 和 10 条历史台账。从 `2b28c4713843ae23237d3c1ee733fcc6ae5131e1` 独立发射 bootstrap 基线，仅锚点和该语义字段变化。47 条目、28 个签名模块复验一致，十项兼容检查通过；检查器与豁免规则不变。
 
+**动态安装文件清单重锚**（2026-12-14）：旧锚 `2b28c471` 的 Git 对象复验通过，候选仅触发 `renderer-execution.autoRules` 语义追加和 `AddonToolManager` 签名扩展。可选 `registerDynamic` 不改变旧登记形状；动态文件与固定项共用路径、数量、体积和身份校验，清单变化使原授权与缓存分区失效。从实施提交 `89d6c9c1de3ae746aadff25da03939ef097c67df` 发射基线，保护新入口及其约束。不改检查器和豁免，API 1.9.0 与历史台账不变，新增能力记入 Unreleased。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
