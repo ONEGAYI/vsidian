@@ -136,6 +136,15 @@ Object.assign(window, {
     addonRenderers.register(id, 1, {
       rendererId: 'graph', label: 'Probe', languages: ['t09draw'], modes: ['live'], exportFormats: [], usesSource: true,
       mount(container, _code, { source }) {
+        // 模拟 Block Renderers：来源失效即清空，异步取回缓存分区后才显示图形。
+        refs.onDidInvalidate(source!, () => container.replaceChildren())
+        void refs.cachePartition!(source!).then(() => {
+          const image = document.createElement('img')
+          image.alt = 't09draw'
+          image.src = 'data:image/svg+xml,' + encodeURIComponent(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="32"><rect width="96" height="32" fill="navy"/></svg>')
+          container.appendChild(image)
+        })
         const button = document.createElement('button')
         button.id = 'request-resource'
         button.textContent = 'Request'

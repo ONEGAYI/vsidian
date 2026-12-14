@@ -511,6 +511,7 @@ function applySerChanges(doc: Text, changes: readonly SerChange[]): Text | undef
 
 export class DocumentSession {
   private readonly panels = new Map<string, PanelEntry>()
+  private readonly trackedRanges = new Set<{ from: number; to: number; version: number; lost?: () => void }>()
   /** versionLog 同时保存宿主与 LF 两种形态：重定位在 LF 空间进行（C-1），
    *  行尾分布变化在 LF 空间是 no-op，先转后移会把 no-op 当平移错位 */
   private readonly versionLog: {
@@ -794,11 +795,43 @@ export class DocumentSession {
     return this.queue
   }
 
+  /** 在场的 Live 图形可比版本日志活得更久。只跟踪原区间，不按相同内容重新认领。 */
+  trackLfRange(from: number, to: number, lost?: () => void) {
+    const range = { from, to, version: this.doc.version, lost }
+    this.trackedRanges.add(range)
+    return {
+      current: () => this.trackedRanges.has(range) ? { from: range.from, version: range.version } : undefined,
+      dispose: () => { this.trackedRanges.delete(range) },
+    }
+  }
+
+  private advanceTrackedRanges(changes: readonly SerChange[], version: number): void {
+    for (const range of this.trackedRanges) {
+      // 一组变化均相对旧文档。起点处插入向右跟随，终点处插入不计入区间。
+      let shift = 0
+      let intact = version === range.version + 1
+      for (const change of changes) {
+        if (change.offset + change.length <= range.from) shift += change.text.length - change.length
+        else if (change.offset < range.to) intact = false
+      }
+      if (!intact) {
+        this.trackedRanges.delete(range)
+        // 先让本次权威变更完成回流，避免页面按旧文档重挂。
+        if (range.lost) queueMicrotask(range.lost)
+        continue
+      }
+      range.from += shift
+      range.to += shift
+      range.version = version
+    }
+  }
+
   dispose(): void {
     this.pendingLocate?.finish(false)
     this.pendingSelection?.finish(undefined)
     this.disposed = true
     this.panels.clear()
+    this.trackedRanges.clear()
     this.versionLog.length = 0
     this.confirmedEchoes.length = 0
     this.pendingExternal.length = 0
@@ -1949,6 +1982,7 @@ export class DocumentSession {
     // 一切 LF 转换都基于变更前的行尾位置表（changes/pending 坐标均指变更前
     // 文档），全部发送完成后再以变更后的全文重建位置表
     const lfChanges = this.newline.hostChangesToLf(changes)
+    this.advanceTrackedRanges(lfChanges, version)
     this.versionLog.push({ version, changes, lfChanges })
     if (this.versionLog.length > VERSION_LOG_LIMIT) {
       this.versionLog.splice(0, this.versionLog.length - VERSION_LOG_LIMIT)

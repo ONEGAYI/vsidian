@@ -194,11 +194,23 @@ async function dependencyProbe(calls, observe, update) {
   await observe('beforeEditing', paint('live', orange, green))
   const current = calls.filter(c => c.op === 'mount' && c.mode === 'live' && c.name === 'A-61').at(-1)
   assert.ok(current)
+  // 正文输入移动原围栏，不重挂、不丢失原订阅；依赖变化仍在同一挂载更新绘制。
+  const doc = await vscode.workspace.openTextDocument(uri)
+  const typing = calls.length
+  for (const text of ['甲', '乙']) {
+    await post({ kind: 'sync.test.edit', offset: 3, text })
+    await waitFor('图前正文写回 ' + text, () => doc.getText().startsWith('# A' + text))
+    await observe('typing' + text, paint('live', orange, green))
+  }
+  await writeFile(a, originalA.replace('A-61', 'A-62'))
+  await observe('typingDependency', paint('live', purple, green))
+  assert.ok(calls.slice(typing).some(c => c.op === 'redraw' && c.id === current.id && c.name === 'A-62'))
+  assert.ok(!calls.slice(typing).some(c => c.op === 'mountStart' && c.mode === 'live' ||
+    c.op === 'invalidated' && c.id === current.id))
   await post({ kind: 'viewport.test.position', cursorLine: 4 })
-  await observe('editing', v => !paint('live', orange)(v) && paint('live', green)(v))
+  await observe('editing', v => !paint('live', purple)(v) && paint('live', green)(v))
   await waitFor('源码显形释放旧实例', () => calls.find(c => c.op === 'invalidated' && c.id === current.id))
   const editing = calls.length
-  const doc = await vscode.workspace.openTextDocument(uri)
   const fileAt = doc.getText().indexOf('./same.svg')
   assert.ok(fileAt > 0)
   // 真实 CM6 编辑 → 权威版本更新。保留引用语义，不能靠无效路径阻止组件启动。

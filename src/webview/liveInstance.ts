@@ -63,7 +63,7 @@ import { createLinkInteractions } from './liveLinks'
 import { footnoteWarning, liveFootnotes } from './liveFootnotes'
 import { liveMath, mathBlocksField } from './liveMath'
 import { liveEntities } from './liveEntities'
-import { liveMermaid, rendererLanguagesChanged } from './liveMermaid'
+import { liveMermaid, mermaidFencesField, rendererLanguagesChanged } from './liveMermaid'
 import {
   applyHeadingFoldOperation,
   clampSelectionOutOfFolds,
@@ -946,13 +946,14 @@ export class LiveEditorInstance {
     this.docUri = docUri
     const view = this.view
     if (view) setRendererFrame(view, () => {
-      if (view !== this.view || this.sessionId !== sessionId) return
+      if (view !== this.view || this.sessionId !== sessionId || this.docUri !== docUri) return
       const doc = view.state.doc
       const version = this.baseVersion
       return {
         view, version, revision: doc, text: () => doc.toString(),
+        liveFences: this.suspended ? undefined : view.state.field(mermaidFencesField, false)?.spans,
         target: reference ? { kind: 'live', portId: sessionId } : { kind: 'main' },
-        current: () => this.view === view && this.sessionId === sessionId && this.baseVersion === version &&
+        current: () => this.view === view && this.sessionId === sessionId && this.docUri === docUri && this.baseVersion === version &&
           view.state.doc === doc && !this.suspended && !this.hasPendingLocalInput(),
       }
     })

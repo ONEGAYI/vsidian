@@ -1,6 +1,6 @@
 import type { EditorView } from '@codemirror/view'
 import { extractFenceSpansFromText } from '../shared/markdownDoc'
-import { fenceCopyCode } from '../shared/mermaid'
+import { fenceCopyCode, type FenceSpan } from '../shared/mermaid'
 import { mapContentOffsetToDoc } from '../shared/math'
 import type { AddonRendererMode, AddonRendererMountContext } from '../shared/addonRenderers'
 import type { AddonRendererExecution, ExecutionCommand, ExecutionResult } from '../shared/rendererExecution'
@@ -18,6 +18,8 @@ export type RendererFrame = () => {
   text(): string
   position?(): number
   view?: EditorView
+  /** Live 视图已维护的增量围栏表。只用于在场的原挂点，不给取图快照续期。 */
+  liveFences?: readonly FenceSpan[]
   /** 不可变的 CM 文档或一次装载的引用正文，允许同一版本共享位置索引。 */
   revision?: object
 } | undefined
@@ -61,6 +63,7 @@ interface ActiveSource extends SourceLease {
   bind(): Promise<{ token?: string; partition?: string; reason?: 'no-source' | 'expired' | 'denied' }>
   access(action: ReferenceAction, reference: string): Promise<ReferenceResult>
   executions: Map<number, (result: ExecutionResult) => void>
+  resumeBinding?(): void
   bound?(reply: Extract<RendererReply, { kind: 'rendererSource.bound' }>): void
   pending: Map<number, (result: ReferenceResult) => void>
 }
@@ -104,7 +107,7 @@ function encode(bytes: Uint8Array) {
 }
 
 export class RendererSources {
-  private readonly fences = new WeakMap<object, ReturnType<typeof extractFenceSpansFromText>>()
+  private readonly fences = new WeakMap<object, readonly FenceSpan[]>()
   private readonly page = crypto.getRandomValues(new Uint32Array(4)).join('-')
   private readonly active = new Map<string, ActiveSource>()
   private readonly monitored = new Set<ActiveSource>()
@@ -292,32 +295,77 @@ export class RendererSources {
   ): SourceLease {
     const id = this.page + ':' + ++this.seq
     const addonId = providerId.slice(0, providerId.indexOf('/'))
-    const snapshot = frame()
-    const fence = (exact: boolean) => {
-      if (!snapshot) return
-      let index = snapshot.revision && this.fences.get(snapshot.revision)
+    let snapshot = frame()
+    const view = snapshot?.view
+    const liveMount = !!(container && mode === 'live' && view && snapshot?.position && snapshot.liveFences)
+    const fence = (exact: boolean, at = snapshot) => {
+      if (!at) return
+      let index = liveMount ? at.liveFences : at.revision && this.fences.get(at.revision)
       if (!index) {
-        index = extractFenceSpansFromText(snapshot.text())
-        if (snapshot.revision) this.fences.set(snapshot.revision, index)
+        index = extractFenceSpansFromText(at.text())
+        if (at.revision) this.fences.set(at.revision, index)
       }
       let position: number | undefined
-      try { position = snapshot.position?.() } catch { return }
-      const spans = index.filter(span => span.info.trim() === language && fenceCopyCode(span) === code)
-      return spans.find(s => s.from === position) ?? (!exact && spans.length === 1 ? spans[0] : undefined)
+      try { position = at.position?.() } catch { return }
+      const matches = (span: FenceSpan) => span.info.trim() === language && fenceCopyCode(span) === code
+      const found = index.find(s => s.from + (liveMount ? s.openMarkOffset ?? 0 : 0) === position && matches(s))
+      if (found || exact) return found
+      const spans = index.filter(matches)
+      return spans.length === 1 ? spans[0] : undefined
     }
-    let binding: Promise<Extract<RendererReply, { kind: 'rendererSource.bound' }>> | undefined
+    let binding: ReturnType<ActiveSource['bind']> | undefined
+    let bindingExpired = false
+    const currentFrame = () => {
+      if (!snapshot || snapshot.current()) return true
+      if (!liveMount || bindingExpired) return false
+      const next = frame()
+      if (!next?.liveFences || next.view !== view || !fence(true, next)) return false
+      snapshot = next
+      return true
+    }
+    // 同一挂载的首次请求共用一次等待。输入只移动围栏时，等权威版本确认再绑定，
+    // 不能让组件把临时的版本差当作缓存未命中而开始编译、随后又被重挂中断。
+    const bindCurrent = async (): ReturnType<ActiveSource['bind']> => {
+      let expiredVersion: number | undefined
+      while (record.current() && snapshot) {
+        if (liveMount && !snapshot.current()) {
+          await new Promise<void>(resolve => { record.resumeBinding = resolve })
+          record.resumeBinding = undefined
+          continue
+        }
+        // 宿主等待写回时可能已跨版。只对更新后的确认版本重试，同版拒绝不循环。
+        if (expiredVersion === snapshot.version) {
+          bindingExpired = true
+          break
+        }
+        const span = fence(liveMount)
+        if (!span) break
+        const info: RendererBinding = { addonId, generation, providerId, language, code, mode,
+          target: snapshot.target, version: snapshot.version, from: span.from, ...(liveMount && { liveMount }) }
+        const request = { kind: 'rendererSource.bind', id, binding: info } as const
+        if (!isRendererRequest(request)) return { reason: 'denied' }
+        const reply = await new Promise<Extract<RendererReply, { kind: 'rendererSource.bound' }>>(resolve => {
+          record.bound = resolve
+          this.send(request)
+        })
+        if (!liveMount || reply.reason !== 'expired') return reply
+        expiredVersion = info.version
+      }
+      return { reason: 'expired' }
+    }
     const record: ActiveSource = {
-      source: Object.freeze({ id }), addonId, generation, container, view: snapshot?.view, listeners: new Map(), pending: new Map(),
+      source: Object.freeze({ id }), addonId, generation, container, view, listeners: new Map(), pending: new Map(),
       watches: new Map(), visible: true, executions: new Map(),
       current: () => this.active.get(id) === record && owner() &&
-        (!container || container.isConnected) && (!snapshot || snapshot.current()),
+        (!container || container.isConnected) && currentFrame(),
       release: () => {
         if (!this.active.delete(id)) return
         this.stopMonitoring(record)
         record.intersection?.disconnect()
         record.intersection = undefined
         record.watches.clear()
-        if (binding) this.send({ kind: 'rendererSource.release', id })
+        record.resumeBinding?.()
+        if (record.bound || record.token) this.send({ kind: 'rendererSource.release', id })
         record.bound?.({ kind: 'rendererSource.bound', id, reason: 'expired' })
         for (const done of record.pending.values()) done(expired)
         for (const done of record.executions.values()) done({ status: 'expired', diagnostics: [] })
@@ -335,16 +383,7 @@ export class RendererSources {
         await Promise.resolve()
         if (!snapshot) return { reason: 'no-source' }
         if (!record.current()) return { reason: 'expired' }
-        if (!binding) {
-          const span = fence(false)
-          if (!span) return { reason: 'expired' }
-          const info: RendererBinding = { addonId, generation, providerId, language, code, mode,
-            target: snapshot.target, version: snapshot.version, from: span.from }
-          const request = { kind: 'rendererSource.bind', id, binding: info } as const
-          if (!isRendererRequest(request)) return { reason: 'denied' }
-          binding = new Promise(resolve => { record.bound = resolve; this.send(request) })
-        }
-        return binding
+        return binding ??= bindCurrent()
       },
       access: async (action, reference) => {
         const { token, reason } = await record.bind()
@@ -355,8 +394,7 @@ export class RendererSources {
         return new Promise(resolve => { record.pending.set(reqId, resolve); this.send(request) })
       },
     }
-    const view = snapshot?.view
-    if (view && snapshot.position && container && mode === 'live') {
+    if (view && snapshot?.position && container && mode === 'live') {
       record.revealLine = (line, event) => {
         if (!Number.isSafeInteger(line) || line < 1 || !record.current() || view.composing || !this.consume(record, event)) return false
         // 只能移动挂点所属视图的光标；不能猜测挂点或将越界行钳到闭围栏。
@@ -383,6 +421,7 @@ export class RendererSources {
         record.token = reply.token
         record.remote = reply.remote
         record.bound?.(reply)
+        record.bound = undefined
         break
       case 'rendererSource.pulse':
         if (this.monitored.has(record)) this.renew()
@@ -414,8 +453,9 @@ export class RendererSources {
     if (!this.active.size) return
     queueMicrotask(() => {
       for (const record of [...this.active.values()]) {
-        if (record.view !== view || !record.container || record.current()) continue
-        if (record.container.isConnected) record.invalidate()
+        if (record.view !== view || !record.container) continue
+        if (record.current()) record.resumeBinding?.()
+        else if (record.container.isConnected) record.invalidate()
         else record.release()
       }
     })

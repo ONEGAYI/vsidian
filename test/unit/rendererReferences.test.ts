@@ -126,15 +126,17 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
     const authority = new PermissionService('local', {
       read: () => grants, write: async next => { grants = next },
     }, () => root)
-    const sourceDoc = { uri: source, version: 1, isClosed: false, getText: () => 'B' }
+    const sourceDoc = { uri: source, version: 1, isClosed: false, getText: () => '~~~chart\nsame.csv\n~~~' }
     let model = sourceDoc
+    let anchor = { version: 1, from: 0 }
     const open = vi.fn(async () => model)
     const replies: RendererReply[] = []
     const program = { consumer: addonPermissionConsumer('one.graph'), target: path.join(root, 'tool'),
       operation: 'execute' as const, program: 'tool-v1' }
     const dependencies = new RendererDependencies(() => () => {})
     const host = new RendererSourceHost(new RendererReferences(authority, choose), authority, async () => {
-      const guard = rendererDocument(sourceDoc, 1, () => active, open)
+      const guard = rendererDocument(sourceDoc, doc =>
+        doc.getText().startsWith('~~~chart\nsame.csv\n~~~', anchor.from) ? anchor.version : undefined, () => active, open)
       return { ...origin(), root, ...guard }
     }, reply => replies.push(reply), dependencies, { async handle(note) {
       const query = { ...program, source: note.source }
@@ -172,11 +174,18 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
     await host.handle({ ...after, kind: 'rendererSource.watch', watchId: 1, reference: 'same.csv' })
     model.isClosed = true
     model = { ...sourceDoc, isClosed: false }
+    await dependencies.verify()
+    // 重新取得的 B 不再是最初的 TextDocument；只有新对象的版本、正文会随输入变化。
+    model.version++
+    model.getText = () => '甲\n' + sourceDoc.getText()
+    anchor = { version: 2, from: 2 }
+    await host.handle({ ...read, ...after })
+    expect(replies.pop()).toMatchObject({ result: { status: 'allowed', data: 'Qi05Mw==' } })
     await fs.writeFile(path.join(root, 'notes', 'same.csv'), 'B-UPDATED')
     await dependencies.verify()
     expect(replies.pop()).toEqual({ kind: 'rendererSource.dependency', id: 'second', watchId: 1, change: 'changed' })
     model.isClosed = true
-    model = { ...sourceDoc, isClosed: false, getText: () => 'B changed' }
+    model = { ...model, isClosed: false, getText: () => '乙\n' + sourceDoc.getText() }
     await host.handle({ ...read, ...after })
     expect(replies.pop()).toMatchObject({ result: { status: 'expired' } })
     expect(choose).not.toHaveBeenCalled()
@@ -204,13 +213,15 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
   })
   it('宿主签发的凭据只给该组件、该代次和挂载；退场、撤销、迟到审批失效', async () => {
     const replies: RendererReply[] = []
-    const host = new RendererSourceHost(service, permissions, async () => origin(), reply => replies.push(reply))
+    const dispose = vi.fn()
+    const host = new RendererSourceHost(service, permissions, async () => ({ ...origin(), dispose }), reply => replies.push(reply))
     const binding: RendererBinding = {
       addonId: 'one.graph', providerId: 'one.graph/id', generation: 2, mode: 'reading', language: 'chart',
       code: 'same.csv', from: 4, version: 1, target: { kind: 'reading', occurrence: 'B' },
     }
     const bind = { kind: 'rendererSource.bind', id: 'mount', binding } as const
     expect(isWebviewToHost(bind)).toBe(true)
+    expect(isWebviewToHost({ ...bind, binding: { ...binding, liveMount: true } })).toBe(false)
     expect(isWebviewToHost({ ...bind, binding: { ...binding, target: { kind: 'reading', path: source } } })).toBe(false)
     await host.handle(bind)
     const bound = replies.pop()
@@ -229,12 +240,36 @@ describe('#796 只有经宿主绑定的围栏可按实际笔记取资源', () =>
     expect(replies.pop()).toMatchObject({ result: { status: 'allowed' } })
     await permissions.revoke(permissions.list()[0]!.id)
     expect(replies.pop()).toEqual({ kind: 'rendererSource.invalidate', id: 'mount' })
+    expect(dispose).toHaveBeenCalledOnce()
     await host.handle(read)
     expect(replies.pop()).toMatchObject({ result: { status: 'expired' } })
     const pending = host.handle(bind)
     await host.handle({ kind: 'rendererSource.release', id: 'mount' })
     await pending
     expect(replies).toHaveLength(0)
+    host.clear()
+    expect(dispose).toHaveBeenCalledTimes(2)
+  })
+
+  it('外部替换使跟踪区间断开时通知页面；旧挂点的迟到通知不影响新挂点', async () => {
+    const replies: RendererReply[] = []
+    const lost: (() => void)[] = []
+    const host = new RendererSourceHost(service, permissions, async (_binding, invalidate) => {
+      lost.push(invalidate)
+      return origin()
+    }, reply => replies.push(reply))
+    const bind = { kind: 'rendererSource.bind', id: 'live', binding: {
+      addonId: 'one.graph', providerId: 'one.graph/id', generation: 1, mode: 'live', liveMount: true,
+      language: 'chart', code: 'same.csv', from: 0, version: 1, target: { kind: 'main' },
+    } } as const
+    await host.handle(bind)
+    lost[0]!()
+    await Promise.resolve()
+    expect(replies.pop()).toEqual({ kind: 'rendererSource.invalidate', id: 'live' })
+    await host.handle(bind)
+    lost[0]!()
+    await Promise.resolve()
+    expect(replies.pop()).toMatchObject({ kind: 'rendererSource.bound', id: 'live' })
     host.clear()
   })
 
