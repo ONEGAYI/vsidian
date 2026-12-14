@@ -31,7 +31,7 @@ vi.mock('vscode', () => {
     Uri: {
       file: uri,
       parse: (s: string) => uri(decodeURIComponent(s.replace(/^file:\/*/, ''))),
-      joinPath: (base: { path: string }, seg: string) => uri(`${base.path.replace(/\/$/, '')}/${seg}`),
+      joinPath: (base: { path: string }, ...segments: string[]) => uri([base.path.replace(/\/$/, ''), ...segments].join('/')),
     },
     ViewColumn: { Active: -1 },
     ColorThemeKind: { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 },
@@ -224,6 +224,28 @@ beforeEach(() => {
   sessionState.autoRelease = true
   resolveExportBrowserMock.mockClear()
   createSessionMock.mockClear()
+})
+
+it('PDF 导出窗口把内置样式交给启动装载器，首读失败后仍能重取', async () => {
+  const { panel } = makePanel()
+  const vscode = await import('vscode')
+  vi.mocked(vscode.window.createWebviewPanel).mockReturnValue(panel as never)
+  const handle = createPdfExportModal({ extensionUri: vscode.Uri.file('/ext') } as never,
+    () => SETTINGS as never, () => undefined, {
+      outWebviewDir: '/ext/out', resolveResource: async () => ({ ok: false, reason: 'not-found' }),
+      capturePdfBatchDoc: async () => ({ ok: false, reason: 'not-found' }),
+      captureBatchWindowInput: async () => ({ style: null, snippets: [], breaks: false }),
+    })
+  try {
+    handle.openBatch()
+    const links = panel.webview.html.match(/<link\b[^>]*pdfExport\.css[^>]*>/g)
+    expect(links).toHaveLength(1)
+    expect(links?.[0]).toContain('rel="preload"')
+    expect(links?.[0]).toContain('as="style"')
+    expect(links?.[0]).toContain('data-vsidian-startup-style')
+  } finally {
+    handle.close()
+  }
 })
 
 describe('#808 预览持有期间撤权', () => {

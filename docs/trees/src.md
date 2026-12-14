@@ -432,6 +432,7 @@ vsidian/
         ├── snippetLoader.ts              # CSS 片段 link 装配器
         ├── sourceControl.css             # 源代码管理页与左栏页签样式
         ├── sourceControlView.ts          # 左栏页签与 Git 管理视图
+        ├── startupStyles.ts              # 内置启动样式装载
         ├── styleGuideData.ts             # 设置页样式参考数据（生成）
         ├── styleReferenceSettings.ts     # 外观页样式参考页签体
         ├── symbolAutocomplete.ts         # 符号自动补全编辑器适配层（#123）
