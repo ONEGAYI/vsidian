@@ -5,7 +5,7 @@ export interface MinimapDomBitmap {
   naturalHeight: number
 }
 
-type CaptureResult = { status: 'complete'; bitmap: MinimapDomBitmap } | { status: 'truncated' }
+type CaptureResult = { status: 'complete'; bitmap: MinimapDomBitmap } | { status: 'truncated' } | { status: 'unstable' }
 
 export const MINIMAP_CAPTURE_SLICE_MS = 8
 const MAX_NODES = 2000
@@ -217,6 +217,11 @@ export async function captureMinimapDom(
 ): Promise<CaptureResult | null> {
   if (signal.aborted || roots.length === 0 || !roots.every(el => el.isConnected)) return null
   const boxes = roots.map(el => el.getBoundingClientRect())
+  // 画布原点固定在首片的视口坐标。前块撑高或滚动可单独移动本块，不触发它的 DOM/尺寸观察器。
+  const geometryChanged = () => roots.some((root, i) => {
+    const before = boxes[i]!, now = root.getBoundingClientRect()
+    return before.left !== now.left || before.top !== now.top || before.width !== now.width || before.height !== now.height
+  })
   const left = Math.min(...boxes.map(r => r.left)), top = Math.min(...boxes.map(r => r.top))
   const naturalWidth = Math.max(...boxes.map(r => r.right)) - left
   const naturalHeight = Math.max(...boxes.map(r => r.bottom)) - top
@@ -231,18 +236,25 @@ export async function captureMinimapDom(
   ctx.translate(-left, -top)
   const range = owner.createRange()
   let remaining = MAX_NODES
-  let truncated = false
+  let interrupted: 'truncated' | 'unstable' | undefined
   let textChanged = false
   let chars = MAX_TEXT
   const work: Work = async () => {
     if (signal.aborted) return false
     // 恰好用完预算仍可成功；只有还存在未处理的绘制工作才算截断。
     if (remaining === 0) {
-      truncated = true
+      interrupted = 'truncated'
       return false
     }
     remaining--
-    if (performance.now() >= deadline) deadline = await minimapIdle(signal)
+    if (performance.now() >= deadline) {
+      deadline = await minimapIdle(signal)
+      // 每次续拍都检查，避免中途错位、收尾前又移回原处。
+      if (deadline && geometryChanged()) {
+        interrupted = 'unstable'
+        return false
+      }
+    }
     return deadline > 0
   }
   const visit = async (node: Node, parentStyle?: CSSStyleDeclaration): Promise<void> => {
@@ -252,7 +264,7 @@ export async function captureMinimapDom(
       if (!/\S/u.test(text.data)) return
       // 不能只画本节点的前缀，也不能静默跳过恰好用完预算后的文字。
       if (text.length > chars) {
-        truncated = true
+        interrupted = 'truncated'
         return
       }
       chars -= text.length
@@ -272,7 +284,8 @@ export async function captureMinimapDom(
     }
     if (node instanceof SVGSVGElement && r.width > 0 && r.height > 0) {
       const svg = await captureSvg(node, r, work, signal)
-      if (svg) ctx.drawImage(svg, r.left, r.top, r.width, r.height)
+      if (!interrupted && !signal.aborted && geometryChanged()) interrupted = 'unstable'
+      if (svg && !interrupted) ctx.drawImage(svg, r.left, r.top, r.width, r.height)
     } else if (node instanceof HTMLCanvasElement || (node instanceof HTMLImageElement && node.complete)) {
       drawReplaced(ctx, node, r, css)
     } else {
@@ -280,16 +293,19 @@ export async function captureMinimapDom(
         : node.shadowRoot?.childNodes ?? node.childNodes
       for (const child of children) {
         await visit(child, css)
-        if (textChanged || truncated || signal.aborted) break
+        if (textChanged || interrupted || signal.aborted) break
       }
     }
     ctx.restore()
   }
   for (const root of roots) {
     await visit(root)
-    if (textChanged || truncated || signal.aborted) break
+    if (textChanged || interrupted || signal.aborted) break
   }
   range.detach()
   if (textChanged || signal.aborted) return null
-  return truncated ? { status: 'truncated' } : { status: 'complete', bitmap: { canvas, naturalWidth, naturalHeight } }
+  if (interrupted) return { status: interrupted }
+  // 其余 await 之间的微任务也可能重排正文。
+  if (geometryChanged()) return { status: 'unstable' }
+  return { status: 'complete', bitmap: { canvas, naturalWidth, naturalHeight } }
 }

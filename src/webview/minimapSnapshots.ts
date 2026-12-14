@@ -594,6 +594,11 @@ export class MinimapDomSnapshots {
       const result = await captureMinimapDom(region.roots, current.bitmapWidth, deadline, signal)
       if (!result || signal.aborted || region.roots.some(el => !el.isConnected) ||
           sig !== region.roots.map(root => this.token(root)).join(',')) continue
+      if (result.status === 'unstable') {
+        // 位置变化不一定有新的 DOM 签名。保留上一张完整图，下个空闲片按最新窗口重采。
+        this.dirty = true
+        continue
+      }
       this.truncatedMounted.delete(key)
       if (result.status === 'truncated') {
         // 不碰现有位图；同一文档、主题和 DOM 签名也不再空跑。
@@ -626,7 +631,7 @@ export class MinimapDomSnapshots {
       if (!offscreen(stage, region)) continue
       this.staged = region
       const preview = this.makePreview(region, stage.columnWidth, stage.reading)
-      let success = false
+      let failed = true
       try {
         if (!preview) continue
         this.previewMounts++
@@ -634,13 +639,18 @@ export class MinimapDomSnapshots {
         const slot = await minimapIdle(signal)
         if (!slot) continue
         const result = await captureMinimapDom([preview.root], stage.bitmapWidth, slot, signal)
+        if (result?.status === 'unstable') {
+          failed = false
+          this.dirty = true
+          continue
+        }
         if (result?.status !== 'complete' || signal.aborted) continue
         this.save(stage, region, result.bitmap, { origin: 'preview', signature: '', hasPreviewSource: true })
-        success = true
+        failed = false
       } finally {
         preview?.dispose()
         this.staged = undefined
-        if (!success && !signal.aborted) {
+        if (failed && !signal.aborted) {
           this.failedPreviews.add(key)
           if (this.failedPreviews.size > MINIMAP_SNAPSHOT_LIMIT) this.failedPreviews.delete(this.failedPreviews.keys().next().value!)
         }
