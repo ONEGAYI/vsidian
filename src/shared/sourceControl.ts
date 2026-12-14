@@ -198,6 +198,8 @@ export function graphLanes(commits: readonly GraphCommit[], upstreamHash?: strin
       const existing = lanes.findIndex(lane => lane?.hash === parent)
       const to = existing >= 0 ? existing : i === 0 ? column : vacant()
       const target = lanes[to] ??= { hash: parent, color: i === 0 ? color : ++nextBranch }
+      // 共同祖先留在支线预占的列，但从汇合处起沿用远程第一父链的颜色。
+      if (i === 0 && color === 'remote' && typeof target.color === 'number') target.color = color
       edges.push({ from: column, to, color: i === 0 ? color : target.color })
     }
     // 页尾与页内看同一个后继。未提供后继时，只在剩下的线全都通向上游时截断。

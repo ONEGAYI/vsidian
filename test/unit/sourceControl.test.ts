@@ -74,6 +74,35 @@ it('真实分叉与合并：左右方向、跨页连线、根提交和包含空�
   } finally { await rm(cwd, { recursive: true, force: true }) }
 })
 
+it('真实 Git：本地支线先占共同祖先列时，远程第一父链沿用该列并接续远程色', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'vsidian-upstream-'))
+  try {
+    const git = (args: string[], input?: string) => execFileSync('git', args, { cwd, input, encoding: 'utf8' }).trim()
+    git(['init', '-b', 'main'])
+    git(['fast-import', '--quiet'], [
+      commit('root', 'root'),
+      commit('base', 'base', 'from refs/heads/root'),
+      commit('remote', 'remote', 'from refs/heads/base'),
+      commit('topic', 'topic', 'from refs/heads/base'),
+      commit('main', 'merge', 'from refs/heads/remote', 'merge refs/heads/topic'),
+    ].join('\n'))
+    const [head, upstream] = git(['rev-parse', 'HEAD', 'remote']).split(/\r?\n/)
+    const source = { cwd, binary: 'git', head, upstream, signal: new AbortController().signal }
+    const first = await readCommits(source, 3)
+    const second = await readCommits(source, 3, first.cursor)
+    const commits = [...first.commits, ...second.commits]
+    expect(commits.map(c => c.summary)).toEqual(['merge', 'topic', 'remote', 'base', 'root'])
+    const lanes = graphLanes(commits, upstream)
+    const [, topic, remote, base, root] = lanes
+    expect(graphLanes(first.commits, upstream, first.nextCommit)).toEqual(lanes.slice(0, 3))
+    expect(remote.connected).toBe(false)
+    expect(base.column).toBe(topic.column)
+    expect(topic.continuations[topic.column]).toBe(topic.color)
+    expect(remote.edges).toContainEqual({ from: remote.column, to: base.column, color: 'remote' })
+    expect([remote.continuations[base.column], base.color, root.color]).toEqual(['remote', 'remote', 'remote'])
+  } finally { await rm(cwd, { recursive: true, force: true }) }
+})
+
 it('未推送合并与上游之间断线；复用同一列的新支线换色，翻页不重排', () => {
   const commits: GraphCommit[] = [
     ['merge'], ['remote', 'topic'], ['end'], ['remote'], ['base', 'older'], ['base'], [],

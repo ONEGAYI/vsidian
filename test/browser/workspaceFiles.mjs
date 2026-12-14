@@ -242,6 +242,32 @@ try {
   await showSeries('5')
   assert.deepEqual(await scm.locator('.vsidian-scm-continuation').evaluateAll(lines =>
     lines.map(line => getComputedStyle(line).backgroundColor)), [remote, pink], '展开合并行沿用实际的远程色和新支线色')
+  // 支线从上游的旧提交分出，先占第二列；上游的第一父链汇入时保留列，接续远程色。
+  const joining = [
+    ['合并本地章节', ['2', '1']], ['补充引用', ['3']], ['整理目录', ['3']], ['初稿', ['4']], ['初始化', []],
+  ].map(([summary, parents], i) => ({
+    hash: String(i), summary, parents, current: i === 0, direction: i < 2 ? 'out' : undefined,
+    refs: i === 0 ? ['master'] : i === 2 ? ['origin/master'] : [],
+  }))
+  for (const more of [true, false]) {
+    await send({ kind: 'workspaceFiles.snapshot', open: true, loading: false, canCreate: false, entries: [], tabs: [],
+      scm: { ...gitState, repos: [{ ...repo, ahead: 2 }], graph: { ...gitState.graph,
+        commits: more ? joining.slice(0, 3) : joining, upstreamHash: '2', more, expanded: '2',
+        nextCommit: more ? { hash: '3', current: false } : undefined } } })
+    const joiningLine = scm.locator('.vsidian-scm-continuation')
+    assert.deepEqual(await joiningLine.evaluateAll(lines => lines.map(line => getComputedStyle(line).backgroundColor)),
+      [remote], '上游展开续线不能继承先到达共同祖先列的支线色')
+    if (!more) {
+      assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(row => getComputedStyle(row.querySelector('circle')).stroke)),
+        [local, yellow, remote, remote, remote], '共同祖先及更早的历史应保留远程色')
+      assert.ok(await joiningLine.evaluate(line => {
+        const r = line.getBoundingClientRect()
+        const path = line.parentElement.nextElementSibling.querySelector('svg path')
+        return r.left + r.width / 2 === path.getBoundingClientRect().left &&
+          getComputedStyle(line).backgroundColor === getComputedStyle(path).stroke
+      }), '展开续线与共同祖先入线同列同色')
+    }
+  }
   // 远程分支合并后，本地 HEAD 在第二列。页尾展开时也必须按下一行入线取色。
   const incoming = [
     ['远程合并', ['a', 'b']], ['支线更新', ['head']], ['主线更新', ['head']], ['本地版本', []],
