@@ -151,8 +151,14 @@ Object.assign(window, {
     })
     const refs = sources.forAddon(id, 1, () => true)
     const execution = sources.executionFor(id, 1, () => true)
+    let nextImage: Promise<void> | undefined
     Object.assign(window, {
       invalidateReference: (index: number) => sources.receive({ kind: 'rendererSource.invalidate', id: referenceMounts[index] }),
+      holdNextReferenceImage() {
+        let release!: () => void
+        nextImage = new Promise<void>(resolve => { release = resolve })
+        return release
+      },
     })
     addonRenderers.register(id, 1, {
       rendererId: 'graph', label: 'Probe', languages: ['t09draw'], modes: ['live', 'reading'], exportFormats: [], usesSource: true,
@@ -164,7 +170,10 @@ Object.assign(window, {
         if (source) referenceMounts.push(source.id)
         // 模拟 Block Renderers：来源失效即清空，异步取回缓存分区后才显示图形。
         refs.onDidInvalidate(source!, () => container.replaceChildren())
-        void refs.cachePartition!(source!).then(() => {
+        const gate = nextImage
+        nextImage = undefined
+        void refs.cachePartition!(source!).then(async () => {
+          if (gate) await gate
           const image = document.createElement('img')
           image.alt = 't09draw'
           image.src = 'data:image/svg+xml,' + encodeURIComponent(

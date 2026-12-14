@@ -1497,6 +1497,21 @@ export class VirtualReadingView {
     return { heights, inset: Math.round(padding + edge - this.spacerTop.getBoundingClientRect().bottom) }
   }
 
+  // 组件 mount 返回即标记 rendered，按钮（含图标）和进度提示可能比图形早若干帧。
+  // 只认已布局的图形、数据表或失败时的源码/诊断；空壳不能结束图后锚定。
+  private hasGraphicResult(host: Element): boolean {
+    for (const node of host.querySelectorAll('img, svg, canvas, table, pre, [role="alert"]')) {
+      if (node.closest('button, [role="button"], [role="toolbar"], [role="status"], [role="progressbar"]')) continue
+      if (node instanceof HTMLImageElement) {
+        if (!node.complete || !node.currentSrc) continue
+        if (!node.naturalWidth) return true // 已有图源且加载失败，不能继续等待出图
+      }
+      const box = node.getBoundingClientRect()
+      if (box.width > 0 && box.height > 0) return true
+    }
+    return false
+  }
+
   private trackPendingGraphics(): void {
     const top = this.scrollEl.scrollTop - this.flowInset
     for (const [i, el] of this.elements) {
@@ -1510,12 +1525,8 @@ export class VirtualReadingView {
       const state = host?.getAttribute(MERMAID_STATE_ATTR)
       if (state === 'pending' || state === 'rendering') {
         this.pendingAbove.add(el)
-      } else {
-        // 组件 mount 返回即为 rendered，实际出图前还可能只有进度文字或未解码图片。
-        const image = host?.querySelector('img')
-        if (state !== 'rendered' || (image ? image.complete : host?.childElementCount)) {
-          this.pendingAbove.delete(el)
-        }
+      } else if (this.pendingAbove.has(el) && (!host || state !== 'rendered' || this.hasGraphicResult(host))) {
+        this.pendingAbove.delete(el)
       }
     }
   }

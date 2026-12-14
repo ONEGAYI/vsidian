@@ -345,13 +345,17 @@ await scenario('Reading 上方图形回收和预挂载时，屏内图形跟随�
   assert.ok(steps.every(s => s.stable && s.painted && Math.abs(s.error) <= 2), JSON.stringify(steps))
   // 上图从视口上缘进入时才调用组件。出图应向上展开，不把下方已读文字再推走。
   const marker = view.locator('strong')
+  const releaseImage = await page.evaluateHandle(() => window.holdNextReferenceImage())
   const capture = await marker.evaluateHandle(el => {
     const view = el.closest('.vsidian-view-reading')
     const lead = view.querySelector('.vsidian-reading-mermaid')
     // 生产观察器在先；同一轮布局交付中取样，不能让下一帧的纠偏掩盖首帧跳动。
     const samples = []
     const observer = new ResizeObserver(() => {
-      if (lead.offsetHeight > 0) samples.push(el.getBoundingClientRect().top)
+      if (lead.offsetHeight > 0) samples.push({
+        y: el.getBoundingClientRect().top,
+        image: !!lead.querySelector('img[alt="t09draw"]')?.naturalWidth,
+      })
     })
     observer.observe(lead)
     view.scrollTop += lead.getBoundingClientRect().top - view.getBoundingClientRect().top - 20
@@ -361,15 +365,26 @@ await scenario('Reading 上方图形回收和预挂载时，屏内图形跟随�
       return { expected, samples, actual: el.getBoundingClientRect().top }
     }
   })
-  await view.locator('.vsidian-reading-mermaid').first().locator('img[alt="t09draw"]')
-    .evaluate(img => img.decode(), undefined, { timeout: 5000 })
+  // 分两次真实布局：组件同步交付按钮，控件独立绘制后才允许图片进入 DOM。
+  const lead = view.locator('.vsidian-reading-mermaid').first()
+  await lead.locator('#request-execution').waitFor({ state: 'visible', timeout: 5000 })
+  const controls = await lead.locator('.vsidian-mermaid').evaluate(async host => {
+    await new Promise(requestAnimationFrame)
+    await new Promise(requestAnimationFrame)
+    return [host.dataset.vsidianMermaidState, host.querySelectorAll('button').length, host.querySelectorAll('img').length]
+  })
+  assert.deepEqual(controls, ['rendered', 2, 0])
+  await releaseImage.evaluate(release => release())
+  await releaseImage.dispose()
+  await lead.locator('img[alt="t09draw"]').evaluate(img => img.decode(), undefined, { timeout: 5000 })
   const reveal = await capture.evaluate(async finish => {
     await new Promise(requestAnimationFrame)
     await new Promise(requestAnimationFrame)
     return finish()
   })
   await capture.dispose()
-  assert.ok(reveal.samples.length && [...reveal.samples, reveal.actual].every(y => Math.abs(y - reveal.expected) <= 2),
+  assert.ok(reveal.samples.some(s => !s.image) && reveal.samples.some(s => s.image) &&
+    [...reveal.samples.map(s => s.y), reveal.actual].every(y => Math.abs(y - reveal.expected) <= 2),
     JSON.stringify(reveal))
 }, ['引言', '', '```t09draw', 'upstream\n'.repeat(10) + '```', '', '**间隔**', '',
   '```t09draw', 'visible', '```', '', '*尾段*'].join('\n'))
