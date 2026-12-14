@@ -114,8 +114,11 @@ describe('styleGuideGen 生成器纯函数', () => {
     expect(doc.variableAliases[0].obsidian).toBe('--h1-color')
     expect(doc.entries[0].category).toBe('heading')
     expect(doc.entries[0].obsidian.support).toBe('direct')
-    // 同一 data 再生成字节一致（确定性）
+    // 同一 data 再生成字节一致（确定性），且为紧凑单行 JSON（以 \n 结尾）
     expect(buildStyleReferenceJson(sampleData())).toBe(json)
+    expect(json.endsWith('\n')).toBe(true)
+    expect(json.slice(0, -1).includes('\n')).toBe(false)
+    expect(json).toBe(`${JSON.stringify(doc)}\n`)
     const enJson = buildStyleReferenceEnJson(sampleData({ enOverrides: { 'sample-strong': { purpose: 'Bold.' } } }))
     expect(JSON.parse(enJson)).toEqual({ 'sample-strong': { purpose: 'Bold.' } })
   })
@@ -156,8 +159,11 @@ describe('styleGuideGen 产物一致性（--check）', () => {
     expect(entryCount).toBeGreaterThanOrEqual(110)
   })
 
-  it('契约 JSON 在盘且自洽（条目归类、类目计数求和、meta 要素）', () => {
-    const doc = JSON.parse(readFileSync(path.join(root, 'media/style-reference/style-reference.json'), 'utf8'))
+  it('契约 JSON 在盘且自洽（紧凑单行、条目归类、类目计数求和、meta 要素）', () => {
+    const raw = readFileSync(path.join(root, 'media/style-reference/style-reference.json'), 'utf8').replace(/\r\n/g, '\n')
+    expect(raw.endsWith('\n')).toBe(true)
+    expect(raw.slice(0, -1).includes('\n')).toBe(false)
+    const doc = JSON.parse(raw)
     expect(doc.entries.length).toBeGreaterThanOrEqual(110)
     expect(doc.categories.length).toBeGreaterThanOrEqual(15)
     const total = doc.categories.reduce((sum: number, c: { count: number }) => sum + c.count, 0)

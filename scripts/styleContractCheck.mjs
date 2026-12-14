@@ -38,35 +38,111 @@ const SUPPORT_RANK = { direct: 3, semantic: 2, native: 1, none: 0 }
 // 发布数据解析（仓库内可离线取得的「实际发布」证据）
 // ---------------------------------------------------------------------------
 
-/** 解析 CHANGELOG 的 `## <semver> - <YYYY-MM-DD>` 版本段；Unreleased 段跳过。
- * 版本号合法但日期栏不是 YYYY-MM-DD 时抛错（静默忽略 = 改日期绕过检测）。 */
-export function parseChangelogReleases(md) {
-  const releases = {}
+/** 解析单个 CHANGELOG 文本的 `## <semver> - <YYYY-MM-DD>` 版本段，保留全部出现
+ *  记录以识别单文件内部重复；Unreleased 段跳过，非法日期抛错。 */
+function parseChangelogOccurrences(md, sourceName = 'CHANGELOG.md') {
+  const occurrences = []
   const re = /^## (?:(Unreleased)|(\d+\.\d+\.\d+)) - ([^\n]*)$/gm
   let m
   while ((m = re.exec(md))) {
     if (m[1]) continue
     const [version, date] = [m[2], m[3].trim()]
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) {
-      throw new Error(`CHANGELOG 版本 ${version} 的日期格式非法：${date}（须为 YYYY-MM-DD）`)
+      throw new Error(`${sourceName} 版本 ${version} 的日期格式非法：${date}（须为 YYYY-MM-DD）`)
     }
-    releases[version] = { date }
+    occurrences.push({ version, date, source: sourceName })
+  }
+  return occurrences
+}
+
+/** 解析 CHANGELOG 的 `## <semver> - <YYYY-MM-DD>` 版本段；Unreleased 段跳过。
+ * 版本号合法但日期栏不是 YYYY-MM-DD 时抛错（静默忽略 = 改日期绕过检测）。 */
+export function parseChangelogReleases(md) {
+  const releases = {}
+  for (const occ of parseChangelogOccurrences(md, 'CHANGELOG.md')) {
+    releases[occ.version] = { date: occ.date }
   }
   return releases
 }
 
+/** 联合解析主 CHANGELOG.md 与可选的 CHANGELOG-HISTORY.md，视作同一逻辑发布史。
+ *  同时检测跨文件重复与单文件内部重复版本，返回合并后的 releases、按版本归集的
+ *  全部出现记录及 duplicates 清单。 */
+export function parseCombinedChangelogReleases(primaryMd, historyMd = null) {
+  const primaryOcc = parseChangelogOccurrences(primaryMd, 'CHANGELOG.md')
+  const historyOcc = historyMd !== null && historyMd !== undefined
+    ? parseChangelogOccurrences(historyMd, 'CHANGELOG-HISTORY.md')
+    : []
+  const entriesByVersion = {}
+  const releases = {}
+  for (const occ of [...primaryOcc, ...historyOcc]) {
+    if (!entriesByVersion[occ.version]) entriesByVersion[occ.version] = []
+    entriesByVersion[occ.version].push({ source: occ.source, date: occ.date })
+    if (!releases[occ.version]) releases[occ.version] = { date: occ.date }
+  }
+  const duplicates = []
+  for (const [version, list] of Object.entries(entriesByVersion)) {
+    if (list.length > 1) {
+      duplicates.push({
+        version,
+        files: [...new Set(list.map((item) => item.source))],
+        occurrences: list,
+        detail: list.map((item) => `${item.source}（${item.date}）`).join('、'),
+      })
+    }
+  }
+  return {
+    releases,
+    entriesByVersion,
+    duplicates,
+    primaryCount: primaryOcc.length,
+    historyCount: historyOcc.length,
+  }
+}
+
+/** 读取候选树的主 CHANGELOG.md 与可选的 CHANGELOG-HISTORY.md。 */
+export function readCandidateChangelogs(root) {
+  const primary = readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8')
+  const historyPath = path.join(root, 'CHANGELOG-HISTORY.md')
+  const history = existsSync(historyPath) ? readFileSync(historyPath, 'utf8') : null
+  return { primary, history }
+}
+
+/** 提取单个 CHANGELOG 文本中指定版本段的全部出现正文（标题行到下一个 `## `
+ *  行或 `<!-- ` 注释块之间，行尾归一 LF）。 */
+export function extractChangelogSections(md, version) {
+  const lines = String(md).replace(/\r\n/g, '\n').split('\n')
+  const head = new RegExp(`^## ${version.replace(/\./g, '\\.')} - `)
+  const bodies = []
+  for (let i = 0; i < lines.length; i++) {
+    if (!head.test(lines[i])) continue
+    const end = lines.findIndex((l, idx) => idx > i && /^(?:## |<!-- )/.test(l))
+    bodies.push(lines.slice(i + 1, end < 0 ? lines.length : end).join('\n').trim())
+  }
+  return bodies
+}
+
 /** 提取 CHANGELOG 指定版本段的正文（标题行到下一个 `## ` 行或尾部
- * `<!-- 变更链接` 注释块之间，行尾归一 LF）；段不存在返回 null。发布段落
+ * `<!-- 变更链接` / `<!-- 历史版本归档入口 -->` 注释块之间，行尾归一 LF）；段不存在返回 null。发布段落
  * 不可变校验用它在 tag 快照与候选各取一份做逐字比对——只比日期拦不住
  * 「向已定案段落追加条目」（v0.5.0 后回填实证）。注释块作段尾边界是
  * 因为 tag 时点该版本常是最后一个版本段，其后直到底部注释块再无 `## `。 */
 export function extractChangelogSection(md, version) {
-  const lines = String(md).replace(/\r\n/g, '\n').split('\n')
-  const head = new RegExp(`^## ${version.replace(/\./g, '\\.')} - `)
-  const start = lines.findIndex((l) => head.test(l))
-  if (start < 0) return null
-  const end = lines.findIndex((l, i) => i > start && /^(?:## |<!-- )/.test(l))
-  return lines.slice(start + 1, end < 0 ? lines.length : end).join('\n').trim()
+  return extractChangelogSections(md, version)[0] ?? null
+}
+
+/** 联合提取主 CHANGELOG.md 与可选 CHANGELOG-HISTORY.md 中指定版本段的全部正文。 */
+export function extractCombinedChangelogSections(primaryMd, historyMd, version) {
+  const out = []
+  for (const body of extractChangelogSections(primaryMd, version)) {
+    out.push({ source: 'CHANGELOG.md', body })
+  }
+  if (historyMd !== null && historyMd !== undefined) {
+    for (const body of extractChangelogSections(historyMd, version)) {
+      out.push({ source: 'CHANGELOG-HISTORY.md', body })
+    }
+  }
+  return out
 }
 
 /** v0.4.0 映射表行主键规范化：去行首列分隔、定界反引号/删除线与括号注释 */
@@ -505,13 +581,13 @@ export function readGitTags(root) {
   }
 }
 
-/** 读取 tag 时点的 CHANGELOG.md 全文（`git show <tag>:CHANGELOG.md`）；
- *  git 失败（tag 缺失/对象不可达/工作树外）返回 null，调用方按 tag 缺席
+/** 读取 tag 时点的单个 CHANGELOG 文件全文（默认 `git show <tag>:CHANGELOG.md`）；
+ *  git 失败（tag 缺失/文件未存在/对象不可达/工作树外）返回 null，调用方按 tag 缺席
  *  降级 warning——与 readGitTags 同一降级语义。cwd 限定 root 且仅当
  *  root 自带 .git 时调用，防 execFileSync 向上找到外层仓库取错快照。 */
-export function readTagChangelog(root, tag) {
+export function readTagChangelog(root, tag, file = 'CHANGELOG.md') {
   try {
-    return execFileSync('git', ['show', `${tag}:CHANGELOG.md`], {
+    return execFileSync('git', ['show', `${tag}:${file}`], {
       cwd: root,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -521,47 +597,90 @@ export function readTagChangelog(root, tag) {
   }
 }
 
+/** 读取 tag 时点的双文件快照（`CHANGELOG.md` 与可选 `CHANGELOG-HISTORY.md`）；
+ *  两文件均不可读时返回 null（视为该 tag 快照不可用）。若 tag 时点某版本已归档到
+ *  `CHANGELOG-HISTORY.md`，提取快照正文时自动兼容回退到历史归档文件。 */
+export function readTagChangelogs(root, tag) {
+  const primary = readTagChangelog(root, tag, 'CHANGELOG.md')
+  const history = readTagChangelog(root, tag, 'CHANGELOG-HISTORY.md')
+  if (primary === null && history === null) return null
+  return { primary, history }
+}
+
+function extractTagSnapshotSection(snapshot, version) {
+  if (typeof snapshot === 'string') return extractChangelogSection(snapshot, version)
+  if (!snapshot || typeof snapshot !== 'object') return null
+  if (snapshot.primary !== null && snapshot.primary !== undefined) {
+    const inPrimary = extractChangelogSection(snapshot.primary, version)
+    if (inPrimary !== null) return inPrimary
+  }
+  if (snapshot.history !== null && snapshot.history !== undefined) {
+    return extractChangelogSection(snapshot.history, version)
+  }
+  return null
+}
+
 /**
- * 装配受信任发布记录：
+ * 装配受信任发布记录（支持主 CHANGELOG.md + 可选 CHANGELOG-HISTORY.md 双文件联合校验）：
  * - 基线固化快照是权威集合（来源固定；#135 起由受保护来源提供）；
- * - CHANGELOG：固化版本的日期不得被改（矛盾 → 失败）；
- * - tagChangelogs（可得时）：固化版本的段落正文与 tag 时点定案内容逐字
- *   一致（回填/删改 → 失败）；快照不可得降级 warning，不阻塞；
+ * - 两文件视作同一逻辑发布史：同一版本重复出现（跨文件或单文件内）报
+ *   `changelog-duplicate-version`；固化版本在两文件中均消失报
+ *   `changelog-release-missing`；任一副本日期不符报 `changelog-date-mismatch`；
+ * - tagChangelogs（可得时）：固化版本的段落正文与 tag 时点定案内容（优先
+ *   `git show <tag>:CHANGELOG.md`，若 tag 时点已归档则兼容查
+ *   `CHANGELOG-HISTORY.md`）逐字一致（搬入归档后改动任一非空白字符同样报
+ *   `changelog-section-mutated`）；快照不可得降级 warning，不阻塞；
  * - git tag（可得时）：固化版本的 tag 指向 SHA 不得变（矛盾 → 失败）；git
  *   不可用（CI 缓存/浅克隆）不阻塞，记 warning；
  * - CHANGELOG 新增版本：git tag 佐证存在才纳入受信任集合（本地正常演进即
  *   时可用），否则仅记 warning（保守：不作为期限计算的依据）。
  */
-export function assembleTrustedReleases(baseline, changelogMd, gitTagData, tagChangelogs = null) {
+export function assembleTrustedReleases(baseline, changelogMd, gitTagData, tagChangelogs = null, changelogHistoryMd = null) {
   const failures = []
   const warnings = []
   const ctx = { candidateVersion: 'release-records', baselineLabel: `${baseline.meta.baselineVersion} (${baseline.meta.sourceSha.slice(0, 7)})` }
-  const changelog = parseChangelogReleases(changelogMd)
+  const { releases: changelog, entriesByVersion, duplicates, primaryCount, historyCount } = parseCombinedChangelogReleases(changelogMd, changelogHistoryMd)
+  for (const dup of duplicates) {
+    failures.push(fail(
+      ctx,
+      'changelog-duplicate-version',
+      `版本 ${dup.version} 重复出现在发布日志中（${dup.files.join('、')}）`,
+      { id: dup.version, target: dup.version },
+      `CHANGELOG.md 与 CHANGELOG-HISTORY.md 视作同一逻辑发布史，同一版本不得重复出现：${dup.detail}`,
+    ))
+  }
   const trusted = {}
   for (const [version, snap] of Object.entries(baseline.releases)) {
-    const cl = changelog[version]
-    if (!cl) {
-      failures.push(fail(ctx, 'changelog-release-missing', `固化发布版本 ${version} 在候选 CHANGELOG 中消失`, { id: version, target: version }, `基线固化：${snap.date}（tag ${snap.tag}）；删除已发布版本段 = 重写发布历史`))
+    const occurrences = entriesByVersion[version] ?? []
+    if (occurrences.length === 0) {
+      failures.push(fail(ctx, 'changelog-release-missing', `固化发布版本 ${version} 在候选 CHANGELOG（含历史归档）中消失`, { id: version, target: version }, `基线固化：${snap.date}（tag ${snap.tag}）；删除已发布版本段 = 重写发布历史`))
       trusted[version] = { ...snap }
       continue
     }
-    if (cl.date !== snap.date) {
-      failures.push(fail(ctx, 'changelog-date-mismatch', `版本 ${version} 的 CHANGELOG 日期与基线固化快照矛盾`, { id: version, target: version }, `基线固化：${snap.date}；候选 CHANGELOG：${cl.date}（改日期不能伪造弃用期限）`))
+    for (const occ of occurrences) {
+      if (occ.date !== snap.date) {
+        failures.push(fail(ctx, 'changelog-date-mismatch', `版本 ${version} 的 ${occ.source} 日期与基线固化快照矛盾`, { id: version, target: version }, `基线固化：${snap.date}；候选 ${occ.source}：${occ.date}（改日期不能伪造弃用期限）`))
+      }
     }
     if (tagChangelogs) {
-      const snapshotMd = tagChangelogs[snap.tag]
-      if (snapshotMd === undefined) {
+      const snapshot = tagChangelogs[snap.tag]
+      if (snapshot === undefined) {
         warnings.push(`tag ${snap.tag} 的 CHANGELOG 快照不可用：跳过段落回填校验（CI 缓存/浅克隆场景可接受）`)
       } else {
-        const snapshotBody = extractChangelogSection(snapshotMd, version)
-        const candidateBody = extractChangelogSection(changelogMd, version)
+        const snapshotBody = extractTagSnapshotSection(snapshot, version)
+        const candidateSections = extractCombinedChangelogSections(changelogMd, changelogHistoryMd, version)
         if (snapshotBody === null) {
           failures.push(fail(ctx, 'changelog-section-mutated', `版本 ${version} 的段落未见于 tag ${snap.tag} 时点快照`, { id: version, target: version }, `发布时刻经脚本强校验，tag 快照缺该版本段属异常形态`))
-        } else if (snapshotBody.replace(/\s+/g, '') !== candidateBody.replace(/\s+/g, '')) {
-          // 比对非空白字符流（排版与折行不视为篡改）：已发布段在 v0.1.0–0.3.0
-          // 实测经历过中英空格补正与全文折行重整，字节比对会误拦；条目的
-          // 增删改在字符流层面必然不等，回填防线不受影响。
-          failures.push(fail(ctx, 'changelog-section-mutated', `版本 ${version} 的 CHANGELOG 段落与 tag ${snap.tag} 定案内容不一致（回填或删改已发布段落）`, { id: version, target: version }, `已发布段落随 tag 定案：开发中条目记入顶部 Unreleased 段，发版时随新版本段落转正`))
+        } else {
+          const expectedNorm = snapshotBody.replace(/\s+/g, '')
+          for (const candidateSection of candidateSections) {
+            if (candidateSection.body.replace(/\s+/g, '') !== expectedNorm) {
+              // 比对非空白字符流（排版与折行不视为篡改）：已发布段在 v0.1.0–0.3.0
+              // 实测经历过中英空格补正与全文折行重整，字节比对会误拦；条目的
+              // 增删改在字符流层面必然不等，搬迁进 CHANGELOG-HISTORY.md 后同样受防线拦截。
+              failures.push(fail(ctx, 'changelog-section-mutated', `版本 ${version} 的 ${candidateSection.source} 段落与 tag ${snap.tag} 定案内容不一致（回填或删改已发布段落）`, { id: version, target: version }, `已发布段落随 tag 定案（迁移至 CHANGELOG-HISTORY.md 时须原文不动）：开发中条目记入顶部 Unreleased 段，发版时随新版本段落转正`))
+            }
+          }
         }
       }
     }
@@ -587,7 +706,10 @@ export function assembleTrustedReleases(baseline, changelogMd, gitTagData, tagCh
       warnings.push(`版本 ${version} 仅见于候选 CHANGELOG 且无 tag 佐证：不纳入受信任发布记录（期限校验按未发布处理）`)
     }
   }
-  return { trusted, failures, warnings }
+  const detail = changelogHistoryMd !== null && changelogHistoryMd !== undefined
+    ? `CHANGELOG.md ${primaryCount} 版 + CHANGELOG-HISTORY.md ${historyCount} 版`
+    : `CHANGELOG.md ${primaryCount} 版`
+  return { trusted, failures, warnings, detail }
 }
 
 // ---------------------------------------------------------------------------
@@ -673,7 +795,14 @@ export async function runStyleContractCheck(opts = {}) {
       // 兼容两种分项返回形态：failures 数组（单用途分项）或 {failures,warnings}
       const flist = Array.isArray(r) ? r : (r?.failures ?? [])
       const wlist = Array.isArray(r) ? [] : (r?.warnings ?? [])
-      checks.push({ id, status: flist.length ? 'fail' : 'pass', failures: flist.length, warnings: wlist.length })
+      const detail = Array.isArray(r) ? undefined : r?.detail
+      checks.push({
+        id,
+        status: flist.length ? 'fail' : 'pass',
+        failures: flist.length,
+        warnings: wlist.length,
+        ...(detail ? { detail } : {}),
+      })
       failures.push(...flist)
       warnings.push(...wlist)
     } catch (err) {
@@ -682,21 +811,21 @@ export async function runStyleContractCheck(opts = {}) {
     }
   }
 
-  // 1. 发布记录三源交叉
+  // 1. 发布记录三源交叉（联合读取 CHANGELOG.md 与可选 CHANGELOG-HISTORY.md）
   const gitTagData = opts.gitTagData !== undefined ? opts.gitTagData : readGitTags(root)
   const tagChangelogs = opts.tagChangelogs !== undefined
     ? opts.tagChangelogs
     : existsSync(path.join(root, '.git'))
       ? Object.fromEntries(
           Object.values(baseline.releases)
-            .map((snap) => [snap.tag, readTagChangelog(root, snap.tag)])
-            .filter(([, md]) => md !== null),
+            .map((snap) => [snap.tag, readTagChangelogs(root, snap.tag)])
+            .filter(([, snapshot]) => snapshot !== null),
         )
       : null
   let releaseAssembly = { trusted: {}, failures: [], warnings: [] }
   await mark('release-records', () => {
-    const changelogMd = readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8')
-    releaseAssembly = assembleTrustedReleases(baseline, changelogMd, gitTagData, tagChangelogs)
+    const { primary, history } = readCandidateChangelogs(root)
+    releaseAssembly = assembleTrustedReleases(baseline, primary, gitTagData, tagChangelogs, history)
     return releaseAssembly
   })
   checks.push({

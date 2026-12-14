@@ -127,6 +127,8 @@ const targets = [
     platform: 'node',
     format: 'cjs',
     target: 'node18',
+    // 优先解析 ESM 入口，使 pdf-lib 等支持 tree-shaking 的依赖可裁去未用代码
+    mainFields: ['module', 'main'],
     external: ['vscode'],
     sourcemap: !production,
     minify: production,

@@ -1,6 +1,6 @@
 // 宿主侧样式契约 JSON 导出壳（#145）：读扩展内 media/style-reference/
-// style-reference.json（与 VSIX 分发的机器可读清单同一字节，由
-// scripts/genStyleGuide.mjs 生成入库）→ 另存为对话框 → 落盘 → 通知。
+// style-reference.json（随 VSIX 分发的紧凑单行契约清单，由
+// scripts/genStyleGuide.mjs 生成入库）→ 另存为对话框 → 格式化缩进落盘 → 通知。
 // 设置页「样式参考」分页的「导出 JSON」按钮（styleRef.export 消息）与
 // 命令面板 onegayi.vsidian.exportStyleReference 共用 runStyleReferenceExport。
 // 纯规划逻辑（文件名与默认目录回退链）在 ./styleReferenceExportPlan.ts，
@@ -17,6 +17,19 @@ import {
   resolveStyleReferenceExportDefaultDir,
   styleReferenceExportFileName,
 } from './styleReferenceExportPlan'
+
+/**
+ * 将随包紧凑 JSON 格式化为 2 空格缩进（末尾补换行），提升用户导出文件
+ * 可读性；解析失败时原样兜底返回，不阻断导出。
+ */
+export function formatStyleReferenceExportBytes(raw: Uint8Array): Uint8Array {
+  try {
+    const parsed = JSON.parse(Buffer.from(raw).toString('utf8'))
+    return Buffer.from(`${JSON.stringify(parsed, null, 2)}\n`, 'utf8')
+  } catch {
+    return raw
+  }
+}
 
 /**
  * 执行导出。取消不弹提示（VSCode 惯例）；资产缺失与写盘失败弹宿主错误
@@ -48,7 +61,7 @@ export async function runStyleReferenceExport(context: vscode.ExtensionContext):
   })
   if (!target) return
   try {
-    await vscode.workspace.fs.writeFile(target, bytes)
+    await vscode.workspace.fs.writeFile(target, formatStyleReferenceExportBytes(bytes))
     await context.globalState.update('vsidian.styleRefExport.dir', path.dirname(target.fsPath))
     void vscode.window.showInformationMessage(t('host.styleRefExported', { path: target.fsPath }))
   } catch {

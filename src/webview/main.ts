@@ -187,6 +187,7 @@ const addonLoader = installAddonPageLoader({
   addonBehaviorEnabledState: addonBehaviorEnabledState,
   addonCommands,
   addonRenderers,
+  rendererSources,
   addonUi,
   addonRefViews,
   registerMarkdownPreview: (addonId, provider, reportFault) =>

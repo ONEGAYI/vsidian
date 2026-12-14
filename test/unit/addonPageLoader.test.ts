@@ -7,6 +7,8 @@
 // 集成与浏览器套件（研究记录留证）。
 // 脚本/样式装载与时钟全部注入——DOM <script>/<link> 默认路径在真宿主
 // 与 Chromium 内验证（jsdom 不取资源，onload/onerror 不可靠）。
+import { execFileSync } from 'node:child_process'
+import path from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Compartment, EditorState, StateField, type Extension, type StateField as StateFieldType } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
@@ -320,7 +322,6 @@ describe('T02 生产装载器：装载与身份', () => {
 
 describe('T12 运行期故障上报：reportRuntimeFault（上报与回收分离）', () => {
   async function rendererFixture() {
-    const h = harness({ addonRenderers: installAddonRenderersBridge(() => {}) })
     const container = document.body.appendChild(document.createElement('div'))
     const subscriptions: number[] = []
     const sources = installRendererSources(message => {
@@ -330,6 +331,7 @@ describe('T12 运行期故障上报：reportRuntimeFault（上报与回收分离
         sources.receive({ kind: 'rendererSource.result', id: message.id, reqId: message.reqId, result: { status: 'allowed', data: '' } })
       } else if (message.kind === 'rendererSource.watch') subscriptions.push(message.watchId)
     })
+    const h = harness({ addonRenderers: installAddonRenderersBridge(() => {}), rendererSources: sources })
     let sdk!: VsidianAddonPageSdk
     registerFactory(h, value => { sdk = value })
     await h.handle.load(manifest())
@@ -1775,5 +1777,60 @@ describe('#553 设置页上下文面（settingsContext）：作用域与定位�
     facet!.onLocateTarget((target) => lateSeen.push(target))
     runtime.deliverLocateTarget(ADDON_ID, { kind: 'def', key: 'late' })
     expect(lateSeen).toEqual([])
+  })
+})
+
+describe('rendererSources 按需注入与 settings.js 打包隔离', () => {
+  it('省略 rendererSources 时 SDK renderers.references/execution 为 undefined；注入后正常暴露', async () => {
+    const hWithout = harness({ addonRenderers: installAddonRenderersBridge(() => {}) })
+    let sdkWithout: VsidianAddonPageSdk | undefined
+    registerFactory(hWithout, (sdk) => { sdkWithout = sdk })
+    await hWithout.handle.load(manifest())
+    expect(sdkWithout?.renderers?.references).toBeUndefined()
+    expect(sdkWithout?.renderers?.execution).toBeUndefined()
+    await hWithout.handle.disposeAll()
+
+    const sources = installRendererSources(() => {})
+    const hWith = harness({ addonRenderers: installAddonRenderersBridge(() => {}), rendererSources: sources })
+    let sdkWith: VsidianAddonPageSdk | undefined
+    registerFactory(hWith, (sdk) => { sdkWith = sdk })
+    await hWith.handle.load(manifest())
+    expect(typeof sdkWith?.renderers?.references?.read).toBe('function')
+    expect(typeof sdkWith?.renderers?.execution?.run).toBe('function')
+    await hWith.handle.disposeAll()
+  })
+
+  it('settingsMain.ts 内存打包产物零 @lezer/markdown、零 @lezer/common、零 rendererSources.ts', () => {
+    const repoRoot = path.resolve(__dirname, '../..')
+    // jsdom 的 Uint8Array 与 Node TextEncoder 跨 realm 会触发 esbuild 断言，
+    // 经真实 Node 子进程执行内存 esbuild 核实 metafile（不写盘）。
+    const script = `
+      import * as esbuild from 'esbuild'
+      const res = await esbuild.build({
+        entryPoints: ['src/webview/settingsMain.ts'],
+        outfile: 'out/webview/settings.js',
+        bundle: true,
+        platform: 'browser',
+        format: 'iife',
+        target: 'chrome118',
+        minify: true,
+        loader: { '.woff2': 'file', '.svg': 'file' },
+        assetNames: 'assets/[name]',
+        write: false,
+        metafile: true,
+        logLevel: 'silent',
+      })
+      const jsKey = Object.keys(res.metafile.outputs).find((k) => k.endsWith('.js'))
+      process.stdout.write(JSON.stringify(Object.keys(res.metafile.outputs[jsKey].inputs)))
+    `
+    const inputPaths = JSON.parse(
+      execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+      }),
+    ) as string[]
+    expect(inputPaths.filter((p) => p.includes('@lezer/markdown'))).toEqual([])
+    expect(inputPaths.filter((p) => p.includes('@lezer/common'))).toEqual([])
+    expect(inputPaths.filter((p) => p.endsWith('/rendererSources.ts') || p === 'src/webview/rendererSources.ts')).toEqual([])
   })
 })

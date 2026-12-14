@@ -14,6 +14,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { inspectChangelogArchiveAtRoot } from './archiveChangelog.mjs'
 
 export const SIZE_LIMITS = {
   // 解压总体积：#59 KaTeX 后基线约 1.05 MB，#60 加入 mermaid.js 独立产物
@@ -220,6 +221,7 @@ const FORBIDDEN_PATTERNS = [
   [/\.tsx?$/, 'TypeScript 源文件'],
   [/package-lock\.json$/, 'npm lockfile'],
   [/readme\.en\.md$/, '英文 README（仅 GitHub 展示）'],
+  [/^extension\/changelog-history\.md$/i, '历史变更归档（仅 GitHub 查阅，不随 VSIX 分发）'],
   [/\.vsix$/, 'VSIX 嵌套'],
   // 评审 C7：webview 目标 chrome118 只需 woff2——出现 woff/ttf 即字体
   // 裁剪失效（如 katex 升级改动 CSS src 格式使裁剪正则失配），体积闸
@@ -342,7 +344,7 @@ export function extractLatestChangelog(content, expectedVersion) {
   if (version !== expectedVersion) {
     throw new Error(`CHANGELOG 最新段落为 ${version}，与 package.json 的 ${expectedVersion} 不一致`)
   }
-  const bodyEnd = lines.findIndex((l, i) => i > start && /^## /.test(l))
+  const bodyEnd = lines.findIndex((l, i) => i > start && /^(?:## |<!-- (?:变更链接|历史版本归档入口))/.test(l))
   const body = lines.slice(start + 1, bodyEnd < 0 ? lines.length : bodyEnd).join('\n').trim()
   return { version, date, body: mergeSoftWraps(body) }
 }
@@ -483,6 +485,16 @@ function main() {
     return
   }
   console.log(`CHANGELOG ${notes.version}${notes.date ? `（${notes.date}）` : ''} 段落提取成功，${notes.body.length} 字符`)
+
+  const archiveCheck = inspectChangelogArchiveAtRoot(root)
+  if (!archiveCheck.ok) {
+    for (const msg of archiveCheck.errors) console.error(`CHANGELOG 归档检查失败：${msg}`)
+    for (const msg of archiveCheck.issues) console.error(`CHANGELOG 归档检查失败：${msg}`)
+    console.error('请先修复或运行 `npm run changelog:archive` 完成历史版本归档后再打包发布')
+    process.exitCode = 1
+    return
+  }
+  console.log(`CHANGELOG 归档检查通过（主日志 ${archiveCheck.kept.length} 版，历史归档 ${archiveCheck.historyReleases.length} 版）`)
 
   console.log('打包 VSIX（vsce --no-dependencies，含 vscode:prepublish 生产构建）…')
   // Windows 上 npx/gh 是 .cmd，必须经 shell；参数拼接为整条命令避免 DEP0190（args+shell 组合）

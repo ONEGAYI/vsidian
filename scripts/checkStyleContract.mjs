@@ -9,7 +9,8 @@
 //                                                       # git 不可用（CI 缓存）时注入
 //
 // 退出码：0 = 通过；1 = 存在失败（JSON 报告含全部失败明细，供 CI 必需检查与
-// 发布前复验直接消费）。全程无网络请求。
+// 发布前复验直接消费）。发布记录校验自动联合读取 CHANGELOG.md 与可选的
+// CHANGELOG-HISTORY.md。全程无网络请求。
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
