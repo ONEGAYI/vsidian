@@ -3,6 +3,7 @@
 // 重开重载，回显以宿主权威值为准）。语言包首帧从数据岛装配，locale.changed
 // 换包后视图重渲染常驻文本。
 import { PdfExportModalView } from './pdfExportModalView'
+import { loadStartupStyles } from './startupStyles'
 import { bootLocaleFromDocument, handleLocaleChangedMessage } from './localeBoot'
 import { installTooltipCard } from './tooltipCard'
 import { isHostToWebview } from '../shared/protocol'
@@ -22,10 +23,14 @@ const vscode = acquireVsCodeApi()
 const view = new PdfExportModalView({
   postMessage: (message) => vscode.postMessage(message),
 })
-view.mount(document.getElementById('app') ?? document.body)
-vscode.postMessage({ kind: 'pdfExportModal.get' })
+const mounted = loadStartupStyles().then(() => {
+  view.mount(document.getElementById('app') ?? document.body)
+  vscode.postMessage({ kind: 'pdfExportModal.get' })
+})
 
-window.addEventListener('message', (event) => {
+// 宿主可能在样式装载期间主动推送状态和预览，按到达顺序在挂载后处理。
+window.addEventListener('message', async (event) => {
+  await mounted
   if (isHostToWebview(event.data)) {
     if (event.data.kind === 'pdfExportModal.state') {
       view.applyState(event.data)
