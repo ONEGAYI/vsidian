@@ -165,6 +165,33 @@ test('CHANGELOG 提取：顶部常驻 Unreleased 段时跳过，取首个版本�
   assert.match(notes.body, /- B 功能/)
 })
 
+test('CHANGELOG 提取：仅剩单版本段落紧接归档入口与变更链接注释时不混入注释块', () => {
+  const content = [
+    '# Changelog',
+    '',
+    '## Unreleased - 开发中',
+    '',
+    '## 1.0.0 - 2026-12-14',
+    '',
+    '### 新增',
+    '',
+    '- 首个版本',
+    '',
+    '<!-- 历史版本归档入口 -->',
+    '更早版本的完整变更记录已归档至 [CHANGELOG-HISTORY.md](https://github.com/ONEGAYI/vsidian/blob/main/CHANGELOG-HISTORY.md)。',
+    '',
+    '<!-- 变更链接',
+    '1.0.0: https://github.com/ONEGAYI/vsidian/commits/v1.0.0',
+    '-->',
+  ].join('\n')
+  const notes = extractLatestChangelog(content, '1.0.0')
+  assert.equal(notes.version, '1.0.0')
+  assert.equal(notes.date, '2026-12-14')
+  assert.match(notes.body, /- 首个版本/)
+  assert.doesNotMatch(notes.body, /CHANGELOG-HISTORY\.md/)
+  assert.doesNotMatch(notes.body, /变更链接/)
+})
+
 test('CHANGELOG 提取：只有 Unreleased 段而无版本段落时报错', () => {
   const content = '# Changelog\n\n## Unreleased - 开发中\n\n- 开发中条目'
   assert.throws(() => extractLatestChangelog(content, '0.1.0'), /未找到/)
@@ -446,6 +473,8 @@ test('VSIX 检查：仓库管理与开发文件一律拒绝', () => {
     ['extension/vendor/obsidian-export/cli-ts/dist/index.js', '子模块'],
     ['extension/out/webview/main.js.map', 'sourcemap'],
     ['extension/README.en.md', '英文 README'],
+    ['extension/CHANGELOG-HISTORY.md', '历史变更归档'],
+    ['extension/changelog-history.md', '历史变更归档'],
     ['extension/scripts/release.mjs', '构建脚本'],
     ['extension/package-lock.json', 'lockfile'],
   ]) {

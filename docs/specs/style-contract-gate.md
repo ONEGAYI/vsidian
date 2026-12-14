@@ -38,6 +38,17 @@
 
 **后续维护**：发布记录 `releases` 与来源说明 `meta.provenance` 仍可按原流程追加，发布真实性继续由 CHANGELOG/tag 交叉校验。确需修订受保护字段时，先保留旧锚点和失败证据、说明变更依据，再显式更新检查器的 `STRUCTURED_BASELINE_ANCHOR` 并独立评审；检查器不接受候选基线自行指定新的结构锚点。
 
+### CHANGELOG 双文件联合校验（2026-12-14）
+
+**变更理由**：随版本累积，仓库根 `CHANGELOG.md` 已增长至 ~250 KiB 并直接随 VSIX 分发。经 `scripts/archiveChangelog.mjs` 按自动分级门槛（保留顶部说明、`## Unreleased - 开发中`、至少最近 10 个已发布版本、参考日起近 30 天内全部版本以及至少最近 2 个次版本）将较早版本段原文迁移至仓库根 `CHANGELOG-HISTORY.md`（不进 VSIX），检查器 `scripts/styleContractCheck.mjs` 同步扩展为联合读取 `CHANGELOG.md` 与可选的 `CHANGELOG-HISTORY.md`，将两文件视作同一逻辑发布史。
+
+**保护效果（零弱化既有历史不可变门禁）**：
+
+- **发布史连续性**：基线固化版本在两文件中均消失仍报 `changelog-release-missing`；任一文件中版本日期与基线固化快照不符仍报 `changelog-date-mismatch`。
+- **防重复新门禁（`changelog-duplicate-version`）**：同一版本同时出现在 `CHANGELOG.md` 与 `CHANGELOG-HISTORY.md`（或在单文件内重复出现）即失败，防止以一正一改的双份段落绕过校验。
+- **`changelog-section-mutated` 不可弱化**：对比 `git show <tag>:CHANGELOG.md`（若 tag 时点该版本已位于归档文件，兼容回退读取 `git show <tag>:CHANGELOG-HISTORY.md`）与候选双文件中对应版本的非空白字符流；即便版本段已搬迁至 `CHANGELOG-HISTORY.md`，改动任一非空白字符仍立即报 `changelog-section-mutated`。主 `CHANGELOG.md` 末尾归档入口通过 `<!-- 历史版本归档入口 -->` 注释分隔，保持最后一个保留版本段正文边界干净。
+- **基线与锚点零变动**：`test/style-contract/baseline-v0.4.0.json` 与 `STRUCTURED_BASELINE_ANCHOR` 保持原样，`npm run check:stylecontract:baseline` 复验语义不变。
+
 ## 远端保护配置实读（2026-09-27，只读）
 
 读取命令与原始 JSON 留存于 `logs/remote-branch-protection-2026-09-27.json` 与 `logs/remote-rules-2026-09-27.json`（logs/ 不入 git，本节为入库记录）：

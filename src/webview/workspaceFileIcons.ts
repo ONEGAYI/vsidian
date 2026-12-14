@@ -1,6 +1,11 @@
 import theme from '../../media/great-icons/theme.json'
 import type { WorkspaceFileEntry } from '../shared/protocol'
 
+export type FileIconId = keyof typeof theme.iconDefinitions
+
+const SVG_DATA_URI_PREFIX = 'data:image/svg+xml;charset=utf-8,'
+const dataUriCache = new Map<string, string>()
+
 const index = (entries: Record<string, string>) =>
   new Map(Object.entries(entries).map(([name, id]) => [name.toLowerCase(), id]))
 const names = index(theme.fileNames)
@@ -22,7 +27,26 @@ function fileIcon(name: string): string {
   return theme.file
 }
 
-export function paintFileIcon(image: HTMLImageElement, name: string, kind?: WorkspaceFileEntry['kind'], expanded = false): void {
+/**
+ * 将 theme.json 中的图标定义转为可直接赋给 <img src> 的 data URI。
+ * 原始 UTF-8 SVG 转义 %/#/<>/"/'/换行等特殊字符以兼容 Chromium/VS Code webview CSP `img-src data:`；
+ * PNG base64 Data URI 透传不变。
+ */
+export function iconDefinitionToDataUri(definition: string): string {
+  if (!definition.startsWith('<svg')) return definition
+  return SVG_DATA_URI_PREFIX + encodeURIComponent(definition).replace(/'/g, '%27')
+}
+
+export function resolveIconDataUri(id: string): string | undefined {
+  if (!Object.hasOwn(theme.iconDefinitions, id)) return undefined
+  const cached = dataUriCache.get(id)
+  if (cached !== undefined) return cached
+  const uri = iconDefinitionToDataUri(theme.iconDefinitions[id as FileIconId])
+  dataUriCache.set(id, uri)
+  return uri
+}
+
+export function resolveFileIconId(name: string, kind?: WorkspaceFileEntry['kind'], expanded = false): FileIconId {
   const lower = name.toLowerCase()
   const folder = expanded ? theme.folderExpanded : theme.folder
   let id: string
@@ -31,7 +55,12 @@ export function paintFileIcon(image: HTMLImageElement, name: string, kind?: Work
   else id = fileIcon(lower)
   // 上游 2.1.125 的 conf/config/configs 关联没有对应资源。
   if (!Object.hasOwn(theme.iconDefinitions, id)) id = kind === 'folder' ? folder : theme.file
+  return id as FileIconId
+}
+
+export function paintFileIcon(image: HTMLImageElement, name: string, kind?: WorkspaceFileEntry['kind'], expanded = false): void {
+  const id = resolveFileIconId(name, kind, expanded)
   if (image.dataset.icon === id) return
   image.dataset.icon = id
-  image.src = theme.iconDefinitions[id as keyof typeof theme.iconDefinitions]
+  image.src = resolveIconDataUri(id) ?? ''
 }

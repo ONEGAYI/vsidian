@@ -1,8 +1,11 @@
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
+import { domainToASCII } from 'node:url'
+import { parser as baseMarkdownParser, type BlockContext, type LeafBlock, type LeafBlockParser, type Line } from '@lezer/markdown'
+import { Parser as HtmlParser } from 'htmlparser2'
 import { t } from '../shared/i18n'
-import type { Env } from 'markdown-it'
-import { COMMIT_MARKDOWN_OPTIONS, type CommitDetails, type CommitPreview, type GraphCommit, type HistoryFile } from '../shared/sourceControl'
+import { normalizeReferenceLabel } from '../shared/wikilink'
+import type { CommitDetails, CommitPreview, GraphCommit, HistoryFile } from '../shared/sourceControl'
 
 // 内置 API v1 在 1.82.3 没有 refNames/skip。仅用内置扩展选定的 Git 做有界只读查询。
 // 只接受宿主解析好的对象 ID，分支名、文件名和消息均不拼入命令行。
@@ -49,6 +52,448 @@ export async function readIndexVersions(binary: string, cwd: string) {
   return versions
 }
 
+type ReferenceMap = Record<string, { href: string; title: string }>
+
+const BAD_PROTO_RE = /^(?:vbscript|javascript|file|data):/
+const GOOD_DATA_RE = /^data:image\/(?:gif|png|jpeg|webp);/
+const UNESCAPE_ALL_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])|&([a-z#][a-z0-9]{1,31});/gi
+const DIGITAL_ENTITY_RE = /^#(?:x([a-f0-9]{1,8})|([0-9]{1,8}))$/i
+const SETEXT_UNDERLINE_RE = /^(?:=+|-+)[ \t]*$/
+const DEFAULT_URL_SAFE = new Set(Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789;/?:@&=+$,-_.!~*'()#"))
+
+function isAsciiSpace(code: number): boolean {
+  return code === 9 || code === 32
+}
+
+function isValidEntityCode(code: number): boolean {
+  if (code >= 0xD800 && code <= 0xDFFF) return false
+  if (code >= 0xFDD0 && code <= 0xFDEF) return false
+  if ((code & 0xFFFF) === 0xFFFF || (code & 0xFFFF) === 0xFFFE) return false
+  if (code >= 0x00 && code <= 0x08) return false
+  if (code === 0x0B) return false
+  if (code >= 0x0E && code <= 0x1F) return false
+  if (code >= 0x7F && code <= 0x9F) return false
+  if (code > 0x10FFFF) return false
+  return true
+}
+
+/** 复用宿主已打包的 htmlparser2 严格按 HTML5 属性语义解码带分号命名实体（与 markdown-it decodeHTMLStrict 等价）。 */
+function decodeStrictHtmlEntity(match: string): string {
+  let out = match
+  const parser = new HtmlParser({
+    onattribute(name, value) {
+      if (name === 'x') out = value
+    },
+  }, { decodeEntities: true })
+  parser.write(`<a x="${match}">`)
+  parser.end()
+  return out
+}
+
+function unescapeMarkdown(str: string): string {
+  if (!str.includes('\\') && !str.includes('&')) return str
+  return str.replace(UNESCAPE_ALL_RE, (match, escaped?: string, entity?: string) => {
+    if (escaped) return escaped
+    if (entity && entity.charCodeAt(0) === 35 /* '#' */) {
+      const m = DIGITAL_ENTITY_RE.exec(entity)
+      if (!m) return match
+      const code = m[1] !== undefined ? parseInt(m[1], 16) : parseInt(m[2], 10)
+      return isValidEntityCode(code) ? String.fromCodePoint(code) : match
+    }
+    return decodeStrictHtmlEntity(match)
+  })
+}
+
+function encodeUrlPart(str: string): string {
+  let out = ''
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i)
+    if (code === 0x25 /* '%' */ && i + 2 < str.length && /^[0-9a-f]{2}$/i.test(str.slice(i + 1, i + 3))) {
+      out += str.slice(i, i + 3)
+      i += 2
+      continue
+    }
+    if (code < 128) {
+      const ch = str[i]
+      out += DEFAULT_URL_SAFE.has(ch) ? ch : '%' + code.toString(16).toUpperCase().padStart(2, '0')
+      continue
+    }
+    if (code >= 0xD800 && code <= 0xDFFF) {
+      if (code <= 0xDBFF && i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1)
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+          out += encodeURIComponent(str[i] + str[i + 1])
+          i++
+          continue
+        }
+      }
+      out += '%EF%BF%BD'
+      continue
+    }
+    out += encodeURIComponent(str[i])
+  }
+  return out
+}
+
+function normalizeLinkUrl(raw: string): string {
+  const trimmed = raw.trim()
+  const authMatch = /^((?:https?:)?\/\/)([^/?#]*)(.*)$/.exec(trimmed)
+  if (authMatch) {
+    const [, prefix, authority, rest] = authMatch
+    const at = authority.lastIndexOf('@')
+    const userinfo = at >= 0 ? encodeUrlPart(authority.slice(0, at)) + '@' : ''
+    const hostPort = at >= 0 ? authority.slice(at + 1) : authority
+    let formattedHost: string
+    if (hostPort.startsWith('[')) {
+      const close = hostPort.indexOf(']')
+      if (close > 0) {
+        const ipv6 = encodeUrlPart(hostPort.slice(1, close))
+        const after = hostPort.slice(close + 1)
+        const portMatch = /^(:[0-9]*)$/.exec(after)
+        formattedHost = `[${ipv6}]${portMatch ? portMatch[1] : encodeUrlPart(after)}`
+      } else {
+        formattedHost = encodeUrlPart(hostPort)
+      }
+    } else {
+      const portMatch = /:([0-9]*)$/.exec(hostPort)
+      const rawHost = portMatch ? hostPort.slice(0, -portMatch[0].length) : hostPort
+      const port = portMatch ? portMatch[0] : ''
+      const ascii = rawHost ? (domainToASCII(rawHost) || rawHost) : ''
+      formattedHost = encodeUrlPart(ascii) + port
+    }
+    return prefix + userinfo + formattedHost + encodeUrlPart(rest)
+  }
+  const mailtoMatch = /^(mailto:)([^/?#]*@)([^/?#]+)(.*)$/.exec(trimmed)
+  if (mailtoMatch) {
+    const [, prefix, userAt, rawHost, rest] = mailtoMatch
+    const ascii = domainToASCII(rawHost) || rawHost
+    return prefix + encodeUrlPart(userAt.slice(0, -1)) + '@' + encodeUrlPart(ascii) + encodeUrlPart(rest)
+  }
+  return encodeUrlPart(trimmed)
+}
+
+function validateLinkUrl(url: string): boolean {
+  const str = url.trim().toLowerCase()
+  return BAD_PROTO_RE.test(str) ? GOOD_DATA_RE.test(str) : true
+}
+
+function parseLinkDestination(str: string, start: number, max: number): { ok: boolean; pos: number; str: string } {
+  let pos = start
+  if (pos >= max) return { ok: false, pos: 0, str: '' }
+  if (str.charCodeAt(pos) === 60 /* '<' */) {
+    pos++
+    while (pos < max) {
+      const code = str.charCodeAt(pos)
+      if (code === 10 || code === 60) return { ok: false, pos: 0, str: '' }
+      if (code === 62 /* '>' */) {
+        return { ok: true, pos: pos + 1, str: unescapeMarkdown(str.slice(start + 1, pos)) }
+      }
+      if (code === 92 && pos + 1 < max) {
+        pos += 2
+        continue
+      }
+      pos++
+    }
+    return { ok: false, pos: 0, str: '' }
+  }
+  let level = 0
+  while (pos < max) {
+    const code = str.charCodeAt(pos)
+    if (code === 32 || code < 0x20 || code === 0x7f) break
+    if (code === 92 && pos + 1 < max) {
+      if (str.charCodeAt(pos + 1) === 32) break
+      pos += 2
+      continue
+    }
+    if (code === 40 /* '(' */) {
+      level++
+      if (level > 32) return { ok: false, pos: 0, str: '' }
+    } else if (code === 41 /* ')' */) {
+      if (level === 0) break
+      level--
+    }
+    pos++
+  }
+  if (pos === start || level !== 0) return { ok: false, pos: 0, str: '' }
+  return { ok: true, pos, str: unescapeMarkdown(str.slice(start, pos)) }
+}
+
+function parseLinkTitle(str: string, start: number, max: number): { ok: boolean; canContinue: boolean; pos: number; str: string } {
+  if (start >= max) return { ok: false, canContinue: false, pos: 0, str: '' }
+  let marker = str.charCodeAt(start)
+  if (marker !== 34 && marker !== 39 && marker !== 40) return { ok: false, canContinue: false, pos: 0, str: '' }
+  if (marker === 40) marker = 41
+  let pos = start + 1
+  while (pos < max) {
+    const code = str.charCodeAt(pos)
+    if (code === marker) {
+      return { ok: true, canContinue: false, pos: pos + 1, str: unescapeMarkdown(str.slice(start + 1, pos)) }
+    }
+    if (code === 40 && marker === 41) return { ok: false, canContinue: false, pos: 0, str: '' }
+    if (code === 92 && pos + 1 < max) pos++
+    pos++
+  }
+  return { ok: false, canContinue: true, pos, str: '' }
+}
+
+interface ParsedReference {
+  label: string
+  href: string
+  title: string
+  endLine: number
+}
+
+type ReferenceEvalResult =
+  | { state: 'failed' }
+  | { state: 'need-more'; fallback?: ParsedReference }
+  | ({ state: 'complete' | 'complete-or-more' } & ParsedReference)
+
+function evalReferenceLines(lines: readonly string[]): ReferenceEvalResult {
+  const str = lines.join('\n')
+  const max = str.length
+  const lineEndOffsets: number[] = []
+  for (let i = 0, acc = 0; i < lines.length; i++) {
+    acc += lines[i].length
+    lineEndOffsets.push(acc)
+    acc += 1
+  }
+  const lineIndexAt = (offset: number): number => {
+    for (let i = 0; i < lineEndOffsets.length; i++) {
+      if (offset <= lineEndOffsets[i]) return i
+    }
+    return lineEndOffsets.length - 1
+  }
+
+  let pos = 1
+  let labelEnd = -1
+  for (; pos < max; pos++) {
+    const ch = str.charCodeAt(pos)
+    if (ch === 91 /* '[' */) return { state: 'failed' }
+    if (ch === 93 /* ']' */) {
+      labelEnd = pos
+      break
+    }
+    if (ch === 92 /* '\\' */) pos++
+  }
+  if (labelEnd < 0) return { state: 'need-more' }
+  if (labelEnd + 1 >= max || str.charCodeAt(labelEnd + 1) !== 58 /* ':' */) return { state: 'failed' }
+
+  const label = normalizeReferenceLabel(str.slice(1, labelEnd))
+  if (!label) return { state: 'failed' }
+
+  pos = labelEnd + 2
+  let sawNewlineAfterColon = false
+  while (pos < max) {
+    const ch = str.charCodeAt(pos)
+    if (ch === 10) {
+      if (sawNewlineAfterColon) return { state: 'failed' }
+      sawNewlineAfterColon = true
+      pos++
+    } else if (isAsciiSpace(ch)) {
+      pos++
+    } else {
+      break
+    }
+  }
+  if (pos >= max) return { state: 'need-more' }
+
+  const dest = parseLinkDestination(str, pos, max)
+  if (!dest.ok) return { state: 'failed' }
+  const href = normalizeLinkUrl(dest.str)
+  if (!validateLinkUrl(href)) return { state: 'failed' }
+
+  pos = dest.pos
+  const destEndLine = lineIndexAt(pos) + 1
+  const destLineEnd = lineEndOffsets[destEndLine - 1]
+  let wsPos = pos
+  let sawSpaceOrNewline = false
+  while (wsPos < max) {
+    const ch = str.charCodeAt(wsPos)
+    if (ch === 10 || isAsciiSpace(ch)) {
+      sawSpaceOrNewline = true
+      wsPos++
+    } else {
+      break
+    }
+  }
+
+  if (wsPos >= max) {
+    return { state: 'complete-or-more', label, href, title: '', endLine: destEndLine }
+  }
+
+  const sameLineAsDest = wsPos < destLineEnd
+  if (!sawSpaceOrNewline) return { state: 'failed' }
+
+  const titleRes = parseLinkTitle(str, wsPos, max)
+  if (titleRes.canContinue) {
+    return {
+      state: 'need-more',
+      fallback: sameLineAsDest ? undefined : { label, href, title: '', endLine: destEndLine },
+    }
+  }
+  if (titleRes.ok) {
+    const titleEndLine = lineIndexAt(titleRes.pos) + 1
+    const titleLineEnd = lineEndOffsets[titleEndLine - 1]
+    let p = titleRes.pos
+    while (p < titleLineEnd && isAsciiSpace(str.charCodeAt(p))) p++
+    if (p === titleLineEnd) {
+      return { state: 'complete', label, href, title: titleRes.str, endLine: titleEndLine }
+    }
+    if (sameLineAsDest) return { state: 'failed' }
+    return { state: 'complete', label, href, title: '', endLine: destEndLine }
+  }
+
+  if (sameLineAsDest) return { state: 'failed' }
+  return { state: 'complete', label, href, title: '', endLine: destEndLine }
+}
+
+let activeReferenceSink: ReferenceMap | null = null
+
+function recordReference(label: string, href: string, title: string): void {
+  if (activeReferenceSink && !Object.prototype.hasOwnProperty.call(activeReferenceSink, label)) {
+    activeReferenceSink[label] = { href, title }
+  }
+}
+
+class CommitLinkReferenceParser implements LeafBlockParser {
+  private readonly lines: string[]
+  private failed = false
+  private fallbackOnly: { label: string; href: string; title: string } | null = null
+  private result: ReferenceEvalResult
+
+  constructor(leaf: LeafBlock) {
+    this.lines = [leaf.content]
+    this.result = evalReferenceLines(this.lines)
+    if (this.result.state === 'failed') this.failed = true
+  }
+
+  isAbsorbingMultiline(): boolean {
+    return !this.failed && !this.fallbackOnly && this.result.state === 'need-more'
+  }
+
+  flushFallback(): void {
+    if (!this.fallbackOnly) return
+    recordReference(this.fallbackOnly.label, this.fallbackOnly.href, this.fallbackOnly.title)
+    this.fallbackOnly = null
+    this.failed = true
+  }
+
+  nextLine(cx: BlockContext, line: Line, leaf: LeafBlock): boolean {
+    if (this.failed || this.fallbackOnly) return false
+    if (this.result.state === 'complete' && this.result.endLine === this.lines.length) {
+      recordReference(this.result.label, this.result.href, this.result.title)
+      cx.addLeafElement(leaf, cx.elt('LinkReference', leaf.start, leaf.start + leaf.content.length))
+      return true
+    }
+    const prev = this.result
+    const prevLen = this.lines.length
+    this.lines.push(line.text.slice(line.pos))
+    const next = evalReferenceLines(this.lines)
+    this.result = next
+    if (next.state === 'failed') {
+      if (prev.state === 'complete-or-more' || prev.state === 'complete') {
+        recordReference(prev.label, prev.href, prev.title)
+        cx.addLeafElement(leaf, cx.elt('LinkReference', leaf.start, leaf.start + leaf.content.length))
+        return true
+      }
+      this.failed = true
+      return false
+    }
+    if (next.state === 'complete') {
+      if (next.endLine === prevLen) {
+        recordReference(next.label, next.href, next.title)
+        cx.addLeafElement(leaf, cx.elt('LinkReference', leaf.start, leaf.start + leaf.content.length))
+        return true
+      }
+      if (next.endLine < prevLen) {
+        this.fallbackOnly = { label: next.label, href: next.href, title: next.title }
+        return false
+      }
+    }
+    return false
+  }
+
+  finish(cx: BlockContext, leaf: LeafBlock): boolean {
+    if (this.failed) return false
+    if (this.fallbackOnly) {
+      this.flushFallback()
+      return false
+    }
+    const r = this.result
+    if (r.state === 'complete' || r.state === 'complete-or-more') {
+      recordReference(r.label, r.href, r.title)
+      cx.addLeafElement(leaf, cx.elt('LinkReference', leaf.start, leaf.start + leaf.content.length))
+      return true
+    }
+    if (r.state === 'need-more' && r.fallback) {
+      recordReference(r.fallback.label, r.fallback.href, r.fallback.title)
+      return false
+    }
+    return false
+  }
+}
+
+/** 配合 CommitLinkReferenceParser 的 Setext 下划线观测器：不截胡未闭合的多行标题，且落盘已回退的引用定义。 */
+class CommitSetextHeadingParser implements LeafBlockParser {
+  private readonly refParser: CommitLinkReferenceParser | undefined
+
+  constructor(leaf: LeafBlock) {
+    this.refParser = leaf.parsers.find((p): p is CommitLinkReferenceParser => p instanceof CommitLinkReferenceParser)
+  }
+
+  nextLine(cx: BlockContext, line: Line, leaf: LeafBlock): boolean {
+    if (this.refParser?.isAbsorbingMultiline()) return false
+    if (line.indent >= line.baseIndent + 4) return false
+    if (cx.parentType().name === 'Blockquote' && line.markers.length === 0) return false
+    const rest = line.text.slice(line.pos)
+    if (!SETEXT_UNDERLINE_RE.test(rest)) return false
+    this.refParser?.flushFallback()
+    const nodeType = rest.charCodeAt(0) === 61 /* '=' */ ? 'SetextHeading1' : 'SetextHeading2'
+    cx.nextLine()
+    cx.addLeafElement(leaf, cx.elt(nodeType, leaf.start, cx.prevLineEnd()))
+    return true
+  }
+
+  finish(): boolean {
+    return false
+  }
+}
+
+const commitReferenceParser = baseMarkdownParser.configure({
+  remove: ['LinkReference', 'SetextHeading'],
+  parseBlock: [
+    {
+      name: 'LinkReference',
+      leaf(_cx, leaf) {
+        return leaf.content.charCodeAt(0) === 91 /* '[' */ ? new CommitLinkReferenceParser(leaf) : null
+      },
+    },
+    {
+      name: 'SetextHeading',
+      leaf(_cx, leaf) {
+        return new CommitSetextHeadingParser(leaf)
+      },
+    },
+  ],
+})
+
+/**
+ * 提取提交消息中的 Markdown 链接引用定义（CommonMark §4.7，保留围栏/缩进代码、
+ * 引用块与列表上下文，并与 webview 侧 markdown-it 行为等价），避免宿主包引入 markdown-it。
+ */
+export function extractCommitReferenceDefinitions(message: string): ReferenceMap | undefined {
+  if (!message.includes(']:')) return undefined
+  const src = message.replace(/\r\n?/g, '\n').replace(/\0/g, '\uFFFD')
+  const refs: ReferenceMap = {}
+  activeReferenceSink = refs
+  try {
+    commitReferenceParser.parse(src)
+  } finally {
+    activeReferenceSink = null
+  }
+  return Object.keys(refs).length ? refs : undefined
+}
+
 /** %s 没有正文中的引用定义。只对疑似引用式链接的摘要按页补查一次，不把整篇消息留在图表快照。 */
 async function readSummaryReferences(source: HistorySource, commits: GraphCommit[]) {
   const candidates = new Map<string, GraphCommit>()
@@ -58,16 +503,13 @@ async function readSummaryReferences(source: HistorySource, commits: GraphCommit
   if (!candidates.size) return
   const fields = (await run(source, ['show', '-s', '--no-show-signature', '--no-color', '-z',
     '--format=%H%x00%B', ...candidates.keys(), '--'])).split('\0')
-  const { default: MarkdownIt } = await import('markdown-it')
-  const md = new MarkdownIt(COMMIT_MARKDOWN_OPTIONS)
   for (let i = 0; i + 1 < fields.length; i += 2) {
     const commit = candidates.get(fields[i])
     const message = fields[i + 1]
     if (!commit || !message.includes(']:')) continue
     // 必须保留引用块和列表等上下文，才能让多行定义和重名优先级与详情一致。
-    const env: Env = {}
-    md.parse(message, env)
-    if (env.references) commit.referenceDefinitions = env.references
+    const refs = extractCommitReferenceDefinitions(message)
+    if (refs) commit.referenceDefinitions = refs
   }
 }
 

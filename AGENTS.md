@@ -36,15 +36,16 @@ VSCode 扩展：在 VSCode 中提供类 Obsidian 的 Markdown 编辑体验。
 ```
 <!-- file-tree:tree:begin 由脚本渲染，禁止手改 -->
 vsidian/
-├── .agents/…           # agent 技能与本地配置
-├── .github/…           # GitHub 平台配置
-├── .vscode/…           # VSCode 工作区配置
-├── AGENTS.md           # 项目级 agent 规则单一事实源
-├── CHANGELOG-API.md    # 附加组件 API 变更日志
-├── CHANGELOG.md        # 面向用户的版本变更日志
-├── CODING_STANDARDS.md # 代码评审与编码标准
-├── CONTEXT.md          # 领域总览与核心术语入口
-├── docs/               # 项目文档根
+├── .agents/…            # agent 技能与本地配置
+├── .github/…            # GitHub 平台配置
+├── .vscode/…            # VSCode 工作区配置
+├── AGENTS.md            # 项目级 agent 规则单一事实源
+├── CHANGELOG-API.md     # 附加组件 API 变更日志
+├── CHANGELOG-HISTORY.md # 归档的历史版本变更日志
+├── CHANGELOG.md         # 面向用户的版本变更日志
+├── CODING_STANDARDS.md  # 代码评审与编码标准
+├── CONTEXT.md           # 领域总览与核心术语入口
+├── docs/                # 项目文档根
 │   ├── addons/…    # 附加组件开发者文档
 │   ├── adr/…       # 架构决策记录
 │   ├── agents/     # agent 操作约定
@@ -60,18 +61,18 @@ vsidian/
 │       ├── perf.md  # 性能实测归档视图
 │       ├── specs.md # 产品与实施规格视图：全量展开
 │       └── src.md   # 源码结构视图：三端全量展开
-├── media/…             # 随扩展打包的静态资源
-├── package.json        # 扩展清单与锁定依赖
-├── README.md           # 项目门面说明
-├── scripts/…           # 仓库工具脚本目录
-├── src/                # 扩展源码
+├── media/…              # 随扩展打包的静态资源
+├── package.json         # 扩展清单与锁定依赖
+├── README.md            # 项目门面说明
+├── scripts/…            # 仓库工具脚本目录
+├── src/                 # 扩展源码
 │   ├── extension.ts  # 扩展激活入口
 │   ├── host/…        # 宿主端实现
 │   ├── pdfExecutor/… # PDF 本机执行端扩展
 │   ├── shared/…      # 两端共享纯逻辑
 │   └── webview/…     # webview 端实现
-├── test/…              # 测试根
-└── vendor/             # 外部引擎子模块
+├── test/…               # 测试根
+└── vendor/              # 外部引擎子模块
 <!-- file-tree:tree:end -->
 ```
 

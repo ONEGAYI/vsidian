@@ -9,8 +9,9 @@
 //     保证设置页离线可查、内容与安装版本配套）
 //   media/style-reference/style-reference.json
 //     契约 JSON（#145，AI 可读材料，随 VSIX 分发）：结构化全量清单
-//     （meta 自描述 + 类目定义表 + 条目全字段 + Obsidian 变量别名表）；
-//     设置页「样式参考」按需读取中文基准与「导出 JSON」均复用此文件字节
+//     （meta 自描述 + 类目定义表 + 条目全字段 + Obsidian 变量别名表），
+//     随包为紧凑单行 JSON 以缩减 VSIX 体积；设置页「样式参考」按需读取
+//     中文基准，宿主「导出 JSON」落盘时再格式化为 2 空格缩进提高可读性
 //   media/style-reference/style-reference-en.json
 //     设置页「样式参考」英文覆盖按需数据（压缩 JSON，仅英文 UI 按需读取，
 //     避免 650 KB 数据模块静态打进 settings.js）
@@ -226,7 +227,7 @@ export function resolveGuideGeneratedAt(changelogMd, version) {
   return sections[0][2]
 }
 
-/** 生成契约 JSON（#145：AI 可读的结构化全量清单，与 VSIX 内资产同字节） */
+/** 生成契约 JSON（#145：AI 可读的结构化全量清单，紧凑单行随 VSIX 分发） */
 export function buildStyleReferenceJson(data) {
   const { entries, categories, variableAliases, version, generatedAt } = data
   const counts = new Map()
@@ -284,7 +285,7 @@ export function buildStyleReferenceJson(data) {
     variableAliases,
     entries,
   }
-  return `${JSON.stringify(doc, null, 2)}\n`
+  return `${JSON.stringify(doc)}\n`
 }
 
 /** 生成设置页按需读取的英文覆盖 JSON（压缩单行，仅英文 UI 请求时由宿主读取，

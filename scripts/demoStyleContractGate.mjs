@@ -20,7 +20,7 @@
 // 的 buildSimTree/deleteEntry（#134 纯逻辑负向测试）——本脚本的差异是走
 // 真实 CLI 退出码而非进程内函数调用，对应 CI job 的实际执行形态。
 import { spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -35,7 +35,9 @@ function simTreeFiles() {
   const extra = [
     'package.json',
     'CHANGELOG.md',
+    ...(existsSync(path.join(REPO_ROOT, 'CHANGELOG-HISTORY.md')) ? ['CHANGELOG-HISTORY.md'] : []),
     'src/shared/chromeContract.ts',
+    'src/shared/styleContractEn.ts',
     'src/webview/styleGuideData.ts',
     'media/style-reference/style-reference.html',
   ]

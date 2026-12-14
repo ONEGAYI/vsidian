@@ -12,6 +12,10 @@ import { fileURLToPath } from 'node:url'
 
 import {
   parseChangelogReleases,
+  parseCombinedChangelogReleases,
+  readCandidateChangelogs,
+  readTagChangelogs,
+  assembleTrustedReleases,
   parseSelectorMapRows,
   normalizeRowKey,
   compareSemver,
@@ -78,11 +82,137 @@ test('parseChangelogReleases：日期格式非法时失败（不静默通过）'
   assert.throws(() => parseChangelogReleases(md), /0\.2\.0/)
 })
 
-test('真实 CHANGELOG 解析结果与基线固化快照一致', () => {
-  const md = readFileSync(path.join(REPO_ROOT, 'CHANGELOG.md'), 'utf8')
-  const releases = parseChangelogReleases(md)
+test('真实 CHANGELOG（含可选 CHANGELOG-HISTORY.md 联合解析）与基线固化快照一致', () => {
+  const { primary, history } = readCandidateChangelogs(REPO_ROOT)
+  const { releases, duplicates } = parseCombinedChangelogReleases(primary, history)
+  assert.deepEqual(duplicates, [], '主日志与历史归档不得存在重复版本')
   for (const [version, snap] of Object.entries(BASELINE.releases)) {
     assert.equal(releases[version]?.date, snap.date, `${version} 的 CHANGELOG 日期应与基线固化快照一致`)
+  }
+})
+
+test('parseCombinedChangelogReleases：双文件联合解析并拦截跨文件/单文件重复版本', () => {
+  const primary = [
+    '# Changelog',
+    '',
+    '## Unreleased - 开发中',
+    '',
+    '## 0.4.0 - 2026-09-27',
+    '',
+    '- 0.4.0 正文',
+    '',
+    '## 0.3.0 - 2026-09-26',
+    '',
+    '- 0.3.0 正文',
+  ].join('\n')
+  const history = [
+    '# Changelog History',
+    '',
+    '## 0.2.0 - 2026-09-26',
+    '',
+    '- 0.2.0 正文',
+    '',
+    '## 0.1.0 - 2026-09-25',
+    '',
+    '- 0.1.0 正文',
+  ].join('\n')
+  const ok = parseCombinedChangelogReleases(primary, history)
+  assert.deepEqual(ok.duplicates, [])
+  assert.deepEqual(Object.keys(ok.releases).sort(compareSemver), ['0.1.0', '0.2.0', '0.3.0', '0.4.0'])
+  assert.equal(ok.primaryCount, 2)
+  assert.equal(ok.historyCount, 2)
+
+  // 跨文件重复 0.3.0
+  const crossDup = parseCombinedChangelogReleases(primary, `## 0.3.0 - 2026-09-26\n\n- 重复\n\n${history}`)
+  assert.ok(crossDup.duplicates.some((d) => d.version === '0.3.0' && d.files.includes('CHANGELOG.md') && d.files.includes('CHANGELOG-HISTORY.md')))
+
+  // 单文件内部重复 0.2.0
+  const intraDup = parseCombinedChangelogReleases(primary, `${history}\n\n## 0.2.0 - 2026-09-26\n\n- 再来一遍`)
+  assert.ok(intraDup.duplicates.some((d) => d.version === '0.2.0'))
+})
+
+test('assembleTrustedReleases：双文件联合校验覆盖归档通过、归档篡改、跨文件重复、删除归档与 tag 时点已归档回退', () => {
+  const miniBaseline = {
+    meta: { baselineVersion: '0.2.0', sourceSha: '75c3df79074bdeaec0f02a38d40124f0cd66f857' },
+    releases: {
+      '0.2.0': { date: '2026-09-26', tag: 'v0.2.0', sha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+      '0.1.0': { date: '2026-09-25', tag: 'v0.1.0', sha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' },
+    },
+  }
+  const gitTags = {
+    'v0.2.0': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    'v0.1.0': 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+  }
+  const snapV020 = '# Changelog\n\n## 0.2.0 - 2026-09-26\n\n- 初始 0.2.0 特性\n\n## 0.1.0 - 2026-09-25\n\n- 首个公开版本\n'
+  const snapV010 = '# Changelog\n\n## 0.1.0 - 2026-09-25\n\n- 首个公开版本\n'
+
+  const primary = [
+    '# Changelog',
+    '',
+    '## Unreleased - 开发中',
+    '',
+    '## 0.2.0 - 2026-09-26',
+    '',
+    '- 初始 0.2.0 特性',
+    '',
+    '<!-- 历史版本归档入口 -->',
+    '更早版本的完整变更记录已归档至 [CHANGELOG-HISTORY.md](https://github.com/ONEGAYI/vsidian/blob/main/CHANGELOG-HISTORY.md)。',
+  ].join('\n')
+  const history = '# Changelog History\n\n## 0.1.0 - 2026-09-25\n\n- 首个公开版本\n'
+
+  // 1) 正向：0.1.0 原样搬入 CHANGELOG-HISTORY.md，对比 tag 快照零失败
+  const ok = assembleTrustedReleases(miniBaseline, primary, gitTags, { 'v0.2.0': snapV020, 'v0.1.0': snapV010 }, history)
+  assert.deepEqual(ok.failures, [], JSON.stringify(ok.failures))
+  assert.equal(ok.trusted['0.1.0']?.date, '2026-09-25')
+
+  // 2) 正向：tag 时点该版本已位于 CHANGELOG-HISTORY.md（双文件快照回退）
+  const tagArchivedSnap = { primary: '# Changelog\n\n## 0.3.0 - 2026-10-01\n\n- 0.3.0\n', history }
+  const okFallback = assembleTrustedReleases(miniBaseline, primary, gitTags, { 'v0.2.0': snapV020, 'v0.1.0': tagArchivedSnap }, history)
+  assert.deepEqual(okFallback.failures, [], JSON.stringify(okFallback.failures))
+
+  // 3) 负向：搬入 CHANGELOG-HISTORY.md 后哪怕仅改动一个非空白字符也报 changelog-section-mutated
+  const mutatedHistory = history.replace('首个公开版本', '首个正式版本')
+  const mutated = assembleTrustedReleases(miniBaseline, primary, gitTags, { 'v0.2.0': snapV020, 'v0.1.0': snapV010 }, mutatedHistory)
+  assert.ok(mutated.failures.some((f) => f.code === 'changelog-section-mutated' && f.entry === '0.1.0'), JSON.stringify(failureCodes(mutated.failures)))
+
+  // 4) 负向：同一版本同时出现在两文件中报 changelog-duplicate-version
+  const dupPrimary = `${primary}\n\n## 0.1.0 - 2026-09-25\n\n- 首个公开版本\n`
+  const dup = assembleTrustedReleases(miniBaseline, dupPrimary, gitTags, { 'v0.2.0': snapV020, 'v0.1.0': snapV010 }, history)
+  assert.ok(dup.failures.some((f) => f.code === 'changelog-duplicate-version' && f.entry === '0.1.0'), JSON.stringify(failureCodes(dup.failures)))
+
+  // 5) 负向：从归档文件删除基线固化版本（两文件均消失）报 changelog-release-missing
+  const missing = assembleTrustedReleases(miniBaseline, primary, gitTags, { 'v0.2.0': snapV020, 'v0.1.0': snapV010 }, '# Changelog History\n')
+  assert.ok(missing.failures.some((f) => f.code === 'changelog-release-missing' && f.entry === '0.1.0'), JSON.stringify(failureCodes(missing.failures)))
+
+  // 6) 负向：篡改归档文件日期报 changelog-date-mismatch
+  const wrongDateHistory = history.replace('2026-09-25', '2026-08-01')
+  const wrongDate = assembleTrustedReleases(miniBaseline, primary, gitTags, { 'v0.2.0': snapV020, 'v0.1.0': snapV010 }, wrongDateHistory)
+  assert.ok(wrongDate.failures.some((f) => f.code === 'changelog-date-mismatch' && f.entry === '0.1.0'), JSON.stringify(failureCodes(wrongDate.failures)))
+})
+
+test('readTagChangelogs：真实临时仓库按 tag 读取 CHANGELOG.md 与可选 CHANGELOG-HISTORY.md', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-tag-cl-'))
+  try {
+    const git = (args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    git(['init', '--quiet'])
+    writeFileSync(path.join(dir, 'CHANGELOG.md'), '# Changelog\n\n## 0.1.0 - 2026-09-25\n\n- init\n')
+    git(['add', '.'])
+    git(['-c', 'user.email=t@t.local', '-c', 'user.name=t', 'commit', '--quiet', '-m', 'v0.1.0'])
+    git(['tag', 'v0.1.0'])
+
+    writeFileSync(path.join(dir, 'CHANGELOG.md'), '# Changelog\n\n## 0.2.0 - 2026-10-01\n\n- next\n')
+    writeFileSync(path.join(dir, 'CHANGELOG-HISTORY.md'), '# Changelog History\n\n## 0.1.0 - 2026-09-25\n\n- init\n')
+    git(['add', '.'])
+    git(['-c', 'user.email=t@t.local', '-c', 'user.name=t', 'commit', '--quiet', '-m', 'v0.2.0'])
+    git(['tag', 'v0.2.0'])
+
+    const s1 = readTagChangelogs(dir, 'v0.1.0')
+    assert.ok(s1 && s1.primary.includes('0.1.0') && s1.history === null)
+    const s2 = readTagChangelogs(dir, 'v0.2.0')
+    assert.ok(s2 && s2.primary.includes('0.2.0') && s2.history.includes('0.1.0'))
+    assert.equal(readTagChangelogs(dir, 'v9.9.9'), null)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 
@@ -604,6 +734,7 @@ async function buildSimTree(transforms = []) {
   const files = [
     'package.json',
     'CHANGELOG.md',
+    ...(existsSync(path.join(REPO_ROOT, 'CHANGELOG-HISTORY.md')) ? ['CHANGELOG-HISTORY.md'] : []),
     'src/shared/styleContract.ts',
     'src/shared/obsidianAlias.ts',
     // #133 起 styleContract.ts 转发导出 chromeContract 的探针表——sim 树
@@ -753,9 +884,26 @@ test('负向 d：候选把 direct 降级 semantic（收回原名承诺）→ sup
   }
 })
 
+/** 对包含指定版本标题的 CHANGELOG 文件（主日志或历史归档）施加改写 */
+function rewriteChangelogWithVersion(version, fn) {
+  return (sim) => {
+    const marker = `## ${version} - `
+    for (const rel of ['CHANGELOG.md', 'CHANGELOG-HISTORY.md']) {
+      const file = path.join(sim, rel)
+      if (!existsSync(file)) continue
+      const text = readFileSync(file, 'utf8')
+      if (text.includes(marker)) {
+        writeFileSync(file, fn(text))
+        return
+      }
+    }
+    return new Error(`模拟树未在 CHANGELOG.md / CHANGELOG-HISTORY.md 找到版本 ${version}`)
+  }
+}
+
 test('负向 e：候选改 CHANGELOG 历史日期伪造弃用期限 → changelog-date-mismatch', async () => {
   const sim = await buildSimTree([
-    rewrite('CHANGELOG.md', (text) => text.replace('## 0.2.0 - 2026-09-26', '## 0.2.0 - 2026-08-01')),
+    rewriteChangelogWithVersion('0.2.0', (text) => text.replace('## 0.2.0 - 2026-09-26', '## 0.2.0 - 2026-08-01')),
     // 候选声明一个「看似满足期限」的移除（按伪造日期已满 30 天）
     rewrite('src/shared/styleContract.ts', (text) =>
       text.replace(/introduced: '#8（2026-09-24）',\r?\n  },/, "introduced: '#8（2026-09-24）',\n    deprecated: 'v0.2.0 起弃用；替代：用 vsidian 名',\n    removed: 'v0.4.0 移除',\n  },"),
@@ -772,13 +920,13 @@ test('负向 e：候选改 CHANGELOG 历史日期伪造弃用期限 → changelo
   }
 })
 
-test('负向 e2：候选向已发布版本段回填条目（tag 后追加）→ changelog-section-mutated', async () => {
+test('负向 e2：候选向已发布版本段回填条目（tag 后追加，含已归档版本）→ changelog-section-mutated', async () => {
   // v0.5.0 实证过的回填形态：tag 后批次落地把「用户可见变更」追加进已定案
   // 版本段——日期没改、段没删，既有 date-mismatch / release-missing 均不拦。
-  // tag 时点快照注入（模拟树无 .git，gitTagData 同法注入），篡改模拟树 CHANGELOG。
-  const snapshot = readFileSync(path.join(REPO_ROOT, 'CHANGELOG.md'), 'utf8')
+  // tag 时点快照取真实 git show（与实际运行一致），篡改模拟树中 0.2.0 所在文件。
+  const snapshot = readTagChangelogs(REPO_ROOT, BASELINE.releases['0.2.0'].tag)
   const sim = await buildSimTree([
-    rewrite('CHANGELOG.md', (text) => text.replace('## 0.2.0 - 2026-09-26', '## 0.2.0 - 2026-09-26\n\n- 回填条目（发布后补写进已定案段落）')),
+    rewriteChangelogWithVersion('0.2.0', (text) => text.replace('## 0.2.0 - 2026-09-26', '## 0.2.0 - 2026-09-26\n\n- 回填条目（发布后补写进已定案段落）')),
   ])
   try {
     const report = await runStyleContractCheck({
@@ -796,8 +944,8 @@ test('负向 e2：候选向已发布版本段回填条目（tag 后追加）→ 
   }
 })
 
-test('正向 e3：注入 tag 快照时段落未动（正常演进）不误报 changelog-section-mutated', async () => {
-  const snapshot = readFileSync(path.join(REPO_ROOT, 'CHANGELOG.md'), 'utf8')
+test('正向 e3：注入 tag 快照时段落未动（含归档后正常演进）不误报 changelog-section-mutated', async () => {
+  const snapshot = readTagChangelogs(REPO_ROOT, BASELINE.releases['0.2.0'].tag)
   const sim = await buildSimTree()
   try {
     const report = await runStyleContractCheck({
@@ -808,6 +956,30 @@ test('正向 e3：注入 tag 快照时段落未动（正常演进）不误报 ch
     assert.ok(
       !report.failures.some((f) => f.code === 'changelog-section-mutated'),
       '段落与 tag 快照一致时不得报回填：' + JSON.stringify(report.failures.map((f) => f.code)),
+    )
+  } finally {
+    rmSync(sim, { recursive: true, force: true })
+  }
+})
+
+test('负向 e4：主日志与历史归档同时出现同一版本 → changelog-duplicate-version', async () => {
+  const sim = await buildSimTree([
+    (dir) => {
+      const historyPath = path.join(dir, 'CHANGELOG-HISTORY.md')
+      const dupBlock = '\n## 1.7.0 - 2026-11-18\n\n- 重复版本段\n'
+      if (existsSync(historyPath)) {
+        writeFileSync(historyPath, readFileSync(historyPath, 'utf8') + dupBlock)
+      } else {
+        writeFileSync(historyPath, `# Changelog History\n${dupBlock}`)
+      }
+    },
+  ])
+  try {
+    const report = await runStyleContractCheck({ ...SIM_OPTS(), root: sim })
+    assert.equal(report.ok, false)
+    assert.ok(
+      report.failures.some((f) => f.code === 'changelog-duplicate-version' && f.entry === '1.7.0'),
+      JSON.stringify(report.failures.map((f) => `${f.code}:${f.entry}`)),
     )
   } finally {
     rmSync(sim, { recursive: true, force: true })
