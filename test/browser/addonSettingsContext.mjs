@@ -282,6 +282,13 @@ try {
   const input = dialog.getByRole('textbox')
   const clickIn = name => dialog.getByRole('button', { name, exact: true }).press('Enter')
   const auto = () => clickIn('自动识别')
+  await toolRow('xelatex').getByRole('button', { name: zhCn['addons.control.recheck'] }).click()
+  const checking = await latest()
+  await config('xelatex').click()
+  await auto()
+  await clickIn('取消')
+  await reply(checking.request, { state: old })
+  assert.ok((await toolRow('xelatex').innerText()).includes(zhCn['addons.tool.available']), '取消草稿不能丢弃较慢的检查结果')
   for (const tool of ['xelatex', 'xdvipdfmx', 'pdftocairo']) {
     assert.match(await toolRow(tool).innerText(), /远端：studio/)
     assert.doesNotMatch(await toolRow(tool).innerText(), /下载|移除/)

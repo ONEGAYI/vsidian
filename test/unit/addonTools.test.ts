@@ -98,6 +98,32 @@ describe('#801 只从执行机检查已登记的工具，不运行候选', () =>
     values.set(write.mock.calls[0][0], { path: join(second, program) })
     expect(await reading).toBeUndefined()
   })
+  it('动态清单只从已核验的路径派生，与固定项一起进入私有副本和程序身份', async () => {
+    const session = start()
+    const path = join(first, program)
+    await writeFile(path, 'draw', { mode: 0o755 })
+    for (const file of ['base', 'one', 'two']) await writeFile(join(first, file), file)
+    let extra = ['one']
+    const resolve = vi.fn(async () => extra)
+    expect(session.manager.registerDynamic?.('draw', { args: [], runtime: ['base'] }, resolve)).toBe(true)
+    expect(await session.program('draw')).toBeUndefined()
+    expect(resolve).not.toHaveBeenCalled()
+    await session.run({ action: 'save', tool: 'draw', path }, () => true)
+    expect(resolve).toHaveBeenCalledWith(path, true)
+    const before = await session.program('draw')
+    expect(resolve).toHaveBeenLastCalledWith(path, false)
+    extra[0] = 'two'
+    expect(before?.profile.runtime).toEqual(['base', 'one'])
+    const after = await session.program('draw')
+    expect(after?.profile.runtime).toEqual(['base', 'two'])
+    expect(after?.runtimeIdentity).not.toEqual(before?.runtimeIdentity)
+    for (extra of [['../..//secret'], ['../../project/' + program], Array(4096).fill('one'), ['missing']]) {
+      expect(await session.program('draw')).toBeUndefined()
+    }
+    resolve.mockRejectedValueOnce(new Error('inventory'))
+    expect(await session.program('draw')).toBeUndefined()
+  })
+
   it('#802 只有固定执行配置可调用，安装文件更换、跨根或链接均不能沿用旧授权', async () => {
     const session = start()
     const path = join(first, program)

@@ -508,6 +508,9 @@ export const registerProgram = (setup: AddonSetupContext) => setup.tools?.regist
   args: ['--input', 'main.txt', '--output', 'out.svg'], runtime: ['core.dat'],
   runtimePaths: { RESOURCE_ROOT: ['.'] }, windowsRuntimeAlias: true,
 })
+export const registerInstalledProgram = (setup: AddonSetupContext,
+  discover: (path: string, refresh: boolean) => Promise<readonly string[]>) =>
+  setup.tools?.registerDynamic?.('draw', { args: [], runtime: ['engine.dat'] }, discover)
 export async function runProgram(sdk: VsidianAddonPageSdk,
   source: Parameters<NonNullable<AddonRenderersFacet['execution']>['run']>[0], event?: Event) {
   const execution = sdk.renderers?.execution
