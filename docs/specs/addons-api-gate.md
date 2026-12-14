@@ -205,6 +205,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **动态安装文件清单重锚**（2026-12-14）：旧锚 `2b28c471` 的 Git 对象复验通过，候选仅触发 `renderer-execution.autoRules` 语义追加和 `AddonToolManager` 签名扩展。可选 `registerDynamic` 不改变旧登记形状；动态文件与固定项共用路径、数量、体积和身份校验，清单变化使原授权与缓存分区失效。从实施提交 `89d6c9c1de3ae746aadff25da03939ef097c67df` 发射基线，保护新入口及其约束。不改检查器和豁免，API 1.9.0 与历史台账不变，新增能力记入 Unreleased。
 
+**1.10.0 发行重锚（2026-12-14）**：Vsidian 1.21.0 正式发行 `setup.tools.registerDynamic`（#834）与 Live 围栏来源跨文档版本延续语义修订（#832）。发布准备提交 `62d00bd51bb07921f814ceb9885368e8334f3655` 将宿主 `ADDON_API_VERSION` 升至 1.10.0，并追加 `1.10.0` 发行台账记录。重锚前旧锚 `89d6c9c1` 可信复验通过，兼容检查 9/10 通过、仅如实报告 `ADDON_API_VERSION` 声明文本变更 1 项。按字节冻结规则从发布准备提交重新发射 bootstrap 基线（47 条目 / 7 组 / 11 条发行台账 / 28 签名模块），保留既有接口签名、历史台账和检查规则。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
