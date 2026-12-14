@@ -1629,4 +1629,12 @@ export const ADDON_API_RELEASES: readonly AddonApiReleaseRecord[] = [
       '新增能力（随 Vsidian 1.18.0 发布）：新增图形渲染公共服务相关稳定能力——运行资源安装与受控读取（runtimeResources 及 setCustomSource，#797/#799）、系统工具路径登记与缺失检查（setup.tools 与 missingRuntime，#801）、按来源和程序授权的受控执行及程序链分区键 engineKey（#802）、按围栏真实来源读取文件、诊断跳回正文 revealLine、依赖变更订阅与缓存分区（#796/#804）、围栏大小写匹配与别名热更新（#800）、目录 Markdown 与 PDF 批量导出集中预检（#806）、编辑器直达组件设置与目标页轻提示（#792）及自绘设置页组合控件与权限定位（#799）。既有接口保持兼容，无新增实验入口。',
     experimental: [],
   },
+  {
+    version: '1.10.0',
+    status: 'released',
+    releasedAt: '2026-12-14',
+    summary:
+      '新增能力与兼容性修订（随 Vsidian 1.21.0 发布）：宿主 setup.tools 新增可选 registerDynamic，按已核验的程序路径动态补充相对安装文件，合并清单沿用现有预算、隔离与重新授权规则（#834）；实时预览的围栏来源（renderer-references.lifecycle）在仅编辑围栏外文字且能连续跟踪同一未改写围栏时保留原挂载结果与依赖订阅，阅读、弹窗和单图取图仍固定版本（#832）。既有接口保持兼容，无新增实验入口。',
+    experimental: [],
+  },
 ]

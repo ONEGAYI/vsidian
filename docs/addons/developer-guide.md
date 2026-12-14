@@ -1,6 +1,6 @@
 # Vsidian 附加组件开发指南
 
-状态：**公开 API 开发指南（2026-10-08 随 T13 #362 建立；当前发行 1.9.0）**。稳定 API 自 1.1.0（2026-10-16）起随 Vsidian 本体发行并提供兼容承诺（变更记录见仓库根 [CHANGELOG-API.md](../../CHANGELOG-API.md)）；SDK 包与独立示例仓库尚未提供。接口签名与逐条语义以[公开 API 参考](api-reference.md)为准（该文档从事实源生成，不手改）。
+状态：**公开 API 开发指南（2026-10-08 随 T13 #362 建立；当前发行 1.10.0）**。稳定 API 自 1.1.0（2026-10-16）起随 Vsidian 本体发行并提供兼容承诺（变更记录见仓库根 [CHANGELOG-API.md](../../CHANGELOG-API.md)）；SDK 包与独立示例仓库尚未提供。接口签名与逐条语义以[公开 API 参考](api-reference.md)为准（该文档从事实源生成，不手改）。
 
 本文回答「一个附加组件从零到跑起来要做什么」：接入流程、两端代码形态、六组能力怎么用、去哪抄样例、怎么调试、版本怎么算。规则依据是 [ADR-0012](../adr/0012-vsidian-addons-distribution-api-governance.md) 与[规格](../specs/vsidian-addons.md)；技术路线见[技术方案](../design/vsidian-addon-api.md)。
 
@@ -147,6 +147,7 @@ function observePageLocale(
 | 渲染提供者 | 代码块渲染候选与自动接管 | `sdk.renderers.register` | 编辑器页 |
 | 渲染提供者（1.9.0） | 忽略大小写、热更新同一提供者的别名 | [`aliases`、`caseInsensitive`、`updateAliases`](#38-热更新围栏别名api-190) | 编辑器页 |
 | 渲染提供者（1.9.0） | 查询执行权、运行程序与取消 | [`sdk.renderers.execution`](#310-按来源运行已登记的程序api-190) | 宿主与编辑器页 |
+| 渲染提供者（1.10.0） | 按已核验程序路径动态登记安装依赖 | [`setup.tools.registerDynamic`](#310-按来源运行已登记的程序api-190) | 宿主与编辑器页 |
 | 渲染提供者（1.8.0） | 通用 Markdown 导出的嵌入图稿和围栏图形转换 | `ctx.exportConverters.register` | 宿主 |
 | 渲染提供者（1.9.0） | 围栏输出前汇总读取与执行权限 | `ctx.exportConverters?.supportsPreflight`、`preflight`、`request.output` | 宿主 |
 | 渲染提供者（1.9.0） | 预下载和离线搬运运行资源，按名读文件 | `ctx.runtimeResources` | 宿主 |
@@ -578,7 +579,7 @@ async function draw(sdk: VsidianAddonPageSdk, source: AddonRendererSource, code:
 - **何时确认**：`query(source, ['draw'])` 只检查路径、程序身份和现有授权，不能据此断定隔离环境已就绪。静默 `run` 遇到缺权会返回 `permission-required`。如返回 `tool`，在真实点击或确认键回调里直接传入该事件重试，不能先 `await`。如返回 `reference`，用[独立的读取申请](#37-从围栏所在的笔记读取文件api-190)取得本次字节并传 `{ name, bytes }`。同一动作需要多个已登记程序时，将它们放进同一份 `job.steps`，不要拆成多次申请。确认框按首次使用顺序列出尚未授权的程序，一次选择范围。重复步骤照常执行，每个程序仍单独核验。一个事件只能申请一次，不能转用。仅本次的结果不供另一操作复用。
 - **串接工具**：每个工具分别登记和配置，合并确认后仍可单独撤销。初始输入可带子目录，用 `/` 分隔；请将外部引用改为隔离目录内的名字。只有 `outputs` 指定的顶层文件交接给后续步骤。所有文件名须互不冲突；不接受绝对路径、上行、链接或可执行依赖作为输入。初始输入与全链产物各最多 12,000,000 字节。最多 8 步，每步默认 30 秒、上限 60 秒。
 - **程序依赖**：`runtime` 列出相对程序目录的安装文件，最多 4,096 个、合计 256,000,000 字节。程序位于 `bin/` 或 `bin/<平台>/` 时允许分别上行一级或两级至安装根。私有副本中程序位于 `bin/host/`，保留安装文件的相对布局。工具特有的搜索变量可用 `runtimePaths: { DRAW_DATA: ['share/data', '.'] }` 指向副本内目录，`.` 表示副本根。只有启动时会枚举安装路径祖先的 Windows 程序才需 `windowsRuntimeAlias: true`。不向程序开放原安装目录或笔记目录；未登记的宏包、字体、动态库等不可依赖。仅传程序名的旧登记继续只支持检测和配置。
-- **按安装发现依赖**：新宿主可用 `setup.tools.registerDynamic(tool, profile, async (path, refresh) => extraFiles)` 代替 `register`。回调只接收已核验的程序入口和刷新标记（保存、检查为真），不接收页面路径或文档。只返回额外相对文件名，顺序须稳定。合并后统一校验、计算授权身份并复制；异常或越界拒绝执行。旧宿主没有此方法，请先检测能力。
+- **按安装发现依赖（API 1.10.0）**：新宿主可用 `setup.tools.registerDynamic(tool, profile, async (path, refresh) => extraFiles)` 代替 `register`。回调只接收已核验的程序入口和刷新标记（保存、检查为真），不接收页面路径或文档。只返回额外相对文件名，顺序须稳定。合并后统一校验、计算授权身份并复制；异常或越界拒绝执行。旧宿主没有此方法，请先检测能力。
 - **处理结果**：仅在 `status === 'ok'` 时按 `outputs[].name` 取 `bytes`，按输出格式校验后再使用。失败保留源码；`diagnostics` 按步骤提供程序名、退出码（如有）和标准输出、错误输出。释放时取消本次 `AbortController`，并订阅 `references.onDidInvalidate` 丢弃旧图和缓存。不要在拒绝、撤销、受限模式、隔离不可用或程序失败时改走裸进程。
 
 参见[全部签名和状态](api-reference.md#renderer-execution-按来源和程序授权的受控执行)、[隔离要求与复验](../specs/addon-rendering-services.md#43-执行服务与验证边界)和[公开消费样例](../../test/addonApi/publicApiConsumer.ts)。
@@ -748,7 +749,7 @@ const result = await sdk.views?.openDocument({
 
 ## 7. 版本、兼容与迁移
 
-- **API 版本独立于 Vsidian 本体版本**：兼容判定看清单 `api` 范围与宿主稳定 API 版本（当前 1.9.0，随 Vsidian 1.18.0 发行；兼容承诺自 1.1.0 起）。`inlineMath` 自 1.5.0 可用，`blockMath` 自 1.6.0 可用，`registerMarkdownPreview` 自 1.7.0 可用，`exportConverters` 自 1.8.0 可用，`runtimeResources`、`setup.tools`、`settingsNavigation`、`settingsControls`、`renderers.references`、`renderers.execution`、`aliases`/`caseInsensitive` 与 `exportConverters.supportsPreflight` 自 1.9.0 可用。组件的核心功能依赖某个入口时，可声明相应的最低版本；可选能力可以先检测宿主是否提供。
+- **API 版本独立于 Vsidian 本体版本**：兼容判定看清单 `api` 范围与宿主稳定 API 版本（当前 1.10.0，随 Vsidian 1.21.0 发行；兼容承诺自 1.1.0 起）。`inlineMath` 自 1.5.0 可用，`blockMath` 自 1.6.0 可用，`registerMarkdownPreview` 自 1.7.0 可用，`exportConverters` 自 1.8.0 可用，`runtimeResources`、`setup.tools`、`settingsNavigation`、`settingsControls`、`renderers.references`、`renderers.execution`、`aliases`/`caseInsensitive` 与 `exportConverters.supportsPreflight` 自 1.9.0 可用，`setup.tools.registerDynamic` 与 Live 围栏来源跨文档版本延续语义自 1.10.0 可用。组件的核心功能依赖某个入口时，可声明相应的最低版本；可选能力可以先检测宿主是否提供。
 - **实验入口另行声明**：`experimental.cm6`、`experimental.headingFold` 等入口可能随版本调整，不随稳定 API 弃用期限承诺；使用前必须在清单声明兼容范围。
 - **稳定移除规则**：稳定 API 确需移除时，先发布弃用说明与替代方案；从弃用版本实际发布日起，同时满足两个后续 API 次版本和 30 天才允许移除。
 - **发行记录**：稳定 API 自 1.1.0 起随本体发行，各版日期见 [API 变更记录](../../CHANGELOG-API.md)。experimental 实验入口维持候选状态。迁移内容在出现破坏性变更时补充。
