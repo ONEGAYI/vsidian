@@ -155,6 +155,28 @@ describe('#796 公开页面来源是绑定原对象、组件、代次与本次�
     }
     el.remove()
   })
+  it('首次绑定在滚出视口后收到同版过期回包，立即释放暂存项且不循环重试', async () => {
+    const doc = '~~~chart\nx\n~~~'
+    const view = { dom: document.body } as unknown as EditorView
+    const el = document.body.appendChild(document.createElement('div'))
+    const send = vi.fn()
+    const bridge = new RendererSources(send)
+    const invalidate = vi.fn()
+    const lease = bridge.create('foo/bar', 2, 'chart', 'x', 'live', () => ({
+      view, version: 1, current: () => true, text: () => doc, target: { kind: 'main' },
+      liveFences: extractFenceSpansFromText(doc), position: () => el.isConnected ? 0 : -1,
+      offscreenPosition: () => el.isConnected ? undefined : 0,
+    }), el, () => true, invalidate)
+    const result = bridge.forAddon('foo', 2, () => true).cachePartition!(lease.source)
+    await Promise.resolve()
+    el.remove()
+    expect(lease.current()).toBe(true)
+    bridge.receive({ kind: 'rendererSource.bound', id: lease.source.id, reason: 'expired' })
+    expect(await result).toBeUndefined()
+    expect(lease.current()).toBe(false)
+    expect(invalidate).toHaveBeenCalledOnce()
+    expect(send).toHaveBeenCalledOnce()
+  })
   it('未保存笔记的本地图形可保留，首次绑定过期则在输入落定后重试', async () => {
     const view = {} as EditorView
     const el = document.body.appendChild(document.createElement('div'))
@@ -173,6 +195,7 @@ describe('#796 公开页面来源是绑定原对象、组件、代次与本次�
       const lease = bridge.create('foo/bar', 2, 'chart', 'x', 'live', frame, el, () => true, invalidate)
       const refs = bridge.forAddon('foo', 2, () => true)
       expect(await refs.cachePartition!(lease.source)).toBeUndefined()
+      expect(lease.current(), '同版本绑定已过期的挂载不能继续暂存').toBe(reason === 'no-source')
       version++
       bridge.settled(view)
       await Promise.resolve()
@@ -236,7 +259,7 @@ describe('#796 公开页面来源是绑定原对象、组件、代次与本次�
     expect(await pending).toBeUndefined()
     next.lease.release()
   })
-  it('#804 屏外只通知失效，重新可见补最新状态；退订、换代及释放切断迟到事件', async () => {
+  function mockVisibility() {
     let intersect!: (visible: boolean) => void
     const disconnect = vi.fn()
     vi.stubGlobal('IntersectionObserver', class {
@@ -246,6 +269,11 @@ describe('#796 公开页面来源是绑定原对象、组件、代次与本次�
       observe() {}
       disconnect = disconnect
     })
+    return { get intersect() { return intersect }, disconnect }
+  }
+
+  it('#804 屏外只通知失效，重新可见补最新状态；退订、换代及释放切断迟到事件', async () => {
+    const observer = mockVisibility()
     const { outbound, bridge, lease, sdk, expire } = fixture()
     const { source } = lease
     const id = source.id
@@ -266,15 +294,15 @@ describe('#796 公开页面来源是绑定原对象、组件、代次与本次�
       const watch = outbound.at(-1)!
       if (watch.kind !== 'rendererSource.watch') throw Error('no watch')
       const notice = { kind: 'rendererSource.dependency', id, watchId: watch.watchId, change: 'changed' } as const
-      intersect(true)
+      observer.intersect(true)
       bridge.receive(notice)
       expect(change).toHaveBeenLastCalledWith({ kind: 'changed', visible: true })
-      intersect(false)
+      observer.intersect(false)
       bridge.receive({ ...notice, change: 'inaccessible' })
       bridge.receive({ ...notice, change: 'deleted' })
       expect(change).toHaveBeenLastCalledWith({ kind: 'deleted', visible: false })
-      intersect(true)
-      intersect(true)
+      observer.intersect(true)
+      observer.intersect(true)
       expect(change.mock.calls).toEqual([
         [{ kind: 'changed', visible: true }], [{ kind: 'inaccessible', visible: false }],
         [{ kind: 'deleted', visible: false }], [{ kind: 'deleted', visible: true }],
@@ -282,8 +310,8 @@ describe('#796 公开页面来源是绑定原对象、组件、代次与本次�
       handle.dispose()
       handle.dispose()
       expect(outbound.at(-1)).toMatchObject({ kind: 'rendererSource.unwatch', id, watchId: watch.watchId })
-      expect(disconnect).toHaveBeenCalledOnce()
-      const retiredIntersection = intersect
+      expect(observer.disconnect).toHaveBeenCalledOnce()
+      const retiredIntersection = observer.intersect
       sdk.watch!(source, './file', change)
       const next = outbound.at(-1)!
       if (next.kind !== 'rendererSource.watch') throw Error()
@@ -294,12 +322,60 @@ describe('#796 公开页面来源是绑定原对象、组件、代次与本次�
       expire()
       bridge.receive({ ...notice, watchId: next.watchId })
       lease.release()
-      intersect(true)
+      observer.intersect(true)
       bridge.receive({ ...notice, watchId: next.watchId })
       expect(change).toHaveBeenCalledTimes(5)
-      expect(disconnect).toHaveBeenCalledTimes(2)
+      expect(observer.disconnect).toHaveBeenCalledTimes(2)
     } finally {
       lease.release()
+      vi.unstubAllGlobals()
+    }
+  })
+  it('Live 暂存只维持原挂点，脱离 DOM 不接受手势，依赖变化等重新可见再补送', async () => {
+    const observer = mockVisibility()
+    const dom = document.body.appendChild(document.createElement('div'))
+    const view = { dom } as unknown as EditorView
+    const el = dom.appendChild(document.createElement('div'))
+    const messages: RendererRequest[] = []
+    const bridge = new RendererSources(message => {
+      messages.push(message)
+      if (message.kind === 'rendererSource.bind') {
+        bridge.receive({ kind: 'rendererSource.bound', id: message.id, token: 'ok', partition: 'A' })
+      }
+    })
+    const refs = bridge.forAddon('foo', 2, () => true)
+    let saved = false
+    const doc = '~~~chart\n./file\n~~~'
+    const lease = bridge.create('foo/bar', 2, 'chart', './file', 'live', () => ({
+      view, version: 1, current: () => true, text: () => doc, target: { kind: 'main' },
+      liveFences: extractFenceSpansFromText(doc), position: () => el.isConnected ? 0 : -1,
+      offscreenPosition: () => saved ? 0 : undefined,
+    }), el, () => true, vi.fn())
+    try {
+      expect(await refs.cachePartition!(lease.source)).toBe('A')
+      const change = vi.fn()
+      refs.watch!(lease.source, './file', change)
+      const watch = messages.at(-1)!
+      if (watch.kind !== 'rendererSource.watch') throw Error('no watch')
+      observer.intersect(true)
+      saved = true
+      el.remove()
+      expect(lease.current()).toBe(true)
+      const click = { isTrusted: true, type: 'click', composedPath: () => [el] } as unknown as Event
+      bridge.capture(click)
+      expect(await refs.request(lease.source, './file', click)).toEqual({ status: 'denied' })
+      bridge.receive({ kind: 'rendererSource.dependency', id: lease.source.id, watchId: watch.watchId, change: 'changed' })
+      expect(change).toHaveBeenLastCalledWith({ kind: 'changed', visible: false })
+      expect(observer.disconnect).toHaveBeenCalledOnce()
+      saved = false
+      expect(lease.current()).toBe(false)
+      dom.appendChild(el)
+      observer.intersect(true)
+      expect(change).toHaveBeenLastCalledWith({ kind: 'changed', visible: true })
+      expect(change).toHaveBeenCalledTimes(2)
+    } finally {
+      lease.release()
+      dom.remove()
       vi.unstubAllGlobals()
     }
   })
