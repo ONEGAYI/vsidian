@@ -130,9 +130,41 @@ describe('CI 触发、缓存和必需检查', () => {
       group: "${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || github.ref }}",
       'cancel-in-progress': true,
     })
+  })
+
+  it('同标签的正式发布与手动补发共用队列，不取消运行中或等待中的正式发布', () => {
     expect(workflow('release').concurrency).toEqual({
-      group: 'release-${{ inputs.tag || github.ref_name }}', 'cancel-in-progress': false,
+      group: 'release-${{ inputs.tag || github.ref_name }}',
+      'cancel-in-progress': false,
+      queue: 'max',
     })
+  })
+
+  it('已有补发运行时，第二次补发不能挤掉已排队的 tag push（vsidianPR844-001）', () => {
+    // 按进入同一并发组的顺序模拟；未指定 queue 时，single 只保留最新等待项。
+    function executionOrder(queue: 'single' | 'max' = 'single') {
+      const running = 'dispatch-1'
+      const pending: string[] = []
+      for (const next of ['tag-push', 'dispatch-2']) {
+        if (queue === 'single') pending.length = 0
+        pending.push(next)
+      }
+      return [running, ...pending]
+    }
+    expect(executionOrder('single')).toEqual(['dispatch-1', 'dispatch-2'])
+    expect(executionOrder(workflow('release').concurrency.queue)).toEqual(['dispatch-1', 'tag-push', 'dispatch-2'])
+  })
+
+  it('Marketplace 只在成功下载指定 Release 的 VSIX 后发布', () => {
+    const { steps } = workflow('release').jobs.marketplace
+    const download = steps.findIndex((step: Step) => step.run?.startsWith('gh release download'))
+    const publish = steps.findIndex((step: Step) => step.run?.includes(' publish --oidc'))
+    expect(download).toBeGreaterThanOrEqual(0)
+    expect(steps[download].run).toBe("gh release download --pattern '*.vsix' -R \"$GITHUB_REPOSITORY\" -- \"$RELEASE_TAG\"")
+    expect(steps[download].if).toBeUndefined()
+    expect(steps[download]['continue-on-error']).toBeUndefined()
+    expect(publish).toBeGreaterThan(download)
+    expect(steps[publish].if).toBeUndefined()
   })
 
   it('关闭 PR 时清理任务与该 PR 的 CI 使用同一并发组，取消未结束的 CI', () => {
