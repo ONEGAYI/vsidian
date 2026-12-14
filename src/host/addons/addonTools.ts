@@ -87,7 +87,9 @@ function candidate({ path }: ToolLocation): ToolCandidate {
 /** 一次组件注册一份。只找文件，不启动候选（包括 --version），不写授权和工作区设置。 */
 export class AddonToolSession {
   private readonly tools = new Map<string, AddonProgramProfile | undefined>()
+  private readonly resolvers = new Map<string, Parameters<NonNullable<AddonToolManager['registerDynamic']>>[2]>()
   private readonly listeners = new Set<(state: AddonToolState) => void>()
+  private readonly saveEpoch = new Map<string, number>()
   private disposed = false
 
   constructor(private readonly addonId: string, private readonly ports: ToolPorts,
@@ -104,7 +106,12 @@ export class AddonToolSession {
       })
       return true
     },
-    check: async tool => (await this.installation(tool))?.state,
+    registerDynamic: (tool, profile, resolveRuntime) => {
+      if (typeof resolveRuntime !== 'function' || !profile || !this.manager.register(tool, profile)) return false
+      this.resolvers.set(tool, resolveRuntime)
+      return true
+    },
+    check: async tool => (await this.installation(tool, true))?.state,
     onChanged: listener => {
       if (!this.disposed) this.listeners.add(listener)
       return { dispose: () => this.listeners.delete(listener) }
@@ -114,6 +121,8 @@ export class AddonToolSession {
   dispose() {
     this.disposed = true
     this.tools.clear()
+    this.resolvers.clear()
+    this.saveEpoch.clear()
     this.listeners.clear()
   }
 
@@ -182,15 +191,35 @@ export class AddonToolSession {
     return (await this.installation(tool))?.program
   }
 
-  private async installation(tool: string): Promise<{
+  private async expanded(tool: string, path: string, base: AddonProgramProfile, refresh: boolean) {
+    const resolveRuntime = this.resolvers.get(tool)
+    if (!resolveRuntime) return base
+    try {
+      const extra = await resolveRuntime(path, refresh)
+      if (!Array.isArray(extra) || extra.length > 4096) return
+      const profile = { ...base, runtime: [...(base.runtime ?? []), ...extra] }
+      return isProgramProfile(profile) ? profile : undefined
+    } catch { return undefined }
+  }
+
+  private async installation(tool: string, refresh = false): Promise<{
     state: AddonToolState; location?: ToolLocation; program?: RendererProgram
   } | undefined> {
     const checked = await this.check(tool)
-    const profile = this.tools.get(tool)
-    if (!checked?.location || !profile) return checked
+    const registered = this.tools.get(tool)
+    if (!checked?.location || !registered) return checked
     const { location } = checked
-    const runtime = await this.runtimeFiles(location, profile)
-    if (this.tools.get(tool) !== profile) return
+    const profile = await this.expanded(tool, location.path, registered, refresh)
+    if (this.disposed) return
+    const runtime = profile && await this.runtimeFiles(location, profile)
+    if (this.tools.get(tool) !== registered) return
+    // 发现失败也要复核，不能把旧安装的不可用状态通知给已经换路径的组件。
+    if (this.resolvers.has(tool)) {
+      const now = await this.check(tool)
+      if (now?.location?.path !== location.path || now.location.realPath !== location.realPath ||
+          now.location.identity !== location.identity) return
+    }
+    if (!profile || !runtime) return { state: { ...checked.state, status: 'unavailable' } }
     if ('missingRuntime' in runtime) return { ...checked, state: { ...checked.state, ...runtime } }
     return { ...checked, program: { ...location, profile, ...runtime } }
   }
@@ -229,9 +258,13 @@ export class AddonToolSession {
         if (!location) return { error: 'invalid' }
         if (!active()) return { error: 'unknown' }
         await this.ports.update(this.key(tool), location)
+        if (this.disposed) return { error: 'unknown' }
+        // 同一路径重存也会刷新依赖。仅写入成功后淘汰在途复查，取消和写入失败不影响它。
+        this.saveEpoch.set(tool, (this.saveEpoch.get(tool) ?? 0) + 1)
       }
-      const checked = await this.installation(tool)
-      if (!checked || !active()) return { error: 'unknown' }
+      const epoch = this.saveEpoch.get(tool)
+      const checked = await this.installation(tool, action === 'save' || action === 'check')
+      if (!checked || !active() || this.saveEpoch.get(tool) !== epoch) return { error: 'unknown' }
       const { state, location } = checked
       if (action === 'detect') return { state, candidates: await this.detect(tool) }
       if (action === 'open') {

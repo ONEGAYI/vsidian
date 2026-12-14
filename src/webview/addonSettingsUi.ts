@@ -236,18 +236,20 @@ class PageControls implements AddonSettingsControlsFacet {
     let tool: string | undefined
     let state: AddonToolState | undefined
     let error: ToolReply['error']
-    let pending = 0
+    // 草稿窗口的识别/保存与工具行的复查互不取消；成功保存才使旧检查过期。
+    const pending = { row: 0, picker: 0 }
     let notify = initial.onState
     const reset = () => {
       if (this.picker?.owner === element) this.picker.close()
-      this.tools.delete(pending)
+      this.tools.delete(pending.row)
       state = error = undefined
     }
     const request = (command: ToolCommand, receive: (reply: ToolReply) => void) => {
-      this.tools.delete(pending)
-      pending = ++this.toolRequest
-      this.tools.set(pending, receive)
-      this.sendTool(pending, command)
+      const kind = command.action === 'save' || command.action === 'detect' ? 'picker' : 'row'
+      this.tools.delete(pending[kind])
+      const id = pending[kind] = ++this.toolRequest
+      this.tools.set(id, receive)
+      this.sendTool(id, command)
     }
     const refresh = (reply: ToolReply) => {
       if (reply.state && reply.state.tool !== tool) return
@@ -285,8 +287,11 @@ class PageControls implements AddonSettingsControlsFacet {
         paintStatus(status, { tone, text: state.missingRuntime ? t('addons.tool.incomplete') : t('addons.tool.' + state.status) })
         actions.append(this.button(element, 'configure', () => {
           this.picker?.close()
-          this.picker = openToolPicker(element, name, location, current, request, refresh, () => {
-            this.tools.delete(pending)
+          this.picker = openToolPicker(element, name, location, current, request, reply => {
+            this.tools.delete(pending.row)
+            refresh(reply)
+          }, () => {
+            this.tools.delete(pending.picker)
             this.picker = undefined
           })
         }))

@@ -98,6 +98,68 @@ describe('#801 只从执行机检查已登记的工具，不运行候选', () =>
     values.set(write.mock.calls[0][0], { path: join(second, program) })
     expect(await reading).toBeUndefined()
   })
+  it('动态清单只从已核验的路径派生，与固定项一起进入私有副本和程序身份', async () => {
+    const session = start()
+    const path = join(first, program)
+    await writeFile(path, 'draw', { mode: 0o755 })
+    for (const file of ['base', 'one', 'two']) await writeFile(join(first, file), file)
+    let extra = ['one']
+    const resolve = vi.fn(async () => extra)
+    expect(session.manager.registerDynamic?.('draw', { args: [], runtime: ['base'] }, resolve)).toBe(true)
+    expect(await session.program('draw')).toBeUndefined()
+    expect(resolve).not.toHaveBeenCalled()
+    await session.run({ action: 'save', tool: 'draw', path }, () => true)
+    expect(resolve).toHaveBeenCalledWith(path, true)
+    const before = await session.program('draw')
+    expect(resolve).toHaveBeenLastCalledWith(path, false)
+    extra[0] = 'two'
+    expect(before?.profile.runtime).toEqual(['base', 'one'])
+    const after = await session.program('draw')
+    expect(after?.profile.runtime).toEqual(['base', 'two'])
+    expect(after?.runtimeIdentity).not.toEqual(before?.runtimeIdentity)
+    for (extra of [['../..//secret'], ['../../project/' + program], Array(4096).fill('one'), ['missing']]) {
+      expect(await session.program('draw')).toBeUndefined()
+    }
+    resolve.mockRejectedValueOnce(new Error('inventory'))
+    expect(await session.program('draw')).toBeUndefined()
+  })
+
+  it.each(['reject', 'oversize', 'unsafe', 'same-path', 'invalid-save'])('旧清单复查迟到失败（%s）仅在成功保存后过期', async failure => {
+    const session = start()
+    const paths = [join(first, program), join(second, program)]
+    for (const path of paths) await writeFile(path, 'draw', { mode: 0o755 })
+    const save = (path: string) => session.run({ action: 'save', tool: 'draw', path }, () => true)
+    const discover = vi.fn(async (): Promise<string[]> => [])
+    session.manager.registerDynamic!('draw', { args: [] }, discover)
+    await save(paths[0])
+    const changed = vi.fn()
+    session.manager.onChanged(changed)
+    let started!: () => void, finish!: () => void
+    const pending = new Promise<void>(resolve => { started = resolve })
+    discover.mockImplementationOnce(async () => {
+      started()
+      await new Promise<void>(resolve => { finish = resolve })
+      if (failure !== 'oversize' && failure !== 'unsafe') throw Error('old installation')
+      return failure === 'oversize' ? Array(4097).fill('x') : ['unsafe/../file']
+    })
+    const checking = session.run({ tool: 'draw', action: 'check' }, () => true)
+    await pending
+    const target = failure === 'same-path' ? paths[0] : paths[1]
+    const saved = await save(failure === 'invalid-save' ? join(root, 'missing', program) : target)
+    finish()
+    const late = await checking
+    if (failure === 'invalid-save') {
+      expect(saved.error).toBe('invalid')
+      expect(late.state).toMatchObject({ path: paths[0], status: 'unavailable' })
+      expect(changed).toHaveBeenCalledExactlyOnceWith(late.state)
+    } else {
+      expect(saved.state).toMatchObject({ path: target, status: 'available' })
+      expect(late.state).toBeUndefined()
+      expect(changed).toHaveBeenCalledExactlyOnceWith(saved.state)
+      expect((await session.manager.check('draw'))?.status).toBe('available')
+    }
+  })
+
   it('#802 只有固定执行配置可调用，安装文件更换、跨根或链接均不能沿用旧授权', async () => {
     const session = start()
     const path = join(first, program)

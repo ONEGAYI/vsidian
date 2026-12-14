@@ -16,6 +16,10 @@ export interface AddonToolState {
 export interface AddonToolManager {
   /** 不带目录和扩展名的程序名；重复、非法或代次已释放时拒绝。 */
   register(tool: string, profile?: AddonProgramProfile): boolean
+  /** 按已核验的执行机程序路径补充相对安装文件。保存、检查时 refresh 为 true。
+   * 与固定项合并后共用路径、数量和大小限制；结果以及文件身份参与授权。 */
+  registerDynamic?(tool: string, profile: AddonProgramProfile,
+    resolveRuntime: (path: string, refresh: boolean) => Promise<readonly string[]>): boolean
   /** 复核本宿主已保存的路径和登记的运行文件。未登记或已释放时返回 undefined。 */
   check(tool: string): Promise<AddonToolState | undefined>
   /** 设置页保存或重新检测后通知。 */

@@ -5,8 +5,8 @@
     "mode": "bootstrap",
     "anchor": {
       "kind": "commit",
-      "sha": "2b28c4713843ae23237d3c1ee733fcc6ae5131e1",
-      "ref": "2b28c4713843ae23237d3c1ee733fcc6ae5131e1",
+      "sha": "89d6c9c1de3ae746aadff25da03939ef097c67df",
+      "ref": "89d6c9c1de3ae746aadff25da03939ef097c67df",
       "catalogPath": "src/shared/addonApiCatalog.ts"
     },
     "note": "bootstrap 显式初始基线：锚点是提交（不是发行标签），在首个真实发行前建立——不伪造已发布锚点。首个稳定 API 发行时应以 release 模式重新锚定。",
@@ -1187,7 +1187,7 @@
         "modes": "可用路径和读取授权都不等于执行权。query 和不带 event 的 run 不弹窗；本次挂载内的真实点击或确认键可发起整链申请，每个缺权程序单独确认。受限模式不执行。",
         "coordinates": "输入文件名相对于本次私有工作目录；reference 按实际笔记静默读取。每一步在干净目录运行，只交接初始输入与指名的产物。最多 8 步，输入和总输出各限 12,000,000 字节。",
         "lifecycle": "授权区分执行机、组件、来源和程序身份。仅本次不存储；换代、释放、撤权会取消在途任务并使旧结果失效。程序、参数、安装清单或文件身份改变须重新授权。",
-        "autoRules": "整链有持久执行许可时 query 和 run 的成功结果可含 engineKey。只作程序版本分区，不能代替授权。复用前按实际调用顺序重新查询并核实输入；仅本次、分区缺失或不符均不能复用。",
+        "autoRules": "整链有持久执行许可时 query 和 run 的成功结果可含 engineKey。只作程序版本分区，不能代替授权。复用前按实际调用顺序重新查询并核实输入；仅本次、分区缺失或不符均不能复用。宿主也可通过 setup.tools.registerDynamic 固定参数和基础文件，按已核验的程序路径返回额外相对安装文件。保存和检查时刷新。合并后统一校验、授权和隔离；生成失败不得按空清单运行。",
         "errors": "失败返回状态、相应步骤或引用以及已完成的诊断。隔离不可用不裸跑，超时和取消不伪造程序退出码；无配置、无权、失败或缺少产物应保留源码。"
       },
       "signatures": [
@@ -1900,7 +1900,7 @@
       "AddonStorageFsPort": "/** 文件系统端口（vscode 层实现 = vscode.workspace.fs；路径为正斜杠\n * 归一后的绝对文件系统路径；FileType 沿用 vscode 枚举数值——File=1、\n * Directory=2，与下方 FILE_TYPE 常量对齐） */\nexport interface AddonStorageFsPort {\n  readFile(path: string): Promise<Uint8Array>\n  writeFile(path: string, content: Uint8Array): Promise<void>\n  delete(path: string): Promise<void>\n  readDirectory(path: string): Promise<Array<[string, number]>>\n  createDirectory(path: string): Promise<void>\n}"
     },
     "src/shared/addonTools.ts": {
-      "AddonToolManager": "/** 宿主的 setup 代次内有效。手动停用不影响配置；不接受工作区路径、参数或命令行。 */\nexport interface AddonToolManager {\n  /** 不带目录和扩展名的程序名；重复、非法或代次已释放时拒绝。 */\n  register(tool: string, profile?: AddonProgramProfile): boolean\n  /** 复核本宿主已保存的路径和登记的运行文件。未登记或已释放时返回 undefined。 */\n  check(tool: string): Promise<AddonToolState | undefined>\n  /** 设置页保存或重新检测后通知。 */\n  onChanged(listener: (state: AddonToolState) => void): { dispose(): void }\n}",
+      "AddonToolManager": "/** 宿主的 setup 代次内有效。手动停用不影响配置；不接受工作区路径、参数或命令行。 */\nexport interface AddonToolManager {\n  /** 不带目录和扩展名的程序名；重复、非法或代次已释放时拒绝。 */\n  register(tool: string, profile?: AddonProgramProfile): boolean\n  /** 按已核验的执行机程序路径补充相对安装文件。保存、检查时 refresh 为 true。\n   * 与固定项合并后共用路径、数量和大小限制；结果以及文件身份参与授权。 */\n  registerDynamic?(tool: string, profile: AddonProgramProfile,\n    resolveRuntime: (path: string, refresh: boolean) => Promise<readonly string[]>): boolean\n  /** 复核本宿主已保存的路径和登记的运行文件。未登记或已释放时返回 undefined。 */\n  check(tool: string): Promise<AddonToolState | undefined>\n  /** 设置页保存或重新检测后通知。 */\n  onChanged(listener: (state: AddonToolState) => void): { dispose(): void }\n}",
       "AddonToolState": "/** #801 只报告路径状态，不是程序的执行许可。 */\nexport interface AddonToolState {\n  readonly tool: string\n  readonly host: string\n  readonly remote: boolean\n  readonly status: 'unconfigured' | 'available' | 'unavailable' | 'changed'\n  /** 保存过的完整路径。程序不再可用时保留，方便更正。 */\n  readonly path?: string\n  /** 路径已核验，但登记的某项运行文件缺失或不可用；只报告清单中的相对名称。 */\n  readonly missingRuntime?: string\n}"
     },
     "src/shared/addonBehaviors.ts": {
