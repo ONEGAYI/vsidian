@@ -75,11 +75,30 @@ function upstreamOf(repo: Repository) {
   const upstream = repo.state.HEAD?.upstream
   return upstream && (upstream.remote === '.' ? upstream.name : upstream.remote + '/' + upstream.name)
 }
-/** 只从可辨认的 GitHub 远程拼出网页地址，不把 Git 连接串发给 webview。 */
-function githubCommit(repo: Repository, hash: string) {
+/** 提交页跟随浏览范围。远程分支无法归属时，不借用当前检出分支的上游。 */
+function previewRemote(repo: Repository, history: History) {
   const { HEAD, remotes } = repo.state
-  const remote = remotes.find(r => r.name === (HEAD?.upstream?.remote ?? 'origin')) ??
+  const { branch } = history.graph
+  if (branch) {
+    const refs = history.refs.filter(ref => ref.name === branch && ref.type !== 2)
+    if (refs.length !== 1) return
+    const ref = refs[0]
+    if (ref.type === 1) {
+      if (ref.remote) return remotes.find(r => r.name === ref.remote)
+      // API 的 remote 字段可缺省，仅接受唯一匹配的远程名前缀。
+      const matches = remotes.filter(r => branch.startsWith(r.name + '/'))
+      return matches.length === 1 ? matches[0] : undefined
+    }
+    if (branch !== HEAD?.name) return
+  }
+  const upstream = HEAD?.upstream?.remote
+  if (upstream) return remotes.find(r => r.name === upstream)
+  return remotes.find(r => r.name === 'origin') ??
     (remotes.length === 1 ? remotes[0] : undefined)
+}
+/** 只从可辨认的 GitHub 远程拼出网页地址，不把 Git 连接串发给 webview。 */
+function githubCommit(repo: Repository, history: History, hash: string) {
+  const remote = previewRemote(repo, history)
   const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(remote?.fetchUrl ?? '')
   if (match && match[2] !== '.' && match[2] !== '..') return 'https://github.com/' + match[1] + '/' + match[2] + '/commit/' + hash
 }
@@ -249,7 +268,7 @@ export class SourceControl {
       mem.anchor = undefined
       this.persist()
     }
-    const key = JSON.stringify([id, tip, upstream, mem.branch, filter, refs.map(r => [r.name, r.commit]), binary])
+    const key = JSON.stringify([id, tip, upstream, mem.branch, filter, refs.map(r => [r.name, r.commit, r.type, r.remote]), binary])
     if (this.history?.key !== key) {
       this.cancelHistory()
       const abort = new AbortController()
@@ -468,7 +487,7 @@ export class SourceControl {
         if (!commit) return
         const preview = await readCommitPreview(history.source, hash, commit.parents[0])
         if (history !== this.history || !valid() || this.current.get(id)?.info.revision !== request.revision) return
-        preview.github = githubCommit(repo, hash)
+        preview.github = githubCommit(repo, history, hash)
         reply({ kind: 'workspaceFiles.commitPreview', reqId, hash, preview })
         return
       }

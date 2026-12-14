@@ -7,7 +7,7 @@ import type { WorkspaceFilesSnapshot, WorkspaceGitState } from '../shared/protoc
 
 // vscode.git API v1，取两个宿主版本共用的子集。文件树只读快照，写操作仅由源代码管理页发起。
 export interface Change { uri: vscode.Uri; originalUri?: vscode.Uri; renameUri?: vscode.Uri; status: number }
-export interface GitRef { name?: string; commit?: string; type: number }
+export interface GitRef { name?: string; commit?: string; type: number; remote?: string }
 export interface Repository {
   rootUri: vscode.Uri
   inputBox: { value: string }

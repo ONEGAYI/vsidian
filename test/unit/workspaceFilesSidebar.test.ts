@@ -790,6 +790,43 @@ it('重载后同号同提交的预览只接收新页面回执，即使旧页面�
   expect(client.preview()?.preview?.message).toBe('current')
 })
 
+it.each([
+  ['fork/topic', 'fork', 'git@github.com:contributor/notes.git', 'contributor'],
+  ['fork/topic/docs', undefined, 'https://github.com/contributor/notes.git', 'contributor'],
+  ['fork/topic', 'fork', 'https://example.org/contributor/notes.git', undefined],
+  ['gone/topic', 'gone', 'https://github.com/contributor/notes.git', undefined],
+] as const)('图表筛选 %s 时提交链接跟随所选远程 %s（%s），切回自动后恢复上游', async (branch, remote, fetchUrl, owner) => {
+  const { client, repositories: [a] } = scmFixture()
+  const head = a.state.HEAD.commit, tip = 'e'.repeat(40)
+  Object.assign(a.state.HEAD, { upstream: { remote: 'origin', name: 'main' } })
+  Object.assign(a.state, { remotes: [
+    { name: 'origin', fetchUrl: 'https://github.com/team/notes.git' }, { name: 'fork', fetchUrl },
+  ] })
+  const refs = [{ name: 'origin/main', remote: 'origin', type: 1, commit: head },
+    { name: branch, remote, type: 1, commit: tip }]
+  a.getRefs.mockResolvedValue(refs)
+  vi.mocked(history.readCommits).mockImplementation(async source => ({
+    commits: [{ hash: source.filter ?? source.head, summary: 'test', refs: [], parents: [], current: !source.filter }],
+    more: false, cursor: { skip: 1, frontier: new Map() },
+  }))
+  vi.spyOn(history, 'readCommitPreview').mockResolvedValue({ author: 'A', message: 'test', date: '2026-12-13' })
+  const current = () => client.snapshot()?.scm?.graph?.commits[0]?.hash
+  await vi.waitFor(() => expect(current()).toBe(head))
+  const { id: repo, revision } = client.snapshot()!.scm!.repos[0]
+  const target = { kind: 'workspaceFiles.scm', repo, revision } as const
+  async function selectAndPreview(index: number, hash: string, reqId: number) {
+    mock.showQuickPick.mockImplementationOnce(items => items[index])
+    client.request({ ...target, action: 'pickBranch' })
+    await vi.waitFor(() => expect(current()).toBe(hash))
+    client.request({ ...target, action: 'preview', hash, reqId })
+    await vi.waitFor(() => expect(client.preview()).toMatchObject({ reqId, hash, preview: { message: 'test' } }))
+    return client.preview()!.preview?.github
+  }
+  expect(await selectAndPreview(2, tip, 1)).toBe(owner && 'https://github.com/' + owner + '/notes/commit/' + tip)
+  expect(await selectAndPreview(0, head, 2)).toBe('https://github.com/team/notes/commit/' + head)
+  expect(a.checkout).not.toHaveBeenCalled()
+})
+
 it('历史分支筛选读取真实引用，取消不改选择，筛选不改变 HEAD', async () => {
   const { client, repositories: [a] } = scmFixture()
   await vi.waitFor(() => expect(client.snapshot()?.scm?.count).toBe(4))
