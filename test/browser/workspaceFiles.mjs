@@ -414,6 +414,24 @@ try {
   assert.ok(await block.evaluate(el => el === document.activeElement), '从提交行按 Tab 可进入浮层')
   await page.keyboard.press('Escape')
   assert.ok(await other.evaluate(el => el === document.activeElement), '关闭浮层后焦点回到当前提交')
+  const continuation = async () => {
+    await send({ kind: 'workspaceFiles.snapshot', open: true, loading: false, canCreate: false, entries: [], tabs: [],
+      scm: { ...expandedGraph, graph: { ...expandedGraph.graph, expanded: '3' } } })
+    const lines = await scm.locator('.vsidian-scm-continuation').evaluateAll(nodes => nodes.map(line => {
+      const r = line.getBoundingClientRect()
+      const block = line.parentElement
+      const next = block.nextElementSibling.querySelector('circle')
+      const dot = next.getBoundingClientRect()
+      return {
+        connected: r.top === block.previousElementSibling.getBoundingClientRect().bottom &&
+          r.bottom === block.nextElementSibling.getBoundingClientRect().top && r.left + r.width / 2 === dot.left + dot.width / 2,
+        color: getComputedStyle(line).backgroundColor, next: getComputedStyle(next).stroke,
+      }
+    }))
+    assert.deepEqual(lines, [{ connected: true, color: 'rgb(228, 153, 51)', next: 'rgb(228, 153, 51)' }],
+      '分支汇合后，展开区同一目标列仅保留一条与下一行连续同色的线')
+    await showGit()
+  }
   const theme = await page.addStyleTag({content: `body {
     --vscode-sideBar-background: #f9f9fb; --vscode-editor-background: #fff; --vscode-sideBar-foreground: #222;
     --vscode-editor-foreground: #222; --vscode-editorHoverWidget-background: #f9f9fb; --vscode-textLink-foreground: #0067c0;
@@ -444,6 +462,28 @@ try {
     el.scrollWidth <= el.clientWidth && getComputedStyle(el).overflowY === 'auto'), '长草稿折行并可以纵向滚动')
   await input.fill('')
   await checkEmptyMessage()
+  await page.setViewportSize({ width: 440, height: 740 })
+  const showGraphOnly = graph => send({ kind: 'workspaceFiles.snapshot', open: true, loading: false, canCreate: false,
+    entries: [], tabs: [], scm: { ...gitState, folded: ['changes'], graph } })
+  await showGraphOnly(gitState.graph)
+  await reply(await hoverCommit(summary))
+  assert.ok(await block.isVisible())
+  await summary.click()
+  await showGraphOnly(expandedGraph.graph)
+  assert.ok(await files.first().evaluate(el => {
+    const r = el.getBoundingClientRect()
+    return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+  }), '窄窗浮层不遮住刚展开的更改')
+  await files.first().click()
+  assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.scm', action: 'historyDiff', repo: 'a',
+    revision: 'updated', hash, index: 0, beside: false })
+  await showGraphOnly(gitState.graph)
+  const pending = await hoverCommit(summary)
+  await summary.click()
+  await showGraphOnly(expandedGraph.graph)
+  await reply(pending)
+  assert.ok(await block.isHidden(), '窄窗点击后，迟到的预览不能重新覆盖文件列表')
+  await page.mouse.move(380, 520)
   await page.setViewportSize({ width: 330, height: 620 })
   await showDetails()
   await reply(await hoverCommit(summary), { ...preview, message: preview.message + '\n\n' + '- 逐项检查每一条记录。\n'.repeat(24) })
@@ -476,6 +516,7 @@ try {
   console.log('[PASS] Git 悬停预览与展开更改独立，Markdown、窄屏滚动、过期响应与全长/短哈希复制')
   await theme.evaluate(style => style.remove())
   await send({ kind: 'workspaceFiles.layout', layout: { width: 280, openedHeight: null } })
+  await continuation()
   gitState.graph.commits = Array.from({ length:120 }, (_,i) => ({
     hash: String(i), parents: i === 119 ? [] : [String(i+1)], current:i === 96, refs:[], summary:'修改 ' + i,
   }))
@@ -489,6 +530,29 @@ try {
   await scm.locator('.vsidian-scm-graph .vsidian-scm-list').evaluate(list => { list.scrollTop = 90 * 24 + 5 })
   await page.waitForFunction(() => window.messages.some(m => m.action === 'scroll' && m.anchor?.hash === '90' && m.anchor.offset === 5),
     undefined, { timeout: 1500 })
+  const graphList = scm.locator('.vsidian-scm-graph .vsidian-scm-list')
+  const lastVisibleHash = await graphList.evaluate(list => {
+    const bottom = list.getBoundingClientRect().bottom
+    return [...list.querySelectorAll('[data-hash]')].filter(row => row.getBoundingClientRect().bottom <= bottom).at(-1).dataset.hash
+  })
+  const beforeTabScroll = await graphList.evaluate(list => list.scrollTop)
+  await graphList.locator('[data-hash="' + lastVisibleHash + '"]').focus()
+  await page.keyboard.press('Tab')
+  const nextHash = String(Number(lastVisibleHash) + 1)
+  await page.waitForFunction(hash => document.activeElement.dataset.hash === hash &&
+    window.messages.some(m => m.action === 'preview' && m.hash === hash), nextHash, { timeout: 1800 })
+  assert.ok(await graphList.evaluate(list => list.scrollTop) > beforeTabScroll, 'Tab 自动滚动后仍可预览新行')
+  await page.keyboard.press('Escape')
+  await input.focus()
+  const mouseRow = graphList.locator('[data-hash="96"]')
+  const at = await mouseRow.boundingBox()
+  await reply(await hoverCommit(mouseRow))
+  await page.mouse.wheel(0, 72)
+  await page.waitForFunction(({ x, y }) => {
+    const hash = document.elementFromPoint(x, y)?.closest('[data-hash]')?.dataset.hash
+    return hash && hash !== '96' && window.messages.filter(m => m.action === 'preview').at(-1)?.hash === hash
+  }, { x: at.x + at.width / 2, y: at.y + at.height / 2 }, { timeout: 2000 })
+  assert.ok(await block.isHidden(), '滚轮跨行后，旧卡消失、指针不动也能请求新提交')
   assert.deepEqual(imageRequests, [], '替换图片前也不能加载提交中的远程资源')
   // 变更列表、图表都溢出时，滑块的中心必须交给滚条而非整个侧栏的拖宽手柄。
   repo.changes.push(...Array.from({ length: 16 }, (_, i) => ({ id: 'scroll-' + i, path: i + '.md', status: 'M', group: 'work' })))

@@ -4880,7 +4880,7 @@ export function createTextEditorProvider(
                 pendingReadingRestore.delete(panelKey)
               }
               cancelDocNavRequests()
-              fileSidebar.ready()
+              fileSidebar.ready(send)
               queueMicrotask(recheckHidden) // 会话先发 init，之后再决定是否探测新页。
               break
             }

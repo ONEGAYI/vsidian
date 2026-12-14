@@ -183,14 +183,15 @@ function mount(document: string | vscode.Uri = '/notes/start.md') {
     } },
   } as unknown as vscode.WebviewPanel
   const client = sidebar.attach(typeof document === 'string' ? makeUri(document) : document, panel)
-  client.ready()
+  const ready = () => client.ready(message => { void panel.webview.postMessage(message) })
+  ready()
   async function loaded() {
     return vi.waitFor(() => {
       expect(snapshot).toMatchObject({ open: true, loading: false })
       return snapshot!
     })
   }
-  return { ...client, loaded, snapshot: () => snapshot, preview: () => preview, layout: () => layout, setActive: (value: boolean) => { active = value },
+  return { ...client, ready, loaded, snapshot: () => snapshot, preview: () => preview, layout: () => layout, setActive: (value: boolean) => { active = value },
     setVisible: (value: boolean) => { visible = value; client.viewChanged() },
     setColumn: (value: number) => { column = value },
     id: async (name: string) => (await loaded()).entries.find(entry => entry.name === name)!.id }
@@ -762,6 +763,31 @@ it('悬停仅回送请求面板，不重绘图表、替换已展开提交或接�
   client.request({ ...request, hash: 'c'.repeat(40), reqId: 5 })
   expect(read).toHaveBeenCalledOnce()
   expect(mock.error).not.toHaveBeenCalled()
+})
+
+it('重载后同号同提交的预览只接收新页面回执，即使旧页面稍后读取失败', async () => {
+  const { client } = scmFixture()
+  const hash = 'b'.repeat(40)
+  vi.mocked(history.readCommits).mockResolvedValue({
+    commits: [{ hash, summary: 'base', refs: [], parents: [], current: true }],
+    more: false, cursor: { skip: 1, frontier: new Map() },
+  })
+  let fail!: (error: Error) => void
+  const read = vi.spyOn(history, 'readCommitPreview')
+    .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    .mockResolvedValue({ author: 'A', message: 'current', date: '2026-12-13' })
+  await vi.waitFor(() => expect(client.snapshot()?.scm?.graph?.commits).toHaveLength(1))
+  const { id: repo, revision } = client.snapshot()!.scm!.repos[0]
+  const request = { kind: 'workspaceFiles.scm', action: 'preview', repo, revision, hash, reqId: 1 } as const
+  client.request(request)
+  expect(read).toHaveBeenCalledOnce()
+  client.unloadPage()
+  client.ready()
+  client.request(request)
+  await vi.waitFor(() => expect(client.preview()?.preview?.message).toBe('current'))
+  fail(new Error('previous page'))
+  await new Promise(resolve => setImmediate(resolve))
+  expect(client.preview()?.preview?.message).toBe('current')
 })
 
 it('历史分支筛选读取真实引用，取消不改选择，筛选不改变 HEAD', async () => {
