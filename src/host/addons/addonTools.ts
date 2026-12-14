@@ -189,6 +189,17 @@ export class AddonToolSession {
     return (await this.installation(tool))?.program
   }
 
+  private async expanded(tool: string, path: string, base: AddonProgramProfile, refresh: boolean) {
+    const resolveRuntime = this.resolvers.get(tool)
+    if (!resolveRuntime) return base
+    try {
+      const extra = await resolveRuntime(path, refresh)
+      if (!Array.isArray(extra) || extra.length > 4096) return
+      const profile = { ...base, runtime: [...(base.runtime ?? []), ...extra] }
+      return isProgramProfile(profile) ? profile : undefined
+    } catch { return undefined }
+  }
+
   private async installation(tool: string, refresh = false): Promise<{
     state: AddonToolState; location?: ToolLocation; program?: RendererProgram
   } | undefined> {
@@ -196,26 +207,17 @@ export class AddonToolSession {
     const registered = this.tools.get(tool)
     if (!checked?.location || !registered) return checked
     const { location } = checked
-    let profile = registered
-    const resolveRuntime = this.resolvers.get(tool)
-    if (resolveRuntime) {
-      const unavailable = { state: { ...checked.state, status: 'unavailable' as const } }
-      try {
-        const extra = await resolveRuntime(location.path, refresh)
-        if (!Array.isArray(extra) || extra.length > 4096) return unavailable
-        profile = { ...registered, runtime: [...(registered.runtime ?? []), ...extra] }
-        if (!isProgramProfile(profile)) return unavailable
-      } catch { return unavailable }
-      if (this.disposed) return
-    }
-    const runtime = await this.runtimeFiles(location, profile)
+    const profile = await this.expanded(tool, location.path, registered, refresh)
+    if (this.disposed) return
+    const runtime = profile && await this.runtimeFiles(location, profile)
     if (this.tools.get(tool) !== registered) return
-    // 生成清单和复查文件期间可能改配，不能把旧安装的清单套给新入口。
-    if (resolveRuntime) {
+    // 发现失败也要复核，不能把旧安装的不可用状态通知给已经换路径的组件。
+    if (this.resolvers.has(tool)) {
       const now = await this.check(tool)
       if (now?.location?.path !== location.path || now.location.realPath !== location.realPath ||
           now.location.identity !== location.identity) return
     }
+    if (!profile || !runtime) return { state: { ...checked.state, status: 'unavailable' } }
     if ('missingRuntime' in runtime) return { ...checked, state: { ...checked.state, ...runtime } }
     return { ...checked, program: { ...location, profile, ...runtime } }
   }

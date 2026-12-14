@@ -124,6 +124,32 @@ describe('#801 只从执行机检查已登记的工具，不运行候选', () =>
     expect(await session.program('draw')).toBeUndefined()
   })
 
+  it.each(['reject', 'oversize', 'unsafe'])('旧清单复查迟到失败（%s）不能覆盖新安装', async failure => {
+    const session = start()
+    const paths = [join(first, program), join(second, program)]
+    for (const path of paths) await writeFile(path, 'draw', { mode: 0o755 })
+    const save = (path: string) => session.run({ action: 'save', tool: 'draw', path }, () => true)
+    const discover = vi.fn(async (): Promise<string[]> => [])
+    session.manager.registerDynamic!('draw', { args: [] }, discover)
+    await save(paths[0])
+    const changed = vi.fn()
+    session.manager.onChanged(changed)
+    let started!: () => void, finish!: () => void
+    const pending = new Promise<void>(resolve => { started = resolve })
+    discover.mockImplementationOnce(async () => {
+      started()
+      await new Promise<void>(resolve => { finish = resolve })
+      if (failure === 'reject') throw Error('old installation')
+      return failure === 'oversize' ? Array(4097).fill('x') : ['unsafe/../file']
+    })
+    const checking = session.run({ tool: 'draw', action: 'check' }, () => true)
+    await pending
+    await save(paths[1])
+    finish()
+    expect((await checking).state).toBeUndefined()
+    expect(changed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: paths[1], status: 'available' }))
+  })
+
   it('#802 只有固定执行配置可调用，安装文件更换、跨根或链接均不能沿用旧授权', async () => {
     const session = start()
     const path = join(first, program)
