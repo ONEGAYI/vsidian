@@ -201,6 +201,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **1.9.0 发行重锚（2026-12-13）**：Vsidian 1.18.0 正式发行本周期合入的图形渲染公共服务与设置控件稳定能力（`runtimeResources`、`setup.tools`、`settingsNavigation`、`settingsControls`、`renderers.references`、`renderers.execution`、`aliases`/`caseInsensitive`、`exportConverters.supportsPreflight`）。发布准备提交 `cb6da407a58feeea69d9cf2eca8c187b016e97ac` 将宿主 `ADDON_API_VERSION` 升至 1.9.0，将本周期 6 处带「开发中」标注的 `introduced` 转正为 `API 1.9.0`，并追加 `1.9.0` 发行台账记录。重锚前旧锚 `fe202408` 可信复验通过，兼容检查 9/10 通过、仅如实报告 `ADDON_API_VERSION` 声明文本变更 1 项（`out/test/1.9.0-pre-reanchor.log`）。按字节冻结规则从发布准备提交重新发射 bootstrap 基线（47 条目 / 7 组 / 10 条发行台账 / 28 签名模块），保留既有接口签名、历史台账和检查规则。
 
+**Live 围栏来源生命周期重锚**（[PR #832](https://github.com/ONEGAYI/vsidian/pull/832)，2026-12-14）：旧锚 `cb6da407` 从 Git 对象复验通过，变更后仅 `renderer-references.lifecycle` 报 `semantics-text-changed`。原挂载可在围栏外编辑时跨文档版本接收结果和依赖通知，不能跨围栏、挂载或授权复用；阅读与取图仍固定版本。此次延长同一来源的有效期，不增加权限或移除接口，按兼容性修订记入 Unreleased，随下次发行升 API 次版本。本次保留 API 1.9.0 和 10 条历史台账。从 `2b28c4713843ae23237d3c1ee733fcc6ae5131e1` 独立发射 bootstrap 基线，仅锚点和该语义字段变化。47 条目、28 个签名模块复验一致，十项兼容检查通过；检查器与豁免规则不变。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
