@@ -1,7 +1,7 @@
 // 使用浏览器原生键盘回归 #120 Tab/Shift+Tab 通用缩进：无选区光标行、
 // 选区多行、各类列表两格入列（含宽编号、任务、引用内
 // 列表落点）、Shift+Tab 反向与不足全删、表格内导航优先与边界不缩进、
-// 代码块围栏内普通行语义。光标定位走生产 view.locate 链路；多项缩进
+// 代码正文光标插入、容器保护与卡片可见缩进。光标定位走生产 view.locate 链路；多项缩进
 // 另检查取消选区后的圆点与缩进。
 import assert from 'node:assert/strict'
 import path from 'node:path'
@@ -57,6 +57,23 @@ const DEEP_QUOTE_LIFTED = '> > 10. 项目\n> >\n> > > 引用第一行\n> > > 引
 const DEGRADED_FM = '---\nperm:\n  bash: deny\n---\nbody'
 const DEGRADED_FM_TABBED = '---\nperm:\n    bash: deny\n---\nbody'
 
+const LIST_FENCE = '- item\n  ```js\n  foobar\n  ```'
+const QUOTE_FENCE = '> ```js\n> foobar\n> ```'
+
+function tabInCode(name, doc, cardText) {
+  const cursor = doc.indexOf('bar')
+  return { name, doc, cursor, keys: ['Tab'], cardText,
+    text: doc.replace('foobar', 'foo  bar'), head: cursor + 2,
+    type: { keys: 'x', text: doc.replace('foobar', 'foo  xbar') } }
+}
+
+function shiftInFence(name, text, cardText) {
+  const head = text.indexOf('bar')
+  return { name, doc: text.replace('foobar', '  foobar'), cursor: head + 2,
+    keys: ['Shift+Tab', 'Shift+Tab'], text, head, cardText, focus: 'cm-content',
+    type: { keys: 'x', text: text.replace('foobar', 'fooxbar') } }
+}
+
 const scenarios = [
   { name: 'tab-plain', doc: 'plain text', cursor: 6, keys: ['Tab'],
     text: '  plain text', head: 8,
@@ -73,7 +90,21 @@ const scenarios = [
   { name: 'tab-cross-ordered-bullet', doc: '10. a\n- b', cursor: 9, keys: ['Tab'], text: '10. a\n  - b', head: 11 },
   { name: 'tab-quote-list', doc: '> - p\n> - c', cursor: 8, keys: ['Tab'], text: '> - p\n>   - c', head: 10 },
   { name: 'tab-quote-plain', doc: '> q', cursor: 3, keys: ['Tab'], text: '  > q', head: 5 },
-  { name: 'tab-code-fence', doc: '```js\n1. code\n```', cursor: 7, keys: ['Tab'], text: '```js\n  1. code\n```', head: 9 },
+  { name: 'tab-code-fence', doc: '```js\n1. code\n```', cursor: 7, keys: ['Tab'],
+    text: '```js\n1  . code\n```', head: 9, cardText: '1  . code',
+    type: { keys: 'x', text: '```js\n1  x. code\n```' } },
+  tabInCode('tab-list-fence', LIST_FENCE, 'foo  bar'),
+  { name: 'tab-list-fence-selection', doc: LIST_FENCE, range: [LIST_FENCE.indexOf('foo'), LIST_FENCE.indexOf('bar')],
+    keys: ['Tab'], text: LIST_FENCE.replace('foobar', '  foobar'), cardText: '  foobar',
+    from: LIST_FENCE.indexOf('foo') + 2, to: LIST_FENCE.indexOf('bar') + 2,
+    type: { keys: 'x', text: LIST_FENCE.replace('foobar', '  xbar') } },
+  shiftInFence('shift-list-fence-keep-container', LIST_FENCE, 'foobar'),
+  { name: 'tab-list-fence-empty', doc: LIST_FENCE.replace('  foobar', ''), cursor: LIST_FENCE.indexOf('  foo'),
+    keys: ['Tab'], text: LIST_FENCE.replace('foobar', '  '), head: LIST_FENCE.indexOf('foo') + 2, cardText: '  ',
+    type: { keys: 'x', text: LIST_FENCE.replace('foobar', '  x') } },
+  tabInCode('tab-list-indented-code', '- item\n\n      foobar'),
+  tabInCode('tab-quote-fence', QUOTE_FENCE),
+  shiftInFence('shift-quote-fence-keep-container', QUOTE_FENCE),
   { name: 'shift-plain', doc: '  plain', cursor: 5, keys: ['Shift+Tab'], text: 'plain', head: 3 },
   { name: 'shift-over-indent', doc: '    plain', cursor: 7, keys: ['Shift+Tab'], text: '  plain', head: 5 },
   { name: 'shift-bullet', doc: '- p\n  - c', cursor: 8, keys: ['Shift+Tab'], text: '- p\n- c', head: 6 },
@@ -357,6 +388,28 @@ try {
         assert.equal(after.to, s.to, `${s.name} to: ${JSON.stringify(after)}`)
       } else {
         assert.equal(after.head, s.head, `${s.name} head: ${JSON.stringify(after)}`)
+      }
+      if (s.cardText !== undefined) {
+        const line = page.locator('.cm-line.vsidian-code-card-line:not(.vsidian-code-card-edge-top):not(.vsidian-code-card-edge-bottom)')
+        const paint = await line.evaluate(el => {
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+          const range = document.createRange()
+          let visible = ''
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            if (node.parentElement.closest('.vsidian-code-card-linenumber')) continue
+            range.selectNodeContents(node)
+            const box = range.getBoundingClientRect()
+            const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+            if (box.width > 0 && el.contains(hit)) visible += node.textContent
+          }
+          return visible
+        })
+        assert.equal(paint, s.cardText, s.name + ' 卡片只显示代码缩进')
+        if (s.name === 'tab-list-fence-selection') {
+          const file = artifactPath(root, 'screenshots/tab-list-fence.jpg')
+          await mkdir(path.dirname(file), { recursive: true })
+          await page.locator('.cm-editor').screenshot({ path: file, quality: 80 })
+        }
       }
       if (s.bullets) {
         await page.evaluate((end) => window.locate(end), s.text.length)

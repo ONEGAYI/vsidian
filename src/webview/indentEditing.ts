@@ -1,5 +1,5 @@
 // Tab/Shift+Tab 实时预览正文通用行缩进（工单 #120）：live 正文中
-// 光标行（无选区）或选区覆盖各行的整行缩进。
+// 代码正文无选区时在光标处插入；其余按覆盖行缩进。
 //
 // 行为（缩进单位的单一事实源在 shared/listPrefix.ts）：
 // - Tab：每受影响行调整到目标缩进列；Shift+Tab 从落点删除至多一级宽度
@@ -9,7 +9,8 @@
 //   单光标的空有序项新建子列表时，从 1 开始。
 //   Shift+Tab 删至树父项标记列（顶级删全部缩进）。
 //   选中的连续引用行可一起对齐前置同层列表项的正文列；反向退出所属项。
-//   无列表上下文的引用与其他普通行（含代码块及块级公式内）固定 2 空格。
+//   代码正文保留列表与引用前缀，选区缩进和反缩进从正文起点算。
+//   无列表上下文的引用与其他普通行（含围栏标记及块级公式内）固定 2 空格。
 // - 光标/选区随缩进平移（锚点与头均向右关联映射，对齐 CM6 命令）
 // - 选区内的续行和子孙项随所属项移动；未选中的行不自动携带
 // - 不接管（return false 交默认）：表格行——Tab/Shift+Tab 归
@@ -39,6 +40,7 @@ import {
 import { liveDecorationsField } from './liveDecorations'
 import { mathBlocksField } from './liveMath'
 import { chainAt, lineHasTableRow } from '../shared/markdownDoc'
+import { consumeVisualIndent, fenceOpenIndentCols, quotePrefixOnLine } from '../shared/mermaid'
 import { continuePromotedNumbers, listContentCol, MARKDOWN_TAB_SIZE,
   quoteContentEdge, quoteIndentOffset, resizeListIndent } from './listEditing'
 
@@ -46,8 +48,9 @@ import { continuePromotedNumbers, listContentCol, MARKDOWN_TAB_SIZE,
 const TABLE_NODES = new Set([
   'Table', 'TableHeader', 'TableRow', 'TableDelimiter', 'TableCell',
 ])
-/** 代码块节点：围栏/缩进代码块内同普通行语义（不做列表智能对齐） */
-const CODE_NODES = new Set(['FencedCode', 'CodeText', 'CodeBlock'])
+/** 行号 → 本行折叠光标；null 表示有非空选区覆盖，优先整行处理。 */
+type LineTargets = ReadonlyMap<number, readonly number[] | null>
+type ClampedCaret = { from: number; advance: number }
 type IndentPlan = { offset: number; delta: number; restartNumber?: { from: number; to: number } }
 type IndentChange = { from: number; to?: number; insert?: string }
 type ContainerMove = { end: number; delta: number; quoteDepth: number } & (
@@ -167,7 +170,7 @@ function alignQuoteGaps(line: Line, mark: number, gaps: readonly number[], chang
 
 /** 从选中的块首出发，只跨紧邻的列表边界；用真实的引用层保留外围容器。 */
 function quoteBlockMove(
-  state: EditorState, tree: Tree, line: Line, quotePrefix: string, dir: 1 | -1, selected: ReadonlySet<number>,
+  state: EditorState, tree: Tree, line: Line, quotePrefix: string, dir: 1 | -1, selected: LineTargets,
 ): ContainerMove | null {
   // 用最后一个标记的右边界；紧贴的 >> 在左边界会命中上一个 QuoteMark。
   const path = chainAt(tree, line.from + quotePrefix.lastIndexOf('>') + 1)
@@ -205,7 +208,7 @@ function listUnitOf(
   chain: SyntaxNode[],
   prefix: LinePrefix,
   dir: 1 | -1,
-  batch: { lines: ReadonlySet<number>; targets: Map<number, number | null> },
+  batch: { lines: LineTargets; targets: Map<number, number | null> },
 ): IndentPlan {
   const mark = chain.at(-1)
   const onItemMark = mark?.name === 'ListMark'
@@ -256,6 +259,107 @@ function listUnitOf(
   return { offset, delta: Math.min(0, parentCol - cur) }
 }
 
+/** 引用首行的 QuoteMark 可能在代码节点之外。只越过真实标记，不剥代码中字面的 >。 */
+function codeBlockOnLine(tree: Tree, line: Line, chain: SyntaxNode[]): SyntaxNode | undefined {
+  const isBlock = (node: SyntaxNode) => node.name === 'FencedCode' || node.name === 'CodeBlock'
+  const block = chain.find(isBlock)
+  const first = chain.at(-1)
+  if (block || first?.name !== 'QuoteMark') return block
+  let pos = first.to
+  while (pos < line.to) {
+    const ch = line.text[pos - line.from]!
+    if (ch === '>') {
+      if (tree.resolveInner(pos, 1).name !== 'QuoteMark') break
+    } else if (!/\s/u.test(ch)) break
+    pos++
+  }
+  // chainAt 在两节点接壤时偏左，紧贴 > 的内容从首字符右端查。
+  return chainAt(tree, Math.min(pos + 1, line.to)).find(isBlock)
+}
+
+/** 仅正文行返回容器边界。围栏行走原有整行逻辑；未闭合围栏不要求有末标记。 */
+function codeBodyIndent(state: EditorState, tree: Tree, line: Line, block: SyntaxNode) {
+  let quoteDepth = 0
+  let inList = false
+  let innerItem: SyntaxNode | null = null
+  for (let node = block.parent; node; node = node.parent) {
+    if (node.name === 'Blockquote') quoteDepth++
+    if (node.name === 'ListItem') {
+      inList = true
+      if (!quoteDepth && !innerItem) innerItem = node
+    }
+  }
+  let q = quotePrefixOnLine(tree, line, quoteDepth) ?? { prefixLen: 0, virtualSpaces: 0 }
+  const fenced = block.name === 'FencedCode'
+  let containerCols = 0
+  if (fenced) {
+    const open = block.firstChild
+    const last = block.lastChild
+    if (open?.name !== 'CodeMark' || open.from >= line.from ||
+        (last?.name === 'CodeMark' && last.from > open.from && last.from <= line.to)) return null
+    if (inList) {
+      const start = state.doc.lineAt(open.from)
+      const quote = quotePrefixOnLine(tree, start, quoteDepth)
+      if (quote) containerCols = Math.max(0, fenceOpenIndentCols(start.text, open.from - start.from, quote))
+    }
+  } else if (innerItem) {
+    // 最内层 > 之前的列表已包含在引用前缀内。四格代码语法缩进本身可以退回。
+    const mark = innerItem.getChild('ListMark')
+    if (mark && mark.from >= line.from) {
+      // 同行起块（如 "-     foo"）：从标记右端开始，只消费列表分隔空白。
+      const end = mark.to - line.from
+      q = { prefixLen: end, virtualSpaces: 0 }
+      containerCols = listContentCol(line.text, end) - countColumn(line.text, MARKDOWN_TAB_SIZE, end)
+    } else {
+      containerCols = listMarkCols(state, mark)?.contentCol ?? 0
+    }
+  }
+  const indent = consumeVisualIndent(line.text, q.prefixLen, containerCols, q.virtualSpaces)
+  const bodyStart = q.prefixLen + indent.chars
+  const missing = fenced ? containerCols - indent.consumedCols : 0
+  return { q, containerCols, indent, bodyStart, missing }
+}
+
+const CODE_INDENT = indentUnitOf(null).width
+
+function editCodeBody(
+  line: Line, body: NonNullable<ReturnType<typeof codeBodyIndent>>, dir: 1 | -1,
+  cursors: readonly number[] | null, changes: IndentChange[], clamped: Map<number, ClampedCaret>,
+): void {
+  const { q, containerCols, indent, bodyStart, missing } = body
+  // 两个视觉边界都可能切在 Tab 里面。替换时保留左端的容器列与右端未删的代码列。
+  const split = indent.extraSpaces > 0
+  const offset = split ? indent.end - 1 : bodyStart
+  const from = line.from + offset
+  const tabWidth = split
+    ? MARKDOWN_TAB_SIZE - countColumn(line.text, MARKDOWN_TAB_SIZE, offset) % MARKDOWN_TAB_SIZE
+    : 0
+  if (dir < 0) {
+    const cut = consumeVisualIndent(line.text, q.prefixLen, containerCols + CODE_INDENT, q.virtualSpaces)
+    if (cut.consumedCols <= containerCols) return
+    const keep = tabWidth - indent.extraSpaces + cut.extraSpaces
+    changes.push({ from, to: line.from + cut.end, insert: ' '.repeat(keep) })
+    return
+  }
+
+  // 钳位到同一边界的光标共用一次前缀补齐或 Tab 展开，但各插入一级、各保留落点。
+  const positions = cursors ?? [from] // 非空选区：本行只缩进一次
+  let atStart = 0
+  while (atStart < positions.length && positions[atStart]! <= from) atStart++
+  if (atStart) {
+    const separator = line.text[q.prefixLen - 1] === '>' ? 1 : 0
+    const base = split ? tabWidth : separator + missing
+    changes.push({ from, to: line.from + indent.end, insert: ' '.repeat(base + atStart * CODE_INDENT) })
+    for (let i = 0; cursors && i < atStart; i++) {
+      const pos = cursors[i]!
+      if (pos < from || split) clamped.set(pos, { from, advance: base + (i + 1) * CODE_INDENT })
+    }
+  }
+  for (let i = atStart; i < positions.length; i++) {
+    changes.push({ from: positions[i]!, insert: ' '.repeat(CODE_INDENT) })
+  }
+}
+
 /** Tab/Shift+Tab 共用主体。dir 为 +1 缩进 / -1 反缩进 */
 function indentByDirection(view: EditorView, dir: 1 | -1): boolean {
   if (view.compositionStarted) return false
@@ -264,20 +368,26 @@ function indentByDirection(view: EditorView, dir: 1 | -1): boolean {
   if (!field) return false
   // 受影响行：各 range 覆盖行取并集；选区末端恰在行首不含该行
   // （对齐 CM6 changeBySelectedLine 的选区行口径）
-  const lineNumbers = new Set<number>()
+  const byLine = new Map<number, number[] | null>()
   for (const range of state.selection.ranges) {
     for (let pos = range.from; pos <= range.to;) {
       const line = state.doc.lineAt(pos)
-      if (range.empty || range.to > line.from) lineNumbers.add(line.number)
+      if (range.empty) {
+        const positions = byLine.get(line.number)
+        if (positions === undefined) byLine.set(line.number, [pos])
+        else positions?.push(pos)
+      } else if (range.to > line.from) byLine.set(line.number, null)
       pos = line.to + 1
     }
   }
   const changes: IndentChange[] = []
+  const clamped = new Map<number, ClampedCaret>()
   const promoted: SyntaxNode[] = []
-  const batch = { lines: lineNumbers, targets: new Map<number, number | null>() }
+  const batch = { lines: byLine, targets: new Map<number, number | null>() }
   let moving: ContainerMove | null = null
   const mathBlocks = state.field(mathBlocksField, false)
-  for (const num of [...lineNumbers].sort((a, b) => a - b)) {
+  // CM6 的 ranges 已按文档位置升序，Map 迭代维持各行首次出现的顺序。
+  for (const [num, cursors] of byLine) {
     const line = state.doc.line(num)
     // fm 门控只拦成型卡片态（fmModel 非空——卡片只读、光标被引导弹出）；
     // 降级源码态（fmModel null）是可编辑源码，YAML 嵌套缩进走普通行
@@ -290,9 +400,10 @@ function indentByDirection(view: EditorView, dir: 1 | -1): boolean {
     const lead = /^\s*/u.exec(line.text)![0].length
     const chain = chainAt(field.tree, Math.min(line.to, line.from + lead))
     if (chain.some((node) => TABLE_NODES.has(node.name))) return false
-    // 块级公式内的列表形态行同代码块口径：普通行语义，不做智能对齐
+    // 块级公式和代码中的列表形态文本不做智能对齐。真实引用首行仍参与整块移动。
+    const code = codeBlockOnLine(field.tree, line, chain)
     const plain = (mathBlocks?.some((b) => line.from < b.to && line.to > b.from) ?? false)
-      || chain.some((node) => CODE_NODES.has(node.name))
+      || (code && code.from <= line.from + lead)
     const prefix = plain ? null : parseLinePrefix(line.text)
     // 查标记的右侧，避免 >- 贴在一起时命中左侧的 QuoteMark。
     const quotedListChain = prefix?.mark && prefix.quote
@@ -301,10 +412,14 @@ function indentByDirection(view: EditorView, dir: 1 | -1): boolean {
     const listChain = quotedListChain?.at(-1)?.name === 'ListMark' ? quotedListChain : chain
     const mark = listChain.at(-1)
     const item = mark?.name === 'ListMark' ? mark.parent : null
-    if (moving && (line.from >= moving.end || moving.kind === 'quote' && !lineNumbers.has(num - 1))) moving = null
-    if (!moving && prefix?.quote && lineNumbers.has(num + 1)) {
-      moving = quoteBlockMove(state, field.tree, line, prefix.quote, dir, lineNumbers)
+    if (moving && (line.from >= moving.end || moving.kind === 'quote' && !byLine.has(num - 1))) moving = null
+    if (!moving && prefix?.quote && byLine.has(num + 1)) {
+      moving = quoteBlockMove(state, field.tree, line, prefix.quote, dir, byLine)
     }
+    // 列表标记与缩进代码块可在同一行。若连同后续子行一起选中，仍由父项带动。
+    const inline = item && !(item.to > line.to && byLine.has(num + 1)) ? mark?.nextSibling : null
+    const block = code ?? (inline?.name === 'CodeBlock' && inline.from <= line.to ? inline : null)
+    const body = !moving && block ? codeBodyIndent(state, field.tree, line, block) : null
     let unit: IndentPlan
     if (moving) {
       // 表格内容节点在引用前缀之后，不能只看行首的链。
@@ -325,6 +440,9 @@ function indentByDirection(view: EditorView, dir: 1 | -1): boolean {
         }
         unit.delta = quoteIndentDelta(line, offset, markOffset, moving.targetColumn, dir)
       }
+    } else if (body) {
+      editCodeBody(line, body, dir, cursors, changes, clamped)
+      continue
     } else if (prefix?.mark) {
       unit = listUnitOf(state, line, listChain, prefix, dir, batch)
       if (dir < 0 && unit.delta && item?.parent?.parent?.name === 'ListItem') promoted.push(item)
@@ -355,11 +473,15 @@ function indentByDirection(view: EditorView, dir: 1 | -1): boolean {
   }
   if (changes.length > 0) {
     const changeSet = continuePromotedNumbers(state, state.changes(changes), promoted)
+    const map = (pos: number) => {
+      const caret = clamped.get(pos)
+      return caret ? changeSet.mapPos(caret.from, -1) + caret.advance : changeSet.mapPos(pos, 1)
+    }
     view.dispatch({
       changes: changeSet,
       selection: EditorSelection.create(
         state.selection.ranges.map((range) =>
-          EditorSelection.range(changeSet.mapPos(range.anchor, 1), changeSet.mapPos(range.head, 1))),
+          EditorSelection.range(map(range.anchor), map(range.head))),
         state.selection.mainIndex,
       ),
       userEvent: dir > 0 ? 'input.indent' : 'delete.dedent',
@@ -369,7 +491,7 @@ function indentByDirection(view: EditorView, dir: 1 | -1): boolean {
   return true
 }
 
-/** Tab：整行缩进一级（子列表标记位于父项标记后两列） */
+/** Tab：代码正文无选区时按光标插入，否则整行缩进一级 */
 export const indentLine: Command = (view) => indentByDirection(view, 1)
 
 /** Shift+Tab：整行反向缩进一级（至多删一级，不足全删） */

@@ -5,7 +5,7 @@
 // - Tab：光标行（无选区）或选区覆盖的各行整行缩进一级，光标/选区随
 //   缩进平移；Shift+Tab 反向（至多删一级，不足全删）
 // - 子列表在父项标记后两列；成组引用仍对齐正文列。外围引用保留。
-// - 代码块围栏内同普通行语义（不做列表智能对齐）
+// - 代码正文逐光标插入；有选区或反缩进只改容器内的行首
 // - 表格上下文不接管（返回 false）：单元格导航归 tableEditing，表格
 //   边界放行也不缩进表格行（不破坏表格结构）
 // - frontmatter、IME 组合中不接管；无可删空白时 Shift+Tab 仍吞键
@@ -152,10 +152,10 @@ describe('Tab 无选区光标行缩进', () => {
     expect(typed(makeEditView('> q', 3))).toEqual({ text: '  > q', from: 5, to: 5 })
   })
 
-  it('代码块围栏内：普通行语义，不做列表智能对齐', () => {
+  it('围栏代码正文里的编号是字面文本，Tab 从光标处插入', () => {
     const doc = '```js\n1. code\n```'
     const at = doc.indexOf('1.') + 1
-    expect(typed(makeEditView(doc, at))).toEqual({ text: '```js\n  1. code\n```', from: at + 2, to: at + 2 })
+    expect(typed(makeEditView(doc, at))).toEqual({ text: '```js\n1  . code\n```', from: at + 2, to: at + 2 })
   })
 
   it('块级公式内：普通行语义，不做列表智能对齐', () => {
@@ -170,16 +170,192 @@ describe('Tab 无选区光标行缩进', () => {
       .toEqual({ text: '$$\n10. a\n$$', from: doc.indexOf('a') - 1, to: doc.indexOf('a') - 1 })
   })
 
-  it('缩进代码块内：普通行语义，不做列表智能对齐', () => {
+  it('缩进代码块里的编号是字面文本，Tab 从光标处插入', () => {
     const doc = 'para\n\n    10. code'
     const at = doc.indexOf('10.')
     expect(typed(makeEditView(doc, at + 3)))
-      .toEqual({ text: 'para\n\n      10. code', from: at + 5, to: at + 5 })
+      .toEqual({ text: 'para\n\n    10.   code', from: at + 5, to: at + 5 })
   })
 
   it('嵌套列表再缩进一级：从 2 格到 4 格', () => {
     const doc = '- p\n  - c'
     expect(typed(makeEditView(doc, 7))).toEqual({ text: '- p\n    - c', from: 9, to: 9 })
+  })
+})
+
+describe('代码正文：光标处插入，选区与反缩进从容器右端起算', () => {
+  // 一个 | 表示光标，两个 | 表示选区边界；同时断言源码和按键后的落点。
+  function marked(source: string) {
+    const [left, middle, right] = source.split('|')
+    return { text: source.replaceAll('|', ''), from: left!.length,
+      to: left!.length + (right === undefined ? 0 : middle!.length) }
+  }
+  function check(before: string, after: string, shift = false) {
+    const { text, from, to } = marked(before)
+    expect(typed(makeEditView(text, { anchor: from, head: to }), shift)).toEqual(marked(after))
+  }
+
+  it.each([
+    ['行首', '|foo', '  |foo'],
+    ['行中', 'foo|bar', 'foo  |bar'],
+    ['行尾', 'foo|', 'foo  |'],
+    ['空行', '|', '  |'],
+    ['局部选区', 'f|oo|bar', '  f|oo|bar'],
+    ['多行选区', 'f|oo\n\nba|r\nbaz', '  f|oo\n  \n  ba|r\nbaz'],
+    ['字面 > 不是引用', '>|foo', '>  |foo'],
+  ])('顶层围栏 Tab：%s', (_, before, after) => {
+    check('```js\n' + before + '\n```', '```js\n' + after + '\n```')
+  })
+
+  it('围栏标记行仍整行缩进，未闭合围栏的最后一行仍为正文', () => {
+    check('```j|s\nfoo\n```', '  ```j|s\nfoo\n```')
+    check('```js\nfoo\n``|`', '```js\nfoo\n  ``|`')
+    check('> ```j|s\n> foo\n> ```', '  > ```j|s\n> foo\n> ```')
+    check('~~~js\nfo|o', '~~~js\nfo  |o')
+    check('- item\n  ```js\n  fo|o', '- item\n  ```js\n  fo  |o')
+    check('- item\n  ```js\n|', '- item\n  ```js\n    |')
+  })
+
+  it.each([
+    ['无序', '- item\n  ', '  '],
+    ['嵌套无序', '- parent\n  - item\n    ', '    '],
+    ['宽编号', '10. item\n    ', '    '],
+    ['任务', '- [ ] item\n  ', '  '],
+    ['无序同行', '- ', '  '],
+    ['有序同行', '1. ', '   '],
+    ['引用', '> ', '> '],
+    ['紧贴引用', '>>', '>> '],
+    ['引用内列表', '> - item\n>   ', '>   '],
+    ['列表内引用', '- item\n  > ', '  > '],
+  ])('%s围栏：行中、视觉行首、选区、反缩进与容器保护', (_, open, prefix) => {
+    const wrap = (body: string) => open + '```js\n' + prefix + body + '\n' + prefix + '```'
+    check(wrap('fo|o'), wrap('fo  |o'))
+    check(wrap('|foo'), wrap('  |foo'))
+    check(wrap('f|oo|'), wrap('  f|oo|'))
+    check(wrap('  f|oo|'), wrap('f|oo|'), true)
+    check(wrap('f|oo'), wrap('f|oo'), true)
+  })
+
+  it.each([
+    ['空行', '|', '    |'],
+    ['不足一层', ' |', '    |'],
+    ['隐藏缩进内部', ' | foo', '    |foo'],
+    ['选区含空行', '  f|oo\n\n  b|ar', '    f|oo\n    \n    b|ar'],
+    ['跨界 Tab 前', '|\tfoo', '      |foo'],
+    ['跨界 Tab 后', '\tfo|o', '\tfo  |o'],
+    ['跨界 Tab 选区', '\tf|oo|', '      f|oo|'],
+  ])('列表围栏 Tab：%s', (_, before, after) => {
+    const wrap = (body: string) => '- item\n  ```js\n' + body + '\n  ```'
+    check(wrap(before), wrap(after))
+  })
+
+  it.each([
+    ['顶层逐行至多两列', '```\n   f|oo\n bar|\n```', '```\n f|oo\nbar|\n```'],
+    ['代码中的完整 Tab', '```\n\tf|oo\n```', '```\n  f|oo\n```'],
+    ['跨界 Tab', '- ```\n\tfo|o\n  ```', '- ```\n  fo|o\n  ```'],
+    ['跨界前还有空格', '- ```\n \tf|oo\n  ```', '- ```\n  f|oo\n  ```'],
+    ['跨界余一列再删一格', '1. ```\n\t foo|\n   ```', '1. ```\n   foo|\n   ```'],
+    ['恰好填满容器', '10. item\n    ```\n\tfoo|\n    ```', '10. item\n    ```\n\tfoo|\n    ```'],
+    ['引用分隔 Tab', '> ```\n>\tfoo|\n> ```', '> ```\n> foo|\n> ```'],
+  ])('Shift+Tab：%s', (_, before, after) => check(before, after, true))
+
+  it('裸 > 后仅在正文起点补分隔空格，前缀内的光标移至安全落点', () => {
+    const wrap = (body: string) => '> ```js\n' + body + '\n> ```'
+    check(wrap('>|'), wrap('>   |'))
+    check(wrap('>|foo'), wrap('>   |foo'))
+    check(wrap('>f|oo'), wrap('>f  |oo'))
+    check(wrap('>f|oo|'), wrap('>   f|oo|'))
+    check(wrap('|> foo'), wrap('>   |foo'))
+    check(wrap('> >|foo'), wrap('> >  |foo'))
+    check('> - item\n>   ```\n>|\n>   ```', '> - item\n>   ```\n>     |\n>   ```')
+  })
+
+  it.each([
+    ['顶层', '', ''],
+    ['列表', '- item\n\n', '  '],
+    ['宽编号', '10. item\n\n', '    '],
+    ['引用', '', '> '],
+    ['引用内列表', '> - item\n>\n', '>   '],
+    ['列表内引用', '- item\n', '  > '],
+  ])('%s缩进代码块：首行、续行、选区及可退回的四格语法缩进', (_, lead, prefix) => {
+    const start = lead + prefix
+    check(start + '    foo| bar', start + '    foo  | bar')
+    check(start + '    f|oo| bar', start + '      f|oo| bar')
+    check(start + '    foo| bar', start + '  foo| bar', true)
+    const next = start + '    foo\n' + prefix
+    check(next + '    b|ar', next + '    b  |ar')
+    check(next + '    b|ar', next + '  b|ar', true)
+    check(next + '|\n' + prefix + '    bar', next + '|\n' + prefix + '    bar', true)
+  })
+
+  it('缩进代码块内的空行不补列表缩进，字面 > 不作容器', () => {
+    check('- item\n\n      foo\n|\n      bar', '- item\n\n      foo\n  |\n      bar')
+    check('    >|foo', '    >  |foo')
+  })
+
+  it('缩进代码块首行与列表标记同行，正文操作不挪动标记', () => {
+    check('-     fo|o', '-     fo  |o')
+    check('> 10.     f|oo|', '> 10.       f|oo|')
+    check('-     fo|o', '-   fo|o', true)
+  })
+
+  it('无代码缩进仍吞键，不删除前缀或写回文档', () => {
+    const doc = '- item\n  ```\n  foo\n  ```'
+    const view = makeEditView(doc, doc.indexOf('foo'))
+    expect(dedentLine(view)).toBe(true)
+    expect(view.state.doc.toString()).toBe(doc)
+    view.destroy()
+  })
+
+  it('选中父项或引用首行时，围栏与缩进代码块按整个容器平移', () => {
+    check('- parent\n|- item\n\n      foo|', '- parent\n  |- item\n\n        foo|')
+    check('10. parent\n\n|> ```\n> foo\n> ```|', '10. parent\n\n    |> ```\n    > foo\n    > ```|')
+    check('10. parent\n\n|>     foo\n>     bar|', '10. parent\n\n    |>     foo\n    >     bar|')
+  })
+
+  it('混合多光标：代码逐光标插入，普通行只缩进一次，主光标与单笔撤销不变', () => {
+    const doc = 'plain\n```\nabc\ndef\n```'
+    const undo: string[] = []
+    const view = makeEditView(doc, 0, [EditorState.allowMultipleSelections.of(true),
+      EditorView.updateListener.of(update => {
+        for (const tr of update.transactions) {
+          if (!tr.docChanged) continue
+          expect(tr.isUserEvent('input.indent')).toBe(true)
+          expect(tr.scrollIntoView).toBe(true)
+          undo.push(tr.changes.invert(tr.startState.doc).apply(tr.newDoc).toString())
+        }
+      })])
+    view.dispatch({ selection: EditorSelection.create(
+      [1, 3, 11, 12, 16].map(pos => EditorSelection.cursor(pos)), 3) })
+    pressTab(view)
+    expect(view.state.doc.toString()).toBe('  plain\n```\na  b  c\nde  f\n```')
+    expect(view.state.selection.ranges.map(r => r.head)).toEqual([3, 5, 15, 18, 24])
+    expect(view.state.selection.mainIndex).toBe(3)
+    expect(undo).toEqual([doc])
+    view.destroy()
+  })
+
+  it('多个光标落在隐藏缩进内和正文起点时，每个光标各插两格且保留各自落点', () => {
+    const doc = '- ```\n  foo\n  ```'
+    const at = doc.indexOf('foo')
+    const view = makeEditView(doc, at, [EditorState.allowMultipleSelections.of(true)])
+    view.dispatch({ selection: EditorSelection.create(
+      [at - 1, at, at + 1].map(pos => EditorSelection.cursor(pos))) })
+    pressTab(view)
+    expect(view.state.doc.toString()).toBe('- ```\n      f  oo\n  ```')
+    expect(view.state.selection.ranges.map(r => r.head)).toEqual([at + 2, at + 4, at + 7])
+    view.destroy()
+  })
+
+  it('非空选区只在覆盖行优先，同一行不再按光标重复插入', () => {
+    const view = makeEditView('```\nabcdef\nghi\n```', 0, [EditorState.allowMultipleSelections.of(true)])
+    view.dispatch({ selection: EditorSelection.create([
+      EditorSelection.cursor(5), EditorSelection.range(9, 7), EditorSelection.cursor(12),
+    ]) })
+    pressTab(view)
+    expect(view.state.doc.toString()).toBe('```\n  abcdef\ng  hi\n```')
+    expect(view.state.selection.ranges.map(r => [r.anchor, r.head])).toEqual([[7, 7], [11, 9], [16, 16]])
+    view.destroy()
   })
 })
 
