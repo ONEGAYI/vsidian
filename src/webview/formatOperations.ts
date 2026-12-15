@@ -438,17 +438,20 @@ function orderedCarryBefore(text: string, root: SyntaxNode, entryFrom: number, e
     if (line.trim()) {
       let prefix = parseLinePrefix(line)
       if (!prefix?.list || quoteDepth(prefix.quote) !== entryQuoteDepth) return null
-      if (prefix.indent.length > entryIndentWidth) {
-        const mark = lineStart + prefix.quote.length + prefix.indent.length
-        for (const node of nodesAt(root, mark).reverse()) {
-          if (node.name === 'Blockquote') break
-          if (node.name !== 'ListItem' || node.from >= lineStart) continue
-          const start = text.lastIndexOf('\n', node.from - 1) + 1
-          prefix = parseLinePrefix(text.slice(start, text.indexOf('\n', node.from)))
-          if (!prefix || prefix.indent.length <= entryIndentWidth) break
-        }
+      // 表格、HTML 或代码里的字面标记也能通过前缀解析，不能借用其外层列表。
+      const pos = lineStart + prefix.quote.length + prefix.indent.length
+      const mark = root.resolveInner(pos, 1)
+      if (mark.name !== 'ListMark' || mark.from !== pos || mark.parent?.name !== 'ListItem') return null
+      let item = mark.parent
+      while (prefix.indent.length > entryIndentWidth) {
+        const parent = item.parent?.parent
+        if (parent?.name !== 'ListItem') return null
+        const start = text.lastIndexOf('\n', parent.from - 1) + 1
+        prefix = parseLinePrefix(text.slice(start, text.indexOf('\n', parent.from)))
+        if (!prefix?.list || quoteDepth(prefix.quote) !== entryQuoteDepth) return null
+        item = parent
       }
-      if (prefix?.list?.digits && prefix.indent.length === entryIndentWidth) {
+      if (prefix.list.digits && prefix.indent.length === entryIndentWidth) {
         // digits 非空时 delim 必非空串，|| 仅做类型窄化兜底
         return { digits: prefix.list.digits, delim: prefix.list.delim || '.' }
       }

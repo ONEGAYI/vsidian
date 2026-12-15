@@ -429,6 +429,17 @@ describe('格式操作的文本契约', () => {
     expect(apply(before + '乙', 'orderedList', before.length).text).toBe(before + '1. 乙')
   })
 
+  it.each([
+    'a | b\n--- | ---\n8. literal | b\n\n',
+    '<div>\n8. literal\n\n',
+    '2. parent\n\n       - literal\n\n',
+  ])('表格、HTML 和缩进代码中的伪标记不能提供同层或祖先编号：%j', (before) => {
+    expect(apply(before, 'orderedList', before.length)).toEqual({
+      text: before + '1. ', selection: { anchor: before.length + 3 },
+    })
+    expect(apply(before + '乙', 'orderedList', before.length).text).toBe(before + '1. 乙')
+  })
+
   it('orderedList 层级计数：缩进分层、子层从 1、弹栈归浅层、空行不打断（#513）', () => {
     // 加深开子层从 1 起；各行缩进在前缀中原样保留（准则明文，验收示例省略空格按准则钉住）
     expect(apply('甲\n  乙\n丙', 'orderedList', 0, 7)).toEqual({ text: '1. 甲\n  1. 乙\n2. 丙' })
