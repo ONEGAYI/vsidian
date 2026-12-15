@@ -143,11 +143,14 @@ import { bundle, startFixtureScriptServer } from './tableCaretFixtureRuntime.mjs
           for (const t of text.slice(0, lineIdx)) before += t.length + 1
           const at = text[lineIdx].indexOf(sc.pick)
           if (sc.kind === 'cell-cross-line') {
-            return { from: before + at, to: before + text[lineIdx].indexOf(sc.tail, at) + sc.tail.length }
+            const tailAt = text[lineIdx].indexOf(sc.tail, at)
+            if (tailAt < 0) return null
+            return { from: before + at, to: before + tailAt + sc.tail.length }
           }
           return { from: before + at, to: before + at + sc.pick.length }
         }, scenario)
-        assert.ok(range, `场景 ${scenario.id}：目标文本应在行内`)
+        assert.ok(range && range.to > range.from,
+          `场景 ${scenario.id}：目标文本（含首尾标记）应在行内且形成正向选区`)
         await page.evaluate((r) => window.selectRange(r.from, r.to), range)
         await page.waitForTimeout(300)
         const paint = await page.evaluate((ctx) => {
@@ -209,7 +212,11 @@ import { bundle, startFixtureScriptServer } from './tableCaretFixtureRuntime.mjs
           assert.ok(worst >= paint.contentRect.right - 4,
             `场景 ${scenario.id}：延续进表格的段落行高亮应满宽到内容区右缘（实际 ${worst.toFixed(1)} vs ${paint.contentRect.right.toFixed(1)}——run 末行退化回归）`)
         }
-        if (scenario.kind === 'cell-cross-line' && paint.cellContentRect) {
+        if (scenario.kind === 'cell-cross-line') {
+          // 先守夹具前提：目标格里找不到格元素时几何断言会整体跳过，场景
+          // 假绿（复审 R2 指出的测试缺口），故先显式断言内容盒可测。
+          assert.ok(paint.cellContentRect,
+            `场景 ${scenario.id}：应能测到目标格内容盒（目标格缺失，几何断言将失效）`)
           // 两侧留白都不得被选中色覆盖：下限不低于内容盒左缘、上限不高过
           // 内容盒右缘；同时至少一块必须真的达到内容盒右缘（完整覆盖正文
           // 宽——只把块收窄到文字宽同样不对）
