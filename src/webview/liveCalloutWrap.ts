@@ -19,7 +19,9 @@ import type { Text } from '@codemirror/state'
 import { BlockWrapper, EditorView } from '@codemirror/view'
 import type { SyntaxNode, Tree } from '@lezer/common'
 import { docInput, frontmatterHeadText, frontmatterRange, markdownTreeParser } from '../shared/markdownDoc'
-import { CALLOUT_CONTAINER_NAMES, calloutOfBlockquote, calloutWrapFacet, liveDecorationsField } from './liveDecorations'
+import {
+  CALLOUT_CONTAINER_NAMES, calloutOfBlockquote, calloutWrapFacet, inlineCompositionSelection, liveDecorationsField,
+} from './liveDecorations'
 
 /** wrapper 区间派生产物（纯数据——单测与浏览器断言共用口径） */
 export interface CalloutWrapRange {
@@ -106,12 +108,16 @@ function buildWrappers(state: EditorState): RangeSet<BlockWrapper> {
   )
 }
 
-/** callout 容器 wrapper 区间源（StateField：块级结构禁止经插件发射，CM6
- *  约束；区间只依赖文档与解析树，纯选区/facet 事务不重建） */
+/** callout 容器 wrapper 区间源：文档变更或 IME 定稿时按解析树重建。 */
 export const liveCalloutWrappersField = StateField.define<RangeSet<BlockWrapper>>({
   create: buildWrappers,
   update(value, tr) {
-    return tr.docChanged ? buildWrappers(tr.state) : value
+    // 首段后的 `> - ` 会从 Setext 下划线变成列表。此时新挂外框会移动
+    // 正在组词的行，令浏览器丢掉候选区。组合期只映射旧外框，清除
+    // 组合起点时再按最终语法重建（清除事务本身通常不改文档）。
+    if (tr.state.field(inlineCompositionSelection, false)) return value.map(tr.changes)
+    if (tr.docChanged || tr.startState.field(inlineCompositionSelection, false)) return buildWrappers(tr.state)
+    return value
   },
   provide: (field) => EditorView.blockWrappers.from(field),
 })

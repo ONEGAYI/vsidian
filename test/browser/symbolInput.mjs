@@ -209,6 +209,31 @@ try {
     await check(page, '（）', 2, '完整对不补')
   })
 
+  const calloutList = [
+    '> [!question] 出行计划',
+    '> 需要确认**出发时间**和**集合地点**，请补充以下信息：',
+    '> - ',
+  ].join('\n')
+  await scenario('Callout 段落后的空列表项：更新拼音不重复首字母',
+    { doc: calloutList, cursor: calloutList.length }, async (page) => {
+      for (const text of ['d', 'da']) {
+        await cdpSession.send('Input.imeSetComposition', {
+          text, selectionStart: text.length, selectionEnd: text.length,
+        })
+        await nextPaint(page)
+        await check(page, calloutList + text, calloutList.length + text.length, '候选更新')
+      }
+      const edits = () => page.evaluate(() => window.readHostMessages()
+        .filter(({ kind }) => kind === 'edit.request').map(({ changes }) => changes))
+      assert.deepEqual(await edits(), [], '候选不写回')
+      await cdpSession.send('Input.insertText', { text: '大' })
+      await check(page, calloutList + '大', calloutList.length + 1, '定稿不残留拼音')
+      const row = page.locator('.callout[data-callout="question"] .vsidian-list-bullet')
+      assert.equal((await row.innerText()).trim(), '大', '定稿后恢复 Callout 内的列表显示')
+      await page.waitForFunction(() => window.readHostMessages().some(m => m.kind === 'edit.request'))
+      assert.deepEqual(await edits(), [[{ offset: calloutList.length, length: 0, text: '大' }]])
+    })
+
   const emptyChild = '1. 父项\n  - \n2. 后项'
   await scenario('子列表候选期不重复绘制源码标记和圆点',
     { doc: emptyChild, cursor: emptyChild.indexOf('- ') + 2 }, async (page) => {
