@@ -98,6 +98,14 @@ import { bundle, startFixtureScriptServer } from './tableCaretFixtureRuntime.mjs
       // 背景整体上移 documentTop。fixture 无工具栏故人为加 padding-top，
       // 断言延续行（空行）选区块与该行行盒纵向对位
       { id: 'para-into-grid-offset', kind: 'para-grid', doc: '段落延续一行。\n\n| a | b |\n| --- | --- |\n| x | y |\n', fromPick: '段落延续', toPick: 'x', offsetPadding: 64 },
+      // 格内跨视觉行选区：原生行盒宽是格**内容盒**宽（左右内边距不进行进
+      // 宽度），折行延续带的横向边界须同口径。用格 border box 会让首/末段
+      // 与中间满宽带吃进 padding，格的左右留白整条披上选中底色（用户报障：
+      // 选中的蓝带盖住格内留白）。同时钉住「确是满容盒宽」——收得过紧会
+      // 让延续带缩到文字宽度。
+      { id: 'cell-cross-line-padding', kind: 'cell-cross-line',
+        doc: '前文\n\n| 列甲 | 列乙 |\n| --- | --- |\n| 单 `always` 块默认赋值唤醒判定 `formed_here` 后**直接收口不拆单沿**，多路同刻竞争判 `no_global_order`，允许放开 ≤ 3 路 `edge` 排查同源重汇聚或同拍双寄存器切换 | y |\n',
+        pick: '块默认赋值', tail: '寄存器切换' },
     ]) {
       const page = await selBrowser.newPage()
       const errors = []
@@ -134,9 +142,15 @@ import { bundle, startFixtureScriptServer } from './tableCaretFixtureRuntime.mjs
           let before = 0
           for (const t of text.slice(0, lineIdx)) before += t.length + 1
           const at = text[lineIdx].indexOf(sc.pick)
+          if (sc.kind === 'cell-cross-line') {
+            const tailAt = text[lineIdx].indexOf(sc.tail, at)
+            if (tailAt < 0) return null
+            return { from: before + at, to: before + tailAt + sc.tail.length }
+          }
           return { from: before + at, to: before + at + sc.pick.length }
         }, scenario)
-        assert.ok(range, `场景 ${scenario.id}：目标文本应在行内`)
+        assert.ok(range && range.to > range.from,
+          `场景 ${scenario.id}：目标文本（含首尾标记）应在行内且形成正向选区`)
         await page.evaluate((r) => window.selectRange(r.from, r.to), range)
         await page.waitForTimeout(300)
         const paint = await page.evaluate((ctx) => {
@@ -156,8 +170,25 @@ import { bundle, startFixtureScriptServer } from './tableCaretFixtureRuntime.mjs
           const lines = [...document.querySelectorAll('.cm-content .cm-line')]
           const paraRect = ctx.paraLineIndex != null && lines[ctx.paraLineIndex] ? rect(lines[ctx.paraLineIndex]) : null
           const blankRect = ctx.blankLineIndex != null && lines[ctx.blankLineIndex] ? rect(lines[ctx.blankLineIndex]) : null
-          return { cellRect, blocks, contentRect: content ? rect(content) : null, paraRect, blankRect }
-        }, { cellIndex: scenario.cellIndex, paraLineIndex: scenario.kind === 'para-grid' ? range.paraLineIndex : null,
+          // 格内跨视觉行：取格的内容盒（border box 扣内边距），选区折行延续
+          // 带的横向边界须落在此盒内——越界即格左右留白被涂上选中底色。
+          // 计算样式的边框/内边距是 CSS 像素，须按 CM6 的 scaleX 换算到屏幕坐标。
+          const crossCell = ctx.crossCellIndex != null && dataRow
+            ? dataRow.querySelectorAll(':scope > .vsidian-table-grid-cell')[ctx.crossCellIndex] : null
+          const cellContentRect = crossCell ? (() => {
+            const box = rect(crossCell)
+            const cs = getComputedStyle(crossCell)
+            const content = document.querySelector('.cm-content')
+            const scaleX = content && content.offsetWidth > 0
+              ? content.getBoundingClientRect().width / content.offsetWidth : 1
+            const px = (v) => Number.parseFloat(v) || 0
+            return { left: box.left + (px(cs.paddingLeft) + px(cs.borderLeftWidth)) * scaleX,
+              right: box.right - (px(cs.paddingRight) + px(cs.borderRightWidth)) * scaleX }
+          })() : null
+          return { cellRect, blocks, contentRect: content ? rect(content) : null, paraRect, blankRect, cellContentRect }
+        }, { cellIndex: scenario.cellIndex,
+          crossCellIndex: scenario.kind === 'cell-cross-line' ? 0 : null,
+          paraLineIndex: scenario.kind === 'para-grid' ? range.paraLineIndex : null,
           blankLineIndex: scenario.kind === 'para-grid' ? range.paraLineIndex + 1 : null })
         assert.ok(paint.blocks.length > 0, `场景 ${scenario.id}：应有可见选区块（全零宽行回退/格分段不得丢背景）`)
         if (scenario.kind === 'cell-clamp' && paint.cellRect) {
@@ -180,6 +211,24 @@ import { bundle, startFixtureScriptServer } from './tableCaretFixtureRuntime.mjs
           const worst = Math.max(...overlapped.map((b) => b.right))
           assert.ok(worst >= paint.contentRect.right - 4,
             `场景 ${scenario.id}：延续进表格的段落行高亮应满宽到内容区右缘（实际 ${worst.toFixed(1)} vs ${paint.contentRect.right.toFixed(1)}——run 末行退化回归）`)
+        }
+        if (scenario.kind === 'cell-cross-line') {
+          // 先守夹具前提：目标格里找不到格元素时几何断言会整体跳过，场景
+          // 假绿（复审 R2 指出的测试缺口），故先显式断言内容盒可测。
+          assert.ok(paint.cellContentRect,
+            `场景 ${scenario.id}：应能测到目标格内容盒（目标格缺失，几何断言将失效）`)
+          // 两侧留白都不得被选中色覆盖：下限不低于内容盒左缘、上限不高过
+          // 内容盒右缘；同时至少一块必须真的达到内容盒右缘（完整覆盖正文
+          // 宽——只把块收窄到文字宽同样不对）
+          for (const block of paint.blocks) {
+            assert.ok(block.left >= paint.cellContentRect.left - 1.5,
+              `场景 ${scenario.id}：选区块左界 ${block.left.toFixed(1)} 越过格内容盒左缘 ${paint.cellContentRect.left.toFixed(1)}（格内左边距被涂色）`)
+            assert.ok(block.right <= paint.cellContentRect.right + 1.5,
+              `场景 ${scenario.id}：选区块右界 ${block.right.toFixed(1)} 越过格内容盒右缘 ${paint.cellContentRect.right.toFixed(1)}（格内右边距被涂色）`)
+          }
+          const widest = Math.max(...paint.blocks.map((b) => b.right))
+          assert.ok(widest >= paint.cellContentRect.right - 2,
+            `场景 ${scenario.id}：折行延续带须铺满格内容盒（实际右界 ${widest.toFixed(1)} vs 内容盒右缘 ${paint.cellContentRect.right.toFixed(1)}）`)
         }
         if (scenario.offsetPadding && paint.blankRect) {
           // documentTop 偏移下的纵向对位：延续行（空行）选区块须落在该行行盒
