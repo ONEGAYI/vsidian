@@ -287,9 +287,9 @@ function tableLineMarkers(
     if (segStart >= segEnd) return
     const cellEl = cellEls[index]
     if (!cellEl) return
-    const box = cellEl.getBoundingClientRect()
-    if (box.width === 0 && box.height === 0) return
-    out.push(...cellMarkers(view, segStart, segEnd, box, base))
+    const borderBox = cellEl.getBoundingClientRect()
+    if (borderBox.width === 0 && borderBox.height === 0) return
+    out.push(...cellMarkers(view, segStart, segEnd, cellContentBox(cellEl, borderBox), base))
   })
   if (out.length === 0) {
     // 未产出任何段（格收集为空或全零宽区间无交）：回退 CM6 整行段，防止
@@ -300,15 +300,33 @@ function tableLineMarkers(
 }
 
 /**
+ * 格内容盒的横向边界（屏幕坐标）：border box 扣边框与内边距。选区高亮的
+ * 跨视觉行延续带只应铺内容盒——格内留白不计入文本行宽。
+ */
+function cellContentBox(cellEl: HTMLElement, box: DOMRect): { left: number; right: number } {
+  const win = cellEl.ownerDocument.defaultView
+  const style = win ? win.getComputedStyle(cellEl) : null
+  const px = (v: string | undefined) => Number.parseFloat(v ?? '') || 0
+  const left = box.left + px(style?.borderLeftWidth) + px(style?.paddingLeft)
+  const right = box.right - px(style?.borderRightWidth) - px(style?.paddingRight)
+  return { left, right }
+}
+
+/**
  * 单元格内子区间的块：同视觉行单块；跨视觉行（格内 <br>/窄列折行）时
- * 首段右界与末段左界 clamp 到格盒、中间满格带——与 CM6 在正文折行中的
- * 三段形态同构，只是边界从内容区改为格盒。
+ * 首段右界与末段左界 clamp 到格**内容盒**、中间满容盒带——与 CM6 在正文
+ * 折行中的三段形态同构，只是边界从内容区改为格内容盒。
+ *
+ * 内容盒而非 border box：格有 `padding: 4px calc(10px + 1ch)` 与 1px 边框，
+ * 它们不属于文本行盒（原生 Selection 的行盒宽也只等于内容盒）。取
+ * getBoundingClientRect 的 border box 会让首/末段与中间满宽带吃进左右
+ * 留白，格内两条 padding 整列披上选中底色（用户报障）。
  */
 function cellMarkers(
   view: EditorView,
   from: number,
   to: number,
-  box: DOMRect,
+  box: { left: number; right: number },
   base: { left: number; top: number },
 ): Array<RectangleMarker> {
   const start = view.coordsAtPos(from, 1)
