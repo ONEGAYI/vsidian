@@ -277,6 +277,35 @@ function codeBlockOnLine(tree: Tree, line: Line, chain: SyntaxNode[]): SyntaxNod
   return chainAt(tree, Math.min(pos + 1, line.to)).find(isBlock)
 }
 
+/** 沿同行嵌套容器下潜，查找与当前列表标记在同一行起块的缩进代码块。 */
+function inlineCodeBlockIn(node: SyntaxNode, line: Line): SyntaxNode | null {
+  let cur: SyntaxNode | null = node
+  while (cur && cur.from <= line.to) {
+    if (cur.name === 'CodeBlock') return cur
+    if (cur.name !== 'ListItem' && cur.name !== 'Blockquote' &&
+        cur.name !== 'BulletList' && cur.name !== 'OrderedList') return null
+    let child: SyntaxNode | null = cur.firstChild
+    while (child && (child.name === 'ListMark' || child.name === 'QuoteMark')) child = child.nextSibling
+    cur = child
+  }
+  return null
+}
+
+/** 选区触及同行容器前缀或跨入同项其他子行时，让位给外层列表项整项移动。 */
+function yieldsInlineCodeToItemMove(
+  state: EditorState, line: Line, item: SyntaxNode, inlineBlock: SyntaxNode, bodyStart: number, byLine: LineTargets,
+): boolean {
+  if (!(item.to > line.to && byLine.has(line.number + 1))) return false
+  const blockEndLine = state.doc.lineAt(inlineBlock.to).number
+  const itemEndLine = state.doc.lineAt(item.to).number
+  for (const n of byLine.keys()) {
+    if (n > blockEndLine && n <= itemEndLine) return true
+  }
+  const edge = line.from + bodyStart
+  return state.selection.ranges.some((r) =>
+    r.from < edge && r.to >= line.from && (r.empty ? r.from <= line.to : r.to > line.from))
+}
+
 /** 仅正文行返回容器边界。围栏行走原有整行逻辑；未闭合围栏不要求有末标记。 */
 function codeBodyIndent(state: EditorState, tree: Tree, line: Line, block: SyntaxNode) {
   let quoteDepth = 0
@@ -416,10 +445,15 @@ function indentByDirection(view: EditorView, dir: 1 | -1): boolean {
     if (!moving && prefix?.quote && byLine.has(num + 1)) {
       moving = quoteBlockMove(state, field.tree, line, prefix.quote, dir, byLine)
     }
-    // 列表标记与缩进代码块可在同一行。若连同后续子行一起选中，仍由父项带动。
-    const inline = item && !(item.to > line.to && byLine.has(num + 1)) ? mark?.nextSibling : null
-    const block = code ?? (inline?.name === 'CodeBlock' && inline.from <= line.to ? inline : null)
-    const body = !moving && block ? codeBodyIndent(state, field.tree, line, block) : null
+    // 列表标记与缩进代码块可在同一行（含同行多层列表/引用嵌套）。
+    // 选区触及同行容器前缀或跨入同项后续子行时，仍由父项整项带动。
+    const inlineBlock = !code && !moving && item ? inlineCodeBlockIn(item, line) : null
+    const block = code ?? inlineBlock
+    let body = !moving && block ? codeBodyIndent(state, field.tree, line, block) : null
+    if (body && inlineBlock && item &&
+        yieldsInlineCodeToItemMove(state, line, item, inlineBlock, body.bodyStart, byLine)) {
+      body = null
+    }
     let unit: IndentPlan
     if (moving) {
       // 表格内容节点在引用前缀之后，不能只看行首的链。

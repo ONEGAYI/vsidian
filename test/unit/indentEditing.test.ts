@@ -299,6 +299,55 @@ describe('代码正文：光标处插入，选区与反缩进从容器右端起�
     check('-     fo|o', '-   fo|o', true)
   })
 
+  it.each([
+    ['双层无序', '- - '],
+    ['三层无序', '- - - '],
+    ['无序内宽有序', '- 10. '],
+    ['列表内引用', '- > '],
+    ['列表内双层引用', '- > > '],
+    ['列表内紧贴双层引用', '- >> '],
+    ['带前项缩进列表内引用', '  - prev\n  - > '],
+    ['引用内带前项列表内引用', '> - prev\n> - > '],
+    ['引用内双层无序', '> - - '],
+    ['引用内列表内引用', '> - > '],
+    ['紧贴引用内列表内引用', '>- > '],
+    ['列表内引用内列表', '- > - '],
+    ['多层交错', '> > - > - '],
+  ])('同行多层容器缩进代码块（%s）：光标插入、选区与反缩进保留外层前缀', (_, prefix) => {
+    check(prefix + '    foo|bar', prefix + '    foo  |bar')
+    check(prefix + '    f|oo|bar', prefix + '      f|oo|bar')
+    check(prefix + '    foo|bar', prefix + '  foo|bar', true)
+  })
+
+  it('同行多层容器缩进代码块：引用分隔 Tab、多行正文与非代码首行边界', () => {
+    check('10. >\t  fo|o', '10. >\t  fo  |o')
+    check('10. >\t  fo|o', '10. >   fo|o', true)
+    // 多行同行嵌套缩进代码：单行与纯正文选区只改代码正文
+    check('- parent\n- >     fo|o\n  >     bar', '- parent\n- >     fo  |o\n  >     bar')
+    check('- parent\n- >     foo\n  >     ba|r', '- parent\n- >     foo\n  >     ba  |r')
+    check('- parent\n- >     f|oo\n  >     b|ar', '- parent\n- >       f|oo\n  >       b|ar')
+    check('- parent\n- >     f|oo\n  >     b|ar', '- parent\n- >   f|oo\n  >   b|ar', true)
+    check('- -     foo\n        ba|r', '- -     foo\n        ba  |r')
+    check('- -     foo\n        ba|r', '- -     foo\n      ba|r', true)
+    check('- -     f|oo\n        b|ar', '- -       f|oo\n          b|ar')
+    check('- -     f|oo\n        b|ar', '- -   f|oo\n      b|ar', true)
+    check('> - -     f|oo\n>         b|ar', '> - -       f|oo\n>           b|ar')
+    check('> - -     f|oo\n>         b|ar', '> - -   f|oo\n>       b|ar', true)
+    // 多光标同落同行嵌套多行代码正文内：各光标分别插入，不触发外层列表移动
+    const multiDoc = '- parent\n- >     foo\n  >     bar'
+    const view = makeEditView(multiDoc, 0, [EditorState.allowMultipleSelections.of(true)])
+    view.dispatch({ selection: EditorSelection.create([
+      EditorSelection.cursor(multiDoc.indexOf('foo') + 2),
+      EditorSelection.cursor(multiDoc.indexOf('bar') + 2),
+    ]) })
+    pressTab(view)
+    expect(view.state.doc.toString()).toBe('- parent\n- >     fo  o\n  >     ba  r')
+    view.destroy()
+    // 反例：同行多层嵌套开围栏行与空项后次行缩进代码块仍按非正文整行处理
+    check('- - ```j|s\n    foo\n    ```', '  - - ```j|s\n    foo\n    ```')
+    check('-|\n      foo', '  -|\n      foo')
+  })
+
   it('无代码缩进仍吞键，不删除前缀或写回文档', () => {
     const doc = '- item\n  ```\n  foo\n  ```'
     const view = makeEditView(doc, doc.indexOf('foo'))
@@ -311,6 +360,10 @@ describe('代码正文：光标处插入，选区与反缩进从容器右端起�
     check('- parent\n|- item\n\n      foo|', '- parent\n  |- item\n\n        foo|')
     check('10. parent\n\n|> ```\n> foo\n> ```|', '10. parent\n\n    |> ```\n    > foo\n    > ```|')
     check('10. parent\n\n|>     foo\n>     bar|', '10. parent\n\n    |>     foo\n    >     bar|')
+    check('- parent\n|- -     foo\n  - child|', '- parent\n  |- -     foo\n    - child|')
+    check('- parent\n|- >     foo\n  >     bar|', '- parent\n  |- >     foo\n    >     bar|')
+    check('- parent\n- >     f|oo\n  >     bar\n  - chi|ld', '- parent\n  - >     f|oo\n    >     bar\n    - chi|ld')
+    check('10. parent\n\n|> - >     foo\n>   >     bar|', '10. parent\n\n    |> - >     foo\n    >   >     bar|')
   })
 
   it('混合多光标：代码逐光标插入，普通行只缩进一次，主光标与单笔撤销不变', () => {
