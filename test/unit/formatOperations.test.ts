@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import MarkdownIt from 'markdown-it'
+import { markdownTreeParser } from '../../src/shared/markdownDoc'
 import { isInlineFormatOp, planFormatOperation, planFormatOperationRanges } from '../../src/webview/formatOperations'
 
 function apply(text: string, op: Parameters<typeof planFormatOperation>[1], from: number, to = from,
@@ -438,6 +439,31 @@ describe('格式操作的文本契约', () => {
       text: before + '1. ', selection: { anchor: before.length + 3 },
     })
     expect(apply(before + '乙', 'orderedList', before.length).text).toBe(before + '1. 乙')
+  })
+
+  it.each([
+    ['99999999. 甲\n\n', '100000000. '],
+    ['999999999. 甲\n\n', '1. '],
+    ['999999999) 甲\n  - 子\n', '1) '],
+  ])('空行承接最多九位数字，超限从 1 重新计数：%j', (before, marker) => {
+    const result = apply(before, 'orderedList', before.length)
+    expect(result).toEqual({ text: before + marker, selection: { anchor: before.length + marker.length } })
+    const mark = markdownTreeParser.parse(result.text + '乙').topNode.resolveInner(before.length, 1)
+    expect(mark.name).toBe('ListMark')
+    expect(mark.parent?.name).toBe('ListItem')
+  })
+
+  it('多行选区中途越过九位上限，后续各行保持有效列表项且继续递增', () => {
+    const before = '999999998) 甲\n'
+    const doc = before + '乙\n丙\n丁'
+    const { text } = apply(doc, 'orderedList', before.length, doc.length)
+    expect(text).toBe(before + '999999999) 乙\n1) 丙\n2) 丁')
+    const root = markdownTreeParser.parse(text).topNode
+    for (const line of ['999999999) 乙', '1) 丙', '2) 丁']) {
+      const mark = root.resolveInner(text.indexOf(line), 1)
+      expect(mark.name).toBe('ListMark')
+      expect(mark.parent?.name).toBe('ListItem')
+    }
   })
 
   it('orderedList 层级计数：缩进分层、子层从 1、弹栈归浅层、空行不打断（#513）', () => {

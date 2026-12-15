@@ -567,7 +567,7 @@ function linePlan(text: string, op: FormatOperationId, range: FormatSelection, r
       const carry = orderedCarryBefore(text, root, entry.row.from,
         quoteDepth(entry.quote), entry.indent.length)
       const delim = carry?.delim ?? '.'
-      const pad = carry ? carry.digits.length : 1
+      let pad = carry?.digits.length ?? 1
       const startCount = carry ? Number(carry.digits) + 1 : 1
       // 层级栈：层 key 用 引用层数:缩进宽度 复合，深度比较只用缩进
       // 宽度；弹栈归入「缩进不大于它的最近已见层」继续计数且要求引用
@@ -593,7 +593,14 @@ function linePlan(text: string, op: FormatOperationId, range: FormatSelection, r
             stack.push({ key, quoteDepth: quoteLayer, depth: p.indent.length, count: 1 })
           }
         }
-        const number = String(stack[stack.length - 1]!.count).padStart(pad, '0')
+        // Markdown 有序标记最多九位。入口承接和选区内递增都可能越界；
+        // 保留分隔符，从 1 重新计数，不把上限的九位宽度当成前导零格式。
+        const level = stack[stack.length - 1]!
+        if (level.count > 999_999_999) {
+          level.count = 1
+          pad = 1
+        }
+        const number = String(level.count).padStart(pad, '0')
         const insert = p.quote + p.indent + number + delim + ' ' + p.body
         if (p.row.blank && range.from === range.to) emptyPrefixAnchor = p.row.from + insert.length
         // 混合选区统一重排时已是目标形态的行不产等文变更段——CM6 的
