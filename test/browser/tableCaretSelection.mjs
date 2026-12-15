@@ -137,20 +137,14 @@ import { bundle, startFixtureScriptServer } from './tableCaretFixtureRuntime.mjs
             }
             return { from: at1, to: at2 + Math.floor(text[i2].length / 2) }
           }
-          if (sc.kind === 'cell-cross-line') {
-            const lineIdx = text.findIndex((t) => t.includes(sc.pick))
-            if (lineIdx < 0) return null
-            let before = 0
-            for (const t of text.slice(0, lineIdx)) before += t.length + 1
-            const from = before + text[lineIdx].indexOf(sc.pick)
-            const to = before + text[lineIdx].indexOf(sc.tail, text[lineIdx].indexOf(sc.pick)) + sc.tail.length
-            return { from, to }
-          }
           const lineIdx = text.findIndex((t) => t.includes(sc.pick))
           if (lineIdx < 0) return null
           let before = 0
           for (const t of text.slice(0, lineIdx)) before += t.length + 1
           const at = text[lineIdx].indexOf(sc.pick)
+          if (sc.kind === 'cell-cross-line') {
+            return { from: before + at, to: before + text[lineIdx].indexOf(sc.tail, at) + sc.tail.length }
+          }
           return { from: before + at, to: before + at + sc.pick.length }
         }, scenario)
         assert.ok(range, `场景 ${scenario.id}：目标文本应在行内`)
@@ -174,15 +168,19 @@ import { bundle, startFixtureScriptServer } from './tableCaretFixtureRuntime.mjs
           const paraRect = ctx.paraLineIndex != null && lines[ctx.paraLineIndex] ? rect(lines[ctx.paraLineIndex]) : null
           const blankRect = ctx.blankLineIndex != null && lines[ctx.blankLineIndex] ? rect(lines[ctx.blankLineIndex]) : null
           // 格内跨视觉行：取格的内容盒（border box 扣内边距），选区折行延续
-          // 带的横向边界须落在此盒内——越界即格左右留白被涂上选中底色
+          // 带的横向边界须落在此盒内——越界即格左右留白被涂上选中底色。
+          // 计算样式的边框/内边距是 CSS 像素，须按 CM6 的 scaleX 换算到屏幕坐标。
           const crossCell = ctx.crossCellIndex != null && dataRow
             ? dataRow.querySelectorAll(':scope > .vsidian-table-grid-cell')[ctx.crossCellIndex] : null
           const cellContentRect = crossCell ? (() => {
             const box = rect(crossCell)
             const cs = getComputedStyle(crossCell)
+            const content = document.querySelector('.cm-content')
+            const scaleX = content && content.offsetWidth > 0
+              ? content.getBoundingClientRect().width / content.offsetWidth : 1
             const px = (v) => Number.parseFloat(v) || 0
-            return { left: box.left + px(cs.paddingLeft) + px(cs.borderLeftWidth) + px(cs.scrollLeft),
-              right: box.right - px(cs.paddingRight) - px(cs.borderRightWidth) }
+            return { left: box.left + (px(cs.paddingLeft) + px(cs.borderLeftWidth)) * scaleX,
+              right: box.right - (px(cs.paddingRight) + px(cs.borderRightWidth)) * scaleX }
           })() : null
           return { cellRect, blocks, contentRect: content ? rect(content) : null, paraRect, blankRect, cellContentRect }
         }, { cellIndex: scenario.cellIndex,

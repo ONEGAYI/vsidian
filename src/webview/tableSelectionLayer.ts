@@ -289,7 +289,7 @@ function tableLineMarkers(
     if (!cellEl) return
     const borderBox = cellEl.getBoundingClientRect()
     if (borderBox.width === 0 && borderBox.height === 0) return
-    out.push(...cellMarkers(view, segStart, segEnd, cellContentBox(cellEl, borderBox), base))
+    out.push(...cellMarkers(view, segStart, segEnd, cellContentBox(view, cellEl, borderBox), base))
   })
   if (out.length === 0) {
     // 未产出任何段（格收集为空或全零宽区间无交）：回退 CM6 整行段，防止
@@ -302,14 +302,18 @@ function tableLineMarkers(
 /**
  * 格内容盒的横向边界（屏幕坐标）：border box 扣边框与内边距。选区高亮的
  * 跨视觉行延续带只应铺内容盒——格内留白不计入文本行宽。
+ *
+ * getBoundingClientRect 返回缩放后的屏幕坐标，而计算样式的边框/内边距是
+ * CSS 像素（未缩放）；须按 view.scaleX 换算（与 layerBase 的滚动换算同
+ * 口径，CM6 的 scaleX 即 rect.width / offsetWidth）。
  */
-function cellContentBox(cellEl: HTMLElement, box: DOMRect): { left: number; right: number } {
+function cellContentBox(view: EditorView, cellEl: HTMLElement, box: DOMRect): { left: number; right: number } {
   const win = cellEl.ownerDocument.defaultView
   const style = win ? win.getComputedStyle(cellEl) : null
   const px = (v: string | undefined) => Number.parseFloat(v ?? '') || 0
-  const left = box.left + px(style?.borderLeftWidth) + px(style?.paddingLeft)
-  const right = box.right - px(style?.borderRightWidth) - px(style?.paddingRight)
-  return { left, right }
+  const insetLeft = (px(style?.borderLeftWidth) + px(style?.paddingLeft)) * view.scaleX
+  const insetRight = (px(style?.borderRightWidth) + px(style?.paddingRight)) * view.scaleX
+  return { left: box.left + insetLeft, right: box.right - insetRight }
 }
 
 /**
