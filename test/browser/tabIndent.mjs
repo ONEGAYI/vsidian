@@ -59,6 +59,10 @@ const DEGRADED_FM_TABBED = '---\nperm:\n    bash: deny\n---\nbody'
 
 const LIST_FENCE = '- item\n  ```js\n  foobar\n  ```'
 const QUOTE_FENCE = '> ```js\n> foobar\n> ```'
+const QUOTED_INLINE_CODE = '- prev\n\n> - >     foo\n>   >     bar'
+const QUOTED_INLINE_CODE_TABBED = '- prev\n\n> - >       foo\n>   >       bar'
+const QUOTED_INLINE_CODE_NESTED = '- prev\n\n  > - >     foo\n  >   >     bar'
+const QUOTED_INLINE_CODE_NESTED_DEDENTED = '- prev\n\n  > - >   foo\n  >   >   bar'
 
 function tabInCode(name, doc, cardText) {
   const cursor = doc.indexOf('bar')
@@ -113,6 +117,18 @@ const scenarios = [
     cursor: '  - prev\n  - >     foobar'.indexOf('bar'), keys: ['Shift+Tab'],
     text: '  - prev\n  - >   foobar', head: '  - prev\n  - >   foobar'.indexOf('bar'),
     type: { keys: 'x', text: '  - prev\n  - >   fooxbar' } },
+  { name: 'tab-quoted-inline-code-selection', doc: QUOTED_INLINE_CODE,
+    range: [QUOTED_INLINE_CODE.indexOf('oo'), QUOTED_INLINE_CODE.indexOf('ar')], keys: ['Tab'],
+    text: QUOTED_INLINE_CODE_TABBED,
+    from: QUOTED_INLINE_CODE_TABBED.indexOf('oo'), to: QUOTED_INLINE_CODE_TABBED.indexOf('ar') },
+  { name: 'tab-quoted-inline-code-from-quote-mark', doc: QUOTED_INLINE_CODE,
+    range: [QUOTED_INLINE_CODE.indexOf('> - >'), QUOTED_INLINE_CODE.length], keys: ['Tab'],
+    text: QUOTED_INLINE_CODE_NESTED,
+    from: QUOTED_INLINE_CODE_NESTED.indexOf('> - >'), to: QUOTED_INLINE_CODE_NESTED.length },
+  { name: 'shift-nested-quoted-inline-code-selection', doc: QUOTED_INLINE_CODE_NESTED,
+    range: [QUOTED_INLINE_CODE_NESTED.indexOf('oo'), QUOTED_INLINE_CODE_NESTED.indexOf('ar')], keys: ['Shift+Tab'],
+    text: QUOTED_INLINE_CODE_NESTED_DEDENTED,
+    from: QUOTED_INLINE_CODE_NESTED_DEDENTED.indexOf('oo'), to: QUOTED_INLINE_CODE_NESTED_DEDENTED.indexOf('ar') },
   tabInCode('tab-quote-fence', QUOTE_FENCE),
   shiftInFence('shift-quote-fence-keep-container', QUOTE_FENCE),
   { name: 'shift-plain', doc: '  plain', cursor: 5, keys: ['Shift+Tab'], text: 'plain', head: 3 },

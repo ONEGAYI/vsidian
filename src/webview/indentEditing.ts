@@ -291,15 +291,14 @@ function inlineCodeBlockIn(node: SyntaxNode, line: Line): SyntaxNode | null {
   return null
 }
 
-/** 选区触及同行容器前缀或跨入同项其他子行时，让位给外层列表项整项移动。 */
-function yieldsInlineCodeToItemMove(
-  state: EditorState, line: Line, item: SyntaxNode, inlineBlock: SyntaxNode, bodyStart: number, byLine: LineTargets,
+/** 选区触及同行容器前缀或跨入同容器其他子行时，让位给外层容器整块移动。 */
+function yieldsCodeToContainerMove(
+  state: EditorState, line: Line, block: SyntaxNode, containerEnd: number, bodyStart: number, byLine: LineTargets,
 ): boolean {
-  if (!(item.to > line.to && byLine.has(line.number + 1))) return false
-  const blockEndLine = state.doc.lineAt(inlineBlock.to).number
-  const itemEndLine = state.doc.lineAt(item.to).number
+  const blockEndLine = state.doc.lineAt(block.to).number
+  const containerEndLine = state.doc.lineAt(containerEnd).number
   for (const n of byLine.keys()) {
-    if (n > blockEndLine && n <= itemEndLine) return true
+    if (n > blockEndLine && n <= containerEndLine) return true
   }
   const edge = line.from + bodyStart
   return state.selection.ranges.some((r) =>
@@ -442,16 +441,21 @@ function indentByDirection(view: EditorView, dir: 1 | -1): boolean {
     const mark = listChain.at(-1)
     const item = mark?.name === 'ListMark' ? mark.parent : null
     if (moving && (line.from >= moving.end || moving.kind === 'quote' && !byLine.has(num - 1))) moving = null
-    if (!moving && prefix?.quote && byLine.has(num + 1)) {
-      moving = quoteBlockMove(state, field.tree, line, prefix.quote, dir, byLine)
-    }
-    // 列表标记与缩进代码块可在同一行（含同行多层列表/引用嵌套）。
-    // 选区触及同行容器前缀或跨入同项后续子行时，仍由父项整项带动。
+    // 同行起块的缩进代码块可位于外层引用或列表标记之后（含多层列表/引用嵌套）。
+    // 纯代码范围优先走代码正文；仅当选区触及同行容器前缀或跨入同容器其他子行时，让位给外层整块移动。
     const inlineBlock = !code && !moving && item ? inlineCodeBlockIn(item, line) : null
     const block = code ?? inlineBlock
     let body = !moving && block ? codeBodyIndent(state, field.tree, line, block) : null
-    if (body && inlineBlock && item &&
-        yieldsInlineCodeToItemMove(state, line, item, inlineBlock, body.bodyStart, byLine)) {
+    if (!moving && prefix?.quote && byLine.has(num + 1)) {
+      const candidate = quoteBlockMove(state, field.tree, line, prefix.quote, dir, byLine)
+      if (candidate &&
+          (!body || !block || yieldsCodeToContainerMove(state, line, block, candidate.end, body.bodyStart, byLine))) {
+        moving = candidate
+        body = null
+      }
+    }
+    if (body && inlineBlock && item && item.to > line.to && byLine.has(num + 1) &&
+        yieldsCodeToContainerMove(state, line, inlineBlock, item.to, body.bodyStart, byLine)) {
       body = null
     }
     let unit: IndentPlan

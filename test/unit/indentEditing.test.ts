@@ -348,6 +348,33 @@ describe('代码正文：光标处插入，选区与反缩进从容器右端起�
     check('-|\n      foo', '  -|\n      foo')
   })
 
+  it('外层引用可被列表项接纳或退层时，纯代码跨行选区与多光标仍优先改代码正文', () => {
+    // 紧邻可接纳列表项：纯代码选区不抢走为外层引用移动
+    check('- prev\n\n> - >     f|oo\n>   >     b|ar', '- prev\n\n> - >       f|oo\n>   >       b|ar')
+    check('- prev\n\n> - >     f|oo\n>   >     b|ar', '- prev\n\n> - >   f|oo\n>   >   b|ar', true)
+    // 已在父列表项内：纯代码选区 Tab 不被 delta=0 吞掉，Shift+Tab 不把整个引用退层
+    check('- prev\n\n  > - >     f|oo\n  >   >     b|ar', '- prev\n\n  > - >       f|oo\n  >   >       b|ar')
+    check('- prev\n\n  > - >     f|oo\n  >   >     b|ar', '- prev\n\n  > - >   f|oo\n  >   >   b|ar', true)
+    // 直接引用缩进代码块同样区分纯代码选区与容器移动
+    check('10. parent\n\n>     f|oo\n>     b|ar', '10. parent\n\n>       f|oo\n>       b|ar')
+    check('10. parent\n\n>     f|oo\n>     b|ar', '10. parent\n\n>   f|oo\n>   b|ar', true)
+    check('10. parent\n\n    >     f|oo\n    >     b|ar', '10. parent\n\n    >       f|oo\n    >       b|ar')
+    check('10. parent\n\n    >     f|oo\n    >     b|ar', '10. parent\n\n    >   f|oo\n    >   b|ar', true)
+    // 双层外围引用中内层引用可被列表项接纳时，纯代码选区仍只改代码正文
+    check('> - prev\n>\n> > - >     f|oo\n> >   >     b|ar', '> - prev\n>\n> > - >       f|oo\n> >   >       b|ar')
+    check('> - prev\n>\n> > - >     f|oo\n> >   >     b|ar', '> - prev\n>\n> > - >   f|oo\n> >   >   b|ar', true)
+    // 多光标同落引用内同行嵌套代码正文：各光标分别插入，不触发外层引用入列
+    const multiDoc = '- prev\n\n> - >     foo\n>   >     bar'
+    const view = makeEditView(multiDoc, 0, [EditorState.allowMultipleSelections.of(true)])
+    view.dispatch({ selection: EditorSelection.create([
+      EditorSelection.cursor(multiDoc.indexOf('foo') + 2),
+      EditorSelection.cursor(multiDoc.indexOf('bar') + 2),
+    ]) })
+    pressTab(view)
+    expect(view.state.doc.toString()).toBe('- prev\n\n> - >     fo  o\n>   >     ba  r')
+    view.destroy()
+  })
+
   it('无代码缩进仍吞键，不删除前缀或写回文档', () => {
     const doc = '- item\n  ```\n  foo\n  ```'
     const view = makeEditView(doc, doc.indexOf('foo'))
@@ -364,6 +391,11 @@ describe('代码正文：光标处插入，选区与反缩进从容器右端起�
     check('- parent\n|- >     foo\n  >     bar|', '- parent\n  |- >     foo\n    >     bar|')
     check('- parent\n- >     f|oo\n  >     bar\n  - chi|ld', '- parent\n  - >     f|oo\n    >     bar\n    - chi|ld')
     check('10. parent\n\n|> - >     foo\n>   >     bar|', '10. parent\n\n    |> - >     foo\n    >   >     bar|')
+    check('- prev\n\n|> - >     foo\n>   >     bar|', '- prev\n\n  |> - >     foo\n  >   >     bar|')
+    check('- prev\n\n  |> - >     foo\n  >   >     bar|', '- prev\n\n|> - >     foo\n>   >     bar|', true)
+    check('> - prev\n>\n> |> - >     foo\n> >   >     bar|', '> - prev\n>\n>   |> - >     foo\n>   >   >     bar|')
+    check('- prev\n\n> - >     f|oo\n>   >     bar\n>\n> pa|ra', '- prev\n\n  > - >     f|oo\n  >   >     bar\n  >\n  > pa|ra')
+    check('10. parent\n\n>     f|oo\n>     bar\n>\n> pa|ra', '10. parent\n\n    >     f|oo\n    >     bar\n    >\n    > pa|ra')
   })
 
   it('混合多光标：代码逐光标插入，普通行只缩进一次，主光标与单笔撤销不变', () => {
