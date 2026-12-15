@@ -291,18 +291,17 @@ function inlineCodeBlockIn(node: SyntaxNode, line: Line): SyntaxNode | null {
   return null
 }
 
-/** 选区触及同行容器前缀或跨入同容器其他子行时，让位给外层容器整块移动。 */
+/** 覆盖本行的非空选区触及同行容器前缀或连续跨入同容器其他子行时，让位给外层容器整块移动。 */
 function yieldsCodeToContainerMove(
-  state: EditorState, line: Line, block: SyntaxNode, containerEnd: number, bodyStart: number, byLine: LineTargets,
+  state: EditorState, line: Line, block: SyntaxNode, containerEnd: number, bodyStart: number,
 ): boolean {
   const blockEndLine = state.doc.lineAt(block.to).number
-  const containerEndLine = state.doc.lineAt(containerEnd).number
-  for (const n of byLine.keys()) {
-    if (n > blockEndLine && n <= containerEndLine) return true
-  }
+  const hasFollowing = state.doc.lineAt(containerEnd).number > blockEndLine
   const edge = line.from + bodyStart
-  return state.selection.ranges.some((r) =>
-    r.from < edge && r.to >= line.from && (r.empty ? r.from <= line.to : r.to > line.from))
+  return state.selection.ranges.some((r) => {
+    if (r.empty || r.from > line.to || r.to <= line.from) return false
+    return r.from < edge || (hasFollowing && state.doc.lineAt(r.to - 1).number > blockEndLine)
+  })
 }
 
 /** 仅正文行返回容器边界。围栏行走原有整行逻辑；未闭合围栏不要求有末标记。 */
@@ -449,13 +448,13 @@ function indentByDirection(view: EditorView, dir: 1 | -1): boolean {
     if (!moving && prefix?.quote && byLine.has(num + 1)) {
       const candidate = quoteBlockMove(state, field.tree, line, prefix.quote, dir, byLine)
       if (candidate &&
-          (!body || !block || yieldsCodeToContainerMove(state, line, block, candidate.end, body.bodyStart, byLine))) {
+          (!body || !block || yieldsCodeToContainerMove(state, line, block, candidate.end, body.bodyStart))) {
         moving = candidate
         body = null
       }
     }
     if (body && inlineBlock && item && item.to > line.to && byLine.has(num + 1) &&
-        yieldsCodeToContainerMove(state, line, inlineBlock, item.to, body.bodyStart, byLine)) {
+        yieldsCodeToContainerMove(state, line, inlineBlock, item.to, body.bodyStart)) {
       body = null
     }
     let unit: IndentPlan

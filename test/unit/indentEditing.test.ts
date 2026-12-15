@@ -373,6 +373,44 @@ describe('代码正文：光标处插入，选区与反缩进从容器右端起�
     pressTab(view)
     expect(view.state.doc.toString()).toBe('- prev\n\n> - >     fo  o\n>   >     ba  r')
     view.destroy()
+    // 独立多光标额外落到同引用后续段落（不选中间空引用行或紧邻行）：代码逐光标插入、普通行缩进一次，不拆散引用
+    for (const [doc, expected] of [
+      ['- prev\n\n> - >     foo\n>   >     bar\n>\n> para',
+        '- prev\n\n> - >     fo  o\n>   >     ba  r\n>\n  > para'],
+      ['- prev\n\n> - >     foo\n>   >     bar\n> para',
+        '- prev\n\n> - >     fo  o\n>   >     ba  r\n  > para'],
+    ] as const) {
+      const multi = makeEditView(doc, 0, [EditorState.allowMultipleSelections.of(true)])
+      multi.dispatch({ selection: EditorSelection.create([
+        EditorSelection.cursor(doc.indexOf('foo') + 2),
+        EditorSelection.cursor(doc.indexOf('bar') + 2),
+        EditorSelection.cursor(doc.indexOf('para') + 2),
+      ]) })
+      pressTab(multi)
+      expect(multi.state.doc.toString()).toBe(expected)
+      multi.destroy()
+    }
+    // 纯代码跨行选区叠加同引用后续段落的独立光标：代码按选区缩进、后续普通引用行缩进一次
+    const mixedDoc = '- prev\n\n> - >     foo\n>   >     bar\n>\n> para'
+    const mixedView = makeEditView(mixedDoc, 0, [EditorState.allowMultipleSelections.of(true)])
+    mixedView.dispatch({ selection: EditorSelection.create([
+      EditorSelection.range(mixedDoc.indexOf('oo'), mixedDoc.indexOf('ar')),
+      EditorSelection.cursor(mixedDoc.indexOf('para') + 2),
+    ]) })
+    pressTab(mixedView)
+    expect(mixedView.state.doc.toString()).toBe('- prev\n\n> - >       foo\n>   >       bar\n>\n  > para')
+    mixedView.destroy()
+    // 同理：外层列表项内同行代码 + 子列表项上的独立多光标不触发整项移动
+    const listMultiDoc = '- parent\n- >     foo\n  >     bar\n  - child'
+    const listMultiView = makeEditView(listMultiDoc, 0, [EditorState.allowMultipleSelections.of(true)])
+    listMultiView.dispatch({ selection: EditorSelection.create([
+      EditorSelection.cursor(listMultiDoc.indexOf('foo') + 2),
+      EditorSelection.cursor(listMultiDoc.indexOf('bar') + 2),
+      EditorSelection.cursor(listMultiDoc.indexOf('child') + 2),
+    ]) })
+    pressTab(listMultiView)
+    expect(listMultiView.state.doc.toString()).toBe('- parent\n- >     fo  o\n  >     ba  r\n    - child')
+    listMultiView.destroy()
   })
 
   it('无代码缩进仍吞键，不删除前缀或写回文档', () => {
@@ -388,6 +426,7 @@ describe('代码正文：光标处插入，选区与反缩进从容器右端起�
     check('10. parent\n\n|> ```\n> foo\n> ```|', '10. parent\n\n    |> ```\n    > foo\n    > ```|')
     check('10. parent\n\n|>     foo\n>     bar|', '10. parent\n\n    |>     foo\n    >     bar|')
     check('- parent\n|- -     foo\n  - child|', '- parent\n  |- -     foo\n    - child|')
+    check('- parent\n- -     f|oo\n  - chi|ld', '- parent\n  - -     f|oo\n    - chi|ld')
     check('- parent\n|- >     foo\n  >     bar|', '- parent\n  |- >     foo\n    >     bar|')
     check('- parent\n- >     f|oo\n  >     bar\n  - chi|ld', '- parent\n  - >     f|oo\n    >     bar\n    - chi|ld')
     check('10. parent\n\n|> - >     foo\n>   >     bar|', '10. parent\n\n    |> - >     foo\n    >   >     bar|')

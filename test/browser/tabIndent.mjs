@@ -63,6 +63,8 @@ const QUOTED_INLINE_CODE = '- prev\n\n> - >     foo\n>   >     bar'
 const QUOTED_INLINE_CODE_TABBED = '- prev\n\n> - >       foo\n>   >       bar'
 const QUOTED_INLINE_CODE_NESTED = '- prev\n\n  > - >     foo\n  >   >     bar'
 const QUOTED_INLINE_CODE_NESTED_DEDENTED = '- prev\n\n  > - >   foo\n  >   >   bar'
+const QUOTED_INLINE_CODE_WITH_PARA = `${QUOTED_INLINE_CODE}\n>\n> para`
+const QUOTED_INLINE_CODE_WITH_PARA_NESTED = `${QUOTED_INLINE_CODE_NESTED}\n  >\n  > para`
 
 function tabInCode(name, doc, cardText) {
   const cursor = doc.indexOf('bar')
@@ -125,6 +127,10 @@ const scenarios = [
     range: [QUOTED_INLINE_CODE.indexOf('> - >'), QUOTED_INLINE_CODE.length], keys: ['Tab'],
     text: QUOTED_INLINE_CODE_NESTED,
     from: QUOTED_INLINE_CODE_NESTED.indexOf('> - >'), to: QUOTED_INLINE_CODE_NESTED.length },
+  { name: 'tab-quoted-inline-code-span-to-para', doc: QUOTED_INLINE_CODE_WITH_PARA,
+    range: [QUOTED_INLINE_CODE_WITH_PARA.indexOf('oo'), QUOTED_INLINE_CODE_WITH_PARA.indexOf('ra')], keys: ['Tab'],
+    text: QUOTED_INLINE_CODE_WITH_PARA_NESTED,
+    from: QUOTED_INLINE_CODE_WITH_PARA_NESTED.indexOf('oo'), to: QUOTED_INLINE_CODE_WITH_PARA_NESTED.indexOf('ra') },
   { name: 'shift-nested-quoted-inline-code-selection', doc: QUOTED_INLINE_CODE_NESTED,
     range: [QUOTED_INLINE_CODE_NESTED.indexOf('oo'), QUOTED_INLINE_CODE_NESTED.indexOf('ar')], keys: ['Shift+Tab'],
     text: QUOTED_INLINE_CODE_NESTED_DEDENTED,
