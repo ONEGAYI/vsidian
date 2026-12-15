@@ -394,6 +394,41 @@ describe('格式操作的文本契约', () => {
     expect(apply('>> 1. x\n> 甲', 'orderedList', 8, 11)).toEqual({ text: '>> 1. x\n> 1. 甲' })
   })
 
+  it('在子列表后的空行设置有序列表：接外层编号，光标落在新标记后', () => {
+    const doc = '1. 账本\n2. 深度和广度\n  - **深度**：每条分支限 5。\n  - **广度**：$\\geq 4$ 扇入\n'
+    const next = doc + '3. '
+    expect(apply(doc, 'orderedList', doc.length)).toEqual({ text: next, selection: { anchor: next.length } })
+    expect(apply(next, 'orderedList', next.length).text).toBe(doc)
+  })
+
+  it('空行及全空选区与正文使用同一套编号规则，只给首行添加标记', () => {
+    const doc = '009) 甲\n\n'
+    expect(apply(doc, 'orderedList', doc.length)).toEqual({
+      text: doc + '010) ', selection: { anchor: doc.length + 5 },
+    })
+    expect(apply(doc, 'orderedList', doc.length - 1, doc.length)).toEqual({ text: '009) 甲\n010) \n' })
+    const nested = '1. 父\n  4. 子\n  '
+    expect(apply(nested, 'orderedList', nested.length).text).toBe(nested + '5. ')
+  })
+
+  it('回到外层时跳过多级子项，不借用子项的编号或分隔符', () => {
+    const before = '09) 父\n    7. 子\n      - 孙\n\n'
+    const doc = before + '甲\n乙'
+    expect(apply(doc, 'orderedList', before.length, doc.length).text).toBe(before + '10) 甲\n11) 乙')
+    const quoted = '> 2. 父\n>   - 子\n> '
+    expect(apply(quoted, 'orderedList', quoted.length).text).toBe(quoted + '3. ')
+  })
+
+  it.each([
+    '2. 甲\n  - 子\n正文\n',
+    '2. 甲\n  - 子\n- 同级无序项\n',
+    '2. 甲\n  - 子\n---\n',
+    '2. 甲\n>   - 引用内\n',
+    '2. 甲\n  - 子\n\n  独立段落\n',
+  ])('上方的列表已被打断，不能越过边界续号：%j', (before) => {
+    expect(apply(before + '乙', 'orderedList', before.length).text).toBe(before + '1. 乙')
+  })
+
   it('orderedList 层级计数：缩进分层、子层从 1、弹栈归浅层、空行不打断（#513）', () => {
     // 加深开子层从 1 起；各行缩进在前缀中原样保留（准则明文，验收示例省略空格按准则钉住）
     expect(apply('甲\n  乙\n丙', 'orderedList', 0, 7)).toEqual({ text: '1. 甲\n  1. 乙\n2. 丙' })
