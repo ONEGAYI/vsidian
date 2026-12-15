@@ -390,50 +390,38 @@ function visualColumnAt(line: string, offset: number): number {
   return col
 }
 
+/** 开围栏相对引用内容起点的列数。引用分隔 Tab 只贡献一列给引用。 */
+export function fenceOpenIndentCols(
+  text: string, markOffset: number, quote: { prefixLen: number; virtualSpaces: number },
+): number {
+  return visualColumnAt(text, markOffset) - visualColumnAt(text, quote.prefixLen) + quote.virtualSpaces
+}
+
 /** 从 line[startIndex] 起消耗至多 maxCols 视觉列的空白：
- *  - chars：不劈开跨界 Tab 的字符数，保证 lineMap 严格映射不变式；
- *  - copyText：按 CommonMark §2.2 局部消耗跨界 Tab（展开剩余空格）后的正文。 */
-function consumeVisualIndent(
+ *  - chars：仅完整消耗的字符数，保证 lineMap 不劈开跨界 Tab；
+ *  - end：包含跨界 Tab 的源码右端；extraSpaces 为该 Tab 剩给正文的列数，
+ *    也可能来自 startIndex 前的引用分隔 Tab；
+ *  - copyText：按 CommonMark §2.2 展开剩余列后的正文。 */
+export function consumeVisualIndent(
   line: string,
   startIndex: number,
   maxCols: number,
   leadingVirtualSpaces = 0,
-): { chars: number; copyText: string } {
-  if (maxCols <= 0) {
-    const rest = line.slice(startIndex)
-    return { chars: 0, copyText: leadingVirtualSpaces > 0 ? ' '.repeat(leadingVirtualSpaces) + rest : rest }
-  }
-  let consumed = 0
-  if (leadingVirtualSpaces > 0) {
-    if (leadingVirtualSpaces >= maxCols) {
-      return {
-        chars: 0,
-        copyText: ' '.repeat(leadingVirtualSpaces - maxCols) + line.slice(startIndex),
-      }
-    }
-    consumed = leadingVirtualSpaces
-  }
-  const baseCol = visualColumnAt(line, startIndex)
-  let i = startIndex
-  let charsEnd = startIndex
-  let extraSpaces = 0
-  while (i < line.length && consumed < maxCols) {
-    const ch = line[i]
+): { chars: number; consumedCols: number; end: number; extraSpaces: number; copyText: string } {
+  let consumed = leadingVirtualSpaces
+  const baseCol = consumed < maxCols ? visualColumnAt(line, startIndex) - leadingVirtualSpaces : 0
+  let end = startIndex
+  while (end < line.length && consumed < maxCols) {
+    const ch = line[end]
     if (ch !== ' ' && ch !== '\t') break
-    const step = ch === '\t' ? 4 - ((baseCol + (consumed - leadingVirtualSpaces)) % 4) : 1
-    if (consumed + step > maxCols) {
-      // 跨界 Tab：lineMap 不劈单字符，copyText 消耗该 Tab 并展开剩余视觉列为空格
-      extraSpaces = consumed + step - maxCols
-      i += 1
-      consumed = maxCols
-      break
-    }
-    consumed += step
-    i += 1
-    charsEnd = i
+    consumed += ch === '\t' ? 4 - ((baseCol + consumed) % 4) : 1
+    end++
   }
-  const copyText = (extraSpaces > 0 ? ' '.repeat(extraSpaces) : '') + line.slice(i)
-  return { chars: charsEnd - startIndex, copyText }
+  const consumedCols = Math.min(consumed, Math.max(0, maxCols))
+  const extraSpaces = consumed - consumedCols
+  const chars = Math.max(0, end - startIndex - (extraSpaces > 0 ? 1 : 0))
+  const copyText = (extraSpaces > 0 ? ' '.repeat(extraSpaces) : '') + line.slice(end)
+  return { chars, consumedCols, end, extraSpaces, copyText }
 }
 
 /** 单行引用前缀与列表容器前导空白边界（供树提取与 Live 卡片隐藏共用）。 */
@@ -465,7 +453,7 @@ export function stripLineIndentChars(
 
 /** 基于 Lezer 语法树上的真实 QuoteMark 节点计算某行的引用前缀结束位，
  *  统一覆盖顶层引用、引用内列表以及列表内引用（含 4+ 列深层缩进引用）。 */
-function quotePrefixOnLine(
+export function quotePrefixOnLine(
   tree: Tree,
   line: { readonly from: number; readonly to: number; readonly text: string },
   quoteDepth: number,
@@ -568,8 +556,7 @@ export function extractFenceSpansFromTree(
     const openMarkOffset = first.from - openLine.from
     if (openMarkOffset < openQuoteLen) return
     const beforeMark = openLine.text.slice(openQuoteLen, openMarkOffset)
-    const openIndentCols = visualColumnAt(openLine.text, openMarkOffset) -
-      (visualColumnAt(openLine.text, openQuoteLen) - openQuote.virtualSpaces)
+    const openIndentCols = fenceOpenIndentCols(openLine.text, openMarkOffset, openQuote)
 
     let listIndentCols = 0
     let bodyIndentCols = 0
@@ -584,8 +571,7 @@ export function extractFenceSpansFromTree(
       if (!inlineList) return
       inlineOpenMarkOffset = openMarkOffset
       bodyIndentCols = openIndentCols
-      const outerCols = visualColumnAt(openLine.text, inlineList.firstListMarkOffset) -
-        (visualColumnAt(openLine.text, openQuoteLen) - openQuote.virtualSpaces)
+      const outerCols = fenceOpenIndentCols(openLine.text, inlineList.firstListMarkOffset, openQuote)
       listIndentCols = Math.max(0, outerCols)
     } else {
       return

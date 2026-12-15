@@ -153,12 +153,17 @@ describe('不越界情形：回落既有行为', () => {
     expect(view.state.doc.toString()).toBe('  **bold** rest')
   })
 
-  it('代码块内 Tab 继续缩进不越界', () => {
-    const { controller, view } = setup('```js\n(a, b)\n```')
-    locate(controller, 7)
+  it.each([
+    ['围栏', '```js\n(a, b)\n```'],
+    ['引用内缩进代码块首行', '>     (a, b)'],
+  ])('%s内的括号不越界，按 Tab 在光标处写入一笔编辑', (_, doc) => {
+    const { controller, view, sent } = setup(doc)
+    const pos = doc.indexOf('a,')
+    locate(controller, pos)
     pressTab(view)
-    expect(view.state.doc.toString()).toBe('```js\n  (a, b)\n```')
-    expect(view.state.selection.main.head).toBe(9)
+    expect(view.state.doc.toString()).toBe(doc.replace('(a,', '(  a,'))
+    expect(view.state.selection.main.head).toBe(pos + 2)
+    expect(editRequests(sent)).toHaveLength(1)
   })
 
   it('成型 frontmatter 光标不可达：定位即被引导至闭合行后，头区不参与越界', () => {
@@ -230,7 +235,7 @@ describe('优先级硬契约（生产控制器实测：越界 → 表格导航 �
     const { controller, view } = setup('```\n(fenced)\n```')
     locate(controller, 6)
     pressTab(view)
-    expect(view.state.doc.toString()).toBe('```\n  (fenced)\n```')
+    expect(view.state.doc.toString()).toBe('```\n(f  enced)\n```')
   })
 })
 

@@ -1280,9 +1280,9 @@ try {
     await tab(page)
     await check(page, '  something **next**', 4, '缩进回落')
   })
-  await scenario('代码块内 Tab 继续缩进不越界', { doc: '```js\n(ab)\n```', cursor: 6 }, async (page) => {
+  await scenario('代码块内 Tab 在括号中插入空格而不越界', { doc: '```js\n(ab)\n```', cursor: 8 }, async (page) => {
     await tab(page)
-    await check(page, '```js\n  (ab)\n```', 8, '缩进不越界')
+    await check(page, '```js\n(a  b)\n```', 10, '光标处缩进不越界')
   })
   await scenario('Shift+Tab 不新增反向越界：围栏内仍是反向缩进', { doc: '  **bold** rest', cursor: 7 }, async (page) => {
     await page.keyboard.press('Shift+Tab')
