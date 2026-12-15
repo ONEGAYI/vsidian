@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import MarkdownIt from 'markdown-it'
+import { markdownTreeParser } from '../../src/shared/markdownDoc'
 import { isInlineFormatOp, planFormatOperation, planFormatOperationRanges } from '../../src/webview/formatOperations'
 
 function apply(text: string, op: Parameters<typeof planFormatOperation>[1], from: number, to = from,
@@ -392,6 +393,77 @@ describe('格式操作的文本契约', () => {
     expect(apply('> 1. x\n>甲', 'orderedList', 6, 8)).toEqual({ text: '> 1. x\n>2. 甲' })
     // 承接上溯遇引用层数不等的有序项不承接
     expect(apply('>> 1. x\n> 甲', 'orderedList', 8, 11)).toEqual({ text: '>> 1. x\n> 1. 甲' })
+  })
+
+  it('在子列表后的空行设置有序列表：接外层编号，光标落在新标记后', () => {
+    const doc = '1. 账本\n2. 深度和广度\n  - **深度**：每条分支限 5。\n  - **广度**：$\\geq 4$ 扇入\n'
+    const next = doc + '3. '
+    expect(apply(doc, 'orderedList', doc.length)).toEqual({ text: next, selection: { anchor: next.length } })
+    expect(apply(next, 'orderedList', next.length).text).toBe(doc)
+  })
+
+  it('空行及全空选区与正文使用同一套编号规则，只给首行添加标记', () => {
+    const doc = '009) 甲\n\n'
+    expect(apply(doc, 'orderedList', doc.length)).toEqual({
+      text: doc + '010) ', selection: { anchor: doc.length + 5 },
+    })
+    expect(apply(doc, 'orderedList', doc.length - 1, doc.length)).toEqual({ text: '009) 甲\n010) \n' })
+    const nested = '1. 父\n  4. 子\n  '
+    expect(apply(nested, 'orderedList', nested.length).text).toBe(nested + '5. ')
+  })
+
+  it('回到外层时跳过多级子项，不借用子项的编号或分隔符', () => {
+    const before = '09) 父\n    7. 子\n      - 孙\n\n'
+    const doc = before + '甲\n乙'
+    expect(apply(doc, 'orderedList', before.length, doc.length).text).toBe(before + '10) 甲\n11) 乙')
+    const quoted = '> 2. 父\n>   - 子\n> '
+    expect(apply(quoted, 'orderedList', quoted.length).text).toBe(quoted + '3. ')
+  })
+
+  it.each([
+    '2. 甲\n  - 子\n正文\n',
+    '2. 甲\n  - 子\n- 同级无序项\n',
+    '2. 甲\n  - 子\n---\n',
+    '2. 甲\n>   - 引用内\n',
+    '2. 甲\n  - 子\n\n  独立段落\n',
+  ])('上方的列表已被打断，不能越过边界续号：%j', (before) => {
+    expect(apply(before + '乙', 'orderedList', before.length).text).toBe(before + '1. 乙')
+  })
+
+  it.each([
+    'a | b\n--- | ---\n8. literal | b\n\n',
+    '<div>\n8. literal\n\n',
+    '2. parent\n\n       - literal\n\n',
+  ])('表格、HTML 和缩进代码中的伪标记不能提供同层或祖先编号：%j', (before) => {
+    expect(apply(before, 'orderedList', before.length)).toEqual({
+      text: before + '1. ', selection: { anchor: before.length + 3 },
+    })
+    expect(apply(before + '乙', 'orderedList', before.length).text).toBe(before + '1. 乙')
+  })
+
+  it.each([
+    ['99999999. 甲\n\n', '100000000. '],
+    ['999999999. 甲\n\n', '1. '],
+    ['999999999) 甲\n  - 子\n', '1) '],
+  ])('空行承接最多九位数字，超限从 1 重新计数：%j', (before, marker) => {
+    const result = apply(before, 'orderedList', before.length)
+    expect(result).toEqual({ text: before + marker, selection: { anchor: before.length + marker.length } })
+    const mark = markdownTreeParser.parse(result.text + '乙').topNode.resolveInner(before.length, 1)
+    expect(mark.name).toBe('ListMark')
+    expect(mark.parent?.name).toBe('ListItem')
+  })
+
+  it('多行选区中途越过九位上限，后续各行保持有效列表项且继续递增', () => {
+    const before = '999999998) 甲\n'
+    const doc = before + '乙\n丙\n丁'
+    const { text } = apply(doc, 'orderedList', before.length, doc.length)
+    expect(text).toBe(before + '999999999) 乙\n1) 丙\n2) 丁')
+    const root = markdownTreeParser.parse(text).topNode
+    for (const line of ['999999999) 乙', '1) 丙', '2) 丁']) {
+      const mark = root.resolveInner(text.indexOf(line), 1)
+      expect(mark.name).toBe('ListMark')
+      expect(mark.parent?.name).toBe('ListItem')
+    }
   })
 
   it('orderedList 层级计数：缩进分层、子层从 1、弹栈归浅层、空行不打断（#513）', () => {

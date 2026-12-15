@@ -426,20 +426,32 @@ function quoteDepth(quote: string): number {
 }
 
 /**
- * 有序编号承接（#513）：从选区入口行向上找最近非空行，该行是同层
- * 有序项（引用层数与缩进宽度均相等）即返回其编号形态供 +1 承接；
- * 空行跳过继续上溯，最近非空行是其他块时自然打断（返回 null 从 1 起）。
+ * 有序编号承接（#513）：略过空行。最近一项若更深，只沿其真实的
+ * 列表祖先找同层项，不能越过独立段落、同层无序项或引用边界。
  */
-function orderedCarryBefore(text: string, entryFrom: number, entryQuoteDepth: number,
+function orderedCarryBefore(text: string, root: SyntaxNode, entryFrom: number, entryQuoteDepth: number,
   entryIndentWidth: number): { digits: string; delim: '.' | ')' } | null {
   let eol = entryFrom - 1
   while (eol > 0) {
     const lineStart = text.lastIndexOf('\n', eol - 1) + 1
     const line = text.slice(lineStart, eol)
     if (line.trim()) {
-      const prefix = parseLinePrefix(line)
-      if (prefix?.list?.digits && quoteDepth(prefix.quote) === entryQuoteDepth
-        && prefix.indent.length === entryIndentWidth) {
+      let prefix = parseLinePrefix(line)
+      if (!prefix?.list || quoteDepth(prefix.quote) !== entryQuoteDepth) return null
+      // 表格、HTML 或代码里的字面标记也能通过前缀解析，不能借用其外层列表。
+      const pos = lineStart + prefix.quote.length + prefix.indent.length
+      const mark = root.resolveInner(pos, 1)
+      if (mark.name !== 'ListMark' || mark.from !== pos || mark.parent?.name !== 'ListItem') return null
+      let item = mark.parent
+      while (prefix.indent.length > entryIndentWidth) {
+        const parent = item.parent?.parent
+        if (parent?.name !== 'ListItem') return null
+        const start = text.lastIndexOf('\n', parent.from - 1) + 1
+        prefix = parseLinePrefix(text.slice(start, text.indexOf('\n', parent.from)))
+        if (!prefix?.list || quoteDepth(prefix.quote) !== entryQuoteDepth) return null
+        item = parent
+      }
+      if (prefix.list.digits && prefix.indent.length === entryIndentWidth) {
         // digits 非空时 delim 必非空串，|| 仅做类型窄化兜底
         return { digits: prefix.list.digits, delim: prefix.list.delim || '.' }
       }
@@ -450,7 +462,7 @@ function orderedCarryBefore(text: string, entryFrom: number, entryQuoteDepth: nu
   return null
 }
 
-function linePlan(text: string, op: FormatOperationId, range: FormatSelection): FormatPlan | null {
+function linePlan(text: string, op: FormatOperationId, range: FormatSelection, root: SyntaxNode): FormatPlan | null {
   const lines: FormatChange[] = []
   // 空行插入前缀的产物光标（#393）：仅单光标形态给出（`## |`、`- |`）；
   // 跨行选区不携带独立选区，光标经变更映射——与既有行级操作口径一致
@@ -473,7 +485,10 @@ function linePlan(text: string, op: FormatOperationId, range: FormatSelection): 
     if (eol < 0 || eol >= range.to) break
     start = eol + 1
   }
-  const parsed = rows.filter((row) => !row.blank).map((row) => {
+  const targets = rows.filter((row) => !row.blank)
+  // 全空时只编号首行，也走下方的同层承接、分隔符与保宽逻辑。
+  if (op === 'orderedList' && !targets.length && rows[0]) targets.push(rows[0])
+  const parsed = targets.map((row) => {
     const prefix = parseLinePrefix(row.line)
     const quote = prefix?.quote ?? ''
     const indent = prefix?.indent ?? /^\s*/u.exec(row.line)![0]
@@ -485,7 +500,6 @@ function linePlan(text: string, op: FormatOperationId, range: FormatSelection): 
     // 摘除，不插入
     const row = rows[0]
     const prefix = op === 'bulletList' ? '- '
-      : op === 'orderedList' ? '1. '
       : op === 'taskList' ? '- [ ] '
       : op === 'quote' ? '> '
       : op.startsWith('heading') && op !== 'headingNone' ? '#'.repeat(Number(op.slice(7))) + ' '
@@ -550,10 +564,10 @@ function linePlan(text: string, op: FormatOperationId, range: FormatSelection): 
       // 上方同层有序项编号 +1（沿用分隔符与前导零宽度，+1 保宽与
       // 「行前缀延续」同源），其余层一律从 1 起
       const entry = parsed[0]!
-      const carry = orderedCarryBefore(text, entry.row.from,
+      const carry = orderedCarryBefore(text, root, entry.row.from,
         quoteDepth(entry.quote), entry.indent.length)
       const delim = carry?.delim ?? '.'
-      const pad = carry ? carry.digits.length : 1
+      let pad = carry?.digits.length ?? 1
       const startCount = carry ? Number(carry.digits) + 1 : 1
       // 层级栈：层 key 用 引用层数:缩进宽度 复合，深度比较只用缩进
       // 宽度；弹栈归入「缩进不大于它的最近已见层」继续计数且要求引用
@@ -579,8 +593,16 @@ function linePlan(text: string, op: FormatOperationId, range: FormatSelection): 
             stack.push({ key, quoteDepth: quoteLayer, depth: p.indent.length, count: 1 })
           }
         }
-        const number = String(stack[stack.length - 1]!.count).padStart(pad, '0')
+        // Markdown 有序标记最多九位。入口承接和选区内递增都可能越界；
+        // 保留分隔符，从 1 重新计数，不把上限的九位宽度当成前导零格式。
+        const level = stack[stack.length - 1]!
+        if (level.count > 999_999_999) {
+          level.count = 1
+          pad = 1
+        }
+        const number = String(level.count).padStart(pad, '0')
         const insert = p.quote + p.indent + number + delim + ' ' + p.body
+        if (p.row.blank && range.from === range.to) emptyPrefixAnchor = p.row.from + insert.length
         // 混合选区统一重排时已是目标形态的行不产等文变更段——CM6 的
         // docChanged 按区间数判定，等文替换会出站标脏并留无效撤销步
         if (insert !== p.row.line) lines.push({ from: p.row.from, to: p.row.to, insert })
@@ -885,7 +907,7 @@ export function planFormatOperation(
     }
   }
   if (op.startsWith('heading') || op === 'bulletList' || op === 'orderedList' ||
-      op === 'taskList' || op === 'quote') return linePlan(text, op, range)
+      op === 'taskList' || op === 'quote') return linePlan(text, op, range, root)
   if (op === 'link' || op === 'inlineMath' || op === 'wikilink') {
     if (inlineInsertSelectionWarning(text, op, range, root)) return null
     let { from, to } = range
