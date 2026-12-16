@@ -25,7 +25,11 @@
 // 不终止」即此意）。降级后编辑不受限，转简单形态自动成型。
 
 import { isMap, isScalar, isSeq, parseDocument } from 'yaml'
+import { escapeHtml } from './escapeHtml'
 import { FM_SCAN_LIMIT, isFrontmatterFenceLine, type SourceRange } from './markdownDoc'
+
+// 保留阅读与导出侧的既有入口；设置页只依赖无解析器的转义模块。
+export { escapeHtml }
 
 /** 源文本区间（end 不含）——与 SourceRange/SerChange 坐标同构 */
 export interface FmRange {
@@ -769,17 +773,6 @@ export function planSetFmArrayItem(model: FmTableModel, entryIndex: number, item
 }
 
 // ---- 阅读侧 HTML ----
-
-/** HTML 文本转义（& < > " 四字符；webview 侧阅读渲染的共享实现——
- *  覆盖文本内容位与双引号属性位，单引号不需实体化。进 DOM 前还有净化层
- *  纵深防御） */
-export function escapeHtml(s: string): string {
-  return s
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-}
 
 /** 标题栏列表图标（三横线，参考图 A 形态；live 标题栏与阅读侧 HTML 共用） */
 export const FM_HEADER_ICON_SVG =

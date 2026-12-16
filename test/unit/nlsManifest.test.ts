@@ -72,8 +72,9 @@ describe('manifest NLS：package.json 引用契约', () => {
     // + #805 图形复制两命令（复制图片 / 复制 SVG 源码）
     // + #820 左侧栏两命令（显示文件 / 显示源代码管理）
     // + #824 脚注两命令（插入脚注 / 删除脚注和引用）
+    // + #869 唤起输入联想 + #872 切换到下一个输入联想
     //  ——新增/删减命令须同步本断言）
-    expect(commands.length).toBe(131)
+    expect(commands.length).toBe(133)
     const literal = commands.filter((c) => !/^%.+%$/.test(c.title))
     expect(
       literal.map((c) => `${c.command}: ${c.title}`),
