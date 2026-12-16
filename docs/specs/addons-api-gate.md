@@ -32,6 +32,8 @@ node scripts/demoAddonApiGate.mjs # 负向演示（退出码 0 = 全部场景符
 
 **实验入口复核（G02）**：日常兼容门禁核对决定字段、日历日期、先后次序和参考中的固定复核日。含生命周期记录的 Git 锚点还会核对历史决定与发行证据，不允许改写。只读查询按评估日另算发布许可，`registrationOk: true` 与 `releaseAllowed: false` 可以同时出现，例如登记无误但首次随包已满 14 天且未复核。固定日期的边界和历史篡改负向用例见 `test/addon-api/checkAddonApiCompat.test.mjs`。
 
+**发布门禁（G05）**：查询和发布使用同一个判定函数，并在一轮调用中执行基线复验、全部兼容检查和到期判定。发布命令在打包前遇到失败、检查不完整或尚未处理的阻塞项即停止。报告字段与排障步骤见[开发指南](../addons/developer-guide.md#发布检查失败怎么排查)。复验隔离 CLI 路径可运行 `node --test --test-name-pattern="发布门禁" test/release/release.test.mjs`，不连接发布目标。
+
 ## 可信基线：bootstrap 与 release 两条路径
 
 **先验证基线可信，再运行兼容检查**（CI 步骤序的核心）。验证语义：从锚点 git 对象重新派生条目集合、台账快照与全部签名声明文本，与基线文件**精确比对**（多一条、少一条、一字段漂移都失败）；锚点对象不可达（无 `.git` / 浅克隆 / 伪造 SHA / 标签消失）一律失败，不静默接受。

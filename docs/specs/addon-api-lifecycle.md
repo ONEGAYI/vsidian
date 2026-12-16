@@ -1,6 +1,6 @@
 # 实验 API 生命周期与发布检查
 
-**状态**：2026-12-16 设计确认，G01 盘点与登记、G02 复核与延期、G03 转正与退役交付核验、G04 按能力检查移除期限已实施。决策见 [ADR-0028](../adr/0028-addon-api-lifecycle.md)。当前运行规则见[附加组件 API 门禁](addons-api-gate.md)。本文不产生弃用公告、发行记录或新版本号。
+**状态**：2026-12-16 设计确认。G01–G05 已实施，含本地与标签发布前的统一检查。决策见 [ADR-0028](../adr/0028-addon-api-lifecycle.md)，兼容检查见[附加组件 API 门禁](addons-api-gate.md)。本文不产生弃用公告、发行记录或新版本号。
 
 ## 1. 两个问题，两条时间线
 
@@ -112,6 +112,10 @@
 | 已有 Release 的 Marketplace 补发 | [现有流程](../../.github/workflows/release.yml)取回同一已发行 VSIX，不是一次新的本体发行，不重新起算复核日或补写历史 |
 
 发布检查必须能发现未登记入口，不能只遍历用户填过的待办。结构化数据读取失败、应核验的证据不可用或检查未完成时，明确报告缺失项，不视为“零项通过”。发布技能负责解释处理方法，不能成为唯一触发点。
+
+**G05 实施**（#868）：查询与 [发布脚本](../../scripts/release.mjs) 都调用 [runAddonApiLifecycleCheck](../../scripts/checkAddonApiLifecycle.mjs)。每轮发布以 `package.json` 候选版本和入口固定的 UTC 日期为准，不接受 `--now` 覆盖，不读候选日志日期作时钟。程序从 Git 对象复验基线，执行完整兼容检查（含稳定 API 移除期限），在同一轮盘点中评估复核和交付。只有全部检查完成且没有阻塞项，才继续运行原有的工作树、日志、打包与发布流程。
+
+报告 `out/test/addon-api-lifecycle-report.json` 的 `checks` 列出检查分项。标签 CI 无论判定成功或失败均归档该报告；排查顺序见[开发指南](../addons/developer-guide.md#发布检查失败怎么排查)。[隔离发布测试](../../test/release/release.test.mjs)使用固定 UTC 时间和真实检查器，拦截打包与上传调用，验证失败不会触发二者。
 
 ## 7. 稳定 API 移除：按具体弃用声明计时
 

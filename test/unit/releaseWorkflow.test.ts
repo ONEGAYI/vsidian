@@ -58,6 +58,17 @@ describe('Release 工作流 marketplace gate 契约（#615）', () => {
 })
 
 describe('Release 工作流 Trusted Publishing 契约', () => {
+  it('标签发布与本地预检进入同一脚本，失败也归档报告；补发不重新评估', () => {
+    const [releaseJob, marketplaceJob] = workflowText.split(/^  marketplace:\s*$/m)
+    const { scripts } = JSON.parse(readFileSync(path.resolve('package.json'), 'utf8'))
+    expect(scripts['release:check']).toMatch(/node scripts\/release\.mjs$/)
+    expect(scripts.release).toBe('node scripts/release.mjs --upload')
+    expect(releaseJob).toContain("if: github.event_name == 'push'")
+    const afterRelease = releaseJob.split('run: npm run release\n')[1]
+    expect(afterRelease).toMatch(/always\(\)[\s\S]+actions\/upload-artifact@[\s\S]+out\/test\/addon-api-lifecycle-report\.json/)
+    expect(marketplaceJob).not.toMatch(/npm run release|check:addonlifecycle|scripts\/release\.mjs/)
+  })
+
   it('只在 Marketplace job 申请 OIDC，并沿用 Release 资产', () => {
     const [releaseJob, marketplaceJob] = workflowText.split(/^  marketplace:\s*$/m)
     expect(releaseJob).not.toContain('id-token: write')

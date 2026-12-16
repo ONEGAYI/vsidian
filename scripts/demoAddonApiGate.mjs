@@ -27,33 +27,12 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildSimTree } from '../test/addon-api/candidateFixture.mjs'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const BASELINE_PATH = path.join(REPO_ROOT, 'test/addon-api/baseline-bootstrap-1.json')
 const CHECKER = path.join(REPO_ROOT, 'scripts/checkAddonApiCompat.mjs')
 const BASELINE = JSON.parse(readFileSync(BASELINE_PATH, 'utf8'))
-
-/** 临时候选树文件清单：检查器消费的候选面（与契约测试 simTreeFiles 同源） */
-function simTreeFiles() {
-  const files = new Set([
-    'package.json', 'docs/addons/api-reference.md', 'test/addon-api/release-evidence.json',
-    'src/host/addons/addonRegistry.ts', 'src/webview/addonPageLoader.ts', 'src/shared/addonPage.ts',
-  ])
-  for (const f of BASELINE.guardManifest.requiredFiles) files.add(f.path)
-  for (const m of Object.keys(BASELINE.declarations)) files.add(m)
-  for (const e of BASELINE.entries) for (const v of e.verification) files.add(v)
-  return [...files]
-}
-
-function buildSimTree() {
-  const sim = mkdtempSync(path.join(tmpdir(), 'vsidian-t14-demo-'))
-  for (const rel of simTreeFiles()) {
-    const to = path.join(sim, rel)
-    mkdirSync(path.dirname(to), { recursive: true })
-    cpSync(path.join(REPO_ROOT, rel), to)
-  }
-  return sim
-}
 
 /** sim 树文本读写（归一 CRLF——磁盘 Windows 检出为 CRLF，基线字节为 LF） */
 function readSim(sim, rel) {
