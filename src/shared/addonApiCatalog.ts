@@ -131,7 +131,17 @@ export type AddonApiExperimentDecision = {
   readonly reason: string
 } & (
   | { readonly kind: 'extend'; readonly reviewAt: string }
-  | { readonly kind: 'promote'; readonly targetVersion: string; readonly stableApiId: string; readonly migration: string }
+  // targetVersion 是稳定 API 版本；targetHostVersion 标识首次应交付的本体候选及其重试。
+  | {
+      readonly kind: 'promote'
+      readonly targetVersion: string
+      readonly targetHostVersion: string
+      readonly stableApiId: string
+      /** 转正后 SDK 顶层属性，默认沿用实验入口键。 */
+      readonly stableProperty?: string
+      readonly migration: string
+    }
+  // 退役以本体版本为目标，不能用稳定 API 版本推断实验入口已撤下。
   | { readonly kind: 'retire'; readonly targetVersion: string; readonly scope: string; readonly impact: string; readonly migration: string }
 )
 

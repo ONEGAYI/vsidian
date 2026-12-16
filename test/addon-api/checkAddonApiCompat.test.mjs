@@ -838,7 +838,200 @@ test('隔离 Git 仓库没有正式发布标签，不能把候选中的发行证
 })
 
 // ---------------------------------------------------------------------------
-// 9. 工具标识
+// 9. 转正和退役（#864）：仅操作隔离目录，标签与回执都是夹具。
+// ---------------------------------------------------------------------------
+
+const deliveryEvidence = 'test/addon-api/release-evidence.json'
+const sdkShape = 'src/shared/addonPage.ts'
+const identityPath = 'src/shared/addonIdentity.ts'
+const promotion = {
+  kind: 'promote', decidedAt: '2026-12-15', reason: '演示', migration: '改用 sdk.syntax',
+  targetVersion: '1.11.0', targetHostVersion: '2.0.0', stableApiId: 'syntax-stable',
+}
+const retirement = {
+  kind: 'retire', decidedAt: '2026-12-15', reason: '演示', migration: '停止调用',
+  targetVersion: '2.0.0', scope: 'syntax', impact: '需移除旧版兼容声明',
+}
+
+function deliveryTree(t, decision) {
+  const root = buildSimTree()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const replace = (file, from, to) => {
+    const source = readSimText(root, file)
+    assert.ok(source.includes(from), from)
+    writeSimText(root, file, source.replace(from, to))
+  }
+  replace(catalogPath, "apiId: 'syntax-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: []",
+    `apiId: 'syntax-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [${JSON.stringify(decision)}]`)
+  writeSimText(root, 'package.json', JSON.stringify({ version: '2.0.0' }))
+  const inspect = async (candidateVersion = '2.0.0', gitAccess, now = '2027-02-03') => {
+    const catalog = await loadCandidateCatalog(root)
+    const report = inspectAddonApiLifecycle({ root, catalog, gitAccess, now, candidateVersion })
+    return { ...report, item: report.items.find(row => row.entry === 'syntax') }
+  }
+  function preparePromotion() {
+    replace(identityPath, "ADDON_API_VERSION = '1.10.0'", "ADDON_API_VERSION = '1.11.0'")
+    replace(catalogPath, "version: '1.10.0',", `version: '1.11.0', status: 'released', releasedAt: '2027-02-01', experimental: [], summary: 'fixture' }, { version: '1.10.0',`)
+    replace(catalogPath, "id: 'syntax-experimental',", `id: 'syntax-stable', layer: 'stable-candidate',
+      group: 'page-sdk', endpoints: ['editor-page'], verification: ['test/unit/addonSyntaxApi.test.ts'],
+      signatures: [{ module: 'src/shared/addonSyntaxApi.ts', symbols: ['AddonSyntaxFacet'] }] }, { id: 'syntax-experimental',`)
+    replace(sdkShape, 'readonly experimental: {', 'readonly syntax?: AddonSyntaxFacet\n  readonly experimental: {')
+    replace(sdkPath, 'experimental: { cm6: env.cm6', 'syntax: syntaxFacet, experimental: { cm6: env.cm6')
+  }
+  function withdraw() {
+    replace(hostPath, 'syntax: ADDON_EXPERIMENTAL_SYNTAX_VERSION,', '')
+    replace(sdkShape, 'readonly syntax?: AddonSyntaxFacet', '')
+    replace(sdkPath, 'syntax: syntaxFacet,', '')
+  }
+  function tag() {
+    const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim()
+    git(['init', '-q'])
+    git(['add', 'package.json', catalogPath, hostPath, sdkPath, sdkShape, identityPath, 'src/shared/addonSyntaxApi.ts'])
+    git(['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture delivery'])
+    git(['tag', 'fixture/v2.0.0'])
+    const commit = git(['rev-parse', 'HEAD'])
+    const local = realGitAccess(root)
+    const history = realGitAccess(REPO_ROOT)
+    const gitAccess = {
+      resolveCommit: ref => ref === 'refs/tags/v2.0.0' ? local.resolveCommit('refs/tags/fixture/v2.0.0') : history.resolveCommit(ref),
+      showCommitFile: (sha, file) => (sha === commit ? local : history).showCommitFile(sha, file),
+    }
+    const previous = JSON.parse(readSimText(root, deliveryEvidence))
+    const experimental = { ...previous[0].experimental }
+    if (decision.kind === 'retire') delete experimental.syntax
+    const receipt = {
+      tagName: 'v2.0.0', commit, databaseId: 123, publishedAt: '2027-02-01T09:00:00Z', isDraft: false, isPrerelease: false,
+      asset: { name: 'vsidian-2.0.0.vsix', state: 'uploaded', size: 1024, id: 456 }, experimental,
+      ...(decision.kind === 'promote' ? { stableApi: { version: '1.11.0', properties: ['syntax'] } } : {}),
+    }
+    const publish = (overrides = {}) => writeSimText(root, deliveryEvidence, JSON.stringify([...previous, { ...receipt, ...overrides }]))
+    return { gitAccess, publish }
+  }
+  return { root, inspect, preparePromotion, withdraw, replace, tag }
+}
+
+test('转正交付：目标未到只跟踪；目标到达要有版本绑定、公开签名与 SDK 装配', async t => {
+  const { inspect, preparePromotion, replace } = deliveryTree(t, promotion)
+  const future = (await inspect('1.22.0')).item
+  assert.equal(future.pendingDelivery, true)
+  assert.equal(future.blocked, false)
+  assert.equal(future.stableRelease, null)
+  const missing = (await inspect()).item
+  assert.equal(missing.blocked, true)
+  assert.match(missing.nextAction, /1\.11\.0/)
+  preparePromotion()
+  assert.equal((await inspect()).item.blocked, false)
+  replace(sdkPath, 'syntax: syntaxFacet, experimental:', 'syntax: undefined, experimental:')
+  assert.equal((await inspect()).item.blocked, true)
+  replace(sdkPath, 'syntax: undefined, experimental:', 'syntax: syntaxFacet, experimental:')
+  replace(catalogPath, "symbols: ['AddonSyntaxFacet']", "symbols: ['MissingFacet']")
+  assert.equal((await inspect()).item.blocked, true)
+})
+
+test('转正交付：目标候选和打标构建不结案，上传失败可同版重试，缺回执不能换版', async t => {
+  const { root, inspect, preparePromotion, tag } = deliveryTree(t, promotion)
+  preparePromotion()
+  const { gitAccess, publish } = tag()
+  writeSimText(root, 'vsidian-2.0.0.vsix', '仅本地构建')
+  const retry = (await inspect('2.0.0', gitAccess)).item
+  assert.equal(retry.blocked, false)
+  assert.equal(retry.status, '已决定转正，待发布')
+  assert.equal(retry.stableRelease, null)
+  assert.equal((await inspect('2.0.1')).item.blocked, true)
+  publish({ stableApi: { version: '1.11.0', properties: [] } })
+  assert.equal((await inspect('2.0.1', gitAccess)).item.stableRelease, null)
+  publish({ asset: { state: 'failed' } })
+  assert.equal((await inspect('2.0.1', gitAccess)).item.blocked, true)
+  publish()
+  const future = await inspect('2.0.0', gitAccess, '2027-01-31')
+  assert.equal(future.item.stableRelease, null, '不能用评估日之后的回执结案')
+  assert.equal(future.item.blocked, true)
+  const done = await inspect('2.0.1', gitAccess)
+  assert.deepEqual(done.failures, [])
+  assert.equal(done.item.runtimeAvailable, true, '仍提供兼容入口，不能从盘点消失')
+  assert.equal(done.item.stableRelease.version, '1.11.0')
+  assert.equal(done.item.deliveryReceipt.assetId, 456)
+  assert.equal(done.item.pendingDelivery, false)
+  assert.equal(done.item.blocked, false)
+})
+
+test('转正交付：当前树事后补出的稳定面不能代替标签里的发布事实', async t => {
+  const { inspect, preparePromotion, tag } = deliveryTree(t, promotion)
+  const { gitAccess, publish } = tag()
+  preparePromotion()
+  publish()
+  const invalid = await inspect('2.0.1', gitAccess)
+  assert.equal(invalid.item.blocked, true)
+  assert.equal(invalid.item.stableRelease, null)
+  assert.ok(invalid.failures.length)
+})
+
+test('转正交付：不得借用决定前已发行的 API，后补类型也不能掩盖发布标签缺声明', async t => {
+  const { inspect, preparePromotion, tag, replace } = deliveryTree(t, promotion)
+  preparePromotion()
+  replace(catalogPath, "releasedAt: '2027-02-01'", "releasedAt: '2026-11-01'")
+  assert.equal((await inspect()).item.blocked, true)
+  replace(catalogPath, "releasedAt: '2026-11-01'", "releasedAt: '2027-02-01'")
+  const module = 'src/shared/addonSyntaxApi.ts'
+  replace(module, 'export interface AddonSyntaxFacet', 'export interface AbsentSyntaxFacet')
+  const { gitAccess, publish } = tag()
+  replace(module, 'export interface AbsentSyntaxFacet', 'export interface AddonSyntaxFacet')
+  publish()
+  const report = await inspect('2.0.1', gitAccess)
+  assert.equal(report.item.stableRelease, null)
+  assert.match(report.item.reason, /签名/)
+})
+
+test('转正交付：不能追加延期决定掩盖未履行的转正或以空迁移说明放行', async t => {
+  const { inspect, preparePromotion, replace } = deliveryTree(t, { ...promotion, migration: ' ' })
+  preparePromotion()
+  assert.ok((await inspect()).failures.some(f => f.entry === 'syntax' && f.message.includes('migration')))
+  replace(catalogPath, JSON.stringify({ ...promotion, migration: ' ' }),
+    JSON.stringify(promotion) + ", { kind: 'extend', decidedAt: '2027-01-01', reviewAt: '2027-03-01', reason: '改期' }")
+  const report = await inspect('2.0.1')
+  assert.ok(report.failures.some(f => f.message.includes('前一交付未完成')))
+  assert.equal(report.item.blocked, true)
+})
+
+test('转正交付：兼容检查拒绝无本体目标的决定；缺签名源时报告保留逐项结论', async t => {
+  const { targetHostVersion, ...incomplete } = promotion
+  const { root, inspect, preparePromotion, replace } = deliveryTree(t, incomplete)
+  const { report } = await runOnSimTree(root)
+  assert.ok(report.failures.some(f => f.code === 'experimental-registration' && f.message.includes('targetHostVersion')))
+  replace(catalogPath, JSON.stringify(incomplete), JSON.stringify({ ...incomplete, targetHostVersion }))
+  preparePromotion()
+  rmSync(path.join(root, 'src/shared/addonSyntaxApi.ts'))
+  const missing = await inspect()
+  assert.equal(missing.items.length, 5)
+  assert.equal(missing.item.blocked, true)
+  assert.ok(missing.failures.some(f => f.entry === 'syntax' && f.message.includes('addonSyntaxApi.ts')))
+})
+
+test('退役交付：真实撤下宿主与两处 SDK 后仅允许同一候选；正式版本确实撤下才结案', async t => {
+  const { inspect, withdraw, tag, replace } = deliveryTree(t, retirement)
+  assert.equal((await inspect('1.22.0')).item.blocked, false)
+  assert.equal((await inspect()).item.blocked, true)
+  withdraw()
+  const ready = await inspect()
+  assert.deepEqual(ready.failures, [])
+  assert.equal(ready.item.runtimeAvailable, false)
+  assert.equal(ready.item.blocked, false)
+  assert.equal(ready.item.pendingDelivery, true)
+  assert.equal((await inspect('2.0.1')).item.blocked, true)
+  const { gitAccess, publish } = tag()
+  publish()
+  const done = await inspect('2.0.1', gitAccess)
+  assert.deepEqual(done.failures, [])
+  assert.equal(done.item.status, '已退役')
+  assert.equal(done.item.pendingDelivery, false)
+  assert.equal(done.item.deliveryReceipt.version, '2.0.0')
+  assert.equal(done.item.stableRelease, null)
+  replace(hostPath, 'cm6: ADDON_EXPERIMENTAL', "syntax: '1.0.0', cm6: ADDON_EXPERIMENTAL")
+  assert.equal((await inspect('2.0.1', gitAccess)).item.blocked, true)
+})
+
+// ---------------------------------------------------------------------------
+// 10. 工具标识
 // ---------------------------------------------------------------------------
 
 test('工具标识稳定（CI job 与报告消费的契约）', () => {

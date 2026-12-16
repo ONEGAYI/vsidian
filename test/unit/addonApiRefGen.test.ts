@@ -45,6 +45,20 @@ describe('addonApiRefGen 生成器与产物一致性', () => {
     expect(table).toContain('[`cm6`](#cm6-experimental) | 可用 | 1.1.0 | [Vsidian 1.0.0]')
     expect(table).not.toMatch(/(剩余|逾期)\s*\d+\s*天/)
   })
+
+  it('实验入口跟踪表分列交付目标和实际版本，已退役入口不再链接已撤下的条目', () => {
+    const receipt = { version: '2.0.0', releaseUrl: 'https://example.org/v2.0.0' }
+    const row = { entry: 'syntax', apiId: 'syntax-experimental', runtimeAvailable: true, version: '1.0.0',
+      firstShipment: { kind: 'unknown' }, decisions: [{ kind: 'promote', decidedAt: '2026-12-15', targetVersion: '1.11.0' }] }
+    const render = (extra: object) => buildApiReferenceMarkdown({
+      groups: [], entries: [], releases: [], experiments: [{ ...row, ...extra }], removalRule: '规则',
+    }, new Map())
+    expect(render({ pendingDelivery: true })).toContain('转正 → API 1.11.0（待发布） | — |')
+    expect(render({ stableRelease: { version: '1.11.0' }, deliveryReceipt: receipt })).toContain('[API 1.11.0](https://example.org/v2.0.0)')
+    const retired = render({ runtimeAvailable: false, decisions: [{ kind: 'retire', decidedAt: '2026-12-15', targetVersion: '2.0.0' }], deliveryReceipt: receipt })
+    expect(retired).toContain('退役 → [Vsidian 2.0.0](https://example.org/v2.0.0)')
+    expect(retired).not.toContain('(#syntax-experimental)')
+  })
 })
 
 describe('addonApiCatalog 清单自洽与台账诚实性', () => {

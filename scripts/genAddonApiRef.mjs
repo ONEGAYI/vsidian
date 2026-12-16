@@ -199,8 +199,16 @@ function renderExperiments(items) {
       ? `[Vsidian ${receipt.version}](${receipt.releaseUrl}) · ${receipt.publishedAt.slice(0, 10)}`
       : receipt.kind === 'pending' ? '待首次发布' : '待人工盘点'
     const decision = item.decisions.at(-1)
-    const last = decision ? `${decision.decidedAt} ${{ extend: '继续实验', promote: '转正', retire: '退役' }[decision.kind]}` : '—'
-    return `| [\`${item.entry}\`](#${item.apiId}) | ${item.runtimeAvailable ? '可用' : '未提供'} | ${item.version} | ${first} | ${item.reviewAt ?? '—'} | ${last} | ${item.stableRelease?.version ?? '—'} |`
+    const name = item.runtimeAvailable ? `[\`${item.entry}\`](#${item.apiId})` : `\`${item.entry}\``
+    let last = decision ? `${decision.decidedAt} ${{ extend: '继续实验', promote: '转正', retire: '退役' }[decision.kind]}` : '—'
+    if (decision?.kind === 'promote') last += ` → API ${decision.targetVersion}${item.pendingDelivery ? '（待发布）' : ''}`
+    if (decision?.kind === 'retire') {
+      const target = `Vsidian ${decision.targetVersion}`
+      last += item.deliveryReceipt ? ` → [${target}](${item.deliveryReceipt.releaseUrl})` : ` → ${target}（待发布）`
+    }
+    const stable = item.stableRelease
+      ? `[API ${item.stableRelease.version}](${item.stableRelease.releaseUrl ?? item.deliveryReceipt.releaseUrl})` : '—'
+    return `| ${name} | ${item.runtimeAvailable ? '可用' : '未提供'} | ${item.version} | ${first} | ${item.reviewAt ?? '—'} | ${last} | ${stable} |`
   })
   return `
 ## 实验入口跟踪
