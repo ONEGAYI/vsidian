@@ -95,6 +95,14 @@
 
 ### 复核日到了怎么办
 
-例如首发日为 10 月 14 日，10 月 27 日还有一天，10 月 28 日起即使只发补丁也须先复核。若报告中 `registrationOk` 为真而 `releaseAllowed` 为假，查看每个 `blocked` 入口的原因；单纯到期不影响日常 PR。
+例如首发日为 10 月 14 日，10 月 27 日还有一天，10 月 28 日起即使只发补丁也须先复核。单纯到期不影响日常 PR。
 
 由维护者在该入口的 `decisions` 末尾追加决定，填写实际决定日期 `decidedAt` 和理由 `reason`。决定继续实验用 `kind: 'extend'`，同时填写明确的下次复核日 `reviewAt`，须晚于决定日和原复核日。日期按 UTC 的 `YYYY-MM-DD` 填写，决定按日期递增；未来的决定不能放行今天的发布。转正、退役见[决定和实际交付](../specs/addon-api-lifecycle.md#52-三种决定)。更新后重新生成参考，不回改历史。
+
+### 发布检查失败怎么排查
+
+先运行 `npm run check:addonlifecycle`，打开 `out/test/addon-api-lifecycle-report.json`。它与本地预检、正式发布和标签 CI 共用判定，无须重新打包。核对 `now` 与 `candidateVersion` 后按顺序检查：
+
+1. **登记错误**：`registrationOk: false` 时先看 `failures`。按入口名检查宿主版本表、SDK 声明与装配、清单和发行证据。缺标签或锚点时先补齐 Git 历史，不要重写已有记录。
+2. **契约未通过**：`compatibilityOk: false` 时查 `checks` 与 `failures`。参考漂移用 `npm run gen:addonapi` 更新；稳定 API 移除过早时，核对[该对象的首次弃用、替代方案和实际发行跨度](../specs/addon-api-lifecycle.md#7-稳定-api-移除按具体弃用声明计时)。
+3. **实验待办**：前两项通过但 `releaseAllowed: false` 时，查看 `items` 中 `blocked` 项的 `reason` 和 `nextAction`。复核到期须维护者决定；已到交付目标的，核对[候选和正式回执](../specs/addon-api-lifecycle.md#54-交付判定与回执登记g03-864)，尚未发布不能填成已完成。

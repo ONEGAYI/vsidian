@@ -11,10 +11,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildSimTree } from './candidateFixture.mjs'
 import { inspectAddonApiLifecycle } from '../../scripts/addonApiLifecycle.mjs'
 import { runAddonApiLifecycleCheck } from '../../scripts/checkAddonApiLifecycle.mjs'
 
@@ -658,28 +659,6 @@ test('release 锚点指向的台账版本未真实发行被拒：baseline-releas
 // ---------------------------------------------------------------------------
 // 7. 候选树编排（sim tree 集成：端到端负向矩阵）
 // ---------------------------------------------------------------------------
-
-/** 临时候选树文件清单：检查器消费的候选面（清单 + 全部签名源 + 验证关联 + 指南 + 完整性清单） */
-function simTreeFiles() {
-  const files = new Set([
-    'package.json', 'docs/addons/api-reference.md', 'test/addon-api/release-evidence.json',
-    'src/host/addons/addonRegistry.ts', 'src/webview/addonPageLoader.ts', 'src/shared/addonPage.ts',
-  ])
-  for (const f of BASELINE.guardManifest.requiredFiles) files.add(f.path)
-  for (const m of Object.keys(BASELINE.declarations)) files.add(m)
-  for (const e of BASELINE.entries) for (const v of e.verification) files.add(v)
-  return [...files]
-}
-
-function buildSimTree() {
-  const sim = mkdtempSync(path.join(tmpdir(), 'vsidian-t14-sim-'))
-  for (const rel of simTreeFiles()) {
-    const to = path.join(sim, rel)
-    mkdirSync(path.dirname(to), { recursive: true })
-    cpSync(path.join(REPO_ROOT, rel), to)
-  }
-  return sim
-}
 
 /** 删除清单条目对象整块（括号配平；目录内条目间的独立注释行保留，语法不破坏） */
 function deleteCatalogEntry(id) {

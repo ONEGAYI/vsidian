@@ -74,10 +74,17 @@ jobs:
           name: style-contract-report-release
           path: out/test/style-contract-report.json
           if-no-files-found: warn
-      - name: 打包、检查并创建 Release
+      - name: 复验附加组件 API、打包并创建 Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: npm run release
+      - name: 保留附加组件 API 复核与移除期限报告
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: addon-api-lifecycle-release-a${{ github.run_attempt }}
+          path: out/test/addon-api-lifecycle-report.json
+          if-no-files-found: warn
 
   marketplace:
     name: marketplace

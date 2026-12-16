@@ -1,4 +1,4 @@
-// 发布脚本：CHANGELOG 最新段落提取 → VSIX 打包 → 包内容与体积检查 →
+// 发布脚本：附加组件 API 复核 → CHANGELOG 最新段落提取 → VSIX 打包 → 包内容与体积检查 →
 // （--upload）创建 GitHub Release 并附带 VSIX。
 //
 //   node scripts/release.mjs            # 打包 + 检查（日常本地可跑）
@@ -10,7 +10,7 @@
 // 由 test/release/release.test.mjs 以 node --test 契约测试钉住。
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -462,12 +462,45 @@ function git(args) {
   return out.stdout.trim()
 }
 
-function main() {
+// 同一发布轮次只取一次 UTC 日期；--allow-dirty 仅作用于后续工作树检查。
+async function checkAddonRelease(root, now) {
+  const reportPath = path.join(root, 'out/test/addon-api-lifecycle-report.json')
+  let pkg
+  try {
+    pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
+    const { runAddonApiLifecycleCheck, printAddonApiLifecycle } = await import('./checkAddonApiLifecycle.mjs')
+    const report = await runAddonApiLifecycleCheck({ root, candidateVersion: pkg.version, now, reportPath })
+    if (report?.now !== now || report.candidateVersion !== pkg.version || typeof report.releaseAllowed !== 'boolean' ||
+        (report.releaseAllowed && (!report.compatibilityOk || !report.registrationOk || !report.items?.length || !report.checks?.length))) {
+      throw new Error('发布判定未完成或报告不属于当前候选')
+    }
+    printAddonApiLifecycle(report)
+    return report.releaseAllowed ? pkg : null
+  } catch (error) {
+    // 检查器本身不可用时，覆盖可能残留的旧报告，不能把旧的许可当作本轮结果。
+    const failure = { code: 'lifecycle-incomplete', message: error.message }
+    console.error(`附加组件 API 检查未完成：${failure.message}`)
+    mkdirSync(path.dirname(reportPath), { recursive: true })
+    writeFileSync(reportPath, JSON.stringify({
+      now, candidateVersion: pkg?.version, registrationOk: false, compatibilityOk: false,
+      releaseAllowed: false, ok: false, items: [], checks: [], failures: [failure],
+    }, null, 2) + '\n')
+    return null
+  } finally {
+    console.log(`JSON 报告：${reportPath}`)
+  }
+}
+
+async function main() {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
   const upload = process.argv.includes('--upload')
   const allowDirty = process.argv.includes('--allow-dirty')
 
-  const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
+  const pkg = await checkAddonRelease(root, new Date().toISOString().slice(0, 10))
+  if (!pkg) {
+    process.exitCode = 1
+    return
+  }
   const { version } = pkg
 
   if (!allowDirty && git(['status', '--porcelain']) !== '') {
@@ -555,5 +588,5 @@ function main() {
 
 // 仅在直接执行（node scripts/release.mjs）时跑主流程；契约测试 import 纯函数不触发
 if (process.argv[1] && path.resolve(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  main()
+  await main()
 }

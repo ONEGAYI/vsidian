@@ -707,10 +707,18 @@ function today() {
   return new Date().toISOString().slice(0, 10)
 }
 
+const CATALOG_CHECKS = [
+  'catalog-selfcheck', 'entry-comparison', 'release-history', 'experimental-registration', 'removal-deadlines',
+  'signatures', 'verification-files', 'api-version-binding', 'reference-freshness',
+]
+export const ADDON_RELEASE_CHECKS = ['baseline-verification', 'candidate-catalog', ...CATALOG_CHECKS, 'guard-manifest']
+
 /**
  * 对候选树执行全套检查，返回结构化报告（exit code 语义：report.ok）。
  * opts：root（默认本仓库）、baselinePath（默认本仓库 bootstrap 基线；
  * CI 可指向受保护来源）、now（期限校验时点）、reportPath（JSON 报告路径）。
+ * releaseCandidate：查询 / 发布传入本体版本；同一轮复验基线，向调用者返回按 now 评估的入口。
+ * 普通契约检查仍由单独步骤先复验基线，不按日历判定实验到期。
  * 分项：catalog-selfcheck（T13 自洽）→ entry-comparison → release-history →
  * experimental-registration → removal-deadlines → signatures → verification-files → api-version-binding →
  * reference-freshness → guard-manifest。候选加载失败时依赖分项不执行但
@@ -753,6 +761,10 @@ export async function runAddonApiCompatCheck(opts = {}) {
   }
   ctx.apiVersion = apiVersion ?? 'unknown'
 
+  if (opts.releaseCandidate !== undefined) {
+    await mark('baseline-verification', () => verifyAddonApiBaseline(baseline, opts.gitAccess ?? realGitAccess(root), ctx))
+  }
+
   // 候选清单加载（esbuild 内存编译）
   let candidate = null
   try {
@@ -763,6 +775,7 @@ export async function runAddonApiCompatCheck(opts = {}) {
     failures.push(fail(ctx, 'candidate-catalog-error', `候选清单加载失败：${String(err?.message ?? err)}`, null, 'esbuild 编译或清单模块结构异常——清单须保持可加载（fail-closed）'))
   }
 
+  let experiments
   if (candidate) {
     await mark('catalog-selfcheck', () =>
       candidate
@@ -774,9 +787,11 @@ export async function runAddonApiCompatCheck(opts = {}) {
       ...compareReleases(baseline.releases, candidate.ADDON_API_RELEASES, ctx),
       ...checkLegacyNotices(baseline, candidate.ADDON_API_LEGACY_DEPRECATIONS, ctx),
     ])
-    let experiments
     await mark('experimental-registration', async () => {
-      const inventory = await inspectAnchoredLifecycle({ baseline, root, catalog: candidate, gitAccess: opts.gitAccess })
+      const inventory = await inspectAnchoredLifecycle({
+        baseline, root, catalog: candidate, gitAccess: opts.gitAccess,
+        ...(opts.releaseCandidate !== undefined ? { now, candidateVersion: opts.releaseCandidate } : {}),
+      })
       experiments = inventory.items
       return inventory.failures.map((f) => fail(ctx, f.code, f.message, { id: f.entry }, f.evidence))
     })
@@ -798,7 +813,7 @@ export async function runAddonApiCompatCheck(opts = {}) {
     await mark('api-version-binding', () => checkApiVersionBinding(apiVersion, candidate.ADDON_API_RELEASES, ctx))
     await mark('reference-freshness', () => checkReferenceFreshness(root, candidate, signatures, ctx, experiments))
   } else {
-    for (const id of ['catalog-selfcheck', 'entry-comparison', 'release-history', 'experimental-registration', 'removal-deadlines', 'signatures', 'verification-files', 'api-version-binding', 'reference-freshness']) {
+    for (const id of CATALOG_CHECKS) {
       checks.push({ id, status: 'fail', detail: '候选清单未加载（前置失败，显式记败不隐藏）' })
     }
   }
@@ -815,6 +830,7 @@ export async function runAddonApiCompatCheck(opts = {}) {
       path: baselinePath,
     },
     candidate: { root, apiVersion },
+    ...(opts.releaseCandidate !== undefined ? { experiments } : {}),
     now,
     offline: true, // 全程无网络请求
     checks,

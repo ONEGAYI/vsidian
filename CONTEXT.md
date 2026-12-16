@@ -42,4 +42,4 @@ Vsidian 是在 VSCode 中提供类 Obsidian Markdown 编辑体验的扩展，支
 - 公开样式兼容契约：[ADR-0004](docs/adr/0004-stable-styling-contract.md)
 - 按需视口渲染约束：[ADR-0005](docs/adr/0005-viewport-rendering.md)
 - 图形渲染公共能力：[直接采用稳定 API](docs/adr/0025-stable-rendering-services.md)与[按来源隔离资源和程序授权](docs/adr/0026-source-scoped-permissions.md)
-- 输入联想与组件 API（待实施）：[共享联想会话与领域服务](docs/adr/0027-input-suggestion-sessions.md)、[实验接口复核与稳定 API 移除](docs/adr/0028-addon-api-lifecycle.md)
+- 输入联想与组件 API：[共享联想会话与领域服务](docs/adr/0027-input-suggestion-sessions.md)、[实验接口复核与稳定 API 移除](docs/adr/0028-addon-api-lifecycle.md)

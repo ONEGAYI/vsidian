@@ -37,7 +37,9 @@ VSIX 解压总量警告 15.0 MiB / 上限 15.5 MiB（#85 代码块高亮后基�
 
 先执行 `npm run check:addonlifecycle`。命令只读核对实验入口、宿主与页面 SDK、正式 Release 和 VSIX 的[发行证据](../../../docs/specs/addon-api-lifecycle.md#首次盘点与复验)，无须打包。失败也保留 `out/test/addon-api-lifecycle-report.json`：先处理 `failures`，再按各入口的 `nextAction` 补登记或请维护者明确决定。候选台账、单独打标签或生成 VSIX 都不能作为首次随包证明。
 
-发布前检查 `releaseAllowed`，不要仅看 `registrationOk`。首次随本体发行满 14 天或明示延期日已到，未决就暂停新发版（含补丁），按[复核指引](../../../docs/addons/developer-guide.md#复核日到了怎么办)请维护者逐项决定。不要自动延长日期、替维护者选项或用历史评估日放行。
+`release:check`、`release` 与标签 CI 都在 `scripts/release.mjs` 中固定本轮 UTC 日期，复验 API 基线、兼容性、逐对象移除期限和实验复核。只有 `releaseAllowed: true` 才能进入打包；`--allow-dirty` 只跳过工作树检查。失败时按[排障顺序](../../../docs/addons/developer-guide.md#发布检查失败怎么排查)区分登记错误、契约失败和实验待办。
+
+首次随本体发行满 14 天或已到明示延期日，未决就暂停新发版（含补丁），请维护者逐项决定。不要自动延长日期、替维护者选项或用历史评估日放行。转正或退役只在[正式发行核实](../../../docs/specs/addon-api-lifecycle.md#54-交付判定与回执登记g03-864)后追加回执；上传失败重试同一候选，不登记已发行。
 
 附加组件公开 API 有独立于本体的变更日志 `CHANGELOG-API.md`（仓库根目录），记录口径是**调用者可见的行为变更**（新能力面、语义与参数修订、拒绝原因、预算与兼容边界）；内部实现（模块拆分、性能手段、测试与文档调整）不记。**本体发布即 API 发行点**——API 随 VSIX 分发，发布时 Unreleased 段非空即随发版升版（2026-10-16 用户确立）。每次发版准备与 `CHANGELOG.md` 的 Unreleased 自查同轮做三件事：
 
@@ -55,6 +57,8 @@ VSIX 解压总量警告 15.0 MiB / 上限 15.5 MiB（#85 代码块高亮后基�
 - 文档口径翻转：`docs/features.md` 开发者资源、`docs/addons/developer-guide.md` §7、README 双语「开发者 API」行、AGENTS.md 附加组件 API 条目中「1.0.0 候选阶段／尚未对外发行、暂无兼容承诺」的表述，改为已发行版本与兼容承诺口径。
 
 ## CI 自动发布
+
+标签任务在 API 检查成功或失败后均保存 `addon-api-lifecycle-release-a<attempt>` 报告。已有 Release 的 Marketplace 补发只下载原 VSIX，不重新判定、打包或补写 API 历史。
 
 `.github/workflows/release.yml` 由 `v*` 标签触发。`release` job 在 `npm run release` 前先跑契约复验链（`check:stylecontract:baseline` + `check:stylecontract`，#135：30 天期限/发布跨度/兼容性复验，失败即不打包不产出 Release），随后跑 `npm run release`（检查失败即中止，不产出 Release）；`marketplace` job 从 Release 下载同一 VSIX 发布到 Marketplace（上市场的与 Release 附带的是同一份字节），凭据使用 Marketplace Trusted Publishing：为发布者 ONEGAYI 配置仓库 `ONEGAYI/vsidian`、工作流 `release.yml`、环境 `marketplace`；GitHub 同名环境分别放行 `main` 分支与 `v*` 标签。设置仓库 variable `MARKETPLACE_PUBLISH=true` 才允许发布到市场；开关关闭时只产出 GitHub Release。首次实际发布成功前保留旧 PAT，不需把 PAT 交给工作流。
 
