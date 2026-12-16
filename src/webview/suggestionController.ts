@@ -192,8 +192,6 @@ export class SuggestionController {
     const field = domain?.fieldAtCaret()
     if (!domain || !field) return false
     if (!view.hasFocus) view.focus()
-    // 未迁移的块阶段沿用原确认链，避免向组件下放跨文档写入。
-    if (field.stage === 'block') return domain.openAtCaret()
     const from = field.stage === 'file' ? field.innerFrom : field.anchorFrom
     const to = field.stage === 'file' ? field.fileTo : field.anchorTo
     const snapshot = suggestionSnapshot(view.state, source, cause)
@@ -323,6 +321,9 @@ export class SuggestionController {
     if (!state || this.sessions.view?.compositionStarted || !this.valid(state)) return false
     if ((key === 'ArrowLeft' || key === 'ArrowRight') && !state.list.grid) return false
     const { registration } = state.provider
+    if (state.stage === 'block' && registration.purpose === 'wikilink' && this.deps.wikilink?.()?.hasPendingBlockAccept()) {
+      return ['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', '|'].includes(key)
+    }
     if (registration.onKey) {
       try {
         const item = state.items[state.active]
@@ -343,6 +344,7 @@ export class SuggestionController {
     const next = state.list.nextIndex(key, state.active)
     if (next === undefined) return false
     this.cancelAccept(state)
+    if (registration.purpose === 'wikilink') this.deps.wikilink?.()?.cancelIntent()
     const last = state.items.length - 1
     if (key === 'ArrowDown' && state.active === last && state.items[last].wikilink &&
       this.deps.wikilink?.()?.files.more(state.request.signal)) return true
@@ -358,7 +360,8 @@ export class SuggestionController {
     if (!state || this.sessions.view?.compositionStarted || !this.valid(state)) return false
     const item = state.items[index ?? state.active]
     if (!item) return false
-    if (state.pending) return true
+    if (state.pending || (state.stage === 'block' && state.provider.registration.purpose === 'wikilink' &&
+      this.deps.wikilink?.()?.hasPendingBlockAccept())) return true
     const handler = state.provider.registration.onAccept
     if (!handler) return this.perform(state, item.wikilink ? { kind: 'wikilink' }
       : { kind: 'insert', text: item.insertText, cursorOffset: item.cursorOffset }, item)
@@ -391,9 +394,12 @@ export class SuggestionController {
     if (!domain || !this.valid(state)) return false
     this.writing = true
     try {
+      const wasHighlighted = item === state.items[state.active]
       return domain.perform(state.request.signal, state.stage, key, item, state.panel.close, () => {
         if (!this.openWikilink(state.provider, 'input')) state.panel.close()
-      })
+      }, () => this.valid(state)
+        ? wasHighlighted ? state.items[state.active] : state.items.find(candidate => candidate.id === item?.id)
+        : undefined)
     } finally {
       this.writing = false
     }

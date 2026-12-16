@@ -134,6 +134,45 @@ async function foreignInsert(doc: vscode.TextDocument, offset: number, text: str
 
 export const wikilinkBlockCases: Array<[string, () => Promise<void>]> = [
 
+  ['双链联想块：补写后登记前取消，清理未落地 ID 且保留原有 ID（#880 W03）', async () => {
+    const aFile = 't05-a.md', bFile = 't05-b.md'
+    const A0 = await readDisk(aFile), B0 = await readDisk(bFile)
+    const aDoc = await docOf(aFile), bDoc = await docOf(bFile)
+    const uri = wsUri(aFile).toString()
+    const { typeText, pressKey, suggestPaint } = suggestDriver(uri)
+    const hold = 'onegayi.vsidian._test.holdBlockRegistration'
+    try {
+      await openWithEditor(aFile)
+      await waitSessionReady(aFile)
+      const offset = '# T05 来源\n\n来源落点锚'.length
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.locate', offset })
+      await typeText('[')
+      await typeText('[')
+      await typeText('t05-b.md#^')
+      await poll('首个无 ID 块可见', async () => {
+        const s = await suggestPaint()
+        return s?.visible && s.names?.[0]?.includes('t05 跨文档目标段落行一') &&
+          aDoc.getText().includes('[[t05-b.md#^]]') ? true : undefined
+      })
+      const originalInput = aDoc.getText()
+      await vscode.commands.executeCommand(hold, uri)
+      await pressKey('down')
+      await pressKey('enter')
+      await poll('登记前目标已真实补写', () => bDoc.getText() !== B0 ? true : undefined)
+      assert(bDoc.isDirty && await readDisk(bFile) === B0, '补写只在目标缓冲区')
+      assert(aDoc.getText() === originalInput, '收到回包前不能写入来源链接')
+      await pressKey('escape')
+      await poll('放弃本次写入后只撤回新增标记', () => bDoc.getText() === B0 ? true : undefined)
+      assert(aDoc.getText() === originalInput, '取消后保留原始查询')
+      assert(!await suggestPaint(), '取消后不复活面板')
+      assert(collectBlockIds(bDoc.getText().split('\n')).has('t05keep'), '保留原有块 ID')
+      assert(await readDisk(aFile) === A0 && await readDisk(bFile) === B0, '两份文档均不自动保存')
+    } finally {
+      await vscode.commands.executeCommand(hold)
+      await restoreAll([{ doc: aDoc, original: A0 }, { doc: bDoc, original: B0 }])
+    }
+  }],
+
   // ---- 跨文档端到端：无 ID 块确认 → 宿主补 ID → 本地接受 → undo 尽力撤回
   // → redo 重建同 id（V01 场景 1 的生产化闭环）----
   ['双链联想块：跨文档无 ID 块补写、撤销撤回与重做重建（#380 T05）', async () => {
@@ -316,7 +355,7 @@ export const wikilinkBlockCases: Array<[string, () => Promise<void>]> = [
       assert(bDoc.version === bVersionBeforeReuse, '已有 id 复用路径目标零写入')
       // webview toast 面：正常路径无接受失败 toast
       assert(await toastPaint() === null || !(await toastPaint())?.includes('未能补写块 ID'), '正常路径无失败 toast')
-      assert(await readDisk(bFile) !== B0 || true, 'B 磁盘状态以收尾还原为准')
+      assert(await readDisk(bFile) === B0, '他方修改与复用已有 ID 不自动保存目标')
     } finally {
       await restoreAll([{ doc: aDoc, original: A0 }, { doc: bDoc, original: B0 }])
     }

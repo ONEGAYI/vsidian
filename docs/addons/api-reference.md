@@ -82,6 +82,7 @@
     - [`suggestions-controls` 联想搜索、筛选、操作、预览与提示](#suggestions-controls)
     - [`wikilink-files` 双链文件查询与受控确认](#wikilink-files)
     - [`wikilink-headings` 双链标题查询与字段转阶段](#wikilink-headings)
+    - [`wikilink-blocks` 双链块查询与受控补写](#wikilink-blocks)
     - [`suggestion-layout-experimental` 实验入口：联想分栏与网格（experimental.suggestionLayout）](#suggestion-layout-experimental)
     - [`views-editor` 统一视图与编辑面（views / editor）](#views-editor)
     - [`suggestion-preview-experimental` 实验入口：输入联想正文临时预览（experimental.suggestionPreview）](#suggestion-preview-experimental)
@@ -1012,7 +1013,7 @@ export interface AddonSuggestionItem {
   /** label 内按位置升序、不重叠的 UTF-16 命中范围。 */
   readonly highlights?: readonly { readonly from: number; readonly to: number }[]
   /** 平台发回的双链候选凭据。重排或改标签时保留原对象，不能凭路径重建。 */
-  readonly wikilink?: AddonWikilinkFileInfo | AddonWikilinkHeadingInfo
+  readonly wikilink?: AddonWikilinkFileInfo | AddonWikilinkHeadingInfo | AddonWikilinkBlockInfo
   readonly insertText: string
   /** 相对 insertText 起点的 UTF-16 偏移，省略时落在末尾。 */
   readonly cursorOffset?: number
@@ -1090,7 +1091,7 @@ export type AddonSuggestionResult =
 /** 只在本次查询有效。改词、重查、转阶段或释放后 signal 终止，迟到帧被丢弃。 */
 export interface AddonSuggestionQuery {
   /** 仅用户选用的双链实现、实际光标在有效双链字段内时提供。 */
-  readonly wikilink?: AddonWikilinkQuery | AddonWikilinkHeadingQuery
+  readonly wikilink?: AddonWikilinkQuery | AddonWikilinkHeadingQuery | AddonWikilinkBlockQuery
   readonly stage: string
   /** 当前筛选标签 ID，默认第一项。未提供标签时为 undefined。 */
   readonly filter?: string
@@ -1238,6 +1239,50 @@ export interface AddonWikilinkHeadingQuery {
 ```
 
 **验证**：`test/fixtures/addon-v02/addon/emojiEditor.ts`、`test/browser/addonSuggestions.mjs`、`test/browser/wikilinkSuggest.mjs`、`test/unit/wikilinkSuggestSession.test.ts`、`test/unit/wikilinkField.test.ts`、`test/integration/suite/cases.ts`
+
+### `wikilink-blocks` 双链块查询与受控补写
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#880（开发中）
+
+**目标**：按当前双链字段检索可引用块，委托平台复用已有 ID 或在明确确认时补写新 ID。
+
+语义要点：
+- **适用模式**：选用的双链实现在可编辑 Live 的块字段调用 request.wikilink.blocks。stage 为 block，target 为空表示实际来源文档自身。不开放任意跨文档读写。
+- **坐标与数据形状**：from/to 是 #^ 后块字段的全文 LF、UTF-16 左闭右开范围，query 取光标左侧。line 为目标内 1 基首行，lineCount 为块行数，blockId 为空表示尚未编号。
+- **生命周期**：查询只读，重排保留原 id 和 wikilink 对象。平台在来源实例、请求、阶段和查询帧内校验候选；全库通知后只在新帧复核同一选择、目标、版本与块时继续；无 ID 时宿主按页面或引用端口复核原目标文档、版本、可写性与候选首行。取消或释放使旧回包失效。
+- **错误与拒绝**：错误或过期凭据不写入。目标变化时重查，补写失败保留输入，不插入未获确认的 ID。放弃未落地的跨文档补写时，按版本、标记和引用守卫尽力撤回。
+- **历史与撤回**：已有 ID 不改目标；同文档新增标记与链接一次撤销。跨文档仅为本次新增 ID 登记因果，撤销时有条件撤回，重做时重核，不能承诺跨文档原子性；不自动保存。
+
+签名事实源：`src/shared/addonSuggestions.ts`
+
+```ts
+export interface AddonWikilinkBlockInfo {
+  readonly stage: 'block'
+  /** 已有块 ID；空串表示仅在明确确认后才会申请补写。 */
+  readonly blockId: string
+  /** 目标文档内 1 基首行及连续行数。 */
+  readonly line: number
+  readonly lineCount: number
+}
+
+export interface AddonWikilinkBlock extends AddonSuggestionItem {
+  readonly wikilink: AddonWikilinkBlockInfo
+}
+
+export interface AddonWikilinkBlockQuery {
+  readonly stage: 'block'
+  readonly embed: boolean
+  readonly from: number
+  readonly to: number
+  readonly query: string
+  /** 实际文件字段，省略文件名时为空。 */
+  readonly target: string
+  /** 查询不补写块 ID。返回的候选由平台绑定来源、目标和版本。 */
+  blocks(transform?: (items: readonly AddonWikilinkBlock[]) => readonly AddonSuggestionItem[]): AddonSuggestionResult
+}
+```
+
+**验证**：`test/fixtures/addon-v02/addon/emojiEditor.ts`、`test/browser/addonSuggestions.mjs`、`test/unit/textEditorProviderRetention.test.ts`、`test/unit/wikilinkSuggestSession.test.ts`、`test/unit/wikilinkBlockIdCoordinator.test.ts`、`test/integration/suite/wikilinkBlock.ts`、`test/integration/suite/wikilinkEmbed.ts`
 
 ### `suggestion-layout-experimental` 实验入口：联想分栏与网格（experimental.suggestionLayout）
 
