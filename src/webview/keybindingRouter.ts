@@ -1,4 +1,4 @@
-import { normalizeChord, resolveKeybinding, type KeybindingOverrides, type BindingScope } from '../shared/keybindings'
+import { getEffectiveBindings, normalizeChord, resolveKeybinding, type KeybindingOverrides, type BindingScope } from '../shared/keybindings'
 
 /** KeyboardEvent → 平台无关的键位文字；修饰键自身及组合输入不参与路由。 */
 export function keyStep(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey' | 'isComposing'>): string | null {
@@ -42,7 +42,7 @@ export class KeybindingRouter {
   }
 
   handle(event: KeyboardEvent, mode: 'live' | 'reading', inEditor: boolean, allowWrites = true,
-    { context, nativePaste = false }: { context?: Exclude<BindingScope, 'editor'>; nativePaste?: boolean } = {},
+    { context, nativePaste = false, only }: { context?: Exclude<BindingScope, 'editor'>; nativePaste?: boolean; only?: string } = {},
   ): boolean {
     if (this.prefix && (this.prefix.context !== context || (!inEditor && this.prefix.scope === 'editor'))) {
       this.cancel()
@@ -63,6 +63,8 @@ export class KeybindingRouter {
     for (const [scope, chord] of candidates) {
       const result = resolveKeybinding(this.overrides, mode, chord, allowWrites, scope)
       if (result.kind === 'none') continue
+      if (only && (result.kind === 'command' ? result.id !== only :
+        !getEffectiveBindings(this.overrides, only).some(binding => binding.startsWith(chord + ' ')))) continue
       const handled = result.kind === 'command' ? this.contextual?.(result.id) : undefined
       if (handled === false) continue
       // 截断 VS Code webview 预加载脚本在 window 冒泡阶段向工作台转发。

@@ -89,6 +89,8 @@ export interface WikilinkSuggestDeps {
   /** 实例目标会话（未 init 时 null——此时不出站查询） */
   getSession(): { sessionId: string; docUri: string } | null
   isLiveActive(): boolean
+  /** 用途仲裁仅约束新开；已有会话按当前来源继续。 */
+  mayOpen?(): boolean
   isSuspended(): boolean
   isComposing?(): boolean
   /** 外部同步事务判定（externalSync 注解的实例侧投影）：外部正文变更
@@ -480,7 +482,7 @@ export class WikilinkSuggestController {
         return
       }
       this.composingChange = false
-      this.openAtCaret()
+      if (this.session || this.deps.mayOpen?.() !== false) this.openAtCaret()
       return
     }
     if (this.session && update.selectionSet && !this.deps.isComposing?.()) {
@@ -499,7 +501,7 @@ export class WikilinkSuggestController {
   finishComposition(committed: boolean): void {
     if (!this.composingChange) return
     this.composingChange = false
-    if (committed && this.view?.hasFocus) this.openAtCaret()
+    if (committed && this.view?.hasFocus && (this.session || this.deps.mayOpen?.() !== false)) this.openAtCaret()
     else this.close()
   }
 
@@ -522,6 +524,7 @@ export class WikilinkSuggestController {
       this.close()
       return false
     }
+    if (!view.hasFocus && this.deps.suggestions.hasFocus) view.focus()
     const query = state.sliceDoc(origin.stage === 'file' ? origin.innerFrom : origin.anchorFrom, head)
     const target = origin.stage === 'file' ? '' : state.sliceDoc(origin.innerFrom, origin.fileTo)
     const prev = this.session

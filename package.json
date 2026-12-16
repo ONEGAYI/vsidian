@@ -673,6 +673,11 @@
         "category": "Vsidian"
       },
       {
+        "command": "onegayi.vsidian.suggestions.next",
+        "title": "%command.suggestions.next.title%",
+        "category": "Vsidian"
+      },
+      {
         "command": "onegayi.vsidian.callout.insert",
         "title": "%command.callout.insert.title%",
         "category": "Vsidian"

@@ -464,6 +464,13 @@ describe('设置页附加组件主题目录拉取（#546 T07）', () => {
     expect(handleSettingsMessage).toHaveBeenCalledTimes(1)
     expect(handleSettingsMessage.mock.calls[0]?.[0]).toBe(fresh.panel.webview)
     expect(handleSettingsMessage.mock.calls[0]?.[1]).toEqual({ kind: 'addons.themesGet' })
+    for (const message of [
+      { kind: 'addons.suggestionsGet' },
+      { kind: 'addons.suggestionsUpdate', change: { type: 'toggle', purpose: 'wikilink', enabled: false } },
+    ]) {
+      page.injectMessage(message)
+      expect(handleSettingsMessage).toHaveBeenLastCalledWith(fresh.panel.webview, message)
+    }
   })
 })
 

@@ -949,7 +949,7 @@ export type AddonDocNavResult =
 
 ### `suggestions-register` 输入联想注册（suggestions.register）
 
-**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#865、#869（开发中）
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#865、#869、#872（开发中）
 
 **目标**：注册输入联想。组件提供触发条件和候选，平台在实际编辑的 Live 实例显示列表并处理明确确认。
 
@@ -960,6 +960,7 @@ export type AddonDocNavResult =
 - **错误与拒绝**：注册失败返回 invalid-registration、duplicate-id 或 released。非法或冲突的专用键命令 ID 属 invalid-registration。触发、查询异常或非法范围、候选由装载器上报组件故障。无可确认项时 Enter/Tab 交给编辑器。
 - **历史与撤回**：方向键只移动高亮，Esc 不改正文。单击或 Enter/Tab 确认经目标视图的原子编辑管线写入，光标随同设置，撤销由宿主负责。
 - **自动规则**：on 默认允许 input、delete、commit（输入法定稿）和 invoke（通用唤起）。enter 只在声明后移入匹配区时触发。shortcut 通过统一快捷键直达，仍校验触发条件；on: [] 时只能直达。同步触发回调返回 true 时替换选区，false 或 null 不匹配。
+- **按键优先级**：同一 purpose 只允许用户选定的来源参加。wikilink、callout 默认内置；替代来源不可用时暂回内置，整项关闭则不回退。不同用途按用户顺序只打开一个，轮换不改顺序，不能绕过直达限制。切换、停用或来源失效取消旧请求。
 
 签名事实源：`src/shared/addonSuggestions.ts`
 
@@ -1058,7 +1059,7 @@ export interface AddonSuggestionMatch {
 }
 ```
 
-**验证**：`test/examples/input-behavior/src/emoji.ts`、`test/browser/addonSuggestions.mjs`、`test/integration/suite/addonT15Cases.ts`、`test/unit/addonSuggestions.test.ts`
+**验证**：`test/examples/input-behavior/src/emoji.ts`、`test/browser/addonSuggestions.mjs`、`test/integration/suite/addonT15Cases.ts`、`test/unit/addonSuggestions.test.ts`、`test/unit/suggestionPreferences.test.ts`、`test/browser/settingsPage.mjs`
 
 ### `suggestions-actions` 联想查询、阶段和动作
 

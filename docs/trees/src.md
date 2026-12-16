@@ -34,7 +34,8 @@ vsidian/
     │   │   ├── addonStorageService.ts         # 组件数据目录服务
     │   │   ├── addonThemeService.ts           # 组件主题目录与代次回收
     │   │   ├── addonTools.ts                  # 组件系统工具路径与文件身份复核
-    │   │   └── addonWiring.ts                 # 宿主装配与面板桥
+    │   │   ├── addonWiring.ts                 # 宿主装配与面板桥
+    │   │   └── suggestionService.ts           # 联想目录与偏好持久化
     │   ├── commitReferenceDefinitions.ts # 提交消息 Markdown 引用链接提取
     │   ├── cssSnippetService.ts          # CSS 片段宿主权威服务
     │   ├── cssSnippetWiring.ts           # CSS 片段 vscode 层装配
@@ -243,6 +244,7 @@ vsidian/
     │   ├── sourceControl.ts           # 源代码管理协议和拓扑连线
     │   ├── styleContract.ts           # 公开样式契约清单单一事实源
     │   ├── styleContractEn.ts         # 样式参考条目英文覆盖单一事实源
+    │   ├── suggestionPreferences.ts   # 联想用途与来源偏好
     │   ├── symbols.ts                 # 符号注册表单一事实源（#123）
     │   ├── symbolWrap.ts              # 选区包裹计划纯函数（#124）
     │   ├── tabEscape.ts               # Tab 越界定位纯函数（#125）
@@ -453,6 +455,7 @@ vsidian/
         ├── suggestionList.ts             # 联想标准候选列表
         ├── suggestionPreview.ts          # 联想正文临时预览装饰
         ├── suggestionSession.ts          # Live 输入联想浮层与焦点域
+        ├── suggestionSettingsSection.ts  # 输入联想管理分页
         ├── suggestionTrigger.ts          # 联想触发条件与语法快照
         ├── symbolAutocomplete.ts         # 符号自动补全编辑器适配层（#123）
         ├── symbolCompositionState.ts     # IME 选区快照共享状态
