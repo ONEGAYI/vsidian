@@ -20,6 +20,7 @@ export async function runAddonApiLifecycleCheck(options = {}) {
     const { runAddonApiCompatCheck, ADDON_RELEASE_CHECKS } = await import('./addonApiCompatCheck.mjs')
     const contract = await runAddonApiCompatCheck({
       root, now, releaseCandidate: report.candidateVersion, baselinePath: options.baselinePath, gitAccess: options.gitAccess,
+      reportPath: options.compatReportPath,
     })
     report.failures.push(...contract.failures)
     if (!Array.isArray(contract.checks)) throw new Error('未返回 API 契约检查分项')

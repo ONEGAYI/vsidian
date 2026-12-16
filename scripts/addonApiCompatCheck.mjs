@@ -781,8 +781,11 @@ export async function runAddonApiCompatCheck(opts = {}) {
   }
   ctx.apiVersion = apiVersion ?? 'unknown'
 
+  let experiments
   if (opts.releaseCandidate !== undefined) {
     await mark('baseline-verification', () => verifyAddonApiBaseline(baseline, opts.gitAccess ?? realGitAccess(root), ctx))
+    // 与独立基线门禁同序：先证历史可信，失败也写入报告，不再据此判定候选。
+    if (failures.length) return finish()
   }
 
   // 候选清单加载（esbuild 内存编译）
@@ -795,7 +798,6 @@ export async function runAddonApiCompatCheck(opts = {}) {
     failures.push(fail(ctx, 'candidate-catalog-error', `候选清单加载失败：${String(err?.message ?? err)}`, null, 'esbuild 编译或清单模块结构异常——清单须保持可加载（fail-closed）'))
   }
 
-  let experiments
   if (candidate) {
     await mark('catalog-selfcheck', () =>
       candidate
@@ -839,27 +841,31 @@ export async function runAddonApiCompatCheck(opts = {}) {
   }
   await mark('guard-manifest', () => checkGuardManifest(root, baseline.guardManifest, ctx))
 
-  const report = {
-    ok: failures.length === 0,
-    tool: TOOL_ID,
-    generatedAt: new Date().toISOString(),
-    baseline: {
-      version: baseline.meta?.baselineVersion,
-      mode: baseline.meta?.mode,
-      anchor,
-      path: baselinePath,
-    },
-    candidate: { root, apiVersion },
-    ...(opts.releaseCandidate !== undefined ? { experiments } : {}),
-    now,
-    offline: true, // 全程无网络请求
-    checks,
-    failures,
-    warnings,
+  return finish()
+
+  function finish() {
+    const report = {
+      ok: failures.length === 0,
+      tool: TOOL_ID,
+      generatedAt: new Date().toISOString(),
+      baseline: {
+        version: baseline.meta?.baselineVersion,
+        mode: baseline.meta?.mode,
+        anchor,
+        path: baselinePath,
+      },
+      candidate: { root, apiVersion },
+      ...(opts.releaseCandidate !== undefined ? { experiments } : {}),
+      now,
+      offline: true, // 全程无网络请求
+      checks,
+      failures,
+      warnings,
+    }
+    if (opts.reportPath) {
+      mkdirSync(path.dirname(opts.reportPath), { recursive: true })
+      writeFileSync(opts.reportPath, JSON.stringify(report, null, 2), 'utf8')
+    }
+    return report
   }
-  if (opts.reportPath) {
-    mkdirSync(path.dirname(opts.reportPath), { recursive: true })
-    writeFileSync(opts.reportPath, JSON.stringify(report, null, 2), 'utf8')
-  }
-  return report
 }

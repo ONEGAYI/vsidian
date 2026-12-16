@@ -508,7 +508,10 @@ async function checkAddonRelease(root, now) {
   try {
     pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
     const { runAddonApiLifecycleCheck, printAddonApiLifecycle } = await import('./checkAddonApiLifecycle.mjs')
-    const report = await runAddonApiLifecycleCheck({ root, candidateVersion: pkg.version, now, reportPath })
+    const report = await runAddonApiLifecycleCheck({
+      root, candidateVersion: pkg.version, now, reportPath,
+      compatReportPath: path.join(root, 'out/test/addon-api-compat-report.json'),
+    })
     if (report?.now !== now || report.candidateVersion !== pkg.version || typeof report.releaseAllowed !== 'boolean' ||
         (report.releaseAllowed && (!report.compatibilityOk || !report.registrationOk || !report.items?.length || !report.checks?.length))) {
       throw new Error('发布判定未完成或报告不属于当前候选')

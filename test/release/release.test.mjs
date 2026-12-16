@@ -194,6 +194,43 @@ test('发布门禁：查询、预检和标签上传同日同判定，--allow-dir
   assert.equal(before.calls, 'package;upload;')
 })
 
+test('发布门禁：失效基线阻止预检和标签发布，兼容与生命周期都保留失败报告', t => {
+  const { invoke, file } = releaseFixture(t)
+  const path = file('test/addon-api/baseline-bootstrap-1.json')
+  const baseline = JSON.parse(readFileSync(path, 'utf8'))
+  baseline.meta.anchor.sha = '0'.repeat(40)
+  writeFileSync(path, JSON.stringify(baseline))
+  const compatibility = file('out/test/addon-api-compat-report.json')
+  for (const args of [[], ['--upload']]) {
+    rmSync(compatibility, { force: true })
+    const result = invoke('2026-10-27', args)
+    assert.equal(result.code, 1, result.text)
+    assert.equal(result.calls, '')
+    assert.equal(result.report.releaseAllowed, false)
+    assert.ok(result.report.failures.some(f => f.code === 'baseline-anchor-unreachable'))
+    const contract = JSON.parse(readFileSync(compatibility, 'utf8'))
+    assert.equal(contract.ok, false)
+    assert.deepEqual(contract.failures, result.report.failures)
+    assert.equal(contract.checks[0].id, 'baseline-verification')
+    assert.equal(contract.checks[0].status, 'fail')
+    assert.equal(contract.checks.length, 1, '基线不可信时不得继续检查候选')
+  }
+})
+
+test('发布门禁：统一预检覆盖基线、参考新鲜度与兼容检查，参考过期不进入打包', t => {
+  const { invoke, file } = releaseFixture(t)
+  writeFileSync(file('docs/addons/api-reference.md'), '过期参考（禁止手改）')
+  const result = invoke('2026-10-27', ['--upload'])
+  assert.equal(result.code, 1, result.text)
+  assert.equal(result.calls, '')
+  assert.equal(result.report.releaseAllowed, false)
+  const checks = Object.fromEntries(result.report.checks.map(c => [c.id, c.status]))
+  assert.equal(checks['baseline-verification'], 'pass')
+  assert.equal(checks['reference-freshness'], 'fail')
+  assert.equal(checks['entry-comparison'], 'pass')
+  assert.ok(result.report.failures.some(f => f.code === 'reference-stale'))
+})
+
 test('发布门禁：首发候选缺回执不能升级补丁，预检和上传均止于打包前', (t) => {
   const { invoke, file } = releaseFixture(t)
   // 隔离 Git 对象：复用仓库锚点与历史标签，只替换首次升版快照。

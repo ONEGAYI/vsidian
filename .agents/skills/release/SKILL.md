@@ -18,7 +18,7 @@ description: 在 vsidian 仓库准备或执行版本发布时使用：升版本�
 
 先执行 `npm run check:addonlifecycle`。命令只读核对实验入口、宿主与页面 SDK、正式 Release 和 VSIX 的[发行证据](../../../docs/specs/addon-api-lifecycle.md#首次盘点与复验)，无须打包。失败也保留 `out/test/addon-api-lifecycle-report.json`：先处理 `failures`，再按各入口的 `nextAction` 补登记或请维护者明确决定。候选台账、单独打标签或生成 VSIX 都不能作为首次随包证明。
 
-`release:check`、`release` 与标签 CI 都在 `scripts/release.mjs` 中固定本轮 UTC 日期，复验 API 基线、兼容性、逐对象移除期限和实验复核。只有 `releaseAllowed: true` 才能进入打包；`--allow-dirty` 只跳过工作树检查。失败时按[排障顺序](../../../docs/addons/developer-guide.md#发布检查失败怎么排查)区分登记错误、契约失败和实验待办。
+`release:check`、`release` 与标签 CI 都在 `scripts/release.mjs` 中固定本轮 UTC 日期，在一次检查中复验 API 基线、参考新鲜度、兼容性、逐对象移除期限和实验复核。发布脚本将兼容明细写入 `out/test/addon-api-compat-report.json`，与生命周期报告一并归档；基线不可信时止于该项。只有 `releaseAllowed: true` 才能进入打包；`--allow-dirty` 只跳过工作树检查。失败时按[排障顺序](../../../docs/addons/developer-guide.md#发布检查失败怎么排查)区分登记错误、契约失败和实验待办。
 
 查询和发布检查需要从 `v1.22.2` 起的完整 Git 历史。新实验入口以首次升版提交的宿主表锁定 `firstShipmentTarget`；首发成功后按[首发证据口径](../../../docs/specs/addon-api-lifecycle.md#首次盘点与复验)补齐回执和 `firstShipment`，漏记会阻止后续版本。首发、转正或退役上传失败都应重试同一候选，不登记已发行。
 

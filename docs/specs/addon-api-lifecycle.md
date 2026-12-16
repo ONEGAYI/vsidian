@@ -123,7 +123,7 @@
 
 **G05 实施**（#868）：查询与 [发布脚本](../../scripts/release.mjs) 都调用 [runAddonApiLifecycleCheck](../../scripts/checkAddonApiLifecycle.mjs)。每轮发布以 `package.json` 候选版本和入口固定的 UTC 日期为准，不接受 `--now` 覆盖，不读候选日志日期作时钟。程序从 Git 对象复验基线，执行完整兼容检查（含稳定 API 移除期限），在同一轮盘点中评估复核和交付。只有全部检查完成且没有阻塞项，才继续运行原有的工作树、日志、打包与发布流程。
 
-报告 `out/test/addon-api-lifecycle-report.json` 的 `checks` 列出检查分项。标签 CI 无论判定成功或失败均归档该报告；排查顺序见[开发指南](../addons/developer-guide.md#发布检查失败怎么排查)。[隔离发布测试](../../test/release/release.test.mjs)使用固定 UTC 时间和真实检查器，拦截打包与上传调用，验证失败不会触发二者。
+报告 `out/test/addon-api-lifecycle-report.json` 的 `checks` 列出检查分项。本地 `release:check` 与标签 CI 不再把单独的 API 检查串在发布脚本之前。发布脚本在同一轮生成兼容报告 `out/test/addon-api-compat-report.json` 和生命周期报告；基线复验失败时不加载候选。标签 CI 无论判定成功或失败均归档两份报告；排查顺序见[开发指南](../addons/developer-guide.md#发布检查失败怎么排查)。[隔离发布测试](../../test/release/release.test.mjs)使用固定 UTC 时间和真实检查器，拦截打包与上传调用，验证失败不会触发二者。
 
 ## 7. 稳定 API 移除：按具体弃用声明计时
 
