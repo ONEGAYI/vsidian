@@ -18,6 +18,7 @@ import {
 } from '../../src/host/addons/addonRegistry'
 import { ADDON_API_VERSION, OFFICIAL_ADDON_EXTENSION_IDS } from '../../src/shared/addonIdentity'
 import { ADDON_API_RELEASES } from '../../src/shared/addonApiCatalog'
+import { isAddonPageDirective } from '../../src/shared/addonPage'
 
 interface FakeExtension {
   id: string
@@ -113,6 +114,23 @@ describe('附加组件注册入口校验链', () => {
         : undefined),
     })
     expect(registry.register({ id: 'fixture.cm6' }, {}).ok).toBe(true)
+  })
+
+  it('装载指令仅携带本次成功登记的实验入口，不继承旧代次或被拒绝的声明', () => {
+    const owner = { id: 'fixture.exp' }
+    const extension = { packageJSON: { vsidianAddon: { ...OK_PACKAGE.vsidianAddon, experimental: { syntax: '^1.0.0' } } } }
+    const registry = new AddonRegistry(createDefaultRegistryPorts(() => extension))
+    expect(registry.register(owner, {}).ok).toBe(true)
+    const manifest = { addonId: owner.id, generation: 1, page: 'editor', scriptUri: 'page.js',
+      experimental: registry.declaredExperiments(owner.id) }
+    expect(manifest.experimental).toEqual(['syntax'])
+    expect(isAddonPageDirective({ type: 'addon.load', manifest })).toBe(true)
+    expect(isAddonPageDirective({ type: 'addon.load', manifest: { ...manifest, experimental: 'syntax' } })).toBe(false)
+    registry.release(owner.id)
+    expect(registry.declaredExperiments(owner.id)).toEqual([])
+    extension.packageJSON.vsidianAddon.experimental.syntax = '^2.0.0'
+    expect(registry.register(owner, {}).ok).toBe(false)
+    expect(registry.declaredExperiments(owner.id)).toEqual([])
   })
 
   it('#406 生产默认端口的 cm6 实验版本与发行台账一致（两处事实源防漂移）', () => {
