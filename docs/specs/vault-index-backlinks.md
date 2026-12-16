@@ -286,7 +286,7 @@ webview/样式修改执行 style-contract，绘制层至少验证真实可见性
 
 ### 三档复测
 
-同语料同脚本对当前 HEAD 复测，与 #195 首测对照：**无衰减**——磁盘占用三档字节级一致、冷恢复/查询/批量同数量级；100k 首建 +31% 与同步提交饿死 −44% 归因环境负载（SQLite 对照物同向约 −48%，代码未变）。生产路径经 chunked 分批让出（#197 落地），同步上限数字不构成生产声明。数据与归因见 [2026-09-vault-index-storage.md](../perf/2026-09-vault-index-storage.md) 的「#202 复测」节与 [vault-index-storage-bench-recheck.json](../perf/data/vault-index-storage-bench-recheck.json)。
+同语料同脚本对当前 HEAD 复测，与 #195 首测对照：**无衰减**——磁盘占用三档字节级一致、冷恢复/查询/批量同数量级；100k 首建 +31% 与同步提交饿死 −44% 归因环境负载（SQLite 对照物同向约 −48%，代码未变）。生产路径经 chunked 分批让出（#197 落地），同步上限数字不构成生产声明。数据与归因见 [2026-09-vault-index-storage.md](../perf/2026-09-mvp-performance-summary.md) 的「#202 复测」节与 [vault-index-storage-bench-recheck.json](../perf/2026-09-mvp-performance-summary.md)。
 
 ### 相对路径兼容变化（显著声明，随交付说明）
 

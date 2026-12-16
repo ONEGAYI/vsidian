@@ -1,14 +1,14 @@
 # 正文标题折叠——Live 编辑器折叠本体与跨模式语义规格
 
 > 状态：**规格定稿（2026-10-09，#409 to-spec 阶段起草）**；#419（2026-10-10）翻案修订第六节（阅读模式语义与跨模式联动）及联动条款——Live 与阅读共享同一折叠状态集，其余章节语义不变。
-> 材料锚点：[#409 票面](https://github.com/ONEGAYI/vsidian/issues/409)（用户决策：按「产品功能 → API 开放 → 插件调用」推进，本票是第一环）、[#419 票面](https://github.com/ONEGAYI/vsidian/issues/419)（第六节翻案票）、[#403 research](../research/addon-fold-capability-probe.md)（语义边界）、[keybindings.md](keybindings.md)（统一快捷键登记形态）。
+> 材料锚点：[#409 票面](https://github.com/ONEGAYI/vsidian/issues/409)（用户决策：按「产品功能 → API 开放 → 插件调用」推进，本票是第一环）、[#419 票面](https://github.com/ONEGAYI/vsidian/issues/419)（第六节翻案票）、[#403 research](../platform-notes.md)（语义边界）、[keybindings.md](keybindings.md)（统一快捷键登记形态）。
 > 本规格起草自工作树 `feat/heading-fold`（基于 main 5ffd8f0d），全部代码事实均经该基线勘察核实；#419 修订段基于 main d26f1e86。
 
 ## 背景与问题
 
 用户在 Live 模式编辑长文档时，无法收起暂时不关心的章节：一个 H2 节动辄数十行，标题结构下的浏览与导航必须依赖大纲面板跳转，正文本身不可「折起来看骨架」。
 
-[#403 research](../research/addon-fold-capability-probe.md) 已确认 vsidian **没有正文标题折叠功能本体**：三个既有折叠载体（frontmatter 卡折叠、代码块卡片折叠、大纲面板折叠状态机）分别属于局部装饰开合与面板 UI 状态，都不是编辑器折叠区间语义。本票补齐这个产品功能本体，同时为下游（折叠类附加组件 API，承接票 #410；easy-typing 的折叠标题 Enter，vsidian-easy-typing#18）提供前置。
+[#403 research](../platform-notes.md) 已确认 vsidian **没有正文标题折叠功能本体**：三个既有折叠载体（frontmatter 卡折叠、代码块卡片折叠、大纲面板折叠状态机）分别属于局部装饰开合与面板 UI 状态，都不是编辑器折叠区间语义。本票补齐这个产品功能本体，同时为下游（折叠类附加组件 API，承接票 #410；easy-typing 的折叠标题 Enter，vsidian-easy-typing#18）提供前置。
 
 ## 目标
 

@@ -1,6 +1,6 @@
 # 悬停预览与文档嵌入
 
-状态：**一期、1.5 期与二期已实施；四期 [#330](https://github.com/ONEGAYI/vsidian/issues/330) 已确认改由 Vsidian 文件侧栏承接，待实施**。二期 #227 已于 2026-10-03 关闭，实施与自动化记录见[二期票据索引](hover-embed-phase2-tickets/README.md)；三期见「三期正式规格」、「三期收口落档」与[三期票据索引](hover-embed-phase3-tickets/README.md)。本文是本功能的单一规格入口，历史交付与人工待验项保留，自动化通过不等于用户验收。架构方向见 [ADR-0009](../adr/0009-referenced-document-views.md)、[ADR-0010](../adr/0010-reference-edit-target-session.md) 和 [ADR-0011](../adr/0011-reference-full-document-navigation.md)。
+状态：**一期、1.5 期与二期已实施；四期 [#330](https://github.com/ONEGAYI/vsidian/issues/330) 已确认改由 Vsidian 文件侧栏承接，待实施**。二期 #227 已于 2026-10-03 关闭，实施与自动化记录见二期票据索引（已归档于 Git 历史）；三期见「三期正式规格」、「三期收口落档」与三期票据索引（已归档于 Git 历史）。本文是本功能的单一规格入口，历史交付与人工待验项保留，自动化通过不等于用户验收。架构方向见 [ADR-0009](../adr/0009-referenced-document-views.md)、[ADR-0010](../adr/0010-reference-edit-target-session.md) 和 [ADR-0011](../adr/0011-reference-full-document-navigation.md)。
 
 一期工作树记录：`C:/Users/64487/.codex/worktrees/hover-preview-embed/vscode-obsidian-like-editor`；分支：`codex/hover-preview-embed`。
 
@@ -193,7 +193,7 @@ A 嵌入 B：显示 B；B 内的 `![[C]]` 只显示可打开的引用占位，�
 
 ## 一期落地索引（2026-09-30）
 
-一期八票全部落地于分支 `codex/hover-preview-embed`，各票交付、自动化记录与人工待验明细见 [manual-verification.md](manual-verification.md) 各节；用户可见变更见 [CHANGELOG.md](../../CHANGELOG.md) 的 Unreleased 段；性能实测见 [2026-09-hover-preview-embed-performance.md](../perf/2026-09-hover-preview-embed-performance.md)。
+一期八票全部落地于分支 `codex/hover-preview-embed`，各票交付、自动化记录与人工待验明细见 [manual-verification.md](manual-verification.md) 各节；用户可见变更见 [CHANGELOG.md](../../CHANGELOG.md) 的 Unreleased 段；性能实测见 [2026-09-hover-preview-embed-performance.md](../perf/2026-09-mvp-performance-summary.md)。
 
 | 工单 | 交付 | 主要模块 |
 | --- | --- | --- |
@@ -277,7 +277,7 @@ CodeMirror 官网本次读取遇到 403；本规格显隐规则已核对本地�
 
 全文先解析为块，再按章节／块的 LF 范围求交；滚动只重排窗口。同目标且版本、正文相同的卡片／浮层实例可共用只读块模型，DOM、图片管理器、属性展开和滚动位置仍逐实例独立。语言包装配变化会清空解析缓存，因为块 HTML 可能包含 `t()` 文案。缓存最多四项、估算驻留总量 2 MiB、单项 512 KiB；超大目标不入该缓存，仍可由当前实例按视口挂载。估算按 UTF-16 正文和块 HTML 加每块 128 字节元数据计；这不是整树来源／订阅预算，后者仍由 #244 处理。
 
-长文浏览器绘制、解析／DOM／回收和巨大单块边界的数据见 [性能记录](../perf/2026-09-hover-preview-embed-performance.md)。1000 段多块长文可按首／中／末挂载；1000 项同一列表仍是一个块，会一次生成 1000 个列表项，不能据多块结果宣称任意节点量恒定。卡片内嵌入继续只显示占位引用行，递归、混排、目标 Live 写回与 PDF 均未启用。没有新增用户操作或设置；复用既有预览、打开目标与 `embed.maxHeight`，快捷键登记不变。
+长文浏览器绘制、解析／DOM／回收和巨大单块边界的数据见 [性能记录](../perf/2026-09-mvp-performance-summary.md)。1000 段多块长文可按首／中／末挂载；1000 项同一列表仍是一个块，会一次生成 1000 个列表项，不能据多块结果宣称任意节点量恒定。卡片内嵌入继续只显示占位引用行，递归、混排、目标 Live 写回与 PDF 均未启用。没有新增用户操作或设置；复用既有预览、打开目标与 `embed.maxHeight`，快捷键登记不变。
 
 公开样式入口对照已发布 v0.7.0（`c85d244578f41bb61654b5b9232f474fee6a4219`）和本票固定基点 `9f0c0d30fc5842c14b928b07e343b67c140e1ac4`：`.vsidian-hover-popup`、`.vsidian-hover-popup-scroll`、`.vsidian-embed-card`、`.vsidian-embed-card-scroll` 及其内部 `.vsidian-view-reading` 关系与变量保留；块的在场集合随视口变化，没有弃用或新增公开选择器。自动化通过与用户验收分开记录于 [人工验证清单](manual-verification.md)。
 
@@ -293,7 +293,7 @@ CodeMirror 官网本次读取遇到 403；本规格显隐规则已核对本地�
 
 公开类名和 CSS 变量未改；嵌套复用 `.vsidian-embed-card`、`.vsidian-embed-card-scroll`、`.vsidian-view-reading`，卡片来源与绘制由真实 Chromium 验证。新增的只是原有卡片内再次挂载同一壳，不启用多层悬停浮窗（#245）、混排／列表／引用（#246）、表格格内（#248）、目标 Live 写回（#227）或 PDF（#228）。本票没有新增可绑定操作：仍用既有打开目标入口与「预览当前链接」操作，默认键位不变。自动化与人工待验见 [验证清单](manual-verification.md)。
 
-预算单位、样本与关闭后的缓存边界见 [#244 驻留与滚动测量](../perf/2026-10-ref-expansion-244.md)。
+预算单位、样本与关闭后的缓存边界见 [#244 驻留与滚动测量](../perf/2026-09-mvp-performance-summary.md)。
 
 ### #245 悬停浮层内递归（2026-10-01）
 
@@ -401,7 +401,7 @@ Live 侧（父文档第 0 层）的 `![[…]]` 不再要求独占正文一行：
 | 普通链接悬停 B→C | 无直接断言——入口层（hoverPreview 普通链接全文/章节）与递归层（hoverRecursive B→C 双链路径）分属两套件，串联由「悬停装配与双链同源（差异层在宿主 `linkHref` 解析）」论证衔接；如需行为级闭环须另补组合用例 |
 | 反链/出链与键盘预览、全文/章节/块、不同目录、同名/别名、根边界 | 单票覆盖（#218–#222/#242 真宿主用例 + 单测），不重复实施 |
 
-**资源实测**：宽分支（12 目标）、大量重复引用（40 枚同目标 occurrence）、快速开关（模式往返零重发）、卡内滚动（窗口有界零重载）、父编辑输入延迟（首键 5ms）——数据与口径见 [2026-10-ref-phase15-249.md](../perf/2026-10-ref-phase15-249.md)；深链与长目标沿用 #244 测量。
+**资源实测**：宽分支（12 目标）、大量重复引用（40 枚同目标 occurrence）、快速开关（模式往返零重发）、卡内滚动（窗口有界零重载）、父编辑输入延迟（首键 5ms）——数据与口径见 [2026-10-ref-phase15-249.md](../perf/2026-09-mvp-performance-summary.md)；深链与长目标沿用 #244 测量。
 
 **集成启动器完成度对账（测试基建）**：#244–#247 轮 CI 三次 + 本地多次实证「片内中途截断（执行数 < 计划数、零 FAIL、退出码 1）被 #211 收尾噪声放行逻辑静默豁免」。修复分三层，归因如下：
 
@@ -422,7 +422,7 @@ Live 侧（父文档第 0 层）的 `![[…]]` 不再要求独占正文一行：
 
 兼容性更新（2026-10-02 开票前）：当前最低支持版本按最新 AGENTS.md 改为 VSCode 1.82.3；先前 1.86.2 API／源码核实保留为研究依据，不能代替新的下界真宿主验证。独立树仍基于建树时的旧主线，后续实施先同步最新主线，不修改用户主工作树。
 
-本节为二期执行入口。前文的一期／1.5 期行为及文末访谈为历史记录；二期有意改变的范围、模式和保活规则以本节为准。票据正文、依赖与远端编号见 [二期票据索引](hover-embed-phase2-tickets/README.md)。
+本节为二期执行入口。前文的一期／1.5 期行为及文末访谈为历史记录；二期有意改变的范围、模式和保活规则以本节为准。票据正文、依赖与远端编号见 二期票据索引（已归档于 Git 历史）。
 
 ### 问题与结果
 
@@ -792,7 +792,7 @@ Q18 的普通关闭规则不撤回 Q12 的输入法／在途提交保护与 Q15 
 
 ## 三期正式规格（#228，2026-10-04）
 
-状态：用户已于 2026-10-04 确认 Q1–Q7、以下方案及 12 票拆分，并选择「按这 12 票发布」；#333–#344 已按拓扑顺序建立。PDF／文本关键路线需先通过前置验证，不将 API 存在当作实现可用。12 张逐票正文见[三期票据索引](hover-embed-phase3-tickets/README.md)。原生 Explorer 小浮窗已移四期 [#330](https://github.com/ONEGAYI/vsidian/issues/330)，不阻塞三期；开票不自动授权编码、推送或合并。
+状态：用户已于 2026-10-04 确认 Q1–Q7、以下方案及 12 票拆分，并选择「按这 12 票发布」；#333–#344 已按拓扑顺序建立。PDF／文本关键路线需先通过前置验证，不将 API 存在当作实现可用。12 张逐票正文见三期票据索引（已归档于 Git 历史）。原生 Explorer 小浮窗已移四期 [#330](https://github.com/ONEGAYI/vsidian/issues/330)，不阻塞三期；开票不自动授权编码、推送或合并。
 
 2026-10-04 追加确认（非 Markdown 锚点语法修订）：锚点控制仅双链可用，可读文本新增 `#line=N`／`#range=B-E` 锚点，PDF `#page=N` 收紧为双链限定——四项口径（统一双链限定、range 硬窗口、line 越出 range 就地报错、仅 range 时跳转落窗口起点 B）均经用户确认。交互矩阵、导航边界、验收映射、明确排除及受影响票据 #337／#340／#341 正文已按此更新，原「可读文本首批只做全文，不新增行区间锚点」的限定同时废止。
 

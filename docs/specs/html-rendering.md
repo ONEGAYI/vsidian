@@ -263,7 +263,7 @@
 
 ### F. 收口验证与产物
 
-见下方「T09 收口验证记录」。性能见 [docs/perf/2026-10-html-rendering-perf.md](../perf/2026-10-html-rendering-perf.md)。父票 #565 保持开放用于整体验收；**代理自动化通过不构成用户验收**——人工项清单见 [manual-verification.md](manual-verification.md) 各票专项节与 #565 批次总览节。
+见下方「T09 收口验证记录」。性能见 [docs/perf/2026-10-html-rendering-perf.md](../perf/2026-09-mvp-performance-summary.md)。父票 #565 保持开放用于整体验收；**代理自动化通过不构成用户验收**——人工项清单见 [manual-verification.md](manual-verification.md) 各票专项节与 #565 批次总览节。
 
 ### T09 收口验证记录（2026-10-17，工作树 vsidian-565-t09-final @ 1ef411c5）
 
@@ -275,7 +275,7 @@
 | 真宿主集成（dev，1.82.3 本地缓存宿主） | `VSIDIAN_ITEST_SHARDS=4 npm run test:integration` | 分片 1/2/4 退出码 0（113+112+112 例）；分片 3 两例失败——#202 批量索引收敛与 #364 渲染样例降级，均在敏感组登记的既有抖动族；**定向重跑 2/2 通过**（EXIT=0） | `out/test/t09-integration-shards.log`、`out/test/t09-integration-jitter-rerun2.log` |
 | VSIX 打包 | `npx @vscode/vsce package --no-dependencies` | EXIT=0：vsidian-1.0.2.vsix（416 文件，5.47 MB，红线内） | `out/test/t09-vsce-package.log` |
 | VSIX 安装态回归 | `node test/integration/runInstalled.mjs`（VSIX 装入隔离 profile 便携宿主跑同一套件） | 374/449 通过，**#567–#573 HTML 族 7 例全部在安装产物上通过**；75 失败中 73 例为附加组件夹具族（`vsidian-test-fixture.*` 命令缺失——`runInstalled` 启动器不携带附加组件夹具扩展，先于本批的既有缺口，附加组件安装态路径归 `runInstalledAddons.mjs`/T16 阶段矩阵，不属本批回归面），2 例 #198/#200 索引抖动族——**安装态定向重跑 2/2 通过**（EXIT=0） | `out/test/t09-installed-shards.log`、`out/test/t09-installed-jitter-rerun.log` |
-| 性能（HTML 档） | `PERF_SCOPES=html node test/perf/runPerf.mjs docs/perf/data/html-574` | EXIT=0：五档数据与结论见[性能报告](../perf/2026-10-html-rendering-perf.md)（视口有界性与虚拟化边界保持） | `out/test/t09-perf-html.log`、`docs/perf/data/html-574/perf-report.json` |
+| 性能（HTML 档） | `PERF_SCOPES=html node test/perf/runPerf.mjs docs/perf/data/html-574` | EXIT=0：五档数据与结论见[性能报告](../perf/2026-09-mvp-performance-summary.md)（视口有界性与虚拟化边界保持） | `out/test/t09-perf-html.log`、`docs/perf/data/html-574/perf-report.json` |
 | 样式契约基线复验 | `npm run check:stylecontract:baseline` | EXIT=0（基线与 git 锚定一致） | `out/test/t09-stylecontract-baseline.log` |
 | 样式契约八项 | `npm run check:stylecontract` | EXIT=0（8 项零失败） | `out/test/t09-stylecontract.log` |
 | file-tree | `tree_tool.py check --strict` | EXIT=0（新文件已登记） | `out/test/t09-filetree-check3.log` |

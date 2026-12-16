@@ -12,7 +12,7 @@ VSCode 全工作区搜索（Ctrl+Shift+F）命中 `.md` 后点击结果条目：
 - 宿主侧扩展 API 零可感知信号：实测 `activeTextEditor=undefined`、`visibleTextEditors=[]`，selection/visible/active 三类事件全部零触发，`resolveCustomTextEditor` 参数面也无位置信息；
 - 官方佐证：[microsoft/vscode#289785](https://github.com/microsoft/vscode/issues/289785)（2026-01-22 开、Backlog Candidates、尚无修复）。同源入口（问题面板点击、终端/编辑器 cmd+click 行号、Ctrl+P `file:line`）走同一 workbench 管线，推定一并丢失。
 
-源码核查留档（copyMatch 输出格式、搜索视图选中语义、能力边界）见 [../research/vscode-search-view-internals.md](../research/vscode-search-view-internals.md)。
+源码核查留档（copyMatch 输出格式、搜索视图选中语义、能力边界）见 [../research/vscode-search-view-internals.md](../platform-notes.md)。
 
 ## 正式方案：显式命令定位
 

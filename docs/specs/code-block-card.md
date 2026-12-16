@@ -198,7 +198,7 @@ Live 代码块的选区高亮只覆盖代码区，不染到卡内行号。开启
 
 ## 稳定样式入口
 
-新增稳定类名（登记入 [选择器映射表](../design/obsidian-selector-map.md)）：`.vsidian-code-card-line`、`.vsidian-code-card-edge-top/-bottom`、`.vsidian-code-card-header`（含 `-label`/`-actions`）、`.vsidian-code-card-copy`（`-done` 修饰）、`.vsidian-code-card-fold`（`-collapsed` 修饰）、`.vsidian-code-card-wrap`（`-off` 修饰，仅阅读侧发射，#191）、`.vsidian-code-card-linenumber`（仅实时预览发射，2026-10 起阅读侧不再发射——类名保留，Live 命中不受影响）、`tok-*` token 族；公开变量 `--vsidian-code-card-background`（默认回落 `--vscode-textCodeBlock-background`）。`--vsidian-code-indent`（#189/#191）为按块注入的内部对齐/悬挂缩进基准（Live 行装饰 attributes；阅读侧 2026-10 起不再注入），无公开变量承诺。
+新增稳定类名（登记入 选择器映射表（见 `src/shared/styleContract.ts`））：`.vsidian-code-card-line`、`.vsidian-code-card-edge-top/-bottom`、`.vsidian-code-card-header`（含 `-label`/`-actions`）、`.vsidian-code-card-copy`（`-done` 修饰）、`.vsidian-code-card-fold`（`-collapsed` 修饰）、`.vsidian-code-card-wrap`（`-off` 修饰，仅阅读侧发射，#191）、`.vsidian-code-card-linenumber`（仅实时预览发射，2026-10 起阅读侧不再发射——类名保留，Live 命中不受影响）、`tok-*` token 族；公开变量 `--vsidian-code-card-background`（默认回落 `--vscode-textCodeBlock-background`）。`--vsidian-code-indent`（#189/#191）为按块注入的内部对齐/悬挂缩进基准（Live 行装饰 attributes；阅读侧 2026-10 起不再注入），无公开变量承诺。
 
 ## 已知限制与语义
 

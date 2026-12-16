@@ -109,4 +109,4 @@ function observePageLocale(
 ## 数据目录与动态代码限制
 
 - **隔离数据目录（`ctx.storage`）**：位于 `<vsidian globalStorage>/addons/<组件 ID>/`，用于存放富结构数据（规则 JSON、正则与优先级等），不塞入设置存储。相对路径用正斜杠（`..`、绝对路径、反斜杠返回 `invalid-path`），单文件上限 8 MB。目录未建时 `list()` 返回空清单而非错误；`onDidChangeFile(cb)` 返回 `(relativePath, 'change' | 'delete')` 供外部同步后重载。停用、故障与卸载组件不删除数据。页面侧经组件自己的 `channel` topic 桥接宿主读写。
-- **动态代码不可用**：页面 CSP 不含 `unsafe-eval`（`'wasm-unsafe-eval'` 仅覆盖 WebAssembly），`eval` 与 `new Function` 均会被拦截且平台不计划放行。请将替换逻辑写成预注册函数表，规则文件仅存声明性数据与函数引用（评估见 [CSP 探针](../../research/addon-csp-dynamic-eval-probe.md)）。
+- **动态代码不可用**：页面 CSP 不含 `unsafe-eval`（`'wasm-unsafe-eval'` 仅覆盖 WebAssembly），`eval` 与 `new Function` 均会被拦截且平台不计划放行。请将替换逻辑写成预注册函数表，规则文件仅存声明性数据与函数引用（边界说明见[平台边界备忘](../../platform-notes.md#3-webview-csschromium-114-与-csp-边界)）。

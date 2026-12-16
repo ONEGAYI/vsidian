@@ -17,9 +17,9 @@
 
 | 编号 | GitHub Issue | 标题 | Blocked by |
 | --- | --- | --- | --- |
-| T01 | [#780](https://github.com/ONEGAYI/vsidian/issues/780) | [设置页「显示」独立页签、语义再分组与线性 SVG 图标](git-gutter-display-tab-tickets/t01.md) | 无 |
-| T02 | [#781](https://github.com/ONEGAYI/vsidian/issues/781) | [双层 Git 行级 Diff 纯逻辑内核与宿主基线服务](git-gutter-display-tab-tickets/t02.md) | 无 |
-| T03 | [#782](https://github.com/ONEGAYI/vsidian/issues/782) | [Live 编辑器 Git 装订线、悬停响应与样式契约闭环](git-gutter-display-tab-tickets/t03.md) | T01 (#780)、T02 (#781) |
+| T01 | [#780](https://github.com/ONEGAYI/vsidian/issues/780) | 设置页「显示」独立页签、语义再分组与线性 SVG 图标（已归档于 Git 历史） | 无 |
+| T02 | [#781](https://github.com/ONEGAYI/vsidian/issues/781) | 双层 Git 行级 Diff 纯逻辑内核与宿主基线服务（已归档于 Git 历史） | 无 |
+| T03 | [#782](https://github.com/ONEGAYI/vsidian/issues/782) | Live 编辑器 Git 装订线、悬停响应与样式契约闭环（已归档于 Git 历史） | T01 (#780)、T02 (#781) |
 
 ## 核心架构与契约决策
 

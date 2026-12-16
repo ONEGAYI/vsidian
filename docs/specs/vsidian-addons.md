@@ -4,9 +4,9 @@
 
 本文将已确认决定组织为接口、实现和验证要求。表中的参考接口名称、注册字段及检查命令是设计提议，不是已有 API。Q28–Q30 已按「新安装的渲染组件自动替换」「非原子修饰随上次原子操作撤回」及「渲染接管依据实际组件停用状态」补充和修订，见第 9 节。编辑合并协议、模块装载与接口签名等仍须技术验证，本草案不据此宣布已具备实施条件。
 
-2026-10-05 的[接口与装载技术方案](../design/vsidian-addon-api.md)进一步提出身份声明、两种生命周期、独立页面脚本与 SDK 注入、六组接口及宿主历史协调。隔离的最小宿主探针已验证基本装配和顺序历史分组，生产接入、完整边界及 Remote SSH 仍须验证。
+2026-10-05 的[接口与装载技术方案](../addons/developer-guide.md)进一步提出身份声明、两种生命周期、独立页面脚本与 SDK 注入、六组接口及宿主历史协调。隔离的最小宿主探针已验证基本装配和顺序历史分组，生产接入、完整边界及 Remote SSH 仍须验证。
 
-开票状态（2026-10-05，历史口径）：[总览 #347](https://github.com/ONEGAYI/vsidian/issues/347) 和 20 张子票已创建，包含 2 张验证票及 18 张实施票。全部票当时开齐，通过 `Blocked by` 安排执行；只有 #348、#349、#350 初始标记 `ready-for-agent`。完整依赖、票面和用户故事覆盖见[批次索引](batch-2026-10-vsidian-addons.md)。该段描述的是开票时点状态——实施已于 2026-10-08 随 #347 首版批次收口（见文首状态行）。
+开票状态（2026-10-05，历史口径）：[总览 #347](https://github.com/ONEGAYI/vsidian/issues/347) 和 20 张子票已创建，包含 2 张验证票及 18 张实施票。全部票当时开齐，通过 `Blocked by` 安排执行；只有 #348、#349、#350 初始标记 `ready-for-agent`。完整依赖、票面和用户故事覆盖见批次索引（已归档于 Git 历史）。该段描述的是开票时点状态——实施已于 2026-10-08 随 #347 首版批次收口（见文首状态行）。
 
 ## 1. 目标与边界
 
@@ -361,9 +361,9 @@ CI job `addon-api-contract` 与 bootstrap 首版基线已随 #363 交付（本�
 
 - [CONTEXT：领域语言与产品边界](../../CONTEXT.md)
 - [ADR-0012：已确认设计方向](../adr/0012-vsidian-addons-distribution-api-governance.md)
-- [VSCode 1.82.3 接入边界调研](../research/vscode-addon-discovery.md)
-- [接口与装载技术方案](../design/vsidian-addon-api.md)
-- [验证与实施票批次索引](batch-2026-10-vsidian-addons.md)
+- [VSCode 1.82.3 接入边界调研](../platform-notes.md)
+- [接口与装载技术方案](../addons/developer-guide.md)
+- 验证与实施票批次索引（已归档于 Git 历史）
 - [公开样式契约与门禁](style-contract-gate.md)
 - [符号输入与 IME 约定](symbol-input.md)
 - [图形代码块交互](graphic-code-block-interaction.md)

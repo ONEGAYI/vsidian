@@ -46,19 +46,17 @@ vsidian/
 ├── CODING_STANDARDS.md  # 代码评审与编码标准
 ├── CONTEXT.md           # 领域总览与核心术语入口
 ├── docs/                # 项目文档根
-│   ├── addons/…    # 附加组件开发者文档
-│   ├── adr/…       # 架构决策记录
-│   ├── agents/     # agent 操作约定
+│   ├── addons/…          # 附加组件开发者文档
+│   ├── adr/…             # 架构决策记录
+│   ├── agents/           # agent 操作约定
 │   │   └── issue-tracker.md # GitHub Issues 操作约定
-│   ├── design/…    # 设计文档（选择器映射等）
-│   ├── domain/…    # 按领域拆分的术语与边界子文档
-│   ├── features.md # README 功能与设置详解下沉页
-│   ├── images/…    # 文档图片
-│   ├── perf/…      # 性能实测数据与测量工具说明
-│   ├── research/…  # 技术调研报告
-│   ├── specs/…     # 产品规格
-│   └── trees/      # 文件树子视图承载目录
-│       ├── perf.md  # 性能实测归档视图
+│   ├── domain/…          # 按领域拆分的术语与边界子文档
+│   ├── features.md       # README 功能与设置详解下沉页
+│   ├── images/…          # 文档图片
+│   ├── perf/…            # 性能实测数据与测量工具说明
+│   ├── platform-notes.md # 外部平台与上游实测边界备忘
+│   ├── specs/…           # 产品规格
+│   └── trees/            # 文件树子视图承载目录
 │       ├── specs.md # 产品与实施规格视图：全量展开
 │       └── src.md   # 源码结构视图：三端全量展开
 ├── media/…              # 随扩展打包的静态资源

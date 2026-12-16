@@ -69,7 +69,7 @@
 | `§7` 版本、兼容与迁移 | [横向契约、实验入口与版本兼容](guide/experimental-and-contracts.md#版本兼容与移除规则) |
 | `§8` 文档维护入口 | 本页第 5 节 |
 | `§9` 统一主题与主题环境 | [渲染提供者与主题](guide/renderers-and-themes.md#统一主题与主题环境) |
-| `§10` 历史批次索引 | 见[2026-10 扩展批次索引](../specs/batch-2026-10-addon-api-extensions.md)（已全部落地，T08 内核退役已在 Vsidian 1.2.0 完成） |
+| `§10` 历史批次索引 | 2026-10 扩展批次已全部落地，T08 内核退役已在 Vsidian 1.2.0 完成（历史批次记录保留于 Git 历史） |
 
 ## 5. 维护入口（本体维护者）
 
@@ -79,6 +79,6 @@
 | 语义清单与发行台账 | `src/shared/addonApiCatalog.ts` |
 | 版本参考（生成产物） | `npm run gen:addonapi` 生成；`npm run check:addonapi` 校验新鲜度 |
 | 编译期消费与行为夹具 | `test/addonApi/publicApiConsumer.ts`、`test/fixtures/addon-v02/` |
-| 覆盖映射与 API 门禁 | [vsidian-addons-coverage.md](../specs/vsidian-addons-coverage.md)、[addons-api-gate.md](../specs/addons-api-gate.md) |
+| 公开 API 门禁 | [addons-api-gate.md](../specs/addons-api-gate.md) |
 
 签名或语义变化必须同步语义清单、重生成参考、更新消费样例与断言，并按 [API 门禁](../specs/addons-api-gate.md) 显式重锚；调用者可见变更写入 [CHANGELOG-API.md](../../CHANGELOG-API.md) 的 `Unreleased` 段，不改写已发行记录。

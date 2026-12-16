@@ -14,4 +14,4 @@ CM6 承载全文编辑模型，保留其视口渲染；自定义装饰、图片�
 
 CSS 稳定入口同时保留，但不能承诺依赖全文 DOM 兄弟关系的所有 Obsidian 片段完全兼容。超大单表/代码块需单独评估，不以总文档虚拟化掩盖块内成本。
 
-验收样例及一手来源见[补充调研](../research/obsidian-viewport-rendering.md)。
+验收样例与性能基线见[性能基准与测量入口](../perf/2026-09-mvp-performance-summary.md)（早期视口调研归档于 Git 历史）。

@@ -23,7 +23,7 @@
 
 ### 决定：紧凑分片快照 + 内存关系表
 
-引用索引的持久化采用**列式紧凑分片快照**（`src/shared/vaultIndexSnapshot.ts`），启动加载后在内存重建文件表、边表与反链索引；**不引入 SQLite**。测量依据与全部原始数字见 [基准数据](../perf/data/vault-index-storage-bench.json) 与 [解读文档](../perf/2026-09-vault-index-storage.md)，本节只落决定与策略。
+引用索引的持久化采用**列式紧凑分片快照**（`src/shared/vaultIndexSnapshot.ts`），启动加载后在内存重建文件表、边表与反链索引；**不引入 SQLite**（#195 三档基准原始报告已归档于 Git 历史，核心选型依据如下）。
 
 淘汰 SQLite（sql.js WASM 接入形态）的理由：
 
