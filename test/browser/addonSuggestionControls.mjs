@@ -79,12 +79,20 @@ try {
 
   await page.keyboard.type(' @')
   assert.equal(await input.inputValue(), '', '取消后重开不复用旧搜索')
+  await key('ArrowDown')
+  assert.ok(await button('插入').isEnabled())
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Input.imeSetComposition', { text: 'qiu', selectionStart: 3, selectionEnd: 3 })
   assert.equal(await options.count(), 26, '组合期不查询拼音')
   const consumed = await input.evaluate(el => ['Enter', 'ArrowUp', 'Escape'].map(key =>
     !el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, isComposing: true }))))
   assert.deepEqual(consumed, [false, false, false])
+  await options.first().click()
+  assert.equal(await text(), 'B: @ @!', '组词期间点击旧候选不写入')
+  await button('插入').click()
+  assert.equal(await text(), 'B: @ @!', '组词期间点击插入按钮不写入')
+  assert.ok(await focused(input))
+  assert.equal(await input.inputValue(), 'qiu')
   await cdp.send('Input.insertText', { text: '求和' })
   await page.waitForFunction(() => document.querySelectorAll('.vsidian-suggestion [role=option]').length === 1)
   assert.equal(await text(), 'B: @ @!')
@@ -130,6 +138,40 @@ try {
   await page.evaluate(() => window.unloadControls())
   assert.equal(await panel.count(), 0)
   assert.equal(await page.evaluate(() => document.activeElement.matches('.cm-content')), true)
+  for (const custom of [false, true]) {
+    const generation = custom ? 3 : 2
+    const experimental = custom ? ['suggestionRender'] : []
+    assert.deepEqual(await page.evaluate(args => window.loadControls(...args), [addon.url, generation, experimental]),
+      { ok: true, css: [] })
+    await page.keyboard.type(' delay!')
+    assert.equal(await panel.locator('[data-suggestion-slot=panel]').count(), Number(custom))
+    await page.keyboard.type('a')
+    await key('Enter')
+    assert.equal(await page.evaluate(() => window.pendingSignal.aborted), false)
+    const before = await page.evaluate(() => window.mainEditorText())
+    await cdp.send('Input.imeSetComposition', { text: 'lan', selectionStart: 3, selectionEnd: 3 })
+    const aborted = await page.evaluate(() => window.pendingSignal.aborted)
+    await page.evaluate(() => window.finishAccept(false))
+    assert.equal(await page.evaluate(() => window.mainEditorText()), before, '组词期间不提交上一次确认')
+    assert.ok(aborted, '组词一开始即取消确认')
+    assert.equal(await input.inputValue(), 'alan')
+    await cdp.send('Input.insertText', { text: '蓝' })
+    if (!custom) {
+      assert.deepEqual(await options.allTextContents(), ['a蓝'])
+      await key('Escape')
+      await page.evaluate(() => window.unloadControls(2))
+    } else {
+      await key('Enter')
+      assert.equal(await page.evaluate(() => window.pendingSignal.aborted), false)
+      await page.evaluate(() => { window.expectedFaults = []; window.finishAccept(true) })
+      const faults = await page.evaluate(() => window.expectedFaults)
+      assert.equal(faults.length, 1)
+      assert.match(faults[0], /invalid action text/)
+      assert.equal(await panel.count(), 0)
+      assert.equal(await page.evaluate(() => window.mainEditorText()), before)
+    }
+  }
+  console.log('[PASS] 搜索框、完全自绘面板的组词取消与异步确认故障清理')
   assert.deepEqual(errors, [])
   console.log('[PASS] 窄窗末项、父文滚动、主动聚焦、外部离焦与停用释放')
 } finally {

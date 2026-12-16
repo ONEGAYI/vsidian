@@ -1626,6 +1626,33 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
+  it('双链替代面板开始组词，取消在途块确认并拒收迟到结果', async () => {
+    const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
+    try {
+      const registry = controller.addonSuggestions
+      const builtin = registry.provider('@builtin#wikilink')!
+      expect(registry.register({ ...builtin, addonId: 'example.search' }, {
+        ...builtin.registration, controls: { search: { label: 'Search' } },
+      }).ok).toBe(true)
+      registry.applyPreferences({ order: [], disabled: [],
+        sources: [{ purpose: 'wikilink', key: 'example.search#wikilink' }] })
+      await openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID])
+      const input = document.querySelector<HTMLInputElement>('.vsidian-suggestion-search')!
+      input.focus()
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      expect(accepts(sent)).toHaveLength(1)
+      const before = view.state.doc
+      input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+      expect(cancels(sent).map(m => m.reqId)).toEqual([lastAccept(sent)!.reqId])
+      respondAccept(controller, sent, { ok: true, blockId: 'late' })
+      expect(view.state.doc).toBe(before)
+      expect(linkeds(sent)).toHaveLength(0)
+      expect(document.activeElement).toBe(input)
+    } finally {
+      controller.dispose()
+    }
+  })
+
   it('接受在途时销毁：只取消原请求一次，移除浮层并拒收迟到结果', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     await openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID])
