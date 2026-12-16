@@ -247,6 +247,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **双链标题查询与正文预览组合重锚**（W02 / #878、E03 / #876，2026-12-16）：两侧原锚均已复验。相对 `0f6179b5` 只扩展候选与查询的 `wikilink` 标题分支；相对 `00aee336` 只增加装载清单与 SDK 的可选实验入口（`.scratch/merge26/w02-stage2-pre.json`、`.scratch/merge26/w02-stage3-pre.json`）。从合并提交 `44cc0fd71600d1cd29f93594ca1a7d207815e9e1` 发射 bootstrap 基线，保护 `wikilink-headings` 与 `suggestion-preview-experimental`。54 条目、30 个签名模块和 11 条历史记录复验一致，11 项兼容检查通过。稳定 API 1.10.0、首发证据和门禁规则不变。
 
+**双链块联想 W03 分支重锚**（#880，2026-12-16）：原锚 `44cc0fd7` 从 Git 对象复验通过。`out/test/w03/preanchor.json` 只标记 `AddonSuggestionItem` 和 `AddonSuggestionQuery` 的可选 `wikilink` 增加块分支。由功能提交 `397766a2bc030c73bd5e13df43135595aa16d4e4` 发射 bootstrap 基线，纳入 `wikilink-blocks` 的只读查询与受控补写语义。SDK 重排、真宿主同文合笔、跨文档撤销及提前取消收尾通过。55 条目、30 个声明模块复验一致，11 项兼容检查通过；保留 API 1.10.0、11 条历史台账与原检查器。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：

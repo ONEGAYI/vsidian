@@ -5,8 +5,8 @@
     "mode": "bootstrap",
     "anchor": {
       "kind": "commit",
-      "sha": "44cc0fd71600d1cd29f93594ca1a7d207815e9e1",
-      "ref": "44cc0fd71600d1cd29f93594ca1a7d207815e9e1",
+      "sha": "397766a2bc030c73bd5e13df43135595aa16d4e4",
+      "ref": "397766a2bc030c73bd5e13df43135595aa16d4e4",
       "catalogPath": "src/shared/addonApiCatalog.ts"
     },
     "note": "bootstrap 显式初始基线：锚点是提交（不是发行标签），在首个真实发行前建立——不伪造已发布锚点。首个稳定 API 发行时应以 release 模式重新锚定。",
@@ -632,6 +632,43 @@
         "test/integration/suite/cases.ts"
       ],
       "introduced": "#878（开发中）"
+    },
+    {
+      "id": "wikilink-blocks",
+      "group": "page-sdk",
+      "title": "双链块查询与受控补写",
+      "layer": "stable-candidate",
+      "endpoints": [
+        "editor-page"
+      ],
+      "purpose": "按当前双链字段检索可引用块，委托平台复用已有 ID 或在明确确认时补写新 ID。",
+      "semantics": {
+        "modes": "选用的双链实现在可编辑 Live 的块字段调用 request.wikilink.blocks。stage 为 block，target 为空表示实际来源文档自身。不开放任意跨文档读写。",
+        "coordinates": "from/to 是 #^ 后块字段的全文 LF、UTF-16 左闭右开范围，query 取光标左侧。line 为目标内 1 基首行，lineCount 为块行数，blockId 为空表示尚未编号。",
+        "lifecycle": "查询只读，重排保留原 id 和 wikilink 对象。平台在来源实例、请求、阶段和查询帧内校验候选；全库通知后只在新帧复核同一选择、目标、版本与块时继续；无 ID 时宿主按页面或引用端口复核原目标文档、版本、可写性与候选首行。取消或释放使旧回包失效。",
+        "errors": "错误或过期凭据不写入。目标变化时重查，补写失败保留输入，不插入未获确认的 ID。放弃未落地的跨文档补写时，按版本、标记和引用守卫尽力撤回。",
+        "history": "已有 ID 不改目标；同文档新增标记与链接一次撤销。跨文档仅为本次新增 ID 登记因果，撤销时有条件撤回，重做时重核，不能承诺跨文档原子性；不自动保存。"
+      },
+      "signatures": [
+        {
+          "module": "src/shared/addonSuggestions.ts",
+          "symbols": [
+            "AddonWikilinkBlockInfo",
+            "AddonWikilinkBlock",
+            "AddonWikilinkBlockQuery"
+          ]
+        }
+      ],
+      "verification": [
+        "test/fixtures/addon-v02/addon/emojiEditor.ts",
+        "test/browser/addonSuggestions.mjs",
+        "test/unit/textEditorProviderRetention.test.ts",
+        "test/unit/wikilinkSuggestSession.test.ts",
+        "test/unit/wikilinkBlockIdCoordinator.test.ts",
+        "test/integration/suite/wikilinkBlock.ts",
+        "test/integration/suite/wikilinkEmbed.ts"
+      ],
+      "introduced": "#880（开发中）"
     },
     {
       "id": "views-editor",
@@ -2068,7 +2105,7 @@
       "AddonSuggestionsFacet": "export interface AddonSuggestionsFacet {\n  register(registration: AddonSuggestionRegistration): AddonSuggestionRegisterResult\n}",
       "AddonSuggestionRegistration": "export interface AddonSuggestionRegistration {\n  /** 组件内唯一的局部 ID；组件身份由装载器注入。 */\n  readonly id: string\n  readonly name: AddonBehaviorName\n  readonly purpose: string\n  readonly controls?: AddonSuggestionControls\n  /** 非空字面前缀；或在光标左侧本行末尾匹配的正则（首组为查询，缺省用整个匹配）；\n   * 或本页同步判定，true 表示替换当前选区，亦可指定查询及替换范围。 */\n  readonly trigger: string | RegExp | ((context: AddonSuggestionTriggerContext) => boolean | AddonSuggestionMatch | null)\n  /** 默认 input、delete、commit、invoke。enter 须显式声明；[] 仅用专用键。 */\n  readonly on?: readonly Exclude<AddonSuggestionCause, 'direct'>[]\n  readonly allowSelection?: boolean\n  /** 直达快捷键，id 与本组件命令共用局部命名空间。默认未绑定。 */\n  readonly shortcut?: { readonly id: string; readonly defaultBindings?: readonly string[] }\n  /** 初始阶段为 main。可直接返回候选数组，也可分帧或异步提供。 */\n  query(context: AddonSuggestionContext, request: AddonSuggestionQuery): AddonSuggestionResult | Promise<AddonSuggestionResult>\n  /** 返回 undefined 表示不接管，继续默认候选键或编辑器处理。Esc 保留给平台。 */\n  onKey?(event: AddonSuggestionEvent): AddonSuggestionAction | undefined\n  /** 缺省按 insertText 和 cursorOffset 替换整个字段；双链候选交由平台确认。 */\n  onAccept?(event: AddonSuggestionEvent & { readonly item: AddonSuggestionItem; readonly key: 'Enter' | 'Tab' | 'click' }):\n    AddonSuggestionAction | Promise<AddonSuggestionAction>\n}",
       "AddonSuggestionContext": "export type AddonSuggestionContext = AddonSuggestionTriggerContext & AddonSuggestionMatch",
-      "AddonSuggestionItem": "export interface AddonSuggestionItem {\n  /** 在本次结果中唯一，刷新后同一候选保持相同身份。 */\n  readonly id: string\n  readonly label: string\n  readonly subtitle?: string\n  /** 纯文本图标（如 Emoji），不解析 HTML。 */\n  readonly icon?: string\n  readonly group?: string\n  readonly badge?: string\n  /** 标准预览区展示的纯文本，不修改文档。 */\n  readonly preview?: string\n  /** label 内按位置升序、不重叠的 UTF-16 命中范围。 */\n  readonly highlights?: readonly { readonly from: number; readonly to: number }[]\n  /** 平台发回的双链候选凭据。重排或改标签时保留原对象，不能凭路径重建。 */\n  readonly wikilink?: AddonWikilinkFileInfo | AddonWikilinkHeadingInfo\n  readonly insertText: string\n  /** 相对 insertText 起点的 UTF-16 偏移，省略时落在末尾。 */\n  readonly cursorOffset?: number\n}",
+      "AddonSuggestionItem": "export interface AddonSuggestionItem {\n  /** 在本次结果中唯一，刷新后同一候选保持相同身份。 */\n  readonly id: string\n  readonly label: string\n  readonly subtitle?: string\n  /** 纯文本图标（如 Emoji），不解析 HTML。 */\n  readonly icon?: string\n  readonly group?: string\n  readonly badge?: string\n  /** 标准预览区展示的纯文本，不修改文档。 */\n  readonly preview?: string\n  /** label 内按位置升序、不重叠的 UTF-16 命中范围。 */\n  readonly highlights?: readonly { readonly from: number; readonly to: number }[]\n  /** 平台发回的双链候选凭据。重排或改标签时保留原对象，不能凭路径重建。 */\n  readonly wikilink?: AddonWikilinkFileInfo | AddonWikilinkHeadingInfo | AddonWikilinkBlockInfo\n  readonly insertText: string\n  /** 相对 insertText 起点的 UTF-16 偏移，省略时落在末尾。 */\n  readonly cursorOffset?: number\n}",
       "AddonSuggestionRegisterResult": "export type AddonSuggestionRegisterResult =\n  | { ok: true; dispose(): void }\n  | { ok: false; reason: 'invalid-registration' | 'duplicate-id' | 'released' }",
       "AddonSuggestionCause": "export type AddonSuggestionCause = 'input' | 'delete' | 'commit' | 'enter' | 'invoke' | 'direct'",
       "AddonSuggestionTriggerContext": "export interface AddonSuggestionTriggerContext {\n  readonly instanceId: string\n  readonly docUri: string\n  /** 目标宿主版本与包含尚未确认输入的本地修订。 */\n  readonly version: number\n  readonly revision: number\n  readonly cause: AddonSuggestionCause\n  readonly anchor: number\n  readonly head: number\n  readonly selectionText: string\n  readonly docLength: number\n  readonly line: { readonly from: number; readonly to: number; readonly text: string }\n  readonly containers: readonly AddonSuggestionContainer[]\n  readonly field: AddonSuggestionField | null\n}",
@@ -2076,7 +2113,7 @@
       "AddonSuggestionField": "/** 可编辑内容范围，不含成对标记、折叠声明、锚点或别名分隔符。 */\nexport interface AddonSuggestionField {\n  readonly kind: 'callout-type' | 'wikilink-file' | 'wikilink-heading' | 'wikilink-block' | 'wikilink-alias' | 'formula'\n  readonly from: number\n  readonly to: number\n}",
       "AddonSuggestionMatch": "export interface AddonSuggestionMatch {\n  /** 确认替换 [from,to)，须覆盖光标或选区。 */\n  readonly from: number\n  readonly to: number\n  readonly query: string\n}",
       "AddonSuggestionResult": "/** 数组是完整结果；部分就绪时只有 items 内的真实候选可确认。 */\nexport type AddonSuggestionResult =\n  | readonly AddonSuggestionItem[]\n  | { readonly status: 'partial' | 'ready'; readonly items: readonly AddonSuggestionItem[] }\n  | { readonly status: 'failed' | 'loading' }",
-      "AddonSuggestionQuery": "/** 只在本次查询有效。改词、重查、转阶段或释放后 signal 终止，迟到帧被丢弃。 */\nexport interface AddonSuggestionQuery {\n  /** 仅用户选用的双链实现、实际光标在有效双链字段内时提供。 */\n  readonly wikilink?: AddonWikilinkQuery | AddonWikilinkHeadingQuery\n  readonly stage: string\n  /** 当前筛选标签 ID，默认第一项。未提供标签时为 undefined。 */\n  readonly filter?: string\n  readonly signal: AbortSignal\n  publish(result: AddonSuggestionResult): void\n}",
+      "AddonSuggestionQuery": "/** 只在本次查询有效。改词、重查、转阶段或释放后 signal 终止，迟到帧被丢弃。 */\nexport interface AddonSuggestionQuery {\n  /** 仅用户选用的双链实现、实际光标在有效双链字段内时提供。 */\n  readonly wikilink?: AddonWikilinkQuery | AddonWikilinkHeadingQuery | AddonWikilinkBlockQuery\n  readonly stage: string\n  /** 当前筛选标签 ID，默认第一项。未提供标签时为 undefined。 */\n  readonly filter?: string\n  readonly signal: AbortSignal\n  publish(result: AddonSuggestionResult): void\n}",
       "AddonSuggestionAction": "/** insert 写入当前字段；keepOpen 时下次从新光标继续。command 仅限自身的 Live 命令局部 ID。 */\nexport type AddonSuggestionAction =\n  | { kind: 'insert'; text: string; cursorOffset?: number; keepOpen?: boolean }\n  /** 仅在 onAccept 中委托平台确认此次实际选中的双链候选。 */\n  | { kind: 'wikilink' }\n  | { kind: 'stage'; stage: string; query?: string }\n  | { kind: 'command'; id: string }\n  | { kind: 'refresh' }\n  | { kind: 'close' }",
       "AddonSuggestionEvent": "export interface AddonSuggestionEvent {\n  readonly context: AddonSuggestionContext\n  readonly stage: string\n  readonly filter?: string\n  readonly key: string\n  readonly item: AddonSuggestionItem | null\n  readonly signal: AbortSignal\n}",
       "AddonSuggestionControls": "/** 仅声明需要的控件。文字由组件按页面语言提供，均作为纯文本显示。 */\nexport interface AddonSuggestionControls {\n  /** 搜索只改变本次查询，默认焦点仍在正文；autoFocus 为真时打开即聚焦。 */\n  readonly search?: { readonly label: string; readonly autoFocus?: boolean }\n  readonly filters?: readonly { readonly id: string; readonly label: string }[]\n  /** accept 复用本次真实高亮的确认路径；无高亮时按钮禁用。 */\n  readonly buttons?: readonly {\n    readonly label: string\n    readonly action: AddonSuggestionAction | { kind: 'accept' }\n  }[]\n  /** 可收起的预览区，展示当前高亮项的 preview。 */\n  readonly preview?: { readonly label: string }\n  readonly hints?: readonly string[]\n}",
@@ -2086,6 +2123,9 @@
       "AddonWikilinkHeadingInfo": "export interface AddonWikilinkHeadingInfo {\n  readonly stage: 'heading'\n  readonly level: number\n  /** 目标文档中的 1 基行号。 */\n  readonly line: number\n  readonly duplicate: boolean\n}",
       "AddonWikilinkHeading": "export interface AddonWikilinkHeading extends AddonSuggestionItem {\n  readonly wikilink: AddonWikilinkHeadingInfo\n}",
       "AddonWikilinkHeadingQuery": "/** 仅由当前链接的标题字段提供；目标与版本由平台解析。 */\nexport interface AddonWikilinkHeadingQuery {\n  readonly stage: 'heading'\n  readonly embed: boolean\n  readonly from: number\n  readonly to: number\n  readonly query: string\n  /** 文件字段原文；空串表示来源笔记自身。 */\n  readonly target: string\n  headings(transform?: (items: readonly AddonWikilinkHeading[]) => readonly AddonSuggestionItem[]): AddonSuggestionResult\n}",
+      "AddonWikilinkBlockInfo": "export interface AddonWikilinkBlockInfo {\n  readonly stage: 'block'\n  /** 已有块 ID；空串表示仅在明确确认后才会申请补写。 */\n  readonly blockId: string\n  /** 目标文档内 1 基首行及连续行数。 */\n  readonly line: number\n  readonly lineCount: number\n}",
+      "AddonWikilinkBlock": "export interface AddonWikilinkBlock extends AddonSuggestionItem {\n  readonly wikilink: AddonWikilinkBlockInfo\n}",
+      "AddonWikilinkBlockQuery": "export interface AddonWikilinkBlockQuery {\n  readonly stage: 'block'\n  readonly embed: boolean\n  readonly from: number\n  readonly to: number\n  readonly query: string\n  /** 实际文件字段，省略文件名时为空。 */\n  readonly target: string\n  /** 查询不补写块 ID。返回的候选由平台绑定来源、目标和版本。 */\n  blocks(transform?: (items: readonly AddonWikilinkBlock[]) => readonly AddonSuggestionItem[]): AddonSuggestionResult\n}",
       "AddonSuggestionPreviewFacet": "export interface AddonSuggestionPreviewFacet {\n  /** 绑定自身已注册的联想局部 ID。单独释放仅撤下预览；联想释放时自动回收。 */\n  register(id: string, render: AddonSuggestionPreviewRenderer): AddonSuggestionRegisterResult\n}",
       "AddonSuggestionPreviewRenderer": "/** 高亮变化时同步调用，返回 null 取消本项预览。 */\nexport type AddonSuggestionPreviewRenderer = (event: {\n  readonly context: AddonSuggestionContext\n  readonly item: AddonSuggestionItem\n  readonly stage: string\n}) => AddonSuggestionPreview | null",
       "AddonSuggestionPreview": "/** experimental.suggestionPreview 1.0.0：纯视图描述；text 取候选的 insertText。 */\nexport type AddonSuggestionPreview =\n  | { readonly kind: 'text' }\n  | { readonly kind: 'callout'; readonly type: string }"
