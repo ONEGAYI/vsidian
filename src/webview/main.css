@@ -1099,18 +1099,22 @@ body.vscode-light #app {
   flex: 0 0 auto;
   max-height: min(60vh, max(28px, 100% - 162px));
 }
-.vsidian-workspace-folded .vsidian-file-opened:has(ul:not([hidden])) {
-  flex: 1;
-  max-height: none;
-}
-.vsidian-workspace-folded .vsidian-file-opened ul { flex: 1; max-height: none; }
-
 .vsidian-file-opened ul {
   padding-inline-start: 12px;
   height: var(--_vsidian-file-opened-height, auto);
   max-height: var(--_vsidian-file-opened-height, min(144px, 24vh));
   min-height: 0;
   overflow: hidden auto;
+}
+
+/* 工作区收起时按文件行数占高；列表过长才收缩滚动，给工作区标题留位。 */
+.vsidian-workspace-folded .vsidian-file-opened {
+  flex: 0 1 auto;
+  max-height: none;
+}
+.vsidian-workspace-folded .vsidian-file-opened ul {
+  height: auto;
+  max-height: none;
 }
 
 .vsidian-file-row {
