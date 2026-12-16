@@ -92,11 +92,16 @@ function fail(ctx, code, message, entryMeta, evidence) {
 // git 访问层（CLI / 演示 / 测试注入同一形状；真实实现限定 cwd，防向上取错仓库）
 // ---------------------------------------------------------------------------
 
-/** 真实 git 访问：showCommitFile(sha, path) 与 resolveCommit(ref)；失败返回 null */
+/** 单个 Git 对象不可读返回 null；首发历史读取失败必须上抛，不能当成无历史。 */
 export function realGitAccess(root) {
   const run = (args) =>
     execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
   return {
+    packageCommitsSince(ref) {
+      run(['merge-base', '--is-ancestor', ref, 'HEAD'])
+      return run(['log', '--first-parent', '--reverse', '--format=%H', `${ref}..HEAD`, '--', 'package.json'])
+        .trim().split(/\s+/).filter(Boolean)
+    },
     showCommitFile(sha, p) {
       try {
         return run(['show', `${sha}:${p}`])

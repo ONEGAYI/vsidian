@@ -90,6 +90,7 @@
 先看[实验入口跟踪表](api-reference.md#实验入口跟踪)。宿主已提供、已随本体发行、已转为稳定 API 是三个不同事实。例如 `cm6` 首次随 Vsidian 1.0.0 提供；当时的稳定 API 仍是候选。
 
 - 新入口在 `ADDON_API_ENTRIES` 登记实验条目，在 `ADDON_API_EXPERIMENTS` 以相同入口键关联其 `apiId`，填写当前实验版本、`firstShipment: { kind: 'pending' }` 和 `decisions: []`。宿主兼容表、页面 SDK 类型和实际装配须同时提供该键。实验升版不改首发，不回写历史兼容清单。
+- 页面装配须能从源码核对，例如 `cm6: env.cm6`、同一作用域的 `const` 功能对象、按页面和组件声明条件提供带方法的对象。未声明的注入、空对象、`void 0` 或无法识别的表达式都不能作为装配证据。登记未来退役或转正计划后，目标本体版本之前仍要完整提供入口。
 - 实际发行后按[首发证据口径](../specs/addon-api-lifecycle.md#首次盘点与复验)核对正式 Release 和对应 VSIX，再以 `{ kind: 'published', version: '本体版本' }` 关联证据。存量缺证时以 `{ kind: 'unknown', reason: '具体缺失项' }` 标明待人工盘点，不填猜测日期。
 - 运行盘点命令需要本地有对应发行标签和 Git 对象；它不打包、不上传、不改记录。检查失败也可查看报告中的 `failures` 以及逐项的 `firstShipment` 和 `nextAction`。
 
@@ -105,4 +106,4 @@
 
 1. **登记错误**：`registrationOk: false` 时先看 `failures`。按入口名检查宿主版本表、SDK 声明与装配、清单和发行证据。缺标签或锚点时先补齐 Git 历史，不要重写已有记录。
 2. **契约未通过**：`compatibilityOk: false` 时查 `checks` 与 `failures`。参考漂移用 `npm run gen:addonapi` 更新；稳定 API 移除过早时，核对[该对象的首次弃用、替代方案和实际发行跨度](../specs/addon-api-lifecycle.md#7-稳定-api-移除按具体弃用声明计时)。
-3. **实验待办**：前两项通过但 `releaseAllowed: false` 时，查看 `items` 中 `blocked` 项的 `reason` 和 `nextAction`。复核到期须维护者决定；已到交付目标的，核对[候选和正式回执](../specs/addon-api-lifecycle.md#54-交付判定与回执登记g03-864)，尚未发布不能填成已完成。
+3. **实验待办**：前两项通过但 `releaseAllowed: false` 时，查看 `items` 中 `blocked` 项的 `reason` 和 `nextAction`。如果缺[首发回执](../specs/addon-api-lifecycle.md#51-到期判定)，按 `firstShipmentTarget` 核实正式 Release 和 VSIX，追加证据并更新 `firstShipment`；若尚未发布，回到该候选重试。复核到期须维护者决定；转正或退役时核对[候选和正式回执](../specs/addon-api-lifecycle.md#54-交付判定与回执登记g03-864)。

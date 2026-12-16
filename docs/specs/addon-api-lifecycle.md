@@ -71,6 +71,10 @@
 
 **G02 实施**：`npm run check:addonlifecycle` 以 UTC 自然日评估；`daysUntilReview` 为正表示剩余天数、零表示今天到期、负数表示逾期。查询报告将登记结构（`registrationOk`、`failures`）与发布许可（`releaseAllowed`、逐项 `blocked`、`reason` 和 `nextAction`）分开。任一项阻塞，查询返回非零，报告仍落盘。兼容门禁只校验登记，不传入评估时钟。已有实验登记的基线从锚点 Git 对象核对历史决定和发行证据前缀。
 
+**首发候选边界**：独立查询和发布检查从 `v1.22.2` 到 `HEAD` 沿 Git 第一父提交链读取 `package.json` 的版本变化。每次本体升版时，用该提交的宿主兼容表确定哪些新入口首次进入候选。与版本无关的清单修改不计。发布提交之前，本地以工作树中首次升版的版本预检。标签不可达、历史不完整或快照不可读时停止发布，须先补齐 Git 历史。生成参考和普通 PR 不依赖这条首发候选时间线。
+
+待首发入口在报告中以 `firstShipmentTarget` 标识目标；该版本允许首次发行和同版重试。换到后续版本前，必须补齐原目标的正式 Release、配套 VSIX 证据和对应的 `published` 登记。目标提交、标签或未成功上传的产物都不启动 14 天计时，不能换一个较晚的回执重置起点。
+
 ### 5.2 三种决定
 
 | 决定 | 复核时要交代什么 | 后续如何判断 |
@@ -96,7 +100,7 @@
 | `promote` | `targetVersion` 是稳定 API 版本；`targetHostVersion` 是承诺随包的本体版本；`stableApiId` 指向稳定条目。SDK 顶层属性改名时另填 `stableProperty`，未填则沿用入口键 | 本体与宿主 `ADDON_API_VERSION` 对上目标，台账有对应发行准备，稳定条目的签名源导出 SDK 属性类型，页面装配实际绑定该属性 |
 | `retire` | `targetVersion` 是本体版本；`scope`、`impact` 描述退役范围及影响 | 宿主兼容表、SDK 声明与运行时装配均已撤下；原实验版本、首发和决定历史仍保留 |
 
-执行 `npm run check:addonlifecycle`，看对应项的 `pendingDelivery`、`blocked` 和 `nextAction`。目标之前仍列为待发布。到达目标且准备齐备时允许本次发布；未发出就重试同一候选，不登记失败上传的回执。换到后续本体版本（包括仅升补丁）或越过目标稳定 API 版本时，必须先核实原交付，不能用追加延期跳过它。
+执行 `npm run check:addonlifecycle`，看对应项的 `pendingDelivery`、`blocked` 和 `nextAction`。目标本体版本之前仍须同时保留宿主兼容表、SDK 声明和实际装配；仅登记未来转正或退役决定不能提前撤下。到达目标且准备齐备时允许本次发布；未发出就重试同一候选，不登记失败上传的回执。换到后续本体版本（包括仅升补丁）或越过目标稳定 API 版本时，必须先核实原交付，不能用追加延期跳过它。
 
 正式发出后，按[首次盘点与复验](#首次盘点与复验)核实 Release 和关联 VSIX，向 `test/addon-api/release-evidence.json` 追加对应本体回执。转正时另记 `stableApi.version`（产物中稳定 API 版本）和 `stableApi.properties`（产物中核实的 SDK 顶层属性名数组）；确认 API 发行台账的正式版本和实际发布日期与回执一致。退役时提供完整的 `experimental` 观测表，不能只从盘点删除一行。不要回写以前的实验兼容清单。
 
