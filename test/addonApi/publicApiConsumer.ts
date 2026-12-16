@@ -456,7 +456,10 @@ export const stagedSuggestionSample: SuggestionHooks = {
 }
 export const sdkWithoutSuggestionsCompatible = (sdk: Omit<VsidianAddonPageSdk, 'suggestions'>): VsidianAddonPageSdk => sdk
 type Experiments = VsidianAddonPageSdk['experimental']
-export const experimentsWithoutPreviewCompatible = (sdk: Omit<Experiments, 'suggestionPreview'>): Experiments => sdk
+// 1.10.0 宿主无三个联想实验入口，旧装配仍能整体赋值。
+export const experimentsWithoutSuggestionsCompatible = (
+  sdk: Omit<Experiments, 'suggestionPreview' | 'suggestionLayout' | 'suggestionRender'>,
+): Experiments => sdk
 export const consumePreview = (sdk: VsidianAddonPageSdk) =>
   sdk.experimental.suggestionPreview?.register('emoji', ({ item }) => item.insertText ? { kind: 'text' } : null)
 

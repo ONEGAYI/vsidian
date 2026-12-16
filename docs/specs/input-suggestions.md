@@ -1,6 +1,6 @@
 # 输入联想 API、双链迁移与 Callout 类型注册
 
-**状态**：2026-12-16 设计确认，待实施。决策见 [ADR-0027](../adr/0027-input-suggestion-sessions.md)。以本体 1.22.2 所在提交 `20a28ad4` 为勘察基线。文中的入口名用于说明职责，不是已发布的 SDK 签名。
+**状态**：2026-12-16 已实施，定向联合回归见 §8，待人工验收，尚未发布。决策见 [ADR-0027](../adr/0027-input-suggestion-sessions.md)。勘察基线为本体 1.22.2（`20a28ad4`），候选签名与实验状态见 [API 参考](../addons/api-reference.md)。
 
 ## 1. 要解决的问题
 
@@ -135,6 +135,22 @@
 | 生产浏览器输入与绘制 | 覆盖 §7 全表、IME、单选区、独立搜索焦点、Esc、临时预览清理。明暗主题和 CSS 下核对实际图标、色值、文字、焦点和可见范围，至少一条集成断言落在 `view.state.paint` |
 | 双链迁移与真实宿主 | 沿用 `test/browser/wikilinkSuggest.mjs`、`test/integration/suite/wikilinkBlock.ts` 等路径验证三阶段、三档路径、撤销、引用 B 归属及失效拒收；用替代组件复用同一确认 |
 | 类型来源切换 | 双组件同名、单方停用、全部退出、恢复偏好、别名碰撞、未知类型、菜单和导出一致。预览、换来源均无源文差异和额外历史项 |
+
+### T01 联合回归（#882，2026-12-16）
+
+开发态以 Windows、VS Code 1.82.3 和 Chromium 验证。下表的宿主用例可将筛选词逗号分隔写入 `VSIDIAN_TEST_CASES` 后运行 `npm run test:integration`。浏览器单项用 `node test/browser/<名称>.mjs`。本轮分组日志留在工作树 `.scratch/t01/`。
+
+| 公开 API 消费者 | 验证路径与结果 |
+| --- | --- |
+| [addon-ok](../../test/integration/addonFixtures/addon-ok/extension.js) | 不声明实验入口，不注册联想，只登记 `review`。宿主 `#862,#866,#875,#867,#871,PDF 导出（#622 T02）：完整装配` 6 项通过：正文与引用的实际颜色和图标、两处菜单、内置联想、同名来源、PDF 固定快照及正文。见 `callouts-host.log`。 |
+| [公式符号网格](../../test/fixtures/addon-v02/addon/symbolGrid.ts) | `addonSuggestionLayout` 以同一份脚本验证：未声明实验时仍可直达、搜索及连续插入；声明布局、自绘、预览后，在嵌入 B 的 `$x+y$` 内按 Ctrl+Alt+Y，筛选希腊字母，搜索 `03b1` 只预览 α，按 Enter 后点击 β 得到 `$x+yαβ$`，父文 A 不变。宿主 `附加组件 T02：两生命周期注册与编辑器页生产装载,#876` 分别核对 `view.state.paint.suggestions` 的网格列数、搜索焦点、自绘槽及正文预览，保存和 Markdown 导出不含预览。见 `formula-compat.log`、`links.log`。 |
+| [双链阶段标签](../../test/examples/input-behavior/src/wikilink.ts) | `addonSuggestions` 验证用户接管、停用回退与恢复。宿主 [#882、#881](../../test/integration/suite/addonT02Cases.ts) 验证文件转标题、手写别名、同文合笔、跨文档目标改版后旧确认只刷新，重新确认补 ID，撤销保留他方修改。内置 `#380 T05,#381 T06,#880 W03` 7 项通过，覆盖内部 Live、取消与端口释放。见 `links.log`、`wikirefs.log`。 |
+
+**性能与释放**：`addonSuggestionLayout` 在 680×520 的已加载页面重复打开网格 20 次，每次从页面收到直达键的 Y 键事件计到下一次动画帧内首格可命中，按最近秩统计中位数 6.1 ms、P95 7.0 ms、最大值 8.1 ms。每轮高亮后按 Esc，末轮改为直接卸载，20 次均无残留面板和正文预览，卸载后专用键失效。此测量只覆盖页面热开，不含冷启动或宿主往返。原始数据见 `formula-compat.log`，网格和预览截图在 `out/test/browser/addonSuggestionLayout/formula{,-preview}.jpg`。
+
+**兼容与发布**：`addonSuggestions`、`wikilinkSuggest`、`calloutMenu`、`calloutRefEmbed` 通过（`browser.log`）。三档路径、注册和生成参考单测 103 项通过（`unit.log`）；[旧 SDK 形状](../../test/addonApi/publicApiConsumer.ts)通过类型检查。基线 57 条目、11 条历史记录、31 个声明模块复验一致，API 参考与 11 项兼容检查通过。固定日期的[盘点、到期](../../test/addon-api/checkAddonApiCompat.test.mjs)及[隔离发布](../../test/release/release.test.mjs)验证通过（`release.log`）。实际只读查询 `npm run check:addonlifecycle` 返回 1：`suggestionLayout`、`suggestionRender`、`suggestionPreview` 均为 1.0.0 待首次发布，另五个存量实验入口已到期，发布前需维护者逐项决定。见 `compat.log` 和 `out/test/addon-api-lifecycle-report.json`。
+
+**待人工验收**：[人工清单](manual-verification.md)中的真实中文输入法选词、物理按键与焦点、窄窗和明暗主题、重启后来源偏好及引用笔记撤销归属。
 
 ## 9. 不在本批范围
 

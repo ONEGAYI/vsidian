@@ -229,6 +229,79 @@ async function closeEditor(file: string): Promise<void> {
 }
 
 export const addonT02Cases: Array<[string, () => Promise<void>]> = [
+  ['附加组件 T01：替代双链委托文件、标题和跨文档块确认，拒绝目标旧版本（#882）', async () => {
+    await ensureEnabled()
+    const file = 'badgelinksource.md'
+    const uri = wsUri(file)
+    const target = await vscode.workspace.openTextDocument(wsUri('badgelinktarget.md'))
+    const original = target.getText()
+    const source = '[[badgelinktar|alias]]'
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(source))
+    await openEditorAndWaitLoad(file)
+    const doc = await vscode.workspace.openTextDocument(uri)
+    const post = (message: object) =>
+      vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri.toString(), message)
+    const key = (key: string) => post({ kind: 'table.test.key', key })
+    const waitList = (text: string, label?: string) => pollDiag('替代列表：' + text + ' / ' + label, async () => {
+      const view = await vscode.commands.executeCommand<{ paint?: {
+        suggestions?: { visible: boolean; itemCount: number; activeLabel: string | null }
+        wikilinkSuggest?: unknown
+      } }>('onegayi.vsidian._test.requestViewState', uri.toString(), 0)
+      const list = view?.paint?.suggestions
+      return doc.getText() === text && list?.visible && list.itemCount > 0 && !view?.paint?.wikilinkSuggest &&
+        (label ? list.activeLabel?.includes(label) : !list.activeLabel) ? true : undefined
+    })
+    try {
+      await post({ kind: 'addon.suggestions.state', preferences: {
+        order: [], disabled: [], sources: [{ purpose: 'wikilink', key: ADDON_ID + '#wikilink' }],
+      } })
+      await post({ kind: 'view.locate', offset: source.indexOf('|') })
+      await post({ kind: 'ui.command', op: 'suggestionsInvoke' })
+      await waitList(source, 'badgelinktarget.md')
+      await key('#')
+      const heading = '[[badgelinktarget.md#|alias]]'
+      await waitList(heading)
+      await key('down')
+      await waitList(heading, 'Badge heading')
+      await key('enter')
+      await poll('确认标题保留手写别名', () =>
+        doc.getText() === '[[badgelinktarget.md#Badge heading|alias]]' ? true : undefined)
+      await post({ kind: 'table.test.history', op: 'undo' })
+      await poll('撤销标题确认', () => doc.getText() === heading ? true : undefined)
+      await post({ kind: 'view.locate', offset: heading.indexOf('|') })
+      await post({ kind: 'ui.command', op: 'suggestionsInvoke' })
+      await waitList(heading)
+      await key('^')
+      const block = '[[badgelinktarget.md#^|alias]]'
+      await waitList(block)
+      await key('down')
+      await waitList(block, 'badgeParagraph')
+      assert(!target.isDirty, '查询不得补写目标')
+      const edit = new vscode.WorkspaceEdit()
+      edit.insert(target.uri, new vscode.Position(0, 0), 'edited-')
+      assert(await vscode.workspace.applyEdit(edit), '模拟他方修改目标')
+      await key('enter')
+      await waitList(block, 'edited-badgeParagraph')
+      assert(target.getText() === 'edited-' + original, '旧确认只能刷新，不能补写')
+      await key('enter')
+      await poll('重新确认后目标和来源使用同一 ID', () => {
+        const id = /^\[\[badgelinktarget\.md#\^([a-z0-9]{6})\|alias\]\]$/.exec(doc.getText())?.[1]
+        return id && target.getText().includes('\n\n^' + id + '\n') ? true : undefined
+      })
+      await post({ kind: 'table.test.history', op: 'undo' })
+      await poll('源文撤销仅撤回本次 ID', () =>
+        doc.getText() === block && target.getText() === 'edited-' + original ? true : undefined)
+      assert(Buffer.from(await vscode.workspace.fs.readFile(target.uri)).toString() === original, '目标不自动保存')
+    } finally {
+      await doc.save()
+      await closeEditor(file)
+      if (target.isDirty) {
+        const restore = new vscode.WorkspaceEdit()
+        restore.replace(target.uri, new vscode.Range(target.positionAt(0), target.positionAt(target.getText().length)), original)
+        assert(await vscode.workspace.applyEdit(restore) && await target.save(), '还原夹具目标')
+      }
+    }
+  }],
   ['附加组件 W04：只换双链列表，当前笔记补写块 ID 与引用一次撤销（#881）', async () => {
     await ensureEnabled()
     const file = 'wikilink-badges.md'
