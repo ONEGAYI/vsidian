@@ -118,6 +118,46 @@ const EDITOR_ENTRY = { entry: 'dist/editor.js', css: ['dist/editor.css'], resour
 describe('#862 不注册联想或页面的宿主 Callout 类型', () => {
   const review = { id: 'Review', aliases: ['Rv'], nameZh: '审阅', color: '#df389e', icon: 'lucide-check' }
 
+  it('#871 持久化显式来源，重启、停用或新增候选不改变用户选择', async () => {
+    const service = harness().runtime.callouts
+    service.register('b.demo', review)
+    service.retainDefaults()
+    service.register('z.demo', { ...review, icon: 'bug' })
+    expect(service.snapshot().selected.review).toBe('b.demo')
+    const before = service.snapshot()
+    let saved = {}
+    expect(await service.choose('review', 'z.demo', async next => { saved = next })).toBe(true)
+    expect(saved).toEqual({ review: 'z.demo' })
+    expect(service.snapshot().selected.review).toBe('z.demo')
+    expect(before.selected.review).toBe('b.demo')
+    const next = harness().runtime.callouts
+    next.retainDefaults(service.discoveryDefaults())
+    next.restorePreferences(saved)
+    for (const id of ['z.demo', 'a.demo', 'b.demo']) next.register(id, review)
+    expect(next.snapshot().selected.review).toBe('z.demo')
+    next.releaseAddon('z.demo')
+    expect(next.snapshot().selected.review).toBe('b.demo')
+    next.register('z.demo', review)
+    expect(next.snapshot().selected.review).toBe('z.demo')
+  })
+
+  it('#871 未呈现的来源不能选择，持久化失败不切换；跨类型连续选择不相互覆盖', async () => {
+    const service = harness().runtime.callouts
+    service.register('a.demo', review)
+    const writes: unknown[] = []
+    const persist = async (value: unknown) => { writes.push(value) }
+    expect(await service.choose('review', 'a.demo', persist)).toBe(false)
+    service.register('b.demo', review)
+    expect(await service.choose('review', 'gone.demo', persist)).toBe(false)
+    expect(writes).toEqual([])
+    const before = service.snapshot()
+    expect(await service.choose('review', 'b.demo', async () => { throw Error('disk') })).toBe(false)
+    expect(service.snapshot()).toBe(before)
+    for (const id of ['a.demo', 'b.demo']) service.register(id, { ...review, id: 'other', aliases: [] })
+    await Promise.all(['review', 'other'].map(id => service.choose(id, 'b.demo', persist)))
+    expect(writes.at(-1)).toEqual({ review: 'b.demo', other: 'b.demo' })
+  })
+
   it('快照隔离声明对象，停用和迟到句柄不能改变新代次', () => {
     const h = harness()
     const handles: import('../../src/shared/addonCallouts').AddonCalloutRegistration[] = []

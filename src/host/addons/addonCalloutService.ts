@@ -1,5 +1,5 @@
 import {
-  calloutConflict, EMPTY_CALLOUT_REGISTRY, normalizeCallout,
+  calloutConflict, calloutSourceChoices, EMPTY_CALLOUT_REGISTRY, isCalloutId, normalizeCallout,
   type AddonCalloutDeclaration, type AddonCalloutRegistration,
   type CalloutRegistrySnapshot, type RegisteredCallout,
 } from '../../shared/addonCallouts'
@@ -9,6 +9,8 @@ export class AddonCalloutService {
   private current = EMPTY_CALLOUT_REGISTRY
   private readonly listeners = new Set<() => void>()
   private readonly defaults = new Map<string, string>()
+  private readonly preferred = new Map<string, string>()
+  private saves = Promise.resolve(true)
   /** 当前发现批次中已见过的最小来源；停用、重启不丢失首次默认值。 */
   private readonly discovered = new Map<string, string>()
 
@@ -29,6 +31,31 @@ export class AddonCalloutService {
 
   discoveryDefaults(): Record<string, string> {
     return Object.fromEntries([...this.discovered, ...this.defaults])
+  }
+
+  /** 启动时载入，组件尚未激活不是删除偏好的依据。 */
+  restorePreferences(previous: unknown): void {
+    if (!previous || typeof previous !== 'object' || Array.isArray(previous)) return
+    for (const [id, addonId] of Object.entries(previous)) {
+      if (isCalloutId(id) && typeof addonId === 'string' && addonId) this.preferred.set(id, addonId)
+    }
+  }
+
+  /** 同一持久化对象中的多行串行合并；保存成功后才切换和广播。 */
+  choose(id: string, addonId: string, save: (value: Record<string, string>) => PromiseLike<void>): Promise<boolean> {
+    this.saves = this.saves.then(async () => {
+      const choice = calloutSourceChoices(this.current).find(row => row.current.id === id)
+      if (!choice?.sources.some(source => source.addonId === addonId)) return false
+      try {
+        await save({ ...Object.fromEntries(this.preferred), [id]: addonId })
+      } catch {
+        return false
+      }
+      this.preferred.set(id, addonId)
+      this.replace([...this.current.sources])
+      return true
+    })
+    return this.saves
   }
 
   register(addonId: string, declaration: AddonCalloutDeclaration): AddonCalloutRegistration {
@@ -55,7 +82,9 @@ export class AddonCalloutService {
     sources.sort((a, b) => compare(a.id, b.id) || compare(a.addonId, b.addonId))
     const selected = new Map<string, string>()
     for (const { id, addonId } of sources) {
-      if (!selected.has(id) || this.defaults.get(id) === addonId) selected.set(id, addonId)
+      const preferred = this.preferred.get(id)
+      if (!selected.has(id) || preferred === addonId ||
+          (this.defaults.get(id) === addonId && selected.get(id) !== preferred)) selected.set(id, addonId)
     }
     this.current = Object.freeze({
       version: this.current.version + 1,

@@ -128,6 +128,81 @@ body.vscode-dark .vsidian-settings-generated-icon[data-icon='dbLink'],
 body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] { background-image: url('../../media/quick-actions/dark/dark-dbLink.svg'); }
 .vsidian-settings-item { padding: 18px 0; border-bottom: 1px solid color-mix(in srgb, var(--vsidian-settings-tint) 8%, transparent); }
 .vsidian-settings-item:last-child { border-bottom: 0; }
+/* 重名 Callout 保持单一入口，展开时才预览各组件。 */
+.vsidian-callout-source-row,
+.vsidian-callout-source-row .vsidian-settings-item-title,
+.vsidian-callout-source-picker .vsidian-settings-select,
+.vsidian-callout-source-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.vsidian-callout-source-row { flex-wrap: wrap; justify-content: space-between; gap: 12px 28px; }
+.vsidian-callout-source-name { color: var(--vscode-descriptionForeground); font-size: 13px; font-weight: 400; }
+.vsidian-callout-source-icon {
+  display: inline-flex;
+  flex: none;
+  padding: 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.vsidian-callout-source-icon svg { width: 16px; height: 16px; }
+.vsidian-callout-source-picker { position: relative; width: min(210px, 100%); }
+.vsidian-callout-source-picker .vsidian-settings-select {
+  margin: 0;
+  width: 100%;
+  min-height: 26px;
+  justify-content: space-between;
+  padding-inline: 8px 10px;
+}
+.vsidian-callout-source-picker .vsidian-settings-select span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.vsidian-callout-source-picker .vsidian-settings-select::after {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.vsidian-callout-source-menu {
+  position: absolute;
+  z-index: 6;
+  inset: calc(100% + 4px) 0 auto;
+  padding: 4px;
+  overflow-y: auto;
+  border-radius: 8px;
+  border: 1px solid var(--vscode-panel-border);
+  background: var(--vscode-menu-background, var(--vscode-editor-background));
+  color: var(--vscode-menu-foreground, inherit);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .22);
+}
+.vsidian-callout-source-menu.is-above { top: auto; bottom: calc(100% + 4px); }
+.vsidian-callout-source-menu button {
+  width: 100%;
+  padding: 6px 10px;
+  text-align: left;
+  color: inherit;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+.vsidian-callout-source-menu button:hover,
+.vsidian-callout-source-menu button:focus {
+  background: var(--vscode-list-hoverBackground, var(--vsidian-settings-container-bg));
+  outline-offset: -2px;
+}
+.vsidian-callout-source-menu button[aria-checked="true"]::after { content: '✓'; margin-left: auto; }
+.vsidian-callout-source-menu .vsidian-callout-source-name { display: block; font-size: 12px; }
+@media (max-width: 700px) {
+  .vsidian-callout-source-picker { width: 100%; }
+}
 /* 依赖灰化（#155 跟进）：dependsOn 依赖关闭时整行降不透明度、控件禁用；
  * 值保留，依赖恢复自动解灰（注册表驱动，见 shared/settings.ts） */
 .vsidian-settings-item-disabled .vsidian-settings-item-label { opacity: 0.55; }

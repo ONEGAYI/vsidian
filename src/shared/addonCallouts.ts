@@ -100,6 +100,43 @@ export function effectiveCalloutTypes(snapshot: CalloutRegistrySnapshot): readon
   return [...BUILTINS, ...snapshot.sources.filter(source => snapshot.selected[source.id] === source.addonId)]
 }
 
+export interface CalloutSourceChoice {
+  current: RegisteredCallout
+  sources: readonly RegisteredCallout[]
+}
+
+/** 设置、菜单和保存校验只允许选择当前有多个来源的规范类型。 */
+export function calloutSourceChoices(snapshot: CalloutRegistrySnapshot): CalloutSourceChoice[] {
+  const groups = new Map<string, RegisteredCallout[]>()
+  for (const source of snapshot.sources) {
+    const group = groups.get(source.id)
+    if (group) group.push(source)
+    else groups.set(source.id, [source])
+  }
+  const result: CalloutSourceChoice[] = []
+  for (const [id, sources] of groups) {
+    if (sources.length < 2) continue
+    const current = sources.find(source => source.addonId === snapshot.selected[id])
+    if (current) result.push({ current, sources })
+  }
+  return result
+}
+
+export function calloutSourceId(snapshot: CalloutRegistrySnapshot, raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined
+  const type = raw.toLowerCase()
+  return calloutSourceChoices(snapshot).find(({ current }) =>
+    current.id === type || current.aliases.includes(type))?.current.id
+}
+
+export function calloutSourceEntry(id: string): string {
+  return 'callout-source:' + id
+}
+
+export function isCalloutId(id: unknown): id is string {
+  return typeof id === 'string' && identifier(id) === id
+}
+
 /** 入站消息不能绕过注册端的标识、颜色及命名空间校验。 */
 export function isCalloutRegistrySnapshot(input: unknown): input is CalloutRegistrySnapshot {
   if (!input || typeof input !== 'object') return false

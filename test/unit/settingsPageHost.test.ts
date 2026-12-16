@@ -431,6 +431,17 @@ describe('设置页默认编辑器守护接线（#323）', () => {
 })
 
 describe('设置页附加组件主题目录拉取（#546 T07）', () => {
+  it('#871 设置页来源选择转发至接线', () => {
+    const fresh = makePanel()
+    vscodeMock.createWebviewPanel.mockReturnValue(fresh.panel)
+    const addons = { handleSettingsMessage: vi.fn(), settingsResourceRoots: () => [], attachSettingsPanel: () => {} }
+    const page = createSettingsPage({ extensionUri: 'extension' } as never, { getSnapshot: () => ({}) } as never,
+      { getSnapshot: () => ({}) } as never, undefined, undefined, undefined, undefined, undefined, addons as never)
+    page.open()
+    const request = { kind: 'addonCallouts.select', id: 'review', addonId: 'b.demo' }
+    page.injectMessage(request)
+    expect(addons.handleSettingsMessage).toHaveBeenCalledWith(fresh.panel.webview, request)
+  })
   it('addons.themesGet 转发给附加组件接线（主题目录装载回填不被静默丢弃）', () => {
     const fresh = makePanel()
     vscodeMock.createWebviewPanel.mockReturnValue(fresh.panel)
