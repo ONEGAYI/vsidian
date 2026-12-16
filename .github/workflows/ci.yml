@@ -26,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      run-docs-guard: ${{ steps.probe.outputs.run-docs-guard }}
       run-unit: ${{ steps.probe.outputs.run-unit }}
       run-style-contract: ${{ steps.probe.outputs.run-style-contract }}
       run-addon-api-contract: ${{ steps.probe.outputs.run-addon-api-contract }}
@@ -42,6 +43,32 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: node scripts/ciChanges.mjs
 
+  # 文档与文件树轻量门禁：无需 npm ci，纯文档提交也能在数秒内完成 file-tree --strict 与断链校验。
+  docs-guard:
+    name: docs-guard
+    runs-on: ubuntu-latest
+    needs: changes
+    if: >-
+      ${{ !cancelled() && (needs.changes.result != 'success' ||
+      needs.changes.outputs.run-docs-guard == '' ||
+      needs.changes.outputs.run-unit == '' ||
+      needs.changes.outputs.run-style-contract == '' ||
+      needs.changes.outputs.run-addon-api-contract == '' ||
+      needs.changes.outputs.run-integration == '' ||
+      needs.changes.outputs.run-browser == '' ||
+      needs.changes.outputs.run-text-appearance == '' ||
+      needs.changes.outputs.run-docs-guard != 'false') }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: 校验文件树与渲染块同步（file-tree --strict）
+        run: python3 .agents/skills/file-tree/scripts/tree_tool.py check --strict
+      - name: 校验受控 Markdown 相对链接零断链
+        run: node scripts/checkDocsLinks.mjs
+
   # !cancelled() 允许上游失败后继续检查，但服从并发取消。分片、敏感组与汇总复用同域条件。
   unit_shard:
     name: unit shard ${{ matrix.shard }}/2
@@ -49,6 +76,7 @@ jobs:
     needs: changes
     if: &run-unit >-
       ${{ !cancelled() && (needs.changes.result != 'success' ||
+      needs.changes.outputs.run-docs-guard == '' ||
       needs.changes.outputs.run-unit == '' ||
       needs.changes.outputs.run-style-contract == '' ||
       needs.changes.outputs.run-addon-api-contract == '' ||
@@ -116,6 +144,7 @@ jobs:
     needs: changes
     if: >-
       ${{ !cancelled() && (needs.changes.result != 'success' ||
+      needs.changes.outputs.run-docs-guard == '' ||
       needs.changes.outputs.run-unit == '' ||
       needs.changes.outputs.run-style-contract == '' ||
       needs.changes.outputs.run-addon-api-contract == '' ||
@@ -179,6 +208,7 @@ jobs:
     needs: changes
     if: >-
       ${{ !cancelled() && (needs.changes.result != 'success' ||
+      needs.changes.outputs.run-docs-guard == '' ||
       needs.changes.outputs.run-unit == '' ||
       needs.changes.outputs.run-style-contract == '' ||
       needs.changes.outputs.run-addon-api-contract == '' ||
@@ -244,6 +274,7 @@ jobs:
     needs: changes
     if: &run-integration >-
       ${{ !cancelled() && (needs.changes.result != 'success' ||
+      needs.changes.outputs.run-docs-guard == '' ||
       needs.changes.outputs.run-unit == '' ||
       needs.changes.outputs.run-style-contract == '' ||
       needs.changes.outputs.run-addon-api-contract == '' ||
@@ -360,6 +391,7 @@ jobs:
     needs: changes
     if: &run-browser >-
       ${{ !cancelled() && (needs.changes.result != 'success' ||
+      needs.changes.outputs.run-docs-guard == '' ||
       needs.changes.outputs.run-unit == '' ||
       needs.changes.outputs.run-style-contract == '' ||
       needs.changes.outputs.run-addon-api-contract == '' ||
@@ -505,6 +537,7 @@ jobs:
     needs: changes
     if: >-
       ${{ !cancelled() && (needs.changes.result != 'success' ||
+      needs.changes.outputs.run-docs-guard == '' ||
       needs.changes.outputs.run-unit == '' ||
       needs.changes.outputs.run-style-contract == '' ||
       needs.changes.outputs.run-addon-api-contract == '' ||

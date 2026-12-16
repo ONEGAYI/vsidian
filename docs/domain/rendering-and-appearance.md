@@ -4,12 +4,12 @@
 
 ## 图形化代码块与弹窗
 
-- **图形化代码块**：内容整体渲染为图形的围栏代码块（如 `mermaid` 及后续同类渲染器）。实时预览与阅读模式在右上角悬停显示「弹窗查看」按钮，实时预览另有「编辑源码」按钮；点击渲染图形本体不进入编辑。块级公式不属此类。（规格：[graphic-code-block-interaction.md](../specs/graphic-code-block-interaction.md)）
+- **图形化代码块**：内容整体渲染为图形的围栏代码块（如 `mermaid` 及后续同类渲染器）。实时预览与阅读模式在右上角悬停显示「弹窗查看」按钮，实时预览另有「编辑源码」按钮；点击渲染图形本体不进入编辑。块级公式不属此类。（规格：[graphic-code-block-interaction.md](../specs/blocks-and-media.md)）
 - **图表弹窗**：覆盖当前视图的只读全屏浮层，用于放大浏览图形化代码块（及图片弹窗复用同一浮层骨架），支持缩放、平移、手动刷新与导出 SVG/PNG；内容为打开时快照，不随文档编辑自动更新。避免称为「预览」。
 
 ## Callout 提示块
 
-规格见 [callout.md](../specs/callout.md)，架构约束见 [ADR-0023](../adr/0023-callout-source-and-view-state.md)。
+规格见 [callout.md](../specs/blocks-and-media.md)，架构约束见 [ADR-0023](../adr/0023-callout-source-and-view-state.md)。
 
 - **Callout 提示块**：以引用块首行 `[!类型]` 声明的正文容器，区别于设置页的说明框。支持 Obsidian 基础语法（内置类型及别名、自定义标题、仅标题、`+/-` 折叠、多层嵌套；未知类型按 `note` 呈现），在 Live、阅读模式、悬停预览、文档嵌入与 PDF 导出（折叠项完整展开）中一致生效。
 - **Live 编辑与折叠边界**：编辑正文时保留 callout 外框，仅光标进入标题标记区时显露 `[!类型]` 源码；手动开合仅作用于视图态（不改文件、不产生撤销记录，切换 Live/阅读保持，重开恢复源码默认）；查找/链接/大纲跳入折叠内容时自动展开沿途 callout。
@@ -19,7 +19,7 @@
 
 规格见 [html-rendering.md](../specs/html-rendering.md)，作用域决定见 [ADR-0019](../adr/0019-document-html-and-style-scope.md)。
 
-- **HTML 注释**：`<!-- ... -->` 包裹的注释，可跨行；`Ctrl+/` 两态包裹/取消，实时预览淡化可读呈现，阅读模式不渲染。避免与源码模式宿主行注释混称。（规格：[html-comment-support.md](../specs/html-comment-support.md)）
+- **HTML 注释**：`<!-- ... -->` 包裹的注释，可跨行；`Ctrl+/` 两态包裹/取消，实时预览淡化可读呈现，阅读模式不渲染。避免与源码模式宿主行注释混称。（规格：[html-comment-support.md](../specs/editing-and-input.md)）
 - **原生 HTML 片段**：Markdown 源文中直接书写的块级或行内 HTML，在 Live 与 Reading 中渲染（代码围栏内字面量不渲染），保持源文身份不反向改写为 Markdown；全量支持目标涵盖 iframe、音视频、表单及 SVG/MathML（不扩大脚本执行权限）。区别于「HTML 注释」与「富文本粘贴」。
 - **HTML 源码显形**：Live 中原生 HTML 片段的渲染结果退场、源码恢复可编辑的切换；只改显示与选区，不修改文本或新增撤销记录。避免称「折叠」。
 - **源码淡显**：实时预览中，渲染后无可见输出的原生 HTML 片段（如空锚点 `<a id="x"></a>`）在设置开启后以只读淡色源码提示；光标移入或点击转为「HTML 源码显形」。避免与「HTML 源码显形」混称。
@@ -28,12 +28,12 @@
 
 ## 文档头部、版面与媒体呈现
 
-- **frontmatter 表格卡片**：合法 YAML frontmatter 在双视图中以只读表格卡片常驻，编辑收敛至右上角「修改」按钮弹出的 Popover 浮层；光标进入头区引导至卡片后，非法或含不支持类型时降级为可编辑源码。避免称「属性面板」。（规格：[frontmatter-table.md](../specs/frontmatter-table.md)）
-- **可读行宽**：正文内容列的最大宽度上限，Live 与 Reading 共用设置（0 为铺满默认档），超可用宽度时自动收缩并水平居中，宽表格与代码块一并钳制进列；两模式各有限宽 CSS 变量供差异化覆盖。避免称「视窗宽度」。（规格：[viewport-width.md](../specs/viewport-width.md)）
-- **代码折行开关**：阅读模式代码块卡片头部控制全文自动折行的视图态按钮（不持久化）；Live 恒折行不设此开关。避免与源码模式 word wrap 混称。（规格：[code-block-card.md](../specs/code-block-card.md)）
-- **骨架屏**：编辑器初次打开（含 Hot Exit 恢复）正文首帧呈现前的通用加载占位，列宽引用 Live 可读行宽变量，正文就绪后等当前扫光周期结束退场。避免称「加载动画」，避免与 `embed-slot` 混称。（规格：[skeleton-screen.md](../specs/skeleton-screen.md)）
-- **悬停提示**：webview 内控件悬停或聚焦时显示的自绘小卡片（唯一载体 `data-tooltip`，禁用原生 `title`），可附键位徽章或承载字面量/禁用原因，文字可选中复制、不装载按钮逻辑，观感参数公开为 CSS 变量。避免称「tooltip 组件」，避免与「悬停预览」「查找选项条」混称。（规格：[tooltip.md](../specs/tooltip.md)）
-- **图片尺寸后缀**：图片嵌入引用（`![[...]]` 与 `![...](...)`）竖线后的末段尺寸声明：`｜宽`（等比）、`｜宽x高`（自由双轴）或 `｜百分比`（相对固有宽度）；普通链接不作尺寸解析，非法值原样降级为文本后缀。避免称「图片大小」「缩放」。（规格：[image-resize.md](../specs/image-resize.md)）
+- **frontmatter 表格卡片**：合法 YAML frontmatter 在双视图中以只读表格卡片常驻，编辑收敛至右上角「修改」按钮弹出的 Popover 浮层；光标进入头区引导至卡片后，非法或含不支持类型时降级为可编辑源码。避免称「属性面板」。（规格：[frontmatter-table.md](../specs/blocks-and-media.md)）
+- **可读行宽**：正文内容列的最大宽度上限，Live 与 Reading 共用设置（0 为铺满默认档），超可用宽度时自动收缩并水平居中，宽表格与代码块一并钳制进列；两模式各有限宽 CSS 变量供差异化覆盖。避免称「视窗宽度」。（规格：[viewport-width.md](../specs/editor-chrome.md)）
+- **代码折行开关**：阅读模式代码块卡片头部控制全文自动折行的视图态按钮（不持久化）；Live 恒折行不设此开关。避免与源码模式 word wrap 混称。（规格：[code-block-card.md](../specs/blocks-and-media.md)）
+- **骨架屏**：编辑器初次打开（含 Hot Exit 恢复）正文首帧呈现前的通用加载占位，列宽引用 Live 可读行宽变量，正文就绪后等当前扫光周期结束退场。避免称「加载动画」，避免与 `embed-slot` 混称。（规格：[skeleton-screen.md](../specs/editor-chrome.md)）
+- **悬停提示**：webview 内控件悬停或聚焦时显示的自绘小卡片（唯一载体 `data-tooltip`，禁用原生 `title`），可附键位徽章或承载字面量/禁用原因，文字可选中复制、不装载按钮逻辑，观感参数公开为 CSS 变量。避免称「tooltip 组件」，避免与「悬停预览」「查找选项条」混称。（规格：[tooltip.md](../specs/editor-chrome.md)）
+- **图片尺寸后缀**：图片嵌入引用（`![[...]]` 与 `![...](...)`）竖线后的末段尺寸声明：`｜宽`（等比）、`｜宽x高`（自由双轴）或 `｜百分比`（相对固有宽度）；普通链接不作尺寸解析，非法值原样降级为文本后缀。避免称「图片大小」「缩放」。（规格：[image-resize.md](../specs/blocks-and-media.md)）
 - **图片拖动手柄**：实时预览图片相框右下角悬停显现的尺寸调整热区，默认等比、按住 Shift 自由双轴，松手一次性写回源码（一步宿主撤销）；阅读模式及表格/链接内图片不提供。避免称「缩放控制点」「resize 手柄」。
 
 ## CSS 片段与公开样式契约

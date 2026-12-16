@@ -20,17 +20,14 @@
 
 ## 二期补充：公开契约与用户指南同源（2026-09-27）
 
-> 实施状态更新（#132，2026-09-27）：本节设计已落地——结构化清单
-> `src/shared/styleContract.ts`（110 条，含正文域逐项核实与界面域 #133 待核实
-> 标记）、Obsidian 原名别名桥（`src/shared/obsidianAlias.ts`：DOM 双类名 +
-> 变量 fallback，direct 级承诺在两视图实际生效）、生成式用户指南
-> （`scripts/genStyleGuide.mjs` → `media/style-reference/style-reference.html`
-> + 设置页「样式参考」分页离线渲染）、生成一致性契约
-> （`test/unit/styleGuideGen.test.ts`）与渲染验证（probe.css 按原名写探针 +
-> `cssProbe.obsidianAliases` 逐项断言，集成覆盖双视图/模式切换/webview 重载，
-> 浏览器覆盖明暗主题与阅读重挂载）。旧手写映射表已退位为指向清单的迁移
-> 说明（`docs/design/obsidian-selector-map.md`）；初始基线冻结证据见该文件
-> 「初始基线」节。历史兼容的自动检查与门禁为 #134/#135 范围。
+> 实施状态更新（#132–#135，2026-09-27）：本节设计已全量落地——结构化清单
+> `src/shared/styleContract.ts`（单一事实源）、Obsidian 原名别名桥
+> （`src/shared/obsidianAlias.ts`：DOM 双类名 + 变量 fallback，direct 级承诺在两视图实际生效）、
+> 生成式用户指南（`scripts/genStyleGuide.mjs` → `media/style-reference/style-reference.html`、
+> 契约 JSON 与设置页「样式参考」分页）、生成一致性契约（`test/unit/styleGuideGen.test.ts`）与
+> 历史基线门禁（`npm run check:stylecontract`，锚定已发布 **v0.4.0** tag 提交 `75c3df79074bdeaec0f02a38d40124f0cd66f857`
+> 时的 `docs/design/obsidian-selector-map.md` 快照，固化在 `test/style-contract/baseline-v0.4.0.json` 并由 `--verify-baseline`
+> 从 git 对象复验；旧手写映射表文件已退役移除，原文保留于 Git 历史）。
 
 
 状态：已接受设计方向，尚未实施。用户确认用户级指定文件夹、各项目共用，并将可定制范围扩展至正文、大纲、代码块按钮和图表弹窗等编辑器 webview 界面。本地与 Remote SSH 分别配置各环境的目录；独立设置页不应用片段，并提供暂停全部片段的恢复命令。

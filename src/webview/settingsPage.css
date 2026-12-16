@@ -181,7 +181,7 @@ body.vscode-high-contrast .vsidian-settings-generated-icon[data-icon='dbLink'] {
   border: 1px solid var(--vscode-panel-border);
   background: var(--vscode-menu-background, var(--vscode-editor-background));
   color: var(--vscode-menu-foreground, inherit);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, .22);
+  box-shadow: 0 4px 14px var(--vscode-widget-shadow, rgba(0, 0, 0, .22));
 }
 .vsidian-callout-source-menu.is-above { top: auto; bottom: calc(100% + 4px); }
 .vsidian-callout-source-menu button {

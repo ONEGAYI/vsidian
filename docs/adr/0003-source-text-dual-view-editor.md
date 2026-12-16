@@ -23,4 +23,4 @@
 
 ## 依据
 
-选型依据与未验证风险见[调研报告](../research/obsidian-live-preview-editor.md)。本决定不锁定具体包版本，不代表原型或 VSIX 已验证。
+早期选型调研报告已归档于 Git 历史；现行平台边界汇总见[外部平台边界备忘](../platform-notes.md)。本决定不锁定具体包版本。

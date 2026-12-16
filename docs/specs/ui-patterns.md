@@ -79,7 +79,7 @@
 
 ## 2. 设置页元素模式
 
-设置页全部为内部类名（不入公开契约），CSS 单文件 `src/webview/settingsPage.css`，视觉刷新基线见 [settings-page-visual-refresh.md](settings-page-visual-refresh.md)。
+设置页全部为内部类名（不入公开契约），CSS 单文件 `src/webview/settingsPage.css`，视觉刷新基线见 [settings-page-visual-refresh.md](settings-and-i18n.md)。
 
 ### 2.1 页面骨架与侧栏
 
@@ -163,7 +163,7 @@ div.vsidian-behavior-query                        ← 查询区（组卡片内�
 
 ### 2.6 PDF 导出模态面板（页面级 webview，T01/#621）
 
-独立 webview 面板（createWebviewPanel，非设置页非编辑器内浮层——同类先例是设置页面板，形态归本节而不入 §3 浮层族）。布局参考 Better Export PDF 的「主区预览 + 侧区配置」（规格 [pdf-export.md](pdf-export.md) §2.4）：
+独立 webview 面板（createWebviewPanel，非设置页非编辑器内浮层——同类先例是设置页面板，形态归本节而不入 §3 浮层族）。布局参考 Better Export PDF 的「主区预览 + 侧区配置」（规格 [pdf-export.md](export.md) §2.4）：
 
 ```text
 div.vsidian-pdfexport               ← 两列 grid（1fr + 320px；≤720px 退化为上下两行）
@@ -297,12 +297,12 @@ aside（合并模式侧区）
 
 | 模式 | 形态要点 | 事实源与契约指针 |
 | --- | --- | --- |
-| 菜单族（正文右键/大纲菜单/排序菜单/快速操作标题菜单） | `menu` 变量族、圆角 4–5px、padding 3–4px、阴影 §1.3；真实 button 逐项、键盘可达 | [context-menu.md](context-menu.md)、[tooltip.md](tooltip.md)；公开契约 menu/chrome 类目 |
-| 菜单三级子菜单与视口封顶（#656/T05） | 「插入 → Callout → 类型」沿用菜单族圆角、阴影和主题变量。内容超高的菜单面才启用纵向滚动；它的直属子菜单用视口定位避开裁剪。子菜单在底部空间不足时向上调整，再按视口余量封顶，低窗口下仍可滚到末项。类型叶项无图标位（色底预览见下一行） | [context-menu.md](context-menu.md)「扩展约定」；`calloutMenu` 浏览器绘制与低高度回归 |
-| Callout 类型页逐项分隔与取色预览槽（#658/T07） | 类型页（两处共用内置和生效组件类型，别名勾选对应规范项）相邻可见项之间各一条分隔线（复用 `-separator` 形态，`itemSeparators` 通道，首尾无孤线、不进焦点序列——仅该两处子菜单）；每行 `-swatch` 预览槽 24×16px、圆角默认取菜单条目 4px 档（尊重探针透传的 `--callout-radius` 定制，不新设档位）、色底为正文同款双通道表达式（标准色渐变/三元组 bgc 互斥）、内嵌 12px 图标位走正文图标计算值（mask 通道或净化 SVG 注入态 currentColor）；「无 Callout」行引用呈现变体（引用底色 + 竖条 inset）、自定义行透明占位；颜色经隐藏探针（#app 内、双正文作用域祖先 + 文档样式身份）读计算值内联注入——菜单 DOM 零 `.callout` 类名，不冒充正文上下文 | [callout.md](callout.md) §7「逐行颜色与分隔线」；styleContract context-menu 条目；`calloutMenu` 浏览器套件 |
-| 悬停提示（tooltip） | 两 webview 共享 `tooltipCard.css`；`--vsidian-tooltip-*` 公开变量（radius 6px、出现延迟等）；悬停词唯一承载 `data-tooltip` | [tooltip.md](tooltip.md)；styleContract tooltip 类目 |
+| 菜单族（正文右键/大纲菜单/排序菜单/快速操作标题菜单） | `menu` 变量族、圆角 4–5px、padding 3–4px、阴影 §1.3；真实 button 逐项、键盘可达 | [context-menu.md](editor-chrome.md)、[tooltip.md](editor-chrome.md)；公开契约 menu/chrome 类目 |
+| 菜单三级子菜单与视口封顶（#656/T05） | 「插入 → Callout → 类型」沿用菜单族圆角、阴影和主题变量。内容超高的菜单面才启用纵向滚动；它的直属子菜单用视口定位避开裁剪。子菜单在底部空间不足时向上调整，再按视口余量封顶，低窗口下仍可滚到末项。类型叶项无图标位（色底预览见下一行） | [context-menu.md](editor-chrome.md)「扩展约定」；`calloutMenu` 浏览器绘制与低高度回归 |
+| Callout 类型页逐项分隔与取色预览槽（#658/T07） | 类型页（两处共用内置和生效组件类型，别名勾选对应规范项）相邻可见项之间各一条分隔线（复用 `-separator` 形态，`itemSeparators` 通道，首尾无孤线、不进焦点序列——仅该两处子菜单）；每行 `-swatch` 预览槽 24×16px、圆角默认取菜单条目 4px 档（尊重探针透传的 `--callout-radius` 定制，不新设档位）、色底为正文同款双通道表达式（标准色渐变/三元组 bgc 互斥）、内嵌 12px 图标位走正文图标计算值（mask 通道或净化 SVG 注入态 currentColor）；「无 Callout」行引用呈现变体（引用底色 + 竖条 inset）、自定义行透明占位；颜色经隐藏探针（#app 内、双正文作用域祖先 + 文档样式身份）读计算值内联注入——菜单 DOM 零 `.callout` 类名，不冒充正文上下文 | [callout.md](blocks-and-media.md) §7「逐行颜色与分隔线」；styleContract context-menu 条目；`calloutMenu` 浏览器套件 |
+| 悬停提示（tooltip） | 两 webview 共享 `tooltipCard.css`；`--vsidian-tooltip-*` 公开变量（radius 6px、出现延迟等）；悬停词唯一承载 `data-tooltip` | [tooltip.md](editor-chrome.md)；styleContract tooltip 类目 |
 | 脚注编号、预览和联想 | 双视图编号为 4px 圆角小上标，取正文链接色和同色浅底。回链逐次可聚焦。脚注预览复用 6px 提示卡与 `data-tooltip`，保留行内排版，不装载媒体；输入候选复用联想浮层档（6px、widget 阴影、9500），不夺编辑焦点。 | [脚注](../features.md#脚注) |
-| 双链联想浮层 | 圆角 6px、widget-shadow、widget 变量族、z-index 9500（编辑中瞬态层） | [wikilink-completion.md](wikilink-completion.md) |
+| 双链联想浮层 | 圆角 6px、widget-shadow、widget 变量族、z-index 9500（编辑中瞬态层） | [wikilink-completion.md](vault-index-backlinks.md) |
 | 标准输入联想列表 | 联想浮层档（6px、widget 阴影、9500），列表内滚动；候选行 4px 圆角，图标、主副标题和徽章分列，命中段加粗并加下划线。高亮取列表焦点色并同步 `aria-selected`，分组和状态行不参与选择。 | [input-suggestions.md](input-suggestions.md) §5；浏览器 `addonSuggestions` 与宿主 `paint.suggestions` |
 | Callout 类型联想 | 标准列表内使用 30px、6px 圆角的同色浅底图标槽，图标按正文取样。规范标识在上，中文名在下，无中文名则不留空行。主动唤起时「当前」项滚入视野，`aria-current` 不代替键盘高亮。 | [input-suggestions.md](input-suggestions.md) §7.2；浏览器 `calloutSuggestions` |
 | 联想查询状态 | 同一列表顶部以弱化文字显示加载、部分就绪、无结果或读取失败状态；`role=status` 不作选项。部分就绪时其下的真实选项可选择，刷新按身份保留用户高亮。 | [input-suggestions.md](input-suggestions.md) §5.1；浏览器 `suggestionStages` |
@@ -310,13 +310,13 @@ aside（合并模式侧区）
 | 联想分栏与网格（实验） | 复用平台控件和候选焦点色，分栏间距 8px，网格槽距 4px。搜索在上、分类与网格独立滚动，预览可收起；空间不足时按控件顺序纵向排列、自动减列，方向键跟随实际列数。 | [input-suggestions.md](input-suggestions.md) §5.2；浏览器 `addonSuggestionLayout`、宿主 `paint.suggestions.gridColumns` |
 | 联想自绘（实验） | 沿用原浮层的锚点、圆角、主题与层级，只将一个槽或整个内部交给隔离容器。槽内可滚动，焦点环取焦点色。自绘样例色块圆角 4px、按钮圆角 6px，以色名和色值辅助辨识。 | [输入联想](input-suggestions.md) §5.2；浏览器 `addonSuggestionLayout`、宿主 `paint.suggestions.customSlot` |
 | 联想正文临时预览 | 字段后显示单行装饰，保留输入与光标。文字用编辑器虚影文字色，回退说明色，以 ↵ 标出换行，超长省略；Callout 类型沿用正文图标与类型色，底色 10%，圆角沿用徽章 4px 档。不增加浮层或焦点。 | [input-suggestions.md](input-suggestions.md) §5.3；浏览器 `addonSuggestions` 与宿主 `paint.suggestions.preview` |
-| frontmatter Popover | 圆角 10px、阴影 §1.3（.18 透明度档）、z-index 9000 | [frontmatter-table.md](frontmatter-table.md)；公开契约 frontmatter 类目 |
-| 富文本粘贴对话框 | 模态对话框、圆角 8px、editorWidget 变量族、z-index 10000 | [rich-text-paste.md](rich-text-paste.md) |
+| frontmatter Popover | 圆角 10px、阴影 §1.3（.18 透明度档）、z-index 9000 | [frontmatter-table.md](blocks-and-media.md)；公开契约 frontmatter 类目 |
+| 富文本粘贴对话框 | 模态对话框、圆角 8px、editorWidget 变量族、z-index 10000 | [rich-text-paste.md](editing-and-input.md) |
 | 设置页页内菜单（快捷键「更多操作」） | 局部绝对定位、圆角 8px、阴影 §1.3、z-index 6（页内局部小值） | `settingsPage.css` 快捷键菜单段 |
 | 查找面板 | 绝对定位右上、圆角 4px、widget 变量族、z-index 40 | `main.css` 查找面板段；chromeContract 探针与 `findPanel` 浏览器用例 |
 | 悬停弹窗（hover-popup） | 480px 宽、圆角 8px、阴影 §1.3、z-index 9000 | [hover-preview-embed.md](hover-preview-embed.md) |
 | 网页摘要卡片 | 沿用悬停弹窗外壳；顶栏左侧为 16px 站点图标与域名，悬停或键盘聚焦时用统一提示显示被预览链接的完整地址。右侧保留「打开」，不显示文档编辑按钮。滚动区为可选的 3:1 通栏封面、前景色半粗标题和说明色摘要；无图不留空位 | [hover-preview-embed.md](hover-preview-embed.md)「外链形态、网络与退回」；`webLinkCard` 浏览器套件 |
-| 模态（图片/图表弹窗） | 全屏 overlay z-10000 + 背板 `blur(16px) saturate(150%)` 55% 黑 | [image-popup.md](image-popup.md)、[graphic-code-block-interaction.md](graphic-code-block-interaction.md) |
+| 模态（图片/图表弹窗） | 全屏 overlay z-10000 + 背板 `blur(16px) saturate(150%)` 55% 黑 | [image-popup.md](blocks-and-media.md)、[graphic-code-block-interaction.md](blocks-and-media.md) |
 | 越界图片授权（#794、#795） | 沿用图片相框 8px 圆角与主题边线。文件名、13px 说明、6px 圆角的主按钮「允许访问」与次按钮「管理权限」随宽度折行。窄窗内嵌 Live 有提示时收紧横向留白，撤销时解除贴图宽度。允许访问和扩大来源由宿主确认 | [来源与权限](addon-rendering-services.md#42-授权交互与存储)；`paint.imageAccess` |
 | toast（轻提示） | `--vsidian-toast-*` 公开变量（radius 8px、明暗两套阴影）。#474 形态演进（两 webview 通用）：气泡顶部倒计时条（深色左端锚定、右端向左收缩，悬停/聚焦暂停；2026-10-15 方向修正）+ 气泡内撤销按钮（次级按钮 6px 档）；pointer-events 仅对带撤销按钮的气泡放开（` :has(action)` 限定，无按钮气泡保持穿透） | toast.css 头注；styleContract toast 类目 |
 
@@ -334,15 +334,15 @@ T05（#544）组件引用请求复用悬停弹窗模式：位置由有效触发�
 
 **淡显源码副本（#743）**：隐身 HTML 片段（渲染后没有任何可见输出，如空锚点）在原位显示的只读源码（`.vsidian-html-faded-source`，纯文本 code 元素）：编辑器字体、`white-space: pre-wrap` 保留缩进并随可读行宽折行；弱化档取与显形的 `>` 语法标记 `.vsidian-syntax-mark` 相同的 opacity 0.55（随正文前景自动适配明暗主题，不新增档位）；块级宿主内块级呈现、行内宿主内随正文流；无悬停态、无底色边框。副本不归点击保护，点击与编辑按钮同源（选中完整源码并显形）。绘制层由 `htmlFadedSource` 浏览器套件（计算透明度、字体、white-space）与宿主 `paint.html.faded` 探针断言覆盖。
 
-**图片相框与图上按钮组**：已加载图片以 8px 圆角、细边线和贴边小阴影区分图面与页面；悬停时右上角由一个 8px 圆角阴影底座承载操作（按钮 40×32px、图标 20px，按钮之间不分底色，悬停单个按钮才着色）。图面空间不足时，紧凑底座贴到图外（按钮 24×24px、图标 15px），避开拖动热区。Live 右下角使用圆弯折角手柄，图面不绘制光带。图形代码块与块级 HTML 仍沿用原按钮形态。见 [image-popup.md](image-popup.md)、[image-resize.md](image-resize.md)；绘制层由 `imagePopup`、`imageResize` 浏览器套件覆盖。
+**图片相框与图上按钮组**：已加载图片以 8px 圆角、细边线和贴边小阴影区分图面与页面；悬停时右上角由一个 8px 圆角阴影底座承载操作（按钮 40×32px、图标 20px，按钮之间不分底色，悬停单个按钮才着色）。图面空间不足时，紧凑底座贴到图外（按钮 24×24px、图标 15px），避开拖动热区。Live 右下角使用圆弯折角手柄，图面不绘制光带。图形代码块与块级 HTML 仍沿用原按钮形态。见 [image-popup.md](blocks-and-media.md)、[image-resize.md](blocks-and-media.md)；绘制层由 `imagePopup`、`imageResize` 浏览器套件覆盖。
 
-**阅读长代码卡片**：同一围栏只有首尾画横边和 6px 外圆角，两侧边线与底色跨片连续。展开的续片沿用 22px 按钮与底色，悬停或聚焦时在代码右侧显示。普通续片复用 24px 右侧留白；尾片工具列在够宽时横排，过窄时按钮换行，始终不挡文字或下一块。收起时保留头部。见 [代码块卡片规格](code-block-card.md#阅读视图)，外壳实绘和窄列文字命中由 `codeCardChrome` 覆盖。
+**阅读长代码卡片**：同一围栏只有首尾画横边和 6px 外圆角，两侧边线与底色跨片连续。展开的续片沿用 22px 按钮与底色，悬停或聚焦时在代码右侧显示。普通续片复用 24px 右侧留白；尾片工具列在够宽时横排，过窄时按钮换行，始终不挡文字或下一块。收起时保留头部。见 [代码块卡片规格](blocks-and-media.md)，外壳实绘和窄列文字命中由 `codeCardChrome` 覆盖。
 
 **列表与嵌套代码卡片**：沿用顶层代码卡片的外框、6px 圆角、头部按钮与配色，不新增主题档位。Live 侧按列表缩进视觉列数同步右移头部与卡片行（内部变量 `--vsidian-code-card-offset`，每列 `0.6em`、上限 `50%`），并隐藏代码行与编辑态围栏行前的列表容器空白；Reading 侧在列表/引用容器内动态包壳并设 `0.4em 0` 纵向间距，关闭卡片时还原为原生 `<pre>`。几何缩进、文字命中与 `view.state.paint.code` 探针由 `codeCardChrome` 覆盖。
 
 **代码卡片折行钮**：沿用 22px 头部按钮槽，开关两态均使用 `--vscode-editor-foreground`，与复制钮同色；开启态用 `--vscode-toolbar-activeBackground` 标记已选中。悬停和键盘聚焦显隐沿用复制钮；`codeCardChrome` 验证字形色、底色和命中。
 
-**Markdown 代码块浅渲染**：引用行在代码底色上叠加主题引用底色，不加竖条、不挪动文字。行内代码与高亮沿用正文的 3px／2px 圆角，但不加内边距；标题沿用层级色和字重，不放大。标记保持源码字形，列表与链接不生成控件。规则及覆盖范围见[代码块卡片规格](code-block-card.md#markdown-围栏浅渲染)，`codeCardChrome` 检查主题变量、文字命中和引用行像素。
+**Markdown 代码块浅渲染**：引用行在代码底色上叠加主题引用底色，不加竖条、不挪动文字。行内代码与高亮沿用正文的 3px／2px 圆角，但不加内边距；标题沿用层级色和字重，不放大。标记保持源码字形，列表与链接不生成控件。规则及覆盖范围见[代码块卡片规格](blocks-and-media.md)，`codeCardChrome` 检查主题变量、文字命中和引用行像素。
 
 **正文列表圆点**：Live 用 `.vsidian-list-line.vsidian-list-bullet::before` 在原标记列绘制，沿用行号主题色与实心／空心／方块字形，不叠加深度边距。源码空白单独占位，样式片段更换伪元素字形时不会改变缩进。Live 与 Reading 均将比父项标记右移两格的列表标记识别为子项，不按父项编号或任务标记的宽度计算。空项也画圆点；选中或进入前缀时显露源码。Reading 用原生列表标记按层级对齐。`tabIndent` 比较默认和自定义圆点与源码墨迹，宿主通过 `view.state.paint.liveListMarker` 检查空项和显形态。
 
@@ -371,7 +371,7 @@ T05（#544）组件引用请求复用悬停弹窗模式：位置由有效触发�
 - 文件树和「打开的编辑器」的行尾按钮隐藏时不占宽、不拦截点击；显示时仅该行让出 22px。无状态标记的长文件名常态距左栏右缘 10px，列表溢出时为 16px。滚条 9px 热区紧邻外侧 3px 拖宽边，滑块靠拖宽边一侧对齐，淡入淡出不改变行宽。两个列表都无需滚动时恢复 6px 拖宽边。
 - 宿主按工作区记忆开合，按编辑器组同步文件标签；已显示的标签在目录加载时也能操作，换组后旧条目不能操作新组的同名标签。目录按展开层级读取，切换到工作区笔记时展开并滚动到当前文件。不列出 `.git` 和符号链接条目。工作区根及其父目录仍可新建内容，但不可改名或移入回收站；复核同时保护用本机文件系统链接挂载的根及其真实父目录。「移到回收站」只用于本机扩展宿主的内建 `file` 文件系统。远端文件仍可打开，可写时可新建和改名；不显示回收站，也不退回永久删除。文件栏选择器为内部实现；右栏保留原有类名与变量。
 - 文件条目 Ctrl 悬停复用引用预览浮窗。能容纳卡片时从左栏右边缘向外放置，留出相邻的文件和管理按钮；窄窗口沿用原卡片上下避让。只读态隐藏编辑操作，不另设一套浮层样式。
-- 文件树右键菜单沿用正文统一菜单的 5px 圆角、分组线、主题色和贴点定位。条目在菜单期间不切换选中态，回收站项沿用危险操作色；同一行的「…」仍打开宿主管理选单。细则见 [文件树条目](context-menu.md#左侧文件树条目)。
+- 文件树右键菜单沿用正文统一菜单的 5px 圆角、分组线、主题色和贴点定位。条目在菜单期间不切换选中态，回收站项沿用危险操作色；同一行的「…」仍打开宿主管理选单。细则见 [文件树条目](editor-chrome.md)。
 - 文件树与「打开的编辑器」的 16px 槽共用 [VSCode Great Icons](https://github.com/EmmanuelBeziat/vscode-great-icons) 2.1.125（MIT，随包保留许可）。图标直接显示在行底色上，不加底板、边框、圆角裁切或阴影，即使 CSS 片段为图片设置了相框也一样。首次打开文件栏时按需加载，文件名优先于最长复合后缀，再回退通用文件。补充 `.excalidraw.md`、`.canvas`、`.base`；根目录与普通目录区分开合。工具栏与箭头仍为线框图标。更新资源用 `node scripts/importGreatIcons.mjs <解包目录>`。
 - Git 状态共用内置 Git 扩展的仓库快照，独立于行级装订线。文件名和辅助路径使用 `--vscode-gitDecoration-*`，当前行优先选中色，不给图标染色。工作区根标题用普通前景色，不带 Git 标记。文件行尾为 11px 字母或冲突感叹号；子目录以圆点汇总后代，冲突优先于修改，修改优先于新增，删除和忽略不向上传递。悬停及聚焦时状态向左让出行尾按钮位置。无 Git 时不画标记。
 - 可改名的文件和文件夹均可拖动。目录及工作区根使用 VS Code 的落点背景色 `--vscode-list-dropBackground`。拒绝移入自身、子目录或原父目录，工作区根及其祖先不能成为拖拽源。宿主复核两个快照 ID、文件类型、链接与根目录保护，整棵子树只提交一次原生重命名，不覆盖同名项。成功后展开落点、迁移子树展开状态，并按[目录移动规则](vault-index-backlinks.md#引用自动更新)更新引用。
@@ -380,7 +380,7 @@ T05（#544）组件引用请求复用悬停弹窗模式：位置由有效触发�
 
 #### 源代码管理页
 
-- [源代码管理](source-control.md)的「更改」「图表」为两个同级栏目，标题高 28px，使用区域悬浮滚条与横向分隔条。滚条与文件页共用 9px 热区和独立的 3px 拖宽边。文件行复用文件页的图标、Git 配色与 22px 行尾操作；选区数量与分组总数同处一个徽章。
+- [源代码管理](editor-chrome.md)的「更改」「图表」为两个同级栏目，标题高 28px，使用区域悬浮滚条与横向分隔条。滚条与文件页共用 9px 热区和独立的 3px 拖宽边。文件行复用文件页的图标、Git 配色与 22px 行尾操作；选区数量与分组总数同处一个徽章。
 - 各仓库以多行消息框和主题色分段提交按钮为主操作。并发草稿在消息框下并列列出原文和「保留这份」操作，使用警告色左边线；选择前禁用提交。图表标题行的仓库、分支均为按钮，点击后调用原生 Quick Pick；窄栏优先收短文字，保留图标和可访问名称。
 - 提交图在 24px 行盒中绘制 SVG，当前提交用空心圆，其他合并提交用带圆心的圆环。本地和远程分别取 `scmGraph.historyItemRefColor` 和 `historyItemRemoteRefColor`，新支线依次取 `scmGraph.foreground1…5`，旧宿主回退主题图表色。方向箭头只在连续传入或传出段的首行显示。未推送段与上游断开，远程节点配同色云图标徽章（11px 字号、999px 圆角）。
 - 空提交框高 28px，提示文字与输入面占同一个网格，使用占位文字色和单行省略，不占用鼠标命中区域。草稿随栏宽自动折行和调高，最高 108px，超出后纵向滚动。
@@ -397,7 +397,7 @@ T05（#544）组件引用请求复用悬停弹窗模式：位置由有效触发�
 - 右侧 9px 竖轨保留挂载，按 §1.7 跟随正文区域隐显，沿用滚动条主题色，滑块采用既有 `999px` pill 档位形成上下圆角，聚焦环向内；上下各有 12px 高三角箭头按钮（主题滚条色、边界降低透明度、原生 button 键盘语义与统一 `data-tooltip`）。地图关闭或窄窗时保留 9px 滚条，主正文竖条始终让位，嵌套滚条与横条保持独立。地图背景与边线分别由 `--vsidian-minimap-background`、`--vsidian-minimap-border` 承载，左边线不占画布。调宽时字形宽高一起缩放，视口滑块跟随地图行距，不改变右竖轨的滚动比例。标题缩略墨迹同正文标题色，其他墨迹与块底均由主题色混合。
 - 强制颜色下，滚条轨道和箭头底色使用系统 `Canvas`，滑块和箭头使用 `CanvasText`。悬停、拖动和键盘焦点使用 `Highlight`，禁用态使用 `GrayText`。
 - 富块在原地图 Canvas 内绘制正文 DOM 快照，无新增卡片档位和交互控件。按正文比例占高，沿用主题、1:1 调宽和折叠语义；查找及光标边条画在快照上层。
-- `minimap` 浏览器套件核对真实 Canvas 墨迹、明暗色差、查找与光标记号、滑块显隐和悬停计算色，并在按住分隔条调宽时对比单行墨迹的宽高与视口滑块高度。宿主同一呈现经 `view.state.paint.minimap` 采样。行为见[预览地图](minimap.md)。
+- `minimap` 浏览器套件核对真实 Canvas 墨迹、明暗色差、查找与光标记号、滑块显隐和悬停计算色，并在按住分隔条调宽时对比单行墨迹的宽高与视口滑块高度。宿主同一呈现经 `view.state.paint.minimap` 采样。行为见[预览地图](editor-chrome.md)。
 
 ## 4. 新增 UI 三步接入清单
 

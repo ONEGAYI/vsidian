@@ -4,7 +4,7 @@
 
 ## 双链与路径解析
 
-规格见 [markdown-shortname-links.md](../specs/markdown-shortname-links.md)，决策见 [ADR-0002](../adr/0002-wikilink-on-demand-resolution.md) 与 [ADR-0018](../adr/0018-markdown-shortname-resolution.md)。
+规格见 [markdown-shortname-links.md](../specs/vault-index-backlinks.md)，决策见 [ADR-0002](../adr/0002-wikilink-on-demand-resolution.md) 与 [ADR-0018](../adr/0018-markdown-shortname-resolution.md)。
 
 - **双链（wikilink）**：采用 Obsidian `[[...]]` 语法的内部链接，支持笔记名、路径、显示文字与标题/块锚点；阅读模式单击跳转，实时预览 `Ctrl+单击` 跳转。
 - **短文件名引用**：不含目录的 Markdown 文件目标——先按来源文档相对路径解析，未命中时允许在来源所属工作区根内查找唯一同名 Markdown；根内多候选保持未解析并提示补路径。跳转、悬停、嵌入与引用索引采用同一规则。
@@ -13,7 +13,7 @@
 
 ## 双链输入联想
 
-规格见 [wikilink-completion.md](../specs/wikilink-completion.md)，决策见 [ADR-0013](../adr/0013-wikilink-completion-file-catalog.md) 与 [ADR-0014](../adr/0014-vscode-query-matching-for-wikilinks.md)。
+规格见 [wikilink-completion.md](../specs/vault-index-backlinks.md)，决策见 [ADR-0013](../adr/0013-wikilink-completion-file-catalog.md) 与 [ADR-0014](../adr/0014-vscode-query-matching-for-wikilinks.md)。
 
 - **双链输入联想**：新建双链围栏光标落入内部时打开候选；已有引用仅在光标位于目标区且发生输入/删除时二次触发（移动光标或编辑显示文字不触发）。支持文件、Markdown 标题与块候选阶段式确认。
 - **双链目标区**：`[[Aa|B]]` 中位于 `|` 之前的 `Aa`（承载路径与可选锚点）；`B` 为显示文字。二次联想以目标区光标左侧已输入部分检索，不自动使用光标右侧文字。
@@ -21,7 +21,7 @@
 
 ## 锚点、块链接与链接复制
 
-规格见 [anchor-navigation.md](../specs/anchor-navigation.md)。
+规格见 [anchor-navigation.md](../specs/vault-index-backlinks.md)。
 
 - **锚点**：链接目标 `#` 后的文内定位段，分标题引用（`#标题文字`）与块引用（`#^块id`）；省略笔记名的 `[[#标题]]` 指当前文档。仅对工作区文档目标接管，外部 URL 的 `#` 保持浏览器语义。避免与网页 URL fragment 直接混称。
 - **块与块 id**：块是被空行分隔的连续行组（段落、列表、引用块、表格、代码块、标题行各为一个块）；块 id 支持块后空一行独立行 `^id`（自动生成默认形态，6 位随机 id）与块末行尾 ` ^id` 双形态。代码内字面 `^id` 不作块标记。避免把「块」与「代码块」混称。
@@ -39,7 +39,7 @@
 
 ## 引用文档视图（预览与嵌入）
 
-规格见 [hover-preview-embed.md](../specs/hover-preview-embed.md) 与 [reference-view-group.md](../specs/reference-view-group.md)，架构见 [ADR-0009](../adr/0009-referenced-document-views.md)、[ADR-0010](../adr/0010-reference-edit-target-session.md)、[ADR-0011](../adr/0011-reference-full-document-navigation.md)。
+规格见 [hover-preview-embed.md](../specs/hover-preview-embed.md) 与 [reference-view-group.md](../specs/settings-and-i18n.md)，架构见 [ADR-0009](../adr/0009-referenced-document-views.md)、[ADR-0010](../adr/0010-reference-edit-target-session.md)、[ADR-0011](../adr/0011-reference-full-document-navigation.md)。
 
 - **引用文档视图 / 预览与嵌入**：在悬停浮窗或正文嵌入卡片（独占行、段落混排、列表/引用、表格格内及递归子引用）中呈现目标文档。「预览与嵌入」是界面与设置语境的统称（设置组开关仅管悬停触发，不改嵌入卡片常驻呈现），不是编辑模式。
 - **文件悬停预览**：在 Vsidian 文件侧栏对文件树或「已打开」条目按住 Ctrl 悬停，就地显示只读预览卡片而不打开文件标签。

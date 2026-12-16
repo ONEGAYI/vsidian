@@ -7,7 +7,16 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildSimTree } from '../addon-api/candidateFixture.mjs'
-import { extractLatestChangelog, inspectVsixEntries, mergeSoftWraps, parseUnzipListing, SIZE_LIMITS } from '../../scripts/release.mjs'
+import {
+  extractLatestChangelog,
+  inspectApiChangelogUnreleased,
+  inspectPrimaryChangelogUnreleasedHeader,
+  inspectVsixEntries,
+  mergeSoftWraps,
+  parseUnzipListing,
+  scanChangelogInternalJargon,
+  SIZE_LIMITS,
+} from '../../scripts/release.mjs'
 
 // KaTeX 字体条目（#59）：体积取 woff2 实际产物的代表值（最大 28KB）
 function katexFontEntries() {
@@ -126,7 +135,8 @@ function releaseFixture(t) {
   const report = file('out/test/addon-api-lifecycle-report.json')
   const { version } = JSON.parse(readFileSync(file('package.json'), 'utf8'))
   // 故意回填一个早于实际评估日的候选日志日期，不能作为复核时钟。
-  writeFileSync(file('CHANGELOG.md'), `# Changelog\n\n## ${version} - 2026-10-01\n\n- 隔离发布演示\n`)
+  writeFileSync(file('CHANGELOG-API.md'), '# API Changelog\n\n## Unreleased\n\n## 1.10.0 - 2026-10-01\n\n- 隔离 API 记录\n')
+  writeFileSync(file('CHANGELOG.md'), `# Changelog\n\n## Unreleased - 开发中\n\n## ${version} - 2026-10-01\n\n- 隔离发布演示\n`)
   writeFileSync(file('listing.txt'), makeEntries().map(e => `${e.size} 2026-10-01 00:00 ${e.name}`).join('\n'))
   writeFileSync(file('isolate.cjs'), `
     const fs = require('node:fs')
@@ -749,4 +759,44 @@ test('VSIX 检查：解压总体积与单文件双阈值（警告线与失败线
   const result = inspectVsixEntries(fail)
   assert.equal(result.ok, false)
   assert.ok(result.errors.some((e) => e.includes('上限')))
+})
+
+test('发布前 CHANGELOG 结构检查：顶部存在 Unreleased 段通过，缺失时阻断', () => {
+  const okMd = '# Changelog\n\n## Unreleased - 开发中\n\n## 1.22.2 - 2026-12-16\n\n- 更新'
+  assert.equal(inspectPrimaryChangelogUnreleasedHeader(okMd).ok, true)
+
+  const missingMd = '# Changelog\n\n## 1.22.2 - 2026-12-16\n\n- 更新'
+  const bad = inspectPrimaryChangelogUnreleasedHeader(missingMd)
+  assert.equal(bad.ok, false)
+  assert.match(bad.error, /Unreleased/)
+})
+
+test('发布前 API CHANGELOG 检查：Unreleased 为空或仅含注释通过，非空时阻断', () => {
+  const emptyApi = '# API Changelog\n\n## Unreleased - 开发中\n\n<!-- 暂无 -->\n\n## 1.10.0 - 2026-12-14\n\n- 新增接口'
+  assert.equal(inspectApiChangelogUnreleased(emptyApi).ok, true)
+
+  const pendingApi = '# API Changelog\n\n## Unreleased - 开发中\n\n- 新增 registerFoo 接口\n\n## 1.10.0 - 2026-12-14\n\n- 旧接口'
+  const blocked = inspectApiChangelogUnreleased(pendingApi)
+  assert.equal(blocked.ok, false)
+  assert.match(blocked.error, /未转正/)
+  assert.equal(blocked.entries.length, 1)
+
+  const noSection = '# API Changelog\n\n## 1.10.0 - 2026-12-14\n\n- 旧接口'
+  assert.equal(inspectApiChangelogUnreleased(noSection).ok, false)
+})
+
+test('发布前 CHANGELOG 内部黑话扫描：检出内部词汇与行号，用户可见表达零命中', () => {
+  const clean = '### 新增\n\n- 新增脚注跳转与悬停预览。\n- 修复表格滚动错位。'
+  assert.deepEqual(scanChangelogInternalJargon(clean), [])
+
+  const noisy = [
+    '### 修复',
+    '',
+    '- 修复扩展宿主同步链路问题，经用户裁决通过验收。',
+    '- 优化图表显示。',
+  ].join('\n')
+  const hits = scanChangelogInternalJargon(noisy)
+  assert.equal(hits.length, 1)
+  assert.equal(hits[0].line, 3)
+  assert.deepEqual(hits[0].terms, ['宿主', '链路', '验收', '裁决'])
 })

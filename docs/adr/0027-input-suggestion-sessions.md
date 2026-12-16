@@ -17,4 +17,4 @@
 
 ## 后果
 
-稳定面提供平台语义和常用控件，不把解析树、内部消息或编辑器控制器冻结为公开类型。任意嵌套布局、自绘、临时正文预览首版可用但先走实验入口，按 [ADR-0028](0028-addon-api-lifecycle.md) 跟踪。现有双链的专属语义继续以[双链规格](../specs/wikilink-completion.md)及 [ADR-0018](0018-markdown-shortname-resolution.md) 为准；注册一种新类型不需要接管联想或重写渲染。
+稳定面提供平台语义和常用控件，不把解析树、内部消息或编辑器控制器冻结为公开类型。任意嵌套布局、自绘、临时正文预览首版可用但先走实验入口，按 [ADR-0028](0028-addon-api-lifecycle.md) 跟踪。现有双链的专属语义继续以[双链规格](../specs/vault-index-backlinks.md)及 [ADR-0018](0018-markdown-shortname-resolution.md) 为准；注册一种新类型不需要接管联想或重写渲染。
