@@ -638,6 +638,7 @@ export function createAddonWiring(
     addonId: plan.addonId,
     generation: plan.generation,
     page: plan.page,
+    experimental: registry.declaredExperiments(plan.addonId),
     scriptUri: webview.asWebviewUri(vscode.Uri.file(plan.entryFsPath)).toString(),
     cssUris: plan.cssFsPaths.map((fsPath) => webview.asWebviewUri(vscode.Uri.file(fsPath)).toString()),
     ...(plan.resourceBaseFsPath !== null

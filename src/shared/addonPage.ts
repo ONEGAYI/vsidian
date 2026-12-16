@@ -243,6 +243,8 @@ export interface AddonLoadManifest {
   addonId: string
   generation: number
   page: AddonPageKind
+  /** 本代次经宿主兼容检查的已声明实验入口；缺省不启用新增实验。 */
+  experimental?: readonly string[]
   /** 入口脚本的本页地址（须在 localResourceRoots 许可面内，否则资源服务拒绝） */
   scriptUri: string
   /** 随装载注入的样式表地址（逐条独立装载，互不牵连） */
@@ -395,6 +397,10 @@ function isAddonLoadManifest(value: unknown): value is AddonLoadManifest {
   }
   if (value.cssUris !== undefined &&
     (!Array.isArray(value.cssUris) || !value.cssUris.every((uri) => typeof uri === 'string'))) {
+    return false
+  }
+  if (value.experimental !== undefined &&
+    (!Array.isArray(value.experimental) || !value.experimental.every((key) => typeof key === 'string'))) {
     return false
   }
   return value.resourceBase === undefined || typeof value.resourceBase === 'string'
