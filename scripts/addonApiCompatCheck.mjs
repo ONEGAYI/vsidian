@@ -472,11 +472,26 @@ function releaseProjection(r) {
 }
 
 /**
- * 台账历史不可改写：基线登记的版本记录（含策略公告、弃用及移除对象）在候选中
- * 被改写或删除均失败（release-history-mutated）；候选追加新版本允许
- * （新版本自身受清单自洽与弃用期限校验约束）。
+ * 转正版本在标签中冻结的是候选。只有锚定盘点已逐项核实目标标签、VSIX 和
+ * 正式发行时间时，才能把这个未发行版本落账；既有发行和历史候选不走此路径。
  */
-export function compareReleases(baselineReleases, candidateReleases, ctx) {
+function canRecordPromotion(before, after, latest, experiments) {
+  if (before.status !== 'candidate' || before.releasedAt !== undefined || after.status !== 'released' ||
+      !validDay(after.releasedAt) || (latest && (compareSemver(before.version, latest.version) <= 0 ||
+        after.releasedAt < latest.releasedAt))) return false
+  const plans = experiments.filter(item => item.decisions.some(d => d.kind === 'promote' && d.targetVersion === before.version))
+  if (!plans.length || !plans.every(item => item.stableRelease?.version === before.version &&
+      item.stableRelease.releasedAt === after.releasedAt && item.deliveryReceipt?.publishedAt.slice(0, 10) === after.releasedAt)) {
+    return false
+  }
+  // 首次公告只允许登记在正式发行记录；仍由清单校验约束其唯一性。
+  const issued = { ...before, status: 'released', releasedAt: after.releasedAt }
+  if (after.removalPolicy === '5-days') issued.removalPolicy = after.removalPolicy
+  return releaseProjection(issued) === releaseProjection(after)
+}
+
+/** 除核实转正候选首次发行外，台账只允许追加，不允许改写任何历史发行。 */
+export function compareReleases(baselineReleases, candidateReleases, ctx, experiments = []) {
   const failures = []
   const byVer = new Map(candidateReleases.map((r) => [r.version, r]))
   const versions = new Set(baselineReleases.map(r => r.version))
@@ -493,7 +508,7 @@ export function compareReleases(baselineReleases, candidateReleases, ctx) {
       failures.push(fail(ctx, 'release-history-mutated', `基线登记的台账版本在候选中消失：${b.version}`, null, `删除已登记版本记录 = 重写 API 历史基线：${releaseProjection(b)}`))
       continue
     }
-    if (releaseProjection(b) !== releaseProjection(c)) {
+    if (releaseProjection(b) !== releaseProjection(c) && !canRecordPromotion(b, c, latest, experiments)) {
       failures.push(fail(ctx, 'release-history-mutated', `台账版本 ${b.version} 的记录被改写（状态 / 日期 / 实验清单 / 弃用与移除）`, null, `基线固化：${releaseProjection(b)}；候选：${releaseProjection(c)}——改日期或状态不能伪造发行历史`))
     }
   }
@@ -713,7 +728,7 @@ function today() {
 }
 
 const CATALOG_CHECKS = [
-  'catalog-selfcheck', 'entry-comparison', 'release-history', 'experimental-registration', 'removal-deadlines',
+  'catalog-selfcheck', 'entry-comparison', 'experimental-registration', 'release-history', 'removal-deadlines',
   'signatures', 'verification-files', 'api-version-binding', 'reference-freshness',
 ]
 export const ADDON_RELEASE_CHECKS = ['baseline-verification', 'candidate-catalog', ...CATALOG_CHECKS, 'guard-manifest']
@@ -724,8 +739,8 @@ export const ADDON_RELEASE_CHECKS = ['baseline-verification', 'candidate-catalog
  * CI 可指向受保护来源）、now（期限校验时点）、reportPath（JSON 报告路径）。
  * releaseCandidate：查询 / 发布传入本体版本；同一轮复验基线，向调用者返回按 now 评估的入口。
  * 普通契约检查仍由单独步骤先复验基线，不按日历判定实验到期。
- * 分项：catalog-selfcheck（T13 自洽）→ entry-comparison → release-history →
- * experimental-registration → removal-deadlines → signatures → verification-files → api-version-binding →
+ * 分项：catalog-selfcheck（T13 自洽）→ entry-comparison → experimental-registration →
+ * release-history → removal-deadlines → signatures → verification-files → api-version-binding →
  * reference-freshness → guard-manifest。候选加载失败时依赖分项不执行但
  * 显式记 fail（不隐藏检查；ok 恒 false）。
  */
@@ -788,10 +803,6 @@ export async function runAddonApiCompatCheck(opts = {}) {
         .map((p) => fail(ctx, 'catalog-selfcheck', p, null, '清单自洽校验（T13 validateAddonApiCatalog）在门禁链内失败——含台账诚实性（候选不带日期 / 已发布必有日期）')),
     )
     await mark('entry-comparison', () => compareEntries(baseline.entries, candidate.ADDON_API_ENTRIES, ctx))
-    await mark('release-history', () => [
-      ...compareReleases(baseline.releases, candidate.ADDON_API_RELEASES, ctx),
-      ...checkLegacyNotices(baseline, candidate.ADDON_API_LEGACY_DEPRECATIONS, ctx),
-    ])
     await mark('experimental-registration', async () => {
       const inventory = await inspectAnchoredLifecycle({
         baseline, root, catalog: candidate, gitAccess: opts.gitAccess,
@@ -800,6 +811,10 @@ export async function runAddonApiCompatCheck(opts = {}) {
       experiments = inventory.items
       return inventory.failures.map((f) => fail(ctx, f.code, f.message, { id: f.entry }, f.evidence))
     })
+    await mark('release-history', () => [
+      ...compareReleases(baseline.releases, candidate.ADDON_API_RELEASES, ctx, experiments),
+      ...checkLegacyNotices(baseline, candidate.ADDON_API_LEGACY_DEPRECATIONS, ctx),
+    ])
     await mark('removal-deadlines', () => validateRemovalDeadlines(candidate.ADDON_API_RELEASES, now, ctx, candidate.ADDON_API_LEGACY_DEPRECATIONS))
     let signatures = new Map()
     await mark('signatures', async () => {

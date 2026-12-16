@@ -104,7 +104,9 @@
 
 执行 `npm run check:addonlifecycle`，看对应项的 `pendingDelivery`、`blocked` 和 `nextAction`。目标本体版本之前仍须同时保留宿主兼容表、SDK 声明和实际装配；仅登记未来转正或退役决定不能提前撤下。到达目标且准备齐备时允许本次发布；未发出就重试同一候选，不登记失败上传的回执。换到后续本体版本（包括仅升补丁）或越过目标稳定 API 版本时，必须先核实原交付，不能用追加延期跳过它。
 
-正式发出后，按[首次盘点与复验](#首次盘点与复验)核实 Release 和关联 VSIX，向 `test/addon-api/release-evidence.json` 追加对应本体回执。转正时另记 `stableApi.version`（产物中稳定 API 版本）和 `stableApi.properties`（产物中核实的 SDK 顶层属性名数组）；确认 API 发行台账的正式版本和实际发布日期与回执一致。退役时提供完整的 `experimental` 观测表，不能只从盘点删除一行。不要回写以前的实验兼容清单。
+**转正时分两次登记**。发布提交先按目标稳定版本升版，追加 `status: 'candidate'`，不填 `releasedAt` 或策略生效标记，按此提交重锚。打标签、排队或上传失败不改变状态。没有回执时预填 `released` 会拦截发布。
+
+正式发出后，按[首次盘点与复验](#首次盘点与复验)核实 Release 和关联 VSIX，向 `test/addon-api/release-evidence.json` 追加对应本体回执。转正时另记 `stableApi.version`（产物中稳定 API 版本）和 `stableApi.properties`（产物中核实的 SDK 顶层属性名数组）；在同笔变更中将对应候选改为 `released`，`releasedAt` 取回执 `publishedAt` 的 UTC 日期，不沿用日志或排队日期。例如 16 日打标、17 日重试成功，就登记 17 日。若同时首次公告 5 天规则，随正式记录登记。先对候选基线执行生成和兼容检查，成功后以落账提交重新锚定，保留原标签。退役时提供完整的 `experimental` 观测表，不能只从盘点删除一行。不要回写以前的实验兼容清单。
 
 [交付判定](../../scripts/addonApiLifecycle.mjs)按目标本体版本关联回执。查询和兼容检查复验目标标签的清单、原决定、宿主版本、公开声明与装配；标签清单中的三张表和决定须保留可静态核对的字面记录，不执行历史代码。通过后报告给出 `deliveryReceipt`，转正另给 `stableRelease`。生成参考只展示确定的仓库事实，转正后仍在用的实验兼容入口继续显示运行时可用。
 

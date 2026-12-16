@@ -1144,7 +1144,7 @@ function deliveryTree(t, decision) {
   }
   function preparePromotion() {
     replace(identityPath, "ADDON_API_VERSION = '1.10.0'", "ADDON_API_VERSION = '1.11.0'")
-    replace(catalogPath, "version: '1.10.0',", `version: '1.11.0', status: 'released', releasedAt: '2027-02-01', experimental: [], summary: 'fixture' }, { version: '1.10.0',`)
+    replace(catalogPath, "version: '1.10.0',", `version: '1.11.0', status: 'candidate', experimental: [], summary: 'fixture' }, { version: '1.10.0',`)
     replace(catalogPath, "id: 'syntax-experimental',", `id: 'syntax-stable', layer: 'stable-candidate',
       group: 'page-sdk', endpoints: ['editor-page'], verification: ['test/unit/addonSyntaxApi.test.ts'],
       signatures: [{ module: 'src/shared/addonSyntaxApi.ts', symbols: ['AddonSyntaxFacet'] }] }, { id: 'syntax-experimental',`)
@@ -1192,6 +1192,10 @@ function deliveryTree(t, decision) {
       const shipment = { ...receipt, ...overrides }
       writeSimText(root, deliveryEvidence, JSON.stringify([...previous, shipment]))
       if (shipment.asset.state === 'uploaded') {
+        if (decision.kind === 'promote') {
+          writeSimText(root, catalogPath, readSimText(root, catalogPath).replace(
+            "version: '1.11.0', status: 'candidate'", `version: '1.11.0', status: 'released', releasedAt: '${shipment.publishedAt.slice(0, 10)}'`))
+        }
         // 仅在隔离的回执树中补记新入口首发，原标签和历史回执不变。
         writeSimText(root, catalogPath, readSimText(root, catalogPath).replaceAll(
           /firstShipment:\s*\{\s*kind:\s*'pending'\s*\}/g, "firstShipment: { kind: 'published', version: '2.0.0' }"))
@@ -1284,6 +1288,85 @@ test('转正交付：目标未到只跟踪；目标到达要有版本绑定、�
   assert.equal((await inspect()).item.blocked, true)
 })
 
+test('转正交付：无回执的目标版本不得预填正式日期', async t => {
+  const { inspect, preparePromotion, replace } = deliveryTree(t, promotion)
+  preparePromotion()
+  replace(catalogPath, "version: '1.11.0', status: 'candidate'", "version: '1.11.0', status: 'released', releasedAt: '2027-02-01'")
+  const { item } = await inspect()
+  assert.equal(item.blocked, true)
+  assert.match(item.nextAction, /candidate/)
+})
+
+test('转正交付：五项同标签跨 UTC 日重试，实际回执只允许落账一次，补丁可发', async t => {
+  const root = buildSimTree({
+    parent: path.join(REPO_ROOT, 'out/test'),
+    extra: ['scripts/addonApiLifecycle.mjs', 'scripts/styleContractCheck.mjs'],
+  })
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeSimText(root, 'package.json', JSON.stringify({ version: '1.23.0' }))
+  const pending = "version: '1.11.0', status: 'candidate'"
+  const text = readSimText(root, catalogPath).trimEnd()
+  const candidate = text.slice(0, -1) + `  { ${pending}, experimental: [], summary: '五项转正' },\n]\n`
+  writeSimText(root, catalogPath, candidate)
+  writeSimText(root, identityPath, readSimText(root, identityPath).replace("ADDON_API_VERSION = '1.10.0'", "ADDON_API_VERSION = '1.11.0'"))
+  const files = [...Object.keys(BASELINE.declarations), deliveryEvidence, identityPath, sdkPath, hostPath]
+  const { dir, sha } = initFixtureRepo(candidate, {
+    ...Object.fromEntries(files.map(file => [file, readSimText(root, file)])),
+    'package.json': readSimText(root, 'package.json'),
+  })
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  execFileSync('git', ['tag', 'fixture/v1.23.0'], { cwd: dir })
+  const local = realGitAccess(dir)
+  const history = realGitAccess(REPO_ROOT)
+  const gitAccess = {
+    packageCommitsSince: () => [sha],
+    resolveCommit: ref => ref === 'refs/tags/v1.23.0' ? local.resolveCommit('refs/tags/fixture/v1.23.0')
+      : ref === sha ? local.resolveCommit(ref) : history.resolveCommit(ref),
+    showCommitFile: (ref, file) => (ref === sha ? local : history).showCommitFile(ref, file),
+  }
+  const baseline = await emitAddonApiBaseline({ anchorRef: sha, gitAccess })
+  const baselinePath = path.join(root, 'baseline.json')
+  writeFileSync(baselinePath, JSON.stringify(baseline))
+  const generate = () => execFileSync(process.execPath, [path.join(root, 'scripts/genAddonApiRef.mjs')], { cwd: root })
+  const check = (candidateVersion, now) => runAddonApiLifecycleCheck({ root, baselinePath, gitAccess, candidateVersion, now })
+  generate()
+  for (const now of ['2026-12-16', '2026-12-17']) {
+    const retry = await check('1.23.0', now)
+    assert.equal(retry.releaseAllowed, true, JSON.stringify(retry.failures))
+    assert.equal(retry.items.find(row => row.entry === 'syntax').stableRelease, null)
+  }
+  const properties = ['cm6', 'headingFold', 'viewIdentity', 'syntax', 'hostSettings']
+  const receipt = {
+    tagName: 'v1.23.0', commit: sha, databaseId: 123, publishedAt: '2026-12-17T00:00:01Z', isDraft: false, isPrerelease: false,
+    asset: { name: 'vsidian-1.23.0.vsix', state: 'uploaded', size: 1024, id: 456 },
+    experimental: Object.fromEntries(experiments.map(({ entry, version }) => [entry, version])),
+    stableApi: { version: '1.11.0', properties },
+  }
+  const previous = JSON.parse(readSimText(root, deliveryEvidence))
+  writeSimText(root, deliveryEvidence, JSON.stringify([...previous, receipt]))
+  writeSimText(root, catalogPath, candidate
+    .replace(pending, "version: '1.11.0', status: 'released', releasedAt: '2026-12-17', removalPolicy: '5-days'")
+    .replaceAll("firstShipment: { kind: 'pending' }", "firstShipment: { kind: 'published', version: '1.23.0' }"))
+  generate()
+  writeSimText(root, 'package.json', JSON.stringify({ version: '1.23.1' }))
+  const patch = await check('1.23.1', '2026-12-18')
+  assert.equal(patch.releaseAllowed, true, JSON.stringify(patch.failures))
+  for (const entry of properties) {
+    assert.equal(patch.items.find(row => row.entry === entry).stableRelease.releasedAt, '2026-12-17')
+  }
+  const released = (await loadCandidateCatalog(root)).ADDON_API_RELEASES
+  const altered = structuredClone(released)
+  altered.at(-1).releasedAt = '2026-12-16'
+  const refused = (before, after, items) => assert.ok(compareReleases(before, after, CTX, items)
+    .some(f => f.code === 'release-history-mutated'))
+  refused(baseline.releases, released, []) // 没有回执
+  refused(baseline.releases, altered, patch.items) // 与 UTC 回执不符
+  refused(released, altered, patch.items) // 已发行的日期不可改写
+  altered.at(-1).releasedAt = '2026-12-17'
+  altered.at(-1).removals = ['views-editor']
+  refused(baseline.releases, altered, patch.items) // 不能夹带其他变更
+})
+
 test('转正交付：目标候选和打标构建不结案，上传失败可同版重试，缺回执不能换版', async t => {
   const { root, inspect, preparePromotion, tag } = deliveryTree(t, promotion)
   preparePromotion()
@@ -1325,9 +1408,11 @@ test('转正交付：当前树事后补出的稳定面不能代替标签里的�
 test('转正交付：不得借用决定前已发行的 API，后补类型也不能掩盖发布标签缺声明', async t => {
   const { inspect, preparePromotion, tag, replace } = deliveryTree(t, promotion)
   preparePromotion()
-  replace(catalogPath, "releasedAt: '2027-02-01'", "releasedAt: '2026-11-01'")
+  const unissued = "version: '1.11.0', status: 'candidate'"
+  const issued = "version: '1.11.0', status: 'released', releasedAt: '2026-11-01'"
+  replace(catalogPath, unissued, issued)
   assert.equal((await inspect()).item.blocked, true)
-  replace(catalogPath, "releasedAt: '2026-11-01'", "releasedAt: '2027-02-01'")
+  replace(catalogPath, issued, unissued)
   const module = 'src/shared/addonSyntaxApi.ts'
   replace(module, 'export interface AddonSyntaxFacet', 'export interface AbsentSyntaxFacet')
   const { gitAccess, publish } = tag()

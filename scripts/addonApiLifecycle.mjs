@@ -414,6 +414,10 @@ export function evaluateExperimentDelivery(context) {
   }
   if (!promote && !withdrawn) return waiting(true, '仍提供实验入口', '撤下宿主承诺、SDK 声明和装配')
   const delivery = issued.get(target)
+  if (!delivery && promote && release.status === 'released') {
+    problem(`${label} 未核实正式 Release 和 VSIX，不能预填发行日期`, CATALOG)
+    return waiting(true, '转正版本缺正式回执', '发布前登记为 candidate，不填 releasedAt；已发出则补核原版本回执')
+  }
   if (!delivery) {
     const overdue = hostOrder > 0 || apiOrder > 0
     return waiting(overdue, overdue ? '已越过目标但缺正式发行证据' : '目标候选已就绪',

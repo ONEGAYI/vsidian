@@ -48,7 +48,7 @@ Vsidian 对外暴露两套高风险公开契约——**编辑器公开样式契�
 1. 将功能实现、测试、公开消费样例（`test/addonApi/publicApiConsumer.ts`）、目录与生成参考（`npm run gen:addonapi`）先提交为独立 commit（确保是分支可达祖先），并记录重锚前的预期失败输出。
 2. 执行 `node scripts/checkAddonApiCompat.mjs --emit-baseline --anchor <commit-sha>` 重新发射 `test/addon-api/baseline-bootstrap-1.json`。
 3. 运行 `npm run check:addonapi:baseline && npm run check:addoncompat` 确认全绿，单独或随同说明提交基线，并在提交正文/PR 说明重锚理由、允许演进范围与既有接口零删减事实；**严禁为通过检查而修改检查器、加豁免或伪造 API 发行状态**。
-4. 正式 API 版本发行时，人工更新台账 `status: 'released'` 与发布日期并升 `ADDON_API_VERSION` 后按同样流程重锚（或打 tag 后使用 `--mode release --api-version <semver>`）。
+4. 普通发行追加 `released` 记录与发布日期，同步升 `ADDON_API_VERSION` 后按同样流程重锚。含[实验接口转正](addon-api-lifecycle.md#54-交付判定与回执登记g03-864)时，先升版本、以无日期的 `candidate` 重锚，正式发行后再落账。兼容门禁仅在逐项核对目标标签、稳定属性、正式 Release 与 VSIX 后，允许新候选一次性转为 `released` 并登记实际 UTC 日和当版首次公告的移除策略；实验清单、弃用与移除对象不得随之改写。落账提交再重锚，不修改既有标签、旧候选或已发行记录。
 
 ### 3.3 生命周期与移除校验
 

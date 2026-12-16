@@ -30,7 +30,7 @@ description: 在 vsidian 仓库准备或执行版本发布时使用：升版本�
    - **本体发布即 API 发行点**：若 `CHANGELOG-API.md` 的 `## Unreleased` 非空，必须同笔为 API 升版并转正（`scripts/release.mjs` 会拦截未转正的非空 `Unreleased`）；为空则本次只发本体。
    - API 升版清单（并入发布提交）：
      - `CHANGELOG-API.md`：`## Unreleased` 转正为 `## <API 版本> - <日期>`，顶部重建空 `## Unreleased`。
-     - `src/shared/addonApiCatalog.ts`：向 `ADDON_API_RELEASES` **追加**新 `released` 记录（禁改写任何历史记录，否则触发 `release-history-mutated`）。
+     - `src/shared/addonApiCatalog.ts`：向 `ADDON_API_RELEASES` 追加本次版本。**含实验接口转正时**，发布提交与标签必须使用 `status: 'candidate'`，不填 `releasedAt`、`removalPolicy`。日志标题日期不是实际交付时间。普通发行沿用追加 `released` 的流程，不回写已发行历史。
      - `src/shared/addonIdentity.ts`：同步更新 `ADDON_API_VERSION` 与对应单测常量（`test/unit/addonIdentity.test.ts`）。
      - **先提交发布提交再重锚基线**：升 `ADDON_API_VERSION` 会触发字节冻结检查，提交发布 commit 后运行 `node scripts/checkAddonApiCompat.mjs --emit-baseline --anchor <发布提交 sha>` 并另笔提交基线文件，最终 `v<版本>` 标签打在基线提交上。
 3. **转正主日志与归档**：
@@ -41,6 +41,7 @@ description: 在 vsidian 仓库准备或执行版本发布时使用：升版本�
    - 本地运行 `npm run release:check`（自动串联样式契约基线与全检、API 契约基线/新鲜度/全检、CHANGELOG 归档与头部/API 未转正校验、VSIX 打包与内容/体积检查）。
 5. **打标发布与 CI 跟踪**：
    - 提交全部产物后 `git tag v<版本>` 并推送；推送后跟踪本次 CI 与 `.github/workflows/release.yml` 运行至全绿。
+6. **转正版本核销**：上传失败重试同一标签。成功后核实 GitHub 正式 Release 与上传的 VSIX，按[回执登记](../../../docs/specs/addon-api-lifecycle.md#54-交付判定与回执登记g03-864)追加证据，同笔将对应 `candidate` 改为 `released`，填 `publishedAt` 的 UTC 日。跨日也只用实际日期。若本版首次公告 5 天规则，此时才登记 `removalPolicy: '5-days'`。先运行 `npm run gen:addonapi`、`npm run check:addonlifecycle` 对候选基线核实交付；通过后提交落账，按第 2 步以落账提交重锚并复验。不得修改原标签。
 
 ## 3. CI 自动发布与 Marketplace 兜底
 
