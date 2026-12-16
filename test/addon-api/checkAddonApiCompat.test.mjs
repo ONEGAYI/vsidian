@@ -177,10 +177,14 @@ test('台账追加新版本放行（正常演进；新版本自身受自洽与�
   assert.deepEqual(compareReleases(BASELINE.releases, grown, CTX), [])
 })
 
+const FIRST = 'themes-register#CODEX_THEME_ID'
+const SECOND = 'themes-register#resolveThemePreferred.legacyMermaidValue'
+const notice = (target) => ({ target, replacement: '改用主题首选值' })
+
 test('提前移除被拒：removed-without-deprecation（无弃用先行）', () => {
   const releases = [
     { version: '1.0.0', status: 'released', releasedAt: '2026-01-01', summary: 'a', experimental: [] },
-    { version: '1.3.0', status: 'removed', releasedAt: '2026-06-01', summary: 'b', experimental: [] },
+    { version: '1.3.0', status: 'removed', removals: [FIRST], releasedAt: '2026-06-01', summary: 'b', experimental: [] },
   ]
   assert.ok(
     validateRemovalDeadlines(releases, '2026-06-01', CTX).some((f) => f.code === 'removed-without-deprecation'),
@@ -190,10 +194,10 @@ test('提前移除被拒：removed-without-deprecation（无弃用先行）', ()
 test('提前移除被拒：removal-too-early（次版本足够但天数不足——两项须同时满足）', () => {
   const releases = [
     { version: '1.0.0', status: 'released', releasedAt: '2026-01-01', summary: 'a', experimental: [] },
-    { version: '1.1.0', status: 'deprecated', releasedAt: '2026-05-01', summary: '弃用', experimental: [] },
+    { version: '1.1.0', status: 'deprecated', deprecations: [notice(FIRST)], releasedAt: '2026-05-01', summary: '弃用', experimental: [] },
     { version: '1.2.0', status: 'released', releasedAt: '2026-05-15', summary: 'b', experimental: [] },
     { version: '1.3.0', status: 'released', releasedAt: '2026-05-28', summary: 'c', experimental: [] },
-    { version: '1.4.0', status: 'removed', releasedAt: '2026-05-29', summary: 'd', experimental: [] },
+    { version: '1.4.0', status: 'removed', removals: [FIRST], releasedAt: '2026-05-29', summary: 'd', experimental: [] },
   ]
   const failures = validateRemovalDeadlines(releases, '2026-05-29', CTX)
   assert.ok(failures.some((f) => f.code === 'removal-too-early'))
@@ -203,9 +207,9 @@ test('提前移除被拒：removal-too-early（次版本足够但天数不足—
 test('提前移除被拒：removal-minor-span-insufficient（天数足够但次版本不足）', () => {
   const releases = [
     { version: '1.0.0', status: 'released', releasedAt: '2026-01-01', summary: 'a', experimental: [] },
-    { version: '1.1.0', status: 'deprecated', releasedAt: '2026-01-02', summary: '弃用', experimental: [] },
+    { version: '1.1.0', status: 'deprecated', deprecations: [notice(FIRST)], releasedAt: '2026-01-02', summary: '弃用', experimental: [] },
     { version: '1.1.1', status: 'released', releasedAt: '2026-02-01', summary: '补丁', experimental: [] },
-    { version: '1.2.0', status: 'removed', releasedAt: '2026-03-01', summary: 'd', experimental: [] },
+    { version: '1.2.0', status: 'removed', removals: [FIRST], releasedAt: '2026-03-01', summary: 'd', experimental: [] },
   ]
   const failures = validateRemovalDeadlines(releases, '2026-03-01', CTX)
   assert.ok(failures.some((f) => f.code === 'removal-minor-span-insufficient'))
@@ -215,10 +219,10 @@ test('提前移除被拒：removal-minor-span-insufficient（天数足够但次�
 test('候选版本不计入次版本跨度（未发行不伪造历程）', () => {
   const releases = [
     { version: '1.0.0', status: 'released', releasedAt: '2026-01-01', summary: 'a', experimental: [] },
-    { version: '1.1.0', status: 'deprecated', releasedAt: '2026-01-02', summary: '弃用', experimental: [] },
+    { version: '1.1.0', status: 'deprecated', deprecations: [notice(FIRST)], releasedAt: '2026-01-02', summary: '弃用', experimental: [] },
     { version: '1.2.0', status: 'candidate', summary: '候选不算已发行', experimental: [] },
     { version: '1.3.0', status: 'candidate', summary: '候选不算已发行', experimental: [] },
-    { version: '1.4.0', status: 'removed', releasedAt: '2026-03-01', summary: 'd', experimental: [] },
+    { version: '1.4.0', status: 'removed', removals: [FIRST], releasedAt: '2026-03-01', summary: 'd', experimental: [] },
   ]
   assert.ok(
     validateRemovalDeadlines(releases, '2026-03-01', CTX).some((f) => f.code === 'removal-minor-span-insufficient'),
@@ -228,9 +232,9 @@ test('候选版本不计入次版本跨度（未发行不伪造历程）', () =>
 test('移除版本自身不计入次版本跨度（等待期不能由执行移除的版本自己充当）', () => {
   const releases = [
     { version: '1.0.0', status: 'released', releasedAt: '2026-01-01', summary: 'a', experimental: [] },
-    { version: '1.1.0', status: 'deprecated', releasedAt: '2026-01-02', summary: '弃用', experimental: [] },
+    { version: '1.1.0', status: 'deprecated', deprecations: [notice(FIRST)], releasedAt: '2026-01-02', summary: '弃用', experimental: [] },
     { version: '1.2.0', status: 'released', releasedAt: '2026-01-15', summary: 'b', experimental: [] },
-    { version: '1.3.0', status: 'removed', releasedAt: '2026-02-20', summary: 'c', experimental: [] },
+    { version: '1.3.0', status: 'removed', removals: [FIRST], releasedAt: '2026-02-20', summary: 'c', experimental: [] },
   ]
   const failures = validateRemovalDeadlines(releases, '2026-02-20', CTX)
   assert.ok(!failures.some((f) => f.code === 'removal-too-early'), '天数 49 已满足')
@@ -243,12 +247,99 @@ test('移除版本自身不计入次版本跨度（等待期不能由执行移�
 test('双门槛同时满足时移除放行（>= 30 天且 >= 2 个后续已发行次版本）', () => {
   const releases = [
     { version: '1.0.0', status: 'released', releasedAt: '2026-01-01', summary: 'a', experimental: [] },
-    { version: '1.1.0', status: 'deprecated', releasedAt: '2026-01-02', summary: '弃用并给出替代', experimental: [] },
+    { version: '1.1.0', status: 'deprecated', deprecations: [notice(FIRST)], releasedAt: '2026-01-02', summary: '弃用并给出替代', experimental: [] },
     { version: '1.2.0', status: 'released', releasedAt: '2026-02-01', summary: 'b', experimental: [] },
     { version: '1.3.0', status: 'released', releasedAt: '2026-03-01', summary: 'c', experimental: [] },
-    { version: '1.4.0', status: 'removed', releasedAt: '2026-04-01', summary: 'd', experimental: [] },
+    { version: '1.4.0', status: 'removed', removals: [FIRST], releasedAt: '2026-04-01', summary: 'd', experimental: [] },
   ]
   assert.deepEqual(validateRemovalDeadlines(releases, '2026-04-01', CTX), [])
+})
+
+function issued(version, day, changes = {}) {
+  return { version, status: 'released', releasedAt: '2026-01-' + day, summary: 'fixture', experimental: [], ...changes }
+}
+const announcement = issued('1.12.0', '02', { removalPolicy: '5-days', deprecations: [notice(SECOND)] })
+const nextMinors = [issued('1.13.0', '03'), issued('1.14.0', '04')]
+const removed = (day, ...removals) => issued('2.0.0', day, { status: 'removed', removals })
+const deadlines = (...rows) => validateRemovalDeadlines(rows, '2026-02-01', CTX)
+
+test('新规从首次正式公告版本（含）起：4 天拒绝，满 5 天还须两个后续次版本', () => {
+  const early = deadlines(announcement, ...nextMinors, removed('06', SECOND))
+  assert.deepEqual(failureCodes(early), ['removal-too-early'])
+  assert.equal(early[0].target, SECOND)
+  assert.match(early[0].message, /4 天.*5 天/)
+  assert.deepEqual(failureCodes(deadlines(announcement, nextMinors[0], removed('07', SECOND))), ['removal-minor-span-insufficient'])
+  assert.deepEqual(deadlines(announcement, ...nextMinors, removed('07', SECOND)), [])
+})
+
+test('无正式公告的升版不触发 5 天规则；旧声明满 30 天仍须足够跨度', () => {
+  const older = issued('1.11.0', '01', { deprecations: [notice(FIRST)] })
+  const draft = { version: '1.10.0', status: 'candidate', removalPolicy: '5-days', experimental: [] }
+  for (const initial of [[], [draft]]) {
+    const early = deadlines(...initial, older, ...nextMinors, removed('30', FIRST))
+    assert.ok(early.some(f => f.code === 'removal-too-early' && /29 天.*30 天/.test(f.message)))
+  }
+  assert.deepEqual(failureCodes(deadlines(older, nextMinors[0], removed('31', FIRST))), ['removal-minor-span-insufficient'])
+  assert.deepEqual(deadlines(older, ...nextMinors, removed('31', FIRST)), [])
+})
+
+test('同版移除逐能力判定：旧承诺不被新规或重复公告缩短，后来的声明也不重置起点', () => {
+  const old = issued('1.11.0', '01', { deprecations: [notice(FIRST)] })
+  const repeated = issued('1.15.0', '05', { deprecations: [notice(FIRST), notice(SECOND)] })
+  const rows = [repeated, old, announcement, ...nextMinors]
+  const early = deadlines(...rows, removed('07', FIRST, SECOND))
+  assert.deepEqual(early.map(f => [f.code, f.target]), [['removal-too-early', FIRST]])
+  assert.match(early[0].evidence, /1\.11\.0.*2026-01-01/)
+  assert.deepEqual(deadlines(...rows, removed('31', FIRST, SECOND)), [])
+})
+
+test('未知起点、其他能力、候选声明、无替代方案和只有状态无对象均不可移除', () => {
+  const candidate = { version: '1.11.0', status: 'candidate', deprecations: [notice(FIRST)], experimental: [] }
+  assert.deepEqual(failureCodes(deadlines(candidate, announcement, ...nextMinors, removed('31', FIRST))), ['removed-without-deprecation'])
+  const invalid = { ...announcement, deprecations: [{ target: FIRST, replacement: ' ' }] }
+  assert.ok(deadlines(invalid, ...nextMinors, removed('07', FIRST)).some(f => f.code === 'deprecation-invalid'))
+  assert.ok(deadlines(announcement, ...nextMinors, removed('07')).some(f => f.code === 'removal-target-missing'))
+  assert.ok(deadlines(issued('1.11.0', '01', { status: 'deprecated' })).some(f => f.code === 'deprecation-invalid'))
+})
+
+test('次版本计数排除补丁、候选、重复、日期倒置、移除版本及移除后版本', () => {
+  const rows = [
+    announcement, nextMinors[0], nextMinors[0], issued('1.14.1', '04'),
+    { version: '1.15.0', status: 'candidate', experimental: [] },
+    issued('1.16.0', '08'), issued('1.17.0', '01'),
+    issued('1.18.0', '07', { removals: [SECOND] }), issued('1.19.0', '07'),
+  ]
+  assert.ok(deadlines(...rows).some(f => f.code === 'removal-minor-span-insufficient' && /仅经过 1 个/.test(f.message)))
+})
+
+test('不可借未来日期、无效日期或补填发行记录伪造时间与跨度', () => {
+  const rows = [announcement, ...nextMinors, removed('07', SECOND)]
+  assert.ok(validateRemovalDeadlines(rows, '2026-01-06', CTX).some(f => f.code === 'removal-too-early'))
+  const invalid = { ...announcement, releasedAt: '2025-02-29' }
+  assert.ok(deadlines(invalid, ...nextMinors, removed('07', SECOND)).length > 0)
+  assert.ok(compareReleases(nextMinors, [announcement, ...nextMinors], CTX).some(f => f.code === 'release-history-mutated'))
+})
+
+test('候选移除只预检，采用本次评估日；已发行的历史移除不能靠时间流逝转绿', () => {
+  const before = [announcement, ...nextMinors]
+  const candidate = { version: '2.0.0', status: 'candidate', removals: [SECOND], experimental: [] }
+  assert.deepEqual(failureCodes(validateRemovalDeadlines([...before, candidate], '2026-01-06', CTX)), ['removal-too-early'])
+  assert.deepEqual(validateRemovalDeadlines([...before, candidate], '2026-01-07', CTX), [])
+  assert.deepEqual(failureCodes(validateRemovalDeadlines([...before, removed('06', SECOND)], '2026-06-01', CTX)), ['removal-too-early'])
+})
+
+test('API 1.2.0 两项历史弃用仍关联原发行，重发声明不改变版本或起点', async () => {
+  const catalog = await loadCandidateCatalog(REPO_ROOT)
+  const history = catalog.ADDON_API_LEGACY_DEPRECATIONS
+  assert.deepEqual(history.map(x => [x.target, x.version]), [[FIRST, '1.2.0'], [SECOND, '1.2.0']])
+  const releases = catalog.ADDON_API_RELEASES.filter(r => ['1.2.0', '1.3.0', '1.4.0'].includes(r.version))
+  assert.equal(releases[0].deprecations, undefined, '既有发行台账不回填')
+  const repeat = { ...announcement, releasedAt: '2026-11-11', deprecations: [notice(FIRST)] }
+  const evaluate = releasedAt => validateRemovalDeadlines(
+    [...releases, repeat, { ...removed('01', FIRST, SECOND), releasedAt }], '2026-11-17', CTX, history,
+  )
+  assert.deepEqual(failureCodes(evaluate('2026-11-16')), ['removal-too-early', 'removal-too-early'])
+  assert.deepEqual(evaluate('2026-11-17'), [])
 })
 
 test('台账版本号非法被拒：ledger-version-malformed（不把 Vsidian 本体版本当 API 跨度）', () => {
@@ -450,6 +541,33 @@ function initFixtureRepo(catalogText) {
   return { dir, sha: git(['rev-parse', 'HEAD']).trim() }
 }
 
+test('隔离 Git 锚点冻结策略生效公告、弃用对象、替代方案及移除对象', async () => {
+  const releases = [announcement, ...nextMinors, removed('07', SECOND)]
+  const source = fixtureCatalogText(true).replace(/^export const ADDON_API_RELEASES = .*$/m,
+    'export const ADDON_API_RELEASES = ' + JSON.stringify(releases))
+  const { dir, sha } = initFixtureRepo(source)
+  try {
+    const gitAccess = realGitAccess(dir)
+    const baseline = await emitAddonApiBaseline({ gitAccess, anchorRef: sha })
+    assert.deepEqual(await verifyAddonApiBaseline(baseline, gitAccess, CTX), [])
+    assert.deepEqual(compareReleases(baseline.releases, releases, CTX), [])
+    for (const change of [
+      rows => delete rows[0].removalPolicy,
+      rows => { rows[0].deprecations[0].target = FIRST },
+      rows => { rows[0].deprecations[0].replacement = '篡改' },
+      rows => { rows[3].removals[0] = FIRST },
+    ]) {
+      const altered = structuredClone(releases)
+      change(altered)
+      assert.deepEqual(failureCodes(compareReleases(baseline.releases, altered, CTX)), ['release-history-mutated'])
+    }
+    delete baseline.releases[0].deprecations
+    assert.deepEqual(failureCodes(await verifyAddonApiBaseline(baseline, gitAccess, CTX)), ['baseline-release-mismatch'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('bootstrap 路径（隔离 git 仓库）：从提交锚点发射基线并复验通过；基线被改则失败', async () => {
   const { dir, sha } = initFixtureRepo(fixtureCatalogText(false))
   try {
@@ -614,6 +732,22 @@ test('恢复态（候选树与真实仓库同源）→ 全检查通过且报告�
     assert.equal(report.ok, true, JSON.stringify(report.failures, null, 2))
     assert.ok(written)
     assert.ok(report.checks.length >= 8, '检查分项应覆盖自洽/条目/台账/期限/签名/关联/版本/参考/完整性')
+  } finally {
+    rmSync(sim, { recursive: true, force: true })
+  }
+})
+
+test('候选树抹掉 1.2.0 历史索引不能让旧对象重新适用新策略', async () => {
+  const sim = buildSimTree()
+  try {
+    const file = 'src/shared/addonApiCatalog.ts'
+    const original = readSimText(sim, file)
+    writeSimText(sim, file, original.replace(/^  \{ version: '1\.2\.0', target: 'themes-register#CODEX_THEME_ID', .*$/m, ''))
+    const { report } = await runOnSimTree(sim)
+    assert.ok(report.failures.some(f => f.code === 'release-history-mutated' && f.target === FIRST))
+    writeSimText(sim, file, original + "\nADDON_API_LEGACY_DEPRECATIONS.push({ version: '1.2.0', target: 'views-editor', replacement: '伪造' })")
+    const fabricated = await runOnSimTree(sim)
+    assert.ok(fabricated.report.failures.some(f => f.code === 'release-history-mutated' && f.target === 'views-editor'))
   } finally {
     rmSync(sim, { recursive: true, force: true })
   }

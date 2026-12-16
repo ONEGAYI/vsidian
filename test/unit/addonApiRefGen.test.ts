@@ -45,6 +45,15 @@ describe('addonApiRefGen 生成器与产物一致性', () => {
     expect(table).toContain('[`cm6`](#cm6-experimental) | 可用 | 1.1.0 | [Vsidian 1.0.0]')
     expect(table).not.toMatch(/(剩余|逾期)\s*\d+\s*天/)
   })
+
+  it('参考明确显示生效边界，并公开两项旧声明的替代方案', () => {
+    const doc = readFileSync(path.join(root, 'docs', 'addons', 'api-reference.md'), 'utf8')
+    const policy = ADDON_API_RELEASES.find(record => record.removalPolicy === '5-days')
+    expect(doc).toContain(policy ? `5 天规则自 API ${policy.version}` : '尚未正式公告，仍按 30 天执行')
+    expect(doc).toContain('themes-register#CODEX_THEME_ID')
+    expect(doc).toContain('themes-register#resolveThemePreferred.legacyMermaidValue')
+    expect(doc).toContain('省略第二参')
+  })
 })
 
 describe('addonApiCatalog 清单自洽与台账诚实性', () => {
@@ -96,7 +105,7 @@ describe('addonApiCatalog 清单自洽与台账诚实性', () => {
       status: 'released', releasedAt: '2026-12-14', experimental: [],
     })
     for (const record of ADDON_API_RELEASES) {
-      if (record.status === 'released') {
+      if (['released', 'deprecated', 'removed'].includes(record.status)) {
         expect(record.releasedAt, `已发行版本 ${record.version} 须携带日期`).toMatch(/^\d{4}-\d{2}-\d{2}$/)
       } else {
         expect(record.releasedAt, `未发行版本 ${record.version} 不得携带日期`).toBeUndefined()
@@ -190,6 +199,19 @@ describe('addonApiCatalog 清单自洽与台账诚实性', () => {
     ).toBe(true)
   })
 
+  it('弃用对象只接受稳定条目，逐项校验替代方案、对象唯一及生效公告', () => {
+    const candidate: AddonApiReleaseRecord = {
+      status: 'candidate', version: '9.0.0', summary: '待发行', experimental: [],
+      removalPolicy: '5-days',
+      deprecations: [{ target: 'unknown', replacement: ' ' }, { target: 'cm6-experimental', replacement: '其他' }],
+      removals: ['themes-register#CODEX_THEME_ID', 'themes-register#CODEX_THEME_ID'],
+    }
+    const errors = validateAddonApiCatalog(ADDON_API_GROUPS, ADDON_API_ENTRIES, [...ADDON_API_RELEASES, candidate])
+    for (const expected of ['unknown', 'cm6-experimental', '替代方案', '重复', '生效公告']) {
+      expect(errors.join('；')).toContain(expected)
+    }
+  })
+
   it('实验条目缺 experimentalEntry、稳定条目携带 experimentalEntry 均被拒绝', () => {
     const broken = ADDON_API_ENTRIES.map((entry) =>
       entry.layer === 'experimental' ? { ...entry, experimentalEntry: undefined } : entry,
@@ -274,6 +296,20 @@ describe('addonApiRefGen 生成器纯函数', () => {
       experimental: [{ entry: 'cm6', version: '1.0.0', status: 'candidate', note: '共享运行时' }],
     },
   ]
+
+  it('生成参考随台账公布稳定规则生效版、逐对象弃用与替代方案、移除记录', () => {
+    const releases: AddonApiReleaseRecord[] = [
+      { status: 'released', version: '1.11.0', releasedAt: '2026-01-01', summary: 'fixture', experimental: [],
+        removalPolicy: '5-days', deprecations: [{ target: 'manifest-declaration', replacement: '改用新清单' }] },
+      { status: 'removed', version: '2.0.0', releasedAt: '2026-01-31', summary: 'fixture', experimental: [],
+        removals: ['manifest-declaration'] },
+    ]
+    const md = buildApiReferenceMarkdown(
+      { groups: sampleGroups, entries: sampleEntries, releases, removalRule: '移除规则正文' }, signatures,
+    )
+    expect(md).toMatch(/1\.11\.0.*5 天.*弃用.*manifest-declaration.*改用新清单/)
+    expect(md).toMatch(/2\.0\.0.*移除.*manifest-declaration/)
+  })
 
   it('渲染含诚实声明、六组骨架、条目锚点、签名代码块与台账', () => {
     const md = buildApiReferenceMarkdown(

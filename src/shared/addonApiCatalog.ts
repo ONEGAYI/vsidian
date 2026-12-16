@@ -157,6 +157,12 @@ export interface AddonApiExperimentalEntry {
   readonly note?: string
 }
 
+/** 对象键 = 稳定条目 ID，可用 #符号.成员 精确到被弃用的能力。 */
+export interface AddonApiDeprecation {
+  readonly target: string
+  readonly replacement: string
+}
+
 /** API 版本发行记录（版本号独立于 Vsidian 本体版本） */
 export interface AddonApiReleaseRecord {
   readonly version: string
@@ -166,11 +172,21 @@ export interface AddonApiReleaseRecord {
   readonly summary: string
   /** 该版本的实验入口兼容清单 */
   readonly experimental: readonly AddonApiExperimentalEntry[]
+  /** 仅在新策略首次正式公告的 API 发行记录上标注一次（含该版本）。 */
+  readonly removalPolicy?: '5-days'
+  readonly deprecations?: readonly AddonApiDeprecation[]
+  readonly removals?: readonly string[]
 }
 
-/** 稳定 API 移除规则（ADR-0012「文档与兼容维护」原文口径，生成进参考） */
+/** 1.2.0 的原公告见 CHANGELOG-API.md #535；只索引已公告的对象，不回填发行记录或日期。 */
+export const ADDON_API_LEGACY_DEPRECATIONS: readonly (AddonApiDeprecation & { readonly version: string })[] = [
+  { version: '1.2.0', target: 'themes-register#CODEX_THEME_ID', replacement: '使用 default 或组件主题引用' },
+  { version: '1.2.0', target: 'themes-register#resolveThemePreferred.legacyMermaidValue', replacement: '仅传 appearance.theme 首选值，省略第二参' },
+]
+
+/** 稳定 API 移除规则（ADR-0012、ADR-0028，生成进参考） */
 export const ADDON_API_REMOVAL_RULE =
-  '稳定 API 默认长期兼容。确需移除时，先发布弃用说明与替代方案；从包含该弃用的版本实际发布之日起，至少经过两个后续 API 次版本且满 30 天，两项门槛同时满足才允许移除。版本跨度按独立 API 版本计算，不按 Vsidian 本体版本计算。'
+  '稳定 API 默认长期兼容。每项能力从首次正式发布弃用声明和替代方案之日起计时。自台账首次正式公告新规则的 API 版本（含）起，新弃用须满 5 天；此前的承诺仍须满 30 天，重复声明不重置起点。起点不明不能移除。两者还须在移除前已发行至少两个不同的后续 API 次版本，补丁、候选、移除版本本身和 Vsidian 本体升版均不计。'
 
 /** 签名源模块的合法前缀（公开声明所在：shared 事实源、宿主导出面、V02 构建桥声明） */
 const SIGNATURE_MODULE_ALLOWED_PREFIXES = ['src/shared/', 'src/host/addons/', 'test/fixtures/addon-v02/sdk/']
@@ -243,6 +259,8 @@ export function validateAddonApiCatalog(
     }
   }
   const seenVersions = new Set<string>()
+  const stableIds = new Set(entries.filter(entry => entry.layer !== 'experimental').map(entry => entry.id))
+  let announced = false
   for (const record of releases) {
     if (seenVersions.has(record.version)) {
       problems.push(`台账版本重复：${record.version}`)
@@ -257,6 +275,28 @@ export function validateAddonApiCatalog(
       }
     } else if (statusAllowsDate(record.status)) {
       problems.push(`版本 ${record.version} 状态为 ${record.status}，必须携带实际发布日期`)
+    }
+    if (record.removalPolicy !== undefined) {
+      if (announced || record.removalPolicy !== '5-days' || !statusAllowsDate(record.status)) {
+        problems.push(`版本 ${record.version} 的移除策略生效公告须在正式发行时唯一登记`)
+      }
+      announced = true
+    }
+    const targets = new Set<string>()
+    const notices = record.deprecations ?? []
+    const removals = record.removals ?? []
+    if ((record.status === 'deprecated' && !notices.length) || (record.status === 'removed' && !removals.length)) {
+      problems.push(`版本 ${record.version} 必须登记具体弃用或移除对象`)
+    }
+    for (const target of [...notices.map(item => item.target), ...removals]) {
+      if (typeof target !== 'string' || !stableIds.has(target.split('#')[0]) || !/^[^#\s]+(?:#[\w$]+(?:\.[\w$]+)*)?$/.test(target)) {
+        problems.push(`版本 ${record.version} 的弃用或移除对象须指向稳定条目：${target}`)
+      }
+      if (targets.has(target)) problems.push(`版本 ${record.version} 的弃用或移除对象重复：${target}`)
+      targets.add(target)
+    }
+    for (const item of notices) {
+      if (!item.replacement?.trim()) problems.push(`版本 ${record.version} 的弃用对象 ${item.target} 缺替代方案`)
     }
     const seenExp = new Set<string>()
     for (const exp of record.experimental) {

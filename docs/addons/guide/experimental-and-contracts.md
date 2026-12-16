@@ -72,6 +72,8 @@ defineAddonPage('publisher.my-addon', (sdk) => {
 - **API 版本独立于 Vsidian 本体版本**：兼容判定比较清单 `api` 范围与宿主 `ADDON_API_VERSION`（当前 `1.10.0`，随 Vsidian `1.21.0` 发行；兼容承诺自 `1.1.0` 起）。
 - **稳定能力引入速查**：`inlineMath`（1.5.0）、`blockMath`（1.6.0）、`registerMarkdownPreview`（1.7.0）、`exportConverters`（1.8.0）、`runtimeResources` / `setup.tools` / `settingsNavigation` / `settingsControls` / `renderers.references` / `renderers.execution` / `aliases` & `caseInsensitive` / `exportConverters.supportsPreflight`（1.9.0）、`setup.tools.registerDynamic` 与 Live 围栏来源跨文档版本延续（1.10.0）。
 - **实验入口**：`experimental.cm6`、`headingFold`、`viewIdentity`、`syntax`、`hostSettings` 维持候选状态，可能随版本调整，不随稳定 API 弃用期限承诺；使用前须在清单声明兼容范围。
-- **稳定移除双门槛**：先发布弃用说明与替代方案；自弃用版本实际发布日起，同时满足**至少两个后续 API 次版本**与**满 30 天**才允许移除（按独立 API 版本计算）。
+- **稳定移除双门槛**：在[公开参考](../api-reference.md#稳定-api-移除规则)查找具体能力首次正式公告的弃用版本、日期与替代方案。自正式公告 5 天规则的 API 版本（含）起，首次声明弃用的能力须满 5 天；此前的声明仍须满 30 天，重复公告不重新计时。无论哪种期限，移除前还须已发行至少两个后续 API 次版本。补丁、候选、执行移除的版本和本体升版不计。无法确认起点时不能移除。
+
+例如 API 1.2.0 弃用的 `CODEX_THEME_ID` 与 `resolveThemePreferred` 第二参仍适用 30 天。前者改用默认主题或组件主题引用；后者仅传 `appearance.theme` 首选值。即使新规则生效后再次提示迁移，也不改变原期限。
 
 历史发行日期与逐版变更见 [CHANGELOG-API.md](../../../CHANGELOG-API.md)。
