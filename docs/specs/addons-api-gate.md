@@ -259,6 +259,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **联想槽位与面板自绘分支重锚**（E02 / #879，2026-12-16）：旧锚 `0053c321` 从 Git 对象复验通过，候选仅报告 `VsidianAddonPageSdk.experimental` 增加可选的 `suggestionRender`（`out/e02/preanchor.json`）。从功能提交 `0e6ddc973ee5840df8b49d1c36e21b8a3af16f73` 发射 bootstrap 基线，纳入自绘槽、绘制帧、挂载与注册声明。新锚 56 条目、31 个声明模块、11 条台账复验一致，兼容检查 11 项及契约测试 85 例通过。实验版本 1.0.0 待首次随包，保留 API 1.10.0、历史发行记录和门禁规则。
 
+**联想自绘与双链块查询组合重锚**（E02 / #879、W03 / #880，2026-12-16）：已验证两侧 Git 锚点。相对 `a2e2ba31` 仅 SDK 增补 `suggestionRender` 可选入口；相对 `0e6ddc97` 仅 `AddonSuggestionItem` 与 `AddonSuggestionQuery` 增补双链块分支（`.scratch/merge26/e02-stage2-pre.json`、`.scratch/merge26/e02-stage3-pre.json`）。从组合提交 `3125d083412828ba13e2f6c62cb58bfe1f815995` 发射 bootstrap，57 条目、31 个声明模块、11 条历史记录复验一致，11 项兼容检查与隔离候选恢复态通过。稳定 API 1.10.0 不变；自绘、布局和正文预览独立登记待首发。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
