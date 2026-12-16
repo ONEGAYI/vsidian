@@ -47,7 +47,7 @@ vi.mock('vscode', async () => {
   const event = () => ({ dispose() {} })
   return {
     Uri: Object.assign(URI, { joinPath: Utils.joinPath }),
-    ExtensionKind: { UI: 1, Workspace: 2 }, EndOfLine: { LF: 1, CRLF: 2 }, FileType: { File: 1 },
+    ExtensionKind: { UI: 1, Workspace: 2 }, EndOfLine: { LF: 1, CRLF: 2 }, FileType: { File: 1 }, FilePermission: { Readonly: 1 },
     TextDocumentChangeReason: { Undo: 1, Redo: 2 },
     TabInputText: class { constructor(readonly uri: unknown) {} }, TabInputTextDiff: class {},
     TabInputCustom: class { constructor(readonly uri: unknown, readonly viewType: string) {} },
@@ -2758,6 +2758,11 @@ describe('编辑器保活的代次边界', () => {
         portId = pushed.portId
         requestSessionId = portId
       }
+      const query = { kind: 'wikilink.block.query', sessionId: requestSessionId, docUri: origin.uri.toString(),
+        reqId: 0, generation: 1, target: 'target.md', query: '' }
+      page.send(portId === undefined ? query : { kind: 'refEdit.message', ...ref, portId, message: query })
+      await vi.waitFor(() => expect(page.sent.map(m => m.kind === 'refEdit.push' ? m.message : m))
+        .toContainEqual(expect.objectContaining({ kind: 'wikilink.block.query.result', reqId: 0, status: 'ready' })))
       const accept = { kind: 'wikilink.block.accept', sessionId: requestSessionId, docUri: origin.uri.toString(),
         reqId: 1, generation: 1, target: 'target.md', line: 3, targetVersion: target.version }
       page.send(portId === undefined ? accept : { kind: 'refEdit.message', ...ref, portId, message: accept })
@@ -2855,10 +2860,72 @@ describe('编辑器保活的代次边界', () => {
     page.sent.find((m): m is Extract<HostToWebview, { kind: 'wikilink.block.accept.result' }> & { blockId: string } =>
       m.kind === 'wikilink.block.accept.result' && m.ok && typeof m.blockId === 'string')
 
-  function blockAccept(page: ReturnType<ReturnType<typeof fixture>>, origin: vscode.TextDocument, target: vscode.TextDocument) {
-    page.send({ kind: 'wikilink.block.accept', sessionId: page.sessionId!, docUri: origin.uri.toString(),
-      reqId: 1, generation: 1, target: target.uri.path.split('/').at(-1), line: 3, targetVersion: target.version })
+  async function queryBlock(page: ReturnType<ReturnType<typeof fixture>>, origin: vscode.TextDocument, target: vscode.TextDocument) {
+    const source = { sessionId: page.sessionId!, docUri: origin.uri.toString(),
+      generation: 1, target: target.uri.path.split('/').at(-1)! }
+    page.send({ kind: 'wikilink.block.query', ...source, reqId: 0, query: 'block' })
+    await vi.waitFor(() => expect(page.sent).toContainEqual(expect.objectContaining({
+      kind: 'wikilink.block.query.result', reqId: 0, status: 'ready', targetVersion: target.version,
+    })))
+    return { kind: 'wikilink.block.accept', ...source, reqId: 1, line: 3, targetVersion: target.version }
   }
+
+  async function blockAccept(page: ReturnType<ReturnType<typeof fixture>>, origin: vscode.TextDocument, target: vscode.TextDocument) {
+    page.send(await queryBlock(page, origin, target))
+  }
+
+  it.each(['wrong-owner', 'other-target', 'old-query', 'readonly', 'not-offered', 'changed', 'write-error'])(
+    'W03：补写前拒绝 %s，不改来源或目标', async reason => {
+      const source = document('source', '')
+      const text = '# Target\n\nBlock\n'
+      const target = document('target', text)
+      const other = document('other', text)
+      io.documents.push(source, target, other)
+      const open = fixture()
+      const owner = open(source)
+      const request = await queryBlock(owner, source, target)
+      const page = reason === 'wrong-owner' ? open(source) : owner
+      if (reason === 'changed') target.apply({ rangeOffset: 0, rangeLength: 1, text: '#' })
+      if (reason === 'readonly') io.stat.mockResolvedValue({ type: 1, permissions: vscode.FilePermission.Readonly })
+      if (reason === 'write-error') vi.spyOn(vscode.workspace, 'applyEdit').mockRejectedValueOnce(new Error('denied'))
+      page.send({ ...request, sessionId: page.sessionId,
+        target: reason === 'other-target' ? 'other.md' : request.target,
+        generation: reason === 'old-query' ? 2 : 1, line: reason === 'not-offered' ? 1 : 3 })
+      await vi.waitFor(() => expect(page.sent).toContainEqual(expect.objectContaining({
+        kind: 'wikilink.block.accept.result', reqId: 1, ok: false,
+        reason: reason === 'readonly' || reason === 'write-error' ? 'apply-failed' : 'target-changed',
+      })))
+      expect(target.getText()).toBe(text)
+      expect(other.getText()).toBe(text)
+      expect(source.getText()).toBe('')
+    },
+  )
+
+  it('W03：实际写入成功、登记前取消，仅撤回本次补写，不等页面关闭', async () => {
+    const source = document('source', '')
+    const text = '# Target\n\nBlock\n\nExisting ^keepid\n'
+    const target = document('target', text)
+    io.documents.push(source, target)
+    const page = fixture()(source)
+    const request = await queryBlock(page, source, target)
+    const inserted = gate(), complete = gate()
+    const apply = vscode.workspace.applyEdit
+    vi.spyOn(vscode.workspace, 'applyEdit').mockImplementationOnce(async edit => {
+      const ok = await apply(edit)
+      inserted.resolve()
+      await complete.promise
+      return ok
+    })
+    page.send(request)
+    await inserted.promise
+    try {
+      expect(target.getText()).not.toBe(text)
+      page.send({ kind: 'wikilink.block.cancel', sessionId: page.sessionId, docUri: source.uri.toString(), reqId: 1 })
+    } finally { complete.resolve() }
+    await vi.waitFor(() => expect(target.getText()).toBe(text))
+    expect(blockReply(page)).toBeUndefined()
+    expect(target.save).not.toHaveBeenCalled()
+  })
 
   function undoLink(origin: ReturnType<typeof document>, page: ReturnType<typeof fakePanel>) {
     setActiveTab(origin)
@@ -2888,12 +2955,12 @@ describe('编辑器保活的代次边界', () => {
       }
       return findRegisteredDocument(uri)
     })
-    blockAccept(a, source, targetA)
+    await blockAccept(a, source, targetA)
     await vi.waitFor(() => expect(blockReply(a)).toBeDefined())
     a.panel.dispose()
     await ioStarted.promise
     try {
-      blockAccept(b, source, targetB)
+      await blockAccept(b, source, targetB)
       await vi.waitFor(() => expect(targetB.getText()).not.toBe(targetBText))
       expect(blockReply(b)).toBeUndefined() // marker 已在目标，尚未登记不得响应
     } finally { release.resolve() }
@@ -2924,7 +2991,7 @@ describe('编辑器保活的代次边界', () => {
       return target
     })
     io.openDocument.mockImplementation(readTarget)
-    blockAccept(a, source, target)
+    await blockAccept(a, source, target)
     await vi.waitFor(() => expect(blockReply(a)).toBeDefined())
     const result = blockReply(a)!
     const link = `[[target#^${result.blockId}]]`
@@ -2957,7 +3024,7 @@ describe('编辑器保活的代次边界', () => {
       await releaseFinalRead.promise
       return target
     }).mockResolvedValue(target)
-    blockAccept(a, source, target)
+    await blockAccept(a, source, target)
     const result = await vi.waitFor(() => {
       expect(blockReply(a)).toBeDefined()
       return blockReply(a)!

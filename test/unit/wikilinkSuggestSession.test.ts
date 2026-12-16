@@ -1391,6 +1391,42 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
+  it.each(['same', 'version', 'target', 'selection', 'cancel'])(
+    'W03：全库广播后重新核验块；仅同目标同版本且意图仍在时发出确认（%s）', mode => {
+      const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
+      try {
+        openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID, BLOCK_HAS_ID], 8)
+        controller.handleHostMessage({ kind: 'wikilink.invalidate' })
+        press(view, 'Enter')
+        expect(accepts(sent)).toHaveLength(0)
+        expect(view.state.doc.toString()).toBe('[[../资料/方案.md#^x]]')
+        if (mode === 'selection') press(view, 'ArrowDown')
+        if (mode === 'cancel') press(view, 'Escape')
+        respondBlock(controller, sent, [mode === 'target' ? { ...BLOCK_NO_ID, id: 'other.md#^4' } : BLOCK_NO_ID,
+          BLOCK_HAS_ID], mode === 'version' ? 9 : 8)
+        expect(accepts(sent)).toHaveLength(mode === 'same' ? 1 : 0)
+        if (mode === 'same') expect(lastAccept(sent)?.generation).toBe(lastBlockQuery(sent)?.generation)
+      } finally { controller.dispose() }
+    },
+  )
+
+  it('W03：同请求号但错误代次的补写结果必须拒收，不能发 linked', () => {
+    const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
+    try {
+      openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID], 8)
+      press(view, 'Enter')
+      const pending = lastAccept(sent)!
+      controller.handleHostMessage({ kind: 'wikilink.block.accept.result', reqId: pending.reqId,
+        sessionId: pending.sessionId, docUri: pending.docUri, generation: pending.generation + 1,
+        ok: true, blockId: 'wrong', alias: '伪造' })
+      expect(view.state.doc.toString()).toBe('[[../资料/方案.md#^x]]')
+      expect(linkeds(sent)).toHaveLength(0)
+      respondAccept(controller, sent, { ok: true, blockId: 'right', alias: '方案' })
+      expect(view.state.doc.toString()).toBe('[[../资料/方案.md#^right|方案]]')
+      expect(linkeds(sent)).toHaveLength(1)
+    } finally { controller.dispose() }
+  })
+
   it('已有 ID 块 Enter：本地直接确认（零宿主往返），产物 #^id + 默认别名', () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     try {

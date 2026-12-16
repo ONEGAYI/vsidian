@@ -790,6 +790,27 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     introduced: '#878（开发中）',
   },
   {
+    id: 'wikilink-blocks',
+    group: 'page-sdk',
+    title: '双链块查询与受控补写',
+    layer: 'stable-candidate',
+    endpoints: ['editor-page'],
+    signatures: [{
+      module: 'src/shared/addonSuggestions.ts',
+      symbols: ['AddonWikilinkBlockInfo', 'AddonWikilinkBlock', 'AddonWikilinkBlockQuery'],
+    }],
+    purpose: '按当前双链字段检索可引用块，委托平台复用已有 ID 或在明确确认时补写新 ID。',
+    semantics: {
+      modes: '选用的双链实现在可编辑 Live 的块字段调用 request.wikilink.blocks。stage 为 block，target 为空表示实际来源文档自身。不开放任意跨文档读写。',
+      coordinates: 'from/to 是 #^ 后块字段的全文 LF、UTF-16 左闭右开范围，query 取光标左侧。line 为目标内 1 基首行，lineCount 为块行数，blockId 为空表示尚未编号。',
+      lifecycle: '查询只读，重排保留原 id 和 wikilink 对象。平台在来源实例、请求、阶段和查询帧内校验候选；全库通知后只在新帧复核同一选择、目标、版本与块时继续；无 ID 时宿主按页面或引用端口复核原目标文档、版本、可写性与候选首行。取消或释放使旧回包失效。',
+      errors: '错误或过期凭据不写入。目标变化时重查，补写失败保留输入，不插入未获确认的 ID。放弃未落地的跨文档补写时，按版本、标记和引用守卫尽力撤回。',
+      history: '已有 ID 不改目标；同文档新增标记与链接一次撤销。跨文档仅为本次新增 ID 登记因果，撤销时有条件撤回，重做时重核，不能承诺跨文档原子性；不自动保存。',
+    },
+    verification: ['test/fixtures/addon-v02/addon/emojiEditor.ts', 'test/browser/addonSuggestions.mjs', 'test/unit/textEditorProviderRetention.test.ts', 'test/unit/wikilinkSuggestSession.test.ts', 'test/unit/wikilinkBlockIdCoordinator.test.ts', 'test/integration/suite/wikilinkBlock.ts', 'test/integration/suite/wikilinkEmbed.ts'],
+    introduced: '#880（开发中）',
+  },
+  {
     id: 'views-editor',
     group: 'page-sdk',
     title: '统一视图与编辑面（views / editor）',

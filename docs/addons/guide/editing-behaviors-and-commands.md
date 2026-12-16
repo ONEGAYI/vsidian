@@ -121,9 +121,10 @@ controls: {
 ```ts
 sdk.suggestions?.register({
   id: 'notesFirst', purpose: 'wikilink',
-  trigger: c => c.field?.kind === 'wikilink-file' || c.field?.kind === 'wikilink-heading',
+  trigger: c => c.field?.kind === 'wikilink-file' || c.field?.kind === 'wikilink-heading' || c.field?.kind === 'wikilink-block',
   name: { en: 'Notes first', 'zh-cn': '笔记目录优先' },
   query(_, { wikilink }) {
+    if (wikilink?.stage === 'block') return wikilink.blocks()
     if (wikilink?.stage === 'heading') return wikilink.headings()
     if (wikilink?.stage !== 'file') return []
     const priority = (path: string) => Number(path.startsWith('Notes/'))
@@ -147,6 +148,21 @@ sdk.suggestions?.register({
 `target` 为空时查询本篇，例如 `[[#预¦]]` 选中“预算”后得到 `[[#预算]]`。同名标题不合并；用 `line` 和 `level` 区分它们。按 `|` 可接受当前高亮并编辑显示文字；字段中部按分隔符不接受高亮。保留默认按键时无需在 `onKey` 里重复插入标记。详见[双链标题参考](../api-reference.md#wikilink-headings)。
 
 **English**: At the end of a file field, `#` accepts the highlighted file and opens the heading query in place. Return `wikilink.headings()` for the default order. An empty `target` means the current note; duplicate headings remain separate, with one-based line numbers and heading levels.
+
+### 选择带或不带 ID 的块
+
+输入 `[[笔记#^段落¦]]` 时，`wikilink.blocks()` 同时搜索片段与已有 ID。要把已有编号的块排在前面，可以把上例中处理 `block` 的分支改为：
+
+```ts
+if (wikilink?.stage === 'block') {
+  return wikilink.blocks(items => [...items].sort((a, b) =>
+    Number(!!b.wikilink.blockId) - Number(!!a.wikilink.blockId)))
+}
+```
+
+不要自行生成 ID。查询阶段不会改动目标；`blockId` 为空时，确认才请求宿主补写。若确认时索引正在刷新，平台先重新核验当前选择；目标或版本已变则需要用户再选一次。只读或补写失败保留输入。已有 ID 直接复用。同文档的链接与新增标记一次撤销；跨文档撤销时，若标记已被改动或另有引用，平台保留它。详见[块查询与受控补写](../api-reference.md#wikilink-blocks)。
+
+**English**: `wikilink.blocks()` lists blocks with and without IDs. Keep the original candidate credentials. Only an explicit acceptance can request a new ID. The editor does not save either document automatically. Undo is a single edit in the same document; removing a new ID from another note depends on the target version, marker and references.
 
 ## 输入行为链
 

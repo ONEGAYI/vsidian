@@ -23,6 +23,8 @@
 - 新增实验入口 [`sdk.experimental.suggestionPreview` 1.0.0](docs/addons/guide/experimental-and-contracts.md#联想正文临时预览experimentalsuggestionpreview)（#876）。显式声明后可按联想 ID 绑定正文临时预览，浏览候选不提交编辑。仅使用稳定联想的组件无需改动。
   - **English**: Opt in to `suggestionPreview` 1.0.0 to preview insertion text or Callout styling by suggestion ID. Existing stable providers require no changes.
 
+- 双链联想（#880）支持[查询块并委托确认](docs/addons/guide/editing-behaviors-and-commands.md#选择带或不带-id-的块)。`wikilink.stage === 'block'` 时可调用 `blocks()`，复用已有 ID 或在确认时由平台补写。/ Selected providers can query blocks and delegate ID creation without receiving write access to other notes.
+
 ## 1.10.0 - 2026-12-14
 
 随 Vsidian 1.21.0 发行，新增按已核验程序路径动态登记安装依赖的能力，并放宽实时预览围栏来源在围栏外编辑时的生命周期。既有接口保持兼容，无新增实验入口。
