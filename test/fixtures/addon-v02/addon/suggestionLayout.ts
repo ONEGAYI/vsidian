@@ -1,7 +1,7 @@
 import { defineAddonPage } from 'vsidian-addon-sdk'
 import type { VsidianAddonPageSdk } from '../../../../src/shared/addonPage'
 import { registerColorPicker } from './colorPicker'
-import { registerSymbolGrid } from './symbolGrid'
+import { registerFormulaGrid, registerSymbolGrid } from './symbolGrid'
 
 defineAddonPage('vsidian-test-fixture.controls', (sdk: VsidianAddonPageSdk) => {
   const colors = registerColorPicker(sdk)
@@ -63,6 +63,7 @@ defineAddonPage('vsidian-test-fixture.controls', (sdk: VsidianAddonPageSdk) => {
   })
   const layout = sdk.experimental.suggestionLayout
   const grid = registerSymbolGrid(sdk)
+  registerFormulaGrid(sdk)
   const preview = sdk.experimental.suggestionPreview
   if (preview && !preview.register('grid', () => ({ kind: 'text' })).ok) throw new Error('preview rejected')
   sdk.suggestions?.register({

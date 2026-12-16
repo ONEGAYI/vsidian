@@ -10,7 +10,7 @@
 import { registerWikilinkBadges } from '../../../examples/input-behavior/src/wikilink'
 import { defineAddonPage } from 'vsidian-addon-sdk'
 import { registerColorPicker } from './colorPicker'
-import { registerSymbolGrid } from './symbolGrid'
+import { registerFormulaGrid, registerSymbolGrid } from './symbolGrid'
 import type { Extension } from '@codemirror/state'
 import type { DecorationSet, EditorView as EditorViewOf } from '@codemirror/view'
 import type { VsidianAddonPageSdk } from '../../../../src/shared/addonPage'
@@ -21,6 +21,7 @@ const ADDON_ID = 'vsidian-test-fixture.addon-t02'
 
 defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
   if (!registerSymbolGrid(sdk)?.ok) throw new Error('missing symbol grid')
+  registerFormulaGrid(sdk)
   if (!registerColorPicker(sdk)?.ok) throw new Error('missing color picker')
   const cm6 = sdk.experimental.cm6
   if (!cm6) {

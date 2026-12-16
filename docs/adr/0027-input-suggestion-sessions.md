@@ -2,7 +2,7 @@
 
 ## 状态
 
-已接受，2026-12-16，待实施。详见[输入联想、双链与 Callout 规格](../specs/input-suggestions.md)。补充 [ADR-0012](0012-vsidian-addons-distribution-api-governance.md) 的组件能力和 [ADR-0023](0023-callout-source-and-view-state.md) 的类型来源。
+已接受，2026-12-16，已实施，待人工验收。详见[输入联想、双链与 Callout 规格](../specs/input-suggestions.md)。补充 [ADR-0012](0012-vsidian-addons-distribution-api-governance.md) 的组件能力和 [ADR-0023](0023-callout-source-and-view-state.md) 的类型来源。
 
 ## 背景
 
