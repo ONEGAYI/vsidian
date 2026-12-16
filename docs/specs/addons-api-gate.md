@@ -229,6 +229,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **联想触发与语法快照重锚**（S03 / #869，2026-12-16）：旧锚 `8804fd46` 已从 Git 对象复验。仅 `suggestions-register` 出现六项预期变化：目标、模式、坐标、错误语义及 `AddonSuggestionRegistration`、`AddonSuggestionContext` 的声明扩展（`out/test/s03/preanchor.json`）。原字面前缀仍可用；单选区和移入需主动声明，专用键不改变自动触发条件。从功能提交 `6fb634aadc2a8e44b8d7148a4f6ab347fae1c53c` 独立发射 bootstrap 基线，49 个条目、30 个声明模块、11 条历史版本记录复验一致，11 项兼容检查通过。保留 API 1.10.0 与原门禁，新增能力记入 Unreleased。
 
+**语法触发与异步会话组合重锚**（S03 / #869、S05 / #870，2026-12-16）：两侧原锚均从 Git 对象复验。相对 S05（`990eac31`）只报告 S03 已说明的六项变化；相对 S03（`6fb634aa`）只报告 S05 增加查询参数、结果形态及可选动作的 `AddonSuggestionRegistration` 签名变化（`.scratch/merge26/s03-stage2-pre.json`、`.scratch/merge26/s03-stage3-pre.json`）。从组合提交 `5a64c69dc06f1f43e5e1746459d6eec8751942ed` 独立发射 bootstrap 基线，保护触发上下文和会话动作，原字面前缀与单参数同步查询仍可用。50 个条目、30 个签名模块和 11 条历史记录复验一致，11 项检查通过。保留 API 1.10.0 与原门禁。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
