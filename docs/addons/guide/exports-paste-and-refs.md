@@ -57,7 +57,7 @@ enable(context) {
 
 - `target.notePath` 指向围栏所在笔记（A 嵌入 B 时从 B 目录起算）；`location` 含 `purpose`（`markdown` / `pdf`）、固定 `version` 与开围栏行首 LF UTF-16 偏移 `from`。
 - 每图上限 128 条 `reads`（每条 ≤32,768 UTF-16 码元）和 8 个 `tools`；需外部程序时经 `output.run(job)` 调用（见[编译样例](../../../test/addonApi/publicApiConsumer.ts)中的 `consumeExportPreflight`）。`output` 仅在当次 `convert` 有效，勿跨图保存。
-- **目录 Markdown**：按[导出设置](../../specs/markdown-export.md#导出选项与图表)启用转换后参与预检（`mermaid` / `mmd` 看「渲染 Mermaid」）。示例见[公开消费夹具](../../../test/integration/renderSourceProbe/extension.cjs)与[实际产物说明](../../specs/addon-rendering-services.md#64-通用-markdown-目录导出v17807)。
+- **目录 Markdown**：按[导出设置](../../specs/export.md)启用转换后参与预检（`mermaid` / `mmd` 看「渲染 Mermaid」）。示例见[公开消费夹具](../../../test/integration/renderSourceProbe/extension.cjs)与[实际产物说明](../../specs/addon-rendering-services.md#43-批量导出集中预检)。
 - **PDF**：`location?.purpose === 'pdf'` 时务必使用请求中的 `target.source`，不要重读磁盘笔记（可能来自未保存嵌入或选区）。预览不自动申请权限，正式输出另建会话。详见[PDF 导出探针](../../../test/integration/renderSourceProbe/pdfProbe.mjs)。
 
 ## 声明式粘贴转换规则
@@ -65,7 +65,7 @@ enable(context) {
 在宿主 `enable` 调用 `ctx.paste.registerRules([...])` 登记可序列化规则（标签/属性匹配 + 可选 `all`/`any`/`not` 条件树 + `{{槽}}` 模板或显式丢弃）：
 
 - **校验与预算**：整批校验，任一错误（重复 ID、未知字段、非法正则、空条件树或超限）整批拒绝。每组件上限 256 条声明（含嵌套子规则）；条件树与规则嵌套各限 16 层，单条条件树限 64 节点，单次粘贴求值步数限 100,000，正则输入限 4,096 字符（超限按必需取值缺失回退；flags 限 `i`/`m`/`s`/`u`）。
-- **执行序与回退**：按优先级降序、组件 ID 升序、规则 ID 升序确定性执行；首条成功接管、单条失败继续、全部未中回退内置。`SCRIPT`/`STYLE` 忽略、纯文本与代码上下文路径不经规则；正则为同步原生 `RegExp`，病态复杂度边界见[正则预算探针](../../research/t02-regex-budget-probe.md)。
+- **执行序与回退**：按优先级降序、组件 ID 升序、规则 ID 升序确定性执行；首条成功接管、单条失败继续、全部未中回退内置。`SCRIPT`/`STYLE` 忽略、纯文本与代码上下文路径不经规则；正则为同步原生 `RegExp`，请避免灾难性回溯正则。
 - **嵌套子规则**：`children` 槽可声明局部规则集（ID 槽内局部，先子规则后内置）。
 - **行内公式槽（API 1.5.0 起）**：`template: '{{tex}}'` 搭配 `tex: { source: { kind: 'text' }, inlineMath: true }`，从命中元素内非块级 MathML 的 `annotation[encoding="application/x-tex"]` 提取 TeX 并以单 `$` 包裹（不转义）；缺失、空白、跨行或定界符冲突时按失败回退。
 - **块公式槽（API 1.6.0 起）**：用 `blockMath: true` 替代 `inlineMath: true`（不可同设），仅读 `<math display="block">` 内注解并以独立双美元行包裹，保留 TeX 内部换行。建议将公式规则与普通规则分批登记以兼容旧宿主。

@@ -17,60 +17,14 @@ import { fileURLToPath } from 'node:url'
 import { inspectChangelogArchiveAtRoot } from './archiveChangelog.mjs'
 
 export const SIZE_LIMITS = {
-  // 解压总体积：#59 KaTeX 后基线约 1.05 MB，#60 加入 mermaid.js 独立产物
-  // （约 2.60 MB）后基线约 4.1 MB，#78-85 代码块高亮（Lezer 语言表）后
-  // 基线约 4.45 MB（首次上调），v0.5.0（样式参考 HTML/JSON 入包 + 设置页
-  // 刷新）后基线约 5.44 MB——距警告线 5.5 MB 仅约 66 KB，两条线各上调
-  // 1 MB；v0.8.0 批次（查找引擎、悬停预览、文档嵌入与中文分词）后基线
-  // 约 6.54 MB，距警告线 6.5 MB 仅约 109 KB，用户决策两条线各上调 2 MB；
-  // #337（P3-05）PDF 引擎随包（pdfjs-dist 6.4.299 双产物 + cmaps/字体/
-  // wasm/icc 资产，#334 探针核算注入约 4.0 MB）后基线约 10.8 MB，超原
-  // 失败线 9.5 MB 约 1.28 MB——2026-10-04 用户裁决：依赖资产本地随包并
-  // 上调阈值（失败线 9.5→11.5 MB、警告线 8.5→11.0 MB，单文件不动——
-  // pdfWorker.js minified 约 1.23 MB 距 3 MB 警告线余量充足）；防"意外
-  // 塞进大文件"的语义不变。#338（P3-06）页池合入后基线约 11.47 MB，为
-  // #339（P3-07）textLayer/字体等 PDF 交互资产预留——2026-10-04 用户
-  // 二次裁决：两条线各上调 2 MB（警告线 11.0→13.0 MB、失败线
-  // 11.5→13.5 MB，单文件仍不动）。
-  // Codex 流程图增加本地 ELK 分块，实际包约 13.80 MiB；2026-10-13 用户
-  // 授权总量两线各上调 1.5 MiB，单文件 4 MiB 红线保持。
-  // T08（#535）内核 Codex 退役删除 ELK 分块后实测总量 12,916 KB ≈
-  // 12.62 MiB（413 文件，2026-10-17 实测，日志 out/test/
-  // t08-release-package.log）；依据 #535 验收口径（依据实测重估）总量两线
-  // 各下调 1.0 MiB 至 13.5/14.0 MiB（警告线余量约 0.88 MiB、失败线约
-  // 1.38 MiB，沿 #338 与 ELK 两次裁决的余量风格）——下调无先例、属
-  // 用户裁决面，已以提案值生效，发版/验收轮用户可整体回调；单文件与
-  // 图标线不受影响。
-  // PDF 导出批次（#618–#628，T01–T08）新增模态产物 pdfexport.js/css 与
-  // 导出页产物 pdfexportpage.js/css（实测合计约 3.26 MiB，最大单项
-  // pdfexportpage.js 2.85 MiB 仍在单文件 3/4 MiB 线内），2026-10-22
-  // 用户裁决总量两线各上调 2 MiB：警告线 13.5→15.5 MiB、失败线
-  // 14.0→16.0 MiB（实测 15.35 MiB 落警告线与失败线之间，距失败线
-  // 约 0.65 MiB）；单文件与图标线不动。
-  // v1.4.0 发布轮实测 15,799 KB（417 文件，日志 out/test/
-  // release-check-1.4.0.log），距警告线仅约 73 KB——2026-10-23 用户
-  // 裁决总量两线各上调 1 MiB：警告线 15.5→16.5 MiB、失败线
-  // 16.0→17.0 MiB；单文件与图标线不动。包体构成探查（PDF 能力族
-  // 约 6.0 MiB 占 38.8%，为本轮增量全部来源）见 out/test/
-  // vsix-size-probe/report-final.txt。
-  // v1.15.0 后包体瘦身批次（解耦 markdownDoc/settings CM6、导出页复用
-  // main.css、全局共享 katex.min.js、main/pdfExportPage ESM 拆包、设置页
-  // 样式参考按需读取）实测解压总量 14,051 KB ≈ 13.72 MiB（425 文件，较
-  // v1.15.0 16,907 KB 净减 2,856 KB），2026-12-04 用户裁决将总量两线回调
-  // 至警告 15.0 MiB / 上限 15.5 MiB（距警告线留约 1.28 MiB 余量）；单文件
-  // 与图标线不动。
+  // 解压总体积红线（2026-12-04 瘦身批次实测 13.72 MiB 后由用户定案；历史历次调整见 Git 记录）。
+  // 修改阈值须经用户基于实测包体数据裁决，并同步更新 release 技能说明。
   totalWarnBytes: 15.0 * 1024 * 1024,
   totalMaxBytes: 15.5 * 1024 * 1024,
-  // 一般单文件：最大单项为 main.js（T08 后实测 2,573,352 B ≈ 2.46 MB，
-  // 含 CM6 + KaTeX、Lezer 语言表、查找引擎、悬停/嵌入与分词），警告线
-  // 3 MB 在其上留余量、失败线 4 MB 拦截意外超大文件（如误升 mermaid
-  // 12.x 的 5.3 MB 产物）。mermaid.js 经 T08 ELK 剥离后缩为约 25 KB 的
-  // 按需加载壳（minify 实测 25,682 B；渲染主体移入 mermaid-chunks 分块，
-  // 最大 chunk 约 443 KB），不再锚定单文件线——此前其 2,727,077 B
-  // （≈2.60 MB）的主入口形态随 ELK 依赖移除而消失。
+  // 一般单文件红线（拦截意外超大产物，如未拆包的主入口或大型引擎）。
   fileWarnBytes: 3 * 1024 * 1024,
   fileMaxBytes: 4 * 1024 * 1024,
-  // 图标专项：Marketplace 展示只需 256×256，35 KB 已足够，百 KB 级即异常。
+  // 图标专项：Marketplace 展示使用 256×256 PNG，百 KB 级即异常。
   iconMaxBytes: 100 * 1024,
 }
 
@@ -318,6 +272,91 @@ export function mergeSoftWraps(body) {
   return out.join('\n')
 }
 
+export const CHANGELOG_INTERNAL_JARGON = [
+  '宿主',
+  '管线',
+  '链路',
+  '验收',
+  '裁决',
+  '归一',
+  '识别表',
+  '工单',
+  '落档',
+]
+
+/**
+ * 校验 CHANGELOG.md 首个正式版本段之前存在 `## Unreleased` 开发段，
+ * 防止发布提交转正后漏重建开发段导致后续批次误填已发布版本段。
+ */
+export function inspectPrimaryChangelogUnreleasedHeader(content) {
+  const lines = String(content).replace(/\r\n/g, '\n').split('\n')
+  for (const line of lines) {
+    if (/^## Unreleased(?:\s*-.*|\s*)$/.test(line)) {
+      return { ok: true, error: null }
+    }
+    const m = line.match(/^## (\[?[^\s\]]+\]?)\s*(?:-\s*(.*))?$/)
+    if (m && /^\d+\.\d+\.\d+$/.test(m[1].replace(/^\[|\]$/g, ''))) {
+      return {
+        ok: false,
+        error: 'CHANGELOG.md 顶部缺少 `## Unreleased` 开发段（发版转正时须同笔在顶部重建空的 `## Unreleased - 开发中` 段）',
+      }
+    }
+  }
+  return {
+    ok: false,
+    error: 'CHANGELOG.md 顶部缺少 `## Unreleased` 开发段',
+  }
+}
+
+/**
+ * 校验 CHANGELOG-API.md 的 `## Unreleased` 段在发布时已清空转正：
+ * 去除空行与 HTML 注释后若仍有内容，说明本周期存在调用者可见的 API 变更未随本体升版转正。
+ */
+export function inspectApiChangelogUnreleased(content) {
+  const lines = String(content).replace(/\r\n/g, '\n').split('\n')
+  const start = lines.findIndex((l) => /^## Unreleased(?:\s*-.*|\s*)$/.test(l))
+  if (start < 0) {
+    return {
+      ok: false,
+      error: 'CHANGELOG-API.md 缺少 `## Unreleased` 段，无法确认本周期 API 变更状态',
+      entries: [],
+    }
+  }
+  const nextSection = lines.findIndex((l, i) => i > start && /^## /.test(l))
+  const rawSlice = lines.slice(start + 1, nextSection < 0 ? lines.length : nextSection).join('\n')
+  const withoutComments = rawSlice.replace(/<!--[\s\S]*?-->/g, '')
+  const entries = withoutComments
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0)
+  if (entries.length > 0) {
+    return {
+      ok: false,
+      error: `CHANGELOG-API.md 的 Unreleased 段仍有 ${entries.length} 行未转正内容（本体发布即 API 发行点：请先转正 API 版本段、同步提升 ADDON_API_VERSION、更新台账并重锚基线）`,
+      entries,
+    }
+  }
+  return { ok: true, error: null, entries: [] }
+}
+
+/**
+ * 扫描即将发布的 CHANGELOG 正文中的内部黑话线索词（仅作复核警告，非硬禁词表）。
+ * @returns {{ line: number, terms: string[], text: string }[]}
+ */
+export function scanChangelogInternalJargon(body, terms = CHANGELOG_INTERNAL_JARGON) {
+  const hits = []
+  const lines = String(body).replace(/\r\n/g, '\n').split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const text = lines[i].trim()
+    if (!text || text.startsWith('<!--')) continue
+    const matched = terms.filter((term) => text.includes(term))
+    if (matched.length > 0) {
+      hits.push({ line: i + 1, terms: matched, text })
+    }
+  }
+  return hits
+}
+
 /**
  * 提取 CHANGELOG.md 最新版本段落。
  * 顶部常驻的 `## Unreleased` 开发段跳过（只认 `## x.y.z` 版本段）——发版
@@ -476,15 +515,42 @@ function main() {
     return
   }
 
+  const changelogRaw = readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8')
+  const unreleasedHeaderCheck = inspectPrimaryChangelogUnreleasedHeader(changelogRaw)
+  if (!unreleasedHeaderCheck.ok) {
+    console.error(`CHANGELOG 结构检查失败：${unreleasedHeaderCheck.error}`)
+    process.exitCode = 1
+    return
+  }
+
   let notes
   try {
-    notes = extractLatestChangelog(readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8'), version)
+    notes = extractLatestChangelog(changelogRaw, version)
   } catch (err) {
     console.error(String(err.message))
     process.exitCode = 1
     return
   }
   console.log(`CHANGELOG ${notes.version}${notes.date ? `（${notes.date}）` : ''} 段落提取成功，${notes.body.length} 字符`)
+
+  const jargonHits = scanChangelogInternalJargon(notes.body)
+  if (jargonHits.length > 0) {
+    console.warn(`提示：CHANGELOG ${notes.version} 命中 ${jargonHits.length} 行内部黑话线索（请复核用户可见性）：`)
+    for (const hit of jargonHits) {
+      console.warn(`  L${hit.line} [${hit.terms.join('/')}] ${hit.text}`)
+    }
+  }
+
+  const apiChangelogPath = path.join(root, 'CHANGELOG-API.md')
+  if (existsSync(apiChangelogPath)) {
+    const apiCheck = inspectApiChangelogUnreleased(readFileSync(apiChangelogPath, 'utf8'))
+    if (!apiCheck.ok) {
+      console.error(`API CHANGELOG 检查失败：${apiCheck.error}`)
+      process.exitCode = 1
+      return
+    }
+    console.log('CHANGELOG-API.md Unreleased 检查通过（无未转正 API 变更）')
+  }
 
   const archiveCheck = inspectChangelogArchiveAtRoot(root)
   if (!archiveCheck.ok) {

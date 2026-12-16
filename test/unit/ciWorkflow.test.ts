@@ -5,33 +5,34 @@ import { parse } from 'yaml'
 // @ts-expect-error 变更探测在安装依赖前运行，直接测试同一份无声明 ESM
 import { classifyChanges, probeChanges } from '../../scripts/ciChanges.mjs'
 
+const docs = 'run-docs-guard'
 const unit = 'run-unit'
 const style = 'run-style-contract'
 const addon = 'run-addon-api-contract'
 const integration = 'run-integration'
 const browser = 'run-browser'
 const appearance = 'run-text-appearance'
-const all = [unit, style, addon, integration, browser, appearance]
-const checks = [unit, style, addon]
+const all = [docs, unit, style, addon, integration, browser, appearance]
+const checks = [docs, unit, style, addon]
 
 function expected(...enabled: string[]) {
   return Object.fromEntries(all.map(key => [key, enabled.includes(key)]))
 }
 
 describe('变更分层：只豁免确证不受影响的检查', () => {
-  it('普通文档和非构建资产全跳过，目录和扩展名按完整边界匹配', () => {
+  it('普通文档和非构建资产仅跑轻量 docs-guard 并豁免重任务，目录和扩展名按完整边界匹配', () => {
     expect(classifyChanges([
       'README.md', 'notes/中文 说明.txt', 'test/unit/README.md',
       'docs/images/sub/shot.png', 'docs/perf/data/run.json',
-    ])).toEqual(expected())
+    ])).toEqual(expected(docs))
     for (const path of ['.agents2/task.py', 'docs/images2/icon.png', 'docs/perf/database/x', 'a.md.js', 'a.MD']) {
       expect(classifyChanges([path]), path).toEqual(expected(...all))
     }
   })
 
-  it('技能目录仅豁免文件树数据及普通文档，工具和查看器代码全跑', () => {
-    expect(classifyChanges(['.agents/skills/file-tree/tree.json'])).toEqual(expected())
-    expect(classifyChanges(['.agents/skills/release/SKILL.md'])).toEqual(expected())
+  it('技能目录仅豁免文件树数据及普通文档（仍跑 docs-guard），工具和查看器代码全跑', () => {
+    expect(classifyChanges(['.agents/skills/file-tree/tree.json'])).toEqual(expected(docs))
+    expect(classifyChanges(['.agents/skills/release/SKILL.md'])).toEqual(expected(docs))
     for (const path of ['scripts/tree_tool.py', 'viewer/assets/index.js', 'other.json']) {
       expect(classifyChanges(['.agents/skills/file-tree/' + path]), path).toEqual(expected(...all))
     }
@@ -44,12 +45,12 @@ describe('变更分层：只豁免确证不受影响的检查', () => {
     expect(classifyChanges(['test/browser/fixtures2/a.js'])).toEqual(expected(...checks, browser))
   })
 
-  it('契约文档只触发所属门禁；基线 guardManifest 的文档也必须覆盖', () => {
+  it('契约文档只触发 docs-guard 与所属门禁；基线 guardManifest 的文档也必须覆盖', () => {
     for (const path of ['CHANGELOG.md', 'CHANGELOG-HISTORY.md']) {
-      expect(classifyChanges([path])).toEqual(expected(style))
+      expect(classifyChanges([path])).toEqual(expected(docs, style))
     }
     for (const path of ['CHANGELOG-API.md', 'docs/addons/api-reference.md', 'docs/addons/examples/data.json']) {
-      expect(classifyChanges([path])).toEqual(expected(addon))
+      expect(classifyChanges([path])).toEqual(expected(docs, addon))
     }
     for (const [file, gate] of [
       ['test/style-contract/baseline-v0.4.0.json', style],
@@ -57,10 +58,10 @@ describe('变更分层：只豁免确证不受影响的检查', () => {
     ]) {
       const { guardManifest } = JSON.parse(readFileSync(file, 'utf8'))
       for (const { path } of guardManifest.requiredFiles) {
-        if (/\.(md|txt)$/.test(path)) expect(classifyChanges([path]), path).toEqual(expected(gate))
+        if (/\.(md|txt)$/.test(path)) expect(classifyChanges([path]), path).toEqual(expected(docs, gate))
       }
     }
-    expect(classifyChanges(['CHANGELOG.md', 'docs/addons/guide.md', 'README.md'])).toEqual(expected(style, addon))
+    expect(classifyChanges(['CHANGELOG.md', 'docs/addons/guide.md', 'README.md'])).toEqual(expected(docs, style, addon))
   })
 
   it('按测试域分配重任务，取并集而非按第一项或最后一项决定', () => {
@@ -93,9 +94,9 @@ describe('变更分层：只豁免确证不受影响的检查', () => {
 
   it('按 NUL 拆分文件名；制表符、空格、引号和换行都是路径内容', () => {
     const env = { GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'main' }
-    const docs = '说明\t文件 名.md\0docs/"引号"\n下一行.md\0'
-    expect(probeChanges(env, () => docs)).toEqual(expected())
-    expect(probeChanges(env, () => docs + 'CHANGELOG.md\0')).toEqual(expected(style))
+    const docsList = '说明\t文件 名.md\0docs/"引号"\n下一行.md\0'
+    expect(probeChanges(env, () => docsList)).toEqual(expected(docs))
+    expect(probeChanges(env, () => docsList + 'CHANGELOG.md\0')).toEqual(expected(docs, style))
   })
 
   it('手动、无基点、全零、空差异及 git 故障均全跑；正常 push 用前后两点', () => {
@@ -106,7 +107,7 @@ describe('变更分层：只豁免确证不受影响的检查', () => {
       { ...push, BEFORE: '0'.repeat(40) }, { ...push, BEFORE: '' },
     ]) expect(probeChanges(env, git)).toEqual(expected(...all))
     expect(git).not.toHaveBeenCalled()
-    expect(probeChanges(push, git)).toEqual(expected())
+    expect(probeChanges(push, git)).toEqual(expected(docs))
     expect(git.mock.calls[0]).toEqual(['git', expect.arrayContaining([push.BEFORE + '..HEAD']), expect.anything()])
     expect(classifyChanges([])).toEqual(expected(...all))
     expect(probeChanges(push, () => '')).toEqual(expected(...all))
@@ -184,7 +185,7 @@ describe('CI 触发、缓存和必需检查', () => {
     }
   })
 
-  it('探测完整历史，六路输出接到对应 job；失败或缺失输出不能豁免', () => {
+  it('探测完整历史，七路输出接到对应 job；失败或缺失输出不能豁免', () => {
     expect(jobs.changes.steps[0].with['fetch-depth']).toBe(0)
     expect(jobs.changes.steps).toContainEqual(expect.objectContaining({
       id: 'probe', run: 'node scripts/ciChanges.mjs', env: { BEFORE: '${{ github.event.before }}' },
@@ -192,6 +193,7 @@ describe('CI 触发、缓存和必需检查', () => {
     expect(jobs.changes.outputs).toEqual(Object.fromEntries(all.map(key => [key, '${{ steps.probe.outputs.' + key + ' }}'])))
     const missing = all.map(key => "needs.changes.outputs." + key + " == ''").join(' || ')
     const groups = {
+      [docs]: ['docs-guard'],
       [unit]: ['unit_shard', 'unit'], [style]: ['style-contract'], [addon]: ['addon-api-contract'],
       [integration]: ['integration_shard', 'integration-sensitive', 'integration'],
       [browser]: ['browser_shard', 'browser_minimap_perf', 'browser-sensitive', 'browser'],
@@ -205,6 +207,9 @@ describe('CI 触发、缓存和必需检查', () => {
           + missing + " || needs.changes.outputs." + flag + " != 'false') }}")
       }
     }
+    const docsGuardSteps: Step[] = jobs['docs-guard'].steps
+    expect(docsGuardSteps.some((s) => s.run?.includes('tree_tool.py check --strict'))).toBe(true)
+    expect(docsGuardSteps.some((s) => s.run?.includes('scripts/checkDocsLinks.mjs'))).toBe(true)
   })
 
   it('逐一缺失任一输出时全部下游运行；取消优先于失败和缺失输出', () => {

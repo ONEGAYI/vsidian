@@ -1,6 +1,6 @@
 # 领域上下文：资源与权限
 
-本文定义[公共渲染服务规格](../specs/addon-rendering-services.md)中的已决术语。新增能力待实施，已发行 API 以[公开参考](../addons/api-reference.md)为准。
+本文定义[公共渲染服务规格](../specs/addon-rendering-services.md)中的核心术语（相应平台能力已随 v1.18.0–v1.21.0 / API 1.9–1.10 落地，完整接口以[公开参考](../addons/api-reference.md)为准）。
 
 ## 谁在为哪篇笔记访问什么
 

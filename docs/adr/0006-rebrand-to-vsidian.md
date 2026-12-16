@@ -18,7 +18,7 @@
 | 测试门控环境变量 `OILE_TEST_HOOKS` | `VSIDIAN_TEST_HOOKS` |
 | markdown-it 双链规则名 `oile_wikilink` | `vsidian_wikilink` |
 
-ADR-0004 的稳定样式入口即上述类名族；本 ADR 即该契约要求的变更记录，[选择器映射表](../design/obsidian-selector-map.md)已同步更新。
+ADR-0004 的稳定样式入口即上述类名族；本 ADR 即该契约要求的变更记录（结构化清单现由 `src/shared/styleContract.ts` 维护）。
 
 ## 取舍与边界
 

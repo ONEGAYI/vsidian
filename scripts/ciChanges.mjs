@@ -3,16 +3,17 @@ import { execFileSync } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-const checks = ['run-unit', 'run-style-contract', 'run-addon-api-contract']
+const docs = 'run-docs-guard'
+const checks = [docs, 'run-unit', 'run-style-contract', 'run-addon-api-contract']
 const all = [...checks, 'run-integration', 'run-browser', 'run-text-appearance']
 
 function jobsFor(file) {
   // 集成套件读取浏览器 HTTPS 夹具，浏览器宿主复用集成入口，优先于文档和测试域豁免。
   if (file.startsWith('test/browser/fixtures/') || file === 'test/integration/testHost.mjs') return all
-  if (file === 'CHANGELOG.md' || file === 'CHANGELOG-HISTORY.md') return ['run-style-contract']
-  if (file === 'CHANGELOG-API.md' || file.startsWith('docs/addons/')) return ['run-addon-api-contract']
-  if (file.endsWith('.md') || file.endsWith('.txt')) return []
-  if (file === '.agents/skills/file-tree/tree.json' || file.startsWith('docs/images/') || file.startsWith('docs/perf/data/')) return []
+  if (file === 'CHANGELOG.md' || file === 'CHANGELOG-HISTORY.md') return [docs, 'run-style-contract']
+  if (file === 'CHANGELOG-API.md' || file.startsWith('docs/addons/')) return [docs, 'run-addon-api-contract']
+  if (file.endsWith('.md') || file.endsWith('.txt')) return [docs]
+  if (file === '.agents/skills/file-tree/tree.json' || file.startsWith('docs/images/') || file.startsWith('docs/perf/data/')) return [docs]
 
   if (file.startsWith('test/unit/')) return checks
   if (file.startsWith('test/browser/')) return [...checks, 'run-browser']
