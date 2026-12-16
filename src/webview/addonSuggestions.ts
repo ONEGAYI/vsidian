@@ -1,8 +1,9 @@
 // 页面级注册表。组件只给出局部 ID 和候选，来源、编辑权限、故障通道由装载器持有。
 import { isUsableBehaviorName, isUsableLocalId } from '../shared/addonBehaviors'
+import { addonLocalIdProblem } from '../shared/addonCommands'
 import type { AddonApplyEditsRequest, AddonApplyEditsResult } from '../shared/addonEditApi'
 import type {
-  AddonSuggestionItem, AddonSuggestionRegistration, AddonSuggestionRegisterResult,
+  AddonSuggestionAction, AddonSuggestionControls, AddonSuggestionItem, AddonSuggestionRegistration, AddonSuggestionRegisterResult,
 } from '../shared/addonSuggestions'
 
 interface SuggestionOwner {
@@ -20,6 +21,42 @@ export interface SuggestionProvider extends SuggestionOwner {
   dispose(): void
 }
 
+function validButtonAction(action: AddonSuggestionAction | { kind: 'accept' }): boolean {
+  switch (action?.kind) {
+    case 'insert':
+      return typeof action.text === 'string' && !action.text.includes('\r') &&
+        (action.cursorOffset === undefined || (Number.isInteger(action.cursorOffset) &&
+          action.cursorOffset >= 0 && action.cursorOffset <= action.text.length)) &&
+        (action.keepOpen === undefined || typeof action.keepOpen === 'boolean')
+    case 'command':
+      return addonLocalIdProblem(action.id) === null
+    case 'stage':
+      return typeof action.stage === 'string' && !!action.stage.trim() &&
+        (action.query === undefined || typeof action.query === 'string')
+    case 'refresh':
+    case 'close':
+    case 'accept':
+      return true
+    default:
+      return false
+  }
+}
+
+function validControls(controls: AddonSuggestionControls): boolean {
+  const text = (value: unknown) => typeof value === 'string' && value.trim().length > 0
+  if (!controls || typeof controls !== 'object' || Array.isArray(controls)) return false
+  const { search, preview, filters, buttons, hints } = controls
+  if (search !== undefined && (!text(search?.label) ||
+    (search.autoFocus !== undefined && typeof search.autoFocus !== 'boolean'))) return false
+  if (preview !== undefined && !text(preview?.label)) return false
+  if (filters !== undefined && (!Array.isArray(filters) ||
+    !filters.every(f => isUsableLocalId(f?.id) && text(f.label)) ||
+    new Set(filters.map(f => f.id)).size !== filters.length)) return false
+  if (buttons !== undefined && (!Array.isArray(buttons) ||
+    !buttons.every(b => text(b?.label) && validButtonAction(b.action)))) return false
+  return hints === undefined || (Array.isArray(hints) && hints.every(text))
+}
+
 export class AddonSuggestionRegistry {
   private readonly entries = new Map<string, SuggestionProvider>()
 
@@ -28,6 +65,7 @@ export class AddonSuggestionRegistry {
       !isUsableBehaviorName(spec.name) || typeof spec.query !== 'function' ||
       (spec.onAccept !== undefined && typeof spec.onAccept !== 'function') ||
       (spec.onKey !== undefined && typeof spec.onKey !== 'function') ||
+      (spec.controls !== undefined && !validControls(spec.controls)) ||
       typeof spec.trigger !== 'string' || !spec.trigger || /\s/.test(spec.trigger)) {
       return { ok: false, reason: 'invalid-registration' }
     }
@@ -63,7 +101,7 @@ export function snapshotSuggestionItems(items: readonly AddonSuggestionItem[]): 
     if (typeof row.id !== 'string' || !row.id.trim() || ids.has(row.id) ||
       typeof row.label !== 'string' || !row.label.trim() || typeof row.insertText !== 'string' ||
       row.insertText.includes('\r') ||
-      [row.icon, row.subtitle, row.group, row.badge].some(value => value !== undefined && typeof value !== 'string') ||
+      [row.icon, row.subtitle, row.group, row.badge, row.preview].some(value => value !== undefined && typeof value !== 'string') ||
       (row.cursorOffset !== undefined && (!Number.isInteger(row.cursorOffset) ||
         row.cursorOffset < 0 || row.cursorOffset > row.insertText.length))) {
       throw new TypeError('invalid suggestion item')

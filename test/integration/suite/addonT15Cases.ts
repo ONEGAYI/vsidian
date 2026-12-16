@@ -206,6 +206,16 @@ export const addonT15InputCases: Array<[string, () => Promise<void>]> = [
     await waitForText(file, '表情确认替换完整字段', t => t === typed.slice(0, -3) + '😄')
     await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, { kind: 'table.test.history', op: 'undo' })
     await waitForText(file, '一次撤销恢复查询', t => t === typed)
+    // #873：自动触发后焦点进入真实可见的搜索框，面板不向正文回写查询。
+    await typeAt(file, typed.replace(/\r\n/g, '\n').length, ' @')
+    await poll('符号列表与独立搜索框绘制且聚焦', async () => {
+      const state = await vscode.commands.executeCommand<{ paint?: { suggestions?: {
+        visible: boolean; searchFocused?: boolean; itemCount: number
+      } } }>('onegayi.vsidian._test.requestViewState', uri, 0)
+      const list = state?.paint?.suggestions
+      return list?.visible && list.searchFocused && list.itemCount === 26 ? true : undefined
+    })
+    await waitForText(file, '只写触发文本', t => t === typed + ' @')
   }],
 
   ['附加组件 T15：输入样例默认顺序组合、设置默认值与逐项关闭（#364）', async () => {

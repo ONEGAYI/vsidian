@@ -1636,7 +1636,7 @@ export const STYLE_CONTRACT_EN_OVERRIDES: Readonly<Record<string, StyleContractE
   'suggestion-list': {
     purpose: 'Standard input suggestion list, anchored to the active editor with internal scrolling.',
     states: 'Mounted when triggered. Removed on acceptance, cancellation, focus loss, mode switch or add-on deactivation.',
-    dom: 'Listbox under document.body. Group labels and the empty state are not selectable.',
+    dom: 'Popup under document.body. A plain list is a listbox; when controls are present, the inner .vsidian-suggestion-list is the listbox. Group labels and the empty state are not selectable.',
     obsidian: { counterpart: 'None (Vsidian input suggestions)' },
   },
   'suggestion-item': {
@@ -1644,6 +1644,12 @@ export const STYLE_CONTRACT_EN_OVERRIDES: Readonly<Record<string, StyleContractE
     states: 'aria-selected=true marks the keyboard selection. Without a selection, Enter and Tab stay with the editor.',
     dom: 'Option in the listbox. The .vsidian-suggestion-label contains .vsidian-suggestion-highlight spans around matches.',
     obsidian: { counterpart: 'None (Vsidian input suggestions)' },
+  },
+  'suggestion-controls': {
+    purpose: 'Suggestion controls: separate search, filters, preview, buttons and keyboard hints.',
+    states: 'Shown as requested by the add-on. The active filter has aria-pressed=true; accept buttons are disabled without a highlighted item.',
+    dom: 'On the .vsidian-suggestion root. Optional sections: .vsidian-suggestion-search, .vsidian-suggestion-filters, .vsidian-suggestion-preview, .vsidian-suggestion-buttons and .vsidian-suggestion-hints.',
+    obsidian: { counterpart: 'None (Vsidian suggestion controls)' },
   },
   "wikilink-suggest-popup": {
     "purpose": "Popup container for wikilink suggestions: anchored at the wikilink fence opening, listing candidates and the real states (searching / no matches / not ready / no folder open; the heading stage additionally distinguishes target-not-found / not-Markdown / read-error, #379 T04; the block stage shares those states and adds the 'inserting block ID' state while an ID-less block acceptance is in flight, #380 T05).",

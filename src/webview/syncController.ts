@@ -376,6 +376,7 @@ import { applySubmenuFlip, buildMenuDom, CONTEXT_MENU_CLASS_NAMES, focusMenuDom,
 import { mountCalloutMenuPreview, type CalloutMenuPreviewHandle } from './calloutMenuPreview'
 import { WIKILINK_SUGGEST_CLASS_NAMES, wikilinkFileResultFresh } from './wikilinkSuggest'
 import { AddonSuggestionRegistry } from './addonSuggestions'
+import { suggestionViewFor } from './suggestionSession'
 import {
   PLAIN_MENU_LINE,
   buildContextMenuModel,
@@ -1801,6 +1802,7 @@ export class WebviewSyncController {
     // document 捕获先于 VS Code webview 预加载脚本的 window 冒泡转发。
     this.docKeydown = (e: KeyboardEvent) => {
       if (this.richPasteDialog?.isOpen()) return
+      if (suggestionViewFor(e.target)) return
       // YAML 草稿的输入和快捷键只归浮层，不走主文档或嵌入的快捷键路由。
       if (e.target instanceof Element && e.target.closest('.' + FM_POPOVER_CLASS_NAMES.popover)) return
       if (this.minimap?.handleKey(e)) {
@@ -12780,8 +12782,10 @@ export class WebviewSyncController {
         }
       : undefined
     const suggestionList = document.querySelector<HTMLElement>('body > .vsidian-suggestion')
+    const suggestionSearch = suggestionList?.querySelector<HTMLElement>('.vsidian-suggestion-search')
     const suggestions = suggestionList ? {
       visible: hitPaintedElement(suggestionList),
+      ...(suggestionSearch ? { searchFocused: document.activeElement === suggestionSearch && hitPaintedElement(suggestionSearch) } : {}),
       activeLabel: suggestionList.querySelector('[aria-selected=true] .vsidian-suggestion-label')?.textContent ?? null,
       itemCount: suggestionList.querySelectorAll('[role=option]').length,
     } : undefined

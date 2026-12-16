@@ -398,7 +398,7 @@ const CATEGORY_COUNT_SNAPSHOT: Record<string, number> = {
   toast: 26,
   'rich-paste': 2,
   'wikilink-suggest': 5,
-  'input-suggestions': 2,
+  'input-suggestions': 3,
   // #414 T03 标题折叠 UI：箭头/悬停/省略号选择器 5 + 观感变量 4
   'heading-fold': 12,
   // 预览地图：常驻选择器 5 条、公开变量 5 条。

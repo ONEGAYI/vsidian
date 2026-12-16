@@ -446,9 +446,10 @@ vsidian/
         ├── styleGuideData.ts             # 设置页样式参考数据（生成）
         ├── styleReferenceSettings.ts     # 外观页样式参考页签体
         ├── suggestionController.ts       # Live 联想查询、阶段与确认
+        ├── suggestionControls.ts         # 输入联想组合控件
         ├── suggestionList.css            # 标准联想浮层样式
         ├── suggestionList.ts             # 联想标准候选列表
-        ├── suggestionSession.ts          # Live 输入联想浮层与会话生命周期
+        ├── suggestionSession.ts          # Live 输入联想浮层与焦点域
         ├── suggestionTrigger.ts          # 联想字段触发识别
         ├── symbolAutocomplete.ts         # 符号自动补全编辑器适配层（#123）
         ├── symbolCompositionState.ts     # IME 选区快照共享状态

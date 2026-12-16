@@ -24,6 +24,8 @@ export interface AddonSuggestionItem {
   readonly icon?: string
   readonly group?: string
   readonly badge?: string
+  /** 标准预览区展示的纯文本，不修改文档。 */
+  readonly preview?: string
   /** label 内按位置升序、不重叠的 UTF-16 命中范围。 */
   readonly highlights?: readonly { readonly from: number; readonly to: number }[]
   readonly insertText: string
@@ -40,6 +42,8 @@ export type AddonSuggestionResult =
 /** 只在本次查询有效。改词、重查、转阶段或释放后 signal 终止，迟到帧被丢弃。 */
 export interface AddonSuggestionQuery {
   readonly stage: string
+  /** 当前筛选标签 ID，默认第一项。未提供标签时为 undefined。 */
+  readonly filter?: string
   readonly signal: AbortSignal
   publish(result: AddonSuggestionResult): void
 }
@@ -55,9 +59,25 @@ export type AddonSuggestionAction =
 export interface AddonSuggestionEvent {
   readonly context: AddonSuggestionContext
   readonly stage: string
+  readonly filter?: string
   readonly key: string
   readonly item: AddonSuggestionItem | null
   readonly signal: AbortSignal
+}
+
+/** 仅声明需要的控件。文字由组件按页面语言提供，均作为纯文本显示。 */
+export interface AddonSuggestionControls {
+  /** 搜索只改变本次查询，默认焦点仍在正文；autoFocus 为真时打开即聚焦。 */
+  readonly search?: { readonly label: string; readonly autoFocus?: boolean }
+  readonly filters?: readonly { readonly id: string; readonly label: string }[]
+  /** accept 复用本次真实高亮的确认路径；无高亮时按钮禁用。 */
+  readonly buttons?: readonly {
+    readonly label: string
+    readonly action: AddonSuggestionAction | { kind: 'accept' }
+  }[]
+  /** 可收起的预览区，展示当前高亮项的 preview。 */
+  readonly preview?: { readonly label: string }
+  readonly hints?: readonly string[]
 }
 
 export interface AddonSuggestionRegistration {
@@ -65,6 +85,7 @@ export interface AddonSuggestionRegistration {
   readonly id: string
   readonly name: AddonBehaviorName
   readonly purpose: string
+  readonly controls?: AddonSuggestionControls
   /** 非空字面前缀，后接字母、组合标记、数字、下划线、加减号。 */
   readonly trigger: string
   /** 初始阶段为 main。可直接返回候选数组，也可分帧或异步提供。 */

@@ -30,6 +30,18 @@ describe('公开输入联想', () => {
       expect([...registry.providers()]).toHaveLength(0)
     })
 
+  it.each([
+    { search: { label: ' ' } },
+    { filters: [{ id: 'x', label: 'A' }, { id: 'x', label: 'B' }] },
+    { hints: [''] },
+    { preview: { label: '' } },
+    { buttons: [{ label: 'Insert', action: { kind: 'insert' as const, text: 'a', cursorOffset: 3 } }] },
+    { buttons: [{ label: 'Run', action: { kind: 'command' as const, id: 'other.addon.command' } }] },
+  ])('拒绝无名称或身份冲突的控件 %j', controls => {
+    expect(new AddonSuggestionRegistry().register(owner, { ...spec, controls }))
+      .toEqual({ ok: false, reason: 'invalid-registration' })
+  })
+
   it('多行 LF 与代理对：目标字段取全词，查询只到光标', () => {
     const source = { instanceId: 'embed:1', docUri: 'file:///b.md', revision: 3, version: 2 }
     const state = EditorState.create({ doc: 'A\n😄 :微笑。', selection: { anchor: 7 } })

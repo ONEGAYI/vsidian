@@ -72,6 +72,26 @@ sdk.suggestions?.register({
 - 同一查询刷新按 ID 保留手动高亮。改词、重查、转阶段和退出使旧查询的 `signal` 终止；后端不能取消时，平台仍会丢弃迟到结果。异步确认同样绑定发起时的内容、选区与阶段。
 - `onKey` 同步处理上下键、Enter、Tab 或普通字符。返回 `undefined` 保留默认路径。可返回 `{ kind: 'refresh' }` 重查、`{ kind: 'close' }` 退出，或用 `{ kind: 'command', id: 'favorites' }` 执行组件自己已注册且当前可用的 Live 命令。命令目标是联想所在的实际视图。
 
+### 独立搜索与控件
+
+当查询文字不该写进正文时，在注册参数里加 `controls`。例如让用户先筛选类别，再搜索符号：
+
+```ts
+controls: {
+  search: { label: '搜索符号', autoFocus: true },
+  filters: [{ id: 'all', label: '全部' }, { id: 'math', label: '数学' }],
+  preview: { label: '预览' },
+  buttons: [{ label: '插入', action: { kind: 'accept' } }],
+  hints: ['↑ ↓ 选择', 'Enter 插入', 'Esc 退出'],
+}
+```
+
+控件均可省略。筛选默认选中第一项，在 `query({ query }, { filter })` 中用当前搜索词与标签 ID 过滤候选。候选的 `preview` 是面板内的纯文本，不改正文。按钮可执行联想动作；`accept` 仅在有高亮时启用，和单击候选走同一确认路径。
+
+默认焦点在正文，单击搜索框才切换；`autoFocus: true` 会在打开时聚焦搜索，包括由输入自动触发的情况。**建议组件在自己的设置页提供自动聚焦开关**，方便习惯继续在正文输入的用户关闭此行为。平台不另设开关。
+
+在搜索框里，Tab 切换控件，上下键移动高亮，Enter 确认。输入法定稿前不查询中间文字。Esc 先收起已展开的预览，再退出联想，丢弃独立搜索词并回到原编辑位置。见[符号选择样例](../../../test/examples/input-behavior/src/symbolPicker.ts)与[控件参考](../api-reference.md#suggestions-controls)。
+
 ## 输入行为链
 
 ### 触发面与优先序

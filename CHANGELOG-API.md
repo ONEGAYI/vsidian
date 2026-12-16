@@ -13,6 +13,7 @@
 - 编辑器页新增稳定入口 `sdk.suggestions?.register`（#865）。组件声明触发前缀、用途与同步候选，不必声明实验接口。平台按组件和局部 ID 隔离注册，在实际编辑的 Live 实例里展示候选，确认时替换整个字段并按 `cursorOffset` 设置光标。见[输入联想样例](docs/addons/guide/editing-behaviors-and-commands.md#输入联想)。
 
 - 输入联想（#870）新增异步结果与分帧刷新、按阶段处理按键和确认、连续插入与同组件命令。既有单参数查询回调和数组返回值仍可用。见[异步候选与连续插入](docs/addons/guide/editing-behaviors-and-commands.md#异步候选与连续插入)。
+- 输入联想可选 `controls`（#873）：用稳定接口加入搜索框、筛选标签、按钮、候选预览与提示。查询和动作的 `filter` 返回当前标签 ID，候选的 `preview` 提供预览文字。见[独立搜索与控件](docs/addons/guide/editing-behaviors-and-commands.md#独立搜索与控件)。
 
 ## 1.10.0 - 2026-12-14
 

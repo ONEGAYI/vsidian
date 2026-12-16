@@ -439,6 +439,8 @@ export type Cm6LanguageSurface = Pick<
   'syntaxTree' | 'ensureSyntaxTree' | 'syntaxTreeAvailable'
 >
 export type SuggestionsSurface = Pick<NonNullable<VsidianAddonPageSdk['suggestions']>, 'register'>
+export type SuggestionControlsSurface = Pick<NonNullable<Parameters<SuggestionsSurface['register']>[0]['controls']>,
+  'search' | 'filters' | 'buttons' | 'preview' | 'hints'>
 export type SuggestionHooks = Pick<Parameters<SuggestionsSurface['register']>[0], 'query' | 'onKey' | 'onAccept'>
 /** 单参数同步回调继续可注册；新组件可使用第二参数分批发布候选。 */
 export const syncSuggestionSample: SuggestionHooks = { query: ({ query }) => [{ id: 'copy', label: 'Copy', insertText: query }] }
