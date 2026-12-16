@@ -5,8 +5,8 @@
     "mode": "bootstrap",
     "anchor": {
       "kind": "commit",
-      "sha": "5a64c69dc06f1f43e5e1746459d6eec8751942ed",
-      "ref": "5a64c69dc06f1f43e5e1746459d6eec8751942ed",
+      "sha": "25ff5c84f9d503b01f1c2fb70cec742bfe0793c8",
+      "ref": "25ff5c84f9d503b01f1c2fb70cec742bfe0793c8",
       "catalogPath": "src/shared/addonApiCatalog.ts"
     },
     "note": "bootstrap 显式初始基线：锚点是提交（不是发行标签），在首个真实发行前建立——不伪造已发布锚点。首个稳定 API 发行时应以 release 模式重新锚定。",
@@ -530,6 +530,37 @@
         "test/unit/addonCommandsRuntime.test.ts"
       ],
       "introduced": "#870（开发中）"
+    },
+    {
+      "id": "suggestions-controls",
+      "group": "page-sdk",
+      "title": "联想搜索、筛选、操作、预览与提示",
+      "layer": "stable-candidate",
+      "endpoints": [
+        "editor-page"
+      ],
+      "purpose": "在标准候选列表中按需组合独立搜索框、单选筛选标签、按钮、纯文本预览和底部提示，不要求实验能力。",
+      "semantics": {
+        "modes": "编辑器页 Live。默认保留正文焦点；search.autoFocus 为真时，自动触发也会聚焦面板搜索框。Tab 在控件间移动，输入法组合中不查询或提交。",
+        "coordinates": "搜索只改变本次 query，原字段的全文 LF、UTF-16 范围和选区不变。筛选默认选中第一项，查询及动作通过 filter 读取当前标签 ID。",
+        "lifecycle": "刷新保留输入框与面板焦点。Esc 先收起展开的候选预览，再退出联想；若来源仍有效，取消返回原编辑位置。切到外部控件不抢回焦点。",
+        "errors": "无高亮时 accept 按钮禁用；查询失败不把搜索词写入正文。重复筛选 ID 或不合法的控件声明拒绝注册。",
+        "history": "搜索、筛选、预览不创建编辑。按钮复用会话动作与候选确认，实际插入仍归目标视图的原子编辑通道。"
+      },
+      "signatures": [
+        {
+          "module": "src/shared/addonSuggestions.ts",
+          "symbols": [
+            "AddonSuggestionControls"
+          ]
+        }
+      ],
+      "verification": [
+        "test/examples/input-behavior/src/symbolPicker.ts",
+        "test/browser/addonSuggestionControls.mjs",
+        "test/integration/suite/addonT15Cases.ts"
+      ],
+      "introduced": "#873（开发中）"
     },
     {
       "id": "views-editor",
@@ -1922,9 +1953,9 @@
     },
     "src/shared/addonSuggestions.ts": {
       "AddonSuggestionsFacet": "export interface AddonSuggestionsFacet {\n  register(registration: AddonSuggestionRegistration): AddonSuggestionRegisterResult\n}",
-      "AddonSuggestionRegistration": "export interface AddonSuggestionRegistration {\n  /** 组件内唯一的局部 ID；组件身份由装载器注入。 */\n  readonly id: string\n  readonly name: AddonBehaviorName\n  readonly purpose: string\n  /** 非空字面前缀；或在光标左侧本行末尾匹配的正则（首组为查询，缺省用整个匹配）；\n   * 或本页同步判定，true 表示替换当前选区，亦可指定查询及替换范围。 */\n  readonly trigger: string | RegExp | ((context: AddonSuggestionTriggerContext) => boolean | AddonSuggestionMatch | null)\n  /** 默认 input、delete、commit、invoke。enter 须显式声明；[] 仅用专用键。 */\n  readonly on?: readonly Exclude<AddonSuggestionCause, 'direct'>[]\n  readonly allowSelection?: boolean\n  /** 直达快捷键，id 与本组件命令共用局部命名空间。默认未绑定。 */\n  readonly shortcut?: { readonly id: string; readonly defaultBindings?: readonly string[] }\n  /** 初始阶段为 main。可直接返回候选数组，也可分帧或异步提供。 */\n  query(context: AddonSuggestionContext, request: AddonSuggestionQuery): AddonSuggestionResult | Promise<AddonSuggestionResult>\n  /** 返回 undefined 表示不接管，继续默认候选键或编辑器处理。Esc 保留给平台。 */\n  onKey?(event: AddonSuggestionEvent): AddonSuggestionAction | undefined\n  /** 缺省按 insertText 和 cursorOffset 替换整个字段。 */\n  onAccept?(event: AddonSuggestionEvent & { readonly item: AddonSuggestionItem; readonly key: 'Enter' | 'Tab' | 'click' }):\n    AddonSuggestionAction | Promise<AddonSuggestionAction>\n}",
+      "AddonSuggestionRegistration": "export interface AddonSuggestionRegistration {\n  /** 组件内唯一的局部 ID；组件身份由装载器注入。 */\n  readonly id: string\n  readonly name: AddonBehaviorName\n  readonly purpose: string\n  readonly controls?: AddonSuggestionControls\n  /** 非空字面前缀；或在光标左侧本行末尾匹配的正则（首组为查询，缺省用整个匹配）；\n   * 或本页同步判定，true 表示替换当前选区，亦可指定查询及替换范围。 */\n  readonly trigger: string | RegExp | ((context: AddonSuggestionTriggerContext) => boolean | AddonSuggestionMatch | null)\n  /** 默认 input、delete、commit、invoke。enter 须显式声明；[] 仅用专用键。 */\n  readonly on?: readonly Exclude<AddonSuggestionCause, 'direct'>[]\n  readonly allowSelection?: boolean\n  /** 直达快捷键，id 与本组件命令共用局部命名空间。默认未绑定。 */\n  readonly shortcut?: { readonly id: string; readonly defaultBindings?: readonly string[] }\n  /** 初始阶段为 main。可直接返回候选数组，也可分帧或异步提供。 */\n  query(context: AddonSuggestionContext, request: AddonSuggestionQuery): AddonSuggestionResult | Promise<AddonSuggestionResult>\n  /** 返回 undefined 表示不接管，继续默认候选键或编辑器处理。Esc 保留给平台。 */\n  onKey?(event: AddonSuggestionEvent): AddonSuggestionAction | undefined\n  /** 缺省按 insertText 和 cursorOffset 替换整个字段。 */\n  onAccept?(event: AddonSuggestionEvent & { readonly item: AddonSuggestionItem; readonly key: 'Enter' | 'Tab' | 'click' }):\n    AddonSuggestionAction | Promise<AddonSuggestionAction>\n}",
       "AddonSuggestionContext": "export type AddonSuggestionContext = AddonSuggestionTriggerContext & AddonSuggestionMatch",
-      "AddonSuggestionItem": "export interface AddonSuggestionItem {\n  /** 在本次结果中唯一，刷新后同一候选保持相同身份。 */\n  readonly id: string\n  readonly label: string\n  readonly subtitle?: string\n  /** 纯文本图标（如 Emoji），不解析 HTML。 */\n  readonly icon?: string\n  readonly group?: string\n  readonly badge?: string\n  /** label 内按位置升序、不重叠的 UTF-16 命中范围。 */\n  readonly highlights?: readonly { readonly from: number; readonly to: number }[]\n  readonly insertText: string\n  /** 相对 insertText 起点的 UTF-16 偏移，省略时落在末尾。 */\n  readonly cursorOffset?: number\n}",
+      "AddonSuggestionItem": "export interface AddonSuggestionItem {\n  /** 在本次结果中唯一，刷新后同一候选保持相同身份。 */\n  readonly id: string\n  readonly label: string\n  readonly subtitle?: string\n  /** 纯文本图标（如 Emoji），不解析 HTML。 */\n  readonly icon?: string\n  readonly group?: string\n  readonly badge?: string\n  /** 标准预览区展示的纯文本，不修改文档。 */\n  readonly preview?: string\n  /** label 内按位置升序、不重叠的 UTF-16 命中范围。 */\n  readonly highlights?: readonly { readonly from: number; readonly to: number }[]\n  readonly insertText: string\n  /** 相对 insertText 起点的 UTF-16 偏移，省略时落在末尾。 */\n  readonly cursorOffset?: number\n}",
       "AddonSuggestionRegisterResult": "export type AddonSuggestionRegisterResult =\n  | { ok: true; dispose(): void }\n  | { ok: false; reason: 'invalid-registration' | 'duplicate-id' | 'released' }",
       "AddonSuggestionCause": "export type AddonSuggestionCause = 'input' | 'delete' | 'commit' | 'enter' | 'invoke' | 'direct'",
       "AddonSuggestionTriggerContext": "export interface AddonSuggestionTriggerContext {\n  readonly instanceId: string\n  readonly docUri: string\n  /** 目标宿主版本与包含尚未确认输入的本地修订。 */\n  readonly version: number\n  readonly revision: number\n  readonly cause: AddonSuggestionCause\n  readonly anchor: number\n  readonly head: number\n  readonly selectionText: string\n  readonly docLength: number\n  readonly line: { readonly from: number; readonly to: number; readonly text: string }\n  readonly containers: readonly AddonSuggestionContainer[]\n  readonly field: AddonSuggestionField | null\n}",
@@ -1932,9 +1963,10 @@
       "AddonSuggestionField": "/** 可编辑内容范围，不含成对标记、折叠声明、锚点或别名分隔符。 */\nexport interface AddonSuggestionField {\n  readonly kind: 'callout-type' | 'wikilink-file' | 'wikilink-heading' | 'wikilink-block' | 'wikilink-alias' | 'formula'\n  readonly from: number\n  readonly to: number\n}",
       "AddonSuggestionMatch": "export interface AddonSuggestionMatch {\n  /** 确认替换 [from,to)，须覆盖光标或选区。 */\n  readonly from: number\n  readonly to: number\n  readonly query: string\n}",
       "AddonSuggestionResult": "/** 数组是完整结果；部分就绪时只有 items 内的真实候选可确认。 */\nexport type AddonSuggestionResult =\n  | readonly AddonSuggestionItem[]\n  | { readonly status: 'partial' | 'ready'; readonly items: readonly AddonSuggestionItem[] }\n  | { readonly status: 'failed' | 'loading' }",
-      "AddonSuggestionQuery": "/** 只在本次查询有效。改词、重查、转阶段或释放后 signal 终止，迟到帧被丢弃。 */\nexport interface AddonSuggestionQuery {\n  readonly stage: string\n  readonly signal: AbortSignal\n  publish(result: AddonSuggestionResult): void\n}",
+      "AddonSuggestionQuery": "/** 只在本次查询有效。改词、重查、转阶段或释放后 signal 终止，迟到帧被丢弃。 */\nexport interface AddonSuggestionQuery {\n  readonly stage: string\n  /** 当前筛选标签 ID，默认第一项。未提供标签时为 undefined。 */\n  readonly filter?: string\n  readonly signal: AbortSignal\n  publish(result: AddonSuggestionResult): void\n}",
       "AddonSuggestionAction": "/** insert 写入当前字段；keepOpen 时下次从新光标继续。command 仅限自身的 Live 命令局部 ID。 */\nexport type AddonSuggestionAction =\n  | { kind: 'insert'; text: string; cursorOffset?: number; keepOpen?: boolean }\n  | { kind: 'stage'; stage: string; query?: string }\n  | { kind: 'command'; id: string }\n  | { kind: 'refresh' }\n  | { kind: 'close' }",
-      "AddonSuggestionEvent": "export interface AddonSuggestionEvent {\n  readonly context: AddonSuggestionContext\n  readonly stage: string\n  readonly key: string\n  readonly item: AddonSuggestionItem | null\n  readonly signal: AbortSignal\n}"
+      "AddonSuggestionEvent": "export interface AddonSuggestionEvent {\n  readonly context: AddonSuggestionContext\n  readonly stage: string\n  readonly filter?: string\n  readonly key: string\n  readonly item: AddonSuggestionItem | null\n  readonly signal: AbortSignal\n}",
+      "AddonSuggestionControls": "/** 仅声明需要的控件。文字由组件按页面语言提供，均作为纯文本显示。 */\nexport interface AddonSuggestionControls {\n  /** 搜索只改变本次查询，默认焦点仍在正文；autoFocus 为真时打开即聚焦。 */\n  readonly search?: { readonly label: string; readonly autoFocus?: boolean }\n  readonly filters?: readonly { readonly id: string; readonly label: string }[]\n  /** accept 复用本次真实高亮的确认路径；无高亮时按钮禁用。 */\n  readonly buttons?: readonly {\n    readonly label: string\n    readonly action: AddonSuggestionAction | { kind: 'accept' }\n  }[]\n  /** 可收起的预览区，展示当前高亮项的 preview。 */\n  readonly preview?: { readonly label: string }\n  readonly hints?: readonly string[]\n}"
     },
     "src/shared/addonEditApi.ts": {
       "AddonViewsFacet": "/** SDK views 面（views.list / views.get / 变化订阅——设计 §5.1）。\n *  仅编辑器页提供（设置页无编辑视图，views 为 undefined）。\n *  #543 T03 起 views.openDocument 提供文档打开与定位请求（宿主解析与\n *  执行——来源身份由 SDK 层注入，组件请求不携带身份字段） */\nexport interface AddonViewsFacet {\n  list(): readonly AddonViewInfo[]\n  get(instanceId: string): AddonViewHandle | null\n  onCreated(callback: (info: AddonViewInfo) => void): () => void\n  onDisposed(callback: (info: AddonViewInfo) => void): () => void\n  /** 文档打开与定位请求（异步——宿主执行；结果区分 opened 与 located，\n   *  拒绝面见 AddonDocNavRejection；请求具有有界终态） */\n  openDocument(request: AddonDocNavRequest): Promise<AddonDocNavResult>\n}",
