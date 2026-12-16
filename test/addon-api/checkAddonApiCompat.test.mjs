@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inspectAddonApiLifecycle } from '../../scripts/addonApiLifecycle.mjs'
+import { runAddonApiLifecycleCheck } from '../../scripts/checkAddonApiLifecycle.mjs'
 
 import {
   TOOL_ID,
@@ -431,7 +432,7 @@ export function validateAddonApiCatalog() {
 `
 }
 
-function initFixtureRepo(catalogText) {
+function initFixtureRepo(catalogText, extraFiles = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-t14-fixture-'))
   const git = (args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   git(['init', '-q'])
@@ -439,6 +440,7 @@ function initFixtureRepo(catalogText) {
     'src/shared/addonApiCatalog.ts': catalogText,
     'src/shared/fixtureDemo.ts': 'export function fixtureDemoApi(): void {}\n',
     'test/unit/fixtureDemo.test.ts': '// fixture 验证文件\n',
+    ...extraFiles,
   }
   for (const [rel, content] of Object.entries(files)) {
     const to = path.join(dir, rel)
@@ -770,6 +772,8 @@ test('盘点输入无法读取仍留下失败报告，不能显示零项通过',
   assert.equal(result.status, 1)
   const report = JSON.parse(readSimText(dir, 'out/test/addon-api-lifecycle-report.json'))
   assert.equal(report.ok, false)
+  assert.equal(report.registrationOk, false)
+  assert.equal(report.releaseAllowed, false)
   assert.ok(report.failures.length)
 })
 
@@ -813,6 +817,12 @@ test('新候选待首发，旧缺证项保留原因；两者都不生成日期�
   assert.equal(unknown.status, '待人工盘点')
   assert.match(unknown.nextAction, /原始产物缺失/)
   assert.equal(unknown.blocked, true)
+  experiment.decisions = [{ kind: 'extend', reason: '按现存证据继续验证', decidedAt: '2026-12-16', reviewAt: '2026-12-18' }]
+  const reviewed = inspect().items.find((i) => i.entry === 'cm6')
+  assert.equal(reviewed.blocked, false)
+  assert.equal(reviewed.daysUntilReview, 2)
+  assert.equal(reviewed.firstShipment.publishedAt, undefined)
+  experiment.decisions = []
   // 将同一夹具变成从未进过台账的全新实验，不给候选制造正式日期。
   catalog.ADDON_API_RELEASES = mod.ADDON_API_RELEASES.map((r) => ({ ...r, experimental: r.experimental.filter((e) => e.entry !== 'cm6') }))
   experiment.firstShipment = { kind: 'pending' }
@@ -838,7 +848,123 @@ test('隔离 Git 仓库没有正式发布标签，不能把候选中的发行证
 })
 
 // ---------------------------------------------------------------------------
-// 9. 工具标识
+// 9. 首次复核与显式延期（#863）
+// ---------------------------------------------------------------------------
+
+test('实验复核：D+13 提醒，D+14 和 D+15 阻止补丁发行；日常门禁不随日期变化', async (t) => {
+  const sim = buildSimTree()
+  t.after(() => rmSync(sim, { recursive: true, force: true }))
+  const candidateVersion = '1.0.1'
+  const reportPath = path.join(sim, 'report.json')
+  for (const [now, days] of [['2026-10-27', 1], ['2026-10-28', 0], ['2026-10-29', -1], ['2027-01-01', -65]]) {
+    const report = await runAddonApiLifecycleCheck({ root: sim, gitAccess: realGitAccess(REPO_ROOT), now, candidateVersion, reportPath })
+    assert.equal(report.registrationOk, true, JSON.stringify(report.failures))
+    assert.deepEqual(report.failures, [])
+    assert.equal(report.candidateVersion, candidateVersion)
+    assert.equal(report.releaseAllowed, days > 0)
+    const item = report.items.find((i) => i.entry === 'headingFold')
+    assert.equal(item.reviewAt, '2026-10-28')
+    assert.equal(item.daysUntilReview, days)
+    assert.equal(item.blocked, days <= 0)
+    assert.ok(item.reason && item.nextAction.includes('ADDON_API_EXPERIMENTS'))
+    assert.deepEqual(JSON.parse(readFileSync(reportPath, 'utf8')), report)
+  }
+  for (const now of ['2026-10-27', '2026-10-29']) {
+    const { report } = await runOnSimTree(sim, { now })
+    assert.equal(report.ok, true, JSON.stringify(report.failures))
+  }
+})
+
+test('实验复核：升级实验版本不重置首发，延期后按明示日期再次到期，不随查询自动顺延', async (t) => {
+  const sim = buildSimTree()
+  t.after(() => rmSync(sim, { recursive: true, force: true }))
+  const mod = await loadCandidateCatalog(sim)
+  const catalog = { ...mod, ADDON_API_EXPERIMENTS: structuredClone(mod.ADDON_API_EXPERIMENTS) }
+  const record = catalog.ADDON_API_EXPERIMENTS.find((e) => e.entry === 'cm6')
+  const inspect = (now) => inspectAddonApiLifecycle({ root: sim, catalog, now, candidateVersion: '1.0.1' })
+  const item = (now) => inspect(now).items.find((i) => i.entry === 'cm6')
+  writeSimText(sim, hostPath, readSimText(sim, hostPath).replace("CM6_VERSION = '1.1.0'", "CM6_VERSION = '1.2.0'"))
+  record.version = '1.2.0'
+  assert.deepEqual(inspect('2026-10-28').failures, [])
+  assert.equal(item('2026-10-28').blocked, true)
+  record.decisions.push({ kind: 'extend', decidedAt: '2026-10-29', reason: '等待兼容验证', reviewAt: '2026-11-02' })
+  assert.equal(item('2026-10-28').blocked, true, '未来决定不能放行')
+  assert.equal(item('2026-10-29').blocked, false)
+  assert.equal(item('2026-11-01').daysUntilReview, 1)
+  assert.equal(item('2026-11-02').blocked, true)
+  assert.equal(item('2026-12-02').reviewAt, '2026-11-02')
+  record.decisions.push({ kind: 'extend', decidedAt: '2026-12-02', reason: '追加交叉验证', reviewAt: '2026-12-05' })
+  assert.equal(item('2026-12-02').blocked, false)
+  assert.equal(item('2026-12-05').blocked, true)
+  assert.equal(record.decisions.length, 2)
+})
+
+test('实验复核：空理由、非日历日期、倒序和无效延长期不能被后续决定掩盖', async () => {
+  const mod = await loadCandidateCatalog(REPO_ROOT)
+  const catalog = { ...mod, ADDON_API_EXPERIMENTS: structuredClone(mod.ADDON_API_EXPERIMENTS) }
+  const record = catalog.ADDON_API_EXPERIMENTS.find((e) => e.entry === 'cm6')
+  const valid = { kind: 'extend', decidedAt: '2026-10-28', reason: '等待验证', reviewAt: '2026-11-02' }
+  for (const [invalid, field] of [
+    [{ reason: '  ' }, 'reason'], [{ decidedAt: '2026-10-13' }, 'decidedAt'],
+    [{ decidedAt: '2026-10-32' }, 'decidedAt'], [{ reviewAt: '2026-11-31' }, 'reviewAt'],
+    [{ reviewAt: '2026-10-28' }, 'reviewAt'], [{ reviewAt: '明天' }, 'reviewAt'],
+    [{ decidedAt: '2026-11-04', reviewAt: '2026-11-05' }, 'decidedAt'],
+  ]) {
+    record.decisions = [{ ...valid, ...invalid }, { ...valid, decidedAt: '2026-11-03', reviewAt: '2026-12-01' }]
+    const report = inspectAddonApiLifecycle({ root: REPO_ROOT, catalog, now: '2026-11-04' })
+    assert.ok(report.failures.some((f) => f.entry === 'cm6' && f.message.includes(field)), JSON.stringify(invalid))
+    assert.equal(report.items.find((i) => i.entry === 'cm6').blocked, true)
+  }
+})
+
+test('实验复核：到期命令保留报告并明确给出日期、阻塞原因与处理入口', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-review-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const reportPath = path.join(dir, 'report.json')
+  const result = spawnSync(process.execPath, [lifecycleScript, '--json', reportPath, '--now', '2026-10-29'], { encoding: 'utf8' })
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /阻塞.*cm6.*2026-10-28.*逾期 1 天.*ADDON_API_EXPERIMENTS/)
+  const report = JSON.parse(readFileSync(reportPath, 'utf8'))
+  assert.equal(report.registrationOk, true)
+  assert.equal(report.releaseAllowed, false)
+})
+
+// ---------------------------------------------------------------------------
+// 10. 历史决定只能追加（#863）
+// ---------------------------------------------------------------------------
+
+test('实验复核：按隔离 Git 锚点保护既有决定与随包证据，不冻结后续追加', async (t) => {
+  const evidence = 'test/addon-api/release-evidence.json'
+  const sim = buildSimTree()
+  t.after(() => rmSync(sim, { recursive: true, force: true }))
+  const decision = { kind: 'extend', decidedAt: '2026-10-28', reason: '交叉验证', reviewAt: '2026-11-02' }
+  const second = { kind: 'extend', decidedAt: '2026-11-02', reason: '验证修订', reviewAt: '2026-11-05' }
+  const catalog = readSimText(sim, catalogPath)
+  const withDecisions = (...records) => catalog.replace('decisions: []', `decisions: ${JSON.stringify(records)}`)
+  const { dir, sha } = initFixtureRepo(withDecisions(decision), { [evidence]: readSimText(sim, evidence) })
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const real = realGitAccess(REPO_ROOT)
+  const fixture = realGitAccess(dir)
+  const gitAccess = {
+    ...real,
+    showCommitFile: (ref, file) => (ref === sha ? fixture : real).showCommitFile(ref, file),
+  }
+  const baselinePath = path.join(sim, 'baseline.json')
+  writeFileSync(baselinePath, JSON.stringify({ ...BASELINE, meta: { ...BASELINE.meta, anchor: { sha } } }))
+  const query = () => runAddonApiLifecycleCheck({ root: sim, baselinePath, gitAccess, now: '2026-11-03' })
+  writeSimText(sim, catalogPath, withDecisions(decision, second))
+  assert.equal((await query()).registrationOk, true)
+  writeSimText(sim, catalogPath, withDecisions({ ...decision, reason: '换理由' }, second))
+  assert.equal((await query()).registrationOk, false)
+  const { report } = await runOnSimTree(sim, { baselinePath, gitAccess })
+  assert.ok(report.failures.some((f) => f.entry === 'cm6' && f.message.includes('决定历史')))
+  writeSimText(sim, catalogPath, withDecisions(decision))
+  writeSimText(sim, evidence, readSimText(sim, evidence).replace('2026-10-14', '2026-10-15'))
+  assert.ok((await query()).failures.some((f) => f.message.includes('发行证据')))
+})
+
+// ---------------------------------------------------------------------------
+// 11. 工具标识
 // ---------------------------------------------------------------------------
 
 test('工具标识稳定（CI job 与报告消费的契约）', () => {

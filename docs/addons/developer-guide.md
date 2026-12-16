@@ -91,3 +91,9 @@
 - 新入口在 `ADDON_API_ENTRIES` 登记实验条目，在 `ADDON_API_EXPERIMENTS` 以相同入口键关联其 `apiId`，填写当前实验版本、`firstShipment: { kind: 'pending' }` 和 `decisions: []`。宿主兼容表、页面 SDK 类型和实际装配须同时提供该键。实验升版不改首发，不回写历史兼容清单。
 - 实际发行后按[首发证据口径](../specs/addon-api-lifecycle.md#首次盘点与复验)核对正式 Release 和对应 VSIX，再以 `{ kind: 'published', version: '本体版本' }` 关联证据。存量缺证时以 `{ kind: 'unknown', reason: '具体缺失项' }` 标明待人工盘点，不填猜测日期。
 - 运行盘点命令需要本地有对应发行标签和 Git 对象；它不打包、不上传、不改记录。检查失败也可查看报告中的 `failures` 以及逐项的 `firstShipment` 和 `nextAction`。
+
+### 复核日到了怎么办
+
+例如首发日为 10 月 14 日，10 月 27 日还有一天，10 月 28 日起即使只发补丁也须先复核。若报告中 `registrationOk` 为真而 `releaseAllowed` 为假，查看每个 `blocked` 入口的原因；单纯到期不影响日常 PR。
+
+由维护者在该入口的 `decisions` 末尾追加决定，填写实际决定日期 `decidedAt` 和理由 `reason`。决定继续实验用 `kind: 'extend'`，同时填写明确的下次复核日 `reviewAt`，须晚于决定日和原复核日。日期按 UTC 的 `YYYY-MM-DD` 填写，决定按日期递增；未来的决定不能放行今天的发布。转正、退役见[决定和实际交付](../specs/addon-api-lifecycle.md#52-三种决定)。更新后重新生成参考，不回改历史。

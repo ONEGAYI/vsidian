@@ -10,11 +10,11 @@
 
 | 入口 | 运行时 | 实验版本 | 首次随包 | 复核日期 | 最近决定 | 实际稳定发行 |
 | --- | --- | --- | --- | --- | --- | --- |
-| [`cm6`](#cm6-experimental) | 可用 | 1.1.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | — | — | — |
-| [`headingFold`](#heading-fold-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | — | — | — |
-| [`viewIdentity`](#view-identity-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | — | — | — |
-| [`syntax`](#syntax-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | — | — | — |
-| [`hostSettings`](#host-settings-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | — | — | — |
+| [`cm6`](#cm6-experimental) | 可用 | 1.1.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | — | — |
+| [`headingFold`](#heading-fold-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | — | — |
+| [`viewIdentity`](#view-identity-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | — | — |
+| [`syntax`](#syntax-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | — | — |
+| [`hostSettings`](#host-settings-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | — | — |
 
 ## 状态、版本与发行台账
 
