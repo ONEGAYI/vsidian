@@ -4962,7 +4962,7 @@ export class WebviewSyncController {
     // #238 切换模式 = 离开 Live 编辑域，选词会话结束（选项条淡出）
     this.endOccurrenceSession()
     // #376 T01：候选浮层不跨模式存活（Reading 只读不接管）
-    this.live?.closeWikilinkSuggest()
+    this.live?.closeSuggestions()
     const next: ViewMode =
       target === 'toggle' ? (this.viewMode === 'live' ? 'reading' : 'live') : target
     if (next === this.viewMode) {

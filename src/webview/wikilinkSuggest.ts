@@ -63,6 +63,7 @@ import { tableRegionField } from './tableRegionSelection'
 import { liveDecorationsField } from './liveDecorations'
 import { tableRowsAt } from './tableEditing'
 import type { TableRowInfo } from './tableStructure'
+import type { SuggestionPanel, SuggestionSession } from './suggestionSession'
 import { isEscapedAt, scanCodeSpans } from '../shared/tableCells'
 import './wikilinkSuggest.css'
 
@@ -82,6 +83,7 @@ export const WIKILINK_SUGGEST_CLASS_NAMES = {
 
 /** 会话外部依赖（实例注入；不出站通道/会话身份不归本模块所有） */
 export interface WikilinkSuggestDeps {
+  suggestions: SuggestionSession
   send(message: WebviewToHost): void
   /** 实例目标会话（未 init 时 null——此时不出站查询） */
   getSession(): { sessionId: string; docUri: string } | null
@@ -121,6 +123,15 @@ interface SuggestOrigin {
   pipeAt: number
   /** 分隔符字符数（#381 T06 表格格内为 2——`\|` 转义序列） */
   pipeWidth: 1 | 2
+}
+
+/** 同一浮层内可多次重查或转阶段；字段和出站身份只归双链控制器。 */
+interface WikilinkSession {
+  panel: SuggestionPanel
+  origin: SuggestOrigin
+  query: string
+  generation: number
+  target: string
 }
 
 /** 最近一次接受的查询结果（真实状态面；阶段化——文件/标题/块） */
@@ -181,8 +192,7 @@ export function wikilinkFileResultFresh(popup: HTMLElement): boolean {
 }
 
 export class WikilinkSuggestController {
-  private view: EditorView | null = null
-  private session: { origin: SuggestOrigin; query: string; generation: number; target: string } | null = null
+  private session: WikilinkSession | null = null
   /** 出站请求序号（实例内单调；应答配对键） */
   private reqSeq = 0
   private lastReqId = -1
@@ -204,18 +214,17 @@ export class WikilinkSuggestController {
   private confirming = false
   /** 无 ID 块接受在途（#380 T05） */
   private pendingBlockAccept: PendingBlockAccept | null = null
-  private popup: HTMLDivElement | null = null
   private readonly deps: WikilinkSuggestDeps
-  private readonly scrollListeners: Array<() => void> = []
 
   constructor(deps: WikilinkSuggestDeps) {
     this.deps = deps
   }
 
-  /** CM6 扩展组：会话键位 + 更新监听。装配次序由实例决定（fenceEscape 之前）。
-   *  #381 T06 起 focusout 关闭候选：焦点真正离开本编辑器（主正文 → 嵌入 B
-   *  或反向）即关闭会话——多实例并存时浮层不残留（候选 UI 仅操作当前
-   *  焦点实例）；候选行的 pointerdown 已 preventDefault 不触发 focusout */
+  private get view(): EditorView | null {
+    return this.deps.suggestions.view
+  }
+
+  /** 双链专属键位和字段识别。Esc、失焦由实例的联想会话统一处理。 */
   get extension(): Extension {
     return [
       keymap.of([
@@ -223,38 +232,12 @@ export class WikilinkSuggestController {
         { key: 'ArrowDown', run: () => this.moveActive(1) },
         { key: 'Enter', run: () => this.confirm() },
         { key: 'Tab', run: () => this.confirm() },
-        { key: 'Escape', run: () => this.escape() },
         { key: '#', run: () => this.phase('#') },
         { key: '^', run: () => this.phase('^') },
         { key: '|', run: () => this.phase('|') },
       ]),
       EditorView.updateListener.of((update) => this.onUpdate(update)),
-      EditorView.domEventHandlers({
-        focusout: (event, view) => {
-          const next = event.relatedTarget
-          if (next instanceof Node && view.contentDOM.contains(next)) {
-            return false // 焦点仍在编辑器域内（widget 内等）
-          }
-          if (next instanceof Node) {
-            this.close()
-            return false
-          }
-          // 无 relatedTarget 的浏览器路径：微任务后核对 activeElement（Tab
-          // 导航离开时 relatedTarget 为 null 但焦点确已离开）
-          queueMicrotask(() => {
-            if (!view.contentDOM.contains(document.activeElement)) {
-              this.close()
-            }
-          })
-          return false
-        },
-      }),
     ]
-  }
-
-  /** 绑定视图（实例创建后调用；滚动/缩放重定位监听随会话开关挂摘） */
-  attach(view: EditorView): void {
-    this.view = view
   }
 
   /** 测试钩子：等本实例的高亮文件候选变新，再走真实 keymap 派发一次。 */
@@ -264,7 +247,7 @@ export class WikilinkSuggestController {
     const classes = WIKILINK_SUGGEST_CLASS_NAMES
     const pressWhenFresh = () => {
       if (this.view !== view || !this.deps.isLiveActive() || Date.now() >= deadline) return
-      const popup = this.popup
+      const popup = this.session?.panel.element
       const activeName = popup?.querySelector(`.${classes.itemActive} .${classes.name}`)?.textContent
       if (activeName === name && this.result?.stage === 'file' && !this.resultStale) {
         view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
@@ -273,25 +256,6 @@ export class WikilinkSuggestController {
       setTimeout(pressWhenFresh, 25)
     }
     pressWhenFresh()
-  }
-
-  /** 实例释放（视图销毁随调用方；浮层 DOM 移除归本模块） */
-  destroy(): void {
-    if (this.invalidateTimer !== undefined) {
-      clearTimeout(this.invalidateTimer)
-      this.invalidateTimer = undefined
-    }
-    if (this.fileQueryTimer !== undefined) {
-      clearTimeout(this.fileQueryTimer)
-      this.fileQueryTimer = undefined
-    }
-    this.pendingFileQuery = undefined
-    this.cancelPendingBlockAccept('closed')
-    this.detachScrollListeners()
-    this.removePopup()
-    this.view = null
-    this.session = null
-    this.result = null
   }
 
   /** 查询结果入站（根路由）：reqId + generation + 会话三重守卫，任一
@@ -620,11 +584,13 @@ export class WikilinkSuggestController {
     }
   }
 
-  /** 显式关闭（模式切换/暂停/实例收尾由调用方触发；幂等） */
-  close(): void {
-    if (!this.session && this.result === null && !this.popup && this.pendingBlockAccept === null) {
-      return
-    }
+  private close(): void {
+    this.session?.panel.close()
+  }
+
+  /** 领域资源由持有者释放，统一覆盖实例销毁、面板关闭、失焦和模式切换。 */
+  private resetSession(): void {
+    if (this.session) fileResultFreshByPopup.delete(this.session.panel.element)
     // 在途接受作废：宿主守卫撤回已补写标记（V01 场景 6 收尾语义）
     this.cancelPendingBlockAccept('closed')
     this.session = null
@@ -643,14 +609,6 @@ export class WikilinkSuggestController {
       this.fileQueryTimer = undefined
     }
     this.pendingFileQuery = undefined
-    this.detachScrollListeners()
-    this.removePopup()
-  }
-
-  /** 候选会话是否在场（#381 T06：实例的 Esc 链豁免判定——候选先关一次，
-   *  下一次 Esc 才进入引用关闭/选区收起链路） */
-  hasActiveSession(): boolean {
-    return this.session !== null
   }
 
   hasPendingBlockAccept(): boolean {
@@ -722,7 +680,9 @@ export class WikilinkSuggestController {
     // 撤回已补写标记（用户已改变意图，旧结果不落正文）
     this.cancelPendingBlockAccept('session-rebuilt')
     const generation = prev ? prev.generation + 1 : 1
-    this.session = { origin, query, generation, target }
+    const panel = prev?.panel ?? this.openPanel()
+    if (!panel) return
+    this.session = { panel, origin, query, generation, target }
     this.result = null
     this.activeIndex = null
     this.activeId = null
@@ -999,20 +959,12 @@ export class WikilinkSuggestController {
     return true
   }
 
-  private escape(): boolean {
-    if (!this.session || (this.view !== null && this.view.compositionStarted)) {
-      return false
-    }
-    this.close()
-    return true
-  }
-
   /** 会话按键前置守卫（#378 T03）：单折叠光标 + 识别复核（字段身份漂移
    *  即放弃并关闭，不误写）——确认与转阶段共用。返回的字段与光标均为
    *  文档绝对坐标（编辑计划按同坐标系计算，可直接组装事务） */
   private guardedField(): {
     view: EditorView
-    session: { origin: SuggestOrigin; query: string; generation: number; target: string }
+    session: WikilinkSession
     field: SuggestOrigin
     head: number
   } | null {
@@ -1121,7 +1073,7 @@ export class WikilinkSuggestController {
    *  handleBlockAcceptResult）。无高亮/占位返回 false 落穿 */
   private confirmBlock(
     view: EditorView,
-    session: { origin: SuggestOrigin; query: string; generation: number; target: string },
+    session: WikilinkSession,
     field: SuggestOrigin,
     head: number,
     key: 'confirm' | '|',
@@ -1248,7 +1200,7 @@ export class WikilinkSuggestController {
     }
     const nextLine = view.state.doc.lineAt(plan.cursorTo)
     const nextTarget = nextLine.text.slice(next.innerFrom - nextLine.from, next.fileTo - nextLine.from)
-    this.session = { origin: next, query: '', generation: session.generation + 1, target: nextTarget }
+    this.session = { panel: session.panel, origin: next, query: '', generation: session.generation + 1, target: nextTarget }
     this.result = null
     this.activeIndex = null
     this.activeId = null
@@ -1279,65 +1231,35 @@ export class WikilinkSuggestController {
     }
   }
 
-  // ---- 候选浮层（document 级单例；不夺正文焦点） ----
+  // ---- 双链候选内容（面板的定位和生命周期归 SuggestionSession） ----
 
-  private ensurePopup(): HTMLDivElement {
-    if (!this.popup) {
-      const el = document.createElement('div')
-      el.className = WIKILINK_SUGGEST_CLASS_NAMES.popup
-      el.setAttribute('role', 'listbox')
-      el.setAttribute('aria-label', t('wikilinkSuggest.list.ariaLabel'))
-      el.addEventListener('pointerdown', (event) => {
-        // 按下即拦默认：候选选择不夺正文焦点、不折叠 CM6 选区
-        event.preventDefault()
-        const row = (event.target as HTMLElement | null)?.closest(`.${WIKILINK_SUGGEST_CLASS_NAMES.item}`)
-        if (!row) {
-          return
-        }
-        const rows = [...(this.popup?.querySelectorAll(`.${WIKILINK_SUGGEST_CLASS_NAMES.item}`) ?? [])]
-        const index = rows.indexOf(row)
-        if (index >= 0) {
-          this.activeIndex = index
-          this.confirm()
-        }
-      })
-      document.body.appendChild(el)
-      fileResultFreshByPopup.set(el, () => this.result?.stage === 'file' && !this.resultStale)
-      this.popup = el
-    }
-    return this.popup
-  }
-
-  private removePopup(): void {
-    this.popup?.remove()
-    this.popup = null
-  }
-
-  private detachScrollListeners(): void {
-    for (const off of this.scrollListeners.splice(0)) {
-      off()
-    }
-  }
-
-  private attachScrollListeners(): void {
-    if (this.scrollListeners.length > 0 || !this.view) {
-      return
-    }
-    const reposition = () => this.placePopup()
-    this.view.scrollDOM.addEventListener('scroll', reposition)
-    window.addEventListener('resize', reposition)
-    this.scrollListeners.push(
-      () => this.view?.scrollDOM.removeEventListener('scroll', reposition),
-      () => window.removeEventListener('resize', reposition),
-    )
+  private openPanel(): SuggestionPanel | null {
+    const panel = this.deps.suggestions.open(() => this.resetSession())
+    if (!panel) return null
+    const el = panel.element
+    el.className = WIKILINK_SUGGEST_CLASS_NAMES.popup
+    el.setAttribute('role', 'listbox')
+    el.setAttribute('aria-label', t('wikilinkSuggest.list.ariaLabel'))
+    el.addEventListener('pointerdown', (event) => {
+      // 按下即拦默认：候选选择不夺正文焦点、不折叠 CM6 选区
+      event.preventDefault()
+      const row = (event.target as HTMLElement | null)?.closest(`.${WIKILINK_SUGGEST_CLASS_NAMES.item}`)
+      if (!row) return
+      const rows = [...el.querySelectorAll(`.${WIKILINK_SUGGEST_CLASS_NAMES.item}`)]
+      const index = rows.indexOf(row)
+      if (index >= 0) {
+        this.activeIndex = index
+        this.confirm()
+      }
+    }, { signal: panel.signal })
+    fileResultFreshByPopup.set(el, () => this.result?.stage === 'file' && !this.resultStale)
+    return panel
   }
 
   private render(): void {
-    if (!this.session || !this.view) {
-      this.removePopup()
-      return
-    }
-    const popup = this.ensurePopup()
+    if (!this.session) return
+    const { panel, origin } = this.session
+    const popup = panel.element
     popup.replaceChildren()
     // 条目主体收进列表滚动区（与底部键提示条分离，验收反馈 2026-10-06）；
     // 浮层 max-height 留在容器（契约 example 的覆盖形态不变），list 在
@@ -1346,7 +1268,7 @@ export class WikilinkSuggestController {
     list.className = WIKILINK_SUGGEST_CLASS_NAMES.list
     popup.appendChild(list)
     const result = this.result
-    const stage = this.session.origin.stage
+    const stage = origin.stage
     if (stage === 'block' && this.pendingBlockAccept !== null) {
       // 无 ID 块接受在途（#380 T05）：宿主补写 ^id 中——占位状态行不可确认
       list.appendChild(this.buildStatusRow(t('wikilinkSuggest.status.blockAccepting')))
@@ -1428,12 +1350,11 @@ export class WikilinkSuggestController {
         list.appendChild(this.buildStatusRow(t('wikilinkSuggest.status.updating')))
       }
     }
-    this.attachScrollListeners()
     // 底部键提示条（验收反馈 2026-10-06）：与条目主体分离的固定底栏，
     // 顶部 1px 分割线由契约样式提供；按阶段裁剪当前仍可用的进阶键
     popup.appendChild(this.buildHintsRow(stage))
-    this.placePopup()
-    this.scrollActiveIntoView()
+    const anchor = stage === 'file' ? origin.innerFrom : origin.anchorFrom
+    panel.show(anchor, list.querySelector(`.${WIKILINK_SUGGEST_CLASS_NAMES.itemActive}`))
   }
 
   /** 底部键提示条：file 阶段三段全显；heading 阶段 # 已消费只余 ^ 与 |；
@@ -1550,59 +1471,6 @@ export class WikilinkSuggestController {
     if (at < text.length) {
       target.appendChild(document.createTextNode(text.slice(at)))
     }
-  }
-
-  private placePopup(): void {
-    const popup = this.popup
-    const view = this.view
-    const origin = this.session?.origin
-    if (!popup || !view || !origin) {
-      return
-    }
-    // 锚定当前阶段字段起点（文件字段 / 锚点字段）
-    const anchorPos = origin.stage === 'file' ? origin.innerFrom : origin.anchorFrom
-    let coords: { left: number; top: number; bottom: number } | null = null
-    try {
-      coords = view.coordsAtPos(anchorPos) as { left: number; top: number; bottom: number } | null
-    } catch {
-      coords = null // 字段越出视口（滚动中）：隐藏，滚动停止后经 scroll 事件复位
-    }
-    if (!coords || coords.top < 0 || coords.top > window.innerHeight) {
-      popup.style.display = 'none'
-      return
-    }
-    popup.style.visibility = 'hidden'
-    popup.style.display = 'flex'
-    const height = popup.offsetHeight
-    const width = popup.offsetWidth
-    let top = coords.bottom + 4
-    if (top + height > window.innerHeight - 8) {
-      top = Math.max(8, coords.top - height - 4)
-    }
-    // 水平锚点 = 光标（用户输入处）且浮层居中对齐（验收反馈 2026-10-06，
-    // 原左对齐字段起点）；光标坐标不可得（组合/滚动边缘）回退字段起点。
-    // 垂直仍以字段行坐标为准（光标与字段同行）
-    let anchorLeft = coords.left
-    try {
-      const caret = view.coordsAtPos(view.state.selection.main.head)
-      if (caret) {
-        anchorLeft = caret.left
-      }
-    } catch {
-      // 光标越视口：回退字段起点
-    }
-    const left = Math.min(Math.max(8, anchorLeft - width / 2), Math.max(8, window.innerWidth - width - 8))
-    popup.style.left = `${Math.round(left)}px`
-    popup.style.top = `${Math.round(top)}px`
-    popup.style.visibility = 'visible'
-  }
-
-  private scrollActiveIntoView(): void {
-    if (this.activeIndex === null || !this.popup) {
-      return
-    }
-    const rows = this.popup.querySelectorAll(`.${WIKILINK_SUGGEST_CLASS_NAMES.item}`)
-    rows[this.activeIndex]?.scrollIntoView({ block: 'nearest' })
   }
 }
 

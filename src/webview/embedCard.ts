@@ -3366,8 +3366,8 @@ export class EmbedCardManager {
     return Prec.high(keymap.of([{
       key: 'Escape',
       run: (view) => {
-        if (entry.live?.instance?.hasActiveWikilinkSuggest() === true) {
-          return false // 候选先关（wikilinkSuggest 的 Esc 消费）；本次不关卡片
+        if (entry.live?.instance?.hasActiveSuggestion() === true) {
+          return false // 候选先关（联想会话的 Esc 消费）；本次不关卡片
         }
         const sel = view.state.selection.main
         if (!sel.empty) {

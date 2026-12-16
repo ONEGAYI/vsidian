@@ -460,6 +460,7 @@ try {
     '| --- | --- |',
     '| [[ ]] | t |',
     '',
+    '下文\n\n'.repeat(20), // 父文档可滚动，验证嵌入浮层跟随实际输入位置。
   ].join('\n')
   await page.evaluate((text) => window.initEmbedLiveDoc(text), T06_PARENT)
   await page.locator('.vsidian-embed-card').first().waitFor({ timeout: 5000 })
@@ -484,6 +485,25 @@ try {
   const suggestO = await page.evaluate(() => window.embedSuggestState())
   assert.equal(suggestO.open, true, '候选浮层实际可见（绘制层）')
   assert.equal(suggestO.itemCount, 2, '同名文件两项全部展示（目录区分）')
+  // 浮层挂在 body，不随 B 的外层滚动容器自然移动。
+  const follow = await page.evaluate(async () => {
+    const scroller = document.querySelector('.vsidian-view-live .cm-scroller')
+    const editor = document.querySelector('.vsidian-embed-card-live .cm-content')
+    const panel = document.querySelector('.vsidian-wikilink-suggest')
+    const beforeEditor = editor.getBoundingClientRect().top
+    const beforePanel = panel.getBoundingClientRect().top
+    scroller.scrollTop += 24
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const rect = panel.getBoundingClientRect()
+    return {
+      editor: beforeEditor - editor.getBoundingClientRect().top,
+      panel: beforePanel - rect.top,
+      painted: panel.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)),
+    }
+  })
+  assert.ok(follow.editor > 0, '父文档滚动带动 B 编辑器')
+  assert.ok(Math.abs(follow.panel - follow.editor) <= 1, `浮层应跟随 B 同步移动：${JSON.stringify(follow)}`)
+  assert.ok(follow.painted, '滚动后浮层仍可见可点')
   // ↓ 选子目录项 → Enter 确认：B 写入、A 字节不变
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
@@ -508,6 +528,8 @@ try {
   await page.keyboard.press('Escape')
   await settle(200)
   assert.equal((await page.evaluate(() => window.embedSuggestState())).open, false, 'Esc 先关候选列表')
+  assert.ok(await page.evaluate(() => document.activeElement.matches('.vsidian-embed-card-live .cm-content')),
+    '关闭候选后焦点仍在 B 正文')
   assert.equal((await page.evaluate(() => window.embedCloseDialogState())).open, false, '不直接触发关闭模态')
   assert.equal(await page.evaluate(() => window.embedCardEditorCount()), 1, '嵌入编辑器仍在（卡片未关）')
   await page.keyboard.press('Escape')

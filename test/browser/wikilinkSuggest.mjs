@@ -243,6 +243,15 @@ try {
   })
 
   // ---- 关闭路径 ----
+  await scenario('点击未高亮的候选只确认一次，焦点仍在正文', { doc: '', cursor: 0 }, async (page) => {
+    await page.keyboard.type('[[')
+    await page.evaluate((items) => window.respondQuery(items), [fangan(), tongzhi()])
+    await page.locator('.vsidian-wikilink-suggest-name').nth(1).click()
+    assert.equal((await popup(page)).open, false)
+    assert.equal((await read(page)).text, '[[../通知.md|通知]]')
+    assert.ok(await page.evaluate(() => document.activeElement.matches('.cm-content')))
+  })
+
   await scenario('Esc 关闭候选不改正文', { doc: '', cursor: 0 }, async (page) => {
     await page.keyboard.type('[[')
     await page.evaluate((items) => window.respondQuery(items), [fangan()])
