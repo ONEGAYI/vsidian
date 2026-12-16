@@ -449,7 +449,7 @@ vsidian/
         ├── suggestionList.css            # 标准联想浮层样式
         ├── suggestionList.ts             # 联想标准候选列表
         ├── suggestionSession.ts          # Live 输入联想浮层与会话生命周期
-        ├── suggestionTrigger.ts          # 联想字段触发识别
+        ├── suggestionTrigger.ts          # 联想触发条件与语法快照
         ├── symbolAutocomplete.ts         # 符号自动补全编辑器适配层（#123）
         ├── symbolCompositionState.ts     # IME 选区快照共享状态
         ├── symbolWrap.ts                 # 选区包裹编辑器适配层（#124）

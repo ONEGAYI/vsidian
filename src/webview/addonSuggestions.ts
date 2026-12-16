@@ -1,5 +1,8 @@
 // 页面级注册表。组件只给出局部 ID 和候选，来源、编辑权限、故障通道由装载器持有。
-import { isUsableBehaviorName, isUsableLocalId } from '../shared/addonBehaviors'
+import { isUsableBehaviorName, isUsableLocalId, resolveAddonBehaviorName } from '../shared/addonBehaviors'
+import { currentLocaleLang } from '../shared/i18n'
+import type { AddonCommandsRuntime } from './addonCommands'
+import { validSuggestionTrigger } from './suggestionTrigger'
 import type { AddonApplyEditsRequest, AddonApplyEditsResult } from '../shared/addonEditApi'
 import type {
   AddonSuggestionItem, AddonSuggestionRegistration, AddonSuggestionRegisterResult,
@@ -8,6 +11,7 @@ import type {
 interface SuggestionOwner {
   addonId: string
   generation: number
+  commands?: AddonCommandsRuntime
   apply(instanceId: string, request: AddonApplyEditsRequest): Promise<AddonApplyEditsResult>
   reportFault(detail: string): void
 }
@@ -25,18 +29,30 @@ export class AddonSuggestionRegistry {
   register(owner: SuggestionOwner, spec: AddonSuggestionRegistration): AddonSuggestionRegisterResult {
     if (!spec || !isUsableLocalId(spec.id) || !isUsableLocalId(spec.purpose) ||
       !isUsableBehaviorName(spec.name) || typeof spec.query !== 'function' ||
-      typeof spec.trigger !== 'string' || !spec.trigger || /\s/.test(spec.trigger)) {
+      !validSuggestionTrigger(spec)) {
       return { ok: false, reason: 'invalid-registration' }
     }
     const key = `${owner.addonId}#${spec.id}`
     if (this.entries.has(key)) return { ok: false, reason: 'duplicate-id' }
+    const { shortcut } = spec
+    if (shortcut !== undefined && (!shortcut ||
+      (shortcut.defaultBindings !== undefined && !Array.isArray(shortcut.defaultBindings)))) {
+      return { ok: false, reason: 'invalid-registration' }
+    }
+    const binding = shortcut && owner.commands?.registerSuggestionShortcut(owner.addonId, owner.generation, {
+      id: shortcut.id, title: resolveAddonBehaviorName(spec.name, currentLocaleLang()), mode: 'live',
+      defaultBindings: shortcut.defaultBindings,
+    }, key)
+    if (shortcut && !binding?.ok) return { ok: false, reason: 'invalid-registration' }
     const lifetime = new AbortController()
     const dispose = () => {
       if (lifetime.signal.aborted) return
       this.entries.delete(key)
+      binding?.dispose()
       lifetime.abort()
     }
-    this.entries.set(key, { ...owner, key, registration: { ...spec, query: spec.query }, signal: lifetime.signal, dispose })
+    const registration = { ...spec, on: spec.on?.slice(), trigger: spec.trigger, query: spec.query }
+    this.entries.set(key, { ...owner, key, registration, signal: lifetime.signal, dispose })
     return { ok: true, dispose }
   }
 

@@ -11,6 +11,7 @@
 - 稳定 API 移除规则：自正式公告本规则的 API 版本（含）起，首次发布弃用声明及替代方案的能力须满 5 天；以前的声明仍须满 30 天，重新公告不改变起点。两者均须在移除前已发行至少两个后续 API 次版本。
 - 新增宿主运行上下文的可选入口 [`callouts.register`](docs/addons/guide/renderers-and-themes.md#登记-callout-类型)（#862）。组件可独立声明类型、颜色、图标、别名和中文名；注册冲突会返回原因，停用或故障自动撤回。不要求页面脚本或实验声明。
 - 编辑器页新增稳定入口 `sdk.suggestions?.register`（#865）。组件声明触发前缀、用途与同步候选，不必声明实验接口。平台按组件和局部 ID 隔离注册，在实际编辑的 Live 实例里展示候选，确认时替换整个字段并按 `cursorOffset` 设置光标。见[输入联想样例](docs/addons/guide/editing-behaviors-and-commands.md#输入联想)。
+- 输入联想（#869）可按[语法位置、选区与触发起因](docs/addons/guide/editing-behaviors-and-commands.md#按语法位置和按键触发)匹配。原有字面前缀继续可用；另支持局部正则、同步回调、移入和可改绑的专用键。`on: []` 配合 `shortcut` 只接受直达。
 
 ## 1.10.0 - 2026-12-14
 

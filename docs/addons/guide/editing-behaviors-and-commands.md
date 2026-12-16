@@ -47,6 +47,26 @@ if (entry?.ok) sdk.onDispose(entry.dispose)
 
 候选 ID 必须唯一，图标和文字按纯文本显示。空查询不预选；非空查询默认高亮首项。确认经目标编辑器提交一笔原子编辑，Esc 不改正文。可提前调用 `dispose()` 撤下注册。见[完整 Emoji 消费样例](../../../test/examples/input-behavior/src/emoji.ts)与[公开 API 参考](../api-reference.md#suggestions-register)。
 
+### 按语法位置和按键触发
+
+仅在公式里按 Ctrl+Alt+M 打开符号列表：把 `on` 设为空数组，再用 `shortcut` 登记专用键。只有直达键会尝试这项联想，普通输入和 Ctrl+空格都不会打开它。
+
+```ts
+sdk.suggestions?.register({
+  id: 'formulaSymbols', purpose: 'formulaSymbols', name: { en: 'Formula symbols', 'zh-cn': '公式符号' },
+  on: [], shortcut: { id: 'formulaSymbols', defaultBindings: ['ctrl+alt+m'] },
+  trigger: c => c.field?.kind === 'formula',
+  query: () => ['α', 'β'].map(symbol => ({ id: symbol, label: symbol, insertText: symbol })),
+})
+```
+
+- **触发起因**：默认接受输入、删除、输入法定稿和通用唤起，即 `on: ['input', 'delete', 'commit', 'invoke']`。加上 `'enter'` 才响应光标移入，Esc 后仍在同一字段内移动不会反复弹出。直达（`cause: 'direct'`）只由 `shortcut` 提供，命令局部 ID 不得与组件其他命令重复。用户在「快捷键」中改绑或清空；不改组件的触发策略。
+- **匹配位置**：`trigger: /@([\p{L}\p{N}_]*)$/u` 匹配本行截至光标的后缀。首个捕获组是查询，缺省用完整匹配；确认替换匹配到的文字。要替换光标右侧的文字，用同步回调返回 `{ from, to, query }`。范围须包含光标或整个选区；`false` 或 `null` 跳过。
+- **选词包裹**：声明 `allowSelection: true`，用 `trigger: c => !!c.selectionText.trim()` 匹配单个非空选区。返回 `true` 时，默认以所选文字为查询并替换选区，折叠光标则原位插入。可返回 `insertText: '[[' + c.selectionText + ']]'` 包裹成双链。多选区不打开。
+- **读取上下文**：`line` 为光标所在行，`anchor/head` 保留选区方向；`containers` 从外到内，例如列表、Callout 正文、双链。读 `field.kind` 可区分文件、标题、块、显示文字、公式和 Callout 类型。输入中的槽也有范围，例如 `> [!]` 中光标在感叹号后时为零宽 `callout-type`，并不改变正式渲染。所有位置都是来源实例全文 LF、UTF-16 偏移，`to` 不含右端。
+
+**Keyboard-only suggestions**: Use `on: []` with `shortcut` to require a dedicated, rebindable shortcut. The synchronous trigger still checks the focused Live editor, including editable embeds. The example above reads the formula field without experimental APIs. Use `allowSelection: true` to accept one selection; a trigger returning `true` replaces that selection. Multiple selections, IME composition and sync updates never start a session.
+
 ## 输入行为链
 
 ### 触发面与优先序

@@ -1632,6 +1632,10 @@ export class LiveEditorInstance {
     return this.suggestions.active
   }
 
+  invokeSuggestions(directKey?: string): boolean {
+    return !!this.view && !!this.addonSuggestions?.update(this.view, directKey ? 'direct' : 'invoke', directKey)
+  }
+
   /** 显式关闭候选（模式切换等根时机；幂等） */
   closeSuggestions(): void {
     this.suggestions.close()
@@ -3161,6 +3165,18 @@ export class LiveEditorInstance {
     const captureCompositionEnd = () => {
       if (this.composeNetChanges) this.composeNetChanges.ending = true
     }
+    // 等行为链及配对兜底先运行（ADR-0020）。原始输入与内置补闭合只观察一次；
+    // 非内置的新事务会撤销待处理项，组件写回和外部同步都不能冒充输入。
+    let pendingSuggestion: object | null = null
+    const afterInput = (view: EditorView, cause: 'input' | 'commit') => {
+      if (!this.addonSuggestions) return
+      const ticket = pendingSuggestion = {}
+      queueMicrotask(() => {
+        if (pendingSuggestion !== ticket || this.view !== view) return
+        pendingSuggestion = null
+        this.addonSuggestions?.update(view, cause)
+      })
+    }
     return [
       // 事务过滤器逆序运行；最高优先级在装饰/编辑扩展改写后拒绝整笔变更。
       Prec.highest(EditorState.transactionFilter.of((tr) =>
@@ -3520,13 +3536,6 @@ export class LiveEditorInstance {
           })
           if (cellBreak || (tr.annotation(builtinEditOrigin) && !tr.newSelection.main.empty)) this.markUndoSegmentBoundary()
         }
-        // 先完成本地修订簿记。只观察用户输入，不把同步回流或组件写回当作新触发。
-        if (this.addonSuggestions && (update.docChanged || update.selectionSet)) {
-          const typed = update.transactions.some(tr => tr.docChanged &&
-            !tr.annotation(externalSync) && !tr.annotation(addonEditOriginTag) && !tr.annotation(builtinEditOrigin) &&
-            (tr.isUserEvent('input.type') || tr.isUserEvent('delete')) && !tr.isUserEvent('input.type.compose'))
-          this.addonSuggestions.update(update.view, typed)
-        }
       }),
       // #597 键入路径兜底入队点（typedAutocloseScheduler/typedWrapScheduler）：
       // updateListener 按扩展数组**正序**执行（靠前者先——裸 CM6 与本装配
@@ -3541,6 +3550,23 @@ export class LiveEditorInstance {
       addonEditEpoch,
       typedAutocloseScheduler,
       typedWrapScheduler,
+      EditorView.updateListener.of(update => {
+        if (!this.addonSuggestions || !(update.docChanged || update.selectionSet)) return
+        const { transactions, view } = update
+        if (pendingSuggestion && transactions.every(tr => tr.annotation(builtinEditOrigin))) return
+        pendingSuggestion = null
+        const user = !transactions.some(tr => tr.annotation(externalSync) || tr.annotation(addonEditOriginTag) ||
+          tr.annotation(builtinEditOrigin) || tr.isUserEvent('input.type.compose'))
+        if (user && update.docChanged && transactions.some(tr => tr.isUserEvent('input.type'))) {
+          afterInput(view, 'input')
+        } else if (user && update.docChanged && transactions.some(tr => tr.isUserEvent('delete'))) {
+          this.addonSuggestions.update(view, 'delete')
+        } else if (user && !update.docChanged && transactions.some(tr => tr.isUserEvent('select'))) {
+          this.addonSuggestions.update(view, 'enter', undefined, update.startState.selection.main.head)
+        } else {
+          this.addonSuggestions.update(view, null)
+        }
+      }),
       // 撤销/重做转发 keymap（#402 起提升为 Prec.highest 保留键闸）：
       // 撤销/重做归宿主文本管线，是附加组件按键拦截的**保留键面**——
       // addon keymap 即使用 Prec.highest 抢占也不得越过（同为 highest 时
@@ -3645,6 +3671,8 @@ export class LiveEditorInstance {
             this.composeNetChanges = null
             if (data && (cellCommit ? cellCommit.state.doc === view.state.doc : !fromTable)) {
               this.finishComposeCommit(view, data, compose, multi, cellCommit)
+              if (cellCommit || (compose && !compose.net.empty && !compose.selectionTaken &&
+                  compose.lastEditState.doc === view.state.doc)) afterInput(view, 'commit')
             }
             // 普通正文取消组合时可能没有编辑或 flush；也要回报输入收尾。
             this.notifyInputSettle()

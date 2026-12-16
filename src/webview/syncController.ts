@@ -1355,6 +1355,10 @@ export class WebviewSyncController {
       // → addonCommand.execute 回发与本入口共用 runAddonCommand
       else if (this.addonCommands?.hasCommand(id)) this.runAddonCommand(id)
       else this.bridge.postMessage({ kind: 'keybindings.execute', id })
+    }, id => {
+      if (id === 'suggestionsInvoke') return this.invokeSuggestions()
+      const directKey = this.addonCommands?.suggestionKey(id)
+      return directKey ? this.invokeSuggestions(directKey) : undefined
     })
     const saved = bridge.getState<PersistedState>()
     // seq / conflictRevision 初值：mount 时注入 Live 实例（实例是两者的
@@ -1867,6 +1871,12 @@ export class WebviewSyncController {
       const withinEditor = !!target && (target === document ||
         !!this.bodyEl?.contains(target) || !!this.findPanel?.contains(target))
       const inEditor = liveFocused || readingFocused || withinEditor || embedFocused
+      // 已打开的面板先交给会话自身的 Esc 链；不能被组件直达键或用户改绑拦走。
+      if (e.key === 'Escape' && (liveFocused || embedFocused) &&
+        (this.embedFocusedLive() ?? this.live)?.hasActiveSuggestion()) {
+        this.keybindingRouter.cancel()
+        return
+      }
       // 指针悬停时焦点仍可能留在正文；键盘打开后焦点则进入 PDF 浮层。
       const pdfRoot = embedFocused ? null : hoverPdfShortcutRoot()
       const inPdfHover = pdfRoot !== null && (inEditor || pdfRoot.contains(target))
@@ -3808,6 +3818,7 @@ export class WebviewSyncController {
           // 本地分支直达），与本地分支共用同一执行体
           case 'footnoteDelete': this.runFootnoteDelete(); break
           case 'footnoteInsert': this.runFootnoteInsert(); break
+          case 'suggestionsInvoke': this.invokeSuggestions(); break
           case 'calloutInsert': this.runCalloutInsertCommand(); break
           case 'calloutChangeType': this.runCalloutChangeTypeCommand(); break
           // VSCode 编辑器操作族（命令面板入口；快捷键走 router 本地分支直达，
@@ -11382,6 +11393,10 @@ export class WebviewSyncController {
     if (target && this.targetEditable(target.view, target.embed)) {
       deleteFootnote(target.view, target.view.state.selection.main.head)
     }
+  }
+
+  private invokeSuggestions(directKey?: string): boolean {
+    return (this.embedFocusedLive() ?? this.live)?.invokeSuggestions(directKey) ?? false
   }
 
   private runFootnoteInsert(target = this.actionTarget(), hit?: number): void {

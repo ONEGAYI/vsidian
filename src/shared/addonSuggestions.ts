@@ -1,19 +1,47 @@
 // 编辑器页稳定 SDK。所有文档坐标均为全文 LF、UTF-16、左闭右开。
 import type { AddonBehaviorName } from './addonBehaviors'
 
-export interface AddonSuggestionContext {
+export type AddonSuggestionCause = 'input' | 'delete' | 'commit' | 'enter' | 'invoke' | 'direct'
+
+/** 容器从外向内排列，范围含标记；不公开解析树节点。 */
+export interface AddonSuggestionContainer {
+  readonly kind: 'list' | 'quote' | 'callout-title' | 'callout-body' | 'table' | 'heading' |
+    'frontmatter' | 'code' | 'inline-code' | 'formula' | 'wikilink'
+  readonly from: number
+  readonly to: number
+}
+
+/** 可编辑内容范围，不含成对标记、折叠声明、锚点或别名分隔符。 */
+export interface AddonSuggestionField {
+  readonly kind: 'callout-type' | 'wikilink-file' | 'wikilink-heading' | 'wikilink-block' | 'wikilink-alias' | 'formula'
+  readonly from: number
+  readonly to: number
+}
+
+export interface AddonSuggestionTriggerContext {
   readonly instanceId: string
   readonly docUri: string
   /** 目标宿主版本与包含尚未确认输入的本地修订。 */
   readonly version: number
   readonly revision: number
-  /** 确认替换 [from,to)，含触发前缀及光标右侧的同字段文字。 */
+  readonly cause: AddonSuggestionCause
+  readonly anchor: number
+  readonly head: number
+  readonly selectionText: string
+  readonly docLength: number
+  readonly line: { readonly from: number; readonly to: number; readonly text: string }
+  readonly containers: readonly AddonSuggestionContainer[]
+  readonly field: AddonSuggestionField | null
+}
+
+export interface AddonSuggestionMatch {
+  /** 确认替换 [from,to)，须覆盖光标或选区。 */
   readonly from: number
   readonly to: number
-  readonly head: number
-  /** 仅前缀之后、光标之前的文字。 */
   readonly query: string
 }
+
+export type AddonSuggestionContext = AddonSuggestionTriggerContext & AddonSuggestionMatch
 
 export interface AddonSuggestionItem {
   /** 在本次结果中唯一，刷新后同一候选保持相同身份。 */
@@ -36,8 +64,14 @@ export interface AddonSuggestionRegistration {
   readonly id: string
   readonly name: AddonBehaviorName
   readonly purpose: string
-  /** 非空字面前缀，后接字母、组合标记、数字、下划线、加减号。 */
-  readonly trigger: string
+  /** 非空字面前缀；或在光标左侧本行末尾匹配的正则（首组为查询，缺省用整个匹配）；
+   * 或本页同步判定，true 表示替换当前选区，亦可指定查询及替换范围。 */
+  readonly trigger: string | RegExp | ((context: AddonSuggestionTriggerContext) => boolean | AddonSuggestionMatch | null)
+  /** 默认 input、delete、commit、invoke。enter 须显式声明；[] 仅用专用键。 */
+  readonly on?: readonly Exclude<AddonSuggestionCause, 'direct'>[]
+  readonly allowSelection?: boolean
+  /** 直达快捷键，id 与本组件命令共用局部命名空间。默认未绑定。 */
+  readonly shortcut?: { readonly id: string; readonly defaultBindings?: readonly string[] }
   query(context: AddonSuggestionContext): readonly AddonSuggestionItem[]
 }
 

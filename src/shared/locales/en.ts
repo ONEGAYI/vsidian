@@ -1693,6 +1693,7 @@ export const en = {
   'footnote.new': 'New footnote',
   'footnote.cannotInsert': 'Cannot insert footnote. Check the reference position and look for an unclosed code block at the end of the note.',
   'command.footnote.insert.title': 'Insert footnote',
+  'command.suggestions.invoke.title': 'Show input suggestions',
   'contextMenu.footnote': 'Footnote',
   'command.callout.insert.title': 'Insert/convert callout',
   'command.callout.changeType.title': 'Change current callout type',

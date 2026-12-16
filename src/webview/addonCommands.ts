@@ -61,7 +61,7 @@ interface CommandEntry {
   addonId: string
   generation: number
   report: AddonCommandReport
-  handler: (target: AddonViewHandle | null) => void
+  handler: ((target: AddonViewHandle | null) => void) | { suggestionKey: string }
 }
 
 export interface AddonCommandsRuntimeEnv {
@@ -94,6 +94,28 @@ export class AddonCommandsRuntime {
 
   /** SDK commands.register 后端：校验 → 存管 → 同步运行期表 → 上报 */
   registerCommand(addonId: string, generation: number, def: AddonCommandDefinition, handler: (target: AddonViewHandle | null) => void): AddonCommandRegistrationOutcome {
+    if (typeof handler !== 'function') {
+      this.env.log?.(`addon ${addonId} command-register rejected: handler-not-function`)
+      return { ok: false, reason: 'handler-not-function', dispose: () => {} }
+    }
+    return this.registerOperation(addonId, generation, def, handler)
+  }
+
+  /** 复用命令的设置目录、冲突检查和释放；只有本页键盘路由能取出直达目标。 */
+  registerSuggestionShortcut(
+    addonId: string, generation: number, def: AddonCommandDefinition, suggestionKey: string,
+  ): AddonCommandRegistrationOutcome {
+    return this.registerOperation(addonId, generation, def, { suggestionKey })
+  }
+
+  suggestionKey(commandId: string): string | undefined {
+    const handler = this.commands.get(commandId)?.handler
+    return typeof handler === 'object' ? handler.suggestionKey : undefined
+  }
+
+  private registerOperation(
+    addonId: string, generation: number, def: AddonCommandDefinition, handler: CommandEntry['handler'],
+  ): AddonCommandRegistrationOutcome {
     const reject = (reason: string): AddonCommandRegistrationOutcome => {
       this.env.log?.(`addon ${addonId} command-register rejected: ${reason}`)
       return { ok: false, reason, dispose: () => {} }
@@ -113,9 +135,6 @@ export class AddonCommandsRuntime {
     const bindingProblem = addonDefaultBindingsProblem(def.defaultBindings ?? [])
     if (bindingProblem !== null) {
       return reject(`default-bindings:${bindingProblem}`)
-    }
-    if (typeof handler !== 'function') {
-      return reject('handler-not-function')
     }
     const report = buildAddonCommandReport(addonId, def)
     if (report === null) {
@@ -204,7 +223,7 @@ export class AddonCommandsRuntime {
    *  执行结局） */
   execute(commandId: string): 'executed' | 'unknown' {
     const entry = this.commands.get(commandId)
-    if (!entry) {
+    if (!entry || typeof entry.handler !== 'function') {
       return 'unknown'
     }
     try {

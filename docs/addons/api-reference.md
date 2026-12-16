@@ -939,16 +939,17 @@ export type AddonDocNavResult =
 
 ### `suggestions-register` 输入联想注册（suggestions.register）
 
-**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#865（开发中）
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#865、#869（开发中）
 
-**目标**：注册输入联想。组件提供触发前缀和候选，平台在实际编辑的 Live 实例显示列表并处理明确确认。
+**目标**：注册输入联想。组件提供触发条件和候选，平台在实际编辑的 Live 实例显示列表并处理明确确认。
 
 语义要点：
-- **适用模式**：仅编辑器页的可编辑 Live。要求单个折叠光标，输入或删除后按当前行识别字段。查询不修改正文。
-- **坐标与数据形状**：全文 LF、UTF-16、左闭右开。query 取前缀之后到光标之间的文字；确认替换 [from,to) 整个字段（含前缀）。highlights 相对 label；cursorOffset 相对 insertText，缺省取末尾。
+- **适用模式**：仅实际聚焦、可编辑的 Live（含引用）。默认单个折叠光标；allowSelection 可接受一个非空选区。多选区、暂停、同步回流、组件写入及 IME 组合期不新开。查询不修改正文。
+- **坐标与数据形状**：全文 LF、UTF-16、左闭右开。语法容器从外向内，field 不含分隔符。字面量查询取前缀后到光标，替换含前缀的整个字段；正则匹配本行光标左侧末尾，首捕获组或完整匹配为查询。自定义范围须覆盖光标或选区。highlights 相对 label；cursorOffset 相对 insertText，缺省取末尾。
 - **生命周期**：身份由装载器的组件 ID 和注册局部 ID 组成，名称可本地化。dispose 幂等。组件释放、故障暂停或实例销毁会移除关联面板，过期代次无法注册或提交。
-- **错误与拒绝**：注册失败返回 invalid-registration、duplicate-id 或 released。查询异常或非法候选由装载器上报组件故障。无可确认项时 Enter/Tab 交给编辑器。
+- **错误与拒绝**：注册失败返回 invalid-registration、duplicate-id 或 released。非法或冲突的专用键命令 ID 属 invalid-registration。触发、查询异常或非法范围、候选由装载器上报组件故障。无可确认项时 Enter/Tab 交给编辑器。
 - **历史与撤回**：方向键只移动高亮，Esc 不改正文。单击或 Enter/Tab 确认经目标视图的原子编辑管线写入，光标随同设置，撤销由宿主负责。
+- **自动规则**：on 默认允许 input、delete、commit（输入法定稿）和 invoke（通用唤起）。enter 只在声明后移入匹配区时触发。shortcut 通过统一快捷键直达，仍校验触发条件；on: [] 时只能直达。同步触发回调返回 true 时替换选区，false 或 null 不匹配。
 
 签名事实源：`src/shared/addonSuggestions.ts`
 
@@ -962,24 +963,18 @@ export interface AddonSuggestionRegistration {
   readonly id: string
   readonly name: AddonBehaviorName
   readonly purpose: string
-  /** 非空字面前缀，后接字母、组合标记、数字、下划线、加减号。 */
-  readonly trigger: string
+  /** 非空字面前缀；或在光标左侧本行末尾匹配的正则（首组为查询，缺省用整个匹配）；
+   * 或本页同步判定，true 表示替换当前选区，亦可指定查询及替换范围。 */
+  readonly trigger: string | RegExp | ((context: AddonSuggestionTriggerContext) => boolean | AddonSuggestionMatch | null)
+  /** 默认 input、delete、commit、invoke。enter 须显式声明；[] 仅用专用键。 */
+  readonly on?: readonly Exclude<AddonSuggestionCause, 'direct'>[]
+  readonly allowSelection?: boolean
+  /** 直达快捷键，id 与本组件命令共用局部命名空间。默认未绑定。 */
+  readonly shortcut?: { readonly id: string; readonly defaultBindings?: readonly string[] }
   query(context: AddonSuggestionContext): readonly AddonSuggestionItem[]
 }
 
-export interface AddonSuggestionContext {
-  readonly instanceId: string
-  readonly docUri: string
-  /** 目标宿主版本与包含尚未确认输入的本地修订。 */
-  readonly version: number
-  readonly revision: number
-  /** 确认替换 [from,to)，含触发前缀及光标右侧的同字段文字。 */
-  readonly from: number
-  readonly to: number
-  readonly head: number
-  /** 仅前缀之后、光标之前的文字。 */
-  readonly query: string
-}
+export type AddonSuggestionContext = AddonSuggestionTriggerContext & AddonSuggestionMatch
 
 export interface AddonSuggestionItem {
   /** 在本次结果中唯一，刷新后同一候选保持相同身份。 */
@@ -1000,9 +995,49 @@ export interface AddonSuggestionItem {
 export type AddonSuggestionRegisterResult =
   | { ok: true; dispose(): void }
   | { ok: false; reason: 'invalid-registration' | 'duplicate-id' | 'released' }
+
+export type AddonSuggestionCause = 'input' | 'delete' | 'commit' | 'enter' | 'invoke' | 'direct'
+
+export interface AddonSuggestionTriggerContext {
+  readonly instanceId: string
+  readonly docUri: string
+  /** 目标宿主版本与包含尚未确认输入的本地修订。 */
+  readonly version: number
+  readonly revision: number
+  readonly cause: AddonSuggestionCause
+  readonly anchor: number
+  readonly head: number
+  readonly selectionText: string
+  readonly docLength: number
+  readonly line: { readonly from: number; readonly to: number; readonly text: string }
+  readonly containers: readonly AddonSuggestionContainer[]
+  readonly field: AddonSuggestionField | null
+}
+
+/** 容器从外向内排列，范围含标记；不公开解析树节点。 */
+export interface AddonSuggestionContainer {
+  readonly kind: 'list' | 'quote' | 'callout-title' | 'callout-body' | 'table' | 'heading' |
+    'frontmatter' | 'code' | 'inline-code' | 'formula' | 'wikilink'
+  readonly from: number
+  readonly to: number
+}
+
+/** 可编辑内容范围，不含成对标记、折叠声明、锚点或别名分隔符。 */
+export interface AddonSuggestionField {
+  readonly kind: 'callout-type' | 'wikilink-file' | 'wikilink-heading' | 'wikilink-block' | 'wikilink-alias' | 'formula'
+  readonly from: number
+  readonly to: number
+}
+
+export interface AddonSuggestionMatch {
+  /** 确认替换 [from,to)，须覆盖光标或选区。 */
+  readonly from: number
+  readonly to: number
+  readonly query: string
+}
 ```
 
-**验证**：`test/examples/input-behavior/src/emoji.ts`、`test/browser/addonSuggestions.mjs`、`test/integration/suite/addonT15Cases.ts`
+**验证**：`test/examples/input-behavior/src/emoji.ts`、`test/browser/addonSuggestions.mjs`、`test/integration/suite/addonT15Cases.ts`、`test/unit/addonSuggestions.test.ts`
 
 ### `views-editor` 统一视图与编辑面（views / editor）
 

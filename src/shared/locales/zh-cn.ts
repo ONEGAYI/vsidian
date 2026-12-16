@@ -1634,6 +1634,7 @@ export const zhCn: Record<MessageKey, string> = {
   'footnote.new': '新建脚注',
   'footnote.cannotInsert': '无法插入脚注。请检查引用位置和文末是否有未闭合的代码块。',
   'command.footnote.insert.title': '插入脚注',
+  'command.suggestions.invoke.title': '唤起输入联想',
   'contextMenu.footnote': '脚注',
   'command.callout.insert.title': '插入／转换 Callout',
   'command.callout.changeType.title': '修改当前 Callout 类型',
