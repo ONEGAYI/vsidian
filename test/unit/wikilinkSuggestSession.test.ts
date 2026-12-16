@@ -11,6 +11,9 @@ import { keymap } from '@codemirror/view'
 import { defaultKeymap } from '@codemirror/commands'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
 import { installLocale } from '../../src/shared/i18n'
+import type { AddonSuggestionItem } from '../../src/shared/addonSuggestions'
+import { findWikilinkTargetField } from '../../src/shared/wikilinkField'
+import { WikilinkFiles } from '../../src/webview/wikilinkFiles'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 import type { WebviewToHost, WikilinkBlockItem, WikilinkCandidateItem, WikilinkHeadingItem } from '../../src/shared/protocol'
 
@@ -743,7 +746,74 @@ describe('确认与光标位置（文件字段整体替换）', () => {
   })
 })
 
+describe('双链文件受控服务（#874）', () => {
+  it('按查询惰性取数；同一文件 id 不赋予跨来源、跨帧或伪造凭据的确认权', () => {
+    const sent: WebviewToHost[] = []
+    const source = { sessionId: 'live-b', docUri: 'file:///b.md' }
+    let current = source
+    const files = new WikilinkFiles({
+      current: () => current, nextId: () => sent.length + 1, send: message => sent.push(message),
+    })
+    const field = findWikilinkTargetField('![[方|手写]]', 4)!
+    const request = new AbortController()
+    const { signal } = request
+    let items: readonly AddonSuggestionItem[] = []
+    const service = files.bind(field, '方', {
+      stage: 'file', signal, publish: frame => {
+        if ('items' in frame) items = frame.items
+      },
+    }, error => { throw error })!
+    expect(service).toMatchObject({ stage: 'file', embed: true, from: 3, to: 4, query: '方' })
+    expect(sent).toHaveLength(0)
+    expect(service.files()).toEqual({ status: 'loading' })
+    expect(sent).toEqual([{ kind: 'wikilink.query', ...source, reqId: 1, generation: 1, query: '方' }])
+    const receive = () => files.handleResult({
+      kind: 'wikilink.query.result', ...source, reqId: 1, generation: 1, status: 'ready', items: [FANGAN],
+    })
+    receive()
+    const first = items[0]
+    expect(first.wikilink).toEqual({ stage: 'file', path: FANGAN.relPath, score: 0, mtimeMs: 1000 })
+    expect(files.resolve(signal, field, { ...first, insertText: '伪造路径' })).toEqual(FANGAN)
+    expect(files.resolve(signal, field, { ...first, wikilink: { ...first.wikilink! } })).toBeUndefined()
+    expect(files.resolve(signal, field, { ...first, id: '伪造身份' })).toBeUndefined()
+    expect(files.resolve(signal, { ...field, stage: 'heading' }, first)).toBeUndefined()
+    expect(files.resolve(new AbortController().signal, field, first)).toBeUndefined()
+    current = { sessionId: 'live-a', docUri: 'file:///a.md' }
+    expect(files.resolve(signal, field, first)).toBeUndefined()
+    current = source
+    receive()
+    expect(files.resolve(signal, field, first)).toBeUndefined()
+    expect(files.resolve(signal, field, items[0])).toEqual(FANGAN)
+    request.abort()
+    expect(files.resolve(signal, field, items[0])).toBeUndefined()
+    service.files()
+    expect(sent).toHaveLength(1)
+  })
+})
+
 describe('异步列表更新按候选身份保留手动高亮', () => {
+  it('失效广播先于旧回包：去抖窗内拒收原请求，不复活过期路径', () => {
+    const ctx = setup('[[]]')
+    const { controller, sent, view } = ctx
+    try {
+      locate(controller, 2)
+      typeAt(view, 2, '方')
+      respond(controller, sent, [FANGAN])
+      const first = lastQuery(sent)!
+      controller.handleHostMessage({ kind: 'wikilink.invalidate' })
+      respond(controller, sent, [TONGZHI])
+      expect(suggestPaint(ctx)?.fileResultFresh).toBe(false)
+      press(view, 'Enter')
+      expect(view.state.doc.toString()).toBe('[[方]]')
+      expect(lastQuery(sent)!.reqId).toBeGreaterThan(first.reqId)
+      respond(controller, sent, [FANGAN])
+      press(view, 'Tab')
+      expect(view.state.doc.toString()).toBe('[[../资料/方案.md|方案]]')
+    } finally {
+      controller.dispose()
+    }
+  })
+
   it.each([
     { key: undefined, label: '默认 Enter', expected: '[[../资料/方案.md|方案]]' },
     { key: '#' as const, label: '转标题的 #', expected: '[[../资料/方案.md#]]' },

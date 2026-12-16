@@ -77,6 +77,7 @@
     - [`document-navigation` 文档打开与定位（views.openDocument）](#document-navigation)
     - [`suggestions-register` 输入联想注册（suggestions.register）](#suggestions-register)
     - [`suggestions-actions` 联想查询、阶段和动作](#suggestions-actions)
+    - [`wikilink-files` 双链文件查询与受控确认](#wikilink-files)
     - [`views-editor` 统一视图与编辑面（views / editor）](#views-editor)
     - [`cm6-experimental` 实验入口：共享 CM6 运行时（experimental.cm6）](#cm6-experimental)
     - [`heading-fold-experimental` 实验入口：标题折叠查询与命令（experimental.headingFold）](#heading-fold-experimental)
@@ -969,7 +970,7 @@ export interface AddonSuggestionRegistration {
   query(context: AddonSuggestionContext, request: AddonSuggestionQuery): AddonSuggestionResult | Promise<AddonSuggestionResult>
   /** 返回 undefined 表示不接管，继续默认候选键或编辑器处理。Esc 保留给平台。 */
   onKey?(event: AddonSuggestionEvent): AddonSuggestionAction | undefined
-  /** 缺省按 insertText 和 cursorOffset 替换整个字段。 */
+  /** 缺省按 insertText 和 cursorOffset 替换整个字段；双链候选交由平台确认。 */
   onAccept?(event: AddonSuggestionEvent & { readonly item: AddonSuggestionItem; readonly key: 'Enter' | 'Tab' | 'click' }):
     AddonSuggestionAction | Promise<AddonSuggestionAction>
 }
@@ -999,6 +1000,8 @@ export interface AddonSuggestionItem {
   readonly badge?: string
   /** label 内按位置升序、不重叠的 UTF-16 命中范围。 */
   readonly highlights?: readonly { readonly from: number; readonly to: number }[]
+  /** 平台发回的双链候选凭据。重排或改标签时保留原对象，不能凭路径重建。 */
+  readonly wikilink?: AddonWikilinkFileInfo
   readonly insertText: string
   /** 相对 insertText 起点的 UTF-16 偏移，省略时落在末尾。 */
   readonly cursorOffset?: number
@@ -1035,6 +1038,8 @@ export type AddonSuggestionResult =
 
 /** 只在本次查询有效。改词、重查、转阶段或释放后 signal 终止，迟到帧被丢弃。 */
 export interface AddonSuggestionQuery {
+  /** 仅用户选用的双链实现、实际光标在有效双链字段内时提供。 */
+  readonly wikilink?: AddonWikilinkQuery
   readonly stage: string
   readonly signal: AbortSignal
   publish(result: AddonSuggestionResult): void
@@ -1043,6 +1048,8 @@ export interface AddonSuggestionQuery {
 /** insert 写入当前字段；keepOpen 时下次从新光标继续。command 仅限自身的 Live 命令局部 ID。 */
 export type AddonSuggestionAction =
   | { kind: 'insert'; text: string; cursorOffset?: number; keepOpen?: boolean }
+  /** 仅在 onAccept 中委托平台确认此次实际选中的双链候选。 */
+  | { kind: 'wikilink' }
   | { kind: 'stage'; stage: string; query?: string }
   | { kind: 'command'; id: string }
   | { kind: 'refresh' }
@@ -1058,6 +1065,48 @@ export interface AddonSuggestionEvent {
 ```
 
 **验证**：`test/fixtures/addon-v02/addon/suggestionSymbols.ts`、`test/browser/suggestionStages.mjs`、`test/unit/addonCommandsRuntime.test.ts`
+
+### `wikilink-files` 双链文件查询与受控确认
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#874（开发中）
+
+**目标**：选用的双链联想可在实际文件字段中复用内置查询，重排或重新展示候选后委托平台确认。
+
+语义要点：
+- **适用模式**：编辑器页可编辑 Live。仅选用的 wikilink 用途、单个折叠光标位于有效普通或嵌入双链文件字段时，查询收到 request.wikilink。显示文字、代码与残缺围栏不适用。仅注册不接管。
+- **坐标与数据形状**：stage 为 file。from/to 为文件字段的全文 LF、UTF-16 左闭右开边界；query 只含光标左侧文件文字。path 为所属根内相对路径；score、mtimeMs 为排序依据。组件不能指定来源或扩大搜索范围。
+- **生命周期**：调用 files 可传同步变换，返回初始加载状态；后续每帧经 publish 交付。保留原 id 和 wikilink 对象。索引失效、换代、转阶段、来源变化或退出后，旧候选不可确认。
+- **错误与拒绝**：不可用时发布 failed。未选中、伪造、跨实例或过期候选均不能委托写入。组件变换异常按联想故障处理。
+- **历史与撤回**：查询和重排不写正文。onAccept 返回 { kind: "wikilink" } 或使用双链候选的默认确认，按用户内部链接类型和宿主返回的目标写入，保留锚点和手写别名，缺省时补默认别名，表格内转义竖线。来源实例撤销一笔。
+
+签名事实源：`src/shared/addonSuggestions.ts`
+
+```ts
+/** 只对实际来源的当前文件字段有效。查询不写文档，提交时重新校验候选。 */
+export interface AddonWikilinkQuery {
+  readonly stage: 'file'
+  readonly embed: boolean
+  readonly from: number
+  readonly to: number
+  readonly query: string
+  /** 返回初始加载状态，随后经本次 publish 发布结果。每次刷新都对整份结果重新应用变换。 */
+  files(transform?: (items: readonly AddonWikilinkFile[]) => readonly AddonSuggestionItem[]): AddonSuggestionResult
+}
+
+export interface AddonWikilinkFile extends AddonSuggestionItem {
+  readonly wikilink: AddonWikilinkFileInfo
+}
+
+export interface AddonWikilinkFileInfo {
+  readonly stage: 'file'
+  /** 来源工作区根内相对路径，目录分隔符为 /。 */
+  readonly path: string
+  readonly score: number
+  readonly mtimeMs: number
+}
+```
+
+**验证**：`test/fixtures/addon-v02/addon/emojiEditor.ts`、`test/browser/addonSuggestions.mjs`、`test/browser/wikilinkSuggest.mjs`、`test/unit/wikilinkSuggestSession.test.ts`、`test/unit/wikilinkQuery.test.ts`
 
 ### `views-editor` 统一视图与编辑面（views / editor）
 

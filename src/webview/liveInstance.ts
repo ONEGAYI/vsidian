@@ -834,6 +834,7 @@ export class LiveEditorInstance {
             this.suspended || this.composing || this.blankComposition) return null
           return { instanceId, docUri: this.docUri, version: this.baseVersion, revision: this.docRevision }
         },
+        wikilink: () => this.wikilinkSuggest,
         onEditFailed: () => this.deps.notifyToast?.(t('suggestions.editFailed'), 'warning'),
       })
     }
@@ -849,7 +850,8 @@ export class LiveEditorInstance {
         getSession: () => this.sessionId ? { sessionId: this.sessionId, docUri: this.docUri } : null,
         isLiveActive: () => this.deps.isLiveActive(),
         isSuspended: () => this.suspended || this.isHibernateWriteBlocked(),
-        isExternal: (tr) => tr.annotation(externalSync) === true,
+        isExternal: (tr) => tr.annotation(externalSync) === true || !!tr.annotation(addonEditOriginTag),
+        isComposing: () => this.composing,
         // #379 T04 重复标题风险提示（根 toast 面经 deps 注入；缺省静默）
         showToast: (text, severity) => this.deps.notifyToast?.(text, severity),
         // F3 无 ID 块接受的未出站编辑核对：宿主系 markerLfOffset 基于权威
@@ -3646,6 +3648,7 @@ export class LiveEditorInstance {
             if (data && (cellCommit ? cellCommit.state.doc === view.state.doc : !fromTable)) {
               this.finishComposeCommit(view, data, compose, multi, cellCommit)
             }
+            this.wikilinkSuggest?.finishComposition(!!data)
             // 普通正文取消组合时可能没有编辑或 flush；也要回报输入收尾。
             this.notifyInputSettle()
           })

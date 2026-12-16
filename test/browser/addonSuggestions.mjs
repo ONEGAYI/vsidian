@@ -97,6 +97,41 @@ try {
   await page.keyboard.press('Tab')
   assert.notEqual((await read()).text, ':', '无高亮 Tab 交还编辑器')
   console.log('[PASS] Tab、点击与真实高亮；无可确认项不吞键')
+  // #874：安装不接管。只在有效的双链文件字段显式选择组件后才委托查询与确认。
+  await reset('[[old|手写]]', 7)
+  const before = await page.evaluate(() => window.queryCount())
+  assert.equal(await page.evaluate(() => window.openFileProvider()), false)
+  assert.equal(await page.evaluate(() => window.queryCount()), before)
+  await reset('![[old#保留|手写]]', 3)
+  await page.keyboard.type('a')
+  assert.equal(await page.locator('.vsidian-wikilink-suggest').count(), 1)
+  const files = ['a', 'ab'].map(name => ({
+    id: '/vault/sub/' + name + '.md', name: name + '.md', dir: 'sub', relPath: 'sub/' + name + '.md',
+    insertPath: '../sub/' + name + '.md', alias: name, mtimeMs: 10, score: 0,
+    labelHighlights: [{ start: 0, end: 1 }], dirHighlights: [],
+  }))
+  await page.evaluate(items => window.respondQuery(items), files)
+  const first = await page.evaluate(() => window.lastQuery())
+  assert.equal(first.query, 'a')
+  assert.equal((await page.evaluate(() => window.readPopup())).activeIndex, 0)
+  await page.screenshot({ path: artifactPath(root, 'addonSuggestions/file-compact.jpg'), quality: 76 })
+  assert.equal(await page.evaluate(() => window.openFileProvider()), true)
+  assert.equal(await page.locator('.vsidian-wikilink-suggest').count(), 0)
+  await page.waitForFunction(id => window.lastQuery().reqId !== id, first.reqId)
+  await page.evaluate(({ first, files }) => window.respondStale(first.reqId, first.generation, files), { first, files })
+  assert.equal(await panel.locator('[role=option]').count(), 0, '原实现的回包不能刷新新面板')
+  await page.evaluate(items => window.respondQuery(items), files)
+  assert.equal(await page.evaluate(() => window.lastQuery().query), 'a')
+  assert.equal((await read()).text, '![[aold#保留|手写]]')
+  assert.deepEqual(await page.evaluate(() => window.suggestionPaint()), { visible: true, activeLabel: 'ab.md', itemCount: 2 })
+  await page.screenshot({ path: artifactPath(root, 'addonSuggestions/file-reverse.jpg'), quality: 76 })
+  await page.keyboard.press('Enter')
+  assert.equal((await read()).text, '![[../sub/ab.md#保留|手写]]')
+  assert.equal(await panel.count(), 0)
+  assert.ok(await page.evaluate(() => document.activeElement.matches('.cm-content')))
+  await page.keyboard.press('Control+z')
+  await page.waitForFunction(() => window.readEditor().text === '![[aold#保留|手写]]')
+  console.log('[PASS] 显式选择 SDK 实现：重排双链候选、保留锚点与别名，确认单独撤销')
   await checkStages({ page, panel, active, read, reset, messages: zhCnMessages,
     preview: artifactPath(root, 'addonSuggestions/partial.jpg') })
 

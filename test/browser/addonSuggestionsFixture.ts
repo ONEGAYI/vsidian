@@ -34,6 +34,11 @@ Object.assign(window, {
     loader.handleDirective({ type: 'addon.channel.reply', addonId, generation: request.generation,
       requestId: request.requestId, outcome: { ok: true, result } })
   },
+  // #874：显式选择已通过 SDK 装载的实现；持久偏好与自动仲裁由 S04 验证。
+  openFileProvider() {
+    const provider = [...controller.addonSuggestions.providers()].find(p => p.registration.id === 'reverse')
+    return provider && controller['live']?.['addonSuggestions']?.openWikilink(provider)
+  },
   suggestionPaint() {
     controller.handleHostMessage({ kind: 'view.state.request' })
     const message = hostMessages.at(-1) as { paint?: { suggestions?: unknown } }

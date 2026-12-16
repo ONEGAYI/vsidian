@@ -483,6 +483,7 @@ vsidian/
         ├── virtualSelection.ts           # 跨窗选区交接与原生投影
         ├── webCard.ts                    # 外链卡片内容视图（web 通道）
         ├── webPage.ts                    # 外链原网页视图（iframe+退回）
+        ├── wikilinkFiles.ts              # 双链文件查询与候选凭据
         ├── wikilinkSuggest.css           # 联想候选浮层样式
         ├── wikilinkSuggest.ts            # 双链联想候选会话（含转阶段）
         ├── wordMotion.ts                 # 词级移动命令与引擎配置
