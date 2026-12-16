@@ -452,6 +452,13 @@ export const stagedSuggestionSample: SuggestionHooks = {
 }
 export const sdkWithoutSuggestionsCompatible = (sdk: Omit<VsidianAddonPageSdk, 'suggestions'>): VsidianAddonPageSdk => sdk
 
+export const wrapSelectedNote = (suggestions: SuggestionsSurface) => suggestions.register({
+  id: 'note', name: { en: 'Link selection', 'zh-cn': '将选区转为双链' }, purpose: 'note',
+  on: ['invoke'], allowSelection: true,
+  trigger: ({ selectionText, containers }) => !!selectionText && !containers.some(c => c.kind === 'wikilink'),
+  query: ({ selectionText }) => [{ id: 'link', label: selectionText, insertText: '[[' + selectionText + ']]' }],
+})
+
 /** behaviors 面（注册与只读观察分开） */
 export type BehaviorsSurface = Pick<AddonBehaviorsFacet, 'register' | 'onChanged'>
 /** #476 行为禁用态只读面（查询 + 订阅双件——无写入成员） */

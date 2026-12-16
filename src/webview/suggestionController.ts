@@ -2,11 +2,12 @@ import { EditorView, keymap } from '@codemirror/view'
 import type { EditorSelection } from '@codemirror/state'
 import type {
   AddonSuggestionAction, AddonSuggestionContext, AddonSuggestionItem, AddonSuggestionResult,
+  AddonSuggestionCause, AddonSuggestionTriggerContext,
 } from '../shared/addonSuggestions'
 import { resolveAddonBehaviorName } from '../shared/addonBehaviors'
 import { currentLocaleLang } from '../shared/i18n'
 import { type AddonSuggestionRegistry, snapshotSuggestionItems, type SuggestionProvider } from './addonSuggestions'
-import { matchSuggestion, type SuggestionSource } from './suggestionTrigger'
+import { allowsSuggestion, enteredSuggestion, matchSuggestion, suggestionSnapshot, type SuggestionSource } from './suggestionTrigger'
 import { SuggestionList } from './suggestionList'
 import type { SuggestionPanel, SuggestionSession } from './suggestionSession'
 
@@ -55,24 +56,38 @@ export class SuggestionController {
     const { state } = view
     if (view !== this.sessions.view || !view.hasFocus || view.compositionStarted ||
       state.readOnly || !state.facet(EditorView.editable) ||
-      state.selection.ranges.length !== 1 || !state.selection.main.empty) return null
+      state.selection.ranges.length !== 1) return null
     return this.deps.source()
   }
 
-  update(view: EditorView, typed: boolean): void {
-    if (this.writing) return
+  update(view: EditorView, cause: AddonSuggestionCause | null, directKey?: string, previousHead?: number): boolean {
+    if (this.writing) return false
     // 已有领域会话（双链）在场时不争用面板。
-    if (this.sessions.active && !this.current) return
-    const source = typed && this.source(view)
-    if (source) {
+    if (this.sessions.active && !this.current) return false
+    const source = cause && this.source(view)
+    if (cause && source) {
+      let snapshot: AddonSuggestionTriggerContext | undefined
       for (const provider of this.registry.providers()) {
-        const context = matchSuggestion(view.state, source, provider.registration)
-        if (!context) continue
+        if (cause === 'direct' && provider.key !== directKey) continue
+        const spec = provider.registration
+        if (!allowsSuggestion(spec, cause) || !spec.allowSelection && !view.state.selection.main.empty) continue
+        snapshot ??= suggestionSnapshot(view.state, source, cause)
+        let context: AddonSuggestionContext | null
+        try {
+          context = matchSuggestion(snapshot, spec)
+        } catch (error) {
+          provider.reportFault(error instanceof Error ? error.message : 'invalid suggestion trigger')
+          continue
+        }
+        if (!context || provider.signal.aborted) continue
+        if (cause === 'enter' && previousHead !== undefined && this.current?.provider !== provider &&
+          !enteredSuggestion(context, spec, previousHead)) continue
         this.query(provider, context)
-        return
+        return !!this.current
       }
     }
-    this.current?.panel.close()
+    if (cause !== 'invoke' && cause !== 'direct') this.current?.panel.close()
+    return false
   }
 
   /** 同一面板可多次重查/转阶段；每次都换代，且只复用同字段同查询的手动高亮。 */
@@ -280,7 +295,9 @@ export class SuggestionController {
         source.revision !== context.revision + 1 || view.state.selection.main.head !== head) {
         panel.close()
       } else {
-        this.query(provider, { ...context, ...source, head, from: head, to: head, query: '' }, state.stage)
+        this.query(provider, {
+          ...suggestionSnapshot(view.state, source, context.cause), from: head, to: head, query: '',
+        }, state.stage)
         continuation = this.current
       }
     }

@@ -76,6 +76,9 @@ describe('快捷键契约', () => {
   })
 
   it('缺省、显式清空和覆盖是不同状态', () => {
+    expect(resolveKeybinding({}, 'live', 'ctrl+space')).toEqual({ kind: 'command', id: 'suggestionsInvoke' })
+    expect(resolveKeybinding({}, 'reading', 'ctrl+space')).toEqual({ kind: 'none' })
+    expect(resolveKeybinding({ suggestionsInvoke: [] }, 'live', 'ctrl+space')).toEqual({ kind: 'none' })
     expect(getEffectiveBindings({}, 'bold')).toEqual(['ctrl+b'])
     expect(getEffectiveBindings({ bold: [] }, 'bold')).toEqual([])
     expect(getEffectiveBindings({ bold: ['ctrl+k ctrl+b', 'ctrl+shift+b'] }, 'bold'))

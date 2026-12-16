@@ -1,6 +1,16 @@
 // 只依赖稳定页面 SDK。旧宿主没有 suggestions 时，其他输入行为仍可用。
 import type { VsidianAddonPageSdk } from '../../../../src/shared/addonPage'
 
+/** 仅在公式内部按直达键时打开；不需要 experimental.syntax 或 CM6。 */
+export function registerFormulaSymbols(sdk: Pick<VsidianAddonPageSdk, 'suggestions'>) {
+  return sdk.suggestions?.register({
+    id: 'formulaSymbols', purpose: 'formulaSymbols', name: { en: 'Formula symbols', 'zh-cn': '公式符号' },
+    on: [], shortcut: { id: 'formulaSymbols', defaultBindings: ['ctrl+alt+m'] },
+    trigger: c => c.field?.kind === 'formula',
+    query: () => ['α', 'β'].map(symbol => ({ id: symbol, label: symbol, insertText: symbol })),
+  })
+}
+
 export function registerEmoji(sdk: Pick<VsidianAddonPageSdk, 'suggestions' | 'locale'>) {
   const symbols = [
     ['smile', '😄', '微笑', 'Smile'],

@@ -618,7 +618,7 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
             }
             const { addonId, generation } = loadRecord
             return env.addonSuggestions!.register({
-              addonId, generation,
+              addonId, generation, commands: env.addonCommands,
               apply: (instanceId, request) => viewsFacet.get(instanceId)?.editor.applyEdits(request)
                 ?? Promise.resolve({ ok: false, reason: 'view-disposed' }),
               command: (instanceId, id) => {

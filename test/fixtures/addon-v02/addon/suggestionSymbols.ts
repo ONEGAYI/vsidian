@@ -10,9 +10,9 @@ export function registerSymbols(sdk: Pick<VsidianAddonPageSdk, 'commands' | 'sug
     names.map(label => ({ id: label, label, insertText: label }))
   sdk.suggestions?.register({
     id: 'symbols', purpose: 'symbols', name: 'Symbols', trigger: ';',
-    query({ query }, { stage, signal, publish }) {
+    query({ query, line, anchor, head, docLength }, { stage, signal, publish }) {
       if (stage === 'symbols') return [
-        { id: 'star', label: 'Star', insertText: '★' },
+        { id: 'star', label: 'Star', insertText: '★', subtitle: [line.text, anchor, head, docLength].join('|') },
         { id: 'pair', label: 'Pair', insertText: '〈〉', cursorOffset: 1 },
       ]
       if (!query) return []
