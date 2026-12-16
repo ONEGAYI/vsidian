@@ -1,6 +1,6 @@
 import { mergeBehaviorOrderPreservingUnknown } from '../../shared/addonBehaviors'
 import {
-  defaultSuggestionPreferences, isSuggestionPreferences, suggestionRows,
+  defaultSuggestionPreferences, isSuggestionPreferences, rememberSuggestionSources, suggestionRows,
   type SuggestionChange, type SuggestionDescriptor, type SuggestionPreferences,
 } from '../../shared/suggestionPreferences'
 
@@ -16,9 +16,21 @@ export class SuggestionService {
 
   get preferences(): SuggestionPreferences { return this.state }
 
-  report(addonId: string, generation: number, entries: SuggestionDescriptor[]): void {
+  report(addonId: string, generation: number, entries: SuggestionDescriptor[]): Promise<boolean> | undefined {
     if (!entries.length) this.reports.delete(addonId)
     else this.reports.set(addonId, { generation, entries })
+    const next = rememberSuggestionSources(this.state, entries)
+    if (next === this.state) return
+    this.state = next
+    this.pending = this.pending.then(async () => {
+      try {
+        await this.persist(this.state)
+        return true
+      } catch {
+        return false
+      }
+    })
+    return this.pending
   }
 
   releaseStale(current: (id: string, generation: number) => boolean): boolean {
@@ -35,8 +47,9 @@ export class SuggestionService {
 
   update(change: SuggestionChange): Promise<boolean> {
     this.pending = this.pending.then(async () => {
-      const next = { ...this.state }
-      const rows = suggestionRows(this.catalog(), next)
+      const { order, disabled, sources } = this.state
+      const next = { order, disabled, sources }
+      const rows = suggestionRows(this.catalog(), this.state)
       if (change.type === 'order') {
         if (rows.length !== change.order.length || !rows.every(r => change.order.includes(r.purpose))) return false
         next.order = mergeBehaviorOrderPreservingUnknown(change.order, next.order)
@@ -53,11 +66,12 @@ export class SuggestionService {
         }
       }
       try {
-        await this.persist(next)
+        await this.persist({ ...this.state, ...next })
       } catch {
         return false
       }
-      this.state = next
+      // 保存期间可能收到新来源；只提交用户偏好，不回滚已发现的来源。
+      this.state = { ...this.state, ...next }
       return true
     })
     return this.pending

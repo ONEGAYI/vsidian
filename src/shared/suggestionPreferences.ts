@@ -14,6 +14,8 @@ export interface SuggestionPreferences {
   order: string[]
   disabled: string[]
   sources: { purpose: string; key: string }[]
+  /** 自定义用途按首次发现记录来源，独立于显式选择；旧快照没有此字段。 */
+  discovered?: { purpose: string; key: string }[]
 }
 export const defaultSuggestionPreferences: SuggestionPreferences = { order: [], disabled: [], sources: [] }
 export type SuggestionChange =
@@ -34,7 +36,8 @@ function validSource(value: unknown): boolean {
 export function isSuggestionPreferences(value: unknown): value is SuggestionPreferences {
   const prefs = value as SuggestionPreferences
   return !!prefs && purposes(prefs.disabled) && purposes(prefs.order) &&
-    Array.isArray(prefs.sources) && prefs.sources.every(validSource) && purposes(prefs.sources.map(s => s.purpose))
+    Array.isArray(prefs.sources) && prefs.sources.every(validSource) && purposes(prefs.sources.map(s => s.purpose)) &&
+    (prefs.discovered === undefined || Array.isArray(prefs.discovered) && prefs.discovered.every(validSource))
 }
 
 export function isSuggestionChange(value: unknown): value is SuggestionChange {
@@ -58,6 +61,16 @@ export function isSuggestionCatalog(entries: unknown, owner?: string): entries i
   return true
 }
 
+/** 只追加未见过的来源。停用、故障与启动时的局部目录都不能重排或删除已有记录。 */
+export function rememberSuggestionSources(prefs: SuggestionPreferences, entries: readonly SuggestionDescriptor[]) {
+  const discovered = prefs.discovered ?? []
+  const known = new Set(discovered.map(s => s.purpose + '/' + s.key))
+  const added = entries.filter(e => !builtinSuggestions.some(p => p === e.purpose))
+    .map(e => ({ purpose: e.purpose, key: e.addonId + '#' + e.id }))
+    .filter(s => !known.has(s.purpose + '/' + s.key))
+  return added.length ? { ...prefs, discovered: [...discovered, ...added] } : prefs
+}
+
 /** 同一纯函数供设置与各 Live 实例使用。内置选项只由平台派生，不从上报读取。 */
 export function suggestionRows(entries: readonly SuggestionDescriptor[], prefs: SuggestionPreferences) {
   const groups = new Map<string, { key: string; entry?: SuggestionDescriptor }[]>()
@@ -69,11 +82,16 @@ export function suggestionRows(entries: readonly SuggestionDescriptor[], prefs: 
   }
   const order = new Set([...prefs.order, ...builtinSuggestions, ...[...groups.keys()].sort()])
   const preferred = new Map(prefs.sources.map(s => [s.purpose, s.key]))
+  const defaults = new Map<string, string>()
+  for (const { purpose, key } of prefs.discovered ?? []) {
+    if (!defaults.has(purpose) && groups.get(purpose)?.some(p => p.key === key)) defaults.set(purpose, key)
+  }
   const disabled = new Set(prefs.disabled)
   return [...order].filter(purpose => groups.has(purpose)).map(purpose => {
     const providers = groups.get(purpose)!
     providers.sort((a, b) => a.key === b.key ? 0 : !a.entry ? -1 : !b.entry ? 1 : a.key < b.key ? -1 : 1)
-    const key = (providers.find(p => p.key === preferred.get(purpose)) ?? providers[0]).key
+    const key = providers.find(p => p.key === preferred.get(purpose))?.key ??
+      (providers[0].entry && defaults.get(purpose)) ?? providers[0].key
     return { purpose, key, providers, enabled: !disabled.has(purpose) }
   })
 }
