@@ -39,7 +39,9 @@ import { fileURLToPath } from 'node:url'
 // 复用 CSS 门禁的已测工具（semver 比较 / 日期差 / 完整性清单检查同型）
 import { compareSemver, daysBetween, checkGuardManifest as cssCheckGuardManifest } from './styleContractCheck.mjs'
 // 复用 T13 生成器的已测工具（符号声明提取 / 签名源汇总 / 候选加载 / 参考渲染）
-import { extractSymbolDeclarations, collectSignatureSources, loadSignatures, buildApiReferenceMarkdown } from './genAddonApiRef.mjs'
+import { extractSymbolDeclarations, collectSignatureSources, loadSignatures, buildApiReferenceMarkdown, loadCandidateCatalog } from './genAddonApiRef.mjs'
+import { inspectAddonApiLifecycle } from './addonApiLifecycle.mjs'
+export { loadCandidateCatalog }
 
 export const TOOL_ID = 'checkAddonApiCompat'
 
@@ -121,29 +123,6 @@ async function compileCatalogText(text) {
   const esbuild = await import('esbuild')
   const result = await esbuild.build({
     stdin: { contents: text, sourcefile: 'addonApiCatalog.ts', loader: 'ts' },
-    bundle: true,
-    format: 'esm',
-    platform: 'node',
-    target: 'node18',
-    write: false,
-    logLevel: 'silent',
-  })
-  const code = result.outputFiles[0].text
-  return import(`data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`)
-}
-
-/** 加载候选树清单（esbuild stdin 包装导出，resolveDir=root；loadCandidateContract 同型） */
-export async function loadCandidateCatalog(root) {
-  const esbuild = await import('esbuild')
-  const result = await esbuild.build({
-    stdin: {
-      contents: [
-        'export { ADDON_API_GROUPS, ADDON_API_ENTRIES, ADDON_API_RELEASES, ADDON_API_REMOVAL_RULE, validateAddonApiCatalog } from "./src/shared/addonApiCatalog.ts"',
-      ].join('\n'),
-      resolveDir: root,
-      sourcefile: 'addonApiCompatSources.ts',
-      loader: 'ts',
-    },
     bundle: true,
     format: 'esm',
     platform: 'node',
@@ -609,7 +588,7 @@ export function checkApiVersionBinding(apiVersion, releases, ctx) {
 // 版本参考新鲜度（check:addonapi 同口径，纳入本门禁链）
 // ---------------------------------------------------------------------------
 
-function checkReferenceFreshness(root, candidate, signatures, ctx) {
+function checkReferenceFreshness(root, candidate, signatures, ctx, experiments) {
   const referencePath = path.join(root, 'docs/addons/api-reference.md')
   let current = null
   try {
@@ -623,6 +602,7 @@ function checkReferenceFreshness(root, candidate, signatures, ctx) {
       entries: candidate.ADDON_API_ENTRIES,
       releases: candidate.ADDON_API_RELEASES,
       removalRule: candidate.ADDON_API_REMOVAL_RULE,
+      experiments,
     },
     signatures,
   )}\n`
@@ -712,6 +692,12 @@ export async function runAddonApiCompatCheck(opts = {}) {
     )
     await mark('entry-comparison', () => compareEntries(baseline.entries, candidate.ADDON_API_ENTRIES, ctx))
     await mark('release-history', () => compareReleases(baseline.releases, candidate.ADDON_API_RELEASES, ctx))
+    let experiments
+    await mark('experimental-registration', () => {
+      const inventory = inspectAddonApiLifecycle({ root, catalog: candidate, gitAccess: opts.gitAccess ?? realGitAccess(root) })
+      experiments = inventory.items
+      return inventory.failures.map((f) => fail(ctx, f.code, f.message, { id: f.entry }, f.evidence))
+    })
     await mark('removal-deadlines', () => validateRemovalDeadlines(candidate.ADDON_API_RELEASES, now, ctx))
     let signatures = new Map()
     await mark('signatures', async () => {
@@ -728,9 +714,9 @@ export async function runAddonApiCompatCheck(opts = {}) {
     })
     await mark('verification-files', () => checkVerificationFiles(root, candidate.ADDON_API_ENTRIES, ctx))
     await mark('api-version-binding', () => checkApiVersionBinding(apiVersion, candidate.ADDON_API_RELEASES, ctx))
-    await mark('reference-freshness', () => checkReferenceFreshness(root, candidate, signatures, ctx))
+    await mark('reference-freshness', () => checkReferenceFreshness(root, candidate, signatures, ctx, experiments))
   } else {
-    for (const id of ['catalog-selfcheck', 'entry-comparison', 'release-history', 'removal-deadlines', 'signatures', 'verification-files', 'api-version-binding', 'reference-freshness']) {
+    for (const id of ['catalog-selfcheck', 'entry-comparison', 'release-history', 'experimental-registration', 'removal-deadlines', 'signatures', 'verification-files', 'api-version-binding', 'reference-freshness']) {
       checks.push({ id, status: 'fail', detail: '候选清单未加载（前置失败，显式记败不隐藏）' })
     }
   }

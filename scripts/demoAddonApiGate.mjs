@@ -22,7 +22,7 @@
 // 证据写入 logs/addon-api-gate-demo-<日期>.md（各场景命令、退出码、失败码
 // 与报告副本；logs/ 不入 git，.gitignore 排除），文档
 // docs/specs/addons-api-gate.md 记录场景与判定标准，重跑本脚本即可复核。
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -35,7 +35,10 @@ const BASELINE = JSON.parse(readFileSync(BASELINE_PATH, 'utf8'))
 
 /** 临时候选树文件清单：检查器消费的候选面（与契约测试 simTreeFiles 同源） */
 function simTreeFiles() {
-  const files = new Set(['package.json', 'docs/addons/api-reference.md'])
+  const files = new Set([
+    'package.json', 'docs/addons/api-reference.md', 'test/addon-api/release-evidence.json',
+    'src/host/addons/addonRegistry.ts', 'src/webview/addonPageLoader.ts', 'src/shared/addonPage.ts',
+  ])
   for (const f of BASELINE.guardManifest.requiredFiles) files.add(f.path)
   for (const m of Object.keys(BASELINE.declarations)) files.add(m)
   for (const e of BASELINE.entries) for (const v of e.verification) files.add(v)
@@ -96,8 +99,8 @@ function rewriteReleases(sim, recordsLiteral) {
 }
 
 /** 真实运行检查器 CLI，返回 { status, stdout, stderr } */
-function runChecker(args) {
-  const r = spawnSync(process.execPath, [CHECKER, ...args], { encoding: 'utf8' })
+function runChecker(args, env = process.env) {
+  const r = spawnSync(process.execPath, [CHECKER, ...args], { encoding: 'utf8', env })
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
 }
 
@@ -106,7 +109,9 @@ function runFullCheck(sim) {
   const meta = path.join(sim, '.demo-meta')
   mkdirSync(meta, { recursive: true })
   const reportFile = path.join(meta, 'report.json')
-  const r = runChecker(['--root', sim, '--baseline', BASELINE_PATH, '--json', reportFile])
+  // 临时候选树只有源码；历史发行标签始终读本仓库的 Git 对象，与隔离基线夹具分开。
+  const gitDir = execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim()
+  const r = runChecker(['--root', sim, '--baseline', BASELINE_PATH, '--json', reportFile], { ...process.env, GIT_DIR: gitDir })
   let report = null
   try {
     report = JSON.parse(readFileSync(reportFile, 'utf8'))
@@ -161,6 +166,16 @@ function expectRejection(scene, { r, report, reportFile }, wantedCodes, cmdDesc,
 }
 
 // ---------------------------------------------------------------------------
+// 场景 A2：生产注册表增加漏登的实验入口
+{
+  const sim = buildSimTree()
+  const file = 'src/host/addons/addonRegistry.ts'
+  writeSim(sim, file, readSim(sim, file).replace('cm6: ADDON_EXPERIMENTAL', "untracked: '1.0.0', cm6: ADDON_EXPERIMENTAL"))
+  const out = runFullCheck(sim)
+  expectRejection('场景 A2：宿主漏登实验入口 → 拦截', out, ['experimental-registration'], 'node scripts/checkAddonApiCompat.mjs --root <临时树> --baseline <仓库基线> --json <报告>', 'a2')
+  rmSync(sim, { recursive: true, force: true })
+}
+
 // 场景 B：收窄参数/结果（签名声明文本改写）
 // ---------------------------------------------------------------------------
 {

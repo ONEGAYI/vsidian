@@ -120,6 +120,30 @@ export interface AddonApiEntry {
  */
 export type AddonApiReleaseStatus = 'draft' | 'candidate' | 'released' | 'deprecated' | 'removed'
 
+/** 首次随本体发行与稳定 API 发行分账。published 按本体版本关联正式 Release 和 VSIX 证据。 */
+export type AddonApiFirstShipment =
+  | { readonly kind: 'pending' }
+  | { readonly kind: 'unknown'; readonly reason: string }
+  | { readonly kind: 'published'; readonly version: string }
+
+export type AddonApiExperimentDecision = {
+  readonly decidedAt: string
+  readonly reason: string
+} & (
+  | { readonly kind: 'extend'; readonly reviewAt: string }
+  | { readonly kind: 'promote'; readonly targetVersion: string; readonly stableApiId: string; readonly migration: string }
+  | { readonly kind: 'retire'; readonly targetVersion: string; readonly scope: string; readonly impact: string; readonly migration: string }
+)
+
+export interface AddonApiExperiment {
+  readonly entry: string
+  readonly apiId: string
+  /** 当前实验版本，升级不重置 firstShipment，也不回写历史兼容清单。 */
+  readonly version: string
+  readonly firstShipment: AddonApiFirstShipment
+  readonly decisions: readonly AddonApiExperimentDecision[]
+}
+
 /** 实验入口兼容清单条目（清单 experimental 声明的入口名 → 候选/已发布版本） */
 export interface AddonApiExperimentalEntry {
   /** 入口名（清单 experimental 表的键，如 'cm6'） */
@@ -194,8 +218,9 @@ export function validateAddonApiCatalog(
     if (entry.layer === 'experimental') {
       if (entry.experimentalEntry === undefined) {
         problems.push(`实验条目 ${entry.id} 缺 experimentalEntry`)
-      } else if (!experimentalEntries.has(entry.experimentalEntry)) {
-        problems.push(`实验条目 ${entry.id} 的入口 '${entry.experimentalEntry}' 不在台账实验清单中`)
+      } else if (!experimentalEntries.has(entry.experimentalEntry) &&
+        !ADDON_API_EXPERIMENTS.some((item) => item.entry === entry.experimentalEntry && item.apiId === entry.id)) {
+        problems.push(`实验条目 ${entry.id} 的入口 '${entry.experimentalEntry}' 不在台账或实验登记中`)
       }
     } else if (entry.experimentalEntry !== undefined) {
       problems.push(`稳定候选条目 ${entry.id} 不应携带 experimentalEntry`)
@@ -1507,6 +1532,16 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     ],
     introduced: '#541（T01）；#542（T02 正则/条件/嵌套）',
   },
+]
+
+/** #859 从 GitHub Release 及所附 VSIX 盘点；证据见 test/addon-api/release-evidence.json。 */
+const INITIAL_SHIPMENT = { kind: 'published', version: '1.0.0' } as const
+export const ADDON_API_EXPERIMENTS: readonly AddonApiExperiment[] = [
+  { entry: 'cm6', apiId: 'cm6-experimental', version: '1.1.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
+  { entry: 'headingFold', apiId: 'heading-fold-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
+  { entry: 'viewIdentity', apiId: 'view-identity-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
+  { entry: 'syntax', apiId: 'syntax-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
+  { entry: 'hostSettings', apiId: 'host-settings-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
 ]
 
 /** 发行台账（API 版本独立于 Vsidian 本体版本号；如实区分候选与已发布） */

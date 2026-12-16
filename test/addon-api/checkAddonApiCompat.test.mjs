@@ -10,11 +10,12 @@
 //   未发布候选冒充发行 / 台账历史被当前树改写。
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { inspectAddonApiLifecycle } from '../../scripts/addonApiLifecycle.mjs'
 
 import {
   TOOL_ID,
@@ -27,6 +28,7 @@ import {
   verifyAddonApiBaseline,
   emitAddonApiBaseline,
   runAddonApiCompatCheck,
+  loadCandidateCatalog,
   realGitAccess,
   BASELINE_PATH,
 } from '../../scripts/addonApiCompatCheck.mjs'
@@ -539,7 +541,10 @@ test('release 锚点指向的台账版本未真实发行被拒：baseline-releas
 
 /** 临时候选树文件清单：检查器消费的候选面（清单 + 全部签名源 + 验证关联 + 指南 + 完整性清单） */
 function simTreeFiles() {
-  const files = new Set(['package.json', 'docs/addons/api-reference.md'])
+  const files = new Set([
+    'package.json', 'docs/addons/api-reference.md', 'test/addon-api/release-evidence.json',
+    'src/host/addons/addonRegistry.ts', 'src/webview/addonPageLoader.ts', 'src/shared/addonPage.ts',
+  ])
   for (const f of BASELINE.guardManifest.requiredFiles) files.add(f.path)
   for (const m of Object.keys(BASELINE.declarations)) files.add(m)
   for (const e of BASELINE.entries) for (const v of e.verification) files.add(v)
@@ -586,6 +591,7 @@ async function runOnSimTree(sim, extra = {}) {
   const report = await runAddonApiCompatCheck({
     root: sim,
     baselinePath: BASELINE_PATH,
+    gitAccess: realGitAccess(REPO_ROOT),
     reportPath,
     ...extra,
   })
@@ -727,7 +733,112 @@ test('签名符号从事实源消失 → 端到端拦截（signature-symbol-miss
 })
 
 // ---------------------------------------------------------------------------
-// 8. 工具标识
+// 8. 实验入口登记与首发证据（#859）
+// ---------------------------------------------------------------------------
+
+const lifecycleScript = path.join(REPO_ROOT, 'scripts/checkAddonApiLifecycle.mjs')
+const catalogPath = 'src/shared/addonApiCatalog.ts'
+const hostPath = 'src/host/addons/addonRegistry.ts'
+const sdkPath = 'src/webview/addonPageLoader.ts'
+
+test('只读盘点从正式 Release + VSIX 追溯五个首发入口，不把候选台账当成稳定发行', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-lifecycle-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const reportPath = path.join(dir, 'report.json')
+  const result = spawnSync(process.execPath, [lifecycleScript, '--json', reportPath, '--now', '2026-10-20'], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  const report = JSON.parse(readFileSync(reportPath, 'utf8'))
+  assert.equal(report.now, '2026-10-20')
+  assert.equal(report.candidateVersion, JSON.parse(readSimText(REPO_ROOT, 'package.json')).version)
+  for (const entry of ['cm6', 'headingFold', 'viewIdentity', 'syntax', 'hostSettings']) {
+    const item = report.items.find((row) => row.entry === entry)
+    assert.ok(item.runtimeAvailable)
+    assert.equal(item.version, entry === 'cm6' ? '1.1.0' : '1.0.0')
+    assert.equal(item.firstShipment.version, '1.0.0')
+    assert.equal(item.firstShipment.publishedAt, '2026-10-14T04:59:13Z')
+    assert.equal(item.firstShipment.assetId, 639277601)
+    assert.equal(item.stableRelease, null)
+    assert.ok(item.nextAction)
+    assert.ok(result.stdout.includes(entry))
+  }
+})
+
+test('盘点输入无法读取仍留下失败报告，不能显示零项通过', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-lifecycle-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const result = spawnSync(process.execPath, [lifecycleScript, '--root', dir], { encoding: 'utf8' })
+  assert.equal(result.status, 1)
+  const report = JSON.parse(readSimText(dir, 'out/test/addon-api-lifecycle-report.json'))
+  assert.equal(report.ok, false)
+  assert.ok(report.failures.length)
+})
+
+for (const [title, file, from, to, entry] of [
+  ['宿主多出漏登入口', hostPath, 'cm6: ADDON_EXPERIMENTAL', "extra: '1.0.0', cm6: ADDON_EXPERIMENTAL", 'extra'],
+  ['实际版本与登记错配', hostPath, "CM6_VERSION = '1.1.0'", "CM6_VERSION = '1.2.0'", 'cm6'],
+  ['SDK 装配缺失', sdkPath, 'syntax: syntaxFacet,', '', 'syntax'],
+  ['SDK 入口为空值', sdkPath, 'syntax: syntaxFacet,', 'syntax: undefined,', 'syntax'],
+  ['SDK 声明缺失', 'src/shared/addonPage.ts', 'readonly viewIdentity?: AddonViewIdentityFacet', '', 'viewIdentity'],
+  ['公开条目与登记错配', catalogPath, "apiId: 'host-settings-experimental'", "apiId: 'missing'", 'hostSettings'],
+  ['缺决定历史', catalogPath, 'decisions: []', '', 'cm6'],
+  ['决定缺字段', catalogPath, 'decisions: []', "decisions: [{kind:'extend'}]", 'cm6'],
+  ['首发改回候选', catalogPath, 'firstShipment: INITIAL_SHIPMENT', "firstShipment: { kind: 'pending' }", 'cm6'],
+  ['候选冒充发行', catalogPath, 'firstShipment: INITIAL_SHIPMENT', "firstShipment: { kind: 'pending', publishedAt: '2026-01-01' }", 'cm6'],
+  ['回执是草稿', 'test/addon-api/release-evidence.json', '"isDraft": false', '"isDraft": true', 'cm6'],
+]) {
+  test(`实验登记：${title}，兼容门禁指向 ${entry}`, async (t) => {
+    const sim = buildSimTree()
+    t.after(() => rmSync(sim, { recursive: true, force: true }))
+    const text = readSimText(sim, file)
+    assert.ok(text.includes(from))
+    writeSimText(sim, file, text.replace(from, to))
+    const { report } = await runOnSimTree(sim)
+    assert.ok(report.failures.some((f) => f.code === 'experimental-registration' && f.entry === entry), JSON.stringify(report.failures))
+  })
+}
+
+test('新候选待首发，旧缺证项保留原因；两者都不生成日期、决定或稳定发行记录', async (t) => {
+  const sim = buildSimTree()
+  t.after(() => rmSync(sim, { recursive: true, force: true }))
+  const mod = await loadCandidateCatalog(sim)
+  const catalog = { ...mod, ADDON_API_EXPERIMENTS: structuredClone(mod.ADDON_API_EXPERIMENTS) }
+  const experiment = catalog.ADDON_API_EXPERIMENTS.find((e) => e.entry === 'cm6')
+  const inspect = () => inspectAddonApiLifecycle({ root: sim, catalog, now: '2026-12-16', candidateVersion: '2.0.0' })
+  // 隔离出无历史证据的存量入口，不把本测试树的假设混入真实发行记录。
+  const receipts = JSON.parse(readSimText(sim, 'test/addon-api/release-evidence.json'))
+  delete receipts[0].experimental.cm6
+  writeSimText(sim, 'test/addon-api/release-evidence.json', JSON.stringify(receipts))
+  experiment.firstShipment = { kind: 'unknown', reason: '原始产物缺失' }
+  const unknown = inspect().items.find((i) => i.entry === 'cm6')
+  assert.equal(unknown.status, '待人工盘点')
+  assert.match(unknown.nextAction, /原始产物缺失/)
+  assert.equal(unknown.blocked, true)
+  // 将同一夹具变成从未进过台账的全新实验，不给候选制造正式日期。
+  catalog.ADDON_API_RELEASES = mod.ADDON_API_RELEASES.map((r) => ({ ...r, experimental: r.experimental.filter((e) => e.entry !== 'cm6') }))
+  experiment.firstShipment = { kind: 'pending' }
+  const candidate = inspect().items.find((i) => i.entry === 'cm6')
+  assert.equal(candidate.status, '待首次发布')
+  assert.equal(candidate.blocked, false)
+  for (const row of [unknown, candidate]) {
+    assert.equal(row.firstShipment.publishedAt, undefined)
+    assert.deepEqual(row.decisions, [])
+    assert.equal(row.stableRelease, null)
+  }
+})
+
+test('隔离 Git 仓库没有正式发布标签，不能把候选中的发行证据当作已核实', async (t) => {
+  const { dir } = initFixtureRepo(fixtureCatalogText(false))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const report = inspectAddonApiLifecycle({
+    root: REPO_ROOT, catalog: await loadCandidateCatalog(REPO_ROOT), gitAccess: realGitAccess(dir),
+  })
+  assert.equal(report.ok, false)
+  assert.match(report.failures[0].message, /v1\.0\.0 不可达/)
+  assert.equal(report.items.find((row) => row.entry === 'cm6').firstShipment.kind, 'unknown')
+})
+
+// ---------------------------------------------------------------------------
+// 9. 工具标识
 // ---------------------------------------------------------------------------
 
 test('工具标识稳定（CI job 与报告消费的契约）', () => {

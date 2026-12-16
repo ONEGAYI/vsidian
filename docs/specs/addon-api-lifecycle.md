@@ -1,6 +1,6 @@
 # 实验 API 生命周期与发布检查
 
-**状态**：2026-12-16 设计确认，待实施。决策见 [ADR-0028](../adr/0028-addon-api-lifecycle.md)。当前运行规则仍见[附加组件 API 门禁](addons-api-gate.md)。本文不产生弃用公告、发行记录或新版本号。
+**状态**：2026-12-16 设计确认，G01 盘点与登记已实施。决策见 [ADR-0028](../adr/0028-addon-api-lifecycle.md)。当前运行规则见[附加组件 API 门禁](addons-api-gate.md)。本文不产生弃用公告、发行记录或新版本号。
 
 ## 1. 两个问题，两条时间线
 
@@ -36,6 +36,14 @@
 实施时逐项比对历史正式发行记录和对应版本实际提供的入口。首次随包记录须能追溯到版本、日期及发行依据。已超过期限的按到期项处理。无法证实首次日期的列为「待人工盘点」，明确缺失证据，在新发版前处理；不能用首个代码提交、当前日期、候选台账所在版本或本次改造日期代填。对这批存量入口，维护者可明确记录历史日期未知并直接作首次复核决定，不伪造首发日或重新起算 14 天。
 
 [输入联想规格](input-suggestions.md)中的通用嵌套布局、自绘和临时正文预览是新增实验能力的首批验收对象；登记实际公开的实验入口，不预设三者必须拆成三个版本。现有稳定能力不改层级。
+
+### 首次盘点与复验
+
+[G01 #859](https://github.com/ONEGAYI/vsidian/issues/859)：五项首次随 [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) 发行，时间为 2026-10-14 04:59:13 UTC。正式 Release ID 为 412351719，[VSIX](https://github.com/ONEGAYI/vsidian/releases/download/v1.0.0/vsidian-1.0.0.vsix) 资产 ID 为 639277601。上一正式版 [0.11.0](https://github.com/ONEGAYI/vsidian/releases/tag/v0.11.0) 不含这组入口。实际包中五项版本同上表；没有替维护者作出决定。
+
+1. 用 `gh release list --limit 100` 核对相邻正式版，`gh release view v1.0.0 --json databaseId,tagName,publishedAt,isDraft,isPrerelease,assets` 核对正式发布日期、资产 URL 中的数字 ID、上传状态与字节数。只用正式发布的时间，不用提交、标签或候选日期。
+2. 用 `gh release download v1.0.0 --pattern '*.vsix' --dir out/test/first-shipment` 取包，同样取上一版。按 ZIP 读取 `extension/package.json` 的版本、`extension/out/extension.js` 的宿主 `experimental` 表及所引用版本常量、`extension/out/webview/main.js` 的 SDK 同名装配，核对入口与版本。对照 `git rev-list -1 v1.0.0` 的提交和对应源码。
+3. [发行证据](../../test/addon-api/release-evidence.json)保留上述 Release 与产物的必要字段，`experimental` 是该 VSIX 的观测值。后续有新首发时追加证据，不改已有快照。日常 `npm run check:addonlifecycle` 和 `check:addoncompat` 离线比对证据、Git 标签提交与该版本的实现，不重新下载历史包。命令报告为 `out/test/addon-api-lifecycle-report.json`；生成参考走同一静态盘点，不依赖时钟或本地标签。
 
 ## 4. 管理入口与数据约束
 

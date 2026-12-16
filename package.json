@@ -778,6 +778,7 @@
     "vscode:prepublish": "node scripts/genNls.mjs && node esbuild.mjs --production",
     "gen:addonapi": "node scripts/genAddonApiRef.mjs",
     "check:addonapi": "node scripts/genAddonApiRef.mjs --check",
+    "check:addonlifecycle": "node scripts/checkAddonApiLifecycle.mjs",
     "check:addonapi:baseline": "node scripts/checkAddonApiCompat.mjs --verify-baseline",
     "check:addoncompat": "node scripts/checkAddonApiCompat.mjs"
   },

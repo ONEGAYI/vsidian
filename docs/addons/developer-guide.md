@@ -77,8 +77,17 @@
 | --- | --- |
 | 接口签名 | 各事实源模块（`src/shared/addon*.ts`、`src/host/addons/`），不手写第二份 |
 | 语义清单与发行台账 | `src/shared/addonApiCatalog.ts` |
+| 实验入口跟踪 | `npm run check:addonlifecycle`（只读盘点，报告 `out/test/addon-api-lifecycle-report.json`） |
 | 版本参考（生成产物） | `npm run gen:addonapi` 生成；`npm run check:addonapi` 校验新鲜度 |
 | 编译期消费与行为夹具 | `test/addonApi/publicApiConsumer.ts`、`test/fixtures/addon-v02/` |
 | 覆盖映射与 API 门禁 | [vsidian-addons-coverage.md](../specs/vsidian-addons-coverage.md)、[addons-api-gate.md](../specs/addons-api-gate.md) |
 
 签名或语义变化必须同步语义清单、重生成参考、更新消费样例与断言，并按 [API 门禁](../specs/addons-api-gate.md) 显式重锚；调用者可见变更写入 [CHANGELOG-API.md](../../CHANGELOG-API.md) 的 `Unreleased` 段，不改写已发行记录。
+
+### 怎样登记和核对实验入口
+
+先看[实验入口跟踪表](api-reference.md#实验入口跟踪)。宿主已提供、已随本体发行、已转为稳定 API 是三个不同事实。例如 `cm6` 首次随 Vsidian 1.0.0 提供；当时的稳定 API 仍是候选。
+
+- 新入口在 `ADDON_API_ENTRIES` 登记实验条目，在 `ADDON_API_EXPERIMENTS` 以相同入口键关联其 `apiId`，填写当前实验版本、`firstShipment: { kind: 'pending' }` 和 `decisions: []`。宿主兼容表、页面 SDK 类型和实际装配须同时提供该键。实验升版不改首发，不回写历史兼容清单。
+- 实际发行后按[首发证据口径](../specs/addon-api-lifecycle.md#首次盘点与复验)核对正式 Release 和对应 VSIX，再以 `{ kind: 'published', version: '本体版本' }` 关联证据。存量缺证时以 `{ kind: 'unknown', reason: '具体缺失项' }` 标明待人工盘点，不填猜测日期。
+- 运行盘点命令需要本地有对应发行标签和 Git 对象；它不打包、不上传、不改记录。检查失败也可查看报告中的 `failures` 以及逐项的 `firstShipment` 和 `nextAction`。

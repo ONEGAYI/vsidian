@@ -11,6 +11,7 @@
 | 事实源（T13） | `src/shared/addonApiCatalog.ts` | 语义清单 + 发行台账 + `validateAddonApiCatalog` 自洽校验（首版六组 22 条目；2026-10 首轮扩展组合后七组 33 条目） |
 | 独立基线 | `test/addon-api/baseline-bootstrap-1.json` | 从 **git 锚点对象**派生的条目 / 签名声明文本 / 台账快照 + 完整性清单；不信任候选树文件 |
 | 纯逻辑模块 | `scripts/addonApiCompatCheck.mjs` | 比较器、期限校验、基线信任验证与全套编排（可被 node --test import） |
+| 实验入口盘点 | `scripts/addonApiLifecycle.mjs`、`scripts/checkAddonApiLifecycle.mjs` | [G01 首发证据](addon-api-lifecycle.md#首次盘点与复验)与宿主、SDK 声明和装配、清单登记交叉校验 |
 | CLI 壳 | `scripts/checkAddonApiCompat.mjs` | `--verify-baseline` / 全检查 / `--emit-baseline`（发射基线）三入口 |
 | 契约测试 | `test/addon-api/checkAddonApiCompat.test.mjs` | 45 例（node --test，挂 `npm run test:unit`）：负向矩阵 + 隔离 git fixture |
 | 负向演示 | `scripts/demoAddonApiGate.mjs` | 真实 CLI 退出码的隔离验证（证据可重复再生） |
@@ -21,6 +22,7 @@
 ```bash
 npm run check:addonapi:baseline   # 从 git 对象复验基线（先证检查器可信）
 npm run check:addoncompat         # 全检查（JSON 报告落 out/test/addon-api-compat-report.json）
+npm run check:addonlifecycle      # 实验入口盘点（out/test/addon-api-lifecycle-report.json）
 node scripts/checkAddonApiCompat.mjs --emit-baseline --anchor <ref>   # bootstrap 重锚定
 node scripts/checkAddonApiCompat.mjs --emit-baseline --anchor <tag> --mode release --api-version <semver>  # 发行落账
 node scripts/demoAddonApiGate.mjs # 负向演示（退出码 0 = 全部场景符合预期）
@@ -216,7 +218,7 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 | 1 | checkout（`fetch-depth: 0` + `fetch-tags: true`） | verify-baseline 需从 git 对象读锚点提交的清单与签名源原文；浅克隆两者皆缺 |
 | 2 | `npm run check:addonapi:baseline` | 从 git 对象复验基线与锚定内容零差异——候选篡改基线在契约检查**之前**即失败；锚点不可达同样失败 |
 | 3 | 变更暴露（写入 step summary） | 打印检查器 / 基线 / 清单 / 指南 / 门禁工作流相对 PR 基点的 diff 统计；变更不失败，但须在 PR 描述独立说明（重锚定与发行落账是显式动作） |
-| 4 | `npm run check:addoncompat` | 全量十项检查 |
+| 4 | `npm run check:addoncompat` | 全部契约检查，含实验入口登记与发行证据；不因复核日期经过而失败 |
 | 5 | upload-artifact（`if: always()`） | 报告 `out/test/addon-api-compat-report.json` 无论成败均保留（名称带 attempt 号，防 rerun 覆盖） |
 
 失败保留：契约检查失败时 job 失败，报告经 artifact `addon-api-contract-report-a<attempt>` 保留；verify-baseline 失败时后续步骤不执行，退出码与 stderr 为证据。
@@ -262,6 +264,7 @@ EOF
 | 场景 | 破坏 | 预期（均实测符合） |
 | --- | --- | --- |
 | A 删除接口 | 清单删条目 `manifest-declaration` | exit 1，`entry-missing` |
+| A2 漏登实验入口 | 宿主新增 `untracked` 而公开条目、SDK 与登记表未同步 | exit 1，`experimental-registration` |
 | B 收窄参数/结果 | 签名声明 `ADDON_IDENTITY_MANIFEST_VERSION = 1 → 2` | exit 1，`signature-declaration-changed` |
 | C 改变只读/目标或故障语义 | 目标文本 + 语义文本改写 | exit 1，`purpose-changed` + `semantics-text-changed` |
 | D 篡改基线 | 基线条目字段被改 | `--verify-baseline` exit 1，`baseline-entry-field-mismatch`（CI 第一道防线） |

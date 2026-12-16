@@ -20,6 +20,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { inspectAddonApiLifecycle } from './addonApiLifecycle.mjs'
 
 /** 分层徽标（参考文档的诚实边界：候选不是已发布） */
 const LAYER_LABELS = {
@@ -120,7 +121,7 @@ export function collectSignatureSources(entries) {
 
 /**
  * 生成参考文档正文。signatures 形状：Map<模块, Map<符号, 声明文本>>。
- * data：{ groups, entries, releases, removalRule, catalogVersion? }
+ * data：{ groups, entries, releases, removalRule, experiments? }
  */
 export function buildApiReferenceMarkdown(data, signatures) {
   const { groups, entries, releases, removalRule } = data
@@ -161,6 +162,7 @@ ${items}`
 > 本文档由 \`scripts/genAddonApiRef.mjs\` 从语义清单与发行台账单一事实源（\`src/shared/addonApiCatalog.ts\`）及各事实源模块的 TypeScript 声明自动生成，**禁止手改**；新鲜度由 \`npm run check:addonapi\` 校验。接入流程、构建桥、调试与迁移的叙述性内容见[开发指南](developer-guide.md)；示例仓库的准备说明见[示例仓库准备](example-repo-plan.md)。
 
 **诚实声明**：${publicationNotice}
+${renderExperiments(data.experiments)}
 
 ## 状态、版本与发行台账
 
@@ -186,6 +188,28 @@ ${body}
 
 由 src/shared/addonApiCatalog.ts 与各事实源声明生成（scripts/genAddonApiRef.mjs）；产物一致性由 test/unit/addonApiRefGen.test.ts 钉住。
 `
+}
+
+/** 只渲染仓库事实；不含评估时钟、剩余天数或当日阻塞状态。 */
+function renderExperiments(items) {
+  if (!items?.length) return ''
+  const rows = items.map((item) => {
+    const receipt = item.firstShipment
+    const first = receipt.kind === 'published'
+      ? `[Vsidian ${receipt.version}](${receipt.releaseUrl}) · ${receipt.publishedAt.slice(0, 10)}`
+      : receipt.kind === 'pending' ? '待首次发布' : '待人工盘点'
+    const decision = item.decisions.at(-1)
+    const last = decision ? `${decision.decidedAt} ${{ extend: '继续实验', promote: '转正', retire: '退役' }[decision.kind]}` : '—'
+    return `| [\`${item.entry}\`](#${item.apiId}) | ${item.runtimeAvailable ? '可用' : '未提供'} | ${item.version} | ${first} | ${item.reviewAt ?? '—'} | ${last} | ${item.stableRelease?.version ?? '—'} |`
+  })
+  return `
+## 实验入口跟踪
+
+下表按编辑器页实际装配和本体随包证据生成。历史兼容清单的「候选」不代表当前不可用；随包不等于稳定发行。即时盘点：\`npm run check:addonlifecycle\`。
+
+| 入口 | 运行时 | 实验版本 | 首次随包 | 复核日期 | 最近决定 | 实际稳定发行 |
+| --- | --- | --- | --- | --- | --- | --- |
+${rows.join('\n')}`
 }
 
 /** 台账渲染：状态行、版本表、实验入口兼容清单 */
@@ -282,11 +306,11 @@ function anchor(text) {
 }
 
 /** 编译并加载清单（TS → ESM 内存产物，data URL import；genStyleGuide 同模式） */
-async function loadCatalog(root) {
+export async function loadCandidateCatalog(root) {
   const result = await esbuild.build({
     stdin: {
       contents: [
-        'export { ADDON_API_GROUPS, ADDON_API_ENTRIES, ADDON_API_RELEASES, ADDON_API_REMOVAL_RULE, validateAddonApiCatalog } from "./src/shared/addonApiCatalog.ts"',
+        'export * from "./src/shared/addonApiCatalog.ts"',
       ].join('\n'),
       resolveDir: root,
       sourcefile: 'addonApiCatalogSources.ts',
@@ -335,11 +359,13 @@ async function main() {
   const check = process.argv.includes('--check')
   const outputName = 'docs/addons/api-reference.md'
 
-  const { ADDON_API_GROUPS, ADDON_API_ENTRIES, ADDON_API_RELEASES, ADDON_API_REMOVAL_RULE, validateAddonApiCatalog } =
-    await loadCatalog(root)
+  const catalog = await loadCandidateCatalog(root)
+  const { ADDON_API_GROUPS, ADDON_API_ENTRIES, ADDON_API_RELEASES, ADDON_API_REMOVAL_RULE, validateAddonApiCatalog } = catalog
 
   // 门禁一：清单自洽（含台账诚实性——候选携带日期即失败）
   const problems = validateAddonApiCatalog(ADDON_API_GROUPS, ADDON_API_ENTRIES, ADDON_API_RELEASES)
+  const inventory = inspectAddonApiLifecycle({ root, catalog })
+  problems.push(...inventory.failures.map((f) => f.message))
   if (problems.length) {
     console.error(`附加组件 API 清单自洽校验失败：\n${problems.map((p) => `  - ${p}`).join('\n')}`)
     process.exitCode = 1
@@ -356,7 +382,7 @@ async function main() {
   }
 
   const content = `${buildApiReferenceMarkdown(
-    { groups: ADDON_API_GROUPS, entries: ADDON_API_ENTRIES, releases: ADDON_API_RELEASES, removalRule: ADDON_API_REMOVAL_RULE },
+    { groups: ADDON_API_GROUPS, entries: ADDON_API_ENTRIES, releases: ADDON_API_RELEASES, removalRule: ADDON_API_REMOVAL_RULE, experiments: inventory.items },
     signatures,
   )}\n`
 

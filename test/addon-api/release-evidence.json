@@ -1,0 +1,23 @@
+[
+  {
+    "tagName": "v1.0.0",
+    "databaseId": 412351719,
+    "publishedAt": "2026-10-14T04:59:13Z",
+    "isDraft": false,
+    "isPrerelease": false,
+    "commit": "1ced19532a9ef1e1a8a34b1da075fbc8c694469d",
+    "asset": {
+      "id": 639277601,
+      "name": "vsidian-1.0.0.vsix",
+      "state": "uploaded",
+      "size": 5655277
+    },
+    "experimental": {
+      "cm6": "1.1.0",
+      "headingFold": "1.0.0",
+      "viewIdentity": "1.0.0",
+      "syntax": "1.0.0",
+      "hostSettings": "1.0.0"
+    }
+  }
+]
