@@ -5,8 +5,8 @@
     "mode": "bootstrap",
     "anchor": {
       "kind": "commit",
-      "sha": "a2c42fb853270096c05e525560bd50ae86b78473",
-      "ref": "a2c42fb853270096c05e525560bd50ae86b78473",
+      "sha": "bb679d3b2fb63f389dc1f0515791f9dd126b8207",
+      "ref": "bb679d3b2fb63f389dc1f0515791f9dd126b8207",
       "catalogPath": "src/shared/addonApiCatalog.ts"
     },
     "note": "bootstrap 显式初始基线：锚点是提交（不是发行标签），在首个真实发行前建立——不伪造已发布锚点。首个稳定 API 发行时应以 release 模式重新锚定。",
@@ -2714,7 +2714,9 @@
     },
     {
       "version": "1.11.0",
-      "status": "candidate",
+      "status": "released",
+      "releasedAt": "2026-12-16",
+      "removalPolicy": "5-days",
       "experimental": []
     }
   ],
