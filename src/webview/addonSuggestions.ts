@@ -3,8 +3,8 @@ import { isUsableBehaviorName, isUsableLocalId, resolveAddonBehaviorName } from 
 import { currentLocaleLang } from '../shared/i18n'
 import type { AddonCommandsRuntime } from './addonCommands'
 import { validSuggestionTrigger } from './suggestionTrigger'
-import type { AddonSuggestionLayout } from '../shared/addonSuggestionLayout'
-import { snapshotLayouts, type SuggestionLayouts } from './suggestionLayout'
+import type { AddonSuggestionLayout, AddonSuggestionMount, AddonSuggestionSlot } from '../shared/addonSuggestionLayout'
+import { controlSlots, snapshotLayouts, type SuggestionLayouts } from './suggestionLayout'
 import { addonLocalIdProblem } from '../shared/addonCommands'
 import {
   defaultSuggestionPreferences, suggestionRows, type SuggestionDescriptor, type SuggestionPreferences,
@@ -31,6 +31,7 @@ export interface SuggestionProvider extends SuggestionOwner {
   registration: AddonSuggestionRegistration
   preview?: { render: AddonSuggestionPreviewRenderer; signal: AbortSignal }
   layout?: SuggestionLayouts & { signal: AbortSignal }
+  render?: { slot: AddonSuggestionSlot; mount: AddonSuggestionMount; signal: AbortSignal }
   signal: AbortSignal
   dispose(): void
 }
@@ -164,6 +165,28 @@ export class AddonSuggestionRegistry {
     const dispose = () => {
       if (signal.aborted) return
       delete provider.preview
+      lifetime.abort()
+    }
+    provider.signal.addEventListener('abort', dispose, { signal })
+    return { ok: true, dispose }
+  }
+
+  registerRender(addonId: string, generation: number, id: string, slot: AddonSuggestionSlot,
+    mount: AddonSuggestionMount): AddonSuggestionRegisterResult {
+    const provider = isUsableLocalId(id) && this.entries.get(`${addonId}#${id}`)
+    if (!provider || provider.generation !== generation || typeof mount !== 'function') {
+      return { ok: false, reason: 'invalid-registration' }
+    }
+    if (provider.render) return { ok: false, reason: 'duplicate-id' }
+    if (slot !== 'panel' && !controlSlots(provider.registration.controls).has(slot)) {
+      return { ok: false, reason: 'invalid-registration' }
+    }
+    const lifetime = new AbortController()
+    const { signal } = lifetime
+    provider.render = { slot, mount, signal }
+    const dispose = () => {
+      if (signal.aborted) return
+      delete provider.render
       lifetime.abort()
     }
     provider.signal.addEventListener('abort', dispose, { signal })

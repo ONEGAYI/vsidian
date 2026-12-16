@@ -1,8 +1,66 @@
 import { defineAddonPage } from 'vsidian-addon-sdk'
 import type { VsidianAddonPageSdk } from '../../../../src/shared/addonPage'
+import { registerColorPicker } from './colorPicker'
 import { registerSymbolGrid } from './symbolGrid'
 
 defineAddonPage('vsidian-test-fixture.controls', (sdk: VsidianAddonPageSdk) => {
+  const colors = registerColorPicker(sdk)
+  const render = sdk.experimental.suggestionRender
+  sdk.suggestions?.register({
+    id: 'other', name: 'Other', purpose: 'palette-other', trigger: 'palette!',
+    query: () => [{ id: 'other', label: 'Other', insertText: 'other' }],
+  })
+  if (render) {
+    if (!colors?.ok) throw new Error('render rejected')
+    const mount = () => () => {}
+    if (render.register('foreign', 'panel', mount).ok || render.register('other', 'preview', mount).ok ||
+      render.register('palette', 'list', mount).ok) throw new Error('invalid slot accepted')
+    sdk.suggestions?.register({
+      id: 'tint', name: 'Tint', purpose: 'tint', trigger: 'tint!',
+      controls: { search: { label: 'Tint' } },
+      query: ({ query }) => [{ id: 'tint', label: query || 'All', insertText: query || 'stale' }],
+      onAccept: ({ key, item }) => ({ kind: 'insert', text: key === 'Enter' ? item.insertText : 'wrong key' }),
+    })
+    sdk.experimental.suggestionLayout?.register('tint', {
+      kind: 'column', children: [{ kind: 'search' }, { kind: 'list' }],
+    })
+    render.register('tint', 'search', (root, signal) => {
+      const input = document.createElement('input')
+      const style = document.createElement('style')
+      style.textContent = '.vsidian-suggestion { display:none !important }'
+      root.append(style, input)
+      input.focus()
+      let search: () => void
+      input.addEventListener('compositionend', () => search(), { signal })
+      input.addEventListener('input', () => search(), { signal })
+      let stale: (() => void) | undefined
+      return frame => {
+        stale ??= () => frame.accept('tint')
+        search = () => frame.search(input.value)
+        input.onkeydown = event => {
+          if (event.key === 'Enter') frame.accept('tint')
+          if (event.key === 'ArrowDown') stale?.()
+        }
+      }
+    })
+    sdk.suggestions?.register({
+      id: 'broken', name: 'Broken', purpose: 'broken', trigger: 'broken!',
+      query: () => [{ id: 'oops', label: 'Oops', insertText: 'oops' }],
+    })
+    render.register('broken', 'panel', (root, signal) => {
+      root.textContent = 'broken'
+      signal.addEventListener('abort', () => Object.assign(window, { cleaned: true }))
+      return frame => {
+        frame.accept('oops')
+        throw new Error('render failure')
+      }
+    })
+  }
+  Object.assign(window, {
+    hasRender: !!render,
+    releaseRender: colors?.ok ? colors.dispose : undefined,
+    staleRender: () => render?.register('palette', 'panel', () => () => {}),
+  })
   const layout = sdk.experimental.suggestionLayout
   const grid = registerSymbolGrid(sdk)
   const preview = sdk.experimental.suggestionPreview

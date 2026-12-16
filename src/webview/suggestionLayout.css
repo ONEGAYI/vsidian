@@ -107,3 +107,15 @@
     gap: 4px 10px;
   }
 }
+
+/* 局部与完全自绘共用原有浮层。外层不在组件样式作用域内。 */
+.vsidian-suggestion [data-suggestion-slot] {
+  contain: layout paint;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.vsidian-suggestion [data-suggestion-slot="list"] {
+  flex: 1 1 auto;
+  min-height: 0;
+}

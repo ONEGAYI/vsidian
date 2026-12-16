@@ -17,6 +17,7 @@
 | [`hostSettings`](#host-settings-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | — | — |
 | [`suggestionPreview`](#suggestion-preview-experimental) | 可用 | 1.0.0 | 待首次发布 | — | — | — |
 | [`suggestionLayout`](#suggestion-layout-experimental) | 可用 | 1.0.0 | 待首次发布 | — | — | — |
+| [`suggestionRender`](#suggestion-render-experimental) | 可用 | 1.0.0 | 待首次发布 | — | — | — |
 
 ## 状态、版本与发行台账
 
@@ -84,6 +85,7 @@
     - [`wikilink-headings` 双链标题查询与字段转阶段](#wikilink-headings)
     - [`wikilink-blocks` 双链块查询与受控补写](#wikilink-blocks)
     - [`suggestion-layout-experimental` 实验入口：联想分栏与网格（experimental.suggestionLayout）](#suggestion-layout-experimental)
+    - [`suggestion-render-experimental` 实验入口：联想槽位与面板自绘（experimental.suggestionRender）](#suggestion-render-experimental)
     - [`views-editor` 统一视图与编辑面（views / editor）](#views-editor)
     - [`suggestion-preview-experimental` 实验入口：输入联想正文临时预览（experimental.suggestionPreview）](#suggestion-preview-experimental)
     - [`cm6-experimental` 实验入口：共享 CM6 运行时（experimental.cm6）](#cm6-experimental)
@@ -483,6 +485,8 @@ export interface VsidianAddonPageSdk {
     readonly suggestionPreview?: AddonSuggestionPreviewFacet
     /** #877 仅为已声明兼容范围的组件提供；未声明仍可使用稳定列表和常用控件。 */
     readonly suggestionLayout?: AddonSuggestionLayoutFacet
+    /** #879 仅在组件清单显式声明兼容范围时提供的联想自绘入口。 */
+    readonly suggestionRender?: AddonSuggestionRenderFacet
   }
   /** T06（#355）统一视图面（仅编辑器页；设置页为 undefined）：主正文、
    *  嵌入内部 Live 与悬停引用的句柄列表、快照读取、文本提交（默认原子
@@ -1327,6 +1331,52 @@ export interface AddonSuggestionLayoutFacet {
 ```
 
 **验证**：`test/fixtures/addon-v02/addon/symbolGrid.ts`、`test/browser/addonSuggestionLayout.mjs`、`test/integration/suite/addonT02Cases.ts`
+
+### `suggestion-render-experimental` 实验入口：联想槽位与面板自绘（experimental.suggestionRender）
+
+**分层**：实验入口（不随稳定 API 弃用期限承诺） · **执行端**：编辑器页 · **引入**：#879（开发中）
+> **实验入口**：清单 `experimental` 声明名 `suggestionRender`——版本与随包状态见[实验入口跟踪](#实验入口跟踪)。
+
+**目标**：在隔离容器内重绘单个控件、候选列表或整个联想面板内部。
+
+语义要点：
+- **适用模式**：编辑器页 Live，须在清单声明兼容的 suggestionRender 版本。布局、预览与自绘分别授权。
+- **坐标与数据形状**：只操作 root 内的 DOM 与样式；平台负责锚点、外框、Esc 与轮换。组合输入期间不接受自绘提交。
+- **生命周期**：用已注册联想的局部 ID 绑定一个槽。每次打开挂载一次，查询、阶段和高亮变化时重绘。关闭时 signal 终止；单独释放自绘会关闭使用中的面板，下次回到稳定控件。
+- **错误与拒绝**：非同代次联想、无此槽或非函数返回 invalid-registration；重复挂接返回 duplicate-id，已卸载返回 released。挂载或绘制异常关闭会话并报告组件故障。
+- **历史与撤回**：绘制与搜索不修改正文。当前帧的真实点击或按键按候选 ID 交回原确认路径，不允许过期帧提交。
+
+签名事实源：`src/shared/addonSuggestionLayout.ts`
+
+```ts
+/** panel 替换整个内部；其余槽位替换标准列表或已声明的单个控件。 */
+export type AddonSuggestionSlot = 'panel' | 'list' | keyof AddonSuggestionControls
+
+export interface AddonSuggestionFrame {
+  readonly stage: string
+  readonly query: string
+  readonly filter?: string
+  readonly status: 'loading' | 'partial' | 'ready' | 'failed'
+  readonly items: readonly AddonSuggestionItem[]
+  readonly activeId: string | null
+  /** 只在当前帧的自绘控件交互中调用。更新独立查询，不改正文。 */
+  search(query: string): void
+  /** 当前帧的点击或按键按 ID 交回原联想的 onAccept；已处理返回 true 并消费事件。 */
+  accept(id: string): boolean
+}
+
+/** 每次打开挂载一次，返回同步绘制函数。用 signal 清理事件、订阅等资源。 */
+export type AddonSuggestionMount = (
+  root: HTMLElement, signal: AbortSignal,
+) => (frame: AddonSuggestionFrame) => void
+
+export interface AddonSuggestionRenderFacet {
+  /** 先注册联想；同一联想仅挂接一处。样式表和 DOM 限于分配的 root 内。 */
+  register(id: string, slot: AddonSuggestionSlot, mount: AddonSuggestionMount): AddonSuggestionRegisterResult
+}
+```
+
+**验证**：`test/fixtures/addon-v02/addon/colorPicker.ts`、`test/browser/addonSuggestionLayout.mjs`、`test/integration/suite/addonT02Cases.ts`
 
 ### `views-editor` 统一视图与编辑面（views / editor）
 

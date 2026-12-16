@@ -11,7 +11,12 @@ const loader = installAddonPageLoader({
   page: 'editor', cm6: { state, view, language: addonCm6LanguageSubset(language) },
   attachExtensions: (extensions) => controller.reconfigureAddonExtensions(extensions),
   addonViews, addonSuggestions: controller.addonSuggestions,
-  send: (message) => { if (message.type === 'addon.faulted') throw new Error(message.reason) },
+  send: (message) => {
+    if (message.type !== 'addon.faulted') return
+    const expected = (window as Window & { expectedFaults?: string[] }).expectedFaults
+    if (expected) expected.push(message.reason)
+    else throw new Error(message.reason)
+  },
 })
 const addonId = 'vsidian-test-fixture.controls'
 Object.assign(window, {

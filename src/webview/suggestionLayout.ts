@@ -8,16 +8,21 @@ export interface SuggestionLayouts {
 
 type Slot = 'list' | keyof AddonSuggestionControls
 
+export function controlSlots(config?: AddonSuggestionControls): Set<Slot> {
+  const slots = new Set<Slot>(['list'])
+  if (config?.search) slots.add('search')
+  if (config?.filters?.length) slots.add('filters')
+  if (config?.preview) slots.add('preview')
+  if (config?.buttons?.length) slots.add('buttons')
+  if (config?.hints?.length) slots.add('hints')
+  return slots
+}
+
 /** 只复制可识别节点。每棵树都必须容纳整个控件集，不能遗失搜索焦点或复制可确认的候选。 */
 export function snapshotLayouts(config: AddonSuggestionControls | undefined, root: AddonSuggestionLayout,
   stages: Readonly<Record<string, AddonSuggestionLayout>> = {}): SuggestionLayouts | null {
   const copy = (tree: AddonSuggestionLayout): AddonSuggestionLayout => {
-    const remaining = new Set<Slot>(['list'])
-    if (config?.search) remaining.add('search')
-    if (config?.filters?.length) remaining.add('filters')
-    if (config?.preview) remaining.add('preview')
-    if (config?.buttons?.length) remaining.add('buttons')
-    if (config?.hints?.length) remaining.add('hints')
+    const remaining = controlSlots(config)
     const seen = new WeakSet<object>()
     const visit = (node: AddonSuggestionLayout): AddonSuggestionLayout => {
       if (seen.has(node)) throw new TypeError('cyclic layout')
@@ -55,10 +60,10 @@ export function snapshotLayouts(config: AddonSuggestionControls | undefined, roo
   }
 }
 
-/** 只移动平台节点，不重建控件或挂载第三方 DOM；树序同时决定 Tab 顺序。 */
+/** 只移动平台槽位，不重建控件或自绘内容；树序同时决定 Tab 顺序。 */
 export function arrangeLayout(element: HTMLElement, slots: ReadonlyMap<Slot, HTMLElement>, layout: AddonSuggestionLayout): void {
   const focused = document.activeElement
-  const restore = focused instanceof HTMLElement && element.contains(focused)
+  const restore = focused && element.contains(focused) ? focused.shadowRoot?.activeElement ?? focused : null
   const render = (node: AddonSuggestionLayout): HTMLElement => {
     const { kind } = node
     if (kind === 'row' || kind === 'column') {
@@ -69,7 +74,7 @@ export function arrangeLayout(element: HTMLElement, slots: ReadonlyMap<Slot, HTM
       return region
     }
     const slot = slots.get(kind === 'grid' ? 'list' : kind)!
-    if (kind === 'list' || kind === 'grid') {
+    if (!slot.dataset.suggestionSlot && (kind === 'list' || kind === 'grid')) {
       slot.classList.toggle('vsidian-suggestion-grid', kind === 'grid')
       // 固定 4px 槽距，最大列数和由字号决定的最小格宽共同限制实际列数。
       const count = kind === 'grid' ? node.columns ?? 6 : 1
@@ -80,5 +85,5 @@ export function arrangeLayout(element: HTMLElement, slots: ReadonlyMap<Slot, HTM
   }
   element.classList.add('vsidian-suggestion-layout')
   element.replaceChildren(render(layout))
-  if (restore) focused.focus({ preventScroll: true })
+  if (restore instanceof HTMLElement) restore.focus({ preventScroll: true })
 }

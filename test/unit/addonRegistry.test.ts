@@ -38,14 +38,14 @@ function makeRegistry(extensions: FakeExtension[], hooks?: AddonRegistryHooks) {
 
 const OK_PACKAGE = { name: 'addon-ok', publisher: 'fixture', vsidianAddon: { manifestVersion: 1, api: '^1.0.0' } }
 
-it('#877 布局实验版本不兼容时在装载前拒绝，兼容时只转交该组件的声明', () => {
+it.each(['suggestionLayout', 'suggestionRender'])('#877 #879 %s 实验版本不兼容时拒绝，兼容时只转交该组件的声明', entry => {
   const create = (range: string) => new AddonRegistry(createDefaultRegistryPorts(() => ({
-    packageJSON: { vsidianAddon: { ...OK_PACKAGE.vsidianAddon, experimental: { suggestionLayout: range } } },
+    packageJSON: { vsidianAddon: { ...OK_PACKAGE.vsidianAddon, experimental: { [entry]: range } } },
   })))
   const addon = { id: 'fixture.addon-ok' }
   const registry = create('^1.0.0')
   expect(registry.register(addon, {}).ok).toBe(true)
-  expect(registry.declaredExperiments(addon.id)).toEqual(['suggestionLayout'])
+  expect(registry.declaredExperiments(addon.id)).toEqual([entry])
   expect(create('^2.0.0').register(addon, {})).toMatchObject({ ok: false, reason: 'incompatible-api' })
 })
 

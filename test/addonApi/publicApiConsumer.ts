@@ -439,6 +439,7 @@ export type Cm6LanguageSurface = Pick<
   'syntaxTree' | 'ensureSyntaxTree' | 'syntaxTreeAvailable'
 >
 export type SuggestionsSurface = Pick<NonNullable<VsidianAddonPageSdk['suggestions']>, 'register'>
+export type SuggestionRenderSurface = Pick<NonNullable<VsidianAddonPageSdk['experimental']['suggestionRender']>, 'register'>
 export type SuggestionLayoutSurface = Pick<NonNullable<VsidianAddonPageSdk['experimental']['suggestionLayout']>, 'register'>
 export type SuggestionControlsSurface = Pick<NonNullable<Parameters<SuggestionsSurface['register']>[0]['controls']>,
   'search' | 'filters' | 'buttons' | 'preview' | 'hints'>
