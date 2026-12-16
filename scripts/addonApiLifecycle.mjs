@@ -1,8 +1,9 @@
 // 实验入口的只读盘点。生成器只消费仓库中的声明和发行证据；兼容检查与查询还复验 Git 对象。
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import MarkdownIt from 'markdown-it'
 import ts from 'typescript'
-import { compareSemver, daysBetween, extractChangelogSections, parseChangelogReleases } from './styleContractCheck.mjs'
+import { compareSemver, daysBetween } from './styleContractCheck.mjs'
 
 const HOST = 'src/host/addons/addonRegistry.ts'
 const LOADER = 'src/webview/addonPageLoader.ts'
@@ -381,12 +382,25 @@ function promotionReady({ catalog, registration, decision, surfaces, read }) {
 
 // 公开公告本身就是候选意图。只接受对应版本段首条完整公告，不按关键词、日志日期或当前工作树推断。
 const FIVE_DAY_NOTICE = '- 稳定 API 移除规则：自本版正式发行起，首次发布弃用声明及替代方案的能力须满 5 天；以前的声明仍须满 30 天，重新公告不改变起点。两者均须在移除前已发行至少两个后续 API 次版本。'
+const changelogParser = new MarkdownIt({ html: true })
+
+function hasPublicRemovalAnnouncement(log, version) {
+  if (!log) return false
+  // HTML 注释、围栏、引用等是各自的块，不能把里面的源码行当作顶层版本和列表。
+  const lines = log.replace(/\r\n?/g, '\n').split('\n')
+  const blocks = changelogParser.parse(log, {}).filter(token => token.level === 0 && token.map)
+  const firstLine = block => lines[block.map[0]]
+  const prefix = `## ${version} - `
+  const sections = blocks.filter(block => block.type === 'heading_open' && block.tag === 'h2' &&
+    firstLine(block).startsWith(prefix))
+  if (sections.length !== 1 || !validReviewDate(firstLine(sections[0]).slice(prefix.length))) return false
+  const first = blocks[blocks.indexOf(sections[0]) + 1]
+  return first?.type === 'bullet_list_open' && firstLine(first) === FIVE_DAY_NOTICE
+}
 
 function verifyRemovalAnnouncement(gitAccess, commit, version, source) {
   const log = gitAccess.showCommitFile(commit, 'CHANGELOG-API.md')
-  const sections = extractChangelogSections(log, version)
-  if (sections.length !== 1 || sections[0].split('\n')[0] !== FIVE_DAY_NOTICE ||
-      !Object.hasOwn(parseChangelogReleases(log), version)) {
+  if (!hasPublicRemovalAnnouncement(log, version)) {
     throw new Error(`${source}的 CHANGELOG-API.md 缺 API ${version} 的 5 天规则公告，不能启用短期限`)
   }
 }

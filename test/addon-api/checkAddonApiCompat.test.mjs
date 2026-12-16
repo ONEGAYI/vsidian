@@ -1371,14 +1371,25 @@ test('转正交付：五项同标签跨 UTC 日重试，实际回执只允许落
   for (const entry of properties) {
     assert.equal(patch.items.find(row => row.entry === entry).stableRelease.releasedAt, '2026-12-17')
   }
-  // 单独改变一个历史文件的读取结果，当前树、签名、回执与两个锚点的其他文件不动。
-  const omitNotice = (commit, log) => ({
+  // 只改变历史变更日志，当前树、签名、回执与两个锚点的其他文件不动。
+  const withHistoricalLog = (log, ...commits) => ({
     ...gitAccess,
-    showCommitFile: (ref, file) => ref === commit && file === 'CHANGELOG-API.md' ? log : gitAccess.showCommitFile(ref, file),
+    showCommitFile: (ref, file) => commits.includes(ref) && file === 'CHANGELOG-API.md' ? log : gitAccess.showCommitFile(ref, file),
   })
-  for (const access of [omitNotice(sha, withoutNotice), omitNotice(tagSha, withoutNotice),
-    omitNotice(tagSha, `## Unreleased - 开发中\n\n${policyNotice}\n${withoutNotice}`),
-    omitNotice(tagSha, withNotice.replace('1.11.0', '1.10.0'))]) {
+  const commented = `## Unreleased - 开发中\n\n<!--\n${withNotice}-->\n`
+  const hidden = await runAddonApiLifecycleCheck({
+    root, baselinePath, gitAccess: withHistoricalLog(commented, sha, tagSha), candidateVersion: '1.23.1', now: '2026-12-18',
+  })
+  assert.equal(hidden.releaseAllowed, false, '候选与正式标签中仅存在于注释里的公告不能开启短期限')
+  assert.ok(hidden.failures.some(f => f.message.includes('5 天规则公告')))
+  for (const access of [
+    withHistoricalLog(withoutNotice, sha), withHistoricalLog(withoutNotice, tagSha),
+    withHistoricalLog(`## Unreleased - 开发中\n\n${policyNotice}\n${withoutNotice}`, tagSha),
+    withHistoricalLog(withNotice.replace('1.11.0', '1.10.0'), tagSha),
+    withHistoricalLog('~~~md\n' + withNotice + '~~~\n', sha),
+    withHistoricalLog('```markdown\n' + withNotice + '```\n', tagSha),
+    withHistoricalLog(withNotice.replace(/^/gm, '> '), tagSha),
+  ]) {
     const denied = await runOnSimTree(root, { baselinePath, gitAccess: access })
     assert.equal(denied.report.ok, false)
     assert.ok(denied.report.failures.some(f => f.message.includes('5 天规则公告')))
@@ -1399,7 +1410,7 @@ test('转正交付：五项同标签跨 UTC 日重试，实际回执只允许落
   writeSimText(root, catalogPath, readSimText(root, catalogPath).replace(", removalPolicy: '5-days'", ''))
   generate()
   const ordinary = await runAddonApiLifecycleCheck({
-    root, baselinePath, gitAccess: omitNotice(tagSha, withoutNotice), candidateVersion: '1.23.1', now: '2026-12-18',
+    root, baselinePath, gitAccess: withHistoricalLog(withoutNotice, tagSha), candidateVersion: '1.23.1', now: '2026-12-18',
   })
   assert.equal(ordinary.releaseAllowed, true, JSON.stringify(ordinary.failures))
   refused(baseline.releases, released, ordinary.items) // 单凭转正回执不能激活新规
