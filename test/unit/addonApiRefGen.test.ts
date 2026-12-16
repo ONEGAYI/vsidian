@@ -46,6 +46,7 @@ describe('addonApiRefGen 生成器与产物一致性', () => {
     expect(table).toContain('[`cm6`](#cm6-experimental) | 可用 | 1.1.0 | [Vsidian 1.0.0]')
     expect(table).not.toMatch(/(剩余|逾期)\s*\d+\s*天/)
     expect(doc).toContain('`suggestionPreview`——版本与随包状态见[实验入口跟踪](#实验入口跟踪)')
+    expect(doc).toContain('`suggestionRender`——版本与随包状态见[实验入口跟踪](#实验入口跟踪)')
     expect(doc).toContain('`suggestionLayout`——版本与随包状态见[实验入口跟踪](#实验入口跟踪)')
   })
 
@@ -203,6 +204,8 @@ describe('addonApiCatalog 清单自洽与台账诚实性', () => {
       .toBe('suggestion-preview-experimental')
     expect(ADDON_API_EXPERIMENTS.find(row => row.entry === 'suggestionLayout')?.apiId)
       .toBe('suggestion-layout-experimental')
+    expect(ADDON_API_EXPERIMENTS.find(row => row.entry === 'suggestionRender')?.apiId)
+      .toBe('suggestion-render-experimental')
   })
 
   it('候选携带发布日期被拒绝（未发行不伪造历史）', () => {

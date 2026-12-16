@@ -169,7 +169,7 @@ vsidian/
     │   ├── addonSettingsResources.ts  # 组件设置资源协议与校验
     │   ├── addonSettingsUi.ts         # 组件设置控件公开类型
     │   ├── addonStorage.ts            # 数据目录形状与守卫
-    │   ├── addonSuggestionLayout.ts   # 实验联想布局声明
+    │   ├── addonSuggestionLayout.ts   # 实验联想布局与自绘声明
     │   ├── addonSuggestions.ts        # 输入联想公开契约
     │   ├── addonSyntaxApi.ts          # 附加组件语法查询与组合判定
     │   ├── addonThemes.ts             # 主题身份选择及环境契约
@@ -457,6 +457,7 @@ vsidian/
         ├── suggestionList.css            # 标准联想浮层样式
         ├── suggestionList.ts             # 联想标准候选列表
         ├── suggestionPreview.ts          # 联想正文临时预览装饰
+        ├── suggestionRender.ts           # 联想自绘挂载与事件校验
         ├── suggestionSession.ts          # Live 输入联想浮层与焦点域
         ├── suggestionSettingsSection.ts  # 输入联想管理分页
         ├── suggestionTrigger.ts          # 联想触发条件与语法快照

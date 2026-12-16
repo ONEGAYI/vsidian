@@ -31,6 +31,7 @@ interface SuggestionState {
   manualId?: string
   items: readonly AddonSuggestionItem[]
   active: number
+  status: 'loading' | 'partial' | 'ready' | 'failed'
 }
 
 interface SuggestionDeps {
@@ -68,7 +69,7 @@ export class SuggestionController {
 
   cycle(): boolean {
     const view = this.sessions.view
-    if (!view || !this.sessions.active || !this.sessions.hasFocus) return false
+    if (!view || !this.sessions.active || !this.sessions.hasFocus || this.current?.panel.composing) return false
     const cause = this.current?.context.cause ?? this.nativeCause
     if (cause === 'direct') return false
     return this.choose(view, cause, undefined, undefined, true)
@@ -221,12 +222,14 @@ export class SuggestionController {
     const filter = selectedFilter ?? previous?.filter ?? controls?.filters?.[0]?.id
     const list = previous?.list ?? new SuggestionList(panel,
       resolveAddonBehaviorName(provider.registration.name, currentLocaleLang()), index => this.accept('click', index),
-      controls || provider.layout ? { controls: controls ?? {}, actions: this.controlActions(panel), layout: provider.layout } : undefined)
+      controls || provider.layout || provider.render ? {
+        controls: controls ?? {}, actions: this.controlActions(panel), layout: provider.layout, render: provider.render,
+      } : undefined)
     list.setStage(nextStage)
     list.controls?.sync(context.query, filter)
     const state: SuggestionState = {
       provider, panel, list, context, selection: view.state.selection, stage: nextStage, filter,
-      request: new AbortController(), items: [], active: -1,
+      request: new AbortController(), items: [], active: -1, status: 'loading',
       manualId: sameField && previous.stage === nextStage && previous.filter === filter && previous.context.query === context.query
         ? previous.manualId : undefined,
     }
@@ -264,20 +267,39 @@ export class SuggestionController {
     if (!['loading', 'failed', 'ready', 'partial'].includes(status)) throw new TypeError('invalid suggestion status')
     const items = status === 'ready' || status === 'partial' ? snapshotSuggestionItems(frame.items) : []
     this.cancelAccept(state)
+    state.status = status
     state.items = items
     const retained = state.manualId ? items.findIndex(item => item.id === state.manualId) : -1
     if (retained < 0 && status !== 'loading') state.manualId = undefined
     state.active = retained >= 0 ? retained : state.context.query && items.length ? 0 : -1
     state.list.render(items, state.context.from, state.active, status,
       state.provider.decorateList?.bind(state.provider, this.sessions.view!))
-    this.previewActive(state)
+    this.paintActive(state)
   }
 
-  private previewActive(state: SuggestionState): void {
+  private paintActive(state: SuggestionState): void {
     const { preview } = state.provider
     const item = state.items[state.active]
-    if (!preview || !item) return this.preview.clear()
     try {
+      const custom = state.list.controls?.custom
+      if (custom) {
+        const { items, panel, context, stage, filter, status } = state
+        custom.draw({
+          items, stage, filter, status, query: context.query, activeId: item?.id ?? null,
+          search: query => {
+            if (this.valid(state) && query !== context.query) {
+              this.query(state.provider, { ...context, query }, stage)
+            }
+          },
+          accept: (id, key) => {
+            const index = items.findIndex(candidate => candidate.id === id)
+            return index >= 0 && this.valid(state) && this.accept(key, index)
+          },
+        })
+        if (!this.valid(state) || state.items !== items || state.items[state.active] !== item) return
+        panel.show(context.from)
+      }
+      if (!preview || !item) return this.preview.clear()
       const description = preview.render({ context: { ...state.context }, item: { ...item }, stage: state.stage })
       // 回调期间也可能主动注销、发布下一帧或关闭联想。
       if (!this.valid(state) || preview.signal.aborted || state.items[state.active] !== item) return
@@ -349,7 +371,7 @@ export class SuggestionController {
     state.active = next
     state.manualId = state.items[state.active].id
     state.list.select(state.active)
-    this.previewActive(state)
+    this.paintActive(state)
     return true
   }
 

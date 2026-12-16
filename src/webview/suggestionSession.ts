@@ -15,6 +15,7 @@ export function suggestionViewFor(target: EventTarget | null): EditorView | unde
 export interface SuggestionPanel {
   readonly element: HTMLDivElement
   readonly signal: AbortSignal
+  readonly composing: boolean
   /** 平台控件可先收起展开内容，不能拦截后续 Esc。 */
   collapse?(): boolean
   /** 更新内容后按字段起点定位，并让当前高亮项可见。 */
@@ -88,7 +89,9 @@ export class SuggestionSession {
     const { signal } = events
     let anchor = view.state.selection.main.head
     const reposition = () => placePopup(element, view, anchor)
+    let composing = false
     const panel: SuggestionPanel = {
+      get composing() { return composing },
       element,
       signal,
       show: (pos, active) => {
@@ -117,7 +120,6 @@ export class SuggestionSession {
     panelOwners.set(element, view)
     document.body.appendChild(element)
     element.addEventListener('focusout', event => this.onFocusOut(event), { signal })
-    let composing = false
     element.addEventListener('compositionstart', () => { composing = true }, { capture: true, signal })
     element.addEventListener('compositionend', () => { composing = false }, { capture: true, signal })
     element.addEventListener('keydown', event => {

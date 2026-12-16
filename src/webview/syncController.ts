@@ -12831,9 +12831,11 @@ export class WebviewSyncController {
     const suggestionList = document.querySelector<HTMLElement>('body > .vsidian-suggestion')
     const preview = document.querySelector<HTMLElement>('.cm-content .vsidian-suggestion-inline-preview')
     const suggestionSearch = suggestionList?.querySelector<HTMLElement>('.vsidian-suggestion-search')
+    const custom = suggestionList?.querySelector<HTMLElement>('[data-suggestion-slot]')
     const gridItems = suggestionList?.querySelectorAll<HTMLElement>('.vsidian-suggestion-grid [role=option]')
     const suggestions = suggestionList ? {
       visible: hitPaintedElement(suggestionList),
+      ...(custom && hitPaintedElement(custom) ? { customSlot: custom.dataset.suggestionSlot } : {}),
       ...(suggestionSearch ? { searchFocused: document.activeElement === suggestionSearch && hitPaintedElement(suggestionSearch) } : {}),
       ...(preview && hitPaintedElement(preview) ? { preview: preview.textContent ?? '' } : {}),
       ...(gridItems?.length ? { gridColumns: [...gridItems].filter(item =>

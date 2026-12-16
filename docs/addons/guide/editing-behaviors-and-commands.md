@@ -146,6 +146,33 @@ const grid = sdk.experimental.suggestionLayout?.register('symbols', {
 
 **Experimental suggestion layouts**: Declare `suggestionLayout: "^1.0.0"` in the add-on’s experimental manifest. Register a suggestion first, then pass its local ID, a layout tree and optional stage-specific trees to `sdk.experimental.suggestionLayout.register`. Include each enabled control exactly once and either a list or a responsive grid. Disposing the layout preserves the standard picker. Standard controls alone require no experimental declaration.
 
+### 联想槽位与面板自绘
+
+如果只是重排控件，用上面的布局入口即可。需要画颜色、波形等自定义内容时，在 `vsidianAddon.experimental` 单独声明 `"suggestionRender": "^1.0.0"`。先注册稳定联想，再用相同的局部 ID 替换一处。比如已有 `swatch` 注册了 `controls.preview`，下面把预览变成可点击的色块：
+
+```ts
+const binding = sdk.experimental.suggestionRender?.register('swatch', 'preview', (root, signal) => {
+  const button = document.createElement('button')
+  root.append(button)
+  let choose: () => void
+  button.addEventListener('click', () => choose(), { signal })
+  return frame => {
+    const color = frame.items.find(item => item.id === frame.activeId) ?? frame.items[0]
+    button.hidden = !color
+    if (!color) return
+    button.style.backgroundColor = color.id
+    button.textContent = color.id
+    choose = () => frame.accept(color.id)
+  }
+})
+```
+
+- 选 `search`、`filters`、`preview`、`buttons`、`hints` 中已声明的一项，或用 `list` 替换候选区。其余槽位仍可按实验布局排列。选 `panel` 则自绘整个内部，不再排列标准控件，定位和外框始终由平台负责。见[预览按钮和完整色板](../../../test/fixtures/addon-v02/addon/colorPicker.ts)。
+- 每次打开只挂载一次；返回同步绘制函数，随结果、高亮与阶段更新。仅在 `root` 内创建 DOM 和样式，沿用主题变量，提供键盘与可见焦点。Shadow DOM 隔离选择器，不提供脚本沙箱。用 `signal` 回收订阅。若 `binding?.ok`，`binding.dispose()` 会关闭该自绘面板，下次回到标准联想。
+- 自绘输入框在 `input` 与 `compositionend` 中调用最新帧的 `frame.search(value)`。用真实点击或按键同步调用 `frame.accept(id)`；平台按 ID 走原确认路径，处理成功返回 `true` 并消费该事件。绘制过程、过期帧与输入法组词期间不能提交。Esc 和联想轮换键保留给平台。
+
+**Experimental suggestion rendering**: Declare `suggestionRender: "^1.0.0"` independently. Register one slot or the entire `panel` by the same local ID as the stable suggestion. Mount inside the supplied root, return a synchronous update function, and clean up on abort. Keep focus visible. Call the latest frame’s `search` on input and composition end, or `accept(id)` from a click or keydown. The platform owns positioning, Escape, cycling and edit validation. Disposing the binding restores the standard picker on the next open.
+
 ### 重排双链文件候选
 
 如果只是想把常用目录提前，不要自己拼接链接。在实际选用的双链实现中，直接返回 `files` 的结果：

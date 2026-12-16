@@ -332,6 +332,22 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
     await post({ kind: 'table.test.history', op: 'undo' })
     await pollDiag('撤销只恢复触发串前原文', async () => doc.getText() === original ? true : undefined)
     console.log('[#877] 宿主清单到 webview 装载、网格命中绘制与独立焦点通过')
+
+    for (const [text, slot, count] of [['swatch!', 'preview', 6], ['palette!', 'panel', 0]] as const) {
+      await post({ kind: 'table.test.crossSelect', anchor: 0, head: 0 })
+      await post({ kind: 'table.test.domType', text })
+      await pollDiag('自绘槽实际命中：' + slot, async () => {
+        const state = await vscode.commands.executeCommand<{ paint?: { suggestions?: {
+          visible: boolean; customSlot?: string; itemCount: number
+        } } }>('onegayi.vsidian._test.requestViewState', uri, 0)
+        const list = state?.paint?.suggestions
+        return list?.visible && list.customSlot === slot && list.itemCount === count &&
+          doc.getText() === text + original ? true : undefined
+      })
+      await post({ kind: 'table.test.history', op: 'undo' })
+      await pollDiag('自绘不修改文档，撤销恢复触发前原文', async () => doc.getText() === original ? true : undefined)
+    }
+    console.log('[#879] 局部与完全自绘的面板命中、稳定列表共存及撤销通过')
   }],
 
   ['附加组件 T02：手动停用释放运行贡献、设置能力保留（#351）', async () => {

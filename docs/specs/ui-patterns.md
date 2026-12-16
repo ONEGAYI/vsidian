@@ -308,6 +308,7 @@ aside（合并模式侧区）
 | 联想查询状态 | 同一列表顶部以弱化文字显示加载、部分就绪、无结果或读取失败状态；`role=status` 不作选项。部分就绪时其下的真实选项可选择，刷新按身份保留用户高亮。 | [input-suggestions.md](input-suggestions.md) §5.1；浏览器 `suggestionStages` |
 | 联想组合控件 | 沿用联想浮层档位。独立搜索、单选筛选标签在上，候选区独立滚动，预览、操作和底部按键提示按需放在下方；窄窗随视口收缩。焦点环使用 `--vscode-focusBorder`，选中标签和主按钮使用按钮主题色。 | [input-suggestions.md](input-suggestions.md) §5.2；浏览器 `addonSuggestionControls`、宿主 `paint.suggestions.searchFocused` |
 | 联想分栏与网格（实验） | 复用平台控件和候选焦点色，分栏间距 8px，网格槽距 4px。搜索在上、分类与网格独立滚动，预览可收起；空间不足时按控件顺序纵向排列、自动减列，方向键跟随实际列数。 | [input-suggestions.md](input-suggestions.md) §5.2；浏览器 `addonSuggestionLayout`、宿主 `paint.suggestions.gridColumns` |
+| 联想自绘（实验） | 沿用原浮层的锚点、圆角、主题与层级，只将一个槽或整个内部交给隔离容器。槽内可滚动，焦点环取焦点色。自绘样例色块圆角 4px、按钮圆角 6px，以色名和色值辅助辨识。 | [输入联想](input-suggestions.md) §5.2；浏览器 `addonSuggestionLayout`、宿主 `paint.suggestions.customSlot` |
 | 联想正文临时预览 | 字段后显示单行装饰，保留输入与光标。文字用编辑器虚影文字色，回退说明色，以 ↵ 标出换行，超长省略；Callout 类型沿用正文图标与类型色，底色 10%，圆角沿用徽章 4px 档。不增加浮层或焦点。 | [input-suggestions.md](input-suggestions.md) §5.3；浏览器 `addonSuggestions` 与宿主 `paint.suggestions.preview` |
 | frontmatter Popover | 圆角 10px、阴影 §1.3（.18 透明度档）、z-index 9000 | [frontmatter-table.md](frontmatter-table.md)；公开契约 frontmatter 类目 |
 | 富文本粘贴对话框 | 模态对话框、圆角 8px、editorWidget 变量族、z-index 10000 | [rich-text-paste.md](rich-text-paste.md) |

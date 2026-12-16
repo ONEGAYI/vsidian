@@ -3,7 +3,7 @@ import { SuggestionControls, type ControlActions } from './suggestionControls'
 import { t } from '../shared/i18n'
 import type { SuggestionPanel } from './suggestionSession'
 import './suggestionList.css'
-import type { SuggestionLayouts } from './suggestionLayout'
+import type { SuggestionProvider } from './addonSuggestions'
 import './suggestionLayout.css'
 
 function span(part: string, text?: string): HTMLSpanElement {
@@ -42,24 +42,29 @@ export class SuggestionList {
   private items: readonly AddonSuggestionItem[] = []
   private releaseRows?: () => void
   private anchor = 0
-  private readonly layout?: SuggestionLayouts
+  private readonly layout?: SuggestionProvider['layout']
 
   constructor(private readonly panel: SuggestionPanel, label: string, accept: (index: number) => void,
-    options?: { controls: AddonSuggestionControls; actions: ControlActions; layout?: SuggestionLayouts & { signal: AbortSignal } }) {
+    options?: {
+      controls: AddonSuggestionControls
+      actions: ControlActions
+      layout?: SuggestionProvider['layout']
+      render?: SuggestionProvider['render']
+    }) {
     const { element, signal } = panel
     signal.addEventListener('abort', () => this.releaseRows?.(), { once: true })
     element.className = 'vsidian-suggestion'
     element.setAttribute('aria-label', label)
     if (options) {
-      this.controls = new SuggestionControls(panel, options.controls, options.actions, () => panel.show(this.anchor))
-      this.layout = options.layout
-      options.layout?.signal.addEventListener('abort', panel.close, { signal })
+      this.controls = new SuggestionControls(panel, options.controls, options.actions, () => panel.show(this.anchor), options.render)
+      this.layout = options.render?.slot === 'panel' ? undefined : options.layout
+      this.layout?.signal.addEventListener('abort', panel.close, { signal })
     }
     this.listbox = this.controls?.listbox ?? element
     this.listbox.setAttribute('role', 'listbox')
     this.listbox.setAttribute('aria-label', label)
     element.addEventListener('pointerdown', event => {
-      if (event.target instanceof Element && event.target.closest('input, button, summary')) return
+      if (event.target instanceof Element && event.target.closest('input, button, summary, [data-suggestion-slot]')) return
       event.preventDefault()
       const row = event.target instanceof Element ? event.target.closest<HTMLElement>('[role=option]') : null
       if (event.button === 0 && row) accept(Number(row.dataset.index))
@@ -76,9 +81,9 @@ export class SuggestionList {
 
   /** 跨行按实际相邻行找最近一列；分组标题、残行、视口或字号变化都不假设固定步长。 */
   nextIndex(key: string, active: number): number | undefined {
-    if (!this.rows.length || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) return undefined
+    if (!this.items.length || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) return undefined
     const step = key === 'ArrowUp' || key === 'ArrowLeft' ? -1 : 1
-    const last = this.rows.length - 1
+    const last = this.items.length - 1
     if (active < 0) return step < 0 ? last : 0
     if (!this.grid || key === 'ArrowLeft' || key === 'ArrowRight') return Math.max(0, Math.min(last, active + step))
     const row = this.rows[active]
@@ -99,6 +104,11 @@ export class SuggestionList {
     this.releaseRows?.()
     this.anchor = anchor
     this.items = items
+    const slot = this.controls?.custom?.spec.slot
+    if (slot === 'panel' || slot === 'list') {
+      this.select(active)
+      return
+    }
     this.rows = items.map(itemRow)
     if (this.grid) {
       this.rows.forEach((row, index) => {

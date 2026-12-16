@@ -2,6 +2,8 @@ import type { AddonSuggestionAction, AddonSuggestionControls, AddonSuggestionIte
 import type { SuggestionPanel } from './suggestionSession'
 import type { AddonSuggestionLayout } from '../shared/addonSuggestionLayout'
 import { arrangeLayout } from './suggestionLayout'
+import { SuggestionRender } from './suggestionRender'
+import type { SuggestionProvider } from './addonSuggestions'
 
 export interface ControlActions {
   search(query: string): void
@@ -15,6 +17,7 @@ let nextList = 0
 /** 搜索框、标签和按钮在查询刷新时保持原 DOM，浏览候选不重置输入法与焦点。 */
 export class SuggestionControls {
   readonly listbox = document.createElement('div')
+  readonly custom?: SuggestionRender
   private input?: HTMLInputElement
   private readonly filters = new Map<string, HTMLButtonElement>()
   private readonly acceptButtons: HTMLButtonElement[] = []
@@ -28,6 +31,7 @@ export class SuggestionControls {
     config: AddonSuggestionControls,
     actions: ControlActions,
     reposition: () => void,
+    render?: SuggestionProvider['render'],
   ) {
     const { element, signal } = panel
     this.listbox.id = `vsidian-suggestions-${++nextList}`
@@ -35,17 +39,36 @@ export class SuggestionControls {
     element.classList.add('vsidian-suggestion-controls')
     element.setAttribute('role', 'group')
 
+    if (render) {
+      this.custom = new SuggestionRender(panel, render)
+      if (typeof ResizeObserver === 'function') {
+        const bounds = new ResizeObserver(reposition)
+        bounds.observe(this.custom.region)
+        signal.addEventListener('abort', () => bounds.disconnect(), { once: true })
+      }
+      if (render.slot === 'panel') {
+        element.append(this.custom.region)
+        return
+      }
+    }
     const search = config.search
-    if (search) {
+    const replace = (slot: 'list' | keyof AddonSuggestionControls) => {
+      if (this.custom?.spec.slot !== slot) return false
+      this.slots.set(slot, this.custom.region)
+      return true
+    }
+    if (!replace('search') && search) {
       const input = this.input = document.createElement('input')
       input.className = 'vsidian-suggestion-search'
       input.type = 'text'
       input.autocomplete = 'off'
       input.placeholder = search.label
       input.setAttribute('aria-label', search.label)
-      input.setAttribute('role', 'combobox')
-      input.setAttribute('aria-controls', this.listbox.id)
-      input.setAttribute('aria-expanded', 'true')
+      if (render?.slot !== 'list') {
+        input.setAttribute('role', 'combobox')
+        input.setAttribute('aria-controls', this.listbox.id)
+        input.setAttribute('aria-expanded', 'true')
+      }
       input.addEventListener('compositionstart', () => { this.composing = true }, { signal })
       input.addEventListener('compositionend', () => {
         this.composing = false
@@ -70,7 +93,7 @@ export class SuggestionControls {
       })
     }
 
-    if (config.filters?.length) {
+    if (!replace('filters') && config.filters?.length) {
       const filters = document.createElement('div')
       filters.className = 'vsidian-suggestion-filters'
       for (const filter of config.filters) {
@@ -83,9 +106,9 @@ export class SuggestionControls {
       }
       this.slots.set('filters', filters)
     }
-    this.slots.set('list', this.listbox)
+    if (!replace('list')) this.slots.set('list', this.listbox)
 
-    if (config.preview) {
+    if (!replace('preview') && config.preview) {
       const details = document.createElement('details')
       details.className = 'vsidian-suggestion-preview'
       const summary = document.createElement('summary')
@@ -100,7 +123,7 @@ export class SuggestionControls {
         return true
       }
     }
-    if (config.buttons?.length) {
+    if (!replace('buttons') && config.buttons?.length) {
       const buttons = document.createElement('div')
       buttons.className = 'vsidian-suggestion-buttons'
       for (const spec of config.buttons) {
@@ -114,7 +137,7 @@ export class SuggestionControls {
       }
       this.slots.set('buttons', buttons)
     }
-    if (config.hints?.length) {
+    if (!replace('hints') && config.hints?.length) {
       const hints = document.createElement('div')
       hints.className = 'vsidian-suggestion-hints'
       for (const hint of config.hints) {

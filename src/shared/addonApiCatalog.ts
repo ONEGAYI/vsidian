@@ -813,6 +813,28 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     introduced: '#877（开发中）',
   },
   {
+    id: 'suggestion-render-experimental',
+    group: 'page-sdk',
+    title: '实验入口：联想槽位与面板自绘（experimental.suggestionRender）',
+    layer: 'experimental',
+    experimentalEntry: 'suggestionRender',
+    endpoints: ['editor-page'],
+    signatures: [{
+      module: 'src/shared/addonSuggestionLayout.ts',
+      symbols: ['AddonSuggestionSlot', 'AddonSuggestionFrame', 'AddonSuggestionMount', 'AddonSuggestionRenderFacet'],
+    }],
+    purpose: '在隔离容器内重绘单个控件、候选列表或整个联想面板内部。',
+    semantics: {
+      modes: '编辑器页 Live，须在清单声明兼容的 suggestionRender 版本。布局、预览与自绘分别授权。',
+      coordinates: '只操作 root 内的 DOM 与样式；平台负责锚点、外框、Esc 与轮换。组合输入期间不接受自绘提交。',
+      lifecycle: '用已注册联想的局部 ID 绑定一个槽。每次打开挂载一次，查询、阶段和高亮变化时重绘。关闭时 signal 终止；单独释放自绘会关闭使用中的面板，下次回到稳定控件。',
+      errors: '非同代次联想、无此槽或非函数返回 invalid-registration；重复挂接返回 duplicate-id，已卸载返回 released。挂载或绘制异常关闭会话并报告组件故障。',
+      history: '绘制与搜索不修改正文。当前帧的真实点击或按键按候选 ID 交回原确认路径，不允许过期帧提交。',
+    },
+    verification: ['test/fixtures/addon-v02/addon/colorPicker.ts', 'test/browser/addonSuggestionLayout.mjs', 'test/integration/suite/addonT02Cases.ts'],
+    introduced: '#879（开发中）',
+  },
+  {
     id: 'views-editor',
     group: 'page-sdk',
     title: '统一视图与编辑面（views / editor）',
@@ -1768,6 +1790,7 @@ export const ADDON_API_EXPERIMENTS: readonly AddonApiExperiment[] = [
   { entry: 'syntax', apiId: 'syntax-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
   { entry: 'hostSettings', apiId: 'host-settings-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
   { entry: 'suggestionPreview', apiId: 'suggestion-preview-experimental', version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [] },
+  { entry: 'suggestionRender', apiId: 'suggestion-render-experimental', version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [] },
   { entry: 'suggestionLayout', apiId: 'suggestion-layout-experimental', version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [] },
 ]
 
