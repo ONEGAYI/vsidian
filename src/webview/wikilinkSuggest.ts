@@ -359,15 +359,20 @@ export class WikilinkService {
     return this.bindField(field, target, state.sliceDoc(from, state.selection.main.head), request, fault)
   }
 
-  cancelIntent(): void {
+  cancelVerification(): void {
+    this.files.cancelIntent()
     this.anchors.cancelIntent()
+  }
+
+  cancelIntent(): void {
+    this.cancelVerification()
     this.cancelPendingBlockAccept('stale-result')
   }
 
   /** 内置与组件共用按键意图。只有明确确认或字段末转阶段消费候选，正文写回一次。 */
   perform(
     signal: AbortSignal, stage: string, key: WikilinkPhaseKey, selected: AddonSuggestionItem | undefined,
-    close: () => void, continueAtCaret: () => void, highlighted: () => AddonSuggestionItem | undefined,
+    close: () => void, continueAtCaret: () => void, onVerified: (candidate: AddonSuggestionItem) => void,
   ): boolean {
     const view = this.view
     const field = this.fieldAtCaret()
@@ -381,20 +386,13 @@ export class WikilinkService {
     if (selected && field.stage === 'file' && (key === 'confirm' || head === field.fileTo)) {
       // 已手写完整目标时，分隔符不依赖旧枚举；不能用组件提供的 insertText 替代原路径。
       if (key === 'confirm' || this.files.original(selected)?.insertPath !== target) {
-        file = this.files.resolve(signal, field, selected) ?? null
+        file = this.files.resolve(signal, field, selected, onVerified) ?? null
         if (!file) return true
       }
     }
     let block: WikilinkBlockPlanItem | null = null
     if (selected && field.stage !== 'file' && (key === 'confirm' || (key === '|' && head === field.anchorTo))) {
-      const doc = view.state.doc
-      const entry = this.anchors.resolve(signal, field, target, selected, candidate => {
-        // 只兑现仍属于同一输入现场的明确意图：重排后也以新帧的实际高亮为准。
-        const current = highlighted()
-        if (!current || current.id !== candidate.id || current.wikilink !== candidate.wikilink ||
-          doc !== view.state.doc || head !== view.state.selection.main.head || !this.deps.suggestions.active) return
-        this.perform(signal, stage, key, current, close, continueAtCaret, highlighted)
-      })
+      const entry = this.anchors.resolve(signal, field, target, selected, onVerified)
       if (!entry) return true
       if (entry.stage === 'heading') heading = entry.original
       else if (entry.original.blockId) block = entry.original

@@ -20961,6 +20961,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
     })
     await pressKey('down') // 高亮第二项（第二个「预算」）
     await poll('高亮第二项', async () => (await suggestPaint())?.activeIndex === 1 ? true : undefined)
+    // CI 49732000186：来源输入引发的全库失效也会落在高亮与按键之间。
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'wikilink.invalidate' })
     await pressKey('enter')
     const afterDup = '来源正文\n[[T04目标.md#预算|T04目标]]'
     await poll('重复标题选择被继续接受', () => doc.getText() === afterDup ? true : undefined)
