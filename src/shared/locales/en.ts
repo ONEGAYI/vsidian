@@ -64,6 +64,9 @@ export const en = {
   // ---- wikilinkSuggest.（双链文件联想候选，#376 T01）----
   'wikilinkSuggest.list.ariaLabel': 'Wikilink suggestions',
   'suggestions.empty': 'No matches',
+  'suggestions.loading': 'Loading suggestions…',
+  'suggestions.partial': 'More suggestions are loading…',
+  'suggestions.failed': 'Could not load suggestions.',
   'suggestions.editFailed': 'Could not insert the suggestion. Check the current document and try again.',
   'wikilinkSuggest.status.loading': 'Searching files…',
   'wikilinkSuggest.status.empty': 'No matching files',

@@ -76,6 +76,7 @@
     - [`page-bridge` SDK 构建桥（vsidian-addon-sdk 虚拟模块）](#page-bridge)
     - [`document-navigation` 文档打开与定位（views.openDocument）](#document-navigation)
     - [`suggestions-register` 输入联想注册（suggestions.register）](#suggestions-register)
+    - [`suggestions-actions` 联想查询、阶段和动作](#suggestions-actions)
     - [`views-editor` 统一视图与编辑面（views / editor）](#views-editor)
     - [`cm6-experimental` 实验入口：共享 CM6 运行时（experimental.cm6）](#cm6-experimental)
     - [`heading-fold-experimental` 实验入口：标题折叠查询与命令（experimental.headingFold）](#heading-fold-experimental)
@@ -964,7 +965,13 @@ export interface AddonSuggestionRegistration {
   readonly purpose: string
   /** 非空字面前缀，后接字母、组合标记、数字、下划线、加减号。 */
   readonly trigger: string
-  query(context: AddonSuggestionContext): readonly AddonSuggestionItem[]
+  /** 初始阶段为 main。可直接返回候选数组，也可分帧或异步提供。 */
+  query(context: AddonSuggestionContext, request: AddonSuggestionQuery): AddonSuggestionResult | Promise<AddonSuggestionResult>
+  /** 返回 undefined 表示不接管，继续默认候选键或编辑器处理。Esc 保留给平台。 */
+  onKey?(event: AddonSuggestionEvent): AddonSuggestionAction | undefined
+  /** 缺省按 insertText 和 cursorOffset 替换整个字段。 */
+  onAccept?(event: AddonSuggestionEvent & { readonly item: AddonSuggestionItem; readonly key: 'Enter' | 'Tab' | 'click' }):
+    AddonSuggestionAction | Promise<AddonSuggestionAction>
 }
 
 export interface AddonSuggestionContext {
@@ -1003,6 +1010,54 @@ export type AddonSuggestionRegisterResult =
 ```
 
 **验证**：`test/examples/input-behavior/src/emoji.ts`、`test/browser/addonSuggestions.mjs`、`test/integration/suite/addonT15Cases.ts`
+
+### `suggestions-actions` 联想查询、阶段和动作
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#870（开发中）
+
+**目标**：输入联想可同步返回候选、异步查询或分帧刷新。按阶段解释按键和候选确认，执行转阶段、连续插入、已有命令、重查或关闭。
+
+语义要点：
+- **适用模式**：编辑器页可编辑 Live。onKey 可处理方向键（上下）、Enter、Tab 和无命令修饰的字符，返回 undefined 时保留默认处理。Esc 与输入法选词不交给组件。
+- **坐标与数据形状**：insert 使用触发上下文的完整字段，cursorOffset 相对插入文本（UTF-16）。keepOpen 时从插入后光标开始空查询；stage 只改阶段与查询，不写正文。
+- **生命周期**：初始阶段 main。查询第二参数携带 stage、signal 和 publish。每次重查或转阶段终止旧查询和确认；同查询刷新按 ID 保留手动高亮。确认绑定来源实例、文档本地修订、选区和当前查询，迟到结果失效。命令限同组件同代次的 Live 命令局部 ID，目标为联想来源视图。
+- **错误与拒绝**：仅 ready 和 partial 的真实候选可确认，loading、failed 和空结果不产生可选项。查询可返回 failed 表示本次读取失败；可归因异常上报组件故障，失效代次的异常不影响新会话。
+- **历史与撤回**：明确插入各自单独撤销。高亮、刷新、阶段转换和关闭不产生编辑。单参数、直接返回候选数组的联想无需修改。
+
+签名事实源：`src/shared/addonSuggestions.ts`
+
+```ts
+/** 数组是完整结果；部分就绪时只有 items 内的真实候选可确认。 */
+export type AddonSuggestionResult =
+  | readonly AddonSuggestionItem[]
+  | { readonly status: 'partial' | 'ready'; readonly items: readonly AddonSuggestionItem[] }
+  | { readonly status: 'failed' | 'loading' }
+
+/** 只在本次查询有效。改词、重查、转阶段或释放后 signal 终止，迟到帧被丢弃。 */
+export interface AddonSuggestionQuery {
+  readonly stage: string
+  readonly signal: AbortSignal
+  publish(result: AddonSuggestionResult): void
+}
+
+/** insert 写入当前字段；keepOpen 时下次从新光标继续。command 仅限自身的 Live 命令局部 ID。 */
+export type AddonSuggestionAction =
+  | { kind: 'insert'; text: string; cursorOffset?: number; keepOpen?: boolean }
+  | { kind: 'stage'; stage: string; query?: string }
+  | { kind: 'command'; id: string }
+  | { kind: 'refresh' }
+  | { kind: 'close' }
+
+export interface AddonSuggestionEvent {
+  readonly context: AddonSuggestionContext
+  readonly stage: string
+  readonly key: string
+  readonly item: AddonSuggestionItem | null
+  readonly signal: AbortSignal
+}
+```
+
+**验证**：`test/fixtures/addon-v02/addon/suggestionSymbols.ts`、`test/browser/suggestionStages.mjs`、`test/unit/addonCommandsRuntime.test.ts`
 
 ### `views-editor` 统一视图与编辑面（views / editor）
 

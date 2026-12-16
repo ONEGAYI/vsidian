@@ -1,5 +1,8 @@
 import { EditorView, keymap } from '@codemirror/view'
-import type { AddonSuggestionContext, AddonSuggestionItem } from '../shared/addonSuggestions'
+import type { EditorSelection } from '@codemirror/state'
+import type {
+  AddonSuggestionAction, AddonSuggestionContext, AddonSuggestionItem, AddonSuggestionResult,
+} from '../shared/addonSuggestions'
 import { resolveAddonBehaviorName } from '../shared/addonBehaviors'
 import { currentLocaleLang } from '../shared/i18n'
 import { type AddonSuggestionRegistry, snapshotSuggestionItems, type SuggestionProvider } from './addonSuggestions'
@@ -12,6 +15,12 @@ interface SuggestionState {
   panel: SuggestionPanel
   list: SuggestionList
   context: AddonSuggestionContext
+  selection: EditorSelection
+  stage: string
+  /** 一次查询独占一个代次；选项或阶段变化时，旧确认不能提交。 */
+  request: AbortController
+  pending?: AbortController
+  manualId?: string
   items: readonly AddonSuggestionItem[]
   active: number
 }
@@ -24,6 +33,7 @@ interface SuggestionDeps {
 /** 只处理本实例的联想。打开和最终确认均从同一实例读取上下文，不从当前全局焦点猜目标。 */
 export class SuggestionController {
   private current: SuggestionState | null = null
+  private writing = false
 
   constructor(
     private readonly sessions: SuggestionSession,
@@ -31,12 +41,15 @@ export class SuggestionController {
     private readonly deps: SuggestionDeps,
   ) {}
 
-  readonly keymap = keymap.of([
-    { key: 'ArrowUp', run: () => this.move(-1) },
-    { key: 'ArrowDown', run: () => this.move(1) },
-    { key: 'Enter', run: () => this.accept() },
-    { key: 'Tab', run: () => this.accept() },
-  ])
+  readonly keymap = [
+    keymap.of(['ArrowUp', 'ArrowDown', 'Enter', 'Tab'].map(key => ({ key, run: () => this.handleKey(key) }))),
+    EditorView.domEventHandlers({
+      keydown: event => {
+        if (event.key.length !== 1 || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return false
+        return this.handleKey(event.key)
+      },
+    }),
+  ]
 
   private source(view: EditorView): SuggestionSource | null {
     const { state } = view
@@ -47,6 +60,7 @@ export class SuggestionController {
   }
 
   update(view: EditorView, typed: boolean): void {
+    if (this.writing) return
     // 已有领域会话（双链）在场时不争用面板。
     if (this.sessions.active && !this.current) return
     const source = typed && this.source(view)
@@ -61,62 +75,215 @@ export class SuggestionController {
     this.current?.panel.close()
   }
 
-  private query(provider: SuggestionProvider, context: AddonSuggestionContext): void {
-    let items: readonly AddonSuggestionItem[]
+  /** 同一面板可多次重查/转阶段；每次都换代，且只复用同字段同查询的手动高亮。 */
+  private query(provider: SuggestionProvider, context: AddonSuggestionContext, stage?: string): void {
+    const view = this.sessions.view
+    if (!view || provider.signal.aborted) return
+    const previous = this.current?.provider === provider ? this.current : null
+    const sameField = previous && previous.context.from === context.from && previous.context.docUri === context.docUri
+    const nextStage = stage ?? (sameField ? previous.stage : 'main')
+    const panel = previous?.panel ?? this.sessions.open(() => {
+      const state = this.current
+      this.current = null
+      if (state) this.cancel(state)
+    })
+    if (!panel) return
+    if (!previous) provider.signal.addEventListener('abort', panel.close, { signal: panel.signal })
+    const list = previous?.list ?? new SuggestionList(panel,
+      resolveAddonBehaviorName(provider.registration.name, currentLocaleLang()), index => this.accept('click', index))
+    const state: SuggestionState = {
+      provider, panel, list, context, selection: view.state.selection, stage: nextStage,
+      request: new AbortController(), items: [], active: -1,
+      manualId: sameField && previous.stage === nextStage && previous.context.query === context.query
+        ? previous.manualId : undefined,
+    }
+    this.current = state
+    if (previous) this.cancel(previous)
+    let published = false
+    const publish = (result: AddonSuggestionResult) => {
+      if (!this.valid(state)) return
+      published = true
+      try {
+        this.receive(state, result)
+      } catch (error) {
+        this.fault(state, error)
+      }
+    }
     try {
-      items = snapshotSuggestionItems(provider.registration.query({ ...context }))
+      const result = provider.registration.query({ ...context }, { signal: state.request.signal, stage: nextStage, publish })
+      if ('then' in result) {
+        if (!published) publish({ status: 'loading' })
+        void result.then(publish, error => this.fault(state, error))
+      } else {
+        publish(result)
+      }
     } catch (error) {
-      this.current?.panel.close()
-      provider.reportFault(error instanceof Error ? error.message : 'invalid suggestion response')
-      return
+      this.fault(state, error)
     }
-    if (provider.signal.aborted) return
-    const active = context.query && items.length ? 0 : -1
-    const previous = this.current
-    if (previous && previous.provider === provider) {
-      this.current = { ...previous, context, items, active }
-    } else {
-      const panel = this.sessions.open(() => { this.current = null })
-      if (!panel) return
-      provider.signal.addEventListener('abort', panel.close, { signal: panel.signal })
-      const label = resolveAddonBehaviorName(provider.registration.name, currentLocaleLang())
-      const list = new SuggestionList(panel, label, index => this.accept(index))
-      this.current = { provider, panel, list, context, items, active }
-    }
-    this.current.list.render(items, context.from, active)
   }
 
-  private move(delta: number): boolean {
+  private receive(state: SuggestionState, result: AddonSuggestionResult): void {
+    const frame = 'status' in result ? result : { status: 'ready' as const, items: result }
+    const { status } = frame
+    if (!['loading', 'failed', 'ready', 'partial'].includes(status)) throw new TypeError('invalid suggestion status')
+    const items = status === 'ready' || status === 'partial' ? snapshotSuggestionItems(frame.items) : []
+    this.cancelAccept(state)
+    state.items = items
+    const retained = state.manualId ? items.findIndex(item => item.id === state.manualId) : -1
+    if (retained < 0 && status !== 'loading') state.manualId = undefined
+    state.active = retained >= 0 ? retained : state.context.query && items.length ? 0 : -1
+    state.list.render(items, state.context.from, state.active, status)
+  }
+
+  private cancelAccept(state: SuggestionState): void {
+    state.pending?.abort()
+    state.pending = undefined
+  }
+
+  private cancel(state: SuggestionState): void {
+    this.cancelAccept(state)
+    state.request.abort()
+  }
+
+  private fault(state: SuggestionState, error: unknown): void {
+    if (this.current !== state || state.request.signal.aborted) return
+    state.panel.close()
+    state.provider.reportFault(error instanceof Error ? error.message : 'invalid suggestion response')
+  }
+
+  /** 本地 revision 覆盖未确认输入；纯 ack 可推进宿主版本，不会改变实际文档。 */
+  private valid(state: SuggestionState): boolean {
+    if (state !== this.current || state.request.signal.aborted || state.provider.signal.aborted) return false
+    const view = this.sessions.view
+    const source = view && this.source(view)
+    const { context } = state
+    if (!view || !source || source.instanceId !== context.instanceId || source.docUri !== context.docUri ||
+      source.revision !== context.revision || !view.state.selection.eq(state.selection)) {
+      state.panel.close()
+      return false
+    }
+    return true
+  }
+
+  private handleKey(key: string): boolean {
     const state = this.current
-    if (!state || !state.items.length || this.sessions.view?.compositionStarted) return false
+    if (!state || this.sessions.view?.compositionStarted || !this.valid(state)) return false
+    const { registration } = state.provider
+    if (registration.onKey) {
+      try {
+        const item = state.items[state.active]
+        const action = registration.onKey({
+          context: { ...state.context }, key, stage: state.stage, signal: state.request.signal,
+          item: item ? { ...item } : null,
+        })
+        if (action !== undefined) return this.perform(state, action)
+      } catch (error) {
+        this.fault(state, error)
+        return false
+      }
+    }
+    if (key === 'Tab' || key === 'Enter') return this.accept(key)
+    if (key !== 'ArrowDown' && key !== 'ArrowUp') return false
+    if (!state.items.length) return false
+    this.cancelAccept(state)
+    const delta = key === 'ArrowDown' ? 1 : -1
     const last = state.items.length - 1
     state.active = state.active < 0 && delta < 0 ? last : Math.max(0, Math.min(last, state.active + delta))
+    state.manualId = state.items[state.active].id
     state.list.select(state.active)
     return true
   }
 
-  private accept(index?: number): boolean {
-    const view = this.sessions.view
+  private accept(key: 'Enter' | 'Tab' | 'click', index?: number): boolean {
     const state = this.current
-    if (!view || !state || view.compositionStarted) return false
+    if (!state || this.sessions.view?.compositionStarted || !this.valid(state)) return false
     const item = state.items[index ?? state.active]
     if (!item) return false
-    const { provider, context, panel } = state
-    const source = this.source(view)
-    if (!source || source.instanceId !== context.instanceId || source.docUri !== context.docUri ||
-      source.revision !== context.revision || view.state.selection.main.head !== context.head) {
-      panel.close()
+    if (state.pending) return true
+    const handler = state.provider.registration.onAccept
+    if (!handler) return this.perform(state, { kind: 'insert', text: item.insertText, cursorOffset: item.cursorOffset })
+    const intent = new AbortController()
+    state.pending = intent
+    const accept = (action: AddonSuggestionAction) => {
+      if (state.pending !== intent || !this.valid(state)) return false
+      this.cancelAccept(state)
+      return this.perform(state, action)
+    }
+    try {
+      const action = handler({ key, item: { ...item }, stage: state.stage, context: { ...state.context }, signal: intent.signal })
+      if (!('then' in action)) return accept(action)
+      void action.then(accept, error => {
+        if (state.pending === intent) this.fault(state, error)
+      })
+      return true
+    } catch (error) {
+      this.fault(state, error)
       return false
     }
-    const head = context.from + (item.cursorOffset ?? item.insertText.length)
-    panel.close()
-    void provider.apply(source.instanceId, {
-      revision: source.revision,
-      changes: [{ offset: context.from, length: context.to - context.from, text: item.insertText }],
-      selection: { anchor: head, head },
-    }).then(result => {
-      if (!result.ok && result.reason !== 'view-disposed' && this.sessions.view === view) this.deps.onEditFailed()
-    })
+  }
+
+  /** 所有明确动作共用该入口，不模拟输入，也不把命令转给别的实例。 */
+  private perform(state: SuggestionState, action: AddonSuggestionAction): boolean {
+    if (!this.valid(state)) return false
+    const { provider, context, panel } = state
+    switch (action.kind) {
+      case 'close':
+        panel.close()
+        return true
+      case 'refresh':
+        this.query(provider, context, state.stage)
+        return true
+      case 'stage':
+        if (!action.stage || typeof action.stage !== 'string' ||
+          (action.query !== undefined && typeof action.query !== 'string')) return false
+        this.query(provider, { ...context, query: action.query ?? '' }, action.stage)
+        return true
+      case 'command':
+        if (!provider.command(context.instanceId, action.id)) return false
+        panel.close()
+        return true
+      case 'insert':
+        return this.insert(state, action)
+      default:
+        return false
+    }
+  }
+
+  private insert(state: SuggestionState, action: Extract<AddonSuggestionAction, { kind: 'insert' }>): boolean {
+    const view = this.sessions.view
+    const { provider, context, panel } = state
+    if (!view || typeof action.text !== 'string' || action.text.includes('\r')) return false
+    const offset = action.cursorOffset ?? action.text.length
+    if (!Number.isInteger(offset) || offset < 0 || offset > action.text.length) return false
+    const head = context.from + offset
+    if (!action.keepOpen) panel.close()
+    let continuation: SuggestionState | null = null
+    // apply 在当前实例同步派发，Promise 只等待宿主回执；期间不把 SDK 写回识别为新触发。
+    this.writing = true
+    try {
+      void provider.apply(context.instanceId, {
+        revision: context.revision,
+        changes: [{ offset: context.from, length: context.to - context.from, text: action.text }],
+        selection: { anchor: head, head },
+      }).then(result => {
+        if (!result.ok && result.reason !== 'view-disposed' && this.sessions.view === view) {
+          if (continuation && this.current === continuation) panel.close()
+          this.deps.onEditFailed()
+        }
+      })
+    } finally {
+      this.writing = false
+    }
+    if (action.keepOpen && this.current === state) {
+      const source = this.source(view)
+      if (!source || source.instanceId !== context.instanceId || source.docUri !== context.docUri ||
+        source.revision !== context.revision + 1 || view.state.selection.main.head !== head) {
+        panel.close()
+      } else {
+        this.query(provider, { ...context, ...source, head, from: head, to: head, query: '' }, state.stage)
+        continuation = this.current
+      }
+    }
     return true
   }
 }

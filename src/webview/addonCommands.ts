@@ -199,6 +199,17 @@ export class AddonCommandsRuntime {
     disposeMenu()
   }
 
+  /** 联想只能执行本代次的自有命令，目标锁定发起联想的可写 Live 句柄。 */
+  executeSuggestion(addonId: string, generation: number, id: string, target: AddonViewHandle): boolean {
+    if (addonLocalIdProblem(id) || target.info.mode !== 'live' || !target.info.editable) return false
+    const entry = this.commands.get(namespacedAddonId(addonId, id))
+    if (!entry || entry.addonId !== addonId || entry.generation !== generation || entry.report.mode === 'reading') {
+      return false
+    }
+    this.invoke(entry, target)
+    return true
+  }
+
   /** 执行命令回调（快捷键本地分支、宿主回发与菜单点击三入口共用；回调
    *  携带命令激活时刻的活动视图句柄（#427——无活动视图为 null）；返回
    *  执行结局） */
@@ -207,11 +218,17 @@ export class AddonCommandsRuntime {
     if (!entry) {
       return 'unknown'
     }
+    this.invoke(entry)
+    return 'executed'
+  }
+
+  private invoke(entry: CommandEntry, source?: AddonViewHandle): void {
+    const commandId = entry.report.commandId
     try {
       // target 解析入 try：活动句柄构造链将来演化若抛错，走同一 catch
       // 归因留痕（不静默当 null 执行——错误目标比不执行更危险；键路由/
       // 宿主回发仍不断链）
-      const target = this.activeTargetFn?.(entry.addonId) ?? null
+      const target = source ?? this.activeTargetFn?.(entry.addonId) ?? null
       entry.handler(target)
     } catch (err) {
       // 回调异常不外溢（键路由/宿主回发不因组件代码抛错断链）
@@ -220,7 +237,6 @@ export class AddonCommandsRuntime {
       // 命令 ID + 原因）——宿主 faultRecord 后经指令对账整组件回收
       this.env.reportFault?.(entry.addonId, 'command-handler', `${commandId}: ${String(err)}`)
     }
-    return 'executed'
   }
 
   /** 命令在场判定（执行前模式校验等消费） */

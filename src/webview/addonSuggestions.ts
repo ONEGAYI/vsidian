@@ -9,6 +9,7 @@ interface SuggestionOwner {
   addonId: string
   generation: number
   apply(instanceId: string, request: AddonApplyEditsRequest): Promise<AddonApplyEditsResult>
+  command(instanceId: string, id: string): boolean
   reportFault(detail: string): void
 }
 
@@ -25,6 +26,8 @@ export class AddonSuggestionRegistry {
   register(owner: SuggestionOwner, spec: AddonSuggestionRegistration): AddonSuggestionRegisterResult {
     if (!spec || !isUsableLocalId(spec.id) || !isUsableLocalId(spec.purpose) ||
       !isUsableBehaviorName(spec.name) || typeof spec.query !== 'function' ||
+      (spec.onAccept !== undefined && typeof spec.onAccept !== 'function') ||
+      (spec.onKey !== undefined && typeof spec.onKey !== 'function') ||
       typeof spec.trigger !== 'string' || !spec.trigger || /\s/.test(spec.trigger)) {
       return { ok: false, reason: 'invalid-registration' }
     }

@@ -5,7 +5,7 @@ import { AddonSuggestionRegistry, snapshotSuggestionItems } from '../../src/webv
 import { matchSuggestion } from '../../src/webview/suggestionTrigger'
 
 const spec = { id: 'emoji', purpose: 'emoji', name: { en: 'Emoji' }, trigger: ':', query: () => [] }
-const owner = { addonId: 'example.emoji', generation: 1, apply: vi.fn(), reportFault: vi.fn() }
+const owner = { addonId: 'example.emoji', generation: 1, apply: vi.fn(), command: vi.fn(), reportFault: vi.fn() }
 
 describe('公开输入联想', () => {
   it('同一组件的局部 ID 唯一；换代和迟到释放不影响新的注册或其他组件', () => {

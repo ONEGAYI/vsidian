@@ -48,11 +48,16 @@ export class SuggestionList {
     }, { signal })
   }
 
-  render(items: readonly AddonSuggestionItem[], anchor: number, active: number): void {
+  render(items: readonly AddonSuggestionItem[], anchor: number, active: number,
+    status: 'ready' | 'partial' | 'loading' | 'failed' = 'ready'): void {
     this.anchor = anchor
     this.rows = items.map(itemRow)
     const list = document.createDocumentFragment()
-    if (!items.length) list.append(span('status', t('suggestions.empty')))
+    if (status !== 'ready' || !items.length) {
+      const row = span('status', t(status === 'ready' ? 'suggestions.empty' : `suggestions.${status}`))
+      row.setAttribute('role', 'status')
+      list.append(row)
+    }
     let group: string | undefined
     items.forEach((item, index) => {
       if (item.group && item.group !== group) list.append(span('group', item.group))

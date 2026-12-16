@@ -61,6 +61,9 @@ export const zhCn: Record<MessageKey, string> = {
   // ---- wikilinkSuggest.（双链文件联想候选，#376 T01）----
   'wikilinkSuggest.list.ariaLabel': '双链联想候选',
   'suggestions.empty': '没有匹配项',
+  'suggestions.loading': '正在加载候选…',
+  'suggestions.partial': '正在加载更多候选…',
+  'suggestions.failed': '候选加载失败。',
   'suggestions.editFailed': '无法插入候选，请检查当前文档后重试。',
   'wikilinkSuggest.status.loading': '正在搜索文件…',
   'wikilinkSuggest.status.empty': '没有匹配的文件',
