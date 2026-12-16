@@ -15,7 +15,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildSimTree, buildUndecidedTree } from './candidateFixture.mjs'
+import { buildPrePromotionReleaseTree, buildSimTree, buildUndecidedTree } from './candidateFixture.mjs'
 import { inspectAddonApiLifecycle } from '../../scripts/addonApiLifecycle.mjs'
 import { runAddonApiLifecycleCheck } from '../../scripts/checkAddonApiLifecycle.mjs'
 
@@ -996,9 +996,10 @@ test('实验复核：D+13 提醒，D+14 和 D+15 阻止补丁发行；日常门�
   t.after(() => rmSync(sim, { recursive: true, force: true }))
   const candidateVersion = '1.0.1'
   const reportPath = path.join(sim, 'report.json')
+  const gitAccess = { ...realGitAccess(REPO_ROOT), packageCommitsSince: () => [] }
   for (const [now, days] of [['2026-10-27', 1], ['2026-10-28', 0], ['2026-10-29', -1], ['2027-01-01', -65]]) {
     const report = await runAddonApiLifecycleCheck({
-      root: sim, gitAccess: realGitAccess(REPO_ROOT), now, candidateVersion, reportPath,
+      root: sim, gitAccess, now, candidateVersion, reportPath,
       baselinePath: path.join(sim, path.relative(REPO_ROOT, BASELINE_PATH)),
     })
     assert.equal(report.registrationOk, true, JSON.stringify(report.failures))
@@ -1244,7 +1245,7 @@ test('首发交付：发布时首发历史不可读就停止，不影响无时�
 })
 
 test('五项转正：候选须有实际稳定装配，未登记正式回执不得越过目标', async t => {
-  const root = buildSimTree()
+  const root = buildPrePromotionReleaseTree()
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const mod = await loadCandidateCatalog(root)
   const catalog = {
@@ -1305,7 +1306,7 @@ test('转正交付：无回执的目标版本不得预填正式日期', async t 
 })
 
 test('转正交付：五项同标签跨 UTC 日重试，实际回执只允许落账一次，补丁可发', async t => {
-  const root = buildSimTree({
+  const root = buildPrePromotionReleaseTree({
     parent: path.join(REPO_ROOT, 'out/test'),
     extra: ['scripts/addonApiLifecycle.mjs', 'scripts/styleContractCheck.mjs'],
   })
