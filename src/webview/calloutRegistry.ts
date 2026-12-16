@@ -37,6 +37,11 @@ export function mountCalloutDefaults(snapshot: CalloutRegistrySnapshot): HTMLSty
 export class CalloutRegistry {
   private current = EMPTY_CALLOUT_REGISTRY
   private style?: HTMLStyleElement
+  private readonly updates = new EventTarget()
+
+  onChanged(signal: AbortSignal, update: () => void): void {
+    this.updates.addEventListener('change', update, { signal })
+  }
 
   get snapshot(): CalloutRegistrySnapshot { return this.current }
 
@@ -45,6 +50,7 @@ export class CalloutRegistry {
     this.style?.remove()
     this.style = mountCalloutDefaults(snapshot)
     this.current = snapshot
+    this.updates.dispatchEvent(new Event('change'))
     scheduleCalloutIconRefresh()
   }
 

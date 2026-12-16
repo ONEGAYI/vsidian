@@ -8,6 +8,8 @@
 // （common/format/sidebar/find/conflict/outline/outlineMenu/table/codeblock/
 // decor）；#95 补设置页框架、快捷键分页、设置项定义（setting.*）与宿主消息
 // （host.*）词条（键前缀分组见规格「字典架构」表）。
+import { calloutNamesZh } from './zh-cn'
+
 export const en = {
   'appearance.editorTheme': 'Editor theme',
   'appearance.editorTheme.hint': 'Applies to the document, sidebars, overlays, minimap, settings page, default Mermaid diagrams, and "Follow editor" PDF export. Follows the active VS Code light or dark polarity; enabled CSS snippets take higher precedence.',
@@ -1708,6 +1710,8 @@ export const en = {
   'contextMenu.calloutNamedType': '{id} ({name})',
   'contextMenu.calloutChooseSource': 'Choose type source…',
   /** 类型显示名（帮助页口径；规格 §3.2——经字典映射，不在 UI 硬编码） */
+  ...calloutNamesZh,
+  'suggestions.calloutCurrent': 'Current',
   'callout.type.note': 'Note',
   'callout.type.abstract': 'Abstract',
   'callout.type.info': 'Info',

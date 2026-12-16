@@ -7,6 +7,9 @@ import type { AddonSuggestionRegistration } from '../../src/shared/addonSuggesti
 import { AddonSuggestionRegistry, snapshotSuggestionItems } from '../../src/webview/addonSuggestions'
 import { AddonCommandsRuntime } from '../../src/webview/addonCommands'
 import { matchSuggestion, suggestionSnapshot } from '../../src/webview/suggestionTrigger'
+import { calloutSuggestions } from '../../src/webview/calloutSuggestions'
+import { CalloutRegistry } from '../../src/webview/calloutRegistry'
+import { installHostLocale } from '../../src/shared/locales'
 
 const spec = { id: 'emoji', purpose: 'emoji', name: { en: 'Emoji' }, trigger: ':', query: () => [] }
 const owner = { addonId: 'example.emoji', generation: 1, apply: vi.fn(), command: vi.fn(), reportFault: vi.fn() }
@@ -16,6 +19,66 @@ function at(text: string) {
   return EditorState.create({ doc: text.replace('¦', ''), selection: { anchor: text.indexOf('¦') },
     extensions: [liveDecorationsField, mathBlocksField] })
 }
+
+describe('#875 内置 Callout 输入联想', () => {
+  function setup() {
+    installHostLocale('en') // 中文搜索不随界面语言消失
+    const types = new CalloutRegistry()
+    const registry = new AddonSuggestionRegistry()
+    const applyEdits = vi.fn()
+    const dispose = calloutSuggestions(registry, types, { applyEdits })
+    const [provider] = registry.providers()
+    expect(provider.key).toBe('@builtin#callout')
+    const context = (text: string, cause: 'enter' | 'input' | 'invoke' | 'commit' | 'delete' = 'input') =>
+      matchSuggestion(suggestionSnapshot(at(text), source, cause), provider.registration)
+    const query = (ctx: ReturnType<typeof context>) => {
+      const controller = new AbortController()
+      const publish = vi.fn()
+      const result = provider.registration.query(ctx!, { stage: 'main', signal: controller.signal, publish })
+      return { items: snapshotSuggestionItems(result as import('../../src/shared/addonSuggestions').AddonSuggestionItem[]),
+        publish, abort: () => controller.abort() }
+    }
+    return { context, query, types, dispose, registry }
+  }
+
+  it('只从输入槽取数，不接受正文、转义与代码；已有类型移动不触发，主动唤起标记别名', () => {
+    const { context, query, dispose, registry } = setup()
+    for (const text of ['> x\n> [!¦]', '> x\n>\n> [!¦]', '> \\[!¦]', '> [!tip] [!¦]', '    > [!¦]',
+      '~~~\n> [!¦]\n~~~', '`> [!¦]`', '> [!tip] 标题\n> [!¦]']) expect(context(text)).toBeNull()
+    expect(context('> [!war¦ning]', 'enter')).toBeNull()
+    const empty = context('- > > [!¦]', 'enter')
+    expect(empty).toMatchObject({ query: '', from: 8, to: 8 })
+    expect(query(empty).items).toHaveLength(13)
+    const manual = query(context('> [!cau¦tion]- 标题', 'invoke')).items
+    expect(manual).toHaveLength(13)
+    expect(manual.filter(item => item.badge).map(item => item.id)).toEqual(['warning'])
+    dispose()
+    expect([...registry.providers()]).toEqual([])
+  })
+
+  it('规范标识、中文、别名过滤同一项；闭合时不替换右括号，未闭合才补齐', () => {
+    const { context, query } = setup()
+    for (const text of ['> [!警¦]', '> [!CAU¦]', '- > > [!war¦ning]- 标题\n  > > 正文']) {
+      const warning = query(context(text, 'commit')).items
+      expect(warning).toMatchObject([{ label: 'warning', subtitle: '警告', insertText: 'warning' }])
+    }
+    expect(query(context('> [!¦')).items[0].insertText).toBe('note]')
+    expect(query(context('> [!myCustom¦]', 'delete')).items).toEqual([])
+  })
+
+  it('来源更新重发当前查询，卸载后既不复活也不再发布', () => {
+    const { context, query, types } = setup()
+    const { publish, abort } = query(context('> [!RE¦]'))
+    const row = { id: 'review', aliases: ['rv'], addonId: 'a', color: '#eff', icon: 'lucide-check' }
+    types.apply({ version: 1, sources: [row], selected: { review: 'a' } })
+    expect(publish.mock.calls[0][0][0]).toMatchObject({ id: 'review', label: 'review', insertText: 'review' })
+    expect(publish.mock.calls[0][0][0].subtitle).toBeUndefined()
+    abort()
+    types.apply({ version: 2, sources: [], selected: {} })
+    expect(publish).toHaveBeenCalledTimes(1)
+    types.dispose()
+  })
+})
 
 describe('公开输入联想', () => {
   it('预览只绑定自身有效代次的已登记联想；单独释放不删除原联想，旧句柄不影响重绑', () => {

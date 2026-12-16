@@ -203,7 +203,8 @@ export class SuggestionController {
     const retained = state.manualId ? items.findIndex(item => item.id === state.manualId) : -1
     if (retained < 0 && status !== 'loading') state.manualId = undefined
     state.active = retained >= 0 ? retained : state.context.query && items.length ? 0 : -1
-    state.list.render(items, state.context.from, state.active, status)
+    state.list.render(items, state.context.from, state.active, status,
+      state.provider.decorateList?.bind(state.provider, this.sessions.view!))
     this.previewActive(state)
   }
 

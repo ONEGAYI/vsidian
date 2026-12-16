@@ -302,6 +302,7 @@ aside（合并模式侧区）
 | 脚注编号、预览和联想 | 双视图编号为 4px 圆角小上标，取正文链接色和同色浅底。回链逐次可聚焦。脚注预览复用 6px 提示卡与 `data-tooltip`，保留行内排版，不装载媒体；输入候选复用联想浮层档（6px、widget 阴影、9500），不夺编辑焦点。 | [脚注](../features.md#脚注) |
 | 双链联想浮层 | 圆角 6px、widget-shadow、widget 变量族、z-index 9500（编辑中瞬态层） | [wikilink-completion.md](wikilink-completion.md) |
 | 标准输入联想列表 | 联想浮层档（6px、widget 阴影、9500），列表内滚动；候选行 4px 圆角，图标、主副标题和徽章分列，命中段加粗并加下划线。高亮取列表焦点色并同步 `aria-selected`，分组和状态行不参与选择。 | [input-suggestions.md](input-suggestions.md) §5；浏览器 `addonSuggestions` 与宿主 `paint.suggestions` |
+| Callout 类型联想 | 标准列表内使用 30px、6px 圆角的同色浅底图标槽，图标按正文取样。规范标识在上，中文名在下，无中文名则不留空行。主动唤起时「当前」项滚入视野，`aria-current` 不代替键盘高亮。 | [input-suggestions.md](input-suggestions.md) §7.2；浏览器 `calloutSuggestions` |
 | 联想查询状态 | 同一列表顶部以弱化文字显示加载、部分就绪、无结果或读取失败状态；`role=status` 不作选项。部分就绪时其下的真实选项可选择，刷新按身份保留用户高亮。 | [input-suggestions.md](input-suggestions.md) §5.1；浏览器 `suggestionStages` |
 | 联想组合控件 | 沿用联想浮层档位。独立搜索、单选筛选标签在上，候选区独立滚动，预览、操作和底部按键提示按需放在下方；窄窗随视口收缩。焦点环使用 `--vscode-focusBorder`，选中标签和主按钮使用按钮主题色。 | [input-suggestions.md](input-suggestions.md) §5.2；浏览器 `addonSuggestionControls`、宿主 `paint.suggestions.searchFocused` |
 | 联想正文临时预览 | 字段后显示单行装饰，保留输入与光标。文字用编辑器虚影文字色，回退说明色，以 ↵ 标出换行，超长省略；Callout 类型沿用正文图标与类型色，底色 10%，圆角沿用徽章 4px 档。不增加浮层或焦点。 | [input-suggestions.md](input-suggestions.md) §5.3；浏览器 `addonSuggestions` 与宿主 `paint.suggestions.preview` |

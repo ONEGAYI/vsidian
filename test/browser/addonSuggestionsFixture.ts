@@ -7,6 +7,8 @@ Object.assign(window, {
   suggestionEdits: () => hostMessages.filter(m => (m as { kind?: string }).kind === 'edit.request').length,
   switchMode: (mode: 'live' | 'reading') => controller.handleHostMessage({ kind: 'view.mode.set', mode }),
   ...installSuggestionFixture(controller),
+  publishCallouts: (snapshot: import('../../src/shared/addonCallouts').CalloutRegistrySnapshot) =>
+    controller.handleHostMessage({ kind: 'addonCallouts.snapshot', snapshot }),
   suggestionBindings: (overrides: Record<string, string[]>) =>
     controller.handleHostMessage({ kind: 'keybindings.changed', overrides }),
   suggestionReadOnly: (on: boolean) => controller.reconfigureAddonExtensions(on ? [EditorState.readOnly.of(true)] : []),

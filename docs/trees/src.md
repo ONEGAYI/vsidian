@@ -296,6 +296,7 @@ vsidian/
         ├── calloutMenuPreview.ts         # Callout 类型菜单取色预览
         ├── calloutRegistry.ts            # Callout 动态类型默认外观
         ├── calloutSourceSettings.ts      # 同名 Callout 类型来源选择
+        ├── calloutSuggestions.ts         # Callout 类型联想
         ├── clipboardPaste.ts             # 多格式剪贴板快照与粘贴适配
         ├── codeCardState.ts              # 卡片共享状态中立模块
         ├── codeHighlight.ts              # 语法高亮引擎装配与缓存

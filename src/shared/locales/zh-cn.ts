@@ -4,6 +4,27 @@
 // #94/#95 起存量中文文案迁入本包（值即原硬编码字面量，保证呈现不变）。
 import type { MessageKey } from './en'
 
+// 规范标识始终以英文写入。中文名同时是可搜索数据，英文界面也应能用“警”找到 warning。
+const calloutTypes = {
+  'callout.type.note': '笔记',
+  'callout.type.abstract': '摘要',
+  'callout.type.info': '信息',
+  'callout.type.todo': '待办',
+  'callout.type.tip': '提示',
+  'callout.type.success': '成功',
+  'callout.type.question': '问题',
+  'callout.type.warning': '警告',
+  'callout.type.failure': '失败',
+  'callout.type.danger': '危险',
+  'callout.type.bug': '缺陷',
+  'callout.type.example': '示例',
+  'callout.type.quote': '引用',
+}
+type CalloutNameKey = keyof typeof calloutTypes extends `callout.type.${infer Id}` ? `callout.zh.${Id}` : never
+export const calloutNamesZh = Object.fromEntries(
+  Object.entries(calloutTypes).map(([key, name]) => [key.replace('callout.type.', 'callout.zh.'), name]),
+) as Record<CalloutNameKey, string>
+
 export const zhCn: Record<MessageKey, string> = {
   'appearance.editorTheme': '编辑器主题',
   'appearance.editorTheme.hint': '作用于编辑器正文、侧栏、浮窗、预览地图、设置页、默认 Mermaid 图表及「跟随编辑器」的 PDF 导出；随 VS Code 明暗自动切换，用户启用的 CSS 片段优先级更高。',
@@ -1649,19 +1670,9 @@ export const zhCn: Record<MessageKey, string> = {
   'contextMenu.calloutNamedType': '{name}（{id}）',
   'contextMenu.calloutChooseSource': '选择类型来源…',
   /** 类型显示名（帮助页口径；规格 §3.2——经字典映射，不在 UI 硬编码） */
-  'callout.type.note': '笔记',
-  'callout.type.abstract': '摘要',
-  'callout.type.info': '信息',
-  'callout.type.todo': '待办',
-  'callout.type.tip': '提示',
-  'callout.type.success': '成功',
-  'callout.type.question': '问题',
-  'callout.type.warning': '警告',
-  'callout.type.failure': '失败',
-  'callout.type.danger': '危险',
-  'callout.type.bug': '缺陷',
-  'callout.type.example': '示例',
-  'callout.type.quote': '引用',
+  ...calloutTypes,
+  ...calloutNamesZh,
+  'suggestions.calloutCurrent': '当前',
   /** 设置项：分词引擎（呈现归「中文分词」附加分页） */
   'setting.wordSegmentEngine.title': '分词引擎',
   'setting.wordSegmentEngine.description': '按词移动光标时切分连续中文的方式。英文和数字仍沿用内置规则。',

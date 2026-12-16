@@ -72,6 +72,7 @@ import { mathBlocksField } from './liveMath'
 import { planRichPaste, prepareRichPaste, richPasteDistributionMatches } from './richPastePlan'
 import type { AddonPasteRule } from '../shared/addonPasteRules'
 import { CalloutRegistry } from './calloutRegistry'
+import { calloutSuggestions } from './calloutSuggestions'
 import { calloutSourceId, effectiveCalloutTypes, type EffectiveCalloutType } from '../shared/addonCallouts'
 import type { ClipboardSnapshot } from './clipboardPaste'
 import { PASTE_PRESERVE_FORMATTING_KEY, PASTE_EMPHASIS_BOUNDARY_KEY, PASTE_ASK_BEFORE_KEY, PASTE_SPLIT_UNDO_KEY, APPEARANCE_EDITOR_THEME_KEY } from '../shared/settings'
@@ -1052,6 +1053,7 @@ export class WebviewSyncController {
   private addonPasteRules: readonly AddonPasteRule[] = []
   private addonPasteRulesVersion = -1
   private readonly calloutRegistry = new CalloutRegistry()
+  private disposeCalloutSuggestions?: () => void
   private pastePreferenceReqId = 0
   /** #438 右键导出直发的 reqId 序列（与弹窗工具条导出各自的计数独立，
    *  宿主只按面板会话关联应答——两序列不要求全局唯一） */
@@ -2393,6 +2395,7 @@ export class WebviewSyncController {
 
   dispose(): void {
     this.hibernateProbe = undefined
+    this.disposeCalloutSuggestions?.()
     this.calloutRegistry.dispose()
     this.toast?.dispose()
     this.richPasteDialog?.dispose()
@@ -2604,6 +2607,8 @@ export class WebviewSyncController {
    *  init 注册——targetDocUri 就绪是注册前提） */
   attachAddonViews(registry: import('./addonViews').AddonViewRegistry): void {
     this.addonViews = registry
+    this.disposeCalloutSuggestions?.()
+    this.disposeCalloutSuggestions = calloutSuggestions(this.addonSuggestions, this.calloutRegistry, registry)
     if (this.live && this.docUri) {
       this.registerMainAddonView()
     }
