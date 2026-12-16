@@ -1482,6 +1482,19 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
+  it('接受在途时销毁：只取消原请求一次，移除浮层并拒收迟到结果', () => {
+    const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
+    openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID])
+    press(view, 'Enter')
+    press(view, 'Enter')
+    controller.dispose()
+    expect(accepts(sent)).toHaveLength(1)
+    expect(cancels(sent).map(m => m.reqId)).toEqual([lastAccept(sent)!.reqId])
+    respondAccept(controller, sent, { ok: true, blockId: 'late', alias: '方案' })
+    expect(linkeds(sent)).toHaveLength(0)
+    expect(popupState().open).toBe(false)
+  })
+
   it('接受在途时 Esc：关闭候选并出站 cancel', () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     try {
@@ -1839,6 +1852,8 @@ describe('code-review 修复：webview 侧（F6 终态与去重 / F8 合笔光�
 describe('F3：无 ID 块接受前的未出站编辑核对（hasUnsentLocalEdits 桩）', () => {
   it('未出站编辑在场时 Enter 消费不出站 accept——推进 flush 并重发查询；落定后重按即接受', async () => {
     const { WikilinkSuggestController } = await import('../../src/webview/wikilinkSuggest')
+    const { SuggestionSession } = await import('../../src/webview/suggestionSession')
+    const suggestions = new SuggestionSession()
     const { liveDecorationsField } = await import('../../src/webview/liveDecorations')
     const { EditorView } = await import('@codemirror/view')
     const { EditorState } = await import('@codemirror/state')
@@ -1846,6 +1861,7 @@ describe('F3：无 ID 块接受前的未出站编辑核对（hasUnsentLocalEdits
     let unsent = true
     let flushes = 0
     const controller = new WikilinkSuggestController({
+      suggestions,
       send: (message) => sent.push(message),
       getSession: () => ({ sessionId: 'f3-session', docUri: 'file:///f3.md' }),
       isLiveActive: () => true,
@@ -1864,10 +1880,10 @@ describe('F3：无 ID 块接受前的未出站编辑核对（hasUnsentLocalEdits
         doc: '[[../资料/方案.md#^]]',
         // liveDecorationsField 在场（空数据）让 inCodeContext 不落入
         // 「无装饰=防御性视为代码上下文」分支（生产装配恒有该字段）
-        extensions: [controller.extension, liveDecorationsField],
+        extensions: [suggestions.extension, controller.extension, liveDecorationsField],
       }),
     })
-    controller.attach(view)
+    suggestions.attach(view)
     const blockItem: WikilinkBlockItem = {
       id: 'C:\vault\资料\方案.md#^4', blockId: '', snippet: '会议记录',
       line: 4, lineCount: 2, alias: '方案',
@@ -1917,7 +1933,7 @@ describe('F3：无 ID 块接受前的未出站编辑核对（hasUnsentLocalEdits
       expect(accept).toBeDefined()
       expect(accept.targetVersion).toBe(9)
     } finally {
-      controller.destroy()
+      suggestions.destroy()
       view.destroy()
       parent.remove()
     }
@@ -1945,6 +1961,42 @@ describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () =>
     window.dispatchEvent(new Event('resize'))
     return { controller, view, popup: popup! }
   }
+
+  it('刷新和重开只有一套定位监听；Esc、销毁后不再读坐标', () => {
+    const { controller, view, popup } = openFilePopup({ head: 520, anchor: 400 }, { w: 200, h: 100 })
+    const coords = vi.spyOn(view, 'coordsAtPos')
+    const resize = () => {
+      coords.mockClear()
+      window.dispatchEvent(new Event('resize'))
+      return coords.mock.calls.map(([pos]) => pos)
+    }
+    try {
+      press(view, 'ArrowDown')
+      expect(resize()).toEqual([2, 3]) // 一次定位：字段起点 + 光标
+      press(view, 'Escape')
+      expect(popup.isConnected).toBe(false)
+      expect(resize()).toEqual([])
+      typeAt(view, 3, '案')
+      expect(resize()).toEqual([2, 4])
+    } finally {
+      controller.dispose()
+    }
+    expect(resize()).toEqual([])
+    expect(popupState().open).toBe(false)
+  })
+
+  it('旧会话的失焦微任务不关闭重开的浮层', async () => {
+    const { controller, view } = openFilePopup({ head: 520, anchor: 400 }, { w: 200, h: 100 })
+    try {
+      view.contentDOM.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+      press(view, 'Escape')
+      typeAt(view, 3, '案')
+      await Promise.resolve()
+      expect(popupState().open).toBe(true)
+    } finally {
+      controller.dispose()
+    }
+  })
 
   it('水平锚点以光标居中：光标 520、宽 200 → left=420（字段起点 400 不参与水平锚定）', () => {
     const { controller, popup } = openFilePopup({ head: 520, anchor: 400 }, { w: 200, h: 100 })

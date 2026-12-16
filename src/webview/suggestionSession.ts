@@ -1,0 +1,141 @@
+// 每个 Live 实例（含引用内部 Live）仅持有一个联想浮层。领域控制器提供
+// 锚点和内容；切模式、暂停、失焦与 Esc 都经同一入口撤下面板和领域资源。
+import type { Extension } from '@codemirror/state'
+import { EditorView, keymap } from '@codemirror/view'
+
+/** 只在本次打开期间有效。面板自己的 DOM 监听也应绑定 signal。 */
+export interface SuggestionPanel {
+  readonly element: HTMLDivElement
+  readonly signal: AbortSignal
+  /** 更新内容后按字段起点定位，并让当前高亮项可见。 */
+  show(anchor: number, active?: Element | null): void
+  close(): void
+}
+
+export class SuggestionSession {
+  private editor: EditorView | null = null
+  private current: SuggestionPanel | null = null
+
+  get view(): EditorView | null {
+    return this.editor
+  }
+
+  get active(): boolean {
+    return this.current !== null
+  }
+
+  attach(view: EditorView): void {
+    this.editor = view
+  }
+
+  readonly extension: Extension = [
+    keymap.of([{
+      key: 'Escape',
+      run: (view) => {
+        if (!this.current || view.compositionStarted) return false
+        this.close()
+        return true
+      },
+    }]),
+    EditorView.domEventHandlers({
+      focusout: (event, view) => {
+        const panel = this.current
+        if (!panel) return false
+        // 嵌入编辑器虽在外层正文 DOM 内，却是另一个输入目标。
+        const stillHere = (target: Node | null) =>
+          target instanceof HTMLElement && view.contentDOM.contains(target) && EditorView.findFromDOM(target) === view
+        if (event.relatedTarget instanceof Node) {
+          if (!stillHere(event.relatedTarget)) panel.close()
+        } else {
+          // 焦点真正离开才关闭。无 relatedTarget 时延后核对，只关原来的浮层。
+          queueMicrotask(() => {
+            if (!stillHere(document.activeElement)) panel.close()
+          })
+        }
+        return false
+      },
+    }),
+  ]
+
+  open(onClose: () => void): SuggestionPanel | null {
+    const view = this.editor
+    if (!view) return null
+    this.close()
+    const element = document.createElement('div')
+    const events = new AbortController()
+    const { signal } = events
+    let anchor = view.state.selection.main.head
+    const reposition = () => placePopup(element, view, anchor)
+    const panel: SuggestionPanel = {
+      element,
+      signal,
+      show: (pos, active) => {
+        if (signal.aborted) return
+        anchor = pos
+        reposition()
+        active?.scrollIntoView({ block: 'nearest' })
+      },
+      close: () => {
+        if (this.current !== panel) return
+        this.current = null
+        events.abort()
+        element.remove()
+        onClose()
+      },
+    }
+    this.current = panel
+    document.body.appendChild(element)
+    // 固定定位：编辑器本身和外层滚动都会移动字段，候选列表内部滚动则不参与。
+    document.addEventListener('scroll', (event) => {
+      if (event.target instanceof Node && event.target.contains(view.scrollDOM)) reposition()
+    }, { capture: true, passive: true, signal })
+    window.addEventListener('resize', reposition, { signal })
+    return panel
+  }
+
+  close(): void {
+    this.current?.close()
+  }
+
+  destroy(): void {
+    this.editor = null
+    this.close()
+  }
+}
+
+function placePopup(popup: HTMLElement, view: EditorView, anchorPos: number): void {
+  let coords: { left: number; top: number; bottom: number } | null = null
+  try {
+    coords = view.coordsAtPos(anchorPos)
+  } catch {
+    coords = null // 字段越出视口（滚动中）：隐藏，滚动停止后经 scroll 事件复位
+  }
+  if (!coords || coords.top < 0 || coords.top > window.innerHeight) {
+    popup.style.display = 'none'
+    return
+  }
+  popup.style.visibility = 'hidden'
+  popup.style.display = 'flex'
+  const height = popup.offsetHeight
+  const width = popup.offsetWidth
+  let top = coords.bottom + 4
+  if (top + height > window.innerHeight - 8) {
+    top = Math.max(8, coords.top - height - 4)
+  }
+  // 水平锚点 = 光标（用户输入处）且浮层居中对齐（验收反馈 2026-10-06，
+  // 原左对齐字段起点）；光标坐标不可得（组合/滚动边缘）回退字段起点。
+  // 垂直仍以字段行坐标为准（光标与字段同行）
+  let anchorLeft = coords.left
+  try {
+    const caret = view.coordsAtPos(view.state.selection.main.head)
+    if (caret) {
+      anchorLeft = caret.left
+    }
+  } catch {
+    // 光标越视口：回退字段起点
+  }
+  const left = Math.min(Math.max(8, anchorLeft - width / 2), Math.max(8, window.innerWidth - width - 8))
+  popup.style.left = `${Math.round(left)}px`
+  popup.style.top = `${Math.round(top)}px`
+  popup.style.visibility = 'visible'
+}

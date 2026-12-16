@@ -104,6 +104,7 @@ import { createImagePaste, imagePasteCanInsertAt } from './imagePaste'
 import { registerImagePopupSource, unregisterImagePopupSource, type ImagePopupSource } from './imagePopup'
 import { setRendererFrame, rendererSources } from './rendererSources'
 import { closeFmPopoverForView, hasDirtyFmPopoverDraft, registerFmPopoverLifecycle, unregisterFmPopoverLifecycle } from './frontmatterPopover'
+import { SuggestionSession } from './suggestionSession'
 import { createWikilinkSuggest, type WikilinkSuggestController } from './wikilinkSuggest'
 
 /** 外部同步事务标记：updateListener 见到它即跳过（不回发）。
@@ -683,6 +684,7 @@ export class LiveEditorInstance {
    *  filter 逆序——组件扩展靠后装配即不先于内置看到事务） */
   private readonly addonExtensionCompartment = new Compartment()
   private hostDarkApplied: boolean | undefined
+  private readonly suggestions = new SuggestionSession()
   /** #376 T01 双链联想会话（#381 T06 起主正文与内部 Live 实例都按
    *  deps.enableWikilinkSuggest 装配；关闭时为 null） */
   private readonly wikilinkSuggest: WikilinkSuggestController | null
@@ -822,6 +824,7 @@ export class LiveEditorInstance {
     this.hostDarkApplied = deps.initialDark
     this.wikilinkSuggest = deps.enableWikilinkSuggest === true
       ? createWikilinkSuggest({
+        suggestions: this.suggestions,
         send: (message) => {
           this.deps.send(message)
           if (message.kind === 'wikilink.block.accept' || message.kind === 'wikilink.block.cancel') {
@@ -862,7 +865,7 @@ export class LiveEditorInstance {
       onHibernateInputChanged: () => this.deps.onHibernateInputChanged?.(),
       isHibernateWriteBlocked: () => this.isHibernateWriteBlocked(),
     })
-    this.wikilinkSuggest?.attach(this.view)
+    this.suggestions.attach(this.view)
     // P2-11：图片弹窗实例上下文随实例注册（按 EditorView 反查——widget
     // 的 popup 按钮打开弹窗时捕获所属实例的资源身份，不读主正文）
     if (deps.imagePopupSource && this.view) {
@@ -1036,7 +1039,7 @@ export class LiveEditorInstance {
     // T06（#355）实例销毁：全部在途 SDK 凭据以 view-disposed 终结（不泄漏
     // pending Promise；之后到达的 ack 无可结算对象）
     this.settleAllAddonPending('view-disposed')
-    this.wikilinkSuggest?.destroy()
+    this.suggestions.destroy()
     if (this.view) {
       closeFmPopoverForView(this.view)
       unregisterFmPopoverLifecycle(this.view)
@@ -1610,13 +1613,13 @@ export class LiveEditorInstance {
 
   /** 候选会话是否在场（#381 T06：嵌入 Esc 链的豁免判定——候选先关一次，
    *  下一次 Esc 才走引用关闭链路；未装配联想的实例恒 false） */
-  hasActiveWikilinkSuggest(): boolean {
-    return this.wikilinkSuggest !== null && this.wikilinkSuggest.hasActiveSession()
+  hasActiveSuggestion(): boolean {
+    return this.suggestions.active
   }
 
   /** 显式关闭候选（模式切换等根时机；幂等） */
-  closeWikilinkSuggest(): void {
-    this.wikilinkSuggest?.close()
+  closeSuggestions(): void {
+    this.suggestions.close()
   }
 
   /** 链接激活意图上报（#10：执行归宿主）——正文链接（createLinkInteractions）
@@ -2058,7 +2061,7 @@ export class LiveEditorInstance {
     // T06（#355）在途 SDK 凭据以 suspended 终结（暂停后 ack 结果不再改变
     // 本地状态；宿主的拒绝 ack 到达时幂等不重复结算）
     this.settleAllAddonPending('suspended')
-    this.wikilinkSuggest?.close()
+    this.closeSuggestions()
     this.deps.onSuspendedChange?.(true)
     if (hasUnconfirmed) {
       this.reportConflictSnapshot()
@@ -3255,6 +3258,7 @@ export class LiveEditorInstance {
       // 越界/切格/缩进/列表延续链）。#381 T06 起主正文与嵌入实例统一装配；
       // 嵌入的 Esc 与本 keymap 的次序协调在 embedCard.embedEscapeKeymap
       //（Prec.high 先尝试——候选在场时豁免落穿到本组）
+      this.suggestions.extension,
       ...(this.wikilinkSuggest ? [this.wikilinkSuggest.extension] : []),
       // #125 围栏内两步 Tab 越界：必须置于 tableEditing **之前**——CM6
       // keymap 与 transactionFilter 的顺序语义相反：keymap 把全部绑定按
