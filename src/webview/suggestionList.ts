@@ -34,10 +34,12 @@ function itemRow(item: AddonSuggestionItem, index: number): HTMLElement {
 /** 标准列表只操作所属面板。选中项由会话给定，分组、状态等辅助行不参与索引。 */
 export class SuggestionList {
   private rows: HTMLElement[] = []
+  private releaseRows?: () => void
   private anchor = 0
 
   constructor(private readonly panel: SuggestionPanel, label: string, accept: (index: number) => void) {
     const { element, signal } = panel
+    signal.addEventListener('abort', () => this.releaseRows?.(), { once: true })
     element.className = 'vsidian-suggestion'
     element.setAttribute('role', 'listbox')
     element.setAttribute('aria-label', label)
@@ -49,7 +51,9 @@ export class SuggestionList {
   }
 
   render(items: readonly AddonSuggestionItem[], anchor: number, active: number,
-    status: 'ready' | 'partial' | 'loading' | 'failed' = 'ready'): void {
+    status: 'ready' | 'partial' | 'loading' | 'failed' = 'ready',
+    decorate?: (rows: readonly HTMLElement[], items: readonly AddonSuggestionItem[]) => () => void): void {
+    this.releaseRows?.()
     this.anchor = anchor
     this.rows = items.map(itemRow)
     const list = document.createDocumentFragment()
@@ -65,11 +69,13 @@ export class SuggestionList {
       list.append(this.rows[index])
     })
     this.panel.element.replaceChildren(list)
+    this.releaseRows = decorate?.(this.rows, items)
     this.select(active)
   }
 
   select(active: number): void {
     this.rows.forEach((row, i) => row.setAttribute('aria-selected', String(i === active)))
-    this.panel.show(this.anchor, this.rows[active])
+    // 当前值只作定位；没有键盘高亮时仍不消费 Enter / Tab。
+    this.panel.show(this.anchor, this.rows[active] ?? this.rows.find(row => row.getAttribute('aria-current') === 'true'))
   }
 }

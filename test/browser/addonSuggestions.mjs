@@ -6,6 +6,7 @@ import { build, artifactPath, chromium, startFixtureScriptServer } from './runti
 import { buildZhLocaleIsland } from './localeIsland.mjs'
 import { createSdkBridgePlugin } from '../fixtures/addon-v02/sdk/sdkBridge.mjs'
 import { checkStages } from './suggestionStages.mjs'
+import { checkCalloutSuggestions } from './calloutSuggestions.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const bundle = artifactPath(root, 'addonSuggestions/editor.js')
@@ -36,6 +37,8 @@ try {
   await page.setContent('<!doctype html><html><body>' + islandHtml + '<div id="app"></div></body></html>')
   await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
   await page.addScriptTag({ path: bundle })
+  await checkCalloutSuggestions({ page, panel, active, read, reset, messages: zhCnMessages,
+    preview: theme => artifactPath(root, 'addonSuggestions/callout-' + theme + '.jpg') })
   await reset()
   assert.deepEqual(await page.evaluate((url) => window.loadEmoji(url), addon.url), { ok: true, css: [] })
   await page.keyboard.type(':')
@@ -242,6 +245,15 @@ try {
   await ref.keyboard.press('ArrowDown')
   await ref.keyboard.press('Enter')
   await ref.waitForFunction(() => window.embedTargetModel().text === 'B\n😄 %saved\n$xα$')
+  const bDoc = 'B\n😄 %saved\n$xα$'
+  assert.equal(await ref.evaluate(pos => window.focusEmbedEditorAt(0, pos), bDoc.length), true)
+  await ref.keyboard.press('Enter')
+  await ref.keyboard.type('> [!cau')
+  assert.equal(await refPanel.locator('[aria-selected=true] .vsidian-suggestion-label').textContent(), 'warning')
+  const targetScope = await ref.locator('.vsidian-callout-menu-probe').getAttribute('data-vsidian-doc-scope')
+  assert.ok(targetScope && targetScope !== 'doc', '嵌入候选取目标笔记的正文样式')
+  await ref.keyboard.press('Enter')
+  await ref.waitForFunction(b => window.embedTargetModel().text === b + '\n> [!warning]', bDoc)
   assert.equal(await ref.evaluate(() => window.mainEditorText()), parent)
   assert.deepEqual(errors, [])
   console.log('[PASS] 嵌入 Live B 通用唤起和专用键只改 B，实际来源与 LF/UTF-16 坐标正确')

@@ -9,6 +9,9 @@ import type {
 } from '../shared/addonSuggestions'
 
 interface SuggestionOwner {
+  /** 仅平台持有；公开候选图标仍是纯文本。按列表帧释放正文外观探针。 */
+  decorateList?(view: import('@codemirror/view').EditorView, rows: readonly HTMLElement[],
+    items: readonly AddonSuggestionItem[]): () => void
   addonId: string
   generation: number
   commands?: AddonCommandsRuntime

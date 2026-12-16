@@ -826,6 +826,7 @@ interface ViewState {
   /** 绘制层探针（P0 回归）：正文可见性 / CM6 注入样式存活 / 行号禁选 / 明暗声明与光标实值 */
   paint?: {
     calloutAppearance?: PaintProbe['calloutAppearance']
+    suggestions?: PaintProbe['suggestions']
     minimap?: PaintProbe['minimap']
     workspaceFiles?: PaintProbe['workspaceFiles']
     textVisible: boolean
@@ -2814,6 +2815,34 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand(CMD.injectMessage, uri, { kind: 'history.request', op: 'undo' })
     await poll('更换类型一步撤销', () => doc.getText() === original ? true : undefined)
     await waitViewState(name, v => v.text === original)
+  }],
+
+  ['#875 Callout 联想：真实组件候选、类型字段替换与一次撤销', async () => {
+    const name = 'callout-suggestions.md'
+    const uri = wsUri(name).toString()
+    const post = (message: HostToWebview) => vscode.commands.executeCommand(CMD.postToPanel, uri, message)
+    const source = '> [!]- 审阅标题\n> 正文'
+    await vscode.workspace.fs.writeFile(wsUri(name), Buffer.from(source))
+    await vscode.commands.executeCommand('vsidian-test-fixture.addon-ok.stats')
+    await vscode.commands.executeCommand('onegayi.vsidian._test.addonSetEnabled',
+      { addonId: 'vsidian-test-fixture.addon-ok', enabled: true })
+    await openWithEditor(name)
+    await waitSessionReady(name)
+    const doc = await vscode.workspace.openTextDocument(wsUri(name))
+    await post({ kind: 'table.test.crossSelect', anchor: 4, head: 4 })
+    await waitViewState(name, v => v.selectionHead === 4)
+    await post({ kind: 'table.test.domType', text: 'revi' })
+    const typed = source.replace('!]', '!revi]')
+    await poll('组件类型查询写入宿主', () => doc.getText() === typed ? true : undefined)
+    await waitViewState(name, v => v.paint?.suggestions?.visible === true &&
+      v.paint.suggestions.activeLabel === 'review' && v.paint.suggestions.itemCount === 1)
+    await post({ kind: 'table.test.key', key: 'enter' })
+    const expected = source.replace('!]', '!review]')
+    await poll('只改类型', () => doc.getText() === expected ? true : undefined)
+    await waitViewState(name, v => v.text === expected && v.selectionHead === 11 && !v.paint?.suggestions)
+    await post({ kind: 'table.test.history', op: 'undo' })
+    await poll('一次撤销只回到查询', () => doc.getText() === typed ? true : undefined)
+    await waitViewState(name, v => v.text === typed && !v.paint?.suggestions)
   }],
 
   ['#867 引用 Callout：嵌入和悬停的 Live / 阅读实例热切换，重挂不改父文', async () => {

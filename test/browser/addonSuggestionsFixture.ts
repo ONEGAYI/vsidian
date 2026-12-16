@@ -5,6 +5,8 @@ import { controller, hostMessages } from './wikilinkSuggestFixture'
 
 Object.assign(window, {
   ...installSuggestionFixture(controller),
+  publishCallouts: (snapshot: import('../../src/shared/addonCallouts').CalloutRegistrySnapshot) =>
+    controller.handleHostMessage({ kind: 'addonCallouts.snapshot', snapshot }),
   suggestionBindings: (overrides: Record<string, string[]>) =>
     controller.handleHostMessage({ kind: 'keybindings.changed', overrides }),
   suggestionReadOnly: (on: boolean) => controller.reconfigureAddonExtensions(on ? [EditorState.readOnly.of(true)] : []),

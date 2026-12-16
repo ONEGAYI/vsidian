@@ -76,3 +76,43 @@
   background: var(--vscode-badge-background, color-mix(in srgb, currentColor 10%, transparent));
   color: var(--vscode-badge-foreground, inherit);
 }
+
+/* Callout 仅补充类型图标和文字层次，焦点、滚动与按键由标准联想列表负责。 */
+.vsidian-suggestion:where(:has(.vsidian-callout-choice)) {
+  width: min(226px, calc(100vw - 16px));
+  max-height: min(318px, calc(100vh - 16px));
+}
+.vsidian-suggestion-item:where(.vsidian-callout-choice) {
+  gap: 10px;
+  padding: 5px 9px;
+}
+.vsidian-callout-choice-tile {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.vsidian-callout-choice-tile > span,
+.vsidian-callout-choice-tile svg {
+  display: block;
+  width: 17px;
+  height: 17px;
+  -webkit-mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-size: contain;
+  mask-position: center;
+  mask-repeat: no-repeat;
+  mask-size: contain;
+}
+.vsidian-callout-choice .vsidian-suggestion-label {
+  font-weight: 600;
+  line-height: 18px;
+}
+.vsidian-callout-choice .vsidian-suggestion-subtitle {
+  font-size: 12px;
+  line-height: 16px;
+  opacity: .72;
+}
