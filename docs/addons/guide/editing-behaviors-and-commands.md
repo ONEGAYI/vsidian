@@ -146,6 +146,12 @@ const grid = sdk.experimental.suggestionLayout?.register('symbols', {
 
 **Experimental suggestion layouts**: Declare `suggestionLayout: "^1.0.0"` in the add-on’s experimental manifest. Register a suggestion first, then pass its local ID, a layout tree and optional stage-specific trees to `sdk.experimental.suggestionLayout.register`. Include each enabled control exactly once and either a list or a responsive grid. Disposing the layout preserves the standard picker. Standard controls alone require no experimental declaration.
 
+### 只换双链界面
+
+[双链阶段标签](../../../test/examples/input-behavior/src/wikilink.ts)直接消费稳定 SDK。它按阶段调用 `files`、`headings` 或 `blocks`，只给候选加徽章，保留原顺序、`id` 和 `wikilink` 对象。确认返回 `{ kind: 'wikilink' }`，不自行生成路径、别名或块 ID。安装输入行为样例后，在「设置 → 输入联想管理 → 双链」选「双链阶段标签」；关闭组件后，重新唤起会临时使用内置列表。
+
+**English**: [Link badges](../../../test/examples/input-behavior/src/wikilink.ts) changes only the presentation of file, heading and block suggestions. Keep each item’s ID and original `wikilink` object, then return `{ kind: 'wikilink' }` to let the editor validate and commit the selection. Select the provider in suggestion settings. Disabling it restores the built-in list until the provider is available again.
+
 ### 重排双链文件候选
 
 如果只是想把常用目录提前，不要自己拼接链接。在实际选用的双链实现中，直接返回 `files` 的结果：

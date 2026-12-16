@@ -1,3 +1,4 @@
+import { registerWikilinkBadges } from '../../../examples/input-behavior/src/wikilink'
 import { defineAddonPage } from 'vsidian-addon-sdk'
 import type { VsidianAddonPageSdk } from '../../../../src/shared/addonPage'
 import { registerEmoji, registerFormulaSymbols } from '../../../examples/input-behavior/src/emoji'
@@ -10,6 +11,7 @@ defineAddonPage('vsidian-test-fixture.emoji', (sdk: VsidianAddonPageSdk) => {
   const duplicate = registerEmoji(sdk)
   if (duplicate?.ok || duplicate?.reason !== 'duplicate-id') throw new Error('duplicate registration accepted')
   registerSymbols(sdk)
+  if (!registerWikilinkBadges(sdk)?.ok) throw new Error('missing wikilink badges')
   registerPreviewSample(sdk)
   sdk.experimental.suggestionPreview?.register('symbols', () => ({ kind: 'text' }))
   sdk.experimental.suggestionPreview?.register('emoji', ({ item }) => {
@@ -17,11 +19,11 @@ defineAddonPage('vsidian-test-fixture.emoji', (sdk: VsidianAddonPageSdk) => {
     return { kind: 'text' }
   })
   if (!registerFormulaSymbols(sdk)?.ok) throw new Error('formula shortcut rejected')
-  for (const id of ['alpha', 'beta', 'dedicated', 'wikilink']) {
+  for (const id of ['alpha', 'beta', 'dedicated']) {
     sdk.suggestions!.register({
       id, name: id, purpose: id,
       ...(id === 'dedicated' ? { on: [], shortcut: { id: 'onlyBeta', defaultBindings: ['ctrl+alt+u'] } } : {}),
-      trigger: id === 'wikilink' ? c => c.field?.kind === 'wikilink-file' : '&',
+      trigger: '&',
       query: c => [{ id, label: id + ':' + c.query, insertText: id }],
     })
   }

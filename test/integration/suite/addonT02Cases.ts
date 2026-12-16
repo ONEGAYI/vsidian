@@ -229,6 +229,51 @@ async function closeEditor(file: string): Promise<void> {
 }
 
 export const addonT02Cases: Array<[string, () => Promise<void>]> = [
+  ['附加组件 W04：只换双链列表，当前笔记补写块 ID 与引用一次撤销（#881）', async () => {
+    await ensureEnabled()
+    const file = 'wikilink-badges.md'
+    const uri = wsUri(file)
+    const source = 'badgeTarget\nsecond line\n\nsource:[[#^]]'
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(source))
+    await openEditorAndWaitLoad(file)
+    const doc = await vscode.workspace.openTextDocument(uri)
+    const post = (message: object) =>
+      vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri.toString(), message)
+    try {
+      await post({ kind: 'addon.suggestions.state', preferences: {
+        order: [], disabled: [], sources: [{ purpose: 'wikilink', key: ADDON_ID + '#wikilink' }],
+      } })
+      // 在已保存的本篇链接上通用唤起，不把正在同步的输入误当成稳定的目标版本。
+      await post({ kind: 'view.locate', offset: source.length - 2 })
+      await post({ kind: 'ui.command', op: 'suggestionsInvoke' })
+      const paint = async () => {
+        const state = await vscode.commands.executeCommand<{ paint?: {
+          suggestions?: { visible: boolean; activeLabel?: string; itemCount: number }; wikilinkSuggest?: unknown
+        } }>('onegayi.vsidian._test.requestViewState', uri.toString(), 0)
+        return state?.paint
+      }
+      await pollDiag('组件列表上屏，原紧凑列表不同时出现', async () => {
+        const state = await paint()
+        const list = state?.suggestions
+        return list?.visible && list.itemCount >= 1 && !list.activeLabel &&
+          !state?.wikilinkSuggest ? true : undefined
+      })
+      await post({ kind: 'table.test.key', key: 'down' })
+      await pollDiag('高亮真实目标段落', async () =>
+        (await paint())?.suggestions?.activeLabel?.includes('badgeTarget') ? true : undefined)
+      const version = doc.version
+      await post({ kind: 'table.test.key', key: 'enter' })
+      await pollDiag('同一笔写入链接与目标块 ID', () => {
+        const id = /\[\[#\^([a-z0-9]{6})\]\]$/.exec(doc.getText())?.[1]
+        return id && doc.getText().includes('\n\n^' + id + '\n') ? true : undefined
+      })
+      assert(doc.version === version + 1, '仅一次宿主修订')
+      await post({ kind: 'table.test.history', op: 'undo' })
+      await pollDiag('一步撤销，不遗留块 ID', () => doc.getText() === source && !doc.isDirty ? true : undefined)
+    } finally {
+      await closeEditor(file)
+    }
+  }],
   ['附加组件 E03：联想正文预览不进文档、保存、导出或撤销历史（#876）', async () => {
     await ensureEnabled()
     const file = 'suggestion-preview.md'

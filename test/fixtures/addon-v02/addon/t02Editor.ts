@@ -7,6 +7,7 @@
 // - 挂载即发 t02.echo（run scope 通道——回执由宿主夹具 handler 应答），
 //   结局经 t02.report 上报（宿主侧可数，断言不依赖 webview DOM 探针）；
 // - 文档变化经 t02.docState 上报（组件扩展确实看到生产视图事务流）。
+import { registerWikilinkBadges } from '../../../examples/input-behavior/src/wikilink'
 import { defineAddonPage } from 'vsidian-addon-sdk'
 import { registerSymbolGrid } from './symbolGrid'
 import type { Extension } from '@codemirror/state'
@@ -25,6 +26,7 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
   }
   const { StateField } = cm6.state
   const { ViewPlugin, Decoration, EditorView } = cm6.view
+  if (!registerWikilinkBadges(sdk)?.ok) throw new Error('missing wikilink badges')
   registerPreviewSample(sdk)
 
   // #792 真实命令回调只走公开 SDK；不依赖私有命令、设置面板状态或 DOM。

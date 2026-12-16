@@ -107,7 +107,7 @@ import { closeFmPopoverForView, hasDirtyFmPopoverDraft, registerFmPopoverLifecyc
 import { SuggestionSession } from './suggestionSession'
 import { t } from '../shared/i18n'
 import { SuggestionController } from './suggestionController'
-import { createWikilinkSuggest, type WikilinkSuggestController } from './wikilinkSuggest'
+import { WikilinkService } from './wikilinkSuggest'
 
 /** 外部同步事务标记：updateListener 见到它即跳过（不回发）。
  *  性能探针（#5）复用同一注解——探针编辑走渲染路径但不写回宿主。
@@ -689,9 +689,9 @@ export class LiveEditorInstance {
   private hostDarkApplied: boolean | undefined
   private readonly suggestions = new SuggestionSession()
   private readonly addonSuggestions?: SuggestionController
-  /** #376 T01 双链联想会话（#381 T06 起主正文与内部 Live 实例都按
+  /** #376 T01 双链领域服务（#381 T06 起主正文与内部 Live 实例都按
    *  deps.enableWikilinkSuggest 装配；关闭时为 null） */
-  private readonly wikilinkSuggest: WikilinkSuggestController | null
+  private readonly wikilinkSuggest: WikilinkService | null
   /** #161 图片粘贴：面板内自增 reqId 与在途集合（结果按 reqId 路由，
    *  陈旧/未知 reqId 的回包丢弃，防止重复插入）；总开关运行时读设置
    *  快照（handler 每次事件自取，无需 Compartment——未命中直接放行） */
@@ -826,22 +826,9 @@ export class LiveEditorInstance {
     this.conflictRevision = typeof deps.initialConflictRevision === 'number' && deps.initialConflictRevision >= 0
       ? Math.floor(deps.initialConflictRevision) : 0
     this.hostDarkApplied = deps.initialDark
-    if (deps.addonSuggestions) {
-      this.addonSuggestions = new SuggestionController(this.suggestions, deps.addonSuggestions, {
-        source: () => {
-          const instanceId = this.addonInstanceId()
-          if (!instanceId || !this.docUri || !this.deps.isLiveActive() || this.isHibernateWriteBlocked() ||
-            this.suspended || this.composing || this.blankComposition) return null
-          return { instanceId, docUri: this.docUri, version: this.baseVersion, revision: this.docRevision }
-        },
-        wikilink: () => this.wikilinkSuggest,
-        onEditFailed: () => this.deps.notifyToast?.(t('suggestions.editFailed'), 'warning'),
-      })
-    }
     this.wikilinkSuggest = deps.enableWikilinkSuggest === true
-      ? createWikilinkSuggest({
+      ? new WikilinkService({
         suggestions: this.suggestions,
-        mayOpen: () => this.addonSuggestions?.nativeFirst() ?? true,
         send: (message) => {
           this.deps.send(message)
           if (message.kind === 'wikilink.block.accept' || message.kind === 'wikilink.block.cancel') {
@@ -851,7 +838,6 @@ export class LiveEditorInstance {
         getSession: () => this.sessionId ? { sessionId: this.sessionId, docUri: this.docUri } : null,
         isLiveActive: () => this.deps.isLiveActive(),
         isSuspended: () => this.suspended || this.isHibernateWriteBlocked(),
-        isExternal: (tr) => tr.annotation(externalSync) === true || !!tr.annotation(addonEditOriginTag),
         isComposing: () => this.composing,
         // #379 T04 重复标题风险提示（根 toast 面经 deps 注入；缺省静默）
         showToast: (text, severity) => this.deps.notifyToast?.(text, severity),
@@ -861,6 +847,18 @@ export class LiveEditorInstance {
         scheduleFlush: () => this.requestFlushNow(),
       })
       : null
+    if (deps.addonSuggestions) {
+      this.addonSuggestions = new SuggestionController(this.suggestions, deps.addonSuggestions, {
+        source: () => {
+          const instanceId = this.addonInstanceId()
+          if (!instanceId || !this.docUri || !this.deps.isLiveActive() || this.isHibernateWriteBlocked() ||
+            this.suspended || this.composing || this.blankComposition) return null
+          return { instanceId, docUri: this.docUri, version: this.baseVersion, revision: this.docRevision }
+        },
+        wikilink: this.wikilinkSuggest,
+        onEditFailed: () => this.deps.notifyToast?.(t('suggestions.editFailed'), 'warning'),
+      })
+    }
     this.view = new EditorView({
       parent,
       state: EditorState.create({ doc: '', extensions: this.extensions(extraExtensions) }),
@@ -3131,8 +3129,12 @@ export class LiveEditorInstance {
     const captureCellNavigation = (event: KeyboardEvent) => {
       const target = event.target
       if (!event.isComposing && target instanceof Element && target.parentElement === this.view?.dom &&
-          target.classList.contains(TABLE_CELL_INPUT_CLASS) && (UNDO_SEGMENT_NAV_KEYS.has(event.key) || event.key === 'Tab')) {
-        this.markUndoSegmentBoundary()
+          target.classList.contains(TABLE_CELL_INPUT_CLASS)) {
+        if (UNDO_SEGMENT_NAV_KEYS.has(event.key) || event.key === 'Tab') this.markUndoSegmentBoundary()
+        if (!this.composing && !event.defaultPrevented && this.addonSuggestions?.cellKey(event)) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
       }
     }
     const captureCompositionStart = () => {
@@ -3295,7 +3297,6 @@ export class LiveEditorInstance {
       //（Prec.high 先尝试——候选在场时豁免落穿到本组）
       this.suggestions.extension,
       ...(this.addonSuggestions ? [this.addonSuggestions.keymap] : []),
-      ...(this.wikilinkSuggest ? [this.wikilinkSuggest.extension] : []),
       // #125 围栏内两步 Tab 越界：必须置于 tableEditing **之前**——CM6
       // keymap 与 transactionFilter 的顺序语义相反：keymap 把全部绑定按
       // 扩展数组顺序正序拼接后依序尝试（@codemirror/view buildKeymap/
@@ -3559,6 +3560,11 @@ export class LiveEditorInstance {
         const { transactions, view } = update
         if (pendingSuggestion && transactions.every(tr => tr.annotation(builtinEditOrigin))) return
         pendingSuggestion = null
+        if (!update.docChanged && this.addonSuggestions.moveWithinField(view)) return
+        if (this.composing && !transactions.some(tr => tr.annotation(externalSync))) {
+          this.addonSuggestions.composing()
+          return
+        }
         const user = !transactions.some(tr => tr.annotation(externalSync) || tr.annotation(addonEditOriginTag) ||
           tr.annotation(builtinEditOrigin) || tr.isUserEvent('input.type.compose'))
         if (user && update.docChanged && transactions.some(tr => tr.isUserEvent('input.type'))) {
@@ -3678,7 +3684,7 @@ export class LiveEditorInstance {
               if (cellCommit || (compose && !compose.net.empty && !compose.selectionTaken &&
                   compose.lastEditState.doc === view.state.doc)) afterInput(view, 'commit')
             }
-            this.wikilinkSuggest?.finishComposition(!!data)
+            if (!data) this.suggestions.close()
             // 普通正文取消组合时可能没有编辑或 flush；也要回报输入收尾。
             this.notifyInputSettle()
           })

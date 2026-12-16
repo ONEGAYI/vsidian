@@ -496,7 +496,7 @@ vsidian/
         ├── wikilinkAnchors.ts            # 双链锚点查询和候选校验
         ├── wikilinkFiles.ts              # 双链文件查询与候选凭据
         ├── wikilinkSuggest.css           # 联想候选浮层样式
-        ├── wikilinkSuggest.ts            # 双链联想候选会话（含转阶段）
+        ├── wikilinkSuggest.ts            # 双链领域服务与紧凑候选列表
         ├── wordMotion.ts                 # 词级移动命令与引擎配置
         ├── wordSegmentSettings.ts        # 设置页中文分词分页
         ├── workspaceFileIcons.ts         # 左栏文件类型图标匹配

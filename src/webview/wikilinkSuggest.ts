@@ -1,6 +1,6 @@
-// 双链文件联想会话（工单 #376 T01 + #378 T03 + #379 T04 + #380 T05 +
+// 双链领域服务与紧凑候选绘制（工单 #376 T01 + #378 T03 + #379 T04 + #380 T05 +
 // #381 T06）：新建闭合双链 `[[]]` / `![[]]`、既有双链目标区重编辑、#／^／|
-// 转阶段与输入仲裁——识别、查询、候选 UI、键盘与确认插入。
+// 转阶段和受控确认。输入仲裁、按键、高亮和生命周期归 SuggestionController。
 //
 // 职责与边界（规格 docs/specs/wikilink-completion.md「技术设计与实施边界」）：
 // - 识别是**新增局部逻辑**（shared/wikilinkField），只服务联想触发；完整
@@ -36,10 +36,8 @@
 // - 候选浮层锚定实际 EditorView 的目标位置（当前阶段字段起点），不夺
 //   正文焦点；行结构为 listbox/option 语义 + 键盘高亮类。
 //
-// 本模块随 LiveEditorInstance 装配（扩展数组置于 fenceEscape 之前——keymap
-// 正序尝试，候选确认优先于越界/切格/缩进；关闭时无键位残留）。
-import { EditorSelection, EditorState, type Extension, type Transaction } from '@codemirror/state'
-import { EditorView, keymap, type ViewUpdate } from '@codemirror/view'
+import { EditorSelection, EditorState } from '@codemirror/state'
+import { EditorView } from '@codemirror/view'
 import {
   findWikilinkTargetField,
   planWikilinkFieldEdit,
@@ -63,9 +61,34 @@ import { tableRegionField } from './tableRegionSelection'
 import { liveDecorationsField } from './liveDecorations'
 import { tableRowsAt } from './tableEditing'
 import type { TableRowInfo } from './tableStructure'
+import type { CompactList } from './suggestionList'
 import type { SuggestionPanel, SuggestionSession } from './suggestionSession'
 import { isEscapedAt, scanCodeSpans } from '../shared/tableCells'
+import type { AddonSuggestionRegistry } from './addonSuggestions'
 import './wikilinkSuggest.css'
+
+/** 与外部实现同一用途、同一查询及受控确认；区别只在紧凑列表的绘制。 */
+export function registerWikilinkSuggestions(registry: AddonSuggestionRegistry): () => void {
+  const result = registry.register({
+    addonId: '@builtin', generation: 0,
+    command: () => false,
+    // 只允许向双链服务提交候选，不使用通用文本替换。
+    apply: async () => ({ ok: false, reason: 'invalid-request' }),
+    reportFault: detail => console.warn('[vsidian] wikilink suggestion:', detail),
+  }, {
+    id: 'wikilink', purpose: 'wikilink', name: t('wikilinkSuggest.list.ariaLabel'),
+    trigger: context => context.field?.kind === 'wikilink-file' ||
+      context.field?.kind === 'wikilink-heading' || context.field?.kind === 'wikilink-block',
+    query(_context, { wikilink }) {
+      if (!wikilink) return []
+      if (wikilink.stage === 'file') return wikilink.files()
+      if (wikilink.stage === 'heading') return wikilink.headings()
+      return wikilink.blocks()
+    },
+  })
+  if (!result.ok) throw new Error('wikilink suggestion: ' + result.reason)
+  return result.dispose
+}
 
 /** 浮层类名（公开样式契约 chrome 域 wikilink-suggest 类目；单一事实源
  *  src/shared/styleContract.ts） */
@@ -82,19 +105,14 @@ export const WIKILINK_SUGGEST_CLASS_NAMES = {
 } as const
 
 /** 会话外部依赖（实例注入；不出站通道/会话身份不归本模块所有） */
-export interface WikilinkSuggestDeps {
+interface WikilinkSuggestDeps {
   suggestions: SuggestionSession
   send(message: WebviewToHost): void
   /** 实例目标会话（未 init 时 null——此时不出站查询） */
   getSession(): { sessionId: string; docUri: string } | null
   isLiveActive(): boolean
-  /** 用途仲裁仅约束新开；已有会话按当前来源继续。 */
-  mayOpen?(): boolean
   isSuspended(): boolean
   isComposing?(): boolean
-  /** 外部同步事务判定（externalSync 注解的实例侧投影）：外部正文变更
-   *  不自动重开候选（用户以外的正文变更，规格输入矩阵） */
-  isExternal(tr: Transaction): boolean
   /** 轻提示通道（#379 T04 重复标题风险提示；缺省静默跳过——无 toast 面
    *  的装配环境不阻塞确认） */
   showToast?(text: string, severity: 'neutral' | 'warning' | 'error'): void
@@ -107,16 +125,6 @@ export interface WikilinkSuggestDeps {
   hasUnsentLocalEdits?(): boolean
   /** 主动推进暂缓编辑出站（flush 定时提前；F3 与核对配套） */
   scheduleFlush?(): void
-}
-
-/** 同一浮层内可多次重查或转阶段；字段和出站身份只归双链控制器。 */
-interface WikilinkSession {
-  panel: SuggestionPanel
-  request: AbortController
-  origin: SuggestOrigin
-  query: string
-  generation: number
-  target: string
 }
 
 /** 最近一次接受的查询结果（真实状态面；阶段化——文件/标题/块） */
@@ -155,26 +163,17 @@ export function wikilinkFileResultFresh(popup: HTMLElement): boolean {
   return fileResultFreshByPopup.get(popup)?.() ?? false
 }
 
-export class WikilinkSuggestController {
-  private session: WikilinkSession | null = null
+export class WikilinkService {
   /** 出站请求序号（实例内单调；应答配对键） */
   private reqSeq = 0
   readonly files: WikilinkFiles
   private readonly anchors: WikilinkAnchors
-  private composingChange = false
-  private result: SuggestResult | null = null
-  /** 键盘高亮行（null = 无高亮；空查询初始即 null） */
-  private activeIndex: number | null = null
-  /** 键盘高亮的候选身份（id；更新帧按身份保留手动高亮，#378 T03） */
-  private activeId: string | null = null
-  /** 确认/转阶段 dispatch 期间抑制识别（会话内编辑不得重开会话） */
-  private confirming = false
+  /** 仅内置紧凑列表借此重绘补写状态；会话、查询和高亮由 SuggestionController 持有。 */
+  private compact?: { panel: SuggestionPanel; refresh(): void }
   /** 无 ID 块接受在途（#380 T05） */
   private pendingBlockAccept: PendingBlockAccept | null = null
-  private readonly deps: WikilinkSuggestDeps
 
-  constructor(deps: WikilinkSuggestDeps) {
-    this.deps = deps
+  constructor(private readonly deps: WikilinkSuggestDeps) {
     const transport: WikilinkQueryDeps = {
       current: () => deps.isLiveActive() && !deps.isSuspended() ? deps.getSession() : null,
       nextId: () => ++this.reqSeq,
@@ -188,22 +187,6 @@ export class WikilinkSuggestController {
     return this.deps.suggestions.view
   }
 
-  /** 双链专属键位和字段识别。Esc、失焦由实例的联想会话统一处理。 */
-  get extension(): Extension {
-    return [
-      keymap.of([
-        { key: 'ArrowUp', run: () => this.moveActive(-1) },
-        { key: 'ArrowDown', run: () => this.moveActive(1) },
-        { key: 'Enter', run: () => this.confirm() },
-        { key: 'Tab', run: () => this.confirm() },
-        { key: '#', run: () => this.phase('#') },
-        { key: '^', run: () => this.phase('^') },
-        { key: '|', run: () => this.phase('|') },
-      ]),
-      EditorView.updateListener.of((update) => this.onUpdate(update)),
-    ]
-  }
-
   /** 测试钩子：等本实例的高亮文件候选变新，再走真实 keymap 派发一次。 */
   testConfirmFile({ name, deadline, key = 'Enter' }: { name: string; deadline: number; key?: 'Enter' | '#' }): void {
     const view = this.view
@@ -211,9 +194,9 @@ export class WikilinkSuggestController {
     const classes = WIKILINK_SUGGEST_CLASS_NAMES
     const pressWhenFresh = () => {
       if (this.view !== view || !this.deps.isLiveActive() || Date.now() >= deadline) return
-      const popup = this.session?.panel.element
+      const popup = this.compact?.panel.element
       const activeName = popup?.querySelector(`.${classes.itemActive} .${classes.name}`)?.textContent
-      if (activeName === name && this.result?.stage === 'file' && this.files.fresh) {
+      if (activeName === name && this.files.fresh) {
         view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
         return
       }
@@ -267,7 +250,7 @@ export class WikilinkSuggestController {
       } else {
         this.deps.showToast?.(t('wikilinkSuggest.toast.blockAcceptFailed'), 'warning')
       }
-      this.render()
+      this.compact?.refresh()
       return
     }
     const blockId = message.blockId ?? ''
@@ -333,157 +316,20 @@ export class WikilinkSuggestController {
     }
   }
 
-  /** 高亮规则（文件/标题共用）：更新帧按身份找位（身份消失时空查询回无
-   *  高亮、非空查询取首项）；新查询首帧执行初始规则（空查询无高亮、非空
-   *  高亮首项） */
-  private applyHighlightRule(sameQueryUpdate: boolean, prevActiveId: string | null): void {
-    const result = this.result
-    if (result === null || result.status !== 'ready') {
-      this.activeIndex = null
-      this.activeId = null
-      return
-    }
-    if (sameQueryUpdate && prevActiveId !== null) {
-      const at = result.items.findIndex((item) => item.id === prevActiveId)
-      this.activeIndex = at >= 0 ? at
-        : this.session !== null && this.session.query !== '' && result.items.length > 0 ? 0 : null
-    } else {
-      this.activeIndex = this.session !== null && this.session.query !== '' && result.items.length > 0 ? 0 : null
-    }
-    this.activeId = this.activeIndex !== null ? result.items[this.activeIndex]!.id : null
-  }
-
   /** 确认补写会触发索引失效；在途意图仍以宿主版本核验和确认回包为准。 */
   handleInvalidate(): void {
     this.files.invalidate()
     if (!this.pendingBlockAccept) this.anchors.invalidate()
   }
 
-  private close(): void {
-    this.session?.panel.close()
-  }
-
-  /** 领域资源由持有者释放，统一覆盖实例销毁、面板关闭、失焦和模式切换。 */
-  private resetSession(): void {
-    if (this.session) fileResultFreshByPopup.delete(this.session.panel.element)
-    // 在途接受作废：宿主守卫撤回已补写标记（V01 场景 6 收尾语义）
-    this.cancelPendingBlockAccept('closed')
-    this.session?.request.abort()
-    this.session = null
-    this.result = null
-    this.activeIndex = null
-    this.activeId = null
-  }
-
   hasPendingBlockAccept(): boolean {
     return this.pendingBlockAccept !== null
   }
 
-  // ---- 事务观测 ----
-
-  private onUpdate(update: ViewUpdate): void {
-    if (this.confirming) {
-      return
-    }
-    if (update.docChanged) {
-      for (const tr of update.transactions) {
-        if (this.deps.isExternal(tr)) {
-          // 用户以外的正文变更：候选关闭，不自动重开（规格输入矩阵）
-          this.composingChange = false
-          this.close()
-          return
-        }
-      }
-      if (this.deps.isComposing?.()) {
-        // 保留面板，不查询中间文字；旧回包亦不得更新它。定稿后复核真实字段。
-        this.composingChange = true
-        this.session?.request.abort()
-        this.cancelPendingBlockAccept('session-rebuilt')
-        if (this.session && !this.caretInRecognizedTarget(update.state)) this.close()
-        return
-      }
-      this.composingChange = false
-      if (this.session || this.deps.mayOpen?.() !== false) this.openAtCaret()
-      return
-    }
-    if (this.session && update.selectionSet && !this.deps.isComposing?.()) {
-      // 纯光标移动不发起新查询；移出当前阶段的目标字段关闭候选
-      const head = update.state.selection.main.head
-      if (!this.caretInField(head)) {
-        this.close()
-      }
-    }
-  }
-
-  private caretInRecognizedTarget(state: EditorState): boolean {
-    return !!this.recognizeAt(state, state.selection.main.head)
-  }
-
-  finishComposition(committed: boolean): void {
-    if (!this.composingChange) return
-    this.composingChange = false
-    if (committed && this.view?.hasFocus && (this.session || this.deps.mayOpen?.() !== false)) this.openAtCaret()
-    else this.close()
-  }
-
-  /** 自动触发与显式重开共用局部识别，不对双链显示文字、代码或残缺围栏开面板。 */
-  openAtCaret(): boolean {
-    const view = this.view
-    if (!view || !this.editableNow(view.state) || this.deps.isComposing?.()) {
-      this.close()
-      return false
-    }
-    const { state } = view
-    const selection = state.selection
-    if (selection.ranges.length !== 1 || !selection.main.empty) {
-      this.close()
-      return false
-    }
-    const head = selection.main.head
-    const origin = this.recognizeAt(state, head)
-    if (!origin) {
-      this.close()
-      return false
-    }
-    if (!view.hasFocus && this.deps.suggestions.hasFocus) view.focus()
-    const query = state.sliceDoc(origin.stage === 'file' ? origin.innerFrom : origin.anchorFrom, head)
-    const target = origin.stage === 'file' ? '' : state.sliceDoc(origin.innerFrom, origin.fileTo)
-    const prev = this.session
-    if (prev && !prev.request.signal.aborted && sameOrigin(prev.origin, origin) &&
-      prev.query === query && prev.target === target) return true
-    // 会话重建（查询/字段身份变化）：在途的无 ID 块接受作废——宿主守卫
-    // 撤回已补写标记（用户已改变意图，旧结果不落正文）
-    this.cancelPendingBlockAccept('session-rebuilt')
-    const generation = prev ? prev.generation + 1 : 1
-    const panel = prev?.panel ?? this.openPanel()
-    if (!panel) return false
-    prev?.request.abort()
-    this.session = { panel, origin, query, generation, target, request: new AbortController() }
-    this.result = null
-    this.activeIndex = null
-    this.activeId = null
-    // 空目标（省略文件名）自 2026-10-14 起按当前文档出站（宿主
-    // sameDocFsPath 解析——本文件锚点 `[[#标题]]` / `[[#^块ID]]` 语义）
-    const session = this.session
-    const { signal } = session.request
-    const bound = this.bindField(origin, target, query, {
-      stage: origin.stage, signal,
-      publish: result => {
-        if (session !== this.session || signal.aborted) return
-        const frame = 'status' in result ? result : { status: 'ready', items: result }
-        const updating = this.result !== null
-        const items = 'items' in frame ? frame.items : []
-        this.result = origin.stage === 'file'
-          ? this.files.frame(items, frame.status === 'partial') : this.anchors.frame(origin.stage, items)
-        this.applyHighlightRule(updating, this.activeId)
-        this.render()
-      },
-    }, error => { throw error })
-    if (bound?.stage === 'file') bound.files()
-    else if (bound?.stage === 'heading') bound.headings()
-    else bound?.blocks()
-    this.render()
-    return true
+  /** 组合中只判断目标是否仍存在，不查询、不提交中间输入。 */
+  hasTarget(): boolean {
+    const state = this.view?.state
+    return !!state && !!this.recognizeAt(state, state.selection.main.head)
   }
 
   /** 组件入口不接受外部来源或路径。打开、出站、确认均重新读取本实例字段。 */
@@ -609,19 +455,6 @@ export class WikilinkSuggestController {
     }
   }
 
-  private caretInField(pos: number): boolean {
-    const origin = this.session?.origin
-    if (!origin) {
-      return false
-    }
-    // 快速判定：光标仍在当前阶段的目标字段区间内（识别边界已由开启时把关；
-    // 字段内纯光标移动不重识别、不重查询——移出即关闭，返回需输入/删除重开）
-    if (origin.stage === 'file') {
-      return pos >= origin.innerFrom && pos <= origin.fileTo
-    }
-    return pos >= origin.anchorFrom && pos <= origin.anchorTo
-  }
-
   private editableNow(state: EditorState): boolean {
     return this.deps.isLiveActive() && !this.deps.isSuspended() &&
       !state.readOnly && state.facet(EditorView.editable)
@@ -663,12 +496,12 @@ export class WikilinkSuggestController {
       line,
       targetVersion,
     })
-    this.render()
+    this.compact?.refresh()
     return true
   }
 
   /** 在途接受放弃（#380 T05）：宿主按撤回守卫尽力移除本次新增标记 */
-  private cancelPendingBlockAccept(reason: 'session-rebuilt' | 'closed' | 'stale-result' | 'mid-field'): void {
+  private cancelPendingBlockAccept(reason: 'closed' | 'stale-result' | 'mid-field'): void {
     const pending = this.pendingBlockAccept
     if (pending === null) {
       return
@@ -683,98 +516,37 @@ export class WikilinkSuggestController {
     void reason
   }
 
-  // ---- 会话键位（候选控件按键；未命中一律落穿） ----
-
-  private moveActive(delta: number): boolean {
-    if (!this.session || !this.view || this.view.compositionStarted) {
-      return false
-    }
-    if (this.pendingBlockAccept !== null) {
-      return true // 接受在途：方向键不移动高亮（等待宿主补写回包）
-    }
-    // F11：浮层可见的加载/真实状态/零命中态——方向键一律消费不落穿：
-    // 落穿会移动正文光标移出目标字段，会话随即销毁、在途查询结果被弃；
-    // 此时无 items 可移动，不动作（与「接受在途方向键吞掉」口径统一）
-    if (!this.result || this.result.status !== 'ready' || this.result.items.length === 0) {
-      return true
-    }
-    this.cancelIntent()
-    const count = this.result.items.length
-    const from = this.activeIndex
-    if (this.session.origin.stage === 'file' && delta > 0 && from === count - 1 &&
-      this.files.more(this.session.request.signal)) return true
-    this.activeIndex = from === null
-      ? (delta > 0 ? 0 : count - 1)
-      : Math.min(count - 1, Math.max(0, from + delta))
-    this.activeId = this.result.items[this.activeIndex]!.id
-    this.render()
-    return true
-  }
-
-  private confirm(): boolean {
-    return this.phase('confirm')
-  }
-
-  private phase(key: WikilinkPhaseKey): boolean {
-    const session = this.session
-    if (!session) return false
-    const field = this.fieldAtCaret()
-    if (!field) return false
-    if (!sameOrigin(session.origin, field)) {
-      this.close()
-      return false
-    }
-    const highlighted = () => this.activeIndex !== null ? this.result?.items[this.activeIndex] : undefined
-    return this.perform(session.request.signal, field.stage, key, highlighted(), () => this.close(),
-      () => this.openAtCaret(), highlighted)
-  }
-
-  /** 一笔事务应用编辑计划（confirming 抑制会话内编辑重开） */
+  /** 一笔事务应用计划；无用户输入标记，不二次触发联想。 */
   private dispatchPlan(
     view: EditorView,
     changes: ReadonlyArray<{ from: number; to: number; insert: string }>,
     cursorTo: number,
   ): void {
-    this.confirming = true
-    try {
-      view.dispatch({
-        changes: changes.map((change) => ({ ...change })),
-        selection: EditorSelection.cursor(cursorTo),
-        scrollIntoView: true,
-      })
-    } finally {
-      this.confirming = false
-    }
+    view.dispatch({ changes: [...changes], selection: EditorSelection.cursor(cursorTo), scrollIntoView: true })
   }
 
   // ---- 双链候选内容（面板的定位和生命周期归 SuggestionSession） ----
 
-  private openPanel(): SuggestionPanel | null {
-    const panel = this.deps.suggestions.open(() => this.resetSession())
-    if (!panel) return null
+  /** 保留原有 listbox、命中段、固定提示条及其公开类名，不再持有第二套按键和会话。 */
+  compactList(panel: SuggestionPanel, refresh: () => void): CompactList {
     const el = panel.element
     el.className = WIKILINK_SUGGEST_CLASS_NAMES.popup
-    el.setAttribute('role', 'listbox')
-    el.setAttribute('aria-label', t('wikilinkSuggest.list.ariaLabel'))
-    el.addEventListener('pointerdown', (event) => {
-      // 按下即拦默认：候选选择不夺正文焦点、不折叠 CM6 选区
-      event.preventDefault()
-      const row = (event.target as HTMLElement | null)?.closest(`.${WIKILINK_SUGGEST_CLASS_NAMES.item}`)
-      if (!row) return
-      const rows = [...el.querySelectorAll(`.${WIKILINK_SUGGEST_CLASS_NAMES.item}`)]
-      const index = rows.indexOf(row)
-      if (index >= 0) {
-        this.activeIndex = index
-        this.confirm()
-      }
-    }, { signal: panel.signal })
-    fileResultFreshByPopup.set(el, () => this.result?.stage === 'file' && this.files.fresh)
-    return panel
+    this.compact = { panel, refresh }
+    fileResultFreshByPopup.set(el, () => this.files.fresh)
+    panel.signal.addEventListener('abort', () => {
+      this.compact = undefined
+      fileResultFreshByPopup.delete(el)
+    }, { once: true })
+    const build: CompactList['build'] = (stage, items, status) => {
+      if (stage !== 'file' && stage !== 'heading' && stage !== 'block') return []
+      const frame = status === 'loading' ? null : stage === 'file'
+        ? this.files.frame(items, status === 'partial') : this.anchors.frame(stage, items)
+      return this.render(panel, stage, frame)
+    }
+    return { build, activeClass: WIKILINK_SUGGEST_CLASS_NAMES.itemActive }
   }
 
-  private render(): void {
-    if (!this.session) return
-    const { panel, origin } = this.session
+  private render(panel: SuggestionPanel, stage: SuggestOrigin['stage'], result: SuggestResult | null): HTMLElement[] {
     const popup = panel.element
     popup.replaceChildren()
     // 条目主体收进列表滚动区（与底部键提示条分离，验收反馈 2026-10-06）；
@@ -783,8 +555,6 @@ export class WikilinkSuggestController {
     const list = document.createElement('div')
     list.className = WIKILINK_SUGGEST_CLASS_NAMES.list
     popup.appendChild(list)
-    const result = this.result
-    const stage = origin.stage
     if (stage === 'block' && this.pendingBlockAccept !== null) {
       // 无 ID 块接受在途（#380 T05）：宿主补写 ^id 中——占位状态行不可确认
       list.appendChild(this.buildStatusRow(t('wikilinkSuggest.status.blockAccepting')))
@@ -804,7 +574,7 @@ export class WikilinkSuggestController {
         list.appendChild(this.buildStatusRow(t('wikilinkSuggest.status.targetPending')))
       } else {
         for (let i = 0; i < result.items.length; i++) {
-          list.appendChild(this.buildAnchorRow(result.items[i]!, i === this.activeIndex))
+          list.appendChild(this.buildAnchorRow(result.items[i]!))
         }
         if (result.items.length === 0) {
           list.appendChild(this.buildStatusRow(t('wikilinkSuggest.status.blockEmpty')))
@@ -827,7 +597,7 @@ export class WikilinkSuggestController {
         list.appendChild(this.buildStatusRow(t('wikilinkSuggest.status.targetPending')))
       } else {
         for (let i = 0; i < result.items.length; i++) {
-          list.appendChild(this.buildAnchorRow(result.items[i]!, i === this.activeIndex))
+          list.appendChild(this.buildAnchorRow(result.items[i]!))
         }
         if (result.items.length === 0) {
           list.appendChild(this.buildStatusRow(t('wikilinkSuggest.status.headingEmpty')))
@@ -850,7 +620,7 @@ export class WikilinkSuggestController {
     } else {
       for (let i = 0; i < result.items.length; i++) {
         const item = this.files.original(result.items[i]!)
-        if (item) list.appendChild(this.buildItemRow(item, i === this.activeIndex))
+        if (item) list.appendChild(this.buildItemRow(item))
       }
       // F6：remaining 提示以满页终态为口径——不满页即穷尽，不为病态占位
       // 的 total 虚高显示「还有 N 项」
@@ -870,8 +640,7 @@ export class WikilinkSuggestController {
     // 底部键提示条（验收反馈 2026-10-06）：与条目主体分离的固定底栏，
     // 顶部 1px 分割线由契约样式提供；按阶段裁剪当前仍可用的进阶键
     popup.appendChild(this.buildHintsRow(stage))
-    const anchor = stage === 'file' ? origin.innerFrom : origin.anchorFrom
-    panel.show(anchor, list.querySelector(`.${WIKILINK_SUGGEST_CLASS_NAMES.itemActive}`))
+    return Array.from(list.querySelectorAll<HTMLElement>('[role=option]'))
   }
 
   /** 底部键提示条：file 阶段三段全显；heading 阶段 # 已消费只余 ^ 与 |；
@@ -906,13 +675,10 @@ export class WikilinkSuggestController {
   /** 标题候选行（#379 T04）：主文字 = 标题原文；右侧弱化段 = 层级/行号
    *  元信息（复用 dir 槽位类——契约描述按「文件阶段=目录、标题阶段=层级
    *  行号」更新，样式规则零新增）。重复标题不合并，各候选独立行 */
-  private buildAnchorRow(item: AddonSuggestionItem, active: boolean): HTMLDivElement {
+  private buildAnchorRow(item: AddonSuggestionItem): HTMLDivElement {
     const row = document.createElement('div')
-    row.className = active
-      ? `${WIKILINK_SUGGEST_CLASS_NAMES.item} ${WIKILINK_SUGGEST_CLASS_NAMES.itemActive}`
-      : WIKILINK_SUGGEST_CLASS_NAMES.item
+    row.className = WIKILINK_SUGGEST_CLASS_NAMES.item
     row.setAttribute('role', 'option')
-    row.setAttribute('aria-selected', active ? 'true' : 'false')
     const name = document.createElement('span')
     name.className = WIKILINK_SUGGEST_CLASS_NAMES.name
     name.textContent = item.label
@@ -924,13 +690,10 @@ export class WikilinkSuggestController {
     return row
   }
 
-  private buildItemRow(item: WikilinkCandidateItem, active: boolean): HTMLDivElement {
+  private buildItemRow(item: WikilinkCandidateItem): HTMLDivElement {
     const row = document.createElement('div')
-    row.className = active
-      ? `${WIKILINK_SUGGEST_CLASS_NAMES.item} ${WIKILINK_SUGGEST_CLASS_NAMES.itemActive}`
-      : WIKILINK_SUGGEST_CLASS_NAMES.item
+    row.className = WIKILINK_SUGGEST_CLASS_NAMES.item
     row.setAttribute('role', 'option')
-    row.setAttribute('aria-selected', active ? 'true' : 'false')
     const name = document.createElement('span')
     name.className = WIKILINK_SUGGEST_CLASS_NAMES.name
     this.appendWithHighlights(name, item.name, item.labelHighlights)
@@ -968,11 +731,6 @@ export class WikilinkSuggestController {
       target.appendChild(document.createTextNode(text.slice(at)))
     }
   }
-}
-
-/** 会话工厂（实例装配入口）：返回控制器与 CM6 扩展组的持有者 */
-export function createWikilinkSuggest(deps: WikilinkSuggestDeps): WikilinkSuggestController {
-  return new WikilinkSuggestController(deps)
 }
 
 /** 光标所在行的表格行身份（#381 T06）：live 解析树中包含光标行的表格行

@@ -16,6 +16,7 @@
 // 设置联动：行为读组件自身设置（smartSpace/smartParen/fullwidthPunct，
 // 经 setup 通道 input.getSettings），behabiors.onChanged（只读观察——每次
 // 输入触发）顺带刷新缓存：设置页改开关后下一次输入即按新值判定。
+import { registerWikilinkBadges } from './wikilink'
 import { defineAddonPage } from 'vsidian-addon-sdk'
 import type { VsidianAddonPageSdk } from '../../../../src/shared/addonPage'
 import type { AddonBehaviorInputPlan, AddonInputContext } from '../../../../src/shared/addonBehaviors'
@@ -65,6 +66,7 @@ defineAddonPage(ADDON_ID, async (sdk: VsidianAddonPageSdk) => {
   if (!allowed) {
     return
   }
+  registerWikilinkBadges(sdk)
   registerEmoji(sdk)
   registerFormulaSymbols(sdk)
   registerSymbolPicker(sdk)
