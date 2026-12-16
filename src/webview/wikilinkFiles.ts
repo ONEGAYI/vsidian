@@ -11,7 +11,7 @@ interface Source {
   docUri: string
 }
 
-interface FileDeps {
+export interface WikilinkQueryDeps {
   current(): Source | null
   send(message: WebviewToHost): void
   nextId(): number
@@ -51,7 +51,7 @@ export class WikilinkFiles {
   private status: FileFrame['status'] = 'ready'
   private remaining = 0
 
-  constructor(private readonly deps: FileDeps) {}
+  constructor(private readonly deps: WikilinkQueryDeps) {}
 
   /** 先给当前提供者局部字段快照；只有实际调用 files 才出站。 */
   bind(

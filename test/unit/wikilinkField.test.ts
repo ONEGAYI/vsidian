@@ -313,6 +313,13 @@ describe('planWikilinkFieldEdit：^ 转块阶段', () => {
     expect(applyPlan(line, plan!)).toBe('[[A#^¦B]]')
   })
 
+  it.each([3, 4])('从已有 #^ 的文件段或标题起点按 ^ 复用整个标记（位置 %i）', col => {
+    const line = '[[A#^old|手写]]'
+    const plan = planWikilinkFieldEdit(fieldOf(line, col), '^', col, null)
+    expect(applyPlan(line, plan!)).toBe('[[A#^¦old|手写]]')
+    expect(plan!.nextStage).toBe('block')
+  })
+
   it('标题阶段（空锚点）：光标处补 ^ 得 #^，光标在 ^ 后', () => {
     const line = '[[A#]]'
     const plan = planWikilinkFieldEdit(fieldOf(line, 4), '^', 4, null)

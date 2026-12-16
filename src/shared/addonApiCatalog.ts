@@ -769,6 +769,27 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     introduced: '#874（开发中）',
   },
   {
+    id: 'wikilink-headings',
+    group: 'page-sdk',
+    title: '双链标题查询与字段转阶段',
+    layer: 'stable-candidate',
+    endpoints: ['editor-page'],
+    signatures: [{
+      module: 'src/shared/addonSuggestions.ts',
+      symbols: ['AddonWikilinkHeadingInfo', 'AddonWikilinkHeading', 'AddonWikilinkHeadingQuery'],
+    }],
+    purpose: '沿用宿主标题查询与确认，组件可按行号和级别区分、重排同名标题，无需自行读取文件或拼接锚点。',
+    semantics: {
+      modes: '选用的双链实现在有效标题字段取得 request.wikilink。stage 为 heading，target 为实际文件字段原文；空 target 表示来源笔记。宿主优先读取已打开文档的未保存正文。',
+      coordinates: 'from/to 为标题字段的全文 LF、UTF-16 左闭右开边界；query 仅取光标左侧文字。line 从 1 起，level 为标题级别；duplicate 标识规范化重名风险，不合并候选。',
+      lifecycle: 'headings 通过本次 publish 交付结果，重排须保留 id 和原 wikilink 对象。未自定义处理时，#、^、| 沿用字段末确认与中部手动输入语义。重用已有标记，转阶段按实际字段重建查询，旧阶段或失效帧不得写回。',
+      errors: '无效目标和读取失败发布 failed。确认重名标题仍写入并提示定位风险；过期或伪造凭据不写入。',
+      history: '查询不写正文。确认只替换锚点字段，保留手写别名；省略文件名时不补默认别名。每次明确写入归实际来源文档。',
+    },
+    verification: ['test/fixtures/addon-v02/addon/emojiEditor.ts', 'test/browser/addonSuggestions.mjs', 'test/browser/wikilinkSuggest.mjs', 'test/unit/wikilinkSuggestSession.test.ts', 'test/unit/wikilinkField.test.ts', 'test/integration/suite/cases.ts'],
+    introduced: '#878（开发中）',
+  },
+  {
     id: 'views-editor',
     group: 'page-sdk',
     title: '统一视图与编辑面（views / editor）',

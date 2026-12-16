@@ -37,13 +37,15 @@ defineAddonPage('vsidian-test-fixture.emoji', (sdk: VsidianAddonPageSdk) => {
     query: c => [{ id: 'slot', label: c.cause, insertText: 'value' }],
   })
 
-  // #874：组件只重排当前字段返回的文件，不自己拼路径或覆盖显示文字。
+  // #874、#878：组件只重排当前字段的结果，不自己拼路径或覆盖锚点、显示文字。
   sdk.suggestions?.register({
-    id: 'reverse', purpose: 'wikilink', name: 'Reverse files', trigger: '[[',
+    id: 'reverse', purpose: 'wikilink', name: 'Reverse links',
+    trigger: c => c.field?.kind === 'wikilink-file' || c.field?.kind === 'wikilink-heading',
     query(context, { wikilink, stage }) {
-      if (wikilink?.stage !== 'file') return []
+      if (!wikilink) return []
       void sdk.channel.request('wikilinkContext', [stage, context.cause, context.field?.kind, context.anchor,
         context.head, context.from, context.to, context.query, context.line?.text])
+      if (wikilink.stage === 'heading') return wikilink.headings(items => [...items].reverse())
       return wikilink.files(items => [...items].reverse())
     },
     onAccept() { return { kind: 'wikilink' } },

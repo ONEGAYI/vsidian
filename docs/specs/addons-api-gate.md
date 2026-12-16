@@ -243,6 +243,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **正文预览与联想平台组合重锚**（E03 / #876，2026-12-16）：两侧原锚均已复验。相对 `3c8189b8` 只有装载清单 `experimental` 和页面 SDK `suggestionPreview` 两处可选声明变化；相对 `91eda90d` 只有 S03 的四处触发语义和 S03、S06、W01 组合的六处联想声明扩展（`.scratch/merge26/e03-stage2-pre.json`、`.scratch/merge26/e03-stage3-pre.json`）。从合并提交 `0f6179b56c3b51f5aaa1305058507eb6bffdc244` 独立发射 bootstrap 基线，保护 53 个条目、30 个声明模块，11 项检查通过。稳定 API 1.10.0、11 条发行记录及既有随包证据不变；`suggestionPreview` 1.0.0 仍待首次发布。
 
+**双链标题联想 W02 分支重锚**（#878，2026-12-16）：原锚 `3c8189b8` 从 Git 对象复验通过，比较报告 `out/test/w02/preanchor.json` 仅标记 `AddonSuggestionItem`、`AddonSuggestionQuery` 的可选 `wikilink` 增加标题分支。按 `stage` 缩窄后继续调用原 `files`，标题使用 `headings`。分别以 SDK 样例和 VS Code 1.82.3 验证重排、原面板转阶段及未保存目标。由 `00aee3366659c4b82db49b52fc14f705e3ba371c` 发射 bootstrap 基线，纳入 `wikilink-headings`。53 条目、30 个声明模块复验一致，11 项兼容检查通过；API 1.10.0、11 条台账和检查器不变。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：

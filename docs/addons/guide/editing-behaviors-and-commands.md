@@ -120,9 +120,11 @@ controls: {
 
 ```ts
 sdk.suggestions?.register({
-  id: 'notesFirst', purpose: 'wikilink', trigger: '[[',
+  id: 'notesFirst', purpose: 'wikilink',
+  trigger: c => c.field?.kind === 'wikilink-file' || c.field?.kind === 'wikilink-heading',
   name: { en: 'Notes first', 'zh-cn': '笔记目录优先' },
   query(_, { wikilink }) {
+    if (wikilink?.stage === 'heading') return wikilink.headings()
     if (wikilink?.stage !== 'file') return []
     const priority = (path: string) => Number(path.startsWith('Notes/'))
     return wikilink.files(items =>
@@ -137,6 +139,14 @@ sdk.suggestions?.register({
 仅注册不会接管双链。显示文字内、代码中、围栏未闭合或请求已过期时不能通过此入口查询或确认文件。见[消费样例](../../../test/fixtures/addon-v02/addon/emojiEditor.ts)与[双链文件参考](../api-reference.md#wikilink-files)。
 
 **English**: In the selected wikilink provider, return `request.wikilink.files(transform)` to reuse the editor’s file search. Keep the original item ID and `wikilink` object when reordering. The default acceptance, or `{ kind: 'wikilink' }` in `onAccept`, applies the editor’s path and alias rules to the current source note. Expired items cannot be accepted.
+
+### 从文件继续选择标题
+
+在文件字段末按 `#`，已高亮的文件会补全，组件会在同一个面板里收到 `stage: 'heading'` 的查询。上例用 `wikilink.headings()` 保留原排序；若想把一级标题提前，可返回 `wikilink.headings(items => [...items].sort((a, b) => a.wikilink.level - b.wikilink.level))`。
+
+`target` 为空时查询本篇，例如 `[[#预¦]]` 选中“预算”后得到 `[[#预算]]`。同名标题不合并；用 `line` 和 `level` 区分它们。按 `|` 可接受当前高亮并编辑显示文字；字段中部按分隔符不接受高亮。保留默认按键时无需在 `onKey` 里重复插入标记。详见[双链标题参考](../api-reference.md#wikilink-headings)。
+
+**English**: At the end of a file field, `#` accepts the highlighted file and opens the heading query in place. Return `wikilink.headings()` for the default order. An empty `target` means the current note; duplicate headings remain separate, with one-based line numbers and heading levels.
 
 ## 输入行为链
 

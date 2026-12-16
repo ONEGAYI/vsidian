@@ -18,6 +18,8 @@
 
 - 双链联想（#874）新增 [`request.wikilink.files`](docs/addons/guide/editing-behaviors-and-commands.md#重排双链文件候选)。组件可重排文件列表，确认时把当前候选交给平台处理三档路径、锚点与默认显示文字。/ Selected wikilink providers can reorder file results and delegate acceptance to the editor.
 
+- 双链联想（#878）支持[标题查询与字段转阶段](docs/addons/guide/editing-behaviors-and-commands.md#从文件继续选择标题)。按 `wikilink.stage` 区分 `files` 与 `headings`，同名标题可按行号区分。/ Selected providers can reuse heading queries, field transitions and duplicate-title warnings.
+
 - 新增实验入口 [`sdk.experimental.suggestionPreview` 1.0.0](docs/addons/guide/experimental-and-contracts.md#联想正文临时预览experimentalsuggestionpreview)（#876）。显式声明后可按联想 ID 绑定正文临时预览，浏览候选不提交编辑。仅使用稳定联想的组件无需改动。
   - **English**: Opt in to `suggestionPreview` 1.0.0 to preview insertion text or Callout styling by suggestion ID. Existing stable providers require no changes.
 
