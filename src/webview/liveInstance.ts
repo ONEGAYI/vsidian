@@ -105,6 +105,8 @@ import { registerImagePopupSource, unregisterImagePopupSource, type ImagePopupSo
 import { setRendererFrame, rendererSources } from './rendererSources'
 import { closeFmPopoverForView, hasDirtyFmPopoverDraft, registerFmPopoverLifecycle, unregisterFmPopoverLifecycle } from './frontmatterPopover'
 import { SuggestionSession } from './suggestionSession'
+import { t } from '../shared/i18n'
+import { SuggestionController } from './suggestionController'
 import { createWikilinkSuggest, type WikilinkSuggestController } from './wikilinkSuggest'
 
 /** 外部同步事务标记：updateListener 见到它即跳过（不回发）。
@@ -619,6 +621,7 @@ export interface LiveEditorInstanceDeps {
    *  ——内部 B 的查询经 refEdit.message 信封出站、回包经 refEdit.push 信封
    *  定向回推，接线在 embedCard 侧；缺省 false 供测试等环境显式关闭） */
   enableWikilinkSuggest?: boolean
+  addonSuggestions?: import('./addonSuggestions').AddonSuggestionRegistry
   /** #379 T04 双链联想的轻提示通道（重复标题风险提示等）：根 toast 面的
    *  注入点；缺省静默跳过（无 toast 面的装配不阻塞确认） */
   notifyToast?(text: string, severity: 'neutral' | 'warning' | 'error'): void
@@ -685,6 +688,7 @@ export class LiveEditorInstance {
   private readonly addonExtensionCompartment = new Compartment()
   private hostDarkApplied: boolean | undefined
   private readonly suggestions = new SuggestionSession()
+  private readonly addonSuggestions?: SuggestionController
   /** #376 T01 双链联想会话（#381 T06 起主正文与内部 Live 实例都按
    *  deps.enableWikilinkSuggest 装配；关闭时为 null） */
   private readonly wikilinkSuggest: WikilinkSuggestController | null
@@ -822,6 +826,17 @@ export class LiveEditorInstance {
     this.conflictRevision = typeof deps.initialConflictRevision === 'number' && deps.initialConflictRevision >= 0
       ? Math.floor(deps.initialConflictRevision) : 0
     this.hostDarkApplied = deps.initialDark
+    if (deps.addonSuggestions) {
+      this.addonSuggestions = new SuggestionController(this.suggestions, deps.addonSuggestions, {
+        source: () => {
+          const instanceId = this.addonInstanceId()
+          if (!instanceId || !this.docUri || !this.deps.isLiveActive() || this.isHibernateWriteBlocked() ||
+            this.suspended || this.composing || this.blankComposition) return null
+          return { instanceId, docUri: this.docUri, version: this.baseVersion, revision: this.docRevision }
+        },
+        onEditFailed: () => this.deps.notifyToast?.(t('suggestions.editFailed'), 'warning'),
+      })
+    }
     this.wikilinkSuggest = deps.enableWikilinkSuggest === true
       ? createWikilinkSuggest({
         suggestions: this.suggestions,
@@ -3259,6 +3274,7 @@ export class LiveEditorInstance {
       // 嵌入的 Esc 与本 keymap 的次序协调在 embedCard.embedEscapeKeymap
       //（Prec.high 先尝试——候选在场时豁免落穿到本组）
       this.suggestions.extension,
+      ...(this.addonSuggestions ? [this.addonSuggestions.keymap] : []),
       ...(this.wikilinkSuggest ? [this.wikilinkSuggest.extension] : []),
       // #125 围栏内两步 Tab 越界：必须置于 tableEditing **之前**——CM6
       // keymap 与 transactionFilter 的顺序语义相反：keymap 把全部绑定按
@@ -3503,6 +3519,13 @@ export class LiveEditorInstance {
               : tr.annotation(symbolRawInput) === true || hasTypedAutoclosePending(tr) ? 'typed-symbol' : undefined,
           })
           if (cellBreak || (tr.annotation(builtinEditOrigin) && !tr.newSelection.main.empty)) this.markUndoSegmentBoundary()
+        }
+        // 先完成本地修订簿记。只观察用户输入，不把同步回流或组件写回当作新触发。
+        if (this.addonSuggestions && (update.docChanged || update.selectionSet)) {
+          const typed = update.transactions.some(tr => tr.docChanged &&
+            !tr.annotation(externalSync) && !tr.annotation(addonEditOriginTag) && !tr.annotation(builtinEditOrigin) &&
+            (tr.isUserEvent('input.type') || tr.isUserEvent('delete')) && !tr.isUserEvent('input.type.compose'))
+          this.addonSuggestions.update(update.view, typed)
         }
       }),
       // #597 键入路径兜底入队点（typedAutocloseScheduler/typedWrapScheduler）：

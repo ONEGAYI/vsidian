@@ -27,6 +27,26 @@ const result = await sdk.views?.openDocument({
 
 详见[公开 API 参考](../api-reference.md#document-navigation-文档打开与定位viewsopendocument)与夹具 [docNavEditor.ts](../../../test/fixtures/addon-v02/addon/docNavEditor.ts)。
 
+## 输入联想
+
+让作者输入 `:sm` 选表情，在编辑器页面工厂里注册一次即可。这个稳定入口正在开发，旧宿主上用可选链跳过，不必声明实验能力。
+
+```ts
+const entry = sdk.suggestions?.register({
+  id: 'emoji', purpose: 'emoji', name: { en: 'Emoji', 'zh-cn': '表情符号' }, trigger: ':',
+  query({ query }) {
+    if (!'smile'.startsWith(query)) return []
+    return [{ id: 'smile', label: 'smile', icon: '😄', insertText: '😄',
+      highlights: query ? [{ from: 0, to: query.length }] : [] }]
+  },
+})
+if (entry?.ok) sdk.onDispose(entry.dispose)
+```
+
+前缀后可以接字母、组合标记、数字、下划线、加减号。光标在 `:sm¦ile!` 时，查询是 `sm`，确认会把 `:smile` 整段替换成 😄，保留感叹号。默认光标落在插入文本末尾；插入 `()` 时可用 `cursorOffset: 1` 把光标放在括号内。字段坐标相对全文，命中范围相对 `label`，均按 UTF-16 左闭右开计算。
+
+候选 ID 必须唯一，图标和文字按纯文本显示。空查询不预选；非空查询默认高亮首项。确认经目标编辑器提交一笔原子编辑，Esc 不改正文。可提前调用 `dispose()` 撤下注册。见[完整 Emoji 消费样例](../../../test/examples/input-behavior/src/emoji.ts)与[公开 API 参考](../api-reference.md#suggestions-register)。
+
 ## 输入行为链
 
 ### 触发面与优先序

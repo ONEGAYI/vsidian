@@ -388,6 +388,7 @@ export type SdkSurface = Pick<
   | 'locale'
   | 'experimental'
   | 'views'
+  | 'suggestions'
   | 'behaviors'
   | 'behaviorState'
   | 'settingsContext'
@@ -437,6 +438,9 @@ export type Cm6LanguageSurface = Pick<
   AddonCm6Runtime['language'],
   'syntaxTree' | 'ensureSyntaxTree' | 'syntaxTreeAvailable'
 >
+export type SuggestionsSurface = Pick<NonNullable<VsidianAddonPageSdk['suggestions']>, 'register'>
+export const sdkWithoutSuggestionsCompatible = (sdk: Omit<VsidianAddonPageSdk, 'suggestions'>): VsidianAddonPageSdk => sdk
+
 /** behaviors 面（注册与只读观察分开） */
 export type BehaviorsSurface = Pick<AddonBehaviorsFacet, 'register' | 'onChanged'>
 /** #476 行为禁用态只读面（查询 + 订阅双件——无写入成员） */

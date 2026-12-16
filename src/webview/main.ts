@@ -182,6 +182,7 @@ const addonLoader = installAddonPageLoader({
   attachExtensions: (extensions) => controller.reconfigureAddonExtensions(extensions),
   addonViews,
   addonBehaviors,
+  addonSuggestions: controller.addonSuggestions,
   // #476 行为禁用态只读面：SDK behaviorState 的操作后端（广播经
   // addon.behaviorEnabledState 到达——宿主在装载指令同拍或之前推送）
   addonBehaviorEnabledState: addonBehaviorEnabledState,

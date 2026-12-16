@@ -3721,6 +3721,8 @@ export interface PaintProbe {
      *  簇不在场时缺省——集成绘制层断言簇渲染证据） */
     tableCommands?: string[]
   }
+  /** #865 标准联想列表绘制命中与当前键盘高亮。 */
+  suggestions?: { visible: boolean; activeLabel: string | null; itemCount: number }
   /** #376 T01 双链联想候选绘制：浮层在场（会话开启）时的实际可见性
    *  （elementFromPoint 命中——样式注入失效时 DOM 在场但命中失败）、
    *  候选行计数与键盘高亮行/状态行文本（会话关闭时缺省）。jsdom 无布局
@@ -4700,6 +4702,10 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       (v.contextMenu.tableCommands === undefined || (
         Array.isArray(v.contextMenu.tableCommands) && v.contextMenu.tableCommands.every(isString)
       ))
+    )) &&
+    (v.suggestions === undefined || (
+      isObject(v.suggestions) && typeof v.suggestions.visible === 'boolean' &&
+      isNullOrString(v.suggestions.activeLabel) && isNonNegativeInt(v.suggestions.itemCount)
     )) &&
     (v.wikilinkSuggest === undefined || (
       isObject(v.wikilinkSuggest) &&

@@ -25,6 +25,7 @@ import type { AddonSettingsContextFacet, AddonSettingsNavigationFacet } from './
 import type { AddonSettingsControlsFacet } from './addonSettingsUi'
 import type { AddonViewHandle, AddonViewsFacet, AddonViewIdentityFacet } from './addonEditApi'
 import type { AddonBehaviorsFacet, AddonBehaviorStateFacet } from './addonBehaviors'
+import type { AddonSuggestionsFacet } from './addonSuggestions'
 import type {
   AddonCommandDefinition,
   AddonCommandRegisterResult,
@@ -163,6 +164,8 @@ export interface VsidianAddonPageSdk {
    *  嵌入内部 Live 与悬停引用的句柄列表、快照读取、文本提交（默认原子
    *  或显式 joinPrevious）与选区/定位——来源身份由 SDK 注入 */
   readonly views?: AddonViewsFacet
+  /** 仅编辑器页：根据输入结果显示候选，明确确认后由平台提交原子编辑。 */
+  readonly suggestions?: AddonSuggestionsFacet
   /** T07（#356）输入行为面（仅编辑器页；设置页为 undefined）：注册可
    *  组合输入行为（按有效序依次修饰同次操作，后续行为读取前序结果，
    *  每次修饰按自己的原子声明提交）与只读输入观察——注册与观察分开，

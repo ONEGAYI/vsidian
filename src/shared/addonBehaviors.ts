@@ -145,7 +145,7 @@ export function addonBehaviorExclusiveGroupKey(addonId: string, group: string): 
   return `${addonId}#group:${group}`
 }
 
-function isUsableLocalId(value: unknown): value is string {
+export function isUsableLocalId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= BEHAVIOR_LOCAL_ID_LIMIT &&
     BEHAVIOR_ID_PATTERN.test(value)
 }
@@ -190,7 +190,7 @@ function isUsableBehaviorNameMap(value: unknown): boolean {
 }
 
 /** 名称守卫（注册与上报信息面同口径）：string 或合法映射 */
-function isUsableBehaviorName(value: unknown): boolean {
+export function isUsableBehaviorName(value: unknown): boolean {
   return isUsableBehaviorNameText(value) || isUsableBehaviorNameMap(value)
 }
 

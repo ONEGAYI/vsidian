@@ -219,6 +219,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **组件 Callout 类型登记重锚**（C01 / [#862](https://github.com/ONEGAYI/vsidian/issues/862)，2026-12-16）：旧锚 `62d00bd5` 从 Git 对象复验通过，候选只报告 `AddonEnableContext` 新增可选 `callouts` 的四处声明引用变化（`addon-definition`、`themes-register`、`export-converters`、`runtime-resources`，报告 `out/test/c01/preanchor.json`）。原有调用不要求登记类型。从功能提交 `779ab646454a94a0d3bbabf949f061c581a4c00d` 单独发射 bootstrap 基线，纳入 `callouts-register` 的接口和语义。复验 48 条目、7 组、29 个声明模块，十项兼容检查通过。保留 11 条历史台账、API 1.10.0 和检查器，新增能力列入 Unreleased。
 
+**输入联想 S02 分支重锚**（#865，2026-12-16）：旧锚 `62d00bd5` 从 Git 对象复验通过；新增 `suggestions-register` 后，旧基线仅报告 `VsidianAddonPageSdk` 增加可选成员 `suggestions` 的签名文本变化。保留旧 SDK 可赋值性，从功能提交 `32d01403cf7d31643cea3692427116b6e5b3c3ef` 重新发射 bootstrap 基线，覆盖 48 个条目和 29 个签名模块。新锚复验及十项兼容检查通过。保留 API 1.10.0、11 条历史台账和检查规则；能力记入 Unreleased。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：

@@ -673,6 +673,27 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     introduced: '#543（扩展批次 T03）',
   },
   {
+    id: 'suggestions-register',
+    group: 'page-sdk',
+    title: '输入联想注册（suggestions.register）',
+    layer: 'stable-candidate',
+    endpoints: ['editor-page'],
+    signatures: [{
+      module: 'src/shared/addonSuggestions.ts',
+      symbols: ['AddonSuggestionsFacet', 'AddonSuggestionRegistration', 'AddonSuggestionContext', 'AddonSuggestionItem', 'AddonSuggestionRegisterResult'],
+    }],
+    purpose: '注册输入联想。组件提供触发前缀和候选，平台在实际编辑的 Live 实例显示列表并处理明确确认。',
+    semantics: {
+      modes: '仅编辑器页的可编辑 Live。要求单个折叠光标，输入或删除后按当前行识别字段。查询不修改正文。',
+      coordinates: '全文 LF、UTF-16、左闭右开。query 取前缀之后到光标之间的文字；确认替换 [from,to) 整个字段（含前缀）。highlights 相对 label；cursorOffset 相对 insertText，缺省取末尾。',
+      lifecycle: '身份由装载器的组件 ID 和注册局部 ID 组成，名称可本地化。dispose 幂等。组件释放、故障暂停或实例销毁会移除关联面板，过期代次无法注册或提交。',
+      errors: '注册失败返回 invalid-registration、duplicate-id 或 released。查询异常或非法候选由装载器上报组件故障。无可确认项时 Enter/Tab 交给编辑器。',
+      history: '方向键只移动高亮，Esc 不改正文。单击或 Enter/Tab 确认经目标视图的原子编辑管线写入，光标随同设置，撤销由宿主负责。',
+    },
+    verification: ['test/examples/input-behavior/src/emoji.ts', 'test/browser/addonSuggestions.mjs', 'test/integration/suite/addonT15Cases.ts'],
+    introduced: '#865（开发中）',
+  },
+  {
     id: 'views-editor',
     group: 'page-sdk',
     title: '统一视图与编辑面（views / editor）',

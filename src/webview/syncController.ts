@@ -374,6 +374,7 @@ import {
 import { applySubmenuFlip, buildMenuDom, CONTEXT_MENU_CLASS_NAMES, focusMenuDom } from './contextMenuDom'
 import { mountCalloutMenuPreview, type CalloutMenuPreviewHandle } from './calloutMenuPreview'
 import { WIKILINK_SUGGEST_CLASS_NAMES, wikilinkFileResultFresh } from './wikilinkSuggest'
+import { AddonSuggestionRegistry } from './addonSuggestions'
 import {
   PLAIN_MENU_LINE,
   buildContextMenuModel,
@@ -725,6 +726,7 @@ export class WebviewSyncController {
   /** T06（#355）统一视图注册表（main.ts 构造注入；init 后注册主正文句柄，
    *  unmount 注销；缺省不注册） */
   private addonViews: import('./addonViews').AddonViewRegistry | undefined
+  readonly addonSuggestions = new AddonSuggestionRegistry()
   /** #359 T10 组件命令注册表（main.ts 构造注入；快捷键本地分支与宿主回发
    *  共用；缺省不路由 addon 命令） */
   private addonCommands: import('./addonCommands').AddonCommandsRuntime | undefined
@@ -1545,6 +1547,7 @@ export class WebviewSyncController {
       // T06（#355）：embed 句柄登记/注销（内部 Live 实例创建/销毁点；
       // attachAddonViews 前装配时不注册——注册表随主正文句柄同一注入）
       addonViews: () => this.addonViews,
+      addonSuggestions: this.addonSuggestions,
       markdownPreview: (target) => {
         for (const candidate of this.addonMarkdownPreviews.values()) {
           try {
@@ -2100,6 +2103,7 @@ export class WebviewSyncController {
       initialConflictRevision: this.initialConflictRevision,
       // #376 T01：主正文实例启用双链联想会话（嵌入实例缺省不装配）
       enableWikilinkSuggest: true,
+      addonSuggestions: this.addonSuggestions,
       enableGitGutter: true,
       // #379 T04：双链联想轻提示（重复标题风险）转发根 toast 面
       notifyToast: (text, severity) => this.toast?.show(text, severity),
@@ -12741,6 +12745,12 @@ export class WebviewSyncController {
           })(),
         }
       : undefined
+    const suggestionList = document.querySelector<HTMLElement>('body > .vsidian-suggestion')
+    const suggestions = suggestionList ? {
+      visible: hitPaintedElement(suggestionList),
+      activeLabel: suggestionList.querySelector('[aria-selected=true] .vsidian-suggestion-label')?.textContent ?? null,
+      itemCount: suggestionList.querySelectorAll('[role=option]').length,
+    } : undefined
     // #376 T01 双链联想候选绘制：document 级浮层（不在 #app 内），可见性
     // 口径与右键菜单同源（elementFromPoint 命中）；行/高亮/状态取实时 DOM
     const suggestEl = document.querySelector<HTMLElement>(`.${WIKILINK_SUGGEST_CLASS_NAMES.popup}`)
@@ -13086,6 +13096,7 @@ export class WebviewSyncController {
       heading: headingPaint,
       ...(contextMenu ? { contextMenu } : {}),
       ...(wikilinkSuggest ? { wikilinkSuggest } : {}),
+      ...(suggestions ? { suggestions } : {}),
       // #414 T03 标题折叠 UI 绘制观测（折叠区间数/省略号/箭头/悬停武装）
       gitGutter,
       headingFold: collectHeadingFoldPaint(view),

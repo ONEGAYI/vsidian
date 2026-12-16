@@ -151,6 +151,7 @@ export const STYLE_CONTRACT_CATEGORIES: readonly StyleContractCategory[] = [
   { id: 'minimap', domain: 'chrome', title: '预览地图', titleKey: 'styleRef.category.minimap', order: 20 },
   { id: 'heading-fold', domain: 'chrome', title: '标题折叠', titleKey: 'styleRef.category.headingFold', order: 19 },
   { id: 'git-gutter', domain: 'chrome', title: 'Git 变更提示', titleKey: 'styleRef.category.gitGutter', order: 21 },
+  { id: 'input-suggestions', domain: 'chrome', title: '输入联想', titleKey: 'styleRef.category.inputSuggestions', order: 22 },
 ]
 
 /** 类目按 ID 索引（消费方查找用） */
@@ -4270,6 +4271,31 @@ export const STYLE_CONTRACT_ENTRIES: readonly StyleContractEntry[] = [
       "单元 richPasteInteraction：三种选择；浏览器 richPaste：模态背景/焦点与记忆回显；真宿主 richPasteHost：设置持久化"
     ],
     "introduced": "#306（2026-10-02）"
+  },
+
+  {
+    id: 'suggestion-list', domain: 'chrome', category: 'input-suggestions', kind: 'container',
+    target: '.vsidian-suggestion',
+    purpose: '输入联想标准列表，随光标所在的编辑器定位，内容过高时内部滚动。',
+    views: ['live'],
+    states: '组件触发联想时挂载；确认、取消、失焦、切换模式或组件停用时移除。',
+    dom: 'document.body 下的 listbox。分组标题和无结果提示不是候选。',
+    example: '.vsidian-suggestion { max-height: 220px; }',
+    obsidian: { counterpart: '无（Vsidian 输入联想）', support: 'none' },
+    verification: ['浏览器 addonSuggestions；真宿主 T15 输入样例的 paint.suggestions.visible'],
+    introduced: '#865（开发中）',
+  },
+  {
+    id: 'suggestion-item', domain: 'chrome', category: 'input-suggestions', kind: 'selector',
+    target: '.vsidian-suggestion-item',
+    purpose: '标准候选行：主标题和可选图标、副标题、徽章及命中标记。',
+    views: ['live'],
+    states: 'aria-selected=true 表示键盘高亮；无高亮时 Enter 和 Tab 由编辑器处理。',
+    dom: '列表中的 option，主标题 .vsidian-suggestion-label 内的 .vsidian-suggestion-highlight 标记命中片段。',
+    example: '.vsidian-suggestion-item[aria-selected=true] { outline: 1px solid var(--vscode-focusBorder); }',
+    obsidian: { counterpart: '无（Vsidian 输入联想）', support: 'none' },
+    verification: ['浏览器 addonSuggestions 验证高亮背景与文字命中；真宿主 paint.suggestions.activeLabel'],
+    introduced: '#865（开发中）',
   },
 
   // ==== 双链联想候选（#376 T01）====
