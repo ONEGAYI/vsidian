@@ -825,6 +825,7 @@ interface ViewState {
   }
   /** 绘制层探针（P0 回归）：正文可见性 / CM6 注入样式存活 / 行号禁选 / 明暗声明与光标实值 */
   paint?: {
+    calloutAppearance?: PaintProbe['calloutAppearance']
     minimap?: PaintProbe['minimap']
     workspaceFiles?: PaintProbe['workspaceFiles']
     textVisible: boolean
@@ -2749,6 +2750,45 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(state.selectionHead === header + '表头'.length, `撤销落点应在表头格内，实际 ${state.selectionHead}`)
     assert(state.paint?.table?.delimiterDisplay === 'none' && state.paint.table.cellVisible,
       '撤销后表头应可见，且对齐分隔行继续隐藏')
+  }],
+
+  ['#862 附加组件只注册 review：Live 与阅读热切换实际外观，不改源文', async () => {
+    const name = 'callout-review.md'
+    const addonId = 'vsidian-test-fixture.addon-ok'
+    const setEnabled = (enabled: boolean) =>
+      vscode.commands.executeCommand('onegayi.vsidian._test.addonSetEnabled', { addonId, enabled })
+    await vscode.commands.executeCommand(addonId + '.stats')
+    await setEnabled(true)
+    await openWithEditor(name)
+    await waitSessionReady(name)
+    const doc = await vscode.workspace.openTextDocument(wsUri(name))
+    const version = doc.version
+    const original = doc.getText()
+    const verify = async (mode: 'live' | 'reading', enabled: boolean) => {
+      const view = await waitViewState(name, v => {
+        const p = v.paint?.calloutAppearance?.find(row => row.id === 'review')
+        const note = v.paint?.calloutAppearance?.find(row => row.id === 'note')
+        return v.viewMode === mode && !!p &&
+          (enabled ? p.color === 'rgb(223, 56, 158)' && p.svgWidth > 0 : p.color === note?.color && p.svgWidth === 0)
+      })
+      assert(view.text === original && original.includes('[!Review]'), '原标识及正文应保留')
+      assert(doc.version === version && !doc.isDirty, '启停不产生宿主编辑')
+    }
+    try {
+      await verify('live', true)
+      await setEnabled(false)
+      await verify('live', false)
+      await setEnabled(true)
+      await verify('live', true)
+      await vscode.commands.executeCommand('onegayi.vsidian.toggleViewMode')
+      await verify('reading', true)
+      await setEnabled(false)
+      await verify('reading', false)
+      await setEnabled(true)
+      await verify('reading', true)
+    } finally {
+      await setEnabled(true)
+    }
   }],
 
   // ---- #656（T05）Callout 源文转换：真实菜单路径（钩子打开 + 真实按钮

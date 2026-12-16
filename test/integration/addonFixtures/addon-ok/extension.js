@@ -43,6 +43,10 @@ async function activate(context) {
   stats.registerCount++
   stats.lastRegisterResult = host.registerAddon({ id: SELF_ID }, {
     setup() { stats.setupCount++ },
+    // #862：仅声明一种类型，不注册联想、渲染器或编辑器页。
+    enable({ callouts }) {
+      callouts?.register({ id: 'review', color: '#df389e', icon: 'lucide-check', nameZh: '审阅' })
+    },
   })
   context.subscriptions.push(
     vscode.commands.registerCommand(`${SELF_ID}.stats`, () => ({ ...stats })),

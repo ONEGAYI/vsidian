@@ -424,6 +424,9 @@ export function createAddonWiring(
     installDirOf: (addonId) => vscode.extensions.getExtension(addonId)?.extensionUri.fsPath,
     log: (stage, addonId, detail) => log(`addon ${addonId} ${stage}: ${detail}`),
   })
+  // 首次发现按稳定 ID 选择。安装新组件或重启前已有的来源优先，不受新组件的 ID 影响。
+  const calloutDefaultsKey = 'vsidian.callouts.defaults.v1'
+  runtime.callouts.retainDefaults(context.globalState.get(calloutDefaultsKey))
   // T08（#357）行为注册目录：编辑器面板上报对账（runState 门控与 T10 命令
   // 服务同口径）；停用/故障回收经下方 runtime.onChanged reconcile
   const behaviorCatalog = new AddonBehaviorCatalogService({
@@ -480,7 +483,10 @@ export function createAddonWiring(
         }
       },
       getAllExtensions: () => vscode.extensions.all.map(toExtensionLike),
-      onExtensionsChanged: (listener) => vscode.extensions.onDidChange(listener),
+      onExtensionsChanged: (listener) => vscode.extensions.onDidChange(() => {
+        runtime.callouts.retainDefaults()
+        listener()
+      }),
     },
     registry,
   )
@@ -1040,6 +1046,25 @@ export function createAddonWiring(
 
   pasteRuleService.onChanged(() => refreshPasteRulesSnapshot())
 
+  const pushCalloutsTo = (record: EditorPanelRecord): void => {
+    try {
+      void record.webview.postMessage({ kind: 'addonCallouts.snapshot', snapshot: runtime.callouts.snapshot() })
+        .then(undefined, () => {})
+    } catch {
+      // 已销毁的面板由 panelDisposed 回收。
+    }
+  }
+  let savedDefaults = runtime.callouts.discoveryDefaults()
+  const offCallouts = runtime.callouts.onChanged(() => {
+    for (const record of editorPanels.values()) pushCalloutsTo(record)
+    const next = runtime.callouts.discoveryDefaults()
+    if (Object.entries(next).some(([id, owner]) => savedDefaults[id] !== owner)) {
+      savedDefaults = next
+      void context.globalState.update(calloutDefaultsKey, next)
+        .then(undefined, error => log(`callout-defaults-save: ${String(error)}`))
+    }
+  })
+
   const handleEditorPanelMessage = (record: EditorPanelRecord, message: unknown, isCurrentPage: () => boolean): boolean => {
     if (!isWebviewToHost(message)) {
       return false
@@ -1054,6 +1079,7 @@ export function createAddonWiring(
       pushRendererTableTo(record)
       // #541 T01：粘贴规则快照随 ready 直发（新开页面拿到当前有效快照）
       pushPasteRulesTo(record)
+      pushCalloutsTo(record)
       // #546 T07：页面明暗环境随 ready 直发（webview 重载后 SDK 缓存归零）
       postThemeEnvironmentTo(record.webview)
       return true
@@ -1679,6 +1705,7 @@ export function createAddonWiring(
       offBehaviorCatalogChanged()
       commandService.dispose()
       offRendererRuntimeChanged()
+      offCallouts()
       offSettingsChangedForThemes()
       runtime.dispose()
       coordinator.dispose()

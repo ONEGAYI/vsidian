@@ -24,6 +24,7 @@ import type { AddonSettingsUpdateResult } from './addonSettingsService'
 import type { AddonSettingSource, AddonSettingValue } from '../../shared/addonSettings'
 import type { AddonStorageFacet } from '../../shared/addonStorage'
 import type { AddonPasteRulesRegisterResult } from '../../shared/addonPasteRules'
+import type { AddonCalloutsFacet } from '../../shared/addonCallouts'
 import type { AddonThemesRegistrationFacet } from '../../shared/addonThemes'
 import type { AddonExportConvertersContextApi } from '../../shared/addonExportApi'
 import type { AddonResourceManager, AddonResourceReader } from '../../shared/addonRuntimeResources'
@@ -107,6 +108,8 @@ export interface AddonSetupContext extends AddonRegistrationContext {
 /** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +
  *  清理回调。开启时装配；关闭或故障时释放所属注册） */
 export interface AddonEnableContext extends AddonRegistrationContext {
+  /** 声明 Callout 默认外观，不要求注册编辑器页面或联想。 */
+  readonly callouts?: AddonCalloutsFacet
   /** 仅本次运行代次可用的受控资源读取。 */
   readonly runtimeResources?: AddonResourceReader
   /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，

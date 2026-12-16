@@ -36,6 +36,7 @@
 | 设置 | 定义、分组、读写、作用域、自定义页 | `ctx.settings.*` | 宿主 | [设置与界面](guide/settings-and-ui.md#设置定义与分组) |
 | 输入行为 | 可组合输入处理与多语言名称 | `sdk.behaviors.register` | 编辑器页 | [编辑与行为](guide/editing-behaviors-and-commands.md#输入行为链) |
 | 输入行为（禁用态） | 行为禁用态只读可见与灰态同步 | `sdk.behaviorState` | 编辑器页 / 设置页 | [编辑与行为](guide/editing-behaviors-and-commands.md#行为禁用态只读可见) |
+| Callout 类型 | 声明标识、默认颜色与图标（开发中） | `ctx.callouts?.register` | 宿主 `enable` | [登记 Callout 类型](guide/renderers-and-themes.md#登记-callout-类型) |
 | 渲染提供者 | 代码块接管、复制与单图导出 | `sdk.renderers.register` | 编辑器页 | [渲染与主题](guide/renderers-and-themes.md#代码块渲染与单图导出) |
 | 渲染提供者（来源） | 按围栏实际来源读文件与错误定位（API 1.9.0 / 1.10.0） | `sdk.renderers.references`、`revealLine` | 编辑器页 | [渲染与主题](guide/renderers-and-themes.md#从围栏所在的笔记读取文件) |
 | 渲染提供者（别名） | 忽略大小写与热更新别名（API 1.9.0 起） | `aliases`、`caseInsensitive`、`updateAliases` | 编辑器页 | [渲染与主题](guide/renderers-and-themes.md#热更新围栏别名) |

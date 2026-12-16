@@ -16,6 +16,7 @@ vsidian/
     │   │   ├── addonBehaviorCatalogService.ts # 行为注册目录宿主服务
     │   │   ├── addonBehaviorStateService.ts   # 行为顺序开关宿主服务
     │   │   ├── addonBehaviorViewService.ts    # 行为管理视图状态持久服务
+    │   │   ├── addonCalloutService.ts         # Callout 来源登记与释放
     │   │   ├── addonCommandService.ts         # 宿主命令目录服务与命令面板注册
     │   │   ├── addonCoordinator.ts            # 附加组件发现协调与唤醒
     │   │   ├── addonEditorPanelReconcile.ts   # 编辑器面板装载对账纯模块
@@ -148,6 +149,7 @@ vsidian/
     ├── shared/      # 两端共享纯逻辑
     │   ├── addonApiCatalog.ts         # 附加组件 API 语义清单与台账
     │   ├── addonBehaviors.ts          # 输入行为共享契约事实源
+    │   ├── addonCallouts.ts           # Callout 类型声明与快照
     │   ├── addonCommands.ts           # 附加组件命令/菜单共享形状与校验
     │   ├── addonEditApi.ts            # 统一视图编辑API共享形状
     │   ├── addonExportApi.ts          # 附加组件导出转换公开契约
@@ -290,6 +292,7 @@ vsidian/
         ├── calloutFold.ts                # Callout 折叠状态机与箭头
         ├── calloutIconMount.ts           # Callout 图标装载器
         ├── calloutMenuPreview.ts         # Callout 类型菜单取色预览
+        ├── calloutRegistry.ts            # Callout 动态类型默认外观
         ├── clipboardPaste.ts             # 多格式剪贴板快照与粘贴适配
         ├── codeCardState.ts              # 卡片共享状态中立模块
         ├── codeHighlight.ts              # 语法高亮引擎装配与缓存

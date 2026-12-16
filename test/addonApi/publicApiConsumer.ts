@@ -137,6 +137,9 @@ import {
   type AddonPasteRulesSnapshot,
 } from '../../src/shared/addonPasteRules'
 import type {
+  AddonCalloutDeclaration, AddonCalloutRegistration, AddonCalloutsFacet,
+} from '../../src/shared/addonCallouts'
+import type {
   AddonRendererRegistration,
   AddonRenderersFacet,
 } from '../../src/shared/addonRenderers'
@@ -876,6 +879,21 @@ export type UiShapes = { button: AddonUiButtonDefinition; panel: AddonUiPanelDef
 export type HostContextShapes = {
   setup: AddonSetupContext
   enable: AddonEnableContext
+}
+
+export const calloutsPinned: Equals<AddonEnableContext['callouts'], AddonCalloutsFacet | undefined> = true
+export const calloutReasonsPinned: Equals<FailureReason<AddonCalloutRegistration>,
+  'invalid-declaration' | 'reserved-name' | 'duplicate-id' | 'alias-conflict' | 'released'> = true
+
+/** #862 只用宿主运行上下文即可为 [!review] 和 [!rv] 提供默认外观。 */
+export function registerReview(context: AddonEnableContext) {
+  const review: AddonCalloutDeclaration = {
+    id: 'review', color: '#df389e', icon: 'lucide-check', aliases: ['rv'], nameZh: '审阅',
+  }
+  const result = context.callouts?.register(review)
+  if (!result) return
+  if (!result.ok) return result.reason
+  return () => result.dispose()
 }
 
 export const resourceManagerPinned: Equals<AddonSetupContext['runtimeResources'], AddonResourceManager | undefined> = true

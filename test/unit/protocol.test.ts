@@ -9,6 +9,18 @@ import {
 
 const validChange: SerChange = { offset: 3, length: 0, text: '中文' }
 
+it('#862 Callout 快照只接受规范化、无冲突且选中来源可用的注册', () => {
+  const source = { id: 'review', aliases: ['rv'], addonId: 'fixture.demo', color: '#df389e', icon: 'check' }
+  const valid = { version: 1, sources: [source], selected: { review: source.addonId } }
+  const accepts = (snapshot: unknown) => isHostToWebview({ kind: 'addonCallouts.snapshot', snapshot })
+  expect(accepts(valid)).toBe(true)
+  for (const fields of [{ version: -1 }, { sources: [source, source] }, { selected: {} },
+    { selected: { review: 'other.demo' } }, { sources: [{ ...source, aliases: ['TIP'] }] },
+    { sources: [{ ...source, aliases: ['Review'] }] }, { sources: [{ ...source, color: 'red;}body{display:none' }] },
+    { sources: [{ ...source, aliases: ['bad"]'] }] }, { sources: [{ ...source, id: 'Review' }] },
+    { sources: [null] }]) expect(accepts({ ...valid, ...fields })).toBe(false)
+})
+
 it('权限操作只接受单条编号或互不重复的组编号，不能同时携带两种选择', () => {
   for (const command of [{ kind: 'permissions.revoke' }, { kind: 'permissions.expand', scope: 'directory' }]) {
     expect(isWebviewToHost({ ...command, id: 1 })).toBe(true)

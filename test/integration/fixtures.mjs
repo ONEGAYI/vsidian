@@ -1049,6 +1049,7 @@ export async function writeFixtures(wsDir, { generatePerfSample, generateReading
   // #656（T05）Callout 转换样本（独立文件，见常量区注释）
   writeFileSync(path.join(wsDir, 'callout-plan.md'), CALLOUT_PLAN_DOC, 'utf8')
   writeFileSync(path.join(wsDir, 'callout-plan-crlf.md'), CALLOUT_PLAN_CRLF_DOC, 'utf8')
+  writeFileSync(path.join(wsDir, 'callout-review.md'), '开头\n\n> [!Review] 审阅\n> 需要复查。\n\n> [!note] 对照\n', 'utf8')
   // #543 T03 附加组件文档导航样例（独立文件——导航零写回但会被打开，
   // 不与既有用例样本共用）：
   // - nav-target.md：标题/块锚点与行号定位的 Markdown 目标（LF）；
