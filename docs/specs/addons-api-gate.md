@@ -12,7 +12,7 @@
 | 独立基线 | `test/addon-api/baseline-bootstrap-1.json` | 从 **git 锚点对象**派生的条目 / 签名声明文本 / 台账快照 + 完整性清单；不信任候选树文件 |
 | 纯逻辑模块 | `scripts/addonApiCompatCheck.mjs` | 比较器、期限校验、基线信任验证与全套编排（可被 node --test import） |
 | CLI 壳 | `scripts/checkAddonApiCompat.mjs` | `--verify-baseline` / 全检查 / `--emit-baseline`（发射基线）三入口 |
-| 契约测试 | `test/addon-api/checkAddonApiCompat.test.mjs` | 45 例（node --test，挂 `npm run test:unit`）：负向矩阵 + 隔离 git fixture |
+| 契约测试 | `test/addon-api/checkAddonApiCompat.test.mjs` | 负向矩阵、逐对象等待期与隔离 git fixture（node --test，挂 `npm run test:unit`） |
 | 负向演示 | `scripts/demoAddonApiGate.mjs` | 真实 CLI 退出码的隔离验证（证据可重复再生） |
 | CI job | `.github/workflows/ci.yml` 的 `addon-api-contract` | 步骤序：基线复验 → 变更暴露 → 契约检查 → 报告 artifact |
 
@@ -58,8 +58,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 | （同上）语义层 | 改写目标、收回或改写语义字段 | `purpose-changed`、`semantics-field-retracted`、`semantics-text-changed` |
 | （同上）类型层 | 收回签名源（删符号 / 换模块） | `signature-source-retracted` |
 | （同上）验证关联 | 收回测试关联 | `verification-retracted` |
-| release-history | 改写 / 删除已登记台账记录（状态、日期、实验清单） | `release-history-mutated` |
-| removal-deadlines | 提前移除（双门槛）、非法版本号 | `removed-without-deprecation`、`removal-too-early`、`removal-minor-span-insufficient`、`ledger-version-malformed` |
+| release-history | 改写、删除或补登历史（含生效公告、弃用对象与替代方案、移除对象和 1.2.0 历史索引） | `release-history-mutated` |
+| removal-deadlines | 缺对象或正式声明、提前移除、无效版本或日期 | `deprecation-invalid`、`removal-target-missing`、`removed-without-deprecation`、`removal-too-early`、`removal-minor-span-insufficient`、`ledger-version-malformed`、`ledger-date-invalid` |
 | signatures | 历史声明快照缺失、签名符号消失、声明文本变化 | `signature-baseline-missing`、`signature-symbol-missing`、`signature-declaration-changed` |
 | verification-files | 关联测试文件被删 | `verification-file-missing` |
 | api-version-binding | 宿主版本与台账脱钩、台账超前宿主 | `api-version-not-in-ledger`、`ledger-ahead-of-host`、`api-version-malformed` |
@@ -68,7 +68,11 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 基线复验（`--verify-baseline`）失败码：`baseline-anchor-unreachable`、`baseline-tag-unreachable`、`baseline-tag-sha-mismatch`、`baseline-entry-extra` / `baseline-entry-missing` / `baseline-entry-field-mismatch`、`baseline-release-mismatch`、`baseline-declaration-mismatch`、`baseline-release-not-released`、`baseline-release-date-mismatch`。
 
-**弃用期限双门槛**（`ADDON_API_REMOVAL_RULE` 的机械执行）：移除须「距弃用版本实际发布满 30 天」**且**「弃用版本之后已发行 ≥ 2 个后续 API 次版本」两项同时满足；补丁版本、候选版本、移除版本自身（等待期不能由执行移除的版本自己充当）均不计入跨度。版本跨度按台账（独立 API 版本）计算——检查器不读取 Vsidian 本体版本与 CHANGELOG，结构上不可能把本体版本当 API 跨度。
+**逐对象弃用期限**（G04 / #860，[ADR-0028](../adr/0028-addon-api-lifecycle.md)）：在 `ADDON_API_RELEASES` 维护以下事实。基线只固化显式字段，不给旧台账补默认值。
+
+- **公告生效**：仅在首次正式公告本策略的稳定 API 发行记录上登记 `removalPolicy: '5-days'`，同步发布 API 变更日志与生成参考。不能预先写在候选记录上。无正式公告时一律 30 天；公告版本（含）起首次正式声明弃用的对象才采用 5 天。
+- **弃用**：在对应版本的 `deprecations` 数组中逐项写 `{ target, replacement }`。对象键为稳定条目 ID，单个符号、成员或参数用 `条目ID#符号.成员` 精确标识。重发声明不改变起点。API 1.2.0 已公告的常量与第二参由 `ADDON_API_LEGACY_DEPRECATIONS` 索引原版本，日期只读原台账，不往历史发行记录补字段。
+- **移除**：在执行版本的 `removals` 数组中列出相同对象键。状态 `deprecated` 或 `removed` 不能代替对象清单。候选可按评估日预检；历史移除按实际移除日检查，申报未来日期不能提前到期。每个对象还须在弃用之后、移除之前已有至少两个不同的同主版本后续 API 次版本正式发行。补丁、候选、移除版本本身、后来的发行和本体升版都不计。未知起点拒绝移除，达到期限也不自动删除条目。
 
 **语义冻结口径**：目标 / 语义字段 / 签名声明文本按**字节冻结**——自由文本无法机械区分「扩展」与「收窄」，任何变化都要求显式重锚定（`--emit-baseline` 同 PR 提交 + 独立说明），使收窄不可能静默通过。允许的演进：新增条目、扩展执行端、新增语义字段、追加签名源、追加台账版本、experimental 升稳定候选。
 
@@ -266,7 +270,7 @@ EOF
 | C 改变只读/目标或故障语义 | 目标文本 + 语义文本改写 | exit 1，`purpose-changed` + `semantics-text-changed` |
 | D 篡改基线 | 基线条目字段被改 | `--verify-baseline` exit 1，`baseline-entry-field-mismatch`（CI 第一道防线） |
 | E 遗漏指南 | 删 `docs/addons/developer-guide.md` | exit 1，`guard-file-missing` |
-| F 提前移除 | 台账双门槛未满 + 条目物理删除 | exit 1，`removal-too-early` + `removal-minor-span-insufficient` + `entry-missing` |
+| F 提前移除 | 旧声明满 29 天、新声明满 4 天且仅一个后续次版本、另一对象无声明、条目物理删除 | exit 1，逐项核对 `removal-too-early`、`removal-minor-span-insufficient`、`removed-without-deprecation` 和 `entry-missing` |
 | G 两条基线路径 | 隔离 git fixture：bootstrap / release 发射→复验；篡改基线 | 两路径 exit 0/0；篡改 exit 1 |
 | H 恢复态 | 真实仓库树原样 | exit 0 |
 

@@ -120,7 +120,7 @@ export function collectSignatureSources(entries) {
 
 /**
  * 生成参考文档正文。signatures 形状：Map<模块, Map<符号, 声明文本>>。
- * data：{ groups, entries, releases, removalRule, catalogVersion? }
+ * data：{ groups, entries, releases, removalRule, legacyDeprecations?, catalogVersion? }
  */
 export function buildApiReferenceMarkdown(data, signatures) {
   const { groups, entries, releases, removalRule } = data
@@ -141,6 +141,13 @@ export function buildApiReferenceMarkdown(data, signatures) {
     ? '稳定 API 已有实际发行，版本与日期以发行台账为准，已发行能力受兼容承诺约束。开发中的新增能力仍未发行，以条目说明与 CHANGELOG-API 的 Unreleased 为准；条目分层不等同于发行版本。'
     : '当前所有条目与版本均为**候选状态，尚未对外发布**——Vsidian 尚未发行任何稳定 API、SDK 包或独立示例仓库。候选形状已随 T01–T12 的消费样例冻结，发行前不产生兼容承诺。'
   const statusSection = renderReleases(releases)
+  const policy = releases.find(r => r.removalPolicy === '5-days' && r.releasedAt)
+  const policyStatus = policy
+    ? `5 天规则自 API ${policy.version}（${policy.releasedAt}）起对新声明生效。`
+    : '5 天规则尚未正式公告，仍按 30 天执行。'
+  const legacy = (data.legacyDeprecations ?? []).map(item =>
+    `- API ${item.version} 弃用 \`${item.target}\`：${item.replacement}（保留 30 天承诺）。`,
+  )
 
   const body = groupsOrdered
     .map((group) => {
@@ -168,7 +175,7 @@ ${statusSection}
 
 ### 稳定 API 移除规则
 
-${removalRule}
+${policyStatus}${removalRule}${legacy.length ? '\n\n' + legacy.join('\n') : ''}
 
 ### 维护入口
 
@@ -193,7 +200,13 @@ function renderReleases(releases) {
   const versionRows = releases
     .map((record) => {
       const date = record.releasedAt ?? '—（未发行不携带日期）'
-      return `| ${record.version} | ${STATUS_LABELS[record.status]} | ${date} | ${oneLine(record.summary)} |`
+      const notes = [
+        record.summary,
+        ...(record.removalPolicy === '5-days' ? ['新弃用满 5 天规则自本版生效。'] : []),
+        ...(record.deprecations ?? []).map(item => `弃用 \`${item.target}\`：${item.replacement}。`),
+        ...(record.removals ?? []).map(target => `移除 \`${target}\`。`),
+      ]
+      return `| ${record.version} | ${STATUS_LABELS[record.status]} | ${date} | ${oneLine(notes.join(' '))} |`
     })
     .join('\n')
   const experimentalRows = releases
@@ -286,7 +299,7 @@ async function loadCatalog(root) {
   const result = await esbuild.build({
     stdin: {
       contents: [
-        'export { ADDON_API_GROUPS, ADDON_API_ENTRIES, ADDON_API_RELEASES, ADDON_API_REMOVAL_RULE, validateAddonApiCatalog } from "./src/shared/addonApiCatalog.ts"',
+        'export * from "./src/shared/addonApiCatalog.ts"',
       ].join('\n'),
       resolveDir: root,
       sourcefile: 'addonApiCatalogSources.ts',
@@ -335,7 +348,7 @@ async function main() {
   const check = process.argv.includes('--check')
   const outputName = 'docs/addons/api-reference.md'
 
-  const { ADDON_API_GROUPS, ADDON_API_ENTRIES, ADDON_API_RELEASES, ADDON_API_REMOVAL_RULE, validateAddonApiCatalog } =
+  const { ADDON_API_GROUPS, ADDON_API_ENTRIES, ADDON_API_RELEASES, ADDON_API_REMOVAL_RULE, ADDON_API_LEGACY_DEPRECATIONS, validateAddonApiCatalog } =
     await loadCatalog(root)
 
   // 门禁一：清单自洽（含台账诚实性——候选携带日期即失败）
@@ -356,7 +369,8 @@ async function main() {
   }
 
   const content = `${buildApiReferenceMarkdown(
-    { groups: ADDON_API_GROUPS, entries: ADDON_API_ENTRIES, releases: ADDON_API_RELEASES, removalRule: ADDON_API_REMOVAL_RULE },
+    { groups: ADDON_API_GROUPS, entries: ADDON_API_ENTRIES, releases: ADDON_API_RELEASES, removalRule: ADDON_API_REMOVAL_RULE,
+      legacyDeprecations: ADDON_API_LEGACY_DEPRECATIONS },
     signatures,
   )}\n`
 

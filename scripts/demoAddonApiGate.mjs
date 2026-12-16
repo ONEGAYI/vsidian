@@ -12,8 +12,8 @@
 //   场景 D（篡改基线）：基线条目字段被改 → --verify-baseline exit 1（CI 的
 //          第一道防线，排在契约检查之前）
 //   场景 E（遗漏指南）：删开发指南 → exit 1，guard-file-missing
-//   场景 F（提前移除）：台账写入未满双门槛的移除 + 条目删除 → exit 1，
-//          removal-too-early + removal-minor-span-insufficient + entry-missing
+//   场景 F（提前移除）：同版移除新旧对象、借用其他对象声明 + 条目删除
+//          → exit 1，逐项核实时间、跨度与声明证据
 //   场景 G（两条基线路径的隔离 git fixture 证据）：bootstrap（提交锚点发射
 //          → 复验通过）与 release（fixture/ 前缀 tag 锚点发行基线 → 复验
 //          通过；基线被改 → exit 1）——测试标签不冒充真实 SDK 发行
@@ -86,15 +86,6 @@ function deleteCatalogEntry(sim, id) {
   writeFileSync(file, [...lines.slice(0, objStart), ...lines.slice(removeEnd + 1)].join('\n'))
 }
 
-/** 台账整体替换（场景 F：写入未满双门槛的提前移除记录） */
-function rewriteReleases(sim, recordsLiteral) {
-  const text = readSim(sim, 'src/shared/addonApiCatalog.ts')
-  const marker = 'export const ADDON_API_RELEASES: readonly AddonApiReleaseRecord[] = ['
-  const at = text.indexOf(marker)
-  if (at < 0) throw new Error('演示树应含发行台账')
-  writeSim(sim, 'src/shared/addonApiCatalog.ts', `${text.slice(0, at)}${marker}\n${recordsLiteral}\n]\n`)
-}
-
 /** 真实运行检查器 CLI，返回 { status, stdout, stderr } */
 function runChecker(args) {
   const r = spawnSync(process.execPath, [CHECKER, ...args], { encoding: 'utf8' })
@@ -102,11 +93,11 @@ function runChecker(args) {
 }
 
 /** 全检查（受保护来源形态：--root 临时树 + --baseline 仓库基线；报告放临时树内部） */
-function runFullCheck(sim) {
+function runFullCheck(sim, now) {
   const meta = path.join(sim, '.demo-meta')
   mkdirSync(meta, { recursive: true })
   const reportFile = path.join(meta, 'report.json')
-  const r = runChecker(['--root', sim, '--baseline', BASELINE_PATH, '--json', reportFile])
+  const r = runChecker(['--root', sim, '--baseline', BASELINE_PATH, '--json', reportFile, ...(now ? ['--now', now] : [])])
   let report = null
   try {
     report = JSON.parse(readFileSync(reportFile, 'utf8'))
@@ -231,27 +222,40 @@ function expectRejection(scene, { r, report, reportFile }, wantedCodes, cmdDesc,
 // ---------------------------------------------------------------------------
 {
   const sim = buildSimTree()
-  // 台账改写：1.0.0 已发行、1.1.0 弃用（2026-01-02）、1.4.0 于 2026-01-20 移除
-  // （距弃用 18 天 < 30；弃用后已发行次版本仅 1 个 < 2——两项都不满足）
-  rewriteReleases(
-    sim,
-    [
-      "    { version: '1.0.0', status: 'released', releasedAt: '2026-01-01', summary: '已发行', experimental: [] },",
-      "    { version: '1.1.0', status: 'deprecated', releasedAt: '2026-01-02', summary: '弃用并给出替代', experimental: [] },",
-      "    { version: '1.2.0', status: 'released', releasedAt: '2026-01-10', summary: '后续次版本', experimental: [] },",
-      "    { version: '1.4.0', status: 'removed', releasedAt: '2026-01-20', summary: '提前移除（不合法）', experimental: [] },",
-    ].join('\n'),
-  )
-  // 同时物理删除一个基线保护条目（移除的另一半规避路径）
+  // 临时树只追加合成事件。旧对象 29 天，新对象 4 天、仅一个后续次版本。
+  const file = 'src/shared/addonApiCatalog.ts'
+  writeSim(sim, file, readSim(sim, file) + `
+ADDON_API_RELEASES.push(
+  { version: '8.0.0', status: 'released', releasedAt: '2027-01-01', summary: 'fixture 旧弃用', experimental: [],
+    deprecations: [{ target: 'views-editor', replacement: '改用新视图接口' }] },
+  { version: '8.1.0', status: 'released', releasedAt: '2027-01-26', summary: 'fixture 新规公告', experimental: [],
+    removalPolicy: '5-days', deprecations: [{ target: 'commands-register', replacement: '改用新登记入口' }] },
+  { version: '8.2.0', status: 'released', releasedAt: '2027-01-28', summary: 'fixture 后续次版本', experimental: [] },
+  { version: '9.0.0', status: 'removed', releasedAt: '2027-01-30', summary: 'fixture 提前移除', experimental: [],
+    removals: ['views-editor', 'commands-register', 'manifest-declaration'] },
+)
+`)
   deleteCatalogEntry(sim, 'official-registry')
-  const out = runFullCheck(sim)
+  const out = runFullCheck(sim, '2027-01-30')
   expectRejection(
-    '场景 F：提前移除（距弃用 18 天 + 仅 1 个后续次版本，且条目被物理删除）→ 拦截',
+    '场景 F：旧声明仅 29 天，新声明仅 4 天和一个后续次版本，另一对象无声明，条目被物理删除',
     out,
-    ['removal-too-early', 'removal-minor-span-insufficient', 'entry-missing'],
-    'node scripts/checkAddonApiCompat.mjs --root <临时树> --baseline <仓库基线> --json <报告>',
+    ['removal-too-early', 'removal-minor-span-insufficient', 'removed-without-deprecation', 'entry-missing'],
+    'node scripts/checkAddonApiCompat.mjs --root <临时树> --baseline <仓库基线> --json <报告> --now 2027-01-30',
     'f',
   )
+  const failures = out.report?.failures ?? []
+  for (const [target, code, detail] of [
+    ['views-editor', 'removal-too-early', '29 天（须满 30 天）'],
+    ['commands-register', 'removal-too-early', '4 天（须满 5 天）'],
+    ['commands-register', 'removal-minor-span-insufficient', '仅经过 1 个'],
+    ['manifest-declaration', 'removed-without-deprecation', '没有可核实的正式弃用声明'],
+  ]) {
+    const hit = failures.some(f => f.target === target && f.code === code && f.message.includes(detail))
+    if (!hit) failed = true
+    evidence.push(`- ${target}：${detail}（${hit ? '命中' : '未命中'}）`)
+  }
+  evidence.push('')
   rmSync(sim, { recursive: true, force: true })
 }
 
