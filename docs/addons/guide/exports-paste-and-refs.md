@@ -57,7 +57,7 @@ enable(context) {
 
 - `target.notePath` 指向围栏所在笔记（A 嵌入 B 时从 B 目录起算）；`location` 含 `purpose`（`markdown` / `pdf`）、固定 `version` 与开围栏行首 LF UTF-16 偏移 `from`。
 - 每图上限 128 条 `reads`（每条 ≤32,768 UTF-16 码元）和 8 个 `tools`；需外部程序时经 `output.run(job)` 调用（见[编译样例](../../../test/addonApi/publicApiConsumer.ts)中的 `consumeExportPreflight`）。`output` 仅在当次 `convert` 有效，勿跨图保存。
-- **目录 Markdown**：按[导出设置](../../specs/markdown-export.md#导出选项与图表)启用转换后参与预检（`mermaid` / `mmd` 看「渲染 Mermaid」）。示例见[公开消费夹具](../../../test/integration/renderSourceProbe/extension.cjs)与[实际产物说明](../../specs/addon-rendering-services.md#64-通用-markdown-目录导出v17807)。
+- **目录 Markdown**：按[导出设置](../../specs/export.md)启用转换后参与预检（`mermaid` / `mmd` 看「渲染 Mermaid」）。示例见[公开消费夹具](../../../test/integration/renderSourceProbe/extension.cjs)与[实际产物说明](../../specs/addon-rendering-services.md#43-批量导出集中预检)。
 - **PDF**：`location?.purpose === 'pdf'` 时务必使用请求中的 `target.source`，不要重读磁盘笔记（可能来自未保存嵌入或选区）。预览不自动申请权限，正式输出另建会话。详见[PDF 导出探针](../../../test/integration/renderSourceProbe/pdfProbe.mjs)。
 
 ## 声明式粘贴转换规则

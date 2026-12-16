@@ -2,7 +2,7 @@
 
 ## 状态
 
-2026-10-13 用户在 #476 规格访谈中拍板（第一轮 Q14），随规格定稿接受；实施未开始。这是 vsidian-easy-typing#50「首要决断点」（`deletedBuiltinRuleIds` 与宿主 disabled 的关系）的平台侧答案。完整决策树见[实施规格](../specs/addon-behavior-disabled-state.md)。
+2026-10-13 用户在 #476 规格访谈中拍板（第一轮 Q14），随规格定稿接受；实施未开始。这是 vsidian-easy-typing#50「首要决断点」（`deletedBuiltinRuleIds` 与宿主 disabled 的关系）的平台侧答案。完整决策树见[实施规格](../specs/vsidian-addons.md)。
 
 ## 背景与决定
 

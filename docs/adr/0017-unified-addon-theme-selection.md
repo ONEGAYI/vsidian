@@ -4,7 +4,7 @@
 
 2026-10-15 用户在 #530–#535 设计访谈中确认 #533 的主题入口与选择规则，已接受设计方向，尚未实施。同日进一步接受宿主登记与页面执行的分工、替代组件先可安装可用再移除内核 Codex 的交付顺序，并在 Q11/Q12 确认安装只新增主题候选及跟随 VSCode 实际生效主题。产品选择规则已收口，接口声明与协调实现仍待细化。
 
-同日 T07（#546）落实宿主主题目录、唯一选择与页面明暗订阅，公开 API 仍为 1.0.0 候选；具体消费入口与验证见[主题规格实施落档](../specs/addon-themes.md)。bridge#3 的替代组件交付和 #535 的内核退役仍按既定顺序接续。
+同日 T07（#546）落实宿主主题目录、唯一选择与页面明暗订阅，公开 API 仍为 1.0.0 候选；具体消费入口与验证见[主题规格实施落档](../specs/vsidian-addons.md)。bridge#3 的替代组件交付和 #535 的内核退役仍按既定顺序接续。
 
 2026-10-17 接续记录：T08（#535，线 1）已执行内核 Codex 退役——内核枚举/色板/ELK 依赖删除，替代实现归组件 vsidian-codex-bridge；旧设置不做激活迁移与引导（同日用户终局裁决：无老用户存量，旧键写入按未知键拒绝、存量裸词值按未知首选自然回落 default 显示，见 addon-themes.md §10.0）。本决定的「先可安装可用再移除」交付顺序据此落实；安装态组合验证与包体收口由后续线接续。
 
@@ -34,10 +34,10 @@
 
 ## 相关记录
 
-- [统一组件主题与 Codex 内核退役规格](../specs/addon-themes.md)
+- [统一组件主题与 Codex 内核退役规格](../specs/vsidian-addons.md)
 
 - [领域语言与本轮已确认要求](../../CONTEXT.md)
 - [附加组件接入与渲染选择治理](0012-vsidian-addons-distribution-api-governance.md)
-- [现有外观页与 Codex 实现记录](../specs/appearance-merge.md)
+- [现有外观页与 Codex 实现记录](../specs/settings-and-i18n.md)
 - [主题预设注册与宿主明暗状态 #533](https://github.com/ONEGAYI/vsidian/issues/533)
 - [Codex 内核退役与迁移 #535](https://github.com/ONEGAYI/vsidian/issues/535)

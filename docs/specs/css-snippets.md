@@ -1,130 +1,36 @@
-# CSS 片段与公开样式契约实施规格
+# 规格：CSS 片段、公开样式契约与样式参考双语化
 
-状态：2026-09-27 设计访谈确认，待实施。总需求：#17；其前置 #15 已关闭。自动兼容检查和 CI 拦截为必交付范围，不是可选后续任务。
+本规格合并原 `css-snippets` 与 `style-reference-i18n` 的现行核心行为契约（架构决策见 [ADR-0004](../adr/0004-stable-styling-contract.md)、[ADR-0007](../adr/0007-css-snippet-env-isolation.md)，修改流程见 `.agents/skills/style-contract/SKILL.md`，门禁架构见 [contract-gates.md](contract-gates.md)）。
 
-## 问题与目标
-用户需要在指定目录维护 CSS，跨项目使用并复用明确支持的 Obsidian 入口。公开指南必须与安装版本一致；内部重构不能静默破坏已发布片段。
+---
 
-## 用户故事
-1. 作为用户，我希望指定用户级目录并逐项启停片段，以便多个项目共用外观。
-2. 作为用户，我希望保存 CSS 后生效并能手动刷新，以便即时调整样式。
-3. 作为用户，我希望按文件名确定片段顺序，以便可预测地覆盖样式。
-4. 作为用户，我希望将样式拆分到子目录并引用图片、字体，以便组织整套样式。
-5. 作为用户，我希望使用 HTTPS 字体与样式表，以便使用在线字体服务。
-6. 作为 SSH 用户，我希望远程环境单独指定目录，以便在不同环境使用各自资源。
-7. 作为用户，我希望读取失败时保留当前可用样式，以免短暂故障打断编辑。
-8. 作为用户，我希望从不受片段影响的设置页或命令暂停所有片段，以便恢复界面。
-9. 作为样式作者，我希望查阅当前版本的入口、示例和兼容范围，以便正确编写片段。
-10. 作为升级用户，我希望旧片段得到兼容保护和提前迁移通知，以免升级破坏外观。
-11. 作为维护者，我希望自动拦截破坏公开入口的改动，即使代理同步修改当前测试，以便约束自动编码。
+## 1. CSS 片段加载、配置与环境隔离
 
-## 已确认行为
-- 用户级目录，环境内各项目共用，无工作区级叠加。本地与 SSH 分别配置；无本地向远程同步机制。
-- 第一层 .css 是独立片段，新片段默认关闭。子目录文件仅作依赖，不自动列入片段列表。
-- 文件名确定加载顺序，同等层叠优先级后加载者优先；不声称可以覆盖所有 !important 或更高特异性规则。
-- 保存后自动更新，保留手动刷新；开关与目录重新打开后回显。
-- 定制正文、大纲、代码块按钮、图表弹窗等编辑器 webview；原生源码编辑器不受影响，独立设置页不注入用户 CSS。
-- 提供暂停全部片段及恢复入口；暂停保留各片段原有开关，不能逐项清空。
-- 支持目录内相对图片、字体、嵌套 CSS 导入，以及 HTTPS 字体与 @import；浏览器解析标准 CSS，不建设在线资源离线下载管理。
-- 本地暂时读取失败：当前窗口保留最近成功样式并提示；明确删除/停用：撤下。网络字体回退备用字体，远程 CSS 失败不妨碍其他片段；无效 CSS 遵循浏览器处理，不承诺整份回滚。
-- 样式或字体变化导致高度变化时重新测量并保持滚动锚点；不重建编辑器导致输入、选区或撤销状态丢失。
-- 只承诺明确清单中的 Obsidian 原名入口；语义对应不等于原名片段可直接使用。不得为 CSS 兼容取消视口虚拟化。
+- **目录与隔离**：用户在独立设置页「外观 → CSS 片段」配置片段目录（支持相对工作区路径或绝对路径），各项目共用配置；本地与 Remote SSH 依托 `globalState` 宿主亲和独立存放各环境目录与启停列表，不跨环境串用。
+- **作用范围**：作用于编辑器 webview（正文、大纲、代码块按钮、浮层与弹窗等）；**独立设置页不应用用户片段**，确保错误样式不会锁死设置与恢复入口。
+- **逐项控制与故障恢复**：
+  - 扫描目录顶层 `.css` 文件，支持逐项开关、拖拽/按钮调整加载顺序、刷新重载，以及命令面板「暂停全部 CSS 片段 / 恢复 CSS 片段」。
+  - 读取或导入错误提供可观测状态反馈；单文件临时读取失败保留上次样式并提示，语法错误按浏览器原生忽略，不因单个损坏片段导致整页失效。
+- **资源与依赖热更新**：支持片段目录内相对路径图片、字体与 `@import` 本地 CSS（自动监听被导入文件变更触发热更新），以及 HTTPS 字体与 HTTPS CSS 导入；不提供在线资源离线下载管理。
 
-## 实施边界与模块
-复用 src/host/settingsService.ts 的持久化模式和独立设置页，在 shared/protocol.ts 声明并校验消息；宿主拥有配置、目录读取与监听的权威，webview 负责样式加载与渲染状态。环境身份须隔离，不能让远程目录覆盖本地配置。
+---
 
-沿用 textEditorProvider.ts 的资源 URI/CSP 装配；本地资源限定所选片段目录（含子目录），拒绝越界路径及链接逃逸。用户在设置页显式选择目录并启用，不从工作区自动发现或执行片段；实现须检查受限工作区行为，不借此扩大脚本执行能力。HTTPS 资源遵循浏览器跨域约束，不以宿主代理绕过字体服务限制。
+## 2. 公开样式契约单一事实源与生成链
 
-列表只扫描一层不意味着监听只扫描一层：被导入的本地 CSS 变化须更新。保留嵌套导入的相对路径和标准条件语义，循环导入须有界、不得挂死。网络资源不承诺推送更新；手动刷新及缓存行为需明确。入口加载失败与嵌套跨域失败的可观测能力不同，报告能确认的状态，不虚构逐条错误定位。
+- **单一事实源**：`src/shared/styleContract.ts`（`STYLE_CONTRACT_ENTRIES`）记录全部公开选择器、CSS 变量与已知限制（稳定 `id`、域 `content`/`chrome`、类目、目标、用途、适用视图、状态、DOM 关系、示例、Obsidian 对应与支持等级 `direct`/`semantic`/`native`/`none`、验证定位及生命周期字段）。
+- **实现同源表**：Obsidian 原名 DOM/变量别名桥在 `src/shared/obsidianAlias.ts`，界面域探针表在 `src/shared/chromeContract.ts`（避免把文档文案打进主编辑器 bundle）。
+- **自动生成产物**（`npm run gen:styleguide`，`compile:build` 前置，由 `test/unit/styleGuideGen.test.ts` `--check` 钉住）：
+  - `media/style-reference/style-reference.json`（中文基准 + 设置页「导出 JSON」与离线阅读数据源，随 VSIX 分发）
+  - `media/style-reference/style-reference-en.json`（英文按需覆盖数据，随 VSIX 分发）
+  - `src/webview/styleGuideData.ts`（设置页轻量索引模块）
+  - `media/style-reference/style-reference.html`（仓库留存离线 HTML 指南，不随 VSIX 分发）
 
-设置页提供选择/打开目录、刷新、片段开关、暂停/恢复及样式参考。全部用户文字 i18n；样式参考**条目内容**自双语化批次（[style-reference-i18n.md](style-reference-i18n.md)）起为文档数据（zh 基准 + en 覆盖，缺失回退中文），不计入 UI 文案，页面 chrome 与条目骨架标签继续走 `t()` 字典；每个用户操作评估快捷键注册和模式，默认可不绑定，遵循既有不抢源码/设置输入规则。
+---
 
-## 公开契约与用户指南
-建立一份结构化清单：稳定 ID、选择器/变量、用途、视图及状态、必要 DOM 关系、示例、Obsidian 对应项及支持等级、验证定位、引入/弃用/移除信息。迁移既有映射表，不新建互相竞争的事实源。
+## 3. 样式参考双语化契约
 
-先逐项核实标题、行内格式、列表/任务、链接/图片/双链、表格，再覆盖代码卡片、高亮、公式、图表、大纲、按钮及弹窗。公开项须有实际效果验证；不支持及虚拟化限制也应可查。生成与安装版本配套的用户指南，设置页可离线打开；文档与渲染验证不能仅互相检查相同字符串。
-
-## 兼容期限与 Agent 约束
-默认长期保留公开入口；先发布弃用声明、替代写法及迁移示例，至少经过两个后续次版本且满 30 天后才允许显式移除。时间从实际发布起算；例如 0.2.x 弃用，最早 0.4.0 且满足天数。补丁版本不计，跳升版本号不能伪造发布历程，到期不自动删除。
-
-本轮工作树 AGENTS.md 的“公开样式契约：Agent 修改约束”须随实现落库；CLAUDE.md 继续只引用它（2026-09-27 更新：该约束正文已落库为项目技能 `style-contract`，AGENTS.md 留触发指针）。固定已发布版本/SHA 及历史片段；不得删除、跳过、弱化旧测试或把历史选择器替换成新名来消除失败。检查器/CI/基线变更独立说明审查，缺历史证据时保留兼容入口。
-
-## 自动兼容与发布门禁（必交付）
-- 比较候选清单与独立历史基线，校验指南生成一致性；旧片段在新实现上验证实际可见效果。
-- 历史基线覆盖所有尚需兼容的公开入口，不能只保留最近一个版本而丢弃仍在保护期内的条目。
-- 校验弃用版本、真实发布日期和发布跨度；历史数据缺失或不可取得不得降级为通过。首次建立基线须对照既有发布与映射表核实、留证。
-- 必须有负向验收：候选分支同时删除实现、清单、旧测试仍失败；改日期、跳版本、隐藏检查也不能伪装正常通过。
-- 把这些检查接入合并必需状态及发布前复验；不能仅加入非必需 browser job。保护检查器与历史来源不被候选分支任意替换，工作流/基线修改单独审查。
-- 远端规则需实际核实并留证；实施代码不等于配置已生效。权限或授权不足时明确列为未完成，不能关闭门禁票。本次开票不包含立即修改远端保护设置。
-
-## 验证与交付
-行为修改 TDD；纯规则文档做内容/链接/差异检查。复用现有 unit、浏览器生产控制器和真实 VSCode 宿主入口；不为测试构造另一套样式加载实现。覆盖切换模式、视口卸载重挂、明暗主题、字体晚到、输入中热更新、本地与 SSH、路径含空格、读取失败、删除、循环导入、网络失败及暂停恢复。绘制层至少验证实际可见效果，单独 DOM 存在性不算通过。
-
-各票首次长耗时验证落盘日志及退出码。真实 SSH/IME/鼠标验收与自动化分开记录；环境不足不得谎报通过。最终需 VSIX 安装态样式参考/资产加载和包体检查；README 中英文同步。
-
-## 实施落档约定（#129/#130/#133）
-
-2026-09-27 自 AGENTS.md「约定」节迁入（内容未改，仅重组分段），AGENTS.md 留触发指针。修改 CSS 片段导入分析、远程样式加载、CSP 装配或界面域样式入口前必读本节。
-
-### 编辑器启动样式
-
-随包的 `main.css` 与样式契约探针不走用户片段装载器。宿主在 HTML 头部并行预取，启动脚本在原声明位置挂载实际样式表，以 `load` / `error` 为准，不以 `sheet` 对象是否存在判断成功。首次装载和失败后的一次重取共用 2 秒等待预算，从启动脚本装载样式时计起。超时移除未完成的样式表，不接纳迟到响应；再次失败或超时均记录资源名。已加载的样式继续生效，层叠顺序和相对资源基址不变，正文仍可打开编辑。
-
-### CSS 片段依赖导入约定（#129 落档）
-
-入口片段的 @import/url() 静态分析、越界与符号链接逃逸判定、变更归因（被导入文件变更只重载依赖它的入口，无关变更静默）全部收敛在 `src/shared/cssSnippetImports.ts` 纯逻辑 + `cssSnippetService.ts` 的分析编排，不另建第二套解析。
-
-两条硬边界：
-
-- **形态学与 CSSOM 有效性对齐**——只认**首个生效规则前**的顶层 @import（@charset/@layer 声明不关闭导入窗口；块内与规则后的导入浏览器忽略，宿主也不计入依赖，避免过度归因与过度拒绝），media/supports/layer 条件解析但不求值。
-- **`<link>` 的 error 事件按 sheet 三态分流**（可读有规则=降级晋升/跨源不可读=保留链回报失败/无表或空表=移除保旧）——嵌套导入 404 会对 link 触发 error 但其余规则正在生效，入口级失败（连接拒绝/CSP 拦截）的 sheet 是零规则对象，「sheet 非空」不可作依据，Chromium 实测留证见 `test/browser/cssSnippetImports.mjs` 注释。
-
-入口级缓存击穿版本（`?v=`）与列表版本是两轴：其他入口启停不得扰动未涉及入口的 URI。#130 HTTPS 导入在此基础上扩展 `classifyCssRef` 的 http 类与 CSP `style-src`/`font-src`，勿在宿主预判联网资源成败。
-
-#### 本地导入监听加固（2026-10-11）
-
-真实宿主 CI `38106084465` 的 #129 失败发生在子文件修改后：初始样式已生效，诊断记录却没有该子文件的 `snippets.fs`，后续依赖版本拍也未产生。尚未定位工作区事件缺失的底层来源。VSCode 1.82.3 的[监听实现](https://github.com/microsoft/vscode/blob/1.82.3/src/vs/workbench/api/browser/mainThreadFileSystem.ts)会复用工作区递归事件；工作区内非递归 API 也仅补充排除规则覆盖的事件，不能当作完整的独立事件通道。
-
-第一层清单监视仍经原有 VSCode 端口。启用入口的本地导入闭包，由宿主 Node `fs.watch` 独立监听其目录及闭包内祖先目录；依赖图仍唯一消费 `analyzeSnippetEntry`，共享目录只保留一份订阅，停用、换目录和释放时回收。导入子目录创建、删除和替换沿同一归因路径重建订阅；缺失的导入子目录由仍在监听的祖先接续。非预期订阅错误向外传播，不静默吞掉。未增加轮询、业务重试或等待预算，core/sensitive 归属不变。
-
-公开选择器、变量、导入语法、列表排序、两轴版本与远程引用边界不变。样式对照基线为已发布 `v0.11.0`（`c16349acade8b17f2ebc1ec91c9de8c3746c3010`），历史兼容仍由独立 `v0.4.0` 基线门禁校验。证据在实现树 `out/test/clipboard-investigation/`：`css129-independent-watch-red-host.log` 为屏蔽共享工作区事件后的真实红测；`css129-native-watch-green-host.log` 与 `css129-directory-lifecycle-host.log` 为独立监听、文件恢复及目录删除重建后的绘制读值验证；`css129-watch-error-contract-red.json` / `css129-contract-unit-green.json` 为后台订阅错误传播的红绿证据。
-
-### HTTPS 样式导入与联网字体约定（#130 落档）
-
-远程引用（`classifyCssRef` 的 http 类，含协议相对 `//`）的宿主语义是「**完全不进本地面**」——不进依赖闭包（`importPaths`）、不进 watcher 归因（远程不可 watch）、不触发越界/realpath 拒绝、不预判联网成败（断网/CORS/HTTP 错误/无效 CSS 一律交浏览器与装载器三态分流：入口降级、其他片段不受影响、字体回退备用）；远程内容的重发**只**由入口级版本驱动（手动刷新或入口/本地依赖变更推进 `?v=`）。
-
-CSP 由 `buildEditorCsp`（`src/host/editorCsp.ts` 纯模块，词法契约 `test/unit/editorCsp.test.ts`）装配：`style-src`/`font-src` 追加 `https:`，**脚本面维持 nonce 门控、明文 `http:` 源任何指令不放行、无 connect-src（不以宿主代理绕过 CORS——字体是 CORS 强制资源，须由字体服务回 ACAO）**；设置页 CSP 保持收紧。
-
-字体晚到（@font-face 在链 load 后异步完成）由 `fontArrival`（webview 纯模块，`document.fonts.ready` 有界多轮）在字体集稳定后补一轮重测：live 侧 CM6 requestMeasure、阅读侧显式 updateNow 走 measureAndStabilize 锚定。
-
-自动化约束（实测留证）：浏览器套件页面在同一浏览器进程内做「CM6 页面 + https 样式表装载/热换」累积会使渲染进程被硬杀（Edge 同形态、与生产代码无因果）——`cssHttpsImports` 套件按场景独立浏览器进程规避，新增此类用例沿用该模式；真宿主 webview 内多轮热换稳定性由集成用例钉住。
-
-### 界面域样式契约与片段可覆写（#133 落档）
-
-界面域（代码卡片/公式/图表含按钮组与弹窗/大纲/顶栏）公开入口与渲染验证走与正文域同一清单与生命周期：静态入口由 `src/shared/chromeContract.ts` 探针表在真实渲染中断言（fixture 驱动，`cssProbe.chromeSelectors` 采集），交互态类（located/collapsed/dragging/菜单/重命名/弹窗在场等）不伪造静态探针、由既有浏览器/集成套件按行为路径验证（豁免分工由 `test/unit/chromeContract.test.ts` 钉住）；第三方渲染器（KaTeX/Mermaid）内部 DOM 不提升为稳定接口（limit-katex-internals / limit-mermaid-internals 两条边界条目）。
-
-**内置样式不得压过用户片段的裸类选择器**：tok-\* 色板与大纲层级色经 `:where()` 零特异性书写（明暗两组组内靠顺序分层），新增长效规则若面向片段覆写须同此模式——此前 `#app` 前缀 (1,1,0)/(0,2,0) 压过用户 `.tok-keyword`/`.vsidian-outline-level-n` 的偏差即由此修正；层级色三侧同源（`--vsidian-heading-color-{1..6}`）关系不变。
-
-图表弹窗测试钩子 `graphic.test.popup` 的 action 支持 export-svg/export-png/refresh/close（驱动真实按钮处理器，勿绕过单例直接操作浮层 DOM）。
-
-## 不在范围
-任意 Obsidian 主题/插件私有 DOM 无条件兼容、原生 VSCode 界面换肤、工作区片段自动加载、跨机器同步、在线资源离线下载管理、完整 CSS 诊断器、发布或合并授权。
-
-## 实施工单索引
-
-规格票：[ #127 ](https://github.com/ONEGAYI/vsidian/issues/127)。现有总需求 #17 保持开放。
-
-| 工单 | 内容 | Blocked by |
-| --- | --- | --- |
-| [#128](https://github.com/ONEGAYI/vsidian/issues/128) | feat: CSS 片段目录管理与双视图启停闭环 | 无 |
-| [#129](https://github.com/ONEGAYI/vsidian/issues/129) | feat: CSS 本地依赖导入与相对资源热更新 | #128 |
-| [#130](https://github.com/ONEGAYI/vsidian/issues/130) | feat: HTTPS 样式导入与联网字体加载 | #129 |
-| [#131](https://github.com/ONEGAYI/vsidian/issues/131) | feat: CSS 暂停恢复与 Remote SSH 环境隔离 | #128 |
-| [#132](https://github.com/ONEGAYI/vsidian/issues/132) | feat: 正文公开样式契约与 Obsidian 兼容参考 | #128 |
-| [#133](https://github.com/ONEGAYI/vsidian/issues/133) | feat: 扩展界面样式契约与完整指南覆盖 | #130、#132 |
-| [#134](https://github.com/ONEGAYI/vsidian/issues/134) | test: 历史 CSS 契约兼容检查与反规避验证 | #132 |
-| [#135](https://github.com/ONEGAYI/vsidian/issues/135) | ci: CSS 兼容检查接入合并门禁与发布复验 | #130、#131、#133、#134 |
-
-只有 #128 当前标记 ready-for-agent；其余票等待前置完成。#134 与 #135 均为必交付。
-
-#141 工具栏双态切换按钮已升格公开入口：`view-toggle`（按钮本体 `.vsidian-view-toggle`，含 book/edit 图标子类）与 `mode-body`（body 模式类 `vsidian-mode-live`/`vsidian-mode-reading`，模式态类不伪造静态探针、进 chromeContract.test 豁免表）两条 chrome 域条目钉住，按钮本体在 chrome 探针表有静态探针（`#133` 集成用例自动断言真宿主渲染）；图标显隐属模式态行为，由浏览器套件按路径验证。`.vsidian-html-comment`（#139 Live 淡化）已按正文域条目 `html-comment` 登记（probe.css 探针 + `cssProbe.liveHtmlCommentDecorationColor` 采集 + 集成断言三处同源，无 Obsidian 别名不登别名表）。
+- **英文平行覆盖**：中文基准保留于 `src/shared/styleContract.ts`，英文覆盖独立维护于 `src/shared/styleContractEn.ts`（按条目 `id` 索引字段级覆盖，无覆盖时回退中文基准，仅按需加载进设置页，零增加主编辑器 bundle 体积）。
+- **字段分级**：
+  - **双语维护**：`purpose`、`states`、`obsidian.counterpart`、`dom`、`deprecated`、`removed`。
+  - **保持单语不译**：`id`、`target`、`example`、`aliasTargets`、`views`、`introduced`、`verification`（代码/标识符/测试定位，保持可检索性）。
+- **契约测试**：`test/unit/styleContractEn.test.ts` 钉住英文覆盖 `id` 集与中文条目一致、字段形态完整且非空；`styleContract.ts` 与 `styleGuideData.ts` 在 `test/unit/i18nScan.ts` 中登记为合法中文文档数据源豁免。

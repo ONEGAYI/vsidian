@@ -131,4 +131,4 @@ void draw()
 - **身份与生命周期**：`themeId` 为组件内稳定 ID，平台组合 `<addonId>/<themeId>` 作为首选；句柄释放撤销登记（旧句柄不影响替换登记）。停用与故障时回落内置显示并保留用户首选。
 - **主题环境**：编辑器页通过 `sdk.themeEnvironment.get()` 读取 VS Code 实际主题的 `dark` / `highContrast`，并用 `onChange` 订阅变化（回调前快照已更新、重复值不通知、组件释放自动退订；设置页不提供）。
 
-参考夹具：[themeEditor.ts](../../../test/fixtures/addon-v02/addon/themeEditor.ts) 与 [addon-theme/extension.js](../../../test/integration/addonFixtures/addon-theme/extension.js)。完整规则见[主题规格](../../specs/addon-themes.md)与[公开 API 参考](../api-reference.md)的 `themes-register` / `theme-environment`。
+参考夹具：[themeEditor.ts](../../../test/fixtures/addon-v02/addon/themeEditor.ts) 与 [addon-theme/extension.js](../../../test/integration/addonFixtures/addon-theme/extension.js)。完整规则见[主题规格](../../specs/vsidian-addons.md)与[公开 API 参考](../api-reference.md)的 `themes-register` / `theme-environment`。

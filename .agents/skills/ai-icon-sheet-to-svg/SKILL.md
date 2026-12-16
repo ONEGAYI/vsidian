@@ -7,7 +7,7 @@ description: 在 Vsidian 项目中，按用户要求用 AI 一次生成多枚同
 
 ## 执行资格
 
-**这套流程必须交给 Codex（ChatGPT）会话执行。**开始前先核对当前运行环境。若不是 Codex（ChatGPT），立即调用 `$matt-skills-curated:handoff`，将需求、项目与目标工作树、现有图标参考、已定图标 key、验收约束及下一步命令写入系统临时目录的交接文件，然后停止生图和资产改动。本机该技能的已知位置是 `C:/Users/64487/.codex/plugins/cache/openai-curated-remote/matt-skills-curated/1.1.0/skills/handoff/SKILL.md`；路径失效时按技能名查找。若无法调用，说明移交未完成，不以其他模型或手工绘图代替。
+**这套流程必须交给 Codex（ChatGPT）会话执行。**开始前先核对当前运行环境。若不是 Codex（ChatGPT），立即按技能名查找并调用 `$matt-skills-curated:handoff`（`handoff` 技能），将需求、项目与目标工作树、现有图标参考、已定图标 key、验收约束及下一步命令写入系统临时目录的交接文件，然后停止生图和资产改动。若无法调用，说明移交未完成，不以其他模型或手工绘图代替。
 
 在 Codex（ChatGPT）中，先读取 `imagegen` 技能并使用内置生图工具。此项目技能只用于用户要求 **AI 单图生成、裁切、SVG 化** 的图标任务；其他图标修改依现有可编辑源文件和用户要求处理。
 

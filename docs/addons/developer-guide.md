@@ -79,6 +79,6 @@
 | 语义清单与发行台账 | `src/shared/addonApiCatalog.ts` |
 | 版本参考（生成产物） | `npm run gen:addonapi` 生成；`npm run check:addonapi` 校验新鲜度 |
 | 编译期消费与行为夹具 | `test/addonApi/publicApiConsumer.ts`、`test/fixtures/addon-v02/` |
-| 公开 API 门禁 | [addons-api-gate.md](../specs/addons-api-gate.md) |
+| 公开 API 门禁 | [contract-gates.md](../specs/contract-gates.md) |
 
-签名或语义变化必须同步语义清单、重生成参考、更新消费样例与断言，并按 [API 门禁](../specs/addons-api-gate.md) 显式重锚；调用者可见变更写入 [CHANGELOG-API.md](../../CHANGELOG-API.md) 的 `Unreleased` 段，不改写已发行记录。
+签名或语义变化必须同步语义清单、重生成参考、更新消费样例与断言，并按 [API 门禁](../specs/contract-gates.md) 显式重锚；调用者可见变更写入 [CHANGELOG-API.md](../../CHANGELOG-API.md) 的 `Unreleased` 段，不改写已发行记录。

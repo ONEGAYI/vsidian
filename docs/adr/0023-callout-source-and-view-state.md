@@ -2,7 +2,7 @@
 
 ## 状态
 
-已接受产品与架构约束，2026-10-28。规格总票 [#651](https://github.com/ONEGAYI/vsidian/issues/651) 已创建；具体 Live 容器装配路线待 [T01 / #652](https://github.com/ONEGAYI/vsidian/issues/652) 验证，完整要求见 [callout 规格](../specs/callout.md)；尚未实施。
+已接受产品与架构约束，2026-10-28。规格总票 [#651](https://github.com/ONEGAYI/vsidian/issues/651) 已创建；具体 Live 容器装配路线待 [T01 / #652](https://github.com/ONEGAYI/vsidian/issues/652) 验证，完整要求见 [callout 规格](../specs/blocks-and-media.md)；尚未实施。
 
 ## 背景
 
@@ -34,4 +34,4 @@ callout 需要在引用块源文上增加类型、标题、折叠和可定制外
 - [ADR-0003 源文双视图](0003-source-text-dual-view-editor.md)
 - [ADR-0004 稳定样式契约](0004-stable-styling-contract.md)
 - [ADR-0009 引用文档视图](0009-referenced-document-views.md)
-- [Callout 规格与验证门](../specs/callout.md)
+- [Callout 规格与验证门](../specs/blocks-and-media.md)

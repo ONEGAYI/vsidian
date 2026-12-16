@@ -12,7 +12,7 @@ Vsidian 是在 VSCode 中提供类 Obsidian Markdown 编辑体验的扩展，支
 | [渲染与外观](docs/domain/rendering-and-appearance.md) | 图形化代码块与弹窗、Callout、原生 HTML 与文档内样式、frontmatter 卡片、可读行宽、骨架屏、悬停提示、图片尺寸、CSS 片段 |
 | [链接、索引与引用视图](docs/domain/links-and-references.md) | 双链与短名/绝对路径解析、双链输入联想、锚点与块链接、库级索引与反链、悬停预览、正文嵌入与附件引用 |
 | [附加组件](docs/domain/addons.md) | 附加组件生态、API 分层与兼容治理、行为管理、组件设置页、故障暂停、渲染器接管、主题与只读引用视图 API；[输入联想与 Callout 类型注册](docs/specs/input-suggestions.md)（已决设计，待实施） |
-| [资源与权限](docs/domain/resources-and-permissions.md) | 来源笔记、资源根、使用方、访问授权与执行授权、运行资源和渲染依赖（已决设计，待实施） |
+| [资源与权限](docs/domain/resources-and-permissions.md) | 来源笔记、资源根、使用方、访问授权与执行授权、运行资源和渲染依赖 |
 | [界面壳层、设置与导出](docs/domain/ui-and-export.md) | 设置页容器与控件语言、轻提示、统一右键菜单、默认编辑器提醒、预览地图、PDF 导出、通用 Markdown 导出 |
 
 ## 核心产品边界
