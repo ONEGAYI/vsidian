@@ -903,6 +903,11 @@ for (const [title, file, from, to, entry] of [
   ['实际版本与登记错配', hostPath, "CM6_VERSION = '1.1.0'", "CM6_VERSION = '1.2.0'", 'cm6'],
   ['SDK 装配缺失', sdkPath, 'syntax: syntaxFacet,', '', 'syntax'],
   ['SDK 入口为空值', sdkPath, 'syntax: syntaxFacet,', 'syntax: undefined,', 'syntax'],
+  ['SDK 入口为无值表达式', sdkPath, 'syntax: syntaxFacet,', 'syntax: void 0,', 'syntax'],
+  ['SDK 条件装配为空对象', sdkPath, 'syntax: syntaxFacet,', "syntax: page === 'editor' ? {} : undefined,", 'syntax'],
+  ['SDK 引用的局部变量为空', sdkPath, 'syntax: syntaxFacet,', 'syntax: missingFacet,', 'syntax'],
+  ['SDK 引用未声明的环境注入', sdkPath, 'syntax: syntaxFacet,', 'syntax: env.syntax,', 'syntax'],
+  ['SDK 条件常假', sdkPath, 'syntax: syntaxFacet,', 'syntax: false ? syntaxFacet : undefined,', 'syntax'],
   ['SDK 声明缺失', 'src/shared/addonPage.ts', 'readonly viewIdentity?: AddonViewIdentityFacet', '', 'viewIdentity'],
   ['公开条目与登记错配', catalogPath, "apiId: 'host-settings-experimental'", "apiId: 'missing'", 'hostSettings'],
   ['缺决定历史', catalogPath, 'decisions: []', '', 'cm6'],
@@ -921,6 +926,17 @@ for (const [title, file, from, to, entry] of [
     assert.ok(report.failures.some((f) => f.code === 'experimental-registration' && f.entry === entry), JSON.stringify(report.failures))
   })
 }
+
+test('联想实验：保留声明、仅把装配改成 void 0 不能通过', async (t) => {
+  const sim = buildSimTree()
+  t.after(() => rmSync(sim, { recursive: true, force: true }))
+  const loader = readSimText(sim, sdkPath)
+  const broken = loader.replace(/suggestionPreview: page === 'editor'[\s\S]*?: undefined,/, 'suggestionPreview: void 0,')
+  assert.notEqual(broken, loader)
+  writeSimText(sim, sdkPath, broken)
+  const { report } = await runOnSimTree(sim)
+  assert.ok(report.failures.some(f => f.entry === 'suggestionPreview' && f.message.includes('装配')))
+})
 
 test('新候选待首发，旧缺证项保留原因；两者都不生成日期、决定或稳定发行记录', async (t) => {
   const sim = buildSimTree()
@@ -1133,13 +1149,23 @@ function deliveryTree(t, decision) {
   function tag() {
     const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim()
     git(['init', '-q'])
+    const commitFixture = () => git(['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture delivery'])
+    writeSimText(root, 'package.json', JSON.stringify({ version: '1.22.2' }))
+    git(['add', 'package.json'])
+    commitFixture()
+    const boundary = git(['rev-parse', 'HEAD'])
+    writeSimText(root, 'package.json', JSON.stringify({ version: '2.0.0' }))
     git(['add', 'package.json', catalogPath, hostPath, sdkPath, sdkShape, identityPath, 'src/shared/addonSyntaxApi.ts'])
-    git(['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture delivery'])
+    commitFixture()
     git(['tag', 'fixture/v2.0.0'])
     const commit = git(['rev-parse', 'HEAD'])
     const local = realGitAccess(root)
     const history = realGitAccess(REPO_ROOT)
     const gitAccess = {
+      packageCommitsSince: ref => {
+        assert.equal(ref, 'refs/tags/v1.22.2')
+        return local.packageCommitsSince(boundary)
+      },
       resolveCommit: ref => ref === 'refs/tags/v2.0.0' ? local.resolveCommit('refs/tags/fixture/v2.0.0') : history.resolveCommit(ref),
       showCommitFile: (sha, file) => (sha === commit ? local : history).showCommitFile(sha, file),
     }
@@ -1166,6 +1192,36 @@ function deliveryTree(t, decision) {
   return { root, inspect, preparePromotion, withdraw, replace, tag }
 }
 
+test('首发交付：Git 中首次候选允许同版重试，漏回执拦截补丁，实际回执才起算复核日', async t => {
+  const { inspect, withdraw, tag } = deliveryTree(t, retirement)
+  withdraw()
+  const { gitAccess, publish } = tag()
+  const preview = async version => (await inspect(version, gitAccess)).items.find(i => i.entry === 'suggestionPreview')
+  const retry = await preview('2.0.0')
+  assert.equal(retry.blocked, false)
+  assert.equal(retry.firstShipmentTarget, '2.0.0')
+  assert.equal(retry.reviewAt, null)
+  assert.deepEqual(retry.firstShipment, { kind: 'pending' })
+  const next = await preview('2.0.1')
+  assert.equal(next.blocked, true)
+  assert.match(next.nextAction, /2\.0\.0.*Release.*VSIX/)
+  assert.equal(next.reviewAt, null)
+  publish()
+  const received = await preview('2.0.1')
+  assert.equal(received.blocked, false)
+  assert.equal(received.reviewAt, '2027-02-15')
+})
+
+test('首发交付：发布时首发历史不可读就停止，不影响无时钟的日常检查', async t => {
+  const sim = buildSimTree()
+  t.after(() => rmSync(sim, { recursive: true, force: true }))
+  const gitAccess = { ...realGitAccess(REPO_ROOT), packageCommitsSince() { throw Error('缺少首发历史') } }
+  const check = await runAddonApiLifecycleCheck({ root: sim, gitAccess, now: '2026-10-27', candidateVersion: '2.0.0' })
+  assert.equal(check.releaseAllowed, false)
+  assert.match(JSON.stringify(check.failures), /缺少首发历史/)
+  assert.equal((await runOnSimTree(sim, { gitAccess })).report.ok, true)
+})
+
 test('转正交付：候选已就绪也不能覆盖尚未生效的决定及阻塞原因', async t => {
   const { inspect, preparePromotion } = deliveryTree(t, promotion)
   preparePromotion()
@@ -1190,7 +1246,9 @@ test('转正交付：目标未到只跟踪；目标到达要有版本绑定、�
   assert.equal((await inspect()).item.blocked, false)
   replace(sdkPath, 'syntax: syntaxFacet, experimental:', 'syntax: undefined, experimental:')
   assert.equal((await inspect()).item.blocked, true)
-  replace(sdkPath, 'syntax: undefined, experimental:', 'syntax: syntaxFacet, experimental:')
+  replace(sdkPath, 'syntax: undefined, experimental:', 'syntax: void 0, experimental:')
+  assert.equal((await inspect()).item.blocked, true)
+  replace(sdkPath, 'syntax: void 0, experimental:', 'syntax: syntaxFacet, experimental:')
   replace(catalogPath, "symbols: ['AddonSyntaxFacet']", "symbols: ['MissingFacet']")
   assert.equal((await inspect()).item.blocked, true)
 })
@@ -1273,6 +1331,16 @@ test('转正交付：兼容检查拒绝无本体目标的决定；缺签名源�
   assert.equal(missing.item.blocked, true)
   assert.ok(missing.failures.some(f => f.entry === 'syntax' && f.message.includes('addonSyntaxApi.ts')))
 })
+
+for (const plan of [retirement, promotion]) {
+  test(`未来交付：${plan.kind} 目标未到仍须提供全部实验面`, async t => {
+    const { inspect, withdraw } = deliveryTree(t, plan)
+    withdraw()
+    const report = await inspect('1.22.3')
+    assert.equal(report.item.blocked, true)
+    assert.ok(report.failures.some(f => f.entry === 'syntax' && f.message.includes('装配')))
+  })
+}
 
 test('退役交付：真实撤下宿主与两处 SDK 后仅允许同一候选；正式版本确实撤下才结案', async t => {
   const { inspect, withdraw, tag, replace } = deliveryTree(t, retirement)

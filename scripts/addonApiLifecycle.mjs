@@ -10,6 +10,7 @@ const SDK = 'src/shared/addonPage.ts'
 const EVIDENCE = 'test/addon-api/release-evidence.json'
 const CATALOG = 'src/shared/addonApiCatalog.ts'
 const IDENTITY = 'src/shared/addonIdentity.ts'
+const BEFORE_TRACKING = '1.22.2'
 const SEMVER = /^\d+\.\d+\.\d+$/
 const nonBlank = (value) => typeof value === 'string' && value.trim().length > 0
 
@@ -44,7 +45,7 @@ export function validReviewDate(value) {
 }
 
 /** D 按正式 Release 的 UTC 日期计算。静态检查不传 now，只派生固定复核日、校验决定历史。 */
-function evaluateExperimentReview({ firstShipment, decisions, now, problem }) {
+function evaluateExperimentReview({ firstShipment, firstShipmentTarget, candidateVersion, decisions, now, problem }) {
   const firstDay = firstShipment.publishedAt?.slice(0, 10)
   const due = firstDay ? new Date(firstDay) : null
   if (due) due.setUTCDate(due.getUTCDate() + 14)
@@ -67,6 +68,14 @@ function evaluateExperimentReview({ firstShipment, decisions, now, problem }) {
   const action = '请维护者在 ADDON_API_EXPERIMENTS 追加转正、继续实验或退役决定'
   if (firstShipment.kind === 'pending') {
     if (decisions.length) problem('尚未首次随包，不能预填复核决定')
+    if (firstShipmentTarget) {
+      const blocked = candidateVersion !== firstShipmentTarget
+      return {
+        ...base, status: '待首次发布', firstShipmentTarget, pendingDelivery: true, blocked,
+        reason: `首发候选 ${firstShipmentTarget} 尚无正式随包记录`,
+        nextAction: blocked ? `重试 ${firstShipmentTarget} 或补核该版 Release 和 VSIX 后登记首发` : '本版可重试，正式发行后登记 Release 和 VSIX',
+      }
+    }
     return { ...base, status: '待首次发布', reason: '尚无正式随包记录', nextAction: '实际发行后登记首发证据' }
   }
   if (now && latest?.decidedAt > now) {
@@ -90,27 +99,29 @@ function evaluateExperimentReview({ firstShipment, decisions, now, problem }) {
 }
 
 // 不执行历史版本或宿主代码。只接受可静态核对的显式表，无法识别时失败而非按空表放行。
-function readSurfaces(read) {
-  function source(file) {
-    const text = read(file)
-    if (!text) throw new Error(`无法读取 ${file}`)
-    const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
-    if (tree.parseDiagnostics.length) throw new Error(`${file} 语法错误：${tree.parseDiagnostics[0].messageText}`)
-    return tree
+function source(read, file) {
+  const text = read(file)
+  if (!text) throw new Error(`无法读取 ${file}`)
+  const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
+  if (tree.parseDiagnostics.length) throw new Error(`${file} 语法错误：${tree.parseDiagnostics[0].messageText}`)
+  return tree
+}
+
+function properties(container, file, project) {
+  const fields = container?.properties ?? container?.members
+  if (!fields) throw new Error(`${file} 缺显式 experimental 表`)
+  const result = new Map()
+  for (const prop of fields) {
+    const entry = prop.name?.text
+    if (!entry) throw new Error(`${file} 的 experimental 不支持展开或动态键：${prop.getText()}`)
+    if (result.has(entry)) throw new Error(`${file} 的 experimental.${entry} 重复`)
+    result.set(entry, project(prop))
   }
-  function properties(container, file, project) {
-    const fields = container?.properties ?? container?.members
-    if (!fields) throw new Error(`${file} 缺显式 experimental 表`)
-    const result = new Map()
-    for (const prop of fields) {
-      const entry = prop.name?.text
-      if (!entry) throw new Error(`${file} 的 experimental 不支持展开或动态键：${prop.getText()}`)
-      if (result.has(entry)) throw new Error(`${file} 的 experimental.${entry} 重复`)
-      result.set(entry, project(prop))
-    }
-    return result
-  }
-  const host = source(HOST)
+  return result
+}
+
+function readHost(read) {
+  const host = source(read, HOST)
   const registry = host.statements.find((s) => ts.isFunctionDeclaration(s) && s.name?.text === 'createDefaultRegistryPorts')
   const defaults = registry?.body?.statements.find(ts.isReturnStatement)?.expression
   const versions = new Map(host.statements.filter(ts.isVariableStatement)
@@ -121,28 +132,95 @@ function readSurfaces(read) {
     return value && ts.isStringLiteral(value) ? value.text : versions.get(value?.text)
   })
 
+  const bound = defaults.properties.find(p => p.name?.text === 'apiVersion')?.initializer?.getText() === 'ADDON_API_VERSION'
+  return { provided, bound }
+}
+
+// 只承认 SDK 所在块已定义的常量、同名环境注入、带实际方法的对象和条件装配。
+// 同时用于实验入口、转正面和历史标签，不能凭一个属性名断定能力已提供。
+function sdkMounts(sdk, loader) {
+  const env = loader.statements.find(s => ts.isInterfaceDeclaration(s) && s.name.text === 'AddonPageLoaderEnv')
+  const injected = node => ts.isPropertyAccessExpression(node) && node.expression.getText() === 'env' &&
+    env?.members.some(m => m.name?.text === node.name.text)
+  let block = sdk.parent
+  while (block && !block.statements) block = block.parent
+  const bindings = new Map(block.statements.filter(s => s.end < sdk.pos && ts.isVariableStatement(s) &&
+    (s.declarationList.flags & ts.NodeFlags.Const))
+    .flatMap(s => s.declarationList.declarations.map(d => [d.name.text, d.initializer])))
+  function guard(node, key) {
+    if (ts.isBinaryExpression(node)) {
+      if (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return guard(node.left, key) && guard(node.right, key)
+      return node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
+        node.left.getText() === 'page' && ['editor', 'settings'].includes(node.right.text)
+    }
+    return injected(node) || (ts.isIdentifier(node) && bindings.has(node.text)) ||
+      (ts.isCallExpression(node) && node.expression.getText() === 'manifest.experimental?.includes' && node.arguments[0]?.text === key)
+  }
+  function mounted(value, key) {
+    if (!value) return false
+    if (ts.isParenthesizedExpression(value)) return mounted(value.expression, key)
+    if (ts.isIdentifier(value)) {
+      const init = bindings.get(value.text)
+      return !!init && init.end < value.pos && mounted(init, key)
+    }
+    if (ts.isPropertyAccessExpression(value)) return injected(value) && value.name.text === key
+    if (ts.isConditionalExpression(value)) {
+      return guard(value.condition, key) && value.whenFalse.getText() === 'undefined' && mounted(value.whenTrue, key)
+    }
+    return ts.isObjectLiteralExpression(value) && value.properties.some(p => ts.isMethodDeclaration(p) ||
+      (ts.isPropertyAssignment(p) && (ts.isArrowFunction(p.initializer) || ts.isFunctionExpression(p.initializer))))
+  }
+  return (p, condition) => (!condition || guard(condition, p.name?.text)) &&
+    mounted(ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer, p.name?.text)
+}
+
+function readSurfaces(read) {
   function findSdk(node) {
     if (ts.isVariableDeclaration(node) && node.name.text === 'sdk' && node.type?.getText() === 'VsidianAddonPageSdk') {
       return node.initializer
     }
     return ts.forEachChild(node, findSdk)
   }
-  const sdk = findSdk(source(LOADER))
-  const assigned = sdk?.properties?.find((p) => p.name?.text === 'experimental')?.initializer
-  const mounted = (p) => ts.isShorthandPropertyAssignment(p) ||
-    (ts.isPropertyAssignment(p) && !['undefined', 'null'].includes(p.initializer.getText()))
+  const loader = source(read, LOADER)
+  const sdk = findSdk(loader)
+  if (!sdk || !ts.isObjectLiteralExpression(sdk)) throw new Error(`${LOADER} 缺显式 SDK 装配`)
+  const assigned = sdk.properties.find(p => p.name?.text === 'experimental')?.initializer
+  const mounted = sdkMounts(sdk, loader)
   const runtime = properties(assigned, LOADER, mounted)
-  const shape = source(SDK).statements.find((s) => ts.isInterfaceDeclaration(s) && s.name.text === 'VsidianAddonPageSdk')
+  const shape = source(read, SDK).statements.find((s) => ts.isInterfaceDeclaration(s) && s.name.text === 'VsidianAddonPageSdk')
   const declared = properties(shape?.members.find((m) => m.name?.text === 'experimental')?.type, SDK, () => true)
   // 顶层稳定入口包括常规字段和现有的条件展开 ...(facet ? { key: facet } : {})。
   const stable = new Map()
   for (const prop of sdk.properties) {
-    for (const field of prop.expression?.expression?.whenTrue?.properties ?? [prop]) {
-      if (mounted(field)) stable.set(field.name.text, shape.members.find(m => m.name?.text === field.name.text)?.type?.getText())
+    const conditional = prop.expression?.expression
+    for (const field of conditional?.whenTrue?.properties ?? [prop]) {
+      if (mounted(field, conditional?.condition)) stable.set(field.name.text, shape.members.find(m => m.name?.text === field.name.text)?.type?.getText())
     }
   }
-  const bound = defaults.properties.find(p => p.name?.text === 'apiVersion')?.initializer?.getText() === 'ADDON_API_VERSION'
-  return { provided, runtime, declared, stable, bound }
+  return { ...readHost(read), runtime, declared, stable }
+}
+
+// 主线首次升本体版本时，按该提交实际提供的入口锁定候选；清单中无关的元数据修改不算。
+// 这只跟踪交付义务，不能产生首发事实或启动 14 天计时。
+function firstShipmentTargets(gitAccess, candidateVersion, registrations) {
+  const targets = new Map()
+  const ref = `refs/tags/v${BEFORE_TRACKING}`
+  let previous = BEFORE_TRACKING
+  for (const sha of gitAccess.packageCommitsSince(ref)) {
+    const read = file => gitAccess.showCommitFile(sha, file)
+    const version = JSON.parse(read('package.json'))?.version
+    if (!SEMVER.test(version)) throw new Error(`${sha} 缺有效本体版本`)
+    if (compareSemver(version, previous) <= 0) continue
+    previous = version
+    for (const key of readHost(read).provided.keys()) {
+      if (!targets.has(key)) targets.set(key, version)
+    }
+  }
+  // 本地预检有可能早于发布提交，当前未提交的首个升版也必须能通过。
+  if (compareSemver(candidateVersion, BEFORE_TRACKING) > 0) {
+    for (const { entry } of registrations) if (!targets.has(entry)) targets.set(entry, candidateVersion)
+  }
+  return targets
 }
 
 function validTimestamp(value) {
@@ -378,6 +456,7 @@ export function inspectAddonApiLifecycle({ root, catalog, gitAccess, now, candid
   const registrations = catalog.ADDON_API_EXPERIMENTS
   if (!Array.isArray(registrations)) throw new Error('缺 ADDON_API_EXPERIMENTS 登记表')
   checkExperimentHistory(history, gitAccess, registrations, receipts, fail)
+  const targets = now && gitAccess ? firstShipmentTargets(gitAccess, candidateVersion, registrations) : new Map()
   const entries = catalog.ADDON_API_ENTRIES.filter((e) => e.layer === 'experimental')
   const legacy = catalog.ADDON_API_RELEASES.flatMap((r) => r.experimental)
   const keys = new Set([...provided.keys(), ...runtime.keys(), ...declared.keys(), ...first.keys(),
@@ -391,7 +470,10 @@ export function inspectAddonApiLifecycle({ root, catalog, gitAccess, now, candid
     const version = provided.get(entry)
     const decisions = Array.isArray(record?.decisions) ? record.decisions : []
     const plans = decisions.filter(d => d?.kind === 'promote' || d?.kind === 'retire')
-    const withdrawn = plans.length > 0 && !provided.has(entry) && !runtime.has(entry) && !declared.has(entry)
+    const plan = plans.at(-1)
+    const target = plan?.kind === 'promote' ? plan.targetHostVersion : plan?.targetVersion
+    const canWithdraw = SEMVER.test(target) && compareSemver(candidateVersion, target) >= 0
+    const withdrawn = canWithdraw && !provided.has(entry) && !runtime.has(entry) && !declared.has(entry)
     if (!entry || matches.length !== 1) problem('须在 ADDON_API_EXPERIMENTS 中唯一登记')
     const detached = withdrawn && publicEntries.length === 0
     if (!record?.apiId || (!detached && (publicEntries.length !== 1 || publicEntries[0].id !== record.apiId))) {
@@ -403,8 +485,13 @@ export function inspectAddonApiLifecycle({ root, catalog, gitAccess, now, candid
       if (!runtime.get(entry)) problem('编辑器 SDK 缺 experimental 运行时装配', LOADER)
     }
     checkDecisionFields(record?.decisions, problem)
-    const firstShipment = validateFirstShipment(record, first.get(entry), legacy.some((e) => e.entry === entry), problem)
-    const review = evaluateExperimentReview({ firstShipment, decisions, now, problem })
+    const isLegacy = legacy.some(e => e.entry === entry)
+    const firstShipment = validateFirstShipment(record, first.get(entry), isLegacy, problem)
+    const firstShipmentTarget = targets.get(entry)
+    if (!isLegacy && firstShipmentTarget && firstShipment.kind !== 'pending' && firstShipment.version !== firstShipmentTarget) {
+      problem(`须补核首发候选 ${firstShipmentTarget} 的 Release 和 VSIX，不能跳过原版本`, EVIDENCE)
+    }
+    const review = evaluateExperimentReview({ firstShipment, firstShipmentTarget, candidateVersion, decisions, now, problem })
     let delivery
     for (const decision of plans) {
       delivery = { ...delivery, ...evaluateExperimentDelivery({

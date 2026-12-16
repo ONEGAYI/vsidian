@@ -184,6 +184,37 @@ test('发布门禁：查询、预检和标签上传同日同判定，--allow-dir
   assert.equal(before.calls, 'package;upload;')
 })
 
+test('发布门禁：首发候选缺回执不能升级补丁，预检和上传均止于打包前', (t) => {
+  const { invoke, file } = releaseFixture(t)
+  // 隔离 Git 对象：复用仓库锚点与历史标签，只替换首次升版快照。
+  const preload = file('isolate.cjs')
+  writeFileSync(preload, readFileSync(preload, 'utf8') + `
+    const child = require('node:child_process')
+    const exec = child.execFileSync
+    child.execFileSync = (cmd, args, opts) => {
+      if (cmd === 'git' && args[0] === 'log' && args.at(-1) === 'package.json') return 'fixture-first'
+      if (cmd === 'git' && args[0] === 'show' && args[1].startsWith('fixture-first:')) {
+        const name = args[1].split(':')[1]
+        return name === 'package.json' ? '{"version":"2.0.0"}' : fs.readFileSync(name, 'utf8')
+      }
+      return exec(cmd, args, opts)
+    }
+    require('node:module').syncBuiltinESMExports()
+  `)
+  const pkg = JSON.parse(readFileSync(file('package.json'), 'utf8'))
+  writeFileSync(file('package.json'), JSON.stringify({ ...pkg, version: '2.0.1' }))
+  for (const args of [[], ['--upload']]) {
+    const result = invoke('2026-10-27', args)
+    assert.equal(result.code, 1, result.text)
+    assert.equal(result.calls, '')
+    assert.equal(result.report.registrationOk, true, result.text)
+    assert.equal(result.report.releaseAllowed, false)
+    const preview = result.report.items.find(i => i.entry === 'suggestionPreview')
+    assert.equal(preview.firstShipmentTarget, '2.0.0')
+    assert.equal(preview.blocked, true)
+  }
+})
+
 test('发布门禁：证据不可读或检查器未完成时保留失败报告，零打包零上传', (t) => {
   const { invoke, file } = releaseFixture(t)
   const evidence = file('test/addon-api/release-evidence.json')
