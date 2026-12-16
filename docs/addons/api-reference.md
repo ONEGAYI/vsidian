@@ -10,14 +10,14 @@
 
 | 入口 | 运行时 | 实验版本 | 首次随包 | 复核日期 | 最近决定 | 实际稳定发行 |
 | --- | --- | --- | --- | --- | --- | --- |
-| [`cm6`](#cm6-experimental) | 可用 | 1.1.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | 2026-12-16 转正 → API 1.11.0（待发布） | — |
-| [`headingFold`](#heading-fold-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | 2026-12-16 转正 → API 1.11.0（待发布） | — |
-| [`viewIdentity`](#view-identity-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | 2026-12-16 转正 → API 1.11.0（待发布） | — |
-| [`syntax`](#syntax-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | 2026-12-16 转正 → API 1.11.0（待发布） | — |
-| [`hostSettings`](#host-settings-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | 2026-12-16 转正 → API 1.11.0（待发布） | — |
-| [`suggestionPreview`](#suggestion-preview-experimental) | 可用 | 1.0.0 | 待首次发布 | — | — | — |
-| [`suggestionLayout`](#suggestion-layout-experimental) | 可用 | 1.0.0 | 待首次发布 | — | — | — |
-| [`suggestionRender`](#suggestion-render-experimental) | 可用 | 1.0.0 | 待首次发布 | — | — | — |
+| [`cm6`](#cm6-experimental) | 可用 | 1.1.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | 2026-12-16 转正 → API 1.11.0 | [API 1.11.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.23.0) |
+| [`headingFold`](#heading-fold-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | 2026-12-16 转正 → API 1.11.0 | [API 1.11.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.23.0) |
+| [`viewIdentity`](#view-identity-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | 2026-12-16 转正 → API 1.11.0 | [API 1.11.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.23.0) |
+| [`syntax`](#syntax-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | 2026-12-16 转正 → API 1.11.0 | [API 1.11.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.23.0) |
+| [`hostSettings`](#host-settings-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | 2026-12-16 转正 → API 1.11.0 | [API 1.11.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.23.0) |
+| [`suggestionPreview`](#suggestion-preview-experimental) | 可用 | 1.0.0 | [Vsidian 1.23.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.23.0) · 2026-12-16 | 2026-12-30 | — | — |
+| [`suggestionLayout`](#suggestion-layout-experimental) | 可用 | 1.0.0 | [Vsidian 1.23.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.23.0) · 2026-12-16 | 2026-12-30 | — | — |
+| [`suggestionRender`](#suggestion-render-experimental) | 可用 | 1.0.0 | [Vsidian 1.23.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.23.0) · 2026-12-16 | 2026-12-30 | — | — |
 
 ## 状态、版本与发行台账
 
@@ -36,7 +36,7 @@
 | 1.8.0 | 已发布 | 2026-12-03 | 新增能力（随 Vsidian 1.14.0 发布）：宿主 enable 上下文新增可选 exportConverters.register，为通用 Markdown 目录导出提供嵌入图稿与代码围栏转换（#732）。既有接口保持兼容，无新增实验入口。 |
 | 1.9.0 | 已发布 | 2026-12-13 | 新增能力（随 Vsidian 1.18.0 发布）：新增图形渲染公共服务相关稳定能力——运行资源安装与受控读取（runtimeResources 及 setCustomSource，#797/#799）、系统工具路径登记与缺失检查（setup.tools 与 missingRuntime，#801）、按来源和程序授权的受控执行及程序链分区键 engineKey（#802）、按围栏真实来源读取文件、诊断跳回正文 revealLine、依赖变更订阅与缓存分区（#796/#804）、围栏大小写匹配与别名热更新（#800）、目录 Markdown 与 PDF 批量导出集中预检（#806）、编辑器直达组件设置与目标页轻提示（#792）及自绘设置页组合控件与权限定位（#799）。既有接口保持兼容，无新增实验入口。 |
 | 1.10.0 | 已发布 | 2026-12-14 | 新增能力与兼容性修订（随 Vsidian 1.21.0 发布）：宿主 setup.tools 新增可选 registerDynamic，按已核验的程序路径动态补充相对安装文件，合并清单沿用现有预算、隔离与重新授权规则（#834）；实时预览的围栏来源（renderer-references.lifecycle）在仅编辑围栏外文字且能连续跟踪同一未改写围栏时保留原挂载结果与依赖订阅，阅读、弹窗和单图取图仍固定版本（#832）。既有接口保持兼容，无新增实验入口。 |
-| 1.11.0 | 候选（未发行） | —（未发行不携带日期） | 新增能力、五项实验入口转正与新移除规则公告（随 Vsidian 1.23.0 候选发行，正式发布并核实回执后落账）：将编辑器页的 sdk.cm6、sdk.headingFold、sdk.viewIdentity、sdk.syntax 与 sdk.hostSettings 转为稳定顶层入口（旧 sdk.experimental.* 兼容路径保留并共享实例）；新增宿主 callouts.register 类型登记（#862）与编辑器页 sdk.suggestions.register 输入联想平台（语法/选区/专用键触发 #869、异步分帧与连续插入 #870、按用途来源仲裁 #872、独立搜索与组合控件 #873、双链文件/标题/块查询与受控确认 #874/#878/#880）；新增三项实验入口 suggestionPreview / suggestionLayout / suggestionRender 1.0.0（#876/#877/#879，待首次随包后登记首发回执）；并公告自本版正式发行起，新稳定 API 弃用声明改按 5 天且跨两个后续 API 次版本执行（历史声明仍按 30 天）。 |
+| 1.11.0 | 已发布 | 2026-12-16 | 新增能力、五项实验入口转正与新移除规则公告（随 Vsidian 1.23.0 发布）：将编辑器页的 sdk.cm6、sdk.headingFold、sdk.viewIdentity、sdk.syntax 与 sdk.hostSettings 转为稳定顶层入口（旧 sdk.experimental.* 兼容路径保留并共享实例）；新增宿主 callouts.register 类型登记（#862）与编辑器页 sdk.suggestions.register 输入联想平台（语法/选区/专用键触发 #869、异步分帧与连续插入 #870、按用途来源仲裁 #872、独立搜索与组合控件 #873、双链文件/标题/块查询与受控确认 #874/#878/#880）；新增三项实验入口 suggestionPreview / suggestionLayout / suggestionRender 1.0.0（#876/#877/#879，首次随 Vsidian 1.23.0 发行）；并公告自本版正式发行起，新稳定 API 弃用声明改按 5 天且跨两个后续 API 次版本执行（历史声明仍按 30 天）。 新弃用满 5 天规则自本版生效。 |
 
 **实验入口兼容清单**（使用须在清单 `experimental` 声明对应入口与兼容范围；实验入口可能随版本调整，不随稳定 API 弃用期限承诺）：
 
@@ -50,7 +50,7 @@
 
 ### 稳定 API 移除规则
 
-5 天规则尚未正式公告，仍按 30 天执行。稳定 API 默认长期兼容。每项能力从首次正式发布弃用声明和替代方案之日起计时。自台账首次正式公告新规则的 API 版本（含）起，新弃用须满 5 天；此前的承诺仍须满 30 天，重复声明不重置起点。起点不明不能移除。两者还须在移除前已发行至少两个不同的后续 API 次版本，补丁、候选、移除版本本身和 Vsidian 本体升版均不计。
+5 天规则自 API 1.11.0（2026-12-16）起对新声明生效。稳定 API 默认长期兼容。每项能力从首次正式发布弃用声明和替代方案之日起计时。自台账首次正式公告新规则的 API 版本（含）起，新弃用须满 5 天；此前的承诺仍须满 30 天，重复声明不重置起点。起点不明不能移除。两者还须在移除前已发行至少两个不同的后续 API 次版本，补丁、候选、移除版本本身和 Vsidian 本体升版均不计。
 
 - API 1.2.0 弃用 `themes-register#CODEX_THEME_ID`：使用 default 或组件主题引用（保留 30 天承诺）。
 - API 1.2.0 弃用 `themes-register#resolveThemePreferred.legacyMermaidValue`：仅传 appearance.theme 首选值，省略第二参（保留 30 天承诺）。

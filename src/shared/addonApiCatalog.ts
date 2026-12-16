@@ -2006,9 +2006,9 @@ export const ADDON_API_EXPERIMENTS: readonly AddonApiExperiment[] = [
       migration: '改用 sdk.hostSettings；兼容旧宿主时保留清单声明并回退到 sdk.experimental.hostSettings。',
     }],
   },
-  { entry: 'suggestionPreview', apiId: 'suggestion-preview-experimental', version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [] },
-  { entry: 'suggestionRender', apiId: 'suggestion-render-experimental', version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [] },
-  { entry: 'suggestionLayout', apiId: 'suggestion-layout-experimental', version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [] },
+  { entry: 'suggestionPreview', apiId: 'suggestion-preview-experimental', version: '1.0.0', firstShipment: { kind: 'published', version: '1.23.0' }, decisions: [] },
+  { entry: 'suggestionRender', apiId: 'suggestion-render-experimental', version: '1.0.0', firstShipment: { kind: 'published', version: '1.23.0' }, decisions: [] },
+  { entry: 'suggestionLayout', apiId: 'suggestion-layout-experimental', version: '1.0.0', firstShipment: { kind: 'published', version: '1.23.0' }, decisions: [] },
 ]
 
 /** 发行台账（API 版本独立于 Vsidian 本体版本号；如实区分候选与已发布） */
@@ -2141,9 +2141,11 @@ export const ADDON_API_RELEASES: readonly AddonApiReleaseRecord[] = [
   },
   {
     version: '1.11.0',
-    status: 'candidate',
+    status: 'released',
+    releasedAt: '2026-12-16',
+    removalPolicy: '5-days',
     summary:
-      '新增能力、五项实验入口转正与新移除规则公告（随 Vsidian 1.23.0 候选发行，正式发布并核实回执后落账）：将编辑器页的 sdk.cm6、sdk.headingFold、sdk.viewIdentity、sdk.syntax 与 sdk.hostSettings 转为稳定顶层入口（旧 sdk.experimental.* 兼容路径保留并共享实例）；新增宿主 callouts.register 类型登记（#862）与编辑器页 sdk.suggestions.register 输入联想平台（语法/选区/专用键触发 #869、异步分帧与连续插入 #870、按用途来源仲裁 #872、独立搜索与组合控件 #873、双链文件/标题/块查询与受控确认 #874/#878/#880）；新增三项实验入口 suggestionPreview / suggestionLayout / suggestionRender 1.0.0（#876/#877/#879，待首次随包后登记首发回执）；并公告自本版正式发行起，新稳定 API 弃用声明改按 5 天且跨两个后续 API 次版本执行（历史声明仍按 30 天）。',
+      '新增能力、五项实验入口转正与新移除规则公告（随 Vsidian 1.23.0 发布）：将编辑器页的 sdk.cm6、sdk.headingFold、sdk.viewIdentity、sdk.syntax 与 sdk.hostSettings 转为稳定顶层入口（旧 sdk.experimental.* 兼容路径保留并共享实例）；新增宿主 callouts.register 类型登记（#862）与编辑器页 sdk.suggestions.register 输入联想平台（语法/选区/专用键触发 #869、异步分帧与连续插入 #870、按用途来源仲裁 #872、独立搜索与组合控件 #873、双链文件/标题/块查询与受控确认 #874/#878/#880）；新增三项实验入口 suggestionPreview / suggestionLayout / suggestionRender 1.0.0（#876/#877/#879，首次随 Vsidian 1.23.0 发行）；并公告自本版正式发行起，新稳定 API 弃用声明改按 5 天且跨两个后续 API 次版本执行（历史声明仍按 30 天）。',
     experimental: [],
   },
 ]
