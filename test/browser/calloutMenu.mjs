@@ -399,6 +399,8 @@ try {
   const close = () => page.evaluate(() => window.post({ kind: 'contextMenu.test.menuClose' }))
   await openTitle('未知类型标题')
   await registry(1, review)
+  const chooseSource = page.locator('.vsidian-context-menu button[data-vsidian-command="calloutChooseSource"]')
+  assert.equal(await chooseSource.count(), 0)
   assert.equal(await buttons.count(), 2, '已打开的标题和插入菜单中各有一个动态规范项')
   assert.deepEqual(await buttons.evaluateAll(rows => rows.map(row => row.getAttribute('aria-checked'))), ['true', 'true'])
   const preview = async () => buttons.first().evaluate(btn => {
@@ -459,6 +461,21 @@ try {
     const text = await page.evaluate(() => window.controller.getView().state.doc.toString())
     assert.ok(text.includes(`> [!${id}] 笔记标题\n> 笔记正文`))
   }
+  await page.evaluate(review => {
+    window.post({ kind: 'addonCallouts.snapshot', snapshot: {
+      version: 7, sources: [review, { ...review, addonId: 'b.demo' }], selected: { review: review.addonId },
+    } })
+  }, review)
+  await openTitle('笔记标题')
+  assert.equal(await chooseSource.count(), 0, '其他类型冲突不得出现来源入口')
+  await close()
+  await openTitle('未知类型标题')
+  assert.equal(await chooseSource.count(), 1, '当前别名重名只在标题菜单显示一次来源选择')
+  const beforeLocate = await page.evaluate(() => window.controller.getView().state.doc.toString())
+  await chooseSource.click()
+  assert.deepEqual(await page.evaluate(() => window.sent().find(m => m.kind === 'addonCallouts.locate')),
+    { kind: 'addonCallouts.locate', id: 'review' })
+  assert.equal(await page.evaluate(() => window.controller.getView().state.doc.toString()), beforeLocate)
   passed++
   console.log('[Callout 菜单预览][PASS] 组件动态类型：双入口、别名、焦点、实际颜色与图标、撤回与插入')
   await page.close()

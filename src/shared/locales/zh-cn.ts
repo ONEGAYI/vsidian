@@ -125,6 +125,7 @@ export const zhCn: Record<MessageKey, string> = {
   'settings.groupLayoutAndMinimap': '版面与预览地图',
   'settings.groupLivePreview': '实时预览',
   'settings.groupReadingMode': '阅读模式',
+  'settings.groupCalloutSources': 'Callout 类型来源',
   /** 设置页「常规」分组标题（#96 general.* 设置项的归属分组） */
   'settings.generalSection': '常规',
   /** 设置页「常规」分组副文案（对齐「编辑器」分组的说明句式） */
@@ -1646,6 +1647,7 @@ export const zhCn: Record<MessageKey, string> = {
   'contextMenu.calloutNone': '无 Callout',
   'contextMenu.calloutCustom': '自定义…',
   'contextMenu.calloutNamedType': '{name}（{id}）',
+  'contextMenu.calloutChooseSource': '选择类型来源…',
   /** 类型显示名（帮助页口径；规格 §3.2——经字典映射，不在 UI 硬编码） */
   'callout.type.note': '笔记',
   'callout.type.abstract': '摘要',

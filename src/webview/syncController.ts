@@ -72,7 +72,7 @@ import { mathBlocksField } from './liveMath'
 import { planRichPaste, prepareRichPaste, richPasteDistributionMatches } from './richPastePlan'
 import type { AddonPasteRule } from '../shared/addonPasteRules'
 import { CalloutRegistry } from './calloutRegistry'
-import { effectiveCalloutTypes, type EffectiveCalloutType } from '../shared/addonCallouts'
+import { calloutSourceId, effectiveCalloutTypes, type EffectiveCalloutType } from '../shared/addonCallouts'
 import type { ClipboardSnapshot } from './clipboardPaste'
 import { PASTE_PRESERVE_FORMATTING_KEY, PASTE_EMPHASIS_BOUNDARY_KEY, PASTE_ASK_BEFORE_KEY, PASTE_SPLIT_UNDO_KEY, APPEARANCE_EDITOR_THEME_KEY } from '../shared/settings'
 import { EDITOR_THEME_DEFAULT, type EditorThemeId } from '../shared/editorThemes'
@@ -8810,7 +8810,8 @@ export class WebviewSyncController {
     const hints = contextMenuKeybindingHints(this.keybindingOverrides)
     const copyTableRegion = !snapshot.renderedSelectionAtOpen && hasCopyableTableRegion(view.state)
     const clipboard = snapshot.graphic?.svgExport ? diagramCopyCapabilities() : undefined
-    return buildMenuDom(buildContextMenuModel(snapshot, hints, copyTableRegion, clipboard, types), {
+    const choice = calloutSourceId(this.calloutRegistry.snapshot, snapshot.callout?.currentType)
+    return buildMenuDom(buildContextMenuModel(snapshot, hints, copyTableRegion, clipboard, types, !!choice), {
       onCommand: command => this.runContextMenuCommand(command),
     })
   }
@@ -8826,8 +8827,15 @@ export class WebviewSyncController {
     }
     const types = effectiveCalloutTypes(this.calloutRegistry.snapshot)
     const next = this.buildLiveMenu(view, snapshot, types)
-    replaceSubmenuItems(menu, next, 'calloutInsert')
-    replaceSubmenuItems(menu, next, 'calloutChangeType')
+    // 在提示块正文（非标题）命中时，来源冲突会增删整个顶级类型菜单。
+    const selector = '[data-vsidian-command="calloutChangeType"]'
+    if (!!menu.querySelector(selector) !== !!next.querySelector(selector)) {
+      if (menu.contains(document.activeElement)) focusMenuDom(menu)
+      menu.replaceChildren(...next.children)
+    } else {
+      replaceSubmenuItems(menu, next, 'calloutInsert')
+      replaceSubmenuItems(menu, next, 'calloutChangeType')
+    }
     this.mountCalloutPreview(menu, view, types)
     applySubmenuFlip(menu, window.innerWidth || 1200, undefined, window.innerHeight || 800)
   }
@@ -9050,6 +9058,11 @@ export class WebviewSyncController {
     // #656（T05）Callout 类型叶项（三级菜单与标题右键子菜单同一执行通道）：
     // 目标 = 菜单打开时捕获的命中位置（右键以命中位置定目标，不先破坏选
     // 区；普通正文负载同样在场——类型项转包裹路径、"无 Callout"零操作）
+    if (command === 'calloutChooseSource') {
+      const id = calloutSourceId(this.calloutRegistry.snapshot, menuSnapshot?.callout?.currentType)
+      if (id) this.bridge.postMessage({ kind: 'addonCallouts.locate', id })
+      return
+    }
     if (command.startsWith('calloutType:')) {
       const hit = menuSnapshot?.callout
       if (hit !== undefined) {

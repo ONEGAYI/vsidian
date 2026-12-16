@@ -2877,6 +2877,58 @@ export const cases: Array<[string, () => Promise<void>]> = [
     }
   }],
 
+  ['#871 Callout 来源：同名组件、菜单直达、偏好切换与失效恢复不改正文', async () => {
+    const name = 'callout-source.md'
+    const uri = wsUri(name)
+    const primary = 'vsidian-test-fixture.addon-ok'
+    const second = 'vsidian-test-fixture.addon-t02'
+    const post = (message: HostToWebview) => vscode.commands.executeCommand(CMD.postToPanel, uri.toString(), message)
+    const offer = async (enabled: boolean) => {
+      const reply = await vscode.commands.executeCommand<{ ok: boolean; result?: { registered: boolean } }>(
+        'onegayi.vsidian._test.addonChannelRequest', { addonId: second, topic: 't02.review', payload: enabled })
+      assert(reply?.ok && reply.result?.registered === enabled, '第二组件应通过公开 API 登记或释放 review')
+    }
+    const choose = (addonId: string) => vscode.commands.executeCommand(CMD.injectSettingsPageMessage,
+      { kind: 'addonCallouts.select', id: 'review', addonId })
+    const ready = () => poll('来源入口直达显示页', async () => {
+      const page = await vscode.commands.executeCommand<{ ready: boolean; uiState?: { section: string } }>(CMD.settingsPageInfo)
+      return page?.ready && page.uiState?.section === 'display' ? true : undefined
+    })
+    for (const addonId of [primary, second]) {
+      await vscode.commands.executeCommand(addonId + '.stats')
+      await vscode.commands.executeCommand('onegayi.vsidian._test.addonSetEnabled', { addonId, enabled: true })
+    }
+    await openWithEditor(name)
+    await waitSessionReady(name)
+    const doc = await vscode.workspace.openTextDocument(uri)
+    const original = doc.getText(), version = doc.version
+    const painted = (color: string) => waitViewState(name, v => v.text === original &&
+      v.paint?.calloutAppearance?.some(row => row.id === 'review' && row.color === color && row.svgWidth > 0) === true)
+    try {
+      await painted('rgb(223, 56, 158)')
+      await offer(true)
+      await post({ kind: 'contextMenu.test.contextMenu', pos: original.indexOf('校对') })
+      await waitViewState(name, v => v.paint?.contextMenu?.commands?.includes('calloutChooseSource') === true)
+      await post({ kind: 'contextMenu.test.menuClick', command: 'calloutChooseSource' })
+      await ready()
+      await vscode.commands.executeCommand('workbench.action.moveEditorToNextGroup')
+      await ready()
+      await painted('rgb(223, 56, 158)')
+      await choose(second)
+      await painted('rgb(20, 138, 133)')
+      await offer(false)
+      await painted('rgb(223, 56, 158)')
+      await offer(true)
+      await painted('rgb(20, 138, 133)')
+      await choose(primary)
+      await painted('rgb(223, 56, 158)')
+      assert(doc.version === version && !doc.isDirty && doc.getText() === original, '更换来源不得产生笔记编辑')
+    } finally {
+      await vscode.commands.executeCommand(CMD.closeSettingsPage)
+      await offer(false)
+    }
+  }],
+
   // ---- #656（T05）Callout 源文转换：真实菜单路径（钩子打开 + 真实按钮
   // 点击）经 webview 规划器与标准出站链写入宿主——一步撤销恢复完整原文、
   // 重做恢复转换结果；CRLF 文档产物与撤销保持 CRLF 行尾 ----

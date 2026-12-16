@@ -62,6 +62,7 @@
   - **显示 > 版面与预览地图**：`editor.readableLineWidth`、`editor.minimapLive`、`editor.minimapReading`、`editor.minimapWidth`
   - **显示 > 实时预览**：`editor.lineNumbers`、`editor.gitGutter`、`editor.htmlFadedSource`
   - **显示 > 阅读模式**：`editor.readingBreaks`、`editor.readingTableLayout`、`editor.readingTableStickyHeader`
+  - **显示 > Callout 类型来源**（#871）：仅存在重名类型时在页尾追加，按组件 ID 保存每种类型的来源偏好，见 [Callout 规格](callout.md#7-菜单与类型颜色预览)。
   - **常规**：新增收纳原 `editor.searchRevealHint`（置于常规首组标准行内）
 - 内联 24×24 线性 SVG 图标（`ICON_PATHS`，`stroke: currentColor`）：
   - 侧栏「显示」：复用现役 `display`（显示器）

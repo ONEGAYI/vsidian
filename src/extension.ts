@@ -102,7 +102,7 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
   // #546 T07 起注入设置服务：主题唯一首选经标准设置链路读取与订阅
   const addons = createAddonWiring(context, settingsService, ({ addonId, target, toast }, isCurrent) => {
     settingsPage.openWithSection('addon-settings', `addon:${addonId}/${target.kind}:${target.key}`, { toast, isCurrent })
-  })
+  }, entry => settingsPage.openWithSection('display', entry))
   context.subscriptions.push(addons.exportConverters.registerBuiltinConverter(
     createMermaidExportConverter(() => openMermaidExportWorker(context.extensionUri)),
   ))

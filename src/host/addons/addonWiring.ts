@@ -78,6 +78,7 @@ import type { SettingsService } from '../settingsService'
 import { createAddonRealpathGuard } from './addonRealpathGuard'
 import { t } from '../../shared/i18n'
 import type { AddonCommandReport } from '../../shared/addonCommands'
+import { calloutSourceId, calloutSourceEntry } from '../../shared/addonCallouts'
 
 /** 本扩展自身 ID（附加组件建议声明对它的原生依赖） */
 export const VSIDIAN_EXTENSION_ID = 'onegayi.vsidian'
@@ -281,6 +282,7 @@ export function createAddonWiring(
   context: vscode.ExtensionContext,
   hostSettings: SettingsService,
   navigateSettings?: (message: Extract<WebviewToHost, { kind: 'addonSettings.navigate' }>, isCurrent: () => boolean) => void,
+  navigateCallout?: (entry: string) => void,
 ): AddonWiring {
   const channel = vscode.window.createOutputChannel(t('host.addonsChannelName'))
   const log = (message: string): void => {
@@ -430,6 +432,8 @@ export function createAddonWiring(
   // 首次发现按稳定 ID 选择。安装新组件或重启前已有的来源优先，不受新组件的 ID 影响。
   const calloutDefaultsKey = 'vsidian.callouts.defaults.v1'
   runtime.callouts.retainDefaults(context.globalState.get(calloutDefaultsKey))
+  const calloutPreferredKey = 'vsidian.callouts.preferred.v1'
+  runtime.callouts.restorePreferences(context.globalState.get(calloutPreferredKey))
   // T08（#357）行为注册目录：编辑器面板上报对账（runState 门控与 T10 命令
   // 服务同口径）；停用/故障回收经下方 runtime.onChanged reconcile
   const behaviorCatalog = new AddonBehaviorCatalogService({
@@ -1049,9 +1053,9 @@ export function createAddonWiring(
 
   pasteRuleService.onChanged(() => refreshPasteRulesSnapshot())
 
-  const pushCalloutsTo = (record: EditorPanelRecord): void => {
+  const pushCalloutsTo = (record: { webview: vscode.Webview }, saved?: boolean): void => {
     try {
-      void record.webview.postMessage({ kind: 'addonCallouts.snapshot', snapshot: runtime.callouts.snapshot() })
+      void record.webview.postMessage({ kind: 'addonCallouts.snapshot', snapshot: runtime.callouts.snapshot(), saved })
         .then(undefined, () => {})
     } catch {
       // 已销毁的面板由 panelDisposed 回收。
@@ -1060,6 +1064,7 @@ export function createAddonWiring(
   let savedDefaults = runtime.callouts.discoveryDefaults()
   const offCallouts = runtime.callouts.onChanged(() => {
     for (const record of editorPanels.values()) pushCalloutsTo(record)
+    if (settingsPanel) pushCalloutsTo(settingsPanel)
     const next = runtime.callouts.discoveryDefaults()
     if (Object.entries(next).some(([id, owner]) => savedDefaults[id] !== owner)) {
       savedDefaults = next
@@ -1085,6 +1090,12 @@ export function createAddonWiring(
       pushCalloutsTo(record)
       // #546 T07：页面明暗环境随 ready 直发（webview 重载后 SDK 缓存归零）
       postThemeEnvironmentTo(record.webview)
+      return true
+    }
+    if (message.kind === 'addonCallouts.locate') {
+      if (calloutSourceId(runtime.callouts.snapshot(), message.id) === message.id) {
+        navigateCallout?.(calloutSourceEntry(message.id))
+      }
       return true
     }
     if (message.kind === 'addonSettings.navigate') {
@@ -1244,6 +1255,16 @@ export function createAddonWiring(
         releaseResources(record)
         record.pushed = null
         pushSettingsDirectives(record)
+        pushCalloutsTo(record)
+        return true
+      }
+      case 'addonCallouts.select': {
+        const record = settingsPanel
+        if (!record || record.webview !== webview) return true
+        void runtime.callouts.choose(message.id, message.addonId, value =>
+          context.globalState.update(calloutPreferredKey, value)).then(saved => {
+          if (settingsPanel === record) pushCalloutsTo(record, saved)
+        })
         return true
       }
       case 'addonSettings.tool': {

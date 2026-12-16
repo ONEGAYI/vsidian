@@ -9,6 +9,14 @@ import {
 
 const validChange: SerChange = { offset: 3, length: 0, text: '中文' }
 
+it('#871 Callout 定位和来源选择只允许规范类型标识和明确来源', () => {
+  expect(isWebviewToHost({ kind: 'addonCallouts.locate', id: 'review' })).toBe(true)
+  expect(isWebviewToHost({ kind: 'addonCallouts.locate', id: '../settings' })).toBe(false)
+  expect(isWebviewToHost({ kind: 'addonCallouts.select', id: 'review', addonId: 'a.demo' })).toBe(true)
+  expect(isWebviewToHost({ kind: 'addonCallouts.select', id: 'review', addonId: '' })).toBe(false)
+  expect(isWebviewToHost({ kind: 'addonCallouts.select', id: 'review' })).toBe(false)
+})
+
 it('#862 Callout 快照只接受规范化、无冲突且选中来源可用的注册', () => {
   const source = { id: 'review', aliases: ['rv'], addonId: 'fixture.demo', color: '#df389e', icon: 'check' }
   const valid = { version: 1, sources: [source], selected: { review: source.addonId } }

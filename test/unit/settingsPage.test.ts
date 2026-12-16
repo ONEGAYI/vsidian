@@ -233,6 +233,73 @@ function sectionByTitle(parent: HTMLElement, title: string): HTMLElement {
   return group as HTMLElement
 }
 
+describe('#871 按需呈现 Callout 类型来源', () => {
+  const a = { id: 'review', aliases: ['rv'], icon: 'lucide-check', color: '#bd1843', nameZh: '审阅', addonId: 'a.demo' }
+  const b = { ...a, icon: 'zap', color: '#1c3', addonId: 'b.demo', nameZh: '复核' }
+  const state = (version: number, sources = [a, b], selected = a.addonId) => ({
+    kind: 'addonCallouts.snapshot', snapshot: { version, sources, selected: { review: selected } },
+  })
+
+  it('首次定位早于组件快照；保存失败回读、热更新与冲突消失不留下空组', () => {
+    const { parent, view, sent } = makeView(PRODUCTION_SETTING_DEFINITIONS)
+    document.body.append(parent)
+    try {
+      view.selectSection('display', 'callout-source:review')
+      const group = () => parent.querySelector('.vsidian-callout-sources')
+      expect(group()).toBeNull()
+      view.handleHostMessage(state(1))
+      expect(group()).toBe(parent.querySelector('.vsidian-settings-list')!.lastElementChild)
+      expect(group()!.querySelectorAll('.vsidian-settings-item')).toHaveLength(1)
+      const trigger = () => group()!.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+      const selected = () => trigger().value
+      expect(trigger()).toBe(document.activeElement)
+      expect(group()!.querySelectorAll('button')).toHaveLength(1)
+      trigger().click()
+      expect(group()!.querySelectorAll('[role=menuitemradio]')).toHaveLength(2)
+      expect(group()!.querySelectorAll('svg')).toHaveLength(4)
+      group()!.querySelector<HTMLButtonElement>('button[value="b.demo"]')!.click()
+      expect(trigger().getAttribute('aria-expanded')).toBe('false')
+      expect(group()!.querySelector('[role=menu]')).toBeNull()
+      expect(sent.at(-1)).toEqual({ kind: 'addonCallouts.select', id: 'review', addonId: 'b.demo' })
+      view.handleHostMessage({ ...state(1), saved: false })
+      expect(selected()).toBe('a.demo')
+      expect(parent.textContent).toContain(zhCn['settings.saveFailed'])
+      view.handleHostMessage(state(2, [a, b], b.addonId))
+      expect(selected()).toBe('b.demo')
+      expect(group()!.textContent).toContain('复核')
+      view.handleHostMessage(state(3, [a]))
+      view.handleHostMessage(state(2))
+      expect(group()).toBeNull()
+      expect(parent.querySelectorAll('.vsidian-settings-group')).toHaveLength(3)
+    } finally {
+      view.dispose()
+      parent.remove()
+    }
+  })
+
+  it('按标识、未选中中文名或组件显示名搜索，每个类型一项；失去冲突时立即离开结果', () => {
+    const { parent, view } = makeView(PRODUCTION_SETTING_DEFINITIONS)
+    const search = parent.querySelector<HTMLInputElement>('input[type=search]')!
+    const results = () => [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-settings-result')]
+    view.handleHostMessage(state(1))
+    view.handleHostMessage({ kind: 'addons.state', apiVersion: '1.10.0', draft: false, addons: [
+      { id: 'b.demo', label: 'Team Ink', official: false, status: 'registered' },
+    ] })
+    for (const query of ['revIEW', '审阅', '复核', 'team ink']) {
+      search.value = query
+      search.dispatchEvent(new Event('input'))
+      expect(results(), query).toHaveLength(1)
+      results()[0]!.click()
+      expect(parent.querySelector('.vsidian-callout-sources .vsidian-settings-item-located')).not.toBeNull()
+    }
+    search.value = 'Team Ink'
+    search.dispatchEvent(new Event('input'))
+    view.handleHostMessage(state(2, [a]))
+    expect(results()).toHaveLength(0)
+    view.dispose()
+  })
+})
+
 describe('导出设置分页', () => {
   const makeExportView = () => makeView(PRODUCTION_SETTING_DEFINITIONS, [], [
     new IndexMaintenanceSection({ postMessage() {} }),

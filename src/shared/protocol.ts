@@ -28,7 +28,7 @@ import { parseBehaviorQueryFilter, type BehaviorQueryFilter } from './behaviorFi
 import { isAddonRenderersRegisteredPayload, isAddonRenderersTablePayload } from './addonRenderers'
 import { isRendererRequest, isRendererReply, type RendererRequest, type RendererReply } from './rendererReferences'
 import { isAddonPasteRulesSnapshot } from './addonPasteRules'
-import { isCalloutRegistrySnapshot, type CalloutRegistrySnapshot } from './addonCallouts'
+import { isCalloutId, isCalloutRegistrySnapshot, type CalloutRegistrySnapshot } from './addonCallouts'
 import { isAddonThemeEnvironmentPayload, isAddonThemesStatePayload } from './addonThemes'
 import { isAddonSettingDefinition, isAddonSettingGroupDeclaration, isAddonSettingSearchEntry, isAddonSettingStoredValue } from './addonSettings'
 import { ADDON_DEFAULT_BINDINGS_MAX } from './addonCommands'
@@ -1322,7 +1322,7 @@ export type HostToWebview =
    *  面板 ready 与快照变化时推送；停用/故障/代次结束的撤回同样经新快照
    *  广播——webview 侧旧版本快照迟到不回退 */
   | { kind: 'addonPasteRules.snapshot'; snapshot: import('./addonPasteRules').AddonPasteRulesSnapshot }
-  | { kind: 'addonCallouts.snapshot'; snapshot: CalloutRegistrySnapshot }
+  | { kind: 'addonCallouts.snapshot'; snapshot: CalloutRegistrySnapshot; saved?: boolean }
   /** #546 T07 主题目录状态（宿主 → 设置页 webview）：组件主题目录 + 唯一
    *  首选与可用性（形态与守卫的单一事实源在 shared/addonThemes）。设置页
    *  经 addons.themesGet 拉取；目录/首选/可用性变化后主动推送，webview 等
@@ -2551,6 +2551,8 @@ type WebviewMessage =
   /** #546 T07 主题目录拉取（设置页 → 宿主；宿主以 addons.themesState 应答
    *  一次；目录/首选/可用性变化时亦主动推送，webview 幂等对账） */
   | { kind: 'addons.themesGet' }
+  | { kind: 'addonCallouts.select'; id: string; addonId: string }
+  | { kind: 'addonCallouts.locate'; id: string }
 
 /** P2-04（#281）目标编辑端口的编辑通道内消息（refEdit.message 载荷）：
  *  与根面板编辑通道同构——B 会话按同一 DocumentSession 管线处理（seq 去重、
@@ -5835,6 +5837,10 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
     case 'addons.themesGet':
     case 'addonPage.ready':
       return true
+    case 'addonCallouts.locate':
+      return isCalloutId(v.id)
+    case 'addonCallouts.select':
+      return isCalloutId(v.id) && typeof v.addonId === 'string' && v.addonId.length > 0
     case 'addons.openExtension':
       return isString(v.extensionId)
     case 'addons.retry':
@@ -7035,7 +7041,7 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       // #358 T09 生效表内层守卫（单一事实源在 shared/addonRenderers）
       return isAddonRenderersTablePayload(v.table)
     case 'addonCallouts.snapshot':
-      return isCalloutRegistrySnapshot(v.snapshot)
+      return isCalloutRegistrySnapshot(v.snapshot) && (v.saved === undefined || typeof v.saved === 'boolean')
     case 'addonPasteRules.snapshot':
       // #541 T01 粘贴规则快照内层守卫（单一事实源在 shared/addonPasteRules）
       return isAddonPasteRulesSnapshot(v.snapshot)

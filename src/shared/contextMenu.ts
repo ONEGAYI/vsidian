@@ -837,12 +837,25 @@ export function buildContextMenuModel(
   copyTableRegion = false,
   graphicClipboard?: { image: boolean; svg: boolean },
   calloutTypes?: readonly EffectiveCalloutType[],
+  hasCalloutChoice = false,
 ): readonly RenderedMenuGroup[] {
   seedBuiltin()
   const callouts = calloutTypes ? calloutRows(calloutTypes) : calloutTypeChildren
   const builtinIds = new Set(flattenDefs(CONTEXT_MENU_ITEMS).map((def) => def.id))
   const topDefs = CONTEXT_MENU_ITEMS.map(def => {
     const resolved = deepResolve(def, callouts)
+    // 选择来源是当前 Callout 的操作，不能混入「插入」列表或普通正文。
+    if (hasCalloutChoice && ctx.zone === 'normal' && ctx.callout?.currentType &&
+        def.id === 'calloutTypeMenu' && resolved.children && resolved.command === 'calloutChangeType') {
+      return {
+        ...resolved,
+        when: resolved.when === def.when ? undefined : resolved.when,
+        children: [...resolved.children, {
+          id: 'calloutChooseSource', command: 'calloutChooseSource', labelKey: 'contextMenu.calloutChooseSource',
+          group: 'calloutSource', order: 0,
+        } satisfies MenuItemDescriptor],
+      }
+    }
     // #805 平台剪贴板能力不进入组件公开谓词快照。保留注册方的显隐及处理器覆写。
     if (resolved.when === graphicCopyable && !resolved.handler &&
         ((resolved.command === 'graphicCopyImage' && !graphicClipboard?.image) ||

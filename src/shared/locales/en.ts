@@ -132,6 +132,7 @@ export const en = {
   'settings.groupLayoutAndMinimap': 'Layout & minimap',
   'settings.groupLivePreview': 'Live Preview',
   'settings.groupReadingMode': 'Reading mode',
+  'settings.groupCalloutSources': 'Callout type sources',
   /** 设置页「常规」分组标题（#96 general.* 设置项的归属分组） */
   'settings.generalSection': 'General',
   /** 设置页「常规」分组副文案（对齐「编辑器」分组的说明句式） */
@@ -1705,6 +1706,7 @@ export const en = {
   'contextMenu.calloutNone': 'No callout',
   'contextMenu.calloutCustom': 'Custom…',
   'contextMenu.calloutNamedType': '{id} ({name})',
+  'contextMenu.calloutChooseSource': 'Choose type source…',
   /** 类型显示名（帮助页口径；规格 §3.2——经字典映射，不在 UI 硬编码） */
   'callout.type.note': 'Note',
   'callout.type.abstract': 'Abstract',
