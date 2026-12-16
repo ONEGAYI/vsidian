@@ -46,7 +46,7 @@
 //   同名属性已被 uponSanitizeAttributes 剥离，不可伪造）——第二道闸
 //   sanitizeReadingDom 按此豁免白名单产物。
 import DOMPurify from 'dompurify'
-import { escapeHtml } from '../shared/frontmatterTable'
+import { escapeHtml } from '../shared/escapeHtml'
 
 /** 净化后为空的块回退源码呈现的稳定类名（样式契约 reading-html-block /
  *  live-html-widget 条目的降级态注记） */

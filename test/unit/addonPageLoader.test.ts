@@ -1800,7 +1800,7 @@ describe('rendererSources 按需注入与 settings.js 打包隔离', () => {
     await hWith.handle.disposeAll()
   })
 
-  it('settingsMain.ts 内存打包产物零 @lezer/markdown、零 @lezer/common、零 rendererSources.ts', () => {
+  it('settingsMain.ts 内存打包产物零 @lezer/markdown、零 @lezer/common、零 @lezer/highlight、零 rendererSources.ts', () => {
     const repoRoot = path.resolve(__dirname, '../..')
     // jsdom 的 Uint8Array 与 Node TextEncoder 跨 realm 会触发 esbuild 断言，
     // 经真实 Node 子进程执行内存 esbuild 核实 metafile（不写盘）。
@@ -1831,6 +1831,7 @@ describe('rendererSources 按需注入与 settings.js 打包隔离', () => {
     ) as string[]
     expect(inputPaths.filter((p) => p.includes('@lezer/markdown'))).toEqual([])
     expect(inputPaths.filter((p) => p.includes('@lezer/common'))).toEqual([])
+    expect(inputPaths.filter((p) => p.includes('@lezer/highlight'))).toEqual([])
     expect(inputPaths.filter((p) => p.endsWith('/rendererSources.ts') || p === 'src/webview/rendererSources.ts')).toEqual([])
   })
 })

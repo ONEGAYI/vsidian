@@ -191,6 +191,7 @@ vsidian/
     │   ├── editorGuard.ts             # 默认编辑器守护共享纯逻辑
     │   ├── editOrigin.ts              # T03可选编辑来源元数据
     │   ├── editorThemes.ts            # 内置编辑器视觉主题元数据
+    │   ├── escapeHtml.ts              # HTML 文本与双引号属性转义
     │   ├── findOptions.ts             # 查找选项三开关单一事实源
     │   ├── footnotes.ts               # 脚注语法与文档级引用索引
     │   ├── formatOperations.ts        # 格式操作注册清单
