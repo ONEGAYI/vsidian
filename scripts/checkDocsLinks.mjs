@@ -226,8 +226,12 @@ function extractInlineLinks(stripped, lineNum) {
   return results
 }
 
-/** 解析引用式链接定义右侧的 destination [+ 可选 title]（要求到行尾无多余正文） */
-function parseReferenceDefTarget(rest, lineNum) {
+const ATX_HEADING_RE = /^[ ]{0,3}#{1,6}(?:[ \t]|$)/
+const THEMATIC_BREAK_RE = /^[ ]{0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/
+const SETEXT_UNDERLINE_RE = /^[ ]{0,3}(?:=+|-+)[ \t]*$/
+
+/** 解析引用式链接定义右侧的 destination [+ 可选 title]（要求到行尾无多余正文），返回 { parsed, record } 或 null */
+function parseReferenceDefTail(rest, lineNum) {
   const trimmed = rest.trim()
   if (!trimmed || /^\[[^\]\n]+\]\(/.test(trimmed)) return null
   const parsed = parseLinkDestination(rest, 0, false)
@@ -241,10 +245,13 @@ function parseReferenceDefTarget(rest, lineNum) {
     while (cursor < rest.length && (rest[cursor] === ' ' || rest[cursor] === '\t')) cursor++
     if (cursor < rest.length) return null
   }
-  return toRelativeLinkRecord(lineNum, rest, parsed.destination)
+  return {
+    parsed,
+    record: toRelativeLinkRecord(lineNum, rest, parsed.destination),
+  }
 }
 
-/** 从一段 Markdown 文本中提取所有非代码块内的相对文件链接（含内联链接与引用式链接定义） */
+/** 从一段 Markdown 文本中提取所有非代码块内的相对文件链接（含内联链接与符合 CommonMark §4.7 的引用式链接定义） */
 export function scanMarkdownRelativeLinks(markdown) {
   const lines = String(markdown).replace(/\r\n/g, '\n').split('\n')
   const links = []
@@ -252,6 +259,7 @@ export function scanMarkdownRelativeLinks(markdown) {
   let fenceChar = ''
   let fenceLen = 0
   let inHtmlComment = false
+  let inParagraph = false
   let pendingRefDef = false
 
   for (let idx = 0; idx < lines.length; idx++) {
@@ -259,6 +267,7 @@ export function scanMarkdownRelativeLinks(markdown) {
     const fenceMatch = rawLine.match(/^\s*(`{3,}|~{3,})/)
     if (fenceMatch) {
       pendingRefDef = false
+      inParagraph = false
       const marker = fenceMatch[1]
       if (!inFence) {
         inFence = true
@@ -274,6 +283,7 @@ export function scanMarkdownRelativeLinks(markdown) {
     if (inFence) continue
 
     // 跳过多行 HTML 注释块（如 CHANGELOG 底部链接注释）
+    const rawNonEmpty = rawLine.trim().length > 0
     let line = rawLine
     if (inHtmlComment) {
       const end = line.indexOf('-->')
@@ -288,37 +298,61 @@ export function scanMarkdownRelativeLinks(markdown) {
       inHtmlComment = true
     }
 
+    // 空行终止段落与待续折行引用定义
+    if (!rawNonEmpty) {
+      inParagraph = false
+      pendingRefDef = false
+      continue
+    }
+    // 纯 HTML 注释行不开启段落
+    if (!line.trim()) {
+      pendingRefDef = false
+      continue
+    }
+
     // 处理上一行 `[label]:` 折行到本行的引用式链接定义
     if (pendingRefDef) {
       pendingRefDef = false
-      if (line.trim()) {
-        const refRec = parseReferenceDefTarget(line, idx + 1)
-        if (refRec) {
-          links.push(refRec)
+      const defTail = parseReferenceDefTail(line, idx + 1)
+      if (defTail) {
+        if (defTail.record) links.push(defTail.record)
+        continue
+      }
+      // 未构成合法折行定义：上一行实际开启了段落
+      inParagraph = true
+    }
+
+    // 独立叶子块（ATX 标题、主题分割线、Setext 标题下划线）结束/不开启段落
+    if (ATX_HEADING_RE.test(line)) {
+      links.push(...extractInlineLinks(stripInlineCode(line), idx + 1))
+      inParagraph = false
+      continue
+    }
+    if (THEMATIC_BREAK_RE.test(line) || (inParagraph && SETEXT_UNDERLINE_RE.test(line))) {
+      inParagraph = false
+      continue
+    }
+
+    // 按 CommonMark §4.7，引用式链接定义不能打断段落，仅在段落外解析（排除 GFM 脚注 `[^id]:`）
+    if (!inParagraph) {
+      const refDefMatch = line.match(/^[ ]{0,3}\[([^\]\n]+)\]:[ \t]*(.*)$/)
+      if (refDefMatch && !refDefMatch[1].startsWith('^')) {
+        const rest = refDefMatch[2]
+        if (!rest.trim()) {
+          pendingRefDef = true
+          continue
+        }
+        const defTail = parseReferenceDefTail(rest, idx + 1)
+        if (defTail) {
+          if (defTail.record) links.push(defTail.record)
           continue
         }
       }
     }
 
-    // 匹配行首引用式链接定义 `[label]: destination ["title"]`（排除 GFM 脚注 `[^id]:`）
-    const refDefMatch = line.match(/^[ ]{0,3}\[([^\]\n]+)\]:[ \t]*(.*)$/)
-    if (refDefMatch && !refDefMatch[1].startsWith('^')) {
-      const rest = refDefMatch[2]
-      if (!rest.trim()) {
-        pendingRefDef = true
-        continue
-      }
-      const refRec = parseReferenceDefTarget(rest, idx + 1)
-      if (refRec) {
-        links.push(refRec)
-        continue
-      }
-      // 若定义是合法外链/纯锚点引用（如 `[1.0.0]: https://...`），仍作为引用定义消费
-      if (parseLinkDestination(rest, 0, false)) continue
-    }
-
     const stripped = stripInlineCode(line)
     links.push(...extractInlineLinks(stripped, idx + 1))
+    inParagraph = true
   }
   return links
 }

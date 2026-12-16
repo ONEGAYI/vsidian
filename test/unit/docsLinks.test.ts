@@ -103,6 +103,52 @@ describe('Markdown 相对链接检查器自证', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('遵循 CommonMark §4.7：段落续行中的 [label]: 不打断段落，空行/标题后的真实定义才校验', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-doclinks-para-'))
+    try {
+      writeFileSync(path.join(dir, 'ok.md'), '# ok\n', 'utf8')
+      // 1. 同一段落续行（无空行）：不是引用定义，不应误报断链
+      writeFileSync(
+        path.join(dir, 'paragraph.md'),
+        [
+          '这是一段普通正文，下一行紧跟着写示例语法：',
+          '[manual]: ./removed.md',
+          '',
+          '    [indented]: ./removed.md',
+        ].join('\n'),
+        'utf8',
+      )
+      const okRes = checkDocsLinks(dir, ['paragraph.md'])
+      expect(okRes.ok).toBe(true)
+      expect(okRes.scannedLinks).toBe(0)
+      expect(okRes.broken).toEqual([])
+
+      // 2. 空行后与 ATX 标题后的连续引用定义：作为真实定义校验并精准报缺失项
+      writeFileSync(
+        path.join(dir, 'defs.md'),
+        [
+          '# 标题',
+          '[head-def]: ./ok.md',
+          '',
+          '普通段落文字',
+          '[in-para]: ./not-a-def.md',
+          '',
+          '[valid-def]: ./ok.md',
+          '[broken-def]: ./removed.md',
+        ].join('\n'),
+        'utf8',
+      )
+      const defRes = checkDocsLinks(dir, ['defs.md'])
+      expect(defRes.ok).toBe(false)
+      expect(defRes.scannedLinks).toBe(3)
+      expect(defRes.broken).toEqual([
+        { file: 'defs.md', line: 8, target: './removed.md', raw: './removed.md' },
+      ])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('仓库受控文档零断链', () => {
