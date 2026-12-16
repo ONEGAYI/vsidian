@@ -55,7 +55,196 @@ export function stripInlineCode(line) {
   return out
 }
 
-/** 从一段 Markdown 文本中提取所有非代码块内的相对文件链接（含行号） */
+/** 跳过起始空白并解析可选的 Markdown 链接标题（"..." / '...' / (...)），返回标题结束后的位置或 -1 */
+function skipOptionalTitle(text, start) {
+  let i = start
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++
+  if (i >= text.length) return i
+  const ch = text[i]
+  if (ch === '"' || ch === "'") {
+    i++
+    while (i < text.length) {
+      if (text[i] === '\\' && i + 1 < text.length) {
+        i += 2
+        continue
+      }
+      if (text[i] === ch) return i + 1
+      i++
+    }
+    return -1
+  }
+  if (ch === '(') {
+    let depth = 1
+    i++
+    while (i < text.length && depth > 0) {
+      if (text[i] === '\\' && i + 1 < text.length) {
+        i += 2
+        continue
+      }
+      if (text[i] === '(') depth++
+      else if (text[i] === ')') depth--
+      i++
+    }
+    return depth === 0 ? i : -1
+  }
+  return start
+}
+
+/**
+ * 解析 Markdown 链接目标（支持 <...> 尖括号包裹与裸目标中的成对括号），
+ * 返回 { destination, nextIndex } 或 null。
+ */
+function parseLinkDestination(text, start, stopAtOuterCloseParen) {
+  let i = start
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++
+  if (i >= text.length) return null
+
+  if (text[i] === '<') {
+    i++
+    const destStart = i
+    while (i < text.length) {
+      if (text[i] === '\\' && i + 1 < text.length) {
+        i += 2
+        continue
+      }
+      if (text[i] === '<') return null
+      if (text[i] === '>') {
+        const destination = text.slice(destStart, i).trim()
+        return destination ? { destination, nextIndex: i + 1 } : null
+      }
+      i++
+    }
+    return null
+  }
+
+  const destStart = i
+  let parenDepth = 0
+  while (i < text.length) {
+    const ch = text[i]
+    if (ch === '\\' && i + 1 < text.length) {
+      i += 2
+      continue
+    }
+    if (ch === ' ' || ch === '\t') break
+    if (ch === '(') {
+      parenDepth++
+      i++
+      continue
+    }
+    if (ch === ')') {
+      if (parenDepth === 0) {
+        if (stopAtOuterCloseParen) break
+        return null
+      }
+      parenDepth--
+      i++
+      continue
+    }
+    i++
+  }
+  if (parenDepth !== 0 || i === destStart) return null
+  const destination = text.slice(destStart, i).replace(/\\([()])/g, '$1')
+  return { destination, nextIndex: i }
+}
+
+/** 将解析出的目标归一化为待校验相对文件路径（跳过外链、纯锚点与空目标） */
+function toRelativeLinkRecord(lineNum, raw, destination) {
+  if (!destination || destination.startsWith('#') || EXTERNAL_SCHEME_RE.test(destination)) return null
+  const pathOnly = destination.split('#')[0].split('?')[0]
+  if (!pathOnly) return null
+  return {
+    line: lineNum,
+    raw: raw.trim(),
+    target: pathOnly,
+  }
+}
+
+/** 从一行已剥离行内代码的 Markdown 中提取所有内联链接（支持成对括号文件名与嵌套图链） */
+function extractInlineLinks(stripped, lineNum) {
+  const results = []
+  let i = 0
+  while (i < stripped.length) {
+    if (stripped[i] === '\\' && i + 1 < stripped.length) {
+      i += 2
+      continue
+    }
+    if (stripped[i] === ']' && stripped[i + 1] === '(') {
+      // 从当前 ']' 向左配平寻找对应的未转义 '['（允许内层平衡的 [![alt](img)](url)，排除 \[ 转义与孤立 ]）
+      let bracketDepth = 1
+      let matchedOpen = -1
+      for (let k = i - 1; k >= 0; k--) {
+        const ch = stripped[k]
+        if (ch !== '[' && ch !== ']') continue
+        let bs = 0
+        for (let b = k - 1; b >= 0 && stripped[b] === '\\'; b--) bs++
+        if (bs % 2 === 1) continue
+        if (ch === ']') bracketDepth++
+        else if (ch === '[') {
+          bracketDepth--
+          if (bracketDepth === 0) {
+            matchedOpen = k
+            break
+          }
+        }
+      }
+      if (matchedOpen < 0) {
+        i += 2
+        continue
+      }
+
+      const openParen = i + 1
+      const parsed = parseLinkDestination(stripped, openParen + 1, true)
+      if (!parsed) {
+        i += 2
+        continue
+      }
+
+      let cursor = parsed.nextIndex
+      while (cursor < stripped.length && (stripped[cursor] === ' ' || stripped[cursor] === '\t')) cursor++
+      if (cursor < stripped.length && stripped[cursor] !== ')') {
+        const afterTitle = skipOptionalTitle(stripped, cursor)
+        if (afterTitle < 0 || afterTitle === cursor) {
+          i += 2
+          continue
+        }
+        cursor = afterTitle
+        while (cursor < stripped.length && (stripped[cursor] === ' ' || stripped[cursor] === '\t')) cursor++
+      }
+
+      if (cursor < stripped.length && stripped[cursor] === ')') {
+        const raw = stripped.slice(openParen + 1, cursor)
+        const rec = toRelativeLinkRecord(lineNum, raw, parsed.destination)
+        if (rec) results.push(rec)
+        i = cursor + 1
+        continue
+      }
+      i += 2
+      continue
+    }
+    i++
+  }
+  return results
+}
+
+/** 解析引用式链接定义右侧的 destination [+ 可选 title]（要求到行尾无多余正文） */
+function parseReferenceDefTarget(rest, lineNum) {
+  const trimmed = rest.trim()
+  if (!trimmed || /^\[[^\]\n]+\]\(/.test(trimmed)) return null
+  const parsed = parseLinkDestination(rest, 0, false)
+  if (!parsed) return null
+  let cursor = parsed.nextIndex
+  while (cursor < rest.length && (rest[cursor] === ' ' || rest[cursor] === '\t')) cursor++
+  if (cursor < rest.length) {
+    const afterTitle = skipOptionalTitle(rest, cursor)
+    if (afterTitle < 0 || afterTitle === cursor) return null
+    cursor = afterTitle
+    while (cursor < rest.length && (rest[cursor] === ' ' || rest[cursor] === '\t')) cursor++
+    if (cursor < rest.length) return null
+  }
+  return toRelativeLinkRecord(lineNum, rest, parsed.destination)
+}
+
+/** 从一段 Markdown 文本中提取所有非代码块内的相对文件链接（含内联链接与引用式链接定义） */
 export function scanMarkdownRelativeLinks(markdown) {
   const lines = String(markdown).replace(/\r\n/g, '\n').split('\n')
   const links = []
@@ -63,11 +252,13 @@ export function scanMarkdownRelativeLinks(markdown) {
   let fenceChar = ''
   let fenceLen = 0
   let inHtmlComment = false
+  let pendingRefDef = false
 
   for (let idx = 0; idx < lines.length; idx++) {
     const rawLine = lines[idx]
     const fenceMatch = rawLine.match(/^\s*(`{3,}|~{3,})/)
     if (fenceMatch) {
+      pendingRefDef = false
       const marker = fenceMatch[1]
       if (!inFence) {
         inFence = true
@@ -97,28 +288,37 @@ export function scanMarkdownRelativeLinks(markdown) {
       inHtmlComment = true
     }
 
-    const stripped = stripInlineCode(line)
-    // 匹配 [label](target) 与 ![alt](target)，支持 <target> 包裹与可选标题
-    const linkRe = /!?\[[^\]\n]*\]\(([^)\n]+)\)/g
-    for (const m of stripped.matchAll(linkRe)) {
-      const rawTarget = m[1].trim()
-      if (!rawTarget) continue
-      let target = rawTarget
-      if (target.startsWith('<')) {
-        const gt = target.indexOf('>')
-        if (gt > 1) target = target.slice(1, gt).trim()
-      } else {
-        target = target.split(/\s+/)[0]
+    // 处理上一行 `[label]:` 折行到本行的引用式链接定义
+    if (pendingRefDef) {
+      pendingRefDef = false
+      if (line.trim()) {
+        const refRec = parseReferenceDefTarget(line, idx + 1)
+        if (refRec) {
+          links.push(refRec)
+          continue
+        }
       }
-      if (!target || target.startsWith('#') || EXTERNAL_SCHEME_RE.test(target)) continue
-      const pathOnly = target.split('#')[0].split('?')[0]
-      if (!pathOnly) continue
-      links.push({
-        line: idx + 1,
-        raw: rawTarget,
-        target: pathOnly,
-      })
     }
+
+    // 匹配行首引用式链接定义 `[label]: destination ["title"]`（排除 GFM 脚注 `[^id]:`）
+    const refDefMatch = line.match(/^[ ]{0,3}\[([^\]\n]+)\]:[ \t]*(.*)$/)
+    if (refDefMatch && !refDefMatch[1].startsWith('^')) {
+      const rest = refDefMatch[2]
+      if (!rest.trim()) {
+        pendingRefDef = true
+        continue
+      }
+      const refRec = parseReferenceDefTarget(rest, idx + 1)
+      if (refRec) {
+        links.push(refRec)
+        continue
+      }
+      // 若定义是合法外链/纯锚点引用（如 `[1.0.0]: https://...`），仍作为引用定义消费
+      if (parseLinkDestination(rest, 0, false)) continue
+    }
+
+    const stripped = stripInlineCode(line)
+    links.push(...extractInlineLinks(stripped, idx + 1))
   }
   return links
 }

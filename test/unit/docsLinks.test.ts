@@ -50,6 +50,59 @@ describe('Markdown 相对链接检查器自证', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('支持引用式链接定义（含折行、尖括号与成对括号）与含成对括号的内联文件名', () => {
+    const sample = [
+      '内联成对括号：[Usage](./guide(zh).md) 与 [带标题](./a(1)(2).md "说明 (中文)") 与 [尖括号](<./file (1).md#sec>)',
+      '引用使用：[Usage][manual] / [OK][ok-ref] / [Ext][ext-ref] / [Multi][multi-ref]',
+      '',
+      '[manual]: ./removed.md',
+      '[ok-ref]: ./guide(zh).md "中文指南"',
+      '[ext-ref]: https://example.com/a(b)',
+      '[multi-ref]:',
+      '  <./sub/dir (v2)/doc.md#top>',
+      '[^footnote]: 普通脚注说明不应误判',
+      '转义样本：\\[非链接](./should-ignore.md) 与嵌套图链 [![图标](./img(1).png)](./guide(zh).md)',
+    ].join('\n')
+    const links = scanMarkdownRelativeLinks(sample)
+    expect(links).toEqual([
+      { line: 1, raw: './guide(zh).md', target: './guide(zh).md' },
+      { line: 1, raw: './a(1)(2).md "说明 (中文)"', target: './a(1)(2).md' },
+      { line: 1, raw: '<./file (1).md#sec>', target: './file (1).md' },
+      { line: 4, raw: './removed.md', target: './removed.md' },
+      { line: 5, raw: './guide(zh).md "中文指南"', target: './guide(zh).md' },
+      { line: 8, raw: '<./sub/dir (v2)/doc.md#top>', target: './sub/dir (v2)/doc.md' },
+      { line: 10, raw: './img(1).png', target: './img(1).png' },
+      { line: 10, raw: './guide(zh).md', target: './guide(zh).md' },
+    ])
+  })
+
+  it('在临时目录中拦截引用式断链，并放行真实存在的含成对括号文件名', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-doclinks-ref-'))
+    try {
+      writeFileSync(path.join(dir, 'guide(zh).md'), '# 中文指南\n', 'utf8')
+      writeFileSync(
+        path.join(dir, 'README.md'),
+        [
+          '有效内联：[Usage](./guide(zh).md)',
+          '有效引用：[Manual][valid]',
+          '失效引用：[Broken][manual]',
+          '',
+          '[valid]: ./guide(zh).md',
+          '[manual]: ./removed.md',
+        ].join('\n'),
+        'utf8',
+      )
+      const res = checkDocsLinks(dir, ['README.md'])
+      expect(res.ok).toBe(false)
+      expect(res.scannedLinks).toBe(3)
+      expect(res.broken).toEqual([
+        { file: 'README.md', line: 6, target: './removed.md', raw: './removed.md' },
+      ])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('仓库受控文档零断链', () => {
