@@ -11853,7 +11853,11 @@ export class WebviewSyncController {
   private collectPaint(): PaintProbe {
     const view = this.view
     const imageScope = this.viewMode === 'reading' ? this.readingContainer : view?.contentDOM
-    const calloutAppearance = Array.from(imageScope?.querySelectorAll<HTMLElement>('.callout-icon') ?? [])
+    // 嵌入位于正文内，悬停浮窗是正文容器的兄弟；两边都只记录实际绘制的图标。
+    const calloutAppearance = [
+      ...imageScope?.querySelectorAll<HTMLElement>('.callout-icon') ?? [],
+      ...document.querySelectorAll<HTMLElement>('.vsidian-hover-popup .callout-icon'),
+    ]
       .filter(icon => hitPaintedElement(icon, icon.closest<HTMLElement>('.callout-title') ?? icon))
       .map(icon => ({
         id: icon.closest<HTMLElement>('[data-callout]')?.dataset.callout ?? '',

@@ -13,6 +13,7 @@
 // 零依赖（webview 与宿主两端共用，不引 node:/DOM API）。
 
 import type { EditorThemeId } from './editorThemes'
+import type { CalloutRegistrySnapshot } from './addonCallouts'
 
 /** 固定输入内的一次围栏输出。合并篇序、嵌入出现序和来源全文 LF 偏移共同定位；
  *  只传图片字节或失败说明，不向装配页转交读取、执行或组件装载能力。 */
@@ -61,6 +62,8 @@ export interface PdfExportEmbedPrefetchFailure {
 
 /** 阅读样式快照：编辑器面板 webview 的主题变量计算值 + 阅读正文外观 */
 export interface PdfExportStyleSnapshot {
+  /** 准备阶段固定的生效类型；导出页没有组件运行时，只按此数据装配默认样式。 */
+  callouts?: CalloutRegistrySnapshot
   dark: boolean
   /** 编辑器内置视觉主题（可选向后兼容；缺省即 default） */
   editorTheme?: EditorThemeId

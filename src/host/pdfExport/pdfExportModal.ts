@@ -27,6 +27,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { isWebviewToHost } from '../../shared/protocol'
 import { t } from '../../shared/i18n'
+import { effectiveCalloutTypes, type CalloutRegistrySnapshot, type RegisteredCallout } from '../../shared/addonCallouts'
 import { LOCALE_MESSAGES, type LocaleCode } from '../../shared/locales'
 import { buildLocaleIslandHtml } from '../../shared/locales/island'
 import { hostLocale } from '../hostLocale'
@@ -77,7 +78,7 @@ import {
 } from '../../shared/settings'
 import { PdfExportJob, PdfExportTargetExistsError, type PdfExportInput, type PdfExportInputPayload, type PdfExportJobState, type PdfExportPrecomputed } from './pdfExportJob'
 import { PdfBatchJob, type PdfBatchRunPlan, type PdfBatchCapturedDoc } from './pdfExportBatchJob'
-import { PdfMergeJob, buildPdfMergePayload, type PdfMergeRunPlan } from './pdfExportMergeJob'
+import { PdfMergeJob, buildPdfMergePayload, type PdfMergeRunPlan, type PdfMergeWindowInput } from './pdfExportMergeJob'
 import { PdfPreviewJob } from './pdfExportPreviewJob'
 import type { PdfGraphicServices } from './pdfExportGraphics'
 import type { ExportArtifactLease } from '../exportPreflight'
@@ -142,6 +143,7 @@ export interface PdfBatchWindowCapture {
 
 /** 会话装配依赖（extension.ts 注入：产物目录 + 资源解析端口） */
 export interface PdfExportModalSessionDeps {
+  calloutSnapshot?(): CalloutRegistrySnapshot
   graphics?: PdfGraphicServices
   outWebviewDir: string
   /** 资源解析（classifyImageTarget + stat；provider/extension 装配） */
@@ -466,7 +468,31 @@ export function createPdfExportModal(
    *  不再重探，映射与策略在确认时固定） */
   let batchExisting = new Set<string>()
   let batchIdSeq = 0
-  let batchWindowCapture: PdfBatchWindowCapture | undefined
+  // 注册表由宿主按代次不可变发布；只把生效来源带到导出页（含远程执行端）。
+  // 与文档版本一起先取定，不等面板样式探针或嵌入读取返回后再查询。
+  const captureCallouts = (): CalloutRegistrySnapshot | undefined => {
+    const snapshot = sessionDeps.calloutSnapshot?.()
+    if (!snapshot?.sources.length) return
+    const sources = effectiveCalloutTypes(snapshot).filter((type): type is RegisteredCallout => !!type.addonId)
+    return { ...snapshot, sources }
+  }
+
+  const fixedStyle = (style: PdfExportStyleSnapshot | null, callouts?: CalloutRegistrySnapshot): PdfExportStyleSnapshot => {
+    const base = style ?? {
+      dark: vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.Dark
+        || vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.HighContrast,
+      vars: {},
+      reading: {},
+    }
+    return callouts ? { ...base, callouts } : base
+  }
+
+  const captureWindow = async (): Promise<PdfMergeWindowInput> => {
+    const callouts = captureCallouts()
+    const input = await sessionDeps.captureBatchWindowInput()
+    return { ...input, style: fixedStyle(input.style, callouts) }
+  }
+  let batchWindowCapture: PdfMergeWindowInput | undefined
   let hookedBatchTargetDir: string | undefined
   /** 清单由单文档「添加文件」升格而来（验收统一页）：删到只剩当前文档时
    *  缩回单文档模式；批量命令打开的清单一律保持清单语义 */
@@ -569,12 +595,13 @@ export function createPdfExportModal(
   })
 
   /** 当前预览目标身份（随 state 下发——webview 与本地参数合成指纹比较） */
-  const previewTargetOf = (): PdfPreviewTarget | undefined => {
+  const previewTargetOf = (capturedStyle?: PdfExportStyleSnapshot): PdfPreviewTarget | undefined => {
     if (mode === 'document') {
       const input = fixedInput
       if (input === undefined) return undefined
       return {
         kind: 'document',
+        calloutVersion: input.payload.style.callouts?.version,
         doc: {
           docName: input.docName,
           capturedVersion: input.capturedVersion,
@@ -584,11 +611,15 @@ export function createPdfExportModal(
         },
       }
     }
+    // 清单预览的字节标记捕获时的代次；正式生成要重新准备，按此时的代次核对复用。
+    const snapshot = capturedStyle ? capturedStyle.callouts : sessionDeps.calloutSnapshot?.()
+    const calloutVersion = snapshot?.sources.length ? snapshot.version : undefined
     if (mode === 'batch') {
       const selected = batchItems.find((i) => i.id === previewBatchItemId) ?? batchItems[0]
       if (selected === undefined) return undefined
       return {
         kind: 'batchItem',
+        calloutVersion,
         fsPath: selected.fsPath,
         doc: {
           docName: selected.fsPath.split('/').pop() ?? selected.fsPath,
@@ -599,6 +630,7 @@ export function createPdfExportModal(
     if (batchItems.length === 0) return undefined
     return {
       kind: 'merge',
+      calloutVersion,
       fsPaths: batchItems.map((i) => i.fsPath),
       versions: batchItems.map((i) => previewItemVersions.get(i.fsPath) ?? 0),
     }
@@ -730,7 +762,7 @@ export function createPdfExportModal(
       if (store.target.doc.fragments !== undefined) return false
     }
     const target = previewTargetOf()
-    if (target === undefined) return false
+    if (target === undefined || target.calloutVersion !== store.target.calloutVersion) return false
     // 新形态同样必须是全文（demote 回选区时 target.doc.fragments 在场）：
     // 片段边界与全文产物不是同内容，不得换形复用。
     if (target.kind === 'document' && target.doc.fragments !== undefined) return false
@@ -898,9 +930,9 @@ export function createPdfExportModal(
             previewPhase = 'idle'
             return
           }
-          batchWindowCapture = await sessionDeps.captureBatchWindowInput()
+          const window = await captureWindow()
           if (gen !== previewGen || token !== previewResetToken) return
-          const captured = await makeCaptureDocPort()(item.fsPath)
+          const captured = await makeCaptureDocPort(window)(item.fsPath)
           if (gen !== previewGen || token !== previewResetToken) return
           if (!('payload' in captured) || !captured.payload) throw new Error('capture-failed')
           previewItemVersions.set(item.fsPath, captured.capturedVersion)
@@ -910,9 +942,9 @@ export function createPdfExportModal(
             previewPhase = 'idle'
             return
           }
-          batchWindowCapture = await sessionDeps.captureBatchWindowInput()
+          const window = await captureWindow()
           if (gen !== previewGen || token !== previewResetToken) return
-          const captureDoc = makeCaptureDocPort()
+          const captureDoc = makeCaptureDocPort(window)
           const captured: PdfBatchCapturedDoc[] = []
           // 按发起时刻锁定的清单捕获（顺序不变：期间增删条目归下一轮，
           // 本轮产物不得以新清单的指纹发布）
@@ -923,19 +955,9 @@ export function createPdfExportModal(
             previewItemVersions.set(fsPath, outcome.capturedVersion)
             captured.push(outcome)
           }
-          const raw = batchWindowCapture
-          payload = buildPdfMergePayload([captured[0]!, ...captured.slice(1)], {
-            style: raw.style ?? {
-              dark: vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.Dark
-                || vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.HighContrast,
-              vars: {},
-              reading: {},
-            },
-            snippets: raw.snippets,
-            breaks: raw.breaks,
-          }, pageBreak)
+          payload = buildPdfMergePayload([captured[0]!, ...captured.slice(1)], window, pageBreak)
         }
-        fingerprintTarget = previewTargetOf()
+        fingerprintTarget = previewTargetOf(payload?.style)
         if (fingerprintTarget === undefined || payload === undefined) throw new Error('no-preview-target')
         // 目标身份轮中变动守卫：锁定目标与当前目标不是同一份内容（换条目/
         // 换清单/换文档）→ 本轮产物作废，最新选择交由 pendingPreview 补发。
@@ -1103,10 +1125,11 @@ export function createPdfExportModal(
   /** 条目级捕获端口（T04 批量与 T06 合并共用）：provider 固定输入 + 窗口
    *  级件并入 + 资源服务守卫登记（主条目 + 嵌入目标身份——捕获成功即登记，
    *  renderPage 资源请求在捕获之后，时序上先于页面装载） */
-  const makeCaptureDocPort = () => async (fsPath: string) => {
+  const makeCaptureDocPort = (previewWindow?: PdfMergeWindowInput) => async (fsPath: string) => {
+    // 预览使用自己捕获的窗口，不让已取消预览的迟到结果改写正式批次。
+    const window = previewWindow ?? batchWindowCapture
     const outcome = await sessionDeps.capturePdfBatchDoc(fsPath)
     if (!outcome.ok) return outcome
-    const window = batchWindowCapture
     for (const doc of outcome.payload.docs) {
       knownDocFsPaths.add(doc.fsPath)
     }
@@ -1115,12 +1138,7 @@ export function createPdfExportModal(
       capturedVersion: outcome.capturedVersion,
       payload: {
         ...outcome.payload,
-        style: window?.style ?? {
-          dark: vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.Dark
-            || vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.HighContrast,
-          vars: {},
-          reading: {},
-        },
+        style: window?.style ?? fixedStyle(null),
         snippets: window?.snippets ?? [],
         breaks: window?.breaks ?? false,
       },
@@ -1177,7 +1195,7 @@ export function createPdfExportModal(
     const request = ++windowRequest
     const token = previewResetToken
     const items = batchItems
-    const input = await sessionDeps.captureBatchWindowInput()
+    const input = await captureWindow()
     if (request !== windowRequest || token !== previewResetToken || items !== batchItems) return
     batchWindowCapture = input
     return input
@@ -1216,16 +1234,7 @@ export function createPdfExportModal(
         items: batchItems,
         options: params,
         pageBreak,
-        window: {
-          style: raw.style ?? {
-            dark: vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.Dark
-              || vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.HighContrast,
-            vars: {},
-            reading: {},
-          },
-          snippets: raw.snippets,
-          breaks: raw.breaks,
-        },
+        window: raw,
         browserPath: defaultsFromSettings(getSettingsSnapshot()).browserPath.trim() || undefined,
       }
     }
@@ -1455,6 +1464,7 @@ export function createPdfExportModal(
     await source.session.whenEditsSettled()
     const lfText = source.document.getText().replace(/\r\n?/g, '\n')
     const version = source.document.version
+    const callouts = captureCallouts()
     const docName = path.basename(source.uri.fsPath || 'document.md')
     const [embeds, style, snippets] = await Promise.all([
       prefetchEmbedTargets(lfText, { readTarget: (inner) => source.readEmbedTarget(inner) }),
@@ -1486,12 +1496,7 @@ export function createPdfExportModal(
         embeds: embeds.embeds,
         mediaEmbeds: embeds.mediaEmbeds,
         embedFailures: embeds.embedFailures,
-        style: style ?? {
-          dark: vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.Dark
-            || vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.HighContrast,
-          vars: {},
-          reading: {},
-        },
+        style: fixedStyle(style, callouts),
         snippets,
         breaks: source.readingBreaks(),
         ...(fragments !== undefined ? { fragments } : {}),
@@ -1709,7 +1714,15 @@ export function createPdfExportModal(
         }
         if ((mode === 'batch' || mode === 'merge') && !batchJob.isRunning && !mergeJob.isRunning
           && batchItems.some((i) => i.id === message.itemId)) {
-          if (mode === 'batch') previewBatchItemId = message.itemId
+          if (mode === 'batch') {
+            previewBatchItemId = message.itemId
+            // 切条目时页面立即释放旧 Blob。宿主同步丢弃异目标缓存，否则
+            // 快速 A → B → A 时会把已撤下的 A 当作就绪，跳过最后一轮。
+            if (previewStore && !samePreviewSelection(previewStore.target)) {
+              releasePreview()
+              if (!previewBusy) previewPhase = 'idle'
+            }
+          }
           notifyState()
           selectAndPreview(message.params, message.pageBreak === true)
         }

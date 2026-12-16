@@ -30,8 +30,10 @@ const B_DOC = [
   '> 隐藏正文第一段。', // 4
   '> 隐藏正文第二行。', // 5
   '', // 6
-  '> [!info] 无符号提示', // 7
-  '> 无符号正文。', // 8
+  '> [!reviewed] 审阅',
+  '',
+  '> [!info] 无符号提示',
+  '> 无符号正文。',
 ].join('\n')
 
 /** 帧同步等待（块挂载与装饰落地） */
@@ -79,10 +81,32 @@ try {
     window.refSent().filter((m) => m.kind === 'edit.request').length)
   assert.equal(editCountAfter, editCountBefore, 'Reading 折叠翻转零源文写回')
 
+  // #867 同一别名的两个来源：两卡共享同一份默认样式，开合和各自模式不变。
+  const sources = [
+    { id: 'review', aliases: ['reviewed'], addonId: 'a', color: '#df389e', icon: 'lucide-check' },
+    { id: 'review', aliases: ['reviewed'], addonId: 'b', color: '#456789', icon: 'lucide-x' },
+  ]
+  const firstSnapshot = { version: 1, sources, selected: { review: 'a' } }
+  const visibleIcons = target => target.evaluate(() =>
+    [...document.querySelectorAll('[data-callout="reviewed"] .callout-icon')].filter(el => el.offsetWidth).map(el => ({
+      color: getComputedStyle(el).color,
+      svg: el.querySelector('svg')?.getBoundingClientRect().width > 0,
+      icon: [...el.querySelectorAll('svg path')].map(path => path.getAttribute('d')),
+    })))
+  const first = { color: 'rgb(223, 56, 158)', svg: true, icon: ['M20 6 9 17l-5-5'] }
+  const second = { color: 'rgb(69, 103, 137)', svg: true, icon: ['M18 6 6 18', 'm6 6 12 12'] }
+  await page.evaluate(snapshot => window.refCalloutSnapshot(snapshot), firstSnapshot)
+  await settle(page)
+  assert.deepEqual(await visibleIcons(page), [first, first])
+
   // ---- 三、Reading → Live：StateField 灌入同一 overrides（展开不复活收起） ----
   assert.ok(await page.evaluate(() => window.refToggleCardMode(0)), '模式按钮在场')
   await drain(page)
   await settle(page)
+  await page.evaluate(snapshot => window.refCalloutSnapshot(snapshot),
+    { version: 2, sources, selected: { review: 'b' } })
+  await settle(page)
+  assert.deepEqual(await visibleIcons(page), [second, second], '已打开的 Live 与阅读卡同步更换颜色与图标')
   let folds = await page.evaluate(() => window.refEmbedFoldField())
   assert.equal(folds.length, 1, '卡 0 Live StateField 含 Reading 期间的手动翻转')
   assert.equal(folds[0].folded, false, '手动展开随模式往返带入 Live')
@@ -149,6 +173,36 @@ try {
   assert.notEqual(probeScope, 'doc', '不得回落根文档身份（T07 评审发现的缺口）')
   assert.ok(errors.length === 0, `页面无错误：${errors.join(' | ')}`)
 
+  assert.equal(await page.evaluate(() => window.disposeRefPage()), 0, '卸载后不保留引用编辑端口')
+  assert.equal(await page.evaluate(() =>
+    [...document.head.querySelectorAll('style')].some(style => style.textContent.includes('reviewed'))),
+    false, '卸载后不保留任何一代的类型样式')
+  assert.deepEqual(errors, [])
+
+  // 已经换到 B 的编辑页与独立 PDF 页隔离；PDF 仍消费冻结的 A。
+  const pdfOutput = artifactPath(root, 'calloutRefEmbed/pdf.js')
+  await build({ entryPoints: [path.join(root, 'src/webview/pdfExportPageMain.ts')],
+    bundle: true, outfile: pdfOutput, format: 'iife', loader: { '.svg': 'file' } })
+  const pdf = await browser.newPage()
+  pdf.on('pageerror', error => errors.push(error.message))
+  await pdf.setContent('<div id="app"></div>')
+  await pdf.addStyleTag({ path: output.replace(/\.js$/, '.css') })
+  await pdf.addStyleTag({ path: pdfOutput.replace(/\.js$/, '.css') })
+  // 零特异性的片段也能覆盖组件默认值，仅在目标笔记命中。
+  await pdf.addStyleTag({ content: ':where(.vsidian-pdf-embed-expanded [data-callout="reviewed"]) { --callout-color: #456789; --callout-icon: lucide-x }' })
+  await pdf.evaluate(callouts => {
+    const a = { fsPath: '/a.md', docName: 'a.md', version: 1, text: '> [!reviewed]- A\n> Alpha\n\n![[b]]' }
+    const b = { fsPath: '/b.md', docName: 'b.md', version: 1, text: '> [!reviewed]- B\n> Beta', inner: 'b' }
+    window.__vsidianPdfExportInput = {
+      docs: [a, b], embeds: [b], embedFailures: [], mediaEmbeds: [], snippets: [], breaks: false,
+      style: { dark: false, vars: {}, reading: {}, callouts }, locale: 'zh-cn', mermaidUri: '', resBase: '',
+    }
+  }, firstSnapshot)
+  await pdf.addScriptTag({ path: pdfOutput })
+  assert.deepEqual(await visibleIcons(pdf), [first, second], 'PDF 用固定来源，嵌入仍可按用户片段覆盖')
+  const printed = await pdf.locator('.callout-content:visible').allInnerTexts()
+  assert.deepEqual(printed.map(text => text.trim()), ['Alpha', 'Beta'], '主文与嵌入中的折叠声明都不隐藏正文')
+  assert.deepEqual(errors, [])
   console.log('calloutRefEmbed: 全部断言通过')
 } finally {
   await browser.close()

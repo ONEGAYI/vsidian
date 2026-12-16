@@ -24,6 +24,16 @@ export function calloutDefaultCss(snapshot: CalloutRegistrySnapshot): string {
   }).join('\n')
 }
 
+/** 编辑页和独立导出页共用默认样式层。放在片段和主题之前，由各自的页面生命周期释放。 */
+export function mountCalloutDefaults(snapshot: CalloutRegistrySnapshot): HTMLStyleElement | undefined {
+  const css = calloutDefaultCss(snapshot)
+  if (!css) return
+  const style = document.createElement('style')
+  style.textContent = css
+  document.head.prepend(style)
+  return style
+}
+
 export class CalloutRegistry {
   private current = EMPTY_CALLOUT_REGISTRY
   private style?: HTMLStyleElement
@@ -32,16 +42,8 @@ export class CalloutRegistry {
 
   apply(snapshot: CalloutRegistrySnapshot): void {
     if (snapshot.version <= this.current.version) return
-    const css = calloutDefaultCss(snapshot)
     this.style?.remove()
-    if (css) {
-      const style = document.createElement('style')
-      style.textContent = css
-      document.head.prepend(style)
-      this.style = style
-    } else {
-      this.style = undefined
-    }
+    this.style = mountCalloutDefaults(snapshot)
     this.current = snapshot
     scheduleCalloutIconRefresh()
   }

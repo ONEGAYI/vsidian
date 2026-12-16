@@ -39,6 +39,7 @@ import { AddonRegistry, createDefaultRegistryPorts, type AddonDefinition } from 
 import { AddonRuntime, type AddonPreferenceStore } from './addonRuntime'
 import { createAddonResourceSession } from '../runtimeResourceWiring'
 import type { AddonExportConverterService } from './addonExportConverters'
+import type { CalloutRegistrySnapshot } from '../../shared/addonCallouts'
 import {
   createEditorPanelRecord,
   pushEditorPanelDirectives,
@@ -103,6 +104,8 @@ export interface VsidianAddonExports {
 
 /** 编辑器面板桥（textEditorProvider 消费；#351） */
 export interface AddonEditorBridge {
+  /** 导出准备不依赖编辑器面板在场。 */
+  calloutSnapshot(): CalloutRegistrySnapshot
   /** 期望装载组件的资源根（编辑器面板 localResourceRoots 增量；目录去重） */
   editorResourceRoots(): vscode.Uri[]
   /** 面板消息路由（addonPage.* 与 addonCommands.report）；返回是否消费（消费后 provider 不再下发会话） */
@@ -1129,6 +1132,7 @@ export function createAddonWiring(
   }
 
   const editorBridge: AddonEditorBridge = {
+    calloutSnapshot: () => runtime.callouts.snapshot(),
     editorResourceRoots: () => directiveRootsOf(runtime.desiredEditorLoads()),
     handlePanelMessage: (sessionId, webview, message, isCurrentPage) => {
       if (!isCurrentPage()) return false
