@@ -68,6 +68,7 @@ export class SuggestionController {
     if (!field || field.stage !== state.stage ||
       (field.stage === 'file' ? field.innerFrom : field.anchorFrom) !== state.context.from) return false
     this.cancelAccept(state)
+    if (!view.state.selection.eq(state.selection)) this.deps.wikilink?.cancelVerification()
     state.selection = view.state.selection
     return true
   }
@@ -411,6 +412,15 @@ export class SuggestionController {
     if (!item) return false
     if (state.pending || (state.stage === 'block' && state.provider.registration.purpose === 'wikilink' &&
       this.deps.wikilink?.hasPendingBlockAccept())) return true
+    if (state.provider.registration.purpose === 'wikilink') {
+      this.deps.wikilink?.cancelVerification()
+      // 鼠标或自绘控件明确点选时，同样只允许重查后仍高亮的那一项兑现。
+      if (index !== undefined) {
+        state.active = index
+        state.manualId = item.id
+        state.list.select(index)
+      }
+    }
     const handler = state.provider.registration.onAccept
     if (!handler) return this.perform(state, item.wikilink ? { kind: 'wikilink' }
       : { kind: 'insert', text: item.insertText, cursorOffset: item.cursorOffset }, item)
@@ -449,12 +459,16 @@ export class SuggestionController {
     if (!domain || !this.canAct(state)) return false
     this.writing = true
     try {
-      const wasHighlighted = item === state.items[state.active]
+      const selection = state.selection
       return domain.perform(state.request.signal, state.stage, key, item, state.panel.close, () => {
         if (!this.openWikilink(state.provider, 'input')) state.panel.close()
-      }, () => this.canAct(state)
-        ? wasHighlighted ? state.items[state.active] : state.items.find(candidate => candidate.id === item?.id)
-        : undefined)
+      }, verified => {
+        // 重查回包先更新列表。旧意图不得移给新高亮，也不能绕开会话的写入门控。
+        if (!this.canAct(state) || !selection.eq(state.selection)) return
+        const current = state.items[state.active]
+        if (current?.id !== verified.id || current.wikilink !== verified.wikilink) return
+        this.performWikilink(state, key, current)
+      })
     } finally {
       this.writing = false
     }

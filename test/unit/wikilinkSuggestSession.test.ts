@@ -96,6 +96,7 @@ function respondHeading(
   c: ReturnType<typeof setup>['controller'],
   sent: WebviewToHost[],
   items: WikilinkHeadingItem[],
+  targetVersion = 1,
 ) {
   const q = lastHeadingQuery(sent)
   if (!q) {
@@ -104,7 +105,7 @@ function respondHeading(
   c.handleHostMessage({
     kind: 'wikilink.heading.query.result', sessionId: q.sessionId, docUri: q.docUri,
     reqId: q.reqId, generation: q.generation, status: 'ready',
-    targetVersion: 1, items,
+    targetVersion, items,
   })
 }
 
@@ -739,7 +740,8 @@ describe('确认与光标位置（文件字段整体替换）', () => {
       locate(controller, 4)
       await typeAt(view, 4, 'x')
       deleteAt(view, 4, 5)
-      respond(controller, sent, [FANGAN])
+      // 新同名文件使原短名失效；即使是同一文件，也不能代用户接受不同的插入路径。
+      respond(controller, sent, [{ ...FANGAN, insertPath: '方案.md' }])
       expect(resultFresh()).toBe(true)
       const reqBeforeInvalidate = lastQuery(sent)!.reqId
       // 索引变更（如新增同目录同名目标）：失效到达，重查被 300ms 去抖——
@@ -753,6 +755,7 @@ describe('确认与光标位置（文件字段整体替换）', () => {
       expect(lastQuery(sent)!.reqId).toBeGreaterThan(reqBeforeInvalidate)
       // 新结果到达后可正常确认（无别名时补默认别名——既有行为）
       respond(controller, sent, [FANGAN])
+      expect(view.state.doc.toString()).toBe('[[Aa]]')
       expect(resultFresh()).toBe(true)
       press(view, 'Enter')
       expect(view.state.doc.toString()).toBe('[[../资料/方案.md|方案]]')
@@ -815,7 +818,8 @@ describe('异步列表更新按候选身份保留手动高亮', () => {
     try {
       locate(controller, 2)
       await typeAt(view, 2, '方')
-      respond(controller, sent, [FANGAN])
+      // 新同名文件使原短名失效；即使是同一文件，也不能代用户接受不同的插入路径。
+      respond(controller, sent, [{ ...FANGAN, insertPath: '方案.md' }])
       const first = lastQuery(sent)!
       controller.handleHostMessage({ kind: 'wikilink.invalidate' })
       respond(controller, sent, [TONGZHI])
@@ -824,6 +828,7 @@ describe('异步列表更新按候选身份保留手动高亮', () => {
       expect(view.state.doc.toString()).toBe('[[方]]')
       expect(lastQuery(sent)!.reqId).toBeGreaterThan(first.reqId)
       respond(controller, sent, [FANGAN])
+      expect(view.state.doc.toString()).toBe('[[方]]')
       press(view, 'Tab')
       expect(view.state.doc.toString()).toBe('[[../资料/方案.md|方案]]')
     } finally {
@@ -1064,6 +1069,101 @@ const GAISHU: WikilinkHeadingItem = {
 const headingNames = () =>
   [...document.querySelectorAll<HTMLElement>('.vsidian-wikilink-suggest-item')]
     .map((row) => row.querySelector('.vsidian-wikilink-suggest-name')?.textContent ?? '')
+
+describe('失效窗内的单次明确确认（#881 / #882）', () => {
+  it.each(['#', '^', '|', 'Enter'])('重查同一文件，按一次 %s 只应用一次且不重建面板', async key => {
+    const { controller, sent, view } = setup('[[|alias]]')
+    try {
+      await typeAt(view, 2, '方')
+      respond(controller, sent, [FANGAN])
+      const panel = document.querySelector(POPUP)
+      controller.handleHostMessage({ kind: 'wikilink.invalidate' })
+      press(view, key)
+      expect(view.state.doc.toString()).toBe('[[方|alias]]')
+      expect(queries(sent)).toHaveLength(2)
+      respond(controller, sent, [{ ...FANGAN }])
+      const suffix = key === '#' ? '#' : key === '^' ? '#^' : ''
+      expect(view.state.doc.toString()).toBe('[[../资料/方案.md' + suffix + '|alias]]')
+      expect(document.querySelector(POPUP)).toBe(suffix ? panel : null)
+      expect(headingQueries(sent)).toHaveLength(key === '#' ? 1 : 0)
+      expect(blockQueries(sent)).toHaveLength(key === '^' ? 1 : 0)
+    } finally {
+      controller.dispose()
+    }
+  })
+
+  it.each(['same', 'version', 'identity', 'renamed', 'reselected', 'moved', 'cancel', 'invalidate', 'blur'])(
+    '重名标题仅在目标、版本和当前意图都不变时兑现（%s）', async mode => {
+      const { controller, sent, view } = setup('[[方案.md#]]')
+      try {
+        await typeAt(view, 8, '预')
+        respondHeading(controller, sent, [YUSUAN, YUSUAN_DUP])
+        press(view, 'ArrowDown')
+        controller.handleHostMessage({ kind: 'wikilink.invalidate' })
+        press(view, 'Enter')
+        expect(view.state.doc.toString()).toBe('[[方案.md#预]]')
+        expect(headingQueries(sent)).toHaveLength(2)
+        if (mode === 'reselected') { press(view, 'ArrowUp'); press(view, 'ArrowDown') }
+        if (mode === 'moved') { press(view, 'ArrowLeft'); press(view, 'ArrowRight') }
+        if (mode === 'cancel') press(view, 'Escape')
+        if (mode === 'blur') view.contentDOM.blur()
+        if (mode === 'invalidate') controller.handleHostMessage({ kind: 'wikilink.invalidate' })
+        const item = mode === 'identity' ? { ...YUSUAN_DUP, id: 'other.md#5' }
+          : mode === 'renamed' ? { ...YUSUAN_DUP, heading: '预付' } : YUSUAN_DUP
+        respondHeading(controller, sent, [YUSUAN, item], mode === 'version' ? 2 : 1)
+        expect(view.state.doc.toString()).toBe(mode === 'same' ? '[[方案.md#预算|方案]]' : '[[方案.md#预]]')
+        if (mode === 'same') expect(document.querySelector('.vsidian-toast')?.textContent)
+          .toBe(zhCn['wikilinkSuggest.toast.duplicateHeading'])
+      } finally {
+        controller.dispose()
+      }
+    })
+
+  it('点击非高亮项后，等待重查时明确显示用户选项，新帧仍按该项确认', async () => {
+    const { controller, sent, view } = setup('[[]]')
+    try {
+      await typeAt(view, 2, '方')
+      respond(controller, sent, [FANGAN, TONGZHI])
+      controller.handleHostMessage({ kind: 'wikilink.invalidate' })
+      document.querySelectorAll(ITEM)[1]!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      expect(popupState().activeIndex).toBe(1)
+      expect(view.state.doc.toString()).toBe('[[方]]')
+      respond(controller, sent, [FANGAN, TONGZHI])
+      expect(view.state.doc.toString()).toBe('[[../通知.md|通知]]')
+    } finally {
+      controller.dispose()
+    }
+  })
+
+  it.each(['identity', 'mtime', 'reordered', 'reselected', 'moved', 'cancel', 'invalidate'])(
+    '文件重查不能移交旧意图（%s）', async mode => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const { controller, sent, view } = setup('[[]]')
+      try {
+        await typeAt(view, 2, '方')
+        respond(controller, sent, [FANGAN, TONGZHI])
+        controller.handleHostMessage({ kind: 'wikilink.invalidate' })
+        vi.advanceTimersByTime(300)
+        press(view, '#')
+        expect(queries(sent)).toHaveLength(2)
+        if (mode === 'reselected') { press(view, 'ArrowDown'); press(view, 'ArrowUp') }
+        if (mode === 'moved') { press(view, 'ArrowLeft'); press(view, 'ArrowRight') }
+        if (mode === 'cancel') press(view, 'Escape')
+        if (mode === 'invalidate') {
+          controller.handleHostMessage({ kind: 'wikilink.invalidate' })
+          vi.advanceTimersByTime(300)
+        }
+        respond(controller, sent, mode === 'identity' ? [{ ...FANGAN, id: 'other' }]
+          : mode === 'mtime' ? [{ ...FANGAN, mtimeMs: FANGAN.mtimeMs + 1 }]
+          : mode === 'reordered' ? [TONGZHI, FANGAN] : [FANGAN, TONGZHI])
+        expect(view.state.doc.toString()).toBe('[[方]]')
+        expect(headingQueries(sent)).toHaveLength(0)
+      } finally {
+        controller.dispose()
+        vi.useRealTimers()
+      }
+    })
+})
 
 describe('标题阶段会话：候选、键盘与确认（#379 T04）', () => {
   it('# 转阶段后真实候选：空查询列出全部不高亮，方向键可选，Enter 确认默认别名', async () => {

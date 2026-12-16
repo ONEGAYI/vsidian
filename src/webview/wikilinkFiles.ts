@@ -27,6 +27,7 @@ interface FileRequest {
   timer?: ReturnType<typeof setTimeout>
   pending?: { id: number; offset: number; sentAt: number }
   stale: boolean
+  afterCheck?: () => void
   page?: {
     raw: WikilinkCandidateItem[]
     catalogGen: number
@@ -121,6 +122,8 @@ export class WikilinkFiles {
       return
     }
     req.stale = false
+    const afterCheck = req.afterCheck
+    req.afterCheck = undefined
     req.entries.clear()
     this.remaining = 0
     if (message.status === 'unavailable') {
@@ -148,6 +151,8 @@ export class WikilinkFiles {
       return item
     })
     req.emit(items, message.updating ? 'partial' : 'ready')
+    // 先由所选实现重绘，再由会话比对实际高亮和新凭据。
+    if (this.valid(req) && !req.stale && req.pending?.id === message.reqId) afterCheck?.()
   }
 
   /** 失效到达即撤销当前 reqId，旧帧不能在去抖窗口内恢复可提交状态。 */
@@ -156,6 +161,7 @@ export class WikilinkFiles {
     if (!req || !this.valid(req)) return
     req.stale = true
     req.pending = undefined
+    req.afterCheck = undefined
     clearTimeout(req.timer)
     req.timer = setTimeout(() => this.send(req), 300)
   }
@@ -182,16 +188,28 @@ export class WikilinkFiles {
     return entry && entry.item.wikilink === item.wikilink ? entry.raw : undefined
   }
 
-  /** 仅明确确认或字段末转阶段时读取平台保留的目标；过期请求不排队自动接受。 */
-  resolve(signal: AbortSignal, field: WikilinkTargetField, item: AddonSuggestionItem): WikilinkCandidateItem | undefined {
+  cancelIntent(): void {
+    if (this.request) this.request.afterCheck = undefined
+  }
+
+  /** 旧帧只能描述用户选中的目标；新帧必须重新签发完全相同的写入计划。 */
+  resolve(signal: AbortSignal, field: WikilinkTargetField, item: AddonSuggestionItem,
+    onVerified?: (candidate: AddonSuggestionItem) => void): WikilinkCandidateItem | undefined {
     const req = this.request
     if (!req || req.signal !== signal || !this.valid(req) || field.stage !== 'file' ||
       req.field.innerFrom !== field.innerFrom || req.field.fileTo !== field.fileTo ||
       req.field.embed !== field.embed || req.field.closeFrom !== field.closeFrom) return
-    if (req.stale) {
-      if (req.timer !== undefined) this.send(req)
-      return
+    const previous = this.original(item)
+    if (!req.stale) return previous
+    if (previous && onVerified) {
+      req.afterCheck = () => {
+        const next = req.entries.get(item.id)
+        if (!next || next.raw.id !== previous.id || next.raw.mtimeMs !== previous.mtimeMs ||
+            next.raw.insertPath !== previous.insertPath || next.raw.alias !== previous.alias) return
+        onVerified(next.item)
+      }
     }
-    return this.original(item)
+    if (req.timer !== undefined) this.send(req)
+    return undefined
   }
 }

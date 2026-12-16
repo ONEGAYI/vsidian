@@ -258,11 +258,14 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
       await post({ kind: 'view.locate', offset: source.indexOf('|') })
       await post({ kind: 'ui.command', op: 'suggestionsInvoke' })
       await waitList(source, 'badgelinktarget.md')
+      // CI 49732000186：已绘制候选后到达全库失效；第一次 # 必须在核验后完成转阶段。
+      await post({ kind: 'wikilink.invalidate' })
       await key('#')
       const heading = '[[badgelinktarget.md#|alias]]'
       await waitList(heading)
       await key('down')
       await waitList(heading, 'Badge heading')
+      await post({ kind: 'wikilink.invalidate' })
       await key('enter')
       await poll('确认标题保留手写别名', () =>
         doc.getText() === '[[badgelinktarget.md#Badge heading|alias]]' ? true : undefined)

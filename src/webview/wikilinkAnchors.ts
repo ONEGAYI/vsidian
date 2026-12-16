@@ -11,7 +11,7 @@ import type { WikilinkQueryDeps } from './wikilinkFiles'
 
 type AnchorResult = Extract<HostToWebview, { kind: 'wikilink.heading.query.result' | 'wikilink.block.query.result' }>
 type AnchorEntry =
-  | { stage: 'heading'; original: WikilinkHeadingItem }
+  | { stage: 'heading'; original: WikilinkHeadingItem; version?: number }
   | { stage: 'block'; original: WikilinkBlockItem; version: number; generation: number }
 
 export interface AnchorFrame {
@@ -81,7 +81,7 @@ export class WikilinkAnchors {
             subtitle: t('wikilinkSuggest.heading.meta', { level, line }),
             wikilink: Object.freeze({ stage: 'heading', line, level, duplicate }),
           })
-          req.entries.set(candidate.id, { candidate, entry: { stage, original } })
+          req.entries.set(candidate.id, { candidate, entry: { stage, original, version: result.targetVersion } })
           return candidate
         })
         return transform ? transform(items) : items
@@ -129,9 +129,9 @@ export class WikilinkAnchors {
   invalidate(): void {
     const req = this.request
     if (!req || !this.valid(req)) return
-    // 全库广播包含来源自身的编辑。此时块仅可用于重新比对，不能拿旧凭据执行写入。
-    req.rechecking = req.field.stage === 'block'
-    if (!req.rechecking) req.entries.clear()
+    // 全库广播也可能来自来源笔记。旧帧只供重查比对，不能直接确认或跨两次失效兑现。
+    req.rechecking = true
+    req.afterCheck = undefined
     req.reqId = undefined
     clearTimeout(req.timer)
     req.timer = setTimeout(() => this.send(req), 300)
@@ -165,7 +165,7 @@ export class WikilinkAnchors {
       this.status = 'ready'
     }
     req.receive(message)
-    if (this.valid(req)) afterCheck?.()
+    if (this.valid(req) && req.reqId === message.reqId) afterCheck?.()
   }
 
   frame(stage: AnchorFrame['stage'], items: readonly AddonSuggestionItem[]): AnchorFrame {
@@ -184,15 +184,17 @@ export class WikilinkAnchors {
     if (issued && item.wikilink === issued.candidate.wikilink) {
       const previous = issued.entry
       if (!req.rechecking) return previous
-      if (previous.stage === 'block') {
-        req.afterCheck = () => {
-          const next = req.entries.get(item.id)
-          const fresh = next?.entry
-          if (!next || fresh?.stage !== 'block' || fresh.version !== previous.version ||
-            fresh.original.id !== previous.original.id || fresh.original.blockId !== previous.original.blockId ||
+      req.afterCheck = () => {
+        const next = req.entries.get(item.id)
+        const fresh = next?.entry
+        if (!next || !fresh || previous.version === undefined || fresh.version !== previous.version ||
+            fresh.original.id !== previous.original.id || fresh.original.alias !== previous.original.alias) return
+        if (previous.stage === 'heading') {
+          if (fresh.stage !== 'heading' || fresh.original.heading !== previous.original.heading ||
+              fresh.original.level !== previous.original.level || fresh.original.duplicate !== previous.original.duplicate) return
+        } else if (fresh.stage !== 'block' || fresh.original.blockId !== previous.original.blockId ||
             fresh.original.snippet !== previous.original.snippet || fresh.original.lineCount !== previous.original.lineCount) return
-          onVerified(next.candidate)
-        }
+        onVerified(next.candidate)
       }
     }
     if (req.timer !== undefined) this.send(req)
