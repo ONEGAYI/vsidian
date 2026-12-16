@@ -235,6 +235,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **联想控件与语法触发组合重锚**（S06 / #873、S03 / #869，2026-12-16）：两侧原锚均已从 Git 对象复验。组合树相对 `5a64c69d` 只新增 `controls`、`preview` 和两处 `filter` 的可选签名；相对 `b52c6402` 只报告 S03 的触发声明、上下文及已说明的四处语义扩展（`.scratch/merge26/s06-stage2-pre.json`、`.scratch/merge26/s06-stage3-pre.json`）。从合并提交 `25ff5c84f9d503b01f1c2fb70cec742bfe0793c8` 独立发射 bootstrap 基线，保留无控件的原有列表。51 个条目、30 个签名模块和 11 条历史记录复验一致，11 项兼容检查通过。API 1.10.0 和门禁不变。
 
+**双链文件联想 W01 分支重锚**（#874，2026-12-16）：原锚 `990eac31` 复验通过。对比报告 `out/test/w01/preanchor.json` 只标记四处声明文本变化：`AddonSuggestionItem` 和 `AddonSuggestionQuery` 新增可选的 `wikilink`，`AddonSuggestionAction` 允许委托明确确认，`AddonSuggestionRegistration` 补充默认确认的注释。由 `1e5725cce17d04a8e69f64a2bf3e26309890546e` 发射 bootstrap 基线，纳入 `wikilink-files` 身份与作用域约束，保留 API 1.10.0、11 条历史台账与检查器。51 条目、30 个声明模块复验及 11 项兼容检查通过；原单参数样例和新 SDK 重排样例均经浏览器验证。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：

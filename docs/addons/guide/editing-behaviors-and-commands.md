@@ -112,6 +112,30 @@ controls: {
 
 在搜索框里，Tab 切换控件，上下键移动高亮，Enter 确认。输入法定稿前不查询中间文字。Esc 先收起已展开的预览，再退出联想，丢弃独立搜索词并回到原编辑位置。见[符号选择样例](../../../test/examples/input-behavior/src/symbolPicker.ts)与[控件参考](../api-reference.md#suggestions-controls)。
 
+### 重排双链文件候选
+
+如果只是想把常用目录提前，不要自己拼接链接。在实际选用的双链实现中，直接返回 `files` 的结果：
+
+```ts
+sdk.suggestions?.register({
+  id: 'notesFirst', purpose: 'wikilink', trigger: '[[',
+  name: { en: 'Notes first', 'zh-cn': '笔记目录优先' },
+  query(_, { wikilink }) {
+    if (wikilink?.stage !== 'file') return []
+    const priority = (path: string) => Number(path.startsWith('Notes/'))
+    return wikilink.files(items =>
+      [...items].sort((a, b) => priority(b.wikilink.path) - priority(a.wikilink.path)))
+  },
+  onAccept() { return { kind: 'wikilink' } },
+})
+```
+
+`files` 在当前来源笔记所属根内查询。空查询不预选；向下到末项可继续加载。变换对每次刷新后的整份列表生效。可以改 `label` 和 `subtitle`，保留每项的 `id` 和原 `wikilink` 对象。默认确认也会委托平台，不能用修改后的 `insertText` 指定目标。例如在 `![[a¦old#章节|手写]]` 确认文件后，整段 `aold` 被替换，锚点和显示文字原样保留。
+
+仅注册不会接管双链。显示文字内、代码中、围栏未闭合或请求已过期时不能通过此入口查询或确认文件。见[消费样例](../../../test/fixtures/addon-v02/addon/emojiEditor.ts)与[双链文件参考](../api-reference.md#wikilink-files)。
+
+**English**: In the selected wikilink provider, return `request.wikilink.files(transform)` to reuse the editor’s file search. Keep the original item ID and `wikilink` object when reordering. The default acceptance, or `{ kind: 'wikilink' }` in `onAccept`, applies the editor’s path and alias rules to the current source note. Expired items cannot be accepted.
+
 ## 输入行为链
 
 ### 触发面与优先序

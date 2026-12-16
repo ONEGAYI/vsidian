@@ -10,6 +10,7 @@ import { type AddonSuggestionRegistry, snapshotSuggestionItems, type SuggestionP
 import { allowsSuggestion, enteredSuggestion, matchSuggestion, suggestionSnapshot, type SuggestionSource } from './suggestionTrigger'
 import { SuggestionList } from './suggestionList'
 import type { ControlActions } from './suggestionControls'
+import type { WikilinkSuggestController } from './wikilinkSuggest'
 import type { SuggestionPanel, SuggestionSession } from './suggestionSession'
 
 interface SuggestionState {
@@ -31,6 +32,7 @@ interface SuggestionState {
 interface SuggestionDeps {
   source(): SuggestionSource | null
   onEditFailed(): void
+  wikilink?(): WikilinkSuggestController | null
 }
 
 /** 只处理本实例的联想。打开和最终确认均从同一实例读取上下文，不从当前全局焦点猜目标。 */
@@ -70,6 +72,8 @@ export class SuggestionController {
     if (cause && source) {
       let snapshot: AddonSuggestionTriggerContext | undefined
       for (const provider of this.registry.providers()) {
+        // 声明能替代双链不等于已获用户选择，普通前缀命中不能自行接管。
+        if (provider.registration.purpose === 'wikilink') continue
         if (cause === 'direct' && provider.key !== directKey) continue
         const spec = provider.registration
         if (!allowsSuggestion(spec, cause) || !spec.allowSelection && !view.state.selection.main.empty) continue
@@ -117,6 +121,21 @@ export class SuggestionController {
     }
   }
 
+  /** 仅由用途仲裁传入已选的实现；以本实例的实际双链字段重算查询和替换范围。 */
+  openWikilink(provider: SuggestionProvider, cause: AddonSuggestionCause = 'invoke'): boolean {
+    const view = this.sessions.view
+    const source = view && this.source(view)
+    if (!view || !source || provider.signal.aborted || provider.registration.purpose !== 'wikilink') return false
+    const field = this.deps.wikilink?.()?.fileField()
+    if (!field) return false
+    const snapshot = suggestionSnapshot(view.state, source, cause)
+    this.query(provider, {
+      ...snapshot, from: field.innerFrom, to: field.fileTo,
+      query: view.state.sliceDoc(field.innerFrom, snapshot.head),
+    }, field.stage)
+    return this.current?.provider === provider
+  }
+
   /** 同一面板可多次重查/转阶段；每次都换代，且只复用同字段同查询的手动高亮。 */
   private query(provider: SuggestionProvider, context: AddonSuggestionContext, stage?: string, selectedFilter?: string): void {
     const view = this.sessions.view
@@ -156,7 +175,10 @@ export class SuggestionController {
       }
     }
     try {
-      const result = provider.registration.query({ ...context }, { signal: state.request.signal, stage: nextStage, filter, publish })
+      const request = { signal: state.request.signal, stage: nextStage, filter, publish }
+      const wikilink = provider.registration.purpose === 'wikilink' && nextStage === 'file'
+        ? this.deps.wikilink?.()?.bindQuery(request, error => this.fault(state, error)) : undefined
+      const result = provider.registration.query({ ...context }, { ...request, wikilink })
       if ('then' in result) {
         if (!published) publish({ status: 'loading' })
         void result.then(publish, error => this.fault(state, error))
@@ -234,6 +256,8 @@ export class SuggestionController {
     this.cancelAccept(state)
     const delta = key === 'ArrowDown' ? 1 : -1
     const last = state.items.length - 1
+    if (delta > 0 && state.active === last && state.items[last].wikilink &&
+      this.deps.wikilink?.()?.files.more(state.request.signal)) return true
     state.active = state.active < 0 && delta < 0 ? last : Math.max(0, Math.min(last, state.active + delta))
     state.manualId = state.items[state.active].id
     state.list.select(state.active)
@@ -247,13 +271,14 @@ export class SuggestionController {
     if (!item) return false
     if (state.pending) return true
     const handler = state.provider.registration.onAccept
-    if (!handler) return this.perform(state, { kind: 'insert', text: item.insertText, cursorOffset: item.cursorOffset })
+    if (!handler) return this.perform(state, item.wikilink ? { kind: 'wikilink' }
+      : { kind: 'insert', text: item.insertText, cursorOffset: item.cursorOffset }, item)
     const intent = new AbortController()
     state.pending = intent
     const accept = (action: AddonSuggestionAction) => {
       if (state.pending !== intent || !this.valid(state)) return false
       this.cancelAccept(state)
-      return this.perform(state, action)
+      return this.perform(state, action, item)
     }
     try {
       const action = handler({ key, item: { ...item }, stage: state.stage, filter: state.filter,
@@ -270,10 +295,13 @@ export class SuggestionController {
   }
 
   /** 所有明确动作共用该入口，不模拟输入，也不把命令转给别的实例。 */
-  private perform(state: SuggestionState, action: AddonSuggestionAction): boolean {
+  private perform(state: SuggestionState, action: AddonSuggestionAction, accepted?: AddonSuggestionItem): boolean {
     if (!this.valid(state)) return false
     const { provider, context, panel } = state
     switch (action.kind) {
+      case 'wikilink':
+        if (!accepted || provider.registration.purpose !== 'wikilink') return false
+        return this.deps.wikilink?.()?.confirmFile(state.request.signal, accepted, panel.close) ?? false
       case 'close':
         panel.close()
         return true

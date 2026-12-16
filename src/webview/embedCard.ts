@@ -1694,7 +1694,14 @@ export class EmbedCardManager {
         continue
       }
       const newKey = `${start}::${entry.inner}`
-      if (newKey === entry.key || this.entries.has(newKey) || pendingKeys.has(newKey)) {
+      // 键只含起点和原 inner。确认文件或撤销仅改变终点时也要迁移区间，
+      // 否则缓存卡片仍握着旧终点，下一次短文档上的 mapPos 会越界。
+      if (newKey === entry.key) {
+        entry.sourceEnd = end
+        entry.content.source.range = { start, end }
+        continue
+      }
+      if (this.entries.has(newKey) || pendingKeys.has(newKey)) {
         continue // 防御：撞键（理论不可达）放弃迁移，保持现状语义
       }
       pendingKeys.add(newKey)
@@ -1768,7 +1775,14 @@ export class EmbedCardManager {
         continue
       }
       const newKey = `${parentHostId}/${start}::${entry.inner}`
-      if (newKey === entry.key || this.entries.has(newKey) || pendingKeys.has(newKey)) {
+      // 键只含起点和原 inner。确认文件或撤销仅改变终点时也要迁移区间，
+      // 否则缓存卡片仍握着旧终点，下一次短文档上的 mapPos 会越界。
+      if (newKey === entry.key) {
+        entry.sourceEnd = end
+        entry.content.source.range = { start, end }
+        continue
+      }
+      if (this.entries.has(newKey) || pendingKeys.has(newKey)) {
         continue // 防御：撞键放弃迁移，保持现状语义
       }
       pendingKeys.add(newKey)

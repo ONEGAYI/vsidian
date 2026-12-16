@@ -47,7 +47,7 @@ import {
   type WikilinkHeadingPlanItem,
   type WikilinkPhaseKey,
   type WikilinkPlanItem,
-  type WikilinkTargetStage,
+  type WikilinkTargetField as SuggestOrigin,
 } from '../shared/wikilinkField'
 import type {
   HostToWebview,
@@ -56,7 +56,8 @@ import type {
   WikilinkCandidateItem,
   WikilinkHeadingItem,
 } from '../shared/protocol'
-import { WIKILINK_QUERY_LIMIT } from '../shared/protocol'
+import type { AddonSuggestionQuery, AddonSuggestionItem } from '../shared/addonSuggestions'
+import { WikilinkFiles, type FileFrame } from './wikilinkFiles'
 import { t } from '../shared/i18n'
 import { inCodeContext } from './symbolAutocomplete'
 import { tableRegionField } from './tableRegionSelection'
@@ -89,6 +90,7 @@ export interface WikilinkSuggestDeps {
   getSession(): { sessionId: string; docUri: string } | null
   isLiveActive(): boolean
   isSuspended(): boolean
+  isComposing?(): boolean
   /** 外部同步事务判定（externalSync 注解的实例侧投影）：外部正文变更
    *  不自动重开候选（用户以外的正文变更，规格输入矩阵） */
   isExternal(tr: Transaction): boolean
@@ -106,28 +108,10 @@ export interface WikilinkSuggestDeps {
   scheduleFlush?(): void
 }
 
-/** 识别快照（字段边界为文档绝对偏移；T03 起阶段化——文件/标题/块） */
-interface SuggestOrigin {
-  stage: WikilinkTargetStage
-  embed: boolean
-  openFrom: number
-  /** 围栏内部起点（= 文件字段起点） */
-  innerFrom: number
-  /** 文件字段终点（首个 #/| 前；无则 ] 前） */
-  fileTo: number
-  closeFrom: number
-  hashAt: number
-  /** 锚点字段区间（hashAt < 0 时 -1） */
-  anchorFrom: number
-  anchorTo: number
-  pipeAt: number
-  /** 分隔符字符数（#381 T06 表格格内为 2——`\|` 转义序列） */
-  pipeWidth: 1 | 2
-}
-
 /** 同一浮层内可多次重查或转阶段；字段和出站身份只归双链控制器。 */
 interface WikilinkSession {
   panel: SuggestionPanel
+  fileRequest?: AbortController
   origin: SuggestOrigin
   query: string
   generation: number
@@ -136,18 +120,7 @@ interface WikilinkSession {
 
 /** 最近一次接受的查询结果（真实状态面；阶段化——文件/标题/块） */
 type SuggestResult =
-  | {
-      stage: 'file'
-      status: 'ready' | 'noWorkspace' | 'notReady'
-      updating: boolean
-      items: WikilinkCandidateItem[]
-      total: number
-      /** 结果携带的清单代次（#377 T02；跨代次的追加页不拼接——重取首页） */
-      catalogGen: number
-      /** 最近一页是否为满页（F6：items 数 === 页大小；不满页 = 排名穷尽，
-       *  触底续页与 remaining 提示以此为终态判据，不信 total 虚高） */
-      pageFull: boolean
-    }
+  | FileFrame
   | {
       stage: 'heading'
       /** #556 T3 增补 targetAmbiguous（同名不唯一，提示补路径）与
@@ -196,15 +169,10 @@ export class WikilinkSuggestController {
   /** 出站请求序号（实例内单调；应答配对键） */
   private reqSeq = 0
   private lastReqId = -1
-  /** 最近一次出站请求的分页起点（#377 T02；>0 时应答按追加页处理） */
-  private lastReqOffset = 0
-  /** 追加请求在途（moveActive 触底触发一次，应答前不重复发） */
-  private morePending = false
+  readonly files: WikilinkFiles
+  private composingChange = false
   /** 失效信号去抖定时器（#377 T02 wikilink.invalidate） */
   private invalidateTimer: ReturnType<typeof setTimeout> | undefined
-  /** 评审 F7：失效已到达、去抖重查未完成——当前 result 为过期枚举，
-   *  确认入口不得提交（短名候选可能已被新文件抢占）；新结果回包复位 */
-  private resultStale = false
   private result: SuggestResult | null = null
   /** 键盘高亮行（null = 无高亮；空查询初始即 null） */
   private activeIndex: number | null = null
@@ -218,6 +186,11 @@ export class WikilinkSuggestController {
 
   constructor(deps: WikilinkSuggestDeps) {
     this.deps = deps
+    this.files = new WikilinkFiles({
+      current: () => deps.isLiveActive() && !deps.isSuspended() ? deps.getSession() : null,
+      nextId: () => ++this.reqSeq,
+      send: message => deps.send(message),
+    })
   }
 
   private get view(): EditorView | null {
@@ -249,7 +222,7 @@ export class WikilinkSuggestController {
       if (this.view !== view || !this.deps.isLiveActive() || Date.now() >= deadline) return
       const popup = this.session?.panel.element
       const activeName = popup?.querySelector(`.${classes.itemActive} .${classes.name}`)?.textContent
-      if (activeName === name && this.result?.stage === 'file' && !this.resultStale) {
+      if (activeName === name && this.result?.stage === 'file' && this.files.fresh) {
         view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
         return
       }
@@ -258,17 +231,10 @@ export class WikilinkSuggestController {
     pressWhenFresh()
   }
 
-  /** 查询结果入站（根路由）：reqId + generation + 会话三重守卫，任一
-   *  不符即迟到响应，拒收不改状态。#377 T02 起区分首页/追加页：追加页
-   *  （请求 offset>0）拼接条目并保留手动高亮；清单代次与当前结果不一致
-   *  的追加页不拼接——按新代次重取首页（不复活旧清单条目） */
-
-  /** 结果回包五重守卫（#386 收敛：reqId／代次／会话身份／挂起与活跃／
-   *  阶段）——file/heading/block 三个回包入口共用；不符即迟到或错位
-   *  响应，拒收不改状态 */
+  /** 仍由原路径处理的锚点阶段共用会话与请求守卫。 */
   private resultAdmissible(
     message: { reqId: number; generation: number; sessionId: string; docUri: string },
-    stage: 'file' | 'heading' | 'block',
+    stage: 'heading' | 'block',
   ): boolean {
     if (!this.session || this.lastReqId < 0 || message.reqId !== this.lastReqId) {
       return false
@@ -287,71 +253,7 @@ export class WikilinkSuggestController {
   }
 
   handleResult(message: Extract<HostToWebview, { kind: 'wikilink.query.result' }>): void {
-    if (!this.resultAdmissible(message, 'file')) {
-      return // 守卫不符即迟到/错位响应（五重守卫见 resultAdmissible）
-    }
-    this.resultStale = false // 新枚举到达：失效窗关闭（评审 F7）
-    this.lastFileQueryCostMs = Date.now() - this.fileQuerySentAt
-    // 同一查询的更新帧（此前已有该代次结果）：手动高亮按候选身份保留
-    const sameQueryUpdate = this.result !== null
-    const prevActiveId = this.activeId
-    if (message.status === 'unavailable') {
-      this.result = {
-        stage: 'file',
-        status: message.reason === 'not-ready' ? 'notReady' : 'noWorkspace',
-        updating: false, items: [], total: 0, catalogGen: 0, pageFull: false,
-      }
-      this.morePending = false
-    } else {
-      const pageItems = message.items ?? []
-      const pageGen = message.catalogGen ?? 0
-      // F6：满页判定（items 数 === 页大小）——不满页即排名穷尽（宿主侧
-      // 病态补位后的终态信号）；updating 部分数据不判穷尽（构建完成后经
-      // invalidate 整页刷新）
-      const pageFull = !message.updating && pageItems.length >= WIKILINK_QUERY_LIMIT
-      const prev = this.result
-      if (this.lastReqOffset > 0 && prev !== null && prev.stage === 'file' && prev.status === 'ready') {
-        if (prev.catalogGen !== pageGen) {
-          // 清单代次已变：追加页序位失效，重取首页（同查询同代次）；
-          // session 此处非空（resultAdmissible 已守卫），局部收紧类型
-          const session = this.session
-          if (session !== null) {
-            this.sendQuery(session.query, session.generation, 0)
-          }
-          return
-        }
-        // F6：追加页按候选 id 去重兜底（宿主滑动补位后不应重复；防御性
-        // 挡住跨页身份复现造成的重复行）
-        const seen = new Set(prev.items.map((item) => item.id))
-        const fresh = pageItems.filter((item) => !seen.has(item.id))
-        this.result = {
-          stage: 'file',
-          status: 'ready',
-          updating: message.updating === true,
-          items: prev.items.concat(fresh),
-          total: message.total ?? prev.total,
-          catalogGen: pageGen,
-          pageFull,
-        }
-        this.morePending = false
-        this.render()
-        return
-      }
-      this.result = {
-        stage: 'file',
-        status: 'ready',
-        updating: message.updating === true,
-        items: pageItems,
-        total: message.total ?? 0,
-        catalogGen: pageGen,
-        pageFull,
-      }
-      this.morePending = false
-    }
-    // 高亮规则：更新帧按身份找位（身份消失时空查询回无高亮、非空查询取
-    // 首项）；新查询首帧执行初始规则（空查询无高亮、非空高亮首项）
-    this.applyHighlightRule(sameQueryUpdate, prevActiveId)
-    this.render()
+    this.files.handleResult(message)
   }
 
   /**
@@ -365,7 +267,6 @@ export class WikilinkSuggestController {
     if (!this.resultAdmissible(message, 'heading')) {
       return // 守卫不符即迟到/错位响应（五重守卫见 resultAdmissible）
     }
-    this.resultStale = false // 新枚举到达：失效窗关闭（评审 F7）
     const sameQueryUpdate = this.result !== null
     const prevActiveId = this.activeId
     if (message.status === 'unavailable') {
@@ -396,7 +297,6 @@ export class WikilinkSuggestController {
     if (!this.resultAdmissible(message, 'block')) {
       return // 守卫不符即迟到/错位响应（五重守卫见 resultAdmissible）
     }
-    this.resultStale = false // 新枚举到达：失效窗关闭（评审 F7）
     const sameQueryUpdate = this.result !== null
     const prevActiveId = this.activeId
     if (message.status === 'unavailable') {
@@ -541,13 +441,11 @@ export class WikilinkSuggestController {
    * 每 300ms 至多一次。
    */
   handleInvalidate(): void {
+    this.files.invalidate()
     const session = this.session
-    if (!session || this.deps.isSuspended() || !this.deps.isLiveActive()) {
+    if (!session || session.origin.stage === 'file' || this.deps.isSuspended() || !this.deps.isLiveActive()) {
       return
     }
-    // 评审 F7：失效即时生效——去抖窗内旧候选不得被确认提交（确认入口
-    // 拦截并触发立即重查），新结果回包才复位新鲜度
-    this.resultStale = true
     if (this.invalidateTimer !== undefined) {
       clearTimeout(this.invalidateTimer)
     }
@@ -561,29 +459,6 @@ export class WikilinkSuggestController {
     }, 300)
   }
 
-  /** 失效重查立即执行（评审 F7 确认拦截时用——吞掉本次按键的同时把
-   *  新枚举拉起来，用户下一次按键即有新鲜候选） */
-  private requeryNow(): void {
-    if (this.invalidateTimer === undefined) {
-      return
-    }
-    clearTimeout(this.invalidateTimer)
-    this.invalidateTimer = undefined
-    const session = this.session
-    if (!session || this.deps.isSuspended() || !this.deps.isLiveActive()) {
-      return
-    }
-    this.morePending = false
-    const curStage = session.origin.stage
-    if (curStage === 'file') {
-      this.sendQuery(session.query, session.generation, 0)
-    } else if (curStage === 'heading') {
-      this.sendHeadingQuery(session.query, session.target, session.generation)
-    } else {
-      this.sendBlockQuery(session.query, session.target, session.generation)
-    }
-  }
-
   private close(): void {
     this.session?.panel.close()
   }
@@ -593,22 +468,17 @@ export class WikilinkSuggestController {
     if (this.session) fileResultFreshByPopup.delete(this.session.panel.element)
     // 在途接受作废：宿主守卫撤回已补写标记（V01 场景 6 收尾语义）
     this.cancelPendingBlockAccept('closed')
+    this.session?.fileRequest?.abort()
     this.session = null
     this.result = null
     this.activeIndex = null
     this.activeId = null
     this.lastReqId = -1
-    this.lastReqOffset = 0
-    this.morePending = false
     if (this.invalidateTimer !== undefined) {
       clearTimeout(this.invalidateTimer)
       this.invalidateTimer = undefined
     }
-    if (this.fileQueryTimer !== undefined) {
-      clearTimeout(this.fileQueryTimer)
-      this.fileQueryTimer = undefined
-    }
-    this.pendingFileQuery = undefined
+
   }
 
   hasPendingBlockAccept(): boolean {
@@ -625,14 +495,25 @@ export class WikilinkSuggestController {
       for (const tr of update.transactions) {
         if (this.deps.isExternal(tr)) {
           // 用户以外的正文变更：候选关闭，不自动重开（规格输入矩阵）
+          this.composingChange = false
           this.close()
           return
         }
       }
-      this.afterUserChange(update)
+      if (this.deps.isComposing?.()) {
+        // 保留面板，不查询中间文字；旧回包亦不得更新它。定稿后复核真实字段。
+        this.composingChange = true
+        this.session?.fileRequest?.abort()
+        this.cancelPendingBlockAccept('session-rebuilt')
+        this.lastReqId = -1
+        if (this.session && !this.caretInRecognizedTarget(update.state)) this.close()
+        return
+      }
+      this.composingChange = false
+      this.openAtCaret()
       return
     }
-    if (this.session && update.selectionSet) {
+    if (this.session && update.selectionSet && !this.deps.isComposing?.()) {
       // 纯光标移动不发起新查询；移出当前阶段的目标字段关闭候选
       const head = update.state.selection.main.head
       if (!this.caretInField(head)) {
@@ -641,47 +522,48 @@ export class WikilinkSuggestController {
     }
   }
 
-  private afterUserChange(update: ViewUpdate): void {
-    if (!this.editableNow(update)) {
+  private caretInRecognizedTarget(state: EditorState): boolean {
+    return !!this.recognizeAt(state, state.selection.main.head)
+  }
+
+  finishComposition(committed: boolean): void {
+    if (!this.composingChange) return
+    this.composingChange = false
+    if (committed && this.view?.hasFocus) this.openAtCaret()
+    else this.close()
+  }
+
+  /** 自动触发与显式重开共用局部识别，不对双链显示文字、代码或残缺围栏开面板。 */
+  openAtCaret(): boolean {
+    const view = this.view
+    if (!view || !this.editableNow(view.state) || this.deps.isComposing?.()) {
       this.close()
-      return
+      return false
     }
-    const selection = update.state.selection
+    const { state } = view
+    const selection = state.selection
     if (selection.ranges.length !== 1 || !selection.main.empty) {
-      // 多 range／非空选区不接管（既有输入契约，不扩大）
       this.close()
-      return
+      return false
     }
     const head = selection.main.head
-    const origin = this.recognizeAt(update.state, head)
+    const origin = this.recognizeAt(state, head)
     if (!origin) {
       this.close()
-      return
+      return false
     }
-    const line = update.state.doc.lineAt(head)
-    let query: string
-    /** 标题/块阶段的文件目标原文（#379 T04/#380 T05；宿主按来源相对语义解析） */
-    let target = ''
-    if (origin.stage === 'file') {
-      query = line.text.slice(origin.innerFrom - line.from, head - line.from)
-    } else if (origin.stage === 'heading') {
-      query = line.text.slice(origin.anchorFrom - line.from, head - line.from)
-      target = line.text.slice(origin.innerFrom - line.from, origin.fileTo - line.from)
-    } else {
-      // 块阶段（#380 T05）：^ 后前缀按显示片段与已有 id 搜索
-      query = line.text.slice(origin.anchorFrom - line.from, head - line.from)
-      target = line.text.slice(origin.innerFrom - line.from, origin.fileTo - line.from)
-    }
+    const query = state.sliceDoc(origin.stage === 'file' ? origin.innerFrom : origin.anchorFrom, head)
+    const target = origin.stage === 'file' ? '' : state.sliceDoc(origin.innerFrom, origin.fileTo)
     const prev = this.session
-    if (prev && sameOrigin(prev.origin, origin) && prev.query === query && prev.target === target) {
-      return // 同字段同阶段同查询：不重复出站/重建（纯定位等价变更）
-    }
+    if (prev && !prev.fileRequest?.signal.aborted && sameOrigin(prev.origin, origin) &&
+      prev.query === query && prev.target === target) return true
     // 会话重建（查询/字段身份变化）：在途的无 ID 块接受作废——宿主守卫
     // 撤回已补写标记（用户已改变意图，旧结果不落正文）
     this.cancelPendingBlockAccept('session-rebuilt')
     const generation = prev ? prev.generation + 1 : 1
     const panel = prev?.panel ?? this.openPanel()
-    if (!panel) return
+    if (!panel) return false
+    prev?.fileRequest?.abort()
     this.session = { panel, origin, query, generation, target }
     this.result = null
     this.activeIndex = null
@@ -689,13 +571,58 @@ export class WikilinkSuggestController {
     // 空目标（省略文件名）自 2026-10-14 起按当前文档出站（宿主
     // sameDocFsPath 解析——本文件锚点 `[[#标题]]` / `[[#^块ID]]` 语义）
     if (origin.stage === 'file') {
-      this.sendQuery(query, generation, 0)
+      const session = this.session
+      const request = session.fileRequest = new AbortController()
+      const bound = this.files.bind(origin, query, {
+        stage: 'file', signal: request.signal,
+        publish: result => {
+          if (session !== this.session || request.signal.aborted) return
+          const frame = 'status' in result ? result : { status: 'ready', items: result }
+          const updating = this.result !== null
+          this.result = this.files.frame('items' in frame ? frame.items : [], frame.status === 'partial')
+          this.applyHighlightRule(updating, this.activeId)
+          this.render()
+        },
+      }, error => { throw error })
+      bound?.files()
     } else if (origin.stage === 'heading') {
       this.sendHeadingQuery(query, target, generation)
     } else {
       this.sendBlockQuery(query, target, generation)
     }
     this.render()
+    return true
+  }
+
+  /** 组件入口不接受外部来源或路径。打开、出站、确认均重新读取本实例字段。 */
+  fileField(): SuggestOrigin | undefined {
+    const view = this.view
+    if (!view || !this.editableNow(view.state) || this.deps.isComposing?.() || view.compositionStarted) return
+    const { selection } = view.state
+    if (selection.ranges.length !== 1 || !selection.main.empty) return
+    const field = this.recognizeAt(view.state, selection.main.head)
+    return field?.stage === 'file' ? field : undefined
+  }
+
+  bindQuery(request: AddonSuggestionQuery, fault: (error: unknown) => void) {
+    const field = this.fileField()
+    const state = this.view?.state
+    if (!field || !state) return
+    return this.files.bind(field, state.sliceDoc(field.innerFrom, state.selection.main.head), request, fault)
+  }
+
+  /** 两个列表的唯一文件确认路径。拒绝旧凭据时也不把 Enter 落穿成换行。 */
+  confirmFile(signal: AbortSignal, item: AddonSuggestionItem, close: () => void): boolean {
+    const view = this.view
+    const field = this.fileField()
+    if (!view || !field) return false
+    const original = this.files.resolve(signal, field, item)
+    if (!original) return true
+    const plan = planWikilinkFieldEdit(field, 'confirm', view.state.selection.main.head, original)
+    if (!plan) return false
+    close()
+    this.dispatchPlan(view, plan.changes, plan.cursorTo)
+    return true
   }
 
   /** 光标处识别（叠加环境守卫：代码上下文/frontmatter 不启用）。
@@ -771,63 +698,9 @@ export class WikilinkSuggestController {
     return pos >= origin.anchorFrom && pos <= origin.anchorTo
   }
 
-  private editableNow(update: ViewUpdate): boolean {
-    // IME 组合期不在此排除：组合文本是用户输入，查询随组合更新（中文文件
-    // 名输入期间候选保持可用）；组合期的按键接管由各键命令的
-    // compositionStarted 守卫单独拒绝（候选不消费选词确认）
+  private editableNow(state: EditorState): boolean {
     return this.deps.isLiveActive() && !this.deps.isSuspended() &&
-      !update.state.readOnly &&
-      update.state.facet(EditorView.editable)
-  }
-
-  /** 慢库自适应去抖（#385 10 万档调优）：上次文件查询回包耗时（含宿主
-   *  评分）超阈值时，逐字新查询经 trailing 去抖合并——打字风暴只评最新
-   *  词（10 万档单步 ~148ms 时六步序列只评停顿处）；快库（耗时 ≤40ms）
-   *  零去抖零延迟。触底续页（offset>0）与换代/关闭不受去抖（立即或丢弃） */
-  private fileQueryTimer: ReturnType<typeof setTimeout> | undefined
-  private pendingFileQuery: { query: string; generation: number } | undefined
-  private lastFileQueryCostMs = 0
-  private fileQuerySentAt = 0
-
-  private sendQuery(query: string, generation: number, offset: number): void {
-    const debounceMs = this.lastFileQueryCostMs > 40 ? Math.min(this.lastFileQueryCostMs, 160) : 0
-    if (offset > 0 || debounceMs === 0) {
-      this.fireFileQuery(query, generation, offset)
-      return
-    }
-    this.pendingFileQuery = { query, generation }
-    if (this.fileQueryTimer !== undefined) {
-      clearTimeout(this.fileQueryTimer)
-    }
-    this.fileQueryTimer = setTimeout(() => {
-      this.fileQueryTimer = undefined
-      const pending = this.pendingFileQuery
-      this.pendingFileQuery = undefined
-      // 会话关闭或已换代（generation 过期）：丢弃不出站
-      if (pending !== undefined && this.session !== null && this.session.generation === pending.generation) {
-        this.fireFileQuery(pending.query, pending.generation, 0)
-      }
-    }, debounceMs)
-  }
-
-  private fireFileQuery(query: string, generation: number, offset: number): void {
-    const current = this.deps.getSession()
-    if (!current) {
-      return
-    }
-    const reqId = ++this.reqSeq
-    this.lastReqId = reqId
-    this.lastReqOffset = offset
-    this.fileQuerySentAt = Date.now()
-    this.deps.send({
-      kind: 'wikilink.query',
-      sessionId: current.sessionId,
-      docUri: current.docUri,
-      reqId,
-      generation,
-      query,
-      ...(offset > 0 ? { offset } : {}),
-    })
+      !state.readOnly && state.facet(EditorView.editable)
   }
 
   /** 标题查询出站（#379 T04）：target 为文件字段原文（宿主解析） */
@@ -838,7 +711,6 @@ export class WikilinkSuggestController {
     }
     const reqId = ++this.reqSeq
     this.lastReqId = reqId
-    this.lastReqOffset = 0
     this.deps.send({
       kind: 'wikilink.heading.query',
       sessionId: current.sessionId,
@@ -859,7 +731,6 @@ export class WikilinkSuggestController {
     }
     const reqId = ++this.reqSeq
     this.lastReqId = reqId
-    this.lastReqOffset = 0
     this.deps.send({
       kind: 'wikilink.block.query',
       sessionId: current.sessionId,
@@ -889,7 +760,6 @@ export class WikilinkSuggestController {
     }
     const reqId = ++this.reqSeq
     this.lastReqId = reqId
-    this.lastReqOffset = 0
     this.pendingBlockAccept = { reqId, key, sessionId: current.sessionId, docUri: current.docUri }
     this.deps.send({
       kind: 'wikilink.block.accept',
@@ -938,19 +808,8 @@ export class WikilinkSuggestController {
     }
     const count = this.result.items.length
     const from = this.activeIndex
-    // #377 T02 触底续页（仅文件阶段——标题查询无分页）：高亮在末项且总数
-    // 未尽时 ↓ 触发下一页加载（同查询同代次；应答追加，高亮保持）。
-    // F6：续页仅在最近一页为满页时发起（不满页 = 排名穷尽——尾部病态
-    // 候选被宿主滑动跳过后 total 虚高，按 total 续页会空页死循环）
-    if (
-      this.result.stage === 'file' &&
-      delta > 0 && from === count - 1 && !this.morePending &&
-      this.result.total > count && this.result.pageFull
-    ) {
-      this.morePending = true
-      this.sendQuery(this.session.query, this.session.generation, count)
-      return true
-    }
+    if (this.session.fileRequest && delta > 0 && from === count - 1 &&
+      this.files.more(this.session.fileRequest.signal)) return true
     this.activeIndex = from === null
       ? (delta > 0 ? 0 : count - 1)
       : Math.min(count - 1, Math.max(0, from + delta))
@@ -1029,27 +888,8 @@ export class WikilinkSuggestController {
       this.close()
       return true
     }
-    if (field.stage !== 'file') {
-      return false // 防御：非文件/标题/块阶段的形态不接管
-    }
-    // 评审 F7：失效已到达、去抖重查未完成——文件枚举可能已不指向用户
-    // 所选（短名候选被新文件抢占），不提交；吞键的同时立即重查，下一
-    // 次按键即有新鲜候选。仅 file 阶段拦截——标题/块候选是目标内容
-    // 枚举，过期接受由宿主侧目标版本守卫淘汰（#380 T05 既有语义）
-    if (this.resultStale) {
-      this.requeryNow()
-      return true
-    }
-    const item = this.result?.stage === 'file' && this.result.status === 'ready' && this.activeIndex !== null
-      ? this.result.items[this.activeIndex]
-      : undefined
-    const plan = planWikilinkFieldEdit(field, 'confirm', head, item ?? null)
-    if (!plan) {
-      return false
-    }
-    this.dispatchPlan(view, plan.changes, plan.cursorTo)
-    this.close()
-    return true
+    const item = this.result?.stage === 'file' && this.activeIndex !== null ? this.result.items[this.activeIndex] : undefined
+    return !!item && !!session.fileRequest && this.confirmFile(session.fileRequest.signal, item, () => this.close())
   }
 
   /** 标题阶段当前键盘高亮的候选（无会话/无结果/无高亮返回 null） */
@@ -1121,10 +961,8 @@ export class WikilinkSuggestController {
     if (!session) {
       return
     }
-    this.morePending = false
-    if (session.origin.stage === 'file') {
-      this.sendQuery(session.query, session.generation, 0)
-    } else if (session.origin.stage === 'heading') {
+    if (session.origin.stage === 'file') return
+    if (session.origin.stage === 'heading') {
       this.sendHeadingQuery(session.query, session.target, session.generation)
     } else {
       this.sendBlockQuery(session.query, session.target, session.generation)
@@ -1146,18 +984,16 @@ export class WikilinkSuggestController {
     if (key === '^' && field.stage === 'block') {
       return false
     }
-    let item: WikilinkPlanItem | null = field.stage === 'file' &&
-      this.result?.stage === 'file' && this.result.status === 'ready' && this.activeIndex !== null
-      ? this.result.items[this.activeIndex] ?? null
-      : null
-    // F7：只有字段末的补全会用旧路径改写原文时才拦截。无高亮、路径已写全
-    // 或光标在字段中部时，按手写输入规划分隔符，不提交过期候选。
-    if (this.resultStale && item) {
-      if (head === field.fileTo && item.insertPath !== view.state.sliceDoc(field.innerFrom, field.fileTo)) {
-        this.requeryNow()
-        return true
+    let item: WikilinkPlanItem | null = null
+    if (field.stage === 'file' && this.result?.stage === 'file' && session.fileRequest &&
+      this.activeIndex !== null && head === field.fileTo) {
+      const selected = this.result.items[this.activeIndex]
+      // 手写完整路径不依赖清单是否新鲜；中部按键始终为原位输入。
+      if (selected && selected.insertText !== view.state.sliceDoc(field.innerFrom, field.fileTo)) {
+        const raw = this.files.resolve(session.fileRequest.signal, field, selected)
+        if (!raw) return true
+        item = raw
       }
-      item = null
     }
     // #379 T04：| 在标题阶段接受真实高亮（替换锚点字段）
     const headingItem: WikilinkHeadingPlanItem | null = key === '|' && field.stage === 'heading'
@@ -1200,6 +1036,7 @@ export class WikilinkSuggestController {
     }
     const nextLine = view.state.doc.lineAt(plan.cursorTo)
     const nextTarget = nextLine.text.slice(next.innerFrom - nextLine.from, next.fileTo - nextLine.from)
+    session.fileRequest?.abort()
     this.session = { panel: session.panel, origin: next, query: '', generation: session.generation + 1, target: nextTarget }
     this.result = null
     this.activeIndex = null
@@ -1252,7 +1089,7 @@ export class WikilinkSuggestController {
         this.confirm()
       }
     }, { signal: panel.signal })
-    fileResultFreshByPopup.set(el, () => this.result?.stage === 'file' && !this.resultStale)
+    fileResultFreshByPopup.set(el, () => this.result?.stage === 'file' && this.files.fresh)
     return panel
   }
 
@@ -1333,11 +1170,12 @@ export class WikilinkSuggestController {
       list.appendChild(this.buildStatusRow(t('wikilinkSuggest.status.notReady')))
     } else {
       for (let i = 0; i < result.items.length; i++) {
-        list.appendChild(this.buildItemRow(result.items[i]!, i === this.activeIndex))
+        const item = this.files.original(result.items[i]!)
+        if (item) list.appendChild(this.buildItemRow(item, i === this.activeIndex))
       }
       // F6：remaining 提示以满页终态为口径——不满页即穷尽，不为病态占位
       // 的 total 虚高显示「还有 N 项」
-      const remaining = result.pageFull ? result.total - result.items.length : 0
+      const remaining = result.remaining
       if (result.items.length === 0 && !result.updating) {
         list.appendChild(this.buildStatusRow(t('wikilinkSuggest.status.empty')))
       }

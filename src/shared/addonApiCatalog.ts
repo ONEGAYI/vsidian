@@ -748,6 +748,27 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     introduced: '#873（开发中）',
   },
   {
+    id: 'wikilink-files',
+    group: 'page-sdk',
+    title: '双链文件查询与受控确认',
+    layer: 'stable-candidate',
+    endpoints: ['editor-page'],
+    signatures: [{
+      module: 'src/shared/addonSuggestions.ts',
+      symbols: ['AddonWikilinkQuery', 'AddonWikilinkFile', 'AddonWikilinkFileInfo'],
+    }],
+    purpose: '选用的双链联想可在实际文件字段中复用内置查询，重排或重新展示候选后委托平台确认。',
+    semantics: {
+      modes: '编辑器页可编辑 Live。仅选用的 wikilink 用途、单个折叠光标位于有效普通或嵌入双链文件字段时，查询收到 request.wikilink。显示文字、代码与残缺围栏不适用。仅注册不接管。',
+      coordinates: 'stage 为 file。from/to 为文件字段的全文 LF、UTF-16 左闭右开边界；query 只含光标左侧文件文字。path 为所属根内相对路径；score、mtimeMs 为排序依据。组件不能指定来源或扩大搜索范围。',
+      lifecycle: '调用 files 可传同步变换，返回初始加载状态；后续每帧经 publish 交付。保留原 id 和 wikilink 对象。索引失效、换代、转阶段、来源变化或退出后，旧候选不可确认。',
+      errors: '不可用时发布 failed。未选中、伪造、跨实例或过期候选均不能委托写入。组件变换异常按联想故障处理。',
+      history: '查询和重排不写正文。onAccept 返回 { kind: "wikilink" } 或使用双链候选的默认确认，按用户内部链接类型和宿主返回的目标写入，保留锚点和手写别名，缺省时补默认别名，表格内转义竖线。来源实例撤销一笔。',
+    },
+    verification: ['test/fixtures/addon-v02/addon/emojiEditor.ts', 'test/browser/addonSuggestions.mjs', 'test/browser/wikilinkSuggest.mjs', 'test/unit/wikilinkSuggestSession.test.ts', 'test/unit/wikilinkQuery.test.ts'],
+    introduced: '#874（开发中）',
+  },
+  {
     id: 'views-editor',
     group: 'page-sdk',
     title: '统一视图与编辑面（views / editor）',
