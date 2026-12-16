@@ -19,5 +19,39 @@
       "syntax": "1.0.0",
       "hostSettings": "1.0.0"
     }
+  },
+  {
+    "tagName": "v1.23.0",
+    "databaseId": 484908004,
+    "publishedAt": "2026-12-16T14:11:40Z",
+    "isDraft": false,
+    "isPrerelease": false,
+    "commit": "ad209f48074e9c31bd27ec3907b553c91b56944a",
+    "asset": {
+      "id": 890780900,
+      "name": "vsidian-1.23.0.vsix",
+      "state": "uploaded",
+      "size": 5704283
+    },
+    "experimental": {
+      "cm6": "1.1.0",
+      "headingFold": "1.0.0",
+      "viewIdentity": "1.0.0",
+      "syntax": "1.0.0",
+      "hostSettings": "1.0.0",
+      "suggestionPreview": "1.0.0",
+      "suggestionLayout": "1.0.0",
+      "suggestionRender": "1.0.0"
+    },
+    "stableApi": {
+      "version": "1.11.0",
+      "properties": [
+        "cm6",
+        "headingFold",
+        "viewIdentity",
+        "syntax",
+        "hostSettings"
+      ]
+    }
   }
 ]

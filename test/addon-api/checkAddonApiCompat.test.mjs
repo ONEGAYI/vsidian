@@ -857,7 +857,7 @@ const hostPath = 'src/host/addons/addonRegistry.ts'
 const sdkPath = 'src/webview/addonPageLoader.ts'
 const experiments = (await loadCandidateCatalog(REPO_ROOT)).ADDON_API_EXPERIMENTS
 
-test('只读盘点从正式 Release + VSIX 追溯五个首发入口，不把候选台账当成稳定发行', (t) => {
+test('只读盘点从正式 Release + VSIX 追溯首发与转正交付，真实回执与台账一致', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-lifecycle-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const reportPath = path.join(dir, 'report.json')
@@ -873,17 +873,24 @@ test('只读盘点从正式 Release + VSIX 追溯五个首发入口，不把候�
     assert.equal(item.firstShipment.version, '1.0.0')
     assert.equal(item.firstShipment.publishedAt, '2026-10-14T04:59:13Z')
     assert.equal(item.firstShipment.assetId, 639277601)
-    assert.equal(item.stableRelease, null)
-    assert.equal(item.status, '已决定转正，待发布')
+    assert.equal(item.stableRelease?.version, '1.11.0')
+    assert.equal(item.stableRelease?.releasedAt, '2026-12-16')
+    assert.equal(item.stableRelease?.removalPolicy, '5-days')
+    assert.equal(item.deliveryReceipt?.version, '1.23.0')
+    assert.equal(item.deliveryReceipt?.assetId, 890780900)
+    assert.equal(item.status, '稳定版已发布')
     assert.equal(item.blocked, false)
-    assert.match(item.nextAction, /API 1\.11\.0 .*Vsidian 1\.23\.0/)
     assert.ok(result.stdout.includes(entry))
   }
-  for (const candidate of experiments.filter(row => row.firstShipment.kind === 'pending')) {
-    const item = report.items.find(row => row.entry === candidate.entry)
+  for (const entry of ['suggestionPreview', 'suggestionLayout', 'suggestionRender']) {
+    const item = report.items.find(row => row.entry === entry)
     assert.equal(item.runtimeAvailable, true)
-    assert.deepEqual(item.firstShipment, { kind: 'pending' })
-    assert.equal(item.reviewAt, null)
+    assert.equal(item.firstShipment.version, '1.23.0')
+    assert.equal(item.firstShipment.publishedAt, '2026-12-16T14:11:40Z')
+    assert.equal(item.firstShipment.assetId, 890780900)
+    assert.equal(item.reviewAt, '2026-12-30')
+    assert.equal(item.daysUntilReview, 14)
+    assert.equal(item.status, '实验中')
     assert.equal(item.blocked, false)
   }
 })
@@ -949,7 +956,7 @@ test('新候选待首发，旧缺证项保留原因；两者都不生成日期�
   const inspect = () => inspectAddonApiLifecycle({ root: sim, catalog, now: '2026-12-16', candidateVersion: '2.0.0' })
   // 隔离出无历史证据的存量入口，不把本测试树的假设混入真实发行记录。
   const receipts = JSON.parse(readSimText(sim, 'test/addon-api/release-evidence.json'))
-  delete receipts[0].experimental.cm6
+  for (const receipt of receipts) delete receipt.experimental.cm6
   writeSimText(sim, 'test/addon-api/release-evidence.json', JSON.stringify(receipts))
   experiment.decisions = []
   experiment.firstShipment = { kind: 'unknown', reason: '原始产物缺失' }
