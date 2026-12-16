@@ -223,6 +223,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **输入联想与 Callout 类型登记组合重锚**（S02 / #865、C01 / #862，2026-12-16）：两份分支基线均从原 Git 对象复验。组合树相对 C01（`779ab646`）只新增页面 SDK 可选的 `suggestions`，相对 S02（`32d01403`）只新增宿主 `AddonEnableContext.callouts` 可选成员的四处声明引用。原始比较见 `.scratch/merge26/s02-stage2-pre.json` 和 `.scratch/merge26/s02-stage3-pre.json`。从合并提交 `8804fd46685a99f8473ce1b7ce3e0cc21d6f416f` 独立发射 bootstrap 基线，同时保护两项登记能力。复验 49 个条目、7 组、30 个声明模块，含实验登记和逐项移除规则的 11 项检查通过。保留原有调用方式、API 1.10.0、11 条发行台账及完整性清单。
 
+**联想触发与语法快照重锚**（S03 / #869，2026-12-16）：旧锚 `8804fd46` 已从 Git 对象复验。仅 `suggestions-register` 出现六项预期变化：目标、模式、坐标、错误语义及 `AddonSuggestionRegistration`、`AddonSuggestionContext` 的声明扩展（`out/test/s03/preanchor.json`）。原字面前缀仍可用；单选区和移入需主动声明，专用键不改变自动触发条件。从功能提交 `6fb634aadc2a8e44b8d7148a4f6ab347fae1c53c` 独立发射 bootstrap 基线，49 个条目、30 个声明模块、11 条历史版本记录复验一致，11 项兼容检查通过。保留 API 1.10.0 与原门禁，新增能力记入 Unreleased。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
