@@ -95,30 +95,22 @@ try {
 
   // 切回 auto：中文宿主环境下解析回 zh-cn（页面维持中文，html lang 不变）
   await select.selectOption('auto')
-  await page.waitForTimeout(100)
+  await page.locator('.vsidian-settings-status').filter({ hasText: LOCALE_MESSAGES['zh-cn']['settings.saveDone'] }).waitFor()
   await expectNavText(page, LOCALE_MESSAGES['zh-cn']['settings.generalSection'])
   assert.equal(await page.evaluate(() => document.documentElement.lang), 'zh-cn')
   assert.equal(await select.inputValue(), 'auto')
 
-  // 全程只上送 settings.set（换包由宿主 locale.changed 驱动，非 webview 自取；
-  // wordSegment.get 是 #239 中文分词页签的 init 状态查询，属合法后台通道；
-  // defaultEditor.get 是 #323 默认编辑器状态行的 init 状态查询，同属合法后台通道；
-  // addons.get 是 #350 附加组件分页的 init 状态拉取，属合法后台通道；
-  // addons.settingsGet 是 #353 附加组件基础设置区的 init 状态拉取，同上；
-  // addonPage.ready 是 #351 T02 装载器就绪上报（设置页 webview 装载即发，
-  // 同属合法后台通道——T02 时未全量跑本套件，欠账随本轮补登记）；
-  // addons.commandCatalogGet 是 #359 T10 组件命令目录的 init 拉取（设置页
-  // 快捷键分页合并展示组件命令），同属合法后台通道；
-  // addons.behaviorsGet 是 T08（#357）行为冲突管理载荷的 init 拉取，同上；
-  // addons.behaviorsViewGet 是 #474 行为管理视图状态的 init 拉取，同上；
-  // addons.themesGet 是 #546 主题目录的 init 拉取，同上
+  // 仅排除设置页装载时的状态查询和就绪上报。换包由宿主 locale.changed
+  // 驱动；其余消息须恰好是三次语言写入，未知消息直接在 diff 展示。
+  const startupKinds = new Set([
+    'settings.get', 'keybindings.get', 'snippets.get', 'index.get', 'wordSegment.get', 'defaultEditor.get',
+    'addons.get', 'addons.settingsGet', 'addons.commandCatalogGet', 'addons.behaviorsGet',
+    'addons.suggestionsGet', 'addons.behaviorsViewGet', 'addons.themesGet', 'addonPage.ready',
+  ])
+  const sent = await page.evaluate(() => window.sent)
   assert.deepEqual(
-    (await page.evaluate(() => window.sent.filter((m) => m.kind !== 'settings.get' && m.kind !== 'keybindings.get' && m.kind !== 'snippets.get' &&
-      m.kind !== 'wordSegment.get' && m.kind !== 'index.get' && m.kind !== 'defaultEditor.get' && m.kind !== 'addons.get' &&
-      m.kind !== 'addons.settingsGet' && m.kind !== 'addonPage.ready' && m.kind !== 'addons.commandCatalogGet' && m.kind !== 'addons.behaviorsGet' &&
-      m.kind !== 'addons.behaviorsViewGet' && m.kind !== 'addons.themesGet')))
-      .map((m) => m.values['general.language']),
-    ['en', 'zh-cn', 'auto'],
+    sent.filter((m) => !startupKinds.has(m.kind)),
+    ['en', 'zh-cn', 'auto'].map((lang) => ({ kind: 'settings.set', values: { 'general.language': lang } })),
   )
   assert.deepEqual(errors, [])
   console.log('[语言切换][PASS] zh↔en 可见文本即时变化、自名不自译、html lang 同步、auto 回落')
