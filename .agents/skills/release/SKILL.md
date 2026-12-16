@@ -30,7 +30,7 @@ description: 在 vsidian 仓库准备或执行版本发布时使用：升版本�
    - **本体发布即 API 发行点**：若 `CHANGELOG-API.md` 的 `## Unreleased` 非空，必须同笔为 API 升版并转正（`scripts/release.mjs` 会拦截未转正的非空 `Unreleased`）；为空则本次只发本体。
    - API 升版清单（并入发布提交）：
      - `CHANGELOG-API.md`：`## Unreleased` 转正为 `## <API 版本> - <日期>`，顶部重建空 `## Unreleased`。
-     - `src/shared/addonApiCatalog.ts`：向 `ADDON_API_RELEASES` 追加本次版本。**含实验接口转正时**，发布提交与标签必须使用 `status: 'candidate'`，不填 `releasedAt`、`removalPolicy`。日志标题日期不是实际交付时间。普通发行沿用追加 `released` 的流程，不回写已发行历史。
+     - `src/shared/addonApiCatalog.ts`：向 `ADDON_API_RELEASES` 追加本次版本。**含实验接口转正时**，发布提交与标签必须使用 `status: 'candidate'`，不填 `releasedAt`、`removalPolicy`。若转正版首次公告 5 天规则，保留 `CHANGELOG-API.md` 中「稳定 API 移除规则」公告全文，作为该 API 版本段的首条；核销时会同时复验候选锚点与正式标签，不能事后补写。日志标题日期不是实际交付时间。普通发行沿用追加 `released` 的流程，不回写已发行历史。
      - `src/shared/addonIdentity.ts`：同步更新 `ADDON_API_VERSION` 与对应单测常量（`test/unit/addonIdentity.test.ts`）。
      - **先提交发布提交再重锚基线**：升 `ADDON_API_VERSION` 会触发字节冻结检查，提交发布 commit 后运行 `node scripts/checkAddonApiCompat.mjs --emit-baseline --anchor <发布提交 sha>` 并另笔提交基线文件，最终 `v<版本>` 标签打在基线提交上。
 3. **转正主日志与归档**：

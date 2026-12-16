@@ -1316,20 +1316,30 @@ test('转正交付：五项同标签跨 UTC 日重试，实际回执只允许落
   const candidate = text.slice(0, -1) + `  { ${pending}, experimental: [], summary: '五项转正' },\n]\n`
   writeSimText(root, catalogPath, candidate)
   writeSimText(root, identityPath, readSimText(root, identityPath).replace("ADDON_API_VERSION = '1.10.0'", "ADDON_API_VERSION = '1.11.0'"))
-  const files = [...Object.keys(BASELINE.declarations), deliveryEvidence, identityPath, sdkPath, hostPath]
+  // 候选、正式标签和运行检查时的工作树分开，不能用事后补写的公告代替原版。
+  const policyNotice = '- 稳定 API 移除规则：自本版正式发行起，首次发布弃用声明及替代方案的能力须满 5 天；以前的声明仍须满 30 天，重新公告不改变起点。两者均须在移除前已发行至少两个后续 API 次版本。'
+  const versionHeading = '## 1.11.0 - 2026-12-16'
+  const withNotice = `${versionHeading}\n\n${policyNotice}\n- 五项转正\n`
+  const withoutNotice = `${versionHeading}\n\n- 五项转正\n`
+  writeSimText(root, 'CHANGELOG-API.md', withNotice)
+  const files = [...Object.keys(BASELINE.declarations), deliveryEvidence, identityPath, sdkPath, hostPath, 'CHANGELOG-API.md']
   const { dir, sha } = initFixtureRepo(candidate, {
     ...Object.fromEntries(files.map(file => [file, readSimText(root, file)])),
     'package.json': readSimText(root, 'package.json'),
   })
   t.after(() => rmSync(dir, { recursive: true, force: true }))
+  // 发布标签在基线提交上，与候选锚点不是同一提交。
+  execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--allow-empty', '-qm', 'fixture baseline'], { cwd: dir })
   execFileSync('git', ['tag', 'fixture/v1.23.0'], { cwd: dir })
+  const tagSha = realGitAccess(dir).resolveCommit('refs/tags/fixture/v1.23.0')
   const local = realGitAccess(dir)
   const history = realGitAccess(REPO_ROOT)
   const gitAccess = {
     packageCommitsSince: () => [sha],
     resolveCommit: ref => ref === 'refs/tags/v1.23.0' ? local.resolveCommit('refs/tags/fixture/v1.23.0')
       : ref === sha ? local.resolveCommit(ref) : history.resolveCommit(ref),
-    showCommitFile: (ref, file) => (ref === sha ? local : history).showCommitFile(ref, file),
+    showCommitFile: (ref, file) => (ref === sha || ref === tagSha ? local : history).showCommitFile(ref, file),
   }
   const baseline = await emitAddonApiBaseline({ anchorRef: sha, gitAccess })
   const baselinePath = path.join(root, 'baseline.json')
@@ -1344,7 +1354,7 @@ test('转正交付：五项同标签跨 UTC 日重试，实际回执只允许落
   }
   const properties = ['cm6', 'headingFold', 'viewIdentity', 'syntax', 'hostSettings']
   const receipt = {
-    tagName: 'v1.23.0', commit: sha, databaseId: 123, publishedAt: '2026-12-17T00:00:01Z', isDraft: false, isPrerelease: false,
+    tagName: 'v1.23.0', commit: tagSha, databaseId: 123, publishedAt: '2026-12-17T00:00:01Z', isDraft: false, isPrerelease: false,
     asset: { name: 'vsidian-1.23.0.vsix', state: 'uploaded', size: 1024, id: 456 },
     experimental: Object.fromEntries(experiments.map(({ entry, version }) => [entry, version])),
     stableApi: { version: '1.11.0', properties },
@@ -1361,6 +1371,18 @@ test('转正交付：五项同标签跨 UTC 日重试，实际回执只允许落
   for (const entry of properties) {
     assert.equal(patch.items.find(row => row.entry === entry).stableRelease.releasedAt, '2026-12-17')
   }
+  // 单独改变一个历史文件的读取结果，当前树、签名、回执与两个锚点的其他文件不动。
+  const omitNotice = (commit, log) => ({
+    ...gitAccess,
+    showCommitFile: (ref, file) => ref === commit && file === 'CHANGELOG-API.md' ? log : gitAccess.showCommitFile(ref, file),
+  })
+  for (const access of [omitNotice(sha, withoutNotice), omitNotice(tagSha, withoutNotice),
+    omitNotice(tagSha, `## Unreleased - 开发中\n\n${policyNotice}\n${withoutNotice}`),
+    omitNotice(tagSha, withNotice.replace('1.11.0', '1.10.0'))]) {
+    const denied = await runOnSimTree(root, { baselinePath, gitAccess: access })
+    assert.equal(denied.report.ok, false)
+    assert.ok(denied.report.failures.some(f => f.message.includes('5 天规则公告')))
+  }
   const released = (await loadCandidateCatalog(root)).ADDON_API_RELEASES
   const altered = structuredClone(released)
   altered.at(-1).releasedAt = '2026-12-16'
@@ -1372,6 +1394,21 @@ test('转正交付：五项同标签跨 UTC 日重试，实际回执只允许落
   altered.at(-1).releasedAt = '2026-12-17'
   altered.at(-1).removals = ['views-editor']
   refused(baseline.releases, altered, patch.items) // 不能夹带其他变更
+
+  // 未公告不影响五项本身转正，但只能沿用旧期限。
+  writeSimText(root, catalogPath, readSimText(root, catalogPath).replace(", removalPolicy: '5-days'", ''))
+  generate()
+  const ordinary = await runAddonApiLifecycleCheck({
+    root, baselinePath, gitAccess: omitNotice(tagSha, withoutNotice), candidateVersion: '1.23.1', now: '2026-12-18',
+  })
+  assert.equal(ordinary.releaseAllowed, true, JSON.stringify(ordinary.failures))
+  refused(baseline.releases, released, ordinary.items) // 单凭转正回执不能激活新规
+  const ordinaryVersion = (await loadCandidateCatalog(root)).ADDON_API_RELEASES.at(-1)
+  const later = [issued('1.12.0', '02', { deprecations: [notice(SECOND)] }), ...nextMinors, removed('07', SECOND)]
+    .map(r => ({ ...r, releasedAt: r.releasedAt.replace('2026-', '2027-') }))
+  const evaluate = version => validateRemovalDeadlines([version, ...later], '2027-02-01', CTX)
+  assert.ok(evaluate(ordinaryVersion).some(f => f.code === 'removal-too-early' && /须满 30 天/.test(f.message)))
+  assert.deepEqual(evaluate(released.at(-1)), [])
 })
 
 test('转正交付：目标候选和打标构建不结案，上传失败可同版重试，缺回执不能换版', async t => {

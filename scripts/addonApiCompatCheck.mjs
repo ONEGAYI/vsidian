@@ -145,7 +145,10 @@ export async function inspectAnchoredLifecycle({ baseline, root, gitAccess = rea
   const text = gitAccess.showCommitFile(sha, catalogPath)
   if (!text) throw new Error(`无法读取实验入口历史：${sha}:${catalogPath}`)
   const previous = await compileCatalogText(text)
-  const history = { sha, experiments: previous.ADDON_API_EXPERIMENTS }
+  const history = {
+    sha, experiments: previous.ADDON_API_EXPERIMENTS,
+    candidates: new Set(previous.ADDON_API_RELEASES.filter(r => r.status === 'candidate').map(r => r.version)),
+  }
   return inspectAddonApiLifecycle({ ...options, root, gitAccess, history })
 }
 
@@ -486,7 +489,7 @@ function canRecordPromotion(before, after, latest, experiments) {
   }
   // 首次公告只允许登记在正式发行记录；仍由清单校验约束其唯一性。
   const issued = { ...before, status: 'released', releasedAt: after.releasedAt }
-  if (after.removalPolicy === '5-days') issued.removalPolicy = after.removalPolicy
+  if (plans.every(item => item.stableRelease.removalPolicy === '5-days')) issued.removalPolicy = '5-days'
   return releaseProjection(issued) === releaseProjection(after)
 }
 

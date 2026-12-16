@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript'
-import { compareSemver, daysBetween } from './styleContractCheck.mjs'
+import { compareSemver, daysBetween, extractChangelogSections, parseChangelogReleases } from './styleContractCheck.mjs'
 
 const HOST = 'src/host/addons/addonRegistry.ts'
 const LOADER = 'src/webview/addonPageLoader.ts'
@@ -379,6 +379,18 @@ function promotionReady({ catalog, registration, decision, surfaces, read }) {
   return hasPublicType(read, signature?.module, type)
 }
 
+// 公开公告本身就是候选意图。只接受对应版本段首条完整公告，不按关键词、日志日期或当前工作树推断。
+const FIVE_DAY_NOTICE = '- 稳定 API 移除规则：自本版正式发行起，首次发布弃用声明及替代方案的能力须满 5 天；以前的声明仍须满 30 天，重新公告不改变起点。两者均须在移除前已发行至少两个后续 API 次版本。'
+
+function verifyRemovalAnnouncement(gitAccess, commit, version, source) {
+  const log = gitAccess.showCommitFile(commit, 'CHANGELOG-API.md')
+  const sections = extractChangelogSections(log, version)
+  if (sections.length !== 1 || sections[0].split('\n')[0] !== FIVE_DAY_NOTICE ||
+      !Object.hasOwn(parseChangelogReleases(log), version)) {
+    throw new Error(`${source}的 CHANGELOG-API.md 缺 API ${version} 的 5 天规则公告，不能启用短期限`)
+  }
+}
+
 /** 目标候选允许同版重试。下一次本体发行即使未升 API，也必须先对上目标回执。 */
 export function evaluateExperimentDelivery(context) {
   const { registration, decision, catalog, candidateVersion, now, issued, withdrawn, gitAccess, problem } = context
@@ -424,6 +436,7 @@ export function evaluateExperimentDelivery(context) {
       overdue ? '补核原版本 Release 与 VSIX，不得跳过未交付版本' : '可发布或同版重试，成功后登记正式 Release 与 VSIX')
   }
   const { proof, record } = delivery
+  let announcedPolicy
   const day = proof.publishedAt.slice(0, 10)
   if (now && day > now) return waiting(true, '回执日期晚于本次评估日', '核对评估日和正式发行日期')
   try {
@@ -433,7 +446,16 @@ export function evaluateExperimentDelivery(context) {
       throw new Error('目标 VSIX 未证实对应稳定属性或 API 发行版本与日期不匹配')
     }
     if (!promote && Object.hasOwn(record.experimental, registration.entry)) throw new Error('目标 VSIX 仍提供实验入口')
-    if (gitAccess) verifyTaggedDecision(file => gitAccess.showCommitFile(proof.commit, file), registration, decision)
+    if (gitAccess) {
+      verifyTaggedDecision(file => gitAccess.showCommitFile(proof.commit, file), registration, decision)
+      if (promote && release.removalPolicy === '5-days') {
+        if (context.history?.candidates?.has(api)) {
+          verifyRemovalAnnouncement(gitAccess, context.history.sha, api, '候选锚点')
+        }
+        verifyRemovalAnnouncement(gitAccess, proof.commit, api, '正式标签')
+        announcedPolicy = release.removalPolicy
+      }
+    }
   } catch (error) {
     problem(`${label}：${error.message}`, EVIDENCE)
     return waiting(true, error.message, '核对目标标签、正式 Release 与 VSIX')
@@ -441,7 +463,10 @@ export function evaluateExperimentDelivery(context) {
   return {
     status: promote ? '稳定版已发布' : '已退役', blocked: false, pendingDelivery: false,
     reason: `${label} 已交付`, nextAction: decision.migration, deliveryReceipt: proof,
-    ...(promote ? { stableRelease: { version: api, stableApiId: decision.stableApiId, releasedAt: day, releaseUrl: proof.releaseUrl } } : {}),
+    ...(promote ? { stableRelease: {
+      version: api, stableApiId: decision.stableApiId, releasedAt: day, releaseUrl: proof.releaseUrl,
+      ...(announcedPolicy ? { removalPolicy: announcedPolicy } : {}),
+    } } : {}),
   }
 }
 
@@ -499,7 +524,7 @@ export function inspectAddonApiLifecycle({ root, catalog, gitAccess, now, candid
     let delivery
     for (const decision of plans) {
       delivery = { ...delivery, ...evaluateExperimentDelivery({
-        registration: record, decision, catalog, candidateVersion, now, issued, withdrawn, surfaces, read, gitAccess, problem,
+        registration: record, decision, catalog, candidateVersion, now, issued, withdrawn, surfaces, read, gitAccess, history, problem,
       }) }
       if (delivery.pendingDelivery) {
         if (decision !== decisions.at(-1)) problem('前一交付未完成，不能用后续决定跳过')
