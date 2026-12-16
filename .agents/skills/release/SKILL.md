@@ -35,6 +35,8 @@ VSIX 解压总量警告 15.0 MiB / 上限 15.5 MiB（#85 代码块高亮后基�
 
 ## API 变更日志与版本嗅探
 
+先执行 `npm run check:addonlifecycle`。命令只读核对实验入口、宿主与页面 SDK、正式 Release 和 VSIX 的[发行证据](../../../docs/specs/addon-api-lifecycle.md#首次盘点与复验)，无须打包。失败也保留 `out/test/addon-api-lifecycle-report.json`：先处理 `failures`，再按各入口的 `nextAction` 补登记或请维护者明确决定。候选台账、单独打标签或生成 VSIX 都不能作为首次随包证明。
+
 附加组件公开 API 有独立于本体的变更日志 `CHANGELOG-API.md`（仓库根目录），记录口径是**调用者可见的行为变更**（新能力面、语义与参数修订、拒绝原因、预算与兼容边界）；内部实现（模块拆分、性能手段、测试与文档调整）不记。**本体发布即 API 发行点**——API 随 VSIX 分发，发布时 Unreleased 段非空即随发版升版（2026-10-16 用户确立）。每次发版准备与 `CHANGELOG.md` 的 Unreleased 自查同轮做三件事：
 
 1. **记 API 账**：对照上一 tag 盘点本周期 API 面增删改（`git diff <tag>..HEAD -- src/shared/addonApiCatalog.ts src/host/addons/`，配合清单条目的 `introduced` 字段），调用者可见的变更记入 `CHANGELOG-API.md` 的 `## Unreleased` 段；纯内部实现、测试与文档调整不记。追加能力组时同步更新发行台账（`ADDON_API_RELEASES`）相应版本的 summary，保持面描述与实际一致。

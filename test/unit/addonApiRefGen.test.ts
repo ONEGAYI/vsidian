@@ -36,6 +36,15 @@ describe('addonApiRefGen 生成器与产物一致性', () => {
     expect(doc).toContain('scripts/genAddonApiRef.mjs')
     expect(doc).toContain('src/shared/addonApiCatalog.ts')
   })
+
+  it('跟踪表置于台账之前，不随查询时钟变化或把历史候选当稳定发行', () => {
+    const doc = readFileSync(path.join(root, 'docs', 'addons', 'api-reference.md'), 'utf8')
+    const table = doc.split('## 状态、版本与发行台账')[0]
+    expect(table).toContain('## 实验入口跟踪')
+    expect(table).toContain('| 实验版本 | 首次随包 | 复核日期 | 最近决定 | 实际稳定发行 |')
+    expect(table).toContain('[`cm6`](#cm6-experimental) | 可用 | 1.1.0 | [Vsidian 1.0.0]')
+    expect(table).not.toMatch(/(剩余|逾期)\s*\d+\s*天/)
+  })
 })
 
 describe('addonApiCatalog 清单自洽与台账诚实性', () => {

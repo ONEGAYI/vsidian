@@ -4,6 +4,18 @@
 
 **诚实声明**：稳定 API 已有实际发行，版本与日期以发行台账为准，已发行能力受兼容承诺约束。开发中的新增能力仍未发行，以条目说明与 CHANGELOG-API 的 Unreleased 为准；条目分层不等同于发行版本。
 
+## 实验入口跟踪
+
+下表按编辑器页实际装配和本体随包证据生成。历史兼容清单的「候选」不代表当前不可用；随包不等于稳定发行。即时盘点：`npm run check:addonlifecycle`。
+
+| 入口 | 运行时 | 实验版本 | 首次随包 | 复核日期 | 最近决定 | 实际稳定发行 |
+| --- | --- | --- | --- | --- | --- | --- |
+| [`cm6`](#cm6-experimental) | 可用 | 1.1.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | — | — | — |
+| [`headingFold`](#heading-fold-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | — | — | — |
+| [`viewIdentity`](#view-identity-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | — | — | — |
+| [`syntax`](#syntax-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | — | — | — |
+| [`hostSettings`](#host-settings-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | — | — | — |
+
 ## 状态、版本与发行台账
 
 **版本号独立于 Vsidian 本体版本**——附加组件声明支持的 API 范围不能以本体版本代替；台账区分候选与实际发行，只有真实发行才携带日期。
