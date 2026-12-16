@@ -207,6 +207,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **1.10.0 发行重锚（2026-12-14）**：Vsidian 1.21.0 正式发行 `setup.tools.registerDynamic`（#834）与 Live 围栏来源跨文档版本延续语义修订（#832）。发布准备提交 `62d00bd51bb07921f814ceb9885368e8334f3655` 将宿主 `ADDON_API_VERSION` 升至 1.10.0，并追加 `1.10.0` 发行台账记录。重锚前旧锚 `89d6c9c1` 可信复验通过，兼容检查 9/10 通过、仅如实报告 `ADDON_API_VERSION` 声明文本变更 1 项。按字节冻结规则从发布准备提交重新发射 bootstrap 基线（47 条目 / 7 组 / 11 条发行台账 / 28 签名模块），保留既有接口签名、历史台账和检查规则。
 
+**输入联想 S02 分支重锚**（#865，2026-12-16）：旧锚 `62d00bd5` 从 Git 对象复验通过；新增 `suggestions-register` 后，旧基线仅报告 `VsidianAddonPageSdk` 增加可选成员 `suggestions` 的签名文本变化。保留旧 SDK 可赋值性，从功能提交 `32d01403cf7d31643cea3692427116b6e5b3c3ef` 重新发射 bootstrap 基线，覆盖 48 个条目和 29 个签名模块。新锚复验及十项兼容检查通过。保留 API 1.10.0、11 条历史台账和检查规则；能力记入 Unreleased。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
