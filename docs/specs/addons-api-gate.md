@@ -225,6 +225,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **输入联想 S05 分支重锚**（#870，2026-12-16）：旧锚 `8804fd46` 复验通过。候选仅报告 `AddonSuggestionRegistration` 签名变化：查询增加第二参数与异步返回形态，并开放可选按键和确认回调。旧版单参数数组查询注册仍可编译，Emoji 样例在浏览器和 VS Code 1.82.3 通过。由 `990eac31367f732724dea2145a100bae3ea1930b` 发射新基线，纳入 `suggestions-actions` 的查询、阶段、动作和过期保护语义。50 条目、30 个签名模块、11 条台账复验一致，11 项兼容检查通过；版本和门禁规则未改变。
 
+**双链文件联想 W01 分支重锚**（#874，2026-12-16）：原锚 `990eac31` 复验通过。对比报告 `out/test/w01/preanchor.json` 只标记四处声明文本变化：`AddonSuggestionItem` 和 `AddonSuggestionQuery` 新增可选的 `wikilink`，`AddonSuggestionAction` 允许委托明确确认，`AddonSuggestionRegistration` 补充默认确认的注释。由 `1e5725cce17d04a8e69f64a2bf3e26309890546e` 发射 bootstrap 基线，纳入 `wikilink-files` 身份与作用域约束，保留 API 1.10.0、11 条历史台账与检查器。51 条目、30 个声明模块复验及 11 项兼容检查通过；原单参数样例和新 SDK 重排样例均经浏览器验证。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
