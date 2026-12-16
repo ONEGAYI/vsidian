@@ -11,7 +11,7 @@ Vsidian 是在 VSCode 中提供类 Obsidian Markdown 编辑体验的扩展，支
 | [编辑与输入](docs/domain/editing-and-input.md) | 表格编辑、行内/块级格式化与缩进、符号输入辅助、多光标与查找、词级移动、图片与富文本粘贴 |
 | [渲染与外观](docs/domain/rendering-and-appearance.md) | 图形化代码块与弹窗、Callout、原生 HTML 与文档内样式、frontmatter 卡片、可读行宽、骨架屏、悬停提示、图片尺寸、CSS 片段 |
 | [链接、索引与引用视图](docs/domain/links-and-references.md) | 双链与短名/绝对路径解析、双链输入联想、锚点与块链接、库级索引与反链、悬停预览、正文嵌入与附件引用 |
-| [附加组件](docs/domain/addons.md) | 附加组件生态、API 分层与兼容治理、行为管理、组件设置页、故障暂停、渲染器接管、主题与只读引用视图 API |
+| [附加组件](docs/domain/addons.md) | 附加组件生态、API 分层与兼容治理、行为管理、组件设置页、故障暂停、渲染器接管、主题与只读引用视图 API；[输入联想与 Callout 类型注册](docs/specs/input-suggestions.md)（已决设计，待实施） |
 | [资源与权限](docs/domain/resources-and-permissions.md) | 来源笔记、资源根、使用方、访问授权与执行授权、运行资源和渲染依赖（已决设计，待实施） |
 | [界面壳层、设置与导出](docs/domain/ui-and-export.md) | 设置页容器与控件语言、轻提示、统一右键菜单、默认编辑器提醒、预览地图、PDF 导出、通用 Markdown 导出 |
 
@@ -22,7 +22,7 @@ Vsidian 是在 VSCode 中提供类 Obsidian Markdown 编辑体验的扩展，支
 - **按需渲染**：全文文本模型与 DOM 渲染分离；实时预览保留 CM6 视口虚拟渲染，阅读模式分块按需挂载，禁止整篇 DOM 常驻。
 - **安全降级与不丢稿**：不支持的复杂内容允许局部退回源码并保留原文；中文 IME 输入、保存、撤销、模式切换与外部变更同步不得静默丢稿或覆盖未同步输入（不支持多编辑视图实时协同）。
 - **平台与宿主下界**：支持 Windows 本地及 Remote SSH；最低已验证宿主为 VSCode `1.82.3`（兼容验收矩阵钉在下界）。
-- **开放兼容边界**：通过结构化清单与门禁维护公开 CSS 样式契约与附加组件稳定 API（弃用移除须同时满足后续两个次版本且满 30 天）；不承诺兼容任意未登记的 Obsidian 主题或社区插件。
+- **开放兼容边界**：通过结构化清单与门禁维护公开 CSS 样式契约与附加组件稳定 API（现行移除门槛为两个后续次版本且满 30 天）；不承诺兼容任意未登记的 Obsidian 主题或社区插件。[实验接口复核与新弃用期限](docs/specs/addon-api-lifecycle.md)已决、待实施，不改变 CSS 或既有弃用承诺。
 
 ## 产品骨架核心术语
 
@@ -42,3 +42,4 @@ Vsidian 是在 VSCode 中提供类 Obsidian Markdown 编辑体验的扩展，支
 - 公开样式兼容契约：[ADR-0004](docs/adr/0004-stable-styling-contract.md)
 - 按需视口渲染约束：[ADR-0005](docs/adr/0005-viewport-rendering.md)
 - 图形渲染公共能力：[直接采用稳定 API](docs/adr/0025-stable-rendering-services.md)与[按来源隔离资源和程序授权](docs/adr/0026-source-scoped-permissions.md)
+- 输入联想与组件 API（待实施）：[共享联想会话与领域服务](docs/adr/0027-input-suggestion-sessions.md)、[实验接口复核与稳定 API 移除](docs/adr/0028-addon-api-lifecycle.md)

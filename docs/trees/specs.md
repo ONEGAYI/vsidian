@@ -16,6 +16,7 @@ vsidian/
         │   ├── t06-reference-embed.md     # 组件容器引用嵌入实施票
         │   ├── t07-theme-system.md        # 统一主题机制实施票
         │   └── t08-codex-retirement.md    # Codex内核退役实施票
+        ├── addon-api-lifecycle.md                # 实验 API 生命周期与发布检查
         ├── addon-behavior-disabled-state.md      # 组件行为禁用态可见性规格
         ├── addon-navigation.md                   # 组件导航与普通链接行号规格
         ├── addon-paste-conversion.md             # 组件声明式粘贴转换规格
@@ -88,6 +89,7 @@ vsidian/
         ├── image-paste.md                        # 图片粘贴插入与资产文件夹规格
         ├── image-popup.md                        # 图片弹窗查看与防误触规格
         ├── image-resize.md                       # 图片尺寸后缀与拖动手柄规格
+        ├── input-suggestions.md                  # 输入联想、双链与 Callout 注册
         ├── integration-host-teardown-noise.md    # CI 收尾退出噪声边界（#211）
         ├── integration-test-groups.md            # 四片强制与第五敏感组规格
         ├── keybindings.md                        # 快捷键清单与默认值
