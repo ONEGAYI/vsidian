@@ -3,6 +3,8 @@ import { SuggestionControls, type ControlActions } from './suggestionControls'
 import { t } from '../shared/i18n'
 import type { SuggestionPanel } from './suggestionSession'
 import './suggestionList.css'
+import type { SuggestionLayouts } from './suggestionLayout'
+import './suggestionLayout.css'
 
 function span(part: string, text?: string): HTMLSpanElement {
   const el = document.createElement('span')
@@ -39,14 +41,17 @@ export class SuggestionList {
   private rows: HTMLElement[] = []
   private items: readonly AddonSuggestionItem[] = []
   private anchor = 0
+  private readonly layout?: SuggestionLayouts
 
   constructor(private readonly panel: SuggestionPanel, label: string, accept: (index: number) => void,
-    options?: { controls: AddonSuggestionControls; actions: ControlActions }) {
+    options?: { controls: AddonSuggestionControls; actions: ControlActions; layout?: SuggestionLayouts & { signal: AbortSignal } }) {
     const { element, signal } = panel
     element.className = 'vsidian-suggestion'
     element.setAttribute('aria-label', label)
     if (options) {
       this.controls = new SuggestionControls(panel, options.controls, options.actions, () => panel.show(this.anchor))
+      this.layout = options.layout
+      options.layout?.signal.addEventListener('abort', panel.close, { signal })
     }
     this.listbox = this.controls?.listbox ?? element
     this.listbox.setAttribute('role', 'listbox')
@@ -59,11 +64,48 @@ export class SuggestionList {
     }, { signal })
   }
 
+  setStage(stage: string): void {
+    if (this.layout) this.controls?.arrange(this.layout.stages.get(stage) ?? this.layout.root)
+  }
+
+  get grid(): boolean {
+    return this.listbox.classList.contains('vsidian-suggestion-grid')
+  }
+
+  /** 跨行按实际相邻行找最近一列；分组标题、残行、视口或字号变化都不假设固定步长。 */
+  nextIndex(key: string, active: number): number | undefined {
+    if (!this.rows.length || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) return undefined
+    const step = key === 'ArrowUp' || key === 'ArrowLeft' ? -1 : 1
+    const last = this.rows.length - 1
+    if (active < 0) return step < 0 ? last : 0
+    if (!this.grid || key === 'ArrowLeft' || key === 'ArrowRight') return Math.max(0, Math.min(last, active + step))
+    const row = this.rows[active]
+    let index = active + step
+    while (this.rows[index]?.offsetTop === row.offsetTop) index += step
+    if (!this.rows[index]) return active
+    const top = this.rows[index].offsetTop
+    let best = index
+    for (; this.rows[index]?.offsetTop === top; index += step) {
+      if (Math.abs(this.rows[index].offsetLeft - row.offsetLeft) < Math.abs(this.rows[best].offsetLeft - row.offsetLeft)) best = index
+    }
+    return best
+  }
+
   render(items: readonly AddonSuggestionItem[], anchor: number, active: number,
     status: 'ready' | 'partial' | 'loading' | 'failed' = 'ready'): void {
     this.anchor = anchor
     this.items = items
     this.rows = items.map(itemRow)
+    if (this.grid) {
+      this.rows.forEach((row, index) => {
+        const { icon, label, subtitle } = items[index]
+        if (icon) {
+          const description = [icon, label, subtitle].filter(Boolean).join(' · ')
+          row.setAttribute('aria-label', description)
+          row.dataset.tooltip = description
+        }
+      })
+    }
     const list = document.createDocumentFragment()
     if (status !== 'ready' || !items.length) {
       const row = span('status', t(status === 'ready' ? 'suggestions.empty' : `suggestions.${status}`))

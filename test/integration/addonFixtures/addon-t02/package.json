@@ -17,6 +17,6 @@
       { "command": "vsidian-test-fixture.addon-t02.releaseAndReRegister", "title": "Fixture T02: release and re-register" }
     ]
   },
-  "vsidianAddon": { "manifestVersion": 1, "api": "^1.0.0", "experimental": { "cm6": "^1.0.0" } },
+  "vsidianAddon": { "manifestVersion": 1, "api": "^1.0.0", "experimental": { "cm6": "^1.0.0", "suggestionLayout": "^1.0.0" } },
   "main": "./extension.js"
 }

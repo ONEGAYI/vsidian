@@ -175,6 +175,7 @@ const names = ['textHover', 'tableCaret', 'tableInput', 'blockquoteTablePaint', 
   'wikilinkSuggest',
   'addonSuggestions',
   'addonSuggestionControls',
+  'addonSuggestionLayout',
   // V02（#349）附加组件页面 SDK：生产控制器 + 装载器原型（真实键盘/CDP
   // IME 驱动首键与组合、绘制层标记、卸载与迟回执拒收、未授权入口拒绝）
   'addonPageSdk',

@@ -8,6 +8,7 @@
 //   结局经 t02.report 上报（宿主侧可数，断言不依赖 webview DOM 探针）；
 // - 文档变化经 t02.docState 上报（组件扩展确实看到生产视图事务流）。
 import { defineAddonPage } from 'vsidian-addon-sdk'
+import { registerSymbolGrid } from './symbolGrid'
 import type { Extension } from '@codemirror/state'
 import type { DecorationSet, EditorView as EditorViewOf } from '@codemirror/view'
 import type { VsidianAddonPageSdk } from '../../../../src/shared/addonPage'
@@ -16,6 +17,7 @@ import type { VsidianAddonPageSdk } from '../../../../src/shared/addonPage'
 const ADDON_ID = 'vsidian-test-fixture.addon-t02'
 
 defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
+  if (!registerSymbolGrid(sdk)?.ok) throw new Error('missing symbol grid')
   const cm6 = sdk.experimental.cm6
   if (!cm6) {
     throw new Error('编辑器页 SDK 缺少 experimental.cm6 共享运行时')

@@ -13,6 +13,7 @@ import path from 'node:path'
 import { buildApiReferenceMarkdown, extractSymbolDeclarations } from '../../scripts/genAddonApiRef.mjs'
 import {
   ADDON_API_ENTRIES,
+  ADDON_API_EXPERIMENTS,
   ADDON_API_GROUPS,
   ADDON_API_RELEASES,
   validateAddonApiCatalog,
@@ -44,6 +45,7 @@ describe('addonApiRefGen 生成器与产物一致性', () => {
     expect(table).toContain('| 实验版本 | 首次随包 | 复核日期 | 最近决定 | 实际稳定发行 |')
     expect(table).toContain('[`cm6`](#cm6-experimental) | 可用 | 1.1.0 | [Vsidian 1.0.0]')
     expect(table).not.toMatch(/(剩余|逾期)\s*\d+\s*天/)
+    expect(doc).toContain('`suggestionLayout`——版本与随包状态见[实验入口跟踪](#实验入口跟踪)')
   })
 
   it('参考明确显示生效边界，并公开两项旧声明的替代方案', () => {
@@ -186,12 +188,18 @@ describe('addonApiCatalog 清单自洽与台账诚实性', () => {
 
   it('实验入口 cm6 在案且与实验条目互相咬合', () => {
     const expEntries = ADDON_API_RELEASES.flatMap((r) => r.experimental.map((e) => e.entry))
-    expect(expEntries).toContain('cm6')
+    expect(expEntries).toEqual(expect.arrayContaining(['cm6', 'headingFold', 'viewIdentity', 'syntax', 'hostSettings']))
     const experimentalLayer = ADDON_API_ENTRIES.filter((entry) => entry.layer === 'experimental')
     expect(experimentalLayer.length).toBeGreaterThan(0)
     for (const entry of experimentalLayer) {
-      expect(expEntries).toContain(entry.experimentalEntry)
+      const registration = ADDON_API_EXPERIMENTS.find(row => row.entry === entry.experimentalEntry)
+      expect(registration?.apiId).toBe(entry.id)
+      if (registration?.firstShipment.kind === 'pending') expect(expEntries).not.toContain(entry.experimentalEntry)
     }
+    // 历史兼容表全部保留；新实验只登记生命周期，不向旧版本回填。
+    for (const entry of expEntries) expect(ADDON_API_EXPERIMENTS.some(row => row.entry === entry)).toBe(true)
+    expect(ADDON_API_EXPERIMENTS.find(row => row.entry === 'suggestionLayout')?.apiId)
+      .toBe('suggestion-layout-experimental')
   })
 
   it('候选携带发布日期被拒绝（未发行不伪造历史）', () => {

@@ -15,6 +15,7 @@
 | [`viewIdentity`](#view-identity-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | — | — |
 | [`syntax`](#syntax-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | — | — |
 | [`hostSettings`](#host-settings-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | — | — |
+| [`suggestionLayout`](#suggestion-layout-experimental) | 可用 | 1.0.0 | 待首次发布 | — | — | — |
 
 ## 状态、版本与发行台账
 
@@ -78,6 +79,7 @@
     - [`suggestions-register` 输入联想注册（suggestions.register）](#suggestions-register)
     - [`suggestions-actions` 联想查询、阶段和动作](#suggestions-actions)
     - [`suggestions-controls` 联想搜索、筛选、操作、预览与提示](#suggestions-controls)
+    - [`suggestion-layout-experimental` 实验入口：联想分栏与网格（experimental.suggestionLayout）](#suggestion-layout-experimental)
     - [`views-editor` 统一视图与编辑面（views / editor）](#views-editor)
     - [`cm6-experimental` 实验入口：共享 CM6 运行时（experimental.cm6）](#cm6-experimental)
     - [`heading-fold-experimental` 实验入口：标题折叠查询与命令（experimental.headingFold）](#heading-fold-experimental)
@@ -472,6 +474,8 @@ export interface VsidianAddonPageSdk {
     readonly viewIdentity?: AddonViewIdentityFacet
     readonly syntax?: AddonSyntaxFacet
     readonly hostSettings?: AddonHostSettingsFacet
+    /** #877 仅为已声明兼容范围的组件提供；未声明仍可使用稳定列表和常用控件。 */
+    readonly suggestionLayout?: AddonSuggestionLayoutFacet
   }
   /** T06（#355）统一视图面（仅编辑器页；设置页为 undefined）：主正文、
    *  嵌入内部 Live 与悬停引用的句柄列表、快照读取、文本提交（默认原子
@@ -762,6 +766,8 @@ export interface AddonLoadManifest {
   addonId: string
   generation: number
   page: AddonPageKind
+  /** 本代次经宿主兼容检查的已声明实验入口；缺省不启用新增实验。 */
+  experimental?: readonly string[]
   /** 入口脚本的本页地址（须在 localResourceRoots 许可面内，否则资源服务拒绝） */
   scriptUri: string
   /** 随装载注入的样式表地址（逐条独立装载，互不牵连） */
@@ -1135,6 +1141,50 @@ export interface AddonSuggestionControls {
 
 **验证**：`test/examples/input-behavior/src/symbolPicker.ts`、`test/browser/addonSuggestionControls.mjs`、`test/integration/suite/addonT15Cases.ts`
 
+### `suggestion-layout-experimental` 实验入口：联想分栏与网格（experimental.suggestionLayout）
+
+**分层**：实验入口（不随稳定 API 弃用期限承诺） · **执行端**：编辑器页 · **引入**：#877（开发中）
+> **实验入口**：清单 `experimental` 声明名 `suggestionLayout`——版本与随包状态见[实验入口跟踪](#实验入口跟踪)。
+
+**目标**：以嵌套行列重新排列已有平台控件，将候选显示为列表或网格，不需要操作 DOM。
+
+语义要点：
+- **适用模式**：编辑器页 Live；清单声明 suggestionLayout 的版本范围且兼容后可用。稳定列表与常用控件不要求声明。
+- **坐标与数据形状**：行列按声明顺序分配空间，窄窗折叠分栏。columns 为最大列数，方向键按实际绘制行移动。搜索框有文字时左右键仍移动插入点。
+- **生命周期**：先用 suggestions.register 登记联想，再用相同局部 ID 登记布局。可按阶段替换布局。单独释放布局会关闭正在使用它的面板，下次回到稳定列表；停用或释放联想时一并回收。
+- **错误与拒绝**：无同代次联想、布局有环、缺少或重复槽位及非法列数返回 invalid-registration；重复挂接返回 duplicate-id，装载已结束返回 released。
+- **历史与撤回**：仅改变展示。搜索、预览和布局切换不修改正文，确认仍经原联想动作通道。
+
+签名事实源：`src/shared/addonSuggestionLayout.ts`
+
+```ts
+/** 每棵树须恰好使用一次全部已声明控件，且有一个 list 或 grid 作为候选区。 */
+export type AddonSuggestionLayout =
+  | {
+      readonly kind: 'row' | 'column'
+      readonly children: readonly AddonSuggestionLayout[]
+      /** 单独滚动此区域。候选区始终可独立滚动。 */
+      readonly scroll?: boolean
+    }
+  | {
+      readonly kind: 'grid'
+      /** 一行最多几项（1–12，默认 6）。空间不足时平台自动减少列数。 */
+      readonly columns?: number
+    }
+  | { readonly kind: 'list' | 'search' | 'filters' | 'preview' | 'buttons' | 'hints' }
+
+export interface AddonSuggestionLayoutFacet {
+  /** 先通过 suggestions.register 注册。stages 可为指定阶段单独设置布局，其余阶段使用 layout。 */
+  register(
+    id: string,
+    layout: AddonSuggestionLayout,
+    stages?: Readonly<Record<string, AddonSuggestionLayout>>,
+  ): AddonSuggestionRegisterResult
+}
+```
+
+**验证**：`test/fixtures/addon-v02/addon/symbolGrid.ts`、`test/browser/addonSuggestionLayout.mjs`、`test/integration/suite/addonT02Cases.ts`
+
 ### `views-editor` 统一视图与编辑面（views / editor）
 
 **分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#355（T06）
@@ -1269,7 +1319,7 @@ export interface AddonEditCredential {
 ### `cm6-experimental` 实验入口：共享 CM6 运行时（experimental.cm6）
 
 **分层**：实验入口（不随稳定 API 弃用期限承诺） · **执行端**：编辑器页 · **引入**：#349（V02）、#351（T02 登记候选版本）、#406（language 语法树子集）
-> **实验入口**：清单 `experimental` 声明名 `cm6`——兼容边界见上方实验入口兼容清单。
+> **实验入口**：清单 `experimental` 声明名 `cm6`——版本与随包状态见[实验入口跟踪](#实验入口跟踪)。
 
 **目标**：页面 bundle 自构造的 CM6 模块命名空间（state 与 view）与语法树读取子集（language，#406 起），与生产控制器共享同一实例（构造器身份一致）。供高级扩展登记真正的 CM6 Extension 与做基于语法树的行类型判定。
 
@@ -1308,7 +1358,7 @@ export interface AddonCm6LanguageRuntime {
 ### `heading-fold-experimental` 实验入口：标题折叠查询与命令（experimental.headingFold）
 
 **分层**：实验入口（不随稳定 API 弃用期限承诺） · **执行端**：编辑器页 · **引入**：#410
-> **实验入口**：清单 `experimental` 声明名 `headingFold`——兼容边界见上方实验入口兼容清单。
+> **实验入口**：清单 `experimental` 声明名 `headingFold`——版本与随包状态见[实验入口跟踪](#实验入口跟踪)。
 
 **目标**：页面 SDK 的标题折叠实验入口（sdk.experimental.headingFold，#410）：按 views 面实例 ID 查询有效折叠区间（folds）与可折叠区间全集（foldable），并执行折叠命令（apply 五操作、foldAt/unfoldAt 按区间键批量组合、foldAll 可 upToLevel 参数化）。折叠本体随 #409 落地（Live 实例的 CM6 StateField）；查询消费本体派生视图（不复制派生逻辑），命令直传本体五操作执行体——编程触发与用户触发同链路（effect 直驱，无 DOM-only 路径）。
 
@@ -1388,7 +1438,7 @@ export interface AddonHeadingFoldFacet {
 ### `view-identity-experimental` 实验入口：视图身份反查（experimental.viewIdentity）
 
 **分层**：实验入口（不随稳定 API 弃用期限承诺） · **执行端**：编辑器页 · **引入**：#426
-> **实验入口**：清单 `experimental` 声明名 `viewIdentity`——兼容边界见上方实验入口兼容清单。
+> **实验入口**：清单 `experimental` 声明名 `viewIdentity`——版本与随包状态见[实验入口跟踪](#实验入口跟踪)。
 
 **目标**：页面 SDK 的视图身份反查面（sdk.experimental.viewIdentity，#426）：CM6 EditorView → views 面实例 ID。keymap/扩展回调拿到的是 view，按实例 ID 寻址的 API（headingFold 查询与命令等）经此换算——不再依赖「扩展槽仅挂主正文 Live 实例」的装配范围推定（该装配范围契约见开发指南「视图身份与扩展槽」）。
 
@@ -1415,7 +1465,7 @@ export interface AddonViewIdentityFacet {
 ### `syntax-experimental` 实验入口：行类型与行内标记查询（experimental.syntax）
 
 **分层**：实验入口（不随稳定 API 弃用期限承诺） · **执行端**：编辑器页 · **引入**：#433
-> **实验入口**：清单 `experimental` 声明名 `syntax`——兼容边界见上方实验入口兼容清单。
+> **实验入口**：清单 `experimental` 声明名 `syntax`——版本与随包状态见[实验入口跟踪](#实验入口跟踪)。
 
 **目标**：页面 SDK 的行类型/行内标记位置查询面（sdk.experimental.syntax，#433，#408 B+ 形态落定）：光标驱动的单点查询，供输入行为类组件判定当前位置语义（替代组件自带的全文档文本扫描）。live 树对 frontmatter 反语义（HorizontalRule/SetextHeading2）、公式零语义（皆 Paragraph），查询面在平台侧组合三条常驻管线（增量树 + frontmatter 区间缓存 + 跨行公式块表）给出平台自有枚举——不暴露树/节点句柄，不把 Lezer 节点名变成事实契约。
 
@@ -1486,7 +1536,7 @@ export interface AddonSyntaxFacet {
 ### `host-settings-experimental` 实验入口：宿主设置白名单读取（experimental.hostSettings）
 
 **分层**：实验入口（不随稳定 API 弃用期限承诺） · **执行端**：编辑器页 · **引入**：#457
-> **实验入口**：清单 `experimental` 声明名 `hostSettings`——兼容边界见上方实验入口兼容清单。
+> **实验入口**：清单 `experimental` 声明名 `hostSettings`——版本与随包状态见[实验入口跟踪](#实验入口跟踪)。
 
 **目标**：页面 SDK 的宿主设置读取面（sdk.experimental.hostSettings，#457）：按显式白名单读宿主设置的当前生效值（首项 editor.readingBreaks——阅读渲染宽松换行，#423），供组件按宿主行为决定自身门控（如 easy-typing 严格换行三模式）。不开放任意 configuration 全量读取——读取范围收敛是本入口的存在前提。
 

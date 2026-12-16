@@ -608,7 +608,16 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
           return unsubscribe
         },
       },
-      experimental: { cm6: env.cm6, headingFold: headingFoldFacet, viewIdentity: viewIdentityFacet, syntax: syntaxFacet, hostSettings: hostSettingsFacet },
+      experimental: { cm6: env.cm6, headingFold: headingFoldFacet, viewIdentity: viewIdentityFacet, syntax: syntaxFacet, hostSettings: hostSettingsFacet,
+        suggestionLayout: page === 'editor' && viewsFacet && env.addonSuggestions && manifest.experimental?.includes('suggestionLayout')
+          ? {
+              register: (id, layout, stages) => {
+                if (!isLoadActive(loadRecord) || loadRecord.faultReported) return { ok: false, reason: 'released' }
+                return env.addonSuggestions!.registerLayout(loadRecord.addonId, loadRecord.generation, id, layout, stages)
+              },
+            }
+          : undefined,
+      },
       ...(viewsFacet ? { views: viewsFacet } : {}),
       ...(page === 'editor' && viewsFacet && env.addonSuggestions ? {
         suggestions: {

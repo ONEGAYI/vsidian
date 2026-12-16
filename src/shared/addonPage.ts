@@ -26,6 +26,7 @@ import type { AddonSettingsControlsFacet } from './addonSettingsUi'
 import type { AddonViewHandle, AddonViewsFacet, AddonViewIdentityFacet } from './addonEditApi'
 import type { AddonBehaviorsFacet, AddonBehaviorStateFacet } from './addonBehaviors'
 import type { AddonSuggestionsFacet } from './addonSuggestions'
+import type { AddonSuggestionLayoutFacet } from './addonSuggestionLayout'
 import type {
   AddonCommandDefinition,
   AddonCommandRegisterResult,
@@ -159,6 +160,8 @@ export interface VsidianAddonPageSdk {
     readonly viewIdentity?: AddonViewIdentityFacet
     readonly syntax?: AddonSyntaxFacet
     readonly hostSettings?: AddonHostSettingsFacet
+    /** #877 仅为已声明兼容范围的组件提供；未声明仍可使用稳定列表和常用控件。 */
+    readonly suggestionLayout?: AddonSuggestionLayoutFacet
   }
   /** T06（#355）统一视图面（仅编辑器页；设置页为 undefined）：主正文、
    *  嵌入内部 Live 与悬停引用的句柄列表、快照读取、文本提交（默认原子

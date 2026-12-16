@@ -3,6 +3,8 @@ import { isUsableBehaviorName, isUsableLocalId, resolveAddonBehaviorName } from 
 import { currentLocaleLang } from '../shared/i18n'
 import type { AddonCommandsRuntime } from './addonCommands'
 import { validSuggestionTrigger } from './suggestionTrigger'
+import type { AddonSuggestionLayout } from '../shared/addonSuggestionLayout'
+import { snapshotLayouts, type SuggestionLayouts } from './suggestionLayout'
 import { addonLocalIdProblem } from '../shared/addonCommands'
 import type { AddonApplyEditsRequest, AddonApplyEditsResult } from '../shared/addonEditApi'
 import type {
@@ -21,6 +23,7 @@ interface SuggestionOwner {
 export interface SuggestionProvider extends SuggestionOwner {
   key: string
   registration: AddonSuggestionRegistration
+  layout?: SuggestionLayouts & { signal: AbortSignal }
   signal: AbortSignal
   dispose(): void
 }
@@ -99,6 +102,26 @@ export class AddonSuggestionRegistry {
 
   providers(): Iterable<SuggestionProvider> {
     return this.entries.values()
+  }
+
+  registerLayout(addonId: string, generation: number, id: string, layout: AddonSuggestionLayout,
+    stages?: Readonly<Record<string, AddonSuggestionLayout>>): AddonSuggestionRegisterResult {
+    if (!isUsableLocalId(id)) return { ok: false, reason: 'invalid-registration' }
+    const provider = this.entries.get(`${addonId}#${id}`)
+    if (!provider || provider.generation !== generation) return { ok: false, reason: 'invalid-registration' }
+    if (provider.layout) return { ok: false, reason: 'duplicate-id' }
+    const layouts = snapshotLayouts(provider.registration.controls, layout, stages)
+    if (!layouts) return { ok: false, reason: 'invalid-registration' }
+    const lifetime = new AbortController()
+    const { signal } = lifetime
+    provider.layout = { ...layouts, signal }
+    const dispose = () => {
+      if (signal.aborted) return
+      delete provider.layout
+      lifetime.abort()
+    }
+    provider.signal.addEventListener('abort', dispose, { signal })
+    return { ok: true, dispose }
   }
 
   releaseAddon(addonId: string, generation: number): void {

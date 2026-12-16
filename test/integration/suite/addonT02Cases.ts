@@ -269,6 +269,25 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
     })
     assert((docState?.docLength ?? 0) > 0, `docState 应携带装载时刻文档长度，实际 ${JSON.stringify(docState)}`)
     console.log('[#351] 两生命周期注册与编辑器页生产装载通过（通道闭环 + 绘制层计算色）')
+
+    // #877：真实清单声明通过宿主兼容判定，平台控件按实验布局绘制。
+    const uri = wsUri('lf.md').toString()
+    const doc = await vscode.workspace.openTextDocument(wsUri('lf.md'))
+    const original = doc.getText()
+    const post = (payload: unknown) => vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, payload)
+    await post({ kind: 'table.test.crossSelect', anchor: 0, head: 0 })
+    await post({ kind: 'table.test.domType', text: 'grid!' })
+    await pollDiag('搜索框聚焦且首行至少两列实际可见', async () => {
+      const state = await vscode.commands.executeCommand<{ paint?: { suggestions?: {
+        visible: boolean; searchFocused?: boolean; gridColumns?: number
+      } } }>('onegayi.vsidian._test.requestViewState', uri, 0)
+      const list = state?.paint?.suggestions
+      return list?.visible && list.searchFocused && (list.gridColumns ?? 0) > 1 && doc.getText() === 'grid!' + original
+        ? true : undefined
+    })
+    await post({ kind: 'table.test.history', op: 'undo' })
+    await pollDiag('撤销只恢复触发串前原文', async () => doc.getText() === original ? true : undefined)
+    console.log('[#877] 宿主清单到 webview 装载、网格命中绘制与独立焦点通过')
   }],
 
   ['附加组件 T02：手动停用释放运行贡献、设置能力保留（#351）', async () => {

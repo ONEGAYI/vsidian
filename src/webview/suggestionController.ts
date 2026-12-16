@@ -45,7 +45,8 @@ export class SuggestionController {
   ) {}
 
   readonly keymap = [
-    keymap.of(['ArrowUp', 'ArrowDown', 'Enter', 'Tab'].map(key => ({ key, run: () => this.handleKey(key) }))),
+    keymap.of(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Tab'].map(key =>
+      ({ key, run: () => this.handleKey(key) }))),
     EditorView.domEventHandlers({
       keydown: event => {
         if (event.key.length !== 1 || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return false
@@ -135,7 +136,8 @@ export class SuggestionController {
     const filter = selectedFilter ?? previous?.filter ?? controls?.filters?.[0]?.id
     const list = previous?.list ?? new SuggestionList(panel,
       resolveAddonBehaviorName(provider.registration.name, currentLocaleLang()), index => this.accept('click', index),
-      controls && { controls, actions: this.controlActions(panel) })
+      controls || provider.layout ? { controls: controls ?? {}, actions: this.controlActions(panel), layout: provider.layout } : undefined)
+    list.setStage(nextStage)
     list.controls?.sync(context.query, filter)
     const state: SuggestionState = {
       provider, panel, list, context, selection: view.state.selection, stage: nextStage, filter,
@@ -214,6 +216,7 @@ export class SuggestionController {
   private handleKey(key: string): boolean {
     const state = this.current
     if (!state || this.sessions.view?.compositionStarted || !this.valid(state)) return false
+    if ((key === 'ArrowLeft' || key === 'ArrowRight') && !state.list.grid) return false
     const { registration } = state.provider
     if (registration.onKey) {
       try {
@@ -229,12 +232,10 @@ export class SuggestionController {
       }
     }
     if (key === 'Tab' || key === 'Enter') return this.accept(key)
-    if (key !== 'ArrowDown' && key !== 'ArrowUp') return false
-    if (!state.items.length) return false
+    const next = state.list.nextIndex(key, state.active)
+    if (next === undefined) return false
     this.cancelAccept(state)
-    const delta = key === 'ArrowDown' ? 1 : -1
-    const last = state.items.length - 1
-    state.active = state.active < 0 && delta < 0 ? last : Math.max(0, Math.min(last, state.active + delta))
+    state.active = next
     state.manualId = state.items[state.active].id
     state.list.select(state.active)
     return true

@@ -748,6 +748,28 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     introduced: '#873（开发中）',
   },
   {
+    id: 'suggestion-layout-experimental',
+    group: 'page-sdk',
+    title: '实验入口：联想分栏与网格（experimental.suggestionLayout）',
+    layer: 'experimental',
+    experimentalEntry: 'suggestionLayout',
+    endpoints: ['editor-page'],
+    signatures: [{
+      module: 'src/shared/addonSuggestionLayout.ts',
+      symbols: ['AddonSuggestionLayout', 'AddonSuggestionLayoutFacet'],
+    }],
+    purpose: '以嵌套行列重新排列已有平台控件，将候选显示为列表或网格，不需要操作 DOM。',
+    semantics: {
+      modes: '编辑器页 Live；清单声明 suggestionLayout 的版本范围且兼容后可用。稳定列表与常用控件不要求声明。',
+      coordinates: '行列按声明顺序分配空间，窄窗折叠分栏。columns 为最大列数，方向键按实际绘制行移动。搜索框有文字时左右键仍移动插入点。',
+      lifecycle: '先用 suggestions.register 登记联想，再用相同局部 ID 登记布局。可按阶段替换布局。单独释放布局会关闭正在使用它的面板，下次回到稳定列表；停用或释放联想时一并回收。',
+      errors: '无同代次联想、布局有环、缺少或重复槽位及非法列数返回 invalid-registration；重复挂接返回 duplicate-id，装载已结束返回 released。',
+      history: '仅改变展示。搜索、预览和布局切换不修改正文，确认仍经原联想动作通道。',
+    },
+    verification: ['test/fixtures/addon-v02/addon/symbolGrid.ts', 'test/browser/addonSuggestionLayout.mjs', 'test/integration/suite/addonT02Cases.ts'],
+    introduced: '#877（开发中）',
+  },
+  {
     id: 'views-editor',
     group: 'page-sdk',
     title: '统一视图与编辑面（views / editor）',
@@ -1678,6 +1700,7 @@ export const ADDON_API_EXPERIMENTS: readonly AddonApiExperiment[] = [
   { entry: 'viewIdentity', apiId: 'view-identity-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
   { entry: 'syntax', apiId: 'syntax-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
   { entry: 'hostSettings', apiId: 'host-settings-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
+  { entry: 'suggestionLayout', apiId: 'suggestion-layout-experimental', version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [] },
 ]
 
 /** 发行台账（API 版本独立于 Vsidian 本体版本号；如实区分候选与已发布） */
