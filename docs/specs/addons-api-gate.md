@@ -225,6 +225,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **输入联想 S05 分支重锚**（#870，2026-12-16）：旧锚 `8804fd46` 复验通过。候选仅报告 `AddonSuggestionRegistration` 签名变化：查询增加第二参数与异步返回形态，并开放可选按键和确认回调。旧版单参数数组查询注册仍可编译，Emoji 样例在浏览器和 VS Code 1.82.3 通过。由 `990eac31367f732724dea2145a100bae3ea1930b` 发射新基线，纳入 `suggestions-actions` 的查询、阶段、动作和过期保护语义。50 条目、30 个签名模块、11 条台账复验一致，11 项兼容检查通过；版本和门禁规则未改变。
 
+**联想正文临时预览 E03 分支重锚**（#876，2026-12-16）：旧锚 `990eac31` 复验通过。候选只报告 `AddonLoadManifest.experimental` 和 `VsidianAddonPageSdk.experimental.suggestionPreview` 两个可选成员引起的声明变化（`out/test/e03/preanchor.json`）。已登记的五个实验入口保留原装配条件；新入口按当前组件声明装配。`suggestionPreview` 1.0.0 使用独立实验登记表，首发为 `pending`。生成参考的版本指引改指跟踪表，避免把新入口指向旧台账；交付测试仅在隔离仓库模拟新入口随包和首发回执。自功能提交 `91eda90d5aff7e5da66a49539afa201da8395d0c` 发射基线，复验 51 条目、30 个签名模块、11 条台账，兼容检查 11 项及契约测试 85 例通过。保留 API 1.10.0、真实发行证据与检查规则。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
