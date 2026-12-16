@@ -1087,20 +1087,27 @@ test('实验复核：按隔离 Git 锚点保护既有决定与随包证据，不
   const second = { kind: 'extend', decidedAt: '2026-11-02', reason: '验证修订', reviewAt: '2026-11-05' }
   const catalog = readSimText(sim, catalogPath)
   const withDecisions = (...records) => catalog.replace('decisions: []', `decisions: ${JSON.stringify(records)}`)
-  const { dir, sha } = initFixtureRepo(withDecisions(decision), { [evidence]: readSimText(sim, evidence) })
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const before = JSON.parse(readSimText(sim, path.relative(REPO_ROOT, BASELINE_PATH)))
   const real = realGitAccess(REPO_ROOT)
+  // 只替换决定历史。签名源必须来自原基线锚点，不能借用当前工作树的声明。
+  const declarations = Object.keys(before.declarations).map(file => [file, real.showCommitFile(before.meta.anchor.sha, file)])
+  const { dir, sha } = initFixtureRepo(withDecisions(decision), {
+    ...Object.fromEntries(declarations),
+    [evidence]: readSimText(sim, evidence),
+  })
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
   const fixture = realGitAccess(dir)
   const gitAccess = {
     ...real,
     showCommitFile: (ref, file) => (ref === sha ? fixture : real).showCommitFile(ref, file),
   }
   const baselinePath = path.join(sim, 'baseline.json')
-  const before = JSON.parse(readSimText(sim, path.relative(REPO_ROOT, BASELINE_PATH)))
-  writeFileSync(baselinePath, JSON.stringify({ ...before, meta: { ...before.meta, anchor: { sha } } }))
+  writeFileSync(baselinePath, JSON.stringify({ ...before, meta: { ...before.meta, anchor: { ...before.meta.anchor, sha, ref: sha } } }))
   const query = () => runAddonApiLifecycleCheck({ root: sim, baselinePath, gitAccess, now: '2026-11-03' })
   writeSimText(sim, catalogPath, withDecisions(decision, second))
-  assert.equal((await query()).registrationOk, true)
+  const appended = await query()
+  assert.equal(appended.checks.find(check => check.id === 'baseline-verification')?.status, 'pass', JSON.stringify(appended.failures))
+  assert.equal(appended.registrationOk, true)
   writeSimText(sim, catalogPath, withDecisions({ ...decision, reason: '换理由' }, second))
   assert.equal((await query()).registrationOk, false)
   const { report } = await runOnSimTree(sim, { baselinePath, gitAccess })
