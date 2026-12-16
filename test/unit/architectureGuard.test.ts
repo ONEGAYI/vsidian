@@ -204,13 +204,20 @@ export function checkSharedIsolationViolations(relPath: string, code: string): s
   return violations
 }
 
-const HTML_NATIVE_TITLE_ATTR_RE = /<[a-zA-Z][^>]*\s+title\s*=\s*(?:["']|\$\{)/
-const DOM_TARGET_NAME_RE = /(?:^|\b)(?:el|btn|button|icon|span|div|node|root|elem|element|link|anchor|img|input|label|header|chip|tab|card|badge|row|cell|bar|handle|trigger)$/i
-const DOM_TARGET_SUFFIX_RE = /(?:El|Btn|Button|Node|Span|Div|Element)$/
+// 匹配 HTML/模板片段中的原生 title 属性（含 <button title="..."> 与独立拼接片段 ' title="..."' / ` title=${...}`），
+// 要求前导为空白或 `<`，避免误伤 data-title="..." 等自定义属性。
+const HTML_NATIVE_TITLE_ATTR_RE = /(?:^|[\s<])title\s*=\s*(?:["']|\$\{)/
+
+// 显式豁免清单：仅收已核实的非悬停类字段 `this.title`（如 DOM 引用字段），新增豁免须注明理由。
+const NATIVE_TITLE_THIS_EXEMPT_FILES = new Set<string>([
+  // readingFindSource 的 this.title 是 DOM 元素引用字段（存 <span>），非悬停属性写入
+  'src/webview/readingFindSource.ts',
+])
 
 /** 检查 src/webview/ 与 src/shared/ 文件是否写入原生 DOM title 属性（应统一使用 data-tooltip） */
 export function checkWebviewNativeTitleViolations(relPath: string, code: string): string[] {
-  const sf = ts.createSourceFile(relPath, code, ts.ScriptTarget.Latest, true)
+  const normPath = relPath.replace(/\\/g, '/')
+  const sf = ts.createSourceFile(normPath, code, ts.ScriptTarget.Latest, true)
   const violations: string[] = []
 
   const visit = (node: ts.Node) => {
@@ -223,47 +230,45 @@ export function checkWebviewNativeTitleViolations(relPath: string, code: string)
       ts.isStringLiteralLike(node.arguments[0]) &&
       node.arguments[0].text.toLowerCase() === 'title'
     ) {
-      violations.push(`${relPath}:${lineOf(sf, node.getStart(sf))} 禁止 setAttribute('title', ...)，请改用 data-tooltip`)
+      violations.push(`${normPath}:${lineOf(sf, node.getStart(sf))} 禁止 setAttribute('title', ...)，请改用 data-tooltip`)
     }
 
-    // 2. domEl.title = ... 或 domEl['title'] = ...（排除 this.title = ... 类成员变量赋值）
+    // 2. 任意目标的 .title = ... 或 ['title'] = ...（与旧 noNativeHoverTitle 保持同覆盖，
+    //    不依赖变量名猜测；AST 天生放行对象字面量 { title: '...' }、读取与比较；
+    //    仅对已登记非悬停类字段文件的 this.title 赋值豁免）
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
       let targetExpr: ts.Expression | null = null
       let memberAccessDesc = ''
-      if (
-        ts.isPropertyAccessExpression(node.left) &&
-        node.left.name.text === 'title' &&
-        node.left.expression.kind !== ts.SyntaxKind.ThisKeyword
-      ) {
+      if (ts.isPropertyAccessExpression(node.left) && node.left.name.text === 'title') {
         targetExpr = node.left.expression
         memberAccessDesc = `${targetExpr.getText(sf)}.title`
       } else if (
         ts.isElementAccessExpression(node.left) &&
         ts.isStringLiteralLike(node.left.argumentExpression) &&
-        node.left.argumentExpression.text === 'title' &&
-        node.left.expression.kind !== ts.SyntaxKind.ThisKeyword
+        node.left.argumentExpression.text === 'title'
       ) {
         targetExpr = node.left.expression
         memberAccessDesc = `${targetExpr.getText(sf)}['title']`
       }
 
       if (targetExpr) {
-        const targetText = targetExpr.getText(sf)
-        if (DOM_TARGET_NAME_RE.test(targetText) || DOM_TARGET_SUFFIX_RE.test(targetText)) {
-          violations.push(`${relPath}:${lineOf(sf, node.getStart(sf))} 禁止写入 DOM 原生属性（${memberAccessDesc}），请改用 data-tooltip`)
+        const isExemptThisField =
+          targetExpr.kind === ts.SyntaxKind.ThisKeyword && NATIVE_TITLE_THIS_EXEMPT_FILES.has(normPath)
+        if (!isExemptThisField) {
+          violations.push(`${normPath}:${lineOf(sf, node.getStart(sf))} 禁止写入原生 title 属性（${memberAccessDesc}），请改用 data-tooltip`)
         }
       }
     }
 
-    // 3. HTML 字符串字面量或模板片段中的 <tag ... title="..."> / <tag ... title=${...}>
+    // 3. HTML 字符串字面量或模板片段中的原生 title="..." / title='...' / title=${...}
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
       if (HTML_NATIVE_TITLE_ATTR_RE.test(node.text)) {
-        violations.push(`${relPath}:${lineOf(sf, node.getStart(sf))} HTML 字符串中禁止使用原生 title 属性，请改用 data-tooltip`)
+        violations.push(`${normPath}:${lineOf(sf, node.getStart(sf))} HTML 字符串中禁止使用原生 title 属性，请改用 data-tooltip`)
       }
     } else if (ts.isTemplateExpression(node)) {
       const joined = node.head.text + node.templateSpans.map((s) => '${}' + s.literal.text).join('')
       if (HTML_NATIVE_TITLE_ATTR_RE.test(joined)) {
-        violations.push(`${relPath}:${lineOf(sf, node.getStart(sf))} HTML 模板中禁止使用原生 title 属性，请改用 data-tooltip`)
+        violations.push(`${normPath}:${lineOf(sf, node.getStart(sf))} HTML 模板中禁止使用原生 title 属性，请改用 data-tooltip`)
       }
     }
 
@@ -464,18 +469,44 @@ describe('架构红线检测器自证（正反用例）', () => {
     ).toEqual([])
   })
 
-  it('能拦截原生 title 写入、方括号赋值与 HTML/模板 title 属性，同时放行 data-tooltip 与类成员变量', () => {
+  it('能拦截任意变量名的原生 title 写入、方括号赋值与 HTML/模板 title 属性，同时放行普通数据对象、data-tooltip 与登记类成员', () => {
     expect(checkWebviewNativeTitleViolations('src/webview/a.ts', `btn.setAttribute('title', '关闭')`)).toHaveLength(1)
     expect(checkWebviewNativeTitleViolations('src/webview/a.ts', `closeBtn.title = '关闭'`)).toHaveLength(1)
     expect(checkWebviewNativeTitleViolations('src/webview/a.ts', `iconEl['title'] = '关闭'`)).toHaveLength(1)
+    // 任意变量名（即使不含 button/el 等关键词）写入 .title / ['title'] 同样拦截，保持与旧守卫同覆盖
+    expect(
+      checkWebviewNativeTitleViolations(
+        'src/webview/a.ts',
+        `const saveControl = document.createElement('button')\nsaveControl.title = 'Save'\nsaveControl['title'] = 'Save'`
+      )
+    ).toHaveLength(2)
+    expect(checkWebviewNativeTitleViolations('src/webview/a.ts', `this.title = 'Save'`)).toHaveLength(1)
     expect(checkWebviewNativeTitleViolations('src/webview/a.ts', `const html = '<button title="关闭">x</button>'`)).toHaveLength(1)
     expect(checkWebviewNativeTitleViolations('src/webview/a.ts', 'const html = `<button title=${tip}>x</button>`')).toHaveLength(1)
+    expect(checkWebviewNativeTitleViolations('src/webview/a.ts', `const attr = ' title="关闭"'`)).toHaveLength(1)
+    // 正向对照：普通对象字面量字段、属性读取/比较、登记豁免的 DOM 引用字段与 data-tooltip 均放行
     expect(
       checkWebviewNativeTitleViolations(
         'src/webview/ok.ts',
-        `this.title = document.createElement('span')\nitem.title = '标题'\nbtn.setAttribute('data-tooltip', '关闭')\nconst html = '<button data-tooltip="关闭">x</button>'`
+        [
+          `const meta = { title: 'Save' }`,
+          `const label = meta.title`,
+          `const same = meta.title === 'Save'`,
+          `btn.setAttribute('data-tooltip', '关闭')`,
+          `const html = '<button data-tooltip="关闭">x</button>'`,
+        ].join('\n')
       )
     ).toEqual([])
+    expect(
+      checkWebviewNativeTitleViolations(
+        'src/webview/readingFindSource.ts',
+        `this.title = document.createElement('span')\nthis.title = null`
+      )
+    ).toEqual([])
+    // 即便在豁免文件内，非 this.title 的原生写入也必须拦截
+    expect(
+      checkWebviewNativeTitleViolations('src/webview/readingFindSource.ts', `saveControl.title = 'Save'`)
+    ).toHaveLength(1)
   })
 
   it('能拦截宿主端 Node 20+/22+ 专属模块与 API，同时放行 Node 18 兼容写法', () => {
