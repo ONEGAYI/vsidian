@@ -1,5 +1,7 @@
 import type { AddonSuggestionAction, AddonSuggestionControls, AddonSuggestionItem } from '../shared/addonSuggestions'
 import type { SuggestionPanel } from './suggestionSession'
+import type { AddonSuggestionLayout } from '../shared/addonSuggestionLayout'
+import { arrangeLayout } from './suggestionLayout'
 
 export interface ControlActions {
   search(query: string): void
@@ -18,9 +20,11 @@ export class SuggestionControls {
   private readonly acceptButtons: HTMLButtonElement[] = []
   private preview?: HTMLElement
   private composing = false
+  private readonly slots = new Map<'list' | keyof AddonSuggestionControls, HTMLElement>()
+  private layout?: AddonSuggestionLayout
 
   constructor(
-    panel: SuggestionPanel,
+    private readonly panel: SuggestionPanel,
     config: AddonSuggestionControls,
     actions: ControlActions,
     reposition: () => void,
@@ -54,12 +58,13 @@ export class SuggestionControls {
       input.addEventListener('keydown', event => {
         if (this.composing || event.isComposing || event.keyCode === 229 ||
           event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
-        if (['ArrowUp', 'ArrowDown', 'Enter'].includes(event.key) && actions.key(event.key)) {
+        const horizontal = !input.value && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+        if ((horizontal || ['ArrowUp', 'ArrowDown', 'Enter'].includes(event.key)) && actions.key(event.key)) {
           event.preventDefault()
           event.stopPropagation()
         }
       }, { signal })
-      element.append(input)
+      this.slots.set('search', input)
       if (search.autoFocus) queueMicrotask(() => {
         if (!signal.aborted && input.isConnected) input.focus({ preventScroll: true })
       })
@@ -76,9 +81,9 @@ export class SuggestionControls {
         this.filters.set(filter.id, button)
         filters.append(button)
       }
-      element.append(filters)
+      this.slots.set('filters', filters)
     }
-    element.append(this.listbox)
+    this.slots.set('list', this.listbox)
 
     if (config.preview) {
       const details = document.createElement('details')
@@ -88,7 +93,7 @@ export class SuggestionControls {
       this.preview = document.createElement('div')
       details.append(summary, this.preview)
       details.addEventListener('toggle', reposition, { signal })
-      element.append(details)
+      this.slots.set('preview', details)
       panel.collapse = () => {
         if (!details.open) return false
         details.open = false
@@ -107,7 +112,7 @@ export class SuggestionControls {
         if (action.kind === 'accept') this.acceptButtons.push(button)
         buttons.append(button)
       }
-      element.append(buttons)
+      this.slots.set('buttons', buttons)
     }
     if (config.hints?.length) {
       const hints = document.createElement('div')
@@ -117,8 +122,17 @@ export class SuggestionControls {
         part.textContent = hint
         hints.append(part)
       }
-      element.append(hints)
+      this.slots.set('hints', hints)
     }
+    element.append(...this.slots.values())
+  }
+
+  arrange(layout: AddonSuggestionLayout): void {
+    if (layout === this.layout) return
+    const preview = this.slots.get('preview')
+    if (!this.layout && preview instanceof HTMLDetailsElement) preview.open = true
+    arrangeLayout(this.panel.element, this.slots, layout)
+    this.layout = layout
   }
 
   sync(query: string, filter?: string): void {

@@ -249,6 +249,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **输入联想管理验证关联重锚（#872）**：`suggestions-register` 增补用途仲裁与切换的 `keymap` 承诺。旧锚点对工作树的兼容检查通过，但隔离候选按锚点收集验证文件，缺少 `test/unit/suggestionPreferences.test.ts` 和 `test/browser/settingsPage.mjs`。从组合提交 `5d333e7a1964940d1c3ba723aa7f6b1197b65742` 重发 bootstrap，收齐两份关联并复验候选恢复态；54 个条目、30 个声明模块和 11 条发行历史不变。
 
+**联想分栏与网格分支重锚**（E01 / #877，2026-12-16）：旧锚 `25ff5c84` 从 Git 对象复验通过。候选仅报告两处可选字段扩展：装载清单的 `experimental` 传递宿主核准的声明，页面 SDK 的 `experimental.suggestionLayout` 提供布局；旧组件不声明也能使用原列表。由实现提交 `43d9a9899281a3ad51ca7e0f36032a01e9a8b83f` 独立发射 bootstrap 基线，52 条目、31 个声明模块和 11 条历史记录复验一致，11 项兼容检查通过。保留 API 1.10.0 和门禁；新实验只登记待首发，不回填既有发行或代替维护者复核。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：

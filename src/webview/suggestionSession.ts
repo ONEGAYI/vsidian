@@ -132,7 +132,17 @@ export class SuggestionSession {
     document.addEventListener('scroll', (event) => {
       if (event.target instanceof Node && event.target.contains(view.scrollDOM)) reposition()
     }, { capture: true, passive: true, signal })
-    window.addEventListener('resize', reposition, { signal })
+    const fit = () => {
+      if (signal.aborted) return
+      reposition()
+      element.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+    window.addEventListener('resize', fit, { signal })
+    if (typeof ResizeObserver === 'function') {
+      const bounds = new ResizeObserver(fit)
+      bounds.observe(view.dom)
+      signal.addEventListener('abort', () => bounds.disconnect(), { once: true })
+    }
     return panel
   }
 
@@ -159,8 +169,15 @@ function placePopup(popup: HTMLElement, view: EditorView, anchorPos: number): vo
   }
   // 测量时不切换 visibility，避免浏览器使正在编辑的搜索框失焦。
   popup.style.display = 'flex'
-  const height = popup.offsetHeight
-  const width = popup.offsetWidth
+  // coordsAtPos 返回视口坐标；祖先 CSS zoom 还会缩放 fixed 元素的尺寸和 left/top。
+  // 用同一视口坐标系决定夹位和翻边，只在写回样式时还原为布局像素。
+  const zoom = popup.currentCSSZoom || 1
+  popup.style.maxWidth = zoom > 1 ? `${(window.innerWidth - 16) / zoom}px` : ''
+  popup.style.maxHeight = ''
+  if (zoom > 1 && popup.getBoundingClientRect().height > window.innerHeight - 16) {
+    popup.style.maxHeight = `${(window.innerHeight - 16) / zoom}px`
+  }
+  const { height, width } = popup.getBoundingClientRect()
   let top = coords.bottom + 4
   if (top + height > window.innerHeight - 8) {
     top = Math.max(8, coords.top - height - 4)
@@ -178,7 +195,7 @@ function placePopup(popup: HTMLElement, view: EditorView, anchorPos: number): vo
     // 光标越视口：回退字段起点
   }
   const left = Math.min(Math.max(8, anchorLeft - width / 2), Math.max(8, window.innerWidth - width - 8))
-  popup.style.left = `${Math.round(left)}px`
-  popup.style.top = `${Math.round(top)}px`
+  popup.style.left = `${Math.round(left) / zoom}px`
+  popup.style.top = `${Math.round(top) / zoom}px`
   popup.style.visibility = 'visible'
 }

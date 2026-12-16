@@ -617,6 +617,14 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
               },
             }
           : undefined,
+        suggestionLayout: page === 'editor' && viewsFacet && env.addonSuggestions && manifest.experimental?.includes('suggestionLayout')
+          ? {
+              register: (id, layout, stages) => {
+                if (!isLoadActive(loadRecord) || loadRecord.faultReported) return { ok: false, reason: 'released' }
+                return env.addonSuggestions!.registerLayout(loadRecord.addonId, loadRecord.generation, id, layout, stages)
+              },
+            }
+          : undefined,
       },
       ...(viewsFacet ? { views: viewsFacet } : {}),
       ...(page === 'editor' && viewsFacet && env.addonSuggestions ? {

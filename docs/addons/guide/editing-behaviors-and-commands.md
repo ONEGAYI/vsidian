@@ -122,6 +122,30 @@ controls: {
 
 在搜索框里，Tab 切换控件，上下键移动高亮，Enter 确认。输入法定稿前不查询中间文字。Esc 先收起已展开的预览，再退出联想，丢弃独立搜索词并回到原编辑位置。见[符号选择样例](../../../test/examples/input-behavior/src/symbolPicker.ts)与[控件参考](../api-reference.md#suggestions-controls)。
 
+### 联想网格与分栏
+
+想把同一组候选改成符号网格，在组件清单的 `vsidianAddon` 下声明 `"experimental": { "suggestionLayout": "^1.0.0" }`。先用 `suggestions.register` 注册上例控件，假设其局部 ID 是 `symbols`，再用同一 ID 排列它们：
+
+```ts
+const grid = sdk.experimental.suggestionLayout?.register('symbols', {
+  kind: 'column', children: [
+    { kind: 'search' },
+    { kind: 'row', children: [
+      { kind: 'column', scroll: true, children: [{ kind: 'filters' }] },
+      { kind: 'grid', columns: 8 },
+    ] },
+    { kind: 'row', children: [{ kind: 'preview' }, { kind: 'buttons' }] },
+    { kind: 'hints' },
+  ],
+})
+```
+
+用 `row` 和 `column` 嵌套分栏，`scroll: true` 让该区域独立滚动。每个已配置控件须恰好出现一次，另放一个候选区（`list` 或 `grid`）。网格优先显示候选的 `icon`，没有图标则显示文字。列数是上限（1–12，默认 6），窄窗自动减列。上下键按实际行移动；搜索框为空时左右键选相邻项，有文字时移动插入点。
+
+第三个参数可按阶段名提供另一棵布局树，例如把详情阶段改回文字列表。布局从下次打开开始生效。若 `grid?.ok`，调用 `grid.dispose()` 会关闭使用这份布局的面板，保留普通联想注册。仅使用标准列表或常用控件时，不声明此入口。见[完整符号网格示例](../../../test/fixtures/addon-v02/addon/symbolGrid.ts)与[入口参考](../api-reference.md#suggestion-layout-experimental)。
+
+**Experimental suggestion layouts**: Declare `suggestionLayout: "^1.0.0"` in the add-on’s experimental manifest. Register a suggestion first, then pass its local ID, a layout tree and optional stage-specific trees to `sdk.experimental.suggestionLayout.register`. Include each enabled control exactly once and either a list or a responsive grid. Disposing the layout preserves the standard picker. Standard controls alone require no experimental declaration.
+
 ### 重排双链文件候选
 
 如果只是想把常用目录提前，不要自己拼接链接。在实际选用的双链实现中，直接返回 `files` 的结果：

@@ -16,6 +16,7 @@
 | [`syntax`](#syntax-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | — | — |
 | [`hostSettings`](#host-settings-experimental) | 可用 | 1.0.0 | [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) · 2026-10-14 | 2026-10-28 | — | — |
 | [`suggestionPreview`](#suggestion-preview-experimental) | 可用 | 1.0.0 | 待首次发布 | — | — | — |
+| [`suggestionLayout`](#suggestion-layout-experimental) | 可用 | 1.0.0 | 待首次发布 | — | — | — |
 
 ## 状态、版本与发行台账
 
@@ -81,6 +82,7 @@
     - [`suggestions-controls` 联想搜索、筛选、操作、预览与提示](#suggestions-controls)
     - [`wikilink-files` 双链文件查询与受控确认](#wikilink-files)
     - [`wikilink-headings` 双链标题查询与字段转阶段](#wikilink-headings)
+    - [`suggestion-layout-experimental` 实验入口：联想分栏与网格（experimental.suggestionLayout）](#suggestion-layout-experimental)
     - [`views-editor` 统一视图与编辑面（views / editor）](#views-editor)
     - [`suggestion-preview-experimental` 实验入口：输入联想正文临时预览（experimental.suggestionPreview）](#suggestion-preview-experimental)
     - [`cm6-experimental` 实验入口：共享 CM6 运行时（experimental.cm6）](#cm6-experimental)
@@ -478,6 +480,8 @@ export interface VsidianAddonPageSdk {
     readonly hostSettings?: AddonHostSettingsFacet
     /** #876 仅为已声明该入口的组件提供正文临时预览。 */
     readonly suggestionPreview?: AddonSuggestionPreviewFacet
+    /** #877 仅为已声明兼容范围的组件提供；未声明仍可使用稳定列表和常用控件。 */
+    readonly suggestionLayout?: AddonSuggestionLayoutFacet
   }
   /** T06（#355）统一视图面（仅编辑器页；设置页为 undefined）：主正文、
    *  嵌入内部 Live 与悬停引用的句柄列表、快照读取、文本提交（默认原子
@@ -1234,6 +1238,50 @@ export interface AddonWikilinkHeadingQuery {
 ```
 
 **验证**：`test/fixtures/addon-v02/addon/emojiEditor.ts`、`test/browser/addonSuggestions.mjs`、`test/browser/wikilinkSuggest.mjs`、`test/unit/wikilinkSuggestSession.test.ts`、`test/unit/wikilinkField.test.ts`、`test/integration/suite/cases.ts`
+
+### `suggestion-layout-experimental` 实验入口：联想分栏与网格（experimental.suggestionLayout）
+
+**分层**：实验入口（不随稳定 API 弃用期限承诺） · **执行端**：编辑器页 · **引入**：#877（开发中）
+> **实验入口**：清单 `experimental` 声明名 `suggestionLayout`——版本与随包状态见[实验入口跟踪](#实验入口跟踪)。
+
+**目标**：以嵌套行列重新排列已有平台控件，将候选显示为列表或网格，不需要操作 DOM。
+
+语义要点：
+- **适用模式**：编辑器页 Live；清单声明 suggestionLayout 的版本范围且兼容后可用。稳定列表与常用控件不要求声明。
+- **坐标与数据形状**：行列按声明顺序分配空间，窄窗折叠分栏。columns 为最大列数，方向键按实际绘制行移动。搜索框有文字时左右键仍移动插入点。
+- **生命周期**：先用 suggestions.register 登记联想，再用相同局部 ID 登记布局。可按阶段替换布局。单独释放布局会关闭正在使用它的面板，下次回到稳定列表；停用或释放联想时一并回收。
+- **错误与拒绝**：无同代次联想、布局有环、缺少或重复槽位及非法列数返回 invalid-registration；重复挂接返回 duplicate-id，装载已结束返回 released。
+- **历史与撤回**：仅改变展示。搜索、预览和布局切换不修改正文，确认仍经原联想动作通道。
+
+签名事实源：`src/shared/addonSuggestionLayout.ts`
+
+```ts
+/** 每棵树须恰好使用一次全部已声明控件，且有一个 list 或 grid 作为候选区。 */
+export type AddonSuggestionLayout =
+  | {
+      readonly kind: 'row' | 'column'
+      readonly children: readonly AddonSuggestionLayout[]
+      /** 单独滚动此区域。候选区始终可独立滚动。 */
+      readonly scroll?: boolean
+    }
+  | {
+      readonly kind: 'grid'
+      /** 一行最多几项（1–12，默认 6）。空间不足时平台自动减少列数。 */
+      readonly columns?: number
+    }
+  | { readonly kind: 'list' | 'search' | 'filters' | 'preview' | 'buttons' | 'hints' }
+
+export interface AddonSuggestionLayoutFacet {
+  /** 先通过 suggestions.register 注册。stages 可为指定阶段单独设置布局，其余阶段使用 layout。 */
+  register(
+    id: string,
+    layout: AddonSuggestionLayout,
+    stages?: Readonly<Record<string, AddonSuggestionLayout>>,
+  ): AddonSuggestionRegisterResult
+}
+```
+
+**验证**：`test/fixtures/addon-v02/addon/symbolGrid.ts`、`test/browser/addonSuggestionLayout.mjs`、`test/integration/suite/addonT02Cases.ts`
 
 ### `views-editor` 统一视图与编辑面（views / editor）
 

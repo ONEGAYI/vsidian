@@ -15,6 +15,7 @@ const loader = installAddonPageLoader({
 })
 const addonId = 'vsidian-test-fixture.controls'
 Object.assign(window, {
-  loadControls: (scriptUri: string) => loader.load({ addonId, generation: 1, page: 'editor', scriptUri, cssUris: [] }),
-  unloadControls: () => loader.unload(addonId, 1),
+  loadControls: (scriptUri: string, generation = 1, experimental?: string[]) =>
+    loader.load({ addonId, generation, experimental, page: 'editor', scriptUri, cssUris: [] }),
+  unloadControls: (generation = 1) => loader.unload(addonId, generation),
 })

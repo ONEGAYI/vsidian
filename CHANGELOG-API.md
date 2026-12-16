@@ -16,6 +16,7 @@
 
 - 输入联想（#870）新增异步结果与分帧刷新、按阶段处理按键和确认、连续插入与同组件命令。既有单参数查询回调和数组返回值仍可用。见[异步候选与连续插入](docs/addons/guide/editing-behaviors-and-commands.md#异步候选与连续插入)。
 - 输入联想可选 `controls`（#873）：用稳定接口加入搜索框、筛选标签、按钮、候选预览与提示。查询和动作的 `filter` 返回当前标签 ID，候选的 `preview` 提供预览文字。见[独立搜索与控件](docs/addons/guide/editing-behaviors-and-commands.md#独立搜索与控件)。
+- [联想网格与分栏](docs/addons/guide/editing-behaviors-and-commands.md#联想网格与分栏)（#877）：实验入口 `suggestionLayout@1.0.0` 可按阶段重排已注册的控件，支持行列嵌套、区域滚动和自适应网格。需在清单声明兼容范围；稳定列表和常用控件不依赖此入口。
 
 - 双链联想（#874）新增 [`request.wikilink.files`](docs/addons/guide/editing-behaviors-and-commands.md#重排双链文件候选)。组件可重排文件列表，确认时把当前候选交给平台处理三档路径、锚点与默认显示文字。/ Selected wikilink providers can reorder file results and delegate acceptance to the editor.
 

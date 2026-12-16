@@ -282,6 +282,7 @@ export function createDefaultRegistryPorts(
       syntax: ADDON_EXPERIMENTAL_SYNTAX_VERSION,
       hostSettings: ADDON_EXPERIMENTAL_HOST_SETTINGS_VERSION,
       suggestionPreview: ADDON_EXPERIMENTAL_SUGGESTION_PREVIEW_VERSION,
+      suggestionLayout: ADDON_EXPERIMENTAL_SUGGESTION_LAYOUT_VERSION,
     },
     officialIds: OFFICIAL_ADDON_EXTENSION_IDS,
     findExtension,
@@ -322,3 +323,6 @@ export const ADDON_EXPERIMENTAL_HOST_SETTINGS_VERSION = '1.0.0'
 
 /** #876 正文临时预览，独立于稳定联想注册。 */
 export const ADDON_EXPERIMENTAL_SUGGESTION_PREVIEW_VERSION = '1.0.0'
+
+/** #877 嵌套布局和网格，独立于稳定联想注册。 */
+export const ADDON_EXPERIMENTAL_SUGGESTION_LAYOUT_VERSION = '1.0.0'

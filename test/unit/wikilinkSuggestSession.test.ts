@@ -2046,8 +2046,7 @@ describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () =>
     stubbed.coordsAtPos = (pos: number) => pos === head
       ? { left: lefts.head, top: 100, bottom: 118 }
       : { left: lefts.anchor, top: 100, bottom: 118 } // innerFrom=2 ≠ head
-    Object.defineProperty(popup!, 'offsetWidth', { configurable: true, get: () => size.w })
-    Object.defineProperty(popup!, 'offsetHeight', { configurable: true, get: () => size.h })
+    popup!.getBoundingClientRect = () => new DOMRect(0, 0, size.w, size.h)
     window.dispatchEvent(new Event('resize'))
     return { controller, view, popup: popup! }
   }
@@ -2098,6 +2097,18 @@ describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () =>
     }
   })
 
+  it('125% 缩放下使用视口宽度居中，写回位置使用布局像素', () => {
+    const { controller, popup } = openFilePopup({ head: 520, anchor: 400 }, { w: 250, h: 125 })
+    try {
+      Object.defineProperty(popup, 'currentCSSZoom', { value: 1.25 })
+      window.dispatchEvent(new Event('resize'))
+      expect(popup.style.left).toBe('316px') // (520 - 250/2) / 1.25
+      expect(popup.style.top).toBe('97.6px') // (118 + 4) / 1.25
+    } finally {
+      controller.dispose()
+    }
+  })
+
   it('光标近左缘钳制到 8；光标近右缘钳制到 innerWidth - width - 8', () => {
     // jsdom window.innerWidth 默认 1024；宽 200 → 右钳位 816
     const nearLeft = openFilePopup({ head: 5, anchor: 400 }, { w: 200, h: 100 })
@@ -2128,8 +2139,7 @@ describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () =>
       stubbed.coordsAtPos = (pos: number) => pos === head
         ? null
         : { left: 400, top: 100, bottom: 118 }
-      Object.defineProperty(popup, 'offsetWidth', { configurable: true, get: () => 200 })
-      Object.defineProperty(popup, 'offsetHeight', { configurable: true, get: () => 100 })
+      popup.getBoundingClientRect = () => new DOMRect(0, 0, 200, 100)
       window.dispatchEvent(new Event('resize'))
       expect(popup.style.left).toBe('300px') // 400 - 200/2
     } finally {
