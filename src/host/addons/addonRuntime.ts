@@ -34,6 +34,7 @@ import type { AddonSettingsLocateTarget } from '../../shared/addonSettingsContex
 import { AddonStorageService } from './addonStorageService'
 import type { AddonPasteRuleService } from './addonPasteRuleService'
 import { AddonExportConverterService } from './addonExportConverters'
+import { AddonCalloutService } from './addonCalloutService'
 import type { AddonResourceSession } from './addonRuntimeResources'
 import type { AddonToolSession } from './addonTools'
 import type { AddonThemeRegisterOutcome } from '../../shared/addonThemes'
@@ -133,6 +134,7 @@ interface RuntimeRecord {
 const NOOP_HANDLE: AddonRegistrationHandle = { dispose: () => {} }
 
 export class AddonRuntime {
+  readonly callouts = new AddonCalloutService()
   private readonly records = new Map<string, RuntimeRecord>()
   readonly exportConverters = new AddonExportConverterService((addonId, phase, error) => {
     const record = this.records.get(addonId)
@@ -704,6 +706,12 @@ export class AddonRuntime {
         },
       },
       channel: this.buildChannelRegistry(addonId, record, 'run', run.handlers),
+      callouts: {
+        register: (declaration) => {
+          if (!this.isLive(record, addonId) || record.run !== run) return { ok: false, reason: 'released' }
+          return this.callouts.register(addonId, declaration)
+        },
+      },
       // #541 T01 粘贴规则：enable 生命周期登记面（身份注入 + 代次守卫；
       // 运行贡献释放时整组件撤回——见 releaseRun）
       paste: {
@@ -832,6 +840,7 @@ export class AddonRuntime {
     if (!run) return
     record.run = null
     this.exportConverters.clearAddon(this.entryOf(record))
+    this.callouts.releaseAddon(this.entryOf(record))
     // #541 T01 粘贴规则随运行贡献释放整组件撤回（停用/故障/代次结束与
     // enable 半初始化回收共用本收口；幂等——releaseAddon 对无规则组件无操作）
     this.ports.pasteRules.releaseAddon(this.entryOf(record))

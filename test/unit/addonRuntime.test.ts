@@ -115,6 +115,99 @@ function harness(options: { store?: ReturnType<typeof memoryStore>; installDirs?
 
 const EDITOR_ENTRY = { entry: 'dist/editor.js', css: ['dist/editor.css'], resources: ['dist/assets'] }
 
+describe('#862 不注册联想或页面的宿主 Callout 类型', () => {
+  const review = { id: 'Review', aliases: ['Rv'], nameZh: '审阅', color: '#df389e', icon: 'lucide-check' }
+
+  it('快照隔离声明对象，停用和迟到句柄不能改变新代次', () => {
+    const h = harness()
+    const handles: import('../../src/shared/addonCallouts').AddonCalloutRegistration[] = []
+    const late: (() => unknown)[] = []
+    const aliases = ['Rv']
+    h.register({ enable({ callouts }) {
+      handles.push(callouts!.register({ ...review, aliases: handles.length ? ['Rv'] : aliases }))
+      late.push(() => callouts!.register(review))
+    } })
+    expect(handles[0]?.ok).toBe(true)
+    const snapshot = h.runtime.callouts.snapshot()
+    aliases[0] = 'changed'
+    expect(snapshot.sources).toEqual([{ ...review, addonId: 'fixture.demo', id: 'review', aliases: ['rv'] }])
+    expect(Object.isFrozen(snapshot.sources[0]!.aliases)).toBe(true)
+    expect(h.runtime.desiredEditorLoads()).toEqual([])
+    h.runtime.setUserEnabled('fixture.demo', false)
+    expect(late[0]!()).toEqual({ ok: false, reason: 'released' })
+    expect(h.runtime.callouts.snapshot().sources).toHaveLength(0)
+    h.runtime.setUserEnabled('fixture.demo', true)
+    if (handles[0]?.ok) handles[0].dispose()
+    expect(h.runtime.callouts.snapshot().sources).toEqual(snapshot.sources)
+    if (handles[1]?.ok) handles[1].dispose()
+    expect(h.runtime.callouts.snapshot().sources).toHaveLength(0)
+    expect(snapshot.sources).toHaveLength(1)
+  })
+
+  it('故障撤回半初始化的声明', () => {
+    const h = harness()
+    h.register({ enable({ callouts }) {
+      callouts!.register(review)
+      throw new Error('boom')
+    } })
+    expect(h.runtime.runtimeStatus('fixture.demo')?.runState).toBe('faulted')
+    expect(h.runtime.callouts.snapshot().sources).toHaveLength(0)
+  })
+
+  it('拒绝内置名、同组件重复、双向别名碰撞和非法载荷，拒绝不污染快照', () => {
+    const service = harness().runtime.callouts
+    expect(service.register('a.demo', review).ok).toBe(true)
+    const before = service.snapshot()
+    for (const id of ['Note', 'IMPORTANT', 'CAUTION']) {
+      expect(service.register('b.demo', { ...review, id })).toMatchObject({ ok: false, reason: 'reserved-name' })
+      expect(service.register('b.demo', { ...review, aliases: [id] })).toMatchObject({ ok: false, reason: 'reserved-name' })
+    }
+    expect(service.register('a.demo', review)).toMatchObject({ ok: false, reason: 'duplicate-id' })
+    for (const [id, alias] of [['rv', 'other'], ['other', 'Review'], ['other', 'rv']] as const) {
+      expect(service.register('b.demo', { ...review, id, aliases: [alias] })).toMatchObject({ ok: false, reason: 'alias-conflict' })
+    }
+    for (const fields of [{ id: 'not one' }, { aliases: ['X', 'x'] }, { aliases: ['REVIEW'] },
+      { color: 'red; display:none' }, { icon: 'url(https://example.org)' }, { icon: 'unknown-icon' },
+      { addonId: 'spoof' }]) {
+      expect(service.register('b.demo', { ...review, ...fields })).toMatchObject({ ok: false, reason: 'invalid-declaration' })
+    }
+    expect(service.snapshot()).toBe(before)
+  })
+
+  it('同名来源的默认选择与激活顺序无关；后装组件不能抢占，回退只在原来源不可用时生效', () => {
+    const a = harness().runtime.callouts
+    const b = harness().runtime.callouts
+    for (const owner of ['c.demo', 'b.demo']) a.register(owner, review)
+    for (const owner of ['b.demo', 'c.demo']) b.register(owner, review)
+    expect(a.snapshot()).toEqual(b.snapshot())
+    expect(a.snapshot().selected.review).toBe('b.demo')
+    a.retainDefaults()
+    a.register('a.demo', review)
+    expect(a.snapshot().selected.review).toBe('b.demo')
+    a.releaseAddon('b.demo')
+    expect(a.snapshot().selected.review).toBe('a.demo')
+    a.register('b.demo', review)
+    expect(a.snapshot().selected.review).toBe('b.demo')
+    const next = harness().runtime.callouts
+    next.retainDefaults(a.discoveryDefaults())
+    next.register('a.demo', review)
+    next.register('b.demo', review)
+    expect(next.snapshot().selected.review).toBe('b.demo')
+  })
+
+  it('禁用期间仍保留默认来源；与用户选择分开，首次发现可按更小的 ID 收敛', () => {
+    const service = harness().runtime.callouts
+    service.register('z.demo', review)
+    service.register('b.demo', review)
+    service.releaseAddon('b.demo')
+    expect(service.discoveryDefaults()).toEqual({ review: 'b.demo' })
+    service.retainDefaults()
+    service.register('a.demo', review)
+    service.register('b.demo', review)
+    expect(service.snapshot().selected.review).toBe('b.demo')
+  })
+})
+
 it('#543 导航代次只在组件启用且相同编辑器代次时有效', () => {
   const h = harness()
   h.register({ enable(ctx) { ctx.pages.registerEditor(EDITOR_ENTRY) } })

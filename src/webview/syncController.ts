@@ -71,6 +71,7 @@ import { htmlToMarkdown } from './htmlToMarkdown'
 import { mathBlocksField } from './liveMath'
 import { planRichPaste, prepareRichPaste, richPasteDistributionMatches } from './richPastePlan'
 import type { AddonPasteRule } from '../shared/addonPasteRules'
+import { CalloutRegistry } from './calloutRegistry'
 import type { ClipboardSnapshot } from './clipboardPaste'
 import { PASTE_PRESERVE_FORMATTING_KEY, PASTE_EMPHASIS_BOUNDARY_KEY, PASTE_ASK_BEFORE_KEY, PASTE_SPLIT_UNDO_KEY, APPEARANCE_EDITOR_THEME_KEY } from '../shared/settings'
 import { EDITOR_THEME_DEFAULT, type EditorThemeId } from '../shared/editorThemes'
@@ -427,7 +428,7 @@ import { resolveStaleTaskToggle } from './taskToggle'
 import { SnippetLoader } from './snippetLoader'
 import {
   initCalloutIconStyleWatch,
-  mountCalloutIcons,
+  scheduleCalloutIconResolve,
   scheduleCalloutIconRefresh,
   setCalloutIconDiagnosticsSink,
 } from './calloutIconMount'
@@ -1045,6 +1046,7 @@ export class WebviewSyncController {
    *  捕获引用，转换中不拼接两个注册代次） */
   private addonPasteRules: readonly AddonPasteRule[] = []
   private addonPasteRulesVersion = -1
+  private readonly calloutRegistry = new CalloutRegistry()
   private pastePreferenceReqId = 0
   /** #438 右键导出直发的 reqId 序列（与弹窗工具条导出各自的计数独立，
    *  宿主只按面板会话关联应答——两序列不要求全局唯一） */
@@ -2373,6 +2375,7 @@ export class WebviewSyncController {
 
   dispose(): void {
     this.hibernateProbe = undefined
+    this.calloutRegistry.dispose()
     this.toast?.dispose()
     this.richPasteDialog?.dispose()
     this.richPasteDialog = undefined
@@ -3006,6 +3009,9 @@ export class WebviewSyncController {
         setCalloutFoldBindingHints(() => getEffectiveBindings(overrides, 'calloutToggleFold'))
         break
       }
+      case 'addonCallouts.snapshot':
+        this.calloutRegistry.apply(message.snapshot)
+        break
       case 'addonPasteRules.snapshot': {
         // #541 T01 附加组件粘贴规则有效快照：缓存当前有效集（版本守卫——
         // 旧版本迟到快照不回退已撤回的规则代次）；粘贴使用开始时捕获，
@@ -5120,7 +5126,8 @@ export class WebviewSyncController {
   }
 
   private mountReadingVisuals(el: HTMLElement): void {
-    mountCalloutIcons(el)
+    // 与引用阅读相同：虚拟块此时尚未入位，插入后再读实际的 CSS 图标。
+    for (const icon of el.querySelectorAll('.callout-icon')) scheduleCalloutIconResolve(icon)
     if (this.images) prepareHtmlResources(el, { images: this.images })
     mountReadingGraphics(el, this.view ? liveRendererFrame(this.view) : undefined)
   }
@@ -11808,6 +11815,13 @@ export class WebviewSyncController {
   private collectPaint(): PaintProbe {
     const view = this.view
     const imageScope = this.viewMode === 'reading' ? this.readingContainer : view?.contentDOM
+    const calloutAppearance = Array.from(imageScope?.querySelectorAll<HTMLElement>('.callout-icon') ?? [])
+      .filter(icon => hitPaintedElement(icon, icon.closest<HTMLElement>('.callout-title') ?? icon))
+      .map(icon => ({
+        id: icon.closest<HTMLElement>('[data-callout]')?.dataset.callout ?? '',
+        color: getComputedStyle(icon).color,
+        svgWidth: icon.querySelector('svg')?.getBoundingClientRect().width ?? 0,
+      }))
     const refs = Array.from(imageScope?.querySelectorAll<HTMLElement>('.vsidian-footnote-ref') ?? [])
       .filter(el => hitPaintedElement(el))
     const footnotes = refs.length ? {
@@ -13083,6 +13097,7 @@ export class WebviewSyncController {
       // #655（T04）callout 折叠绘制观测（Live 侧箭头/收起区间）与阅读侧
       //  收起呈现（仅 reading 模式采集）
       calloutFold: collectCalloutFoldPaint(view),
+      ...(calloutAppearance.length ? { calloutAppearance } : {}),
       ...(this.viewMode === 'reading' && this.readingView
         ? { readingCalloutFold: this.readingView.collectCalloutFoldPaint() }
         : {}),

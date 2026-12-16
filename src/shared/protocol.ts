@@ -28,6 +28,7 @@ import { parseBehaviorQueryFilter, type BehaviorQueryFilter } from './behaviorFi
 import { isAddonRenderersRegisteredPayload, isAddonRenderersTablePayload } from './addonRenderers'
 import { isRendererRequest, isRendererReply, type RendererRequest, type RendererReply } from './rendererReferences'
 import { isAddonPasteRulesSnapshot } from './addonPasteRules'
+import { isCalloutRegistrySnapshot, type CalloutRegistrySnapshot } from './addonCallouts'
 import { isAddonThemeEnvironmentPayload, isAddonThemesStatePayload } from './addonThemes'
 import { isAddonSettingDefinition, isAddonSettingGroupDeclaration, isAddonSettingSearchEntry, isAddonSettingStoredValue } from './addonSettings'
 import { ADDON_DEFAULT_BINDINGS_MAX } from './addonCommands'
@@ -1321,6 +1322,7 @@ export type HostToWebview =
    *  面板 ready 与快照变化时推送；停用/故障/代次结束的撤回同样经新快照
    *  广播——webview 侧旧版本快照迟到不回退 */
   | { kind: 'addonPasteRules.snapshot'; snapshot: import('./addonPasteRules').AddonPasteRulesSnapshot }
+  | { kind: 'addonCallouts.snapshot'; snapshot: CalloutRegistrySnapshot }
   /** #546 T07 主题目录状态（宿主 → 设置页 webview）：组件主题目录 + 唯一
    *  首选与可用性（形态与守卫的单一事实源在 shared/addonThemes）。设置页
    *  经 addons.themesGet 拉取；目录/首选/可用性变化后主动推送，webview 等
@@ -3229,6 +3231,8 @@ export interface PaintProbe {
   readingFold?: ReadingFoldPaintProbe
   /** #655（T04）Callout 折叠绘制观测（无 Live 视图时缺省） */
   calloutFold?: CalloutFoldPaintProbe
+  /** 当前模式可见的 Callout 标识、标题计算色与自定义图标的实际宽度。 */
+  calloutAppearance?: Array<{ id: string; color: string; svgWidth: number }>
   /** #655（T04）阅读态 callout 折叠绘制观测（仅 reading 模式采集） */
   readingCalloutFold?: ReadingCalloutFoldPaintProbe
   /** #358 T09 渲染提供者接管绘制观测：文档内图形容器的生效提供者与
@@ -4491,6 +4495,9 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       typeof v.readingFold.arrowCollapsed === 'boolean' &&
       (v.readingFold.hiddenTextInDom === null || typeof v.readingFold.hiddenTextInDom === 'boolean') &&
       (v.readingFold.hiddenLinePainted === null || typeof v.readingFold.hiddenLinePainted === 'boolean'))) &&
+    (v.calloutAppearance === undefined || (Array.isArray(v.calloutAppearance) &&
+      v.calloutAppearance.every(row => isObject(row) && typeof row.id === 'string' &&
+        typeof row.color === 'string' && typeof row.svgWidth === 'number'))) &&
     (v.calloutFold === undefined || (isObject(v.calloutFold) &&
       typeof v.calloutFold.foldableCount === 'number' &&
       typeof v.calloutFold.foldCount === 'number' &&
@@ -7021,6 +7028,8 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
     case 'addonRenderers.table':
       // #358 T09 生效表内层守卫（单一事实源在 shared/addonRenderers）
       return isAddonRenderersTablePayload(v.table)
+    case 'addonCallouts.snapshot':
+      return isCalloutRegistrySnapshot(v.snapshot)
     case 'addonPasteRules.snapshot':
       // #541 T01 粘贴规则快照内层守卫（单一事实源在 shared/addonPasteRules）
       return isAddonPasteRulesSnapshot(v.snapshot)

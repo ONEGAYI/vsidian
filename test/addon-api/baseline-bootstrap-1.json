@@ -5,8 +5,8 @@
     "mode": "bootstrap",
     "anchor": {
       "kind": "commit",
-      "sha": "62d00bd51bb07921f814ceb9885368e8334f3655",
-      "ref": "62d00bd51bb07921f814ceb9885368e8334f3655",
+      "sha": "779ab646454a94a0d3bbabf949f061c581a4c00d",
+      "ref": "779ab646454a94a0d3bbabf949f061c581a4c00d",
       "catalogPath": "src/shared/addonApiCatalog.ts"
     },
     "note": "bootstrap 显式初始基线：锚点是提交（不是发行标签），在首个真实发行前建立——不伪造已发布锚点。首个稳定 API 发行时应以 release 模式重新锚定。",
@@ -1141,6 +1141,41 @@
       "introduced": "#353（T04）"
     },
     {
+      "id": "callouts-register",
+      "group": "renderers",
+      "title": "登记 Callout 类型与默认外观",
+      "layer": "stable-candidate",
+      "endpoints": [
+        "host"
+      ],
+      "purpose": "在 enable 上下文调用 callouts.register 声明一种类型，不要求编辑器页面、渲染器或联想。组件身份由宿主注入。兼容旧宿主时先检测可选的 callouts。",
+      "semantics": {
+        "modes": "实时预览与阅读模式按原标识或别名显示，切换来源与组件启停不改 Markdown。默认颜色支持十六进制、RGB 三元组或 var(--变量名)，图标沿用随包 Lucide 集合和显示时净化的 SVG；主题和 CSS 片段可覆盖。",
+        "autoRules": "标识与别名仅限 ASCII 字母、数字、下划线或连字符，去掉两端空白后转小写。跨组件同名按规范标识合并，首次发现按稳定组件 ID 升序选取，后来安装的组件不抢占原来源。全部撤回时保留原标识并回落 note 外观。",
+        "lifecycle": "成功句柄 dispose 只撤回自身且可重复调用。组件停用、故障或代次结束撤回其全部类型，恢复时重新登记。无联想开关依赖。",
+        "errors": "invalid-declaration（字段、标识、颜色或图标声明无效）、reserved-name（抢占内置类型或别名）、duplicate-id（同组件重复）、alias-conflict（与另一类型的规范名或别名相撞）、released（运行代次结束）。拒绝不装配、不自动暂停组件。"
+      },
+      "signatures": [
+        {
+          "module": "src/shared/addonCallouts.ts",
+          "symbols": [
+            "AddonCalloutsFacet",
+            "AddonCalloutDeclaration",
+            "AddonCalloutRegistration"
+          ]
+        }
+      ],
+      "verification": [
+        "test/addonApi/publicApiConsumer.ts",
+        "test/unit/addonRuntime.test.ts",
+        "test/unit/protocol.test.ts",
+        "test/browser/calloutIcon.mjs",
+        "test/integration/addonFixtures/addon-ok/extension.js",
+        "test/integration/suite/cases.ts"
+      ],
+      "introduced": "#862（开发中）"
+    },
+    {
       "id": "renderer-aliases",
       "group": "renderers",
       "title": "按提供者匹配大小写与热更新别名",
@@ -1750,7 +1785,7 @@
     "src/host/addons/addonRegistry.ts": {
       "AddonDefinition": "/** 组件注册传入的定义（T02 形状：setup 轻量接入 + enable 运行装配） */\nexport interface AddonDefinition {\n  /** 轻量接入回调：注册成功时在本接入代次恰好调用一次 */\n  setup?(context: AddonSetupContext): void\n  /** 运行装配回调：按用户功能开关开启时调用；关闭或故障时释放所属注册 */\n  enable?(context: AddonEnableContext): void\n}",
       "AddonSetupContext": "/** 轻量接入上下文（setup 生命周期：设置定义 + 自己的设置入口 + 设置通信。\n *  普通功能停用后保留；故障暂停时回收组件代码——迟到注册被拒） */\nexport interface AddonSetupContext extends AddonRegistrationContext {\n  /** 本组件在当前执行机上的系统工具；登记和配置不代表执行授权。 */\n  readonly tools?: AddonToolManager\n  /** 组件运行资源管理；手动停用仍可离线安装和预下载。 */\n  readonly runtimeResources?: AddonResourceManager\n  /** 设置能力面（T04 起含读写与事件；定义归组件隔离范围） */\n  readonly settings: AddonSettingsContextApi\n  /** #404 组件数据目录（globalStorage 语义的隔离可写目录 + 文件监听；\n   *  富结构数据（规则对象等）归本面，不并入设置存储的一层边界） */\n  readonly storage: AddonStorageFacet\n  /** 设置生命周期通道（归 setup 所在的生命周期） */\n  readonly channel: AddonChannelRegistry\n}",
-      "AddonEnableContext": "/** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +\n *  清理回调。开启时装配；关闭或故障时释放所属注册） */\nexport interface AddonEnableContext extends AddonRegistrationContext {\n  /** 仅本次运行代次可用的受控资源读取。 */\n  readonly runtimeResources?: AddonResourceReader\n  /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，\n   *  第二个登记拒绝） */\n  readonly pages: {\n    registerEditor(entry: AddonPageEntryInput): AddonRegistrationHandle\n  }\n  /** #546 T07 主题元数据登记（宿主运行功能阶段——不依赖先开编辑器页面；\n   *  登记只进目录与选择，实际渲染执行仍归页面 renderers 注册） */\n  readonly themes: AddonThemesRegistrationFacet\n  /** #404 组件数据目录（与 setup 上下文同一实例——数据能力与功能开关无关） */\n  readonly storage: AddonStorageFacet\n  /** 运行生命周期通道（停用即注销） */\n  readonly channel: AddonChannelRegistry\n  /** #541 T01 粘贴转换规则登记（有效规则广播到已开与新开编辑器页面，\n   *  在富文本粘贴的 HTML→Markdown 遍历中消费） */\n  readonly paste: AddonPasteRulesContextApi\n  /** 通用 Markdown 导出的宿主转换提供者登记，随 enable 代次释放。 */\n  readonly exportConverters: AddonExportConvertersContextApi\n  /** 登记清理回调（停用/故障/代次终结时执行；重复释放无害） */\n  onDispose(callback: () => void): void\n}",
+      "AddonEnableContext": "/** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +\n *  清理回调。开启时装配；关闭或故障时释放所属注册） */\nexport interface AddonEnableContext extends AddonRegistrationContext {\n  /** 声明 Callout 默认外观，不要求注册编辑器页面或联想。 */\n  readonly callouts?: AddonCalloutsFacet\n  /** 仅本次运行代次可用的受控资源读取。 */\n  readonly runtimeResources?: AddonResourceReader\n  /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，\n   *  第二个登记拒绝） */\n  readonly pages: {\n    registerEditor(entry: AddonPageEntryInput): AddonRegistrationHandle\n  }\n  /** #546 T07 主题元数据登记（宿主运行功能阶段——不依赖先开编辑器页面；\n   *  登记只进目录与选择，实际渲染执行仍归页面 renderers 注册） */\n  readonly themes: AddonThemesRegistrationFacet\n  /** #404 组件数据目录（与 setup 上下文同一实例——数据能力与功能开关无关） */\n  readonly storage: AddonStorageFacet\n  /** 运行生命周期通道（停用即注销） */\n  readonly channel: AddonChannelRegistry\n  /** #541 T01 粘贴转换规则登记（有效规则广播到已开与新开编辑器页面，\n   *  在富文本粘贴的 HTML→Markdown 遍历中消费） */\n  readonly paste: AddonPasteRulesContextApi\n  /** 通用 Markdown 导出的宿主转换提供者登记，随 enable 代次释放。 */\n  readonly exportConverters: AddonExportConvertersContextApi\n  /** 登记清理回调（停用/故障/代次终结时执行；重复释放无害） */\n  onDispose(callback: () => void): void\n}",
       "AddonRegistrationHandle": "/** 注册面返回的释放句柄（重复 dispose 无害；迟到登记被拒时为 no-op） */\nexport interface AddonRegistrationHandle {\n  dispose(): void\n}",
       "AddonChannelRegistry": "/** 通道注册面（setup/enable 上下文同形状；同名 topic 重复注册拒绝） */\nexport interface AddonChannelRegistry {\n  handle(topic: string, handler: AddonChannelHandler): AddonRegistrationHandle\n}",
       "AddonChannelHandler": "/** 通道处理器（宿主组件代码注册；载荷与结果都是 JSON 数据） */\nexport type AddonChannelHandler = (payload: unknown) => unknown | Promise<unknown>",
@@ -1940,6 +1975,11 @@
       "AddonSettingsStoreV1": "/** 持久层结构：两层同构（user = globalState / workspace = workspaceState） */\nexport interface AddonSettingsStoreV1 {\n  readonly version: typeof ADDON_SETTINGS_STORE_VERSION\n  readonly values: Readonly<Record<string, Readonly<Record<string, AddonSettingValue>>>>\n}",
       "serializeAddonSettingsStore": "/** 序列化整层存储（写入持久层的唯一形态） */\nexport function serializeAddonSettingsStore(values: Record<string, Record<string, AddonSettingValue>>): AddonSettingsStoreV1 {\n  return { version: ADDON_SETTINGS_STORE_VERSION, values }\n}",
       "parseAddonSettingsStore": "/**\n * 解析整层存储（fail-safe）：version 未知、形态不符或任何键的值形态非法\n * → 整层回 null（调用方按空层处理，不写回、不删除用户数据）。\n * version 1 为首个格式，无存量迁移；未来 v2 起在此按旧版逐级转换。\n */\nexport function parseAddonSettingsStore(raw: unknown): Record<string, Record<string, AddonSettingValue>> | null {\n  if (!isRecord(raw) || raw.version !== ADDON_SETTINGS_STORE_VERSION || !isRecord(raw.values)) {\n    return null\n  }\n  const values: Record<string, Record<string, AddonSettingValue>> = {}\n  for (const [addonId, layer] of Object.entries(raw.values)) {\n    if (!isRecord(layer)) return null\n    const perAddon: Record<string, AddonSettingValue> = {}\n    for (const [key, value] of Object.entries(layer)) {\n      if (!isAddonSettingStoredValue(value)) return null\n      perAddon[key] = value\n    }\n    values[addonId] = perAddon\n  }\n  return values\n}"
+    },
+    "src/shared/addonCallouts.ts": {
+      "AddonCalloutsFacet": "export interface AddonCalloutsFacet {\n  register(declaration: AddonCalloutDeclaration): AddonCalloutRegistration\n}",
+      "AddonCalloutDeclaration": "export interface AddonCalloutDeclaration {\n  readonly id: string\n  /** 十六进制 CSS 色、0–255 RGB 三元组或 var(--变量名)。 */\n  readonly color: string\n  /** 随包 Lucide 标识或 SVG 字符串（在显示处净化）。 */\n  readonly icon: string\n  readonly aliases?: readonly string[]\n  readonly nameZh?: string\n}",
+      "AddonCalloutRegistration": "export type AddonCalloutRegistration =\n  | { readonly ok: true; dispose(): void }\n  | { readonly ok: false; readonly reason: 'invalid-declaration' | 'reserved-name' | 'duplicate-id' | 'alias-conflict' | 'released' }"
     },
     "src/shared/addonRenderers.ts": {
       "AddonRendererHandle": "/** 一个提供者只有一个注册句柄；更新不替换提供者、回调或发现批次。 */\nexport interface AddonRendererHandle {\n  /** 全量替换别名（[] 清空）。本页声明非法或句柄失效时返回 false，保留原声明。 */\n  updateAliases?(aliases: readonly string[]): boolean\n  dispose(): void\n}",

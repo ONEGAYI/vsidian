@@ -97,6 +97,7 @@
     - [`settings-definitions` 可序列化设置定义与值校验](#settings-definitions)
     - [`settings-scope` 作用范围解析与存储](#settings-scope)
   - [5. 渲染提供者](#5-渲染提供者)
+    - [`callouts-register` 登记 Callout 类型与默认外观](#callouts-register)
     - [`renderer-aliases` 按提供者匹配大小写与热更新别名](#renderer-aliases)
     - [`renderer-execution` 按来源和程序授权的受控执行](#renderer-execution)
     - [`renderer-references` 以围栏实际来源读取文件](#renderer-references)
@@ -301,6 +302,8 @@ export interface AddonSetupContext extends AddonRegistrationContext {
 /** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +
  *  清理回调。开启时装配；关闭或故障时释放所属注册） */
 export interface AddonEnableContext extends AddonRegistrationContext {
+  /** 声明 Callout 默认外观，不要求注册编辑器页面或联想。 */
+  readonly callouts?: AddonCalloutsFacet
   /** 仅本次运行代次可用的受控资源读取。 */
   readonly runtimeResources?: AddonResourceReader
   /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，
@@ -2591,6 +2594,42 @@ export function parseAddonSettingsStore(raw: unknown): Record<string, Record<str
 
 **能力范围**：代码块渲染候选登记、确定性选择与自动接管
 
+### `callouts-register` 登记 Callout 类型与默认外观
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：组件宿主代码 · **引入**：#862（开发中）
+
+**目标**：在 enable 上下文调用 callouts.register 声明一种类型，不要求编辑器页面、渲染器或联想。组件身份由宿主注入。兼容旧宿主时先检测可选的 callouts。
+
+语义要点：
+- **适用模式**：实时预览与阅读模式按原标识或别名显示，切换来源与组件启停不改 Markdown。默认颜色支持十六进制、RGB 三元组或 var(--变量名)，图标沿用随包 Lucide 集合和显示时净化的 SVG；主题和 CSS 片段可覆盖。
+- **生命周期**：成功句柄 dispose 只撤回自身且可重复调用。组件停用、故障或代次结束撤回其全部类型，恢复时重新登记。无联想开关依赖。
+- **错误与拒绝**：invalid-declaration（字段、标识、颜色或图标声明无效）、reserved-name（抢占内置类型或别名）、duplicate-id（同组件重复）、alias-conflict（与另一类型的规范名或别名相撞）、released（运行代次结束）。拒绝不装配、不自动暂停组件。
+- **自动规则**：标识与别名仅限 ASCII 字母、数字、下划线或连字符，去掉两端空白后转小写。跨组件同名按规范标识合并，首次发现按稳定组件 ID 升序选取，后来安装的组件不抢占原来源。全部撤回时保留原标识并回落 note 外观。
+
+签名事实源：`src/shared/addonCallouts.ts`
+
+```ts
+export interface AddonCalloutsFacet {
+  register(declaration: AddonCalloutDeclaration): AddonCalloutRegistration
+}
+
+export interface AddonCalloutDeclaration {
+  readonly id: string
+  /** 十六进制 CSS 色、0–255 RGB 三元组或 var(--变量名)。 */
+  readonly color: string
+  /** 随包 Lucide 标识或 SVG 字符串（在显示处净化）。 */
+  readonly icon: string
+  readonly aliases?: readonly string[]
+  readonly nameZh?: string
+}
+
+export type AddonCalloutRegistration =
+  | { readonly ok: true; dispose(): void }
+  | { readonly ok: false; readonly reason: 'invalid-declaration' | 'reserved-name' | 'duplicate-id' | 'alias-conflict' | 'released' }
+```
+
+**验证**：`test/addonApi/publicApiConsumer.ts`、`test/unit/addonRuntime.test.ts`、`test/unit/protocol.test.ts`、`test/browser/calloutIcon.mjs`、`test/integration/addonFixtures/addon-ok/extension.js`、`test/integration/suite/cases.ts`
+
 ### `renderer-aliases` 按提供者匹配大小写与热更新别名
 
 **分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#800（API 1.9.0）
@@ -3186,6 +3225,8 @@ export interface AddonThemesStatePayload {
 /** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +
  *  清理回调。开启时装配；关闭或故障时释放所属注册） */
 export interface AddonEnableContext extends AddonRegistrationContext {
+  /** 声明 Callout 默认外观，不要求注册编辑器页面或联想。 */
+  readonly callouts?: AddonCalloutsFacet
   /** 仅本次运行代次可用的受控资源读取。 */
   readonly runtimeResources?: AddonResourceReader
   /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，
@@ -3318,6 +3359,8 @@ export function validateAddonExportConverterDeclaration(decl: unknown): decl is 
 /** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +
  *  清理回调。开启时装配；关闭或故障时释放所属注册） */
 export interface AddonEnableContext extends AddonRegistrationContext {
+  /** 声明 Callout 默认外观，不要求注册编辑器页面或联想。 */
+  readonly callouts?: AddonCalloutsFacet
   /** 仅本次运行代次可用的受控资源读取。 */
   readonly runtimeResources?: AddonResourceReader
   /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，
@@ -3545,6 +3588,8 @@ export interface AddonSetupContext extends AddonRegistrationContext {
 /** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +
  *  清理回调。开启时装配；关闭或故障时释放所属注册） */
 export interface AddonEnableContext extends AddonRegistrationContext {
+  /** 声明 Callout 默认外观，不要求注册编辑器页面或联想。 */
+  readonly callouts?: AddonCalloutsFacet
   /** 仅本次运行代次可用的受控资源读取。 */
   readonly runtimeResources?: AddonResourceReader
   /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，

@@ -29,11 +29,14 @@ const browser = await chromium.launch({ headless: true,
 
 const fillers = Array.from({ length: 30 }, (_, i) => `填充段 ${i + 1}，撑起阅读滚动与视口回收窗口。`)
 const DOC = [
+  '首段',
+  '',
   '> [!note] 笔记标题',
   '> 笔记正文',
   '',
   '> [!tip] 提示标题',
   '> 提示正文',
+  '> > [!Review] 嵌套审阅',
   '',
   '> [!important] 重要标题',
   '> 重要正文',
@@ -110,8 +113,8 @@ try {
   await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
   await page.addScriptTag({ path: output })
   await page.evaluate((text) => window.initIcon(text), DOC)
-  // 光标落文档尾（不触及任何标题行——触及即显形源码、图标 widget 退场）
-  await page.evaluate(() => window.locateIcon(window.controller.getView().state.doc.length))
+  // 光标落普通首段，让标题和图标在视口内，且不使标题源码显形。
+  await page.evaluate(() => window.locateIcon(0))
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 
   // ---- 默认通道：值未设置（类型表默认与注册表一致）→ mask 照画、零注入 ----
@@ -120,6 +123,29 @@ try {
   assert.equal(note.custom, false, '默认态不应注入自定义类')
   assert.equal(note.html, '', '默认态零 DOM 注入')
   assert.ok(String(note.mask).includes('data:image/svg+xml'), '默认态走 mask 通道')
+
+  // #862 宿主提供类型注册快照，别名使用来源外观而保留原标识。
+  const pushReview = async (version, icon) => page.evaluate(async ({ version, icon }) => {
+    const source = { addonId: 'fixture.review', id: 'review', aliases: ['custom-x'], color: '#df389e', icon }
+    window.controller.handleHostMessage({ kind: 'addonCallouts.snapshot', snapshot: {
+      version, sources: icon ? [source] : [], selected: icon ? { review: source.addonId } : {},
+    } })
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  }, { version, icon })
+  await pushReview(1, 'lucide-zap')
+  const review = await iconOf(page, 'custom-x')
+  const painted = async () => page.evaluate(() => {
+    window.controller.handleHostMessage({ kind: 'view.state.request' })
+    return window.iconSent().filter(message => message.kind === 'view.state').at(-1)?.paint?.calloutAppearance
+  })
+  assert.equal(review.color, 'rgb(223, 56, 158)', '组件别名应使用注册颜色')
+  assert.ok(review.svgW >= 10 && review.html.includes(ZAP_PATH), '组件图标应实际绘制')
+  assert.ok((await painted()).some(row => row.id === 'custom-x' && row.svgWidth > 0 && row.color === review.color))
+  assert.ok((await painted()).some(row => row.id === 'review' && row.svgWidth > 0 && row.color === review.color))
+  await pushReview(2, EVIL_SVG)
+  const sanitized = await iconOf(page, 'custom-x')
+  assert.ok(sanitized.html.includes('M2 20 L22 4') && !/script|onload|evil\.example/.test(sanitized.html))
+  await pushReview(3, 'lucide-zap')
 
   // ---- v1：锁版 ID / SVG 字符串 / 危险 SVG / 非法 ID / per-theme 值 ----
   await applySnippet(page, V1, 1)
@@ -217,6 +243,9 @@ try {
   // ---- 模式往返：阅读侧同样注入；blend/border 真实计算值 ----
   await page.evaluate(() => window.setIconMode('reading'))
   await page.waitForSelector('.vsidian-view-reading .callout')
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  assert.ok((await painted()).some(row => row.id === 'custom-x' && row.svgWidth > 0 && row.color === review.color),
+    '首次切到阅读模式就应显示组件图标，不依赖用户切换主题或重载片段')
   const readingTip = await iconOf(page, 'tip')
   assert.equal(readingTip.custom, true, '阅读侧应同样注入自定义图标')
   assert.ok(readingTip.html.includes(BUG_PATH), `阅读侧 bug 造型在场: ${readingTip.html.slice(0, 80)}`)
@@ -256,6 +285,28 @@ try {
     return v && v.custom ? v : null
   }, '重挂后 tip 图标恢复注入')
   assert.ok(tipAfterRemount.html.includes(BUG_PATH), `视口重挂后自定义图标应重新解析: ${tipAfterRemount.html.slice(0, 80)}`)
+
+  // 不依赖隐藏的 Live 节点：只取阅读层，验证撤回与迟到更新。
+  const readingReview = () => page.evaluate(() => {
+    const icon = document.querySelector('.vsidian-view-reading [data-callout="custom-x"] .callout-icon')
+    return { color: getComputedStyle(icon).color, html: icon.innerHTML, width: icon.getBoundingClientRect().width }
+  })
+  await applySnippet(page, '[data-callout="custom-x"] {--callout-color: #123456; --callout-icon: lucide-bug}', 4)
+  const overridden = await readingReview()
+  assert.ok(overridden.width > 0 && overridden.html.includes(BUG_PATH) && overridden.color === 'rgb(18, 52, 86)')
+  await applySnippet(page, V3, 5)
+  const restored = await readingReview()
+  assert.ok(restored.width > 0 && restored.html.includes(ZAP_PATH) && restored.color === review.color)
+  await pushReview(4, null)
+  await pushReview(3, 'lucide-zap')
+  assert.equal((await readingReview()).html, '', '撤回后不能被旧快照复活')
+  const noteAndFallback = (await painted()).filter(row => ['note', 'custom-x'].includes(row.id))
+  assert.equal(noteAndFallback.length, 2)
+  assert.equal(noteAndFallback[0].color, noteAndFallback[1].color, '未知类型回落 note 外观')
+  const nested = (await painted()).find(row => row.id === 'review')
+  assert.ok(nested && nested.color === noteAndFallback[0].color && nested.svgWidth === 0,
+    '注销后的嵌套类型应回落 note，不继承父层 tip 的图标或颜色')
+  assert.equal(await page.evaluate(() => window.controller.getView().state.doc.toString()), DOC)
 
   // ---- 模式切回 live：行级形态恢复且自定义图标仍生效 ----
   await page.evaluate(() => window.setIconMode('live'))

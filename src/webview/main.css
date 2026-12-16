@@ -159,6 +159,16 @@ body {
   --callout-quote: #9e9e9e;
 }
 
+/* 未知的嵌套类型（含刚撤回的组件类型）不能继承父层的颜色和图标。
+   单独的低优先级层让位于内置类型表、组件默认值和用户片段。 */
+@layer {
+  :where([data-callout] [data-callout]) {
+    --callout-color: var(--callout-default);
+    --callout-icon: lucide-pencil;
+    --_vsidian-callout-icon: initial;
+  }
+}
+
 /* 类型变量表（#653/T02 建，#654/T03 全类型）：:where() 零特异性承载——
    行元素不得携带内联 style 变量（T01 边界 1：内联会压死一切用户片段
    覆盖）。颜色变量按 app.css 取证分组（别名共用所属规范类型的变量），

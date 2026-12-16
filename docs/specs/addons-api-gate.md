@@ -215,6 +215,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **1.10.0 发行重锚（2026-12-14）**：Vsidian 1.21.0 正式发行 `setup.tools.registerDynamic`（#834）与 Live 围栏来源跨文档版本延续语义修订（#832）。发布准备提交 `62d00bd51bb07921f814ceb9885368e8334f3655` 将宿主 `ADDON_API_VERSION` 升至 1.10.0，并追加 `1.10.0` 发行台账记录。重锚前旧锚 `89d6c9c1` 可信复验通过，兼容检查 9/10 通过、仅如实报告 `ADDON_API_VERSION` 声明文本变更 1 项。按字节冻结规则从发布准备提交重新发射 bootstrap 基线（47 条目 / 7 组 / 11 条发行台账 / 28 签名模块），保留既有接口签名、历史台账和检查规则。
 
+**组件 Callout 类型登记重锚**（C01 / [#862](https://github.com/ONEGAYI/vsidian/issues/862)，2026-12-16）：旧锚 `62d00bd5` 从 Git 对象复验通过，候选只报告 `AddonEnableContext` 新增可选 `callouts` 的四处声明引用变化（`addon-definition`、`themes-register`、`export-converters`、`runtime-resources`，报告 `out/test/c01/preanchor.json`）。原有调用不要求登记类型。从功能提交 `779ab646454a94a0d3bbabf949f061c581a4c00d` 单独发射 bootstrap 基线，纳入 `callouts-register` 的接口和语义。复验 48 条目、7 组、29 个声明模块，十项兼容检查通过。保留 11 条历史台账、API 1.10.0 和检查器，新增能力列入 Unreleased。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：

@@ -40,6 +40,7 @@ const VALUE_IMPORT_ALLOWED = new Set([
 
 /** 仅允许 type-only 导入的模块（宿主导出面声明——import vscode） */
 const TYPE_ONLY_IMPORT_ALLOWED = new Set([
+  'src/shared/addonCallouts',
   'src/host/addons/addonWiring',
   'src/host/addons/addonRegistry',
 ])
