@@ -72,6 +72,14 @@ sdk.suggestions?.register({
 - 同一查询刷新按 ID 保留手动高亮。改词、重查、转阶段和退出使旧查询的 `signal` 终止；后端不能取消时，平台仍会丢弃迟到结果。异步确认同样绑定发起时的内容、选区与阶段。
 - `onKey` 同步处理上下键、Enter、Tab 或普通字符。返回 `undefined` 保留默认路径。可返回 `{ kind: 'refresh' }` 重查、`{ kind: 'close' }` 退出，或用 `{ kind: 'command', id: 'favorites' }` 执行组件自己已注册且当前可用的 Live 命令。命令目标是联想所在的实际视图。
 
+### 选择联想用途与来源
+
+如果想为双链提供另一种候选列表，注册 `purpose: 'wikilink'`；替代 Callout 类型列表用 `'callout'`。用户在「设置 → 输入联想管理」选择来源后才切换。停用或故障时暂回内置，恢复后继续用原选择。关闭整个用途后，连内置项和直达键也不会打开。要新增独立用途，给 `purpose` 一个稳定且有辨识度的名字，例如 `'notes.citations'`；`id` 只在你的组件内标识实现，不能据此冒充内置来源。
+
+不同用途同时匹配时，平台只查询优先项。用户可拖动行首手柄或在手柄上按上下方向键调整顺序；在打开的会话中按 Ctrl+Alt+空格临时轮换，不改变偏好，也不把需要专用键的联想变成自动联想。查询应监听 `request.signal`，在来源切换时取消工作。
+
+**Provider selection**: Each purpose has one active provider. Registering `wikilink` or `callout` adds an option without replacing the built-in provider. A missing selected provider temporarily falls back to the built-in one unless the purpose itself is off. Cycling between matching purposes does not change saved priorities.
+
 ### 按语法位置和按键触发
 
 仅在公式里按 Ctrl+Alt+M 打开符号列表：把 `on` 设为空数组，再用 `shortcut` 登记专用键。只有直达键会尝试这项联想，普通输入和 Ctrl+空格都不会打开它。

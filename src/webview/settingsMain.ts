@@ -18,6 +18,7 @@ import { WordSegmentSection } from './wordSegmentSettings'
 import { DefaultEditorSection } from './defaultEditorSettings'
 import { AddonSection } from './addonSettingsSection'
 import { AddonBehaviorManageSection } from './addonBehaviorManageSection'
+import { SuggestionSettingsSection } from './suggestionSettingsSection'
 import { AddonSettingsAreaSection, ADDON_SETTINGS_SECTION_ID } from './addonSettingsAreaSection'
 import { installAddonPageLoader, type AddonPageLoaderHandle } from './addonPageLoader'
 import { AddonBehaviorEnabledStateRuntime } from './addonBehaviorEnabledState'
@@ -127,6 +128,7 @@ const addons = new AddonSection(
 // 设置页——复用编辑器侧 ToastChannel 随设置页 bundle；定位回落与查询清空
 // 的说明/撤销气泡经此呈现）
 const toast = new ToastChannel(document.getElementById('app') ?? document.body)
+const suggestions = new SuggestionSettingsSection({ postMessage: message => vscode.postMessage(message) })
 const addonBehaviors = new AddonBehaviorManageSection(
   { postMessage: (message) => vscode.postMessage(message) },
   toast,
@@ -148,7 +150,7 @@ const permissions = new PermissionSection({ postMessage: message => vscode.postM
 const view = new SettingsPageView(
   { postMessage: (message) => vscode.postMessage(message) },
   PRODUCTION_SETTING_DEFINITIONS,
-  [keybindings, appearance, indexMaintenance, exportSection, permissions, addons, addonBehaviors, addonSettingsArea],
+  [keybindings, appearance, indexMaintenance, exportSection, permissions, addons, addonBehaviors, suggestions, addonSettingsArea],
   [wordSegment],
   [defaultEditor],
   // #554 组件条目唯一选中：详情分页（addon-settings）下以「组件设置」
@@ -188,6 +190,7 @@ vscode.postMessage({ kind: 'addons.commandCatalogGet' })
 // T08（#357）行为冲突管理载荷：同「装载即拉取」模式（addons.behaviorsGet
 // 应答；注册表对账/回收与用户状态写入后宿主推送 addons.behaviors）
 vscode.postMessage({ kind: 'addons.behaviorsGet' })
+vscode.postMessage({ kind: 'addons.suggestionsGet' })
 // #474 行为管理视图状态（页码 + 积木查询树的用户级持久）：同「装载即拉取」
 // 模式（addons.behaviorsView 应答一次；写入经 addons.behaviorsViewSet，宿主
 // 不推送变化）
@@ -261,6 +264,7 @@ window.addEventListener('message', (event) => {
   // #465 输入行为管理分页：消费 addons.behaviors（行为目录/用户覆盖）与
   // addons.state（行为行的所属组件显示名与停用/故障徽章）
   addonBehaviors.handleHostMessage(event.data)
+  suggestions.handleHostMessage(event.data)
   // #465 组件设置分页：消费 addons.settingsState（基础设置区）与
   // addons.state（组件清单与挂载回退）
   addonSettingsArea.handleHostMessage(event.data)

@@ -55,6 +55,7 @@ import {
 import { AddonSettingsService, type AddonSettingsPersistencePort, type AddonSettingsUpdateResult } from './addonSettingsService'
 import { AddonStorageService } from './addonStorageService'
 import { AddonBehaviorStateService } from './addonBehaviorStateService'
+import { SuggestionService } from './suggestionService'
 import { AddonBehaviorViewService } from './addonBehaviorViewService'
 import { AddonBehaviorCatalogService } from './addonBehaviorCatalogService'
 import { mergeBehaviorOrderPreservingUnknown, type AddonBehaviorEnabledStateBroadcast } from '../../shared/addonBehaviors'
@@ -300,6 +301,9 @@ export function createAddonWiring(
   // 扩展安装目录为资源授权锚（extensionUri.fsPath）
   // #353 T04：设置服务（定义注册/按批读写/变化事件）随 runtime 装配
   const preferenceStore = createPreferenceStore(context)
+  const suggestionKey = 'vsidian.suggestions.v1'
+  const suggestions = new SuggestionService(context.globalState.get(suggestionKey),
+    value => context.globalState.update(suggestionKey, value))
   const settingsLog = (stage: string, addonId: string, detail: string): void => {
     log(`addon ${addonId} settings ${stage}: ${detail}`)
   }
@@ -829,6 +833,16 @@ export function createAddonWiring(
     webview: vscode.Webview
   }
   const editorPanels = new Map<string, EditorPanelRecord>()
+  const postSuggestionPreferences = (webview: vscode.Webview) => {
+    void webview.postMessage({ kind: 'addon.suggestions.state', preferences: suggestions.preferences })
+      .then(undefined, err => log(`suggestions-state: ${String(err)}`))
+  }
+  const postSuggestionCatalog = (failed = false) => {
+    if (!settingsPanel) return
+    void settingsPanel.webview.postMessage({
+      kind: 'addons.suggestions', entries: suggestions.catalog(), preferences: suggestions.preferences, failed,
+    }).then(undefined, err => log(`suggestions-catalog: ${String(err)}`))
+  }
   const panelListeners = new Set<() => void>()
 
   /** 编辑器面板对账端口（指令/广播经面板 webview；manifest 地址由其铸造） */
@@ -1077,6 +1091,7 @@ export function createAddonWiring(
       //（同代次幂等重发；不归零会把重载误判为「已推送」而永远跳过）
       record.pushed.clear()
       record.pendingVerify.clear()
+      postSuggestionPreferences(record.webview)
       pushEditorDirectives(record)
       // #358 T09：渲染生效表随 ready 直发（webview 重载后桥状态归零）
       pushRendererTableTo(record)
@@ -1114,6 +1129,15 @@ export function createAddonWiring(
         topic: `commands:${message.commands.length}`,
       })
       commandService.syncReport(message.addonId, message.generation, message.commands)
+      return true
+    }
+    // 先验证该编辑页确实收到这一代的装载指令，避免旧页回包撤销新来源。
+    if (message.kind === 'addon.suggestions.report') {
+      const { addonId, generation, entries } = message
+      if (record.pushed.get(addonId) === generation && runtime.isEditorGenerationCurrent(addonId, generation)) {
+        suggestions.report(addonId, generation, entries)
+        postSuggestionCatalog()
+      }
       return true
     }
     // T08（#357）行为注册表全量对账上报（行为 runtime 驱动；runState 门控
@@ -1384,6 +1408,17 @@ export function createAddonWiring(
         }
         return true
       }
+      case 'addons.suggestionsGet':
+        ensureRecord()
+        postSuggestionCatalog()
+        return true
+      case 'addons.suggestionsUpdate':
+        ensureRecord()
+        void suggestions.update(message.change).then(ok => {
+          if (ok) for (const panel of editorPanels.values()) postSuggestionPreferences(panel.webview)
+          postSuggestionCatalog(!ok)
+        })
+        return true
       // ---- T08（#357）行为冲突管理写入（设置页 UI 的正式通道；拉取由
       // settingsPage 经 page.getBehaviorsState 直接应答，同 addons.get 模式） ----
       case 'addons.behaviorsSetDisabled': {
@@ -1497,6 +1532,9 @@ export function createAddonWiring(
   const offRuntimeChanged = runtime.onChanged(() => {
     // #359 T10：状态变化后对账命令目录（停用/故障/代次释放 → 整组件回收）
     reconcileCommandService()
+    if (suggestions.releaseStale((id, generation) => runtime.isEditorGenerationCurrent(id, generation))) {
+      postSuggestionCatalog()
+    }
     // T08（#357）：状态变化后对账行为目录（停用/故障/代次释放 → 整组件
     // 回收；编辑器面板全部关闭不清目录——设置页仍可管理最后已知注册面）
     for (const addonId of behaviorCatalog.addonIds()) {

@@ -72,7 +72,7 @@ export interface SettingsPageSection {
    *  'keyboard' 为快捷键分页的字形（#264 中文分词分页退役——其曾占位借
    *  用的 keyboard 槽位随之消失）；'inputCursor' 为「输入行为管理」分页
    *  字形（#466：输入框 + I 型光标，git 合并形 merge 随更名退役） */
-  icon: 'keyboard' | 'editor' | 'palette' | 'folderCog' | 'blocks' | 'inputCursor' | 'sliders' | 'export' | 'shield'
+  icon: 'keyboard' | 'editor' | 'palette' | 'folderCog' | 'blocks' | 'inputCursor' | 'sliders' | 'export' | 'shield' | 'suggestions'
   entries: readonly { id: string; title: string; description?: string }[]
   /** 可选：搜索输入时按需预热外部/延迟条目数据（如样式参考按需拉取） */
   prepareSearchEntries?(): void
@@ -243,6 +243,8 @@ const ICON_PATHS = {
   // 匹配管理语义）。卡片组头与侧栏导航同槽（SettingsGroupIcon 联合）
   inputCursor:
     'M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z M12 9v6 M10 9h4 M10 15h4',
+  suggestions: 'M3 6h8M3 12h12M3 18h16M18 2l1.4 3.6L23 7l-3.6 1.4L18 12l-1.4-3.6L13 7l3.6-1.4Z',
+  grip: 'M9 5h.2M15 5h.2M9 12h.2M15 12h.2M9 19h.2M15 19h.2',
   // sliders（#465「组件设置」分页）：三档滑杆组——调参意象（组件设置的
   // 调谐面；与 blocks/inputCursor 构成附加组件域三枚分页字形）
   sliders:
@@ -283,6 +285,7 @@ function icon(kind: keyof typeof ICON_PATHS): SVGSVGElement {
  *  （文件与链接分页首组）——旧 links 断链环字形原样再登记（lucide link
  *  线性化），组语义收敛到内部链接生成单一职责。 */
 export type SettingsGroupIcon =
+  | 'suggestions' | 'grip'
   | 'palette' | 'display' | 'layoutMinimap' | 'livePreview' | 'openBook' | 'editing' | 'codeblock' | 'image'
   | 'typewriter' | 'wordSegment' | 'pointerLink' | 'table' | 'layers' | 'shield'
   | 'dbLink' | 'inputCursor' | 'sliders' | 'link' | 'export' | 'markdownExport' | 'pdfExport'

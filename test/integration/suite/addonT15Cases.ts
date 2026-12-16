@@ -195,13 +195,29 @@ export const addonT15InputCases: Array<[string, () => Promise<void>]> = [
     const uri = wsUri(file).toString()
     await typeAt(file, text.replace(/\r\n/g, '\n').length, ':sm')
     const typed = await waitForText(file, '表情查询落盘', t => t.endsWith(':sm'))
-    await poll('表情列表绘制与首项高亮', async () => {
+    const painted = async () => {
       const state = await vscode.commands.executeCommand<{ paint?: { suggestions?: {
         visible: boolean; activeLabel: string | null; itemCount: number
       } } }>('onegayi.vsidian._test.requestViewState', uri, 0)
-      const list = state?.paint?.suggestions
+      return state?.paint
+    }
+    const expectEmoji = async () => {
+      const list = (await painted())?.suggestions
       return list?.visible && list.activeLabel === 'smile' && list.itemCount === 2 ? true : undefined
+    }
+    await poll('表情列表绘制与首项高亮', expectEmoji)
+    // #872：设置热切换只关闭对应用途，不写正文；恢复后主动唤起同一字段。
+    const applyPreferences = (disabled: string[]) => vscode.commands.executeCommand(
+      'onegayi.vsidian._test.postToPanel', uri,
+      { kind: 'addon.suggestions.state', preferences: { disabled, order: [], sources: [] } })
+    await applyPreferences(['emoji'])
+    await poll('用途关闭后撤下已绘制面板', async () => {
+      const paint = await painted()
+      return paint && !paint.suggestions ? true : undefined
     })
+    await applyPreferences([])
+    await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, { kind: 'ui.command', op: 'suggestionsInvoke' })
+    await poll('恢复用途后重新绘制原字段候选', expectEmoji)
     await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, { kind: 'table.test.key', key: 'enter' })
     await waitForText(file, '表情确认替换完整字段', t => t === typed.slice(0, -3) + '😄')
     await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, { kind: 'table.test.history', op: 'undo' })

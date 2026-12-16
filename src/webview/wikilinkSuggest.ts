@@ -88,6 +88,8 @@ export interface WikilinkSuggestDeps {
   /** 实例目标会话（未 init 时 null——此时不出站查询） */
   getSession(): { sessionId: string; docUri: string } | null
   isLiveActive(): boolean
+  /** 已选内置且顺序优先时保留原观察链；否则由统一仲裁显式调用 openAtCaret。 */
+  mayOpen?(): boolean
   isSuspended(): boolean
   /** 外部同步事务判定（externalSync 注解的实例侧投影）：外部正文变更
    *  不自动重开候选（用户以外的正文变更，规格输入矩阵） */
@@ -629,7 +631,7 @@ export class WikilinkSuggestController {
           return
         }
       }
-      this.afterUserChange(update)
+      if (this.session || this.deps.mayOpen?.() !== false) this.openAtCaret()
       return
     }
     if (this.session && update.selectionSet) {
@@ -641,47 +643,38 @@ export class WikilinkSuggestController {
     }
   }
 
-  private afterUserChange(update: ViewUpdate): void {
-    if (!this.editableNow(update)) {
+  /** 自动触发与显式重开共用局部识别，不对双链显示文字、代码或残缺围栏开面板。 */
+  openAtCaret(): boolean {
+    const view = this.view
+    if (!view || !this.editableNow(view.state)) {
       this.close()
-      return
+      return false
     }
-    const selection = update.state.selection
+    const { state } = view
+    const selection = state.selection
     if (selection.ranges.length !== 1 || !selection.main.empty) {
-      // 多 range／非空选区不接管（既有输入契约，不扩大）
       this.close()
-      return
+      return false
     }
     const head = selection.main.head
-    const origin = this.recognizeAt(update.state, head)
+    const origin = this.recognizeAt(state, head)
     if (!origin) {
       this.close()
-      return
+      return false
     }
-    const line = update.state.doc.lineAt(head)
-    let query: string
-    /** 标题/块阶段的文件目标原文（#379 T04/#380 T05；宿主按来源相对语义解析） */
-    let target = ''
-    if (origin.stage === 'file') {
-      query = line.text.slice(origin.innerFrom - line.from, head - line.from)
-    } else if (origin.stage === 'heading') {
-      query = line.text.slice(origin.anchorFrom - line.from, head - line.from)
-      target = line.text.slice(origin.innerFrom - line.from, origin.fileTo - line.from)
-    } else {
-      // 块阶段（#380 T05）：^ 后前缀按显示片段与已有 id 搜索
-      query = line.text.slice(origin.anchorFrom - line.from, head - line.from)
-      target = line.text.slice(origin.innerFrom - line.from, origin.fileTo - line.from)
-    }
+    if (!view.hasFocus && this.deps.suggestions.hasFocus) view.focus()
+    const query = state.sliceDoc(origin.stage === 'file' ? origin.innerFrom : origin.anchorFrom, head)
+    const target = origin.stage === 'file' ? '' : state.sliceDoc(origin.innerFrom, origin.fileTo)
     const prev = this.session
     if (prev && sameOrigin(prev.origin, origin) && prev.query === query && prev.target === target) {
-      return // 同字段同阶段同查询：不重复出站/重建（纯定位等价变更）
+      return true // 同字段同阶段同查询：不重复出站/重建（纯定位等价变更）
     }
     // 会话重建（查询/字段身份变化）：在途的无 ID 块接受作废——宿主守卫
     // 撤回已补写标记（用户已改变意图，旧结果不落正文）
     this.cancelPendingBlockAccept('session-rebuilt')
     const generation = prev ? prev.generation + 1 : 1
     const panel = prev?.panel ?? this.openPanel()
-    if (!panel) return
+    if (!panel) return false
     this.session = { panel, origin, query, generation, target }
     this.result = null
     this.activeIndex = null
@@ -696,6 +689,7 @@ export class WikilinkSuggestController {
       this.sendBlockQuery(query, target, generation)
     }
     this.render()
+    return true
   }
 
   /** 光标处识别（叠加环境守卫：代码上下文/frontmatter 不启用）。
@@ -771,13 +765,12 @@ export class WikilinkSuggestController {
     return pos >= origin.anchorFrom && pos <= origin.anchorTo
   }
 
-  private editableNow(update: ViewUpdate): boolean {
+  private editableNow(state: EditorState): boolean {
     // IME 组合期不在此排除：组合文本是用户输入，查询随组合更新（中文文件
     // 名输入期间候选保持可用）；组合期的按键接管由各键命令的
     // compositionStarted 守卫单独拒绝（候选不消费选词确认）
     return this.deps.isLiveActive() && !this.deps.isSuspended() &&
-      !update.state.readOnly &&
-      update.state.facet(EditorView.editable)
+      !state.readOnly && state.facet(EditorView.editable)
   }
 
   /** 慢库自适应去抖（#385 10 万档调优）：上次文件查询回包耗时（含宿主

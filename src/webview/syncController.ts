@@ -376,6 +376,7 @@ import { applySubmenuFlip, buildMenuDom, CONTEXT_MENU_CLASS_NAMES, focusMenuDom,
 import { mountCalloutMenuPreview, type CalloutMenuPreviewHandle } from './calloutMenuPreview'
 import { WIKILINK_SUGGEST_CLASS_NAMES, wikilinkFileResultFresh } from './wikilinkSuggest'
 import { AddonSuggestionRegistry } from './addonSuggestions'
+import { suggestionViewFor } from './suggestionSession'
 import {
   PLAIN_MENU_LINE,
   buildContextMenuModel,
@@ -728,7 +729,8 @@ export class WebviewSyncController {
   /** T06（#355）统一视图注册表（main.ts 构造注入；init 后注册主正文句柄，
    *  unmount 注销；缺省不注册） */
   private addonViews: import('./addonViews').AddonViewRegistry | undefined
-  readonly addonSuggestions = new AddonSuggestionRegistry()
+  readonly addonSuggestions = new AddonSuggestionRegistry((addonId, generation, entries) =>
+    this.bridge.postMessage({ kind: 'addon.suggestions.report', addonId, generation, entries }))
   /** #359 T10 组件命令注册表（main.ts 构造注入；快捷键本地分支与宿主回发
    *  共用；缺省不路由 addon 命令） */
   private addonCommands: import('./addonCommands').AddonCommandsRuntime | undefined
@@ -1359,6 +1361,7 @@ export class WebviewSyncController {
       else this.bridge.postMessage({ kind: 'keybindings.execute', id })
     }, id => {
       if (id === 'suggestionsInvoke') return this.invokeSuggestions()
+      if (id === 'suggestionsNext') return this.addonSuggestions.cycle()
       const directKey = this.addonCommands?.suggestionKey(id)
       return directKey ? this.invokeSuggestions(directKey) : undefined
     })
@@ -1805,6 +1808,11 @@ export class WebviewSyncController {
     // document 捕获先于 VS Code webview 预加载脚本的 window 冒泡转发。
     this.docKeydown = (e: KeyboardEvent) => {
       if (this.richPasteDialog?.isOpen()) return
+      if (suggestionViewFor(e.target)) {
+        // 搜索框等控件不触发正文操作。只有轮换键仍归平台。
+        this.keybindingRouter.handle(e, 'live', true, false, { only: 'suggestionsNext' })
+        return
+      }
       // YAML 草稿的输入和快捷键只归浮层，不走主文档或嵌入的快捷键路由。
       if (e.target instanceof Element && e.target.closest('.' + FM_POPOVER_CLASS_NAMES.popover)) return
       if (this.minimap?.handleKey(e)) {
@@ -3012,6 +3020,9 @@ export class WebviewSyncController {
         }
         break
       }
+      case 'addon.suggestions.state':
+        this.addonSuggestions.applyPreferences(message.preferences)
+        break
       case 'keybindings.snapshot':
       case 'keybindings.changed': {
         const overrides = message.overrides
@@ -3824,6 +3835,7 @@ export class WebviewSyncController {
           case 'footnoteDelete': this.runFootnoteDelete(); break
           case 'footnoteInsert': this.runFootnoteInsert(); break
           case 'suggestionsInvoke': this.invokeSuggestions(); break
+          case 'suggestionsNext': this.addonSuggestions.cycle(); break
           case 'calloutInsert': this.runCalloutInsertCommand(); break
           case 'calloutChangeType': this.runCalloutChangeTypeCommand(); break
           // VSCode 编辑器操作族（命令面板入口；快捷键走 router 本地分支直达，

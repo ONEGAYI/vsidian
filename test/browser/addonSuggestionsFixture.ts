@@ -5,6 +5,9 @@ import { controller, hostMessages } from './wikilinkSuggestFixture'
 
 Object.assign(window, {
   ...installSuggestionFixture(controller),
+  suggestionPrefs: (preferences: import('../../src/shared/suggestionPreferences').SuggestionPreferences) =>
+    controller.handleHostMessage({ kind: 'addon.suggestions.state', preferences }),
+  suggestionReport: () => [...hostMessages].reverse().find(m => (m as { kind: string }).kind === 'addon.suggestions.report'),
   suggestionBindings: (overrides: Record<string, string[]>) =>
     controller.handleHostMessage({ kind: 'keybindings.changed', overrides }),
   suggestionReadOnly: (on: boolean) => controller.reconfigureAddonExtensions(on ? [EditorState.readOnly.of(true)] : []),

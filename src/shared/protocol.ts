@@ -24,6 +24,10 @@ import { isAddonSettingsLocateTarget, isAddonSettingsToast, type AddonSettingsLo
 import { isSettingsResourceCommand, isSettingsResourceSnapshot, type SettingsResourceCommand, type SettingsResourceSnapshot } from './addonSettingsResources'
 import { isToolCommand, isToolReply, type ToolCommand, type ToolReply } from './addonTools'
 import { isAddonBehaviorEnabledStateBroadcast, isAddonBehaviorInfo, parseAddonBehaviorStateStore } from './addonBehaviors'
+import {
+  isSuggestionCatalog, isSuggestionChange, isSuggestionPreferences,
+  type SuggestionChange, type SuggestionDescriptor, type SuggestionPreferences,
+} from './suggestionPreferences'
 import { parseBehaviorQueryFilter, type BehaviorQueryFilter } from './behaviorFilterQuery'
 import { isAddonRenderersRegisteredPayload, isAddonRenderersTablePayload } from './addonRenderers'
 import { isRendererRequest, isRendererReply, type RendererRequest, type RendererReply } from './rendererReferences'
@@ -1282,6 +1286,8 @@ export type HostToWebview =
    *  webview 重载（addonPage.ready）与宿主状态变化时推送；null = 无
    *  用户覆盖（全新默认态） */
   | { kind: 'addon.behaviors.state'; state: import('./addonBehaviors').AddonBehaviorStateStore | null }
+  | { kind: 'addon.suggestions.state'; preferences: SuggestionPreferences }
+  | { kind: 'addons.suggestions'; entries: SuggestionDescriptor[]; preferences: SuggestionPreferences; failed?: boolean }
   /** #476 行为禁用态广播（宿主 → 编辑器与设置 webview）：SDK
    *  behaviorState 面的数据源（disabled 完整键集 + 组件运行态表——
    *  AddonBehaviorEnabledStateBroadcast）。面板 ready 对账、组件启停与
@@ -2535,6 +2541,9 @@ type WebviewMessage =
   /** T08（#357）设置页拉取行为冲突管理载荷（宿主以 addons.behaviors 应答；
    *  注册表或用户状态变化时亦主动推送，webview 幂等对账） */
   | { kind: 'addons.behaviorsGet' }
+  | { kind: 'addon.suggestions.report'; addonId: string; generation: number; entries: SuggestionDescriptor[] }
+  | { kind: 'addons.suggestionsGet' }
+  | { kind: 'addons.suggestionsUpdate'; change: SuggestionChange }
   /** T08（#357）行为逐项开关写入（设置页 → 宿主；批量只动提及键）；写入
    *  成功即推送全部活跃编辑器面板（热生效）并回推设置页权威态 */
   | { kind: 'addons.behaviorsSetDisabled'; keys: string[]; disabled: boolean }
@@ -5913,6 +5922,12 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
         Array.isArray(v.behaviors) &&
         v.behaviors.every((entry) => isAddonBehaviorInfo(entry))
       )
+    case 'addon.suggestions.report':
+      return typeof v.addonId === 'string' && /^[a-zA-Z0-9_.-]+$/.test(v.addonId) &&
+        Number.isSafeInteger(v.generation) && isSuggestionCatalog(v.entries, v.addonId)
+    case 'addons.suggestionsUpdate':
+      return isSuggestionChange(v.change)
+    case 'addons.suggestionsGet':
     case 'addons.behaviorsGet':
       return true
     case 'addons.behaviorsSetDisabled':
@@ -7004,6 +7019,11 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
     case 'addonPage.directive':
       // #351 T02 装载指令内层守卫（单一事实源在 shared/addonPage）
       return isAddonPageDirective(v.directive)
+    case 'addon.suggestions.state':
+      return isSuggestionPreferences(v.preferences)
+    case 'addons.suggestions':
+      return isSuggestionCatalog(v.entries) && isSuggestionPreferences(v.preferences) &&
+        (v.failed === undefined || typeof v.failed === 'boolean')
     case 'addon.behaviors.state':
       // T07（#356）行为状态内层守卫（单一事实源在 shared/addonBehaviors；
       // null = 无用户覆盖）

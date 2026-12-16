@@ -10,6 +10,14 @@ defineAddonPage('vsidian-test-fixture.emoji', (sdk: VsidianAddonPageSdk) => {
   if (duplicate?.ok || duplicate?.reason !== 'duplicate-id') throw new Error('duplicate registration accepted')
   registerSymbols(sdk)
   if (!registerFormulaSymbols(sdk)?.ok) throw new Error('formula shortcut rejected')
+  for (const id of ['alpha', 'beta', 'dedicated', 'wikilink']) {
+    sdk.suggestions!.register({
+      id, name: id, purpose: id,
+      ...(id === 'dedicated' ? { on: [], shortcut: { id: 'onlyBeta', defaultBindings: ['ctrl+alt+u'] } } : {}),
+      trigger: id === 'wikilink' ? c => c.field?.kind === 'wikilink-file' : '&',
+      query: c => [{ id, label: id + ':' + c.query, insertText: id }],
+    })
+  }
   sdk.suggestions!.register({
     id: 'wrap', name: 'Wrap', purpose: 'wrap', on: ['invoke'], allowSelection: true,
     trigger: c => !!c.selectionText,

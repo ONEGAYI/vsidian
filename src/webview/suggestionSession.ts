@@ -3,6 +3,14 @@
 import type { Extension } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 
+const panelOwners = new WeakMap<Element, EditorView>()
+
+/** 只认平台挂载的当前面板。文档捕获层据此把面板按键与正文快捷键分开。 */
+export function suggestionViewFor(target: EventTarget | null): EditorView | undefined {
+  const root = target instanceof Element ? target.closest('.vsidian-suggestion') : null
+  return root ? panelOwners.get(root) : undefined
+}
+
 /** 只在本次打开期间有效。面板自己的 DOM 监听也应绑定 signal。 */
 export interface SuggestionPanel {
   readonly element: HTMLDivElement
@@ -22,6 +30,10 @@ export class SuggestionSession {
 
   get active(): boolean {
     return this.current !== null
+  }
+
+  get hasFocus(): boolean {
+    return !!(this.editor?.hasFocus || this.current?.element.contains(document.activeElement))
   }
 
   attach(view: EditorView): void {
@@ -78,12 +90,14 @@ export class SuggestionSession {
       close: () => {
         if (this.current !== panel) return
         this.current = null
+        panelOwners.delete(element)
         events.abort()
         element.remove()
         onClose()
       },
     }
     this.current = panel
+    panelOwners.set(element, view)
     document.body.appendChild(element)
     // 固定定位：编辑器本身和外层滚动都会移动字段，候选列表内部滚动则不参与。
     document.addEventListener('scroll', (event) => {

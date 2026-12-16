@@ -463,6 +463,8 @@ export function createSettingsPage(
       case 'addons.commandCatalogGet':
       case 'addons.themesGet': // #546 T07 装载回填：接线应答 themesState；曾漏转发致主题候选永不出现（2026-10-20 修复）
       case 'addons.behaviorsSetDisabled':
+      case 'addons.suggestionsGet':
+      case 'addons.suggestionsUpdate':
       case 'addons.behaviorsSetOrder':
       case 'addons.behaviorsViewSet':
       case 'addonPage.ready':

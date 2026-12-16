@@ -101,6 +101,7 @@ try {
     // 即拉取）——stub 的 themesState 应答必须对应真实发出的请求，而非
     // 静默自答（宿主转发缺陷曾在浏览器层被 stub 应答掩盖，#602）
     await page.waitForFunction(() => window.sentMessages.some((m) => m.kind === 'addons.themesGet'), null, { timeout: 8000 })
+    assert.ok(await page.evaluate(() => window.sentMessages.some(m => m.kind === 'addons.suggestionsGet')))
     await page.getByRole('button', { name: zhCn['settings.editorCategory'], exact: true }).waitFor()
     const paint = await nav.evaluate(el => {
       const cs = getComputedStyle(el)
@@ -836,8 +837,9 @@ try {
       [zhCn['settings.generalSection'], zhCn['settings.editorCategory'], zhCn['settings.displaySection'],
         zhCn['settings.filesLinksSection'], zhCn['settings.exportSection'], zhCn['settings.experimentalSection'],
         zhCn['keybindingSettings.title'], zhCn['appearance.title'], zhCn['permissions.title'],
-        zhCn['settings.addonsSection'], zhCn['settings.addonsBehaviorsSection']],
+        zhCn['settings.addonsSection'], zhCn['settings.addonsBehaviorsSection'], zhCn['settings.suggestions']],
       '选项顺序固定；不重复提供组件设置总入口，也无中文分词入口')
+    await checkInputSuggestions(page, theme)
     await page.getByRole('button', { name: zhCn['settings.editorCategory'], exact: true }).click()
     const wordsegGroup = page.locator('.vsidian-settings-group').filter({
       has: page.locator('.vsidian-settings-group-title', { hasText: zhCn['wordSegment.title'] }) })
@@ -1163,4 +1165,62 @@ async function wordsegLocationPaint(locator) {
       top: box.top, bottom: box.bottom, viewTop: view.top, viewBottom: view.bottom,
       tolerance, contentsVisible, painted, captionColor: captionStyle.color }
   })
+}
+
+async function checkInputSuggestions(page, theme) {
+  const entries = [
+    { addonId: 'note.links', name: '笔记导航', id: 'link', purpose: 'wikilink' },
+    { addonId: 'note.emoji', name: '表情符号', id: 'emoji', purpose: 'emoji' },
+    { addonId: 'note.symbols', name: '公式符号', id: 'symbols', purpose: 'symbols' },
+  ]
+  const send = (prefs = {}) => page.evaluate(({ entries, prefs }) => window.dispatchEvent(
+    new MessageEvent('message', { source: window, data: {
+      kind: 'addons.suggestions', entries, preferences: { order: [], disabled: [], sources: [], ...prefs },
+    } })), { entries, prefs })
+  const change = () => page.evaluate(() => window.sentMessages.filter(m => m.kind === 'addons.suggestionsUpdate').at(-1)?.change)
+  await send()
+  await page.getByRole('button', { name: zhCn['settings.suggestions'], exact: true }).click()
+  const rows = page.locator('[data-suggestion-purpose]')
+  assert.equal(await rows.count(), 4)
+  assert.equal(await rows.locator('select').count(), 1)
+  const first = rows.first()
+  const paint = await first.evaluate(row => {
+    const toggle = row.querySelector('input')
+    const grip = row.querySelector('button')
+    const r = grip.getBoundingClientRect()
+    const section = row.closest('.vsidian-settings-group')
+    const icon = section.querySelector('h3 svg').getBoundingClientRect()
+    return { color: getComputedStyle(toggle).backgroundColor, width: toggle.offsetWidth,
+      grip: grip.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)),
+      icon: icon.width, inset: Math.round(icon.x - section.getBoundingClientRect().x) }
+  })
+  assert.deepEqual(paint, { color: 'rgb(38, 135, 212)', width: 36, grip: true, icon: 16, inset: 21 })
+  await first.locator('select').selectOption('note.links#link')
+  assert.deepEqual(await change(), { type: 'source', purpose: 'wikilink', key: 'note.links#link' })
+  const sources = [{ purpose: 'wikilink', key: 'note.links#link' }]
+  await send({ sources })
+  assert.equal(await first.locator('select').inputValue(), 'note.links#link')
+  await rows.last().locator('input').click()
+  assert.deepEqual(await change(), { type: 'toggle', purpose: 'symbols', enabled: false })
+  const disabled = ['symbols']
+  await send({ sources, disabled })
+  assert.equal(await rows.last().locator('input').isChecked(), false)
+  await page.mouse.move(0, 0)
+  await page.screenshot({ path: path.join(artifacts, 'input-suggestions-' + theme + '.jpg'), quality: 80 })
+  const handle = await rows.nth(2).locator('button').boundingBox()
+  const target = await first.boundingBox()
+  await page.mouse.move(handle.x + 10, handle.y + 10)
+  await page.mouse.down()
+  await page.mouse.move(handle.x + 10, target.y + 10, { steps: 10 })
+  await page.mouse.up()
+  const order = ['emoji', 'wikilink', 'callout', 'symbols']
+  assert.deepEqual(await change(), { type: 'order', order })
+  await send({ sources, disabled, order })
+  assert.equal(await first.getAttribute('data-suggestion-purpose'), 'emoji')
+  await first.locator('button').press('ArrowDown')
+  assert.deepEqual(await change(), { type: 'order', order: ['wikilink', 'emoji', 'callout', 'symbols'] })
+  await page.setViewportSize({ width: 360, height: 740 })
+  assert.ok(await rows.nth(1).evaluate(row => row.scrollWidth <= row.clientWidth + 1), '窄窗下来源选择不横向溢出')
+  await page.setViewportSize({ width: 1100, height: 720 })
+  console.log('[设置页][PASS] ' + theme + '：联想按用途聚合、来源切换、启停、拖动和键盘调序')
 }

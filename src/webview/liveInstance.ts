@@ -834,12 +834,14 @@ export class LiveEditorInstance {
             this.suspended || this.composing || this.blankComposition) return null
           return { instanceId, docUri: this.docUri, version: this.baseVersion, revision: this.docRevision }
         },
+        wikilink: () => this.wikilinkSuggest,
         onEditFailed: () => this.deps.notifyToast?.(t('suggestions.editFailed'), 'warning'),
       })
     }
     this.wikilinkSuggest = deps.enableWikilinkSuggest === true
       ? createWikilinkSuggest({
         suggestions: this.suggestions,
+        mayOpen: () => this.addonSuggestions?.nativeFirst() ?? true,
         send: (message) => {
           this.deps.send(message)
           if (message.kind === 'wikilink.block.accept' || message.kind === 'wikilink.block.cancel') {
@@ -1054,6 +1056,7 @@ export class LiveEditorInstance {
     // T06（#355）实例销毁：全部在途 SDK 凭据以 view-disposed 终结（不泄漏
     // pending Promise；之后到达的 ack 无可结算对象）
     this.settleAllAddonPending('view-disposed')
+    this.addonSuggestions?.detach()
     this.suggestions.destroy()
     if (this.view) {
       closeFmPopoverForView(this.view)

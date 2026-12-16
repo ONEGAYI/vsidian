@@ -10,6 +10,10 @@ import { type AddonSuggestionRegistry, snapshotSuggestionItems, type SuggestionP
 import { allowsSuggestion, enteredSuggestion, matchSuggestion, suggestionSnapshot, type SuggestionSource } from './suggestionTrigger'
 import { SuggestionList } from './suggestionList'
 import type { SuggestionPanel, SuggestionSession } from './suggestionSession'
+import type { WikilinkSuggestController } from './wikilinkSuggest'
+import { builtinSuggestionKey } from '../shared/suggestionPreferences'
+
+const nativeWiki = builtinSuggestionKey('wikilink')
 
 interface SuggestionState {
   provider: SuggestionProvider
@@ -29,18 +33,42 @@ interface SuggestionState {
 interface SuggestionDeps {
   source(): SuggestionSource | null
   onEditFailed(): void
+  wikilink?(): WikilinkSuggestController | null
 }
 
 /** 只处理本实例的联想。打开和最终确认均从同一实例读取上下文，不从当前全局焦点猜目标。 */
 export class SuggestionController {
   private current: SuggestionState | null = null
   private writing = false
+  readonly detach: () => void
+  private nativeCause: AddonSuggestionCause = 'input'
 
   constructor(
     private readonly sessions: SuggestionSession,
     private readonly registry: AddonSuggestionRegistry,
     private readonly deps: SuggestionDeps,
-  ) {}
+  ) {
+    this.detach = registry.attach(this)
+  }
+
+  /** 内置旧入口仅在未被替代、没有更优先用途、且未临时切走时主动打开。 */
+  nativeFirst(): boolean {
+    return !this.current && this.registry.resolved()[0]?.key === nativeWiki
+  }
+
+  reconcile(): void {
+    if (!this.sessions.active) return
+    const key = this.current?.provider.key ?? nativeWiki
+    if (!this.registry.resolved().some(row => row.key === key)) this.sessions.close()
+  }
+
+  cycle(): boolean {
+    const view = this.sessions.view
+    if (!view || !this.sessions.active || !this.sessions.hasFocus) return false
+    const cause = this.current?.context.cause ?? this.nativeCause
+    if (cause === 'direct') return false
+    return this.choose(view, cause, undefined, undefined, true)
+  }
 
   readonly keymap = [
     keymap.of(['ArrowUp', 'ArrowDown', 'Enter', 'Tab'].map(key => ({ key, run: () => this.handleKey(key) }))),
@@ -54,7 +82,7 @@ export class SuggestionController {
 
   private source(view: EditorView): SuggestionSource | null {
     const { state } = view
-    if (view !== this.sessions.view || !view.hasFocus || view.compositionStarted ||
+    if (view !== this.sessions.view || !this.sessions.hasFocus || view.compositionStarted ||
       state.readOnly || !state.facet(EditorView.editable) ||
       state.selection.ranges.length !== 1) return null
     return this.deps.source()
@@ -62,16 +90,44 @@ export class SuggestionController {
 
   update(view: EditorView, cause: AddonSuggestionCause | null, directKey?: string, previousHead?: number): boolean {
     if (this.writing) return false
-    // 已有领域会话（双链）在场时不争用面板。
-    if (this.sessions.active && !this.current) return false
+    if (this.sessions.active && !this.current && cause !== 'direct' && cause !== 'invoke') {
+      if (cause && cause !== 'enter') this.nativeCause = cause
+      return false
+    }
+    return this.choose(view, cause, directKey, previousHead)
+  }
+
+  private choose(
+    view: EditorView, cause: AddonSuggestionCause | null, directKey?: string, previousHead?: number, cycle = false,
+  ): boolean {
     const source = cause && this.source(view)
     if (cause && source) {
+      const rows = this.registry.resolved()
+      const currentKey = this.current?.provider.key ?? nativeWiki
+      const index = this.sessions.active ? rows.findIndex(r => r.key === currentKey) : -1
+      // 轮换从下一项起，排除自身。正文继续输入时优先留在当前用途；不改持久顺序。
+      const candidates = index < 0 || cause === 'invoke' && !cycle ? rows
+        : cycle ? [...rows.slice(index + 1), ...rows.slice(0, index)]
+          : [rows[index], ...rows.filter(r => r.key !== currentKey)]
       let snapshot: AddonSuggestionTriggerContext | undefined
-      for (const provider of this.registry.providers()) {
-        if (cause === 'direct' && provider.key !== directKey) continue
+      for (const row of candidates) {
+        if (cause === 'direct' && row.key !== directKey) continue
+        if (row.key === nativeWiki) {
+          if (cause === 'enter' || !view.state.selection.main.empty) continue
+          // 默认顺序已由双链观察器在本事务先尝试一次，不重复扫描。
+          if (cause !== 'invoke' && !cycle && this.nativeFirst()) continue
+          if (this.deps.wikilink?.()?.openAtCaret()) {
+            this.nativeCause = cause
+            return true
+          }
+          continue
+        }
+        const provider = this.registry.provider(row.key)
+        if (!provider) continue
         const spec = provider.registration
         if (!allowsSuggestion(spec, cause) || !spec.allowSelection && !view.state.selection.main.empty) continue
         snapshot ??= suggestionSnapshot(view.state, source, cause)
+        if (row.purpose === 'callout' && snapshot.field?.kind !== 'callout-type') continue
         let context: AddonSuggestionContext | null
         try {
           context = matchSuggestion(snapshot, spec)
@@ -82,12 +138,33 @@ export class SuggestionController {
         if (!context || provider.signal.aborted) continue
         if (cause === 'enter' && previousHead !== undefined && this.current?.provider !== provider &&
           !enteredSuggestion(context, spec, previousHead)) continue
+        if (row.purpose === 'wikilink') {
+          if (this.openWikilink(provider, context.cause, context)) return true
+          continue
+        }
+        if (cycle && !view.hasFocus) view.focus()
         this.query(provider, context)
         return !!this.current
       }
     }
-    if (cause !== 'invoke' && cause !== 'direct') this.current?.panel.close()
+    if (!cycle && cause !== 'invoke' && cause !== 'direct') this.current?.panel.close()
     return false
+  }
+
+  /** 仅用于本次已选双链来源；文件、标题、块各自保留当前字段与阶段。 */
+  openWikilink(provider: SuggestionProvider, cause: AddonSuggestionCause, context?: AddonSuggestionContext): boolean {
+    const view = this.sessions.view
+    const source = view && this.source(view)
+    if (!view || !source || provider.signal.aborted || provider.registration.purpose !== 'wikilink' ||
+      !this.registry.resolved().some(r => r.key === provider.key)) return false
+    const snapshot = context ?? suggestionSnapshot(view.state, source, cause)
+    const { field, head } = snapshot
+    const stage = field?.kind === 'wikilink-file' ? 'file' : field?.kind === 'wikilink-heading' ? 'heading' :
+      field?.kind === 'wikilink-block' ? 'block' : undefined
+    if (!field || !stage || !view.state.selection.main.empty) return false
+    if (!view.hasFocus) view.focus()
+    this.query(provider, { ...snapshot, from: field.from, to: field.to, query: view.state.sliceDoc(field.from, head) }, stage)
+    return this.current?.provider === provider
   }
 
   /** 同一面板可多次重查/转阶段；每次都换代，且只复用同字段同查询的手动高亮。 */

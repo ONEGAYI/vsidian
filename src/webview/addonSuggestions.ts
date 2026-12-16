@@ -3,6 +3,9 @@ import { isUsableBehaviorName, isUsableLocalId, resolveAddonBehaviorName } from 
 import { currentLocaleLang } from '../shared/i18n'
 import type { AddonCommandsRuntime } from './addonCommands'
 import { validSuggestionTrigger } from './suggestionTrigger'
+import {
+  defaultSuggestionPreferences, suggestionRows, type SuggestionDescriptor, type SuggestionPreferences,
+} from '../shared/suggestionPreferences'
 import type { AddonApplyEditsRequest, AddonApplyEditsResult } from '../shared/addonEditApi'
 import type {
   AddonSuggestionItem, AddonSuggestionRegistration, AddonSuggestionRegisterResult,
@@ -26,6 +29,42 @@ export interface SuggestionProvider extends SuggestionOwner {
 
 export class AddonSuggestionRegistry {
   private readonly entries = new Map<string, SuggestionProvider>()
+  private preferences = defaultSuggestionPreferences
+  private enabled = suggestionRows([], this.preferences)
+  private readonly instances = new Set<{ reconcile(): void; cycle(): boolean }>()
+
+  constructor(private readonly report?: (addonId: string, generation: number, entries: SuggestionDescriptor[]) => void) {}
+
+  attach(instance: { reconcile(): void; cycle(): boolean }): () => void {
+    this.instances.add(instance)
+    return () => this.instances.delete(instance)
+  }
+
+  cycle(): boolean {
+    for (const instance of this.instances) if (instance.cycle()) return true
+    return false
+  }
+
+  applyPreferences(preferences: SuggestionPreferences): void {
+    this.preferences = preferences
+    this.rebuild()
+  }
+
+  /** 按用途先选来源，才允许参与触发。内置双链暂由独立领域控制器执行。 */
+  resolved() { return this.enabled }
+  provider(key: string) { return this.entries.get(key) }
+
+  private rebuild(owner?: SuggestionOwner): void {
+    const catalog: SuggestionDescriptor[] = []
+    for (const { addonId, registration: { id, name, purpose } } of this.entries.values()) {
+      if (addonId !== '@builtin') catalog.push({ addonId, id, name, purpose })
+    }
+    this.enabled = suggestionRows(catalog, this.preferences).filter(r => r.enabled)
+    for (const instance of this.instances) instance.reconcile()
+    if (owner && owner.addonId !== '@builtin') {
+      this.report?.(owner.addonId, owner.generation, catalog.filter(r => r.addonId === owner.addonId))
+    }
+  }
 
   register(owner: SuggestionOwner, spec: AddonSuggestionRegistration): AddonSuggestionRegisterResult {
     if (!spec || !isUsableLocalId(spec.id) || !isUsableLocalId(spec.purpose) ||
@@ -53,9 +92,11 @@ export class AddonSuggestionRegistry {
       this.entries.delete(key)
       binding?.dispose()
       lifetime.abort()
+      this.rebuild(owner)
     }
     const registration = { ...spec, on: spec.on?.slice(), trigger: spec.trigger, query: spec.query }
     this.entries.set(key, { ...owner, key, registration, signal: lifetime.signal, dispose })
+    this.rebuild(owner)
     return { ok: true, dispose }
   }
 
