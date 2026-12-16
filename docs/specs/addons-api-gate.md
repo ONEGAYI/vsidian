@@ -221,6 +221,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **输入联想 S02 分支重锚**（#865，2026-12-16）：旧锚 `62d00bd5` 从 Git 对象复验通过；新增 `suggestions-register` 后，旧基线仅报告 `VsidianAddonPageSdk` 增加可选成员 `suggestions` 的签名文本变化。保留旧 SDK 可赋值性，从功能提交 `32d01403cf7d31643cea3692427116b6e5b3c3ef` 重新发射 bootstrap 基线，覆盖 48 个条目和 29 个签名模块。新锚复验及十项兼容检查通过。保留 API 1.10.0、11 条历史台账和检查规则；能力记入 Unreleased。
 
+**输入联想与 Callout 类型登记组合重锚**（S02 / #865、C01 / #862，2026-12-16）：两份分支基线均从原 Git 对象复验。组合树相对 C01（`779ab646`）只新增页面 SDK 可选的 `suggestions`，相对 S02（`32d01403`）只新增宿主 `AddonEnableContext.callouts` 可选成员的四处声明引用。原始比较见 `.scratch/merge26/s02-stage2-pre.json` 和 `.scratch/merge26/s02-stage3-pre.json`。从合并提交 `8804fd46685a99f8473ce1b7ce3e0cc21d6f416f` 独立发射 bootstrap 基线，同时保护两项登记能力。复验 49 个条目、7 组、30 个声明模块，含实验登记和逐项移除规则的 11 项检查通过。保留原有调用方式、API 1.10.0、11 条发行台账及完整性清单。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
