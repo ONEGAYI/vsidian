@@ -85,7 +85,7 @@ export class SuggestionSession {
     }]),
   ]
 
-  open(onClose: () => void): SuggestionPanel | null {
+  open(onClose: () => void, onCompositionStart: () => void): SuggestionPanel | null {
     const view = this.editor
     if (!view) return null
     this.close()
@@ -126,7 +126,10 @@ export class SuggestionSession {
     document.body.appendChild(element)
     view.dom.addEventListener('focusout', event => this.onFocusOut(event), { signal })
     element.addEventListener('focusout', event => this.onFocusOut(event), { signal })
-    element.addEventListener('compositionstart', () => { composing = true }, { capture: true, signal })
+    element.addEventListener('compositionstart', () => {
+      composing = true
+      onCompositionStart()
+    }, { capture: true, signal })
     element.addEventListener('compositionend', () => { composing = false }, { capture: true, signal })
     element.addEventListener('keydown', event => {
       if (event.key !== 'Escape' || composing || event.isComposing || event.keyCode === 229) return

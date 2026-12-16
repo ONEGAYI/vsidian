@@ -361,6 +361,7 @@ export class WikilinkService {
 
   cancelIntent(): void {
     this.anchors.cancelIntent()
+    this.cancelPendingBlockAccept('stale-result')
   }
 
   /** 内置与组件共用按键意图。只有明确确认或字段末转阶段消费候选，正文写回一次。 */

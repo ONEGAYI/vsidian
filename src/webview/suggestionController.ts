@@ -167,7 +167,7 @@ export class SuggestionController {
   private controlActions(panel: SuggestionPanel): ControlActions {
     const active = () => {
       const state = this.current
-      return state?.panel === panel && this.valid(state) ? state : null
+      return state?.panel === panel && this.canAct(state) ? state : null
     }
     return {
       search: query => {
@@ -219,6 +219,12 @@ export class SuggestionController {
       const state = this.current
       this.current = null
       if (state) this.cancel(state)
+    }, () => {
+      // 独立搜索和自绘控件都可能开始组词。即使最终查询未变，旧确认也不能复活。
+      const state = this.current
+      if (!state) return
+      this.cancelAccept(state)
+      if (state.provider.registration.purpose === 'wikilink') this.deps.wikilink?.cancelIntent()
     })
     if (!panel) return
     if (!previous) provider.signal.addEventListener('abort', panel.close, { signal: panel.signal })
@@ -321,8 +327,9 @@ export class SuggestionController {
   }
 
   private cancelAccept(state: SuggestionState): void {
-    state.pending?.abort()
+    const pending = state.pending
     state.pending = undefined
+    pending?.abort()
   }
 
   private cancel(state: SuggestionState): void {
@@ -351,9 +358,13 @@ export class SuggestionController {
     return true
   }
 
+  private canAct(state: SuggestionState): boolean {
+    return !state.panel.composing && !this.sessions.view?.compositionStarted && this.valid(state)
+  }
+
   private handleKey(key: string): boolean {
     const state = this.current
-    if (!state || this.sessions.view?.compositionStarted || !this.valid(state)) return false
+    if (!state || !this.canAct(state)) return false
     if ((key === 'ArrowLeft' || key === 'ArrowRight') && !state.list.grid) return false
     const { registration } = state.provider
     if (state.stage === 'block' && registration.purpose === 'wikilink' && this.deps.wikilink?.hasPendingBlockAccept()) {
@@ -395,7 +406,7 @@ export class SuggestionController {
 
   private accept(key: 'Enter' | 'Tab' | 'click', index?: number): boolean {
     const state = this.current
-    if (!state || this.sessions.view?.compositionStarted || !this.valid(state)) return false
+    if (!state || !this.canAct(state)) return false
     const item = state.items[index ?? state.active]
     if (!item) return false
     if (state.pending || (state.stage === 'block' && state.provider.registration.purpose === 'wikilink' &&
@@ -406,9 +417,15 @@ export class SuggestionController {
     const intent = new AbortController()
     state.pending = intent
     const accept = (action: AddonSuggestionAction) => {
-      if (state.pending !== intent || !this.valid(state)) return false
-      this.cancelAccept(state)
-      return this.perform(state, action, item)
+      if (state.pending !== intent) return false
+      try {
+        this.cancelAccept(state)
+        return this.perform(state, action, item)
+      } catch (error) {
+        // Promise 的拒绝处理器捕获不到兑现回调读取组件动作时抛出的异常。
+        this.fault(state, error)
+        return false
+      }
     }
     try {
       const action = handler({ key, item: { ...item }, stage: state.stage, filter: state.filter,
@@ -429,13 +446,13 @@ export class SuggestionController {
     state: SuggestionState, key: 'confirm' | '#' | '^' | '|', item?: AddonSuggestionItem,
   ): boolean {
     const domain = this.deps.wikilink
-    if (!domain || !this.valid(state)) return false
+    if (!domain || !this.canAct(state)) return false
     this.writing = true
     try {
       const wasHighlighted = item === state.items[state.active]
       return domain.perform(state.request.signal, state.stage, key, item, state.panel.close, () => {
         if (!this.openWikilink(state.provider, 'input')) state.panel.close()
-      }, () => this.valid(state)
+      }, () => this.canAct(state)
         ? wasHighlighted ? state.items[state.active] : state.items.find(candidate => candidate.id === item?.id)
         : undefined)
     } finally {
@@ -445,7 +462,7 @@ export class SuggestionController {
 
   /** 所有明确动作共用该入口，不模拟输入，也不把命令转给别的实例。 */
   private perform(state: SuggestionState, action: AddonSuggestionAction, accepted?: AddonSuggestionItem): boolean {
-    if (!this.valid(state)) return false
+    if (!this.canAct(state)) return false
     const { provider, context, panel } = state
     switch (action.kind) {
       case 'wikilink':
@@ -476,18 +493,20 @@ export class SuggestionController {
   private insert(state: SuggestionState, action: Extract<AddonSuggestionAction, { kind: 'insert' }>): boolean {
     const view = this.sessions.view
     const { provider, context, panel } = state
-    if (!view || typeof action.text !== 'string' || action.text.includes('\r')) return false
-    const offset = action.cursorOffset ?? action.text.length
-    if (!Number.isInteger(offset) || offset < 0 || offset > action.text.length) return false
+    // 在关闭会话前读取完组件对象，校验和提交只使用本次读取的值。
+    const { text, cursorOffset, keepOpen } = action
+    if (!view || typeof text !== 'string' || text.includes('\r')) return false
+    const offset = cursorOffset ?? text.length
+    if (!Number.isInteger(offset) || offset < 0 || offset > text.length || !this.canAct(state)) return false
     const head = context.from + offset
-    if (!action.keepOpen) panel.close()
+    if (!keepOpen) panel.close()
     let continuation: SuggestionState | null = null
     // apply 在当前实例同步派发，Promise 只等待宿主回执；期间不把 SDK 写回识别为新触发。
     this.writing = true
     try {
       void provider.apply(context.instanceId, {
         revision: context.revision,
-        changes: [{ offset: context.from, length: context.to - context.from, text: action.text }],
+        changes: [{ offset: context.from, length: context.to - context.from, text }],
         selection: { anchor: head, head },
       }).then(result => {
         if (!result.ok && result.reason !== 'view-disposed' && this.sessions.view === view) {
@@ -498,7 +517,7 @@ export class SuggestionController {
     } finally {
       this.writing = false
     }
-    if (action.keepOpen && this.current === state) {
+    if (keepOpen && this.current === state) {
       const source = this.source(view)
       if (!source || source.instanceId !== context.instanceId || source.docUri !== context.docUri ||
         source.revision !== context.revision + 1 || view.state.selection.main.head !== head) {

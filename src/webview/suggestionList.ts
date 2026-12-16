@@ -71,6 +71,11 @@ export class SuggestionList {
     this.listbox.setAttribute('role', 'listbox')
     this.listbox.setAttribute('aria-label', label)
     element.addEventListener('pointerdown', event => {
+      if (panel.composing) {
+        // 控件的默认聚焦会先结束组词，随后 click 就可能确认旧高亮。
+        if (event.target !== document.activeElement) event.preventDefault()
+        return
+      }
       if (event.target instanceof Element && event.target.closest('input, button, summary, [data-suggestion-slot]')) return
       event.preventDefault()
       const row = event.target instanceof Element ? event.target.closest<HTMLElement>('[role=option]') : null

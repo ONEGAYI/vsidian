@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 import { EditorSelection, EditorState } from '@codemirror/state'
+import { EditorView } from '@codemirror/view'
+import { SuggestionController } from '../../src/webview/suggestionController'
+import { SuggestionSession } from '../../src/webview/suggestionSession'
 import { liveDecorationsField } from '../../src/webview/liveDecorations'
 import { mathBlocksField } from '../../src/webview/liveMath'
 import type { AddonSuggestionRegistration } from '../../src/shared/addonSuggestions'
@@ -94,6 +97,65 @@ describe('公开输入联想', () => {
     expect(key()).toBe('z.demo#emoji')
     registry.applyPreferences({ order: [], disabled: [], sources: [{ purpose: 'emoji', key: 'a.demo#emoji' }] })
     expect(key()).toBe('a.demo#emoji')
+  })
+
+  it.each(['active', 'reopened', 'switched', 'blurred'] as const)('异步确认结果的 getter 故障只归当前确认：%s', async mode => {
+    const registry = new AddonSuggestionRegistry()
+    const sessions = new SuggestionSession()
+    const view = new EditorView({ state: at(':¦'), parent: document.body })
+    const outside = document.body.appendChild(document.createElement('button'))
+    sessions.attach(view)
+    const controller = new SuggestionController(sessions, registry, {
+      source: () => source, onEditFailed: vi.fn(), wikilink: null,
+    })
+    const apply = vi.fn()
+    const reportFault = vi.fn()
+    const readText = vi.fn((): string => { throw new Error('invalid action text') })
+    const completion = Promise.resolve({ kind: 'insert' as const, get text() { return readText() } })
+    let signal: AbortSignal | undefined
+    registry.register({ ...owner, apply, reportFault }, {
+      ...spec, query: () => [{ id: 'a', label: 'A', insertText: 'a' }],
+      onAccept(event) {
+        signal = event.signal
+        return completion
+      },
+    })
+    try {
+      view.focus()
+      expect(controller.update(view, 'input')).toBe(true)
+      document.querySelector('[role=option]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+      expect(signal?.aborted).toBe(false)
+      if (mode === 'reopened') {
+        sessions.close()
+        expect(controller.update(view, 'input')).toBe(true)
+      } else if (mode === 'switched') {
+        // 新装来源不能抢占；用户明确切换才终止在途确认。
+        registry.register({ ...owner, addonId: 'a.demo' }, {
+          ...spec, query: () => [{ id: 'b', label: 'B', insertText: 'b' }],
+        })
+        expect(signal?.aborted).toBe(false)
+        registry.applyPreferences({ order: [], disabled: [], sources: [{ purpose: 'emoji', key: 'a.demo#emoji' }] })
+        expect(signal?.aborted).toBe(true)
+        expect(controller.update(view, 'invoke')).toBe(true)
+      } else if (mode === 'blurred') {
+        outside.focus()
+        expect(signal?.aborted).toBe(true)
+      }
+      await completion
+      expect(readText).toHaveBeenCalledTimes(mode === 'active' ? 1 : 0)
+      expect(reportFault).toHaveBeenCalledTimes(mode === 'active' ? 1 : 0)
+      if (mode === 'active') expect(reportFault).toHaveBeenCalledWith('invalid action text')
+      expect(signal?.aborted).toBe(true)
+      expect(sessions.active).toBe(mode === 'reopened' || mode === 'switched')
+      if (mode === 'switched') expect(document.querySelector('[role=option]')?.textContent).toBe('B')
+      if (mode === 'blurred') expect(document.activeElement).toBe(outside)
+      expect(apply).not.toHaveBeenCalled()
+    } finally {
+      sessions.destroy()
+      controller.detach()
+      view.destroy()
+      outside.remove()
+    }
   })
 
   it('预览只绑定自身有效代次的已登记联想；单独释放不删除原联想，旧句柄不影响重绑', () => {
