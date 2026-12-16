@@ -6,7 +6,7 @@
 // - 图片：进入视口（块挂载/widget 创建）才经宿主通道解析并加载；
 //   占位/加载/失败可重试；全程零写回（点击与图片不得改文档）
 // - 新增协议消息的结构校验
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, onTestFinished, vi } from 'vitest'
 import { EditorView } from '@codemirror/view'
 import { EditorState } from '@codemirror/state'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
@@ -69,7 +69,11 @@ function makeBridge(): Harness {
 let host: HTMLElement
 
 function mount(h: Harness, text = LINK_DOC): WebviewSyncController {
-  host = document.createElement('div')
+  // Live 会清理离开文档的图片槽位，和实际 webview 一样先接入文档再挂载。
+  const root = document.body.appendChild(document.createElement('div'))
+  host = root
+  // onTestFinished 逆序执行，先让 mountTestController 销毁控制器。
+  onTestFinished(() => root.remove())
   const c = new WebviewSyncController(h.bridge)
   mountTestController(c, host)
   c.handleHostMessage({ kind: 'init', sessionId: 's1', docUri: DOC_URI, version: 1, text })
@@ -405,9 +409,11 @@ describe('实时预览：渲染态单击跳转，源码态普通单击编辑', (
 })
 
 describe('图片生命周期（阅读视图，块挂载即装载）', () => {
-  it('进入阅读视图：图片剥离 src、进入 loading 并发 image.request（reqId 自增）', () => {
+  it('进入阅读视图：图片剥离 src、进入 loading 并复用 Live 发出的在途请求', () => {
     const h = makeBridge()
     const c = mount(h)
+    expect(viewState(c, h).imageStates).toEqual({ loading: 1, loaded: 0, error: 0 })
+    expect(sentOf(h, 'image.request')).toHaveLength(1)
     c.handleHostMessage({ kind: 'view.mode.set', mode: 'reading' })
     const image = readingContainer().querySelector<HTMLImageElement>('img.vsidian-image')!
     expect(image).not.toBeNull()
