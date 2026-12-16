@@ -2791,6 +2791,31 @@ export const cases: Array<[string, () => Promise<void>]> = [
     }
   }],
 
+  ['#866 标题与插入菜单共用组件类型，改类型保留标题、折叠和正文且一步撤销', async () => {
+    const name = 'callout-type-menu.md'
+    const uri = wsUri(name).toString()
+    const post = (message: HostToWebview) => vscode.commands.executeCommand(CMD.postToPanel, uri, message)
+    await vscode.commands.executeCommand('vsidian-test-fixture.addon-ok.stats')
+    await openWithEditor(name)
+    await waitSessionReady(name)
+    const doc = await vscode.workspace.openTextDocument(wsUri(name))
+    const original = doc.getText()
+    const changed = original.replace('[!tip]', '[!review]')
+    await post({ kind: 'contextMenu.test.contextMenu', pos: original.indexOf('检查标题') })
+    const menu = await waitViewState(name, v => v.paint?.contextMenu?.visible === true &&
+      v.paint.contextMenu.commands?.filter(command => command === 'calloutType:review').length === 2)
+    assert(menu.text === original, '显示两处菜单不得修改源文')
+    await post({ kind: 'contextMenu.test.menuClick', command: 'calloutType:review' })
+    await poll('替换类型写入宿主', () => doc.getText() === changed ? true : undefined)
+    // 选中类型名时标题显示源码，移开光标后验证实际呈现。
+    await post({ kind: 'view.locate', offset: 0 })
+    await waitViewState(name, v => v.text === changed && v.paint?.calloutAppearance?.some(row =>
+      row.id === 'review' && row.svgWidth > 0 && row.color === 'rgb(223, 56, 158)') === true)
+    await vscode.commands.executeCommand(CMD.injectMessage, uri, { kind: 'history.request', op: 'undo' })
+    await poll('更换类型一步撤销', () => doc.getText() === original ? true : undefined)
+    await waitViewState(name, v => v.text === original)
+  }],
+
   // ---- #656（T05）Callout 源文转换：真实菜单路径（钩子打开 + 真实按钮
   // 点击）经 webview 规划器与标准出站链写入宿主——一步撤销恢复完整原文、
   // 重做恢复转换结果；CRLF 文档产物与撤销保持 CRLF 行尾 ----

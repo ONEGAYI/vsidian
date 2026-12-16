@@ -1700,6 +1700,7 @@ export const en = {
   'contextMenu.calloutType': 'Callout type',
   'contextMenu.calloutNone': 'No callout',
   'contextMenu.calloutCustom': 'Custom…',
+  'contextMenu.calloutNamedType': '{id} ({name})',
   /** 类型显示名（帮助页口径；规格 §3.2——经字典映射，不在 UI 硬编码） */
   'callout.type.note': 'Note',
   'callout.type.abstract': 'Abstract',

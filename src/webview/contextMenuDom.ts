@@ -244,6 +244,28 @@ export function buildMenuDom(
   return menu
 }
 
+/** 更新已打开的子菜单内容，保留父项、展开状态、键盘焦点所属路径及滚动位置。
+ *  同一叶命令可挂在两处，因此不能从整棵菜单按命令查找还焦目标。 */
+export function replaceSubmenuItems(menu: HTMLElement, next: HTMLElement, parentCommand: string): void {
+  const selector = `button[data-vsidian-command="${CSS.escape(parentCommand)}"]`
+  const parent = menu.querySelector<HTMLButtonElement>(selector)
+  const face = parent?.nextElementSibling
+  const replacement = next.querySelector(selector)?.nextElementSibling
+  if (!parent || !(face instanceof HTMLElement) || !replacement) return
+  const focused = document.activeElement instanceof HTMLButtonElement && face.contains(document.activeElement)
+    ? document.activeElement.dataset.vsidianCommand : undefined
+  const scrollTop = face.scrollTop
+  // 键盘单独展开时仅靠 :focus-within 保持可见；先把焦点停在父项，
+  // 否则移除旧行会先隐藏菜单，下一行即使还在也无法聚焦。
+  if (focused) parent.focus({ preventScroll: true })
+  face.replaceChildren(...replacement.children)
+  face.scrollTop = scrollTop
+  if (focused) {
+    const button = face.querySelector<HTMLButtonElement>(`button[data-vsidian-command="${CSS.escape(focused)}"]`)
+    if (button && !button.disabled) button.focus()
+  }
+}
+
 /** 打开菜单时的键盘导航起点：聚焦容器（tabindex=-1 由内核装配），首个
  *  方向键从顶级面起步（ArrowDown 首项 / ArrowUp 末项） */
 export function focusMenuDom(menu: HTMLElement): void {
@@ -427,6 +449,13 @@ export function applySubmenuFlip(
     }
   }
   if (viewportHeight !== undefined) {
+    // 热更新需要按新子项高度重新量取，但同一菜单只安装一次监听。
+    const previous = menuPlacements.get(menu)
+    if (previous) {
+      previous.splice(0, previous.length, ...placements)
+      return
+    }
+    menuPlacements.set(menu, placements)
     const reposition = (): void => {
       for (const place of placements) place()
     }
@@ -435,3 +464,5 @@ export function applySubmenuFlip(
     menu.addEventListener('focusin', reposition)
   }
 }
+
+const menuPlacements = new WeakMap<HTMLElement, Array<() => void>>()

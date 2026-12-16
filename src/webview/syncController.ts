@@ -72,6 +72,7 @@ import { mathBlocksField } from './liveMath'
 import { planRichPaste, prepareRichPaste, richPasteDistributionMatches } from './richPastePlan'
 import type { AddonPasteRule } from '../shared/addonPasteRules'
 import { CalloutRegistry } from './calloutRegistry'
+import { effectiveCalloutTypes, type EffectiveCalloutType } from '../shared/addonCallouts'
 import type { ClipboardSnapshot } from './clipboardPaste'
 import { PASTE_PRESERVE_FORMATTING_KEY, PASTE_EMPHASIS_BOUNDARY_KEY, PASTE_ASK_BEFORE_KEY, PASTE_SPLIT_UNDO_KEY, APPEARANCE_EDITOR_THEME_KEY } from '../shared/settings'
 import { EDITOR_THEME_DEFAULT, type EditorThemeId } from '../shared/editorThemes'
@@ -371,13 +372,14 @@ import {
   outlineMenuPosition,
   outlineStructuralExpand,
 } from './outlineMenu'
-import { applySubmenuFlip, buildMenuDom, CONTEXT_MENU_CLASS_NAMES, focusMenuDom } from './contextMenuDom'
+import { applySubmenuFlip, buildMenuDom, CONTEXT_MENU_CLASS_NAMES, focusMenuDom, replaceSubmenuItems } from './contextMenuDom'
 import { mountCalloutMenuPreview, type CalloutMenuPreviewHandle } from './calloutMenuPreview'
 import { WIKILINK_SUGGEST_CLASS_NAMES, wikilinkFileResultFresh } from './wikilinkSuggest'
 import { AddonSuggestionRegistry } from './addonSuggestions'
 import {
   PLAIN_MENU_LINE,
   buildContextMenuModel,
+  calloutMenuAction,
   contextMenuBlockTargetAt,
   contextMenuHandlerForCommand,
   contextMenuKeybindingHints,
@@ -3014,7 +3016,10 @@ export class WebviewSyncController {
         break
       }
       case 'addonCallouts.snapshot':
-        this.calloutRegistry.apply(message.snapshot)
+        if (message.snapshot.version > this.calloutRegistry.snapshot.version) {
+          this.calloutRegistry.apply(message.snapshot)
+          this.refreshCalloutMenu()
+        }
         break
       case 'addonPasteRules.snapshot': {
         // #541 T01 附加组件粘贴规则有效快照：缓存当前有效集（版本守卫——
@@ -8779,17 +8784,44 @@ export class WebviewSyncController {
     }
     this.closeContextMenu()
     this.closeOutlineMenu()
-    const hints = contextMenuKeybindingHints(this.keybindingOverrides)
-    const copyTableRegion = !snapshot.renderedSelectionAtOpen && hasCopyableTableRegion(view.state)
-    const clipboard = snapshot.graphic?.svgExport ? diagramCopyCapabilities() : undefined
-    const menu = buildMenuDom(buildContextMenuModel(snapshot, hints, copyTableRegion, clipboard), {
-      onCommand: (command) => this.runContextMenuCommand(command),
-    })
+    const types = effectiveCalloutTypes(this.calloutRegistry.snapshot)
+    const menu = this.buildLiveMenu(view, snapshot, types)
     this.contextMenuView = view
     this.contextMenuTarget = snapshot.blockTarget
     this.contextMenuSnapshot = snapshot
     this.contextMenuDoc = view.state.doc
     document.body.appendChild(menu)
+    this.mountCalloutPreview(menu, view, types)
+    this.showViewportContextMenu(menu, clientX, clientY)
+  }
+
+  private buildLiveMenu(view: EditorView, snapshot: LiveContextMenuSnapshot, types: readonly EffectiveCalloutType[]): HTMLElement {
+    const hints = contextMenuKeybindingHints(this.keybindingOverrides)
+    const copyTableRegion = !snapshot.renderedSelectionAtOpen && hasCopyableTableRegion(view.state)
+    const clipboard = snapshot.graphic?.svgExport ? diagramCopyCapabilities() : undefined
+    return buildMenuDom(buildContextMenuModel(snapshot, hints, copyTableRegion, clipboard, types), {
+      onCommand: command => this.runContextMenuCommand(command),
+    })
+  }
+
+  private refreshCalloutMenu(): void {
+    const menu = this.contextMenuEl
+    const view = this.contextMenuView
+    const snapshot = this.contextMenuSnapshot
+    if (!menu || !view || !snapshot || !this.calloutMenuPreview) return
+    if (this.contextMenuDoc !== view.state.doc) {
+      this.closeContextMenu()
+      return
+    }
+    const types = effectiveCalloutTypes(this.calloutRegistry.snapshot)
+    const next = this.buildLiveMenu(view, snapshot, types)
+    replaceSubmenuItems(menu, next, 'calloutInsert')
+    replaceSubmenuItems(menu, next, 'calloutChangeType')
+    this.mountCalloutPreview(menu, view, types)
+    applySubmenuFlip(menu, window.innerWidth || 1200, undefined, window.innerHeight || 800)
+  }
+
+  private mountCalloutPreview(menu: HTMLElement, view: EditorView, types: readonly EffectiveCalloutType[]): void {
     // #658（T07）Callout 类型页取色预览：菜单含类型页时挂隐藏探针绘制
     // 预览（在 applySubmenuFlip 量宽**之前**——预览槽加宽三级面，翻转与
     // 低高度封顶按含预览的实际宽度判定）；不含类型页返回 null 零影响。
@@ -8798,10 +8830,10 @@ export class WebviewSyncController {
     // 预览），主文打开缺省根文档 'doc'（预览选项缺省同值）
     this.calloutMenuPreview?.dispose()
     this.calloutMenuPreview = mountCalloutMenuPreview(menu, {
+      types,
       scopeRoot: this.rootEl ?? document.body,
       docScope: liveHtmlDocScopeOf(view.state) ?? 'doc',
     }) ?? undefined
-    this.showViewportContextMenu(menu, clientX, clientY)
   }
 
   private openWorkspaceFileMenu(entry: WorkspaceFileEntry, anchor: HTMLButtonElement, clientX: number, clientY: number): void {
@@ -9010,7 +9042,7 @@ export class WebviewSyncController {
     if (command.startsWith('calloutType:')) {
       const hit = menuSnapshot?.callout
       if (hit !== undefined) {
-        this.runCalloutTypeMenuCommand(command.slice('calloutType:'.length), view, embed, hit.pos)
+        this.runCalloutTypeMenuCommand(command, view, embed, hit.pos)
       }
       return
     }
@@ -11415,7 +11447,7 @@ export class WebviewSyncController {
   /** 单次转换执行（三入口汇合点）：pos 定目标（最内层 callout 命中 →
    *  改类型/移除；普通正文 → 包裹，选区取 view 当前主选区——右键保选区
    *  语义下菜单与键位同数据面）。门控 targetEditable；规划 null 静默。 */
-  private applyCalloutTypeAt(view: EditorView, embed: LiveEditorInstance | null, pos: number, target: 'none' | string): void {
+  private applyCalloutTypeAt(view: EditorView, embed: LiveEditorInstance | null, pos: number, target: string | null): void {
     if (!this.targetEditable(view, embed)) {
       return
     }
@@ -11429,8 +11461,8 @@ export class WebviewSyncController {
     // §6.1 的目标确定方式）
     const sel = view.state.selection.main
     const plan = hit
-      ? (target === 'none' ? planCalloutRemove(text, hit) : planCalloutRetype(hit, target))
-      : (target === 'none' ? null : planCalloutWrap(text,
+      ? (target === null ? planCalloutRemove(text, hit) : planCalloutRetype(hit, target))
+      : (target === null ? null : planCalloutWrap(text,
         sel.empty ? clamped : sel.from, sel.empty ? clamped : sel.to, target))
     if (!plan) {
       return // 同类型幂等/普通正文执行无 Callout：零编辑零撤销项
@@ -11444,12 +11476,14 @@ export class WebviewSyncController {
   /** 菜单命令执行体（runContextMenuCommand 分支入口）：目标 = 菜单打开时
    *  捕获的 CalloutMenuHit.pos（右键以命中位置定目标，不先破坏选区——
    *  重验后以命中位置与当前主选区执行）；'custom' 发起宿主输入框架 */
-  private runCalloutTypeMenuCommand(target: 'none' | 'custom' | string, view: EditorView, embed: LiveEditorInstance | null, hitPos: number): void {
-    if (target === 'custom') {
+  private runCalloutTypeMenuCommand(command: string, view: EditorView, embed: LiveEditorInstance | null, hitPos: number): void {
+    const action = calloutMenuAction(command, effectiveCalloutTypes(this.calloutRegistry.snapshot))
+    if (!action) return
+    if (action.kind === 'custom') {
       this.requestCalloutTypeInput(view, embed, hitPos)
       return
     }
-    this.applyCalloutTypeAt(view, embed, hitPos, target)
+    this.applyCalloutTypeAt(view, embed, hitPos, action.kind === 'none' ? null : action.id)
   }
 
   /** 键位/命令面板「插入／转换 callout」：目标 = 焦点实例主光标。已有
