@@ -4,6 +4,8 @@ import { installSuggestionFixture } from './addonSuggestionLoader'
 import { controller, hostMessages } from './wikilinkSuggestFixture'
 
 Object.assign(window, {
+  suggestionEdits: () => hostMessages.filter(m => (m as { kind?: string }).kind === 'edit.request').length,
+  switchMode: (mode: 'live' | 'reading') => controller.handleHostMessage({ kind: 'view.mode.set', mode }),
   ...installSuggestionFixture(controller),
   suggestionBindings: (overrides: Record<string, string[]>) =>
     controller.handleHostMessage({ kind: 'keybindings.changed', overrides }),

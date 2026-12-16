@@ -450,6 +450,7 @@ vsidian/
         ├── suggestionControls.ts         # 输入联想组合控件
         ├── suggestionList.css            # 标准联想浮层样式
         ├── suggestionList.ts             # 联想标准候选列表
+        ├── suggestionPreview.ts          # 联想正文临时预览装饰
         ├── suggestionSession.ts          # Live 输入联想浮层与焦点域
         ├── suggestionTrigger.ts          # 联想触发条件与语法快照
         ├── symbolAutocomplete.ts         # 符号自动补全编辑器适配层（#123）

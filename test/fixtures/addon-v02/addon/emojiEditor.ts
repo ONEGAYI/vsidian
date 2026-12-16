@@ -2,6 +2,7 @@ import { defineAddonPage } from 'vsidian-addon-sdk'
 import type { VsidianAddonPageSdk } from '../../../../src/shared/addonPage'
 import { registerEmoji, registerFormulaSymbols } from '../../../examples/input-behavior/src/emoji'
 import { registerSymbols } from './suggestionSymbols'
+import { registerPreviewSample } from './suggestionPreview'
 
 defineAddonPage('vsidian-test-fixture.emoji', (sdk: VsidianAddonPageSdk) => {
   const emoji = registerEmoji(sdk)
@@ -9,6 +10,12 @@ defineAddonPage('vsidian-test-fixture.emoji', (sdk: VsidianAddonPageSdk) => {
   const duplicate = registerEmoji(sdk)
   if (duplicate?.ok || duplicate?.reason !== 'duplicate-id') throw new Error('duplicate registration accepted')
   registerSymbols(sdk)
+  registerPreviewSample(sdk)
+  sdk.experimental.suggestionPreview?.register('symbols', () => ({ kind: 'text' }))
+  sdk.experimental.suggestionPreview?.register('emoji', ({ item }) => {
+    if (item.id === 'smirk') throw new Error('fault-in-preview')
+    return { kind: 'text' }
+  })
   if (!registerFormulaSymbols(sdk)?.ok) throw new Error('formula shortcut rejected')
   sdk.suggestions!.register({
     id: 'wrap', name: 'Wrap', purpose: 'wrap', on: ['invoke'], allowSelection: true,

@@ -453,6 +453,10 @@ export const stagedSuggestionSample: SuggestionHooks = {
   onAccept: ({ item }) => ({ kind: 'insert', text: item.insertText, keepOpen: true }),
 }
 export const sdkWithoutSuggestionsCompatible = (sdk: Omit<VsidianAddonPageSdk, 'suggestions'>): VsidianAddonPageSdk => sdk
+type Experiments = VsidianAddonPageSdk['experimental']
+export const experimentsWithoutPreviewCompatible = (sdk: Omit<Experiments, 'suggestionPreview'>): Experiments => sdk
+export const consumePreview = (sdk: VsidianAddonPageSdk) =>
+  sdk.experimental.suggestionPreview?.register('emoji', ({ item }) => item.insertText ? { kind: 'text' } : null)
 
 export const wrapSelectedNote = (suggestions: SuggestionsSurface) => suggestions.register({
   id: 'note', name: { en: 'Link selection', 'zh-cn': '将选区转为双链' }, purpose: 'note',

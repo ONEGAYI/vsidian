@@ -18,6 +18,9 @@
 
 - 双链联想（#874）新增 [`request.wikilink.files`](docs/addons/guide/editing-behaviors-and-commands.md#重排双链文件候选)。组件可重排文件列表，确认时把当前候选交给平台处理三档路径、锚点与默认显示文字。/ Selected wikilink providers can reorder file results and delegate acceptance to the editor.
 
+- 新增实验入口 [`sdk.experimental.suggestionPreview` 1.0.0](docs/addons/guide/experimental-and-contracts.md#联想正文临时预览experimentalsuggestionpreview)（#876）。显式声明后可按联想 ID 绑定正文临时预览，浏览候选不提交编辑。仅使用稳定联想的组件无需改动。
+  - **English**: Opt in to `suggestionPreview` 1.0.0 to preview insertion text or Callout styling by suggestion ID. Existing stable providers require no changes.
+
 ## 1.10.0 - 2026-12-14
 
 随 Vsidian 1.21.0 发行，新增按已核验程序路径动态登记安装依赖的能力，并放宽实时预览围栏来源在围栏外编辑时的生命周期。既有接口保持兼容，无新增实验入口。

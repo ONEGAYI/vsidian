@@ -6,7 +6,7 @@ import { validSuggestionTrigger } from './suggestionTrigger'
 import { addonLocalIdProblem } from '../shared/addonCommands'
 import type { AddonApplyEditsRequest, AddonApplyEditsResult } from '../shared/addonEditApi'
 import type {
-  AddonSuggestionAction, AddonSuggestionControls, AddonSuggestionItem, AddonSuggestionRegistration, AddonSuggestionRegisterResult,
+  AddonSuggestionAction, AddonSuggestionControls, AddonSuggestionItem, AddonSuggestionPreviewRenderer, AddonSuggestionRegistration, AddonSuggestionRegisterResult,
 } from '../shared/addonSuggestions'
 
 interface SuggestionOwner {
@@ -21,6 +21,7 @@ interface SuggestionOwner {
 export interface SuggestionProvider extends SuggestionOwner {
   key: string
   registration: AddonSuggestionRegistration
+  preview?: { render: AddonSuggestionPreviewRenderer; signal: AbortSignal }
   signal: AbortSignal
   dispose(): void
 }
@@ -99,6 +100,27 @@ export class AddonSuggestionRegistry {
 
   providers(): Iterable<SuggestionProvider> {
     return this.entries.values()
+  }
+
+  registerPreview(
+    addonId: string, generation: number, id: string, render: AddonSuggestionPreviewRenderer,
+  ): AddonSuggestionRegisterResult {
+    if (!isUsableLocalId(id)) return { ok: false, reason: 'invalid-registration' }
+    const provider = this.entries.get(`${addonId}#${id}`)
+    if (!provider || provider.generation !== generation || typeof render !== 'function') {
+      return { ok: false, reason: 'invalid-registration' }
+    }
+    if (provider.preview) return { ok: false, reason: 'duplicate-id' }
+    const lifetime = new AbortController()
+    const { signal } = lifetime
+    provider.preview = { render, signal }
+    const dispose = () => {
+      if (signal.aborted) return
+      delete provider.preview
+      lifetime.abort()
+    }
+    provider.signal.addEventListener('abort', dispose, { signal })
+    return { ok: true, dispose }
   }
 
   releaseAddon(addonId: string, generation: number): void {

@@ -12814,10 +12814,12 @@ export class WebviewSyncController {
         }
       : undefined
     const suggestionList = document.querySelector<HTMLElement>('body > .vsidian-suggestion')
+    const preview = document.querySelector<HTMLElement>('.cm-content .vsidian-suggestion-inline-preview')
     const suggestionSearch = suggestionList?.querySelector<HTMLElement>('.vsidian-suggestion-search')
     const suggestions = suggestionList ? {
       visible: hitPaintedElement(suggestionList),
       ...(suggestionSearch ? { searchFocused: document.activeElement === suggestionSearch && hitPaintedElement(suggestionSearch) } : {}),
+      ...(preview && hitPaintedElement(preview) ? { preview: preview.textContent ?? '' } : {}),
       activeLabel: suggestionList.querySelector('[aria-selected=true] .vsidian-suggestion-label')?.textContent ?? null,
       itemCount: suggestionList.querySelectorAll('[role=option]').length,
     } : undefined

@@ -239,6 +239,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **双链文件服务与联想组合重锚**（W01 / #874、S03 / #869、S06 / #873，2026-12-16）：双向复验后，相对 `25ff5c84` 仅注册说明、文件凭据、查询和确认动作四处签名变化，相对 `1e5725cc` 仅 S03 的四处触发语义及 S03、S06 共五处声明扩展（`.scratch/merge26/w01-stage2-pre.json`、`.scratch/merge26/w01-stage3-pre.json`）。从合并提交 `3c8189b892ad3f3e2d93d2398ffc5a653ffdff38` 独立发射 bootstrap 基线，保留同步列表、上下文与可选控件，同时保护 `wikilink-files`。52 个条目、30 个签名模块和 11 条历史记录复验一致，11 项兼容检查通过。API 1.10.0 和检查规则不变。
 
+**联想正文临时预览 E03 分支重锚**（#876，2026-12-16）：旧锚 `990eac31` 复验通过。候选只报告 `AddonLoadManifest.experimental` 和 `VsidianAddonPageSdk.experimental.suggestionPreview` 两个可选成员引起的声明变化（`out/test/e03/preanchor.json`）。已登记的五个实验入口保留原装配条件；新入口按当前组件声明装配。`suggestionPreview` 1.0.0 使用独立实验登记表，首发为 `pending`。生成参考的版本指引改指跟踪表，避免把新入口指向旧台账；交付测试仅在隔离仓库模拟新入口随包和首发回执。自功能提交 `91eda90d5aff7e5da66a49539afa201da8395d0c` 发射基线，复验 51 条目、30 个签名模块、11 条台账，兼容检查 11 项及契约测试 85 例通过。保留 API 1.10.0、真实发行证据与检查规则。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：

@@ -179,7 +179,7 @@ const NOOP_HOOKS: AddonRegistryHooks = {
 }
 
 export class AddonRegistry {
-  private readonly records = new Set<string>()
+  private readonly records = new Map<string, readonly string[]>()
   private readonly listeners = new Set<AddonRegistryListener>()
 
   constructor(
@@ -217,7 +217,7 @@ export class AddonRegistry {
       return { ok: false, reason: 'already-registered' }
     }
     const context: AddonRegistrationContext = { addonId: owner.id, apiVersion: this.ports.apiVersion }
-    this.records.add(owner.id)
+    this.records.set(owner.id, Object.keys(parsed.declaration.experimental ?? {}))
     // 生命周期驱动交 runtime（异常在 hooks 内捕获为故障，不冒泡）
     this.hooks.onAccepted(owner.id, definition)
     this.notify(owner.id)
@@ -239,7 +239,12 @@ export class AddonRegistry {
 
   /** 全部已注册组件 ID（协调器状态合并用） */
   registeredIds(): readonly string[] {
-    return [...this.records]
+    return [...this.records.keys()]
+  }
+
+  /** 仅当前接入代次已声明且通过兼容检查的入口，不透传整个宿主提供面。 */
+  declaredExperiments(addonId: string): readonly string[] {
+    return this.records.get(addonId) ?? []
   }
 
   /** 兼容判定输入的只读视图（协调器扫描复用注册表的宿主参数，避免两处配置漂移） */
@@ -276,6 +281,7 @@ export function createDefaultRegistryPorts(
       viewIdentity: ADDON_EXPERIMENTAL_VIEW_IDENTITY_VERSION,
       syntax: ADDON_EXPERIMENTAL_SYNTAX_VERSION,
       hostSettings: ADDON_EXPERIMENTAL_HOST_SETTINGS_VERSION,
+      suggestionPreview: ADDON_EXPERIMENTAL_SUGGESTION_PREVIEW_VERSION,
     },
     officialIds: OFFICIAL_ADDON_EXTENSION_IDS,
     findExtension,
@@ -313,3 +319,6 @@ export const ADDON_EXPERIMENTAL_SYNTAX_VERSION = '1.0.0'
  *  生效值；首项 editor.readingBreaks），仅编辑器页，白名单外键
  *  invalid-key 拒绝，无变更通知（拉取式跟随热更） */
 export const ADDON_EXPERIMENTAL_HOST_SETTINGS_VERSION = '1.0.0'
+
+/** #876 正文临时预览，独立于稳定联想注册。 */
+export const ADDON_EXPERIMENTAL_SUGGESTION_PREVIEW_VERSION = '1.0.0'

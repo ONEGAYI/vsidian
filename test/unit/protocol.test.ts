@@ -125,6 +125,18 @@ describe('isWebviewToHost', () => {
     })).toBe(false)
   })
 
+  it('联想绘制探针独立校验搜索焦点和正文预览，二者均可缺省', () => {
+    const valid = (extra: object) => isWebviewToHost({
+      kind: 'view.state', text: ':s', docLength: 2, lineCount: 1, renderedLines: 1,
+      paint: { textVisible: true, scrollerDisplay: 'block', gutterUserSelect: null,
+        darkTheme: false, caretColor: null, suggestions: { visible: true, activeLabel: 'smile', itemCount: 1, ...extra } },
+    })
+    expect(valid({})).toBe(true)
+    expect(valid({ searchFocused: true, preview: '😄' })).toBe(true)
+    expect(valid({ searchFocused: 'true' })).toBe(false)
+    expect(valid({ preview: 1 })).toBe(false)
+  })
+
   it('文件候选新鲜度探针接受布尔值与旧载荷，拒绝错误类型', () => {
     const suggest = { visible: true, display: 'flex', itemCount: 1,
       activeIndex: 0, activeText: 'target.md', statusText: null, names: ['target.md'] }
