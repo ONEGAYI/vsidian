@@ -134,6 +134,16 @@ async function compileCatalogText(text) {
   return import(`data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`)
 }
 
+/** 直接从兼容基线锚点读取决定历史，不另建手工台账或改写旧快照。 */
+export async function inspectAnchoredLifecycle({ baseline, root, gitAccess = realGitAccess(root), ...options }) {
+  const { sha, catalogPath = CATALOG_PATH } = baseline.meta.anchor
+  const text = gitAccess.showCommitFile(sha, catalogPath)
+  if (!text) throw new Error(`无法读取实验入口历史：${sha}:${catalogPath}`)
+  const previous = await compileCatalogText(text)
+  const history = { sha, experiments: previous.ADDON_API_EXPERIMENTS }
+  return inspectAddonApiLifecycle({ ...options, root, gitAccess, history })
+}
+
 /**
  * 从清单模块派生确定性快照（基线发射与锚定复验共用同一函数——保证
  * 「发射时的派生」与「复验时的派生」字节同构）。experimentalEntry 与
@@ -765,8 +775,8 @@ export async function runAddonApiCompatCheck(opts = {}) {
       ...checkLegacyNotices(baseline, candidate.ADDON_API_LEGACY_DEPRECATIONS, ctx),
     ])
     let experiments
-    await mark('experimental-registration', () => {
-      const inventory = inspectAddonApiLifecycle({ root, catalog: candidate, gitAccess: opts.gitAccess ?? realGitAccess(root) })
+    await mark('experimental-registration', async () => {
+      const inventory = await inspectAnchoredLifecycle({ baseline, root, catalog: candidate, gitAccess: opts.gitAccess })
       experiments = inventory.items
       return inventory.failures.map((f) => fail(ctx, f.code, f.message, { id: f.entry }, f.evidence))
     })
