@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import * as childProcess from 'node:child_process'
 import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -26,6 +27,9 @@ const mock = vi.hoisted(() => ({
   trusted: false,
   git: vi.fn(),
 }))
+
+// 将只读的 ESM 导出转为可在单个用例中监听的属性，仍调用原始 Git。
+vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>() }))
 
 vi.mock('node:fs/promises', async (original) => ({
   ...await original<typeof import('node:fs/promises')>(),
@@ -1150,8 +1154,16 @@ it('独立未跟踪组：旧 API separate 从实际 Git 补齐，mixed 与新版
   mock.trusted = true
   mock.untrackedMode = 'separate'
   const refresh = vi.fn()
+  const closed: Promise<void>[] = []
+  const { execFile } = childProcess
   let git: WorkspaceFileGit | undefined
   try {
+    // 中止旧查询时回调可能先于进程退出；Windows 上此时 cwd 仍被占用。
+    vi.spyOn(childProcess, 'execFile').mockImplementation((...args) => {
+      const child = execFile(...args)
+      if (args[2]?.cwd === root) closed.push(new Promise(resolve => child.once('close', () => resolve())))
+      return child
+    })
     execFileSync('git', ['init', '--quiet'], { cwd: root })
     await mkdir(join(root, 'drafts'))
     await writeFile(join(root, '.gitignore'), '*.tmp\n')
@@ -1192,10 +1204,14 @@ it('独立未跟踪组：旧 API separate 从实际 Git 补齐，mixed 与新版
     changed()
     mock.untrackedMode = 'hidden'
     changed()
-    await new Promise(resolve => setTimeout(resolve, 100))
+    // 标记同步清空，只有最后一次暂存类型补查完成后总数才从未知变成 0。
+    await vi.waitFor(() => expect(git!.changeCount).toBe(0))
+    expect(closed.length).toBeGreaterThan(0)
+    await Promise.all(closed)
     expect(statuses()).toEqual(paths.map(() => undefined))
   } finally {
     git?.dispose()
+    await Promise.all(closed)
     await rm(root, { recursive: true, force: true })
   }
 })
