@@ -21,7 +21,7 @@ import { atxHeadingOf, blockRangeOfLine, scanFenceBlocks } from './blockId'
 import { parseLinePrefix } from './listPrefix'
 import { isRenderedFenceInfo } from './mermaid'
 import { formatBindingLabel, getEffectiveBindings, type KeybindingOverrides } from './keybindings'
-import { CALLOUT_TYPES, calloutTypeOf } from './calloutSyntax'
+import { EMPTY_CALLOUT_REGISTRY, effectiveCalloutTypes, type EffectiveCalloutType } from './addonCallouts'
 
 /** 右键命中区域（安全降级矩阵的行维度；null = 不接管） */
 export type ContextMenuZone = 'normal' | 'table' | 'fence' | 'graphic'
@@ -372,35 +372,41 @@ const paragraphChildren: readonly MenuItemDescriptor[] = [
 // （itemSeparators，两个父项都标记——同一列表两处挂载同形态）由 #658/T07
 // 落地；装配在 webview/calloutMenuPreview（菜单打开期创建、关闭即回收）。
 
-/** 类型项勾选：当前类型（原样标识）经语法归类比对；未知类型不点亮 */
-const calloutTypeChecked = (ctx: MenuContextSnapshot, id: string): boolean => {
-  const current = ctx.callout?.currentType
-  if (current === undefined || current === null) {
-    return false
-  }
-  const entry = calloutTypeOf(current)
-  return entry.knownType && entry.id === id
+/** 保留既有动作标识；none、custom 也是合法的源文类型名，单独转义。 */
+function calloutTypeCommand(id: string): string {
+  return id === 'none' || id === 'custom' ? `calloutType:type:${id}` : `calloutType:${id}`
 }
 
-/** 「无 Callout」勾选：普通正文（无 callout 命中）即当前状态 */
-const calloutNoneChecked = (ctx: MenuContextSnapshot): boolean =>
-  ctx.callout === undefined || ctx.callout.currentType === null
+export type CalloutMenuAction = { kind: 'none' } | { kind: 'custom' } | { kind: 'type'; id: string }
 
-/** 类型列表（第三级）：无 Callout｜13 规范类型（注册表序，别名不重复排列
- *  ——经源文或自定义输入使用）｜自定义输入。命令形如 calloutType:<id>，
- *  执行分派在 syncController（runCalloutTypeCommand 前缀分支） */
-const calloutTypeChildren: readonly MenuItemDescriptor[] = [
-  { id: 'calloutNone', group: 'calloutNone', order: 0, command: 'calloutType:none', labelKey: 'contextMenu.calloutNone', checked: calloutNoneChecked },
-  ...CALLOUT_TYPES.map((entry, index) => ({
-    id: `calloutType.${entry.id}`,
-    group: 'calloutTypes',
-    order: index,
-    command: `calloutType:${entry.id}`,
-    labelKey: `callout.type.${entry.id}` as MessageKey,
-    checked: (ctx: MenuContextSnapshot) => calloutTypeChecked(ctx, entry.id),
-  })),
-  { id: 'calloutCustom', group: 'calloutCustom', order: 0, command: 'calloutType:custom', labelKey: 'contextMenu.calloutCustom' },
-]
+/** 绘制和执行均按同一个有效集合解码。已被撤回或未知的命令不写入正文。 */
+export function calloutMenuAction(command: string, types: readonly EffectiveCalloutType[]): CalloutMenuAction | null {
+  if (!command.startsWith('calloutType:')) return null
+  if (command === 'calloutType:none') return { kind: 'none' }
+  if (command === 'calloutType:custom') return { kind: 'custom' }
+  const type = types.find(({ id }) => calloutTypeCommand(id) === command)
+  return type ? { kind: 'type', id: type.id } : null
+}
+
+function calloutRows(types: readonly EffectiveCalloutType[]): readonly MenuItemDescriptor[] {
+  return [
+    { id: 'calloutNone', group: 'calloutNone', order: 0, command: 'calloutType:none', labelKey: 'contextMenu.calloutNone',
+      checked: ctx => ctx.callout?.currentType == null },
+    ...types.map(({ id, addonId, nameZh, aliases }, order): MenuItemDescriptor => ({
+      id: `calloutType.${id}`, group: 'calloutTypes', order, command: calloutTypeCommand(id),
+      labelKey: addonId ? 'contextMenu.calloutNamedType' : `callout.type.${id}` as MessageKey,
+      ...(addonId ? nameZh ? { labelParams: () => ({ id, name: nameZh }) } : { label: id } : {}),
+      checked: ctx => {
+        const current = ctx.callout?.currentType?.toLowerCase()
+        return current !== undefined && (current === id || aliases.includes(current))
+      },
+    })),
+    { id: 'calloutCustom', group: 'calloutCustom', order: 0, command: 'calloutType:custom', labelKey: 'contextMenu.calloutCustom' },
+  ]
+}
+
+/** 内置树骨架保留身份与覆写语义；组件项只属于打开时的视图，不挂全局注册表。 */
+const calloutTypeChildren = calloutRows(effectiveCalloutTypes(EMPTY_CALLOUT_REGISTRY))
 
 /** 插入子项（簇 2.3；表格与快速操作条建表同源入口 command=insertTable） */
 const insertChildren: readonly MenuItemDescriptor[] = [
@@ -810,12 +816,13 @@ function resolveDef(def: MenuItemDescriptor): MenuItemDescriptor {
 }
 
 /** 递归应用覆写：内置树为骨架，每个节点（含子项）被 registry 中的版本替换 */
-function deepResolve(def: MenuItemDescriptor): MenuItemDescriptor {
+function deepResolve(def: MenuItemDescriptor, callouts: readonly MenuItemDescriptor[]): MenuItemDescriptor {
   const resolved = resolveDef(def)
   if (!resolved.children) {
     return resolved
   }
-  return { ...resolved, children: resolved.children.map(deepResolve) }
+  const children = resolved.children === calloutTypeChildren ? callouts : resolved.children
+  return { ...resolved, children: children.map(child => deepResolve(child, callouts)) }
 }
 
 /**
@@ -829,11 +836,26 @@ export function buildContextMenuModel(
   hints?: Readonly<Record<string, string>>,
   copyTableRegion = false,
   graphicClipboard?: { image: boolean; svg: boolean },
+  calloutTypes?: readonly EffectiveCalloutType[],
+  hasCalloutChoice = false,
 ): readonly RenderedMenuGroup[] {
   seedBuiltin()
+  const callouts = calloutTypes ? calloutRows(calloutTypes) : calloutTypeChildren
   const builtinIds = new Set(flattenDefs(CONTEXT_MENU_ITEMS).map((def) => def.id))
   const topDefs = CONTEXT_MENU_ITEMS.map(def => {
-    const resolved = deepResolve(def)
+    const resolved = deepResolve(def, callouts)
+    // 选择来源是当前 Callout 的操作，不能混入「插入」列表或普通正文。
+    if (hasCalloutChoice && ctx.zone === 'normal' && ctx.callout?.currentType &&
+        def.id === 'calloutTypeMenu' && resolved.children && resolved.command === 'calloutChangeType') {
+      return {
+        ...resolved,
+        when: resolved.when === def.when ? undefined : resolved.when,
+        children: [...resolved.children, {
+          id: 'calloutChooseSource', command: 'calloutChooseSource', labelKey: 'contextMenu.calloutChooseSource',
+          group: 'calloutSource', order: 0,
+        } satisfies MenuItemDescriptor],
+      }
+    }
     // #805 平台剪贴板能力不进入组件公开谓词快照。保留注册方的显隐及处理器覆写。
     if (resolved.when === graphicCopyable && !resolved.handler &&
         ((resolved.command === 'graphicCopyImage' && !graphicClipboard?.image) ||

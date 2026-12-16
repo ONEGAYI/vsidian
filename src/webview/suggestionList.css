@@ -1,0 +1,224 @@
+/* 联想浮层：与双链同一层级和主题色，宽高随窄视口收缩。 */
+.vsidian-suggestion {
+  position: fixed;
+  z-index: 9500;
+  box-sizing: border-box;
+  display: none;
+  flex-direction: column;
+  width: min(300px, calc(100vw - 16px));
+  max-height: min(280px, calc(100vh - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border-radius: 6px;
+  border: 1px solid var(--vscode-editorHoverWidget-border, var(--vscode-widget-border, transparent));
+  box-shadow: var(--vscode-widget-shadow, 0 2px 8px rgba(0, 0, 0, .28));
+  background: var(--vscode-editorHoverWidget-background, var(--vscode-editorWidget-background, Canvas));
+  color: var(--vscode-editorHoverWidget-foreground, var(--vscode-editorWidget-foreground, CanvasText));
+  font: 13px/1.4 var(--vscode-font-family, sans-serif);
+}
+.vsidian-suggestion-item {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.vsidian-suggestion-item:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+.vsidian-suggestion-item[aria-selected=true] {
+  background: var(--vscode-list-focusBackground, color-mix(in srgb, currentColor 12%, transparent));
+  color: var(--vscode-list-focusForeground, inherit);
+  outline: 1px solid var(--vscode-focusBorder, transparent);
+  outline-offset: -1px;
+}
+.vsidian-suggestion-text {
+  min-width: 0;
+  flex: 1;
+}
+.vsidian-suggestion-text > span, .vsidian-suggestion-badge, .vsidian-suggestion-group {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vsidian-suggestion-icon {
+  font-size: 18px;
+  max-width: 2em;
+  overflow: hidden;
+}
+.vsidian-suggestion-group, .vsidian-suggestion-status {
+  flex: none;
+  padding: 4px 8px;
+  color: var(--vscode-descriptionForeground, inherit);
+}
+.vsidian-suggestion-group {
+  font-size: 12px;
+  font-weight: 600;
+}
+.vsidian-suggestion-subtitle {
+  font-size: 12px;
+  opacity: .8;
+}
+.vsidian-suggestion-highlight {
+  color: var(--vscode-list-highlightForeground, inherit);
+  font-weight: 600;
+  text-decoration: underline;
+}
+.vsidian-suggestion-badge {
+  max-width: 40%;
+  padding: 1px 6px;
+  font-size: 12px;
+  border-radius: 4px;
+  background: var(--vscode-badge-background, color-mix(in srgb, currentColor 10%, transparent));
+  color: var(--vscode-badge-foreground, inherit);
+}
+
+/* 常用控件持久挂载，只有中间的候选区随方向键滚动。 */
+.vsidian-suggestion-controls {
+  width: min(340px, calc(100vw - 16px));
+  max-height: min(420px, calc(100vh - 16px));
+  padding: 8px;
+  gap: 6px;
+}
+.vsidian-suggestion-controls > :not(.vsidian-suggestion-list) {
+  flex: none;
+}
+.vsidian-suggestion-list {
+  min-height: min(46px, 20vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.vsidian-suggestion-search {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--vscode-input-border, color-mix(in srgb, currentColor 22%, transparent));
+  border-radius: 4px;
+  background: var(--vscode-input-background, Canvas);
+  color: var(--vscode-input-foreground, CanvasText);
+  font: inherit;
+}
+.vsidian-suggestion-filters, .vsidian-suggestion-buttons, .vsidian-suggestion-hints {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.vsidian-suggestion-buttons {
+  justify-content: flex-end;
+}
+.vsidian-suggestion-controls button {
+  padding: 4px 10px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.vsidian-suggestion-controls button:hover {
+  background: var(--vscode-list-hoverBackground, color-mix(in srgb, currentColor 8%, transparent));
+}
+.vsidian-suggestion-controls button[aria-pressed=true], .vsidian-suggestion-buttons button:first-child {
+  background: var(--vscode-button-background, Highlight);
+  color: var(--vscode-button-foreground, HighlightText);
+}
+.vsidian-suggestion-controls button:disabled {
+  cursor: default;
+  opacity: .55;
+}
+.vsidian-suggestion-controls :is(input, button, summary):focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, Highlight);
+  outline-offset: -1px;
+}
+.vsidian-suggestion-preview {
+  overflow-wrap: anywhere;
+  padding: 4px 8px;
+}
+.vsidian-suggestion-preview summary {
+  cursor: pointer;
+}
+.vsidian-suggestion-preview > div {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  overflow-y: auto;
+  max-height: min(6em, 16vh);
+}
+.vsidian-suggestion-preview, .vsidian-suggestion-hints {
+  border-top: 1px solid var(--vscode-widget-border, color-mix(in srgb, currentColor 18%, transparent));
+}
+.vsidian-suggestion-hints {
+  padding: 6px 6px 0;
+  gap: 4px 14px;
+  color: var(--vscode-descriptionForeground, inherit);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* 行内临时预览：原字段保留为可编辑文本，不用 replace 装饰遮挡输入。 */
+.vsidian-suggestion-inline-preview {
+  display: inline-block;
+  max-width: min(28ch, 45vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  vertical-align: bottom;
+  margin-inline-start: .5em;
+  user-select: none;
+  color: var(--vscode-editorGhostText-foreground, var(--vscode-descriptionForeground, GrayText));
+}
+.vsidian-suggestion-inline-preview[data-callout] {
+  padding-inline: 6px;
+  border-radius: 4px;
+  color: var(--callout-color);
+  background-color: rgba(var(--callout-color), .1);
+  background-image: linear-gradient(
+    color-mix(in oklch, var(--callout-color) 10%, transparent),
+    color-mix(in oklch, var(--callout-color) 10%, transparent));
+}
+
+/* Callout 仅补充类型图标和文字层次，焦点、滚动与按键由标准联想列表负责。 */
+.vsidian-suggestion:where(:has(.vsidian-callout-choice)) {
+  width: min(226px, calc(100vw - 16px));
+  max-height: min(318px, calc(100vh - 16px));
+}
+.vsidian-suggestion-item:where(.vsidian-callout-choice) {
+  gap: 10px;
+  padding: 5px 9px;
+}
+.vsidian-callout-choice-tile {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.vsidian-callout-choice-tile > span,
+.vsidian-callout-choice-tile svg {
+  display: block;
+  width: 17px;
+  height: 17px;
+  -webkit-mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-size: contain;
+  mask-position: center;
+  mask-repeat: no-repeat;
+  mask-size: contain;
+}
+.vsidian-callout-choice .vsidian-suggestion-label {
+  font-weight: 600;
+  line-height: 18px;
+}
+.vsidian-callout-choice .vsidian-suggestion-subtitle {
+  font-size: 12px;
+  line-height: 16px;
+  opacity: .72;
+}

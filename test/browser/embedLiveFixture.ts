@@ -12,6 +12,7 @@ import { liveEmbedSpansField } from '../../src/webview/liveEmbed'
 import { selectionTouchesRange } from '../../src/webview/liveDecorations'
 import { isFormatOperationId } from '../../src/shared/formatOperations'
 import { bootLocaleFromDocument } from '../../src/webview/localeBoot'
+import { installSuggestionFixture } from './addonSuggestionLoader'
 import { EditorView, keymap } from '@codemirror/view'
 import { EditorState } from '@codemirror/state'
 import { defaultKeymap } from '@codemirror/commands'
@@ -34,7 +35,7 @@ const bridge: VsCodeBridge = {
   setState() {},
 }
 
-const controller = new WebviewSyncController(bridge)
+export const controller = new WebviewSyncController(bridge)
 controller.mount(document.getElementById('app')!, [
   keymap.of(defaultKeymap),
   EditorState.allowMultipleSelections.of(true),
@@ -374,6 +375,7 @@ function embedEditorView(): EditorView | null {
 }
 
 Object.assign(window, {
+  loadEmbedSuggestions: (url: string) => installSuggestionFixture(controller).loadEmoji(url),
   /** 注入宿主消息（settings.snapshot 等与真实 handleHostMessage 同入口） */
   respondEmbedLive(message: import('../../src/shared/protocol').HostToWebview) {
     controller.handleHostMessage(message)

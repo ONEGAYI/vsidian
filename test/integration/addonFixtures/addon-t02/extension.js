@@ -93,6 +93,15 @@ async function activate(context) {
     },
     enable(enableCtx) {
       stats.enableCount++
+      // #871 仅在该用例请求时临时登记与 addon-ok 同名的类型。
+      let review
+      enableCtx.channel.handle('t02.review', (enabled) => {
+        if (review?.ok) review.dispose()
+        review = enabled ? enableCtx.callouts.register({
+          id: 'review', nameZh: '复核', color: '#148a85', icon: 'lucide-zap',
+        }) : undefined
+        return { registered: review?.ok === true }
+      })
       enableCtx.pages.registerEditor({
         entry: 'dist/editor.js',
         css: ['dist/editor.css'],

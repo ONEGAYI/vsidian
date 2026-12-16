@@ -9,6 +9,26 @@ import {
 
 const validChange: SerChange = { offset: 3, length: 0, text: '中文' }
 
+it('#871 Callout 定位和来源选择只允许规范类型标识和明确来源', () => {
+  expect(isWebviewToHost({ kind: 'addonCallouts.locate', id: 'review' })).toBe(true)
+  expect(isWebviewToHost({ kind: 'addonCallouts.locate', id: '../settings' })).toBe(false)
+  expect(isWebviewToHost({ kind: 'addonCallouts.select', id: 'review', addonId: 'a.demo' })).toBe(true)
+  expect(isWebviewToHost({ kind: 'addonCallouts.select', id: 'review', addonId: '' })).toBe(false)
+  expect(isWebviewToHost({ kind: 'addonCallouts.select', id: 'review' })).toBe(false)
+})
+
+it('#862 Callout 快照只接受规范化、无冲突且选中来源可用的注册', () => {
+  const source = { id: 'review', aliases: ['rv'], addonId: 'fixture.demo', color: '#df389e', icon: 'check' }
+  const valid = { version: 1, sources: [source], selected: { review: source.addonId } }
+  const accepts = (snapshot: unknown) => isHostToWebview({ kind: 'addonCallouts.snapshot', snapshot })
+  expect(accepts(valid)).toBe(true)
+  for (const fields of [{ version: -1 }, { sources: [source, source] }, { selected: {} },
+    { selected: { review: 'other.demo' } }, { sources: [{ ...source, aliases: ['TIP'] }] },
+    { sources: [{ ...source, aliases: ['Review'] }] }, { sources: [{ ...source, color: 'red;}body{display:none' }] },
+    { sources: [{ ...source, aliases: ['bad"]'] }] }, { sources: [{ ...source, id: 'Review' }] },
+    { sources: [null] }]) expect(accepts({ ...valid, ...fields })).toBe(false)
+})
+
 it('权限操作只接受单条编号或互不重复的组编号，不能同时携带两种选择', () => {
   for (const command of [{ kind: 'permissions.revoke' }, { kind: 'permissions.expand', scope: 'directory' }]) {
     expect(isWebviewToHost({ ...command, id: 1 })).toBe(true)
@@ -103,6 +123,18 @@ describe('isWebviewToHost', () => {
       ...base,
       paint: { ...base.paint, fm: { ...base.paint.fm, cardFoldedCount: 1.5 } },
     })).toBe(false)
+  })
+
+  it('联想绘制探针独立校验搜索焦点和正文预览，二者均可缺省', () => {
+    const valid = (extra: object) => isWebviewToHost({
+      kind: 'view.state', text: ':s', docLength: 2, lineCount: 1, renderedLines: 1,
+      paint: { textVisible: true, scrollerDisplay: 'block', gutterUserSelect: null,
+        darkTheme: false, caretColor: null, suggestions: { visible: true, activeLabel: 'smile', itemCount: 1, ...extra } },
+    })
+    expect(valid({})).toBe(true)
+    expect(valid({ searchFocused: true, preview: '😄' })).toBe(true)
+    expect(valid({ searchFocused: 'true' })).toBe(false)
+    expect(valid({ preview: 1 })).toBe(false)
   })
 
   it('文件候选新鲜度探针接受布尔值与旧载荷，拒绝错误类型', () => {

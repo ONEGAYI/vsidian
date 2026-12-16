@@ -22,6 +22,8 @@
 import * as vscode from 'vscode'
 import { LOCALE_MESSAGES } from '../../../src/shared/locales'
 import type { AddonToolState } from '../../../src/shared/addonTools'
+import { createMarkdownExportRunner } from '../../../src/host/markdownExport/engine'
+import { exportSavedMarkdownNote } from '../../../src/host/markdownExport/workflow'
 
 const VIEW_TYPE = 'onegayi.vsidian.editor'
 const ADDON_ID = 'vsidian-test-fixture.addon-t02'
@@ -227,6 +229,169 @@ async function closeEditor(file: string): Promise<void> {
 }
 
 export const addonT02Cases: Array<[string, () => Promise<void>]> = [
+  ['附加组件 T01：替代双链委托文件、标题和跨文档块确认，拒绝目标旧版本（#882）', async () => {
+    await ensureEnabled()
+    const file = 'badgelinksource.md'
+    const uri = wsUri(file)
+    const target = await vscode.workspace.openTextDocument(wsUri('badgelinktarget.md'))
+    const original = target.getText()
+    const source = '[[badgelinktar|alias]]'
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(source))
+    await openEditorAndWaitLoad(file)
+    const doc = await vscode.workspace.openTextDocument(uri)
+    const post = (message: object) =>
+      vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri.toString(), message)
+    const key = (key: string) => post({ kind: 'table.test.key', key })
+    const waitList = (text: string, label?: string) => pollDiag('替代列表：' + text + ' / ' + label, async () => {
+      const view = await vscode.commands.executeCommand<{ paint?: {
+        suggestions?: { visible: boolean; itemCount: number; activeLabel: string | null }
+        wikilinkSuggest?: unknown
+      } }>('onegayi.vsidian._test.requestViewState', uri.toString(), 0)
+      const list = view?.paint?.suggestions
+      return doc.getText() === text && list?.visible && list.itemCount > 0 && !view?.paint?.wikilinkSuggest &&
+        (label ? list.activeLabel?.includes(label) : !list.activeLabel) ? true : undefined
+    })
+    try {
+      await post({ kind: 'addon.suggestions.state', preferences: {
+        order: [], disabled: [], sources: [{ purpose: 'wikilink', key: ADDON_ID + '#wikilink' }],
+      } })
+      await post({ kind: 'view.locate', offset: source.indexOf('|') })
+      await post({ kind: 'ui.command', op: 'suggestionsInvoke' })
+      await waitList(source, 'badgelinktarget.md')
+      // CI 49732000186：已绘制候选后到达全库失效；第一次 # 必须在核验后完成转阶段。
+      await post({ kind: 'wikilink.invalidate' })
+      await key('#')
+      const heading = '[[badgelinktarget.md#|alias]]'
+      await waitList(heading)
+      await key('down')
+      await waitList(heading, 'Badge heading')
+      await post({ kind: 'wikilink.invalidate' })
+      await key('enter')
+      await poll('确认标题保留手写别名', () =>
+        doc.getText() === '[[badgelinktarget.md#Badge heading|alias]]' ? true : undefined)
+      await post({ kind: 'table.test.history', op: 'undo' })
+      await poll('撤销标题确认', () => doc.getText() === heading ? true : undefined)
+      await post({ kind: 'view.locate', offset: heading.indexOf('|') })
+      await post({ kind: 'ui.command', op: 'suggestionsInvoke' })
+      await waitList(heading)
+      await key('^')
+      const block = '[[badgelinktarget.md#^|alias]]'
+      await waitList(block)
+      await key('down')
+      await waitList(block, 'badgeParagraph')
+      assert(!target.isDirty, '查询不得补写目标')
+      const edit = new vscode.WorkspaceEdit()
+      edit.insert(target.uri, new vscode.Position(0, 0), 'edited-')
+      assert(await vscode.workspace.applyEdit(edit), '模拟他方修改目标')
+      await key('enter')
+      await waitList(block, 'edited-badgeParagraph')
+      assert(target.getText() === 'edited-' + original, '旧确认只能刷新，不能补写')
+      await key('enter')
+      await poll('重新确认后目标和来源使用同一 ID', () => {
+        const id = /^\[\[badgelinktarget\.md#\^([a-z0-9]{6})\|alias\]\]$/.exec(doc.getText())?.[1]
+        return id && target.getText().includes('\n\n^' + id + '\n') ? true : undefined
+      })
+      await post({ kind: 'table.test.history', op: 'undo' })
+      await poll('源文撤销仅撤回本次 ID', () =>
+        doc.getText() === block && target.getText() === 'edited-' + original ? true : undefined)
+      assert(Buffer.from(await vscode.workspace.fs.readFile(target.uri)).toString() === original, '目标不自动保存')
+    } finally {
+      await doc.save()
+      await closeEditor(file)
+      if (target.isDirty) {
+        const restore = new vscode.WorkspaceEdit()
+        restore.replace(target.uri, new vscode.Range(target.positionAt(0), target.positionAt(target.getText().length)), original)
+        assert(await vscode.workspace.applyEdit(restore) && await target.save(), '还原夹具目标')
+      }
+    }
+  }],
+  ['附加组件 W04：只换双链列表，当前笔记补写块 ID 与引用一次撤销（#881）', async () => {
+    await ensureEnabled()
+    const file = 'wikilink-badges.md'
+    const uri = wsUri(file)
+    const source = 'badgeTarget\nsecond line\n\nsource:[[#^]]'
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(source))
+    await openEditorAndWaitLoad(file)
+    const doc = await vscode.workspace.openTextDocument(uri)
+    const post = (message: object) =>
+      vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri.toString(), message)
+    try {
+      await post({ kind: 'addon.suggestions.state', preferences: {
+        order: [], disabled: [], sources: [{ purpose: 'wikilink', key: ADDON_ID + '#wikilink' }],
+      } })
+      // 在已保存的本篇链接上通用唤起，不把正在同步的输入误当成稳定的目标版本。
+      await post({ kind: 'view.locate', offset: source.length - 2 })
+      await post({ kind: 'ui.command', op: 'suggestionsInvoke' })
+      const paint = async () => {
+        const state = await vscode.commands.executeCommand<{ paint?: {
+          suggestions?: { visible: boolean; activeLabel?: string; itemCount: number }; wikilinkSuggest?: unknown
+        } }>('onegayi.vsidian._test.requestViewState', uri.toString(), 0)
+        return state?.paint
+      }
+      await pollDiag('组件列表上屏，原紧凑列表不同时出现', async () => {
+        const state = await paint()
+        const list = state?.suggestions
+        return list?.visible && list.itemCount >= 1 && !list.activeLabel &&
+          !state?.wikilinkSuggest ? true : undefined
+      })
+      await post({ kind: 'table.test.key', key: 'down' })
+      await pollDiag('高亮真实目标段落', async () =>
+        (await paint())?.suggestions?.activeLabel?.includes('badgeTarget') ? true : undefined)
+      const version = doc.version
+      await post({ kind: 'table.test.key', key: 'enter' })
+      await pollDiag('同一笔写入链接与目标块 ID', () => {
+        const id = /\[\[#\^([a-z0-9]{6})\]\]$/.exec(doc.getText())?.[1]
+        return id && doc.getText().includes('\n\n^' + id + '\n') ? true : undefined
+      })
+      assert(doc.version === version + 1, '仅一次宿主修订')
+      await post({ kind: 'table.test.history', op: 'undo' })
+      await pollDiag('一步撤销，不遗留块 ID', () => doc.getText() === source && !doc.isDirty ? true : undefined)
+    } finally {
+      await closeEditor(file)
+    }
+  }],
+  ['附加组件 E03：联想正文预览不进文档、保存、导出或撤销历史（#876）', async () => {
+    await ensureEnabled()
+    const file = 'suggestion-preview.md'
+    const uri = wsUri(file)
+    const post = (message: object) =>
+      vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri.toString(), message)
+    const preview = (text: string) => pollDiag('实绘预览 ' + text, async () => {
+      const state = await vscode.commands.executeCommand<{ paint?: { suggestions?: { preview?: string } } }>(
+        'onegayi.vsidian._test.requestViewState', uri.toString(), 0)
+      return state?.paint?.suggestions?.preview === text ? true : undefined
+    })
+    const source = '%%pva'
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(''))
+    await openEditorAndWaitLoad(file)
+    const doc = await vscode.workspace.openTextDocument(uri)
+    await post({ kind: 'table.test.crossSelect', anchor: 0, head: 0 })
+    await post({ kind: 'table.test.domType', text: source })
+    await poll('查询词到达宿主', () => doc.getText() === source ? true : undefined)
+    await preview('tip')
+    const version = doc.version
+    assert(await doc.save(), '预览期间仍可保存原文')
+    await post({ kind: 'table.test.key', key: 'down' })
+    await preview('warning')
+    await post({ kind: 'table.test.key', key: 'down' })
+    await preview('<b>example</b>')
+    assert(!doc.isDirty && doc.version === version && doc.getText() === source, '浏览多项不产生宿主修订')
+    assert(Buffer.from(await vscode.workspace.fs.readFile(uri)).toString() === source, '保存不含试看的文字')
+    const destination = wsUri('suggestion-preview-export.md')
+    const extension = vscode.extensions.getExtension('onegayi.vsidian')!
+    await exportSavedMarkdownNote({ source: uri.fsPath, workspaceRoot: wsDir, destination: destination.fsPath },
+      createMarkdownExportRunner(extension.extensionPath))
+    const exported = Buffer.from(await vscode.workspace.fs.readFile(destination)).toString()
+    assert(exported.trim() === source, '通用 Markdown 导出只读已保存原文：' + exported)
+    await post({ kind: 'table.test.key', key: 'up' })
+    await preview('warning')
+    await post({ kind: 'table.test.key', key: 'enter' })
+    await poll('只提交最后选中的候选', () => doc.getText() === '> [!warning]' ? true : undefined)
+    assert(doc.version === version + 1, '仅确认生成一次修订')
+    await post({ kind: 'table.test.history', op: 'undo' })
+    await poll('一步回到保存的查询词', () => doc.getText() === source && !doc.isDirty ? true : undefined)
+    await closeEditor(file)
+  }],
   ['附加组件 T02：两生命周期注册与编辑器页生产装载（#351）', async () => {
     await ensureEnabled()
     const stats = await fixtureStats()
@@ -269,6 +434,41 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
     })
     assert((docState?.docLength ?? 0) > 0, `docState 应携带装载时刻文档长度，实际 ${JSON.stringify(docState)}`)
     console.log('[#351] 两生命周期注册与编辑器页生产装载通过（通道闭环 + 绘制层计算色）')
+
+    // #877：真实清单声明通过宿主兼容判定，平台控件按实验布局绘制。
+    const uri = wsUri('lf.md').toString()
+    const doc = await vscode.workspace.openTextDocument(wsUri('lf.md'))
+    const original = doc.getText()
+    const post = (payload: unknown) => vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, payload)
+    await post({ kind: 'table.test.crossSelect', anchor: 0, head: 0 })
+    await post({ kind: 'table.test.domType', text: 'grid!' })
+    await pollDiag('搜索框聚焦且首行至少两列实际可见', async () => {
+      const state = await vscode.commands.executeCommand<{ paint?: { suggestions?: {
+        visible: boolean; searchFocused?: boolean; gridColumns?: number
+      } } }>('onegayi.vsidian._test.requestViewState', uri, 0)
+      const list = state?.paint?.suggestions
+      return list?.visible && list.searchFocused && (list.gridColumns ?? 0) > 1 && doc.getText() === 'grid!' + original
+        ? true : undefined
+    })
+    await post({ kind: 'table.test.history', op: 'undo' })
+    await pollDiag('撤销只恢复触发串前原文', async () => doc.getText() === original ? true : undefined)
+    console.log('[#877] 宿主清单到 webview 装载、网格命中绘制与独立焦点通过')
+
+    for (const [text, slot, count] of [['swatch!', 'preview', 6], ['palette!', 'panel', 0]] as const) {
+      await post({ kind: 'table.test.crossSelect', anchor: 0, head: 0 })
+      await post({ kind: 'table.test.domType', text })
+      await pollDiag('自绘槽实际命中：' + slot, async () => {
+        const state = await vscode.commands.executeCommand<{ paint?: { suggestions?: {
+          visible: boolean; customSlot?: string; itemCount: number
+        } } }>('onegayi.vsidian._test.requestViewState', uri, 0)
+        const list = state?.paint?.suggestions
+        return list?.visible && list.customSlot === slot && list.itemCount === count &&
+          doc.getText() === text + original ? true : undefined
+      })
+      await post({ kind: 'table.test.history', op: 'undo' })
+      await pollDiag('自绘不修改文档，撤销恢复触发前原文', async () => doc.getText() === original ? true : undefined)
+    }
+    console.log('[#879] 局部与完全自绘的面板命中、稳定列表共存及撤销通过')
   }],
 
   ['附加组件 T02：手动停用释放运行贡献、设置能力保留（#351）', async () => {

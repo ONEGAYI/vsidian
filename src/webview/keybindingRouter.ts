@@ -1,4 +1,4 @@
-import { normalizeChord, resolveKeybinding, type KeybindingOverrides, type BindingScope } from '../shared/keybindings'
+import { getEffectiveBindings, normalizeChord, resolveKeybinding, type KeybindingOverrides, type BindingScope } from '../shared/keybindings'
 
 /** KeyboardEvent → 平台无关的键位文字；修饰键自身及组合输入不参与路由。 */
 export function keyStep(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey' | 'isComposing'>): string | null {
@@ -28,7 +28,11 @@ export class KeybindingRouter {
   private prefix: { step: string; scope: BindingScope; context?: BindingScope } | null = null
   private timer: ReturnType<typeof setTimeout> | undefined
 
-  constructor(private overrides: KeybindingOverrides, private readonly execute: (id: string) => void) {}
+  constructor(
+    private overrides: KeybindingOverrides, private readonly execute: (id: string) => void,
+    /** 情境命令仅在实际处理时消费。undefined 表示常规命令，沿用原执行链。 */
+    private readonly contextual?: (id: string) => boolean | undefined,
+  ) {}
 
   update(overrides: KeybindingOverrides): void { this.overrides = overrides; this.cancel() }
   cancel(): void {
@@ -38,7 +42,7 @@ export class KeybindingRouter {
   }
 
   handle(event: KeyboardEvent, mode: 'live' | 'reading', inEditor: boolean, allowWrites = true,
-    { context, nativePaste = false }: { context?: Exclude<BindingScope, 'editor'>; nativePaste?: boolean } = {},
+    { context, nativePaste = false, only }: { context?: Exclude<BindingScope, 'editor'>; nativePaste?: boolean; only?: string } = {},
   ): boolean {
     if (this.prefix && (this.prefix.context !== context || (!inEditor && this.prefix.scope === 'editor'))) {
       this.cancel()
@@ -59,6 +63,10 @@ export class KeybindingRouter {
     for (const [scope, chord] of candidates) {
       const result = resolveKeybinding(this.overrides, mode, chord, allowWrites, scope)
       if (result.kind === 'none') continue
+      if (only && (result.kind === 'command' ? result.id !== only :
+        !getEffectiveBindings(this.overrides, only).some(binding => binding.startsWith(chord + ' ')))) continue
+      const handled = result.kind === 'command' ? this.contextual?.(result.id) : undefined
+      if (handled === false) continue
       // 截断 VS Code webview 预加载脚本在 window 冒泡阶段向工作台转发。
       event.stopPropagation()
       // 普通粘贴要保留原生 paste 事件（文件和多格式剪贴板）；仅对实际命中
@@ -69,7 +77,7 @@ export class KeybindingRouter {
       if (result.kind === 'prefix') {
         this.prefix = { step, scope, context }
         this.timer = setTimeout(() => this.cancel(), 1200)
-      } else {
+      } else if (handled !== true) {
         this.execute(result.id)
       }
       return true

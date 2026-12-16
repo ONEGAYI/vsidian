@@ -320,6 +320,23 @@ describe('P2-07 容器矩阵与交互隔离', () => {
 })
 
 describe('P2-07 删除与坍缩', () => {
+  it('嵌入双链确认长路径再撤销：起点不变的缓存区间也随字段缩短，后续编辑不越界', () => {
+    const h = setup()
+    const view = h.mountView('![[a#章节|手写]]')
+    try {
+      const path = '../sub/ab.md'
+      view.dispatch({ changes: { from: 3, to: 4, insert: path } })
+      expect(view.state.doc.toString()).toBe('![[../sub/ab.md#章节|手写]]')
+      view.dispatch({ changes: { from: 3, to: 3 + path.length, insert: 'a' } })
+      view.dispatch({ changes: { from: 3, insert: 'b' } })
+      expect(view.state.doc.toString()).toBe('![[ba#章节|手写]]')
+    } finally {
+      view.destroy()
+      h.manager.dispose()
+    }
+  })
+
+
   it('删除活跃引用被拦截：被拒事务不做键迁移（entry 坐标不变）', async () => {
     const h = setup({ parentMode: 'live' })
     const doc = '前文 ![[目标笔记]] 后文\n'

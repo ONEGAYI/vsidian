@@ -1,0 +1,121 @@
+/* 实验布局只排列平台控件，外框、层级、主题及焦点样式沿用标准联想面板。 */
+.vsidian-suggestion.vsidian-suggestion-layout {
+  container-type: inline-size;
+  width: min(490px, calc(100vw - 16px));
+  max-height: min(480px, calc(100vh - 16px));
+  padding: 10px;
+}
+.vsidian-suggestion-layout :is(.vsidian-suggestion-row, .vsidian-suggestion-column) {
+  display: flex;
+  flex: 0 1 auto;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+}
+.vsidian-suggestion-column {
+  flex-direction: column;
+}
+.vsidian-suggestion-row > * {
+  min-width: 0;
+}
+.vsidian-suggestion-column > :not(:has(.vsidian-suggestion-list), .vsidian-suggestion-scroll, .vsidian-suggestion-list) {
+  flex: none;
+}
+.vsidian-suggestion-scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+  max-height: min(calc(14em + 16px), 44vh);
+}
+.vsidian-suggestion-scroll > .vsidian-suggestion-filters {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+}
+.vsidian-suggestion-scroll > .vsidian-suggestion-filters button {
+  text-align: left;
+  white-space: nowrap;
+}
+.vsidian-suggestion-layout .vsidian-suggestion-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: min(calc(14em + 16px), 44vh);
+}
+.vsidian-suggestion-row > :is(.vsidian-suggestion-list, .vsidian-suggestion-preview),
+.vsidian-suggestion-row > :has(.vsidian-suggestion-list) {
+  flex: 1 1 0;
+}
+.vsidian-suggestion-grid {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+}
+.vsidian-suggestion-grid .vsidian-suggestion-item {
+  min-width: 0;
+  min-height: 2.8em;
+  padding: 0 4px;
+  box-sizing: border-box;
+  justify-content: center;
+  text-align: center;
+  overflow: hidden;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+.vsidian-suggestion-grid .vsidian-suggestion-item:hover {
+  background: var(--vscode-list-hoverBackground, color-mix(in srgb, currentColor 9%, transparent));
+}
+.vsidian-suggestion-grid .vsidian-suggestion-item[aria-selected=true] {
+  background: var(--vscode-list-focusBackground, color-mix(in srgb, currentColor 15%, transparent));
+}
+.vsidian-suggestion-grid .vsidian-suggestion-icon {
+  font-size: 1.6em;
+}
+.vsidian-suggestion-grid .vsidian-suggestion-icon ~ .vsidian-suggestion-text {
+  display: none;
+}
+.vsidian-suggestion-grid :is(.vsidian-suggestion-group, .vsidian-suggestion-status) {
+  grid-column: 1 / -1;
+}
+.vsidian-suggestion-row > .vsidian-suggestion-preview {
+  border-top: 0;
+}
+.vsidian-suggestion-layout .vsidian-suggestion-buttons {
+  flex: none;
+}
+.vsidian-suggestion-layout .vsidian-suggestion-preview summary {
+  color: var(--vscode-descriptionForeground, inherit);
+  font-size: 12px;
+}
+.vsidian-suggestion-layout .vsidian-suggestion-preview[open] > div {
+  min-height: 1.4em;
+}
+@container (max-width: 380px) {
+  .vsidian-suggestion-row {
+    flex-direction: column;
+  }
+  .vsidian-suggestion-row > :is(.vsidian-suggestion-list, .vsidian-suggestion-preview),
+  .vsidian-suggestion-row > :has(.vsidian-suggestion-list) {
+    flex-basis: auto;
+  }
+  .vsidian-suggestion-scroll > .vsidian-suggestion-filters {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    width: max-content;
+  }
+  .vsidian-suggestion-layout .vsidian-suggestion-scroll {
+    flex: none;
+  }
+  .vsidian-suggestion-layout .vsidian-suggestion-hints {
+    gap: 4px 10px;
+  }
+}
+
+/* 局部与完全自绘共用原有浮层。外层不在组件样式作用域内。 */
+.vsidian-suggestion [data-suggestion-slot] {
+  contain: layout paint;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.vsidian-suggestion [data-suggestion-slot="list"] {
+  flex: 1 1 auto;
+  min-height: 0;
+}

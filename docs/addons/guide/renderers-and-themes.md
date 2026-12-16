@@ -2,6 +2,27 @@
 
 返回[附加组件开发指南](../developer-guide.md)。本文汇总代码块渲染接管、围栏来源读取与错误定位、复制与单图导出、别名热更新、依赖订阅与缓存分区，以及统一主题登记与主题环境。
 
+## 登记 Callout 类型
+
+让 `> [!review] 审阅` 在实时预览和阅读模式中显示勾选图标与指定颜色，只需在宿主的 `enable` 中登记类型。此入口开发中，兼容旧宿主时请先判断它是否存在。
+
+```ts
+vsidian.registerAddon(context.extension, {
+  enable(ctx) {
+    if (!ctx.callouts) return
+    const result = ctx.callouts.register({
+      id: 'review', color: '#df389e', icon: 'lucide-check',
+      aliases: ['rv'], nameZh: '审阅',
+    })
+    if (!result.ok) console.warn(result.reason)
+  },
+})
+```
+
+- 标识与可选别名仅含英文字母、数字、下划线或连字符，不区分大小写。不能占用内置名称或其他类型的别名。`[!Rv]` 会获得同一外观，原文保留，CSS 仍能用 `[data-callout="rv"]` 单独命中。
+- `color` 支持十六进制色、RGB 三元组（如 `223, 56, 158`）或 `var(--变量名)`。`icon` 支持[随包 Lucide 集合](../../../src/shared/calloutIcon.ts)中的标识或 SVG 字符串；SVG 在显示时净化。用户仍可用 `--callout-color`、`--callout-icon` 覆盖默认值。
+- 同一类型有多个来源时，首次发现按组件 ID 升序选取。后装组件不抢占已有来源。停用、故障或释放时平台自动撤回该组件的类型；也可对成功返回值调用 `dispose()` 提前撤回。全部来源不可用时保留原始类型，回落到 note 外观。
+
 ## 代码块渲染与单图导出
 
 新安装的兼容且已启用组件会自动接管所支持语言的显示（重启、重复注册或普通升级不算新安装；组件正常运行但渲染有缺陷时平台不自动回退）。

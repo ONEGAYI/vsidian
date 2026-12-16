@@ -3,7 +3,7 @@
 // - 独立 IIFE 经全局登记表暴露工厂（构建辅助工具的 defineAddonPage 写入，
 //   全局名与 sdk/ 构建桥同源约定），装载器核对入口身份后调用工厂注入
 //   页面 SDK；
-// - 共享 CM6 运行时经 experimental.cm6 注入**本页 bundle 的模块命名空间**
+// - 共享 CM6 运行时经 sdk.cm6 注入**本页 bundle 的模块命名空间**
 //   （装载器由页面产物自身构造，不能是独立 bundle，否则 CM6 会是第二份
 //   运行时——安装点在 main.ts/settingsMain.ts，模块命名空间来自同 bundle
 //   的 import *）；
@@ -124,6 +124,7 @@ export interface AddonPageLoaderEnv {
   /** T07（#356）输入行为 runtime（编辑器页由 main.ts 构造注入；省略时
    *  SDK 不提供 behaviors 面） */
   addonBehaviors?: AddonBehaviorRuntime
+  addonSuggestions?: import('./addonSuggestions').AddonSuggestionRegistry
   /** #476 行为禁用态 runtime（编辑器页与设置页均由各自入口构造注入；
    *  省略时 SDK 不提供 behaviorState 面——旧装配与最小测试夹具兼容） */
   addonBehaviorEnabledState?: AddonBehaviorEnabledStateRuntime
@@ -152,7 +153,7 @@ export interface AddonPageLoaderEnv {
   addonUi?: AddonUiRuntime
   /** #457 宿主设置快照读取器（编辑器页由 main.ts 注入——生产实现为
    *  syncController 的设置快照缓存 settings.snapshot/changed 到达即更新；
-   *  省略时 SDK 不提供 experimental.hostSettings 面） */
+   *  省略时 SDK 不提供 sdk.hostSettings 面） */
   hostSettingsSnapshot?: () => SettingsPayload | undefined
   /** #546 T07 页面明暗环境 hub（编辑器页由 main.ts 注入；省略时 SDK 不
    *  提供 themeEnvironment 面，releaseLoad 时亦不做回收） */
@@ -457,6 +458,7 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
               : { ok: false, reason: 'view-disposed' }),
           }
         : undefined
+    const cm6 = page === 'editor' ? env.cm6 : undefined
     // #426 视图身份反查面（仅编辑器页且注入方提供；由编辑器入口按需注入，
     // 避免设置页 bundle 静态拉入 @codemirror/state）。闭包实现无 this 依赖
     const viewIdentityFacet: AddonViewIdentityFacet | undefined =
@@ -607,8 +609,61 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
           return unsubscribe
         },
       },
-      experimental: { cm6: env.cm6, headingFold: headingFoldFacet, viewIdentity: viewIdentityFacet, syntax: syntaxFacet, hostSettings: hostSettingsFacet },
+      experimental: { cm6, headingFold: headingFoldFacet, viewIdentity: viewIdentityFacet, syntax: syntaxFacet, hostSettings: hostSettingsFacet,
+        suggestionPreview: page === 'editor' && viewsFacet && env.addonSuggestions && manifest.experimental?.includes('suggestionPreview')
+          ? {
+              register: (id, render) => {
+                if (!isLoadActive(loadRecord) || loadRecord.faultReported) return { ok: false, reason: 'released' }
+                return env.addonSuggestions!.registerPreview(loadRecord.addonId, loadRecord.generation, id, render)
+              },
+            }
+          : undefined,
+        suggestionRender: page === 'editor' && viewsFacet && env.addonSuggestions && manifest.experimental?.includes('suggestionRender')
+          ? {
+              register: (id, slot, mount) => {
+                if (!isLoadActive(loadRecord) || loadRecord.faultReported) return { ok: false, reason: 'released' }
+                return env.addonSuggestions!.registerRender(loadRecord.addonId, loadRecord.generation, id, slot, mount)
+              },
+            }
+          : undefined,
+        suggestionLayout: page === 'editor' && viewsFacet && env.addonSuggestions && manifest.experimental?.includes('suggestionLayout')
+          ? {
+              register: (id, layout, stages) => {
+                if (!isLoadActive(loadRecord) || loadRecord.faultReported) return { ok: false, reason: 'released' }
+                return env.addonSuggestions!.registerLayout(loadRecord.addonId, loadRecord.generation, id, layout, stages)
+              },
+            }
+          : undefined,
+      },
+      cm6,
+      headingFold: headingFoldFacet,
+      viewIdentity: viewIdentityFacet,
+      syntax: syntaxFacet,
+      hostSettings: hostSettingsFacet,
       ...(viewsFacet ? { views: viewsFacet } : {}),
+      ...(page === 'editor' && viewsFacet && env.addonSuggestions ? {
+        suggestions: {
+          register: (spec) => {
+            if (!isLoadActive(loadRecord) || loadRecord.faultReported) {
+              return { ok: false, reason: 'released' }
+            }
+            const { addonId, generation } = loadRecord
+            return env.addonSuggestions!.register({
+              addonId, generation, commands: env.addonCommands,
+              apply: (instanceId, request) => viewsFacet.get(instanceId)?.editor.applyEdits(request)
+                ?? Promise.resolve({ ok: false, reason: 'view-disposed' }),
+              command: (instanceId, id) => {
+                if (!isLoadActive(loadRecord) || loadRecord.faultReported || !env.addonCommands) return false
+                const target = viewsFacet.get(instanceId)
+                return !!target && env.addonCommands.executeSuggestion(addonId, generation, id, target)
+              },
+              reportFault: (detail) => {
+                if (isLoadActive(loadRecord)) reportRuntimeFault(addonId, 'suggestions', detail)
+              },
+            }, spec)
+          },
+        },
+      } : {}),
       ...(behaviorsFacet ? { behaviors: behaviorsFacet } : {}),
       ...(behaviorStateFacet ? { behaviorState: behaviorStateFacet } : {}),
       ...(settingsContextFacet ? { settingsContext: settingsContextFacet } : {}),
@@ -850,6 +905,7 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
     // T07（#356）行为注册整组注销（opId 分配器随卸载解绑——释放后该组件
     // 的行为不再有可注入来源，提交路径结构上不可用）
     env.addonBehaviors?.unregisterAddon(loadRecord.addonId)
+    env.addonSuggestions?.releaseAddon(loadRecord.addonId, loadRecord.generation)
     // #543 T03 导航在途请求整代次终结（旧请求不抢回定位——迟到回包经
     // reqId 配对拒收）
     env.addonViews?.releaseDocNavOf(loadRecord.addonId, loadRecord.generation)
@@ -1091,6 +1147,7 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
     const record = active.get(addonId)
     if (!record || record.faultReported) return false
     record.faultReported = true
+    env.addonSuggestions?.releaseAddon(addonId, record.generation)
     env.send({
       type: 'addon.faulted', addonId, generation: record.generation, page, reason: `${stage}: ${detail}`,
     })

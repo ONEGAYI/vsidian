@@ -41,6 +41,8 @@ import { DocumentStyleBinding } from './docStyleLoader'
 import { docScopeKeyOf } from '../shared/docStyle'
 import { promoteEmbedSlotsInBlock } from './embedSlots'
 import { mountCalloutIcons } from './calloutIconMount'
+import { mountCalloutDefaults } from './calloutRegistry'
+import { isCalloutRegistrySnapshot } from '../shared/addonCallouts'
 import { renderGraphicBlockInto } from './graphicRenderers'
 import { renderMermaidIn } from './mermaidRender'
 import { GRAPHIC_LANG_ATTR, MERMAID_CODE_ATTR, MERMAID_STATE_ATTR } from '../shared/mermaid'
@@ -653,6 +655,10 @@ export function mountExportDocument(
   // 须在容器进 DOM 后（computed 值读取要求元素在文档树内级联可达）。
   const graphicsReady = mountExportGraphics(reading, graphics, failures)
   appRoot.appendChild(reading)
+  // 独立导出页只消费本轮固定输入，不订阅编辑页。默认样式先于主题/片段，
+  // 图标仍在文档样式装配后读取最终计算值（含嵌入、合并各篇）。
+  const callouts = payload.style.callouts
+  const calloutStyle = isCalloutRegistrySnapshot(callouts) ? mountCalloutDefaults(callouts) : undefined
   mountCalloutIcons(reading)
 
   const allImageSlots = (): HTMLImageElement[] =>
@@ -691,6 +697,7 @@ export function mountExportDocument(
         reason: 'render-failed',
       })),
     dispose: () => {
+      calloutStyle?.remove()
       for (const b of bindings) b.dispose()
       for (const b of docStyleBindings) b.dispose()
       for (const m of managers.values()) m.detachWithin(reading)

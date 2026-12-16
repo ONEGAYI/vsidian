@@ -9,9 +9,8 @@
 //   确有该字段时才覆盖（无值字段跳过）；
 // - 覆盖值非空字符串；
 // - 反向完整性：中文条目双语字段有值 ⇒ 英文覆盖必有对应键且非空
-//   （141 条全量；不译字段不在锁内）——防未来新增条目/字段漏翻；
-// - content 域 80 条、chrome 域 65 条 id 全量覆盖（#179/#180 域级完整性，
-//   合计 141 条全覆盖）——合并 main（#191/#201/#208/#209 并入）+ #213 后基线；
+//   （不译字段不在锁内）——防未来新增条目/字段漏翻；
+// - content 和 chrome 两域分别锁定条目数，逐条核对英文覆盖；
 // - 取词纯函数行为：英文语言字段级 merge、非英文语言与覆盖表缺失条目
 //   原样返回、原条目不被改写；
 // - 生成数据模块（styleGuideData.ts，settings.js 渲染数据）携带同源双语。
@@ -82,7 +81,7 @@ describe('英文覆盖一致性契约（#178 机制 + #179 content 域全量 + #
     const entry = entryById.get('container-live')!
     expect(applyStyleContractEntryOverride(entry, 'zh-cn', STYLE_CONTRACT_EN_OVERRIDES)).toBe(entry)
     expect(applyStyleContractEntryOverride(entry, '', STYLE_CONTRACT_EN_OVERRIDES)).toBe(entry)
-    // #180 起两域全量覆盖（合并 main 后 140 条），覆盖表已无真实缺口条目——「表内缺条目
+    // #180 起两域全量覆盖，覆盖表已无真实缺口条目——「表内缺条目
     // 原样返回」的回退分支用合成空表保留纯函数行为断言（消费方传入部分
     // 覆盖表仍是合法形态）。
     expect(applyStyleContractEntryOverride(entry, 'en', {})).toBe(entry)
@@ -96,17 +95,17 @@ describe('英文覆盖一致性契约（#178 机制 + #179 content 域全量 + #
     }
   })
 
-  it('chrome 域全部 147 条 id 均有英文覆盖（含预览地图 10 条与 FM 源码卡条目）', () => {
+  it('chrome 域全部 161 条 id 均有英文覆盖（含联想列表、候选行和组合控件）', () => {
     const chromeIds = STYLE_CONTRACT_ENTRIES.filter((e) => e.domain === 'chrome').map((e) => e.id)
-    expect(chromeIds.length).toBe(158)
+    expect(chromeIds.length).toBe(161)
     for (const id of chromeIds) {
       expect(STYLE_CONTRACT_EN_OVERRIDES[id], `chrome 条目缺英文覆盖：${id}`).toBeDefined()
     }
   })
 
-  it('两域合计 246 条均有英文覆盖，无覆盖表缺口', () => {
-    expect(STYLE_CONTRACT_ENTRIES.length).toBe(257)
-    expect(Object.keys(STYLE_CONTRACT_EN_OVERRIDES).length).toBe(257)
+  it('两域合计 260 条均有英文覆盖，无覆盖表缺口', () => {
+    expect(STYLE_CONTRACT_ENTRIES.length).toBe(260)
+    expect(Object.keys(STYLE_CONTRACT_EN_OVERRIDES).length).toBe(260)
     for (const entry of STYLE_CONTRACT_ENTRIES) {
       expect(STYLE_CONTRACT_EN_OVERRIDES[entry.id], `条目缺英文覆盖：${entry.id}`).toBeDefined()
     }
@@ -121,7 +120,23 @@ describe('英文覆盖一致性契约（#178 机制 + #179 content 域全量 + #
     expect(applyStyleContractEntryOverride(entry, 'zh-cn', STYLE_CONTRACT_EN_OVERRIDES)).toBe(entry)
   })
 
-  it('反向完整性：中文条目双语字段有值 ⇒ 英文覆盖必有对应键且非空（157 条全量）', () => {
+  it.each([
+    ['suggestion-list', '.vsidian-suggestion', 'the inner .vsidian-suggestion-list is the listbox'],
+    ['suggestion-item', '.vsidian-suggestion-item', '.vsidian-suggestion-highlight'],
+    ['suggestion-controls', '.vsidian-suggestion-controls', '.vsidian-suggestion-search'],
+  ])('输入联想 %s 的四个双语字段均取英文，选择器保持原名', (id, target, dom) => {
+    const entry = entryById.get(id)!
+    expect(entry).toMatchObject({ domain: 'chrome', category: 'input-suggestions', target })
+    const localized = applyStyleContractEntryOverride(entry, 'en', STYLE_GUIDE_EN_OVERRIDES)
+    expect(localized.target).toBe(target)
+    expect(localized.dom).toContain(dom)
+    for (const text of [localized.purpose, localized.states, localized.dom, localized.obsidian.counterpart]) {
+      expect(text).toMatch(/[A-Za-z]/)
+      expect(text).not.toMatch(/\p{Script=Han}/u)
+    }
+  })
+
+  it('反向完整性：中文条目双语字段有值 ⇒ 英文覆盖必有对应键且非空', () => {
     // 双语字段反向锁（规格字段分级）：purpose/dom 为必填恒锁；states/
     // deprecated/removed 为可选，中文条目确有该字段才锁；example 等不译
     // 字段不在锁内。防未来新增条目/改写字段时英文覆盖漏跟（正向键锁

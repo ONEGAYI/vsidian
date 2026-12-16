@@ -13,6 +13,7 @@ import path from 'node:path'
 import { buildApiReferenceMarkdown, extractSymbolDeclarations } from '../../scripts/genAddonApiRef.mjs'
 import {
   ADDON_API_ENTRIES,
+  ADDON_API_EXPERIMENTS,
   ADDON_API_GROUPS,
   ADDON_API_RELEASES,
   validateAddonApiCatalog,
@@ -35,6 +36,41 @@ describe('addonApiRefGen 生成器与产物一致性', () => {
     const doc = readFileSync(path.join(root, 'docs', 'addons', 'api-reference.md'), 'utf8')
     expect(doc).toContain('scripts/genAddonApiRef.mjs')
     expect(doc).toContain('src/shared/addonApiCatalog.ts')
+  })
+
+  it('跟踪表置于台账之前，不随查询时钟变化或把历史候选当稳定发行', () => {
+    const doc = readFileSync(path.join(root, 'docs', 'addons', 'api-reference.md'), 'utf8')
+    const table = doc.split('## 状态、版本与发行台账')[0]
+    expect(table).toContain('## 实验入口跟踪')
+    expect(table).toContain('| 实验版本 | 首次随包 | 复核日期 | 最近决定 | 实际稳定发行 |')
+    expect(table).toContain('[`cm6`](#cm6-experimental) | 可用 | 1.1.0 | [Vsidian 1.0.0]')
+    expect(table).not.toMatch(/(剩余|逾期)\s*\d+\s*天/)
+    expect(doc).toContain('`suggestionPreview`——版本与随包状态见[实验入口跟踪](#实验入口跟踪)')
+    expect(doc).toContain('`suggestionRender`——版本与随包状态见[实验入口跟踪](#实验入口跟踪)')
+    expect(doc).toContain('`suggestionLayout`——版本与随包状态见[实验入口跟踪](#实验入口跟踪)')
+  })
+
+  it('参考明确显示生效边界，并公开两项旧声明的替代方案', () => {
+    const doc = readFileSync(path.join(root, 'docs', 'addons', 'api-reference.md'), 'utf8')
+    const policy = ADDON_API_RELEASES.find(record => record.removalPolicy === '5-days')
+    expect(doc).toContain(policy ? `5 天规则自 API ${policy.version}` : '尚未正式公告，仍按 30 天执行')
+    expect(doc).toContain('themes-register#CODEX_THEME_ID')
+    expect(doc).toContain('themes-register#resolveThemePreferred.legacyMermaidValue')
+    expect(doc).toContain('省略第二参')
+  })
+
+  it('实验入口跟踪表分列交付目标和实际版本，已退役入口不再链接已撤下的条目', () => {
+    const receipt = { version: '2.0.0', releaseUrl: 'https://example.org/v2.0.0' }
+    const row = { entry: 'syntax', apiId: 'syntax-experimental', runtimeAvailable: true, version: '1.0.0',
+      firstShipment: { kind: 'unknown' }, decisions: [{ kind: 'promote', decidedAt: '2026-12-15', targetVersion: '1.11.0' }] }
+    const render = (extra: object) => buildApiReferenceMarkdown({
+      groups: [], entries: [], releases: [], experiments: [{ ...row, ...extra }], removalRule: '规则',
+    }, new Map())
+    expect(render({ pendingDelivery: true })).toContain('转正 → API 1.11.0（待发布） | — |')
+    expect(render({ stableRelease: { version: '1.11.0' }, deliveryReceipt: receipt })).toContain('[API 1.11.0](https://example.org/v2.0.0)')
+    const retired = render({ runtimeAvailable: false, decisions: [{ kind: 'retire', decidedAt: '2026-12-15', targetVersion: '2.0.0' }], deliveryReceipt: receipt })
+    expect(retired).toContain('退役 → [Vsidian 2.0.0](https://example.org/v2.0.0)')
+    expect(retired).not.toContain('(#syntax-experimental)')
   })
 })
 
@@ -87,7 +123,7 @@ describe('addonApiCatalog 清单自洽与台账诚实性', () => {
       status: 'released', releasedAt: '2026-12-14', experimental: [],
     })
     for (const record of ADDON_API_RELEASES) {
-      if (record.status === 'released') {
+      if (['released', 'deprecated', 'removed'].includes(record.status)) {
         expect(record.releasedAt, `已发行版本 ${record.version} 须携带日期`).toMatch(/^\d{4}-\d{2}-\d{2}$/)
       } else {
         expect(record.releasedAt, `未发行版本 ${record.version} 不得携带日期`).toBeUndefined()
@@ -154,11 +190,43 @@ describe('addonApiCatalog 清单自洽与台账诚实性', () => {
 
   it('实验入口 cm6 在案且与实验条目互相咬合', () => {
     const expEntries = ADDON_API_RELEASES.flatMap((r) => r.experimental.map((e) => e.entry))
-    expect(expEntries).toContain('cm6')
+    expect(expEntries).toEqual(expect.arrayContaining(['cm6', 'headingFold', 'viewIdentity', 'syntax', 'hostSettings']))
     const experimentalLayer = ADDON_API_ENTRIES.filter((entry) => entry.layer === 'experimental')
     expect(experimentalLayer.length).toBeGreaterThan(0)
     for (const entry of experimentalLayer) {
-      expect(expEntries).toContain(entry.experimentalEntry)
+      const registration = ADDON_API_EXPERIMENTS.find(row => row.entry === entry.experimentalEntry)
+      expect(registration?.apiId).toBe(entry.id)
+      if (registration?.firstShipment.kind === 'pending') expect(expEntries).not.toContain(entry.experimentalEntry)
+    }
+    // 历史兼容表全部保留；新实验只登记生命周期，不向旧版本回填。
+    for (const entry of expEntries) expect(ADDON_API_EXPERIMENTS.some(row => row.entry === entry)).toBe(true)
+    expect(ADDON_API_EXPERIMENTS.find(row => row.entry === 'suggestionPreview')?.apiId)
+      .toBe('suggestion-preview-experimental')
+    expect(ADDON_API_EXPERIMENTS.find(row => row.entry === 'suggestionLayout')?.apiId)
+      .toBe('suggestion-layout-experimental')
+    expect(ADDON_API_EXPERIMENTS.find(row => row.entry === 'suggestionRender')?.apiId)
+      .toBe('suggestion-render-experimental')
+  })
+
+  it('旧五项保留实验兼容条目，转正目标是各自的稳定签名；联想实验不跟着转正', () => {
+    const facets = {
+      cm6: 'AddonCm6Runtime', headingFold: 'AddonHeadingFoldFacet', viewIdentity: 'AddonViewIdentityFacet',
+      syntax: 'AddonSyntaxFacet', hostSettings: 'AddonHostSettingsFacet',
+    }
+    for (const [entry, symbol] of Object.entries(facets)) {
+      const row = ADDON_API_EXPERIMENTS.find(e => e.entry === entry)!
+      const decision = row.decisions.at(-1)
+      expect(decision).toMatchObject({
+        kind: 'promote', decidedAt: '2026-12-16', targetHostVersion: '1.23.0', targetVersion: '1.11.0',
+      })
+      if (decision?.kind !== 'promote') throw new Error(entry)
+      const stable = ADDON_API_ENTRIES.find(e => e.id === decision.stableApiId)
+      expect(stable).toMatchObject({ group: 'page-sdk', layer: 'stable-candidate', endpoints: ['editor-page'] })
+      expect(stable?.signatures.flatMap(s => s.symbols)).toContain(symbol)
+      expect(row.apiId).not.toBe(stable?.id)
+    }
+    for (const name of ['suggestionPreview', 'suggestionRender', 'suggestionLayout']) {
+      expect(ADDON_API_EXPERIMENTS.find(e => e.entry === name)?.decisions).toEqual([])
     }
   })
 
@@ -179,6 +247,19 @@ describe('addonApiCatalog 清单自洽与台账诚实性', () => {
     expect(
       validateAddonApiCatalog(ADDON_API_GROUPS, ADDON_API_ENTRIES, badDate).some((p) => p.includes('YYYY-MM-DD')),
     ).toBe(true)
+  })
+
+  it('弃用对象只接受稳定条目，逐项校验替代方案、对象唯一及生效公告', () => {
+    const candidate: AddonApiReleaseRecord = {
+      status: 'candidate', version: '9.0.0', summary: '待发行', experimental: [],
+      removalPolicy: '5-days',
+      deprecations: [{ target: 'unknown', replacement: ' ' }, { target: 'cm6-experimental', replacement: '其他' }],
+      removals: ['themes-register#CODEX_THEME_ID', 'themes-register#CODEX_THEME_ID'],
+    }
+    const errors = validateAddonApiCatalog(ADDON_API_GROUPS, ADDON_API_ENTRIES, [...ADDON_API_RELEASES, candidate])
+    for (const expected of ['unknown', 'cm6-experimental', '替代方案', '重复', '生效公告']) {
+      expect(errors.join('；')).toContain(expected)
+    }
   })
 
   it('实验条目缺 experimentalEntry、稳定条目携带 experimentalEntry 均被拒绝', () => {
@@ -265,6 +346,20 @@ describe('addonApiRefGen 生成器纯函数', () => {
       experimental: [{ entry: 'cm6', version: '1.0.0', status: 'candidate', note: '共享运行时' }],
     },
   ]
+
+  it('生成参考随台账公布稳定规则生效版、逐对象弃用与替代方案、移除记录', () => {
+    const releases: AddonApiReleaseRecord[] = [
+      { status: 'released', version: '1.11.0', releasedAt: '2026-01-01', summary: 'fixture', experimental: [],
+        removalPolicy: '5-days', deprecations: [{ target: 'manifest-declaration', replacement: '改用新清单' }] },
+      { status: 'removed', version: '2.0.0', releasedAt: '2026-01-31', summary: 'fixture', experimental: [],
+        removals: ['manifest-declaration'] },
+    ]
+    const md = buildApiReferenceMarkdown(
+      { groups: sampleGroups, entries: sampleEntries, releases, removalRule: '移除规则正文' }, signatures,
+    )
+    expect(md).toMatch(/1\.11\.0.*5 天.*弃用.*manifest-declaration.*改用新清单/)
+    expect(md).toMatch(/2\.0\.0.*移除.*manifest-declaration/)
+  })
 
   it('渲染含诚实声明、六组骨架、条目锚点、签名代码块与台账', () => {
     const md = buildApiReferenceMarkdown(

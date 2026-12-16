@@ -5,6 +5,7 @@
 // 聚焦 webview 行为与绘制层断言。
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
 import type { WebviewToHost } from '../../src/shared/protocol'
+import type { CalloutRegistrySnapshot } from '../../src/shared/addonCallouts'
 import { docScopeKeyOf } from '../../src/shared/docStyle'
 import { bootLocaleFromDocument } from '../../src/webview/localeBoot'
 import { EditorView } from '@codemirror/view'
@@ -102,6 +103,14 @@ Object.assign(window, {
       version: 1, text: mainText,
     })
     controller.handleHostMessage({ kind: 'view.mode.set', mode: 'reading' })
+  },
+  refCalloutSnapshot(snapshot: CalloutRegistrySnapshot) {
+    controller.handleHostMessage({ kind: 'addonCallouts.snapshot', snapshot })
+  },
+  async disposeRefPage() {
+    controller.dispose()
+    await Promise.resolve() // 等待桥接微任务投递 refEdit.unbind
+    return boundPorts.size
   },
   /** 卡内指定类型 callout 的可观察状态（绘制层：contentDisplay / 图标尺寸） */
   refCalloutInfo(cardIndex: number, type: string): {

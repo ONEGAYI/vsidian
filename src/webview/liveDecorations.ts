@@ -450,20 +450,19 @@ export interface LiveCalloutInfo {
   readonly lastLineNo: number
 }
 
-/**
- * Blockquote 直属首段首行上的 callout 声明（null = 普通引用）：跳过前导
- * QuoteMark 取首个直属子节点，须为 Paragraph；识别输入取「段起点→行尾」
- * 子串（T01 两端对拍口径——列表/引用前缀均已由解析器剥掉）。只读首行
- * 子串，成本与首行长度同阶（增量窗口内逐容器识别，不扫全文）。
- */
-export function calloutOfBlockquote(doc: Text, node: SyntaxNode): LiveCalloutInfo | null {
+/** 引用直属首段：正式声明与输入中的类型槽共用同一容器边界。 */
+export function blockquoteFirstParagraph(node: SyntaxNode): SyntaxNode | null {
   let first = node.firstChild
   while (first && first.name === 'QuoteMark') {
     first = first.nextSibling
   }
-  if (!first || first.name !== 'Paragraph') {
-    return null
-  }
+  return first?.name === 'Paragraph' ? first : null
+}
+
+/** 只读首段首行「段起点→行尾」（列表/引用前缀由解析器剥掉）。 */
+export function calloutOfBlockquote(doc: Text, node: SyntaxNode): LiveCalloutInfo | null {
+  const first = blockquoteFirstParagraph(node)
+  if (!first) return null
   const line = doc.lineAt(first.from)
   const decl = parseCalloutDecl(doc.sliceString(first.from, line.to))
   if (!decl) {

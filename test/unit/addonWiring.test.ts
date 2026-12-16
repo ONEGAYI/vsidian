@@ -175,6 +175,33 @@ describe('附加组件设置页接线：市场搜索查询串（#579）', () => 
   })
 })
 
+it('联想管理保存后向已就绪和新开的编辑器同步；拒收未装载组件的来源冒报', async () => {
+  const wiring = makeWiring()
+  const editor = vi.fn(async (_message: unknown) => true)
+  const settings = vi.fn(async (_message: unknown) => true)
+  const panel = { postMessage: editor } as never
+  const page = { postMessage: settings } as never
+  try {
+    wiring.editorBridge.handlePanelMessage('one', panel, { kind: 'addonPage.ready' }, () => true)
+    wiring.editorBridge.handlePanelMessage('one', panel, { kind: 'addon.suggestions.report',
+      addonId: 'example.fake', generation: 1, entries: [
+        { addonId: 'example.fake', id: 'fake', name: 'fake', purpose: 'wikilink' },
+      ] }, () => true)
+    wiring.page.handleSettingsMessage(page, { kind: 'addons.suggestionsGet' })
+    expect(settings).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'addons.suggestions', entries: [] }))
+    wiring.page.handleSettingsMessage(page, { kind: 'addons.suggestionsUpdate',
+      change: { type: 'toggle', purpose: 'wikilink', enabled: false } })
+    const preferences = { order: [], disabled: ['wikilink'], sources: [] }
+    await vi.waitFor(() => expect(editor).toHaveBeenCalledWith({ kind: 'addon.suggestions.state', preferences }))
+    expect(settings).toHaveBeenLastCalledWith({ kind: 'addons.suggestions', entries: [], preferences, failed: false })
+    editor.mockClear()
+    wiring.editorBridge.handlePanelMessage('two', panel, { kind: 'addonPage.ready' }, () => true)
+    expect(editor).toHaveBeenCalledWith({ kind: 'addon.suggestions.state', preferences })
+  } finally {
+    wiring.dispose()
+  }
+})
+
 describe('编辑器组件通道按页面代次投递', () => {
   it.each(['休眠唤醒', '显式重载', '原页未换代'] as const)('%s：同组件代次、同首个请求号只结算发起页', async (lifecycle) => {
     const finish: Array<(result: AddonChannelOutcome) => void> = []

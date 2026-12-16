@@ -1,27 +1,39 @@
 // #351 T02 测试组件编辑器页源码（模拟组件作者用公开 SDK 注册 CM6 扩展
 // 并与宿主通信）。经 V02 构建桥（sdk/sdkBridge.mjs）打成独立 IIFE：
-// - CM6 只经 sdk.experimental.cm6 取得（构建桥拒绝 @codemirror/* 值导入）；
+// - CM6 只经 sdk.cm6 取得（构建桥拒绝 @codemirror/* 值导入）；
 // - StateField 记录文档长度（create 读装载时刻全文——首键可见性证据）；
 // - ViewPlugin + Decoration.mark 给首字符加 `.t02-mark`（绘制层断言锚点，
 //   样式来自组件自己的 dist/editor.css——计算色 rgb(0, 200, 120)）；
 // - 挂载即发 t02.echo（run scope 通道——回执由宿主夹具 handler 应答），
 //   结局经 t02.report 上报（宿主侧可数，断言不依赖 webview DOM 探针）；
 // - 文档变化经 t02.docState 上报（组件扩展确实看到生产视图事务流）。
+import { registerWikilinkBadges } from '../../../examples/input-behavior/src/wikilink'
 import { defineAddonPage } from 'vsidian-addon-sdk'
+import { registerColorPicker } from './colorPicker'
+import { registerFormulaGrid, registerSymbolGrid } from './symbolGrid'
 import type { Extension } from '@codemirror/state'
 import type { DecorationSet, EditorView as EditorViewOf } from '@codemirror/view'
 import type { VsidianAddonPageSdk } from '../../../../src/shared/addonPage'
+import { registerPreviewSample } from './suggestionPreview'
 
 /** 本组件声明的扩展 ID（装载器按此核对入口身份） */
 const ADDON_ID = 'vsidian-test-fixture.addon-t02'
 
 defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
-  const cm6 = sdk.experimental.cm6
+  if (!registerSymbolGrid(sdk)?.ok) throw new Error('missing symbol grid')
+  registerFormulaGrid(sdk)
+  if (!registerColorPicker(sdk)?.ok) throw new Error('missing color picker')
+  const cm6 = sdk.cm6
   if (!cm6) {
-    throw new Error('编辑器页 SDK 缺少 experimental.cm6 共享运行时')
+    throw new Error('编辑器页 SDK 缺少 sdk.cm6 共享运行时')
+  }
+  for (const key of ['cm6', 'headingFold', 'viewIdentity', 'syntax', 'hostSettings'] as const) {
+    if (!sdk[key] || sdk[key] !== sdk.experimental[key]) throw new Error('SDK 兼容入口不一致：' + key)
   }
   const { StateField } = cm6.state
   const { ViewPlugin, Decoration, EditorView } = cm6.view
+  if (!registerWikilinkBadges(sdk)?.ok) throw new Error('missing wikilink badges')
+  registerPreviewSample(sdk)
 
   // #792 真实命令回调只走公开 SDK；不依赖私有命令、设置面板状态或 DOM。
   sdk.commands?.register({

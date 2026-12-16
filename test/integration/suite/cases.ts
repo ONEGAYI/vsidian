@@ -825,6 +825,8 @@ interface ViewState {
   }
   /** 绘制层探针（P0 回归）：正文可见性 / CM6 注入样式存活 / 行号禁选 / 明暗声明与光标实值 */
   paint?: {
+    calloutAppearance?: PaintProbe['calloutAppearance']
+    suggestions?: PaintProbe['suggestions']
     minimap?: PaintProbe['minimap']
     workspaceFiles?: PaintProbe['workspaceFiles']
     textVisible: boolean
@@ -2749,6 +2751,211 @@ export const cases: Array<[string, () => Promise<void>]> = [
     assert(state.selectionHead === header + '表头'.length, `撤销落点应在表头格内，实际 ${state.selectionHead}`)
     assert(state.paint?.table?.delimiterDisplay === 'none' && state.paint.table.cellVisible,
       '撤销后表头应可见，且对齐分隔行继续隐藏')
+  }],
+
+  ['#862 附加组件只注册 review：Live 与阅读热切换实际外观，不改源文', async () => {
+    const name = 'callout-review.md'
+    const addonId = 'vsidian-test-fixture.addon-ok'
+    const setEnabled = (enabled: boolean) =>
+      vscode.commands.executeCommand('onegayi.vsidian._test.addonSetEnabled', { addonId, enabled })
+    await vscode.commands.executeCommand(addonId + '.stats')
+    await setEnabled(true)
+    await openWithEditor(name)
+    await waitSessionReady(name)
+    const doc = await vscode.workspace.openTextDocument(wsUri(name))
+    const version = doc.version
+    const original = doc.getText()
+    const verify = async (mode: 'live' | 'reading', enabled: boolean) => {
+      const view = await waitViewState(name, v => {
+        const p = v.paint?.calloutAppearance?.find(row => row.id === 'review')
+        const note = v.paint?.calloutAppearance?.find(row => row.id === 'note')
+        return v.viewMode === mode && !!p &&
+          (enabled ? p.color === 'rgb(223, 56, 158)' && p.svgWidth > 0 : p.color === note?.color && p.svgWidth === 0)
+      })
+      assert(view.text === original && original.includes('[!Review]'), '原标识及正文应保留')
+      assert(doc.version === version && !doc.isDirty, '启停不产生宿主编辑')
+    }
+    try {
+      await verify('live', true)
+      await setEnabled(false)
+      await verify('live', false)
+      await setEnabled(true)
+      await verify('live', true)
+      await vscode.commands.executeCommand('onegayi.vsidian.toggleViewMode')
+      await verify('reading', true)
+      await setEnabled(false)
+      await verify('reading', false)
+      await setEnabled(true)
+      await verify('reading', true)
+    } finally {
+      await setEnabled(true)
+    }
+  }],
+
+  ['#866 标题与插入菜单共用组件类型，改类型保留标题、折叠和正文且一步撤销', async () => {
+    const name = 'callout-type-menu.md'
+    const uri = wsUri(name).toString()
+    const post = (message: HostToWebview) => vscode.commands.executeCommand(CMD.postToPanel, uri, message)
+    await vscode.commands.executeCommand('vsidian-test-fixture.addon-ok.stats')
+    await openWithEditor(name)
+    await waitSessionReady(name)
+    const doc = await vscode.workspace.openTextDocument(wsUri(name))
+    const original = doc.getText()
+    const changed = original.replace('[!tip]', '[!review]')
+    await post({ kind: 'contextMenu.test.contextMenu', pos: original.indexOf('检查标题') })
+    const menu = await waitViewState(name, v => v.paint?.contextMenu?.visible === true &&
+      v.paint.contextMenu.commands?.filter(command => command === 'calloutType:review').length === 2)
+    assert(menu.text === original, '显示两处菜单不得修改源文')
+    await post({ kind: 'contextMenu.test.menuClick', command: 'calloutType:review' })
+    await poll('替换类型写入宿主', () => doc.getText() === changed ? true : undefined)
+    // 选中类型名时标题显示源码，移开光标后验证实际呈现。
+    await post({ kind: 'view.locate', offset: 0 })
+    await waitViewState(name, v => v.text === changed && v.paint?.calloutAppearance?.some(row =>
+      row.id === 'review' && row.svgWidth > 0 && row.color === 'rgb(223, 56, 158)') === true)
+    await vscode.commands.executeCommand(CMD.injectMessage, uri, { kind: 'history.request', op: 'undo' })
+    await poll('更换类型一步撤销', () => doc.getText() === original ? true : undefined)
+    await waitViewState(name, v => v.text === original)
+  }],
+
+  ['#875 Callout 联想：真实组件候选、类型字段替换与一次撤销', async () => {
+    const name = 'callout-suggestions.md'
+    const uri = wsUri(name).toString()
+    const post = (message: HostToWebview) => vscode.commands.executeCommand(CMD.postToPanel, uri, message)
+    const source = '> [!]- 审阅标题\n> 正文'
+    await vscode.workspace.fs.writeFile(wsUri(name), Buffer.from(source))
+    await vscode.commands.executeCommand('vsidian-test-fixture.addon-ok.stats')
+    await vscode.commands.executeCommand('onegayi.vsidian._test.addonSetEnabled',
+      { addonId: 'vsidian-test-fixture.addon-ok', enabled: true })
+    await openWithEditor(name)
+    await waitSessionReady(name)
+    const doc = await vscode.workspace.openTextDocument(wsUri(name))
+    await post({ kind: 'table.test.crossSelect', anchor: 4, head: 4 })
+    await waitViewState(name, v => v.selectionHead === 4)
+    await post({ kind: 'table.test.domType', text: 'revi' })
+    const typed = source.replace('!]', '!revi]')
+    await poll('组件类型查询写入宿主', () => doc.getText() === typed ? true : undefined)
+    await waitViewState(name, v => v.paint?.suggestions?.visible === true &&
+      v.paint.suggestions.activeLabel === 'review' && v.paint.suggestions.itemCount === 1)
+    await post({ kind: 'table.test.key', key: 'enter' })
+    const expected = source.replace('!]', '!review]')
+    await poll('只改类型', () => doc.getText() === expected ? true : undefined)
+    await waitViewState(name, v => v.text === expected && v.selectionHead === 11 && !v.paint?.suggestions)
+    await post({ kind: 'table.test.history', op: 'undo' })
+    await poll('一次撤销只回到查询', () => doc.getText() === typed ? true : undefined)
+    await waitViewState(name, v => v.text === typed && !v.paint?.suggestions)
+  }],
+
+  ['#867 引用 Callout：嵌入和悬停的 Live / 阅读实例热切换，重挂不改父文', async () => {
+    const addonId = 'vsidian-test-fixture.addon-ok'
+    const enabled = (value: boolean) =>
+      vscode.commands.executeCommand('onegayi.vsidian._test.addonSetEnabled', { addonId, enabled: value })
+    await vscode.commands.executeCommand(addonId + '.stats')
+    await enabled(true)
+    try {
+      for (const hover of [false, true]) {
+        // 父文没有 Callout，命中图标只可能来自 B 的可见实例。
+        const name = hover ? 'callout-hover-parent.md' : 'callout-embed-parent.md'
+        const source = '开头\n\n' + (hover ? '' : '!') + '[[callout-review]]\n'
+        await vscode.workspace.fs.writeFile(wsUri(name), Buffer.from(source))
+        await openWithEditor(name)
+        await waitSessionReady(name)
+        const doc = await vscode.workspace.openTextDocument(wsUri(name))
+        const version = doc.version
+        const post = (message: unknown) => vscode.commands.executeCommand(CMD.postToPanel, doc.uri.toString(), message)
+        const pointer = (action: 'enter' | 'leave') =>
+          post({ kind: 'hover.test.pointer', action, link: 'live-wikilink', index: 0, ctrlKey: true })
+        const verify = (mode: 'live' | 'reading', active: boolean) => waitViewState(name, v => {
+          const ref = hover ? v.hoverPreview : v.readingEmbed?.find(c => c.inner === 'callout-review')
+          const p = v.paint?.calloutAppearance?.find(row => row.id === 'review')
+          const note = v.paint?.calloutAppearance?.find(row => row.id === 'note')
+          return ref?.internalMode === mode && !!ref.liveBound === (mode === 'live') && !!p &&
+            (active ? p.color === 'rgb(223, 56, 158)' && p.svgWidth > 0 : p.color === note?.color && p.svgWidth === 0)
+        })
+        if (hover) await pointer('enter')
+        const first = await verify('live', true)
+        await enabled(false)
+        await verify('live', false)
+        await enabled(true)
+        await verify('live', true)
+        const switchTo = (mode: 'live' | 'reading') => post(hover
+          ? { kind: 'hover.test.live', action: 'mode' }
+          : { kind: 'embed.test.mode', inner: 'callout-review', mode })
+        await switchTo('reading')
+        await verify('reading', true)
+        await enabled(false)
+        await verify('reading', false)
+        if (hover) {
+          await pointer('leave')
+          await waitViewState(name, v => !v.hoverPreview?.open && !v.paint?.calloutAppearance?.length)
+        }
+        await enabled(true)
+        if (hover) await pointer('enter')
+        await verify('reading', true)
+        await switchTo('live')
+        const last = await verify('live', true)
+        if (hover) {
+          await pointer('leave')
+          await waitViewState(name, v => !v.hoverPreview?.open && !v.paint?.calloutAppearance?.length)
+        } else {
+          assert(first.readingEmbed?.[0]?.livePortId !== last.readingEmbed?.[0]?.livePortId, '重挂应重新绑定编辑端口')
+        }
+        assert(last.text === source && doc.version === version && !doc.isDirty, '引用刷新不产生父文编辑')
+      }
+    } finally {
+      await enabled(true)
+    }
+  }],
+
+  ['#871 Callout 来源：同名组件、菜单直达、偏好切换与失效恢复不改正文', async () => {
+    const name = 'callout-source.md'
+    const uri = wsUri(name)
+    const primary = 'vsidian-test-fixture.addon-ok'
+    const second = 'vsidian-test-fixture.addon-t02'
+    const post = (message: HostToWebview) => vscode.commands.executeCommand(CMD.postToPanel, uri.toString(), message)
+    const offer = async (enabled: boolean) => {
+      const reply = await vscode.commands.executeCommand<{ ok: boolean; result?: { registered: boolean } }>(
+        'onegayi.vsidian._test.addonChannelRequest', { addonId: second, topic: 't02.review', payload: enabled })
+      assert(reply?.ok && reply.result?.registered === enabled, '第二组件应通过公开 API 登记或释放 review')
+    }
+    const choose = (addonId: string) => vscode.commands.executeCommand(CMD.injectSettingsPageMessage,
+      { kind: 'addonCallouts.select', id: 'review', addonId })
+    const ready = () => poll('来源入口直达显示页', async () => {
+      const page = await vscode.commands.executeCommand<{ ready: boolean; uiState?: { section: string } }>(CMD.settingsPageInfo)
+      return page?.ready && page.uiState?.section === 'display' ? true : undefined
+    })
+    for (const addonId of [primary, second]) {
+      await vscode.commands.executeCommand(addonId + '.stats')
+      await vscode.commands.executeCommand('onegayi.vsidian._test.addonSetEnabled', { addonId, enabled: true })
+    }
+    await openWithEditor(name)
+    await waitSessionReady(name)
+    const doc = await vscode.workspace.openTextDocument(uri)
+    const original = doc.getText(), version = doc.version
+    const painted = (color: string) => waitViewState(name, v => v.text === original &&
+      v.paint?.calloutAppearance?.some(row => row.id === 'review' && row.color === color && row.svgWidth > 0) === true)
+    try {
+      await painted('rgb(223, 56, 158)')
+      await offer(true)
+      await post({ kind: 'contextMenu.test.contextMenu', pos: original.indexOf('校对') })
+      await waitViewState(name, v => v.paint?.contextMenu?.commands?.includes('calloutChooseSource') === true)
+      await post({ kind: 'contextMenu.test.menuClick', command: 'calloutChooseSource' })
+      await ready()
+      await vscode.commands.executeCommand('workbench.action.moveEditorToNextGroup')
+      await ready()
+      await painted('rgb(223, 56, 158)')
+      await choose(second)
+      await painted('rgb(20, 138, 133)')
+      await offer(false)
+      await painted('rgb(223, 56, 158)')
+      await offer(true)
+      await painted('rgb(20, 138, 133)')
+      await choose(primary)
+      await painted('rgb(223, 56, 158)')
+      assert(doc.version === version && !doc.isDirty && doc.getText() === original, '更换来源不得产生笔记编辑')
+    } finally {
+      await vscode.commands.executeCommand(CMD.closeSettingsPage)
+      await offer(false)
+    }
   }],
 
   // ---- #656（T05）Callout 源文转换：真实菜单路径（钩子打开 + 真实按钮
@@ -20754,6 +20961,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
     })
     await pressKey('down') // 高亮第二项（第二个「预算」）
     await poll('高亮第二项', async () => (await suggestPaint())?.activeIndex === 1 ? true : undefined)
+    // CI 49732000186：来源输入引发的全库失效也会落在高亮与按键之间。
+    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'wikilink.invalidate' })
     await pressKey('enter')
     const afterDup = '来源正文\n[[T04目标.md#预算|T04目标]]'
     await poll('重复标题选择被继续接受', () => doc.getText() === afterDup ? true : undefined)

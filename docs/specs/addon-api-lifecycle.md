@@ -1,6 +1,6 @@
 # 实验 API 生命周期与发布检查
 
-**状态**：2026-12-16 设计确认，待实施。决策见 [ADR-0028](../adr/0028-addon-api-lifecycle.md)。当前运行规则仍见[附加组件 API 门禁](contract-gates.md)。本文不产生弃用公告、发行记录或新版本号。
+**状态**：2026-12-16 设计确认。G01–G05 已实施，含本地与标签发布前的统一检查。决策见 [ADR-0028](../adr/0028-addon-api-lifecycle.md)，兼容检查见[附加组件 API 门禁](contract-gates.md)。本文不产生弃用公告、发行记录或新版本号。
 
 ## 1. 两个问题，两条时间线
 
@@ -37,6 +37,16 @@
 
 [输入联想规格](input-suggestions.md)中的通用嵌套布局、自绘和临时正文预览是新增实验能力的首批验收对象；登记实际公开的实验入口，不预设三者必须拆成三个版本。现有稳定能力不改层级。
 
+### 首次盘点与复验
+
+[G01 #859](https://github.com/ONEGAYI/vsidian/issues/859)：五项首次随 [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) 发行，时间为 2026-10-14 04:59:13 UTC。正式 Release ID 为 412351719，[VSIX](https://github.com/ONEGAYI/vsidian/releases/download/v1.0.0/vsidian-1.0.0.vsix) 资产 ID 为 639277601。上一正式版 [0.11.0](https://github.com/ONEGAYI/vsidian/releases/tag/v0.11.0) 不含这组入口。实际包中五项版本同上表。
+
+**2026-12-16 复核决定**：上表五项全部转正。目标为 Vsidian `1.23.0` / API `1.11.0`。编辑器页 SDK 增加同名顶层属性，旧实验路径与清单兼容判断保留，见[迁移指南](../addons/guide/experimental-and-contracts.md#五个编辑器页接口迁移)。转正决定不代替正式 Release 与 VSIX 回执。
+
+1. 用 `gh release list --limit 100` 核对相邻正式版，`gh release view v1.0.0 --json databaseId,tagName,publishedAt,isDraft,isPrerelease,assets` 核对正式发布日期、资产 URL 中的数字 ID、上传状态与字节数。只用正式发布的时间，不用提交、标签或候选日期。
+2. 用 `gh release download v1.0.0 --pattern '*.vsix' --dir out/test/first-shipment` 取包，同样取上一版。按 ZIP 读取 `extension/package.json` 的版本、`extension/out/extension.js` 的宿主 `experimental` 表及所引用版本常量、`extension/out/webview/main.js` 的 SDK 同名装配，核对入口与版本。对照 `git rev-list -1 v1.0.0` 的提交和对应源码。
+3. [发行证据](../../test/addon-api/release-evidence.json)保留上述 Release 与产物的必要字段，`experimental` 是该 VSIX 的观测值。后续有新首发时追加证据，不改已有快照。日常 `npm run check:addonlifecycle` 和 `check:addoncompat` 离线比对证据、Git 标签提交与该版本的实现，不重新下载历史包。命令报告为 `out/test/addon-api-lifecycle-report.json`；生成参考走同一静态盘点，不依赖时钟或本地标签。
+
 ## 4. 管理入口与数据约束
 
 **维护入口**是 [API 清单](../../src/shared/addonApiCatalog.ts)内可校验的生命周期记录。沿用现有发行台账、宿主实际声明与发布证据，各自只维护自己的事实，不再人工填写一张同义状态表。管理动作是显式追加可审查的决定，不改写既有发行历史。具体字段名由实施确定，至少能表达：
@@ -61,6 +71,12 @@
 
 例如 1 月 1 日首次发布，1 月 14 日发版只提示，1 月 15 日起发版须已有决定。若直到 2 月才发布，检查发生在那次发布前。升级实验版本、重复注册、更新说明或重建基线都不重置起点。未实际发布的全新入口显示「待首次发布」，检查注册完整性，不虚构首发时间。
 
+**G02 实施**：`npm run check:addonlifecycle` 以 UTC 自然日评估；`daysUntilReview` 为正表示剩余天数、零表示今天到期、负数表示逾期。查询报告将登记结构（`registrationOk`、`failures`）与发布许可（`releaseAllowed`、逐项 `blocked`、`reason` 和 `nextAction`）分开。任一项阻塞，查询返回非零，报告仍落盘。兼容门禁只校验登记，不传入评估时钟。已有实验登记的基线从锚点 Git 对象核对历史决定和发行证据前缀。
+
+**首发候选边界**：独立查询和发布检查从 `v1.22.2` 到 `HEAD` 沿 Git 第一父提交链读取 `package.json` 的版本变化。每次本体升版时，用该提交的宿主兼容表确定哪些新入口首次进入候选。与版本无关的清单修改不计。发布提交之前，本地以工作树中首次升版的版本预检。标签不可达、历史不完整或快照不可读时停止发布，须先补齐 Git 历史。生成参考和普通 PR 不依赖这条首发候选时间线。
+
+待首发入口在报告中以 `firstShipmentTarget` 标识目标；该版本允许首次发行和同版重试。换到后续版本前，必须补齐原目标的正式 Release、配套 VSIX 证据和对应的 `published` 登记。目标提交、标签或未成功上传的产物都不启动 14 天计时，不能换一个较晚的回执重置起点。
+
 ### 5.2 三种决定
 
 | 决定 | 复核时要交代什么 | 后续如何判断 |
@@ -77,6 +93,23 @@
 
 实际发出后，以可核验的正式发布记录和相应版本产物确认首次随包、转正或退役；后续查询和发布检查须能据此对账。仅修改清单、生成参考、打标签或构建 VSIX 都不能证明已发行。上传失败仍保持待办；重试同一候选允许完成原计划，不重置起点。新一轮发布不能跳过上轮未完成的交付。
 
+### 5.4 交付判定与回执登记（G03 #864）
+
+在 `ADDON_API_EXPERIMENTS` 对应入口的 `decisions` 追加决定。两种决定都要填 `decidedAt`、`reason` 和 `migration`。目标版本按下表区分；不得另填“已完成”。
+
+| 决定 | 目标与必要字段 | 候选到达时检查 |
+| --- | --- | --- |
+| `promote` | `targetVersion` 是稳定 API 版本；`targetHostVersion` 是承诺随包的本体版本；`stableApiId` 指向稳定条目。SDK 顶层属性改名时另填 `stableProperty`，未填则沿用入口键 | 本体与宿主 `ADDON_API_VERSION` 对上目标，台账有对应发行准备，稳定条目的签名源导出 SDK 属性类型，页面装配实际绑定该属性 |
+| `retire` | `targetVersion` 是本体版本；`scope`、`impact` 描述退役范围及影响 | 宿主兼容表、SDK 声明与运行时装配均已撤下；原实验版本、首发和决定历史仍保留 |
+
+执行 `npm run check:addonlifecycle`，看对应项的 `pendingDelivery`、`blocked` 和 `nextAction`。目标本体版本之前仍须同时保留宿主兼容表、SDK 声明和实际装配；仅登记未来转正或退役决定不能提前撤下。到达目标且准备齐备时允许本次发布；未发出就重试同一候选，不登记失败上传的回执。换到后续本体版本（包括仅升补丁）或越过目标稳定 API 版本时，必须先核实原交付，不能用追加延期跳过它。
+
+**转正时分两次登记**。发布提交先按目标稳定版本升版，追加 `status: 'candidate'`，不填 `releasedAt` 或策略生效标记，按此提交重锚。打标签、排队或上传失败不改变状态。没有回执时预填 `released` 会拦截发布。
+
+正式发出后，按[首次盘点与复验](#首次盘点与复验)核实 Release 和关联 VSIX，向 `test/addon-api/release-evidence.json` 追加对应本体回执。转正时另记 `stableApi.version`（产物中稳定 API 版本）和 `stableApi.properties`（产物中核实的 SDK 顶层属性名数组）；在同笔变更中将对应候选改为 `released`，`releasedAt` 取回执 `publishedAt` 的 UTC 日期，不沿用日志或排队日期。例如 16 日打标、17 日重试成功，就登记 17 日。若同时首次公告 5 天规则，随正式记录登记。先对候选基线执行生成和兼容检查，成功后以落账提交重新锚定，保留原标签。退役时提供完整的 `experimental` 观测表，不能只从盘点删除一行。不要回写以前的实验兼容清单。
+
+[交付判定](../../scripts/addonApiLifecycle.mjs)按目标本体版本关联回执。查询和兼容检查复验目标标签的清单、原决定、宿主版本、公开声明与装配；标签清单中的三张表和决定须保留可静态核对的字面记录，不执行历史代码。通过后报告给出 `deliveryReceipt`，转正另给 `stableRelease`。生成参考只展示确定的仓库事实，转正后仍在用的实验兼容入口继续显示运行时可用。
+
 ## 6. 发布程序在哪里拦截
 
 | 入口 | 必须做什么 |
@@ -88,13 +121,23 @@
 
 发布检查必须能发现未登记入口，不能只遍历用户填过的待办。结构化数据读取失败、应核验的证据不可用或检查未完成时，明确报告缺失项，不视为“零项通过”。发布技能负责解释处理方法，不能成为唯一触发点。
 
+**G05 实施**（#868）：查询与 [发布脚本](../../scripts/release.mjs) 都调用 [runAddonApiLifecycleCheck](../../scripts/checkAddonApiLifecycle.mjs)。每轮发布以 `package.json` 候选版本和入口固定的 UTC 日期为准，不接受 `--now` 覆盖，不读候选日志日期作时钟。程序从 Git 对象复验基线，执行完整兼容检查（含稳定 API 移除期限），在同一轮盘点中评估复核和交付。只有全部检查完成且没有阻塞项，才继续运行原有的工作树、日志、打包与发布流程。
+
+报告 `out/test/addon-api-lifecycle-report.json` 的 `checks` 列出检查分项。本地 `release:check` 与标签 CI 不再把单独的 API 检查串在发布脚本之前。发布脚本在同一轮生成兼容报告 `out/test/addon-api-compat-report.json` 和生命周期报告；基线复验失败时不加载候选。标签 CI 无论判定成功或失败均归档两份报告；排查顺序见[开发指南](../addons/developer-guide.md#发布检查失败怎么排查)。[隔离发布测试](../../test/release/release.test.mjs)使用固定 UTC 时间和真实检查器，拦截打包与上传调用，验证失败不会触发二者。
+
 ## 7. 稳定 API 移除：按具体弃用声明计时
 
-现行 [`ADDON_API_REMOVAL_RULE`](../../src/shared/addonApiCatalog.ts) 与[兼容检查器](../../scripts/addonApiCompatCheck.mjs)仍执行 30 天。实施时明确新策略首次公告并生效的版本边界；不能以本次访谈日期、提交日期或检查器运行日期切换历史承诺。
+**G04 实施落档**（#860）：[`ADDON_API_REMOVAL_RULE`](../../src/shared/addonApiCatalog.ts) 与[兼容检查器](../../scripts/addonApiCompatCheck.mjs)以首条正式发行且明确登记 `removalPolicy: '5-days'` 的稳定 API 版本为生效边界，包含同版新声明。公告随 API 发行、[变更日志](../../CHANGELOG-API.md)和[生成参考](../addons/api-reference.md#稳定-api-移除规则)发布。没有公告时仍执行 30 天；候选、无公告的升版、访谈日期、提交日期或检查器运行日期均不能切换策略。当前 1.10.0 及以前的台账未登记该公告。
+
+**转正与公告同版时**，将 [API 变更日志](../../CHANGELOG-API.md) 中的以下公告保留在目标 API 版本段首条。候选锚点冻结公告意图，不启动 5 天规则。落账时，兼容检查复验正式标签对应段的同一公告和实际发行回执。未公告时不填 `removalPolicy`，五项仍可转正，新声明继续按 30 天执行；只认顶层版本标题后首个无序列表的首条公告。工作树补写、`Unreleased`、其他版本、HTML 注释、代码围栏或引用中的文字都不能激活新规。
+
+> - 稳定 API 移除规则：自本版正式发行起，首次发布弃用声明及替代方案的能力须满 5 天；以前的声明仍须满 30 天，重新公告不改变起点。两者均须在移除前已发行至少两个后续 API 次版本。
 
 1. 对每个拟移除能力核实对应的已发布弃用声明、替代方案、版本和日期。不得拿另一个接口最近一次弃用替代本项起点。旧声明按 30 天；新规则生效后首次正式声明的按 5 天。重复声明不能缩短旧承诺。
 2. 同时保留现有版本跨度：按独立稳定 API 发行台账，弃用后、执行移除前已发行至少两个不同的后续次版本。补丁、候选、重复记录、执行移除的版本本身和本体升版不计入。
 3. 两项均满足才允许移除。历史记录保留，未知起点不能按 5 天放行。规则文本、兼容程序、生成参考、开发指南与负向演示同步更新；CSS 门禁及阈值不变。
+
+维护入口与失败码见[契约门禁](contract-gates.md#33-生命周期与移除校验)。API 1.2.0 的两个历史对象由 `ADDON_API_LEGACY_DEPRECATIONS` 关联原始发行版本，读取原记录的实际发行日期；本次不补写任何历史台账，也不提高宿主 API 版本。
 
 ## 8. 验收与范围
 

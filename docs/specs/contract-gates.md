@@ -15,7 +15,7 @@ Vsidian 对外暴露两套高风险公开契约——**编辑器公开样式契�
 | 纯逻辑 / CLI | `scripts/styleContractCheck.mjs` / `scripts/checkStyleContract.mjs` | `scripts/addonApiCompatCheck.mjs` / `scripts/checkAddonApiCompat.mjs` |
 | 生成器与新鲜度 | `npm run gen:styleguide`（`scripts/genStyleGuide.mjs`） | `npm run gen:addonapi` / `npm run check:addonapi`（`scripts/genAddonApiRef.mjs`） |
 | 基线复验命令 | `npm run check:stylecontract:baseline` | `npm run check:addonapi:baseline` |
-| 全量检查命令 | `npm run check:stylecontract`（8 项） | `npm run check:addoncompat`（10 项） |
+| 全量检查命令 | `npm run check:stylecontract`（8 项） | `npm run check:addoncompat`（11 项） |
 | 契约单测与演示 | `test/style-contract/checkStyleContract.test.mjs`、`scripts/demoStyleContractGate.mjs` | `test/addon-api/checkAddonApiCompat.test.mjs`、`scripts/demoAddonApiGate.mjs` |
 | CI 报告 Artifact | `style-contract-report`（`out/test/style-contract-report.json`） | `addon-api-contract-report-a<attempt>`（`out/test/addon-api-compat-report.json`） |
 | 发布工作流复验 | `release.yml` 与 `npm run release:check` 均已串联 | `release.yml` 与 `npm run release:check` 均已串联 |
@@ -39,16 +39,26 @@ Vsidian 对外暴露两套高风险公开契约——**编辑器公开样式契�
   - `release` 模式（经隔离 Git fixture 验证）：绑定发行 tag、台账 `released` 记录与实际发布日期，三者任一矛盾即失败。
 - **签名集合完整性**：应有模块与符号集合从原 Git 锚点清单派生，不信任候选基线自报；删单个签名、模块或声明表均报 `baseline-declaration-missing` / `signature-baseline-missing`。
 
-### 3.2 十项检查与字节冻结重锚流程
+### 3.2 十一项检查与字节冻结重锚流程
 
-全量检查（`npm run check:addoncompat`）涵盖：`catalog-selfcheck`（台账诚实性：候选禁填日期、已发行必填日期）、`entry-comparison`（条目/执行端/分层/分组/目标/语义/签名源/验证关联防删改与降级）、`release-history`（历史台账不可改）、`removal-deadlines`（独立 API 版本双门槛：距弃用实际发布满 30 天且之后已发行 ≥ 2 个后续 API 次版本，不含补丁/候选/移除版本自身）、`signatures`、`verification-files`、`api-version-binding`（宿主 `ADDON_API_VERSION` 与台账绑定）、`reference-freshness` 与 `guard-manifest`。
+全量检查（`npm run check:addoncompat`）涵盖：`catalog-selfcheck`（台账诚实性：候选禁填日期、已发行必填日期）、`entry-comparison`（条目/执行端/分层/分组/目标/语义/签名源/验证关联防删改与降级）、`release-history`（历史台账不可改）、`removal-deadlines`（独立 API 版本双门槛：新策略公告前首次弃用满 30 天、公告起首次弃用满 5 天且之后已发行 ≥ 2 个后续 API 次版本，不含补丁/候选/移除版本自身）、`signatures`、`verification-files`、`api-version-binding`（宿主 `ADDON_API_VERSION` 与台账绑定）、`reference-freshness`、`experimental-registration` 与 `guard-manifest`。
 
 **字节冻结与显式重锚**：目标文本、语义字段与签名声明文本按字节冻结，任何扩展变更都会触发确定性失败，要求执行显式重锚定：
 
 1. 将功能实现、测试、公开消费样例（`test/addonApi/publicApiConsumer.ts`）、目录与生成参考（`npm run gen:addonapi`）先提交为独立 commit（确保是分支可达祖先），并记录重锚前的预期失败输出。
 2. 执行 `node scripts/checkAddonApiCompat.mjs --emit-baseline --anchor <commit-sha>` 重新发射 `test/addon-api/baseline-bootstrap-1.json`。
 3. 运行 `npm run check:addonapi:baseline && npm run check:addoncompat` 确认全绿，单独或随同说明提交基线，并在提交正文/PR 说明重锚理由、允许演进范围与既有接口零删减事实；**严禁为通过检查而修改检查器、加豁免或伪造 API 发行状态**。
-4. 正式 API 版本发行时，人工更新台账 `status: 'released'` 与发布日期并升 `ADDON_API_VERSION` 后按同样流程重锚（或打 tag 后使用 `--mode release --api-version <semver>`）。
+4. 普通发行追加 `released` 记录与发布日期，同步升 `ADDON_API_VERSION` 后按同样流程重锚。含[实验接口转正](addon-api-lifecycle.md#54-交付判定与回执登记g03-864)时，先升版本、以无日期的 `candidate` 重锚，正式发行后再落账。兼容门禁仅在逐项核对目标标签、稳定属性、正式 Release 与 VSIX 后，允许新候选一次性转为 `released` 并登记实际 UTC 日和当版首次公告的移除策略；实验清单、弃用与移除对象不得随之改写。落账提交再重锚，不修改既有标签、旧候选或已发行记录。
+
+### 3.3 生命周期与移除校验
+
+`npm run check:addonlifecycle` 复用兼容检查并检查实际交付与复核日。日常门禁只检查登记、历史、结构和参考，不因日历推进阻止日常开发；发布时 `scripts/release.mjs` 在打包前要求全部分项和发布判定通过，失败也保留 `out/test/addon-api-lifecycle-report.json`。详见[实验接口与发布检查](addon-api-lifecycle.md)。
+
+**逐对象弃用期限**（G04 / #860，[ADR-0028](../adr/0028-addon-api-lifecycle.md)）：在 `ADDON_API_RELEASES` 维护以下事实。基线只固化显式字段，不给旧台账补默认值。
+
+- **公告生效**：仅在首次正式公告本策略的稳定 API 发行记录上登记 `removalPolicy: '5-days'`，同步发布 API 变更日志与生成参考。不能预先写在候选记录上。转正落账时，必须在候选 Git 锚点与正式标签的 `CHANGELOG-API.md` 同一 API 版本段首条查到[完整公告](addon-api-lifecycle.md#7-稳定-api-移除按具体弃用声明计时)；仅有 VSIX 回执不能开启新规。无正式公告时一律 30 天；公告版本（含）起首次正式声明弃用的对象才采用 5 天。
+- **弃用**：在对应版本的 `deprecations` 数组中逐项写 `{ target, replacement }`。对象键为稳定条目 ID，单个符号、成员或参数用 `条目ID#符号.成员` 精确标识。重发声明不改变起点。API 1.2.0 已公告的常量与第二参由 `ADDON_API_LEGACY_DEPRECATIONS` 索引原版本，日期只读原台账，不往历史发行记录补字段。
+- **移除**：在执行版本的 `removals` 中逐项列出对象键。状态本身不能代替对象清单；按对应的首次弃用日起算。候选按评估日预检，正式移除按实际日期核验，未知起点拒绝移除。
 
 ## 4. CI / Release 接线与防绕过诚实边界
 

@@ -8,11 +8,11 @@
 // 与 Live 作用域形态（.markdown-source-view.mod-cm6，两者并挂——片段按任一
 // Obsidian 作用域书写均命中；分别书写不同色时无法同真，属规格「不承诺完全
 // 复刻」边界）与**文档样式身份**（data-vsidian-doc-scope，docStyleLoader
-// 产物的作用域钩），内放 13 规范类型的 .callout[data-callout] 探针元素
+// 产物的作用域钩），内放生效规范类型的 .callout[data-callout] 探针元素
 // （带 .callout-title/.callout-icon 真实结构），经 getComputedStyle 读
 // 计算值：--callout-color（原样串——标准色或 RGB 三元组，菜单侧以同款
 // 双通道表达式消费，互斥语义与正文一致）、标题计算色、图标底色/mask/
-// --callout-icon（自定义图标经 calloutIconMount.decideCalloutIcon 同一
+// --callout-icon（自定义图标经 calloutIconMount.mountCalloutIcons 同一
 // 解析路径，与正文图标同源）。「无 Callout」行用普通引用呈现（引用底色
 // 变量 + --vsidian-quote-bar-color 竖条，同正文行消费的变量）。
 //
@@ -24,9 +24,10 @@
 // head 子元素增删 + body class 翻转观察器（calloutIconMount 同款目标）
 // rAF 合帧重读重绘，关闭即 dispose 归零——不常驻任何重型实例；任意内容
 // 位置或复杂 :has() 选择器不承诺完全复刻（规格 §7 口径，样式参考已写明）。
-import { CALLOUT_TYPES } from '../shared/calloutSyntax'
+import { EMPTY_CALLOUT_REGISTRY, effectiveCalloutTypes, type EffectiveCalloutType } from '../shared/addonCallouts'
+import { calloutMenuAction, type CalloutMenuAction } from '../shared/contextMenu'
 import { OBSIDIAN_DOM_ALIASES } from '../shared/obsidianAlias'
-import { decideCalloutIcon } from './calloutIconMount'
+import { mountCalloutIcons, observeCalloutStyles } from './calloutIconMount'
 import { ROOT_DOC_SCOPE } from './liveHtml'
 
 /** 探针根类（内部样式锚：隐藏定位零占位；非公开契约） */
@@ -50,27 +51,11 @@ export interface CalloutMenuPreviewOptions {
   scopeRoot: HTMLElement
   /** 文档样式身份键（docStyleLoader 产物的作用域钩；缺省根文档 'doc'） */
   docScope?: string
+  types?: readonly EffectiveCalloutType[]
 }
 
-/** 命令标识 → 类型行归类（none=普通引用呈现 / custom=菜单语义占位） */
-const typeRowKindOf = (
-  command: string,
-): { kind: 'type'; id: string } | { kind: 'none' } | { kind: 'custom' } | null => {
-  if (!command.startsWith('calloutType:')) {
-    return null
-  }
-  const suffix = command.slice('calloutType:'.length)
-  if (suffix === 'none') {
-    return { kind: 'none' }
-  }
-  if (suffix === 'custom') {
-    return { kind: 'custom' }
-  }
-  return CALLOUT_TYPES.some((entry) => entry.id === suffix) ? { kind: 'type', id: suffix } : null
-}
-
-/** 装配探针 DOM：根带双作用域祖先 + 文档样式身份，13 类型各一个真实结构 */
-function buildProbe(docScope: string): HTMLElement {
+/** 每个生效规范类型一个探针；别名只参与命中，不重复建立行。 */
+function buildProbe(docScope: string, types: readonly EffectiveCalloutType[]): HTMLElement {
   const probe = document.createElement('div')
   // 祖先形态取别名桥单一事实源（liveContainer 去 cm-s-obsidian——该类只
   // 是主题容器标记，探针不需要；readingContainer 即 .markdown-preview-view）
@@ -88,7 +73,7 @@ function buildProbe(docScope: string): HTMLElement {
   probe.style.width = '0'
   probe.style.height = '0'
   probe.style.overflow = 'hidden'
-  for (const entry of CALLOUT_TYPES) {
+  for (const entry of types) {
     const callout = document.createElement('div')
     callout.className = 'callout'
     callout.setAttribute('data-callout', entry.id)
@@ -108,29 +93,31 @@ function buildProbe(docScope: string): HTMLElement {
   return probe
 }
 
-/** 读取一个类型探针元素的计算外观（菜单侧只内联复制，不复制解析逻辑） */
-function readTypePaint(probe: HTMLElement, id: string): {
+/** 取样结果只含计算外观与正文实际采用的净化 SVG，不向消费方暴露探针 DOM。 */
+export interface CalloutAppearance {
   colorRaw: string
   titleColor: string
   iconColor: string
   iconMask: string
-  iconVar: string
+  iconSvg?: string
   radius: string
-} {
-  const el = probe.querySelector<HTMLElement>(`.callout[data-callout="${id}"]`)!
+}
+
+function readTypePaint(el: HTMLElement): CalloutAppearance {
   const style = getComputedStyle(el)
   const title = el.querySelector<HTMLElement>('.callout-title')!
   const icon = el.querySelector<HTMLElement>('.callout-icon')!
   const iconStyle = getComputedStyle(icon)
+  const iconSvg = icon.querySelector('svg')?.outerHTML
   const mask = iconStyle.maskImage && iconStyle.maskImage !== 'none'
     ? iconStyle.maskImage
     : iconStyle.webkitMaskImage ?? ''
   return {
     colorRaw: style.getPropertyValue('--callout-color').trim(),
     titleColor: getComputedStyle(title).color,
-    iconColor: iconStyle.backgroundColor,
+    iconColor: iconSvg ? iconStyle.color : iconStyle.backgroundColor,
     iconMask: mask,
-    iconVar: iconStyle.getPropertyValue('--callout-icon').trim(),
+    iconSvg,
     radius: style.getPropertyValue('--callout-radius').trim(),
   }
 }
@@ -148,32 +135,20 @@ function ensureSwatch(btn: HTMLButtonElement): HTMLElement {
 }
 
 /** 单行绘制：类型行消费同一 CSS 解析结果（内联变量 + 双通道表达式在 CSS 侧） */
-function paintTypeRow(btn: HTMLButtonElement, probe: HTMLElement, id: string, baseColor: string): void {
-  const entry = CALLOUT_TYPES.find((e) => e.id === id)!
-  const read = readTypePaint(probe, id)
+function paintTypeRow(btn: HTMLButtonElement, read: CalloutAppearance, baseColor: string): void {
   const swatch = ensureSwatch(btn)
   swatch.className = `${CALLOUT_MENU_SWATCH_CLASS}`
   swatch.style.setProperty('--callout-color', read.colorRaw)
-  if (read.radius) {
-    swatch.style.setProperty('--vsidian-callout-menu-radius', read.radius)
-  }
-  // 图标：默认走 mask 通道（形状与颜色都是正文图标计算值）；自定义值经
-  // decideCalloutIcon 同一解析路径（净化 SVG 注入 / 非法保留默认——正文
-  // 侧已诊断，菜单侧不重复刷屏）
+  swatch.style.setProperty('--vsidian-callout-menu-radius', read.radius)
   let icon = swatch.querySelector<HTMLElement>(`.${CALLOUT_MENU_SWATCH_ICON_CLASS}`)
   if (!icon) {
     icon = document.createElement('span')
     icon.className = CALLOUT_MENU_SWATCH_ICON_CLASS
     swatch.appendChild(icon)
   }
-  const decision = decideCalloutIcon(read.iconVar, entry.icon)
-  if (decision.action === 'inject') {
-    icon.classList.add(CALLOUT_MENU_SWATCH_ICON_CUSTOM_CLASS)
-    icon.innerHTML = decision.svg
-  } else {
-    icon.classList.remove(CALLOUT_MENU_SWATCH_ICON_CUSTOM_CLASS)
-    icon.innerHTML = ''
-  }
+  icon.classList.toggle(CALLOUT_MENU_SWATCH_ICON_CUSTOM_CLASS, !!read.iconSvg)
+  icon.innerHTML = read.iconSvg ?? ''
+  icon.style.color = read.iconSvg ? read.iconColor : ''
   icon.style.setProperty('--vsidian-callout-menu-icon-mask', read.iconMask)
   icon.style.setProperty('--vsidian-callout-menu-icon-color', read.iconColor)
   // 标题字色：仅在被片段实际定制时落到菜单文案（默认 = 正文继承前景，
@@ -200,61 +175,61 @@ export function mountCalloutMenuPreview(
   menu: HTMLElement,
   options: CalloutMenuPreviewOptions,
 ): CalloutMenuPreviewHandle | null {
-  const rows = new Map<HTMLButtonElement, ReturnType<typeof typeRowKindOf>>()
-  for (const btn of Array.from(menu.querySelectorAll<HTMLButtonElement>('button[data-vsidian-command]'))) {
-    const kind = typeRowKindOf(btn.dataset['vsidianCommand'] ?? '')
-    if (kind) {
-      rows.set(btn, kind)
-    }
+  const types = options.types ?? effectiveCalloutTypes(EMPTY_CALLOUT_REGISTRY)
+  const rows = new Map<HTMLButtonElement, CalloutMenuAction>()
+  for (const btn of menu.querySelectorAll<HTMLButtonElement>('button[data-vsidian-command]')) {
+    const action = calloutMenuAction(btn.dataset.vsidianCommand ?? '', types)
+    if (action) rows.set(btn, action)
   }
-  if (rows.size === 0) {
-    return null
-  }
-  const probe = buildProbe(options.docScope ?? ROOT_DOC_SCOPE)
-  options.scopeRoot.appendChild(probe)
-
-  let disposed = false
-  let refreshQueued = false
-
-  const paint = (): void => {
-    if (disposed) {
-      return
-    }
-    const baseColor = getComputedStyle(probe).color
-    const quoteBar = getComputedStyle(probe).getPropertyValue('--vsidian-quote-bar-color').trim()
-    for (const [btn, kind] of rows) {
-      if (!btn.isConnected || kind === null) {
-        continue
-      }
-      if (kind.kind === 'type') {
-        paintTypeRow(btn, probe, kind.id, baseColor)
+  if (rows.size === 0) return null
+  return mountCalloutAppearanceProbe({ ...options, types }, ({ byId, baseColor, quoteBar }) => {
+    for (const [btn, action] of rows) {
+      if (!btn.isConnected) continue
+      if (action.kind === 'type') {
+        paintTypeRow(btn, byId.get(action.id)!, baseColor)
         continue
       }
       const swatch = ensureSwatch(btn)
-      if (kind.kind === 'none') {
-        // 无 Callout：普通引用呈现（引用底色变量族 + 紫条变量，CSS 侧同
-        // 正文行消费；竖条色经探针内联透传——菜单在 #app 外不继承该变量）
+      if (action.kind === 'none') {
         swatch.className = `${CALLOUT_MENU_SWATCH_CLASS} ${CALLOUT_MENU_SWATCH_CLASS}-quote`
-        if (quoteBar) {
-          swatch.style.setProperty('--vsidian-quote-bar-color', quoteBar)
-        }
+        swatch.style.setProperty('--vsidian-quote-bar-color', quoteBar)
       } else {
-        // 自定义输入：透明占位（保列对齐），无类型色底——菜单语义不伪装
         swatch.className = `${CALLOUT_MENU_SWATCH_CLASS} ${CALLOUT_MENU_SWATCH_CLASS}-placeholder`
       }
-      swatch.style.removeProperty('--callout-color')
-      swatch.style.removeProperty('--vsidian-callout-menu-radius')
-      const label = btn.querySelector<HTMLElement>('.vsidian-context-menu-label')
-      if (label) {
-        label.style.color = ''
-      }
     }
+  })
+}
+
+export interface CalloutAppearanceSample {
+  byId: ReadonlyMap<string, CalloutAppearance>
+  baseColor: string
+  quoteBar: string
+}
+
+/** 菜单和联想共享正文取样。初次同步回调，之后每次刷新同一帧只读取每种类型一次。 */
+export function mountCalloutAppearanceProbe(
+  options: CalloutMenuPreviewOptions,
+  onPaint: (sample: CalloutAppearanceSample) => void,
+): CalloutMenuPreviewHandle {
+  const probe = buildProbe(options.docScope ?? ROOT_DOC_SCOPE, options.types ?? effectiveCalloutTypes(EMPTY_CALLOUT_REGISTRY))
+  options.scopeRoot.appendChild(probe)
+  let disposed = false
+  let refreshQueued = false
+  const paint = (): void => {
+    if (disposed) return
+    mountCalloutIcons(probe)
+    const byId = new Map<string, CalloutAppearance>()
+    for (const child of probe.querySelectorAll<HTMLElement>(':scope > .callout')) {
+      byId.set(child.dataset.callout!, readTypePaint(child))
+    }
+    const style = getComputedStyle(probe)
+    onPaint({ byId, baseColor: style.color, quoteBar: style.getPropertyValue('--vsidian-quote-bar-color').trim() })
   }
   paint()
 
   let observer: MutationObserver | undefined
   if (typeof MutationObserver !== 'undefined') {
-    observer = new MutationObserver(() => {
+    observer = observeCalloutStyles(() => {
       if (refreshQueued || disposed) {
         return
       }
@@ -264,8 +239,6 @@ export function mountCalloutMenuPreview(
         paint()
       })
     })
-    observer.observe(document.head, { childList: true })
-    observer.observe(document.body, { attributes: true, attributeFilter: ['class'] })
   }
 
   return {

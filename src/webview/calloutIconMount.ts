@@ -22,6 +22,7 @@
 // 去重不刷屏。
 import { CALLOUT_ICON_LIBRARY, calloutIconLibraryKeyOf, parseCalloutIconValue } from '../shared/calloutIcon'
 import { calloutTypeOf } from '../shared/calloutSyntax'
+import { EDITOR_THEME_ATTR } from '../shared/editorThemes'
 import { sanitizeHtmlBlockMarkup } from './htmlSanitize'
 
 /** 注入态内部类（内部状态标记，非公开契约——公开面是 --callout-icon 变量） */
@@ -182,7 +183,7 @@ export function scheduleCalloutIconRefresh(): void {
 
 /**
  * 样式影响面观察器（幂等安装）：head 子元素增删（片段链 <link> 装配/
- * 摘除、文档样式产物 <style>）与 body class 翻转（明暗主题）→ 合帧刷新。
+ * 摘除、文档样式产物 <style>）与宿主、内置编辑器主题变化 → 合帧刷新。
  * 片段 <link> 的「装载完成」时机仍以 syncController 的装载回报调度为准
  * （观察器在插入时即触发，早于 sheet 生效——双触发经 rAF 合帧与幂等应用
  * 自然收敛）。
@@ -193,7 +194,15 @@ export function initCalloutIconStyleWatch(): void {
     return
   }
   styleWatchInstalled = true
-  const observer = new MutationObserver(() => scheduleCalloutIconRefresh())
+  observeCalloutStyles(scheduleCalloutIconRefresh)
+}
+
+/** 正文装载与打开中的取样器必须响应同一组样式变化。 */
+export function observeCalloutStyles(refresh: () => void): MutationObserver {
+  const observer = new MutationObserver(refresh)
   observer.observe(document.head, { childList: true })
-  observer.observe(document.body, { attributes: true, attributeFilter: ['class'] })
+  observer.observe(document.body, {
+    attributes: true, attributeFilter: ['class', 'data-vscode-theme-id', 'data-vscode-theme-kind', EDITOR_THEME_ATTR],
+  })
+  return observer
 }

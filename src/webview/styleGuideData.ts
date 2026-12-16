@@ -299,6 +299,13 @@ export const STYLE_GUIDE_CATEGORIES: readonly StyleContractCategory[] = [
     "title": "Git 变更提示",
     "titleKey": "styleRef.category.gitGutter",
     "order": 21
+  },
+  {
+    "id": "input-suggestions",
+    "domain": "chrome",
+    "title": "输入联想",
+    "titleKey": "styleRef.category.inputSuggestions",
+    "order": 22
   }
 ] as readonly StyleContractCategory[]
 
@@ -3976,7 +3983,7 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
     "category": "context-menu",
     "kind": "selector",
     "target": ".vsidian-context-menu（+ -group / -separator / -host / -item / -icon / -badge / -check / -label / -hint / -submenu / -cue / -danger / -swatch / -swatch-icon / -swatch-quote / -swatch-placeholder / -swatch-icon-custom）",
-    "purpose": "统一右键菜单浮层（#183 Live 正文全域接管）：挂 body 的 fixed 定位自绘菜单。三簇分组线（-separator）、级联子菜单（-submenu；:hover/:focus-within 显隐 + 父项点击兜底 vsidian-menu-open 类 + 右缘放不下装配期左翻 vsidian-menu-flip 类）、图标位（-icon 以 data-icon 驱动 mask；#441 起 40 枚接线 key 经 --vsidian-context-icon 定义明暗两套资产，备用 key 资产在场不接线）、文字徽标（-badge，H1–H6）、勾选态（-check，段落设置按行结构点亮）、置灰（disabled）、danger 红字、快捷键提示列（-hint 右对齐小字低不透明度，未绑定不占位）。菜单项为 button 键盘可达；颜色跟随 --vscode-menu-* 变量族（与大纲菜单同族视觉语言）。前身 blockMenu（#162 的 .vsidian-block-menu*）退役并入——该类名从未随任何发布版存在（v0.5.0 tag 零命中），无兼容义务，清单不留条目。#658（T07）Callout 类型页（「插入 → Callout → 类型」与 Live 标题右键「Callout 类型」两处共用）：相邻可见类型项之间各一条分隔线（itemSeparators 通道替代组边界线，首尾无孤线、分隔线 role=presentation 不进键盘焦点序列，仅该两处子菜单逐项分隔）；每行 -swatch 预览槽按当前文档/主题/CSS 片段下的有效色绘制——菜单打开时创建隐藏探针（#app 内、自带 .markdown-preview-view 与 .markdown-source-view.mod-cm6 双作用域祖先 + data-vsidian-doc-scope 文档样式身份、内放 13 规范类型 .callout 探针元素）读计算值内联注入：色底为与正文同款双通道表达式（标准色走渐变、RGB 三元组走 background-color，互斥语义一致）、图标 mask/底色为正文图标计算值（自定义 --callout-icon 经 calloutIconMount 同一 decideCalloutIcon 解析路径，注入态 -swatch-icon-custom 以 currentColor 随类型色）、标题字色仅在片段实际定制时落到文案；「无 Callout」行为普通引用呈现（-swatch-quote：引用底色变量族 + --vsidian-quote-bar-color 竖条透传），自定义输入动作行保持菜单语义（-swatch-placeholder 透明占位，不伪装固定类型）。菜单 DOM 不携带 .callout 或 data-callout（不冒充正文上下文——片段对 .callout 的布局规则无法接管菜单点击区域）；探针布局零占位（T01 §8 实测同款），打开菜单及主题/片段变化时观察器刷新（片段装载回报处显式重读），关闭即回收。任意内容位置或复杂 :has() 选择器不承诺完全复刻（规格 callout.md §7 口径）。",
+    "purpose": "统一右键菜单浮层（#183 Live 正文全域接管）：挂 body 的 fixed 定位自绘菜单。三簇分组线（-separator）、级联子菜单（-submenu；:hover/:focus-within 显隐 + 父项点击兜底 vsidian-menu-open 类 + 右缘放不下装配期左翻 vsidian-menu-flip 类）、图标位（-icon 以 data-icon 驱动 mask；#441 起 40 枚接线 key 经 --vsidian-context-icon 定义明暗两套资产，备用 key 资产在场不接线）、文字徽标（-badge，H1–H6）、勾选态（-check，段落设置按行结构点亮）、置灰（disabled）、danger 红字、快捷键提示列（-hint 右对齐小字低不透明度，未绑定不占位）。菜单项为 button 键盘可达；颜色跟随 --vscode-menu-* 变量族（与大纲菜单同族视觉语言）。前身 blockMenu（#162 的 .vsidian-block-menu*）退役并入——该类名从未随任何发布版存在（v0.5.0 tag 零命中），无兼容义务，清单不留条目。#658（T07）Callout 类型页（「插入 → Callout → 类型」与 Live 标题右键「Callout 类型」两处共用）：相邻可见类型项之间各一条分隔线（itemSeparators 通道替代组边界线，首尾无孤线、分隔线 role=presentation 不进键盘焦点序列，仅该两处子菜单逐项分隔）；每行 -swatch 预览槽按当前文档/主题/CSS 片段下的有效色绘制——菜单打开时创建隐藏探针（#app 内、自带 .markdown-preview-view 与 .markdown-source-view.mod-cm6 双作用域祖先 + data-vsidian-doc-scope 文档样式身份、为 13 个内置类型和当前生效的组件类型分别放置 .callout 探针元素）读计算值内联注入：色底为与正文同款双通道表达式（标准色走渐变、RGB 三元组走 background-color，互斥语义一致）、图标 mask/底色为正文图标计算值（自定义 --callout-icon 经 calloutIconMount 同一 decideCalloutIcon 解析路径，注入态 -swatch-icon-custom 以 currentColor 随类型色）、标题字色仅在片段实际定制时落到文案；「无 Callout」行为普通引用呈现（-swatch-quote：引用底色变量族 + --vsidian-quote-bar-color 竖条透传），自定义输入动作行保持菜单语义（-swatch-placeholder 透明占位，不伪装固定类型）。菜单 DOM 不携带 .callout 或 data-callout（不冒充正文上下文——片段对 .callout 的布局规则无法接管菜单点击区域）；探针布局零占位（T01 §8 实测同款），打开菜单及主题/片段变化时观察器刷新（片段装载回报处显式重读），关闭即回收。任意内容位置或复杂 :has() 选择器不承诺完全复刻（规格 callout.md §7 口径）。",
     "views": [
       "live",
       "reading"
@@ -5662,6 +5669,72 @@ export const STYLE_GUIDE_ENTRIES: readonly StyleContractEntry[] = [
       "单元 richPasteInteraction：三种选择；浏览器 richPaste：模态背景/焦点与记忆回显；真宿主 richPasteHost：设置持久化"
     ],
     "introduced": "#306（2026-10-02）"
+  },
+  {
+    "id": "suggestion-list",
+    "domain": "chrome",
+    "category": "input-suggestions",
+    "kind": "container",
+    "target": ".vsidian-suggestion",
+    "purpose": "输入联想标准列表，随光标所在的编辑器定位，内容过高时内部滚动。",
+    "views": [
+      "live"
+    ],
+    "states": "组件触发联想时挂载；确认、取消、失焦、切换模式或组件停用时移除。",
+    "dom": "document.body 下的浮层；纯列表为 listbox，组合控件时由内部 .vsidian-suggestion-list 承担 listbox。分组标题和无结果提示不是候选。",
+    "example": ".vsidian-suggestion { max-height: 220px; }",
+    "obsidian": {
+      "counterpart": "无（Vsidian 输入联想）",
+      "support": "none"
+    },
+    "verification": [
+      "浏览器 addonSuggestions；真宿主 T15 输入样例的 paint.suggestions.visible"
+    ],
+    "introduced": "#865（开发中）"
+  },
+  {
+    "id": "suggestion-item",
+    "domain": "chrome",
+    "category": "input-suggestions",
+    "kind": "selector",
+    "target": ".vsidian-suggestion-item",
+    "purpose": "标准候选行：主标题和可选图标、副标题、徽章及命中标记。",
+    "views": [
+      "live"
+    ],
+    "states": "aria-selected=true 表示键盘高亮；无高亮时 Enter 和 Tab 由编辑器处理。",
+    "dom": "列表中的 option，主标题 .vsidian-suggestion-label 内的 .vsidian-suggestion-highlight 标记命中片段。",
+    "example": ".vsidian-suggestion-item[aria-selected=true] { outline: 1px solid var(--vscode-focusBorder); }",
+    "obsidian": {
+      "counterpart": "无（Vsidian 输入联想）",
+      "support": "none"
+    },
+    "verification": [
+      "浏览器 addonSuggestions 验证高亮背景与文字命中；真宿主 paint.suggestions.activeLabel"
+    ],
+    "introduced": "#865（开发中）"
+  },
+  {
+    "id": "suggestion-controls",
+    "domain": "chrome",
+    "category": "input-suggestions",
+    "kind": "container",
+    "target": ".vsidian-suggestion-controls",
+    "purpose": "联想组合控件：独立搜索、筛选、预览、操作按钮和底部提示。",
+    "views": [
+      "live"
+    ],
+    "states": "按组件声明显示；当前筛选按钮 aria-pressed=true，无高亮时确认按钮禁用。",
+    "dom": "与 .vsidian-suggestion 同节点。控件按需使用 .vsidian-suggestion-search、.vsidian-suggestion-filters、.vsidian-suggestion-preview、.vsidian-suggestion-buttons 和 .vsidian-suggestion-hints。",
+    "example": ".vsidian-suggestion-controls .vsidian-suggestion-hints { font-size: 13px; }",
+    "obsidian": {
+      "counterpart": "无（Vsidian 联想控件）",
+      "support": "none"
+    },
+    "verification": [
+      "浏览器 addonSuggestionControls；宿主 paint.suggestions.searchFocused"
+    ],
+    "introduced": "#873（开发中）"
   },
   {
     "id": "wikilink-suggest-popup",
@@ -7514,7 +7587,7 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
     "removed": "Removed by #38 (2026-09-24, 288044d) and never present in any released build; the old mapping table row was stale data (corrected during the #133 verification against the v0.4.0 tag 75c3df7 source)."
   },
   "context-menu": {
-    "purpose": "The unified context-menu overlay (#183 takes over the whole live body): a self-drawn fixed-position menu attached to body. Three cluster separators (-separator), cascading submenus (-submenu; shown/hidden via :hover/:focus-within + the parent-item click fallback class vsidian-menu-open + the assembly-time left flip vsidian-menu-flip when the right edge would clip), the icon slot (-icon driven by data-icon through a mask; since #441 the 40 wired icon keys define light/dark assets via --vsidian-context-icon, spare keys keep assets on disk but stay unwired), text badges (-badge, H1-H6), checkmarks (-check, paragraph-style items lit per line structure), disabled greying, danger red text, and the shortcut hint column (-hint, right-aligned small text at lowered opacity, no placeholder when unbound). Menu items are keyboard-accessible buttons; colors follow the --vscode-menu-* variable family (same visual language family as the outline menu). The former blockMenu (#162, .vsidian-block-menu*) is retired and folded in — that class name never existed in any released build (zero hits in the v0.5.0 tag), so there is no compatibility obligation and the contract keeps no entry for it. #658 (T07) Callout type pages (the shared list behind \"Insert → Callout → Type\" and the live title-bar right-click \"Callout type\"): one separator between each pair of adjacent visible type items (the itemSeparators channel replaces group-boundary lines; no orphan lines at the ends, separators carry role=presentation and never enter the keyboard focus sequence; only these two submenus separate per item); each row carries a -swatch preview slot painted with the type’s effective colors under the current document/theme/CSS snippets — on menu open a hidden probe is created (inside #app, carrying both body-scope ancestors .markdown-preview-view and .markdown-source-view.mod-cm6 plus the data-vsidian-doc-scope document-style identity, containing .callout probe elements for the 13 canonical types) whose computed values are inlined: the background uses the same dual-channel expressions as the body (standard colors via the gradient, RGB triplets via background-color, mutual exclusion preserved), the icon mask/color are the body icon’s computed values (custom --callout-icon goes through the same decideCalloutIcon resolution path as calloutIconMount, the injected state -swatch-icon-custom follows the type color via currentColor), and the title color lands on the label only when a snippet actually customizes it; the \"No callout\" row renders as a plain quote (-swatch-quote: the quote-background variable family plus a passed-through --vsidian-quote-bar-color bar) and the custom-input action row keeps menu semantics (-swatch-placeholder, a transparent placeholder that never masquerades as a fixed type). The menu DOM carries no .callout or data-callout (no faked body context — snippet layout rules on .callout can never take over the menu’s click area); the probe occupies zero layout (same method proven by the T01 §8 probe), refreshes on theme/snippet changes while the menu is open (an explicit re-read at snippet load reports), and is reclaimed on close. Arbitrary content-position or complex :has() selectors are not promised to replicate exactly (the spec callout.md §7 stance).",
+    "purpose": "The unified context-menu overlay (#183 takes over the whole live body): a self-drawn fixed-position menu attached to body. Three cluster separators (-separator), cascading submenus (-submenu; shown/hidden via :hover/:focus-within + the parent-item click fallback class vsidian-menu-open + the assembly-time left flip vsidian-menu-flip when the right edge would clip), the icon slot (-icon driven by data-icon through a mask; since #441 the 40 wired icon keys define light/dark assets via --vsidian-context-icon, spare keys keep assets on disk but stay unwired), text badges (-badge, H1-H6), checkmarks (-check, paragraph-style items lit per line structure), disabled greying, danger red text, and the shortcut hint column (-hint, right-aligned small text at lowered opacity, no placeholder when unbound). Menu items are keyboard-accessible buttons; colors follow the --vscode-menu-* variable family (same visual language family as the outline menu). The former blockMenu (#162, .vsidian-block-menu*) is retired and folded in — that class name never existed in any released build (zero hits in the v0.5.0 tag), so there is no compatibility obligation and the contract keeps no entry for it. #658 (T07) Callout type pages (the shared list behind \"Insert → Callout → Type\" and the live title-bar right-click \"Callout type\"): one separator between each pair of adjacent visible type items (the itemSeparators channel replaces group-boundary lines; no orphan lines at the ends, separators carry role=presentation and never enter the keyboard focus sequence; only these two submenus separate per item); each row carries a -swatch preview slot painted with the type’s effective colors under the current document/theme/CSS snippets — on menu open a hidden probe is created (inside #app, carrying both body-scope ancestors .markdown-preview-view and .markdown-source-view.mod-cm6 plus the data-vsidian-doc-scope document-style identity, containing a .callout probe for each of the 13 built-in types and each active add-on type) whose computed values are inlined: the background uses the same dual-channel expressions as the body (standard colors via the gradient, RGB triplets via background-color, mutual exclusion preserved), the icon mask/color are the body icon’s computed values (custom --callout-icon goes through the same decideCalloutIcon resolution path as calloutIconMount, the injected state -swatch-icon-custom follows the type color via currentColor), and the title color lands on the label only when a snippet actually customizes it; the \"No callout\" row renders as a plain quote (-swatch-quote: the quote-background variable family plus a passed-through --vsidian-quote-bar-color bar) and the custom-input action row keeps menu semantics (-swatch-placeholder, a transparent placeholder that never masquerades as a fixed type). The menu DOM carries no .callout or data-callout (no faked body context — snippet layout rules on .callout can never take over the menu’s click area); the probe occupies zero layout (same method proven by the T01 §8 probe), refreshes on theme/snippet changes while the menu is open (an explicit re-read at snippet load reports), and is reclaimed on close. Arbitrary content-position or complex :has() selectors are not promised to replicate exactly (the spec callout.md §7 stance).",
     "states": "Right-clicking the live body (empty lines, plain text, table rows, inside fences and graphic blocks are all intercepted; the frontmatter header area and reading body keep the native menu). Write commands are greyed out in structure-sensitive areas (the safe-degradation matrix). In both modes, the left file tree uses the same overlay to show the actions allowed for each entry.",
     "dom": "A direct child of document.body (fixed to the viewport). Submenus stay nested inside their parent item host. They use absolute positioning by default and fixed positioning when the immediate parent menu needs to scroll, so they remain visible outside it.",
     "obsidian": {
@@ -8027,6 +8100,30 @@ export const STYLE_GUIDE_EN_OVERRIDES: Readonly<Record<string, StyleContractEntr
     "dom": "Direct child of .vsidian-paste-dialog-overlay; role=dialog and aria-modal=true.",
     "obsidian": {
       "counterpart": "None (Vsidian paste prompt)"
+    }
+  },
+  "suggestion-list": {
+    "purpose": "Standard input suggestion list, anchored to the active editor with internal scrolling.",
+    "states": "Mounted when triggered. Removed on acceptance, cancellation, focus loss, mode switch or add-on deactivation.",
+    "dom": "Popup under document.body. A plain list is a listbox; when controls are present, the inner .vsidian-suggestion-list is the listbox. Group labels and the empty state are not selectable.",
+    "obsidian": {
+      "counterpart": "None (Vsidian input suggestions)"
+    }
+  },
+  "suggestion-item": {
+    "purpose": "Standard option with a label, optional icon, subtitle, badge and highlighted matches.",
+    "states": "aria-selected=true marks the keyboard selection. Without a selection, Enter and Tab stay with the editor.",
+    "dom": "Option in the listbox. The .vsidian-suggestion-label contains .vsidian-suggestion-highlight spans around matches.",
+    "obsidian": {
+      "counterpart": "None (Vsidian input suggestions)"
+    }
+  },
+  "suggestion-controls": {
+    "purpose": "Suggestion controls: separate search, filters, preview, buttons and keyboard hints.",
+    "states": "Shown as requested by the add-on. The active filter has aria-pressed=true; accept buttons are disabled without a highlighted item.",
+    "dom": "On the .vsidian-suggestion root. Optional sections: .vsidian-suggestion-search, .vsidian-suggestion-filters, .vsidian-suggestion-preview, .vsidian-suggestion-buttons and .vsidian-suggestion-hints.",
+    "obsidian": {
+      "counterpart": "None (Vsidian suggestion controls)"
     }
   },
   "wikilink-suggest-popup": {

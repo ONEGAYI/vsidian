@@ -71,6 +71,9 @@ import { htmlToMarkdown } from './htmlToMarkdown'
 import { mathBlocksField } from './liveMath'
 import { planRichPaste, prepareRichPaste, richPasteDistributionMatches } from './richPastePlan'
 import type { AddonPasteRule } from '../shared/addonPasteRules'
+import { CalloutRegistry } from './calloutRegistry'
+import { calloutSuggestions } from './calloutSuggestions'
+import { calloutSourceId, effectiveCalloutTypes, type EffectiveCalloutType } from '../shared/addonCallouts'
 import type { ClipboardSnapshot } from './clipboardPaste'
 import { PASTE_PRESERVE_FORMATTING_KEY, PASTE_EMPHASIS_BOUNDARY_KEY, PASTE_ASK_BEFORE_KEY, PASTE_SPLIT_UNDO_KEY, APPEARANCE_EDITOR_THEME_KEY } from '../shared/settings'
 import { EDITOR_THEME_DEFAULT, type EditorThemeId } from '../shared/editorThemes'
@@ -370,12 +373,15 @@ import {
   outlineMenuPosition,
   outlineStructuralExpand,
 } from './outlineMenu'
-import { applySubmenuFlip, buildMenuDom, CONTEXT_MENU_CLASS_NAMES, focusMenuDom } from './contextMenuDom'
+import { applySubmenuFlip, buildMenuDom, CONTEXT_MENU_CLASS_NAMES, focusMenuDom, replaceSubmenuItems } from './contextMenuDom'
 import { mountCalloutMenuPreview, type CalloutMenuPreviewHandle } from './calloutMenuPreview'
-import { WIKILINK_SUGGEST_CLASS_NAMES, wikilinkFileResultFresh } from './wikilinkSuggest'
+import { WIKILINK_SUGGEST_CLASS_NAMES, wikilinkFileResultFresh, registerWikilinkSuggestions } from './wikilinkSuggest'
+import { AddonSuggestionRegistry } from './addonSuggestions'
+import { isLiveEditorTextInput, suggestionViewFor } from './suggestionSession'
 import {
   PLAIN_MENU_LINE,
   buildContextMenuModel,
+  calloutMenuAction,
   contextMenuBlockTargetAt,
   contextMenuHandlerForCommand,
   contextMenuKeybindingHints,
@@ -427,7 +433,7 @@ import { resolveStaleTaskToggle } from './taskToggle'
 import { SnippetLoader } from './snippetLoader'
 import {
   initCalloutIconStyleWatch,
-  mountCalloutIcons,
+  scheduleCalloutIconResolve,
   scheduleCalloutIconRefresh,
   setCalloutIconDiagnosticsSink,
 } from './calloutIconMount'
@@ -637,11 +643,6 @@ function isGraphicCommand(command: string): command is GraphicCommand {
   return graphicOpsCommands.some(id => id === command)
 }
 
-function isLiveEditorTextInput(view: EditorView, target: EventTarget | null): boolean {
-  return target === view.contentDOM || (target instanceof HTMLTextAreaElement &&
-    target.parentElement === view.dom && target.classList.contains(TABLE_CELL_INPUT_CLASS))
-}
-
 /** webview 持久化状态（retainContextWhenHidden 关闭时重载恢复） */
 interface PersistedState {
   seq?: number
@@ -724,6 +725,8 @@ export class WebviewSyncController {
   /** T06（#355）统一视图注册表（main.ts 构造注入；init 后注册主正文句柄，
    *  unmount 注销；缺省不注册） */
   private addonViews: import('./addonViews').AddonViewRegistry | undefined
+  readonly addonSuggestions = new AddonSuggestionRegistry((addonId, generation, entries) =>
+    this.bridge.postMessage({ kind: 'addon.suggestions.report', addonId, generation, entries }))
   /** #359 T10 组件命令注册表（main.ts 构造注入；快捷键本地分支与宿主回发
    *  共用；缺省不路由 addon 命令） */
   private addonCommands: import('./addonCommands').AddonCommandsRuntime | undefined
@@ -1045,6 +1048,9 @@ export class WebviewSyncController {
    *  捕获引用，转换中不拼接两个注册代次） */
   private addonPasteRules: readonly AddonPasteRule[] = []
   private addonPasteRulesVersion = -1
+  private readonly calloutRegistry = new CalloutRegistry()
+  private readonly disposeWikilinkSuggestions = registerWikilinkSuggestions(this.addonSuggestions)
+  private disposeCalloutSuggestions?: () => void
   private pastePreferenceReqId = 0
   /** #438 右键导出直发的 reqId 序列（与弹窗工具条导出各自的计数独立，
    *  宿主只按面板会话关联应答——两序列不要求全局唯一） */
@@ -1351,6 +1357,11 @@ export class WebviewSyncController {
       // → addonCommand.execute 回发与本入口共用 runAddonCommand
       else if (this.addonCommands?.hasCommand(id)) this.runAddonCommand(id)
       else this.bridge.postMessage({ kind: 'keybindings.execute', id })
+    }, id => {
+      if (id === 'suggestionsInvoke') return this.invokeSuggestions()
+      if (id === 'suggestionsNext') return this.addonSuggestions.cycle()
+      const directKey = this.addonCommands?.suggestionKey(id)
+      return directKey ? this.invokeSuggestions(directKey) : undefined
     })
     const saved = bridge.getState<PersistedState>()
     // seq / conflictRevision 初值：mount 时注入 Live 实例（实例是两者的
@@ -1543,6 +1554,7 @@ export class WebviewSyncController {
       // T06（#355）：embed 句柄登记/注销（内部 Live 实例创建/销毁点；
       // attachAddonViews 前装配时不注册——注册表随主正文句柄同一注入）
       addonViews: () => this.addonViews,
+      addonSuggestions: this.addonSuggestions,
       markdownPreview: (target) => {
         for (const candidate of this.addonMarkdownPreviews.values()) {
           try {
@@ -1794,6 +1806,11 @@ export class WebviewSyncController {
     // document 捕获先于 VS Code webview 预加载脚本的 window 冒泡转发。
     this.docKeydown = (e: KeyboardEvent) => {
       if (this.richPasteDialog?.isOpen()) return
+      if (suggestionViewFor(e.target)) {
+        // 搜索框等控件不触发正文操作。只有轮换键仍归平台。
+        this.keybindingRouter.handle(e, 'live', true, false, { only: 'suggestionsNext' })
+        return
+      }
       // YAML 草稿的输入和快捷键只归浮层，不走主文档或嵌入的快捷键路由。
       if (e.target instanceof Element && e.target.closest('.' + FM_POPOVER_CLASS_NAMES.popover)) return
       if (this.minimap?.handleKey(e)) {
@@ -1862,6 +1879,12 @@ export class WebviewSyncController {
       const withinEditor = !!target && (target === document ||
         !!this.bodyEl?.contains(target) || !!this.findPanel?.contains(target))
       const inEditor = liveFocused || readingFocused || withinEditor || embedFocused
+      // 已打开的面板先交给会话自身的 Esc 链；不能被组件直达键或用户改绑拦走。
+      if (e.key === 'Escape' && (liveFocused || embedFocused) &&
+        (this.embedFocusedLive() ?? this.live)?.hasActiveSuggestion()) {
+        this.keybindingRouter.cancel()
+        return
+      }
       // 指针悬停时焦点仍可能留在正文；键盘打开后焦点则进入 PDF 浮层。
       const pdfRoot = embedFocused ? null : hoverPdfShortcutRoot()
       const inPdfHover = pdfRoot !== null && (inEditor || pdfRoot.contains(target))
@@ -2098,6 +2121,7 @@ export class WebviewSyncController {
       initialConflictRevision: this.initialConflictRevision,
       // #376 T01：主正文实例启用双链联想会话（嵌入实例缺省不装配）
       enableWikilinkSuggest: true,
+      addonSuggestions: this.addonSuggestions,
       enableGitGutter: true,
       // #379 T04：双链联想轻提示（重复标题风险）转发根 toast 面
       notifyToast: (text, severity) => this.toast?.show(text, severity),
@@ -2373,6 +2397,9 @@ export class WebviewSyncController {
 
   dispose(): void {
     this.hibernateProbe = undefined
+    this.disposeWikilinkSuggestions()
+    this.disposeCalloutSuggestions?.()
+    this.calloutRegistry.dispose()
     this.toast?.dispose()
     this.richPasteDialog?.dispose()
     this.richPasteDialog = undefined
@@ -2583,6 +2610,8 @@ export class WebviewSyncController {
    *  init 注册——targetDocUri 就绪是注册前提） */
   attachAddonViews(registry: import('./addonViews').AddonViewRegistry): void {
     this.addonViews = registry
+    this.disposeCalloutSuggestions?.()
+    this.disposeCalloutSuggestions = calloutSuggestions(this.addonSuggestions, this.calloutRegistry, registry)
     if (this.live && this.docUri) {
       this.registerMainAddonView()
     }
@@ -2785,11 +2814,9 @@ export class WebviewSyncController {
 
   /** 主正文句柄注册（init/attach 时 docUri 与 live 实例均在场的时点） */
   private registerMainAddonView(): void {
-    if (!this.addonViews || !this.live) {
-      return
-    }
     const live = this.live
-    this.addonViews.registerLive({
+    if (!live) return
+    this.addonViews?.registerLive({
       viewType: 'main',
       instanceId: 'main',
       targetDocUri: this.docUri,
@@ -2993,6 +3020,9 @@ export class WebviewSyncController {
         }
         break
       }
+      case 'addon.suggestions.state':
+        this.addonSuggestions.applyPreferences(message.preferences)
+        break
       case 'keybindings.snapshot':
       case 'keybindings.changed': {
         const overrides = message.overrides
@@ -3006,6 +3036,12 @@ export class WebviewSyncController {
         setCalloutFoldBindingHints(() => getEffectiveBindings(overrides, 'calloutToggleFold'))
         break
       }
+      case 'addonCallouts.snapshot':
+        if (message.snapshot.version > this.calloutRegistry.snapshot.version) {
+          this.calloutRegistry.apply(message.snapshot)
+          this.refreshCalloutMenu()
+        }
+        break
       case 'addonPasteRules.snapshot': {
         // #541 T01 附加组件粘贴规则有效快照：缓存当前有效集（版本守卫——
         // 旧版本迟到快照不回退已撤回的规则代次）；粘贴使用开始时捕获，
@@ -3798,6 +3834,8 @@ export class WebviewSyncController {
           // 本地分支直达），与本地分支共用同一执行体
           case 'footnoteDelete': this.runFootnoteDelete(); break
           case 'footnoteInsert': this.runFootnoteInsert(); break
+          case 'suggestionsInvoke': this.invokeSuggestions(); break
+          case 'suggestionsNext': this.addonSuggestions.cycle(); break
           case 'calloutInsert': this.runCalloutInsertCommand(); break
           case 'calloutChangeType': this.runCalloutChangeTypeCommand(); break
           // VSCode 编辑器操作族（命令面板入口；快捷键走 router 本地分支直达，
@@ -4962,7 +5000,7 @@ export class WebviewSyncController {
     // #238 切换模式 = 离开 Live 编辑域，选词会话结束（选项条淡出）
     this.endOccurrenceSession()
     // #376 T01：候选浮层不跨模式存活（Reading 只读不接管）
-    this.live?.closeWikilinkSuggest()
+    this.live?.closeSuggestions()
     const next: ViewMode =
       target === 'toggle' ? (this.viewMode === 'live' ? 'reading' : 'live') : target
     if (next === this.viewMode) {
@@ -5120,7 +5158,8 @@ export class WebviewSyncController {
   }
 
   private mountReadingVisuals(el: HTMLElement): void {
-    mountCalloutIcons(el)
+    // 与引用阅读相同：虚拟块此时尚未入位，插入后再读实际的 CSS 图标。
+    for (const icon of el.querySelectorAll('.callout-icon')) scheduleCalloutIconResolve(icon)
     if (this.images) prepareHtmlResources(el, { images: this.images })
     mountReadingGraphics(el, this.view ? liveRendererFrame(this.view) : undefined)
   }
@@ -8768,17 +8807,52 @@ export class WebviewSyncController {
     }
     this.closeContextMenu()
     this.closeOutlineMenu()
-    const hints = contextMenuKeybindingHints(this.keybindingOverrides)
-    const copyTableRegion = !snapshot.renderedSelectionAtOpen && hasCopyableTableRegion(view.state)
-    const clipboard = snapshot.graphic?.svgExport ? diagramCopyCapabilities() : undefined
-    const menu = buildMenuDom(buildContextMenuModel(snapshot, hints, copyTableRegion, clipboard), {
-      onCommand: (command) => this.runContextMenuCommand(command),
-    })
+    const types = effectiveCalloutTypes(this.calloutRegistry.snapshot)
+    const menu = this.buildLiveMenu(view, snapshot, types)
     this.contextMenuView = view
     this.contextMenuTarget = snapshot.blockTarget
     this.contextMenuSnapshot = snapshot
     this.contextMenuDoc = view.state.doc
     document.body.appendChild(menu)
+    this.mountCalloutPreview(menu, view, types)
+    this.showViewportContextMenu(menu, clientX, clientY)
+  }
+
+  private buildLiveMenu(view: EditorView, snapshot: LiveContextMenuSnapshot, types: readonly EffectiveCalloutType[]): HTMLElement {
+    const hints = contextMenuKeybindingHints(this.keybindingOverrides)
+    const copyTableRegion = !snapshot.renderedSelectionAtOpen && hasCopyableTableRegion(view.state)
+    const clipboard = snapshot.graphic?.svgExport ? diagramCopyCapabilities() : undefined
+    const choice = calloutSourceId(this.calloutRegistry.snapshot, snapshot.callout?.currentType)
+    return buildMenuDom(buildContextMenuModel(snapshot, hints, copyTableRegion, clipboard, types, !!choice), {
+      onCommand: command => this.runContextMenuCommand(command),
+    })
+  }
+
+  private refreshCalloutMenu(): void {
+    const menu = this.contextMenuEl
+    const view = this.contextMenuView
+    const snapshot = this.contextMenuSnapshot
+    if (!menu || !view || !snapshot || !this.calloutMenuPreview) return
+    if (this.contextMenuDoc !== view.state.doc) {
+      this.closeContextMenu()
+      return
+    }
+    const types = effectiveCalloutTypes(this.calloutRegistry.snapshot)
+    const next = this.buildLiveMenu(view, snapshot, types)
+    // 在提示块正文（非标题）命中时，来源冲突会增删整个顶级类型菜单。
+    const selector = '[data-vsidian-command="calloutChangeType"]'
+    if (!!menu.querySelector(selector) !== !!next.querySelector(selector)) {
+      if (menu.contains(document.activeElement)) focusMenuDom(menu)
+      menu.replaceChildren(...next.children)
+    } else {
+      replaceSubmenuItems(menu, next, 'calloutInsert')
+      replaceSubmenuItems(menu, next, 'calloutChangeType')
+    }
+    this.mountCalloutPreview(menu, view, types)
+    applySubmenuFlip(menu, window.innerWidth || 1200, undefined, window.innerHeight || 800)
+  }
+
+  private mountCalloutPreview(menu: HTMLElement, view: EditorView, types: readonly EffectiveCalloutType[]): void {
     // #658（T07）Callout 类型页取色预览：菜单含类型页时挂隐藏探针绘制
     // 预览（在 applySubmenuFlip 量宽**之前**——预览槽加宽三级面，翻转与
     // 低高度封顶按含预览的实际宽度判定）；不含类型页返回 null 零影响。
@@ -8787,10 +8861,10 @@ export class WebviewSyncController {
     // 预览），主文打开缺省根文档 'doc'（预览选项缺省同值）
     this.calloutMenuPreview?.dispose()
     this.calloutMenuPreview = mountCalloutMenuPreview(menu, {
+      types,
       scopeRoot: this.rootEl ?? document.body,
       docScope: liveHtmlDocScopeOf(view.state) ?? 'doc',
     }) ?? undefined
-    this.showViewportContextMenu(menu, clientX, clientY)
   }
 
   private openWorkspaceFileMenu(entry: WorkspaceFileEntry, anchor: HTMLButtonElement, clientX: number, clientY: number): void {
@@ -8996,10 +9070,15 @@ export class WebviewSyncController {
     // #656（T05）Callout 类型叶项（三级菜单与标题右键子菜单同一执行通道）：
     // 目标 = 菜单打开时捕获的命中位置（右键以命中位置定目标，不先破坏选
     // 区；普通正文负载同样在场——类型项转包裹路径、"无 Callout"零操作）
+    if (command === 'calloutChooseSource') {
+      const id = calloutSourceId(this.calloutRegistry.snapshot, menuSnapshot?.callout?.currentType)
+      if (id) this.bridge.postMessage({ kind: 'addonCallouts.locate', id })
+      return
+    }
     if (command.startsWith('calloutType:')) {
       const hit = menuSnapshot?.callout
       if (hit !== undefined) {
-        this.runCalloutTypeMenuCommand(command.slice('calloutType:'.length), view, embed, hit.pos)
+        this.runCalloutTypeMenuCommand(command, view, embed, hit.pos)
       }
       return
     }
@@ -11373,6 +11452,10 @@ export class WebviewSyncController {
     }
   }
 
+  private invokeSuggestions(directKey?: string): boolean {
+    return (this.embedFocusedLive() ?? this.live)?.invokeSuggestions(directKey) ?? false
+  }
+
   private runFootnoteInsert(target = this.actionTarget(), hit?: number): void {
     if (!target || !this.targetEditable(target.view, target.embed)) return
     const { view } = target
@@ -11404,7 +11487,7 @@ export class WebviewSyncController {
   /** 单次转换执行（三入口汇合点）：pos 定目标（最内层 callout 命中 →
    *  改类型/移除；普通正文 → 包裹，选区取 view 当前主选区——右键保选区
    *  语义下菜单与键位同数据面）。门控 targetEditable；规划 null 静默。 */
-  private applyCalloutTypeAt(view: EditorView, embed: LiveEditorInstance | null, pos: number, target: 'none' | string): void {
+  private applyCalloutTypeAt(view: EditorView, embed: LiveEditorInstance | null, pos: number, target: string | null): void {
     if (!this.targetEditable(view, embed)) {
       return
     }
@@ -11418,8 +11501,8 @@ export class WebviewSyncController {
     // §6.1 的目标确定方式）
     const sel = view.state.selection.main
     const plan = hit
-      ? (target === 'none' ? planCalloutRemove(text, hit) : planCalloutRetype(hit, target))
-      : (target === 'none' ? null : planCalloutWrap(text,
+      ? (target === null ? planCalloutRemove(text, hit) : planCalloutRetype(hit, target))
+      : (target === null ? null : planCalloutWrap(text,
         sel.empty ? clamped : sel.from, sel.empty ? clamped : sel.to, target))
     if (!plan) {
       return // 同类型幂等/普通正文执行无 Callout：零编辑零撤销项
@@ -11433,12 +11516,14 @@ export class WebviewSyncController {
   /** 菜单命令执行体（runContextMenuCommand 分支入口）：目标 = 菜单打开时
    *  捕获的 CalloutMenuHit.pos（右键以命中位置定目标，不先破坏选区——
    *  重验后以命中位置与当前主选区执行）；'custom' 发起宿主输入框架 */
-  private runCalloutTypeMenuCommand(target: 'none' | 'custom' | string, view: EditorView, embed: LiveEditorInstance | null, hitPos: number): void {
-    if (target === 'custom') {
+  private runCalloutTypeMenuCommand(command: string, view: EditorView, embed: LiveEditorInstance | null, hitPos: number): void {
+    const action = calloutMenuAction(command, effectiveCalloutTypes(this.calloutRegistry.snapshot))
+    if (!action) return
+    if (action.kind === 'custom') {
       this.requestCalloutTypeInput(view, embed, hitPos)
       return
     }
-    this.applyCalloutTypeAt(view, embed, hitPos, target)
+    this.applyCalloutTypeAt(view, embed, hitPos, action.kind === 'none' ? null : action.id)
   }
 
   /** 键位/命令面板「插入／转换 callout」：目标 = 焦点实例主光标。已有
@@ -11808,6 +11893,17 @@ export class WebviewSyncController {
   private collectPaint(): PaintProbe {
     const view = this.view
     const imageScope = this.viewMode === 'reading' ? this.readingContainer : view?.contentDOM
+    // 嵌入位于正文内，悬停浮窗是正文容器的兄弟；两边都只记录实际绘制的图标。
+    const calloutAppearance = [
+      ...imageScope?.querySelectorAll<HTMLElement>('.callout-icon') ?? [],
+      ...document.querySelectorAll<HTMLElement>('.vsidian-hover-popup .callout-icon'),
+    ]
+      .filter(icon => hitPaintedElement(icon, icon.closest<HTMLElement>('.callout-title') ?? icon))
+      .map(icon => ({
+        id: icon.closest<HTMLElement>('[data-callout]')?.dataset.callout ?? '',
+        color: getComputedStyle(icon).color,
+        svgWidth: icon.querySelector('svg')?.getBoundingClientRect().width ?? 0,
+      }))
     const refs = Array.from(imageScope?.querySelectorAll<HTMLElement>('.vsidian-footnote-ref') ?? [])
       .filter(el => hitPaintedElement(el))
     const footnotes = refs.length ? {
@@ -12727,6 +12823,21 @@ export class WebviewSyncController {
           })(),
         }
       : undefined
+    const suggestionList = document.querySelector<HTMLElement>('body > .vsidian-suggestion')
+    const preview = document.querySelector<HTMLElement>('.cm-content .vsidian-suggestion-inline-preview')
+    const suggestionSearch = suggestionList?.querySelector<HTMLElement>('.vsidian-suggestion-search')
+    const custom = suggestionList?.querySelector<HTMLElement>('[data-suggestion-slot]')
+    const gridItems = suggestionList?.querySelectorAll<HTMLElement>('.vsidian-suggestion-grid [role=option]')
+    const suggestions = suggestionList ? {
+      visible: hitPaintedElement(suggestionList),
+      ...(custom && hitPaintedElement(custom) ? { customSlot: custom.dataset.suggestionSlot } : {}),
+      ...(suggestionSearch ? { searchFocused: document.activeElement === suggestionSearch && hitPaintedElement(suggestionSearch) } : {}),
+      ...(preview && hitPaintedElement(preview) ? { preview: preview.textContent ?? '' } : {}),
+      ...(gridItems?.length ? { gridColumns: [...gridItems].filter(item =>
+        item.offsetTop === gridItems[0].offsetTop && hitPaintedElement(item)).length } : {}),
+      activeLabel: suggestionList.querySelector('[aria-selected=true] .vsidian-suggestion-label')?.textContent ?? null,
+      itemCount: suggestionList.querySelectorAll('[role=option]').length,
+    } : undefined
     // #376 T01 双链联想候选绘制：document 级浮层（不在 #app 内），可见性
     // 口径与右键菜单同源（elementFromPoint 命中）；行/高亮/状态取实时 DOM
     const suggestEl = document.querySelector<HTMLElement>(`.${WIKILINK_SUGGEST_CLASS_NAMES.popup}`)
@@ -13072,6 +13183,7 @@ export class WebviewSyncController {
       heading: headingPaint,
       ...(contextMenu ? { contextMenu } : {}),
       ...(wikilinkSuggest ? { wikilinkSuggest } : {}),
+      ...(suggestions ? { suggestions } : {}),
       // #414 T03 标题折叠 UI 绘制观测（折叠区间数/省略号/箭头/悬停武装）
       gitGutter,
       headingFold: collectHeadingFoldPaint(view),
@@ -13083,6 +13195,7 @@ export class WebviewSyncController {
       // #655（T04）callout 折叠绘制观测（Live 侧箭头/收起区间）与阅读侧
       //  收起呈现（仅 reading 模式采集）
       calloutFold: collectCalloutFoldPaint(view),
+      ...(calloutAppearance.length ? { calloutAppearance } : {}),
       ...(this.viewMode === 'reading' && this.readingView
         ? { readingCalloutFold: this.readingView.collectCalloutFoldPaint() }
         : {}),

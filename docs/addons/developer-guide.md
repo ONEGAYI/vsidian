@@ -2,6 +2,8 @@
 
 状态：**公开 API 开发指南（当前稳定 API 1.10.0，随 Vsidian 1.21.0 发行；兼容承诺自 1.1.0 起生效）**。SDK 包与独立示例仓库尚未发布（见[示例仓库准备](example-repo-plan.md)）。接口签名与逐条语义以自动生成的[公开 API 参考](api-reference.md)为准，调用者可见的版本变更见 [CHANGELOG-API.md](../../CHANGELOG-API.md)，规则依据见 [ADR-0012](../adr/0012-vsidian-addons-distribution-api-governance.md) 与[规格](../specs/vsidian-addons.md)。
 
+**开发版迁移**：[CM6、标题折叠、视图身份、语法查询与宿主设置](guide/experimental-and-contracts.md#五个编辑器页接口迁移)已增加 SDK 顶层入口。兼容已发行版本时保留旧实验声明。
+
 ## 1. 附加组件模型速览
 
 - **分发形态**：一个附加组件即一个独立的 VS Code 扩展（自有 VSIX），安装、卸载与扩展启停由 VS Code 管理；Vsidian 仅管理组件在体内的注册贡献与功能开关。
@@ -15,7 +17,7 @@
 | --- | --- |
 | 从零搭建组件、`vsidianAddon` 清单、构建桥、样例与调试 | [入门、构建与调试](guide/getting-started.md) |
 | 设置定义与分组、自绘设置页、设置跳转、组合控件、`sdk.locale`、数据目录 `ctx.storage`、CSP 边界 | [设置、界面与语言](guide/settings-and-ui.md) |
-| 编辑坐标与选区、撤回边界、`openDocument`、输入行为链、命令/菜单/面板与保留 `Tab` | [编辑、输入行为与命令界面](guide/editing-behaviors-and-commands.md) |
+| 编辑坐标与选区、撤回边界、`openDocument`、输入联想、输入行为链、命令/菜单/面板与保留 `Tab` | [编辑、输入行为与命令界面](guide/editing-behaviors-and-commands.md) |
 | 代码块渲染接管、围栏来源读取、`revealLine`、复制导出、别名热更新、依赖监听、统一主题 | [渲染提供者与主题](guide/renderers-and-themes.md) |
 | 运行资源预下载与离线 ZIP、系统工具路径、`registerDynamic`（API 1.10.0）、受控执行与 `engineKey` | [运行资源、系统工具与受控执行](guide/tools-and-resources.md) |
 | 通用 Markdown / PDF 导出转换与 `preflight`、声明式粘贴规则与公式槽、只读引用浮窗/嵌入/全文预览 | [导出转换、粘贴规则与引用视图](guide/exports-paste-and-refs.md) |
@@ -36,6 +38,7 @@
 | 设置 | 定义、分组、读写、作用域、自定义页 | `ctx.settings.*` | 宿主 | [设置与界面](guide/settings-and-ui.md#设置定义与分组) |
 | 输入行为 | 可组合输入处理与多语言名称 | `sdk.behaviors.register` | 编辑器页 | [编辑与行为](guide/editing-behaviors-and-commands.md#输入行为链) |
 | 输入行为（禁用态） | 行为禁用态只读可见与灰态同步 | `sdk.behaviorState` | 编辑器页 / 设置页 | [编辑与行为](guide/editing-behaviors-and-commands.md#行为禁用态只读可见) |
+| Callout 类型 | 声明标识、默认颜色与图标（开发中） | `ctx.callouts?.register` | 宿主 `enable` | [登记 Callout 类型](guide/renderers-and-themes.md#登记-callout-类型) |
 | 渲染提供者 | 代码块接管、复制与单图导出 | `sdk.renderers.register` | 编辑器页 | [渲染与主题](guide/renderers-and-themes.md#代码块渲染与单图导出) |
 | 渲染提供者（来源） | 按围栏实际来源读文件与错误定位（API 1.9.0 / 1.10.0） | `sdk.renderers.references`、`revealLine` | 编辑器页 | [渲染与主题](guide/renderers-and-themes.md#从围栏所在的笔记读取文件) |
 | 渲染提供者（别名） | 忽略大小写与热更新别名（API 1.9.0 起） | `aliases`、`caseInsensitive`、`updateAliases` | 编辑器页 | [渲染与主题](guide/renderers-and-themes.md#热更新围栏别名) |
@@ -77,8 +80,33 @@
 | --- | --- |
 | 接口签名 | 各事实源模块（`src/shared/addon*.ts`、`src/host/addons/`），不手写第二份 |
 | 语义清单与发行台账 | `src/shared/addonApiCatalog.ts` |
+| 实验入口跟踪 | `npm run check:addonlifecycle`（只读盘点，报告 `out/test/addon-api-lifecycle-report.json`） |
 | 版本参考（生成产物） | `npm run gen:addonapi` 生成；`npm run check:addonapi` 校验新鲜度 |
 | 编译期消费与行为夹具 | `test/addonApi/publicApiConsumer.ts`、`test/fixtures/addon-v02/` |
 | 公开 API 门禁 | [contract-gates.md](../specs/contract-gates.md) |
 
 签名或语义变化必须同步语义清单、重生成参考、更新消费样例与断言，并按 [API 门禁](../specs/contract-gates.md) 显式重锚；调用者可见变更写入 [CHANGELOG-API.md](../../CHANGELOG-API.md) 的 `Unreleased` 段，不改写已发行记录。
+
+
+### 怎样登记和核对实验入口
+
+先看[实验入口跟踪表](api-reference.md#实验入口跟踪)。宿主已提供、已随本体发行、已转为稳定 API 是三个不同事实。例如 `cm6` 首次随 Vsidian 1.0.0 提供；当时的稳定 API 仍是候选。
+
+- 新入口在 `ADDON_API_ENTRIES` 登记实验条目，在 `ADDON_API_EXPERIMENTS` 以相同入口键关联其 `apiId`，填写当前实验版本、`firstShipment: { kind: 'pending' }` 和 `decisions: []`。宿主兼容表、页面 SDK 类型和实际装配须同时提供该键。实验升版不改首发，不回写历史兼容清单。
+- 页面装配须能从源码核对，例如 `cm6: env.cm6`、同一作用域的 `const` 功能对象、按页面和组件声明条件提供带方法的对象。未声明的注入、空对象、`void 0` 或无法识别的表达式都不能作为装配证据。登记未来退役或转正计划后，目标本体版本之前仍要完整提供入口。
+- 实际发行后按[首发证据口径](../specs/addon-api-lifecycle.md#首次盘点与复验)核对正式 Release 和对应 VSIX，再以 `{ kind: 'published', version: '本体版本' }` 关联证据。存量缺证时以 `{ kind: 'unknown', reason: '具体缺失项' }` 标明待人工盘点，不填猜测日期。
+- 运行盘点命令需要本地有对应发行标签和 Git 对象；它不打包、不上传、不改记录。检查失败也可查看报告中的 `failures` 以及逐项的 `firstShipment` 和 `nextAction`。
+
+### 复核日到了怎么办
+
+例如首发日为 10 月 14 日，10 月 27 日还有一天，10 月 28 日起即使只发补丁也须先复核。单纯到期不影响日常 PR。
+
+由维护者在该入口的 `decisions` 末尾追加决定，填写实际决定日期 `decidedAt` 和理由 `reason`。决定继续实验用 `kind: 'extend'`，同时填写明确的下次复核日 `reviewAt`，须晚于决定日和原复核日。日期按 UTC 的 `YYYY-MM-DD` 填写，决定按日期递增；未来的决定不能放行今天的发布。转正、退役见[决定和实际交付](../specs/addon-api-lifecycle.md#52-三种决定)。更新后重新生成参考，不回改历史。
+
+### 发布检查失败怎么排查
+
+先运行 `npm run check:addonlifecycle`，打开 `out/test/addon-api-lifecycle-report.json`。它与本地预检、正式发布和标签 CI 共用判定，无须重新打包。核对 `now` 与 `candidateVersion` 后按顺序检查：
+
+1. **登记错误**：`registrationOk: false` 时先看 `failures`。按入口名检查宿主版本表、SDK 声明与装配、清单和发行证据。缺标签或锚点时先补齐 Git 历史，不要重写已有记录。
+2. **契约未通过**：`compatibilityOk: false` 时查 `checks` 与 `failures`。参考漂移用 `npm run gen:addonapi` 更新；稳定 API 移除过早时，核对[该对象的首次弃用、替代方案和实际发行跨度](../specs/addon-api-lifecycle.md#7-稳定-api-移除按具体弃用声明计时)。
+3. **实验待办**：前两项通过但 `releaseAllowed: false` 时，查看 `items` 中 `blocked` 项的 `reason` 和 `nextAction`。如果缺[首发回执](../specs/addon-api-lifecycle.md#51-到期判定)，按 `firstShipmentTarget` 核实正式 Release 和 VSIX，追加证据并更新 `firstShipment`；若尚未发布，回到该候选重试。复核到期须维护者决定；转正或退役时核对[候选和正式回执](../specs/addon-api-lifecycle.md#54-交付判定与回执登记g03-864)。

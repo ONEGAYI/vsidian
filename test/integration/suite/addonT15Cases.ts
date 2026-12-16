@@ -190,6 +190,48 @@ export const addonT15InputCases: Array<[string, () => Promise<void>]> = [
     // 景（'^' 键入+尾部追加修饰）的两笔行为存在未定根因的差异——票面
     // 未决事项记录，平台粒度语义另由 T07 用例与单元测试承载）
     console.log('[#364] 输入样例行为链真实输入通过（atomic 修饰生效、非原子并组撤回、符号门控边界）')
+    // #865 同一输入样例经稳定页面 SDK 注册 Emoji；实际绘制、目标、一步撤销由宿主验证。
+    const file = 't15-input.md'
+    const uri = wsUri(file).toString()
+    await typeAt(file, text.replace(/\r\n/g, '\n').length, ':sm')
+    const typed = await waitForText(file, '表情查询落盘', t => t.endsWith(':sm'))
+    const painted = async () => {
+      const state = await vscode.commands.executeCommand<{ paint?: { suggestions?: {
+        visible: boolean; activeLabel: string | null; itemCount: number
+      } } }>('onegayi.vsidian._test.requestViewState', uri, 0)
+      return state?.paint
+    }
+    const expectEmoji = async () => {
+      const list = (await painted())?.suggestions
+      return list?.visible && list.activeLabel === 'smile' && list.itemCount === 2 ? true : undefined
+    }
+    await poll('表情列表绘制与首项高亮', expectEmoji)
+    // #872：设置热切换只关闭对应用途，不写正文；恢复后主动唤起同一字段。
+    const applyPreferences = (disabled: string[]) => vscode.commands.executeCommand(
+      'onegayi.vsidian._test.postToPanel', uri,
+      { kind: 'addon.suggestions.state', preferences: { disabled, order: [], sources: [] } })
+    await applyPreferences(['emoji'])
+    await poll('用途关闭后撤下已绘制面板', async () => {
+      const paint = await painted()
+      return paint && !paint.suggestions ? true : undefined
+    })
+    await applyPreferences([])
+    await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, { kind: 'ui.command', op: 'suggestionsInvoke' })
+    await poll('恢复用途后重新绘制原字段候选', expectEmoji)
+    await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, { kind: 'table.test.key', key: 'enter' })
+    await waitForText(file, '表情确认替换完整字段', t => t === typed.slice(0, -3) + '😄')
+    await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, { kind: 'table.test.history', op: 'undo' })
+    await waitForText(file, '一次撤销恢复查询', t => t === typed)
+    // #873：自动触发后焦点进入真实可见的搜索框，面板不向正文回写查询。
+    await typeAt(file, typed.replace(/\r\n/g, '\n').length, ' @')
+    await poll('符号列表与独立搜索框绘制且聚焦', async () => {
+      const state = await vscode.commands.executeCommand<{ paint?: { suggestions?: {
+        visible: boolean; searchFocused?: boolean; itemCount: number
+      } } }>('onegayi.vsidian._test.requestViewState', uri, 0)
+      const list = state?.paint?.suggestions
+      return list?.visible && list.searchFocused && list.itemCount === 26 ? true : undefined
+    })
+    await waitForText(file, '只写触发文本', t => t === typed + ' @')
   }],
 
   ['附加组件 T15：输入样例默认顺序组合、设置默认值与逐项关闭（#364）', async () => {

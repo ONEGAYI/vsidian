@@ -7,6 +7,7 @@
 ## 1. 统一右键菜单与自绘悬停提示（Tooltip）
 
 - **统一右键菜单**：Live 正文全域接管右键（段落、选区、表格、代码块、图形块、链接、Callout 均弹出统一自绘菜单），由注册表 + 运行期覆写层（供附加组件注入）驱动，支持分组分隔线簇、场景谓词与最多两级子菜单（仅 Callout 类型选择页例外扩至三级并支持逐项分隔线与实时取色预览）；大纲面板菜单同内核；阅读正文与成型 frontmatter 头区不接管右键。
+- **组件类型（#866）**：两处菜单按打开时的生效集合生成，类型名称或图标变化时原位更新。手写别名只勾选规范行，不改正文。若焦点所在的类型被撤回，键盘焦点回到当前路径的父项。保留 `calloutType:none` 和 `calloutType:custom` 两个动作；组件登记的同名类型分别使用 `calloutType:type:none` 和 `calloutType:type:custom`，写入的仍是 `none`、`custom`。
 - **自绘悬停提示**：编辑器与设置页 webview 内所有控件悬停提示**唯一载体为 `data-tooltip`**（禁止原生 `title` 属性，已由 `test/unit/architectureGuard.test.ts` 静态守卫）；通过 `--vscode-editorHoverWidget-*` 主题变量明暗自适应，支持键位徽章与键盘聚焦 `Esc` 收起。
 
 ---

@@ -74,12 +74,12 @@ jobs:
           name: style-contract-report-release
           path: out/test/style-contract-report.json
           if-no-files-found: warn
-      - name: 发布前复验：附加组件 API 基线与 git 锚定内容一致
-        run: npm run check:addonapi:baseline
-      - name: 发布前复验：附加组件公开 API 参考新鲜度检查
-        run: npm run check:addonapi
-      - name: 发布前复验：附加组件 API 契约兼容检查
-        run: npm run check:addoncompat
+      # API 基线、参考新鲜度和兼容检查由 release.mjs 统一在打包前执行。
+      # 在此单独运行会提前退出，使失败候选缺失生命周期报告。
+      - name: 打包、检查并创建 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: npm run release
       - name: 保存 API 契约复验报告
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -87,10 +87,13 @@ jobs:
           name: addon-api-compat-report-release
           path: out/test/addon-api-compat-report.json
           if-no-files-found: warn
-      - name: 打包、检查并创建 Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: npm run release
+      - name: 保留附加组件 API 复核与移除期限报告
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: addon-api-lifecycle-release-a${{ github.run_attempt }}
+          path: out/test/addon-api-lifecycle-report.json
+          if-no-files-found: error
 
   marketplace:
     name: marketplace

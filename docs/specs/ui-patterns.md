@@ -117,6 +117,10 @@ div.vsidian-settings-group            ← 卡片：10px 圆角、1px 描边、�
 
 ### 2.3 设置行与控件
 
+- 「显示」末尾的「Callout 类型来源」（#871）只在有重名来源时出现，组头用 `callout` 16px 线形提示框。每种类型一行，左侧是实际来源图标、标识和可选中文名，右侧为 26px 高、2px 圆角的单一下拉按钮。窄屏按钮换行铺满。展开面复用页内菜单的 8px 圆角、阴影与层级，按设置主区剩余空间向上或向下展开，长列表内滚，不撑高设置行。每项显示组件名、中文名和 16px 图标，勾选当前值；方向键与 Home/End 只浏览，Enter/空格确认，Esc 还焦，Tab 或外点关闭。
+
+- 「输入联想管理」（#872）紧随「输入行为管理」，使用 bare 分页、单组卡片和 `suggestions` 列表字形。每个用途一行，行首 24px 拖动手柄可用上下方向键排序，拖入时焦点色线标记落位。右侧来源仅在有替代实现时显示原生下拉，窄屏移到名称下方；36×20 开关独立控制整个用途。仅设置页内部排版，沿用现有控件与主题变量。明暗绘制与交互断言见 `test/browser/settingsPage.mjs`。
+
 - 设置行 `vsidian-settings-item`：`padding 18px 0`、行间分隔线、末行无线；label 两侧布局（文字 copy 左、控件右，gap 28px）；依赖条件不满足时统一灰化（opacity 0.55 + 控件禁用）。图形格式、图形主题和预览地图宽度使用 `dependsOnAny`：对应的两个开关都关闭时灰化，有任一开关可用并开启时恢复，保留已选值。
 - 控件：拨动开关 36×20 pill（`appearance:none` 纯 CSS，选中 focusBorder，120ms 过渡，保留 checkbox 语义）；select/text 圆角 2px（dropdown/input 变量族）；range 用 `accent-color` + 值文本 `tabular-nums`。**新控件类型先在本节登记形态再实现。**
 - 组件自绘页可选控件（#799）：原生 `details/summary` 行左侧箭头与 14px 名称负责展开，中间用 16px 线形图标配 12px 状态文字，右侧独立 36×20 开关。展开区缩进 20px，资源、权限行标题与状态并列，26px 操作按钮与版本选择器可折行；窄窗缩进减至 8px。状态图标用主题前景、提示和错误色，文字保留正文色，进度条使用焦点色。沿用 2px 焦点环，不增加嵌套卡片或公开 CSS 入口。
@@ -295,10 +299,17 @@ aside（合并模式侧区）
 | --- | --- | --- |
 | 菜单族（正文右键/大纲菜单/排序菜单/快速操作标题菜单） | `menu` 变量族、圆角 4–5px、padding 3–4px、阴影 §1.3；真实 button 逐项、键盘可达 | [context-menu.md](editor-chrome.md)、[tooltip.md](editor-chrome.md)；公开契约 menu/chrome 类目 |
 | 菜单三级子菜单与视口封顶（#656/T05） | 「插入 → Callout → 类型」沿用菜单族圆角、阴影和主题变量。内容超高的菜单面才启用纵向滚动；它的直属子菜单用视口定位避开裁剪。子菜单在底部空间不足时向上调整，再按视口余量封顶，低窗口下仍可滚到末项。类型叶项无图标位（色底预览见下一行） | [context-menu.md](editor-chrome.md)「扩展约定」；`calloutMenu` 浏览器绘制与低高度回归 |
-| Callout 类型页逐项分隔与取色预览槽（#658/T07） | 类型页（两处共用列表）相邻可见项之间各一条分隔线（复用 `-separator` 形态，`itemSeparators` 通道，首尾无孤线、不进焦点序列——仅该两处子菜单）；每行 `-swatch` 预览槽 24×16px、圆角默认取菜单条目 4px 档（尊重探针透传的 `--callout-radius` 定制，不新设档位）、色底为正文同款双通道表达式（标准色渐变/三元组 bgc 互斥）、内嵌 12px 图标位走正文图标计算值（mask 通道或净化 SVG 注入态 currentColor）；「无 Callout」行引用呈现变体（引用底色 + 竖条 inset）、自定义行透明占位；颜色经隐藏探针（#app 内、双正文作用域祖先 + 文档样式身份）读计算值内联注入——菜单 DOM 零 `.callout` 类名，不冒充正文上下文 | [callout.md](blocks-and-media.md) §7「逐行颜色与分隔线」；styleContract context-menu 条目；`calloutMenu` 浏览器套件 |
+| Callout 类型页逐项分隔与取色预览槽（#658/T07） | 类型页（两处共用内置和生效组件类型，别名勾选对应规范项）相邻可见项之间各一条分隔线（复用 `-separator` 形态，`itemSeparators` 通道，首尾无孤线、不进焦点序列——仅该两处子菜单）；每行 `-swatch` 预览槽 24×16px、圆角默认取菜单条目 4px 档（尊重探针透传的 `--callout-radius` 定制，不新设档位）、色底为正文同款双通道表达式（标准色渐变/三元组 bgc 互斥）、内嵌 12px 图标位走正文图标计算值（mask 通道或净化 SVG 注入态 currentColor）；「无 Callout」行引用呈现变体（引用底色 + 竖条 inset）、自定义行透明占位；颜色经隐藏探针（#app 内、双正文作用域祖先 + 文档样式身份）读计算值内联注入——菜单 DOM 零 `.callout` 类名，不冒充正文上下文 | [callout.md](blocks-and-media.md) §7「逐行颜色与分隔线」；styleContract context-menu 条目；`calloutMenu` 浏览器套件 |
 | 悬停提示（tooltip） | 两 webview 共享 `tooltipCard.css`；`--vsidian-tooltip-*` 公开变量（radius 6px、出现延迟等）；悬停词唯一承载 `data-tooltip` | [tooltip.md](editor-chrome.md)；styleContract tooltip 类目 |
 | 脚注编号、预览和联想 | 双视图编号为 4px 圆角小上标，取正文链接色和同色浅底。回链逐次可聚焦。脚注预览复用 6px 提示卡与 `data-tooltip`，保留行内排版，不装载媒体；输入候选复用联想浮层档（6px、widget 阴影、9500），不夺编辑焦点。 | [脚注](../features.md#脚注) |
 | 双链联想浮层 | 圆角 6px、widget-shadow、widget 变量族、z-index 9500（编辑中瞬态层） | [wikilink-completion.md](vault-index-backlinks.md) |
+| 标准输入联想列表 | 联想浮层档（6px、widget 阴影、9500），列表内滚动；候选行 4px 圆角，图标、主副标题和徽章分列，命中段加粗并加下划线。高亮取列表焦点色并同步 `aria-selected`，分组和状态行不参与选择。 | [input-suggestions.md](input-suggestions.md) §5；浏览器 `addonSuggestions` 与宿主 `paint.suggestions` |
+| Callout 类型联想 | 标准列表内使用 30px、6px 圆角的同色浅底图标槽，图标按正文取样。规范标识在上，中文名在下，无中文名则不留空行。主动唤起时「当前」项滚入视野，`aria-current` 不代替键盘高亮。 | [input-suggestions.md](input-suggestions.md) §7.2；浏览器 `calloutSuggestions` |
+| 联想查询状态 | 同一列表顶部以弱化文字显示加载、部分就绪、无结果或读取失败状态；`role=status` 不作选项。部分就绪时其下的真实选项可选择，刷新按身份保留用户高亮。 | [input-suggestions.md](input-suggestions.md) §5.1；浏览器 `suggestionStages` |
+| 联想组合控件 | 沿用联想浮层档位。独立搜索、单选筛选标签在上，候选区独立滚动，预览、操作和底部按键提示按需放在下方；窄窗随视口收缩。焦点环使用 `--vscode-focusBorder`，选中标签和主按钮使用按钮主题色。 | [input-suggestions.md](input-suggestions.md) §5.2；浏览器 `addonSuggestionControls`、宿主 `paint.suggestions.searchFocused` |
+| 联想分栏与网格（实验） | 复用平台控件和候选焦点色，分栏间距 8px，网格槽距 4px。搜索在上、分类与网格独立滚动，预览可收起；空间不足时按控件顺序纵向排列、自动减列，方向键跟随实际列数。 | [input-suggestions.md](input-suggestions.md) §5.2；浏览器 `addonSuggestionLayout`、宿主 `paint.suggestions.gridColumns` |
+| 联想自绘（实验） | 沿用原浮层的锚点、圆角、主题与层级，只将一个槽或整个内部交给隔离容器。槽内可滚动，焦点环取焦点色。自绘样例色块圆角 4px、按钮圆角 6px，以色名和色值辅助辨识。 | [输入联想](input-suggestions.md) §5.2；浏览器 `addonSuggestionLayout`、宿主 `paint.suggestions.customSlot` |
+| 联想正文临时预览 | 字段后显示单行装饰，保留输入与光标。文字用编辑器虚影文字色，回退说明色，以 ↵ 标出换行，超长省略；Callout 类型沿用正文图标与类型色，底色 10%，圆角沿用徽章 4px 档。不增加浮层或焦点。 | [input-suggestions.md](input-suggestions.md) §5.3；浏览器 `addonSuggestions` 与宿主 `paint.suggestions.preview` |
 | frontmatter Popover | 圆角 10px、阴影 §1.3（.18 透明度档）、z-index 9000 | [frontmatter-table.md](blocks-and-media.md)；公开契约 frontmatter 类目 |
 | 富文本粘贴对话框 | 模态对话框、圆角 8px、editorWidget 变量族、z-index 10000 | [rich-text-paste.md](editing-and-input.md) |
 | 设置页页内菜单（快捷键「更多操作」） | 局部绝对定位、圆角 8px、阴影 §1.3、z-index 6（页内局部小值） | `settingsPage.css` 快捷键菜单段 |

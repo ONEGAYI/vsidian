@@ -248,8 +248,9 @@ jobs:
             echo '```diff'
             git diff --stat "$BASE"...HEAD -- \
               scripts/checkAddonApiCompat.mjs scripts/addonApiCompatCheck.mjs scripts/ciChanges.mjs \
-              scripts/genAddonApiRef.mjs src/shared/addonApiCatalog.ts \
-              test/addon-api/ docs/addons/ .github/workflows/ci.yml
+              scripts/genAddonApiRef.mjs scripts/addonApiLifecycle.mjs scripts/checkAddonApiLifecycle.mjs \
+              src/shared/addonApiCatalog.ts scripts/release.mjs test/release/release.test.mjs \
+              test/addon-api/ docs/addons/ .github/workflows/ci.yml .github/workflows/release.yml
             echo '```'
             echo '以上文件若出现在本 PR 的变更中，须在 PR 描述独立列出理由与保护效果（AGENTS「附加组件公开 API 维护」）；基线重锚定与发行落账是显式动作（--emit-baseline）。'
           } >> "$GITHUB_STEP_SUMMARY"

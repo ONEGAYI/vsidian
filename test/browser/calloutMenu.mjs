@@ -380,6 +380,104 @@ try {
   await page.evaluate(() => window.post({ kind: 'contextMenu.test.menuClose' }))
   passed++
   console.log('[Callout 菜单预览][PASS] 关闭归零无泄漏 + 正文与其他菜单不受影响')
+  // #866 动态注册、当前别名、主题/片段热更新与撤回：保持打开的同一菜单。
+  const review = { addonId: 'fixture.review', id: 'review', aliases: ['my-weird-type'], color: '#df389e', icon: 'check' }
+  const registry = async (version, source) => {
+    await page.evaluate(({ version, source }) => window.post({
+      kind: 'addonCallouts.snapshot', snapshot: {
+        version, sources: source ? [source] : [], selected: source ? { [source.id]: source.addonId } : {},
+      },
+    }), { version, source })
+    await twoFrames(page)
+  }
+  const openTitle = async (needle) => {
+    await page.evaluate(pos => window.post({ kind: 'contextMenu.test.contextMenu', pos }), await titlePosOf(needle))
+    await page.locator('.vsidian-context-menu button[data-vsidian-command="calloutChangeType"]').focus()
+    await page.keyboard.press('ArrowRight')
+  }
+  const buttons = page.locator('.vsidian-context-menu button[data-vsidian-command="calloutType:review"]')
+  const close = () => page.evaluate(() => window.post({ kind: 'contextMenu.test.menuClose' }))
+  await openTitle('未知类型标题')
+  await registry(1, review)
+  const chooseSource = page.locator('.vsidian-context-menu button[data-vsidian-command="calloutChooseSource"]')
+  assert.equal(await chooseSource.count(), 0)
+  assert.equal(await buttons.count(), 2, '已打开的标题和插入菜单中各有一个动态规范项')
+  assert.deepEqual(await buttons.evaluateAll(rows => rows.map(row => row.getAttribute('aria-checked'))), ['true', 'true'])
+  const preview = async () => buttons.first().evaluate(btn => {
+    const icon = btn.querySelector('.vsidian-context-menu-swatch-icon')
+    const body = document.querySelector('.cm-content [data-callout="my-weird-type"] .callout-icon')
+    const svg = icon.querySelector('svg')
+    return {
+      painted: svg?.getBoundingClientRect().width > 0,
+      path: svg?.querySelector('path')?.getAttribute('d'),
+      source: body.querySelector('path')?.getAttribute('d'),
+      color: getComputedStyle(icon).color,
+      actual: getComputedStyle(body).color,
+    }
+  })
+  const originalReview = await preview()
+  assert.ok(originalReview.painted && originalReview.path && originalReview.path === originalReview.source)
+  assert.equal(originalReview.color, originalReview.actual)
+  await buttons.first().focus()
+  await registry(2, { ...review, color: '#71bc22', icon: 'list' })
+  const updated = await preview()
+  assert.ok(updated.painted && updated.path && updated.path === updated.source && updated.path !== originalReview.path)
+  assert.equal(updated.color, updated.actual)
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.vsidianCommand), 'calloutType:review')
+  const css = `
+    [data-callout='review'],[data-callout='my-weird-type'] { --callout-color: #4521be; --callout-icon: lucide-zap; }
+    body[data-vsidian-editor-theme='refraction'] :is([data-callout='review'],[data-callout='my-weird-type']) {
+      --callout-color: #bc1056; --callout-icon: lucide-bug;
+    }`
+  await page.evaluate(css => window.applySnippets(90, [{ name: 'dynamic', uri: window.snippetUrl(css) }]), css)
+  await waitFor(() => page.evaluate(() =>
+    window.sent().some(m => m.kind === 'snippets.loadResult' && m.version === 90 && m.ok)), '动态类型 CSS 到位')
+  await twoFrames(page)
+  const overridden = await preview()
+  assert.ok(overridden.painted && overridden.path === overridden.source && overridden.path !== updated.path)
+  assert.equal(overridden.color, 'rgb(69, 33, 190)')
+  assert.equal(overridden.color, overridden.actual)
+  await page.evaluate(() => window.post({ kind: 'settings.changed', values: { 'appearance.editorTheme': 'refraction' } }))
+  await twoFrames(page)
+  const themed = await preview()
+  assert.equal(themed.color, 'rgb(188, 16, 86)', '内置编辑器主题翻转也要触发取色')
+  assert.ok(themed.painted && themed.path === themed.source && themed.path !== overridden.path)
+  assert.equal(themed.color, themed.actual)
+  await registry(3, null)
+  assert.equal(await buttons.count(), 0)
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.vsidianCommand), 'calloutChangeType')
+  assert.equal(await page.evaluate(() => window.controller.getView().state.doc.toString()), DOC)
+  await close()
+  await registry(4, review)
+  await openTypeMenu(page, paraPos)
+  await buttons.first().click()
+  assert.ok((await page.evaluate(() => window.controller.getView().state.doc.toString())).startsWith('> [!review]\n> 开头段落正文。'))
+  assert.equal(await page.evaluate(() => window.probeCount()), 0)
+  // 关键字同名也是合法类型：不能误走「无 Callout」或「自定义…」。
+  for (const [version, id] of [[5, 'none'], [6, 'custom']]) {
+    await registry(version, { ...review, id, aliases: [] })
+    await openTitle('笔记标题')
+    await page.locator(`.vsidian-context-menu-group:first-child button[data-vsidian-command="calloutType:type:${id}"]`).first().click()
+    const text = await page.evaluate(() => window.controller.getView().state.doc.toString())
+    assert.ok(text.includes(`> [!${id}] 笔记标题\n> 笔记正文`))
+  }
+  await page.evaluate(review => {
+    window.post({ kind: 'addonCallouts.snapshot', snapshot: {
+      version: 7, sources: [review, { ...review, addonId: 'b.demo' }], selected: { review: review.addonId },
+    } })
+  }, review)
+  await openTitle('笔记标题')
+  assert.equal(await chooseSource.count(), 0, '其他类型冲突不得出现来源入口')
+  await close()
+  await openTitle('未知类型标题')
+  assert.equal(await chooseSource.count(), 1, '当前别名重名只在标题菜单显示一次来源选择')
+  const beforeLocate = await page.evaluate(() => window.controller.getView().state.doc.toString())
+  await chooseSource.click()
+  assert.deepEqual(await page.evaluate(() => window.sent().find(m => m.kind === 'addonCallouts.locate')),
+    { kind: 'addonCallouts.locate', id: 'review' })
+  assert.equal(await page.evaluate(() => window.controller.getView().state.doc.toString()), beforeLocate)
+  passed++
+  console.log('[Callout 菜单预览][PASS] 组件动态类型：双入口、别名、焦点、实际颜色与图标、撤回与插入')
   await page.close()
 
   // ---- 场景 10：低高度视口滚动可达 + 分隔线呈现（独立窄页）----

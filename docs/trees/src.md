@@ -16,6 +16,7 @@ vsidian/
     │   │   ├── addonBehaviorCatalogService.ts # 行为注册目录宿主服务
     │   │   ├── addonBehaviorStateService.ts   # 行为顺序开关宿主服务
     │   │   ├── addonBehaviorViewService.ts    # 行为管理视图状态持久服务
+    │   │   ├── addonCalloutService.ts         # Callout 来源登记与释放
     │   │   ├── addonCommandService.ts         # 宿主命令目录服务与命令面板注册
     │   │   ├── addonCoordinator.ts            # 附加组件发现协调与唤醒
     │   │   ├── addonEditorPanelReconcile.ts   # 编辑器面板装载对账纯模块
@@ -33,7 +34,8 @@ vsidian/
     │   │   ├── addonStorageService.ts         # 组件数据目录服务
     │   │   ├── addonThemeService.ts           # 组件主题目录与代次回收
     │   │   ├── addonTools.ts                  # 组件系统工具路径与文件身份复核
-    │   │   └── addonWiring.ts                 # 宿主装配与面板桥
+    │   │   ├── addonWiring.ts                 # 宿主装配与面板桥
+    │   │   └── suggestionService.ts           # 联想目录与偏好持久化
     │   ├── commitReferenceDefinitions.ts # 提交消息 Markdown 引用链接提取
     │   ├── cssSnippetService.ts          # CSS 片段宿主权威服务
     │   ├── cssSnippetWiring.ts           # CSS 片段 vscode 层装配
@@ -148,6 +150,7 @@ vsidian/
     ├── shared/      # 两端共享纯逻辑
     │   ├── addonApiCatalog.ts         # 附加组件 API 语义清单与台账
     │   ├── addonBehaviors.ts          # 输入行为共享契约事实源
+    │   ├── addonCallouts.ts           # Callout 类型声明与快照
     │   ├── addonCommands.ts           # 附加组件命令/菜单共享形状与校验
     │   ├── addonEditApi.ts            # 统一视图编辑API共享形状
     │   ├── addonExportApi.ts          # 附加组件导出转换公开契约
@@ -166,6 +169,8 @@ vsidian/
     │   ├── addonSettingsResources.ts  # 组件设置资源协议与校验
     │   ├── addonSettingsUi.ts         # 组件设置控件公开类型
     │   ├── addonStorage.ts            # 数据目录形状与守卫
+    │   ├── addonSuggestionLayout.ts   # 实验联想布局与自绘声明
+    │   ├── addonSuggestions.ts        # 输入联想公开契约
     │   ├── addonSyntaxApi.ts          # 附加组件语法查询与组合判定
     │   ├── addonThemes.ts             # 主题身份选择及环境契约
     │   ├── addonTools.ts              # 组件系统工具状态与配置协议
@@ -186,6 +191,7 @@ vsidian/
     │   ├── editorGuard.ts             # 默认编辑器守护共享纯逻辑
     │   ├── editOrigin.ts              # T03可选编辑来源元数据
     │   ├── editorThemes.ts            # 内置编辑器视觉主题元数据
+    │   ├── escapeHtml.ts              # HTML 文本与双引号属性转义
     │   ├── findOptions.ts             # 查找选项三开关单一事实源
     │   ├── footnotes.ts               # 脚注语法与文档级引用索引
     │   ├── formatOperations.ts        # 格式操作注册清单
@@ -240,6 +246,7 @@ vsidian/
     │   ├── sourceControl.ts           # 源代码管理协议和拓扑连线
     │   ├── styleContract.ts           # 公开样式契约清单单一事实源
     │   ├── styleContractEn.ts         # 样式参考条目英文覆盖单一事实源
+    │   ├── suggestionPreferences.ts   # 联想用途与来源偏好
     │   ├── symbols.ts                 # 符号注册表单一事实源（#123）
     │   ├── symbolWrap.ts              # 选区包裹计划纯函数（#124）
     │   ├── tabEscape.ts               # Tab 越界定位纯函数（#125）
@@ -276,6 +283,7 @@ vsidian/
         ├── addonSettingsControls.ts      # 基础设置控件构造器
         ├── addonSettingsSection.ts       # 设置页附加组件分页
         ├── addonSettingsUi.ts            # 组件自绘设置页的可组合控件
+        ├── addonSuggestions.ts           # 输入联想页面注册表
         ├── addonThemeEnvironment.ts      # 页面明暗快照与订阅
         ├── addonToolPicker.ts            # 系统工具识别与路径草稿弹窗
         ├── addonUi.ts                    # 编辑器页界面贡献运行时
@@ -290,6 +298,9 @@ vsidian/
         ├── calloutFold.ts                # Callout 折叠状态机与箭头
         ├── calloutIconMount.ts           # Callout 图标装载器
         ├── calloutMenuPreview.ts         # Callout 类型菜单取色预览
+        ├── calloutRegistry.ts            # Callout 动态类型默认外观
+        ├── calloutSourceSettings.ts      # 同名 Callout 类型来源选择
+        ├── calloutSuggestions.ts         # Callout 类型联想
         ├── clipboardPaste.ts             # 多格式剪贴板快照与粘贴适配
         ├── codeCardState.ts              # 卡片共享状态中立模块
         ├── codeHighlight.ts              # 语法高亮引擎装配与缓存
@@ -440,6 +451,17 @@ vsidian/
         ├── startupStyles.ts              # 内置启动样式装载
         ├── styleGuideData.ts             # 设置页样式参考数据（生成）
         ├── styleReferenceSettings.ts     # 外观页样式参考页签体
+        ├── suggestionController.ts       # Live 联想查询、阶段与确认
+        ├── suggestionControls.ts         # 输入联想组合控件
+        ├── suggestionLayout.css          # 实验联想布局样式
+        ├── suggestionLayout.ts           # 实验联想布局校验与装配
+        ├── suggestionList.css            # 标准联想浮层样式
+        ├── suggestionList.ts             # 联想标准候选列表
+        ├── suggestionPreview.ts          # 联想正文临时预览装饰
+        ├── suggestionRender.ts           # 联想自绘挂载与事件校验
+        ├── suggestionSession.ts          # Live 输入联想浮层与焦点域
+        ├── suggestionSettingsSection.ts  # 输入联想管理分页
+        ├── suggestionTrigger.ts          # 联想触发条件与语法快照
         ├── symbolAutocomplete.ts         # 符号自动补全编辑器适配层（#123）
         ├── symbolCompositionState.ts     # IME 选区快照共享状态
         ├── symbolWrap.ts                 # 选区包裹编辑器适配层（#124）
@@ -473,8 +495,10 @@ vsidian/
         ├── virtualSelection.ts           # 跨窗选区交接与原生投影
         ├── webCard.ts                    # 外链卡片内容视图（web 通道）
         ├── webPage.ts                    # 外链原网页视图（iframe+退回）
+        ├── wikilinkAnchors.ts            # 双链锚点查询和候选校验
+        ├── wikilinkFiles.ts              # 双链文件查询与候选凭据
         ├── wikilinkSuggest.css           # 联想候选浮层样式
-        ├── wikilinkSuggest.ts            # 双链联想候选会话（含转阶段）
+        ├── wikilinkSuggest.ts            # 双链领域服务与紧凑候选列表
         ├── wordMotion.ts                 # 词级移动命令与引擎配置
         ├── wordSegmentSettings.ts        # 设置页中文分词分页
         ├── workspaceFileIcons.ts         # 左栏文件类型图标匹配

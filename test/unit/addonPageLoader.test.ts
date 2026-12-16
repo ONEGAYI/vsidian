@@ -140,6 +140,9 @@ describe('T02 生产装载器：装载与身份', () => {
       received = true
       expect(sdk.addon).toEqual({ id: ADDON_ID, generation: 1, page: 'editor' })
       expect(sdk.experimental.cm6).toBe(cm6)
+      expect(sdk.cm6).toBe(cm6)
+      expect(sdk.viewIdentity).toBeDefined()
+      expect(sdk.viewIdentity).toBe(sdk.experimental.viewIdentity)
     })
     const outcome = await h.handle.load(manifest())
     expect(outcome).toEqual({ ok: true, css: [] })
@@ -813,6 +816,9 @@ describe('T02 生产装载器：设置页与资源地址', () => {
     let root: HTMLElement | null | undefined
     registerFactory(h, (sdk) => {
       expect(sdk.experimental.cm6).toBeUndefined()
+      for (const key of ['cm6', 'viewIdentity', 'syntax', 'headingFold', 'hostSettings'] as const) {
+        expect(sdk[key]).toBeUndefined()
+      }
       root = sdk.mountRoot()
     })
     await h.handle.load(manifest({ page: 'settings' }))
@@ -1800,7 +1806,7 @@ describe('rendererSources 按需注入与 settings.js 打包隔离', () => {
     await hWith.handle.disposeAll()
   })
 
-  it('settingsMain.ts 内存打包产物零 @lezer/markdown、零 @lezer/common、零 rendererSources.ts', () => {
+  it('settingsMain.ts 内存打包产物零 @lezer/markdown、零 @lezer/common、零 @lezer/highlight、零 rendererSources.ts', () => {
     const repoRoot = path.resolve(__dirname, '../..')
     // jsdom 的 Uint8Array 与 Node TextEncoder 跨 realm 会触发 esbuild 断言，
     // 经真实 Node 子进程执行内存 esbuild 核实 metafile（不写盘）。
@@ -1831,6 +1837,7 @@ describe('rendererSources 按需注入与 settings.js 打包隔离', () => {
     ) as string[]
     expect(inputPaths.filter((p) => p.includes('@lezer/markdown'))).toEqual([])
     expect(inputPaths.filter((p) => p.includes('@lezer/common'))).toEqual([])
+    expect(inputPaths.filter((p) => p.includes('@lezer/highlight'))).toEqual([])
     expect(inputPaths.filter((p) => p.endsWith('/rendererSources.ts') || p === 'src/webview/rendererSources.ts')).toEqual([])
   })
 })

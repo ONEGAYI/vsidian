@@ -7,6 +7,7 @@
 import { t, onLocaleChanged } from '../shared/i18n'
 import type { MessageKey } from '../shared/locales/en'
 import { bindLocale } from './localeDom'
+import { CalloutSourceSettings } from './calloutSourceSettings'
 import { isHostToWebview } from '../shared/protocol'
 import type { AddonSettingsToast } from '../shared/addonSettingsContextApi'
 import {
@@ -72,7 +73,7 @@ export interface SettingsPageSection {
    *  'keyboard' 为快捷键分页的字形（#264 中文分词分页退役——其曾占位借
    *  用的 keyboard 槽位随之消失）；'inputCursor' 为「输入行为管理」分页
    *  字形（#466：输入框 + I 型光标，git 合并形 merge 随更名退役） */
-  icon: 'keyboard' | 'editor' | 'palette' | 'folderCog' | 'blocks' | 'inputCursor' | 'sliders' | 'export' | 'shield'
+  icon: 'keyboard' | 'editor' | 'palette' | 'folderCog' | 'blocks' | 'inputCursor' | 'sliders' | 'export' | 'shield' | 'suggestions'
   entries: readonly { id: string; title: string; description?: string }[]
   /** 可选：搜索输入时按需预热外部/延迟条目数据（如样式参考按需拉取） */
   prepareSearchEntries?(): void
@@ -208,6 +209,7 @@ const FILE_EXPORT_PATH = 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-
 const EXPORT_FILE_TOP_PATH = 'M14 3v4a1 1 0 0 0 1 1h4 M5 12V5a2 2 0 0 1 2-2h7l5 5v4'
 
 const ICON_PATHS = {
+  callout: 'M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-6 4V5a2 2 0 0 1 2-2z M8 8h8 M8 12h5',
   search: 'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
   keyboard: 'M3 5h18v14H3zM6 9h1m3 0h1m3 0h1m3 0h1m3 0h1M6 12h1m3 0h1m3 0h1m3 0h1M7 16h10',
   general: 'M7 2h10a4 4 0 0 1 0 8H7a4 4 0 0 1 0-8ZM8 4a2 2 0 1 0 0 4 2 2 0 1 0 0-4M7 14h10a4 4 0 0 1 0 8H7a4 4 0 0 1 0-8ZM16 16a2 2 0 1 0 0 4 2 2 0 1 0 0-4',
@@ -243,6 +245,8 @@ const ICON_PATHS = {
   // 匹配管理语义）。卡片组头与侧栏导航同槽（SettingsGroupIcon 联合）
   inputCursor:
     'M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z M12 9v6 M10 9h4 M10 15h4',
+  suggestions: 'M3 6h8M3 12h12M3 18h16M18 2l1.4 3.6L23 7l-3.6 1.4L18 12l-1.4-3.6L13 7l3.6-1.4Z',
+  grip: 'M9 5h.2M15 5h.2M9 12h.2M15 12h.2M9 19h.2M15 19h.2',
   // sliders（#465「组件设置」分页）：三档滑杆组——调参意象（组件设置的
   // 调谐面；与 blocks/inputCursor 构成附加组件域三枚分页字形）
   sliders:
@@ -283,6 +287,8 @@ function icon(kind: keyof typeof ICON_PATHS): SVGSVGElement {
  *  （文件与链接分页首组）——旧 links 断链环字形原样再登记（lucide link
  *  线性化），组语义收敛到内部链接生成单一职责。 */
 export type SettingsGroupIcon =
+  | 'callout'
+  | 'suggestions' | 'grip'
   | 'palette' | 'display' | 'layoutMinimap' | 'livePreview' | 'openBook' | 'editing' | 'codeblock' | 'image'
   | 'typewriter' | 'wordSegment' | 'pointerLink' | 'table' | 'layers' | 'shield'
   | 'dbLink' | 'inputCursor' | 'sliders' | 'link' | 'export' | 'markdownExport' | 'pdfExport'
@@ -324,6 +330,11 @@ export class SettingsPageView {
   private active: string | undefined
   private pending = 0
   private saveFailed = false
+  private readonly calloutSources = new CalloutSourceSettings((id, addonId) => {
+    if (this.status) this.status.textContent = t('settings.saving')
+    this.bridge.postMessage({ kind: 'addonCallouts.select', id, addonId })
+  })
+  private pendingCalloutEntry?: string
   /** #596 恢复滚动补放：恢复应用被钳（异步内容未起高）时的待恢复值；
    *  null = 无补放。三条件失效（详见 clearPendingScroll）：补放成功 /
    *  用户真实滚动 / 切换分页；无超时上限（装载失败随用户操作自然废弃） */
@@ -499,6 +510,19 @@ export class SettingsPageView {
 
   handleHostMessage(message: unknown): void {
     if (!isHostToWebview(message)) return
+    if (message.kind === 'addonCallouts.snapshot' || message.kind === 'addons.state') {
+      const changed = message.kind === 'addons.state'
+        ? this.calloutSources.updateLabels(message.addons)
+        : this.calloutSources.update(message.snapshot, message.saved === false)
+      if (message.kind === 'addonCallouts.snapshot' && message.saved !== undefined && this.status) {
+        this.status.textContent = t(message.saved ? 'settings.saveDone' : 'settings.saveFailed')
+      }
+      if (changed) {
+        if (this.search?.value.trim()) this.refreshSearch()
+        else if (this.active === 'display') this.renderCalloutSources()
+      }
+      return
+    }
     // #132 样式参考：宿主命令定位到指定附加分页（未知 id 忽略）；
     // #231 外观合并：entry 可选透传（分页内定位）；
     // 会话内恢复：scroll 可选透传（面板重开/重载后恢复滚动位置）、
@@ -913,6 +937,7 @@ export class SettingsPageView {
     if (!this.listEl) return
     const list = this.listEl
     list.replaceChildren()
+    if (query || active?.id !== 'display') this.pendingCalloutEntry = undefined
     if (query) {
       list.append(element('h2', 'vsidian-settings-heading', t('settings.searchResults')))
       // 搜索按用户看到的显示文本匹配：设置项定义经 t() 取词后参与过滤
@@ -934,8 +959,9 @@ export class SettingsPageView {
         ] },
         { id: 'editor', title: t('settings.editorCategory'), entries: this.editorCardGroups()
           .flatMap((g) => g.group ? g.group.entries : toEntries(g.defs)) },
-        { id: 'display', title: t('settings.displaySection'), entries: this.displayCardGroups()
-          .flatMap((g) => toEntries(g.defs)) },
+        { id: 'display', title: t('settings.displaySection'), entries: [
+          ...this.displayCardGroups().flatMap(g => toEntries(g.defs)), ...this.calloutSources.entries,
+        ] },
         // #296 三轮 experimental.* 随「实验性功能」分组命中（无委托组）
         { id: 'experimental', title: t('settings.experimentalSection'), entries: toEntries(this.experimentalDefs()) },
         // #332 附加分页内嵌标准行组的条目随分页分组命中（点击进分页并
@@ -1043,6 +1069,7 @@ export class SettingsPageView {
       list.append(element('h2', 'vsidian-settings-heading', t('settings.displaySection')),
         element('p', SETTINGS_PAGE_CLASS_NAMES.subtitle, t('settings.displaySectionDescription')))
       this.renderCardGroups(list, this.displayCardGroups(), focusEntry)
+      this.renderCalloutSources(focusEntry)
       return
     }
     if (active.id === 'experimental') {
@@ -1059,6 +1086,24 @@ export class SettingsPageView {
   }
 
   /** 卡片直挂分页列表，组头在卡片内走同一图标槽与通栏下边线。 */
+  /** 定位消息可早于 addonPage.ready 的来源快照。只更新末卡，不重建其他显示设置。 */
+  private renderCalloutSources(focusEntry?: string): void {
+    if (!this.listEl) return
+    if (!this.calloutSources.ready) {
+      if (focusEntry !== undefined) this.pendingCalloutEntry = focusEntry
+      return
+    }
+    const previous = this.listEl.querySelector('.vsidian-callout-sources')
+    const focused = previous?.querySelector<HTMLButtonElement>('button:focus')?.name
+    previous?.remove()
+    const target = focusEntry ?? this.pendingCalloutEntry ?? focused
+    this.pendingCalloutEntry = undefined
+    const group = this.calloutSources
+    if (group.visible) {
+      this.renderCardGroups(this.listEl, [{ titleKey: group.titleKey, icon: group.icon, group }], target)
+    }
+  }
+
   private renderCardGroups(list: HTMLElement, groups: readonly SettingsCardGroup[], focusEntry?: string): void {
     let rendered = false
     for (const group of groups) {

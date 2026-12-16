@@ -1,7 +1,12 @@
-// scripts/release.mjs 纯函数契约测试（node --test，与 testHost.test.mjs 同
+// scripts/release.mjs 隔离 CLI 与纯函数契约测试（node --test，与 testHost.test.mjs 同
 // 先例：mjs 工具用 node --test 钉契约，不进 vitest 扫描范围）。
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { buildUndecidedTree } from '../addon-api/candidateFixture.mjs'
 import {
   extractLatestChangelog,
   inspectApiChangelogUnreleased,
@@ -115,6 +120,219 @@ function makeEntries() {
     ...titlebarIconEntries(),
   ]
 }
+
+// 通过真实 CLI 测试退出码与调用顺序。子进程只允许只读 Git 访问；打包、解压和上传均由预加载夹具拦截。
+function releaseFixture(t) {
+  const root = buildUndecidedTree({
+    parent: fileURLToPath(new URL('../../out/test/', import.meta.url)),
+    extra: [
+      'scripts/release.mjs', 'scripts/archiveChangelog.mjs', 'scripts/styleContractCheck.mjs',
+      'scripts/addonApiLifecycle.mjs', 'scripts/checkAddonApiLifecycle.mjs',
+    ],
+  })
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const file = (name) => path.join(root, name)
+  const report = file('out/test/addon-api-lifecycle-report.json')
+  const { version } = JSON.parse(readFileSync(file('package.json'), 'utf8'))
+  // 故意回填一个早于实际评估日的候选日志日期，不能作为复核时钟。
+  writeFileSync(file('CHANGELOG-API.md'), '# API Changelog\n\n## Unreleased\n\n## 1.10.0 - 2026-10-01\n\n- 隔离 API 记录\n')
+  writeFileSync(file('CHANGELOG.md'), `# Changelog\n\n## Unreleased - 开发中\n\n## ${version} - 2026-10-01\n\n- 隔离发布演示\n`)
+  writeFileSync(file('listing.txt'), makeEntries().map(e => `${e.size} 2026-10-01 00:00 ${e.name}`).join('\n'))
+  writeFileSync(file('isolate.cjs'), `
+    const fs = require('node:fs')
+    const pkg = require('./package.json')
+    global.Date = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [process.env.FIXED_UTC + 'T00:00:00Z'])) }
+    }
+    require('node:child_process').spawnSync = (cmd, args) => {
+      const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' })
+      if (cmd === 'git') return ok({ status: '', describe: 'v' + pkg.version, 'rev-parse': 'fixture', config: 'fixture' }[args[0]])
+      if (cmd === 'unzip') return ok(fs.readFileSync('listing.txt', 'utf8'))
+      if (cmd.startsWith('npx @vscode/vsce package')) {
+        fs.appendFileSync('calls', 'package;')
+        fs.writeFileSync(pkg.name + '-' + pkg.version + '.vsix', 'fixture')
+        return ok()
+      }
+      if (cmd.startsWith('gh release create')) {
+        fs.appendFileSync('calls', 'upload;')
+        return ok()
+      }
+      throw Error('隔离夹具拒绝外部命令：' + cmd)
+    }
+    require('node:module').syncBuiltinESMExports()
+  `)
+  function invoke(day, args = [], script = 'release.mjs') {
+    rmSync(report, { force: true })
+    writeFileSync(file('calls'), '')
+    const result = spawnSync(process.execPath, ['--require', file('isolate.cjs'), file('scripts/' + script), ...args], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, FIXED_UTC: day },
+    })
+    return {
+      code: result.status, text: result.stdout + result.stderr,
+      calls: readFileSync(file('calls'), 'utf8'),
+      report: existsSync(report) ? JSON.parse(readFileSync(report, 'utf8')) : null,
+    }
+  }
+  return { invoke, file }
+}
+
+test('发布门禁：查询、预检和标签上传同日同判定，--allow-dirty 与日志日期不能绕过', (t) => {
+  const { invoke } = releaseFixture(t)
+  const query = invoke('2026-10-28', [], 'checkAddonApiLifecycle.mjs')
+  assert.equal(query.code, 1)
+  assert.equal(query.report.registrationOk, true, query.text)
+  for (const args of [[], ['--upload'], ['--allow-dirty', '--upload', '--now', '2026-10-01']]) {
+    const result = invoke('2026-10-28', args)
+    assert.equal(result.calls, '', result.text)
+    assert.equal(result.code, 1)
+    assert.deepEqual(result.report, query.report)
+    assert.match(result.text, /阻塞.*cm6.*今天到期/)
+  }
+  const before = invoke('2026-10-27', ['--upload'])
+  assert.equal(before.code, 0, before.text)
+  assert.equal(before.report.releaseAllowed, true)
+  assert.equal(before.calls, 'package;upload;')
+})
+
+test('发布门禁：失效基线阻止预检和标签发布，兼容与生命周期都保留失败报告', t => {
+  const { invoke, file } = releaseFixture(t)
+  const path = file('test/addon-api/baseline-bootstrap-1.json')
+  const baseline = JSON.parse(readFileSync(path, 'utf8'))
+  baseline.meta.anchor.sha = '0'.repeat(40)
+  writeFileSync(path, JSON.stringify(baseline))
+  const compatibility = file('out/test/addon-api-compat-report.json')
+  for (const args of [[], ['--upload']]) {
+    rmSync(compatibility, { force: true })
+    const result = invoke('2026-10-27', args)
+    assert.equal(result.code, 1, result.text)
+    assert.equal(result.calls, '')
+    assert.equal(result.report.releaseAllowed, false)
+    assert.ok(result.report.failures.some(f => f.code === 'baseline-anchor-unreachable'))
+    const contract = JSON.parse(readFileSync(compatibility, 'utf8'))
+    assert.equal(contract.ok, false)
+    assert.deepEqual(contract.failures, result.report.failures)
+    assert.equal(contract.checks[0].id, 'baseline-verification')
+    assert.equal(contract.checks[0].status, 'fail')
+    assert.equal(contract.checks.length, 1, '基线不可信时不得继续检查候选')
+  }
+})
+
+test('发布门禁：统一预检覆盖基线、参考新鲜度与兼容检查，参考过期不进入打包', t => {
+  const { invoke, file } = releaseFixture(t)
+  writeFileSync(file('docs/addons/api-reference.md'), '过期参考（禁止手改）')
+  const result = invoke('2026-10-27', ['--upload'])
+  assert.equal(result.code, 1, result.text)
+  assert.equal(result.calls, '')
+  assert.equal(result.report.releaseAllowed, false)
+  const checks = Object.fromEntries(result.report.checks.map(c => [c.id, c.status]))
+  assert.equal(checks['baseline-verification'], 'pass')
+  assert.equal(checks['reference-freshness'], 'fail')
+  assert.equal(checks['entry-comparison'], 'pass')
+  assert.ok(result.report.failures.some(f => f.code === 'reference-stale'))
+})
+
+test('发布门禁：首发候选缺回执不能升级补丁，预检和上传均止于打包前', (t) => {
+  const { invoke, file } = releaseFixture(t)
+  // 隔离 Git 对象：复用仓库锚点与历史标签，只替换首次升版快照。
+  const preload = file('isolate.cjs')
+  writeFileSync(preload, readFileSync(preload, 'utf8') + `
+    const child = require('node:child_process')
+    const exec = child.execFileSync
+    child.execFileSync = (cmd, args, opts) => {
+      if (cmd === 'git' && args[0] === 'log' && args.at(-1) === 'package.json') return 'fixture-first'
+      if (cmd === 'git' && args[0] === 'show' && args[1].startsWith('fixture-first:')) {
+        const name = args[1].split(':')[1]
+        return name === 'package.json' ? '{"version":"2.0.0"}' : fs.readFileSync(name, 'utf8')
+      }
+      return exec(cmd, args, opts)
+    }
+    require('node:module').syncBuiltinESMExports()
+  `)
+  const pkg = JSON.parse(readFileSync(file('package.json'), 'utf8'))
+  writeFileSync(file('package.json'), JSON.stringify({ ...pkg, version: '2.0.1' }))
+  for (const args of [[], ['--upload']]) {
+    const result = invoke('2026-10-27', args)
+    assert.equal(result.code, 1, result.text)
+    assert.equal(result.calls, '')
+    assert.equal(result.report.registrationOk, true, result.text)
+    assert.equal(result.report.releaseAllowed, false)
+    const preview = result.report.items.find(i => i.entry === 'suggestionPreview')
+    assert.equal(preview.firstShipmentTarget, '2.0.0')
+    assert.equal(preview.blocked, true)
+  }
+})
+
+test('发布门禁：证据不可读或检查器未完成时保留失败报告，零打包零上传', (t) => {
+  const { invoke, file } = releaseFixture(t)
+  const evidence = file('test/addon-api/release-evidence.json')
+  const source = readFileSync(evidence)
+  writeFileSync(evidence, '不可解析')
+  const invalid = invoke('2026-10-27', ['--upload', '--allow-dirty'])
+  assert.equal(invalid.calls, '', invalid.text)
+  assert.equal(invalid.code, 1)
+  assert.equal(invalid.report.releaseAllowed, false)
+  assert.ok(invalid.report.failures.length)
+  writeFileSync(evidence, source)
+  writeFileSync(file('scripts/checkAddonApiLifecycle.mjs'), 'export async function runAddonApiLifecycleCheck() { return {} }')
+  const incomplete = invoke('2026-10-27', ['--allow-dirty'])
+  assert.equal(incomplete.calls, '', incomplete.text)
+  assert.equal(incomplete.code, 1)
+  assert.equal(incomplete.report.releaseAllowed, false)
+  assert.ok(incomplete.report.failures.length)
+  writeFileSync(file('scripts/checkAddonApiLifecycle.mjs'), `
+    export async function runAddonApiLifecycleCheck({ now, candidateVersion }) {
+      return { now, candidateVersion, releaseAllowed: true, items: [], checks: [] }
+    }
+    export function printAddonApiLifecycle() {}
+  `)
+  const empty = invoke('2026-10-27', ['--upload'])
+  assert.equal(empty.calls, '', empty.text)
+  assert.equal(empty.code, 1)
+  assert.equal(empty.report.releaseAllowed, false)
+})
+
+test('发布门禁：实验未到复核日，单独违反稳定移除期限也不能打包', (t) => {
+  const { invoke, file } = releaseFixture(t)
+  const catalog = file('src/shared/addonApiCatalog.ts')
+  const candidate = {
+    version: '1.4.1', status: 'candidate', experimental: [], summary: 'fixture',
+    removals: ['themes-register#CODEX_THEME_ID'],
+  }
+  writeFileSync(catalog, readFileSync(catalog, 'utf8') + `\nADDON_API_RELEASES.push(${JSON.stringify(candidate)})\n`)
+  const generated = invoke('2026-10-27', [], 'genAddonApiRef.mjs')
+  assert.equal(generated.code, 0, generated.text)
+  const result = invoke('2026-10-27', ['--upload'])
+  assert.equal(result.code, 1, result.text)
+  assert.equal(result.calls, '')
+  assert.equal(result.report.registrationOk, true)
+  assert.equal(result.report.compatibilityOk, false)
+  assert.ok(result.report.items.every(item => !item.blocked))
+  assert.deepEqual(result.report.failures.map(f => f.code), ['removal-too-early', 'removal-minor-span-insufficient'])
+})
+
+test('发布门禁：新旧声明按各自对象比较，未到期的稳定移除同样拦截预检与上传', (t) => {
+  const { invoke, file } = releaseFixture(t)
+  const catalog = file('src/shared/addonApiCatalog.ts')
+  const oldTarget = 'themes-register#CODEX_THEME_ID'
+  const newTarget = 'themes-register#fixture'
+  const records = [
+    { version: '1.11.0', status: 'released', releasedAt: '2026-10-23', removalPolicy: '5-days',
+      deprecations: [{ target: newTarget, replacement: 'fixture replacement' }] },
+    { version: '1.12.0', status: 'released', releasedAt: '2026-10-24' },
+    { version: '1.13.0', status: 'released', releasedAt: '2026-10-25' },
+    { version: '1.14.0', status: 'candidate', removals: [oldTarget, newTarget] },
+  ].map(r => ({ ...r, experimental: [], summary: 'fixture' }))
+  writeFileSync(catalog, readFileSync(catalog, 'utf8') + `\nADDON_API_RELEASES.push(...${JSON.stringify(records)})\n`)
+  for (const [script, args] of [['checkAddonApiLifecycle.mjs', []], ['release.mjs', []], ['release.mjs', ['--upload']]]) {
+    const result = invoke('2026-10-27', args, script)
+    assert.equal(result.code, 1, result.text)
+    assert.equal(result.calls, '')
+    const early = result.report.failures.filter(f => f.code === 'removal-too-early')
+    assert.deepEqual(early.map(f => f.target), [oldTarget, newTarget])
+    assert.match(early[0].message, /须满 30 天/)
+    assert.match(early[1].message, /须满 5 天/)
+  }
+})
 
 test('CHANGELOG 提取：最新段落的版本、日期与正文（含 ### 子标题）', () => {
   const content = [

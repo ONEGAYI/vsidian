@@ -24,10 +24,15 @@ import { isAddonSettingsLocateTarget, isAddonSettingsToast, type AddonSettingsLo
 import { isSettingsResourceCommand, isSettingsResourceSnapshot, type SettingsResourceCommand, type SettingsResourceSnapshot } from './addonSettingsResources'
 import { isToolCommand, isToolReply, type ToolCommand, type ToolReply } from './addonTools'
 import { isAddonBehaviorEnabledStateBroadcast, isAddonBehaviorInfo, parseAddonBehaviorStateStore } from './addonBehaviors'
+import {
+  isSuggestionCatalog, isSuggestionChange, isSuggestionPreferences,
+  type SuggestionChange, type SuggestionDescriptor, type SuggestionPreferences,
+} from './suggestionPreferences'
 import { parseBehaviorQueryFilter, type BehaviorQueryFilter } from './behaviorFilterQuery'
 import { isAddonRenderersRegisteredPayload, isAddonRenderersTablePayload } from './addonRenderers'
 import { isRendererRequest, isRendererReply, type RendererRequest, type RendererReply } from './rendererReferences'
 import { isAddonPasteRulesSnapshot } from './addonPasteRules'
+import { isCalloutId, isCalloutRegistrySnapshot, type CalloutRegistrySnapshot } from './addonCallouts'
 import { isAddonThemeEnvironmentPayload, isAddonThemesStatePayload } from './addonThemes'
 import { isAddonSettingDefinition, isAddonSettingGroupDeclaration, isAddonSettingSearchEntry, isAddonSettingStoredValue } from './addonSettings'
 import { ADDON_DEFAULT_BINDINGS_MAX } from './addonCommands'
@@ -1281,6 +1286,8 @@ export type HostToWebview =
    *  webview 重载（addonPage.ready）与宿主状态变化时推送；null = 无
    *  用户覆盖（全新默认态） */
   | { kind: 'addon.behaviors.state'; state: import('./addonBehaviors').AddonBehaviorStateStore | null }
+  | { kind: 'addon.suggestions.state'; preferences: SuggestionPreferences }
+  | { kind: 'addons.suggestions'; entries: SuggestionDescriptor[]; preferences: SuggestionPreferences; failed?: boolean }
   /** #476 行为禁用态广播（宿主 → 编辑器与设置 webview）：SDK
    *  behaviorState 面的数据源（disabled 完整键集 + 组件运行态表——
    *  AddonBehaviorEnabledStateBroadcast）。面板 ready 对账、组件启停与
@@ -1321,6 +1328,7 @@ export type HostToWebview =
    *  面板 ready 与快照变化时推送；停用/故障/代次结束的撤回同样经新快照
    *  广播——webview 侧旧版本快照迟到不回退 */
   | { kind: 'addonPasteRules.snapshot'; snapshot: import('./addonPasteRules').AddonPasteRulesSnapshot }
+  | { kind: 'addonCallouts.snapshot'; snapshot: CalloutRegistrySnapshot; saved?: boolean }
   /** #546 T07 主题目录状态（宿主 → 设置页 webview）：组件主题目录 + 唯一
    *  首选与可用性（形态与守卫的单一事实源在 shared/addonThemes）。设置页
    *  经 addons.themesGet 拉取；目录/首选/可用性变化后主动推送，webview 等
@@ -2533,6 +2541,9 @@ type WebviewMessage =
   /** T08（#357）设置页拉取行为冲突管理载荷（宿主以 addons.behaviors 应答；
    *  注册表或用户状态变化时亦主动推送，webview 幂等对账） */
   | { kind: 'addons.behaviorsGet' }
+  | { kind: 'addon.suggestions.report'; addonId: string; generation: number; entries: SuggestionDescriptor[] }
+  | { kind: 'addons.suggestionsGet' }
+  | { kind: 'addons.suggestionsUpdate'; change: SuggestionChange }
   /** T08（#357）行为逐项开关写入（设置页 → 宿主；批量只动提及键）；写入
    *  成功即推送全部活跃编辑器面板（热生效）并回推设置页权威态 */
   | { kind: 'addons.behaviorsSetDisabled'; keys: string[]; disabled: boolean }
@@ -2549,6 +2560,8 @@ type WebviewMessage =
   /** #546 T07 主题目录拉取（设置页 → 宿主；宿主以 addons.themesState 应答
    *  一次；目录/首选/可用性变化时亦主动推送，webview 幂等对账） */
   | { kind: 'addons.themesGet' }
+  | { kind: 'addonCallouts.select'; id: string; addonId: string }
+  | { kind: 'addonCallouts.locate'; id: string }
 
 /** P2-04（#281）目标编辑端口的编辑通道内消息（refEdit.message 载荷）：
  *  与根面板编辑通道同构——B 会话按同一 DocumentSession 管线处理（seq 去重、
@@ -3229,6 +3242,8 @@ export interface PaintProbe {
   readingFold?: ReadingFoldPaintProbe
   /** #655（T04）Callout 折叠绘制观测（无 Live 视图时缺省） */
   calloutFold?: CalloutFoldPaintProbe
+  /** 当前模式可见的 Callout 标识、标题计算色与自定义图标的实际宽度。 */
+  calloutAppearance?: Array<{ id: string; color: string; svgWidth: number }>
   /** #655（T04）阅读态 callout 折叠绘制观测（仅 reading 模式采集） */
   readingCalloutFold?: ReadingCalloutFoldPaintProbe
   /** #358 T09 渲染提供者接管绘制观测：文档内图形容器的生效提供者与
@@ -3717,6 +3732,8 @@ export interface PaintProbe {
      *  簇不在场时缺省——集成绘制层断言簇渲染证据） */
     tableCommands?: string[]
   }
+  /** #865 标准联想列表绘制命中与当前键盘高亮。 */
+  suggestions?: { visible: boolean; activeLabel: string | null; itemCount: number; searchFocused?: boolean; preview?: string; gridColumns?: number; customSlot?: string }
   /** #376 T01 双链联想候选绘制：浮层在场（会话开启）时的实际可见性
    *  （elementFromPoint 命中——样式注入失效时 DOM 在场但命中失败）、
    *  候选行计数与键盘高亮行/状态行文本（会话关闭时缺省）。jsdom 无布局
@@ -4491,6 +4508,9 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       typeof v.readingFold.arrowCollapsed === 'boolean' &&
       (v.readingFold.hiddenTextInDom === null || typeof v.readingFold.hiddenTextInDom === 'boolean') &&
       (v.readingFold.hiddenLinePainted === null || typeof v.readingFold.hiddenLinePainted === 'boolean'))) &&
+    (v.calloutAppearance === undefined || (Array.isArray(v.calloutAppearance) &&
+      v.calloutAppearance.every(row => isObject(row) && typeof row.id === 'string' &&
+        typeof row.color === 'string' && typeof row.svgWidth === 'number'))) &&
     (v.calloutFold === undefined || (isObject(v.calloutFold) &&
       typeof v.calloutFold.foldableCount === 'number' &&
       typeof v.calloutFold.foldCount === 'number' &&
@@ -4693,6 +4713,14 @@ function isPaintProbe(v: unknown): v is PaintProbe {
       (v.contextMenu.tableCommands === undefined || (
         Array.isArray(v.contextMenu.tableCommands) && v.contextMenu.tableCommands.every(isString)
       ))
+    )) &&
+    (v.suggestions === undefined || (
+      isObject(v.suggestions) && typeof v.suggestions.visible === 'boolean' &&
+      (v.suggestions.searchFocused === undefined || typeof v.suggestions.searchFocused === 'boolean') &&
+      (v.suggestions.preview === undefined || isString(v.suggestions.preview)) &&
+      (v.suggestions.customSlot === undefined || isString(v.suggestions.customSlot)) &&
+      (v.suggestions.gridColumns === undefined || isNonNegativeInt(v.suggestions.gridColumns)) &&
+      isNullOrString(v.suggestions.activeLabel) && isNonNegativeInt(v.suggestions.itemCount)
     )) &&
     (v.wikilinkSuggest === undefined || (
       isObject(v.wikilinkSuggest) &&
@@ -5822,6 +5850,10 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
     case 'addons.themesGet':
     case 'addonPage.ready':
       return true
+    case 'addonCallouts.locate':
+      return isCalloutId(v.id)
+    case 'addonCallouts.select':
+      return isCalloutId(v.id) && typeof v.addonId === 'string' && v.addonId.length > 0
     case 'addons.openExtension':
       return isString(v.extensionId)
     case 'addons.retry':
@@ -5900,6 +5932,12 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
         Array.isArray(v.behaviors) &&
         v.behaviors.every((entry) => isAddonBehaviorInfo(entry))
       )
+    case 'addon.suggestions.report':
+      return typeof v.addonId === 'string' && /^[a-zA-Z0-9_.-]+$/.test(v.addonId) &&
+        Number.isSafeInteger(v.generation) && isSuggestionCatalog(v.entries, v.addonId)
+    case 'addons.suggestionsUpdate':
+      return isSuggestionChange(v.change)
+    case 'addons.suggestionsGet':
     case 'addons.behaviorsGet':
       return true
     case 'addons.behaviorsSetDisabled':
@@ -6991,6 +7029,11 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
     case 'addonPage.directive':
       // #351 T02 装载指令内层守卫（单一事实源在 shared/addonPage）
       return isAddonPageDirective(v.directive)
+    case 'addon.suggestions.state':
+      return isSuggestionPreferences(v.preferences)
+    case 'addons.suggestions':
+      return isSuggestionCatalog(v.entries) && isSuggestionPreferences(v.preferences) &&
+        (v.failed === undefined || typeof v.failed === 'boolean')
     case 'addon.behaviors.state':
       // T07（#356）行为状态内层守卫（单一事实源在 shared/addonBehaviors；
       // null = 无用户覆盖）
@@ -7021,6 +7064,8 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
     case 'addonRenderers.table':
       // #358 T09 生效表内层守卫（单一事实源在 shared/addonRenderers）
       return isAddonRenderersTablePayload(v.table)
+    case 'addonCallouts.snapshot':
+      return isCalloutRegistrySnapshot(v.snapshot) && (v.saved === undefined || typeof v.saved === 'boolean')
     case 'addonPasteRules.snapshot':
       // #541 T01 粘贴规则快照内层守卫（单一事实源在 shared/addonPasteRules）
       return isAddonPasteRulesSnapshot(v.snapshot)

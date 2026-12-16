@@ -1049,6 +1049,9 @@ export async function writeFixtures(wsDir, { generatePerfSample, generateReading
   // #656（T05）Callout 转换样本（独立文件，见常量区注释）
   writeFileSync(path.join(wsDir, 'callout-plan.md'), CALLOUT_PLAN_DOC, 'utf8')
   writeFileSync(path.join(wsDir, 'callout-plan-crlf.md'), CALLOUT_PLAN_CRLF_DOC, 'utf8')
+  writeFileSync(path.join(wsDir, 'callout-review.md'), '开头\n\n> [!Review] 审阅\n> 需要复查。\n\n> [!note] 对照\n', 'utf8')
+  writeFileSync(path.join(wsDir, 'callout-type-menu.md'), '首段\n\n> [!tip]- **检查标题**\n> 原样保留正文\n', 'utf8')
+  writeFileSync(path.join(wsDir, 'callout-source.md'), '首段\n\n> [!Review] 校对\n> 保留正文\n', 'utf8')
   // #543 T03 附加组件文档导航样例（独立文件——导航零写回但会被打开，
   // 不与既有用例样本共用）：
   // - nav-target.md：标题/块锚点与行号定位的 Markdown 目标（LF）；
@@ -2349,6 +2352,8 @@ export async function writeFixtures(wsDir, { generatePerfSample, generateReading
     '',
   ].join('\n'), 'utf8')
   writeFileSync(path.join(wsDir, 't05-same.md'), 't05 同文档段落行一\n同文档段落行二\n\n同文档落点锚\n', 'utf8')
+  // #882：启动时纳入生产文件目录，不依赖新建文件的监听回调时序。
+  writeFileSync(path.join(wsDir, 'badgelinktarget.md'), 'badgeParagraph\nsecond line\n\n## Badge heading\n', 'utf8')
   // #381 T06 表格及引用内部 Live 联想：来源 A（嵌入 B）+ 目标 B（子目录，
   // 含表格）+ C（无 id 块）+ 同名文件（根/sub 各一，目录区分候选）
   mkdirSync(path.join(wsDir, 'sub'), { recursive: true })

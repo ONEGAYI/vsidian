@@ -3,10 +3,31 @@
 本文件记录 Vsidian 附加组件公开 API 面向调用者的可见行为变更：新增能力面、语义与参数修订、拒绝原因、预算与兼容边界。内部实现（模块拆分、性能手段、测试与文档调整）不在此记录。
 
 - API 版本独立于 Vsidian 本体版本号，但**发行点与本体重合**：API 随扩展一起打包分发，本体每次发布即 API 的发行点。开发中的变更记入顶部 `## Unreleased - 开发中` 段；本体发布时该段非空（本周期有调用者可见的 API 变更）即随发版升版转正为 `## <API 版本> - <日期>` 段，并在顶部重建空 Unreleased 段。
-- 升版幅度按变更性质：新增能力与兼容性修订升次版本，破坏性变更（签名/语义不兼容、移除）升主版本并按移除规则评估。发行即开始兼容承诺——弃用与移除的双门槛（两个后续 API 次版本且满 30 天）自实际发行日起算。版本状态以 `src/shared/addonApiCatalog.ts` 的发行台账（`ADDON_API_RELEASES`）为准。
+- 升版幅度按变更性质：新增能力与兼容性修订升次版本，破坏性变更（签名/语义不兼容、移除）升主版本并按移除规则评估。每项能力按首次正式弃用时的承诺计算等待期，移除前还须已发行两个后续 API 次版本。生效边界与版本状态见[公开 API 参考](docs/addons/api-reference.md#稳定-api-移除规则)，以 `src/shared/addonApiCatalog.ts` 的发行台账（`ADDON_API_RELEASES`）为准。
 - 接口签名与逐条语义以[公开 API 参考](docs/addons/api-reference.md)为准（从事实源生成，不手改）；本日志只回答「这一版变了什么」。
 
 ## Unreleased - 开发中
+
+- 稳定 API 移除规则：自本版正式发行起，首次发布弃用声明及替代方案的能力须满 5 天；以前的声明仍须满 30 天，重新公告不改变起点。两者均须在移除前已发行至少两个后续 API 次版本。
+- 编辑器页的 `sdk.cm6`、`sdk.headingFold`、`sdk.viewIdentity`、`sdk.syntax`、`sdk.hostSettings` 转为稳定入口。旧路径 `sdk.experimental.*` 保留并共用同一实例。兼容旧版的组件请保留相应实验声明，见[迁移指南](docs/addons/guide/experimental-and-contracts.md#五个编辑器页接口迁移)。
+- 新增宿主运行上下文的可选入口 [`callouts.register`](docs/addons/guide/renderers-and-themes.md#登记-callout-类型)（#862）。组件可独立声明类型、颜色、图标、别名和中文名；注册冲突会返回原因，停用或故障自动撤回。不要求页面脚本或实验声明。
+- 编辑器页新增稳定入口 `sdk.suggestions?.register`（#865）。组件声明触发前缀、用途与同步候选，不必声明实验接口。平台按组件和局部 ID 隔离注册，在实际编辑的 Live 实例里展示候选，确认时替换整个字段并按 `cursorOffset` 设置光标。见[输入联想样例](docs/addons/guide/editing-behaviors-and-commands.md#输入联想)。
+- 输入联想（#869）可按[语法位置、选区与触发起因](docs/addons/guide/editing-behaviors-and-commands.md#按语法位置和按键触发)匹配。原有字面前缀继续可用；另支持局部正则、同步回调、移入和可改绑的专用键。`on: []` 配合 `shortcut` 只接受直达。
+- 输入联想按 `purpose` 选择[生效来源与顺序](docs/addons/guide/editing-behaviors-and-commands.md#选择联想用途与来源)（#872）。声明 `wikilink` 或 `callout` 只增加可选来源，不自动接管；关闭整个用途时禁用所有来源。
+
+- 输入联想（#870）新增异步结果与分帧刷新、按阶段处理按键和确认、连续插入与同组件命令。既有单参数查询回调和数组返回值仍可用。见[异步候选与连续插入](docs/addons/guide/editing-behaviors-and-commands.md#异步候选与连续插入)。
+- 输入联想可选 `controls`（#873）：用稳定接口加入搜索框、筛选标签、按钮、候选预览与提示。查询和动作的 `filter` 返回当前标签 ID，候选的 `preview` 提供预览文字。见[独立搜索与控件](docs/addons/guide/editing-behaviors-and-commands.md#独立搜索与控件)。
+- 新增实验入口 [`suggestionRender`](docs/addons/guide/editing-behaviors-and-commands.md#联想槽位与面板自绘) 1.0.0（#879）。组件可在隔离容器内替换一个槽或整个面板内部，平台保留定位、轮换与确认。**Experimental**: Declare `suggestionRender` separately to render one slot or the panel interior. The platform retains positioning, cycling and acceptance.
+- [联想网格与分栏](docs/addons/guide/editing-behaviors-and-commands.md#联想网格与分栏)（#877）：实验入口 `suggestionLayout@1.0.0` 可按阶段重排已注册的控件，支持行列嵌套、区域滚动和自适应网格。需在清单声明兼容范围；稳定列表和常用控件不依赖此入口。
+
+- 双链联想（#874）新增 [`request.wikilink.files`](docs/addons/guide/editing-behaviors-and-commands.md#重排双链文件候选)。组件可重排文件列表，确认时把当前候选交给平台处理三档路径、锚点与默认显示文字。/ Selected wikilink providers can reorder file results and delegate acceptance to the editor.
+
+- 双链联想（#878）支持[标题查询与字段转阶段](docs/addons/guide/editing-behaviors-and-commands.md#从文件继续选择标题)。按 `wikilink.stage` 区分 `files` 与 `headings`，同名标题可按行号区分。/ Selected providers can reuse heading queries, field transitions and duplicate-title warnings.
+
+- 新增实验入口 [`sdk.experimental.suggestionPreview` 1.0.0](docs/addons/guide/experimental-and-contracts.md#联想正文临时预览experimentalsuggestionpreview)（#876）。显式声明后可按联想 ID 绑定正文临时预览，浏览候选不提交编辑。仅使用稳定联想的组件无需改动。
+  - **English**: Opt in to `suggestionPreview` 1.0.0 to preview insertion text or Callout styling by suggestion ID. Existing stable providers require no changes.
+
+- 双链联想（#880）支持[查询块并委托确认](docs/addons/guide/editing-behaviors-and-commands.md#选择带或不带-id-的块)。`wikilink.stage === 'block'` 时可调用 `blocks()`，复用已有 ID 或在确认时由平台补写。/ Selected providers can query blocks and delegate ID creation without receiving write access to other notes.
 
 ## 1.10.0 - 2026-12-14
 

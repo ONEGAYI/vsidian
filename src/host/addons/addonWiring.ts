@@ -39,6 +39,7 @@ import { AddonRegistry, createDefaultRegistryPorts, type AddonDefinition } from 
 import { AddonRuntime, type AddonPreferenceStore } from './addonRuntime'
 import { createAddonResourceSession } from '../runtimeResourceWiring'
 import type { AddonExportConverterService } from './addonExportConverters'
+import type { CalloutRegistrySnapshot } from '../../shared/addonCallouts'
 import {
   createEditorPanelRecord,
   pushEditorPanelDirectives,
@@ -54,6 +55,7 @@ import {
 import { AddonSettingsService, type AddonSettingsPersistencePort, type AddonSettingsUpdateResult } from './addonSettingsService'
 import { AddonStorageService } from './addonStorageService'
 import { AddonBehaviorStateService } from './addonBehaviorStateService'
+import { SuggestionService } from './suggestionService'
 import { AddonBehaviorViewService } from './addonBehaviorViewService'
 import { AddonBehaviorCatalogService } from './addonBehaviorCatalogService'
 import { mergeBehaviorOrderPreservingUnknown, type AddonBehaviorEnabledStateBroadcast } from '../../shared/addonBehaviors'
@@ -77,6 +79,7 @@ import type { SettingsService } from '../settingsService'
 import { createAddonRealpathGuard } from './addonRealpathGuard'
 import { t } from '../../shared/i18n'
 import type { AddonCommandReport } from '../../shared/addonCommands'
+import { calloutSourceId, calloutSourceEntry } from '../../shared/addonCallouts'
 
 /** 本扩展自身 ID（附加组件建议声明对它的原生依赖） */
 export const VSIDIAN_EXTENSION_ID = 'onegayi.vsidian'
@@ -103,6 +106,8 @@ export interface VsidianAddonExports {
 
 /** 编辑器面板桥（textEditorProvider 消费；#351） */
 export interface AddonEditorBridge {
+  /** 导出准备不依赖编辑器面板在场。 */
+  calloutSnapshot(): CalloutRegistrySnapshot
   /** 期望装载组件的资源根（编辑器面板 localResourceRoots 增量；目录去重） */
   editorResourceRoots(): vscode.Uri[]
   /** 面板消息路由（addonPage.* 与 addonCommands.report）；返回是否消费（消费后 provider 不再下发会话） */
@@ -278,6 +283,7 @@ export function createAddonWiring(
   context: vscode.ExtensionContext,
   hostSettings: SettingsService,
   navigateSettings?: (message: Extract<WebviewToHost, { kind: 'addonSettings.navigate' }>, isCurrent: () => boolean) => void,
+  navigateCallout?: (entry: string) => void,
 ): AddonWiring {
   const channel = vscode.window.createOutputChannel(t('host.addonsChannelName'))
   const log = (message: string): void => {
@@ -297,6 +303,9 @@ export function createAddonWiring(
   // 扩展安装目录为资源授权锚（extensionUri.fsPath）
   // #353 T04：设置服务（定义注册/按批读写/变化事件）随 runtime 装配
   const preferenceStore = createPreferenceStore(context)
+  const suggestionKey = 'vsidian.suggestions.v1'
+  const suggestions = new SuggestionService(context.globalState.get(suggestionKey),
+    value => context.globalState.update(suggestionKey, value))
   const settingsLog = (stage: string, addonId: string, detail: string): void => {
     log(`addon ${addonId} settings ${stage}: ${detail}`)
   }
@@ -424,6 +433,11 @@ export function createAddonWiring(
     installDirOf: (addonId) => vscode.extensions.getExtension(addonId)?.extensionUri.fsPath,
     log: (stage, addonId, detail) => log(`addon ${addonId} ${stage}: ${detail}`),
   })
+  // 首次发现按稳定 ID 选择。安装新组件或重启前已有的来源优先，不受新组件的 ID 影响。
+  const calloutDefaultsKey = 'vsidian.callouts.defaults.v1'
+  runtime.callouts.retainDefaults(context.globalState.get(calloutDefaultsKey))
+  const calloutPreferredKey = 'vsidian.callouts.preferred.v1'
+  runtime.callouts.restorePreferences(context.globalState.get(calloutPreferredKey))
   // T08（#357）行为注册目录：编辑器面板上报对账（runState 门控与 T10 命令
   // 服务同口径）；停用/故障回收经下方 runtime.onChanged reconcile
   const behaviorCatalog = new AddonBehaviorCatalogService({
@@ -480,7 +494,10 @@ export function createAddonWiring(
         }
       },
       getAllExtensions: () => vscode.extensions.all.map(toExtensionLike),
-      onExtensionsChanged: (listener) => vscode.extensions.onDidChange(listener),
+      onExtensionsChanged: (listener) => vscode.extensions.onDidChange(() => {
+        runtime.callouts.retainDefaults()
+        listener()
+      }),
     },
     registry,
   )
@@ -632,6 +649,7 @@ export function createAddonWiring(
     addonId: plan.addonId,
     generation: plan.generation,
     page: plan.page,
+    experimental: registry.declaredExperiments(plan.addonId),
     scriptUri: webview.asWebviewUri(vscode.Uri.file(plan.entryFsPath)).toString(),
     cssUris: plan.cssFsPaths.map((fsPath) => webview.asWebviewUri(vscode.Uri.file(fsPath)).toString()),
     ...(plan.resourceBaseFsPath !== null
@@ -820,6 +838,16 @@ export function createAddonWiring(
     webview: vscode.Webview
   }
   const editorPanels = new Map<string, EditorPanelRecord>()
+  const postSuggestionPreferences = (webview: vscode.Webview) => {
+    void webview.postMessage({ kind: 'addon.suggestions.state', preferences: suggestions.preferences })
+      .then(undefined, err => log(`suggestions-state: ${String(err)}`))
+  }
+  const postSuggestionCatalog = (failed = false) => {
+    if (!settingsPanel) return
+    void settingsPanel.webview.postMessage({
+      kind: 'addons.suggestions', entries: suggestions.catalog(), preferences: suggestions.preferences, failed,
+    }).then(undefined, err => log(`suggestions-catalog: ${String(err)}`))
+  }
   const panelListeners = new Set<() => void>()
 
   /** 编辑器面板对账端口（指令/广播经面板 webview；manifest 地址由其铸造） */
@@ -1040,6 +1068,26 @@ export function createAddonWiring(
 
   pasteRuleService.onChanged(() => refreshPasteRulesSnapshot())
 
+  const pushCalloutsTo = (record: { webview: vscode.Webview }, saved?: boolean): void => {
+    try {
+      void record.webview.postMessage({ kind: 'addonCallouts.snapshot', snapshot: runtime.callouts.snapshot(), saved })
+        .then(undefined, () => {})
+    } catch {
+      // 已销毁的面板由 panelDisposed 回收。
+    }
+  }
+  let savedDefaults = runtime.callouts.discoveryDefaults()
+  const offCallouts = runtime.callouts.onChanged(() => {
+    for (const record of editorPanels.values()) pushCalloutsTo(record)
+    if (settingsPanel) pushCalloutsTo(settingsPanel)
+    const next = runtime.callouts.discoveryDefaults()
+    if (Object.entries(next).some(([id, owner]) => savedDefaults[id] !== owner)) {
+      savedDefaults = next
+      void context.globalState.update(calloutDefaultsKey, next)
+        .then(undefined, error => log(`callout-defaults-save: ${String(error)}`))
+    }
+  })
+
   const handleEditorPanelMessage = (record: EditorPanelRecord, message: unknown, isCurrentPage: () => boolean): boolean => {
     if (!isWebviewToHost(message)) {
       return false
@@ -1049,13 +1097,21 @@ export function createAddonWiring(
       //（同代次幂等重发；不归零会把重载误判为「已推送」而永远跳过）
       record.pushed.clear()
       record.pendingVerify.clear()
+      postSuggestionPreferences(record.webview)
       pushEditorDirectives(record)
       // #358 T09：渲染生效表随 ready 直发（webview 重载后桥状态归零）
       pushRendererTableTo(record)
       // #541 T01：粘贴规则快照随 ready 直发（新开页面拿到当前有效快照）
       pushPasteRulesTo(record)
+      pushCalloutsTo(record)
       // #546 T07：页面明暗环境随 ready 直发（webview 重载后 SDK 缓存归零）
       postThemeEnvironmentTo(record.webview)
+      return true
+    }
+    if (message.kind === 'addonCallouts.locate') {
+      if (calloutSourceId(runtime.callouts.snapshot(), message.id) === message.id) {
+        navigateCallout?.(calloutSourceEntry(message.id))
+      }
       return true
     }
     if (message.kind === 'addonSettings.navigate') {
@@ -1087,6 +1143,19 @@ export function createAddonWiring(
       commandService.syncReport(message.addonId, message.generation, message.commands)
       return true
     }
+    // 先验证该编辑页确实收到这一代的装载指令，避免旧页回包撤销新来源。
+    if (message.kind === 'addon.suggestions.report') {
+      const { addonId, generation, entries } = message
+      if (record.pushed.get(addonId) === generation && runtime.isEditorGenerationCurrent(addonId, generation)) {
+        const saving = suggestions.report(addonId, generation, entries)
+        if (saving) {
+          for (const panel of editorPanels.values()) postSuggestionPreferences(panel.webview)
+          void saving.then(ok => { if (!ok) log('suggestions: failed to save discovered sources') })
+        }
+        postSuggestionCatalog()
+      }
+      return true
+    }
     // T08（#357）行为注册表全量对账上报（行为 runtime 驱动；runState 门控
     // 与整组件替换在目录服务内——空表即全撤信号）
     if (message.kind === 'addon.behaviors.report') {
@@ -1103,6 +1172,7 @@ export function createAddonWiring(
   }
 
   const editorBridge: AddonEditorBridge = {
+    calloutSnapshot: () => runtime.callouts.snapshot(),
     editorResourceRoots: () => directiveRootsOf(runtime.desiredEditorLoads()),
     handlePanelMessage: (sessionId, webview, message, isCurrentPage) => {
       if (!isCurrentPage()) return false
@@ -1214,6 +1284,16 @@ export function createAddonWiring(
         releaseResources(record)
         record.pushed = null
         pushSettingsDirectives(record)
+        pushCalloutsTo(record)
+        return true
+      }
+      case 'addonCallouts.select': {
+        const record = settingsPanel
+        if (!record || record.webview !== webview) return true
+        void runtime.callouts.choose(message.id, message.addonId, value =>
+          context.globalState.update(calloutPreferredKey, value)).then(saved => {
+          if (settingsPanel === record) pushCalloutsTo(record, saved)
+        })
         return true
       }
       case 'addonSettings.tool': {
@@ -1354,6 +1434,17 @@ export function createAddonWiring(
         }
         return true
       }
+      case 'addons.suggestionsGet':
+        ensureRecord()
+        postSuggestionCatalog()
+        return true
+      case 'addons.suggestionsUpdate':
+        ensureRecord()
+        void suggestions.update(message.change).then(ok => {
+          if (ok) for (const panel of editorPanels.values()) postSuggestionPreferences(panel.webview)
+          postSuggestionCatalog(!ok)
+        })
+        return true
       // ---- T08（#357）行为冲突管理写入（设置页 UI 的正式通道；拉取由
       // settingsPage 经 page.getBehaviorsState 直接应答，同 addons.get 模式） ----
       case 'addons.behaviorsSetDisabled': {
@@ -1467,6 +1558,9 @@ export function createAddonWiring(
   const offRuntimeChanged = runtime.onChanged(() => {
     // #359 T10：状态变化后对账命令目录（停用/故障/代次释放 → 整组件回收）
     reconcileCommandService()
+    if (suggestions.releaseStale((id, generation) => runtime.isEditorGenerationCurrent(id, generation))) {
+      postSuggestionCatalog()
+    }
     // T08（#357）：状态变化后对账行为目录（停用/故障/代次释放 → 整组件
     // 回收；编辑器面板全部关闭不清目录——设置页仍可管理最后已知注册面）
     for (const addonId of behaviorCatalog.addonIds()) {
@@ -1679,6 +1773,7 @@ export function createAddonWiring(
       offBehaviorCatalogChanged()
       commandService.dispose()
       offRendererRuntimeChanged()
+      offCallouts()
       offSettingsChangedForThemes()
       runtime.dispose()
       coordinator.dispose()

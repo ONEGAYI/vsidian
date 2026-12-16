@@ -1066,7 +1066,28 @@ export function createTextEditorProvider(
     })
     return 'pending'
   }
+  // 页面以 token、引用以内层 portId 隔离。只保留最新一帧的未编号块首行，
+  // 不缓存目标全文；同一 owner 换代或退役立即吊销旧确认资格。
+  interface BlockScope {
+    generation: number
+    target: string
+    grant?: { document: vscode.TextDocument; version: number; lines: Set<number> }
+    accepting?: number
+  }
+  const blockQueries = new Map<symbol | string, BlockScope>()
+  // 仅测试命令可武装：不替代写入或确认，精确把 Esc 排在真实补写与因果登记之间。
+  let registrationHold: { origin: string; wait: Promise<void>; release(): void; owner?: symbol | string } | undefined
+  const cancelBlock = (owner: symbol | string, origin: string, reqId: number) => {
+    const scope = blockQueries.get(owner)
+    if (scope?.accepting === reqId) {
+      blockQueries.delete(owner)
+      if (registrationHold?.owner === owner) registrationHold.release()
+    }
+    void blockIdCoordinator.cancelAccept(origin, reqId, owner)
+  }
   const retireBlockOwner = (entry: SessionEntry, owner: symbol | string): Promise<void> => {
+    blockQueries.delete(owner)
+    if (registrationHold?.owner === owner) registrationHold.release()
     const settled = entry.session.whenEditsSettled()
     return blockIdCoordinator.retireOwner(entry.doc.uri.toString(), owner, async () => {
       await settled
@@ -3270,24 +3291,38 @@ export function createTextEditorProvider(
     entry: SessionEntry,
     doc: vscode.TextDocument,
     message: Extract<WebviewToHost, { kind: 'wikilink.block.query' }>,
+    owner: symbol | string,
     send: SendPageReply,
   ): Promise<void> => {
+    const scope: BlockScope = { generation: message.generation, target: message.target }
+    blockQueries.set(owner, scope)
     await entry.session.whenEditsSettled()
+    if (blockQueries.get(owner) !== scope) return
+    let document: vscode.TextDocument | undefined
     // sameDocFsPath（2026-10-14）：空目标（省略文件名 `[[#^`）按当前文档枚举
     const result = await queryWikilinkBlocks(message.target, message.query, vaultResolveCtxOf(doc), {
       exists: statFileRealPath,
       openTextDocument: (fsPath) => {
         const hit = findOpenTextDocument(fsPath)
+        document = hit
         return hit ? { text: hit.getText(), version: hit.version } : null
       },
       openTextDocumentFromDisk: async (fsPath) => {
         const opened = await vscode.workspace.openTextDocument(vscode.Uri.file(fsPath))
+        document = opened
         return { text: opened.getText(), version: opened.version }
       },
     }, doc.uri.fsPath, {
       // #556 T3：与标题查询同源的短名补查注入
       lookupShortname: shortnameLookupOf(doc.uri.fsPath),
     })
+    if (blockQueries.get(owner) !== scope) return
+    if (result.status === 'ready' && document) {
+      scope.grant = {
+        document, version: result.targetVersion,
+        lines: new Set(result.items.filter(item => !item.blockId).map(item => item.line)),
+      }
+    }
     const base = {
       kind: 'wikilink.block.query.result' as const,
       sessionId: message.sessionId,
@@ -3312,8 +3347,6 @@ export function createTextEditorProvider(
     isCurrentPage: () => boolean,
     send: SendPageReply,
   ): Promise<void> => {
-    await entry.session.whenEditsSettled()
-    if (!isCurrentPage()) return
     const fail = (reason: 'no-workspace' | 'target-not-found' | 'target-not-md' | 'read-error' |
       'target-changed' | 'apply-failed' | 'target-ambiguous' | 'target-pending'): void => {
       send({
@@ -3326,125 +3359,141 @@ export function createTextEditorProvider(
         reason,
       })
     }
-    // 目标解析（2026-10-14）：空目标（省略文件名 `[[#^`）＝本文件锚点，
-    // 直接以来源文档为目标（与查询应答 sameDocFsPath 同口径）；非空仍走
-    // 来源相对语义解析（不按部分文件名猜目标）
-    let targetFsPath: string
-    if (message.target.trim() === '') {
-      targetFsPath = doc.uri.fsPath
-    } else {
-      const resolution = await resolveVaultLinkFile(
-        message.target,
-        vaultResolveCtxOf(doc),
-        statFileRealPath,
-        undefined,
-        shortnameLookupOf(doc.uri.fsPath),
-      )
-      if (!isCurrentPage()) return
-      if (resolution.kind === 'no-workspace') {
-        return fail('no-workspace')
-      }
-      // #556 T3 短名补查分态：多候选/清单未就绪时无法定位明确目标，真实
-      // 回传（webview 接受失败走既有提示路径，不按部分文件名猜目标）
-      if (resolution.kind === 'ambiguous') {
-        return fail('target-ambiguous')
-      }
-      if (resolution.kind === 'pending') {
-        return fail('target-pending')
-      }
-      if (resolution.kind === 'escape' || resolution.kind === 'not-found') {
-        return fail('target-not-found')
-      }
-      targetFsPath = resolution.fsPath
-    }
-    if (classifyVaultFileCategory(targetFsPath) !== 'markdown') {
-      return fail('target-not-md')
-    }
-    let target: vscode.TextDocument
-    const opened = findOpenTextDocument(targetFsPath)
-    if (opened !== undefined) {
-      target = opened
-    } else {
-      try {
-        target = await vscode.workspace.openTextDocument(vscode.Uri.file(targetFsPath))
-      } catch {
-        return fail('read-error')
-      }
-    }
-    if (!isCurrentPage()) return
-    // 目标写入守卫 1：版本核对——查询后目标正文有改动即淘汰本次接受
-    //（磁盘读取目标两次装载为同一实例，版本连续可比）
-    if (target.version !== message.targetVersion) {
+    const scope = blockQueries.get(requestOwner)
+    const grant = scope?.grant
+    if (!scope || !grant || scope.target !== message.target || scope.generation !== message.generation ||
+      grant.version !== message.targetVersion || !grant.lines.has(message.line) || scope.accepting !== undefined) {
       return fail('target-changed')
     }
-    // 目标写入守卫 2：块身份计划——按查询时的块首行重算补写计划
-    const plan = planTargetBlockId(target.getText(), message.line)
-    if (plan === null) {
-      return fail('target-changed')
-    }
-    const isSameDoc = process.platform === 'win32'
-      ? targetFsPath.toLowerCase() === doc.uri.fsPath.toLowerCase()
-      : targetFsPath === doc.uri.fsPath
-    // 省略文件名（空目标）＝本文件锚点：alias 空串——webview 确认不补默认
-    // 别名（`[[#^块ID]]` 直接成立）；显式写出的目标（含显式自引）仍补
-    // 目标文件名默认别名（既有行为不变）
-    const aliasOfResult = message.target.trim() === ''
-      ? ''
-      : defaultAliasOf(path.basename(targetFsPath), 'markdown')
-    if (plan.kind === 'reused') {
-      // 防御分支：版本未变时不应出现（查询时无 id 现在有）；复用零写入
+    scope.accepting = message.reqId
+    const current = () => isCurrentPage() && blockQueries.get(requestOwner) === scope
+    try {
+      await entry.session.whenEditsSettled()
+      if (!current()) return
+      // 目标解析（2026-10-14）：空目标（省略文件名 `[[#^`）＝本文件锚点，
+      // 直接以来源文档为目标（与查询应答 sameDocFsPath 同口径）；非空仍走
+      // 来源相对语义解析（不按部分文件名猜目标）
+      let targetFsPath: string
+      if (message.target.trim() === '') {
+        targetFsPath = doc.uri.fsPath
+      } else {
+        const resolution = await resolveVaultLinkFile(
+          message.target,
+          vaultResolveCtxOf(doc),
+          statFileRealPath,
+          undefined,
+          shortnameLookupOf(doc.uri.fsPath),
+        )
+        if (!current()) return
+        if (resolution.kind === 'no-workspace') {
+          return fail('no-workspace')
+        }
+        // #556 T3 短名补查分态：多候选/清单未就绪时无法定位明确目标，真实
+        // 回传（webview 接受失败走既有提示路径，不按部分文件名猜目标）
+        if (resolution.kind === 'ambiguous') {
+          return fail('target-ambiguous')
+        }
+        if (resolution.kind === 'pending') {
+          return fail('target-pending')
+        }
+        if (resolution.kind === 'escape' || resolution.kind === 'not-found') {
+          return fail('target-not-found')
+        }
+        targetFsPath = resolution.fsPath
+      }
+      if (classifyVaultFileCategory(targetFsPath) !== 'markdown') {
+        return fail('target-not-md')
+      }
+      const target = grant.document
+      if (target.isClosed || findOpenTextDocument(targetFsPath) !== target) return fail('target-changed')
+      const stat = await vscode.workspace.fs.stat(target.uri)
+      if (!current()) return
+      if (vscode.workspace.fs.isWritableFileSystem(target.uri.scheme) === false ||
+        ((stat.permissions ?? 0) & vscode.FilePermission.Readonly)) return fail('apply-failed')
+      // 目标写入守卫 1：版本核对——查询后目标正文有改动即淘汰本次接受
+      //（磁盘读取目标两次装载为同一实例，版本连续可比）
+      if (target.isClosed || target.version !== message.targetVersion) {
+        return fail('target-changed')
+      }
+      // 目标写入守卫 2：块身份计划——按查询时的块首行重算补写计划
+      const plan = planTargetBlockId(target.getText(), message.line)
+      if (plan === null) {
+        return fail('target-changed')
+      }
+      const isSameDoc = process.platform === 'win32'
+        ? targetFsPath.toLowerCase() === doc.uri.fsPath.toLowerCase()
+        : targetFsPath === doc.uri.fsPath
+      // 省略文件名（空目标）＝本文件锚点：alias 空串——webview 确认不补默认
+      // 别名（`[[#^块ID]]` 直接成立）；显式写出的目标（含显式自引）仍补
+      // 目标文件名默认别名（既有行为不变）
+      const aliasOfResult = message.target.trim() === ''
+        ? ''
+        : defaultAliasOf(path.basename(targetFsPath), 'markdown')
+      if (plan.kind === 'reused') {
+        // 防御分支：版本未变时不应出现（查询时无 id 现在有）；复用零写入
+        return send({
+          kind: 'wikilink.block.accept.result',
+          sessionId: message.sessionId, docUri: message.docUri,
+          reqId: message.reqId, generation: message.generation,
+          ok: true, blockId: plan.id, alias: aliasOfResult,
+        })
+      }
+      const targetCrlf = target.eol === vscode.EndOfLine.CRLF
+      const markerText = targetCrlf ? plan.insertText.replace(/\n/g, '\r\n') : plan.insertText
+      if (isSameDoc) {
+        // 源与目标同一文档：宿主不写（避免 undo 两笔）——标记插入点换算为
+        // webview LF 坐标随包返回，由 webview 并入同一笔确认编辑（V01 场景
+        // 2 验证的一笔受控操作路径）
+        const markerLfOffset = new NewlineCoordinator(target.getText()).hostOffsetToLf(plan.insertOffset)
+        return send({
+          kind: 'wikilink.block.accept.result',
+          sessionId: message.sessionId, docUri: message.docUri,
+          reqId: message.reqId, generation: message.generation,
+          ok: true, blockId: plan.id, sameDoc: true,
+          markerLfOffset, markerText: plan.insertText, alias: aliasOfResult,
+        })
+      }
+      // 跨文档：宿主先补写 ^id（V01 场景 1 路径），成功后登记因果记录
+      const edit = new vscode.WorkspaceEdit()
+      edit.insert(target.uri, target.positionAt(plan.insertOffset), markerText)
+      const ok = await vscode.workspace.applyEdit(edit)
+      if (!ok) {
+        return fail('apply-failed')
+      }
+      if (registrationHold?.origin === message.docUri && current()) {
+        registrationHold.owner = requestOwner
+        await registrationHold.wait
+      }
+      await blockIdCoordinator.registerPending({
+        reqId: message.reqId,
+        requestOwner,
+        originDocUri: message.docUri,
+        targetFsPath,
+        id: plan.id,
+        markerLf: plan.insertText,
+        offset: plan.insertOffset,
+        versionAfterInsert: target.version,
+        blockFirstLine: message.line,
+        targetCrlf,
+      })
+      if (!current()) {
+        // cancel 可能早于 registerPending，登记后必须再按相同 owner 和请求号收尾。
+        // 页面退役仍走原有的来源权威文本复核，不能撤回已经实际引用的标记。
+        if (!isCurrentPage()) await retireBlockOwner(entry, requestOwner)
+        else await blockIdCoordinator.cancelAccept(message.docUri, message.reqId, requestOwner)
+        return
+      }
       return send({
         kind: 'wikilink.block.accept.result',
         sessionId: message.sessionId, docUri: message.docUri,
         reqId: message.reqId, generation: message.generation,
         ok: true, blockId: plan.id, alias: aliasOfResult,
       })
+    } catch {
+      if (current()) fail('apply-failed')
+    } finally {
+      scope.accepting = undefined
     }
-    const targetCrlf = target.eol === vscode.EndOfLine.CRLF
-    const markerText = targetCrlf ? plan.insertText.replace(/\n/g, '\r\n') : plan.insertText
-    if (isSameDoc) {
-      // 源与目标同一文档：宿主不写（避免 undo 两笔）——标记插入点换算为
-      // webview LF 坐标随包返回，由 webview 并入同一笔确认编辑（V01 场景
-      // 2 验证的一笔受控操作路径）
-      const markerLfOffset = new NewlineCoordinator(target.getText()).hostOffsetToLf(plan.insertOffset)
-      return send({
-        kind: 'wikilink.block.accept.result',
-        sessionId: message.sessionId, docUri: message.docUri,
-        reqId: message.reqId, generation: message.generation,
-        ok: true, blockId: plan.id, sameDoc: true,
-        markerLfOffset, markerText: plan.insertText, alias: aliasOfResult,
-      })
-    }
-    // 跨文档：宿主先补写 ^id（V01 场景 1 路径），成功后登记因果记录
-    const edit = new vscode.WorkspaceEdit()
-    edit.insert(target.uri, target.positionAt(plan.insertOffset), markerText)
-    const ok = await vscode.workspace.applyEdit(edit)
-    if (!ok) {
-      return fail('apply-failed')
-    }
-    await blockIdCoordinator.registerPending({
-      reqId: message.reqId,
-      requestOwner,
-      originDocUri: message.docUri,
-      targetFsPath,
-      id: plan.id,
-      markerLf: plan.insertText,
-      offset: plan.insertOffset,
-      versionAfterInsert: target.version,
-      blockFirstLine: message.line,
-      targetCrlf,
-    })
-    if (!isCurrentPage()) {
-      // 补写已提交但来源页在等待期间离开：走既有安全撤回，只处理这个旧请求。
-      await retireBlockOwner(entry, requestOwner)
-      return
-    }
-    return send({
-      kind: 'wikilink.block.accept.result',
-      sessionId: message.sessionId, docUri: message.docUri,
-      reqId: message.reqId, generation: message.generation,
-      ok: true, blockId: plan.id, alias: aliasOfResult,
-    })
   }
 
   // ---- #197 反链面板：快照应答与条目跳转（面板级 UI 意图的执行体） ----
@@ -5088,8 +5137,8 @@ export function createTextEditorProvider(
         // #380 T05 块联想查询：主正文经原会话（同标题查询边界——异步执行，
         // 先等在途编辑应用；reqId/generation 原样回显，迟到由 webview 拒收）
         if (isWebviewToHost(message) && message.kind === 'wikilink.block.query' &&
-          message.docUri === document.uri.toString()) {
-          void respondWikilinkBlockQuery(entry, document, message, send)
+          message.docUri === docUri && message.sessionId === sessionId) {
+          void respondWikilinkBlockQuery(entry, document, message, token, send)
           return
         }
         // #380 T05 无 ID 块接受：宿主先按目标写入守卫补写 ^id（V01 放行
@@ -5109,7 +5158,7 @@ export function createTextEditorProvider(
         }
         if (isWebviewToHost(message) && message.kind === 'wikilink.block.cancel' &&
           message.docUri === docUri && message.sessionId === sessionId) {
-          void blockIdCoordinator.cancelAccept(message.docUri, message.reqId, token)
+          cancelBlock(token, message.docUri, message.reqId)
           return
         }
         // #224 引用视图订阅：provider 层拦截（协调器与订阅表在 provider 域，
@@ -5394,7 +5443,7 @@ export function createTextEditorProvider(
                     void respondWikilinkHeadingQuery(bEntry, bEntry.doc, inner, sendRefReply)
                     return
                   case 'wikilink.block.query':
-                    void respondWikilinkBlockQuery(bEntry, bEntry.doc, inner, sendRefReply)
+                    void respondWikilinkBlockQuery(bEntry, bEntry.doc, inner, binding.portId, sendRefReply)
                     return
                   case 'wikilink.block.accept': {
                     const finish = beginAsyncPageWrite(retentionHandle)
@@ -5405,7 +5454,7 @@ export function createTextEditorProvider(
                     void blockIdCoordinator.confirmLinked(inner.docUri, inner.reqId, binding.portId)
                     return
                   case 'wikilink.block.cancel':
-                    void blockIdCoordinator.cancelAccept(inner.docUri, inner.reqId, binding.portId)
+                    cancelBlock(binding.portId, inner.docUri, inner.reqId)
                     return
                 }
                 return
@@ -6483,6 +6532,7 @@ export function createTextEditorProvider(
     (section) => settings?.page.openWithSection(section),
     {
       graphics: settings?.pdfGraphics,
+      calloutSnapshot: addons?.calloutSnapshot,
       outWebviewDir: path.join(context.extensionUri.fsPath, 'out', 'webview'),
       // T04（#624）批量条目捕获：provider capturePdfBatchDoc（已打开未保存
       // 权威文本 + 嵌入预取；未打开走工作区读取通道）
@@ -7047,6 +7097,14 @@ export function createTextEditorProvider(
         return true
       },
     ),
+    vscode.commands.registerCommand('onegayi.vsidian._test.holdBlockRegistration', (origin?: string) => {
+      registrationHold?.release()
+      registrationHold = undefined
+      if (!origin) return
+      let release!: () => void
+      const wait = new Promise<void>(resolve => { release = resolve })
+      registrationHold = { origin, wait, release }
+    }),
     vscode.commands.registerCommand(
       // #316 测试缝：bind 在途屏障武装——此后首个到达 openTextDocument 恢复点
       // 的 refEdit.bind 挂起（hits 计数供用例确认已挂住）；release 放行

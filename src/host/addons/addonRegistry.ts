@@ -24,6 +24,7 @@ import type { AddonSettingsUpdateResult } from './addonSettingsService'
 import type { AddonSettingSource, AddonSettingValue } from '../../shared/addonSettings'
 import type { AddonStorageFacet } from '../../shared/addonStorage'
 import type { AddonPasteRulesRegisterResult } from '../../shared/addonPasteRules'
+import type { AddonCalloutsFacet } from '../../shared/addonCallouts'
 import type { AddonThemesRegistrationFacet } from '../../shared/addonThemes'
 import type { AddonExportConvertersContextApi } from '../../shared/addonExportApi'
 import type { AddonResourceManager, AddonResourceReader } from '../../shared/addonRuntimeResources'
@@ -107,6 +108,8 @@ export interface AddonSetupContext extends AddonRegistrationContext {
 /** 运行上下文（enable 生命周期：编辑器页面入口 + 运行通道 + 粘贴规则 +
  *  清理回调。开启时装配；关闭或故障时释放所属注册） */
 export interface AddonEnableContext extends AddonRegistrationContext {
+  /** 声明 Callout 默认外观，不要求注册编辑器页面或联想。 */
+  readonly callouts?: AddonCalloutsFacet
   /** 仅本次运行代次可用的受控资源读取。 */
   readonly runtimeResources?: AddonResourceReader
   /** 编辑器页入口登记（自身安装目录内的相对路径；每组件一个编辑器入口，
@@ -176,7 +179,7 @@ const NOOP_HOOKS: AddonRegistryHooks = {
 }
 
 export class AddonRegistry {
-  private readonly records = new Set<string>()
+  private readonly records = new Map<string, readonly string[]>()
   private readonly listeners = new Set<AddonRegistryListener>()
 
   constructor(
@@ -214,7 +217,7 @@ export class AddonRegistry {
       return { ok: false, reason: 'already-registered' }
     }
     const context: AddonRegistrationContext = { addonId: owner.id, apiVersion: this.ports.apiVersion }
-    this.records.add(owner.id)
+    this.records.set(owner.id, Object.keys(parsed.declaration.experimental ?? {}))
     // 生命周期驱动交 runtime（异常在 hooks 内捕获为故障，不冒泡）
     this.hooks.onAccepted(owner.id, definition)
     this.notify(owner.id)
@@ -236,7 +239,12 @@ export class AddonRegistry {
 
   /** 全部已注册组件 ID（协调器状态合并用） */
   registeredIds(): readonly string[] {
-    return [...this.records]
+    return [...this.records.keys()]
+  }
+
+  /** 仅当前接入代次已声明且通过兼容检查的入口，不透传整个宿主提供面。 */
+  declaredExperiments(addonId: string): readonly string[] {
+    return this.records.get(addonId) ?? []
   }
 
   /** 兼容判定输入的只读视图（协调器扫描复用注册表的宿主参数，避免两处配置漂移） */
@@ -273,6 +281,9 @@ export function createDefaultRegistryPorts(
       viewIdentity: ADDON_EXPERIMENTAL_VIEW_IDENTITY_VERSION,
       syntax: ADDON_EXPERIMENTAL_SYNTAX_VERSION,
       hostSettings: ADDON_EXPERIMENTAL_HOST_SETTINGS_VERSION,
+      suggestionPreview: ADDON_EXPERIMENTAL_SUGGESTION_PREVIEW_VERSION,
+      suggestionLayout: ADDON_EXPERIMENTAL_SUGGESTION_LAYOUT_VERSION,
+    suggestionRender: ADDON_EXPERIMENTAL_SUGGESTION_RENDER_VERSION,
     },
     officialIds: OFFICIAL_ADDON_EXTENSION_IDS,
     findExtension,
@@ -310,3 +321,12 @@ export const ADDON_EXPERIMENTAL_SYNTAX_VERSION = '1.0.0'
  *  生效值；首项 editor.readingBreaks），仅编辑器页，白名单外键
  *  invalid-key 拒绝，无变更通知（拉取式跟随热更） */
 export const ADDON_EXPERIMENTAL_HOST_SETTINGS_VERSION = '1.0.0'
+
+/** #876 正文临时预览，独立于稳定联想注册。 */
+export const ADDON_EXPERIMENTAL_SUGGESTION_PREVIEW_VERSION = '1.0.0'
+
+/** #877 嵌套布局和网格，独立于稳定联想注册。 */
+export const ADDON_EXPERIMENTAL_SUGGESTION_LAYOUT_VERSION = '1.0.0'
+
+/** #879 自绘槽和面板，不随布局入口隐式开放。 */
+export const ADDON_EXPERIMENTAL_SUGGESTION_RENDER_VERSION = '1.0.0'

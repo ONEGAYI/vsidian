@@ -20,6 +20,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { inspectAddonApiLifecycle } from './addonApiLifecycle.mjs'
 
 /** 分层徽标（参考文档的诚实边界：候选不是已发布） */
 const LAYER_LABELS = {
@@ -120,7 +121,7 @@ export function collectSignatureSources(entries) {
 
 /**
  * 生成参考文档正文。signatures 形状：Map<模块, Map<符号, 声明文本>>。
- * data：{ groups, entries, releases, removalRule, catalogVersion? }
+ * data：{ groups, entries, releases, removalRule, experiments?, legacyDeprecations? }
  */
 export function buildApiReferenceMarkdown(data, signatures) {
   const { groups, entries, releases, removalRule } = data
@@ -141,12 +142,19 @@ export function buildApiReferenceMarkdown(data, signatures) {
     ? '稳定 API 已有实际发行，版本与日期以发行台账为准，已发行能力受兼容承诺约束。开发中的新增能力仍未发行，以条目说明与 CHANGELOG-API 的 Unreleased 为准；条目分层不等同于发行版本。'
     : '当前所有条目与版本均为**候选状态，尚未对外发布**——Vsidian 尚未发行任何稳定 API、SDK 包或独立示例仓库。候选形状已随 T01–T12 的消费样例冻结，发行前不产生兼容承诺。'
   const statusSection = renderReleases(releases)
+  const policy = releases.find(r => r.removalPolicy === '5-days' && r.releasedAt)
+  const policyStatus = policy
+    ? `5 天规则自 API ${policy.version}（${policy.releasedAt}）起对新声明生效。`
+    : '5 天规则尚未正式公告，仍按 30 天执行。'
+  const legacy = (data.legacyDeprecations ?? []).map(item =>
+    `- API ${item.version} 弃用 \`${item.target}\`：${item.replacement}（保留 30 天承诺）。`,
+  )
 
   const body = groupsOrdered
     .map((group) => {
       const items = entries
         .filter((entry) => entry.group === group.id)
-        .map((entry) => renderEntry(entry, signatures))
+        .map((entry) => renderEntry(entry, signatures, data.experiments?.length > 0))
         .join('\n')
       return `## ${group.order}. ${group.title}
 
@@ -161,6 +169,7 @@ ${items}`
 > 本文档由 \`scripts/genAddonApiRef.mjs\` 从语义清单与发行台账单一事实源（\`src/shared/addonApiCatalog.ts\`）及各事实源模块的 TypeScript 声明自动生成，**禁止手改**；新鲜度由 \`npm run check:addonapi\` 校验。接入流程、构建桥、调试与迁移的叙述性内容见[开发指南](developer-guide.md)；示例仓库的准备说明见[示例仓库准备](example-repo-plan.md)。
 
 **诚实声明**：${publicationNotice}
+${renderExperiments(data.experiments)}
 
 ## 状态、版本与发行台账
 
@@ -168,7 +177,7 @@ ${statusSection}
 
 ### 稳定 API 移除规则
 
-${removalRule}
+${policyStatus}${removalRule}${legacy.length ? '\n\n' + legacy.join('\n') : ''}
 
 ### 维护入口
 
@@ -188,12 +197,48 @@ ${body}
 `
 }
 
+/** 只渲染仓库事实；不含评估时钟、剩余天数或当日阻塞状态。 */
+function renderExperiments(items) {
+  if (!items?.length) return ''
+  const rows = items.map((item) => {
+    const receipt = item.firstShipment
+    const first = receipt.kind === 'published'
+      ? `[Vsidian ${receipt.version}](${receipt.releaseUrl}) · ${receipt.publishedAt.slice(0, 10)}`
+      : receipt.kind === 'pending' ? '待首次发布' : '待人工盘点'
+    const decision = item.decisions.at(-1)
+    const name = item.runtimeAvailable ? `[\`${item.entry}\`](#${item.apiId})` : `\`${item.entry}\``
+    let last = decision ? `${decision.decidedAt} ${{ extend: '继续实验', promote: '转正', retire: '退役' }[decision.kind]}` : '—'
+    if (decision?.kind === 'promote') last += ` → API ${decision.targetVersion}${item.pendingDelivery ? '（待发布）' : ''}`
+    if (decision?.kind === 'retire') {
+      const target = `Vsidian ${decision.targetVersion}`
+      last += item.deliveryReceipt ? ` → [${target}](${item.deliveryReceipt.releaseUrl})` : ` → ${target}（待发布）`
+    }
+    const stable = item.stableRelease
+      ? `[API ${item.stableRelease.version}](${item.stableRelease.releaseUrl ?? item.deliveryReceipt.releaseUrl})` : '—'
+    return `| ${name} | ${item.runtimeAvailable ? '可用' : '未提供'} | ${item.version} | ${first} | ${item.reviewAt ?? '—'} | ${last} | ${stable} |`
+  })
+  return `
+## 实验入口跟踪
+
+下表按编辑器页实际装配和本体随包证据生成。历史兼容清单的「候选」不代表当前不可用；随包不等于稳定发行。即时盘点：\`npm run check:addonlifecycle\`。
+
+| 入口 | 运行时 | 实验版本 | 首次随包 | 复核日期 | 最近决定 | 实际稳定发行 |
+| --- | --- | --- | --- | --- | --- | --- |
+${rows.join('\n')}`
+}
+
 /** 台账渲染：状态行、版本表、实验入口兼容清单 */
 function renderReleases(releases) {
   const versionRows = releases
     .map((record) => {
       const date = record.releasedAt ?? '—（未发行不携带日期）'
-      return `| ${record.version} | ${STATUS_LABELS[record.status]} | ${date} | ${oneLine(record.summary)} |`
+      const notes = [
+        record.summary,
+        ...(record.removalPolicy === '5-days' ? ['新弃用满 5 天规则自本版生效。'] : []),
+        ...(record.deprecations ?? []).map(item => `弃用 \`${item.target}\`：${item.replacement}。`),
+        ...(record.removals ?? []).map(target => `移除 \`${target}\`。`),
+      ]
+      return `| ${record.version} | ${STATUS_LABELS[record.status]} | ${date} | ${oneLine(notes.join(' '))} |`
     })
     .join('\n')
   const experimentalRows = releases
@@ -218,7 +263,7 @@ ${experimentalRows}`
 }
 
 /** 单条目渲染：标题行（锚点=条目 id）、目标、语义、签名、验证 */
-function renderEntry(entry, signatures) {
+function renderEntry(entry, signatures, hasTracking) {
   const layer = LAYER_LABELS[entry.layer]
   const endpoints = entry.endpoints.map((e) => ENDPOINT_LABELS[e]).join('、')
   const sem = entry.semantics
@@ -252,9 +297,10 @@ ${decls}
     })
     .join('\n\n')
 
+  const versionGuide = hasTracking ? '版本与随包状态见[实验入口跟踪](#实验入口跟踪)' : '兼容边界见上方实验入口兼容清单'
   const expLine =
     entry.layer === 'experimental'
-      ? `\n> **实验入口**：清单 \`experimental\` 声明名 \`${entry.experimentalEntry}\`——兼容边界见上方实验入口兼容清单。`
+      ? `\n> **实验入口**：清单 \`experimental\` 声明名 \`${entry.experimentalEntry}\`——${versionGuide}。`
       : ''
 
   return `### \`${entry.id}\` ${entry.title}
@@ -282,11 +328,11 @@ function anchor(text) {
 }
 
 /** 编译并加载清单（TS → ESM 内存产物，data URL import；genStyleGuide 同模式） */
-async function loadCatalog(root) {
+export async function loadCandidateCatalog(root) {
   const result = await esbuild.build({
     stdin: {
       contents: [
-        'export { ADDON_API_GROUPS, ADDON_API_ENTRIES, ADDON_API_RELEASES, ADDON_API_REMOVAL_RULE, validateAddonApiCatalog } from "./src/shared/addonApiCatalog.ts"',
+        'export * from "./src/shared/addonApiCatalog.ts"',
       ].join('\n'),
       resolveDir: root,
       sourcefile: 'addonApiCatalogSources.ts',
@@ -335,11 +381,13 @@ async function main() {
   const check = process.argv.includes('--check')
   const outputName = 'docs/addons/api-reference.md'
 
-  const { ADDON_API_GROUPS, ADDON_API_ENTRIES, ADDON_API_RELEASES, ADDON_API_REMOVAL_RULE, validateAddonApiCatalog } =
-    await loadCatalog(root)
+  const catalog = await loadCandidateCatalog(root)
+  const { ADDON_API_GROUPS, ADDON_API_ENTRIES, ADDON_API_RELEASES, ADDON_API_REMOVAL_RULE, validateAddonApiCatalog } = catalog
 
   // 门禁一：清单自洽（含台账诚实性——候选携带日期即失败）
   const problems = validateAddonApiCatalog(ADDON_API_GROUPS, ADDON_API_ENTRIES, ADDON_API_RELEASES)
+  const inventory = inspectAddonApiLifecycle({ root, catalog })
+  problems.push(...inventory.failures.map((f) => f.message))
   if (problems.length) {
     console.error(`附加组件 API 清单自洽校验失败：\n${problems.map((p) => `  - ${p}`).join('\n')}`)
     process.exitCode = 1
@@ -356,7 +404,14 @@ async function main() {
   }
 
   const content = `${buildApiReferenceMarkdown(
-    { groups: ADDON_API_GROUPS, entries: ADDON_API_ENTRIES, releases: ADDON_API_RELEASES, removalRule: ADDON_API_REMOVAL_RULE },
+    {
+      groups: ADDON_API_GROUPS,
+      entries: ADDON_API_ENTRIES,
+      releases: ADDON_API_RELEASES,
+      removalRule: ADDON_API_REMOVAL_RULE,
+      experiments: inventory.items,
+      legacyDeprecations: catalog.ADDON_API_LEGACY_DEPRECATIONS,
+    },
     signatures,
   )}\n`
 

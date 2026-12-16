@@ -58,6 +58,17 @@ describe('Release 工作流 marketplace gate 契约（#615）', () => {
 })
 
 describe('Release 工作流 Trusted Publishing 契约', () => {
+  it('标签发布与本地预检进入同一脚本，失败也归档报告；补发不重新评估', () => {
+    const [releaseJob, marketplaceJob] = workflowText.split(/^  marketplace:\s*$/m)
+    const { scripts } = JSON.parse(readFileSync(path.resolve('package.json'), 'utf8'))
+    expect(scripts['release:check']).toMatch(/node scripts\/release\.mjs$/)
+    expect(scripts.release).toBe('node scripts/release.mjs --upload')
+    expect(releaseJob).toContain("if: github.event_name == 'push'")
+    const afterRelease = releaseJob.split('run: npm run release\n')[1]
+    expect(afterRelease).toMatch(/always\(\)[\s\S]+actions\/upload-artifact@[\s\S]+out\/test\/addon-api-lifecycle-report\.json/)
+    expect(marketplaceJob).not.toMatch(/npm run release|check:addonlifecycle|scripts\/release\.mjs/)
+  })
+
   it('只在 Marketplace job 申请 OIDC，并沿用 Release 资产', () => {
     const [releaseJob, marketplaceJob] = workflowText.split(/^  marketplace:\s*$/m)
     expect(releaseJob).not.toContain('id-token: write')
@@ -70,34 +81,21 @@ describe('Release 工作流 Trusted Publishing 契约', () => {
     expect(marketplaceIfValue()).toContain("(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')")
   })
 
-  it('release job 与本地 release:check 均在打包前复验 style-contract 与 addon-api 两条契约链', () => {
+  it('标签和本地先检查样式；API 链只能在统一发布预检内执行，不能提前失败而没有报告', () => {
     const [releaseJob] = workflowText.split(/^  marketplace:\s*$/m)
-    const releaseCmdAt = releaseJob.indexOf('run: npm run release')
-    expect(releaseCmdAt).toBeGreaterThan(0)
-    for (const cmd of [
-      'npm run check:stylecontract:baseline',
-      'npm run check:stylecontract',
-      'npm run check:addonapi:baseline',
-      'npm run check:addonapi',
-      'npm run check:addoncompat',
-    ]) {
-      const idx = releaseJob.indexOf(cmd)
-      expect(idx, `release.yml 缺少 ${cmd}`).toBeGreaterThan(0)
-      expect(idx, `${cmd} 必须位于 npm run release 之前`).toBeLessThan(releaseCmdAt)
+    const [before, after] = releaseJob.split('run: npm run release\n')
+    const { scripts } = JSON.parse(readFileSync(path.resolve('package.json'), 'utf8'))
+    const [local] = scripts['release:check'].split('node scripts/release.mjs')
+    for (const preflight of [before, local]) {
+      expect(preflight).toContain('npm run check:stylecontract:baseline')
+      expect(preflight).toMatch(/npm run check:stylecontract(?:\s|$)/)
+      expect(preflight).not.toMatch(/npm run check:addon(?:api|compat|lifecycle)/)
     }
-    expect(releaseJob).toContain('addon-api-compat-report-release')
-
-    const pkg = JSON.parse(readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'))
-    const releaseCheck: string = pkg.scripts['release:check']
-    for (const cmd of [
-      'npm run check:stylecontract:baseline',
-      'npm run check:stylecontract',
-      'npm run check:addonapi:baseline',
-      'npm run check:addonapi',
-      'npm run check:addoncompat',
-      'node scripts/release.mjs',
-    ]) {
-      expect(releaseCheck, `package.json release:check 缺少 ${cmd}`).toContain(cmd)
+    expect(after).toContain('addon-api-compat-report-release')
+    for (const name of ['compat', 'lifecycle']) {
+      const step = after.split('      - name: ').find(block => block.includes(`out/test/addon-api-${name}-report.json`))
+      expect(step).toContain('always()')
+      expect(step).toContain('actions/upload-artifact@')
     }
   })
 })

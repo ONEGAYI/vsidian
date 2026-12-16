@@ -243,6 +243,15 @@ try {
   })
 
   // ---- 关闭路径 ----
+  await scenario('点击未高亮的候选只确认一次，焦点仍在正文', { doc: '', cursor: 0 }, async (page) => {
+    await page.keyboard.type('[[')
+    await page.evaluate((items) => window.respondQuery(items), [fangan(), tongzhi()])
+    await page.locator('.vsidian-wikilink-suggest-name').nth(1).click()
+    assert.equal((await popup(page)).open, false)
+    assert.equal((await read(page)).text, '[[../通知.md|通知]]')
+    assert.ok(await page.evaluate(() => document.activeElement.matches('.cm-content')))
+  })
+
   await scenario('Esc 关闭候选不改正文', { doc: '', cursor: 0 }, async (page) => {
     await page.keyboard.type('[[')
     await page.evaluate((items) => window.respondQuery(items), [fangan()])
@@ -417,18 +426,35 @@ try {
   })
 
   // ---- IME 与多光标 ----
-  // CDP 组合实测：组合文本进 CM6 文档并触发查询（候选随组合更新、会话
-  // 存活）；组合期 Enter 不确认候选（无插入路径写入正文）。组合期带可确认
-  // 高亮的 Enter 守卫由控制器 compositionStarted 条件承担，真实 IME 手感
-  // 归人工验证清单。
+  // #874：保留可见面板和选词键；中间拼音留在输入法，定稿后再查实际字段。
+  await scenario('IME 中间态不查询；中文定稿后只查询最终文字', { doc: '', cursor: 0 }, async (page) => {
+    await page.keyboard.type('[[')
+    await page.evaluate((items) => window.respondQuery(items), [fangan()])
+    const before = await page.evaluate(() => window.queryCount())
+    const cdp = await page.context().newCDPSession(page)
+    for (const text of ['fa', 'fang']) {
+      await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+      await page.waitForFunction(t => window.readEditor().text.includes(t), text)
+      assert.equal(await page.evaluate(() => window.queryCount()), before)
+      assert.equal((await popup(page)).open, true)
+    }
+    await cdp.send('Input.insertText', { text: '方' })
+    await page.waitForFunction(() => window.lastQuery()?.query === '方')
+    await awaitTypedOutbound(page)
+    assert.equal(await page.evaluate(() => window.queryCount()), before + 1)
+    await page.evaluate((items) => window.respondQuery(items), [fangan()])
+    assert.equal((await popup(page)).activeIndex, 0)
+  })
+
   await scenario('IME 组合期：候选保持可用且 Enter 不确认候选', { doc: '', cursor: 0 }, async (page) => {
     await page.keyboard.type('[[')
     await page.evaluate((items) => window.respondQuery(items), [])
     const cdp = await page.context().newCDPSession(page)
     await cdp.send('Input.imeSetComposition', { text: '方', selectionStart: 4, selectionEnd: 4 })
-    await page.waitForFunction(() => window.queryCount() >= 2)
+    await page.waitForFunction(() => window.readEditor().text.includes('方'))
+    assert.equal(await page.evaluate(() => window.queryCount()), 1)
     const p = await popup(page)
-    assert.equal(p.open, true, '组合期候选会话存活（查询随组合更新）')
+    assert.equal(p.open, true, '组合期候选会话存活（不查询中间文字）')
     await page.keyboard.press('Enter')
     const after = await read(page)
     assert.equal(after.text.includes('../资料/方案.md'), false, '组合期 Enter 未确认候选（无插入路径写入）')
@@ -787,7 +813,8 @@ try {
     await page.evaluate((items) => window.respondQuery(items), [fangan()])
     const cdp = await page.context().newCDPSession(page)
     await cdp.send('Input.imeSetComposition', { text: '方', selectionStart: 4, selectionEnd: 4 })
-    await page.waitForFunction(() => window.queryCount() >= 2)
+    await page.waitForFunction(() => window.readEditor().text.includes('方'))
+    assert.equal(await page.evaluate(() => window.queryCount()), 1)
     await page.keyboard.press('#')
     const after = await read(page)
     assert.equal(after.text.includes('../资料/方案.md#'), false, '组合期 # 未执行转阶段')

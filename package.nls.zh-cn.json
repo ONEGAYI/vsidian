@@ -122,6 +122,8 @@
   "command.callout.toggleFold.title": "折叠或展开当前 Callout",
   "command.footnote.delete.title": "删除脚注和引用",
   "command.footnote.insert.title": "插入脚注",
+  "command.suggestions.invoke.title": "唤起输入联想",
+  "command.suggestions.next.title": "切换到下一个输入联想",
   "command.callout.insert.title": "插入／转换 Callout",
   "command.callout.changeType.title": "修改当前 Callout 类型",
   "command.heading.unfoldAll.title": "展开全部标题",

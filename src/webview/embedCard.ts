@@ -338,6 +338,7 @@ export interface EmbedCardContext {
     registerLive(entry: import('./addonViews').AddonLiveViewEntry): void
     unregister(instanceId: string): void
   } | undefined
+  addonSuggestions?: import('./addonSuggestions').AddonSuggestionRegistry
   /** T07（#356）输入行为链驱动（根注入页面级 runtime 的窄接口；嵌入内
    *  键入同样驱动——缺省不驱动） */
   driveAddonBehaviors?(input: { instanceId: string; userEvent: string; inputText: string; replaced: import('../shared/addonBehaviors').AddonReplacedRange | null }): void
@@ -1693,7 +1694,14 @@ export class EmbedCardManager {
         continue
       }
       const newKey = `${start}::${entry.inner}`
-      if (newKey === entry.key || this.entries.has(newKey) || pendingKeys.has(newKey)) {
+      // 键只含起点和原 inner。确认文件或撤销仅改变终点时也要迁移区间，
+      // 否则缓存卡片仍握着旧终点，下一次短文档上的 mapPos 会越界。
+      if (newKey === entry.key) {
+        entry.sourceEnd = end
+        entry.content.source.range = { start, end }
+        continue
+      }
+      if (this.entries.has(newKey) || pendingKeys.has(newKey)) {
         continue // 防御：撞键（理论不可达）放弃迁移，保持现状语义
       }
       pendingKeys.add(newKey)
@@ -1767,7 +1775,14 @@ export class EmbedCardManager {
         continue
       }
       const newKey = `${parentHostId}/${start}::${entry.inner}`
-      if (newKey === entry.key || this.entries.has(newKey) || pendingKeys.has(newKey)) {
+      // 键只含起点和原 inner。确认文件或撤销仅改变终点时也要迁移区间，
+      // 否则缓存卡片仍握着旧终点，下一次短文档上的 mapPos 会越界。
+      if (newKey === entry.key) {
+        entry.sourceEnd = end
+        entry.content.source.range = { start, end }
+        continue
+      }
+      if (this.entries.has(newKey) || pendingKeys.has(newKey)) {
         continue // 防御：撞键放弃迁移，保持现状语义
       }
       pendingKeys.add(newKey)
@@ -2056,6 +2071,7 @@ export class EmbedCardManager {
       //  代次/守卫；查询经 sendRefEditOut → refEdit.message 信封以 B 为
       //  来源，回包经 notifyPush 的 wikilink 分支定向路由）
       enableWikilinkSuggest: true,
+      addonSuggestions: this.context.addonSuggestions,
       // #381 T06 轻提示（重复标题风险/块接受失败）：经根 toast 面呈现
       //（B 嵌入在 A 的 webview 内，toast 通道即 B 的会话面）
       notifyToast: (text, severity) => this.context.notifyToast?.(text, severity),
@@ -3366,8 +3382,8 @@ export class EmbedCardManager {
     return Prec.high(keymap.of([{
       key: 'Escape',
       run: (view) => {
-        if (entry.live?.instance?.hasActiveWikilinkSuggest() === true) {
-          return false // 候选先关（wikilinkSuggest 的 Esc 消费）；本次不关卡片
+        if (entry.live?.instance?.hasActiveSuggestion() === true) {
+          return false // 候选先关（联想会话的 Esc 消费）；本次不关卡片
         }
         const sel = view.state.selection.main
         if (!sel.empty) {

@@ -137,6 +137,9 @@ import {
   type AddonPasteRulesSnapshot,
 } from '../../src/shared/addonPasteRules'
 import type {
+  AddonCalloutDeclaration, AddonCalloutRegistration, AddonCalloutsFacet,
+} from '../../src/shared/addonCallouts'
+import type {
   AddonRendererRegistration,
   AddonRenderersFacet,
 } from '../../src/shared/addonRenderers'
@@ -385,6 +388,7 @@ export type SdkSurface = Pick<
   | 'locale'
   | 'experimental'
   | 'views'
+  | 'suggestions'
   | 'behaviors'
   | 'behaviorState'
   | 'settingsContext'
@@ -434,6 +438,38 @@ export type Cm6LanguageSurface = Pick<
   AddonCm6Runtime['language'],
   'syntaxTree' | 'ensureSyntaxTree' | 'syntaxTreeAvailable'
 >
+export type SuggestionsSurface = Pick<NonNullable<VsidianAddonPageSdk['suggestions']>, 'register'>
+export type SuggestionRenderSurface = Pick<NonNullable<VsidianAddonPageSdk['experimental']['suggestionRender']>, 'register'>
+export type SuggestionLayoutSurface = Pick<NonNullable<VsidianAddonPageSdk['experimental']['suggestionLayout']>, 'register'>
+export type SuggestionControlsSurface = Pick<NonNullable<Parameters<SuggestionsSurface['register']>[0]['controls']>,
+  'search' | 'filters' | 'buttons' | 'preview' | 'hints'>
+export type SuggestionHooks = Pick<Parameters<SuggestionsSurface['register']>[0], 'query' | 'onKey' | 'onAccept'>
+/** 单参数同步回调继续可注册；新组件可使用第二参数分批发布候选。 */
+export const syncSuggestionSample: SuggestionHooks = { query: ({ query }) => [{ id: 'copy', label: 'Copy', insertText: query }] }
+export const stagedSuggestionSample: SuggestionHooks = {
+  async query({ query }, { stage, publish }) {
+    publish({ status: 'partial', items: [] })
+    return [{ id: stage, label: stage, insertText: query }]
+  },
+  onKey: ({ key }) => key === '#' ? { kind: 'stage', stage: 'symbols' } : undefined,
+  onAccept: ({ item }) => ({ kind: 'insert', text: item.insertText, keepOpen: true }),
+}
+export const sdkWithoutSuggestionsCompatible = (sdk: Omit<VsidianAddonPageSdk, 'suggestions'>): VsidianAddonPageSdk => sdk
+type Experiments = VsidianAddonPageSdk['experimental']
+// 1.10.0 宿主无三个联想实验入口，旧装配仍能整体赋值。
+export const experimentsWithoutSuggestionsCompatible = (
+  sdk: Omit<Experiments, 'suggestionPreview' | 'suggestionLayout' | 'suggestionRender'>,
+): Experiments => sdk
+export const consumePreview = (sdk: VsidianAddonPageSdk) =>
+  sdk.experimental.suggestionPreview?.register('emoji', ({ item }) => item.insertText ? { kind: 'text' } : null)
+
+export const wrapSelectedNote = (suggestions: SuggestionsSurface) => suggestions.register({
+  id: 'note', name: { en: 'Link selection', 'zh-cn': '将选区转为双链' }, purpose: 'note',
+  on: ['invoke'], allowSelection: true,
+  trigger: ({ selectionText, containers }) => !!selectionText && !containers.some(c => c.kind === 'wikilink'),
+  query: ({ selectionText }) => [{ id: 'link', label: selectionText, insertText: '[[' + selectionText + ']]' }],
+})
+
 /** behaviors 面（注册与只读观察分开） */
 export type BehaviorsSurface = Pick<AddonBehaviorsFacet, 'register' | 'onChanged'>
 /** #476 行为禁用态只读面（查询 + 订阅双件——无写入成员） */
@@ -682,6 +718,24 @@ export type HeadingFoldShapes = {
   commandResult: AddonHeadingFoldCommandResult
 }
 
+/** 稳定面保留原函数与拒绝类型；组件不需要在清单中声明实验版本。 */
+type PromotedPageFacet = 'cm6' | 'headingFold' | 'viewIdentity' | 'syntax' | 'hostSettings'
+export const promotedPageFacetsPinned: Equals<
+  Pick<VsidianAddonPageSdk, PromotedPageFacet>,
+  Pick<VsidianAddonPageSdk['experimental'], PromotedPageFacet>
+> = true
+
+export function readEditingContext(sdk: VsidianAddonPageSdk, view: Parameters<AddonViewIdentityFacet['instanceIdOf']>[0]) {
+  const id = sdk.viewIdentity?.instanceIdOf(view)
+  if (!id || !sdk.cm6 || !sdk.syntax || !sdk.headingFold || !sdk.hostSettings) return
+  return {
+    state: sdk.cm6.state.EditorState,
+    folds: sdk.headingFold.folds(id),
+    line: sdk.syntax.lineTypeAt(id, view.state.selection.main.head),
+    breaks: sdk.hostSettings.get('editor.readingBreaks'),
+  }
+}
+
 /** #426 视图身份反查面（experimental.viewIdentity 的内容） */
 export type ViewIdentitySurface = Pick<AddonViewIdentityFacet, 'instanceIdOf'>
 /** 反查输入是共享 CM6 运行时的 EditorView（组件 keymap/扩展回调的 view） */
@@ -876,6 +930,21 @@ export type UiShapes = { button: AddonUiButtonDefinition; panel: AddonUiPanelDef
 export type HostContextShapes = {
   setup: AddonSetupContext
   enable: AddonEnableContext
+}
+
+export const calloutsPinned: Equals<AddonEnableContext['callouts'], AddonCalloutsFacet | undefined> = true
+export const calloutReasonsPinned: Equals<FailureReason<AddonCalloutRegistration>,
+  'invalid-declaration' | 'reserved-name' | 'duplicate-id' | 'alias-conflict' | 'released'> = true
+
+/** #862 只用宿主运行上下文即可为 [!review] 和 [!rv] 提供默认外观。 */
+export function registerReview(context: AddonEnableContext) {
+  const review: AddonCalloutDeclaration = {
+    id: 'review', color: '#df389e', icon: 'lucide-check', aliases: ['rv'], nameZh: '审阅',
+  }
+  const result = context.callouts?.register(review)
+  if (!result) return
+  if (!result.ok) return result.reason
+  return () => result.dispose()
 }
 
 export const resourceManagerPinned: Equals<AddonSetupContext['runtimeResources'], AddonResourceManager | undefined> = true

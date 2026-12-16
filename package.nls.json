@@ -122,6 +122,8 @@
   "command.callout.toggleFold.title": "Toggle current callout fold",
   "command.footnote.delete.title": "Delete footnote and reference",
   "command.footnote.insert.title": "Insert footnote",
+  "command.suggestions.invoke.title": "Show input suggestions",
+  "command.suggestions.next.title": "Switch to next input suggestion",
   "command.callout.insert.title": "Insert/convert callout",
   "command.callout.changeType.title": "Change current callout type",
   "command.heading.unfoldAll.title": "Unfold all headings",

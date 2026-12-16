@@ -25,8 +25,8 @@
 //   重锚定基线并独立评审，不得静默收窄；
 // - 测试关联（verification）与语义一起检查：关联收回或关联文件缺失均失败。
 //
-// 弃用期限双门槛（ADDON_API_REMOVAL_RULE）：移除须「距弃用版本实际发布满
-// 30 天」且「弃用版本之后已发行 >= 2 个后续 API 次版本」**两项同时满足**；
+// 弃用期限双门槛（ADDON_API_REMOVAL_RULE）：按能力首次正式弃用时的承诺
+// 等待 30 或 5 天，且移除前已发行至少两个后续 API 次版本；
 // 版本跨度按独立 API 版本（台账）计算，不读 Vsidian 本体版本与 CHANGELOG。
 //
 // 诚实边界（同 styleContractCheck）：候选同时改检查器 / 基线 / 工作流可绕过
@@ -39,7 +39,9 @@ import { fileURLToPath } from 'node:url'
 // 复用 CSS 门禁的已测工具（semver 比较 / 日期差 / 完整性清单检查同型）
 import { compareSemver, daysBetween, checkGuardManifest as cssCheckGuardManifest } from './styleContractCheck.mjs'
 // 复用 T13 生成器的已测工具（符号声明提取 / 签名源汇总 / 候选加载 / 参考渲染）
-import { extractSymbolDeclarations, collectSignatureSources, loadSignatures, buildApiReferenceMarkdown } from './genAddonApiRef.mjs'
+import { extractSymbolDeclarations, collectSignatureSources, loadSignatures, buildApiReferenceMarkdown, loadCandidateCatalog } from './genAddonApiRef.mjs'
+import { inspectAddonApiLifecycle } from './addonApiLifecycle.mjs'
+export { loadCandidateCatalog }
 
 export const TOOL_ID = 'checkAddonApiCompat'
 
@@ -90,11 +92,16 @@ function fail(ctx, code, message, entryMeta, evidence) {
 // git 访问层（CLI / 演示 / 测试注入同一形状；真实实现限定 cwd，防向上取错仓库）
 // ---------------------------------------------------------------------------
 
-/** 真实 git 访问：showCommitFile(sha, path) 与 resolveCommit(ref)；失败返回 null */
+/** 单个 Git 对象不可读返回 null；首发历史读取失败必须上抛，不能当成无历史。 */
 export function realGitAccess(root) {
   const run = (args) =>
     execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
   return {
+    packageCommitsSince(ref) {
+      run(['merge-base', '--is-ancestor', ref, 'HEAD'])
+      return run(['log', '--first-parent', '--reverse', '--format=%H', `${ref}..HEAD`, '--', 'package.json'])
+        .trim().split(/\s+/).filter(Boolean)
+    },
     showCommitFile(sha, p) {
       try {
         return run(['show', `${sha}:${p}`])
@@ -132,27 +139,17 @@ async function compileCatalogText(text) {
   return import(`data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`)
 }
 
-/** 加载候选树清单（esbuild stdin 包装导出，resolveDir=root；loadCandidateContract 同型） */
-export async function loadCandidateCatalog(root) {
-  const esbuild = await import('esbuild')
-  const result = await esbuild.build({
-    stdin: {
-      contents: [
-        'export { ADDON_API_GROUPS, ADDON_API_ENTRIES, ADDON_API_RELEASES, ADDON_API_REMOVAL_RULE, validateAddonApiCatalog } from "./src/shared/addonApiCatalog.ts"',
-      ].join('\n'),
-      resolveDir: root,
-      sourcefile: 'addonApiCompatSources.ts',
-      loader: 'ts',
-    },
-    bundle: true,
-    format: 'esm',
-    platform: 'node',
-    target: 'node18',
-    write: false,
-    logLevel: 'silent',
-  })
-  const code = result.outputFiles[0].text
-  return import(`data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`)
+/** 直接从兼容基线锚点读取决定历史，不另建手工台账或改写旧快照。 */
+export async function inspectAnchoredLifecycle({ baseline, root, gitAccess = realGitAccess(root), ...options }) {
+  const { sha, catalogPath = CATALOG_PATH } = baseline.meta.anchor
+  const text = gitAccess.showCommitFile(sha, catalogPath)
+  if (!text) throw new Error(`无法读取实验入口历史：${sha}:${catalogPath}`)
+  const previous = await compileCatalogText(text)
+  const history = {
+    sha, experiments: previous.ADDON_API_EXPERIMENTS,
+    candidates: new Set(previous.ADDON_API_RELEASES.filter(r => r.status === 'candidate').map(r => r.version)),
+  }
+  return inspectAddonApiLifecycle({ ...options, root, gitAccess, history })
 }
 
 /**
@@ -179,6 +176,7 @@ export function snapshotCatalog(mod) {
       version: r.version,
       status: r.status,
       ...(r.releasedAt !== undefined ? { releasedAt: r.releasedAt } : {}),
+      ...removalFacts(r),
       experimental: (r.experimental ?? []).map((x) => ({
         entry: x.entry,
         version: x.version,
@@ -410,7 +408,7 @@ export function compareEntries(baselineEntries, candidateEntries, ctx) {
   for (const b of baselineEntries) {
     const c = byId.get(b.id)
     if (!c) {
-      failures.push(fail(ctx, 'entry-missing', `基线条目 ${b.id} 在候选清单中不存在`, { id: b.id, target: b.id }, '清单条目永不物理删除——移除须保留条目并走台账弃用流程（30 天 + 两个后续 API 次版本双门槛）'))
+      failures.push(fail(ctx, 'entry-missing', `基线条目 ${b.id} 在候选清单中不存在`, { id: b.id, target: b.id }, '清单条目永不物理删除——移除须保留条目并走台账弃用流程（逐项等待期 + 两个后续 API 次版本）'))
       continue
     }
     if (b.group !== c.group) {
@@ -457,81 +455,163 @@ export function compareEntries(baselineEntries, candidateEntries, ctx) {
   return failures
 }
 
+/** 只冻结显式事实：旧基线无这些字段，不能给历史发行记录补默认值。 */
+function removalFacts(r) {
+  return {
+    ...(r.removalPolicy !== undefined ? { removalPolicy: r.removalPolicy } : {}),
+    ...(r.deprecations !== undefined ? { deprecations: r.deprecations.map(({ target, replacement }) => ({ target, replacement })) } : {}),
+    ...(r.removals !== undefined ? { removals: [...r.removals] } : {}),
+  }
+}
+
 /** 台账投影（比较用的稳定形状） */
 function releaseProjection(r) {
   return JSON.stringify({
     status: r.status,
     releasedAt: r.releasedAt ?? null,
+    ...removalFacts(r),
     experimental: (r.experimental ?? []).map((x) => ({ entry: x.entry, version: x.version, status: x.status, releasedAt: x.releasedAt ?? null })),
   })
 }
 
 /**
- * 台账历史不可改写：基线登记的版本记录（状态 / 日期 / 实验清单）在候选中
- * 被改写或删除均失败（release-history-mutated）；候选追加新版本允许
- * （新版本自身受清单自洽与弃用期限校验约束）。
+ * 转正版本在标签中冻结的是候选。只有锚定盘点已逐项核实目标标签、VSIX 和
+ * 正式发行时间时，才能把这个未发行版本落账；既有发行和历史候选不走此路径。
  */
-export function compareReleases(baselineReleases, candidateReleases, ctx) {
+function canRecordPromotion(before, after, latest, experiments) {
+  if (before.status !== 'candidate' || before.releasedAt !== undefined || after.status !== 'released' ||
+      !validDay(after.releasedAt) || (latest && (compareSemver(before.version, latest.version) <= 0 ||
+        after.releasedAt < latest.releasedAt))) return false
+  const plans = experiments.filter(item => item.decisions.some(d => d.kind === 'promote' && d.targetVersion === before.version))
+  if (!plans.length || !plans.every(item => item.stableRelease?.version === before.version &&
+      item.stableRelease.releasedAt === after.releasedAt && item.deliveryReceipt?.publishedAt.slice(0, 10) === after.releasedAt)) {
+    return false
+  }
+  // 首次公告只允许登记在正式发行记录；仍由清单校验约束其唯一性。
+  const issued = { ...before, status: 'released', releasedAt: after.releasedAt }
+  if (plans.every(item => item.stableRelease.removalPolicy === '5-days')) issued.removalPolicy = '5-days'
+  return releaseProjection(issued) === releaseProjection(after)
+}
+
+/** 除核实转正候选首次发行外，台账只允许追加，不允许改写任何历史发行。 */
+export function compareReleases(baselineReleases, candidateReleases, ctx, experiments = []) {
   const failures = []
   const byVer = new Map(candidateReleases.map((r) => [r.version, r]))
+  const versions = new Set(baselineReleases.map(r => r.version))
+  const latest = baselineReleases.filter(isIssued).sort((a, b) => compareSemver(b.version, a.version))[0]
+  for (const r of candidateReleases) {
+    if (!latest || versions.has(r.version) || !isIssued(r)) continue
+    if (compareSemver(r.version, latest.version) < 0 || r.releasedAt < latest.releasedAt) {
+      failures.push(fail(ctx, 'release-history-mutated', `不能在已发行的 API ${latest.version} 前补登 ${r.version}`, null, '发行台账只允许追加；补登会改变策略生效边界和移除跨度'))
+    }
+  }
   for (const b of baselineReleases) {
     const c = byVer.get(b.version)
     if (!c) {
       failures.push(fail(ctx, 'release-history-mutated', `基线登记的台账版本在候选中消失：${b.version}`, null, `删除已登记版本记录 = 重写 API 历史基线：${releaseProjection(b)}`))
       continue
     }
-    if (releaseProjection(b) !== releaseProjection(c)) {
-      failures.push(fail(ctx, 'release-history-mutated', `台账版本 ${b.version} 的记录被改写（状态 / 日期 / 实验清单）`, null, `基线固化：${releaseProjection(b)}；候选：${releaseProjection(c)}——改日期或状态不能伪造发行历史`))
+    if (releaseProjection(b) !== releaseProjection(c) && !canRecordPromotion(b, c, latest, experiments)) {
+      failures.push(fail(ctx, 'release-history-mutated', `台账版本 ${b.version} 的记录被改写（状态 / 日期 / 实验清单 / 弃用与移除）`, null, `基线固化：${releaseProjection(b)}；候选：${releaseProjection(c)}——改日期或状态不能伪造发行历史`))
     }
   }
   return failures
 }
 
-/**
- * 弃用期限双门槛校验（ADDON_API_REMOVAL_RULE 的机械执行）：
- * - removed 版本必须有**已实际发行**（携带日期）的 deprecated 版本先行；
- * - 自弃用版本实际发布日起须满 30 天（removal-too-early）；
- * - 弃用版本之后须已发行 >= 2 个后续 API 次版本（removal-minor-span-
- *   insufficient；补丁与候选不计——未发行不伪造历程）；
- * - 两项门槛须**同时满足**；版本跨度按台账（独立 API 版本）计算，本函数
- *   不读取 Vsidian 本体版本与 CHANGELOG。
- * 到期不自动移除：只判定「声明的移除是否合法」，从不修改清单或台账。
- */
-export function validateRemovalDeadlines(releases, now, ctx) {
+/** 首批声明早于结构化台账。固定原公告中的两个对象，防止删索引后重发声明缩短旧承诺。 */
+function checkLegacyNotices(baseline, legacy, ctx) {
+  if (!baseline.releases.some(r => r.version === '1.2.0') || !baseline.entries.some(e => e.id === 'themes-register')) return []
   const failures = []
+  const expected = new Set(['themes-register#CODEX_THEME_ID', 'themes-register#resolveThemePreferred.legacyMermaidValue'])
+  const actual = legacy ?? []
+  for (const target of new Set([...expected, ...actual.map(item => item.target)])) {
+    const matches = actual.filter(item => item.target === target)
+    if (!expected.has(target) || matches.length !== 1 || matches[0].version !== '1.2.0' || !matches[0].replacement?.trim()) {
+      failures.push(fail(ctx, 'release-history-mutated', `API 1.2.0 弃用声明索引缺失或被改写：${target}`,
+        { id: target.split('#')[0], target }, '按 CHANGELOG-API.md 1.2.0（#535）恢复历史声明索引及替代方案，不改写原发行台账'))
+    }
+  }
+  return failures
+}
+
+function isIssued(record) {
+  return ['released', 'deprecated', 'removed'].includes(record.status)
+}
+
+function validDay(day) {
+  const time = Date.parse(`${day}T00:00:00Z`)
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === day
+}
+
+/** 仅统计首次声明之后、移除之前实际发行的同主版本次版本；不由版本差推算。 */
+function interveningMinors(issued, start, removal, cutoff) {
+  const [major, minor] = start.version.split('.').map(Number)
+  const result = new Set()
+  for (const r of issued) {
+    const [m, n, patch] = r.version.split('.').map(Number)
+    if (m !== major || n <= minor || patch !== 0 || compareSemver(r.version, removal.version) >= 0) continue
+    if (r.releasedAt >= start.releasedAt && r.releasedAt <= cutoff) result.add(`${major}.${n}.0`)
+  }
+  return [...result]
+}
+
+/** 按每个能力首次正式弃用时的承诺检查。候选可预检移除，但不能充当发行证据。 */
+export function validateRemovalDeadlines(releases, now, ctx, legacy = []) {
+  const failures = []
+  const valid = []
   for (const r of releases) {
     if (!SEMVER_RE.test(r.version)) {
       failures.push(fail(ctx, 'ledger-version-malformed', `台账版本号非法：${r.version}`, null, 'API 版本独立于 Vsidian 本体版本，须为标准 semver（x.y.z）'))
-    }
-  }
-  const valid = releases.filter((r) => SEMVER_RE.test(r.version))
-  const actuallyReleased = (r) => r.status === 'released' || r.status === 'deprecated' || r.status === 'removed'
-  const releasedRecords = valid.filter(actuallyReleased)
-  for (const r of valid) {
-    if (r.status !== 'removed') continue
-    const deps = valid
-      .filter((x) => x.status === 'deprecated' && x.releasedAt && compareSemver(x.version, r.version) < 0)
-      .sort((a, b) => compareSemver(b.version, a.version))
-    const dep = deps[0]
-    if (!dep) {
-      failures.push(fail(ctx, 'removed-without-deprecation', `版本 ${r.version} 标记移除但没有已发行的弃用版本先行`, null, '移除规则：先发布弃用说明与替代方案（携带实际发布日期），再满足双门槛'))
       continue
     }
-    const removalDate = r.releasedAt ?? now
-    const days = daysBetween(dep.releasedAt, removalDate)
-    if (days < 30) {
-      failures.push(fail(ctx, 'removal-too-early', `版本 ${r.version} 移除时距弃用实际发布仅 ${days} 天（须满 30 天）`, null, `弃用版本 ${dep.version} 实际发布于 ${dep.releasedAt}；移除时点 ${removalDate}`))
+    if (isIssued(r) && !validDay(r.releasedAt)) {
+      failures.push(fail(ctx, 'ledger-date-invalid', `台账版本 ${r.version} 无有效发行日期`, null, '需有实际发行日期 YYYY-MM-DD，不能推定弃用起点'))
+      continue
     }
-    const [depMajor, depMinor] = dep.version.split('.').map(Number)
-    const minorsAfter = new Set()
-    for (const x of releasedRecords) {
-      if (compareSemver(x.version, dep.version) <= 0) continue
-      if (x.version === r.version) continue // 移除版本自身不计入——等待期不能由执行移除的版本自己充当
-      const [xMajor, xMinor] = x.version.split('.').map(Number)
-      if (xMajor === depMajor && xMinor > depMinor) minorsAfter.add(xMinor)
+    if (r.status === 'removed' && !r.removals?.length) {
+      failures.push(fail(ctx, 'removal-target-missing', `版本 ${r.version} 未指定移除对象`, null, '在 removals 逐项登记能力键'))
     }
-    if (minorsAfter.size < 2) {
-      failures.push(fail(ctx, 'removal-minor-span-insufficient', `版本 ${r.version} 移除前仅经过 ${minorsAfter.size} 个后续已发行次版本（须 >= 2）`, null, `弃用版本 ${dep.version} 之后的已发行次版本：${[...minorsAfter].sort((a, b) => a - b).join('、') || '（无）'}；补丁与候选版本不计入`))
+    if (r.status === 'deprecated' && !r.deprecations?.length) {
+      failures.push(fail(ctx, 'deprecation-invalid', `版本 ${r.version} 未指定弃用对象`, null, '在 deprecations 逐项登记能力键和替代方案'))
+    }
+    valid.push(r)
+  }
+
+  const issued = valid.filter(r => isIssued(r) && r.releasedAt <= now).sort((a, b) => compareSemver(a.version, b.version))
+  const policy = issued.find(r => r.removalPolicy === '5-days')
+  const first = new Map()
+  for (const r of issued) {
+    // 1.2.0 的历史声明只索引原台账，从原记录取状态、版本和时间。
+    const notices = [...legacy.filter(item => item.version === r.version), ...(r.deprecations ?? [])]
+    for (const { target, replacement } of notices) {
+      if (!target?.trim() || !replacement?.trim()) {
+        failures.push(fail(ctx, 'deprecation-invalid', `版本 ${r.version} 的弃用声明不完整：${target}`, { target }, '正式声明须写明弃用对象及替代方案'))
+        continue
+      }
+      if (!first.has(target)) first.set(target, r)
+    }
+  }
+
+  for (const r of valid) {
+    const cutoff = isIssued(r) && r.releasedAt < now ? r.releasedAt : now
+    for (const target of r.removals ?? []) {
+      const meta = { id: target.split('#')[0], target }
+      const dep = first.get(target)
+      if (!dep || compareSemver(dep.version, r.version) >= 0 || dep.releasedAt > cutoff) {
+        failures.push(fail(ctx, 'removed-without-deprecation', `版本 ${r.version} 移除 ${target} 前没有可核实的正式弃用声明`, meta, '先在更早的稳定 API 发行中逐项公告弃用与替代方案'))
+        continue
+      }
+      const newRule = policy && compareSemver(dep.version, policy.version) >= 0 && dep.releasedAt >= policy.releasedAt
+      const minimum = newRule ? 5 : 30
+      const days = daysBetween(dep.releasedAt, cutoff)
+      const evidence = `首次弃用 API ${dep.version} 实际发布于 ${dep.releasedAt}；评估至 ${cutoff}`
+      if (days < minimum) {
+        failures.push(fail(ctx, 'removal-too-early', `版本 ${r.version} 移除 ${target} 时距弃用仅 ${days} 天（须满 ${minimum} 天）`, meta, evidence))
+      }
+      const minors = interveningMinors(issued, dep, r, cutoff)
+      if (minors.length < 2) {
+        failures.push(fail(ctx, 'removal-minor-span-insufficient', `版本 ${r.version} 移除 ${target} 前仅经过 ${minors.length} 个后续已发行次版本（须 >= 2）`, meta, `${evidence}；已计入：${minors.join('、') || '（无）'}`))
+      }
     }
   }
   return failures
@@ -609,7 +689,7 @@ export function checkApiVersionBinding(apiVersion, releases, ctx) {
 // 版本参考新鲜度（check:addonapi 同口径，纳入本门禁链）
 // ---------------------------------------------------------------------------
 
-function checkReferenceFreshness(root, candidate, signatures, ctx) {
+function checkReferenceFreshness(root, candidate, signatures, ctx, experiments) {
   const referencePath = path.join(root, 'docs/addons/api-reference.md')
   let current = null
   try {
@@ -623,6 +703,8 @@ function checkReferenceFreshness(root, candidate, signatures, ctx) {
       entries: candidate.ADDON_API_ENTRIES,
       releases: candidate.ADDON_API_RELEASES,
       removalRule: candidate.ADDON_API_REMOVAL_RULE,
+      experiments,
+      legacyDeprecations: candidate.ADDON_API_LEGACY_DEPRECATIONS,
     },
     signatures,
   )}\n`
@@ -648,12 +730,20 @@ function today() {
   return new Date().toISOString().slice(0, 10)
 }
 
+const CATALOG_CHECKS = [
+  'catalog-selfcheck', 'entry-comparison', 'experimental-registration', 'release-history', 'removal-deadlines',
+  'signatures', 'verification-files', 'api-version-binding', 'reference-freshness',
+]
+export const ADDON_RELEASE_CHECKS = ['baseline-verification', 'candidate-catalog', ...CATALOG_CHECKS, 'guard-manifest']
+
 /**
  * 对候选树执行全套检查，返回结构化报告（exit code 语义：report.ok）。
  * opts：root（默认本仓库）、baselinePath（默认本仓库 bootstrap 基线；
  * CI 可指向受保护来源）、now（期限校验时点）、reportPath（JSON 报告路径）。
- * 分项：catalog-selfcheck（T13 自洽）→ entry-comparison → release-history →
- * removal-deadlines → signatures → verification-files → api-version-binding →
+ * releaseCandidate：查询 / 发布传入本体版本；同一轮复验基线，向调用者返回按 now 评估的入口。
+ * 普通契约检查仍由单独步骤先复验基线，不按日历判定实验到期。
+ * 分项：catalog-selfcheck（T13 自洽）→ entry-comparison → experimental-registration →
+ * release-history → removal-deadlines → signatures → verification-files → api-version-binding →
  * reference-freshness → guard-manifest。候选加载失败时依赖分项不执行但
  * 显式记 fail（不隐藏检查；ok 恒 false）。
  */
@@ -694,6 +784,13 @@ export async function runAddonApiCompatCheck(opts = {}) {
   }
   ctx.apiVersion = apiVersion ?? 'unknown'
 
+  let experiments
+  if (opts.releaseCandidate !== undefined) {
+    await mark('baseline-verification', () => verifyAddonApiBaseline(baseline, opts.gitAccess ?? realGitAccess(root), ctx))
+    // 与独立基线门禁同序：先证历史可信，失败也写入报告，不再据此判定候选。
+    if (failures.length) return finish()
+  }
+
   // 候选清单加载（esbuild 内存编译）
   let candidate = null
   try {
@@ -711,8 +808,19 @@ export async function runAddonApiCompatCheck(opts = {}) {
         .map((p) => fail(ctx, 'catalog-selfcheck', p, null, '清单自洽校验（T13 validateAddonApiCatalog）在门禁链内失败——含台账诚实性（候选不带日期 / 已发布必有日期）')),
     )
     await mark('entry-comparison', () => compareEntries(baseline.entries, candidate.ADDON_API_ENTRIES, ctx))
-    await mark('release-history', () => compareReleases(baseline.releases, candidate.ADDON_API_RELEASES, ctx))
-    await mark('removal-deadlines', () => validateRemovalDeadlines(candidate.ADDON_API_RELEASES, now, ctx))
+    await mark('experimental-registration', async () => {
+      const inventory = await inspectAnchoredLifecycle({
+        baseline, root, catalog: candidate, gitAccess: opts.gitAccess,
+        ...(opts.releaseCandidate !== undefined ? { now, candidateVersion: opts.releaseCandidate } : {}),
+      })
+      experiments = inventory.items
+      return inventory.failures.map((f) => fail(ctx, f.code, f.message, { id: f.entry }, f.evidence))
+    })
+    await mark('release-history', () => [
+      ...compareReleases(baseline.releases, candidate.ADDON_API_RELEASES, ctx, experiments),
+      ...checkLegacyNotices(baseline, candidate.ADDON_API_LEGACY_DEPRECATIONS, ctx),
+    ])
+    await mark('removal-deadlines', () => validateRemovalDeadlines(candidate.ADDON_API_RELEASES, now, ctx, candidate.ADDON_API_LEGACY_DEPRECATIONS))
     let signatures = new Map()
     await mark('signatures', async () => {
       const r = await loadSignatures(root, candidate.ADDON_API_ENTRIES)
@@ -728,34 +836,39 @@ export async function runAddonApiCompatCheck(opts = {}) {
     })
     await mark('verification-files', () => checkVerificationFiles(root, candidate.ADDON_API_ENTRIES, ctx))
     await mark('api-version-binding', () => checkApiVersionBinding(apiVersion, candidate.ADDON_API_RELEASES, ctx))
-    await mark('reference-freshness', () => checkReferenceFreshness(root, candidate, signatures, ctx))
+    await mark('reference-freshness', () => checkReferenceFreshness(root, candidate, signatures, ctx, experiments))
   } else {
-    for (const id of ['catalog-selfcheck', 'entry-comparison', 'release-history', 'removal-deadlines', 'signatures', 'verification-files', 'api-version-binding', 'reference-freshness']) {
+    for (const id of CATALOG_CHECKS) {
       checks.push({ id, status: 'fail', detail: '候选清单未加载（前置失败，显式记败不隐藏）' })
     }
   }
   await mark('guard-manifest', () => checkGuardManifest(root, baseline.guardManifest, ctx))
 
-  const report = {
-    ok: failures.length === 0,
-    tool: TOOL_ID,
-    generatedAt: new Date().toISOString(),
-    baseline: {
-      version: baseline.meta?.baselineVersion,
-      mode: baseline.meta?.mode,
-      anchor,
-      path: baselinePath,
-    },
-    candidate: { root, apiVersion },
-    now,
-    offline: true, // 全程无网络请求
-    checks,
-    failures,
-    warnings,
+  return finish()
+
+  function finish() {
+    const report = {
+      ok: failures.length === 0,
+      tool: TOOL_ID,
+      generatedAt: new Date().toISOString(),
+      baseline: {
+        version: baseline.meta?.baselineVersion,
+        mode: baseline.meta?.mode,
+        anchor,
+        path: baselinePath,
+      },
+      candidate: { root, apiVersion },
+      ...(opts.releaseCandidate !== undefined ? { experiments } : {}),
+      now,
+      offline: true, // 全程无网络请求
+      checks,
+      failures,
+      warnings,
+    }
+    if (opts.reportPath) {
+      mkdirSync(path.dirname(opts.reportPath), { recursive: true })
+      writeFileSync(opts.reportPath, JSON.stringify(report, null, 2), 'utf8')
+    }
+    return report
   }
-  if (opts.reportPath) {
-    mkdirSync(path.dirname(opts.reportPath), { recursive: true })
-    writeFileSync(opts.reportPath, JSON.stringify(report, null, 2), 'utf8')
-  }
-  return report
 }

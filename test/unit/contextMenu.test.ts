@@ -38,6 +38,7 @@ import {
 } from '../../src/shared/contextMenu'
 import { isFormatOperationId } from '../../src/shared/formatOperations'
 import { CALLOUT_TYPE_IDS } from '../../src/shared/calloutPlan'
+import { effectiveCalloutTypes, EMPTY_CALLOUT_REGISTRY } from '../../src/shared/addonCallouts'
 import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
 
@@ -1282,6 +1283,32 @@ describe('图形专属簇（#438：弹窗/导出/复制的谓词矩阵与簇位�
 describe('Callout 类型菜单（#656：三级结构与谓词矩阵）', () => {
   const calloutCtx = (over: Partial<NonNullable<MenuContextSnapshot['callout']>> = {}): MenuContextSnapshot =>
     normalCtx({ callout: { pos: 0, currentType: null, hitTitleLine: false, ...over } })
+
+  it('#866 同一生效集合驱动两个入口，别名勾选规范行，类型名与 none/custom 动作互不抢占', () => {
+    const source = { id: 'review', aliases: ['rv'], addonId: 'a.demo', color: '#e10', icon: 'check' }
+    const types = effectiveCalloutTypes({
+      version: 1,
+      sources: [source, { ...source, addonId: 'z.demo' }, ...['none', 'custom'].map(id => ({ ...source, id, aliases: [] }))],
+      selected: { review: 'a.demo', none: 'a.demo', custom: 'a.demo' },
+    })
+    const ctx = calloutCtx({ currentType: 'rv', hitTitleLine: true })
+    const menu = buildContextMenuModel(ctx, undefined, false, undefined, types).flatMap(group => group.items)
+    const title = menu.find(item => item.id === 'calloutTypeMenu')!.children!
+    const insert = menu.find(item => item.id === 'insert')!.children!.find(item => item.id === 'insertCallout')!.children!
+    expect(title).toEqual(insert)
+    expect(title.filter(item => item.checked).map(item => item.command)).toEqual(['calloutType:review'])
+    expect(title.map(item => item.id)).toEqual([
+      'calloutNone', ...[...CALLOUT_TYPE_IDS, 'review', 'none', 'custom'].map(id => 'calloutType.' + id), 'calloutCustom',
+    ])
+    expect(new Set(title.map(item => item.command)).size).toBe(title.length)
+    const disabled = buildContextMenuModel(normalCtx({ zone: 'table' }), undefined, false, undefined, types)
+      .flatMap(group => group.items).find(item => item.id === 'insert')!.children!
+      .find(item => item.id === 'insertCallout')!.children!.find(item => item.command === 'calloutType:review')
+    expect(disabled?.enabled).toBe(false)
+    const plain = buildContextMenuModel(ctx, undefined, false, undefined, effectiveCalloutTypes(EMPTY_CALLOUT_REGISTRY))
+    expect(plain.flatMap(g => g.items).find(item => item.id === 'calloutTypeMenu')!.children!
+      .some(item => item.command === 'calloutType:review' || item.checked)).toBe(false)
+  })
 
   it('标题右键子菜单仅在命中标题行时在场（calloutOps 空组自然收起）', () => {
     const onTitle = calloutCtx({ pos: 8, currentType: 'note', hitTitleLine: true })

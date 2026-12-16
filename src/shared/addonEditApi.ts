@@ -142,7 +142,7 @@ export interface AddonViewsFacet {
   openDocument(request: AddonDocNavRequest): Promise<AddonDocNavResult>
 }
 
-/** #426 视图身份反查面（experimental.viewIdentity 的内容）：CM6
+/** #426 视图身份反查面（sdk.viewIdentity 的内容）：CM6
  *  EditorView → 平台实例 ID。keymap/扩展回调拿到的是 view，按 ID 寻址
  *  的 API（headingFold 等）经此换算——不再依赖「扩展槽仅挂主正文」的
  *  装配范围推定。方法为闭包实现（无 this 依赖，解构裸传安全） */

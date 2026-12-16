@@ -84,12 +84,15 @@ export const pdfExportT02Cases: Array<[string, () => Promise<void>]> = [
       return
     }
 
+    const addonId = 'vsidian-test-fixture.addon-ok'
+    await vscode.commands.executeCommand(addonId + '.stats')
+    await vscode.commands.executeCommand('onegayi.vsidian._test.addonSetEnabled', { addonId, enabled: true })
     // 嵌入目标注入未保存修改（applyEdit 不保存——固定输入含未保存语义）
     const embedUri = wsUri('pdf-export-t02-embed.md')
     const embedDoc = await vscode.workspace.openTextDocument(embedUri)
     const unsavedMarker = 'EMBED-UNSAVED-TEXT（未保存注入）'
     const edit = new vscode.WorkspaceEdit()
-    edit.insert(embedUri, new vscode.Position(embedDoc.lineCount, 0), `\n嵌入目标未保存段：${unsavedMarker}\n`)
+    edit.insert(embedUri, new vscode.Position(embedDoc.lineCount, 0), `\n> [!Review]- PDF-REVIEW\n> 嵌入目标未保存段：${unsavedMarker}\n`)
     assert.ok(await vscode.workspace.applyEdit(edit), '嵌入目标未保存编辑应成功')
 
     await openDocAndWait('pdf-export-t02.md')
@@ -158,6 +161,10 @@ export const pdfExportT02Cases: Array<[string, () => Promise<void>]> = [
     assert.ok(dense.includes('填充段20'), '中段填充正文应入版')
     assert.ok(whole.includes('EMBED-BASE-TEXT'), '嵌入目标预置正文应展开')
     assert.ok(dense.includes('EMBED-UNSAVED-TEXT'), '嵌入目标未保存内容应进入本次结果')
+    assert.ok(dense.includes('PDF-REVIEW'), '组件 Callout 的标题和默认收起正文都应进入 PDF')
+    const input = done.lastHtml?.match(/window\.__vsidianPdfExportInput = (.*);<\/script>/)?.[1]
+    assert.ok(input, '完整导出页应有固定输入')
+    assert.equal(JSON.parse(input).style.callouts.selected.review, addonId, '导出页使用实际组件来源')
     // T08（#659）callout 强制展开：`-` 收起声明的三层嵌套正文全部入版
     // （导出不消费面板折叠态——隐藏正文不遗漏）
     assert.ok(dense.includes('PDF-T02-CALLOUT-OUTER'), 'callout 外层标题应入版')

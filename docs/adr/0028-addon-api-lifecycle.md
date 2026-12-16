@@ -2,7 +2,7 @@
 
 ## 状态
 
-已接受，2026-12-16，待实施。对 [ADR-0012](0012-vsidian-addons-distribution-api-governance.md) 的稳定 API 移除期限作前瞻性修订，生效边界见[生命周期与发布检查规格](../specs/addon-api-lifecycle.md)。本记录不改变当前检查器，也不改变 [ADR-0004](0004-stable-styling-contract.md) 的 CSS 承诺。
+已接受，2026-12-16；发布检查已实施。对 [ADR-0012](0012-vsidian-addons-distribution-api-governance.md) 的稳定 API 移除期限作前瞻性修订，生效边界见[生命周期与发布检查规格](../specs/addon-api-lifecycle.md)。不改变 [ADR-0004](0004-stable-styling-contract.md) 的 CSS 承诺。
 
 ## 背景
 

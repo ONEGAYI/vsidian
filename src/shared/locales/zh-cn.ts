@@ -4,6 +4,27 @@
 // #94/#95 起存量中文文案迁入本包（值即原硬编码字面量，保证呈现不变）。
 import type { MessageKey } from './en'
 
+// 规范标识始终以英文写入。中文名同时是可搜索数据，英文界面也应能用“警”找到 warning。
+const calloutTypes = {
+  'callout.type.note': '笔记',
+  'callout.type.abstract': '摘要',
+  'callout.type.info': '信息',
+  'callout.type.todo': '待办',
+  'callout.type.tip': '提示',
+  'callout.type.success': '成功',
+  'callout.type.question': '问题',
+  'callout.type.warning': '警告',
+  'callout.type.failure': '失败',
+  'callout.type.danger': '危险',
+  'callout.type.bug': '缺陷',
+  'callout.type.example': '示例',
+  'callout.type.quote': '引用',
+}
+type CalloutNameKey = keyof typeof calloutTypes extends `callout.type.${infer Id}` ? `callout.zh.${Id}` : never
+export const calloutNamesZh = Object.fromEntries(
+  Object.entries(calloutTypes).map(([key, name]) => [key.replace('callout.type.', 'callout.zh.'), name]),
+) as Record<CalloutNameKey, string>
+
 export const zhCn: Record<MessageKey, string> = {
   'appearance.editorTheme': '编辑器主题',
   'appearance.editorTheme.hint': '作用于编辑器正文、侧栏、浮窗、预览地图、设置页、默认 Mermaid 图表及「跟随编辑器」的 PDF 导出；随 VS Code 明暗自动切换，用户启用的 CSS 片段优先级更高。',
@@ -54,11 +75,17 @@ export const zhCn: Record<MessageKey, string> = {
   'toast.pasteTextOnly': '已粘贴文本，未粘贴图片；如需图片，请使用{paste}',
   'styleRef.category.toast': '轻提示',
   'styleRef.category.wikilinkSuggest': '双链联想候选',
+  'styleRef.category.inputSuggestions': '输入联想',
   'styleRef.category.minimap': '预览地图',
   'styleRef.category.headingFold': '标题折叠',
   'styleRef.category.gitGutter': 'Git 变更提示',
   // ---- wikilinkSuggest.（双链文件联想候选，#376 T01）----
   'wikilinkSuggest.list.ariaLabel': '双链联想候选',
+  'suggestions.empty': '没有匹配项',
+  'suggestions.loading': '正在加载候选…',
+  'suggestions.partial': '正在加载更多候选…',
+  'suggestions.failed': '候选加载失败。',
+  'suggestions.editFailed': '无法插入候选，请检查当前文档后重试。',
   'wikilinkSuggest.status.loading': '正在搜索文件…',
   'wikilinkSuggest.status.empty': '没有匹配的文件',
   'wikilinkSuggest.status.noWorkspace': '未打开文件夹——仍可手写链接',
@@ -119,6 +146,7 @@ export const zhCn: Record<MessageKey, string> = {
   'settings.groupLayoutAndMinimap': '版面与预览地图',
   'settings.groupLivePreview': '实时预览',
   'settings.groupReadingMode': '阅读模式',
+  'settings.groupCalloutSources': 'Callout 类型来源',
   /** 设置页「常规」分组标题（#96 general.* 设置项的归属分组） */
   'settings.generalSection': '常规',
   /** 设置页「常规」分组副文案（对齐「编辑器」分组的说明句式） */
@@ -1631,6 +1659,8 @@ export const zhCn: Record<MessageKey, string> = {
   'footnote.new': '新建脚注',
   'footnote.cannotInsert': '无法插入脚注。请检查引用位置和文末是否有未闭合的代码块。',
   'command.footnote.insert.title': '插入脚注',
+  'command.suggestions.invoke.title': '唤起输入联想',
+  'command.suggestions.next.title': '切换到下一个输入联想',
   'contextMenu.footnote': '脚注',
   'command.callout.insert.title': '插入／转换 Callout',
   'command.callout.changeType.title': '修改当前 Callout 类型',
@@ -1638,20 +1668,12 @@ export const zhCn: Record<MessageKey, string> = {
   'contextMenu.calloutType': 'Callout 类型',
   'contextMenu.calloutNone': '无 Callout',
   'contextMenu.calloutCustom': '自定义…',
+  'contextMenu.calloutNamedType': '{name}（{id}）',
+  'contextMenu.calloutChooseSource': '选择类型来源…',
   /** 类型显示名（帮助页口径；规格 §3.2——经字典映射，不在 UI 硬编码） */
-  'callout.type.note': '笔记',
-  'callout.type.abstract': '摘要',
-  'callout.type.info': '信息',
-  'callout.type.todo': '待办',
-  'callout.type.tip': '提示',
-  'callout.type.success': '成功',
-  'callout.type.question': '问题',
-  'callout.type.warning': '警告',
-  'callout.type.failure': '失败',
-  'callout.type.danger': '危险',
-  'callout.type.bug': '缺陷',
-  'callout.type.example': '示例',
-  'callout.type.quote': '引用',
+  ...calloutTypes,
+  ...calloutNamesZh,
+  'suggestions.calloutCurrent': '当前',
   /** 设置项：分词引擎（呈现归「中文分词」附加分页） */
   'setting.wordSegmentEngine.title': '分词引擎',
   'setting.wordSegmentEngine.description': '按词移动光标时切分连续中文的方式。英文和数字仍沿用内置规则。',
@@ -1752,6 +1774,16 @@ export const zhCn: Record<MessageKey, string> = {
   'settings.addonsSectionDescription': 'Vsidian 附加组件以独立的 VS Code 扩展形式安装，可在 VS Code 中安装、卸载或禁用，并在此管理启用状态与设置。',
   /** #465/#466 输入行为管理独立分页（原「行为冲突管理」更名迁出） */
   'settings.addonsBehaviorsSection': '输入行为管理',
+  'settings.suggestions': '输入联想管理',
+  'settings.suggestions.description': '多个联想同时适用时，优先显示排在前面的一个。拖动行首手柄调整顺序。',
+  'settings.suggestions.order': '联想优先级',
+  'settings.suggestions.wikilink': '双链',
+  'settings.suggestions.callout': 'Callout 类型',
+  'settings.suggestions.builtin': 'Vsidian 内置',
+  'settings.suggestions.toggle': '启用「{name}」联想',
+  'settings.suggestions.provider': '「{name}」的来源',
+  'settings.suggestions.move': '拖动排序，或用上下方向键移动「{name}」',
+  'settings.suggestions.failed': '未能保存输入联想设置，请重试。',
   'settings.addonsBehaviorsSectionDescription': '管理附加组件提供的输入行为：多个行为同时适用时将按列表顺序触发。可调整顺序或单独关闭某一项，不影响组件的其他功能。',
   /** #465 组件设置独立分页（附加组件页禁现组件设置项——通道堵死） */
   'settings.addonSettingsSection': '组件设置',

@@ -8,6 +8,8 @@
 // （common/format/sidebar/find/conflict/outline/outlineMenu/table/codeblock/
 // decor）；#95 补设置页框架、快捷键分页、设置项定义（setting.*）与宿主消息
 // （host.*）词条（键前缀分组见规格「字典架构」表）。
+import { calloutNamesZh } from './zh-cn'
+
 export const en = {
   'appearance.editorTheme': 'Editor theme',
   'appearance.editorTheme.hint': 'Applies to the document, sidebars, overlays, minimap, settings page, default Mermaid diagrams, and "Follow editor" PDF export. Follows the active VS Code light or dark polarity; enabled CSS snippets take higher precedence.',
@@ -57,11 +59,17 @@ export const en = {
   'toast.pasteTextOnly': 'Text pasted without the image. Use {paste} to paste the image.',
   'styleRef.category.toast': 'Toast notifications',
   'styleRef.category.wikilinkSuggest': 'Wikilink suggestions',
+  'styleRef.category.inputSuggestions': 'Input suggestions',
   'styleRef.category.minimap': 'Minimap',
   'styleRef.category.headingFold': 'Heading folding',
   'styleRef.category.gitGutter': 'Git change indicators',
   // ---- wikilinkSuggest.（双链文件联想候选，#376 T01）----
   'wikilinkSuggest.list.ariaLabel': 'Wikilink suggestions',
+  'suggestions.empty': 'No matches',
+  'suggestions.loading': 'Loading suggestions…',
+  'suggestions.partial': 'More suggestions are loading…',
+  'suggestions.failed': 'Could not load suggestions.',
+  'suggestions.editFailed': 'Could not insert the suggestion. Check the current document and try again.',
   'wikilinkSuggest.status.loading': 'Searching files…',
   'wikilinkSuggest.status.empty': 'No matching files',
   'wikilinkSuggest.status.noWorkspace': 'No folder open — you can still type the link manually',
@@ -126,6 +134,7 @@ export const en = {
   'settings.groupLayoutAndMinimap': 'Layout & minimap',
   'settings.groupLivePreview': 'Live Preview',
   'settings.groupReadingMode': 'Reading mode',
+  'settings.groupCalloutSources': 'Callout type sources',
   /** 设置页「常规」分组标题（#96 general.* 设置项的归属分组） */
   'settings.generalSection': 'General',
   /** 设置页「常规」分组副文案（对齐「编辑器」分组的说明句式） */
@@ -1690,6 +1699,8 @@ export const en = {
   'footnote.new': 'New footnote',
   'footnote.cannotInsert': 'Cannot insert footnote. Check the reference position and look for an unclosed code block at the end of the note.',
   'command.footnote.insert.title': 'Insert footnote',
+  'command.suggestions.invoke.title': 'Show input suggestions',
+  'command.suggestions.next.title': 'Switch to next input suggestion',
   'contextMenu.footnote': 'Footnote',
   'command.callout.insert.title': 'Insert/convert callout',
   'command.callout.changeType.title': 'Change current callout type',
@@ -1697,7 +1708,11 @@ export const en = {
   'contextMenu.calloutType': 'Callout type',
   'contextMenu.calloutNone': 'No callout',
   'contextMenu.calloutCustom': 'Custom…',
+  'contextMenu.calloutNamedType': '{id} ({name})',
+  'contextMenu.calloutChooseSource': 'Choose type source…',
   /** 类型显示名（帮助页口径；规格 §3.2——经字典映射，不在 UI 硬编码） */
+  ...calloutNamesZh,
+  'suggestions.calloutCurrent': 'Current',
   'callout.type.note': 'Note',
   'callout.type.abstract': 'Abstract',
   'callout.type.info': 'Info',
@@ -1811,6 +1826,16 @@ export const en = {
   'settings.addonsSectionDescription': 'Vsidian add-ons are separate VS Code extensions. Install, uninstall, or disable them in VS Code, and manage their status and settings here.',
   /** #465/#466 输入行为管理独立分页（原「Behavior conflicts」更名迁出） */
   'settings.addonsBehaviorsSection': 'Input behaviors',
+  'settings.suggestions': 'Input suggestions',
+  'settings.suggestions.description': 'When several suggestions match, the first one opens. Drag the handle on the left to reorder.',
+  'settings.suggestions.order': 'Suggestion priority',
+  'settings.suggestions.wikilink': 'Wikilinks',
+  'settings.suggestions.callout': 'Callout types',
+  'settings.suggestions.builtin': 'Built into Vsidian',
+  'settings.suggestions.toggle': 'Enable “{name}” suggestions',
+  'settings.suggestions.provider': 'Provider for “{name}”',
+  'settings.suggestions.move': 'Drag or use the up and down arrow keys to move “{name}”',
+  'settings.suggestions.failed': 'Could not save input suggestions. Please try again.',
   'settings.addonsBehaviorsSectionDescription': 'Manage input behaviors provided by add-ons. When multiple behaviors apply, they run in list order; reorder or turn off individual items without disabling the add-on.',
   /** #465 组件设置独立分页（附加组件页禁现组件设置项——通道堵死） */
   'settings.addonSettingsSection': 'Add-on settings',

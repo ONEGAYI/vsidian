@@ -104,7 +104,10 @@ import { createImagePaste, imagePasteCanInsertAt } from './imagePaste'
 import { registerImagePopupSource, unregisterImagePopupSource, type ImagePopupSource } from './imagePopup'
 import { setRendererFrame, rendererSources } from './rendererSources'
 import { closeFmPopoverForView, hasDirtyFmPopoverDraft, registerFmPopoverLifecycle, unregisterFmPopoverLifecycle } from './frontmatterPopover'
-import { createWikilinkSuggest, type WikilinkSuggestController } from './wikilinkSuggest'
+import { SuggestionSession } from './suggestionSession'
+import { t } from '../shared/i18n'
+import { SuggestionController } from './suggestionController'
+import { WikilinkService } from './wikilinkSuggest'
 
 /** 外部同步事务标记：updateListener 见到它即跳过（不回发）。
  *  性能探针（#5）复用同一注解——探针编辑走渲染路径但不写回宿主。
@@ -618,6 +621,7 @@ export interface LiveEditorInstanceDeps {
    *  ——内部 B 的查询经 refEdit.message 信封出站、回包经 refEdit.push 信封
    *  定向回推，接线在 embedCard 侧；缺省 false 供测试等环境显式关闭） */
   enableWikilinkSuggest?: boolean
+  addonSuggestions?: import('./addonSuggestions').AddonSuggestionRegistry
   /** #379 T04 双链联想的轻提示通道（重复标题风险提示等）：根 toast 面的
    *  注入点；缺省静默跳过（无 toast 面的装配不阻塞确认） */
   notifyToast?(text: string, severity: 'neutral' | 'warning' | 'error'): void
@@ -683,9 +687,11 @@ export class LiveEditorInstance {
    *  filter 逆序——组件扩展靠后装配即不先于内置看到事务） */
   private readonly addonExtensionCompartment = new Compartment()
   private hostDarkApplied: boolean | undefined
-  /** #376 T01 双链联想会话（#381 T06 起主正文与内部 Live 实例都按
+  private readonly suggestions = new SuggestionSession()
+  private readonly addonSuggestions?: SuggestionController
+  /** #376 T01 双链领域服务（#381 T06 起主正文与内部 Live 实例都按
    *  deps.enableWikilinkSuggest 装配；关闭时为 null） */
-  private readonly wikilinkSuggest: WikilinkSuggestController | null
+  private readonly wikilinkSuggest: WikilinkService | null
   /** #161 图片粘贴：面板内自增 reqId 与在途集合（结果按 reqId 路由，
    *  陈旧/未知 reqId 的回包丢弃，防止重复插入）；总开关运行时读设置
    *  快照（handler 每次事件自取，无需 Compartment——未命中直接放行） */
@@ -821,7 +827,8 @@ export class LiveEditorInstance {
       ? Math.floor(deps.initialConflictRevision) : 0
     this.hostDarkApplied = deps.initialDark
     this.wikilinkSuggest = deps.enableWikilinkSuggest === true
-      ? createWikilinkSuggest({
+      ? new WikilinkService({
+        suggestions: this.suggestions,
         send: (message) => {
           this.deps.send(message)
           if (message.kind === 'wikilink.block.accept' || message.kind === 'wikilink.block.cancel') {
@@ -831,7 +838,7 @@ export class LiveEditorInstance {
         getSession: () => this.sessionId ? { sessionId: this.sessionId, docUri: this.docUri } : null,
         isLiveActive: () => this.deps.isLiveActive(),
         isSuspended: () => this.suspended || this.isHibernateWriteBlocked(),
-        isExternal: (tr) => tr.annotation(externalSync) === true,
+        isComposing: () => this.composing,
         // #379 T04 重复标题风险提示（根 toast 面经 deps 注入；缺省静默）
         showToast: (text, severity) => this.deps.notifyToast?.(text, severity),
         // F3 无 ID 块接受的未出站编辑核对：宿主系 markerLfOffset 基于权威
@@ -840,6 +847,18 @@ export class LiveEditorInstance {
         scheduleFlush: () => this.requestFlushNow(),
       })
       : null
+    if (deps.addonSuggestions) {
+      this.addonSuggestions = new SuggestionController(this.suggestions, deps.addonSuggestions, {
+        source: () => {
+          const instanceId = this.addonInstanceId()
+          if (!instanceId || !this.docUri || !this.deps.isLiveActive() || this.isHibernateWriteBlocked() ||
+            this.suspended || this.composing || this.blankComposition) return null
+          return { instanceId, docUri: this.docUri, version: this.baseVersion, revision: this.docRevision }
+        },
+        wikilink: this.wikilinkSuggest,
+        onEditFailed: () => this.deps.notifyToast?.(t('suggestions.editFailed'), 'warning'),
+      })
+    }
     this.view = new EditorView({
       parent,
       state: EditorState.create({ doc: '', extensions: this.extensions(extraExtensions) }),
@@ -862,7 +881,7 @@ export class LiveEditorInstance {
       onHibernateInputChanged: () => this.deps.onHibernateInputChanged?.(),
       isHibernateWriteBlocked: () => this.isHibernateWriteBlocked(),
     })
-    this.wikilinkSuggest?.attach(this.view)
+    this.suggestions.attach(this.view)
     // P2-11：图片弹窗实例上下文随实例注册（按 EditorView 反查——widget
     // 的 popup 按钮打开弹窗时捕获所属实例的资源身份，不读主正文）
     if (deps.imagePopupSource && this.view) {
@@ -1036,7 +1055,8 @@ export class LiveEditorInstance {
     // T06（#355）实例销毁：全部在途 SDK 凭据以 view-disposed 终结（不泄漏
     // pending Promise；之后到达的 ack 无可结算对象）
     this.settleAllAddonPending('view-disposed')
-    this.wikilinkSuggest?.destroy()
+    this.addonSuggestions?.detach()
+    this.suggestions.destroy()
     if (this.view) {
       closeFmPopoverForView(this.view)
       unregisterFmPopoverLifecycle(this.view)
@@ -1610,13 +1630,17 @@ export class LiveEditorInstance {
 
   /** 候选会话是否在场（#381 T06：嵌入 Esc 链的豁免判定——候选先关一次，
    *  下一次 Esc 才走引用关闭链路；未装配联想的实例恒 false） */
-  hasActiveWikilinkSuggest(): boolean {
-    return this.wikilinkSuggest !== null && this.wikilinkSuggest.hasActiveSession()
+  hasActiveSuggestion(): boolean {
+    return this.suggestions.active
+  }
+
+  invokeSuggestions(directKey?: string): boolean {
+    return !!this.view && !!this.addonSuggestions?.update(this.view, directKey ? 'direct' : 'invoke', directKey)
   }
 
   /** 显式关闭候选（模式切换等根时机；幂等） */
-  closeWikilinkSuggest(): void {
-    this.wikilinkSuggest?.close()
+  closeSuggestions(): void {
+    this.suggestions.close()
   }
 
   /** 链接激活意图上报（#10：执行归宿主）——正文链接（createLinkInteractions）
@@ -2058,7 +2082,7 @@ export class LiveEditorInstance {
     // T06（#355）在途 SDK 凭据以 suspended 终结（暂停后 ack 结果不再改变
     // 本地状态；宿主的拒绝 ack 到达时幂等不重复结算）
     this.settleAllAddonPending('suspended')
-    this.wikilinkSuggest?.close()
+    this.closeSuggestions()
     this.deps.onSuspendedChange?.(true)
     if (hasUnconfirmed) {
       this.reportConflictSnapshot()
@@ -3105,8 +3129,12 @@ export class LiveEditorInstance {
     const captureCellNavigation = (event: KeyboardEvent) => {
       const target = event.target
       if (!event.isComposing && target instanceof Element && target.parentElement === this.view?.dom &&
-          target.classList.contains(TABLE_CELL_INPUT_CLASS) && (UNDO_SEGMENT_NAV_KEYS.has(event.key) || event.key === 'Tab')) {
-        this.markUndoSegmentBoundary()
+          target.classList.contains(TABLE_CELL_INPUT_CLASS)) {
+        if (UNDO_SEGMENT_NAV_KEYS.has(event.key) || event.key === 'Tab') this.markUndoSegmentBoundary()
+        if (!this.composing && !event.defaultPrevented && this.addonSuggestions?.cellKey(event)) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
       }
     }
     const captureCompositionStart = () => {
@@ -3142,6 +3170,18 @@ export class LiveEditorInstance {
     }
     const captureCompositionEnd = () => {
       if (this.composeNetChanges) this.composeNetChanges.ending = true
+    }
+    // 等行为链及配对兜底先运行（ADR-0020）。原始输入与内置补闭合只观察一次；
+    // 非内置的新事务会撤销待处理项，组件写回和外部同步都不能冒充输入。
+    let pendingSuggestion: object | null = null
+    const afterInput = (view: EditorView, cause: 'input' | 'commit') => {
+      if (!this.addonSuggestions) return
+      const ticket = pendingSuggestion = {}
+      queueMicrotask(() => {
+        if (pendingSuggestion !== ticket || this.view !== view) return
+        pendingSuggestion = null
+        this.addonSuggestions?.update(view, cause)
+      })
     }
     return [
       // 事务过滤器逆序运行；最高优先级在装饰/编辑扩展改写后拒绝整笔变更。
@@ -3255,7 +3295,8 @@ export class LiveEditorInstance {
       // 越界/切格/缩进/列表延续链）。#381 T06 起主正文与嵌入实例统一装配；
       // 嵌入的 Esc 与本 keymap 的次序协调在 embedCard.embedEscapeKeymap
       //（Prec.high 先尝试——候选在场时豁免落穿到本组）
-      ...(this.wikilinkSuggest ? [this.wikilinkSuggest.extension] : []),
+      this.suggestions.extension,
+      ...(this.addonSuggestions ? [this.addonSuggestions.keymap] : []),
       // #125 围栏内两步 Tab 越界：必须置于 tableEditing **之前**——CM6
       // keymap 与 transactionFilter 的顺序语义相反：keymap 把全部绑定按
       // 扩展数组顺序正序拼接后依序尝试（@codemirror/view buildKeymap/
@@ -3514,6 +3555,28 @@ export class LiveEditorInstance {
       addonEditEpoch,
       typedAutocloseScheduler,
       typedWrapScheduler,
+      EditorView.updateListener.of(update => {
+        if (!this.addonSuggestions || !(update.docChanged || update.selectionSet)) return
+        const { transactions, view } = update
+        if (pendingSuggestion && transactions.every(tr => tr.annotation(builtinEditOrigin))) return
+        pendingSuggestion = null
+        if (!update.docChanged && this.addonSuggestions.moveWithinField(view)) return
+        if (this.composing && !transactions.some(tr => tr.annotation(externalSync))) {
+          this.addonSuggestions.composing()
+          return
+        }
+        const user = !transactions.some(tr => tr.annotation(externalSync) || tr.annotation(addonEditOriginTag) ||
+          tr.annotation(builtinEditOrigin) || tr.isUserEvent('input.type.compose'))
+        if (user && update.docChanged && transactions.some(tr => tr.isUserEvent('input.type'))) {
+          afterInput(view, 'input')
+        } else if (user && update.docChanged && transactions.some(tr => tr.isUserEvent('delete'))) {
+          this.addonSuggestions.update(view, 'delete')
+        } else if (user && !update.docChanged && transactions.some(tr => tr.isUserEvent('select'))) {
+          this.addonSuggestions.update(view, 'enter', undefined, update.startState.selection.main.head)
+        } else {
+          this.addonSuggestions.update(view, null)
+        }
+      }),
       // 撤销/重做转发 keymap（#402 起提升为 Prec.highest 保留键闸）：
       // 撤销/重做归宿主文本管线，是附加组件按键拦截的**保留键面**——
       // addon keymap 即使用 Prec.highest 抢占也不得越过（同为 highest 时
@@ -3618,7 +3681,10 @@ export class LiveEditorInstance {
             this.composeNetChanges = null
             if (data && (cellCommit ? cellCommit.state.doc === view.state.doc : !fromTable)) {
               this.finishComposeCommit(view, data, compose, multi, cellCommit)
+              if (cellCommit || (compose && !compose.net.empty && !compose.selectionTaken &&
+                  compose.lastEditState.doc === view.state.doc)) afterInput(view, 'commit')
             }
+            if (!data) this.suggestions.close()
             // 普通正文取消组合时可能没有编辑或 flush；也要回报输入收尾。
             this.notifyInputSettle()
           })
