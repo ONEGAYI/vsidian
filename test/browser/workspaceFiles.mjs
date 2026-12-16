@@ -143,6 +143,7 @@ try {
     route.fulfill({ contentType: 'image/png', path: path.join(root, 'media', 'vsidian-icon.png') }))
   await page.addScriptTag({ path: output })
   const send = (message) => page.evaluate((value) => window.filesReceive(value), message)
+  const layout = (width = 280, openedHeight = null) => send({ kind: 'workspaceFiles.layout', layout: { width, openedHeight } })
   const state = (open, customEntries = entries, customTabs = tabs) => send({
     kind: 'workspaceFiles.snapshot', open, loading: false, canCreate: open,
     entries: open ? customEntries : [], tabs: open ? customTabs : [],
@@ -704,10 +705,19 @@ try {
   assert.equal(await workspace.locator('.vsidian-file-sidebar-scroll').isVisible(), true)
   await editorsTitle.press('Enter')
   assert.deepEqual(await lastMessage(), { kind: 'workspaceFiles.fold', section: 'opened', collapsed: false })
-  await state(true, [{ ...entries[0], expanded: false }])
+  const foldedRoot = [{ ...entries[0], expanded: false }]
+  await state(true, foldedRoot)
   assert.equal(await workspace.locator('.vsidian-file-sidebar-scroll').isVisible(), false)
   assert.equal(await editors.locator('ul').isVisible(), true)
+  await page.screenshot({ path: path.join(path.dirname(output), 'files-folded.jpg'), quality: 85,
+    clip: { x: 0, y: 0, width: 280, height: 780 } })
+  const lastTab = await editors.locator('.vsidian-file-row').last().boundingBox()
+  assert.equal((await workspace.boundingBox()).y, lastTab.y + lastTab.height, '工作区收起后，标题应紧跟最后一个打开的文件')
+  await layout(280, 200)
+  assert.equal((await workspace.boundingBox()).y, lastTab.y + lastTab.height, '折叠时不为记忆的列表高度留白')
   await state(true)
+  assert.equal((await editors.locator('ul').boundingBox()).height, 200, '重新展开工作区后恢复列表高度')
+  await layout()
   await workspace.getByRole('button', { name: '笔记工作区', exact: true }).hover()
   assert.equal(await opacity(header), 1)
   assert.equal(await opacity(tabActions), 0)
@@ -1183,7 +1193,6 @@ try {
   await page.keyboard.press('Escape')
   console.log('[PASS] 侧栏本地图复用放大与另存，并以条目身份发起导出')
 
-  const layout = (width = 280, openedHeight = null) => send({ kind: 'workspaceFiles.layout', layout: { width, openedHeight } })
   const center = async locator => {
     const box = await locator.boundingBox({ timeout: 2000 })
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
@@ -1382,6 +1391,10 @@ try {
   assert.ok((await treeScroller.boundingBox()).height >= 96, '较矮窗口为文件树留出位置')
   await page.setViewportSize({ width: 360, height: 380 })
   assert.equal((await left.boundingBox()).width, 306, '窄窗覆盖层的宽度上限随视口调整')
+  await state(true, foldedRoot, manyTabs)
+  assert.ok(await opened.evaluate(el => el.scrollHeight > el.clientHeight && el.clientHeight > 0), '矮窗中长列表仍可滚动')
+  await workspace.getByRole('button', { name: '笔记工作区', exact: true }).click()
+  await waitMessage({ kind: 'workspaceFiles.activate', id: entries[0].id })
   await page.setViewportSize({ width: 1440, height: 780 })
   assert.equal((await left.boundingBox()).width, 720, '窗口变大后恢复实际记忆的宽度')
   await layout()
