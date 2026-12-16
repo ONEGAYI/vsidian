@@ -12,6 +12,8 @@ import { PermissionService, type PermissionGrant } from '../../src/host/permissi
 import { RendererReferences } from '../../src/host/rendererReferences'
 import { AddonExportConverterService } from '../../src/host/addons/addonExportConverters'
 import { prepareExportBatch } from '../../src/host/exportPreflight'
+import { AddonCalloutService } from '../../src/host/addons/addonCalloutService'
+import type { PdfExportPagePayload, PdfExportStyleSnapshot } from '../../src/shared/pdfExportPayload'
 
 const { writeFileMock, showSaveDialogMock, showInformationMessageMock } = vi.hoisted(() => ({
   writeFileMock: vi.fn(async () => undefined),
@@ -73,7 +75,7 @@ vi.mock('vscode', () => {
 const { resolveExportBrowserMock, createSessionMock, sessionState } = vi.hoisted(() => {
   const state = {
     /** 每次 renderPage 收到的 payload（按调用序）：text 用于区分是哪一篇 */
-    renders: [] as Array<{ fragments?: unknown; text?: string }>,
+    renders: [] as Array<{ fragments?: unknown; text?: string; style: PdfExportStyleSnapshot }>,
     /** renderPage 屏障：resolve 前挂起 */
     gates: [] as Array<() => void>,
     /** 是否自动放行（缺省 true；false 时需手动 resolve） */
@@ -95,10 +97,10 @@ const { resolveExportBrowserMock, createSessionMock, sessionState } = vi.hoisted
     }) => {
       let index = -1
       return {
-        async renderPage(input: { payload: { docs: Array<{ text: string }>; fragments?: unknown } }) {
+        async renderPage(input: { payload: PdfExportPagePayload }) {
           index = state.renders.length
           state.current = index
-          state.renders.push({ text: input.payload.docs[0]?.text, fragments: input.payload.fragments })
+          state.renders.push({ text: input.payload.docs[0]?.text, fragments: input.payload.fragments, style: input.payload.style })
           if (!state.autoRelease) {
             await new Promise<void>((resolve) => state.gates.push(resolve))
           }
@@ -243,6 +245,65 @@ it('PDF 导出窗口把内置样式交给启动装载器，首读失败后仍能
     expect(links?.[0]).toContain('rel="preload"')
     expect(links?.[0]).toContain('as="style"')
     expect(links?.[0]).toContain('data-vsidian-startup-style')
+  } finally {
+    handle.close()
+  }
+})
+
+it.each(['document', 'batch', 'merge'])('#867 %s 在样式等待前固定生效的 Callout，刷新才取下一代', async mode => {
+  const { panel } = makePanel()
+  const vscode = await import('vscode')
+  vi.mocked(vscode.window.createWebviewPanel).mockReturnValue(panel as never)
+  const callouts = new AddonCalloutService()
+  const first = { id: 'review', aliases: ['checkup'], color: '#df389e', icon: 'lucide-check' }
+  const next = { ...first, color: '#123456', icon: 'lucide-flame' }
+  callouts.register('a', first)
+  callouts.register('b', next)
+  const text = '> [!checkup]- 标题\n> 正文'
+  // 模拟面板样式请求发出后，原来源被停用；批量/合并同时覆盖无面板的兜底。
+  const capture = async () => {
+    callouts.releaseAddon('a')
+    return mode === 'document' ? { dark: false, vars: { '--h1-color': 'red' }, reading: {} } : null
+  }
+  const handle = createPdfExportModal({ extensionUri: vscode.Uri.file('/ext') } as never,
+    () => SETTINGS as never, () => undefined, {
+      outWebviewDir: '/ext/out', resolveResource: async () => ({ ok: false, reason: 'not-found' }),
+      calloutSnapshot: () => callouts.snapshot(),
+      capturePdfBatchDoc: async fsPath => ({
+        ok: true, docName: 'A.md', capturedVersion: 1,
+        payload: { docs: [{ fsPath, docName: 'A.md', text, version: 1 }], embeds: [], mediaEmbeds: [], embedFailures: [] },
+      }),
+      captureBatchWindowInput: async () => ({ style: await capture(), snippets: [], breaks: false }),
+    })
+  const refresh = () => handle.injectMessage({ kind: 'pdfExportModal.preview.refresh', params: {} })
+  try {
+    if (mode === 'document') {
+      handle.open({ ...makeSource('/ws/A.md', text), requestStyleSnapshot: capture })
+    } else {
+      if (mode === 'merge') handle.openMerge()
+      else handle.openBatch()
+      handle.injectMessage({ kind: 'pdfExportModal.batch.addFiles', paths: ['/ws/A.md'] })
+      await vi.waitFor(() => expect(handle.getInfo().batch?.items).toHaveLength(1))
+      refresh()
+    }
+    await vi.waitFor(() => expect(handle.getInfo().preview.phase).toBe('ready'))
+    expect(sessionState.renders[0]?.style.callouts?.sources).toEqual([{ ...first, addonId: 'a' }])
+    expect(sessionState.renders[0]?.style.dark).toBe(mode !== 'document')
+    const firstFingerprint = handle.getInfo().preview.fingerprint
+    refresh()
+    await vi.waitFor(() => expect(sessionState.renders).toHaveLength(2))
+    expect(sessionState.renders[1]?.style.callouts?.sources).toEqual([{ ...next, addonId: 'b' }])
+    await vi.waitFor(() => expect(handle.getInfo().preview.phase).toBe('ready'))
+    expect(handle.getInfo().preview.fingerprint, '换源后不能复用旧字节').not.toBe(firstFingerprint)
+    callouts.releaseAddon('b')
+    expect(sessionState.renders[0]?.style.callouts?.selected).toEqual({ review: 'a' })
+    expect(sessionState.renders[1]?.style.callouts?.selected).toEqual({ review: 'b' })
+    if (mode === 'merge') {
+      // 合并正式生成会重新准备窗口级输入；此时最后一个组件已撤回。
+      handle.injectMessage({ kind: 'pdfExportModal.merge.run', params: {} })
+      await vi.waitFor(() => expect(sessionState.renders).toHaveLength(3))
+      expect(sessionState.renders[2]?.style.callouts).toBeUndefined()
+    }
   } finally {
     handle.close()
   }
@@ -562,6 +623,16 @@ describe('PDF 导出模态预览竞态（#007 渲染期改选）', () => {
     expect(displayed.text, '最终显示的画面应属于最后点击的条目').toContain('FIRST')
     // 关键：不存在「目标是 a、下发字节却是 b」的中间态
     expect(displayed.mismatched, '不得把旧条目的字节以新目标的身份下发').toBe(false)
+
+    // #627 A 已就绪，切 B 清掉画布，B 还在捕获窗口快照时又回到 A。
+    // 宿主可以复用 A，但切换目标已释放 Webview 的旧 Blob，必须再次交付字节。
+    posts.length = 0
+    handle.injectMessage({ kind: 'pdfExportModal.preview.select', itemId: items[1]!.id, params: {} })
+    handle.injectMessage({ kind: 'pdfExportModal.preview.select', itemId: items[0]!.id, params: {} })
+    await vi.waitFor(() => expect(handle.getInfo().preview.busy).toBe(false))
+    expect(lastState(posts).preview.phase).toBe('ready')
+    expect(replayDisplayedArtifacts(posts).text).toContain('FIRST')
+    handle.close()
   }, 30000)
 })
 

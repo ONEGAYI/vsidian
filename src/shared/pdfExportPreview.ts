@@ -29,10 +29,11 @@ export interface PdfPreviewDocIdentity {
 
 /** 预览目标身份（按导出输入形态分治；merge 的每篇另起一页经 pageBreak
  *  参数进入指纹——它是 webview 本地态，两侧各持本地值参与同一函数） */
-export type PdfPreviewTarget =
+export type PdfPreviewTarget = (
   | { kind: 'document'; doc: PdfPreviewDocIdentity }
   | { kind: 'batchItem'; fsPath: string; doc: PdfPreviewDocIdentity }
   | { kind: 'merge'; fsPaths: ReadonlyArray<string>; versions: ReadonlyArray<number> }
+) & { calloutVersion?: number }
 
 export interface PdfPreviewFingerprintInput {
   /** 参数（任意形态——内部经 normalizePdfExportOptions 归一，与导出发起同口径） */
@@ -56,6 +57,8 @@ export function pdfPreviewFingerprint(input: PdfPreviewFingerprintInput): string
     options.pageNumberEnabled, options.pageNumberPosition,
     options.bookmarksEnabled, options.theme,
   ]
+  // 类型换源不改变文件版本或选中项，却可能改变导出页的图标、颜色和分页。
+  if (target.calloutVersion !== undefined) head.push(`callouts:${target.calloutVersion}`)
   // 页眉日期开启时产物印刷当日日期——跨日即为不同代次（复用不得携带旧日期）
   if (options.headerDate && input.today !== undefined) {
     head.push(`date:${input.today}`)

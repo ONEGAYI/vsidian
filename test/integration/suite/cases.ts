@@ -2791,6 +2791,67 @@ export const cases: Array<[string, () => Promise<void>]> = [
     }
   }],
 
+  ['#867 引用 Callout：嵌入和悬停的 Live / 阅读实例热切换，重挂不改父文', async () => {
+    const addonId = 'vsidian-test-fixture.addon-ok'
+    const enabled = (value: boolean) =>
+      vscode.commands.executeCommand('onegayi.vsidian._test.addonSetEnabled', { addonId, enabled: value })
+    await vscode.commands.executeCommand(addonId + '.stats')
+    await enabled(true)
+    try {
+      for (const hover of [false, true]) {
+        // 父文没有 Callout，命中图标只可能来自 B 的可见实例。
+        const name = hover ? 'callout-hover-parent.md' : 'callout-embed-parent.md'
+        const source = '开头\n\n' + (hover ? '' : '!') + '[[callout-review]]\n'
+        await vscode.workspace.fs.writeFile(wsUri(name), Buffer.from(source))
+        await openWithEditor(name)
+        await waitSessionReady(name)
+        const doc = await vscode.workspace.openTextDocument(wsUri(name))
+        const version = doc.version
+        const post = (message: unknown) => vscode.commands.executeCommand(CMD.postToPanel, doc.uri.toString(), message)
+        const pointer = (action: 'enter' | 'leave') =>
+          post({ kind: 'hover.test.pointer', action, link: 'live-wikilink', index: 0, ctrlKey: true })
+        const verify = (mode: 'live' | 'reading', active: boolean) => waitViewState(name, v => {
+          const ref = hover ? v.hoverPreview : v.readingEmbed?.find(c => c.inner === 'callout-review')
+          const p = v.paint?.calloutAppearance?.find(row => row.id === 'review')
+          const note = v.paint?.calloutAppearance?.find(row => row.id === 'note')
+          return ref?.internalMode === mode && !!ref.liveBound === (mode === 'live') && !!p &&
+            (active ? p.color === 'rgb(223, 56, 158)' && p.svgWidth > 0 : p.color === note?.color && p.svgWidth === 0)
+        })
+        if (hover) await pointer('enter')
+        const first = await verify('live', true)
+        await enabled(false)
+        await verify('live', false)
+        await enabled(true)
+        await verify('live', true)
+        const switchTo = (mode: 'live' | 'reading') => post(hover
+          ? { kind: 'hover.test.live', action: 'mode' }
+          : { kind: 'embed.test.mode', inner: 'callout-review', mode })
+        await switchTo('reading')
+        await verify('reading', true)
+        await enabled(false)
+        await verify('reading', false)
+        if (hover) {
+          await pointer('leave')
+          await waitViewState(name, v => !v.hoverPreview?.open && !v.paint?.calloutAppearance?.length)
+        }
+        await enabled(true)
+        if (hover) await pointer('enter')
+        await verify('reading', true)
+        await switchTo('live')
+        const last = await verify('live', true)
+        if (hover) {
+          await pointer('leave')
+          await waitViewState(name, v => !v.hoverPreview?.open && !v.paint?.calloutAppearance?.length)
+        } else {
+          assert(first.readingEmbed?.[0]?.livePortId !== last.readingEmbed?.[0]?.livePortId, '重挂应重新绑定编辑端口')
+        }
+        assert(last.text === source && doc.version === version && !doc.isDirty, '引用刷新不产生父文编辑')
+      }
+    } finally {
+      await enabled(true)
+    }
+  }],
+
   // ---- #656（T05）Callout 源文转换：真实菜单路径（钩子打开 + 真实按钮
   // 点击）经 webview 规划器与标准出站链写入宿主——一步撤销恢复完整原文、
   // 重做恢复转换结果；CRLF 文档产物与撤销保持 CRLF 行尾 ----

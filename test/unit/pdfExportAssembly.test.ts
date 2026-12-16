@@ -243,6 +243,24 @@ describe('mountExportDocument：全量装配与嵌入展开', () => {
     expect(icon.innerHTML).toContain('<svg')
   })
 
+  it('#867 PDF 仅安装校验通过的 Callout 快照，卸载不留样式', () => {
+    const row = { addonId: 'a', id: 'review', aliases: ['checkup'], color: '#df389e', icon: 'lucide-check' }
+    const render = (color: string) => setup({
+      docs: [{ fsPath: '/A.md', docName: 'A.md', text: '> [!checkup]- 标题\n> 正文', version: 1 }],
+      style: { dark: false, vars: {}, reading: {}, callouts: {
+        version: 1, selected: { review: 'a' }, sources: [{ ...row, color }],
+      } },
+    })
+    const baseline = document.head.querySelectorAll('style').length
+    const { root, handle } = render(row.color)
+    expect(getComputedStyle(root.querySelector('[data-callout="checkup"]')!).getPropertyValue('--callout-color')).toBe(row.color)
+    handle.dispose()
+    expect(document.head.querySelectorAll('style')).toHaveLength(baseline)
+    const bad = render('#fff;}body{color:red')
+    expect(document.head.querySelectorAll('style')).toHaveLength(baseline)
+    bad.handle.dispose()
+  })
+
   it('T05 标题书签埋点：heading 块挂 level 标记且 DOM 序即文档序', () => {
     const { root } = setup({
       docs: [{

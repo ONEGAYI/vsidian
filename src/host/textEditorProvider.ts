@@ -6483,6 +6483,7 @@ export function createTextEditorProvider(
     (section) => settings?.page.openWithSection(section),
     {
       graphics: settings?.pdfGraphics,
+      calloutSnapshot: addons?.calloutSnapshot,
       outWebviewDir: path.join(context.extensionUri.fsPath, 'out', 'webview'),
       // T04（#624）批量条目捕获：provider capturePdfBatchDoc（已打开未保存
       // 权威文本 + 嵌入预取；未打开走工作区读取通道）
