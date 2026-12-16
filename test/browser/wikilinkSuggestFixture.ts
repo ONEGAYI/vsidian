@@ -15,7 +15,7 @@ import { bootLocaleFromDocument } from '../../src/webview/localeBoot'
 
 bootLocaleFromDocument()
 
-const hostMessages: unknown[] = []
+export const hostMessages: unknown[] = []
 /** 宿主 ack 扮演开关（F3 场景模拟「前一笔 ack 往返慢」的暂缓窗口） */
 let autoAck = true
 /** 已确认的 edit.request seq（自动 ack 与补发 ack 共享去重） */
@@ -59,7 +59,7 @@ function landEditToHost(req: Extract<WebviewToHost, { kind: 'edit.request' }>) {
   hostText = applySer(hostText, req.changes)
 }
 
-const controller = new WebviewSyncController({
+export const controller = new WebviewSyncController({
   postMessage(message) {
     hostMessages.push(message)
     ;(window as unknown as Record<string, unknown>)['__lastHostMessage'] = message

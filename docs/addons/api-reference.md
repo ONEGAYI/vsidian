@@ -60,6 +60,7 @@
     - [`page-load-protocol` 页面装载协议（指令与出站消息）](#page-load-protocol)
     - [`page-bridge` SDK 构建桥（vsidian-addon-sdk 虚拟模块）](#page-bridge)
     - [`document-navigation` 文档打开与定位（views.openDocument）](#document-navigation)
+    - [`suggestions-register` 输入联想注册（suggestions.register）](#suggestions-register)
     - [`views-editor` 统一视图与编辑面（views / editor）](#views-editor)
     - [`cm6-experimental` 实验入口：共享 CM6 运行时（experimental.cm6）](#cm6-experimental)
     - [`heading-fold-experimental` 实验入口：标题折叠查询与命令（experimental.headingFold）](#heading-fold-experimental)
@@ -456,6 +457,8 @@ export interface VsidianAddonPageSdk {
    *  嵌入内部 Live 与悬停引用的句柄列表、快照读取、文本提交（默认原子
    *  或显式 joinPrevious）与选区/定位——来源身份由 SDK 注入 */
   readonly views?: AddonViewsFacet
+  /** 仅编辑器页：根据输入结果显示候选，明确确认后由平台提交原子编辑。 */
+  readonly suggestions?: AddonSuggestionsFacet
   /** T07（#356）输入行为面（仅编辑器页；设置页为 undefined）：注册可
    *  组合输入行为（按有效序依次修饰同次操作，后续行为读取前序结果，
    *  每次修饰按自己的原子声明提交）与只读输入观察——注册与观察分开，
@@ -915,6 +918,73 @@ export type AddonDocNavResult =
 ```
 
 **验证**：`test/unit/addonNavApi.test.ts`、`test/unit/addonDocNav.test.ts`、`test/unit/addonDocNavDelivery.test.ts`、`test/unit/addonViews.test.ts`、`test/browser/addonDocNav.mjs`、`test/integration/suite/addonDocNavCases.ts`
+
+### `suggestions-register` 输入联想注册（suggestions.register）
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#865（开发中）
+
+**目标**：注册输入联想。组件提供触发前缀和候选，平台在实际编辑的 Live 实例显示列表并处理明确确认。
+
+语义要点：
+- **适用模式**：仅编辑器页的可编辑 Live。要求单个折叠光标，输入或删除后按当前行识别字段。查询不修改正文。
+- **坐标与数据形状**：全文 LF、UTF-16、左闭右开。query 取前缀之后到光标之间的文字；确认替换 [from,to) 整个字段（含前缀）。highlights 相对 label；cursorOffset 相对 insertText，缺省取末尾。
+- **生命周期**：身份由装载器的组件 ID 和注册局部 ID 组成，名称可本地化。dispose 幂等。组件释放、故障暂停或实例销毁会移除关联面板，过期代次无法注册或提交。
+- **错误与拒绝**：注册失败返回 invalid-registration、duplicate-id 或 released。查询异常或非法候选由装载器上报组件故障。无可确认项时 Enter/Tab 交给编辑器。
+- **历史与撤回**：方向键只移动高亮，Esc 不改正文。单击或 Enter/Tab 确认经目标视图的原子编辑管线写入，光标随同设置，撤销由宿主负责。
+
+签名事实源：`src/shared/addonSuggestions.ts`
+
+```ts
+export interface AddonSuggestionsFacet {
+  register(registration: AddonSuggestionRegistration): AddonSuggestionRegisterResult
+}
+
+export interface AddonSuggestionRegistration {
+  /** 组件内唯一的局部 ID；组件身份由装载器注入。 */
+  readonly id: string
+  readonly name: AddonBehaviorName
+  readonly purpose: string
+  /** 非空字面前缀，后接字母、组合标记、数字、下划线、加减号。 */
+  readonly trigger: string
+  query(context: AddonSuggestionContext): readonly AddonSuggestionItem[]
+}
+
+export interface AddonSuggestionContext {
+  readonly instanceId: string
+  readonly docUri: string
+  /** 目标宿主版本与包含尚未确认输入的本地修订。 */
+  readonly version: number
+  readonly revision: number
+  /** 确认替换 [from,to)，含触发前缀及光标右侧的同字段文字。 */
+  readonly from: number
+  readonly to: number
+  readonly head: number
+  /** 仅前缀之后、光标之前的文字。 */
+  readonly query: string
+}
+
+export interface AddonSuggestionItem {
+  /** 在本次结果中唯一，刷新后同一候选保持相同身份。 */
+  readonly id: string
+  readonly label: string
+  readonly subtitle?: string
+  /** 纯文本图标（如 Emoji），不解析 HTML。 */
+  readonly icon?: string
+  readonly group?: string
+  readonly badge?: string
+  /** label 内按位置升序、不重叠的 UTF-16 命中范围。 */
+  readonly highlights?: readonly { readonly from: number; readonly to: number }[]
+  readonly insertText: string
+  /** 相对 insertText 起点的 UTF-16 偏移，省略时落在末尾。 */
+  readonly cursorOffset?: number
+}
+
+export type AddonSuggestionRegisterResult =
+  | { ok: true; dispose(): void }
+  | { ok: false; reason: 'invalid-registration' | 'duplicate-id' | 'released' }
+```
+
+**验证**：`test/examples/input-behavior/src/emoji.ts`、`test/browser/addonSuggestions.mjs`、`test/integration/suite/addonT15Cases.ts`
 
 ### `views-editor` 统一视图与编辑面（views / editor）
 

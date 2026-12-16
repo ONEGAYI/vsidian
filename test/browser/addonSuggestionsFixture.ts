@@ -1,0 +1,32 @@
+// 复用联想编辑器夹具的真实输入、ack 和宿主撤销回流，组件通过生产装载器注册。
+import * as state from '@codemirror/state'
+import * as view from '@codemirror/view'
+import * as language from '@codemirror/language'
+import type { AddonPageOutbound } from '../../src/shared/addonPage'
+import { installAddonPageLoader, addonCm6LanguageSubset } from '../../src/webview/addonPageLoader'
+import { AddonViewRegistry } from '../../src/webview/addonViews'
+import { controller, hostMessages } from './wikilinkSuggestFixture'
+
+const addonViews = new AddonViewRegistry()
+controller.attachAddonViews(addonViews)
+const outbound: AddonPageOutbound[] = []
+const loader = installAddonPageLoader({
+  page: 'editor', cm6: { state, view, language: addonCm6LanguageSubset(language) },
+  attachExtensions: (extensions) => controller.reconfigureAddonExtensions(extensions),
+  addonViews, addonSuggestions: controller.addonSuggestions,
+  send: (message) => outbound.push(message),
+})
+const addonId = 'vsidian-test-fixture.emoji'
+Object.assign(window, {
+  loadEmoji: (scriptUri: string, generation = 1) =>
+    loader.load({ addonId, generation, page: 'editor', scriptUri, cssUris: [] }),
+  unloadEmoji: () => loader.unload(addonId, 1),
+  suggestionFaults: () => outbound.filter(m => m.type === 'addon.faulted'),
+  suggestionPaint() {
+    controller.handleHostMessage({ kind: 'view.state.request' })
+    const message = hostMessages.at(-1) as { paint?: { suggestions?: unknown } }
+    return message.paint?.suggestions
+  },
+  lastEdit: () => [...hostMessages].reverse().find(m => (m as { kind: string }).kind === 'edit.request'),
+  disposeEditor: () => controller.dispose(),
+})

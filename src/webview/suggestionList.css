@@ -1,0 +1,78 @@
+/* 联想浮层：与双链同一层级和主题色，宽高随窄视口收缩。 */
+.vsidian-suggestion {
+  position: fixed;
+  z-index: 9500;
+  box-sizing: border-box;
+  display: none;
+  flex-direction: column;
+  width: min(300px, calc(100vw - 16px));
+  max-height: min(280px, calc(100vh - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border-radius: 6px;
+  border: 1px solid var(--vscode-editorHoverWidget-border, var(--vscode-widget-border, transparent));
+  box-shadow: var(--vscode-widget-shadow, 0 2px 8px rgba(0, 0, 0, .28));
+  background: var(--vscode-editorHoverWidget-background, var(--vscode-editorWidget-background, Canvas));
+  color: var(--vscode-editorHoverWidget-foreground, var(--vscode-editorWidget-foreground, CanvasText));
+  font: 13px/1.4 var(--vscode-font-family, sans-serif);
+}
+.vsidian-suggestion-item {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.vsidian-suggestion-item:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+.vsidian-suggestion-item[aria-selected=true] {
+  background: var(--vscode-list-focusBackground, color-mix(in srgb, currentColor 12%, transparent));
+  color: var(--vscode-list-focusForeground, inherit);
+  outline: 1px solid var(--vscode-focusBorder, transparent);
+  outline-offset: -1px;
+}
+.vsidian-suggestion-text {
+  min-width: 0;
+  flex: 1;
+}
+.vsidian-suggestion-text > span, .vsidian-suggestion-badge, .vsidian-suggestion-group {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vsidian-suggestion-icon {
+  font-size: 18px;
+  max-width: 2em;
+  overflow: hidden;
+}
+.vsidian-suggestion-group, .vsidian-suggestion-status {
+  flex: none;
+  padding: 4px 8px;
+  color: var(--vscode-descriptionForeground, inherit);
+}
+.vsidian-suggestion-group {
+  font-size: 12px;
+  font-weight: 600;
+}
+.vsidian-suggestion-subtitle {
+  font-size: 12px;
+  opacity: .8;
+}
+.vsidian-suggestion-highlight {
+  color: var(--vscode-list-highlightForeground, inherit);
+  font-weight: 600;
+  text-decoration: underline;
+}
+.vsidian-suggestion-badge {
+  max-width: 40%;
+  padding: 1px 6px;
+  font-size: 12px;
+  border-radius: 4px;
+  background: var(--vscode-badge-background, color-mix(in srgb, currentColor 10%, transparent));
+  color: var(--vscode-badge-foreground, inherit);
+}

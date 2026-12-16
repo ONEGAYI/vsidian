@@ -190,6 +190,22 @@ export const addonT15InputCases: Array<[string, () => Promise<void>]> = [
     // 景（'^' 键入+尾部追加修饰）的两笔行为存在未定根因的差异——票面
     // 未决事项记录，平台粒度语义另由 T07 用例与单元测试承载）
     console.log('[#364] 输入样例行为链真实输入通过（atomic 修饰生效、非原子并组撤回、符号门控边界）')
+    // #865 同一输入样例经稳定页面 SDK 注册 Emoji；实际绘制、目标、一步撤销由宿主验证。
+    const file = 't15-input.md'
+    const uri = wsUri(file).toString()
+    await typeAt(file, text.replace(/\r\n/g, '\n').length, ':sm')
+    const typed = await waitForText(file, '表情查询落盘', t => t.endsWith(':sm'))
+    await poll('表情列表绘制与首项高亮', async () => {
+      const state = await vscode.commands.executeCommand<{ paint?: { suggestions?: {
+        visible: boolean; activeLabel: string | null; itemCount: number
+      } } }>('onegayi.vsidian._test.requestViewState', uri, 0)
+      const list = state?.paint?.suggestions
+      return list?.visible && list.activeLabel === 'smile' && list.itemCount === 2 ? true : undefined
+    })
+    await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, { kind: 'table.test.key', key: 'enter' })
+    await waitForText(file, '表情确认替换完整字段', t => t === typed.slice(0, -3) + '😄')
+    await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, { kind: 'table.test.history', op: 'undo' })
+    await waitForText(file, '一次撤销恢复查询', t => t === typed)
   }],
 
   ['附加组件 T15：输入样例默认顺序组合、设置默认值与逐项关闭（#364）', async () => {

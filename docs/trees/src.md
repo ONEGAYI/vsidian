@@ -166,6 +166,7 @@ vsidian/
     │   ├── addonSettingsResources.ts  # 组件设置资源协议与校验
     │   ├── addonSettingsUi.ts         # 组件设置控件公开类型
     │   ├── addonStorage.ts            # 数据目录形状与守卫
+    │   ├── addonSuggestions.ts        # 输入联想公开契约
     │   ├── addonSyntaxApi.ts          # 附加组件语法查询与组合判定
     │   ├── addonThemes.ts             # 主题身份选择及环境契约
     │   ├── addonTools.ts              # 组件系统工具状态与配置协议
@@ -276,6 +277,7 @@ vsidian/
         ├── addonSettingsControls.ts      # 基础设置控件构造器
         ├── addonSettingsSection.ts       # 设置页附加组件分页
         ├── addonSettingsUi.ts            # 组件自绘设置页的可组合控件
+        ├── addonSuggestions.ts           # 输入联想页面注册表
         ├── addonThemeEnvironment.ts      # 页面明暗快照与订阅
         ├── addonToolPicker.ts            # 系统工具识别与路径草稿弹窗
         ├── addonUi.ts                    # 编辑器页界面贡献运行时
@@ -440,7 +442,11 @@ vsidian/
         ├── startupStyles.ts              # 内置启动样式装载
         ├── styleGuideData.ts             # 设置页样式参考数据（生成）
         ├── styleReferenceSettings.ts     # 外观页样式参考页签体
+        ├── suggestionController.ts       # Live 联想输入与确认
+        ├── suggestionList.css            # 标准联想浮层样式
+        ├── suggestionList.ts             # 联想标准候选列表
         ├── suggestionSession.ts          # Live 输入联想浮层与会话生命周期
+        ├── suggestionTrigger.ts          # 联想字段触发识别
         ├── symbolAutocomplete.ts         # 符号自动补全编辑器适配层（#123）
         ├── symbolCompositionState.ts     # IME 选区快照共享状态
         ├── symbolWrap.ts                 # 选区包裹编辑器适配层（#124）

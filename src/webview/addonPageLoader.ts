@@ -124,6 +124,7 @@ export interface AddonPageLoaderEnv {
   /** T07（#356）输入行为 runtime（编辑器页由 main.ts 构造注入；省略时
    *  SDK 不提供 behaviors 面） */
   addonBehaviors?: AddonBehaviorRuntime
+  addonSuggestions?: import('./addonSuggestions').AddonSuggestionRegistry
   /** #476 行为禁用态 runtime（编辑器页与设置页均由各自入口构造注入；
    *  省略时 SDK 不提供 behaviorState 面——旧装配与最小测试夹具兼容） */
   addonBehaviorEnabledState?: AddonBehaviorEnabledStateRuntime
@@ -609,6 +610,24 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
       },
       experimental: { cm6: env.cm6, headingFold: headingFoldFacet, viewIdentity: viewIdentityFacet, syntax: syntaxFacet, hostSettings: hostSettingsFacet },
       ...(viewsFacet ? { views: viewsFacet } : {}),
+      ...(page === 'editor' && viewsFacet && env.addonSuggestions ? {
+        suggestions: {
+          register: (spec) => {
+            if (!isLoadActive(loadRecord) || loadRecord.faultReported) {
+              return { ok: false, reason: 'released' }
+            }
+            const { addonId, generation } = loadRecord
+            return env.addonSuggestions!.register({
+              addonId, generation,
+              apply: (instanceId, request) => viewsFacet.get(instanceId)?.editor.applyEdits(request)
+                ?? Promise.resolve({ ok: false, reason: 'view-disposed' }),
+              reportFault: (detail) => {
+                if (isLoadActive(loadRecord)) reportRuntimeFault(addonId, 'suggestions', detail)
+              },
+            }, spec)
+          },
+        },
+      } : {}),
       ...(behaviorsFacet ? { behaviors: behaviorsFacet } : {}),
       ...(behaviorStateFacet ? { behaviorState: behaviorStateFacet } : {}),
       ...(settingsContextFacet ? { settingsContext: settingsContextFacet } : {}),
@@ -850,6 +869,7 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
     // T07（#356）行为注册整组注销（opId 分配器随卸载解绑——释放后该组件
     // 的行为不再有可注入来源，提交路径结构上不可用）
     env.addonBehaviors?.unregisterAddon(loadRecord.addonId)
+    env.addonSuggestions?.releaseAddon(loadRecord.addonId, loadRecord.generation)
     // #543 T03 导航在途请求整代次终结（旧请求不抢回定位——迟到回包经
     // reqId 配对拒收）
     env.addonViews?.releaseDocNavOf(loadRecord.addonId, loadRecord.generation)
@@ -1091,6 +1111,7 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
     const record = active.get(addonId)
     if (!record || record.faultReported) return false
     record.faultReported = true
+    env.addonSuggestions?.releaseAddon(addonId, record.generation)
     env.send({
       type: 'addon.faulted', addonId, generation: record.generation, page, reason: `${stage}: ${detail}`,
     })

@@ -299,6 +299,7 @@ aside（合并模式侧区）
 | 悬停提示（tooltip） | 两 webview 共享 `tooltipCard.css`；`--vsidian-tooltip-*` 公开变量（radius 6px、出现延迟等）；悬停词唯一承载 `data-tooltip` | [tooltip.md](tooltip.md)；styleContract tooltip 类目 |
 | 脚注编号、预览和联想 | 双视图编号为 4px 圆角小上标，取正文链接色和同色浅底。回链逐次可聚焦。脚注预览复用 6px 提示卡与 `data-tooltip`，保留行内排版，不装载媒体；输入候选复用联想浮层档（6px、widget 阴影、9500），不夺编辑焦点。 | [脚注](../features.md#脚注) |
 | 双链联想浮层 | 圆角 6px、widget-shadow、widget 变量族、z-index 9500（编辑中瞬态层） | [wikilink-completion.md](wikilink-completion.md) |
+| 标准输入联想列表 | 联想浮层档（6px、widget 阴影、9500），列表内滚动；候选行 4px 圆角，图标、主副标题和徽章分列，命中段加粗并加下划线。高亮取列表焦点色并同步 `aria-selected`，分组和状态行不参与选择。 | [input-suggestions.md](input-suggestions.md) §5；浏览器 `addonSuggestions` 与宿主 `paint.suggestions` |
 | frontmatter Popover | 圆角 10px、阴影 §1.3（.18 透明度档）、z-index 9000 | [frontmatter-table.md](frontmatter-table.md)；公开契约 frontmatter 类目 |
 | 富文本粘贴对话框 | 模态对话框、圆角 8px、editorWidget 变量族、z-index 10000 | [rich-text-paste.md](rich-text-paste.md) |
 | 设置页页内菜单（快捷键「更多操作」） | 局部绝对定位、圆角 8px、阴影 §1.3、z-index 6（页内局部小值） | `settingsPage.css` 快捷键菜单段 |

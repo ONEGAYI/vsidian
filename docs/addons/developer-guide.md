@@ -15,7 +15,7 @@
 | --- | --- |
 | 从零搭建组件、`vsidianAddon` 清单、构建桥、样例与调试 | [入门、构建与调试](guide/getting-started.md) |
 | 设置定义与分组、自绘设置页、设置跳转、组合控件、`sdk.locale`、数据目录 `ctx.storage`、CSP 边界 | [设置、界面与语言](guide/settings-and-ui.md) |
-| 编辑坐标与选区、撤回边界、`openDocument`、输入行为链、命令/菜单/面板与保留 `Tab` | [编辑、输入行为与命令界面](guide/editing-behaviors-and-commands.md) |
+| 编辑坐标与选区、撤回边界、`openDocument`、输入联想、输入行为链、命令/菜单/面板与保留 `Tab` | [编辑、输入行为与命令界面](guide/editing-behaviors-and-commands.md) |
 | 代码块渲染接管、围栏来源读取、`revealLine`、复制导出、别名热更新、依赖监听、统一主题 | [渲染提供者与主题](guide/renderers-and-themes.md) |
 | 运行资源预下载与离线 ZIP、系统工具路径、`registerDynamic`（API 1.10.0）、受控执行与 `engineKey` | [运行资源、系统工具与受控执行](guide/tools-and-resources.md) |
 | 通用 Markdown / PDF 导出转换与 `preflight`、声明式粘贴规则与公式槽、只读引用浮窗/嵌入/全文预览 | [导出转换、粘贴规则与引用视图](guide/exports-paste-and-refs.md) |

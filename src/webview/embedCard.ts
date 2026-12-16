@@ -338,6 +338,7 @@ export interface EmbedCardContext {
     registerLive(entry: import('./addonViews').AddonLiveViewEntry): void
     unregister(instanceId: string): void
   } | undefined
+  addonSuggestions?: import('./addonSuggestions').AddonSuggestionRegistry
   /** T07（#356）输入行为链驱动（根注入页面级 runtime 的窄接口；嵌入内
    *  键入同样驱动——缺省不驱动） */
   driveAddonBehaviors?(input: { instanceId: string; userEvent: string; inputText: string; replaced: import('../shared/addonBehaviors').AddonReplacedRange | null }): void
@@ -2056,6 +2057,7 @@ export class EmbedCardManager {
       //  代次/守卫；查询经 sendRefEditOut → refEdit.message 信封以 B 为
       //  来源，回包经 notifyPush 的 wikilink 分支定向路由）
       enableWikilinkSuggest: true,
+      addonSuggestions: this.context.addonSuggestions,
       // #381 T06 轻提示（重复标题风险/块接受失败）：经根 toast 面呈现
       //（B 嵌入在 A 的 webview 内，toast 通道即 B 的会话面）
       notifyToast: (text, severity) => this.context.notifyToast?.(text, severity),
