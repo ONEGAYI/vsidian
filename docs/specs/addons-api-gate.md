@@ -239,6 +239,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **双链文件服务与联想组合重锚**（W01 / #874、S03 / #869、S06 / #873，2026-12-16）：双向复验后，相对 `25ff5c84` 仅注册说明、文件凭据、查询和确认动作四处签名变化，相对 `1e5725cc` 仅 S03 的四处触发语义及 S03、S06 共五处声明扩展（`.scratch/merge26/w01-stage2-pre.json`、`.scratch/merge26/w01-stage3-pre.json`）。从合并提交 `3c8189b892ad3f3e2d93d2398ffc5a653ffdff38` 独立发射 bootstrap 基线，保留同步列表、上下文与可选控件，同时保护 `wikilink-files`。52 个条目、30 个签名模块和 11 条历史记录复验一致，11 项兼容检查通过。API 1.10.0 和检查规则不变。
 
+**双链标题联想 W02 分支重锚**（#878，2026-12-16）：原锚 `3c8189b8` 从 Git 对象复验通过，比较报告 `out/test/w02/preanchor.json` 仅标记 `AddonSuggestionItem`、`AddonSuggestionQuery` 的可选 `wikilink` 增加标题分支。按 `stage` 缩窄后继续调用原 `files`，标题使用 `headings`。分别以 SDK 样例和 VS Code 1.82.3 验证重排、原面板转阶段及未保存目标。由 `00aee3366659c4b82db49b52fc14f705e3ba371c` 发射 bootstrap 基线，纳入 `wikilink-headings`。53 条目、30 个声明模块复验一致，11 项兼容检查通过；API 1.10.0、11 条台账和检查器不变。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：
