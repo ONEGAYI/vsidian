@@ -318,6 +318,91 @@ export function mergeSoftWraps(body) {
   return out.join('\n')
 }
 
+export const CHANGELOG_INTERNAL_JARGON = [
+  '宿主',
+  '管线',
+  '链路',
+  '验收',
+  '裁决',
+  '归一',
+  '识别表',
+  '工单',
+  '落档',
+]
+
+/**
+ * 校验 CHANGELOG.md 首个正式版本段之前存在 `## Unreleased` 开发段，
+ * 防止发布提交转正后漏重建开发段导致后续批次误填已发布版本段。
+ */
+export function inspectPrimaryChangelogUnreleasedHeader(content) {
+  const lines = String(content).replace(/\r\n/g, '\n').split('\n')
+  for (const line of lines) {
+    if (/^## Unreleased(?:\s*-.*|\s*)$/.test(line)) {
+      return { ok: true, error: null }
+    }
+    const m = line.match(/^## (\[?[^\s\]]+\]?)\s*(?:-\s*(.*))?$/)
+    if (m && /^\d+\.\d+\.\d+$/.test(m[1].replace(/^\[|\]$/g, ''))) {
+      return {
+        ok: false,
+        error: 'CHANGELOG.md 顶部缺少 `## Unreleased` 开发段（发版转正时须同笔在顶部重建空的 `## Unreleased - 开发中` 段）',
+      }
+    }
+  }
+  return {
+    ok: false,
+    error: 'CHANGELOG.md 顶部缺少 `## Unreleased` 开发段',
+  }
+}
+
+/**
+ * 校验 CHANGELOG-API.md 的 `## Unreleased` 段在发布时已清空转正：
+ * 去除空行与 HTML 注释后若仍有内容，说明本周期存在调用者可见的 API 变更未随本体升版转正。
+ */
+export function inspectApiChangelogUnreleased(content) {
+  const lines = String(content).replace(/\r\n/g, '\n').split('\n')
+  const start = lines.findIndex((l) => /^## Unreleased(?:\s*-.*|\s*)$/.test(l))
+  if (start < 0) {
+    return {
+      ok: false,
+      error: 'CHANGELOG-API.md 缺少 `## Unreleased` 段，无法确认本周期 API 变更状态',
+      entries: [],
+    }
+  }
+  const nextSection = lines.findIndex((l, i) => i > start && /^## /.test(l))
+  const rawSlice = lines.slice(start + 1, nextSection < 0 ? lines.length : nextSection).join('\n')
+  const withoutComments = rawSlice.replace(/<!--[\s\S]*?-->/g, '')
+  const entries = withoutComments
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0)
+  if (entries.length > 0) {
+    return {
+      ok: false,
+      error: `CHANGELOG-API.md 的 Unreleased 段仍有 ${entries.length} 行未转正内容（本体发布即 API 发行点：请先转正 API 版本段、同步提升 ADDON_API_VERSION、更新台账并重锚基线）`,
+      entries,
+    }
+  }
+  return { ok: true, error: null, entries: [] }
+}
+
+/**
+ * 扫描即将发布的 CHANGELOG 正文中的内部黑话线索词（仅作复核警告，非硬禁词表）。
+ * @returns {{ line: number, terms: string[], text: string }[]}
+ */
+export function scanChangelogInternalJargon(body, terms = CHANGELOG_INTERNAL_JARGON) {
+  const hits = []
+  const lines = String(body).replace(/\r\n/g, '\n').split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const text = lines[i].trim()
+    if (!text || text.startsWith('<!--')) continue
+    const matched = terms.filter((term) => text.includes(term))
+    if (matched.length > 0) {
+      hits.push({ line: i + 1, terms: matched, text })
+    }
+  }
+  return hits
+}
+
 /**
  * 提取 CHANGELOG.md 最新版本段落。
  * 顶部常驻的 `## Unreleased` 开发段跳过（只认 `## x.y.z` 版本段）——发版
@@ -476,15 +561,42 @@ function main() {
     return
   }
 
+  const changelogRaw = readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8')
+  const unreleasedHeaderCheck = inspectPrimaryChangelogUnreleasedHeader(changelogRaw)
+  if (!unreleasedHeaderCheck.ok) {
+    console.error(`CHANGELOG 结构检查失败：${unreleasedHeaderCheck.error}`)
+    process.exitCode = 1
+    return
+  }
+
   let notes
   try {
-    notes = extractLatestChangelog(readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8'), version)
+    notes = extractLatestChangelog(changelogRaw, version)
   } catch (err) {
     console.error(String(err.message))
     process.exitCode = 1
     return
   }
   console.log(`CHANGELOG ${notes.version}${notes.date ? `（${notes.date}）` : ''} 段落提取成功，${notes.body.length} 字符`)
+
+  const jargonHits = scanChangelogInternalJargon(notes.body)
+  if (jargonHits.length > 0) {
+    console.warn(`提示：CHANGELOG ${notes.version} 命中 ${jargonHits.length} 行内部黑话线索（请复核用户可见性）：`)
+    for (const hit of jargonHits) {
+      console.warn(`  L${hit.line} [${hit.terms.join('/')}] ${hit.text}`)
+    }
+  }
+
+  const apiChangelogPath = path.join(root, 'CHANGELOG-API.md')
+  if (existsSync(apiChangelogPath)) {
+    const apiCheck = inspectApiChangelogUnreleased(readFileSync(apiChangelogPath, 'utf8'))
+    if (!apiCheck.ok) {
+      console.error(`API CHANGELOG 检查失败：${apiCheck.error}`)
+      process.exitCode = 1
+      return
+    }
+    console.log('CHANGELOG-API.md Unreleased 检查通过（无未转正 API 变更）')
+  }
 
   const archiveCheck = inspectChangelogArchiveAtRoot(root)
   if (!archiveCheck.ok) {
