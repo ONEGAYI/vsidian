@@ -718,6 +718,24 @@ export type HeadingFoldShapes = {
   commandResult: AddonHeadingFoldCommandResult
 }
 
+/** 稳定面保留原函数与拒绝类型；组件不需要在清单中声明实验版本。 */
+type PromotedPageFacet = 'cm6' | 'headingFold' | 'viewIdentity' | 'syntax' | 'hostSettings'
+export const promotedPageFacetsPinned: Equals<
+  Pick<VsidianAddonPageSdk, PromotedPageFacet>,
+  Pick<VsidianAddonPageSdk['experimental'], PromotedPageFacet>
+> = true
+
+export function readEditingContext(sdk: VsidianAddonPageSdk, view: Parameters<AddonViewIdentityFacet['instanceIdOf']>[0]) {
+  const id = sdk.viewIdentity?.instanceIdOf(view)
+  if (!id || !sdk.cm6 || !sdk.syntax || !sdk.headingFold || !sdk.hostSettings) return
+  return {
+    state: sdk.cm6.state.EditorState,
+    folds: sdk.headingFold.folds(id),
+    line: sdk.syntax.lineTypeAt(id, view.state.selection.main.head),
+    breaks: sdk.hostSettings.get('editor.readingBreaks'),
+  }
+}
+
 /** #426 视图身份反查面（experimental.viewIdentity 的内容） */
 export type ViewIdentitySurface = Pick<AddonViewIdentityFacet, 'instanceIdOf'>
 /** 反查输入是共享 CM6 运行时的 EditorView（组件 keymap/扩展回调的 view） */

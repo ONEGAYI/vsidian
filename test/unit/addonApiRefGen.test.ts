@@ -208,6 +208,28 @@ describe('addonApiCatalog 清单自洽与台账诚实性', () => {
       .toBe('suggestion-render-experimental')
   })
 
+  it('旧五项保留实验兼容条目，转正目标是各自的稳定签名；联想实验不跟着转正', () => {
+    const facets = {
+      cm6: 'AddonCm6Runtime', headingFold: 'AddonHeadingFoldFacet', viewIdentity: 'AddonViewIdentityFacet',
+      syntax: 'AddonSyntaxFacet', hostSettings: 'AddonHostSettingsFacet',
+    }
+    for (const [entry, symbol] of Object.entries(facets)) {
+      const row = ADDON_API_EXPERIMENTS.find(e => e.entry === entry)!
+      const decision = row.decisions.at(-1)
+      expect(decision).toMatchObject({
+        kind: 'promote', decidedAt: '2026-12-16', targetHostVersion: '1.23.0', targetVersion: '1.11.0',
+      })
+      if (decision?.kind !== 'promote') throw new Error(entry)
+      const stable = ADDON_API_ENTRIES.find(e => e.id === decision.stableApiId)
+      expect(stable).toMatchObject({ group: 'page-sdk', layer: 'stable-candidate', endpoints: ['editor-page'] })
+      expect(stable?.signatures.flatMap(s => s.symbols)).toContain(symbol)
+      expect(row.apiId).not.toBe(stable?.id)
+    }
+    for (const name of ['suggestionPreview', 'suggestionRender', 'suggestionLayout']) {
+      expect(ADDON_API_EXPERIMENTS.find(e => e.entry === name)?.decisions).toEqual([])
+    }
+  })
+
   it('候选携带发布日期被拒绝（未发行不伪造历史）', () => {
     const releases: AddonApiReleaseRecord[] = [
       { ...ADDON_API_RELEASES[0], releasedAt: '2026-10-08' },

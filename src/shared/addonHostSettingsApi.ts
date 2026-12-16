@@ -1,10 +1,7 @@
 // #457 附加组件宿主设置读取面——白名单与值解析的单一事实源。
 //
 // 边界（票面 #457 定案）：
-// - **experimental 入口**：挂在页面 SDK 的 experimental.hostSettings，使用
-//   前须在清单 experimental 声明 hostSettings 兼容范围；实验入口可能随
-//   版本调整，不随稳定 API 弃用期限承诺（对齐 cm6/headingFold/
-//   viewIdentity/syntax 治理形态）。
+// - 编辑器页 SDK 的 sdk.hostSettings；旧路径 sdk.experimental.hostSettings 共用同一实现。
 // - **读取范围收敛**：只按显式白名单（ADDON_HOST_SETTING_KEYS）暴露，
 //   不开放任意 configuration 全量读取——白名单外 key 一律 invalid-key
 //   拒绝，不静默 undefined；新增白名单项须同步台账与文档（新增项是
@@ -41,7 +38,7 @@ export type AddonHostSettingGetResult =
   | { ok: true; value: AddonHostSettingValue }
   | { ok: false; reason: AddonHostSettingsRejection }
 
-/** 读取面（experimental.hostSettings 的内容；仅编辑器页提供）。get 同步
+/** 读取面（sdk.hostSettings 的内容；仅编辑器页提供）。get 同步
  *  返回——keymap/输入行为等热路径可直接消费 */
 export interface AddonHostSettingsFacet {
   /** 读白名单宿主设置的当前生效值（类型收窄为白名单键；JS 组件传入

@@ -2,14 +2,10 @@
 // 事实源（B+ 形态，#408 落定）。
 //
 // 边界（票面 #433 + #408 评估定案）：
-// - **experimental 入口**：挂在页面 SDK 的 experimental.syntax，使用前须
-//   在清单 experimental 声明 syntax 兼容范围；实验入口可能随版本调整，
-//   不随稳定 API 弃用期限承诺（对齐 cm6/headingFold/viewIdentity 治理
-//   形态）。
+// - 编辑器页 SDK 的 sdk.syntax；旧路径 sdk.experimental.syntax 共用同一实现。
 // - **不暴露树/节点句柄**：查询面只出平台自有枚举（kind），不把 Lezer
 //   树形或节点名字符串变成事实契约；nodeNames 是诊断载荷，显式声明
-//   **非稳定**——不构成兼容承诺（experimental 语义下的 escape hatch，
-//   稳定化时再决策）。不挂 language facet（#406 结论不翻案）。
+//   **非稳定**——不构成兼容承诺。不挂 language facet（#406 结论不翻案）。
 // - **Live-only**：reading 态主正文与 hover 只读视图拒绝 read-only（照
 //   addonFoldApi 三值先例）；设置页不提供该入口。
 // - **位置驱动单点查询**：不给全树 iterate 形态（#426-2 的 folds() 全
@@ -69,7 +65,7 @@ export type AddonSyntaxInlineResult =
   | ({ ok: true } & AddonSyntaxInlineJudge)
   | { ok: false; reason: 'view-disposed' | 'read-only' | 'invalid-request' }
 
-/** 查询面（experimental.syntax 的内容；仅编辑器页提供）。方法按 views
+/** 查询面（sdk.syntax 的内容；仅编辑器页提供）。方法按 views
  * 面的实例 ID 寻址（对齐 headingFold/viewIdentity 先例），pos 为全文
  * UTF-16 code unit 偏移（页面全程 LF） */
 export interface AddonSyntaxFacet {

@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildSimTree } from '../addon-api/candidateFixture.mjs'
+import { buildUndecidedTree } from '../addon-api/candidateFixture.mjs'
 import {
   extractLatestChangelog,
   inspectApiChangelogUnreleased,
@@ -123,7 +123,7 @@ function makeEntries() {
 
 // 通过真实 CLI 测试退出码与调用顺序。子进程只允许只读 Git 访问；打包、解压和上传均由预加载夹具拦截。
 function releaseFixture(t) {
-  const root = buildSimTree({
+  const root = buildUndecidedTree({
     parent: fileURLToPath(new URL('../../out/test/', import.meta.url)),
     extra: [
       'scripts/release.mjs', 'scripts/archiveChangelog.mjs', 'scripts/styleContractCheck.mjs',

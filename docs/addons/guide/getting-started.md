@@ -19,7 +19,7 @@
 
 - 没有 `vsidianAddon` 的普通扩展不进入组件列表；声明非法时保留状态与原因。
 - `api` 是组件支持的**稳定 API 范围**（semver range 子集），必须包含宿主当前稳定 API 版本才判兼容——不能用 Vsidian 本体版本代替。
-- 使用实验入口（如 `experimental.cm6`）时另加 `experimental` 表声明兼容范围；宿主未提供的入口名会让整个组件判不兼容。
+- 使用实验入口（如 `experimental.suggestionPreview`）时另加 `experimental` 表声明兼容范围；宿主未提供的入口名会让整个组件判不兼容。
 - `manifestVersion` 是身份声明格式版本（当前为 `1`），与 API 版本无关。
 
 细节见[公开 API 参考](../api-reference.md#manifest-declaration-私有身份声明vsidianaddon-清单字段)的 `manifest-declaration` 与 `compatibility` 条目。
@@ -75,7 +75,7 @@ defineAddonPage('publisher.my-addon', (sdk: VsidianAddonPageSdk) => {
 - **构建桥载体**：esbuild 插件在解析期注入 `vsidian-addon-sdk` shim（不是已发布的 npm 包，当前从主仓库 `test/fixtures/addon-v02/sdk/` 复制，说明见[示例仓库准备](../example-repo-plan.md)）。
 - **只登记安装目录内路径**：装载器核对入口身份后调用工厂注入 `sdk`；越界入口或资源子目录会被资源服务拒绝。
 - **支持 `async` 工厂**：装载结局按同步段判定，但工厂 promise 的 rejection 与同步异常同路径归因 `factory-error`，整代次立即回滚并触发全组件故障暂停；卸载后的迟到 rejection 静默丢弃。
-- **CM6 共享运行时红线**：构建桥拒绝 `@codemirror/*` 值导入；产物含 CM6 运行时标记串也会构建失败。需要使用 CM6 时在清单声明 `experimental.cm6`，经 `sdk.experimental.cm6` 取得（详见[横向契约与实验入口](experimental-and-contracts.md#cm6-实验运行时与边界)）。
+- **CM6 共享运行时红线**：构建桥拒绝 `@codemirror/*` 值导入；产物含 CM6 运行时标记串也会构建失败。开发版经 `sdk.cm6` 取得，兼容旧版须保留 `experimental.cm6` 声明及旧路径。见[五个编辑器页接口迁移](experimental-and-contracts.md#五个编辑器页接口迁移)和[运行时边界](experimental-and-contracts.md#cm6-共享运行时与边界)。
 - **无动态代码执行**：页面 CSP 不含 `unsafe-eval`，`eval` / `new Function` 不可用（详见[设置、界面与语言](settings-and-ui.md#数据目录与动态代码限制)）。
 
 详见[公开 API 参考](../api-reference.md#page-sdk-注入组件工厂的页面-sdk)的 `page-sdk`、`page-bridge` 与 `page-load-protocol`。

@@ -103,6 +103,7 @@ describe('experimental.headingFold 注入形态', () => {
     const h = mountHarness()
     await load(h)
     expect(h.sdk()!.experimental.headingFold).toBeDefined()
+    expect(h.sdk()!.headingFold).toBe(h.sdk()!.experimental.headingFold)
     expect(h.sdk()!.views).toBeDefined()
     h.instance.destroy()
 

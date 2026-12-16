@@ -2,6 +2,8 @@
 
 状态：**公开 API 开发指南（当前稳定 API 1.10.0，随 Vsidian 1.21.0 发行；兼容承诺自 1.1.0 起生效）**。SDK 包与独立示例仓库尚未发布（见[示例仓库准备](example-repo-plan.md)）。接口签名与逐条语义以自动生成的[公开 API 参考](api-reference.md)为准，调用者可见的版本变更见 [CHANGELOG-API.md](../../CHANGELOG-API.md)，规则依据见 [ADR-0012](../adr/0012-vsidian-addons-distribution-api-governance.md) 与[规格](../specs/vsidian-addons.md)。
 
+**开发版迁移**：[CM6、标题折叠、视图身份、语法查询与宿主设置](guide/experimental-and-contracts.md#五个编辑器页接口迁移)已增加 SDK 顶层入口。兼容已发行版本时保留旧实验声明。
+
 ## 1. 附加组件模型速览
 
 - **分发形态**：一个附加组件即一个独立的 VS Code 扩展（自有 VSIX），安装、卸载与扩展启停由 VS Code 管理；Vsidian 仅管理组件在体内的注册贡献与功能开关。

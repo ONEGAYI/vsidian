@@ -150,7 +150,7 @@
 
 **性能与释放**：`addonSuggestionLayout` 在 680×520 的已加载页面重复打开网格 20 次，每次从页面收到直达键的 Y 键事件计到下一次动画帧内首格可命中，按最近秩统计中位数 6.1 ms、P95 7.0 ms、最大值 8.1 ms。每轮高亮后按 Esc，末轮改为直接卸载，20 次均无残留面板和正文预览，卸载后专用键失效。此测量只覆盖页面热开，不含冷启动或宿主往返。原始数据见 `formula-compat.log`，网格和预览截图在 `out/test/browser/addonSuggestionLayout/formula{,-preview}.jpg`。
 
-**兼容与发布**：`addonSuggestions`、`wikilinkSuggest`、`calloutMenu`、`calloutRefEmbed` 通过（`browser.log`）。三档路径、注册和生成参考单测 103 项通过（`unit.log`）；[旧 SDK 形状](../../test/addonApi/publicApiConsumer.ts)通过类型检查。基线 57 条目、11 条历史记录、31 个声明模块复验一致，API 参考与 11 项兼容检查通过。固定日期的[盘点、到期](../../test/addon-api/checkAddonApiCompat.test.mjs)及[隔离发布](../../test/release/release.test.mjs)验证通过（`release.log`）。实际只读查询 `npm run check:addonlifecycle` 返回 1：`suggestionLayout`、`suggestionRender`、`suggestionPreview` 均为 1.0.0 待首次发布，另五个存量实验入口已到期，发布前需维护者逐项决定。见 `compat.log` 和 `out/test/addon-api-lifecycle-report.json`。
+**兼容与发布**：`addonSuggestions`、`wikilinkSuggest`、`calloutMenu`、`calloutRefEmbed` 通过（`browser.log`）。三档路径、注册和生成参考单测 103 项通过（`unit.log`）；[旧 SDK 形状](../../test/addonApi/publicApiConsumer.ts)通过类型检查。基线 57 条目、11 条历史记录、31 个声明模块复验一致，API 参考与 11 项兼容检查通过。固定日期的[盘点、到期](../../test/addon-api/checkAddonApiCompat.test.mjs)及[隔离发布](../../test/release/release.test.mjs)验证通过（`release.log`）。首次验收时的只读查询 `npm run check:addonlifecycle` 返回 1：`suggestionLayout`、`suggestionRender`、`suggestionPreview` 均为 1.0.0 待首次发布，另五个存量实验入口当时已到期（`compat.log`）。2026-12-16 已[逐项决定转正](addon-api-lifecycle.md#首次盘点与复验)，保留旧路径。三项联想实验仍待首次发布。
 
 **待人工验收**：[人工清单](manual-verification.md)中的真实中文输入法选词、物理按键与焦点、窄窗和明暗主题、重启后来源偏好及引用笔记撤销归属。
 

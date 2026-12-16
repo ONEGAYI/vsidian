@@ -140,6 +140,9 @@ describe('T02 生产装载器：装载与身份', () => {
       received = true
       expect(sdk.addon).toEqual({ id: ADDON_ID, generation: 1, page: 'editor' })
       expect(sdk.experimental.cm6).toBe(cm6)
+      expect(sdk.cm6).toBe(cm6)
+      expect(sdk.viewIdentity).toBeDefined()
+      expect(sdk.viewIdentity).toBe(sdk.experimental.viewIdentity)
     })
     const outcome = await h.handle.load(manifest())
     expect(outcome).toEqual({ ok: true, css: [] })
@@ -813,6 +816,9 @@ describe('T02 生产装载器：设置页与资源地址', () => {
     let root: HTMLElement | null | undefined
     registerFactory(h, (sdk) => {
       expect(sdk.experimental.cm6).toBeUndefined()
+      for (const key of ['cm6', 'viewIdentity', 'syntax', 'headingFold', 'hostSettings'] as const) {
+        expect(sdk[key]).toBeUndefined()
+      }
       root = sdk.mountRoot()
     })
     await h.handle.load(manifest({ page: 'settings' }))

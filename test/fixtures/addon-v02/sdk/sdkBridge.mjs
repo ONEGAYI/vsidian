@@ -3,7 +3,7 @@
 // - 提供虚拟模块 `vsidian-addon-sdk`：defineAddonPage 登记工厂到全局登记表
 //   （组件作者不手写全局变量），currentSdk 读装载器注入槽；
 // - **拒绝组件直接值导入 `@codemirror/*`**：共享 CM6 运行时必须经 SDK 的
-//   experimental.cm6 取得，重打包整份 CM6 在构建期即被拦截（type-only
+//   sdk.cm6 取得（旧版 sdk.experimental.cm6），重打包整份 CM6 在构建期即被拦截（type-only
 //   导入被 esbuild 剥离，不受影响）——这是「组件不得再次打包一份 CM6
 //   运行时」的第一道防线；第二道是构建后的静态标记断言（buildAddon.mjs）。
 // 桥接名与登记表形态属装载实现，不作为作者要记忆的接口（装载器侧
@@ -42,7 +42,7 @@ export function createSdkBridgePlugin() {
         errors: [
           {
             text:
-              `V02 构建桥拒绝直接导入 ${args.path}：共享 CM6 运行时须经 vsidian-addon-sdk 的 experimental.cm6 取得` +
+              `V02 构建桥拒绝直接导入 ${args.path}：共享 CM6 运行时须经 vsidian-addon-sdk 的 sdk.cm6 取得（旧版 sdk.experimental.cm6）` +
               '（组件不得重打包 CM6；type-only 导入不受影响）',
           },
         ],

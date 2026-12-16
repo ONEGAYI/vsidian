@@ -63,6 +63,7 @@ describe('experimental.hostSettings 注入形态', () => {
     const h = mountHarness()
     await load(h)
     expect(h.sdk()!.experimental.hostSettings).toBeDefined()
+    expect(h.sdk()!.hostSettings).toBe(h.sdk()!.experimental.hostSettings)
   })
 
   it('设置页缺省；编辑器页但读取器未注入也缺省（不提供半接线面）', async () => {

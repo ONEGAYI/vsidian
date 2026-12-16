@@ -658,7 +658,7 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
       '构建辅助工具提供的作者入口：defineAddonPage 在 IIFE 执行时把工厂推入全局登记表（作者不手写全局变量），currentSdk 读装载器注入槽（仅工厂执行期可靠）。',
     semantics: {
       lifecycle: '构建桥在 esbuild 解析期注入 shim（不是真实 npm 包）；组件产物为独立 IIFE（目标 chrome114——对齐下界宿主 Electron 25 / Chromium 114）。',
-      autoRules: '构建桥拒绝 @codemirror/* 值导入（第一道防线）；产物静态标记断言不含 CM6 运行时串（第二道）——组件不得重打包 CM6，须经 experimental.cm6 取得。',
+      autoRules: '构建桥拒绝 @codemirror/* 值导入（第一道防线）；产物静态标记断言不含 CM6 运行时串（第二道）——组件不得重打包 CM6，须经 sdk.cm6 取得（旧版 sdk.experimental.cm6）。',
     },
     verification: ['test/fixtures/addon-v02/sdk/buildAddon.mjs', 'test/browser/addonPageSdk.mjs'],
     introduced: '#349（V02 验证）、#351（T02 生产化）',
@@ -903,6 +903,162 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     },
     verification: ['test/addonApi/publicApiConsumer.ts', 'test/unit/addonSuggestions.test.ts', 'test/browser/addonSuggestions.mjs', 'test/integration/suite/addonT02Cases.ts'],
     introduced: '#876（实验 1.0.0，待首发）',
+  },
+  {
+    id: 'page-cm6',
+    group: 'page-sdk',
+    title: '共享 CM6 运行时（sdk.cm6）',
+    layer: 'stable-candidate',
+    endpoints: ['editor-page'],
+    signatures: [
+      {
+        module: 'src/shared/addonPage.ts',
+        symbols: ['AddonCm6Runtime', 'AddonCm6LanguageRuntime'],
+      },
+    ],
+    purpose: '使用本页 CM6 的 state 和 view 构造扩展，与生产编辑器共享构造器。不得自行打包 CM6 或直接值导入 @codemirror/*。',
+    semantics: {
+      language: 'language 只提供 syntaxTree、ensureSyntaxTree、syntaxTreeAvailable，不开放注册。Live 的 Markdown 树由内核管理，行类型和行内标记请查询 sdk.syntax。',
+      keymap: '普通键位在平台未处理时接手；Prec.high 可抢先并以 false 落穿。撤销、重做、Esc 和宿主快捷键由平台保留。组件自行注册的 CM6 键位不进入统一快捷键管理。',
+    },
+    verification: [
+      'test/unit/addonPageLoader.test.ts',
+      'test/browser/addonPageSdk.mjs',
+      'test/addonApi/publicApiConsumer.ts',
+      'test/unit/addonApiRefGen.test.ts',
+    ],
+    introduced: 'API 1.11.0 转正（待发布，#857）',
+  },
+  {
+    id: 'page-heading-fold',
+    group: 'page-sdk',
+    title: '标题折叠查询与命令（sdk.headingFold）',
+    layer: 'stable-candidate',
+    endpoints: ['editor-page'],
+    signatures: [
+      {
+        module: 'src/shared/addonFoldApi.ts',
+        symbols: [
+          'AddonHeadingFoldSpan',
+          'AddonHeadingFoldOperation',
+          'AddonHeadingFoldApplyOptions',
+          'AddonHeadingFoldRejection',
+          'AddonHeadingFoldQueryResult',
+          'AddonHeadingFoldCommandResult',
+          'AddonHeadingFoldFacet',
+        ],
+      },
+    ],
+    purpose: '用 folds 查询已折叠区间，foldable 查询可折叠区间，apply、foldAt 和 unfoldAt 操作标题折叠。',
+    semantics: {
+      modes: '按 sdk.views 实例 ID 访问可编辑 Live 视图。折叠按实例独立，不写回、不进撤销栈、不跨会话持久化。',
+      coordinates: 'LF 全文 UTF-16 偏移；key 为标题行首。全文替换清空折叠，增量编辑映射已有键。',
+      errors: '失效、只读、无效请求分别拒绝为 view-disposed、read-only、invalid-request。',
+    },
+    verification: [
+      'test/unit/addonFoldApi.test.ts',
+      'test/unit/addonHeadingFoldApi.test.ts',
+      'test/browser/addonHeadingFold.mjs',
+      'test/addonApi/publicApiConsumer.ts',
+      'test/unit/addonApiRefGen.test.ts',
+    ],
+    introduced: 'API 1.11.0 转正（待发布，#857）',
+  },
+  {
+    id: 'page-view-identity',
+    group: 'page-sdk',
+    title: '视图身份反查（sdk.viewIdentity）',
+    layer: 'stable-candidate',
+    endpoints: ['editor-page'],
+    signatures: [
+      {
+        module: 'src/shared/addonEditApi.ts',
+        symbols: ['AddonViewIdentityFacet'],
+      },
+    ],
+    purpose: '在扩展或键位回调中用 instanceIdOf 将 CM6 EditorView 换成 sdk.views 使用的实例 ID。',
+    semantics: {
+      lifecycle: '主正文为 main，嵌入实例为 embed:<hostId>。未装配身份的视图返回 null；反查结果不保证视图仍存活。',
+    },
+    verification: [
+      'test/unit/addonPageLoader.test.ts',
+      'test/unit/liveInstance.test.ts',
+      'test/unit/addonRegistry.test.ts',
+      'test/addonApi/publicApiConsumer.ts',
+      'test/unit/addonApiRefGen.test.ts',
+    ],
+    introduced: 'API 1.11.0 转正（待发布，#857）',
+  },
+  {
+    id: 'page-syntax',
+    group: 'page-sdk',
+    title: '行类型与行内标记查询（sdk.syntax）',
+    layer: 'stable-candidate',
+    endpoints: ['editor-page'],
+    signatures: [
+      {
+        module: 'src/shared/addonSyntaxApi.ts',
+        symbols: [
+          'AddonSyntaxLineKind',
+          'AddonSyntaxInlineKind',
+          'AddonSyntaxRejection',
+          'AddonSyntaxLineJudge',
+          'AddonSyntaxInlineJudge',
+          'AddonSyntaxLineTypeResult',
+          'AddonSyntaxInlineResult',
+          'AddonSyntaxFacet',
+        ],
+      },
+    ],
+    purpose: '用 lineTypeAt 查询行类型，inlineAt 查询行内标记。依赖公开 kind 枚举做判断；nodeNames 只用于诊断，不承诺节点名稳定。',
+    semantics: {
+      modes: '按 sdk.views 实例 ID 查询可编辑 Live 视图，不写入正文，不暴露树或节点句柄。',
+      coordinates: 'pos 为 LF 全文 UTF-16 非负整数偏移。',
+      errors: '失效、只读、无效请求分别拒绝为 view-disposed、read-only、invalid-request。',
+    },
+    verification: [
+      'test/unit/addonSyntaxApi.test.ts',
+      'test/unit/addonSyntaxSdk.test.ts',
+      'test/unit/addonRegistry.test.ts',
+      'test/addonApi/publicApiConsumer.ts',
+      'test/unit/addonApiRefGen.test.ts',
+    ],
+    introduced: 'API 1.11.0 转正（待发布，#857）',
+  },
+  {
+    id: 'page-host-settings',
+    group: 'page-sdk',
+    title: '宿主设置白名单读取（sdk.hostSettings）',
+    layer: 'stable-candidate',
+    endpoints: ['editor-page'],
+    signatures: [
+      {
+        module: 'src/shared/addonHostSettingsApi.ts',
+        symbols: [
+          'ADDON_HOST_SETTING_KEYS',
+          'AddonHostSettingKey',
+          'AddonHostSettingValue',
+          'AddonHostSettingsRejection',
+          'AddonHostSettingGetResult',
+          'AddonHostSettingsFacet',
+          'addonHostSettingGet',
+        ],
+      },
+    ],
+    purpose: 'get 按 ADDON_HOST_SETTING_KEYS 白名单读取宿主设置（如 editor.readingBreaks），不提供任意配置访问。',
+    semantics: {
+      lifecycle: '每次同步读取最新已送达的设置快照，与 Live 或阅读模式无关。',
+      errors: '白名单外键拒绝为 invalid-key，已卸载组件的迟到读取拒绝为 view-disposed。',
+    },
+    verification: [
+      'test/unit/addonHostSettingsApi.test.ts',
+      'test/unit/addonHostSettingsSdk.test.ts',
+      'test/unit/addonRegistry.test.ts',
+      'test/browser/addonHostSettings.mjs',
+      'test/addonApi/publicApiConsumer.ts',
+      'test/unit/addonApiRefGen.test.ts',
+    ],
+    introduced: 'API 1.11.0 转正（待发布，#857）',
   },
   {
     id: 'cm6-experimental',
@@ -1805,11 +1961,51 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
 /** #859 从 GitHub Release 及所附 VSIX 盘点；证据见 test/addon-api/release-evidence.json。 */
 const INITIAL_SHIPMENT = { kind: 'published', version: '1.0.0' } as const
 export const ADDON_API_EXPERIMENTS: readonly AddonApiExperiment[] = [
-  { entry: 'cm6', apiId: 'cm6-experimental', version: '1.1.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
-  { entry: 'headingFold', apiId: 'heading-fold-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
-  { entry: 'viewIdentity', apiId: 'view-identity-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
-  { entry: 'syntax', apiId: 'syntax-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
-  { entry: 'hostSettings', apiId: 'host-settings-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
+  {
+    entry: 'cm6', apiId: 'cm6-experimental', version: '1.1.0', firstShipment: INITIAL_SHIPMENT,
+    decisions: [{
+      kind: 'promote', decidedAt: '2026-12-16',
+      targetHostVersion: '1.23.0', targetVersion: '1.11.0', stableApiId: 'page-cm6',
+      reason: '页面共享运行时的实例身份、读树范围和按键边界已有构建与浏览器验证。',
+      migration: '改用 sdk.cm6；兼容旧宿主时保留清单声明并回退到 sdk.experimental.cm6。',
+    }],
+  },
+  {
+    entry: 'headingFold', apiId: 'heading-fold-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT,
+    decisions: [{
+      kind: 'promote', decidedAt: '2026-12-16',
+      targetHostVersion: '1.23.0', targetVersion: '1.11.0', stableApiId: 'page-heading-fold',
+      reason: '按实例操作与只读拒绝行为已固定，折叠不修改正文。',
+      migration: '改用 sdk.headingFold；兼容旧宿主时保留清单声明并回退到 sdk.experimental.headingFold。',
+    }],
+  },
+  {
+    entry: 'viewIdentity', apiId: 'view-identity-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT,
+    decisions: [{
+      kind: 'promote', decidedAt: '2026-12-16',
+      targetHostVersion: '1.23.0', targetVersion: '1.11.0', stableApiId: 'page-view-identity',
+      reason: '实例反查让组件无需猜测扩展槽所在视图，未装配时有明确返回值。',
+      migration: '改用 sdk.viewIdentity；兼容旧宿主时保留清单声明并回退到 sdk.experimental.viewIdentity。',
+    }],
+  },
+  {
+    entry: 'syntax', apiId: 'syntax-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT,
+    decisions: [{
+      kind: 'promote', decidedAt: '2026-12-16',
+      targetHostVersion: '1.23.0', targetVersion: '1.11.0', stableApiId: 'page-syntax',
+      reason: '平台枚举和单点坐标已可独立于内核解析树使用。',
+      migration: '改用 sdk.syntax；兼容旧宿主时保留清单声明并回退到 sdk.experimental.syntax。',
+    }],
+  },
+  {
+    entry: 'hostSettings', apiId: 'host-settings-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT,
+    decisions: [{
+      kind: 'promote', decidedAt: '2026-12-16',
+      targetHostVersion: '1.23.0', targetVersion: '1.11.0', stableApiId: 'page-host-settings',
+      reason: '白名单只读接口限定了暴露范围，设置快照与编辑器同步。',
+      migration: '改用 sdk.hostSettings；兼容旧宿主时保留清单声明并回退到 sdk.experimental.hostSettings。',
+    }],
+  },
   { entry: 'suggestionPreview', apiId: 'suggestion-preview-experimental', version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [] },
   { entry: 'suggestionRender', apiId: 'suggestion-render-experimental', version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [] },
   { entry: 'suggestionLayout', apiId: 'suggestion-layout-experimental', version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [] },

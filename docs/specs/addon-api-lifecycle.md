@@ -39,7 +39,9 @@
 
 ### 首次盘点与复验
 
-[G01 #859](https://github.com/ONEGAYI/vsidian/issues/859)：五项首次随 [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) 发行，时间为 2026-10-14 04:59:13 UTC。正式 Release ID 为 412351719，[VSIX](https://github.com/ONEGAYI/vsidian/releases/download/v1.0.0/vsidian-1.0.0.vsix) 资产 ID 为 639277601。上一正式版 [0.11.0](https://github.com/ONEGAYI/vsidian/releases/tag/v0.11.0) 不含这组入口。实际包中五项版本同上表；没有替维护者作出决定。
+[G01 #859](https://github.com/ONEGAYI/vsidian/issues/859)：五项首次随 [Vsidian 1.0.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.0.0) 发行，时间为 2026-10-14 04:59:13 UTC。正式 Release ID 为 412351719，[VSIX](https://github.com/ONEGAYI/vsidian/releases/download/v1.0.0/vsidian-1.0.0.vsix) 资产 ID 为 639277601。上一正式版 [0.11.0](https://github.com/ONEGAYI/vsidian/releases/tag/v0.11.0) 不含这组入口。实际包中五项版本同上表。
+
+**2026-12-16 复核决定**：上表五项全部转正。目标为 Vsidian `1.23.0` / API `1.11.0`。编辑器页 SDK 增加同名顶层属性，旧实验路径与清单兼容判断保留，见[迁移指南](../addons/guide/experimental-and-contracts.md#五个编辑器页接口迁移)。转正决定不代替正式 Release 与 VSIX 回执。
 
 1. 用 `gh release list --limit 100` 核对相邻正式版，`gh release view v1.0.0 --json databaseId,tagName,publishedAt,isDraft,isPrerelease,assets` 核对正式发布日期、资产 URL 中的数字 ID、上传状态与字节数。只用正式发布的时间，不用提交、标签或候选日期。
 2. 用 `gh release download v1.0.0 --pattern '*.vsix' --dir out/test/first-shipment` 取包，同样取上一版。按 ZIP 读取 `extension/package.json` 的版本、`extension/out/extension.js` 的宿主 `experimental` 表及所引用版本常量、`extension/out/webview/main.js` 的 SDK 同名装配，核对入口与版本。对照 `git rev-list -1 v1.0.0` 的提交和对应源码。

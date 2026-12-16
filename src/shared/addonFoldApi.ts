@@ -1,9 +1,7 @@
 // #410 附加组件标题折叠 API——两端共享的形状与守卫单一事实源。
 //
 // 边界（票面 #410 + #409 规格定案）：
-// - **experimental 入口**：挂在页面 SDK 的 experimental.headingFold，使用
-//   前须在清单 experimental 声明 headingFold 兼容范围；实验入口可能随
-//   版本调整，不随稳定 API 弃用期限承诺（对齐 cm6 入口治理形态）。
+// - 编辑器页 SDK 的 sdk.headingFold；旧路径 sdk.experimental.headingFold 共用同一实现。
 // - **Live-only**：折叠承载于 Live 实例的 CM6 StateField（视图态：零写回、
 //   不 dirty、不进撤销栈、不跨会话持久化）；#409 定案阅读模式不开放——
 //   reading 态与只读视图（hover）一律 read-only 拒绝。
@@ -59,7 +57,7 @@ export type AddonHeadingFoldCommandResult =
   | { ok: true; applied: number }
   | { ok: false; reason: AddonHeadingFoldRejection }
 
-/** 折叠面（experimental.headingFold 的内容；仅编辑器页提供）。方法按
+/** 折叠面（sdk.headingFold 的内容；仅编辑器页提供）。方法按
  *  views 面的实例 ID 寻址——主正文 'main'、嵌入内部 Live 为 occurrence
  *  键（views.list 枚举），折叠态随实例独立 */
 export interface AddonHeadingFoldFacet {

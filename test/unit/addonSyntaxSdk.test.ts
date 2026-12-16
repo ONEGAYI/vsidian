@@ -134,6 +134,7 @@ describe('experimental.syntax 注入形态', () => {
     const h = mountHarness()
     await load(h)
     expect(h.sdk()!.experimental.syntax).toBeDefined()
+    expect(h.sdk()!.syntax).toBe(h.sdk()!.experimental.syntax)
     expect(h.sdk()!.experimental.headingFold).toBeDefined()
     h.instance.destroy()
 
