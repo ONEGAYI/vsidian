@@ -126,12 +126,16 @@ export class SuggestionController {
     const view = this.sessions.view
     const source = view && this.source(view)
     if (!view || !source || provider.signal.aborted || provider.registration.purpose !== 'wikilink') return false
-    const field = this.deps.wikilink?.()?.fileField()
-    if (!field) return false
+    const domain = this.deps.wikilink?.()
+    const field = domain?.fieldAtCaret()
+    if (!domain || !field) return false
+    // 未迁移的块阶段沿用原确认链，避免向组件下放跨文档写入。
+    if (field.stage === 'block') return domain.openAtCaret()
+    const from = field.stage === 'file' ? field.innerFrom : field.anchorFrom
+    const to = field.stage === 'file' ? field.fileTo : field.anchorTo
     const snapshot = suggestionSnapshot(view.state, source, cause)
     this.query(provider, {
-      ...snapshot, from: field.innerFrom, to: field.fileTo,
-      query: view.state.sliceDoc(field.innerFrom, snapshot.head),
+      ...snapshot, from, to, query: view.state.sliceDoc(from, snapshot.head),
     }, field.stage)
     return this.current?.provider === provider
   }
@@ -176,7 +180,7 @@ export class SuggestionController {
     }
     try {
       const request = { signal: state.request.signal, stage: nextStage, filter, publish }
-      const wikilink = provider.registration.purpose === 'wikilink' && nextStage === 'file'
+      const wikilink = provider.registration.purpose === 'wikilink'
         ? this.deps.wikilink?.()?.bindQuery(request, error => this.fault(state, error)) : undefined
       const result = provider.registration.query({ ...context }, { ...request, wikilink })
       if ('then' in result) {
@@ -251,6 +255,9 @@ export class SuggestionController {
       }
     }
     if (key === 'Tab' || key === 'Enter') return this.accept(key)
+    if (registration.purpose === 'wikilink' && (key === '#' || key === '^' || key === '|')) {
+      return this.performWikilink(state, key, state.items[state.active])
+    }
     if (key !== 'ArrowDown' && key !== 'ArrowUp') return false
     if (!state.items.length) return false
     this.cancelAccept(state)
@@ -294,6 +301,22 @@ export class SuggestionController {
     }
   }
 
+  /** 按实际按键和已显示的候选委托；不接受由组件指定的字段、来源或目标。 */
+  private performWikilink(
+    state: SuggestionState, key: 'confirm' | '#' | '^' | '|', item?: AddonSuggestionItem,
+  ): boolean {
+    const domain = this.deps.wikilink?.()
+    if (!domain || !this.valid(state)) return false
+    this.writing = true
+    try {
+      return domain.perform(state.request.signal, state.stage, key, item, state.panel.close, () => {
+        if (!this.openWikilink(state.provider, 'input')) state.panel.close()
+      })
+    } finally {
+      this.writing = false
+    }
+  }
+
   /** 所有明确动作共用该入口，不模拟输入，也不把命令转给别的实例。 */
   private perform(state: SuggestionState, action: AddonSuggestionAction, accepted?: AddonSuggestionItem): boolean {
     if (!this.valid(state)) return false
@@ -301,7 +324,7 @@ export class SuggestionController {
     switch (action.kind) {
       case 'wikilink':
         if (!accepted || provider.registration.purpose !== 'wikilink') return false
-        return this.deps.wikilink?.()?.confirmFile(state.request.signal, accepted, panel.close) ?? false
+        return this.performWikilink(state, 'confirm', accepted)
       case 'close':
         panel.close()
         return true

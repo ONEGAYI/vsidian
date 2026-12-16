@@ -1202,6 +1202,26 @@ describe('标题阶段会话：候选、键盘与确认（#379 T04）', () => {
     }
   })
 
+  it('目标失效后旧标题帧不可写回，重查后只接受新标题', () => {
+    const { controller, sent, view } = setup('[[#]]')
+    try {
+      locate(controller, 3)
+      typeAt(view, 3, '预')
+      respondHeading(controller, sent, [YUSUAN])
+      const old = lastHeadingQuery(sent)!
+      controller.handleHostMessage({ kind: 'wikilink.invalidate' })
+      respondHeading(controller, sent, [YUSUAN_DUP])
+      press(view, 'Enter')
+      expect(view.state.doc.toString()).toBe('[[#预]]')
+      expect(lastHeadingQuery(sent)!.reqId).toBeGreaterThan(old.reqId)
+      respondHeading(controller, sent, [{ ...YUSUAN, heading: '预告', alias: '' }])
+      press(view, 'Tab')
+      expect(view.state.doc.toString()).toBe('[[#预告]]')
+    } finally {
+      controller.dispose()
+    }
+  })
+
   it('invalidate 去抖后标题会话重查（目标改动淘汰旧候选）', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#]]')
     try {

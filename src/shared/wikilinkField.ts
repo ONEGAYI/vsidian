@@ -64,6 +64,8 @@ export interface WikilinkTargetField {
   pipeAt: number
   /** 分隔符字符数（#381 T06：pipeEscape 为 2（`\|`），默认 1） */
   pipeWidth: 1 | 2
+  /** 光标仍在文件字段或 # 与 ^ 之间时也要复用已有块标记。 */
+  hasBlockMarker?: true
   /** 光标所在字段阶段 */
   stage: WikilinkTargetStage
 }
@@ -170,9 +172,10 @@ export function findWikilinkTargetField(
   const hashAt = hashRel >= 0 ? innerFrom + hashRel : -1
   // 阶段判定：# 左边界（含）之前为文件字段；其后锚点字段——`#^` 且光标
   // 越过 ^ 为块阶段，否则标题阶段
+  const hasBlockMarker = hashAt >= 0 && line.startsWith('^', hashAt + 1)
   let stage: WikilinkTargetStage = 'file'
   if (hashAt >= 0 && col > hashAt) {
-    stage = line.startsWith('^', hashAt + 1) && col > hashAt + 1 ? 'block' : 'heading'
+    stage = hasBlockMarker && col > hashAt + 1 ? 'block' : 'heading'
   }
   const fileTo = hashAt >= 0 ? hashAt : targetEnd
   // 锚点字段起点按阶段取：标题阶段从 # 后起（区间含 #^ 间光标），块阶段
@@ -182,6 +185,7 @@ export function findWikilinkTargetField(
   return {
     embed, openFrom: embed ? openAt - 1 : openAt, innerFrom, fileTo, closeFrom: closeAt,
     hashAt, anchorFrom, anchorTo, pipeAt, pipeWidth, stage,
+    ...(hasBlockMarker ? { hasBlockMarker } : {}),
   }
 }
 
@@ -376,6 +380,7 @@ export function planWikilinkFieldEdit(
       return null
     }
     if (stage === 'heading') {
+      if (field.hasBlockMarker) return { changes: [], cursorTo: hashAt + 2, nextStage: 'block' }
       // 标题阶段：光标处补 ^（已有 # 不重复补）；保留两侧锚点文字。
       // F9：nextStage 为插入后重识别的如实值——^ 恰插在 # 紧后（锚点
       // 起点）形成 `#^` 形态才是块阶段；中部/尾部插入后首个 # 后并非 ^，
@@ -393,7 +398,7 @@ export function planWikilinkFieldEdit(
       ? [{ from: innerFrom, to: fileTo, insert: replaceItem.insertPath }]
       : []
     if (hashAt >= 0) {
-      changes.push({ from: hashAt + 1, to: hashAt + 1, insert: '^' })
+      if (!field.hasBlockMarker) changes.push({ from: hashAt + 1, to: hashAt + 1, insert: '^' })
       return { changes, cursorTo: hashAt + 2 + delta, nextStage: 'block' }
     }
     // 无锚点标记：末尾一次形成 #^ 落字段末；中部落光标处（原位）

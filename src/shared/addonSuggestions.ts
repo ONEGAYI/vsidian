@@ -57,7 +57,7 @@ export interface AddonSuggestionItem {
   /** label 内按位置升序、不重叠的 UTF-16 命中范围。 */
   readonly highlights?: readonly { readonly from: number; readonly to: number }[]
   /** 平台发回的双链候选凭据。重排或改标签时保留原对象，不能凭路径重建。 */
-  readonly wikilink?: AddonWikilinkFileInfo
+  readonly wikilink?: AddonWikilinkFileInfo | AddonWikilinkHeadingInfo
   readonly insertText: string
   /** 相对 insertText 起点的 UTF-16 偏移，省略时落在末尾。 */
   readonly cursorOffset?: number
@@ -86,6 +86,30 @@ export interface AddonWikilinkQuery {
   files(transform?: (items: readonly AddonWikilinkFile[]) => readonly AddonSuggestionItem[]): AddonSuggestionResult
 }
 
+export interface AddonWikilinkHeadingInfo {
+  readonly stage: 'heading'
+  readonly level: number
+  /** 目标文档中的 1 基行号。 */
+  readonly line: number
+  readonly duplicate: boolean
+}
+
+export interface AddonWikilinkHeading extends AddonSuggestionItem {
+  readonly wikilink: AddonWikilinkHeadingInfo
+}
+
+/** 仅由当前链接的标题字段提供；目标与版本由平台解析。 */
+export interface AddonWikilinkHeadingQuery {
+  readonly stage: 'heading'
+  readonly embed: boolean
+  readonly from: number
+  readonly to: number
+  readonly query: string
+  /** 文件字段原文；空串表示来源笔记自身。 */
+  readonly target: string
+  headings(transform?: (items: readonly AddonWikilinkHeading[]) => readonly AddonSuggestionItem[]): AddonSuggestionResult
+}
+
 /** 数组是完整结果；部分就绪时只有 items 内的真实候选可确认。 */
 export type AddonSuggestionResult =
   | readonly AddonSuggestionItem[]
@@ -95,7 +119,7 @@ export type AddonSuggestionResult =
 /** 只在本次查询有效。改词、重查、转阶段或释放后 signal 终止，迟到帧被丢弃。 */
 export interface AddonSuggestionQuery {
   /** 仅用户选用的双链实现、实际光标在有效双链字段内时提供。 */
-  readonly wikilink?: AddonWikilinkQuery
+  readonly wikilink?: AddonWikilinkQuery | AddonWikilinkHeadingQuery
   readonly stage: string
   /** 当前筛选标签 ID，默认第一项。未提供标签时为 undefined。 */
   readonly filter?: string

@@ -79,6 +79,7 @@
     - [`suggestions-actions` 联想查询、阶段和动作](#suggestions-actions)
     - [`suggestions-controls` 联想搜索、筛选、操作、预览与提示](#suggestions-controls)
     - [`wikilink-files` 双链文件查询与受控确认](#wikilink-files)
+    - [`wikilink-headings` 双链标题查询与字段转阶段](#wikilink-headings)
     - [`views-editor` 统一视图与编辑面（views / editor）](#views-editor)
     - [`cm6-experimental` 实验入口：共享 CM6 运行时（experimental.cm6）](#cm6-experimental)
     - [`heading-fold-experimental` 实验入口：标题折叠查询与命令（experimental.headingFold）](#heading-fold-experimental)
@@ -1000,7 +1001,7 @@ export interface AddonSuggestionItem {
   /** label 内按位置升序、不重叠的 UTF-16 命中范围。 */
   readonly highlights?: readonly { readonly from: number; readonly to: number }[]
   /** 平台发回的双链候选凭据。重排或改标签时保留原对象，不能凭路径重建。 */
-  readonly wikilink?: AddonWikilinkFileInfo
+  readonly wikilink?: AddonWikilinkFileInfo | AddonWikilinkHeadingInfo
   readonly insertText: string
   /** 相对 insertText 起点的 UTF-16 偏移，省略时落在末尾。 */
   readonly cursorOffset?: number
@@ -1078,7 +1079,7 @@ export type AddonSuggestionResult =
 /** 只在本次查询有效。改词、重查、转阶段或释放后 signal 终止，迟到帧被丢弃。 */
 export interface AddonSuggestionQuery {
   /** 仅用户选用的双链实现、实际光标在有效双链字段内时提供。 */
-  readonly wikilink?: AddonWikilinkQuery
+  readonly wikilink?: AddonWikilinkQuery | AddonWikilinkHeadingQuery
   readonly stage: string
   /** 当前筛选标签 ID，默认第一项。未提供标签时为 undefined。 */
   readonly filter?: string
@@ -1183,6 +1184,49 @@ export interface AddonWikilinkFileInfo {
 ```
 
 **验证**：`test/fixtures/addon-v02/addon/emojiEditor.ts`、`test/browser/addonSuggestions.mjs`、`test/browser/wikilinkSuggest.mjs`、`test/unit/wikilinkSuggestSession.test.ts`、`test/unit/wikilinkQuery.test.ts`
+
+### `wikilink-headings` 双链标题查询与字段转阶段
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#878（开发中）
+
+**目标**：沿用宿主标题查询与确认，组件可按行号和级别区分、重排同名标题，无需自行读取文件或拼接锚点。
+
+语义要点：
+- **适用模式**：选用的双链实现在有效标题字段取得 request.wikilink。stage 为 heading，target 为实际文件字段原文；空 target 表示来源笔记。宿主优先读取已打开文档的未保存正文。
+- **坐标与数据形状**：from/to 为标题字段的全文 LF、UTF-16 左闭右开边界；query 仅取光标左侧文字。line 从 1 起，level 为标题级别；duplicate 标识规范化重名风险，不合并候选。
+- **生命周期**：headings 通过本次 publish 交付结果，重排须保留 id 和原 wikilink 对象。未自定义处理时，#、^、| 沿用字段末确认与中部手动输入语义。重用已有标记，转阶段按实际字段重建查询，旧阶段或失效帧不得写回。
+- **错误与拒绝**：无效目标和读取失败发布 failed。确认重名标题仍写入并提示定位风险；过期或伪造凭据不写入。
+- **历史与撤回**：查询不写正文。确认只替换锚点字段，保留手写别名；省略文件名时不补默认别名。每次明确写入归实际来源文档。
+
+签名事实源：`src/shared/addonSuggestions.ts`
+
+```ts
+export interface AddonWikilinkHeadingInfo {
+  readonly stage: 'heading'
+  readonly level: number
+  /** 目标文档中的 1 基行号。 */
+  readonly line: number
+  readonly duplicate: boolean
+}
+
+export interface AddonWikilinkHeading extends AddonSuggestionItem {
+  readonly wikilink: AddonWikilinkHeadingInfo
+}
+
+/** 仅由当前链接的标题字段提供；目标与版本由平台解析。 */
+export interface AddonWikilinkHeadingQuery {
+  readonly stage: 'heading'
+  readonly embed: boolean
+  readonly from: number
+  readonly to: number
+  readonly query: string
+  /** 文件字段原文；空串表示来源笔记自身。 */
+  readonly target: string
+  headings(transform?: (items: readonly AddonWikilinkHeading[]) => readonly AddonSuggestionItem[]): AddonSuggestionResult
+}
+```
+
+**验证**：`test/fixtures/addon-v02/addon/emojiEditor.ts`、`test/browser/addonSuggestions.mjs`、`test/browser/wikilinkSuggest.mjs`、`test/unit/wikilinkSuggestSession.test.ts`、`test/unit/wikilinkField.test.ts`、`test/integration/suite/cases.ts`
 
 ### `views-editor` 统一视图与编辑面（views / editor）
 
