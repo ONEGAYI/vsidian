@@ -31,19 +31,30 @@ export function buildSimTree({ parent = tmpdir(), extra = [] } = {}) {
 // 复演五项尚未决定时的复核、延期和互斥的退役分支。只冻结当时的输入，
 // 运行当前检查器；不从真实台账删除决定或跳过历史检查。
 const beforePromotion = '366136cc5c5653717f425a94ff727057c9ae31c0'
+// 复演五项已决定转正、尚未升版 1.23.0 / API 1.11.0 时的候选组装、跨日重试与落账。
+const beforePromotionRelease = 'c67752fbc3bbd3aac5a19b6369c44eaddcdfdda4'
 const snapshot = new Map()
+function restoreSnapshot(sim, commit, files) {
+  for (const file of files) {
+    const key = `${commit}:${file}`
+    if (!snapshot.has(key)) {
+      snapshot.set(key, execFileSync('git', ['show', `${commit}:${file}`], { cwd: root, maxBuffer: 4 * 1024 * 1024 }))
+    }
+    writeFileSync(path.join(sim, file), snapshot.get(key))
+  }
+  return sim
+}
 export function buildUndecidedTree(options) {
-  const sim = buildSimTree(options)
-  for (const file of [
+  return restoreSnapshot(buildSimTree(options), beforePromotion, [
     baselinePath, 'docs/addons/api-reference.md', 'test/addon-api/release-evidence.json',
     'src/shared/addonApiCatalog.ts', 'src/shared/addonIdentity.ts', 'src/shared/addonPage.ts',
     'src/shared/addonFoldApi.ts', 'src/shared/addonEditApi.ts', 'src/shared/addonSyntaxApi.ts',
     'src/shared/addonHostSettingsApi.ts', 'src/webview/addonPageLoader.ts',
-  ]) {
-    if (!snapshot.has(file)) {
-      snapshot.set(file, execFileSync('git', ['show', `${beforePromotion}:${file}`], { cwd: root, maxBuffer: 4 * 1024 * 1024 }))
-    }
-    writeFileSync(path.join(sim, file), snapshot.get(file))
-  }
-  return sim
+  ])
+}
+export function buildPrePromotionReleaseTree(options) {
+  return restoreSnapshot(buildSimTree(options), beforePromotionRelease, [
+    baselinePath, 'package.json', 'docs/addons/api-reference.md', 'test/addon-api/release-evidence.json',
+    'src/shared/addonApiCatalog.ts', 'src/shared/addonIdentity.ts',
+  ])
 }
