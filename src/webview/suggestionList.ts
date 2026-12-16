@@ -34,9 +34,16 @@ function itemRow(item: AddonSuggestionItem, index: number): HTMLElement {
   return row
 }
 
+export interface CompactList {
+  build(stage: string, items: readonly AddonSuggestionItem[], status: 'ready' | 'partial' | 'loading' | 'failed'): HTMLElement[]
+  activeClass: string
+}
+
 /** 标准列表只操作所属面板。选中项由会话给定，分组、状态等辅助行不参与索引。 */
 export class SuggestionList {
   readonly controls?: SuggestionControls
+  compact?: CompactList
+  private stage = 'main'
   private readonly listbox: HTMLDivElement
   private rows: HTMLElement[] = []
   private items: readonly AddonSuggestionItem[] = []
@@ -72,6 +79,7 @@ export class SuggestionList {
   }
 
   setStage(stage: string): void {
+    this.stage = stage
     if (this.layout) this.controls?.arrange(this.layout.stages.get(stage) ?? this.layout.root)
   }
 
@@ -109,6 +117,12 @@ export class SuggestionList {
       this.select(active)
       return
     }
+    if (this.compact) {
+      this.rows = this.compact.build(this.stage, items, status)
+      this.rows.forEach((row, i) => { row.dataset.index = String(i) })
+      this.select(active)
+      return
+    }
     this.rows = items.map(itemRow)
     if (this.grid) {
       this.rows.forEach((row, index) => {
@@ -138,7 +152,10 @@ export class SuggestionList {
   }
 
   select(active: number): void {
-    this.rows.forEach((row, i) => row.setAttribute('aria-selected', String(i === active)))
+    this.rows.forEach((row, i) => {
+      row.setAttribute('aria-selected', String(i === active))
+      if (this.compact) row.classList.toggle(this.compact.activeClass, i === active)
+    })
     this.controls?.select(this.rows[active], this.items[active])
     // 当前值只作定位；没有键盘高亮时仍不消费 Enter / Tab。
     this.panel.show(this.anchor, this.rows[active] ?? this.rows.find(row => row.getAttribute('aria-current') === 'true'))

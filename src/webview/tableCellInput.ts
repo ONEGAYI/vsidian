@@ -131,7 +131,8 @@ export function createTableCellInput({ editableGridCellAt, deleteGridCellBreak, 
           (event.key === 'ArrowLeft' ? start === 0 : end === this.input.value.length)
         const deletionBoundary = start === end && (event.key === 'Backspace' ? start === 0 : end === this.input.value.length)
         const shortcut = (event.ctrlKey || event.metaKey) && !['a', 'c', 'v', 'x', 'control', 'meta', 'shift', 'alt'].includes(event.key.toLowerCase())
-        const structure = ['Backspace', 'Delete', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Tab', 'Enter'].includes(event.key)
+        // Esc 与正文同路：先关联想，下一次才交给引用内部 Live 关闭链。
+        const structure = ['Backspace', 'Delete', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Tab', 'Enter', 'Escape'].includes(event.key)
         const regionKey = Boolean(view.state.field(tableRegionField, false)) && structure
         if (event.key === 'Backspace' && !regionKey && !deletionBoundary && !event.ctrlKey && !event.metaKey) {
           this.syncSelection()

@@ -147,6 +147,20 @@ try {
   passed++
   console.log('[L2] 真实输入只写 B + 圆点绘制层通过')
 
+  // 浮窗根的内部 Live 也必须走自己的会话。首个 Esc 不得进入引用关闭链。
+  await page.keyboard.type('[[z')
+  const popup = page.locator('.vsidian-wikilink-suggest')
+  await popup.waitFor()
+  const queries = (await sent()).filter(m => m.kind === 'refEdit.message' && m.message.kind === 'wikilink.query')
+  assert.deepEqual(queries.map(q => q.message.query), ['', 'z'])
+  const lastQuery = queries.at(-1)
+  assert.equal(lastQuery.message.sessionId, lastQuery.portId)
+  assert.match(decodeURIComponent(lastQuery.message.docUri), /目标笔记\.md$/)
+  await page.keyboard.press('Escape')
+  assert.equal(await popup.count(), 0)
+  assert.equal((await popupDom()).focusInEditor, true)
+  assert.equal((await probe()).liveBound, true)
+
   // ---- L3 dirty 保活：移出/失焦不销毁；保存后再离开正确重算关闭 ----
   await mouseLeavePopup()
   await page.waitForTimeout(CLOSE_WAIT)

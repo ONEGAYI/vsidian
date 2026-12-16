@@ -375,9 +375,9 @@ import {
 } from './outlineMenu'
 import { applySubmenuFlip, buildMenuDom, CONTEXT_MENU_CLASS_NAMES, focusMenuDom, replaceSubmenuItems } from './contextMenuDom'
 import { mountCalloutMenuPreview, type CalloutMenuPreviewHandle } from './calloutMenuPreview'
-import { WIKILINK_SUGGEST_CLASS_NAMES, wikilinkFileResultFresh } from './wikilinkSuggest'
+import { WIKILINK_SUGGEST_CLASS_NAMES, wikilinkFileResultFresh, registerWikilinkSuggestions } from './wikilinkSuggest'
 import { AddonSuggestionRegistry } from './addonSuggestions'
-import { suggestionViewFor } from './suggestionSession'
+import { isLiveEditorTextInput, suggestionViewFor } from './suggestionSession'
 import {
   PLAIN_MENU_LINE,
   buildContextMenuModel,
@@ -641,11 +641,6 @@ type GraphicCommand = Extract<(typeof CONTEXT_MENU_ITEMS)[number], { group: 'gra
 const graphicOpsCommands = CONTEXT_MENU_ITEMS.filter(def => def.group === 'graphicOps').map(def => def.command)
 function isGraphicCommand(command: string): command is GraphicCommand {
   return graphicOpsCommands.some(id => id === command)
-}
-
-function isLiveEditorTextInput(view: EditorView, target: EventTarget | null): boolean {
-  return target === view.contentDOM || (target instanceof HTMLTextAreaElement &&
-    target.parentElement === view.dom && target.classList.contains(TABLE_CELL_INPUT_CLASS))
 }
 
 /** webview 持久化状态（retainContextWhenHidden 关闭时重载恢复） */
@@ -1054,6 +1049,7 @@ export class WebviewSyncController {
   private addonPasteRules: readonly AddonPasteRule[] = []
   private addonPasteRulesVersion = -1
   private readonly calloutRegistry = new CalloutRegistry()
+  private readonly disposeWikilinkSuggestions = registerWikilinkSuggestions(this.addonSuggestions)
   private disposeCalloutSuggestions?: () => void
   private pastePreferenceReqId = 0
   /** #438 右键导出直发的 reqId 序列（与弹窗工具条导出各自的计数独立，
@@ -2401,6 +2397,7 @@ export class WebviewSyncController {
 
   dispose(): void {
     this.hibernateProbe = undefined
+    this.disposeWikilinkSuggestions()
     this.disposeCalloutSuggestions?.()
     this.calloutRegistry.dispose()
     this.toast?.dispose()
@@ -2817,11 +2814,9 @@ export class WebviewSyncController {
 
   /** 主正文句柄注册（init/attach 时 docUri 与 live 实例均在场的时点） */
   private registerMainAddonView(): void {
-    if (!this.addonViews || !this.live) {
-      return
-    }
     const live = this.live
-    this.addonViews.registerLive({
+    if (!live) return
+    this.addonViews?.registerLive({
       viewType: 'main',
       instanceId: 'main',
       targetDocUri: this.docUri,

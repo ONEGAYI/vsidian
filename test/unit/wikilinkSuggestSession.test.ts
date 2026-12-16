@@ -36,8 +36,9 @@ function setup(text: string) {
     setState: () => {},
   }
   const controller = new WebviewSyncController(bridge)
-  controller.mount(document.createElement('div'), [keymap.of(defaultKeymap)])
+  controller.mount(document.body.appendChild(document.createElement('div')), [keymap.of(defaultKeymap)])
   controller.handleHostMessage({ kind: 'init', sessionId: 't03-session', docUri: 'file:///t03.md', version: 1, text })
+  controller.getView()!.focus()
   return { controller, sent, view: controller.getView()! }
 }
 
@@ -52,12 +53,14 @@ const locate = (c: ReturnType<typeof setup>['controller'], offset: number) => {
 }
 
 /** 模拟用户键入（光标随插入后移，与真实 DOM 输入同构） */
-const typeAt = (view: ReturnType<typeof setup>['view'], pos: number, text: string) => {
+const typeAt = async (view: ReturnType<typeof setup>['view'], pos: number, text: string) => {
   view.dispatch({
     changes: { from: pos, insert: text },
     selection: { anchor: pos + text.length },
     userEvent: 'input.type',
   })
+  // 联想在同一轮配对补全和行为链之后仲裁。
+  await Promise.resolve()
 }
 
 /** 模拟用户删除（光标落在删除区起点） */
@@ -178,12 +181,26 @@ function popupState() {
   }
 }
 
+it('双链与其他用途共用输入门控：非用户改动不触发，新输入只查询一次', async () => {
+  const { controller, sent, view } = setup('[[]]')
+  try {
+    view.dispatch({ changes: { from: 2, insert: 'A' }, selection: { anchor: 3 } })
+    await Promise.resolve()
+    expect(queries(sent)).toHaveLength(0)
+    await typeAt(view, 3, 'B')
+    expect(queries(sent).map(q => q.query)).toEqual(['AB'])
+    expect(document.querySelectorAll('.vsidian-wikilink-suggest, .vsidian-suggestion')).toHaveLength(1)
+  } finally {
+    controller.dispose()
+  }
+})
+
 beforeEach(() => {
   document.body.innerHTML = ''
 })
 
 describe('二次触发矩阵：Esc 后仅目标区输入/删除重开', () => {
-  it.each([0, 80])('[[Aa|B]]：目标区输入查光标左侧；Esc 后纯移动不重开；编辑 B 不触发；返回目标区修改才重开（回包 %ims）', (responseTime) => {
+  it.each([0, 80])('[[Aa|B]]：目标区输入查光标左侧；Esc 后纯移动不重开；编辑 B 不触发；返回目标区修改才重开（回包 %ims）', async (responseTime) => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     vi.setSystemTime(0)
     let fixture: ReturnType<typeof setup> | undefined
@@ -192,7 +209,7 @@ describe('二次触发矩阵：Esc 后仅目标区输入/删除重开', () => {
       const { controller, sent, view } = fixture
       // 目标区 A 与 a 之间输入 x：查询 = 左侧 A（含新输入）
       locate(controller, 3)
-      typeAt(view, 3, 'x')
+      await typeAt(view, 3, 'x')
       expect(lastQuery(sent)?.query).toBe('Ax')
       // 回包耗时决定下一次文件查询是否去抖；固定快/慢两路，不依赖 CI 负载。
       vi.setSystemTime(responseTime)
@@ -210,7 +227,7 @@ describe('二次触发矩阵：Esc 后仅目标区输入/删除重开', () => {
 
       // 显示文字 B 内输入：不触发（候选不重开、文本照常编辑）
       locate(controller, 6)
-      typeAt(view, 6, 'y')
+      await typeAt(view, 6, 'y')
       vi.advanceTimersByTime(responseTime)
       expect(queries(sent).length).toBe(count)
       expect(view.state.doc.toString()).toBe('[[Axa|yB]]')
@@ -239,11 +256,11 @@ describe('二次触发矩阵：Esc 后仅目标区输入/删除重开', () => {
     }
   })
 
-  it('空目标锚点字段输入重开标题会话：按当前文档出站标题查询（2026-10-14 修复）', () => {
+  it('空目标锚点字段输入重开标题会话：按当前文档出站标题查询（2026-10-14 修复）', async () => {
     const { controller, sent, view } = setup('[[#]]')
     try {
       locate(controller, 3) // # 后
-      typeAt(view, 3, '预')
+      await typeAt(view, 3, '预')
       expect(view.state.doc.toString()).toBe('[[#预]]')
       const p = popupState()
       expect(p.open).toBe(true)
@@ -258,11 +275,11 @@ describe('二次触发矩阵：Esc 后仅目标区输入/删除重开', () => {
     }
   })
 
-  it('有目标锚点字段输入重开标题会话并出站标题查询（#379 T04）', () => {
+  it('有目标锚点字段输入重开标题会话并出站标题查询（#379 T04）', async () => {
     const { controller, sent, view } = setup('[[方案.md#]]')
     try {
       locate(controller, 8) // # 后
-      typeAt(view, 8, '预')
+      await typeAt(view, 8, '预')
       expect(view.state.doc.toString()).toBe('[[方案.md#预]]')
       const p = popupState()
       expect(p.open).toBe(true)
@@ -300,7 +317,7 @@ describe('二次触发矩阵：Esc 后仅目标区输入/删除重开', () => {
   it('空目标块锚点按当前文档出站块查询（2026-10-14 修复；target 空）', () => {
     const { controller, sent, view } = setup('[[#^id]]')
     try {
-      locate(controller, 5) // id 中部
+      locate(controller, 6) // 光标在 id 末尾，退格删除 d
       deleteAt(view, 5, 6)
       const p = popupState()
       expect(p.open).toBe(true)
@@ -316,11 +333,11 @@ describe('二次触发矩阵：Esc 后仅目标区输入/删除重开', () => {
     }
   })
 
-  it('外部同步不重开（外部正文变更关闭会话、不再出站）', () => {
+  it('外部同步不重开（外部正文变更关闭会话、不再出站）', async () => {
     const { controller, sent, view } = setup('[[A]]')
     try {
       locate(controller, 3)
-      typeAt(view, 3, 'a')
+      await typeAt(view, 3, 'a')
       expect(queries(sent)).toHaveLength(1)
       respond(controller, sent, [FANGAN])
       expect(popupState().open).toBe(true)
@@ -337,11 +354,11 @@ describe('二次触发矩阵：Esc 后仅目标区输入/删除重开', () => {
 })
 
 describe('转阶段：# / ^ / |（真实 keydown，无需先 Enter）', () => {
-  it('高亮文件后 #：补全文件转标题阶段并出站标题查询（#379 T04）', () => {
+  it('高亮文件后 #：补全文件转标题阶段并出站标题查询（#379 T04）', async () => {
     const { controller, sent, view } = setup('[[方]]')
     try {
       locate(controller, 3)
-      typeAt(view, 3, '案')
+      await typeAt(view, 3, '案')
       respond(controller, sent, [FANGAN])
       expect(popupState().activeIndex).toBe(0)
       const queryCount = queries(sent).length
@@ -362,11 +379,11 @@ describe('转阶段：# / ^ / |（真实 keydown，无需先 Enter）', () => {
     }
   })
 
-  it('无高亮按 #：不补文件名，保留原输入并出站标题查询（目标=原输入）', () => {
+  it('无高亮按 #：不补文件名，保留原输入并出站标题查询（目标=原输入）', async () => {
     const { controller, sent, view } = setup('[[方]]')
     try {
       locate(controller, 3)
-      typeAt(view, 3, '案')
+      await typeAt(view, 3, '案')
       respond(controller, sent, []) // 无结果：无高亮
       press(view, '#')
       expect(view.state.doc.toString()).toBe('[[方案#]]')
@@ -379,11 +396,11 @@ describe('转阶段：# / ^ / |（真实 keydown，无需先 Enter）', () => {
     }
   })
 
-  it('空双链无高亮按 #：不补文件名，按当前文档出站标题查询；关闭后 ^ 不接管', () => {
+  it('空双链无高亮按 #：不补文件名，按当前文档出站标题查询；关闭后 ^ 不接管', async () => {
     const { controller, sent, view } = setup('[[]]')
     try {
       locate(controller, 2)
-      typeAt(view, 2, '方')
+      await typeAt(view, 2, '方')
       respond(controller, sent, [])
       deleteAt(view, 2, 3) // 清回空字段
       press(view, '#')
@@ -398,11 +415,11 @@ describe('转阶段：# / ^ / |（真实 keydown，无需先 Enter）', () => {
     }
   })
 
-  it('标题占位阶段按 ^：不重复补 #，只补 ^ 转块阶段（目标明确出站块查询）', () => {
+  it('标题占位阶段按 ^：不重复补 #，只补 ^ 转块阶段（目标明确出站块查询）', async () => {
     const { controller, sent, view } = setup('[[方案.md#]]')
     try {
       locate(controller, 8)
-      typeAt(view, 8, 'x')
+      await typeAt(view, 8, 'x')
       deleteAt(view, 8, 9) // 输入删除后重开占位
       press(view, '^')
       expect(view.state.doc.toString()).toBe('[[方案.md#^]]')
@@ -415,11 +432,11 @@ describe('转阶段：# / ^ / |（真实 keydown，无需先 Enter）', () => {
     }
   })
 
-  it('高亮文件后 ^：补全文件一次形成 #^（目标明确出站块查询）', () => {
+  it('高亮文件后 ^：补全文件一次形成 #^（目标明确出站块查询）', async () => {
     const { controller, sent, view } = setup('[[方]]')
     try {
       locate(controller, 3)
-      typeAt(view, 3, '案')
+      await typeAt(view, 3, '案')
       respond(controller, sent, [FANGAN])
       press(view, '^')
       expect(view.state.doc.toString()).toBe('[[../资料/方案.md#^]]')
@@ -430,11 +447,11 @@ describe('转阶段：# / ^ / |（真实 keydown，无需先 Enter）', () => {
     }
   })
 
-  it('高亮文件后 |：补全目标、显示文字留空、关闭候选，光标在 | 后', () => {
+  it('高亮文件后 |：补全目标、显示文字留空、关闭候选，光标在 | 后', async () => {
     const { controller, sent, view } = setup('[[方案.md]]')
     try {
       locate(controller, 7)
-      typeAt(view, 7, 'x')
+      await typeAt(view, 7, 'x')
       deleteAt(view, 7, 8)
       respond(controller, sent, [FANGAN])
       press(view, '|')
@@ -446,11 +463,11 @@ describe('转阶段：# / ^ / |（真实 keydown，无需先 Enter）', () => {
     }
   })
 
-  it('无高亮按 |：保留原输入关闭候选；已有 | 复用跳转（显示文字保留）', () => {
+  it('无高亮按 |：保留原输入关闭候选；已有 | 复用跳转（显示文字保留）', async () => {
     const { controller, sent, view } = setup('[[Aa|B]]')
     try {
       locate(controller, 4) // | 左边界
-      typeAt(view, 4, 'x')
+      await typeAt(view, 4, 'x')
       deleteAt(view, 4, 5)
       respond(controller, sent, [])
       press(view, '|')
@@ -462,11 +479,11 @@ describe('转阶段：# / ^ / |（真实 keydown，无需先 Enter）', () => {
     }
   })
 
-  it('块占位阶段按 |：保留锚点、| 落在锚点末并关闭', () => {
+  it('块占位阶段按 |：保留锚点、| 落在锚点末并关闭', async () => {
     const { controller, view } = setup('[[方案.md#^id]]')
     try {
       locate(controller, 11) // 锚点末（d 后）——中部行为另有中部用例覆盖
-      typeAt(view, 11, 'x')
+      await typeAt(view, 11, 'x')
       deleteAt(view, 11, 12)
       press(view, '|')
       expect(view.state.doc.toString()).toBe('[[方案.md#^id|]]')
@@ -477,11 +494,11 @@ describe('转阶段：# / ^ / |（真实 keydown，无需先 Enter）', () => {
     }
   })
 
-  it('光标在字段中部按 |：原位插入、不消费高亮、关闭候选（2026-10-26 位置语义）', () => {
+  it('光标在字段中部按 |：原位插入、不消费高亮、关闭候选（2026-10-26 位置语义）', async () => {
     const { controller, sent, view } = setup('[[Aa]]')
     try {
       locate(controller, 4)
-      typeAt(view, 4, 'x') // [[Aax]]：字段末输入开会话
+      await typeAt(view, 4, 'x') // [[Aax]]：字段末输入开会话
       respond(controller, sent, [FANGAN]) // 高亮在场
       press(view, 'ArrowLeft') // 纯移动回中部（a 与 x 之间），会话与高亮保留
       press(view, '|')
@@ -493,11 +510,11 @@ describe('转阶段：# / ^ / |（真实 keydown，无需先 Enter）', () => {
     }
   })
 
-  it('光标在字段中部按 #：原位插入并转标题阶段（右侧文字保留）', () => {
+  it('光标在字段中部按 #：原位插入并转标题阶段（右侧文字保留）', async () => {
     const { controller, sent, view } = setup('[[Aa]]')
     try {
       locate(controller, 3) // A 与 a 之间
-      typeAt(view, 3, 'x')
+      await typeAt(view, 3, 'x')
       respond(controller, sent, [])
       deleteAt(view, 3, 4) // 退回 [[Aa]] col=3：会话在场、空查询
       press(view, '#')
@@ -522,7 +539,7 @@ describe('invalidate 失效窗 × 位置语义（PR648-002）', () => {
   it.each([
     { target: png, items: [image], reason: 'target-not-md', status: 'headingNotMd' },
     { target: '不存在目标.md', items: [], reason: 'target-not-found', status: 'headingNotFound' },
-  ] as const)('#379 T04：读回新鲜枚举后失效，手写 $target 只按一次 # 仍查原目标', ({
+  ] as const)('#379 T04：读回新鲜枚举后失效，手写 $target 只按一次 # 仍查原目标', async ({
     target, items, reason, status,
   }) => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
@@ -530,7 +547,7 @@ describe('invalidate 失效窗 × 位置语义（PR648-002）', () => {
     const ctx = setup(`${prefix}]]`)
     const { controller, sent, view } = ctx
     try {
-      typeAt(view, prefix.length, target)
+      await typeAt(view, prefix.length, target)
       respond(controller, sent, [...items])
       expect(suggestPaint(ctx)).toMatchObject({ fileResultFresh: true, activeIndex: items.length ? 0 : null })
       controller.handleHostMessage({ kind: 'wikilink.invalidate' })
@@ -556,11 +573,11 @@ describe('invalidate 失效窗 × 位置语义（PR648-002）', () => {
     }
   })
 
-  it.each(['#', '^', '|'])('F7：文件名相同但插入路径不同，失效窗内 %s 不提交旧路径并重查', (key) => {
+  it.each(['#', '^', '|'])('F7：文件名相同但插入路径不同，失效窗内 %s 不提交旧路径并重查', async (key) => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     const { controller, sent, view } = setup('[[]]')
     try {
-      typeAt(view, 2, FANGAN.name)
+      await typeAt(view, 2, FANGAN.name)
       respond(controller, sent, [FANGAN])
       controller.handleHostMessage({ kind: 'wikilink.invalidate' })
       controller.handleHostMessage({ kind: 'table.test.key', key })
@@ -575,21 +592,21 @@ describe('invalidate 失效窗 × 位置语义（PR648-002）', () => {
   })
 
   /** 失效窗内中部按键的手动编辑放行夹具：开高亮会话→失效→移中部 */
-  const setupStaleMid = (
+  const setupStaleMid = async (
     doc: string,
-  ): ReturnType<typeof setup> & { pressMid: (key: string) => void } => {
+  ) => {
     const ctx = setup(doc)
     const { controller, sent, view } = ctx
     locate(controller, 4)
-    typeAt(view, 4, 'x') // [[Aax]]：查询 'Aax'，高亮回灌
+    await typeAt(view, 4, 'x') // [[Aax]]：查询 'Aax'，高亮回灌
     respond(controller, sent, [FANGAN])
     controller.handleHostMessage({ kind: 'wikilink.invalidate' }) // 失效窗开（去抖重查未回包）
     press(view, 'ArrowLeft') // 中部（a 与 x 之间）
     return { ...ctx, pressMid: (key: string) => press(view, key) }
   }
 
-  it('失效窗内中部按 |：手动编辑放行原位插入，不再吞键', () => {
-    const { controller, view, pressMid } = setupStaleMid('[[Aa]]')
+  it('失效窗内中部按 |：手动编辑放行原位插入，不再吞键', async () => {
+    const { controller, view, pressMid } = await setupStaleMid('[[Aa]]')
     try {
       pressMid('|')
       expect(view.state.doc.toString()).toBe('[[Aa|x]]')
@@ -599,8 +616,8 @@ describe('invalidate 失效窗 × 位置语义（PR648-002）', () => {
     }
   })
 
-  it('失效窗内中部按 #：放行原位插入并转标题阶段', () => {
-    const { controller, view, sent, pressMid } = setupStaleMid('[[Aa]]')
+  it('失效窗内中部按 #：放行原位插入并转标题阶段', async () => {
+    const { controller, view, sent, pressMid } = await setupStaleMid('[[Aa]]')
     try {
       pressMid('#')
       expect(view.state.doc.toString()).toBe('[[Aa#x]]')
@@ -610,8 +627,8 @@ describe('invalidate 失效窗 × 位置语义（PR648-002）', () => {
     }
   })
 
-  it('失效窗内中部按 ^：放行原位插入并转块阶段', () => {
-    const { controller, view, sent, pressMid } = setupStaleMid('[[Aa]]')
+  it('失效窗内中部按 ^：放行原位插入并转块阶段', async () => {
+    const { controller, view, sent, pressMid } = await setupStaleMid('[[Aa]]')
     try {
       pressMid('^')
       expect(view.state.doc.toString()).toBe('[[Aa#^x]]')
@@ -623,11 +640,11 @@ describe('invalidate 失效窗 × 位置语义（PR648-002）', () => {
 })
 
 describe('占位状态守卫：占位不可确认、光标移动与 Esc', () => {
-  it('标题占位下 Tab 落穿围栏越界零写回；Enter 落穿默认换行破坏围栏后关闭', () => {
+  it('标题占位下 Tab 落穿围栏越界零写回；Enter 落穿默认换行破坏围栏后关闭', async () => {
     const { controller, view } = setup('[[方案.md#]]')
     try {
       locate(controller, 8)
-      typeAt(view, 8, 'x')
+      await typeAt(view, 8, 'x')
       deleteAt(view, 8, 9)
       // Tab 落穿围栏越界（#125）：纯选区移动零写回（光标移出锚点字段后关闭）
       press(view, 'Tab')
@@ -643,11 +660,11 @@ describe('占位状态守卫：占位不可确认、光标移动与 Esc', () => 
     }
   })
 
-  it('占位阶段 Esc 关闭；字段内移动保持、移出关闭', () => {
+  it('占位阶段 Esc 关闭；字段内移动保持、移出关闭', async () => {
     const { controller, view } = setup('[[方案.md#预]]')
     try {
       locate(controller, 9)
-      typeAt(view, 9, 'x')
+      await typeAt(view, 9, 'x')
       deleteAt(view, 9, 10)
       expect(popupState().open).toBe(true)
       // 字段内移动（预 中部）保持
@@ -657,7 +674,7 @@ describe('占位状态守卫：占位不可确认、光标移动与 Esc', () => 
       locate(controller, '[[方案.md#预]]'.length)
       expect(popupState().open).toBe(false)
       // Esc 链路：重开后 Esc 关闭一次
-      typeAt(view, 9, 'y')
+      await typeAt(view, 9, 'y')
       expect(popupState().open).toBe(true)
       press(view, 'Escape')
       expect(popupState().open).toBe(false)
@@ -666,11 +683,11 @@ describe('占位状态守卫：占位不可确认、光标移动与 Esc', () => 
     }
   })
 
-  it('块占位阶段方向键落穿移动光标（无候选可高亮）', () => {
+  it('块占位阶段方向键落穿移动光标（无候选可高亮）', async () => {
     const { controller, view } = setup('[[方案.md#^]]')
     try {
       locate(controller, 9)
-      typeAt(view, 9, 'x')
+      await typeAt(view, 9, 'x')
       deleteAt(view, 9, 10)
       const head = view.state.selection.main.head
       press(view, 'ArrowLeft')
@@ -682,11 +699,11 @@ describe('占位状态守卫：占位不可确认、光标移动与 Esc', () => 
 })
 
 describe('确认与光标位置（文件字段整体替换）', () => {
-  it('[[Aa|B]] Enter：替换完整 Aa、保留 B、光标在 | 前', () => {
+  it('[[Aa|B]] Enter：替换完整 Aa、保留 B、光标在 | 前', async () => {
     const { controller, sent, view } = setup('[[Aa|B]]')
     try {
       locate(controller, 4)
-      typeAt(view, 4, 'x')
+      await typeAt(view, 4, 'x')
       deleteAt(view, 4, 5)
       respond(controller, sent, [FANGAN])
       press(view, 'Enter')
@@ -698,11 +715,11 @@ describe('确认与光标位置（文件字段整体替换）', () => {
     }
   })
 
-  it('[[A#H]] 目标侧 Enter：锚点保留、补默认别名、光标在锚点末', () => {
+  it('[[A#H]] 目标侧 Enter：锚点保留、补默认别名、光标在锚点末', async () => {
     const { controller, sent, view } = setup('[[A#H]]')
     try {
       locate(controller, 3)
-      typeAt(view, 3, 'x')
+      await typeAt(view, 3, 'x')
       deleteAt(view, 3, 4)
       respond(controller, sent, [FANGAN])
       press(view, 'Enter')
@@ -713,14 +730,14 @@ describe('确认与光标位置（文件字段整体替换）', () => {
     }
   })
 
-  it('评审 F7：失效到达后的 300ms 重查窗内 Enter 不提交旧候选（吞键并立即重查）', () => {
+  it('评审 F7：失效到达后的 300ms 重查窗内 Enter 不提交旧候选（吞键并立即重查）', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     const ctx = setup('[[Aa]]')
     const { controller, sent, view } = ctx
     const resultFresh = () => suggestPaint(ctx)?.fileResultFresh
     try {
       locate(controller, 4)
-      typeAt(view, 4, 'x')
+      await typeAt(view, 4, 'x')
       deleteAt(view, 4, 5)
       respond(controller, sent, [FANGAN])
       expect(resultFresh()).toBe(true)
@@ -792,12 +809,12 @@ describe('双链文件受控服务（#874）', () => {
 })
 
 describe('异步列表更新按候选身份保留手动高亮', () => {
-  it('失效广播先于旧回包：去抖窗内拒收原请求，不复活过期路径', () => {
+  it('失效广播先于旧回包：去抖窗内拒收原请求，不复活过期路径', async () => {
     const ctx = setup('[[]]')
     const { controller, sent, view } = ctx
     try {
       locate(controller, 2)
-      typeAt(view, 2, '方')
+      await typeAt(view, 2, '方')
       respond(controller, sent, [FANGAN])
       const first = lastQuery(sent)!
       controller.handleHostMessage({ kind: 'wikilink.invalidate' })
@@ -817,12 +834,12 @@ describe('异步列表更新按候选身份保留手动高亮', () => {
   it.each([
     { key: undefined, label: '默认 Enter', expected: '[[../资料/方案.md|方案]]' },
     { key: '#' as const, label: '转标题的 #', expected: '[[../资料/方案.md#]]' },
-  ])('真宿主确认夹具只在精确目标的新鲜候选就绪时按一次 $label', ({ key, expected }) => {
+  ])('真宿主确认夹具只在精确目标的新鲜候选就绪时按一次 $label', async ({ key, expected }) => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     const { controller, sent, view } = setup('[[Aa]]')
     try {
       locate(controller, 4)
-      typeAt(view, 4, 'x')
+      await typeAt(view, 4, 'x')
       deleteAt(view, 4, 5)
       respond(controller, sent, [FANGAN])
       controller.handleHostMessage({ kind: 'wikilink.invalidate' })
@@ -854,7 +871,7 @@ describe('异步列表更新按候选身份保留手动高亮', () => {
     }
   })
 
-  it('空查询 watcher 失效重排：保留已高亮身份，下一次 ↓ 选当前列表下一身份且不移动正文光标', () => {
+  it('空查询 watcher 失效重排：保留已高亮身份，下一次 ↓ 选当前列表下一身份且不移动正文光标', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     let fixture: ReturnType<typeof setup> | undefined
     try {
@@ -863,7 +880,7 @@ describe('异步列表更新按候选身份保留手动高亮', () => {
       const activeName = () => document.querySelector(ACTIVE)
         ?.querySelector('.vsidian-wikilink-suggest-name')?.textContent
       locate(controller, 2)
-      typeAt(view, 2, 'x')
+      await typeAt(view, 2, 'x')
       deleteAt(view, 2, 3)
       expect(lastQuery(sent)?.query).toBe('')
       respond(controller, sent, [FANGAN, TONGZHI])
@@ -902,7 +919,7 @@ describe('异步列表更新按候选身份保留手动高亮', () => {
     }
   })
 
-  it.each([0, 80])('同查询更新帧：手动高亮按 id 保留；身份消失时空查询回无高亮、非空取首项（回包 %ims）', (responseTime) => {
+  it.each([0, 80])('同查询更新帧：手动高亮按 id 保留；身份消失时空查询回无高亮、非空取首项（回包 %ims）', async (responseTime) => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     vi.setSystemTime(0)
     let fixture: ReturnType<typeof setup> | undefined
@@ -911,7 +928,7 @@ describe('异步列表更新按候选身份保留手动高亮', () => {
       const { controller, sent, view } = fixture
       // 非空查询：高亮第 2 项（通知），更新帧保留其身份
       locate(controller, 2)
-      typeAt(view, 2, '方')
+      await typeAt(view, 2, '方')
       vi.setSystemTime(responseTime)
       respond(controller, sent, [FANGAN, TONGZHI])
       press(view, 'ArrowDown')
@@ -943,15 +960,15 @@ describe('异步列表更新按候选身份保留手动高亮', () => {
     }
   })
 
-  it('用户改查询执行初始高亮规则（非空首项）', () => {
+  it('用户改查询执行初始高亮规则（非空首项）', async () => {
     const { controller, sent, view } = setup('[[]]')
     try {
       locate(controller, 2)
-      typeAt(view, 2, '方')
+      await typeAt(view, 2, '方')
       respond(controller, sent, [FANGAN, TONGZHI])
       press(view, 'ArrowDown')
       expect(popupState().activeIndex).toBe(1)
-      typeAt(view, 3, '案')
+      await typeAt(view, 3, '案')
       respond(controller, sent, [FANGAN])
       expect(popupState().activeIndex).toBe(0) // 新查询首帧回初始规则
     } finally {
@@ -965,7 +982,7 @@ describe('输入仲裁：IME、多 range、非空选区、无会话不接管', (
     const { controller, sent, view } = setup('[[]]')
     try {
       locate(controller, 2)
-      typeAt(view, 2, '方')
+      await typeAt(view, 2, '方')
       respond(controller, sent, [FANGAN])
       view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart'))
       try {
@@ -990,11 +1007,11 @@ describe('输入仲裁：IME、多 range、非空选区、无会话不接管', (
     }
   })
 
-  it('多 range 时 # 不接管（落穿普通输入语义）', () => {
+  it('多 range 时 # 不接管（落穿普通输入语义）', async () => {
     const { controller, sent, view } = setup('[[方]] [[方]]')
     try {
       locate(controller, 3)
-      typeAt(view, 3, 'x')
+      await typeAt(view, 3, 'x')
       deleteAt(view, 3, 4)
       respond(controller, sent, [FANGAN])
       // 多 range（两个折叠光标）
@@ -1049,11 +1066,11 @@ const headingNames = () =>
     .map((row) => row.querySelector('.vsidian-wikilink-suggest-name')?.textContent ?? '')
 
 describe('标题阶段会话：候选、键盘与确认（#379 T04）', () => {
-  it('# 转阶段后真实候选：空查询列出全部不高亮，方向键可选，Enter 确认默认别名', () => {
+  it('# 转阶段后真实候选：空查询列出全部不高亮，方向键可选，Enter 确认默认别名', async () => {
     const { controller, sent, view } = setup('[[方]]')
     try {
       locate(controller, 3)
-      typeAt(view, 3, '案')
+      await typeAt(view, 3, '案')
       respond(controller, sent, [FANGAN])
       press(view, '#')
       respondHeading(controller, sent, [GAISHU, YUSUAN, YUSUAN_DUP])
@@ -1079,11 +1096,11 @@ describe('标题阶段会话：候选、键盘与确认（#379 T04）', () => {
     }
   })
 
-  it('输入前缀自动查询并高亮首项；锚点中部确认替换整个字段不留残留', () => {
+  it('输入前缀自动查询并高亮首项；锚点中部确认替换整个字段不留残留', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#]]')
     try {
       locate(controller, 14) // # 后
-      typeAt(view, 14, '预x')
+      await typeAt(view, 14, '预x')
       const q1 = lastHeadingQuery(sent)
       expect(q1!.query).toBe('预x')
       respondHeading(controller, sent, [YUSUAN])
@@ -1096,11 +1113,11 @@ describe('标题阶段会话：候选、键盘与确认（#379 T04）', () => {
     }
   })
 
-  it('已有别名保留不覆盖（无 | 才补默认别名）', () => {
+  it('已有别名保留不覆盖（无 | 才补默认别名）', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#|手写]]')
     try {
       locate(controller, 14) // # 后、| 前
-      typeAt(view, 14, '预')
+      await typeAt(view, 14, '预')
       respondHeading(controller, sent, [YUSUAN])
       press(view, 'Enter')
       expect(view.state.doc.toString()).toBe('[[../资料/方案.md#预算|手写]]')
@@ -1109,11 +1126,11 @@ describe('标题阶段会话：候选、键盘与确认（#379 T04）', () => {
     }
   })
 
-  it('标题阶段 | 接受高亮：替换锚点字段、显示文字留空、关闭候选', () => {
+  it('标题阶段 | 接受高亮：替换锚点字段、显示文字留空、关闭候选', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#x]]')
     try {
       locate(controller, 14) // 锚点起点（x 前）
-      typeAt(view, 14, '预')
+      await typeAt(view, 14, '预')
       respondHeading(controller, sent, [YUSUAN])
       press(view, 'ArrowRight') // 光标移到锚点末（x 后）——末尾=确认语义
       press(view, '|')
@@ -1125,11 +1142,11 @@ describe('标题阶段会话：候选、键盘与确认（#379 T04）', () => {
     }
   })
 
-  it('迟到/错位响应拒收：旧 reqId 与旧 generation 的回包不改状态', () => {
+  it('迟到/错位响应拒收：旧 reqId 与旧 generation 的回包不改状态', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#]]')
     try {
       locate(controller, 14)
-      typeAt(view, 14, '预')
+      await typeAt(view, 14, '预')
       const q = lastHeadingQuery(sent)!
       // 伪造迟到帧（reqId 不匹配）：状态保持加载
       controller.handleHostMessage({
@@ -1149,7 +1166,7 @@ describe('标题阶段会话：候选、键盘与确认（#379 T04）', () => {
       respondHeading(controller, sent, [YUSUAN])
       expect(popupState().itemCount).toBe(1)
       // 查询更新（新 generation）后旧回包再拒收
-      typeAt(view, 15, '算')
+      await typeAt(view, 15, '算')
       const stale = lastHeadingQuery(sent)!
       controller.handleHostMessage({
         kind: 'wikilink.heading.query.result', sessionId: stale.sessionId, docUri: stale.docUri,
@@ -1162,19 +1179,19 @@ describe('标题阶段会话：候选、键盘与确认（#379 T04）', () => {
     }
   })
 
-  it('失败真实状态分态呈现：目标不可定位 / 非 Markdown / 读取失败 / 空结果', () => {
+  it('失败真实状态分态呈现：目标不可定位 / 非 Markdown / 读取失败 / 空结果', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#]]')
     try {
       locate(controller, 14)
-      typeAt(view, 14, 'x')
+      await typeAt(view, 14, 'x')
       respondHeadingUnavailable(controller, sent, 'target-not-found')
       expect(popupState().statusText).toBe(zhCn['wikilinkSuggest.status.headingNotFound'])
       deleteAt(view, 14, 15) // 清回空锚点（重开新查询）
-      typeAt(view, 14, 'y')
+      await typeAt(view, 14, 'y')
       respondHeadingUnavailable(controller, sent, 'target-not-md')
       expect(popupState().statusText).toBe(zhCn['wikilinkSuggest.status.headingNotMd'])
       deleteAt(view, 14, 15)
-      typeAt(view, 14, 'z')
+      await typeAt(view, 14, 'z')
       respondHeadingUnavailable(controller, sent, 'read-error')
       expect(popupState().statusText).toBe(zhCn['wikilinkSuggest.status.headingReadError'])
       // ready + 空列表是空态（与失败分态不同，不冒充）
@@ -1186,15 +1203,15 @@ describe('标题阶段会话：候选、键盘与确认（#379 T04）', () => {
     }
   })
 
-  it('#556 T3：短名补查分态呈现（同名不唯一提示补路径 / 清单更新中）', () => {
+  it('#556 T3：短名补查分态呈现（同名不唯一提示补路径 / 清单更新中）', async () => {
     const { controller, sent, view } = setup('[[方案#]]')
     try {
       locate(controller, 5)
-      typeAt(view, 5, 'x')
+      await typeAt(view, 5, 'x')
       respondHeadingUnavailable(controller, sent, 'target-ambiguous')
       expect(popupState().statusText).toBe(zhCn['wikilinkSuggest.status.targetAmbiguous'])
       deleteAt(view, 5, 6)
-      typeAt(view, 5, 'y')
+      await typeAt(view, 5, 'y')
       respondHeadingUnavailable(controller, sent, 'target-pending')
       expect(popupState().statusText).toBe(zhCn['wikilinkSuggest.status.targetPending'])
     } finally {
@@ -1202,11 +1219,11 @@ describe('标题阶段会话：候选、键盘与确认（#379 T04）', () => {
     }
   })
 
-  it('目标失效后旧标题帧不可写回，重查后只接受新标题', () => {
+  it('目标失效后旧标题帧不可写回，重查后只接受新标题', async () => {
     const { controller, sent, view } = setup('[[#]]')
     try {
       locate(controller, 3)
-      typeAt(view, 3, '预')
+      await typeAt(view, 3, '预')
       respondHeading(controller, sent, [YUSUAN])
       const old = lastHeadingQuery(sent)!
       controller.handleHostMessage({ kind: 'wikilink.invalidate' })
@@ -1226,7 +1243,7 @@ describe('标题阶段会话：候选、键盘与确认（#379 T04）', () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#]]')
     try {
       locate(controller, 14)
-      typeAt(view, 14, '预')
+      await typeAt(view, 14, '预')
       respondHeading(controller, sent, [YUSUAN])
       expect(popupState().itemCount).toBe(1)
       controller.handleHostMessage({ kind: 'wikilink.invalidate' })
@@ -1257,17 +1274,18 @@ describe('标题阶段重名提示与 toast（#379 T04）', () => {
     document.body.appendChild(parent)
     controller.mount(parent, [keymap.of(defaultKeymap)])
     controller.handleHostMessage({ kind: 'init', sessionId: 't04-session', docUri: 'file:///t04.md', version: 1, text })
+    controller.getView()!.focus()
     return {
       controller, sent, view: controller.getView()!,
       cleanup: () => { controller.dispose(); parent.remove() },
     }
   }
 
-  it('选中重复标题：toast 提示定位风险并继续接受（不合并、不改跳转语义）', () => {
+  it('选中重复标题：toast 提示定位风险并继续接受（不合并、不改跳转语义）', async () => {
     const { controller, sent, view, cleanup } = setupWithToast('[[../资料/方案.md#]]')
     try {
       locate(controller, 14)
-      typeAt(view, 14, '预')
+      await typeAt(view, 14, '预')
       // 宿主已按前缀过滤回灌（'概述' 不匹配 '预'）：同名两项独立候选
       respondHeading(controller, sent, [YUSUAN, YUSUAN_DUP])
       // 非空查询高亮首项；下移选中第二个「预算」（重复项）
@@ -1286,11 +1304,11 @@ describe('标题阶段重名提示与 toast（#379 T04）', () => {
     }
   })
 
-  it('选中非重复标题不弹 toast', () => {
+  it('选中非重复标题不弹 toast', async () => {
     const { controller, sent, view, cleanup } = setupWithToast('[[../资料/方案.md#]]')
     try {
       locate(controller, 14)
-      typeAt(view, 14, '概')
+      await typeAt(view, 14, '概')
       respondHeading(controller, sent, [GAISHU])
       press(view, 'Enter')
       expect(view.state.doc.toString()).toBe('[[../资料/方案.md#概述|方案]]')
@@ -1357,7 +1375,7 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
   }
 
   /** 块阶段会话开启（输入触发重开）并回灌候选 */
-  function openBlockSession(
+  async function openBlockSession(
     controller: ReturnType<typeof setup>['controller'],
     sent: WebviewToHost[],
     view: ReturnType<typeof setup>['view'],
@@ -1366,14 +1384,14 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     targetVersion = 3,
   ) {
     locate(controller, caret)
-    typeAt(view, caret, 'x')
+    await typeAt(view, caret, 'x')
     respondBlock(controller, sent, items, targetVersion)
   }
 
-  it('块候选渲染：snippet 主文字、行号/行数元信息、已有 id 随行展示', () => {
+  it('块候选渲染：snippet 主文字、行号/行数元信息、已有 id 随行展示', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     try {
-      openBlockSession(controller, sent, view, 15, [BLOCK_HAS_ID, BLOCK_NO_ID])
+      await openBlockSession(controller, sent, view, 15, [BLOCK_HAS_ID, BLOCK_NO_ID])
       const p = popupState()
       expect(p.open).toBe(true)
       expect(p.itemCount).toBe(2)
@@ -1392,10 +1410,10 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
   })
 
   it.each(['same', 'version', 'target', 'selection', 'cancel'])(
-    'W03：全库广播后重新核验块；仅同目标同版本且意图仍在时发出确认（%s）', mode => {
+    'W03：全库广播后重新核验块；仅同目标同版本且意图仍在时发出确认（%s）', async mode => {
       const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
       try {
-        openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID, BLOCK_HAS_ID], 8)
+        await openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID, BLOCK_HAS_ID], 8)
         controller.handleHostMessage({ kind: 'wikilink.invalidate' })
         press(view, 'Enter')
         expect(accepts(sent)).toHaveLength(0)
@@ -1410,10 +1428,10 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     },
   )
 
-  it('W03：同请求号但错误代次的补写结果必须拒收，不能发 linked', () => {
+  it('W03：同请求号但错误代次的补写结果必须拒收，不能发 linked', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     try {
-      openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID], 8)
+      await openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID], 8)
       press(view, 'Enter')
       const pending = lastAccept(sent)!
       controller.handleHostMessage({ kind: 'wikilink.block.accept.result', reqId: pending.reqId,
@@ -1427,10 +1445,10 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     } finally { controller.dispose() }
   })
 
-  it('已有 ID 块 Enter：本地直接确认（零宿主往返），产物 #^id + 默认别名', () => {
+  it('已有 ID 块 Enter：本地直接确认（零宿主往返），产物 #^id + 默认别名', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     try {
-      openBlockSession(controller, sent, view, 15, [BLOCK_HAS_ID])
+      await openBlockSession(controller, sent, view, 15, [BLOCK_HAS_ID])
       press(view, 'Enter')
       expect(view.state.doc.toString()).toBe('[[../资料/方案.md#^keep01|方案]]')
       expect(view.state.selection.main.head).toBe('[[../资料/方案.md#^keep01'.length)
@@ -1441,10 +1459,10 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
-  it('无 ID 块 Enter：先出站 accept（带行号与版本基准），回包后写入并回 linked', () => {
+  it('无 ID 块 Enter：先出站 accept（带行号与版本基准），回包后写入并回 linked', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     try {
-      openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID], 7)
+      await openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID], 7)
       press(view, 'Enter')
       // 在途：浮层显示补写状态、无候选确认
       expect(popupState().statusText).toBe(zhCn['wikilinkSuggest.status.blockAccepting'])
@@ -1465,7 +1483,7 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
-  it('无 ID 块接受失败（apply-failed）：toast 提示并保留输入（候选原样、可重试）', () => {
+  it('无 ID 块接受失败（apply-failed）：toast 提示并保留输入（候选原样、可重试）', async () => {
     const sent: WebviewToHost[] = []
     const bridge: VsCodeBridge = {
       postMessage: (message) => sent.push(message as WebviewToHost),
@@ -1476,10 +1494,10 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     const parent = document.createElement('div')
     document.body.appendChild(parent) // toast 容器随 mount parent 创建——需在文档内
     controller.mount(parent, [keymap.of(defaultKeymap)])
-    controller.handleHostMessage({ kind: 'init', sessionId: 't05-session', docUri: 'file:///t05.md', version: 1, text: '[[../资料/方案.md#^]]' })
+      controller.handleHostMessage({ kind: 'init', sessionId: 't05-session', docUri: 'file:///t05.md', version: 1, text: '[[../资料/方案.md#^]]' })
     const view = controller.getView()!
     try {
-      openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID])
+      await openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID])
       press(view, 'Enter')
       respondAccept(controller, sent, { ok: false, reason: 'apply-failed' })
       const toast = document.querySelector<HTMLElement>('.vsidian-toast')
@@ -1496,10 +1514,10 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
-  it('F4：target-changed 失败不 toast——重发当前阶段查询刷新版本基准，重试即成功', () => {
+  it('F4：target-changed 失败不 toast——重发当前阶段查询刷新版本基准，重试即成功', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     try {
-      openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID], 7)
+      await openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID], 7)
       press(view, 'Enter')
       const firstAccept = lastAccept(sent)
       expect(firstAccept!.targetVersion).toBe(7)
@@ -1526,10 +1544,10 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
-  it('同文档无 ID 块：宿主未写入，标记插入并入同一笔确认事务（一笔受控操作）', () => {
+  it('同文档无 ID 块：宿主未写入，标记插入并入同一笔确认事务（一笔受控操作）', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     try {
-      openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID])
+      await openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID])
       press(view, 'Enter')
       respondAccept(controller, sent, {
         ok: true, blockId: 'same001', sameDoc: true, alias: '方案',
@@ -1546,11 +1564,11 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
-  it('同文档无 ID 块（空目标）：确认产物为本文件锚点，不补默认别名', () => {
+  it('同文档无 ID 块（空目标）：确认产物为本文件锚点，不补默认别名', async () => {
     const { controller, sent, view } = setup('[[#^]]')
     try {
       locate(controller, 4) // ^ 后
-      typeAt(view, 4, 'x')
+      await typeAt(view, 4, 'x')
       respondBlock(controller, sent, [
         { id: 'C:/vault/t03.md#^3', blockId: '', snippet: '会议记录', line: 3, lineCount: 2, alias: '' },
       ], 2)
@@ -1571,10 +1589,10 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
-  it('F8：sameDoc 合笔标记在字段上方——光标平移到锚点末（不落链接内部）', () => {
+  it('F8：sameDoc 合笔标记在字段上方——光标平移到锚点末（不落链接内部）', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     try {
-      openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID])
+      await openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID])
       press(view, 'Enter')
       // 标记插在文档头（字段上方）：selection 坐标须按新文档语义平移
       respondAccept(controller, sent, {
@@ -1591,14 +1609,14 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
-  it('接受在途时继续输入：会话重建即出站 cancel（宿主守卫撤回）', () => {
+  it('接受在途时继续输入：会话重建即出站 cancel（宿主守卫撤回）', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     try {
-      openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID])
+      await openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID])
       press(view, 'Enter')
       expect(lastAccept(sent)).toBeDefined()
       // 用户继续输入：会话重建 → 在途接受作废
-      typeAt(view, 18, 'y')
+      await typeAt(view, 18, 'y')
       expect(cancels(sent)).toHaveLength(1)
       // 旧回包拒收（reqId 已过）：不写正文
       respondAccept(controller, sent, { ok: true, blockId: 'abc123', alias: '方案' })
@@ -1608,9 +1626,9 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
-  it('接受在途时销毁：只取消原请求一次，移除浮层并拒收迟到结果', () => {
+  it('接受在途时销毁：只取消原请求一次，移除浮层并拒收迟到结果', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
-    openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID])
+    await openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID])
     press(view, 'Enter')
     press(view, 'Enter')
     controller.dispose()
@@ -1621,10 +1639,10 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     expect(popupState().open).toBe(false)
   })
 
-  it('接受在途时 Esc：关闭候选并出站 cancel', () => {
+  it('接受在途时 Esc：关闭候选并出站 cancel', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     try {
-      openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID])
+      await openBlockSession(controller, sent, view, 15, [BLOCK_NO_ID])
       press(view, 'Enter')
       press(view, 'Escape')
       expect(popupState().open).toBe(false)
@@ -1634,10 +1652,10 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
-  it('块阶段 | 有高亮：接受块候选进显示文字（已有 ID 本地路径）', () => {
+  it('块阶段 | 有高亮：接受块候选进显示文字（已有 ID 本地路径）', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     try {
-      openBlockSession(controller, sent, view, 15, [BLOCK_HAS_ID])
+      await openBlockSession(controller, sent, view, 15, [BLOCK_HAS_ID])
       press(view, '|')
       expect(view.state.doc.toString()).toBe('[[../资料/方案.md#^keep01|]]')
       expect(view.state.selection.main.head).toBe('[[../资料/方案.md#^keep01|'.length)
@@ -1647,11 +1665,11 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
-  it('块阶段锚点中部按 |：不消费高亮、不出站补写、原位插入（2026-10-26 位置语义）', () => {
+  it('块阶段锚点中部按 |：不消费高亮、不出站补写、原位插入（2026-10-26 位置语义）', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^ab]]')
     try {
       locate(controller, 17) // 锚点末（ab 后）
-      typeAt(view, 17, 'x') // 查询 'abx'
+      await typeAt(view, 17, 'x') // 查询 'abx'
       respondBlock(controller, sent, [BLOCK_NO_ID]) // 无 ID 块高亮在场
       press(view, 'ArrowLeft') // 纯移动回锚点中部（b 与 x 之间）
       press(view, '|')
@@ -1666,11 +1684,11 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
-  it('| 接受在途回包前光标移到锚点中部：放弃引用新 ID、cancel 撤回、不发 linked（PR648-001）', () => {
+  it('| 接受在途回包前光标移到锚点中部：放弃引用新 ID、cancel 撤回、不发 linked（PR648-001）', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^ab]]')
     try {
       locate(controller, 17) // 锚点末
-      typeAt(view, 17, 'x') // 查询 'abx'
+      await typeAt(view, 17, 'x') // 查询 'abx'
       respondBlock(controller, sent, [BLOCK_NO_ID]) // 无 ID 块高亮在场
       press(view, '|') // 锚点末发起接受：出站宿主补写
       expect(accepts(sent)).toHaveLength(1)
@@ -1686,11 +1704,11 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
-  it('Enter 接受在途回包前光标移到锚点中部：确认语义不受位置限制，仍引用新 ID（PR648-001 边界）', () => {
+  it('Enter 接受在途回包前光标移到锚点中部：确认语义不受位置限制，仍引用新 ID（PR648-001 边界）', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^ab]]')
     try {
       locate(controller, 17)
-      typeAt(view, 17, 'x')
+      await typeAt(view, 17, 'x')
       respondBlock(controller, sent, [BLOCK_NO_ID])
       press(view, 'Enter') // Enter 确认发起：出站宿主补写
       press(view, 'ArrowLeft') // 回包前移到锚点中部
@@ -1704,11 +1722,11 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
-  it('| 接受在途回包时光标仍在锚点末：正常引用新 ID（PR648-001 主路径钉住）', () => {
+  it('| 接受在途回包时光标仍在锚点末：正常引用新 ID（PR648-001 主路径钉住）', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^ab]]')
     try {
       locate(controller, 17)
-      typeAt(view, 17, 'x')
+      await typeAt(view, 17, 'x')
       respondBlock(controller, sent, [BLOCK_NO_ID])
       press(view, '|')
       respondAccept(controller, sent, { ok: true, blockId: 'abc123', alias: '方案' })
@@ -1720,11 +1738,11 @@ describe('块阶段会话：候选、确认与无 ID 补写（#380 T05）', () =
     }
   })
 
-  it('块查询失败真实状态：目标不可定位显示状态行（不伪装空结果）', () => {
+  it('块查询失败真实状态：目标不可定位显示状态行（不伪装空结果）', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     try {
       locate(controller, 15)
-      typeAt(view, 15, 'x')
+      await typeAt(view, 15, 'x')
       const q = lastBlockQuery(sent)
       expect(q).toBeDefined()
       controller.handleHostMessage({
@@ -1744,11 +1762,11 @@ describe('表格格内联想：转义竖线识别、确认与键位优先级（#
   // 行 1：| [[A\|B]] | c | —— 光标 5 = A 后（转义管前）；2 格 × 2 列合法表格
   const TABLE_DOC = '| [[A\\|B]] | c |\n| --- | --- |\n| x | y |'
 
-  it('格内目标区输入触发查询；Tab 确认替换文件字段、已有转义别名原样保留（网格完整）', () => {
+  it('格内目标区输入触发查询；Tab 确认替换文件字段、已有转义别名原样保留（网格完整）', async () => {
     const { controller, sent, view } = setup(TABLE_DOC)
     try {
       locate(controller, 5)
-      typeAt(view, 5, 'x')
+      await typeAt(view, 5, 'x')
       expect(lastQuery(sent)?.query).toBe('Ax')
       respond(controller, sent, [FANGAN])
       expect(popupState().open).toBe(true)
@@ -1776,11 +1794,11 @@ describe('表格格内联想：转义竖线识别、确认与键位优先级（#
     }
   })
 
-  it('格内会话中按 | 插转义竖线（无高亮保留原输入、关闭候选）', () => {
+  it('格内会话中按 | 插转义竖线（无高亮保留原输入、关闭候选）', async () => {
     const { controller, sent, view } = setup('| [[A]] | c |\n| --- | --- |\n| x | y |')
     try {
       locate(controller, 5)
-      typeAt(view, 5, 'x')
+      await typeAt(view, 5, 'x')
       respond(controller, sent, []) // 空结果：无高亮
       press(view, '|')
       expect(view.state.doc.line(1).text).toBe('| [[Ax\\|]] | c |')
@@ -1812,13 +1830,13 @@ describe('表格格内联想：转义竖线识别、确认与键位优先级（#
     }
   })
 
-  it('裸管切开的双链形态不跨格识别（窗口截断：格内无闭合围栏不触发）', () => {
+  it('裸管切开的双链形态不跨格识别（窗口截断：格内无闭合围栏不触发）', async () => {
     // 3 列合法表格：header 三格 = [[A / B]] / c——格 0 窗口 = `[[A `，
     // 右侧裸管截断后无 ]]: 识别不跨格
     const { controller, sent, view } = setup('| [[A | B]] | c |\n| --- | --- | --- |\n| x | y | z |')
     try {
       locate(controller, 5)
-      typeAt(view, 5, 'x')
+      await typeAt(view, 5, 'x')
       expect(queries(sent)).toHaveLength(0)
       expect(popupState().open).toBe(false)
     } finally {
@@ -1826,11 +1844,11 @@ describe('表格格内联想：转义竖线识别、确认与键位优先级（#
     }
   })
 
-  it('候选中的 Esc 先关列表（不进入其他 Esc 链路）；显示文字字段（越过转义管）不触发', () => {
+  it('候选中的 Esc 先关列表（不进入其他 Esc 链路）；显示文字字段（越过转义管）不触发', async () => {
     const { controller, sent, view } = setup(TABLE_DOC)
     try {
       locate(controller, 5)
-      typeAt(view, 5, 'x')
+      await typeAt(view, 5, 'x')
       respond(controller, sent, [FANGAN])
       press(view, 'Escape')
       expect(popupState().open).toBe(false)
@@ -1838,18 +1856,18 @@ describe('表格格内联想：转义竖线识别、确认与键位优先级（#
       const count = queries(sent).length
       // 显示文字字段（B 内）输入不触发
       locate(controller, 8)
-      typeAt(view, 8, 'y')
+      await typeAt(view, 8, 'y')
       expect(queries(sent).length).toBe(count)
     } finally {
       controller.dispose()
     }
   })
 
-  it('焦点离开编辑器关闭候选（多实例并存不残留浮层）', () => {
+  it('焦点离开编辑器关闭候选（多实例并存不残留浮层）', async () => {
     const { controller, sent, view } = setup(TABLE_DOC)
     try {
       locate(controller, 5)
-      typeAt(view, 5, 'x')
+      await typeAt(view, 5, 'x')
       respond(controller, sent, [FANGAN])
       expect(popupState().open).toBe(true)
       view.contentDOM.dispatchEvent(
@@ -1866,20 +1884,20 @@ describe('表格格内联想：转义竖线识别、确认与键位优先级（#
 
 describe('code-review 修复：webview 侧（F6 终态与去重 / F8 合笔光标 / F11 方向键）', () => {
   /** 开文件阶段会话（typeAt 触发出站查询，不回灌） */
-  function openFileSession(
+  async function openFileSession(
     c: ReturnType<typeof setup>['controller'],
     view: ReturnType<typeof setup>['view'],
     sent: WebviewToHost[],
   ) {
     locate(c, 2)
-    typeAt(view, 2, '方')
+    await typeAt(view, 2, '方')
     expect(lastQuery(sent)).toBeDefined()
   }
 
-  it('F6：不满页即穷尽——高亮在末项按 ↓ 不再续页（total 虚高不触发追加）', () => {
+  it('F6：不满页即穷尽——高亮在末项按 ↓ 不再续页（total 虚高不触发追加）', async () => {
     const { controller, sent, view } = setup('[[方]]')
     try {
-      openFileSession(controller, view, sent)
+      await openFileSession(controller, view, sent)
       // 宿主回包 2 项但 total 5（病态占位虚高）：不满页 = 穷尽
       const q = lastQuery(sent)!
       controller.handleHostMessage({
@@ -1899,10 +1917,10 @@ describe('code-review 修复：webview 侧（F6 终态与去重 / F8 合笔光�
     }
   })
 
-  it('F6：满页触底续页，追加页按候选 id 去重（跨页身份复现不产生重复行）', () => {
+  it('F6：满页触底续页，追加页按候选 id 去重（跨页身份复现不产生重复行）', async () => {
     const { controller, sent, view } = setup('[[f]]')
     try {
-      openFileSession(controller, view, sent)
+      await openFileSession(controller, view, sent)
       const makeItems = (from: number, count: number): WikilinkCandidateItem[] =>
         Array.from({ length: count }, (_, i) => ({
           id: `C:\vault\f${from + i}.md`,
@@ -1939,10 +1957,10 @@ describe('code-review 修复：webview 侧（F6 终态与去重 / F8 合笔光�
     }
   })
 
-  it('F11：加载中方向键消费——光标不动、会话不销毁（在途结果不被弃）', () => {
+  it('F11：加载中方向键消费——光标不动、会话不销毁（在途结果不被弃）', async () => {
     const { controller, sent, view } = setup('[[方]]')
     try {
-      openFileSession(controller, view, sent)
+      await openFileSession(controller, view, sent)
       const headBefore = view.state.selection.main.head
       press(view, 'ArrowDown')
       expect(view.state.selection.main.head).toBe(headBefore) // 不落穿移动光标
@@ -1958,10 +1976,10 @@ describe('code-review 修复：webview 侧（F6 终态与去重 / F8 合笔光�
     }
   })
 
-  it('F11：零命中方向键消费不落穿（会话保留，候选重查可达）', () => {
+  it('F11：零命中方向键消费不落穿（会话保留，候选重查可达）', async () => {
     const { controller, sent, view } = setup('[[方]]')
     try {
-      openFileSession(controller, view, sent)
+      await openFileSession(controller, view, sent)
       respond(controller, sent, [])
       const headBefore = view.state.selection.main.head
       press(view, 'ArrowUp')
@@ -1977,7 +1995,9 @@ describe('code-review 修复：webview 侧（F6 终态与去重 / F8 合笔光�
 
 describe('F3：无 ID 块接受前的未出站编辑核对（hasUnsentLocalEdits 桩）', () => {
   it('未出站编辑在场时 Enter 消费不出站 accept——推进 flush 并重发查询；落定后重按即接受', async () => {
-    const { WikilinkSuggestController } = await import('../../src/webview/wikilinkSuggest')
+    const { SuggestionController } = await import('../../src/webview/suggestionController')
+    const { AddonSuggestionRegistry } = await import('../../src/webview/addonSuggestions')
+    const { WikilinkService, registerWikilinkSuggestions } = await import('../../src/webview/wikilinkSuggest')
     const { SuggestionSession } = await import('../../src/webview/suggestionSession')
     const suggestions = new SuggestionSession()
     const { liveDecorationsField } = await import('../../src/webview/liveDecorations')
@@ -1986,13 +2006,12 @@ describe('F3：无 ID 块接受前的未出站编辑核对（hasUnsentLocalEdits
     const sent: WebviewToHost[] = []
     let unsent = true
     let flushes = 0
-    const controller = new WikilinkSuggestController({
+    const controller = new WikilinkService({
       suggestions,
       send: (message) => sent.push(message),
       getSession: () => ({ sessionId: 'f3-session', docUri: 'file:///f3.md' }),
       isLiveActive: () => true,
       isSuspended: () => false,
-      isExternal: () => false,
       hasUnsentLocalEdits: () => unsent,
       scheduleFlush: () => {
         flushes += 1
@@ -2000,16 +2019,23 @@ describe('F3：无 ID 块接受前的未出站编辑核对（hasUnsentLocalEdits
     })
     const parent = document.createElement('div')
     document.body.appendChild(parent)
+    const registry = new AddonSuggestionRegistry()
+    registerWikilinkSuggestions(registry)
+    const input = new SuggestionController(suggestions, registry, {
+      source: () => ({ instanceId: 'main', docUri: 'file:///f3.md', version: 1, revision: 1 }),
+      wikilink: controller, onEditFailed: () => {},
+    })
     const view = new EditorView({
       parent,
       state: EditorState.create({
         doc: '[[../资料/方案.md#^]]',
         // liveDecorationsField 在场（空数据）让 inCodeContext 不落入
         // 「无装饰=防御性视为代码上下文」分支（生产装配恒有该字段）
-        extensions: [suggestions.extension, controller.extension, liveDecorationsField],
+        extensions: [suggestions.extension, input.keymap, liveDecorationsField],
       }),
     })
     suggestions.attach(view)
+    view.focus()
     const blockItem: WikilinkBlockItem = {
       id: 'C:\vault\资料\方案.md#^4', blockId: '', snippet: '会议记录',
       line: 4, lineCount: 2, alias: '方案',
@@ -2028,6 +2054,7 @@ describe('F3：无 ID 块接受前的未出站编辑核对（hasUnsentLocalEdits
         selection: { anchor: 16 },
         userEvent: 'input.type',
       })
+      input.update(view, 'input')
       const q1 = blockQueriesOf()[0]!
       expect(q1).toBeDefined()
       controller.handleBlockResult({
@@ -2059,6 +2086,7 @@ describe('F3：无 ID 块接受前的未出站编辑核对（hasUnsentLocalEdits
       expect(accept).toBeDefined()
       expect(accept.targetVersion).toBe(9)
     } finally {
+      input.detach()
       suggestions.destroy()
       view.destroy()
       parent.remove()
@@ -2068,10 +2096,10 @@ describe('F3：无 ID 块接受前的未出站编辑核对（hasUnsentLocalEdits
 
 describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () => {
   /** 开文件会话浮层并回灌候选；stub 光标/字段坐标与浮层尺寸后经 resize 重定位 */
-  function openFilePopup(lefts: { head: number; anchor: number }, size: { w: number; h: number }) {
+  async function openFilePopup(lefts: { head: number; anchor: number }, size: { w: number; h: number }) {
     const { controller, sent, view } = setup('[[方案]]')
     locate(controller, 2)
-    typeAt(view, 2, '方')
+    await typeAt(view, 2, '方')
     respond(controller, sent, [FANGAN])
     const popup = document.querySelector<HTMLElement>(POPUP)
     expect(popup).not.toBeNull()
@@ -2087,8 +2115,8 @@ describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () =>
     return { controller, view, popup: popup! }
   }
 
-  it('刷新和重开只有一套定位监听；Esc、销毁后不再读坐标', () => {
-    const { controller, view, popup } = openFilePopup({ head: 520, anchor: 400 }, { w: 200, h: 100 })
+  it('刷新和重开只有一套定位监听；Esc、销毁后不再读坐标', async () => {
+    const { controller, view, popup } = await openFilePopup({ head: 520, anchor: 400 }, { w: 200, h: 100 })
     const coords = vi.spyOn(view, 'coordsAtPos')
     const resize = () => {
       coords.mockClear()
@@ -2101,7 +2129,7 @@ describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () =>
       press(view, 'Escape')
       expect(popup.isConnected).toBe(false)
       expect(resize()).toEqual([])
-      typeAt(view, 3, '案')
+      await typeAt(view, 3, '案')
       expect(resize()).toEqual([2, 4])
     } finally {
       controller.dispose()
@@ -2111,11 +2139,11 @@ describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () =>
   })
 
   it('旧会话的失焦微任务不关闭重开的浮层', async () => {
-    const { controller, view } = openFilePopup({ head: 520, anchor: 400 }, { w: 200, h: 100 })
+    const { controller, view } = await openFilePopup({ head: 520, anchor: 400 }, { w: 200, h: 100 })
     try {
       view.contentDOM.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
       press(view, 'Escape')
-      typeAt(view, 3, '案')
+      await typeAt(view, 3, '案')
       await Promise.resolve()
       expect(popupState().open).toBe(true)
     } finally {
@@ -2123,8 +2151,8 @@ describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () =>
     }
   })
 
-  it('水平锚点以光标居中：光标 520、宽 200 → left=420（字段起点 400 不参与水平锚定）', () => {
-    const { controller, popup } = openFilePopup({ head: 520, anchor: 400 }, { w: 200, h: 100 })
+  it('水平锚点以光标居中：光标 520、宽 200 → left=420（字段起点 400 不参与水平锚定）', async () => {
+    const { controller, popup } = await openFilePopup({ head: 520, anchor: 400 }, { w: 200, h: 100 })
     try {
       expect(popup.style.left).toBe('420px')
       expect(popup.style.display).not.toBe('none')
@@ -2133,8 +2161,8 @@ describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () =>
     }
   })
 
-  it('125% 缩放下使用视口宽度居中，写回位置使用布局像素', () => {
-    const { controller, popup } = openFilePopup({ head: 520, anchor: 400 }, { w: 250, h: 125 })
+  it('125% 缩放下使用视口宽度居中，写回位置使用布局像素', async () => {
+    const { controller, popup } = await openFilePopup({ head: 520, anchor: 400 }, { w: 250, h: 125 })
     try {
       Object.defineProperty(popup, 'currentCSSZoom', { value: 1.25 })
       window.dispatchEvent(new Event('resize'))
@@ -2145,15 +2173,15 @@ describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () =>
     }
   })
 
-  it('光标近左缘钳制到 8；光标近右缘钳制到 innerWidth - width - 8', () => {
+  it('光标近左缘钳制到 8；光标近右缘钳制到 innerWidth - width - 8', async () => {
     // jsdom window.innerWidth 默认 1024；宽 200 → 右钳位 816
-    const nearLeft = openFilePopup({ head: 5, anchor: 400 }, { w: 200, h: 100 })
+    const nearLeft = await openFilePopup({ head: 5, anchor: 400 }, { w: 200, h: 100 })
     try {
       expect(nearLeft.popup.style.left).toBe('8px')
     } finally {
       nearLeft.controller.dispose()
     }
-    const nearRight = openFilePopup({ head: 1010, anchor: 400 }, { w: 200, h: 100 })
+    const nearRight = await openFilePopup({ head: 1010, anchor: 400 }, { w: 200, h: 100 })
     try {
       expect(nearRight.popup.style.left).toBe('816px')
     } finally {
@@ -2161,11 +2189,11 @@ describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () =>
     }
   })
 
-  it('光标坐标不可得（越视口）回退字段起点居中', () => {
+  it('光标坐标不可得（越视口）回退字段起点居中', async () => {
     const { controller, sent, view } = setup('[[方案]]')
     try {
       locate(controller, 2)
-      typeAt(view, 2, '方')
+      await typeAt(view, 2, '方')
       respond(controller, sent, [FANGAN])
       const popup = document.querySelector<HTMLElement>(POPUP)!
       const head = view.state.selection.main.head
@@ -2183,11 +2211,11 @@ describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () =>
     }
   })
 
-  it('file 会话：底部键提示条三段（# / ^ / |）在条目主体外、容器末尾；条目收进列表滚动区', () => {
+  it('file 会话：底部键提示条三段（# / ^ / |）在条目主体外、容器末尾；条目收进列表滚动区', async () => {
     const { controller, sent, view } = setup('[[方案]]')
     try {
       locate(controller, 2)
-      typeAt(view, 2, '方')
+      await typeAt(view, 2, '方')
       respond(controller, sent, [FANGAN])
       const popup = document.querySelector<HTMLElement>(POPUP)!
       const hints = popup.querySelector<HTMLElement>('.vsidian-wikilink-suggest-hints')
@@ -2205,11 +2233,11 @@ describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () =>
     }
   })
 
-  it('heading 会话：提示条仅 ^ 与 | 两段（# 已消费不再提示）；占位会话同口径', () => {
+  it('heading 会话：提示条仅 ^ 与 | 两段（# 已消费不再提示）；占位会话同口径', async () => {
     const { controller, sent, view } = setup('[[方案.md#]]')
     try {
       locate(controller, 8)
-      typeAt(view, 8, '预')
+      await typeAt(view, 8, '预')
       respondHeading(controller, sent, [YUSUAN])
       const hints = document.querySelector<HTMLElement>('.vsidian-wikilink-suggest-hints')!
       expect(hints.textContent).toContain(zhCn['wikilinkSuggest.hint.block'])
@@ -2220,7 +2248,7 @@ describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () =>
     }
   })
 
-  it('block 会话：提示条仅 | 一段', () => {
+  it('block 会话：提示条仅 | 一段', async () => {
     const { controller, sent, view } = setup('[[../资料/方案.md#^]]')
     const respondBlockHere = (c: ReturnType<typeof setup>['controller'], s: WebviewToHost[]) => {
       const q = lastBlockQuery(s)
@@ -2235,7 +2263,7 @@ describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () =>
     }
     try {
       locate(controller, 15)
-      typeAt(view, 15, 'x')
+      await typeAt(view, 15, 'x')
       respondBlockHere(controller, sent)
       const hints = document.querySelector<HTMLElement>('.vsidian-wikilink-suggest-hints')!
       expect(hints.textContent).toContain(zhCn['wikilinkSuggest.hint.alias'])
@@ -2252,11 +2280,11 @@ describe('浮层定位与底部键提示条（2026-10-06 验收反馈）', () =>
 // 与 parseWikilinkInner 本文件锚点语义一致）----
 
 describe('同文档锚点会话：当前文档候选与确认（2026-10-14 修复）', () => {
-  it('[[#预 Enter：确认同文档标题，不补默认别名', () => {
+  it('[[#预 Enter：确认同文档标题，不补默认别名', async () => {
     const { controller, sent, view } = setup('[[#]]')
     try {
       locate(controller, 3) // # 后
-      typeAt(view, 3, '预')
+      await typeAt(view, 3, '预')
       respondHeading(controller, sent, [
         { id: 't03.md#2', heading: '预算', level: 2, line: 2, duplicate: false, alias: '' },
       ])
@@ -2273,7 +2301,7 @@ describe('同文档锚点会话：当前文档候选与确认（2026-10-14 修�
   it('[[#^i 空查询方向键选择后 Enter：确认已有 ID 块，不补默认别名', () => {
     const { controller, sent, view } = setup('[[#^id]]')
     try {
-      locate(controller, 5) // id 中部
+      locate(controller, 6) // 光标在 id 末尾，退格删除 d
       deleteAt(view, 5, 6)
       const q = lastBlockQuery(sent)
       expect(q).toBeDefined()
@@ -2293,14 +2321,14 @@ describe('同文档锚点会话：当前文档候选与确认（2026-10-14 修�
     }
   })
 
-  it('invalidate 在空目标标题会话重查（正文/索引变更后候选刷新）', () => {
+  it('invalidate 在空目标标题会话重查（正文/索引变更后候选刷新）', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     let fixture: ReturnType<typeof setup> | undefined
     try {
       fixture = setup('[[#]]')
       const { controller, sent, view } = fixture
       locate(controller, 3)
-      typeAt(view, 3, '预')
+      await typeAt(view, 3, '预')
       const before = lastHeadingQuery(sent)
       expect(before).toBeDefined()
       controller.handleHostMessage({ kind: 'wikilink.invalidate' })
@@ -2317,17 +2345,17 @@ describe('同文档锚点会话：当前文档候选与确认（2026-10-14 修�
 })
 
 describe('慢库自适应去抖（#385 10 万档调优）', () => {
-  it('快库零去抖：回包即时的库上连续输入每键立即出站', () => {
+  it('快库零去抖：回包即时的库上连续输入每键立即出站', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     let fixture: ReturnType<typeof setup> | undefined
     try {
       fixture = setup('[[方]]')
       const { controller, sent, view } = fixture
       locate(controller, 3)
-      typeAt(view, 3, '案')
+      await typeAt(view, 3, '案')
       respond(controller, sent, [FANGAN])
       const before = queries(sent).length
-      typeAt(view, 4, '书') // cost=0（Date 固定）→ 零去抖
+      await typeAt(view, 4, '书') // cost=0（Date 固定）→ 零去抖
       expect(queries(sent).length).toBe(before + 1)
       expect(lastQuery(sent)?.query).toBe('方案书')
     } finally {
@@ -2341,19 +2369,19 @@ describe('慢库自适应去抖——fake timers 时序', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
 
-  it('慢库 trailing 合并：150ms 回包后连续两键只评最新词', () => {
+  it('慢库 trailing 合并：150ms 回包后连续两键只评最新词', async () => {
     const { controller, sent, view } = setup('[[方]]')
     try {
       locate(controller, 3)
-      typeAt(view, 3, '案')
+      await typeAt(view, 3, '案')
       // 慢库：150ms 后回包（cost=150 → 去抖窗口 150）
       vi.advanceTimersByTime(150)
       respond(controller, sent, [FANGAN])
       const before = queries(sent).length
-      typeAt(view, 4, '书')
+      await typeAt(view, 4, '书')
       expect(queries(sent).length, '首键进去抖窗口，不立即出站').toBe(before)
       vi.advanceTimersByTime(60) // 60ms < 150：第二键替换 pending 并重置窗口
-      typeAt(view, 5, '目')
+      await typeAt(view, 5, '目')
       expect(queries(sent).length, '窗口内第二键仍不出站').toBe(before)
       vi.advanceTimersByTime(150)
       expect(queries(sent).length, '窗口到期只出站一次').toBe(before + 1)
@@ -2364,15 +2392,15 @@ describe('慢库自适应去抖——fake timers 时序', () => {
     }
   })
 
-  it('Esc 关闭后 pending 丢弃：窗口到期不再出站', () => {
+  it('Esc 关闭后 pending 丢弃：窗口到期不再出站', async () => {
     const { controller, sent, view } = setup('[[方]]')
     try {
       locate(controller, 3)
-      typeAt(view, 3, '案')
+      await typeAt(view, 3, '案')
       vi.advanceTimersByTime(150)
       respond(controller, sent, [FANGAN])
       const before = queries(sent).length
-      typeAt(view, 4, '书')
+      await typeAt(view, 4, '书')
       press(view, 'Escape')
       vi.advanceTimersByTime(300)
       expect(queries(sent).length, '关闭后 pending 不再出站').toBe(before)
@@ -2382,19 +2410,19 @@ describe('慢库自适应去抖——fake timers 时序', () => {
     }
   })
 
-  it('窗口内重开（换代）后旧 pending 丢弃：新会话查询不受污染', () => {
+  it('窗口内重开（换代）后旧 pending 丢弃：新会话查询不受污染', async () => {
     const { controller, sent, view } = setup('[[方]]')
     try {
       locate(controller, 3)
-      typeAt(view, 3, '案')
+      await typeAt(view, 3, '案')
       vi.advanceTimersByTime(150)
       respond(controller, sent, [FANGAN])
       const before = queries(sent).length
-      typeAt(view, 4, '书') // 进去抖窗口
+      await typeAt(view, 4, '书') // 进去抖窗口
       // 光标移出再回目标区重开（generation 递增）
       locate(controller, 6)
       locate(controller, 4)
-      typeAt(view, 4, '卷') // 新会话新查询（也进去抖窗口——cost 仍 150）
+      await typeAt(view, 4, '卷') // 新会话新查询（也进去抖窗口——cost 仍 150）
       vi.advanceTimersByTime(400)
       const qs = queries(sent).slice(before)
       expect(qs.every((q) => q.query !== '方案书'), '旧代次 pending 不出站').toBe(true)

@@ -95,7 +95,7 @@ export class AddonSuggestionRegistry {
     this.rebuild()
   }
 
-  /** 按用途先选来源，才允许参与触发。内置双链暂由独立领域控制器执行。 */
+  /** 内置与组件按用途先选来源，获选后才参与触发。 */
   resolved() { return this.enabled }
   provider(key: string) { return this.entries.get(key) }
 

@@ -2,6 +2,13 @@
 // 锚点和内容；切模式、暂停、失焦与 Esc 都经同一入口撤下面板和领域资源。
 import type { Extension } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
+import { TABLE_CELL_INPUT_CLASS } from './tableCellInput'
+
+/** 表格单格输入框是所属 Live 的另一条正文输入通道，不等于嵌入子实例。 */
+export function isLiveEditorTextInput(view: EditorView, target: EventTarget | null): boolean {
+  return target === view.contentDOM || (target instanceof HTMLTextAreaElement &&
+    target.parentElement === view.dom && target.classList.contains(TABLE_CELL_INPUT_CLASS))
+}
 
 const panelOwners = new WeakMap<Element, EditorView>()
 
@@ -35,8 +42,12 @@ export class SuggestionSession {
     return this.current !== null
   }
 
+  get editorFocused(): boolean {
+    return !!this.editor && (this.editor.hasFocus || isLiveEditorTextInput(this.editor, document.activeElement))
+  }
+
   get hasFocus(): boolean {
-    return !!(this.editor?.hasFocus || this.current?.element.contains(document.activeElement))
+    return !!(this.editorFocused || this.current?.element.contains(document.activeElement))
   }
 
   private escape(): void {
@@ -47,7 +58,7 @@ export class SuggestionSession {
     const panel = this.current
     const view = this.editor
     if (!panel || !view) return
-    const stillHere = (target: Node | null) => panel.element.contains(target) ||
+    const stillHere = (target: Node | null) => panel.element.contains(target) || isLiveEditorTextInput(view, target) ||
       (target instanceof HTMLElement && view.contentDOM.contains(target) && EditorView.findFromDOM(target) === view)
     if (event.relatedTarget instanceof Node) {
       if (!stillHere(event.relatedTarget)) panel.close()
@@ -72,12 +83,6 @@ export class SuggestionSession {
         return true
       },
     }]),
-    EditorView.domEventHandlers({
-      focusout: event => {
-        this.onFocusOut(event)
-        return false
-      },
-    }),
   ]
 
   open(onClose: () => void): SuggestionPanel | null {
@@ -119,6 +124,7 @@ export class SuggestionSession {
     this.current = panel
     panelOwners.set(element, view)
     document.body.appendChild(element)
+    view.dom.addEventListener('focusout', event => this.onFocusOut(event), { signal })
     element.addEventListener('focusout', event => this.onFocusOut(event), { signal })
     element.addEventListener('compositionstart', () => { composing = true }, { capture: true, signal })
     element.addEventListener('compositionend', () => { composing = false }, { capture: true, signal })

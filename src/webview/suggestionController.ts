@@ -10,7 +10,7 @@ import { type AddonSuggestionRegistry, snapshotSuggestionItems, type SuggestionP
 import { allowsSuggestion, enteredSuggestion, matchSuggestion, suggestionSnapshot, type SuggestionSource } from './suggestionTrigger'
 import { SuggestionList } from './suggestionList'
 import type { ControlActions } from './suggestionControls'
-import type { WikilinkSuggestController } from './wikilinkSuggest'
+import type { WikilinkService } from './wikilinkSuggest'
 import { suggestionPreviewField, SuggestionPreviewLayer } from './suggestionPreview'
 import type { SuggestionPanel, SuggestionSession } from './suggestionSession'
 import { builtinSuggestionKey } from '../shared/suggestionPreferences'
@@ -37,7 +37,7 @@ interface SuggestionState {
 interface SuggestionDeps {
   source(): SuggestionSource | null
   onEditFailed(): void
-  wikilink?(): WikilinkSuggestController | null
+  wikilink: WikilinkService | null
 }
 
 /** 只处理本实例的联想。打开和最终确认均从同一实例读取上下文，不从当前全局焦点猜目标。 */
@@ -46,7 +46,6 @@ export class SuggestionController {
   private writing = false
   private readonly preview = new SuggestionPreviewLayer(() => this.sessions.view)
   readonly detach: () => void
-  private nativeCause: AddonSuggestionCause = 'input'
 
   constructor(
     private readonly sessions: SuggestionSession,
@@ -56,32 +55,53 @@ export class SuggestionController {
     this.detach = registry.attach(this)
   }
 
-  /** 内置旧入口仅在未被替代、没有更优先用途、且未临时切走时主动打开。 */
-  nativeFirst(): boolean {
-    return !this.current && this.registry.resolved()[0]?.key === nativeWiki
+  reconcile(): void {
+    const key = this.current?.provider.key
+    if (key && !this.registry.resolved().some(row => row.key === key)) this.sessions.close()
   }
 
-  reconcile(): void {
-    if (!this.sessions.active) return
-    const key = this.current?.provider.key ?? nativeWiki
-    if (!this.registry.resolved().some(row => row.key === key)) this.sessions.close()
+  /** 双链允许在同一字段内移动，不发起新查询。离开该字段后按通用移入规则重新判定。 */
+  moveWithinField(view: EditorView): boolean {
+    const state = this.current
+    if (state?.provider.registration.purpose !== 'wikilink') return false
+    const field = this.deps.wikilink?.fieldAtCaret()
+    if (!field || field.stage !== state.stage ||
+      (field.stage === 'file' ? field.innerFrom : field.anchorFrom) !== state.context.from) return false
+    this.cancelAccept(state)
+    state.selection = view.state.selection
+    return true
+  }
+
+  composing(): void {
+    const state = this.current
+    if (!state) return
+    if (state.provider.registration.purpose === 'wikilink' && this.deps.wikilink?.hasTarget()) {
+      // 定稿前保留面板，不重查拼音，不接收旧结果或提交旧高亮。
+      this.cancel(state)
+    } else state.panel.close()
   }
 
   cycle(): boolean {
     const view = this.sessions.view
     if (!view || !this.sessions.active || !this.sessions.hasFocus || this.current?.panel.composing) return false
-    const cause = this.current?.context.cause ?? this.nativeCause
-    if (cause === 'direct') return false
+    const cause = this.current?.context.cause
+    if (!cause || cause === 'direct') return false
     return this.choose(view, cause, undefined, undefined, true)
+  }
+
+  /** 单格 textarea 自己接收字符；结构键和 Esc 由表格转发到正文 keymap。 */
+  cellKey(event: KeyboardEvent): boolean {
+    if (event.isComposing || event.keyCode === 229) return false
+    return event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey && this.handleKey(event.key)
   }
 
   readonly keymap = [
     suggestionPreviewField,
-    keymap.of(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Tab'].map(key =>
+    keymap.of(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Tab', '|'].map(key =>
       ({ key, run: () => this.handleKey(key) }))),
     EditorView.domEventHandlers({
       keydown: event => {
-        if (event.key.length !== 1 || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return false
+        if (event.key.length !== 1 || event.key === '|' || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return false
         return this.handleKey(event.key)
       },
     }),
@@ -97,10 +117,6 @@ export class SuggestionController {
 
   update(view: EditorView, cause: AddonSuggestionCause | null, directKey?: string, previousHead?: number): boolean {
     if (this.writing) return false
-    if (this.sessions.active && !this.current && cause !== 'direct' && cause !== 'invoke') {
-      if (cause && cause !== 'enter') this.nativeCause = cause
-      return false
-    }
     return this.choose(view, cause, directKey, previousHead)
   }
 
@@ -110,7 +126,7 @@ export class SuggestionController {
     const source = cause && this.source(view)
     if (cause && source) {
       const rows = this.registry.resolved()
-      const currentKey = this.current?.provider.key ?? nativeWiki
+      const currentKey = this.current?.provider.key
       const index = this.sessions.active ? rows.findIndex(r => r.key === currentKey) : -1
       // 轮换从下一项起，排除自身。正文继续输入时优先留在当前用途；不改持久顺序。
       const candidates = index < 0 || cause === 'invoke' && !cycle ? rows
@@ -119,16 +135,6 @@ export class SuggestionController {
       let snapshot: AddonSuggestionTriggerContext | undefined
       for (const row of candidates) {
         if (cause === 'direct' && row.key !== directKey) continue
-        if (row.key === nativeWiki) {
-          if (cause === 'enter' || !view.state.selection.main.empty) continue
-          // 默认顺序已由双链观察器在本事务先尝试一次，不重复扫描。
-          if (cause !== 'invoke' && !cycle && this.nativeFirst()) continue
-          if (this.deps.wikilink?.()?.openAtCaret()) {
-            this.nativeCause = cause
-            return true
-          }
-          continue
-        }
         const provider = this.registry.provider(row.key)
         if (!provider) continue
         const spec = provider.registration
@@ -149,7 +155,7 @@ export class SuggestionController {
           if (this.openWikilink(provider, context.cause)) return true
           continue
         }
-        if (cycle && !view.hasFocus) view.focus()
+        if (cycle && !this.sessions.editorFocused) view.focus()
         this.query(provider, context)
         return !!this.current
       }
@@ -184,15 +190,15 @@ export class SuggestionController {
   }
 
   /** 仅由用途仲裁传入已选的实现；以本实例的实际双链字段重算查询和替换范围。 */
-  openWikilink(provider: SuggestionProvider, cause: AddonSuggestionCause = 'invoke'): boolean {
+  private openWikilink(provider: SuggestionProvider, cause: AddonSuggestionCause): boolean {
     const view = this.sessions.view
     const source = view && this.source(view)
     if (!view || !source || provider.signal.aborted || provider.registration.purpose !== 'wikilink' ||
       !this.registry.resolved().some(row => row.key === provider.key)) return false
-    const domain = this.deps.wikilink?.()
+    const domain = this.deps.wikilink
     const field = domain?.fieldAtCaret()
     if (!domain || !field) return false
-    if (!view.hasFocus) view.focus()
+    if (!this.sessions.editorFocused) view.focus()
     const from = field.stage === 'file' ? field.innerFrom : field.anchorFrom
     const to = field.stage === 'file' ? field.fileTo : field.anchorTo
     const snapshot = suggestionSnapshot(view.state, source, cause)
@@ -223,6 +229,12 @@ export class SuggestionController {
       controls || provider.layout || provider.render ? {
         controls: controls ?? {}, actions: this.controlActions(panel), layout: provider.layout, render: provider.render,
       } : undefined)
+    if (!previous && provider.key === nativeWiki && this.deps.wikilink) {
+      list.compact = this.deps.wikilink.compactList(panel, () => {
+        const state = this.current
+        if (state?.panel === panel) list.render(state.items, state.context.from, state.active, state.status)
+      })
+    }
     list.setStage(nextStage)
     list.controls?.sync(context.query, filter)
     const state: SuggestionState = {
@@ -246,12 +258,13 @@ export class SuggestionController {
     try {
       const request = { signal: state.request.signal, stage: nextStage, filter, publish }
       const wikilink = provider.registration.purpose === 'wikilink'
-        ? this.deps.wikilink?.()?.bindQuery(request, error => this.fault(state, error)) : undefined
+        ? this.deps.wikilink?.bindQuery(request, error => this.fault(state, error)) : undefined
       const result = provider.registration.query({ ...context }, { ...request, wikilink })
       if ('then' in result) {
         if (!published) publish({ status: 'loading' })
         void result.then(publish, error => this.fault(state, error))
-      } else {
+      } else if (!published || !('status' in result) || result.status !== 'loading') {
+        // 同步传输可能已发布首帧；不能用返回的 loading 倒盖真实结果。
         publish(result)
       }
     } catch (error) {
@@ -343,7 +356,7 @@ export class SuggestionController {
     if (!state || this.sessions.view?.compositionStarted || !this.valid(state)) return false
     if ((key === 'ArrowLeft' || key === 'ArrowRight') && !state.list.grid) return false
     const { registration } = state.provider
-    if (state.stage === 'block' && registration.purpose === 'wikilink' && this.deps.wikilink?.()?.hasPendingBlockAccept()) {
+    if (state.stage === 'block' && registration.purpose === 'wikilink' && this.deps.wikilink?.hasPendingBlockAccept()) {
       return ['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', '|'].includes(key)
     }
     if (registration.onKey) {
@@ -364,12 +377,15 @@ export class SuggestionController {
       return this.performWikilink(state, key, state.items[state.active])
     }
     const next = state.list.nextIndex(key, state.active)
-    if (next === undefined) return false
+    if (next === undefined) {
+      // 双链加载及空态仍归列表导航，不让方向键误移正文光标并关闭面板。
+      return registration.purpose === 'wikilink' && (key === 'ArrowDown' || key === 'ArrowUp')
+    }
     this.cancelAccept(state)
-    if (registration.purpose === 'wikilink') this.deps.wikilink?.()?.cancelIntent()
+    if (registration.purpose === 'wikilink') this.deps.wikilink?.cancelIntent()
     const last = state.items.length - 1
     if (key === 'ArrowDown' && state.active === last && state.items[last].wikilink &&
-      this.deps.wikilink?.()?.files.more(state.request.signal)) return true
+      this.deps.wikilink?.files.more(state.request.signal)) return true
     state.active = next
     state.manualId = state.items[state.active].id
     state.list.select(state.active)
@@ -383,7 +399,7 @@ export class SuggestionController {
     const item = state.items[index ?? state.active]
     if (!item) return false
     if (state.pending || (state.stage === 'block' && state.provider.registration.purpose === 'wikilink' &&
-      this.deps.wikilink?.()?.hasPendingBlockAccept())) return true
+      this.deps.wikilink?.hasPendingBlockAccept())) return true
     const handler = state.provider.registration.onAccept
     if (!handler) return this.perform(state, item.wikilink ? { kind: 'wikilink' }
       : { kind: 'insert', text: item.insertText, cursorOffset: item.cursorOffset }, item)
@@ -412,7 +428,7 @@ export class SuggestionController {
   private performWikilink(
     state: SuggestionState, key: 'confirm' | '#' | '^' | '|', item?: AddonSuggestionItem,
   ): boolean {
-    const domain = this.deps.wikilink?.()
+    const domain = this.deps.wikilink
     if (!domain || !this.valid(state)) return false
     this.writing = true
     try {
