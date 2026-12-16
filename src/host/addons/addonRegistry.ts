@@ -281,6 +281,7 @@ export function createDefaultRegistryPorts(
       viewIdentity: ADDON_EXPERIMENTAL_VIEW_IDENTITY_VERSION,
       syntax: ADDON_EXPERIMENTAL_SYNTAX_VERSION,
       hostSettings: ADDON_EXPERIMENTAL_HOST_SETTINGS_VERSION,
+      suggestionPreview: ADDON_EXPERIMENTAL_SUGGESTION_PREVIEW_VERSION,
     },
     officialIds: OFFICIAL_ADDON_EXTENSION_IDS,
     findExtension,
@@ -318,3 +319,6 @@ export const ADDON_EXPERIMENTAL_SYNTAX_VERSION = '1.0.0'
  *  生效值；首项 editor.readingBreaks），仅编辑器页，白名单外键
  *  invalid-key 拒绝，无变更通知（拉取式跟随热更） */
 export const ADDON_EXPERIMENTAL_HOST_SETTINGS_VERSION = '1.0.0'
+
+/** #876 正文临时预览，独立于稳定联想注册。 */
+export const ADDON_EXPERIMENTAL_SUGGESTION_PREVIEW_VERSION = '1.0.0'

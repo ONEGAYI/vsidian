@@ -22,6 +22,8 @@
 import * as vscode from 'vscode'
 import { LOCALE_MESSAGES } from '../../../src/shared/locales'
 import type { AddonToolState } from '../../../src/shared/addonTools'
+import { createMarkdownExportRunner } from '../../../src/host/markdownExport/engine'
+import { exportSavedMarkdownNote } from '../../../src/host/markdownExport/workflow'
 
 const VIEW_TYPE = 'onegayi.vsidian.editor'
 const ADDON_ID = 'vsidian-test-fixture.addon-t02'
@@ -227,6 +229,48 @@ async function closeEditor(file: string): Promise<void> {
 }
 
 export const addonT02Cases: Array<[string, () => Promise<void>]> = [
+  ['附加组件 E03：联想正文预览不进文档、保存、导出或撤销历史（#876）', async () => {
+    await ensureEnabled()
+    const file = 'suggestion-preview.md'
+    const uri = wsUri(file)
+    const post = (message: object) =>
+      vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri.toString(), message)
+    const preview = (text: string) => pollDiag('实绘预览 ' + text, async () => {
+      const state = await vscode.commands.executeCommand<{ paint?: { suggestions?: { preview?: string } } }>(
+        'onegayi.vsidian._test.requestViewState', uri.toString(), 0)
+      return state?.paint?.suggestions?.preview === text ? true : undefined
+    })
+    const source = '%%pva'
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(''))
+    await openEditorAndWaitLoad(file)
+    const doc = await vscode.workspace.openTextDocument(uri)
+    await post({ kind: 'table.test.crossSelect', anchor: 0, head: 0 })
+    await post({ kind: 'table.test.domType', text: source })
+    await poll('查询词到达宿主', () => doc.getText() === source ? true : undefined)
+    await preview('tip')
+    const version = doc.version
+    assert(await doc.save(), '预览期间仍可保存原文')
+    await post({ kind: 'table.test.key', key: 'down' })
+    await preview('warning')
+    await post({ kind: 'table.test.key', key: 'down' })
+    await preview('<b>example</b>')
+    assert(!doc.isDirty && doc.version === version && doc.getText() === source, '浏览多项不产生宿主修订')
+    assert(Buffer.from(await vscode.workspace.fs.readFile(uri)).toString() === source, '保存不含试看的文字')
+    const destination = wsUri('suggestion-preview-export.md')
+    const extension = vscode.extensions.getExtension('onegayi.vsidian')!
+    await exportSavedMarkdownNote({ source: uri.fsPath, workspaceRoot: wsDir, destination: destination.fsPath },
+      createMarkdownExportRunner(extension.extensionPath))
+    const exported = Buffer.from(await vscode.workspace.fs.readFile(destination)).toString()
+    assert(exported.trim() === source, '通用 Markdown 导出只读已保存原文：' + exported)
+    await post({ kind: 'table.test.key', key: 'up' })
+    await preview('warning')
+    await post({ kind: 'table.test.key', key: 'enter' })
+    await poll('只提交最后选中的候选', () => doc.getText() === '> [!warning]' ? true : undefined)
+    assert(doc.version === version + 1, '仅确认生成一次修订')
+    await post({ kind: 'table.test.history', op: 'undo' })
+    await poll('一步回到保存的查询词', () => doc.getText() === source && !doc.isDirty ? true : undefined)
+    await closeEditor(file)
+  }],
   ['附加组件 T02：两生命周期注册与编辑器页生产装载（#351）', async () => {
     await ensureEnabled()
     const stats = await fixtureStats()

@@ -73,11 +73,29 @@ defineAddonPage('publisher.my-addon', (sdk) => {
 - `get(key)` 同步读取白名单宿主设置当前生效值（首项 `editor.readingBreaks`）；白名单外拒绝 `invalid-key`，快照未达/缺键回定义表默认值。
 - **拉取式跟随热更**：无变更推送通知，宿主保存后下次 `get` 即新值，需即时感知时在输入回调中重读。
 
+## 联想正文临时预览（experimental.suggestionPreview）
+
+要在输入 `:sm` 后先看表情再确认，给组件 `package.json` 的 `vsidianAddon.experimental` 增加 `"suggestionPreview": "^1.0.0"`。仅编辑器页提供此入口；声明后，宿主缺少该入口或实验版本不符将拒绝接入整个组件。只有稳定联想时无需声明。
+
+在[注册 Emoji 联想](editing-behaviors-and-commands.md#输入联想)成功后，用同一个组件的局部 ID 绑定：
+
+```ts
+const preview = sdk.experimental.suggestionPreview?.register('emoji', ({ item }) =>
+  item.insertText ? { kind: 'text' } : null)
+if (preview?.ok) sdk.onDispose(preview.dispose)
+```
+
+- 高亮变化时同步返回描述。`{ kind: 'text' }` 在当前字段后显示 `insertText` 纯文字，换行显示为 ↵；`{ kind: 'callout', type: 'tip' }` 显示类型标识、图标和配色；`null` 不显示。不要在回调中调用编辑接口。
+- 取消、切换、目标失效或组件故障时平台清理。单独调用 `preview.dispose()` 只撤下预览；释放联想同时释放预览。确认仍经原联想的确认动作提交。
+- [组件样例](../../../test/fixtures/addon-v02/addon/suggestionPreview.ts)与[接口参考](../api-reference.md#suggestion-preview-experimental)。
+
+**English**: Declare `"suggestionPreview": "^1.0.0"` under `vsidianAddon.experimental`, then bind the local ID after `sdk.suggestions.register` succeeds. Return `{ kind: 'text' }`, `{ kind: 'callout', type: 'tip' }`, or `null` synchronously. Browsing leaves the source, saved and exported text, and undo history untouched. Only confirmation commits the selected result.
+
 ## 版本兼容与移除规则
 
 - **API 版本独立于 Vsidian 本体版本**：兼容判定比较清单 `api` 范围与宿主 `ADDON_API_VERSION`（当前 `1.10.0`，随 Vsidian `1.21.0` 发行；兼容承诺自 `1.1.0` 起）。
 - **稳定能力引入速查**：`inlineMath`（1.5.0）、`blockMath`（1.6.0）、`registerMarkdownPreview`（1.7.0）、`exportConverters`（1.8.0）、`runtimeResources` / `setup.tools` / `settingsNavigation` / `settingsControls` / `renderers.references` / `renderers.execution` / `aliases` & `caseInsensitive` / `exportConverters.supportsPreflight`（1.9.0）、`setup.tools.registerDynamic` 与 Live 围栏来源跨文档版本延续（1.10.0）。
-- **实验入口**：`experimental.cm6`、`headingFold`、`viewIdentity`、`syntax`、`hostSettings` 维持候选状态，可能随版本调整，不随稳定 API 弃用期限承诺；使用前须在清单声明兼容范围。
+- **实验入口**：当前版本、可用性和实际发行见[实验入口跟踪表](../api-reference.md#实验入口跟踪)。实验能力可能随版本调整，不随稳定 API 弃用期限承诺；使用前须在清单声明兼容范围。
 - **稳定移除双门槛**：在[公开参考](../api-reference.md#稳定-api-移除规则)查找具体能力首次正式公告的弃用版本、日期与替代方案。自正式公告 5 天规则的 API 版本（含）起，首次声明弃用的能力须满 5 天；此前的声明仍须满 30 天，重复公告不重新计时。无论哪种期限，移除前还须已发行至少两个后续 API 次版本。补丁、候选、执行移除的版本和本体升版不计。无法确认起点时不能移除。
 
 例如 API 1.2.0 弃用的 `CODEX_THEME_ID` 与 `resolveThemePreferred` 第二参仍适用 30 天。前者改用默认主题或组件主题引用；后者仅传 `appearance.theme` 首选值。即使新规则生效后再次提示迁移，也不改变原期限。

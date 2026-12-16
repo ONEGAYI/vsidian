@@ -11,6 +11,7 @@ import { defineAddonPage } from 'vsidian-addon-sdk'
 import type { Extension } from '@codemirror/state'
 import type { DecorationSet, EditorView as EditorViewOf } from '@codemirror/view'
 import type { VsidianAddonPageSdk } from '../../../../src/shared/addonPage'
+import { registerPreviewSample } from './suggestionPreview'
 
 /** 本组件声明的扩展 ID（装载器按此核对入口身份） */
 const ADDON_ID = 'vsidian-test-fixture.addon-t02'
@@ -22,6 +23,7 @@ defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
   }
   const { StateField } = cm6.state
   const { ViewPlugin, Decoration, EditorView } = cm6.view
+  registerPreviewSample(sdk)
 
   // #792 真实命令回调只走公开 SDK；不依赖私有命令、设置面板状态或 DOM。
   sdk.commands?.register({

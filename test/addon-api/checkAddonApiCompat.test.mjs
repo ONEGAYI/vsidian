@@ -876,6 +876,7 @@ const lifecycleScript = path.join(REPO_ROOT, 'scripts/checkAddonApiLifecycle.mjs
 const catalogPath = 'src/shared/addonApiCatalog.ts'
 const hostPath = 'src/host/addons/addonRegistry.ts'
 const sdkPath = 'src/webview/addonPageLoader.ts'
+const experiments = (await loadCandidateCatalog(REPO_ROOT)).ADDON_API_EXPERIMENTS
 
 test('只读盘点从正式 Release + VSIX 追溯五个首发入口，不把候选台账当成稳定发行', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-lifecycle-'))
@@ -896,6 +897,13 @@ test('只读盘点从正式 Release + VSIX 追溯五个首发入口，不把候�
     assert.equal(item.stableRelease, null)
     assert.ok(item.nextAction)
     assert.ok(result.stdout.includes(entry))
+  }
+  for (const candidate of experiments.filter(row => row.firstShipment.kind === 'pending')) {
+    const item = report.items.find(row => row.entry === candidate.entry)
+    assert.equal(item.runtimeAvailable, true)
+    assert.deepEqual(item.firstShipment, { kind: 'pending' })
+    assert.equal(item.reviewAt, null)
+    assert.equal(item.blocked, false)
   }
 })
 
@@ -1157,14 +1165,23 @@ function deliveryTree(t, decision) {
       showCommitFile: (sha, file) => (sha === commit ? local : history).showCommitFile(sha, file),
     }
     const previous = JSON.parse(readSimText(root, deliveryEvidence))
-    const experimental = { ...previous[0].experimental }
+    // 模拟的是当前实现随 2.0.0 发行，不是重发 1.0.0。新实验也在这份夹具 VSIX 中。
+    const experimental = Object.fromEntries(experiments.map(({ entry, version }) => [entry, version]))
     if (decision.kind === 'retire') delete experimental.syntax
     const receipt = {
       tagName: 'v2.0.0', commit, databaseId: 123, publishedAt: '2027-02-01T09:00:00Z', isDraft: false, isPrerelease: false,
       asset: { name: 'vsidian-2.0.0.vsix', state: 'uploaded', size: 1024, id: 456 }, experimental,
       ...(decision.kind === 'promote' ? { stableApi: { version: '1.11.0', properties: ['syntax'] } } : {}),
     }
-    const publish = (overrides = {}) => writeSimText(root, deliveryEvidence, JSON.stringify([...previous, { ...receipt, ...overrides }]))
+    const publish = (overrides = {}) => {
+      const shipment = { ...receipt, ...overrides }
+      writeSimText(root, deliveryEvidence, JSON.stringify([...previous, shipment]))
+      if (shipment.asset.state === 'uploaded') {
+        // 仅在隔离的回执树中补记新入口首发，原标签和历史回执不变。
+        writeSimText(root, catalogPath, readSimText(root, catalogPath).replaceAll(
+          /firstShipment:\s*\{\s*kind:\s*'pending'\s*\}/g, "firstShipment: { kind: 'published', version: '2.0.0' }"))
+      }
+    }
     return { gitAccess, publish }
   }
   return { root, inspect, preparePromotion, withdraw, replace, tag }
@@ -1273,7 +1290,7 @@ test('转正交付：兼容检查拒绝无本体目标的决定；缺签名源�
   preparePromotion()
   rmSync(path.join(root, 'src/shared/addonSyntaxApi.ts'))
   const missing = await inspect()
-  assert.equal(missing.items.length, 5)
+  assert.deepEqual(missing.items.map(row => row.entry).sort(), experiments.map(row => row.entry).sort())
   assert.equal(missing.item.blocked, true)
   assert.ok(missing.failures.some(f => f.entry === 'syntax' && f.message.includes('addonSyntaxApi.ts')))
 })

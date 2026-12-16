@@ -83,3 +83,20 @@ export type AddonSuggestionRegisterResult =
 export interface AddonSuggestionsFacet {
   register(registration: AddonSuggestionRegistration): AddonSuggestionRegisterResult
 }
+
+/** experimental.suggestionPreview 1.0.0：纯视图描述；text 取候选的 insertText。 */
+export type AddonSuggestionPreview =
+  | { readonly kind: 'text' }
+  | { readonly kind: 'callout'; readonly type: string }
+
+/** 高亮变化时同步调用，返回 null 取消本项预览。 */
+export type AddonSuggestionPreviewRenderer = (event: {
+  readonly context: AddonSuggestionContext
+  readonly item: AddonSuggestionItem
+  readonly stage: string
+}) => AddonSuggestionPreview | null
+
+export interface AddonSuggestionPreviewFacet {
+  /** 绑定自身已注册的联想局部 ID。单独释放仅撤下预览；联想释放时自动回收。 */
+  register(id: string, render: AddonSuggestionPreviewRenderer): AddonSuggestionRegisterResult
+}

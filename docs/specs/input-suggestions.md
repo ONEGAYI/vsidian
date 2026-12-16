@@ -87,6 +87,8 @@
 
 实验预览可随高亮临时显示类型外观或待插入文字。它不改源文、不改变 dirty 状态、不产生撤销项、不进入保存或导出。更新、退出、切换、失焦销毁和组件故障均由平台清除。确认时从有效源文提交一次，不把试看的每一项写入再撤销。该能力不要求内置联想默认开启。
 
+**E03 实施（#876）**：组件声明 [`experimental.suggestionPreview` 1.0.0](../addons/guide/experimental-and-contracts.md#联想正文临时预览experimentalsuggestionpreview)，用已注册的联想局部 ID 绑定同步描述。平台只在当前 Live 实例的字段末尾绘制行内装饰，不覆盖原字段。文字取高亮候选的 `insertText`，Callout 类型取指定标识的颜色和图标；结束或释放后不保留装饰。真实宿主用例在 `addonT02Cases.ts` 核对 `view.state.paint.suggestions.preview`、保存与通用 Markdown 导出、文档版本和一步撤销。
+
 ## 6. 双链迁移：能只换列表，不能改坏链接
 
 内置实现走上述会话。默认仍是紧凑列表，保留原有类名、公开样式、焦点、查询范围和排序，不增加独立搜索框或分栏。仅增加通用唤起与切换等框架入口。以下是迁移时必须保住的行为，完整细节见[双链规格](wikilink-completion.md)与[路径生成修订](markdown-shortname-links.md)。

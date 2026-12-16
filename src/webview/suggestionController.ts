@@ -8,6 +8,7 @@ import { currentLocaleLang } from '../shared/i18n'
 import { type AddonSuggestionRegistry, snapshotSuggestionItems, type SuggestionProvider } from './addonSuggestions'
 import { matchSuggestion, type SuggestionSource } from './suggestionTrigger'
 import { SuggestionList } from './suggestionList'
+import { suggestionPreviewField, SuggestionPreviewLayer } from './suggestionPreview'
 import type { SuggestionPanel, SuggestionSession } from './suggestionSession'
 
 interface SuggestionState {
@@ -34,6 +35,7 @@ interface SuggestionDeps {
 export class SuggestionController {
   private current: SuggestionState | null = null
   private writing = false
+  private readonly preview = new SuggestionPreviewLayer(() => this.sessions.view)
 
   constructor(
     private readonly sessions: SuggestionSession,
@@ -42,6 +44,7 @@ export class SuggestionController {
   ) {}
 
   readonly keymap = [
+    suggestionPreviewField,
     keymap.of(['ArrowUp', 'ArrowDown', 'Enter', 'Tab'].map(key => ({ key, run: () => this.handleKey(key) }))),
     EditorView.domEventHandlers({
       keydown: event => {
@@ -133,6 +136,21 @@ export class SuggestionController {
     if (retained < 0 && status !== 'loading') state.manualId = undefined
     state.active = retained >= 0 ? retained : state.context.query && items.length ? 0 : -1
     state.list.render(items, state.context.from, state.active, status)
+    this.previewActive(state)
+  }
+
+  private previewActive(state: SuggestionState): void {
+    const { preview } = state.provider
+    const item = state.items[state.active]
+    if (!preview || !item) return this.preview.clear()
+    try {
+      const description = preview.render({ context: { ...state.context }, item: { ...item }, stage: state.stage })
+      // 回调期间也可能主动注销、发布下一帧或关闭联想。
+      if (!this.valid(state) || preview.signal.aborted || state.items[state.active] !== item) return
+      this.preview.set(description, state.context.to, item.insertText, preview.signal)
+    } catch (error) {
+      this.fault(state, error)
+    }
   }
 
   private cancelAccept(state: SuggestionState): void {
@@ -141,6 +159,7 @@ export class SuggestionController {
   }
 
   private cancel(state: SuggestionState): void {
+    this.preview.clear()
     this.cancelAccept(state)
     state.request.abort()
   }
@@ -191,6 +210,7 @@ export class SuggestionController {
     state.active = state.active < 0 && delta < 0 ? last : Math.max(0, Math.min(last, state.active + delta))
     state.manualId = state.items[state.active].id
     state.list.select(state.active)
+    this.previewActive(state)
     return true
   }
 

@@ -154,7 +154,7 @@ export function buildApiReferenceMarkdown(data, signatures) {
     .map((group) => {
       const items = entries
         .filter((entry) => entry.group === group.id)
-        .map((entry) => renderEntry(entry, signatures))
+        .map((entry) => renderEntry(entry, signatures, data.experiments?.length > 0))
         .join('\n')
       return `## ${group.order}. ${group.title}
 
@@ -263,7 +263,7 @@ ${experimentalRows}`
 }
 
 /** 单条目渲染：标题行（锚点=条目 id）、目标、语义、签名、验证 */
-function renderEntry(entry, signatures) {
+function renderEntry(entry, signatures, hasTracking) {
   const layer = LAYER_LABELS[entry.layer]
   const endpoints = entry.endpoints.map((e) => ENDPOINT_LABELS[e]).join('、')
   const sem = entry.semantics
@@ -297,9 +297,10 @@ ${decls}
     })
     .join('\n\n')
 
+  const versionGuide = hasTracking ? '版本与随包状态见[实验入口跟踪](#实验入口跟踪)' : '兼容边界见上方实验入口兼容清单'
   const expLine =
     entry.layer === 'experimental'
-      ? `\n> **实验入口**：清单 \`experimental\` 声明名 \`${entry.experimentalEntry}\`——兼容边界见上方实验入口兼容清单。`
+      ? `\n> **实验入口**：清单 \`experimental\` 声明名 \`${entry.experimentalEntry}\`——${versionGuide}。`
       : ''
 
   return `### \`${entry.id}\` ${entry.title}

@@ -8,6 +8,35 @@ const spec = { id: 'emoji', purpose: 'emoji', name: { en: 'Emoji' }, trigger: ':
 const owner = { addonId: 'example.emoji', generation: 1, apply: vi.fn(), command: vi.fn(), reportFault: vi.fn() }
 
 describe('公开输入联想', () => {
+  it('预览只绑定自身有效代次的已登记联想；单独释放不删除原联想，旧句柄不影响重绑', () => {
+    const registry = new AddonSuggestionRegistry()
+    const paint = () => ({ kind: 'text' as const })
+    const attach = (id = owner.addonId, generation = owner.generation) =>
+      registry.registerPreview(id, generation, spec.id, paint)
+    expect(attach().ok).toBe(false)
+    const entry = registry.register(owner, spec)
+    if (!entry.ok) throw new Error(entry.reason)
+    // 非 TypeScript 组件传来的对象不能通过字符串隐式转换绑定局部 ID。
+    expect(registry.registerPreview(owner.addonId, owner.generation, ['emoji'] as unknown as string, paint))
+      .toEqual({ ok: false, reason: 'invalid-registration' })
+    expect(attach('other.id').ok).toBe(false)
+    expect(attach(owner.addonId, 2).ok).toBe(false)
+    const hook = attach()
+    if (!hook.ok) throw new Error(hook.reason)
+    const [provider] = registry.providers()
+    const first = provider.preview!
+    expect(first.render).toBe(paint)
+    expect(attach()).toEqual({ ok: false, reason: 'duplicate-id' })
+    hook.dispose()
+    expect(first.signal.aborted).toBe(true)
+    expect(provider.signal.aborted).toBe(false)
+    expect(attach().ok).toBe(true)
+    hook.dispose()
+    const second = provider.preview!
+    expect(second.signal.aborted).toBe(false)
+    entry.dispose()
+    expect(second.signal.aborted).toBe(true)
+  })
   it('同一组件的局部 ID 唯一；换代和迟到释放不影响新的注册或其他组件', () => {
     const registry = new AddonSuggestionRegistry()
     const old = registry.register(owner, spec)

@@ -451,6 +451,10 @@ export const stagedSuggestionSample: SuggestionHooks = {
   onAccept: ({ item }) => ({ kind: 'insert', text: item.insertText, keepOpen: true }),
 }
 export const sdkWithoutSuggestionsCompatible = (sdk: Omit<VsidianAddonPageSdk, 'suggestions'>): VsidianAddonPageSdk => sdk
+type Experiments = VsidianAddonPageSdk['experimental']
+export const experimentsWithoutPreviewCompatible = (sdk: Omit<Experiments, 'suggestionPreview'>): Experiments => sdk
+export const consumePreview = (sdk: VsidianAddonPageSdk) =>
+  sdk.experimental.suggestionPreview?.register('emoji', ({ item }) => item.insertText ? { kind: 'text' } : null)
 
 /** behaviors 面（注册与只读观察分开） */
 export type BehaviorsSurface = Pick<AddonBehaviorsFacet, 'register' | 'onChanged'>

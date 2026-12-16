@@ -750,6 +750,30 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     introduced: '#355（T06）',
   },
   {
+    id: 'suggestion-preview-experimental',
+    group: 'page-sdk',
+    title: '实验入口：输入联想正文临时预览（experimental.suggestionPreview）',
+    layer: 'experimental',
+    experimentalEntry: 'suggestionPreview',
+    endpoints: ['editor-page'],
+    signatures: [
+      { module: 'src/shared/addonSuggestions.ts', symbols: [
+        'AddonSuggestionPreviewFacet', 'AddonSuggestionPreviewRenderer', 'AddonSuggestionPreview',
+      ] },
+      { module: 'src/host/addons/addonRegistry.ts', symbols: ['ADDON_EXPERIMENTAL_SUGGESTION_PREVIEW_VERSION'] },
+    ],
+    purpose: '随当前高亮在正文显示候选插入文字或 Callout 类型的图标与配色，保留原输入。',
+    semantics: {
+      modes: '仅编辑器页、可编辑 Live。须在组件清单声明 suggestionPreview 且兼容宿主实验版本，稳定联想无此要求。',
+      coordinates: '在该实例当前字段末尾显示，坐标不变。text 使用 insertText 纯文本，callout 使用指定类型，返回 null 不显示。',
+      lifecycle: 'register 在同组件同代次的联想注册后调用。高亮变化时同步取描述；重查、失效、退出、切换或故障自动清除。单独 dispose 只撤下预览。',
+      errors: '无对应联想或非法回调返回 invalid-registration，重复绑定返回 duplicate-id，代次结束返回 released。回调异常或非法描述按组件故障处理。',
+      history: '预览不改源文、选区、脏状态、保存、导出和历史。确认仍只通过原联想动作提交。',
+    },
+    verification: ['test/addonApi/publicApiConsumer.ts', 'test/unit/addonSuggestions.test.ts', 'test/browser/addonSuggestions.mjs', 'test/integration/suite/addonT02Cases.ts'],
+    introduced: '#876（实验 1.0.0，待首发）',
+  },
+  {
     id: 'cm6-experimental',
     group: 'page-sdk',
     title: '实验入口：共享 CM6 运行时（experimental.cm6）',
@@ -1655,6 +1679,7 @@ export const ADDON_API_EXPERIMENTS: readonly AddonApiExperiment[] = [
   { entry: 'viewIdentity', apiId: 'view-identity-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
   { entry: 'syntax', apiId: 'syntax-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
   { entry: 'hostSettings', apiId: 'host-settings-experimental', version: '1.0.0', firstShipment: INITIAL_SHIPMENT, decisions: [] },
+  { entry: 'suggestionPreview', apiId: 'suggestion-preview-experimental', version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [] },
 ]
 
 /** 发行台账（API 版本独立于 Vsidian 本体版本号；如实区分候选与已发布） */

@@ -448,6 +448,7 @@ vsidian/
         ├── suggestionController.ts       # Live 联想查询、阶段与确认
         ├── suggestionList.css            # 标准联想浮层样式
         ├── suggestionList.ts             # 联想标准候选列表
+        ├── suggestionPreview.ts          # 联想正文临时预览装饰
         ├── suggestionSession.ts          # Live 输入联想浮层与会话生命周期
         ├── suggestionTrigger.ts          # 联想字段触发识别
         ├── symbolAutocomplete.ts         # 符号自动补全编辑器适配层（#123）

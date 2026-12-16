@@ -76,3 +76,25 @@
   background: var(--vscode-badge-background, color-mix(in srgb, currentColor 10%, transparent));
   color: var(--vscode-badge-foreground, inherit);
 }
+
+/* 行内临时预览：原字段保留为可编辑文本，不用 replace 装饰遮挡输入。 */
+.vsidian-suggestion-preview {
+  display: inline-block;
+  max-width: min(28ch, 45vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  vertical-align: bottom;
+  margin-inline-start: .5em;
+  user-select: none;
+  color: var(--vscode-editorGhostText-foreground, var(--vscode-descriptionForeground, GrayText));
+}
+.vsidian-suggestion-preview[data-callout] {
+  padding-inline: 6px;
+  border-radius: 4px;
+  color: var(--callout-color);
+  background-color: rgba(var(--callout-color), .1);
+  background-image: linear-gradient(
+    color-mix(in oklch, var(--callout-color) 10%, transparent),
+    color-mix(in oklch, var(--callout-color) 10%, transparent));
+}

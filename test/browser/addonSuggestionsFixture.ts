@@ -20,9 +20,11 @@ const loader = installAddonPageLoader({
 })
 const addonId = 'vsidian-test-fixture.emoji'
 Object.assign(window, {
-  loadEmoji: (scriptUri: string, generation = 1) =>
-    loader.load({ addonId, generation, page: 'editor', scriptUri, cssUris: [] }),
-  unloadEmoji: () => loader.unload(addonId, 1),
+  loadEmoji: (scriptUri: string, generation = 1, experimental?: string[]) =>
+    loader.load({ addonId, generation, page: 'editor', scriptUri, cssUris: [], experimental }),
+  unloadEmoji: (generation = 1) => loader.unload(addonId, generation),
+  suggestionEdits: () => hostMessages.filter(m => (m as { kind?: string }).kind === 'edit.request').length,
+  switchMode: (mode: 'live' | 'reading') => controller.handleHostMessage({ kind: 'view.mode.set', mode }),
   suggestionFaults: () => outbound.filter(m => m.type === 'addon.faulted'),
   suggestionRequests: (topic: string) => outbound.flatMap(m =>
     m.type === 'addon.channel.request' && m.topic === topic ? [m.payload] : []),

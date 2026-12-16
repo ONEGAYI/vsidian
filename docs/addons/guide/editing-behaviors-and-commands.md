@@ -47,6 +47,8 @@ if (entry?.ok) sdk.onDispose(entry.dispose)
 
 候选 ID 必须唯一，图标和文字按纯文本显示。空查询不预选；非空查询默认高亮首项。确认经目标编辑器提交一笔原子编辑，Esc 不改正文。可提前调用 `dispose()` 撤下注册。见[完整 Emoji 消费样例](../../../test/examples/input-behavior/src/emoji.ts)与[公开 API 参考](../api-reference.md#suggestions-register)。
 
+想在浏览候选时把待插入的表情显示在正文中？在这项联想上另行绑定[正文临时预览](experimental-and-contracts.md#联想正文临时预览experimentalsuggestionpreview)。只显示候选列表不需要实验声明。
+
 ### 异步候选与连续插入
 
 先选分组，再在同一面板里插入多个符号。第一阶段用 `publish` 展示已到达的部分结果，第二阶段只读取所选组。每次插入单独撤销：

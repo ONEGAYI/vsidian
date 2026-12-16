@@ -12780,8 +12780,10 @@ export class WebviewSyncController {
         }
       : undefined
     const suggestionList = document.querySelector<HTMLElement>('body > .vsidian-suggestion')
+    const preview = document.querySelector<HTMLElement>('.cm-content .vsidian-suggestion-preview')
     const suggestions = suggestionList ? {
       visible: hitPaintedElement(suggestionList),
+      ...(preview && hitPaintedElement(preview) ? { preview: preview.textContent ?? '' } : {}),
       activeLabel: suggestionList.querySelector('[aria-selected=true] .vsidian-suggestion-label')?.textContent ?? null,
       itemCount: suggestionList.querySelectorAll('[role=option]').length,
     } : undefined
