@@ -1,6 +1,6 @@
 // 设置页「样式参考」英文 UI 呈现（#178 试点端到端 + #179 content 域全量 +
 // #180 chrome 域全量与全局残留断言）：renderCard 按 UI 语言取词——英文环境
-// 140 条条目全部显示英文；换包后经设置页壳层重刷路径（applyLocale → render
+// 全部条目的双语字段显示英文；换包后经设置页壳层重刷路径（applyLocale → render
 // → section.mount 重建）跟随新语言。
 // 断言落在用户可见文本（卡片 textContent / 类目名），非 DOM 存在性
 // （PR #37 教训：样式注入失效时 DOM 存在性照样通过）。
@@ -92,6 +92,22 @@ describe('样式参考英文 UI 呈现（#178 试点）', () => {
     expect(mathCard.textContent).not.toContain('公式渲染态稳定容器')
   })
 
+  it('英文环境：输入联想类目展示列表和候选行的英文用途、状态与对应关系', () => {
+    const parent = mountDetail('suggestion-list')
+    const category = parent.querySelector<HTMLButtonElement>('.vsidian-style-ref-cat[data-category="input-suggestions"]')!
+    expect(category.querySelector('.vsidian-style-ref-cat-name')!.textContent).toBe('Input suggestions')
+    expect(category.querySelector('.vsidian-style-ref-cat-count')!.textContent).toBe('2')
+    const ids = ['suggestion-list', 'suggestion-item']
+    expect([...parent.querySelectorAll<HTMLElement>('.vsidian-style-ref-entry')].map(card => card.dataset.entry)).toEqual(ids)
+    for (const id of ids) {
+      const card = cardOf(parent, id)
+      const translated = STYLE_CONTRACT_EN_OVERRIDES[id]!
+      expect(card.querySelector('p')!.textContent).toBe(translated.purpose)
+      expect(card.querySelector('.vsidian-style-ref-meta')!.textContent).toContain(translated.states!)
+      expect(card.querySelector('.vsidian-style-ref-obsidian')!.textContent).toContain(translated.obsidian!.counterpart)
+    }
+  })
+
   it('英文环境：搜索按英文取词命中（用途词可检索）', () => {
     const parent = mountDetail('container-live')
     const search = parent.querySelector<HTMLInputElement>('input[type="search"]')!
@@ -134,7 +150,7 @@ describe('样式参考英文 UI 呈现（#178 试点）', () => {
 // - 每张条目卡片中承载翻译面的四个可见段落——purpose 段（标题后首个
 //   p）、meta 段（视图徽标 + 支持等级 + states）、Obsidian 对应段、life
 //   生命周期行（deprecated/removed 词条与英译值在此渲染）——无汉字；
-// - 搜索聚合模式对全部 140 条 id 逐一检索（子串命中放大覆盖面），聚合
+// - 搜索聚合模式对全部条目 id 逐一检索（子串命中放大覆盖面），聚合
 //   渲染路径（含来源类目 chip 与命中计数行）同口径断言。
 // 不译字段按规格保留中文（target / example 会出现在卡片标题 code、示例
 // pre），故不做整卡 textContent 汉字断言——那与规格字段分级冲突；段落
@@ -190,8 +206,8 @@ describe('样式参考英文 UI 全局残留断言（#180 收尾）', () => {
   it('全部类目遍历渲染（含翻页）：双语字段段落无汉字，且全部条目被遍历到', () => {
     const parent = mountDetail('overview')
     const catButtons = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-style-ref-cat')]
-    // 31 = content 10 + chrome 21（#782 追加 Git 变更提示类目）。
-    expect(catButtons.length).toBe(31)
+    // 32 = content 10 + chrome 22（#865 追加输入联想类目）。
+    expect(catButtons.length).toBe(32)
     const seen = new Set<string>()
     for (const cat of catButtons) {
       const catId = cat.dataset['category']!
