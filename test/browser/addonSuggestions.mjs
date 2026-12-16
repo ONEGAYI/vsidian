@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { build, artifactPath, chromium, startFixtureScriptServer } from './runtime.mjs'
 import { buildZhLocaleIsland } from './localeIsland.mjs'
 import { createSdkBridgePlugin } from '../fixtures/addon-v02/sdk/sdkBridge.mjs'
+import { checkStages } from './suggestionStages.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const bundle = artifactPath(root, 'addonSuggestions/editor.js')
@@ -14,7 +15,7 @@ await build({ entryPoints: [path.join(root, 'test/browser/addonSuggestionsFixtur
   loader: { '.woff': 'file', '.woff2': 'file', '.ttf': 'file', '.svg': 'file' }, assetNames: 'assets/[name]' })
 await build({ entryPoints: [path.join(root, 'test/fixtures/addon-v02/addon/emojiEditor.ts')],
   bundle: true, outfile: emoji, format: 'iife', plugins: [createSdkBridgePlugin()] })
-const { islandHtml } = await buildZhLocaleIsland(root)
+const { islandHtml, zhCnMessages } = await buildZhLocaleIsland(root)
 const browser = await chromium.launch({ headless: true, channel: process.env.VSIDIAN_TEST_BROWSER_CHANNEL || undefined })
 const addon = await startFixtureScriptServer(emoji)
 const errors = []
@@ -96,6 +97,8 @@ try {
   await page.keyboard.press('Tab')
   assert.notEqual((await read()).text, ':', '无高亮 Tab 交还编辑器')
   console.log('[PASS] Tab、点击与真实高亮；无可确认项不吞键')
+  await checkStages({ page, panel, active, read, reset, messages: zhCnMessages,
+    preview: artifactPath(root, 'addonSuggestions/partial.jpg') })
 
   await reset()
   await page.keyboard.type(':s')

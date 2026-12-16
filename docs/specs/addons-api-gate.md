@@ -223,6 +223,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **输入联想与 Callout 类型登记组合重锚**（S02 / #865、C01 / #862，2026-12-16）：两份分支基线均从原 Git 对象复验。组合树相对 C01（`779ab646`）只新增页面 SDK 可选的 `suggestions`，相对 S02（`32d01403`）只新增宿主 `AddonEnableContext.callouts` 可选成员的四处声明引用。原始比较见 `.scratch/merge26/s02-stage2-pre.json` 和 `.scratch/merge26/s02-stage3-pre.json`。从合并提交 `8804fd46685a99f8473ce1b7ce3e0cc21d6f416f` 独立发射 bootstrap 基线，同时保护两项登记能力。复验 49 个条目、7 组、30 个声明模块，含实验登记和逐项移除规则的 11 项检查通过。保留原有调用方式、API 1.10.0、11 条发行台账及完整性清单。
 
+**输入联想 S05 分支重锚**（#870，2026-12-16）：旧锚 `8804fd46` 复验通过。候选仅报告 `AddonSuggestionRegistration` 签名变化：查询增加第二参数与异步返回形态，并开放可选按键和确认回调。旧版单参数数组查询注册仍可编译，Emoji 样例在浏览器和 VS Code 1.82.3 通过。由 `990eac31367f732724dea2145a100bae3ea1930b` 发射新基线，纳入 `suggestions-actions` 的查询、阶段、动作和过期保护语义。50 条目、30 个签名模块、11 条台账复验一致，11 项兼容检查通过；版本和门禁规则未改变。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：

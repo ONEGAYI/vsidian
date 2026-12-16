@@ -254,6 +254,20 @@ describe('#427 命令回调目标视图句柄', () => {
     },
   })
 
+  it('输入联想命令只认同组件同代次的 Live 命令，目标为来源而非当前活动句柄', () => {
+    const { runtime } = makeRuntime()
+    const source = fakeHandle('embed:7')
+    const seen: unknown[] = []
+    runtime.bindActiveTarget(() => fakeHandle('main'))
+    runtime.registerCommand(ADDON, 2, { id: 'pin', title: '标记', mode: 'live' }, target => seen.push(target))
+    runtime.registerCommand(ADDON, 2, { id: 'read', title: '阅读', mode: 'reading' }, target => seen.push(target))
+    expect(runtime.executeSuggestion(ADDON, 1, 'pin', source)).toBe(false)
+    expect(runtime.executeSuggestion('other.addon', 2, 'pin', source)).toBe(false)
+    expect(runtime.executeSuggestion(ADDON, 2, 'read', source)).toBe(false)
+    expect(runtime.executeSuggestion(ADDON, 2, 'pin', source)).toBe(true)
+    expect(seen).toEqual([source])
+  })
+
   it('execute 把活动视图句柄传给 handler——bindActiveTarget 注入的解析结果（焦点视图）', () => {
     const { runtime } = makeRuntime()
     const target = fakeHandle('main')

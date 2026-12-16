@@ -31,6 +31,35 @@ export interface AddonSuggestionItem {
   readonly cursorOffset?: number
 }
 
+/** 数组是完整结果；部分就绪时只有 items 内的真实候选可确认。 */
+export type AddonSuggestionResult =
+  | readonly AddonSuggestionItem[]
+  | { readonly status: 'partial' | 'ready'; readonly items: readonly AddonSuggestionItem[] }
+  | { readonly status: 'failed' | 'loading' }
+
+/** 只在本次查询有效。改词、重查、转阶段或释放后 signal 终止，迟到帧被丢弃。 */
+export interface AddonSuggestionQuery {
+  readonly stage: string
+  readonly signal: AbortSignal
+  publish(result: AddonSuggestionResult): void
+}
+
+/** insert 写入当前字段；keepOpen 时下次从新光标继续。command 仅限自身的 Live 命令局部 ID。 */
+export type AddonSuggestionAction =
+  | { kind: 'insert'; text: string; cursorOffset?: number; keepOpen?: boolean }
+  | { kind: 'stage'; stage: string; query?: string }
+  | { kind: 'command'; id: string }
+  | { kind: 'refresh' }
+  | { kind: 'close' }
+
+export interface AddonSuggestionEvent {
+  readonly context: AddonSuggestionContext
+  readonly stage: string
+  readonly key: string
+  readonly item: AddonSuggestionItem | null
+  readonly signal: AbortSignal
+}
+
 export interface AddonSuggestionRegistration {
   /** 组件内唯一的局部 ID；组件身份由装载器注入。 */
   readonly id: string
@@ -38,7 +67,13 @@ export interface AddonSuggestionRegistration {
   readonly purpose: string
   /** 非空字面前缀，后接字母、组合标记、数字、下划线、加减号。 */
   readonly trigger: string
-  query(context: AddonSuggestionContext): readonly AddonSuggestionItem[]
+  /** 初始阶段为 main。可直接返回候选数组，也可分帧或异步提供。 */
+  query(context: AddonSuggestionContext, request: AddonSuggestionQuery): AddonSuggestionResult | Promise<AddonSuggestionResult>
+  /** 返回 undefined 表示不接管，继续默认候选键或编辑器处理。Esc 保留给平台。 */
+  onKey?(event: AddonSuggestionEvent): AddonSuggestionAction | undefined
+  /** 缺省按 insertText 和 cursorOffset 替换整个字段。 */
+  onAccept?(event: AddonSuggestionEvent & { readonly item: AddonSuggestionItem; readonly key: 'Enter' | 'Tab' | 'click' }):
+    AddonSuggestionAction | Promise<AddonSuggestionAction>
 }
 
 export type AddonSuggestionRegisterResult =

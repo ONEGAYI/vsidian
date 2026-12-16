@@ -621,6 +621,11 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
               addonId, generation,
               apply: (instanceId, request) => viewsFacet.get(instanceId)?.editor.applyEdits(request)
                 ?? Promise.resolve({ ok: false, reason: 'view-disposed' }),
+              command: (instanceId, id) => {
+                if (!isLoadActive(loadRecord) || loadRecord.faultReported || !env.addonCommands) return false
+                const target = viewsFacet.get(instanceId)
+                return !!target && env.addonCommands.executeSuggestion(addonId, generation, id, target)
+              },
               reportFault: (detail) => {
                 if (isLoadActive(loadRecord)) reportRuntimeFault(addonId, 'suggestions', detail)
               },

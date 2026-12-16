@@ -445,7 +445,7 @@ vsidian/
         ├── startupStyles.ts              # 内置启动样式装载
         ├── styleGuideData.ts             # 设置页样式参考数据（生成）
         ├── styleReferenceSettings.ts     # 外观页样式参考页签体
-        ├── suggestionController.ts       # Live 联想输入与确认
+        ├── suggestionController.ts       # Live 联想查询、阶段与确认
         ├── suggestionList.css            # 标准联想浮层样式
         ├── suggestionList.ts             # 联想标准候选列表
         ├── suggestionSession.ts          # Live 输入联想浮层与会话生命周期

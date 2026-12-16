@@ -47,6 +47,31 @@ if (entry?.ok) sdk.onDispose(entry.dispose)
 
 候选 ID 必须唯一，图标和文字按纯文本显示。空查询不预选；非空查询默认高亮首项。确认经目标编辑器提交一笔原子编辑，Esc 不改正文。可提前调用 `dispose()` 撤下注册。见[完整 Emoji 消费样例](../../../test/examples/input-behavior/src/emoji.ts)与[公开 API 参考](../api-reference.md#suggestions-register)。
 
+### 异步候选与连续插入
+
+先选分组，再在同一面板里插入多个符号。第一阶段用 `publish` 展示已到达的部分结果，第二阶段只读取所选组。每次插入单独撤销：
+
+```ts
+sdk.suggestions?.register({
+  id: 'symbols', name: 'Symbols', purpose: 'symbols', trigger: ';',
+  async query({ query }, { stage, signal, publish }) {
+    if (stage === 'symbols') return symbolsFor(query)
+    publish({ status: 'partial', items: cachedGroups(query) })
+    return await loadGroups(query, signal) // 完整候选数组或 { status: 'failed' }
+  },
+  onAccept({ stage, item }) {
+    if (stage === 'main') return { kind: 'stage', stage: 'symbols', query: item.id }
+    return { kind: 'insert', text: item.insertText, keepOpen: true }
+  },
+})
+```
+
+上例的 `symbolsFor`、`cachedGroups` 和 `loadGroups` 由组件实现。继续插入从新光标开始，查询变为空；需要保留组别时可改用不同的阶段名存放组 ID。详见[两阶段消费夹具](../../../test/fixtures/addon-v02/addon/suggestionSymbols.ts)与[动作参考](../api-reference.md#suggestions-actions)。
+
+- 旧的单参数 `query` 可继续直接返回数组。异步查询未返回时自动显示加载；返回空数组表示无结果，返回 `{ status: 'failed' }` 表示本次读取失败。回调抛错或未处理的异步拒绝按组件故障上报。
+- 同一查询刷新按 ID 保留手动高亮。改词、重查、转阶段和退出使旧查询的 `signal` 终止；后端不能取消时，平台仍会丢弃迟到结果。异步确认同样绑定发起时的内容、选区与阶段。
+- `onKey` 同步处理上下键、Enter、Tab 或普通字符。返回 `undefined` 保留默认路径。可返回 `{ kind: 'refresh' }` 重查、`{ kind: 'close' }` 退出，或用 `{ kind: 'command', id: 'favorites' }` 执行组件自己已注册且当前可用的 Live 命令。命令目标是联想所在的实际视图。
+
 ## 输入行为链
 
 ### 触发面与优先序

@@ -439,6 +439,17 @@ export type Cm6LanguageSurface = Pick<
   'syntaxTree' | 'ensureSyntaxTree' | 'syntaxTreeAvailable'
 >
 export type SuggestionsSurface = Pick<NonNullable<VsidianAddonPageSdk['suggestions']>, 'register'>
+export type SuggestionHooks = Pick<Parameters<SuggestionsSurface['register']>[0], 'query' | 'onKey' | 'onAccept'>
+/** 单参数同步回调继续可注册；新组件可使用第二参数分批发布候选。 */
+export const syncSuggestionSample: SuggestionHooks = { query: ({ query }) => [{ id: 'copy', label: 'Copy', insertText: query }] }
+export const stagedSuggestionSample: SuggestionHooks = {
+  async query({ query }, { stage, publish }) {
+    publish({ status: 'partial', items: [] })
+    return [{ id: stage, label: stage, insertText: query }]
+  },
+  onKey: ({ key }) => key === '#' ? { kind: 'stage', stage: 'symbols' } : undefined,
+  onAccept: ({ item }) => ({ kind: 'insert', text: item.insertText, keepOpen: true }),
+}
 export const sdkWithoutSuggestionsCompatible = (sdk: Omit<VsidianAddonPageSdk, 'suggestions'>): VsidianAddonPageSdk => sdk
 
 /** behaviors 面（注册与只读观察分开） */
