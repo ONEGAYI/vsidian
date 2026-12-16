@@ -7,7 +7,7 @@ import type { AddonSuggestionLayout, AddonSuggestionMount, AddonSuggestionSlot }
 import { controlSlots, snapshotLayouts, type SuggestionLayouts } from './suggestionLayout'
 import { addonLocalIdProblem } from '../shared/addonCommands'
 import {
-  defaultSuggestionPreferences, suggestionRows, type SuggestionDescriptor, type SuggestionPreferences,
+  defaultSuggestionPreferences, rememberSuggestionSources, suggestionRows, type SuggestionDescriptor, type SuggestionPreferences,
 } from '../shared/suggestionPreferences'
 import type { AddonApplyEditsRequest, AddonApplyEditsResult } from '../shared/addonEditApi'
 import type {
@@ -104,6 +104,8 @@ export class AddonSuggestionRegistry {
     for (const { addonId, registration: { id, name, purpose } } of this.entries.values()) {
       if (addonId !== '@builtin') catalog.push({ addonId, id, name, purpose })
     }
+    // 等待宿主统一快照期间，同页连续注册也不能抢占已打开的会话。
+    this.preferences = rememberSuggestionSources(this.preferences, catalog)
     this.enabled = suggestionRows(catalog, this.preferences).filter(r => r.enabled)
     for (const instance of this.instances) instance.reconcile()
     if (owner && owner.addonId !== '@builtin') {

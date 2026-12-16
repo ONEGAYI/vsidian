@@ -81,6 +81,21 @@ describe('#875 内置 Callout 输入联想', () => {
 })
 
 describe('公开输入联想', () => {
+  it('宿主回传前新注册来源不夺权；收到另一页面的首选后按宿主快照对齐', () => {
+    const registry = new AddonSuggestionRegistry()
+    const register = (addonId: string) => expect(registry.register({ ...owner, addonId }, spec).ok).toBe(true)
+    const key = () => registry.resolved().find(r => r.purpose === 'emoji')?.key
+    register('z.demo')
+    register('a.demo')
+    expect(key()).toBe('z.demo#emoji')
+    registry.releaseAddon('z.demo', 1)
+    expect(key()).toBe('a.demo#emoji')
+    register('z.demo')
+    expect(key()).toBe('z.demo#emoji')
+    registry.applyPreferences({ order: [], disabled: [], sources: [{ purpose: 'emoji', key: 'a.demo#emoji' }] })
+    expect(key()).toBe('a.demo#emoji')
+  })
+
   it('预览只绑定自身有效代次的已登记联想；单独释放不删除原联想，旧句柄不影响重绑', () => {
     const registry = new AddonSuggestionRegistry()
     const paint = () => ({ kind: 'text' as const })

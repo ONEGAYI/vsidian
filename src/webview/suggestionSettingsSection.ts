@@ -64,7 +64,7 @@ export class SuggestionSettingsSection implements SettingsPageSection {
     rows.forEach(({ purpose, providers, enabled, key }, index) => {
       const name = purpose === 'wikilink' ? t('settings.suggestions.wikilink') :
         purpose === 'callout' ? t('settings.suggestions.callout') :
-          resolveAddonBehaviorName(providers[0].entry!.name, currentLocaleLang())
+          resolveAddonBehaviorName(providers.find(p => p.key === key)!.entry!.name, currentLocaleLang())
       const row = document.createElement('div')
       row.className = 'vsidian-settings-item vsidian-suggestion-row'
       row.dataset.suggestionPurpose = purpose

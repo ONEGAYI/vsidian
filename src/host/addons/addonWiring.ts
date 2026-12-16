@@ -1147,7 +1147,11 @@ export function createAddonWiring(
     if (message.kind === 'addon.suggestions.report') {
       const { addonId, generation, entries } = message
       if (record.pushed.get(addonId) === generation && runtime.isEditorGenerationCurrent(addonId, generation)) {
-        suggestions.report(addonId, generation, entries)
+        const saving = suggestions.report(addonId, generation, entries)
+        if (saving) {
+          for (const panel of editorPanels.values()) postSuggestionPreferences(panel.webview)
+          void saving.then(ok => { if (!ok) log('suggestions: failed to save discovered sources') })
+        }
         postSuggestionCatalog()
       }
       return true
