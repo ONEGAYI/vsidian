@@ -1,0 +1,20 @@
+import * as state from '@codemirror/state'
+import * as view from '@codemirror/view'
+import * as language from '@codemirror/language'
+import { installAddonPageLoader, addonCm6LanguageSubset } from '../../src/webview/addonPageLoader'
+import { AddonViewRegistry } from '../../src/webview/addonViews'
+import { controller } from './embedLiveFixture'
+
+const addonViews = new AddonViewRegistry()
+controller.attachAddonViews(addonViews)
+const loader = installAddonPageLoader({
+  page: 'editor', cm6: { state, view, language: addonCm6LanguageSubset(language) },
+  attachExtensions: (extensions) => controller.reconfigureAddonExtensions(extensions),
+  addonViews, addonSuggestions: controller.addonSuggestions,
+  send: (message) => { if (message.type === 'addon.faulted') throw new Error(message.reason) },
+})
+const addonId = 'vsidian-test-fixture.controls'
+Object.assign(window, {
+  loadControls: (scriptUri: string) => loader.load({ addonId, generation: 1, page: 'editor', scriptUri, cssUris: [] }),
+  unloadControls: () => loader.unload(addonId, 1),
+})

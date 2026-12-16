@@ -9,6 +9,7 @@ import { currentLocaleLang } from '../shared/i18n'
 import { type AddonSuggestionRegistry, snapshotSuggestionItems, type SuggestionProvider } from './addonSuggestions'
 import { allowsSuggestion, enteredSuggestion, matchSuggestion, suggestionSnapshot, type SuggestionSource } from './suggestionTrigger'
 import { SuggestionList } from './suggestionList'
+import type { ControlActions } from './suggestionControls'
 import type { SuggestionPanel, SuggestionSession } from './suggestionSession'
 
 interface SuggestionState {
@@ -18,6 +19,7 @@ interface SuggestionState {
   context: AddonSuggestionContext
   selection: EditorSelection
   stage: string
+  filter?: string
   /** 一次查询独占一个代次；选项或阶段变化时，旧确认不能提交。 */
   request: AbortController
   pending?: AbortController
@@ -54,7 +56,7 @@ export class SuggestionController {
 
   private source(view: EditorView): SuggestionSource | null {
     const { state } = view
-    if (view !== this.sessions.view || !view.hasFocus || view.compositionStarted ||
+    if (view !== this.sessions.view || !this.sessions.hasFocus || view.compositionStarted ||
       state.readOnly || !state.facet(EditorView.editable) ||
       state.selection.ranges.length !== 1) return null
     return this.deps.source()
@@ -90,8 +92,33 @@ export class SuggestionController {
     return false
   }
 
+  private controlActions(panel: SuggestionPanel): ControlActions {
+    const active = () => {
+      const state = this.current
+      return state?.panel === panel && this.valid(state) ? state : null
+    }
+    return {
+      search: query => {
+        const state = active()
+        if (!state || state.context.query === query) return
+        this.query(state.provider, { ...state.context, query }, state.stage)
+      },
+      filter: id => {
+        const state = active()
+        if (state && state.filter !== id) this.query(state.provider, state.context, state.stage, id)
+      },
+      button: action => {
+        const state = active()
+        if (!state) return
+        if (action.kind === 'accept') this.accept('click')
+        else this.perform(state, action)
+      },
+      key: key => !!active() && this.handleKey(key),
+    }
+  }
+
   /** 同一面板可多次重查/转阶段；每次都换代，且只复用同字段同查询的手动高亮。 */
-  private query(provider: SuggestionProvider, context: AddonSuggestionContext, stage?: string): void {
+  private query(provider: SuggestionProvider, context: AddonSuggestionContext, stage?: string, selectedFilter?: string): void {
     const view = this.sessions.view
     if (!view || provider.signal.aborted) return
     const previous = this.current?.provider === provider ? this.current : null
@@ -104,12 +131,16 @@ export class SuggestionController {
     })
     if (!panel) return
     if (!previous) provider.signal.addEventListener('abort', panel.close, { signal: panel.signal })
+    const controls = provider.registration.controls
+    const filter = selectedFilter ?? previous?.filter ?? controls?.filters?.[0]?.id
     const list = previous?.list ?? new SuggestionList(panel,
-      resolveAddonBehaviorName(provider.registration.name, currentLocaleLang()), index => this.accept('click', index))
+      resolveAddonBehaviorName(provider.registration.name, currentLocaleLang()), index => this.accept('click', index),
+      controls && { controls, actions: this.controlActions(panel) })
+    list.controls?.sync(context.query, filter)
     const state: SuggestionState = {
-      provider, panel, list, context, selection: view.state.selection, stage: nextStage,
+      provider, panel, list, context, selection: view.state.selection, stage: nextStage, filter,
       request: new AbortController(), items: [], active: -1,
-      manualId: sameField && previous.stage === nextStage && previous.context.query === context.query
+      manualId: sameField && previous.stage === nextStage && previous.filter === filter && previous.context.query === context.query
         ? previous.manualId : undefined,
     }
     this.current = state
@@ -125,7 +156,7 @@ export class SuggestionController {
       }
     }
     try {
-      const result = provider.registration.query({ ...context }, { signal: state.request.signal, stage: nextStage, publish })
+      const result = provider.registration.query({ ...context }, { signal: state.request.signal, stage: nextStage, filter, publish })
       if ('then' in result) {
         if (!published) publish({ status: 'loading' })
         void result.then(publish, error => this.fault(state, error))
@@ -188,7 +219,7 @@ export class SuggestionController {
       try {
         const item = state.items[state.active]
         const action = registration.onKey({
-          context: { ...state.context }, key, stage: state.stage, signal: state.request.signal,
+          context: { ...state.context }, key, stage: state.stage, filter: state.filter, signal: state.request.signal,
           item: item ? { ...item } : null,
         })
         if (action !== undefined) return this.perform(state, action)
@@ -225,7 +256,8 @@ export class SuggestionController {
       return this.perform(state, action)
     }
     try {
-      const action = handler({ key, item: { ...item }, stage: state.stage, context: { ...state.context }, signal: intent.signal })
+      const action = handler({ key, item: { ...item }, stage: state.stage, filter: state.filter,
+        context: { ...state.context }, signal: intent.signal })
       if (!('then' in action)) return accept(action)
       void action.then(accept, error => {
         if (state.pending === intent) this.fault(state, error)

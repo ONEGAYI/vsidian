@@ -4279,7 +4279,7 @@ export const STYLE_CONTRACT_ENTRIES: readonly StyleContractEntry[] = [
     purpose: '输入联想标准列表，随光标所在的编辑器定位，内容过高时内部滚动。',
     views: ['live'],
     states: '组件触发联想时挂载；确认、取消、失焦、切换模式或组件停用时移除。',
-    dom: 'document.body 下的 listbox。分组标题和无结果提示不是候选。',
+    dom: 'document.body 下的浮层；纯列表为 listbox，组合控件时由内部 .vsidian-suggestion-list 承担 listbox。分组标题和无结果提示不是候选。',
     example: '.vsidian-suggestion { max-height: 220px; }',
     obsidian: { counterpart: '无（Vsidian 输入联想）', support: 'none' },
     verification: ['浏览器 addonSuggestions；真宿主 T15 输入样例的 paint.suggestions.visible'],
@@ -4296,6 +4296,19 @@ export const STYLE_CONTRACT_ENTRIES: readonly StyleContractEntry[] = [
     obsidian: { counterpart: '无（Vsidian 输入联想）', support: 'none' },
     verification: ['浏览器 addonSuggestions 验证高亮背景与文字命中；真宿主 paint.suggestions.activeLabel'],
     introduced: '#865（开发中）',
+  },
+
+  {
+    id: 'suggestion-controls', domain: 'chrome', category: 'input-suggestions', kind: 'container',
+    target: '.vsidian-suggestion-controls',
+    purpose: '联想组合控件：独立搜索、筛选、预览、操作按钮和底部提示。',
+    views: ['live'],
+    states: '按组件声明显示；当前筛选按钮 aria-pressed=true，无高亮时确认按钮禁用。',
+    dom: '与 .vsidian-suggestion 同节点。控件按需使用 .vsidian-suggestion-search、.vsidian-suggestion-filters、.vsidian-suggestion-preview、.vsidian-suggestion-buttons 和 .vsidian-suggestion-hints。',
+    example: '.vsidian-suggestion-controls .vsidian-suggestion-hints { font-size: 13px; }',
+    obsidian: { counterpart: '无（Vsidian 联想控件）', support: 'none' },
+    verification: ['浏览器 addonSuggestionControls；宿主 paint.suggestions.searchFocused'],
+    introduced: '#873（开发中）',
   },
 
   // ==== 双链联想候选（#376 T01）====

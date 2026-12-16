@@ -231,6 +231,8 @@ bootstrap 锚点是提交而非 tag 的边界：合并采用 merge commit（非 
 
 **语法触发与异步会话组合重锚**（S03 / #869、S05 / #870，2026-12-16）：两侧原锚均从 Git 对象复验。相对 S05（`990eac31`）只报告 S03 已说明的六项变化；相对 S03（`6fb634aa`）只报告 S05 增加查询参数、结果形态及可选动作的 `AddonSuggestionRegistration` 签名变化（`.scratch/merge26/s03-stage2-pre.json`、`.scratch/merge26/s03-stage3-pre.json`）。从组合提交 `5a64c69dc06f1f43e5e1746459d6eec8751942ed` 独立发射 bootstrap 基线，保护触发上下文和会话动作，原字面前缀与单参数同步查询仍可用。50 个条目、30 个签名模块和 11 条历史记录复验一致，11 项检查通过。保留 API 1.10.0 与原门禁。
 
+**输入联想 S06 分支重锚**（#873，2026-12-16）：旧锚 `990eac31` 复验通过，候选仅报告四处签名扩展：注册的可选 `controls`、候选的可选 `preview`、查询和动作的可选 `filter`。旧列表与阶段调用照常工作。由 `b52c640240ef5ed8cd986fb9f68d5e2759b35c6d` 发射 bootstrap 基线，覆盖组合控件及焦点、取消和输入法语义。51 条目、30 个声明模块和 11 条发行台账复验一致，11 项兼容检查通过；保留版本号与检查规则。
+
 ## CI 接线（代码侧，已交付）
 
 `.github/workflows/ci.yml` 新增独立 job **`addon-api-contract`**（job 名即 required status check 的 context 名），与 `style-contract` 同序同型——**先证检查器可信，再信检查结果**：

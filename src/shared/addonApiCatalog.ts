@@ -727,6 +727,27 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     introduced: '#870（开发中）',
   },
   {
+    id: 'suggestions-controls',
+    group: 'page-sdk',
+    title: '联想搜索、筛选、操作、预览与提示',
+    layer: 'stable-candidate',
+    endpoints: ['editor-page'],
+    signatures: [{
+      module: 'src/shared/addonSuggestions.ts',
+      symbols: ['AddonSuggestionControls'],
+    }],
+    purpose: '在标准候选列表中按需组合独立搜索框、单选筛选标签、按钮、纯文本预览和底部提示，不要求实验能力。',
+    semantics: {
+      modes: '编辑器页 Live。默认保留正文焦点；search.autoFocus 为真时，自动触发也会聚焦面板搜索框。Tab 在控件间移动，输入法组合中不查询或提交。',
+      coordinates: '搜索只改变本次 query，原字段的全文 LF、UTF-16 范围和选区不变。筛选默认选中第一项，查询及动作通过 filter 读取当前标签 ID。',
+      lifecycle: '刷新保留输入框与面板焦点。Esc 先收起展开的候选预览，再退出联想；若来源仍有效，取消返回原编辑位置。切到外部控件不抢回焦点。',
+      errors: '无高亮时 accept 按钮禁用；查询失败不把搜索词写入正文。重复筛选 ID 或不合法的控件声明拒绝注册。',
+      history: '搜索、筛选、预览不创建编辑。按钮复用会话动作与候选确认，实际插入仍归目标视图的原子编辑通道。',
+    },
+    verification: ['test/examples/input-behavior/src/symbolPicker.ts', 'test/browser/addonSuggestionControls.mjs', 'test/integration/suite/addonT15Cases.ts'],
+    introduced: '#873（开发中）',
+  },
+  {
     id: 'views-editor',
     group: 'page-sdk',
     title: '统一视图与编辑面（views / editor）',

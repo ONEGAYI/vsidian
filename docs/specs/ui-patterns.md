@@ -303,6 +303,7 @@ aside（合并模式侧区）
 | 双链联想浮层 | 圆角 6px、widget-shadow、widget 变量族、z-index 9500（编辑中瞬态层） | [wikilink-completion.md](wikilink-completion.md) |
 | 标准输入联想列表 | 联想浮层档（6px、widget 阴影、9500），列表内滚动；候选行 4px 圆角，图标、主副标题和徽章分列，命中段加粗并加下划线。高亮取列表焦点色并同步 `aria-selected`，分组和状态行不参与选择。 | [input-suggestions.md](input-suggestions.md) §5；浏览器 `addonSuggestions` 与宿主 `paint.suggestions` |
 | 联想查询状态 | 同一列表顶部以弱化文字显示加载、部分就绪、无结果或读取失败状态；`role=status` 不作选项。部分就绪时其下的真实选项可选择，刷新按身份保留用户高亮。 | [input-suggestions.md](input-suggestions.md) §5.1；浏览器 `suggestionStages` |
+| 联想组合控件 | 沿用联想浮层档位。独立搜索、单选筛选标签在上，候选区独立滚动，预览、操作和底部按键提示按需放在下方；窄窗随视口收缩。焦点环使用 `--vscode-focusBorder`，选中标签和主按钮使用按钮主题色。 | [input-suggestions.md](input-suggestions.md) §5.2；浏览器 `addonSuggestionControls`、宿主 `paint.suggestions.searchFocused` |
 | frontmatter Popover | 圆角 10px、阴影 §1.3（.18 透明度档）、z-index 9000 | [frontmatter-table.md](frontmatter-table.md)；公开契约 frontmatter 类目 |
 | 富文本粘贴对话框 | 模态对话框、圆角 8px、editorWidget 变量族、z-index 10000 | [rich-text-paste.md](rich-text-paste.md) |
 | 设置页页内菜单（快捷键「更多操作」） | 局部绝对定位、圆角 8px、阴影 §1.3、z-index 6（页内局部小值） | `settingsPage.css` 快捷键菜单段 |

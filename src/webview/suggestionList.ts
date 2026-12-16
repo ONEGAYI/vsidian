@@ -1,4 +1,5 @@
-import type { AddonSuggestionItem } from '../shared/addonSuggestions'
+import type { AddonSuggestionControls, AddonSuggestionItem } from '../shared/addonSuggestions'
+import { SuggestionControls, type ControlActions } from './suggestionControls'
 import { t } from '../shared/i18n'
 import type { SuggestionPanel } from './suggestionSession'
 import './suggestionList.css'
@@ -33,15 +34,25 @@ function itemRow(item: AddonSuggestionItem, index: number): HTMLElement {
 
 /** 标准列表只操作所属面板。选中项由会话给定，分组、状态等辅助行不参与索引。 */
 export class SuggestionList {
+  readonly controls?: SuggestionControls
+  private readonly listbox: HTMLDivElement
   private rows: HTMLElement[] = []
+  private items: readonly AddonSuggestionItem[] = []
   private anchor = 0
 
-  constructor(private readonly panel: SuggestionPanel, label: string, accept: (index: number) => void) {
+  constructor(private readonly panel: SuggestionPanel, label: string, accept: (index: number) => void,
+    options?: { controls: AddonSuggestionControls; actions: ControlActions }) {
     const { element, signal } = panel
     element.className = 'vsidian-suggestion'
-    element.setAttribute('role', 'listbox')
     element.setAttribute('aria-label', label)
+    if (options) {
+      this.controls = new SuggestionControls(panel, options.controls, options.actions, () => panel.show(this.anchor))
+    }
+    this.listbox = this.controls?.listbox ?? element
+    this.listbox.setAttribute('role', 'listbox')
+    this.listbox.setAttribute('aria-label', label)
     element.addEventListener('pointerdown', event => {
+      if (event.target instanceof Element && event.target.closest('input, button, summary')) return
       event.preventDefault()
       const row = event.target instanceof Element ? event.target.closest<HTMLElement>('[role=option]') : null
       if (event.button === 0 && row) accept(Number(row.dataset.index))
@@ -51,6 +62,7 @@ export class SuggestionList {
   render(items: readonly AddonSuggestionItem[], anchor: number, active: number,
     status: 'ready' | 'partial' | 'loading' | 'failed' = 'ready'): void {
     this.anchor = anchor
+    this.items = items
     this.rows = items.map(itemRow)
     const list = document.createDocumentFragment()
     if (status !== 'ready' || !items.length) {
@@ -64,12 +76,13 @@ export class SuggestionList {
       group = item.group
       list.append(this.rows[index])
     })
-    this.panel.element.replaceChildren(list)
+    this.listbox.replaceChildren(list)
     this.select(active)
   }
 
   select(active: number): void {
     this.rows.forEach((row, i) => row.setAttribute('aria-selected', String(i === active)))
+    this.controls?.select(this.rows[active], this.items[active])
     this.panel.show(this.anchor, this.rows[active])
   }
 }

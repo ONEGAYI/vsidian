@@ -3,10 +3,20 @@
 import type { Extension } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 
+const panelOwners = new WeakMap<Element, EditorView>()
+
+/** 只认平台挂载的当前面板。文档捕获层据此把面板按键与正文快捷键分开。 */
+export function suggestionViewFor(target: EventTarget | null): EditorView | undefined {
+  const root = target instanceof Element ? target.closest('.vsidian-suggestion') : null
+  return root ? panelOwners.get(root) : undefined
+}
+
 /** 只在本次打开期间有效。面板自己的 DOM 监听也应绑定 signal。 */
 export interface SuggestionPanel {
   readonly element: HTMLDivElement
   readonly signal: AbortSignal
+  /** 平台控件可先收起展开内容，不能拦截后续 Esc。 */
+  collapse?(): boolean
   /** 更新内容后按字段起点定位，并让当前高亮项可见。 */
   show(anchor: number, active?: Element | null): void
   close(): void
@@ -24,6 +34,30 @@ export class SuggestionSession {
     return this.current !== null
   }
 
+  get hasFocus(): boolean {
+    return !!(this.editor?.hasFocus || this.current?.element.contains(document.activeElement))
+  }
+
+  private escape(): void {
+    if (!this.current?.collapse?.()) this.close()
+  }
+
+  private onFocusOut(event: FocusEvent): void {
+    const panel = this.current
+    const view = this.editor
+    if (!panel || !view) return
+    const stillHere = (target: Node | null) => panel.element.contains(target) ||
+      (target instanceof HTMLElement && view.contentDOM.contains(target) && EditorView.findFromDOM(target) === view)
+    if (event.relatedTarget instanceof Node) {
+      if (!stillHere(event.relatedTarget)) panel.close()
+    } else {
+      // 无 relatedTarget 时只复核原面板；切换实例后不能关闭新会话。
+      queueMicrotask(() => {
+        if (!stillHere(document.activeElement)) panel.close()
+      })
+    }
+  }
+
   attach(view: EditorView): void {
     this.editor = view
   }
@@ -33,25 +67,13 @@ export class SuggestionSession {
       key: 'Escape',
       run: (view) => {
         if (!this.current || view.compositionStarted) return false
-        this.close()
+        this.escape()
         return true
       },
     }]),
     EditorView.domEventHandlers({
-      focusout: (event, view) => {
-        const panel = this.current
-        if (!panel) return false
-        // 嵌入编辑器虽在外层正文 DOM 内，却是另一个输入目标。
-        const stillHere = (target: Node | null) =>
-          target instanceof HTMLElement && view.contentDOM.contains(target) && EditorView.findFromDOM(target) === view
-        if (event.relatedTarget instanceof Node) {
-          if (!stillHere(event.relatedTarget)) panel.close()
-        } else {
-          // 焦点真正离开才关闭。无 relatedTarget 时延后核对，只关原来的浮层。
-          queueMicrotask(() => {
-            if (!stillHere(document.activeElement)) panel.close()
-          })
-        }
+      focusout: event => {
+        this.onFocusOut(event)
         return false
       },
     }),
@@ -77,14 +99,35 @@ export class SuggestionSession {
       },
       close: () => {
         if (this.current !== panel) return
+        const restore = element.contains(document.activeElement)
         this.current = null
+        panelOwners.delete(element)
         events.abort()
         element.remove()
         onClose()
+        // 等确认写入和模式切换落定。不要抢走用户刚移到外部控件或另一个实例的焦点。
+        if (restore) queueMicrotask(() => {
+          if (!this.current && this.editor === view && document.activeElement === document.body &&
+            view.dom.isConnected && view.dom.getClientRects().length && !view.state.readOnly &&
+            view.state.facet(EditorView.editable)) view.focus()
+        })
       },
     }
     this.current = panel
+    panelOwners.set(element, view)
     document.body.appendChild(element)
+    element.addEventListener('focusout', event => this.onFocusOut(event), { signal })
+    let composing = false
+    element.addEventListener('compositionstart', () => { composing = true }, { capture: true, signal })
+    element.addEventListener('compositionend', () => { composing = false }, { capture: true, signal })
+    element.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || composing || event.isComposing || event.keyCode === 229) return
+      event.preventDefault()
+      event.stopPropagation()
+      this.escape()
+    }, { capture: true, signal })
+    // 不转发给 webview 预载脚本；未处理的文本、Tab 和原生撤销仍归当前控件。
+    element.addEventListener('keydown', event => event.stopPropagation(), { signal })
     // 固定定位：编辑器本身和外层滚动都会移动字段，候选列表内部滚动则不参与。
     document.addEventListener('scroll', (event) => {
       if (event.target instanceof Node && event.target.contains(view.scrollDOM)) reposition()
@@ -114,7 +157,7 @@ function placePopup(popup: HTMLElement, view: EditorView, anchorPos: number): vo
     popup.style.display = 'none'
     return
   }
-  popup.style.visibility = 'hidden'
+  // 测量时不切换 visibility，避免浏览器使正在编辑的搜索框失焦。
   popup.style.display = 'flex'
   const height = popup.offsetHeight
   const width = popup.offsetWidth

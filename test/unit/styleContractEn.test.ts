@@ -95,17 +95,17 @@ describe('英文覆盖一致性契约（#178 机制 + #179 content 域全量 + #
     }
   })
 
-  it('chrome 域全部 160 条 id 均有英文覆盖（含标准输入联想列表与候选行）', () => {
+  it('chrome 域全部 161 条 id 均有英文覆盖（含联想列表、候选行和组合控件）', () => {
     const chromeIds = STYLE_CONTRACT_ENTRIES.filter((e) => e.domain === 'chrome').map((e) => e.id)
-    expect(chromeIds.length).toBe(160)
+    expect(chromeIds.length).toBe(161)
     for (const id of chromeIds) {
       expect(STYLE_CONTRACT_EN_OVERRIDES[id], `chrome 条目缺英文覆盖：${id}`).toBeDefined()
     }
   })
 
-  it('两域合计 259 条均有英文覆盖，无覆盖表缺口', () => {
-    expect(STYLE_CONTRACT_ENTRIES.length).toBe(259)
-    expect(Object.keys(STYLE_CONTRACT_EN_OVERRIDES).length).toBe(259)
+  it('两域合计 260 条均有英文覆盖，无覆盖表缺口', () => {
+    expect(STYLE_CONTRACT_ENTRIES.length).toBe(260)
+    expect(Object.keys(STYLE_CONTRACT_EN_OVERRIDES).length).toBe(260)
     for (const entry of STYLE_CONTRACT_ENTRIES) {
       expect(STYLE_CONTRACT_EN_OVERRIDES[entry.id], `条目缺英文覆盖：${entry.id}`).toBeDefined()
     }
@@ -121,8 +121,9 @@ describe('英文覆盖一致性契约（#178 机制 + #179 content 域全量 + #
   })
 
   it.each([
-    ['suggestion-list', '.vsidian-suggestion', 'Listbox under document.body'],
+    ['suggestion-list', '.vsidian-suggestion', 'the inner .vsidian-suggestion-list is the listbox'],
     ['suggestion-item', '.vsidian-suggestion-item', '.vsidian-suggestion-highlight'],
+    ['suggestion-controls', '.vsidian-suggestion-controls', '.vsidian-suggestion-search'],
   ])('输入联想 %s 的四个双语字段均取英文，选择器保持原名', (id, target, dom) => {
     const entry = entryById.get(id)!
     expect(entry).toMatchObject({ domain: 'chrome', category: 'input-suggestions', target })

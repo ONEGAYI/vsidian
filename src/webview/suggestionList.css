@@ -76,3 +76,87 @@
   background: var(--vscode-badge-background, color-mix(in srgb, currentColor 10%, transparent));
   color: var(--vscode-badge-foreground, inherit);
 }
+
+/* 常用控件持久挂载，只有中间的候选区随方向键滚动。 */
+.vsidian-suggestion-controls {
+  width: min(340px, calc(100vw - 16px));
+  max-height: min(420px, calc(100vh - 16px));
+  padding: 8px;
+  gap: 6px;
+}
+.vsidian-suggestion-controls > :not(.vsidian-suggestion-list) {
+  flex: none;
+}
+.vsidian-suggestion-list {
+  min-height: min(46px, 20vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.vsidian-suggestion-search {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--vscode-input-border, color-mix(in srgb, currentColor 22%, transparent));
+  border-radius: 4px;
+  background: var(--vscode-input-background, Canvas);
+  color: var(--vscode-input-foreground, CanvasText);
+  font: inherit;
+}
+.vsidian-suggestion-filters, .vsidian-suggestion-buttons, .vsidian-suggestion-hints {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.vsidian-suggestion-buttons {
+  justify-content: flex-end;
+}
+.vsidian-suggestion-controls button {
+  padding: 4px 10px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.vsidian-suggestion-controls button:hover {
+  background: var(--vscode-list-hoverBackground, color-mix(in srgb, currentColor 8%, transparent));
+}
+.vsidian-suggestion-controls button[aria-pressed=true], .vsidian-suggestion-buttons button:first-child {
+  background: var(--vscode-button-background, Highlight);
+  color: var(--vscode-button-foreground, HighlightText);
+}
+.vsidian-suggestion-controls button:disabled {
+  cursor: default;
+  opacity: .55;
+}
+.vsidian-suggestion-controls :is(input, button, summary):focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, Highlight);
+  outline-offset: -1px;
+}
+.vsidian-suggestion-preview {
+  overflow-wrap: anywhere;
+  padding: 4px 8px;
+}
+.vsidian-suggestion-preview summary {
+  cursor: pointer;
+}
+.vsidian-suggestion-preview > div {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  overflow-y: auto;
+  max-height: min(6em, 16vh);
+}
+.vsidian-suggestion-preview, .vsidian-suggestion-hints {
+  border-top: 1px solid var(--vscode-widget-border, color-mix(in srgb, currentColor 18%, transparent));
+}
+.vsidian-suggestion-hints {
+  padding: 6px 6px 0;
+  gap: 4px 14px;
+  color: var(--vscode-descriptionForeground, inherit);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}

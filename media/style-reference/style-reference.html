@@ -1448,7 +1448,7 @@ ul.legend { padding-left: 18px; font-size: 13px; }
     </article>
   </section>
   <section class="domain" data-domain="chrome">
-    <h1 style="font-size:19px;margin-bottom:4px">界面域（160 条）</h1>
+    <h1 style="font-size:19px;margin-bottom:4px">界面域（161 条）</h1>
     <p class="note">界面域条目（#133 起逐项核实）：静态入口经探针在真实渲染中断言，交互态入口由浏览器/集成套件按行为路径验证；第三方渲染器（KaTeX/Mermaid）内部 DOM 不承诺为稳定接口（见各域「限制」类目）。</p>
     <h2>界面域 · 公式（5）</h2>
     <article class="entry" id="live-math">
@@ -3620,7 +3620,7 @@ ul.legend { padding-left: 18px; font-size: 13px; }
       <p class="verify">验证：单元 gitGutterCssContract：布局、形态与主题变量；浏览器 gitGutter：计算样式、像素与真实鼠标；真宿主 view.state.paint.gitGutter：实际绘制与设置热切换</p>
       <p class="life">引入：#782</p>
     </article>
-    <h2>界面域 · 输入联想（2）</h2>
+    <h2>界面域 · 输入联想（3）</h2>
     <article class="entry" id="suggestion-list">
       <h3><code>.vsidian-suggestion</code><span class="eid">suggestion-list</span></h3>
       <p class="purpose">输入联想标准列表，随光标所在的编辑器定位，内容过高时内部滚动。</p>
@@ -3628,7 +3628,7 @@ ul.legend { padding-left: 18px; font-size: 13px; }
 <p class="states">状态：组件触发联想时挂载；确认、取消、失焦、切换模式或组件停用时移除。</p>
       <p class="obsidian">Obsidian 对应：无（Vsidian 输入联想）</p>
 
-      <p class="dom">DOM 关系：document.body 下的 listbox。分组标题和无结果提示不是候选。</p>
+      <p class="dom">DOM 关系：document.body 下的浮层；纯列表为 listbox，组合控件时由内部 .vsidian-suggestion-list 承担 listbox。分组标题和无结果提示不是候选。</p>
       <pre><code>.vsidian-suggestion { max-height: 220px; }</code></pre>
       <p class="verify">验证：浏览器 addonSuggestions；真宿主 T15 输入样例的 paint.suggestions.visible</p>
       <p class="life">引入：#865（开发中）</p>
@@ -3644,6 +3644,18 @@ ul.legend { padding-left: 18px; font-size: 13px; }
       <pre><code>.vsidian-suggestion-item[aria-selected=true] { outline: 1px solid var(--vscode-focusBorder); }</code></pre>
       <p class="verify">验证：浏览器 addonSuggestions 验证高亮背景与文字命中；真宿主 paint.suggestions.activeLabel</p>
       <p class="life">引入：#865（开发中）</p>
+    </article>
+    <article class="entry" id="suggestion-controls">
+      <h3><code>.vsidian-suggestion-controls</code><span class="eid">suggestion-controls</span></h3>
+      <p class="purpose">联想组合控件：独立搜索、筛选、预览、操作按钮和底部提示。</p>
+      <p class="views"><span class="badge">实时预览</span> <span class="support support-none">none</span></p>
+<p class="states">状态：按组件声明显示；当前筛选按钮 aria-pressed=true，无高亮时确认按钮禁用。</p>
+      <p class="obsidian">Obsidian 对应：无（Vsidian 联想控件）</p>
+
+      <p class="dom">DOM 关系：与 .vsidian-suggestion 同节点。控件按需使用 .vsidian-suggestion-search、.vsidian-suggestion-filters、.vsidian-suggestion-preview、.vsidian-suggestion-buttons 和 .vsidian-suggestion-hints。</p>
+      <pre><code>.vsidian-suggestion-controls .vsidian-suggestion-hints { font-size: 13px; }</code></pre>
+      <p class="verify">验证：浏览器 addonSuggestionControls；宿主 paint.suggestions.searchFocused</p>
+      <p class="life">引入：#873（开发中）</p>
     </article>
   </section>
 <p style="margin-top:48px;color:color-mix(in srgb, currentColor 50%, transparent);font-size:12px">由 src/shared/styleContract.ts 生成（scripts/genStyleGuide.mjs）；产物一致性由 test/unit/styleGuideGen.test.ts 钉住。</p>

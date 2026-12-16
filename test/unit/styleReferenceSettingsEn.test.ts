@@ -92,12 +92,12 @@ describe('样式参考英文 UI 呈现（#178 试点）', () => {
     expect(mathCard.textContent).not.toContain('公式渲染态稳定容器')
   })
 
-  it('英文环境：输入联想类目展示列表和候选行的英文用途、状态与对应关系', () => {
+  it('英文环境：输入联想类目展示列表、候选行和组合控件的英文用途、状态与对应关系', () => {
     const parent = mountDetail('suggestion-list')
     const category = parent.querySelector<HTMLButtonElement>('.vsidian-style-ref-cat[data-category="input-suggestions"]')!
     expect(category.querySelector('.vsidian-style-ref-cat-name')!.textContent).toBe('Input suggestions')
-    expect(category.querySelector('.vsidian-style-ref-cat-count')!.textContent).toBe('2')
-    const ids = ['suggestion-list', 'suggestion-item']
+    expect(category.querySelector('.vsidian-style-ref-cat-count')!.textContent).toBe('3')
+    const ids = ['suggestion-list', 'suggestion-item', 'suggestion-controls']
     expect([...parent.querySelectorAll<HTMLElement>('.vsidian-style-ref-entry')].map(card => card.dataset.entry)).toEqual(ids)
     for (const id of ids) {
       const card = cardOf(parent, id)

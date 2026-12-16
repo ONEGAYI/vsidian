@@ -102,6 +102,7 @@ import {
   releaseRefSourceLease,
   REF_FM_CLASS_NAMES,
 } from './refReadingContent'
+import { suggestionViewFor } from './suggestionSession'
 import { t } from '../shared/i18n'
 import { shouldApplyHoverVersion } from '../shared/hoverRefresh'
 import type { HoverPreviewFailReason, HoverPreviewResult, WebviewToHost } from '../shared/protocol'
@@ -1348,7 +1349,7 @@ function openPopup(anchor: HTMLElement, spec: HoverPopupTargetSpec | null, optio
   // 编辑器）；端口在场但焦点在编辑器外 = 消隐意图，经显式退出链路（dirty
   // 弹三项模态、干净直接退出编辑，完成后关浮窗）；无端口保持原瞬态语义
   const onKeydown = (event: KeyboardEvent): void => {
-    if (event.key !== 'Escape') {
+    if (event.key !== 'Escape' || suggestionViewFor(event.target)) {
       return
     }
     if (popup?.root?.isCloseDialogOpen()) {

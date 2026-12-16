@@ -14,6 +14,7 @@
 - 输入联想（#869）可按[语法位置、选区与触发起因](docs/addons/guide/editing-behaviors-and-commands.md#按语法位置和按键触发)匹配。原有字面前缀继续可用；另支持局部正则、同步回调、移入和可改绑的专用键。`on: []` 配合 `shortcut` 只接受直达。
 
 - 输入联想（#870）新增异步结果与分帧刷新、按阶段处理按键和确认、连续插入与同组件命令。既有单参数查询回调和数组返回值仍可用。见[异步候选与连续插入](docs/addons/guide/editing-behaviors-and-commands.md#异步候选与连续插入)。
+- 输入联想可选 `controls`（#873）：用稳定接口加入搜索框、筛选标签、按钮、候选预览与提示。查询和动作的 `filter` 返回当前标签 ID，候选的 `preview` 提供预览文字。见[独立搜索与控件](docs/addons/guide/editing-behaviors-and-commands.md#独立搜索与控件)。
 
 ## 1.10.0 - 2026-12-14
 

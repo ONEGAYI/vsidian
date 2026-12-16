@@ -35,7 +35,7 @@ const bridge: VsCodeBridge = {
   setState() {},
 }
 
-const controller = new WebviewSyncController(bridge)
+export const controller = new WebviewSyncController(bridge)
 controller.mount(document.getElementById('app')!, [
   keymap.of(defaultKeymap),
   EditorState.allowMultipleSelections.of(true),

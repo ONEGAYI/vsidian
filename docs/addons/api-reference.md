@@ -77,6 +77,7 @@
     - [`document-navigation` 文档打开与定位（views.openDocument）](#document-navigation)
     - [`suggestions-register` 输入联想注册（suggestions.register）](#suggestions-register)
     - [`suggestions-actions` 联想查询、阶段和动作](#suggestions-actions)
+    - [`suggestions-controls` 联想搜索、筛选、操作、预览与提示](#suggestions-controls)
     - [`views-editor` 统一视图与编辑面（views / editor）](#views-editor)
     - [`cm6-experimental` 实验入口：共享 CM6 运行时（experimental.cm6）](#cm6-experimental)
     - [`heading-fold-experimental` 实验入口：标题折叠查询与命令（experimental.headingFold）](#heading-fold-experimental)
@@ -964,6 +965,7 @@ export interface AddonSuggestionRegistration {
   readonly id: string
   readonly name: AddonBehaviorName
   readonly purpose: string
+  readonly controls?: AddonSuggestionControls
   /** 非空字面前缀；或在光标左侧本行末尾匹配的正则（首组为查询，缺省用整个匹配）；
    * 或本页同步判定，true 表示替换当前选区，亦可指定查询及替换范围。 */
   readonly trigger: string | RegExp | ((context: AddonSuggestionTriggerContext) => boolean | AddonSuggestionMatch | null)
@@ -992,6 +994,8 @@ export interface AddonSuggestionItem {
   readonly icon?: string
   readonly group?: string
   readonly badge?: string
+  /** 标准预览区展示的纯文本，不修改文档。 */
+  readonly preview?: string
   /** label 内按位置升序、不重叠的 UTF-16 命中范围。 */
   readonly highlights?: readonly { readonly from: number; readonly to: number }[]
   readonly insertText: string
@@ -1071,6 +1075,8 @@ export type AddonSuggestionResult =
 /** 只在本次查询有效。改词、重查、转阶段或释放后 signal 终止，迟到帧被丢弃。 */
 export interface AddonSuggestionQuery {
   readonly stage: string
+  /** 当前筛选标签 ID，默认第一项。未提供标签时为 undefined。 */
+  readonly filter?: string
   readonly signal: AbortSignal
   publish(result: AddonSuggestionResult): void
 }
@@ -1086,6 +1092,7 @@ export type AddonSuggestionAction =
 export interface AddonSuggestionEvent {
   readonly context: AddonSuggestionContext
   readonly stage: string
+  readonly filter?: string
   readonly key: string
   readonly item: AddonSuggestionItem | null
   readonly signal: AbortSignal
@@ -1093,6 +1100,40 @@ export interface AddonSuggestionEvent {
 ```
 
 **验证**：`test/fixtures/addon-v02/addon/suggestionSymbols.ts`、`test/browser/suggestionStages.mjs`、`test/unit/addonCommandsRuntime.test.ts`
+
+### `suggestions-controls` 联想搜索、筛选、操作、预览与提示
+
+**分层**：稳定 API 面（发行状态见台账与条目说明） · **执行端**：编辑器页 · **引入**：#873（开发中）
+
+**目标**：在标准候选列表中按需组合独立搜索框、单选筛选标签、按钮、纯文本预览和底部提示，不要求实验能力。
+
+语义要点：
+- **适用模式**：编辑器页 Live。默认保留正文焦点；search.autoFocus 为真时，自动触发也会聚焦面板搜索框。Tab 在控件间移动，输入法组合中不查询或提交。
+- **坐标与数据形状**：搜索只改变本次 query，原字段的全文 LF、UTF-16 范围和选区不变。筛选默认选中第一项，查询及动作通过 filter 读取当前标签 ID。
+- **生命周期**：刷新保留输入框与面板焦点。Esc 先收起展开的候选预览，再退出联想；若来源仍有效，取消返回原编辑位置。切到外部控件不抢回焦点。
+- **错误与拒绝**：无高亮时 accept 按钮禁用；查询失败不把搜索词写入正文。重复筛选 ID 或不合法的控件声明拒绝注册。
+- **历史与撤回**：搜索、筛选、预览不创建编辑。按钮复用会话动作与候选确认，实际插入仍归目标视图的原子编辑通道。
+
+签名事实源：`src/shared/addonSuggestions.ts`
+
+```ts
+/** 仅声明需要的控件。文字由组件按页面语言提供，均作为纯文本显示。 */
+export interface AddonSuggestionControls {
+  /** 搜索只改变本次查询，默认焦点仍在正文；autoFocus 为真时打开即聚焦。 */
+  readonly search?: { readonly label: string; readonly autoFocus?: boolean }
+  readonly filters?: readonly { readonly id: string; readonly label: string }[]
+  /** accept 复用本次真实高亮的确认路径；无高亮时按钮禁用。 */
+  readonly buttons?: readonly {
+    readonly label: string
+    readonly action: AddonSuggestionAction | { kind: 'accept' }
+  }[]
+  /** 可收起的预览区，展示当前高亮项的 preview。 */
+  readonly preview?: { readonly label: string }
+  readonly hints?: readonly string[]
+}
+```
+
+**验证**：`test/examples/input-behavior/src/symbolPicker.ts`、`test/browser/addonSuggestionControls.mjs`、`test/integration/suite/addonT15Cases.ts`
 
 ### `views-editor` 统一视图与编辑面（views / editor）
 
