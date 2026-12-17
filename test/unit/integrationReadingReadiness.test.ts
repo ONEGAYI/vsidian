@@ -241,6 +241,28 @@ it('P2-04 保存采样不能把磁盘更新当成 dirty 已清零（#552 / #281�
   await expect(sample(async () => '【嵌入编辑】', { isDirty: false })).resolves.toBe(true)
 })
 
+it('P2-11 粘贴采样同时等待目标 B 的图片引用和 dirty 通知（#288）', () => {
+  const callbacks: ts.Expression[] = []
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'poll' &&
+      ts.isStringLiteral(node.arguments[0]!) && node.arguments[0].text === 'B 收到粘贴插入') callbacks.push(node.arguments[1]!)
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  expect(callbacks).toHaveLength(1)
+  const sample = new Function('vscode', 'targetUri', `return (${callbacks[0]!.getText(source)})();`)
+  const image = '![Pasted image 20261117000100](Pasted%20image%2020261117000100.png)'
+  const parent = { uri: 'a.md', getText: () => image, isDirty: true }
+  const target = { uri: 'b.md', getText: () => image, isDirty: false }
+  const read = () => sample({ workspace: { textDocuments: [parent, target] } }, target.uri)
+  expect(read()).toBeUndefined()
+  target.isDirty = true
+  target.getText = () => '旧内容'
+  expect(read()).toBeUndefined()
+  target.getText = () => image
+  expect(read()).toBe(target)
+})
+
 it('P2-11 图片粘贴保存采样同时等待新引用落盘和 B 权威文档干净（#288）', async () => {
   const callbacks: ts.Expression[] = []
   const visit = (node: ts.Node): void => {

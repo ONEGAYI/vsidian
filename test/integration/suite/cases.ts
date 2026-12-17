@@ -18844,9 +18844,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
     // B 权威文本收到插入（经 B 会话标准 edit.request——宿主 B 会话 applyEdit）；
     // same-dir 模式 = B 同目录落盘（subpath 属 workspace-root 模式，此处不
     // 参与——与 #161 主面板语义完全同款，插入为时间戳名 percent-encoded 引用）
+    // 图片引用的正文变更可能早于 dirty 通知，两者同到才检查未保存状态。
     const bDoc = await poll('B 收到粘贴插入', () => {
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === targetUri.toString())
-      return doc && /!\[Pasted image \d{14}\]\(Pasted%20image%20\d{14}\.png\)/.test(doc.getText()) ? doc : undefined
+      return doc?.isDirty && /!\[Pasted image \d{14}\]\(Pasted%20image%20\d{14}\.png\)/.test(doc.getText()) ? doc : undefined
     })
     assert(bDoc.isDirty, '粘贴插入后目标 B dirty（未保存）')
 
