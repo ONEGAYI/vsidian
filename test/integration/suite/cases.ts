@@ -5741,7 +5741,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       const s = (await vscode.commands.executeCommand(CMD.viewState, uri, 0)) as ViewState | undefined
       return s?.text === text.replace('目标词', '替换词') ? s : undefined
     })
-    let session1 = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    let session1 = await waitForWriteReceipt('替换下一个宿主回执', uri, doc, text.replace('目标词', '替换词'), session0)
     assert(session1.appliedEdits === session0.appliedEdits + 1, `替换下一个应恰为一笔写回，实际 ${session0.appliedEdits} → ${session1.appliedEdits}`)
     assert(doc.isDirty, '替换后文档应 dirty')
     // 关闭面板归还焦点后再 undo（undo 作用于活跃编辑器，焦点不应留在
@@ -5767,7 +5767,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       const s = (await vscode.commands.executeCommand(CMD.viewState, uri, 0)) as ViewState | undefined
       return s?.text === allReplaced ? s : undefined
     })
-    const session2 = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    const session2 = await waitForWriteReceipt('全部替换宿主回执', uri, doc, allReplaced, session1)
     assert(session2.appliedEdits === session1.appliedEdits + 1, `全部替换应整批恰为一笔写回，实际 ${session1.appliedEdits} → ${session2.appliedEdits}`)
     // 归还焦点后一次撤销恢复整批（整批一笔撤销）
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.find.close' })
@@ -5841,7 +5841,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       const s = (await vscode.commands.executeCommand(CMD.viewState, uri, 0)) as ViewState | undefined
       return s?.text === afterNext ? s : undefined
     })
-    let session = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    let session = await waitForWriteReceipt('正文首项替换宿主回执', uri, doc, afterNext, session0)
     assert(session.appliedEdits === session0.appliedEdits + 1, `替换下一个应恰为一笔写回，实际 ${session0.appliedEdits} → ${session.appliedEdits}`)
     assert(v.text.slice(0, bodyStart) === headText, '替换下一个后头区源文本逐字节不变')
     assert(v.liveSyntax?.frontmatterLines === 5, `头区仍按成型 frontmatter 渲染（5 行），实际 ${v.liveSyntax?.frontmatterLines}`)
@@ -5854,7 +5854,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       const s = (await vscode.commands.executeCommand(CMD.viewState, uri, 0)) as ViewState | undefined
       return s?.text === allReplaced ? s : undefined
     })
-    session = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    session = await waitForWriteReceipt('正文全部替换宿主回执', uri, doc, allReplaced, session)
     assert(session.appliedEdits === session0.appliedEdits + 2, `全部替换应整批恰为一笔写回，实际累计 ${session.appliedEdits}`)
     // 面板计数与实际替换数一致：初始面板 3 命中 → 全文恰 3 处「替换词」
     assert(v.text.split('替换词').length - 1 === 3, `替换数应与面板初始计数一致（3），实际 ${v.text.split('替换词').length - 1}`)
@@ -6446,8 +6446,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand(CMD.postToPanel, uri, {
       kind: 'table.test.drag', sourceIndex: 2, targetSlot: 0,
     })
-    await poll('拖动写回权威 CRLF 文本', () => doc.getText() === moved ? true : undefined)
-    const after = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    const after = await waitForWriteReceipt('拖动写回权威 CRLF 文本', uri, doc, moved, before)
     assert(after.appliedEdits === before.appliedEdits + 1, '一次拖动必须只产生一笔 applyEdit')
     assert(await doc.save(), '拖排行保存失败')
     assert(await readDisk('table43-crlf.md') === moved, '拖排行保存回读丢失 CRLF 或顺序')
@@ -6458,7 +6457,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
 
   ['创建空表格命令：行内拆分、上下空行、CRLF 回读与单次撤销', async () => {
     await openWithEditor('table-create-crlf.md')
-    await waitSessionReady('table-create-crlf.md')
+    const initial = await waitSessionReady('table-create-crlf.md')
     const uri = wsUri('table-create-crlf.md').toString()
     const doc = await vscode.workspace.openTextDocument(wsUri('table-create-crlf.md'))
     const original = '左文右文\r\n尾段\r\n'
@@ -6467,8 +6466,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.locate', offset: 2 })
     const invoked = await vscode.commands.executeCommand('onegayi.vsidian.table.create')
     assert(invoked === true, '创建表格命令应在活动 Vsidian 编辑器中可用')
-    await poll('创建表格写回 CRLF 文档', () => doc.getText() === expected ? true : undefined)
-    const state = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    const state = await waitForWriteReceipt('创建表格写回 CRLF 文档', uri, doc, expected, initial)
     assert(state.appliedEdits === 1, '创建表格应只产生一笔宿主编辑')
     assert(await doc.save(), '创建表格保存失败')
     assert(await readDisk('table-create-crlf.md') === expected, '创建表格保存回读未保留 CRLF 或上下文')

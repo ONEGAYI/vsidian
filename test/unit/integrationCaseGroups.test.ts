@@ -529,7 +529,10 @@ it('CI 分开运行六组双宿主强制分片和敏感组，敏感失败不被�
   expect(coreRun.env.VSIDIAN_ITEST_SHARDS).toBe('2')
   expect(coreRun.env.VSIDIAN_TEST_SHARD).toBeUndefined()
   const report = jobs.integration_shard.steps.find((s: { uses?: string }) => s.uses === 'actions/upload-artifact@v4')
-  expect(report.with.path).toBe('.vscode-test/integration-dev-s*.log')
+  expect(report.with.path.trim().split('\n')).toEqual([
+    '.vscode-test/integration-dev-s1.log', '.vscode-test/integration-dev-s2.log',
+  ])
+  expect(report.with['include-hidden-files']).toBe(true)
   expect(report.with['if-no-files-found']).toBe('error')
   expect(coreRun.env.VSIDIAN_TEST_GROUP).toBe('core')
   expect(coreRun.env.VSIDIAN_TEST_SHARD_STRATEGY).toBe('duration')

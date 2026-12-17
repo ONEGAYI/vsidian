@@ -229,6 +229,32 @@ it.each([
   await expect(simulate(0)).rejects.toThrow()
 })
 
+it('替换时 webview 先回显不能替代宿主的一笔写回', async () => {
+  const helper = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'waitForWriteReceipt')!
+  const start = source.text.indexOf("await poll('替换下一个写回'")
+  const end = source.text.indexOf("assert(doc.isDirty, '替换后文档应 dirty')", start)
+  expect(start).toBeGreaterThan(0)
+  expect(end).toBeGreaterThan(start)
+  const code = ts.transpile(`${helper.getText(source)}; return (async () => { ${source.text.slice(start, end)} })();`,
+    { target: ts.ScriptTarget.ES2022 })
+  const run = new Function('vscode', 'CMD', 'uri', 'doc', 'poll', 'session0', 'assert', 'text', code)
+  async function simulate(delta: number) {
+    let reads = 0
+    await run({ commands: { executeCommand: async (id: string) => id === 'view'
+      ? { text: '替换词' } : { appliedEdits: reads++ === 0 ? 0 : delta } } }, { viewState: 'view', sessionState: 'session' },
+    'file:///find.md', { getText: () => '替换词' }, async (label: string, sample: () => Promise<unknown>) => {
+      for (let i = 0; i < 2; i++) {
+        const state = await sample()
+        if (state !== undefined) return state
+      }
+      throw new Error(label)
+    }, { appliedEdits: 0 }, (ok: boolean, reason: string) => { if (!ok) throw new Error(reason) }, '目标词')
+  }
+  await simulate(1)
+  await expect(simulate(2)).rejects.toThrow(/实际 0 → 2/)
+  await expect(simulate(0)).rejects.toThrow()
+})
+
 it('缓存清理写入真实工作区根的分区，不能选排序更靠前的已移除分区', async () => {
   const start = source.text.indexOf('const storageRoot = initial.storageRoot!')
   const end = source.text.indexOf('await mkdir(junkDir', start)

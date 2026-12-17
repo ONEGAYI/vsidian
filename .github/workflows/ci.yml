@@ -341,7 +341,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: integration-core-s${{ matrix.shard }}-a${{ github.run_attempt }}
-          path: .vscode-test/integration-dev-s*.log
+          # v4 默认忽略隐藏目录，只显式开放本次两个报告文件。
+          include-hidden-files: true
+          path: |
+            .vscode-test/integration-dev-s1.log
+            .vscode-test/integration-dev-s2.log
           if-no-files-found: error
 
   integration-sensitive:
