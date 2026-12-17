@@ -1,12 +1,12 @@
 """file-tree 技能：项目文件树唯一维护入口。
 
-数据源 tree.json：顶层 {tags, tree, views}，tree 嵌套 = 目录嵌套（有 children 键即目录）。
-条目字段固定顺序 kind / desc / detail / rel / tags / collapsed / hidden / git-ignore / children；
+数据源 tree.json：顶层 {schema_version, root, config, tags, tree, views}，tree 嵌套 = 目录嵌套（有 children 键即目录）。
+条目字段固定顺序 kind / desc / detail / rel / tags / collapsed / hidden / git-ignore / stop-scan / children；
 kind 由 children 判据推导（"file"/"dir"），规范化时无条件落盘供机器消费，
 不参与渲染、手改会被纠正；本脚本是唯一写入口，所有写命令执行后自动按
 确定性字典序（casefold + 码点决胜）规范化并重渲染产物。
 tree.json 持久化为紧凑 JSON（UTF-8 无 BOM、中文直存、无缩进、分隔符无空格、
-末尾恰好一个 LF）；历史的两空格缩进排版仍是合法可检形态（check 照常通过），
+末尾恰好一个 LF）；v2 的两空格缩进排版仍是合法可检形态（check 照常通过），
 不需要迁移命令——下一次任意写操作落盘时自动转为紧凑格式，不占撤销历史步。
 
 渲染目标分两层：默认视图 = AGENTS.md 的两个标记块（简版树 / 标签词表），
@@ -36,13 +36,14 @@ hidden=true 时其后代覆盖不再查询），骨架目录的 collapsed 覆盖
 状态）。同一文档内同 id 出现多于一个块属病态：相关命令（view-doc、view-add、
 触发渲染的数据命令）报错并指明文档路径与块数，不做猜测性修复。
 check 对视图做两级诊断：错误 = 绑定文档缺块 / 同 id 多块 / 块内容与渲染
-产物漂移（消息附纠正出路）；告警 = 全仓库 .md 扫到未登记 id 的孤儿标记块
+产物漂移（消息附纠正出路）；告警 = 扫描范围内的 .md 扫到未登记 id 的孤儿标记块
 （豁免技能目录与代码围栏内示意行；块自身包裹围栏不算豁免围栏）。
 detail 完整描述只存于 tree.json 供查询，不渲染。渲染控制字段只影响树渲染：
 目录 collapsed=true 折叠（目录行带 … 不展开 children）；条目 hidden=true
 整体隐藏（含子树）；两者默认 false（不落盘），数据、查询与 check 校验始终
 全量不受影响。
-校验控制字段 git-ignore=true 则豁免"必须被 git 跟踪"的对照（收录 .gitignore
+FS 模式直接对照磁盘；两模式都以目录 stop-scan 就近覆写来控制漏录发现。
+Git 模式下，校验控制字段 git-ignore=true 则豁免"必须被 git 跟踪"的对照（收录 .gitignore
 排除的本地文件，如大体积产物）：check 只校验磁盘存在，并要求确实排除在
 git 之外（未被跟踪且被 ignore 规则覆盖，二者违反其一均报错）。继承为就近
 覆写：有效值取沿祖先链（含自身）最近一次显式设置，显式 false 可让子条目/
@@ -54,14 +55,16 @@ git 之外（未被跟踪且被 ignore 规则覆盖，二者违反其一均报�
 用法：
   python tree_tool.py add <path> -d 描述 [--detail 行]... [--rel 路径]... [--tags a,b] [--dir]
                          [--collapsed|--no-collapsed] [--hidden|--no-hidden]
-                         [--git-ignore|--no-git-ignore]
+                         [--git-ignore|--no-git-ignore] [--stop-scan|--no-stop-scan]
+  python tree_tool.py config [show | set <键> <值> | unset <键>]
   python tree_tool.py add-batch <manifest.json>
   python tree_tool.py rm <path>
   python tree_tool.py rm-batch <path>...
   python tree_tool.py mv <src> <dst>
   python tree_tool.py mv-batch <manifest.json>
   python tree_tool.py get <path>...             # 查看条目（可多路径批量）
-  python tree_tool.py query [--kw 关键词] [--tag 标签] [--rel-of 路径] [--under 目录] [--depth N] [--json]
+  python tree_tool.py query [--kw 关键词] [--tag 标签] [--rel-of 路径] [--under 目录] [--depth N] [--json [--page N] [--page-size N] | --json --all]
+  python tree_tool.py diff <旧tree.json> <新tree.json> [--page N] [--page-size N] [--expect-id ID]
   python tree_tool.py mark <dir> [--tags a,b] [--tags-mode add|replace]
                          [--git-ignore|--no-git-ignore] [--depth N]
   python tree_tool.py tag-add <名> -d 说明
@@ -88,7 +91,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
@@ -97,7 +99,11 @@ from pathlib import Path
 SKILL_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = SKILL_DIR.parents[2]
 
-FIELD_ORDER = ["kind", "desc", "detail", "rel", "tags", "collapsed", "hidden", "git-ignore", "children"]
+FIELD_ORDER = ["kind", "desc", "detail", "rel", "tags", "collapsed", "hidden", "git-ignore", "stop-scan", "children"]
+TOP_KEYS = ("schema_version", "root", "config", "tags", "tree", "views")
+DIFF_SCOPES = ("root", "config", "tag", "view", "entry")
+DEFAULT_PAGE_SIZE = 50
+MAX_PAGE_SIZE = 200
 
 TREE_BEGIN = "<!-- file-tree:tree:begin 由脚本渲染，禁止手改 -->"
 TREE_END = "<!-- file-tree:tree:end -->"
@@ -116,7 +122,7 @@ VIEW_MARKER_BEGIN_RE = re.compile(r"^\s*<!--\s*file-tree:tree\^id=([^:>\s]+):beg
 VIEW_MARKER_END_RE = re.compile(r"^\s*<!--\s*file-tree:tree\^id=[^:>\s]+:end")
 
 
-DESC_MAX = 20
+CONFIG_DEFAULTS = {"check_mode": "git", "ignore_source": "gitignore", "desc_max_chars": 20}
 HISTORY_LIMIT = 20  # undo/redo 各自保留的最大步数
 
 
@@ -149,6 +155,23 @@ def default_history_path(repo_root: Path, skill_dir: Path) -> Path:
 
 class ToolError(Exception):
     """确定性错误：路径非法、条目缺失、不变量冲突等。"""
+
+
+def paginate_results(items: list, page: int = 1, page_size: int = DEFAULT_PAGE_SIZE) -> dict:
+    """确定性分页信封；查询、快照比较和查看器共用。"""
+    if not isinstance(page, int) or isinstance(page, bool) or page < 1:
+        raise ToolError(f"page 必须是正整数: {page!r}")
+    if not isinstance(page_size, int) or isinstance(page_size, bool) or not 1 <= page_size <= MAX_PAGE_SIZE:
+        raise ToolError(f"page_size 必须是 1..{MAX_PAGE_SIZE} 的整数: {page_size!r}")
+    total = len(items)
+    start = (page - 1) * page_size
+    return {
+        "total": total,
+        "total_pages": (total + page_size - 1) // page_size,
+        "page": page,
+        "page_size": page_size,
+        "results": items[start:start + page_size],
+    }
 
 
 class MergeDecisionError(ToolError):
@@ -212,10 +235,12 @@ def _normalize_node(node: dict) -> dict:
                 raise ToolError(f"{field} 必须是布尔值: {value!r}")
             if value:
                 out[field] = True  # false 为默认值，不落盘
-        elif field == "git-ignore":
+        elif field in ("git-ignore", "stop-scan"):
             if not isinstance(value, bool):
-                raise ToolError(f"git-ignore 必须是布尔值: {value!r}")
-            out["git-ignore"] = value  # 三态：键在即显式设置（false 覆写祖先豁免），缺省不落盘 = 继承
+                raise ToolError(f"{field} 必须是布尔值: {value!r}")
+            if field == "stop-scan" and "children" not in node:
+                raise ToolError("stop-scan 仅用于目录条目")
+            out[field] = value  # 三态：显式 false 覆写祖先，缺省继承
         elif field == "children":
             if not isinstance(value, dict):
                 raise ToolError(f"children 必须是对象: {value!r}")
@@ -326,15 +351,60 @@ def _normalize_views(views) -> dict:
     return out
 
 
-def normalize_data(data: dict) -> dict:
+def schema_version(data: dict) -> int:
     if not isinstance(data, dict):
         raise ToolError("数据顶层不是对象")
-    out: dict = {}
+    version = data.get("schema_version", 1)
+    if type(version) is not int or version not in (1, 2):
+        raise ToolError("schema_version 只接受整数 1 或 2")
+    return version
+
+
+def effective_config(data: dict) -> dict:
+    """校验覆盖项并补齐默认值；不修改输入，供命令与查看器共用。"""
+    config = data.get("config", {})
+    if not isinstance(config, dict):
+        raise ToolError("config 必须是对象")
+    unknown = set(config) - set(CONFIG_DEFAULTS)
+    if unknown:
+        raise ToolError(f"config 含未知键: {sorted(unknown)}")
+    values = {**CONFIG_DEFAULTS, **config}
+    if values["check_mode"] not in ("git", "fs"):
+        raise ToolError("check_mode 必须为 git 或 fs")
+    if values["ignore_source"] not in ("gitignore", "native"):
+        raise ToolError("ignore_source 必须为 gitignore 或 native")
+    if values["check_mode"] == "git" and values["ignore_source"] == "native":
+        raise ToolError("git 模式不能使用 native，请先执行 config set check_mode fs")
+    limit = values["desc_max_chars"]
+    if type(limit) is not int or limit < 0:
+        raise ToolError("desc_max_chars 必须是非负整数")
+    return values
+
+
+def migrate_v1_to_v2(data: dict) -> tuple[dict, int]:
+    """仅在升级旧数据时固化空目录的隐式停步；读快照和普通规范化不推测意图。"""
+    version = schema_version(data)
+    result = normalize_data(data)
+    count = 0
+    if version == 1:
+        for _, node in walk_entries(result["tree"], []):
+            if node.get("children") == {} and "stop-scan" not in node:
+                node["stop-scan"] = True
+                count += 1
+    return normalize_data(result) if count else result, count
+
+
+def normalize_data(data: dict) -> dict:
+    schema_version(data)
+    out: dict = {"schema_version": 2}
     if "root" in data:  # 用成员判定而非 get：显式 root:null 也是病态，必须报错
         root = data["root"]
         if not isinstance(root, str) or not root:
             raise ToolError("root 必须是非空字符串（固定渲染根名；清除请用 root --clear）")
-        out["root"] = root  # 置于最前：根名是简版树的第一行
+        out["root"] = root
+    config = {k: v for k, v in effective_config(data).items() if v != CONFIG_DEFAULTS[k]}
+    if config:
+        out["config"] = config
     tags = data.get("tags", {})
     if not isinstance(tags, dict):
         raise ToolError("tags 必须是对象")
@@ -348,12 +418,12 @@ def normalize_data(data: dict) -> dict:
         name: _normalize_node(child)
         for name, child in sorted(tree.items(), key=lambda kv: sort_key(kv[0]))
     }
-    for key in sorted((k for k in data if k not in ("tags", "tree", "root")), key=sort_key):
-        if key == "views":
-            views = _normalize_views(data[key])  # 结构化键：校验 + 规范化，非透传
-            if views:
-                out["views"] = views
-            continue
+    if "views" in data:
+        views = _normalize_views(data["views"])
+        if views:
+            out["views"] = views
+    # ADR-0001：未知顶层键留给其他版本解释，原样透传；节点字段仍由 check 校验。
+    for key in sorted(set(data) - set(TOP_KEYS), key=sort_key):
         out[key] = data[key]
     return out
 
@@ -411,6 +481,8 @@ def _merge_location(parts: tuple[str, ...]) -> tuple[str, str | None, str | None
         path = "/".join(names) or None
         field = ".".join(parts[i:]) or None
         return "tree", path, field
+    if parts and parts[0] == "config":
+        return "config", None, ".".join(parts[1:]) or None
     if parts and parts[0] in ("tags", "views"):
         return parts[0], parts[1] if len(parts) > 1 else None, ".".join(parts[2:]) or None
     return "root", None, ".".join(parts) or None
@@ -485,7 +557,10 @@ def merge_data(base: dict, ours: dict, theirs: dict, decisions: dict | None = No
     versions = []
     for label, value in (("base", base), ("ours", ours), ("theirs", theirs)):
         try:
-            versions.append(normalize_data(value))
+            version = normalize_data(value)
+            # 最后一项恢复默认时仍按字段合并，不把整个 config 当作删除。
+            version.setdefault("config", {})
+            versions.append(version)
         except ToolError as exc:
             raise ToolError(f"{label} tree.json 结构非法: {exc}") from exc
     provided = decisions is not None
@@ -571,6 +646,9 @@ def merge_data(base: dict, ours: dict, theirs: dict, decisions: dict | None = No
 
     merged = combine(*versions)
     try:
+        # 无冲突时由 normalize_data 统一校验；有无关冲突时也要立即拒绝非法配置。
+        if unresolved and not any(c["scope"] == "config" and c["id"] in unresolved for c in conflicts):
+            effective_config(merged)
         if not unresolved:
             result = normalize_data(merged)
             for path, field, reason, bad_values in _merged_ref_issues(result):
@@ -655,7 +733,7 @@ def view_tree_markers(view_id: str) -> tuple[str, str]:
 
 def views_candidate(data: dict, views: dict, view_id: str, spec: dict) -> dict:
     """构建"替换单个视图实体"的候选数据：其余视图逐实体浅拷贝保留，目标实体整体替换。"""
-    return {**data, "views": {k: dict(v) for k, v in views.items() if k != view_id} | {view_id: spec}}
+    return {**data, "views": {**{k: dict(v) for k, v in views.items() if k != view_id}, view_id: spec}}
 
 
 def fenced_block_lines(begin: str, end: str, content: str) -> list[str]:
@@ -721,6 +799,119 @@ def walk_entries(children: dict, prefix: list[str]):
         yield path, node
         if is_dir(node) and node["children"]:
             yield from walk_entries(node["children"], prefix + [name])
+
+
+def load_snapshot_data(path: Path) -> tuple[dict, bytes]:
+    """只读解析任意位置的 tree.json；返回规范化数据和原始字节。"""
+    path = Path(path)
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ToolError(f"无法读取快照 {path}: {exc}") from exc
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ToolError(f"快照不是合法 UTF-8 JSON {path}: {exc}") from exc
+    try:
+        return normalize_data(data), raw
+    except (ToolError, RecursionError) as exc:
+        raise ToolError(f"快照结构非法 {path}: {exc}") from exc
+
+
+def snapshot_pair_id(old_path: Path, old_raw: bytes, new_path: Path, new_raw: bytes) -> str:
+    """以两份来源路径与原始字节计算无进程状态的比较标识。"""
+    digest = hashlib.sha256()
+    for path, raw in ((old_path, old_raw), (new_path, new_raw)):
+        encoded_path = str(Path(path).resolve()).encode("utf-8")
+        digest.update(len(encoded_path).to_bytes(8, "big"))
+        digest.update(encoded_path)
+        digest.update(len(raw).to_bytes(8, "big"))
+        digest.update(raw)
+    return digest.hexdigest()
+
+
+def diff_request_id(pair_id: str, statuses: list[str] | None = None,
+                    scopes: list[str] | None = None, under: str | None = None) -> str:
+    """比较标识同时绑定快照和筛选条件，续页不能悄悄换过滤器。"""
+    identity = {
+        "pair": pair_id,
+        "status": sorted(set(statuses or [])),
+        "scope": sorted(set(scopes or [])),
+        "under": "/".join(split_rel_path(under)) if under else None,
+    }
+    encoded = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def diff_tree_data(old: dict, new: dict) -> list[dict]:
+    """比较规范化后的顶层元数据和条目本地字段；子项逐条报告。"""
+    old_nodes = dict(walk_entries(old["tree"], []))
+    new_nodes = dict(walk_entries(new["tree"], []))
+    changes = []
+    missing = object()
+    for scope, old_items, new_items in (
+        ("root", {"root": old["root"]} if "root" in old else {}, {"root": new["root"]} if "root" in new else {}),
+        ("config", old.get("config", {}), new.get("config", {})),
+        ("tag", old.get("tags", {}), new.get("tags", {})),
+        ("view", old.get("views", {}), new.get("views", {})),
+    ):
+        for key in sorted(old_items.keys() | new_items.keys(), key=sort_key):
+            before = old_items.get(key, missing)
+            after = new_items.get(key, missing)
+            if before == after:
+                continue
+            status = "added" if before is missing else "removed" if after is missing else "modified"
+            changes.append({"scope": scope, "key": key, "status": status,
+                            "before": None if before is missing else before,
+                            "after": None if after is missing else after})
+    for path in sorted(old_nodes.keys() | new_nodes.keys(), key=sort_key):
+        old_node = old_nodes.get(path)
+        new_node = new_nodes.get(path)
+        before = None if old_node is None else {k: v for k, v in old_node.items() if k != "children"}
+        after = None if new_node is None else {k: v for k, v in new_node.items() if k != "children"}
+        if before == after:
+            continue
+        status = "added" if before is None else "removed" if after is None else "modified"
+        changes.append({"scope": "entry", "path": path, "status": status, "before": before, "after": after})
+    return changes
+
+
+def filter_diff_changes(changes: list[dict], statuses: list[str] | None = None,
+                        scopes: list[str] | None = None, under: str | None = None) -> list[dict]:
+    """先筛选变化，再交给共用分页设施；under 仅命中条目路径。"""
+    under_parts = split_rel_path(under) if under else None
+    selected = []
+    for row in changes:
+        if statuses and row["status"] not in statuses:
+            continue
+        if scopes and row["scope"] not in scopes:
+            continue
+        if under_parts is not None:
+            if row["scope"] != "entry" or row["path"].split("/")[:len(under_parts)] != under_parts:
+                continue
+        selected.append(row)
+    return selected
+
+
+def diff_page(changes: list[dict], comparison_id: str,
+              statuses: list[str] | None = None, scopes: list[str] | None = None,
+              under: str | None = None, page: int = 1,
+              page_size: int = DEFAULT_PAGE_SIZE) -> dict:
+    """CLI 与查看器共用的筛选、计数和分页输出契约。"""
+    filtered = filter_diff_changes(changes, statuses, scopes, under)
+    return {
+        "schema_version": 1,
+        "status": "ok",
+        "comparison_id": diff_request_id(comparison_id, statuses, scopes, under),
+        "summary": {
+            "by_status": {status: sum(row["status"] == status for row in changes)
+                          for status in ("added", "removed", "modified")},
+            "by_scope": {scope: sum(row["scope"] == scope for row in changes)
+                         for scope in DIFF_SCOPES},
+        },
+        "filters": {"status": statuses or [], "scope": scopes or [], "under": under},
+        **paginate_results(filtered, page, page_size),
+    }
 
 
 def render_children_lines(children: dict, prefix: str) -> list[str]:
@@ -949,11 +1140,16 @@ def is_tree_dir(tree: dict, path: str) -> bool:
 
 
 def effective_git_ignore(tree: dict, path: str) -> bool:
-    """path 的 git-ignore 有效值：就近覆写——沿祖先链（含自身）最近一次显式设置生效，均缺省则不豁免。
+    """条目的 git 对照豁免，缺省继承祖先。"""
+    return _inherited_flag(tree, path, "git-ignore")
 
-    公共纯函数：核心工具 check 与 viewer_core detail 共用的唯一实现
-    （#23 审查 Standards-1）；path 中段是文件时无更深祖先可继承，落 False。
-    """
+
+def effective_stop_scan(tree: dict, path: str) -> bool:
+    """扫描边界：未收录路径也沿最深已知祖先取值；根默认扫描。"""
+    return _inherited_flag(tree, path, "stop-scan") if path else False
+
+
+def _inherited_flag(tree: dict, path: str, field: str) -> bool:
     value = False
     cursor: dict = {"children": tree}
     for part in split_rel_path(path):
@@ -962,10 +1158,112 @@ def effective_git_ignore(tree: dict, path: str) -> bool:
         child = cursor["children"].get(part)
         if child is None:
             break
-        if "git-ignore" in child:
-            value = child["git-ignore"]
+        if field in child:
+            value = child[field]
         cursor = child
     return value
+
+
+def _glob_part_to_regex(part: str) -> re.Pattern:
+    """编译单段 glob，交给 fullmatch 匹配；跨层的 ** 由路径匹配器处理。"""
+    pieces = []
+    i = 0
+    while i < len(part):
+        char = part[i]
+        i += 1
+        if char == "\\" and i < len(part):
+            pieces.append(re.escape(part[i]))
+            i += 1
+        elif char == "*":
+            pieces.append("[^/]*")
+            while i < len(part) and part[i] == "*":
+                i += 1
+        elif char == "?":
+            pieces.append("[^/]")
+        elif char == "[":
+            # 仅开头未转义的 ! 或 ^ 反选；首个 ] 属于集合，后续未转义的 ] 才闭合。
+            j = i
+            negative = j < len(part) and part[j] in "!^"
+            if negative:
+                j += 1
+            members = []
+            while j < len(part):
+                c = part[j]
+                if c == "]" and members:
+                    break
+                if c == "\\" and j + 1 < len(part):
+                    j += 1
+                    members.append(re.escape(part[j]))
+                elif c == "-" and members and j + 1 < len(part) and part[j + 1] != "]":
+                    members.append("-")  # 仅未转义的中间连字符表示范围
+                else:
+                    members.append(re.escape(c))
+                j += 1
+            if j == len(part):
+                pieces.append(r"\[")  # 未闭合：仅消费 [，余下字符照常解释
+                continue
+            group = "[" + ("^" if negative else "") + "".join(members) + "]"
+            try:
+                re.compile(group)
+            except re.error:
+                group = "(?!)"  # 逆序范围等非法字符类不匹配，不中断整个目录扫描
+            pieces.append("(?!/)" + group)
+            i = j + 1
+        else:
+            pieces.append(re.escape(char))
+    return re.compile("".join(pieces))
+
+
+class _IgnoreRule:
+    """逐段匹配路径；锚定模式中独立的 ** 用 None 表示，可跨目录。"""
+
+    def __init__(self, base: str, pattern: str):
+        self.base = base + "/" if base else ""
+        self.negated = pattern.startswith("!")
+        if self.negated:
+            pattern = pattern[1:]
+        self.dir_only = pattern.endswith("/")
+        if self.dir_only:
+            pattern = pattern[:-1]
+        self.basename = "/" not in pattern
+        if pattern.startswith("/"):
+            pattern = pattern[1:]
+        self.parts = [None if p == "**" and not self.basename else _glob_part_to_regex(p)
+                      for p in pattern.split("/")]
+
+    def matches(self, path: str, directory: bool) -> bool:
+        if self.dir_only and not directory:
+            return False
+        if self.basename:
+            return self.parts[0].fullmatch(path.rsplit("/", 1)[-1]) is not None
+        # 调用方只向下传递祖先规则，因此直接去掉规则所在目录的前缀。
+        names = path[len(self.base):].split("/")
+        # 可达位置集合避免多个 ** 组合时指数回溯。尾部 /** 只匹配目录内部。
+        positions = {0}
+        for i, part in enumerate(self.parts):
+            if not positions:
+                return False
+            if part is None:
+                if i == len(self.parts) - 1:
+                    return min(positions) < len(names)
+                positions = range(min(positions), len(names) + 1)
+            else:
+                positions = {j + 1 for j in positions if j < len(names) and part.fullmatch(names[j])}
+        return len(names) in positions
+
+
+def _read_ignore_rules(path: Path, base: str) -> list[_IgnoreRule]:
+    try:
+        lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except FileNotFoundError:
+        return []
+    rules = []
+    for line in lines:
+        # 尾空格前有奇数个反斜杠时，该空格是模式的一部分。
+        line = re.sub(r"(?<!\\)((?:\\\\)*) +$", r"\1", line)
+        if line and not line.startswith("#") and line != "!":
+            rules.append(_IgnoreRule(base, line))
+    return rules
 
 
 class TreeTool:
@@ -1002,9 +1300,10 @@ class TreeTool:
             raise ToolError(f"tree.json 解析失败: {exc}") from exc
 
     def write_data(self, data: dict) -> None:
+        text = dumps_canonical(normalize_data(data))  # 校验通过后才打开文件，拒绝非法数据不截断原件
         self.tree_json.parent.mkdir(parents=True, exist_ok=True)
         with self.tree_json.open("w", encoding="utf-8", newline="\n") as f:
-            f.write(dumps_canonical(normalize_data(data)))
+            f.write(text)
 
     # ---------- undo/redo（全量快照双栈，历史不入版本库） ----------
 
@@ -1093,7 +1392,7 @@ class TreeTool:
             redo_entry["docs"] = self._current_docs_snapshot(entry["docs"])
         hist["redo"].append(redo_entry)
         hist["redo"] = self._trim(hist["redo"])
-        self.write_data(entry["data"])
+        self.write_data(migrate_v1_to_v2(entry["data"])[0])
         for rel, text in entry.get("docs", {}).items():
             self._write_doc(rel, text)  # 渲染产物一并恢复（render 幂等，不会再次改动）
         self.render()
@@ -1110,7 +1409,7 @@ class TreeTool:
             undo_entry["docs"] = self._current_docs_snapshot(entry["docs"])
         hist["undo"].append(undo_entry)
         hist["undo"] = self._trim(hist["undo"])
-        self.write_data(entry["data"])
+        self.write_data(migrate_v1_to_v2(entry["data"])[0])
         for rel, text in entry.get("docs", {}).items():
             self._write_doc(rel, text)
         self.render()
@@ -1139,7 +1438,7 @@ class TreeTool:
             node = child
         return parts, node
 
-    def _apply_add(self, data, path, desc=None, detail=None, rel=None, tags=None, is_dir_entry=False, collapsed=None, hidden=None, git_ignore=None) -> str | None:
+    def _apply_add(self, data, path, desc=None, detail=None, rel=None, tags=None, is_dir_entry=False, collapsed=None, hidden=None, git_ignore=None, stop_scan=None) -> str | None:
         """在内存 data 上应用单条 add 的校验与变换（不校验 rel、不落盘）。
 
         新建条目未声明目录而磁盘上是目录时自动收录为目录条目并返回提示文案；
@@ -1186,6 +1485,12 @@ class TreeTool:
                 node.pop("hidden", None)
         if git_ignore is not None:
             node["git-ignore"] = git_ignore  # 显式 false 也落盘：就近覆写祖先豁免（三态语义见 normalize）
+        if stop_scan is not None:
+            if not is_dir(node):
+                raise ToolError(f"stop-scan 仅用于目录条目: {path}")
+            if not isinstance(stop_scan, bool):
+                raise ToolError(f"stop-scan 必须是布尔值: {path}")
+            node["stop-scan"] = stop_scan
         return note
 
     def _validate_rel(self, data, path, rel) -> None:
@@ -1199,12 +1504,13 @@ class TreeTool:
             if find_node(data["tree"], parts_r) is None:
                 raise ToolError(f"rel 目标不在树中（先 add 目标或修正路径）: {r}")
 
-    def add(self, path, desc=None, detail=None, rel=None, tags=None, is_dir_entry=False, collapsed=None, hidden=None, git_ignore=None) -> None:
+    def add(self, path, desc=None, detail=None, rel=None, tags=None, is_dir_entry=False, collapsed=None, hidden=None, git_ignore=None, stop_scan=None) -> None:
         data = self.load()
         if rel:
             self._validate_rel(data, path, rel)
         note = self._apply_add(data, path, desc=desc, detail=detail, rel=rel, tags=tags,
-                               is_dir_entry=is_dir_entry, collapsed=collapsed, hidden=hidden, git_ignore=git_ignore)
+                               is_dir_entry=is_dir_entry, collapsed=collapsed, hidden=hidden, git_ignore=git_ignore,
+                               stop_scan=stop_scan)
         self._record_undo(f"add {path}")
         self.write_data(data)
         if note:
@@ -1284,7 +1590,7 @@ class TreeTool:
 
     # ---------- 批量（一次变更 = 一步历史，整批原子生效） ----------
 
-    BATCH_ENTRY_FIELDS = frozenset({"path", "desc", "detail", "rel", "tags", "dir", "collapsed", "hidden", "git-ignore"})
+    BATCH_ENTRY_FIELDS = frozenset({"path", "desc", "detail", "rel", "tags", "dir", "collapsed", "hidden", "git-ignore", "stop-scan"})
 
     def _normalize_batch_entry(self, idx: int, entry) -> dict:
         """清单条目 → _apply_add 参数：字段全可选（语义同单条 add），类型不符即拒绝。"""
@@ -1316,12 +1622,11 @@ class TreeTool:
         spec = {"path": path, "desc": desc, "detail": opt_list("detail"), "rel": opt_list("rel"),
                 "tags": opt_list("tags"), "is_dir_entry": is_dir_entry,
                 "collapsed": None, "hidden": None}
-        for field in ("collapsed", "hidden", "git-ignore"):
+        for field in ("collapsed", "hidden", "git-ignore", "stop-scan"):
             val = entry.get(field)
             if val is not None and not isinstance(val, bool):
                 raise ToolError(f"add-batch 条目 {path} 的 {field} 须为布尔")
-            # JSON 键 "git-ignore" 映射为参数名 git_ignore（连字符不是合法标识符）
-            spec["git_ignore" if field == "git-ignore" else field] = val
+            spec[field.replace("-", "_")] = val
         return spec
 
     def add_batch(self, entries) -> int:
@@ -1460,7 +1765,7 @@ class TreeTool:
         if anchor is None or not is_dir(anchor):
             raise ToolError(f"锚点不是树中目录条目: {dir_path}")
         if not anchor["children"]:
-            raise ToolError(f"目录未展开 children（粗粒度收录），无可传播条目: {dir_path}")
+            raise ToolError(f"目录 children 为空，无可传播条目: {dir_path}")
         if tags:
             vocab = set(data.get("tags", {}))
             unknown = [t for t in tags if t not in vocab]
@@ -1522,6 +1827,53 @@ class TreeTool:
         del data["tags"][name]
         self._record_undo(f"tag-rm {name}")
         self.write_data(data)
+
+    # ---------- 校验配置 ----------
+
+    def config_values(self) -> dict:
+        """返回含默认值的生效配置。"""
+        return effective_config(self.load())
+
+    def config_set(self, key: str, value) -> bool:
+        """写入配置，返回是否连带重置了 ignore_source。"""
+        return self._change_config(key, value, "set")
+
+    def config_unset(self, key: str) -> bool:
+        """恢复默认值，和显式设回默认值共用跨项校验及撤销边界。"""
+        if key not in CONFIG_DEFAULTS:
+            raise ToolError(f"config 含未知键: {key}")
+        return self._change_config(key, CONFIG_DEFAULTS[key], "unset")
+
+    def _change_config(self, key: str, value, action: str) -> bool:
+        data = self.load()
+        values = effective_config(data)
+        values[key] = value
+        reset = key == "check_mode" and value == "git" and values["ignore_source"] == "native"
+        if reset:
+            values["ignore_source"] = CONFIG_DEFAULTS["ignore_source"]
+        data["config"] = values
+        candidate = normalize_data(data)  # 先校验，再创建模板和写撤销历史
+        if key == "ignore_source" and value == "native":
+            self._ensure_treeignore()
+        self._record_undo(f"config {action} {key}")
+        self.write_data(candidate)
+        self.render()
+        return reset
+
+    def _ensure_treeignore(self) -> None:
+        """仅首次启用时创建模板，已有规则不覆盖，也不随配置撤销删除。"""
+        path = self.tree_json.parent / ".treeignore"
+        try:
+            with path.open("x", encoding="utf-8", newline="\n") as f:
+                f.write("# 使用 gitignore 语法，路径相对项目根目录；后面的规则优先。\n"
+                        "# 默认硬跳过任意层级 .git/ 或 .git 文件及技能运行时缓存"
+                        "（__pycache__/、.history.json）。\n"
+                        "# 示例：\n# /build/\n# *.log\n# !keep.log\n")
+        except FileExistsError:
+            if not path.is_file():
+                raise ToolError(f"忽略文件路径不是文件: {path}")
+        except OSError as exc:
+            raise ToolError(f"无法创建 {path}: {exc}") from exc
 
     # ---------- 根名（固定渲染首行，防 worktree 检出目录名漂移） ----------
 
@@ -1979,7 +2331,7 @@ class TreeTool:
     def _git_files(self) -> set[str] | None:
         if self.git_files_override is not None:
             return self.git_files_override
-        if not (self.repo_root / ".git").exists():
+        if resolve_git_dir(self.repo_root) is None:
             return None
         proc = subprocess.run(
             ["git", "-c", "core.quotepath=off", "ls-files", "--cached", "--others", "--exclude-standard"],
@@ -1996,7 +2348,7 @@ class TreeTool:
         """git 已跟踪集合（ls-files --cached）：git-ignore 豁免条目的排除态校验基准。"""
         if self.git_tracked_override is not None:
             return self.git_tracked_override
-        if not (self.repo_root / ".git").exists():
+        if resolve_git_dir(self.repo_root) is None:
             return None
         proc = subprocess.run(
             ["git", "-c", "core.quotepath=off", "ls-files", "--cached"],
@@ -2021,38 +2373,86 @@ class TreeTool:
         skill_rel = self._skill_dir_rel()
         return skill_rel is not None and path.startswith(skill_rel + "/") and "__pycache__/" in path
 
-    def _iter_repo_markdown(self) -> list[tuple[str, Path]]:
-        """仓库内全部 .md 文件（跳过 .git 与技能目录），按路径确定性排序。
+    def _scan_disk(self, data: dict) -> tuple[list[str], list[tuple[str, Path]]]:
+        """单次遍历，分别返回 FS 对照告警和供孤儿块诊断读取的 Markdown 文件。"""
+        scan_warnings: list[str] = []
+        md_files: list[tuple[str, Path]] = []
+        tree = data.get("tree", {})
+        config = effective_config(data)
+        fs = config["check_mode"] == "fs"
+        native = fs and config["ignore_source"] == "native"
+        skill = self._skill_dir_rel()
+        rules = []
+        if native:
+            path = self.tree_json.parent / ".treeignore"
+            if not path.exists():
+                scan_warnings.append(f"W: ignore_source 为 native 但忽略文件不存在: {path}")
+            rules = _read_ignore_rules(path, "")
 
-        走磁盘遍历而非 git 清单：孤儿块恰恰常在未跟踪的手写文档里，扫描
-        不应依赖 git 可用性。
-        """
-        skill_rel = self._skill_dir_rel()
-        out: list[tuple[str, Path]] = []
-        for dirpath, dirnames, filenames in os.walk(self.repo_root):
-            dirnames[:] = sorted(d for d in dirnames if d != ".git")
-            for name in filenames:
-                if not name.lower().endswith(".md"):
+        # 只为显式恢复点登记祖先；没有恢复点的停步子树连 .gitignore 也不读。
+        resume = set()
+        for path, node in walk_entries(tree, []):
+            if node.get("stop-scan") is False:
+                while "/" in path:
+                    path = path.rsplit("/", 1)[0]
+                    resume.add(path)
+
+        def visit(directory, prefix, children, inherited):
+            stopped = effective_stop_scan(tree, prefix)
+            if stopped and prefix not in resume:
+                return
+            active = inherited
+            if not native:
+                active = inherited + _read_ignore_rules(directory / ".gitignore", prefix)
+            if stopped:
+                paths = (directory / k for k in sorted(children, key=sort_key) if is_dir(children[k]))
+            else:
+                paths = sorted(directory.iterdir(), key=lambda p: sort_key(p.name))
+            for path in paths:
+                name = path.name
+                rel = prefix + "/" + name if prefix else name
+                node = children.get(name)
+                if stopped and rel not in resume and node.get("stop-scan") is not False:
                     continue
-                path = Path(dirpath) / name
-                rel = path.relative_to(self.repo_root).as_posix()
-                if skill_rel is not None and rel.startswith(skill_rel + "/"):
+                if name == ".git" or (not fs and rel == skill):
                     continue
-                out.append((rel, path))
-        out.sort(key=lambda kv: sort_key(kv[0]))
-        return out
+                if skill and rel.startswith(skill + "/") and name in ("__pycache__", ".history.json"):
+                    continue
+                directory_entry = path.is_dir()
+                if node is None:
+                    # 忽略规则只过滤未收录项；已登记目录的扫描与恢复由 stop-scan 决定。
+                    rule = next((r for r in reversed(active) if r.matches(rel, directory_entry)), None)
+                    if rule and not rule.negated:
+                        continue
+                    if fs:
+                        if directory_entry:
+                            scan_warnings.append(f"W: 目录未收录进树: {rel}/")
+                            continue
+                        scan_warnings.append(f"W: 文件未收录进树: {rel}")
+                if directory_entry:
+                    if path.is_symlink() or (fs and not is_dir(node)):
+                        continue
+                    visit(path, rel, node.get("children", {}) if node else {}, active)
+                elif not stopped and name.lower().endswith(".md") and not path.is_symlink():
+                    if not skill or not rel.startswith(skill + "/"):
+                        md_files.append((rel, path))
 
-    def _scan_orphan_view_markers(self, known_ids: set[str]) -> list[str]:
-        """全仓库孤儿标记块扫描（告警级）：带 id 的 begin 标记行命中未登记 id 即告警。
+        visit(self.repo_root, "", tree, rules)
+        md_files.sort(key=lambda item: sort_key(item[0]))
+        return scan_warnings, md_files
 
-        豁免两条：技能目录（技能自身文档的格式示例）；代码围栏内的示意行。
+    @staticmethod
+    def _scan_orphan_view_markers(known_ids: set[str], md_files: list[tuple[str, Path]]) -> list[str]:
+        """只诊断传入文档中未登记 id 的 begin 标记，不参与目录遍历。
+
+        跳过代码围栏内的示意行，技能目录等路径豁免由 _scan_disk 处理。
         围栏判定为逐行开关状态机——begin 紧贴围栏开行时视作块自身包裹围栏、
         不豁免（否则 view-rm 保留产物全被漏检）；围栏首行紧跟标记行的"完整
         块形态示意"与真块在文本层不可区分，同样按真块报告。begin 命中后跳读
         至 end 形态行，块内围栏行不扰动状态机。
         """
         warnings: list[str] = []
-        for rel, path in self._iter_repo_markdown():
+        for rel, path in md_files:
             try:
                 text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -2084,7 +2484,7 @@ class TreeTool:
                 i = j + 1  # 截断文件无 end 时 j 越界，i 随之退出循环
         return warnings
 
-    def check(self, strict: bool = False) -> tuple[list[str], list[str]]:
+    def check(self, strict: bool = False, *, report_skip: bool = False) -> tuple[list[str], list[str]]:
         errors: list[str] = []
         warnings: list[str] = []
         try:
@@ -2103,6 +2503,15 @@ class TreeTool:
         if not is_canonical_text(text):
             errors.append("E: tree.json 非脚本规范形态（键序/缩进/空字段），请只通过脚本命令修改")
 
+        config = effective_config(data)
+        limit = config["desc_max_chars"]
+        fs = config["check_mode"] == "fs"
+        git_files = None if fs else self._git_files()
+        # 纯内存 git 清单不代表目录在本机可见。
+        check_dirs = fs or (git_files is not None and self.git_files_override is None)
+        if report_skip and not fs and git_files is None:
+            print("提示: 非 git 仓库或 git 不可用，已跳过与磁盘的对照")
+
         vocab = data.get("tags", {})
         tree = data.get("tree", {})
         known = set(FIELD_ORDER)
@@ -2118,8 +2527,8 @@ class TreeTool:
                 errors.append(f"E: {path} 缺 desc")
             elif not node["desc"]:
                 warnings.append(f"W: {path} desc 为空（目录待补一句话介绍）")
-            elif len(node["desc"]) > DESC_MAX:
-                warnings.append(f"W: {path} desc 超长（{len(node['desc'])}>{DESC_MAX}）")
+            elif limit and len(node["desc"]) > limit:
+                warnings.append(f"W: {path} desc 超长（{len(node['desc'])}>{limit}）")
             if not is_dir(node) and "detail" not in node:
                 warnings.append(f"W: {path} 缺 detail（完整描述待补，详版树将回退 desc）")
             for tag in node.get("tags", []):
@@ -2129,6 +2538,19 @@ class TreeTool:
                 rel_refs.append((path, ref))
             if not is_dir(node):
                 file_paths.add(path)
+            if fs and "git-ignore" in node:
+                warnings.append(f"W: {path} 标记了 git-ignore，但在 fs 模式下不生效（可移除标记）")
+            if check_dirs and (fs or is_dir(node)):
+                disk = self.repo_root.joinpath(*split_rel_path(path))
+                if is_dir(node):
+                    if not disk.exists():
+                        errors.append(f"E: 树中目录在磁盘不存在: {path}")
+                    elif not disk.is_dir():
+                        errors.append(f"E: {path} 磁盘上是文件，树中却是目录条目")
+                elif not disk.exists():
+                    errors.append(f"E: 树中文件在磁盘不存在: {path}")
+                elif disk.is_dir():
+                    errors.append(f"E: {path} 磁盘上是目录，树中却是文件条目")
 
         for path, node in walk_entries(tree, []):
             all_paths.append(path)
@@ -2149,10 +2571,7 @@ class TreeTool:
                 elif "collapsed" in spec["render_overrides"][ov_path] and not is_dir(node):
                     errors.append(f"E: 视图 {view_id} render_overrides 的 collapsed 仅可用于目录条目: {ov_path}")
 
-        git_files = self._git_files()
-        if git_files is None:
-            pass  # 非 git 环境静默跳过磁盘对照，由 CLI 层提示
-        else:
+        if git_files is not None:
             tracked = self._git_tracked()  # tracked ⊆ git_files；None = git 不可用，豁免条目退化为仅校验磁盘存在
             exempt = {p for p in file_paths if effective_git_ignore(tree, p)}
             for missing in sorted(file_paths - git_files - exempt, key=sort_key):
@@ -2179,24 +2598,11 @@ class TreeTool:
                     # 在 git_files 又不在 tracked = 未跟踪且未被 ignore：git status 会持续显示 untracked
                     errors.append(f"E: {p} 标记 git-ignore 但未被 .gitignore 排除（补 ignore 规则或移除标记）")
 
-            def reported_if(f: str) -> bool:
-                """祖先整目录收录（在树中但未展开）则不报，否则报未收录。"""
-                cursor: dict = {"children": tree}
-                parts = split_rel_path(f)
-                for part in parts[:-1]:
-                    child = cursor["children"].get(part)
-                    if child is None:
-                        return True
-                    if not is_dir(child) or not child["children"]:
-                        return False  # 整目录收录
-                    cursor = child
-                return True
-
             unrecorded = sorted(
                 (
                     f
                     for f in git_files - file_paths
-                    if reported_if(f) and not self._is_skill_pycache(f)
+                    if not effective_stop_scan(tree, f) and not self._is_skill_pycache(f)
                 ),
                 key=sort_key,
             )
@@ -2266,8 +2672,13 @@ class TreeTool:
                         f"重跑 view-add {view_id} 或任一数据命令可纠正"
                     )
 
-        # 孤儿标记块扫描（全仓库 .md，豁免技能目录与代码围栏内示意行）
-        warnings.extend(self._scan_orphan_view_markers(set(views)))
+        try:
+            scan_warnings, md_files = self._scan_disk(data)
+        except OSError as exc:
+            errors.append(f"E: 磁盘扫描失败: {exc}")
+        else:
+            warnings.extend(scan_warnings)
+            warnings.extend(self._scan_orphan_view_markers(set(views), md_files))
 
         # 历史位置收敛提示：legacy 残留说明仓库初始化晚于技能使用，待迁移
         for legacy in self.legacy_history_paths:
@@ -2381,6 +2792,31 @@ def _cmd_merge(tool: TreeTool, args) -> None:
     print(json.dumps(output, ensure_ascii=False, indent=2))
 
 
+def _cmd_config(tool: TreeTool, args) -> None:
+    if args.action in (None, "show"):
+        for key, value in tool.config_values().items():
+            default = CONFIG_DEFAULTS[key]
+            source = "默认" if value == default else f"自定义，默认 {default}"
+            print(f"{key}: {value}（{source}）")
+        return
+
+    key = args.key
+    if args.action == "unset":
+        reset = tool.config_unset(key)
+        value = CONFIG_DEFAULTS[key]
+    else:
+        value = args.value
+        if key == "desc_max_chars":
+            try:
+                value = int(value)
+            except ValueError as exc:
+                raise ToolError("desc_max_chars 必须是非负整数") from exc
+        reset = tool.config_set(key, value)
+    if reset:
+        print("提示: 已将 ignore_source 重置为默认值 gitignore")
+    print(f"{key}: {value}（已写入并重渲染）")
+
+
 def _cmd_add(tool: TreeTool, args) -> None:
     tool.add(
         args.path,
@@ -2392,6 +2828,7 @@ def _cmd_add(tool: TreeTool, args) -> None:
         collapsed=args.collapsed,
         hidden=args.hidden,
         git_ignore=args.git_ignore,
+        stop_scan=args.stop_scan,
     )
     tool.render()
     print(f"已写入并重渲染: {args.path}")
@@ -2477,6 +2914,9 @@ def _cmd_get(tool: TreeTool, args) -> None:
                 print("  git-ignore: true（豁免 git 跟踪对照，check 只校验磁盘存在与 git 排除态；子树未覆写则继承）")
             else:
                 print("  git-ignore: false（显式退出祖先豁免，check 恢复必须被 git 跟踪的对照；子树未覆写则同样退出）")
+        if "stop-scan" in node:
+            print("  stop-scan: true（停止发现未收录项）" if node["stop-scan"]
+                  else "  stop-scan: false（恢复发现未收录项）")
         print(f"  desc: {node.get('desc', '')}")
         if node.get("detail"):
             print("  detail:")
@@ -2509,9 +2949,16 @@ def _cmd_mark(tool: TreeTool, args) -> None:
 
 
 def _cmd_query(tool: TreeTool, args) -> None:
+    page_arg = getattr(args, "page", None)
+    size_arg = getattr(args, "page_size", None)
+    all_rows = getattr(args, "all", False)
+    if not args.json and (page_arg is not None or size_arg is not None or all_rows):
+        raise ToolError("--page、--page-size、--all 须与 --json 同用")
+    if all_rows and (page_arg is not None or size_arg is not None):
+        raise ToolError("--all 与 --page/--page-size 不能同时使用")
     results = tool.query(kw=args.kw, tag=args.tag, rel_of=args.rel_of, under=args.under, depth=args.depth)
     if args.json:
-        payload = [
+        rows = [
             {
                 "path": path,
                 "kind": "dir" if is_dir(node) else "file",
@@ -2523,9 +2970,19 @@ def _cmd_query(tool: TreeTool, args) -> None:
                 "hidden": node.get("hidden", False),
                 # git-ignore 是三态字段：null=缺省（继承祖先），false=显式退出豁免——二态默认值会把两者拍平
                 "git-ignore": node.get("git-ignore"),
+                "stop-scan": node.get("stop-scan"),
             }
             for path, node in results
         ]
+        if all_rows:
+            payload = rows
+        else:
+            payload = {
+                "schema_version": 1,
+                "query": {"kw": args.kw, "tag": args.tag, "rel_of": args.rel_of, "under": args.under, "depth": args.depth},
+                **paginate_results(rows, 1 if page_arg is None else page_arg,
+                                   DEFAULT_PAGE_SIZE if size_arg is None else size_arg),
+            }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return
     for path, node in results:
@@ -2533,6 +2990,25 @@ def _cmd_query(tool: TreeTool, args) -> None:
         tags = f" [{' '.join(node['tags'])}]" if node.get("tags") else ""
         print(f"{path}{kind} — {node.get('desc', '')}{tags}")
     print(f"共 {len(results)} 条")
+
+
+def _cmd_diff(_tool: TreeTool, args) -> int:
+    old, old_raw = load_snapshot_data(Path(args.old))
+    new, new_raw = load_snapshot_data(Path(args.new))
+    pair_id = snapshot_pair_id(Path(args.old), old_raw, Path(args.new), new_raw)
+    comparison_id = diff_request_id(pair_id, args.status, args.scope, args.under)
+    if args.expect_id is not None and args.expect_id != comparison_id:
+        print(json.dumps({
+            "schema_version": 1, "status": "error",
+            "error": {"code": "stale_comparison", "message": "两份快照已变化，请从第 1 页重新读取",
+                      "expected": args.expect_id, "actual": comparison_id},
+        }, ensure_ascii=False, indent=2))
+        return 2
+    changes = diff_tree_data(old, new)
+    payload = diff_page(changes, pair_id, args.status, args.scope, args.under,
+                        args.page, args.page_size)
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
 
 
 def _cmd_tag_add(tool: TreeTool, args) -> None:
@@ -2660,9 +3136,7 @@ def _cmd_history(tool: TreeTool, args) -> None:
 
 
 def _cmd_check(tool: TreeTool, args) -> int:
-    errors, warnings = tool.check(strict=args.strict)
-    if tool._git_files() is None:
-        print("提示: 非 git 仓库或 git 不可用，已跳过与磁盘的对照")
+    errors, warnings = tool.check(strict=args.strict, report_skip=True)
     for line in warnings:
         print(line)
     for line in errors:
@@ -2683,34 +3157,70 @@ def _cmd_render(tool: TreeTool, args) -> None:
         print("产物均已最新，无改动")
 
 
+# Python 3.8 尚无 BooleanOptionalAction，保持同样的双向开关与缺省 None。
+if hasattr(argparse, "BooleanOptionalAction"):
+    BooleanOptionalAction = argparse.BooleanOptionalAction
+else:
+    class BooleanOptionalAction(argparse.Action):
+        def __init__(self, option_strings, dest, **kwargs):
+            flags = option_strings + ["--no-" + s[2:] for s in option_strings]
+            super().__init__(flags, dest, nargs=0, **kwargs)
+
+        def __call__(self, parser, namespace, values, option_string=None):
+            setattr(namespace, self.dest, not option_string.startswith("--no-"))
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="项目文件树唯一维护入口")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    p = sub.add_parser("config", help="查看或修改磁盘对照、忽略来源与简介长度")
+    config = p.add_subparsers(dest="action")
+    config.add_parser("show", help="查看当前生效值")
+    for action in ("set", "unset"):
+        change = config.add_parser(action)
+        change.add_argument("key", choices=CONFIG_DEFAULTS)
+        if action == "set":
+            change.add_argument("value")
+
     p = sub.add_parser("merge", help="两阶段合并 Git 冲突：先自动合并并输出冲突 JSON，再用 --decisions 提交人工决定")
     p.add_argument("--decisions", help="Agent 决定文件 JSON；不提供时仅执行自动阶段，存在冲突则不写盘")
 
+    p = sub.add_parser("diff", help="只读比较两份 tree.json 快照，输出分页变化清单")
+    p.add_argument("old", help="旧快照路径")
+    p.add_argument("new", help="新快照路径")
+    p.add_argument("--page", type=int, default=1)
+    p.add_argument("--page-size", type=int, default=DEFAULT_PAGE_SIZE)
+    p.add_argument("--status", action="append", choices=("added", "removed", "modified"),
+                   help="变化类型筛选，可重复")
+    p.add_argument("--scope", action="append", choices=DIFF_SCOPES,
+                   help="条目或元数据类别筛选，可重复")
+    p.add_argument("--under", help="条目路径子树筛选；提供时不包含顶层元数据变化")
+    p.add_argument("--expect-id", help="续页期望的比较标识；文件变化时拒绝并提示从第 1 页重读")
+
     p = sub.add_parser("add", help="新增/更新条目（自动建父目录，写后自动渲染）")
     p.add_argument("path", help="仓库相对路径，如 apps/cli/src/main.rs")
-    p.add_argument("-d", "--desc", help="一句话介绍（≤20 字）")
+    p.add_argument("-d", "--desc", help="一句话介绍（默认上限 20 字）")
     p.add_argument("--detail", action="append", help="完整描述一行，可重复")
     p.add_argument("--rel", action="append", help="相关文件路径，可重复")
     p.add_argument("--tags", help="逗号分隔的受控标签")
-    p.add_argument("--dir", action="store_true", help="收录为目录条目（粗粒度收录不展开 children；磁盘目录未声明时也会自动识别）")
+    p.add_argument("--dir", action="store_true", help="收录为目录条目（默认继续扫描，磁盘目录自动识别）")
+    p.add_argument("--stop-scan", dest="stop_scan", action=BooleanOptionalAction,
+                   help="目录停止发现未收录项；--no-stop-scan 显式恢复扫描")
     p.add_argument(
         "--collapsed",
-        action=argparse.BooleanOptionalAction,
+        action=BooleanOptionalAction,
         help="目录折叠渲染（简版树带 … 不展开 children），--no-collapsed 取消",
     )
     p.add_argument(
         "--hidden",
-        action=argparse.BooleanOptionalAction,
+        action=BooleanOptionalAction,
         help="隐藏渲染（简版树中条目及子树不出现），--no-hidden 取消",
     )
     p.add_argument(
         "--git-ignore",
         dest="git_ignore",
-        action=argparse.BooleanOptionalAction,
+        action=BooleanOptionalAction,
         help="豁免 git 跟踪对照（收录 .gitignore 排除的本地大文件等），check 改为校验磁盘存在与 git 排除态；目录标记子树继承，--no-git-ignore 取消",
     )
 
@@ -2740,6 +3250,9 @@ def main(argv=None) -> int:
     p.add_argument("--under", help="限定目录子树（锚点自身含入；须为树中目录条目）")
     p.add_argument("--depth", type=int, help="相对 --under 的层数上限（1=直接子级）；须与 --under 同用")
     p.add_argument("--json", action="store_true", help="机器可读输出")
+    p.add_argument("--page", type=int, help="JSON 结果页码（从 1 开始）")
+    p.add_argument("--page-size", type=int, help=f"每页条数（1..{MAX_PAGE_SIZE}）")
+    p.add_argument("--all", action="store_true", help="显式输出旧版完整 JSON 数组")
 
     p = sub.add_parser("mark", help="子树批量标记：tags 追加/覆写与 git-ignore 传播到目录子树（可限深度）")
     p.add_argument("path", help="树中已展开 children 的目录条目（锚点自身不动）")
@@ -2748,7 +3261,7 @@ def main(argv=None) -> int:
     p.add_argument(
         "--git-ignore",
         dest="git_ignore",
-        action=argparse.BooleanOptionalAction,
+        action=BooleanOptionalAction,
         help="传播到子树文件条目（目录不落标记，防继承穿透 depth）；--no-git-ignore 落盘显式 false（批量退出豁免）",
     )
     p.add_argument("--depth", type=int, help="相对锚点层数上限（1=直接子级），缺省全深度")
@@ -2832,7 +3345,9 @@ def main(argv=None) -> int:
         legacy_history_paths=(SKILL_DIR / ".history.json",),
     )
     handlers = {
+        "config": _cmd_config,
         "merge": _cmd_merge,
+        "diff": _cmd_diff,
         "add": _cmd_add,
         "add-batch": _cmd_add_batch,
         "rm": _cmd_rm,

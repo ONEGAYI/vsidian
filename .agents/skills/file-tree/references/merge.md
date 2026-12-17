@@ -10,6 +10,8 @@ python .agents/skills/file-tree/scripts/tree_tool.py merge
 
 脚本按条目和字段合并可确定的改动。不同分支的改动组合后若使 `rel`、标签或视图引用失效，也会列为待决冲突。
 
+v1 与 v2 输入先在内存中归一化，版本差异不产生冲突，成功写回 v2。顶层 `config` 按键三方合并，恢复默认相当于移除该键；同键冲突的 `scope` 为 `config`，`field` 为配置键。若一方切回 Git 而另一方启用 native，组合结果非法，脚本拒绝写入。先统一模式和忽略源，保留 `fs + native` 或改用 `git + gitignore`。下文的版本号指合并响应协议。
+
 - `status: merged`：没有待决项，已写回规范的紧凑 `tree.json`。
 - `status: needs_decisions`：stdout 给出 `schema_version: 1`、`merge_id`、`conflicts` 和 `unresolved`，**不写 `tree.json`**。每条冲突包含按内容指纹生成的 `id`、`reason`、`scope`、`path`、`field`、三个版本的 `{present,value}` 以及允许的 `actions`。`present` 区分字段不存在与 JSON `null`。
 

@@ -7,7 +7,7 @@
 - 内存持有（G13）：解析一次建索引，children/detail 按需从内存返回，
   不在每个请求重新解析整份文件；
 - 语义一致：复用 tree_tool 的模块级纯函数（排序/路径校验/目录判据/
-  结构校验/节点定位 find_node/git-ignore 有效值 effective_git_ignore），
+  结构校验/节点定位 find_node/三态继承与配置有效值），
   与核心工具的读写语义保持同源，不在此复刻第二份逻辑。
 """
 
@@ -20,21 +20,25 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from tree_tool import (  # noqa: E402
+    DEFAULT_PAGE_SIZE,
+    MAX_PAGE_SIZE,
     ToolError,
+    diff_page,
+    diff_tree_data,
+    DIFF_SCOPES,
+    effective_config,
+    effective_stop_scan,
     effective_git_ignore,
     find_node,
     is_dir,
     normalize_data,
+    snapshot_pair_id,
     sort_key,
     split_rel_path,
     walk_entries,
 )
 
 DEFAULT_ROOT_NAME = "tree"  # 快照无 root 键时的展示根名（viewer 无仓库上下文）
-DEFAULT_PAGE_SIZE = 50  # 搜索分页默认每页条数
-MAX_PAGE_SIZE = 200  # 搜索分页每页上限（防止一页拉全量，G14 按需）
-
-
 def _is_positive_int(value) -> bool:
     """严格正整数判定（bool 是 int 子类，显式排除）。"""
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
@@ -63,7 +67,8 @@ class Snapshot:
     def __init__(self, tree_json: Path):
         tree_json = Path(tree_json)
         try:
-            text = tree_json.read_bytes().decode("utf-8")
+            raw = tree_json.read_bytes()
+            text = raw.decode("utf-8")
         except OSError as exc:
             raise ViewerError(f"无法读取快照文件: {tree_json}（{exc}）", 500) from exc
         except UnicodeDecodeError as exc:
@@ -82,6 +87,8 @@ class Snapshot:
             raise ViewerError("快照嵌套层级过深，无法解析（RecursionError）", 400) from exc
 
         self.source = str(tree_json)
+        self.raw_bytes = raw
+        self.data = normalized
         self.root_name: str = normalized.get("root") or DEFAULT_ROOT_NAME
         self.tags: dict[str, str] = dict(normalized.get("tags", {}))
         self.tree: dict = normalized["tree"]
@@ -135,6 +142,7 @@ class Snapshot:
                     "collapsed": bool(child.get("collapsed", False)),
                     # 三态：None = 键缺省继承祖先，False = 显式退出豁免，True = 豁免
                     "git_ignore": child.get("git-ignore"),
+                    "stop_scan": child.get("stop-scan"),
                     "child_count": len(child["children"]) if is_dir(child) else None,
                 }
             )
@@ -143,7 +151,7 @@ class Snapshot:
     def detail(self, path: str) -> dict:
         """单条目完整详情：字段与 tree_tool query --json 同口径。
 
-        git_ignore 拆为 explicit（键缺省 None/显式 false/显式 true）与
+        git_ignore、stop_scan 拆为 explicit（键缺省 None/显式 false/显式 true）与
         effective（沿祖先链就近覆写后的有效值），三态不混为一态（G07）。
         rel 每条附 exists 标记：目标不在快照中可识别、不致命（G09 预留）。
         backrefs 为反向关联（谁引用了我），由反向索引派生，与
@@ -174,7 +182,11 @@ class Snapshot:
             "hidden": bool(node.get("hidden", False)),
             "git_ignore": {
                 "explicit": node.get("git-ignore"),
-                "effective": self._effective_git_ignore(parts),
+                "effective": effective_git_ignore(self.tree, "/".join(parts)),
+            },
+            "stop_scan": {
+                "explicit": node.get("stop-scan"),
+                "effective": effective_stop_scan(self.tree, "/".join(parts)),
             },
             "child_count": len(node["children"]) if is_dir(node) else None,
         }
@@ -259,6 +271,7 @@ class Snapshot:
         """页面初始化信息：根名、标签词表、条目计数、快照来源路径。"""
         return {
             "root": self.root_name,
+            "config": effective_config(self.data),
             "tags": self.tags,
             "counts": self.counts,
             "source": self.source,
@@ -295,13 +308,28 @@ class Snapshot:
             "collapsed": bool(node.get("collapsed", False)),
             "hidden": bool(node.get("hidden", False)),
             "git_ignore": node.get("git-ignore"),
+            "stop_scan": node.get("stop-scan"),
         }
 
-    def _effective_git_ignore(self, parts: list[str]) -> bool:
-        """git-ignore 有效值：复用 tree_tool.effective_git_ignore（唯一实现）。
 
-        沿祖先链（含自身）最近一次显式设置生效；全链缺省则不豁免（False）。
-        parts 非空（detail 对根已提前拒绝），join 回路径串走公共函数的
-        路径拆段与就近覆写逻辑。
-        """
-        return effective_git_ignore(self.tree, "/".join(parts))
+class Comparison:
+    """两份只读快照的内存比较结果；分页请求不重新扫描整棵树。"""
+
+    def __init__(self, old: Snapshot, new: Snapshot):
+        self.old = old
+        self.new = new
+        self.changes = diff_tree_data(old.data, new.data)
+        self.comparison_id = snapshot_pair_id(Path(old.source), old.raw_bytes,
+                                              Path(new.source), new.raw_bytes)
+
+    def page(self, statuses: list[str] | None = None, scopes: list[str] | None = None,
+             under: str | None = None, page: int = 1, page_size: int = DEFAULT_PAGE_SIZE) -> dict:
+        if statuses and any(value not in ("added", "removed", "modified") for value in statuses):
+            raise ViewerError("status 只能是 added、removed、modified", 400)
+        if scopes and any(value not in DIFF_SCOPES for value in scopes):
+            raise ViewerError("scope 只能是 " + "、".join(DIFF_SCOPES), 400)
+        try:
+            return diff_page(self.changes, self.comparison_id,
+                             statuses, scopes, under, page, page_size)
+        except ToolError as exc:
+            raise ViewerError(str(exc), 400) from exc
