@@ -42,6 +42,45 @@ const BASELINE = JSON.parse(readFileSync(BASELINE_PATH, 'utf8'))
 const HOST_API_VERSION = BASELINE.releases.at(-1).version
 const CTX = { baselineLabel: `${BASELINE.meta.baselineVersion} (${BASELINE.meta.anchor.sha.slice(0, 7)})`, apiVersion: HOST_API_VERSION }
 
+// 同一测试进程的候选树反复比对相同历史。只缓存完整提交号读到的原文；
+// 不缓存失败、标签解析、HEAD、候选文件、检查结论或变异夹具的覆盖层。
+function cacheCommitFiles(git) {
+  const files = new Map()
+  return {
+    ...git,
+    showCommitFile(ref, file) {
+      if (!/^[0-9a-f]{40}$/.test(ref)) return git.showCommitFile(ref, file)
+      const key = `${ref}:${file}`
+      if (files.has(key)) return files.get(key)
+      const text = git.showCommitFile(ref, file)
+      if (typeof text === 'string') files.set(key, text)
+      return text
+    },
+  }
+}
+const repoHistory = cacheCommitFiles(realGitAccess(REPO_ROOT))
+
+test('候选树只复用同仓同提交同路径的原文，缺失、标签和历史查询始终重读', () => {
+  let reads = 0
+  const access = {
+    showCommitFile: () => ++reads === 1 ? null : String(reads),
+    resolveCommit: () => ++reads,
+    packageCommitsSince: () => [++reads],
+  }
+  const git = cacheCommitFiles(access)
+  const sha = 'a'.repeat(40)
+  assert.equal(git.showCommitFile(sha, 'file'), null)
+  assert.equal(git.showCommitFile(sha, 'file'), '2')
+  assert.equal(git.showCommitFile(sha, 'file'), '2')
+  assert.equal(git.showCommitFile(sha, 'other'), '3')
+  assert.equal(git.showCommitFile('b'.repeat(40), 'file'), '4')
+  assert.equal(cacheCommitFiles(access).showCommitFile(sha, 'file'), '5')
+  assert.equal(git.showCommitFile('HEAD', 'file'), '6')
+  assert.equal(git.showCommitFile('HEAD', 'file'), '7')
+  assert.notEqual(git.resolveCommit('refs/tags/v1'), git.resolveCommit('refs/tags/v1'))
+  assert.notDeepEqual(git.packageCommitsSince(sha), git.packageCommitsSince(sha))
+})
+
 function failureCodes(failures) {
   return failures.map((f) => f.code)
 }
@@ -406,7 +445,7 @@ test('宿主版本与台账一致时零失败（正向基准）', () => {
 // ---------------------------------------------------------------------------
 
 test('真实 bootstrap 基线经 git 对象复验一致（锚定内容零差异）', async () => {
-  const failures = await verifyAddonApiBaseline(BASELINE, realGitAccess(REPO_ROOT), CTX)
+  const failures = await verifyAddonApiBaseline(BASELINE, repoHistory, CTX)
   assert.deepEqual(failures, [])
 })
 
@@ -415,15 +454,15 @@ test('篡改基线条目被拒：baseline-entry-extra / baseline-entry-missing /
   const ghost = structuredClone(extra.entries[0])
   ghost.id = 'ghost-entry-not-in-anchor'
   extra.entries.push(ghost)
-  assert.ok((await verifyAddonApiBaseline(extra, realGitAccess(REPO_ROOT), CTX)).some((f) => f.code === 'baseline-entry-extra'))
+  assert.ok((await verifyAddonApiBaseline(extra, repoHistory, CTX)).some((f) => f.code === 'baseline-entry-extra'))
 
   const missing = structuredClone(BASELINE)
   missing.entries = missing.entries.slice(1)
-  assert.ok((await verifyAddonApiBaseline(missing, realGitAccess(REPO_ROOT), CTX)).some((f) => f.code === 'baseline-entry-missing'))
+  assert.ok((await verifyAddonApiBaseline(missing, repoHistory, CTX)).some((f) => f.code === 'baseline-entry-missing'))
 
   const drifted = structuredClone(BASELINE)
   drifted.entries[0].purpose = '被当前树改写的基线'
-  assert.ok((await verifyAddonApiBaseline(drifted, realGitAccess(REPO_ROOT), CTX)).some((f) => f.code === 'baseline-entry-field-mismatch'))
+  assert.ok((await verifyAddonApiBaseline(drifted, repoHistory, CTX)).some((f) => f.code === 'baseline-entry-field-mismatch'))
 })
 
 test('篡改基线声明文本被拒：baseline-declaration-mismatch', async () => {
@@ -431,7 +470,7 @@ test('篡改基线声明文本被拒：baseline-declaration-mismatch', async () 
   const module = 'src/shared/addonIdentity.ts'
   tampered.declarations[module][Object.keys(tampered.declarations[module])[0]] = 'export const __tampered = 1'
   assert.ok(
-    (await verifyAddonApiBaseline(tampered, realGitAccess(REPO_ROOT), CTX)).some((f) => f.code === 'baseline-declaration-mismatch'),
+    (await verifyAddonApiBaseline(tampered, repoHistory, CTX)).some((f) => f.code === 'baseline-declaration-mismatch'),
   )
 })
 
@@ -441,7 +480,7 @@ test('G01：删签名快照（单符号、整模块、整表）均不能通过 G
     if (scope === 'symbol') delete tampered.declarations['src/shared/addonIdentity.ts'].AddonIdentityDeclaration
     else if (scope === 'module') delete tampered.declarations['src/shared/addonIdentity.ts']
     else delete tampered.declarations
-    const failures = await verifyAddonApiBaseline(tampered, realGitAccess(REPO_ROOT), CTX)
+    const failures = await verifyAddonApiBaseline(tampered, repoHistory, CTX)
     assert.ok(failures.some((f) => f.code === 'baseline-declaration-missing'), scope)
   }
 })
@@ -459,7 +498,7 @@ test('G01：签名比较遇到缺失的历史声明必须失败，不能接受�
 test('篡改基线台账快照被拒：baseline-release-mismatch（含日期伪造）', async () => {
   const tampered = structuredClone(BASELINE)
   tampered.releases[0].releasedAt = '2026-01-01'
-  assert.ok((await verifyAddonApiBaseline(tampered, realGitAccess(REPO_ROOT), CTX)).some((f) => f.code === 'baseline-release-mismatch'))
+  assert.ok((await verifyAddonApiBaseline(tampered, repoHistory, CTX)).some((f) => f.code === 'baseline-release-mismatch'))
 })
 
 test('锚点不可达不被静默接受：baseline-anchor-unreachable（无 git / 浅克隆 / 伪造 SHA）', async () => {
@@ -482,7 +521,7 @@ test('伪造发行锚点被拒：bootstrap 基线声称 release 模式须有真�
     apiVersion: '1.0.0',
     releasedAt: '2026-01-01',
   }
-  const failures = await verifyAddonApiBaseline(fake, realGitAccess(REPO_ROOT), CTX)
+  const failures = await verifyAddonApiBaseline(fake, repoHistory, CTX)
   assert.ok(failures.length > 0, '未真实发行的版本不得伪造 release 锚点（tag 不存在或台账非 released）')
 })
 
@@ -690,7 +729,7 @@ async function runOnSimTree(sim, extra = {}) {
   const report = await runAddonApiCompatCheck({
     root: sim,
     baselinePath: path.join(sim, path.relative(REPO_ROOT, BASELINE_PATH)),
-    gitAccess: realGitAccess(REPO_ROOT),
+    gitAccess: repoHistory,
     reportPath,
     ...extra,
   })
@@ -1003,7 +1042,7 @@ test('实验复核：D+13 提醒，D+14 和 D+15 阻止补丁发行；日常门�
   t.after(() => rmSync(sim, { recursive: true, force: true }))
   const candidateVersion = '1.0.1'
   const reportPath = path.join(sim, 'report.json')
-  const gitAccess = { ...realGitAccess(REPO_ROOT), packageCommitsSince: () => [] }
+  const gitAccess = { ...repoHistory, packageCommitsSince: () => [] }
   for (const [now, days] of [['2026-10-27', 1], ['2026-10-28', 0], ['2026-10-29', -1], ['2027-01-01', -65]]) {
     const report = await runAddonApiLifecycleCheck({
       root: sim, gitAccess, now, candidateVersion, reportPath,
@@ -1096,7 +1135,7 @@ test('实验复核：按隔离 Git 锚点保护既有决定与随包证据，不
   const catalog = readSimText(sim, catalogPath)
   const withDecisions = (...records) => catalog.replace('decisions: []', `decisions: ${JSON.stringify(records)}`)
   const before = JSON.parse(readSimText(sim, path.relative(REPO_ROOT, BASELINE_PATH)))
-  const real = realGitAccess(REPO_ROOT)
+  const real = repoHistory
   // 只替换决定历史。签名源必须来自原基线锚点，不能借用当前工作树的声明。
   const declarations = Object.keys(before.declarations).map(file => [file, real.showCommitFile(before.meta.anchor.sha, file)])
   const { dir, sha } = initFixtureRepo(withDecisions(decision), {
@@ -1185,7 +1224,7 @@ function deliveryTree(t, decision) {
     git(['tag', 'fixture/v2.0.0'])
     const commit = git(['rev-parse', 'HEAD'])
     const local = realGitAccess(root)
-    const history = realGitAccess(REPO_ROOT)
+    const history = repoHistory
     const gitAccess = {
       packageCommitsSince: ref => {
         assert.equal(ref, 'refs/tags/v1.22.2')
@@ -1244,7 +1283,7 @@ test('首发交付：Git 中首次候选允许同版重试，漏回执拦截补�
 test('首发交付：发布时首发历史不可读就停止，不影响无时钟的日常检查', async t => {
   const sim = buildSimTree()
   t.after(() => rmSync(sim, { recursive: true, force: true }))
-  const gitAccess = { ...realGitAccess(REPO_ROOT), packageCommitsSince() { throw Error('缺少首发历史') } }
+  const gitAccess = { ...repoHistory, packageCommitsSince() { throw Error('缺少首发历史') } }
   const check = await runAddonApiLifecycleCheck({ root: sim, gitAccess, now: '2026-10-27', candidateVersion: '2.0.0' })
   assert.equal(check.releaseAllowed, false)
   assert.match(JSON.stringify(check.failures), /缺少首发历史/)
@@ -1341,8 +1380,8 @@ test('转正交付：五项同标签跨 UTC 日重试，实际回执只允许落
     'commit', '--allow-empty', '-qm', 'fixture baseline'], { cwd: dir })
   execFileSync('git', ['tag', 'fixture/v1.23.0'], { cwd: dir })
   const tagSha = realGitAccess(dir).resolveCommit('refs/tags/fixture/v1.23.0')
-  const local = realGitAccess(dir)
-  const history = realGitAccess(REPO_ROOT)
+  const local = cacheCommitFiles(realGitAccess(dir))
+  const history = repoHistory
   const gitAccess = {
     packageCommitsSince: () => [sha],
     resolveCommit: ref => ref === 'refs/tags/v1.23.0' ? local.resolveCommit('refs/tags/fixture/v1.23.0')

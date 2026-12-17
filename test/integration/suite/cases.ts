@@ -1629,6 +1629,22 @@ function workspaceFilesPaintMatches(view: ViewState, open: boolean): boolean {
   return files?.snapshotOpen === open && files.panelPainted === open
 }
 
+// 删除 .git 目录不会同步关闭内置 Git 的仓库。残留的仓库会参与下一例的
+// 自动选仓、折叠和视图刷新；只关闭本例实际打开、根路径完全匹配的仓库。
+async function closeFixtureRepository(dir: string): Promise<void> {
+  type Repo = { rootUri: vscode.Uri }
+  const git = vscode.extensions.getExtension<{
+    getAPI(version: 1): { repositories: readonly Repo[]; getRepository(uri: vscode.Uri): Repo | null }
+  }>('vscode.git')
+  if (!git?.isActive) return
+  const api = git.exports.getAPI(1)
+  const root = vscode.Uri.file(dir)
+  const own = (repo: Repo) => normFsPath(repo.rootUri.fsPath) === normFsPath(dir)
+  const repo = api.getRepository(root)
+  if (repo && own(repo)) await vscode.commands.executeCommand('git.close', repo.rootUri)
+  assert(!api.repositories.some(own), `临时仓库删除前应从内置 Git 关闭：${dir}`)
+}
+
 // 命令返回仅表示已分发到 webview。关掉编辑器前必须等宿主收到 toggle，
 // 并把开合状态回传；否则同一分片随后打开的窄分屏会被文件栏遮住。
 async function closeFixtureFileSidebar(file: string): Promise<void> {
@@ -13917,6 +13933,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
   ['索引维护：排除模式保存/持久化/恢复默认与覆盖范围重算（#198）', async () => {
     type IndexState = {
       available: boolean
+      rebuilding: boolean
       excludePatterns: string[]
       roots: Array<{
         fsPath: string; fileCount: number; edgeCount: number; hasData: boolean
@@ -13934,9 +13951,13 @@ export const cases: Array<[string, () => Promise<void>]> = [
     }
     const rootCount = async (): Promise<number> => completedRootCount(await state())
     // 初始：默认模式、无持久化
-    const initialCount = await poll('索引就绪', async () => {
-      const c = await rootCount()
-      return c > 0 ? c : undefined
+    // 前例可能刚删除整个子目录，空队列不能证明逐文件 watcher 已全部到达。
+    // 先以磁盘重建本例的计数基线，之后新增和移除仍只能由增量事件驱动。
+    await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'index.rebuild' })
+    const initialCount = await poll('重建后索引就绪', async () => {
+      const s = await state()
+      const c = completedRootCount(s)
+      return !s.rebuilding && c > 0 ? c : undefined
     })
     const initial = await state()
     assert(
@@ -13951,39 +13972,45 @@ export const cases: Array<[string, () => Promise<void>]> = [
       const c = await rootCount()
       return c === initialCount + 2 ? c : undefined
     })
-    // 设置页链路保存排除（与「保存」按钮同一处理入口）
-    await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, {
-      kind: 'index.setPatterns', patterns: ['ex-zone/**'],
-    })
-    const excluded = await poll('排除后覆盖范围重算', async () => {
-      const s = await state()
-      const c = completedRootCount(s)
-      return c === countWithBoth - 2 ? s : undefined
-    })
-    assert(JSON.stringify(excluded.persistedPatterns) === JSON.stringify(['ex-zone/**']),
-      `排除模式应持久化（实际 ${JSON.stringify(excluded.persistedPatterns)}）`)
-    // 非法项回显 + 合法项照常生效（超长模式被拒）；计数条件并入轮询——
-    // 模式值在重扫开始即更新，覆盖范围重算完成才可断言
-    await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, {
-      kind: 'index.setPatterns', patterns: ['**/.git/**', 'a'.repeat(300)],
-    })
-    await poll('非法项拒绝、合法项生效且覆盖范围还原', async () => {
-      const s = await state()
-      const c = completedRootCount(s)
-      return JSON.stringify(s.excludePatterns) === JSON.stringify(['**/.git/**']) &&
-        JSON.stringify(s.persistedPatterns) === JSON.stringify(['**/.git/**']) &&
-        c === countWithBoth ? s : undefined
-    })
-    // 恢复默认：模式回默认并持久化、覆盖范围还原
-    await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'index.resetPatterns' })
-    await poll('恢复默认', async () => {
-      const s = await state()
-      const c = completedRootCount(s)
-      return c === countWithBoth &&
-        JSON.stringify(s.excludePatterns) === JSON.stringify(['**/.git/**', '**/node_modules/**']) &&
-        JSON.stringify(s.persistedPatterns) === JSON.stringify(['**/.git/**', '**/node_modules/**'])
-        ? s : undefined
-    })
+    try {
+      // 设置页链路保存排除（与「保存」按钮同一处理入口）
+      await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, {
+        kind: 'index.setPatterns', patterns: ['ex-zone/**'],
+      })
+      const excluded = await poll('排除后覆盖范围重算', async () => {
+        const s = await state()
+        const c = completedRootCount(s)
+        return c === countWithBoth - 2 ? s : undefined
+      })
+      assert(JSON.stringify(excluded.persistedPatterns) === JSON.stringify(['ex-zone/**']),
+        `排除模式应持久化（实际 ${JSON.stringify(excluded.persistedPatterns)}）`)
+      // 非法项回显 + 合法项照常生效（超长模式被拒）；计数条件并入轮询——
+      // 模式值在重扫开始即更新，覆盖范围重算完成才可断言
+      await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, {
+        kind: 'index.setPatterns', patterns: ['**/.git/**', 'a'.repeat(300)],
+      })
+      await poll('非法项拒绝、合法项生效且覆盖范围还原', async () => {
+        const s = await state()
+        const c = completedRootCount(s)
+        return JSON.stringify(s.excludePatterns) === JSON.stringify(['**/.git/**']) &&
+          JSON.stringify(s.persistedPatterns) === JSON.stringify(['**/.git/**']) &&
+          c === countWithBoth ? s : undefined
+      })
+      // 恢复默认：模式回默认并持久化、覆盖范围还原
+      await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'index.resetPatterns' })
+      await poll('恢复默认', async () => {
+        const s = await state()
+        const c = completedRootCount(s)
+        return c === countWithBoth &&
+          JSON.stringify(s.excludePatterns) === JSON.stringify(['**/.git/**', '**/node_modules/**']) &&
+          JSON.stringify(s.persistedPatterns) === JSON.stringify(['**/.git/**', '**/node_modules/**'])
+          ? s : undefined
+      })
+    } catch (error) {
+      // 失败同样清掉排除设置，否则同宿主的资源候选会意外包含 node_modules。
+      await vscode.commands.executeCommand('onegayi.vsidian._test.setIndexPatterns', initial.excludePatterns)
+      throw error
+    }
     // 收尾：清理临时文档（保持后续用例计数稳定）。逐文件删除——整目录
     // 删除不产生逐文件的 *.md watcher 事件（目录删除在周期核验前不被察觉，
     // 已知边界见规格），逐文件删除走真实增量链路
@@ -22230,6 +22257,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       if (document?.isDirty) await document.save()
       await closeFixtureTab()
       await waitSettings({ [GIT_GUTTER_KEY]: false, 'editor.minimapLive': previous['editor.minimapLive'] })
+      await closeFixtureRepository(repo)
       await rm(repo, { recursive: true, force: true })
     }
   }],
@@ -22314,6 +22342,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
         await closeFixtureFileSidebar(file)
       }
       await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+      await closeFixtureRepository(repo)
       await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 })
     }
   }],
@@ -22423,6 +22452,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
         await closeFixtureFileSidebar(file)
       }
       await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+      await closeFixtureRepository(peer)
+      await closeFixtureRepository(repo)
       await rm(peer, { recursive:true, force:true, maxRetries:5, retryDelay:150 })
       await rm(repo, { recursive:true, force:true, maxRetries:5, retryDelay:150 })
     }

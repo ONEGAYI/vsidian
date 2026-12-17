@@ -132,9 +132,10 @@ async function waitPreviewPainted(extraTimeoutMs = 180000): Promise<{ info: T07M
     return await poll('预览就绪且绘制', async () => {
       const info = await modalState()
       last = { preview: info.preview, paint: paintOf(info) }
-      if (info.preview.phase !== 'ready') return undefined
-      const pdf = last.paint['previewPdf'] as T07PreviewPdfProbe | null
-      if (pdf === null || pdf.phase !== 'content' || pdf.totalPages < 1 || pdf.nonWhiteRatio <= 0) return undefined
+      // 宿主先 ready，旧画布仍可能有非白像素；与下方切换清单相同，必须核对产物代次。
+      if (info.preview.phase !== 'ready' || last.paint['previewArtifactGeneration'] !== info.preview.generation) return undefined
+      const pdf = last.paint['previewPdf'] as T07PreviewPdfProbe | null | undefined
+      if (!pdf || pdf.phase !== 'content' || pdf.totalPages < 1 || pdf.nonWhiteRatio <= 0) return undefined
       return { info, pdf }
     }, extraTimeoutMs)
   } catch (error) {

@@ -84,6 +84,20 @@ test('开发态和安装态都用相同参数集并隔离 profile', () => {
   assert.ok(buildTestHostArgs({ ...base, extensionPath: 'D:\\repo', disableExtensions: true }).includes('--disable-extensions'))
 })
 
+test('外置宿主首次使用空工作树也会创建便携根，空 Git 配置只传递键名', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-external-host-'))
+  try {
+    const inherited = { GIT_CONFIG_VALUE_0: '', GIT_CONFIG_VALUE_1: 'non-empty', OTHER: '' }
+    const shard = createPortableShardHost(path.join(dir, '.vscode-test'), 1, inherited)
+    assert.ok(existsSync(shard.portableDir))
+    assert.equal(shard.env.VSIDIAN_TEST_EMPTY_GIT_VALUES, 'GIT_CONFIG_VALUE_0')
+    assert.equal(shard.env.GIT_CONFIG_VALUE_1, 'non-empty')
+    assert.equal(inherited.VSIDIAN_TEST_EMPTY_GIT_VALUES, undefined)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('并行宿主共用程序但使用各自的便携数据目录与环境变量', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-portable-shards-'))
   const inherited = { VSCODE_PORTABLE: 'inherited', MARKER: 'kept' }
@@ -534,14 +548,34 @@ if ($env:VSIDIAN_CLIPBOARD_PROBE_PARENT_STATION -and $station -ne $env:VSIDIAN_C
   })
 })
 
-test('Windows 独立桌面超时后结束本次宿主及其子进程', { skip: skipDesktop }, async () => {
+// 真实预算从启动 PowerShell 起算。即使窗口站/编译还没有就绪也必须准时停止。
+test('Windows 独立桌面真实 1200ms 预算包含包装层启动', { skip: skipDesktop, timeout: 5000 }, async () => {
+  let diagnostics = ''
+  const started = Date.now()
+  const code = await runTestHost({
+    executable: process.execPath,
+    args: ['-e', 'setTimeout(() => process.exit(0), 4500)'],
+    env: process.env, mode: 'desktop', timeoutMs: 1200,
+    stdout: { write: () => {} },
+    stderr: { write: chunk => { diagnostics += chunk.toString() } },
+  })
+  assert.equal(code, 124)
+  assert.match(diagnostics, /超过 1200 ms/)
+  assert.ok(Date.now() - started < 3000, '超时应尽快结束')
+})
+
+// 与 snapshotAfterOutput 同法控制停止点。先证两个真实 PID 都存活，避免
+// 包装层尚在启动就被定时器杀掉，根本没有进程树可供验证。
+test('Windows 独立桌面超时后结束本次宿主及其子进程', { skip: skipDesktop, timeout: 5000 }, async t => {
+  const schedule = setTimeout
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-host-timeout-'))
   const markers = [path.join(dir, 'host.pid'), path.join(dir, 'child.pid')]
   const unrelated = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 4500)'], { stdio: 'ignore' })
   try {
     let diagnostics = ''
     const started = Date.now()
-    const code = await runTestHost({
+    const finished = runTestHost({
       executable: process.execPath,
       args: ['-e', probeScript, ...markers],
       env: process.env,
@@ -550,6 +584,22 @@ test('Windows 独立桌面超时后结束本次宿主及其子进程', { skip: s
       stdout: { write: () => {} },
       stderr: { write: (chunk) => { diagnostics += chunk.toString() } },
     })
+    let code
+    try {
+      await waitUntil(() => markers.every(existsSync), 3000, schedule)
+      t.mock.timers.tick(1199)
+      assert.doesNotMatch(diagnostics, /超过 1200 ms/)
+      for (const marker of markers) assert.equal(running(Number(readFileSync(marker, 'utf8'))), true)
+      t.mock.timers.tick(1)
+      assert.match(diagnostics, /超过 1200 ms/)
+      code = await finished
+    } finally {
+      if (code === undefined) {
+        t.mock.timers.tick(1200)
+        await finished
+      }
+      t.mock.timers.reset()
+    }
     assert.equal(code, 124)
     assert.match(diagnostics, /超过 1200 ms/)
     assert.ok(Date.now() - started < 3000, '超时应尽快结束')

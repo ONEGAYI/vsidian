@@ -4,6 +4,14 @@
 
 > **铁律**：分组隔离不修复产品行为、不修改断言、不代表豁免归因。CI 或本地出现失败必须读原始日志定位根因；仅确证暂无法定因时按 [issue-tracker.md](../agents/issue-tracker.md) 登记 `#684`。
 
+## 本地全量与墙钟口径
+
+依赖与宿主准备好后运行 `npm run test:full`。从开始构建到最后一个检查结束计时，读取 `logs/full-*/report.json` 的 `durationMs`，不要累加并发步骤。每轮保留分项日志、退出码和宿主报告；浏览器详细报告路径在该轮 `browser.log`、`sensitive.log` 和 `typing.log`。宿主未预装时首次下载也在计时内，比较时保持缓存条件一致。
+
+- 只编译一次。文档、文件树、样式与 API 门禁和单测并行；两项契约分别先复验基线。构建失败不使用旧产物，任何阶段失败整轮非零退出。
+- 真宿主运行 `all`（含敏感用例）再跑文本外观；浏览器按 `core` 的 `1/1` 片跑齐全部任务，再用单 worker 跑敏感组。可用逻辑并行度达到 8 时两条线并行，各按每 4 个逻辑处理器一个并发、最少 1、最多 4 分配；多宿主按耗时均衡。两条线都结束后再独占执行万行键入计时。
+- 本地全量不继承单例、单片、分组和地图专项筛选。仍可用 `VSIDIAN_TEST_VSCODE_PATH` 指向已解压的 1.82.3 可执行文件。定向调试继续用原入口。
+
 ## 1. 集成测试分组与时长分片
 
 ### 1.1 单一事实源与进出条件
@@ -16,12 +24,12 @@
 
 ### 1.2 CI 调度与本地入口
 
-- **CI core 四片（`integration_shard`）**：`VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_SHARD=k/4`、`VSIDIAN_TEST_SHARD_STRATEGY=duration`（按 `test/ciShardTimings.json` 贪心均衡，片内保持登记顺序）。四片汇总为远端必需检查 `integration`；单片宿主预算 15 分钟、步骤 20 分钟、作业 30 分钟，产物上传 `integration-core-s<k>-a<attempt>`。
-- **CI 第五敏感组（`integration-sensitive`）**：`VSIDIAN_TEST_GROUP=sensitive`，单独运行、不设 `continue-on-error`、不自动重试、不在远端必需名单内，上传 `integration-sensitive-a<attempt>`。
-- **Ubuntu 24.04 依赖安装**：四片、第五组与 `text-appearance` 安装宿主依赖时只读 runner 的 `ubuntu.sources`（规避第三方 Microsoft 源 403）。
+- **CI core 七片（`integration_shard`）**：`VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_SHARD=k/7`、`VSIDIAN_TEST_SHARD_STRATEGY=duration`（按 `test/ciShardTimings.json` 贪心均衡，片内保持登记顺序）。七片汇总为远端必需检查 `integration`；单片宿主预算 15 分钟、步骤 20 分钟、作业 30 分钟，产物上传 `integration-core-s<k>-a<attempt>`。
+- **CI 独立敏感组（`integration-sensitive`）**：`VSIDIAN_TEST_GROUP=sensitive`，单独运行、不设 `continue-on-error`、不自动重试、不在远端必需名单内，上传 `integration-sensitive-a<attempt>`。
+- **Ubuntu 24.04 依赖安装**：七片、敏感组与 `text-appearance` 安装宿主依赖时只读 runner 的 `ubuntu.sources`（规避第三方 Microsoft 源 403）。
 - **本地入口**：
   - 默认 `npm run test:integration` 运行 `all` 组；`VSIDIAN_TEST_GROUP` 接受 `all | core | sensitive`（定向筛选未命中当前组报错）。
-  - 复现 CI 四片：`VSIDIAN_TEST_GROUP=core` + `VSIDIAN_ITEST_SHARDS=4` + `VSIDIAN_TEST_SHARD_STRATEGY=duration`。
+  - 复现 CI 七片：`VSIDIAN_TEST_GROUP=core` + `VSIDIAN_ITEST_SHARDS=7` + `VSIDIAN_TEST_SHARD_STRATEGY=duration`。
   - 报告固定落 `.vscode-test/integration-dev[-s<k>].log` 或 `integration-sensitive[-s<k>].log`。
 
 ### 1.3 真宿主文本外观对照套件
@@ -32,9 +40,10 @@
 
 - **敏感名单事实源**：`test/browser/groups.mjs` 的 `BROWSER_SENSITIVE_SUITES`（由 `test/browser/groups.test.mjs` 契约钉住），与集成测试敏感组语义独立。
 - **CI 调度**：三类 job 共用与锁文件 Playwright 同版本、固定 digest 的预装镜像。
-  - `browser_shard`（2 片 × 3 worker）按 `test/ciShardTimings.json` 分片跑 core，上传 `browser-core-s<k>-a<attempt>`；`tableCaret` 拆为 4 个独立子任务计分与分片。
+  - `browser_shard`（4 片 × 3 worker）按 `test/ciShardTimings.json` 分片跑 core，上传 `browser-core-s<k>-a<attempt>`；`tableCaret` 拆为 4 个独立子任务计分与分片。
   - `browser_minimap_perf`（独立单 worker runner）跑 `minimap` 万行键入 ABBA/BAAB 计时：去首样本后取中位数，开地图相对关地图增量须 ≤ `max(34 ms, 关地图中位数 × 35%)`。本地复现：`VSIDIAN_TEST_MINIMAP_TYPING_PERF=1 npm run test:browser -- --suite=minimap --workers=1`。
-  - `browser` 汇总 job（非必需）要求 core 两片与 `browser_minimap_perf` 全绿；`browser-sensitive` 独立串行，不入汇总。
+  - `browser` 汇总 job（非必需）要求 core 四片与 `browser_minimap_perf` 全绿；`browser-sensitive` 独立串行，不入汇总。
+- **本轮分片权重**：取快照中三次完整 CI 对应 core 任务耗时的中位数，四舍五入至 100 ms；新任务在下一次更新前仍按默认值调度。
 - **更新分片耗时快照**：维护 `test/ciShardTimings.json` 时从成功同环境 CI 报告提取浏览器 `durationMs` 与真宿主 `[TIME] <ms> <name>` 代表值并保留来源 run ID。
 
 ## 3. 测试钩子门控与诊断留证

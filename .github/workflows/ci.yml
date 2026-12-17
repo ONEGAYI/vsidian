@@ -2,7 +2,7 @@
 # scripts/ciChanges.mjs 对所有文件取并集：契约文档只跑对应门禁，测试变更按域选取重任务，
 # 共享夹具、共享宿主和未知路径全跑。手动运行、基点缺失、空 diff、探测失败或缺少任一输出也全跑。
 # main 必需检查名固定为 unit / integration / style-contract。unit 汇总两片，integration
-# 汇总按耗时划分的四片 core；browser 汇总两片 core 及独立的万行计时。
+# 汇总按耗时划分的七片 core；browser 汇总四片 core 及独立的万行计时。
 # 集成和浏览器敏感组独立留红、保留报告，不参与汇总。详见 docs/specs/integration-test-groups.md。
 # 真宿主固定 VS Code 1.82.3 与 Ubuntu 24.04，避免系统库包名随 ubuntu-latest 漂移。
 # 两项契约先从 git 对象复验基线，再展示门禁改动、执行全量检查并保留报告；
@@ -269,7 +269,7 @@ jobs:
           if-no-files-found: warn
 
   integration_shard:
-    name: integration shard ${{ matrix.shard }}/4
+    name: integration shard ${{ matrix.shard }}/7
     runs-on: ubuntu-24.04
     needs: changes
     if: &run-integration >-
@@ -286,7 +286,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -324,7 +324,7 @@ jobs:
         timeout-minutes: 20
         env:
           VSIDIAN_TEST_GROUP: core
-          VSIDIAN_TEST_SHARD: ${{ matrix.shard }}/4
+          VSIDIAN_TEST_SHARD: ${{ matrix.shard }}/7
           VSIDIAN_TEST_SHARD_STRATEGY: duration
         run: xvfb-run -a npm run test:integration
       - name: 保存强制分片完整报告
@@ -359,7 +359,7 @@ jobs:
       - name: 安装 VSCode 宿主所需系统库
         run: *install-host-libs
       - *cache-vscode-host
-      - name: 第五组敏感用例（真实 1.82.3 宿主）
+      - name: 独立敏感用例（真实 1.82.3 宿主）
         timeout-minutes: 10
         env:
           VSIDIAN_TEST_GROUP: sensitive
@@ -386,7 +386,7 @@ jobs:
         run: test "$SHARD_RESULT" = success
 
   browser_shard:
-    name: browser core ${{ matrix.shard }}/2
+    name: browser core ${{ matrix.shard }}/4
     runs-on: ubuntu-latest
     needs: changes
     if: &run-browser >-
@@ -403,7 +403,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     # 浏览器、字体和系统库一起预装，不再让每片在线 apt。升级 Playwright 时
     # 联动下方万行计时和敏感组的镜像标签与 digest；groups.test.mjs 校验锁版。
     container:
@@ -420,7 +420,7 @@ jobs:
       - name: 浏览器原生输入回归（core 分片）
         env:
           VSIDIAN_TEST_BROWSER_GROUP: core
-        run: npm run test:browser -- "--shard=${{ matrix.shard }}/2"
+        run: npm run test:browser -- "--shard=${{ matrix.shard }}/4"
       - name: 保存浏览器计时与失败日志
         # 名称带 attempt 号（#164）：gh run rerun 后新 attempt 同名上传会
         # 覆盖旧报告，失败现场丢失——按 attempt 分名后每次重跑的报告都保留
@@ -504,12 +504,7 @@ jobs:
       - name: 安装依赖
         run: npm ci
       - name: 浏览器原生输入回归（敏感组）
-        # --workers=1 串行（首跑 run 38488230138 定案）：三并发下
-        # addonT10Commands 与 addonRendererTakeover 同窗共用
-        # test/fixtures/addon-v02/.build，buildTestAddons 开头的 rmSync
-        # 非原子清理撞上并发写入即 ENOTEMPTY 即败（0.79s）；全量时代两
-        # 套件相邻但不必然同窗，分组使敏感组内必然并发。串行同时给三
-        # 套件归因提供排除并发变量的观察面（夹具并发安全修复归 #446）。
+        # 夹具构建已各自使用独立目录；敏感组仍保持单 worker 以隔离并发干扰（#446）。
         env:
           VSIDIAN_TEST_BROWSER_GROUP: sensitive
         run: npm run test:browser -- --workers=1

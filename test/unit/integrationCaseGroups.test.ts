@@ -118,6 +118,18 @@ async function runSuite(): Promise<void> {
   if (error) throw error
 }
 
+it('只还原宿主传输丢失的空 Git 配置，不覆盖已有值或无关变量', async () => {
+  vi.stubEnv('VSIDIAN_TEST_EMPTY_GIT_VALUES', 'GIT_CONFIG_VALUE_50,GIT_CONFIG_VALUE_51,OTHER_TEST_VALUE')
+  vi.stubEnv('GIT_CONFIG_VALUE_50', undefined)
+  vi.stubEnv('GIT_CONFIG_VALUE_51', 'kept')
+  vi.stubEnv('OTHER_TEST_VALUE', undefined)
+  vi.stubEnv('VSIDIAN_TEST_CASES', '普通甲')
+  await runSuite()
+  expect(process.env.GIT_CONFIG_VALUE_50).toBe('')
+  expect(process.env.GIT_CONFIG_VALUE_51).toBe('kept')
+  expect(process.env.OTHER_TEST_VALUE).toBeUndefined()
+})
+
 it('真实套件入口的 core 组排除敏感用例，普通用例仍执行', async () => {
   vi.stubEnv('VSIDIAN_TEST_GROUP', 'core')
   await runSuite()
@@ -421,11 +433,11 @@ it('四个 core 分片与第五组无交集、无漏项，其他同领域用例�
   }
 })
 
-it('按耗时分片恰好覆盖 core，片内仍按登记顺序执行', () => {
+it.each([4, 7])('按耗时分 %i 片恰好覆盖 core，片内仍按登记顺序执行', (total) => {
   const all = productionCases()
   const core = selectIntegrationCases(all, { group: 'core' }).selected
-  const slices = [1, 2, 3, 4].map(index =>
-    selectIntegrationCases(all, { group: 'core', shard: `${index}/4`, shardStrategy: 'duration' }))
+  const slices = Array.from({ length: total }, (_, index) =>
+    selectIntegrationCases(all, { group: 'core', shard: `${index + 1}/${total}`, shardStrategy: 'duration' }))
   expect(slices.flatMap(({ selected }) => selected.map(([name]) => name)).sort())
     .toEqual(core.map(([name]) => name).sort())
   for (const slice of slices) {
@@ -433,7 +445,7 @@ it('按耗时分片恰好覆盖 core，片内仍按登记顺序执行', () => {
     expect(slice.selected).toEqual(core.filter(([name]) => members.has(name)))
     expect(slice.shardLabel).toContain('按耗时')
   }
-  expect(slices[0]!.selected).not.toEqual(selectIntegrationCases(all, { group: 'core', shard: '1/4' }).selected)
+  expect(slices[0]!.selected).not.toEqual(selectIntegrationCases(all, { group: 'core', shard: `1/${total}` }).selected)
   expect(() => selectIntegrationCases(all, { shardStrategy: 'typo' })).toThrow(/VSIDIAN_TEST_SHARD_STRATEGY/)
 })
 
@@ -458,11 +470,12 @@ it.runIf(process.platform === 'linux')('真宿主 CI 刷新和安装都只读 Ub
   }
 })
 
-it('CI 分开运行四个强制分片和第五组，敏感失败不被汇总或吞掉，双方留报告', () => {
+it('CI 分开运行七个强制分片和敏感组，敏感失败不被汇总或吞掉，双方留报告', () => {
   const workflow = parse(readFileSync('.github/workflows/ci.yml', 'utf8'))
   const jobs = workflow.jobs
-  expect(jobs.integration_shard.strategy.matrix.shard).toEqual([1, 2, 3, 4])
+  expect(jobs.integration_shard.strategy.matrix.shard).toEqual([1, 2, 3, 4, 5, 6, 7])
   const coreRun = jobs.integration_shard.steps.find((step: { run?: string }) => step.run === 'xvfb-run -a npm run test:integration')
+  expect(coreRun.env.VSIDIAN_TEST_SHARD).toBe('${{ matrix.shard }}/7')
   expect(coreRun.env.VSIDIAN_TEST_GROUP).toBe('core')
   expect(coreRun.env.VSIDIAN_TEST_SHARD_STRATEGY).toBe('duration')
   // 步骤还包括构建与宿主下载：既不能抢在宿主 15 分钟预算之前，也不能耗尽作业的上传窗口。

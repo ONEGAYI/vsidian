@@ -243,8 +243,8 @@ describe('CI 触发、缓存和必需检查', () => {
     }
   })
 
-  it('四个 core、敏感组和外观测试只在启动前缓存固定版本的宿主目录', () => {
-    expect(jobs.integration_shard.strategy.matrix.shard).toEqual([1, 2, 3, 4])
+  it('七个 core、敏感组和外观测试只在启动前缓存固定版本的宿主目录', () => {
+    expect(jobs.integration_shard.strategy.matrix.shard).toEqual([1, 2, 3, 4, 5, 6, 7])
     for (const id of ['integration_shard', 'integration-sensitive', 'text-appearance']) {
       const steps = jobs[id].steps
       const caches = steps.filter((s: Step) => s.uses === 'actions/cache@v4')
@@ -287,6 +287,7 @@ describe('CI 触发、缓存和必需检查', () => {
     expect(shard.steps.indexOf(typecheck)).toBeLessThan(shard.steps.indexOf(vitest))
     expect(shard.steps.find((s: Step) => s.run === 'npm run test:unit:node').if).toBe('matrix.shard == 2')
     expect(scripts['test:unit']).toBe('vitest run && npm run test:unit:node')
+    expect(scripts['test:full']).toBe('node scripts/testFull.mjs')
     expect(jobs.unit.name).toBe('unit')
     expect(jobs.unit.needs).toEqual(['changes', 'unit_shard'])
     expect(jobs.unit.steps[0].env.SHARD_RESULT).toBe('${{ needs.unit_shard.result }}')
@@ -294,11 +295,12 @@ describe('CI 触发、缓存和必需检查', () => {
     expect(jobs.unit['continue-on-error']).toBeUndefined()
   })
 
-  it('本地和 CI 共用的 node --test 命令包含完整的 12 个契约文件', () => {
+  it('本地和 CI 共用的 node --test 命令包含完整的 13 个契约文件', () => {
     const { scripts } = JSON.parse(readFileSync('package.json', 'utf8'))
     const [node, flag, ...files] = scripts['test:unit:node'].split(/\s+/)
     expect([node, flag]).toEqual(['node', '--test'])
     expect(files.sort()).toEqual([
+      'test/full.test.mjs',
       'test/fixtures/addon-v02/sdk/buildAddon.test.mjs',
       'test/integration/testHost.test.mjs',
       'test/integration/installSupport.test.mjs',

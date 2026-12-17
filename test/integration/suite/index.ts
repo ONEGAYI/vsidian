@@ -68,6 +68,10 @@ async function resetRetention(hasOverride: boolean): Promise<void> {
 }
 
 export async function run(): Promise<void> {
+  // 补回启动器确认过的空值，否则宿主内所有 git 命令都会报 missing config value。
+  for (const key of (process.env.VSIDIAN_TEST_EMPTY_GIT_VALUES ?? '').split(',')) {
+    if (/^GIT_CONFIG_VALUE_\d+$/.test(key)) process.env[key] ??= ''
+  }
   const failures: string[] = []
   // #366 T17：本地 env 优先；SSH 远端会话读不到本地 env（远端 ext host
   // 不继承），经工作区标记文件兜底（见 sshMarkerCaseFilter 注释）

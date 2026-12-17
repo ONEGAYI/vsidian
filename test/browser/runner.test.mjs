@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
 import { get } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
@@ -50,6 +50,27 @@ test('夹具脚本供多个页面读取同一份本轮产物，不开放输出�
   } finally {
     await fixture?.close()
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('PDF 浏览器夹具独立构建，不能覆盖并行真宿主正在读取的双产物', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'vsidian-browser-pdf-'))
+  try {
+    const { ensurePdfArtifacts } = await import('./runtime.mjs')
+    await mkdir(path.join(root, 'src/webview'), { recursive: true })
+    await mkdir(path.join(root, 'out/webview'), { recursive: true })
+    const names = ['pdfMain', 'pdfWorker']
+    for (const name of names) {
+      await writeFile(path.join(root, 'src/webview', name + 'Entry.ts'), `console.log("${name}")`)
+      await writeFile(path.join(root, 'out/webview', name + '.js'), 'host')
+    }
+    const result = await ensurePdfArtifacts(root)
+    for (const name of names) {
+      assert.equal(await readFile(path.join(root, 'out/webview', name + '.js'), 'utf8'), 'host')
+      assert.match(result[name + 'Js'].toString(), new RegExp(name))
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })
 

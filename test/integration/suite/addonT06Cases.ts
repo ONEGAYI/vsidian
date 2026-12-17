@@ -658,11 +658,18 @@ export const addonT06Cases: Array<[string, () => Promise<void>]> = [
 
     // webview 面板重载（V01 矩阵 15 生产版：同面板重复 ready——宿主侧
     // 协调器与会话不动，页面与组件以新代次重建）
+    await vscode.commands.executeCommand('onegayi.vsidian._test.addonPageEvents', { clear: true })
     await vscode.commands.executeCommand('workbench.action.webview.reloadWebviewAction')
     await poll('重载后面板就绪', async () => {
       const state = (await vscode.commands.executeCommand('onegayi.vsidian._test.getSessionState', wsUri(file).toString())) as
         | { found: boolean; panels: { ready: boolean }[] }
       return state.found && state.panels.some((panel) => panel.ready) ? state : undefined
+    })
+    // 旧面板仍可能为 ready。等本轮组件装载成功再发 list，避免旧轮询取走指令后失联。
+    await poll('发出首条指令前必须收到本轮 T06 编辑器页的成功装载回执', async () => {
+      const events = await vscode.commands.executeCommand<Array<{ panel: string; kind: string; addonId: string; ok?: boolean }>>(
+        'onegayi.vsidian._test.addonPageEvents')
+      return events.find(e => e.panel === 'editor' && e.addonId === ADDON_ID && e.kind === 'outbound.loaded' && e.ok === true)
     })
     await probePageReady(file)
     const stateAfterReload = await t06State(file)

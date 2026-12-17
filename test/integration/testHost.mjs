@@ -115,13 +115,19 @@ export function createPortableShardHost(baseDir, shard, env = process.env) {
   if (!Number.isInteger(shard) || shard < 1) {
     throw new Error(`分片序号须为正整数：${shard}`)
   }
+  // 复用外置宿主会跳过下载，首次运行时 .vscode-test 还不存在。
+  mkdirSync(baseDir, { recursive: true })
   const portableDir = mkdtempSync(path.join(path.resolve(baseDir), `portable-s${shard}-`))
   return {
     portableDir,
     extensionsDir: path.join(portableDir, 'extensions'),
     userDataDir: path.join(portableDir, 'user-data'),
     // VSCode 便携模式优先于 --user-data-dir；显式指定每片独立目录才能隔离 main IPC。
-    env: { ...env, VSCODE_PORTABLE: portableDir },
+    // 1.82.3 扩展宿主跨进程传递时会漏掉空字符串，Git 的编号配置不能缺项。
+    // 仅传递原本为空的编号键名；不复制或改写配置内容。
+    env: { ...env, VSCODE_PORTABLE: portableDir,
+      VSIDIAN_TEST_EMPTY_GIT_VALUES: Object.keys(env)
+        .filter(key => /^GIT_CONFIG_VALUE_\d+$/.test(key) && env[key] === '').join(',') },
   }
 }
 
