@@ -10655,8 +10655,12 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await waitViewState('symbol-wrap.md', (v) => v.selectionOffset === 0 && v.selectionHead === 10)
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.domType', text: '*' })
     const once = '*包裹段甲*\n\n*包裹段乙*\n'
-    await poll('第一键跨段包裹写回（各段包裹、空行保留）', () => doc.getText() === once ? true : undefined)
-    const state1 = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    // 文档变更通知可早于 applyEdit 的 Promise 回执。等计数离开初值，再严格判定恰好一笔。
+    const state1 = await poll('第一键跨段包裹写回（各段包裹、空行保留）', async () => {
+      if (doc.getText() !== once) return undefined
+      const state = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+      return state.appliedEdits !== initial.appliedEdits ? state : undefined
+    })
     assert(state1.appliedEdits - initial.appliedEdits === 1,
       `跨段包裹应为一次写回，实际 ${state1.appliedEdits - initial.appliedEdits}`)
 
@@ -13942,6 +13946,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       roots: Array<{
         fsPath: string; fileCount: number; edgeCount: number; hasData: boolean
         scanning: boolean; verifying: boolean; queued: number
+        catalogScanning: boolean; catalogComplete: boolean
       }>
       persistedPatterns: string[] | null
     }
@@ -13949,8 +13954,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
       (await vscode.commands.executeCommand('onegayi.vsidian._test.getVaultIndexState')) as IndexState
     const completedRootCount = (s: IndexState): number => {
       const root = s.roots.find((r) => normFsPath(r.fsPath) === normFsPath(wsDir))
-      // 设置消息不等待全量扫描；同一快照须既满足计数，也完成该根扫描/核验/排队。
-      return root?.hasData && !root.scanning && !root.verifying && root.queued === 0
+      // setExcludePatterns 顺序执行正文扫描和全文件清单扫描；不能只用前者结束作为回执。
+      return root?.hasData && !root.scanning && !root.verifying && root.queued === 0 &&
+        !root.catalogScanning && root.catalogComplete
         ? root.fileCount : -1
     }
     const rootCount = async (): Promise<number> => completedRootCount(await state())
@@ -13985,7 +13991,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
         const s = await state()
         const c = completedRootCount(s)
         return c === countWithBoth - 2 ? s : undefined
-      })
+      }, 20000, async () => `期望 ${countWithBoth - 2}；索引快照 ${JSON.stringify(await state())}`)
       assert(JSON.stringify(excluded.persistedPatterns) === JSON.stringify(['ex-zone/**']),
         `排除模式应持久化（实际 ${JSON.stringify(excluded.persistedPatterns)}）`)
       // 非法项回显 + 合法项照常生效（超长模式被拒）；计数条件并入轮询——

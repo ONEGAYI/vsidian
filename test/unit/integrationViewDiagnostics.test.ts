@@ -197,6 +197,46 @@ it('T15 在宿主正文同步且光标落位之后，才向真实 DOM 发送一�
   ])
 })
 
+it('跨段包裹正文先变、applyEdit 稍后回执时仍严格检查一笔写回', async () => {
+  const start = source.text.indexOf("    const once = '*包裹段甲")
+  const end = source.text.indexOf('// 第二键：包裹后选区', start)
+  expect(start).toBeGreaterThan(0)
+  expect(end).toBeGreaterThan(start)
+  const code = ts.transpile(`return (async () => { ${source.text.slice(start, end)} })();`, { target: ts.ScriptTarget.ES2022 })
+  const run = new Function('vscode', 'CMD', 'uri', 'doc', 'poll', 'initial', 'assert', code)
+  const simulate = (count: number) => {
+    let reads = 0
+    return run({ commands: { executeCommand: async () => ({ appliedEdits: reads++ === 0 ? 4 : 4 + count }) } },
+      { sessionState: 'session' }, 'file:///wrap', { getText: () => '*包裹段甲*\n\n*包裹段乙*\n' },
+      async (label: string, sample: () => Promise<unknown>) => {
+        for (let n = 0; n < 3; n++) {
+          const value = await sample()
+          if (value !== undefined) return value
+        }
+        throw new Error(label)
+      }, { appliedEdits: 4 }, (ok: boolean, message: string) => { if (!ok) throw new Error(message) })
+  }
+  await simulate(1)
+  await expect(simulate(2)).rejects.toThrow(/一次写回，实际 2/)
+  await expect(simulate(0)).rejects.toThrow()
+})
+
+it('索引计数相同但目录清单仍在扫描时，不启动下一次排除模式变更', () => {
+  const start = source.text.indexOf('const completedRootCount =')
+  const end = source.text.indexOf('const rootCount =', start)
+  expect(start).toBeGreaterThan(0)
+  expect(end).toBeGreaterThan(start)
+  const code = ts.transpile(`${source.text.slice(start, end)}; return completedRootCount`, { target: ts.ScriptTarget.ES2022 })
+  const count = new Function('wsDir', 'normFsPath', code)('/fixture', (s: string) => s)
+  const root = { fsPath: '/fixture', fileCount: 24, hasData: true, scanning: false, verifying: false,
+    queued: 0, catalogScanning: false, catalogComplete: true }
+  expect(count({ roots: [root] })).toBe(24)
+  for (const busy of [{ catalogScanning: true }, { catalogComplete: false }, { scanning: true },
+    { verifying: true }, { queued: 1 }, { hasData: false }]) {
+    expect(count({ roots: [{ ...root, ...busy }] })).toBe(-1)
+  }
+})
+
 it.each([true, false])('T03 候选先于退格写回时，等宿主正文恢复再提交外部编辑（接受=%s）', async accepted => {
   // 执行 T03 撤销之后的真实操作序列。初始正文与退格后相同，不能只等文本相等。
   const start = source.text.indexOf("await poll('撤销 | 恢复块占位文本'")

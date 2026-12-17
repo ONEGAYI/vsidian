@@ -406,6 +406,15 @@ try {
   assert.match(await block.innerText(), /ONEGAYI[\s\S]*2 个文件[\s\S]*259[\s\S]*246[\s\S]*master/)
   await summary.click()
   assert.equal((await lastMessage()).action, 'details')
+  // 先完成从提交行到浮层的真实移入。重绘列表会触发行离场，不能把多次
+  // Playwright 往返塞进产品的 200ms 关闭窗口。快照后仍要验证可悬停与命中。
+  await block.evaluate(el => {
+    el.addEventListener('mouseenter', event => {
+      window.previewEntered = event.isTrusted && el.contains(document.elementFromPoint(event.clientX, event.clientY))
+    }, { once: true })
+  })
+  await block.hover()
+  assert.equal(await page.evaluate(() => window.previewEntered), true, '真实鼠标从提交行进入预览并命中卡片')
   const expandedGraph = { ...gitState, graph: { ...gitState.graph, expanded: hash, details } }
   const showDetails = () => send({ kind: 'workspaceFiles.snapshot', open: true, loading: false,
     canCreate: false, entries: [], tabs: [], scm: expandedGraph })
