@@ -9,6 +9,7 @@
 // 撤销经 history.request（生产 port.undo 路线）。宿主侧 showWarningMessage
 // 的 toast 为通知 UI，1.82.3 无公开枚举 API——宿主 toast 文案由 i18n parity
 // 与词条单测钉住，本层只断言 webview toast（paint.toast 探针）。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 import { collectBlockIds } from '../../../src/shared/blockId'
 
@@ -31,23 +32,7 @@ if (!wsDir) {
 
 const wsUri = (name: string): vscode.Uri => vscode.Uri.file(`${wsDir}/${name}`)
 
-async function poll<T>(
-  label: string,
-  fn: () => T | undefined | Promise<T | undefined>,
-  timeoutMs = 20000,
-): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(20000)
 
 function assert(cond: unknown, message: string): asserts cond {
   if (!cond) {

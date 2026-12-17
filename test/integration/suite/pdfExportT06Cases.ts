@@ -12,6 +12,7 @@
 // 产物断言经 pdfjs-dist legacy（node 侧 getTextContent/getOutline）；中文
 // 匹配先 NFKC + CJK 部首补充区对照归一（shared/pdfTextNormalize 与生产
 // 书签定位同源）。无可用浏览器环境如实 SKIP 留痕。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 import * as assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -52,19 +53,7 @@ interface MergeModalInfo {
     | undefined
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 async function modalState(): Promise<MergeModalInfo> {
   return vscode.commands.executeCommand('onegayi.vsidian._test.getPdfExportModalState') as Promise<MergeModalInfo>
@@ -243,7 +232,7 @@ export const pdfExportT06Cases: Array<[string, () => Promise<void>]> = [
   ['PDF 导出（#626 T06）：三篇合并、分篇书签与页码总页数（真浏览器）', async () => {
     await closeAll()
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T06 合并链路本环境未验证（#626）')
       return
@@ -323,7 +312,7 @@ export const pdfExportT06Cases: Array<[string, () => Promise<void>]> = [
   ['PDF 导出（#626 T06）：每篇另起一页关闭连续排版与样式不跨篇（真浏览器）', async () => {
     await closeAll()
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T06 连续排版链路本环境未验证（#626）')
       return
@@ -375,7 +364,7 @@ export const pdfExportT06Cases: Array<[string, () => Promise<void>]> = [
   ['PDF 导出（#626 T06）：合并失败/取消无伪成功与缺资源继续（真浏览器）', async () => {
     await closeAll()
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T06 失败/取消链路本环境未验证（#626）')
       return

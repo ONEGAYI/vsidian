@@ -52,6 +52,7 @@ import type { ImageVerifyItem } from '../shared/imageRefresh'
 import { HOVER_REFRESH_DEFAULTS, hoverWatchKeyOf } from '../shared/hoverRefresh'
 import { REF_EXPANSION_LIMITS, RefExpansionBudget, canonicalRefTargetKey, inExpansionPath,
   validChildSource } from '../shared/refExpansion'
+import { EMBED_MAX_DEPTH_KEY } from '../shared/settings'
 
 /** T03（#352）组历史执行结果（HostDocumentPort 可选组入口的返回）：
  *  executedSteps 为实际完成的原生步骤数；aborted 携带中止原因时剩余
@@ -421,6 +422,8 @@ interface PanelEntry {
   hoverLeaseGrants: Map<string, HoverSourceGrant>
   hoverParentGrants: Map<string, HoverSourceGrant>
   expansionBudget: RefExpansionBudget
+  /** 当前页面最后一次由宿主下发的深度；首次快照前才向设置服务取值。 */
+  announcedEmbedDepth?: number
   /** 最近一次成功送达的目标 fsPath（观测面；守卫用集合） */
   hoverSourceFsPath?: string
 }
@@ -1084,7 +1087,7 @@ export class DocumentSession {
       case 'settings.get':
         // #33 设置快照拉取：响应权威快照（webview 不持久化设置）
         if (panel.port.requestSettings) {
-          panel.port.send({ kind: 'settings.snapshot', values: panel.port.requestSettings() })
+          this.postToPanel(sessionId, { kind: 'settings.snapshot', values: panel.port.requestSettings() })
         }
         return Promise.resolve()
       case 'panel.hibernate.probe.ack':
@@ -1250,6 +1253,7 @@ export class DocumentSession {
       }
       case 'ready': {
         const wasReady = panel.readyCount++ > 0
+        panel.announcedEmbedDepth = undefined
         if (wasReady && this.pendingSelection?.sessionId === sessionId) this.pendingSelection.finish(undefined)
         const retireConflict = wasReady && panel.suspended
         const retireComposition = wasReady && !panel.suspended && panel.compositionPending
@@ -1677,7 +1681,8 @@ export class DocumentSession {
         const occurrenceId = message.occurrenceId
         const readToken = Symbol('hover-read')
         if (occurrenceId !== undefined) {
-          panel.expansionBudget.setDepthLimit(this.options.getEmbedDepthLimit?.() ?? REF_EXPANSION_LIMITS.defaultDepth)
+          panel.expansionBudget.setDepthLimit(panel.announcedEmbedDepth ??
+            this.options.getEmbedDepthLimit?.() ?? REF_EXPANSION_LIMITS.defaultDepth)
           const admission = panel.expansionBudget.admitRead(treeId, occurrenceId, depth, readToken)
           if (admission !== 'ok') {
             reject(admission === 'depth' ? 'depth' : 'budget')
@@ -2483,7 +2488,14 @@ export class DocumentSession {
       if (panel) this.startLocate(panel, message.offset, message.head)
       return
     }
-    if (panel && !panel.hibernated) panel.port.send(message)
+    if (!panel || panel.hibernated) return
+    if (message.kind === 'settings.snapshot' || message.kind === 'settings.changed') {
+      // 只信任宿主出站值。globalState 的跨键旧广播可能迟到，不能在校验
+      // 子卡来源后再用回翻的存储值覆盖本页已经收到的深度（#246）。
+      const depth = message.values[EMBED_MAX_DEPTH_KEY]
+      panel.announcedEmbedDepth = typeof depth === 'number' ? depth : REF_EXPANSION_LIMITS.defaultDepth
+    }
+    panel.port.send(message)
   }
 
   /** 组件导航须等页面处理定位并确认；关闭、取消、后续定位和超时均终结旧意图。 */

@@ -1,8 +1,11 @@
 // 集成测试用例：验证工单 #2 的验收标准（激活/打开/编辑/保存/CRLF/视口）。
 // fixture 工作区由 runTest.mjs 在临时目录动态生成（避免 git 换行转换干扰
 // 字节级断言），路径经环境变量 WORKSPACE_DIR 传入。
+import { channel } from 'node:diagnostics_channel'
+import { createPoll } from './poll'
+import { rootKeyOf } from '../../../src/shared/vaultIndexSnapshot'
 import * as vscode from 'vscode'
-import { liveEmbedReady, mixedEmbedReady, readingEmbedCard, readingEmbedHeightReady, readingEmbedMatrixReady } from './embedReadiness'
+import { liveEmbedReady, mixedEmbedCollapsed, mixedEmbedReady, pdfMatrixReady, readingEmbedCard, readingEmbedHeightReady, readingEmbedMatrixReady } from './embedReadiness'
 import { probe278Cases } from './probe278'
 import { probe375Cases } from './probe375'
 import { wikilinkBlockCases } from './wikilinkBlock'
@@ -315,23 +318,9 @@ async function restoreRename(from: vscode.Uri, to: vscode.Uri): Promise<boolean>
   return true
 }
 
-async function poll<T>(
-  label: string,
-  fn: () => T | undefined | Promise<T | undefined>,
-  timeoutMs = 20000,
-): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(20000)
+// 两次采样的间隔或有副作用的重复操作本身具有时序意义。
+const pacedPoll = createPoll(20000, 150)
 
 function assert(cond: unknown, message: string): asserts cond {
   if (!cond) {
@@ -1468,6 +1457,18 @@ async function waitLinkLog(
   })
 }
 
+// 文档通知可能早于 workspace.applyEdit 的回执。先等正文和计数都更新，
+// 调用方再严格断言一笔，不能轮询到恰好 1 从而掩盖多次写回。
+async function waitForWriteReceipt(
+  label: string, uri: string, doc: vscode.TextDocument, expected: string, initial: SessionState,
+): Promise<SessionState> {
+  return poll(label, async () => {
+    if (doc.getText() !== expected) return undefined
+    const state = await vscode.commands.executeCommand<SessionState>(CMD.sessionState, uri)
+    return state?.appliedEdits !== initial.appliedEdits && doc.getText() === expected ? state : undefined
+  })
+}
+
 async function waitSessionReady(file: string): Promise<SessionState> {
   const uri = wsUri(file).toString()
   let last: SessionState | undefined
@@ -1509,7 +1510,7 @@ async function reportInjectedConflict(
 async function waitViewportSettled(file: string): Promise<ViewState> {
   let stableCenter: number | undefined
   let stableScrollTop: number | undefined
-  return poll(`${file} 视口布局稳定`, async () => {
+  return pacedPoll(`${file} 视口布局稳定`, async () => {
     const state = (await vscode.commands.executeCommand(CMD.viewState, wsUri(file).toString(), 0)) as ViewState | undefined
     const center = state?.liveViewportCenterLine
     const scrollTop = state?.liveScrollTopPx
@@ -1627,6 +1628,22 @@ async function waitReadingScrollbar(file: string, match: (view: ViewState) => bo
 function workspaceFilesPaintMatches(view: ViewState, open: boolean): boolean {
   const files = view.paint?.workspaceFiles
   return files?.snapshotOpen === open && files.panelPainted === open
+}
+
+// 删除 .git 目录不会同步关闭内置 Git 的仓库。残留的仓库会参与下一例的
+// 自动选仓、折叠和视图刷新；只关闭本例实际打开、根路径完全匹配的仓库。
+async function closeFixtureRepository(dir: string): Promise<void> {
+  type Repo = { rootUri: vscode.Uri }
+  const git = vscode.extensions.getExtension<{
+    getAPI(version: 1): { repositories: readonly Repo[]; getRepository(uri: vscode.Uri): Repo | null }
+  }>('vscode.git')
+  if (!git?.isActive) return
+  const api = git.exports.getAPI(1)
+  const root = vscode.Uri.file(dir)
+  const own = (repo: Repo) => normFsPath(repo.rootUri.fsPath) === normFsPath(dir)
+  const repo = api.getRepository(root)
+  if (repo && own(repo)) await vscode.commands.executeCommand('git.close', repo.rootUri)
+  assert(!api.repositories.some(own), `临时仓库删除前应从内置 Git 关闭：${dir}`)
 }
 
 // 命令返回仅表示已分发到 webview。关掉编辑器前必须等宿主收到 toggle，
@@ -2308,7 +2325,13 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const tab = await poll('默认入口应退让为文本 diff', () => {
       const active = vscode.window.tabGroups.activeTabGroup.activeTab
       return active?.input instanceof vscode.TabInputTextDiff ? active : undefined
-    }, 5000)
+    }, 5000, async () => JSON.stringify({
+      tabs: vscode.window.tabGroups.activeTabGroup.tabs.map(t => ({
+        active: t.isActive, textDiff: t.input instanceof vscode.TabInputTextDiff, opaque: t.input === undefined,
+      })),
+      panels: await Promise.all(['lf.md', 'mode.md'].map(async file =>
+        (await vscode.commands.executeCommand<SessionState>(CMD.sessionState, wsUri(file).toString()))?.panels)),
+    }))
     const input = tab.input as vscode.TabInputTextDiff
     assert(input.original.toString() === wsUri('lf.md').toString(), '退让保留左侧资源')
     assert(input.modified.toString() === wsUri('mode.md').toString(), '退让保留右侧资源')
@@ -2521,7 +2544,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       changes: [{ offset: insertAt, length: 0, text: '插入的新段落\n' }],
     })
     const doc = await vscode.workspace.openTextDocument(uri)
-    await poll(`文档内容更新（基线版本 ${version}）`, () => doc.getText() === LF_DOC_AFTER_EDIT ? true : undefined)
+    await poll(`文档内容更新（基线版本 ${version}）`, () => doc.isDirty && doc.getText() === LF_DOC_AFTER_EDIT ? true : undefined)
     assert(doc.isDirty, '编辑后文档应处于 dirty 状态')
     const saved = await doc.save()
     assert(saved, '保存失败')
@@ -5724,7 +5747,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       const s = (await vscode.commands.executeCommand(CMD.viewState, uri, 0)) as ViewState | undefined
       return s?.text === text.replace('目标词', '替换词') ? s : undefined
     })
-    let session1 = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    let session1 = await waitForWriteReceipt('替换下一个宿主回执', uri, doc, text.replace('目标词', '替换词'), session0)
     assert(session1.appliedEdits === session0.appliedEdits + 1, `替换下一个应恰为一笔写回，实际 ${session0.appliedEdits} → ${session1.appliedEdits}`)
     assert(doc.isDirty, '替换后文档应 dirty')
     // 关闭面板归还焦点后再 undo（undo 作用于活跃编辑器，焦点不应留在
@@ -5750,7 +5773,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       const s = (await vscode.commands.executeCommand(CMD.viewState, uri, 0)) as ViewState | undefined
       return s?.text === allReplaced ? s : undefined
     })
-    const session2 = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    const session2 = await waitForWriteReceipt('全部替换宿主回执', uri, doc, allReplaced, session1)
     assert(session2.appliedEdits === session1.appliedEdits + 1, `全部替换应整批恰为一笔写回，实际 ${session1.appliedEdits} → ${session2.appliedEdits}`)
     // 归还焦点后一次撤销恢复整批（整批一笔撤销）
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.find.close' })
@@ -5824,7 +5847,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       const s = (await vscode.commands.executeCommand(CMD.viewState, uri, 0)) as ViewState | undefined
       return s?.text === afterNext ? s : undefined
     })
-    let session = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    let session = await waitForWriteReceipt('正文首项替换宿主回执', uri, doc, afterNext, session0)
     assert(session.appliedEdits === session0.appliedEdits + 1, `替换下一个应恰为一笔写回，实际 ${session0.appliedEdits} → ${session.appliedEdits}`)
     assert(v.text.slice(0, bodyStart) === headText, '替换下一个后头区源文本逐字节不变')
     assert(v.liveSyntax?.frontmatterLines === 5, `头区仍按成型 frontmatter 渲染（5 行），实际 ${v.liveSyntax?.frontmatterLines}`)
@@ -5837,7 +5860,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       const s = (await vscode.commands.executeCommand(CMD.viewState, uri, 0)) as ViewState | undefined
       return s?.text === allReplaced ? s : undefined
     })
-    session = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    session = await waitForWriteReceipt('正文全部替换宿主回执', uri, doc, allReplaced, session)
     assert(session.appliedEdits === session0.appliedEdits + 2, `全部替换应整批恰为一笔写回，实际累计 ${session.appliedEdits}`)
     // 面板计数与实际替换数一致：初始面板 3 命中 → 全文恰 3 处「替换词」
     assert(v.text.split('替换词').length - 1 === 3, `替换数应与面板初始计数一致（3），实际 ${v.text.split('替换词').length - 1}`)
@@ -6429,8 +6452,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand(CMD.postToPanel, uri, {
       kind: 'table.test.drag', sourceIndex: 2, targetSlot: 0,
     })
-    await poll('拖动写回权威 CRLF 文本', () => doc.getText() === moved ? true : undefined)
-    const after = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    const after = await waitForWriteReceipt('拖动写回权威 CRLF 文本', uri, doc, moved, before)
     assert(after.appliedEdits === before.appliedEdits + 1, '一次拖动必须只产生一笔 applyEdit')
     assert(await doc.save(), '拖排行保存失败')
     assert(await readDisk('table43-crlf.md') === moved, '拖排行保存回读丢失 CRLF 或顺序')
@@ -6441,7 +6463,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
 
   ['创建空表格命令：行内拆分、上下空行、CRLF 回读与单次撤销', async () => {
     await openWithEditor('table-create-crlf.md')
-    await waitSessionReady('table-create-crlf.md')
+    const initial = await waitSessionReady('table-create-crlf.md')
     const uri = wsUri('table-create-crlf.md').toString()
     const doc = await vscode.workspace.openTextDocument(wsUri('table-create-crlf.md'))
     const original = '左文右文\r\n尾段\r\n'
@@ -6450,8 +6472,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'view.locate', offset: 2 })
     const invoked = await vscode.commands.executeCommand('onegayi.vsidian.table.create')
     assert(invoked === true, '创建表格命令应在活动 Vsidian 编辑器中可用')
-    await poll('创建表格写回 CRLF 文档', () => doc.getText() === expected ? true : undefined)
-    const state = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    const state = await waitForWriteReceipt('创建表格写回 CRLF 文档', uri, doc, expected, initial)
     assert(state.appliedEdits === 1, '创建表格应只产生一笔宿主编辑')
     assert(await doc.save(), '创建表格保存失败')
     assert(await readDisk('table-create-crlf.md') === expected, '创建表格保存回读未保留 CRLF 或上下文')
@@ -9818,14 +9839,30 @@ export const cases: Array<[string, () => Promise<void>]> = [
       // 是设置页域消息（编辑器面板分派对其为显式 no-op——真实处理入口在
       // 设置页链路），经设置页注入钩子走同一处理入口（handleMessage 不
       // 依赖面板在场）
-      await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'wordSegment.download' })
+      // 宿主 fetch 的异常消息可能只有 "fetch failed"；只记录本次 CDN 请求的错误码。
+      const errors = channel('undici:request:error')
+      let networkCode: string | undefined
+      const recordError = (event: unknown) => {
+        const { request, error } = event as { request?: { origin?: string }; error?: { code?: string } }
+        if (request?.origin === 'https://cdn.jsdelivr.net') networkCode = error?.code
+      }
+      errors.subscribe(recordError)
       try {
+        await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'wordSegment.download' })
         await poll('jieba 资源下载安装完成', async () => {
           const s = await jiebaState()
+          // 上一步故意留下 invalid-custom-url；实际 CDN 下载已明确失败时无需再等满两分钟。
+          if (s.status === 'idle' && s.notice?.kind === 'download-failed' &&
+            !s.notice.detail?.includes('invalid-custom-url')) {
+            throw new Error(`jieba 下载失败：${s.notice.detail}`)
+          }
           return s.installed ? s : undefined
         }, 120000)
       } catch (err) {
-        throw new Error(`${(err as Error).message}；宿主 jieba 状态=${JSON.stringify(await jiebaState())}`)
+        const network = networkCode ? `；网络错误码=${networkCode}` : ''
+        throw new Error(`${(err as Error).message}${network}；宿主 jieba 状态=${JSON.stringify(await jiebaState())}`)
+      } finally {
+        errors.unsubscribe(recordError)
       }
       // 宿主 installed → wordSegment.state 全面板推送 → webview 动态 import
       // jieba_rs_wasm.js（globalStorage 资源经 asWebviewUri 进 webview 资源
@@ -10519,8 +10556,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     })
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sync.test.composition', phase: 'end', text: '（' })
     const completed = '符号输入正文段（）\n'
-    await poll('IME 提交补全写回权威文档', () => doc.getText() === completed ? true : undefined)
-    const state1 = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    const state1 = await waitForWriteReceipt('IME 提交补全写回权威文档', uri, doc, completed, initial)
     assert(state1.appliedEdits - initial.appliedEdits === 1,
       `补全应为一次写回，实际 ${state1.appliedEdits - initial.appliedEdits}`)
     // 绘制层断言：补全产物在真宿主可见（不能只看 DOM 文本）
@@ -10635,8 +10671,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await waitViewState('symbol-wrap.md', (v) => v.selectionOffset === 0 && v.selectionHead === 10)
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.domType', text: '*' })
     const once = '*包裹段甲*\n\n*包裹段乙*\n'
-    await poll('第一键跨段包裹写回（各段包裹、空行保留）', () => doc.getText() === once ? true : undefined)
-    const state1 = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    const state1 = await waitForWriteReceipt('第一键跨段包裹写回（各段包裹、空行保留）', uri, doc, once, initial)
     assert(state1.appliedEdits - initial.appliedEdits === 1,
       `跨段包裹应为一次写回，实际 ${state1.appliedEdits - initial.appliedEdits}`)
 
@@ -10752,8 +10787,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     })
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sync.test.composition', phase: 'end', text: '（' })
     const wrapped = '（包裹段甲）\n\n包裹段乙\n'
-    await poll('IME 定稿提交包裹重建写回权威文档', () => doc.getText() === wrapped ? true : undefined)
-    const state1 = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    const state1 = await waitForWriteReceipt('IME 定稿提交包裹重建写回权威文档', uri, doc, wrapped, initial)
     assert(state1.appliedEdits - initial.appliedEdits === 1,
       `IME 包裹应为组合净输入与重建合并后一次写回，实际 ${state1.appliedEdits - initial.appliedEdits}`)
 
@@ -10783,8 +10817,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sync.test.composition', phase: 'start', text: '' })
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sync.test.composition', phase: 'update', text: '（' })
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sync.test.composition', phase: 'end', text: '（' })
-    await poll('跨段 IME 包裹写回权威', () => doc.getText() === wrapped ? true : undefined)
-    const after = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    const after = await waitForWriteReceipt('跨段 IME 包裹写回权威', uri, doc, wrapped, initial)
     assert(after.appliedEdits - initial.appliedEdits === 1,
       `跨段 IME 应只写回一笔，实际 ${after.appliedEdits - initial.appliedEdits}`)
     await vscode.commands.executeCommand(CMD.injectMessage, uri, { kind: 'history.request', op: 'undo' })
@@ -13917,10 +13950,12 @@ export const cases: Array<[string, () => Promise<void>]> = [
   ['索引维护：排除模式保存/持久化/恢复默认与覆盖范围重算（#198）', async () => {
     type IndexState = {
       available: boolean
+      rebuilding: boolean
       excludePatterns: string[]
       roots: Array<{
         fsPath: string; fileCount: number; edgeCount: number; hasData: boolean
         scanning: boolean; verifying: boolean; queued: number
+        catalogScanning: boolean; catalogComplete: boolean
       }>
       persistedPatterns: string[] | null
     }
@@ -13928,15 +13963,20 @@ export const cases: Array<[string, () => Promise<void>]> = [
       (await vscode.commands.executeCommand('onegayi.vsidian._test.getVaultIndexState')) as IndexState
     const completedRootCount = (s: IndexState): number => {
       const root = s.roots.find((r) => normFsPath(r.fsPath) === normFsPath(wsDir))
-      // 设置消息不等待全量扫描；同一快照须既满足计数，也完成该根扫描/核验/排队。
-      return root?.hasData && !root.scanning && !root.verifying && root.queued === 0
+      // setExcludePatterns 顺序执行正文扫描和全文件清单扫描；不能只用前者结束作为回执。
+      return root?.hasData && !root.scanning && !root.verifying && root.queued === 0 &&
+        !root.catalogScanning && root.catalogComplete
         ? root.fileCount : -1
     }
     const rootCount = async (): Promise<number> => completedRootCount(await state())
     // 初始：默认模式、无持久化
-    const initialCount = await poll('索引就绪', async () => {
-      const c = await rootCount()
-      return c > 0 ? c : undefined
+    // 前例可能刚删除整个子目录，空队列不能证明逐文件 watcher 已全部到达。
+    // 先以磁盘重建本例的计数基线，之后新增和移除仍只能由增量事件驱动。
+    await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'index.rebuild' })
+    const initialCount = await poll('重建后索引就绪', async () => {
+      const s = await state()
+      const c = completedRootCount(s)
+      return !s.rebuilding && c > 0 ? c : undefined
     })
     const initial = await state()
     assert(
@@ -13951,39 +13991,45 @@ export const cases: Array<[string, () => Promise<void>]> = [
       const c = await rootCount()
       return c === initialCount + 2 ? c : undefined
     })
-    // 设置页链路保存排除（与「保存」按钮同一处理入口）
-    await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, {
-      kind: 'index.setPatterns', patterns: ['ex-zone/**'],
-    })
-    const excluded = await poll('排除后覆盖范围重算', async () => {
-      const s = await state()
-      const c = completedRootCount(s)
-      return c === countWithBoth - 2 ? s : undefined
-    })
-    assert(JSON.stringify(excluded.persistedPatterns) === JSON.stringify(['ex-zone/**']),
-      `排除模式应持久化（实际 ${JSON.stringify(excluded.persistedPatterns)}）`)
-    // 非法项回显 + 合法项照常生效（超长模式被拒）；计数条件并入轮询——
-    // 模式值在重扫开始即更新，覆盖范围重算完成才可断言
-    await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, {
-      kind: 'index.setPatterns', patterns: ['**/.git/**', 'a'.repeat(300)],
-    })
-    await poll('非法项拒绝、合法项生效且覆盖范围还原', async () => {
-      const s = await state()
-      const c = completedRootCount(s)
-      return JSON.stringify(s.excludePatterns) === JSON.stringify(['**/.git/**']) &&
-        JSON.stringify(s.persistedPatterns) === JSON.stringify(['**/.git/**']) &&
-        c === countWithBoth ? s : undefined
-    })
-    // 恢复默认：模式回默认并持久化、覆盖范围还原
-    await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'index.resetPatterns' })
-    await poll('恢复默认', async () => {
-      const s = await state()
-      const c = completedRootCount(s)
-      return c === countWithBoth &&
-        JSON.stringify(s.excludePatterns) === JSON.stringify(['**/.git/**', '**/node_modules/**']) &&
-        JSON.stringify(s.persistedPatterns) === JSON.stringify(['**/.git/**', '**/node_modules/**'])
-        ? s : undefined
-    })
+    try {
+      // 设置页链路保存排除（与「保存」按钮同一处理入口）
+      await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, {
+        kind: 'index.setPatterns', patterns: ['ex-zone/**'],
+      })
+      const excluded = await poll('排除后覆盖范围重算', async () => {
+        const s = await state()
+        const c = completedRootCount(s)
+        return c === countWithBoth - 2 ? s : undefined
+      }, 20000, async () => `期望 ${countWithBoth - 2}；索引快照 ${JSON.stringify(await state())}`)
+      assert(JSON.stringify(excluded.persistedPatterns) === JSON.stringify(['ex-zone/**']),
+        `排除模式应持久化（实际 ${JSON.stringify(excluded.persistedPatterns)}）`)
+      // 非法项回显 + 合法项照常生效（超长模式被拒）；计数条件并入轮询——
+      // 模式值在重扫开始即更新，覆盖范围重算完成才可断言
+      await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, {
+        kind: 'index.setPatterns', patterns: ['**/.git/**', 'a'.repeat(300)],
+      })
+      await poll('非法项拒绝、合法项生效且覆盖范围还原', async () => {
+        const s = await state()
+        const c = completedRootCount(s)
+        return JSON.stringify(s.excludePatterns) === JSON.stringify(['**/.git/**']) &&
+          JSON.stringify(s.persistedPatterns) === JSON.stringify(['**/.git/**']) &&
+          c === countWithBoth ? s : undefined
+      })
+      // 恢复默认：模式回默认并持久化、覆盖范围还原
+      await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'index.resetPatterns' })
+      await poll('恢复默认', async () => {
+        const s = await state()
+        const c = completedRootCount(s)
+        return c === countWithBoth &&
+          JSON.stringify(s.excludePatterns) === JSON.stringify(['**/.git/**', '**/node_modules/**']) &&
+          JSON.stringify(s.persistedPatterns) === JSON.stringify(['**/.git/**', '**/node_modules/**'])
+          ? s : undefined
+      })
+    } catch (error) {
+      // 失败同样清掉排除设置，否则同宿主的资源候选会意外包含 node_modules。
+      await vscode.commands.executeCommand('onegayi.vsidian._test.setIndexPatterns', initial.excludePatterns)
+      throw error
+    }
     // 收尾：清理临时文档（保持后续用例计数稳定）。逐文件删除——整目录
     // 删除不产生逐文件的 *.md watcher 事件（目录删除在周期核验前不被察觉，
     // 已知边界见规格），逐文件删除走真实增量链路
@@ -14000,15 +14046,24 @@ export const cases: Array<[string, () => Promise<void>]> = [
     type IndexState = {
       available: boolean
       rebuilding: boolean
-      roots: Array<{ fsPath: string; fileCount: number; edgeCount: number; hasData: boolean }>
+      roots: Array<{
+        fsPath: string; fileCount: number; edgeCount: number; hasData: boolean
+        scanning: boolean; verifying: boolean; queued: number; catalogScanning: boolean; catalogComplete: boolean
+      }>
       storageRoot: string | null
     }
     const state = async (): Promise<IndexState> =>
       (await vscode.commands.executeCommand('onegayi.vsidian._test.getVaultIndexState')) as IndexState
     const rootOf = (s: IndexState) => s.roots.find((r) => normFsPath(r.fsPath) === normFsPath(wsDir))!
+    // #556 清理临时来源后，watcher 删除通知可能尚未入队（实测 queued=0，
+    // 边数仍为 204，稍后才变为 201）。只在写入之前从磁盘建立计数基线。
+    await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'index.rebuild' })
     const initial = await poll('索引就绪', async () => {
       const s = await state()
-      return s.available && rootOf(s).hasData && rootOf(s).edgeCount > 0 ? s : undefined
+      const root = rootOf(s)
+      return s.available && !s.rebuilding && root?.hasData && root.edgeCount > 0 &&
+        !root.scanning && !root.verifying && root.queued === 0 &&
+        !root.catalogScanning && root.catalogComplete ? s : undefined
     })
     const baseEdges = rootOf(initial).edgeCount
     // 新文档带出链（watcher 增量路径）
@@ -14016,7 +14071,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await poll('增量入索引', async () => {
       const s = await state()
       return rootOf(s).edgeCount === baseEdges + 1 ? s : undefined
-    })
+    }, 20000, async () => `基线边数=${baseEdges}，当前根=${JSON.stringify(rootOf(await state()))}`)
     // 磁盘改写（去引用）后完整重建：经设置页链路触发（与按钮同一入口）
     await vscode.workspace.fs.writeFile(wsUri('rebuild-doc.md'), Buffer.from('# 重建后\n\n引用消失。\n'))
     await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'index.rebuild' })
@@ -14029,7 +14084,12 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const partRoot = `${storageRoot.replace(/\\/g, '/')}/vsidian-index`
     const partitions = (await readdir(partRoot)).filter((d) => !d.startsWith('.'))
     assert(partitions.length > 0, '应有至少一个根分区目录')
-    const junkDir = `${partRoot}/${partitions[0]}/gen-000001-dead`
+    // 移除的工作区根仍可留下分区；清理只遍历活跃根，不能按目录排序猜测。
+    const folder = vscode.workspace.workspaceFolders?.find(f => normFsPath(f.uri.fsPath) === normFsPath(wsDir))
+    assert(folder, '主工作区根应在场')
+    const partition = rootKeyOf(folder.uri.toString())
+    assert(partitions.includes(partition), `主根分区 ${partition} 应存在（实际 ${JSON.stringify(partitions)}）`)
+    const junkDir = `${partRoot}/${partition}/gen-000001-dead`
     await mkdir(junkDir, { recursive: true })
     await writeFile(`${junkDir}/shard-000.json`, 'garbage', 'utf8')
     await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'index.cleanup' })
@@ -14037,14 +14097,15 @@ export const cases: Array<[string, () => Promise<void>]> = [
       try {
         await readdir(junkDir)
         return undefined
-      } catch {
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
         return true as const
       }
-    })
+    }, 20000, async () => `分区=${partition}，目录=${JSON.stringify(await readdir(`${partRoot}/${partition}`))}`)
     // CURRENT 代未被删：分区内仍能读到 CURRENT 指针文件
     const currentKept = await poll('活跃代保留', async () => {
       try {
-        const content = (await readFile(`${partRoot}/${partitions[0]}/CURRENT`, 'utf8')).trim()
+        const content = (await readFile(`${partRoot}/${partition}/CURRENT`, 'utf8')).trim()
         return content.startsWith('gen-') ? content : undefined
       } catch {
         return undefined
@@ -15368,25 +15429,23 @@ export const cases: Array<[string, () => Promise<void>]> = [
 
     // 容器矩阵：独占行/混排/引用/表格格内/递归孙卡全部装载绘制（真实
     // pdfjs + 宿主 pdf 载荷链路；绘制层证据 = nonWhiteRatio 像素采样）
-    const shown = await waitViewState('嵌入 PDF.md', (v) => {
-      const pdfCards = (v.readingEmbed ?? []).filter((c) => c.pdf !== undefined && c.pdf !== null)
-      return v.viewMode === 'reading' &&
-        pdfCards.length >= 5 && pdfCards.every((c) => c.pdf!.phase === 'content')
-    }, 0, 120000)
-    const pdfCards = (shown.readingEmbed ?? []).filter((c) => c.pdf != null)
+    const shown = await waitViewState('嵌入 PDF.md', (v) =>
+      v.viewMode === 'reading' && pdfMatrixReady(v.readingEmbed ?? []), 0, 120000)
+    const pdfCards = (shown.readingEmbed ?? []).filter(c => c.rootHost === 'reading' && c.pdf != null)
+    const roots = pdfCards.filter(c => (c.depth ?? 1) === 1)
     assert(pdfCards.length >= 5, `容器矩阵五枚 PDF 卡在场（实际 ${pdfCards.length}）`)
-    const sole = pdfCards.find((c) => c.inner === '长文.pdf')
+    const sole = roots.find((c) => c.inner === '长文.pdf')
     assert(sole?.pdf?.totalPages === 12, `长文 12 页真实装载（实际 ${sole?.pdf?.totalPages}）`)
     assert(sole?.pdf?.page === 1, '无锚点独占行卡从第一页开始')
     assert(sole.pdf.nonWhiteRatio > 0.5, `独占行卡绘制层证据（实测 ${sole.pdf.nonWhiteRatio}）`)
     assert(sole.pdf.mountedPages < 12, `画布挂载有界（实测 ${sole.pdf.mountedPages}/12——不随总页数增长）`)
-    const mixed = pdfCards.find((c) => c.inner === '长文.pdf#page=2')
+    const mixed = roots.find((c) => c.inner === '长文.pdf#page=2')
     assert(mixed?.pdf?.page === 2, `混排卡初始定位第 2 页（实际 ${mixed?.pdf?.page}）`)
-    const quote = pdfCards.find((c) => c.inner === '长文.pdf#page=3')
+    const quote = roots.find((c) => c.inner === '长文.pdf#page=3')
     assert(quote?.pdf?.page === 3, `引用内卡初始定位第 3 页（实际 ${quote?.pdf?.page}）`)
-    const table = pdfCards.filter((c) => c.inner === '长文.pdf')[1]
+    const table = roots.filter((c) => c.inner === '长文.pdf')[1]
     assert(table?.pdf?.phase === 'content', '表格格内卡绘制态')
-    const grand = pdfCards.find((c) => (c.depth ?? 1) >= 2)
+    const grand = pdfCards.find((c) => (c.depth ?? 1) >= 2 && c.inner === '长文.pdf')
     assert(grand?.pdf?.phase === 'content', '递归孙卡（depth≥2）绘制态')
     assert(grand.pdf.nonWhiteRatio > 0.5, `递归孙卡绘制层证据——probe 的 canvas 实际像素采样（实测 ${grand.pdf.nonWhiteRatio}）`)
     assert(grand.pdf.mountedPages < 12, `递归孙卡画布挂载有界（实测 ${grand.pdf.mountedPages}/12）`)
@@ -15402,10 +15461,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
     // 新代次 uri 重载（页数 12→3，浏览位置合法钳制回第一页区间）
     await vscode.workspace.fs.writeFile(wsUri('长文.pdf'), await buildThreePageColorPdf())
     const reloaded = await waitViewState('嵌入 PDF.md', (v) => {
-      const card = (v.readingEmbed ?? []).find((c) => c.inner === '长文.pdf')
+      const card = (v.readingEmbed ?? []).find(c => c.rootHost === 'reading' && (c.depth ?? 1) === 1 && c.inner === '长文.pdf')
       return card?.pdf?.phase === 'content' && card.pdf.totalPages === 3
     }, 0, 120000)
-    const soleAfter = (reloaded.readingEmbed ?? []).find((c) => c.inner === '长文.pdf')
+    const soleAfter = (reloaded.readingEmbed ?? []).find(c => c.rootHost === 'reading' && (c.depth ?? 1) === 1 && c.inner === '长文.pdf')
     assert(soleAfter?.pdf?.totalPages === 3, `替换后按新文档装载（实际 ${soleAfter?.pdf?.totalPages} 页）`)
     assert(soleAfter.pdf.nonWhiteRatio > 0.5, '替换后绘制层证据（新文档像素）')
   }],
@@ -16714,8 +16773,6 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const inner = 'ref-depth/one/B 混排'
     // 主文档 5 个可提升位（段落/无序/懒续/任务/引用）各升级一张卡；
     // 链接域与表格格内保持占位（不升级——不在 readingEmbed 观测面）
-    const mixed = (v: ViewState | undefined) =>
-      (v?.readingEmbed ?? []).filter((item) => item.rootHost === 'reading' && item.inner === inner)
     const cInner = '../two/C'
     // 卡片装载后变高使虚拟化窗口收缩，远端块（含宿主/卡片）按既有语义
     // 回收——在场父卡数是动态值；父卡成功并不表示递归子请求已返回。
@@ -16750,19 +16807,25 @@ export const cases: Array<[string, () => Promise<void>]> = [
       `B/C/D 真宿主订阅在场（实际 ${JSON.stringify(watch)}）`)
     // 深度热更：混排卡同样受 embed.maxDepth 即时约束（子孙撤下）
     await vscode.commands.executeCommand(CMD.setSettings, { 'embed.maxDepth': 1 })
+    const describeDepth = async () => {
+      const v = await pull()
+      return JSON.stringify({
+        depth: v?.settings?.['embed.maxDepth'], watch: await vscode.commands.executeCommand(CMD.hoverWatchStats),
+        cards: v?.readingEmbed?.map(({ inner, rootHost, state, note }) => ({ inner, rootHost, state, note })),
+      })
+    }
     await poll('深度 1 撤下混排子树', async () => {
       const v = await pull()
-      const cards = mixed(v)
-      const cUnderB = readingEmbedCard(v?.readingEmbed, cInner)
-      return cards.length >= 1 && cards.every((c) => c.state === 'content') &&
-        cUnderB?.state === 'error' && cUnderB.note === editorMessages()['hover.errorDepth'] &&
-        !readingEmbedCard(v?.readingEmbed, '../three/D') ? v : undefined
-    }, 20000)
+      const stats = await vscode.commands.executeCommand<{ targets: number }>(CMD.hoverWatchStats)
+      return mixedEmbedCollapsed(v, { parent: inner, child: cInner, descendant: '../three/D' },
+        editorMessages()['hover.errorDepth'], stats.targets) ? v : undefined
+    }, 20000, describeDepth)
     await vscode.commands.executeCommand(CMD.setSettings, { 'embed.maxDepth': 3 })
     await poll('深度 3 恢复混排子树', async () => {
       const v = await pull()
-      return (v?.readingEmbed ?? []).some((item) => item.rootHost === 'reading' && item.inner === cInner && item.state === 'content') ? v : undefined
-    }, 20000)
+      return v?.settings?.['embed.maxDepth'] === 3 &&
+        (v.readingEmbed ?? []).some((item) => item.rootHost === 'reading' && item.inner === cInner && item.state === 'content') ? v : undefined
+    }, 20000, describeDepth)
     // 零写回：磁盘三文档不变、无 edit.request、关闭面板订阅回落
     assert((await readDisk(parentName)) === parentDisk &&
       (await readDisk('ref-depth/one/B 混排.md')) === bDisk &&
@@ -17032,7 +17095,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     })
     const bDoc = await poll('B 权威文档收到嵌入编辑', () => {
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === targetUri.toString())
-      return doc?.getText().includes('【嵌入编辑】') ? doc : undefined
+      return doc?.isDirty && doc.getText().includes('【嵌入编辑】') ? doc : undefined
     })
     assert(bDoc.isDirty, '嵌入编辑后目标 B dirty')
     // dirty 推送 → 圆点在场（探针）
@@ -17087,7 +17150,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     })
     const bDoc = await poll('撤销载体写入 B', () => {
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === targetUri.toString())
-      return doc?.getText().includes('撤销载体') ? doc : undefined
+      return doc?.isDirty && doc.getText().includes('撤销载体') ? doc : undefined
     })
     assert(bDoc.isDirty, '载体编辑后 B dirty')
 
@@ -17268,7 +17331,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.type', inner: 'p207-容器目标', pos: insertAt, text: '【容器混排编辑】', occurrence: 1,
     })
     await poll('B 权威文本收到容器位编辑', () =>
-      bDoc.getText().includes('【容器混排编辑】') ? true : undefined)
+      bDoc.isDirty && bDoc.getText().includes('【容器混排编辑】') ? true : undefined)
     assert(bDoc.isDirty, '容器位编辑后目标 B dirty')
     await waitViewState('p207-容器混排.md', (v) =>
       (v.readingEmbed ?? []).some((c) => c.inner === 'p207-容器目标' && c.liveDirty === true)
@@ -17302,7 +17365,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.save', inner: 'p207-容器目标', occurrence: 1,
     })
     await poll('容器目标保存落盘', async () =>
-      (await readDisk('p207-容器目标.md')).includes('【容器混排编辑】') ? true : undefined)
+      (await readDisk('p207-容器目标.md')).includes('【容器混排编辑】') && !bDoc.isDirty ? true : undefined)
     assert(!bDoc.isDirty, '保存后目标干净')
     // 保存 B 不触碰 A：A 磁盘仍是外部编辑前的原文（外部编辑未保存，宿主
     // dirty 模型保持），A 文本与 dirty 状态与保存前一致
@@ -17348,7 +17411,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.type', inner: 'p208-表格目标|别名', pos: insertAt, text: '【格内编辑】', occurrence: 0,
     })
     await poll('B 权威文本收到格内编辑', () =>
-      bDoc.getText().includes('【格内编辑】') ? true : undefined)
+      bDoc.isDirty && bDoc.getText().includes('【格内编辑】') ? true : undefined)
     assert(bDoc.isDirty, '格内编辑后目标 B dirty')
     assert(parentDoc.getText() === parentBefore && !parentDoc.isDirty,
       '父文档 A 零写回且零 dirty（格内嵌入编辑不落 A）')
@@ -17427,7 +17490,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await poll('保存并关闭后嵌入行删除', () =>
       !parentDoc.getText().includes('p208-表格目标\\|头别名') ? true : undefined)
     await poll('目标 B 随关闭保存落盘', async () =>
-      (await readDisk('p208-表格目标.md')).includes('【格内编辑】') ? true : undefined)
+      (await readDisk('p208-表格目标.md')).includes('【格内编辑】') && !bDoc.isDirty ? true : undefined)
     assert(!bDoc.isDirty, '保存并关闭后目标干净')
     assert(parentDoc.getText().includes('p208-表格目标\\|别名') && parentDoc.getText().includes('数据行'),
       '其余行与格不受扰（甲行与数据行的嵌入保持）')
@@ -17468,7 +17531,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'format.command', op: 'bold',
     })
     await poll('格式命令写 B（加粗首段）', () =>
-      bDoc.getText().includes(`**${seg}**`) ? true : undefined)
+      bDoc.isDirty && bDoc.getText().includes(`**${seg}**`) ? true : undefined)
     assert(bDoc.isDirty, '格式操作后目标 B dirty')
     assert(parentDoc.getText() === parentBefore && !parentDoc.isDirty, 'A 零写回且零 dirty（格式命令不落 A）')
     const session1 = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
@@ -18543,7 +18606,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     })
     const bDoc = await poll('B 权威文档收到悬停编辑', () => {
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === wsUri('p206-编辑目标.md').toString())
-      return doc?.getText().includes('【悬停编辑】') ? doc : undefined
+      return doc?.isDirty && doc.getText().includes('【悬停编辑】') ? doc : undefined
     })
     assert(bDoc.isDirty, '悬停编辑后目标 B dirty')
     await waitViewState('p206-悬停Live.md', (v) => v.hoverPreview?.liveDirty === true ? true : false)
@@ -18876,7 +18939,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.type', inner: 'p209-递归C', pos: insertAt, text: '【递归孙编辑】', occurrence: 0,
     })
     await poll('C 权威文本收到孙卡编辑', () =>
-      cDoc.getText().includes('【递归孙编辑】') ? true : undefined)
+      cDoc.isDirty && cDoc.getText().includes('【递归孙编辑】') ? true : undefined)
     assert(cDoc.isDirty, '孙卡编辑后 C dirty')
     assert(parentDoc.getText() === aBefore && !parentDoc.isDirty,
       '父 A 零写回且零 dirty（递归孙卡编辑不落 A）')
@@ -18893,7 +18956,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.save', inner: 'p209-递归C', occurrence: 0,
     })
     await poll('孙目标保存落盘', async () =>
-      (await readDisk('p209-递归C.md')).includes('【递归孙编辑】') ? true : undefined)
+      (await readDisk('p209-递归C.md')).includes('【递归孙编辑】') && !cDoc.isDirty ? true : undefined)
     assert(!cDoc.isDirty, '保存后 C 干净')
     assert(await readDisk('p209-递归父A.md') === aBefore, '保存孙目标不落 A 盘')
     assert(await readDisk('p209-递归B.md') === bBefore, '保存孙目标不落 B 盘')
@@ -18983,7 +19046,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.type', inner: 'p209-递归C', pos: GRAND_HEAD, text: '【孙删拦截】', occurrence: 0,
     })
     await poll('C 权威文本收到孙卡编辑', () =>
-      cDoc.getText().includes('【孙删拦截】') ? true : undefined)
+      cDoc.isDirty && cDoc.getText().includes('【孙删拦截】') ? true : undefined)
     assert(cDoc.isDirty, '孙卡编辑后 C dirty')
     await vscode.commands.executeCommand(CMD.postToPanel, uri, {
       kind: 'embed.test.deleteChildRef', inner: 'p209-递归C', occurrence: 0,
@@ -20491,7 +20554,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
           return (await indexState()).roots.every((r) => normFsPath(r.fsPath) !== normFsPath(fixtureDir))
             ? true : undefined
         })
-        await rm(fixtureDir, { recursive: true, force: true })
+        // 根已从工作区与索引撤下，Windows watcher 释放目录句柄仍可能晚于事件回执。
+        // 与下方 Git 夹具一致，仅让 fs.rm 处理暂态文件系统错误，耗尽预算照常抛错。
+        await rm(fixtureDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 })
       }
     }
   }],
@@ -22211,7 +22276,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
         assert(await clickGit('stage'), '向源代码管理页发送暂存点击')
         await poll('从更改行暂存工作区内容', () =>
           git('diff', '--name-only', '--', 'tracked.md').length === 0 || undefined)
-        await poll('从已暂存行取消暂存', async () => {
+        await pacedPoll('从已暂存行取消暂存', async () => {
           if (!git('diff','--cached','--name-only','--','tracked.md').length) return true
           await clickGit('unstage')
           return undefined
@@ -22230,6 +22295,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       if (document?.isDirty) await document.save()
       await closeFixtureTab()
       await waitSettings({ [GIT_GUTTER_KEY]: false, 'editor.minimapLive': previous['editor.minimapLive'] })
+      await closeFixtureRepository(repo)
       await rm(repo, { recursive: true, force: true })
     }
   }],
@@ -22314,6 +22380,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
         await closeFixtureFileSidebar(file)
       }
       await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+      await closeFixtureRepository(repo)
       await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 })
     }
   }],
@@ -22329,7 +22396,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       wsUri(file).toString(), { kind:'workspaceFiles.test.scm', repo:root.toString(), action, ...opts })
     const pick = async (action: 'pickRepo' | 'pickBranch', steps = 1) => {
       await click(action)
-      await poll('原生 Quick Pick 选择目标项：' + action, async () => {
+      await pacedPoll('原生 Quick Pick 选择目标项：' + action, async () => {
         const state = await vscode.commands.executeCommand<ViewState>(CMD.viewState,wsUri(file).toString())
         const files = state?.paint?.workspaceFiles
         if (action === 'pickRepo' ? files?.scmPinned : files?.scmFiltered) return true
@@ -22423,6 +22490,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
         await closeFixtureFileSidebar(file)
       }
       await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+      await closeFixtureRepository(peer)
+      await closeFixtureRepository(repo)
       await rm(peer, { recursive:true, force:true, maxRetries:5, retryDelay:150 })
       await rm(repo, { recursive:true, force:true, maxRetries:5, retryDelay:150 })
     }

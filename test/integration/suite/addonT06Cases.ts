@@ -29,6 +29,7 @@
 // （reloadWindow 终止测试进程）不可集成内重放，协调器持久化快照恢复
 // 与保守 lost 由单测 addonHistoryCoordinator.test.ts 覆盖（V01 同等
 // 限制）；悬停浮层只读句柄拒绝矩阵由单测 addonViews.test.ts 覆盖。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 
 const VIEW_TYPE = 'onegayi.vsidian.editor'
@@ -44,19 +45,7 @@ function wsUri(name: string): vscode.Uri {
   return vscode.Uri.file(`${wsDir}/${name}`)
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 function assert(cond: unknown, message: string): asserts cond {
   if (!cond) {
@@ -658,11 +647,18 @@ export const addonT06Cases: Array<[string, () => Promise<void>]> = [
 
     // webview 面板重载（V01 矩阵 15 生产版：同面板重复 ready——宿主侧
     // 协调器与会话不动，页面与组件以新代次重建）
+    await vscode.commands.executeCommand('onegayi.vsidian._test.addonPageEvents', { clear: true })
     await vscode.commands.executeCommand('workbench.action.webview.reloadWebviewAction')
     await poll('重载后面板就绪', async () => {
       const state = (await vscode.commands.executeCommand('onegayi.vsidian._test.getSessionState', wsUri(file).toString())) as
         | { found: boolean; panels: { ready: boolean }[] }
       return state.found && state.panels.some((panel) => panel.ready) ? state : undefined
+    })
+    // 旧面板仍可能为 ready。等本轮组件装载成功再发 list，避免旧轮询取走指令后失联。
+    await poll('发出首条指令前必须收到本轮 T06 编辑器页的成功装载回执', async () => {
+      const events = await vscode.commands.executeCommand<Array<{ panel: string; kind: string; addonId: string; ok?: boolean }>>(
+        'onegayi.vsidian._test.addonPageEvents')
+      return events.find(e => e.panel === 'editor' && e.addonId === ADDON_ID && e.kind === 'outbound.loaded' && e.ok === true)
     })
     await probePageReady(file)
     const stateAfterReload = await t06State(file)

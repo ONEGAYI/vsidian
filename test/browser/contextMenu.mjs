@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { build, artifactPath, chromium } from './runtime.mjs'
+import { build, artifactPath, chromium, loadFixtureScript } from './runtime.mjs'
 import { buildZhLocaleIsland } from './localeIsland.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -82,7 +82,7 @@ try {
     `<html><head><base href="http://ctx.test/"></head><body>${islandHtml}<div id="app"></div></body></html>`)
   await page.addStyleTag({ content: 'html, body { margin: 0; height: 100%; }' })
   await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-  await page.addScriptTag({ path: bundle })
+  await loadFixtureScript(page, bundle)
   await page.evaluate((text) => window.initContextMenu(text), DOC)
   await page.locator('.cm-line').first().waitFor()
   await page.waitForTimeout(120)
@@ -237,7 +237,7 @@ try {
     `<html><head><base href="http://ctx.test/"></head><body class="vscode-dark">${islandHtml}<div id="app"></div></body></html>`)
   await darkPage.addStyleTag({ content: 'html, body { margin: 0; height: 100%; }' })
   await darkPage.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-  await darkPage.addScriptTag({ path: bundle })
+  await loadFixtureScript(darkPage, bundle)
   await darkPage.evaluate((text) => window.initContextMenu(text), DOC)
   await darkPage.locator('.cm-line').first().waitFor()
   await darkPage.waitForTimeout(120)

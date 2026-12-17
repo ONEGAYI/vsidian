@@ -6,11 +6,12 @@
 // 产物断言经 pdfjs-dist legacy（node 侧 getTextContent/getOutline）；中文
 // 匹配先 NFKC + CJK 部首补充区对照归一（V01 §7——shared/pdfTextNormalize，
 // 与生产书签定位同源）。无可用浏览器环境如实 SKIP 留痕。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 import * as assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { normalizePdfText } from '../../../src/shared/pdfTextNormalize'
-import { exportFailFastError } from './pdfExportEvidence'
+import { documentOptionsPaint, exportFailFastError } from './pdfExportEvidence'
 
 const VIEW_TYPE = 'onegayi.vsidian.editor'
 const EXPORT_COMMAND = 'onegayi.vsidian.pdfExport.currentDocument'
@@ -34,6 +35,8 @@ interface ModalInfo {
 }
 
 interface PdfPaint {
+  docNameText: string
+  runButtonDisabled: boolean | null
   headerChecked: boolean | null
   pageNumberChecked: boolean | null
   bookmarksChecked: boolean | null
@@ -44,19 +47,7 @@ interface PdfPaint {
   bookmarksCheck: { visible: boolean } | null
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 async function modalState(): Promise<ModalInfo> {
   return vscode.commands.executeCommand('onegayi.vsidian._test.getPdfExportModalState') as Promise<ModalInfo>
@@ -166,7 +157,7 @@ const near = (actual: number, expected: number, tol: number) => Math.abs(actual 
 export const pdfExportT05Cases: Array<[string, () => Promise<void>]> = [
   ['PDF 导出（#625 T05）：横纵向/自定义纸张几何、页眉页脚与页码产物断言', async () => {
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T05 排版与页眉页脚链路本环境未验证（#625）')
       return
@@ -226,7 +217,7 @@ export const pdfExportT05Cases: Array<[string, () => Promise<void>]> = [
 
   ['PDF 导出（#625 T05）：标题书签结构、重复标题页码与中文标题', async () => {
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T05 书签链路本环境未验证（#625）')
       return
@@ -268,7 +259,7 @@ export const pdfExportT05Cases: Array<[string, () => Promise<void>]> = [
 
   ['PDF 导出（#625 T05）：书签失败不给伪造（无标题文档零 outline）', async () => {
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T05 书签失败面本环境未验证（#625）')
       return
@@ -284,22 +275,27 @@ export const pdfExportT05Cases: Array<[string, () => Promise<void>]> = [
     const evidence = await extractPdfEvidence(Buffer.from(await readFile(done.savedPath!)))
     assert.ok(evidence.outline === null, '无标题文档产物不得含 /Outlines（不给伪造书签）')
     assert.ok(evidence.pages.join('').includes('PDF-T05-NOHEAD-BODY'), '正文正常入版（书签失败不影响产物）')
-    // 模态提示如实呈现（绘制层探针）
-    const paint = done.lastPaint as PdfPaint | undefined
+    // done 是保存回执，不是绘制回执。重新读取同一代次的模态，不能反复检查旧快照。
+    const paint = await poll('无标题导出完成后绘制书签提示', async () => {
+      const current = await modalState()
+      const frame = current.lastPaint as PdfPaint | undefined
+      return current.phase === 'done' && current.generation === done.generation &&
+        current.savedPath === done.savedPath && frame?.bookmarkNoticeText ? frame : undefined
+    })
     assert.ok((paint?.bookmarkNoticeText ?? '').length > 0, `模态应呈现书签未添加提示（实际 ${JSON.stringify(paint?.bookmarkNoticeText)}）`)
     await closeActiveEditor()
   }],
 
   ['PDF 导出（#625 T05）：持久默认参数回显（自有设置页键 → 模态预选）', async () => {
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T05 设置回显链路本环境未验证（#625）')
       return
     }
     try {
       // 写入持久默认（globalState 经设置服务——自有设置页同一数据面）
-      await vscode.commands.executeCommand('onegayi.vsidian._test.setSettings', {
+      const saved = await vscode.commands.executeCommand<{ ok: boolean }>('onegayi.vsidian._test.setSettings', {
         'pdfExport.paper': 'custom',
         'pdfExport.customWidthMm': 100,
         'pdfExport.customHeightMm': 148,
@@ -309,12 +305,13 @@ export const pdfExportT05Cases: Array<[string, () => Promise<void>]> = [
         'pdfExport.pageNumberPosition': 'footer-left',
         'pdfExport.bookmarksEnabled': true,
       })
+      assert.equal(saved.ok, true, '持久默认参数写入成功')
       // 重开模态：固定输入捕获 + 绘制层探针上报后断言预选回显
       await openExportAndWaitCapture('pdf-export-t05.md')
       const paint = await poll('模态绘制层探针上报', async () => {
         const info = await modalState()
         const p = info.lastPaint as PdfPaint | undefined
-        return p && p.paperValue !== undefined ? p : undefined
+        return documentOptionsPaint(p, 'pdf-export-t05.md')
       })
       assert.equal(paint.paperValue, 'custom', `纸张应回显 custom（实际 ${paint.paperValue}）`)
       assert.ok(paint.headerChecked === true, '页眉开关应回显开')

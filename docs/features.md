@@ -250,6 +250,7 @@ Vsidian 向附加组件开放：在扩展清单声明附加组件身份的 VSCod
 git submodule update --init -- vendor/obsidian-export
 npm ci                          # 安装锁定的主项目依赖
 npm run setup:markdown-export   # 安装导出引擎依赖
+npm run test:full               # 本地全量（含构建、类型检查与契约），墙钟报告见 logs/full-*/report.json
 npm run compile                 # esbuild 构建 + tsc 类型检查
 npm run watch                   # esbuild watch
 npm run test:unit               # vitest 与启动器契约测试（无 VSCode 宿主依赖）

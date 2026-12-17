@@ -5,6 +5,14 @@
 // （exportFailFastError——五处同形状内联断言的单一模板）。
 import type { Buffer } from 'node:buffer'
 
+/** 模态 mount 会先上报带默认纸张的占位帧。按当前文档与可导出状态
+ *  判断就绪；纸张、页眉等设置即使错误也要交给调用方断言。 */
+export function documentOptionsPaint<T extends { docNameText: string; runButtonDisabled: boolean | null }>(
+  paint: T | undefined, docName: string,
+): T | undefined {
+  return paint?.docNameText === docName && paint.runButtonDisabled === false ? paint : undefined
+}
+
 export interface PdfEvidence {
   pages: string[]
   pageCount: number

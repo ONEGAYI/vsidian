@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { build, artifactPath, chromium } from './runtime.mjs'
+import { build, artifactPath, chromium, loadFixtureScript } from './runtime.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const output = artifactPath(root, 'frontmatterTable/frontmatterTable.js')
@@ -18,7 +18,7 @@ try {
     page.on('pageerror', (error) => errors.push(error.message))
     await page.setContent('<html><body><div id="app"></div></body></html>')
     await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-    await page.addScriptTag({ path: output })
+    await loadFixtureScript(page, output)
     await page.evaluate(() => window.fmTheme('light'))
     return { page, errors }
   }

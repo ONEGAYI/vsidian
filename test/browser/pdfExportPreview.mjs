@@ -8,7 +8,6 @@
 // 5) 生成在途显示扫光骨架（9 个同族灰块）。
 import assert from 'node:assert/strict'
 import path from 'node:path'
-import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { build, artifactPath, chromium, ensurePdfArtifacts } from './runtime.mjs'
 import { buildZhLocaleIsland } from './localeIsland.mjs'
@@ -27,9 +26,7 @@ await build({
 const cssPath = bundle.replace(/\.js$/, '.css')
 const { islandHtml } = await buildZhLocaleIsland(root)
 const sample = await buildTextLinkPdf()
-await ensurePdfArtifacts(root)
-const pdfMainJs = await readFile(path.join(root, 'out/webview/pdfMain.js'))
-const pdfWorkerJs = await readFile(path.join(root, 'out/webview/pdfWorker.js'))
+const { pdfMainJs, pdfWorkerJs } = await ensurePdfArtifacts(root)
 
 const DEFAULTS = {
   paper: 'letter', customWidthMm: 210, customHeightMm: 297,

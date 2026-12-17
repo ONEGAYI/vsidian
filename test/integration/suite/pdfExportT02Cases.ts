@@ -6,6 +6,7 @@
 // 2. 取消释放：生成中取消 → cancelled/user、无产物落盘、重复执行健康。
 // PDF 文本断言经 pdfjs-dist legacy（node 侧 getTextContent）；中文匹配先
 // NFKC 归一（V01 §7 部首兼容码位坑）。无可用浏览器环境如实 SKIP 留痕。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 import * as assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -38,19 +39,7 @@ interface ModalInfo {
   lastSnapshot: string | undefined
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 async function modalState(): Promise<ModalInfo> {
   return vscode.commands.executeCommand('onegayi.vsidian._test.getPdfExportModalState') as Promise<ModalInfo>
@@ -78,7 +67,7 @@ function normalizePdfText(text: string): string {
 export const pdfExportT02Cases: Array<[string, () => Promise<void>]> = [
   ['PDF 导出（#622 T02）：完整装配、嵌入展开、缺资源选择与绘制证据', async () => {
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T02 完整装配链路本环境未验证（#622）')
       return
@@ -187,7 +176,7 @@ export const pdfExportT02Cases: Array<[string, () => Promise<void>]> = [
 
   ['PDF 导出（#622 T02）：生成中取消释放与重复执行健康', async () => {
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，取消释放链路本环境未验证（#622）')
       return

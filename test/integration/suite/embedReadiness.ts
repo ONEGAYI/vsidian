@@ -17,6 +17,19 @@ export function readingEmbedCard<T extends { inner: string; host?: string; rootH
   return cards?.find((card) => card.rootHost === 'reading' && card.inner === inner)
 }
 
+/** #338：混排、引用、独占行与表格格内为根卡，子文档中的 PDF 必须另有孙卡。 */
+export function pdfMatrixReady(cards: readonly {
+  inner: string; depth?: number; rootHost?: string; pdf?: { phase: string } | null
+}[]): boolean {
+  const pdf = cards.filter(c => c.pdf != null)
+  if (pdf.length < 5 || !pdf.every(c => c.pdf?.phase === 'content')) return false
+  const reading = pdf.filter(c => c.rootHost === 'reading')
+  const roots = reading.filter(c => (c.depth ?? 1) === 1)
+  return roots.filter(c => c.inner === '长文.pdf').length >= 2 &&
+    roots.some(c => c.inner === '长文.pdf#page=2') && roots.some(c => c.inner === '长文.pdf#page=3') &&
+    reading.some(c => (c.depth ?? 1) >= 2 && c.inner === '长文.pdf')
+}
+
 /** #222：目标回包成功不代表虚拟阅读首屏已挂载。两张全文卡都要有正文块。 */
 export function readingEmbedMatrixReady(
   cards: readonly { inner: string; state: string; scope: string; blocks: number }[],
@@ -27,6 +40,21 @@ export function readingEmbedMatrixReady(
       card.scope === 'full' && card.blocks > 0).length === 2 &&
     cards.some((card) => card.inner === targets.heading && card.state === 'content') &&
     cards.some((card) => card.inner === targets.missing && card.state === 'error')
+}
+
+/** #246：第一个深度占位出现时，同级卡或宿主订阅可能尚未撤下。 */
+export function mixedEmbedCollapsed(view: {
+  viewMode?: string
+  settings?: Readonly<Record<string, unknown>>
+  readingEmbed?: readonly { inner: string; rootHost?: string; state: string; note?: string }[]
+} | undefined, targets: { parent: string; child: string; descendant: string }, depthError: string, watched: number): boolean {
+  const cards = (view?.readingEmbed ?? []).filter(card => card.rootHost === 'reading')
+  const parents = cards.filter(card => card.inner === targets.parent)
+  const children = cards.filter(card => card.inner === targets.child)
+  return view?.viewMode === 'reading' && view.settings?.['embed.maxDepth'] === 1 && watched === 1 &&
+    parents.length >= 1 && parents.every(card => card.state === 'content') &&
+    children.length >= 1 && children.every(card => card.state === 'error' && card.note === depthError) &&
+    !cards.some(card => card.inner === targets.descendant)
 }
 
 /** #246：混排递归链装载后才采样后续断言；调用方保持在场父卡动态数量。 */

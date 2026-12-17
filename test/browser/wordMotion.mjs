@@ -9,7 +9,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFile } from 'node:fs/promises'
 import { build } from 'esbuild'
-import { chromium } from 'playwright'
+import { chromium, loadFixtureScript } from './runtime.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const bundle = path.join(root, 'out/test/browser/wordMotion.js')
@@ -51,7 +51,7 @@ async function openPage(doc, cursor) {
   page.on('pageerror', (error) => errors.push(error.message))
   await page.setContent('<div id="app"></div>')
   await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-  await page.addScriptTag({ path: bundle })
+  await loadFixtureScript(page, bundle)
   await page.evaluate((text) => { window.initDoc(text) }, doc)
   await page.click('.cm-content')
   await page.evaluate((offset) => window.locate(offset), cursor)

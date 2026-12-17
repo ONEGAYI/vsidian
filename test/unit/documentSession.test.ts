@@ -700,6 +700,54 @@ describe('ready 握手与 init', () => {
 })
 
 describe('#244 宿主直接父来源与当前路径', () => {
+  it('#246 子卡准入跟随面板收到的深度，存储迟到的旧值不能覆盖收缩或恢复', async () => {
+    const bPath = 'D:\\notes\\b.md'
+    let stored = 3
+    const session = new DocumentSession(new FakeDoc('![[B]]'), {
+      docUri: DOC_URI, rootFsPath: 'D:\\notes\\a.md', isWindowsHost: true, getEmbedDepthLimit: () => stored,
+    })
+    const out: HostToWebview[] = []
+    const id = session.attachPanel({
+      send: (message) => out.push(message),
+      requestSettings: () => ({ 'embed.maxDepth': stored }),
+      readHoverSource: async () => ({ version: 1, text: '![[C]]' }),
+      readHoverTarget: ({ target }, report) => report(target === 'B'
+        ? mdReadOutcome(bPath, 'b.md', '![[C]]')
+        : mdReadOutcome('D:\\notes\\c.md', 'c.md', '# C')),
+    })
+    await session.handleWebviewMessage({ kind: 'ready' }, id)
+    const request = async (reqId: number, target: 'B' | 'C') => {
+      await session.handleWebviewMessage({
+        kind: 'hover.request', sessionId: id, docUri: DOC_URI, reqId, instanceId: `mount-${reqId}`,
+        occurrenceId: target, sourceStart: 0, sourceEnd: 6, target, retainSource: true,
+        ...(target === 'C' ? { source: { parentInstanceId: 'B', sourceDocUri: bPath } } : {}),
+      }, id)
+      return out.at(-1) as Extract<HostToWebview, { kind: 'hover.result' }>
+    }
+    const first = await request(1, 'B')
+    expect(first.ok && session.retainHoverSource(id, bPath, 'B', first.sourceLeaseId)).toBe(true)
+    stored = 1
+    await session.handleWebviewMessage({ kind: 'settings.get' }, id)
+    expect(out.at(-1)).toMatchObject({ kind: 'settings.snapshot', values: { 'embed.maxDepth': 1 } })
+    stored = 3
+    expect(await request(2, 'C')).toMatchObject({ ok: false, reason: 'depth' })
+    stored = 1
+
+    session.postToPanel(id, { kind: 'settings.changed', values: { 'embed.maxDepth': 3 } })
+    // 面板已恢复到 3；模拟另一键的迟到广播让 globalState 暂时仍读到 1。
+    expect(await request(3, 'C')).toMatchObject({ ok: true, depth: 2 })
+    stored = 3
+    session.postToPanel(id, { kind: 'settings.changed', values: { 'embed.maxDepth': 1 } })
+    expect(await request(4, 'C')).toMatchObject({ ok: false, reason: 'depth' })
+
+    // 新页面尚未拉取快照时不继承上一个页面的限制。
+    await session.handleWebviewMessage({ kind: 'ready' }, id)
+    const reloaded = await request(5, 'B')
+    expect(reloaded.ok && session.retainHoverSource(id, bPath, 'B', reloaded.sourceLeaseId)).toBe(true)
+    expect(await request(6, 'C')).toMatchObject({ ok: true, depth: 2 })
+    session.dispose()
+  })
+
   it('只接已送达且仍订阅的 B；版本、范围、原文与回指 A 分别验证', async () => {
     const bPath = 'D:\\notes\\b.md'
     const aPath = 'D:\\notes\\a.md'

@@ -4,6 +4,14 @@
 
 > **铁律**：分组隔离不修复产品行为、不修改断言、不代表豁免归因。CI 或本地出现失败必须读原始日志定位根因；仅确证暂无法定因时按 [issue-tracker.md](../agents/issue-tracker.md) 登记 `#684`。
 
+## 本地全量与墙钟口径
+
+依赖与宿主准备好后运行 `npm run test:full`。从开始构建到最后一个检查结束计时，读取 `logs/full-*/report.json` 的 `durationMs`，不要累加并发步骤。每轮保留分项日志、退出码和宿主报告；浏览器详细报告路径在该轮 `browser.log`、`sensitive.log` 和 `typing.log`。宿主未预装时首次下载也在计时内，比较时保持缓存条件一致。
+
+- 只构建一次。完整类型检查、按文件隔离的 Vitest、Node 契约、文档、文件树、样式与 API 门禁并行；两项契约分别先复验基线。Windows 先跑含真实计时断言的宿主启动器契约，再并发执行其余 Node 测试与 Vitest，清单与其他平台一致。构建失败不使用旧产物，任何阶段失败整轮非零退出。
+- 真宿主完整运行 `all`（含敏感用例）：先独占运行滚动回收与输入计时（#5）及真实 CDN 下载（#239），再按原分片运行其余用例，合并两阶段检查完整性，最后跑文本外观；浏览器按 `core` 的 `1/1` 片跑齐全部任务，再用单 worker 跑敏感组。可用逻辑并行度达到 8 时两条线并行，各按可用并行度的 3/8 向下取整，最少 1、最多 6；多宿主按耗时均衡。阶段启动时还按可用内存限制并发：Vitest 每个 worker 预算 1 GiB，宿主与浏览器每对 2 GiB，最少 1。成功时 `integration-cases.json` 逐名核对每片的开始、通过和计时记录，重复或总数不符判失败。两条线都结束后再独占执行万行键入计时。
+- 本地全量不继承单例、单片、分组和地图专项筛选。仍可用 `VSIDIAN_TEST_VSCODE_PATH` 指向已解压的 1.82.3 可执行文件。定向调试继续用原入口。
+
 ## 1. 集成测试分组与时长分片
 
 ### 1.1 单一事实源与进出条件
@@ -16,12 +24,15 @@
 
 ### 1.2 CI 调度与本地入口
 
-- **CI core 四片（`integration_shard`）**：`VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_SHARD=k/4`、`VSIDIAN_TEST_SHARD_STRATEGY=duration`（按 `test/ciShardTimings.json` 贪心均衡，片内保持登记顺序）。四片汇总为远端必需检查 `integration`；单片宿主预算 15 分钟、步骤 20 分钟、作业 30 分钟，产物上传 `integration-core-s<k>-a<attempt>`。
-- **CI 第五敏感组（`integration-sensitive`）**：`VSIDIAN_TEST_GROUP=sensitive`，单独运行、不设 `continue-on-error`、不自动重试、不在远端必需名单内，上传 `integration-sensitive-a<attempt>`。
-- **Ubuntu 24.04 依赖安装**：四片、第五组与 `text-appearance` 安装宿主依赖时只读 runner 的 `ubuntu.sources`（规避第三方 Microsoft 源 403）。
+CI 的 `unit` 汇总四个 Vitest 分片，每片都生成完整产物。第一片还检查类型，第二片还运行与本地一致的全部 Node 契约。
+
+- **CI core 六组双宿主（`integration_shard`）**：`VSIDIAN_TEST_GROUP=core`、`VSIDIAN_ITEST_BATCH=k/6`、`VSIDIAN_ITEST_SHARDS=2`、`VSIDIAN_TEST_SHARD_STRATEGY=duration`（按 `test/ciShardTimings.json` 贪心均衡，片内保持登记顺序）。六组并行，每组构建一次，依次用独立 Xvfb、工作区与便携目录运行第 `2k−1` 和 `2k` 片，避免两台宿主争用同一 runner。首片失败仍运行后片，分别核对计划和终态。十二片汇总为远端必需检查 `integration`；单片宿主预算 15 分钟、步骤 20 分钟、作业 30 分钟，产物上传 `integration-core-s<k>-a<attempt>`。
+- **必需检查逐名核对**：每批首个宿主在选片前从全部登记用例中扣除敏感名单，写入 `integration-core-plan.json`。矩阵成功后，`integration` 核对六批清单一致、十二份报告的片号和 START/PASS/TIME 记录，并要求每个 core 用例恰好执行一次。部分重跑时每批独立取本次 workflow run 内编号最大的 attempt，缺失或损坏不回退。
+- **CI 独立敏感组（`integration-sensitive`）**：`VSIDIAN_TEST_GROUP=sensitive`，单独运行、不设 `continue-on-error`、不自动重试、不在远端必需名单内，上传 `integration-sensitive-a<attempt>`。Linux runner 显式传入已安装 Chrome 的路径供 PDF 预检和实际导出使用；找不到浏览器或报告含 SKIP 都判失败。
+- **Ubuntu 24.04 依赖安装**：六个批次、敏感组与 `text-appearance` 先检查可执行文件和所有宿主依赖包；不齐时只读 runner 的 `ubuntu.sources`（规避第三方 Microsoft 源 403）。
 - **本地入口**：
   - 默认 `npm run test:integration` 运行 `all` 组；`VSIDIAN_TEST_GROUP` 接受 `all | core | sensitive`（定向筛选未命中当前组报错）。
-  - 复现 CI 四片：`VSIDIAN_TEST_GROUP=core` + `VSIDIAN_ITEST_SHARDS=4` + `VSIDIAN_TEST_SHARD_STRATEGY=duration`。
+  - 复现 CI 十二片的用例分配：`VSIDIAN_TEST_GROUP=core` + `VSIDIAN_ITEST_SHARDS=12` + `VSIDIAN_TEST_SHARD_STRATEGY=duration`。
   - 报告固定落 `.vscode-test/integration-dev[-s<k>].log` 或 `integration-sensitive[-s<k>].log`。
 
 ### 1.3 真宿主文本外观对照套件
@@ -31,10 +42,11 @@
 ## 2. 浏览器测试分组与万行键入计时
 
 - **敏感名单事实源**：`test/browser/groups.mjs` 的 `BROWSER_SENSITIVE_SUITES`（由 `test/browser/groups.test.mjs` 契约钉住），与集成测试敏感组语义独立。
-- **CI 调度**：三类 job 共用与锁文件 Playwright 同版本、固定 digest 的预装镜像。
-  - `browser_shard`（2 片 × 3 worker）按 `test/ciShardTimings.json` 分片跑 core，上传 `browser-core-s<k>-a<attempt>`；`tableCaret` 拆为 4 个独立子任务计分与分片。
+- **CI 调度**：三类 job 共用与锁文件 Playwright 同版本、固定 digest 的预装镜像。万行计时、浏览器敏感组和真宿主文本外观在 `docs-guard` 结束后领取 runner，留出长分片的起跑位置，文档失败不豁免测试。
+  - `browser_shard`（6 片 × 3 worker）按 `test/ciShardTimings.json` 分片跑 core，上传 `browser-core-s<k>-a<attempt>`；`tableCaret` 拆为 4 个独立子任务计分与分片。
   - `browser_minimap_perf`（独立单 worker runner）跑 `minimap` 万行键入 ABBA/BAAB 计时：去首样本后取中位数，开地图相对关地图增量须 ≤ `max(34 ms, 关地图中位数 × 35%)`。本地复现：`VSIDIAN_TEST_MINIMAP_TYPING_PERF=1 npm run test:browser -- --suite=minimap --workers=1`。
-  - `browser` 汇总 job（非必需）要求 core 两片与 `browser_minimap_perf` 全绿；`browser-sensitive` 独立串行，不入汇总。
+  - `browser` 汇总 job（非必需）要求 core 六片与 `browser_minimap_perf` 全绿；`browser-sensitive` 独立串行，不入汇总。
+- **本轮分片权重**：取快照中三次完整 CI 对应 core 任务耗时的中位数，四舍五入至 100 ms；新任务在下一次更新前仍按默认值调度。
 - **更新分片耗时快照**：维护 `test/ciShardTimings.json` 时从成功同环境 CI 报告提取浏览器 `durationMs` 与真宿主 `[TIME] <ms> <name>` 代表值并保留来源 run ID。
 
 ## 3. 测试钩子门控与诊断留证

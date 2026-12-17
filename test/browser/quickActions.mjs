@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mkdir } from 'node:fs/promises'
-import { build, artifactPath, chromium } from './runtime.mjs'
+import { build, artifactPath, chromium, loadFixtureScript } from './runtime.mjs'
 import { buildZhLocaleIsland } from './localeIsland.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -57,7 +57,7 @@ try {
     await page.setContent(`<html><head><base href="http://quick.test/"></head><body class="vscode-${theme}">${islandHtml}<div id="app"></div></body></html>`)
     await page.addStyleTag({ content: `:root { --vscode-font-family: sans-serif; --vscode-editor-background: ${theme === 'light' ? '#fff' : '#1e1e1e'}; --vscode-editor-foreground: ${theme === 'light' ? '#222' : '#ddd'}; --vscode-button-background: ${theme === 'light' ? '#075fae' : '#1476bd'}; --vscode-button-foreground: #fff; --vscode-focusBorder: #4fc1ff; }` })
     await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-    await page.addScriptTag({ path: output })
+    await loadFixtureScript(page, output)
     await page.evaluate(() => window.initQuick('中文 English\n第二段'))
     const quickToggle = page.locator('.vsidian-quick-toggle')
     const quickToggleState = () => quickToggle.evaluate((button) => {
@@ -270,7 +270,7 @@ try {
   const tabPage = await browser.newPage({ viewport: { width: 720, height: 480 } })
   await tabPage.setContent('<html><body><div id="app"></div></body></html>')
   await tabPage.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-  await tabPage.addScriptTag({ path: output })
+  await loadFixtureScript(tabPage, output)
   await tabPage.evaluate(() => window.initQuick('`word`'))
   await tabPage.locator('.vsidian-quick-toggle').click()
   await tabPage.evaluate(() => window.controller.getView().dispatch({ selection: { anchor: 2 } }))
@@ -293,7 +293,7 @@ try {
   const formulaPage = await browser.newPage({ viewport: { width: 720, height: 480 } })
   await formulaPage.setContent('<html><body><div id="app"></div></body></html>')
   await formulaPage.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-  await formulaPage.addScriptTag({ path: output })
+  await loadFixtureScript(formulaPage, output)
   await formulaPage.evaluate(() => window.initQuick('公式文字'))
   await formulaPage.locator('.vsidian-quick-toggle').click()
   await formulaPage.evaluate(() => window.controller.getView().dispatch({ selection: { anchor: 0, head: 2 } }))
@@ -304,7 +304,7 @@ try {
   const blockPage = await browser.newPage({ viewport: { width: 720, height: 480 } })
   await blockPage.setContent('<html><body><div id="app"></div></body></html>')
   await blockPage.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-  await blockPage.addScriptTag({ path: output })
+  await loadFixtureScript(blockPage, output)
   await blockPage.evaluate(() => window.initQuick(''))
   await blockPage.locator('.vsidian-quick-toggle').click()
   await blockPage.locator('[data-op="blockMath"]').click()
@@ -317,7 +317,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 620, height: 480 } })
   await page.setContent('<html><body><div id="app"></div></body></html>')
   await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-  await page.addScriptTag({ path: output })
+  await loadFixtureScript(page, output)
   await page.evaluate(() => window.initQuick('| H | Q |\n| --- | --- |\n| A | B |\n| x | y |'))
   const cell = (row, column) => page.locator('.vsidian-table-grid-row').nth(row)
     .locator('.vsidian-table-grid-cell').nth(column)

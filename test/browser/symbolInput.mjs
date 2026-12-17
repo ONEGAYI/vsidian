@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { build } from 'esbuild'
-import { chromium } from 'playwright'
+import { chromium, loadFixtureScript } from './runtime.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const bundle = path.join(root, 'out/test/browser/symbolInput.js')
@@ -104,7 +104,7 @@ const nextPaint = (page) => page.evaluate(() =>
 try {
   await page.goto(clipboardOrigin)
   await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-  await page.addScriptTag({ path: bundle })
+  await loadFixtureScript(page, bundle)
   await scenario('场景重建隔离设置与未确认输入（#552）', { doc: '', cursor: 0 }, async (page) => {
     await page.evaluate(() => window.setSymbolAutocomplete(false))
     await page.keyboard.type('x')

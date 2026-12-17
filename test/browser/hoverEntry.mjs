@@ -54,6 +54,9 @@ const browser = await chromium.launch({ headless: true,
 let passed = 0
 try {
   const page = await browser.newPage({ viewport: { width: 900, height: 640 } })
+  // 这里验收的是开关时序、焦点和命中，不是机器延迟。runFor 逐个执行定时器，
+  // 不跳过窗口内的后续请求。hoverPreview 套件另外覆盖真实时间的开闭与停留。
+  await page.clock.install()
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
   await page.setContent(`<html lang="zh-CN"><body>${islandHtml}<div id="app"></div></body></html>`)
@@ -90,7 +93,7 @@ try {
   const focusBefore = await page.evaluate(() => window.readActiveElement())
   await page.keyboard.down('Control')
   await wikilinkDeco().hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   let popup = await page.evaluate(() => window.readHoverPopup())
   assert.ok(popup.open, 'Ctrl+悬停后浮层应打开')
   assert.equal(popup.stateVisible, true, '打开即呈就地 loading 状态行')
@@ -116,7 +119,7 @@ try {
 
   // ---- 场景 B：指针离开联合域 → 延迟关闭 ----
   await page.mouse.move(60, 500)
-  await page.waitForTimeout(CLOSE_WAIT)
+  await page.clock.runFor(CLOSE_WAIT)
   popup = await page.evaluate(() => window.readHoverPopup())
   assert.equal(popup.open, false, '离开联合域后延迟关闭')
   passed++
@@ -124,7 +127,7 @@ try {
 
   // ---- 场景 C：默认设置下无 Ctrl 直接悬停不开（Ctrl 必须）----
   await wikilinkDeco().hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   popup = await page.evaluate(() => window.readHoverPopup())
   assert.equal(popup.open, false, '默认（hover.liveDirect=false）无修饰键悬停不开浮层')
   await page.mouse.move(60, 500)
@@ -134,14 +137,14 @@ try {
   // ---- 场景 D：设置切换——开启直接悬停后无需 Ctrl；关闭后恢复 ----
   await page.evaluate(() => window.applyEntrySettings({ 'hover.liveDirect': true }))
   await wikilinkDeco().hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   popup = await page.evaluate(() => window.readHoverPopup())
   assert.ok(popup.open, '开启 hover.liveDirect 后直接悬停即开（变更即时生效）')
   await page.mouse.move(60, 500)
-  await page.waitForTimeout(CLOSE_WAIT)
+  await page.clock.runFor(CLOSE_WAIT)
   await page.evaluate(() => window.applyEntrySettings({ 'hover.liveDirect': false }))
   await wikilinkDeco().hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   popup = await page.evaluate(() => window.readHoverPopup())
   assert.equal(popup.open, false, '关闭设置后恢复 Ctrl 必须')
   await page.mouse.move(60, 500)
@@ -151,16 +154,16 @@ try {
   // ---- 场景 E：普通链接 Ctrl+悬停（linkHref 载荷）与外部链接预滤 ----
   await page.keyboard.down('Control')
   await mdLinkDeco().hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   req = await lastRequest()
   assert.equal(req.linkHref, '目标笔记.md', '普通链接形态附 linkHref 原文')
   assert.equal(req.target, '目标笔记.md', 'target 同 href（错误分态取材）')
   await page.mouse.move(60, 500)
-  await page.waitForTimeout(CLOSE_WAIT)
+  await page.clock.runFor(CLOSE_WAIT)
   const reqCountBefore = (await hoverRequests()).length
   await page.locator('.cm-content', { hasText: '外部链接' })
     .getByText('外部链接').hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   assert.equal((await hoverRequests()).length, reqCountBefore,
     '外部链接（https scheme）Ctrl+悬停不预览（预滤）')
   popup = await page.evaluate(() => window.readHoverPopup())
@@ -200,7 +203,7 @@ try {
   const backlinkItems = page.locator('.vsidian-backlink-item')
   await backlinkItems.first().waitFor()
   await backlinkItems.first().hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   popup = await page.evaluate(() => window.readHoverPopup())
   assert.ok(popup.open, '反链面板条目直接悬停开浮层（正文 Live 模式下仍直接悬停）')
   req = await lastRequest()
@@ -209,7 +212,7 @@ try {
   assert.equal(req.target, '来源笔记.md', 'target 为条目显示名（错误分态取材）')
   // 单例：换悬停第二条目 → 先关旧再开新（一个浮层）
   await backlinkItems.nth(1).hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   req = await lastRequest()
   assert.equal(req.directTarget?.fsPath, 'D:\\notes\\第二来源.md', '换条目即换目标（单例浮层）')
   const popupCount = await page.evaluate(() =>
@@ -263,7 +266,7 @@ try {
   const outlinkItems = page.locator('.vsidian-outlink-item')
   await outlinkItems.first().waitFor()
   await outlinkItems.first().hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   req = await lastRequest()
   assert.equal(req.directTarget?.fsPath, 'D:\\notes\\目标笔记.md', '出链条目 fsPath 载荷')
   assert.equal(req.directTarget?.anchor, '^blk1', '出链条目锚点载荷（^ 前缀块 id）')
@@ -275,7 +278,7 @@ try {
   assert.ok(popup.text.includes('列表项'), '锚点范围回包内容渲染')
   // 断链条目悬停：空串 fsPath 入队 + not-found 分态显示条目名
   await outlinkItems.nth(1).hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   req = await lastRequest()
   assert.equal(req.directTarget?.fsPath, '', '断链条目空串 fsPath 入队（仍可悬停显示占位）')
   await respondFail(req, 'not-found')
@@ -341,7 +344,7 @@ try {
   await page.mouse.move(wlBox.x + wlBox.width / 2, wlBox.y + wlBox.height / 2)
   await page.waitForTimeout(60)
   await page.mouse.move(60, 500)
-  await page.waitForTimeout(CLOSE_WAIT)
+  await page.clock.runFor(CLOSE_WAIT)
   popup = await page.evaluate(() => window.readHoverPopup())
   assert.ok(popup.open, '键盘模态：焦点在浮层内时鼠标离开不销毁现场')
   // 父容器滚动（Tab 遍历引发的程序性滚动同通道）同样保活
@@ -354,7 +357,7 @@ try {
   await page.mouse.move(wlBox.x + wlBox.width / 2, wlBox.y + wlBox.height / 2)
   await page.waitForTimeout(60)
   await page.mouse.move(60, 500)
-  await page.waitForTimeout(CLOSE_WAIT)
+  await page.clock.runFor(CLOSE_WAIT)
   popup = await page.evaluate(() => window.readHoverPopup())
   assert.equal(popup.open, false, '焦点离场后恢复常规延迟关闭')
   passed++
@@ -449,7 +452,7 @@ try {
   // 切回后再悬停可正常重开
   await page.keyboard.down('Control')
   await wikilinkDeco().hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   req = await lastRequest()
   await respondOk(req, TARGET_DOC)
   await page.waitForTimeout(120)
@@ -464,12 +467,12 @@ try {
   // 切回后会移动鼠标；同坐标 no-op 移动不产生事件）
   await page.mouse.move(60, 500)
   await wikilinkDeco().hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   assert.equal((await hoverRequests()).length, requestsBeforeBlur + 1,
     '切回后再悬停正常重开（滞留失效不复现）')
   await page.keyboard.up('Control')
   await page.mouse.move(60, 500)
-  await page.waitForTimeout(CLOSE_WAIT)
+  await page.clock.runFor(CLOSE_WAIT)
   passed++
   console.log('[全入口][PASS] 窗口失焦释放浮层 + 切回重开正常')
 
@@ -478,7 +481,7 @@ try {
   // 分派（双链 wikilink.activate / 普通链接 link.activate），点击即关闭
   await page.keyboard.down('Control')
   await wikilinkDeco().hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   const headerInfo = await page.evaluate(() => {
     const header = document.querySelector('.vsidian-hover-popup-header')
     if (!header) return null
@@ -508,7 +511,7 @@ try {
   assert.equal((await hoverRequests()).length, countBeforeOpen, '跳转不发读取请求')
   // 普通链接形态分派 link.activate
   await mdLinkDeco().hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   const linkActivateBefore = await page.evaluate(() =>
     window.hoverSent().filter((m) => m.kind === 'link.activate').length)
   await page.locator('.vsidian-hover-popup-open').click()
@@ -520,7 +523,7 @@ try {
   assert.equal(linkMsgs.at(-1).href, '目标笔记.md')
   await page.keyboard.up('Control')
   await page.mouse.move(60, 500)
-  await page.waitForTimeout(CLOSE_WAIT)
+  await page.clock.runFor(CLOSE_WAIT)
   passed++
   console.log('[全入口][PASS] 浮层标题条：显示名常驻 + 跳转分派（双链/链接）+ 点击关闭')
 
@@ -547,7 +550,7 @@ try {
         await page.mouse.move(60, 500)
         const before = (await hoverRequests()).length
         await page.mouse.move(rect.x + rect.width * fraction, rect.y + rect.height / 2)
-        await page.waitForTimeout(OPEN_WAIT)
+        await page.clock.runFor(OPEN_WAIT)
         assert.equal((await hoverRequests()).length, before + 1,
           `${direct ? '直接' : 'Ctrl'}悬停 ${target} 的 ${fraction} 宽度处应产生一次请求`)
         assert.equal((await lastRequest()).target, target, '别名与相邻链接不得把目标串到另一链接')
@@ -563,7 +566,7 @@ try {
   await page.mouse.move(wideRect.x + wideRect.width * 0.85, wideRect.y + wideRect.height / 2)
   const beforeModifier = (await hoverRequests()).length
   await page.keyboard.down('Control')
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   assert.equal((await hoverRequests()).length, beforeModifier + 1, '先悬停长链接右半段再按 Ctrl 也应开浮层')
   assert.equal((await lastRequest()).target, 'target/T1-全文与属性')
   await page.keyboard.up('Control')
@@ -588,7 +591,7 @@ try {
   const reqCountR = (await hoverRequests()).length
   // R1 直接悬停（liveDirect 开）不开
   await wikilinkDeco().hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   popup = await page.evaluate(() => window.readHoverPopup())
   assert.equal(popup.open, false, '总开关关闭：Live 直接悬停不开浮层')
   await page.mouse.move(60, 500)
@@ -596,7 +599,7 @@ try {
   // R2 Ctrl+悬停不开
   await page.keyboard.down('Control')
   await wikilinkDeco().hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   popup = await page.evaluate(() => window.readHoverPopup())
   assert.equal(popup.open, false, '总开关关闭：Ctrl+悬停不开浮层')
   await page.keyboard.up('Control')
@@ -604,9 +607,9 @@ try {
   await page.waitForTimeout(120)
   // R3 悬停中补按 Ctrl 不补触发（先无修饰悬停、再按下修饰键）
   await wikilinkDeco().hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   await page.keyboard.down('Control')
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   popup = await page.evaluate(() => window.readHoverPopup())
   assert.equal(popup.open, false, '总开关关闭：悬停中补按 Ctrl 不补触发')
   await page.keyboard.up('Control')
@@ -617,7 +620,7 @@ try {
   await page.locator('.vsidian-backlinks-toggle').click()
   await page.locator('.vsidian-backlink-item').first().waitFor()
   await page.locator('.vsidian-backlink-item').first().hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   popup = await page.evaluate(() => window.readHoverPopup())
   assert.equal(popup.open, false, '总开关关闭：反链面板条目悬停不开浮层')
   assert.equal((await hoverRequests()).length, reqCountR,
@@ -634,7 +637,7 @@ try {
   await page.mouse.move(60, 500)
   await page.evaluate(() => window.applyEntrySettings({ 'hover.enabled': true, 'hover.liveDirect': true }))
   await wikilinkDeco().hover()
-  await page.waitForTimeout(OPEN_WAIT)
+  await page.clock.runFor(OPEN_WAIT)
   popup = await page.evaluate(() => window.readHoverPopup())
   assert.equal(popup.open, true, '重开总开关后悬停路径恢复打开')
   assert.equal(popup.stateVisible, true, '恢复后打开即呈 loading 状态行')

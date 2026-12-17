@@ -23,6 +23,7 @@
 //   在场与点击执行；按钮挂载（双路径）；面板绘制与 autoOpenPanel 设置
 //   驱动；复杂设置分层（默认/user/workspace 与清除覆盖回退）；停用后
 //   定义与值保留；故障注入→手动重试恢复；自有设置页装载与通道闭环。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 
 const VIEW_TYPE = 'onegayi.vsidian.editor'
@@ -35,20 +36,7 @@ function wsUri(name: string): vscode.Uri {
   return vscode.Uri.file(`${wsDir}/${name}`)
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000, diagnose?: () => Promise<string>): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      const detail = diagnose ? await diagnose().catch(() => '诊断失败') : ''
-      throw new Error(`等待超时：${label}${detail ? `；${detail}` : ''}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 function assert(cond: unknown, message: string): asserts cond {
   if (!cond) {
@@ -71,11 +59,29 @@ async function waitForText(name: string, label: string, predicate: (text: string
 
 /** 设置主选区光标并模拟键入（生产事务路径：userEvent 'input.type'） */
 async function typeAt(file: string, cursor: number, text: string): Promise<void> {
-  await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', wsUri(file).toString(), {
+  // 宿主已写回不代表页面已收到同一正文；旧文档会拒绝越界的 crossSelect。
+  // 先等同一 LF 快照，再等选区回执；不重发按键，也不改走源码事务。
+  const uri = wsUri(file).toString()
+  const expected = (await docText(file)).replace(/\r\n/g, '\n')
+  const view = () => vscode.commands.executeCommand<{
+    viewMode: string; text: string; selectionOffset: number; selectionHead: number
+  }>('onegayi.vsidian._test.requestViewState', uri, 0)
+  await poll('T15 页面同步宿主正文', async () => {
+    const state = await view()
+    return state?.viewMode === 'live' && state.text === expected ? true : undefined
+  })
+  await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, {
     kind: 'table.test.crossSelect', anchor: cursor, head: cursor,
   })
-  await new Promise((r) => setTimeout(r, 100))
-  await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', wsUri(file).toString(), {
+  await poll('T15 输入光标落位', async () => {
+    const state = await view()
+    return state?.viewMode === 'live' && state.text === expected &&
+      state.selectionOffset === cursor && state.selectionHead === cursor ? true : undefined
+  }, 30000, async () => {
+    const state = await view()
+    return `目标=${cursor}，选区=${state?.selectionOffset}→${state?.selectionHead}，正文=${JSON.stringify(state?.text)}`
+  })
+  await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, {
     kind: 'table.test.domType', text,
   })
 }

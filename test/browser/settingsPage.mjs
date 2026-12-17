@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mkdir, readFile } from 'node:fs/promises'
-import { artifactPath, chromium } from './runtime.mjs'
+import { artifactPath, chromium, loadFixtureScript } from './runtime.mjs'
 import { buildZhLocaleIsland } from './localeIsland.mjs'
 import { buildSettingsMain } from './settingsBundle.mjs'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -87,7 +87,7 @@ try {
         }, 0)
       } })
     }, { zh: styleRefPayload(false), en: styleRefPayload(true) })
-    await page.addScriptTag({ path: output })
+    await loadFixtureScript(page, output)
     // #96 默认选中分组为「常规」（首个分类）——选中态绘制断言取第一个
     // 导航按钮；「编辑器」按钮仍存在（下一行 exact 匹配保证）
     const nav = page.locator('.vsidian-settings-nav-item').first()

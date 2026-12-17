@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import ts from 'typescript'
 import { parse } from 'yaml'
 
@@ -43,12 +45,14 @@ const fixture = vi.hoisted(() => {
   ]
   const executed: string[] = []
   const cases: Array<[string, () => Promise<void>]> = names.map((name) => [name, async () => { executed.push(name) }])
+  const modeReset = vi.fn()
+  const modeRead = vi.fn()
   const overrides = vi.fn()
   const cleanupReads = vi.fn()
   const cleanupWrites = vi.fn()
   const store: Record<string, unknown> = {}
   const reset = { write: true, staleReads: 0, finishing: false }
-  return { cssImportRefresh, sensitive, names, cases, executed, overrides, cleanupReads, cleanupWrites, store, reset }
+  return { cssImportRefresh, sensitive, names, cases, executed, modeReset, modeRead, overrides, cleanupReads, cleanupWrites, store, reset }
 })
 
 vi.mock('../integration/suite/cases', () => ({ cases: fixture.cases }))
@@ -59,7 +63,8 @@ vi.mock('vscode', () => ({
     // 跳过测试前置重置）——mock 与开发会话同判（钩子在场）
     getCommands: async () => ['onegayi.vsidian._test.resetLastMode', 'onegayi.vsidian._test.setRetentionBudgetOverride'],
     executeCommand: async (command: string, arg?: Record<string, unknown>) => {
-      if (command.endsWith('.getLastMode')) return 'live'
+      if (command.endsWith('.resetLastMode')) return fixture.modeReset(arg)
+      if (command.endsWith('.getLastMode')) return fixture.modeRead()
       if (command.endsWith('.setRetentionBudgetOverride')) return fixture.overrides(arg)
       if (command.endsWith('.retentionBudgetStats')) return {
         config: { enabled: true, ttlMs: 1_800_000, maxRetainedPanels: 8, maxRetainedBytes: 96 * 1024 * 1024 },
@@ -93,6 +98,8 @@ import { CLIPBOARD_CASE_NAMES } from '../integration/suite/clipboardLock'
 
 beforeEach(() => {
   fixture.executed.length = 0
+  fixture.modeReset.mockReset().mockReturnValue(true)
+  fixture.modeRead.mockReset().mockReturnValue('live')
   fixture.overrides.mockClear()
   fixture.cleanupReads.mockClear()
   fixture.cleanupWrites.mockClear()
@@ -117,6 +124,55 @@ async function runSuite(): Promise<void> {
   const error = await running
   if (error) throw error
 }
+
+it('分片前留存未筛选的 core 名单，既不抄本片结果也不包含敏感项', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'core-plan-'))
+  try {
+    const file = join(dir, 'integration-core-plan.json')
+    vi.stubEnv('VSIDIAN_TEST_CORE_PLAN', file)
+    vi.stubEnv('VSIDIAN_TEST_GROUP', 'core')
+    vi.stubEnv('VSIDIAN_TEST_SHARD', '1/12')
+    vi.stubEnv('VSIDIAN_TEST_SHARD_STRATEGY', 'duration')
+    await runSuite()
+    const names = fixture.names.filter(name => !fixture.sensitive.includes(name))
+    expect(fixture.executed.length).toBeLessThan(names.length)
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ total: fixture.names.length, names })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('模式记忆仅复用已双读稳定的同一写入代次；新写入须重新验证 250ms', async () => {
+  vi.stubEnv('VSIDIAN_TEST_CASES', '普通甲,普通乙,普通丙')
+  fixture.modeReset.mockReturnValueOnce(5).mockReturnValueOnce(5).mockReturnValueOnce(8)
+  const start = Date.now()
+  await runSuite()
+  expect(fixture.modeReset.mock.calls).toEqual([[{ confirmed: -1 }], [{ confirmed: 5 }], [{ confirmed: 5 }]])
+  expect(fixture.modeRead).toHaveBeenCalledTimes(6)
+  expect(Date.now() - start).toBe(500)
+})
+
+it('旧宿主布尔回执不能冒充写入代次，读回翻转后强制重置并复验', async () => {
+  vi.stubEnv('VSIDIAN_TEST_CASES', '普通甲,普通乙')
+  fixture.modeRead.mockReturnValueOnce('live').mockReturnValueOnce('reading')
+  const start = Date.now()
+  await runSuite()
+  expect(fixture.modeReset.mock.calls).toEqual(Array(3).fill([{ confirmed: -1 }]))
+  expect(fixture.modeRead).toHaveBeenCalledTimes(6)
+  expect(Date.now() - start).toBe(800)
+})
+
+it('只还原宿主传输丢失的空 Git 配置，不覆盖已有值或无关变量', async () => {
+  vi.stubEnv('VSIDIAN_TEST_EMPTY_GIT_VALUES', 'GIT_CONFIG_VALUE_50,GIT_CONFIG_VALUE_51,OTHER_TEST_VALUE')
+  vi.stubEnv('GIT_CONFIG_VALUE_50', undefined)
+  vi.stubEnv('GIT_CONFIG_VALUE_51', 'kept')
+  vi.stubEnv('OTHER_TEST_VALUE', undefined)
+  vi.stubEnv('VSIDIAN_TEST_CASES', '普通甲')
+  await runSuite()
+  expect(process.env.GIT_CONFIG_VALUE_50).toBe('')
+  expect(process.env.GIT_CONFIG_VALUE_51).toBe('kept')
+  expect(process.env.OTHER_TEST_VALUE).toBeUndefined()
+})
 
 it('真实套件入口的 core 组排除敏感用例，普通用例仍执行', async () => {
   vi.stubEnv('VSIDIAN_TEST_GROUP', 'core')
@@ -421,11 +477,26 @@ it('四个 core 分片与第五组无交集、无漏项，其他同领域用例�
   }
 })
 
-it('按耗时分片恰好覆盖 core，片内仍按登记顺序执行', () => {
+it('本地独占输入耗时与真实 CDN 下载，其他用例不换片、不重复、不缺项', () => {
+  const all = productionCases()
+  const isolated = selectIntegrationCases(all, { fullPhase: 'isolated' }).selected
+  expect(isolated.map(([name]) => name.split('：')[0]).sort()).toEqual(['滚动回收与输入路径', 'jieba 端到端'].sort())
+  const rest = Array.from({ length: 6 }, (_, i) => {
+    const shard = { shard: (i + 1) + '/6', shardStrategy: 'duration' }
+    const normal = selectIntegrationCases(all, shard).selected
+    const parallel = selectIntegrationCases(all, { ...shard, fullPhase: 'parallel' }).selected
+    expect(parallel).toEqual(normal.filter(entry => !isolated.includes(entry)))
+    return parallel
+  }).flat()
+  expect([...isolated, ...rest].map(([n]) => n).sort()).toEqual(all.map(([n]) => n).sort())
+  expect(() => selectIntegrationCases(all, { fullPhase: 'wrong' })).toThrow(/FULL_PHASE/)
+})
+
+it.each([4, 6, 7, 8, 12])('按耗时分 %i 片恰好覆盖 core，片内仍按登记顺序执行', (total) => {
   const all = productionCases()
   const core = selectIntegrationCases(all, { group: 'core' }).selected
-  const slices = [1, 2, 3, 4].map(index =>
-    selectIntegrationCases(all, { group: 'core', shard: `${index}/4`, shardStrategy: 'duration' }))
+  const slices = Array.from({ length: total }, (_, index) =>
+    selectIntegrationCases(all, { group: 'core', shard: `${index + 1}/${total}`, shardStrategy: 'duration' }))
   expect(slices.flatMap(({ selected }) => selected.map(([name]) => name)).sort())
     .toEqual(core.map(([name]) => name).sort())
   for (const slice of slices) {
@@ -433,7 +504,7 @@ it('按耗时分片恰好覆盖 core，片内仍按登记顺序执行', () => {
     expect(slice.selected).toEqual(core.filter(([name]) => members.has(name)))
     expect(slice.shardLabel).toContain('按耗时')
   }
-  expect(slices[0]!.selected).not.toEqual(selectIntegrationCases(all, { group: 'core', shard: '1/4' }).selected)
+  expect(slices[0]!.selected).not.toEqual(selectIntegrationCases(all, { group: 'core', shard: `1/${total}` }).selected)
   expect(() => selectIntegrationCases(all, { shardStrategy: 'typo' })).toThrow(/VSIDIAN_TEST_SHARD_STRATEGY/)
 })
 
@@ -444,13 +515,23 @@ it.runIf(process.platform === 'linux')('真宿主 CI 刷新和安装都只读 Ub
     expect(job['runs-on']).toBe('ubuntu-24.04')
     const step = job.steps.find((s: { run?: string }) => s.run?.includes('apt-get'))
     // 在 Bash 中展开真实命令；用现有文件代替 runner 的源清单，只记录 sudo 参数。
-    const commands = execFileSync('bash', ['-ec', `
+    const simulate = (probe: string) => execFileSync('bash', ['-ec', `
       sudo() { echo "$@"; }
+      xvfb-run() { :; }
+      xauth() { :; }
+      dpkg-query() { shift 2; ${probe}; }
       ${step.run.replaceAll(source, 'package.json')}
-    `], { encoding: 'utf8' }).trim().split('\n')
+    `], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+    const present = 'for lib in "$@"; do echo "install ok installed"; done'
+    expect(simulate(present)).toBe('')
+    const commands = simulate('return 1').split('\n')
+    expect(simulate('echo "deinstall ok config-files"')).toBe(commands.join('\n'))
     expect(commands).toHaveLength(2)
     expect(commands[0]).toMatch(/\bupdate\b/)
     expect(commands[1]).toMatch(/\binstall\b.*\bxvfb\b/)
+    const packages = 'xvfb xauth libnss3 libatk-bridge2.0-0t64 libdrm2 libxkbcommon0 libgbm1 libasound2t64 libgtk-3-0t64 libsecret-1-0 libxkbfile1'
+    expect(commands[1].endsWith(packages)).toBe(true)
+    expect(simulate('test "$*" = "' + packages + '" || return 1; ' + present)).toBe('')
     for (const command of commands) {
       expect(command).toContain('-o Dir::Etc::sourcelist=package.json')
       expect(command).toContain('-o Dir::Etc::sourceparts=-')
@@ -458,11 +539,36 @@ it.runIf(process.platform === 'linux')('真宿主 CI 刷新和安装都只读 Ub
   }
 })
 
-it('CI 分开运行四个强制分片和第五组，敏感失败不被汇总或吞掉，双方留报告', () => {
+it('CI 必须在敏感组真实执行 PDF 导出，显式浏览器路径同时交给预检和产品', () => {
+  const jobs = parse(readFileSync('.github/workflows/ci.yml', 'utf8')).jobs
+  const step = jobs['integration-sensitive'].steps.find((s: { env?: Record<string, string> }) =>
+    s.env?.VSIDIAN_TEST_GROUP === 'sensitive')
+  expect(step.run).toContain('fonts-noto-cjk')
+  expect(step.run).toContain('fc-list :lang=zh')
+  expect(step.run).toContain('command -v google-chrome')
+  expect(step.run).toContain('export VSIDIAN_TEST_PDF_BROWSER')
+  const suite = (name: string) => readFileSync('test/integration/suite/' + name + '.ts', 'utf8')
+  const cases = Array.from({ length: 7 }, (_, i) => suite('pdfExportT0' + (i + 1) + 'Cases')).join('\n')
+  expect(cases.match(/resolveExportBrowser\(process\.env\['VSIDIAN_TEST_PDF_BROWSER'\]\)/g)).toHaveLength(18)
+  expect(suite('index')).toContain("'pdfExport.browserPath': pdfBrowser")
+  expect(readFileSync('test/integration/runTest.mjs', 'utf8')).toContain("group === 'sensitive' && process.env.CI")
+})
+
+it('CI 分开运行六组双宿主强制分片和敏感组，敏感失败不被汇总或吞掉，双方留报告', () => {
   const workflow = parse(readFileSync('.github/workflows/ci.yml', 'utf8'))
   const jobs = workflow.jobs
-  expect(jobs.integration_shard.strategy.matrix.shard).toEqual([1, 2, 3, 4])
-  const coreRun = jobs.integration_shard.steps.find((step: { run?: string }) => step.run === 'xvfb-run -a npm run test:integration')
+  expect(jobs.integration_shard.strategy.matrix.shard).toEqual([1, 2, 3, 4, 5, 6])
+  const coreRun = jobs.integration_shard.steps.find((step: { run?: string }) => step.run === 'npm run test:integration')
+  expect(coreRun.env.VSIDIAN_ITEST_BATCH).toBe('${{ matrix.shard }}/6')
+  expect(coreRun.env.VSIDIAN_ITEST_SHARDS).toBe('2')
+  expect(coreRun.env.VSIDIAN_TEST_SHARD).toBeUndefined()
+  const report = jobs.integration_shard.steps.find((s: { uses?: string }) => s.uses === 'actions/upload-artifact@v4')
+  expect(report.with.path.trim().split('\n')).toEqual([
+    '.vscode-test/integration-dev-s1.log', '.vscode-test/integration-dev-s2.log',
+    '.vscode-test/integration-core-plan.json',
+  ])
+  expect(report.with['include-hidden-files']).toBe(true)
+  expect(report.with['if-no-files-found']).toBe('error')
   expect(coreRun.env.VSIDIAN_TEST_GROUP).toBe('core')
   expect(coreRun.env.VSIDIAN_TEST_SHARD_STRATEGY).toBe('duration')
   // 步骤还包括构建与宿主下载：既不能抢在宿主 15 分钟预算之前，也不能耗尽作业的上传窗口。
@@ -473,12 +579,20 @@ it('CI 分开运行四个强制分片和第五组，敏感失败不被汇总或�
   expect(jobs.integration.name).toBe('integration')
   expect(jobs.integration.steps[0].env.SHARD_RESULT).toBe('${{ needs.integration_shard.result }}')
   expect(jobs.integration.steps[0].run).toBe('test "$SHARD_RESULT" = success')
+  const [, checkout, download, verify] = jobs.integration.steps
+  expect(checkout.uses).toBe('actions/checkout@v5')
+  expect(download.uses).toBe('actions/download-artifact@v5')
+  expect(download.with.pattern).toBe('integration-core-s*-a*')
+  expect(download.with['merge-multiple']).toBe(false)
+  expect(download.with.path).toBe('${{ runner.temp }}/integration-core')
+  expect(verify.run).toBe('node test/integration/verifyCoreReports.mjs "$RUNNER_TEMP/integration-core"')
+  expect(verify['continue-on-error']).toBeUndefined()
   const missing = Object.keys(jobs.changes.outputs).map(key => "needs.changes.outputs." + key + " == ''").join(' || ')
   expect(jobs.integration.if).toBe("${{ !cancelled() && (needs.changes.result != 'success' || "
     + missing + " || needs.changes.outputs.run-integration != 'false') }}")
   const sensitive = jobs['integration-sensitive']
   expect(sensitive).toBeDefined()
-  const sensitiveRun = sensitive.steps.find((step: { run?: string }) => step.run === 'xvfb-run -a npm run test:integration')
+  const sensitiveRun = sensitive.steps.find((step: { run?: string }) => step.run?.trim().endsWith('xvfb-run -a npm run test:integration'))
   expect(sensitiveRun.env.VSIDIAN_TEST_GROUP).toBe('sensitive')
   expect(sensitiveRun.env.VSIDIAN_TEST_SHARD).toBeUndefined()
   expect(sensitiveRun.env.VSIDIAN_TEST_SHARD_STRATEGY).toBeUndefined()

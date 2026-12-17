@@ -48,12 +48,19 @@ export function createNativeDiffFallback(context: vscode.ExtensionContext): (
     }
   }
 
+  // 两侧 view.state 到达时，Tab API 可能还没发布活动标签。标签或分组
+  // 后到时也要按同一组、同一对可见面板重新匹配；reopening 保证只转交一次。
+  const tabsChanged = (): void => {
+    if (panels.size >= 2) queueMicrotask(check)
+  }
   context.subscriptions.push(
+    vscode.window.tabGroups.onDidChangeTabGroups(tabsChanged),
     vscode.window.tabGroups.onDidChangeTabs((event) => {
       for (const tab of event.closed) {
         reopening.delete(tab)
         retained.delete(tab)
       }
+      if (event.opened.length || event.changed.length) tabsChanged()
     }),
     vscode.workspace.onDidSaveTextDocument(() => {
       for (const [tab, documents] of retained) {

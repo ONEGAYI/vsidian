@@ -5,6 +5,7 @@ import { builtinEnvironments } from 'vitest/runtime'
 import * as vscode from 'vscode'
 import { createTextEditorProvider } from '../../src/host/textEditorProvider'
 import { DocumentSession } from '../../src/host/documentSession'
+import { createNativeDiffFallback } from '../../src/host/nativeDiffFallback'
 import { WikilinkBlockIdCoordinator } from '../../src/host/wikilinkBlockIdCoordinator'
 import { installHostLocale } from '../../src/shared/locales'
 import type { HostToWebview, WebviewToHost } from '../../src/shared/protocol'
@@ -309,6 +310,42 @@ afterEach(async () => {
     vi.unstubAllEnvs()
     vi.restoreAllMocks()
   }
+})
+
+it('原生 diff 退让：两侧正文先于活动标签到达时，标签就绪触发一次转交', async () => {
+  const tab = { label: '对比', isPreview: true, input: undefined } as unknown as vscode.Tab
+  const opened = gate()
+  io.execute.mockReturnValueOnce(opened.promise)
+  let publishTab!: () => void
+  vi.spyOn(vscode.window.tabGroups, 'onDidChangeTabs').mockImplementation((listen) => {
+    publishTab = () => listen({ opened: [tab], changed: [], closed: [] })
+    return { dispose() {} }
+  })
+  const track = createNativeDiffFallback({ subscriptions: [] } as unknown as vscode.ExtensionContext)
+  const group = { viewColumn: 1, activeTab: undefined as vscode.Tab | undefined, tabs: [] as vscode.Tab[] }
+  Object.assign(vscode.window.tabGroups, { all: [group] })
+  const side = (role: 'original' | 'modified') => {
+    const page = fakePanel()
+    const doc = document(role)
+    Object.assign(page.panel, { options: { customClasses: role }, viewColumn: 1 })
+    expect(track(doc, page.panel as unknown as vscode.WebviewPanel)).toBe(true)
+    page.send({ kind: 'view.state' })
+    return doc
+  }
+  const right = side('modified')
+  const left = side('original')
+  await Promise.resolve()
+  expect(io.execute).not.toHaveBeenCalled()
+  group.activeTab = tab
+  group.tabs.push(tab)
+  publishTab()
+  publishTab()
+  await Promise.resolve()
+  expect(io.execute).toHaveBeenCalledExactlyOnceWith('vscode.diff', left.uri, right.uri, tab.label,
+    { override: true, preview: true, viewColumn: 1, preserveFocus: true })
+  expect(io.closeTab).not.toHaveBeenCalled()
+  opened.resolve()
+  await vi.waitFor(() => expect(io.closeTab).toHaveBeenCalledExactlyOnceWith(tab, true))
 })
 
 describe('编辑器保活的代次边界', () => {

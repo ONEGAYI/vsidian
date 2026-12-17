@@ -8,6 +8,7 @@
 // @vscode/test-electron 中模拟，"webview -> 宿主"链路经 injectWebviewMessage
 // 注入（与真实 webview.onDidReceiveMessage 同一入口），宿主侧行为全部真实。
 import * as vscode from 'vscode'
+import { writeFileSync } from 'node:fs'
 import { retentionBudgetFromSettings, type RetentionBudgetStats } from '../../../src/host/panelRetentionBudget'
 import {
   READABLE_LINE_WIDTH_DEFAULT, READABLE_LINE_WIDTH_KEY,
@@ -68,15 +69,27 @@ async function resetRetention(hasOverride: boolean): Promise<void> {
 }
 
 export async function run(): Promise<void> {
+  // 补回启动器确认过的空值，否则宿主内所有 git 命令都会报 missing config value。
+  for (const key of (process.env.VSIDIAN_TEST_EMPTY_GIT_VALUES ?? '').split(',')) {
+    if (/^GIT_CONFIG_VALUE_\d+$/.test(key)) process.env[key] ??= ''
+  }
   const failures: string[] = []
   // #366 T17：本地 env 优先；SSH 远端会话读不到本地 env（远端 ext host
   // 不继承），经工作区标记文件兜底（见 sshMarkerCaseFilter 注释）
   const filter = process.env['VSIDIAN_TEST_CASES'] ?? sshMarkerCaseFilter()
+  // 每个 CI 批次的首个宿主独立导出应跑清单，不能从筛选/分片结果反推。
+  const planPath = process.env['VSIDIAN_TEST_CORE_PLAN']
+  if (planPath) {
+    const sensitive = new Set<string>(SENSITIVE_CASES.map(entry => entry.name))
+    const names = cases.map(([name]) => name).filter(name => !sensitive.has(name))
+    writeFileSync(planPath, JSON.stringify({ total: cases.length, names }), { flag: 'wx' })
+  }
   const { selected: sharded, group, shardLabel } = selectIntegrationCases(cases, {
     group: process.env['VSIDIAN_TEST_GROUP'],
     filter,
     shard: process.env['VSIDIAN_TEST_SHARD'],
     shardStrategy: process.env['VSIDIAN_TEST_SHARD_STRATEGY'],
+    fullPhase: process.env['VSIDIAN_TEST_FULL_PHASE'],
   })
   // _test 钩子命令随扩展 activate 注册：runner 每用例前要调 resetLastMode，
   // 须先显式激活（首个用例自身的 activate 断言在其后执行）
@@ -92,6 +105,9 @@ export async function run(): Promise<void> {
   const hooksReady = availableCommands.includes('onegayi.vsidian._test.resetLastMode')
   const hasRetentionOverride = availableCommands.includes(RETENTION_OVERRIDE)
   console.log(`[集成测试] 执行 ${sharded.length}/${cases.length} 项（分组 ${group}）${filter ? `（筛选 ${JSON.stringify(filter)}）` : ''}${shardLabel}${hooksReady ? '' : '（_test 钩子缺席——跳过测试前置重置）'}`)
+  // Linux 没有 Windows 注册表探测；测试宿主使用与预检相同的显式产品配置。
+  const pdfBrowser = process.env['VSIDIAN_TEST_PDF_BROWSER']
+  let confirmed = -1
   let done = 0
   for (const [name, fn] of sharded) {
     const diagnose = SENSITIVE_CASES.some((entry) => entry.name === name)
@@ -114,16 +130,22 @@ export async function run(): Promise<void> {
         // reading 会让依赖 live 视图的断言等不到）：读回校验后加稳定窗复查，
         // 两轮都为 live 才放行
         for (let attempt = 0; ; attempt++) {
-          await vscode.commands.executeCommand('onegayi.vsidian._test.resetLastMode')
+          const revision = await vscode.commands.executeCommand<unknown>(
+            'onegayi.vsidian._test.resetLastMode', { confirmed })
+          const unchanged = confirmed >= 0 && revision === confirmed
+          confirmed = -1
           const settled = async (): Promise<boolean> => {
             const first = (await vscode.commands.executeCommand(
               'onegayi.vsidian._test.getLastMode')) as string | undefined
             if (first !== 'live') {
               return false
             }
-            await new Promise((r) => setTimeout(r, 250))
+            // 对没有写入且跨用例仍为 live 的同一代次，前例已完成 250ms 稳定窗。
+            // 首次、旧宿主布尔回执和任何重写均不能走快捷路径。
+            if (!unchanged) await new Promise((r) => setTimeout(r, 250))
             const second = (await vscode.commands.executeCommand(
               'onegayi.vsidian._test.getLastMode')) as string | undefined
+            if (second === 'live' && typeof revision === 'number') confirmed = revision
             return second === 'live'
           }
           if (await settled() || attempt >= 10) {
@@ -170,6 +192,7 @@ export async function run(): Promise<void> {
             // Live HTML 用例多出淡显副本
             [HTML_FADED_SOURCE_KEY]: HTML_FADED_SOURCE_DEFAULT,
             ...RETENTION_DEFAULTS,
+            ...(pdfBrowser ? { 'pdfExport.browserPath': pdfBrowser } : {}),
             // #161 图片粘贴三键并入重置面：pasteLocation/pasteSubpath 残留会
             // 让后续粘贴用例落盘到错误位置（paste 总开关残留 false 则整链
             // 静默失效）
@@ -179,6 +202,7 @@ export async function run(): Promise<void> {
           })
           const readBack = (await vscode.commands.executeCommand(
             'onegayi.vsidian._test.getSettings')) as Record<string, unknown>
+          if (pdfBrowser && readBack['pdfExport.browserPath'] !== pdfBrowser) throw new Error('PDF 浏览器路径未生效')
           if ((readBack['editor.lineNumbers'] === true && readBack['general.language'] === 'auto' &&
             readBack[READABLE_LINE_WIDTH_KEY] === READABLE_LINE_WIDTH_DEFAULT &&
             readBack[READING_TABLE_LAYOUT_KEY] === READING_TABLE_LAYOUT_DEFAULT &&

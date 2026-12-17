@@ -18,6 +18,7 @@
 // - 重启/升级不覆盖首选：批次幂等（_test.addonRendererStore 的批次在
 //   重复上报后不变、首选持久保留）——真重启由单测「同 store 新实例」
 //   钉住（与 T02 停用持久化同口径的已知边界）。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 
 const VIEW_TYPE = 'onegayi.vsidian.editor'
@@ -28,20 +29,7 @@ function wsUri(name: string): vscode.Uri {
   return vscode.Uri.file(`${wsDir}/${name}`)
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000, diagnose?: () => Promise<string>): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      const detail = diagnose ? await diagnose().catch(() => '诊断失败') : ''
-      throw new Error(`等待超时：${label}${detail ? `；${detail}` : ''}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 function assert(cond: unknown, message: string): asserts cond {
   if (!cond) {

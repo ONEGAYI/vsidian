@@ -5,6 +5,7 @@
 // 2. sensitive（真实浏览器链路，沿 T01/T02 敏感组先例）：批量执行、相对
 //    结构、同名自动更名、已打开未保存内容、skip 保护已有文件、单项失败
 //    继续其余、缺资源 resume-all 与中途取消保留已完成。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 import * as assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -38,19 +39,7 @@ interface BatchModalInfo {
   } | undefined
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 async function modalState(): Promise<BatchModalInfo> {
   return vscode.commands.executeCommand('onegayi.vsidian._test.getPdfExportModalState') as Promise<BatchModalInfo>
@@ -219,7 +208,7 @@ export const pdfExportT04Cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand('workbench.action.closeAllEditors').then(() => undefined, () => undefined)
     await new Promise((r) => setTimeout(r, 200))
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T04 批量执行链路本环境未验证（#624）')
       return
@@ -295,7 +284,7 @@ export const pdfExportT04Cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand('workbench.action.closeAllEditors').then(() => undefined, () => undefined)
     await new Promise((r) => setTimeout(r, 200))
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T04 skip/失败链路本环境未验证（#624）')
       return
@@ -392,7 +381,7 @@ export const pdfExportT04Cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand('workbench.action.closeAllEditors').then(() => undefined, () => undefined)
     await new Promise((r) => setTimeout(r, 200))
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T04 缺资源/取消链路本环境未验证（#624）')
       return
@@ -431,7 +420,9 @@ export const pdfExportT04Cases: Array<[string, () => Promise<void>]> = [
     await poll('绘制层探针上报缺资源面', async () => {
       const info = await modalState()
       const paint = paintOf(info)
-      return paint['batchResumeAllButton'] !== undefined ? paint : undefined
+      // 上一帧也有该字段，未绘制时值为 null；宿主阶段变更先于绘制回报。
+      return info.batch?.phase === 'awaiting-resources' && paint['batchResumeAllButton'] != null
+        ? paint : undefined
     }).then((paint) => {
       assert.ok(visible(paint['batchResumeAllButton']), '「继续导出全部」按钮应可见')
     })

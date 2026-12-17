@@ -5,6 +5,7 @@
 //    浏览器环境如实 SKIP 留痕，不冒充通过）。
 // PDF 文本断言经 pdfjs-dist legacy（node 侧 getTextContent，无 canvas 面）；
 // 中文匹配先做 NFKC 归一（V01 §7：Chromium ToUnicode 的部首兼容码位坑）。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 import * as assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -46,19 +47,7 @@ interface PaintReport {
   status: { visible: boolean; display: string; color: string } | null
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 20000): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(20000)
 
 async function modalState(): Promise<ModalInfo> {
   return vscode.commands.executeCommand('onegayi.vsidian._test.getPdfExportModalState') as Promise<ModalInfo>
@@ -139,7 +128,7 @@ export const pdfExportT01Cases: Array<[string, () => Promise<void>]> = [
     // 前置：本机可用浏览器（V01 三通道发现）；无浏览器时如实 SKIP——
     // 该环境此链路未验证，不以 SKIP 冒充通过（CI windows runner 预装 Edge）
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，PDF 真实生成链路本环境未验证（#621 T01）')
       return

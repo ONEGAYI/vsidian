@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFile } from 'node:fs/promises'
-import { build, artifactPath, chromium } from './runtime.mjs'
+import { build, artifactPath, chromium, loadFixtureScript } from './runtime.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const bundle = artifactPath(root, 'multicursor/multicursor.js')
@@ -56,7 +56,7 @@ async function scenario(name, { doc, cursor }, run) {
   try {
     await page.setContent('<div id="app"></div>')
     await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-    await page.addScriptTag({ path: bundle })
+    await loadFixtureScript(page, bundle)
     await page.evaluate((text) => window.initDoc(text), doc)
     // 先点击聚焦（光标落到点击处），再经生产 view.locate 链路精确定位
     await page.click('.cm-content')

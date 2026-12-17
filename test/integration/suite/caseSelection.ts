@@ -142,6 +142,7 @@ export interface CaseSelectionOptions {
   filter?: string
   shard?: string
   shardStrategy?: string
+  fullPhase?: string
 }
 
 /** #366 T17：SSH 远端会话的用例筛选兜底通道。远端 ext host 不继承本地
@@ -208,6 +209,22 @@ export function selectIntegrationCases<T>(cases: Array<[string, T]>, options: Ca
       indexed = indexed.filter(({ index }) => index % shard.total === shard.index - 1)
     }
     shardLabel = `（分片 ${shard.index}/${shard.total}${strategy === 'duration' ? '，按耗时' : ''}，本片 ${indexed.length} 项）`
+  }
+  // 仅本地全量入口分两阶段；先排片再分流，保留其余用例的宿主与登记序。
+  if (options.fullPhase) {
+    const phase = options.fullPhase
+    if (group !== 'all' || filter || (phase !== 'isolated' && phase !== 'parallel')) {
+      throw new Error('VSIDIAN_TEST_FULL_PHASE 只支持无筛选 all 的 isolated/parallel')
+    }
+    const isolated = new Set([
+      '滚动回收与输入路径：往返滚动 10 次后 DOM 回到基线附近，键入重扫与体量无关（#5）',
+      'jieba 端到端：globalStorage 资源经 webview 资源服务装载生效（#239）',
+    ])
+    for (const name of isolated) {
+      if (cases.filter(([n]) => n === name).length !== 1) throw new Error('独占用例须存在且唯一：' + name)
+    }
+    indexed = indexed.filter(({ entry: [name] }) => isolated.has(name) === (phase === 'isolated'))
+    shardLabel += `（全量阶段 ${phase}，实际 ${indexed.length} 项）`
   }
   const selected = indexed.map(({ entry }) => entry)
   return { selected, group, shardLabel }

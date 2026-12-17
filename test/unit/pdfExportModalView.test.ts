@@ -80,6 +80,7 @@ import { zhCn } from '../../src/shared/locales/zh-cn'
 import { PDF_EXPORT_OPTIONS_DEFAULTS } from '../../src/shared/pdfExportOptions'
 import { pdfPreviewFingerprint } from '../../src/shared/pdfExportPreview'
 import { PdfExportModalView } from '../../src/webview/pdfExportModalView'
+import { documentOptionsPaint } from '../integration/suite/pdfExportEvidence'
 
 const STATE = {
   kind: 'pdfExportModal.state' as const,
@@ -117,6 +118,21 @@ afterEach(() => {
   delete (globalThis as { __vsidianTestHooks?: boolean }).__vsidianTestHooks
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+})
+
+it('#625 模态首帧自带 A4，预选采样要等当前文档到达，不能按预期纸张过滤', () => {
+  vi.stubGlobal('__vsidianTestHooks', true)
+  const { view, posted } = mount()
+  const paint = () => (posted.at(-1) as { paint: { docNameText: string; paperValue: string; runButtonDisabled: boolean } }).paint
+  expect(paint().paperValue).toBe('a4')
+  expect(documentOptionsPaint(paint(), STATE.docName)).toBeUndefined()
+  view.applyState({ ...STATE, docName: '', capturedVersion: 0 })
+  expect(documentOptionsPaint(paint(), STATE.docName)).toBeUndefined()
+  view.applyState(STATE)
+  expect(documentOptionsPaint(paint(), 'other.md')).toBeUndefined()
+  expect(documentOptionsPaint(paint(), STATE.docName)?.paperValue).toBe('a4')
+  view.applyState({ ...STATE, defaults: { ...STATE.defaults, paper: 'custom' } })
+  expect(documentOptionsPaint(paint(), STATE.docName)?.paperValue).toBe('custom')
 })
 
 describe('PDF 导出模态视图：预览宽度与缩放条', () => {

@@ -4,14 +4,125 @@ import { createRequire } from 'node:module'
 import { Readable } from 'node:stream'
 import { gzipSync } from 'node:zlib'
 import { SilentReporter } from '@vscode/test-electron'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { buildTestHostArgs, cleanupTestDirs, createPortableShardHost, downloadAndUnzipVSCode, evaluateHostReport, resolveTestHostMode, runTestHost, writeTestWorkspaceFile } from './testHost.mjs'
+import { verifyHostShard, buildTestHostArgs, cleanupTestDirs, createPortableShardHost, downloadAndUnzipVSCode, evaluateHostReport, resolveTestHostMode, runTestHost, writeTestWorkspaceFile } from './testHost.mjs'
+
+test('矩阵内复用构建，12 个分片不重不漏，双宿主独立 X 显示并保留启动参数', async () => {
+  const { planIntegrationHost } = await import('./testHost.mjs')
+  const args = ['--disable-gpu', '/fixture with spaces']
+  const plan = (slot, batch, os = 'linux') => planIntegrationHost('/bin/code', args, slot, 2, batch, os)
+  const shards = []
+  for (let job = 1; job <= 6; job++) {
+    const hosts = [1, 2].map(slot => plan(slot, job + '/6'))
+    assert.notEqual(hosts[0].args[2], hosts[1].args[2])
+    for (const host of hosts) {
+      assert.equal(host.executable, 'xvfb-run')
+      assert.deepEqual(host.args.slice(0, 2), ['-a', '-n'])
+      assert.match(host.args[2], /^\d+$/)
+      assert.deepEqual(host.args.slice(3), ['--', '/bin/code', ...args])
+      shards.push(host.shard)
+    }
+  }
+  assert.deepEqual(shards, Array.from({ length: 12 }, (_, i) => (i + 1) + '/12'))
+  assert.throws(() => plan(1, '0/6'), /越界/)
+  assert.throws(() => plan(2, '1/6', 'win32'), /Linux/)
+  assert.deepEqual(plan(2, undefined, 'win32'), { executable: '/bin/code', args, shard: '2/2' })
+  assert.deepEqual(planIntegrationHost('code', args, 1, 1), { executable: 'code', args })
+})
+
+test('CI 批次隔离两次宿主运行，前片异常仍跑后片；本地显式分片继续并行', async () => {
+  const { settleIntegrationHosts } = await import('./testHost.mjs')
+  const error = new Error('first host')
+  const run = async (batch) => {
+    const order = []
+    const results = await settleIntegrationHosts(batch, [
+      async () => {
+        order.push('first')
+        await Promise.resolve()
+        order.push('first failed')
+        throw error
+      },
+      async () => { order.push('second'); return 0 },
+    ])
+    assert.deepEqual(results, [{ status: 'rejected', reason: error }, { status: 'fulfilled', value: 0 }])
+    return order
+  }
+  assert.deepEqual(await run('2/6'), ['first', 'first failed', 'second'])
+  assert.deepEqual(await run(undefined), ['first', 'second', 'first failed'])
+  for (const code of [130, 143]) {
+    let launched = false
+    await assert.rejects(settleIntegrationHosts('2/6', [
+      async () => code,
+      async () => { launched = true; return 0 },
+    ]), /中断/)
+    assert.equal(launched, false)
+  }
+})
+
+test('批次宿主核对分片编号及完整终态，零退出码也不接受漏项、错片或重复', async () => {
+  const summary = '[集成测试] 执行 1/530 项（分组 core）（分片 1/12，按耗时，本片 1 项）'
+  const records = ['[START] 甲', '[PASS] 甲', '[TIME] 10ms 甲'].map(s => '[集成测试]' + s).join('\n')
+  const check = (head, text) => verifyHostShard(head + '\n' + text, 'core', '1/12')
+  assert.deepEqual(check(summary, records).names, ['甲'])
+  for (const marker of ['SKIP', 'FAIL']) {
+    assert.throws(() => check(summary, '[集成测试][' + marker + '] 甲\n' + records), /终态/)
+  }
+  assert.throws(() => check(summary.replace('1/12', '11/12'), records), /计划/)
+  assert.throws(() => check(summary, records.replace('[PASS]', '[FAIL]')), /终态/)
+  assert.throws(() => check(summary.replace('1/530', '2/530'), records + '\n' + records), /重复/)
+})
 
 const here = path.dirname(fileURLToPath(import.meta.url))
+
+test('必需集成检查按独立清单核对十二片，部分重跑只采用各批次最新报告', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'vsidian-core-reports-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const names = Array.from({ length: 12 }, (_, i) => '用例' + (i + 1))
+  const report = (shard, name) => [
+    `[集成测试] 执行 1/13 项（分组 core）（分片 ${shard}/12，按耗时，本片 1 项）`,
+    `[集成测试][START] ${name}`, `[集成测试][PASS] ${name}`, `[集成测试][TIME] 10ms ${name}`,
+  ].join('\n')
+  const batch = (index, attempt, plan = names) => {
+    const dir = path.join(root, `integration-core-s${index}-a${attempt}`)
+    mkdirSync(dir)
+    writeFileSync(path.join(dir, 'integration-core-plan.json'), JSON.stringify({ total: 13, names: plan }))
+    for (const slot of [1, 2]) {
+      const shard = (index - 1) * 2 + slot
+      writeFileSync(path.join(dir, `integration-dev-s${slot}.log`), report(shard, names[shard - 1]))
+    }
+    return path.join(dir, 'integration-dev-s2.log')
+  }
+  const check = () => childProcess.spawnSync(process.execPath, [path.join(here, 'verifyCoreReports.mjs'), root], { encoding: 'utf8' })
+  const fails = pattern => {
+    const result = check()
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, pattern)
+  }
+  for (let index = 1; index <= 5; index++) batch(index, 1)
+  fails(/缺少批次 6/)
+  const last = batch(6, 1)
+  const duplicate = report(12, '用例11')
+  // R1：编号正确、片内终态齐全，只有跨片核对才能发现重复和遗漏。
+  assert.deepEqual(verifyHostShard(duplicate, 'core', '12/12').names, ['用例11'])
+  writeFileSync(last, duplicate)
+  fails(/重复.*用例11/)
+  writeFileSync(last, report(12, '清单外'))
+  fails(/缺少.*用例12.*清单外/)
+  writeFileSync(last, report(11, '用例12'))
+  fails(/编号不符/)
+  const latest = batch(6, 10)
+  const passed = check()
+  assert.equal(passed.status, 0, passed.stderr)
+  assert.match(passed.stdout, /12 片.*12 条/)
+  rmSync(latest)
+  fails(/integration-dev-s2.log/)
+  batch(6, 11, [...names.slice(0, -1), '清单外'])
+  fails(/清单不一致/)
+})
 
 // 用户显式选择前台模式（如 SSH / 服务会话等无交互桌面的 Windows 环境，
 // CreateDesktop 无法工作）时跳过独立桌面专项——与集成启动器的模式开关
@@ -82,6 +193,20 @@ test('开发态和安装态都用相同参数集并隔离 profile', () => {
   assert.ok(dev.includes('--user-data-dir=D:\\cache\\user-data'))
   assert.equal(dev.at(-1), 'D:\\fixture')
   assert.ok(buildTestHostArgs({ ...base, extensionPath: 'D:\\repo', disableExtensions: true }).includes('--disable-extensions'))
+})
+
+test('外置宿主首次使用空工作树也会创建便携根，空 Git 配置只传递键名', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-external-host-'))
+  try {
+    const inherited = { GIT_CONFIG_VALUE_0: '', GIT_CONFIG_VALUE_1: 'non-empty', OTHER: '' }
+    const shard = createPortableShardHost(path.join(dir, '.vscode-test'), 1, inherited)
+    assert.ok(existsSync(shard.portableDir))
+    assert.equal(shard.env.VSIDIAN_TEST_EMPTY_GIT_VALUES, 'GIT_CONFIG_VALUE_0')
+    assert.equal(shard.env.GIT_CONFIG_VALUE_1, 'non-empty')
+    assert.equal(inherited.VSIDIAN_TEST_EMPTY_GIT_VALUES, undefined)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('并行宿主共用程序但使用各自的便携数据目录与环境变量', () => {
@@ -534,14 +659,34 @@ if ($env:VSIDIAN_CLIPBOARD_PROBE_PARENT_STATION -and $station -ne $env:VSIDIAN_C
   })
 })
 
-test('Windows 独立桌面超时后结束本次宿主及其子进程', { skip: skipDesktop }, async () => {
+// 真实预算从启动 PowerShell 起算。即使窗口站/编译还没有就绪也必须准时停止。
+test('Windows 独立桌面真实 1200ms 预算包含包装层启动', { skip: skipDesktop, timeout: 5000 }, async () => {
+  let diagnostics = ''
+  const started = Date.now()
+  const code = await runTestHost({
+    executable: process.execPath,
+    args: ['-e', 'setTimeout(() => process.exit(0), 4500)'],
+    env: process.env, mode: 'desktop', timeoutMs: 1200,
+    stdout: { write: () => {} },
+    stderr: { write: chunk => { diagnostics += chunk.toString() } },
+  })
+  assert.equal(code, 124)
+  assert.match(diagnostics, /超过 1200 ms/)
+  assert.ok(Date.now() - started < 3000, '超时应尽快结束')
+})
+
+// 与 snapshotAfterOutput 同法控制停止点。先证两个真实 PID 都存活，避免
+// 包装层尚在启动就被定时器杀掉，根本没有进程树可供验证。
+test('Windows 独立桌面超时后结束本次宿主及其子进程', { skip: skipDesktop, timeout: 5000 }, async t => {
+  const schedule = setTimeout
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-host-timeout-'))
   const markers = [path.join(dir, 'host.pid'), path.join(dir, 'child.pid')]
   const unrelated = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 4500)'], { stdio: 'ignore' })
   try {
     let diagnostics = ''
     const started = Date.now()
-    const code = await runTestHost({
+    const finished = runTestHost({
       executable: process.execPath,
       args: ['-e', probeScript, ...markers],
       env: process.env,
@@ -550,6 +695,22 @@ test('Windows 独立桌面超时后结束本次宿主及其子进程', { skip: s
       stdout: { write: () => {} },
       stderr: { write: (chunk) => { diagnostics += chunk.toString() } },
     })
+    let code
+    try {
+      await waitUntil(() => markers.every(existsSync), 3000, schedule)
+      t.mock.timers.tick(1199)
+      assert.doesNotMatch(diagnostics, /超过 1200 ms/)
+      for (const marker of markers) assert.equal(running(Number(readFileSync(marker, 'utf8'))), true)
+      t.mock.timers.tick(1)
+      assert.match(diagnostics, /超过 1200 ms/)
+      code = await finished
+    } finally {
+      if (code === undefined) {
+        t.mock.timers.tick(1200)
+        await finished
+      }
+      t.mock.timers.reset()
+    }
     assert.equal(code, 124)
     assert.match(diagnostics, /超过 1200 ms/)
     assert.ok(Date.now() - started < 3000, '超时应尽快结束')

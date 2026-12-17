@@ -3,8 +3,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { buildUndecidedTree } from '../addon-api/candidateFixture.mjs'
 import {
@@ -121,8 +122,12 @@ function makeEntries() {
   ]
 }
 
+// 仅本次 node --test 进程、同一工作树下的发布夹具共享不可变 Git 原文。
+const historyDir = mkdtempSync(path.join(tmpdir(), 'vsidian-release-history-'))
+test.after(() => rmSync(historyDir, { recursive: true, force: true }))
+
 // 通过真实 CLI 测试退出码与调用顺序。子进程只允许只读 Git 访问；打包、解压和上传均由预加载夹具拦截。
-function releaseFixture(t) {
+function releaseFixture(t, historyFile = path.join(historyDir, 'repo.jsonl')) {
   const root = buildUndecidedTree({
     parent: fileURLToPath(new URL('../../out/test/', import.meta.url)),
     extra: [
@@ -141,6 +146,24 @@ function releaseFixture(t) {
   writeFileSync(file('isolate.cjs'), `
     const fs = require('node:fs')
     const pkg = require('./package.json')
+    // 父进程串行 spawnSync。按行追加原文，不缓存失败、可变引用或门禁结果。
+    const historyFile = ${JSON.stringify(historyFile)}
+    const history = new Map(fs.existsSync(historyFile)
+      ? fs.readFileSync(historyFile, 'utf8').trimEnd().split('\\n').map(line => JSON.parse(line)) : [])
+    const processApi = require('node:child_process')
+    const execute = processApi.execFileSync
+    processApi.execFileSync = (cmd, args, options) => {
+      if (cmd !== 'git' || args?.length !== 2 || args[0] !== 'show' || !/^[a-f0-9]{40}:/.test(args[1]) ||
+          options?.cwd !== __dirname || options.encoding !== 'utf8') return execute(cmd, args, options)
+      const key = args[1]
+      if (history.has(key)) return history.get(key)
+      const text = execute(cmd, args, options)
+      if (typeof text === 'string') {
+        history.set(key, text)
+        fs.appendFileSync(historyFile, JSON.stringify([key, text]) + '\\n')
+      }
+      return text
+    }
     global.Date = class extends Date {
       constructor(...args) { super(...(args.length ? args : [process.env.FIXED_UTC + 'T00:00:00Z'])) }
     }
@@ -175,6 +198,33 @@ function releaseFixture(t) {
   }
   return { invoke, file }
 }
+
+test('隔离 CLI 仅跨进程复用同仓同完整提交的成功文本，不能缓存失败、标签与候选', t => {
+  const { file } = releaseFixture(t, path.join(historyDir, 'fake.jsonl'))
+  writeFileSync(file('observe.cjs'), `
+    const fs = require('node:fs')
+    require('node:child_process').execFileSync = (_cmd, args) => {
+      if (args[1].endsWith(':fail') && process.env.ROUND === 'first') throw Error('missing')
+      return process.env.ROUND
+    }
+  `)
+  const run = round => {
+    const result = spawnSync(process.execPath, [
+      '--require', file('observe.cjs'), '--require', file('isolate.cjs'), '-e', `
+      const read = (ref, cwd = process.cwd()) =>
+        require('node:child_process').execFileSync('git', ['show', ref], { cwd, encoding: 'utf8' })
+      const sha = 'a'.repeat(40)
+      let missing
+      try { missing = read(sha + ':fail') } catch { missing = null }
+      console.log(JSON.stringify([read(sha + ':file'), missing, read('HEAD:file'),
+        read('refs/tags/v1:file'), read(sha + ':file', '..'), read(sha + ':' + process.env.ROUND)]))
+    `], { cwd: file('.'), encoding: 'utf8', env: { ...process.env, ROUND: round } })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  assert.deepEqual(run('first'), ['first', null, 'first', 'first', 'first', 'first'])
+  assert.deepEqual(run('second'), ['first', 'second', 'second', 'second', 'second', 'second'])
+})
 
 test('发布门禁：查询、预检和标签上传同日同判定，--allow-dirty 与日志日期不能绕过', (t) => {
   const { invoke } = releaseFixture(t)
