@@ -119,6 +119,13 @@ export interface VaultRootRef {
   uri: string
 }
 
+type WatchKind = 'create' | 'change' | 'delete'
+
+/** 去抖和扫描窗口重放共用：change 不覆盖创建，删除终止本轮创建。 */
+function mergeWatchKind(prev?: WatchKind, next?: WatchKind): WatchKind | undefined {
+  return prev === 'create' && next !== 'delete' ? prev : next ?? prev
+}
+
 /** 扫描端口（vscode 层壳实现；排除过滤在服务侧统一执行——语义单一事实源
  *  在 shared/vaultIndexExclude，端口只负责列举/读取/探测） */
 export interface VaultIndexScanPort {
@@ -129,7 +136,7 @@ export interface VaultIndexScanPort {
    *  为读取失败的目录（不可访问——不冒充其下文件删除）。 */
   listAllFiles(
     rootFsPath: string,
-    opts?: { skipDir?: (fsPath: string) => boolean },
+    opts?: { skipDir?: (fsPath: string) => boolean; checkRootSymlink?: boolean },
   ): Promise<{ files: string[]; failedDirs: string[] }>
   /** 读文件 utf-8 文本；失败/不存在 null（原样返回，CRLF 由服务归一） */
   readFileText(fsPath: string): Promise<string | null>
@@ -147,8 +154,8 @@ export interface VaultIndexScanPort {
    *  权限错误）——后者不得等同删除。 */
   accessOf(fsPath: string): Promise<'ok' | 'missing' | 'inaccessible'>
   /** 递归监听根内文件变更（#377 T02 起全文件域 watcher：md 走既有增量
-   *  重扫管道，非 md 只维护全文件清单；保存/删除/外部修改触发回调） */
-  watchRoot(rootFsPath: string, onEvent: (fsPath: string | null) => void): () => void
+   *  重扫管道，非 md 维护全文件清单，新目录补扫可能漏报的后代） */
+  watchRoot(rootFsPath: string, onEvent: (fsPath: string | null, kind?: WatchKind) => void): () => void
   /** 让出事件循环（扫描分批与快照片间；vscode 层传 setImmediate） */
   yieldToEventLoop(): Promise<void>
 }
@@ -273,8 +280,6 @@ interface RootIndexState {
   pumping: boolean
   /** 泵的当前轮 Promise（documentSaved 等待排空用） */
   pumpRun: Promise<void> | undefined
-  /** 扫描/核验期间到达的队列任务（完成后接力泵） */
-  pumpPending: boolean
   /** 清单核验进行中 */
   verifying: boolean
   /** 泵忙碌时错过的核验请求（溢出降级触发；泵完成后补跑） */
@@ -294,9 +299,9 @@ interface RootIndexState {
   /** 清单增量提交去抖定时器（事件/核验触发的合并写盘） */
   catalogCommitTimer: ReturnType<typeof setTimeout> | undefined
   /** 非 md 文件事件去抖（md 事件走既有 rescanTimers 增量管道） */
-  catalogTimers: Map<string, ReturnType<typeof setTimeout>>
+  catalogTimers: Map<string, { timer: ReturnType<typeof setTimeout>; kind?: WatchKind }>
   /** 清单扫描期间到达的文件事件（发布后重放——闭掉「扫描窗口漏事件」） */
-  catalogPendingEvents: Set<string>
+  catalogPendingEvents: Map<string, WatchKind | undefined>
   // ---- #556 T2 短名补查与文件集合重判 ----
   /** basename（fold 后、含扩展名）→ 引用了该 basename 纯文件名目标的来源
    *  rel 集合（派生数据不持久化，与 backlinks 同点位重建）——文件集合变化
@@ -458,7 +463,7 @@ export class VaultIndexService {
       if (this.disposed) {
         return
       }
-      state.unwatch = this.scan.watchRoot(state.fsPath, (fsPath) => this.onWatchEvent(state, fsPath))
+      state.unwatch = this.scan.watchRoot(state.fsPath, (fsPath, kind) => this.onWatchEvent(state, fsPath, kind))
       await this.recoverOrScan(state)
     }
     // 活跃期周期核验（约 10 分钟；低优先级——非活跃期挂起、busy 跳过）
@@ -504,7 +509,7 @@ export class VaultIndexService {
       this.roots.set(key, this.freshState(root))
       this.rootOrder = [...this.roots.keys()].sort((a, b) => b.length - a.length)
       const state = this.roots.get(key)!
-      state.unwatch = this.scan.watchRoot(state.fsPath, (fsPath) => this.onWatchEvent(state, fsPath))
+      state.unwatch = this.scan.watchRoot(state.fsPath, (fsPath, kind) => this.onWatchEvent(state, fsPath, kind))
       await this.recoverOrScan(state)
       changed = true
     }
@@ -779,7 +784,6 @@ export class VaultIndexService {
       rescanQueue: new BoundedKeyQueue(this.rescanQueueCapacity),
       pumping: false,
       pumpRun: undefined,
-      pumpPending: false,
       verifying: false,
       verifyPending: false,
       catalog: null,
@@ -789,7 +793,7 @@ export class VaultIndexService {
       catalogGen: 0,
       catalogCommitTimer: undefined,
       catalogTimers: new Map(),
-      catalogPendingEvents: new Set(),
+      catalogPendingEvents: new Map(),
       shortnameDeps: new Map(),
       catalogNameIndex: null,
       pendingShortnameRejudge: null,
@@ -813,7 +817,7 @@ export class VaultIndexService {
     for (const timer of state.unsavedTimers.values()) {
       clearTimeout(timer)
     }
-    for (const timer of state.catalogTimers.values()) {
+    for (const { timer } of state.catalogTimers.values()) {
       clearTimeout(timer)
     }
     state.rescanTimers.clear()
@@ -1056,6 +1060,17 @@ export class VaultIndexService {
       }
 
       // 第二遍：重抽存在断链边的文件（asset 集合就绪后可能命中；逐文件幂等替换）
+      // 首扫时清单并行建立。只记第二遍仍先于清单的短名，不在清单先到时重抽全库。
+      const earlyLookups = new Set<string>()
+      const retryOptions: VaultEdgeExtractOptions = {
+        ...extractOptions,
+        lookupShortname: (basename) => {
+          if (!state.catalog) {
+            earlyLookups.add(basename)
+          }
+          return lookupShortname(basename)
+        },
+      }
       let reprocessed = 0
       for (const rel of pendingSources) {
         if (cancelled()) {
@@ -1068,7 +1083,7 @@ export class VaultIndexService {
         const raw = await this.scan.readFileText(abs)
         if (raw !== null) {
           const text = normalizeLf(raw)
-          const next = extractVaultEdges(rel, text, ctxOf(abs), resolveWith, extractOptions)
+          const next = extractVaultEdges(rel, text, ctxOf(abs), resolveWith, retryOptions)
           // 维持原替换后移到尾部的来源顺序，不改变同来源内的源文顺序。
           edgesBySource.delete(rel)
           edgesBySource.set(rel, next)
@@ -1126,6 +1141,10 @@ export class VaultIndexService {
       state.foldedAbsKeys = null // 模型整体替换：绝对键缓存随之作废（#562）
       this.refreshDerived(state)
       state.hasData = true
+      // 清单在第二遍中途发布时还没有可重判的模型；现在由扫描收尾接力。
+      if (state.catalog && earlyLookups.size > 0) {
+        void this.runShortnameRejudge(state, earlyLookups)
+      }
       this.notify()
       await this.commitSnapshot(state)
     } finally {
@@ -1140,8 +1159,11 @@ export class VaultIndexService {
 
   /** 扫描/核验完成后接力：挂起的增量泵与溢出降级核验 */
   private resumeAfterBusy(state: RootIndexState): void {
-    if (state.pumpPending && !state.pumping && !state.scanning && !state.verifying) {
-      state.pumpPending = false
+    // 旧泵和新一轮全扫可能同时在途；最后退出者按真实积压接力。
+    if (this.disposed) {
+      return
+    }
+    if (state.rescanQueue.size > 0 && !state.pumping && !state.scanning && !state.verifying) {
       void this.pumpRescans(state)
     }
     if (state.verifyPending && !state.pumping && !state.scanning && !state.verifying) {
@@ -1831,7 +1853,7 @@ export class VaultIndexService {
     state.overlay.clear(rel)
   }
 
-  private onWatchEvent(state: RootIndexState, fsPath: string | null): void {
+  private onWatchEvent(state: RootIndexState, fsPath: string | null, kind?: WatchKind): void {
     if (!fsPath) {
       return
     }
@@ -1857,12 +1879,14 @@ export class VaultIndexService {
     // 与 md 增量管道分立互不干扰
     const prev = state.catalogTimers.get(key)
     if (prev !== undefined) {
-      clearTimeout(prev)
+      clearTimeout(prev.timer)
     }
-    state.catalogTimers.set(key, setTimeout(() => {
+    const merged = mergeWatchKind(prev?.kind, kind)
+    const timer = setTimeout(() => {
       state.catalogTimers.delete(key)
-      void this.catalogFileEvent(state, fsPath)
-    }, this.rescanDebounce))
+      void this.catalogFileEvent(state, fsPath, merged)
+    }, this.rescanDebounce)
+    state.catalogTimers.set(key, { timer, kind: merged })
   }
 
   /** 入增量队列并启动泵（容量溢出降级为一次清单核验）；返回可等待的
@@ -1884,20 +1908,10 @@ export class VaultIndexService {
       return Promise.resolve()
     }
     if (state.pumping) {
-      const run = state.pumpRun
-      if (run) {
-        return run.then(() => {
-          // 泵可能在本次入队前的最后一次排空后退出：接力再泵一轮
-          if (!state.pumping && state.rescanQueue.size > 0 && !state.scanning && !state.verifying) {
-            return this.pumpRescans(state)
-          }
-          return undefined
-        })
-      }
-      return Promise.resolve()
+      // 退出时由 resumeAfterBusy 统一接力；大目录不为每个键挂一个 then。
+      return state.pumpRun ?? Promise.resolve()
     }
     if (state.scanning || state.verifying) {
-      state.pumpPending = true
       return Promise.resolve()
     }
     return this.pumpRescans(state)
@@ -2112,7 +2126,8 @@ export class VaultIndexService {
    * 下轮移除 diff）。发布后重放扫描窗口内到达的文件事件。
    */
   private async scanCatalog(state: RootIndexState, epoch = this.maintenanceEpoch): Promise<void> {
-    if (this.disposed) {
+    // 旧 fullScan 被取消后仍可能返回，不能夺走新一轮枚举的所有权。
+    if (this.disposed || epoch !== this.maintenanceEpoch) {
       return
     }
     const owner = Symbol()
@@ -2163,25 +2178,28 @@ export class VaultIndexService {
       state.catalog = entries
       state.catalogComplete = listed.failedDirs.length === 0
       state.catalogGen++
-      // 扫描窗口内到达的事件重放（fromReplay 绕过 pending 登记；残留由
-      // 周期核验兜底）。发布时复位 catalogScanning：整体覆盖已发生
+      // 发布时复位 catalogScanning：整体覆盖已发生
       // （entries 已发布为权威清单），重放的三态登记必须走直写——否则
       // applyCatalogUpsert 的 F15 拦截会把同一事件回填 pending，重放循环
       // 永不收敛。发布与复位之间不等落盘，避免旧轮写盘阻塞新轮交接。
       state.catalogScanning = false
       this.notify()
-      for (
-        let pending = [...state.catalogPendingEvents];
-        pending.length > 0 && !cancelled();
-        pending = [...state.catalogPendingEvents]
-      ) {
-        state.catalogPendingEvents.clear()
-        for (const fsPath of pending) {
-          if (cancelled()) {
-            return
+      // 根重划时，fullScan 与清单列举之间新增的 Markdown 可能仅在新清单中。
+      // 目录重放会跳过已登记项，因此在这里补交正文任务，存量文件不重读。
+      if (prevCatalog && state.model) {
+        for (const [rel, entry] of entries) {
+          if (entry.category === 'markdown' && !prevCatalog.has(rel) && !state.model.files.has(rel)) {
+            void this.enqueueRescan(state, this.normKey(this.absOf(state, rel)))
           }
-          await this.catalogFileEvent(state, fsPath, true)
         }
+      }
+      // 逐项取走：重放途中被新扫描接管时，未处理的事件仍归新一轮。
+      for (const [fsPath, kind] of state.catalogPendingEvents) {
+        if (cancelled()) {
+          return
+        }
+        state.catalogPendingEvents.delete(fsPath)
+        await this.catalogFileEvent(state, fsPath, kind)
       }
       // #556 T2 短名重判（扫描完成触发）：其一，清单转完整（false→true）
       // ——pending 语义的短名边（唯一候选但不完整）恢复判定，全域重判；
@@ -2253,6 +2271,68 @@ export class VaultIndexService {
     }
   }
 
+  /** 递归 watcher 建立子目录监听前可能只收到目录事件。仅补缺，不做删除推断。 */
+  private async scanWatchDirectory(state: RootIndexState, fsPath: string, rel: string, kind?: WatchKind): Promise<void> {
+    if (kind === 'delete' || !state.catalog || this.excludeMatcher.test(rel) || this.isExcludedDirDeep(fsPath)) {
+      return
+    }
+    if (state.catalogScanning) {
+      this.deferCatalogEvent(state, fsPath, kind)
+      return
+    }
+    const prefix = this.foldKey(rel + '/')
+    if (kind !== 'create') {
+      // 兼容无事件类型的端口，但不因存量目录频繁 change 反复遍历磁盘。
+      for (const key of state.catalog.keys()) {
+        if (this.foldKey(key).startsWith(prefix)) {
+          return
+        }
+      }
+    }
+    const epoch = this.maintenanceEpoch
+    const { files } = await this.scan.listAllFiles(fsPath, {
+      skipDir: (dir) => this.isExcludedDirDeep(dir),
+      checkRootSymlink: true,
+    })
+    let changed = false
+    for (const abs of files) {
+      if (this.disposed || epoch !== this.maintenanceEpoch) {
+        return
+      }
+      const child = this.relOf(state, abs)
+      if (!child || !this.foldKey(child).startsWith(prefix) || this.rootOf(abs) !== state ||
+        this.excludeMatcher.test(child) || state.catalog.has(child)) {
+        continue
+      }
+      if (/\.md$/i.test(child)) {
+        if (!state.model?.files.has(child)) {
+          void this.enqueueRescan(state, this.normKey(abs))
+        }
+        continue
+      }
+      const stat = await this.scan.statFile(abs)
+      if (this.disposed || epoch !== this.maintenanceEpoch) {
+        return
+      }
+      if (!stat || stat.type === 'dir' || this.rootOf(abs) !== state || state.catalog.has(child)) {
+        continue
+      }
+      const category = classifyVaultFileCategory(child)
+      const common = isCommonVaultFileCategory(category)
+      if (this.applyCatalogUpsert(state, child, category, common ? stat.mtimeMs : 0, common ? stat.size : 0)) {
+        changed = true
+      }
+    }
+    if (changed) {
+      this.notify()
+    }
+  }
+
+  private deferCatalogEvent(state: RootIndexState, fsPath: string, kind?: WatchKind): void {
+    const key = this.normKey(fsPath)
+    state.catalogPendingEvents.set(key, mergeWatchKind(state.catalogPendingEvents.get(key), kind))
+  }
+
   /**
    * 非 md 文件事件维护（watcher 去抖后）：三态判定——missing 正证据移除
    * （发布 deleted 代次）；inaccessible 保留条目（不冒充删除，曾有已知
@@ -2262,13 +2342,13 @@ export class VaultIndexService {
   private async catalogFileEvent(
     state: RootIndexState,
     fsPath: string,
-    fromReplay = false,
+    kind?: WatchKind,
   ): Promise<void> {
     if (this.disposed) {
       return
     }
-    if (state.catalogScanning && !fromReplay) {
-      state.catalogPendingEvents.add(this.normKey(fsPath))
+    if (state.catalogScanning) {
+      this.deferCatalogEvent(state, fsPath, kind)
       return
     }
     if (!state.catalog) {
@@ -2306,6 +2386,9 @@ export class VaultIndexService {
       return
     }
     const stat = await this.scan.statFile(fsPath)
+    if (this.disposed || this.rootOf(fsPath) !== state) {
+      return
+    }
     if (stat === null) {
       // 可访问但 stat 失败：保守按 stale（与 rescanFile 同口径）
       const prev = state.catalog.get(rel)
@@ -2315,7 +2398,8 @@ export class VaultIndexService {
       return
     }
     if (stat.type === 'dir') {
-      return // 目录身份不入清单（全文件清单只登记普通文件）
+      await this.scanWatchDirectory(state, fsPath, rel, kind)
+      return // 目录自身不入清单
     }
     const category = classifyVaultFileCategory(rel)
     const changed = isCommonVaultFileCategory(category)
@@ -2354,7 +2438,7 @@ export class VaultIndexService {
     // scanCatalog 完成时的整体覆盖吞掉（≤ 周期核验间隔才自愈）；改走
     // catalogPendingEvents，由扫描收尾的既有重放循环按三态重新判定
     if (state.catalogScanning) {
-      state.catalogPendingEvents.add(this.normKey(this.absOf(state, rel)))
+      this.deferCatalogEvent(state, this.absOf(state, rel))
       return false
     }
     const prev = catalog.get(rel)
@@ -2386,7 +2470,7 @@ export class VaultIndexService {
       return false
     }
     if (state.catalogScanning) {
-      state.catalogPendingEvents.add(this.normKey(this.absOf(state, rel)))
+      this.deferCatalogEvent(state, this.absOf(state, rel))
       return false
     }
     catalog.delete(rel)

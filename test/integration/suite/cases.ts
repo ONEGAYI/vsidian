@@ -14823,7 +14823,14 @@ export const cases: Array<[string, () => Promise<void>]> = [
   }],
 
   ['rename 引用改写：来源目标同批移出根改写为明确绝对路径（四审 P2-3）', async () => {
-    await waitRenameIndexReady()
+    // #556 T4 移除第二根后，根数归位早于清单重算完成。仅本例等待主根的两轮扫描与核验。
+    const indexState = async () => (await vscode.commands.executeCommand('onegayi.vsidian._test.getVaultIndexState')) as {
+      roots: Array<{ fsPath: string; hasData: boolean; scanning: boolean; catalogScanning: boolean; verifying: boolean; queued: number }>
+    }
+    await poll('rename 用例索引与清单就绪', async () => {
+      const root = (await indexState()).roots.find((r) => normFsPath(r.fsPath) === normFsPath(wsDir))
+      return root?.hasData && !root.scanning && !root.catalogScanning && !root.verifying && root.queued === 0 ? true : undefined
+    })
     const extDir = `${wsDir}-r4-out`
     const extAbs = (p: string): string => `${extDir.replaceAll('\\', '/')}/${p}`
     const containsFold = (haystack: string, needle: string): boolean =>
@@ -14831,22 +14838,21 @@ export const cases: Array<[string, () => Promise<void>]> = [
     try {
       await vscode.workspace.fs.writeFile(wsUri('data/r4-target.md'), Buffer.from('# 四审目标\n', 'utf8'))
       await vscode.workspace.fs.writeFile(wsUri('notes/r4-source.md'), Buffer.from('见 [[r4-target]]。\n', 'utf8'))
-      // 等短名边登记（[[r4-target]] 经短名补查解析到 data/r4-target.md）；
-      // 慢 runner 自愈 kick（同上）
-      let healKick = 0
+      // 一次写入后只观察：重写会补发文件事件，掩盖新目录漏扫或短名重判缺失。
+      const candidates = async () => (await vscode.commands.executeCommand(
+        'onegayi.vsidian._test.getRenameCandidates', wsUri('data/r4-target.md').fsPath,
+      )) as { status: string; incomingFsPaths: string[] } | undefined
       await poll('短名出链登记', async () => {
-        const c = (await vscode.commands.executeCommand(
-          'onegayi.vsidian._test.getRenameCandidates', wsUri('data/r4-target.md').fsPath,
-        )) as { status: string; incomingFsPaths: string[] } | undefined
+        const c = await candidates()
         if (c?.status === 'ready' &&
           c.incomingFsPaths.some((p) => normFsPath(p) === normFsPath(wsUri('notes/r4-source.md').fsPath))) {
           return true
         }
-        if (healKick++ % 40 === 20) {
-          await Promise.resolve(vscode.workspace.fs.writeFile(wsUri('notes/r4-source.md'), Buffer.from('见 [[r4-target]]。\n', 'utf8'))).catch(() => {})
-        }
         return undefined
-      }, 40000)
+      }, 40000).catch(async (err) => {
+        const [c, s] = await Promise.all([candidates(), indexState()])
+        throw new Error(`${(err as Error).message}；candidates实况=${JSON.stringify(c)}；索引实况=${JSON.stringify(s)}`)
+      })
       // 同批移出根：来源与目标一起 → 外部目录（无根文档——短名/相对域
       // 不存在，消费层 no-workspace；did 出链通道改写为明确绝对路径）
       const edit = new vscode.WorkspaceEdit()

@@ -19,6 +19,8 @@ const STORE_BASE = `C:/store/vsidian-index/${ROOT_KEY}`
 // isWindowsHost 注入即为此可测性服务——不随运行平台漂移（CI Linux 同样按 win32 语义断言）
 const IS_WIN = true
 
+type WatchEvent = (fsPath: string, kind?: 'create' | 'change' | 'delete') => void
+
 interface FakeFs {
   files: Map<string, string>       // 绝对路径（/ 形态）→ 内容（原样，可含 \r\n）
   stats: Map<string, { mtimeMs: number; size: number; birthtimeMs?: number }>
@@ -41,17 +43,18 @@ function scanPortOf(fs: FakeFs, events: string[] = []): VaultIndexScanPort & {
   yields: number
   inaccessible: Set<string>
   inaccessibleDirs: Set<string>
-  emit: (fsPath: string) => void
+  emit: WatchEvent
   listAllCalls: number
 } {
-  const watchers: Array<(fsPath: string | null) => void> = []
+  const watchers: WatchEvent[] = []
+  const isDir = (key: string) => [...fs.files.keys()].some((p) => p.startsWith(key + '/'))
   return {
     yields: 0,
     inaccessible: new Set<string>(),
     inaccessibleDirs: new Set<string>(),
     listAllCalls: 0,
-    emit(fsPath: string) {
-      for (const w of watchers) w(fsPath)
+    emit(fsPath, kind) {
+      for (const w of watchers) w(fsPath, kind)
     },
     async listMarkdownFiles(rootFsPath: string) {
       const prefix = rootFsPath.replace(/\\/g, '/').replace(/\/$/, '') + '/'
@@ -98,14 +101,14 @@ function scanPortOf(fs: FakeFs, events: string[] = []): VaultIndexScanPort & {
       if (this.inaccessible.has(key)) {
         return null // 不可访问：stat 失败
       }
-      return fs.stats.get(key) ?? null
+      return fs.stats.get(key) ?? (isDir(key) ? { type: 'dir' as const, mtimeMs: 1, size: 0 } : null)
     },
     async accessOf(fsPath: string) {
       const key = fsPath.replace(/\\/g, '/')
       if (this.inaccessible.has(key)) {
         return 'inaccessible' as const
       }
-      return fs.files.has(key) ? ('ok' as const) : ('missing' as const)
+      return fs.files.has(key) || isDir(key) ? ('ok' as const) : ('missing' as const)
     },
     watchRoot(_rootFsPath, onEvent) {
       events.push('watch')
@@ -120,7 +123,7 @@ function scanPortOf(fs: FakeFs, events: string[] = []): VaultIndexScanPort & {
     yields: number
     inaccessible: Set<string>
     inaccessibleDirs: Set<string>
-    emit: (fsPath: string) => void
+    emit: WatchEvent
     listAllCalls: number
   }
 }
@@ -2744,6 +2747,286 @@ describe('VaultIndexService：F15 回归（CI s3 T02/#198 扫描窗口重放）'
     const r = candidatesOf(service.queryWikilinkFileCandidates('C:/vault/a.md', '事件图'))
     expect(r.items).toHaveLength(1)
     expect(r.items[0]!.relPath).toBe('事件图.png')
+  })
+})
+
+it('扫描端口：Directory | SymbolicLink 仍是目录；补扫不跟随 junction，工作区根仍可经链接访问', async () => {
+  const { mkdtemp, mkdir, symlink, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const base = await mkdtemp(join(tmpdir(), 'vsidian-watcher-'))
+  const link = join(base, 'link')
+  const readDirectory = vi.fn(async () => [['a.md', 1]])
+  vi.doMock('vscode', () => ({
+    FileType: { Directory: 2, File: 1, SymbolicLink: 64 },
+    Uri: { file: (fsPath: string) => ({ fsPath }), joinPath: (dir: { fsPath: string }, name: string) => ({ fsPath: join(dir.fsPath, name) }) },
+    workspace: { fs: { stat: async () => ({ type: 2 | 64, mtime: 1, size: 0 }), readDirectory } },
+  }))
+  try {
+    vi.useRealTimers()
+    await mkdir(join(base, 'real'))
+    await symlink(join(base, 'real'), link, 'junction')
+    const { createScanPort } = await import('../../src/host/vaultIndexWiring')
+    const scan = createScanPort()
+    expect((await scan.statFile(link))?.type).toBe('dir')
+    expect(await scan.listAllFiles(link, { checkRootSymlink: true })).toEqual({ files: [], failedDirs: [] })
+    expect(readDirectory).not.toHaveBeenCalled()
+    expect((await scan.listAllFiles(link)).files).toEqual([join(link, 'a.md')])
+  } finally {
+    vi.doUnmock('vscode')
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+describe('VaultIndexService：新目录 watcher 补扫（#684 条目 39）', () => {
+  const root = { fsPath: 'C:/vault', uri: 'file:///c%3A/vault' }
+  const second = { fsPath: 'C:/second', uri: 'file:///c%3A/second' }
+  const dir = 'C:/vault/data'
+  const target = dir + '/r4-target.md'
+  const source = 'C:/vault/notes/r4-source.md'
+
+  function put(fs: FakeFs, file: string, text = '# 新文件') {
+    fs.files.set(file, text)
+    fs.stats.set(file, { mtimeMs: 2_000, size: text.length })
+  }
+
+  function expectLinked(service: VaultIndexService) {
+    expect(service.indexedFilesUnder(dir)?.map(normalizeSeparators)).toContain(target)
+    expect(service.shortnameLookup(source, 'r4-target.md')?.candidates).toEqual([target])
+    expect(service.resolvedOutlinkTargetsOf(source)).toEqual([target])
+    expect(service.renameCandidatesOf(target).incoming.map((e) => normalizeSeparators(e.fsPath))).toEqual([source])
+  }
+
+  it.each(['create', 'change', undefined] as const)('只收到未知目录事件 %s，既有短名出链与 rename 入链接通', async (kind) => {
+    const { service, scan, fs } = makeService(makeFs({ [source]: '见 [[r4-target]]。' }))
+    await service.initialize([root])
+    expect(service.resolvedOutlinkTargetsOf(source)).toEqual([])
+    put(fs, target)
+    const list = vi.spyOn(scan, 'listAllFiles')
+    scan.emit(dir, kind)
+    await vi.advanceTimersByTimeAsync(1000)
+    expectLinked(service)
+    expect(list).toHaveBeenCalledWith(dir, expect.objectContaining({ checkRootSymlink: true }))
+  })
+
+  it('只补本目录本根的未排除后代，目录不入清单，已登记文件不重读', async () => {
+    const existing = dir + '/old.md'
+    const nested = { fsPath: dir + '/nested', uri: root.uri + '/data/nested' }
+    const { service, scan, fs } = makeService(makeFs({ [existing]: '# 原有' }), {
+      excludePatterns: ['data/skip/**', '**/*.tmp'],
+    })
+    await service.initialize([root, nested])
+    for (const file of [target, dir + '/sub/a.md', dir + '/sub/a.png', dir + '/other', dir + '/sub/b.tmp',
+      dir + '/skip/hide.md', dir + '/nested/x.md', 'C:/vault/database/wrong.md']) {
+      put(fs, file)
+    }
+    const list = scan.listAllFiles.bind(scan)
+    scan.listAllFiles = async (path, options) => {
+      const result = await list(path, options)
+      // 端口乱入相邻目录，且列举到 stat 之间文件变成目录。
+      result.files.push('C:/vault/database/wrong.md', dir + '/sub')
+      return result
+    }
+    const read = vi.spyOn(scan, 'readFileText')
+    scan.emit(dir, 'create')
+    scan.emit(dir, 'change')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(read.mock.calls.map(([p]) => normalizeSeparators(p)).sort()).toEqual([target, dir + '/sub/a.md'])
+    expect(service.maintenanceInfo().roots.map((r) => r.catalogFileCount)).toEqual([5, 0])
+    expect(service.catalogHasFile(dir + '/sub/a.png')).toBe(true)
+    expect(service.catalogHasFile(dir + '/other')).toBe(true)
+    expect(service.catalogHasFile(dir)).toBe(false)
+    expect(service.catalogHasFile(dir + '/sub')).toBe(false)
+  })
+
+  it('已知目录 change、排除子树、delete 均不列举', async () => {
+    const { service, scan, fs } = makeService(makeFs({ [target]: '# 已知' }), { excludePatterns: ['hidden/**'] })
+    await service.initialize([root])
+    const calls = scan.listAllCalls
+    put(fs, 'C:/vault/hidden/x.md')
+    put(fs, 'C:/vault/gone/y.md')
+    scan.emit(dir, 'change')
+    scan.emit('C:/vault/hidden', 'create')
+    scan.emit('C:/vault/gone', 'delete')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(scan.listAllCalls).toBe(calls)
+    expect(service.maintenanceInfo().roots[0]).toMatchObject({ fileCount: 1, catalogFileCount: 1 })
+  })
+
+  it('setRoots 清单快照已含同前缀附件，窗口内 create 与后续 change 分别去抖后仍按创建重放', async () => {
+    const { service, scan, fs } = makeService(makeFs({ [source]: '[[r4-target]]', [dir + '/old.png']: 'png' }))
+    await service.initialize([root, second])
+    const list = scan.listAllFiles.bind(scan)
+    const gate = makeGate4Test()
+    const captured = makeGate4Test()
+    scan.listAllFiles = async (path, options) => {
+      const result = await list(path, options)
+      if (path === root.fsPath) {
+        captured.resolve()
+        await gate.promise
+      }
+      return result
+    }
+    const removing = service.setRoots([root])
+    await captured.promise
+    put(fs, target)
+    scan.emit(dir, 'create')
+    await vi.advanceTimersByTimeAsync(1000)
+    scan.emit(dir, 'change')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(service.indexedFilesUnder(dir)).toEqual([])
+    gate.resolve()
+    await removing
+    await vi.advanceTimersByTimeAsync(1)
+    expectLinked(service)
+  })
+
+  it('setRoots 两次列举之间新建：清单先看到 Markdown 也不能漏掉正文', async () => {
+    const { service, scan, fs } = makeService(makeFs({ [source]: '[[r4-target]]' }))
+    await service.initialize([root, second])
+    const list = scan.listMarkdownFiles.bind(scan)
+    scan.listMarkdownFiles = async (path) => {
+      const files = await list(path)
+      put(fs, target, '[[../notes/r4-source]]')
+      scan.emit(dir, 'create')
+      return files
+    }
+    await service.setRoots([root])
+    await vi.advanceTimersByTimeAsync(1000)
+    expectLinked(service)
+    expect(service.resolvedOutlinkTargetsOf(target)).toEqual([source])
+  })
+
+  it('旧泵退出时新一轮 fullScan 仍忙，新增文件不得滞留队列', async () => {
+    const { service, scan, fs } = makeService(makeFs({ [source]: '[[r4-target]]' }))
+    await service.initialize([root, second])
+    const pump = makeGate4Test()
+    const full = makeGate4Test()
+    const access = scan.accessOf.bind(scan)
+    scan.accessOf = async (p) => {
+      if (p.endsWith('busy.md')) await pump.promise
+      return access(p)
+    }
+    scan.emit('C:/vault/busy.md')
+    await vi.advanceTimersByTimeAsync(1000)
+    const list = scan.listMarkdownFiles.bind(scan)
+    scan.listMarkdownFiles = async (p) => {
+      const files = await list(p)
+      await full.promise
+      return files
+    }
+    const removing = service.setRoots([root])
+    put(fs, target)
+    scan.emit(target, 'create')
+    await vi.advanceTimersByTimeAsync(1000)
+    pump.resolve()
+    await vi.advanceTimersByTimeAsync(1)
+    full.resolve()
+    await removing
+    await vi.advanceTimersByTimeAsync(1)
+    expect(service.maintenanceInfo().roots[0]?.queued).toBe(0)
+    expectLinked(service)
+  })
+
+  it('旧 setRoots 的 fullScan 迟退，不得抢走新扫描的清单发布权和 pending 事件', async () => {
+    const { service, scan, fs } = makeService(makeFs({ [source]: '[[r4-target]]' }))
+    await service.initialize([root])
+    const old = makeGate4Test()
+    const started = makeGate4Test()
+    const current = makeGate4Test()
+    const captured = makeGate4Test()
+    const listMd = scan.listMarkdownFiles.bind(scan)
+    scan.listMarkdownFiles = async (path) => {
+      if (path === root.fsPath) {
+        scan.listMarkdownFiles = listMd
+        started.resolve()
+        await old.promise
+      }
+      return listMd(path)
+    }
+    const adding = service.setRoots([root, second])
+    await started.promise
+    const list = scan.listAllFiles.bind(scan)
+    scan.listAllFiles = async (path, options) => {
+      const files = await list(path, options)
+      scan.listAllFiles = list
+      captured.resolve()
+      await current.promise
+      return files
+    }
+    const removing = service.setRoots([root])
+    await captured.promise
+    put(fs, target)
+    scan.emit(target, 'create')
+    await vi.advanceTimersByTimeAsync(1000)
+    old.resolve()
+    await adding
+    expect(service.maintenanceInfo().roots[0]?.catalogScanning).toBe(true)
+    current.resolve()
+    await removing
+    expectLinked(service)
+  })
+
+  it('首扫清单早于正文就绪，不额外重读已按完整清单解析的来源', async () => {
+    const { service, scan } = makeService(makeFs({ [source]: '[[r4-target]]', [target]: '# 目标' }))
+    const gate = makeGate4Test()
+    const list = scan.listMarkdownFiles.bind(scan)
+    scan.listMarkdownFiles = async (path) => {
+      await gate.promise
+      return list(path)
+    }
+    const read = vi.spyOn(scan, 'readFileText')
+    const init = service.initialize([root])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(service.maintenanceInfo().roots[0]?.catalogComplete).toBe(true)
+    gate.resolve()
+    await init
+    await vi.advanceTimersByTimeAsync(1)
+    expectLinked(service)
+    expect(read.mock.calls.filter(([p]) => normalizeSeparators(p) === source)).toHaveLength(1)
+  })
+
+  it('首扫第二遍抽边后、模型发布前清单就绪，短名重判须接力', async () => {
+    const last = 'C:/vault/z.md'
+    const { service, scan } = makeService(makeFs({ [source]: '[[r4-target]]', [target]: '# 目标', [last]: '[[断链]]' }))
+    const catalog = makeGate4Test()
+    const model = makeGate4Test()
+    const list = scan.listAllFiles.bind(scan)
+    scan.listAllFiles = async (path, options) => {
+      await catalog.promise
+      return list(path, options)
+    }
+    const read = scan.readFileText.bind(scan)
+    let reads = 0
+    scan.readFileText = async (path) => {
+      if (path === last && ++reads === 2) {
+        catalog.resolve()
+        await model.promise
+      }
+      return read(path)
+    }
+    const init = service.initialize([root])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(service.maintenanceInfo().roots[0]).toMatchObject({ hasData: false, catalogComplete: true })
+    model.resolve()
+    await init
+    await vi.advanceTimersByTimeAsync(1)
+    expectLinked(service)
+  })
+
+  it('大目录超过队列上限，由一次核验补齐全部 Markdown', async () => {
+    const fs = makeFs()
+    const scan = scanPortOf(fs)
+    const service = new VaultIndexService(scan, storagePortOf(), {
+      storageRoot: 'C:/store', isWindowsHost: IS_WIN, rescanQueueCapacity: 2,
+    })
+    await service.initialize([root])
+    const verify = vi.spyOn(scan, 'listMarkdownFiles')
+    for (let i = 0; i < 16; i++) put(fs, dir + '/' + i + '.md')
+    scan.emit(dir, 'create')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(verify).toHaveBeenCalledTimes(1)
+    expect(service.maintenanceInfo().roots[0]).toMatchObject({ queued: 0, fileCount: 16, catalogFileCount: 16 })
   })
 })
 
