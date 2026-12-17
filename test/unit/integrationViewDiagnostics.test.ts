@@ -229,6 +229,50 @@ it.each([
   await expect(simulate(0)).rejects.toThrow()
 })
 
+it('#105 高亮包裹和取消分别等写回回执，不能把早到的正文当作计数已更新', async () => {
+  const helper = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'waitForWriteReceipt')!
+  const start = source.text.indexOf("assert(await vscode.commands.executeCommand('onegayi.vsidian.format.highlight')")
+  const end = source.text.indexOf('if (doc.isDirty)', start)
+  expect(start).toBeGreaterThan(0)
+  expect(end).toBeGreaterThan(start)
+  const code = ts.transpile(`${helper.getText(source)}; return (async () => { ${source.text.slice(start, end)} })();`,
+    { target: ts.ScriptTarget.ES2022 })
+  const run = new Function('vscode', 'CMD', 'uri', 'doc', 'poll', 'before', 'assert', 'HIGHLIGHT_DOC_TEXT', 'waitViewState', code)
+  const simulate = async (wrap: number, unwrap: number) => {
+    let commands = 0
+    let reads = 0
+    const executeCommand = async (id: string) => {
+      if (id === 'session') {
+        // 正文已改变，首读仍为前一笔的计数。
+        const delta = commands === 1 ? wrap : unwrap
+        return { appliedEdits: 7 + (commands === 2 ? wrap : 0) + (reads++ ? delta : 0) }
+      }
+      if (id === 'onegayi.vsidian.format.highlight') {
+        commands++
+        reads = 0
+      }
+      return true
+    }
+    const doc = { getText: () => commands === 1 ? '==普通段落==。' : '普通段落。' }
+    const poll = async (label: string, sample: () => Promise<unknown>) => {
+      for (let i = 0; i < 3; i++) {
+        const value = await sample()
+        if (value !== undefined) return value
+      }
+      throw new Error(label)
+    }
+    await run({ commands: { executeCommand } }, { sessionState: 'session', postToPanel: 'post' }, 'file:///highlight.md',
+      doc, poll, { appliedEdits: 7 }, (ok: boolean, message: string) => { if (!ok) throw new Error(message) },
+      '普通段落。', async () => {})
+    expect(commands).toBe(2)
+  }
+  await simulate(1, 1)
+  await expect(simulate(0, 2)).rejects.toThrow()
+  await expect(simulate(2, 0)).rejects.toThrow()
+  await expect(simulate(1, 0)).rejects.toThrow()
+  await expect(simulate(1, 2)).rejects.toThrow()
+})
+
 it('替换时 webview 先回显不能替代宿主的一笔写回', async () => {
   const helper = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'waitForWriteReceipt')!
   const start = source.text.indexOf("await poll('替换下一个写回'")

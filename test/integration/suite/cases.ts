@@ -10519,18 +10519,18 @@ export const cases: Array<[string, () => Promise<void>]> = [
       v.selectionOffset === wordFrom && v.selectionHead === wordTo)
     assert(await vscode.commands.executeCommand('onegayi.vsidian.format.highlight') === true,
       '高亮命令应命中活动 Live 面板')
-    await poll('高亮选区包裹写回权威文档', () =>
-      doc.getText() === HIGHLIGHT_DOC_TEXT.replace('普通段落。', '==普通段落==。') ? true : undefined)
-    // 光标进高亮内再触发：取消整段
     const wrapped = HIGHLIGHT_DOC_TEXT.replace('普通段落。', '==普通段落==。')
+    const first = await waitForWriteReceipt('高亮选区包裹写回权威文档', uri, doc, wrapped, before)
+    assert(first.appliedEdits - before.appliedEdits === 1,
+      `高亮包裹应恰好一笔写回，实际 ${first.appliedEdits - before.appliedEdits}`)
+    // 光标进高亮内再触发：取消整段
     const inside = wrapped.indexOf('普通段落') + 1
     await vscode.commands.executeCommand(CMD.postToPanel, uri,
       { kind: 'table.test.crossSelect', anchor: inside, head: inside })
     await waitViewState('highlight.md', (v) => v.selectionOffset === inside && v.selectionHead === inside)
     assert(await vscode.commands.executeCommand('onegayi.vsidian.format.highlight') === true,
       '围栏内再触发应命中活动 Live 面板')
-    await poll('高亮两态取消写回', () => doc.getText() === HIGHLIGHT_DOC_TEXT ? true : undefined)
-    const after = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    const after = await waitForWriteReceipt('高亮两态取消写回', uri, doc, HIGHLIGHT_DOC_TEXT, first)
     assert(after.appliedEdits - before.appliedEdits === 2,
       `包裹与取消各一笔写回，实际 ${after.appliedEdits - before.appliedEdits}`)
     if (doc.isDirty) {
