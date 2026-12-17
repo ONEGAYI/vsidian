@@ -420,7 +420,9 @@ export const pdfExportT04Cases: Array<[string, () => Promise<void>]> = [
     await poll('绘制层探针上报缺资源面', async () => {
       const info = await modalState()
       const paint = paintOf(info)
-      return paint['batchResumeAllButton'] !== undefined ? paint : undefined
+      // 上一帧也有该字段，未绘制时值为 null；宿主阶段变更先于绘制回报。
+      return info.batch?.phase === 'awaiting-resources' && paint['batchResumeAllButton'] != null
+        ? paint : undefined
     }).then((paint) => {
       assert.ok(visible(paint['batchResumeAllButton']), '「继续导出全部」按钮应可见')
     })

@@ -273,8 +273,13 @@ export const pdfExportT05Cases: Array<[string, () => Promise<void>]> = [
     const evidence = await extractPdfEvidence(Buffer.from(await readFile(done.savedPath!)))
     assert.ok(evidence.outline === null, '无标题文档产物不得含 /Outlines（不给伪造书签）')
     assert.ok(evidence.pages.join('').includes('PDF-T05-NOHEAD-BODY'), '正文正常入版（书签失败不影响产物）')
-    // 模态提示如实呈现（绘制层探针）
-    const paint = done.lastPaint as PdfPaint | undefined
+    // done 是保存回执，不是绘制回执。重新读取同一代次的模态，不能反复检查旧快照。
+    const paint = await poll('无标题导出完成后绘制书签提示', async () => {
+      const current = await modalState()
+      const frame = current.lastPaint as PdfPaint | undefined
+      return current.phase === 'done' && current.generation === done.generation &&
+        current.savedPath === done.savedPath && frame?.bookmarkNoticeText ? frame : undefined
+    })
     assert.ok((paint?.bookmarkNoticeText ?? '').length > 0, `模态应呈现书签未添加提示（实际 ${JSON.stringify(paint?.bookmarkNoticeText)}）`)
     await closeActiveEditor()
   }],
