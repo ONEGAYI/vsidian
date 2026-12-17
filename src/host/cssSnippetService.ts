@@ -398,8 +398,7 @@ export class CssSnippetService {
         return !rel.includes('/') && isSnippetFileName(rel)
       })
     if (needsScan) {
-      // 整目录替换可能只收到根路径，文件同名也不能复用旧内容版本。
-      await this.scan('scan', { reloadAll: this.pendingChanges.has(dirNorm) })
+      await this.scan('scan')
       return
     }
     const pending = new Set(this.pendingChanges)
@@ -480,11 +479,16 @@ export class CssSnippetService {
       return 'no-directory'
     }
     const token = ++this.scanToken
+    // 读盘前划定本批，等待期间的新事件（包括同一路径）交给下一轮扫描。
+    const pending = this.pendingChanges
+    this.pendingChanges = new Set()
     const names = await this.fs.listCssFiles(directory)
     if (token !== this.scanToken || this.disposed) {
       return 'stale'
     }
     if (names === null) {
+      // 保留最近成功样式；失败批次的变更和读盘期间的新事件都不能丢。
+      for (const changed of pending) this.pendingChanges.add(changed)
       if (!this.readError) {
         this.readError = true
         this.notify('scan-failed')
@@ -500,13 +504,12 @@ export class CssSnippetService {
     this.version += 1
     // #129 依赖面重建（含拒绝态变化回报）；stale 检查在其后（串行队列下
     // 实际不可达，保留与 #128 相同的防御）
-    const pending = new Set(this.pendingChanges)
-    this.pendingChanges.clear()
     await this.analyzeEntries(enabledSnippetFiles(this.getState()))
     if (token !== this.scanToken || this.disposed) {
       return 'stale'
     }
-    if (namesChanged || options.reloadAll) {
+    // 整目录替换可能只收到根路径，文件同名也不能复用旧内容版本。
+    if (namesChanged || options.reloadAll || pending.has(normalizeSnippetPath(directory))) {
       for (const name of enabledSnippetFiles(this.getState())) {
         if (!this.rejections.has(name)) {
           this.contentVersions.set(name, this.nextContentTick())
