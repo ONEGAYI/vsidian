@@ -182,12 +182,35 @@ it('大纲初始采样等待当前档圆点绘制，拒绝侧栏过渡期的裁�
   expect(sample({ sidebar: { open: true }, outline })).toBe(true)
 })
 
-it('P2-14 保存采样同时等待目标文档干净和新内容落盘（#446 条目 20）', async () => {
+it.each(['【递归孙编辑】', '【孙删拦截】'])('P2-09 孙卡输入 %s 同时等权威文本与 dirty 通知', (marker) => {
   const callbacks: ts.Expression[] = []
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'poll' &&
-      ts.isStringLiteral(node.arguments[0]!) && node.arguments[0].text.startsWith('孙目标保存落盘') &&
-      node.arguments[1]?.getText(source).includes('p214-组合C.md')) {
+      ts.isStringLiteral(node.arguments[0]!) && node.arguments[0].text === 'C 权威文本收到孙卡编辑' &&
+      node.arguments[1]?.getText(source).includes(marker)) {
+      callbacks.push(node.arguments[1]!)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  expect(callbacks).toHaveLength(1)
+  const sample = new Function('cDoc', `return (${callbacks[0]!.getText(source)})();`)
+  expect(sample({ getText: () => marker, isDirty: false })).toBeUndefined()
+  expect(sample({ getText: () => '旧内容', isDirty: true })).toBeUndefined()
+  expect(sample({ getText: () => marker, isDirty: true })).toBe(true)
+})
+
+it.each([
+  ['P2-07', '容器目标保存落盘', 'p207-容器目标.md', 'bDoc', '【容器混排编辑】'],
+  ['P2-08', '目标 B 随关闭保存落盘', 'p208-表格目标.md', 'bDoc', '【格内编辑】'],
+  ['P2-09', '孙目标保存落盘', 'p209-递归C.md', 'cDoc', '【递归孙编辑】'],
+  ['P2-14', '孙目标保存落盘且干净', 'p214-组合C.md', 'cDoc', '【三层孙】'],
+])('%s 保存采样同时等待目标文档干净和新内容落盘（#446 条目 20）', async (_, label, file, doc, saved) => {
+  const callbacks: ts.Expression[] = []
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'poll' &&
+      ts.isStringLiteral(node.arguments[0]!) && node.arguments[0].text === label &&
+      node.arguments[1]?.getText(source).includes(file)) {
       callbacks.push(node.arguments[1]!)
     }
     ts.forEachChild(node, visit)
@@ -195,10 +218,10 @@ it('P2-14 保存采样同时等待目标文档干净和新内容落盘（#446 �
   visit(source)
   expect(callbacks).toHaveLength(1)
   const code = ts.transpile(`return (${callbacks[0]!.getText(source)})();`, { target: ts.ScriptTarget.ES2022 })
-  const sample = new Function('readDisk', 'cDoc', code)
-  await expect(sample(async () => '【三层孙】', { isDirty: true })).resolves.toBeUndefined()
+  const sample = new Function('readDisk', doc, code)
+  await expect(sample(async () => saved, { isDirty: true })).resolves.toBeUndefined()
   await expect(sample(async () => '旧内容', { isDirty: false })).resolves.toBeUndefined()
-  await expect(sample(async () => '【三层孙】', { isDirty: false })).resolves.toBe(true)
+  await expect(sample(async () => saved, { isDirty: false })).resolves.toBe(true)
 })
 
 it('P2-04 保存采样不能把磁盘更新当成 dirty 已清零（#552 / #281）', async () => {

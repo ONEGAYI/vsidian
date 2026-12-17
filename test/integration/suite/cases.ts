@@ -17359,7 +17359,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.save', inner: 'p207-容器目标', occurrence: 1,
     })
     await poll('容器目标保存落盘', async () =>
-      (await readDisk('p207-容器目标.md')).includes('【容器混排编辑】') ? true : undefined)
+      (await readDisk('p207-容器目标.md')).includes('【容器混排编辑】') && !bDoc.isDirty ? true : undefined)
     assert(!bDoc.isDirty, '保存后目标干净')
     // 保存 B 不触碰 A：A 磁盘仍是外部编辑前的原文（外部编辑未保存，宿主
     // dirty 模型保持），A 文本与 dirty 状态与保存前一致
@@ -17484,7 +17484,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await poll('保存并关闭后嵌入行删除', () =>
       !parentDoc.getText().includes('p208-表格目标\\|头别名') ? true : undefined)
     await poll('目标 B 随关闭保存落盘', async () =>
-      (await readDisk('p208-表格目标.md')).includes('【格内编辑】') ? true : undefined)
+      (await readDisk('p208-表格目标.md')).includes('【格内编辑】') && !bDoc.isDirty ? true : undefined)
     assert(!bDoc.isDirty, '保存并关闭后目标干净')
     assert(parentDoc.getText().includes('p208-表格目标\\|别名') && parentDoc.getText().includes('数据行'),
       '其余行与格不受扰（甲行与数据行的嵌入保持）')
@@ -18933,7 +18933,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.type', inner: 'p209-递归C', pos: insertAt, text: '【递归孙编辑】', occurrence: 0,
     })
     await poll('C 权威文本收到孙卡编辑', () =>
-      cDoc.getText().includes('【递归孙编辑】') ? true : undefined)
+      cDoc.isDirty && cDoc.getText().includes('【递归孙编辑】') ? true : undefined)
     assert(cDoc.isDirty, '孙卡编辑后 C dirty')
     assert(parentDoc.getText() === aBefore && !parentDoc.isDirty,
       '父 A 零写回且零 dirty（递归孙卡编辑不落 A）')
@@ -18950,7 +18950,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.save', inner: 'p209-递归C', occurrence: 0,
     })
     await poll('孙目标保存落盘', async () =>
-      (await readDisk('p209-递归C.md')).includes('【递归孙编辑】') ? true : undefined)
+      (await readDisk('p209-递归C.md')).includes('【递归孙编辑】') && !cDoc.isDirty ? true : undefined)
     assert(!cDoc.isDirty, '保存后 C 干净')
     assert(await readDisk('p209-递归父A.md') === aBefore, '保存孙目标不落 A 盘')
     assert(await readDisk('p209-递归B.md') === bBefore, '保存孙目标不落 B 盘')
@@ -19040,7 +19040,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.type', inner: 'p209-递归C', pos: GRAND_HEAD, text: '【孙删拦截】', occurrence: 0,
     })
     await poll('C 权威文本收到孙卡编辑', () =>
-      cDoc.getText().includes('【孙删拦截】') ? true : undefined)
+      cDoc.isDirty && cDoc.getText().includes('【孙删拦截】') ? true : undefined)
     assert(cDoc.isDirty, '孙卡编辑后 C dirty')
     await vscode.commands.executeCommand(CMD.postToPanel, uri, {
       kind: 'embed.test.deleteChildRef', inner: 'p209-递归C', occurrence: 0,
