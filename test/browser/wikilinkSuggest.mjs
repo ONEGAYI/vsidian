@@ -501,6 +501,9 @@ try {
     // 返回目标区删除才重开；查询仍为光标左侧（Axa）
     await page.evaluate((offset) => window.locate(offset), 6)
     await page.keyboard.press('Backspace')
+    // 上次响应超过 40ms 会启动自适应去抖，等新请求出站，不按预期文本筛选。
+    await page.waitForFunction((before) => window.queryCount() > before, countAfterEsc)
+    assert.equal(await page.evaluate(() => window.queryCount()), countAfterEsc + 1, '只重开一次查询')
     assert.equal(await page.evaluate(() => window.lastQuery()?.query), 'Axa', '再触发查询取光标左侧')
   })
 

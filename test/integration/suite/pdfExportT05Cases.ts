@@ -11,7 +11,7 @@ import * as vscode from 'vscode'
 import * as assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { normalizePdfText } from '../../../src/shared/pdfTextNormalize'
-import { exportFailFastError } from './pdfExportEvidence'
+import { documentOptionsPaint, exportFailFastError } from './pdfExportEvidence'
 
 const VIEW_TYPE = 'onegayi.vsidian.editor'
 const EXPORT_COMMAND = 'onegayi.vsidian.pdfExport.currentDocument'
@@ -35,6 +35,8 @@ interface ModalInfo {
 }
 
 interface PdfPaint {
+  docNameText: string
+  runButtonDisabled: boolean | null
   headerChecked: boolean | null
   pageNumberChecked: boolean | null
   bookmarksChecked: boolean | null
@@ -293,7 +295,7 @@ export const pdfExportT05Cases: Array<[string, () => Promise<void>]> = [
     }
     try {
       // 写入持久默认（globalState 经设置服务——自有设置页同一数据面）
-      await vscode.commands.executeCommand('onegayi.vsidian._test.setSettings', {
+      const saved = await vscode.commands.executeCommand<{ ok: boolean }>('onegayi.vsidian._test.setSettings', {
         'pdfExport.paper': 'custom',
         'pdfExport.customWidthMm': 100,
         'pdfExport.customHeightMm': 148,
@@ -303,12 +305,13 @@ export const pdfExportT05Cases: Array<[string, () => Promise<void>]> = [
         'pdfExport.pageNumberPosition': 'footer-left',
         'pdfExport.bookmarksEnabled': true,
       })
+      assert.equal(saved.ok, true, '持久默认参数写入成功')
       // 重开模态：固定输入捕获 + 绘制层探针上报后断言预选回显
       await openExportAndWaitCapture('pdf-export-t05.md')
       const paint = await poll('模态绘制层探针上报', async () => {
         const info = await modalState()
         const p = info.lastPaint as PdfPaint | undefined
-        return p && p.paperValue !== undefined ? p : undefined
+        return documentOptionsPaint(p, 'pdf-export-t05.md')
       })
       assert.equal(paint.paperValue, 'custom', `纸张应回显 custom（实际 ${paint.paperValue}）`)
       assert.ok(paint.headerChecked === true, '页眉开关应回显开')
