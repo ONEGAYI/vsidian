@@ -13,7 +13,7 @@ test('全量只构建一次；并行运行真实宿主和浏览器；敏感组�
     await new Promise(resolve => setImmediate(resolve))
     active.delete(name)
     return 0
-  }, 16, 'linux')
+  }, 16, 'linux', () => 16 * 2 ** 30)
   assert.equal(result, 0)
   assert.deepEqual(started.map(s => s.name).sort(), [
     'compile', 'tree', 'docs', 'styleBaseline', 'style', 'apiBaseline', 'api',
@@ -53,6 +53,20 @@ test('全量只构建一次；并行运行真实宿主和浏览器；敏感组�
   assert.ok(overlaps.some(pair => pair.includes('integration') && pair.includes('browser')))
   assert.ok(!overlaps.some(pair => pair.includes('typing') || pair.includes('compile')))
   assert.equal(started.at(-1).name, 'typing')
+})
+
+test('内存有压力时降低并发，仍执行完整清单、真实计时与下载', async () => {
+  const commands = new Map()
+  const result = await runFull(async (name, command, env) => {
+    commands.set(name, { command, env })
+    return 0
+  }, 16, 'win32', () => 6 * 2 ** 30)
+  assert.equal(result, 0)
+  assert.equal(commands.get('unit').command.at(-1), '--maxWorkers=6')
+  assert.equal(commands.get('integration').env.VSIDIAN_ITEST_SHARDS, '3')
+  assert.equal(commands.get('browser').command.at(-1), '--workers=3')
+  assert.equal(commands.get('isolated').env.VSIDIAN_TEST_FULL_PHASE, 'isolated')
+  assert.equal(commands.get('typing').env.VSIDIAN_TEST_MINIMAP_TYPING_PERF, '1')
 })
 
 test('Windows 计时契约先于重负载，按既有 Node 清单无重复、无遗漏，失败仍留红', async () => {

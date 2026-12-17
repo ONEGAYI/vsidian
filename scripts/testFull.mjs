@@ -1,13 +1,13 @@
 // 本地全量：复用现有入口，只有宿主两项直接使用本轮 compile 的产物。
 import { spawn } from 'node:child_process'
 import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs'
-import { availableParallelism } from 'node:os'
+import { availableParallelism, freemem } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 
-export async function runFull(run, cpus = availableParallelism(), platform = process.platform) {
+export async function runFull(run, cpus = availableParallelism(), platform = process.platform, memory = freemem) {
   let failed = false
   async function step(name, command, env = {}) {
     const ok = await run(name, command, env) === 0
@@ -18,7 +18,8 @@ export async function runFull(run, cpus = availableParallelism(), platform = pro
   if (!await npm('compile', 'compile:build')) return 1
 
   // 全量类型检查不复用旧结果。保留 Vitest 按文件隔离，为 Node 和 tsc 留出并发空间。
-  const unitWorkers = Math.max(1, Math.floor(cpus * 0.625))
+  // 每个阶段启动前重新采样。单测与 Node 共享预算；重负载按一对宿主和浏览器计。
+  const slots = gib => Math.max(1, Math.floor(memory() / (gib * 2 ** 30)))
   async function unitTests() {
     let node = ['npm', 'test:unit:node']
     if (platform === 'win32') {
@@ -30,6 +31,7 @@ export async function runFull(run, cpus = availableParallelism(), platform = pro
       await step('hostContract', [tool, flag, host])
       node = [tool, flag, ...files.filter(file => file !== host)]
     }
+    const unitWorkers = Math.min(slots(1), Math.max(1, Math.floor(cpus * 0.625)))
     await Promise.all([
       step('node', node),
       step('unit', ['npm', 'test:unit:vitest', '--', '--maxWorkers=' + unitWorkers]),
@@ -46,7 +48,7 @@ export async function runFull(run, cpus = availableParallelism(), platform = pro
   await step('isolated', ['node', 'test/integration/runTest.mjs'], {
     VSIDIAN_TEST_GROUP: 'all', VSIDIAN_ITEST_SHARDS: '1', VSIDIAN_TEST_FULL_PHASE: 'isolated',
   })
-  const workers = Math.min(6, Math.max(1, Math.floor(cpus * 3 / 8)))
+  const workers = Math.min(6, slots(2), Math.max(1, Math.floor(cpus * 3 / 8)))
   async function hosts() {
     await step('integration', ['node', 'test/integration/runTest.mjs'], {
       VSIDIAN_TEST_GROUP: 'all',
