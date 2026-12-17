@@ -209,9 +209,13 @@ export const wikilinkEmbedCases: Array<[string, () => Promise<void>]> = [
       await post({ kind: 'embed.test.domType', inner: B_INNER, text: '[' })
       await post({ kind: 'embed.test.domType', inner: B_INNER, text: '[' })
       await post({ kind: 'embed.test.domType', inner: B_INNER, text: 't06-c.md#^' })
-      const suggest = await poll('B 内块候选可见', async () => {
+      // 候选来自本地识别。若 B 仍有暂缓输入，Enter 只会推进出站并重查，
+      // 不会接受无 ID 块（F3）。按真实落点核对宿主正文后再选中并确认一次。
+      const typed = B0.slice(0, anchor) + '[[t06-c.md#^]]' + B0.slice(anchor)
+      const suggest = await poll('B 块查询前缀已写回且块候选可见', async () => {
+        if (bDoc.getText() !== typed) return undefined
         const s = await suggestPaint()
-        return s && s.visible === true && (s.itemCount ?? 0) >= 1 ? s : undefined
+        return s?.visible === true && (s.itemCount ?? 0) >= 1 ? s : undefined
       })
       const names = suggest.names ?? []
       assert(names.some((n) => n.includes('t06 子目录无 id 段落行一')),

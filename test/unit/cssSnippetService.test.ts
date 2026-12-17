@@ -1,7 +1,7 @@
 // CSS 片段宿主服务契约（#128）：目录配置与开关的持久化、扫描状态机
 // （默认关闭/排序/读取失败保留最近成功清单）、监听事件去抖、陈旧扫描
 // 作废、用户可见失败提示。存储与文件系统均为注入假件（服务不依赖 vscode）。
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   CssSnippetService,
   type CssSnippetFsPort,
@@ -318,6 +318,58 @@ describe('监听事件去抖与陈旧扫描作废', () => {
     await sleep(30)
     expect(fs.scans).toBe(scansBefore + 1)
     expect(svc.getState().entries.map((e) => e.name)).toEqual(['a.css', 'b.css'])
+  })
+
+  it('普通扫描读盘期间的整目录替换留给下一批，同名入口也更新装载版本', async () => {
+    vi.useFakeTimers()
+    const fs = makeFs(['keep.css', 'other.css'])
+    const svc = makeService(makeStorage(), fs)
+    const blocked = deferred(['keep.css', 'other.css'])
+    try {
+      await svc.setDirectory('D:/snips')
+      await svc.setEnabled('keep.css', true)
+      const before = svc.getLinkItems()[0].v
+      const scans = fs.scans
+      fs.pendingScan = blocked
+      svc.notifyFsEvent('D:/snips/other.css')
+      await vi.advanceTimersByTimeAsync(1)
+      expect(fs.scans).toBe(scans + 1)
+      fs.pendingScan = null
+      svc.notifyFsEvent('D:/snips')
+      await vi.advanceTimersByTimeAsync(1)
+      blocked.resolve()
+      await vi.runAllTimersAsync()
+      expect(fs.scans).toBe(scans + 2)
+      expect(svc.getLinkItems()[0].v).toBeGreaterThan(before)
+    } finally {
+      blocked.resolve()
+      svc.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('目录读取失败不丢弃整目录变更，后续普通文件事件恢复时刷新同名入口', async () => {
+    vi.useFakeTimers()
+    const fs = makeFs(['keep.css', 'other.css'])
+    const svc = makeService(makeStorage(), fs)
+    try {
+      await svc.setDirectory('D:/snips')
+      await svc.setEnabled('keep.css', true)
+      const before = svc.getLinkItems()[0].v
+      fs.fail = true
+      svc.notifyFsEvent('D:/snips')
+      await vi.runAllTimersAsync()
+      expect(svc.getState().readError).toBe(true)
+      expect(svc.getLinkItems()[0].v).toBe(before)
+      fs.fail = false
+      svc.notifyFsEvent('D:/snips/other.css')
+      await vi.runAllTimersAsync()
+      expect(svc.getState().readError).toBe(false)
+      expect(svc.getLinkItems()[0].v).toBeGreaterThan(before)
+    } finally {
+      svc.dispose()
+      vi.useRealTimers()
+    }
   })
 
   it('慢扫描被后发扫描作废：先完成的旧结果不落地', async () => {

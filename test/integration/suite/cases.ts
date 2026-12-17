@@ -10519,18 +10519,18 @@ export const cases: Array<[string, () => Promise<void>]> = [
       v.selectionOffset === wordFrom && v.selectionHead === wordTo)
     assert(await vscode.commands.executeCommand('onegayi.vsidian.format.highlight') === true,
       '高亮命令应命中活动 Live 面板')
-    await poll('高亮选区包裹写回权威文档', () =>
-      doc.getText() === HIGHLIGHT_DOC_TEXT.replace('普通段落。', '==普通段落==。') ? true : undefined)
-    // 光标进高亮内再触发：取消整段
     const wrapped = HIGHLIGHT_DOC_TEXT.replace('普通段落。', '==普通段落==。')
+    const first = await waitForWriteReceipt('高亮选区包裹写回权威文档', uri, doc, wrapped, before)
+    assert(first.appliedEdits - before.appliedEdits === 1,
+      `高亮包裹应恰好一笔写回，实际 ${first.appliedEdits - before.appliedEdits}`)
+    // 光标进高亮内再触发：取消整段
     const inside = wrapped.indexOf('普通段落') + 1
     await vscode.commands.executeCommand(CMD.postToPanel, uri,
       { kind: 'table.test.crossSelect', anchor: inside, head: inside })
     await waitViewState('highlight.md', (v) => v.selectionOffset === inside && v.selectionHead === inside)
     assert(await vscode.commands.executeCommand('onegayi.vsidian.format.highlight') === true,
       '围栏内再触发应命中活动 Live 面板')
-    await poll('高亮两态取消写回', () => doc.getText() === HIGHLIGHT_DOC_TEXT ? true : undefined)
-    const after = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    const after = await waitForWriteReceipt('高亮两态取消写回', uri, doc, HIGHLIGHT_DOC_TEXT, first)
     assert(after.appliedEdits - before.appliedEdits === 2,
       `包裹与取消各一笔写回，实际 ${after.appliedEdits - before.appliedEdits}`)
     if (doc.isDirty) {
@@ -11132,9 +11132,16 @@ export const cases: Array<[string, () => Promise<void>]> = [
         `读取失败应保留最近成功清单，实际 ${JSON.stringify(failed.entries)}`)
       assert(failed.version > 0, '读取失败不得推进版本（不触发面板重装/撤下）')
 
-      // 目录恢复 + 真实刷新命令：清单保留的直接证据——无需重新启用即自动
-      // 重新生效（恢复后的成功扫描推进版本并广播）
+      // 仅恢复目录和同名文件，不能靠手动刷新掩盖目录监听丢失或旧样式缓存。
       await vscode.workspace.fs.createDirectory(wsUri('css-snippets'))
+      await writeSnippetCss('css-snippets/keep.css', css.replace('120, 130, 140', '150, 160, 170'))
+      await poll('目录恢复后自动清除读取失败', async () => {
+        const st = await snippetState()
+        return !st.readError && st.entries.some((e) => e.name === 'keep.css' && e.enabled) ? st : undefined
+      }, 15000)
+      await waitViewState('mode.md', (v) => v.cssProbe?.liveHeadingDecorationColor === 'rgb(150, 160, 170)', 0, 15000)
+
+      // 再用真实刷新命令恢复原样式，保留手动刷新链路的验收。
       await writeSnippetCss('css-snippets/keep.css', css)
       await vscode.commands.executeCommand('onegayi.vsidian.cssSnippets.refresh')
       await poll('刷新后失败态清除', async () => {
@@ -18837,9 +18844,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
     // B 权威文本收到插入（经 B 会话标准 edit.request——宿主 B 会话 applyEdit）；
     // same-dir 模式 = B 同目录落盘（subpath 属 workspace-root 模式，此处不
     // 参与——与 #161 主面板语义完全同款，插入为时间戳名 percent-encoded 引用）
+    // 图片引用的正文变更可能早于 dirty 通知，两者同到才检查未保存状态。
     const bDoc = await poll('B 收到粘贴插入', () => {
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === targetUri.toString())
-      return doc && /!\[Pasted image \d{14}\]\(Pasted%20image%20\d{14}\.png\)/.test(doc.getText()) ? doc : undefined
+      return doc?.isDirty && /!\[Pasted image \d{14}\]\(Pasted%20image%20\d{14}\.png\)/.test(doc.getText()) ? doc : undefined
     })
     assert(bDoc.isDirty, '粘贴插入后目标 B dirty（未保存）')
 

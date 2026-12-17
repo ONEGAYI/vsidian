@@ -5,7 +5,7 @@
 import * as vscode from 'vscode'
 import { realpath } from 'fs/promises'
 import { watch, existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { CssSnippetService, type CssSnippetFsPort } from './cssSnippetService'
 import { isSnippetFileName, fileTypeMatches } from '../shared/cssSnippets'
 import { t } from '../shared/i18n'
@@ -54,8 +54,38 @@ async function realpathNode(path: string): Promise<string | null> {
   }
 }
 
-/** 第一层清单增删沿用 VSCode watcher；导入闭包另有独立监听。 */
+/** 目录整体移除时，宿主可能只报告目录本身，目录内的 CSS 模式匹配不到。
+ *  父目录只监听一层，按实际路径筛选，避免将目录名中的 [] 等当作 glob。 */
 function watchSnippetDirectory(
+  directory: string,
+  onEvent: (changedPath: string | null) => void,
+): () => void {
+  let stopFiles = watchSnippetFiles(directory, onEvent)
+  const root = resolve(directory)
+  const parent = dirname(root)
+  if (parent === root) return stopFiles
+
+  const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(parent), '*'))
+  const deleted = watcher.onDidDelete(uri => {
+    if (relative(root, uri.fsPath) === '') onEvent(directory)
+  })
+  const created = watcher.onDidCreate(uri => {
+    if (relative(root, uri.fsPath) !== '') return
+    // 删除后旧订阅可能已失效；新目录中的后续编辑也必须继续生效。
+    stopFiles()
+    stopFiles = watchSnippetFiles(directory, onEvent)
+    onEvent(directory)
+  })
+  return () => {
+    deleted.dispose()
+    created.dispose()
+    watcher.dispose()
+    stopFiles()
+  }
+}
+
+/** 第一层清单增删沿用 VSCode watcher；导入闭包另有独立监听。 */
+function watchSnippetFiles(
   directory: string,
   onEvent: (changedPath: string | null) => void,
 ): () => void {
