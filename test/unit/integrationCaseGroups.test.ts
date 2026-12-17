@@ -524,6 +524,8 @@ it('CI 必须在敏感组真实执行 PDF 导出，显式浏览器路径同时�
   const jobs = parse(readFileSync('.github/workflows/ci.yml', 'utf8')).jobs
   const step = jobs['integration-sensitive'].steps.find((s: { env?: Record<string, string> }) =>
     s.env?.VSIDIAN_TEST_GROUP === 'sensitive')
+  expect(step.run).toContain('fonts-noto-cjk')
+  expect(step.run).toContain('fc-list :lang=zh')
   expect(step.run).toContain('command -v google-chrome')
   expect(step.run).toContain('export VSIDIAN_TEST_PDF_BROWSER')
   const suite = (name: string) => readFileSync('test/integration/suite/' + name + '.ts', 'utf8')

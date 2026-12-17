@@ -377,6 +377,16 @@ jobs:
         env:
           VSIDIAN_TEST_GROUP: sensitive
         run: |
+          # 中文正文、书签定位和分页需要真实 CJK 字形，不能以缺字方框代替。
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$sources"
+          apt=(sudo apt-get -o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-)
+          if ! apt-cache show fonts-noto-cjk >/dev/null 2>&1; then
+            "${apt[@]}" update --error-on=any
+          fi
+          "${apt[@]}" install -y fonts-noto-cjk
+          test -n "$(fc-list :lang=zh family)"
+          fc-match 'sans-serif:lang=zh-cn'
           VSIDIAN_TEST_PDF_BROWSER="$(command -v google-chrome)"
           test -x "$VSIDIAN_TEST_PDF_BROWSER"
           export VSIDIAN_TEST_PDF_BROWSER
