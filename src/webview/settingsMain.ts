@@ -200,7 +200,6 @@ vscode.postMessage({ kind: 'addons.behaviorsViewGet' })
 // #546 T07 主题目录：同「装载即拉取」模式（addons.themesState 应答；
 // 目录注册/回收、主题首选保存与组件可用性变化后宿主推送对账）
 vscode.postMessage({ kind: 'addons.themesGet' })
-vscode.postMessage({ kind: 'about.get' })
 // #351 T02 装载器就绪上报（设置页 webview 安装装载器后与面板重载后各发
 // 一次）：宿主按当前期望装载清单幂等推送组件设置页指令（addon.load）
 vscode.postMessage({ kind: 'addonPage.ready' })
