@@ -197,28 +197,70 @@ it('T15 在宿主正文同步且光标落位之后，才向真实 DOM 发送一�
   ])
 })
 
-it('跨段包裹正文先变、applyEdit 稍后回执时仍严格检查一笔写回', async () => {
-  const start = source.text.indexOf("    const once = '*包裹段甲")
-  const end = source.text.indexOf('// 第二键：包裹后选区', start)
+it.each([
+  ['跨段包裹', '第一键跨段包裹写回', 'once', '*包裹段甲*\n\n*包裹段乙*\n'],
+  ['IME 补全', 'IME 提交补全写回权威文档', 'completed', '符号输入正文段（）\n'],
+  ['IME 包裹', 'IME 定稿提交包裹重建写回权威文档', 'wrapped', '（包裹段甲）\n\n包裹段乙\n'],
+  ['跨段 IME', '跨段 IME 包裹写回权威', 'wrapped', '（包裹段甲）\n\n（包裹段乙）\n'],
+])('%s 正文先变、applyEdit 稍后回执时仍严格检查一笔写回', async (_scenario, label, variable, expected) => {
+  const helper = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'waitForWriteReceipt')
+  const labelAt = source.text.indexOf("'" + label)
+  const start = source.text.lastIndexOf('\n', labelAt)
+  const end = source.text.indexOf('\n', source.text.indexOf('实际 ${', labelAt))
   expect(start).toBeGreaterThan(0)
   expect(end).toBeGreaterThan(start)
-  const code = ts.transpile(`return (async () => { ${source.text.slice(start, end)} })();`, { target: ts.ScriptTarget.ES2022 })
-  const run = new Function('vscode', 'CMD', 'uri', 'doc', 'poll', 'initial', 'assert', code)
+  const text = `${helper?.getText(source) ?? ''}; return (async () => { ${source.text.slice(start, end)} })();`
+  const code = ts.transpile(text, { target: ts.ScriptTarget.ES2022 })
+  const run = new Function('vscode', 'CMD', 'uri', 'doc', 'poll', 'initial', 'assert', variable, code)
   const simulate = (count: number) => {
     let reads = 0
     return run({ commands: { executeCommand: async () => ({ appliedEdits: reads++ === 0 ? 4 : 4 + count }) } },
-      { sessionState: 'session' }, 'file:///wrap', { getText: () => '*包裹段甲*\n\n*包裹段乙*\n' },
+      { sessionState: 'session' }, 'file:///wrap', { getText: () => expected },
       async (label: string, sample: () => Promise<unknown>) => {
         for (let n = 0; n < 3; n++) {
           const value = await sample()
           if (value !== undefined) return value
         }
         throw new Error(label)
-      }, { appliedEdits: 4 }, (ok: boolean, message: string) => { if (!ok) throw new Error(message) })
+      }, { appliedEdits: 4 }, (ok: boolean, message: string) => { if (!ok) throw new Error(message) }, expected)
   }
   await simulate(1)
-  await expect(simulate(2)).rejects.toThrow(/一次写回，实际 2/)
+  await expect(simulate(2)).rejects.toThrow(/实际 2/)
   await expect(simulate(0)).rejects.toThrow()
+})
+
+it('重建用例在写新文件之前排除前例迟到的删除，仍要求真实增量恰好加一条边', async () => {
+  const start = source.text.indexOf('type IndexState =', source.text.indexOf('索引维护：完整重建读盘'))
+  const end = source.text.indexOf('// 磁盘改写（去引用）', start)
+  expect(start).toBeGreaterThan(0)
+  expect(end).toBeGreaterThan(start)
+  const code = ts.transpile(`return (async () => { ${source.text.slice(start, end)} })();`, { target: ts.ScriptTarget.ES2022 })
+  const run = new Function('vscode', 'CMD', 'wsDir', 'normFsPath', 'wsUri', 'poll', code)
+  async function simulate(delta: number) {
+    const actions: string[] = []
+    let edges = 204 // #556 已删掉临时文件，但三条出链尚未从索引移除。
+    const result = run({
+      commands: { executeCommand: async (cmd: string, msg?: { kind: string }) => {
+        if (cmd === 'settings') {
+          actions.push(msg!.kind)
+          edges = 201
+          return
+        }
+        return { available: true, rebuilding: false, roots: [{ fsPath: '/w', hasData: true,
+          scanning: false, verifying: false, queued: 0, fileCount: 321, edgeCount: edges, catalogScanning: false, catalogComplete: true }] }
+      } },
+      workspace: { fs: { writeFile: async (name: string) => { actions.push(name); edges = 201 + delta } } },
+    }, { injectSettingsPageMessage: 'settings' }, '/w', (s: string) => s, (s: string) => s,
+    async (label: string, sample: () => Promise<unknown>) => {
+      const value = await sample()
+      if (value === undefined) throw new Error(label)
+      return value
+    })
+    await result
+    return actions
+  }
+  expect(await simulate(1)).toEqual(['index.rebuild', 'rebuild-doc.md'])
+  for (const delta of [0, 2]) await expect(simulate(delta)).rejects.toThrow('增量入索引')
 })
 
 it('索引计数相同但目录清单仍在扫描时，不启动下一次排除模式变更', () => {

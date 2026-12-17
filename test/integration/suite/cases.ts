@@ -1456,6 +1456,18 @@ async function waitLinkLog(
   })
 }
 
+// 文档通知可能早于 workspace.applyEdit 的回执。先等正文和计数都更新，
+// 调用方再严格断言一笔，不能轮询到恰好 1 从而掩盖多次写回。
+async function waitForWriteReceipt(
+  label: string, uri: string, doc: vscode.TextDocument, expected: string, initial: SessionState,
+): Promise<SessionState> {
+  return poll(label, async () => {
+    if (doc.getText() !== expected) return undefined
+    const state = await vscode.commands.executeCommand<SessionState>(CMD.sessionState, uri)
+    return state?.appliedEdits !== initial.appliedEdits && doc.getText() === expected ? state : undefined
+  })
+}
+
 async function waitSessionReady(file: string): Promise<SessionState> {
   const uri = wsUri(file).toString()
   let last: SessionState | undefined
@@ -10539,8 +10551,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     })
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sync.test.composition', phase: 'end', text: '（' })
     const completed = '符号输入正文段（）\n'
-    await poll('IME 提交补全写回权威文档', () => doc.getText() === completed ? true : undefined)
-    const state1 = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    const state1 = await waitForWriteReceipt('IME 提交补全写回权威文档', uri, doc, completed, initial)
     assert(state1.appliedEdits - initial.appliedEdits === 1,
       `补全应为一次写回，实际 ${state1.appliedEdits - initial.appliedEdits}`)
     // 绘制层断言：补全产物在真宿主可见（不能只看 DOM 文本）
@@ -10655,12 +10666,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await waitViewState('symbol-wrap.md', (v) => v.selectionOffset === 0 && v.selectionHead === 10)
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'table.test.domType', text: '*' })
     const once = '*包裹段甲*\n\n*包裹段乙*\n'
-    // 文档变更通知可早于 applyEdit 的 Promise 回执。等计数离开初值，再严格判定恰好一笔。
-    const state1 = await poll('第一键跨段包裹写回（各段包裹、空行保留）', async () => {
-      if (doc.getText() !== once) return undefined
-      const state = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
-      return state.appliedEdits !== initial.appliedEdits ? state : undefined
-    })
+    const state1 = await waitForWriteReceipt('第一键跨段包裹写回（各段包裹、空行保留）', uri, doc, once, initial)
     assert(state1.appliedEdits - initial.appliedEdits === 1,
       `跨段包裹应为一次写回，实际 ${state1.appliedEdits - initial.appliedEdits}`)
 
@@ -10776,8 +10782,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     })
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sync.test.composition', phase: 'end', text: '（' })
     const wrapped = '（包裹段甲）\n\n包裹段乙\n'
-    await poll('IME 定稿提交包裹重建写回权威文档', () => doc.getText() === wrapped ? true : undefined)
-    const state1 = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    const state1 = await waitForWriteReceipt('IME 定稿提交包裹重建写回权威文档', uri, doc, wrapped, initial)
     assert(state1.appliedEdits - initial.appliedEdits === 1,
       `IME 包裹应为组合净输入与重建合并后一次写回，实际 ${state1.appliedEdits - initial.appliedEdits}`)
 
@@ -10807,8 +10812,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sync.test.composition', phase: 'start', text: '' })
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sync.test.composition', phase: 'update', text: '（' })
     await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'sync.test.composition', phase: 'end', text: '（' })
-    await poll('跨段 IME 包裹写回权威', () => doc.getText() === wrapped ? true : undefined)
-    const after = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    const after = await waitForWriteReceipt('跨段 IME 包裹写回权威', uri, doc, wrapped, initial)
     assert(after.appliedEdits - initial.appliedEdits === 1,
       `跨段 IME 应只写回一笔，实际 ${after.appliedEdits - initial.appliedEdits}`)
     await vscode.commands.executeCommand(CMD.injectMessage, uri, { kind: 'history.request', op: 'undo' })
@@ -14037,15 +14041,24 @@ export const cases: Array<[string, () => Promise<void>]> = [
     type IndexState = {
       available: boolean
       rebuilding: boolean
-      roots: Array<{ fsPath: string; fileCount: number; edgeCount: number; hasData: boolean }>
+      roots: Array<{
+        fsPath: string; fileCount: number; edgeCount: number; hasData: boolean
+        scanning: boolean; verifying: boolean; queued: number; catalogScanning: boolean; catalogComplete: boolean
+      }>
       storageRoot: string | null
     }
     const state = async (): Promise<IndexState> =>
       (await vscode.commands.executeCommand('onegayi.vsidian._test.getVaultIndexState')) as IndexState
     const rootOf = (s: IndexState) => s.roots.find((r) => normFsPath(r.fsPath) === normFsPath(wsDir))!
+    // #556 清理临时来源后，watcher 删除通知可能尚未入队（实测 queued=0，
+    // 边数仍为 204，稍后才变为 201）。只在写入之前从磁盘建立计数基线。
+    await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'index.rebuild' })
     const initial = await poll('索引就绪', async () => {
       const s = await state()
-      return s.available && rootOf(s).hasData && rootOf(s).edgeCount > 0 ? s : undefined
+      const root = rootOf(s)
+      return s.available && !s.rebuilding && root?.hasData && root.edgeCount > 0 &&
+        !root.scanning && !root.verifying && root.queued === 0 &&
+        !root.catalogScanning && root.catalogComplete ? s : undefined
     })
     const baseEdges = rootOf(initial).edgeCount
     // 新文档带出链（watcher 增量路径）
@@ -14053,7 +14066,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     await poll('增量入索引', async () => {
       const s = await state()
       return rootOf(s).edgeCount === baseEdges + 1 ? s : undefined
-    })
+    }, 20000, async () => `基线边数=${baseEdges}，当前根=${JSON.stringify(rootOf(await state()))}`)
     // 磁盘改写（去引用）后完整重建：经设置页链路触发（与按钮同一入口）
     await vscode.workspace.fs.writeFile(wsUri('rebuild-doc.md'), Buffer.from('# 重建后\n\n引用消失。\n'))
     await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'index.rebuild' })
