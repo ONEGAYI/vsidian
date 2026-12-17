@@ -11132,9 +11132,16 @@ export const cases: Array<[string, () => Promise<void>]> = [
         `读取失败应保留最近成功清单，实际 ${JSON.stringify(failed.entries)}`)
       assert(failed.version > 0, '读取失败不得推进版本（不触发面板重装/撤下）')
 
-      // 目录恢复 + 真实刷新命令：清单保留的直接证据——无需重新启用即自动
-      // 重新生效（恢复后的成功扫描推进版本并广播）
+      // 仅恢复目录和同名文件，不能靠手动刷新掩盖目录监听丢失或旧样式缓存。
       await vscode.workspace.fs.createDirectory(wsUri('css-snippets'))
+      await writeSnippetCss('css-snippets/keep.css', css.replace('120, 130, 140', '150, 160, 170'))
+      await poll('目录恢复后自动清除读取失败', async () => {
+        const st = await snippetState()
+        return !st.readError && st.entries.some((e) => e.name === 'keep.css' && e.enabled) ? st : undefined
+      }, 15000)
+      await waitViewState('mode.md', (v) => v.cssProbe?.liveHeadingDecorationColor === 'rgb(150, 160, 170)', 0, 15000)
+
+      // 再用真实刷新命令恢复原样式，保留手动刷新链路的验收。
       await writeSnippetCss('css-snippets/keep.css', css)
       await vscode.commands.executeCommand('onegayi.vsidian.cssSnippets.refresh')
       await poll('刷新后失败态清除', async () => {

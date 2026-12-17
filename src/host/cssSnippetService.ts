@@ -392,14 +392,14 @@ export class CssSnippetService {
       this.pendingChanges.has(PATHLESS_MARKER) ||
       [...this.pendingChanges].some((p) => {
         if (!p.startsWith(`${dirNorm}/`)) {
-          return true // 目录外路径（不应发生）：保守重扫
+          return true // 目录自身创建/删除，或目录外路径：权威重扫
         }
         const rel = p.slice(dirNorm.length + 1)
         return !rel.includes('/') && isSnippetFileName(rel)
       })
     if (needsScan) {
-      // 权威重扫（清单可能增删/入口内容变化）；批内路径由 scan 的归因拍消费
-      await this.scan('scan')
+      // 整目录替换可能只收到根路径，文件同名也不能复用旧内容版本。
+      await this.scan('scan', { reloadAll: this.pendingChanges.has(dirNorm) })
       return
     }
     const pending = new Set(this.pendingChanges)
