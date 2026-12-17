@@ -43,10 +43,14 @@ export async function runFull(run, cpus = availableParallelism(), platform = pro
     npm('apiBaseline', 'check:addonapi:baseline').then(ok => ok && npm('api', 'check:addoncompat')),
   ])
 
+  await step('isolated', ['node', 'test/integration/runTest.mjs'], {
+    VSIDIAN_TEST_GROUP: 'all', VSIDIAN_ITEST_SHARDS: '1', VSIDIAN_TEST_FULL_PHASE: 'isolated',
+  })
   const workers = Math.min(6, Math.max(1, Math.floor(cpus * 3 / 8)))
   async function hosts() {
     await step('integration', ['node', 'test/integration/runTest.mjs'], {
       VSIDIAN_TEST_GROUP: 'all',
+      VSIDIAN_TEST_FULL_PHASE: 'parallel',
       VSIDIAN_ITEST_SHARDS: String(workers),
       ...(workers > 1 ? { VSIDIAN_TEST_SHARD_STRATEGY: 'duration' } : {}),
     })
@@ -107,7 +111,7 @@ async function main() {
   const env = { ...process.env }
   // 不能继承上次调试的筛选、单片或 minimap 专项；宿主路径、桌面和浏览器通道照常生效。
   for (const key of Object.keys(env)) {
-    if (/^VSIDIAN_TEST_(CASES|GROUP|SHARD|SHARD_STRATEGY|BROWSER_GROUP|MINIMAP_.*)$/.test(key)) delete env[key]
+    if (/^VSIDIAN_TEST_(CASES|GROUP|FULL_PHASE|SHARD|SHARD_STRATEGY|BROWSER_GROUP|MINIMAP_.*)$/.test(key)) delete env[key]
   }
   const logs = path.join(root, 'logs')
   mkdirSync(logs, { recursive: true })
@@ -131,14 +135,16 @@ async function main() {
     const fd = openSync(path.join(dir, name + '.log'), 'w')
     try {
       step.exitCode = await launch(args, { ...env, ...overrides }, fd)
-      if (name === 'integration' || name === 'appearance') {
+      if (name === 'isolated' || name === 'integration' || name === 'appearance') {
         const shards = Number(overrides.VSIDIAN_ITEST_SHARDS ?? 1)
-        const reports = []
+        const solo = path.join(dir, 'integration-isolated.log')
+        const reports = name === 'integration' ? [solo] : []
         for (let i = 1; i <= shards; i++) {
           const file = name === 'appearance' ? 'text-appearance.log'
             : 'integration-dev' + (shards === 1 ? '' : '-s' + i) + '.log'
-          copyFileSync(path.join(root, '.vscode-test', file), path.join(dir, file))
-          reports.push(path.join(dir, file))
+          const archived = name === 'isolated' ? solo : path.join(dir, file)
+          copyFileSync(path.join(root, '.vscode-test', file), archived)
+          reports.push(archived)
         }
         if (name === 'integration' && step.exitCode === 0) {
           const names = verifyCoverage(reports.map(file => readFileSync(file, 'utf8')))

@@ -458,6 +458,21 @@ it('四个 core 分片与第五组无交集、无漏项，其他同领域用例�
   }
 })
 
+it('本地独占输入耗时与真实 CDN 下载，其他用例不换片、不重复、不缺项', () => {
+  const all = productionCases()
+  const isolated = selectIntegrationCases(all, { fullPhase: 'isolated' }).selected
+  expect(isolated.map(([name]) => name.split('：')[0]).sort()).toEqual(['滚动回收与输入路径', 'jieba 端到端'].sort())
+  const rest = Array.from({ length: 6 }, (_, i) => {
+    const shard = { shard: (i + 1) + '/6', shardStrategy: 'duration' }
+    const normal = selectIntegrationCases(all, shard).selected
+    const parallel = selectIntegrationCases(all, { ...shard, fullPhase: 'parallel' }).selected
+    expect(parallel).toEqual(normal.filter(entry => !isolated.includes(entry)))
+    return parallel
+  }).flat()
+  expect([...isolated, ...rest].map(([n]) => n).sort()).toEqual(all.map(([n]) => n).sort())
+  expect(() => selectIntegrationCases(all, { fullPhase: 'wrong' })).toThrow(/FULL_PHASE/)
+})
+
 it.each([4, 6, 7, 8])('按耗时分 %i 片恰好覆盖 core，片内仍按登记顺序执行', (total) => {
   const all = productionCases()
   const core = selectIntegrationCases(all, { group: 'core' }).selected

@@ -17,7 +17,7 @@ test('全量只构建一次；并行运行真实宿主和浏览器；敏感组�
   assert.equal(result, 0)
   assert.deepEqual(started.map(s => s.name).sort(), [
     'compile', 'tree', 'docs', 'styleBaseline', 'style', 'apiBaseline', 'api',
-    'unit', 'node', 'types', 'integration', 'appearance', 'browser', 'sensitive', 'typing',
+    'unit', 'node', 'types', 'isolated', 'integration', 'appearance', 'browser', 'sensitive', 'typing',
   ].sort())
   const step = name => started.find(s => s.name === name)
   const before = (a, b) => assert.ok(started.indexOf(step(a)) < started.indexOf(step(b)))
@@ -29,7 +29,14 @@ test('全量只构建一次；并行运行真实宿主和浏览器；敏感组�
   assert.ok(overlaps.some(pair => pair.includes('unit') && pair.includes('types')))
   assert.deepEqual(step('integration').command, ['node', 'test/integration/runTest.mjs'])
   assert.deepEqual(step('appearance').command, ['node', 'test/integration/runTextAppearance.mjs'])
+  assert.deepEqual(step('isolated').command, step('integration').command)
+  assert.deepEqual(step('isolated').env, {
+    VSIDIAN_TEST_GROUP: 'all', VSIDIAN_ITEST_SHARDS: '1', VSIDIAN_TEST_FULL_PHASE: 'isolated',
+  })
+  assert.ok(!overlaps.some(pair => pair.includes('isolated')))
+  before('isolated', 'integration')
   assert.deepEqual(step('integration').env, {
+    VSIDIAN_TEST_FULL_PHASE: 'parallel',
     VSIDIAN_TEST_GROUP: 'all', VSIDIAN_ITEST_SHARDS: '6', VSIDIAN_TEST_SHARD_STRATEGY: 'duration',
   })
   assert.deepEqual(step('browser').command, ['npm', 'test:browser', '--', '--shard=1/1', '--workers=6'])
@@ -87,7 +94,7 @@ test('全量不接受缺片、重复或缺失终态，即使进程退出 0', asy
 })
 
 test('失败不能被后续成功掩盖；基线不可信不运行依赖它的检查，构建失败不使用旧产物', async () => {
-  for (const failed of ['compile', 'styleBaseline', 'apiBaseline', 'types', 'unit', 'node', 'integration', 'browser', 'sensitive', 'typing']) {
+  for (const failed of ['compile', 'styleBaseline', 'apiBaseline', 'types', 'unit', 'node', 'isolated', 'integration', 'browser', 'sensitive', 'typing']) {
     const seen = []
     const code = await runFull(async name => {
       seen.push(name)
