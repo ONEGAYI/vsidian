@@ -557,7 +557,7 @@ def merge_data(base: dict, ours: dict, theirs: dict, decisions: dict | None = No
     versions = []
     for label, value in (("base", base), ("ours", ours), ("theirs", theirs)):
         try:
-            version = normalize_data(value)
+            version = migrate_v1_to_v2(value)[0]
             # 最后一项恢复默认时仍按字段合并，不把整个 config 当作删除。
             version.setdefault("config", {})
             versions.append(version)
@@ -2397,12 +2397,12 @@ class TreeTool:
                     path = path.rsplit("/", 1)[0]
                     resume.add(path)
 
-        def visit(directory, prefix, children, inherited):
+        def visit(directory, prefix, children, inherited, parent_excluded=False):
             stopped = effective_stop_scan(tree, prefix)
             if stopped and prefix not in resume:
                 return
             active = inherited
-            if not native:
+            if not native and not parent_excluded:
                 active = inherited + _read_ignore_rules(directory / ".gitignore", prefix)
             if stopped:
                 paths = (directory / k for k in sorted(children, key=sort_key) if is_dir(children[k]))
@@ -2419,10 +2419,13 @@ class TreeTool:
                 if skill and rel.startswith(skill + "/") and name in ("__pycache__", ".history.json"):
                     continue
                 directory_entry = path.is_dir()
-                if node is None:
-                    # 忽略规则只过滤未收录项；已登记目录的扫描与恢复由 stop-scan 决定。
+                # 登记允许继续核对目录内的已登记项，但不解除未登记后代继承的排除态。
+                excluded = parent_excluded
+                if not excluded and (directory_entry or node is None):
                     rule = next((r for r in reversed(active) if r.matches(rel, directory_entry)), None)
-                    if rule and not rule.negated:
+                    excluded = rule is not None and not rule.negated
+                if node is None:
+                    if excluded:
                         continue
                     if fs:
                         if directory_entry:
@@ -2432,7 +2435,7 @@ class TreeTool:
                 if directory_entry:
                     if path.is_symlink() or (fs and not is_dir(node)):
                         continue
-                    visit(path, rel, node.get("children", {}) if node else {}, active)
+                    visit(path, rel, node.get("children", {}) if node else {}, active, excluded)
                 elif not stopped and name.lower().endswith(".md") and not path.is_symlink():
                     if not skill or not rel.startswith(skill + "/"):
                         md_files.append((rel, path))

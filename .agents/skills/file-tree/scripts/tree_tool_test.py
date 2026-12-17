@@ -409,6 +409,29 @@ class SchemaV2Test(SandboxTest):
                                     ("dir", "ok.tmp", "qa2.txt", "s/one/sub/b", "s/root")]
                          + ["W: 目录未收录进树: unlisted/"])
 
+    def test_fs_registered_directory_inherits_exclusion_until_parent_is_reincluded(self):
+        for source in ("gitignore", "native"):
+            tool = self.make_tool({"config": {"check_mode": "fs", "ignore_source": source}, "tree": {}})
+            root = tool.repo_root
+            rules = root / ".gitignore" if source == "gitignore" else tool.tree_json.parent / ".treeignore"
+            (root / "build/sub").mkdir(parents=True)
+            for name in ("keep.md", "scratch.md", "ignored.txt", "sub/scratch.md"):
+                (root / "build" / name).touch()
+            tool.add("build", desc="构建目录", is_dir_entry=True)
+            tool.add("build/keep.md", desc="说明", detail=["构建说明"])
+            tool.add("build/sub", desc="子目录", is_dir_entry=True)
+            tool.render()
+            for patterns, visible in (
+                ("/build/\n!/build/scratch.md", None),
+                ("/build/*\n!/build/scratch.md", "build/scratch.md"),
+                ("/build/*\n!/build/sub/scratch.md", None),
+                ("/build/*\n!/build/sub/\n!/build/sub/scratch.md", "build/sub/scratch.md"),
+            ):
+                with self.subTest(source=source, patterns=patterns):
+                    rules.write_text(".agents/\nAGENTS.md\n.gitignore\n" + patterns + "\n", encoding="utf-8")
+                    expected = [f"E(strict): W: 文件未收录进树: {visible}"] if visible else []
+                    self.assertEqual(tool.check(strict=True), (expected, []))
+
     def test_fs_ignore_only_prunes_unregistered_entries(self):
         tool = self.make_tool({"config": {"check_mode": "fs", "ignore_source": "native"}, "tree": {}})
         root = tool.repo_root
@@ -421,24 +444,27 @@ class SchemaV2Test(SandboxTest):
         tool.render()
         errors, warnings = tool.check()
         self.assertEqual(errors, [])
-        self.assertIn("W: 文件未收录进树: .agents/new.txt", warnings)
+        self.assertNotIn(".agents/new.txt", str(warnings))
+        self.assertNotIn(".agents/skills/", str(warnings))
         self.assertNotIn(".cache", str(warnings))
         self.assertIn(".agents/.note.md", str(warnings))
 
-    def test_fs_ignore_does_not_cut_off_resume_path(self):
+    def test_fs_resume_does_not_override_excluded_ancestor(self):
         tool = self.make_tool({"config": {"check_mode": "fs"}, "tree": {}})
         root = tool.repo_root
         (root / "a/.mid/watch").mkdir(parents=True)
         (root / ".gitignore").write_bytes(b".*\n")
         (root / "a/.mid/watch/new.md").write_text(view_tree_markers("orphan")[0], encoding="utf-8")
+        (root / "a/.mid/watch/keep.md").write_text(view_tree_markers("known")[0], encoding="utf-8")
         tool.add("a", desc="停步", stop_scan=True)
         tool.add("a/.mid", desc="继承")
         tool.add("a/.mid/watch", desc="恢复", stop_scan=False)
+        tool.add("a/.mid/watch/keep.md", desc="说明", detail=["已登记文档"])
         tool.render()
         errors, warnings = tool.check()
         self.assertEqual(errors, [])
-        self.assertIn("W: 文件未收录进树: a/.mid/watch/new.md", warnings)
-        self.assertEqual(sum("new.md" in w for w in warnings), 2)
+        self.assertNotIn("new.md", str(warnings))
+        self.assertIn("a/.mid/watch/keep.md:1 id=known", str(warnings))
 
     def test_scan_returns_fs_warnings_separately_from_orphans(self):
         from unittest import mock
@@ -469,7 +495,8 @@ class SchemaV2Test(SandboxTest):
             (root / rel).write_text(view_tree_markers("ghost")[0], encoding="utf-8")
         tool.add("saved", desc="已收录目录", is_dir_entry=True)
         tool.add("saved/known.md", desc="文档", detail=["已收录文档"])
-        (root / "saved/.gitignore").write_bytes(b"*.md\n")
+        (root / "saved/.gitignore").write_bytes(b"*.md\n!scratch.md\n")
+        (root / "saved/scratch.md").write_text(view_tree_markers("ghost")[0], encoding="utf-8")
         tool.render()
         errors, warnings = tool.check()
         self.assertEqual(errors, [])
@@ -743,6 +770,43 @@ class SortKeyTest(unittest.TestCase):
 
 
 class MergeDataTest(unittest.TestCase):
+    def test_merge_migrates_new_v1_empty_directory(self):
+        base = {"schema_version": 1, "tree": {}}
+        ours = {"schema_version": 2, "tree": {"ours.md": {"desc": "本地"}}}
+        theirs = {"schema_version": 1, "tree": {"fixtures": {"desc": "样例", "children": {}}}}
+        plan = merge_data(base, ours, theirs)
+        self.assertEqual(plan["status"], "merged")
+        self.assertIn("ours.md", plan["result"]["tree"])
+        self.assertIs(plan["result"]["tree"]["fixtures"].get("stop-scan"), True)
+
+    def test_merge_preserves_explicit_v2_resume_on_v1_empty_directory(self):
+        base = {"tree": {"fixtures": {"desc": "样例", "children": {}}}}
+        ours = {"schema_version": 2, "tree": {"fixtures": {"desc": "样例", "children": {}, "stop-scan": False}}}
+        theirs = {"tree": {"fixtures": {"desc": "样例", "children": {}}, "other.md": {"desc": "新增"}}}
+        plan = merge_data(base, ours, theirs)
+        self.assertEqual(plan["status"], "merged")
+        self.assertIn("other.md", plan["result"]["tree"])
+        self.assertIs(plan["result"]["tree"]["fixtures"].get("stop-scan"), False)
+
+    def test_merge_v1_expansion_removes_migrated_stop(self):
+        base = {"tree": {"fixtures": {"desc": "样例", "children": {}}}}
+        ours = {"schema_version": 2, "tree": {"fixtures": {"desc": "样例", "children": {}, "stop-scan": True}}}
+        theirs = {"tree": {"fixtures": {"desc": "样例", "children": {"case.md": {"desc": "样例"}}}}}
+        plan = merge_data(base, ours, theirs)
+        self.assertEqual(plan["status"], "merged")
+        fixtures = plan["result"]["tree"]["fixtures"]
+        self.assertIn("case.md", fixtures["children"])
+        self.assertNotIn("stop-scan", fixtures)
+
+    def test_merge_does_not_infer_stop_for_new_v2_empty_directory(self):
+        base = {"tree": {}}
+        ours = {"schema_version": 2, "tree": {"fixtures": {"desc": "样例", "children": {}}}}
+        theirs = {"tree": {"other.md": {"desc": "新增"}}}
+        plan = merge_data(base, ours, theirs)
+        self.assertEqual(plan["status"], "merged")
+        self.assertIn("other.md", plan["result"]["tree"])
+        self.assertNotIn("stop-scan", plan["result"]["tree"]["fixtures"])
+
     def test_entry_named_filter_merges_independent_fields(self):
         base = {"tree": {"filter": {"desc": "旧", "detail": ["旧"]}}}
         ours = {"tree": {"filter": {"desc": "新", "detail": ["旧"]}}}
