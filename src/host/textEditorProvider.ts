@@ -4913,8 +4913,9 @@ export function createTextEditorProvider(
               if (!settings || !retentionHandle.pageReady) return
               void settings.service.apply({ [MINIMAP_WIDTH_KEY]: message.width }).then((result) => {
                 if (!result.ok) {
-                  send({ kind: 'settings.snapshot', values: settings.service.getSnapshot() })
-                  if (isCurrentPage()) void vscode.window.showWarningMessage(t('settings.saveFailed'))
+                  if (!isCurrentPage()) return
+                  entry.session.postToPanel(sessionId, { kind: 'settings.snapshot', values: settings.service.getSnapshot() })
+                  void vscode.window.showWarningMessage(t('settings.saveFailed'))
                 }
               })
               return
