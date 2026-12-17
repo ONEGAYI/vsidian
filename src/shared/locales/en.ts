@@ -2038,6 +2038,28 @@ export const en = {
   'host.addonExportConverterFailed': 'The diagram converter failed.',
   'host.addonExportConverterInvalidResult': 'The diagram converter returned an invalid result.',
   'host.addonExportConverterInvalidSession': 'The diagram converter returned an invalid session.',
+  // ---- about.（设置页「关于」分页与官方 Agent Skill 安装提示词）----
+  'settings.aboutSection': 'About',
+  'settings.aboutSectionDescription': 'Version details and official AI agent skills for Vsidian.',
+  'about.groupAgentSkill': 'Agent Skill',
+  'about.agentSkillTitle': 'Get Agent Skill',
+  'about.agentSkillDescription': 'Copy the official install prompt and send it to your AI agent to sparse-checkout vsidian-markdown and vsidian-css without cloning full repository history.',
+  'about.copySkillPromptButton': 'Copy install prompt',
+  'about.copySkillPromptSuccess': 'Install prompt copied. Paste it to your AI agent to install.',
+  'about.copySkillPromptFailed': 'Failed to copy install prompt. Please try again.',
+  'about.agentSkillPrompt': [
+    'Please install the official Vsidian Agent Skills (`vsidian-markdown` and `vsidian-css`):',
+    '1. Use Git sparse checkout to fetch only the `skills/` directory from https://github.com/ONEGAYI/vsidian.git into a temporary folder (`git clone --depth 1 --filter=blob:none --sparse https://github.com/ONEGAYI/vsidian.git <temp-dir>`, then `git -C <temp-dir> sparse-checkout set skills`; omit `--filter=blob:none` if your Git version does not support partial clones).',
+    '2. Copy both `skills/vsidian-markdown` and `skills/vsidian-css` (including their `references/` and `scripts/` subdirectories) into my agent\'s global skills directory (or the current workspace skills directory if I specify one).',
+    '3. Remove the temporary folder, verify both `SKILL.md` files are in place, and report the installed paths.',
+  ].join('\n'),
+  'about.groupVersion': 'Version',
+  'about.versionTitle': 'Vsidian version',
+  'about.versionDescription': 'Currently installed Vsidian extension version.',
+  'about.apiVersionTitle': 'Add-on API version',
+  'about.apiVersionDescription': 'Stable public API version provided to Vsidian add-ons.',
+  'about.versionPending': 'Loading…',
+  'about.versionUnknown': 'Unknown',
 } as const satisfies Record<string, string>
 
 /** 字典键：点分扁平键，以本包为类型基准（编译期检查 t() 取词键） */

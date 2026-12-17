@@ -633,6 +633,17 @@ test('VSIX 检查：缺少任一原生顶栏拼色 SVG 报错', () => {
   }
 })
 
+test('VSIX 检查：官方 Agent Skills 不得混入 VSIX', () => {
+  for (const name of [
+    'extension/skills/vsidian-markdown/SKILL.md',
+    'extension/skills/vsidian-css/references/style-contract.generated.json',
+  ]) {
+    const result = inspectVsixEntries([...makeEntries(), { size: 100, name }])
+    assert.equal(result.ok, false, `${name} 应被拒绝`)
+    assert.ok(result.errors.some((e) => e.includes('Agent Skills')), `${name} 应命中 Agent Skills 禁止模式`)
+  }
+})
+
 test('VSIX 检查：快速操作制作源不得混入 VSIX', () => {
   for (const name of [
     'extension/media/quick-actions/contact-sheet.png',

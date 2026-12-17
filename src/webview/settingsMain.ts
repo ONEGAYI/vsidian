@@ -13,6 +13,7 @@ import { EditorThemeSelectionSection } from './editorThemeSettings'
 import { AddonThemesStore, ThemeSelectionSection } from './themeSettings'
 import { IndexMaintenanceSection } from './indexMaintenanceSettings'
 import { ExportSettingsSection } from './exportSettings'
+import { AboutSettingsSection } from './aboutSettings'
 import { PermissionSection } from './permissionSettings'
 import { WordSegmentSection } from './wordSegmentSettings'
 import { DefaultEditorSection } from './defaultEditorSettings'
@@ -147,10 +148,11 @@ const addonSettingsArea = new AddonSettingsAreaSection(
 )
 
 const permissions = new PermissionSection({ postMessage: message => vscode.postMessage(message) })
+const about = new AboutSettingsSection({ postMessage: message => vscode.postMessage(message) }, toast)
 const view = new SettingsPageView(
   { postMessage: (message) => vscode.postMessage(message) },
   PRODUCTION_SETTING_DEFINITIONS,
-  [keybindings, appearance, indexMaintenance, exportSection, permissions, addons, addonBehaviors, suggestions, addonSettingsArea],
+  [keybindings, appearance, indexMaintenance, exportSection, permissions, addons, addonBehaviors, suggestions, addonSettingsArea, about],
   [wordSegment],
   [defaultEditor],
   // #554 组件条目唯一选中：详情分页（addon-settings）下以「组件设置」
@@ -198,6 +200,7 @@ vscode.postMessage({ kind: 'addons.behaviorsViewGet' })
 // #546 T07 主题目录：同「装载即拉取」模式（addons.themesState 应答；
 // 目录注册/回收、主题首选保存与组件可用性变化后宿主推送对账）
 vscode.postMessage({ kind: 'addons.themesGet' })
+vscode.postMessage({ kind: 'about.get' })
 // #351 T02 装载器就绪上报（设置页 webview 安装装载器后与面板重载后各发
 // 一次）：宿主按当前期望装载清单幂等推送组件设置页指令（addon.load）
 vscode.postMessage({ kind: 'addonPage.ready' })
@@ -268,5 +271,6 @@ window.addEventListener('message', (event) => {
   // #465 组件设置分页：消费 addons.settingsState（基础设置区）与
   // addons.state（组件清单与挂载回退）
   addonSettingsArea.handleHostMessage(event.data)
+  about.handleHostMessage(event.data)
   handleLocaleChangedMessage(event.data)
 })

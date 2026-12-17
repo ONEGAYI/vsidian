@@ -10,7 +10,7 @@
 [![VS Code](https://img.shields.io/badge/VS%20Code-1.82.3%2B-0596FB)](https://code.visualstudio.com/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2EA043)](https://github.com/ONEGAYI/vsidian/blob/main/LICENSE)
 
-[安装](#安装) · [完整功能说明](https://github.com/ONEGAYI/vsidian/blob/main/docs/features.md) · [更新日志](https://github.com/ONEGAYI/vsidian/blob/main/CHANGELOG.md) · [English](https://github.com/ONEGAYI/vsidian/blob/main/README.en.md)
+[安装](#安装) · [官方 AI 技能](#官方-ai-技能) · [完整功能说明](https://github.com/ONEGAYI/vsidian/blob/main/docs/features.md) · [更新日志](https://github.com/ONEGAYI/vsidian/blob/main/CHANGELOG.md) · [English](https://github.com/ONEGAYI/vsidian/blob/main/README.en.md)
 
 </div>
 
@@ -101,6 +101,40 @@
 安装 [Vsidian Excalidraw](https://github.com/ONEGAYI/vsidian-excalidraw) 后，可以在 VS Code 和 Obsidian 中接着编辑同一份图档。搭配 Vsidian 1.10.0 或更新版本，笔记里的 `![[图档]]` 还能直接显示只读画板。
 
 开发文档见 [附加组件开发指南](https://github.com/ONEGAYI/vsidian/blob/main/docs/addons/developer-guide.md)。当前稳定 API 为 1.11.0，兼容承诺自 1.1.0 起生效。
+
+## 官方 AI 技能
+
+**把一句提示词发给你的 AI 助手，它就能精准写出 Vsidian 超集语法与 CSS 片段——不瞎编类名、不套错 Obsidian 规则。**
+
+| 以前让 AI 写 Vsidian 经常遇到 | 装上官方技能后直接做到 | 对应技能 |
+| --- | --- | --- |
+| 照搬 Obsidian 写法输出 `%%注释%%`、`#tag`、`[/]` 任务，或表格竖线未转义导致阅读模式错乱 | 写对 `<!-- 注释 -->`、代码行号链接 `[源码](app.ts:42)`、`![[file.ts#range=10-30]]` 切片嵌入、`![[图.png\|50%]]` 百分比缩放与隔离 `<style>` | [`vsidian-markdown`](https://github.com/ONEGAYI/vsidian/tree/main/skills/vsidian-markdown) |
+| 让 AI 写 CSS 片段全靠猜选择器，改完在实时预览或阅读模式里完全不生效 | 先查随包同步的公开样式契约再落笔，优先复用直接兼容的 Obsidian 变量，避开 `#app` 继承与虚拟化陷阱 | [`vsidian-css`](https://github.com/ONEGAYI/vsidian/tree/main/skills/vsidian-css) |
+
+### 一句话让你的 AI 助手安装（稀疏拉取，不下载整仓历史）
+
+直接复制下面整段提示词发给 Claude Code、Codex、Cursor、Antigravity 等任意支持 Agent Skills 的助手（也可在 **Vsidian 设置 → 关于 → 获取 Agent Skill** 一键复制）：
+
+```text
+请帮我安装 Vsidian 官方 Agent Skills（vsidian-markdown 和 vsidian-css）：
+1. 使用 Git 稀疏拉取，仅获取仓库 https://github.com/ONEGAYI/vsidian.git 中的 skills/ 目录（先克隆到临时目录：`git clone --depth 1 --filter=blob:none --sparse https://github.com/ONEGAYI/vsidian.git <临时目录>`，再执行 `git -C <临时目录> sparse-checkout set skills`；若环境 Git 不支持 `--filter=blob:none` 可省略该参数）。
+2. 将临时目录中的 `skills/vsidian-markdown` 和 `skills/vsidian-css` 两个技能文件夹（含内部 `references/` 与 `scripts/`）复制到当前 Agent 的全局技能目录（若我指定了项目目录则安装到项目技能目录）。
+3. 删除临时目录，确认两个 `SKILL.md` 均已就位并告诉我安装路径。
+```
+
+> 装好之后想升级，直接在聊天框告诉你的 AI 助手「**帮我更新 vsidian-markdown**」或「**帮我更新 vsidian-css**」，技能自带稀疏拉取自更新指引。
+
+<details>
+<summary><strong>手动稀疏拉取命令（适合自行在终端操作）</strong></summary>
+
+```bash
+# 仅稀疏拉取 skills/ 目录（不下载图片、历史与子模块）
+git clone --depth 1 --filter=blob:none --sparse https://github.com/ONEGAYI/vsidian.git /tmp/vsidian-skills
+git -C /tmp/vsidian-skills sparse-checkout set skills
+# 将 /tmp/vsidian-skills/skills/vsidian-markdown 与 vsidian-css 复制到你的 Agent 技能目录后删除临时目录
+```
+
+</details>
 
 ## 更多功能
 

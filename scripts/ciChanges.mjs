@@ -12,6 +12,7 @@ function jobsFor(file) {
   if (file.startsWith('test/browser/fixtures/') || file === 'test/integration/testHost.mjs') return all
   if (file === 'CHANGELOG.md' || file === 'CHANGELOG-HISTORY.md') return [docs, 'run-style-contract']
   if (file === 'CHANGELOG-API.md' || file.startsWith('docs/addons/')) return [docs, 'run-addon-api-contract']
+  if (file.startsWith('skills/')) return checks
   if (file.endsWith('.md') || file.endsWith('.txt')) return [docs]
   if (file === '.agents/skills/file-tree/tree.json' || file.startsWith('docs/images/') || file.startsWith('docs/perf/data/')) return [docs]
 

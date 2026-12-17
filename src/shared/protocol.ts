@@ -451,6 +451,9 @@ export type HostToWebview =
   /** 权限变化只向编辑器发失效标记；完整路径和身份仅送设置页。 */
   | { kind: 'image.permissions'; revokedId?: number }
   | { kind: 'permissions.state'; host: string; records: PermissionRow[] }
+  /** 设置页「关于」分页：版本与附加组件 API 版本快照 + 复制提示词回执 */
+  | { kind: 'about.state'; version: string; apiVersion: string }
+  | { kind: 'about.copySkillPromptResult'; ok: boolean }
   /** 图片解析结果（#10）：reqId 对应 image.request。ok 时 src 为可直接作
    *  img.src 的地址——工作区文件经 asWebviewUri 的 webview 资源 URI
    *  （本地与远程工作区同通道；#201 起拼 ?v=<代次> 缓存击穿参数）；失败
@@ -2324,6 +2327,9 @@ type WebviewMessage =
   /** 设置页「样式参考」按需拉取数据（进入总览/详细查询或发起全局搜索时触发；
    *  includeEn=true 时附带英文条目覆盖） */
   | { kind: 'styleRef.get'; includeEn?: boolean }
+  /** 设置页「关于」分页：拉取版本信息 / 经宿主剪贴板写入 Agent Skill 安装提示词 */
+  | { kind: 'about.get' }
+  | { kind: 'about.copySkillPrompt' }
   /** 反链快照拉取（#197）：面板 init 后与文档切换后请求当前文档的反链；
    *  宿主以 backlinks.snapshot 响应（索引变更后主动推送，不逐次应答） */
   | { kind: 'backlinks.get'; sessionId: string; docUri: string }
@@ -5788,6 +5794,9 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
       return true
     case 'styleRef.get':
       return v.includeEn === undefined || typeof v.includeEn === 'boolean'
+    case 'about.get':
+    case 'about.copySkillPrompt':
+      return true
     case 'backlinks.get':
       return isString(v.sessionId) && isString(v.docUri)
     case 'wikilink.query':
@@ -6325,6 +6334,10 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
       return v.revokedId === undefined || isPositiveInt(v.revokedId)
     case 'permissions.state':
       return isString(v.host) && Array.isArray(v.records) && v.records.every(isPermissionRow)
+    case 'about.state':
+      return isString(v.version) && isString(v.apiVersion)
+    case 'about.copySkillPromptResult':
+      return typeof v.ok === 'boolean'
     case 'codecard.test.fold':
     case 'codecard.test.wrap':
       return isNonNegativeInt(v.index)

@@ -55,6 +55,7 @@ vsidian/
 ├── package.json         # 扩展清单与锁定依赖
 ├── README.md            # 项目门面说明
 ├── scripts/…            # 仓库工具脚本目录
+├── skills/…             # 官方 Agent Skills 目录
 ├── src/                 # 扩展源码
 │   ├── extension.ts  # 扩展激活入口
 │   ├── host/…        # 宿主端实现

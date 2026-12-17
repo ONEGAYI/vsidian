@@ -763,6 +763,8 @@
   "scripts": {
     "gen:nls": "node scripts/genNls.mjs",
     "gen:styleguide": "node scripts/genStyleGuide.mjs",
+    "gen:skills": "node scripts/genSkills.mjs",
+    "check:skills": "node scripts/genSkills.mjs --check",
     "setup:markdown-export": "node scripts/buildMarkdownExport.mjs --install",
     "compile:build": "node scripts/genNls.mjs && node scripts/genStyleGuide.mjs && node scripts/genAddonApiRef.mjs && node esbuild.mjs",
     "compile": "npm run compile:build && tsc --noEmit",
