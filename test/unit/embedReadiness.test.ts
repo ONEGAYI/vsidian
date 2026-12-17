@@ -2,7 +2,7 @@
 import { expect, it, vi } from 'vitest'
 import { EmbedCardManager } from '../../src/webview/embedCard'
 import { isWebviewToHost, type WebviewToHost } from '../../src/shared/protocol'
-import { liveEmbedReady, mixedEmbedReady, readingEmbedCard, readingEmbedHeightReady, readingEmbedMatrixReady } from '../integration/suite/embedReadiness'
+import { liveEmbedReady, mixedEmbedCollapsed, mixedEmbedReady, readingEmbedCard, readingEmbedHeightReady, readingEmbedMatrixReady } from '../integration/suite/embedReadiness'
 
 it('#222：两张全文卡都收到回包，但任一首屏未挂载时不能提前断言', () => {
   const targets = { full: '目标', heading: '目标#标题', missing: '缺失' }
@@ -63,6 +63,21 @@ it('#222：限高等待同时要求设置回显与活动Reading卡片，不接�
 })
 
 const mixedTargets = { parent: 'B 混排', child: '../two/C', descendant: '../three/D' }
+
+it('#246：切回深度 3 前，深度 1 须同时在设置、全部子卡与宿主订阅生效', () => {
+  const b = { inner: mixedTargets.parent, rootHost: 'reading', state: 'content' }
+  const c = { inner: mixedTargets.child, rootHost: 'reading', state: 'error', note: 'depth' }
+  const ready = (cards: (typeof b & { note?: string })[], targets = 1, depth = 1) =>
+    mixedEmbedCollapsed({ viewMode: 'reading', settings: { 'embed.maxDepth': depth }, readingEmbed: cards },
+      mixedTargets, 'depth', targets)
+  expect(ready([b, c], 2)).toBe(false)
+  expect(ready([b, c], 1, 3)).toBe(false)
+  expect(ready([b, c, { ...c, state: 'loading' }])).toBe(false)
+  expect(ready([b, c, { ...c, note: 'budget' }])).toBe(false)
+  expect(ready([b, c, { ...c, inner: mixedTargets.descendant }])).toBe(false)
+  expect(ready([b])).toBe(false)
+  expect(ready([b, c, c])).toBe(true)
+})
 
 it('#246：B/C 已装载但 D 子请求仍在途时，混排链不能提前完成等待', () => {
   const reading = document.createElement('div')

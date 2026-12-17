@@ -29,6 +29,21 @@ export function readingEmbedMatrixReady(
     cards.some((card) => card.inner === targets.missing && card.state === 'error')
 }
 
+/** #246：第一个深度占位出现时，同级卡或宿主订阅可能尚未撤下。 */
+export function mixedEmbedCollapsed(view: {
+  viewMode?: string
+  settings?: Readonly<Record<string, unknown>>
+  readingEmbed?: readonly { inner: string; rootHost?: string; state: string; note?: string }[]
+} | undefined, targets: { parent: string; child: string; descendant: string }, depthError: string, watched: number): boolean {
+  const cards = (view?.readingEmbed ?? []).filter(card => card.rootHost === 'reading')
+  const parents = cards.filter(card => card.inner === targets.parent)
+  const children = cards.filter(card => card.inner === targets.child)
+  return view?.viewMode === 'reading' && view.settings?.['embed.maxDepth'] === 1 && watched === 1 &&
+    parents.length >= 1 && parents.every(card => card.state === 'content') &&
+    children.length >= 1 && children.every(card => card.state === 'error' && card.note === depthError) &&
+    !cards.some(card => card.inner === targets.descendant)
+}
+
 /** #246：混排递归链装载后才采样后续断言；调用方保持在场父卡动态数量。 */
 export function mixedEmbedReady(view: {
   viewMode?: string

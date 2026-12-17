@@ -3,7 +3,7 @@
 // 字节级断言），路径经环境变量 WORKSPACE_DIR 传入。
 import { createPoll } from './poll'
 import * as vscode from 'vscode'
-import { liveEmbedReady, mixedEmbedReady, readingEmbedCard, readingEmbedHeightReady, readingEmbedMatrixReady } from './embedReadiness'
+import { liveEmbedReady, mixedEmbedCollapsed, mixedEmbedReady, readingEmbedCard, readingEmbedHeightReady, readingEmbedMatrixReady } from './embedReadiness'
 import { probe278Cases } from './probe278'
 import { probe375Cases } from './probe375'
 import { wikilinkBlockCases } from './wikilinkBlock'
@@ -9821,8 +9821,17 @@ export const cases: Array<[string, () => Promise<void>]> = [
       // 是设置页域消息（编辑器面板分派对其为显式 no-op——真实处理入口在
       // 设置页链路），经设置页注入钩子走同一处理入口（handleMessage 不
       // 依赖面板在场）
-      await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'wordSegment.download' })
+      // 宿主 fetch 的异常消息可能只有 "fetch failed"；只记录本次 CDN 请求的错误码。
+      const { channel } = await import('node:diagnostics_channel')
+      const errors = channel('undici:request:error')
+      let networkCode: string | undefined
+      const recordError = (event: unknown) => {
+        const { request, error } = event as { request?: { origin?: string }; error?: { code?: string } }
+        if (request?.origin === 'https://cdn.jsdelivr.net') networkCode = error?.code
+      }
+      errors.subscribe(recordError)
       try {
+        await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'wordSegment.download' })
         await poll('jieba 资源下载安装完成', async () => {
           const s = await jiebaState()
           // 上一步故意留下 invalid-custom-url；实际 CDN 下载已明确失败时无需再等满两分钟。
@@ -9833,7 +9842,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
           return s.installed ? s : undefined
         }, 120000)
       } catch (err) {
-        throw new Error(`${(err as Error).message}；宿主 jieba 状态=${JSON.stringify(await jiebaState())}`)
+        const network = networkCode ? `；网络错误码=${networkCode}` : ''
+        throw new Error(`${(err as Error).message}${network}；宿主 jieba 状态=${JSON.stringify(await jiebaState())}`)
+      } finally {
+        errors.unsubscribe(recordError)
       }
       // 宿主 installed → wordSegment.state 全面板推送 → webview 动态 import
       // jieba_rs_wasm.js（globalStorage 资源经 asWebviewUri 进 webview 资源
@@ -16733,8 +16745,6 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const inner = 'ref-depth/one/B 混排'
     // 主文档 5 个可提升位（段落/无序/懒续/任务/引用）各升级一张卡；
     // 链接域与表格格内保持占位（不升级——不在 readingEmbed 观测面）
-    const mixed = (v: ViewState | undefined) =>
-      (v?.readingEmbed ?? []).filter((item) => item.rootHost === 'reading' && item.inner === inner)
     const cInner = '../two/C'
     // 卡片装载后变高使虚拟化窗口收缩，远端块（含宿主/卡片）按既有语义
     // 回收——在场父卡数是动态值；父卡成功并不表示递归子请求已返回。
@@ -16769,19 +16779,25 @@ export const cases: Array<[string, () => Promise<void>]> = [
       `B/C/D 真宿主订阅在场（实际 ${JSON.stringify(watch)}）`)
     // 深度热更：混排卡同样受 embed.maxDepth 即时约束（子孙撤下）
     await vscode.commands.executeCommand(CMD.setSettings, { 'embed.maxDepth': 1 })
+    const describeDepth = async () => {
+      const v = await pull()
+      return JSON.stringify({
+        depth: v?.settings?.['embed.maxDepth'], watch: await vscode.commands.executeCommand(CMD.hoverWatchStats),
+        cards: v?.readingEmbed?.map(({ inner, rootHost, state, note }) => ({ inner, rootHost, state, note })),
+      })
+    }
     await poll('深度 1 撤下混排子树', async () => {
       const v = await pull()
-      const cards = mixed(v)
-      const cUnderB = readingEmbedCard(v?.readingEmbed, cInner)
-      return cards.length >= 1 && cards.every((c) => c.state === 'content') &&
-        cUnderB?.state === 'error' && cUnderB.note === editorMessages()['hover.errorDepth'] &&
-        !readingEmbedCard(v?.readingEmbed, '../three/D') ? v : undefined
-    }, 20000)
+      const stats = await vscode.commands.executeCommand<{ targets: number }>(CMD.hoverWatchStats)
+      return mixedEmbedCollapsed(v, { parent: inner, child: cInner, descendant: '../three/D' },
+        editorMessages()['hover.errorDepth'], stats.targets) ? v : undefined
+    }, 20000, describeDepth)
     await vscode.commands.executeCommand(CMD.setSettings, { 'embed.maxDepth': 3 })
     await poll('深度 3 恢复混排子树', async () => {
       const v = await pull()
-      return (v?.readingEmbed ?? []).some((item) => item.rootHost === 'reading' && item.inner === cInner && item.state === 'content') ? v : undefined
-    }, 20000)
+      return v?.settings?.['embed.maxDepth'] === 3 &&
+        (v.readingEmbed ?? []).some((item) => item.rootHost === 'reading' && item.inner === cInner && item.state === 'content') ? v : undefined
+    }, 20000, describeDepth)
     // 零写回：磁盘三文档不变、无 edit.request、关闭面板订阅回落
     assert((await readDisk(parentName)) === parentDisk &&
       (await readDisk('ref-depth/one/B 混排.md')) === bDisk &&
