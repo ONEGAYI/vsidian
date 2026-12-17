@@ -145,8 +145,31 @@ class SnapshotLoadTest(unittest.TestCase):
 
     def write_snapshot(self, text: str) -> Path:
         path = self.dir / "tree.json"
-        path.write_text(text, encoding="utf-8", newline="\n")
+        path.write_bytes(text.encode("utf-8"))
         return path
+
+    def test_v2_config_stop_scan_and_read_only_v1(self):
+        from viewer_core import Comparison
+
+        path = self.write_snapshot('{"tree":{}}')
+        old = Snapshot(path)
+        self.assertEqual(path.read_bytes(), b'{"tree":{}}')
+        self.assertEqual(old.root_info()["config"], {
+            "check_mode": "git", "ignore_source": "gitignore", "desc_max_chars": 20,
+        })
+        raw = compact_dumps({"schema_version": 2, "config": {"check_mode": "fs", "desc_max_chars": 0},
+                             "tree": {"a": {"stop-scan": True, "children": {
+                                 "b": {"stop-scan": False, "children": {}}, "c": {}}}}})
+        snap = Snapshot(self.write_snapshot(raw))
+        self.assertEqual(path.read_bytes(), raw.encode())
+        self.assertEqual(snap.root_info()["config"], {
+            "check_mode": "fs", "ignore_source": "gitignore", "desc_max_chars": 0,
+        })
+        self.assertEqual([r["stop_scan"] for r in snap.children("a")], [False, None])
+        self.assertEqual([r["stop_scan"] for r in snap.search()["results"]], [True, False, None])
+        self.assertEqual(snap.detail("a/c")["stop_scan"], {"explicit": None, "effective": True})
+        self.assertEqual(snap.detail("a/b")["stop_scan"], {"explicit": False, "effective": False})
+        self.assertEqual(Comparison(old, snap).page(scopes=["config"])["total"], 2)
 
     def test_load_compact_form(self):
         snap = Snapshot(self.write_snapshot(compact_dumps(make_snapshot_data())))
@@ -159,7 +182,7 @@ class SnapshotLoadTest(unittest.TestCase):
         data = make_snapshot_data()
         compact = Snapshot(self.write_snapshot(compact_dumps(data)))
         legacy_path = self.dir / "legacy.json"
-        legacy_path.write_text(legacy_dumps(data), encoding="utf-8", newline="\n")
+        legacy_path.write_bytes(legacy_dumps(data).encode("utf-8"))
         legacy = Snapshot(legacy_path)
         self.assertEqual(legacy.root_name, compact.root_name)
         self.assertEqual(legacy.tags, compact.tags)
@@ -178,12 +201,10 @@ class SnapshotLoadTest(unittest.TestCase):
     def test_load_entry_without_kind_field(self):
         # 早于 kind 字段的旧数据：无 kind 键，按 children 判据区分目录与文件
         path = self.dir / "tree.json"
-        path.write_text(
+        path.write_bytes((
             json.dumps({"tree": {"src": {"desc": "无 kind 目录", "children": {"a.py": {"desc": "无 kind 文件"}}}}},
-                       ensure_ascii=False),
-            encoding="utf-8",
-            newline="\n",
-        )
+                       ensure_ascii=False)
+        ).encode("utf-8"))
         snap = Snapshot(path)
         children = snap.children("src")
         self.assertEqual([c["kind"] for c in children], ["file"])
@@ -264,7 +285,7 @@ class SnapshotApiTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.snapshot_path = Path(cls.tmp.name) / "tree.json"
-        cls.snapshot_path.write_text(compact_dumps(make_snapshot_data()), encoding="utf-8", newline="\n")
+        cls.snapshot_path.write_bytes(compact_dumps(make_snapshot_data()).encode("utf-8"))
         cls.snap = Snapshot(cls.snapshot_path)
 
     @classmethod
@@ -400,11 +421,7 @@ class HttpServerBase(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.dir = Path(cls.tmp.name)
         cls.snapshot_path = cls.dir / "tree.json"
-        cls.snapshot_path.write_text(
-            compact_dumps(data if data is not None else make_snapshot_data()),
-            encoding="utf-8",
-            newline="\n",
-        )
+        cls.snapshot_path.write_bytes(compact_dumps(data if data is not None else make_snapshot_data()).encode("utf-8"))
         cls.before_bytes = cls.snapshot_path.read_bytes()
         cls.before_digest = hashlib.sha256(cls.before_bytes).hexdigest()
         cls.static_dir = static_dir
@@ -438,6 +455,76 @@ class HttpServerBase(unittest.TestCase):
     @staticmethod
     def q(path: str) -> str:
         return quote(path, safe="")
+
+
+class DiffHttpApiTest(HttpServerBase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.snapshot_path = self.dir / "old.json"
+        self.compare_path = self.dir / "new.json"
+        self.snapshot_path.write_text(compact_dumps({"tree": {"src": {"desc": "目录", "children": {
+            "a.md": {"desc": "旧"}, "b.md": {"desc": "删除"}}}}}), encoding="utf-8")
+        self.compare_path.write_text(compact_dumps({"tree": {"src": {"desc": "目录", "children": {
+            "a.md": {"desc": "新"}}}, "new.md": {"desc": "新增"}}}), encoding="utf-8")
+        self.server = viewer.create_server(self.snapshot_path, port=0, static_dir=self.dir,
+                                           quiet=True, compare_json=self.compare_path)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.host, self.port = self.server.server_address[:2]
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def test_diff_api_pages_and_filters_two_snapshots(self):
+        status, root = self.get_json("/api/root")
+        self.assertEqual(status, 200)
+        self.assertEqual(root["compare_source"], str(self.compare_path))
+        status, page = self.get_json("/api/diff?page=2&page_size=2")
+        self.assertEqual(status, 200)
+        self.assertEqual(page["total"], 3)
+        self.assertEqual(page["total_pages"], 2)
+        self.assertEqual([row["path"] for row in page["results"]], ["src/b.md"])
+        self.assertEqual(page["generation"], root["generation"])
+        status, filtered = self.get_json("/api/diff?status=modified&under=src")
+        self.assertEqual(status, 200)
+        self.assertEqual(filtered["total"], 1)
+        self.assertEqual(filtered["results"][0]["path"], "src/a.md")
+
+    def test_compare_mode_root_redirects_to_lightweight_page(self):
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=10)
+        try:
+            conn.request("GET", "/")
+            response = conn.getresponse()
+            self.assertEqual(response.status, 302)
+            self.assertEqual(response.getheader("Location"), "/?compare=1")
+            response.read()
+        finally:
+            conn.close()
+
+    def test_refresh_replaces_both_snapshots_or_keeps_old_pair(self):
+        _, before = self.get_json("/api/diff")
+        old_id = before["comparison_id"]
+        old_generation = before["generation"]
+        self.snapshot_path.write_text('{"tree":{"same.md":{"desc":"相同"}}}', encoding="utf-8")
+        self.compare_path.write_text("{invalid", encoding="utf-8")
+        status, _, raw = self.request("POST", "/api/refresh")
+        failed = json.loads(raw.decode("utf-8"))
+        self.assertEqual(status, 400)
+        self.assertFalse(failed["refreshed"])
+        self.assertEqual(failed["generation"], old_generation)
+        _, preserved = self.get_json("/api/diff")
+        self.assertEqual(preserved["comparison_id"], old_id)
+        self.assertEqual(preserved["total"], 3)
+
+        self.compare_path.write_text('{"tree":{"same.md":{"desc":"相同"}}}', encoding="utf-8")
+        status, _, raw = self.request("POST", "/api/refresh")
+        refreshed = json.loads(raw.decode("utf-8"))
+        self.assertEqual(status, 200)
+        self.assertEqual(refreshed["generation"], old_generation + 1)
+        _, after = self.get_json("/api/diff")
+        self.assertEqual(after["total"], 0)
+        self.assertNotEqual(after["comparison_id"], old_id)
 
 
 class ViewerHttpApiTest(HttpServerBase):
@@ -584,11 +671,9 @@ class StaticServingTest(HttpServerBase):
         cls._static_tmp = _tf.TemporaryDirectory()
         static = Path(cls._static_tmp.name) / "build"
         (static / "assets").mkdir(parents=True)
-        (static / "index.html").write_text(
-            "<!doctype html><title>viewer</title><p>页面 OK</p>", encoding="utf-8", newline="\n"
-        )
-        (static / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8", newline="\n")
-        (static / "assets" / "style.css").write_text("body{}", encoding="utf-8", newline="\n")
+        (static / "index.html").write_bytes("<!doctype html><title>viewer</title><p>页面 OK</p>".encode("utf-8"))
+        (static / "assets" / "app.js").write_bytes(b"console.log('ok');")
+        (static / "assets" / "style.css").write_bytes(b"body{}")
         cls.start_server(static_dir=static)
         # 穿越目标：静态目录之外的敏感文件
         (Path(cls._static_tmp.name) / "secret.txt").write_text("secret", encoding="utf-8")
@@ -663,15 +748,11 @@ class HostHeaderCheckTest(unittest.TestCase):
         cls.tmp = _tf.TemporaryDirectory()
         cls.dir = Path(cls.tmp.name)
         cls.snapshot_path = cls.dir / "tree.json"
-        cls.snapshot_path.write_text(
-            compact_dumps(make_snapshot_data()), encoding="utf-8", newline="\n"
-        )
+        cls.snapshot_path.write_bytes(compact_dumps(make_snapshot_data()).encode("utf-8"))
         cls._extra = _tf.TemporaryDirectory()
         cls.static_dir = Path(cls._extra.name) / "viewer"
         cls.static_dir.mkdir(parents=True)
-        (cls.static_dir / "index.html").write_text(
-            "<!doctype html><title>v</title>", encoding="utf-8", newline="\n"
-        )
+        (cls.static_dir / "index.html").write_bytes(b"<!doctype html><title>v</title>")
         # 默认绑定（127.0.0.1）服务：Host 校验开启
         cls.server = viewer.create_server(
             tree_json=cls.snapshot_path, port=0, static_dir=cls.static_dir, quiet=True
@@ -746,7 +827,7 @@ class ViewerCliTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.snapshot_path = Path(self.tmp.name) / "tree.json"
-        self.snapshot_path.write_text(compact_dumps(make_snapshot_data()), encoding="utf-8", newline="\n")
+        self.snapshot_path.write_bytes(compact_dumps(make_snapshot_data()).encode("utf-8"))
 
     def run_cli(self, *args, timeout=30):
         return subprocess.run(
@@ -770,7 +851,7 @@ class ViewerCliTest(unittest.TestCase):
 
     def test_cli_invalid_snapshot_refuses_to_start(self):
         bad = Path(self.tmp.name) / "bad.json"
-        bad.write_text("{broken", encoding="utf-8", newline="\n")
+        bad.write_bytes(b"{broken")
         result = self.run_cli(str(bad))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("JSON", result.stderr + result.stdout)
@@ -778,7 +859,7 @@ class ViewerCliTest(unittest.TestCase):
     def test_cli_deeply_nested_snapshot_refuses_to_start(self):
         # 深嵌套快照：启动路径收到可读错误（exit 2），不是 RecursionError 裸 traceback
         deep = Path(self.tmp.name) / "deep.json"
-        deep.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8", newline="\n")
+        deep.write_bytes(("[" * 100_000 + "]" * 100_000).encode("utf-8"))
         result = self.run_cli(str(deep))
         self.assertEqual(result.returncode, 2)
         combined = result.stderr + result.stdout
@@ -848,9 +929,7 @@ class ViewerPreflightTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.snapshot_path = Path(self.tmp.name) / "tree.json"
-        self.snapshot_path.write_text(
-            compact_dumps(make_snapshot_data()), encoding="utf-8", newline="\n"
-        )
+        self.snapshot_path.write_bytes(compact_dumps(make_snapshot_data()).encode("utf-8"))
 
     def run_cli(self, *args, timeout=30):
         return subprocess.run(
@@ -1101,9 +1180,7 @@ class SearchFixture(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.snapshot_path = Path(cls.tmp.name) / "tree.json"
-        cls.snapshot_path.write_text(
-            compact_dumps(make_search_data()), encoding="utf-8", newline="\n"
-        )
+        cls.snapshot_path.write_bytes(compact_dumps(make_search_data()).encode("utf-8"))
         cls.snap = Snapshot(cls.snapshot_path)
 
     @classmethod
@@ -1212,11 +1289,11 @@ class SearchTagSubtreeTest(SearchFixture):
         self.assertEqual(result["total"], 13)
 
     def test_result_entry_field_set(self):
-        # 结果条目字段与 tree_tool query --json 同口径；git-ignore 三态不混为一态
+        # 结果条目字段与 tree_tool query --json 同口径；git-ignore 与 stop-scan 三态不混为一态
         hit = next(h for h in self.snap.search(under="src")["results"] if h["path"] == "src/util.ts")
         self.assertEqual(
             sorted(hit.keys()),
-            ["collapsed", "desc", "detail", "git_ignore", "hidden", "kind", "path", "rel", "tags"],
+            ["collapsed", "desc", "detail", "git_ignore", "hidden", "kind", "path", "rel", "stop_scan", "tags"],
         )
         self.assertEqual(hit["kind"], "file")
         self.assertEqual(hit["desc"], "工具函数 readme 提取")
@@ -1374,9 +1451,7 @@ class QueryParityTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.snapshot_path = Path(cls.tmp.name) / "tree.json"
-        cls.snapshot_path.write_text(
-            compact_dumps(make_search_data()), encoding="utf-8", newline="\n"
-        )
+        cls.snapshot_path.write_bytes(compact_dumps(make_search_data()).encode("utf-8"))
         cls.snap = Snapshot(cls.snapshot_path)
         cls.tool = TreeTool(
             tree_json=cls.snapshot_path,
@@ -1485,9 +1560,7 @@ class FindAndGitIgnoreParityTest(unittest.TestCase):
         cls.snapshot_path = Path(cls.tmp.name) / "tree.json"
         # make_snapshot_data 覆盖 git-ignore 三态：exempt=true（豁免目录）、
         # exempt/inherit.ts（缺省继承 true）、exempt/optout.ts（显式 false 退出）
-        cls.snapshot_path.write_text(
-            compact_dumps(make_snapshot_data()), encoding="utf-8", newline="\n"
-        )
+        cls.snapshot_path.write_bytes(compact_dumps(make_snapshot_data()).encode("utf-8"))
         cls.snap = Snapshot(cls.snapshot_path)
         cls.tool = TreeTool(
             tree_json=cls.snapshot_path,
@@ -1564,7 +1637,7 @@ class SearchMemoryHoldingTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         path = Path(tmp.name) / "tree.json"
-        path.write_text(compact_dumps(make_search_data()), encoding="utf-8", newline="\n")
+        path.write_bytes(compact_dumps(make_search_data()).encode("utf-8"))
         snap = Snapshot(path)
         path.unlink()  # 物理删除：此后任何请求若重新解析文件都会失败
         result = snap.search(kw="readme")
@@ -1606,8 +1679,9 @@ class SearchHttpApiTest(HttpServerBase):
         hit = payload["results"][0]
         self.assertEqual(
             sorted(hit.keys()),
-            ["collapsed", "desc", "detail", "git_ignore", "hidden", "kind", "path", "rel", "tags"],
+            ["collapsed", "desc", "detail", "git_ignore", "hidden", "kind", "path", "rel", "stop_scan", "tags"],
         )
+        self.assertIsNone(hit["stop_scan"])
 
     def test_api_search_pagination_flow(self):
         # 13 条、page_size=5：三页翻完，末页 3 条
@@ -1720,17 +1794,13 @@ class RefreshHttpTestBase(HttpServerBase):
     def setUp(self):
         # 每个用例前把快照文件重置回固定样本并刷新：用例改写的是磁盘文件，
         # 不重置会泄漏给后续用例（世代号断言已全部改为相对值，不受影响）
-        self.snapshot_path.write_text(
-            compact_dumps(make_snapshot_data()), encoding="utf-8", newline="\n"
-        )
+        self.snapshot_path.write_bytes(compact_dumps(make_snapshot_data()).encode("utf-8"))
         status, _ = self.refresh()
         self.assertEqual(status, 200)
 
     def rewrite_snapshot(self, data: dict):
         """替换同一路径的快照内容（外部改写，不经查看器）。"""
-        self.snapshot_path.write_text(
-            compact_dumps(data), encoding="utf-8", newline="\n"
-        )
+        self.snapshot_path.write_bytes(compact_dumps(data).encode("utf-8"))
 
     def request_json(self, method: str, path: str):
         conn = http.client.HTTPConnection(self.host, self.port, timeout=10)
@@ -1830,7 +1900,7 @@ class ViewerRefreshApiTest(RefreshHttpTestBase):
 
     def test_refresh_invalid_json_fails_and_keeps_old_snapshot(self):
         gen_before = self.current_generation()
-        self.snapshot_path.write_text("{oops 不是 json", encoding="utf-8", newline="\n")
+        self.snapshot_path.write_bytes("{oops 不是 json".encode("utf-8"))
         status, payload = self.refresh()
         self.assertEqual(status, 400)
         self.assertIn("JSON", payload["error"])
@@ -1879,9 +1949,9 @@ class ViewerRefreshApiTest(RefreshHttpTestBase):
         # 深嵌套快照触发 RecursionError：刷新必须返回 400 JSON（旧快照保留），
         # 不得让未捕获异常冒出导致连接重置
         gen_before = self.current_generation()
-        self.snapshot_path.write_text(
-            "[" * 100_000 + "]" * 100_000, encoding="utf-8", newline="\n"
-        )
+        self.snapshot_path.write_bytes((
+            "[" * 100_000 + "]" * 100_000
+        ).encode("utf-8"))
         status, payload = self.refresh()
         self.assertEqual(status, 400)
         self.assertFalse(payload["refreshed"])

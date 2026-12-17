@@ -111,12 +111,656 @@ class SandboxTest(unittest.TestCase):
             history_limit=history_limit,
         )
         tool.write_data(data if data is not None else make_data())
-        tool.agents_md.write_text(AGENTS_TEMPLATE, encoding="utf-8", newline="\n")
+        tool.agents_md.write_bytes(AGENTS_TEMPLATE.encode("utf-8"))
         if git_files is not None:
             tool.git_files_override = git_files
         if tracked_files is not None:
             tool.git_tracked_override = tracked_files
         return tool
+
+
+class SchemaV2Test(SandboxTest):
+    def cli(self, tool, *args, code=0):
+        import contextlib
+        import io
+        from unittest import mock
+        import tree_tool
+
+        out = io.StringIO()
+        with mock.patch.object(tree_tool, "SKILL_DIR", tool.tree_json.parent), \
+             mock.patch.object(tree_tool, "REPO_ROOT", tool.repo_root), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            self.assertEqual(tree_tool.main(list(args)), code, out.getvalue())
+        return out.getvalue()
+
+    def test_version_config_order_and_defaults(self):
+        for version in ({}, {"schema_version": 1}, {"schema_version": 2}):
+            self.assertEqual(normalize_data({**version, "config": {
+                "desc_max_chars": 20, "check_mode": "git", "ignore_source": "gitignore",
+            }}), {"schema_version": 2, "tree": {}})
+        for bad in (False, True, 1.0, 0, 3, None, "2"):
+            with self.assertRaises(ToolError):
+                normalize_data({"schema_version": bad})
+        for bad in ([], None, {"oops": 1}, {"ignore_source": "native"}, {"ignore_source": "unknown"},
+                    {"check_mode": "FS"}, *({"desc_max_chars": x} for x in (True, 1.1, -1, "1"))):
+            with self.assertRaises(ToolError):
+                normalize_data({"config": bad})
+        self.assertIsNone(canonical_form('{"tree":{}}\n'))
+        data = normalize_data({"aaa": 1, "tags": {"t": "标签"}, "root": "R", "config": {"check_mode": "fs"},
+                               "views": {"v": {"filter": {"op": "tag", "tag": "t"}, "docs": ["d.md"]}}})
+        self.assertEqual(list(data), ["schema_version", "root", "config", "tags", "tree", "views", "aaa"])
+        self.assertEqual(data["aaa"], 1)
+
+    def test_unknown_top_level_preserved_without_diagnostics(self):
+        future = {"nested": [False, None, {"children": "不按条目解析"}], "extra": 3}
+        tool = self.make_tool({"tree": {}, "future": future}, git_files=set())
+        tool.set_root("固定根名")
+        tool.render()
+        self.assertEqual(tool.load()["future"], future)
+        self.assertEqual(tool.check(strict=True), ([], []))
+
+    def test_config_show_includes_default_for_custom_values(self):
+        tool = self.make_tool({"tree": {}})
+        self.cli(tool, "config", "set", "desc_max_chars", "50")
+        self.assertEqual(self.cli(tool, "config", "show").splitlines(), [
+            "check_mode: git（默认）",
+            "ignore_source: gitignore（默认）",
+            "desc_max_chars: 50（自定义，默认 20）",
+        ])
+
+    def test_config_methods_validate_before_history_and_preserve_rules(self):
+        tool = self.make_tool({"tree": {}})
+        path = tool.tree_json.parent / ".treeignore"
+        for key, value in (("ignore_source", "native"), ("desc_max_chars", True), ("unknown", 1)):
+            with self.assertRaises(ToolError):
+                tool.config_set(key, value)
+        with self.assertRaises(ToolError):
+            tool.config_unset("unknown")
+        self.assertFalse(path.exists())
+        self.assertEqual(tool.history_summary()[0], [])
+        tool.config_set("check_mode", "fs")
+        tool.config_set("ignore_source", "native")
+        self.assertTrue(path.is_file())
+        path.write_bytes(b"*.log\n")
+        tool.config_unset("check_mode")
+        self.assertNotIn("config", tool.load())
+        self.assertEqual(tool.check(), ([], []))
+        tool.undo()
+        self.assertEqual(tool.config_values(), {
+            "check_mode": "fs", "ignore_source": "native", "desc_max_chars": 20,
+        })
+        self.assertEqual(path.read_bytes(), b"*.log\n")
+
+    def test_config_cli_and_history(self):
+        tool = self.make_tool({"tree": {}})
+        self.assertEqual(self.cli(tool, "config"), self.cli(tool, "config", "show"))
+        self.assertIn("默认", self.cli(tool, "config"))
+        self.assertIn("check_mode fs", self.cli(tool, "config", "set", "ignore_source", "native", code=2))
+        self.cli(tool, "config", "set", "desc_max_chars", "-1", code=2)
+        self.assertEqual(tool.history_summary()[0], [])
+        self.cli(tool, "config", "set", "check_mode", "fs")
+        self.assertIn("file-tree:tree:begin", tool.agents_md.read_text(encoding="utf-8"))
+        self.cli(tool, "config", "set", "ignore_source", "native")
+        path = tool.tree_json.parent / ".treeignore"
+        self.assertIn("gitignore", path.read_text(encoding="utf-8"))
+        path.write_bytes(b"*.log\n")
+        self.assertIn("ignore_source", self.cli(tool, "config", "set", "check_mode", "git"))
+        self.assertNotIn("config", tool.load())
+        tool.undo()
+        self.assertEqual(tool.load()["config"], {"check_mode": "fs", "ignore_source": "native"})
+        self.cli(tool, "config", "unset", "check_mode")
+        self.assertNotIn("config", tool.load())
+        self.assertEqual(path.read_bytes(), b"*.log\n")
+        self.cli(tool, "config", "set", "desc_max_chars", "0")
+        self.assertEqual(tool.load()["config"], {"desc_max_chars": 0})
+        self.cli(tool, "config", "unset", "desc_max_chars")
+        tool.undo()
+        self.assertEqual(tool.load()["config"], {"desc_max_chars": 0})
+
+    def test_diff_and_merge_config_per_key(self):
+        import tree_tool
+        tool = self.make_tool({"tree": {}, "config": {"check_mode": "fs", "desc_max_chars": 7}})
+        old = tool.repo_root / "old.json"
+        old.write_bytes(b'{"tree":{}}')
+        payload = json.loads(self.cli(tool, "diff", str(old), str(tool.tree_json), "--scope", "config"))
+        self.assertEqual([r["key"] for r in payload["results"]], ["check_mode", "desc_max_chars"])
+        self.assertEqual(payload["summary"]["by_scope"]["config"], 2)
+        self.assertEqual(tree_tool.diff_tree_data({"tree": {}}, normalize_data({})), [])
+        base = {"config": {"check_mode": "fs"}, "tree": {}}
+        merged = merge_data(base, {"tree": {}}, tool.load())
+        self.assertEqual(merged["result"]["config"], {"desc_max_chars": 7})
+        with self.assertRaisesRegex(ToolError, "native"):
+            merge_data(base, {"tree": {}}, {"config": {"check_mode": "fs", "ignore_source": "native"}})
+        conflict = merge_data({}, {"config": {"desc_max_chars": 0}}, {"config": {"desc_max_chars": 5}})
+        self.assertEqual(conflict["conflicts"][0]["scope"], "config")
+
+    def test_merge_rejects_invalid_config_before_unrelated_entry_decisions(self):
+        base = {"config": {"check_mode": "fs"}, "tree": {"a": {"desc": "旧"}}}
+        ours = {"tree": {"a": {"desc": "本地"}}}
+        theirs = {"config": {"check_mode": "fs", "ignore_source": "native"},
+                  "tree": {"a": {"desc": "远端"}}}
+        with self.assertRaisesRegex(ToolError, "native"):
+            merge_data(base, ours, theirs)
+
+    def test_merge_defers_validation_for_unresolved_config(self):
+        base = {"config": {"check_mode": "fs"}}
+        ours = {"config": {"desc_max_chars": 10}}
+        theirs = {"config": {"check_mode": "fs", "ignore_source": "native", "desc_max_chars": 30}}
+        plan = merge_data(base, ours, theirs)
+        self.assertEqual(plan["status"], "needs_decisions")
+        self.assertEqual(plan["conflicts"][0]["scope"], "config")
+        with self.assertRaisesRegex(MergeDecisionError, "native"):
+            merge_data(base, ours, theirs, {plan["unresolved"][0]: {"action": "ours"}})
+
+    def test_stop_scan_tristate_cli_batch_and_git(self):
+        tool = self.make_tool({"tree": {}}, git_files={"a/new", "a/b/new", "a/b/c/new", "empty/new"})
+        self.cli(tool, "add", "a", "--dir", "--stop-scan")
+        tool.add_batch([{"path": "a", "stop-scan": None}, {"path": "a/b", "dir": True},
+                        {"path": "a/b/c", "dir": True, "stop-scan": False}, {"path": "empty", "dir": True}])
+        self.assertIn("stop-scan: true", self.cli(tool, "get", "a"))
+        self.assertEqual([r["stop-scan"] for r in json.loads(self.cli(tool, "query", "--json", "--all"))],
+                         [True, None, False, None])
+        self.assertNotIn("…", tool.render_brief_tree())
+        self.assertEqual([w for w in tool.check()[1] if "未收录" in w],
+                         ["W: git 文件未收录进树: a/b/c/new", "W: git 文件未收录进树: empty/new"])
+        self.cli(tool, "add", "a", "--no-stop-scan")
+        self.assertIs(tool.get("a")["stop-scan"], False)
+        for value in (True, False, 1, None):
+            with self.assertRaisesRegex(ToolError, "stop-scan"):
+                normalize_data({"tree": {"file": {"stop-scan": value}}})
+        with self.assertRaises(ToolError):
+            tool.add("file", stop_scan=False)
+        with self.assertRaises(ToolError):
+            tool.add_batch([{"path": "a", "stop-scan": "yes"}])
+
+    def test_git_directory_validation_and_empty_git_dir(self):
+        from unittest import mock
+        tool = self.make_tool({"tree": {"missing": {"desc": "缺", "children": {}},
+                                       "file": {"desc": "错", "children": {}}}})
+        (tool.repo_root / ".git").mkdir()
+        (tool.repo_root / "file").touch()
+        tool.render()
+        with mock.patch("subprocess.run", side_effect=AssertionError):
+            self.assertIsNone(tool._git_files())
+            self.assertIsNone(tool._git_tracked())
+        with mock.patch.object(tool, "_git_files", return_value={"file"}):
+            errors, _ = tool.check()
+        self.assertIn("E: 树中目录在磁盘不存在: missing", errors)
+        self.assertIn("E: file 磁盘上是文件，树中却是目录条目", errors)
+
+    def test_fs_explicit_entries_and_desc_limit(self):
+        from unittest import mock
+        tool = self.make_tool({"config": {"check_mode": "fs", "desc_max_chars": 1}, "tree": {
+            "d": {"desc": "目录", "children": {}, "git-ignore": False},
+            "gone": {"desc": "缺", "children": {}}, "missing": {"desc": "缺"},
+            "f": {"desc": "错"}, "kept": {"desc": "留", "git-ignore": True},
+        }})
+        (tool.repo_root / "d").touch()
+        (tool.repo_root / "f").mkdir()
+        (tool.repo_root / "kept").touch()
+        (tool.repo_root / ".gitignore").write_bytes(b"*\n")
+        tool.render()
+        with mock.patch.object(TreeTool, "_git_files", side_effect=AssertionError):
+            errors, warnings = tool.check()
+            self.assertNotIn("非 git", self.cli(tool, "check", code=1))
+        self.assertIn("E: 树中目录在磁盘不存在: gone", errors)
+        self.assertIn("E: d 磁盘上是文件，树中却是目录条目", errors)
+        self.assertIn("E: 树中文件在磁盘不存在: missing", errors)
+        self.assertIn("f 磁盘上是目录", str(errors))
+        self.assertNotIn("kept", str(errors))
+        self.assertEqual(sum("git-ignore" in w for w in warnings), 2)
+        self.assertIn("desc 超长", str(warnings))
+        self.cli(tool, "config", "set", "desc_max_chars", "0")
+        self.assertNotIn("desc 超长", str(tool.check()[1]))
+
+    def test_ignore_escaped_spaces_and_globstar(self):
+        import tree_tool
+
+        path = self.make_tool().repo_root / ".gitignore"
+        path.write_bytes(b"# skip\n\nfoo\\  \nbar   \n\\!literal\n**\n[a-z].md\n")
+        space, plain, literal, all_paths, letter = tree_tool._read_ignore_rules(path, "")
+        self.assertTrue(space.matches("foo ", False))
+        self.assertFalse(space.matches("foo", False))
+        self.assertTrue(plain.matches("bar", False))
+        self.assertTrue(literal.matches("!literal", False))
+        self.assertFalse(literal.negated)
+        self.assertTrue(all_paths.matches("a/b/c", True))
+        self.assertTrue(letter.matches("a/b.md", False))
+
+    def test_ignore_character_classes_and_escaping(self):
+        import tree_tool
+
+        cases = [
+            ("[^a].txt", ["b.txt"], ["a.txt", "ab.txt"]),
+            ("[!a].txt", ["b.txt"], ["a.txt"]),
+            (r"a[b\*]c", ["abc", "a*c"], ["ab]c", "axc"]),
+            (r"a[\!b]c", ["a!c", "abc"], ["axc", "a*c"]),
+            (r"a[\]\-]c", ["a]c", "a-c"], ["abc"]),
+            (r"\#hash", ["#hash"], ["hash"]),
+            (r"end\ ", ["end "], ["end"]),
+            (r"\*\?.[0-9]", ["*?.7"], ["xy.7", "*?.x"]),
+            ("file[abc", ["file[abc"], ["filea"]),
+            ("a.+($){x}?", ["a.+($){x}z"], ["abcxz"]),
+        ]
+        path = self.make_tool().repo_root / ".gitignore"
+        path.write_bytes("\n".join(pattern for pattern, _, _ in cases).encode("utf-8"))
+        rules = tree_tool._read_ignore_rules(path, "")
+        self.assertEqual(len(rules), len(cases))
+        for rule, (pattern, hits, misses) in zip(rules, cases):
+            with self.subTest(pattern=pattern):
+                for name in hits:
+                    self.assertTrue(rule.matches(name, False), name)
+                for name in misses:
+                    self.assertFalse(rule.matches(name, False), name)
+
+    def test_fs_runtime_cache_and_stopped_directories_not_listed(self):
+        from unittest import mock
+        tool = self.make_tool({"config": {"check_mode": "fs"}, "tree": {}})
+        skill = tool.tree_json.parent
+        root = tool.repo_root
+        for path in (skill, skill / "scripts", root / "a", root / "a/b", root / "a/b/c"):
+            path.mkdir(exist_ok=True)
+            tool.add(path.relative_to(root).as_posix(), desc="目录")
+        tool.add("a", stop_scan=True)
+        tool.add("a/b/c", stop_scan=False)
+        (skill / "__pycache__").mkdir()
+        (skill / "scripts/__pycache__").mkdir()
+        (root / "__pycache__").mkdir()
+        (root / "a/b/c/watch").touch()
+        tool.render()
+        listed = []
+        original = Path.iterdir
+
+        def record(directory):
+            listed.append(directory)
+            return original(directory)
+
+        with mock.patch.object(Path, "iterdir", record):
+            errors, warnings = tool.check()
+        self.assertNotIn(root / "a", listed)
+        self.assertNotIn(root / "a/b", listed)
+        self.assertEqual(listed.count(root / "a/b/c"), 1)
+        self.assertIn("W: 文件未收录进树: a/b/c/watch", warnings)
+        self.assertEqual([w for w in warnings if "__pycache__" in w], ["W: 目录未收录进树: __pycache__/"])
+        self.assertNotIn(".history.json", str(warnings))
+
+    def test_fs_native_patterns_and_discovery_depth(self):
+        tool = self.make_tool({"config": {"check_mode": "fs", "ignore_source": "native"}, "tree": {}})
+        root = tool.repo_root
+        tool.render()
+        self.assertIn("ignore_source 为 native 但忽略文件不存在", str(tool.check()[1]))
+        rules = tool.tree_json.parent / ".treeignore"
+        rules.write_bytes(b"\n# comment\n\\#literal\n/root\n*.tmp  \n!ok.tmp\ndir/\nfolder/\n!folder/x\n"
+                          b"**/deep\ns/**/end\ns/private/**\ns/one/*\n!s/one/sub/\nq?[!0-3].txt\n.gitignore\n"
+                          b".agents/\nAGENTS.md\n")
+        (root / ".gitignore").write_bytes(b"*\n")
+        for name in ("folder", "s", "s/sub", "s/private", "s/one", "s/one/sub", "unlisted", ".git"):
+            (root / name).mkdir()
+            if name not in ("folder", "unlisted", ".git"):  # 未登记的 folder/ 被忽略，!folder/x 不能穿透
+                tool.add(name, desc="目录", is_dir_entry=True)
+        for name in ("folder/x", "s/.git", "s/root", "root", "deep", "s/sub/deep", "s/end", "s/sub/end",
+                     "s/private/a", "s/one/a", "s/one/sub/b", "a.tmp", "ok.tmp", "qa4.txt", "qa2.txt",
+                     "#literal", "dir", "unlisted/hidden"):
+            (root / name).touch()
+        tool.render()
+        errors, warnings = tool.check()
+        self.assertEqual(errors, [])
+        self.assertEqual(warnings, ["W: 文件未收录进树: " + name for name in
+                                    ("dir", "ok.tmp", "qa2.txt", "s/one/sub/b", "s/root")]
+                         + ["W: 目录未收录进树: unlisted/"])
+
+    def test_fs_registered_directory_inherits_exclusion_until_parent_is_reincluded(self):
+        for source in ("gitignore", "native"):
+            tool = self.make_tool({"config": {"check_mode": "fs", "ignore_source": source}, "tree": {}})
+            root = tool.repo_root
+            rules = root / ".gitignore" if source == "gitignore" else tool.tree_json.parent / ".treeignore"
+            (root / "build/sub").mkdir(parents=True)
+            for name in ("keep.md", "scratch.md", "ignored.txt", "sub/scratch.md"):
+                (root / "build" / name).touch()
+            tool.add("build", desc="构建目录", is_dir_entry=True)
+            tool.add("build/keep.md", desc="说明", detail=["构建说明"])
+            tool.add("build/sub", desc="子目录", is_dir_entry=True)
+            tool.render()
+            for patterns, visible in (
+                ("/build/\n!/build/scratch.md", None),
+                ("/build/*\n!/build/scratch.md", "build/scratch.md"),
+                ("/build/*\n!/build/sub/scratch.md", None),
+                ("/build/*\n!/build/sub/\n!/build/sub/scratch.md", "build/sub/scratch.md"),
+            ):
+                with self.subTest(source=source, patterns=patterns):
+                    rules.write_text(".agents/\nAGENTS.md\n.gitignore\n" + patterns + "\n", encoding="utf-8")
+                    expected = [f"E(strict): W: 文件未收录进树: {visible}"] if visible else []
+                    self.assertEqual(tool.check(strict=True), (expected, []))
+
+    def test_fs_ignore_only_prunes_unregistered_entries(self):
+        tool = self.make_tool({"config": {"check_mode": "fs", "ignore_source": "native"}, "tree": {}})
+        root = tool.repo_root
+        (tool.tree_json.parent / ".treeignore").write_bytes(b".*\n")
+        (root / ".cache").mkdir()
+        (root / ".agents/new.txt").touch()
+        (root / ".agents/.note.md").write_text(view_tree_markers("note")[0], encoding="utf-8")
+        tool.add(".agents", desc="代理", is_dir_entry=True)
+        tool.add(".agents/.note.md", desc="笔记", detail=["项目笔记"])
+        tool.render()
+        errors, warnings = tool.check()
+        self.assertEqual(errors, [])
+        self.assertNotIn(".agents/new.txt", str(warnings))
+        self.assertNotIn(".agents/skills/", str(warnings))
+        self.assertNotIn(".cache", str(warnings))
+        self.assertIn(".agents/.note.md", str(warnings))
+
+    def test_fs_resume_does_not_override_excluded_ancestor(self):
+        tool = self.make_tool({"config": {"check_mode": "fs"}, "tree": {}})
+        root = tool.repo_root
+        (root / "a/.mid/watch").mkdir(parents=True)
+        (root / ".gitignore").write_bytes(b".*\n")
+        (root / "a/.mid/watch/new.md").write_text(view_tree_markers("orphan")[0], encoding="utf-8")
+        (root / "a/.mid/watch/keep.md").write_text(view_tree_markers("known")[0], encoding="utf-8")
+        tool.add("a", desc="停步", stop_scan=True)
+        tool.add("a/.mid", desc="继承")
+        tool.add("a/.mid/watch", desc="恢复", stop_scan=False)
+        tool.add("a/.mid/watch/keep.md", desc="说明", detail=["已登记文档"])
+        tool.render()
+        errors, warnings = tool.check()
+        self.assertEqual(errors, [])
+        self.assertNotIn("new.md", str(warnings))
+        self.assertIn("a/.mid/watch/keep.md:1 id=known", str(warnings))
+
+    def test_scan_returns_fs_warnings_separately_from_orphans(self):
+        from unittest import mock
+        tool = self.make_tool({"config": {"check_mode": "fs", "ignore_source": "native"}, "tree": {}})
+        tool.render()
+        note = tool.repo_root / "note.md"
+        note.write_text(view_tree_markers("ghost")[0], encoding="utf-8")
+        scan_warnings, md_files = tool._scan_disk(tool.load())
+        self.assertIn("忽略文件不存在", scan_warnings[0])
+        self.assertIn("W: 文件未收录进树: note.md", scan_warnings)
+        self.assertNotIn("孤儿", str(scan_warnings))
+        self.assertEqual(md_files, [("AGENTS.md", tool.agents_md), ("note.md", note)])
+        orphans = tool._scan_orphan_view_markers(set(), md_files)
+        self.assertEqual(len(orphans), 1)
+        self.assertIn("id=ghost", orphans[0])
+        with mock.patch.object(tool, "_scan_orphan_view_markers", return_value=[]):
+            self.assertEqual(tool.check(), ([], scan_warnings))
+
+    def test_git_orphans_respect_nested_ignores_but_keep_registered_and_handwritten(self):
+        tool = self.make_tool({"tree": {}}, git_files={"saved/known.md"})
+        root = tool.repo_root
+        (root / ".gitignore").write_bytes(b"node_modules/\n.worktrees/\nsaved/\n*.tmp.md\n")
+        for name in ("node_modules", ".worktrees", "docs", "saved"):
+            (root / name).mkdir()
+        (root / "docs/.gitignore").write_bytes(b"/draft.md\n!keep.tmp.md\n")
+        for rel in ("node_modules/vendor.md", ".worktrees/other.md", "drop.tmp.md", "docs/draft.md",
+                    "docs/keep.tmp.md", "saved/known.md", "docs/manual.md"):
+            (root / rel).write_text(view_tree_markers("ghost")[0], encoding="utf-8")
+        tool.add("saved", desc="已收录目录", is_dir_entry=True)
+        tool.add("saved/known.md", desc="文档", detail=["已收录文档"])
+        (root / "saved/.gitignore").write_bytes(b"*.md\n!scratch.md\n")
+        (root / "saved/scratch.md").write_text(view_tree_markers("ghost")[0], encoding="utf-8")
+        tool.render()
+        errors, warnings = tool.check()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(warnings), 3, warnings)
+        for rel in ("docs/keep.tmp.md", "saved/known.md", "docs/manual.md"):
+            self.assertIn(f"{rel}:1 id=ghost", str(warnings))
+
+    def test_resumed_scan_and_orphans(self):
+        for mode in ("git", "fs"):
+            tool = self.make_tool({"tree": {}, "config": {"check_mode": mode}}, git_files=set())
+            root = tool.repo_root
+            (root / "a/b/c").mkdir(parents=True)
+            (root / "other").mkdir()
+            tool.add("a", desc="停", stop_scan=True)
+            tool.add("a/b", desc="继承")
+            tool.add("a/b/c", desc="恢复", stop_scan=False)
+            (root / ".gitignore").write_bytes(b"*.md\n!AGENTS.md\n")
+            (root / "a/.gitignore").write_bytes(b"!*.md\n")
+            (root / "a/b/.gitignore").write_bytes(b"/c/skip.md\n")
+            for name in ("a/alpha", "a/b/beta", "a/b/c/skip", "a/b/c/see", "other/gamma"):
+                (root / (name + ".md")).write_text(view_tree_markers(name.split("/")[-1])[0], encoding="utf-8")
+            tool.render()
+            errors, warnings = tool.check()
+            self.assertEqual(errors, [])
+            self.assertNotIn("alpha", str(warnings))
+            self.assertNotIn("beta", str(warnings))
+            self.assertIn("see", str(warnings))
+            self.assertNotIn("skip", str(warnings))
+            self.assertNotIn("gamma", str(warnings))
+            if mode == "fs":
+                self.assertIn("W: 文件未收录进树: a/b/c/see.md", warnings)
+                self.assertEqual(sum("see.md" in w for w in warnings), 2)
+
+
+class QueryPaginationCliTest(SandboxTest):
+    def test_json_query_returns_requested_page_with_total(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        import tree_tool
+
+        tool = self.make_tool()
+        out = io.StringIO()
+        with mock.patch.object(tree_tool, "SKILL_DIR", tool.tree_json.parent), \
+             mock.patch.object(tree_tool, "REPO_ROOT", tool.repo_root), \
+             contextlib.redirect_stdout(out):
+            code = tree_tool.main(["query", "--json", "--page", "2", "--page-size", "2"])
+
+        self.assertEqual(code, 0)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["total"], 4)
+        self.assertEqual(payload["total_pages"], 2)
+        self.assertEqual(payload["page"], 2)
+        self.assertEqual(payload["page_size"], 2)
+        self.assertEqual([item["path"] for item in payload["results"]], ["apps/util.ts", "Cargo.toml"])
+
+    def test_json_query_all_preserves_legacy_array_and_rejects_page_mix(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        import tree_tool
+
+        tool = self.make_tool()
+        with mock.patch.object(tree_tool, "SKILL_DIR", tool.tree_json.parent), \
+             mock.patch.object(tree_tool, "REPO_ROOT", tool.repo_root):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(tree_tool.main(["query", "--json", "--all"]), 0)
+            self.assertIsInstance(json.loads(out.getvalue()), list)
+            self.assertEqual(len(json.loads(out.getvalue())), 4)
+
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                code = tree_tool.main(["query", "--json", "--all", "--page", "2"])
+            self.assertEqual(code, 2)
+            self.assertIn("--all", err.getvalue())
+
+    def test_json_query_defaults_to_bounded_first_page(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        import tree_tool
+
+        tool = self.make_tool({"tree": {f"file{i:02}.md": {"desc": "条目"} for i in range(52)}})
+        with mock.patch.object(tree_tool, "SKILL_DIR", tool.tree_json.parent), \
+             mock.patch.object(tree_tool, "REPO_ROOT", tool.repo_root):
+            first = io.StringIO()
+            with contextlib.redirect_stdout(first):
+                self.assertEqual(tree_tool.main(["query", "--json"]), 0)
+            second = io.StringIO()
+            with contextlib.redirect_stdout(second):
+                self.assertEqual(tree_tool.main(["query", "--json", "--page", "2"]), 0)
+        page1 = json.loads(first.getvalue())
+        page2 = json.loads(second.getvalue())
+        self.assertEqual((page1["total"], page1["total_pages"], len(page1["results"])), (52, 2, 50))
+        self.assertEqual([row["path"] for row in page2["results"]], ["file50.md", "file51.md"])
+
+
+class DiffCliTest(unittest.TestCase):
+    def test_diff_ignores_json_layout_when_tree_semantics_match(self):
+        import contextlib
+        import io
+
+        import tree_tool
+
+        data = {"tree": {"a.md": {"desc": "相同", "detail": ["职责"]}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path = Path(tmp) / "old.json"
+            new_path = Path(tmp) / "new.json"
+            old_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            new_path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n",
+                                encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(tree_tool.main(["diff", str(old_path), str(new_path)]), 0)
+        self.assertEqual(json.loads(out.getvalue())["total"], 0)
+
+    def test_diff_reports_only_changed_paths_and_paginates(self):
+        import contextlib
+        import io
+
+        import tree_tool
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path = Path(tmp) / "old.json"
+            new_path = Path(tmp) / "new.json"
+            old_path.write_text(json.dumps({"tree": {
+                "dir": {"desc": "目录", "children": {
+                    "one.md": {"desc": "旧简介"},
+                    "removed.md": {"desc": "移除"},
+                }},
+            }}), encoding="utf-8")
+            new_path.write_text(json.dumps({"tree": {
+                "dir": {"desc": "目录", "children": {
+                    "one.md": {"desc": "新简介"},
+                }},
+                "new.md": {"desc": "新增"},
+            }}), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = tree_tool.main(["diff", str(old_path), str(new_path), "--page", "1", "--page-size", "2"])
+
+        self.assertEqual(code, 0)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["total"], 3)
+        self.assertEqual(payload["total_pages"], 2)
+        self.assertEqual(payload["summary"]["by_status"], {"added": 1, "removed": 1, "modified": 1})
+        self.assertEqual(
+            [(row["scope"], row["path"], row["status"]) for row in payload["results"]],
+            [("entry", "dir/one.md", "modified"), ("entry", "dir/removed.md", "removed")],
+        )
+        self.assertEqual(payload["results"][0]["before"]["desc"], "旧简介")
+        self.assertEqual(payload["results"][0]["after"]["desc"], "新简介")
+
+    def test_diff_paginates_root_tag_and_view_changes_with_entries(self):
+        import contextlib
+        import io
+
+        import tree_tool
+
+        old = {"root": "旧根", "tags": {"doc": "旧标签"}, "tree": {"dir": {"desc": "目录", "children": {}}},
+               "views": {"v": {"filter": {"op": "under", "path": "dir"}}}}
+        new = {"root": "新根", "tags": {"doc": "新标签"}, "tree": {"dir": {"desc": "目录", "children": {}}},
+               "views": {"v": {"filter": {"op": "under", "path": "dir"}, "docs": ["docs/a.md"]}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path = Path(tmp) / "old.json"
+            new_path = Path(tmp) / "new.json"
+            old_path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+            new_path.write_text(json.dumps(new, ensure_ascii=False), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = tree_tool.main(["diff", str(old_path), str(new_path)])
+
+        self.assertEqual(code, 0)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["total"], 3)
+        self.assertEqual(payload["summary"]["by_scope"], {"root": 1, "config": 0, "tag": 1, "view": 1, "entry": 0})
+        self.assertEqual({(row["scope"], row["key"]) for row in payload["results"]},
+                         {("root", "root"), ("tag", "doc"), ("view", "v")})
+
+    def test_diff_filters_before_pagination_and_keeps_full_summary(self):
+        import contextlib
+        import io
+
+        import tree_tool
+
+        old = {"root": "旧", "tree": {"dir": {"desc": "目录", "children": {
+            "a.md": {"desc": "旧"}, "b.md": {"desc": "删除"}}}, "other.md": {"desc": "删除"}}}
+        new = {"root": "新", "tree": {"dir": {"desc": "目录", "children": {
+            "a.md": {"desc": "新"}, "c.md": {"desc": "新增"}}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path = Path(tmp) / "old.json"
+            new_path = Path(tmp) / "new.json"
+            old_path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+            new_path.write_text(json.dumps(new, ensure_ascii=False), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = tree_tool.main(["diff", str(old_path), str(new_path),
+                                       "--scope", "entry", "--status", "modified",
+                                       "--under", "dir", "--page-size", "1"])
+
+        self.assertEqual(code, 0)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["total"], 1)
+        self.assertEqual(payload["total_pages"], 1)
+        self.assertEqual([row["path"] for row in payload["results"]], ["dir/a.md"])
+        self.assertEqual(payload["summary"]["by_status"], {"added": 1, "removed": 2, "modified": 2})
+
+    def test_diff_rejects_stale_comparison_id_between_process_calls(self):
+        import contextlib
+        import io
+
+        import tree_tool
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path = Path(tmp) / "old.json"
+            new_path = Path(tmp) / "new.json"
+            old_path.write_text('{"tree":{"a.md":{"desc":"旧"}}}', encoding="utf-8")
+            new_path.write_text('{"tree":{"a.md":{"desc":"新"}}}', encoding="utf-8")
+            first = io.StringIO()
+            with contextlib.redirect_stdout(first):
+                self.assertEqual(tree_tool.main(["diff", str(old_path), str(new_path)]), 0)
+            comparison_id = json.loads(first.getvalue())["comparison_id"]
+            self.assertEqual(len(comparison_id), 64)
+
+            new_path.write_text('{"tree":{"a.md":{"desc":"更新"}}}', encoding="utf-8")
+            stale = io.StringIO()
+            with contextlib.redirect_stdout(stale):
+                code = tree_tool.main(["diff", str(old_path), str(new_path),
+                                       "--page", "2", "--expect-id", comparison_id])
+
+        self.assertEqual(code, 2)
+        payload = json.loads(stale.getvalue())
+        self.assertEqual(payload["status"], "error")
+        self.assertEqual(payload["error"]["code"], "stale_comparison")
+        self.assertEqual(payload["error"]["expected"], comparison_id)
+        self.assertNotEqual(payload["error"]["actual"], comparison_id)
+
+    def test_diff_rejects_changed_filters_when_resuming_a_page(self):
+        import contextlib
+        import io
+
+        import tree_tool
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path = Path(tmp) / "old.json"
+            new_path = Path(tmp) / "new.json"
+            old_path.write_text('{"tree":{"a.md":{"desc":"旧"}}}', encoding="utf-8")
+            new_path.write_text('{"tree":{"a.md":{"desc":"新"},"b.md":{"desc":"新增"}}}', encoding="utf-8")
+            first = io.StringIO()
+            with contextlib.redirect_stdout(first):
+                self.assertEqual(tree_tool.main(["diff", str(old_path), str(new_path),
+                                                 "--status", "added"]), 0)
+            comparison_id = json.loads(first.getvalue())["comparison_id"]
+            second = io.StringIO()
+            with contextlib.redirect_stdout(second):
+                code = tree_tool.main(["diff", str(old_path), str(new_path),
+                                       "--status", "modified", "--page", "2",
+                                       "--expect-id", comparison_id])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(second.getvalue())["error"]["code"], "stale_comparison")
 
 
 class SortKeyTest(unittest.TestCase):
@@ -126,6 +770,43 @@ class SortKeyTest(unittest.TestCase):
 
 
 class MergeDataTest(unittest.TestCase):
+    def test_merge_migrates_new_v1_empty_directory(self):
+        base = {"schema_version": 1, "tree": {}}
+        ours = {"schema_version": 2, "tree": {"ours.md": {"desc": "本地"}}}
+        theirs = {"schema_version": 1, "tree": {"fixtures": {"desc": "样例", "children": {}}}}
+        plan = merge_data(base, ours, theirs)
+        self.assertEqual(plan["status"], "merged")
+        self.assertIn("ours.md", plan["result"]["tree"])
+        self.assertIs(plan["result"]["tree"]["fixtures"].get("stop-scan"), True)
+
+    def test_merge_preserves_explicit_v2_resume_on_v1_empty_directory(self):
+        base = {"tree": {"fixtures": {"desc": "样例", "children": {}}}}
+        ours = {"schema_version": 2, "tree": {"fixtures": {"desc": "样例", "children": {}, "stop-scan": False}}}
+        theirs = {"tree": {"fixtures": {"desc": "样例", "children": {}}, "other.md": {"desc": "新增"}}}
+        plan = merge_data(base, ours, theirs)
+        self.assertEqual(plan["status"], "merged")
+        self.assertIn("other.md", plan["result"]["tree"])
+        self.assertIs(plan["result"]["tree"]["fixtures"].get("stop-scan"), False)
+
+    def test_merge_v1_expansion_removes_migrated_stop(self):
+        base = {"tree": {"fixtures": {"desc": "样例", "children": {}}}}
+        ours = {"schema_version": 2, "tree": {"fixtures": {"desc": "样例", "children": {}, "stop-scan": True}}}
+        theirs = {"tree": {"fixtures": {"desc": "样例", "children": {"case.md": {"desc": "样例"}}}}}
+        plan = merge_data(base, ours, theirs)
+        self.assertEqual(plan["status"], "merged")
+        fixtures = plan["result"]["tree"]["fixtures"]
+        self.assertIn("case.md", fixtures["children"])
+        self.assertNotIn("stop-scan", fixtures)
+
+    def test_merge_does_not_infer_stop_for_new_v2_empty_directory(self):
+        base = {"tree": {}}
+        ours = {"schema_version": 2, "tree": {"fixtures": {"desc": "样例", "children": {}}}}
+        theirs = {"tree": {"other.md": {"desc": "新增"}}}
+        plan = merge_data(base, ours, theirs)
+        self.assertEqual(plan["status"], "merged")
+        self.assertIn("other.md", plan["result"]["tree"])
+        self.assertNotIn("stop-scan", plan["result"]["tree"]["fixtures"])
+
     def test_entry_named_filter_merges_independent_fields(self):
         base = {"tree": {"filter": {"desc": "旧", "detail": ["旧"]}}}
         ours = {"tree": {"filter": {"desc": "新", "detail": ["旧"]}}}
@@ -472,7 +1153,7 @@ class CmdAddTagsTest(SandboxTest):
 
         args = types.SimpleNamespace(
             path="apps/new.ts", desc="新文件", detail=None, rel=None, tags=tags, dir=False,
-            collapsed=None, hidden=None, git_ignore=None,
+            collapsed=None, hidden=None, git_ignore=None, stop_scan=None,
         )
         _cmd_add(tool, args)
 
@@ -572,11 +1253,7 @@ class RenderTest(SandboxTest):
     def test_render_replaces_existing_marker(self):
         tool = self.make_tool()
         tool.render()  # 首跑附加两块
-        tool.agents_md.write_text(
-            tool.agents_md.read_text(encoding="utf-8").replace("# 入口", "# 被手改"),
-            encoding="utf-8",
-            newline="\n",
-        )
+        tool.agents_md.write_bytes(tool.agents_md.read_text(encoding="utf-8").replace("# 入口", "# 被手改").encode("utf-8"))
         updated = tool.render()  # 再次渲染按标记替换
         self.assertEqual(updated, [tool.agents_md])
         agents = tool.agents_md.read_text(encoding="utf-8")
@@ -610,9 +1287,7 @@ class RenderTest(SandboxTest):
 
     def test_render_rejects_orphan_end_marker(self):
         tool = self.make_tool()
-        tool.agents_md.write_text(
-            "# AGENTS\n\n<!-- file-tree:tree:end -->\n", encoding="utf-8", newline="\n"
-        )
+        tool.agents_md.write_bytes(b"# AGENTS\n\n<!-- file-tree:tree:end -->\n")
         with self.assertRaises(ToolError):
             tool.render()
 
@@ -636,10 +1311,9 @@ class KindFieldTest(SandboxTest):
     def test_legacy_data_without_kind_migrated_by_write(self):
         tool = self.make_tool()  # make_tool 经 write_data 已带 kind；手放旧形态数据
         legacy = {"tags": {}, "tree": {"old.rs": {"desc": "旧", "detail": ["旧数据"]}}}
-        tool.tree_json.write_text(
-            json.dumps(legacy, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8", newline="\n",
-        )
+        tool.tree_json.write_bytes((
+            json.dumps(legacy, ensure_ascii=False, indent=2) + "\n"
+        ).encode("utf-8"))
         tool.write_data(tool.load())
         self.assertEqual(tool.get("old.rs")["kind"], "file")
         tool.render()
@@ -657,7 +1331,7 @@ class KindFieldTest(SandboxTest):
         with contextlib.redirect_stdout(buf):
             _cmd_query(tool, args)
         payload = json.loads(buf.getvalue())
-        by_path = {e["path"]: e for e in payload}
+        by_path = {e["path"]: e for e in payload["results"]}
         self.assertEqual(by_path["apps"]["kind"], "dir")
         self.assertEqual(by_path["Cargo.toml"]["kind"], "file")
 
@@ -674,7 +1348,7 @@ class KindFieldTest(SandboxTest):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             _cmd_query(tool, args)
-        by_path = {e["path"]: e for e in json.loads(buf.getvalue())}
+        by_path = {e["path"]: e for e in json.loads(buf.getvalue())["results"]}
         self.assertIsNone(by_path["apps/main.tsx"]["git-ignore"])  # 缺省继承
         self.assertIs(by_path["apps/exit.rs"]["git-ignore"], False)  # 显式退出
         self.assertIs(by_path["apps/kept.rs"]["git-ignore"], True)
@@ -693,7 +1367,7 @@ class KindFieldTest(SandboxTest):
         with contextlib.redirect_stdout(buf):
             _cmd_query(tool, args)
         self.assertEqual(
-            [e["path"] for e in json.loads(buf.getvalue())],
+            [e["path"] for e in json.loads(buf.getvalue())["results"]],
             ["apps", "apps/main.tsx", "apps/ui", "apps/util.ts"],
         )
 
@@ -831,11 +1505,9 @@ class CheckTest(SandboxTest):
         tool.render()
         data = tool.load()
         # 手改格式层（4 空格缩进），内容不变 → 规范形态检测应报错
-        tool.tree_json.write_text(
-            json.dumps(data, ensure_ascii=False, indent=4) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
+        tool.tree_json.write_bytes((
+            json.dumps(data, ensure_ascii=False, indent=4) + "\n"
+        ).encode("utf-8"))
         errors, _ = tool.check()
         self.assertTrue(any("规范" in e for e in errors))
 
@@ -843,7 +1515,7 @@ class CheckTest(SandboxTest):
         tool = self.make_tool()
         tool.render()
         raw = tool.tree_json.read_text(encoding="utf-8")
-        tool.tree_json.write_text(raw.replace("\n", "\r\n"), encoding="utf-8", newline="")
+        tool.tree_json.write_bytes(raw.replace("\n", "\r\n").encode("utf-8"))
         errors, _ = tool.check()
         self.assertEqual(errors, [])
 
@@ -859,7 +1531,7 @@ class CheckTest(SandboxTest):
 
     def test_git_compare_rules(self):
         tool = self.make_tool(git_files={"apps/main.tsx", "apps/util.ts", "Cargo.toml", "docs/x.md", "README.md"})
-        tool.add("docs", desc="文档", is_dir_entry=True)
+        tool.add("docs", desc="文档", is_dir_entry=True, stop_scan=True)
         tool.add("gone.rs", desc="已删除")
         tool.render()
         errors, warnings = tool.check()
@@ -868,7 +1540,7 @@ class CheckTest(SandboxTest):
         joined_warnings = "\n".join(warnings)
         # apps 展开收录 → 漏掉的顶层 README.md 报未收录告警
         self.assertIn("README.md", joined_warnings)
-        # docs 整目录收录 → 其下文件不告警
+        # docs 显式停步 → 其下文件不告警
         self.assertNotIn("docs/x.md", joined_warnings)
 
     def test_desc_warnings_and_strict(self):
@@ -1074,7 +1746,7 @@ class GitIgnoreTest(SandboxTest):
         with contextlib.redirect_stdout(buf):
             _cmd_query(tool, args)
         payload = json.loads(buf.getvalue())
-        self.assertIs(payload[0]["git-ignore"], True)
+        self.assertIs(payload["results"][0]["git-ignore"], True)
 
     def test_check_exempt_disk_dir_type_mismatch(self):
         # 豁免条目磁盘上是目录：报类型错配并给修正指引，不误诊为"磁盘不存在"（与非豁免分支对称）。
@@ -1202,7 +1874,7 @@ class MarkTest(SandboxTest):
             tool.mark("nope", tags=["doc"])
         with self.assertRaises(ToolError):  # 文件条目不能作为锚点
             tool.mark("Cargo.toml", tags=["doc"])
-        with self.assertRaises(ToolError):  # 粗粒度目录无 children，无可传播条目
+        with self.assertRaises(ToolError):  # 空目录无子项，无可传播条目
             tool.add("assets", desc="图标集", is_dir_entry=True)
             tool.mark("assets", tags=["doc"])
         with self.assertRaises(ToolError):  # 无动作参数
@@ -1328,7 +2000,7 @@ class GitDirTest(unittest.TestCase):
                 history_path=default_history_path(root, skill),
             )
             tool.write_data({"tags": {}, "tree": {"a.rs": {"desc": "a", "detail": ["a"]}}})
-            tool.agents_md.write_text("# AGENTS\n", encoding="utf-8", newline="\n")
+            tool.agents_md.write_bytes(b"# AGENTS\n")
             tool.add("b.rs", desc="b", detail=["b"])
             self.assertFalse((root / ".git").exists())  # 不凭空创建 .git
             self.assertTrue((skill / ".history.json").exists())  # 退化路径生效
@@ -1697,7 +2369,7 @@ class DiskDirAutoDetectTest(SandboxTest):
         tool.repo_root.joinpath("testdata", "input").mkdir(parents=True)
         tool.add("testdata/input", desc="测试数据")  # 未声明 dir，磁盘是目录 → 自动识别
         node = tool.get("testdata/input")
-        self.assertIn("children", node)  # 目录条目（children 空 = 整目录粗粒度收录）
+        self.assertIn("children", node)
         self.assertEqual(node["children"], {})
 
     def test_add_disk_file_stays_file(self):
@@ -1883,7 +2555,7 @@ class MvTest(SandboxTest):
     def test_reject_dst_inside_src_subtree(self):
         tool = self.make_tool()
         self.assert_mv_rejected(tool, "apps", "apps/sub")
-        # 粗粒度收录（无 children）时目标在"虚拟子树"下同样拒绝
+        # 空目录时目标在"虚拟子树"下同样拒绝
         coarse = self.make_tool(data={"tags": {}, "tree": {"assets": {"desc": "图标集"}}})
         self.assert_mv_rejected(coarse, "assets", "assets/icons")
 
@@ -2481,7 +3153,7 @@ class RootTest(SandboxTest):
         tool = self.make_tool()
         tool.render()
         original = tool.tree_json.read_text(encoding="utf-8")
-        tool.tree_json.write_text(original.replace("{", '{"root": 1,', 1), encoding="utf-8", newline="\n")
+        tool.tree_json.write_bytes(original.replace("{", '{"root": 1,', 1).encode("utf-8"))
         errors, _ = tool.check()
         self.assertTrue(any("结构非法" in e for e in errors))
 
@@ -2535,7 +3207,7 @@ class CompactWriteContractTest(SandboxTest):
         }
         tool = self.make_tool(data=data)
         expected = (
-            '{"tags":{"文档":"文档类"},'
+            '{"schema_version":2,"tags":{"文档":"文档类"},'
             '"tree":{"说明.md":{"kind":"file","desc":"中文 说明",'
             '"detail":["第一行\\n第二行 \\"引号\\" \\\\ 反斜杠"],"tags":["文档"]}}}'
             "\n"
@@ -2544,7 +3216,7 @@ class CompactWriteContractTest(SandboxTest):
 
     def test_empty_tree_bytes(self):
         tool = self.make_tool(data={"tags": {}, "tree": {}})  # 空 tags 词表被规范化剔除
-        self.assertEqual(tool.tree_json.read_bytes(), b'{"tree":{}}\n')
+        self.assertEqual(tool.tree_json.read_bytes(), b'{"schema_version":2,"tree":{}}\n')
 
     def test_single_trailing_lf_no_bom_one_line(self):
         tool = self.make_tool()
@@ -2554,10 +3226,10 @@ class CompactWriteContractTest(SandboxTest):
         self.assertFalse(raw.endswith(b"\n\n"))  # 末尾恰好一个 LF
         self.assertNotIn(b"\n", raw[:-1])  # 正文单行：紧凑无缩进
 
-    def test_root_key_first_in_compact(self):
+    def test_root_after_schema_in_compact(self):
         tool = self.make_tool()
         tool.set_root("固定根")
-        self.assertTrue(tool.tree_json.read_text(encoding="utf-8").startswith('{"root":"固定根",'))
+        self.assertTrue(tool.tree_json.read_text(encoding="utf-8").startswith('{"schema_version":2,"root":"固定根",'))
 
     def test_repeat_write_identical_bytes(self):
         tool = self.make_tool()
@@ -2580,7 +3252,7 @@ class LegacyCheckCompatTest(SandboxTest):
     """
 
     def write_legacy(self, tool: TreeTool, data: dict) -> None:
-        tool.tree_json.write_text(legacy_dumps(normalize_data(data)), encoding="utf-8", newline="\n")
+        tool.tree_json.write_bytes(legacy_dumps(normalize_data(data)).encode("utf-8"))
 
     def test_check_strict_accepts_both_formats(self):
         tool = self.make_tool()
@@ -2596,7 +3268,7 @@ class LegacyCheckCompatTest(SandboxTest):
         tool.render()
         self.write_legacy(tool, make_data())
         raw = tool.tree_json.read_text(encoding="utf-8")
-        tool.tree_json.write_text(raw.replace("\n", "\r\n"), encoding="utf-8", newline="")
+        tool.tree_json.write_bytes(raw.replace("\n", "\r\n").encode("utf-8"))
         self.assertEqual(tool.check()[0], [])
 
     def test_readonly_commands_preserve_legacy_bytes(self):
@@ -2680,7 +3352,7 @@ class LegacyCheckCompatTest(SandboxTest):
             with self.subTest(variant=name):
                 tool = self.make_tool()
                 tool.render()
-                tool.tree_json.write_text(text, encoding="utf-8", newline="\n")
+                tool.tree_json.write_bytes(text.encode("utf-8"))
                 errors, _ = tool.check()
                 self.assertTrue(any("规范" in e for e in errors), text[:60])
 
@@ -2689,7 +3361,7 @@ class WriteMigrationTest(SandboxTest):
     """旧格式延迟转换：真正写入时输出新规范，拒绝操作不迁移，undo/redo 保持新规范（F07/F08/F09）。"""
 
     def write_legacy(self, tool: TreeTool, data: dict) -> None:
-        tool.tree_json.write_text(legacy_dumps(normalize_data(data)), encoding="utf-8", newline="\n")
+        tool.tree_json.write_bytes(legacy_dumps(normalize_data(data)).encode("utf-8"))
 
     def make_legacy_tool(self, data: dict | None = None) -> TreeTool:
         tool = self.make_tool(data=data)
@@ -2785,9 +3457,7 @@ class DisplayStabilityTest(SandboxTest):
 
         compact_tool = self.make_tool()
         legacy_tool = self.make_tool()
-        legacy_tool.tree_json.write_text(
-            legacy_dumps(normalize_data(make_data())), encoding="utf-8", newline="\n"
-        )
+        legacy_tool.tree_json.write_bytes(legacy_dumps(normalize_data(make_data())).encode("utf-8"))
         args = types.SimpleNamespace(kw=None, tag=None, rel_of=None, under=None, depth=None, json=True)
         outputs = []
         for tool in (compact_tool, legacy_tool):
@@ -2833,7 +3503,7 @@ class ViewSandboxTest(SandboxTest):
     def write_doc(self, tool: TreeTool, rel: str, text: str) -> Path:
         path = tool.repo_root.joinpath(*split_rel_path(rel))
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8", newline="\n")
+        path.write_bytes(text.encode("utf-8"))
         return path
 
     def doc_text(self, tool: TreeTool, rel: str) -> str:
@@ -2993,13 +3663,12 @@ class ViewsSchemaTest(SandboxTest):
         tool = self.make_tool(data=make_view_data())
         doc_path = tool.repo_root / "docs" / "a.md"
         doc_path.parent.mkdir(parents=True, exist_ok=True)
-        doc_path.write_text("# A\n", encoding="utf-8", newline="\n")
+        doc_path.write_bytes(b"# A\n")
         data = tool.load()
         data["views"] = {"v": {"filter": {"op": "under", "path": "apps"}, "render_overrides": {"apps": {"bogus": True}}}}
-        tool.tree_json.write_text(
-            json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n",
-            encoding="utf-8", newline="\n",
-        )
+        tool.tree_json.write_bytes((
+            json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n"
+        ).encode("utf-8"))
         before = tool.tree_json.read_text(encoding="utf-8")
         with self.assertRaises(ToolError):
             tool.view_add("other", unders=["apps"], doc="docs/a.md")
@@ -4008,10 +4677,9 @@ class RenderOverridesCheckTest(SandboxTest):
         tool = self.prepare()
         data = tool.load()
         data["views"]["v"]["render_overrides"] = {"apps/main.tsx": {"collapsed": True}}
-        tool.tree_json.write_text(
-            json.dumps({"root": "Demo", **data}, ensure_ascii=False, separators=(",", ":")) + "\n",
-            encoding="utf-8", newline="\n",
-        )
+        tool.tree_json.write_bytes((
+            json.dumps({"root": "Demo", **data}, ensure_ascii=False, separators=(",", ":")) + "\n"
+        ).encode("utf-8"))
         errors, _warnings = tool.check()
         self.assertTrue(any("collapsed" in e and "目录" in e for e in errors))
 
@@ -4019,10 +4687,9 @@ class RenderOverridesCheckTest(SandboxTest):
         tool = self.prepare()
         data = tool.load()
         data["views"]["v"]["render_overrides"] = {"apps": {"bogus": True}}
-        tool.tree_json.write_text(
-            json.dumps({"root": "Demo", **data}, ensure_ascii=False, separators=(",", ":")) + "\n",
-            encoding="utf-8", newline="\n",
-        )
+        tool.tree_json.write_bytes((
+            json.dumps({"root": "Demo", **data}, ensure_ascii=False, separators=(",", ":")) + "\n"
+        ).encode("utf-8"))
         errors, _warnings = tool.check()
         self.assertTrue(any("结构非法" in e for e in errors))
 
@@ -4065,10 +4732,7 @@ class CmdRenderOverridesTest(ViewSandboxTest):
     def test_cmd_wires_overrides_manifest(self):
         tool = self.make_view_tool(docs={"docs/a.md": "# A\n"})
         manifest = tool.repo_root / "ovr.json"
-        manifest.write_text(
-            json.dumps({"overrides": {"apps/ui": {"collapsed": True}}}, ensure_ascii=False),
-            encoding="utf-8", newline="\n",
-        )
+        manifest.write_bytes(json.dumps({"overrides": {"apps/ui": {"collapsed": True}}}, ensure_ascii=False).encode("utf-8"))
         _cmd_view_add(tool, self.make_args(tool, overrides=str(manifest), collapse=None))
         self.assertEqual(tool.load()["views"]["v"]["render_overrides"], {"apps/ui": {"collapsed": True}})
 
@@ -4082,7 +4746,7 @@ class CmdRenderOverridesTest(ViewSandboxTest):
         for name, content in cases.items():
             with self.subTest(manifest=name):
                 manifest = tool.repo_root / name
-                manifest.write_text(content, encoding="utf-8", newline="\n")
+                manifest.write_bytes(content.encode("utf-8"))
                 with self.assertRaises(ToolError):
                     _cmd_view_add(tool, self.make_args(tool, overrides=str(manifest)))
         with self.assertRaises(ToolError):
@@ -4092,7 +4756,7 @@ class CmdRenderOverridesTest(ViewSandboxTest):
     def test_cmd_overrides_manifest_mutex_with_shortcuts(self):
         tool = self.make_view_tool(docs={"docs/a.md": "# A\n"})
         manifest = tool.repo_root / "ovr.json"
-        manifest.write_text('{"overrides": {}}', encoding="utf-8", newline="\n")
+        manifest.write_bytes(b'{"overrides": {}}')
         with self.assertRaises(ToolError):
             _cmd_view_add(tool, self.make_args(tool, overrides=str(manifest), hide=["Cargo.toml"]))
         self.assertNotIn("views", tool.load())
@@ -4170,7 +4834,7 @@ class ViewDocMirrorTest(ViewSandboxTest):
 
         args = types.SimpleNamespace(
             path="apps/new.tsx", desc="新增", detail=None, rel=None, tags=None,
-            dir=False, collapsed=None, hidden=None, git_ignore=None,
+            dir=False, collapsed=None, hidden=None, git_ignore=None, stop_scan=None,
         )
         _cmd_add(tool, args)  # CLI 层：写后自动渲染全部视图 × 全部绑定文档
         self.assertIn("new.tsx", self.block(tool, "docs/a.md"))
@@ -4305,7 +4969,7 @@ class ViewDocRmTest(ViewSandboxTest):
 
         args = types.SimpleNamespace(
             path="apps/new.tsx", desc="新增", detail=None, rel=None, tags=None,
-            dir=False, collapsed=None, hidden=None, git_ignore=None,
+            dir=False, collapsed=None, hidden=None, git_ignore=None, stop_scan=None,
         )
         _cmd_add(tool, args)
         self.assertNotIn("new.tsx", self.block(tool, "docs/b.md"))  # 孤儿块不刷新
@@ -4399,7 +5063,7 @@ class ViewDocPathologyTest(ViewSandboxTest):
 
         args = types.SimpleNamespace(
             path="apps/new.tsx", desc="新增", detail=None, rel=None, tags=None,
-            dir=False, collapsed=None, hidden=None, git_ignore=None,
+            dir=False, collapsed=None, hidden=None, git_ignore=None, stop_scan=None,
         )
         with self.assertRaises(ToolError) as ctx:
             _cmd_add(tool, args)
@@ -4512,7 +5176,7 @@ class ViewRmTest(ViewSandboxTest):
 
         args = types.SimpleNamespace(
             path="apps/new.tsx", desc="新增", detail=None, rel=None, tags=None,
-            dir=False, collapsed=None, hidden=None, git_ignore=None,
+            dir=False, collapsed=None, hidden=None, git_ignore=None, stop_scan=None,
         )
         _cmd_add(tool, args)  # CLI 层数据命令：写后自动渲染（v 已不在配置中）
         self.assertNotIn("new.tsx", self.doc_text(tool, "docs/a.md"))
@@ -4783,7 +5447,7 @@ class ViewUndoTest(ViewSandboxTest):
 
         args = types.SimpleNamespace(
             path="apps/new.tsx", desc="新增", detail=None, rel=None, tags=None,
-            dir=False, collapsed=None, hidden=None, git_ignore=None,
+            dir=False, collapsed=None, hidden=None, git_ignore=None, stop_scan=None,
         )
         _cmd_add(tool, args)  # CLI 层：写后自动渲染默认视图 + 全部视图
         self.assertIn("new.tsx", self.doc_text(tool, "docs/a.md"))
@@ -4938,7 +5602,7 @@ class CheckViewDiagnosisTest(ViewSandboxTest):
 
 
 class CheckOrphanScanTest(ViewSandboxTest):
-    """check 告警级诊断：全仓库孤儿标记块扫描（未登记 id），豁免技能目录与代码围栏内示意行。"""
+    """check 告警级诊断：扫描范围内的孤儿标记块（未登记 id），豁免技能目录与代码围栏内示意行。"""
 
     def make_orphan(self, tool: TreeTool, rel: str, view_id: str, content: str = "Demo/\n") -> str:
         begin, end = view_tree_markers(view_id)
@@ -5069,10 +5733,7 @@ class CmdViewTest(FilterSandboxTest):
 
         tool = self.make_filter_tool(docs={"docs/a.md": "# A\n"})
         manifest = tool.repo_root / "filter.json"
-        manifest.write_text(
-            json.dumps({"filter": {"op": "tag", "tag": "core"}}, ensure_ascii=False),
-            encoding="utf-8", newline="\n",
-        )
+        manifest.write_bytes(json.dumps({"filter": {"op": "tag", "tag": "core"}}, ensure_ascii=False).encode("utf-8"))
         args = types.SimpleNamespace(
             view_id="v", under=None, tag=None, exclude=None,
             filter=str(manifest), doc="docs/a.md", line=None,
@@ -5094,7 +5755,7 @@ class CmdViewTest(FilterSandboxTest):
         for name, content in cases.items():
             with self.subTest(manifest=name):
                 manifest = tool.repo_root / name
-                manifest.write_text(content, encoding="utf-8", newline="\n")
+                manifest.write_bytes(content.encode("utf-8"))
                 args = types.SimpleNamespace(
                     view_id="v", under=None, tag=None, exclude=None,
                     filter=str(manifest), doc="docs/a.md", line=None,
@@ -5245,6 +5906,16 @@ class SelfHostTest(unittest.TestCase):
 
     def test_self_check(self):
         skill_dir = Path(__file__).resolve().parents[1]
+        # 发行快照不携带项目数据；在临时目标上真实部署，再检查该实例。
+        deploy = skill_dir.parent / "scripts" / "deploy.py"
+        if skill_dir.name == "dist" and deploy.is_file():
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            repo_root = Path(tmp.name).resolve()
+            subprocess.run([sys.executable, str(deploy), "deploy", str(repo_root)],
+                           check=True, stdout=subprocess.PIPE)
+            skill_dir = repo_root / ".agents" / "skills" / "file-tree"
+            self.assertTrue((skill_dir / "tree.json").is_file())
         repo_root = skill_dir.parents[2]
         tool = TreeTool(
             tree_json=skill_dir / "tree.json",

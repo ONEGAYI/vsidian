@@ -26,14 +26,14 @@ function isMarkdownDoc(uri: vscode.Uri): boolean {
 
 /** 扫描端口：findFiles 列举（排除过滤在服务侧统一执行——语义单一事实源
  *  在 shared/vaultIndexExclude，端口只列举不筛） */
-function createScanPort(): VaultIndexScanPort {
+export function createScanPort(): VaultIndexScanPort {
   return {
     async listMarkdownFiles(rootFsPath: string) {
       const pattern = new vscode.RelativePattern(vscode.Uri.file(rootFsPath), '**/*.md')
       const uris = await vscode.workspace.findFiles(pattern, undefined)
       return uris.filter((u) => u.scheme === 'file').map((u) => u.fsPath)
     },
-    async listAllFiles(rootFsPath: string, opts?: { skipDir?: (fsPath: string) => boolean }) {
+    async listAllFiles(rootFsPath, opts) {
       // #377 T02 全文件清单：workspace.fs 递归列举（Remote SSH 走远端语义，
       // 不经 findFiles 的默认排除/结果上限——清单排除语义单一事实源在服务
       // 侧）。每层让出一次（大库不饿死）；skipDir 为服务注入的剪枝判定
@@ -69,7 +69,7 @@ function createScanPort(): VaultIndexScanPort {
             if (opts?.skipDir?.(child.fsPath)) {
               continue
             }
-            if (await isLinkDir(child.fsPath)) {
+            if ((type & vscode.FileType.SymbolicLink) !== 0 || await isLinkDir(child.fsPath)) {
               continue // 链接目录整树不列举（归属只认真实路径）
             }
             await walk(child)
@@ -78,6 +78,10 @@ function createScanPort(): VaultIndexScanPort {
           }
           // 符号链接文件等其余类型不入清单（不解析目标身份）
         }
+      }
+      // watcher 补扫的起点也是子目录，不能绕过 walk 的链接剪枝。工作区根可经链接访问。
+      if (opts?.checkRootSymlink && await isLinkDir(rootFsPath)) {
+        return { files, failedDirs }
       }
       await walk(vscode.Uri.file(rootFsPath))
       return { files, failedDirs }
@@ -102,7 +106,7 @@ function createScanPort(): VaultIndexScanPort {
           mtimeMs: st.mtime,
           size: st.size,
           ...(st.ctime > 0 ? { birthtimeMs: st.ctime } : {}),
-          ...(st.type === vscode.FileType.Directory ? { type: 'dir' as const } : { type: 'file' as const }),
+          type: (st.type & vscode.FileType.Directory) !== 0 ? 'dir' : 'file',
         }
       } catch {
         return null
@@ -122,15 +126,12 @@ function createScanPort(): VaultIndexScanPort {
     },
     watchRoot(rootFsPath, onEvent) {
       // 递归监听根内全部文件（#377 T02 起全文件域：md 事件走服务侧既有增量
-      // 重扫管道，非 md 事件只维护全文件清单；cssSnippetWiring 同形态——
-      // 目录暂不存在时 watcher 保持注册，监听其重建）；事件只带 URI，
-      // 经端口转发给服务分流
+      // 重扫管道；保留创建语义，供服务识别需要补扫的目录）
       const pattern = new vscode.RelativePattern(vscode.Uri.file(rootFsPath), '**/*')
       const watcher = vscode.workspace.createFileSystemWatcher(pattern)
-      const forward = (uri: vscode.Uri | undefined): void => onEvent(uri?.fsPath ?? null)
-      const changeSub = watcher.onDidChange(forward)
-      const createSub = watcher.onDidCreate(forward)
-      const deleteSub = watcher.onDidDelete(forward)
+      const changeSub = watcher.onDidChange((uri) => onEvent(uri?.fsPath ?? null, 'change'))
+      const createSub = watcher.onDidCreate((uri) => onEvent(uri?.fsPath ?? null, 'create'))
+      const deleteSub = watcher.onDidDelete((uri) => onEvent(uri?.fsPath ?? null, 'delete'))
       return () => {
         changeSub.dispose()
         createSub.dispose()

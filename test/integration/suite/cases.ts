@@ -345,6 +345,14 @@ async function openWithEditor(file: string, beside = false): Promise<void> {
     : undefined)
 }
 
+/** #11 / #160 通过 URI 向源面板注入链接，只有旁开的目标需要焦点。
+ *  1.82.3 的源 iframe 可在目标激活后才上报 did-focus，把活动组切回源侧；
+ *  即使源 tab 已活动且会话已就绪，也不能保证该通知已送达。 */
+async function openLinkSourceWithoutFocus(file: string): Promise<void> {
+  await vscode.commands.executeCommand('vscode.openWith', wsUri(file), VIEW_TYPE, { preserveFocus: true })
+  await waitSessionReady(file)
+}
+
 async function readDisk(file: string): Promise<string> {
   const bytes = await vscode.workspace.fs.readFile(wsUri(file))
   return Buffer.from(bytes).toString('utf8')
@@ -567,12 +575,32 @@ async function waitActiveTextEditor(file: string): Promise<vscode.TextEditor> {
 /** 等待活动 tab 变为指定文档的本扩展 custom editor（#38） */
 async function waitActiveCustomTab(file: string): Promise<void> {
   const uri = wsUri(file).toString()
-  await poll(`活动 tab 为 Vsidian 面板 ${file}`, () => {
-    const tab = vscode.window.tabGroups.activeTabGroup.activeTab
-    return tab?.input instanceof vscode.TabInputCustom &&
-      tab.input.viewType === VIEW_TYPE &&
-      tab.input.uri.toString() === uri ? true : undefined
-  })
+  const label = `活动 tab 为 Vsidian 面板 ${file}`
+  try {
+    await poll(label, () => {
+      const tab = vscode.window.tabGroups.activeTabGroup.activeTab
+      return tab?.input instanceof vscode.TabInputCustom &&
+        tab.input.viewType === VIEW_TYPE &&
+        tab.input.uri.toString() === uri ? true : undefined
+    })
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== `等待超时：${label}`) throw error
+    const { activeTabGroup, all } = vscode.window.tabGroups
+    const observed = {
+      activeColumn: activeTabGroup.viewColumn,
+      activeTab: activeTabGroup.activeTab?.label ?? null,
+      groups: all.map(group => ({
+        column: group.viewColumn,
+        tabs: group.tabs.map(({ label, isActive, input }) => ({
+          label, isActive,
+          viewType: input instanceof vscode.TabInputCustom ? input.viewType : undefined,
+          uri: input instanceof vscode.TabInputCustom || input instanceof vscode.TabInputText
+            ? input.uri.toString() : undefined,
+        })),
+      })),
+    }
+    throw new Error(`${error.message}；当前标签组：${JSON.stringify(observed)}`, { cause: error })
+  }
 }
 
 /** #608 等待指定文件以非本扩展编辑器打开（vscode.open 默认编辑器解析）：
@@ -5994,9 +6022,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
   }],
 
   ['双链标题跳转（本扩展面板）：屏外标题挂载定位，不重新解析全文（#11）', async () => {
-    // 源面板 + 目标面板并排（beside 保源面板存活）
-    await openWithEditor('wikilinks.md')
-    await waitSessionReady('wikilinks.md')
+    await openLinkSourceWithoutFocus('wikilinks.md')
     const sourceUri = wsUri('wikilinks.md').toString()
     await openWithEditor('目标笔记.md', true)
     const targetSession = await waitSessionReady('目标笔记.md')
@@ -6004,13 +6030,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const diskSource = await readDisk('wikilinks.md')
     const diskTarget = await readDisk('目标笔记.md')
 
-    // 目标面板切到阅读模式（活动 tab = 目标面板）。waitSessionReady 只等
-    // webview ready，不等 tab 激活落地——beside 打开后活动 tab 翻转与
-    // ready 上报的完成顺序在 CI 慢机上可倒置，toggleViewMode 按
-    // activeTab 推导目标（textEditorProvider deriveActiveTabMode），届时
-    // 会误切源面板、目标面板恒 live，poll 干等 20s 超时（CI s1 间歇挂的
-    // 失败形态）。与同 describe 相邻用例（waitSessionReady 后紧跟
-    // waitActiveCustomTab）一致化，显式等目标面板成为活动 tab 再切换
+    // toggleViewMode 按活动标签推导目标；会话就绪不能替代活动标签断言。
     await waitActiveCustomTab('目标笔记.md')
     await vscode.commands.executeCommand('onegayi.vsidian.toggleViewMode')
     const before = await poll('目标进入阅读模式', async () => {
@@ -12563,8 +12583,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
   ['普通链接页内锚点与面板定位：view.locate 挂载定位（#160）', async () => {
     // 源面板（links.md）+ 目标面板（目标笔记.md）并排；目标切阅读模式，
     // 页内锚点（#frag）与跨文档锚点（./目标.md#标题）都应走 custom-panel
-    await openWithEditor('links.md')
-    await waitSessionReady('links.md')
+    await openLinkSourceWithoutFocus('links.md')
     const sourceUri = wsUri('links.md').toString()
     await openWithEditor('目标笔记.md', true)
     await waitSessionReady('目标笔记.md')
@@ -14804,7 +14823,14 @@ export const cases: Array<[string, () => Promise<void>]> = [
   }],
 
   ['rename 引用改写：来源目标同批移出根改写为明确绝对路径（四审 P2-3）', async () => {
-    await waitRenameIndexReady()
+    // #556 T4 移除第二根后，根数归位早于清单重算完成。仅本例等待主根的两轮扫描与核验。
+    const indexState = async () => (await vscode.commands.executeCommand('onegayi.vsidian._test.getVaultIndexState')) as {
+      roots: Array<{ fsPath: string; hasData: boolean; scanning: boolean; catalogScanning: boolean; verifying: boolean; queued: number }>
+    }
+    await poll('rename 用例索引与清单就绪', async () => {
+      const root = (await indexState()).roots.find((r) => normFsPath(r.fsPath) === normFsPath(wsDir))
+      return root?.hasData && !root.scanning && !root.catalogScanning && !root.verifying && root.queued === 0 ? true : undefined
+    })
     const extDir = `${wsDir}-r4-out`
     const extAbs = (p: string): string => `${extDir.replaceAll('\\', '/')}/${p}`
     const containsFold = (haystack: string, needle: string): boolean =>
@@ -14812,22 +14838,21 @@ export const cases: Array<[string, () => Promise<void>]> = [
     try {
       await vscode.workspace.fs.writeFile(wsUri('data/r4-target.md'), Buffer.from('# 四审目标\n', 'utf8'))
       await vscode.workspace.fs.writeFile(wsUri('notes/r4-source.md'), Buffer.from('见 [[r4-target]]。\n', 'utf8'))
-      // 等短名边登记（[[r4-target]] 经短名补查解析到 data/r4-target.md）；
-      // 慢 runner 自愈 kick（同上）
-      let healKick = 0
+      // 一次写入后只观察：重写会补发文件事件，掩盖新目录漏扫或短名重判缺失。
+      const candidates = async () => (await vscode.commands.executeCommand(
+        'onegayi.vsidian._test.getRenameCandidates', wsUri('data/r4-target.md').fsPath,
+      )) as { status: string; incomingFsPaths: string[] } | undefined
       await poll('短名出链登记', async () => {
-        const c = (await vscode.commands.executeCommand(
-          'onegayi.vsidian._test.getRenameCandidates', wsUri('data/r4-target.md').fsPath,
-        )) as { status: string; incomingFsPaths: string[] } | undefined
+        const c = await candidates()
         if (c?.status === 'ready' &&
           c.incomingFsPaths.some((p) => normFsPath(p) === normFsPath(wsUri('notes/r4-source.md').fsPath))) {
           return true
         }
-        if (healKick++ % 40 === 20) {
-          await Promise.resolve(vscode.workspace.fs.writeFile(wsUri('notes/r4-source.md'), Buffer.from('见 [[r4-target]]。\n', 'utf8'))).catch(() => {})
-        }
         return undefined
-      }, 40000)
+      }, 40000).catch(async (err) => {
+        const [c, s] = await Promise.all([candidates(), indexState()])
+        throw new Error(`${(err as Error).message}；candidates实况=${JSON.stringify(c)}；索引实况=${JSON.stringify(s)}`)
+      })
       // 同批移出根：来源与目标一起 → 外部目录（无根文档——短名/相对域
       // 不存在，消费层 no-workspace；did 出链通道改写为明确绝对路径）
       const edit = new vscode.WorkspaceEdit()
