@@ -21,6 +21,19 @@ export function planIntegrationHost(executable, args, slot, parallel, batch, pla
   }
 }
 
+// CI 同一 runner 的两个 Electron 宿主同时冷启动会抢占 Webview 初始化时间。
+// 单片失败仍收齐下一片报告；只有用户或 CI 中断才停止启动新宿主。
+export async function settleIntegrationHosts(batch, tasks) {
+  if (!batch) return Promise.allSettled(tasks.map(run => run()))
+  const results = []
+  for (const run of tasks) {
+    const [result] = await Promise.allSettled([run()])
+    if (result.value === 130 || result.value === 143) throw Error(`宿主中断（${result.value}）`)
+    results.push(result)
+  }
+  return results
+}
+
 // 即使返回 0 也必须拿齐三类记录，且与本片计划逐一对齐。
 export function verifyHostShard(report, group, shard) {
   const plan = report.match(/\[集成测试\] 执行 (\d+)\/(\d+) 项（分组 (\w+)）(?:（分片 (\d+\/\d+)，)?/)

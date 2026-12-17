@@ -2325,7 +2325,13 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const tab = await poll('默认入口应退让为文本 diff', () => {
       const active = vscode.window.tabGroups.activeTabGroup.activeTab
       return active?.input instanceof vscode.TabInputTextDiff ? active : undefined
-    }, 5000)
+    }, 5000, async () => JSON.stringify({
+      tabs: vscode.window.tabGroups.activeTabGroup.tabs.map(t => ({
+        active: t.isActive, textDiff: t.input instanceof vscode.TabInputTextDiff, opaque: t.input === undefined,
+      })),
+      panels: await Promise.all(['lf.md', 'mode.md'].map(async file =>
+        (await vscode.commands.executeCommand<SessionState>(CMD.sessionState, wsUri(file).toString()))?.panels)),
+    }))
     const input = tab.input as vscode.TabInputTextDiff
     assert(input.original.toString() === wsUri('lf.md').toString(), '退让保留左侧资源')
     assert(input.modified.toString() === wsUri('mode.md').toString(), '退让保留右侧资源')

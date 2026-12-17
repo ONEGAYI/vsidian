@@ -26,7 +26,7 @@
 
 CI 的 `unit` 汇总四个 Vitest 分片，每片都生成完整产物。第一片还检查类型，第二片还运行与本地一致的全部 Node 契约。
 
-- **CI core 六组双宿主（`integration_shard`）**：`VSIDIAN_TEST_GROUP=core`、`VSIDIAN_ITEST_BATCH=k/6`、`VSIDIAN_ITEST_SHARDS=2`、`VSIDIAN_TEST_SHARD_STRATEGY=duration`（按 `test/ciShardTimings.json` 贪心均衡，片内保持登记顺序）。每组构建一次，分别用独立 Xvfb、工作区与便携目录运行第 `2k−1` 和 `2k` 片，按分片号核对计划和终态。十二片汇总为远端必需检查 `integration`；单片宿主预算 15 分钟、步骤 20 分钟、作业 30 分钟，产物上传 `integration-core-s<k>-a<attempt>`。
+- **CI core 六组双宿主（`integration_shard`）**：`VSIDIAN_TEST_GROUP=core`、`VSIDIAN_ITEST_BATCH=k/6`、`VSIDIAN_ITEST_SHARDS=2`、`VSIDIAN_TEST_SHARD_STRATEGY=duration`（按 `test/ciShardTimings.json` 贪心均衡，片内保持登记顺序）。六组并行，每组构建一次，依次用独立 Xvfb、工作区与便携目录运行第 `2k−1` 和 `2k` 片，避免两台宿主争用同一 runner。首片失败仍运行后片，分别核对计划和终态。十二片汇总为远端必需检查 `integration`；单片宿主预算 15 分钟、步骤 20 分钟、作业 30 分钟，产物上传 `integration-core-s<k>-a<attempt>`。
 - **CI 独立敏感组（`integration-sensitive`）**：`VSIDIAN_TEST_GROUP=sensitive`，单独运行、不设 `continue-on-error`、不自动重试、不在远端必需名单内，上传 `integration-sensitive-a<attempt>`。Linux runner 显式传入已安装 Chrome 的路径供 PDF 预检和实际导出使用；找不到浏览器或报告含 SKIP 都判失败。
 - **Ubuntu 24.04 依赖安装**：六个批次、敏感组与 `text-appearance` 先检查可执行文件和所有宿主依赖包；不齐时只读 runner 的 `ubuntu.sources`（规避第三方 Microsoft 源 403）。
 - **本地入口**：

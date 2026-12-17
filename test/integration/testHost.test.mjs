@@ -34,6 +34,35 @@ test('矩阵内复用构建，12 个分片不重不漏，双宿主独立 X 显�
   assert.deepEqual(planIntegrationHost('code', args, 1, 1), { executable: 'code', args })
 })
 
+test('CI 批次隔离两次宿主运行，前片异常仍跑后片；本地显式分片继续并行', async () => {
+  const { settleIntegrationHosts } = await import('./testHost.mjs')
+  const error = new Error('first host')
+  const run = async (batch) => {
+    const order = []
+    const results = await settleIntegrationHosts(batch, [
+      async () => {
+        order.push('first')
+        await Promise.resolve()
+        order.push('first failed')
+        throw error
+      },
+      async () => { order.push('second'); return 0 },
+    ])
+    assert.deepEqual(results, [{ status: 'rejected', reason: error }, { status: 'fulfilled', value: 0 }])
+    return order
+  }
+  assert.deepEqual(await run('2/6'), ['first', 'first failed', 'second'])
+  assert.deepEqual(await run(undefined), ['first', 'second', 'first failed'])
+  for (const code of [130, 143]) {
+    let launched = false
+    await assert.rejects(settleIntegrationHosts('2/6', [
+      async () => code,
+      async () => { launched = true; return 0 },
+    ]), /中断/)
+    assert.equal(launched, false)
+  }
+})
+
 test('批次宿主核对分片编号及完整终态，零退出码也不接受漏项、错片或重复', async () => {
   const { verifyHostShard } = await import('./testHost.mjs')
   const summary = '[集成测试] 执行 1/530 项（分组 core）（分片 1/12，按耗时，本片 1 项）'

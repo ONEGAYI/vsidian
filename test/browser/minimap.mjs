@@ -2184,10 +2184,13 @@ async function verifyGitCompression() {
         { line: 279, bar: { kind: 'added', layer: 'unstaged' } },
       ])
     })
-    const span = await spanAt(page, 150, 'preview')
+    await spanAt(page, 150, 'preview')
+    // 上方缩印可能在两次浏览器调用间重排；用采集 Git 像素同一帧的公式位置。
+    const ink = await gitSample(page)
+    const span = ink.paint.renderedSpans.find(s => s.fromLine <= 150 && 150 <= s.toLine && s.origin === 'preview')
+    assert.ok(span, '采集像素时公式缩印仍在场')
     assert.deepEqual([span.fromLine, span.toLine], [80, 279])
     assert.ok(span.height > 1 && span.height * 2 * 3 / 200 < 0.5)
-    const ink = await gitSample(page)
     assert.equal(ink.colors[deleted].first, Math.round(span.y * 2))
     assert.ok(!ink.colors[modified], 'compressed deletion takes priority on the same pixel')
     assert.equal(ink.colors[added].first, Math.floor((span.y + span.height * 199.5 / 200) * 2))
