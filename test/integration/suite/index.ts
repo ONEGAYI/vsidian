@@ -8,6 +8,7 @@
 // @vscode/test-electron 中模拟，"webview -> 宿主"链路经 injectWebviewMessage
 // 注入（与真实 webview.onDidReceiveMessage 同一入口），宿主侧行为全部真实。
 import * as vscode from 'vscode'
+import { writeFileSync } from 'node:fs'
 import { retentionBudgetFromSettings, type RetentionBudgetStats } from '../../../src/host/panelRetentionBudget'
 import {
   READABLE_LINE_WIDTH_DEFAULT, READABLE_LINE_WIDTH_KEY,
@@ -76,6 +77,13 @@ export async function run(): Promise<void> {
   // #366 T17：本地 env 优先；SSH 远端会话读不到本地 env（远端 ext host
   // 不继承），经工作区标记文件兜底（见 sshMarkerCaseFilter 注释）
   const filter = process.env['VSIDIAN_TEST_CASES'] ?? sshMarkerCaseFilter()
+  // 每个 CI 批次的首个宿主独立导出应跑清单，不能从筛选/分片结果反推。
+  const planPath = process.env['VSIDIAN_TEST_CORE_PLAN']
+  if (planPath) {
+    const sensitive = new Set<string>(SENSITIVE_CASES.map(entry => entry.name))
+    const names = cases.map(([name]) => name).filter(name => !sensitive.has(name))
+    writeFileSync(planPath, JSON.stringify({ total: cases.length, names }), { flag: 'wx' })
+  }
   const { selected: sharded, group, shardLabel } = selectIntegrationCases(cases, {
     group: process.env['VSIDIAN_TEST_GROUP'],
     filter,

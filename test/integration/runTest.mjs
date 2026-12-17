@@ -178,6 +178,7 @@ try {
           // C-11：开启 _test.* 测试钩子命令（生产/常规开发不注册）
           VSIDIAN_TEST_HOOKS: '1',
           VSIDIAN_TEST_GROUP: group,
+          VSIDIAN_TEST_CORE_PLAN: batch && shard === 1 ? path.join(testCacheDir, 'integration-core-plan.json') : '',
           ...(plan.shard ? { VSIDIAN_TEST_SHARD: plan.shard } : {}),
         },
         reportPath,

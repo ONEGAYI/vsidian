@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import ts from 'typescript'
 import { parse } from 'yaml'
 
@@ -122,6 +124,23 @@ async function runSuite(): Promise<void> {
   const error = await running
   if (error) throw error
 }
+
+it('分片前留存未筛选的 core 名单，既不抄本片结果也不包含敏感项', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'core-plan-'))
+  try {
+    const file = join(dir, 'integration-core-plan.json')
+    vi.stubEnv('VSIDIAN_TEST_CORE_PLAN', file)
+    vi.stubEnv('VSIDIAN_TEST_GROUP', 'core')
+    vi.stubEnv('VSIDIAN_TEST_SHARD', '1/12')
+    vi.stubEnv('VSIDIAN_TEST_SHARD_STRATEGY', 'duration')
+    await runSuite()
+    const names = fixture.names.filter(name => !fixture.sensitive.includes(name))
+    expect(fixture.executed.length).toBeLessThan(names.length)
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ total: fixture.names.length, names })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 it('模式记忆仅复用已双读稳定的同一写入代次；新写入须重新验证 250ms', async () => {
   vi.stubEnv('VSIDIAN_TEST_CASES', '普通甲,普通乙,普通丙')
@@ -546,6 +565,7 @@ it('CI 分开运行六组双宿主强制分片和敏感组，敏感失败不被�
   const report = jobs.integration_shard.steps.find((s: { uses?: string }) => s.uses === 'actions/upload-artifact@v4')
   expect(report.with.path.trim().split('\n')).toEqual([
     '.vscode-test/integration-dev-s1.log', '.vscode-test/integration-dev-s2.log',
+    '.vscode-test/integration-core-plan.json',
   ])
   expect(report.with['include-hidden-files']).toBe(true)
   expect(report.with['if-no-files-found']).toBe('error')
@@ -559,6 +579,14 @@ it('CI 分开运行六组双宿主强制分片和敏感组，敏感失败不被�
   expect(jobs.integration.name).toBe('integration')
   expect(jobs.integration.steps[0].env.SHARD_RESULT).toBe('${{ needs.integration_shard.result }}')
   expect(jobs.integration.steps[0].run).toBe('test "$SHARD_RESULT" = success')
+  const [, checkout, download, verify] = jobs.integration.steps
+  expect(checkout.uses).toBe('actions/checkout@v5')
+  expect(download.uses).toBe('actions/download-artifact@v5')
+  expect(download.with.pattern).toBe('integration-core-s*-a*')
+  expect(download.with['merge-multiple']).toBe(false)
+  expect(download.with.path).toBe('${{ runner.temp }}/integration-core')
+  expect(verify.run).toBe('node test/integration/verifyCoreReports.mjs "$RUNNER_TEMP/integration-core"')
+  expect(verify['continue-on-error']).toBeUndefined()
   const missing = Object.keys(jobs.changes.outputs).map(key => "needs.changes.outputs." + key + " == ''").join(' || ')
   expect(jobs.integration.if).toBe("${{ !cancelled() && (needs.changes.result != 'success' || "
     + missing + " || needs.changes.outputs.run-integration != 'false') }}")

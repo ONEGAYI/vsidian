@@ -341,11 +341,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: integration-core-s${{ matrix.shard }}-a${{ github.run_attempt }}
-          # v4 默认忽略隐藏目录，只显式开放本次两个报告文件。
+          # 仅上传本批两份宿主报告及分片前的 core 清单。
           include-hidden-files: true
           path: |
             .vscode-test/integration-dev-s1.log
             .vscode-test/integration-dev-s2.log
+            .vscode-test/integration-core-plan.json
           if-no-files-found: error
 
   integration-sensitive:
@@ -411,6 +412,14 @@ jobs:
         env:
           SHARD_RESULT: ${{ needs.integration_shard.result }}
         run: test "$SHARD_RESULT" = success
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: integration-core-s*-a*
+          path: ${{ runner.temp }}/integration-core
+          merge-multiple: false
+      - name: 按登记清单核对十二片 core 实际执行的用例
+        run: node test/integration/verifyCoreReports.mjs "$RUNNER_TEMP/integration-core"
 
   browser_shard:
     name: browser core ${{ matrix.shard }}/6

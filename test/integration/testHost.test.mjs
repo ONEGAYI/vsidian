@@ -4,12 +4,12 @@ import { createRequire } from 'node:module'
 import { Readable } from 'node:stream'
 import { gzipSync } from 'node:zlib'
 import { SilentReporter } from '@vscode/test-electron'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { buildTestHostArgs, cleanupTestDirs, createPortableShardHost, downloadAndUnzipVSCode, evaluateHostReport, resolveTestHostMode, runTestHost, writeTestWorkspaceFile } from './testHost.mjs'
+import { verifyHostShard, buildTestHostArgs, cleanupTestDirs, createPortableShardHost, downloadAndUnzipVSCode, evaluateHostReport, resolveTestHostMode, runTestHost, writeTestWorkspaceFile } from './testHost.mjs'
 
 test('矩阵内复用构建，12 个分片不重不漏，双宿主独立 X 显示并保留启动参数', async () => {
   const { planIntegrationHost } = await import('./testHost.mjs')
@@ -64,7 +64,6 @@ test('CI 批次隔离两次宿主运行，前片异常仍跑后片；本地显�
 })
 
 test('批次宿主核对分片编号及完整终态，零退出码也不接受漏项、错片或重复', async () => {
-  const { verifyHostShard } = await import('./testHost.mjs')
   const summary = '[集成测试] 执行 1/530 项（分组 core）（分片 1/12，按耗时，本片 1 项）'
   const records = ['[START] 甲', '[PASS] 甲', '[TIME] 10ms 甲'].map(s => '[集成测试]' + s).join('\n')
   const check = (head, text) => verifyHostShard(head + '\n' + text, 'core', '1/12')
@@ -78,6 +77,52 @@ test('批次宿主核对分片编号及完整终态，零退出码也不接受�
 })
 
 const here = path.dirname(fileURLToPath(import.meta.url))
+
+test('必需集成检查按独立清单核对十二片，部分重跑只采用各批次最新报告', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'vsidian-core-reports-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const names = Array.from({ length: 12 }, (_, i) => '用例' + (i + 1))
+  const report = (shard, name) => [
+    `[集成测试] 执行 1/13 项（分组 core）（分片 ${shard}/12，按耗时，本片 1 项）`,
+    `[集成测试][START] ${name}`, `[集成测试][PASS] ${name}`, `[集成测试][TIME] 10ms ${name}`,
+  ].join('\n')
+  const batch = (index, attempt, plan = names) => {
+    const dir = path.join(root, `integration-core-s${index}-a${attempt}`)
+    mkdirSync(dir)
+    writeFileSync(path.join(dir, 'integration-core-plan.json'), JSON.stringify({ total: 13, names: plan }))
+    for (const slot of [1, 2]) {
+      const shard = (index - 1) * 2 + slot
+      writeFileSync(path.join(dir, `integration-dev-s${slot}.log`), report(shard, names[shard - 1]))
+    }
+    return path.join(dir, 'integration-dev-s2.log')
+  }
+  const check = () => childProcess.spawnSync(process.execPath, [path.join(here, 'verifyCoreReports.mjs'), root], { encoding: 'utf8' })
+  const fails = pattern => {
+    const result = check()
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, pattern)
+  }
+  for (let index = 1; index <= 5; index++) batch(index, 1)
+  fails(/缺少批次 6/)
+  const last = batch(6, 1)
+  const duplicate = report(12, '用例11')
+  // R1：编号正确、片内终态齐全，只有跨片核对才能发现重复和遗漏。
+  assert.deepEqual(verifyHostShard(duplicate, 'core', '12/12').names, ['用例11'])
+  writeFileSync(last, duplicate)
+  fails(/重复.*用例11/)
+  writeFileSync(last, report(12, '清单外'))
+  fails(/缺少.*用例12.*清单外/)
+  writeFileSync(last, report(11, '用例12'))
+  fails(/编号不符/)
+  const latest = batch(6, 10)
+  const passed = check()
+  assert.equal(passed.status, 0, passed.stderr)
+  assert.match(passed.stdout, /12 片.*12 条/)
+  rmSync(latest)
+  fails(/integration-dev-s2.log/)
+  batch(6, 11, [...names.slice(0, -1), '清单外'])
+  fails(/清单不一致/)
+})
 
 // 用户显式选择前台模式（如 SSH / 服务会话等无交互桌面的 Windows 环境，
 // CreateDesktop 无法工作）时跳过独立桌面专项——与集成启动器的模式开关
