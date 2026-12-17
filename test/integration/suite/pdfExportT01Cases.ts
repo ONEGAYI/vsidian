@@ -128,7 +128,7 @@ export const pdfExportT01Cases: Array<[string, () => Promise<void>]> = [
     // 前置：本机可用浏览器（V01 三通道发现）；无浏览器时如实 SKIP——
     // 该环境此链路未验证，不以 SKIP 冒充通过（CI windows runner 预装 Edge）
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，PDF 真实生成链路本环境未验证（#621 T01）')
       return

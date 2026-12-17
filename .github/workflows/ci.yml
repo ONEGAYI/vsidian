@@ -376,7 +376,11 @@ jobs:
         timeout-minutes: 10
         env:
           VSIDIAN_TEST_GROUP: sensitive
-        run: xvfb-run -a npm run test:integration
+        run: |
+          VSIDIAN_TEST_PDF_BROWSER="$(command -v google-chrome)"
+          test -x "$VSIDIAN_TEST_PDF_BROWSER"
+          export VSIDIAN_TEST_PDF_BROWSER
+          xvfb-run -a npm run test:integration
       - name: 保存敏感组完整报告
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

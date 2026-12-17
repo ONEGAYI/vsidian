@@ -520,6 +520,19 @@ it.runIf(process.platform === 'linux')('真宿主 CI 刷新和安装都只读 Ub
   }
 })
 
+it('CI 必须在敏感组真实执行 PDF 导出，显式浏览器路径同时交给预检和产品', () => {
+  const jobs = parse(readFileSync('.github/workflows/ci.yml', 'utf8')).jobs
+  const step = jobs['integration-sensitive'].steps.find((s: { env?: Record<string, string> }) =>
+    s.env?.VSIDIAN_TEST_GROUP === 'sensitive')
+  expect(step.run).toContain('command -v google-chrome')
+  expect(step.run).toContain('export VSIDIAN_TEST_PDF_BROWSER')
+  const suite = (name: string) => readFileSync('test/integration/suite/' + name + '.ts', 'utf8')
+  const cases = Array.from({ length: 7 }, (_, i) => suite('pdfExportT0' + (i + 1) + 'Cases')).join('\n')
+  expect(cases.match(/resolveExportBrowser\(process\.env\['VSIDIAN_TEST_PDF_BROWSER'\]\)/g)).toHaveLength(18)
+  expect(suite('index')).toContain("'pdfExport.browserPath': pdfBrowser")
+  expect(readFileSync('test/integration/runTest.mjs', 'utf8')).toContain("group === 'sensitive' && process.env.CI")
+})
+
 it('CI 分开运行六组双宿主强制分片和敏感组，敏感失败不被汇总或吞掉，双方留报告', () => {
   const workflow = parse(readFileSync('.github/workflows/ci.yml', 'utf8'))
   const jobs = workflow.jobs
@@ -549,7 +562,7 @@ it('CI 分开运行六组双宿主强制分片和敏感组，敏感失败不被�
     + missing + " || needs.changes.outputs.run-integration != 'false') }}")
   const sensitive = jobs['integration-sensitive']
   expect(sensitive).toBeDefined()
-  const sensitiveRun = sensitive.steps.find((step: { run?: string }) => step.run === 'xvfb-run -a npm run test:integration')
+  const sensitiveRun = sensitive.steps.find((step: { run?: string }) => step.run?.trim().endsWith('xvfb-run -a npm run test:integration'))
   expect(sensitiveRun.env.VSIDIAN_TEST_GROUP).toBe('sensitive')
   expect(sensitiveRun.env.VSIDIAN_TEST_SHARD).toBeUndefined()
   expect(sensitiveRun.env.VSIDIAN_TEST_SHARD_STRATEGY).toBeUndefined()

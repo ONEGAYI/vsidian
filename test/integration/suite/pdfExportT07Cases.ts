@@ -229,7 +229,7 @@ export const pdfExportT07Cases: Array<[string, () => Promise<void>]> = [
   ['PDF 导出（#627 T07）：单文档预览、过期刷新与导出同源（真浏览器）', async () => {
     await closeAll()
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T07 单文档预览链路本环境未验证（#627）')
       return
@@ -351,7 +351,7 @@ export const pdfExportT07Cases: Array<[string, () => Promise<void>]> = [
   ['PDF 导出（#627 T07）：批量清单点击选中与自动加载预览（真浏览器）', async () => {
     await closeAll()
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T07 批量预览链路本环境未验证（#627）')
       return
@@ -449,7 +449,7 @@ export const pdfExportT07Cases: Array<[string, () => Promise<void>]> = [
   ['PDF 导出（#627 T07）：合并预览书签观测与关闭后迟到丢弃（真浏览器）', async () => {
     await closeAll()
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T07 合并预览链路本环境未验证（#627）')
       return

@@ -97,6 +97,8 @@ export async function run(): Promise<void> {
   const hooksReady = availableCommands.includes('onegayi.vsidian._test.resetLastMode')
   const hasRetentionOverride = availableCommands.includes(RETENTION_OVERRIDE)
   console.log(`[集成测试] 执行 ${sharded.length}/${cases.length} 项（分组 ${group}）${filter ? `（筛选 ${JSON.stringify(filter)}）` : ''}${shardLabel}${hooksReady ? '' : '（_test 钩子缺席——跳过测试前置重置）'}`)
+  // Linux 没有 Windows 注册表探测；测试宿主使用与预检相同的显式产品配置。
+  const pdfBrowser = process.env['VSIDIAN_TEST_PDF_BROWSER']
   let confirmed = -1
   let done = 0
   for (const [name, fn] of sharded) {
@@ -182,6 +184,7 @@ export async function run(): Promise<void> {
             // Live HTML 用例多出淡显副本
             [HTML_FADED_SOURCE_KEY]: HTML_FADED_SOURCE_DEFAULT,
             ...RETENTION_DEFAULTS,
+            ...(pdfBrowser ? { 'pdfExport.browserPath': pdfBrowser } : {}),
             // #161 图片粘贴三键并入重置面：pasteLocation/pasteSubpath 残留会
             // 让后续粘贴用例落盘到错误位置（paste 总开关残留 false 则整链
             // 静默失效）
@@ -191,6 +194,7 @@ export async function run(): Promise<void> {
           })
           const readBack = (await vscode.commands.executeCommand(
             'onegayi.vsidian._test.getSettings')) as Record<string, unknown>
+          if (pdfBrowser && readBack['pdfExport.browserPath'] !== pdfBrowser) throw new Error('PDF 浏览器路径未生效')
           if ((readBack['editor.lineNumbers'] === true && readBack['general.language'] === 'auto' &&
             readBack[READABLE_LINE_WIDTH_KEY] === READABLE_LINE_WIDTH_DEFAULT &&
             readBack[READING_TABLE_LAYOUT_KEY] === READING_TABLE_LAYOUT_DEFAULT &&

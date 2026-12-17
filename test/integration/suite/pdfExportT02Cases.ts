@@ -67,7 +67,7 @@ function normalizePdfText(text: string): string {
 export const pdfExportT02Cases: Array<[string, () => Promise<void>]> = [
   ['PDF 导出（#622 T02）：完整装配、嵌入展开、缺资源选择与绘制证据', async () => {
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T02 完整装配链路本环境未验证（#622）')
       return
@@ -176,7 +176,7 @@ export const pdfExportT02Cases: Array<[string, () => Promise<void>]> = [
 
   ['PDF 导出（#622 T02）：生成中取消释放与重复执行健康', async () => {
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，取消释放链路本环境未验证（#622）')
       return

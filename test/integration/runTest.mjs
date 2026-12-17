@@ -185,7 +185,9 @@ try {
         // 基态轮询与整组撤回等待——默认 15 分钟不够时无需改代码）
         timeoutMs: Number(process.env.VSIDIAN_ITEST_TIMEOUT_MS ?? '') * 1000 || 15 * 60_000,
       })
-      if (batch) verifyHostShard(readFileSync(reportPath, 'utf8'), group, plan.shard)
+      if (batch || (group === 'sensitive' && process.env.CI)) {
+        verifyHostShard(readFileSync(reportPath, 'utf8'), group, plan.shard)
+      }
       console.log(`[runTest] 分片 ${plan.shard ?? '1/1'} 宿主退出码 ${code}（耗时 ${((Date.now() - started) / 1000).toFixed(1)}s）`)
       if (code === 124) {
         // 预算出口就地提示：默认 15 分钟按 CI 分片口径设定，本地全量单宿主

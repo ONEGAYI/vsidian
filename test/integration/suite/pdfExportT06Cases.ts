@@ -232,7 +232,7 @@ export const pdfExportT06Cases: Array<[string, () => Promise<void>]> = [
   ['PDF 导出（#626 T06）：三篇合并、分篇书签与页码总页数（真浏览器）', async () => {
     await closeAll()
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T06 合并链路本环境未验证（#626）')
       return
@@ -312,7 +312,7 @@ export const pdfExportT06Cases: Array<[string, () => Promise<void>]> = [
   ['PDF 导出（#626 T06）：每篇另起一页关闭连续排版与样式不跨篇（真浏览器）', async () => {
     await closeAll()
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T06 连续排版链路本环境未验证（#626）')
       return
@@ -364,7 +364,7 @@ export const pdfExportT06Cases: Array<[string, () => Promise<void>]> = [
   ['PDF 导出（#626 T06）：合并失败/取消无伪成功与缺资源继续（真浏览器）', async () => {
     await closeAll()
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T06 失败/取消链路本环境未验证（#626）')
       return

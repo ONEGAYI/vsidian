@@ -175,7 +175,7 @@ export const pdfExportT03Cases: Array<[string, () => Promise<void>]> = [
 
   ['PDF 导出（#623 T03）：多选区严格切片、顺序与资源同源的真浏览器产物', async () => {
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T03 选区导出真浏览器链路本环境未验证（#623）')
       return
@@ -253,7 +253,7 @@ export const pdfExportT03Cases: Array<[string, () => Promise<void>]> = [
 
   ['PDF 导出（#623 T03）：选区导出取消释放与选区/源文不变式', async () => {
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T03 取消链路本环境未验证（#623）')
       return

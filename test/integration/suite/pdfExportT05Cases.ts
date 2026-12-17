@@ -155,7 +155,7 @@ const near = (actual: number, expected: number, tol: number) => Math.abs(actual 
 export const pdfExportT05Cases: Array<[string, () => Promise<void>]> = [
   ['PDF 导出（#625 T05）：横纵向/自定义纸张几何、页眉页脚与页码产物断言', async () => {
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T05 排版与页眉页脚链路本环境未验证（#625）')
       return
@@ -215,7 +215,7 @@ export const pdfExportT05Cases: Array<[string, () => Promise<void>]> = [
 
   ['PDF 导出（#625 T05）：标题书签结构、重复标题页码与中文标题', async () => {
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T05 书签链路本环境未验证（#625）')
       return
@@ -257,7 +257,7 @@ export const pdfExportT05Cases: Array<[string, () => Promise<void>]> = [
 
   ['PDF 导出（#625 T05）：书签失败不给伪造（无标题文档零 outline）', async () => {
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T05 书签失败面本环境未验证（#625）')
       return
@@ -286,7 +286,7 @@ export const pdfExportT05Cases: Array<[string, () => Promise<void>]> = [
 
   ['PDF 导出（#625 T05）：持久默认参数回显（自有设置页键 → 模态预选）', async () => {
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T05 设置回显链路本环境未验证（#625）')
       return

@@ -208,7 +208,7 @@ export const pdfExportT04Cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand('workbench.action.closeAllEditors').then(() => undefined, () => undefined)
     await new Promise((r) => setTimeout(r, 200))
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T04 批量执行链路本环境未验证（#624）')
       return
@@ -284,7 +284,7 @@ export const pdfExportT04Cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand('workbench.action.closeAllEditors').then(() => undefined, () => undefined)
     await new Promise((r) => setTimeout(r, 200))
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T04 skip/失败链路本环境未验证（#624）')
       return
@@ -381,7 +381,7 @@ export const pdfExportT04Cases: Array<[string, () => Promise<void>]> = [
     await vscode.commands.executeCommand('workbench.action.closeAllEditors').then(() => undefined, () => undefined)
     await new Promise((r) => setTimeout(r, 200))
     const { resolveExportBrowser } = await import('../../../src/host/pdfExport/browserFind')
-    const browser = await resolveExportBrowser(undefined)
+    const browser = await resolveExportBrowser(process.env['VSIDIAN_TEST_PDF_BROWSER'])
     if (!browser.ok) {
       console.log('[集成测试][SKIP] 无可用 Chrome/Edge，T04 缺资源/取消链路本环境未验证（#624）')
       return
