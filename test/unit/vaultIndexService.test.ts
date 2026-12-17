@@ -899,6 +899,89 @@ describe('VaultIndexService：#198 排除语义', () => {
     ])
   })
 
+  it('排除域变更后，旧的 Markdown 监听防抖回调不能把文件重新加入索引', async () => {
+    const hidden = 'C:/vault/ex-zone/隐藏甲.md'
+    const other = 'C:/vault/ex-zone/隐藏乙.md'
+    const fs = makeFs({ 'C:/vault/base.md': '# 基线\n', [hidden]: '[[../base]]', [other]: '[[../base]]' })
+    let notify!: (path: string) => void
+    const scan = scanPortOf(fs)
+    scan.watchRoot = (_root, onEvent) => { notify = onEvent; return () => {} }
+    const service = new VaultIndexService(scan, storagePortOf(), {
+      storageRoot: 'C:/store', isWindowsHost: IS_WIN,
+    })
+    await service.initialize([{ fsPath: 'C:/vault', uri: 'file:///c%3A/vault' }])
+    notify(hidden)
+    notify(other)
+    await service.setExcludePatterns(['ex-zone/**'])
+    expect(service.maintenanceInfo().roots[0]!.fileCount).toBe(1)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(service.maintenanceInfo().roots[0]!.fileCount).toBe(1)
+    expect(itemsOf(await service.backlinksOf('C:/vault/base.md'))).toEqual([])
+    await service.setExcludePatterns([])
+    expect(service.maintenanceInfo().roots[0]!.fileCount).toBe(3)
+  })
+
+  it('旧增量读盘晚于排除全扫返回时，不得将已排除的来源和出链写回新模型', async () => {
+    const hidden = 'C:/vault/ex-zone/隐藏.md'
+    const { service, scan } = makeService(makeFs({ 'C:/vault/base.md': '# 基线\n', [hidden]: '[[../base]]' }))
+    await service.initialize([{ fsPath: 'C:/vault', uri: 'file:///c%3A/vault' }])
+    let release!: () => void
+    let duringRead!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const entered = new Promise<void>(resolve => { duringRead = resolve })
+    const read = scan.readFileText.bind(scan)
+    scan.readFileText = async path => {
+      const result = await read(path)
+      if (path.toLowerCase() === hidden.toLowerCase()) {
+        duringRead()
+        await gate
+      }
+      return result
+    }
+    const pending = service.documentSaved(hidden)
+    try {
+      await entered
+      await service.setExcludePatterns(['ex-zone/**'])
+    } finally {
+      release()
+    }
+    await pending
+    expect(service.maintenanceInfo().roots[0]!.fileCount).toBe(1)
+    expect(itemsOf(await service.backlinksOf('C:/vault/base.md'))).toEqual([])
+  })
+
+  it('旧来源等外部目标 stat 时被排除，不得把目标或来源补进新覆盖域', async () => {
+    const hidden = 'C:/vault/ex-zone/隐藏.md'
+    const asset = 'E:/外部/旧来源.md'
+    const { service, scan, fs } = makeService(makeFs({ 'C:/vault/base.md': '# 基线\n', [hidden]: '原文', [asset]: '# 外部文件' }))
+    await service.initialize([{ fsPath: 'C:/vault', uri: 'file:///c%3A/vault' }])
+    let release!: () => void
+    let duringStat!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const entered = new Promise<void>(resolve => { duringStat = resolve })
+    const stat = scan.statFile.bind(scan)
+    const observed: string[] = []
+    scan.statFile = async path => {
+      const result = await stat(path)
+      observed.push(path)
+      if (path.replace(/\\/g, '/').toLowerCase() === asset.toLowerCase()) {
+        duringStat()
+        await gate
+      }
+      return result
+    }
+    fs.files.set(hidden, '新链接 [[E:/外部/旧来源.md]]')
+    const pending = service.documentSaved(hidden)
+    try {
+      await Promise.race([entered, pending.then(() => { throw new Error('未读取外部目标：' + observed) })])
+      await service.setExcludePatterns(['ex-zone/**'])
+    } finally {
+      release()
+    }
+    await pending
+    expect(service.maintenanceInfo().roots[0]!.fileCount).toBe(1)
+  })
+
   it('旧扫描提交结束不得放行新扫描期间的删除队列（#198）', async () => {
     const firstTemp = 'C:/vault/ex-zone/a.md'
     const lastTemp = 'C:/vault/ex-zone/b.md'

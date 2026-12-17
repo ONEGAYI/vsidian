@@ -1433,6 +1433,7 @@ export class VaultIndexService {
     if (this.disposed || !state.model) {
       return 0
     }
+    const epoch = this.maintenanceEpoch
     let registered = 0
     let n = 0
     for (const abs of new Set(missed)) {
@@ -1445,6 +1446,8 @@ export class VaultIndexService {
         continue // 已登记（含仅盘符大小写不同的形态——折叠去重，#562）
       }
       const stat = await this.scan.statFile(abs)
+      // 来源已从新覆盖域退役时，迟到的外部目标也不能补进新模型。
+      if (this.disposed || epoch !== this.maintenanceEpoch) return 0
       if (!stat || stat.type === 'dir') {
         continue
       }
@@ -1972,10 +1975,14 @@ export class VaultIndexService {
       return
     }
     const rel = this.relOf(state, fsPath)
-    if (rel === null) {
+    // watcher 防抖计时器可能先于排除变更登记、晚于重扫触发，入泵时重验覆盖域。
+    if (rel === null || this.excludeMatcher.test(rel)) {
       return
     }
+    const epoch = this.maintenanceEpoch
+    const cancelled = () => this.disposed || epoch !== this.maintenanceEpoch
     const access = await this.scan.accessOf(fsPath)
+    if (cancelled()) return
     if (access === 'missing') {
       await this.retireDeletedFile(state, fsPath, rel)
       return
@@ -1989,6 +1996,7 @@ export class VaultIndexService {
       return
     }
     const [raw, stat] = await Promise.all([this.scan.readFileText(fsPath), this.scan.statFile(fsPath)])
+    if (cancelled()) return
     // 后缀只决定去抖管道；目录读不到正文不是文档失效，复用这次 stat 分流。
     if (stat?.type === 'dir') {
       await this.scanWatchDirectory(state, fsPath, rel, kind)
@@ -2033,7 +2041,9 @@ export class VaultIndexService {
     // resolver——旧闭包的 foldIndex 快照建于登记前，不含新登记的外部
     // 目标，复用则重抽 lookup 仍 miss（#556 收口实证：外部目标边在
     // 增量重扫中恒断链，出链绝对身份快照与授权面读到空）
-    if (await this.registerExternalTargets(state, missed) > 0 && edges.some((e) => e.resolvedTarget === null)) {
+    const registered = await this.registerExternalTargets(state, missed)
+    if (cancelled()) return
+    if (registered > 0 && edges.some((e) => e.resolvedTarget === null)) {
       const reResolve = this.makeModelResolvers(state)
       edges = extractVaultEdges(rel, text, {
         docDir: this.dirname(fsPath),
