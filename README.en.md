@@ -10,7 +10,7 @@
 [![VS Code](https://img.shields.io/badge/VS%20Code-1.82.3%2B-0596FB)](https://code.visualstudio.com/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2EA043)](https://github.com/ONEGAYI/vsidian/blob/main/LICENSE)
 
-[Install](#install) · [Feature guide](https://github.com/ONEGAYI/vsidian/blob/main/docs/features.md) · [Changelog](https://github.com/ONEGAYI/vsidian/blob/main/CHANGELOG.md) · [中文](https://github.com/ONEGAYI/vsidian/blob/main/README.md)
+[Install](#install) · [Official AI skills](#official-ai-skills) · [Feature guide](https://github.com/ONEGAYI/vsidian/blob/main/docs/features.md) · [Changelog](https://github.com/ONEGAYI/vsidian/blob/main/CHANGELOG.md) · [中文](https://github.com/ONEGAYI/vsidian/blob/main/README.md)
 
 </div>
 
@@ -101,6 +101,40 @@ Install [Vsidian Agent Bridge](https://github.com/ONEGAYI/vsidian-agent-bridge) 
 Install [Vsidian Excalidraw](https://github.com/ONEGAYI/vsidian-excalidraw) to edit the same drawing in VS Code and Obsidian. With Vsidian 1.10.0 or later, a standalone `![[Drawing]]` in a note shows a read-only preview.
 
 See the [add-on developer guide](https://github.com/ONEGAYI/vsidian/blob/main/docs/addons/developer-guide.md). The current stable API is 1.11.0. Compatibility commitments began with 1.1.0.
+
+## Official AI skills
+
+**Paste one prompt into your AI coding agent and it writes Vsidian superset syntax and CSS snippets accurately—no guessed selectors, no mismatched Obsidian rules.**
+
+| What usually goes wrong with generic AI prompts | What works out of the box with official skills | Skill |
+| --- | --- | --- |
+| Copies Obsidian-only syntax like `%%comments%%`, inline `#tags`, or `[/]` tasks, or breaks reading-view tables with unescaped pipes | Uses `<!-- comments -->`, line-number links like `[source](app.ts:42)`, code-slice embeds `![[file.ts#range=10-30]]`, percentage image sizing `![[img.png\|50%]]`, and scoped `<style>` blocks | [`vsidian-markdown`](https://github.com/ONEGAYI/vsidian/tree/main/skills/vsidian-markdown) |
+| Guesses CSS class names that silently fail in live preview or break under reading-view virtualization | Queries the synced public styling contract first, reuses directly compatible Obsidian variables, and avoids `#app` inheritance and virtualization traps | [`vsidian-css`](https://github.com/ONEGAYI/vsidian/tree/main/skills/vsidian-css) |
+
+### Install in one prompt (sparse checkout, no full repo clone)
+
+Copy and send this prompt to Claude Code, Codex, Cursor, Antigravity, or any Agent Skills–compatible assistant (you can also copy it in one click from **Vsidian Settings → About → Get Agent Skill**):
+
+```text
+Please install the official Vsidian Agent Skills (`vsidian-markdown` and `vsidian-css`):
+1. Use Git sparse checkout to fetch only the `skills/` directory from https://github.com/ONEGAYI/vsidian.git into a temporary folder (`git clone --depth 1 --filter=blob:none --sparse https://github.com/ONEGAYI/vsidian.git <temp-dir>`, then `git -C <temp-dir> sparse-checkout set skills`; omit `--filter=blob:none` if your Git version does not support partial clones).
+2. Copy both `skills/vsidian-markdown` and `skills/vsidian-css` (including their `references/` and `scripts/` subdirectories) into my agent's global skills directory (or the current workspace skills directory if I specify one).
+3. Remove the temporary folder, verify both `SKILL.md` files are in place, and report the installed paths.
+```
+
+> To update later, simply tell your agent **"Update vsidian-markdown"** or **"Update vsidian-css"**—both skills include built-in sparse-checkout self-update instructions.
+
+<details>
+<summary><strong>Manual sparse-checkout command</strong></summary>
+
+```bash
+# Fetch only skills/ without downloading repository history, images, or submodules
+git clone --depth 1 --filter=blob:none --sparse https://github.com/ONEGAYI/vsidian.git /tmp/vsidian-skills
+git -C /tmp/vsidian-skills sparse-checkout set skills
+# Copy /tmp/vsidian-skills/skills/vsidian-markdown and vsidian-css into your agent's skills folder, then remove /tmp/vsidian-skills
+```
+
+</details>
 
 ## More features
 

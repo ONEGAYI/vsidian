@@ -38,6 +38,16 @@ describe('变更分层：只豁免确证不受影响的检查', () => {
     }
   })
 
+  it('官方公开 skills/ 目录变动触发单测与契约检查（含生成一致性与活样本断言）', () => {
+    for (const path of [
+      'skills/vsidian-markdown/SKILL.md',
+      'skills/vsidian-markdown/references/facts.generated.md',
+      'skills/vsidian-css/scripts/query_style_contract.mjs',
+    ]) {
+      expect(classifyChanges([path]), path).toEqual(expected(...checks))
+    }
+  })
+
   it('浏览器夹具也被集成宿主读取，优先于测试域和普通文档豁免', () => {
     for (const path of ['https/localhost-cert.pem', 'https/localhost-key.pem', 'note.md']) {
       expect(classifyChanges(['test/browser/fixtures/' + path]), path).toEqual(expected(...all))

@@ -1,19 +1,27 @@
 // 宿主设置页生命周期契约：异步保存完成时，已关闭的 webview 不可再访问。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const vscodeMock = vi.hoisted(() => ({ createWebviewPanel: vi.fn(), envLanguage: 'en' }))
+const vscodeMock = vi.hoisted(() => ({
+  createWebviewPanel: vi.fn(),
+  envLanguage: 'en',
+  writeClipboard: vi.fn<(text: string) => Promise<void>>(),
+}))
 
 vi.mock('vscode', () => ({
   window: { createWebviewPanel: vscodeMock.createWebviewPanel },
   ViewColumn: { Active: 1 },
   Uri: { joinPath: (...parts: unknown[]) => parts.join('/') },
   // #93：HTML 生成点经 vscode.env.language 解析生效语言（auto 语义）
-  env: { language: vscodeMock.envLanguage },
+  env: {
+    get language() { return vscodeMock.envLanguage },
+    clipboard: { writeText: (text: string) => vscodeMock.writeClipboard(text) },
+  },
 }))
 
 import { createSettingsPage } from '../../src/host/settingsPage'
 import { SettingsService } from '../../src/host/settingsService'
 import { PRODUCTION_SETTING_DEFINITIONS } from '../../src/shared/settings'
+import { ADDON_API_VERSION } from '../../src/shared/addonIdentity'
 import { installLocale } from '../../src/shared/i18n'
 import { en } from '../../src/shared/locales/en'
 import { zhCn } from '../../src/shared/locales/zh-cn'
@@ -612,5 +620,46 @@ describe('设置页会话内 UI 态恢复（webview 上报 uiState，重开/重�
     // 切页上报不带 state（目标分页无输入态）：记忆随分页切换清除
     page.injectMessage({ kind: 'settings.uiState', section: 'editor', scrollTop: 0 })
     expect(page.getInfo().uiState).toEqual({ section: 'editor', scrollTop: 0 })
+  })
+
+  it('关于页消息：about.get 回版本与 API 版本；about.copySkillPrompt 按生效语言写剪贴板并回执（关闭后不写已释放 webview）', async () => {
+    const { panel, sent } = makePanel()
+    vscodeMock.createWebviewPanel.mockReturnValue(panel)
+    vscodeMock.writeClipboard.mockReset()
+    vscodeMock.writeClipboard.mockResolvedValue(undefined)
+    const service = {
+      getSnapshot: () => ({ 'general.language': 'zh-cn' }),
+      apply: () => Promise.resolve({ ok: true as const, values: {} }),
+    }
+    const page = createSettingsPage(
+      { extensionUri: 'extension', extension: { packageJSON: { version: '1.23.0' } } } as never,
+      service as never,
+      { getSnapshot: () => ({}) } as never,
+    )
+    page.open()
+
+    page.injectMessage({ kind: 'about.get' })
+    expect(sent).toContainEqual({ kind: 'about.state', version: '1.23.0', apiVersion: ADDON_API_VERSION })
+
+    sent.length = 0
+    page.injectMessage({ kind: 'about.copySkillPrompt' })
+    await vi.waitFor(() => expect(sent).toContainEqual({ kind: 'about.copySkillPromptResult', ok: true }))
+    expect(vscodeMock.writeClipboard).toHaveBeenCalledWith(zhCn['about.agentSkillPrompt'])
+
+    // 剪贴板写入失败回 ok: false
+    sent.length = 0
+    vscodeMock.writeClipboard.mockRejectedValueOnce(new Error('denied'))
+    page.injectMessage({ kind: 'about.copySkillPrompt' })
+    await vi.waitFor(() => expect(sent).toContainEqual({ kind: 'about.copySkillPromptResult', ok: false }))
+
+    // 写入尚未完成即关闭面板：不得访问已释放 webview
+    sent.length = 0
+    let settle!: () => void
+    vscodeMock.writeClipboard.mockImplementationOnce(() => new Promise<void>((resolve) => { settle = resolve }))
+    page.injectMessage({ kind: 'about.copySkillPrompt' })
+    page.close()
+    settle()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(sent).toEqual([])
   })
 })

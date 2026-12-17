@@ -67,6 +67,18 @@ try {
             } }))
             if (message.kind === 'addons.themesGet') return
           }
+          if (message.kind === 'about.get') {
+            window.dispatchEvent(new MessageEvent('message', { source: window, data: {
+              kind: 'about.state', version: payloads.zh.version, apiVersion: '1.11.0',
+            } }))
+            return
+          }
+          if (message.kind === 'about.copySkillPrompt') {
+            window.dispatchEvent(new MessageEvent('message', { source: window, data: {
+              kind: 'about.copySkillPromptResult', ok: true,
+            } }))
+            return
+          }
           // 通知型消息（uiState 等宿主不回执）不产生回包——真实宿主对
           // uiState 无应答；对请求/保存类回 snapshot/changed
           if (message.kind === 'settings.uiState') return
@@ -363,10 +375,10 @@ try {
     assert.equal(restorePaint, '1', '解灰后不透明度恢复')
     // #155 独立滚动骨架（绘制层，编辑器分组内容超一屏）：主区滚动时侧栏静止；
     // 切过分页后主区滚动复位、根元素不整体滚动。编辑器四组内容承载本探针。
-    // 侧栏「选项」组包含输入行为管理；核心/第三方分组也占据垂直空间，
+    // 侧栏「选项」组包含输入行为管理、输入联想管理与关于；核心/第三方分组也占据垂直空间，
     // 侧栏本就是设计上的独立滚动容器，
     // 探针段临时抬高视口使「内容不超一屏」前提成立，量完还原
-    await page.setViewportSize({ width: 1100, height: 980 })
+    await page.setViewportSize({ width: 1100, height: 1040 })
     const scrollProbe = await page.evaluate(() => {
       const main = document.querySelector('.vsidian-settings-main')
       const sidebar = document.querySelector('.vsidian-settings-sidebar')
@@ -837,9 +849,11 @@ try {
       [zhCn['settings.generalSection'], zhCn['settings.editorCategory'], zhCn['settings.displaySection'],
         zhCn['settings.filesLinksSection'], zhCn['settings.exportSection'], zhCn['settings.experimentalSection'],
         zhCn['keybindingSettings.title'], zhCn['appearance.title'], zhCn['permissions.title'],
-        zhCn['settings.addonsSection'], zhCn['settings.addonsBehaviorsSection'], zhCn['settings.suggestions']],
+        zhCn['settings.addonsSection'], zhCn['settings.addonsBehaviorsSection'], zhCn['settings.suggestions'],
+        zhCn['settings.aboutSection']],
       '选项顺序固定；不重复提供组件设置总入口，也无中文分词入口')
     await checkInputSuggestions(page, theme)
+    await checkAboutSection(page, theme, expectedFg, countInk)
     await page.getByRole('button', { name: zhCn['settings.editorCategory'], exact: true }).click()
     const wordsegGroup = page.locator('.vsidian-settings-group').filter({
       has: page.locator('.vsidian-settings-group-title', { hasText: zhCn['wordSegment.title'] }) })
@@ -1332,4 +1346,54 @@ async function checkInputSuggestions(page, theme) {
   assert.ok(await rows.nth(1).evaluate(row => row.scrollWidth <= row.clientWidth + 1), '窄窗下来源选择不横向溢出')
   await page.setViewportSize({ width: 1100, height: 720 })
   console.log('[设置页][PASS] ' + theme + '：联想按用途聚合、来源切换、启停、拖动和键盘调序')
+}
+
+async function checkAboutSection(page, theme, expectedFg, countInk) {
+  const aboutNav = page.getByRole('button', { name: zhCn['settings.aboutSection'], exact: true })
+  await aboutNav.click()
+  const groups = page.locator('.vsidian-settings-group')
+  assert.equal(await groups.count(), 2, '关于页应渲染 Agent Skill 与版本信息两组卡片')
+  assert.equal(await page.locator('.vsidian-settings-section-content').count(), 0, '关于页为 bare 布局，不套外层大卡')
+
+  const skillGlyph = groups.nth(0).locator('.vsidian-settings-group-title svg')
+  const versionGlyph = groups.nth(1).locator('.vsidian-settings-group-title svg')
+  await assertInlineCardHeader(skillGlyph, expectedFg, 'Agent Skill ')
+  await assertInlineCardHeader(versionGlyph, expectedFg, '版本信息')
+  const paths = await Promise.all([
+    aboutNav.locator('svg path').getAttribute('d'),
+    skillGlyph.locator('path').getAttribute('d'),
+    versionGlyph.locator('path').getAttribute('d'),
+  ])
+  assert.equal(paths[0], paths[2], '关于侧栏图标与版本信息组头共用 info 字形')
+  assert.notEqual(paths[1], paths[2], 'Agent Skill 组头 sparkles 与 info 字形应互异')
+  assert.ok(await countInk(await skillGlyph.screenshot()) > 10, 'sparkles 组头图标应有可见墨迹')
+  assert.ok(await countInk(await versionGlyph.screenshot()) > 10, 'info 组头图标应有可见墨迹')
+
+  const copyBtn = page.getByRole('button', { name: zhCn['about.copySkillPromptButton'], exact: true })
+  assert.equal(await copyBtn.isVisible(), true)
+  const btnPaint = await copyBtn.evaluate((el) => {
+    const cs = getComputedStyle(el)
+    return { bg: cs.backgroundColor, fg: cs.color, radius: cs.borderRadius }
+  })
+  assert.notEqual(btnPaint.bg, 'rgba(0, 0, 0, 0)', '主按钮应有明确可见底色')
+  assert.notEqual(btnPaint.fg, btnPaint.bg, '主按钮文字与底色应有对比度')
+  assert.equal(btnPaint.radius, '6px', '主按钮应沿用 6px 圆角档位')
+  await copyBtn.click()
+  assert.ok(await page.evaluate(() => window.sentMessages.some((m) => m.kind === 'about.copySkillPrompt')))
+  const toast = page.locator('.vsidian-toast')
+  await toast.waitFor({ state: 'visible' })
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.vsidian-toast')
+    return Boolean(el && Number(getComputedStyle(el).opacity) >= 0.99)
+  }, null, { timeout: 2000 })
+  assert.equal(await toast.getAttribute('data-severity'), 'neutral')
+  assert.ok((await toast.innerText()).includes(zhCn['about.copySkillPromptSuccess']))
+  const toastBox = await toast.boundingBox()
+  assert.ok(toastBox && toastBox.width > 120 && toastBox.height >= 24, '复制成功气泡应具备有效绘制尺寸')
+  await page.screenshot({ path: path.join(artifacts, `about-${theme}.jpg`), quality: 80 })
+
+  await page.setViewportSize({ width: 360, height: 740 })
+  assert.ok(await groups.first().evaluate((el) => el.scrollWidth <= el.clientWidth + 1), '窄窗下关于页不横向溢出')
+  await page.setViewportSize({ width: 1100, height: 720 })
+  console.log('[设置页][PASS] ' + theme + '：关于分页双组卡、组头图标对齐与复制提示词气泡反馈')
 }

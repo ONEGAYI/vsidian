@@ -169,6 +169,7 @@ const FORBIDDEN_PATTERNS = [
   [/^extension\/src\//, 'TypeScript 源码'],
   [/^extension\/test\//, '测试'],
   [/^extension\/docs\//, '项目文档'],
+  [/^extension\/skills\//, '官方 Agent Skills（仅仓库分发，不随 VSIX 打包）'],
   [/^extension\/scripts\//, '构建脚本'],
   [/^extension\/media\/quick-actions\//, '快速操作图标制作源'],
   [/\.map$/, 'sourcemap'],
