@@ -80,7 +80,7 @@ describe('vsidian-markdown 技能活样本语法契约', () => {
     })
   })
 
-  it('YAML Frontmatter 成型与降级边界与 frontmatterTable 一致', () => {
+  it('YAML Frontmatter 识别窗口（UTF-16 代码单元）与两类降级边界与解析器一致', () => {
     // 技能主文档中的成品示范块能被完整解析为属性表模型
     const skillMd = readFileSync(path.join(root, 'skills/vsidian-markdown/SKILL.md'), 'utf8')
     const sampleMatch = skillMd.match(/```markdown\r?\n([\s\S]*?)\r?\n```/)
@@ -90,11 +90,27 @@ describe('vsidian-markdown 技能活样本语法契约', () => {
     expect(sampleFm).not.toBeNull()
     expect(parseFrontmatterTable(sampleDoc, sampleFm!)).not.toBeNull()
 
-    // 零缩进块序列与嵌套对象按文档所述自动降级（返回 null）
+    // 多字节 UTF-8 对照：4000 个汉字超 8192 字节，但 UTF-16 代码单元数在 8192 窗口内，仍识别并成型
+    const multiByteDoc = `---\ntitle: ${'汉'.repeat(4000)}\n---\n`
+    expect(Buffer.byteLength(multiByteDoc, 'utf8')).toBeGreaterThan(8192)
+    expect(multiByteDoc.length).toBeLessThan(8192)
+    const multiByteFm = frontmatterRange(multiByteDoc)
+    expect(multiByteFm).not.toBeNull()
+    expect(parseFrontmatterTable(multiByteDoc, multiByteFm!)).not.toBeNull()
+
+    // 越界闭合围栏对照：ASCII 超过 8192 个 UTF-16 代码单元时返回 null（不识别为 Frontmatter，按普通 Markdown 处理）
+    const overLimitDoc = `---\ntitle: ${'a'.repeat(8192)}\n---\n`
+    expect(frontmatterRange(overLimitDoc)).toBeNull()
+
+    // 窗内合法围栏 + 复杂/不支持形态：frontmatterRange 命中，但 parseFrontmatterTable 返回 null（降级为高亮 YAML 源码）
     const zeroIndent = '---\ntags:\n- a\n---\n'
-    expect(parseFrontmatterTable(zeroIndent, frontmatterRange(zeroIndent)!)).toBeNull()
+    const zeroIndentFm = frontmatterRange(zeroIndent)
+    expect(zeroIndentFm).not.toBeNull()
+    expect(parseFrontmatterTable(zeroIndent, zeroIndentFm!)).toBeNull()
     const nested = '---\nmeta:\n  nested: 1\n---\n'
-    expect(parseFrontmatterTable(nested, frontmatterRange(nested)!)).toBeNull()
+    const nestedFm = frontmatterRange(nested)
+    expect(nestedFm).not.toBeNull()
+    expect(parseFrontmatterTable(nested, nestedFm!)).toBeNull()
   })
 
   it('文档内 <style> 收集跳过围栏代码并经 b2 改写使选择器隔离', () => {

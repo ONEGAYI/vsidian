@@ -84,7 +84,9 @@ describe('官方 Agent Skills 生成一致性（--check）', () => {
     expect(md).toContain('`important`（独立变量 `--callout-important`）')
     expect(md).toContain('`spice`')
     expect(md).toContain('`1%`–`1000%`')
-    expect(md).toContain('`8192`')
+    expect(md).toContain('`8192` 个 UTF-16 代码单元')
+    expect(md).toContain('不识别为 Frontmatter，两视图按普通 Markdown 处理')
+    expect(md).toContain('降级为高亮 YAML 源码')
     expect(md).toContain('文档内 `<style>` 自动隔离')
     expect(md).not.toContain('历史限制（已解除）')
 
