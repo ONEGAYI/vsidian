@@ -1,6 +1,7 @@
 // 集成测试用例：验证工单 #2 的验收标准（激活/打开/编辑/保存/CRLF/视口）。
 // fixture 工作区由 runTest.mjs 在临时目录动态生成（避免 git 换行转换干扰
 // 字节级断言），路径经环境变量 WORKSPACE_DIR 传入。
+import { channel } from 'node:diagnostics_channel'
 import { createPoll } from './poll'
 import * as vscode from 'vscode'
 import { liveEmbedReady, mixedEmbedCollapsed, mixedEmbedReady, readingEmbedCard, readingEmbedHeightReady, readingEmbedMatrixReady } from './embedReadiness'
@@ -9822,7 +9823,6 @@ export const cases: Array<[string, () => Promise<void>]> = [
       // 设置页链路），经设置页注入钩子走同一处理入口（handleMessage 不
       // 依赖面板在场）
       // 宿主 fetch 的异常消息可能只有 "fetch failed"；只记录本次 CDN 请求的错误码。
-      const { channel } = await import('node:diagnostics_channel')
       const errors = channel('undici:request:error')
       let networkCode: string | undefined
       const recordError = (event: unknown) => {
@@ -20526,7 +20526,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
           return (await indexState()).roots.every((r) => normFsPath(r.fsPath) !== normFsPath(fixtureDir))
             ? true : undefined
         })
-        await rm(fixtureDir, { recursive: true, force: true })
+        // 根已从工作区与索引撤下，Windows watcher 释放目录句柄仍可能晚于事件回执。
+        // 与下方 Git 夹具一致，仅让 fs.rm 处理暂态文件系统错误，耗尽预算照常抛错。
+        await rm(fixtureDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 })
       }
     }
   }],

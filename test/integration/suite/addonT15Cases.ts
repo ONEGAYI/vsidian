@@ -59,11 +59,29 @@ async function waitForText(name: string, label: string, predicate: (text: string
 
 /** 设置主选区光标并模拟键入（生产事务路径：userEvent 'input.type'） */
 async function typeAt(file: string, cursor: number, text: string): Promise<void> {
-  await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', wsUri(file).toString(), {
+  // 宿主已写回不代表页面已收到同一正文；旧文档会拒绝越界的 crossSelect。
+  // 先等同一 LF 快照，再等选区回执；不重发按键，也不改走源码事务。
+  const uri = wsUri(file).toString()
+  const expected = (await docText(file)).replace(/\r\n/g, '\n')
+  const view = () => vscode.commands.executeCommand<{
+    viewMode: string; text: string; selectionOffset: number; selectionHead: number
+  }>('onegayi.vsidian._test.requestViewState', uri, 0)
+  await poll('T15 页面同步宿主正文', async () => {
+    const state = await view()
+    return state?.viewMode === 'live' && state.text === expected ? true : undefined
+  })
+  await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, {
     kind: 'table.test.crossSelect', anchor: cursor, head: cursor,
   })
-  await new Promise((r) => setTimeout(r, 100))
-  await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', wsUri(file).toString(), {
+  await poll('T15 输入光标落位', async () => {
+    const state = await view()
+    return state?.viewMode === 'live' && state.text === expected &&
+      state.selectionOffset === cursor && state.selectionHead === cursor ? true : undefined
+  }, 30000, async () => {
+    const state = await view()
+    return `目标=${cursor}，选区=${state?.selectionOffset}→${state?.selectionHead}，正文=${JSON.stringify(state?.text)}`
+  })
+  await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, {
     kind: 'table.test.domType', text,
   })
 }

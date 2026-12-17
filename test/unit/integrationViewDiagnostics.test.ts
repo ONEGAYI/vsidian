@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { channel } from 'node:diagnostics_channel'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 
@@ -43,7 +44,10 @@ it('视图等待超时保留最后一帧图表与弹窗探针（#446 条目12）
     graphic: { frames: 5, editButtons: 5, popupButtons: 5, overlay: true, overlaySvg: false } })
 })
 
-it('jieba 端到端不复用前项遗留的 LF 空标签，仍执行真实下载入口与生效检查', async () => {
+it.each([
+  { label: 'jieba 端到端不复用前项遗留的 LF 空标签，仍执行真实下载入口与生效检查', networkFailure: false },
+  { label: 'jieba 下载失败保留对应 CDN 的错误码，失败后撤销监听且不自动重试', networkFailure: true },
+])('$label', async ({ networkFailure }) => {
   let body: ts.Expression | undefined
   const visit = (node: ts.Node): void => {
     if (ts.isArrayLiteralExpression(node) && node.elements.length === 2 && ts.isStringLiteral(node.elements[0]!) &&
@@ -53,14 +57,15 @@ it('jieba 端到端不复用前项遗留的 LF 空标签，仍执行真实下载
   visit(source)
   expect(body).toBeDefined()
   const code = ts.transpile(`return (${body!.getText(source)})();`, { target: ts.ScriptTarget.ES2022 })
-  const run = new Function('openWithEditor', 'waitSessionReady', 'waitViewState', 'tabsOf', 'wsUri', 'vscode', 'CMD', 'poll', 'assert', 'checkJiebaMigration', code)
+  const run = new Function('openWithEditor', 'waitSessionReady', 'waitViewState', 'tabsOf', 'wsUri', 'vscode', 'CMD', 'poll', 'assert', 'checkJiebaMigration', 'channel', code)
+  const errors = channel('vsidian.test.jieba')
   let opened: string | undefined
   let engine = 'builtin'
   let downloadSource = 'jsdelivr'
   const attempts: string[] = []
   let installed = false
   let notice: { kind: string; detail?: string } | null = null
-  await run(async (file: string) => { opened = file }, async (file: string) => {
+  const result = run(async (file: string) => { opened = file }, async (file: string) => {
     if (file === 'lf.md') throw new Error('前一项留下了活动的 LF 标签，但没有会话')
     expect(file).toBe(opened)
   }, async (file: string, ready: (state: unknown) => boolean) => {
@@ -88,19 +93,108 @@ it('jieba 端到端不复用前项遗留的 LF 空标签，仍执行真实下载
           notice = { kind: 'download-failed', detail: 'invalid-custom-url' }
         } else {
           expect(downloadSource).toBe('jsdelivr')
-          installed = true
-          notice = { kind: 'downloaded' }
+          expect(errors.hasSubscribers).toBe(true)
+          if (networkFailure) {
+            errors.publish({ request: { origin: 'https://cdn.jsdelivr.net' }, error: { code: 'UND_ERR_CONNECT_TIMEOUT' } })
+            errors.publish({ request: { origin: 'https://other.test' }, error: { code: 'EOTHER' } })
+            notice = { kind: 'download-failed', detail: 'fetch failed' }
+          } else {
+            installed = true
+            notice = { kind: 'downloaded' }
+          }
         }
       }
     } },
   }, { sessionState: 'session', getJiebaState: 'status', setSettings: 'set', injectSettingsPageMessage: 'settingsMessage' },
   async (_label: string, sample: () => Promise<unknown>) => expect(await sample()).toBeDefined(),
   (condition: unknown, message: string) => expect(condition, message).toBeTruthy(),
-  (file: string) => expect(file).toBe(opened))
-  expect(attempts).toEqual(['custom', 'jsdelivr', 'custom'])
-  expect(installed).toBe(true)
+  (file: string) => expect(file).toBe(opened),
+  (name: string) => {
+    expect(name).toBe('undici:request:error')
+    return errors
+  })
+  if (networkFailure) {
+    await expect(result).rejects.toThrow(/fetch failed；网络错误码=UND_ERR_CONNECT_TIMEOUT/)
+    expect(attempts).toEqual(['custom', 'jsdelivr'])
+    expect(installed).toBe(false)
+  } else {
+    await result
+    expect(attempts).toEqual(['custom', 'jsdelivr', 'custom'])
+    expect(installed).toBe(true)
+  }
+  expect(errors.hasSubscribers).toBe(false)
   expect(engine).toBe('builtin')
   expect(downloadSource).toBe('jsdelivr')
+})
+
+it('T01 临时根退出工作区和索引后才删除，允许系统释放句柄，持续占用仍失败', async () => {
+  const start = source.text.indexOf('let removalRequested = false', source.text.indexOf('const fixtureDir = await mkdtemp(`${wsDir}-wikilink-t01-'))
+  const end = source.text.indexOf('\n      }', start)
+  expect(start).toBeGreaterThan(0)
+  expect(end).toBeGreaterThan(start)
+  const code = ts.transpile(`return (async () => { ${source.text.slice(start, end)} })();`, { target: ts.ScriptTarget.ES2022 })
+  const run = new Function('vscode', 'fixtureDir', 'normFsPath', 'indexState', 'poll', 'rm', code)
+  const fixture = '/fixture'
+  const root = { fsPath: fixture }
+  let folders = [{ uri: root }]
+  let indexed = true
+  let requests = 0
+  let removals = 0
+  const result = run({ workspace: {
+    get workspaceFolders() { return folders },
+    updateWorkspaceFolders: (at: number, count: number) => {
+      expect([at, count]).toEqual([0, 1])
+      requests++
+      return true
+    },
+  } }, fixture, (s: string) => s, () => ({ roots: indexed ? [root] : [] }),
+  async (_label: string, sample: () => Promise<unknown>) => {
+    expect(await sample()).toBeUndefined()
+    expect(await sample()).toBeUndefined()
+    folders = []
+    expect(await sample()).toBeUndefined()
+    indexed = false
+    expect(await sample()).toBe(true)
+  }, async (path: string, options: unknown) => {
+    expect(indexed).toBe(false)
+    expect(path).toBe(fixture)
+    expect(options).toEqual({ recursive: true, force: true, maxRetries: 5, retryDelay: 150 })
+    removals++
+    throw new Error('EBUSY 持续占用')
+  })
+  await expect(result).rejects.toThrow('EBUSY 持续占用')
+  expect(requests).toBe(1)
+  expect(removals).toBe(1)
+})
+
+it('T15 在宿主正文同步且光标落位之后，才向真实 DOM 发送一次输入', async () => {
+  const suite = readFileSync('test/integration/suite/addonT15Cases.ts', 'utf8')
+  const start = suite.indexOf('async function typeAt(')
+  const end = suite.indexOf('async function openEditorPanel', start)
+  expect(start).toBeGreaterThan(0)
+  expect(end).toBeGreaterThan(start)
+  const code = ts.transpile(`${suite.slice(start, end)}; return typeAt`, { target: ts.ScriptTarget.ES2022 })
+  const snapshots = [
+    { text: '前', selectionOffset: 0, selectionHead: 0 },
+    { text: '前\n', selectionOffset: 0, selectionHead: 0 },
+    { text: '前\n', selectionOffset: 0, selectionHead: 2 },
+    { text: '前\n', selectionOffset: 2, selectionHead: 2 },
+  ]
+  const sent: unknown[] = []
+  const type = new Function('vscode', 'wsUri', 'docText', 'poll', code)({
+    commands: { executeCommand: async (command: string, _uri: string, message: unknown) => {
+      if (command.endsWith('requestViewState')) return { viewMode: 'live', ...snapshots.shift() }
+      sent.push([snapshots.length, message])
+    } },
+  }, (name: string) => name, async () => '前\r\n', async (label: string, sample: () => Promise<unknown>) => {
+    while (snapshots.length) if (await sample() !== undefined) return
+    throw new Error(label)
+  })
+  await type('t15-input.md', 2, ':sm')
+  expect(sent).toEqual([
+    [2, { kind: 'table.test.crossSelect', anchor: 2, head: 2 }],
+    [0, { kind: 'table.test.domType', text: ':sm' }],
+  ])
 })
 
 it.each([true, false])('T03 候选先于退格写回时，等宿主正文恢复再提交外部编辑（接受=%s）', async accepted => {
