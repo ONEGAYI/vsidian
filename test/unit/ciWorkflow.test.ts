@@ -243,8 +243,8 @@ describe('CI 触发、缓存和必需检查', () => {
     }
   })
 
-  it('七个 core、敏感组和外观测试只在启动前缓存固定版本的宿主目录', () => {
-    expect(jobs.integration_shard.strategy.matrix.shard).toEqual([1, 2, 3, 4, 5, 6, 7])
+  it('八个 core、敏感组和外观测试只在启动前缓存固定版本的宿主目录', () => {
+    expect(jobs.integration_shard.strategy.matrix.shard).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     for (const id of ['integration_shard', 'integration-sensitive', 'text-appearance']) {
       const steps = jobs[id].steps
       const caches = steps.filter((s: Step) => s.uses === 'actions/cache@v4')
@@ -258,11 +258,11 @@ describe('CI 触发、缓存和必需检查', () => {
     }
   })
 
-  it('unit 两片都先构建再跑 Vitest，仅第一片增量检查类型，第二片复用本地 Node 清单', () => {
+  it('unit 四片都先构建再跑 Vitest，仅第一片增量检查类型，第二片复用本地 Node 清单', () => {
     const shard = jobs.unit_shard
     expect(shard.needs).toBe('changes')
     expect(shard['runs-on']).toBe('ubuntu-latest')
-    expect(shard.strategy).toEqual({ 'fail-fast': false, matrix: { shard: [1, 2] } })
+    expect(shard.strategy).toEqual({ 'fail-fast': false, matrix: { shard: [1, 2, 3, 4] } })
     expect(shard.steps[0].with).toMatchObject({ 'fetch-depth': 0, 'fetch-tags': true, submodules: true })
     const { scripts } = JSON.parse(readFileSync('package.json', 'utf8'))
     expect(scripts.compile).toBe('npm run compile:build && tsc --noEmit')
@@ -280,13 +280,14 @@ describe('CI 触发、缓存和必需检查', () => {
     const typecheck = shard.steps.find((s: Step) => s.run?.includes('--tsBuildInfoFile'))
     expect(typecheck.if).toBe('matrix.shard == 1')
     expect(typecheck.run).toBe('npx --no-install tsc --noEmit --incremental --tsBuildInfoFile out/.tsc.tsbuildinfo')
-    const vitest = shard.steps.find((s: Step) => s.run?.includes('vitest run --shard=${{ matrix.shard }}/2'))
+    const vitest = shard.steps.find((s: Step) => s.run?.includes('vitest run --shard=${{ matrix.shard }}/4'))
     expect(vitest.if).toBeUndefined()
     expect(shard.steps.indexOf(build)).toBeLessThan(shard.steps.indexOf(cache))
     expect(shard.steps.indexOf(cache)).toBeLessThan(shard.steps.indexOf(typecheck))
     expect(shard.steps.indexOf(typecheck)).toBeLessThan(shard.steps.indexOf(vitest))
     expect(shard.steps.find((s: Step) => s.run === 'npm run test:unit:node').if).toBe('matrix.shard == 2')
     expect(scripts['test:unit']).toBe('vitest run && npm run test:unit:node')
+    expect(scripts['test:unit:vitest']).toBe('vitest run')
     expect(scripts['test:full']).toBe('node scripts/testFull.mjs')
     expect(jobs.unit.name).toBe('unit')
     expect(jobs.unit.needs).toEqual(['changes', 'unit_shard'])

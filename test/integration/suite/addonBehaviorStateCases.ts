@@ -24,6 +24,7 @@
 // 写入驱动：_test.addonBehaviorSetDisabled（宿主侧直驱 behaviorState
 // Service——生产写入路由 addons.behaviorsSetDisabled 经设置页面板的
 // 端到端已由 T08 用例覆盖，本文件聚焦禁用态可见性链路）。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 
 const VIEW_TYPE = 'onegayi.vsidian.editor'
@@ -36,19 +37,7 @@ function wsUri(name: string): vscode.Uri {
   return vscode.Uri.file(`${wsDir}/${name}`)
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 function assert(cond: unknown, message: string): asserts cond {
   if (!cond) {

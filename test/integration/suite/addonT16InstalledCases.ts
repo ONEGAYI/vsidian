@@ -19,6 +19,7 @@
 // 断言面与 T07-T15 同源：宿主权威状态（_test.*，仅测试阶段）+ 绘制层
 // （view.state.paint）+ 文档文本 + vscode.extensions/commands 公开面
 // （阶段 A/C 无钩子可用面的主体）。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import nodePath from 'node:path'
@@ -47,20 +48,7 @@ function wsUri(name: string): vscode.Uri {
   return vscode.Uri.file(`${wsDir}/${name}`)
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000, diagnose?: () => Promise<string>): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      const detail = diagnose ? await diagnose().catch(() => '诊断失败') : ''
-      throw new Error(`等待超时：${label}${detail ? `；${detail}` : ''}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 function assert(cond: unknown, message: string): asserts cond {
   if (!cond) {

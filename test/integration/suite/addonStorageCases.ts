@@ -12,6 +12,7 @@
 //  （entryCount=0 / seeded / readBack——组件 init 走种子路径）；
 // - _test.addonRuntimeStatus：runState === 'enabled' 非 faulted、
 //   faultReason 为空（修复前该链路 faulted：list 对未建目录 error 拒绝）。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 import type { AddonResourceState } from '../../../src/shared/addonRuntimeResources'
 
@@ -38,19 +39,7 @@ function assert(cond: unknown, message: string): asserts cond {
   }
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 async function fixtureStats(): Promise<FixtureStats> {
   return (await vscode.commands.executeCommand(`${ADDON_ID}.stats`)) as FixtureStats

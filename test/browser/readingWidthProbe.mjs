@@ -10,7 +10,7 @@
 import path from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { build, artifactPath, chromium } from './runtime.mjs'
+import { build, artifactPath, chromium, loadFixtureScript } from './runtime.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const output = artifactPath(root, 'readingWidthProbe/readingWidthProbe.js')
@@ -32,7 +32,7 @@ try {
   page.on('pageerror', (error) => errors.push(error.message))
   await page.setContent('<div id="app"></div>')
   await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-  await page.addScriptTag({ path: output })
+  await loadFixtureScript(page, output)
   const LONG = '这是一段足够长的正文文字用来撑满可用宽度并触发折行。'.repeat(12)
   const DOC = `---\ntitle: 宽度\n---\n\n# 标题\n\n${LONG}\n\n${LONG}\n\n| 列一 | 列二 | 列三 | 列四 | 列五 |\n| --- | --- | --- | --- | --- |\n| 数据 | 数据 | 数据 | 数据 | 数据 |\n\n\`\`\`js\nconst width = 'clamped'\n\`\`\`\n\n\`\`\`mermaid\ngraph LR\n  A --> B --> C\n\`\`\`\n`
   await page.evaluate((text) => window.initReadingWidth(text), DOC)
@@ -204,7 +204,7 @@ try {
     page2.on('pageerror', (error) => errors2.push(error.message))
     await page2.setContent('<div id="app"></div>')
     await page2.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-    await page2.addScriptTag({ path: output })
+    await loadFixtureScript(page2, output)
     const PARAS = Array.from({ length: 150 }, (_, i) => `第${i}段 ${LONG}`).join('\n\n')
     await page2.evaluate((text) => window.initReadingWidth(text), PARAS)
     await page2.evaluate(() => window.setRwMode('reading'))
@@ -281,7 +281,7 @@ try {
     tablePage.on('pageerror', error => tableErrors.push(error.message))
     await tablePage.setContent('<div id="app"></div>')
     await tablePage.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-    await tablePage.addScriptTag({ path: output })
+    await loadFixtureScript(tablePage, output)
     const source = [
       '| # | 阶段 | 操作 | 输入 | 输出 |',
       '| --- | --- | --- | --- | --- |',
@@ -349,7 +349,7 @@ try {
       await tablePage.addStyleTag({ content: `.vsidian-view-reading table[data-vsidian-table-from="0"] {
         width: 419.5px; border-collapse: collapse; border-inline: 1px solid;
       }` })
-      await tablePage.addScriptTag({ path: output })
+      await loadFixtureScript(tablePage, output)
       const source = [
         '| 编号 | 说明 |', '| --- | --- |', `| 1 | ${LONG.slice(0, 100)} |`, '| 2 | 第二条说明 |',
         ...Array.from({ length: 180 }, (_, i) => `\n阅读正文段落 ${i + 1}`),
@@ -432,7 +432,7 @@ try {
       --vscode-textCodeBlock-background: rgba(220, 220, 220, 0.4);
     } code { color: var(--vscode-textPreformat-foreground); }` })
     await tablePage.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-    await tablePage.addScriptTag({ path: output })
+    await loadFixtureScript(tablePage, output)
     const rows = [
       '| 路径 | 远端 | 分支 |', '| --- | --- | --- |',
       '| `packages/core/` | `https://git.example.test/tools/core.git` | `feature/reading-table` |',
@@ -506,7 +506,7 @@ try {
     const tall = await browser.newPage({ viewport: { width: 500, height: 520 } })
     await tall.setContent('<div id="app"></div>')
     await tall.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-    await tall.addScriptTag({ path: output })
+    await loadFixtureScript(tall, output)
     const source = [
       '| 序号 | 第一个长字段 | 第二个长字段 |', '| --- | --- | --- |',
       ...Array.from({ length: 52 }, (_, n) =>
@@ -574,7 +574,7 @@ try {
     const page = await browser.newPage({ viewport: { width: 500, height: 520 } })
     await page.setContent('<div id="app"></div>')
     await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-    await page.addScriptTag({ path: output })
+    await loadFixtureScript(page, output)
     const source = [65, 94].map(length => `| 编号 | 值 |\n| --- | --- |\n| 1 | ${'x'.repeat(length)} |`).join('\n\n间隔\n\n')
     await page.evaluate(text => {
       window.initReadingWidth(text)
@@ -623,7 +623,7 @@ try {
     const page = await browser.newPage({ viewport: { width: 500, height: 520 } })
     await page.setContent('<div id="app"></div>')
     await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-    await page.addScriptTag({ path: output })
+    await loadFixtureScript(page, output)
     await page.evaluate(() => {
       window.initReadingWidth('| A | B |\n| --- | --- |\n| short | cell |')
       window.setRwMode('reading')
@@ -660,7 +660,7 @@ try {
     const page = await browser.newPage({ viewport: { width: 500, height: 430 } })
     await page.setContent('<div id="app"></div>')
     await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-    await page.addScriptTag({ path: output })
+    await loadFixtureScript(page, output)
     const source = [
       '> [!note]- Details', ...Array.from({ length: 17 }, (_, n) => `>\n> 提示段落 ${n}`), '',
       '| Key | Value |', '| --- | --- |', `| A | ${'wide_value'.repeat(25)} |`,
@@ -705,7 +705,7 @@ try {
     page.on('pageerror', error => codeErrors.push(error.message))
     await page.setContent('<div id="app" style="--vscode-scrollbarSlider-background: rgb(61, 102, 151)"></div>')
     await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-    await page.addScriptTag({ path: output })
+    await loadFixtureScript(page, output)
     const source = [
       '| Key | Value |', '| --- | --- |', `| 1 | ${'T'.repeat(90)} |`, '',
       '```text', `short ${'Z'.repeat(120)}`, '```', '', '代码块后仍有正文。', '',
@@ -874,7 +874,7 @@ try {
     const page = await browser.newPage({ viewport: { width: 500, height: 520 } })
     await page.setContent('<div id="app"></div>')
     await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-    await page.addScriptTag({ path: output })
+    await loadFixtureScript(page, output)
     const source = [
       '滚动容器上方的正文。', '', '另一段正文。', '',
       '<div id="scrolling-fence" style="height: 100px; overflow-y: auto">', '',
@@ -993,7 +993,7 @@ try {
       #app { --vscode-editor-background: rgb(30, 30, 30); --vscode-scrollbarSlider-background: rgb(102, 139, 176); }
       #rail-outer::-webkit-scrollbar { width: 15px; height: 21px; }
     ` })
-    await page.addScriptTag({ path: output })
+    await loadFixtureScript(page, output)
     const source = [
       '| Note | Content |', '| --- | --- |', `| Document table | ${'table-data-'.repeat(18)} |`, '',
       '<div id="rail-outer" style="width: 400px; height: 240px; overflow: auto;">', '',
@@ -1113,7 +1113,7 @@ try {
     #app {
       --vsidian-table-background: rgba(43, 90, 145, 0.18);
     }` })
-    await stickyPage.addScriptTag({ path: output })
+    await loadFixtureScript(stickyPage, output)
     const view = stickyPage.locator('.vsidian-view-reading')
     const table = view.locator('table[data-vsidian-table-from]')
     const openTable = async (quote = false) => {

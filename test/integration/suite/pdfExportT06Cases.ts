@@ -12,6 +12,7 @@
 // 产物断言经 pdfjs-dist legacy（node 侧 getTextContent/getOutline）；中文
 // 匹配先 NFKC + CJK 部首补充区对照归一（shared/pdfTextNormalize 与生产
 // 书签定位同源）。无可用浏览器环境如实 SKIP 留痕。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 import * as assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -52,19 +53,7 @@ interface MergeModalInfo {
     | undefined
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 async function modalState(): Promise<MergeModalInfo> {
   return vscode.commands.executeCommand('onegayi.vsidian._test.getPdfExportModalState') as Promise<MergeModalInfo>

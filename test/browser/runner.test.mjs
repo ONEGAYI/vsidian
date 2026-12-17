@@ -53,6 +53,39 @@ test('夹具脚本供多个页面读取同一份本轮产物，不开放输出�
   }
 })
 
+test('同浏览器的独立页面复用脚本 URL，换浏览器重读，断连回收服务', async () => {
+  const { EventEmitter, once } = await import('node:events')
+  const { loadFixtureScript } = await import('./runtime.mjs')
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'vsidian-fixture-origin-'))
+  const file = path.join(dir, 'fixture.js')
+  const first = new EventEmitter()
+  const other = new EventEmitter()
+  const page = browser => ({ context: () => ({ browser: () => browser }), addScriptTag: ({ url }) => url })
+  try {
+    await writeFile(file, 'initial')
+    const [url, same] = await Promise.all([loadFixtureScript(page(first), file), loadFixtureScript(page(first), file)])
+    assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/fixture\.js$/)
+    assert.equal(same, url)
+    await writeFile(file, 'fresh')
+    const next = await loadFixtureScript(page(other), file)
+    assert.notEqual(next, url)
+    const body = async src => {
+      const [response] = await once(get(src, { agent: false }), 'response')
+      let data = ''
+      for await (const chunk of response) data += chunk
+      return data
+    }
+    assert.equal(await body(url), 'initial')
+    assert.equal(await body(next), 'fresh')
+    first.emit('disconnected')
+    await assert.rejects(body(url))
+  } finally {
+    first.emit('disconnected')
+    other.emit('disconnected')
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('PDF 浏览器夹具独立构建，不能覆盖并行真宿主正在读取的双产物', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'vsidian-browser-pdf-'))
   try {

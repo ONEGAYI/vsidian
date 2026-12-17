@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { build, artifactPath, chromium } from './runtime.mjs'
+import { build, artifactPath, chromium, loadFixtureScript } from './runtime.mjs'
 import { buildZhLocaleIsland } from './localeIsland.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -42,7 +42,7 @@ try {
     await page.setContent(`<html lang="zh-CN"><body>${islandHtml}<div id="app"></div></body></html>`)
     await page.addStyleTag({ content: 'html, body { margin: 0; height: 100%; } #app { height: 100vh; }' })
     await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-    await page.addScriptTag({ path: bundle })
+    await loadFixtureScript(page, bundle)
   }
 
   // 块定位不能只让开围栏在卡片底部露出一行。用宿主定位器解析独立的 ^sv。

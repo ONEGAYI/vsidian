@@ -1,13 +1,13 @@
 // 本地全量：复用现有入口，只有宿主两项直接使用本轮 compile 的产物。
 import { spawn } from 'node:child_process'
-import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 
-export async function runFull(run, cpus = availableParallelism()) {
+export async function runFull(run, cpus = availableParallelism(), platform = process.platform) {
   let failed = false
   async function step(name, command, env = {}) {
     const ok = await run(name, command, env) === 0
@@ -15,16 +15,35 @@ export async function runFull(run, cpus = availableParallelism()) {
     return ok
   }
   const npm = (name, script) => step(name, ['npm', script])
-  if (!await npm('compile', 'compile')) return 1
+  if (!await npm('compile', 'compile:build')) return 1
 
-  // 保持契约先复验再检查。Vitest 自带文件级并发，不与图形宿主抢资源。
+  // 全量类型检查不复用旧结果。保留 Vitest 按文件隔离，为 Node 和 tsc 留出并发空间。
+  const unitWorkers = Math.max(1, Math.floor(cpus * 0.625))
+  async function unitTests() {
+    let node = ['npm', 'test:unit:node']
+    if (platform === 'win32') {
+      // 真实 PowerShell 进程树回收有 2.5 秒硬上限，避免与大批 worker 启动争抢 CPU。
+      const { scripts } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
+      const [tool, flag, ...files] = scripts['test:unit:node'].split(/\s+/)
+      const host = 'test/integration/testHost.test.mjs'
+      if (tool !== 'node' || flag !== '--test' || !files.includes(host)) throw Error('Node 契约清单已变更')
+      await step('hostContract', [tool, flag, host])
+      node = [tool, flag, ...files.filter(file => file !== host)]
+    }
+    await Promise.all([
+      step('node', node),
+      step('unit', ['npm', 'test:unit:vitest', '--', '--maxWorkers=' + unitWorkers]),
+    ])
+  }
   await Promise.all([
-    npm('unit', 'test:unit'), npm('tree', 'check:tree'), npm('docs', 'check:docs'),
+    unitTests(),
+    step('types', ['node', 'node_modules/typescript/bin/tsc', '--noEmit']),
+    npm('tree', 'check:tree'), npm('docs', 'check:docs'),
     npm('styleBaseline', 'check:stylecontract:baseline').then(ok => ok && npm('style', 'check:stylecontract')),
     npm('apiBaseline', 'check:addonapi:baseline').then(ok => ok && npm('api', 'check:addoncompat')),
   ])
 
-  const workers = Math.min(4, Math.max(1, Math.floor(cpus / 4)))
+  const workers = Math.min(6, Math.max(1, Math.floor(cpus * 3 / 8)))
   async function hosts() {
     await step('integration', ['node', 'test/integration/runTest.mjs'], {
       VSIDIAN_TEST_GROUP: 'all',
@@ -48,6 +67,30 @@ export async function runFull(run, cpus = availableParallelism()) {
   await step('typing', ['npm', 'test:browser', '--', '--suite=minimap', '--workers=1'],
     { VSIDIAN_TEST_MINIMAP_TYPING_PERF: '1' })
   return failed ? 1 : 0
+}
+
+// 只核对本地 all 组。不能用零退出码代替完整性：每片计划与三种记录逐名对齐，
+// 分片之间互斥，总数还须等于每个宿主看到的用例总表长度。
+export function verifyCoverage(reports) {
+  const names = new Set()
+  let total
+  for (const report of reports) {
+    const plan = report.match(/\[集成测试\] 执行 (\d+)\/(\d+) 项（分组 all）/)
+    if (!plan || !Number(plan[1])) throw Error('分片计划不完整')
+    total ??= Number(plan[2])
+    if (total !== Number(plan[2])) throw Error('分片用例总数不一致')
+    const starts = [...report.matchAll(/\[集成测试\]\[START\] (.+)/g)].map(m => m[1])
+    const passes = [...report.matchAll(/\[集成测试\]\[PASS\] (.+)/g)].map(m => m[1])
+    const times = [...report.matchAll(/\[集成测试\]\[TIME\] \d+ms (.+)/g)].map(m => m[1])
+    if (starts.length !== Number(plan[1]) || starts.length !== passes.length || starts.length !== times.length ||
+        starts.some((name, i) => name !== passes[i] || name !== times[i])) throw Error('分片终态不完整')
+    for (const name of starts) {
+      if (names.has(name)) throw Error('重复执行：' + name)
+      names.add(name)
+    }
+  }
+  if (names.size !== total) throw Error(`全量不完整：${names.size}/${total}`)
+  return [...names]
 }
 
 function launch(args, env, fd) {
@@ -90,10 +133,17 @@ async function main() {
       step.exitCode = await launch(args, { ...env, ...overrides }, fd)
       if (name === 'integration' || name === 'appearance') {
         const shards = Number(overrides.VSIDIAN_ITEST_SHARDS ?? 1)
+        const reports = []
         for (let i = 1; i <= shards; i++) {
           const file = name === 'appearance' ? 'text-appearance.log'
             : 'integration-dev' + (shards === 1 ? '' : '-s' + i) + '.log'
           copyFileSync(path.join(root, '.vscode-test', file), path.join(dir, file))
+          reports.push(path.join(dir, file))
+        }
+        if (name === 'integration' && step.exitCode === 0) {
+          const names = verifyCoverage(reports.map(file => readFileSync(file, 'utf8')))
+          step.cases = names.length
+          writeFileSync(path.join(dir, 'integration-cases.json'), JSON.stringify(names, null, 2) + '\n')
         }
       }
     } catch (error) {

@@ -28,6 +28,7 @@
 //   释放与手动重接；
 // - R2 宿主不可见负向：远端镜像少 input-behavior（本地安装仍在）——
 //   「不可见」不冒充「未安装/装错侧」（R1 对照：同一安装下可见且工作）。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 import { readFileSync } from 'node:fs'
 import nodePath from 'node:path'
@@ -76,19 +77,7 @@ function assert(cond: unknown, message: string): asserts cond {
   }
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 function wsUri(name: string): vscode.Uri {
   const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath

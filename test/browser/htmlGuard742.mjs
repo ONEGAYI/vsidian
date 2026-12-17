@@ -90,6 +90,9 @@ try {
   await page.bringToFront()
 
   const settle = (ms = 250) => page.waitForTimeout(ms)
+  // 只用于操作后的布局提交；刻意冻结 rAF、验证延迟或否定结果的场景仍走真实时间。
+  const painted = () => page.evaluate(() => new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
   const sel = () => page.evaluate(() => window.readGuardSel())
   const range = (s) => [Math.min(s.from, s.to), Math.max(s.from, s.to)]
   const domSelection = () => page.evaluate(() => window.domSelection())
@@ -104,12 +107,14 @@ try {
     // 重新装载保留上一组的正文选区（F 组留下跨块选区会让块保持显形）——统一复位到开篇
     await page.evaluate(() => window.setGuardCursor(0))
     await blockHost.waitFor({ state: 'visible', timeout: 5000 })
-    await settle(300)
+    await painted()
+    assert.deepEqual(range(await sel()), [0, 0], '重新装载的正文已复位到开篇')
   }
   /** 把焦点与折叠光标放进正文尾段（渲染区之外的常规落点） */
   const focusTail = async () => {
     await page.locator('.cm-line').filter({ hasText: '尾段正文。' }).click()
-    await settle(150)
+    await painted()
+    assert.ok((await sel()).focused, '尾段真实点击必须将焦点交还正文')
   }
   /** 绘制层观测：目标有面积，且其可视区中心命中点落在自身内部（无遮挡层） */
   const centerHits = (locator) => locator.evaluate((el) => {
@@ -140,12 +145,12 @@ try {
     await page.locator('#paste-rich').focus()
     await page.keyboard.press('Control+A')
     await page.keyboard.press('Control+V')
-    await settle(150)
+    await painted()
     const html = await page.locator('#paste-rich').innerHTML()
     await page.locator('#paste-plain').focus()
     await page.keyboard.press('Control+A')
     await page.keyboard.press('Control+V')
-    await settle(150)
+    await painted()
     const text = await page.locator('#paste-plain').inputValue()
     return { html, text }
   }
@@ -157,7 +162,7 @@ try {
     await page.keyboard.insertText(text)
     await page.keyboard.press('Control+A')
     await page.keyboard.press('Control+C')
-    await settle(150)
+    await painted()
   }
 
   // ---- 0：编辑器刚获焦或已经稳定，测量都可能先于 selectionchange ----
@@ -777,7 +782,7 @@ try {
   const initEmbedDoc = async () => {
     await page.evaluate(([a, b]) => window.initGuardEmbedDoc(a, b), [EMBED_DOC, EMBED_B])
     await page.locator('.vsidian-embed-card-live .cm-content').nth(1).waitFor({ state: 'visible', timeout: 5000 })
-    await settle(800)
+    await painted()
   }
   await initEmbedDoc()
   const embedCards = page.locator('.vsidian-embed-card')
@@ -828,12 +833,11 @@ try {
     '</div>', '', '## card-heading', '', N_EMBED_TAIL].join('\n')
   await page.evaluate(([a, b]) => window.initGuardEmbedDoc(a, b), [N_OUTER, N_EMBED])
   await page.evaluate(() => window.setGuardCursor(0))
-  await settle(1500)
   // 嵌入文档的 id 带文档作用域前缀（文档样式隔离给元素 id 加命名空间），按后缀定位
   const nText = '[id$="--n-embed-text"]'
   const cardHost = embedCards.nth(0).locator('.vsidian-live-html', { has: page.locator('[id$="--n-embed-block"]') })
   await cardHost.waitFor({ state: 'visible', timeout: 5000 })
-  await settle(800)
+  await painted()
   const cardText = embedCards.nth(0).locator('.vsidian-embed-card-live .cm-content')
   const cardBlocks = embedCards.nth(0).locator('.vsidian-live-html')
   const cardTextBefore = await cardText.innerText()

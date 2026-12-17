@@ -19,6 +19,7 @@
 // - 真实键盘/IME 输入不丢格由浏览器套件钉住（test:browser）；
 // - 「重启后停用保持」的重启语义由单元测试「同 store 新实例」钉住
 //   （addonRuntime.test.ts），此处钉住「偏好写入持久层」。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 import { LOCALE_MESSAGES } from '../../../src/shared/locales'
 import type { AddonToolState } from '../../../src/shared/addonTools'
@@ -94,19 +95,7 @@ function wsUri(name: string): vscode.Uri {
   return vscode.Uri.file(`${wsDir}/${name}`)
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 function assert(cond: unknown, message: string): asserts cond {
   if (!cond) {

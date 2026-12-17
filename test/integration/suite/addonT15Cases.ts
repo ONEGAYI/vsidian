@@ -23,6 +23,7 @@
 //   在场与点击执行；按钮挂载（双路径）；面板绘制与 autoOpenPanel 设置
 //   驱动；复杂设置分层（默认/user/workspace 与清除覆盖回退）；停用后
 //   定义与值保留；故障注入→手动重试恢复；自有设置页装载与通道闭环。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 
 const VIEW_TYPE = 'onegayi.vsidian.editor'
@@ -35,20 +36,7 @@ function wsUri(name: string): vscode.Uri {
   return vscode.Uri.file(`${wsDir}/${name}`)
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000, diagnose?: () => Promise<string>): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      const detail = diagnose ? await diagnose().catch(() => '诊断失败') : ''
-      throw new Error(`等待超时：${label}${detail ? `；${detail}` : ''}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 function assert(cond: unknown, message: string): asserts cond {
   if (!cond) {

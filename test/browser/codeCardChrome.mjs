@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { build, artifactPath, chromium } from './runtime.mjs'
+import { build, artifactPath, chromium, loadFixtureScript } from './runtime.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const output = artifactPath(root, 'codeCardChrome/codeCardChrome.js')
@@ -22,7 +22,7 @@ try {
   page.on('pageerror', (error) => errors.push(error.message))
   await page.setContent('<div id="app"></div>')
   await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-  await page.addScriptTag({ path: output })
+  await loadFixtureScript(page, output)
 
   // 文档：小 js 块（2ch 列宽）+ 长行块（#191 折行/窜行观测，~127 字符
   // 在 760px 视口必然折出续行）+ 120 行 js 块（3ch 列宽）
@@ -1114,7 +1114,7 @@ try {
   mdPage.on('pageerror', (error) => errors.push(error.message))
   await mdPage.setContent('<div id="app"></div>')
   await mdPage.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-  await mdPage.addScriptTag({ path: output })
+  await loadFixtureScript(mdPage, output)
   const mdBody = [
     '## Keep the source', '', '> Quote with **bold text**', 'Lazy quote line', '',
     '***Combined style*** with ~~deletion~~ and ==highlight==.',
@@ -1359,7 +1359,7 @@ try {
   listPage.on('pageerror', (error) => errors.push(error.message))
   await listPage.setContent('<div id="app"></div>')
   await listPage.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-  await listPage.addScriptTag({ path: output })
+  await loadFixtureScript(listPage, output)
   await listPage.evaluate(() => {
     document.body.classList.add('vscode-dark')
     document.body.style.setProperty('--vscode-editor-background', '#1e1e1e')

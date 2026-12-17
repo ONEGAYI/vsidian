@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { build, artifactPath, chromium } from './runtime.mjs'
+import { build, artifactPath, chromium, loadFixtureScript } from './runtime.mjs'
 import { buildZhLocaleIsland } from './localeIsland.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -88,7 +88,7 @@ try {
   await page.setContent(`<html lang="zh-CN"><body>${islandHtml}<div id="app"></div></body></html>`)
   await page.addStyleTag({ content: 'html, body { margin: 0; height: 100%; }' })
   await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-  await page.addScriptTag({ path: bundle })
+  await loadFixtureScript(page, bundle)
   await page.evaluate((text) => window.initHoverDoc(text), PARENT_DOC)
   await page.locator('a.vsidian-wikilink').first().waitFor()
 
@@ -230,7 +230,7 @@ try {
   await small.setContent(`<html lang="zh-CN"><body>${islandHtml}<div id="app"></div></body></html>`)
   await small.addStyleTag({ content: 'html, body { margin: 0; height: 100%; }' })
   await small.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-  await small.addScriptTag({ path: bundle })
+  await loadFixtureScript(small, bundle)
   await small.evaluate((text) => window.initHoverDoc(text), LONG_PARENT_DOC)
   await small.locator('a.vsidian-wikilink').first().waitFor()
   // 把链接滚到紧贴视口底缘（距底约 30px——上方空间远大于下方，触发翻转）
@@ -694,7 +694,7 @@ try {
   await longPage.setContent(`<html lang="zh-CN"><body>${islandHtml}<div id="app"></div></body></html>`)
   await longPage.addStyleTag({ content: 'html, body { margin: 0; height: 100%; }' })
   await longPage.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-  await longPage.addScriptTag({ path: bundle })
+  await loadFixtureScript(longPage, bundle)
   await longPage.evaluate((text) => window.initHoverDoc(text), '# 父文档\n\n[[长文]]\n')
   await longPage.locator('a.vsidian-wikilink').first().hover()
   await longPage.waitForTimeout(OPEN_WAIT)

@@ -8,6 +8,7 @@
 //    取消链路的选区/源文不变式与重复执行健康。
 // 选区注入经 sync.test.setSelection（纯 selection 事务：不产生编辑历史、
 // 不出站 edit.request——与用户键入形成的选区同一读取路径）。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 import * as assert from 'node:assert/strict'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
@@ -47,19 +48,7 @@ interface ViewStateInfo {
   selectionHead?: number
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 async function modalState(): Promise<ModalInfo> {
   return vscode.commands.executeCommand('onegayi.vsidian._test.getPdfExportModalState') as Promise<ModalInfo>

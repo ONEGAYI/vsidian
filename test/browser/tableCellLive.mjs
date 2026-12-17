@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { build, artifactPath, chromium } from './runtime.mjs'
+import { build, artifactPath, chromium, loadFixtureScript } from './runtime.mjs'
 import { buildZhLocaleIsland } from './localeIsland.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -47,7 +47,7 @@ async function openFixture() {
   await page.setContent(`<html lang="zh-CN"><body>${islandHtml}<div id="app"></div></body></html>`)
   await page.addStyleTag({ content: 'html, body { margin: 0; height: 100%; } #app { height: 100vh; }' })
   await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-  await page.addScriptTag({ path: bundle })
+  await loadFixtureScript(page, bundle)
   return { page, errors }
 }
 try {
@@ -612,7 +612,7 @@ try {
   await page2.setContent(`<html lang="zh-CN"><body>${islandHtml}<div id="app"></div></body></html>`)
   await page2.addStyleTag({ content: 'html, body { margin: 0; height: 100%; } #app { height: 100vh; }' })
   await page2.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-  await page2.addScriptTag({ path: bundle })
+  await loadFixtureScript(page2, bundle)
   await page2.evaluate((text) => window.initTableCellDoc(text), OFFDOC)
   // 滚到表格使格内 widget 进视口、装载并绑定
   for (let i = 0; i < 30; i += 1) {

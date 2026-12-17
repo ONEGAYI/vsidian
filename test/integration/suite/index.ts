@@ -96,6 +96,7 @@ export async function run(): Promise<void> {
   const hooksReady = availableCommands.includes('onegayi.vsidian._test.resetLastMode')
   const hasRetentionOverride = availableCommands.includes(RETENTION_OVERRIDE)
   console.log(`[集成测试] 执行 ${sharded.length}/${cases.length} 项（分组 ${group}）${filter ? `（筛选 ${JSON.stringify(filter)}）` : ''}${shardLabel}${hooksReady ? '' : '（_test 钩子缺席——跳过测试前置重置）'}`)
+  let confirmed = -1
   let done = 0
   for (const [name, fn] of sharded) {
     const diagnose = SENSITIVE_CASES.some((entry) => entry.name === name)
@@ -118,16 +119,22 @@ export async function run(): Promise<void> {
         // reading 会让依赖 live 视图的断言等不到）：读回校验后加稳定窗复查，
         // 两轮都为 live 才放行
         for (let attempt = 0; ; attempt++) {
-          await vscode.commands.executeCommand('onegayi.vsidian._test.resetLastMode')
+          const revision = await vscode.commands.executeCommand<unknown>(
+            'onegayi.vsidian._test.resetLastMode', { confirmed })
+          const unchanged = confirmed >= 0 && revision === confirmed
+          confirmed = -1
           const settled = async (): Promise<boolean> => {
             const first = (await vscode.commands.executeCommand(
               'onegayi.vsidian._test.getLastMode')) as string | undefined
             if (first !== 'live') {
               return false
             }
-            await new Promise((r) => setTimeout(r, 250))
+            // 对没有写入且跨用例仍为 live 的同一代次，前例已完成 250ms 稳定窗。
+            // 首次、旧宿主布尔回执和任何重写均不能走快捷路径。
+            if (!unchanged) await new Promise((r) => setTimeout(r, 250))
             const second = (await vscode.commands.executeCommand(
               'onegayi.vsidian._test.getLastMode')) as string | undefined
+            if (second === 'live' && typeof revision === 'number') confirmed = revision
             return second === 'live'
           }
           if (await settled() || attempt >= 10) {

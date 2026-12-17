@@ -7496,10 +7496,16 @@ export function createTextEditorProvider(
       // 覆盖用例内后续写入（实测竞态）；'live' 与「无历史」的容错读取语义
       // 等价且无竞态
       'onegayi.vsidian._test.resetLastMode',
-      async () => {
+      async (probe?: { confirmed: number }) => {
         linkTestLog.clear()
+        // 仅套件前置携带上次已走完稳定窗的写入代次。切换过模式（即使又切回 live）
+        // 或 storage 迟到翻转都需要重新写入；无参调用保持强制重置与布尔回执。
+        if (probe?.confirmed === rememberedWriteGeneration && readRemembered() === 'live') {
+          return rememberedWriteGeneration
+        }
+        const next = rememberedWriteGeneration + 1
         await writeRemembered('live')
-        return true
+        return probe === undefined ? true : next
       },
     ),
     // ---- #33 设置链路测试钩子：fixture 定义注入、快照读写、设置页

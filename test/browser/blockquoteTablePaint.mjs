@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readFile } from 'node:fs/promises'
-import { build, artifactPath, chromium } from './runtime.mjs'
+import { build, artifactPath, chromium, loadFixtureScript } from './runtime.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const bundle = artifactPath(root, 'blockquoteTablePaint/blockquoteTablePaint.js')
@@ -65,7 +65,7 @@ const failures = []
       --vscode-editorHoverWidget-background: #f5f5f5;
       --vscode-editorHoverWidget-foreground: #242424;
     }` })
-    await page.addScriptTag({ path: bundle })
+    await loadFixtureScript(page, bundle)
     const source = [
       '阶段计划', '', '| 阶段 | 说明 |', '| --- | --- |', '| 阶段一 | 这行正常 |',
       '| 阶段三 | [[计划|别名]] ' + '这段说明用来确认折行时色块只盖住行号。'.repeat(6) + ' |',
@@ -183,7 +183,7 @@ const failures = []
     await page.setContent('<div id="app"></div>')
     await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
     await page.addStyleTag({ content: `#app { --vsidian-tooltip-show-delay: ${delay}; }` })
-    await page.addScriptTag({ path: bundle })
+    await loadFixtureScript(page, bundle)
     const filler = Array.from({ length: 16 }, (_, i) => `正文段落 ${i}`).join('\n\n')
     const source = `${filler}\n\n| 甲 | 乙 |\n| --- | --- |\n| 丙 | 丁 |\n\n${filler}`
     await page.evaluate(({ source, insertRowSelector }) => {
@@ -247,7 +247,7 @@ for (const quoted of [false, true]) {
     await page.setContent('<div id="app"></div>')
     await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
     await page.addStyleTag({ content: '#app { --vscode-focusBorder: rgb(40, 98, 181); }' })
-    await page.addScriptTag({ path: bundle })
+    await loadFixtureScript(page, bundle)
     const rows = [
       '| 第一列文字 | **第二列文字** a\\|b | 表头未选 |', '| --- | --- | --- |',
       '| `x|y` + ``m\\|n`` + `p\\\\|q` |  | 行尾未选 |', '| 下方未选 | 下方未选 | 下方未选 |',
@@ -389,7 +389,7 @@ for (const [name, source, row, from, to, expected, link] of [
   try {
     await page.setContent('<div id="app"></div>')
     await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-    await page.addScriptTag({ path: bundle })
+    await loadFixtureScript(page, bundle)
     await page.evaluate(text => {
       window.initTable(text)
       window.controller.handleHostMessage({ kind: 'view.mode.set', mode: 'reading' })
@@ -425,7 +425,7 @@ for (const [name, source, row, from, to, expected, link] of [
   try {
     await page.setContent('<div id="app"></div>')
     await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-    await page.addScriptTag({ path: bundle })
+    await loadFixtureScript(page, bundle)
     const source = '前文\n\n> | 甲 | 乙 |\n> | --- | --- |\n> | 丙 | 丁 |\n\n后文'
     await page.evaluate((text) => window.initTable(text), source)
     await page.evaluate(() => new Promise(resolve =>
@@ -504,7 +504,7 @@ for (const [name, source, row, from, to, expected, link] of [
   try {
     await page.setContent('<div id="app"></div>')
     await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-    await page.addScriptTag({ path: bundle })
+    await loadFixtureScript(page, bundle)
     const source = '前文\n\n> | 甲 | 乙 |\n> | --- | --- |\n> | 丙 | 丁 |\n\n后文'
     await page.evaluate((text) => window.initTable(text), source)
     await page.evaluate(() => new Promise(resolve =>
@@ -571,7 +571,7 @@ for (const [name, source, row, from, to, expected, link] of [
   try {
     await page.setContent('<div id="app"></div>')
     await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-    await page.addScriptTag({ path: bundle })
+    await loadFixtureScript(page, bundle)
     const source = '前文\n\n> | 甲 | 乙 |\n> | --- | --- |\n> | 丙 | 丁 |\n\n后文'
     await page.evaluate((text) => window.initTable(text), source)
     await page.evaluate(() => new Promise(resolve =>
@@ -620,7 +620,7 @@ try {
     try {
       await page.setContent('<div id="app"></div>')
       await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-      await page.addScriptTag({ path: bundle })
+      await loadFixtureScript(page, bundle)
       await page.evaluate((text) => window.initTable(text), source)
       await page.evaluate(() => new Promise(resolve =>
         requestAnimationFrame(() => requestAnimationFrame(resolve))))
@@ -705,7 +705,7 @@ try {
   try {
     await page.setContent('<div id="app"></div>')
     await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-    await page.addScriptTag({ path: bundle })
+    await loadFixtureScript(page, bundle)
     // README「引用与反链」表的冻结形态：两列，功能列为六字短标签
     const source = [
       '前文', '',
@@ -830,7 +830,7 @@ try {
   try {
     await page.setContent('<div id="app"></div>')
     await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-    await page.addScriptTag({ path: bundle })
+    await loadFixtureScript(page, bundle)
     const source = [
       '前文', '',
       '| 功能 | 说明 |',
@@ -925,7 +925,7 @@ try {
     await page.setContent('<div id="app"></div>')
     await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
     await page.addStyleTag({ content: '.vsidian-table-grid-row { width: 340px !important; }' })
-    await page.addScriptTag({ path: bundle })
+    await loadFixtureScript(page, bundle)
     const source = [
       '前文', '', '| 功能 | 说明 |', '| --- | --- |',
       `| ${'汉'.repeat(44)} | ${'汉'.repeat(5)} |`, `| 汉 | ${'汉'.repeat(8)} |`, '', '后文',
@@ -984,7 +984,7 @@ try {
   try {
     await page.setContent('<div id="app"></div>')
     await page.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
-    await page.addScriptTag({ path: bundle })
+    await loadFixtureScript(page, bundle)
     const labels = ['悬停文档预览', '跳转目标提示', '引用自动更新', '图片粘贴插入']
     const rows = []
     for (let i = 0; i < 9; i++) {
@@ -1122,7 +1122,7 @@ ${rows.join('\n')}
       await p.setContent('<div id="app"></div>')
       await p.addStyleTag({ path: bundle.replace(/\.js$/, '.css') })
       await p.addStyleTag({ content: css })
-      await p.addScriptTag({ path: bundle })
+      await loadFixtureScript(p, bundle)
       await p.evaluate((text) => window.initTable(text), doc)
       await p.waitForFunction(() => window.tableOptimizeStats().searches > 0, undefined, { timeout: 5000 })
       await p.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))

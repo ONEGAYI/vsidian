@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { artifactPath, build, chromium } from './runtime.mjs'
+import { artifactPath, build, chromium, loadFixtureScript } from './runtime.mjs'
 import { buildZhLocaleIsland } from './localeIsland.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
@@ -141,7 +141,7 @@ try {
   await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
   await page.route('https://local-resource.example/note.png', route =>
     route.fulfill({ contentType: 'image/png', path: path.join(root, 'media', 'vsidian-icon.png') }))
-  await page.addScriptTag({ path: output })
+  await loadFixtureScript(page, output)
   const send = (message) => page.evaluate((value) => window.filesReceive(value), message)
   const layout = (width = 280, openedHeight = null) => send({ kind: 'workspaceFiles.layout', layout: { width, openedHeight } })
   const state = (open, customEntries = entries, customTabs = tabs) => send({

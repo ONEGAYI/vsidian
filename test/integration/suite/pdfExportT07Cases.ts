@@ -10,6 +10,7 @@
 //      与画布费用不随总页数增长）；
 //    - 合并：合并预览书签观测、导出复用同源、关闭模态在途作废与重开
 //      无上一会话预览（迟到回包不复活）。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 import * as assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -72,19 +73,7 @@ interface T07PreviewPdfProbe {
   canvasHeight: number
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 async function modalState(): Promise<T07ModalInfo> {
   return vscode.commands.executeCommand('onegayi.vsidian._test.getPdfExportModalState') as Promise<T07ModalInfo>
@@ -126,18 +115,21 @@ async function closeAll(): Promise<void> {
 }
 
 /** 等待预览就绪且 webview 绘制层出现真实 PDF 页面（非白像素证据） */
-async function waitPreviewPainted(extraTimeoutMs = 180000): Promise<{ info: T07ModalInfo; pdf: T07PreviewPdfProbe }> {
+async function waitPreviewPainted(previousGeneration = -1): Promise<{ info: T07ModalInfo; pdf: T07PreviewPdfProbe }> {
   let last: { preview: T07ModalInfo['preview']; paint: Record<string, unknown> } | undefined
   try {
     return await poll('预览就绪且绘制', async () => {
       const info = await modalState()
       last = { preview: info.preview, paint: paintOf(info) }
       // 宿主先 ready，旧画布仍可能有非白像素；与下方切换清单相同，必须核对产物代次。
-      if (info.preview.phase !== 'ready' || last.paint['previewArtifactGeneration'] !== info.preview.generation) return undefined
+      if (info.preview.phase !== 'ready' || info.preview.generation <= previousGeneration ||
+        last.paint['previewArtifactGeneration'] !== info.preview.generation) return undefined
+      // applyPreviewArtifact 先登记代次，再异步 show。骨架撤下前读到的可能仍是上一张画布。
+      if (last.paint['previewSkeleton'] !== null) return undefined
       const pdf = last.paint['previewPdf'] as T07PreviewPdfProbe | null | undefined
       if (!pdf || pdf.phase !== 'content' || pdf.totalPages < 1 || pdf.nonWhiteRatio <= 0) return undefined
       return { info, pdf }
-    }, extraTimeoutMs)
+    }, 180000)
   } catch (error) {
     throw new Error(`${error instanceof Error ? error.message : String(error)}；末态 ${JSON.stringify(last)}`)
   }
@@ -258,11 +250,11 @@ export const pdfExportT07Cases: Array<[string, () => Promise<void>]> = [
     await poll('书签开关开启', async () => {
       return paintOf(await modalState())['bookmarksChecked'] === true ? true : undefined
     })
-    const runsBefore = (await modalState()).preview.runs
+    const { runs: runsBefore, generation: beforeRefresh } = (await modalState()).preview
     const BOOKMARKS_ON = { ...PARAMS_BASE, bookmarksEnabled: true } as const
     const LANDSCAPE_ON = { ...PARAMS_BASE, orientation: 'landscape', bookmarksEnabled: true } as const
     await inject({ kind: 'pdfExportModal.preview.refresh', params: BOOKMARKS_ON })
-    const first = await waitPreviewPainted()
+    const first = await waitPreviewPainted(beforeRefresh)
     assert.ok(first.pdf.nonWhiteRatio > 0.001, `预览画布应有真实绘制（非白比 ${first.pdf.nonWhiteRatio}）`)
     assert.ok(first.info.preview.bookmarks?.written === true, '书签开启时预览产物应写入书签（报告观测）')
     assert.ok(String(paintOf(first.info)['previewNoticeText'] ?? '').length > 0, '书签计数提示应在工具栏在场')
@@ -289,7 +281,7 @@ export const pdfExportT07Cases: Array<[string, () => Promise<void>]> = [
 
     // ---- 手动刷新 → 新配置生效（横向几何证据：画布宽 > 高） ----
     await inject({ kind: 'pdfExportModal.preview.refresh', params: LANDSCAPE_ON })
-    const second = await waitPreviewPainted()
+    const second = await waitPreviewPainted(first.info.preview.generation)
     assert.ok(second.pdf.canvasWidth > second.pdf.canvasHeight,
       `横向预览画布应宽大于高（实际 ${second.pdf.canvasWidth}×${second.pdf.canvasHeight}）`)
     // 横向纸面宽 11.69in × 96 ≈ 1122 CSS px——页面宽同样不超过纸面宽

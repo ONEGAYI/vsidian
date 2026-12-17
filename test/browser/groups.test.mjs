@@ -80,15 +80,18 @@ test('真实全量清单包含全部敏感套件（run.mjs 的 names 与名单�
   assert.ok(listed.has('gitGutter'), 'Git 装订线绘制套件须登记在 run.mjs')
   assert.deepEqual(selectBrowserSuites([...listed], ['gitGutter'], 'core'), ['gitGutter'])
   const names = [...listed]
-  const tasks = [1, 2, 3, 4].flatMap(index =>
-    selectBrowserSuites(names, names, 'core', { index, total: 4 }))
   const expected = names.filter(n => !BROWSER_SENSITIVE_SUITES.includes(n))
     .flatMap(n => n === 'tableCaret'
       ? ['tableCaret-input', 'tableCaret-mermaid', 'tableCaret-selection', 'tableCaret-code-card'] : [n])
-  assert.deepEqual(tasks.sort(), expected.sort())
+  for (const total of [4, 6]) {
+    const tasks = Array.from({ length: total }, (_, i) =>
+      selectBrowserSuites(names, names, 'core', { index: i + 1, total }))
+    assert.ok(tasks.every(slice => slice.length > 0))
+    assert.deepEqual(tasks.flat().sort(), expected.sort())
+  }
 })
 
-test('CI 浏览器四片和独立万行计时均须通过 browser 汇总，敏感组独立', async () => {
+test('CI 浏览器六片和独立万行计时均须通过 browser 汇总，敏感组独立', async () => {
   const runSource = await readFile(path.join(root, 'test/browser/run.mjs'), 'utf8')
   assert.match(runSource, /VSIDIAN_TEST_BROWSER_GROUP/)
   assert.match(runSource, /selectBrowserSuites/)
@@ -119,7 +122,7 @@ test('CI 浏览器四片和独立万行计时均须通过 browser 汇总，敏�
   assert.equal(perfUpload.if, '${{ always() }}')
   assert.equal(perfUpload.with.name, 'browser-minimap-perf-a${{ github.run_attempt }}')
   assert.match(perfUpload.with.path, /\*\.log/)
-  assert.deepEqual(core.strategy.matrix.shard, [1, 2, 3, 4])
+  assert.deepEqual(core.strategy.matrix.shard, [1, 2, 3, 4, 5, 6])
   assert.equal(core.strategy['fail-fast'], false)
   const sensitive = jobs['browser-sensitive']
   assert.equal(sensitive.if, perf.if)
@@ -130,7 +133,7 @@ test('CI 浏览器四片和独立万行计时均须通过 browser 汇总，敏�
   assert.equal(core.container.image.split('@')[0], `mcr.microsoft.com/playwright:v${version}-noble`)
   assert.match(core.container.image, /@sha256:[a-f0-9]{64}$/)
   for (const [job, group, command, artifact] of [
-    [core, 'core', 'npm run test:browser -- "--shard=${{ matrix.shard }}/4"', 'browser-core-s${{ matrix.shard }}-a${{ github.run_attempt }}'],
+    [core, 'core', 'npm run test:browser -- "--shard=${{ matrix.shard }}/6"', 'browser-core-s${{ matrix.shard }}-a${{ github.run_attempt }}'],
     [sensitive, 'sensitive', 'npm run test:browser -- --workers=1', 'browser-sensitive-reports-a${{ github.run_attempt }}'],
   ]) {
     assert.equal(job.needs, 'changes')

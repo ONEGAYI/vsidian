@@ -43,12 +43,14 @@ const fixture = vi.hoisted(() => {
   ]
   const executed: string[] = []
   const cases: Array<[string, () => Promise<void>]> = names.map((name) => [name, async () => { executed.push(name) }])
+  const modeReset = vi.fn()
+  const modeRead = vi.fn()
   const overrides = vi.fn()
   const cleanupReads = vi.fn()
   const cleanupWrites = vi.fn()
   const store: Record<string, unknown> = {}
   const reset = { write: true, staleReads: 0, finishing: false }
-  return { cssImportRefresh, sensitive, names, cases, executed, overrides, cleanupReads, cleanupWrites, store, reset }
+  return { cssImportRefresh, sensitive, names, cases, executed, modeReset, modeRead, overrides, cleanupReads, cleanupWrites, store, reset }
 })
 
 vi.mock('../integration/suite/cases', () => ({ cases: fixture.cases }))
@@ -59,7 +61,8 @@ vi.mock('vscode', () => ({
     // 跳过测试前置重置）——mock 与开发会话同判（钩子在场）
     getCommands: async () => ['onegayi.vsidian._test.resetLastMode', 'onegayi.vsidian._test.setRetentionBudgetOverride'],
     executeCommand: async (command: string, arg?: Record<string, unknown>) => {
-      if (command.endsWith('.getLastMode')) return 'live'
+      if (command.endsWith('.resetLastMode')) return fixture.modeReset(arg)
+      if (command.endsWith('.getLastMode')) return fixture.modeRead()
       if (command.endsWith('.setRetentionBudgetOverride')) return fixture.overrides(arg)
       if (command.endsWith('.retentionBudgetStats')) return {
         config: { enabled: true, ttlMs: 1_800_000, maxRetainedPanels: 8, maxRetainedBytes: 96 * 1024 * 1024 },
@@ -93,6 +96,8 @@ import { CLIPBOARD_CASE_NAMES } from '../integration/suite/clipboardLock'
 
 beforeEach(() => {
   fixture.executed.length = 0
+  fixture.modeReset.mockReset().mockReturnValue(true)
+  fixture.modeRead.mockReset().mockReturnValue('live')
   fixture.overrides.mockClear()
   fixture.cleanupReads.mockClear()
   fixture.cleanupWrites.mockClear()
@@ -117,6 +122,26 @@ async function runSuite(): Promise<void> {
   const error = await running
   if (error) throw error
 }
+
+it('模式记忆仅复用已双读稳定的同一写入代次；新写入须重新验证 250ms', async () => {
+  vi.stubEnv('VSIDIAN_TEST_CASES', '普通甲,普通乙,普通丙')
+  fixture.modeReset.mockReturnValueOnce(5).mockReturnValueOnce(5).mockReturnValueOnce(8)
+  const start = Date.now()
+  await runSuite()
+  expect(fixture.modeReset.mock.calls).toEqual([[{ confirmed: -1 }], [{ confirmed: 5 }], [{ confirmed: 5 }]])
+  expect(fixture.modeRead).toHaveBeenCalledTimes(6)
+  expect(Date.now() - start).toBe(500)
+})
+
+it('旧宿主布尔回执不能冒充写入代次，读回翻转后强制重置并复验', async () => {
+  vi.stubEnv('VSIDIAN_TEST_CASES', '普通甲,普通乙')
+  fixture.modeRead.mockReturnValueOnce('live').mockReturnValueOnce('reading')
+  const start = Date.now()
+  await runSuite()
+  expect(fixture.modeReset.mock.calls).toEqual(Array(3).fill([{ confirmed: -1 }]))
+  expect(fixture.modeRead).toHaveBeenCalledTimes(6)
+  expect(Date.now() - start).toBe(800)
+})
 
 it('只还原宿主传输丢失的空 Git 配置，不覆盖已有值或无关变量', async () => {
   vi.stubEnv('VSIDIAN_TEST_EMPTY_GIT_VALUES', 'GIT_CONFIG_VALUE_50,GIT_CONFIG_VALUE_51,OTHER_TEST_VALUE')
@@ -433,7 +458,7 @@ it('四个 core 分片与第五组无交集、无漏项，其他同领域用例�
   }
 })
 
-it.each([4, 7])('按耗时分 %i 片恰好覆盖 core，片内仍按登记顺序执行', (total) => {
+it.each([4, 6, 7, 8])('按耗时分 %i 片恰好覆盖 core，片内仍按登记顺序执行', (total) => {
   const all = productionCases()
   const core = selectIntegrationCases(all, { group: 'core' }).selected
   const slices = Array.from({ length: total }, (_, index) =>
@@ -456,13 +481,23 @@ it.runIf(process.platform === 'linux')('真宿主 CI 刷新和安装都只读 Ub
     expect(job['runs-on']).toBe('ubuntu-24.04')
     const step = job.steps.find((s: { run?: string }) => s.run?.includes('apt-get'))
     // 在 Bash 中展开真实命令；用现有文件代替 runner 的源清单，只记录 sudo 参数。
-    const commands = execFileSync('bash', ['-ec', `
+    const simulate = (probe: string) => execFileSync('bash', ['-ec', `
       sudo() { echo "$@"; }
+      xvfb-run() { :; }
+      xauth() { :; }
+      dpkg-query() { shift 2; ${probe}; }
       ${step.run.replaceAll(source, 'package.json')}
-    `], { encoding: 'utf8' }).trim().split('\n')
+    `], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+    const present = 'for lib in "$@"; do echo "install ok installed"; done'
+    expect(simulate(present)).toBe('')
+    const commands = simulate('return 1').split('\n')
+    expect(simulate('echo "deinstall ok config-files"')).toBe(commands.join('\n'))
     expect(commands).toHaveLength(2)
     expect(commands[0]).toMatch(/\bupdate\b/)
     expect(commands[1]).toMatch(/\binstall\b.*\bxvfb\b/)
+    const packages = 'xvfb xauth libnss3 libatk-bridge2.0-0t64 libdrm2 libxkbcommon0 libgbm1 libasound2t64 libgtk-3-0t64 libsecret-1-0 libxkbfile1'
+    expect(commands[1].endsWith(packages)).toBe(true)
+    expect(simulate('test "$*" = "' + packages + '" || return 1; ' + present)).toBe('')
     for (const command of commands) {
       expect(command).toContain('-o Dir::Etc::sourcelist=package.json')
       expect(command).toContain('-o Dir::Etc::sourceparts=-')
@@ -470,12 +505,12 @@ it.runIf(process.platform === 'linux')('真宿主 CI 刷新和安装都只读 Ub
   }
 })
 
-it('CI 分开运行七个强制分片和敏感组，敏感失败不被汇总或吞掉，双方留报告', () => {
+it('CI 分开运行八个强制分片和敏感组，敏感失败不被汇总或吞掉，双方留报告', () => {
   const workflow = parse(readFileSync('.github/workflows/ci.yml', 'utf8'))
   const jobs = workflow.jobs
-  expect(jobs.integration_shard.strategy.matrix.shard).toEqual([1, 2, 3, 4, 5, 6, 7])
+  expect(jobs.integration_shard.strategy.matrix.shard).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
   const coreRun = jobs.integration_shard.steps.find((step: { run?: string }) => step.run === 'xvfb-run -a npm run test:integration')
-  expect(coreRun.env.VSIDIAN_TEST_SHARD).toBe('${{ matrix.shard }}/7')
+  expect(coreRun.env.VSIDIAN_TEST_SHARD).toBe('${{ matrix.shard }}/8')
   expect(coreRun.env.VSIDIAN_TEST_GROUP).toBe('core')
   expect(coreRun.env.VSIDIAN_TEST_SHARD_STRATEGY).toBe('duration')
   // 步骤还包括构建与宿主下载：既不能抢在宿主 15 分钟预算之前，也不能耗尽作业的上传窗口。

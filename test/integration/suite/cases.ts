@@ -1,6 +1,7 @@
 // 集成测试用例：验证工单 #2 的验收标准（激活/打开/编辑/保存/CRLF/视口）。
 // fixture 工作区由 runTest.mjs 在临时目录动态生成（避免 git 换行转换干扰
 // 字节级断言），路径经环境变量 WORKSPACE_DIR 传入。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 import { liveEmbedReady, mixedEmbedReady, readingEmbedCard, readingEmbedHeightReady, readingEmbedMatrixReady } from './embedReadiness'
 import { probe278Cases } from './probe278'
@@ -315,23 +316,9 @@ async function restoreRename(from: vscode.Uri, to: vscode.Uri): Promise<boolean>
   return true
 }
 
-async function poll<T>(
-  label: string,
-  fn: () => T | undefined | Promise<T | undefined>,
-  timeoutMs = 20000,
-): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(20000)
+// 两次采样的间隔或有副作用的重复操作本身具有时序意义。
+const pacedPoll = createPoll(20000, 150)
 
 function assert(cond: unknown, message: string): asserts cond {
   if (!cond) {
@@ -1509,7 +1496,7 @@ async function reportInjectedConflict(
 async function waitViewportSettled(file: string): Promise<ViewState> {
   let stableCenter: number | undefined
   let stableScrollTop: number | undefined
-  return poll(`${file} 视口布局稳定`, async () => {
+  return pacedPoll(`${file} 视口布局稳定`, async () => {
     const state = (await vscode.commands.executeCommand(CMD.viewState, wsUri(file).toString(), 0)) as ViewState | undefined
     const center = state?.liveViewportCenterLine
     const scrollTop = state?.liveScrollTopPx
@@ -9838,6 +9825,11 @@ export const cases: Array<[string, () => Promise<void>]> = [
       try {
         await poll('jieba 资源下载安装完成', async () => {
           const s = await jiebaState()
+          // 上一步故意留下 invalid-custom-url；实际 CDN 下载已明确失败时无需再等满两分钟。
+          if (s.status === 'idle' && s.notice?.kind === 'download-failed' &&
+            !s.notice.detail?.includes('invalid-custom-url')) {
+            throw new Error(`jieba 下载失败：${s.notice.detail}`)
+          }
           return s.installed ? s : undefined
         }, 120000)
       } catch (err) {
@@ -22238,7 +22230,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
         assert(await clickGit('stage'), '向源代码管理页发送暂存点击')
         await poll('从更改行暂存工作区内容', () =>
           git('diff', '--name-only', '--', 'tracked.md').length === 0 || undefined)
-        await poll('从已暂存行取消暂存', async () => {
+        await pacedPoll('从已暂存行取消暂存', async () => {
           if (!git('diff','--cached','--name-only','--','tracked.md').length) return true
           await clickGit('unstage')
           return undefined
@@ -22358,7 +22350,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       wsUri(file).toString(), { kind:'workspaceFiles.test.scm', repo:root.toString(), action, ...opts })
     const pick = async (action: 'pickRepo' | 'pickBranch', steps = 1) => {
       await click(action)
-      await poll('原生 Quick Pick 选择目标项：' + action, async () => {
+      await pacedPoll('原生 Quick Pick 选择目标项：' + action, async () => {
         const state = await vscode.commands.executeCommand<ViewState>(CMD.viewState,wsUri(file).toString())
         const files = state?.paint?.workspaceFiles
         if (action === 'pickRepo' ? files?.scmPinned : files?.scmFiltered) return true

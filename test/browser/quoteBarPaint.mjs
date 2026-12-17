@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mkdir } from 'node:fs/promises'
-import { build, artifactPath, chromium } from './runtime.mjs'
+import { build, artifactPath, chromium, loadFixtureScript } from './runtime.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const output = artifactPath(root, 'quoteBarPaint/quoteBarPaint.js')
@@ -27,7 +27,7 @@ try {
   page.on('pageerror', (error) => errors.push(error.message))
   await page.setContent('<div id="app"></div>')
   await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-  await page.addScriptTag({ path: output })
+  await loadFixtureScript(page, output)
   const DOC = ['> 外层引用行', '>', '> > 嵌套引用行', '', '正文段落。'].join('\n')
   await page.evaluate((text) => window.initQuote(text), DOC)
 
@@ -129,7 +129,7 @@ try {
     await selectionPage.setContent(`<body class="vscode-${theme}"><div id="app"></div></body>`)
     await selectionPage.addStyleTag({ path: output.replace(/\.js$/, '.css') })
     await selectionPage.addStyleTag({ content: '#app { --vscode-textBlockQuote-background: rgb(40,40,40); --vscode-editor-selectionBackground: rgb(24,96,180); --vscode-editor-inactiveSelectionBackground: rgb(96,96,128); --vscode-editor-lineHighlightBackground: rgb(40,40,40); --vsidian-live-code-background: rgb(40,40,40); --vsidian-highlight-background: rgb(40,40,40); --vsidian-code-card-background: rgb(40,40,40); --vsidian-table-row-background: rgb(40,40,40); --vsidian-table-background: rgb(40,40,40); --vsidian-math-source-background: rgb(40,40,40); }' })
-    await selectionPage.addScriptTag({ path: output })
+    await loadFixtureScript(selectionPage, output)
     const from = text.indexOf('alpha'), to = text.indexOf('omega') + 5
     await selectionPage.evaluate(({ text, from }) => {
       window.initQuote(text)

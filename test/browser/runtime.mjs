@@ -42,6 +42,25 @@ export async function startFixtureScriptServer(file) {
   return { url: `http://127.0.0.1:${server.address().port}${route}`, close }
 }
 
+// 只共享同一浏览器同一构建文件的只读传输端点，不共享页面、上下文、DOM 或存储。
+// 先登记 Promise，多个页面并发打开也只读一次；浏览器断开时连同监听端口一起释放。
+const fixtureSources = new WeakMap()
+export async function loadFixtureScript(page, file) {
+  const browser = page.context().browser()
+  let sources = fixtureSources.get(browser)
+  if (!sources) {
+    sources = new Map()
+    fixtureSources.set(browser, sources)
+    browser.once('disconnected', () => {
+      fixtureSources.delete(browser)
+      for (const source of sources.values()) void source.then(server => server.close(), () => {})
+    })
+  }
+  if (!sources.has(file)) sources.set(file, startFixtureScriptServer(file))
+  const { url } = await sources.get(file)
+  return page.addScriptTag({ url })
+}
+
 function record(phase) {
   if (process.env.VSIDIAN_BROWSER_PHASES) appendFileSync(process.env.VSIDIAN_BROWSER_PHASES, JSON.stringify(phase) + '\n')
 }

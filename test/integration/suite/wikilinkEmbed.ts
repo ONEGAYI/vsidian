@@ -9,6 +9,7 @@
 // VSIDIAN_TEST_HOOKS=1 时注册）；候选/确认/补写/撤回全部走生产链路（嵌入
 // 实例联想会话 → refEdit.message 信封 → 宿主以 B 为来源执行 →
 // refEdit.push 回包）；撤销经 embed.test.history（生产 history.request）。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 
 const VIEW_TYPE = 'onegayi.vsidian.editor'
@@ -30,23 +31,7 @@ if (!wsDir) {
 
 const wsUri = (name: string): vscode.Uri => vscode.Uri.file(`${wsDir}/${name}`)
 
-async function poll<T>(
-  label: string,
-  fn: () => T | undefined | Promise<T | undefined>,
-  timeoutMs = 20000,
-): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(20000)
 
 function assert(cond: unknown, message: string): asserts cond {
   if (!cond) {

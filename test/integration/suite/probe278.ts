@@ -17,6 +17,7 @@
 // 未知宿主行为的高风险探针（recycle-b/untitled 释放）压轴，失败时保留前
 // 序证据。每用例结束前把缓冲与磁盘还原为 fixture 字节（脏文档关闭会触发
 // 宿主保存确认，拖垮整个宿主进程）。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 
 const VIEW_TYPE = 'onegayi.vsidian.editor'
@@ -34,23 +35,7 @@ function wsUri(name: string): vscode.Uri {
   return vscode.Uri.file(`${wsDir}/${name}`)
 }
 
-async function poll<T>(
-  label: string,
-  fn: () => T | undefined | Promise<T | undefined>,
-  timeoutMs = 20000,
-): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(20000)
 
 function assert(cond: unknown, message: string): asserts cond {
   if (!cond) {

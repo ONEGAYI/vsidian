@@ -19,6 +19,7 @@
 // - 「重启后回显」的重启语义由单元测试「同 store 新实例」钉住
 //  （addonSettingsService.test.ts），此处钉住「持久层写入 + 面板重开
 //   拉取回显」的宿主侧链路。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 
 const ADDON_ID = 'vsidian-test-fixture.addon-t04'
@@ -44,19 +45,7 @@ function assert(cond: unknown, message: string): asserts cond {
   }
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 30000): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(30000)
 
 async function fixtureStats(): Promise<FixtureStats> {
   return (await vscode.commands.executeCommand(`${ADDON_ID}.stats`)) as FixtureStats

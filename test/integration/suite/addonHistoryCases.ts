@@ -14,6 +14,7 @@
 // 探针实现与边界：src/host/addonHistoryProbe.ts；纯逻辑契约：
 // test/unit/addonHistoryGrouping.test.ts。文本状态固定互不重复（fixture
 // 初始各异 + 末尾追加唯一标记），边界对账 = 文本全等 + 版本推进。
+import { createPoll } from './poll'
 import * as vscode from 'vscode'
 
 const VIEW_TYPE = 'onegayi.vsidian.editor'
@@ -43,19 +44,7 @@ const AH = {
   t03GroupHistory: 'onegayi.vsidian._test.addonHistory.t03GroupHistory',
 }
 
-async function poll<T>(label: string, fn: () => T | undefined | Promise<T | undefined>, timeoutMs = 20000): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = await fn()
-    if (value !== undefined) {
-      return value
-    }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`等待超时：${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 150))
-  }
-}
+const poll = createPoll(20000)
 
 function assert(cond: unknown, message: string): asserts cond {
   if (!cond) {
