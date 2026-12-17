@@ -3,6 +3,7 @@
 // 字节级断言），路径经环境变量 WORKSPACE_DIR 传入。
 import { channel } from 'node:diagnostics_channel'
 import { createPoll } from './poll'
+import { rootKeyOf } from '../../../src/shared/vaultIndexSnapshot'
 import * as vscode from 'vscode'
 import { liveEmbedReady, mixedEmbedCollapsed, mixedEmbedReady, readingEmbedCard, readingEmbedHeightReady, readingEmbedMatrixReady } from './embedReadiness'
 import { probe278Cases } from './probe278'
@@ -2537,7 +2538,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       changes: [{ offset: insertAt, length: 0, text: '插入的新段落\n' }],
     })
     const doc = await vscode.workspace.openTextDocument(uri)
-    await poll(`文档内容更新（基线版本 ${version}）`, () => doc.getText() === LF_DOC_AFTER_EDIT ? true : undefined)
+    await poll(`文档内容更新（基线版本 ${version}）`, () => doc.isDirty && doc.getText() === LF_DOC_AFTER_EDIT ? true : undefined)
     assert(doc.isDirty, '编辑后文档应处于 dirty 状态')
     const saved = await doc.save()
     assert(saved, '保存失败')
@@ -14079,7 +14080,12 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const partRoot = `${storageRoot.replace(/\\/g, '/')}/vsidian-index`
     const partitions = (await readdir(partRoot)).filter((d) => !d.startsWith('.'))
     assert(partitions.length > 0, '应有至少一个根分区目录')
-    const junkDir = `${partRoot}/${partitions[0]}/gen-000001-dead`
+    // 移除的工作区根仍可留下分区；清理只遍历活跃根，不能按目录排序猜测。
+    const folder = vscode.workspace.workspaceFolders?.find(f => normFsPath(f.uri.fsPath) === normFsPath(wsDir))
+    assert(folder, '主工作区根应在场')
+    const partition = rootKeyOf(folder.uri.toString())
+    assert(partitions.includes(partition), `主根分区 ${partition} 应存在（实际 ${JSON.stringify(partitions)}）`)
+    const junkDir = `${partRoot}/${partition}/gen-000001-dead`
     await mkdir(junkDir, { recursive: true })
     await writeFile(`${junkDir}/shard-000.json`, 'garbage', 'utf8')
     await vscode.commands.executeCommand(CMD.injectSettingsPageMessage, { kind: 'index.cleanup' })
@@ -14087,14 +14093,15 @@ export const cases: Array<[string, () => Promise<void>]> = [
       try {
         await readdir(junkDir)
         return undefined
-      } catch {
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
         return true as const
       }
-    })
+    }, 20000, async () => `分区=${partition}，目录=${JSON.stringify(await readdir(`${partRoot}/${partition}`))}`)
     // CURRENT 代未被删：分区内仍能读到 CURRENT 指针文件
     const currentKept = await poll('活跃代保留', async () => {
       try {
-        const content = (await readFile(`${partRoot}/${partitions[0]}/CURRENT`, 'utf8')).trim()
+        const content = (await readFile(`${partRoot}/${partition}/CURRENT`, 'utf8')).trim()
         return content.startsWith('gen-') ? content : undefined
       } catch {
         return undefined
@@ -17086,7 +17093,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     })
     const bDoc = await poll('B 权威文档收到嵌入编辑', () => {
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === targetUri.toString())
-      return doc?.getText().includes('【嵌入编辑】') ? doc : undefined
+      return doc?.isDirty && doc.getText().includes('【嵌入编辑】') ? doc : undefined
     })
     assert(bDoc.isDirty, '嵌入编辑后目标 B dirty')
     // dirty 推送 → 圆点在场（探针）
@@ -17141,7 +17148,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     })
     const bDoc = await poll('撤销载体写入 B', () => {
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === targetUri.toString())
-      return doc?.getText().includes('撤销载体') ? doc : undefined
+      return doc?.isDirty && doc.getText().includes('撤销载体') ? doc : undefined
     })
     assert(bDoc.isDirty, '载体编辑后 B dirty')
 
@@ -17322,7 +17329,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.type', inner: 'p207-容器目标', pos: insertAt, text: '【容器混排编辑】', occurrence: 1,
     })
     await poll('B 权威文本收到容器位编辑', () =>
-      bDoc.getText().includes('【容器混排编辑】') ? true : undefined)
+      bDoc.isDirty && bDoc.getText().includes('【容器混排编辑】') ? true : undefined)
     assert(bDoc.isDirty, '容器位编辑后目标 B dirty')
     await waitViewState('p207-容器混排.md', (v) =>
       (v.readingEmbed ?? []).some((c) => c.inner === 'p207-容器目标' && c.liveDirty === true)
@@ -17402,7 +17409,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'embed.test.type', inner: 'p208-表格目标|别名', pos: insertAt, text: '【格内编辑】', occurrence: 0,
     })
     await poll('B 权威文本收到格内编辑', () =>
-      bDoc.getText().includes('【格内编辑】') ? true : undefined)
+      bDoc.isDirty && bDoc.getText().includes('【格内编辑】') ? true : undefined)
     assert(bDoc.isDirty, '格内编辑后目标 B dirty')
     assert(parentDoc.getText() === parentBefore && !parentDoc.isDirty,
       '父文档 A 零写回且零 dirty（格内嵌入编辑不落 A）')
@@ -17522,7 +17529,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
       kind: 'format.command', op: 'bold',
     })
     await poll('格式命令写 B（加粗首段）', () =>
-      bDoc.getText().includes(`**${seg}**`) ? true : undefined)
+      bDoc.isDirty && bDoc.getText().includes(`**${seg}**`) ? true : undefined)
     assert(bDoc.isDirty, '格式操作后目标 B dirty')
     assert(parentDoc.getText() === parentBefore && !parentDoc.isDirty, 'A 零写回且零 dirty（格式命令不落 A）')
     const session1 = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
@@ -18597,7 +18604,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
     })
     const bDoc = await poll('B 权威文档收到悬停编辑', () => {
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === wsUri('p206-编辑目标.md').toString())
-      return doc?.getText().includes('【悬停编辑】') ? doc : undefined
+      return doc?.isDirty && doc.getText().includes('【悬停编辑】') ? doc : undefined
     })
     assert(bDoc.isDirty, '悬停编辑后目标 B dirty')
     await waitViewState('p206-悬停Live.md', (v) => v.hoverPreview?.liveDirty === true ? true : false)

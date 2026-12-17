@@ -229,6 +229,41 @@ it.each([
   await expect(simulate(0)).rejects.toThrow()
 })
 
+it('缓存清理写入真实工作区根的分区，不能选排序更靠前的已移除分区', async () => {
+  const start = source.text.indexOf('const storageRoot = initial.storageRoot!')
+  const end = source.text.indexOf('await mkdir(junkDir', start)
+  expect(start).toBeGreaterThan(0)
+  expect(end).toBeGreaterThan(start)
+  const code = ts.transpile(`return (async () => { ${source.text.slice(start, end)}; return junkDir })();`,
+    { target: ts.ScriptTarget.ES2022 })
+  const run = new Function('initial', 'readdir', 'assert', 'wsDir', 'normFsPath', 'vscode', 'rootKeyOf', code)
+  const folder = { uri: { fsPath: '/w', toString: () => 'file:///w' } }
+  const simulate = (partitions: string[]) => run({ storageRoot: '/store' }, async () => partitions,
+    (ok: boolean, msg: string) => { if (!ok) throw new Error(msg) }, '/w', (s: string) => s,
+    { workspace: { workspaceFolders: [folder] } }, (uri: string) => uri === 'file:///w' ? 'file-zzz' : 'file-aaa')
+  expect(await simulate(['file-aaa', 'file-zzz'])).toBe('/store/vsidian-index/file-zzz/gen-000001-dead')
+  await expect(simulate(['file-aaa'])).rejects.toThrow()
+})
+
+it('容器嵌入的正文回执先于 dirty 时不得提前放行，也不能只等 dirty', async () => {
+  const start = source.text.indexOf("await poll('B 权威文本收到容器位编辑'")
+  const end = source.text.indexOf("await waitViewState('p207-容器混排.md'", start)
+  expect(start).toBeGreaterThan(0)
+  expect(end).toBeGreaterThan(start)
+  const code = ts.transpile(`return (async () => { ${source.text.slice(start, end)} })();`, { target: ts.ScriptTarget.ES2022 })
+  const run = new Function('poll', 'bDoc', 'assert', code)
+  let text = ''
+  const doc = { isDirty: true, getText: () => text }
+  await run(async (_: string, sample: () => unknown) => {
+    expect(await sample()).toBeUndefined()
+    text = '【容器混排编辑】'
+    doc.isDirty = false
+    expect(await sample()).toBeUndefined()
+    doc.isDirty = true
+    expect(await sample()).toBe(true)
+  }, doc, (ok: boolean) => expect(ok).toBe(true))
+})
+
 it('重建用例在写新文件之前排除前例迟到的删除，仍要求真实增量恰好加一条边', async () => {
   const start = source.text.indexOf('type IndexState =', source.text.indexOf('索引维护：完整重建读盘'))
   const end = source.text.indexOf('// 磁盘改写（去引用）', start)
