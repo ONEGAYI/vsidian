@@ -120,6 +120,7 @@ export interface VaultRootRef {
 }
 
 type WatchKind = 'create' | 'change' | 'delete'
+type WatchTimer = { timer: ReturnType<typeof setTimeout>; kind?: WatchKind }
 
 /** 去抖和扫描窗口重放共用：change 不覆盖创建，删除终止本轮创建。 */
 function mergeWatchKind(prev?: WatchKind, next?: WatchKind): WatchKind | undefined {
@@ -267,8 +268,8 @@ interface RootIndexState {
   unwatch: (() => void) | null
   /** 快照合并提交去抖定时器 */
   commitTimer: ReturnType<typeof setTimeout> | undefined
-  /** 文件级重扫去抖（fsPath 归一键 → timer） */
-  rescanTimers: Map<string, ReturnType<typeof setTimeout>>
+  /** .md 路径重扫去抖（是否为目录由重扫时的 stat 判定） */
+  rescanTimers: Map<string, WatchTimer>
   /** 未保存文档的最新文本（去抖窗口内） */
   unsaved: Map<string, { version: number; text: string }>
   /** 首个未冲刷事件时刻（强制合并窗口起点；键同 unsaved） */
@@ -276,6 +277,8 @@ interface RootIndexState {
   unsavedTimers: Map<string, ReturnType<typeof setTimeout>>
   /** 增量重扫任务队列（有界去重） */
   rescanQueue: BoundedKeyQueue
+  /** 仅保存队列内 watcher 键的事件类型，与键同步出队、清空。 */
+  rescanKinds: Map<string, WatchKind>
   /** 增量队列泵在跑 */
   pumping: boolean
   /** 泵的当前轮 Promise（documentSaved 等待排空用） */
@@ -299,7 +302,7 @@ interface RootIndexState {
   /** 清单增量提交去抖定时器（事件/核验触发的合并写盘） */
   catalogCommitTimer: ReturnType<typeof setTimeout> | undefined
   /** 非 md 文件事件去抖（md 事件走既有 rescanTimers 增量管道） */
-  catalogTimers: Map<string, { timer: ReturnType<typeof setTimeout>; kind?: WatchKind }>
+  catalogTimers: Map<string, WatchTimer>
   /** 清单扫描期间到达的文件事件（发布后重放——闭掉「扫描窗口漏事件」） */
   catalogPendingEvents: Map<string, WatchKind | undefined>
   // ---- #556 T2 短名补查与文件集合重判 ----
@@ -617,7 +620,7 @@ export class VaultIndexService {
       if (this.disposed || epoch !== this.maintenanceEpoch) {
         return
       }
-      state.rescanQueue.clear()
+      this.clearRescans(state)
       // 新近排除的文档：覆盖层条目退役（不再作为反链来源）
       for (const rel of [...state.overlay.entriesOf().keys()]) {
         if (this.excludeMatcher.test(rel)) {
@@ -782,6 +785,7 @@ export class VaultIndexService {
       unsavedSince: new Map(),
       unsavedTimers: new Map(),
       rescanQueue: new BoundedKeyQueue(this.rescanQueueCapacity),
+      rescanKinds: new Map(),
       pumping: false,
       pumpRun: undefined,
       verifying: false,
@@ -811,7 +815,7 @@ export class VaultIndexService {
       clearTimeout(state.catalogCommitTimer)
       state.catalogCommitTimer = undefined
     }
-    for (const timer of state.rescanTimers.values()) {
+    for (const { timer } of state.rescanTimers.values()) {
       clearTimeout(timer)
     }
     for (const timer of state.unsavedTimers.values()) {
@@ -823,9 +827,10 @@ export class VaultIndexService {
     state.rescanTimers.clear()
     state.unsavedTimers.clear()
     state.catalogTimers.clear()
+    state.catalogPendingEvents.clear()
     state.unsaved.clear()
     state.unsavedSince.clear()
-    state.rescanQueue.clear()
+    this.clearRescans(state)
   }
 
   private baseDirOf(state: RootIndexState): string {
@@ -893,7 +898,7 @@ export class VaultIndexService {
     const cancelled = (): boolean => this.disposed || epoch !== this.maintenanceEpoch || state.scanOwner !== scanOwner
     state.scanOwner = scanOwner
     state.scanning = true
-    state.rescanQueue.clear() // 全量重扫涵盖增量任务，排空避免重复
+    this.clearRescans(state) // 全量重扫涵盖增量任务，排空避免重复
     this.notify()
     try {
       // 嵌套根划分 + 排除过滤：父根扫描排除「实际属于更具体根」的文件
@@ -1047,7 +1052,8 @@ export class VaultIndexService {
           continue
         }
         const stat = await this.scan.statFile(abs)
-        if (stat && (inRoot || stat.type !== 'dir')) {
+        // 旧链接的目标可能已被同名目录替换，根内也不能把目录登记成附件。
+        if (stat && stat.type !== 'dir') {
           files.set(key, {
             path: key, kind: 'asset', mtimeMs: stat.mtimeMs, size: stat.size, contentVersion: 1,
             ...this.birthtimeOf(stat),
@@ -1864,34 +1870,32 @@ export class VaultIndexService {
       return
     }
     const key = this.normKey(fsPath)
-    if (/\.md$/i.test(fsPath)) {
-      const prev = state.rescanTimers.get(key)
-      if (prev !== undefined) {
-        clearTimeout(prev)
-      }
-      state.rescanTimers.set(key, setTimeout(() => {
-        state.rescanTimers.delete(key)
-        void this.enqueueRescan(state, key)
-      }, this.rescanDebounce))
-      return
-    }
-    // #377 T02 非 md 文件：只维护全文件清单（无正文抽取语义）；去抖键
-    // 与 md 增量管道分立互不干扰
-    const prev = state.catalogTimers.get(key)
+    const md = /\.md$/i.test(fsPath)
+    const timers = md ? state.rescanTimers : state.catalogTimers
+    const prev = timers.get(key)
     if (prev !== undefined) {
       clearTimeout(prev.timer)
     }
     const merged = mergeWatchKind(prev?.kind, kind)
     const timer = setTimeout(() => {
-      state.catalogTimers.delete(key)
-      void this.catalogFileEvent(state, fsPath, merged)
+      timers.delete(key)
+      if (md) {
+        void this.enqueueRescan(state, key, merged)
+      } else {
+        void this.catalogFileEvent(state, fsPath, merged)
+      }
     }, this.rescanDebounce)
-    state.catalogTimers.set(key, { timer, kind: merged })
+    timers.set(key, { timer, kind: merged })
+  }
+
+  private clearRescans(state: RootIndexState): void {
+    state.rescanQueue.clear()
+    state.rescanKinds.clear()
   }
 
   /** 入增量队列并启动泵（容量溢出降级为一次清单核验）；返回可等待的
    *  排空 Promise（保存路径用；busy 时挂起接力，不等实际完成）。 */
-  private enqueueRescan(state: RootIndexState, key: string): Promise<void> {
+  private enqueueRescan(state: RootIndexState, key: string, kind?: WatchKind): Promise<void> {
     if (this.disposed) {
       return Promise.resolve()
     }
@@ -1899,13 +1903,17 @@ export class VaultIndexService {
     if (result === 'overflow') {
       // 溢出策略：放弃逐文件增量（清空队列），降级为一次清单核验——
       // 批量 Git 切换不产生无界任务
-      state.rescanQueue.clear()
+      this.clearRescans(state)
       if (state.pumping || state.scanning || state.verifying) {
         state.verifyPending = true
       } else {
         void this.verifyRoot(state)
       }
       return Promise.resolve()
+    }
+    const merged = mergeWatchKind(state.rescanKinds.get(key), kind)
+    if (merged) {
+      state.rescanKinds.set(key, merged)
     }
     if (state.pumping) {
       // 退出时由 resumeAfterBusy 统一接力；大目录不为每个键挂一个 then。
@@ -1932,15 +1940,20 @@ export class VaultIndexService {
         if (this.disposed || epoch !== this.maintenanceEpoch) {
           return
         }
-        const batch = state.rescanQueue.drain(this.rescanBatchFiles)
+        // drain 已释放整批键；首次 await 前一起取走类型，防同路径再次入队串批。
+        const batch = state.rescanQueue.drain(this.rescanBatchFiles).map((key) => {
+          const kind = state.rescanKinds.get(key)
+          state.rescanKinds.delete(key)
+          return { key, kind }
+        })
         if (batch.length === 0) {
           break
         }
-        for (const key of batch) {
+        for (const { key, kind } of batch) {
           if (this.disposed || epoch !== this.maintenanceEpoch) {
             return
           }
-          await this.rescanFile(state, key)
+          await this.rescanFile(state, key, kind)
         }
         await this.scan.yieldToEventLoop()
       }
@@ -1954,7 +1967,7 @@ export class VaultIndexService {
 
   /** 重扫单文件（保存/外部变更/新建/核验候选）；文件已删则移除其基线条目
    *  与边；不可访问标 stale 不移除（SSH 断连/权限错误不得等同删除）。 */
-  private async rescanFile(state: RootIndexState, fsPath: string): Promise<void> {
+  private async rescanFile(state: RootIndexState, fsPath: string, kind?: WatchKind): Promise<void> {
     if (this.disposed || !state.model) {
       return
     }
@@ -1964,18 +1977,7 @@ export class VaultIndexService {
     }
     const access = await this.scan.accessOf(fsPath)
     if (access === 'missing') {
-      // 删除：移除基线。未保存覆盖层——文档仍打开时保留（编辑器内未保存
-      // 内容仍接管查询）；文档已不在场时必为残渣（#256 review 轮：外部
-      // 删除与关闭残渣并存时，幽灵边不得继续贡献反链），同款兜底退役——
-      // 先于 removeBaselineEntry 执行（其 notify 触发时覆盖层已到终态）
-      if (this.opts.isDocOpen !== undefined && !this.opts.isDocOpen(fsPath)) {
-        this.retireUnsavedEntry(state, fsPath, rel)
-      }
-      this.removeBaselineEntry(state, rel)
-      this.publishTargetChange(state, rel, 'deleted', null)
-      // #556 T2：删除后重判——引用了该 basename 的短名边可能恢复唯一
-      // （歧义恢复唯一的触发面之一）
-      await this.rejudgeShortnameByBasenames(state, [this.basenameOfRel(rel)])
+      await this.retireDeletedFile(state, fsPath, rel)
       return
     }
     if (access === 'inaccessible') {
@@ -1987,6 +1989,11 @@ export class VaultIndexService {
       return
     }
     const [raw, stat] = await Promise.all([this.scan.readFileText(fsPath), this.scan.statFile(fsPath)])
+    // 后缀只决定去抖管道；目录读不到正文不是文档失效，复用这次 stat 分流。
+    if (stat?.type === 'dir') {
+      await this.scanWatchDirectory(state, fsPath, rel, kind)
+      return
+    }
     if (raw === null || stat === null) {
       // 可访问但读失败：保守按 stale 处理（不删条目）
       const prev = state.model.files.get(rel)
@@ -2065,6 +2072,17 @@ export class VaultIndexService {
       await this.rejudgeShortnameByBasenames(state, [this.basenameOfRel(rel)])
     }
     this.notify()
+  }
+
+  /** 路径消失或已变成目录，都能确认旧文件已删除。 */
+  private async retireDeletedFile(state: RootIndexState, fsPath: string, rel: string): Promise<void> {
+    // #256：保留打开文档的未保存内容；关闭残渣在基线移除广播前退役。
+    if (this.opts.isDocOpen !== undefined && !this.opts.isDocOpen(fsPath)) {
+      this.retireUnsavedEntry(state, fsPath, rel)
+    }
+    this.removeBaselineEntry(state, rel)
+    this.publishTargetChange(state, rel, 'deleted', null)
+    await this.rejudgeShortnameByBasenames(state, [this.basenameOfRel(rel)])
   }
 
   /** 移除基线条目与该文件的全部出链（删除的正证据路径专用） */
@@ -2271,13 +2289,27 @@ export class VaultIndexService {
     }
   }
 
-  /** 递归 watcher 建立子目录监听前可能只收到目录事件。仅补缺，不做删除推断。 */
+  /** 递归 watcher 建立子目录监听前可能只收到目录事件。子树只补缺，不推断删除。 */
   private async scanWatchDirectory(state: RootIndexState, fsPath: string, rel: string, kind?: WatchKind): Promise<void> {
-    if (kind === 'delete' || !state.catalog || this.excludeMatcher.test(rel) || this.isExcludedDirDeep(fsPath)) {
+    if (this.disposed || this.rootOf(fsPath) !== state || this.excludeMatcher.test(rel)) {
       return
     }
     if (state.catalogScanning) {
       this.deferCatalogEvent(state, fsPath, kind)
+      return
+    }
+    // 删除和同名目录创建可能合并成一次通知。等清单发布后处理，避免旧快照复活文件。
+    if (state.model?.files.get(rel)?.kind === 'markdown' || state.catalog?.get(rel)?.category === 'markdown') {
+      const epoch = this.maintenanceEpoch
+      await this.retireDeletedFile(state, fsPath, rel)
+      if (this.disposed || epoch !== this.maintenanceEpoch) {
+        return
+      }
+      if (!state.pumping) {
+        this.scheduleCommit(state) // 清单重放不一定经过增量泵
+      }
+    }
+    if (kind === 'delete' || !state.catalog || this.isExcludedDirDeep(fsPath)) {
       return
     }
     const prefix = this.foldKey(rel + '/')
@@ -2573,18 +2605,19 @@ export class VaultIndexService {
       }
       const diff = diffManifest(known, current)
       let touched = false
-      // 移除候选：正证据（accessOf=missing）才执行——不可访问不得当删除
+      // 只对列举中消失但路径仍可达的候选复核类型，防溢出降级时漏掉文件转目录。
       for (const rel of diff.removed) {
         if (cancelled()) {
           return 'cancelled'
         }
         const abs = this.absOf(state, rel)
         const access = await this.scan.accessOf(abs)
-        if (access === 'missing') {
-          this.removeBaselineEntry(state, rel)
-          this.publishTargetChange(state, rel, 'deleted', null)
-          // #556 T2：删除后重判（歧义恢复唯一的核验路径触发面）
-          await this.rejudgeShortnameByBasenames(state, [this.basenameOfRel(rel)])
+        const replacedByDir = access === 'ok' && (await this.scan.statFile(abs))?.type === 'dir'
+        if (cancelled()) {
+          return 'cancelled'
+        }
+        if (access === 'missing' || replacedByDir) {
+          await this.retireDeletedFile(state, abs, rel)
           touched = true
         } else if (access === 'inaccessible') {
           const prev = known.get(rel)
@@ -2593,7 +2626,7 @@ export class VaultIndexService {
             prev ? { mtimeMs: prev.mtimeMs, size: prev.size } : null,
           )
         }
-        // access=ok 但未在清单（列举漂移）：保守跳过，下轮核验兜底
+        // 路径可达但未证实是目录（列举漂移或 stat 失败）：保留至下轮核验
       }
       // 变更/新增候选：逐文件重扫（读正文；核验批粒度让出）
       const pendingRels = [...diff.changed, ...diff.added]

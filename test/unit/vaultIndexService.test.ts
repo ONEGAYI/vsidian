@@ -2797,6 +2797,172 @@ describe('VaultIndexService：新目录 watcher 补扫（#684 条目 39）', () 
     expect(service.renameCandidatesOf(target).incoming.map((e) => normalizeSeparators(e.fsPath))).toEqual([source])
   }
 
+  describe('vsidianPR887-003：.md 后缀目录', () => {
+    const box = 'C:/vault/newbox.md'
+    const doc = box + '/target.md'
+    const pic = box + '/pic.png'
+
+    it('仅目录 create 即补全正文、短名边和附件，不把目录当作读失败的文档', async () => {
+      const { service, scan, fs } = makeService(makeFs({ [source]: '[[target]]' }))
+      await service.initialize([root])
+      const events: VaultTargetChangeEvent[] = []
+      service.onTargetChange((e) => events.push(e))
+      put(fs, doc)
+      put(fs, pic)
+      scan.emit(box, 'create')
+      await vi.advanceTimersByTimeAsync(1000)
+
+      expect(service.indexedFilesUnder(box)?.map(normalizeSeparators)).toEqual([doc])
+      expect(service.shortnameLookup(source, 'target.md')?.candidates).toEqual([doc])
+      expect(service.resolvedOutlinkTargetsOf(source)).toEqual([doc])
+      expect(service.catalogHasFile(pic)).toBe(true)
+      expect(service.catalogHasFile(box)).toBe(false)
+      expect(service.maintenanceInfo().roots[0]).toMatchObject({ fileCount: 2, catalogFileCount: 3 })
+      expect(events.filter((e) => e.status === 'stale')).toEqual([])
+    })
+
+    it('存量目录 change 和排除子树 create 不列举、不发 stale', async () => {
+      const { service, scan, fs } = makeService(makeFs({ [doc]: '# 已有' }), { excludePatterns: ['ignored.md/**'] })
+      await service.initialize([root])
+      const calls = scan.listAllCalls
+      const stale: string[] = []
+      service.onTargetChange((e) => { if (e.status === 'stale') stale.push(e.relPath) })
+      put(fs, 'C:/vault/ignored.md/other.md')
+      scan.emit(box, 'change')
+      scan.emit('C:/vault/ignored.md', 'create')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(scan.listAllCalls).toBe(calls)
+      expect(service.maintenanceInfo().roots[0]).toMatchObject({ fileCount: 1, catalogFileCount: 1 })
+      expect(stale).toEqual([])
+    })
+
+    it('同名文件被目录替换，移除旧文件、旧短名边并补扫子树', async () => {
+      const { service, scan, fs } = makeService(makeFs({ [box]: '旧文件', [source]: '[[newbox]]' }))
+      await service.initialize([root])
+      expect(service.resolvedOutlinkTargetsOf(source)).toEqual([box])
+      const events: string[] = []
+      service.onTargetChange((e) => { if (e.relPath === 'newbox.md') events.push(e.status) })
+      fs.files.delete(box)
+      fs.stats.delete(box)
+      scan.emit(box, 'delete')
+      put(fs, doc)
+      scan.emit(box, 'create')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(events).toEqual(['deleted'])
+      expect(service.catalogHasFile(box)).toBe(false)
+      expect(service.resolvedOutlinkTargetsOf(source)).toEqual([])
+      expect(service.indexedFilesUnder(box)?.map(normalizeSeparators)).toEqual([doc])
+      expect(service.maintenanceInfo().roots[0]).toMatchObject({ fileCount: 2, catalogFileCount: 2 })
+
+      // 同目录仍有旧链接时，重建也不能把 newbox.md 作为引用附件重新登记。
+      put(fs, 'C:/vault/ref.md', '[[newbox.md]]')
+      await service.rebuildAll()
+      expect(service.indexedFilesUnder(root.fsPath)?.map(normalizeSeparators)).not.toContain(box)
+    })
+
+    it('替换事件溢出降级时，核验能区分同名目录和仍然在场的文件', async () => {
+      const fs = makeFs({ [box]: '旧文件' })
+      const scan = scanPortOf(fs)
+      const service = new VaultIndexService(scan, storagePortOf(), {
+        storageRoot: 'C:/store', isWindowsHost: IS_WIN, rescanQueueCapacity: 0,
+      })
+      await service.initialize([root])
+      fs.files.delete(box)
+      fs.stats.delete(box)
+      put(fs, doc)
+      scan.emit(box, 'create')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(service.indexedFilesUnder(root.fsPath)?.map(normalizeSeparators)).toEqual([doc])
+      expect(service.catalogHasFile(box)).toBe(false)
+    })
+
+    it.each(['消费', '溢出'])('去抖与排队保留 create，%s 后的 change 不继承创建语义', async (mode) => {
+      const fs = makeFs({ [pic]: '已登记' })
+      const scan = scanPortOf(fs)
+      const service = new VaultIndexService(scan, storagePortOf(), {
+        storageRoot: 'C:/store', isWindowsHost: IS_WIN, rescanQueueCapacity: 1,
+      })
+      await service.initialize([root])
+      const list = vi.spyOn(scan, 'listAllFiles')
+      const gate = makeGate4Test()
+      const access = scan.accessOf.bind(scan)
+      scan.accessOf = async (p) => {
+        if (p.endsWith('busy.md')) await gate.promise
+        return access(p)
+      }
+      scan.emit('C:/vault/busy.md', 'change')
+      await vi.advanceTimersByTimeAsync(1000)
+      put(fs, doc)
+      scan.emit(box, 'create')
+      scan.emit(box, 'change')
+      await vi.advanceTimersByTimeAsync(1000)
+      scan.emit(box, 'change')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(service.maintenanceInfo().roots[0]?.queued).toBe(1)
+      if (mode === '溢出') {
+        scan.emit('C:/vault/overflow.md', 'create')
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(service.maintenanceInfo().roots[0]?.queued).toBe(0)
+      }
+      gate.resolve()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(service.indexedFilesUnder(box)?.map(normalizeSeparators)).toEqual([doc])
+      scan.emit(box, 'change')
+      await vi.advanceTimersByTimeAsync(1000)
+      // 正常消费仅补扫子目录；队满则只走一次根核验。
+      expect(list.mock.calls.map(([p]) => p)).toEqual([mode === '溢出' ? root.fsPath : box])
+    })
+
+    it.each([pic, box])('清单快照已有 %s，窗口内的 create 重放后只保留子文件', async (existing) => {
+      const { service, scan, fs } = makeService(makeFs({ [existing]: '已登记' }))
+      await service.initialize([root, second])
+      const captured = makeGate4Test()
+      const release = makeGate4Test()
+      const list = scan.listAllFiles.bind(scan)
+      scan.listAllFiles = async (path, opts) => {
+        const snapshot = await list(path, opts)
+        if (path === root.fsPath) {
+          captured.resolve()
+          await release.promise
+        }
+        return snapshot
+      }
+      const removing = service.setRoots([root])
+      await captured.promise
+      if (existing === box) {
+        fs.files.delete(box)
+        fs.stats.delete(box)
+        put(fs, pic)
+      }
+      put(fs, doc)
+      scan.emit(box, 'create')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(service.indexedFilesUnder(box)).toEqual([])
+      release.resolve()
+      await removing
+      await vi.advanceTimersByTimeAsync(1)
+      expect(service.indexedFilesUnder(box)?.map(normalizeSeparators)).toEqual([doc])
+      expect(service.catalogHasFile(box)).toBe(false)
+      expect(service.maintenanceInfo().roots[0]).toMatchObject({ fileCount: 1, catalogFileCount: 2 })
+    })
+
+    it('普通 .md 文件仍只去抖重扫一次，不预探测类型', async () => {
+      const { service, scan, fs } = makeService(makeFs())
+      await service.initialize([root])
+      const stat = vi.spyOn(scan, 'statFile')
+      const read = vi.spyOn(scan, 'readFileText')
+      const access = vi.spyOn(scan, 'accessOf')
+      put(fs, box)
+      scan.emit(box, 'create')
+      scan.emit(box, 'change')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(stat).toHaveBeenCalledTimes(1)
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(access).toHaveBeenCalledTimes(1)
+      expect(service.maintenanceInfo().roots[0]).toMatchObject({ fileCount: 1, catalogFileCount: 1 })
+    })
+  })
+
   it.each(['create', 'change', undefined] as const)('只收到未知目录事件 %s，既有短名出链与 rename 入链接通', async (kind) => {
     const { service, scan, fs } = makeService(makeFs({ [source]: '见 [[r4-target]]。' }))
     await service.initialize([root])
