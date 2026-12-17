@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error ESM 工具脚本无独立声明文件
-import { checkDocsLinks, listTrackedMarkdownFiles, scanMarkdownRelativeLinks } from '../../scripts/checkDocsLinks.mjs'
+import { checkDocsLinks, isCheckedMarkdownPath, listTrackedMarkdownFiles, scanMarkdownRelativeLinks } from '../../scripts/checkDocsLinks.mjs'
 
 const REPO_ROOT = path.resolve(process.cwd())
 
@@ -152,6 +152,11 @@ describe('Markdown 相对链接检查器自证', () => {
 })
 
 describe('仓库受控文档零断链', () => {
+  it('官方公开 skills/ 目录已纳入相对链接受控范围', () => {
+    expect(isCheckedMarkdownPath('skills/vsidian-markdown/SKILL.md')).toBe(true)
+    expect(isCheckedMarkdownPath('skills/vsidian-css/SKILL.md')).toBe(true)
+  })
+
   it('全部受控 Markdown 文档的相对链接均指向真实存在的文件', () => {
     const files = listTrackedMarkdownFiles(REPO_ROOT)
     expect(files.length).toBeGreaterThan(0)

@@ -27,6 +27,7 @@ export function isCheckedMarkdownPath(relPath) {
   return !norm.includes('/') ||
     norm.startsWith('docs/') ||
     norm.startsWith('.agents/skills/') ||
+    norm.startsWith('skills/') ||
     norm.startsWith('media/') ||
     norm === 'test/examples/README.md'
 }

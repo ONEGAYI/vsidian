@@ -13,6 +13,7 @@ import { EditorThemeSelectionSection } from './editorThemeSettings'
 import { AddonThemesStore, ThemeSelectionSection } from './themeSettings'
 import { IndexMaintenanceSection } from './indexMaintenanceSettings'
 import { ExportSettingsSection } from './exportSettings'
+import { AboutSettingsSection } from './aboutSettings'
 import { PermissionSection } from './permissionSettings'
 import { WordSegmentSection } from './wordSegmentSettings'
 import { DefaultEditorSection } from './defaultEditorSettings'
@@ -147,10 +148,11 @@ const addonSettingsArea = new AddonSettingsAreaSection(
 )
 
 const permissions = new PermissionSection({ postMessage: message => vscode.postMessage(message) })
+const about = new AboutSettingsSection({ postMessage: message => vscode.postMessage(message) }, toast)
 const view = new SettingsPageView(
   { postMessage: (message) => vscode.postMessage(message) },
   PRODUCTION_SETTING_DEFINITIONS,
-  [keybindings, appearance, indexMaintenance, exportSection, permissions, addons, addonBehaviors, suggestions, addonSettingsArea],
+  [keybindings, appearance, indexMaintenance, exportSection, permissions, addons, addonBehaviors, suggestions, addonSettingsArea, about],
   [wordSegment],
   [defaultEditor],
   // #554 组件条目唯一选中：详情分页（addon-settings）下以「组件设置」
@@ -268,5 +270,6 @@ window.addEventListener('message', (event) => {
   // #465 组件设置分页：消费 addons.settingsState（基础设置区）与
   // addons.state（组件清单与挂载回退）
   addonSettingsArea.handleHostMessage(event.data)
+  about.handleHostMessage(event.data)
   handleLocaleChangedMessage(event.data)
 })

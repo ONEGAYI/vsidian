@@ -73,7 +73,7 @@ export interface SettingsPageSection {
    *  'keyboard' 为快捷键分页的字形（#264 中文分词分页退役——其曾占位借
    *  用的 keyboard 槽位随之消失）；'inputCursor' 为「输入行为管理」分页
    *  字形（#466：输入框 + I 型光标，git 合并形 merge 随更名退役） */
-  icon: 'keyboard' | 'editor' | 'palette' | 'folderCog' | 'blocks' | 'inputCursor' | 'sliders' | 'export' | 'shield' | 'suggestions'
+  icon: 'keyboard' | 'editor' | 'palette' | 'folderCog' | 'blocks' | 'inputCursor' | 'sliders' | 'export' | 'shield' | 'suggestions' | 'info'
   entries: readonly { id: string; title: string; description?: string }[]
   /** 可选：搜索输入时按需预热外部/延迟条目数据（如样式参考按需拉取） */
   prepareSearchEntries?(): void
@@ -260,6 +260,9 @@ const ICON_PATHS = {
   export: FILE_EXPORT_PATH,
   markdownExport: `${EXPORT_FILE_TOP_PATH} M5 21v-6l3 3.5 3-3.5v6 M14.5 15v6H16a3 3 0 0 0 3-3 3 3 0 0 0-3-3h-1.5Z`,
   pdfExport: `${EXPORT_FILE_TOP_PATH} M4 18h1.5a1.5 1.5 0 0 0 0-3H4v6 M10 15v6h1.5a2.5 2.5 0 0 0 2.5-2.5v-1A2.5 2.5 0 0 0 11.5 15H10Z M17 18h2.5 M20 15h-3v6`,
+  // 关于分页侧栏与版本信息组头（圆形 i 线形图标）及 Agent Skill 组头（四角星线形图标）
+  info: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM12 16v-4M12 8h.01',
+  sparkles: 'M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2Z',
 } as const
 
 function icon(kind: keyof typeof ICON_PATHS): SVGSVGElement {
@@ -291,7 +294,7 @@ export type SettingsGroupIcon =
   | 'suggestions' | 'grip'
   | 'palette' | 'display' | 'layoutMinimap' | 'livePreview' | 'openBook' | 'editing' | 'codeblock' | 'image'
   | 'typewriter' | 'wordSegment' | 'pointerLink' | 'table' | 'layers' | 'shield'
-  | 'dbLink' | 'inputCursor' | 'sliders' | 'link' | 'export' | 'markdownExport' | 'pdfExport'
+  | 'dbLink' | 'inputCursor' | 'sliders' | 'link' | 'export' | 'markdownExport' | 'pdfExport' | 'info' | 'sparkles'
 
 /** 生图资产槽位：这些 kind 不走 ICON_PATHS 内联字形，装配为 generated
  *  span（CSS 按 data-icon 映射 media/quick-actions 明暗背景） */

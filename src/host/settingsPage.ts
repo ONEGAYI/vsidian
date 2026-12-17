@@ -32,6 +32,7 @@ import type { JiebaWiring } from './jiebaResourceWiring'
 import type { EditorGuardWiring } from './editorGuardWiring'
 import type { AddonPageWiring } from './addons/addonWiring'
 import type { AddonSettingsToast } from '../shared/addonSettingsContextApi'
+import { ADDON_API_VERSION } from '../shared/addonIdentity'
 
 type AddonNavigation = { toast?: AddonSettingsToast; isCurrent: () => boolean }
 
@@ -540,6 +541,28 @@ export function createSettingsPage(
             kind,
             values: result.ok ? result.values : service.getSnapshot(),
           })
+        })
+        return
+      }
+      case 'about.get': {
+        const rawVersion = (context as { extension?: { packageJSON?: { version?: unknown } } }).extension?.packageJSON?.version
+        const version = typeof rawVersion === 'string' ? rawVersion : ''
+        void current?.webview.postMessage({
+          kind: 'about.state',
+          version,
+          apiVersion: ADDON_API_VERSION,
+        })
+        return
+      }
+      case 'about.copySkillPrompt': {
+        const prompt = LOCALE_MESSAGES[hostLocale(service.getSnapshot())]['about.agentSkillPrompt']
+        const write = vscode.env?.clipboard?.writeText
+        const task = typeof write === 'function'
+          ? Promise.resolve(write(prompt)).then(() => true, () => false)
+          : Promise.resolve(false)
+        void task.then((ok) => {
+          if (!current || panel !== current) return
+          void current.webview.postMessage({ kind: 'about.copySkillPromptResult', ok })
         })
         return
       }
