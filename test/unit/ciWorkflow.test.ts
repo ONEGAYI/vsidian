@@ -217,6 +217,9 @@ describe('CI 触发、缓存和必需检查', () => {
           + missing + " || needs.changes.outputs." + flag + " != 'false') }}")
       }
     }
+    for (const id of ['text-appearance', 'browser-sensitive', 'browser_minimap_perf']) {
+      expect(jobs[id].needs).toEqual(['changes', 'docs-guard'])
+    }
     const docsGuardSteps: Step[] = jobs['docs-guard'].steps
     expect(docsGuardSteps.some((s) => s.run?.includes('tree_tool.py check --strict'))).toBe(true)
     expect(docsGuardSteps.some((s) => s.run?.includes('scripts/checkDocsLinks.mjs'))).toBe(true)
@@ -243,8 +246,8 @@ describe('CI 触发、缓存和必需检查', () => {
     }
   })
 
-  it('八个 core、敏感组和外观测试只在启动前缓存固定版本的宿主目录', () => {
-    expect(jobs.integration_shard.strategy.matrix.shard).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+  it('六个 core 作业、敏感组和外观测试只在启动前缓存固定版本的宿主目录', () => {
+    expect(jobs.integration_shard.strategy.matrix.shard).toEqual([1, 2, 3, 4, 5, 6])
     for (const id of ['integration_shard', 'integration-sensitive', 'text-appearance']) {
       const steps = jobs[id].steps
       const caches = steps.filter((s: Step) => s.uses === 'actions/cache@v4')

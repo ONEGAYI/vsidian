@@ -26,12 +26,12 @@
 
 CI 的 `unit` 汇总四个 Vitest 分片，每片都生成完整产物。第一片还检查类型，第二片还运行与本地一致的全部 Node 契约。
 
-- **CI core 八片（`integration_shard`）**：`VSIDIAN_TEST_GROUP=core`、`VSIDIAN_TEST_SHARD=k/8`、`VSIDIAN_TEST_SHARD_STRATEGY=duration`（按 `test/ciShardTimings.json` 贪心均衡，片内保持登记顺序）。八片汇总为远端必需检查 `integration`；单片宿主预算 15 分钟、步骤 20 分钟、作业 30 分钟，产物上传 `integration-core-s<k>-a<attempt>`。
+- **CI core 六组双宿主（`integration_shard`）**：`VSIDIAN_TEST_GROUP=core`、`VSIDIAN_ITEST_BATCH=k/6`、`VSIDIAN_ITEST_SHARDS=2`、`VSIDIAN_TEST_SHARD_STRATEGY=duration`（按 `test/ciShardTimings.json` 贪心均衡，片内保持登记顺序）。每组构建一次，分别用独立 Xvfb、工作区与便携目录运行第 `2k−1` 和 `2k` 片，按分片号核对计划和终态。十二片汇总为远端必需检查 `integration`；单片宿主预算 15 分钟、步骤 20 分钟、作业 30 分钟，产物上传 `integration-core-s<k>-a<attempt>`。
 - **CI 独立敏感组（`integration-sensitive`）**：`VSIDIAN_TEST_GROUP=sensitive`，单独运行、不设 `continue-on-error`、不自动重试、不在远端必需名单内，上传 `integration-sensitive-a<attempt>`。
-- **Ubuntu 24.04 依赖安装**：八片、敏感组与 `text-appearance` 先检查可执行文件和所有宿主依赖包；不齐时只读 runner 的 `ubuntu.sources`（规避第三方 Microsoft 源 403）。
+- **Ubuntu 24.04 依赖安装**：六个批次、敏感组与 `text-appearance` 先检查可执行文件和所有宿主依赖包；不齐时只读 runner 的 `ubuntu.sources`（规避第三方 Microsoft 源 403）。
 - **本地入口**：
   - 默认 `npm run test:integration` 运行 `all` 组；`VSIDIAN_TEST_GROUP` 接受 `all | core | sensitive`（定向筛选未命中当前组报错）。
-  - 复现 CI 八片：`VSIDIAN_TEST_GROUP=core` + `VSIDIAN_ITEST_SHARDS=8` + `VSIDIAN_TEST_SHARD_STRATEGY=duration`。
+  - 复现 CI 十二片的用例分配：`VSIDIAN_TEST_GROUP=core` + `VSIDIAN_ITEST_SHARDS=12` + `VSIDIAN_TEST_SHARD_STRATEGY=duration`。
   - 报告固定落 `.vscode-test/integration-dev[-s<k>].log` 或 `integration-sensitive[-s<k>].log`。
 
 ### 1.3 真宿主文本外观对照套件
@@ -41,7 +41,7 @@ CI 的 `unit` 汇总四个 Vitest 分片，每片都生成完整产物。第一�
 ## 2. 浏览器测试分组与万行键入计时
 
 - **敏感名单事实源**：`test/browser/groups.mjs` 的 `BROWSER_SENSITIVE_SUITES`（由 `test/browser/groups.test.mjs` 契约钉住），与集成测试敏感组语义独立。
-- **CI 调度**：三类 job 共用与锁文件 Playwright 同版本、固定 digest 的预装镜像。
+- **CI 调度**：三类 job 共用与锁文件 Playwright 同版本、固定 digest 的预装镜像。万行计时、浏览器敏感组和真宿主文本外观在 `docs-guard` 结束后领取 runner，留出长分片的起跑位置，文档失败不豁免测试。
   - `browser_shard`（6 片 × 3 worker）按 `test/ciShardTimings.json` 分片跑 core，上传 `browser-core-s<k>-a<attempt>`；`tableCaret` 拆为 4 个独立子任务计分与分片。
   - `browser_minimap_perf`（独立单 worker runner）跑 `minimap` 万行键入 ABBA/BAAB 计时：去首样本后取中位数，开地图相对关地图增量须 ≤ `max(34 ms, 关地图中位数 × 35%)`。本地复现：`VSIDIAN_TEST_MINIMAP_TYPING_PERF=1 npm run test:browser -- --suite=minimap --workers=1`。
   - `browser` 汇总 job（非必需）要求 core 六片与 `browser_minimap_perf` 全绿；`browser-sensitive` 独立串行，不入汇总。

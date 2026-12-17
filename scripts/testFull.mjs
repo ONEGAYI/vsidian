@@ -4,6 +4,7 @@ import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync
 import { availableParallelism, freemem } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { verifyHostShard } from '../test/integration/testHost.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 
@@ -81,15 +82,9 @@ export function verifyCoverage(reports) {
   const names = new Set()
   let total
   for (const report of reports) {
-    const plan = report.match(/\[集成测试\] 执行 (\d+)\/(\d+) 项（分组 all）/)
-    if (!plan || !Number(plan[1])) throw Error('分片计划不完整')
-    total ??= Number(plan[2])
-    if (total !== Number(plan[2])) throw Error('分片用例总数不一致')
-    const starts = [...report.matchAll(/\[集成测试\]\[START\] (.+)/g)].map(m => m[1])
-    const passes = [...report.matchAll(/\[集成测试\]\[PASS\] (.+)/g)].map(m => m[1])
-    const times = [...report.matchAll(/\[集成测试\]\[TIME\] \d+ms (.+)/g)].map(m => m[1])
-    if (starts.length !== Number(plan[1]) || starts.length !== passes.length || starts.length !== times.length ||
-        starts.some((name, i) => name !== passes[i] || name !== times[i])) throw Error('分片终态不完整')
+    const { names: starts, total: count } = verifyHostShard(report, 'all')
+    total ??= count
+    if (total !== count) throw Error('分片用例总数不一致')
     for (const name of starts) {
       if (names.has(name)) throw Error('重复执行：' + name)
       names.add(name)
@@ -111,6 +106,7 @@ async function main() {
   const npm = process.env.npm_execpath
   if (!npm) throw Error('请通过 npm run test:full 启动。')
   const env = { ...process.env }
+  delete env.VSIDIAN_ITEST_BATCH
   // 不能继承上次调试的筛选、单片或 minimap 专项；宿主路径、桌面和浏览器通道照常生效。
   for (const key of Object.keys(env)) {
     if (/^VSIDIAN_TEST_(CASES|GROUP|FULL_PHASE|SHARD|SHARD_STRATEGY|BROWSER_GROUP|MINIMAP_.*)$/.test(key)) delete env[key]

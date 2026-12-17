@@ -2,7 +2,7 @@
 # scripts/ciChanges.mjs 对所有文件取并集：契约文档只跑对应门禁，测试变更按域选取重任务，
 # 共享夹具、共享宿主和未知路径全跑。手动运行、基点缺失、空 diff、探测失败或缺少任一输出也全跑。
 # main 必需检查名固定为 unit / integration / style-contract。unit 汇总四片，integration
-# 汇总按耗时划分的八片 core；browser 汇总六片 core 及独立的万行计时。
+# 汇总六组双宿主、按耗时划分的十二片 core；browser 汇总六片 core 及独立的万行计时。
 # 集成和浏览器敏感组独立留红、保留报告，不参与汇总。详见 docs/specs/integration-test-groups.md。
 # 真宿主固定 VS Code 1.82.3 与 Ubuntu 24.04，避免系统库包名随 ubuntu-latest 漂移。
 # 两项契约先从 git 对象复验基线，再展示门禁改动、执行全量检查并保留报告；
@@ -269,7 +269,7 @@ jobs:
           if-no-files-found: warn
 
   integration_shard:
-    name: integration shard ${{ matrix.shard }}/8
+    name: integration batch ${{ matrix.shard }}/6
     runs-on: ubuntu-24.04
     needs: changes
     if: &run-integration >-
@@ -286,7 +286,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -331,16 +331,18 @@ jobs:
         timeout-minutes: 20
         env:
           VSIDIAN_TEST_GROUP: core
-          VSIDIAN_TEST_SHARD: ${{ matrix.shard }}/8
+          # 每台机器只准备一次依赖、公共夹具和构建。独立 Xvfb 由 runTest 逐宿主启动。
+          VSIDIAN_ITEST_BATCH: ${{ matrix.shard }}/6
+          VSIDIAN_ITEST_SHARDS: '2'
           VSIDIAN_TEST_SHARD_STRATEGY: duration
-        run: xvfb-run -a npm run test:integration
+        run: npm run test:integration
       - name: 保存强制分片完整报告
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: integration-core-s${{ matrix.shard }}-a${{ github.run_attempt }}
-          path: .vscode-test/integration-dev.log
-          if-no-files-found: warn
+          path: .vscode-test/integration-dev-s*.log
+          if-no-files-found: error
 
   integration-sensitive:
     name: integration-sensitive
@@ -442,10 +444,12 @@ jobs:
             out/test/browser-runs/run-*/*.phases.jsonl
           if-no-files-found: ignore
 
+  # 三个较短的独立检查等 docs-guard 结束再领取 runner，让长分片先启动。
+  # 条件保留 !cancelled()：文档失败或按路径豁免时仍执行应跑的检查。
   browser_minimap_perf:
     name: browser minimap typing
     runs-on: ubuntu-latest
-    needs: changes
+    needs: [changes, docs-guard]
     if: *run-browser
     timeout-minutes: 15
     # 万行计时包含编辑器输入与两次 rAF，不能与 core 的其它 Chromium worker 共用 runner。
@@ -496,7 +500,7 @@ jobs:
   browser-sensitive:
     name: browser-sensitive
     runs-on: ubuntu-latest
-    needs: changes
+    needs: [changes, docs-guard]
     if: *run-browser
     timeout-minutes: 15
     container:
@@ -536,7 +540,7 @@ jobs:
   text-appearance:
     name: text-appearance
     runs-on: ubuntu-24.04
-    needs: changes
+    needs: [changes, docs-guard]
     if: >-
       ${{ !cancelled() && (needs.changes.result != 'success' ||
       needs.changes.outputs.run-docs-guard == '' ||

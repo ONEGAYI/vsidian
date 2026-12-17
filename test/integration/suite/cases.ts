@@ -5,7 +5,7 @@ import { channel } from 'node:diagnostics_channel'
 import { createPoll } from './poll'
 import { rootKeyOf } from '../../../src/shared/vaultIndexSnapshot'
 import * as vscode from 'vscode'
-import { liveEmbedReady, mixedEmbedCollapsed, mixedEmbedReady, readingEmbedCard, readingEmbedHeightReady, readingEmbedMatrixReady } from './embedReadiness'
+import { liveEmbedReady, mixedEmbedCollapsed, mixedEmbedReady, pdfMatrixReady, readingEmbedCard, readingEmbedHeightReady, readingEmbedMatrixReady } from './embedReadiness'
 import { probe278Cases } from './probe278'
 import { probe375Cases } from './probe375'
 import { wikilinkBlockCases } from './wikilinkBlock'
@@ -15425,25 +15425,23 @@ export const cases: Array<[string, () => Promise<void>]> = [
 
     // 容器矩阵：独占行/混排/引用/表格格内/递归孙卡全部装载绘制（真实
     // pdfjs + 宿主 pdf 载荷链路；绘制层证据 = nonWhiteRatio 像素采样）
-    const shown = await waitViewState('嵌入 PDF.md', (v) => {
-      const pdfCards = (v.readingEmbed ?? []).filter((c) => c.pdf !== undefined && c.pdf !== null)
-      return v.viewMode === 'reading' &&
-        pdfCards.length >= 5 && pdfCards.every((c) => c.pdf!.phase === 'content')
-    }, 0, 120000)
-    const pdfCards = (shown.readingEmbed ?? []).filter((c) => c.pdf != null)
+    const shown = await waitViewState('嵌入 PDF.md', (v) =>
+      v.viewMode === 'reading' && pdfMatrixReady(v.readingEmbed ?? []), 0, 120000)
+    const pdfCards = (shown.readingEmbed ?? []).filter(c => c.rootHost === 'reading' && c.pdf != null)
+    const roots = pdfCards.filter(c => (c.depth ?? 1) === 1)
     assert(pdfCards.length >= 5, `容器矩阵五枚 PDF 卡在场（实际 ${pdfCards.length}）`)
-    const sole = pdfCards.find((c) => c.inner === '长文.pdf')
+    const sole = roots.find((c) => c.inner === '长文.pdf')
     assert(sole?.pdf?.totalPages === 12, `长文 12 页真实装载（实际 ${sole?.pdf?.totalPages}）`)
     assert(sole?.pdf?.page === 1, '无锚点独占行卡从第一页开始')
     assert(sole.pdf.nonWhiteRatio > 0.5, `独占行卡绘制层证据（实测 ${sole.pdf.nonWhiteRatio}）`)
     assert(sole.pdf.mountedPages < 12, `画布挂载有界（实测 ${sole.pdf.mountedPages}/12——不随总页数增长）`)
-    const mixed = pdfCards.find((c) => c.inner === '长文.pdf#page=2')
+    const mixed = roots.find((c) => c.inner === '长文.pdf#page=2')
     assert(mixed?.pdf?.page === 2, `混排卡初始定位第 2 页（实际 ${mixed?.pdf?.page}）`)
-    const quote = pdfCards.find((c) => c.inner === '长文.pdf#page=3')
+    const quote = roots.find((c) => c.inner === '长文.pdf#page=3')
     assert(quote?.pdf?.page === 3, `引用内卡初始定位第 3 页（实际 ${quote?.pdf?.page}）`)
-    const table = pdfCards.filter((c) => c.inner === '长文.pdf')[1]
+    const table = roots.filter((c) => c.inner === '长文.pdf')[1]
     assert(table?.pdf?.phase === 'content', '表格格内卡绘制态')
-    const grand = pdfCards.find((c) => (c.depth ?? 1) >= 2)
+    const grand = pdfCards.find((c) => (c.depth ?? 1) >= 2 && c.inner === '长文.pdf')
     assert(grand?.pdf?.phase === 'content', '递归孙卡（depth≥2）绘制态')
     assert(grand.pdf.nonWhiteRatio > 0.5, `递归孙卡绘制层证据——probe 的 canvas 实际像素采样（实测 ${grand.pdf.nonWhiteRatio}）`)
     assert(grand.pdf.mountedPages < 12, `递归孙卡画布挂载有界（实测 ${grand.pdf.mountedPages}/12）`)
@@ -15459,10 +15457,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
     // 新代次 uri 重载（页数 12→3，浏览位置合法钳制回第一页区间）
     await vscode.workspace.fs.writeFile(wsUri('长文.pdf'), await buildThreePageColorPdf())
     const reloaded = await waitViewState('嵌入 PDF.md', (v) => {
-      const card = (v.readingEmbed ?? []).find((c) => c.inner === '长文.pdf')
+      const card = (v.readingEmbed ?? []).find(c => c.rootHost === 'reading' && (c.depth ?? 1) === 1 && c.inner === '长文.pdf')
       return card?.pdf?.phase === 'content' && card.pdf.totalPages === 3
     }, 0, 120000)
-    const soleAfter = (reloaded.readingEmbed ?? []).find((c) => c.inner === '长文.pdf')
+    const soleAfter = (reloaded.readingEmbed ?? []).find(c => c.rootHost === 'reading' && (c.depth ?? 1) === 1 && c.inner === '长文.pdf')
     assert(soleAfter?.pdf?.totalPages === 3, `替换后按新文档装载（实际 ${soleAfter?.pdf?.totalPages} 页）`)
     assert(soleAfter.pdf.nonWhiteRatio > 0.5, '替换后绘制层证据（新文档像素）')
   }],

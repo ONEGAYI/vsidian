@@ -11,6 +11,43 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { buildTestHostArgs, cleanupTestDirs, createPortableShardHost, downloadAndUnzipVSCode, evaluateHostReport, resolveTestHostMode, runTestHost, writeTestWorkspaceFile } from './testHost.mjs'
 
+test('矩阵内复用构建，12 个分片不重不漏，双宿主独立 X 显示并保留启动参数', async () => {
+  const { planIntegrationHost } = await import('./testHost.mjs')
+  const args = ['--disable-gpu', '/fixture with spaces']
+  const plan = (slot, batch, os = 'linux') => planIntegrationHost('/bin/code', args, slot, 2, batch, os)
+  const shards = []
+  for (let job = 1; job <= 6; job++) {
+    const hosts = [1, 2].map(slot => plan(slot, job + '/6'))
+    assert.notEqual(hosts[0].args[2], hosts[1].args[2])
+    for (const host of hosts) {
+      assert.equal(host.executable, 'xvfb-run')
+      assert.deepEqual(host.args.slice(0, 2), ['-a', '-n'])
+      assert.match(host.args[2], /^\d+$/)
+      assert.deepEqual(host.args.slice(3), ['--', '/bin/code', ...args])
+      shards.push(host.shard)
+    }
+  }
+  assert.deepEqual(shards, Array.from({ length: 12 }, (_, i) => (i + 1) + '/12'))
+  assert.throws(() => plan(1, '0/6'), /越界/)
+  assert.throws(() => plan(2, '1/6', 'win32'), /Linux/)
+  assert.deepEqual(plan(2, undefined, 'win32'), { executable: '/bin/code', args, shard: '2/2' })
+  assert.deepEqual(planIntegrationHost('code', args, 1, 1), { executable: 'code', args })
+})
+
+test('批次宿主核对分片编号及完整终态，零退出码也不接受漏项、错片或重复', async () => {
+  const { verifyHostShard } = await import('./testHost.mjs')
+  const summary = '[集成测试] 执行 1/530 项（分组 core）（分片 1/12，按耗时，本片 1 项）'
+  const records = ['[START] 甲', '[PASS] 甲', '[TIME] 10ms 甲'].map(s => '[集成测试]' + s).join('\n')
+  const check = (head, text) => verifyHostShard(head + '\n' + text, 'core', '1/12')
+  assert.deepEqual(check(summary, records).names, ['甲'])
+  for (const marker of ['SKIP', 'FAIL']) {
+    assert.throws(() => check(summary, '[集成测试][' + marker + '] 甲\n' + records), /终态/)
+  }
+  assert.throws(() => check(summary.replace('1/12', '11/12'), records), /计划/)
+  assert.throws(() => check(summary, records.replace('[PASS]', '[FAIL]')), /终态/)
+  assert.throws(() => check(summary.replace('1/530', '2/530'), records + '\n' + records), /重复/)
+})
+
 const here = path.dirname(fileURLToPath(import.meta.url))
 
 // 用户显式选择前台模式（如 SSH / 服务会话等无交互桌面的 Windows 环境，

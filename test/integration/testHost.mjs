@@ -6,6 +6,36 @@ import { channel } from 'node:diagnostics_channel'
 import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseShard } from '../shardPlan.mjs'
+
+// 仅 Linux CI 批次模式需要 Xvfb。先在一次构建中准备公共只读夹具，再给
+// 每个宿主分配单独的显示、便携目录和工作区；分片编号在所有 runner 间唯一。
+export function planIntegrationHost(executable, args, slot, parallel, batch, platform = process.platform) {
+  if (!batch) return { executable, args, ...(parallel > 1 ? { shard: `${slot}/${parallel}` } : {}) }
+  if (platform !== 'linux') throw Error('VSIDIAN_ITEST_BATCH 仅适用于 Linux Xvfb')
+  const { index, total } = parseShard(batch, 'VSIDIAN_ITEST_BATCH')
+  return {
+    executable: 'xvfb-run',
+    args: ['-a', '-n', String(100 + slot * 10), '--', executable, ...args],
+    shard: `${(index - 1) * parallel + slot}/${total * parallel}`,
+  }
+}
+
+// 即使返回 0 也必须拿齐三类记录，且与本片计划逐一对齐。
+export function verifyHostShard(report, group, shard) {
+  const plan = report.match(/\[集成测试\] 执行 (\d+)\/(\d+) 项（分组 (\w+)）(?:（分片 (\d+\/\d+)，)?/)
+  if (!plan || !Number(plan[1]) || plan[3] !== group || (shard && plan[4] !== shard)) {
+    throw Error('分片计划不完整或编号不符')
+  }
+  const starts = [...report.matchAll(/\[集成测试\]\[START\] (.+)/g)].map(m => m[1])
+  const passes = [...report.matchAll(/\[集成测试\]\[PASS\] (.+)/g)].map(m => m[1])
+  const times = [...report.matchAll(/\[集成测试\]\[TIME\] \d+ms (.+)/g)].map(m => m[1])
+  if (/\[集成测试\]\[(?:FAIL|SKIP)\]/.test(report) ||
+      starts.length !== Number(plan[1]) || starts.length !== passes.length || starts.length !== times.length ||
+      starts.some((name, i) => name !== passes[i] || name !== times[i])) throw Error('分片终态不完整')
+  if (new Set(starts).size !== starts.length) throw Error('分片内重复执行')
+  return { names: starts, total: Number(plan[2]) }
+}
 
 const hiddenDesktopScript = path.join(path.dirname(fileURLToPath(import.meta.url)), 'hiddenDesktop.ps1')
 

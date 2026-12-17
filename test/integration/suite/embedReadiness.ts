@@ -17,6 +17,19 @@ export function readingEmbedCard<T extends { inner: string; host?: string; rootH
   return cards?.find((card) => card.rootHost === 'reading' && card.inner === inner)
 }
 
+/** #338：混排、引用、独占行与表格格内为根卡，子文档中的 PDF 必须另有孙卡。 */
+export function pdfMatrixReady(cards: readonly {
+  inner: string; depth?: number; rootHost?: string; pdf?: { phase: string } | null
+}[]): boolean {
+  const pdf = cards.filter(c => c.pdf != null)
+  if (pdf.length < 5 || !pdf.every(c => c.pdf?.phase === 'content')) return false
+  const reading = pdf.filter(c => c.rootHost === 'reading')
+  const roots = reading.filter(c => (c.depth ?? 1) === 1)
+  return roots.filter(c => c.inner === '长文.pdf').length >= 2 &&
+    roots.some(c => c.inner === '长文.pdf#page=2') && roots.some(c => c.inner === '长文.pdf#page=3') &&
+    reading.some(c => (c.depth ?? 1) >= 2 && c.inner === '长文.pdf')
+}
+
 /** #222：目标回包成功不代表虚拟阅读首屏已挂载。两张全文卡都要有正文块。 */
 export function readingEmbedMatrixReady(
   cards: readonly { inner: string; state: string; scope: string; blocks: number }[],

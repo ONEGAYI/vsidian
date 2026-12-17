@@ -15,7 +15,7 @@ import { generatePerfSample, generateReadingSample, generateMermaidDenseSample }
 import { writeFixtures, LARGE_DOC_LINES } from './fixtures.mjs'
 import { buildTestAddons } from '../fixtures/addon-v02/sdk/buildAddon.mjs'
 import { buildAllExamples, EXAMPLE_PROJECTS } from '../examples/tools/buildLib.mjs'
-import { buildTestHostArgs, cleanupTestDirs, createPortableShardHost, downloadAndUnzipVSCode, evaluateHostReport, resolveTestHostMode, runTestHost, writeTestWorkspaceFile } from './testHost.mjs'
+import { planIntegrationHost, verifyHostShard, buildTestHostArgs, cleanupTestDirs, createPortableShardHost, downloadAndUnzipVSCode, evaluateHostReport, resolveTestHostMode, runTestHost, writeTestWorkspaceFile } from './testHost.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -29,6 +29,10 @@ const shardTotal = Number(process.env.VSIDIAN_ITEST_SHARDS ?? '1')
 if (!Number.isInteger(shardTotal) || shardTotal < 1) {
   console.error(`[runTest] VSIDIAN_ITEST_SHARDS 须为 >=1 整数，收到 ${JSON.stringify(process.env.VSIDIAN_ITEST_SHARDS)}`)
   process.exit(1)
+}
+const batch = process.env.VSIDIAN_ITEST_BATCH
+if (batch && (group !== 'core' || process.env.VSIDIAN_TEST_SHARD || process.env.VSIDIAN_TEST_CASES || shardTotal < 2)) {
+  throw Error('批次必须并行运行完整 core，不可与手动指定分片或用例混用')
 }
 const sharded = shardTotal > 1
 const reportName = (shard) => group === 'sensitive'
@@ -161,9 +165,11 @@ try {
       if (process.env.CI) {
         args.push('--disable-gpu')
       }
+      const plan = planIntegrationHost(executable, args, shard, shardTotal, batch)
+      const reportPath = path.join(testCacheDir, reportName(shard))
       const code = await runTestHost({
-        executable,
-        args,
+        executable: plan.executable,
+        args: plan.args,
         mode,
         env: {
           ...(portable?.env ?? process.env),
@@ -172,14 +178,15 @@ try {
           // C-11：开启 _test.* 测试钩子命令（生产/常规开发不注册）
           VSIDIAN_TEST_HOOKS: '1',
           VSIDIAN_TEST_GROUP: group,
-          ...(sharded ? { VSIDIAN_TEST_SHARD: `${shard}/${shardTotal}` } : {}),
+          ...(plan.shard ? { VSIDIAN_TEST_SHARD: plan.shard } : {}),
         },
-        reportPath: path.join(testCacheDir, reportName(shard)),
+        reportPath,
         // #355：宿主超时可经环境变量放宽（全量套件新增慢用例——如 T06 的
         // 基态轮询与整组撤回等待——默认 15 分钟不够时无需改代码）
         timeoutMs: Number(process.env.VSIDIAN_ITEST_TIMEOUT_MS ?? '') * 1000 || 15 * 60_000,
       })
-      console.log(`[runTest] 分片 ${shard}/${shardTotal} 宿主退出码 ${code}（耗时 ${((Date.now() - started) / 1000).toFixed(1)}s）`)
+      if (batch) verifyHostShard(readFileSync(reportPath, 'utf8'), group, plan.shard)
+      console.log(`[runTest] 分片 ${plan.shard ?? '1/1'} 宿主退出码 ${code}（耗时 ${((Date.now() - started) / 1000).toFixed(1)}s）`)
       if (code === 124) {
         // 预算出口就地提示：默认 15 分钟按 CI 分片口径设定，本地全量单宿主
         // 或与其他重负载验证（browser 全量）同机并行时会击穿——见停止原因

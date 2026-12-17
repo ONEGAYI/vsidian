@@ -473,7 +473,7 @@ it('本地独占输入耗时与真实 CDN 下载，其他用例不换片、不�
   expect(() => selectIntegrationCases(all, { fullPhase: 'wrong' })).toThrow(/FULL_PHASE/)
 })
 
-it.each([4, 6, 7, 8])('按耗时分 %i 片恰好覆盖 core，片内仍按登记顺序执行', (total) => {
+it.each([4, 6, 7, 8, 12])('按耗时分 %i 片恰好覆盖 core，片内仍按登记顺序执行', (total) => {
   const all = productionCases()
   const core = selectIntegrationCases(all, { group: 'core' }).selected
   const slices = Array.from({ length: total }, (_, index) =>
@@ -520,12 +520,17 @@ it.runIf(process.platform === 'linux')('真宿主 CI 刷新和安装都只读 Ub
   }
 })
 
-it('CI 分开运行八个强制分片和敏感组，敏感失败不被汇总或吞掉，双方留报告', () => {
+it('CI 分开运行六组双宿主强制分片和敏感组，敏感失败不被汇总或吞掉，双方留报告', () => {
   const workflow = parse(readFileSync('.github/workflows/ci.yml', 'utf8'))
   const jobs = workflow.jobs
-  expect(jobs.integration_shard.strategy.matrix.shard).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
-  const coreRun = jobs.integration_shard.steps.find((step: { run?: string }) => step.run === 'xvfb-run -a npm run test:integration')
-  expect(coreRun.env.VSIDIAN_TEST_SHARD).toBe('${{ matrix.shard }}/8')
+  expect(jobs.integration_shard.strategy.matrix.shard).toEqual([1, 2, 3, 4, 5, 6])
+  const coreRun = jobs.integration_shard.steps.find((step: { run?: string }) => step.run === 'npm run test:integration')
+  expect(coreRun.env.VSIDIAN_ITEST_BATCH).toBe('${{ matrix.shard }}/6')
+  expect(coreRun.env.VSIDIAN_ITEST_SHARDS).toBe('2')
+  expect(coreRun.env.VSIDIAN_TEST_SHARD).toBeUndefined()
+  const report = jobs.integration_shard.steps.find((s: { uses?: string }) => s.uses === 'actions/upload-artifact@v4')
+  expect(report.with.path).toBe('.vscode-test/integration-dev-s*.log')
+  expect(report.with['if-no-files-found']).toBe('error')
   expect(coreRun.env.VSIDIAN_TEST_GROUP).toBe('core')
   expect(coreRun.env.VSIDIAN_TEST_SHARD_STRATEGY).toBe('duration')
   // 步骤还包括构建与宿主下载：既不能抢在宿主 15 分钟预算之前，也不能耗尽作业的上传窗口。

@@ -104,7 +104,7 @@ test('CI 浏览器六片和独立万行计时均须通过 browser 汇总，敏�
   assert.equal(jobs.browser['continue-on-error'], undefined)
   const core = jobs.browser_shard
   const perf = jobs.browser_minimap_perf
-  assert.equal(perf.needs, 'changes')
+  assert.deepEqual(perf.needs, ['changes', 'docs-guard'])
   assert.equal(perf['runs-on'], core['runs-on'])
   const missing = Object.keys(jobs.changes.outputs).map(key => "needs.changes.outputs." + key + " == ''").join(' || ')
   assert.equal(perf.if, "${{ !cancelled() && (needs.changes.result != 'success' || "
@@ -136,7 +136,7 @@ test('CI 浏览器六片和独立万行计时均须通过 browser 汇总，敏�
     [core, 'core', 'npm run test:browser -- "--shard=${{ matrix.shard }}/6"', 'browser-core-s${{ matrix.shard }}-a${{ github.run_attempt }}'],
     [sensitive, 'sensitive', 'npm run test:browser -- --workers=1', 'browser-sensitive-reports-a${{ github.run_attempt }}'],
   ]) {
-    assert.equal(job.needs, 'changes')
+    assert.deepEqual(job.needs, job === core ? 'changes' : ['changes', 'docs-guard'])
     const step = job.steps.find(({ env }) => env?.VSIDIAN_TEST_BROWSER_GROUP === group)
     assert.equal(step.run, command)
     assert.ok(job.steps.every(step => !/playwright install/.test(step.run ?? '')), '容器里不再在线安装 Chromium 或系统依赖')

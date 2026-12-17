@@ -2,7 +2,19 @@
 import { expect, it, vi } from 'vitest'
 import { EmbedCardManager } from '../../src/webview/embedCard'
 import { isWebviewToHost, type WebviewToHost } from '../../src/shared/protocol'
-import { liveEmbedReady, mixedEmbedCollapsed, mixedEmbedReady, readingEmbedCard, readingEmbedHeightReady, readingEmbedMatrixReady } from '../integration/suite/embedReadiness'
+import { liveEmbedReady, mixedEmbedCollapsed, mixedEmbedReady, pdfMatrixReady, readingEmbedCard, readingEmbedHeightReady, readingEmbedMatrixReady } from '../integration/suite/embedReadiness'
+
+it('#338：五张 PDF 卡不能替代 Reading 的四个根位置与递归孙卡', () => {
+  const card = (inner = '长文.pdf', depth = 1, rootHost = 'reading', phase = 'content') =>
+    ({ inner, depth, rootHost, pdf: { phase } })
+  const roots = [card(), card('长文.pdf#page=2'), card('长文.pdf#page=3'), card()]
+  const child = card('长文.pdf', 2)
+  expect(pdfMatrixReady([...roots, card()])).toBe(false)
+  expect(pdfMatrixReady([...roots, card('长文.pdf', 2, 'live')])).toBe(false)
+  expect(pdfMatrixReady([...roots, card('长文.pdf', 2, 'reading', 'loading')])).toBe(false)
+  expect(pdfMatrixReady([...roots.slice(0, 3), child, child])).toBe(false)
+  expect(pdfMatrixReady([...roots, child])).toBe(true)
+})
 
 it('#222：两张全文卡都收到回包，但任一首屏未挂载时不能提前断言', () => {
   const targets = { full: '目标', heading: '目标#标题', missing: '缺失' }
