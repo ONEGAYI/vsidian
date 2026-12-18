@@ -5,7 +5,8 @@
 // - Live 图标节点只带 .vsidian-link-icon + data-vsidian-rendered-link-icon，
 //   绝不挂 .vsidian-link / data-vsidian-rendered-link；双链图标在外层 span
 //   首位且不改变 span.textContent。
-// - 阅读划选复制与偏移计算跳过 .vsidian-link-icon（绝不产出对象替换符）。
+// - 阅读划选复制与偏移计算按运行时节点身份跳过真实图标（绝不产出对象替换符），
+//   且不误跳过源文中自带 .vsidian-link-icon 类名的普通正文。
 // - Live 渲染态点击图标与点击文字同通道激活跳转意图。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { EditorState } from '@codemirror/state'
@@ -31,12 +32,15 @@ import {
   WEB_ORIGIN_CACHE_LIMIT,
   applyLinkIconSettings,
   handleLinkIconHostMessage,
+  hydrateReadingLinkIcons,
   invalidateLinkIcons,
+  isOwnedLinkIconNode,
   mountLiveLinkIcon,
   resetLinkIconRuntimeForTests,
 } from '../../src/webview/linkIcons'
 import type { WebviewToHost } from '../../src/shared/protocol'
-import type { ReadingBlock } from '../../src/webview/readingBlocks'
+import { splitReadingBlocks } from '../../src/webview/readingBlocks'
+import { createReadingBlockElement } from '../../src/webview/readingView'
 import type { DomCaret } from '../../src/webview/virtualSelection'
 
 if (typeof Range !== 'undefined' && Range.prototype.getClientRects === undefined) {
@@ -302,31 +306,103 @@ describe('图标 widget DOM 边界', () => {
   })
 })
 
-describe('Reading 复制序列化与偏移计算跳过图标节点', () => {
-  it('serializeReadingSelection 不输出图标 span/img，纯文本只保留链接文字', () => {
-    const blocks: ReadingBlock[] = [{
-      kind: 'paragraph', start: 0, end: 10,
-      html: '<p><a href="./x.md"><span class="vsidian-link-icon" aria-hidden="true"><img src="data:image/png;base64,AAAA" alt=""></span>链接文字</a></p>',
-    }]
+describe('Reading 复制序列化与偏移计算按运行时身份跳过真实图标', () => {
+  it('实际运行时图标（含 <img>）不计入偏移也不被复制', async () => {
+    const source = '[链接文字](./x.md)'
+    const blocks = splitReadingBlocks(source)
+    const root = createReadingBlockElement(blocks[0]!, source)
+    hydrateReadingLinkIcons(root)
+
+    const link = root.querySelector('a')!
+    const icon = link.firstElementChild as HTMLElement
+    expect(icon).not.toBeNull()
+    expect(isOwnedLinkIconNode(icon)).toBe(true)
+    await vi.waitFor(() => {
+      expect(icon.querySelector('img')).not.toBeNull()
+    })
+    expect(isOwnedLinkIconNode(icon.querySelector('img'))).toBe(true)
+
+    const textNode = link.lastChild
+    expect(textNode?.nodeType).toBe(Node.TEXT_NODE)
+    expect(textNode?.nodeValue).toBe('链接文字')
+    const startOffset = readingOffset(root, { node: textNode!, offset: 0 } as DomCaret)
+    const endOffset = readingOffset(root, { node: textNode!, offset: 4 } as DomCaret)
+    expect(startOffset).toBe(0)
+    expect(endOffset).toBe(4)
+
+    const caret = readingCaret(root, 2)
+    expect(caret.node).toBe(textNode)
+    expect(caret.offset).toBe(2)
+
     const copy = serializeReadingSelection(
-      blocks, { srcStart: 0, offset: 0 }, { srcStart: 0, offset: Infinity },
+      blocks,
+      { srcStart: blocks[0]!.start, offset: startOffset! },
+      { srcStart: blocks[0]!.start, offset: endOffset! },
     )
     expect(copy.text).toBe('链接文字')
     expect(copy.html).not.toContain('vsidian-link-icon')
     expect(copy.html).not.toContain('\uFFFC')
-    expect(copy.html).not.toContain('data:image/png')
+    expect(copy.html).not.toContain('data:image/')
   })
 
-  it('readingOffset / readingCaret 以跳过图标后的正文坐标计算', () => {
-    const root = document.createElement('div')
-    root.innerHTML = '<p><a href="./x.md"><span class="vsidian-link-icon" aria-hidden="true"><img src="data:image/png;base64,AAAA" alt=""></span>链接文字</a></p>'
-    const textNode = Array.from(root.querySelectorAll('a')).find((a) => a.textContent === '链接文字')!.lastChild
-    expect(textNode?.nodeType).toBe(Node.TEXT_NODE)
-    expect(textNode?.nodeValue).toBe('链接文字')
-    expect(readingOffset(root, { node: textNode!, offset: 4 } as DomCaret)).toBe(4)
+  it('带同名样式 .vsidian-link-icon 的普通正文：偏移非 null、光标可达、复制完整保留', () => {
+    const source = '前<span class="vsidian-link-icon">保留我</span>后'
+    const blocks = splitReadingBlocks(source)
+    const root = createReadingBlockElement(blocks[0]!, source)
+    hydrateReadingLinkIcons(root)
+
+    const fakeSpan = root.querySelector<HTMLElement>(`span.${LINK_ICON_CLASS}`)!
+    expect(fakeSpan).not.toBeNull()
+    expect(isOwnedLinkIconNode(fakeSpan)).toBe(false)
+
+    const middleText = fakeSpan.firstChild!
+    expect(middleText.nodeType).toBe(Node.TEXT_NODE)
+    expect(middleText.nodeValue).toBe('保留我')
+
+    expect(readingOffset(root, { node: middleText, offset: 0 } as DomCaret)).toBe(1)
+    expect(readingOffset(root, { node: middleText, offset: 2 } as DomCaret)).toBe(3)
     const caret = readingCaret(root, 2)
-    expect(caret.node).toBe(textNode)
-    expect(caret.offset).toBe(2)
+    expect(caret.node).toBe(middleText)
+    expect(caret.offset).toBe(1)
+
+    const copy = serializeReadingSelection(
+      blocks,
+      { srcStart: blocks[0]!.start, offset: 0 },
+      { srcStart: blocks[0]!.start, offset: Infinity },
+    )
+    expect(copy.text).toBe('前保留我后')
+    expect(copy.html).toContain('保留我')
+  })
+
+  it('链接内混排同名样式普通正文：跳过前置真实图标，保留同名样式正文偏移与复制', async () => {
+    const source = '<a href="./x.md"><span class="vsidian-link-icon">保留我</span>后</a>'
+    const blocks = splitReadingBlocks(source)
+    const root = createReadingBlockElement(blocks[0]!, source)
+    hydrateReadingLinkIcons(root)
+
+    const link = root.querySelector('a')!
+    const ownedIcon = link.firstElementChild as HTMLElement
+    expect(isOwnedLinkIconNode(ownedIcon)).toBe(true)
+    await vi.waitFor(() => {
+      expect(ownedIcon.querySelector('img')).not.toBeNull()
+    })
+    const userSpan = link.children[1] as HTMLElement
+    expect(userSpan.classList.contains(LINK_ICON_CLASS)).toBe(true)
+    expect(isOwnedLinkIconNode(userSpan)).toBe(false)
+
+    const middleText = userSpan.firstChild!
+    const fromOffset = readingOffset(root, { node: middleText, offset: 0 } as DomCaret)
+    const toOffset = readingOffset(root, { node: link.lastChild!, offset: 1 } as DomCaret)
+    expect(fromOffset).toBe(0)
+    expect(toOffset).toBe(4)
+
+    const copy = serializeReadingSelection(
+      blocks,
+      { srcStart: blocks[0]!.start, offset: fromOffset! },
+      { srcStart: blocks[0]!.start, offset: toOffset! },
+    )
+    expect(copy.text).toBe('保留我后')
+    expect(copy.html).not.toContain('\uFFFC')
   })
 })
 

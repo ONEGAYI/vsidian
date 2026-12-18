@@ -1214,7 +1214,7 @@ export const STYLE_CONTRACT_ENTRIES: readonly StyleContractEntry[] = [
     kind: 'selector',
     target: '.vsidian-link-icon',
     purpose:
-      '链接前置图标（Live 渲染态与 Reading 文本链共用）：紧凑 1em×1em 图标槽，基线对齐（vertical-align -0.125em）、右间距 0.25em；inline-block 使祖先链接下划线不穿过图标，不改变行内排版与复制文本。内部只允许 <img>（本地文件/目录图标或宿主下发的 data URI 站点图标）或 <svg>（线框地球兜底，currentColor）；图标节点不承载文本。Live 普通/宽松/自动链接的图标 widget 以首定界符替换发射，另带 data-vsidian-rendered-link-icon="true"（绝不挂 .vsidian-link 或 data-vsidian-rendered-link，保证既有链接选择器/点击热区唯一）；双链图标位于 vsidian-wikilink span 首位且不改变其 textContent。Reading 锚点首位 span 同样承载图标，复制/偏移计算经 .vsidian-link-icon skip 选择器整体跳过。',
+      '链接前置图标（Live 渲染态与 Reading 文本链共用）：紧凑 1em×1em 图标槽，基线对齐（vertical-align -0.125em）、右间距 0.25em；inline-block 使祖先链接下划线不穿过图标，不改变行内排版与复制文本。内部只允许 <img>（本地文件/目录图标或宿主下发的 data URI 站点图标）或 <svg>（线框地球兜底，currentColor）；图标节点不承载文本。Live 普通/宽松/自动链接的图标 widget 以首定界符替换发射，另带 data-vsidian-rendered-link-icon="true"（绝不挂 .vsidian-link 或 data-vsidian-rendered-link，保证既有链接选择器/点击热区唯一）；双链图标位于 vsidian-wikilink span 首位且不改变其 textContent。Reading 锚点首位 span 同样承载图标，复制/偏移计算按运行时图标节点身份跳过（不误伤源文同名样式正文）。',
     views: ['live', 'reading'],
     states:
       'link.icons 关闭或图标初始未就绪时 hidden 隐藏（不占位、不请求）；Live 光标/选区进入链接源码态时隐藏图标（装饰不发射），Reading 始终随链接呈现。网络站点图标加载中/失败/关闭联网或 link.webIcons 关闭时保持地球 SVG 兜底；成功以 data URI 图片预加载完成后替换（远程 SVG 仅作 img，不注入页面 DOM）。页内锚点、纯图片链接与危险/不支持协议不显示图标。',

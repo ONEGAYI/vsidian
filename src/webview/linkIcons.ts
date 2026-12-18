@@ -12,7 +12,7 @@
 //   网络/stat 请求（宿主门控双保险）。设置快照到达前不发起宿主请求，
 //   避免关闭态在初始握手窗口请求网络。
 // - 图标区不承载可复制文本（仅空 span + img/svg，textContent 恒为空串）；
-//   阅读复制序列化经 `.vsidian-link-icon` skip 选择器整体跳过。
+//   阅读划选与复制序列化按运行时图标身份（isOwnedLinkIconNode）跳过真实图标。
 import type { LinkIconsPaintProbe, WebviewToHost } from '../shared/protocol'
 import type { WebSiteIconTheme } from '../shared/webLink'
 import {
