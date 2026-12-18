@@ -11,6 +11,7 @@
 import * as vscode from 'vscode'
 import { createTextEditorProvider, VIEW_TYPE } from './host/textEditorProvider'
 import { SettingsService } from './host/settingsService'
+import { withSerializedGlobalState } from './host/globalStateQueue'
 import { createSettingsPage } from './host/settingsPage'
 import { createPermissionWiring } from './host/permissionWiring'
 import { createRendererExecution } from './host/rendererExecutionWiring'
@@ -37,7 +38,8 @@ import { registerMarkdownExportCommand } from './host/markdownExport/command'
 import { createMermaidExportConverter, openMermaidExportWorker } from './host/markdownExport/mermaidConverter'
 import { t } from './shared/i18n'
 
-export function activate(context: vscode.ExtensionContext): VsidianAddonExports {
+export function activate(host: vscode.ExtensionContext): VsidianAddonExports {
+  const { context, drain } = withSerializedGlobalState(host)
   // 设置存储：context.globalState（用户级，跨窗口一致、重启保留）+ 纯代码
   // schema——不使用 workspace.getConfiguration、不声明 contributes.
   // configuration，与 VSCode 统一设置中心完全解耦（AGENTS.md「插件设置入口」）
@@ -155,7 +157,13 @@ export function activate(context: vscode.ExtensionContext): VsidianAddonExports 
     findOptions: createFindOptionsStore(context.workspaceState),
   }, snippetService, vaultIndex, indexMaintenance, jieba, addons.editorBridge)
   // F13：停用收尾接线（deactivate 返回其 Promise）
-  providerDispose = () => provider.dispose()
+  providerDispose = async () => {
+    try {
+      await provider.dispose()
+    } finally {
+      await drain()
+    }
+  }
   // #350 T01：启动附加组件发现协调（fire-and-forget，不阻塞激活返回）
   addons.start()
   void snippetService.initialize()

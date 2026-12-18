@@ -172,7 +172,7 @@ export async function run(): Promise<void> {
         // #96 起语言偏好并入重置面：显式语言残留会污染后续用例的标题断言
         // （settings.pageTitle 随生效语言）与宿主装配
         for (let attempt = 0; ; attempt++) {
-          await vscode.commands.executeCommand('onegayi.vsidian._test.setSettings', {
+          const saved = await vscode.commands.executeCommand<{ ok: boolean; reason?: string }>('onegayi.vsidian._test.setSettings', {
             'editor.lineNumbers': true,
             'general.language': 'auto',
             // #322 默认编辑器守护开关（残留 false 会让后续守护用例的提示
@@ -200,10 +200,15 @@ export async function run(): Promise<void> {
             'image.pasteLocation': 'same-dir',
             'image.pasteSubpath': 'assets',
           })
+          if (pdfBrowser && !saved?.ok) {
+            throw new Error(`PDF 浏览器路径写入失败：${saved?.reason ?? '无成功回执'}`)
+          }
           const readBack = (await vscode.commands.executeCommand(
             'onegayi.vsidian._test.getSettings')) as Record<string, unknown>
-          if (pdfBrowser && readBack['pdfExport.browserPath'] !== pdfBrowser) throw new Error('PDF 浏览器路径未生效')
-          if ((readBack['editor.lineNumbers'] === true && readBack['general.language'] === 'auto' &&
+          // 与其他设置共用有界重置，但路径不一致不能降级为警告或跳过 PDF 验证。
+          if (pdfBrowser && readBack['pdfExport.browserPath'] !== pdfBrowser) {
+            if (attempt >= 10) throw new Error(`PDF 浏览器路径未生效：${attempt + 1} 次设置后回读仍不一致`)
+          } else if ((readBack['editor.lineNumbers'] === true && readBack['general.language'] === 'auto' &&
             readBack[READABLE_LINE_WIDTH_KEY] === READABLE_LINE_WIDTH_DEFAULT &&
             readBack[READING_TABLE_LAYOUT_KEY] === READING_TABLE_LAYOUT_DEFAULT &&
             readBack[READING_TABLE_STICKY_HEADER_KEY] === READING_TABLE_STICKY_HEADER_DEFAULT &&

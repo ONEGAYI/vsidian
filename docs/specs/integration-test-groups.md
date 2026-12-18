@@ -29,6 +29,7 @@ CI 的 `unit` 汇总四个 Vitest 分片，每片都生成完整产物。第一�
 - **CI core 六组双宿主（`integration_shard`）**：`VSIDIAN_TEST_GROUP=core`、`VSIDIAN_ITEST_BATCH=k/6`、`VSIDIAN_ITEST_SHARDS=2`、`VSIDIAN_TEST_SHARD_STRATEGY=duration`（按 `test/ciShardTimings.json` 贪心均衡，片内保持登记顺序）。六组并行，每组构建一次，依次用独立 Xvfb、工作区与便携目录运行第 `2k−1` 和 `2k` 片，避免两台宿主争用同一 runner。首片失败仍运行后片，分别核对计划和终态。十二片汇总为远端必需检查 `integration`；单片宿主预算 15 分钟、步骤 20 分钟、作业 30 分钟，产物上传 `integration-core-s<k>-a<attempt>`。
 - **必需检查逐名核对**：每批首个宿主在选片前从全部登记用例中扣除敏感名单，写入 `integration-core-plan.json`。矩阵成功后，`integration` 核对六批清单一致、十二份报告的片号和 START/PASS/TIME 记录，并要求每个 core 用例恰好执行一次。部分重跑时每批独立取本次 workflow run 内编号最大的 attempt，缺失或损坏不回退。
 - **CI 独立敏感组（`integration-sensitive`）**：`VSIDIAN_TEST_GROUP=sensitive`，单独运行、不设 `continue-on-error`、不自动重试、不在远端必需名单内，上传 `integration-sensitive-a<attempt>`。Linux runner 显式传入已安装 Chrome 的路径供 PDF 预检和实际导出使用；找不到浏览器或报告含 SKIP 都判失败。
+- **PDF 路径校验**：指定 `VSIDIAN_TEST_PDF_BROWSER` 时，用例开始前要求设置写入成功并回读到相同路径。明确拒绝写入立即失败；回读不一致时沿用设置重置的次数上限（首次加 10 次重试），耗尽仍不一致则失败，不跳过检查或重跑导出。
 - **Ubuntu 24.04 依赖安装**：六个批次、敏感组与 `text-appearance` 先检查可执行文件和所有宿主依赖包；不齐时只读 runner 的 `ubuntu.sources`（规避第三方 Microsoft 源 403）。
 - **本地入口**：
   - 默认 `npm run test:integration` 运行 `all` 组；`VSIDIAN_TEST_GROUP` 接受 `all | core | sensitive`（定向筛选未命中当前组报错）。
