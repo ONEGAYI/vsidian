@@ -554,9 +554,14 @@ it('#621 首笔浏览器路径回读丢失时，重新写入并确认后才进�
   vi.stubEnv('VSIDIAN_TEST_CASES', '#621')
   vi.stubEnv('VSIDIAN_TEST_PDF_BROWSER', '/usr/bin/google-chrome')
   fixture.pdfWrite.mockReturnValueOnce('lost')
+  const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {})
   await runSuite()
   expect(fixture.pdfWrite.mock.calls).toEqual([['/usr/bin/google-chrome'], ['/usr/bin/google-chrome']])
   expect(fixture.executed).toEqual([fixture.sensitive[0]])
+  expect(warnings.mock.calls).toEqual([
+    [`[集成测试][WARN] PDF 浏览器路径回读不一致 attempt=1：${fixture.sensitive[0]}`],
+    [`[集成测试][WARN] PDF 浏览器路径 recovered attempt=2：${fixture.sensitive[0]}`],
+  ])
 })
 
 it.each(['lost', 'rejected'])('#621 路径持续异常（%s）时不得放行或跳过', async outcome => {
@@ -564,10 +569,13 @@ it.each(['lost', 'rejected'])('#621 路径持续异常（%s）时不得放行或
   vi.stubEnv('VSIDIAN_TEST_PDF_BROWSER', '/usr/bin/google-chrome')
   fixture.store['pdfExport.browserPath'] = '/usr/bin/google-chrome'
   fixture.pdfWrite.mockReturnValue(outcome)
+  const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {})
   const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
   await expect(runSuite()).rejects.toThrow(/#621/)
   expect(fixture.executed).toEqual([])
   expect(errors.mock.calls.flat().map(String).join(' ')).toContain('PDF 浏览器路径')
+  expect(warnings).toHaveBeenCalledTimes(outcome === 'lost' ? 1 : 0)
+  expect(warnings.mock.calls.flat().join(' ')).not.toContain('recovered')
 })
 
 it('CI 必须在敏感组真实执行 PDF 导出，显式浏览器路径同时交给预检和产品', () => {

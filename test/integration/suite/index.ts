@@ -171,6 +171,7 @@ export async function run(): Promise<void> {
         // "行号已关"状态留下残留，跨用例污染后续行号断言，读回校验后放行。
         // #96 起语言偏好并入重置面：显式语言残留会污染后续用例的标题断言
         // （settings.pageTitle 随生效语言）与宿主装配
+        let pdfPathMismatch = false
         for (let attempt = 0; ; attempt++) {
           const saved = await vscode.commands.executeCommand<{ ok: boolean; reason?: string }>('onegayi.vsidian._test.setSettings', {
             'editor.lineNumbers': true,
@@ -207,6 +208,10 @@ export async function run(): Promise<void> {
             'onegayi.vsidian._test.getSettings')) as Record<string, unknown>
           // 与其他设置共用有界重置，但路径不一致不能降级为警告或跳过 PDF 验证。
           if (pdfBrowser && readBack['pdfExport.browserPath'] !== pdfBrowser) {
+            if (!pdfPathMismatch) {
+              pdfPathMismatch = true
+              console.warn(`[集成测试][WARN] PDF 浏览器路径回读不一致 attempt=${attempt + 1}：${name}`)
+            }
             if (attempt >= 10) throw new Error(`PDF 浏览器路径未生效：${attempt + 1} 次设置后回读仍不一致`)
           } else if ((readBack['editor.lineNumbers'] === true && readBack['general.language'] === 'auto' &&
             readBack[READABLE_LINE_WIDTH_KEY] === READABLE_LINE_WIDTH_DEFAULT &&
@@ -215,6 +220,9 @@ export async function run(): Promise<void> {
             readBack[HTML_FADED_SOURCE_KEY] === HTML_FADED_SOURCE_DEFAULT &&
             Object.entries(RETENTION_DEFAULTS).every(([key, value]) => readBack[key] === value) &&
             readBack['image.pasteLocation'] === 'same-dir' && readBack['image.pasteSubpath'] === 'assets') || attempt >= 10) {
+            if (pdfPathMismatch) {
+              console.warn(`[集成测试][WARN] PDF 浏览器路径 recovered attempt=${attempt + 1}：${name}`)
+            }
             if (attempt >= 10) {
               console.warn(
                 `[集成测试][WARN] 设置重置未稳定（最终 lineNumbers=${String(readBack['editor.lineNumbers'])} / language=${String(readBack['general.language'])} / readableLineWidth=${String(readBack[READABLE_LINE_WIDTH_KEY])} / readingTableLayout=${String(readBack[READING_TABLE_LAYOUT_KEY])} / readingTableStickyHeader=${String(readBack[READING_TABLE_STICKY_HEADER_KEY])}），放行用例「${name}」`,
