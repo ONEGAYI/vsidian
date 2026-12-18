@@ -54,9 +54,12 @@ interface IconState {
   localIconKey: string
 }
 
-interface WebOriginState {
-  status: 'idle' | 'loading' | 'ok' | 'fail'
-  iconSrc: string | undefined
+type WebOriginSettled =
+  | { status: 'ok'; iconSrc: string }
+  | { status: 'fail' }
+
+interface WebOriginInflight {
+  generation: number
   waiters: Set<HTMLElement>
 }
 
@@ -68,12 +71,15 @@ let requestSeq = 0
 let webGeneration = 0
 
 const LOCAL_STAT_CACHE_LIMIT = 512
-const WEB_ORIGIN_CACHE_LIMIT = 128
+export const WEB_ORIGIN_CACHE_LIMIT = 128
 
 const states = new WeakMap<HTMLElement, IconState>()
 const localStatPromises = new Map<string, Promise<LocalResolved | null>>()
 const localPending = new Map<number, (result: LocalResolved | null) => void>()
-const webOrigins = new Map<string, WebOriginState>()
+/** 已落定结果的有界 LRU 缓存（绝不混入在途条目，避免在途饱和时淘汰未回包请求）。 */
+const webOriginCache = new Map<string, WebOriginSettled>()
+/** 在途请求与等待元素映射（结果落定或切换/关闭作废后移除）。 */
+const webInflight = new Map<string, WebOriginInflight>()
 const webPending = new Map<number, { key: string; generation: number }>()
 
 function detectDocumentTheme(): WebSiteIconTheme {
@@ -97,32 +103,30 @@ function webOriginKey(theme: WebSiteIconTheme, origin: string): string {
   return `${theme}\u0000${origin}`
 }
 
-function touchWebOrigin(key: string, entry: WebOriginState): void {
-  webOrigins.delete(key)
-  webOrigins.set(key, entry)
+function touchWebOriginCache(key: string, entry: WebOriginSettled): void {
+  webOriginCache.delete(key)
+  webOriginCache.set(key, entry)
 }
 
-function evictWebOrigins(): void {
-  if (webOrigins.size <= WEB_ORIGIN_CACHE_LIMIT) {
-    return
-  }
-  for (const [key, entry] of webOrigins) {
-    if (webOrigins.size <= WEB_ORIGIN_CACHE_LIMIT) {
+function storeWebOriginCache(key: string, entry: WebOriginSettled): void {
+  webOriginCache.delete(key)
+  webOriginCache.set(key, entry)
+  while (webOriginCache.size > WEB_ORIGIN_CACHE_LIMIT) {
+    const oldest = webOriginCache.keys().next().value
+    if (oldest === undefined) {
       break
     }
-    if (entry.status !== 'loading') {
-      webOrigins.delete(key)
-    }
+    webOriginCache.delete(oldest)
   }
 }
 
-function addWebWaiter(originState: WebOriginState, el: HTMLElement): void {
-  for (const existing of originState.waiters) {
+function addWebWaiter(inflight: WebOriginInflight, el: HTMLElement): void {
+  for (const existing of inflight.waiters) {
     if (!existing.isConnected) {
-      originState.waiters.delete(existing)
+      inflight.waiters.delete(existing)
     }
   }
-  originState.waiters.add(el)
+  inflight.waiters.add(el)
 }
 
 type FileIconsModule = typeof import('./workspaceFileIcons')
@@ -300,9 +304,15 @@ function ensureLocalStat(el: HTMLElement, state: IconState): void {
   })
 }
 
-function notifyWebWaiters(originState: WebOriginState): void {
-  const waiters = [...originState.waiters]
-  originState.waiters.clear()
+function settleWebInflight(key: string, generation: number, result: WebOriginSettled): void {
+  const inflight = webInflight.get(key)
+  if (inflight === undefined || inflight.generation !== generation) {
+    return
+  }
+  webInflight.delete(key)
+  storeWebOriginCache(key, result)
+  const waiters = [...inflight.waiters]
+  inflight.waiters.clear()
   for (const waiter of waiters) {
     if (!waiter.isConnected) {
       continue
@@ -324,21 +334,17 @@ function startWebRequest(el: HTMLElement, origin: string, theme: WebSiteIconThem
     return
   }
   const key = webOriginKey(theme, origin)
-  let originState = webOrigins.get(key)
-  if (originState === undefined) {
-    originState = { status: 'idle', iconSrc: undefined, waiters: new Set() }
-    webOrigins.set(key, originState)
-    evictWebOrigins()
-  }
-  if (originState.status === 'loading') {
-    addWebWaiter(originState, el)
+  if (webOriginCache.has(key)) {
     return
   }
-  if (originState.status === 'ok' || originState.status === 'fail') {
+  const existing = webInflight.get(key)
+  if (existing !== undefined) {
+    addWebWaiter(existing, el)
     return
   }
-  originState.status = 'loading'
-  addWebWaiter(originState, el)
+  const inflight: WebOriginInflight = { generation: webGeneration, waiters: new Set() }
+  addWebWaiter(inflight, el)
+  webInflight.set(key, inflight)
   const reqId = ++requestSeq
   webPending.set(reqId, { key, generation: webGeneration })
   state.context.send({
@@ -369,14 +375,14 @@ function applyIconElement(el: HTMLElement, state: IconState): void {
   }
   const theme = activeWebTheme()
   const key = webOriginKey(theme, origin)
-  const originState = webOrigins.get(key)
-  if (originState?.status === 'ok' && originState.iconSrc !== undefined) {
-    touchWebOrigin(key, originState)
-    showWebImage(el, originState.iconSrc)
+  const cached = webOriginCache.get(key)
+  if (cached?.status === 'ok') {
+    touchWebOriginCache(key, cached)
+    showWebImage(el, cached.iconSrc)
     return
   }
-  if (originState?.status === 'fail') {
-    touchWebOrigin(key, originState)
+  if (cached?.status === 'fail') {
+    touchWebOriginCache(key, cached)
     ensureWebFallback(el)
     return
   }
@@ -385,8 +391,9 @@ function applyIconElement(el: HTMLElement, state: IconState): void {
   if (!hasExistingImage) {
     ensureWebFallback(el)
   }
-  if (originState?.status === 'loading') {
-    addWebWaiter(originState, el)
+  const inflight = webInflight.get(key)
+  if (inflight !== undefined) {
+    addWebWaiter(inflight, el)
     return
   }
   startWebRequest(el, origin, theme, state)
@@ -490,9 +497,9 @@ export function invalidateLocalLinkIcons(root?: ParentNode): void {
 
 /** 手动刷新失效：清本地 stat 缓存并重试此前失败的网络站点图标来源。 */
 export function invalidateLinkIcons(root?: ParentNode): void {
-  for (const [key, entry] of webOrigins) {
+  for (const [key, entry] of webOriginCache) {
     if (entry.status === 'fail') {
-      webOrigins.delete(key)
+      webOriginCache.delete(key)
     }
   }
   invalidateLocalLinkIcons(root)
@@ -559,20 +566,20 @@ export function applyLinkIconSettings(values: SettingsPayload | undefined, known
     settingsKnown = true
   }
   if (!nextWeb || nextWeb !== previousWeb) {
-    // 站点图标能力关闭/切换：清空来源映射与在途请求（关闭态零请求/零迟到）
+    // 站点图标能力关闭/切换：清空缓存与在途请求（关闭态零请求/零迟到）
     webGeneration++
     webPending.clear()
-    webOrigins.clear()
+    webInflight.clear()
+    webOriginCache.clear()
   } else if (previousIcons && !nextIcons) {
     // 仅总开关关闭：丢弃在途回包（恢复后不悬挂 loading），保留已成功图标
-    // data URI 使再次开启时即时重现；未完成/失败来源置 idle 待恢复后重取。
+    // data URI 使再次开启时即时重现；清除失败负缓存待恢复后重取。
     webGeneration++
     webPending.clear()
-    for (const originState of webOrigins.values()) {
-      originState.waiters.clear()
-      if (originState.status === 'loading' || originState.status === 'fail') {
-        originState.status = 'idle'
-        originState.iconSrc = undefined
+    webInflight.clear()
+    for (const [key, entry] of webOriginCache) {
+      if (entry.status === 'fail') {
+        webOriginCache.delete(key)
       }
     }
   }
@@ -616,13 +623,12 @@ export function handleLinkIconHostMessage(message: {
       return false
     }
     webPending.delete(message.reqId)
-    const originState = webOrigins.get(pending.key)
-    if (originState === undefined) {
+    const inflight = webInflight.get(pending.key)
+    if (inflight === undefined || inflight.generation !== pending.generation) {
       return true
     }
     if (message.ok !== true || typeof message.iconSrc !== 'string') {
-      originState.status = 'fail'
-      notifyWebWaiters(originState)
+      settleWebInflight(pending.key, pending.generation, { status: 'fail' })
       return true
     }
     const src = message.iconSrc
@@ -632,24 +638,13 @@ export function handleLinkIconHostMessage(message: {
       if (generation !== webGeneration) {
         return
       }
-      const current = webOrigins.get(pending.key)
-      if (current === undefined) {
-        return
-      }
-      current.status = 'ok'
-      current.iconSrc = src
-      notifyWebWaiters(current)
+      settleWebInflight(pending.key, generation, { status: 'ok', iconSrc: src })
     }
     preload.onerror = (): void => {
       if (generation !== webGeneration) {
         return
       }
-      const current = webOrigins.get(pending.key)
-      if (current === undefined) {
-        return
-      }
-      current.status = 'fail'
-      notifyWebWaiters(current)
+      settleWebInflight(pending.key, generation, { status: 'fail' })
     }
     preload.src = src
     return true
@@ -667,7 +662,8 @@ export function resetLinkIconRuntimeForTests(): void {
   webGeneration = 0
   localStatPromises.clear()
   localPending.clear()
-  webOrigins.clear()
+  webOriginCache.clear()
+  webInflight.clear()
   webPending.clear()
   fileIconsModule = undefined
   fileIconsPromise = undefined

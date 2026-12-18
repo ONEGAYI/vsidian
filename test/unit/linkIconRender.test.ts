@@ -28,7 +28,9 @@ import {
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
 import { mountTestController } from './mountTestController'
 import {
+  WEB_ORIGIN_CACHE_LIMIT,
   applyLinkIconSettings,
+  handleLinkIconHostMessage,
   invalidateLinkIcons,
   mountLiveLinkIcon,
   resetLinkIconRuntimeForTests,
@@ -225,6 +227,63 @@ describe('图标 widget DOM 边界', () => {
       expect(sent.filter((m) => m.kind === 'linkIcon.local.resolve')).toHaveLength(2)
     } finally {
       el.remove()
+    }
+  })
+
+  it('在途网络站点图标请求超过缓存上限（129+ 并发）时不丢失第 129 个成功回包', () => {
+    const sent: WebviewToHost[] = []
+    applyLinkIconSettings({ 'link.icons': true, 'link.webIcons': true })
+    const host = document.body.appendChild(document.createElement('div'))
+    const preloads: Array<{ src: string; onload: (() => void) | null }> = []
+    const origImage = globalThis.Image
+    class FakeImage {
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      private _src = ''
+      get src(): string { return this._src }
+      set src(v: string) {
+        this._src = v
+        preloads.push(this)
+      }
+    }
+    ;(globalThis as unknown as { Image: typeof Image }).Image = FakeImage as unknown as typeof Image
+    try {
+      const total = WEB_ORIGIN_CACHE_LIMIT + 3
+      const elements: HTMLElement[] = []
+      const ctx = {
+        session: () => ({ sessionId: 's1', docUri: 'file:///a.md' }),
+        send: (m: WebviewToHost) => sent.push(m),
+      }
+      for (let i = 0; i < total; i++) {
+        const el = host.appendChild(document.createElement('span'))
+        const origin = `https://site-${i}.example`
+        mountLiveLinkIcon(el, { kind: 'web', origin, href: `${origin}/page` }, ctx)
+        elements.push(el)
+      }
+      const reqs = sent.filter((m): m is Extract<WebviewToHost, { kind: 'linkIcon.web.resolve' }> =>
+        m.kind === 'linkIcon.web.resolve')
+      expect(reqs).toHaveLength(total)
+      // 全部 131 个请求仍在途时依次返回成功结果（包含第 1 个与超过 128 边界后的第 129..131 个）
+      for (let i = 0; i < reqs.length; i++) {
+        const iconSrc = `data:image/svg+xml;base64,${Buffer.from(`<svg id="s${i}"/>`).toString('base64')}`
+        expect(handleLinkIconHostMessage({
+          kind: 'linkIcon.web.result', reqId: reqs[i]!.reqId, ok: true, iconSrc,
+        })).toBe(true)
+      }
+      expect(preloads).toHaveLength(total)
+      for (const p of preloads) {
+        p.onload?.()
+      }
+      // 第 1 个、第 129 个及最后一个全部由地球替换为目标 <img>
+      for (const idx of [0, WEB_ORIGIN_CACHE_LIMIT - 1, WEB_ORIGIN_CACHE_LIMIT, total - 1]) {
+        const expected = `data:image/svg+xml;base64,${Buffer.from(`<svg id="s${idx}"/>`).toString('base64')}`
+        const img = elements[idx]!.querySelector('img')
+        expect(img, `index ${idx} 应渲染目标 img 而非地球兜底`).not.toBeNull()
+        expect(img?.getAttribute('src')).toBe(expected)
+      }
+    } finally {
+      ;(globalThis as unknown as { Image: typeof Image }).Image = origImage
+      host.remove()
     }
   })
 
