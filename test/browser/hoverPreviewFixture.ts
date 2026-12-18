@@ -11,6 +11,7 @@ import { defaultKeymap } from '@codemirror/commands'
 import '../../src/webview/main.css'
 import { getRefContentLifecycleStats, getRefReadingBlockCacheStats } from '../../src/webview/refContentInstance'
 import { openHoverPopupFor, openHoverPopupForKeyboard } from '../../src/webview/hoverPopup'
+import { isOwnedLinkIconNode } from '../../src/webview/linkIcons'
 
 bootLocaleFromDocument()
 
@@ -180,7 +181,9 @@ Object.assign(window, {
     if (!el) {
       return []
     }
-    return Array.from(el.querySelectorAll<HTMLImageElement>('img')).map((img) => ({
+    return Array.from(el.querySelectorAll<HTMLImageElement>('img'))
+      .filter((img) => !isOwnedLinkIconNode(img))
+      .map((img) => ({
       rawSrc: img.dataset['vsidianImgSrc'] ?? '',
       appliedSrc: img.getAttribute('src') ?? '',
       state: img.dataset['vsidianImgState'] ?? '',
