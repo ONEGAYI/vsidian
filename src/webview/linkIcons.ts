@@ -74,6 +74,8 @@ const LOCAL_STAT_CACHE_LIMIT = 512
 export const WEB_ORIGIN_CACHE_LIMIT = 128
 
 const states = new WeakMap<HTMLElement, IconState>()
+/** 运行时创建的图标内部节点（img 等），与 states 共同构成不可被源文 HTML 伪造的身份集合。 */
+const ownedLinkIconMedia = new WeakSet<Node>()
 const localStatPromises = new Map<string, Promise<LocalResolved | null>>()
 const localPending = new Map<number, (result: LocalResolved | null) => void>()
 /** 已落定结果的有界 LRU 缓存（绝不混入在途条目，避免在途饱和时淘汰未回包请求）。 */
@@ -180,6 +182,7 @@ function showWebImage(el: HTMLElement, src: string): void {
   image.alt = ''
   image.draggable = false
   image.src = src
+  ownedLinkIconMedia.add(image)
   el.replaceChildren(image)
 }
 
@@ -234,6 +237,7 @@ function applyLocalIcon(el: HTMLElement, state: IconState): void {
     image.draggable = false
     image.dataset['icon'] = id
     image.src = uri
+    ownedLinkIconMedia.add(image)
     el.replaceChildren(image)
   }, () => {
     // 图标资源装载失败：保持空占位（固定 1em 槽，不破坏行内排版）
@@ -414,6 +418,25 @@ function registerIcon(el: HTMLElement, spec: ActiveIconSpec, context?: LinkIconR
   applyIconElement(el, state)
 }
 
+/** 判断节点是否归属本运行时实际创建并登记的链接前置图标子树（基于内部
+ *  WeakMap/WeakSet 身份，不信任源文 HTML 可伪造的公开样式类 `.vsidian-link-icon`）。 */
+export function isOwnedLinkIconNode(node: Node | null | undefined): boolean {
+  if (node === null || node === undefined) {
+    return false
+  }
+  if (ownedLinkIconMedia.has(node)) {
+    return true
+  }
+  let cur: Node | null = node
+  while (cur !== null) {
+    if (cur instanceof HTMLElement && states.has(cur)) {
+      return true
+    }
+    cur = cur.parentNode
+  }
+  return false
+}
+
 /** Live widget 挂载：element 已带 `.vsidian-link-icon`（及调用方 data 标记）。 */
 export function mountLiveLinkIcon(
   element: HTMLElement,
@@ -438,10 +461,10 @@ export function hydrateReadingLinkIcons(root: ParentNode, context?: LinkIconRequ
     anchors.push(anchor)
   }
   for (const anchor of anchors) {
-    if (anchor.closest(`.${LINK_ICON_CLASS}`) !== null) {
+    if (isOwnedLinkIconNode(anchor)) {
       continue
     }
-    if (anchor.firstElementChild?.classList.contains(LINK_ICON_CLASS)) {
+    if (anchor.firstElementChild !== null && isOwnedLinkIconNode(anchor.firstElementChild)) {
       continue
     }
     const href = anchor.getAttribute('href')?.trim() ?? ''
@@ -516,7 +539,7 @@ export function collectLinkIconsPaint(root: ParentNode | null | undefined): Link
     return counts
   }
   for (const el of root.querySelectorAll<HTMLElement>(`.${LINK_ICON_CLASS}`)) {
-    if (el.hidden || getComputedStyle(el).display === 'none') {
+    if (!states.has(el) || el.hidden || getComputedStyle(el).display === 'none') {
       continue
     }
     const rect = el.getBoundingClientRect()

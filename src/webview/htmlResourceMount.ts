@@ -52,6 +52,7 @@ import {
 } from '../shared/htmlResource'
 import { htmlIdScopePrefix, rewriteHrefFragmentValue, scopeCssFragmentRefs } from '../shared/htmlFragment'
 import { subscribeHtmlResource, type HtmlResourceOutcome, type HtmlResourceSubscribe } from './htmlResourceHub'
+import { isOwnedLinkIconNode } from './linkIcons'
 
 export type { HtmlResourceOutcome, HtmlResourceSubscribe } from './htmlResourceHub'
 
@@ -265,7 +266,7 @@ export function prepareHtmlResources(root: HTMLElement, deps: HtmlResourceMountD
   // Live 渲染块存活时切阅读模式、源码显形后再渲染，都走同步落定分支
   const srcsetLogicalSrc = new Map<Element, string>()
   for (const el of Array.from(root.querySelectorAll<HTMLElement>('img[srcset], source[srcset]'))) {
-    if (!owns(el) || el.closest('.vsidian-link-icon') !== null) {
+    if (!owns(el) || isOwnedLinkIconNode(el)) {
       continue
     }
     const raw = el.getAttribute('srcset') ?? ''
@@ -314,7 +315,7 @@ export function prepareHtmlResources(root: HTMLElement, deps: HtmlResourceMountD
   // ---- img 管理器绑定（src 剥离 + 状态机；srcset 在场时绑定首个候选）----
   if (deps.images) {
     for (const img of Array.from(root.querySelectorAll('img'))) {
-      if (!owns(img) || img.closest('.vsidian-link-icon') !== null) {
+      if (!owns(img) || isOwnedLinkIconNode(img)) {
         continue
       }
       const srcsetRaw = img.getAttribute(SRCSET_MEMO_ATTR) ?? img.getAttribute('srcset')
@@ -333,7 +334,7 @@ export function prepareHtmlResources(root: HTMLElement, deps: HtmlResourceMountD
     }
   } else {
     for (const img of Array.from(root.querySelectorAll('img'))) {
-      if (!owns(img) || img.closest('.vsidian-link-icon') !== null) {
+      if (!owns(img) || isOwnedLinkIconNode(img)) {
         continue
       }
       // 无管理器（测试直驱/裸视图）：仍剥 src 防坏相对候选请求噪声，

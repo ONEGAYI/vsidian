@@ -437,3 +437,63 @@ describe('#576 二轮复审 P2：style 资源失效后丢弃旧代地址（持�
     expect(root.querySelector('div')!.getAttribute('style')).toContain('?v=2')
   })
 })
+
+describe('链接前置图标资源所有权隔离（仅排除运行时登记节点，不信任公开样式类）', () => {
+  it('源文伪造 .vsidian-link-icon 包裹的本地 img 与 srcset 仍归所属文档资源管理器接管', async () => {
+    const { hydrateReadingLinkIcons, isOwnedLinkIconNode, resetLinkIconRuntimeForTests } = await import('../../src/webview/linkIcons')
+    const { prepareReadingImages } = await import('../../src/webview/readingView')
+    resetLinkIconRuntimeForTests()
+    const sub = recorderSubscribe()
+    const mgr = managerRecorder()
+    const root = document.createElement('div')
+    root.innerHTML = [
+      '<p><span class="vsidian-link-icon"><img id="spoof-img" src="./local.png" srcset="./hi.png 2x"></span></p>',
+      '<p><a id="real-link" href="./doc.md">文档</a></p>',
+    ].join('')
+    // 先由运行时为真实链接挂入本地图标，再执行 prepareHtmlResources / prepareReadingImages
+    hydrateReadingLinkIcons(root)
+    await vi.waitFor(() => {
+      const iconImg = root.querySelector('#real-link > .vsidian-link-icon > img')
+      expect(iconImg).not.toBeNull()
+    })
+    const spoofImg = root.querySelector<HTMLImageElement>('#spoof-img')!
+    const realIconImg = root.querySelector<HTMLImageElement>('#real-link > .vsidian-link-icon > img')!
+    expect(isOwnedLinkIconNode(spoofImg)).toBe(false)
+    expect(isOwnedLinkIconNode(realIconImg)).toBe(true)
+
+    const realIconSrcBefore = realIconImg.getAttribute('src')
+    prepareHtmlResources(root, { images: mgr.images, subscribe: sub.subscribe })
+    // 伪造类名的本地图片走正常 srcset 订阅与图片管理器绑定（src 剥离并接管）
+    expect(sub.requests).toEqual(['./hi.png'])
+    expect(mgr.srcs).toEqual(['./hi.png'])
+    expect(spoofImg.getAttribute('src')).toBeNull()
+    // 真实链接前置图标不被正文管理器接管，保留 data URI 原样
+    expect(realIconImg.getAttribute('src')).toBe(realIconSrcBefore)
+
+    // 无管理器分支同样剥离伪造 img 的 src，不触碰真实图标
+    const bare = document.createElement('div')
+    bare.innerHTML = '<span class="vsidian-link-icon"><img id="bare-spoof" src="./bare.png"></span><a id="bare-link" href="./b.md">B</a>'
+    hydrateReadingLinkIcons(bare)
+    await vi.waitFor(() => expect(bare.querySelector('#bare-link > .vsidian-link-icon > img')).not.toBeNull())
+    const bareSpoof = bare.querySelector<HTMLImageElement>('#bare-spoof')!
+    const bareReal = bare.querySelector<HTMLImageElement>('#bare-link > .vsidian-link-icon > img')!
+    const bareRealSrc = bareReal.getAttribute('src')
+    prepareHtmlResources(bare, { images: null, subscribe: recorderSubscribe().subscribe })
+    expect(bareSpoof.getAttribute('src')).toBeNull()
+    expect(bareSpoof.dataset['vsidianImgSrc']).toBe('./bare.png')
+    expect(bareReal.getAttribute('src')).toBe(bareRealSrc)
+
+    // readingView.prepareReadingImages 同样只跳过运行时登记图标，不放行伪造类名
+    const readingRoot = document.createElement('div')
+    readingRoot.innerHTML = '<span class="vsidian-link-icon"><img id="rv-spoof" src="./rv.png"></span><a id="rv-link" href="./c.md">C</a>'
+    hydrateReadingLinkIcons(readingRoot)
+    await vi.waitFor(() => expect(readingRoot.querySelector('#rv-link > .vsidian-link-icon > img')).not.toBeNull())
+    const rvMgr = managerRecorder()
+    const rvReal = readingRoot.querySelector<HTMLImageElement>('#rv-link > .vsidian-link-icon > img')!
+    const rvRealSrc = rvReal.getAttribute('src')
+    prepareReadingImages(readingRoot, rvMgr.images)
+    expect(rvMgr.srcs).toEqual(['./rv.png'])
+    expect(readingRoot.querySelector('#rv-spoof')!.getAttribute('src')).toBeNull()
+    expect(rvReal.getAttribute('src')).toBe(rvRealSrc)
+  })
+})
