@@ -124,6 +124,8 @@
   "command.footnote.insert.title": "插入脚注",
   "command.suggestions.invoke.title": "唤起输入联想",
   "command.suggestions.next.title": "切换到下一个输入联想",
+  "command.suggestions.filterNext.title": "切换到下一个联想筛选标签",
+  "command.suggestions.filterPrevious.title": "切换到上一个联想筛选标签",
   "command.callout.insert.title": "插入／转换 Callout",
   "command.callout.changeType.title": "修改当前 Callout 类型",
   "command.heading.unfoldAll.title": "展开全部标题",

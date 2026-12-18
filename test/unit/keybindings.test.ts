@@ -1,7 +1,7 @@
 import { describe, expect, it, afterEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
-  KEYBINDING_OPERATIONS, getEffectiveBindings, normalizeChord,
+  bindingPolicyProblem, KEYBINDING_OPERATIONS, getEffectiveBindings, normalizeChord,
   findBindingConflicts, findConflictedOperationIds, operationMatchesFilter,
   applyBindingChange, resolveKeybinding, formatBindingLabel, sanitizeStoredOverrides,
   setKeybindingLabelPlatform, __resetKeybindingLabelPlatformForTest,
@@ -79,9 +79,9 @@ describe('快捷键契约', () => {
     expect(resolveKeybinding({}, 'live', 'ctrl+space')).toEqual({ kind: 'command', id: 'suggestionsInvoke' })
     expect(resolveKeybinding({}, 'reading', 'ctrl+space')).toEqual({ kind: 'none' })
     expect(resolveKeybinding({ suggestionsInvoke: [] }, 'live', 'ctrl+space')).toEqual({ kind: 'none' })
-    expect(resolveKeybinding({}, 'live', 'ctrl+alt+space')).toEqual({ kind: 'command', id: 'suggestionsNext' })
+    expect(resolveKeybinding({}, 'live', 'ctrl+alt+space', true, 'suggestion')).toEqual({ kind: 'command', id: 'suggestionsNext' })
     expect(resolveKeybinding({}, 'reading', 'ctrl+alt+space')).toEqual({ kind: 'none' })
-    expect(resolveKeybinding({ suggestionsNext: [] }, 'live', 'ctrl+alt+space')).toEqual({ kind: 'none' })
+    expect(resolveKeybinding({ suggestionsNext: [] }, 'live', 'ctrl+alt+space', true, 'suggestion')).toEqual({ kind: 'none' })
     expect(getEffectiveBindings({}, 'bold')).toEqual(['ctrl+b'])
     expect(getEffectiveBindings({ bold: [] }, 'bold')).toEqual([])
     expect(getEffectiveBindings({ bold: ['ctrl+k ctrl+b', 'ctrl+shift+b'] }, 'bold'))
@@ -139,6 +139,26 @@ describe('快捷键契约', () => {
     expect(resolveKeybinding({}, 'reading', 'f3', false)).toEqual({ kind: 'command', id: 'findNext' })
   })
 })
+
+it('保留键逐段检查；旧记录可见但不执行，连前缀也不截获', () => {
+  for (const key of ['ctrl+z', 'meta+z', 'ctrl+shift+z', 'shift+meta+z', 'ctrl+y', 'meta+y', 'escape', 'alt+escape', 'tab', 'shift+tab']) {
+    for (const chord of [key, 'f9 ' + key, key + ' f9']) {
+      expect(bindingPolicyProblem(chord, 'editor')).not.toBeNull()
+      expect(applyBindingChange({}, 'bold', [chord], true).ok).toBe(false)
+      const old = sanitizeStoredOverrides({ bold: [chord] })
+      expect(old.bold).toEqual([chord])
+      expect(resolveKeybinding(old, 'live', chord.split(' ')[0])).toEqual({ kind: 'none' })
+    }
+  }
+  expect(bindingPolicyProblem('tab', 'suggestion')).toBeNull()
+  expect(bindingPolicyProblem('ctrl+alt+tab', 'editor')).toBeNull()
+})
+
+it.each([['alt+bracketright', 'suggestionsFilterNext'], ['alt+bracketleft', 'suggestionsFilterPrevious']])(
+  '仅会话内可用 %s', (chord, id) => {
+    expect(resolveKeybinding({}, 'live', chord)).toEqual({ kind: 'none' })
+    expect(resolveKeybinding({}, 'live', chord, true, 'suggestion')).toEqual({ kind: 'command', id })
+  })
 
 describe('三态切换命令标题句式（#232）', () => {
   it('操作名与 manifest title 拆键：注册表持无前缀操作名键（原文案），manifest title 键句式化', () => {
@@ -419,7 +439,7 @@ describe('默认键位规范序契约（#417：pastePlain mac 默认键序永不
     for (const op of KEYBINDING_OPERATIONS) {
       for (const chord of op.defaults) {
         const mode = op.mode === 'reading' ? 'reading' : 'live'
-        expect(resolveKeybinding({}, mode, chord), `${op.id}: ${chord}`)
+        expect(resolveKeybinding({}, mode, chord, true, op.scope), `${op.id}: ${chord}`)
           .toEqual({ kind: 'command', id: op.id })
       }
     }

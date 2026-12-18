@@ -1,9 +1,10 @@
 // 页面级注册表。组件只给出局部 ID 和候选，来源、编辑权限、故障通道由装载器持有。
 import { isUsableBehaviorName, isUsableLocalId, resolveAddonBehaviorName } from '../shared/addonBehaviors'
 import { currentLocaleLang } from '../shared/i18n'
+import type { SuggestionController } from './suggestionController'
 import type { AddonCommandsRuntime } from './addonCommands'
 import { validSuggestionTrigger } from './suggestionTrigger'
-import type { AddonSuggestionLayout, AddonSuggestionMount, AddonSuggestionSlot } from '../shared/addonSuggestionLayout'
+import type { AddonSuggestionCellRenderer, AddonSuggestionLayout, AddonSuggestionMount, AddonSuggestionSlot } from '../shared/addonSuggestionLayout'
 import { controlSlots, snapshotLayouts, type SuggestionLayouts } from './suggestionLayout'
 import { addonLocalIdProblem } from '../shared/addonCommands'
 import {
@@ -11,7 +12,7 @@ import {
 } from '../shared/suggestionPreferences'
 import type { AddonApplyEditsRequest, AddonApplyEditsResult } from '../shared/addonEditApi'
 import type {
-  AddonSuggestionAction, AddonSuggestionControls, AddonSuggestionItem, AddonSuggestionPreviewRenderer, AddonSuggestionRegistration, AddonSuggestionRegisterResult,
+  AddonSuggestionCommandContext, AddonSuggestionAction, AddonSuggestionControls, AddonSuggestionItem, AddonSuggestionPreviewRenderer, AddonSuggestionRegistration, AddonSuggestionRegisterResult,
 } from '../shared/addonSuggestions'
 
 interface SuggestionOwner {
@@ -22,7 +23,7 @@ interface SuggestionOwner {
   generation: number
   commands?: AddonCommandsRuntime
   apply(instanceId: string, request: AddonApplyEditsRequest): Promise<AddonApplyEditsResult>
-  command(instanceId: string, id: string): boolean
+  command(instanceId: string, id: string, accepted?: AddonSuggestionCommandContext): boolean
   reportFault(detail: string): void
 }
 
@@ -30,6 +31,7 @@ export interface SuggestionProvider extends SuggestionOwner {
   key: string
   registration: AddonSuggestionRegistration
   preview?: { render: AddonSuggestionPreviewRenderer; signal: AbortSignal }
+  cell?: { render: AddonSuggestionCellRenderer; signal: AbortSignal }
   layout?: SuggestionLayouts & { signal: AbortSignal }
   render?: { slot: AddonSuggestionSlot; mount: AddonSuggestionMount; signal: AbortSignal }
   signal: AbortSignal
@@ -62,6 +64,7 @@ function validControls(controls: AddonSuggestionControls): boolean {
   if (!controls || typeof controls !== 'object' || Array.isArray(controls)) return false
   const { search, preview, filters, buttons, hints } = controls
   if (search !== undefined && (!text(search?.label) ||
+    (search.gridNavigation !== undefined && !['auto', 'afterVertical'].includes(search.gridNavigation)) ||
     (search.autoFocus !== undefined && typeof search.autoFocus !== 'boolean'))) return false
   if (preview !== undefined && !text(preview?.label)) return false
   if (filters !== undefined && (!Array.isArray(filters) ||
@@ -72,17 +75,34 @@ function validControls(controls: AddonSuggestionControls): boolean {
   return hints === undefined || (Array.isArray(hints) && hints.every(text))
 }
 
+function snapshotControls(controls: AddonSuggestionControls): AddonSuggestionControls {
+  const { search, preview, filters, buttons, hints } = controls
+  return Object.freeze({
+    search: search && Object.freeze({ ...search }),
+    preview: preview && Object.freeze({ ...preview }),
+    filters: filters && Object.freeze(filters.map(filter => Object.freeze({ ...filter }))),
+    buttons: buttons && Object.freeze(buttons.map(button =>
+      Object.freeze({ label: button.label, action: Object.freeze({ ...button.action }) }))),
+    hints: hints && Object.freeze([...hints]),
+  })
+}
+
 export class AddonSuggestionRegistry {
   private readonly entries = new Map<string, SuggestionProvider>()
   private preferences = defaultSuggestionPreferences
   private enabled = suggestionRows([], this.preferences)
-  private readonly instances = new Set<{ reconcile(): void; cycle(): boolean }>()
+  private readonly instances = new Set<SuggestionController>()
 
   constructor(private readonly report?: (addonId: string, generation: number, entries: SuggestionDescriptor[]) => void) {}
 
-  attach(instance: { reconcile(): void; cycle(): boolean }): () => void {
+  attach(instance: SuggestionController): () => void {
     this.instances.add(instance)
     return () => this.instances.delete(instance)
+  }
+
+  forTarget(target: EventTarget | null): SuggestionController | undefined {
+    for (const instance of this.instances) if (instance.owns(target)) return instance
+    return undefined
   }
 
   cycle(): boolean {
@@ -118,6 +138,10 @@ export class AddonSuggestionRegistry {
       !isUsableBehaviorName(spec.name) || typeof spec.query !== 'function' ||
       (spec.onAccept !== undefined && typeof spec.onAccept !== 'function') ||
       (spec.onKey !== undefined && typeof spec.onKey !== 'function') ||
+      (spec.keyPolicy !== undefined && (!spec.keyPolicy || typeof spec.keyPolicy !== 'object' ||
+        Array.isArray(spec.keyPolicy) || [spec.keyPolicy.modified, spec.keyPolicy.search, spec.keyPolicy.control]
+          .some(flag => flag !== undefined && typeof flag !== 'boolean'))) ||
+      (spec.initialSelection !== undefined && !['auto', 'first', 'none'].includes(spec.initialSelection)) ||
       (spec.controls !== undefined && !validControls(spec.controls)) ||
       !validSuggestionTrigger(spec)) {
       return { ok: false, reason: 'invalid-registration' }
@@ -142,7 +166,11 @@ export class AddonSuggestionRegistry {
       lifetime.abort()
       this.rebuild(owner)
     }
-    const registration = { ...spec, on: spec.on?.slice(), trigger: spec.trigger, query: spec.query }
+    const registration = {
+      ...spec, on: spec.on?.slice(), trigger: spec.trigger, query: spec.query,
+      controls: spec.controls && snapshotControls(spec.controls),
+      keyPolicy: spec.keyPolicy && Object.freeze({ ...spec.keyPolicy }),
+    }
     this.entries.set(key, { ...owner, key, registration, signal: lifetime.signal, dispose })
     this.rebuild(owner)
     return { ok: true, dispose }
@@ -173,6 +201,26 @@ export class AddonSuggestionRegistry {
     return { ok: true, dispose }
   }
 
+  registerCell(addonId: string, generation: number, id: string,
+    render: AddonSuggestionCellRenderer): AddonSuggestionRegisterResult {
+    const provider = isUsableLocalId(id) && this.entries.get(`${addonId}#${id}`)
+    if (!provider || provider.generation !== generation || typeof render !== 'function' ||
+      provider.render?.slot === 'list' || provider.render?.slot === 'panel') {
+      return { ok: false, reason: 'invalid-registration' }
+    }
+    if (provider.cell) return { ok: false, reason: 'duplicate-id' }
+    const lifetime = new AbortController()
+    const { signal } = lifetime
+    provider.cell = { render, signal }
+    const dispose = () => {
+      if (signal.aborted) return
+      delete provider.cell
+      lifetime.abort()
+    }
+    provider.signal.addEventListener('abort', dispose, { signal })
+    return { ok: true, dispose }
+  }
+
   registerRender(addonId: string, generation: number, id: string, slot: AddonSuggestionSlot,
     mount: AddonSuggestionMount): AddonSuggestionRegisterResult {
     const provider = isUsableLocalId(id) && this.entries.get(`${addonId}#${id}`)
@@ -180,7 +228,8 @@ export class AddonSuggestionRegistry {
       return { ok: false, reason: 'invalid-registration' }
     }
     if (provider.render) return { ok: false, reason: 'duplicate-id' }
-    if (slot !== 'panel' && !controlSlots(provider.registration.controls).has(slot)) {
+    if ((provider.cell && (slot === 'panel' || slot === 'list')) ||
+      (slot !== 'panel' && !controlSlots(provider.registration.controls).has(slot))) {
       return { ok: false, reason: 'invalid-registration' }
     }
     const lifetime = new AbortController()
@@ -231,7 +280,8 @@ export function snapshotSuggestionItems(items: readonly AddonSuggestionItem[]): 
     if (typeof row.id !== 'string' || !row.id.trim() || ids.has(row.id) ||
       typeof row.label !== 'string' || !row.label.trim() || typeof row.insertText !== 'string' ||
       row.insertText.includes('\r') ||
-      [row.icon, row.subtitle, row.group, row.badge, row.preview].some(value => value !== undefined && typeof value !== 'string') ||
+      (row.disabled !== undefined && typeof row.disabled !== 'boolean') ||
+      [row.disabledReason, row.icon, row.subtitle, row.group, row.badge, row.preview].some(value => value !== undefined && typeof value !== 'string') ||
       (row.cursorOffset !== undefined && (!Number.isInteger(row.cursorOffset) ||
         row.cursorOffset < 0 || row.cursorOffset > row.insertText.length))) {
       throw new TypeError('invalid suggestion item')

@@ -19,7 +19,7 @@
 // 拒绝面约定（沿 addonSettings 惯例）：SDK 注册拒绝用机器可辨认的
 // kebab-case reason 码（+ 英文 detail），不给最终用户界面文案——组件作者
 // 的排障文案归宿主输出通道日志（英文拼接）。
-import { normalizeChord, chordContainsReservedTab } from './keybindings'
+import { normalizeChord, bindingPolicyProblem } from './keybindings'
 import { CONTEXT_MENU_ICON_KEYS, type MenuPredicate } from './contextMenu'
 import type { BindingMode } from './keybindings'
 
@@ -52,6 +52,7 @@ export type AddonLocalIdProblem = 'empty' | 'dot' | 'too-long' | 'invalid-chars'
 
 /** 默认绑定拒绝码（tab-forbidden = #125 Tab 固定链；too-many = #450 条数超限） */
 export type AddonDefaultBindingsProblem = 'not-string' | 'invalid-chord' | 'tab-forbidden' | 'too-many'
+  | 'escape-forbidden' | 'history-forbidden'
 
 /** 菜单项形状拒绝码 */
 export type AddonMenuItemProblem =
@@ -129,13 +130,8 @@ export function addonDefaultBindingsProblem(bindings: readonly string[]): AddonD
     if (typeof raw !== 'string') {
       return 'not-string'
     }
-    const normalized = normalizeChord(raw)
-    if (normalized === null) {
-      return 'invalid-chord'
-    }
-    if (chordContainsReservedTab(normalized)) {
-      return 'tab-forbidden'
-    }
+    const problem = bindingPolicyProblem(raw, 'editor')
+    if (problem) return problem
   }
   return null
 }

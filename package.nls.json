@@ -124,6 +124,8 @@
   "command.footnote.insert.title": "Insert footnote",
   "command.suggestions.invoke.title": "Show input suggestions",
   "command.suggestions.next.title": "Switch to next input suggestion",
+  "command.suggestions.filterNext.title": "Switch to next suggestion filter",
+  "command.suggestions.filterPrevious.title": "Switch to previous suggestion filter",
   "command.callout.insert.title": "Insert/convert callout",
   "command.callout.changeType.title": "Change current callout type",
   "command.heading.unfoldAll.title": "Unfold all headings",

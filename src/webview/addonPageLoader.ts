@@ -618,6 +618,14 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
               },
             }
           : undefined,
+        suggestionCell: page === 'editor' && viewsFacet && env.addonSuggestions && manifest.experimental?.includes('suggestionCell')
+          ? {
+              register: (id, render) => {
+                if (!isLoadActive(loadRecord) || loadRecord.faultReported) return { ok: false, reason: 'released' }
+                return env.addonSuggestions!.registerCell(loadRecord.addonId, loadRecord.generation, id, render)
+              },
+            }
+          : undefined,
         suggestionRender: page === 'editor' && viewsFacet && env.addonSuggestions && manifest.experimental?.includes('suggestionRender')
           ? {
               register: (id, slot, mount) => {
@@ -652,10 +660,10 @@ export function installAddonPageLoader(env: AddonPageLoaderEnv): AddonPageLoader
               addonId, generation, commands: env.addonCommands,
               apply: (instanceId, request) => viewsFacet.get(instanceId)?.editor.applyEdits(request)
                 ?? Promise.resolve({ ok: false, reason: 'view-disposed' }),
-              command: (instanceId, id) => {
+              command: (instanceId, id, accepted) => {
                 if (!isLoadActive(loadRecord) || loadRecord.faultReported || !env.addonCommands) return false
                 const target = viewsFacet.get(instanceId)
-                return !!target && env.addonCommands.executeSuggestion(addonId, generation, id, target)
+                return !!target && env.addonCommands.executeSuggestion(addonId, generation, id, target, accepted)
               },
               reportFault: (detail) => {
                 if (isLoadActive(loadRecord)) reportRuntimeFault(addonId, 'suggestions', detail)

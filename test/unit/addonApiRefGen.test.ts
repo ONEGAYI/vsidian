@@ -123,6 +123,10 @@ describe('addonApiCatalog 清单自洽与台账诚实性', () => {
     expect(byVersion.get('1.10.0')).toMatchObject({
       status: 'released', releasedAt: '2026-12-14', experimental: [],
     })
+    expect(byVersion.get('1.12.0')).toMatchObject({ status: 'candidate', experimental: [] })
+    expect(ADDON_API_EXPERIMENTS.find(row => row.entry === 'suggestionCell')).toMatchObject({
+      version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [],
+    })
     expect(byVersion.get('1.11.0')).toMatchObject({
       status: 'released', releasedAt: '2026-12-16', removalPolicy: '5-days', experimental: [],
     })

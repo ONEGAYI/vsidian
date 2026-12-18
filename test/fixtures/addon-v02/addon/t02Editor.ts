@@ -21,6 +21,11 @@ const ADDON_ID = 'vsidian-test-fixture.addon-t02'
 
 defineAddonPage(ADDON_ID, (sdk: VsidianAddonPageSdk) => {
   if (!registerSymbolGrid(sdk)?.ok) throw new Error('missing symbol grid')
+  if (!sdk.experimental.suggestionCell?.register('grid', (root, item) => {
+    const glyph = document.createElement('strong')
+    glyph.textContent = item.icon ?? item.label
+    root.append(glyph)
+  }).ok) throw new Error('missing suggestion cell')
   registerFormulaGrid(sdk)
   if (!registerColorPicker(sdk)?.ok) throw new Error('missing color picker')
   const cm6 = sdk.cm6

@@ -433,10 +433,10 @@ export const addonT02Cases: Array<[string, () => Promise<void>]> = [
     await post({ kind: 'table.test.domType', text: 'grid!' })
     await pollDiag('搜索框聚焦且首行至少两列实际可见', async () => {
       const state = await vscode.commands.executeCommand<{ paint?: { suggestions?: {
-        visible: boolean; searchFocused?: boolean; gridColumns?: number
+        visible: boolean; searchFocused?: boolean; gridColumns?: number; cellPainted?: boolean
       } } }>('onegayi.vsidian._test.requestViewState', uri, 0)
       const list = state?.paint?.suggestions
-      return list?.visible && list.searchFocused && (list.gridColumns ?? 0) > 1 && doc.getText() === 'grid!' + original
+      return list?.visible && list.searchFocused && list.cellPainted && (list.gridColumns ?? 0) > 1 && doc.getText() === 'grid!' + original
         ? true : undefined
     })
     await post({ kind: 'table.test.history', op: 'undo' })

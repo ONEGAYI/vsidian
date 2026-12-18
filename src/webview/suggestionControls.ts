@@ -9,7 +9,6 @@ export interface ControlActions {
   search(query: string): void
   filter(id: string): void
   button(action: AddonSuggestionAction | { kind: 'accept' }): void
-  key(key: string): boolean
 }
 
 let nextList = 0
@@ -23,6 +22,8 @@ export class SuggestionControls {
   private readonly acceptButtons: HTMLButtonElement[] = []
   private preview?: HTMLElement
   private composing = false
+  private afterVertical = false
+  private navigating = false
   private readonly slots = new Map<'list' | keyof AddonSuggestionControls, HTMLElement>()
   private layout?: AddonSuggestionLayout
 
@@ -69,23 +70,20 @@ export class SuggestionControls {
         input.setAttribute('aria-controls', this.listbox.id)
         input.setAttribute('aria-expanded', 'true')
       }
-      input.addEventListener('compositionstart', () => { this.composing = true }, { signal })
+      this.afterVertical = search.gridNavigation === 'afterVertical'
+      input.addEventListener('pointerdown', () => { this.navigating = false }, { signal })
+      input.addEventListener('compositionstart', () => {
+        this.navigating = false
+        this.composing = true
+      }, { signal })
       input.addEventListener('compositionend', () => {
         this.composing = false
         // 有的引擎在 compositionend 后才派发最终 input；控制器按实际查询去重。
         queueMicrotask(() => { if (!signal.aborted && !this.composing) actions.search(input.value) })
       }, { signal })
       input.addEventListener('input', event => {
+        this.navigating = false
         if (!this.composing && !(event as InputEvent).isComposing) actions.search(input.value)
-      }, { signal })
-      input.addEventListener('keydown', event => {
-        if (this.composing || event.isComposing || event.keyCode === 229 ||
-          event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
-        const horizontal = !input.value && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
-        if ((horizontal || ['ArrowUp', 'ArrowDown', 'Enter'].includes(event.key)) && actions.key(event.key)) {
-          event.preventDefault()
-          event.stopPropagation()
-        }
       }, { signal })
       this.slots.set('search', input)
       if (search.autoFocus) queueMicrotask(() => {
@@ -96,6 +94,20 @@ export class SuggestionControls {
     if (!replace('filters') && config.filters?.length) {
       const filters = document.createElement('div')
       filters.className = 'vsidian-suggestion-filters'
+      filters.setAttribute('role', 'group')
+      filters.addEventListener('keydown', event => {
+        if (event.defaultPrevented || event.isComposing || panel.composing || event.keyCode === 229 ||
+          event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+        const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
+        if (!step || this.filters.size < 2) return
+        const buttons = [...this.filters.values()]
+        const index = buttons.findIndex(button => button === event.target)
+        if (index < 0) return
+        event.preventDefault()
+        const next = buttons[(index + step + buttons.length) % buttons.length]
+        next.focus({ preventScroll: true })
+        next.click()
+      }, { signal })
       for (const filter of config.filters) {
         const button = document.createElement('button')
         button.type = 'button'
@@ -158,9 +170,30 @@ export class SuggestionControls {
     this.layout = layout
   }
 
+  isSearch(target: EventTarget | null): boolean {
+    return !!this.input && target === this.input
+  }
+
+  searchGridKey(event: KeyboardEvent): boolean {
+    const { key } = event
+    const horizontal = key === 'ArrowLeft' || key === 'ArrowRight'
+    if (!this.afterVertical) return horizontal && !this.input?.value
+    if (event.isComposing || event.keyCode === 229 || event.ctrlKey || event.altKey || event.metaKey) return false
+    if (key.length === 1 || key === 'Backspace' || key === 'Delete') this.navigating = false
+    if (!event.shiftKey && (key === 'ArrowUp' || key === 'ArrowDown')) this.navigating = true
+    return this.navigating && (horizontal || key === 'Home' || key === 'End')
+  }
+
   sync(query: string, filter?: string): void {
     if (this.input && !this.composing && this.input.value !== query) this.input.value = query
-    for (const [id, button] of this.filters) button.setAttribute('aria-pressed', String(id === filter))
+    for (const [id, button] of this.filters) {
+      const selected = id === filter
+      button.tabIndex = selected ? 0 : -1
+      if (selected && button.getAttribute('aria-pressed') !== 'true') {
+        button.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
+      }
+      button.setAttribute('aria-pressed', String(selected))
+    }
   }
 
   select(row?: HTMLElement, item?: AddonSuggestionItem): void {
@@ -169,7 +202,7 @@ export class SuggestionControls {
       if (row) this.input.setAttribute('aria-activedescendant', row.id)
       else this.input.removeAttribute('aria-activedescendant')
     }
-    for (const button of this.acceptButtons) button.disabled = !item
+    for (const button of this.acceptButtons) button.disabled = !item || !!item.disabled
     if (this.preview) this.preview.textContent = item?.preview ?? ''
   }
 }

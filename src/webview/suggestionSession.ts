@@ -1,7 +1,6 @@
 // 每个 Live 实例（含引用内部 Live）仅持有一个联想浮层。领域控制器提供
 // 锚点和内容；切模式、暂停、失焦与 Esc 都经同一入口撤下面板和领域资源。
-import type { Extension } from '@codemirror/state'
-import { EditorView, keymap } from '@codemirror/view'
+import { EditorView } from '@codemirror/view'
 import { TABLE_CELL_INPUT_CLASS } from './tableCellInput'
 
 /** 表格单格输入框是所属 Live 的另一条正文输入通道，不等于嵌入子实例。 */
@@ -50,7 +49,7 @@ export class SuggestionSession {
     return !!(this.editorFocused || this.current?.element.contains(document.activeElement))
   }
 
-  private escape(): void {
+  escape(): void {
     if (!this.current?.collapse?.()) this.close()
   }
 
@@ -73,17 +72,6 @@ export class SuggestionSession {
   attach(view: EditorView): void {
     this.editor = view
   }
-
-  readonly extension: Extension = [
-    keymap.of([{
-      key: 'Escape',
-      run: (view) => {
-        if (!this.current || view.compositionStarted) return false
-        this.escape()
-        return true
-      },
-    }]),
-  ]
 
   open(onClose: () => void, onCompositionStart: () => void): SuggestionPanel | null {
     const view = this.editor
@@ -131,12 +119,6 @@ export class SuggestionSession {
       onCompositionStart()
     }, { capture: true, signal })
     element.addEventListener('compositionend', () => { composing = false }, { capture: true, signal })
-    element.addEventListener('keydown', event => {
-      if (event.key !== 'Escape' || composing || event.isComposing || event.keyCode === 229) return
-      event.preventDefault()
-      event.stopPropagation()
-      this.escape()
-    }, { capture: true, signal })
     // 不转发给 webview 预载脚本；未处理的文本、Tab 和原生撤销仍归当前控件。
     element.addEventListener('keydown', event => event.stopPropagation(), { signal })
     // 固定定位：编辑器本身和外层滚动都会移动字段，候选列表内部滚动则不参与。

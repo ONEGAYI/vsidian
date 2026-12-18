@@ -26,6 +26,16 @@
   border-radius: 4px;
   cursor: pointer;
 }
+.vsidian-suggestion-item[aria-disabled=true] {
+  cursor: not-allowed;
+  color: var(--vscode-descriptionForeground, inherit);
+}
+.vsidian-suggestion-cell {
+  contain: paint;
+  pointer-events: none;
+  max-width: 100%;
+  min-width: 0;
+}
 .vsidian-suggestion-item:hover {
   background: var(--vscode-list-hoverBackground);
 }

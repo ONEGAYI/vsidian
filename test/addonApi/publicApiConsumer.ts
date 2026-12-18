@@ -439,11 +439,34 @@ export type Cm6LanguageSurface = Pick<
   'syntaxTree' | 'ensureSyntaxTree' | 'syntaxTreeAvailable'
 >
 export type SuggestionsSurface = Pick<NonNullable<VsidianAddonPageSdk['suggestions']>, 'register'>
+type Registration = Parameters<SuggestionsSurface['register']>[0]
+type Confirmation = {
+  readonly context: Parameters<Registration['query']>[0]
+  readonly item: Parameters<NonNullable<Registration['onAccept']>>[0]['item']
+  readonly stage: string
+  readonly filter?: string
+  readonly key: 'Enter' | 'Tab' | 'click'
+}
+export const legacyCommand: Parameters<AddonSdkCommandsFacet['register']>[1] = (target: AddonViewHandle | null) => {
+  if (target) target.editor.getSnapshot()
+}
+export const legacyExperiments = (old: Omit<Experiments, 'suggestionCell'>): Experiments => old
+export const consumeCell = (sdk: VsidianAddonPageSdk) =>
+  sdk.experimental.suggestionCell?.register('emoji', (root, item, signal) => {
+    root.textContent = item.label
+    signal.addEventListener('abort', () => root.replaceChildren(), { once: true })
+  })
+export const gridSample: Registration = {
+  id: 'grid', purpose: 'grid', name: 'Grid', trigger: ':', initialSelection: 'first',
+  controls: { search: { label: 'Grid', gridNavigation: 'afterVertical' } },
+  query: (_, { sessionSignal }) => sessionSignal?.aborted ? [] :
+    [{ id: 'a', label: 'A', disabled: true, disabledReason: 'Unavailable', insertText: '' }],
+}
 export type SuggestionRenderSurface = Pick<NonNullable<VsidianAddonPageSdk['experimental']['suggestionRender']>, 'register'>
 export type SuggestionLayoutSurface = Pick<NonNullable<VsidianAddonPageSdk['experimental']['suggestionLayout']>, 'register'>
 export type SuggestionControlsSurface = Pick<NonNullable<Parameters<SuggestionsSurface['register']>[0]['controls']>,
   'search' | 'filters' | 'buttons' | 'preview' | 'hints'>
-export type SuggestionHooks = Pick<Parameters<SuggestionsSurface['register']>[0], 'query' | 'onKey' | 'onAccept'>
+export type SuggestionHooks = Pick<Parameters<SuggestionsSurface['register']>[0], 'query' | 'onKey' | 'onAccept' | 'keyPolicy'>
 /** 单参数同步回调继续可注册；新组件可使用第二参数分批发布候选。 */
 export const syncSuggestionSample: SuggestionHooks = { query: ({ query }) => [{ id: 'copy', label: 'Copy', insertText: query }] }
 export const stagedSuggestionSample: SuggestionHooks = {
@@ -453,6 +476,12 @@ export const stagedSuggestionSample: SuggestionHooks = {
   },
   onKey: ({ key }) => key === '#' ? { kind: 'stage', stage: 'symbols' } : undefined,
   onAccept: ({ item }) => ({ kind: 'insert', text: item.insertText, keepOpen: true }),
+}
+export const keyboardSuggestionSample: SuggestionHooks = {
+  query: () => [],
+  keyPolicy: { modified: true, search: true },
+  onKey: ({ key, keyboard }) => key === 'Enter' && keyboard?.chord === 'ctrl+enter' && keyboard.source === 'search'
+    ? { kind: 'refresh' } : undefined,
 }
 export const sdkWithoutSuggestionsCompatible = (sdk: Omit<VsidianAddonPageSdk, 'suggestions'>): VsidianAddonPageSdk => sdk
 type Experiments = VsidianAddonPageSdk['experimental']
@@ -781,7 +810,7 @@ export type HostSettingsShapes = {
 /** #427 命令回调签名：携带目标视图句柄（无活动视图 null）——删参/改形即编译失败 */
 export const commandsHandlerParamPinned: Equals<
   Parameters<Parameters<AddonSdkCommandsFacet['register']>[1]>,
-  [AddonViewHandle | null]
+  [AddonViewHandle | null, Confirmation?]
 > = true
 
 /** #404 组件数据目录面（读写监听六入口 + 拒绝码钉住） */

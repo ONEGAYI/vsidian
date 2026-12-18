@@ -1,31 +1,34 @@
-import { getEffectiveBindings, normalizeChord, resolveKeybinding, type KeybindingOverrides, type BindingScope } from '../shared/keybindings'
+import { normalizeChord, resolveKeybinding, type KeybindingOverrides, type BindingScope } from '../shared/keybindings'
 
-/** KeyboardEvent → 平台无关的键位文字；修饰键自身及组合输入不参与路由。 */
-export function keyStep(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey' | 'isComposing'>): string | null {
-  if (event.isComposing || event.key === 'Process' || event.key === 'Dead') return null
-  const aliases: Record<string, string> = {
-    ' ': 'space', Escape: 'escape', ArrowUp: 'up', ArrowDown: 'down',
-    ArrowLeft: 'left', ArrowRight: 'right', PageUp: 'pageup', PageDown: 'pagedown',
-    '+': 'equal', '=': 'equal', Add: 'equal',
-    '-': 'minus', Subtract: 'minus',
-    ',': 'comma', '.': 'period', '/': 'slash',
-    '\\': 'backslash', ';': 'semicolon', "'": 'quote', '[': 'bracketleft', ']': 'bracketright',
-    // #413（#409 T02）shift 上档符号 → 物理键名：美式布局下 Shift 把符号键
-    // 换成上档字符（Ctrl+Shift+[ 的实际事件字符是 `{`），validKey 白名单
-    // 只有物理键名——上档字符折回物理键，修饰键由 event.shiftKey 携带。
-    // 盘点口径 = validKey 白名单的符号键逐个补全上档形态（`+`→equal 既有），
-    // 数字键上档（!@#$%^&*()）不映射——数字族非「符号键」且无默认绑定消费，
-    // 留待实需增量；非美式布局不做物理键换算（既有键位模型边界）。
-    // 设置页键位捕获同用 keyStep，同源受益。
-    '{': 'bracketleft', '}': 'bracketright', '_': 'minus', '<': 'comma',
-    '>': 'period', '?': 'slash', '|': 'backslash', ':': 'semicolon', '"': 'quote',
-  }
+type KeyInput = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey' | 'isComposing'> &
+  Partial<Pick<KeyboardEvent, 'keyCode' | 'getModifierState'>>
+
+export function isCompositionKey(event: KeyInput): boolean {
+  return event.isComposing || event.keyCode === 229 || ['Process', 'Dead', 'Unidentified', 'AltGraph'].includes(event.key) ||
+    event.getModifierState?.('AltGraph') === true
+}
+
+/** 录制和执行使用同一份美式布局符号表，修饰键仍由事件提供。 */
+const aliases: Record<string, string> = {
+  ' ': 'space', Escape: 'escape', ArrowUp: 'up', ArrowDown: 'down',
+  ArrowLeft: 'left', ArrowRight: 'right', PageUp: 'pageup', PageDown: 'pagedown',
+  '+': 'equal', '=': 'equal', Add: 'equal',
+  '-': 'minus', Subtract: 'minus',
+  ',': 'comma', '.': 'period', '/': 'slash',
+  '\\': 'backslash', ';': 'semicolon', "'": 'quote', '[': 'bracketleft', ']': 'bracketright',
+  '!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8', '(': '9', ')': '0',
+  '{': 'bracketleft', '}': 'bracketright', '_': 'minus', '<': 'comma',
+  '>': 'period', '?': 'slash', '|': 'backslash', ':': 'semicolon', '"': 'quote',
+}
+
+export function keyStep(event: KeyInput): string | null {
+  if (isCompositionKey(event)) return null
   const key = aliases[event.key] ?? event.key.toLowerCase()
   return normalizeChord(`${event.ctrlKey ? 'ctrl+' : ''}${event.altKey ? 'alt+' : ''}${event.shiftKey ? 'shift+' : ''}${event.metaKey ? 'meta+' : ''}${key}`)
 }
 
 export class KeybindingRouter {
-  private prefix: { step: string; scope: BindingScope; context?: BindingScope } | null = null
+  private prefix: { step: string; scope: BindingScope; context?: BindingScope; session?: AbortSignal; target: EventTarget | null } | null = null
   private timer: ReturnType<typeof setTimeout> | undefined
 
   constructor(
@@ -35,21 +38,31 @@ export class KeybindingRouter {
   ) {}
 
   update(overrides: KeybindingOverrides): void { this.overrides = overrides; this.cancel() }
+  private readonly clearPrefix = () => this.cancel()
+
   cancel(): void {
+    this.prefix?.session?.removeEventListener('abort', this.clearPrefix)
     this.prefix = null
     if (this.timer) clearTimeout(this.timer)
     this.timer = undefined
   }
 
   handle(event: KeyboardEvent, mode: 'live' | 'reading', inEditor: boolean, allowWrites = true,
-    { context, nativePaste = false, only }: { context?: Exclude<BindingScope, 'editor'>; nativePaste?: boolean; only?: string } = {},
+    { context, nativePaste = false, session, beforeEditorDefault, step = keyStep(event) }: {
+      context?: Exclude<BindingScope, 'editor'>
+      nativePaste?: boolean
+      step?: string | null
+      session?: AbortSignal
+      beforeEditorDefault?: () => boolean
+    } = {},
   ): boolean {
-    if (this.prefix && (this.prefix.context !== context || (!inEditor && this.prefix.scope === 'editor'))) {
+    if (session?.aborted || !step && isCompositionKey(event)) { this.cancel(); return false }
+    if (this.prefix && (this.prefix.session !== session || this.prefix.target !== event.target ||
+        this.prefix.context !== context || (!inEditor && this.prefix.scope === 'editor'))) {
       this.cancel()
     }
     if (!inEditor && !context) return false
     if (event.key === 'Escape' && this.prefix) { this.cancel(); event.preventDefault(); event.stopPropagation(); return true }
-    const step = keyStep(event)
     if (!step) return false
 
     const candidates: [BindingScope, string][] = []
@@ -63,8 +76,9 @@ export class KeybindingRouter {
     for (const [scope, chord] of candidates) {
       const result = resolveKeybinding(this.overrides, mode, chord, allowWrites, scope)
       if (result.kind === 'none') continue
-      if (only && (result.kind === 'command' ? result.id !== only :
-        !getEffectiveBindings(this.overrides, only).some(binding => binding.startsWith(chord + ' ')))) continue
+      // 已配置的编辑键和已开始的弦优先；单段出厂默认键允许会话先处理。
+      if (scope === 'editor' && chord === step && result.kind === 'command' &&
+        !Object.hasOwn(this.overrides, result.id) && beforeEditorDefault?.()) return true
       const handled = result.kind === 'command' ? this.contextual?.(result.id) : undefined
       if (handled === false) continue
       // 截断 VS Code webview 预加载脚本在 window 冒泡阶段向工作台转发。
@@ -75,7 +89,8 @@ export class KeybindingRouter {
           (chord === 'ctrl+v' || chord === 'meta+v')) return true
       event.preventDefault()
       if (result.kind === 'prefix') {
-        this.prefix = { step, scope, context }
+        this.prefix = { step, scope, context, session, target: event.target }
+        session?.addEventListener('abort', this.clearPrefix, { once: true })
         this.timer = setTimeout(() => this.cancel(), 1200)
       } else if (handled !== true) {
         this.execute(result.id)

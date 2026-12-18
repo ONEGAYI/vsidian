@@ -3,7 +3,7 @@ import { FORMAT_OPERATIONS } from './formatOperations'
 import type { MessageKey } from './locales/en'
 
 export type BindingMode = 'live' | 'reading' | 'both'
-export type BindingScope = 'editor' | 'pdfHover'
+export type BindingScope = 'editor' | 'pdfHover' | 'suggestion'
 export interface KeybindingOperation {
   id: string
   command: string
@@ -294,7 +294,9 @@ export const UI_OPERATIONS = [
   { id: 'footnoteDelete', command: 'onegayi.vsidian.footnote.delete', titleKey: 'command.footnote.delete.title', mode: 'live', writes: true, defaults: [] },
   { id: 'footnoteInsert', command: 'onegayi.vsidian.footnote.insert', titleKey: 'command.footnote.insert.title', mode: 'live', writes: true, defaults: [] },
   { id: 'suggestionsInvoke', command: 'onegayi.vsidian.suggestions.invoke', titleKey: 'command.suggestions.invoke.title', mode: 'live', writes: false, defaults: ['ctrl+space'] },
-  { id: 'suggestionsNext', command: 'onegayi.vsidian.suggestions.next', titleKey: 'command.suggestions.next.title', mode: 'live', writes: false, defaults: ['ctrl+alt+space'] },
+  { id: 'suggestionsNext', command: 'onegayi.vsidian.suggestions.next', titleKey: 'command.suggestions.next.title', mode: 'live', writes: false, scope: 'suggestion', defaults: ['ctrl+alt+space'] },
+  { id: 'suggestionsFilterNext', command: 'onegayi.vsidian.suggestions.filterNext', titleKey: 'command.suggestions.filterNext.title', mode: 'live', writes: false, scope: 'suggestion', defaults: ['alt+bracketright'] },
+  { id: 'suggestionsFilterPrevious', command: 'onegayi.vsidian.suggestions.filterPrevious', titleKey: 'command.suggestions.filterPrevious.title', mode: 'live', writes: false, scope: 'suggestion', defaults: ['alt+bracketleft'] },
   { id: 'calloutInsert', command: 'onegayi.vsidian.callout.insert', titleKey: 'command.callout.insert.title', mode: 'live', writes: true, defaults: [] },
   // #656（Callout T05）「修改当前 callout 类型」：焦点光标最内层 callout
   // 经宿主输入框（showInputBox 现有输入框架）改写类型标识（保留标题／
@@ -408,13 +410,11 @@ function operationById(id: string): KeybindingOperation | undefined {
  *  语义），#427 起放行；宿主/操作系统可能占用个别修饰组合（如宿主标签
  *  切换），注册成功不保证按键事件可达——组件文档明示。 */
 export function chordContainsReservedTab(chord: string): boolean {
-  return chord.split(' ').some((step) => {
-    const parts = step.split('+')
-    if (!parts.includes('tab')) {
-      return false
-    }
-    return !parts.some((p) => p === 'ctrl' || p === 'alt' || p === 'meta')
-  })
+  return chord.split(' ').some(isReservedTabStep)
+}
+
+function isReservedTabStep(step: string): boolean {
+  return step === 'tab' || step === 'shift+tab'
 }
 
 const modifiers = new Set(['ctrl', 'alt', 'shift', 'meta'])
@@ -441,16 +441,44 @@ export function normalizeChord(value: string): string | null {
   return normalized.join(' ')
 }
 
+const historySteps = new Set(['ctrl+z', 'meta+z', 'ctrl+shift+z', 'shift+meta+z', 'ctrl+y', 'meta+y'])
+
+/** 持久化键位跨平台同步，两种 Mod 都必须保留。输入为规范键名。 */
+export function isHistoryStep(step: string): boolean {
+  return historySteps.has(step)
+}
+
+function reservedProblem(chord: string, scope: BindingScope) {
+  for (const step of chord.split(' ')) {
+    if (isHistoryStep(step)) return 'history-forbidden'
+    if (step === 'escape' || step.endsWith('+escape')) return 'escape-forbidden'
+    if (scope === 'editor' && isReservedTabStep(step)) return 'tab-forbidden'
+  }
+  return null
+}
+
+export function bindingPolicyProblem(chord: string, scope: BindingScope) {
+  const normalized = normalizeChord(chord)
+  return normalized ? reservedProblem(normalized, scope) : 'invalid-chord'
+}
+
 export function isKeybindingOperationId(value: unknown): value is string {
   return typeof value === 'string' && (byId.has(value) || runtimeOps.has(value))
 }
 
 /** 缺键=跟随当前默认；空数组=明确禁用；非空=用户覆盖。 */
-export function getEffectiveBindings(overrides: KeybindingOverrides, operationId: string): readonly string[] {
+export function recordedBindings(overrides: KeybindingOverrides, operationId: string): readonly string[] {
   const op = operationById(operationId)
   if (!op) return []
   return Object.prototype.hasOwnProperty.call(overrides, operationId)
     ? overrides[operationId] : op.defaults
+}
+
+/** 保留旧存档供设置页修正；执行、提示和冲突计算不使用失效绑定（含其首段）。 */
+export function getEffectiveBindings(overrides: KeybindingOverrides, operationId: string): readonly string[] {
+  const op = operationById(operationId)
+  if (!op) return []
+  return recordedBindings(overrides, operationId).filter(chord => !reservedProblem(chord, operationScope(op)))
 }
 
 export function sanitizeStoredOverrides(stored: unknown): KeybindingOverrides {
@@ -543,17 +571,27 @@ export function applyBindingChange(overrides: KeybindingOverrides, operationId: 
   bindings: readonly string[], replaceConflicts: boolean): BindingChangeResult {
   if (!isKeybindingOperationId(operationId)) return { ok: false, reason: 'invalid', conflicts: [] }
   const normalized = bindings.map(normalizeChord)
-  if (normalized.some((v) => !v) || new Set(normalized).size !== normalized.length ||
-    normalized.some((a, index) => normalized.some((b, other) => index !== other && chordOverlap(a!, b!)))) {
+  const scope = operationScope(operationById(operationId)!)
+  if (normalized.some(v => !v) || new Set(normalized).size !== normalized.length) {
     return { ok: false, reason: 'invalid', conflicts: [] }
   }
   const desired = normalized as string[]
-  const conflicts = [...new Set(desired.flatMap((chord) => findBindingConflicts(overrides, operationId, chord)))]
+  // 已存的保留段可原样保留或移除，但不能新增，也不参与抢占/替换。
+  const active: string[] = []
+  for (const chord of desired) {
+    if (reservedProblem(chord, scope)) {
+      if (!overrides[operationId]?.includes(chord)) return { ok: false, reason: 'invalid', conflicts: [] }
+    } else {
+      if (active.some(other => chordOverlap(other, chord))) return { ok: false, reason: 'invalid', conflicts: [] }
+      active.push(chord)
+    }
+  }
+  const conflicts = [...new Set(active.flatMap(chord => findBindingConflicts(overrides, operationId, chord)))]
   if (conflicts.length && !replaceConflicts) return { ok: false, reason: 'conflict', conflicts }
   const next = { ...overrides, [operationId]: desired }
   for (const id of conflicts) {
-    next[id] = getEffectiveBindings(overrides, id).filter((binding) =>
-      !desired.some((chord) => chordOverlap(binding, chord)))
+    next[id] = recordedBindings(overrides, id).filter((binding) =>
+      reservedProblem(binding, scope) || !active.some((chord) => chordOverlap(binding, chord)))
   }
   return { ok: true, overrides: next }
 }

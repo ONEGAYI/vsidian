@@ -230,13 +230,18 @@ export const addonT15InputCases: Array<[string, () => Promise<void>]> = [
     await waitForText(file, '一次撤销恢复查询', t => t === typed)
     // #873：自动触发后焦点进入真实可见的搜索框，面板不向正文回写查询。
     await typeAt(file, typed.replace(/\r\n/g, '\n').length, ' @')
-    await poll('符号列表与独立搜索框绘制且聚焦', async () => {
+    const expectSymbols = async (count: number) => {
       const state = await vscode.commands.executeCommand<{ paint?: { suggestions?: {
         visible: boolean; searchFocused?: boolean; itemCount: number
       } } }>('onegayi.vsidian._test.requestViewState', uri, 0)
       const list = state?.paint?.suggestions
-      return list?.visible && list.searchFocused && list.itemCount === 26 ? true : undefined
-    })
+      return list?.visible && list.searchFocused && list.itemCount === count ? true : undefined
+    }
+    await poll('符号列表与独立搜索框绘制且聚焦', () => expectSymbols(26))
+    await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, { kind: 'ui.command', op: 'suggestionsFilterNext' })
+    await poll('切到数学标签后搜索框保持聚焦', () => expectSymbols(25))
+    await vscode.commands.executeCommand('onegayi.vsidian._test.postToPanel', uri, { kind: 'ui.command', op: 'suggestionsFilterPrevious' })
+    await poll('切回全部标签', () => expectSymbols(26))
     await waitForText(file, '只写触发文本', t => t === typed + ' @')
   }],
 

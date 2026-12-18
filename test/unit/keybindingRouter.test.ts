@@ -69,6 +69,32 @@ describe('编辑器按键路由', () => {
   })
 })
 
+it('数字上档、切签与输入法键归一化', () => {
+  for (const [i, char] of [...'!@#$%^&*()'].entries()) {
+    expect(keyStep(new KeyboardEvent('keydown', { key: char, shiftKey: true }))).toBe('shift+' + (i + 1) % 10)
+  }
+  for (const [k, expected] of [[']', 'alt+bracketright'], ['[', 'alt+bracketleft']]) {
+    expect(keyStep(new KeyboardEvent('keydown', { key: k, altKey: true }))).toBe(expected)
+  }
+  const alt = new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, altKey: true })
+  expect(keyStep(alt)).toBe('ctrl+alt+m')
+  vi.spyOn(alt, 'getModifierState').mockImplementation(k => k === 'AltGraph')
+  expect(keyStep(alt)).toBeNull()
+  expect(keyStep(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229 }))).toBeNull()
+})
+
+it('面板两段键不跨会话、不向编辑器泄漏', () => {
+  const hit = vi.fn()
+  const router = new KeybindingRouter({ suggestionsNext: ['ctrl+k ctrl+b'] }, hit)
+  const session = new AbortController()
+  const route = (event: KeyboardEvent) => router.handle(event, 'live', false, false,
+    { context: 'suggestion', session: session.signal })
+  expect(route(key('k'))).toBe(true)
+  session.abort()
+  expect(route(key('b'))).toBe(false)
+  expect(hit).not.toHaveBeenCalled()
+})
+
 // 键位捕获的词汇归一（验收报障回归钉：主键盘 = 此前被拒——aliases 有
 // '+'→equal 却漏裸 '='，Alt+= 在设置页捕获框无反应；小键盘 Add/Subtract
 // 文字形态同缺口。红证据：修复前 bundle 探针 keyStep({key:'='}) → null。
@@ -115,12 +141,6 @@ describe('keyStep shift 上档符号映射（#413）', () => {
     expect(keyStep(shiftKey('"', true))).toBe('ctrl+shift+quote')
     // 既有词条不回归：+ → equal（#236 验收报障钉住的先例）
     expect(keyStep(shiftKey('+', true))).toBe('ctrl+shift+equal')
-  })
-
-  it('数字键上档字符（!@#$% 等）不归一——白名单口径是符号键，数字族留待实需增量', () => {
-    expect(keyStep(shiftKey('!'))).toBeNull()
-    expect(keyStep(shiftKey('@'))).toBeNull()
-    expect(keyStep(shiftKey('('))).toBeNull()
   })
 
   it('注册表默认键位真实路由：Ctrl+Shift+[ / ] 命中折叠/展开，Ctrl+K 弦命中切换与全量', () => {

@@ -7,6 +7,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, beforeEach, vi, afterEach } from 'vitest'
 import { EditorSelection } from '@codemirror/state'
+import { KeybindingRouter } from '../../src/webview/keybindingRouter'
 import { keymap } from '@codemirror/view'
 import { defaultKeymap } from '@codemirror/commands'
 import { WebviewSyncController, type VsCodeBridge } from '../../src/webview/syncController'
@@ -2158,10 +2159,12 @@ describe('F3：无 ID 块接受前的未出站编辑核对（hasUnsentLocalEdits
         doc: '[[../资料/方案.md#^]]',
         // liveDecorationsField 在场（空数据）让 inCodeContext 不落入
         // 「无装饰=防御性视为代码上下文」分支（生产装配恒有该字段）
-        extensions: [suggestions.extension, input.keymap, liveDecorationsField],
+        extensions: [input.extension, liveDecorationsField],
       }),
     })
     suggestions.attach(view)
+    const router = new KeybindingRouter({}, () => {})
+    view.contentDOM.addEventListener('keydown', event => input.keyboard(event, router, true), true)
     view.focus()
     const blockItem: WikilinkBlockItem = {
       id: 'C:\vault\资料\方案.md#^4', blockId: '', snippet: '会议记录',

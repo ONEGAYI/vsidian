@@ -421,6 +421,7 @@ import {
   standaloneBlockIdOf,
 } from '../shared/blockId'
 import { parseTableDelimiter, quoteDepthOfLine, tableRowCellsForColumns } from '../shared/tableCells'
+import { wasArbitrated } from './suggestionKeyboard'
 import { TABLE_CELL_INPUT_CLASS } from './tableCellInput'
 import { hasCopyableTableRegion, runCreateTable, runTableEdit, runTableEditAt, selectedTableRegionMarkdown, tableRowsAt } from './tableEditing'
 import { planTableRegionDelete, serializeTableRegion, type TableRegion } from './tableRegion'
@@ -1147,6 +1148,7 @@ export class WebviewSyncController {
   /** #217 验收反馈：Ctrl/Cmd 修饰键 keyup 监听（状态类维护；keydown 复用 docKeydown） */
   private docKeyup: ((e: KeyboardEvent) => void) | undefined
   private readonly keybindingRouter: KeybindingRouter
+  private readonly cancelChord = () => this.keybindingRouter.cancel()
   // ---- #238 选下一处相同词：查找选项条（迷你三按钮）与会话簿记 ----
   /** 选项条 DOM（常驻，显隐由 -open 类控制；非模态：不抢焦点不占弹窗槽） */
   private occurrenceBarEl: HTMLElement | undefined
@@ -1371,6 +1373,9 @@ export class WebviewSyncController {
     }, id => {
       if (id === 'suggestionsInvoke') return this.invokeSuggestions()
       if (id === 'suggestionsNext') return this.addonSuggestions.cycle()
+      if (id === 'suggestionsFilterNext' || id === 'suggestionsFilterPrevious') {
+        return this.addonSuggestions.forTarget(document.activeElement)?.cycleFilter(id === 'suggestionsFilterNext' ? 1 : -1) ?? false
+      }
       const directKey = this.addonCommands?.suggestionKey(id)
       return directKey ? this.invokeSuggestions(directKey) : undefined
     })
@@ -1819,9 +1824,11 @@ export class WebviewSyncController {
     // document 捕获先于 VS Code webview 预加载脚本的 window 冒泡转发。
     this.docKeydown = (e: KeyboardEvent) => {
       if (this.richPasteDialog?.isOpen()) return
-      if (suggestionViewFor(e.target)) {
-        // 搜索框等控件不触发正文操作。只有轮换键仍归平台。
-        this.keybindingRouter.handle(e, 'live', true, false, { only: 'suggestionsNext' })
+      if (wasArbitrated(e)) return
+      const suggestion = this.addonSuggestions.forTarget(e.target)
+      // 面板控件不能进入正文的保存、修饰键悬浮或编辑命令路径。
+      if (suggestion && suggestionViewFor(e.target)) {
+        suggestion.keyboard(e, this.keybindingRouter, false)
         return
       }
       // YAML 草稿的输入和快捷键只归浮层，不走主文档或嵌入的快捷键路由。
@@ -1892,10 +1899,9 @@ export class WebviewSyncController {
       const withinEditor = !!target && (target === document ||
         !!this.bodyEl?.contains(target) || !!this.findPanel?.contains(target))
       const inEditor = liveFocused || readingFocused || withinEditor || embedFocused
-      // 已打开的面板先交给会话自身的 Esc 链；不能被组件直达键或用户改绑拦走。
-      if (e.key === 'Escape' && (liveFocused || embedFocused) &&
-        (this.embedFocusedLive() ?? this.live)?.hasActiveSuggestion()) {
-        this.keybindingRouter.cancel()
+      if (suggestion) {
+        suggestion.keyboard(e, this.keybindingRouter, !this.isHibernateWriteBlocked() &&
+          (liveFocused || embedFocused || !!this.view && isLiveEditorTextInput(this.view, target)))
         return
       }
       // 指针悬停时焦点仍可能留在正文；键盘打开后焦点则进入 PDF 浮层。
@@ -1923,6 +1929,8 @@ export class WebviewSyncController {
       }
     }
     document.addEventListener('keydown', this.docKeydown, true)
+    document.addEventListener('focusout', this.cancelChord, true)
+    document.addEventListener('compositionstart', this.cancelChord, true)
     this.docKeyup = (e: KeyboardEvent) => {
       if (e.key === 'Control' || e.key === 'Meta') {
         this.updateLinkModState(e)
@@ -2469,6 +2477,8 @@ export class WebviewSyncController {
     this.overlayAnchorObserver = null
     if (this.docKeydown) {
       document.removeEventListener('keydown', this.docKeydown, true)
+      document.removeEventListener('focusout', this.cancelChord, true)
+      document.removeEventListener('compositionstart', this.cancelChord, true)
       this.docKeydown = undefined
     }
     if (this.docKeyup) {
@@ -3865,6 +3875,8 @@ export class WebviewSyncController {
           case 'footnoteInsert': this.runFootnoteInsert(); break
           case 'suggestionsInvoke': this.invokeSuggestions(); break
           case 'suggestionsNext': this.addonSuggestions.cycle(); break
+          case 'suggestionsFilterNext': this.addonSuggestions.forTarget(document.activeElement)?.cycleFilter(1); break
+          case 'suggestionsFilterPrevious': this.addonSuggestions.forTarget(document.activeElement)?.cycleFilter(-1); break
           case 'calloutInsert': this.runCalloutInsertCommand(); break
           case 'calloutChangeType': this.runCalloutChangeTypeCommand(); break
           // VSCode 编辑器操作族（命令面板入口；快捷键走 router 本地分支直达，
@@ -12882,9 +12894,12 @@ export class WebviewSyncController {
     const preview = document.querySelector<HTMLElement>('.cm-content .vsidian-suggestion-inline-preview')
     const suggestionSearch = suggestionList?.querySelector<HTMLElement>('.vsidian-suggestion-search')
     const custom = suggestionList?.querySelector<HTMLElement>('[data-suggestion-slot]')
+    const cell = suggestionList?.querySelector<HTMLElement>('.vsidian-suggestion-cell')
     const gridItems = suggestionList?.querySelectorAll<HTMLElement>('.vsidian-suggestion-grid [role=option]')
     const suggestions = suggestionList ? {
       visible: hitPaintedElement(suggestionList),
+      ...(cell && hitPaintedElement(cell.shadowRoot?.firstElementChild as HTMLElement, cell.parentElement!)
+        ? { cellPainted: true } : {}),
       ...(custom && hitPaintedElement(custom) ? { customSlot: custom.dataset.suggestionSlot } : {}),
       ...(suggestionSearch ? { searchFocused: document.activeElement === suggestionSearch && hitPaintedElement(suggestionSearch) } : {}),
       ...(preview && hitPaintedElement(preview) ? { preview: preview.textContent ?? '' } : {}),

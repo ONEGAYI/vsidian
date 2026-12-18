@@ -378,6 +378,7 @@ export const en = {
   'keybindingSettings.conflictReset': 'Restoring the default conflicts with {names}. You can replace the existing shortcut.',
   'keybindingSettings.conflictRow': 'Conflicts with {names}.',
   'keybindingSettings.invalid': 'Invalid shortcut; not saved.',
+  'keybindingSettings.reserved': 'Reserved shortcut. Record a different shortcut.',
   'keybindingSettings.resetFailed': 'Failed to restore the default.',
   'keybindingSettings.searchNamePlaceholder': 'Search action names',
   /** 搜索框内键盘图标按钮（#155）：点击切换为按键捕获过滤模式 */
@@ -1706,6 +1707,8 @@ export const en = {
   'command.footnote.insert.title': 'Insert footnote',
   'command.suggestions.invoke.title': 'Show input suggestions',
   'command.suggestions.next.title': 'Switch to next input suggestion',
+  'command.suggestions.filterNext.title': 'Switch to next suggestion filter',
+  'command.suggestions.filterPrevious.title': 'Switch to previous suggestion filter',
   'contextMenu.footnote': 'Footnote',
   'command.callout.insert.title': 'Insert/convert callout',
   'command.callout.changeType.title': 'Change current callout type',

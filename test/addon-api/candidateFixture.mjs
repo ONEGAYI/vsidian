@@ -34,6 +34,11 @@ const beforePromotion = '366136cc5c5653717f425a94ff727057c9ae31c0'
 // 复演五项已决定转正、尚未升版 1.23.0 / API 1.11.0 时的候选组装、跨日重试与落账。
 const beforePromotionRelease = 'c67752fbc3bbd3aac5a19b6369c44eaddcdfdda4'
 const snapshot = new Map()
+// 历史实验盘点必须同时还原当时的公开声明和宿主/页面装配，不能混入新入口。
+const suggestionSources = [
+  'src/shared/addonCommands.ts', 'src/shared/addonSuggestions.ts', 'src/shared/addonSuggestionLayout.ts',
+  'src/shared/addonPage.ts', 'src/host/addons/addonRegistry.ts', 'src/webview/addonPageLoader.ts',
+]
 function restoreSnapshot(sim, commit, files) {
   for (const file of files) {
     const key = `${commit}:${file}`
@@ -47,14 +52,14 @@ function restoreSnapshot(sim, commit, files) {
 export function buildUndecidedTree(options) {
   return restoreSnapshot(buildSimTree(options), beforePromotion, [
     baselinePath, 'docs/addons/api-reference.md', 'test/addon-api/release-evidence.json',
-    'src/shared/addonApiCatalog.ts', 'src/shared/addonIdentity.ts', 'src/shared/addonPage.ts',
+    'src/shared/addonApiCatalog.ts', 'src/shared/addonIdentity.ts', ...suggestionSources,
     'src/shared/addonFoldApi.ts', 'src/shared/addonEditApi.ts', 'src/shared/addonSyntaxApi.ts',
-    'src/shared/addonHostSettingsApi.ts', 'src/webview/addonPageLoader.ts',
+    'src/shared/addonHostSettingsApi.ts',
   ])
 }
 export function buildPrePromotionReleaseTree(options) {
   return restoreSnapshot(buildSimTree(options), beforePromotionRelease, [
     baselinePath, 'package.json', 'docs/addons/api-reference.md', 'test/addon-api/release-evidence.json',
-    'src/shared/addonApiCatalog.ts', 'src/shared/addonIdentity.ts',
+    'src/shared/addonApiCatalog.ts', 'src/shared/addonIdentity.ts', ...suggestionSources,
   ])
 }

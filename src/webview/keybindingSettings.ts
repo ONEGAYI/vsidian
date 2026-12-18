@@ -7,13 +7,13 @@
 // 清空/恢复默认收进 ⋯ 菜单）、点 ＋ 原位变 ✓ 就地出现键位捕获签。
 import {
   KEYBINDING_FILTER_KINDS, allKeybindingOperations, applyBindingChange,
-  findConflictedOperationIds, formatBindingLabel, getEffectiveBindings,
-  operationMatchesFilter, type KeybindingFilterKind, type KeybindingOverrides,
+  bindingPolicyProblem, findConflictedOperationIds, formatBindingLabel, getEffectiveBindings, recordedBindings,
+  operationMatchesFilter, type BindingScope, type KeybindingFilterKind, type KeybindingOverrides,
 } from '../shared/keybindings'
 import { t } from '../shared/i18n'
 import type { MessageKey } from '../shared/locales/en'
 import type { SettingsPageBridge, SettingsPageSection } from './settingsPageView'
-import { keyStep } from './keybindingRouter'
+import { isCompositionKey, keyStep } from './keybindingRouter'
 import { isHostToWebview } from '../shared/protocol'
 
 /** 冲突文案等的操作名取词（id 为运行时来源，未登记 id 回退显示 id 本身）。
@@ -298,7 +298,7 @@ export class KeybindingSettingsSection implements SettingsPageSection {
   }
 
   /** 键位捕获签（#155）：就地录制单段或两段键位；Enter/✓ 提交、Esc/失焦取消 */
-  private buildCaptureInput(operationId: string, bindings: readonly string[]): HTMLInputElement {
+  private buildCaptureInput(operationId: string, bindings: readonly string[], scope: BindingScope): HTMLInputElement {
     const input = el('input', 'vsidian-keybindings-capture') as HTMLInputElement
     input.readOnly = true
     input.placeholder = t('keybindingSettings.capturePlaceholder')
@@ -307,12 +307,15 @@ export class KeybindingSettingsSection implements SettingsPageSection {
     input.addEventListener('keydown', (event) => {
       event.preventDefault()
       event.stopPropagation()
-      if (event.key === 'Escape') { this.cancelCapture(); return }
-      if (event.key === 'Enter') {
+      if (isCompositionKey(event)) return
+      const bare = !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey
+      if (this.statusEl) this.statusEl.textContent = this.status
+      if (bare && event.key === 'Escape') { this.cancelCapture(); return }
+      if (bare && event.key === 'Enter') {
         if (this.draft) this.commitCapture(operationId, bindings)
         return
       }
-      if (event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      if (bare && event.key === 'Backspace') {
         this.draft = ''
         this.draftRaw = ''
         input.value = ''
@@ -324,6 +327,10 @@ export class KeybindingSettingsSection implements SettingsPageSection {
       const step = keyStep(event)
       if (!step) return
       const chord = this.draftRaw ? `${this.draftRaw} ${step}` : step
+      if (bindingPolicyProblem(chord, scope)) {
+        if (this.statusEl) this.statusEl.textContent = t('keybindingSettings.reserved')
+        return
+      }
       this.draftRaw = chord.includes(' ') ? '' : chord
       this.draft = chord
       input.value = formatBindingLabel(chord)
@@ -433,7 +440,7 @@ export class KeybindingSettingsSection implements SettingsPageSection {
       event.preventDefault()
       event.stopPropagation()
       if (event.key === 'Escape') { this.setKeyMode(false); return }
-      if (event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      if (event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
         this.keyQuery = ''
         this.keyQueryRaw = ''
         nameSearch.value = ''
@@ -520,7 +527,7 @@ export class KeybindingSettingsSection implements SettingsPageSection {
     const filtered = allKeybindingOperations().filter((op) =>
       titleOf(op).toLocaleLowerCase().includes(query) &&
       operationMatchesFilter(this.overrides, op.id, this.filter, conflicted) &&
-      (!this.keyQuery || getEffectiveBindings(this.overrides, op.id).some((binding) =>
+      (!this.keyQuery || recordedBindings(this.overrides, op.id).some((binding) =>
         binding === this.keyQuery || binding.startsWith(`${this.keyQuery} `))))
     if (!filtered.length) parent.append(el('p', 'vsidian-settings-empty', t('keybindingSettings.noMatch')))
     for (const op of filtered) {
@@ -537,7 +544,7 @@ export class KeybindingSettingsSection implements SettingsPageSection {
           : op.mode === 'live' ? 'keybindingSettings.modeLive' : 'keybindingSettings.modeReading')
           + (addonId !== undefined ? ` · ${addonId}` : '')))
       row.append(name)
-      const bindings = getEffectiveBindings(this.overrides, op.id)
+      const bindings = recordedBindings(this.overrides, op.id)
       const controls = el('div', 'vsidian-keybindings-row-controls')
       const tags = el('div', 'vsidian-keybindings-tags')
       if (!bindings.length && this.selected !== op.id) {
@@ -547,10 +554,11 @@ export class KeybindingSettingsSection implements SettingsPageSection {
         const tag = el('span', 'vsidian-keybindings-tag')
         tag.append(el('kbd', '', formatBindingLabel(binding)), this.button('×', () =>
           this.save(op.id, bindings.filter((item) => item !== binding)), 'vsidian-keybindings-remove'))
+        if (bindingPolicyProblem(binding, op.scope ?? 'editor')) tag.append(t('keybindingSettings.reserved'))
         tags.append(tag)
       }
       // 捕获签在键位牌之后（对齐参考基准：就地录制签紧邻 ＋/✓）
-      if (this.selected === op.id) tags.append(this.buildCaptureInput(op.id, bindings))
+      if (this.selected === op.id) tags.append(this.buildCaptureInput(op.id, bindings, op.scope ?? 'editor'))
       controls.append(tags)
       // ⋯ 更多操作菜单（#155）：清空绑定/恢复默认收进行内菜单，一次只开一个
       const menuWrap = el('div', 'vsidian-keybindings-menu-wrap')

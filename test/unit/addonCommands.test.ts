@@ -79,6 +79,12 @@ describe('T10 命名空间与局部 ID 校验', () => {
   })
 })
 
+it('组件默认键不能以历史或 Escape 作为任一段', () => {
+  for (const chord of ['cmd+z', 'ctrl+k meta+y', 'escape ctrl+b', 'ctrl+shift+z']) {
+    expect(addonDefaultBindingsProblem([chord])).not.toBeNull()
+  }
+})
+
 describe('T10 默认绑定校验', () => {
   it('无修饰 Tab 通道被拒（裸 Tab 与 Shift+Tab，含 chord 段）——#125 三段优先级铁律', () => {
     expect(addonDefaultBindingsProblem(['tab'])).toBe('tab-forbidden')

@@ -272,6 +272,19 @@ describe('#427 命令回调目标视图句柄', () => {
     expect(seen).toEqual([source])
   })
 
+  it('普通命令无确认上下文，确认命令异常不报告执行成功', () => {
+    const { runtime, faults } = makeRuntime()
+    const seen: unknown[] = []
+    runtime.registerCommand(ADDON, 1, { id: 'check', title: 'Check', mode: 'live' }, (target, accepted) => {
+      seen.push(accepted)
+      if (target) throw new Error('failed')
+    })
+    expect(runtime.execute(ADDON + '.check')).toBe('executed')
+    expect(runtime.executeSuggestion(ADDON, 1, 'check', fakeHandle('main'))).toBe(false)
+    expect(seen).toEqual([undefined, undefined])
+    expect(faults).toHaveLength(1)
+  })
+
   it('execute 把活动视图句柄传给 handler——bindActiveTarget 注入的解析结果（焦点视图）', () => {
     const { runtime } = makeRuntime()
     const target = fakeHandle('main')
