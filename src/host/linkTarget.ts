@@ -43,6 +43,7 @@
 // 上的 Windows 盘符维持拦截（两类 URI 不混用）。
 import * as path from 'node:path'
 import { planVaultLinkPath, splitLineSuffix } from '../shared/vaultLink'
+import { parseWikilinkInner } from '../shared/wikilink'
 
 // #564 起 splitLineSuffix 的实现在 shared/vaultLink（路径规则单一事实源
 // ——rename 改写等 shared 消费方与链接解析同一剥离实现）；此处 re-export
@@ -362,4 +363,62 @@ export function imageBlockReasonOf(
     return 'outside-workspace'
   }
   return 'blocked'
+}
+
+/** 链接前置图标：本地无后缀目标的宿主态轻查（仅 file/dir 两态）。 */
+export type LinkIconTargetKind = 'file' | 'dir'
+export interface LinkIconTargetResolution {
+  targetKind: LinkIconTargetKind
+  /** 真实目标 basename（文件命中时带真实扩展名，如 `第二关.md`） */
+  name: string
+}
+
+/**
+ * 链接前置图标：无后缀本地目标的目录/文件判定（宿主轻量 stat 经注入端口）。
+ * 解析语境与跳转链路同源：普通链接走 classifyLinkTarget 的候选（fragment/
+ * query/行号已剥、容错解码、根内边界），双链走 planVaultLinkPath（文档相对、
+ * implicitMd 候选、根内边界）。候选按优先序探测：
+ * - 文件候选命中优先于目录候选（与跳转打开实际命中一致：同目录 `第二关/`
+ *   与 `第二关.md` 并存时打开的是 `第二关.md`，图标同口径）；
+ * - 全部候选无文件命中时才回退首个目录候选（`[目录](目录)` / `[[目录]]`
+ *   指向真实目录时显示文件夹图标）；
+ * - 非本地目标（外链/危险协议/页内锚点/越界）返回 null，不触发 stat。
+ * 纯逻辑无 vscode 依赖：statKind 端口由宿主注入，单测直驱。
+ */
+export async function resolveLinkIconTarget(
+  href: string,
+  ctx: LinkContext,
+  statKind: (fsPath: string) => Promise<LinkIconTargetKind | null>,
+  options?: { wikilink?: boolean },
+): Promise<LinkIconTargetResolution | null> {
+  let candidates: string[]
+  if (options?.wikilink === true) {
+    const parsed = parseWikilinkInner(href)
+    if (!parsed || parsed.path === '') {
+      return null
+    }
+    const plan = planVaultLinkPath(parsed.path, ctx, { implicitMd: true })
+    if (plan.kind === 'escape') {
+      return null
+    }
+    candidates = plan.candidates
+  } else {
+    const target = classifyLinkTarget(href, ctx)
+    if (target.kind !== 'doc' && target.kind !== 'absolute') {
+      return null
+    }
+    candidates = target.candidates
+  }
+  const ops = ctx.isWindowsHost ? path.win32 : path.posix
+  let directory: LinkIconTargetResolution | null = null
+  for (const candidate of candidates) {
+    const kind = await statKind(candidate)
+    if (kind === 'file') {
+      return { targetKind: 'file', name: ops.basename(candidate) }
+    }
+    if (kind === 'dir' && directory === null) {
+      directory = { targetKind: 'dir', name: ops.basename(candidate) }
+    }
+  }
+  return directory
 }

@@ -20,7 +20,7 @@
 // Ctrl/Cmd+单击在两种形态下都跳转
 // （原始 URI/target + 源区间），执行归宿主（URI 解析与白名单在宿主侧；
 // 双链先于普通链接判定——两者语法不重叠）。
-import { EditorSelection, EditorState, RangeSet, Text, type Extension, type Range } from '@codemirror/state'
+import { EditorSelection, EditorState, Facet, RangeSet, Text, type Extension, type Range } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from '@codemirror/view'
 import type { SyntaxNode, Tree } from '@lezer/common'
 import { chainAt, visitRange, type SourceRange } from '../shared/markdownDoc'
@@ -46,6 +46,15 @@ import { refEmbedTargetIsImage } from '../shared/refContent'
 import { looseLinkAtCol, scanLooseLinksInLine } from '../shared/looseLink'
 import { applyObsidianDomAlias } from '../shared/obsidianAlias'
 import type { LinkMenuHit } from '../shared/contextMenu'
+import {
+  LINK_ICON_CLASS,
+  LINK_ICON_RENDERED_ATTR,
+  classifyLinkIcon,
+  linkIconSpecKey,
+  type LinkIconSpec,
+} from '../shared/linkIcon'
+import { isHttpLinkHref } from '../shared/webLink'
+import { mountLiveLinkIcon, type LinkIconRequestContext } from './linkIcons'
 
 /** #10 链接稳定类名（图片类名复用 IMAGE_CLASS_NAMES.image） */
 export const LINK_CLASS_NAMES = {
@@ -84,6 +93,78 @@ const hideDeco = Decoration.replace({})
 
 const wikilinkMarkDeco = Decoration.mark({ class: applyObsidianDomAlias(WIKILINK_CLASS_NAMES.wikilink) })
 
+/** 链接前置图标 Live 装饰开关（link.icons 经 Compartment 热重配；link.webIcons
+ *  由 linkIcons 运行时原地切图，无需触发 CM6 全量装饰重建）。 */
+export interface LiveLinkIconConfig {
+  icons: boolean
+}
+export const DEFAULT_LIVE_LINK_ICON_CONFIG: LiveLinkIconConfig = { icons: true }
+export const liveLinkIconConfigFacet = Facet.define<LiveLinkIconConfig, LiveLinkIconConfig>({
+  combine: (values) => values.at(-1) ?? DEFAULT_LIVE_LINK_ICON_CONFIG,
+})
+export function liveLinkIconConfigExtension(config: LiveLinkIconConfig): Extension {
+  return liveLinkIconConfigFacet.of(config)
+}
+/** 装饰构建选项：未传/disabled 时维持特性前行为（纯函数向后兼容） */
+export interface LinkIconDecorationOptions {
+  enabled: boolean
+}
+
+/** 视图 → 链接图标请求上下文（createLinkInteractions 装配时登记；B 内部
+ *  Live 与主正文各自会话）。widget 经 toDOM(view) 查得上下文。 */
+const liveLinkIconContextByView = new WeakMap<EditorView, LinkIconRequestContext>()
+
+/** 普通链接/宽松链接/自动链接的前置图标 widget：替换原本隐藏的首定界符
+ *  （`[` / `<`），绝不携带 `.vsidian-link` 或 `data-vsidian-rendered-link`
+ *  （既有链接选择器/点击测试仍各只命中一个内容 span）；以独立标记
+ *  `data-vsidian-rendered-link-icon` 参与点击/悬停归约。 */
+export class LiveLinkIconWidget extends WidgetType {
+  constructor(readonly spec: Exclude<LinkIconSpec, { kind: 'none' }>) {
+    super()
+  }
+
+  eq(other: LiveLinkIconWidget): boolean {
+    return linkIconSpecKey(other.spec) === linkIconSpecKey(this.spec)
+  }
+
+  toDOM(view?: EditorView): HTMLElement {
+    const icon = document.createElement('span')
+    icon.className = LINK_ICON_CLASS
+    icon.setAttribute(LINK_ICON_RENDERED_ATTR, 'true')
+    icon.setAttribute('aria-hidden', 'true')
+    mountLiveLinkIcon(icon, this.spec, view === undefined ? undefined : liveLinkIconContextByView.get(view))
+    return icon
+  }
+
+  ignoreEvent(): boolean {
+    return false // 交回 CM6：点击/右键与链接内容 span 同一管线
+  }
+}
+
+const linkIconWidgetDecos = new Map<string, ReturnType<typeof Decoration.replace>>()
+
+function linkIconWidgetDeco(spec: Exclude<LinkIconSpec, { kind: 'none' }>): ReturnType<typeof Decoration.replace> {
+  const key = linkIconSpecKey(spec)
+  const hit = lruGet(linkIconWidgetDecos, key)
+  if (hit) {
+    return hit
+  }
+  const deco = Decoration.replace({ widget: new LiveLinkIconWidget(spec) })
+  linkIconWidgetDecos.set(key, deco)
+  lruEvict(linkIconWidgetDecos, WIDGET_DECO_CACHE_LIMIT)
+  return deco
+}
+
+/** 纯文本标签是否只含图片（宽松链接路径的纯图片链接判定；标准 Link/Image
+ *  走语法树区间扣除，两路径同语义：纯图片链接不加前置图标）。 */
+function isImageOnlyLabelText(label: string): boolean {
+  if (!label.includes('![')) {
+    return false
+  }
+  const stripped = label.replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+  return stripped.trim() === ''
+}
+
 /** widget 装饰缓存上限：键是用户内容（双链 display / 图片 src+alt），无上限
  *  会随大文档滚动无限累积——视口内同时可见的双链/图片远小于此，超限逐最旧 */
 export const WIDGET_DECO_CACHE_LIMIT = 512
@@ -111,13 +192,17 @@ function lruEvict<V>(cache: Map<string, V>, limit: number): void {
 
 const wikilinkWidgetDecos = new Map<string, ReturnType<typeof Decoration.replace>>()
 
-export function wikilinkWidgetDeco(display: string): ReturnType<typeof Decoration.replace> {
-  const hit = lruGet(wikilinkWidgetDecos, display)
+export function wikilinkWidgetDeco(
+  display: string,
+  spec: LinkIconSpec = { kind: 'none' },
+): ReturnType<typeof Decoration.replace> {
+  const key = `${display}\u0000${linkIconSpecKey(spec)}`
+  const hit = lruGet(wikilinkWidgetDecos, key)
   if (hit) {
     return hit
   }
-  const deco = Decoration.replace({ widget: new LiveWikilinkWidget(display) })
-  wikilinkWidgetDecos.set(display, deco)
+  const deco = Decoration.replace({ widget: new LiveWikilinkWidget(display, spec) })
+  wikilinkWidgetDecos.set(key, deco)
   lruEvict(wikilinkWidgetDecos, WIDGET_DECO_CACHE_LIMIT)
   return deco
 }
@@ -126,21 +211,34 @@ export function wikilinkWidgetDeco(display: string): ReturnType<typeof Decoratio
  * #11 live 双链 widget：光标在范围外时把 `[[…]]` 整体替换为显示文字（别名或
  * 链接名）。纯呈现（无加载/失败生命周期）；点击交互经编辑器级
  * 编辑器级 mousedown 的 posAtCoords 命中（替换区间仍有文档坐标）。
+ * 链接前置图标：标题/路径内首位放 `.vsidian-link-icon`（只含 img/svg，
+ * textContent 为空串——外层 span.textContent 仍精确等于显示文字）。
  */
 export class LiveWikilinkWidget extends WidgetType {
-  constructor(readonly displayText: string) {
+  constructor(
+    readonly displayText: string,
+    readonly iconSpec: LinkIconSpec = { kind: 'none' },
+  ) {
     super()
   }
 
   eq(other: LiveWikilinkWidget): boolean {
-    return other.displayText === this.displayText
+    return other.displayText === this.displayText &&
+      linkIconSpecKey(other.iconSpec) === linkIconSpecKey(this.iconSpec)
   }
 
-  toDOM(): HTMLElement {
+  toDOM(view?: EditorView): HTMLElement {
     const span = document.createElement('span')
     span.className = applyObsidianDomAlias(WIKILINK_CLASS_NAMES.wikilink)
     span.dataset['vsidianRenderedWikilink'] = 'true'
     span.textContent = this.displayText
+    if (this.iconSpec.kind !== 'none') {
+      const icon = document.createElement('span')
+      icon.className = LINK_ICON_CLASS
+      icon.setAttribute('aria-hidden', 'true')
+      mountLiveLinkIcon(icon, this.iconSpec, view === undefined ? undefined : liveLinkIconContextByView.get(view))
+      span.insertBefore(icon, span.firstChild)
+    }
     return span
   }
 
@@ -533,8 +631,10 @@ export function buildLinkImageDecorationRanges(
   images?: ImageResourceManager,
   hits: readonly HitRange[] = [],
   compositionSelection?: InlineCompositionSelection | null,
+  linkIcons?: LinkIconDecorationOptions,
 ): Array<Range<Decoration>> {
   const out: Array<Range<Decoration>> = []
+  const iconEnabled = linkIcons?.enabled === true
   const seen = new Set<SyntaxNode>()
   const imageRangesByRange: Array<Array<{ from: number; to: number }>> = []
   for (const range of visibleRanges) {
@@ -563,8 +663,23 @@ export function buildLinkImageDecorationRanges(
             out.push((active ? linkMarkDeco : renderedLinkMarkDeco).range(url.from, url.to))
           }
           if (!active) {
-            for (const mark of linkMarks(node)) {
-              out.push(hideDeco.range(mark.from, mark.to))
+            const marks = linkMarks(node)
+            const href = linkHrefOf(doc, node)
+            // CommonMark Autolink 仅含 URI 或邮箱（`<a@b.com>` 无 mailto 前缀），
+            // 绝非本地相对路径——仅 http(s) 自动链接生成前置图标。
+            const spec = iconEnabled && href !== null && isHttpLinkHref(href)
+              ? classifyLinkIcon(href)
+              : { kind: 'none' as const }
+            if (spec.kind !== 'none' && marks.length > 0) {
+              // 首定界符 `<` 替换为图标 widget；其余定界符保持隐藏
+              out.push(linkIconWidgetDeco(spec).range(marks[0]!.from, marks[0]!.to))
+              for (const mark of marks.slice(1)) {
+                out.push(hideDeco.range(mark.from, mark.to))
+              }
+            } else {
+              for (const mark of marks) {
+                out.push(hideDeco.range(mark.from, mark.to))
+              }
             }
           }
           return
@@ -589,7 +704,19 @@ export function buildLinkImageDecorationRanges(
             }
           }
           if (!active) {
-            out.push(hideDeco.range(opener.from, opener.to))
+            const href = linkHrefOf(doc, node)
+            const imageOnly = innerCuts.length > 0 &&
+              subtractIntervals(opener.to, closer.from, innerCuts)
+                .every((run) => doc.sliceString(run.from, run.to).trim() === '')
+            const spec = iconEnabled && href !== null
+              ? classifyLinkIcon(href, { imageOnly })
+              : { kind: 'none' as const }
+            if (spec.kind !== 'none') {
+              // 首定界符 `[` 替换为图标 widget（不挂 .vsidian-link / rendered-link）
+              out.push(linkIconWidgetDeco(spec).range(opener.from, opener.to))
+            } else {
+              out.push(hideDeco.range(opener.from, opener.to))
+            }
             // 尾部整体隐藏："]" + "(" + URL + 标题 + ")"（连续区间，mark/URL
             // 均在其中——对内联形态该区间不含正文）
             out.push(hideDeco.range(closer.from, node.to))
@@ -682,8 +809,10 @@ export function buildWikilinkDecorationRanges(
   visibleRanges: ReadonlyArray<{ from: number; to: number }>,
   fm: SourceRange | null,
   compositionSelection?: InlineCompositionSelection | null,
+  linkIcons?: LinkIconDecorationOptions,
 ): Array<Range<Decoration>> {
   const out: Array<Range<Decoration>> = []
+  const iconEnabled = linkIcons?.enabled === true
   const seenLines = new Set<number>()
   for (const range of visibleRanges) {
     let pos = range.from
@@ -699,10 +828,14 @@ export function buildWikilinkDecorationRanges(
           if (!parsed) {
             continue // 防御：扫描已过滤非法形态
           }
+          const active = inlineSourceTouchesRange(selection, hit.from, hit.to, compositionSelection)
+          const spec = iconEnabled && !active
+            ? classifyLinkIcon(hit.inner, { wikilink: true })
+            : { kind: 'none' as const }
           out.push(
-            inlineSourceTouchesRange(selection, hit.from, hit.to, compositionSelection)
+            active
               ? wikilinkMarkDeco.range(hit.from, hit.to)
-              : wikilinkWidgetDeco(parsed.display).range(hit.from, hit.to),
+              : wikilinkWidgetDeco(parsed.display, spec).range(hit.from, hit.to),
           )
         }
         for (const hit of scanEmbedsInLine(line.text, line.from)) {
@@ -765,8 +898,10 @@ export function buildLooseLinkDecorationRanges(
   images?: ImageResourceManager,
   hits: readonly HitRange[] = [],
   compositionSelection?: InlineCompositionSelection | null,
+  linkIcons?: LinkIconDecorationOptions,
 ): Array<Range<Decoration>> {
   const out: Array<Range<Decoration>> = []
+  const iconEnabled = linkIcons?.enabled === true
   const seenLines = new Set<number>()
   for (const range of visibleRanges) {
     let pos = range.from
@@ -809,7 +944,16 @@ export function buildLooseLinkDecorationRanges(
           if (!active) {
             // 首尾整体隐藏：`[` 与 `](目标)`（连续区间；标签内无嵌套图片——
             // 形态学守卫标签不含 []，嵌套图片即独立出现）
-            out.push(hideDeco.range(hit.from, hit.labelFrom))
+            const spec = iconEnabled
+              ? classifyLinkIcon(hit.dest, {
+                  imageOnly: isImageOnlyLabelText(doc.sliceString(hit.labelFrom, hit.labelTo)),
+                })
+              : { kind: 'none' as const }
+            if (spec.kind !== 'none') {
+              out.push(linkIconWidgetDeco(spec).range(hit.from, hit.labelFrom))
+            } else {
+              out.push(hideDeco.range(hit.from, hit.labelFrom))
+            }
             out.push(hideDeco.range(hit.labelTo, hit.to))
           }
         }
@@ -1013,6 +1157,29 @@ export function menuLinkHitAtPos(view: EditorView, pos: number): LinkMenuHit | n
   return hit
 }
 
+/** 将落在渲染态链接前置图标上的指针目标归约到该链接内部的文档坐标：
+ *  图标 widget 替换首定界符 `[from, from + 1]`，点其左半时 `posAtCoords`
+ *  返回 `from`——当紧邻前驱行内节点（如 `**粗**[a](b.md)`）时 `chainAt`
+ *  会落入前驱节点。优先取同链接紧随 `.vsidian-link` 的首坐标，兜底
+ *  `posAtDOM(icon, 0) + 1`，使单击、Ctrl/Cmd+单击与右键菜单一致命中本链接。 */
+export function liveLinkIconDocPos(view: EditorView, target: EventTarget | null): number | null {
+  const icon = target instanceof Element
+    ? target.closest(`[${LINK_ICON_RENDERED_ATTR}="true"]`)
+    : null
+  if (!(icon instanceof HTMLElement) || !view.contentDOM.contains(icon)) {
+    return null
+  }
+  let next = icon.nextElementSibling
+  while (next !== null && !next.matches(`.${LINK_CLASS_NAMES.link}`) &&
+    !next.matches(`[${LINK_ICON_RENDERED_ATTR}="true"]`)) {
+    next = next.nextElementSibling
+  }
+  if (next instanceof HTMLElement && next.matches(`.${LINK_CLASS_NAMES.link}`)) {
+    return view.posAtDOM(next, 0)
+  }
+  return Math.min(view.posAtDOM(icon, 0) + 1, view.state.doc.length)
+}
+
 /** Ctrl/Cmd+mousedown 直接激活；普通单击在 mouseup 才确认，以免拖选时跳转。
  *  #11：双链先于普通链接判定（两者语法不重叠，先后仅是判定次序）；
  *  #152：树驱动链接之后是宽松链接（行扫描判定，语法不重叠） */
@@ -1022,8 +1189,8 @@ export function makeLinkMouseDownHandler(
 ): (event: MouseEvent, view: EditorView) => boolean {
   return (event, view) => {
     if (event.button !== 0 || !(event.ctrlKey || event.metaKey)) return false
-    // 6.43 API 面：posAtCoords 直接返回 number | null
-    const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
+    // 6.43 API 面：posAtCoords 直接返回 number | null；图标点击先归约到链接内部坐标
+    const pos = liveLinkIconDocPos(view, event.target) ?? view.posAtCoords({ x: event.clientX, y: event.clientY })
     if (pos === null) {
       return false
     }
@@ -1049,6 +1216,8 @@ export function createLinkInteractions(opts: {
   postActivateWikilink?: (target: string, srcStart: number, srcEnd: number) => void
   /** #636 拖动手柄的轻提示通道（缺省无 Shift 提示，手柄其余功能不受影响） */
   toast?: (text: string, severity: 'neutral' | 'warning' | 'error', key?: string) => void
+  /** 链接前置图标请求上下文（主正文/嵌入内部 Live 各自会话；缺省图标不请求宿主） */
+  linkIconContext?: () => LinkIconRequestContext | undefined
 }): Extension {
   const onMouseDown = makeLinkMouseDownHandler(opts.postActivate, opts.postActivateWikilink)
   let pendingClick: ({ target: 'wikilink' | 'link'; pos: number } & LivePointerPress) | null = null
@@ -1058,6 +1227,12 @@ export function createLinkInteractions(opts: {
       constructor(view: EditorView) {
         // #336：视图 → 图片管理器登记（图片嵌入 widget 的惰性解析来源）
         liveImagesByView.set(view, opts.images)
+        if (opts.linkIconContext !== undefined) {
+          const context = opts.linkIconContext()
+          if (context !== undefined) {
+            liveLinkIconContextByView.set(view, context)
+          }
+        }
         // #636：拖动端口登记（Shift 提示 + 拖动最大宽的正文列宽基准）
         setLiveImageResizePort(view, {
           ...(opts.toast ? { toast: opts.toast } : {}),
@@ -1077,7 +1252,8 @@ export function createLinkInteractions(opts: {
       update(update: import('@codemirror/view').ViewUpdate) {
         if (update.docChanged || update.selectionSet || update.viewportChanged ||
             update.startState.field(inlineCompositionSelection, false) !== update.state.field(inlineCompositionSelection, false) ||
-            update.startState.field(hitRevealField, false) !== update.state.field(hitRevealField, false)) {
+            update.startState.field(hitRevealField, false) !== update.state.field(hitRevealField, false) ||
+            update.startState.facet(liveLinkIconConfigFacet) !== update.state.facet(liveLinkIconConfigFacet)) {
           this.decorations = this.build(update.view)
         }
         // 视口外移除的 widget 无销毁回调：以 isConnected 兜底释放图片槽位
@@ -1093,6 +1269,8 @@ export function createLinkInteractions(opts: {
         }
         const hits = hitRangesOf(view.state)
         const compositionSelection = view.state.field(inlineCompositionSelection)
+        const linkIconConfig = view.state.facet(liveLinkIconConfigFacet)
+        const iconOptions: LinkIconDecorationOptions = { enabled: linkIconConfig.icons }
         // #11：链接/图片（树驱动）与双链（行扫描）的区间合并为同一装饰集
         // ——两类语法不重叠，RangeSet.of 排序去重即可；#152 宽松链接同为
         // 行扫描来源，与树驱动/双链语法均不重叠（仅接管标准层拒绝的形态）
@@ -1106,6 +1284,7 @@ export function createLinkInteractions(opts: {
               opts.images,
               hits,
               compositionSelection,
+              iconOptions,
             ),
             ...buildWikilinkDecorationRanges(
               view.state.doc,
@@ -1114,6 +1293,7 @@ export function createLinkInteractions(opts: {
               view.visibleRanges,
               field.fm,
               compositionSelection,
+              iconOptions,
             ),
             ...buildLooseLinkDecorationRanges(
               view.state.doc,
@@ -1124,6 +1304,7 @@ export function createLinkInteractions(opts: {
               opts.images,
               hits,
               compositionSelection,
+              iconOptions,
             ),
           ],
           true,
@@ -1144,13 +1325,14 @@ export function createLinkInteractions(opts: {
           const target = event.target instanceof Element ? event.target : null
           const rendered = target?.closest('[data-vsidian-rendered-wikilink="true"]')
             ? 'wikilink'
-            : target?.closest('[data-vsidian-rendered-link="true"]') ? 'link' : null
+            : target?.closest('[data-vsidian-rendered-link="true"], [data-vsidian-rendered-link-icon="true"]')
+              ? 'link' : null
           // 表格网格（#42）单击分工（2026-10-05 用户裁决改版）：链接命中
           // 区单击即跳转（与正文渲染态同语义），格内空白（未命中链接）
           // 单击进入单元格源码编辑；显式 Ctrl/Cmd 分支保留为冗余入口。
           // 无链接命中且不在网格内：正文默认行为（返回 false 不处理）。
           if (!rendered) return false
-          const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
+          const pos = liveLinkIconDocPos(view, event.target) ?? view.posAtCoords({ x: event.clientX, y: event.clientY })
           if (pos !== null) {
             pendingClick = { target: rendered, pos, ...captureLivePointerPress(view, event) }
           }

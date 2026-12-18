@@ -336,6 +336,10 @@ export function prepareReadingImages(
     if (owns !== undefined && !owns(img)) {
       continue
     }
+    // 链接前置图标 img（data URI）不是正文图片资源，不剥 src/不接管管理器
+    if (img.closest('.vsidian-link-icon') !== null) {
+      continue
+    }
     const raw = img.getAttribute('src') ?? ''
     img.removeAttribute('src')
     images.attach(img, raw)

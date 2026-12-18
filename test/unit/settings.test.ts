@@ -825,6 +825,35 @@ describe('外链预览设置（#342）', () => {
     expect(isSettingEnabled(PRODUCTION_SETTING_DEFINITIONS, { 'hover.externalEnabled': true }, shape)).toBe(true)
   })
 
+  it('注册链接前置图标两开关：link.icons / link.webIcons 默认开启，webIcons 依赖 link.icons 灰化', () => {
+    const icons = PRODUCTION_SETTING_DEFINITIONS.find((d) => d.key === 'link.icons')
+    const webIcons = PRODUCTION_SETTING_DEFINITIONS.find((d) => d.key === 'link.webIcons')
+    expect(icons).toMatchObject({
+      type: 'boolean',
+      default: true,
+      titleKey: 'setting.linkIcons.title',
+      descriptionKey: 'setting.linkIcons.description',
+    })
+    expect(webIcons).toMatchObject({
+      type: 'boolean',
+      default: true,
+      titleKey: 'setting.linkWebIcons.title',
+      descriptionKey: 'setting.linkWebIcons.description',
+      dependsOn: 'link.icons',
+    })
+    expect(zhCn['setting.linkIcons.title']).toBe('显示链接图标')
+    expect(zhCn['setting.linkWebIcons.title']).toBe('获取网络链接站点图标')
+    expect(settingsDefaults(PRODUCTION_SETTING_DEFINITIONS)).toMatchObject({
+      'link.icons': true,
+      'link.webIcons': true,
+    })
+    expect(sanitizeStoredSettings(PRODUCTION_SETTING_DEFINITIONS, { 'link.icons': 'no' })['link.icons']).toBe(true)
+    expect(sanitizeStoredSettings(PRODUCTION_SETTING_DEFINITIONS, { 'link.webIcons': 0 })['link.webIcons']).toBe(true)
+    expect(isSettingEnabled(PRODUCTION_SETTING_DEFINITIONS, { 'link.icons': false }, webIcons!)).toBe(false)
+    expect(isSettingEnabled(PRODUCTION_SETTING_DEFINITIONS, { 'link.icons': true }, webIcons!)).toBe(true)
+    expect(isSettingEnabled(PRODUCTION_SETTING_DEFINITIONS, {}, webIcons!)).toBe(true)
+  })
+
   it('注册表整体恒合法（依赖链无环无悬空）', () => {
     expect(validateSettingDependencies(PRODUCTION_SETTING_DEFINITIONS)).toEqual([])
   })

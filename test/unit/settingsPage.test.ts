@@ -1892,6 +1892,41 @@ describe('文件与链接分页（#332 设置重组：图片/引用视图迁入 
     expect(select.value).toBe('absolute')
   })
 
+  it('链接图标开关：文件与链接首组 link.*，webIcons 随 link.icons 灰化且值保留，变更上送与快照回显', () => {
+    const { view, sent, parent } = makeViewWithFilesPage(PRODUCTION_SETTING_DEFINITIONS)
+    clickNav(parent, zhCn['settings.filesLinksSection'])
+    const group = sectionByTitle(parent, zhCn['settings.groupLink'])
+    expect(itemTitlesOf(parent, zhCn['settings.groupLink'])).toEqual([
+      zhCn['setting.linkIcons.title'],
+      zhCn['setting.linkWebIcons.title'],
+      zhCn['setting.linkInsertPathType.title'],
+    ])
+    const icons = group.querySelector<HTMLInputElement>('input[data-setting-key="link.icons"]')!
+    const webIcons = group.querySelector<HTMLInputElement>('input[data-setting-key="link.webIcons"]')!
+    expect(icons.checked).toBe(true)
+    expect(webIcons.checked).toBe(true)
+    expect(icons.disabled).toBe(false)
+    expect(webIcons.disabled).toBe(false)
+    // 关闭总开关：webIcons 灰化禁用但值保留（依赖关闭不清除值）
+    view.handleHostMessage({ kind: 'settings.snapshot', values: { 'link.icons': false, 'link.webIcons': true } })
+    expect(icons.checked).toBe(false)
+    expect(webIcons.checked).toBe(true)
+    expect(webIcons.disabled).toBe(true)
+    expect(webIcons.closest(`.${SETTINGS_PAGE_CLASS_NAMES.item}`)!.classList
+      .contains('vsidian-settings-item-disabled')).toBe(true)
+    // 用户点击总开关上送 settings.set；宿主回推 settings.changed 就地解灰
+    icons.checked = true
+    icons.dispatchEvent(new Event('change'))
+    expect(sent).toContainEqual({ kind: 'settings.set', values: { 'link.icons': true } })
+    view.handleHostMessage({ kind: 'settings.changed', values: { 'link.icons': true, 'link.webIcons': true } })
+    expect(webIcons.disabled).toBe(false)
+    expect(webIcons.closest(`.${SETTINGS_PAGE_CLASS_NAMES.item}`)!.classList
+      .contains('vsidian-settings-item-disabled')).toBe(false)
+    webIcons.checked = false
+    webIcons.dispatchEvent(new Event('change'))
+    expect(sent).toContainEqual({ kind: 'settings.set', values: { 'link.webIcons': false } })
+  })
+
   it('组标题图标：内部链接=内联链环字形、图片=内联山形相框、引用视图/索引维护=生图资产槽（#332 二轮 pointerLink/dbLink）', () => {
     const { parent } = makeFilesView()
     clickNav(parent, zhCn['settings.filesLinksSection'])

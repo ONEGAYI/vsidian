@@ -37,14 +37,15 @@ import type { TLSSocket } from 'node:tls'
 import {
   assessWebFrameEmbeddability,
   checkWebLinkUrl,
-  isAllowedInetAddress,
+  isAllowedLookupAddress,
   WEB_PREVIEW_IMAGES,
   type WebFramePrecheck,
   type WebLinkFailReason,
   type WebLinkUrlCheck,
+  type WebSiteIconTheme,
 } from '../shared/webLink'
 import { connectThroughProxy, proxyPortOf, PROXY_TUNNEL_ERROR_CODE, type ProxyDecision, type ProxyTarget } from './proxyAgent'
-import { parseWebMetaFromHtml } from './webMetaExtract'
+import { parseThemedWebIconCandidateUrls, parseWebMetaFromHtml } from './webMetaExtract'
 
 /** 代理配置串的 userinfo 脱敏（review-loops #346 增量轮）：剥「scheme://
  *  user:pass@」中的凭据段再进日志。按形态正则剥除——对合法与无法解析的
@@ -91,9 +92,45 @@ const WEB_HTML_ACCEPT = 'text/html,application/xhtml+xml'
 const WEB_REQUEST_ACCEPT = {
   card: WEB_HTML_ACCEPT,
   page: WEB_HTML_ACCEPT,
+  'icon-page': WEB_HTML_ACCEPT,
   icon: WEB_PREVIEW_IMAGES.icon.mimeTypes.join(','),
   cover: WEB_PREVIEW_IMAGES.cover.mimeTypes.join(','),
 }
+
+/** 站点图标抓取与缓存界限（链接前置网络图标专用；与悬停元信息缓存分离） */
+export interface WebSiteIconLimits {
+  /** 根页 HTML 流式读取上限：读到 `</head>` 或达到该字节数即停 */
+  headMaxBytes: number
+  /** 根页 HTML 局部超时（毫秒） */
+  headTimeoutMs: number
+  /** 单图标请求局部超时（毫秒；覆盖全部重定向跳） */
+  iconTimeoutMs: number
+  /** 单站点最多尝试的候选数（声明 icon + favicon 探测） */
+  maxCandidates: number
+  cacheMaxEntries: number
+  cacheMaxBytes: number
+  cacheTtlMs: number
+  /** 失败/无图标的短时负缓存 TTL（毫秒） */
+  cacheFailureTtlMs: number
+  /** 单站点总预算（含根页与全部候选探测；排队不占预算） */
+  timeoutMs: number
+}
+
+export const WEB_SITE_ICON_LIMITS: WebSiteIconLimits = {
+  headMaxBytes: 128 * 1024,
+  headTimeoutMs: 6_000,
+  iconTimeoutMs: 4_000,
+  maxCandidates: 16,
+  cacheMaxEntries: 64,
+  cacheMaxBytes: 512 * 1024,
+  cacheTtlMs: 10 * 60 * 1000,
+  cacheFailureTtlMs: 60 * 1000,
+  timeoutMs: 15_000,
+}
+
+export type WebSiteIconOutcome =
+  | { ok: true; iconSrc: string }
+  | { ok: false; reason: WebLinkFailReason }
 
 /** 提取结果（宿主内聚形态；出站载荷在 hoverDocAccess 装配层转换） */
 export interface WebLinkMeta {
@@ -121,6 +158,18 @@ interface CacheEntry {
   bytes: number
 }
 
+interface IconCacheEntry {
+  outcome: WebSiteIconOutcome
+  at: number
+  bytes: number
+}
+
+interface IconInFlightEntry {
+  consumers: number
+  controller: AbortController
+  task: Promise<WebSiteIconOutcome>
+}
+
 interface InFlightEntry {
   consumers: number
   controller: AbortController
@@ -132,11 +181,19 @@ interface InFlightEntry {
 /** 构造注入（测试用：受控服务器放行回环、时钟与限值覆盖） */
 export interface WebLinkMetaServiceOptions {
   limits?: Partial<WebLinkLimits>
+  /** 网站图标抓取/缓存界限覆盖（测试用） */
+  iconLimits?: Partial<WebSiteIconLimits>
   /** URL 文本层准入覆盖（默认 = checkWebLinkUrl 生产矩阵；受控服务器场景
    *  注入放行回环——Node 对字面 IP 不经 lookup，放行必须发生在文本层） */
   checkUrl?: (href: string) => import('../shared/webLink').WebLinkUrlCheck
-  /** 地址准入覆盖（默认 = shared/webLink 生产矩阵；lookup 层——域名解析后） */
+  /** 地址准入覆盖（默认 = shared/webLink 生产 lookup 矩阵；域名解析后） */
   isAddressAllowed?: (address: string) => boolean
+  /** DNS lookup 覆盖（测试用：模拟域名解析返回多地址/TUN Fake-IP/私网） */
+  lookupAll?: (
+    hostname: string,
+    options: dns.LookupAllOptions,
+    callback: (err: NodeJS.ErrnoException | null, addresses: dns.LookupAddress[]) => void,
+  ) => void
   now?: () => number
   /** #346 代理决策注入（默认 = 恒直连；生产接线传 VSCode http.proxy 读取
    *  器）。每跳请求前调用——配置变更无需重启生效。返回 mode=invalid 时回
@@ -153,11 +210,12 @@ type WebLinkResponse =
 
 type WebLinkRequestStep = WebLinkResponse | { kind: 'redirect'; location: string }
 type WebImageKind = keyof typeof WEB_PREVIEW_IMAGES
-type WebLinkRequestMode = 'card' | 'page' | WebImageKind
+type WebLinkRequestMode = 'card' | 'page' | WebImageKind | 'icon-page'
 
 /** 页面声明的图片地址可能包含签名；诊断只保留资源类型和站点。 */
 function webImageLogScope(url: string, mode: WebLinkRequestMode): string | undefined {
   if (mode === 'card' || mode === 'page') return undefined
+  if (mode === 'icon-page') return 'icon-page'
   return `${mode} ${new URL(url).origin}`
 }
 
@@ -189,23 +247,38 @@ function classifyWebFetchError(err: NodeJS.ErrnoException): WebFetchErrorKind {
  */
 export class WebLinkMetaService {
   private readonly limits: WebLinkLimits
+  private readonly iconLimits: WebSiteIconLimits
   private readonly checkUrl: (href: string) => WebLinkUrlCheck
-  private readonly isAddressAllowed: (address: string) => boolean
+  private readonly allowLookupAddress: (hostname: string, address: string) => boolean
+  private readonly lookupAll: (
+    hostname: string,
+    options: dns.LookupAllOptions,
+    callback: (err: NodeJS.ErrnoException | null, addresses: dns.LookupAddress[]) => void,
+  ) => void
   private readonly now: () => number
   private readonly getProxy: (targetProtocol: string) => ProxyDecision
   /** 非法代理配置的 warn 去抖（同会话同值只刷一次） */
   private readonly warnedInvalidProxy = new Set<string>()
   private readonly cache = new Map<string, CacheEntry>()
+  private readonly iconCache = new Map<string, IconCacheEntry>()
   private readonly inflight = new Map<string, InFlightEntry>()
+  private readonly iconInflight = new Map<string, IconInFlightEntry>()
   private coverGeneration = 0
   private cacheBytes = 0
+  private iconCacheBytes = 0
   private active = 0
   private readonly queue: Array<() => void> = []
 
   constructor(options: WebLinkMetaServiceOptions = {}) {
     this.limits = { ...WEB_LINK_LIMITS, ...options.limits }
+    this.iconLimits = { ...WEB_SITE_ICON_LIMITS, ...options.iconLimits }
     this.checkUrl = options.checkUrl ?? checkWebLinkUrl
-    this.isAddressAllowed = options.isAddressAllowed ?? isAllowedInetAddress
+    this.allowLookupAddress = options.isAddressAllowed !== undefined
+      ? (_hostname, address) => options.isAddressAllowed!(address)
+      : isAllowedLookupAddress
+    this.lookupAll = options.lookupAll ?? ((hostname, opts, cb) => {
+      dns.lookup(hostname, opts, cb)
+    })
     this.now = options.now ?? Date.now
     this.getProxy = options.getProxy ?? (() => ({ mode: 'direct' }))
   }
@@ -277,11 +350,38 @@ export class WebLinkMetaService {
 
   /** 开关关闭语义：中止全部在途请求并清空缓存（迟到结果无从产生） */
   cancelAll(): void {
+    this.cancelMeta()
+    this.cancelSiteIcons()
+  }
+
+  /** 中止悬停元信息在途并清空其缓存（不影响站点图标服务/缓存） */
+  cancelMeta(): void {
     for (const [, entry] of this.inflight) {
       entry.controller.abort()
     }
     this.inflight.clear()
     this.clearCache()
+  }
+
+  /** 链接图标开关关闭：中止站点图标在途并清空站点图标缓存（零请求防线）。
+   *  与悬停元信息缓存分离（关闭图标不连带清空外链摘要缓存）。 */
+  cancelSiteIcons(): void {
+    for (const [, entry] of this.iconInflight) {
+      entry.controller.abort()
+    }
+    this.iconInflight.clear()
+    this.iconCache.clear()
+    this.iconCacheBytes = 0
+  }
+
+  /** 手动刷新：清除站点图标负缓存（保留已成功缓存，便于离线恢复后立即重试）。 */
+  clearSiteIconFailures(): void {
+    for (const [origin, entry] of this.iconCache) {
+      if (!entry.outcome.ok) {
+        this.iconCacheBytes -= entry.bytes
+        this.iconCache.delete(origin)
+      }
+    }
   }
 
   /** 停止在途配图，不中断仍在读取的页面 HTML。 */
@@ -308,6 +408,242 @@ export class WebLinkMetaService {
       cacheBytes: this.cacheBytes,
       activeFetches: this.active,
       queued: this.queue.length,
+    }
+  }
+
+  /** 站点图标缓存/在途观测（与悬停元信息统计分离） */
+  siteIconStats(): { cacheEntries: number; cacheBytes: number; activeFetches: number } {
+    return {
+      cacheEntries: this.iconCache.size,
+      cacheBytes: this.iconCacheBytes,
+      activeFetches: this.iconInflight.size,
+    }
+  }
+
+  /**
+   * 站点图标抓取（链接前置网络图标，按 `${theme}\n${origin}` 级抓取与缓存）：
+   * - 仅接受 http(s) 且无凭据/非私网字面地址的 URL（checkUrl 同源准入）；
+   * - **origin 级**：无论传入链接带何 path/query，均归一为 origin 并只请求
+   *   根页（不暴露笔记内具体路径/查询）；缓存键为 `${theme}\n${origin}`；
+   * - 同主题+origin 在途合并（多消费者共享一次抓取；最后消费者取消才中止底层），
+   *   成功/失败（短时负缓存）均入有界 LRU 缓存；
+   * - 根页 HTML 流式读取到 `</head>` 或 headMaxBytes 上限即停，不下载正文；
+   *   发现候选按当前主题匹配优先、再按 SVG > PNG > ICO > `/favicon.svg` >
+   *   `apple-touch-icon` > `/favicon.ico` 拉取，逐图标重定向/私网/DNS/代理准入
+   *   与 MIME/字节数/局部超时/魔数校验；
+   * - 结果 `data:<mime>;base64,...`（白名单 MIME 与 ≤32 KiB）；webview 侧
+   *   只以 <img src> 预加载，不注入远程 SVG/DOM。
+   */
+  fetchSiteIcon(href: string, signal?: AbortSignal, theme: WebSiteIconTheme = 'light'): Promise<WebSiteIconOutcome> {
+    const check = this.checkUrl(href)
+    if (!check.ok) {
+      return Promise.resolve({ ok: false, reason: check.reason })
+    }
+    let origin: string
+    try {
+      origin = new URL(check.url).origin
+    } catch {
+      return Promise.resolve({ ok: false, reason: 'web-invalid-address' })
+    }
+    const cacheKey = `${theme}\n${origin}`
+    const cached = this.iconCacheGet(cacheKey)
+    if (cached !== null) {
+      return Promise.resolve(cached)
+    }
+    let entry = this.iconInflight.get(cacheKey)
+    if (entry === undefined) {
+      const controller = new AbortController()
+      const pending: IconInFlightEntry = {
+        consumers: 0, controller,
+        task: Promise.resolve({ ok: false, reason: 'web-unreachable' }),
+      }
+      pending.task = this.runSiteIconFetch(origin, theme, controller.signal)
+        .then((outcome) => {
+          // 取消/关闭开关引起的中止不写负缓存（重新开启后可立即重试）
+          if (!controller.signal.aborted) {
+            this.iconCacheSet(cacheKey, outcome)
+          }
+          return outcome
+        })
+        .finally(() => {
+          if (this.iconInflight.get(cacheKey) === pending) {
+            this.iconInflight.delete(cacheKey)
+          }
+        })
+      this.iconInflight.set(cacheKey, pending)
+      entry = pending
+    }
+    entry.consumers++
+    const consumer = entry
+    return new Promise<WebSiteIconOutcome>((resolve, reject) => {
+      const cleanup = (): void => {
+        signal?.removeEventListener('abort', onAbort)
+      }
+      const onAbort = (): void => {
+        cleanup()
+        consumer.consumers--
+        if (consumer.consumers <= 0) {
+          consumer.controller.abort()
+          if (this.iconInflight.get(cacheKey) === consumer) {
+            this.iconInflight.delete(cacheKey)
+          }
+        }
+        reject(new DOMException('This operation was aborted', 'AbortError'))
+      }
+      if (signal !== undefined) {
+        if (signal.aborted) {
+          onAbort()
+          return
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+      void consumer.task.then((outcome) => {
+        cleanup()
+        resolve(outcome)
+      })
+    })
+  }
+
+  private async runSiteIconFetch(
+    origin: string,
+    theme: WebSiteIconTheme,
+    signal: AbortSignal,
+  ): Promise<WebSiteIconOutcome> {
+    const release = await this.acquireSlot()
+    const local = new AbortController()
+    const abortLocal = (): void => {
+      local.abort()
+    }
+    if (signal.aborted) {
+      local.abort()
+    } else {
+      signal.addEventListener('abort', abortLocal, { once: true })
+    }
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      local.abort()
+    }, this.iconLimits.timeoutMs)
+    const causeOf = (): 'timeout' | 'consumer' | null =>
+      timedOut ? 'timeout' : signal.aborted ? 'consumer' : local.signal.aborted ? 'timeout' : null
+    try {
+      const rootUrl = `${origin}/`
+      let base = new URL(rootUrl)
+      let ordered: string[] = ['/favicon.svg', '/favicon.ico']
+      const head = await this.fetchSiteHead(rootUrl, local.signal, causeOf)
+      if (head !== null) {
+        try {
+          base = new URL(head.url)
+        } catch {
+          base = new URL(rootUrl)
+        }
+        ordered = parseThemedWebIconCandidateUrls(head.bytes.toString('utf8'), theme)
+      }
+      if (local.signal.aborted) {
+        return { ok: false, reason: timedOut ? 'web-timeout' : 'web-unreachable' }
+      }
+      const seen = new Set<string>()
+      let attempts = 0
+      for (const candidate of ordered) {
+        if (local.signal.aborted || attempts >= this.iconLimits.maxCandidates) {
+          break
+        }
+        let resolved: URL
+        try {
+          resolved = new URL(candidate, base)
+        } catch {
+          continue
+        }
+        if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+          continue
+        }
+        const key = resolved.href
+        if (seen.has(key)) {
+          continue
+        }
+        seen.add(key)
+        attempts++
+        const iconSrc = await this.fetchSiteIconCandidate(key, local.signal, causeOf)
+        if (iconSrc !== null) {
+          return { ok: true, iconSrc }
+        }
+      }
+      return { ok: false, reason: timedOut ? 'web-timeout' : 'web-unreachable' }
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', abortLocal)
+      release()
+    }
+  }
+
+  /** 根页 HTML 抓取：流式读到 `</head>` 或 headMaxBytes 即停（专用局部超时；
+   *  失败不阻止后续 favicon 探测）。 */
+  private async fetchSiteHead(
+    rootUrl: string,
+    signal: AbortSignal,
+    causeOf: () => 'timeout' | 'consumer' | null,
+  ): Promise<{ url: string; bytes: Buffer } | null> {
+    if (signal.aborted) {
+      return null
+    }
+    const controller = new AbortController()
+    const abortParent = (): void => {
+      controller.abort()
+    }
+    signal.addEventListener('abort', abortParent, { once: true })
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, this.iconLimits.headTimeoutMs)
+    try {
+      const step = await this.requestFollowingRedirects(rootUrl, controller.signal, () =>
+        causeOf() ?? (timedOut ? 'timeout' : controller.signal.aborted ? 'consumer' : null), 'icon-page')
+      return step.kind === 'body' ? { url: step.url, bytes: step.bytes } : null
+    } catch {
+      return null
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', abortParent)
+    }
+  }
+
+  /** 单个候选图标请求：局部超时 + 全套重定向准入；MIME/字节上限/魔数/
+   *  标签校验通过才编码为 data URI（返回 null 时继续顺序尝试下一候选）。 */
+  private async fetchSiteIconCandidate(
+    url: string,
+    parentSignal: AbortSignal,
+    causeOf: () => 'timeout' | 'consumer' | null,
+  ): Promise<string | null> {
+    if (parentSignal.aborted) {
+      return null
+    }
+    const controller = new AbortController()
+    const abortParent = (): void => {
+      controller.abort()
+    }
+    parentSignal.addEventListener('abort', abortParent, { once: true })
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, this.iconLimits.iconTimeoutMs)
+    try {
+      const step = await this.requestFollowingRedirects(url, controller.signal, () =>
+        causeOf() ?? (timedOut ? 'timeout' : controller.signal.aborted ? 'consumer' : null), 'icon')
+      if (step.kind !== 'body' || step.bytes.length === 0) {
+        return null
+      }
+      const resolvedMime = resolveValidatedWebIconMime(step.mime, step.bytes)
+      if (resolvedMime === null) {
+        return null
+      }
+      return `data:${resolvedMime};base64,${step.bytes.toString('base64')}`
+    } catch {
+      return null
+    } finally {
+      clearTimeout(timer)
+      parentSignal.removeEventListener('abort', abortParent)
     }
   }
 
@@ -489,6 +825,7 @@ export class WebLinkMetaService {
         headers: {
           'user-agent': WEB_LINK_USER_AGENT,
           accept: WEB_REQUEST_ACCEPT[mode],
+          ...(mode === 'icon-page' || mode === 'icon' ? { 'accept-encoding': 'identity' } : {}),
         },
         lookup: this.lookupAdapter.bind(this) as unknown as never,
         signal,
@@ -531,6 +868,7 @@ export class WebLinkMetaService {
         headers: {
           'user-agent': WEB_LINK_USER_AGENT,
           accept: WEB_REQUEST_ACCEPT[mode],
+          ...(mode === 'icon-page' || mode === 'icon' ? { 'accept-encoding': 'identity' } : {}),
         },
         createConnection: () => socket,
         signal,
@@ -560,6 +898,7 @@ export class WebLinkMetaService {
         headers: {
           'user-agent': WEB_LINK_USER_AGENT,
           accept: WEB_REQUEST_ACCEPT[mode],
+          ...(mode === 'icon-page' || mode === 'icon' ? { 'accept-encoding': 'identity' } : {}),
           host: parsed.host,
           ...(target.authorization !== undefined ? { 'proxy-authorization': target.authorization } : {}),
         },
@@ -639,9 +978,10 @@ export class WebLinkMetaService {
       resolve({ kind: 'outcome', outcome: { ok: false, reason: 'web-not-html' } })
       return
     }
-    const maxBytes = image?.maxBytes ?? this.limits.maxBytes
+    const maxBytes = mode === 'icon-page' ? this.iconLimits.headMaxBytes : image?.maxBytes ?? this.limits.maxBytes
     const declared = Number(res.headers['content-length'])
-    if (Number.isFinite(declared) && declared > maxBytes) {
+    // 根页 HTML 只读 head（达到上限/读到 </head> 即停），不接受超长预检拒绝
+    if (mode !== 'icon-page' && Number.isFinite(declared) && declared > maxBytes) {
       res.resume()
       req.destroy()
       resolve({ kind: 'outcome', outcome: { ok: false, reason: 'web-too-large' } })
@@ -654,6 +994,10 @@ export class WebLinkMetaService {
         contentSecurityPolicy: res.headers['content-security-policy'],
       })
       : undefined
+    if (mode === 'icon-page') {
+      this.readHeadBody(url, req, res, resolve, mime, maxBytes, causeOf, logTarget)
+      return
+    }
     this.readBody(url, req, res, resolve, mime, maxBytes, frame, causeOf, logTarget)
   }
 
@@ -739,6 +1083,82 @@ export class WebLinkMetaService {
     })
   }
 
+  /** 站点根页 HTML 的有界头部读取：流式累计到 `</head>` 或 maxBytes 即
+   *  停止并断开连接（不下载巨型正文）；解析器只消费 head 片段。截断属正常
+   *  完成（返回已读部分），网络/取消错误仍收敛为 outcome。 */
+  private readHeadBody(
+    url: string,
+    req: http.ClientRequest,
+    res: Readable & { statusCode?: number },
+    resolve: (value: WebLinkRequestStep) => void,
+    mime: string,
+    maxBytes: number,
+    causeOf: () => 'timeout' | 'consumer' | null,
+    logTarget: string,
+  ): void {
+    const chunks: Buffer[] = []
+    let total = 0
+    let headEnd = -1
+    let searchTail = ''
+    let settled = false
+    const finish = (response: WebLinkRequestStep): void => {
+      if (settled) {
+        return
+      }
+      settled = true
+      resolve(response)
+    }
+    const finishBody = (): void => {
+      const all = Buffer.concat(chunks, total)
+      const bytes = headEnd >= 0 ? all.subarray(0, Math.min(total, headEnd)) : all
+      finish({ kind: 'body', url, mime, bytes })
+    }
+    res.on('data', (chunk: Buffer) => {
+      if (settled) {
+        return
+      }
+      const remaining = maxBytes - total
+      if (remaining <= 0) {
+        return
+      }
+      const piece = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk
+      if (headEnd < 0) {
+        const lower = piece.toString('latin1').toLowerCase()
+        const hay = searchTail + lower
+        const at = hay.indexOf('</head>')
+        if (at >= 0) {
+          headEnd = total - searchTail.length + at + 7
+        }
+        searchTail = hay.slice(-7)
+      }
+      chunks.push(piece)
+      total += piece.length
+      if (headEnd >= 0 || total >= maxBytes) {
+        finishBody()
+        checkDestroy(req)
+      }
+    })
+    res.on('end', () => {
+      finishBody()
+    })
+    res.on('error', () => {
+      finish({ kind: 'outcome', outcome: { ok: false, reason: 'web-unreachable' } })
+    })
+    res.on('aborted', () => {
+      if (settled) {
+        return
+      }
+      const cause = causeOf()
+      if (cause === null) {
+        console.warn(`[vsidian] 外链抓取失败（截断）：${logTarget}`)
+      }
+      finish({
+        kind: 'outcome',
+        outcome: { ok: false, reason: cause === 'timeout' ? 'web-timeout' : 'web-unreachable' },
+      })
+    })
+  }
+
   // ---- lookup 层地址准入（DNS 解析后、连接前；重定向每跳同过此层） ----
   // #346 边界：本层仅直连路径装配（requestDirect）——代理模式下目标域名
   // 在代理侧解析，本地 lookup 不发生（防 DNS 换址校验不可达，属已落档的
@@ -748,20 +1168,32 @@ export class WebLinkMetaService {
   private readonly lookupAdapter = (
     hostname: string,
     options: dns.LookupOptions,
-    callback: (err: NodeJS.ErrnoException | null, address: string, family: number) => void,
+    callback: (
+      err: NodeJS.ErrnoException | null,
+      address: string | dns.LookupAddress[],
+      family?: number,
+    ) => void,
   ): void => {
-    dns.lookup(hostname, { ...options, all: false }, (err, address, family) => {
+    const wantAll = options.all === true
+    this.lookupAll(hostname, { ...options, all: true }, (err, addresses) => {
       if (err !== null) {
-        callback(err, '', 0)
+        callback(err, wantAll ? [] : '', wantAll ? undefined : 0)
         return
       }
-      if (!this.isAddressAllowed(address)) {
-        const blocked = new Error(`web link target address rejected: ${address}`) as NodeJS.ErrnoException
+      const allowed = (Array.isArray(addresses) ? addresses : [])
+        .filter((entry) => this.allowLookupAddress(hostname, entry.address))
+      if (allowed.length === 0) {
+        const sample = Array.isArray(addresses) && addresses.length > 0 ? addresses[0]!.address : 'empty'
+        const blocked = new Error(`web link target address rejected: ${sample}`) as NodeJS.ErrnoException
         blocked.code = BLOCK_ADDR_CODE
-        callback(blocked, '', 0)
+        callback(blocked, wantAll ? [] : '', wantAll ? undefined : 0)
         return
       }
-      callback(null, address, family)
+      if (wantAll) {
+        callback(null, allowed)
+        return
+      }
+      callback(null, allowed[0]!.address, allowed[0]!.family)
     })
   }
 
@@ -804,6 +1236,106 @@ export class WebLinkMetaService {
     this.cache.set(key, entry)
     return entry.meta
   }
+
+  // ---- 站点图标缓存（键 = `${theme}\n${origin}`；成功 TTL + 失败短时负缓存 + 有界 LRU）----
+
+  private iconCacheGet(key: string): WebSiteIconOutcome | null {
+    const entry = this.iconCache.get(key)
+    if (entry === undefined) {
+      return null
+    }
+    const ttl = entry.outcome.ok ? this.iconLimits.cacheTtlMs : this.iconLimits.cacheFailureTtlMs
+    if (this.now() - entry.at > ttl) {
+      this.iconCache.delete(key)
+      this.iconCacheBytes -= entry.bytes
+      return null
+    }
+    this.iconCache.delete(key)
+    this.iconCache.set(key, entry)
+    return entry.outcome
+  }
+
+  private iconCacheSet(key: string, outcome: WebSiteIconOutcome): void {
+    const bytes = outcome.ok ? 2 * outcome.iconSrc.length + 64 : 64
+    if (bytes > this.iconLimits.cacheMaxBytes) {
+      return
+    }
+    const existing = this.iconCache.get(key)
+    if (existing !== undefined) {
+      this.iconCache.delete(key)
+      this.iconCacheBytes -= existing.bytes
+    }
+    while (this.iconCache.size >= this.iconLimits.cacheMaxEntries ||
+      this.iconCacheBytes + bytes > this.iconLimits.cacheMaxBytes) {
+      const oldest = this.iconCache.keys().next().value
+      if (oldest === undefined) {
+        break
+      }
+      this.iconCacheBytes -= this.iconCache.get(oldest)?.bytes ?? 0
+      this.iconCache.delete(oldest)
+    }
+    this.iconCache.set(key, { outcome, at: this.now(), bytes })
+    this.iconCacheBytes += bytes
+  }
+}
+
+function checkDestroy(req: http.ClientRequest): void {
+  try {
+    req.destroy()
+  } catch {
+    // 连接已关闭：忽略销毁期异常
+  }
+}
+
+function hasPngSignature(bytes: Buffer): boolean {
+  if (bytes.length < 8) {
+    return false
+  }
+  return bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+}
+
+function hasIcoHeader(bytes: Buffer): boolean {
+  if (bytes.length < 6) {
+    return false
+  }
+  const count = bytes[4]! + (bytes[5]! << 8)
+  return bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 1 && bytes[3] === 0 && count > 0
+}
+
+function looksLikeSvgIcon(bytes: Buffer): boolean {
+  let text = bytes.toString('utf8').replace(/^\uFEFF/, '').trimStart()
+  for (;;) {
+    const stripped = text
+      .replace(/^<\?xml[\s\S]*?\?>\s*/i, '')
+      .replace(/^<!DOCTYPE[^>]*>\s*/i, '')
+      .replace(/^<!--[\s\S]*?-->\s*/, '')
+    if (stripped === text) {
+      break
+    }
+    text = stripped
+  }
+  return /^<svg(?:[\s/>]|$)/i.test(text)
+}
+
+/** 图标内容魔数/标签校验与真实 MIME 归位（防 200 OK HTML 错误页冒充图标）：
+ *  - SVG 仅在声明 image/svg+xml 且具真实 `<svg>` 根标签时放行；
+ *  - 位图（PNG / ICO）按真实魔数归位：实网常见 `/favicon.ico` 以
+ *    `image/x-icon` 返回 PNG 字节（如 MDN），归位为 `image/png` 避免误拒。 */
+function resolveValidatedWebIconMime(declaredMime: string, bytes: Buffer): string | null {
+  if (declaredMime === 'image/svg+xml') {
+    return looksLikeSvgIcon(bytes) ? 'image/svg+xml' : null
+  }
+  if (declaredMime === 'image/png' || declaredMime === 'image/x-icon' || declaredMime === 'image/vnd.microsoft.icon') {
+    if (hasPngSignature(bytes)) {
+      return 'image/png'
+    }
+    if (hasIcoHeader(bytes)) {
+      return declaredMime === 'image/vnd.microsoft.icon' ? 'image/vnd.microsoft.icon' : 'image/x-icon'
+    }
+    return null
+  }
+  return null
 }
 
 function entryBytesOf(meta: WebLinkMeta): number {

@@ -442,6 +442,18 @@ describe('WebLinkMetaService DNS 换址防护（生产矩阵，无放行注入�
     const service = new WebLinkMetaService({ limits: { ...WEB_LINK_LIMITS, timeoutMs: 1500 } })
     expect(await service.fetch(`http://10.1.2.3:${ctx.port}/x`)).toEqual({ ok: false, reason: 'web-invalid-address' })
   })
+
+  it('域名路径兼容 Node autoSelectFamily（lookup options.all === true）：允许地址正常建连', async () => {
+    const service = new WebLinkMetaService({
+      limits: { ...WEB_LINK_LIMITS, timeoutMs: 2000 },
+      isAddressAllowed: (addr) => addr === '127.0.0.1',
+      lookupAll: (_hostname, _opts, cb) => {
+        cb(null, [{ address: '127.0.0.1', family: 4 }])
+      },
+    })
+    const outcome = await service.fetch(`http://domain-ok.example:${ctx.port}/html`)
+    expect(outcome.ok).toBe(true)
+  })
 })
 
 // ---- #343（P3-11）page 形态抓取附带 iframe 嵌入预检 ----

@@ -48,6 +48,8 @@ export function wrapRefEditPush(
     case 'image.invalidate':
     case 'image.paste.result':
     case 'refresh.invalidated':
+    case 'linkIcon.web.result':
+    case 'linkIcon.local.result':
     case 'wikilink.query.result':
     case 'wikilink.heading.query.result':
     case 'wikilink.block.query.result':
@@ -248,6 +250,8 @@ export function isRefEditClientMessage(message: WebviewToHost): boolean {
     case 'image.paste':
     case 'refresh.request':
     case 'codeblock.copy':
+    case 'linkIcon.web.resolve':
+    case 'linkIcon.local.resolve':
     case 'wikilink.query':
     case 'wikilink.heading.query':
     case 'wikilink.block.query':

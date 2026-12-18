@@ -1164,6 +1164,17 @@ export type HostToWebview =
       /** #340 anchor-invalid 的细分原因（错误分态文案参数） */
       anchorDetail?: HoverAnchorInvalidDetail
     }
+  /** 链接前置图标：网络站点图标抓取结果（linkIcon.web.resolve 的应答，
+   *  reqId 配对）。成功携带宿主已校验/编码的 data URI（仅允许
+   *  WEB_PREVIEW_IMAGES.icon 白名单 MIME、≤32 KiB base64 与合法载荷——webview
+   *  只以 <img src> 预加载，不注入远程 SVG/DOM）。失败保持线框地球兜底。 */
+  | { kind: 'linkIcon.web.result'; reqId: number; ok: true; iconSrc: string }
+  | { kind: 'linkIcon.web.result'; reqId: number; ok: false }
+  /** 链接前置图标：本地无后缀目标 stat 结果（linkIcon.local.resolve 的应答，
+   *  reqId 配对）。成功返回真实文件/目录与名称（图标按名称匹配）；失败保持
+   *  `.md` 默认兜底。 */
+  | { kind: 'linkIcon.local.result'; reqId: number; ok: true; targetKind: 'file' | 'dir'; name: string }
+  | { kind: 'linkIcon.local.result'; reqId: number; ok: false }
   /** 悬停目标失效推送（#224 引用视图同步）：宿主观测到被订阅目标（hover.watch
    *  登记）的内容或磁盘状态变化后，向订阅该目标的全部面板推送——webview
    *  据此对在场浮层/嵌入卡片撤旧重载（changed）、撤下内容显示缺失态
@@ -1452,6 +1463,8 @@ export type RefEditHostEvent = Extract<
   | { kind: 'wikilink.block.query.result' }
   | { kind: 'wikilink.block.accept.result' }
   | { kind: 'wikilink.invalidate' }
+  | { kind: 'linkIcon.web.result' }
+  | { kind: 'linkIcon.local.result' }
 >
 
 /** webview → 宿主消息；真实编辑器的页面桥填入 HTML 装载和脚本启动身份。 */
@@ -1886,7 +1899,36 @@ type WebviewMessage =
       /** 非阅读模式下执行探针时为 false（探针未执行） */
       ok: boolean
     }
-  /** 链接跳转意图（#10）：webview 只上报原始 URI 与源位置，执行归宿主——
+  /** 链接前置图标：网络站点图标请求（只读交互，不进 edit.request 通道）。
+   *  只上报归一 origin（协议//主机[:端口]——不含笔记内路径/查询/锚点），宿主
+   *  按站点 origin 根页 HTML 发现站点图标并抓取，受 link.icons 与
+   *  link.webIcons 门控（关闭态拒绝且中止在途，零 HTTP/DNS）。结果经
+   *  linkIcon.web.result 回来源面板。 */
+  | {
+      kind: 'linkIcon.web.resolve'
+      sessionId: string
+      docUri: string
+      reqId: number
+      /** 站点 origin（不含 path/query；宿主仍仅取 origin 作为抓取/缓存键） */
+      url: string
+      /** 请求时的明暗主题极性（缺省时由宿主按当前 VS Code 主题兜底） */
+      theme?: 'light' | 'dark'
+    }
+  /** 链接前置图标：本地无后缀目标 stat 请求（只读交互）。宿主按既有
+   *  classifyLinkTarget / planVaultLinkPath 语境解析并 stat 区分真实目录/文件
+   *  （仅返回 kind + 文件名）。sourceDocUri 为悬停浮层/嵌入只读内容来源 B
+   *  （宿主按 documentSession 已授权来源集合校验，不接受任意路径）。结果经
+   *  linkIcon.local.result 回来源面板。 */
+  | {
+      kind: 'linkIcon.local.resolve'
+      sessionId: string
+      docUri: string
+      reqId: number
+      href: string
+      wikilink?: boolean
+      sourceDocUri?: string
+    }
+  /** #10 链接跳转意图（#10）：webview 只上报原始 URI 与源位置，执行归宿主——
    *  URI 解析与路径拼接（含 Windows/远程语义）只在宿主侧进行。阅读视图
    *  单击、实时预览 Ctrl/Cmd+单击产生；href 为源文原样（未解码/未规范化）。
    *  #220 来源资源：悬停浮层内（B 文档 Reading 内容）点击的链接附
@@ -2598,6 +2640,8 @@ export type RefEditClientMessage = Extract<
   | { kind: 'image.paste' }
   | { kind: 'refresh.request' }
   | { kind: 'codeblock.copy' }
+  | { kind: 'linkIcon.web.resolve' }
+  | { kind: 'linkIcon.local.resolve' }
   | { kind: 'wikilink.query' }
   | { kind: 'wikilink.heading.query' }
   | { kind: 'wikilink.block.query' }
@@ -3196,11 +3240,21 @@ export interface GitGutterPaintProbe {
   }[]
 }
 
+/** 链接前置图标绘制层观测（视口/当前活动视图内实际可见的图标计数）。 */
+export interface LinkIconsPaintProbe {
+  visible: number
+  localImages: number
+  webImages: number
+  webFallbacks: number
+}
+
 export interface PaintProbe {
   footnotes?: { labels: string; raised: boolean; tinted: boolean; backs: number }
   imageAccess?: { count: number; file: string; reason: string; button: string; manage: string; background: string; widths: number[] }
   /** 主 Live 装订线的真实尺寸、计算样式与视口内命中（不枚举隐藏源码行）。 */
   gitGutter?: GitGutterPaintProbe
+  /** 链接前置图标在当前活动视图中的实际绘制计数（Live/Reading 同口径）。 */
+  linkIcons?: LinkIconsPaintProbe
   /** 内置编辑器视觉主题绘制层实测（default / refraction 与真实计算色）。 */
   editorTheme?: { id: string; backgroundColor: string; color: string; heading1Color: string }
   /** 显式 view.state 请求才读回地图 Canvas 像素。 */
@@ -4452,6 +4506,11 @@ function isPaintProbe(v: unknown): v is PaintProbe {
     isObject(v) &&
     typeof v.textVisible === 'boolean' &&
     (v.gitGutter === undefined || isGitGutterPaint(v.gitGutter)) &&
+    (v.linkIcons === undefined || (isObject(v.linkIcons) &&
+      isNonNegativeInt(v.linkIcons.visible) &&
+      isNonNegativeInt(v.linkIcons.localImages) &&
+      isNonNegativeInt(v.linkIcons.webImages) &&
+      isNonNegativeInt(v.linkIcons.webFallbacks))) &&
     (v.editorTheme === undefined || (isObject(v.editorTheme) &&
       isString(v.editorTheme.id) && isString(v.editorTheme.backgroundColor) &&
       isString(v.editorTheme.color) && isString(v.editorTheme.heading1Color))) &&
@@ -5366,6 +5425,8 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
         case 'image.paste':
         case 'refresh.request':
         case 'codeblock.copy':
+        case 'linkIcon.web.resolve':
+        case 'linkIcon.local.resolve':
         case 'wikilink.query':
         case 'wikilink.heading.query':
         case 'wikilink.block.query':
@@ -5544,6 +5605,32 @@ export function isWebviewToHost(v: unknown): v is WebviewToHost {
         isNonNegativeInt(v.parseCount) &&
         isNonNegativeInt(v.maxMountedBlocks) &&
         typeof v.ok === 'boolean'
+      )
+    case 'linkIcon.web.resolve':
+      // 网络站点图标请求：只接受非空 origin/URL 文本与正整数 reqId，会话
+      // 守卫字段与其余只读请求同款（sessionId/docUri）；可选 theme 仅限
+      // 'light' | 'dark'；host 侧仍复核 checkWebLinkUrl 并只取 origin。
+      return (
+        isString(v.sessionId) &&
+        isString(v.docUri) &&
+        isPositiveInt(v.reqId) &&
+        typeof v.url === 'string' &&
+        v.url.length > 0 &&
+        v.url.length <= 4096 &&
+        (v.theme === undefined || v.theme === 'light' || v.theme === 'dark')
+      )
+    case 'linkIcon.local.resolve':
+      // 本地无后缀目标 stat：href 非空字符串；wikilink/sourceDocUri 可选；
+      // sourceDocUri 须为已授权来源（documentSession 来源集合校验）。
+      return (
+        isString(v.sessionId) &&
+        isString(v.docUri) &&
+        isPositiveInt(v.reqId) &&
+        typeof v.href === 'string' &&
+        v.href.length > 0 &&
+        v.href.length <= 8192 &&
+        (v.wikilink === undefined || typeof v.wikilink === 'boolean') &&
+        (v.sourceDocUri === undefined || (typeof v.sourceDocUri === 'string' && v.sourceDocUri.length > 0))
       )
     case 'link.activate':
       // #220 sourceDocUri（悬停浮层内链接的来源文档）：可选非空字符串
@@ -6134,6 +6221,8 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
         case 'image.invalidate':
         case 'image.paste.result':
         case 'refresh.invalidated':
+        case 'linkIcon.web.result':
+        case 'linkIcon.local.result':
           return isHostToWebview(inner)
         case 'wikilink.query.result':
         case 'wikilink.heading.query.result':
@@ -6778,6 +6867,23 @@ export function isHostToWebview(v: unknown): v is HostToWebview {
         (v.markerText === undefined || isString(v.markerText)) &&
         (v.alias === undefined || isString(v.alias))
       )
+    case 'linkIcon.web.result':
+      // 站点图标结果：成功必须带合法安全图标 data URI（白名单 MIME +
+      // base64 上限，复用 isWebPreviewImageSrc）；失败不得夹带 iconSrc。
+      if (!isPositiveInt(v.reqId)) return false
+      if (v.ok === true) return isWebPreviewImageSrc(v.iconSrc, 'icon')
+      if (v.ok === false) return v.iconSrc === undefined
+      return false
+    case 'linkIcon.local.result':
+      // 本地 stat 结果：成功携带 targetKind（file/dir）与非空真实文件名；
+      // 失败不得夹带 targetKind/name。
+      if (!isPositiveInt(v.reqId)) return false
+      if (v.ok === true) {
+        return (v.targetKind === 'file' || v.targetKind === 'dir') &&
+          typeof v.name === 'string' && v.name.length > 0 && v.name.length <= 1024
+      }
+      if (v.ok === false) return v.targetKind === undefined && v.name === undefined
+      return false
     case 'hover.result':
       // #218 悬停预览结果：reqId+instanceId 双配对；成功形态须携带完整
       // 目标身份/版本/LF 全文/范围（start<=end）/范围选择器（#219 起

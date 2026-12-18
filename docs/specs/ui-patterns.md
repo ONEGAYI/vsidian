@@ -361,6 +361,8 @@ T05（#544）组件引用请求复用悬停弹窗模式：位置由有效触发�
 
 格内 textarea 获得焦点时，文字选区沿用 `--vscode-editor-selectionBackground` 活动色；焦点离开该编辑器后沿用 `--vscode-editor-inactiveSelectionBackground`。`quoteBarPaint` 以实际像素分别验证活动与失焦两态，不以 `.cm-focused` 是否在场代替焦点语义。
 
+**链接前置图标**：Live 渲染态与 Reading 文本链在链接文字左侧共用紧凑 1em×1em 图标槽（`.vsidian-link-icon`，基线 `vertical-align: -0.125em`、右间距 `0.25em`、`inline-block` 使下划线不穿过、Live 渲染态图标悬停保持 `cursor: pointer`、不占行内额外排版或复制文本；不新增圆角/阴影/层级档位，颜色取主题链接色 / 继承链接元素 `currentColor`）。本地文件、目录与无后缀目标经宿主 stat 换用随包文件/文件夹图标（刷新或文件变更时失效重查）；网络站点图标由宿主按当前明暗主题与站点 origin 受限抓取（优先匹配 `<link media="(prefers-color-scheme: dark|light)">` 与 `data-base-href` 变体，再按 SVG 优先、回退 PNG/ICO 与 `apple-touch-icon`；外链 `<img>` 显式声明 `color-scheme` 联动内置媒体查询的 SVG，切换 VS Code 明暗主题时热更新），加载中/失败/私网回环/联网关闭时显示线框地球 SVG 兜底，成功 data URI 经 `<img>` 预加载后替换（不向 DOM 注入远程 SVG）。`link.icons` / `link.webIcons` 关闭立即隐藏/回退且零请求；Live 光标进入链接源码态时图标隐藏（装饰不发射）；页内锚点、纯图片链接与危险协议不显示；双链图标置于 `.vsidian-wikilink` 首位且不改变其文本。公开样式契约条目 `link-icon`；绘制层与交互由 `view.state.paint.linkIcons` 探针、浏览器 `linkIcons` 套件（明暗主题像素墨迹、指针反馈、点击图标/文字跳转、右键菜单、私网零请求兜底、设置与主题热切换、阅读复制不含图标占位符）与单元 `linkIcon` / `linkIconRender` / `settingsPage` 钉住。
+
 ### 3.1 编辑器左侧栏
 
 - 主顶栏两端的侧栏开关各自独立，均用 26×24px 按钮和 16px 水平镜像图标，圆角外框线宽始终为 1.5px。收起时显示 1.5px 竖线（左栏 `x=5`，右栏 `x=11`）；展开时隐藏竖线，以按钮前景色（`currentColor`）在靠侧栏一侧绘制相对外框内缘内缩 1px、带 0.6px 圆角的实心色块（左栏 `x=3.5..7`，右栏 `x=9..12.5`，关于 `x=8` 镜像，约占 2:3 比例并与外框间保留清晰背景边线），其余留空。同栏快速操作开关亦复用 26×24px 按钮与 16px `currentColor` 内联 SVG（顶部圆角操作条 + 下方 `Aa`，收起空心细条／展开实心条，避免与模式切换铅笔重复），不新增档位。左栏默认宽 280px，标题行与主顶栏同高；宽度不超过 700px 时，左栏在顶栏下覆盖正文的一部分，两个开关仍可操作。

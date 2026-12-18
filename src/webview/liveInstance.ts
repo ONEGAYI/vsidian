@@ -56,10 +56,12 @@ import {
   TABLE_BLOCK_RENDER_KEY,
   HTML_FADED_SOURCE_DEFAULT,
   HTML_FADED_SOURCE_KEY,
+  LINK_ICONS_DEFAULT,
+  LINK_ICONS_KEY,
   type SettingsPayload,
 } from '../shared/settings'
 import { liveDecorationsField, livePreviewDecorations, snapGridSelectionHead, tableCompositionSettled, tableContainerRenderFacet } from './liveDecorations'
-import { createLinkInteractions } from './liveLinks'
+import { createLinkInteractions, liveLinkIconConfigExtension, type LiveLinkIconConfig } from './liveLinks'
 import { footnoteWarning, liveFootnotes } from './liveFootnotes'
 import { liveMath, mathBlocksField } from './liveMath'
 import { liveEntities } from './liveEntities'
@@ -664,6 +666,11 @@ export class LiveEditorInstance {
   /** #743 源码淡显开关（editor.htmlFadedSource；隐身 HTML 片段原位显示淡色只读源码） */
   private htmlFadedSourceOn = HTML_FADED_SOURCE_DEFAULT
   private readonly htmlFadedSourceCompartment = new Compartment()
+  /** 链接前置图标总开关（link.icons；装饰热重配；link.webIcons 由运行时原地切图） */
+  private linkIconConfig: LiveLinkIconConfig = {
+    icons: LINK_ICONS_DEFAULT,
+  }
+  private readonly linkIconSettingsCompartment = new Compartment()
   private codeCardConfig: CodeCardConfig = {
     card: CODEBLOCK_CARD_DEFAULT,
     lineNumbers: true,
@@ -1674,6 +1681,7 @@ export class LiveEditorInstance {
     this.applyMulticursorSetting()
     this.applyTabEscapeSetting()
     this.applyHtmlFadedSourceSetting()
+    this.applyLinkIconSetting()
   }
 
   /** 宿主明暗热跟随（body class 判定在根；等值跳过——初始值取装配时刻） */
@@ -1832,6 +1840,21 @@ export class LiveEditorInstance {
     this.tabEscapeOn = on
     this.view?.dispatch({
       effects: this.tabEscapeCompartment.reconfigure(on ? fenceEscape : []),
+    })
+  }
+
+  /** 链接前置图标总开关热重配（link.icons；关闭时不发射图标 widget）。 */
+  private applyLinkIconSetting(): void {
+    const iconsRaw = this.settings?.[LINK_ICONS_KEY]
+    const next: LiveLinkIconConfig = {
+      icons: typeof iconsRaw === 'boolean' ? iconsRaw : LINK_ICONS_DEFAULT,
+    }
+    if (next.icons === this.linkIconConfig.icons) {
+      return
+    }
+    this.linkIconConfig = next
+    this.view?.dispatch({
+      effects: this.linkIconSettingsCompartment.reconfigure(liveLinkIconConfigExtension(next)),
     })
   }
 
@@ -3205,6 +3228,8 @@ export class LiveEditorInstance {
       this.tableRenderCompartment.of(tableContainerRenderFacet.of(this.tableBlockRenderOn)),
       // #743 源码淡显开关（块级与行内 HTML 装饰共用同一 facet；设置热重配）
       this.htmlFadedSourceCompartment.of(liveHtmlFadedSource(this.htmlFadedSourceOn)),
+      // 链接前置图标开关 facet（link.icons / link.webIcons；设置热重配）
+      this.linkIconSettingsCompartment.of(liveLinkIconConfigExtension(this.linkIconConfig)),
       // 标题实时预览装饰（#5 切片）：直接装饰（StateField）+ 间接装饰
       // （ViewPlugin 按 visibleRanges），见 liveDecorations.ts 头注释
       livePreviewDecorations,
@@ -3232,6 +3257,12 @@ export class LiveEditorInstance {
           }
         },
         images: this.deps.images,
+        // 链接前置图标上下文：会话身份 + 实例出站通道（主正文直发；嵌入
+        // 内部 Live 经目标端口信封——B 目录/宿主门控与回包路由经该身份）
+        linkIconContext: () => ({
+          session: () => ({ sessionId: this.sessionId, docUri: this.docUri }),
+          send: (message) => this.deps.send(message),
+        }),
         // #636 图片拖动手柄的 Shift 提示（复用根 toast 面；缺省静默）
         ...(this.deps.notifyToast
           ? { toast: (text, severity) => this.deps.notifyToast!(text, severity) }

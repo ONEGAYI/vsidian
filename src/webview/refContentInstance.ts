@@ -19,6 +19,7 @@ import { createReadingBlockElement } from './readingView'
 import { VirtualReadingView, type ReadingViewStats } from './readingVirtualView'
 import { ReadingDragScrollSelection } from './readingDragScrollSelection'
 import { createSourcedImageManager, mountRefContentBlock, refreshRefCodeHighlight } from './refReadingContent'
+import { hydrateReadingLinkIcons, type LinkIconRequestContext } from './linkIcons'
 import { hubResourcePort, subscribeHtmlResource, type HtmlResourceSubscribe } from './htmlResourceHub'
 import { promoteEmbedSlotsInBlock, promotedHostsOf } from './embedSlots'
 import { TextRefView } from './textRefView'
@@ -1000,6 +1001,17 @@ export class RefContentMount {
       // 同 scope 键，CSS id/url(#id) 侧协同改写）；装载无目标时缺省 A 口径
       ...(this.docScope ? { docScope: this.docScope } : {}),
     })
+    // 链接前置图标：挂载/资源预备（prepareHtmlResources）完成后注入，图标
+    // img 不参与正文图片资源绑定；sourceDocUri = B 文档（宿主按已授权来源
+    // 解析相对路径）；纯 Reading 回退路径与虚拟化路径共用本挂载点。
+    if (mdTarget !== null) {
+      const linkIconContext: LinkIconRequestContext = {
+        session: () => this.options.session(),
+        send: (message) => this.options.send(message),
+        sourceDocUri: mdTarget.fsPath,
+      }
+      hydrateReadingLinkIcons(el, linkIconContext)
+    }
     // #340：text 内容无 Markdown 嵌入块语义（块挂载仅 markdown 路径可达）
     if (mdTarget && el.dataset['vsidianEmbedInner'] !== undefined) {
       this.options.onEmbedBlockMounted?.(el, mdTarget)

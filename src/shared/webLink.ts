@@ -22,6 +22,9 @@ export type WebLinkFailReason = Extract<
   'web-disabled' | 'web-invalid-address' | 'web-timeout' | 'web-too-large' | 'web-not-html' | 'web-redirects' | 'web-unreachable'
 >
 
+/** 站点图标明暗主题目标（随 VS Code 当前主题极性按需优选站点明暗版图标） */
+export type WebSiteIconTheme = 'light' | 'dark'
+
 /** 站点图标与封面的请求、消息校验共享格式和大小边界。 */
 export const WEB_PREVIEW_IMAGES: Record<'icon' | 'cover', {
   mimeTypes: readonly string[]
@@ -186,6 +189,42 @@ export function isIpLiteralHost(hostname: string): boolean {
   return isDottedQuad(h) || (/^[0-9a-f:.]+$/.test(h) && h.includes(':'))
 }
 
+/** 系统 TUN 代理 Fake-IP 网段（RFC 2544 198.18.0.0/15，Clash/Mihomo/sing-box
+ *  等虚拟网卡默认分配段，含 ::ffff:198.18.x.x 映射形态）：仅用于在域名 DNS
+ *  lookup 层放行真实域名的透明代理路由；URL 文本层字面 IP 仍由
+ *  isAllowedInetAddress 严格拦截。 */
+export function isTunFakeIpv4(address: string): boolean {
+  const compact = address.trim().toLowerCase()
+  if (isDottedQuad(compact)) {
+    const [a, b] = compact.split('.').map(Number) as [number, number, number, number]
+    return a === 198 && (b === 18 || b === 19)
+  }
+  if (!/^[0-9a-f:.]+$/.test(compact)) {
+    return false
+  }
+  const expanded = expandIpv6(compact)
+  if (expanded === null) {
+    return false
+  }
+  const hi = expanded >> 64n
+  const lo = expanded & 0xffffffffffffffffn
+  if (hi === 0n && (lo >> 32n) === 0xffffn) {
+    const [a, b] = v4OfLow(lo).split('.').map(Number) as [number, number, number, number]
+    return a === 198 && (b === 18 || b === 19)
+  }
+  return false
+}
+
+/** DNS lookup 层地址准入（域名解析后、建连前）：保持 isAllowedInetAddress
+ *  对回环/私网/链路本地/CGNAT/保留段的全部拦截；仅当查询主机名为真实域名
+ *  （非字面 IP）且解析结果落在系统 TUN Fake-IP 段（198.18.0.0/15）时放行。 */
+export function isAllowedLookupAddress(hostname: string, address: string): boolean {
+  if (isAllowedInetAddress(address)) {
+    return true
+  }
+  return !isIpLiteralHost(hostname) && isTunFakeIpv4(address)
+}
+
 function isDottedQuad(value: string): boolean {
   const parts = value.split('.')
   return parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)
@@ -336,6 +375,21 @@ export function checkWebLinkUrl(href: string): WebLinkUrlCheck {
 export function canonicalWebLinkUrl(href: string): string {
   const parsed = new URL(href)
   return canonicalUrlOf(parsed)
+}
+
+/** 站点来源归一（链接前置网络图标按 origin 抓取与缓存）：先过宿主/共享
+ *  同一 URL 准入，返回 `协议//主机[:端口]`；非法/凭据/私网字面地址返回 null。
+ *  path/query/fragment 不参与来源身份，避免向抓取端点暴露笔记内具体路径。 */
+export function webLinkOriginOf(href: string): string | null {
+  const check = checkWebLinkUrl(href)
+  if (!check.ok) {
+    return null
+  }
+  try {
+    return new URL(check.url).origin
+  } catch {
+    return null
+  }
 }
 
 function canonicalUrlOf(parsed: URL): string {

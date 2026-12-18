@@ -209,6 +209,7 @@ vsidian/
     │   ├── imageSize.ts               # 图片尺寸后缀解析单一事实源
     │   ├── jiebaManifest.ts           # jieba 锁定版本与下载源清单
     │   ├── keybindings.ts             # 快捷键操作与冲突模型
+    │   ├── linkIcon.ts                # 链接前置图标分类纯逻辑
     │   ├── listPrefix.ts              # 列表引用前缀形态学（#119）
     │   ├── locales/                   # 语言包字典单一事实源
     │   │   ├── en.ts     # 英文语言包（类型基准）
@@ -357,6 +358,7 @@ vsidian/
         ├── keybindingRouter.ts           # 编辑器按键分发器
         ├── keybindingSettings.ts         # 快捷键设置分页
         ├── lineCommands.ts               # 按行滚动、插入空行与移动行命令
+        ├── linkIcons.ts                  # 链接前置图标 webview 运行时
         ├── listEditing.ts                # Enter 延续与退格清层（#119）
         ├── liveBlockId.ts                # 块 id 标记 live 淡化装饰
         ├── liveCalloutWrap.ts            # Callout wrapper 容器扩展

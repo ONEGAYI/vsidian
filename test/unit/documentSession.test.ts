@@ -4448,3 +4448,117 @@ describe('顶栏导出菜单：通用 Markdown 分派', () => {
     expect(calls).toEqual(['currentDocument', 'folder', 'workspace', 'folder'])
   })
 })
+
+describe('链接前置图标宿主消息路由（linkIcon.web/local）', () => {
+  const B_PATH = 'D:\\notes\\B.md'
+
+  it('web.resolve：会话守卫（ready/docUri）、端口缺失回 ok:false、成功/失败回包 reqId 配对', async () => {
+    const s = setup('abc')
+    const out: HostToWebview[] = []
+    let portCalls = 0
+    const receivedPayloads: Array<{ url: string; theme?: 'light' | 'dark' }> = []
+    let reportRef: ((result: { ok: true; iconSrc: string } | { ok: false }) => void) | undefined
+    const id = s.session.attachPanel({
+      send: (m) => out.push(m),
+      fetchSiteIcon: (payload, report) => {
+        portCalls++
+        receivedPayloads.push(payload)
+        reportRef = report
+      },
+    })
+    // 未 ready：静默丢弃
+    await s.send(id, { kind: 'linkIcon.web.resolve', sessionId: id, docUri: DOC_URI, reqId: 1, url: 'https://example.com' })
+    expect(portCalls).toBe(0)
+    expect(out).toEqual([])
+    await s.send(id, { kind: 'ready' })
+    // docUri 不匹配：静默丢弃
+    await s.send(id, { kind: 'linkIcon.web.resolve', sessionId: id, docUri: 'file:///other/x.md', reqId: 2, url: 'https://example.com' })
+    expect(portCalls).toBe(0)
+    await s.send(id, { kind: 'linkIcon.web.resolve', sessionId: id, docUri: DOC_URI, reqId: 3, url: 'https://example.com', theme: 'dark' })
+    expect(portCalls).toBe(1)
+    expect(receivedPayloads[0]).toEqual({ url: 'https://example.com', theme: 'dark' })
+    const iconSrc = 'data:image/svg+xml;base64,PHN2Zy8+'
+    reportRef!({ ok: true, iconSrc })
+    expect(out.at(-1)).toEqual({ kind: 'linkIcon.web.result', reqId: 3, ok: true, iconSrc })
+    await s.send(id, { kind: 'linkIcon.web.resolve', sessionId: id, docUri: DOC_URI, reqId: 4, url: 'https://other.test' })
+    reportRef!({ ok: false })
+    expect(out.at(-1)).toEqual({ kind: 'linkIcon.web.result', reqId: 4, ok: false })
+    // 端口缺失：回 ok:false 防 webview 在途悬挂
+    const s2 = setup('abc')
+    const id2 = s2.attach()
+    await readyPanel(s2, id2)
+    await s2.send(id2, { kind: 'linkIcon.web.resolve', sessionId: id2, docUri: DOC_URI, reqId: 5, url: 'https://example.com' })
+    expect(s2.sent.get(id2)!.at(-1)).toEqual({ kind: 'linkIcon.web.result', reqId: 5, ok: false })
+    s.session.dispose()
+    s2.session.dispose()
+  })
+
+  it('web.resolve：回调到达前面板注销/会话销毁则结果丢弃', async () => {
+    const s = setup('abc')
+    const out: HostToWebview[] = []
+    let reportRef: ((result: { ok: true; iconSrc: string } | { ok: false }) => void) | undefined
+    const id = s.session.attachPanel({
+      send: (m) => out.push(m),
+      fetchSiteIcon: (_payload, report) => { reportRef = report },
+    })
+    await s.send(id, { kind: 'ready' })
+    await s.send(id, { kind: 'linkIcon.web.resolve', sessionId: id, docUri: DOC_URI, reqId: 1, url: 'https://example.com' })
+    s.session.detachPanel(id)
+    reportRef!({ ok: true, iconSrc: 'data:image/svg+xml;base64,PHN2Zy8+' })
+    expect(out.filter((m) => m.kind === 'linkIcon.web.result')).toEqual([])
+    s.session.dispose()
+  })
+
+  it('local.resolve：sourceDocUri 须为已送达悬停来源；匹配透传并回 targetKind/name', async () => {
+    const s = setup('abc')
+    const out: HostToWebview[] = []
+    const calls: Array<{ href: string; wikilink?: boolean; sourceDocUri?: string }> = []
+    const id = s.session.attachPanel({
+      send: (m) => out.push(m),
+      resolveLinkIconLocal: (payload, report) => {
+        calls.push(payload)
+        report({ ok: true, targetKind: 'dir', name: '第二关' })
+      },
+    })
+    await s.send(id, { kind: 'ready' })
+    // 未授权源：静默丢弃（不触达端口、不回包）
+    await s.send(id, {
+      kind: 'linkIcon.local.resolve', sessionId: id, docUri: DOC_URI, reqId: 1,
+      href: '第二关', sourceDocUri: B_PATH,
+    })
+    expect(calls).toEqual([])
+    expect(out.filter((m) => m.kind === 'linkIcon.local.result')).toEqual([])
+    // 记录来源后放行（悬停结果送达后的来源集合）
+    const panel = (s.session as unknown as {
+      panels: Map<string, { hoverSourceFsPaths: Set<string> }>
+    }).panels.get(id)!
+    panel.hoverSourceFsPaths.add(B_PATH)
+    await s.send(id, {
+      kind: 'linkIcon.local.resolve', sessionId: id, docUri: DOC_URI, reqId: 2,
+      href: '第二关', wikilink: true, sourceDocUri: B_PATH,
+    })
+    expect(calls).toEqual([{ href: '第二关', wikilink: true, sourceDocUri: B_PATH }])
+    expect(out.at(-1)).toEqual({
+      kind: 'linkIcon.local.result', reqId: 2, ok: true, targetKind: 'dir', name: '第二关',
+    })
+    // 主文档（无 sourceDocUri）不要求来源集合
+    await s.send(id, {
+      kind: 'linkIcon.local.resolve', sessionId: id, docUri: DOC_URI, reqId: 3, href: '第二关',
+    })
+    expect(calls.at(-1)).toEqual({ href: '第二关' })
+    expect(out.at(-1)).toEqual({
+      kind: 'linkIcon.local.result', reqId: 3, ok: true, targetKind: 'dir', name: '第二关',
+    })
+    // 端口缺失：回 ok:false
+    const s2 = setup('abc')
+    const id2 = s2.attach()
+    await readyPanel(s2, id2)
+    const out2 = s2.sent.get(id2)!
+    await s2.send(id2, {
+      kind: 'linkIcon.local.resolve', sessionId: id2, docUri: DOC_URI, reqId: 4, href: '第二关',
+    })
+    expect(out2.at(-1)).toEqual({ kind: 'linkIcon.local.result', reqId: 4, ok: false })
+    s.session.dispose()
+    s2.session.dispose()
+  })
+})

@@ -16,7 +16,7 @@ export interface ReadingVisibility {
 }
 
 const semantic = new Set('p h1 h2 h3 h4 h5 h6 strong em b i s del u mark sup sub a code pre blockquote ol ul li table thead tbody tfoot tr td th'.split(' '))
-const skip = 'script,style,iframe,object,embed,button,input,textarea,select,svg,[hidden],.vsidian-code-card-header,.vsidian-code-card-folded > pre,.callout-icon,.vsidian-reading-spacer'
+const skip = 'script,style,iframe,object,embed,button,input,textarea,select,svg,[hidden],.vsidian-code-card-header,.vsidian-code-card-folded > pre,.callout-icon,.vsidian-reading-spacer,.vsidian-link-icon'
 
 function atomic(el: Element): string | undefined {
   const ref = el.getAttribute('data-vsidian-embed-inner')

@@ -12,7 +12,8 @@
 import type { RefWebContent } from '../shared/refContent'
 import { TOOLTIP_ATTR } from './tooltipCard'
 
-const SITE_ICON = '<svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="8" cy="8" r="6.25"/><ellipse cx="8" cy="8" rx="2.75" ry="6.25"/><path d="M1.75 8h12.5"/></svg>'
+/** 站点图标兜底（线框地球，currentColor；链接前置图标与网页摘要卡片同源）。 */
+export const WEB_SITE_ICON_SVG = '<svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="8" cy="8" r="6.25"/><ellipse cx="8" cy="8" rx="2.75" ry="6.25"/><path d="M1.75 8h12.5"/></svg>'
 
 /** 卡片类名（样式入口公开供片段覆写；登记于 styleContract hover-popup 条目） */
 export const WEB_CARD_CLASS_NAMES = {
@@ -36,7 +37,7 @@ export function buildWebCardEl(meta: RefWebContent, showCover: boolean, sourceHr
   domain.setAttribute(TOOLTIP_ATTR, sourceHref)
   const icon = document.createElement('span')
   icon.className = WEB_CARD_CLASS_NAMES.icon
-  icon.innerHTML = SITE_ICON
+  icon.innerHTML = WEB_SITE_ICON_SVG
   if (meta.iconSrc !== undefined) {
     const image = document.createElement('img')
     image.alt = ''

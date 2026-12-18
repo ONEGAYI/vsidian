@@ -4475,8 +4475,49 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
 #app .cm-editor .cm-scroller .vsidian-link {
   color: var(--vscode-textLink-foreground, #4fc1ff);
 }
-#app .cm-editor .cm-scroller [data-vsidian-rendered-link="true"] {
+#app .cm-editor .cm-scroller [data-vsidian-rendered-link="true"],
+#app .cm-editor .cm-scroller [data-vsidian-rendered-link-icon="true"] {
   cursor: pointer;
+}
+
+/* ---- 链接前置图标（Live 渲染态与 Reading 文本链共用 .vsidian-link-icon）----
+   紧凑 1em×1em、基线对齐（-0.125em）、右间距 .25em；inline-block 使祖先
+   链接下划线不穿过图标；内部仅 img（本地/站点图标）或 svg（地球兜底，
+   currentColor）；文字链接色随主题变量。hidden 态由设置/未就绪切换。 */
+#app .vsidian-link-icon {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-inline-end: .25em;
+  vertical-align: -.125em;
+  line-height: 1;
+  color: var(--vscode-textLink-foreground, #4fc1ff);
+  text-decoration: none;
+  user-select: none;
+  flex: none;
+}
+#app a .vsidian-link-icon,
+#app .vsidian-wikilink .vsidian-link-icon {
+  color: inherit;
+}
+#app .vsidian-link-icon[hidden] {
+  display: none;
+}
+#app .vsidian-link-icon > img,
+#app .vsidian-link-icon > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+/* 外链站点 SVG 图标内部可能含 @media (prefers-color-scheme: dark|light)，
+   显式跟随 VS Code 主题极性声明 color-scheme，避免与操作系统明暗错配。 */
+#app .vsidian-link-icon > img:not([data-icon]) {
+  color-scheme: light;
+}
+body.vscode-dark #app .vsidian-link-icon > img:not([data-icon]),
+body.vscode-high-contrast:not(.vscode-light):not(.vscode-high-contrast-light) #app .vsidian-link-icon > img:not([data-icon]) {
+  color-scheme: dark;
 }
 
 /* ---- #11：双链（live 视图）----

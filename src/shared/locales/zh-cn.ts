@@ -1544,6 +1544,11 @@ export const zhCn: Record<MessageKey, string> = {
   'host.imagePasteNoWorkspaceFallback': '未打开工作区文件夹，粘贴图片已保存到当前文件同目录。',
   'host.imagePasteWriteFailed': '粘贴图片保存失败。',
 
+  // ---- 链接前置图标（链接域设置）----
+  'setting.linkIcons.title': '显示链接图标',
+  'setting.linkIcons.description': '在实时预览与阅读视图中为链接显示前置图标（本地链接沿用文件/目录图标，网络链接显示站点图标）。',
+  'setting.linkWebIcons.title': '获取网络链接站点图标',
+  'setting.linkWebIcons.description': '为网络链接获取站点图标（默认开启，仅在宿主侧按站点域名请求根页面与站点图标；不暴露笔记内路径或查询参数，不携带 Cookie 或来源页；失败或关闭时显示线框地球图标）。',
   // ---- #556 内部链接类型（三档枚举；文案为用户给定中文，逐字）----
   'setting.linkInsertPathType.title': '内部链接类型',
   'setting.linkInsertPathType.description': '设置在笔记中链接其他文件时插入“[[ ]]”中的文件路径类型。',

@@ -1586,6 +1586,11 @@ export const en = {
   'host.imagePasteWriteFailed': 'Failed to save the pasted image.',
 
   // ---- #556 Internal link type (three-mode enum; zh copy is user-given) ----
+  // ---- Link prefix icons ----
+  'setting.linkIcons.title': 'Show link icons',
+  'setting.linkIcons.description': 'Show a leading icon on links in live preview and reading view (local links use file/folder icons; web links use site icons).',
+  'setting.linkWebIcons.title': 'Fetch web link site icons',
+  'setting.linkWebIcons.description': 'Fetch site icons for web links (on by default; only the host requests the site root page and icon per site origin, without exposing note paths or queries and without cookies or referer; a line-art globe icon is shown when unavailable or disabled).',
   'setting.linkInsertPathType.title': 'Internal link type',
   'setting.linkInsertPathType.description': 'The kind of file path inserted inside "[[ ]]" when linking to another file from a note.',
   'setting.linkInsertPathTypeShortest': 'Shortest form whenever possible',
