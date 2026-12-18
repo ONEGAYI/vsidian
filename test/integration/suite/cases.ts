@@ -12683,18 +12683,28 @@ export const cases: Array<[string, () => Promise<void>]> = [
     // 与真实 webview 消息同一校验与处理入口（宿主测试无法驱动真实剪贴板）。
     // 注入绕过 webview 拦截，先补登记在途 reqId（image.test.pending），
     // 结果回包才能通过陈旧回包校验走完插入往返
-    await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'image.test.pending', reqId: 1 })
-    await vscode.commands.executeCommand(CMD.injectMessage, uri, {
-      kind: 'image.paste', docUri: uri, reqId: 1,
-      mime: 'image/png', dataBase64: PASTE_PNG_BASE64,
+    const created = new Set<string>()
+    const listener = vscode.workspace.onDidCreateFiles(({ files }) => {
+      for (const file of files) created.add(file.toString())
     })
-    // webview 收到落盘结果后在光标处插入（宿主计算的 markdown 全文）
-    const view = await waitViewState('paste-image.md', (v) =>
-      /!\[Pasted image \d{14}\]\(Pasted%20image%20\d{14}\.png\)/.test(v.text))
-    const match = /!\[Pasted image (\d{14})\]\(Pasted%20image%20\d{14}\.png\)/.exec(view.text)
-    assert(match !== null, '插入文本应为时间戳名图片引用')
+    let fileName: string
+    try {
+      await vscode.commands.executeCommand(CMD.postToPanel, uri, { kind: 'image.test.pending', reqId: 1 })
+      await vscode.commands.executeCommand(CMD.injectMessage, uri, {
+        kind: 'image.paste', docUri: uri, reqId: 1,
+        mime: 'image/png', dataBase64: PASTE_PNG_BASE64,
+      })
+      const pattern = /!\[Pasted image (\d{14})\]\(Pasted%20image%20\d{14}\.png\)/
+      const view = await waitViewState('paste-image.md', (v) => pattern.test(v.text))
+      const match = pattern.exec(view.text)
+      assert(match !== null, '插入文本应为时间戳名图片引用')
+      fileName = `Pasted image ${match[1]}.png`
+      await poll('粘贴的图片应触发原生文件创建事件', async () =>
+        created.has(wsUri(fileName).toString()) ? true : undefined)
+    } finally {
+      listener.dispose()
+    }
     // 落盘断言：文档同目录出现时间戳名 PNG，字节与载荷解码一致
-    const fileName = `Pasted image ${match![1]}.png`
     const bytes = await vscode.workspace.fs.readFile(wsUri(fileName))
     assert(Buffer.compare(Buffer.from(bytes), Buffer.from(PASTE_PNG_BASE64, 'base64')) === 0,
       '落盘文件字节应与 base64 载荷解码一致')

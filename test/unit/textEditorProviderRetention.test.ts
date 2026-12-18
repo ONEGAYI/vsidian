@@ -31,8 +31,11 @@ beforeAll(async () => {
   return () => dom.teardown(globalThis)
 })
 
+type FileCreation = { uri: URI; contents: Uint8Array; overwrite: boolean }
+
 const io = vi.hoisted(() => ({
   openDocument: vi.fn(), stat: vi.fn(), execute: vi.fn(), documents: [] as unknown[],
+  createFile: vi.fn(), error: vi.fn(),
   writeFile: vi.fn(), warn: vi.fn(), copy: vi.fn(), openPdf: vi.fn(), showTextDocument: vi.fn(), closeTab: vi.fn(),
   commands: new Map<string, (...args: any[]) => unknown>(),
   documentChanges: [] as Array<(event: unknown) => void>,
@@ -55,6 +58,8 @@ vi.mock('vscode', async () => {
     Range: class { constructor(readonly start: number, readonly end: number) {} },
     WorkspaceEdit: class {
       changes: Array<{ uri: URI; rangeOffset: number; rangeLength: number; text: string }> = []
+      creations: FileCreation[] = []
+      createFile(uri: URI, options: Omit<FileCreation, 'uri'>) { this.creations.push({ uri, ...options }) }
       entries() { return this.changes.map(({ uri }) => [uri, []]) }
       replace(uri: URI, range: { start: number; end: number }, text: string) {
         this.changes.push({ uri, rangeOffset: range.start, rangeLength: range.end - range.start, text })
@@ -85,12 +90,16 @@ vi.mock('vscode', async () => {
     window: {
       tabGroups: { all: [], activeTabGroup: {}, onDidChangeTabs: event, onDidChangeTabGroups: event, close: io.closeTab },
       onDidChangeWindowState: event, onDidChangeActiveColorTheme: event, onDidChangeActiveTextEditor: event,
-      showWarningMessage: io.warn, showInformationMessage: vi.fn(), showTextDocument: io.showTextDocument,
+      showWarningMessage: io.warn, showErrorMessage: io.error, showInformationMessage: vi.fn(), showTextDocument: io.showTextDocument,
     },
     workspace: {
       fs: { stat: io.stat, writeFile: io.writeFile, createDirectory: async () => {},
         readDirectory: async () => [], isWritableFileSystem: () => true },
-      applyEdit: async (edit: { changes: Array<{ uri: URI; rangeOffset: number; rangeLength: number; text: string }> }) => {
+      applyEdit: async (edit: {
+        creations: FileCreation[]
+        changes: Array<{ uri: URI; rangeOffset: number; rangeLength: number; text: string }>
+      }) => {
+        for (const { uri, contents, overwrite } of edit.creations) await io.createFile(uri, contents, overwrite)
         for (const { uri, ...change } of edit.changes) {
           const doc = io.documents.find((d) => (d as vscode.TextDocument).uri.toString() === uri.toString()) as ReturnType<typeof document> | undefined
           if (!doc) throw new Error(`Document not found for applyEdit: ${uri.toString()}`)
@@ -291,6 +300,8 @@ beforeEach(() => {
   io.execute.mockReset().mockResolvedValue(undefined)
   io.stat.mockReset().mockResolvedValue({ type: 1 })
   io.writeFile.mockReset().mockResolvedValue(undefined)
+  io.createFile.mockReset().mockResolvedValue(undefined)
+  io.error.mockReset().mockResolvedValue(undefined)
   io.warn.mockReset().mockResolvedValue(undefined)
   io.copy.mockReset().mockResolvedValue(undefined)
   io.openPdf.mockReset()
@@ -2195,12 +2206,14 @@ describe('编辑器保活的代次边界', () => {
     expect(stat(doc)?.state).toBe('hibernated')
   })
 
-  it('旧探针开始后收到 image.paste，即使真写盘在途和旧 ACK 抢先也不换壳', async () => {
+  it.each(['工作区', '单文件'])('旧探针开始后收到 image.paste，%s写盘在途和旧 ACK 抢先也不换壳', async (mode) => {
     const doc = document('source', 'abc')
     io.documents.push(doc)
     io.stat.mockRejectedValue(new Error('ENOENT'))
-    let finishWrite!: () => void
-    io.writeFile.mockReturnValueOnce(new Promise<void>((resolve) => { finishWrite = resolve }))
+    if (mode === '单文件') vi.spyOn(vscode.workspace, 'getWorkspaceFolder').mockReturnValue(undefined)
+    const write = mode === '工作区' ? io.createFile : io.writeFile
+    const pending = gate()
+    write.mockReturnValueOnce(pending.promise)
     const page = fixture()(doc)
     page.show(false)
     const first = page.probe()!
@@ -2208,17 +2221,20 @@ describe('编辑器保活的代次边界', () => {
       mime: 'image/png', dataBase64: 'AAAA', fileNameHint: 'test.png' })
     page.ack(first)
     try {
-      await vi.waitFor(() => expect(io.writeFile).toHaveBeenCalledOnce())
+      await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
+      expect(mode === '工作区' ? io.writeFile : io.createFile).not.toHaveBeenCalled()
+      expect(page.sent.some(message => message.kind === 'image.paste.result')).toBe(false)
       expect(stat(doc)?.state).toBe('retained')
       expect(page.probe()).toBe(first)
       expect(page.sent).toContainEqual({ kind: 'panel.hibernate.cancel', probeId: first.probeId })
-    } finally { finishWrite() }
+    } finally { pending.resolve() }
     const result = await vi.waitFor(() => {
       const reply = page.sent.find((message) => message.kind === 'image.paste.result')
       expect(reply?.ok).toBe(true)
       return reply!
     })
     if (!result.ok) throw new Error('缺少图片引用')
+    expect(io.error).not.toHaveBeenCalled()
     const second = page.probe()!
     expect(second.probeId).not.toBe(first.probeId)
     expect(page.sent.indexOf(result)).toBeLessThan(page.sent.indexOf(second))

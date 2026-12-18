@@ -177,7 +177,7 @@ export interface PanelPort {
   resolveImageAccess?(input: {
     src: string; action: 'check' | 'request'; source?: string; version?: number; current(): boolean
   }): Promise<ImageAccessResult> | undefined
-  /** #161 图片粘贴落盘（vscode 层注入：设置读取 + 目录解析 + writeFile）；
+  /** #161 图片粘贴落盘（vscode 层注入：设置读取 + 目录解析 + 图片保存）；
    *  report 回报成功（携插入文本）/ 目录非法 / 写入失败 */
   pasteImage?(
     payload: ImagePastePayload,

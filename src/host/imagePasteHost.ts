@@ -52,7 +52,7 @@ export interface ImagePasteHostOptions {
   settings: SettingsPayload
   /** 来源文档 URI（目录解析与相对路径基准） */
   docUri: vscode.Uri
-  /** 工作区第一文件夹根 URI path；无工作区为 null（URI path 空间） */
+  /** 文档所属工作区文件夹的 URI path；单文件或工作区外文档为 null */
   workspaceRootPath: string | null
 }
 
@@ -128,6 +128,10 @@ export async function runImagePaste(
   }
 
   const dirUri = opts.docUri.with({ path: dir.dirPath })
+  const reportWriteFailure = (): void => {
+    void vscode.window.showErrorMessage(t('host.imagePasteWriteFailed'))
+    report({ ok: false, reason: 'write-failed' })
+  }
   const directoryKey = process.platform === 'win32' ? dirUri.toString().toLowerCase() : dirUri.toString()
   const previous = pendingDirectoryWrites.get(directoryKey)
   let release!: () => void
@@ -148,19 +152,23 @@ export async function runImagePaste(
         break
       }
     }
-    if (fileName === undefined) {
-      void vscode.window.showErrorMessage(t('host.imagePasteWriteFailed'))
-      report({ ok: false, reason: 'write-failed' })
-      return
-    }
+    if (fileName === undefined) return reportWriteFailure()
     const target = vscode.Uri.joinPath(dirUri, fileName)
-    await vscode.workspace.fs.writeFile(target, Buffer.from(payload.dataBase64, 'base64'))
+    const contents = Buffer.from(payload.dataBase64, 'base64')
+    if (opts.workspaceRootPath === null) {
+      // 单文件不在资源管理器的工作区树中，沿用直接写盘。
+      await vscode.workspace.fs.writeFile(target, contents)
+    } else {
+      // 让资源管理器按原生创建事件增量更新，避免仅靠文件监听发现新增图片时重建整棵树。
+      const edit = new vscode.WorkspaceEdit()
+      edit.createFile(target, { contents, overwrite: false })
+      if (!await vscode.workspace.applyEdit(edit)) return reportWriteFailure()
+    }
     const rel = relativePosixImagePath(posix.dirname(opts.docUri.path), dir.dirPath, fileName)
     // 按格式档位组装（wikilink 档路径不可无损表达时回退直链，纯逻辑内判定）
     report({ ok: true, markdown: buildImagePasteInsertText(fileName, rel, format) })
   } catch {
-    void vscode.window.showErrorMessage(t('host.imagePasteWriteFailed'))
-    report({ ok: false, reason: 'write-failed' })
+    reportWriteFailure()
   } finally {
     release()
     if (pendingDirectoryWrites.get(directoryKey) === current) pendingDirectoryWrites.delete(directoryKey)
