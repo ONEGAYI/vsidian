@@ -6944,7 +6944,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
 
   ['设置页：工具栏消息入口打开、标题归属 Vsidian、不改文档与撤销历史（#33）', async () => {
     await openWithEditor('lf.md')
-    await waitSessionReady('lf.md')
+    const initial = await waitSessionReady('lf.md')
     const uri = wsUri('lf.md').toString()
     const doc = await vscode.workspace.openTextDocument(wsUri('lf.md'))
     // lf.md 被早前用例编辑保存过（未还原）：以打开时的权威文本为基线，
@@ -6958,8 +6958,10 @@ export const cases: Array<[string, () => Promise<void>]> = [
       text: '# ',
     })
     const editedText = `# ${original}`
-    await poll('编辑写入权威', () => (doc.getText() === editedText ? true : undefined))
-    const before = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
+    // 正文可能先于 applyEdit 回执更新；不能把这笔迟到的计数算到设置页上。
+    const before = await waitForWriteReceipt('打开设置页前的编辑回执', uri, doc, editedText, initial)
+    assert(before.appliedEdits - initial.appliedEdits === 1,
+      `打开设置页前的编辑应只写回一次，实际 ${before.appliedEdits - initial.appliedEdits}`)
 
     // 工具栏入口（webview「设置」按钮产生的 settings.open 消息，经同一
     // 校验与 provider 拦截入口注入）
@@ -6988,7 +6990,8 @@ export const cases: Array<[string, () => Promise<void>]> = [
     const duringOpen = (await vscode.commands.executeCommand(CMD.sessionState, uri)) as SessionState
     assert(doc.getText() === editedText, '打开设置页不得修改当前文档')
     assert(duringOpen.version === before.version, `打开设置页不得推进文档版本（${before.version} → ${duringOpen.version}）`)
-    assert(duringOpen.appliedEdits === before.appliedEdits, '打开设置页不得产生写回')
+    assert(duringOpen.appliedEdits === before.appliedEdits,
+      `打开设置页不得产生写回（${before.appliedEdits} → ${duringOpen.appliedEdits}）`)
 
     // 关闭设置页后：文档不变、撤销历史仍在（undo 一次回退此前编辑）
     await vscode.commands.executeCommand(CMD.closeSettingsPage)

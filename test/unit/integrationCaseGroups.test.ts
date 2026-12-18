@@ -51,8 +51,9 @@ const fixture = vi.hoisted(() => {
   const cleanupReads = vi.fn()
   const cleanupWrites = vi.fn()
   const store: Record<string, unknown> = {}
+  const pdfWrite = vi.fn()
   const reset = { write: true, staleReads: 0, finishing: false }
-  return { cssImportRefresh, sensitive, names, cases, executed, modeReset, modeRead, overrides, cleanupReads, cleanupWrites, store, reset }
+  return { cssImportRefresh, sensitive, names, cases, executed, modeReset, modeRead, overrides, cleanupReads, cleanupWrites, store, reset, pdfWrite }
 })
 
 vi.mock('../integration/suite/cases', () => ({ cases: fixture.cases }))
@@ -70,6 +71,14 @@ vi.mock('vscode', () => ({
         config: { enabled: true, ttlMs: 1_800_000, maxRetainedPanels: 8, maxRetainedBytes: 96 * 1024 * 1024 },
       }
       if (command.endsWith('.setSettings')) {
+        if (arg?.['pdfExport.browserPath']) {
+          const outcome = fixture.pdfWrite(arg['pdfExport.browserPath'])
+          if (outcome === 'rejected') return { ok: false, reason: 'storage' }
+          if (outcome === 'lost') {
+            Object.assign(fixture.store, arg, { 'pdfExport.browserPath': '' })
+            return { ok: true }
+          }
+        }
         if (fixture.reset.finishing) fixture.cleanupWrites(arg)
         if (fixture.reset.finishing && !fixture.reset.write) return { ok: false }
         Object.assign(fixture.store, arg)
@@ -103,6 +112,8 @@ beforeEach(() => {
   fixture.overrides.mockClear()
   fixture.cleanupReads.mockClear()
   fixture.cleanupWrites.mockClear()
+  fixture.pdfWrite.mockReset()
+  vi.stubEnv('VSIDIAN_TEST_PDF_BROWSER', undefined)
   Object.assign(fixture.reset, { write: true, staleReads: 0, finishing: false })
   vi.useFakeTimers()
   vi.stubEnv('VSIDIAN_TEST_GROUP', '')
@@ -537,6 +548,34 @@ it.runIf(process.platform === 'linux')('真宿主 CI 刷新和安装都只读 Ub
       expect(command).toContain('-o Dir::Etc::sourceparts=-')
     }
   }
+})
+
+it('#621 首笔浏览器路径回读丢失时，重新写入并确认后才进入导出', async () => {
+  vi.stubEnv('VSIDIAN_TEST_CASES', '#621')
+  vi.stubEnv('VSIDIAN_TEST_PDF_BROWSER', '/usr/bin/google-chrome')
+  fixture.pdfWrite.mockReturnValueOnce('lost')
+  const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  await runSuite()
+  expect(fixture.pdfWrite.mock.calls).toEqual([['/usr/bin/google-chrome'], ['/usr/bin/google-chrome']])
+  expect(fixture.executed).toEqual([fixture.sensitive[0]])
+  expect(warnings.mock.calls).toEqual([
+    [`[集成测试][WARN] PDF 浏览器路径回读不一致 attempt=1：${fixture.sensitive[0]}`],
+    [`[集成测试][WARN] PDF 浏览器路径 recovered attempt=2：${fixture.sensitive[0]}`],
+  ])
+})
+
+it.each(['lost', 'rejected'])('#621 路径持续异常（%s）时不得放行或跳过', async outcome => {
+  vi.stubEnv('VSIDIAN_TEST_CASES', '#621')
+  vi.stubEnv('VSIDIAN_TEST_PDF_BROWSER', '/usr/bin/google-chrome')
+  fixture.store['pdfExport.browserPath'] = '/usr/bin/google-chrome'
+  fixture.pdfWrite.mockReturnValue(outcome)
+  const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+  await expect(runSuite()).rejects.toThrow(/#621/)
+  expect(fixture.executed).toEqual([])
+  expect(errors.mock.calls.flat().map(String).join(' ')).toContain('PDF 浏览器路径')
+  expect(warnings).toHaveBeenCalledTimes(outcome === 'lost' ? 1 : 0)
+  expect(warnings.mock.calls.flat().join(' ')).not.toContain('recovered')
 })
 
 it('CI 必须在敏感组真实执行 PDF 导出，显式浏览器路径同时交给预检和产品', () => {

@@ -229,6 +229,52 @@ it.each([
   await expect(simulate(0)).rejects.toThrow()
 })
 
+it('#33 正文先到时，设置页只以首笔编辑回执为基线，仍拒绝漏写、多写和打开时写回', async () => {
+  const helper = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'waitForWriteReceipt')!
+  let body: ts.Expression | undefined
+  const visit = (node: ts.Node): void => {
+    if (ts.isArrayLiteralExpression(node) && node.elements.length === 2 && ts.isStringLiteral(node.elements[0]!) &&
+        node.elements[0].text.startsWith('设置页：工具栏消息入口打开')) body = node.elements[1]
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  const code = ts.transpile(`${helper.getText(source)}; return (${body!.getText(source)})();`, { target: ts.ScriptTarget.ES2022 })
+  const run = new Function('vscode', 'CMD', 'wsUri', 'openWithEditor', 'waitSessionReady', 'poll', 'assert',
+    'LOCALE_MESSAGES', 'resolveLocale', 'VIEW_TYPE', code)
+  const simulate = async (writes: number, extraOnOpen = 0) => {
+    let text = '正文'
+    let open = false
+    let reads = 0
+    const initial = { version: 8, appliedEdits: 4 }
+    const executeCommand = async (id: string, _uri: string, message?: { kind: string; text?: string }) => {
+      if (message?.kind === 'sync.test.edit') text = message.text + text
+      if (message?.kind === 'settings.open') open = true
+      if (message?.kind === 'history.request') text = '正文'
+      if (id === 'close') open = false
+      if (id === 'info') return { open, ready: open, title: 'Vsidian' }
+      // 文档版本已推进，但第一次读取会话时 applyEdit 还没返回。
+      if (id === 'session') return { version: 9, appliedEdits: 4 + (reads++ ? writes : 0) + (open ? extraOnOpen : 0) }
+    }
+    const poll = async (label: string, read: () => unknown) => {
+      for (let n = 0; n < 3; n++) {
+        const value = await read()
+        if (value !== undefined) return value
+      }
+      throw new Error(label)
+    }
+    const doc = { getText: () => text, save: async () => true }
+    await run({ commands: { executeCommand }, workspace: { openTextDocument: async () => doc }, env: { language: 'en' } },
+      { sessionState: 'session', settingsPageInfo: 'info', closeSettingsPage: 'close' },
+      () => 'file:///lf.md', async () => {}, async () => initial, poll,
+      (ok: boolean, reason: string) => { if (!ok) throw new Error(reason) },
+      { en: { 'settings.pageTitle': 'Vsidian' } }, () => 'en', 'editor')
+  }
+  await simulate(1)
+  await expect(simulate(0)).rejects.toThrow(/回执/)
+  await expect(simulate(2)).rejects.toThrow(/实际 2/)
+  await expect(simulate(1, 1)).rejects.toThrow(/打开设置页不得产生写回/)
+})
+
 it('#105 高亮包裹和取消分别等写回回执，不能把早到的正文当作计数已更新', async () => {
   const helper = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'waitForWriteReceipt')!
   const start = source.text.indexOf("assert(await vscode.commands.executeCommand('onegayi.vsidian.format.highlight')")
