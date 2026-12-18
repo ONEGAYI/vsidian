@@ -387,6 +387,13 @@ export const IMAGE_PASTE_LOCATION_DEFAULT: ImagePasteLocationMode = 'same-dir'
  * （planWikilinkInsertPath 消费），此处只做键常量与注册。档位由宿主侧
  * 查询调用点从快照逐次读取传入（即时生效）；不批量转换既有正文。
  */
+/** 链接前置图标开关：实时预览与阅读视图的链接左侧图标总开关（默认开）。 */
+export const LINK_ICONS_KEY = 'link.icons'
+export const LINK_ICONS_DEFAULT = true
+/** 网络链接站点图标获取（宿主侧按 origin 受限请求；默认开，依赖总开关）。 */
+export const LINK_WEB_ICONS_KEY = 'link.webIcons'
+export const LINK_WEB_ICONS_DEFAULT = true
+
 export const LINK_INSERT_PATH_TYPE_KEY = 'link.insertPathType'
 export const LINK_INSERT_PATH_TYPE_MODES = WIKILINK_INSERT_PATH_MODES
 export type LinkInsertPathTypeMode = WikilinkInsertPathMode
@@ -1035,6 +1042,22 @@ export const PRODUCTION_SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     titleKey: 'setting.embedMaxHeight.title',
     descriptionKey: 'setting.embedMaxHeight.description',
     unit: 'px',
+  },
+  {
+    // 链接前置图标：与内部链接类型同属「文件与链接」首组 link.* 域。
+    key: LINK_ICONS_KEY,
+    type: 'boolean',
+    default: LINK_ICONS_DEFAULT,
+    titleKey: 'setting.linkIcons.title',
+    descriptionKey: 'setting.linkIcons.description',
+  },
+  {
+    key: LINK_WEB_ICONS_KEY,
+    type: 'boolean',
+    default: LINK_WEB_ICONS_DEFAULT,
+    titleKey: 'setting.linkWebIcons.title',
+    descriptionKey: 'setting.linkWebIcons.description',
+    dependsOn: LINK_ICONS_KEY,
   },
   {
     // #556 内部链接类型（link.* 域 → 「文件与链接」分页「内部链接」组——

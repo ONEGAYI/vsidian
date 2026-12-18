@@ -507,6 +507,14 @@ export const STYLE_CONTRACT_EN_OVERRIDES: Readonly<Record<string, StyleContractE
     dom: 'A real a element inside the reading block.',
     obsidian: { counterpart: '.markdown-preview-view a.internal-link (the Obsidian reading internal link class)' },
   },
+  'link-icon': {
+    purpose:
+      'Leading link icon (shared by live rendered state and reading text links): a compact 1em×1em icon slot, baseline aligned (vertical-align -0.125em) with 0.25em end margin; inline-block keeps ancestor link underlines off the icon and leaves inline layout and copied text unchanged. Inside are only an <img> (local file/folder icon or host data-URI site icon) or an <svg> (line-art globe fallback in currentColor); the icon node carries no text. Live icons for normal/loose/autolinks replace the opening delimiter and carry data-vsidian-rendered-link-icon="true" (never .vsidian-link or data-vsidian-rendered-link, keeping existing link selectors and click targets unique); wikilink icons sit first inside the vsidian-wikilink span without changing its textContent. Reading anchors carry the icon as their first child span; copy/offset calculations skip runtime-owned icon nodes without affecting source text carrying the same class.',
+    states:
+      'Hidden via the hidden attribute when link.icons is off or the icon is not yet ready (no layout space, no requests); live hides the icon while the cursor/selection enters the link source state (no decorator emitted), reading always follows the link. While a web site icon is loading, failed, offline or link.webIcons is off, the globe SVG fallback remains; a successful data-URI image replaces it after preloading (remote SVG is only used as an img, never injected into the DOM). In-page anchors, image-only links and dangerous/unsupported protocols get no icon.',
+    dom: 'Live: a widget span replacing the opening delimiter (`[` / `<`) or the first child span inside a wikilink widget; reading: the first child span (aria-hidden="true") of a semantic a[href].',
+    obsidian: { counterpart: 'No direct counterpart (Obsidian link icons are internal)' },
+  },
   'anchor-flash': {
     purpose:
       'Jump target highlight (#163 acceptance feedback): after an anchor jump through a wikilink or plain link (the view.locate channel), the target heading/paragraph is overlaid with a translucent yellow; it disappears on any user interaction (click, scroll, key press, switching away). Live applies a line-level decoration (each line of the target block), reading a block-level class (flashBlock, which survives remounting under virtualization) — the class name is identical across views, and the background color is exposed through the --vsidian-anchor-flash-background variable (a user-overridable CSS interface, see var-anchor-flash-background). Outline clicks do not flash (the target entry keeps its persistent highlight).',

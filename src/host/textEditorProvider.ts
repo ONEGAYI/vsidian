@@ -22,8 +22,10 @@ import {
   GIT_GUTTER_KEY,
   HOVER_EXTERNAL_COVER_KEY,
   HOVER_EXTERNAL_SHAPE_KEY,
+  LINK_ICONS_KEY,
   LINK_INSERT_PATH_TYPE_DEFAULT,
   LINK_INSERT_PATH_TYPE_KEY,
+  LINK_WEB_ICONS_KEY,
   type HoverExternalShapeMode,
   type SettingsPayload,
 } from '../shared/settings'
@@ -32,8 +34,10 @@ import {
   classifyLinkTarget,
   linkPathTextOf,
   planPathTextOf,
+  resolveLinkIconTarget,
   type ImageResolution,
   type LinkContext,
+  type LinkIconTargetKind,
 } from './linkTarget'
 import {
   findBlockOffset,
@@ -762,6 +766,70 @@ export function createTextEditorProvider(
     const value = settings?.service.getSnapshot()[HOVER_EXTERNAL_SHAPE_KEY]
     return value === 'page' ? 'page' : 'card'
   }
+  // 链接前置图标宿主门控与端口：webview 仅上报 origin/本地目标；宿主按设置
+  // 拒绝关闭态请求（webview 不发 + 宿主拒绝双保险），图标抓取走上面的
+  // WebLinkMetaService（同源安全边界/代理/受限抓取），本地 stat 按来源文档
+  // 语境（主文档或已授权的 B 来源）解析候选后仅返回真实名称/类型。
+  const linkIconGate = (): { icons: boolean; web: boolean } => {
+    const snapshot = settings?.service.getSnapshot()
+    return {
+      icons: snapshot?.[LINK_ICONS_KEY] !== false,
+      web: snapshot?.[LINK_WEB_ICONS_KEY] !== false,
+    }
+  }
+  const statLinkIconTarget = async (fsPath: string): Promise<LinkIconTargetKind | null> => {
+    try {
+      const stat = await vscode.workspace.fs.stat(vscode.Uri.file(fsPath))
+      if ((stat.type & vscode.FileType.Directory) !== 0) return 'dir'
+      if ((stat.type & vscode.FileType.File) !== 0) return 'file'
+    } catch {
+      // 不存在/无权限：保持 .md 兜底
+    }
+    return null
+  }
+  const linkIconPort = (fallbackContext: () => LinkContext) => ({
+    fetchSiteIcon: (
+      payload: { url: string; theme?: 'light' | 'dark' },
+      report: (result: { ok: true; iconSrc: string } | { ok: false }) => void,
+    ): void => {
+      const gate = linkIconGate()
+      if (!gate.icons || !gate.web) {
+        report({ ok: false })
+        return
+      }
+      const activeKind = vscode.window.activeColorTheme.kind
+      const theme = payload.theme ?? (
+        activeKind === vscode.ColorThemeKind.Dark || activeKind === vscode.ColorThemeKind.HighContrast
+          ? 'dark'
+          : 'light'
+      )
+      void webLinkMeta.fetchSiteIcon(payload.url, undefined, theme).then(
+        (outcome) => report(outcome.ok ? { ok: true, iconSrc: outcome.iconSrc } : { ok: false }),
+        () => report({ ok: false }),
+      )
+    },
+    clearSiteIconFailures: (): void => {
+      webLinkMeta.clearSiteIconFailures()
+    },
+    resolveLinkIconLocal: (
+      payload: { href: string; wikilink?: boolean; sourceDocUri?: string },
+      report: (result: { ok: true; targetKind: LinkIconTargetKind; name: string } | { ok: false }) => void,
+    ): void => {
+      const gate = linkIconGate()
+      if (!gate.icons) {
+        report({ ok: false })
+        return
+      }
+      const ctx = payload.sourceDocUri !== undefined ? linkContextOfPath(payload.sourceDocUri) : fallbackContext()
+      void resolveLinkIconTarget(
+        payload.href, ctx, statLinkIconTarget,
+        payload.wikilink === true ? { wikilink: true } : undefined,
+      ).then(
+        (result) => report(result ? { ok: true, ...result } : { ok: false }),
+        () => report({ ok: false }),
+      )
+    },
+  })
   // 开关关闭即中止在途并清缓存（含「设置页关闭时编辑器有在途抓取」的
   // 跨面板场景；迟到结果无从产生——服务层消费者已全部取消）
   if (settings !== undefined) {
@@ -770,10 +838,15 @@ export function createTextEditorProvider(
     })
     const releaseSettingsWatch = settings.service.onChange((values) => {
       if (values[HOVER_EXTERNAL_ENABLED_KEY] !== true) {
-        webLinkMeta.cancelAll()
+        webLinkMeta.cancelMeta()
         pendingWebFetches.clear()
       } else if (values[HOVER_EXTERNAL_COVER_KEY] !== true) {
         webLinkMeta.cancelCovers()
+      }
+      // 链接图标开关关闭：中止站点图标在途并清空其缓存（关闭态零请求；
+      // 与悬停元信息缓存分开，不因无关设置变更清空摘要缓存）
+      if (values[LINK_ICONS_KEY] === false || values[LINK_WEB_ICONS_KEY] === false) {
+        webLinkMeta.cancelSiteIcons()
       }
     })
     context.subscriptions.push({ dispose: releaseSettingsWatch })
@@ -4710,6 +4783,7 @@ export function createTextEditorProvider(
         resolveHoverTarget: (payload, report) => {
           resolveHoverTargetTip(payload, hoverAccessContextOf(document)).then(report)
         },
+        ...linkIconPort(() => linkCtx),
         readHoverSource: async (fsPath) => {
           try {
             const source = await vscode.workspace.openTextDocument(vscode.Uri.file(fsPath))
@@ -5331,6 +5405,7 @@ export function createTextEditorProvider(
                       bEntry.session.getImageGeneration(),
                     ),
                   resolveImageAccess: imageAccessFor(bDoc),
+                  ...linkIconPort(() => bLinkCtx),
                   pasteImage: (payload, report) => {
                     if (process.env.VSIDIAN_TEST_HOOKS === '1') {
                       const key = bDoc.uri.toString()

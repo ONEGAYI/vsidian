@@ -199,7 +199,18 @@ import { liveDecorationsField, LIVE_CLASS_NAMES, selectionTouchesRange, TaskChec
 import { liveCalloutWrap } from './liveCalloutWrap'
 import { setOccurrenceHitActive } from './hitReveal'
 import { canInsertFootnote, deleteFootnote, footnoteAt, footnotePointerPosition, insertFootnote } from './liveFootnotes'
-import { LINK_MOD_CLASS, LINK_CLASS_NAMES, WIKILINK_CLASS_NAMES, activateLinkAtPos, activateLooseLinkAtPos, activateWikilinkAtPos, menuLinkHitAtPos } from './liveLinks'
+import { LINK_MOD_CLASS, LINK_CLASS_NAMES, WIKILINK_CLASS_NAMES, activateLinkAtPos, activateLooseLinkAtPos, activateWikilinkAtPos, liveLinkIconDocPos, menuLinkHitAtPos } from './liveLinks'
+import {
+  applyLinkIconSettings,
+  applyLinkIconTheme,
+  collectLinkIconsPaint,
+  handleLinkIconHostMessage,
+  hydrateReadingLinkIcons,
+  invalidateLinkIcons,
+  invalidateLocalLinkIcons,
+  refreshLinkIconsIn,
+  type LinkIconRequestContext,
+} from './linkIcons'
 import { MATH_CLASS_NAMES } from '../shared/math'
 import { liveEmbedCardsHostMark, liveEmbedSpansField, setLiveEmbedCards } from './liveEmbed'
 import { domSelectionInHtmlGuard, htmlGuardSelection, liveDocStyle, liveHtmlDocScope, liveHtmlDocScopeOf, liveViewAtDom, revealHtmlSourceAtCursor, ROOT_DOC_SCOPE } from './liveHtml'
@@ -1608,6 +1619,8 @@ export class WebviewSyncController {
         tableLayout.mountWithin(el, text)
         stickyHeader.mountWithin(el)
         this.mountReadingVisuals(el)
+        // 链接前置图标：资源预备之后注入（图标 img 不参与正文图源绑定）
+        hydrateReadingLinkIcons(el, this.readingLinkIconContext())
         // #212 图片按钮组：非链接/非表格图片包 frame 挂 popup 按钮
         //（live 侧由 widget 装饰自带；阅读 img 不能有子元素，经 frame 包裹）
         this.decorateImageChromeBlock(el)
@@ -2926,6 +2939,9 @@ export class WebviewSyncController {
         // 目标会话身份同步注入实例（出站消息的实例目标戳记；根 chrome
         // 的会话消费面继续读根持有的同值字段）
         this.live?.setSession(message.sessionId, message.docUri)
+        // 链接前置图标：会话身份就绪后重评已挂载图标（初始化前创建的 Live
+        // widget/Reading 图标可能因缺少会话而延迟宿主请求）
+        refreshLinkIconsIn(document)
         if (message.viewMode === 'live' || message.viewMode === 'reading') {
           // 显式模式命令唤醒休眠标签时优先于旧页面 getState()；在首份全文装载
           // 与 reportViewState 前对齐视图模式，避免首帧闪回旧模式或误上报旧态。
@@ -3062,6 +3078,10 @@ export class WebviewSyncController {
         // 引擎）仍在下方处理
         const previousCodeCard = this.live?.codeCardConfigSnapshot
         this.settings = message.values
+        // 链接前置图标设置热生效（Live 经 liveInstance 的 Compartment 重建
+        // 装饰；Reading/已挂载图标由运行时即时显隐/回退/按需重取；关闭态
+        // 清空 webview 在途映射，宿主侧同时中止并清缓存）
+        applyLinkIconSettings(message.values)
         // #546 T07 统一主题 → #535 T08 内置旧预设退役：内核 Mermaid 恒按
         // default 渲染（明暗联动仍经 setMermaidDarkTheme）；组件主题身份经
         // 生效表挂载组件管线，选中组件主题不可用时宿主已回 default。
@@ -3284,6 +3304,11 @@ export class WebviewSyncController {
         item?.click()
         break
       }
+      case 'linkIcon.web.result':
+      case 'linkIcon.local.result':
+        // 链接前置图标结果（reqId 配对；迟到/未登记静默忽略）
+        handleLinkIconHostMessage(message)
+        break
       case 'hover.result': {
         // #218 悬停预览结果：转发浮层模块（instanceId + reqId 双守卫在
         // 模块内——迟到/陈旧回包丢弃，不重开已关闭浮层）。#222 起嵌入
@@ -3349,7 +3374,9 @@ export class WebviewSyncController {
         break
       case 'refEdit.push':
         // B 会话编辑通道事件（init/ack/doc.changed/resync/suspended）：
-        // 按 portId 路由到嵌入实例（释放后的迟到推送查不到端口即丢弃）
+        // 按 portId 路由到嵌入实例（释放后的迟到推送查不到端口即丢弃）；
+        // 链接前置图标结果（嵌入内 Live）同样经 reqId 配对路由到运行时
+        handleLinkIconHostMessage(message.message)
         this.embedCards?.notifyPush(message)
         break
       case 'refEdit.dirty':
@@ -3616,8 +3643,10 @@ export class WebviewSyncController {
         break
       }
       case 'wikilink.invalidate': {
-        // #377 T02 候选失效信号：主正文实例的候选会话自行去抖重查
+        // #377 T02 候选失效信号：主正文实例的候选会话自行去抖重查；同时失效
+        // 本地无后缀链接图标的 stat 缓存，使新建/删改目录及时更新图标
         this.live?.handleWikilinkInvalidate()
+        invalidateLocalLinkIcons()
         break
       }
       case 'edit.ack': {
@@ -4614,6 +4643,7 @@ export class WebviewSyncController {
         // #570（T05）：HTML/CSS 资源同口径全量失效重取（新代次戳 URI）
         invalidateAllHtmlResources()
         documentStyleRegistry.invalidateAllResources()
+        invalidateLinkIcons()
         resetMermaidLoadFailure()
         break
       case 'view.state.request': {
@@ -5155,6 +5185,14 @@ export class WebviewSyncController {
       refreshElementLocale(this.viewToggleBtn)
     }
     this.persistState()
+  }
+
+  /** Reading 主体（A 文档）链接前置图标请求上下文：会话身份 + 面板出站。 */
+  private readingLinkIconContext(): LinkIconRequestContext {
+    return {
+      session: () => ({ sessionId: this.sessionId, docUri: this.docUri }),
+      send: (message) => this.bridge.postMessage(message),
+    }
   }
 
   private mountReadingVisuals(el: HTMLElement): void {
@@ -7346,7 +7384,22 @@ export class WebviewSyncController {
   private liveHoverAnchorOf(target: EventTarget | null): HTMLElement | null {
     const el = target instanceof Element ? target : null
     const deco = el?.closest?.(`.${LINK_CLASS_NAMES.link}, .${WIKILINK_CLASS_NAMES.wikilink}`)
-    return deco instanceof HTMLElement ? deco : null
+    if (deco instanceof HTMLElement) {
+      return deco
+    }
+    // 普通链接/宽松链接/自动链接的前置图标 widget 不在内容 span 内（替换
+    // 首定界符的独立 widget）：归约到同链接紧随的内容 span，保证悬停浮层/
+    // 目标提示的锚点与文本命中一致。双链图标在 wikilink span 内已由上方命中。
+    const icon = el?.closest?.(`[data-vsidian-rendered-link-icon="true"]`)
+    if (!(icon instanceof HTMLElement)) {
+      return null
+    }
+    let next = icon.nextElementSibling
+    while (next !== null && !next.matches(`.${LINK_CLASS_NAMES.link}`) &&
+      !next.matches('[data-vsidian-rendered-link-icon="true"]')) {
+      next = next.nextElementSibling
+    }
+    return next instanceof HTMLElement && next.matches(`.${LINK_CLASS_NAMES.link}`) ? next : icon
   }
 
   /** Live 悬停离开分派（mouseout 委托转发）：归约锚点后成对转发浮层与
@@ -7358,8 +7411,8 @@ export class WebviewSyncController {
       return
     }
     const related = event.relatedTarget
-    if (related instanceof Node && anchor.contains(related)) {
-      return // 装饰内部移动（嵌套行内标记）不视为离开
+    if (related instanceof Node && (anchor.contains(related) || this.liveHoverAnchorOf(related) === anchor)) {
+      return // 装饰内部或同链接图标↔文字间移动不视为离开
     }
     this.leaveHoverAndTip(anchor, related)
   }
@@ -8592,7 +8645,7 @@ export class WebviewSyncController {
     if (!view || this.viewMode !== 'live') {
       return
     }
-    const pos = footnotePointerPosition(event) ?? view.posAtCoords({ x: event.clientX, y: event.clientY })
+    const pos = footnotePointerPosition(event) ?? liveLinkIconDocPos(view, event.target) ?? view.posAtCoords({ x: event.clientX, y: event.clientY })
     if (pos === null) {
       return
     }
@@ -8611,7 +8664,7 @@ export class WebviewSyncController {
     // precise=false：估计定位——嵌入编辑器在卡片限高滚动容器内，CM6 视口
     // 测量不感知外部裁剪，精确模式对可视但越其视口的行返回 null；右键
     // 菜单只需行级 zone/块目标，估计位置语义充分（主正文路径不变）
-    const pos = footnotePointerPosition(event) ?? view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
+    const pos = footnotePointerPosition(event) ?? liveLinkIconDocPos(view, event.target) ?? view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
     if (pos === null) {
       return
     }
@@ -11975,10 +12028,12 @@ export class WebviewSyncController {
       previewTabPainted: !!previewTab && hitPaintedElement(previewTab) && getComputedStyle(previewTab).fontStyle === 'italic',
     }
     const gitGutter = collectGitGutterPaint(view, this.settings?.[GIT_GUTTER_KEY] === true)
+    const linkIcons = collectLinkIconsPaint(imageScope)
     if (!view || !contentEl) {
       return {
         textVisible: false,
         gitGutter,
+        linkIcons,
         exportMenuFolderPainted,
         imageAccess,
         workspaceFiles,
@@ -13186,6 +13241,7 @@ export class WebviewSyncController {
       ...(suggestions ? { suggestions } : {}),
       // #414 T03 标题折叠 UI 绘制观测（折叠区间数/省略号/箭头/悬停武装）
       gitGutter,
+      linkIcons,
       headingFold: collectHeadingFoldPaint(view),
       // #419 阅读态标题折叠绘制观测（仅 reading 模式且装配折叠交互时
       //  采集；Live 模式缺省不参与断言）
@@ -13743,6 +13799,7 @@ export class WebviewSyncController {
  *  P2-02：CM6 dark 声明的 Compartment 随实例（applyDarkTheme 自带等值
  *  跳过），根只保留 mermaid 联动与 body 观察者 */
   private applyHostTheme(): void {
+    applyLinkIconTheme()
     const dark = isVscodeDarkBody()
     if (dark === this.hostDarkApplied || !this.view) {
       return

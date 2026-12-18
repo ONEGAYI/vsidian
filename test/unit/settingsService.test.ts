@@ -91,6 +91,8 @@ describe('快照读取', () => {
       'image.pasteSubpath': 'assets',
       'image.pasteLinkFormat': 'markdown',
       // #556 内部链接类型（默认 relative = 既有插入风格零变化）
+      'link.icons': true,
+      'link.webIcons': true,
       'link.insertPathType': 'relative',
       'markdownExport.convertEmbeddedDrawings': true,
       'markdownExport.renderMermaid': false,

@@ -2280,6 +2280,11 @@ export class EmbedCardManager {
       case 'image.request':
       case 'image.paste':
       case 'refresh.request':
+      // 链接前置图标：嵌入内 Live 的网络站点图标/本地 stat 请求经目标端口
+      // 走 B 会话（B 文档语境 + 宿主门控/受限抓取/缓存）；结果经 refEdit.push
+      // 信封定向回推。
+      case 'linkIcon.web.resolve':
+      case 'linkIcon.local.resolve':
       // P2-14（#291）代码卡复制经目标端口走宿主剪贴板（B 会话按自身
       // docUri 守卫 + B 文档 EOL 归一——与根面板 #81 同语义）
       case 'codeblock.copy':

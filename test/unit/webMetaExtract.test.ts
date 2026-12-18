@@ -4,7 +4,13 @@
 // refresh、img 子资源标记均只是文本，不执行、不触发任何请求（提取器
 // 纯函数零网络，服务层的「单请求」计数在 webLinkMetaService 契约另钉）。
 import { describe, expect, it } from 'vitest'
-import { MAX_WEB_DESCRIPTION_CHARS, MAX_WEB_TITLE_CHARS, parseWebMetaFromHtml } from '../../src/host/webMetaExtract'
+import {
+  MAX_WEB_DESCRIPTION_CHARS,
+  MAX_WEB_TITLE_CHARS,
+  parseThemedWebIconCandidateUrls,
+  parseWebIconCandidatesFromHtml,
+  parseWebMetaFromHtml,
+} from '../../src/host/webMetaExtract'
 
 describe('parseWebMetaFromHtml', () => {
   it('提取 title 与 meta description', () => {
@@ -128,5 +134,77 @@ describe('parseWebMetaFromHtml', () => {
     const filler = '<div>' + 'x'.repeat(1024) + '</div>'.repeat(2048)
     const meta = parseWebMetaFromHtml(`<html><head><title>big</title></head><body>${filler}</body></html>`)
     expect(meta.title).toBe('big')
+  })
+})
+
+describe('parseWebIconCandidatesFromHtml（站点图标候选发现）', () => {
+  it('按声明类型/扩展名分入 SVG > PNG > other 三组，组内保持文档顺序', () => {
+    const out = parseWebIconCandidatesFromHtml(`<html><head>
+      <link rel="icon" type="image/png" href="/first.png">
+      <link rel="shortcut icon" href="/fav.ico">
+      <link rel="icon" type="image/svg+xml" href="./site.svg">
+      <link rel="ICON" href="/second.svg?x=1">
+      <link rel="apple-touch-icon" href="/apple.png">
+      <link rel="stylesheet" href="/style.css">
+      <link rel="icon" type="image/x-icon" href="/fav2.ico">
+      <link rel="icon" href="/third.png?v=2">
+      <script>var link = '<link rel="icon" href="/fake.png">'</script>
+    </head><body><link rel="icon" href="/body.png"></body></html>`)
+    expect(out).toEqual({
+      svg: ['./site.svg', '/second.svg?x=1'],
+      png: ['/first.png', '/third.png?v=2'],
+      other: ['/fav.ico', '/fav2.ico'],
+      appleTouch: ['/apple.png'],
+    })
+  })
+
+  it('空/畸形/无 head 输入不抛异常；</head> 之后的候选不再消费', () => {
+    expect(parseWebIconCandidatesFromHtml('')).toEqual({ svg: [], png: [], other: [], appleTouch: [] })
+    expect(parseWebIconCandidatesFromHtml('<<<html broken')).toEqual({ svg: [], png: [], other: [], appleTouch: [] })
+    const out = parseWebIconCandidatesFromHtml('<html><head></head><link rel="icon" href="/after.svg"></html>')
+    expect(out).toEqual({ svg: [], png: [], other: [], appleTouch: [] })
+    const noHead = parseWebIconCandidatesFromHtml('<link rel="icon" type="image/png" href="/a.png">')
+    expect(noHead).toEqual({ svg: [], png: ['/a.png'], other: [], appleTouch: [] })
+  })
+
+  it('忽略缺 href 与空 href 的 link 标签', () => {
+    const out = parseWebIconCandidatesFromHtml('<head><link rel="icon"><link rel="icon" href="  "><link rel="icon" href="/ok.png"></head>')
+    expect(out).toEqual({ svg: [], png: ['/ok.png'], other: [], appleTouch: [] })
+  })
+
+  it('parseThemedWebIconCandidateUrls：media 匹配主题优先于格式，相反主题仅兜底', () => {
+    const html = `<head>
+      <link rel="icon" type="image/svg+xml" href="/light.svg" media="(prefers-color-scheme: light)">
+      <link rel="icon" type="image/png" href="/dark.png" media="(prefers-color-scheme: dark)">
+      <link rel="icon" href="/neutral.ico">
+      <link rel="apple-touch-icon" href="/apple-dark.png" media="(prefers-color-scheme: dark)">
+      <link rel="apple-touch-icon" href="/apple.png">
+    </head>`
+    expect(parseThemedWebIconCandidateUrls(html, 'dark')).toEqual([
+      '/dark.png', '/neutral.ico', '/favicon.svg', '/apple-dark.png', '/apple.png', '/favicon.ico', '/light.svg',
+    ])
+    expect(parseThemedWebIconCandidateUrls(html, 'light')).toEqual([
+      '/light.svg', '/neutral.ico', '/favicon.svg', '/apple.png', '/favicon.ico', '/dark.png', '/apple-dark.png',
+    ])
+  })
+
+  it('parseThemedWebIconCandidateUrls：深色主题由 data-base-href 推导 -dark 变体并保留原地址回退', () => {
+    const html = `<head>
+      <link rel="alternate icon" class="js-site-favicon" type="image/png" href="https://assets.test/favicons/favicon.png">
+      <link rel="icon" class="js-site-favicon" type="image/svg+xml" href="https://assets.test/favicons/favicon.svg" data-base-href="https://assets.test/favicons/favicon">
+    </head>`
+    expect(parseThemedWebIconCandidateUrls(html, 'dark')).toEqual([
+      'https://assets.test/favicons/favicon-dark.svg',
+      'https://assets.test/favicons/favicon.svg',
+      'https://assets.test/favicons/favicon.png',
+      '/favicon.svg',
+      '/favicon.ico',
+    ])
+    expect(parseThemedWebIconCandidateUrls(html, 'light')).toEqual([
+      'https://assets.test/favicons/favicon.svg',
+      'https://assets.test/favicons/favicon.png',
+      '/favicon.svg',
+      '/favicon.ico',
+    ])
   })
 })

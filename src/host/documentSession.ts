@@ -169,6 +169,22 @@ export interface PanelPort {
     payload: { target?: string; linkHref?: string; directTarget?: { fsPath: string; anchor?: string } },
     report: (result: HoverTargetTipOutcome) => void,
   ): void
+  /** 链接前置图标：网络站点图标抓取（宿主按 origin 受限抓取/缓存；开关
+   *  门控由 provider 端口实现，关闭态拒绝且不发起 HTTP/DNS）。report 回报
+   *  安全 data URI 或失败（失败保持地球兜底）。只读交互，暂停态同样放行 */
+  fetchSiteIcon?(
+    payload: { url: string; theme?: 'light' | 'dark' },
+    report: (result: { ok: true; iconSrc: string } | { ok: false }) => void,
+  ): void
+  /** 手动刷新时清除宿主站点图标失败负缓存（允许离线恢复后立即重试） */
+  clearSiteIconFailures?(): void
+  /** 链接前置图标：本地无后缀目标 stat（宿主语境解析 + 轻量 stat；只返回
+   *  targetKind 与真实名称，不泄露完整磁盘路径）。sourceDocUri 授权已在
+   *  会话层完成（已送达来源集合）。只读交互，暂停态同样放行 */
+  resolveLinkIconLocal?(
+    payload: { href: string; wikilink?: boolean; sourceDocUri?: string },
+    report: (result: { ok: true; targetKind: 'file' | 'dir'; name: string } | { ok: false }) => void,
+  ): void
   /** #10 图片资源解析（vscode 层注入：classifyImageTarget + asWebviewUri）。
    *  #220 起第二可选参 sourceDocUri：悬停浮层内 B 文档图片的来源上下文
    *  （vscode 层按 B 目录构造 LinkContext）；缺省 = 面板自身文档 */
@@ -1427,6 +1443,61 @@ export class DocumentSession {
         }
         return Promise.resolve()
       }
+      case 'linkIcon.web.resolve': {
+        // 链接前置图标：站点图标抓取（只读消息；会话守卫与其余请求同款：
+        // 就绪且 docUri 匹配）。宿主端口再按 link.icons / link.webIcons
+        // 门控（关闭态返回失败且零请求/中止在途）；结果 reqId 配对回来源
+        // 面板（迟到由 webview 配对守卫丢弃）。
+        if (!panel.ready || message.docUri !== this.docUri) {
+          return Promise.resolve()
+        }
+        const readyCount = panel.readyCount
+        const port = panel.port.fetchSiteIcon
+        if (!port) {
+          panel.port.send({ kind: 'linkIcon.web.result', reqId: message.reqId, ok: false })
+          return Promise.resolve()
+        }
+        port(
+          { url: message.url, ...(message.theme !== undefined ? { theme: message.theme } : {}) },
+          (result) => {
+          if (!this.isPanelReady(sessionId, readyCount)) return
+          panel.port.send(result.ok
+            ? { kind: 'linkIcon.web.result', reqId: message.reqId, ok: true, iconSrc: result.iconSrc }
+            : { kind: 'linkIcon.web.result', reqId: message.reqId, ok: false })
+        })
+        return Promise.resolve()
+      }
+      case 'linkIcon.local.resolve': {
+        // 链接前置图标：本地无后缀目标 stat（只读消息）。sourceDocUri 语义
+        // 与 link.activate / image.request 同款：悬停浮层/嵌入只读内容内的
+        // 链接以 B 为来源解析，须为本面板已送达的悬停目标；不匹配静默丢弃。
+        if (!panel.ready || message.docUri !== this.docUri) {
+          return Promise.resolve()
+        }
+        if (message.sourceDocUri !== undefined && !panel.hoverSourceFsPaths.has(message.sourceDocUri)) {
+          return Promise.resolve()
+        }
+        const readyCount = panel.readyCount
+        const port = panel.port.resolveLinkIconLocal
+        if (!port) {
+          panel.port.send({ kind: 'linkIcon.local.result', reqId: message.reqId, ok: false })
+          return Promise.resolve()
+        }
+        port({
+          href: message.href,
+          ...(message.wikilink === true ? { wikilink: true } : {}),
+          ...(message.sourceDocUri !== undefined ? { sourceDocUri: message.sourceDocUri } : {}),
+        }, (result) => {
+          if (!this.isPanelReady(sessionId, readyCount)) return
+          panel.port.send(result.ok
+            ? {
+                kind: 'linkIcon.local.result', reqId: message.reqId, ok: true,
+                targetKind: result.targetKind, name: result.name,
+              }
+            : { kind: 'linkIcon.local.result', reqId: message.reqId, ok: false })
+        })
+        return Promise.resolve()
+      }
       case 'link.activate': {
         // #10 链接跳转意图：校验归属与 ready 后交面板端口执行。只读交互，
         // 不受写回暂停影响（暂停面板照样可以点链接）。#220 sourceDocUri
@@ -1592,6 +1663,7 @@ export class DocumentSession {
           return Promise.resolve()
         }
         const generation = this.invalidateImages()
+        panel.port.clearSiteIconFailures?.()
         panel.port.send({ kind: 'refresh.invalidated', reqId: message.reqId, generation })
         return Promise.resolve()
       }

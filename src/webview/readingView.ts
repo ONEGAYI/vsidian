@@ -24,6 +24,7 @@ import { applyObsidianDomAlias } from '../shared/obsidianAlias'
 import { convertTaskItems, sanitizeReadingDom } from './readingMarkdown'
 import { htmlBlockRenderHtml } from './htmlSanitize'
 import type { ImageResourceManager } from './imageResource'
+import { isOwnedLinkIconNode } from './linkIcons'
 
 /** 稳定类名常量：一期 CSS 契约入口（ADR-0004），风格沿 `vsidian-` 前缀 */
 export const READING_CLASS_NAMES = {
@@ -334,6 +335,10 @@ export function prepareReadingImages(
 ): void {
   for (const img of Array.from(root.querySelectorAll('img'))) {
     if (owns !== undefined && !owns(img)) {
+      continue
+    }
+    // 链接前置图标 img（运行时登记身份，data URI）不是正文图片资源，不剥 src/不接管管理器
+    if (isOwnedLinkIconNode(img)) {
       continue
     }
     const raw = img.getAttribute('src') ?? ''

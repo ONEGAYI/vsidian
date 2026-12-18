@@ -375,7 +375,7 @@ const CATEGORY_COUNT_SNAPSHOT: Record<string, number> = {
   table: 12,
   // #743 增 html-faded-source（淡显源码副本）
   'reading-structure': 18,
-  'link-image-wikilink': 18,
+  'link-image-wikilink': 19,
   // #653 增 callout 变量族条目
   'content-variables': 13,
   'content-limits': 12,

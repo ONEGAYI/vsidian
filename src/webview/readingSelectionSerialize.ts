@@ -2,6 +2,7 @@ import { escapeHtml } from '../shared/frontmatterTable'
 import type { ReadingBlock } from './readingBlocks'
 import { NESTED_FENCE_START_ATTR } from './readingMarkdown'
 import { readingBlockKey } from './readingViewport'
+import { isOwnedLinkIconNode } from './linkIcons'
 import { applyNativeHtmlFolds, nativeDetailsStart } from './readingView'
 import type { DomCaret } from './virtualSelection'
 
@@ -17,6 +18,10 @@ export interface ReadingVisibility {
 
 const semantic = new Set('p h1 h2 h3 h4 h5 h6 strong em b i s del u mark sup sub a code pre blockquote ol ul li table thead tbody tfoot tr td th'.split(' '))
 const skip = 'script,style,iframe,object,embed,button,input,textarea,select,svg,[hidden],.vsidian-code-card-header,.vsidian-code-card-folded > pre,.callout-icon,.vsidian-reading-spacer'
+
+function shouldSkipElement(el: Element): boolean {
+  return el.matches(skip) || isOwnedLinkIconNode(el)
+}
 
 function atomic(el: Element): string | undefined {
   const ref = el.getAttribute('data-vsidian-embed-inner')
@@ -91,7 +96,7 @@ function scan(root: HTMLElement, request: { read?: DomCaret; locate?: number; fr
     }
     if (!(node instanceof Element)) return ''
     const el = node
-    if (el.matches(skip)) return ''
+    if (shouldSkipElement(el)) return ''
     const atom = atomic(el)
     if (atom !== undefined) {
       if (read && el.contains(read.node)) offset = cursor + (read.offset ? atom.length : 0)
@@ -109,7 +114,7 @@ function scan(root: HTMLElement, request: { read?: DomCaret; locate?: number; fr
       index++
       if (closed && child.nodeName !== 'SUMMARY') continue
       if (child instanceof Element) {
-        if (child.matches(skip)) continue
+        if (shouldSkipElement(child)) continue
         if (collapsed && child.classList.contains('callout-content')) continue
         if (previous) {
           if (child.matches('th,td') && previous.matches('th,td')) emit('\t')

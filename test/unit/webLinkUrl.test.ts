@@ -7,7 +7,9 @@ import {
   canonicalWebLinkUrl,
   checkWebLinkUrl,
   isAllowedInetAddress,
+  isAllowedLookupAddress,
   isHttpLinkHref,
+  isTunFakeIpv4,
 } from '../../src/shared/webLink'
 
 describe('isHttpLinkHref（webview 预滤同款判定）', () => {
@@ -136,6 +138,31 @@ describe('checkWebLinkUrl（宿主侧准入）', () => {
     expect(isAllowedInetAddress('example.com')).toBe(false)
     expect(isAllowedInetAddress('')).toBe(false)
     expect(isAllowedInetAddress('999.999.999.999')).toBe(false)
+  })
+
+  it('TUN Fake-IP（198.18.0.0/15）：字面 URL 仍拒绝，仅真实域名 lookup 层放行', () => {
+    expect(isTunFakeIpv4('198.18.0.1')).toBe(true)
+    expect(isTunFakeIpv4('198.19.255.254')).toBe(true)
+    expect(isTunFakeIpv4('::ffff:198.18.2.50')).toBe(true)
+    expect(isTunFakeIpv4('198.20.0.1')).toBe(false)
+    expect(isTunFakeIpv4('127.0.0.1')).toBe(false)
+    expect(isTunFakeIpv4('192.168.1.1')).toBe(false)
+
+    // URL 文本层与 isAllowedInetAddress 仍严格拒绝字面 198.18/15
+    expect(isAllowedInetAddress('198.18.2.50')).toBe(false)
+    expect(checkWebLinkUrl('http://198.18.2.50/')).toEqual({ ok: false, reason: 'web-invalid-address' })
+    expect(isAllowedLookupAddress('198.18.2.50', '198.18.2.50')).toBe(false)
+    expect(isAllowedLookupAddress('[::ffff:198.18.2.50]', '::ffff:198.18.2.50')).toBe(false)
+
+    // 真实域名经 TUN Fake-IP 解析时放行；但回环/私网/ULA/链路本地仍严格拒绝
+    expect(isAllowedLookupAddress('github.githubassets.com', '198.18.1.241')).toBe(true)
+    expect(isAllowedLookupAddress('developer.mozilla.org', '::ffff:198.18.2.50')).toBe(true)
+    expect(isAllowedLookupAddress('github.com', '127.0.0.1')).toBe(false)
+    expect(isAllowedLookupAddress('github.com', '192.168.1.1')).toBe(false)
+    expect(isAllowedLookupAddress('github.com', '10.0.0.1')).toBe(false)
+    expect(isAllowedLookupAddress('github.com', '169.254.169.254')).toBe(false)
+    expect(isAllowedLookupAddress('github.com', 'fc00::1')).toBe(false)
+    expect(isAllowedLookupAddress('github.com', '::1')).toBe(false)
   })
 })
 
