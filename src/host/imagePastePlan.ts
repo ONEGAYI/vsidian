@@ -42,7 +42,7 @@ export interface ImagePasteDirInput {
   subpath: string
   /** 当前文档 URI path */
   docPath: string
-  /** 工作区第一文件夹根 URI path；无工作区为 null */
+  /** 文档所属工作区文件夹的 URI path；单文件或工作区外文档为 null */
   workspaceRootPath: string | null
 }
 
