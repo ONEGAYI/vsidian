@@ -450,6 +450,7 @@ try {
       '#app .cm-content img',
       '#app .vsidian-view-reading img',
       '#app .cm-editor .cm-scroller img',
+      '#app .cm-editor .cm-scroller .cm-content img',
       '#app .cm-editor .cm-scroller img:not(.cm-widgetBuffer)',
     ]
     const assertUnframedWidgetBuffers = async (selector) => {
