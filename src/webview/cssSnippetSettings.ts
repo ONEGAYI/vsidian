@@ -5,7 +5,7 @@
 // 本页不加载任何用户 CSS——设置页不注入片段（spec「已确认行为」）。
 // #231 外观合并：不再作为侧栏独立分页注册（SettingsPageSection 实现与
 // 分页标题/描述退役——描述被外观合并分页的 appearance.description 替代），
-// 改为「外观」组合分页的第一页签体（mount 语义不变：挂进外壳提供的容器）。
+// 改为「外观 → CSS 片段 → 片段管理」视图（挂进外壳提供的容器）。
 // 文案一律 t() 取词（cssSnippets.* 词条）。
 import { t } from '../shared/i18n'
 import { isHostToWebview } from '../shared/protocol'

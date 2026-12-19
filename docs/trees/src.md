@@ -275,7 +275,7 @@ vsidian/
     └── webview/     # webview 端实现
         ├── aboutSettings.ts              # 设置页关于分页视图
         ├── addonBehaviorEnabledState.ts  # 行为禁用态只读面 runtime
-        ├── addonBehaviorManageSection.ts # 设置页输入行为管理分页
+        ├── addonBehaviorManageSection.ts # 输入管理的输入行为视图
         ├── addonBehaviors.ts             # 输入行为页面级链执行
         ├── addonCommands.ts              # 编辑器页命令/菜单注册表运行时
         ├── addonPageLoader.ts            # 页面装载器生产实现
@@ -293,7 +293,7 @@ vsidian/
         ├── addonViewIdentity.ts          # 编辑器实例身份状态字段
         ├── addonViews.ts                 # 页面级视图句柄注册表
         ├── anchorFlash.ts                # 跳转目标高亮装饰状态
-        ├── appearanceSettings.ts         # 外观分页五页签按作用分流
+        ├── appearanceSettings.ts         # 外观分页两级选项卡与定位
         ├── backlinkGrouping.ts           # 反链面板分组排序过滤纯函数
         ├── backlinkPanel.ts              # 反链面板 DOM 与四态渲染（#197）
         ├── behaviorQueryBuilder.ts       # 行为筛选积木查询编辑器
@@ -315,7 +315,7 @@ vsidian/
         │   └── spice.ts    # SPICE网表词法
         ├── contextMenuDom.ts             # 统一菜单 DOM 装配与子菜单翻转
         ├── css.d.ts                      # CSS 导入类型声明
-        ├── cssSnippetSettings.ts         # 外观页 CSS 片段页签体
+        ├── cssSnippetSettings.ts         # CSS 片段管理视图
         ├── defaultEditorSettings.ts      # 设置页默认编辑器委托组
         ├── diagramExport.ts              # 图表导出序列化与光栅化
         ├── diagramPopup.ts               # 图表弹窗全屏浮层
@@ -323,7 +323,7 @@ vsidian/
         ├── docStyleLoader.ts             # 文档样式装载器（产物生命周期）
         ├── editorThemeDom.ts             # 编辑器主题DOM根属性同步
         ├── editorThemes.css              # 内置编辑器双态主题样式
-        ├── editorThemeSettings.ts        # 编辑器主题单选页签体
+        ├── editorThemeSettings.ts        # 编辑器主题单选视图
         ├── embedCard.ts                  # Reading 嵌入卡片管理器
         ├── embedSlots.ts                 # 混排嵌入识别配对与DOM提升纯逻辑
         ├── exportSettings.ts             # 独立导出设置分页
@@ -354,6 +354,7 @@ vsidian/
         ├── imageVerifyScheduler.ts       # webview 周期核验定时器调度
         ├── indentEditing.ts              # Tab 通用行缩进处理器（#120）
         ├── indexMaintenanceSettings.ts   # 设置页索引维护分页
+        ├── inputManagementSection.ts     # 输入管理设置分页
         ├── jsonDialects.ts               # JSONC与JSON5词法模式
         ├── keybindingRouter.ts           # 编辑器按键分发器
         ├── keybindingSettings.ts         # 快捷键设置分页
@@ -449,12 +450,13 @@ vsidian/
         ├── settingsMain.ts               # 设置页 webview 入口
         ├── settingsPage.css              # 设置页样式
         ├── settingsPageView.ts           # 设置页 webview 视图
+        ├── settingsTabs.ts               # 设置页主选项卡与次级选项卡
         ├── snippetLoader.ts              # CSS 片段 link 装配器
         ├── sourceControl.css             # 源代码管理页与左栏页签样式
         ├── sourceControlView.ts          # 左栏页签与 Git 管理视图
         ├── startupStyles.ts              # 内置启动样式装载
         ├── styleGuideData.ts             # 设置页样式参考数据（生成）
-        ├── styleReferenceSettings.ts     # 外观页样式参考页签体
+        ├── styleReferenceSettings.ts     # 变量对照与样式查询视图
         ├── suggestionController.ts       # Live 联想查询、阶段与确认
         ├── suggestionControls.ts         # 输入联想组合控件
         ├── suggestionKeyboard.ts         # 联想会话按键快照、焦点策略与统一仲裁
@@ -465,7 +467,7 @@ vsidian/
         ├── suggestionPreview.ts          # 联想正文临时预览装饰
         ├── suggestionRender.ts           # 联想自绘挂载与事件校验
         ├── suggestionSession.ts          # Live 输入联想浮层与焦点域
-        ├── suggestionSettingsSection.ts  # 输入联想管理分页
+        ├── suggestionSettingsSection.ts  # 输入管理的输入联想视图
         ├── suggestionTrigger.ts          # 联想触发条件与语法快照
         ├── symbolAutocomplete.ts         # 符号自动补全编辑器适配层（#123）
         ├── symbolCompositionState.ts     # IME 选区快照共享状态
@@ -490,7 +492,7 @@ vsidian/
         ├── taskToggle.ts                 # 任务勾选解析纯函数（#9）
         ├── textLogicalSelection.ts       # 引用文本绝对行列选区
         ├── textRefView.ts                # 文本只读视图（虚拟化着色渲染）
-        ├── themeSettings.ts              # 图表主题单选页签体
+        ├── themeSettings.ts              # 图表主题单选视图
         ├── toast.css                     # 轻提示主题与公开样式变量
         ├── toast.ts                      # 编辑器独立轻提示通道
         ├── tooltipCard.css               # 悬停提示共享样式

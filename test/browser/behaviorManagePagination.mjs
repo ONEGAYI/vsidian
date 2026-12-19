@@ -87,7 +87,7 @@ async function loadPage(browser, viewStore) {
     window.__post = post
   }, { behaviors: BEHAVIORS, disabled: DISABLED, viewStore: viewStore.value })
   await page.addScriptTag({ path: output })
-  await page.getByRole('button', { name: zhCn['settings.addonsBehaviorsSection'], exact: true }).click()
+  await page.getByRole('button', { name: zhCn['settings.inputManagement'], exact: true }).click()
   await page.locator('.vsidian-addons-behaviors').waitFor()
   return { page, errors, flushViewStore: () => page.evaluate(() => window.__viewStore) }
 }

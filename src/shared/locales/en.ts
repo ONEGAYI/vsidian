@@ -524,7 +524,11 @@ export const en = {
 
   // ---- appearance.（#231 外观合并分页：侧栏条目标题与描述）----
   'appearance.title': 'Appearance',
-  'appearance.description': 'Manage CSS snippets and themes, and browse the style reference.',
+  'appearance.description': 'Choose editor and diagram themes, manage CSS snippets, and browse the style reference.',
+  'appearance.tabThemes': 'Themes',
+  'appearance.tabEditor': 'Editor',
+  'appearance.tabDiagrams': 'Diagrams',
+  'appearance.tabManage': 'Manage snippets',
 
   // ---- styleRef.（样式参考：总表/详细查询文案与骨架标签，#132；#231 起为
   // 外观合并分页的页签体，tabOverview/tabDetail 亦作外观页签文案沿用）----
@@ -565,8 +569,8 @@ export const en = {
   'styleRef.categoryNav': 'Browse by category',
   // #155 小改：总分页签（总表/详细查询两态）
   'styleRef.tabNav': 'Style reference views',
-  'styleRef.tabOverview': 'Style overview',
-  'styleRef.tabDetail': 'Detailed lookup',
+  'styleRef.tabOverview': 'Variable mapping',
+  'styleRef.tabDetail': 'Style lookup',
   'styleRef.exportJson': 'Export JSON',
   'styleRef.prevPage': 'Previous page',
   'styleRef.nextPage': 'Next page',
@@ -1832,9 +1836,13 @@ export const en = {
    *  #465 IA 分页起本页收敛为组件级管理，行为管理独立成页 */
   'settings.addonsSection': 'Add-ons',
   'settings.addonsSectionDescription': 'Vsidian add-ons are separate VS Code extensions. Install, uninstall, or disable them in VS Code, and manage their status and settings here.',
-  /** #465/#466 输入行为管理独立分页（原「Behavior conflicts」更名迁出） */
+  /** 输入管理：分页标题、副题与两个主选项卡 */
+  'settings.inputManagement': 'Input management',
+  'settings.inputManagement.description': 'Input behaviors run in list order and can be turned off individually. When several suggestions match, the first one opens.',
   'settings.addonsBehaviorsSection': 'Input behaviors',
+  'settings.addonsBehaviorsSearchAlias': 'Input behaviors',
   'settings.suggestions': 'Input suggestions',
+  'settings.suggestions.searchAlias': 'Input suggestions',
   'settings.suggestions.description': 'When several suggestions match, the first one opens. Drag the handle on the left to reorder.',
   'settings.suggestions.order': 'Suggestion priority',
   'settings.suggestions.wikilink': 'Wikilinks',
@@ -1977,7 +1985,7 @@ export const en = {
   'addons.faultTroubleshootHint': 'Due to an error, this add-on\'s features and custom settings page are temporarily disabled. You can still adjust basic settings below, view logs, or retry.',
   // T08（#357）输入行为管理（#465 起独立分页；#466 更名——组头标注清单
   // 范围，页标题与管理说明在 settings.addonsBehaviorsSection* 词条）
-  'addons.behaviorsListTitle': 'Input behaviors',
+  'addons.behaviorsListTitle': 'Input behavior list',
   'addons.behaviorsLoading': 'Loading behaviors…',
   'addons.behaviorsEmpty': 'No input behaviors available yet. Behaviors provided by add-ons appear here once a Markdown document is open.',
   'addons.behaviorsOwnerLabel': 'Add-on: {label}',

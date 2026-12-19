@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// #465/#466 输入行为管理独立分页（AddonBehaviorManageSection）——呈现与
+// 「输入管理」设置分页与「输入行为」视图——呈现与
 // 交互契约：侧栏「选项」组导航项（「附加组件」之后）、页标题与副题（管理
 // 语义）、组卡片头（已注册行为 + 图标槽）、展示全序（关闭项保位）、单项
 // 开关与调序的上送形态、状态一致性（单项关闭 vs 整体停用/故障）、写操作
@@ -21,8 +21,8 @@ import { EditorThemeSelectionSection } from '../../src/webview/editorThemeSettin
 import { AddonThemesStore, ThemeSelectionSection } from '../../src/webview/themeSettings'
 import { IndexMaintenanceSection } from '../../src/webview/indexMaintenanceSettings'
 import { AddonSection } from '../../src/webview/addonSettingsSection'
+import { InputManagementSection } from '../../src/webview/inputManagementSection'
 import {
-  AddonBehaviorManageSection,
   ADDONS_BEHAVIORS_SECTION_ID,
   type BehaviorManageToastChannel,
 } from '../../src/webview/addonBehaviorManageSection'
@@ -50,7 +50,7 @@ function makeToast(): { toast: BehaviorManageToastChannel; calls: ToastCall[] } 
 function makeView(toast?: BehaviorManageToastChannel): {
   view: SettingsPageView
   addons: AddonSection
-  behaviors: AddonBehaviorManageSection
+  input: InputManagementSection
   dispatch(message: unknown): void
   sent: unknown[]
   parent: HTMLElement
@@ -59,7 +59,7 @@ function makeView(toast?: BehaviorManageToastChannel): {
   const bridge = { postMessage: (m: unknown) => sent.push(m) }
   let refreshSidebar: () => void = () => {}
   const addons = new AddonSection(bridge, () => refreshSidebar())
-  const behaviors = new AddonBehaviorManageSection(bridge, toast)
+  const input = new InputManagementSection(bridge, toast)
   const view = new SettingsPageView(bridge, PRODUCTION_SETTING_DEFINITIONS,
     [
       new KeybindingSettingsSection(bridge),
@@ -71,18 +71,18 @@ function makeView(toast?: BehaviorManageToastChannel): {
       ),
       new IndexMaintenanceSection(bridge),
       addons,
-      behaviors,
+      input,
     ],
     [], [])
   refreshSidebar = () => view.refreshSidebar()
   const parent = document.createElement('div')
   view.mount(parent)
   return {
-    view, addons, behaviors, sent, parent,
+    view, addons, input, sent, parent,
     dispatch: (message: unknown) => {
       view.handleHostMessage(message)
       addons.handleHostMessage(message)
-      behaviors.handleHostMessage(message)
+      input.handleHostMessage(message)
     },
   }
 }
@@ -129,7 +129,7 @@ const INFO_SPACE = { addonId: ADDON_A, id: 'space-fill', name: '空格整理', h
 const INFO_TILDE = { addonId: ADDON_B, id: 'tilde-fill', name: '波浪填充', history: 'atomic' }
 
 function openBehaviorsPage(harness: ReturnType<typeof makeView>): void {
-  harness.view.selectSection(ADDONS_BEHAVIORS_SECTION_ID)
+  harness.view.selectSection('input-management')
 }
 
 function visibleText(root: HTMLElement): string {
@@ -145,18 +145,23 @@ function lastOrderId(harness: ReturnType<typeof makeView>): string {
   return requests.filter(m => m.kind === 'addons.behaviorsSetOrder').at(-1)!.orderRequestId
 }
 
-describe('输入行为管理分页：IA 注册与页面结构（#465/#466）', () => {
-  it('侧栏「选项」组注册「输入行为管理」导航项：位于「附加组件」之后并带图标槽', () => {
+describe('输入管理分页：导航、视图切换与定位', () => {
+  it('侧栏在「附加组件」后只显示一个「输入管理」导航项，带图标槽', () => {
     const harness = makeView()
     const optionsSection = harness.parent.querySelector('.vsidian-settings-nav-section')!
     const items = [...optionsSection.querySelectorAll<HTMLButtonElement>('.vsidian-settings-nav-item')]
     const titles = items.map((button) => button.textContent)
     const addonsIndex = titles.findIndex((text) => text === zhCn['settings.addonsSection'])
-    const behaviorsIndex = titles.findIndex((text) => text === zhCn['settings.addonsBehaviorsSection'])
+    const inputIndex = titles.indexOf('输入管理')
     expect(addonsIndex).toBeGreaterThanOrEqual(0)
-    expect(behaviorsIndex).toBeGreaterThan(addonsIndex)
+    expect(inputIndex).toBe(addonsIndex + 1)
+    expect(titles.filter(text => text?.startsWith('输入'))).toEqual(['输入管理'])
     // 导航项带图标（aria-hidden 纯装饰不读屏）
-    expect(items[behaviorsIndex]!.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+    expect(items[inputIndex]!.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+    items[inputIndex]!.click()
+    expect([...harness.parent.querySelectorAll('[role="tab"]')].map(tab => tab.textContent))
+      .toEqual(['输入行为', '输入联想'])
+    expect(harness.parent.querySelector('[aria-selected="true"]')?.textContent).toBe('输入行为')
   })
 
   it('IA 分页：行为区只在独立分页呈现，附加组件页与行为页互不混装', () => {
@@ -174,11 +179,9 @@ describe('输入行为管理分页：IA 注册与页面结构（#465/#466）', (
     const harness = makeView()
     openBehaviorsPage(harness)
     const heading = harness.parent.querySelector('.vsidian-settings-heading')!
-    expect(heading.textContent).toBe(zhCn['settings.addonsBehaviorsSection'])
+    expect(heading.textContent).toBe(zhCn['settings.inputManagement'])
     const subtitle = harness.parent.querySelector('.vsidian-settings-subtitle')!
-    // #466 副题为管理语义：说明默认按列表顺序触发、可调序/逐项关闭，关闭单项
-    // 不影响组件其他功能
-    expect(subtitle.textContent).toBe(zhCn['settings.addonsBehaviorsSectionDescription'])
+    expect(subtitle.textContent).toBe(zhCn['settings.inputManagement.description'])
     // bare 装配（多组管理型分页先例）：组卡片直挂页面列表，不套大卡片
     expect(harness.parent.querySelector('.vsidian-settings-section-content')).toBeNull()
     expect(harness.parent.querySelector('.vsidian-settings-section-bare')).not.toBeNull()
@@ -192,17 +195,91 @@ describe('输入行为管理分页：IA 注册与页面结构（#465/#466）', (
     expect(title.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
   })
 
-  it('全局搜索条目命中本分页分组（页名可检索）并定位行为区', () => {
+  it('全局搜索显示「输入管理」归属，分别直达联想与行为', () => {
     const harness = makeView()
     const search = harness.parent.querySelector<HTMLInputElement>('input.vsidian-settings-search')!
+    search.value = zhCn['settings.suggestions']
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    const suggestion = [...harness.parent.querySelectorAll<HTMLButtonElement>('.vsidian-settings-result')]
+      .find(button => button.querySelector('strong')?.textContent === zhCn['settings.suggestions'])!
+    expect(suggestion.querySelector('.vsidian-settings-result-category')?.textContent).toBe('输入管理')
+    suggestion.click()
+    expect(harness.parent.querySelector('[aria-selected="true"]')?.textContent).toBe('输入联想')
     search.value = zhCn['settings.addonsBehaviorsSection']
     search.dispatchEvent(new Event('input', { bubbles: true }))
     const results = [...harness.parent.querySelectorAll<HTMLButtonElement>('.vsidian-settings-result')]
     const hit = results.find((button) => button.querySelector('strong')?.textContent === zhCn['settings.addonsBehaviorsSection'])
     expect(hit).toBeTruthy()
     hit!.click()
+    expect(harness.parent.querySelector('[aria-selected="true"]')?.textContent).toBe('输入行为')
     const area = harness.parent.querySelector('.vsidian-addons-behaviors')
     expect(area?.classList.contains('vsidian-settings-item-located')).toBe(true)
+  })
+
+  it.each([
+    ['输入行为管理', '输入行为'],
+    ['输入联想管理', '输入联想'],
+  ])('旧名称「%s」唯一命中，短名不重复输入管理条目，两者直达同一选项卡', (oldName, title) => {
+    const { parent } = makeView()
+    const search = parent.querySelector<HTMLInputElement>('.vsidian-settings-search')!
+    for (const query of [oldName, title]) {
+      search.value = query
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      const results = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-settings-result')]
+      // 短名「输入联想」还会命中唤起与切换联想的快捷键，旧全名只命中设置入口。
+      if (query === oldName) expect(results).toHaveLength(1)
+      const hits = results.filter(button => button.querySelector('.vsidian-settings-result-category')?.textContent === '输入管理')
+      expect(hits).toHaveLength(1)
+      const fields = [...hits[0]!.children].map(el => el.textContent)
+      expect(fields).toEqual(['输入管理', title, title === '输入行为'
+        ? zhCn['settings.addonsBehaviorsSectionDescription'] : zhCn['settings.suggestions.description']])
+      hits[0]!.click()
+      expect(parent.querySelector('.vsidian-settings-heading')?.textContent).toBe('输入管理')
+      expect(parent.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(title)
+    }
+  })
+
+  it('切到输入联想后会话恢复仍选中联想，返回输入行为保留页码与筛选', () => {
+    const harness = setupPagedHarness(45)
+    const query = { version: 1, blocks: [{ kind: 'field', field: 'behaviorName', text: '行为' }] }
+    harness.view.selectSection('addons-behaviors', undefined, 0, { page: 2, query })
+    expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')?.textContent).toBe(pageIndicatorText(2, 3))
+    harness.parent.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1]!.click()
+    const last = harness.sent.at(-1) as { state: unknown }
+    expect(last).toMatchObject({ kind: 'settings.uiState', section: 'input-management', state: { tab: 'suggestions', page: 2, query } })
+    const restored = makeView()
+    restored.dispatch({ kind: 'settings.focusSection', section: 'input-management', state: last.state })
+    restored.dispatch(behaviorsPayload({ behaviors: manyBehaviors(45) }))
+    restored.dispatch(behaviorsViewPayload({ page: 1, query: null }))
+    expect(restored.parent.querySelector('[aria-selected="true"]')?.textContent).toBe('输入联想')
+    expect(behaviorRows(restored)).toHaveLength(0)
+    restored.parent.querySelectorAll<HTMLButtonElement>('[role="tab"]')[0]!.click()
+    expect(restored.parent.querySelector<HTMLInputElement>('.vsidian-bq-field-input')?.value).toBe('行为')
+    expect(restored.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')?.textContent).toBe(pageIndicatorText(2, 3))
+  })
+
+  it('旧分页 ID 可直达，显式行定位优先于上次选中的联想', () => {
+    const harness = setupPagedHarness(45)
+    harness.dispatch({ kind: 'settings.focusSection', section: 'input-suggestions' })
+    expect(harness.parent.querySelector('[aria-selected="true"]')?.textContent).toBe('输入联想')
+    harness.dispatch({ kind: 'settings.focusSection', section: 'addons-behaviors', entry: `row:${ADDON_A}#behavior-42` })
+    expect(harness.parent.querySelector('[aria-selected="true"]')?.textContent).toBe('输入行为')
+    expect(harness.parent.querySelector('.vsidian-addons-behaviors-row.vsidian-settings-item-located')?.textContent).toContain('行为42')
+  })
+
+  it('先打开联想时，未加载的行为列表不应把默认页码当作会话选择覆盖持久筛选', () => {
+    const first = makeView()
+    first.view.selectSection('input-suggestions')
+    const last = first.sent.at(-1) as { state: unknown }
+    const restored = makeView()
+    restored.view.selectSection('input-management', undefined, 0, last.state)
+    restored.dispatch(behaviorsViewPayload({
+      page: 2, query: { version: 1, blocks: [{ kind: 'field', field: 'behaviorName', text: '行为' }] },
+    }))
+    restored.dispatch(behaviorsPayload({ behaviors: manyBehaviors(45) }))
+    restored.parent.querySelectorAll<HTMLButtonElement>('[role="tab"]')[0]!.click()
+    expect(restored.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')?.textContent).toBe(pageIndicatorText(2, 3))
+    expect(restored.parent.querySelector<HTMLInputElement>('.vsidian-bq-field-input')?.value).toBe('行为')
   })
 
   it('载荷未到达时呈现读取中；空目录呈现空态提示（打开文档后可管理）', () => {
@@ -633,7 +710,7 @@ describe('#474 积木筛选与视图持久（D5–D7/D11）', () => {
     harness2.dispatch(addonsState([
       { id: ADDON_A, label: '组件甲', official: false, status: 'registered', enabled: true },
     ]))
-    harness2.behaviors.restoreState({
+    harness2.input.restoreState({
       page: 99,
       query: { version: 1, blocks: [{ kind: 'field', field: 'behaviorId', text: 'behavior-4' }] },
     })
@@ -671,7 +748,7 @@ describe('#474 积木筛选与视图持久（D5–D7/D11）', () => {
     harness.dispatch(addonsState([
       { id: ADDON_A, label: '组件甲', official: false, status: 'registered', enabled: true },
     ]))
-    harness.behaviors.restoreState({ page: 1 })
+    harness.input.restoreState({ page: 1 })
     harness.dispatch(behaviorsPayload({ behaviors: manyBehaviors(45) }))
     harness.dispatch(behaviorsViewPayload({ page: 3, query: null }))
     expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe(pageIndicatorText(1, 3))
@@ -752,7 +829,7 @@ describe('#474 定位（D12–D15）', () => {
     harness.dispatch(addonsState([
       { id: ADDON_A, label: '组件甲', official: false, status: 'registered', enabled: true },
     ]))
-    harness.behaviors.restoreState({
+    harness.input.restoreState({
       page: 1,
       query: { version: 1, blocks: [{ kind: 'field', field: 'behaviorId', text: 'behavior-00' }] },
     })

@@ -18,8 +18,7 @@ import { PermissionSection } from './permissionSettings'
 import { WordSegmentSection } from './wordSegmentSettings'
 import { DefaultEditorSection } from './defaultEditorSettings'
 import { AddonSection } from './addonSettingsSection'
-import { AddonBehaviorManageSection } from './addonBehaviorManageSection'
-import { SuggestionSettingsSection } from './suggestionSettingsSection'
+import { InputManagementSection } from './inputManagementSection'
 import { AddonSettingsAreaSection, ADDON_SETTINGS_SECTION_ID } from './addonSettingsAreaSection'
 import { installAddonPageLoader, type AddonPageLoaderHandle } from './addonPageLoader'
 import { AddonBehaviorEnabledStateRuntime } from './addonBehaviorEnabledState'
@@ -95,7 +94,7 @@ const themesStore = new AddonThemesStore()
 const themeSelection = new ThemeSelectionSection(themesStore, {
   postMessage: (message) => vscode.postMessage(message),
 })
-// 外观分页按作用类型分 5 页签：编辑器主题 / 图表主题 / CSS 片段 / 样式参考 / 详细查询
+// 外观分页：主题（编辑器、图表）与 CSS 片段（片段管理、变量对照、样式查询）。
 const appearance = new AppearanceSection(editorThemeSelection, themeSelection, snippets, styleRef)
 // #198 索引维护：排除模式编辑与清理/重建操作（状态权威在宿主，index.state
 // 推送回显）。#332 起分页改名「文件与链接」并承接图片/引用视图两组标准行
@@ -123,14 +122,9 @@ const addons = new AddonSection(
   () => refreshSidebar(),
   () => navigateToAddonSettings(),
 )
-// #465/#466 输入行为管理独立分页：跨组件行为仲裁面自附加组件页迁出
-// （原「行为冲突管理」更名；行为目录与组件状态推送在此消费——侧栏无
-// 大组贡献，不接 refreshSidebar）。#474 起注入轻提示通道（D14：toast 引入
-// 设置页——复用编辑器侧 ToastChannel 随设置页 bundle；定位回落与查询清空
-// 的说明/撤销气泡经此呈现）
+// 「输入管理」承载行为与联想；行为定位回落、查询清空撤销复用设置页轻提示。
 const toast = new ToastChannel(document.getElementById('app') ?? document.body)
-const suggestions = new SuggestionSettingsSection({ postMessage: message => vscode.postMessage(message) })
-const addonBehaviors = new AddonBehaviorManageSection(
+const inputManagement = new InputManagementSection(
   { postMessage: (message) => vscode.postMessage(message) },
   toast,
 )
@@ -152,7 +146,7 @@ const about = new AboutSettingsSection({ postMessage: message => vscode.postMess
 const view = new SettingsPageView(
   { postMessage: (message) => vscode.postMessage(message) },
   PRODUCTION_SETTING_DEFINITIONS,
-  [keybindings, appearance, indexMaintenance, exportSection, permissions, addons, addonBehaviors, suggestions, addonSettingsArea, about],
+  [keybindings, appearance, indexMaintenance, exportSection, permissions, addons, inputManagement, addonSettingsArea, about],
   [wordSegment],
   [defaultEditor],
   // #554 组件条目唯一选中：详情分页（addon-settings）下以「组件设置」
@@ -268,10 +262,7 @@ window.addEventListener('message', (event) => {
   wordSegment.handleHostMessage(event.data)
   defaultEditor.handleHostMessage(event.data)
   addons.handleHostMessage(event.data)
-  // #465 输入行为管理分页：消费 addons.behaviors（行为目录/用户覆盖）与
-  // addons.state（行为行的所属组件显示名与停用/故障徽章）
-  addonBehaviors.handleHostMessage(event.data)
-  suggestions.handleHostMessage(event.data)
+  inputManagement.handleHostMessage(event.data)
   // #465 组件设置分页：消费 addons.settingsState（基础设置区）与
   // addons.state（组件清单与挂载回退）
   addonSettingsArea.handleHostMessage(event.data)

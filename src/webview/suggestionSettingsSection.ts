@@ -5,6 +5,8 @@ import { suggestionRows, type SuggestionChange } from '../shared/suggestionPrefe
 import { captureSectionRebuildAnchor, REBUILD_FOCUS_ATTR, restoreSectionRebuildAnchor } from './sectionRebuildGuard'
 import { createReorderHandle, groupIcon, SettingsReorder, type SettingsPageBridge, type SettingsPageSection } from './settingsPageView'
 
+export const SUGGESTIONS_ORDER_ENTRY = 'order'
+
 /** 只提交用户本次变更。保存及失败回弹均以宿主的用途偏好为准。 */
 export class SuggestionSettingsSection implements SettingsPageSection {
   readonly id = 'input-suggestions'
@@ -12,7 +14,14 @@ export class SuggestionSettingsSection implements SettingsPageSection {
   readonly icon = 'suggestions' as const
   get title() { return t('settings.suggestions') }
   get description() { return t('settings.suggestions.description') }
-  get entries() { return [{ id: 'order', title: this.title, description: this.description }] }
+  get entries() {
+    return [{
+      id: SUGGESTIONS_ORDER_ENTRY,
+      title: this.title,
+      description: this.description,
+      searchAlias: t('settings.suggestions.searchAlias'),
+    }]
+  }
 
   private parent?: HTMLElement
   private snapshot?: Extract<HostToWebview, { kind: 'addons.suggestions' }>
