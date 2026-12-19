@@ -49,7 +49,8 @@ export function createSearchableInput<T>(input: HTMLInputElement, options: Searc
   let matches: readonly T[] = []
   let generation = 0
   let active = -1
-  const close = (restore: boolean) => {
+  let opener: HTMLElement
+  const close = (restore?: HTMLElement) => {
     // 移除持焦搜索框会同步触发 focusout，此时 parentElement 还未清空。
     if (trigger.getAttribute('aria-expanded') !== 'true') return
     trigger.setAttribute('aria-expanded', 'false')
@@ -57,7 +58,7 @@ export function createSearchableInput<T>(input: HTMLInputElement, options: Searc
     menu.remove()
     list.replaceChildren()
     options.onPreview?.(undefined)
-    if (restore) trigger.focus({ preventScroll: true })
+    restore?.focus({ preventScroll: true })
   }
   const highlight = (index: number, scroll: boolean) => {
     list.children[active]?.setAttribute('aria-selected', 'false')
@@ -78,7 +79,7 @@ export function createSearchableInput<T>(input: HTMLInputElement, options: Searc
       status.textContent = t('settings.dropdownTooLong')
       return
     }
-    close(true)
+    close(trigger)
     if (input.value === value) return
     input.value = value
     input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -108,7 +109,8 @@ export function createSearchableInput<T>(input: HTMLInputElement, options: Searc
     list.scrollTop = 0
     highlight(query && rows.length ? 0 : selected, true)
   }
-  const open = () => {
+  const open = (from: HTMLElement) => {
+    opener = from
     const rect = picker.getBoundingClientRect()
     const host = picker.closest('.vsidian-settings-main')?.getBoundingClientRect()
     const above = rect.top - Math.max(0, host?.top ?? 0)
@@ -129,12 +131,12 @@ export function createSearchableInput<T>(input: HTMLInputElement, options: Searc
       render()
     })
   }
-  trigger.addEventListener('click', () => menu.parentElement ? close(true) : open())
-  input.addEventListener('focus', () => close(false))
+  trigger.addEventListener('click', () => menu.parentElement ? close(trigger) : open(trigger))
+  input.addEventListener('focus', () => close())
   input.addEventListener('keydown', event => {
     if (event.key !== 'ArrowDown' || event.isComposing) return
     event.preventDefault()
-    open()
+    open(input)
   })
   // 查询不是业务输入；外围表单只接收原文本框的编辑与确认。
   search.addEventListener('input', event => { event.stopPropagation(); render() })
@@ -143,11 +145,11 @@ export function createSearchableInput<T>(input: HTMLInputElement, options: Searc
     if (event.isComposing || event.keyCode === 229) return
     if (event.key === 'Tab' && event.shiftKey) {
       event.preventDefault()
-      close(true)
+      close(trigger)
       return
     }
     const count = list.children.length
-    if (event.key === 'Escape') close(true)
+    if (event.key === 'Escape') close(opener)
     else if (event.key === 'Enter' && active >= 0) commit(matches[active]!)
     else if (event.key === 'ArrowDown' && count) highlight((active + 1) % count, true)
     else if (event.key === 'ArrowUp' && count) highlight(active <= 0 ? count - 1 : active - 1, true)
@@ -158,7 +160,7 @@ export function createSearchableInput<T>(input: HTMLInputElement, options: Searc
   // 按下候选时焦点留在搜索框，否则先到的 blur 会吞掉 click。
   list.addEventListener('mousedown', event => event.preventDefault())
   picker.addEventListener('focusout', event => {
-    if (!(event.relatedTarget instanceof Node && picker.contains(event.relatedTarget))) close(false)
+    if (!(event.relatedTarget instanceof Node && picker.contains(event.relatedTarget))) close()
   })
   return picker
 }

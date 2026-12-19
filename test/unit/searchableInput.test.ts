@@ -44,6 +44,28 @@ it('异步候选按当前搜索词过滤；预览与输入分离，确认只触�
   picker.remove()
 })
 
+it('Esc 还焦到展开入口，Shift+Tab 回到搜索框前的按钮，均不提交', () => {
+  const { input, picker, open, changed } = makePicker(async () => ['one', 'two'])
+  const button = picker.querySelector('button')!
+  const fromInput = () => {
+    input.focus()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
+    return picker.querySelector<HTMLInputElement>('[role=combobox]')!
+  }
+  try {
+    open().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(document.activeElement).toBe(button)
+    fromInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(document.activeElement).toBe(input)
+    fromInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true }))
+    expect(document.activeElement).toBe(button)
+    expect(input.value).toBe('one')
+    expect(changed).not.toHaveBeenCalled()
+  } finally {
+    picker.remove()
+  }
+})
+
 it('取消后过期的请求不能覆盖再次展开的新结果；异常仍可手动输入', async () => {
   let resolve!: (data: string[]) => void
   const load = vi.fn<() => Promise<string[]>>().mockImplementationOnce(() => new Promise(done => { resolve = done }))

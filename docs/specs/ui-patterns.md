@@ -132,7 +132,7 @@ div.vsidian-settings-group            ← 卡片：10px 圆角、1px 描边、�
 - **选型**：短枚举沿用原生 `select`。需要保留手输，又要从较多候选中搜索、试用时，用 [createSearchableInput](../../src/webview/searchableInput.ts) 包装既有文本框，不重写菜单。仅能从固定来源单选的控件不套用此模式。
 - **接入**：传入有名称的文本框、`triggerLabel`、`searchLabel`、异步 `load`、显示与搜索用的 `label`、写回用的 `value`。可选 `isCurrent` 判定当前项、`renderPreview` 绘制候选样例、`onPreview` 临时更新样张（收到 `undefined` 时恢复）。数据获取、缓存、别名、值拼接与持久化归调用方；参考 [字体适配器](../../src/webview/fontFamilyPicker.ts)。
 - **形态**：文本框保留 2px 圆角和右端 26px 下拉按钮，复用页内菜单 8px 圆角、阴影与层级 6，按主区余量向上或向下展开，搜索框固定、候选内滚，窄屏铺满。按钮和文本框各自命名，不塞进同一个 `label`。
-- **交互**：点箭头或在原输入框按 ↓ 展开，焦点进入独立搜索框。悬停和 ↑ / ↓ 只预览，单击或 Enter 确认一次，沿用原文本框 `input` → `change` 保存链路；输入法组字期间不截键。Esc 取消并还焦，Tab 或外点关闭。搜索词不写入原值，失败保留手输，旧请求不回填新菜单。
+- **交互**：点箭头或在原输入框按 ↓ 展开，焦点进入独立搜索框。悬停和 ↑ / ↓ 只预览，单击或 Enter 确认一次，沿用原文本框 `input` → `change` 保存链路；输入法组字期间不截键。Esc 取消并将焦点还给本次展开的入口（原输入框或箭头按钮）。Shift+Tab 回到箭头按钮，Tab 或外点关闭。搜索词不写入原值，失败保留手输，旧请求不回填新菜单。
 - **验收**：[共享控件单测](../../test/unit/searchableInput.test.ts) 检查异步、取消、组合输入与单次提交；[设置页浏览器测试](../../test/browser/settingsPage.mjs) 检查多实例的焦点、候选绘制、预览隔离、保存回显和明暗窄屏。
 
 **其他设置行与控件**
