@@ -57,11 +57,14 @@ export interface AddonMenuRegistrationOutcome {
   dispose(): void
 }
 
+type AcceptedSuggestion = import('../shared/addonSuggestions').AddonSuggestionCommandContext
+type CommandHandler = (target: AddonViewHandle | null, accepted?: AcceptedSuggestion) => void
+
 interface CommandEntry {
   addonId: string
   generation: number
   report: AddonCommandReport
-  handler: ((target: AddonViewHandle | null) => void) | { suggestionKey: string }
+  handler: CommandHandler | { suggestionKey: string }
 }
 
 export interface AddonCommandsRuntimeEnv {
@@ -93,7 +96,7 @@ export class AddonCommandsRuntime {
   }
 
   /** SDK commands.register 后端：校验 → 存管 → 同步运行期表 → 上报 */
-  registerCommand(addonId: string, generation: number, def: AddonCommandDefinition, handler: (target: AddonViewHandle | null) => void): AddonCommandRegistrationOutcome {
+  registerCommand(addonId: string, generation: number, def: AddonCommandDefinition, handler: CommandHandler): AddonCommandRegistrationOutcome {
     if (typeof handler !== 'function') {
       this.env.log?.(`addon ${addonId} command-register rejected: handler-not-function`)
       return { ok: false, reason: 'handler-not-function', dispose: () => {} }
@@ -219,13 +222,13 @@ export class AddonCommandsRuntime {
   }
 
   /** 联想只能执行本代次的自有命令，目标锁定发起联想的可写 Live 句柄。 */
-  executeSuggestion(addonId: string, generation: number, id: string, target: AddonViewHandle): boolean {
+  executeSuggestion(addonId: string, generation: number, id: string, target: AddonViewHandle, accepted?: AcceptedSuggestion): boolean {
     if (addonLocalIdProblem(id) || target.info.mode !== 'live' || !target.info.editable) return false
     const entry = this.commands.get(namespacedAddonId(addonId, id))
     if (!entry || entry.addonId !== addonId || entry.generation !== generation || entry.report.mode === 'reading') {
       return false
     }
-    return this.invoke(entry, target)
+    return this.invoke(entry, target, accepted)
   }
 
   /** 执行命令回调（快捷键本地分支、宿主回发与菜单点击三入口共用；回调
@@ -236,7 +239,7 @@ export class AddonCommandsRuntime {
     return entry && this.invoke(entry) ? 'executed' : 'unknown'
   }
 
-  private invoke(entry: CommandEntry, source?: AddonViewHandle): boolean {
+  private invoke(entry: CommandEntry, source?: AddonViewHandle, accepted?: AcceptedSuggestion): boolean {
     // 专用键与命令共用设置目录，但只能由键盘路由在匹配的编辑实例中触发。
     if (typeof entry.handler !== 'function') return false
     const commandId = entry.report.commandId
@@ -245,13 +248,15 @@ export class AddonCommandsRuntime {
       // 归因留痕（不静默当 null 执行——错误目标比不执行更危险；键路由/
       // 宿主回发仍不断链）
       const target = source ?? this.activeTargetFn?.(entry.addonId) ?? null
-      entry.handler(target)
+      if (accepted) entry.handler(target, accepted)
+      else entry.handler(target)
     } catch (err) {
       // 回调异常不外溢（键路由/宿主回发不因组件代码抛错断链）
       this.env.log?.(`addon ${entry.addonId} command ${commandId} handler error: ${String(err)}`)
       // T12（#361）：可归因执行回调异常升级为全组件故障上报（组件 +
       // 命令 ID + 原因）——宿主 faultRecord 后经指令对账整组件回收
       this.env.reportFault?.(entry.addonId, 'command-handler', `${commandId}: ${String(err)}`)
+      if (source) return false
     }
     return true
   }

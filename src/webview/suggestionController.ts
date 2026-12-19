@@ -1,8 +1,8 @@
-import { EditorView, keymap } from '@codemirror/view'
+import { EditorView } from '@codemirror/view'
 import type { EditorSelection } from '@codemirror/state'
 import type {
   AddonSuggestionAction, AddonSuggestionContext, AddonSuggestionItem, AddonSuggestionResult,
-  AddonSuggestionCause, AddonSuggestionTriggerContext,
+  AddonSuggestionKeyboard, AddonSuggestionCause, AddonSuggestionTriggerContext,
 } from '../shared/addonSuggestions'
 import { resolveAddonBehaviorName } from '../shared/addonBehaviors'
 import { currentLocaleLang } from '../shared/i18n'
@@ -12,7 +12,9 @@ import { SuggestionList } from './suggestionList'
 import type { ControlActions } from './suggestionControls'
 import type { WikilinkService } from './wikilinkSuggest'
 import { suggestionPreviewField, SuggestionPreviewLayer } from './suggestionPreview'
-import type { SuggestionPanel, SuggestionSession } from './suggestionSession'
+import { isLiveEditorTextInput, type SuggestionPanel, type SuggestionSession } from './suggestionSession'
+import { arbitrateSuggestionKey } from './suggestionKeyboard'
+import type { KeybindingRouter } from './keybindingRouter'
 import { builtinSuggestionKey } from '../shared/suggestionPreferences'
 
 const nativeWiki = builtinSuggestionKey('wikilink')
@@ -44,6 +46,7 @@ interface SuggestionDeps {
 export class SuggestionController {
   private current: SuggestionState | null = null
   private writing = false
+  get writingSuggestion(): boolean { return this.writing }
   private readonly preview = new SuggestionPreviewLayer(() => this.sessions.view)
   readonly detach: () => void
 
@@ -90,23 +93,39 @@ export class SuggestionController {
     return this.choose(view, cause, undefined, undefined, true)
   }
 
-  /** 单格 textarea 自己接收字符；结构键和 Esc 由表格转发到正文 keymap。 */
-  cellKey(event: KeyboardEvent): boolean {
-    if (event.isComposing || event.keyCode === 229) return false
-    return event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey && this.handleKey(event.key)
+  cycleFilter(step: -1 | 1): boolean {
+    const state = this.current
+    const filters = state?.provider.registration.controls?.filters
+    if (!state || !filters || filters.length < 2 || !this.canAct(state)) return false
+    const index = filters.findIndex(filter => filter.id === state.filter)
+    const next = filters[(index + step + filters.length) % filters.length]
+    this.query(state.provider, state.context, state.stage, next.id)
+    return true
   }
 
-  readonly keymap = [
-    suggestionPreviewField,
-    keymap.of(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Tab', '|'].map(key =>
-      ({ key, run: () => this.handleKey(key) }))),
-    EditorView.domEventHandlers({
-      keydown: event => {
-        if (event.key.length !== 1 || event.key === '|' || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return false
-        return this.handleKey(event.key)
-      },
-    }),
-  ]
+  owns(target: EventTarget | null): boolean {
+    const view = this.sessions.view
+    return !!this.current && !!view && (isLiveEditorTextInput(view, target) ||
+      target instanceof Node && this.current.panel.element.contains(target))
+  }
+
+  keyboard(event: KeyboardEvent, router: KeybindingRouter, allowWrites: boolean): void {
+    const state = this.current
+    if (!state) return
+    const { panel, list } = state
+    const search = list.controls?.isSearch(event.target)
+    const source = search ? 'search' : event.target instanceof Node && panel.element.contains(event.target) ? 'control' : 'editor'
+    arbitrateSuggestionKey(event, {
+      source, signal: panel.signal, policy: state.provider.registration.keyPolicy,
+      composing: panel.composing || !!this.sessions.view?.compositionStarted,
+      gridKey: list.grid && (search ? !!list.controls?.searchGridKey(event) :
+        event.key === 'ArrowLeft' || event.key === 'ArrowRight'),
+      escape: () => this.sessions.escape(),
+      handle: (keyboard, notify, defaults) => this.current === state && this.handleKey(keyboard, notify, defaults),
+    }, router, allowWrites)
+  }
+
+  readonly extension = suggestionPreviewField
 
   private source(view: EditorView): SuggestionSource | null {
     const { state } = view
@@ -186,7 +205,6 @@ export class SuggestionController {
         if (action.kind === 'accept') this.accept('click')
         else this.perform(state, action)
       },
-      key: key => !!active() && this.handleKey(key),
     }
   }
 
@@ -233,8 +251,8 @@ export class SuggestionController {
     const filter = selectedFilter ?? previous?.filter ?? controls?.filters?.[0]?.id
     const list = previous?.list ?? new SuggestionList(panel,
       resolveAddonBehaviorName(provider.registration.name, currentLocaleLang()), index => this.accept('click', index),
-      controls || provider.layout || provider.render ? {
-        controls: controls ?? {}, actions: this.controlActions(panel), layout: provider.layout, render: provider.render,
+      controls || provider.layout || provider.render || provider.cell ? {
+        controls: controls ?? {}, actions: this.controlActions(panel), layout: provider.layout, render: provider.render, cell: provider.cell,
       } : undefined)
     if (!previous && provider.key === nativeWiki && this.deps.wikilink) {
       list.compact = this.deps.wikilink.compactList(panel, () => {
@@ -263,7 +281,7 @@ export class SuggestionController {
       }
     }
     try {
-      const request = { signal: state.request.signal, stage: nextStage, filter, publish }
+      const request = { signal: state.request.signal, sessionSignal: panel.signal, stage: nextStage, filter, publish }
       const wikilink = provider.registration.purpose === 'wikilink'
         ? this.deps.wikilink?.bindQuery(request, error => this.fault(state, error)) : undefined
       const result = provider.registration.query({ ...context }, { ...request, wikilink })
@@ -289,7 +307,9 @@ export class SuggestionController {
     state.items = items
     const retained = state.manualId ? items.findIndex(item => item.id === state.manualId) : -1
     if (retained < 0 && status !== 'loading') state.manualId = undefined
-    state.active = retained >= 0 ? retained : state.context.query && items.length ? 0 : -1
+    const initial = state.provider.registration.initialSelection ?? 'auto'
+    state.active = retained >= 0 ? retained : initial === 'first' ? items.findIndex(item => !item.disabled)
+      : initial === 'auto' && state.context.query && items.length ? 0 : -1
     state.list.render(items, state.context.from, state.active, status,
       state.provider.decorateList?.bind(state.provider, this.sessions.view!))
     this.paintActive(state)
@@ -363,27 +383,31 @@ export class SuggestionController {
     return !state.panel.composing && !this.sessions.view?.compositionStarted && this.valid(state)
   }
 
-  private handleKey(key: string): boolean {
+  private handleKey(keyboard: AddonSuggestionKeyboard, notify: boolean, defaults: boolean): boolean {
+    const { key } = keyboard
     const state = this.current
     if (!state || !this.canAct(state)) return false
-    if ((key === 'ArrowLeft' || key === 'ArrowRight') && !state.list.grid) return false
     const { registration } = state.provider
     if (state.stage === 'block' && registration.purpose === 'wikilink' && this.deps.wikilink?.hasPendingBlockAccept()) {
-      return ['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', '|'].includes(key)
+      return defaults && ['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', '|'].includes(key)
     }
-    if (registration.onKey) {
+    if (notify && registration.onKey) {
       try {
         const item = state.items[state.active]
         const action = registration.onKey({
-          context: { ...state.context }, key, stage: state.stage, filter: state.filter, signal: state.request.signal,
+          context: { ...state.context }, key, keyboard, stage: state.stage, filter: state.filter, signal: state.request.signal,
           item: item ? { ...item } : null,
         })
-        if (action !== undefined) return this.perform(state, action)
+        if (action !== undefined) {
+          const rejectConfirm = defaults && (key === 'Enter' || key === 'Tab') && !this.confirmableItem(state)
+          return this.perform(state, action, undefined, undefined, rejectConfirm)
+        }
       } catch (error) {
         this.fault(state, error)
         return false
       }
     }
+    if (!defaults) return false
     if (key === 'Tab' || key === 'Enter') return this.accept(key)
     if (registration.purpose === 'wikilink' && (key === '#' || key === '^' || key === '|')) {
       return this.performWikilink(state, key, state.items[state.active])
@@ -405,10 +429,15 @@ export class SuggestionController {
     return true
   }
 
+  private confirmableItem(state: SuggestionState, index?: number): AddonSuggestionItem | null {
+    const item = state.items[index ?? state.active]
+    return item && !item.disabled ? item : null
+  }
+
   private accept(key: 'Enter' | 'Tab' | 'click', index?: number): boolean {
     const state = this.current
     if (!state || !this.canAct(state)) return false
-    const item = state.items[index ?? state.active]
+    const item = this.confirmableItem(state, index)
     if (!item) return false
     if (state.pending || (state.stage === 'block' && state.provider.registration.purpose === 'wikilink' &&
       this.deps.wikilink?.hasPendingBlockAccept())) return true
@@ -429,12 +458,13 @@ export class SuggestionController {
     const accept = (action: AddonSuggestionAction) => {
       if (state.pending !== intent) return false
       try {
-        this.cancelAccept(state)
-        return this.perform(state, action, item)
+        return this.perform(state, action, item, key)
       } catch (error) {
         // Promise 的拒绝处理器捕获不到兑现回调读取组件动作时抛出的异常。
         this.fault(state, error)
         return false
+      } finally {
+        if (state.pending === intent) this.cancelAccept(state)
       }
     }
     try {
@@ -475,12 +505,13 @@ export class SuggestionController {
   }
 
   /** 所有明确动作共用该入口，不模拟输入，也不把命令转给别的实例。 */
-  private perform(state: SuggestionState, action: AddonSuggestionAction, accepted?: AddonSuggestionItem): boolean {
+  private perform(state: SuggestionState, action: AddonSuggestionAction, accepted?: AddonSuggestionItem,
+    key?: 'Enter' | 'Tab' | 'click', rejectConfirm = false): boolean {
     if (!this.canAct(state)) return false
     const { provider, context, panel } = state
     switch (action.kind) {
       case 'wikilink':
-        if (!accepted || provider.registration.purpose !== 'wikilink') return false
+        if (rejectConfirm || !accepted || provider.registration.purpose !== 'wikilink') return false
         return this.performWikilink(state, 'confirm', accepted)
       case 'close':
         panel.close()
@@ -493,11 +524,25 @@ export class SuggestionController {
           (action.query !== undefined && typeof action.query !== 'string')) return false
         this.query(provider, { ...context, query: action.query ?? '' }, action.stage)
         return true
-      case 'command':
-        if (!provider.command(context.instanceId, action.id)) return false
+      case 'command': {
+        if (rejectConfirm) return false
+        const id = action.id
+        // 组件动作可能含 getter；读取后复核原代次、意图与选区，不采用回调传回的候选。
+        if (!this.canAct(state) || (accepted && (!state.pending || !state.items.includes(accepted)))) return false
+        const confirmation = accepted && key ? {
+          context: { ...context }, item: { ...accepted }, stage: state.stage, filter: state.filter, key,
+        } : undefined
+        this.writing = true
+        try {
+          if (!provider.command(context.instanceId, id, confirmation)) return false
+        } finally {
+          this.writing = false
+        }
         panel.close()
         return true
+      }
       case 'insert':
+        if (rejectConfirm) return false
         return this.insert(state, action)
       default:
         return false

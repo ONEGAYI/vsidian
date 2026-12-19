@@ -894,7 +894,8 @@ const lifecycleScript = path.join(REPO_ROOT, 'scripts/checkAddonApiLifecycle.mjs
 const catalogPath = 'src/shared/addonApiCatalog.ts'
 const hostPath = 'src/host/addons/addonRegistry.ts'
 const sdkPath = 'src/webview/addonPageLoader.ts'
-const experiments = (await loadCandidateCatalog(REPO_ROOT)).ADDON_API_EXPERIMENTS
+// 模拟回执必须来自所复演版本的清单，不能把后续新增实验记到过去的 VSIX。
+const fixtureExperiments = async root => (await loadCandidateCatalog(root)).ADDON_API_EXPERIMENTS
 
 test('只读盘点从正式 Release + VSIX 追溯首发与转正交付，真实回执与台账一致', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'vsidian-lifecycle-'))
@@ -921,6 +922,11 @@ test('只读盘点从正式 Release + VSIX 追溯首发与转正交付，真实�
     assert.equal(item.blocked, false)
     assert.ok(result.stdout.includes(entry))
   }
+  const cell = report.items.find(row => row.entry === 'suggestionCell')
+  assert.equal(cell.runtimeAvailable, true)
+  assert.equal(cell.version, '1.0.0')
+  assert.equal(cell.firstShipment.kind, 'pending')
+  assert.equal(cell.blocked, false)
   for (const entry of ['suggestionPreview', 'suggestionLayout', 'suggestionRender']) {
     const item = report.items.find(row => row.entry === entry)
     assert.equal(item.runtimeAvailable, true)
@@ -1210,7 +1216,7 @@ function deliveryTree(t, decision) {
     replace(sdkShape, 'readonly syntax?: AddonSyntaxFacet', '')
     replace(sdkPath, 'syntax: syntaxFacet,', '')
   }
-  function tag() {
+  async function tag() {
     const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim()
     git(['init', '-q'])
     const commitFixture = () => git(['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture delivery'])
@@ -1235,7 +1241,7 @@ function deliveryTree(t, decision) {
     }
     const previous = JSON.parse(readSimText(root, deliveryEvidence))
     // 模拟的是当前实现随 2.0.0 发行，不是重发 1.0.0。新实验也在这份夹具 VSIX 中。
-    const experimental = Object.fromEntries(experiments.map(({ entry, version }) => [entry, version]))
+    const experimental = Object.fromEntries((await fixtureExperiments(root)).map(({ entry, version }) => [entry, version]))
     if (decision.kind === 'retire') delete experimental.syntax
     const receipt = {
       tagName: 'v2.0.0', commit, databaseId: 123, publishedAt: '2027-02-01T09:00:00Z', isDraft: false, isPrerelease: false,
@@ -1263,7 +1269,7 @@ function deliveryTree(t, decision) {
 test('首发交付：Git 中首次候选允许同版重试，漏回执拦截补丁，实际回执才起算复核日', async t => {
   const { inspect, withdraw, tag } = deliveryTree(t, retirement)
   withdraw()
-  const { gitAccess, publish } = tag()
+  const { gitAccess, publish } = await tag()
   const preview = async version => (await inspect(version, gitAccess)).items.find(i => i.entry === 'suggestionPreview')
   const retry = await preview('2.0.0')
   assert.equal(retry.blocked, false)
@@ -1403,7 +1409,7 @@ test('转正交付：五项同标签跨 UTC 日重试，实际回执只允许落
   const receipt = {
     tagName: 'v1.23.0', commit: tagSha, databaseId: 123, publishedAt: '2026-12-17T00:00:01Z', isDraft: false, isPrerelease: false,
     asset: { name: 'vsidian-1.23.0.vsix', state: 'uploaded', size: 1024, id: 456 },
-    experimental: Object.fromEntries(experiments.map(({ entry, version }) => [entry, version])),
+    experimental: Object.fromEntries((await fixtureExperiments(root)).map(({ entry, version }) => [entry, version])),
     stableApi: { version: '1.11.0', properties },
   }
   const previous = JSON.parse(readSimText(root, deliveryEvidence))
@@ -1472,7 +1478,7 @@ test('转正交付：五项同标签跨 UTC 日重试，实际回执只允许落
 test('转正交付：目标候选和打标构建不结案，上传失败可同版重试，缺回执不能换版', async t => {
   const { root, inspect, preparePromotion, tag } = deliveryTree(t, promotion)
   preparePromotion()
-  const { gitAccess, publish } = tag()
+  const { gitAccess, publish } = await tag()
   writeSimText(root, 'vsidian-2.0.0.vsix', '仅本地构建')
   const retry = (await inspect('2.0.0', gitAccess)).item
   assert.equal(retry.blocked, false)
@@ -1498,7 +1504,7 @@ test('转正交付：目标候选和打标构建不结案，上传失败可同�
 
 test('转正交付：当前树事后补出的稳定面不能代替标签里的发布事实', async t => {
   const { inspect, preparePromotion, tag } = deliveryTree(t, promotion)
-  const { gitAccess, publish } = tag()
+  const { gitAccess, publish } = await tag()
   preparePromotion()
   publish()
   const invalid = await inspect('2.0.1', gitAccess)
@@ -1517,7 +1523,7 @@ test('转正交付：不得借用决定前已发行的 API，后补类型也不�
   replace(catalogPath, issued, unissued)
   const module = 'src/shared/addonSyntaxApi.ts'
   replace(module, 'export interface AddonSyntaxFacet', 'export interface AbsentSyntaxFacet')
-  const { gitAccess, publish } = tag()
+  const { gitAccess, publish } = await tag()
   replace(module, 'export interface AbsentSyntaxFacet', 'export interface AddonSyntaxFacet')
   publish()
   const report = await inspect('2.0.1', gitAccess)
@@ -1545,7 +1551,7 @@ test('转正交付：兼容检查拒绝无本体目标的决定；缺签名源�
   preparePromotion()
   rmSync(path.join(root, 'src/shared/addonSyntaxApi.ts'))
   const missing = await inspect()
-  assert.deepEqual(missing.items.map(row => row.entry).sort(), experiments.map(row => row.entry).sort())
+  assert.deepEqual(missing.items.map(row => row.entry).sort(), (await fixtureExperiments(root)).map(row => row.entry).sort())
   assert.equal(missing.item.blocked, true)
   assert.ok(missing.failures.some(f => f.entry === 'syntax' && f.message.includes('addonSyntaxApi.ts')))
 })
@@ -1571,7 +1577,7 @@ test('退役交付：真实撤下宿主与两处 SDK 后仅允许同一候选；
   assert.equal(ready.item.blocked, false)
   assert.equal(ready.item.pendingDelivery, true)
   assert.equal((await inspect('2.0.1')).item.blocked, true)
-  const { gitAccess, publish } = tag()
+  const { gitAccess, publish } = await tag()
   publish()
   const done = await inspect('2.0.1', gitAccess)
   assert.deepEqual(done.failures, [])

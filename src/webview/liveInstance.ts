@@ -135,6 +135,7 @@ export const addonEditOriginTag = Annotation.define<{ origins: EditOriginMeta[] 
  *  addonEditOriginTag 向外发请求注入 origin 元数据并强制开新撤销段——
  *  本注解只退出行为链驱动面，出站合并与撤销分段语义均不变 */
 export const builtinEditOrigin = Annotation.define<boolean>()
+const suggestionWrite = Annotation.define<true>()
 const imeNativeSelectionReport = Annotation.define<true>()
 
 /** #597 键入路径符号原始事务标记：#123 补全 / #124 包裹的
@@ -3154,10 +3155,6 @@ export class LiveEditorInstance {
       if (!event.isComposing && target instanceof Element && target.parentElement === this.view?.dom &&
           target.classList.contains(TABLE_CELL_INPUT_CLASS)) {
         if (UNDO_SEGMENT_NAV_KEYS.has(event.key) || event.key === 'Tab') this.markUndoSegmentBoundary()
-        if (!this.composing && !event.defaultPrevented && this.addonSuggestions?.cellKey(event)) {
-          event.preventDefault()
-          event.stopPropagation()
-        }
       }
     }
     const captureCompositionStart = () => {
@@ -3321,13 +3318,8 @@ export class LiveEditorInstance {
       // 闭合行后（filter 硬拦 + updateListener 兜底），编辑收敛到标题栏
       // 「修改」按钮的 Popover；文档变更同时驱动浮层按最新模型重建
       frontmatterEditing,
-      // #376 T01 双链联想候选：keymap 必须置于 fenceEscape 之前（keymap
-      // 正序尝试——候选确认/导航仅在会话内消费，未命中 return false 落穿
-      // 越界/切格/缩进/列表延续链）。#381 T06 起主正文与嵌入实例统一装配；
-      // 嵌入的 Esc 与本 keymap 的次序协调在 embedCard.embedEscapeKeymap
-      //（Prec.high 先尝试——候选在场时豁免落穿到本组）
-      this.suggestions.extension,
-      ...(this.addonSuggestions ? [this.addonSuggestions.keymap] : []),
+      // 联想在 document 捕获层先于组件 keymap 仲裁；CM6 只挂视图预览。
+      ...(this.addonSuggestions ? [this.addonSuggestions.extension] : []),
       // #125 围栏内两步 Tab 越界：必须置于 tableEditing **之前**——CM6
       // keymap 与 transactionFilter 的顺序语义相反：keymap 把全部绑定按
       // 扩展数组顺序正序拼接后依序尝试（@codemirror/view buildKeymap/
@@ -3586,9 +3578,16 @@ export class LiveEditorInstance {
       addonEditEpoch,
       typedAutocloseScheduler,
       typedWrapScheduler,
+      // 同步命令可直接派发 input.type；事务发生时标记来源，不等 afterInput 微任务猜测。
+      EditorState.transactionExtender.of(() => this.addonSuggestions?.writingSuggestion
+        ? { annotations: suggestionWrite.of(true) } : null),
       EditorView.updateListener.of(update => {
         if (!this.addonSuggestions || !(update.docChanged || update.selectionSet)) return
         const { transactions, view } = update
+        if (transactions.some(tr => tr.annotation(suggestionWrite))) {
+          pendingSuggestion = null
+          return
+        }
         if (pendingSuggestion && transactions.every(tr => tr.annotation(builtinEditOrigin))) return
         pendingSuggestion = null
         if (!update.docChanged && this.addonSuggestions.moveWithinField(view)) return

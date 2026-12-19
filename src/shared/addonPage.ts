@@ -25,8 +25,8 @@ import type { AddonSettingsContextFacet, AddonSettingsNavigationFacet } from './
 import type { AddonSettingsControlsFacet } from './addonSettingsUi'
 import type { AddonViewHandle, AddonViewsFacet, AddonViewIdentityFacet } from './addonEditApi'
 import type { AddonBehaviorsFacet, AddonBehaviorStateFacet } from './addonBehaviors'
-import type { AddonSuggestionPreviewFacet, AddonSuggestionsFacet } from './addonSuggestions'
-import type { AddonSuggestionLayoutFacet, AddonSuggestionRenderFacet } from './addonSuggestionLayout'
+import type { AddonSuggestionCommandContext, AddonSuggestionPreviewFacet, AddonSuggestionsFacet } from './addonSuggestions'
+import type { AddonSuggestionCellFacet, AddonSuggestionLayoutFacet, AddonSuggestionRenderFacet } from './addonSuggestionLayout'
 import type {
   AddonCommandDefinition,
   AddonCommandRegisterResult,
@@ -63,7 +63,8 @@ export interface AddonCm6Runtime {
  *  嵌入内部 Live → 该实例，否则主正文；无活动视图 null）——组件无需
  *  自建焦点探针防御链。 */
 export interface AddonSdkCommandsFacet {
-  register(def: AddonCommandDefinition, handler: (target: AddonViewHandle | null) => void): AddonCommandRegisterResult & { dispose(): void }
+  register(def: AddonCommandDefinition, handler: (target: AddonViewHandle | null,
+    accepted?: AddonSuggestionCommandContext) => void): AddonCommandRegisterResult & { dispose(): void }
 }
 
 /** T11（#360）SDK 界面面（仅编辑器页）：往**平台预定义挂载点**新增自己
@@ -163,6 +164,8 @@ export interface VsidianAddonPageSdk {
     readonly suggestionLayout?: AddonSuggestionLayoutFacet
     /** #879 仅在组件清单显式声明兼容范围时提供的联想自绘入口。 */
     readonly suggestionRender?: AddonSuggestionRenderFacet
+    /** 原生列表与网格的单项内容自绘，独立声明版本。 */
+    readonly suggestionCell?: AddonSuggestionCellFacet
   }
   /** 仅编辑器页：复用本页 CM6 的 state、view 和 language 读树子集。 */
   readonly cm6?: AddonCm6Runtime

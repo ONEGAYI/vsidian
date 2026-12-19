@@ -44,6 +44,9 @@ export interface AddonSuggestionMatch {
 export type AddonSuggestionContext = AddonSuggestionTriggerContext & AddonSuggestionMatch
 
 export interface AddonSuggestionItem {
+  /** 仍可高亮与预览，但不允许确认。 */
+  readonly disabled?: boolean
+  readonly disabledReason?: string
   /** 在本次结果中唯一，刷新后同一候选保持相同身份。 */
   readonly id: string
   readonly label: string
@@ -143,6 +146,8 @@ export type AddonSuggestionResult =
 
 /** 只在本次查询有效。改词、重查、转阶段或释放后 signal 终止，迟到帧被丢弃。 */
 export interface AddonSuggestionQuery {
+  /** 同一面板跨查询、切签和阶段复用，直到关闭或释放。 */
+  readonly sessionSignal?: AbortSignal
   /** 仅用户选用的双链实现、实际光标在有效双链字段内时提供。 */
   readonly wikilink?: AddonWikilinkQuery | AddonWikilinkHeadingQuery | AddonWikilinkBlockQuery
   readonly stage: string
@@ -162,7 +167,31 @@ export type AddonSuggestionAction =
   | { kind: 'refresh' }
   | { kind: 'close' }
 
+/** 只读值快照，不向提供者暴露 DOM 事件或焦点元素。 */
+export interface AddonSuggestionKeyboard {
+  /** 当前按键的规范单段键名；无法绑定的字符为 null。 */
+  readonly chord: string | null
+  readonly key: string
+  readonly code: string
+  readonly ctrlKey: boolean
+  readonly altKey: boolean
+  readonly shiftKey: boolean
+  readonly metaKey: boolean
+  readonly repeat: boolean
+  readonly source: 'editor' | 'search' | 'control'
+}
+
+/** 仅 onAccept 返回自有命令时传递给该命令，取自确认时的平台快照。 */
+export interface AddonSuggestionCommandContext {
+  readonly context: AddonSuggestionContext
+  readonly item: AddonSuggestionItem
+  readonly stage: string
+  readonly filter?: string
+  readonly key: 'Enter' | 'Tab' | 'click'
+}
+
 export interface AddonSuggestionEvent {
+  readonly keyboard?: AddonSuggestionKeyboard
   readonly context: AddonSuggestionContext
   readonly stage: string
   readonly filter?: string
@@ -174,7 +203,12 @@ export interface AddonSuggestionEvent {
 /** 仅声明需要的控件。文字由组件按页面语言提供，均作为纯文本显示。 */
 export interface AddonSuggestionControls {
   /** 搜索只改变本次查询，默认焦点仍在正文；autoFocus 为真时打开即聚焦。 */
-  readonly search?: { readonly label: string; readonly autoFocus?: boolean }
+  readonly search?: {
+    readonly label: string
+    readonly autoFocus?: boolean
+    /** afterVertical：上下键进入网格导航，编辑搜索词时复位。 */
+    readonly gridNavigation?: 'auto' | 'afterVertical'
+  }
   readonly filters?: readonly { readonly id: string; readonly label: string }[]
   /** accept 复用本次真实高亮的确认路径；无高亮时按钮禁用。 */
   readonly buttons?: readonly {
@@ -192,6 +226,10 @@ export interface AddonSuggestionRegistration {
   readonly name: AddonBehaviorName
   readonly purpose: string
   readonly controls?: AddonSuggestionControls
+  /** auto 沿用非空查询预选首行；first 始终选首个可确认项；none 不预选。 */
+  readonly initialSelection?: 'auto' | 'first' | 'none'
+  /** 组合键、搜索框扩展按键与其他控件分别显式订阅；跨类别时须同时允许。 */
+  readonly keyPolicy?: { readonly modified?: boolean; readonly search?: boolean; readonly control?: boolean }
   /** 非空字面前缀；或在光标左侧本行末尾匹配的正则（首组为查询，缺省用整个匹配）；
    * 或本页同步判定，true 表示替换当前选区，亦可指定查询及替换范围。 */
   readonly trigger: string | RegExp | ((context: AddonSuggestionTriggerContext) => boolean | AddonSuggestionMatch | null)

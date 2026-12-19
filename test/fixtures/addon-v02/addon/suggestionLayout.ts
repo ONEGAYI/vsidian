@@ -62,6 +62,37 @@ defineAddonPage('vsidian-test-fixture.controls', (sdk: VsidianAddonPageSdk) => {
     staleRender: () => render?.register('palette', 'panel', () => () => {}),
   })
   const layout = sdk.experimental.suggestionLayout
+  const cell = sdk.experimental.suggestionCell
+  Object.assign(window, { hasCell: !!cell })
+  if (cell) {
+    let live = 0
+    const history: string[] = []
+    Object.assign(window, { liveCells: () => live, cellHistory: history })
+    sdk.commands?.register({ id: 'choose', title: 'Choose', mode: 'live' }, (target, accepted) => {
+      if (accepted && target?.info.instanceId !== accepted.context.instanceId) throw new Error('wrong suggestion target')
+      history.push(accepted ? accepted.key + ':' + accepted.item.id + ':' + accepted.context.instanceId : 'ordinary')
+    })
+    sdk.suggestions?.register({
+      id: 'cells', purpose: 'cells', trigger: 'cells!', name: 'Symbols', initialSelection: 'first',
+      controls: { search: { label: 'Symbols', autoFocus: true, gridNavigation: 'afterVertical' },
+        preview: { label: 'Preview' } },
+      query: () => ['α', 'β', 'γ', 'δ', 'ε', 'ζ'].map((label, i) =>
+        ({ id: String(i), label, insertText: label, disabled: i === 0, disabledReason: i === 0 ? 'Locked' : undefined })),
+      onAccept: () => ({ kind: 'command', id: 'choose' }),
+    })
+    layout?.register('cells', { kind: 'column', children: [{ kind: 'search' }, { kind: 'grid', columns: 3 }, { kind: 'preview' }] })
+    render?.register('cells', 'preview', root => frame => { root.textContent = 'ID: ' + frame.activeId })
+    const mounted = cell.register('cells', (root, item, signal) => {
+      live++
+      signal.addEventListener('abort', () => { live-- }, { once: true })
+      const strong = document.createElement('strong')
+      strong.textContent = item.label
+      const sup = document.createElement('sup')
+      sup.textContent = '2'
+      root.append(strong, sup)
+    })
+    if (!mounted.ok) throw new Error('cell registration failed')
+  }
   const grid = registerSymbolGrid(sdk)
   registerFormulaGrid(sdk)
   const preview = sdk.experimental.suggestionPreview

@@ -12,9 +12,8 @@
 // - 停用/故障/代次释放时整组件回收（releaseAddon）：注销 VSCode 命令、清
 //   目录并广播——不影响内置命令与菜单。
 import type { AddonCommandReport } from '../../shared/addonCommands'
-import { ADDON_DEFAULT_BINDINGS_MAX } from '../../shared/addonCommands'
+import { addonDefaultBindingsProblem } from '../../shared/addonCommands'
 import {
-  chordContainsReservedTab,
   normalizeChord,
   setRuntimeOperations,
   type RuntimeKeybindingOperation,
@@ -64,39 +63,15 @@ export class AddonCommandService {
         this.ports.log('commands-report-rejected', addonId, `duplicate: ${command.commandId}`)
         return
       }
-      // #443：defaults 复验归一形态。协议守卫仅形态过滤（字符串数组即可
-      // 过），伪造消息携带非规范序 defaults 会让宿主目录/设置页的字面比较
-      // （chordOverlap）漏判冲突。null 即整批拒绝；非规范序归一后入目录
-      // （与编辑器 SDK 侧 buildAddonCommandReport 的「归一化后存储」同
-      // 语义——含保留 Tab 段拒绝的对称面：裸 Tab/Shift+Tab 归一为
-      // tab/shift+tab 非 null，须独立拦下，否则违约绑定进宿主目录与设置页）。
-      // #449：归一后去重（保留首现序）——与 SDK 侧同语义；重复不属违约、
-      // 不触发拒绝（违约拦截 null/保留 Tab 段仍逐条先判，不因重复跳过）。
-      // #450：条数封顶复验（ADDON_DEFAULT_BINDINGS_MAX）——按原始数组长度
-      // 计数（与 SDK/协议守卫三面同拒），归一去重不折抵条数。
-      if (command.defaults.length > ADDON_DEFAULT_BINDINGS_MAX) {
-        this.ports.log('commands-report-rejected', addonId, `too-many defaults: ${command.commandId}`)
+      // #443/#449/#450：与 SDK 同一拒绝面。先按原始条数校验，再归一去重。
+      const problem = addonDefaultBindingsProblem(command.defaults)
+      if (problem) {
+        const reason = problem === 'invalid-chord' ? 'invalid' : problem
+        this.ports.log('commands-report-rejected', addonId, `${reason} defaults: ${command.commandId}`)
         return
       }
-      const defaults: string[] = []
-      const seenNormalized = new Set<string>()
-      for (const raw of command.defaults) {
-        const normalized = normalizeChord(raw)
-        if (normalized === null) {
-          this.ports.log('commands-report-rejected', addonId, `invalid defaults: ${command.commandId}`)
-          return
-        }
-        if (chordContainsReservedTab(normalized)) {
-          this.ports.log('commands-report-rejected', addonId, `tab-forbidden defaults: ${command.commandId}`)
-          return
-        }
-        if (!seenNormalized.has(normalized)) {
-          seenNormalized.add(normalized)
-          defaults.push(normalized)
-        }
-      }
       seen.add(command.commandId)
-      defaultsByCommand.set(command.commandId, defaults)
+      defaultsByCommand.set(command.commandId, [...new Set(command.defaults.map(raw => normalizeChord(raw)!))])
     }
     const table = this.byAddon.get(addonId) ?? new Map<string, CommandRecord>()
     // 全表替换：先撤不在新表的命令（dispose 注销 VSCode 命令）

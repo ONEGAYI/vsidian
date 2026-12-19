@@ -6,6 +6,7 @@ import { tableBoundaryField, insertOutside } from './tableBoundary'
 import { tableRegionField } from './tableRegionField'
 import { planTableCellInput, tableCellInputView } from '../shared/tableCellInput'
 import { isEscapedAt, tableCellBreaks } from '../shared/tableCells'
+import { inheritSuggestionArbitration } from './suggestionKeyboard'
 import { bindLocale } from './localeDom'
 import { independentTableInput, independentTableKey, missingCellSpacing, tableCellInputPreparation,
   tableCellBodyWithin, tableCellCompositionCommits, tableCellInputRange, tableCellPreparedInput,
@@ -152,6 +153,7 @@ export function createTableCellInput({ editableGridCellAt, deleteGridCellBreak, 
         const forwarded = new KeyboardEvent('keydown', { key: event.key, code: event.code,
           ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey, shiftKey: event.shiftKey,
           bubbles: true, cancelable: true })
+        inheritSuggestionArbitration(event, forwarded)
         this.withInputRange(() => view.contentDOM.dispatchEvent(forwarded))
         this.forwarding = false
         event.preventDefault()

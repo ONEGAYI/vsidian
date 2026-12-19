@@ -123,6 +123,13 @@ describe('T10 宿主命令服务', () => {
       line.includes('commands-report-rejected') && line.includes('invalid defaults'))).toBe(true)
   })
 
+  it.each(['ctrl+k meta+shift+z', 'ctrl+y', 'alt+escape'])('宿主拒绝保留键并保留原命令表 %s', chord => {
+    const { service } = makeService()
+    service.syncReport(ADDON, 1, [report(`${ADDON}.original`)])
+    service.syncReport(ADDON, 1, [report(`${ADDON}.invalid`, ADDON, { defaults: [chord] })])
+    expect(service.catalog().map(entry => entry.commandId)).toEqual([`${ADDON}.original`])
+  })
+
   it('#443 保留 Tab 段 defaults 整批拒绝（SDK 侧 tab-forbidden 的宿主对称面）', () => {
     for (const reserved of ['Tab', 'shift+tab']) {
       const { service, logs } = makeService()

@@ -38,7 +38,7 @@ function makeRegistry(extensions: FakeExtension[], hooks?: AddonRegistryHooks) {
 
 const OK_PACKAGE = { name: 'addon-ok', publisher: 'fixture', vsidianAddon: { manifestVersion: 1, api: '^1.0.0' } }
 
-it.each(['suggestionLayout', 'suggestionRender'])('#877 #879 %s 实验版本不兼容时拒绝，兼容时只转交该组件的声明', entry => {
+it.each(['suggestionLayout', 'suggestionRender', 'suggestionCell'])('#877 #879 %s 实验版本不兼容时拒绝，兼容时只转交该组件的声明', entry => {
   const create = (range: string) => new AddonRegistry(createDefaultRegistryPorts(() => ({
     packageJSON: { vsidianAddon: { ...OK_PACKAGE.vsidianAddon, experimental: { [entry]: range } } },
   })))

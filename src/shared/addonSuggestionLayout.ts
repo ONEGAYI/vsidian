@@ -49,3 +49,13 @@ export interface AddonSuggestionRenderFacet {
   /** 先注册联想；同一联想仅挂接一处。样式表和 DOM 限于分配的 root 内。 */
   register(id: string, slot: AddonSuggestionSlot, mount: AddonSuggestionMount): AddonSuggestionRegisterResult
 }
+
+/** 只在原生候选内部绘制，不能接管焦点和交互。重建该行或关闭面板时 signal 终止。 */
+export type AddonSuggestionCellRenderer = (
+  root: HTMLElement, item: AddonSuggestionItem, signal: AbortSignal,
+) => void
+
+export interface AddonSuggestionCellFacet {
+  /** 仅同代次自有联想；不能与 list、panel 槽自绘同时注册。 */
+  register(id: string, render: AddonSuggestionCellRenderer): AddonSuggestionRegisterResult
+}

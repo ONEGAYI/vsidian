@@ -118,6 +118,26 @@ describe('快捷键设置页', () => {
     root.remove()
   })
 
+  it.each(['ctrlKey', 'shiftKey', 'metaKey'] as const)('录制 %s+Enter 和 Shift+Backspace，拒绝历史键', modifier => {
+    const sent: unknown[] = []
+    const section = new KeybindingSettingsSection({ postMessage: m => sent.push(m) })
+    const root = document.body.appendChild(document.createElement('div'))
+    section.mount(root)
+    const row = rowOf(root, 'inlineMath')
+    row.querySelector<HTMLButtonElement>('.vsidian-keybindings-add')!.click()
+    const input = rowOf(root, 'inlineMath').querySelector<HTMLInputElement>('.vsidian-keybindings-capture')!
+    const press = (key: string, mod: string) =>
+      input.dispatchEvent(new KeyboardEvent('keydown', { key, [mod]: true, bubbles: true }))
+    press('z', 'ctrlKey')
+    expect(root.querySelector('[role=status]')?.textContent).toBe(zhCn['keybindingSettings.reserved'])
+    press('Enter', modifier)
+    expect(input.value).toMatch(/\+Enter$/)
+    press('Backspace', 'shiftKey')
+    expect(input.value).toMatch(/\+Enter Shift\+Backspace$/)
+    expect(sent).toEqual([])
+    root.remove()
+  })
+
   it('捕获签：shift 符号键归一为物理键名（美式布局上档形态可捕获，#413 审查轮 A4）', () => {
     const sent: unknown[] = []
     const section = new KeybindingSettingsSection({ postMessage: (m) => sent.push(m) })

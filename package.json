@@ -678,6 +678,16 @@
         "category": "Vsidian"
       },
       {
+        "command": "onegayi.vsidian.suggestions.filterNext",
+        "title": "%command.suggestions.filterNext.title%",
+        "category": "Vsidian"
+      },
+      {
+        "command": "onegayi.vsidian.suggestions.filterPrevious",
+        "title": "%command.suggestions.filterPrevious.title%",
+        "category": "Vsidian"
+      },
+      {
         "command": "onegayi.vsidian.callout.insert",
         "title": "%command.callout.insert.title%",
         "category": "Vsidian"

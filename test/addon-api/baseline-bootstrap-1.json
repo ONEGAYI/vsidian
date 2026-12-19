@@ -5,8 +5,8 @@
     "mode": "bootstrap",
     "anchor": {
       "kind": "commit",
-      "sha": "bb679d3b2fb63f389dc1f0515791f9dd126b8207",
-      "ref": "bb679d3b2fb63f389dc1f0515791f9dd126b8207",
+      "sha": "041e2331cda781f5ab1cec29c7e2468a785d2638",
+      "ref": "041e2331cda781f5ab1cec29c7e2468a785d2638",
       "catalogPath": "src/shared/addonApiCatalog.ts"
     },
     "note": "bootstrap 显式初始基线：锚点是提交（不是发行标签），在首个真实发行前建立——不伪造已发布锚点。首个稳定 API 发行时应以 release 模式重新锚定。",
@@ -465,7 +465,7 @@
       ],
       "purpose": "注册输入联想。组件提供触发条件和候选，平台在实际编辑的 Live 实例显示列表并处理明确确认。",
       "semantics": {
-        "modes": "仅实际聚焦、可编辑的 Live（含引用）。默认单个折叠光标；allowSelection 可接受一个非空选区。多选区、暂停、同步回流、组件写入及 IME 组合期不新开。查询不修改正文。",
+        "modes": "仅实际聚焦、可编辑的 Live（含引用）。默认单个折叠光标；allowSelection 可接受一个非空选区。多选区、暂停、同步回流、组件写入及 IME 组合期不新开。查询不修改正文。initialSelection 缺省 auto：非空查询预选首行；first 选首个非禁用项，none 不预选。禁用项可浏览和预览，但不能确认。",
         "coordinates": "全文 LF、UTF-16、左闭右开。语法容器从外向内，field 不含分隔符。字面量查询取前缀后到光标，替换含前缀的整个字段；正则匹配本行光标左侧末尾，首捕获组或完整匹配为查询。自定义范围须覆盖光标或选区。highlights 相对 label；cursorOffset 相对 insertText，缺省取末尾。",
         "autoRules": "on 默认允许 input、delete、commit（输入法定稿）和 invoke（通用唤起）。enter 只在声明后移入匹配区时触发。shortcut 通过统一快捷键直达，仍校验触发条件；on: [] 时只能直达。同步触发回调返回 true 时替换选区，false 或 null 不匹配。",
         "keymap": "同一 purpose 只允许用户选定的来源参加。wikilink、callout 默认内置；替代来源不可用时暂回内置，整项关闭则不回退。不同用途按用户顺序只打开一个，轮换不改顺序，不能绕过直达限制。切换、停用或来源失效取消旧请求。",
@@ -510,9 +510,9 @@
       ],
       "purpose": "输入联想可同步返回候选、异步查询或分帧刷新。按阶段解释按键和候选确认，执行转阶段、连续插入、已有命令、重查或关闭。",
       "semantics": {
-        "modes": "编辑器页可编辑 Live。onKey 可处理方向键（上下）、Enter、Tab 和无命令修饰的字符，返回 undefined 时保留默认处理。Esc 与输入法选词不交给组件。",
+        "modes": "编辑器页可编辑 Live。onKey 默认保留方向键、确认键和字符键的既有行为。event.key 为原键值；event.keyboard 提供只读快照，chord 是规范单段键名或 null。keyPolicy.modified 订阅组合键，search 和 control 分别扩展搜索框和其他控件的监听，组合键跨区域须同时授权。返回 undefined 时保留默认处理。输入法、历史键、Esc、平台轮换与切签、用户编辑绑定优先。",
         "coordinates": "insert 使用触发上下文的完整字段，cursorOffset 相对插入文本（UTF-16）。keepOpen 时从插入后光标开始空查询；stage 只改阶段与查询，不写正文。",
-        "lifecycle": "初始阶段 main。查询第二参数携带 stage、signal 和 publish。每次重查或转阶段终止旧查询和确认；同查询刷新按 ID 保留手动高亮。确认绑定来源实例、文档本地修订、选区和当前查询，迟到结果失效。命令限同组件同代次的 Live 命令局部 ID，目标为联想来源视图。",
+        "lifecycle": "初始阶段 main。查询第二参数携带 stage、signal 和 publish。每次重查或转阶段终止旧查询和确认；sessionSignal 跨查询和阶段复用，关闭面板时终止；同查询刷新按 ID 保留手动高亮。确认绑定来源实例、文档本地修订、选区和当前查询，迟到结果失效。命令限同组件同代次的 Live 命令局部 ID，目标为联想来源视图。",
         "errors": "仅 ready 和 partial 的真实候选可确认，loading、failed 和空结果不产生可选项。查询可返回 failed 表示本次读取失败；可归因异常上报组件故障，失效代次的异常不影响新会话。",
         "history": "明确插入各自单独撤销。高亮、刷新、阶段转换和关闭不产生编辑。单参数、直接返回候选数组的联想无需修改。"
       },
@@ -523,14 +523,17 @@
             "AddonSuggestionResult",
             "AddonSuggestionQuery",
             "AddonSuggestionAction",
-            "AddonSuggestionEvent"
+            "AddonSuggestionEvent",
+            "AddonSuggestionKeyboard",
+            "AddonSuggestionCommandContext"
           ]
         }
       ],
       "verification": [
         "test/fixtures/addon-v02/addon/suggestionSymbols.ts",
         "test/browser/suggestionStages.mjs",
-        "test/unit/addonCommandsRuntime.test.ts"
+        "test/unit/addonCommandsRuntime.test.ts",
+        "test/unit/suggestionKeyboard.test.ts"
       ],
       "introduced": "#870（开发中）"
     },
@@ -544,10 +547,10 @@
       ],
       "purpose": "在标准候选列表中按需组合独立搜索框、单选筛选标签、按钮、纯文本预览和底部提示，不要求实验能力。",
       "semantics": {
-        "modes": "编辑器页 Live。默认保留正文焦点；search.autoFocus 为真时，自动触发也会聚焦面板搜索框。Tab 在控件间移动，输入法组合中不查询或提交。",
+        "modes": "编辑器页 Live。默认保留正文焦点；search.autoFocus 为真时，自动触发也会聚焦面板搜索框。Tab 在控件间移动，输入法组合中不查询或提交。gridNavigation 默认 auto；afterVertical 下先用上下键进入网格，再用四方向键、Home/End 导航，编辑或点击搜索框后恢复光标移动。",
         "coordinates": "搜索只改变本次 query，原字段的全文 LF、UTF-16 范围和选区不变。筛选默认选中第一项，查询及动作通过 filter 读取当前标签 ID。",
         "lifecycle": "刷新保留输入框与面板焦点。Esc 先收起展开的候选预览，再退出联想；若来源仍有效，取消返回原编辑位置。切到外部控件不抢回焦点。",
-        "errors": "无高亮时 accept 按钮禁用；查询失败不把搜索词写入正文。重复筛选 ID 或不合法的控件声明拒绝注册。",
+        "errors": "无高亮或高亮项禁用时 accept 按钮禁用；查询失败不把搜索词写入正文。重复筛选 ID 或不合法的控件声明拒绝注册。",
         "history": "搜索、筛选、预览不创建编辑。按钮复用会话动作与候选确认，实际插入仍归目标视图的原子编辑通道。"
       },
       "signatures": [
@@ -740,6 +743,41 @@
         "test/integration/suite/addonT02Cases.ts"
       ],
       "introduced": "#879（开发中）"
+    },
+    {
+      "id": "suggestion-cell-experimental",
+      "group": "page-sdk",
+      "title": "实验入口：原生联想候选内容自绘（experimental.suggestionCell）",
+      "layer": "experimental",
+      "experimentalEntry": "suggestionCell",
+      "endpoints": [
+        "editor-page"
+      ],
+      "purpose": "在原生列表和网格内逐项绘制富内容，保留平台的焦点、导航、高亮、滚动和确认。",
+      "semantics": {
+        "modes": "仅编辑器页 Live，清单须独立声明兼容的 suggestionCell 版本。未授权时仍可使用原生候选。",
+        "coordinates": "render(root, item, signal) 仅操作该项隔离根。组件内容不参与焦点和点击，原生选项由平台保留可访问名称。",
+        "lifecycle": "同代次自有联想先注册再挂接。行重建或会话关闭时逐项终止 signal；单独释放挂接关闭使用中的面板。",
+        "errors": "无效目标、非函数、与 list 或 panel 槽自绘冲突返回 invalid-registration；重复挂接返回 duplicate-id，已卸载返回 released。可与 preview 槽共存。同步绘制异常关闭会话并上报。",
+        "history": "绘制不写正文，确认仍经过原联想和目标实例。"
+      },
+      "signatures": [
+        {
+          "module": "src/shared/addonSuggestionLayout.ts",
+          "symbols": [
+            "AddonSuggestionCellRenderer",
+            "AddonSuggestionCellFacet"
+          ]
+        }
+      ],
+      "verification": [
+        "test/addonApi/publicApiConsumer.ts",
+        "test/fixtures/addon-v02/addon/suggestionLayout.ts",
+        "test/browser/addonSuggestionLayout.mjs",
+        "test/unit/suggestionKeyboard.test.ts",
+        "test/integration/suite/addonT02Cases.ts"
+      ],
+      "introduced": "API 1.12.0（开发中）"
     },
     {
       "id": "views-editor",
@@ -2094,9 +2132,9 @@
       ],
       "purpose": "新增自己的可绑定命令（title 自由文本，不进 Vsidian 内置字典）：进入统一快捷键管理（冲突检查/绑定/显式清空/恢复默认）与宿主命令面板；执行链三入口（快捷键路由、宿主命令面板、菜单项点击）共用组件回调。#427 起回调携带目标视图句柄（AddonViewHandle | null）——平台在执行时刻解析当前活动视图（焦点嵌入内部 Live → 该实例，否则主正文；无活动视图 null），组件无需自建焦点探针防御链。",
       "semantics": {
-        "modes": "live / reading / both 由代码声明；写操作快捷键仅在 Live 正文接管宿主绑定——源码模式与设置页输入不接管（沿键位注册表 writes 门控）。",
+        "modes": "live / reading / both 由代码声明；写操作快捷键仅在 Live 正文接管宿主绑定——源码模式与设置页输入不接管（沿键位注册表 writes 门控）。只有 onAccept 返回的自有命令收到可选第二参，含来源上下文、实际确认项、阶段、筛选与确认键。同步执行成功后才关闭会话；命令写回不重新触发联想。",
         "lifecycle": "命名空间 ID 由平台注入（<组件 ID>.<局部 ID>）；局部 ID 禁点号（含点即伪造跨组件/内置身份）。停用/故障/代次释放整组件回收注册——不影响内置命令，不清用户键位。",
-        "errors": "duplicate-command、tab-forbidden（#125 Tab 固定链——「围栏越界 → 表格导航 → 行缩进」优先级不可绕；#427 收窄为裸 Tab 与 Shift+Tab 段，ctrl/alt/meta+Tab 放行——宿主/OS 占用组合不保证事件可达）、too-many（#450 默认绑定条数封顶 4，按原始数组长度计数）、非法 chord 等明确拒绝码；普通 API 拒绝不算故障。"
+        "errors": "duplicate-command、history-forbidden（任一段占用 Ctrl/Cmd 撤销重做）、escape-forbidden、tab-forbidden（#125 Tab 固定链——「围栏越界 → 表格导航 → 行缩进」优先级不可绕；#427 收窄为裸 Tab 与 Shift+Tab 段，ctrl/alt/meta+Tab 放行——宿主/OS 占用组合不保证事件可达）、too-many（#450 默认绑定条数封顶 4，按原始数组长度计数）、非法 chord 等明确拒绝码；普通 API 拒绝不算故障。"
       },
       "signatures": [
         {
@@ -2269,7 +2307,7 @@
       "ADDON_IDENTITY_MANIFEST_VERSION": "/** 身份声明格式版本（与公开 API 版本分开） */\nexport const ADDON_IDENTITY_MANIFEST_VERSION = 1",
       "AddonIdentityDeclaration": "/** 合法身份声明形状 */\nexport interface AddonIdentityDeclaration {\n  /** 声明格式版本（当前仅支持 1） */\n  manifestVersion: number\n  /** 支持的稳定 API 范围（semver range 子集，如 '^1.0.0'） */\n  api: string\n  /** 确有使用时才声明的实验入口兼容范围（入口名 → 版本范围） */\n  experimental?: Readonly<Record<string, string>>\n}",
       "AddonDeclarationParseResult": "/** 声明解析结果：none = 普通扩展（无声明，不入组件列表） */\nexport type AddonDeclarationParseResult =\n  | { kind: 'none' }\n  | {\n      kind: 'invalid'\n      /** 拒绝原因（呈现层组句用） */\n      reason: 'field-not-object' | 'manifest-version-unsupported' | 'api-invalid' | 'experimental-invalid'\n    }\n  | { kind: 'ok'; declaration: AddonIdentityDeclaration }",
-      "ADDON_API_VERSION": "/**\n * 宿主当前稳定 API 版本（`^1.0.0` 语义的基准）。自 1.1.0\n * （2026-10-16）起随 Vsidian 本体发行并产生兼容承诺——附加组件声明的\n * api 范围须包含该版本才判兼容；API 版本独立于 Vsidian 本体版本号， 随\n * 携带 API 变更的本体发布同笔升版。\n */\nexport const ADDON_API_VERSION = '1.11.0'",
+      "ADDON_API_VERSION": "/**\n * 宿主当前稳定 API 版本（`^1.0.0` 语义的基准）。自 1.1.0\n * （2026-10-16）起随 Vsidian 本体发行并产生兼容承诺——附加组件声明的\n * api 范围须包含该版本才判兼容；API 版本独立于 Vsidian 本体版本号， 随\n * 携带 API 变更的本体发布同笔升版。\n */\nexport const ADDON_API_VERSION = '1.12.0'",
       "AddonCompatibilityHost": "/** 兼容判定的宿主侧输入 */\nexport interface AddonCompatibilityHost {\n  /** 宿主当前提供的稳定 API 版本 */\n  apiVersion: string\n  /** 宿主当前支持的实验入口表（入口名 → 宿主侧版本范围；未发布的入口不在表内） */\n  experimental: Readonly<Record<string, string>>\n}",
       "AddonCompatibility": "export type AddonCompatibility =\n  | { compatible: true }\n  | {\n      compatible: false\n      reason: 'api-range' | 'experimental-unsupported' | 'experimental-incompatible'\n      /** experimental 拒绝时点名入口名 */\n      entry?: string\n    }",
       "checkAddonCompatibility": "/** 兼容判定：声明范围须包含宿主稳定 API 版本；声明的实验入口须宿主已提供\n *  且版本匹配。当前宿主实验入口表为空——任何 experimental 声明都会被判\n *  experimental-unsupported（如实反映「实验入口未发布」）。 */\nexport function checkAddonCompatibility(\n  declaration: AddonIdentityDeclaration,\n  host: AddonCompatibilityHost,\n): AddonCompatibility {\n  if (!satisfiesSemverRange(declaration.api, host.apiVersion)) {\n    return { compatible: false, reason: 'api-range' }\n  }\n  for (const [entry, range] of Object.entries(declaration.experimental ?? {})) {\n    const hosted = host.experimental[entry]\n    if (hosted === undefined) {\n      return { compatible: false, reason: 'experimental-unsupported', entry }\n    }\n    if (!satisfiesSemverRange(range, hosted)) {\n      return { compatible: false, reason: 'experimental-incompatible', entry }\n    }\n  }\n  return { compatible: true }\n}",
@@ -2299,7 +2337,7 @@
       "OFFICIAL_ADDON_EXTENSION_IDS": "/** 判定用 ID 清单（登记表的投影视，供 isOfficialAddon 与文档消费） */\nexport const OFFICIAL_ADDON_EXTENSION_IDS: readonly string[] = OFFICIAL_ADDON_REGISTRY.map(\n  (entry) => entry.extensionId,\n)"
     },
     "src/shared/addonPage.ts": {
-      "VsidianAddonPageSdk": "/** 注入组件工厂的页面 SDK（T02 子集：页面装配、共享运行时、资源与通信\n * 生命周期；T06（#355）起编辑器页提供 views 面——统一视图句柄、快照与\n * 文本提交；T07（#356）起编辑器页提供 behaviors 面——可组合输入行为的\n * 注册与观察；T09（#358）起提供 renderers 面——代码块渲染提供者候选\n * 登记；六组稳定能力的其余部分属后续票） */\nexport interface VsidianAddonPageSdk {\n  /** 本次装载身份：组件 ID + 装载代次 + 页面种类 */\n  readonly addon: { id: string; generation: number; page: AddonPageKind }\n  /** #582 编辑器页与设置页均提供；可选声明兼容旧宿主与既有 SDK 消费方。\n   *  随平台语言即时通知，不重载组件工厂或丢失页面状态。 */\n  readonly locale?: AddonLocaleFacet\n  /** 前五项是 API 1.11.0 转正前的兼容路径，与顶层属性共享实例。\n   *  使用旧路径或联想实验入口仍须在清单 experimental 声明对应范围。 */\n  readonly experimental: {\n    readonly cm6?: AddonCm6Runtime\n    readonly headingFold?: AddonHeadingFoldFacet\n    readonly viewIdentity?: AddonViewIdentityFacet\n    readonly syntax?: AddonSyntaxFacet\n    readonly hostSettings?: AddonHostSettingsFacet\n    /** #876 仅为已声明该入口的组件提供正文临时预览。 */\n    readonly suggestionPreview?: AddonSuggestionPreviewFacet\n    /** #877 仅为已声明兼容范围的组件提供；未声明仍可使用稳定列表和常用控件。 */\n    readonly suggestionLayout?: AddonSuggestionLayoutFacet\n    /** #879 仅在组件清单显式声明兼容范围时提供的联想自绘入口。 */\n    readonly suggestionRender?: AddonSuggestionRenderFacet\n  }\n  /** 仅编辑器页：复用本页 CM6 的 state、view 和 language 读树子集。 */\n  readonly cm6?: AddonCm6Runtime\n  /** 仅编辑器页：按 Live 实例查询与操作标题折叠。 */\n  readonly headingFold?: AddonHeadingFoldFacet\n  /** 仅编辑器页：从 CM6 EditorView 反查视图实例 ID。 */\n  readonly viewIdentity?: AddonViewIdentityFacet\n  /** 仅编辑器页：查询 Live 实例的行类型和行内标记。 */\n  readonly syntax?: AddonSyntaxFacet\n  /** 仅编辑器页：读取白名单内宿主设置的当前值。 */\n  readonly hostSettings?: AddonHostSettingsFacet\n  /** T06（#355）统一视图面（仅编辑器页；设置页为 undefined）：主正文、\n   *  嵌入内部 Live 与悬停引用的句柄列表、快照读取、文本提交（默认原子\n   *  或显式 joinPrevious）与选区/定位——来源身份由 SDK 注入 */\n  readonly views?: AddonViewsFacet\n  /** 仅编辑器页：根据输入结果显示候选，明确确认后由平台提交原子编辑。 */\n  readonly suggestions?: AddonSuggestionsFacet\n  /** T07（#356）输入行为面（仅编辑器页；设置页为 undefined）：注册可\n   *  组合输入行为（按有效序依次修饰同次操作，后续行为读取前序结果，\n   *  每次修饰按自己的原子声明提交）与只读输入观察——注册与观察分开，\n   *  onChanged 不是原操作的第二写入口 */\n  readonly behaviors?: AddonBehaviorsFacet\n  /** #476 行为禁用态只读面（编辑器页与设置页**均提供**）：查询本组件\n   *  行为启用快照（运行态 + 被禁行为局部 id 集）与订阅变化（宿主落库\n   *  后即时通知）。只读——无任何写入宿主状态的成员；与 behaviors 面\n   *  分开（register 在设置页无意义，本面只报事实）。组件被停用后设置\n   *  页不卸载，本面仍可查询与订阅（灰态消费场景） */\n  readonly behaviorState?: AddonBehaviorStateFacet\n  /** #553 设置页上下文面（仅设置页提供；编辑器页为 undefined）：「组件\n   *  设置」详情的平台侧上下文——作用域标签状态（user/workspace + 工作\n   *  区在场）与搜索定位目标（def/group 键）的快照读取与变化订阅。数据\n   *  源是设置页的平台外壳（作用域切换与 #472 定位链路），组件经本面\n   *  取得这些信息而不读取平台私有 DOM。onLocateTarget 订阅即回放当前\n   *  挂起目标（页面装载晚于定位到达的补投；null 表示清除） */\n  readonly settingsContext?: AddonSettingsContextFacet\n  /** #799 仅自绘设置页：可单独使用，也可继续全部自绘。 */\n  readonly settingsControls?: AddonSettingsControlsFacet\n  /** #792 仅编辑器页：定位本组件设置，可在目标页提供一次轻提示。 */\n  readonly settingsNavigation?: AddonSettingsNavigationFacet\n  /** T10（#359）命令面（仅编辑器页；设置页为 undefined） */\n  readonly commands?: AddonSdkCommandsFacet\n  /** T10（#359）菜单面（仅编辑器页；设置页为 undefined） */\n  readonly menus?: AddonSdkMenusFacet\n  /** T09（#358）渲染提供者面（仅编辑器页；设置页为 undefined）：登记\n   *  代码块渲染候选——可序列化声明上报宿主参与确定性选择，回调留在\n   *  本页执行；生效表广播回来后才承担挂载（顺序不靠装载竞速） */\n  readonly renderers?: AddonRenderersFacet\n  /** T05（#544）只读引用视图面（仅编辑器页；设置页为 undefined）：请求\n   *  内核引用浮窗与本次请求关闭句柄（单页单浮窗，新请求替换旧请求）；\n   *  T06 起在同一 facet 上扩展组件容器挂载入口 */\n  readonly refViews?: AddonSdkRefViewsFacet\n  /** #546 T07 主题环境面（仅编辑器页；设置页为 undefined）：VSCode 实际\n   *  生效主题的明暗快照与变化订阅（四态两轴投影——亮色高对比不为暗；\n   *  重复值不通知；通知在缓存更新后送达——回调中 get 拿新值；代次释放\n   *  自动退订）。快照源为宿主事件推送，不由组件自行嗅探样式环境 */\n  readonly themeEnvironment?: AddonThemeEnvironmentFacet\n  /** T11（#360）界面面（仅编辑器页；设置页为 undefined）：工具栏按钮与\n   *  面板的挂载注册（平台预定义挂载点——不接管内核容器） */\n  readonly ui?: AddonSdkUiFacet\n  /** 编辑器页：登记 CM6 扩展（经页面装配槽挂载；返回是否被接受） */\n  registerExtension(extension: Extension): boolean\n  /** 设置页：取得本组件的挂载根（编辑器页返回 null；重复调用各建新根） */\n  mountRoot(): HTMLElement | null\n  /** 取组件安装目录内资源的本页地址（宿主装载时已按本 webview 授权；\n   *  字面 `..` 等越界相对路径返回 null——#395 P3 措辞降级：本层只拦字面\n   *  形态，是防呆层而非安全边界，编码变形与同 realm 直连不在防线内；\n   *  有效边界是 localResourceRoots 包含性 + 宿主 realpath 守卫） */\n  resourceUri(relativePath: string): string | null\n  /** 页面 → 宿主 JSON 请求（载荷与结果可序列化；结束态见 AddonChannelOutcome） */\n  readonly channel: {\n    request(topic: string, payload: unknown, opts?: { timeoutMs?: number }): Promise<AddonChannelOutcome>\n  }\n  /** 登记释放回调（停用/故障/代次回收时执行；重复释放无害） */\n  onDispose(callback: () => void): void\n}",
+      "VsidianAddonPageSdk": "/** 注入组件工厂的页面 SDK（T02 子集：页面装配、共享运行时、资源与通信\n * 生命周期；T06（#355）起编辑器页提供 views 面——统一视图句柄、快照与\n * 文本提交；T07（#356）起编辑器页提供 behaviors 面——可组合输入行为的\n * 注册与观察；T09（#358）起提供 renderers 面——代码块渲染提供者候选\n * 登记；六组稳定能力的其余部分属后续票） */\nexport interface VsidianAddonPageSdk {\n  /** 本次装载身份：组件 ID + 装载代次 + 页面种类 */\n  readonly addon: { id: string; generation: number; page: AddonPageKind }\n  /** #582 编辑器页与设置页均提供；可选声明兼容旧宿主与既有 SDK 消费方。\n   *  随平台语言即时通知，不重载组件工厂或丢失页面状态。 */\n  readonly locale?: AddonLocaleFacet\n  /** 前五项是 API 1.11.0 转正前的兼容路径，与顶层属性共享实例。\n   *  使用旧路径或联想实验入口仍须在清单 experimental 声明对应范围。 */\n  readonly experimental: {\n    readonly cm6?: AddonCm6Runtime\n    readonly headingFold?: AddonHeadingFoldFacet\n    readonly viewIdentity?: AddonViewIdentityFacet\n    readonly syntax?: AddonSyntaxFacet\n    readonly hostSettings?: AddonHostSettingsFacet\n    /** #876 仅为已声明该入口的组件提供正文临时预览。 */\n    readonly suggestionPreview?: AddonSuggestionPreviewFacet\n    /** #877 仅为已声明兼容范围的组件提供；未声明仍可使用稳定列表和常用控件。 */\n    readonly suggestionLayout?: AddonSuggestionLayoutFacet\n    /** #879 仅在组件清单显式声明兼容范围时提供的联想自绘入口。 */\n    readonly suggestionRender?: AddonSuggestionRenderFacet\n    /** 原生列表与网格的单项内容自绘，独立声明版本。 */\n    readonly suggestionCell?: AddonSuggestionCellFacet\n  }\n  /** 仅编辑器页：复用本页 CM6 的 state、view 和 language 读树子集。 */\n  readonly cm6?: AddonCm6Runtime\n  /** 仅编辑器页：按 Live 实例查询与操作标题折叠。 */\n  readonly headingFold?: AddonHeadingFoldFacet\n  /** 仅编辑器页：从 CM6 EditorView 反查视图实例 ID。 */\n  readonly viewIdentity?: AddonViewIdentityFacet\n  /** 仅编辑器页：查询 Live 实例的行类型和行内标记。 */\n  readonly syntax?: AddonSyntaxFacet\n  /** 仅编辑器页：读取白名单内宿主设置的当前值。 */\n  readonly hostSettings?: AddonHostSettingsFacet\n  /** T06（#355）统一视图面（仅编辑器页；设置页为 undefined）：主正文、\n   *  嵌入内部 Live 与悬停引用的句柄列表、快照读取、文本提交（默认原子\n   *  或显式 joinPrevious）与选区/定位——来源身份由 SDK 注入 */\n  readonly views?: AddonViewsFacet\n  /** 仅编辑器页：根据输入结果显示候选，明确确认后由平台提交原子编辑。 */\n  readonly suggestions?: AddonSuggestionsFacet\n  /** T07（#356）输入行为面（仅编辑器页；设置页为 undefined）：注册可\n   *  组合输入行为（按有效序依次修饰同次操作，后续行为读取前序结果，\n   *  每次修饰按自己的原子声明提交）与只读输入观察——注册与观察分开，\n   *  onChanged 不是原操作的第二写入口 */\n  readonly behaviors?: AddonBehaviorsFacet\n  /** #476 行为禁用态只读面（编辑器页与设置页**均提供**）：查询本组件\n   *  行为启用快照（运行态 + 被禁行为局部 id 集）与订阅变化（宿主落库\n   *  后即时通知）。只读——无任何写入宿主状态的成员；与 behaviors 面\n   *  分开（register 在设置页无意义，本面只报事实）。组件被停用后设置\n   *  页不卸载，本面仍可查询与订阅（灰态消费场景） */\n  readonly behaviorState?: AddonBehaviorStateFacet\n  /** #553 设置页上下文面（仅设置页提供；编辑器页为 undefined）：「组件\n   *  设置」详情的平台侧上下文——作用域标签状态（user/workspace + 工作\n   *  区在场）与搜索定位目标（def/group 键）的快照读取与变化订阅。数据\n   *  源是设置页的平台外壳（作用域切换与 #472 定位链路），组件经本面\n   *  取得这些信息而不读取平台私有 DOM。onLocateTarget 订阅即回放当前\n   *  挂起目标（页面装载晚于定位到达的补投；null 表示清除） */\n  readonly settingsContext?: AddonSettingsContextFacet\n  /** #799 仅自绘设置页：可单独使用，也可继续全部自绘。 */\n  readonly settingsControls?: AddonSettingsControlsFacet\n  /** #792 仅编辑器页：定位本组件设置，可在目标页提供一次轻提示。 */\n  readonly settingsNavigation?: AddonSettingsNavigationFacet\n  /** T10（#359）命令面（仅编辑器页；设置页为 undefined） */\n  readonly commands?: AddonSdkCommandsFacet\n  /** T10（#359）菜单面（仅编辑器页；设置页为 undefined） */\n  readonly menus?: AddonSdkMenusFacet\n  /** T09（#358）渲染提供者面（仅编辑器页；设置页为 undefined）：登记\n   *  代码块渲染候选——可序列化声明上报宿主参与确定性选择，回调留在\n   *  本页执行；生效表广播回来后才承担挂载（顺序不靠装载竞速） */\n  readonly renderers?: AddonRenderersFacet\n  /** T05（#544）只读引用视图面（仅编辑器页；设置页为 undefined）：请求\n   *  内核引用浮窗与本次请求关闭句柄（单页单浮窗，新请求替换旧请求）；\n   *  T06 起在同一 facet 上扩展组件容器挂载入口 */\n  readonly refViews?: AddonSdkRefViewsFacet\n  /** #546 T07 主题环境面（仅编辑器页；设置页为 undefined）：VSCode 实际\n   *  生效主题的明暗快照与变化订阅（四态两轴投影——亮色高对比不为暗；\n   *  重复值不通知；通知在缓存更新后送达——回调中 get 拿新值；代次释放\n   *  自动退订）。快照源为宿主事件推送，不由组件自行嗅探样式环境 */\n  readonly themeEnvironment?: AddonThemeEnvironmentFacet\n  /** T11（#360）界面面（仅编辑器页；设置页为 undefined）：工具栏按钮与\n   *  面板的挂载注册（平台预定义挂载点——不接管内核容器） */\n  readonly ui?: AddonSdkUiFacet\n  /** 编辑器页：登记 CM6 扩展（经页面装配槽挂载；返回是否被接受） */\n  registerExtension(extension: Extension): boolean\n  /** 设置页：取得本组件的挂载根（编辑器页返回 null；重复调用各建新根） */\n  mountRoot(): HTMLElement | null\n  /** 取组件安装目录内资源的本页地址（宿主装载时已按本 webview 授权；\n   *  字面 `..` 等越界相对路径返回 null——#395 P3 措辞降级：本层只拦字面\n   *  形态，是防呆层而非安全边界，编码变形与同 realm 直连不在防线内；\n   *  有效边界是 localResourceRoots 包含性 + 宿主 realpath 守卫） */\n  resourceUri(relativePath: string): string | null\n  /** 页面 → 宿主 JSON 请求（载荷与结果可序列化；结束态见 AddonChannelOutcome） */\n  readonly channel: {\n    request(topic: string, payload: unknown, opts?: { timeoutMs?: number }): Promise<AddonChannelOutcome>\n  }\n  /** 登记释放回调（停用/故障/代次回收时执行；重复释放无害） */\n  onDispose(callback: () => void): void\n}",
       "AddonPageFactory": "/** 组件工厂：由构建辅助工具的 defineAddonPage 登记，装载器注入 SDK 调用 */\nexport type AddonPageFactory = (sdk: VsidianAddonPageSdk) => void",
       "AddonPageKind": "export type AddonPageKind = 'editor' | 'settings'",
       "AddonLocaleFacet": "/** #582 页面生效语言：与平台 UI 共用 general.language 偏好 + 宿主显示\n *  语言解析后的快照，不读取浏览器/操作系统语言。 */\nexport interface AddonLocaleFacet {\n  /** 当前语言代码（现有 en / zh-cn；string 为后续语言留口）。仅平台尚未\n   *  成功装配语言包时为空串，与内核快照一致；只读查询不受代次释放影响。 */\n  get(): string\n  /** 只通知语言代码变化，不立即回放（首值经 get 读取）；回调前快照已\n   *  更新。同一回调可独立多次订阅；返回幂等退订，代次释放自动回收，\n   *  已释放代次的迟到订阅为 no-op。回调异常按组件运行期故障上报。 */\n  onChange(listener: (locale: string) => void): () => void\n}",
@@ -2312,7 +2350,7 @@
       "AddonCm6Runtime": "/** 页面提供的共享 CM6 运行时（sdk.cm6）。值为本页 bundle\n *  内的模块命名空间对象——装载器由页面产物自身构造，因此与生产控制器\n *  共享同一份实例（构造器身份一致的机制来源）。language 是语法树读取\n *  函数子集（#406），非整模块命名空间。 */\nexport interface AddonCm6Runtime {\n  readonly state: typeof import('@codemirror/state')\n  readonly view: typeof import('@codemirror/view')\n  readonly language: AddonCm6LanguageRuntime\n}",
       "AddonCm6LanguageRuntime": "/** #406 language 语法树读取子集（@codemirror/language 的最小暴露面）：\n *  只纳入「读树」函数——LRLanguage/foldGutter/indentUnit 等注册类成员不\n *  暴露（addon 不应借实验入口注册语言或改全局语言配置）；树与节点的\n *  类型消费经 type-only 导入（构建桥允许），无需值暴露。 */\nexport interface AddonCm6LanguageRuntime {\n  readonly syntaxTree: (typeof import('@codemirror/language'))['syntaxTree']\n  readonly ensureSyntaxTree: (typeof import('@codemirror/language'))['ensureSyntaxTree']\n  readonly syntaxTreeAvailable: (typeof import('@codemirror/language'))['syntaxTreeAvailable']\n}",
       "AddonChannelOutcome": "/** 通道请求结果：普通拒绝与组件异常分开（装载器只报协议性结束态；\n *  rejected = 宿主侧未注册 topic 或业务拒绝；timeout/released 由装载器\n *  本地终结——不依赖宿主存活） */\nexport type AddonChannelOutcome =\n  | { ok: true; result: unknown }\n  | { ok: false; reason: 'timeout' | 'released' | 'rejected' }",
-      "AddonSdkCommandsFacet": "/** T10（#359）SDK 命令面（仅编辑器页）：注册自己的可绑定命令——操作进入\n *  统一快捷键管理（冲突检查/绑定/清空/恢复），命令面板经宿主命令可达。\n *  命名空间由平台注入（`<addonId>.<localId>`）；同名注册与非法形状明确\n *  拒绝（普通 API 拒绝，不算故障）。\n *  #427 起回调携带目标视图句柄：执行时刻由平台解析当前活动视图（焦点\n *  嵌入内部 Live → 该实例，否则主正文；无活动视图 null）——组件无需\n *  自建焦点探针防御链。 */\nexport interface AddonSdkCommandsFacet {\n  register(def: AddonCommandDefinition, handler: (target: AddonViewHandle | null) => void): AddonCommandRegisterResult & { dispose(): void }\n}",
+      "AddonSdkCommandsFacet": "/** T10（#359）SDK 命令面（仅编辑器页）：注册自己的可绑定命令——操作进入\n *  统一快捷键管理（冲突检查/绑定/清空/恢复），命令面板经宿主命令可达。\n *  命名空间由平台注入（`<addonId>.<localId>`）；同名注册与非法形状明确\n *  拒绝（普通 API 拒绝，不算故障）。\n *  #427 起回调携带目标视图句柄：执行时刻由平台解析当前活动视图（焦点\n *  嵌入内部 Live → 该实例，否则主正文；无活动视图 null）——组件无需\n *  自建焦点探针防御链。 */\nexport interface AddonSdkCommandsFacet {\n  register(def: AddonCommandDefinition, handler: (target: AddonViewHandle | null,\n    accepted?: AddonSuggestionCommandContext) => void): AddonCommandRegisterResult & { dispose(): void }\n}",
       "AddonSdkMenusFacet": "/** T10（#359）SDK 菜单面（仅编辑器页）：新增自己的右键菜单项——组件簇\n *  （addon.<组件 ID>）追加在内置三簇之后；label 自由文本、iconKey 须在\n *  平台图标 key 表。不提供覆写/隐藏/接管内置菜单项的任何入口（ADR-0012\n *  菜单边界）。 */\nexport interface AddonSdkMenusFacet {\n  registerItem(def: AddonMenuItemDefinition): {\n    ok: boolean\n    reason?: string\n    /** 命名空间菜单项 ID（ok 时给出） */\n    id?: string\n    dispose(): void\n  }\n}",
       "AddonSdkUiFacet": "/** T11（#360）SDK 界面面（仅编辑器页）：往**平台预定义挂载点**新增自己\n *  的工具栏按钮与面板——不把内核容器、内置界面、菜单或设置框架交给作者\n *  接管（按钮槽位白名单、面板 dock 唯一宿主）。按钮动作二选一：挂接 T10\n *  已注册命令或自带回调（携当前活动视图句柄——T06 语义，在引用 B 中操作\n *  归 B 不误改父 A）；面板 mount/unmount 管内容根生命周期。随所属视图\n *  模式切换与组件退出完整回收（停用/故障/代次释放本页闭环）。 */\nexport interface AddonSdkUiFacet {\n  /** 注册工具栏按钮（slot 缺省 toolbar——白名单外值拒绝） */\n  registerButton(\n    def: AddonUiButtonDefinition,\n    onClick?: (target: AddonViewHandle | null) => void,\n  ): {\n    ok: boolean\n    reason?: string\n    /** 命名空间按钮 ID（ok 时给出） */\n    id?: string\n    dispose(): void\n  }\n  /** 注册面板（默认关闭；返回句柄含开闭控制——dispose 后全部拒绝） */\n  registerPanel(def: AddonUiPanelDefinition): {\n    ok: boolean\n    reason?: string\n    /** 命名空间面板 ID（ok 时给出） */\n    id?: string\n    dispose(): void\n    open(): boolean\n    close(): boolean\n    isOpen(): boolean\n  }\n}"
     },
@@ -2345,9 +2383,9 @@
     },
     "src/shared/addonSuggestions.ts": {
       "AddonSuggestionsFacet": "export interface AddonSuggestionsFacet {\n  register(registration: AddonSuggestionRegistration): AddonSuggestionRegisterResult\n}",
-      "AddonSuggestionRegistration": "export interface AddonSuggestionRegistration {\n  /** 组件内唯一的局部 ID；组件身份由装载器注入。 */\n  readonly id: string\n  readonly name: AddonBehaviorName\n  readonly purpose: string\n  readonly controls?: AddonSuggestionControls\n  /** 非空字面前缀；或在光标左侧本行末尾匹配的正则（首组为查询，缺省用整个匹配）；\n   * 或本页同步判定，true 表示替换当前选区，亦可指定查询及替换范围。 */\n  readonly trigger: string | RegExp | ((context: AddonSuggestionTriggerContext) => boolean | AddonSuggestionMatch | null)\n  /** 默认 input、delete、commit、invoke。enter 须显式声明；[] 仅用专用键。 */\n  readonly on?: readonly Exclude<AddonSuggestionCause, 'direct'>[]\n  readonly allowSelection?: boolean\n  /** 直达快捷键，id 与本组件命令共用局部命名空间。默认未绑定。 */\n  readonly shortcut?: { readonly id: string; readonly defaultBindings?: readonly string[] }\n  /** 初始阶段为 main。可直接返回候选数组，也可分帧或异步提供。 */\n  query(context: AddonSuggestionContext, request: AddonSuggestionQuery): AddonSuggestionResult | Promise<AddonSuggestionResult>\n  /** 返回 undefined 表示不接管，继续默认候选键或编辑器处理。Esc 保留给平台。 */\n  onKey?(event: AddonSuggestionEvent): AddonSuggestionAction | undefined\n  /** 缺省按 insertText 和 cursorOffset 替换整个字段；双链候选交由平台确认。 */\n  onAccept?(event: AddonSuggestionEvent & { readonly item: AddonSuggestionItem; readonly key: 'Enter' | 'Tab' | 'click' }):\n    AddonSuggestionAction | Promise<AddonSuggestionAction>\n}",
+      "AddonSuggestionRegistration": "export interface AddonSuggestionRegistration {\n  /** 组件内唯一的局部 ID；组件身份由装载器注入。 */\n  readonly id: string\n  readonly name: AddonBehaviorName\n  readonly purpose: string\n  readonly controls?: AddonSuggestionControls\n  /** auto 沿用非空查询预选首行；first 始终选首个可确认项；none 不预选。 */\n  readonly initialSelection?: 'auto' | 'first' | 'none'\n  /** 组合键、搜索框扩展按键与其他控件分别显式订阅；跨类别时须同时允许。 */\n  readonly keyPolicy?: { readonly modified?: boolean; readonly search?: boolean; readonly control?: boolean }\n  /** 非空字面前缀；或在光标左侧本行末尾匹配的正则（首组为查询，缺省用整个匹配）；\n   * 或本页同步判定，true 表示替换当前选区，亦可指定查询及替换范围。 */\n  readonly trigger: string | RegExp | ((context: AddonSuggestionTriggerContext) => boolean | AddonSuggestionMatch | null)\n  /** 默认 input、delete、commit、invoke。enter 须显式声明；[] 仅用专用键。 */\n  readonly on?: readonly Exclude<AddonSuggestionCause, 'direct'>[]\n  readonly allowSelection?: boolean\n  /** 直达快捷键，id 与本组件命令共用局部命名空间。默认未绑定。 */\n  readonly shortcut?: { readonly id: string; readonly defaultBindings?: readonly string[] }\n  /** 初始阶段为 main。可直接返回候选数组，也可分帧或异步提供。 */\n  query(context: AddonSuggestionContext, request: AddonSuggestionQuery): AddonSuggestionResult | Promise<AddonSuggestionResult>\n  /** 返回 undefined 表示不接管，继续默认候选键或编辑器处理。Esc 保留给平台。 */\n  onKey?(event: AddonSuggestionEvent): AddonSuggestionAction | undefined\n  /** 缺省按 insertText 和 cursorOffset 替换整个字段；双链候选交由平台确认。 */\n  onAccept?(event: AddonSuggestionEvent & { readonly item: AddonSuggestionItem; readonly key: 'Enter' | 'Tab' | 'click' }):\n    AddonSuggestionAction | Promise<AddonSuggestionAction>\n}",
       "AddonSuggestionContext": "export type AddonSuggestionContext = AddonSuggestionTriggerContext & AddonSuggestionMatch",
-      "AddonSuggestionItem": "export interface AddonSuggestionItem {\n  /** 在本次结果中唯一，刷新后同一候选保持相同身份。 */\n  readonly id: string\n  readonly label: string\n  readonly subtitle?: string\n  /** 纯文本图标（如 Emoji），不解析 HTML。 */\n  readonly icon?: string\n  readonly group?: string\n  readonly badge?: string\n  /** 标准预览区展示的纯文本，不修改文档。 */\n  readonly preview?: string\n  /** label 内按位置升序、不重叠的 UTF-16 命中范围。 */\n  readonly highlights?: readonly { readonly from: number; readonly to: number }[]\n  /** 平台发回的双链候选凭据。重排或改标签时保留原对象，不能凭路径重建。 */\n  readonly wikilink?: AddonWikilinkFileInfo | AddonWikilinkHeadingInfo | AddonWikilinkBlockInfo\n  readonly insertText: string\n  /** 相对 insertText 起点的 UTF-16 偏移，省略时落在末尾。 */\n  readonly cursorOffset?: number\n}",
+      "AddonSuggestionItem": "export interface AddonSuggestionItem {\n  /** 仍可高亮与预览，但不允许确认。 */\n  readonly disabled?: boolean\n  readonly disabledReason?: string\n  /** 在本次结果中唯一，刷新后同一候选保持相同身份。 */\n  readonly id: string\n  readonly label: string\n  readonly subtitle?: string\n  /** 纯文本图标（如 Emoji），不解析 HTML。 */\n  readonly icon?: string\n  readonly group?: string\n  readonly badge?: string\n  /** 标准预览区展示的纯文本，不修改文档。 */\n  readonly preview?: string\n  /** label 内按位置升序、不重叠的 UTF-16 命中范围。 */\n  readonly highlights?: readonly { readonly from: number; readonly to: number }[]\n  /** 平台发回的双链候选凭据。重排或改标签时保留原对象，不能凭路径重建。 */\n  readonly wikilink?: AddonWikilinkFileInfo | AddonWikilinkHeadingInfo | AddonWikilinkBlockInfo\n  readonly insertText: string\n  /** 相对 insertText 起点的 UTF-16 偏移，省略时落在末尾。 */\n  readonly cursorOffset?: number\n}",
       "AddonSuggestionRegisterResult": "export type AddonSuggestionRegisterResult =\n  | { ok: true; dispose(): void }\n  | { ok: false; reason: 'invalid-registration' | 'duplicate-id' | 'released' }",
       "AddonSuggestionCause": "export type AddonSuggestionCause = 'input' | 'delete' | 'commit' | 'enter' | 'invoke' | 'direct'",
       "AddonSuggestionTriggerContext": "export interface AddonSuggestionTriggerContext {\n  readonly instanceId: string\n  readonly docUri: string\n  /** 目标宿主版本与包含尚未确认输入的本地修订。 */\n  readonly version: number\n  readonly revision: number\n  readonly cause: AddonSuggestionCause\n  readonly anchor: number\n  readonly head: number\n  readonly selectionText: string\n  readonly docLength: number\n  readonly line: { readonly from: number; readonly to: number; readonly text: string }\n  readonly containers: readonly AddonSuggestionContainer[]\n  readonly field: AddonSuggestionField | null\n}",
@@ -2355,10 +2393,12 @@
       "AddonSuggestionField": "/** 可编辑内容范围，不含成对标记、折叠声明、锚点或别名分隔符。 */\nexport interface AddonSuggestionField {\n  readonly kind: 'callout-type' | 'wikilink-file' | 'wikilink-heading' | 'wikilink-block' | 'wikilink-alias' | 'formula'\n  readonly from: number\n  readonly to: number\n}",
       "AddonSuggestionMatch": "export interface AddonSuggestionMatch {\n  /** 确认替换 [from,to)，须覆盖光标或选区。 */\n  readonly from: number\n  readonly to: number\n  readonly query: string\n}",
       "AddonSuggestionResult": "/** 数组是完整结果；部分就绪时只有 items 内的真实候选可确认。 */\nexport type AddonSuggestionResult =\n  | readonly AddonSuggestionItem[]\n  | { readonly status: 'partial' | 'ready'; readonly items: readonly AddonSuggestionItem[] }\n  | { readonly status: 'failed' | 'loading' }",
-      "AddonSuggestionQuery": "/** 只在本次查询有效。改词、重查、转阶段或释放后 signal 终止，迟到帧被丢弃。 */\nexport interface AddonSuggestionQuery {\n  /** 仅用户选用的双链实现、实际光标在有效双链字段内时提供。 */\n  readonly wikilink?: AddonWikilinkQuery | AddonWikilinkHeadingQuery | AddonWikilinkBlockQuery\n  readonly stage: string\n  /** 当前筛选标签 ID，默认第一项。未提供标签时为 undefined。 */\n  readonly filter?: string\n  readonly signal: AbortSignal\n  publish(result: AddonSuggestionResult): void\n}",
+      "AddonSuggestionQuery": "/** 只在本次查询有效。改词、重查、转阶段或释放后 signal 终止，迟到帧被丢弃。 */\nexport interface AddonSuggestionQuery {\n  /** 同一面板跨查询、切签和阶段复用，直到关闭或释放。 */\n  readonly sessionSignal?: AbortSignal\n  /** 仅用户选用的双链实现、实际光标在有效双链字段内时提供。 */\n  readonly wikilink?: AddonWikilinkQuery | AddonWikilinkHeadingQuery | AddonWikilinkBlockQuery\n  readonly stage: string\n  /** 当前筛选标签 ID，默认第一项。未提供标签时为 undefined。 */\n  readonly filter?: string\n  readonly signal: AbortSignal\n  publish(result: AddonSuggestionResult): void\n}",
       "AddonSuggestionAction": "/** insert 写入当前字段；keepOpen 时下次从新光标继续。command 仅限自身的 Live 命令局部 ID。 */\nexport type AddonSuggestionAction =\n  | { kind: 'insert'; text: string; cursorOffset?: number; keepOpen?: boolean }\n  /** 仅在 onAccept 中委托平台确认此次实际选中的双链候选。 */\n  | { kind: 'wikilink' }\n  | { kind: 'stage'; stage: string; query?: string }\n  | { kind: 'command'; id: string }\n  | { kind: 'refresh' }\n  | { kind: 'close' }",
-      "AddonSuggestionEvent": "export interface AddonSuggestionEvent {\n  readonly context: AddonSuggestionContext\n  readonly stage: string\n  readonly filter?: string\n  readonly key: string\n  readonly item: AddonSuggestionItem | null\n  readonly signal: AbortSignal\n}",
-      "AddonSuggestionControls": "/** 仅声明需要的控件。文字由组件按页面语言提供，均作为纯文本显示。 */\nexport interface AddonSuggestionControls {\n  /** 搜索只改变本次查询，默认焦点仍在正文；autoFocus 为真时打开即聚焦。 */\n  readonly search?: { readonly label: string; readonly autoFocus?: boolean }\n  readonly filters?: readonly { readonly id: string; readonly label: string }[]\n  /** accept 复用本次真实高亮的确认路径；无高亮时按钮禁用。 */\n  readonly buttons?: readonly {\n    readonly label: string\n    readonly action: AddonSuggestionAction | { kind: 'accept' }\n  }[]\n  /** 可收起的预览区，展示当前高亮项的 preview。 */\n  readonly preview?: { readonly label: string }\n  readonly hints?: readonly string[]\n}",
+      "AddonSuggestionEvent": "export interface AddonSuggestionEvent {\n  readonly keyboard?: AddonSuggestionKeyboard\n  readonly context: AddonSuggestionContext\n  readonly stage: string\n  readonly filter?: string\n  readonly key: string\n  readonly item: AddonSuggestionItem | null\n  readonly signal: AbortSignal\n}",
+      "AddonSuggestionKeyboard": "/** 只读值快照，不向提供者暴露 DOM 事件或焦点元素。 */\nexport interface AddonSuggestionKeyboard {\n  /** 当前按键的规范单段键名；无法绑定的字符为 null。 */\n  readonly chord: string | null\n  readonly key: string\n  readonly code: string\n  readonly ctrlKey: boolean\n  readonly altKey: boolean\n  readonly shiftKey: boolean\n  readonly metaKey: boolean\n  readonly repeat: boolean\n  readonly source: 'editor' | 'search' | 'control'\n}",
+      "AddonSuggestionCommandContext": "/** 仅 onAccept 返回自有命令时传递给该命令，取自确认时的平台快照。 */\nexport interface AddonSuggestionCommandContext {\n  readonly context: AddonSuggestionContext\n  readonly item: AddonSuggestionItem\n  readonly stage: string\n  readonly filter?: string\n  readonly key: 'Enter' | 'Tab' | 'click'\n}",
+      "AddonSuggestionControls": "/** 仅声明需要的控件。文字由组件按页面语言提供，均作为纯文本显示。 */\nexport interface AddonSuggestionControls {\n  /** 搜索只改变本次查询，默认焦点仍在正文；autoFocus 为真时打开即聚焦。 */\n  readonly search?: {\n    readonly label: string\n    readonly autoFocus?: boolean\n    /** afterVertical：上下键进入网格导航，编辑搜索词时复位。 */\n    readonly gridNavigation?: 'auto' | 'afterVertical'\n  }\n  readonly filters?: readonly { readonly id: string; readonly label: string }[]\n  /** accept 复用本次真实高亮的确认路径；无高亮时按钮禁用。 */\n  readonly buttons?: readonly {\n    readonly label: string\n    readonly action: AddonSuggestionAction | { kind: 'accept' }\n  }[]\n  /** 可收起的预览区，展示当前高亮项的 preview。 */\n  readonly preview?: { readonly label: string }\n  readonly hints?: readonly string[]\n}",
       "AddonWikilinkQuery": "/** 只对实际来源的当前文件字段有效。查询不写文档，提交时重新校验候选。 */\nexport interface AddonWikilinkQuery {\n  readonly stage: 'file'\n  readonly embed: boolean\n  readonly from: number\n  readonly to: number\n  readonly query: string\n  /** 返回初始加载状态，随后经本次 publish 发布结果。每次刷新都对整份结果重新应用变换。 */\n  files(transform?: (items: readonly AddonWikilinkFile[]) => readonly AddonSuggestionItem[]): AddonSuggestionResult\n}",
       "AddonWikilinkFile": "export interface AddonWikilinkFile extends AddonSuggestionItem {\n  readonly wikilink: AddonWikilinkFileInfo\n}",
       "AddonWikilinkFileInfo": "export interface AddonWikilinkFileInfo {\n  readonly stage: 'file'\n  /** 来源工作区根内相对路径，目录分隔符为 /。 */\n  readonly path: string\n  readonly score: number\n  readonly mtimeMs: number\n}",
@@ -2378,7 +2418,9 @@
       "AddonSuggestionSlot": "/** panel 替换整个内部；其余槽位替换标准列表或已声明的单个控件。 */\nexport type AddonSuggestionSlot = 'panel' | 'list' | keyof AddonSuggestionControls",
       "AddonSuggestionFrame": "export interface AddonSuggestionFrame {\n  readonly stage: string\n  readonly query: string\n  readonly filter?: string\n  readonly status: 'loading' | 'partial' | 'ready' | 'failed'\n  readonly items: readonly AddonSuggestionItem[]\n  readonly activeId: string | null\n  /** 只在当前帧的自绘控件交互中调用。更新独立查询，不改正文。 */\n  search(query: string): void\n  /** 当前帧的点击或按键按 ID 交回原联想的 onAccept；已处理返回 true 并消费事件。 */\n  accept(id: string): boolean\n}",
       "AddonSuggestionMount": "/** 每次打开挂载一次，返回同步绘制函数。用 signal 清理事件、订阅等资源。 */\nexport type AddonSuggestionMount = (\n  root: HTMLElement, signal: AbortSignal,\n) => (frame: AddonSuggestionFrame) => void",
-      "AddonSuggestionRenderFacet": "export interface AddonSuggestionRenderFacet {\n  /** 先注册联想；同一联想仅挂接一处。样式表和 DOM 限于分配的 root 内。 */\n  register(id: string, slot: AddonSuggestionSlot, mount: AddonSuggestionMount): AddonSuggestionRegisterResult\n}"
+      "AddonSuggestionRenderFacet": "export interface AddonSuggestionRenderFacet {\n  /** 先注册联想；同一联想仅挂接一处。样式表和 DOM 限于分配的 root 内。 */\n  register(id: string, slot: AddonSuggestionSlot, mount: AddonSuggestionMount): AddonSuggestionRegisterResult\n}",
+      "AddonSuggestionCellRenderer": "/** 只在原生候选内部绘制，不能接管焦点和交互。重建该行或关闭面板时 signal 终止。 */\nexport type AddonSuggestionCellRenderer = (\n  root: HTMLElement, item: AddonSuggestionItem, signal: AbortSignal,\n) => void",
+      "AddonSuggestionCellFacet": "export interface AddonSuggestionCellFacet {\n  /** 仅同代次自有联想；不能与 list、panel 槽自绘同时注册。 */\n  register(id: string, render: AddonSuggestionCellRenderer): AddonSuggestionRegisterResult\n}"
     },
     "src/shared/addonEditApi.ts": {
       "AddonViewsFacet": "/** SDK views 面（views.list / views.get / 变化订阅——设计 §5.1）。\n *  仅编辑器页提供（设置页无编辑视图，views 为 undefined）。\n *  #543 T03 起 views.openDocument 提供文档打开与定位请求（宿主解析与\n *  执行——来源身份由 SDK 层注入，组件请求不携带身份字段） */\nexport interface AddonViewsFacet {\n  list(): readonly AddonViewInfo[]\n  get(instanceId: string): AddonViewHandle | null\n  onCreated(callback: (info: AddonViewInfo) => void): () => void\n  onDisposed(callback: (info: AddonViewInfo) => void): () => void\n  /** 文档打开与定位请求（异步——宿主执行；结果区分 opened 与 located，\n   *  拒绝面见 AddonDocNavRejection；请求具有有界终态） */\n  openDocument(request: AddonDocNavRequest): Promise<AddonDocNavResult>\n}",
@@ -2586,7 +2628,7 @@
       "AddonCommandRegisterResult": "/** 命令注册结果（SDK 注册面返回；拒绝原因可辨认——普通 API 拒绝不算故障） */\nexport type AddonCommandRegisterResult =\n  | { ok: true; commandId: string }\n  | { ok: false; reason: string }",
       "AddonCommandReport": "/** 协议上报的命令形态（webview → 宿主全量对账；序列化安全——无函数） */\nexport interface AddonCommandReport {\n  /** 命名空间完整 ID（键位路由、菜单提示与宿主命令注册共用） */\n  commandId: string\n  addonId: string\n  localId: string\n  title: string\n  mode: BindingMode\n  writes: boolean\n  /** 归一化后的默认绑定（注册期已拒 Tab 与非法 chord；归一后去重保留首现\n   *  序——#449；空数组 = 默认未绑定） */\n  defaults: readonly string[]\n}",
       "AddonLocalIdProblem": "/** 局部 ID 拒绝码 */\nexport type AddonLocalIdProblem = 'empty' | 'dot' | 'too-long' | 'invalid-chars'",
-      "AddonDefaultBindingsProblem": "/** 默认绑定拒绝码（tab-forbidden = #125 Tab 固定链；too-many = #450 条数超限） */\nexport type AddonDefaultBindingsProblem = 'not-string' | 'invalid-chord' | 'tab-forbidden' | 'too-many'",
+      "AddonDefaultBindingsProblem": "/** 默认绑定拒绝码（tab-forbidden = #125 Tab 固定链；too-many = #450 条数超限） */\nexport type AddonDefaultBindingsProblem = 'not-string' | 'invalid-chord' | 'tab-forbidden' | 'too-many'\n  | 'escape-forbidden' | 'history-forbidden'",
       "AddonMenuItemDefinition": "/** 组件菜单项注册形状（sdk.menus.registerItem 的入参） */\nexport interface AddonMenuItemDefinition {\n  /** 组件内局部 ID（无点号） */\n  id: string\n  /** 菜单项文字（自由文本） */\n  label: string\n  /** 图标 key（须已在 CONTEXT_MENU_ICON_KEYS 登记——组件不能注入新图标\n   *  资产；未登记 key 注册拒绝，与内置项「两表同步」约束同口径） */\n  iconKey?: string\n  /** 簇内排序键（缺省 0，稳定排序） */\n  order?: number\n  /** 挂接的命令局部 ID（缺省 = id；命名空间化后作菜单执行键） */\n  command?: string\n  /** 上下文显隐谓词（缺省可见；输入为打开菜单时采集的结构化快照） */\n  when?: MenuPredicate\n  /** 置灰谓词（缺省可用；结构敏感区置灰的安全降级矩阵由组件自行声明） */\n  enable?: MenuPredicate\n}",
       "addonMenuItemProblem": "/** 菜单项形状校验：返回拒绝码；null = 通过 */\nexport function addonMenuItemProblem(def: AddonMenuItemDefinition): AddonMenuItemProblem | null {\n  const idProblem = addonLocalIdProblem(def.id)\n  if (idProblem !== null) {\n    return idProblem\n  }\n  if (typeof def.label !== 'string' || def.label.length === 0) {\n    return 'label-empty'\n  }\n  if (def.label.length > ADDON_DISPLAY_TEXT_MAX) {\n    return 'label-too-long'\n  }\n  if (def.iconKey !== undefined && !(CONTEXT_MENU_ICON_KEYS as readonly string[]).includes(def.iconKey)) {\n    return 'icon-key'\n  }\n  if (def.command !== undefined && addonLocalIdProblem(def.command) !== null) {\n    return 'command-local-id'\n  }\n  return null\n}"
     },
@@ -2717,6 +2759,11 @@
       "status": "released",
       "releasedAt": "2026-12-16",
       "removalPolicy": "5-days",
+      "experimental": []
+    },
+    {
+      "version": "1.12.0",
+      "status": "candidate",
       "experimental": []
     }
   ],

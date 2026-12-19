@@ -413,6 +413,11 @@ Object.assign(window, {
   embedLiveSent(): WebviewToHost[] {
     return [...sent]
   },
+  suggestionPaint() {
+    controller.handleHostMessage({ kind: 'view.state.request' })
+    const state = [...sent].reverse().find(message => message.kind === 'view.state')
+    return state?.paint?.suggestions
+  },
   /** 嵌入卡片探针（view.state.readingEmbed：经生产 view.state.request →
    *  view.state 回报通道取——与宿主侧观测同一数据源） */
   embedLiveCards(): Array<Record<string, unknown>> {

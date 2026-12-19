@@ -28,6 +28,10 @@ function itemRow(item: AddonSuggestionItem, index: number): HTMLElement {
   }
   label.append(item.label.slice(offset))
   body.append(label)
+  if (item.disabled) {
+    row.setAttribute('aria-disabled', 'true')
+    if (item.disabledReason) body.append(span('subtitle', item.disabledReason))
+  }
   if (item.subtitle) body.append(span('subtitle', item.subtitle))
   row.append(body)
   if (item.badge) row.append(span('badge', item.badge))
@@ -49,6 +53,7 @@ export class SuggestionList {
   private items: readonly AddonSuggestionItem[] = []
   private releaseRows?: () => void
   private anchor = 0
+  private readonly cell?: SuggestionProvider['cell']
   private readonly layout?: SuggestionProvider['layout']
 
   constructor(private readonly panel: SuggestionPanel, label: string, accept: (index: number) => void,
@@ -57,6 +62,7 @@ export class SuggestionList {
       actions: ControlActions
       layout?: SuggestionProvider['layout']
       render?: SuggestionProvider['render']
+      cell?: SuggestionProvider['cell']
     }) {
     const { element, signal } = panel
     signal.addEventListener('abort', () => this.releaseRows?.(), { once: true })
@@ -64,6 +70,8 @@ export class SuggestionList {
     element.setAttribute('aria-label', label)
     if (options) {
       this.controls = new SuggestionControls(panel, options.controls, options.actions, () => panel.show(this.anchor), options.render)
+      this.cell = options.cell
+      this.cell?.signal.addEventListener('abort', panel.close, { signal })
       this.layout = options.render?.slot === 'panel' ? undefined : options.layout
       this.layout?.signal.addEventListener('abort', panel.close, { signal })
     }
@@ -94,7 +102,10 @@ export class SuggestionList {
 
   /** 跨行按实际相邻行找最近一列；分组标题、残行、视口或字号变化都不假设固定步长。 */
   nextIndex(key: string, active: number): number | undefined {
-    if (!this.items.length || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) return undefined
+    if (!this.items.length) return undefined
+    if (this.grid && key === 'Home') return 0
+    if (this.grid && key === 'End') return this.items.length - 1
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) return undefined
     const step = key === 'ArrowUp' || key === 'ArrowLeft' ? -1 : 1
     const last = this.items.length - 1
     if (active < 0) return step < 0 ? last : 0
@@ -115,6 +126,7 @@ export class SuggestionList {
     status: 'ready' | 'partial' | 'loading' | 'failed' = 'ready',
     decorate?: (rows: readonly HTMLElement[], items: readonly AddonSuggestionItem[]) => () => void): void {
     this.releaseRows?.()
+    this.releaseRows = undefined
     this.anchor = anchor
     this.items = items
     const slot = this.controls?.custom?.spec.slot
@@ -131,9 +143,9 @@ export class SuggestionList {
     this.rows = items.map(itemRow)
     if (this.grid) {
       this.rows.forEach((row, index) => {
-        const { icon, label, subtitle } = items[index]
-        if (icon) {
-          const description = [icon, label, subtitle].filter(Boolean).join(' · ')
+        const { icon, label, subtitle, disabled, disabledReason } = items[index]
+        if (icon || disabled) {
+          const description = [icon, label, subtitle, disabled && disabledReason].filter(Boolean).join(' · ')
           row.setAttribute('aria-label', description)
           row.dataset.tooltip = description
         }
@@ -152,7 +164,33 @@ export class SuggestionList {
       list.append(this.rows[index])
     })
     this.listbox.replaceChildren(list)
-    this.releaseRows = decorate?.(this.rows, items)
+    const release = decorate?.(this.rows, items)
+    const cells: AbortController[] = []
+    this.releaseRows = () => {
+      for (const cell of cells) cell.abort()
+      release?.()
+    }
+    if (this.cell) {
+      for (const [index, row] of this.rows.entries()) {
+        const item = items[index]
+        const host = span('cell')
+        host.inert = true
+        const root = document.createElement('div')
+        host.attachShadow({ mode: 'open' }).append(root)
+        const description = [item.label, item.subtitle, item.disabled && item.disabledReason].filter(Boolean).join(' · ')
+        row.setAttribute('aria-label', description)
+        row.dataset.tooltip = description
+        const label = row.querySelector<HTMLElement>('.vsidian-suggestion-label')!
+        label.hidden = true
+        row.replaceChildren(host, label)
+        if (item.disabled && item.disabledReason) row.append(span('subtitle', item.disabledReason))
+        const lifetime = new AbortController()
+        cells.push(lifetime)
+        this.cell.render(root, { ...item, highlights: item.highlights?.map(range => ({ ...range })),
+          wikilink: item.wikilink && { ...item.wikilink } }, lifetime.signal)
+        if (lifetime.signal.aborted) return
+      }
+    }
     this.select(active)
   }
 

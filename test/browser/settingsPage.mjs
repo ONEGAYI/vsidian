@@ -878,6 +878,13 @@ try {
         zhCn['settings.addonsSection'], zhCn['settings.addonsBehaviorsSection'], zhCn['settings.suggestions'],
         zhCn['settings.aboutSection']],
       '选项顺序固定；不重复提供组件设置总入口，也无中文分词入口')
+    await page.getByRole('button', { name: zhCn['keybindingSettings.title'], exact: true }).click()
+    const shortcut = page.locator('[data-operation-id="inlineMath"]')
+    await shortcut.locator('.vsidian-keybindings-add').click()
+    await page.keyboard.press('Control+Enter')
+    await page.keyboard.press('Shift+Backspace')
+    assert.equal(await shortcut.locator('input').inputValue(), 'Ctrl+Enter Shift+Backspace')
+    await page.keyboard.press('Escape')
     await checkInputSuggestions(page, theme)
     await checkAboutSection(page, theme, expectedFg, countInk)
     await page.getByRole('button', { name: zhCn['settings.editorCategory'], exact: true }).click()

@@ -22,9 +22,19 @@
   flex: none;
   align-items: center;
   gap: 10px;
-  padding: 5px 8px;
+  padding: 6px 8px;
   border-radius: 4px;
   cursor: pointer;
+}
+.vsidian-suggestion-item[aria-disabled=true] {
+  cursor: not-allowed;
+  color: var(--vscode-descriptionForeground, inherit);
+}
+.vsidian-suggestion-cell {
+  contain: paint;
+  pointer-events: none;
+  max-width: 100%;
+  min-width: 0;
 }
 .vsidian-suggestion-item:hover {
   background: var(--vscode-list-hoverBackground);
@@ -36,6 +46,9 @@
   outline-offset: -1px;
 }
 .vsidian-suggestion-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
   flex: 1;
 }
@@ -46,9 +59,13 @@
   white-space: nowrap;
 }
 .vsidian-suggestion-icon {
-  font-size: 18px;
-  max-width: 2em;
+  flex: none;
+  inline-size: 1.6em;
+  font-size: 16px;
+  line-height: 1.25;
+  text-align: center;
   overflow: hidden;
+  white-space: nowrap;
 }
 .vsidian-suggestion-group, .vsidian-suggestion-status {
   flex: none;
@@ -59,9 +76,27 @@
   font-size: 12px;
   font-weight: 600;
 }
+.vsidian-suggestion-label {
+  color: var(--vscode-editorHoverWidget-foreground, var(--vscode-editorWidget-foreground, CanvasText));
+  font-weight: 600;
+  line-height: 1.35;
+}
+.vsidian-suggestion-item[aria-disabled=true] .vsidian-suggestion-label {
+  color: inherit;
+}
+.vsidian-suggestion-item[aria-selected=true] .vsidian-suggestion-label {
+  color: var(--vscode-list-focusForeground, inherit);
+}
 .vsidian-suggestion-subtitle {
   font-size: 12px;
-  opacity: .8;
+  font-weight: 400;
+  line-height: 1.3;
+  color: var(--vscode-descriptionForeground, inherit);
+  opacity: .78;
+}
+.vsidian-suggestion-item[aria-selected=true] .vsidian-suggestion-subtitle {
+  color: inherit;
+  opacity: .88;
 }
 .vsidian-suggestion-highlight {
   color: var(--vscode-list-highlightForeground, inherit);
@@ -69,12 +104,21 @@
   text-decoration: underline;
 }
 .vsidian-suggestion-badge {
+  flex: none;
+  box-sizing: border-box;
   max-width: 40%;
   padding: 1px 6px;
-  font-size: 12px;
-  border-radius: 4px;
-  background: var(--vscode-badge-background, color-mix(in srgb, currentColor 10%, transparent));
-  color: var(--vscode-badge-foreground, inherit);
+  font-size: 11px;
+  line-height: 1.35;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  color: var(--vscode-descriptionForeground, inherit);
+}
+.vsidian-suggestion-item[aria-selected=true] .vsidian-suggestion-badge {
+  color: inherit;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  border-color: color-mix(in srgb, currentColor 22%, transparent);
 }
 
 /* 常用控件持久挂载，只有中间的候选区随方向键滚动。 */
@@ -107,6 +151,11 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+.vsidian-suggestion-controls > .vsidian-suggestion-filters,
+.vsidian-suggestion-column > .vsidian-suggestion-filters {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--vscode-widget-border, color-mix(in srgb, currentColor 18%, transparent));
 }
 .vsidian-suggestion-buttons {
   justify-content: flex-end;
@@ -152,6 +201,9 @@
 }
 .vsidian-suggestion-preview, .vsidian-suggestion-hints {
   border-top: 1px solid var(--vscode-widget-border, color-mix(in srgb, currentColor 18%, transparent));
+}
+.vsidian-suggestion-controls > .vsidian-suggestion-preview:first-child {
+  border-top: 0;
 }
 .vsidian-suggestion-hints {
   padding: 6px 6px 0;

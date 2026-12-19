@@ -41,3 +41,13 @@ describe('快捷键持久化', () => {
     expect(service.getSnapshot()).toEqual({ bold: [] })
   })
 })
+
+it('旧保留段不参与冲突替换；拒绝新保留段，不清洗其他记录', async () => {
+  let stored: unknown = { bold: ['f9 ctrl+z', 'f8'], italic: ['meta+y'] }
+  const service = new KeybindingService({
+    get: <T>() => stored as T, update: async (_, value) => { stored = value },
+  })
+  expect(await service.set('italic', ['ctrl+z'], true)).toMatchObject({ ok: false, reason: 'invalid' })
+  expect((await service.set('italic', ['meta+y', 'f8'], true)).ok).toBe(true)
+  expect(service.getSnapshot()).toEqual({ bold: ['f9 ctrl+z'], italic: ['meta+y', 'f8'] })
+})

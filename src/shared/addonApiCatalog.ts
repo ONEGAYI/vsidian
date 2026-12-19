@@ -695,7 +695,7 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     }],
     purpose: '注册输入联想。组件提供触发条件和候选，平台在实际编辑的 Live 实例显示列表并处理明确确认。',
     semantics: {
-      modes: '仅实际聚焦、可编辑的 Live（含引用）。默认单个折叠光标；allowSelection 可接受一个非空选区。多选区、暂停、同步回流、组件写入及 IME 组合期不新开。查询不修改正文。',
+      modes: '仅实际聚焦、可编辑的 Live（含引用）。默认单个折叠光标；allowSelection 可接受一个非空选区。多选区、暂停、同步回流、组件写入及 IME 组合期不新开。查询不修改正文。initialSelection 缺省 auto：非空查询预选首行；first 选首个非禁用项，none 不预选。禁用项可浏览和预览，但不能确认。',
       coordinates: '全文 LF、UTF-16、左闭右开。语法容器从外向内，field 不含分隔符。字面量查询取前缀后到光标，替换含前缀的整个字段；正则匹配本行光标左侧末尾，首捕获组或完整匹配为查询。自定义范围须覆盖光标或选区。highlights 相对 label；cursorOffset 相对 insertText，缺省取末尾。',
       autoRules: 'on 默认允许 input、delete、commit（输入法定稿）和 invoke（通用唤起）。enter 只在声明后移入匹配区时触发。shortcut 通过统一快捷键直达，仍校验触发条件；on: [] 时只能直达。同步触发回调返回 true 时替换选区，false 或 null 不匹配。',
       keymap: '同一 purpose 只允许用户选定的来源参加。wikilink、callout 默认内置；替代来源不可用时暂回内置，整项关闭则不回退。不同用途按用户顺序只打开一个，轮换不改顺序，不能绕过直达限制。切换、停用或来源失效取消旧请求。',
@@ -714,17 +714,17 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     endpoints: ['editor-page'],
     signatures: [{
       module: 'src/shared/addonSuggestions.ts',
-      symbols: ['AddonSuggestionResult', 'AddonSuggestionQuery', 'AddonSuggestionAction', 'AddonSuggestionEvent'],
+      symbols: ['AddonSuggestionResult', 'AddonSuggestionQuery', 'AddonSuggestionAction', 'AddonSuggestionEvent', 'AddonSuggestionKeyboard', 'AddonSuggestionCommandContext'],
     }],
     purpose: '输入联想可同步返回候选、异步查询或分帧刷新。按阶段解释按键和候选确认，执行转阶段、连续插入、已有命令、重查或关闭。',
     semantics: {
-      modes: '编辑器页可编辑 Live。onKey 可处理方向键（上下）、Enter、Tab 和无命令修饰的字符，返回 undefined 时保留默认处理。Esc 与输入法选词不交给组件。',
+      modes: '编辑器页可编辑 Live。onKey 默认保留方向键、确认键和字符键的既有行为。event.key 为原键值；event.keyboard 提供只读快照，chord 是规范单段键名或 null。keyPolicy.modified 订阅组合键，search 和 control 分别扩展搜索框和其他控件的监听，组合键跨区域须同时授权。返回 undefined 时保留默认处理。输入法、历史键、Esc、平台轮换与切签、用户编辑绑定优先。',
       coordinates: 'insert 使用触发上下文的完整字段，cursorOffset 相对插入文本（UTF-16）。keepOpen 时从插入后光标开始空查询；stage 只改阶段与查询，不写正文。',
-      lifecycle: '初始阶段 main。查询第二参数携带 stage、signal 和 publish。每次重查或转阶段终止旧查询和确认；同查询刷新按 ID 保留手动高亮。确认绑定来源实例、文档本地修订、选区和当前查询，迟到结果失效。命令限同组件同代次的 Live 命令局部 ID，目标为联想来源视图。',
+      lifecycle: '初始阶段 main。查询第二参数携带 stage、signal 和 publish。每次重查或转阶段终止旧查询和确认；sessionSignal 跨查询和阶段复用，关闭面板时终止；同查询刷新按 ID 保留手动高亮。确认绑定来源实例、文档本地修订、选区和当前查询，迟到结果失效。命令限同组件同代次的 Live 命令局部 ID，目标为联想来源视图。',
       errors: '仅 ready 和 partial 的真实候选可确认，loading、failed 和空结果不产生可选项。查询可返回 failed 表示本次读取失败；可归因异常上报组件故障，失效代次的异常不影响新会话。',
       history: '明确插入各自单独撤销。高亮、刷新、阶段转换和关闭不产生编辑。单参数、直接返回候选数组的联想无需修改。',
     },
-    verification: ['test/fixtures/addon-v02/addon/suggestionSymbols.ts', 'test/browser/suggestionStages.mjs', 'test/unit/addonCommandsRuntime.test.ts'],
+    verification: ['test/fixtures/addon-v02/addon/suggestionSymbols.ts', 'test/browser/suggestionStages.mjs', 'test/unit/addonCommandsRuntime.test.ts', 'test/unit/suggestionKeyboard.test.ts'],
     introduced: '#870（开发中）',
   },
   {
@@ -739,10 +739,10 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     }],
     purpose: '在标准候选列表中按需组合独立搜索框、单选筛选标签、按钮、纯文本预览和底部提示，不要求实验能力。',
     semantics: {
-      modes: '编辑器页 Live。默认保留正文焦点；search.autoFocus 为真时，自动触发也会聚焦面板搜索框。Tab 在控件间移动，输入法组合中不查询或提交。',
+      modes: '编辑器页 Live。默认保留正文焦点；search.autoFocus 为真时，自动触发也会聚焦面板搜索框。Tab 在控件间移动，输入法组合中不查询或提交。gridNavigation 默认 auto；afterVertical 下先用上下键进入网格，再用四方向键、Home/End 导航，编辑或点击搜索框后恢复光标移动。',
       coordinates: '搜索只改变本次 query，原字段的全文 LF、UTF-16 范围和选区不变。筛选默认选中第一项，查询及动作通过 filter 读取当前标签 ID。',
       lifecycle: '刷新保留输入框与面板焦点。Esc 先收起展开的候选预览，再退出联想；若来源仍有效，取消返回原编辑位置。切到外部控件不抢回焦点。',
-      errors: '无高亮时 accept 按钮禁用；查询失败不把搜索词写入正文。重复筛选 ID 或不合法的控件声明拒绝注册。',
+      errors: '无高亮或高亮项禁用时 accept 按钮禁用；查询失败不把搜索词写入正文。重复筛选 ID 或不合法的控件声明拒绝注册。',
       history: '搜索、筛选、预览不创建编辑。按钮复用会话动作与候选确认，实际插入仍归目标视图的原子编辑通道。',
     },
     verification: ['test/examples/input-behavior/src/symbolPicker.ts', 'test/browser/addonSuggestionControls.mjs', 'test/integration/suite/addonT15Cases.ts'],
@@ -854,6 +854,28 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     },
     verification: ['test/fixtures/addon-v02/addon/colorPicker.ts', 'test/browser/addonSuggestionLayout.mjs', 'test/integration/suite/addonT02Cases.ts'],
     introduced: '#879（开发中）',
+  },
+  {
+    id: 'suggestion-cell-experimental',
+    group: 'page-sdk',
+    title: '实验入口：原生联想候选内容自绘（experimental.suggestionCell）',
+    layer: 'experimental',
+    experimentalEntry: 'suggestionCell',
+    endpoints: ['editor-page'],
+    signatures: [{
+      module: 'src/shared/addonSuggestionLayout.ts',
+      symbols: ['AddonSuggestionCellRenderer', 'AddonSuggestionCellFacet'],
+    }],
+    purpose: '在原生列表和网格内逐项绘制富内容，保留平台的焦点、导航、高亮、滚动和确认。',
+    semantics: {
+      modes: '仅编辑器页 Live，清单须独立声明兼容的 suggestionCell 版本。未授权时仍可使用原生候选。',
+      coordinates: 'render(root, item, signal) 仅操作该项隔离根。组件内容不参与焦点和点击，原生选项由平台保留可访问名称。',
+      lifecycle: '同代次自有联想先注册再挂接。行重建或会话关闭时逐项终止 signal；单独释放挂接关闭使用中的面板。',
+      errors: '无效目标、非函数、与 list 或 panel 槽自绘冲突返回 invalid-registration；重复挂接返回 duplicate-id，已卸载返回 released。可与 preview 槽共存。同步绘制异常关闭会话并上报。',
+      history: '绘制不写正文，确认仍经过原联想和目标实例。',
+    },
+    verification: ['test/addonApi/publicApiConsumer.ts', 'test/fixtures/addon-v02/addon/suggestionLayout.ts', 'test/browser/addonSuggestionLayout.mjs', 'test/unit/suggestionKeyboard.test.ts', 'test/integration/suite/addonT02Cases.ts'],
+    introduced: 'API 1.12.0（开发中）',
   },
   {
     id: 'views-editor',
@@ -1833,9 +1855,9 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     purpose:
       '新增自己的可绑定命令（title 自由文本，不进 Vsidian 内置字典）：进入统一快捷键管理（冲突检查/绑定/显式清空/恢复默认）与宿主命令面板；执行链三入口（快捷键路由、宿主命令面板、菜单项点击）共用组件回调。#427 起回调携带目标视图句柄（AddonViewHandle | null）——平台在执行时刻解析当前活动视图（焦点嵌入内部 Live → 该实例，否则主正文；无活动视图 null），组件无需自建焦点探针防御链。',
     semantics: {
-      modes: 'live / reading / both 由代码声明；写操作快捷键仅在 Live 正文接管宿主绑定——源码模式与设置页输入不接管（沿键位注册表 writes 门控）。',
+      modes: 'live / reading / both 由代码声明；写操作快捷键仅在 Live 正文接管宿主绑定——源码模式与设置页输入不接管（沿键位注册表 writes 门控）。只有 onAccept 返回的自有命令收到可选第二参，含来源上下文、实际确认项、阶段、筛选与确认键。同步执行成功后才关闭会话；命令写回不重新触发联想。',
       lifecycle: '命名空间 ID 由平台注入（<组件 ID>.<局部 ID>）；局部 ID 禁点号（含点即伪造跨组件/内置身份）。停用/故障/代次释放整组件回收注册——不影响内置命令，不清用户键位。',
-      errors: 'duplicate-command、tab-forbidden（#125 Tab 固定链——「围栏越界 → 表格导航 → 行缩进」优先级不可绕；#427 收窄为裸 Tab 与 Shift+Tab 段，ctrl/alt/meta+Tab 放行——宿主/OS 占用组合不保证事件可达）、too-many（#450 默认绑定条数封顶 4，按原始数组长度计数）、非法 chord 等明确拒绝码；普通 API 拒绝不算故障。',
+      errors: 'duplicate-command、history-forbidden（任一段占用 Ctrl/Cmd 撤销重做）、escape-forbidden、tab-forbidden（#125 Tab 固定链——「围栏越界 → 表格导航 → 行缩进」优先级不可绕；#427 收窄为裸 Tab 与 Shift+Tab 段，ctrl/alt/meta+Tab 放行——宿主/OS 占用组合不保证事件可达）、too-many（#450 默认绑定条数封顶 4，按原始数组长度计数）、非法 chord 等明确拒绝码；普通 API 拒绝不算故障。',
     },
     verification: ['test/unit/addonCommands.test.ts', 'test/unit/addonCommandService.test.ts', 'test/integration/suite/addonT10Cases.ts', 'test/browser/addonT10Commands.mjs'],
     introduced: '#359（T10）',
@@ -2008,6 +2030,7 @@ export const ADDON_API_EXPERIMENTS: readonly AddonApiExperiment[] = [
   },
   { entry: 'suggestionPreview', apiId: 'suggestion-preview-experimental', version: '1.0.0', firstShipment: { kind: 'published', version: '1.23.0' }, decisions: [] },
   { entry: 'suggestionRender', apiId: 'suggestion-render-experimental', version: '1.0.0', firstShipment: { kind: 'published', version: '1.23.0' }, decisions: [] },
+  { entry: 'suggestionCell', apiId: 'suggestion-cell-experimental', version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [] },
   { entry: 'suggestionLayout', apiId: 'suggestion-layout-experimental', version: '1.0.0', firstShipment: { kind: 'published', version: '1.23.0' }, decisions: [] },
 ]
 
@@ -2146,6 +2169,12 @@ export const ADDON_API_RELEASES: readonly AddonApiReleaseRecord[] = [
     removalPolicy: '5-days',
     summary:
       '新增能力、五项实验入口转正与新移除规则公告（随 Vsidian 1.23.0 发布）：将编辑器页的 sdk.cm6、sdk.headingFold、sdk.viewIdentity、sdk.syntax 与 sdk.hostSettings 转为稳定顶层入口（旧 sdk.experimental.* 兼容路径保留并共享实例）；新增宿主 callouts.register 类型登记（#862）与编辑器页 sdk.suggestions.register 输入联想平台（语法/选区/专用键触发 #869、异步分帧与连续插入 #870、按用途来源仲裁 #872、独立搜索与组合控件 #873、双链文件/标题/块查询与受控确认 #874/#878/#880）；新增三项实验入口 suggestionPreview / suggestionLayout / suggestionRender 1.0.0（#876/#877/#879，首次随 Vsidian 1.23.0 发行）；并公告自本版正式发行起，新稳定 API 弃用声明改按 5 天且跨两个后续 API 次版本执行（历史声明仍按 30 天）。',
+    experimental: [],
+  },
+  {
+    version: '1.12.0',
+    status: 'candidate',
+    summary: '输入联想新增键盘快照与组合键订阅、会话信号、确认命令上下文、初始高亮与禁用态、搜索框网格导航；保护历史键和退出键，新增原生单元格自绘实验入口。',
     experimental: [],
   },
 ]
