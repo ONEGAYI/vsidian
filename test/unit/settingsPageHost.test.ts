@@ -1,13 +1,18 @@
 // 宿主设置页生命周期契约：异步保存完成时，已关闭的 webview 不可再访问。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { isHostToWebview } from '../../src/shared/protocol'
 
 const vscodeMock = vi.hoisted(() => ({
   createWebviewPanel: vi.fn(),
+  getExtension: vi.fn(),
   envLanguage: 'en',
   writeClipboard: vi.fn<(text: string) => Promise<void>>(),
 }))
 
 vi.mock('vscode', () => ({
+  extensions: { getExtension: vscodeMock.getExtension },
   window: { createWebviewPanel: vscodeMock.createWebviewPanel },
   ViewColumn: { Active: 1 },
   Uri: { joinPath: (...parts: unknown[]) => parts.join('/') },
@@ -60,6 +65,37 @@ function makePanel() {
 
 describe('设置页异步回信与面板生命周期', () => {
   beforeEach(() => vscodeMock.createWebviewPanel.mockReset())
+
+  it('只异步发送组件安装目录内的清单图标，不扩大本地资源根；移除声明后清空图标', async () => {
+    const { panel, sent } = makePanel()
+    vscodeMock.createWebviewPanel.mockReturnValue(panel)
+    const files: Record<string, string> = {
+      'demo.ok': 'vsidian-icon-256.png', 'demo.missing': 'missing.png',
+      'demo.escape': '../media/vsidian-icon-256.png', 'demo.remote': 'https://example.org/icon.png',
+    }
+    vscodeMock.getExtension.mockImplementation((id: string) => ({
+      extensionUri: { fsPath: path.resolve('media') }, packageJSON: { icon: files[id] },
+    }))
+    const state = { kind: 'addons.state', addons: [...Object.keys(files), 'demo.none'].map(id => ({ id })) }
+    const page = createSettingsPage({ extensionUri: 'extension' } as never,
+      { getSnapshot: () => ({}) } as never, { getSnapshot: () => ({}) } as never,
+      undefined, undefined, undefined, undefined, undefined, {
+        settingsResourceRoots: () => [], attachSettingsPanel: () => {}, getState: () => state,
+      } as never)
+    page.open()
+    page.injectMessage({ kind: 'addons.get' })
+    expect(sent).toEqual([state])
+    await vi.waitFor(() => expect(sent).toHaveLength(2))
+    const src = 'data:image/png;base64,' + readFileSync('media/vsidian-icon-256.png', 'base64')
+    expect(sent[1]).toEqual({ kind: 'addons.icons', icons: [{ id: 'demo.ok', src }] })
+    expect(isHostToWebview(sent[1])).toBe(true)
+    expect(isHostToWebview({ kind: 'addons.icons', icons: [{ id: 'demo.ok', src: files['demo.remote'] }] })).toBe(false)
+    expect(panel.webview.options.localResourceRoots).toEqual(['extension/out'])
+    expect(panel.webview.html).toContain('img-src vscode-resource: data:;')
+    delete files['demo.ok']
+    page.notifyAddonsChanged()
+    await vi.waitFor(() => expect(sent.at(-1)).toEqual({ kind: 'addons.icons', icons: [] }))
+  })
 
   it('保存尚未完成时关闭面板，不访问已释放 webview', async () => {
     const { panel, sent } = makePanel()

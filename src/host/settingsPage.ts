@@ -13,7 +13,10 @@
 // HTML 生成点同步注入语言数据岛与 <html lang>（首帧文案即就绪）。
 import * as vscode from 'vscode'
 import { randomUUID } from 'node:crypto'
-import { isWebviewToHost, type StyleReferenceDataPayload } from '../shared/protocol'
+import { readFile, realpath, stat } from 'node:fs/promises'
+import path from 'node:path'
+import { ADDON_ICON_MAX_BYTES, isWebviewToHost, type StyleReferenceDataPayload } from '../shared/protocol'
+import { isContainedRelative, isWithin } from './addons/addonPageRegistry'
 import type { StyleContractCategory, StyleContractEntry } from '../shared/styleContract'
 import type { StyleContractEntryOverride } from '../shared/styleContractEn'
 import type { ObsidianVariableAlias } from '../shared/obsidianAlias'
@@ -167,6 +170,29 @@ export function createSettingsPage(
 ): SettingsPageHandle {
   let panel: vscode.WebviewPanel | undefined
   let ready = false
+  // 状态立即下发。仅装载或图标来源变化时再读图片；旧批次不能覆盖新列表。
+  let iconBatch: { key: string } | undefined
+  const postAddons = (reload: boolean) => {
+    if (!panel || !addons) return
+    const current = panel
+    const state = addons.getState()
+    void current.webview.postMessage(state)
+    const sources = state.addons.flatMap(({ id }) => {
+      const extension = vscode.extensions.getExtension(id)
+      const icon = extension?.packageJSON?.icon
+      if (!extension || typeof icon !== 'string' || !isContainedRelative(icon)) return []
+      return [{ id, root: extension.extensionUri.fsPath, icon, version: extension.packageJSON.version }]
+    })
+    const key = JSON.stringify(sources)
+    if (!reload && iconBatch?.key === key) return
+    const batch = { key }
+    iconBatch = batch
+    void Promise.all(sources.map(readAddonIcon)).then(results => {
+      if (panel !== current || batch !== iconBatch) return
+      const icons = results.filter(icon => icon !== undefined)
+      void current.webview.postMessage({ kind: 'addons.icons', icons })
+    })
+  }
   const postPermissions = () => {
     if (panel && ready && permissions) void panel.webview.postMessage({
       kind: 'permissions.state',
@@ -422,7 +448,7 @@ export function createSettingsPage(
         // #350 T01 附加组件状态拉取（设置页装载/重载的 ready 回填）
         if (addons) {
           ready = true
-          void current?.webview.postMessage(addons.getState())
+          postAddons(true)
         }
         return
       case 'addons.settingsGet':
@@ -725,12 +751,7 @@ export function createSettingsPage(
     },
     // #350 T01 附加组件状态推送（协调器 onStateChanged → extension.ts 接线）：
     // 面板未开时 no-op（重开经 addons.get 重新拉取）
-    notifyAddonsChanged: () => {
-      if (!panel || !addons) {
-        return
-      }
-      void panel.webview.postMessage(addons.getState())
-    },
+    notifyAddonsChanged: () => postAddons(false),
     // #353 T04 基础设置区状态推送（设置变化/开合 → extension.ts 接线）
     notifyAddonSettingsChanged: () => {
       if (!panel || !addons) {
@@ -738,6 +759,27 @@ export function createSettingsPage(
       }
       void panel.webview.postMessage(addons.getSettingsState())
     },
+  }
+}
+
+/** 仅从扩展安装目录读取清单声明的图片，不把第三方目录加入 webview 资源根。 */
+async function readAddonIcon({ id, root, icon }: { id: string; root: string; icon: string }) {
+  const format = path.extname(icon).slice(1).toLowerCase()
+  const mime = format === 'svg' ? 'svg+xml' : format === 'jpg' ? 'jpeg' : format
+  if (!['png', 'jpeg', 'webp', 'gif', 'avif', 'svg+xml'].includes(mime)) return
+  try {
+    const file = path.resolve(root, icon)
+    if (!isWithin(root, file)) return
+    const [base, target] = await Promise.all([realpath(root), realpath(file)])
+    if (!isWithin(base, target)) return
+    const info = await stat(target)
+    if (!info.isFile() || info.size > ADDON_ICON_MAX_BYTES) return
+    const bytes = await readFile(target)
+    if (!bytes.length || bytes.length > ADDON_ICON_MAX_BYTES) return
+    return { id, src: `data:image/${mime};base64,${bytes.toString('base64')}` }
+  } catch {
+    // 图标缺失或不可读时仍保留组件行，由页面显示占位。
+    return undefined
   }
 }
 
@@ -759,8 +801,8 @@ function buildSettingsPageHtml(
   )
   const csp = [
     `default-src 'none'`,
-    // 本页无图片资源（视图全 createElement/textContent），不放行远程图源
-    `img-src ${webview.cspSource}`,
+    // 组件清单图标为宿主读取的内嵌图片，不放行远程图源
+    `img-src ${webview.cspSource} data:`,
     `script-src ${webview.cspSource} 'nonce-${nonce}'`,
     `style-src ${webview.cspSource}`,
   ].join('; ')

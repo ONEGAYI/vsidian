@@ -48,6 +48,30 @@ describe('悬停提示委托控制器（#300）', () => {
     void anchor
   })
 
+  it('起拖立即收起焦点提示并取消待显示的提示，拖完重新悬停可再显示', () => {
+    vi.useFakeTimers()
+    const dispose = installTooltipCard({ showDelayMs: 300 })
+    const anchor = makeAnchor('拖动排序')
+    try {
+      anchor.focus()
+      expect(container().classList.contains(TOOLTIP_CLASS_NAMES.shown)).toBe(true)
+      anchor.dispatchEvent(new Event('dragstart', { bubbles: true }))
+      expect(container().classList.contains(TOOLTIP_CLASS_NAMES.shown)).toBe(false)
+      expect(document.activeElement).toBe(anchor)
+      anchor.dispatchEvent(new Event('dragend', { bubbles: true }))
+      mouseover(anchor)
+      anchor.dispatchEvent(new Event('dragstart', { bubbles: true }))
+      vi.advanceTimersByTime(300)
+      expect(container().classList.contains(TOOLTIP_CLASS_NAMES.shown)).toBe(false)
+      anchor.dispatchEvent(new Event('dragend', { bubbles: true }))
+      mouseover(anchor)
+      vi.advanceTimersByTime(300)
+      expect(container().classList.contains(TOOLTIP_CLASS_NAMES.shown)).toBe(true)
+    } finally {
+      dispose()
+    }
+  })
+
   it('焦点进入即时显示（无延迟）', () => {
     vi.useFakeTimers()
     installTooltipCard({ showDelayMs: 300 })

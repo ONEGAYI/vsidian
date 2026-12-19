@@ -7,6 +7,7 @@
 import { t, onLocaleChanged } from '../shared/i18n'
 import type { MessageKey } from '../shared/locales/en'
 import { bindLocale } from './localeDom'
+import { REBUILD_FOCUS_ATTR } from './sectionRebuildGuard'
 import { CalloutSourceSettings } from './calloutSourceSettings'
 import { isHostToWebview } from '../shared/protocol'
 import type { AddonSettingsToast } from '../shared/addonSettingsContextApi'
@@ -291,7 +292,7 @@ function icon(kind: keyof typeof ICON_PATHS): SVGSVGElement {
  *  线性化），组语义收敛到内部链接生成单一职责。 */
 export type SettingsGroupIcon =
   | 'callout'
-  | 'suggestions' | 'grip'
+  | 'suggestions' | 'grip' | 'blocks'
   | 'palette' | 'display' | 'layoutMinimap' | 'livePreview' | 'openBook' | 'editing' | 'codeblock' | 'image'
   | 'typewriter' | 'wordSegment' | 'pointerLink' | 'table' | 'layers' | 'shield'
   | 'dbLink' | 'inputCursor' | 'sliders' | 'link' | 'export' | 'markdownExport' | 'pdfExport' | 'info' | 'sparkles'
@@ -316,6 +317,128 @@ export function groupIcon(kind: SettingsGroupIcon): SVGSVGElement | HTMLSpanElem
     return glyph
   }
   return icon(kind)
+}
+
+type ReorderChange = { order: string[]; moved: string }
+type DropTarget = { key: string; side: 'before' | 'after' }
+
+/** 每个分页一份。宿主回显前按稳定键累积移动，只保留最新目标顺序。
+ *  视图始终画宿主顺序，不把其他状态推送或重复回显当成写入确认。 */
+export class SettingsReorder {
+  private inFlight?: ReorderChange & { id: string }
+  private queued?: ReorderChange
+
+  constructor(private readonly commit: (order: string[], orderRequestId: string) => void) {}
+
+  reconcile(keys: readonly string[], orderRequestId: string | undefined, failed: boolean): string | undefined {
+    if (!this.inFlight) return
+    const expected = this.inFlight.order
+    const current = new Set(keys)
+    if (expected.length !== keys.length || !expected.every(key => current.has(key))) {
+      // 目录增删：不能继续提交旧全序。
+      this.inFlight = this.queued = undefined
+      return
+    }
+    const matches = keys.every((key, i) => key === expected[i])
+    // 宿主落库先广播新顺序，再回传带号结果。首帧重建就要跟随跨页行，
+    // 否则原把手会被移出 DOM；普通广播只供视图跟随，不结算队列。
+    if (orderRequestId !== this.inFlight.id) {
+      return orderRequestId === undefined && !failed && matches ? this.inFlight.moved : undefined
+    }
+    const moved = this.inFlight.moved
+    const next = this.queued
+    this.inFlight = this.queued = undefined
+    if (failed || !matches) return
+    if (next && next.order.some((key, i) => key !== keys[i])) this.submit(next)
+    return moved
+  }
+
+  private submit(change: ReorderChange): void {
+    if (this.inFlight) {
+      this.queued = change
+      return
+    }
+    const id = crypto.getRandomValues(new Uint32Array(4)).join('-')
+    this.inFlight = { ...change, id }
+    this.commit(change.order, id)
+  }
+
+  move(keys: readonly string[], moved: string, target: -1 | 1 | DropTarget): void {
+    const order = [...(this.queued?.order ?? this.inFlight?.order ?? keys)]
+    const from = order.indexOf(moved)
+    if (from < 0) return
+    order.splice(from, 1)
+    // 先移除源项，再按画线时确定的方向插入；待确认顺序可能已与 DOM 相反。
+    let to: number
+    if (typeof target === 'number') {
+      to = from + target
+    } else {
+      const anchor = order.indexOf(target.key)
+      if (anchor < 0) return
+      to = anchor + (target.side === 'after' ? 1 : 0)
+    }
+    if (from === to || to < 0 || to > order.length) return
+    order.splice(to, 0, moved)
+    this.submit({ order, moved })
+  }
+}
+
+/** 每次渲染创建一份列表级拖动状态。行可以只挂载筛选/分页后的子集，
+ *  但插入位置与方向键步进始终按完整顺序计算。 */
+export function createReorderHandle(
+  keys: readonly string[],
+  reorder: SettingsReorder,
+) {
+  let dragging: number | undefined
+  let indicator: HTMLElement | undefined
+  const clear = () => {
+    if (indicator) delete indicator.dataset.drop
+    indicator = undefined
+  }
+  return (row: HTMLElement, key: string, name: string) => {
+    const index = keys.indexOf(key)
+    const dropTarget = (from: number): DropTarget => ({ key, side: from < index ? 'after' : 'before' })
+    const handle = element('button', 'vsidian-settings-grip')
+    handle.type = 'button'
+    handle.draggable = true
+    handle.dataset.tooltip = t('settings.reorder', { name })
+    handle.setAttribute('aria-label', handle.dataset.tooltip)
+    handle.setAttribute(REBUILD_FOCUS_ATTR, 'move:' + key)
+    handle.append(groupIcon('grip'))
+    handle.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+      event.preventDefault()
+      reorder.move(keys, key, event.key === 'ArrowDown' ? 1 : -1)
+    })
+    handle.addEventListener('dragstart', event => {
+      dragging = index
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData('application/x-vsidian-settings-row', key)
+      }
+    })
+    handle.addEventListener('dragend', () => { dragging = undefined; clear() })
+    row.addEventListener('dragover', event => {
+      if (dragging === undefined) return
+      event.preventDefault()
+      if (indicator === row) return
+      clear()
+      if (dragging === index) return
+      indicator = row
+      row.dataset.drop = dropTarget(dragging).side
+    })
+    row.addEventListener('dragleave', event => {
+      if (indicator === row && !row.contains(event.relatedTarget as Node | null)) clear()
+    })
+    row.addEventListener('drop', event => {
+      if (dragging === undefined) return
+      event.preventDefault()
+      clear()
+      if (dragging !== index) reorder.move(keys, keys[dragging], dropTarget(dragging))
+      dragging = undefined
+    })
+    return handle
+  }
 }
 
 export class SettingsPageView {

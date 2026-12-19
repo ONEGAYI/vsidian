@@ -1,5 +1,5 @@
 // T08（#357→#465/#466）输入行为管理独立分页——生产设置页入口的真实浏览
-// 器回归：真实键盘/点击驱动调序与逐项开关、说明/例子按需展开；绘制层断言
+// 器回归：真实拖放、键盘调序与逐项开关、说明/例子按需展开；绘制层断言
 // （徽章计算色、勾选态、行序文本——非 DOM 存在性）。宿主应答由页面内 mock
 // 桥回灌（addons.state / addons.behaviors），消息断言以 webview → 宿主的上送
 // 形态为准；权威回显驱动重排与徽章呈现（回显驱动的 UI 契约）。
@@ -71,11 +71,11 @@ try {
         if (message.kind === 'addons.behaviorsSetOrder') {
           if (window.__hostState.failNextWrite) {
             window.__hostState.failNextWrite = false
-            post(window.__reply('addons-behaviors', { kind: 'save-failed' }))
+            post({ ...window.__reply('addons-behaviors', { kind: 'save-failed' }), orderRequestId: message.orderRequestId })
             return
           }
           window.__hostState.order = [...message.order]
-          post(window.__reply('addons-behaviors', { kind: 'saved' }))
+          post({ ...window.__reply('addons-behaviors', { kind: 'saved' }), orderRequestId: message.orderRequestId })
           return
         }
         if (message.kind === 'addons.commandCatalogGet') { post({ kind: 'addons.commandCatalog', commands: [] }); return }
@@ -190,7 +190,20 @@ try {
   assert.notEqual(badgePaint.display, 'none', '组件停用徽章应可见（样式未注入即失败）')
   assert.equal(badgePaint.radius, '999px')
   assert.equal(badgePaint.color, 'rgb(89, 97, 109)', '徽章文字应为说明前景色（绘制层，非 DOM 存在性）')
-  await page.screenshot({ path: path.join(artifacts, 'behaviors-group.png') })
+  const grip = rows.first().locator('button[draggable=true]')
+  const paint = await grip.evaluate(el => {
+    const row = el.parentElement
+    const box = el.getBoundingClientRect()
+    const title = row.querySelector('.vsidian-settings-item-title').getBoundingClientRect()
+    return {
+      width: box.width, height: box.height, cursor: getComputedStyle(el).cursor,
+      icon: el.querySelector('svg').getBoundingClientRect().width,
+      gap: title.left - box.right,
+      aligned: row.querySelector('summary').getBoundingClientRect().left === title.left,
+    }
+  })
+  assert.deepEqual(paint, { width: 24, height: 24, cursor: 'grab', icon: 20, gap: 12, aligned: true })
+  await page.screenshot({ path: path.join(artifacts, 'behaviors-group.jpg'), quality: 80 })
 
   // ---- 3. 真实键盘：Tab 聚焦单项开关 → Space 关闭（消息形态断言） ----
   const dashToggle = area.locator(`input[data-behavior-key="${KEY_DASH}"]`)
@@ -205,19 +218,45 @@ try {
   assert.equal(offPaint, 'rgb(89, 97, 109)', '已关闭徽章绘制层可见')
   assert.equal(await dashToggle.isChecked(), false, '回显后勾选态为假')
 
-  // ---- 4. 真实键盘：聚焦下移按钮 → Enter 调序（消息形态断言）----
-  const firstRow = area.locator('.vsidian-addons-behaviors-row').nth(0)
-  const moveDown = firstRow.locator('[data-behavior-move=down]')
-  await moveDown.focus()
-  await page.keyboard.press('Enter')
-  await page.waitForFunction(() => window.sentMessages.some((m) => m.kind === 'addons.behaviorsSetOrder' && m.order.length === 3))
-  // 权威回显后的行序：首两行交换（用户可见文本级断言，非 DOM 顺序恒等）
+  // ---- 4. 关闭项也可拖动：首行拖到末尾，回显后用方向键上移一位 ----
+  await grip.click()
+  const tooltip = page.locator('.vsidian-tooltip')
+  assert.equal(await tooltip.isVisible(), true, '把手获得焦点时正常显示提示')
+  assert.equal(await dashToggle.isChecked(), false, '点击把手不得切换开关')
+  const source = await grip.boundingBox()
+  const target = await rows.last().boundingBox()
+  await page.mouse.move(source.x + 12, source.y + 12)
+  await page.mouse.down()
+  await page.mouse.move(source.x + 12, target.y + target.height / 2, { steps: 12 })
+  const line = await rows.last().evaluate(row => getComputedStyle(row).boxShadow)
+  assert.equal(await tooltip.isVisible(), false, '跨行拖动时提示不遮挡落位线和标题')
+  assert.match(line, /rgb\(38, 135, 212\).*0px -2px/, '目标行底部显示焦点色落位线')
+  await page.mouse.up()
+  const sentOrders = await page.evaluate(() => window.sentMessages.filter(m => m.kind === 'addons.behaviorsSetOrder'))
+  assert.equal(typeof sentOrders[0].orderRequestId, 'string')
+  assert.deepEqual(sentOrders.map(m => m.order), [[KEY_SPACE, KEY_TILDE, KEY_DASH]])
+  await rows.last().locator(`input[data-behavior-key="${KEY_DASH}"]`).waitFor()
+  assert.equal(await dashToggle.isChecked(), false)
+  await rows.last().locator('button[draggable=true]').press('ArrowUp')
   await page.waitForFunction(() => {
     const titles = [...document.querySelectorAll('.vsidian-addons-behaviors-row .vsidian-settings-item-title')].map((el) => el.textContent)
     return titles[0] === '空格整理' && titles[1] === '破折填充' && titles[2] === '波浪填充'
   })
   const titles = await area.locator('.vsidian-settings-item-title').allInnerTexts()
   assert.deepEqual(titles, ['空格整理', '破折填充', '波浪填充'], '回显后首两行为调序交换结果')
+  assert.equal(await rows.nth(1).locator('button[draggable=true]').evaluate(el => el === document.activeElement), true)
+
+  // 同一任务内连按，保证两次按键之间没有宿主回显。首项应移动到末尾并保持焦点。
+  await grip.focus()
+  await grip.evaluate(el => {
+    for (const repeat of [false, true]) {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', repeat, bubbles: true }))
+    }
+  })
+  await rows.last().locator(`input[data-behavior-key="${KEY_SPACE}"]`).waitFor()
+  assert.equal(await rows.last().locator('button[draggable=true]').evaluate(el => el === document.activeElement), true)
+  assert.deepEqual(await page.evaluate(() => window.sentMessages.filter(m => m.kind === 'addons.behaviorsSetOrder')
+    .slice(-2).map(m => m.order)), [[KEY_DASH, KEY_SPACE, KEY_TILDE], [KEY_DASH, KEY_TILDE, KEY_SPACE]])
 
   // ---- 5. 键盘展开说明/例子（details summary 原生激活） ----
   const dashDetails = area.locator(`.vsidian-addons-behaviors-row[data-behavior-key="${KEY_DASH}"] details.vsidian-addons-behaviors-details`)

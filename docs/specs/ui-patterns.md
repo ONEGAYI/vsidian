@@ -118,9 +118,20 @@ div.vsidian-settings-group            ← 卡片：10px 圆角、1px 描边、�
 
 ### 2.3 设置行与控件
 
+**列表调序**（输入行为管理、输入联想管理）
+
+- **入口**：手动调序默认只用行首六点把手，不并列「上移 / 下移」按钮。把手使用 24×24px 热区、20px 字形、6px 圆角，距正文 12px（≤ 720px 时 8px）。把手放在开关的 `label` 外，单击不调序、不切换开关；说明与示例和标题左对齐，独立展开。
+- **拖放**：只从把手起拖，整行接收落点。悬停用 `grab`，按下用 `grabbing`。起拖立即收起悬停提示并取消待显示的提示，拖动时不遮挡标题与落位线。上拖在目标行上沿、下拖在下沿显示 2px 焦点色落位线。松手按线插入，不对调两行；取消或原位放下不提交，离开目标或结束拖动时清线。
+- **键盘与回显**：Tab 可聚焦把手，↑ / ↓ 每次移动一位，首尾不越界。回显前连按也要累积步数；保存失败后以宿主顺序为准。提示与无障碍名称使用 `settings.reorder` 并带上项目名。每个分页保留一个 `SettingsReorder`，每次渲染用完整有序键列表创建一次 `createReorderHandle`，各行以稳定键绑定，按宿主回显恢复焦点。筛选与跨页规则见 [输入行为管理 §3.2](vsidian-addons.md)。
+- **验收**：用真实拖放验证跨行插入、落位线绘制和回显顺序；用键盘验证焦点跟随，检查开关和详情仍可独立操作。参考 `test/browser/addonT08BehaviorsManage.mjs` 与 `test/browser/settingsPage.mjs`。
+
+**其他设置行与控件**
+
+- 「附加组件」管理列表在名称左侧预留 40×40px 图标位，距正文 12px；组件图标按比例完整显示，不拉伸。未声明、读取中或解码失败时，用同尺寸、8px 圆角的主题底色承载 20px `blocks` 拼块字形。图标为装饰，不抢焦点；窄窗下操作组换至正文下方。绘制断言见 `test/browser/addonSidebar.mjs`。
+
 - 「显示」末尾的「Callout 类型来源」（#871）只在有重名来源时出现，组头用 `callout` 16px 线形提示框。每种类型一行，左侧是实际来源图标、标识和可选中文名，右侧为 26px 高、2px 圆角的单一下拉按钮。窄屏按钮换行铺满。展开面复用页内菜单的 8px 圆角、阴影与层级，按设置主区剩余空间向上或向下展开，长列表内滚，不撑高设置行。每项显示组件名、中文名和 16px 图标，勾选当前值；方向键与 Home/End 只浏览，Enter/空格确认，Esc 还焦，Tab 或外点关闭。
 
-- 「输入联想管理」（#872）紧随「输入行为管理」，使用 bare 分页、单组卡片和 `suggestions` 列表字形。每个用途一行，行首 24px 拖动手柄可用上下方向键排序，拖入时焦点色线标记落位。右侧来源仅在有替代实现时显示原生下拉，窄屏移到名称下方；36×20 开关独立控制整个用途。仅设置页内部排版，沿用现有控件与主题变量。明暗绘制与交互断言见 `test/browser/settingsPage.mjs`。
+- 「输入联想管理」（#872）紧随「输入行为管理」，使用 bare 分页、单组卡片和 `suggestions` 列表字形。每个用途一行，使用上述排序把手。右侧来源仅在有替代实现时显示原生下拉，窄屏移到名称下方；36×20 开关独立控制整个用途。仅设置页内部排版，沿用现有控件与主题变量。明暗绘制与交互断言见 `test/browser/settingsPage.mjs`。
 
 - 设置行 `vsidian-settings-item`：`padding 18px 0`、行间分隔线、末行无线；label 两侧布局（文字 copy 左、控件右，gap 28px）；依赖条件不满足时统一灰化（opacity 0.55 + 控件禁用）。图形格式、图形主题和预览地图宽度使用 `dependsOnAny`：对应的两个开关都关闭时灰化，有任一开关可用并开启时恢复，保留已选值。
 - 控件：拨动开关 36×20 pill（`appearance:none` 纯 CSS，选中 focusBorder，120ms 过渡，保留 checkbox 语义）；select/text 圆角 2px（dropdown/input 变量族）；range 用 `accent-color` + 值文本 `tabular-nums`。**新控件类型先在本节登记形态再实现。**
@@ -132,7 +143,7 @@ div.vsidian-settings-group            ← 卡片：10px 圆角、1px 描边、�
 
 ### 2.4 按钮、徽章与状态
 
-- 次级按钮（`button-border` + `button-secondary*` 变量族、圆角 6px）：高度三档——工具栏 32px / 操作行 26px（附加组件页）/ 行内微钮 22px（调序按钮）；主按钮用 `--vscode-button-background/foreground`、透明边框（附加组件页市场入口先例）。
+- 次级按钮（`button-border` + `button-secondary*` 变量族、圆角 6px）：高度三档——工具栏 32px / 操作行 26px（附加组件页）/ 行内微钮 22px（翻页按钮）；主按钮用 `--vscode-button-background/foreground`、透明边框（附加组件页市场入口先例）。
 - 筛选签：pill 999px、`aria-pressed` 单选，选中态 activeSelection 同导航条目。
 - 徽章：pill、11px；警示徽章用 `statusBarItem-error*`（侧栏故障）；行内状态徽章 panel-border 描边 + 说明色。
 - 空态：说明色、`padding 24px 0`；状态行（保存反馈）12px 说明色、`role=status`。

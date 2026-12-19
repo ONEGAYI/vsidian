@@ -23,7 +23,7 @@
 import { t } from '../shared/i18n'
 import { isHostToWebview } from '../shared/protocol'
 import type { AddonStatusEntry } from '../shared/addonIdentity'
-import { type SettingsPageBridge, type SettingsPageSection, type SettingsSidebarGroup } from './settingsPageView'
+import { groupIcon, type SettingsPageBridge, type SettingsPageSection, type SettingsSidebarGroup } from './settingsPageView'
 import { ADDON_SETTINGS_SECTION_ID } from './addonSettingsAreaSection'
 import { captureSectionRebuildAnchor, restoreSectionRebuildAnchor, REBUILD_FOCUS_ATTR } from './sectionRebuildGuard'
 
@@ -125,6 +125,7 @@ export class AddonSection implements SettingsPageSection {
   get description(): string { return t('settings.addonsSectionDescription') }
 
   private state: AddonsStateMessage | undefined
+  private icons = new Map<string, string>()
   /** #354 T05 侧栏条目定位的组件 ID（推送重渲染在退场时限内保持——定位
    *  后排定一次性退场（#462），摘除高亮类时一并清空；时限外推送不再重现） */
   private locatedAddonId: string | undefined
@@ -190,6 +191,14 @@ export class AddonSection implements SettingsPageSection {
 
   handleHostMessage(message: unknown): void {
     if (!isHostToWebview(message)) {
+      return
+    }
+    if (message.kind === 'addons.icons') {
+      this.icons = new Map(message.icons.map(({ id, src }) => [id, src]))
+      // 只替换图标，不重建控件或中断定位、键盘焦点。
+      this.parent?.querySelectorAll<HTMLElement>('.vsidian-addon-icon').forEach(slot => {
+        slot.replaceWith(this.renderIcon(slot.dataset.addonId!))
+      })
       return
     }
     if (message.kind === 'addons.state') {
@@ -355,6 +364,23 @@ export class AddonSection implements SettingsPageSection {
     }
   }
 
+  private renderIcon(id: string): HTMLElement {
+    const slot = document.createElement('span')
+    slot.className = 'vsidian-addon-icon'
+    slot.dataset.addonId = id
+    slot.setAttribute('aria-hidden', 'true')
+    slot.append(groupIcon('blocks'))
+    const src = this.icons.get(id)
+    if (src) {
+      const img = document.createElement('img')
+      img.alt = ''
+      img.draggable = false
+      img.addEventListener('load', () => slot.replaceChildren(img), { once: true })
+      img.src = src
+    }
+    return slot
+  }
+
   /** 单条组件行：显示名（+官方徽章）、状态句、功能开关、设置入口（导航
    *  到「组件设置」分页）与 VSCode 扩展详情入口（#351 起开关与设置页入口
    *  按运行状态呈现；#354 located = 侧栏条目定位高亮） */
@@ -413,7 +439,7 @@ export class AddonSection implements SettingsPageSection {
     })
     detail.setAttribute('aria-label', t('addons.openDetail'))
     buttons.append(detail)
-    label.append(copy, buttons)
+    label.append(this.renderIcon(entry.id), copy, buttons)
     item.append(label)
     return item
   }

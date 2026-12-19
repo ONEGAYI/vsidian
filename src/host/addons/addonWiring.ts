@@ -821,9 +821,12 @@ export function createAddonWiring(
    * 最近写操作 notice）。常规推送不带 notice（不残留旧结局）；面板销毁
    * 静默容忍（重开经 addons.behaviorsGet 拉取权威态）。
    */
-  const postBehaviorCatalog = (webview: vscode.Webview, notice?: { kind: 'saved' | 'save-failed' }): void => {
+  const postBehaviorCatalog = (webview: vscode.Webview, notice?: { kind: 'saved' | 'save-failed' }, orderRequestId?: string): void => {
     try {
-      void webview.postMessage(buildBehaviorsState(notice)).then(undefined, () => {})
+      void webview.postMessage({
+        ...buildBehaviorsState(notice),
+        ...(orderRequestId !== undefined ? { orderRequestId } : {}),
+      }).then(undefined, () => {})
     } catch {
       // 面板已销毁：下次装载经 addons.behaviorsGet 拉取
     }
@@ -842,10 +845,11 @@ export function createAddonWiring(
     void webview.postMessage({ kind: 'addon.suggestions.state', preferences: suggestions.preferences })
       .then(undefined, err => log(`suggestions-state: ${String(err)}`))
   }
-  const postSuggestionCatalog = (failed = false) => {
+  const postSuggestionCatalog = (failed = false, orderRequestId?: string) => {
     if (!settingsPanel) return
     void settingsPanel.webview.postMessage({
       kind: 'addons.suggestions', entries: suggestions.catalog(), preferences: suggestions.preferences, failed,
+      ...(orderRequestId !== undefined ? { orderRequestId } : {}),
     }).then(undefined, err => log(`suggestions-catalog: ${String(err)}`))
   }
   const panelListeners = new Set<() => void>()
@@ -1442,7 +1446,7 @@ export function createAddonWiring(
         ensureRecord()
         void suggestions.update(message.change).then(ok => {
           if (ok) for (const panel of editorPanels.values()) postSuggestionPreferences(panel.webview)
-          postSuggestionCatalog(!ok)
+          postSuggestionCatalog(!ok, message.orderRequestId)
         })
         return true
       // ---- T08（#357）行为冲突管理写入（设置页 UI 的正式通道；拉取由
@@ -1464,7 +1468,7 @@ export function createAddonWiring(
           behaviorStateService.snapshot().order,
         )
         void behaviorStateService.setOrder(merged).then((result) => {
-          postBehaviorCatalog(webview, result.ok ? { kind: 'saved' } : { kind: 'save-failed' })
+          postBehaviorCatalog(webview, result.ok ? { kind: 'saved' } : { kind: 'save-failed' }, message.orderRequestId)
         })
         return true
       }

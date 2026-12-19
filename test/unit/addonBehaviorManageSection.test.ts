@@ -105,6 +105,7 @@ function behaviorsPayload(payload: {
   behaviors?: Array<Record<string, unknown>>
   state?: { order?: string[]; disabled?: string[] } | null
   notice?: { kind: 'saved' | 'save-failed' }
+  orderRequestId?: string
 }): HostToWebview {
   const message = {
     kind: 'addons.behaviors',
@@ -113,6 +114,7 @@ function behaviorsPayload(payload: {
       ? null
       : { version: 1, order: payload.state.order ?? [], disabled: payload.state.disabled ?? [] },
     ...(payload.notice !== undefined ? { notice: payload.notice } : {}),
+    orderRequestId: payload.orderRequestId,
   }
   if (!isHostToWebview(message)) {
     throw new Error('addons.behaviors 载荷未通过协议守卫')
@@ -136,6 +138,11 @@ function visibleText(root: HTMLElement): string {
 
 function behaviorRows(harness: ReturnType<typeof makeView>): HTMLElement[] {
   return [...harness.parent.querySelectorAll<HTMLElement>('.vsidian-addons-behaviors-row')]
+}
+
+function lastOrderId(harness: ReturnType<typeof makeView>): string {
+  const requests = harness.sent as { kind: string; orderRequestId: string }[]
+  return requests.filter(m => m.kind === 'addons.behaviorsSetOrder').at(-1)!.orderRequestId
 }
 
 describe('输入行为管理分页：IA 注册与页面结构（#465/#466）', () => {
@@ -266,7 +273,7 @@ describe('输入行为管理分页：行为行呈现与交互（T08 契约延续
     })
   })
 
-  it('调序：上移/下移上送可见全序新序列；首末按钮禁用（回显驱动）', () => {
+  it('把手只响应拖放与方向键：点击和越界不写入，按宿主回显的新序继续移动', () => {
     const harness = makeView()
     openBehaviorsPage(harness)
     harness.dispatch(addonsState([
@@ -274,28 +281,91 @@ describe('输入行为管理分页：行为行呈现与交互（T08 契约延续
     ]))
     harness.dispatch(behaviorsPayload({ behaviors: [INFO_DASH, INFO_SPACE] }))
     const rows = behaviorRows(harness)
-    const upButtons = rows.map((row) => row.querySelector<HTMLButtonElement>('[data-behavior-move=up]')!)
-    const downButtons = rows.map((row) => row.querySelector<HTMLButtonElement>('[data-behavior-move=down]')!)
-    expect(upButtons[0]!.disabled).toBe(true)
-    expect(upButtons[1]!.disabled).toBe(false)
-    expect(downButtons[0]!.disabled).toBe(false)
-    expect(downButtons[1]!.disabled).toBe(true)
-    upButtons[1]!.click()
+    expect(harness.parent.querySelector('[data-behavior-move]')).toBeNull()
+    const handles = rows.map(row => row.querySelector<HTMLButtonElement>('button[draggable=true]')!)
+    const before = harness.sent.length
+    handles[0]!.click()
+    handles[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp' }))
+    handles[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
+    expect(harness.sent).toHaveLength(before)
+    handles[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp' }))
     expect(harness.sent).toContainEqual({
       kind: 'addons.behaviorsSetOrder',
+      orderRequestId: expect.any(String),
       order: [`${ADDON_A}#space-fill`, `${ADDON_A}#dash-fill`],
     })
-    // 宿主权威回显（新序落地）后再次调序：按钮按回显后的全序计算
+    // 宿主权威回显（新序落地）后再次调序
     harness.dispatch(behaviorsPayload({
+      orderRequestId: lastOrderId(harness),
       behaviors: [INFO_DASH, INFO_SPACE],
       state: { order: [`${ADDON_A}#space-fill`, `${ADDON_A}#dash-fill`] },
     }))
     const nextRows = behaviorRows(harness)
-    nextRows[0]!.querySelector<HTMLButtonElement>('[data-behavior-move=down]')!.click()
+    nextRows[0]!.querySelector('button[draggable=true]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
     expect(harness.sent).toContainEqual({
       kind: 'addons.behaviorsSetOrder',
+      orderRequestId: expect.any(String),
       order: [`${ADDON_A}#dash-fill`, `${ADDON_A}#space-fill`],
     })
+  })
+
+  it('回显前连续按两次 ↓：同一项移动两位，中间推送不丢步，失败后从权威位置继续', () => {
+    const harness = makeView()
+    openBehaviorsPage(harness)
+    const behaviors = [INFO_DASH, INFO_SPACE, INFO_TILDE]
+    const [a, b, c] = behaviors.map(entry => `${entry.addonId}#${entry.id}`)
+    const reply = (order: string[], failed = false) => harness.dispatch(behaviorsPayload({
+      orderRequestId: lastOrderId(harness),
+      behaviors, state: { order }, notice: { kind: failed ? 'save-failed' : 'saved' },
+    }))
+    const key = (index: number, key: string) => behaviorRows(harness)[index]!
+      .querySelector('button[draggable=true]')!.dispatchEvent(new KeyboardEvent('keydown', { key }))
+    const orders = () => (harness.sent as { kind: string; order: string[] }[])
+      .filter(m => m.kind === 'addons.behaviorsSetOrder').map(m => m.order)
+    harness.dispatch(behaviorsPayload({ behaviors }))
+    key(0, 'ArrowDown')
+    harness.dispatch(addonsState([]))
+    key(0, 'ArrowDown')
+    key(0, 'ArrowDown') // 待确认位置已到底
+    // 逐项开关写入失败、旧调序应答、常规广播都不能结算这一笔。
+    harness.dispatch(behaviorsPayload({ behaviors, notice: { kind: 'save-failed' } }))
+    harness.dispatch(behaviorsPayload({ behaviors, notice: { kind: 'save-failed' }, orderRequestId: 'stale' }))
+    harness.dispatch(behaviorsPayload({ behaviors, state: { order: [b, a, c] } }))
+    expect(orders()).toEqual([[b, a, c]])
+    const first = lastOrderId(harness)
+    reply([b, a, c])
+    expect(orders()).toEqual([[b, a, c], [b, c, a]])
+    expect(lastOrderId(harness)).not.toBe(first)
+    reply([b, c, a])
+    expect(behaviorRows(harness)[2]!.dataset.behaviorKey).toBe(a)
+    key(2, 'ArrowUp')
+    key(2, 'ArrowUp')
+    reply([b, c, a], true)
+    expect(orders()).toHaveLength(3)
+    key(2, 'ArrowUp')
+    expect(orders().slice(2)).toEqual([[b, a, c], [b, a, c]])
+  })
+
+  it.each([
+    [0, 1, 'ArrowDown', 'after'],
+    [1, 0, 'ArrowUp', 'before'],
+  ] as const)('键盘移动后回显前拖动：按可见落位线插入 %i → %i（%s，%s）', (from, to, key, side) => {
+    const harness = makeView()
+    openBehaviorsPage(harness)
+    const behaviors = [INFO_DASH, INFO_SPACE, INFO_TILDE]
+    harness.dispatch(behaviorsPayload({ behaviors }))
+    const rows = behaviorRows(harness)
+    const handle = rows[from]!.querySelector('button[draggable=true]')!
+    handle.dispatchEvent(new KeyboardEvent('keydown', { key }))
+    handle.dispatchEvent(new Event('dragstart'))
+    rows[to]!.dispatchEvent(new Event('dragover'))
+    expect(rows[to]!.dataset.drop).toBe(side)
+    rows[to]!.dispatchEvent(new Event('drop'))
+    const order = [INFO_SPACE, INFO_DASH, INFO_TILDE].map(entry => `${entry.addonId}#${entry.id}`)
+    harness.dispatch(behaviorsPayload({ behaviors, state: { order }, orderRequestId: lastOrderId(harness) }))
+    expect(harness.sent.filter(m => (m as { kind: string }).kind === 'addons.behaviorsSetOrder'))
+      .toEqual([{ kind: 'addons.behaviorsSetOrder', order, orderRequestId: expect.any(String) }])
+    expect(behaviorRows(harness).map(row => row.dataset.behaviorKey)).toEqual(order)
   })
 
   it('状态一致性：单项关闭与整体停用徽章互相区分，配置行仍在', () => {
@@ -382,7 +452,7 @@ describe('输入行为管理分页：行为行呈现与交互（T08 契约延续
     expect(owner.textContent).toBe(zhCn['addons.behaviorsOwnerLabel'].replace('{label}', ADDON_B))
   })
 
-  it('#464 多语言 name 按当前页面语言渲染：标题与三处 aria 同幅，换包后重渲染跟随', () => {
+  it('#464 多语言 name 按当前页面语言渲染：标题、把手与开关换包后跟随', () => {
     // 复位 zh-cn（其他用例不换包，此处显式装配保证起点确定）
     installLocale('zh-cn', zhCn)
     const harness = makeView()
@@ -402,22 +472,18 @@ describe('输入行为管理分页：行为行呈现与交互（T08 契约延续
     const titleOf = () =>
       harness.parent.querySelector('.vsidian-addons-behaviors-row .vsidian-settings-item-title')!.textContent
     expect(titleOf()).toBe('多语言名称示例')
-    // 三处 aria 用同一 displayName（调序上移/下移与单项开关）
-    const moveUp = harness.parent.querySelector<HTMLElement>('[data-behavior-move=up]')!
-    const moveDown = harness.parent.querySelector<HTMLElement>('[data-behavior-move=down]')!
+    const grip = () => behaviorRows(harness)[0]!.querySelector('button[draggable=true]')!
     const toggle = harness.parent.querySelector<HTMLElement>('input[type=checkbox][data-behavior-key]')!
-    expect(moveUp.getAttribute('aria-label')).toContain('多语言名称示例')
-    expect(moveDown.getAttribute('aria-label')).toContain('多语言名称示例')
+    expect(grip().getAttribute('aria-label')).toContain('多语言名称示例')
     expect(toggle.getAttribute('aria-label')).toContain('多语言名称示例')
-    expect(moveUp.getAttribute('aria-label')).not.toContain('Localized name demo')
+    expect(grip().getAttribute('aria-label')).not.toContain('Localized name demo')
     // 换包 en（installLocale 原子换包 → SettingsPageView.applyLocale → render
     // → 分页 mount 重入）：标题与 aria 就地跟随 en 值
     installLocale('en', en)
     expect(titleOf()).toBe('Localized name demo')
-    const moveUpEn = harness.parent.querySelector<HTMLElement>('[data-behavior-move=up]')!
     const toggleEn = harness.parent.querySelector<HTMLElement>('input[type=checkbox][data-behavior-key]')!
-    expect(moveUpEn.getAttribute('aria-label')).toContain('Localized name demo')
-    expect(moveUpEn.getAttribute('aria-label')).not.toContain('多语言名称示例')
+    expect(grip().getAttribute('aria-label')).toContain('Localized name demo')
+    expect(grip().getAttribute('aria-label')).not.toContain('多语言名称示例')
     expect(toggleEn.getAttribute('aria-label')).toContain('Localized name demo')
     // 复位 zh-cn（避免影响后续用例的 zh 装配假设）
     installLocale('zh-cn', zhCn)
@@ -731,6 +797,67 @@ describe('#474 定位（D12–D15）', () => {
 })
 
 describe('#474 跨页调序视图跟随（D10）', () => {
+  it.each([false, true])('普通广播先于调序确认：跨页保留把手焦点，主动切走不抢回（切走：%s）', (leave) => {
+    const harness = setupPagedHarness(45)
+    document.body.append(harness.parent)
+    try {
+      harness.parent.querySelectorAll<HTMLButtonElement>('.vsidian-addons-behaviors-pager-button')[2]!.click()
+      const rows = behaviorRows(harness)
+      const grip = rows[0]!.querySelector<HTMLButtonElement>('button[draggable=true]')!
+      grip.focus()
+      grip.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp' }))
+      const orderRequestId = lastOrderId(harness)
+      if (leave) rows[1]!.querySelector('input')!.focus()
+      const behaviors = manyBehaviors(45)
+      const order = behaviors.map(entry => `${entry.addonId}#${entry.id}`)
+      ;[order[19], order[20]] = [order[20]!, order[19]!]
+      harness.dispatch(behaviorsPayload({ behaviors, state: { order } }))
+      harness.dispatch(behaviorsPayload({ behaviors, state: { order }, orderRequestId, notice: { kind: 'saved' } }))
+      const current = behaviorRows(harness)
+      if (leave) {
+        expect(document.activeElement).toBe(current[1]!.querySelector('input'))
+        expect(current[1]!.dataset.behaviorKey).toBe(`${ADDON_A}#behavior-21`)
+      } else {
+        expect(current[19]!.dataset.behaviorKey).toBe(`${ADDON_A}#behavior-20`)
+        expect(document.activeElement).toBe(current[19]!.querySelector('button[draggable=true]'))
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp' }))
+        expect(lastOrderId(harness)).not.toBe(orderRequestId)
+        ;[order[18], order[19]] = [order[19]!, order[18]!]
+        expect(harness.sent).toContainEqual({ kind: 'addons.behaviorsSetOrder', order, orderRequestId: lastOrderId(harness) })
+      }
+    } finally {
+      harness.parent.remove()
+    }
+  })
+
+  it('筛选后拖到另一命中行：取消不提交，落下只移动源项，保留隐藏行的相对次序', () => {
+    const harness = makeView()
+    openBehaviorsPage(harness)
+    harness.dispatch(behaviorsViewPayload({
+      page: 1, query: { version: 1, blocks: [{ kind: 'field', field: 'behaviorName', text: '填充' }] },
+    }))
+    harness.dispatch(behaviorsPayload({ behaviors: [INFO_DASH, INFO_SPACE, INFO_TILDE] }))
+    const rows = behaviorRows(harness)
+    expect(rows).toHaveLength(2)
+    const handle = rows[1]!.querySelector('button[draggable=true]')!
+    const target = rows[0]!
+    const before = harness.sent.length
+    handle.dispatchEvent(new Event('dragstart'))
+    target.dispatchEvent(new Event('dragover'))
+    expect(target.dataset.drop).toBe('before')
+    handle.dispatchEvent(new Event('dragend'))
+    expect(target.dataset.drop).toBeUndefined()
+    target.dispatchEvent(new Event('drop'))
+    expect(harness.sent).toHaveLength(before)
+    handle.dispatchEvent(new Event('dragstart'))
+    target.dispatchEvent(new Event('drop'))
+    expect(harness.sent.slice(before)).toEqual([{
+      kind: 'addons.behaviorsSetOrder',
+      orderRequestId: expect.any(String),
+      order: [`${ADDON_B}#tilde-fill`, `${ADDON_A}#dash-fill`, `${ADDON_A}#space-fill`],
+    }])
+  })
+
   it('第 2 页行上移跨页：回显后视图跟随该行跳回第 1 页并保持可见', () => {
     const harness = setupPagedHarness(45)
     // 跳到第 2 页
@@ -738,14 +865,18 @@ describe('#474 跨页调序视图跟随（D10）', () => {
     buttons[2]!.click()
     expect(harness.parent.querySelector('.vsidian-addons-behaviors-pager-indicator')!.textContent).toBe(pageIndicatorText(2, 3))
     // 第 2 页首行（全序第 20 项 behavior-20）上移：与 behavior-19 交换
-    const up = harness.parent.querySelector<HTMLButtonElement>('[data-behavior-move=up]')!
-    up.click()
+    const handle = behaviorRows(harness)[0]!.querySelector('button[draggable=true]')!
+    handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp' }))
     // 宿主权威回显（新序）
     const behaviors = manyBehaviors(45) as Array<{ addonId: string; id: string; name: string; history: string }>
     const reordered = [...behaviors]
     ;[reordered[19], reordered[20]] = [reordered[20]!, reordered[19]!]
+    expect(harness.sent).toContainEqual({
+      kind: 'addons.behaviorsSetOrder', orderRequestId: expect.any(String), order: reordered.map(entry => `${entry.addonId}#${entry.id}`),
+    })
     harness.dispatch(behaviorsPayload({
       behaviors: reordered,
+      orderRequestId: lastOrderId(harness),
       state: { order: reordered.map((entry) => `${entry.addonId}#${entry.id}`) },
     }))
     // 视图跟随被移动行（behavior-20 现在全序第 19 位 = 第 1 页末尾）

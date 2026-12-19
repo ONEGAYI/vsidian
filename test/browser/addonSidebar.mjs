@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { artifactPath, chromium } from './runtime.mjs'
 import { buildZhLocaleIsland } from './localeIsland.mjs'
 import { buildSettingsMain } from './settingsBundle.mjs'
@@ -201,6 +201,42 @@ try {
   const addonsList = page.locator('.vsidian-addons-list')
   await addonsList.waitFor()
   assert.match(await addonsList.innerText(), /Plain/, '纯运行组件仍在「附加组件」页列表呈现')
+  // 图标按组件 ID 回填，不依赖官方分组或启停状态；坏图和缺图保持同一占位。
+  const icons = addonsList.locator('.vsidian-addon-icon')
+  assert.equal(await icons.count(), 7)
+  const src = 'data:image/png;base64,' + await readFile(path.join(root, 'media/vsidian-icon-256.png'), 'base64')
+  await page.evaluate(src => {
+    window.dispatchEvent(new MessageEvent('message', { source: window, data: {
+      kind: 'addons.icons', icons: [
+        { id: 'a.third-off', src }, { id: 'onegayi.core', src: 'data:image/png;base64,AAAA' },
+      ],
+    } }))
+  }, src)
+  const loaded = icons.nth(3).locator('img')
+  await loaded.waitFor()
+  await loaded.evaluate(img => img.decode())
+  await icons.first().locator('img').waitFor({ state: 'detached' })
+  assert.equal(await icons.locator('img').count(), 1)
+  assert.equal(await loaded.evaluate(img => img.naturalWidth), 256)
+  for (const index of [0, 1, 3]) {
+    const geometry = await icons.nth(index).evaluate(el => {
+      const box = el.getBoundingClientRect()
+      const art = el.querySelector('img, svg')
+      const title = el.closest('.vsidian-settings-item').querySelector('.vsidian-settings-item-title')
+      return [box.width, box.height, art.getBoundingClientRect().width, title.getBoundingClientRect().left - box.right]
+    })
+    assert.deepEqual(geometry, [40, 40, index === 3 ? 40 : 20, 12])
+  }
+  await page.screenshot({ path: path.join(artifacts, 'addon-icons.jpg'), quality: 80 })
+  // 组标题按规范负边距通栏，检查实际滚动容器和每行内容是否越界。
+  await page.setViewportSize({ width: 650, height: 760 })
+  assert.equal(await page.locator('.vsidian-settings-main').evaluate(el => el.scrollWidth <= el.clientWidth), true)
+  assert.equal(await addonsList.locator('.vsidian-settings-item-label').evaluateAll(rows => rows.every(row => {
+    const text = row.querySelector('.vsidian-settings-item-copy').getBoundingClientRect()
+    const actions = row.querySelector('.vsidian-addons-entry-actions').getBoundingClientRect()
+    return row.scrollWidth <= row.clientWidth && actions.top >= text.bottom && actions.left === text.left
+  })), true)
+  await page.setViewportSize({ width: 1100, height: 760 })
   // #554 附加组件页：组件条目不整组点亮——「附加组件」选项按钮按当前页
   // 高亮（绘制层：选中底色），全部组件条目保持透明底
   assert.equal(await pageItems.count(), 1, '附加组件页唯一选中是「附加组件」选项按钮')
