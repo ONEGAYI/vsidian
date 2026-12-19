@@ -320,6 +320,7 @@ export function groupIcon(kind: SettingsGroupIcon): SVGSVGElement | HTMLSpanElem
 }
 
 type ReorderChange = { order: string[]; moved: string }
+type DropTarget = { key: string; side: 'before' | 'after' }
 
 /** 每个分页一份。宿主回显前按稳定键累积移动，只保留最新目标顺序。
  *  视图始终画宿主顺序，不把其他状态推送或重复回显当成写入确认。 */
@@ -353,12 +354,21 @@ export class SettingsReorder {
     this.commit(change.order, change.moved)
   }
 
-  move(keys: readonly string[], moved: string, target: number | string): void {
+  move(keys: readonly string[], moved: string, target: -1 | 1 | DropTarget): void {
     const order = [...(this.queued?.order ?? this.inFlight?.order ?? keys)]
     const from = order.indexOf(moved)
-    const to = typeof target === 'number' ? from + target : order.indexOf(target)
-    if (from < 0 || from === to || to < 0 || to >= order.length) return
+    if (from < 0) return
     order.splice(from, 1)
+    // 先移除源项，再按画线时确定的方向插入；待确认顺序可能已与 DOM 相反。
+    let to: number
+    if (typeof target === 'number') {
+      to = from + target
+    } else {
+      const anchor = order.indexOf(target.key)
+      if (anchor < 0) return
+      to = anchor + (target.side === 'after' ? 1 : 0)
+    }
+    if (from === to || to < 0 || to > order.length) return
     order.splice(to, 0, moved)
     this.submit({ order, moved })
   }
@@ -378,6 +388,7 @@ export function createReorderHandle(
   }
   return (row: HTMLElement, key: string, name: string) => {
     const index = keys.indexOf(key)
+    const dropTarget = (from: number): DropTarget => ({ key, side: from < index ? 'after' : 'before' })
     const handle = element('button', 'vsidian-settings-grip')
     handle.type = 'button'
     handle.draggable = true
@@ -405,7 +416,7 @@ export function createReorderHandle(
       clear()
       if (dragging === index) return
       indicator = row
-      row.dataset.drop = dragging < index ? 'after' : 'before'
+      row.dataset.drop = dropTarget(dragging).side
     })
     row.addEventListener('dragleave', event => {
       if (indicator === row && !row.contains(event.relatedTarget as Node | null)) clear()
@@ -414,7 +425,7 @@ export function createReorderHandle(
       if (dragging === undefined) return
       event.preventDefault()
       clear()
-      reorder.move(keys, keys[dragging], key)
+      if (dragging !== index) reorder.move(keys, keys[dragging], dropTarget(dragging))
       dragging = undefined
     })
     return handle

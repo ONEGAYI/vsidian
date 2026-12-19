@@ -329,6 +329,28 @@ describe('输入行为管理分页：行为行呈现与交互（T08 契约延续
     expect(orders().slice(2)).toEqual([[b, a, c], [b, a, c]])
   })
 
+  it.each([
+    [0, 1, 'ArrowDown', 'after'],
+    [1, 0, 'ArrowUp', 'before'],
+  ] as const)('键盘移动后回显前拖动：按可见落位线插入 %i → %i（%s，%s）', (from, to, key, side) => {
+    const harness = makeView()
+    openBehaviorsPage(harness)
+    const behaviors = [INFO_DASH, INFO_SPACE, INFO_TILDE]
+    harness.dispatch(behaviorsPayload({ behaviors }))
+    const rows = behaviorRows(harness)
+    const handle = rows[from]!.querySelector('button[draggable=true]')!
+    handle.dispatchEvent(new KeyboardEvent('keydown', { key }))
+    handle.dispatchEvent(new Event('dragstart'))
+    rows[to]!.dispatchEvent(new Event('dragover'))
+    expect(rows[to]!.dataset.drop).toBe(side)
+    rows[to]!.dispatchEvent(new Event('drop'))
+    const order = [INFO_SPACE, INFO_DASH, INFO_TILDE].map(entry => `${entry.addonId}#${entry.id}`)
+    harness.dispatch(behaviorsPayload({ behaviors, state: { order } }))
+    expect(harness.sent.filter(m => (m as { kind: string }).kind === 'addons.behaviorsSetOrder'))
+      .toEqual([{ kind: 'addons.behaviorsSetOrder', order }])
+    expect(behaviorRows(harness).map(row => row.dataset.behaviorKey)).toEqual(order)
+  })
+
   it('状态一致性：单项关闭与整体停用徽章互相区分，配置行仍在', () => {
     const harness = makeView()
     openBehaviorsPage(harness)
