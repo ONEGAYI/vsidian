@@ -72,6 +72,11 @@ export function currentLocaleLang(): string {
   return current?.lang ?? ''
 }
 
+/** 按需加载的独立渲染入口复用当前包，不回读可能已过期的首帧数据岛。 */
+export function currentLocaleBundle(): MessageBundle {
+  return current?.messages ?? {}
+}
+
 /** 订阅语言包装配（每次 installLocale 后触发）；返回取消函数 */
 export function onLocaleChanged(listener: () => void): () => void {
   listeners.add(listener)

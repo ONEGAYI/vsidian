@@ -90,6 +90,12 @@ describe('ThemeSelectionSection（单选页签体）', () => {
     expect(radios.find((r) => r.value === 'default')!.checked).toBe(false)
     // 页签体为单选语义（radiogroup）
     expect(parent.querySelector('.vsidian-theme-options')!.getAttribute('role')).toBe('radiogroup')
+    for (const radio of radios) {
+      const row = radio.closest('label')!
+      const badge = row.querySelector('[data-diagram-sample]')!
+      expect(badge.querySelector('svg')).not.toBeNull()
+      expect(badge.nextElementSibling?.classList.contains('vsidian-theme-option-name')).toBe(true)
+    }
   })
 
   it('radio change 发 settings.set 单键补丁（新键完整身份——旧 Mermaid 键已随 #535 退役）', () => {

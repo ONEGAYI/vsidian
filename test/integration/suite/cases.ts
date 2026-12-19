@@ -22536,10 +22536,27 @@ export const cases: Array<[string, () => Promise<void>]> = [
       assert(applied.paint?.editorTheme?.heading1Color === expectedH1,
         `折光 H1 色应匹配当前极性（期望 ${expectedH1}，实际 ${applied.paint?.editorTheme?.heading1Color}）`)
 
+      // 同一文档从紧凑的工图切到宽松的书信，不靠重开面板刷新字号与行高。
+      await waitSettings({ [APPEARANCE_EDITOR_THEME_KEY]: 'blueprint' })
+      const plan = await waitViewState(file, (v) => v.paint?.editorTheme?.id === 'blueprint')
+      await waitSettings({ [APPEARANCE_EDITOR_THEME_KEY]: 'letterpress' })
+      const letter = await waitViewState(file, (v) => v.paint?.editorTheme?.id === 'letterpress')
+      const a = plan.typography?.live
+      const b = letter.typography?.live
+      assert(a?.fontFamily && b?.fontFamily && a.fontFamily !== b.fontFamily, '蓝晒与手札须使用不同的正文字体')
+      assert(a?.fontSizePx && b?.fontSizePx && b.fontSizePx - a.fontSizePx === 4, '手札正文字号应比蓝晒大 4px')
+      assert(a?.lineHeightPx && b?.lineHeightPx && b.lineHeightPx > a.lineHeightPx, '手札行距应比蓝晒宽松')
+      assert(plan.paint?.editorTheme?.color !== letter.paint?.editorTheme?.color, '切换后正文墨色应改变')
+      assert(plan.paint?.editorTheme?.heading1Color !== letter.paint?.editorTheme?.heading1Color, '标题颜色应同步改变')
+
       await waitSettings({ [APPEARANCE_EDITOR_THEME_KEY]: 'default' })
       const restored = await waitViewState(file, (v) => v.paint?.editorTheme?.id === 'default')
       assert(restored.paint?.editorTheme?.backgroundColor === baseline.paint?.editorTheme?.backgroundColor,
         '切回 default 后背景色应恢复基线')
+      assert(restored.typography?.live?.fontFamily === baseline.typography?.live?.fontFamily &&
+        restored.typography?.live?.fontSizePx === baseline.typography?.live?.fontSizePx &&
+        restored.typography?.live?.lineHeightPx === baseline.typography?.live?.lineHeightPx,
+        '切回 default 后正文应恢复宿主字体、字号与行高')
     } finally {
       await waitSettings({ [APPEARANCE_EDITOR_THEME_KEY]: 'default' })
       await vscode.commands.executeCommand('workbench.action.closeAllEditors')

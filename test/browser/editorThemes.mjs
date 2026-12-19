@@ -1,4 +1,4 @@
-// 内置编辑器主题（「折光 · 暖纸 / 暗金」）真实 Chromium 绘制层回归：
+// 内置编辑器主题真实 Chromium 绘制层回归：
 // 1. default 基线使用宿主变量，不激活 data-vsidian-editor-theme
 // 2. 切 appearance.editorTheme='refraction'（浅色 vscode-light）：
 //    暖纸底色 #fdfbf7、暖褐正文 #2b1d14、H1 #3a2416、Callout 12px 圆角与左彩条、
@@ -7,17 +7,22 @@
 //    暖炭底色 #1e1c1a、米白正文 #e8dfd4、鎏金 H1 #f5c478、阅读模式同源呈现
 // 4. 用户 CSS 片段（加载在内置样式表之后）优先级严格高于「折光」内置主题
 // 5. 切回 default 完整恢复宿主默认变量与视觉呈现
+// 6. 排版主题的两视图及浮窗 Live 同源性、明暗对比度、字号跟随与用户覆盖
+// 7. 所有主题的主按钮普通态、悬停态对比度
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build, artifactPath, chromium } from './runtime.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-const output = artifactPath(root, 'editorThemes/editorThemes.js')
+const outdir = artifactPath(root, 'editorThemes')
 await build({
-  entryPoints: [path.join(root, 'test/browser/editorThemesFixture.ts')],
+  entryPoints: {
+    editorThemes: path.join(root, 'test/browser/editorThemesFixture.ts'),
+    hoverLive: path.join(root, 'test/browser/hoverLiveFixture.ts'),
+  },
   bundle: true,
-  outfile: output,
+  outdir,
   format: 'iife',
   loader: { '.svg': 'file', '.woff2': 'file' },
   assetNames: 'assets/[name]',
@@ -25,6 +30,7 @@ await build({
 
 const HOST_LIGHT_VARS = `
   html {
+    --vscode-editor-font-size: 14px;
     --vscode-editor-background: rgb(255, 255, 255);
     --vscode-editor-foreground: rgb(31, 31, 31);
     --vscode-editorCursor-foreground: rgb(0, 0, 0);
@@ -42,7 +48,10 @@ const DOC = [
   '',
   '# 折光主题主标题',
   '',
-  '正文段落含 `inlineCode` 与 [外链](https://example.com)。',
+  '正文段落含 **粗体**、*斜体*、`inlineCode` 与 [外链](https://example.com)。==[航海日志](https://example.com)==',
+  '',
+  '## 第二章',
+  '### 第三节',
   '',
   '> [!tip] 排版提示',
   '> 左侧应绘制暖色 3px 杂志彩条与 12px 圆角。',
@@ -66,8 +75,8 @@ try {
 
   await page.setContent('<html lang="zh-CN"><body class="vscode-light"><div id="app"></div></body></html>')
   await page.addStyleTag({ content: HOST_LIGHT_VARS })
-  await page.addStyleTag({ path: output.replace(/\.js$/, '.css') })
-  await page.addScriptTag({ path: output })
+  await page.addStyleTag({ path: path.join(outdir, 'editorThemes.css') })
+  await page.addScriptTag({ path: path.join(outdir, 'editorThemes.js') })
 
   await page.evaluate((text) => {
     window.initThemeDoc(text)
@@ -227,9 +236,14 @@ try {
   assert.equal(restored?.editorTheme?.backgroundColor, 'rgb(255, 255, 255)', '切回 default 后背景应恢复宿主白底')
   assert.equal(restored?.editorTheme?.heading1Color, 'rgb(31, 31, 31)', '切回 default 后 H1 应恢复宿主前景')
 
-  // ---- 6. 真实 YAML 属性浮层主按钮（保存 + 确认保存）WCAG 2.2 对比度回归（vsidianPR812-001）----
-  // 覆盖：暖纸 / 暗金 / 高对比浅色 / 高对比深色 / Default 控制组，实测普通态与悬停态 ≥ 4.5:1
+  // color-mix(in srgb, …) 的计算色以 0–1 小数返回，计算前不取整。
   const parseRgb = (cssColor) => {
+    const srgb = /^color\(srgb ([^ ]+) ([^ ]+) ([^ ]+)\)$/.exec(cssColor)
+    if (srgb) {
+      const channels = srgb.slice(1).map(Number)
+      assert.ok(channels.every(c => c >= 0 && c <= 1), `无效 sRGB 色值: ${cssColor}`)
+      return channels.map(c => c * 255)
+    }
     const m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(cssColor)
     assert.ok(m, `无法解析计算色值: ${cssColor}`)
     return [Number(m[1]), Number(m[2]), Number(m[3])]
@@ -269,6 +283,146 @@ try {
     }
   }
 
+  // ---- 6. 排版主题的两视图与用户片段优先级 ----
+  // 浮窗直接挂在 #app，不能依赖主 Live 容器继承字重和字距。
+  const hover = await browser.newPage()
+  hover.on('pageerror', (error) => errors.push(error.message))
+  await hover.setContent('<html lang="zh-CN"><body class="vscode-light"><div id="app"></div></body></html>')
+  await hover.addStyleTag({ content: HOST_LIGHT_VARS })
+  await hover.addStyleTag({ path: path.join(outdir, 'editorThemes.css') })
+  await hover.addScriptTag({ path: path.join(outdir, 'hoverLive.js') })
+  await hover.evaluate(() => {
+    window.initHoverLiveDoc('参阅 [[目标笔记]]。', 'live')
+    window.applyHoverLiveSettings({ 'hover.liveDirect': true, 'appearance.editorTheme': 'signal' })
+  })
+  await hover.locator('.vsidian-wikilink').first().waitFor()
+  await hover.evaluate(() => window.hoverPtr('live-wikilink', 'enter'))
+  const popup = hover.locator('.vsidian-hover-popup-live .cm-content')
+  await popup.waitFor()
+  const typography = el => {
+    const { fontFamily, fontSize, fontWeight, lineHeight, letterSpacing } = getComputedStyle(el)
+    return { fontFamily, fontSize, fontWeight, lineHeight, letterSpacing }
+  }
+  const parentText = await hover.locator('.vsidian-view-live .cm-content').evaluate(typography)
+  assert.equal(parentText.fontWeight, '550', '信号主文应取得主题字重')
+  assert.deepEqual(await popup.evaluate(typography), parentText, '悬停笔记内的 Live 排版应与主文一致')
+  await hover.close()
+
+  // 观察段落、语义标题和行内内容本身，而非只检查根节点是否声明了变量。
+  const readTypesetting = (mode) => page.evaluate((mode) => {
+    const live = mode === 'live'
+    const root = document.querySelector('.vsidian-view-' + mode)
+    const strong = root.querySelector(live ? '.vsidian-strong' : '.vsidian-reading-paragraph strong')
+    const line = strong.closest(live ? '.cm-line' : 'p')
+    const font = (el) => {
+      const s = getComputedStyle(el)
+      return {
+        family: s.fontFamily, size: parseFloat(s.fontSize), weight: Number(s.fontWeight),
+        line: parseFloat(s.lineHeight), tracking: s.letterSpacing, ink: s.color,
+      }
+    }
+    const heading = (lv) => root.querySelector(live ? '.vsidian-header-' + lv : '.vsidian-reading-heading-' + lv + ' h' + lv)
+    const h1 = heading(1)
+    const h1Block = h1.closest(live ? '.cm-line' : '.vsidian-reading-block')
+    const code = line.querySelector(live ? '.vsidian-inline-code' : 'code')
+    const mark = line.querySelector(live ? '.vsidian-highlight' : 'mark')
+    const markedLink = mark.querySelector(live ? '.vsidian-link' : 'a')
+    // 用浏览器将半透明高亮叠到实际纸色上，不能把未混合的荧光笔颜色当作底色。
+    const ctx = document.createElement('canvas').getContext('2d')
+    for (const layer of [document.body, mark, markedLink]) {
+      ctx.fillStyle = getComputedStyle(layer).backgroundColor
+      ctx.fillRect(0, 0, 1, 1)
+    }
+    const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
+    return {
+      id: document.body.dataset.vsidianEditorTheme,
+      paper: getComputedStyle(document.body).backgroundColor,
+      body: font(line), headings: [1, 2, 3].map(lv => font(heading(lv))),
+      ornament: getComputedStyle(h1Block).backgroundImage,
+      strong: font(strong).weight,
+      strongMark: getComputedStyle(strong).backgroundImage,
+      emphasis: getComputedStyle(line.querySelector(live ? '.vsidian-emphasis' : 'em')).fontStyle,
+      mono: font(code).family, codeBg: getComputedStyle(code).backgroundColor,
+      link: font(line.querySelector(live ? '.vsidian-link' : 'a')).ink,
+      markedLink: font(markedLink).ink, markedPaper: `rgb(${r}, ${g}, ${b})`,
+      visible: line.getBoundingClientRect().height > 0 && h1.getBoundingClientRect().width > 0,
+    }
+  }, mode)
+  const sizes = {
+    ricepaper: 18, gazette: 16, blueprint: 15, herbarium: 17, signal: 16,
+    sonata: 18, carbon: 16, sorbet: 17, transit: 15, letterpress: 19,
+  }
+  const baseline = await readTypesetting('live')
+  const bodyStyles = new Set()
+  const bodyFamilies = new Set()
+  const bodyWeights = new Set()
+  const bodyTracking = new Set()
+  for (const [theme, size] of Object.entries(sizes)) {
+    let light
+    for (const polarity of ['vscode-light', 'vscode-dark']) {
+      await page.evaluate(({ theme, polarity }) => {
+        document.body.className = polarity
+        window.pushSettings({ 'appearance.editorTheme': theme }, true)
+      }, { theme, polarity })
+      const label = theme + ' ' + polarity
+      const live = await readTypesetting('live')
+      assert.equal(live.id, theme, label)
+      assert.equal(live.body.size, size, label)
+      assert.ok(live.visible && live.body.line >= size * 1.4, label)
+      assert.ok(contrastRatio(live.body.ink, live.paper) >= 7, label + ' 正文对比度')
+      assert.ok(contrastRatio(live.link, live.paper) >= 4.5, label + ' 链接对比度')
+      assert.notEqual(live.markedPaper, live.paper, label + ' 高亮底色应可见')
+      const markedRatio = contrastRatio(live.markedLink, live.markedPaper)
+      assert.ok(markedRatio >= 4.5, `${label} 高亮内链接对比度 ${markedRatio.toFixed(2)}:1`)
+      const [h1, h2, h3] = live.headings
+      assert.ok(h1.size > h2.size && h2.size > h3.size && h3.size > size, label + ' 标题级差')
+      assert.notEqual(live.ornament, 'none', label + ' 章题签名')
+      assert.ok(h1.weight >= live.body.weight && live.strong > live.body.weight, label + ' 字重')
+      if (theme === 'signal') {
+        // 中文字体没有中间字重时，正文和粗体可能映射到同一字面。
+        assert.notEqual(live.strongMark, 'none', label + ' 粗体须保留独立的信号标记')
+      }
+      assert.equal(live.emphasis, 'italic', label)
+      assert.match(live.mono, /monospace/, label)
+      assert.notEqual(live.codeBg, live.paper, label)
+      if (polarity === 'vscode-light') {
+        light = live
+        bodyStyles.add([live.body.family, live.body.size, live.body.weight, live.body.line, live.body.tracking].join('|'))
+        bodyFamilies.add(live.body.family)
+        bodyWeights.add(live.body.weight)
+        bodyTracking.add(live.body.tracking)
+        await page.evaluate(() => document.body.classList.add('vscode-high-contrast'))
+        assert.equal((await readTypesetting('live')).paper, live.paper, label + ' 高对比浅色')
+        await page.evaluate(() => document.body.classList.remove('vscode-high-contrast'))
+      } else {
+        assert.notEqual(live.paper, light.paper, label + ' 底纸须翻转')
+      }
+      await page.evaluate(() => window.setThemeMode('reading'))
+      await page.locator('.vsidian-reading-heading-1').first().waitFor()
+      assert.deepEqual(await readTypesetting('reading'), live, label + ' 两模式正文、标题和富文本应一致')
+      await page.evaluate(() => window.setThemeMode('live'))
+      await page.locator('.vsidian-header-1').first().waitFor()
+    }
+  }
+  assert.equal(bodyStyles.size, 10, '十种不同的正文排版（不含颜色）')
+  assert.equal(bodyFamilies.size, 10, '每款主题均有独立的中英文字体栈')
+  assert.ok(bodyWeights.size >= 3 && bodyTracking.size >= 3, '不同主题须应用不同字重与字距')
+  await page.evaluate(() => document.documentElement.style.setProperty('--vscode-editor-font-size', '20px'))
+  assert.equal((await readTypesetting('live')).body.size, sizes.letterpress + 6)
+  const typographySnippet = await page.addStyleTag({
+    content: '#app { --vsidian-content-font-family: serif; --vsidian-content-font-size: 22px; --vsidian-content-line-height: 2; }',
+  })
+  const custom = (await readTypesetting('live')).body
+  assert.deepEqual([custom.family, custom.size, custom.line], ['serif', 22, 44])
+  await typographySnippet.evaluate(el => el.remove())
+  await page.evaluate(() => {
+    document.documentElement.style.removeProperty('--vscode-editor-font-size')
+    document.body.className = 'vscode-light'
+    window.pushSettings({ 'appearance.editorTheme': 'default' }, true)
+  })
+  assert.deepEqual(await readTypesetting('live'), baseline, '停用排版主题后完整恢复基线')
+
+  // ---- 7. YAML 属性浮层的保存与确认保存按钮（vsidianPR812-001）：普通态和悬停态 ≥ 4.5:1 ----
   // 打开 YAML 属性浮层并修改草稿使「保存」按钮启用（不保存回文档）
   await page.locator('button.vsidian-fm-edit').click()
   const fmPopover = page.locator('.vsidian-fm-popover')
@@ -286,6 +440,9 @@ try {
     { label: '折光 · 高对比浅色（vscode-light + vscode-high-contrast）', theme: 'refraction', classes: ['vscode-light', 'vscode-high-contrast'] },
     { label: '折光 · 暗金（vscode-dark）', theme: 'refraction', classes: ['vscode-dark'] },
     { label: '折光 · 高对比深色（vscode-high-contrast）', theme: 'refraction', classes: ['vscode-high-contrast'] },
+    ...Object.keys(sizes).flatMap(theme => ['vscode-light', 'vscode-dark'].map(polarity => ({
+      label: theme + ' ' + polarity, theme, classes: [polarity],
+    }))),
   ]
   for (const row of matrix) {
     await page.evaluate(({ theme, classes }) => {
@@ -314,7 +471,7 @@ try {
   }
 
   assert.deepEqual(errors, [], '无页面运行时错误')
-  console.log('[editorThemes][PASS] 折光双态（暖纸/暗金）、光标、Callout、主按钮对比度（≥4.5:1）、阅读模式与用户 CSS 片段优先序全通过')
+  console.log('[editorThemes][PASS] 折光与 10 套排版主题明暗双态、两视图、正文与主按钮对比度、片段优先级与基线恢复')
 } finally {
   await browser.close()
 }

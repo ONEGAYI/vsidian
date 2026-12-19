@@ -44,7 +44,8 @@
 | 渲染提供者（来源） | 按围栏实际来源读文件与错误定位（API 1.9.0 / 1.10.0） | `sdk.renderers.references`、`revealLine` | 编辑器页 | [渲染与主题](guide/renderers-and-themes.md#从围栏所在的笔记读取文件) |
 | 渲染提供者（别名） | 忽略大小写与热更新别名（API 1.9.0 起） | `aliases`、`caseInsensitive`、`updateAliases` | 编辑器页 | [渲染与主题](guide/renderers-and-themes.md#热更新围栏别名) |
 | 渲染提供者（依赖） | 文件变更订阅与缓存分区（API 1.9.0 起） | `references.watch`、`cachePartition` | 编辑器页 | [渲染与主题](guide/renderers-and-themes.md#订阅文件变化与隔离缓存) |
-| 主题 | 主题元数据登记与深浅色/高对比环境 | `ctx.themes.register`、`sdk.themeEnvironment` | 宿主 / 编辑器页 | [渲染与主题](guide/renderers-and-themes.md#统一主题与主题环境) |
+| 编辑器主题 | 排版、配色、灯牌与 Markdown 预览 | `ctx.themes.register` | 宿主 | [登记编辑器主题](guide/renderers-and-themes.md#登记编辑器主题) |
+| 图表主题 | 灯牌、预设样图与深浅色/高对比环境 | `ctx.themes.register`、`sdk.themeEnvironment` | 宿主 / 编辑器页 | [渲染与主题](guide/renderers-and-themes.md#图表主题与主题环境) |
 | 运行资源 | 预下载、离线 ZIP、按名受控读取（API 1.9.0 起） | `ctx.runtimeResources` | 宿主 `setup` / `enable` | [资源与工具](guide/tools-and-resources.md#运行资源管理与读取) |
 | 系统工具 | 登记、选择与复查执行机程序路径（API 1.9.0 起） | `setup.tools`、`settingsControls.resource` | 宿主 `setup` / 设置页 | [资源与工具](guide/tools-and-resources.md#系统工具路径配置) |
 | 受控执行 | 按来源与程序授权运行、取消与 `engineKey`（API 1.9.0 起） | `setup.tools.register(name, profile)`、`sdk.renderers.execution` | 宿主 `setup` / 编辑器页 | [资源与工具](guide/tools-and-resources.md#按来源运行已登记的程序) |
@@ -72,7 +73,7 @@
 | `§5` 样例入口、`§6` 调试 | [入门、构建与调试](guide/getting-started.md) |
 | `§7` 版本、兼容与迁移 | [横向契约、实验入口与版本兼容](guide/experimental-and-contracts.md#版本兼容与移除规则) |
 | `§8` 文档维护入口 | 本页第 5 节 |
-| `§9` 统一主题与主题环境 | [渲染提供者与主题](guide/renderers-and-themes.md#统一主题与主题环境) |
+| `§9` 统一主题与主题环境 | [渲染提供者与主题](guide/renderers-and-themes.md#图表主题与主题环境) |
 | `§10` 历史批次索引 | 2026-10 扩展批次已全部落地，T08 内核退役已在 Vsidian 1.2.0 完成（历史批次记录保留于 Git 历史） |
 
 ## 5. 维护入口（本体维护者）

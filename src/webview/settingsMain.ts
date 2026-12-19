@@ -87,6 +87,7 @@ const styleRef = new StyleReferenceSection(
 // 外观「编辑器主题」单选页签体（内置视觉主题，authority 在 settings.snapshot/changed）
 const editorThemeSelection = new EditorThemeSelectionSection({
   postMessage: (message) => vscode.postMessage(message),
+  catalogChanged: () => refreshSearch(),
 })
 // #546 T07 主题目录 store + 「图表主题」单选页签体（目录权威在宿主，装载即拉取
 // addons.themesGet；addons.themesState 推送对账）
@@ -204,6 +205,14 @@ window.addEventListener('message', (event) => {
   // 不承载 iframe，无现实注入向量——此为一致性与纵深防御（两个 webview
   // 同一桥形态同一信任规则，未来向设置页引入嵌入内容时不留静默缺口）
   if (!isTrustedHostMessageSource(event.source, event.origin)) {
+    return
+  }
+  if (event.data?.kind === 'addons.editorThemes') {
+    editorThemeSelection.handleHostMessage(event.data)
+    return
+  }
+  if (isHostToWebview(event.data) && event.data.kind === 'addons.diagramPreviewResult') {
+    themeSelection.acceptPreview(event.data.requestId, event.data.svg)
     return
   }
   // 只有管理列表消费图片，避免每个分页重复校验整批 base64。

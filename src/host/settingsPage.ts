@@ -489,6 +489,7 @@ export function createSettingsPage(
       case 'addons.retry':
       case 'addons.commandCatalogGet':
       case 'addonCallouts.select':
+      case 'addons.diagramPreview':
       case 'addons.themesGet': // #546 T07 装载回填：接线应答 themesState；曾漏转发致主题候选永不出现（2026-10-20 修复）
       case 'addons.behaviorsSetDisabled':
       case 'addons.suggestionsGet':
@@ -807,6 +808,9 @@ function buildSettingsPageHtml(
     `style-src ${webview.cspSource}`,
   ].join('; ')
   const editorThemeAttr = editorThemeHtmlAttr(editorTheme)
+  const preview = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'out', 'webview', 'editorThemePreview.js'))
+  const mainStyle = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'out', 'webview', 'main.css'))
+  const diagram = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'out', 'webview', 'mermaid.js'))
   return `<!DOCTYPE html>
 <html lang="${locale}"${editorThemeAttr}>
 <head>
@@ -817,7 +821,7 @@ function buildSettingsPageHtml(
 <title>${settingsPageTitle()}</title>
 </head>
 <body${editorThemeAttr}>
-<div id="app"></div>
+<div id="app" data-theme-preview="${preview}" data-theme-styles="${mainStyle}" data-diagram-preview="${diagram}"></div>
 ${buildLocaleIslandHtml(locale, LOCALE_MESSAGES[locale])}
 <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>

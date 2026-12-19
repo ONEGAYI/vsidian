@@ -94,6 +94,20 @@ export const addonThemeCases: Array<[string, () => Promise<void>]> = [
       for (const uri of uris) {
         await wait('普通同语言首选在主题选中前实际生效', async () => (await paint(uri))?.containers.some((item) => item.provider === `${PLAIN_ID}/mermaid-alt` && item.width > 0) ? true : undefined)
       }
+      const editorRef = `${ID}/lagoon`
+      const checkEditor = async (active: boolean) => {
+        for (const uri of uris) {
+          await wait('编辑器主题随注册回收与恢复', async () => {
+            const view = await vscode.commands.executeCommand<{ paint?: { editorTheme?: { id: string; backgroundColor: string } } }>(
+              `${PREFIX}requestViewState`, uri.toString(), 0)
+            const theme = view?.paint?.editorTheme
+            if (!active) return theme?.id === 'default' ? true : undefined
+            return theme?.id === editorRef && ['rgb(228, 255, 249)', 'rgb(8, 45, 49)'].includes(theme.backgroundColor) ? true : undefined
+          })
+        }
+      }
+      await vscode.commands.executeCommand(`${PREFIX}setSettings`, { 'appearance.editorTheme': editorRef })
+      await checkEditor(true)
       await setPreferred(REF)
       await waitForTheme()
 
@@ -115,11 +129,14 @@ export const addonThemeCases: Array<[string, () => Promise<void>]> = [
       }
       await vscode.commands.executeCommand(`${PREFIX}addonSetEnabled`, { addonId: ID, enabled: false })
       await waitForFallback('停用')
+      await checkEditor(false)
       await vscode.commands.executeCommand(`${PREFIX}addonSetEnabled`, { addonId: ID, enabled: true })
       await waitForTheme()
       await vscode.commands.executeCommand(`${ID}.withdrawTheme`)
       await waitForFallback('撤销登记')
+      await checkEditor(false)
       await vscode.commands.executeCommand(`${ID}.restoreTheme`)
+      await checkEditor(true)
       await waitForTheme()
       await vscode.commands.executeCommand(`${PREFIX}addonChannelRequest`, { addonId: ID, topic: 'theme.crash', payload: null })
       await waitForFallback('整组件故障')
@@ -131,7 +148,9 @@ export const addonThemeCases: Array<[string, () => Promise<void>]> = [
       await vscode.commands.executeCommand(`${ID}.arm`, false)
       await vscode.commands.executeCommand(`${PREFIX}addonSetEnabled`, { addonId: ID, enabled: true })
       await vscode.commands.executeCommand(`${PLAIN_ID}.disarmProviders`)
-      await vscode.commands.executeCommand(`${PREFIX}setSettings`, { 'appearance.theme': previous!['appearance.theme'] })
+      await vscode.commands.executeCommand(`${PREFIX}setSettings`, {
+        'appearance.theme': previous!['appearance.theme'], 'appearance.editorTheme': previous!['appearance.editorTheme'],
+      })
       await vscode.commands.executeCommand(`${PREFIX}addonRendererPrefer`, { language: 'mermaid', provider: previousRenderers!.preferred['mermaid'] ?? null })
       await vscode.commands.executeCommand(`${PREFIX}addonRendererPrefer`, { language: 't09draw', provider: previousRenderers!.preferred['t09draw'] ?? null })
       await vscode.commands.executeCommand(`${PLAIN_ID}.releaseAndReRegister`)

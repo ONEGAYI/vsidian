@@ -154,6 +154,8 @@ import {
   resolveThemePreferred,
   validateAddonThemeBatch,
   type AddonThemeCandidate,
+  type EditorThemeDeclaration,
+  type DiagramThemeDeclaration,
   type AddonThemeDeclaration,
   type AddonThemeEnvironment,
   type AddonThemeEnvironmentFacet,
@@ -904,6 +906,21 @@ export type RendererShapes = { registration: AddonRendererRegistration }
 
 /** enable 上下文 themes 面的消费形态（组件作者视角） */
 export type ThemeRegistrationSurface = Pick<AddonThemesRegistrationFacet, 'register'>
+export function registerDiagramTheme(context: AddonEnableContext): AddonThemeRegisterOutcome {
+  return context.themes.register([{
+    themeId: 'river', label: 'River', languages: ['mermaid'], rendererId: 'river-renderer',
+    badge: { path: 'M12 24L42 3L72 24L42 45Z M90 7H148V41H90Z' },
+    preview: { language: 'mermaid', code: 'flowchart LR\n A --> B --> C' },
+  } satisfies DiagramThemeDeclaration])
+}
+export function registerNotesTheme(context: AddonEnableContext): AddonThemeRegisterOutcome {
+  return context.themes.register([{
+    kind: 'editor', themeId: 'lagoon', label: { zh: '潟湖', en: 'Lagoon' },
+    badge: { heading: 'Aa', text: 'Lagoon' },
+    style: { preset: 'blueprint', light: { paper: '#e4fff9' }, dark: { paper: '#082d31' }, typography: { sizeOffset: 5 } },
+    preview: '# Lagoon\n\n**Tidal** notes',
+  } satisfies EditorThemeDeclaration])
+}
 /** 注册结果两臂（普通 API 拒绝不算故障） */
 export type ThemeRegisterOutcomeArms = AddonThemeRegisterOutcome
 /** 组件作者提交的声明形状 */

@@ -26,6 +26,7 @@ import {
   refreshMermaidErrorLocale,
   resetMermaidLoadFailure,
   setMermaidDarkTheme,
+  setMermaidEditorTheme,
   type MermaidApi,
 } from '../../src/webview/mermaidRender'
 
@@ -273,6 +274,38 @@ describe('SVG id 唯一性：缓存复用的克隆重写', () => {
 })
 
 describe('主题联动', () => {
+  it('排版主题从当前纸色、墨色与强调色绘制内置图，明暗切换重新读取，恢复默认不残留', () => {
+    const api = makeApi(SAMPLE_SVG)
+    __setMermaidApiForTest(api)
+    const style = document.documentElement.style
+    const palette = {
+      paper: '#f8f7f5', ink: '#182934', panel: '#efeef3', raised: '#ffffff',
+      accent: '#6748ac', secondary: '#335c59',
+    }
+    try {
+      for (const [key, value] of Object.entries(palette)) style.setProperty(`--vt-${key}`, value)
+      setMermaidEditorTheme('blueprint')
+      expect(api.configs.at(-1)).toMatchObject({
+        theme: 'base',
+        themeVariables: {
+          background: palette.paper, primaryTextColor: palette.ink, primaryColor: palette.raised,
+          clusterBkg: palette.panel, primaryBorderColor: palette.accent, secondaryBorderColor: palette.secondary,
+        },
+      })
+      style.setProperty('--vt-paper', '#101020')
+      style.setProperty('--vt-ink', '#fefefe')
+      setMermaidDarkTheme(true)
+      expect(api.configs.at(-1)?.themeVariables).toMatchObject({
+        background: '#101020', primaryTextColor: '#fefefe', lineColor: '#fefefe',
+      })
+      setMermaidEditorTheme('default')
+      expect(api.configs.at(-1)?.theme).toBe('dark')
+      expect(api.configs.at(-1)?.themeVariables).not.toHaveProperty('background')
+    } finally {
+      for (const key of Object.keys(palette)) style.removeProperty(`--vt-${key}`)
+    }
+  })
+
   it('明暗切换：initialize 更新主题、缓存清空、已渲染容器重渲染', async () => {
     const api = makeApi(SAMPLE_SVG)
     __setMermaidApiForTest(api)

@@ -8,6 +8,10 @@
 
 ## Unreleased - 开发中
 
+- 图表主题可在 `context.themes.register` 中提供 `badge` 和 `preview`，支持明暗样图或预设图表源码。已有 Mermaid 渲染器支持无来源 SVG 导出时，悬停可请求一张示例图。见[图表主题灯牌](docs/addons/guide/renderers-and-themes.md#图表主题与主题环境)。
+
+- 宿主 `enable` 中的 `context.themes.register` 支持 `kind: 'editor'` 声明：指定主题名称、明暗色板、排版、灯牌文字或矢量路径，以及悬停时展示的 Markdown。与图表主题可混合登记、独立选择；再次登记仍整批替换。见[调用示例](docs/addons/guide/renderers-and-themes.md#登记编辑器主题)。
+
 ## 1.12.0 - 2026-12-19
 
 随 Vsidian 1.25.0 发行（[#895](https://github.com/ONEGAYI/vsidian/pull/895)），扩展输入联想键盘仲裁、会话信号、确认命令上下文与禁用候选能力，统一命令默认绑定的历史键与退出键保护，并新增原生候选单元格自绘实验入口 `suggestionCell` 1.0.0。既有接口保持兼容。

@@ -24,6 +24,8 @@ import {
   type LocalizedText,
 } from './localizedText'
 import { normalizeRendererLanguage, rendererProviderId } from './addonRenderers'
+import { isThemeBadge, type EditorThemeBadge } from './editorThemes'
+export type { EditorThemeDeclaration, EditorThemeStyle, EditorThemeBadge, EditorThemePalette, EditorThemeTypography } from './editorThemes'
 
 /** 组件侧多语言文本形态（与设置定义/行为名同构——直值或语言映射） */
 export type AddonThemeLocalizedText = LocalizedText
@@ -43,6 +45,33 @@ export interface AddonThemeDeclaration {
   rendererId: string
   /** 主题对该提供者生效的语言（trim 后全等口径，与 RENDERED_FENCE_LABELS 同源） */
   languages: readonly string[]
+}
+
+/** 主题作者可提供明暗两张内嵌图片，或让已打开的编辑器对预设源码取 SVG。 */
+export type DiagramThemePreview = { light: string; dark: string } | { language: string; code: string }
+
+/** 图表主题沿用原声明；灯牌图案与悬停样图均为可选项。 */
+export interface DiagramThemeDeclaration extends AddonThemeDeclaration {
+  badge?: EditorThemeBadge
+  preview?: DiagramThemePreview
+}
+
+export type DiagramThemePresentation = Pick<DiagramThemeDeclaration, 'badge' | 'preview'>
+
+function isSampleImage(value: unknown): boolean {
+  return typeof value === 'string' && value.length <= 262144 &&
+    /^data:image\/(?:svg\+xml|png|webp|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(value)
+}
+
+function validPresentation(value: Record<string, unknown>): boolean {
+  if (value.badge !== undefined && !isThemeBadge(value.badge)) return false
+  const sample = value.preview
+  if (sample === undefined) return true
+  if (!isRecord(sample) || Object.keys(sample).length !== 2) return false
+  if ('light' in sample) return isSampleImage(sample.light) && isSampleImage(sample.dark)
+  return typeof sample.code === 'string' && sample.code.trim() !== '' && sample.code.length <= 8192 &&
+    typeof sample.language === 'string' && Array.isArray(value.languages) &&
+    value.languages.some(language => typeof language === 'string' && normalizeRendererLanguage(language) === sample.language)
 }
 
 /** 宿主目录条目（声明 + 归属组件注入） */
@@ -77,8 +106,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** 单条声明守卫（形状 + 上限；languages 内空串/超长拒绝） */
-export function isAddonThemeDeclaration(value: unknown): value is AddonThemeDeclaration {
-  if (!isRecord(value)) return false
+export function isAddonThemeDeclaration(value: unknown): value is DiagramThemeDeclaration {
+  if (!isRecord(value) || !validPresentation(value)) return false
   if (typeof value['themeId'] !== 'string' || value['themeId'].trim() === '' || value['themeId'].length > ADDON_THEME_ID_MAX) {
     return false
   }
@@ -121,7 +150,7 @@ export function validateAddonThemeBatch(declarations: readonly unknown[]): 'ok' 
 }
 
 /** 声明 → 目录候选（注入归属与稳定身份；语言 trim 归一） */
-export function addonThemeCandidateOf(addonId: string, decl: AddonThemeDeclaration): AddonThemeCandidate {
+export function addonThemeCandidateOf(addonId: string, decl: DiagramThemeDeclaration): AddonThemeCandidate & DiagramThemePresentation {
   return {
     addonId,
     themeId: decl.themeId,
@@ -130,6 +159,8 @@ export function addonThemeCandidateOf(addonId: string, decl: AddonThemeDeclarati
     rendererId: decl.rendererId,
     providerId: rendererProviderId(addonId, decl.rendererId),
     languages: decl.languages.map((l) => normalizeRendererLanguage(l)),
+    ...(decl.badge && { badge: { ...decl.badge } }),
+    ...(decl.preview && { preview: { ...decl.preview } }),
   }
 }
 
@@ -289,7 +320,7 @@ export function isAddonThemeEnvironmentPayload(value: unknown): value is AddonTh
 // ---- 目录载荷（宿主 → 设置页） ----
 
 /** 目录条目可用性标注（设置页呈现「不可用/回落」状态的判据） */
-export interface AddonThemeEntryState extends AddonThemeCandidate {
+export interface AddonThemeEntryState extends AddonThemeCandidate, DiagramThemePresentation {
   /** 归属组件当前可用（enabled 且未故障） */
   available: boolean
 }
@@ -308,7 +339,7 @@ export interface AddonThemesStatePayload {
 
 function isAddonThemeEntryState(value: unknown): value is AddonThemeEntryState {
   return (
-    isRecord(value) &&
+    isRecord(value) && validPresentation(value) &&
     typeof value['addonId'] === 'string' && value['addonId'] !== '' &&
     typeof value['themeId'] === 'string' && value['themeId'] !== '' &&
     typeof value['themeRef'] === 'string' && value['themeRef'] !== '' &&

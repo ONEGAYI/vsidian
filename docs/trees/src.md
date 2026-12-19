@@ -322,6 +322,7 @@ vsidian/
         ├── diagramPopupGeometry.ts       # 弹窗几何纯函数
         ├── docStyleLoader.ts             # 文档样式装载器（产物生命周期）
         ├── editorThemeDom.ts             # 编辑器主题DOM根属性同步
+        ├── editorThemePreview.ts         # 主题灯牌的只读笔记预览
         ├── editorThemes.css              # 内置编辑器双态主题样式
         ├── editorThemeSettings.ts        # 编辑器主题单选视图
         ├── embedCard.ts                  # Reading 嵌入卡片管理器
@@ -493,6 +494,7 @@ vsidian/
         ├── textLogicalSelection.ts       # 引用文本绝对行列选区
         ├── textRefView.ts                # 文本只读视图（虚拟化着色渲染）
         ├── themeSettings.ts              # 图表主题单选视图
+        ├── themeTiles.ts                 # 主题灯牌与预览浮窗
         ├── toast.css                     # 轻提示主题与公开样式变量
         ├── toast.ts                      # 编辑器独立轻提示通道
         ├── tooltipCard.css               # 悬停提示共享样式

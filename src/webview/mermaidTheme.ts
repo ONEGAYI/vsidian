@@ -1,3 +1,5 @@
+import { EDITOR_THEME_DEFAULT, type EditorThemeId } from '../shared/editorThemes'
+
 // 默认 Mermaid 暗色主题装配（工单 #110）：暗色分支的 themeVariables 与 VSCode
 // 注入色板（--vscode-* 计算值）对齐——墨水色组（连线、信号线、文字）取
 // 编辑器前景色，节点组取编辑器部件底色与描边，边标签底取编辑器画布底。
@@ -64,6 +66,25 @@ export function buildDarkMermaidThemeVariables(palette: Partial<VscodeMermaidPal
   }
 }
 
+/** 与编辑器共用 editorThemes.css 的明暗色板，图内显式指定的主题依然优先。 */
+export function resolveEditorMermaidThemeVariables(): Record<string, string> {
+  const style = getComputedStyle(document.documentElement)
+  const read = (token: string) => style.getPropertyValue(`--vt-${token}`).trim()
+  const paper = read('paper')
+  const ink = read('ink')
+  return {
+    background: paper,
+    edgeLabelBackground: paper,
+    primaryColor: read('raised'),
+    primaryTextColor: ink,
+    primaryBorderColor: read('accent'),
+    clusterBkg: read('panel'),
+    secondaryBorderColor: read('secondary'),
+    textColor: ink,
+    lineColor: ink,
+  }
+}
+
 /** 内置「折光」主题的 Mermaid 色板（浅色 = 暖纸，深色 = 暗金；均满足 WCAG AA 可读性） */
 export function buildRefractionMermaidThemeVariables(dark: boolean): Record<string, string> {
   if (dark) {
@@ -122,4 +143,24 @@ export function buildRefractionMermaidThemeVariables(dark: boolean): Record<stri
     noteBorderColor: '#b88446',
     noteTextColor: '#2b1d14',
   }
+}
+
+/** 编辑器和灯牌按相同的当前编辑器主题与极性组装逐图配置。 */
+export function mermaidThemeConfig(editorTheme: EditorThemeId, dark: boolean): Record<string, unknown> {
+  const config: Record<string, unknown> = {
+    securityLevel: 'strict',
+    startOnLoad: false,
+    theme: editorTheme !== EDITOR_THEME_DEFAULT ? 'base' : dark ? 'dark' : 'default',
+  }
+  if (editorTheme === 'refraction') {
+    config['themeVariables'] = buildRefractionMermaidThemeVariables(dark)
+  } else if (editorTheme !== EDITOR_THEME_DEFAULT) {
+    config['themeVariables'] = resolveEditorMermaidThemeVariables()
+  } else if (dark) {
+    // #110：暗色分支注入对齐正文的 themeVariables（--vscode-* 色板，缺失走
+    // 兜底）；亮色分支维持现状不注入。每次 initialize 重新解析——切换主题
+    // 时 --vscode-* 计算值已随宿主更新
+    config['themeVariables'] = buildDarkMermaidThemeVariables(resolveVscodeMermaidPalette())
+  }
+  return config
 }

@@ -437,3 +437,688 @@ body:is(.vscode-light, .vscode-high-contrast-light):where([data-vsidian-editor-t
 :where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-propertyName:where(:not([data-vsidian-graphic-provider] *)) { color: #ddd2c5; }
 :where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-function:where(:not([data-vsidian-graphic-provider] *)) { color: #f5c478; }
 :where(body[data-vsidian-editor-theme='refraction']:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light))) .tok-invalid:where(:not([data-vsidian-graphic-provider] *)) { color: #f08a7e; text-decoration-color: #f08a7e; }
+
+/* ============================================================================
+   主题排印与色板。--vt-* 仅供内置样式和设置页字样共用；第一层不改正文及界面。
+   明暗双色均用实色，供 Mermaid 与绘制探针直接读取。样本在自己的节点重置整套
+   变量，不继承当前编辑器主题的配色。高对比浅色同时带 .vscode-high-contrast。
+   ============================================================================ */
+
+/* 宣纸 */
+/* 宿主颜色在 html 解析，避免当前已选主题的 body 覆盖默认样本。 */
+:where(html) {
+  --vt-host-paper: var(--vscode-editor-background);
+  --vt-host-ink: var(--vscode-editor-foreground);
+  --vt-host-accent: var(--vscode-textLink-foreground, var(--vscode-focusBorder));
+  --vt-host-rule: var(--vscode-panel-border);
+}
+:where([data-theme-preset='default'], [data-theme-preset='refraction']) {
+  --vt-font: var(--vscode-editor-font-family, monospace);
+  --vt-size: var(--vscode-editor-font-size, 14px);
+  --vt-weight: 400;
+  --vt-tracking: normal;
+  --vt-display: var(--vt-font);
+  --vt-display-weight: 600;
+  --vt-display-tracking: normal;
+  --vt-paper: var(--vt-host-paper);
+  --vt-ink: var(--vt-host-ink);
+  --vt-accent: var(--vt-host-accent);
+  --vt-rule: var(--vt-host-rule);
+}
+:where([data-theme-preset='refraction']) {
+  --vt-paper: #fdfbf7;
+  --vt-ink: #2b1d14;
+  --vt-accent: #b84714;
+  --vt-rule: #dfd0be;
+  --vt-night-paper: #1e1c1a;
+  --vt-night-ink: #e8dfd4;
+  --vt-night-accent: #f5c478;
+  --vt-night-rule: #3a352f;
+}
+
+:where(html[data-vsidian-editor-theme='ricepaper'], [data-theme-preset='ricepaper']) {
+  --vt-paper: #faf7ed;
+  --vt-ink: #292923;
+  --vt-accent: #a13223;
+  --vt-secondary: #27605b;
+  --vt-muted: #665f51;
+  --vt-panel: #f1ecdf;
+  --vt-raised: #fffdf5;
+  --vt-rule: #d6cbb8;
+  --vt-night-paper: #201f1b;
+  --vt-night-ink: #eae4d1;
+  --vt-night-accent: #ff9783;
+  --vt-night-secondary: #93cec1;
+  --vt-night-muted: #bdb49e;
+  --vt-night-panel: #292722;
+  --vt-night-raised: #333028;
+  --vt-night-rule: #504b40;
+  --vt-marker: #e7ad51;
+  --vt-font: Baskerville, 'Palatino Linotype', 'Songti SC', STSong, 'Noto Serif CJK SC', SimSun, serif;
+  --vt-size: calc(var(--vscode-editor-font-size, 14px) + 4px);
+  --vt-weight: 400;
+  --vt-leading: 1.92;
+  --vt-tracking: 0.045em;
+  --vt-display: 'Iowan Old Style', Georgia, 'Kaiti SC', STKaiti, KaiTi, 'LXGW WenKai', 'Noto Serif CJK SC', serif;
+  --vt-display-weight: 600;
+  --vt-display-tracking: 0.105em;
+  --vt-h1-size: 1.8em;
+  --vt-h2-size: 1.47em;
+  --vt-h3-size: 1.25em;
+  --vt-strong-weight: 700;
+  --vt-mono: Menlo, Consolas, 'Liberation Mono', monospace;
+  --vt-title: var(--vt-ink);
+  --vt-section: var(--vt-accent);
+  --vt-subhead: var(--vt-secondary);
+  --vt-radius: 2px;
+  --vt-stroke: 1px;
+}
+
+/* 号外 */
+:where(html[data-vsidian-editor-theme='gazette'], [data-theme-preset='gazette']) {
+  --vt-paper: #fffefa;
+  --vt-ink: #161616;
+  --vt-accent: #a01429;
+  --vt-secondary: #30475d;
+  --vt-muted: #58595e;
+  --vt-panel: #f2f1eb;
+  --vt-raised: #ffffff;
+  --vt-rule: #c9c7be;
+  --vt-night-paper: #191919;
+  --vt-night-ink: #f9f6ed;
+  --vt-night-accent: #ff827e;
+  --vt-night-secondary: #aac7e4;
+  --vt-night-muted: #bcbab5;
+  --vt-night-panel: #242425;
+  --vt-night-raised: #302f2f;
+  --vt-night-rule: #575552;
+  --vt-marker: #f4bb35;
+  --vt-font: Georgia, 'Times New Roman', 'Noto Serif CJK SC', 'Songti SC', SimSun, serif;
+  --vt-size: calc(var(--vscode-editor-font-size, 14px) + 2px);
+  --vt-weight: 400;
+  --vt-leading: 1.55;
+  --vt-tracking: 0.006em;
+  --vt-display: 'Franklin Gothic Heavy', 'Arial Black', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  --vt-display-weight: 900;
+  --vt-display-tracking: -0.025em;
+  --vt-h1-size: 2.2em;
+  --vt-h2-size: 1.57em;
+  --vt-h3-size: 1.2em;
+  --vt-strong-weight: 700;
+  --vt-mono: Consolas, Menlo, 'Liberation Mono', monospace;
+  --vt-title: var(--vt-ink);
+  --vt-section: var(--vt-ink);
+  --vt-subhead: var(--vt-accent);
+  --vt-radius: 0px;
+  --vt-stroke: 1px;
+}
+
+/* 蓝晒 */
+:where(html[data-vsidian-editor-theme='blueprint'], [data-theme-preset='blueprint']) {
+  --vt-paper: #edf7ff;
+  --vt-ink: #0e3151;
+  --vt-accent: #07549b;
+  --vt-secondary: #005f6c;
+  --vt-muted: #435f75;
+  --vt-panel: #dfedfa;
+  --vt-raised: #f8fcff;
+  --vt-rule: #b1cfe5;
+  --vt-night-paper: #0b2440;
+  --vt-night-ink: #d3eaff;
+  --vt-night-accent: #81c9ff;
+  --vt-night-secondary: #5ce6e6;
+  --vt-night-muted: #a0bdd3;
+  --vt-night-panel: #103152;
+  --vt-night-raised: #193c60;
+  --vt-night-rule: #325777;
+  --vt-marker: #2bcad1;
+  --vt-font: 'Cascadia Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', 'Sarasa Mono SC', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans Mono CJK SC', monospace;
+  --vt-size: calc(var(--vscode-editor-font-size, 14px) + 1px);
+  --vt-weight: 400;
+  --vt-leading: 1.62;
+  --vt-tracking: 0.015em;
+  --vt-display: 'Cascadia Code', 'SFMono-Regular', Consolas, 'Liberation Mono', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', monospace;
+  --vt-display-weight: 700;
+  --vt-display-tracking: 0.04em;
+  --vt-h1-size: 1.68em;
+  --vt-h2-size: 1.36em;
+  --vt-h3-size: 1.16em;
+  --vt-strong-weight: 700;
+  --vt-mono: 'Cascadia Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  --vt-title: var(--vt-accent);
+  --vt-section: var(--vt-secondary);
+  --vt-subhead: var(--vt-ink);
+  --vt-radius: 2px;
+  --vt-stroke: 1px;
+}
+
+/* 植物志 */
+:where(html[data-vsidian-editor-theme='herbarium'], [data-theme-preset='herbarium']) {
+  --vt-paper: #f6f8ee;
+  --vt-ink: #24372e;
+  --vt-accent: #236139;
+  --vt-secondary: #893858;
+  --vt-muted: #536256;
+  --vt-panel: #eaf0df;
+  --vt-raised: #fdfff7;
+  --vt-rule: #c2d1b7;
+  --vt-night-paper: #172820;
+  --vt-night-ink: #e0eadb;
+  --vt-night-accent: #9add9d;
+  --vt-night-secondary: #f5a6c4;
+  --vt-night-muted: #abc6b6;
+  --vt-night-panel: #223429;
+  --vt-night-raised: #2a4034;
+  --vt-night-rule: #405b4b;
+  --vt-marker: #acd24a;
+  --vt-font: 'Optima', 'Segoe UI', 'Source Sans 3', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  --vt-size: calc(var(--vscode-editor-font-size, 14px) + 3px);
+  --vt-weight: 400;
+  --vt-leading: 1.73;
+  --vt-tracking: 0.017em;
+  --vt-display: Palatino, 'Palatino Linotype', 'Book Antiqua', 'Songti SC', 'Noto Serif CJK SC', SimSun, serif;
+  --vt-display-weight: 700;
+  --vt-display-tracking: 0.035em;
+  --vt-h1-size: 1.92em;
+  --vt-h2-size: 1.51em;
+  --vt-h3-size: 1.23em;
+  --vt-strong-weight: 700;
+  --vt-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  --vt-title: var(--vt-accent);
+  --vt-section: var(--vt-ink);
+  --vt-subhead: var(--vt-secondary);
+  --vt-radius: 8px;
+  --vt-stroke: 1px;
+}
+
+/* 信号 */
+:where(html[data-vsidian-editor-theme='signal'], [data-theme-preset='signal']) {
+  --vt-paper: #fff9f1;
+  --vt-ink: #171513;
+  --vt-accent: #a23200;
+  --vt-secondary: #633115;
+  --vt-muted: #62584d;
+  --vt-panel: #f6ebde;
+  --vt-raised: #fffefe;
+  --vt-rule: #d9c4af;
+  --vt-night-paper: #181512;
+  --vt-night-ink: #fff6ee;
+  --vt-night-accent: #ff964d;
+  --vt-night-secondary: #ffc489;
+  --vt-night-muted: #c6b6a8;
+  --vt-night-panel: #261f18;
+  --vt-night-raised: #342a20;
+  --vt-night-rule: #594533;
+  --vt-marker: #ff831f;
+  --vt-font: 'Segoe UI Variable Text', 'Segoe UI', 'Helvetica Neue', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  --vt-size: calc(var(--vscode-editor-font-size, 14px) + 2px);
+  --vt-weight: 550;
+  --vt-leading: 1.6;
+  --vt-tracking: 0.013em;
+  --vt-display: Impact, 'Arial Black', 'Helvetica Neue', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', sans-serif;
+  --vt-display-weight: 900;
+  --vt-display-tracking: -0.012em;
+  --vt-h1-size: 2.05em;
+  --vt-h2-size: 1.48em;
+  --vt-h3-size: 1.21em;
+  --vt-strong-weight: 800;
+  --vt-mono: 'Cascadia Mono', Consolas, Menlo, 'Liberation Mono', monospace;
+  --vt-title: var(--vt-ink);
+  --vt-section: var(--vt-accent);
+  --vt-subhead: var(--vt-ink);
+  --vt-radius: 4px;
+  --vt-stroke: 2px;
+}
+
+/* 夜曲 */
+:where(html[data-vsidian-editor-theme='sonata'], [data-theme-preset='sonata']) {
+  --vt-paper: #f3f3ff;
+  --vt-ink: #2b2749;
+  --vt-accent: #57439c;
+  --vt-secondary: #28538b;
+  --vt-muted: #5d5d78;
+  --vt-panel: #e8e8f7;
+  --vt-raised: #fcfbff;
+  --vt-rule: #c8c6e0;
+  --vt-night-paper: #1c1a32;
+  --vt-night-ink: #e8e4fc;
+  --vt-night-accent: #c0abff;
+  --vt-night-secondary: #9dc5fa;
+  --vt-night-muted: #b8b3d6;
+  --vt-night-panel: #262442;
+  --vt-night-raised: #343052;
+  --vt-night-rule: #4c4869;
+  --vt-marker: #b095ff;
+  --vt-font: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, 'Songti SC', 'Noto Serif CJK SC', SimSun, serif;
+  --vt-size: calc(var(--vscode-editor-font-size, 14px) + 4px);
+  --vt-weight: 400;
+  --vt-leading: 1.85;
+  --vt-tracking: 0.023em;
+  --vt-display: Baskerville, 'Baskerville Old Face', 'Times New Roman', 'Songti SC', 'Noto Serif CJK SC', SimSun, serif;
+  --vt-display-weight: 500;
+  --vt-display-tracking: 0.065em;
+  --vt-h1-size: 2.16em;
+  --vt-h2-size: 1.65em;
+  --vt-h3-size: 1.29em;
+  --vt-strong-weight: 700;
+  --vt-mono: 'Courier New', 'Liberation Mono', monospace;
+  --vt-title: var(--vt-accent);
+  --vt-section: var(--vt-secondary);
+  --vt-subhead: var(--vt-ink);
+  --vt-radius: 12px;
+  --vt-stroke: 1px;
+}
+
+/* 复写纸 */
+:where(html[data-vsidian-editor-theme='carbon'], [data-theme-preset='carbon']) {
+  --vt-paper: #f4f4f1;
+  --vt-ink: #242932;
+  --vt-accent: #263e95;
+  --vt-secondary: #4e4a66;
+  --vt-muted: #565c63;
+  --vt-panel: #e8e9e7;
+  --vt-raised: #fefefd;
+  --vt-rule: #bdbfc4;
+  --vt-night-paper: #222428;
+  --vt-night-ink: #e7e9ed;
+  --vt-night-accent: #9caeff;
+  --vt-night-secondary: #c7bee9;
+  --vt-night-muted: #b9c1cb;
+  --vt-night-panel: #2c3036;
+  --vt-night-raised: #373c43;
+  --vt-night-rule: #555c66;
+  --vt-marker: #829bfb;
+  --vt-font: 'Courier New', Courier, 'Liberation Mono', 'FangSong', STFangsong, SimSun, 'Noto Serif CJK SC', monospace;
+  --vt-size: calc(var(--vscode-editor-font-size, 14px) + 2px);
+  --vt-weight: 400;
+  --vt-leading: 1.75;
+  --vt-tracking: 0.024em;
+  --vt-display: 'Courier New', Courier, 'Liberation Mono', SimSun, 'Songti SC', 'Noto Serif CJK SC', monospace;
+  --vt-display-weight: 700;
+  --vt-display-tracking: 0.075em;
+  --vt-h1-size: 1.62em;
+  --vt-h2-size: 1.37em;
+  --vt-h3-size: 1.18em;
+  --vt-strong-weight: 700;
+  --vt-mono: 'Courier New', Courier, 'Liberation Mono', monospace;
+  --vt-title: var(--vt-accent);
+  --vt-section: var(--vt-ink);
+  --vt-subhead: var(--vt-secondary);
+  --vt-radius: 0px;
+  --vt-stroke: 2px;
+}
+
+/* 雪酪 */
+:where(html[data-vsidian-editor-theme='sorbet'], [data-theme-preset='sorbet']) {
+  --vt-paper: #fff5f8;
+  --vt-ink: #43293b;
+  --vt-accent: #a1245a;
+  --vt-secondary: #00655d;
+  --vt-muted: #705264;
+  --vt-panel: #fae7ee;
+  --vt-raised: #fffefd;
+  --vt-rule: #eac3d4;
+  --vt-night-paper: #2b1928;
+  --vt-night-ink: #fce8f4;
+  --vt-night-accent: #ff98c4;
+  --vt-night-secondary: #72e1ca;
+  --vt-night-muted: #d4b0c7;
+  --vt-night-panel: #3b2535;
+  --vt-night-raised: #482d42;
+  --vt-night-rule: #6b445c;
+  --vt-marker: #46dcbc;
+  --vt-font: 'Nunito', 'Trebuchet MS', 'Avenir Next', 'Hiragino Maru Gothic ProN', 'YouYuan', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  --vt-size: calc(var(--vscode-editor-font-size, 14px) + 3px);
+  --vt-weight: 500;
+  --vt-leading: 1.7;
+  --vt-tracking: 0.025em;
+  --vt-display: 'Arial Rounded MT Bold', 'Trebuchet MS', 'Hiragino Maru Gothic ProN', 'YouYuan', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  --vt-display-weight: 800;
+  --vt-display-tracking: 0.045em;
+  --vt-h1-size: 1.86em;
+  --vt-h2-size: 1.43em;
+  --vt-h3-size: 1.21em;
+  --vt-strong-weight: 700;
+  --vt-mono: 'Cascadia Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  --vt-title: var(--vt-accent);
+  --vt-section: var(--vt-secondary);
+  --vt-subhead: var(--vt-ink);
+  --vt-radius: 12px;
+  --vt-stroke: 2px;
+}
+
+/* 环线 */
+:where(html[data-vsidian-editor-theme='transit'], [data-theme-preset='transit']) {
+  --vt-paper: #f7fbfc;
+  --vt-ink: #162932;
+  --vt-accent: #004f90;
+  --vt-secondary: #006457;
+  --vt-muted: #485f66;
+  --vt-panel: #e7f1f3;
+  --vt-raised: #ffffff;
+  --vt-rule: #bad2d8;
+  --vt-night-paper: #101f29;
+  --vt-night-ink: #e4f3f5;
+  --vt-night-accent: #75c6ff;
+  --vt-night-secondary: #56dabc;
+  --vt-night-muted: #a8c3cc;
+  --vt-night-panel: #1b303a;
+  --vt-night-raised: #223f4c;
+  --vt-night-rule: #3a5765;
+  --vt-marker: #ffd22b;
+  --vt-font: 'Inter', 'Helvetica Neue', Arial, 'PingFang SC', 'Microsoft YaHei UI', 'Noto Sans CJK SC', sans-serif;
+  --vt-size: calc(var(--vscode-editor-font-size, 14px) + 1px);
+  --vt-weight: 400;
+  --vt-leading: 1.5;
+  --vt-tracking: 0em;
+  --vt-display: 'DIN Alternate', 'Bahnschrift', 'Inter', Arial, 'PingFang SC', 'Microsoft YaHei UI', 'Noto Sans CJK SC', sans-serif;
+  --vt-display-weight: 700;
+  --vt-display-tracking: 0.014em;
+  --vt-h1-size: 1.73em;
+  --vt-h2-size: 1.32em;
+  --vt-h3-size: 1.15em;
+  --vt-strong-weight: 700;
+  --vt-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  --vt-title: var(--vt-accent);
+  --vt-section: var(--vt-secondary);
+  --vt-subhead: var(--vt-ink);
+  --vt-radius: 6px;
+  --vt-stroke: 2px;
+}
+
+/* 手札 */
+:where(html[data-vsidian-editor-theme='letterpress'], [data-theme-preset='letterpress']) {
+  --vt-paper: #fff3e5;
+  --vt-ink: #482b21;
+  --vt-accent: #942d47;
+  --vt-secondary: #704817;
+  --vt-muted: #705442;
+  --vt-panel: #f7e7d4;
+  --vt-raised: #fffaf4;
+  --vt-rule: #e3c8af;
+  --vt-night-paper: #2a1c19;
+  --vt-night-ink: #f7dfc9;
+  --vt-night-accent: #fca4ad;
+  --vt-night-secondary: #eabd83;
+  --vt-night-muted: #d0b498;
+  --vt-night-panel: #392721;
+  --vt-night-raised: #49332c;
+  --vt-night-rule: #634738;
+  --vt-marker: #ef9877;
+  --vt-font: 'Segoe Print', 'Bradley Hand', 'Kaiti SC', STKaiti, KaiTi, 'LXGW WenKai', 'Noto Serif CJK SC', serif;
+  --vt-size: calc(var(--vscode-editor-font-size, 14px) + 5px);
+  --vt-weight: 400;
+  --vt-leading: 1.88;
+  --vt-tracking: 0.035em;
+  --vt-display: 'Lucida Handwriting', 'Apple Chancery', 'Kaiti SC', STKaiti, KaiTi, 'LXGW WenKai', 'Noto Serif CJK SC', serif;
+  --vt-display-weight: 700;
+  --vt-display-tracking: 0.08em;
+  --vt-h1-size: 1.78em;
+  --vt-h2-size: 1.4em;
+  --vt-h3-size: 1.19em;
+  --vt-strong-weight: 700;
+  --vt-mono: 'Courier New', Courier, 'Liberation Mono', monospace;
+  --vt-title: var(--vt-accent);
+  --vt-section: var(--vt-ink);
+  --vt-subhead: var(--vt-secondary);
+  --vt-radius: 4px;
+  --vt-stroke: 1px;
+}
+
+:where(
+  html[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']):has(> body:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light, .vscode-high-contrast-light))),
+  body:is(.vscode-dark, .vscode-high-contrast:not(.vscode-light, .vscode-high-contrast-light)) [data-theme-sample]:not([data-theme-preset='default'])
+) {
+  --vt-paper: var(--vt-night-paper);
+  --vt-ink: var(--vt-night-ink);
+  --vt-accent: var(--vt-night-accent);
+  --vt-secondary: var(--vt-night-secondary);
+  --vt-muted: var(--vt-night-muted);
+  --vt-panel: var(--vt-night-panel);
+  --vt-raised: var(--vt-night-raised);
+  --vt-rule: var(--vt-night-rule);
+  /* 暗纸上亮色荧光笔会抬高底色亮度，降低墨量以保留高亮内链接的对比。 */
+  --vt-marker-strength: 20%;
+}
+
+/* 共享色阶：主题属性仅在应用内置主题时存在（default 移除）；折光保留独立色板。
+   颜色别名仍在 html，供后载 :root 片段覆盖。 */
+:where(html[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction'])) {
+  --h1-color: var(--vt-title);
+  --h2-color: var(--vt-section);
+  --h3-color: var(--vt-subhead);
+  --h4-color: color-mix(in srgb, var(--vt-ink) 62%, var(--vt-accent));
+  --h5-color: color-mix(in srgb, var(--vt-muted) 70%, var(--vt-ink));
+  --h6-color: var(--vt-muted);
+  --table-background: color-mix(in srgb, var(--vt-secondary) 7%, var(--vt-panel));
+  --code-background: color-mix(in srgb, var(--vt-secondary) 9%, var(--vt-paper));
+  --text-highlight-bg: color-mix(in srgb, var(--vt-marker) var(--vt-marker-strength, 42%), transparent);
+}
+
+/* VS Code 在 html 注入变量；从 body 覆盖，不给设置页字样附带编辑器行为。 */
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction'])) {
+  --vt-positive: color-mix(in srgb, #006441 84%, var(--vt-ink));
+  --vt-negative: color-mix(in srgb, #af243b 84%, var(--vt-ink));
+  --vt-warning: color-mix(in srgb, #8b4803 84%, var(--vt-ink));
+  --vt-example: color-mix(in srgb, #75439b 84%, var(--vt-ink));
+  --vt-blend: darken;
+  --vt-hover: color-mix(in srgb, var(--vt-accent) 8%, var(--vt-panel));
+  --vt-selected: color-mix(in srgb, var(--vt-accent) 15%, var(--vt-panel));
+
+  --vscode-editor-background: var(--vt-paper);
+  --vscode-editor-foreground: var(--vt-ink);
+  --vscode-foreground: var(--vt-ink);
+  --vscode-descriptionForeground: var(--vt-muted);
+  --vscode-icon-foreground: var(--vt-muted);
+  --vscode-sideBar-background: var(--vt-panel);
+  --vscode-sideBar-foreground: var(--vt-ink);
+  --vscode-sideBarSectionHeader-border: var(--vt-rule);
+  --vscode-panel-border: var(--vt-rule);
+  --vscode-editorGroup-border: var(--vt-rule);
+  --vscode-widget-border: var(--vt-rule);
+  --vscode-editorWidget-border: var(--vt-rule);
+  --vscode-editorWidget-background: var(--vt-raised);
+  --vscode-editorWidget-foreground: var(--vt-ink);
+  --vscode-editorWidget-editableBackground: var(--vt-paper);
+  --vscode-editorHoverWidget-background: var(--vt-raised);
+  --vscode-editorHoverWidget-border: var(--vt-rule);
+  --vscode-editorHoverWidget-foreground: var(--vt-ink);
+  --vscode-editorHoverWidget-highlightForeground: var(--vt-accent);
+  --vscode-editorHoverWidget-statusBarBackground: var(--vt-panel);
+  --vscode-menu-background: var(--vt-raised);
+  --vscode-menu-foreground: var(--vt-ink);
+  --vscode-menu-border: var(--vt-rule);
+  --vscode-menu-separatorBackground: var(--vt-rule);
+  --vscode-menu-selectionBackground: var(--vt-selected);
+  --vscode-menu-selectionForeground: var(--vt-ink);
+  --vscode-widget-shadow: rgba(0, 0, 0, 0.22);
+
+  --vscode-focusBorder: var(--vt-accent);
+  --vscode-editorCursor-foreground: var(--vt-accent);
+  --vscode-editor-selectionBackground: color-mix(in srgb, var(--vt-accent) 23%, transparent);
+  --vscode-editor-inactiveSelectionBackground: color-mix(in srgb, var(--vt-muted) 21%, transparent);
+  --vscode-editor-lineHighlightBackground: color-mix(in srgb, var(--vt-accent) 5%, transparent);
+  --vscode-editor-findMatchHighlightBackground: color-mix(in srgb, var(--vt-secondary) 24%, transparent);
+  --vscode-textLink-foreground: var(--vt-accent);
+  --vscode-textLink-activeForeground: color-mix(in srgb, var(--vt-accent) 75%, var(--vt-ink));
+  --vscode-list-hoverBackground: var(--vt-hover);
+  --vscode-list-hoverForeground: var(--vt-ink);
+  --vscode-list-activeSelectionBackground: var(--vt-selected);
+  --vscode-list-activeSelectionForeground: var(--vt-ink);
+  --vscode-list-focusBackground: var(--vt-selected);
+  --vscode-list-focusForeground: var(--vt-ink);
+  --vscode-list-highlightForeground: var(--vt-accent);
+  --vscode-list-dropBackground: color-mix(in srgb, var(--vt-accent) 14%, transparent);
+  --vscode-toolbar-hoverBackground: var(--vt-hover);
+  --vscode-toolbar-activeBackground: var(--vt-selected);
+
+  --vscode-input-background: var(--vt-paper);
+  --vscode-input-foreground: var(--vt-ink);
+  --vscode-input-border: var(--vt-rule);
+  --vscode-input-placeholderForeground: var(--vt-muted);
+  --vscode-inputOption-activeBackground: var(--vt-selected);
+  --vscode-inputOption-activeForeground: var(--vt-ink);
+  --vscode-button-background: var(--vt-accent);
+  --vscode-button-foreground: var(--vt-paper);
+  --vscode-button-hoverBackground: color-mix(in srgb, var(--vt-accent) 78%, var(--vt-ink));
+  --vscode-button-secondaryBackground: var(--vt-panel);
+  --vscode-button-secondaryForeground: var(--vt-ink);
+  --vscode-button-secondaryHoverBackground: var(--vt-hover);
+  --vscode-button-border: var(--vt-rule);
+  --vscode-button-secondaryBorder: var(--vt-rule);
+  --vscode-dropdown-background: var(--vt-paper);
+  --vscode-dropdown-foreground: var(--vt-ink);
+  --vscode-dropdown-border: var(--vt-rule);
+  --vscode-inputValidation-infoBackground: color-mix(in srgb, var(--vt-secondary) 8%, var(--vt-paper));
+  --vscode-inputValidation-infoBorder: var(--vt-secondary);
+  --vscode-inputValidation-warningBackground: color-mix(in srgb, var(--vt-warning) 8%, var(--vt-paper));
+  --vscode-inputValidation-warningBorder: var(--vt-warning);
+  --vscode-inputValidation-warningForeground: var(--vt-warning);
+  --vscode-inputValidation-errorBackground: color-mix(in srgb, var(--vt-negative) 8%, var(--vt-paper));
+  --vscode-inputValidation-errorBorder: var(--vt-negative);
+  --vscode-statusBarItem-errorBackground: var(--vt-negative);
+  --vscode-statusBarItem-errorForeground: var(--vt-paper);
+
+  --vscode-editorLineNumber-foreground: var(--vt-muted);
+  --vscode-editorLineNumber-activeForeground: var(--vt-accent);
+  --vscode-editorGhostText-foreground: var(--vt-muted);
+  --vscode-editorIndentGuide-background: var(--vt-rule);
+  --vscode-textCodeBlock-background: var(--vt-panel);
+  --vscode-textPreformat-foreground: var(--vt-secondary);
+  --vscode-textBlockQuote-background: color-mix(in srgb, var(--vt-secondary) 6%, transparent);
+  --vscode-textBlockQuote-foreground: color-mix(in srgb, var(--vt-ink) 76%, var(--vt-secondary));
+  --vscode-textBlockQuote-border: var(--vt-secondary);
+
+  --vscode-minimap-background: var(--vt-panel);
+  --vscode-minimapSlider-background: var(--vt-accent);
+  --vscode-minimapSlider-hoverBackground: var(--vt-accent);
+  --vscode-scrollbarSlider-background: color-mix(in srgb, var(--vt-muted) 30%, transparent);
+  --vscode-scrollbarSlider-hoverBackground: color-mix(in srgb, var(--vt-muted) 45%, transparent);
+  --vscode-scrollbarSlider-activeBackground: color-mix(in srgb, var(--vt-accent) 56%, transparent);
+  --vscode-editorGutter-addedBackground: var(--vt-positive);
+  --vscode-editorGutter-addedSecondaryBackground: color-mix(in srgb, var(--vt-positive) 65%, var(--vt-paper));
+  --vscode-editorGutter-modifiedBackground: var(--vt-warning);
+  --vscode-editorGutter-modifiedSecondaryBackground: color-mix(in srgb, var(--vt-warning) 65%, var(--vt-paper));
+  --vscode-editorGutter-deletedBackground: var(--vt-negative);
+  --vscode-editorGutter-deletedSecondaryBackground: color-mix(in srgb, var(--vt-negative) 65%, var(--vt-paper));
+  --vscode-sash-hoverBorder: var(--vt-accent);
+  --vscode-testing-iconPassed: var(--vt-positive);
+  --vscode-errorForeground: var(--vt-negative);
+  --vscode-editorError-foreground: var(--vt-negative);
+  --vscode-editorWarning-foreground: var(--vt-warning);
+  --vscode-symbolIcon-fieldForeground: var(--vt-secondary);
+  --vscode-symbolIcon-keywordForeground: var(--vt-accent);
+  --vscode-settings-checkboxBackground: var(--vt-paper);
+  --vscode-settings-checkboxForeground: var(--vt-accent);
+  --vscode-checkbox-background: var(--vt-paper);
+}
+
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']):is(.vscode-dark, .vscode-high-contrast:not(.vscode-light, .vscode-high-contrast-light))) {
+  --vt-positive: color-mix(in srgb, #78dca5 84%, var(--vt-ink));
+  --vt-negative: color-mix(in srgb, #ff9099 84%, var(--vt-ink));
+  --vt-warning: color-mix(in srgb, #ffbe73 84%, var(--vt-ink));
+  --vt-example: color-mix(in srgb, #d0a6ff 84%, var(--vt-ink));
+  --vt-blend: lighten;
+  --vscode-widget-shadow: rgba(0, 0, 0, 0.48);
+}
+
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction'])) #app {
+  --vsidian-live-code-background: var(--code-background);
+  --vsidian-hr-color: color-mix(in srgb, var(--vt-accent) 35%, var(--vt-rule));
+  --vsidian-code-card-border: var(--vt-rule);
+  --vsidian-minimap-border: var(--vt-rule);
+  --vsidian-anchor-flash-background: color-mix(in srgb, var(--vt-accent) 18%, transparent);
+  --vsidian-backlink-hit-bg: color-mix(in srgb, var(--vt-marker) 35%, transparent);
+  --callout-radius: var(--vt-radius);
+  --callout-border-width: var(--vt-stroke);
+  --callout-border-opacity: 0.42;
+  --callout-quote: var(--vt-muted);
+}
+
+/* 只有这些属性在 main.css 有亮色专门规则，按同等特异性追平。 */
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction'])) #app,
+body.vscode-light:where([data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction'])) #app {
+  --vsidian-quote-bar-color: var(--vt-secondary);
+  --callout-blend-mode: var(--vt-blend);
+  --callout-default: var(--vt-accent);
+  --callout-info: var(--vt-accent);
+  --callout-summary: var(--vt-secondary);
+  --callout-todo: var(--vt-accent);
+  --callout-tip: var(--vt-secondary);
+  --callout-important: var(--vt-accent);
+  --callout-success: var(--vt-positive);
+  --callout-question: var(--vt-warning);
+  --callout-warning: var(--vt-warning);
+  --callout-fail: var(--vt-negative);
+  --callout-error: var(--vt-negative);
+  --callout-bug: var(--vt-negative);
+  --callout-example: var(--vt-example);
+}
+
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']) #app
+  :is(.vsidian-table-header-line > .vsidian-table-grid-cell, .vsidian-reading-block table th):not([data-vsidian-graphic-provider] *)) {
+  color: var(--vt-secondary);
+}
+
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']) #app
+  :is(.vsidian-inline-code, .vsidian-reading-block :not(pre) > code):not([data-vsidian-graphic-provider] *)) {
+  color: var(--vscode-textPreformat-foreground);
+}
+
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']) #app .cm-editor) .cm-cursorLayer .cm-cursor {
+  border-left: 2px solid var(--vscode-editorCursor-foreground);
+}
+
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']) #app .cm-content) {
+  caret-color: var(--vscode-editorCursor-foreground);
+}
+
+/* 副标题已经使用弱化墨色，不再叠加透明度。与普通/提示块联想各自同级，
+   不覆盖选中行的独立样式。 */
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction'])) .vsidian-suggestion-subtitle,
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction'])) .vsidian-callout-choice .vsidian-suggestion-subtitle {
+  opacity: 1;
+}
+
+/* 与 main.css 中 .tok-* 同级；不接管图形渲染组件的自有代码。 */
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']))
+  .tok-keyword:where(:not([data-vsidian-graphic-provider] *)) {
+  color: var(--vt-accent);
+}
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']))
+  :is(.tok-atom, .tok-bool, .tok-meta, .tok-number):where(:not([data-vsidian-graphic-provider] *)) {
+  color: var(--vt-warning);
+}
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']))
+  :is(.tok-string, .tok-inserted):where(:not([data-vsidian-graphic-provider] *)) {
+  color: var(--vt-positive);
+}
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']))
+  :is(.tok-string2, .tok-deleted):where(:not([data-vsidian-graphic-provider] *)) {
+  color: var(--vt-negative);
+}
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']))
+  .tok-comment:where(:not([data-vsidian-graphic-provider] *)) {
+  color: var(--vt-muted);
+}
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']))
+  :is(.tok-typeName, .tok-className, .tok-namespace):where(:not([data-vsidian-graphic-provider] *)) {
+  color: var(--vt-secondary);
+}
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']))
+  :is(.tok-macroName, .tok-variableName2):where(:not([data-vsidian-graphic-provider] *)) {
+  color: var(--vt-example);
+}
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']))
+  :is(.tok-propertyName, .tok-operator, .tok-punctuation):where(:not([data-vsidian-graphic-provider] *)) {
+  color: var(--vt-ink);
+}
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']))
+  .tok-function:where(:not([data-vsidian-graphic-provider] *)) {
+  color: var(--vt-accent);
+}
+:where(body[data-vsidian-editor-theme]:not([data-vsidian-editor-theme='refraction']))
+  .tok-invalid:where(:not([data-vsidian-graphic-provider] *)) {
+  color: var(--vt-negative);
+  text-decoration: underline wavy currentColor;
+}

@@ -146,9 +146,55 @@ void draw()
 
 详见[公开 API 参考](../api-reference.md#renderer-dependencies-订阅已读依赖与区分缓存来源)。
 
-## 统一主题与主题环境
+## 登记编辑器主题
 
-- **主题登记**：在宿主 `enable` 调用 `context.themes.register` 登记元数据，在编辑器页用 `sdk.renderers.register` 提供渲染。安装只向「外观 → 主题 → 图表」新增候选，用户显式选择后才接管声明语言（普通非主题渲染器仍保持安装后自动接管）。
+在宿主 `enable` 中调用 `context.themes.register`，就能让用户在「外观 → 主题 → 编辑器」里看到并选用你的主题。编辑器主题由 Vsidian 渲染，无需提供页面脚本。
+
+```ts
+vsidian.registerAddon(context.extension, {
+  enable(ctx) {
+    const result = ctx.themes.register([{
+      kind: 'editor',
+      themeId: 'lagoon',
+      label: { 'zh-cn': '潟湖', en: 'Lagoon' },
+      badge: { heading: 'Ag', text: 'Tide 07' },
+      preview: '# 潮汐手记\n\n清晨 **06:40**，沿着北岸走到灯塔。\n\n> 记下第一次涨潮。',
+      style: {
+        preset: 'blueprint',
+        light: { paper: '#e4fff9', ink: '#173432', accent: '#006457' },
+        dark: { paper: '#082d31', ink: '#e1f9f4', accent: '#80eacb' },
+        typography: { font: 'Georgia, "Songti SC", SimSun, serif', sizeOffset: 3, lineHeight: 1.8 },
+      },
+    }])
+    if (!result.ok) console.warn(result.reason)
+  },
+})
+```
+
+- **登记与选择**：编辑器主题和图表主题可放在同一数组里。每次调用整体替换本组件的两类声明，空数组撤销；失败保留原目录。旧句柄的 `dispose()` 不影响后续批次。只登记不会自动选用。停用、出错或卸载时回落到默认，恢复时继续使用保存的 `<addonId>/<themeId>`。
+- **名称和图案**：`label`、`description` 和 `preview` 接受字符串或多语言映射。灯牌默认使用内置字样；可给 `heading` 和 `text` 各传 1–24 个字符，也可以换成 `badge: { path: 'M20 38L48 8 76 38Z M84 38L112 8 140 38Z' }`。路径在 160 × 48 坐标系内用主题强调色填充，限 2048 字符，不接受 SVG 标签。
+- **预设笔记**：省略 `preview` 即使用内置示例。每种语言最多 8192 字符，最多 4 种语言。只读样张使用阅读模式排版，不打开链接、不装载媒体、嵌入或原生 HTML 块。
+- **排版和配色**：`preset` 可选 `ricepaper`、`gazette`、`blueprint`、`herbarium`、`signal`、`sonata`、`carbon`、`sorbet`、`transit`、`letterpress`。在预设之上按需覆盖两组 `#RRGGBB` 色值，以及本地字体列表、字号增量（0–12px）、字重（300–600）、行高（1.3–2.5）、字距（−0.02–0.15em）。`default` 与 `refraction` 只可原样引用。字段见[公开声明](../api-reference.md#editor-themes-register)。
+- **数量和标识**：每组件最多 32 套编辑器主题；`themeId` 最多 64 字符，使用英文字母、数字、下划线、点和连字符，不以点或连字符开头。同类 ID 重复返回 `duplicate-theme`，格式错误返回 `invalid-theme`。
+
+## 图表主题与主题环境
+
+在原有图表主题声明中增加灯牌和预览，无需新注册入口。下例使用预设图表源码：
+
+```ts
+ctx.themes.register([{
+  themeId: 'river', label: 'River',
+  rendererId: 'river-renderer', languages: ['mermaid'],
+  badge: { path: 'M12 24L42 3L72 24L42 45Z M90 7H148V41H90Z' },
+  preview: { language: 'mermaid', code: 'flowchart LR\n A --> B --> C' },
+}])
+```
+
+- **静态样图**：建议提供 `preview: { light, dark }`，不开笔记也能预览。两项都是 PNG、JPEG、WebP 或 SVG 的 Base64 数据 URI，每张不超过 262144 字符。图片只用作图像资源，不作为页面标记插入。
+- **预设源码**：`language` 须属于当前声明的语言，`code` 最多 8192 字符。悬停时，Vsidian 通过已打开的编辑器调用此主题提供者的 `exportSvg(code, language)`，不传文档来源。只支持声明 SVG 导出且不依赖 `usesSource` 的提供者，返回的 SVG 最多 524288 字符。未指定预览的 Mermaid 主题使用内置示例。没有合适的渲染器时，不影响主题选择。
+- **灯牌**：`badge` 与编辑器主题共用两段文字或路径格式。省略时优先使用明暗样图的缩略图，否则显示流程图标。详情见[图表主题预览 API](../api-reference.md#diagram-theme-previews)。
+
+- **图表主题登记**：在宿主 `enable` 调用 `context.themes.register` 登记元数据，在编辑器页用 `sdk.renderers.register` 提供渲染。安装只向「外观 → 主题 → 图表」新增候选，用户显式选择后才接管声明语言（普通非主题渲染器仍保持安装后自动接管）。
 - **身份与生命周期**：`themeId` 为组件内稳定 ID，平台组合 `<addonId>/<themeId>` 作为首选；句柄释放撤销登记（旧句柄不影响替换登记）。停用与故障时回落内置显示并保留用户首选。
 - **主题环境**：编辑器页通过 `sdk.themeEnvironment.get()` 读取 VS Code 实际主题的 `dark` / `highContrast`，并用 `onChange` 订阅变化（回调前快照已更新、重复值不通知、组件释放自动退订；设置页不提供）。
 

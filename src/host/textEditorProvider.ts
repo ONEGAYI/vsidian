@@ -5040,6 +5040,7 @@ export function createTextEditorProvider(
           const deliver = (): void => pending.finish({
             dark: message.dark,
             ...(message.editorTheme !== undefined ? { editorTheme: message.editorTheme } : {}),
+            ...(message.editorThemeStyle !== undefined ? { editorThemeStyle: message.editorThemeStyle } : {}),
             vars: message.vars,
             reading: { fontFamily: message.fontFamily, fontSize: message.fontSize, lineHeight: message.lineHeight },
           })

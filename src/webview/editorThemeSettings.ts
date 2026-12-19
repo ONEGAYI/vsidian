@@ -1,168 +1,213 @@
-// 外观「编辑器主题」页签体：管理内置编辑器视觉主题（appearance.editorTheme）。
-// 与「图表主题」（appearance.theme，承载组件渲染主题如 Codex）按作用类型分立，
-// 不触碰组件主题目录与公开 API 契约。
-//
-// 呈现形态（ui-patterns §2.2/§2.3）：外观大卡片内 h3 组头（palette 16px 字形）
-// + 组说明句 + 标准 radio 单选行（16px 原生 radio + 名称 + 来源徽章 + 副文案）。
-import { onLocaleChanged, t } from '../shared/i18n'
+// 编辑器主题灯牌：选中才写入设置，预览只在自己的 ShadowRoot 内应用主题。
+import { currentLocaleBundle, currentLocaleLang, onLocaleChanged, t } from '../shared/i18n'
+import { resolveLocalizedText } from '../shared/localizedText'
 import { isHostToWebview } from '../shared/protocol'
+import { builtinEditorThemes, normalizeEditorTheme, type EditorThemeEntry, type EditorThemeId } from '../shared/editorThemes'
 import {
-  BUILTIN_EDITOR_THEMES,
-  type EditorThemeId,
-} from '../shared/editorThemes'
-import { applyEditorThemeToDocument, readEditorThemeFromDocument } from './editorThemeDom'
-import {
-  APPEARANCE_EDITOR_THEME_KEY,
-  appearanceEditorThemePatch,
-} from '../shared/settings'
+  applyEditorThemeToDocument, darkEditorTheme, paintEditorTheme, paintThemeTokens, readEditorThemeFromDocument,
+} from './editorThemeDom'
+import { APPEARANCE_EDITOR_THEME_KEY, appearanceEditorThemePatch } from '../shared/settings'
+import { ThemeTiles, drawThemeBadge } from './themeTiles'
 import { groupIcon } from './settingsPageView'
 
 export interface EditorThemeSelectionSectionPorts {
   postMessage(message: unknown): void
+  catalogChanged?(): void
+}
+
+function nameOf(entry: EditorThemeEntry): string {
+  return resolveLocalizedText(entry.label, currentLocaleLang())
+}
+
+function makeBadge(entry: EditorThemeEntry): HTMLElement {
+  const badge = document.createElement('span')
+  badge.dataset.themeSample = entry.themeRef
+  badge.dataset.themePreset = entry.style.preset
+  badge.setAttribute('aria-hidden', 'true')
+  const sample = entry.badge ?? {
+    heading: t('appearance.editorTheme.sampleHeading'), text: t('appearance.editorTheme.sampleText'),
+  }
+  drawThemeBadge(badge, sample)
+  paintThemeTokens(badge, entry.style, darkEditorTheme())
+  return badge
+}
+
+async function renderNote(popup: HTMLElement, theme: EditorThemeEntry, signal: AbortSignal): Promise<number | undefined> {
+  const assets = document.getElementById('app')?.dataset
+  if (!assets?.themePreview || !assets.themeStyles) return
+  // 隔离设置页已选配色，默认灯牌只继承 VS Code 注入在 html 上的宿主变量。
+  const host = getComputedStyle(document.documentElement)
+  for (let i = 0; i < host.length; i++) {
+    const key = host.item(i)
+    if (key.startsWith('--vscode-')) popup.style.setProperty(key, host.getPropertyValue(key))
+    else if (/^--(vt-|h[1-6]-color|code-background|table-background|text-highlight-bg)/.test(key)) popup.style.setProperty(key, 'initial')
+  }
+  const shadow = popup.attachShadow({ mode: 'open' })
+  const css = document.createElement('link')
+  css.rel = 'stylesheet'
+  css.href = assets.themeStyles
+  const ready = new Promise<void>((resolve, reject) => { css.onload = () => resolve(); css.onerror = reject })
+  shadow.append(css)
+  const [renderer] = await Promise.all([import(assets.themePreview) as Promise<typeof import('./editorThemePreview')>, ready])
+  if (signal.aborted) return
+  const html = document.createElement('html')
+  const body = document.createElement('body')
+  body.className = document.body.className
+  const app = document.createElement('div')
+  app.id = 'app'
+  const text = theme.preview ? resolveLocalizedText(theme.preview, currentLocaleLang()) : t('appearance.editorTheme.preview')
+  app.append(renderer.renderThemePreview(text, currentLocaleLang(), currentLocaleBundle()))
+  body.append(app)
+  html.append(body)
+  paintEditorTheme(html, body, theme.style)
+  body.style.overflow = 'auto'
+  body.style.overscrollBehavior = 'contain'
+  shadow.append(html)
+  return app.firstElementChild!.getBoundingClientRect().height
 }
 
 export class EditorThemeSelectionSection {
   private selected: EditorThemeId = readEditorThemeFromDocument()
-  private hostElements: HTMLElement[] = []
-  private lastFocusEntry: string | undefined
+  private builtins = builtinEditorThemes(t)
+  private addons: readonly EditorThemeEntry[] = []
+  private group?: HTMLElement
+  private readonly tiles = new ThemeTiles('vsidian-editor-theme-preview')
+  private lastFocusEntry?: string
+  private readonly colors = new MutationObserver(() => {
+    this.dismissPreview()
+    applyEditorThemeToDocument(this.selected, document, this.addons)
+    for (const badge of this.group?.querySelectorAll<HTMLElement>('[data-theme-sample]') ?? []) {
+      const entry = this.addons.find(e => e.themeRef === badge.dataset.themeSample)
+      if (entry) paintThemeTokens(badge, entry.style, darkEditorTheme())
+    }
+  })
 
   constructor(private readonly ports: EditorThemeSelectionSectionPorts) {
-    onLocaleChanged(() => this.refresh())
+    onLocaleChanged(() => {
+      this.builtins = builtinEditorThemes(t)
+      this.refresh()
+    })
+    this.colors.observe(document.body, { attributes: true, attributeFilter: ['class'] })
   }
 
-  /** 搜索索引条目（外观分页聚合：编辑器主题入口 → 路由到本页签） */
+  private get themes(): EditorThemeEntry[] {
+    return [...this.builtins, ...this.addons]
+  }
+
   get entries(): readonly { id: string; title: string; description?: string }[] {
     return [{
       id: APPEARANCE_EDITOR_THEME_KEY,
       title: t('setting.editorTheme.title'),
-      description: t('setting.editorTheme.description'),
+      description: [t('setting.editorTheme.description'), ...this.themes.map(nameOf)].join(' · '),
     }]
   }
 
-  /** 消费宿主设置快照与变更广播，权威回显单选状态并同步设置页根主题属性 */
   handleHostMessage(message: unknown): void {
-    if (!isHostToWebview(message)) {
+    if (!isHostToWebview(message)) return
+    if (message.kind === 'addons.editorThemes') {
+      if (JSON.stringify(this.addons) === JSON.stringify(message.themes)) return
+      this.addons = message.themes
+      applyEditorThemeToDocument(this.selected, document, this.addons)
+      this.refresh()
+      this.ports.catalogChanged?.()
       return
     }
-    if (message.kind !== 'settings.snapshot' && message.kind !== 'settings.changed') {
-      return
-    }
-    if (!(APPEARANCE_EDITOR_THEME_KEY in message.values)) {
-      return
-    }
-    const next = applyEditorThemeToDocument(message.values[APPEARANCE_EDITOR_THEME_KEY])
-    if (next === this.selected) {
-      return
-    }
+    if (message.kind !== 'settings.snapshot' && message.kind !== 'settings.changed') return
+    if (!(APPEARANCE_EDITOR_THEME_KEY in message.values)) return
+    const next = normalizeEditorTheme(message.values[APPEARANCE_EDITOR_THEME_KEY])
+    applyEditorThemeToDocument(next, document, this.addons)
+    if (this.selected === next) return
     this.selected = next
-    this.syncRadios()
+    this.refresh()
   }
 
   refresh(): void {
-    if (this.hostElements.length === 0) {
-      return
-    }
-    const parent = this.hostElements[0]!.parentElement
-    if (!parent) {
-      return
-    }
-    for (const el of this.hostElements) {
-      el.remove()
-    }
-    this.hostElements = []
-    parent.append(...this.buildContent(this.lastFocusEntry))
+    this.dismissPreview()
+    if (!this.group?.parentElement) return
+    const focused = this.group.contains(document.activeElement)
+    const next = this.buildContent()
+    this.group.replaceWith(next)
+    this.group = next
+    if (focused) next.querySelector<HTMLInputElement>('input:checked:not(:disabled)')?.focus({ preventScroll: true })
   }
 
   mount(parent: HTMLElement, focusEntry?: string): () => void {
-    parent.replaceChildren()
     this.lastFocusEntry = focusEntry
-    const content = this.buildContent(focusEntry)
-    parent.append(...content)
+    this.group = this.buildContent()
+    parent.replaceChildren(this.group)
     if (focusEntry === APPEARANCE_EDITOR_THEME_KEY) {
-      const target = content[0]
-      target?.focus?.()
-      target?.scrollIntoView?.({ block: 'nearest' })
+      this.group.focus()
+      this.group.scrollIntoView?.({ block: 'nearest' })
     }
     return () => {
-      this.hostElements = []
-      this.lastFocusEntry = undefined
+      this.dismissPreview()
+      this.group = undefined
     }
   }
 
-  private syncRadios(): void {
-    for (const host of this.hostElements) {
-      for (const radio of host.querySelectorAll<HTMLInputElement>('input[type=radio]')) {
-        radio.checked = radio.value === this.selected
-      }
-    }
-  }
+  dismissPreview(): void { this.tiles.dismissPreview() }
 
-  private buildContent(focusEntry?: string): HTMLElement[] {
-    const focused = focusEntry === APPEARANCE_EDITOR_THEME_KEY
+  private buildContent(): HTMLElement {
     const group = document.createElement('div')
     group.className = 'vsidian-editor-theme-group'
     const title = document.createElement('h3')
     title.className = 'vsidian-settings-group-title'
     title.append(groupIcon('palette'), document.createTextNode(t('appearance.editorTheme')))
-    group.append(title)
-    if (focused) {
-      group.classList.add('vsidian-theme-group-located')
-      group.setAttribute('tabindex', '-1')
-    }
-
     const hint = document.createElement('p')
     hint.className = 'vsidian-addons-group-description'
     hint.textContent = t('appearance.editorTheme.hint')
-    group.append(hint)
-
-    const listbox = document.createElement('div')
-    listbox.className = 'vsidian-editor-theme-options'
-    listbox.setAttribute('role', 'radiogroup')
-    listbox.setAttribute('aria-label', t('appearance.editorTheme'))
-
-    for (const spec of BUILTIN_EDITOR_THEMES) {
+    group.append(title, hint)
+    if (this.lastFocusEntry === APPEARANCE_EDITOR_THEME_KEY) {
+      group.classList.add('vsidian-theme-group-located')
+      group.tabIndex = -1
+    }
+    const list = document.createElement('div')
+    list.className = 'vsidian-editor-theme-options'
+    list.setAttribute('role', 'radiogroup')
+    list.setAttribute('aria-label', t('appearance.editorTheme'))
+    const themes = this.themes
+    const missing = !themes.some(theme => theme.themeRef === this.selected)
+    if (missing) {
+      hint.textContent = t('appearance.editorTheme.unavailable')
+      themes.push({ kind: 'editor', addonId: this.selected.split('/')[0]!, themeId: this.selected,
+        themeRef: this.selected, label: this.selected, style: { preset: 'default' } })
+    }
+    for (const theme of themes) {
       const row = document.createElement('label')
       row.className = 'vsidian-editor-theme-option'
       const radio = document.createElement('input')
       radio.type = 'radio'
       radio.name = 'vsidian-appearance-editor-theme'
-      radio.value = spec.id
-      radio.checked = spec.id === this.selected
-      radio.addEventListener('change', () => {
-        if (!radio.checked) {
-          return
-        }
-        this.selected = spec.id
-        applyEditorThemeToDocument(spec.id)
-        this.ports.postMessage({
-          kind: 'settings.set',
-          values: appearanceEditorThemePatch(spec.id),
+      radio.value = theme.themeRef
+      radio.checked = this.selected === theme.themeRef
+      radio.disabled = missing && radio.checked
+      const name = document.createElement('span')
+      name.className = 'vsidian-editor-theme-option-name'
+      name.textContent = nameOf(theme)
+      if (theme.description) radio.setAttribute('aria-description', resolveLocalizedText(theme.description, currentLocaleLang()))
+      const sample = makeBadge(theme)
+      row.append(radio, sample, name)
+      if (theme.addonId) {
+        const source = document.createElement('small')
+        source.textContent = radio.disabled ? t('appearance.theme.unavailable') : theme.addonId
+        row.append(source)
+      }
+      if (!radio.disabled) {
+        this.tiles.bind(row, radio, {
+          name: nameOf(theme),
+          render: (popup, signal) => renderNote(popup, theme, signal),
         })
-      })
-
-      const body = document.createElement('span')
-      body.className = 'vsidian-editor-theme-option-body'
-      const head = document.createElement('span')
-      head.className = 'vsidian-editor-theme-option-head'
-      const nameText = document.createElement('span')
-      nameText.className = 'vsidian-editor-theme-option-name'
-      nameText.textContent = t(spec.titleKey)
-      const source = document.createElement('span')
-      source.className = 'vsidian-addons-source-badge vsidian-editor-theme-option-source'
-      source.textContent = t('appearance.theme.sourceBuiltin')
-      head.append(nameText, source)
-
-      const desc = document.createElement('span')
-      desc.className = 'vsidian-settings-item-description'
-      desc.textContent = t(spec.descriptionKey)
-      body.append(head, desc)
-
-      row.append(radio, body)
-      listbox.append(row)
+        radio.addEventListener('change', () => {
+          if (!radio.checked) return
+          this.selected = theme.themeRef
+          applyEditorThemeToDocument(this.selected, document, this.addons)
+          this.ports.postMessage({ kind: 'settings.set', values: appearanceEditorThemePatch(this.selected) })
+          if (missing) this.refresh()
+        })
+      }
+      list.append(row)
     }
-
-    group.append(listbox)
-    this.hostElements = [group]
-    return this.hostElements
+    group.append(list)
+    return group
   }
 }

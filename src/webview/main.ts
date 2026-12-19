@@ -272,6 +272,22 @@ window.addEventListener('message', (event) => {
     rendererSources.receive(event.data)
     return
   }
+  if (isHostToWebview(event.data) && event.data.kind === 'addonRenderers.preview') {
+    const { requestId, addonId, rendererId, generation, code, language } = event.data
+    const provider = addonRenderers.registrationOf(addonId, rendererId)
+    const current = () => addonRenderers.generationOf(addonId) === generation &&
+      addonRenderers.registrationOf(addonId, rendererId) === provider
+    const reply = (svg?: string) => postMessage({
+      kind: 'addonRenderers.previewResult', requestId,
+      svg: current() && typeof svg === 'string' && svg.length <= 524288 ? svg : undefined,
+    })
+    if (current() && provider?.exportSvg && !provider.usesSource && provider.exportFormats.includes('svg') &&
+      provider.languages.some(name => name.trim() === language)) {
+      // 与取图一致：无文档上下文，不挂载、不触发写操作；失败只影响这次预览。
+      void Promise.resolve().then(() => provider.exportSvg!(code, language)).then(reply, () => reply())
+    } else reply()
+    return
+  }
   if (isHostToWebview(event.data) && event.data.kind === 'addonRenderers.table') {
     addonRenderers.applyTable(event.data.table)
     return

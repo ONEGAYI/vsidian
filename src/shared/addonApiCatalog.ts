@@ -1696,6 +1696,48 @@ export const ADDON_API_ENTRIES: readonly AddonApiEntry[] = [
     introduced: '#358（T09）、#546（T07 主题例外）',
   },
   {
+    id: 'editor-themes-register',
+    group: 'renderers',
+    title: '编辑器主题、灯牌与预设笔记',
+    layer: 'stable-candidate',
+    endpoints: ['host'],
+    signatures: [
+      { module: 'src/shared/editorThemes.ts', symbols: [
+        'EDITOR_THEME_IDS', 'EditorThemePreset', 'EditorThemePalette', 'EditorThemeTypography',
+        'EditorThemeStyle', 'EditorThemeBadge', 'EditorThemeDeclaration',
+      ] },
+      { module: 'src/shared/addonThemes.ts', symbols: ['AddonThemesRegistrationFacet', 'AddonThemeRegisterOutcome'] },
+    ],
+    purpose: '在 enable 中调用 context.themes.register，传入 kind 为 editor 的声明。内置与组件共用登记面、排版、灯牌及只读 Markdown 预览。无需注册页面渲染器。',
+    semantics: {
+      lifecycle: '与图表主题同批提交，按组件整批替换。dispose、停用或故障撤下候选；保留 appearance.editorTheme 首选并暂时跟随 VS Code，恢复后重新应用。',
+      autoRules: '新增主题只提供候选，用户点击或用键盘选择才应用；悬停仅预览。按当前明暗状态选色，不改变图表主题 appearance.theme。',
+      errors: '每批至多 32 个编辑器主题，themeId 最长 64 字符、预设笔记每语言最多 8192 字符。格式错误或同类 ID 重复时返回 invalid-theme 或 duplicate-theme，保留上次成功登记。',
+      localization: 'label、description、preview 接受字符串或语言映射；未提供 badge 或 preview 时使用随界面语言切换的内置示例。',
+    },
+    verification: ['test/unit/addonThemeService.test.ts', 'test/unit/editorThemes.test.ts', 'test/browser/settingsPage.mjs', 'test/integration/suite/addonThemeCases.ts'],
+    introduced: '开发中',
+  },
+  {
+    id: 'diagram-theme-previews',
+    group: 'renderers',
+    title: '图表主题灯牌与预览',
+    layer: 'stable-candidate',
+    endpoints: ['host', 'editor-page'],
+    signatures: [
+      { module: 'src/shared/addonThemes.ts', symbols: ['DiagramThemeDeclaration', 'DiagramThemePreview', 'AddonThemeDeclaration', 'AddonThemesRegistrationFacet'] },
+      { module: 'src/shared/editorThemes.ts', symbols: ['EditorThemeBadge'] },
+    ],
+    purpose: '在 context.themes.register 的图表主题声明中可选提供 badge 和 preview。内置与组件共用灯牌交互；悬停或聚焦预览不改变 appearance.theme。',
+    semantics: {
+      lifecycle: '明暗静态图由设置页直接显示。源码样图在已打开的编辑器通过所属组件当前代次的 exportSvg 取图，不挂载到笔记；只调用声明 SVG 导出且无需文档来源的提供者。切换候选、释放或关闭预览后丢弃迟到结果。',
+      autoRules: '缺省灯牌使用样图缩略图或流程图标。未提供预览的 Mermaid 主题可使用内置示例源码；其他未提供样图的主题仍可选择。',
+      errors: '两张图片必须是 PNG、WebP、JPEG 或 SVG 的 Base64 数据 URI，每张最多 262144 字符；源码最多 8192 字符，语言必须属于本主题。声明非法整批拒绝。取图失败仅影响预览。',
+    },
+    verification: ['test/unit/addonThemeService.test.ts', 'test/unit/themeSettings.test.ts', 'test/browser/addonThemes.mjs', 'test/browser/addonThemeSettingsHost.mjs'],
+    introduced: '开发中',
+  },
+  {
     id: 'themes-register',
     group: 'renderers',
     title: '主题目录登记与唯一选择',
