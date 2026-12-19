@@ -142,8 +142,9 @@ export class AddonBehaviorManageSection implements SettingsPageSection {
     return [
       {
         id: ADDONS_BEHAVIORS_SECTION_ENTRY,
-        title: t('settings.addonsBehaviorsSection'),
-        description: t('settings.addonsBehaviorsSectionDescription'),
+        title: this.title,
+        description: this.description,
+        searchAlias: t('settings.addonsBehaviorsSearchAlias'),
       },
     ]
   }

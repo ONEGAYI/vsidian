@@ -216,6 +216,29 @@ describe('输入管理分页：导航、视图切换与定位', () => {
     expect(area?.classList.contains('vsidian-settings-item-located')).toBe(true)
   })
 
+  it.each([
+    ['输入行为管理', '输入行为'],
+    ['输入联想管理', '输入联想'],
+  ])('旧名称「%s」唯一命中，短名不重复输入管理条目，两者直达同一选项卡', (oldName, title) => {
+    const { parent } = makeView()
+    const search = parent.querySelector<HTMLInputElement>('.vsidian-settings-search')!
+    for (const query of [oldName, title]) {
+      search.value = query
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      const results = [...parent.querySelectorAll<HTMLButtonElement>('.vsidian-settings-result')]
+      // 短名「输入联想」还会命中唤起与切换联想的快捷键，旧全名只命中设置入口。
+      if (query === oldName) expect(results).toHaveLength(1)
+      const hits = results.filter(button => button.querySelector('.vsidian-settings-result-category')?.textContent === '输入管理')
+      expect(hits).toHaveLength(1)
+      const fields = [...hits[0]!.children].map(el => el.textContent)
+      expect(fields).toEqual(['输入管理', title, title === '输入行为'
+        ? zhCn['settings.addonsBehaviorsSectionDescription'] : zhCn['settings.suggestions.description']])
+      hits[0]!.click()
+      expect(parent.querySelector('.vsidian-settings-heading')?.textContent).toBe('输入管理')
+      expect(parent.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(title)
+    }
+  })
+
   it('切到输入联想后会话恢复仍选中联想，返回输入行为保留页码与筛选', () => {
     const harness = setupPagedHarness(45)
     const query = { version: 1, blocks: [{ kind: 'field', field: 'behaviorName', text: '行为' }] }

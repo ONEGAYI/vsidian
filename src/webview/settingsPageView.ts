@@ -77,7 +77,8 @@ export interface SettingsPageSection {
    *  用的 keyboard 槽位随之消失）；'inputCursor' 为「输入管理」分页
    *  字形（#466：输入框 + I 型光标，git 合并形 merge 随更名退役） */
   icon: 'keyboard' | 'editor' | 'palette' | 'folderCog' | 'blocks' | 'inputCursor' | 'sliders' | 'export' | 'shield' | 'suggestions' | 'info'
-  entries: readonly { id: string; title: string; description?: string }[]
+  /** searchAlias 只参与搜索，旧称与现名共享同一个展示结果和定位入口。 */
+  entries: readonly { id: string; title: string; description?: string; searchAlias?: string }[]
   /** 可选：搜索输入时按需预热外部/延迟条目数据（如样式参考按需拉取） */
   prepareSearchEntries?(): void
   /**
@@ -1084,7 +1085,7 @@ export class SettingsPageView {
           title: t(d.titleKey),
           ...(d.descriptionKey ? { description: t(d.descriptionKey) } : {}),
         }))
-      const groups = [
+      const groups: Pick<SettingsPageSection, 'id' | 'title' | 'entries'>[] = [
         { id: 'general', title: t('settings.generalSection'), entries: [
           ...toEntries(this.generalDefs()),
           // #323 常规页委托组条目（默认编辑器状态行/守护开关）随常规分组
@@ -1115,7 +1116,8 @@ export class SettingsPageView {
       ]
       let count = 0
       for (const group of groups) for (const entry of group.entries) {
-        if (!`${entry.title} ${entry.description ?? ''}`.toLocaleLowerCase().includes(query)) continue
+        if (!`${entry.title} ${entry.description ?? ''}`.toLocaleLowerCase().includes(query)
+          && !entry.searchAlias?.toLocaleLowerCase().includes(query)) continue
         count++
         const result = element('button', 'vsidian-settings-result')
         result.type = 'button'

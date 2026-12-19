@@ -14,7 +14,14 @@ export class SuggestionSettingsSection implements SettingsPageSection {
   readonly icon = 'suggestions' as const
   get title() { return t('settings.suggestions') }
   get description() { return t('settings.suggestions.description') }
-  get entries() { return [{ id: SUGGESTIONS_ORDER_ENTRY, title: this.title, description: this.description }] }
+  get entries() {
+    return [{
+      id: SUGGESTIONS_ORDER_ENTRY,
+      title: this.title,
+      description: this.description,
+      searchAlias: t('settings.suggestions.searchAlias'),
+    }]
+  }
 
   private parent?: HTMLElement
   private snapshot?: Extract<HostToWebview, { kind: 'addons.suggestions' }>
