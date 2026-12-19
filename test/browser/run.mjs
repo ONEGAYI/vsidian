@@ -255,9 +255,7 @@ const names = ['textHover', 'tableCaret', 'tableInput', 'blockquoteTablePaint', 
   // 内置编辑器主题（「折光 · 暖纸 / 暗金」）真实 Chromium 绘制层与用户片段覆写优先序
   'editorThemes',
   'footnotes']
-// 分组（仿集成 VSIDIAN_TEST_GROUP）：缺省 all 全量（本地习惯不变）；CI 的
-// browser job 跑 core，独立非必需的 browser-sensitive job 跑敏感名单。
-// 名单与维护口径见 test/browser/groups.mjs 与 docs/specs/integration-test-groups.md。
+// 默认全量；CI 的六个分片与本地 test:full 均按 core 选择，当前覆盖全部套件。
 const group = parseBrowserGroupEnv(process.env.VSIDIAN_TEST_BROWSER_GROUP)
 const { workers, reuseBuilds, selected, shard } = parseBrowserRunOptions(process.argv.slice(2), names)
 const grouped = selectBrowserSuites(names, selected, group, shard)

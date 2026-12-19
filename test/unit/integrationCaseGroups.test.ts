@@ -31,6 +31,8 @@ const fixture = vi.hoisted(() => {
     'PDF 导出（#627 T07）：单文档预览、过期刷新与导出同源（真浏览器）',
     'PDF 导出（#627 T07）：批量清单点击选中与自动加载预览（真浏览器）',
     'PDF 导出（#627 T07）：合并预览书签观测与关闭后迟到丢弃（真浏览器）',
+  ]
+  const restored = [
     '索引维护：批量文件增删的队列收敛与索引守恒（Git 切换量级 100 文件，#202）',
     '附加组件 T07：调序与单项关闭即时生效、joinPrevious 并组撤回与重载恢复，#356',
     '附加组件 T15：渲染样例停用降级、故障恢复与自处理缺陷对照（#364）',
@@ -41,7 +43,7 @@ const fixture = vi.hoisted(() => {
     '普通辛', sensitive[7]!, '普通壬', sensitive[8]!, '普通癸', sensitive[9]!, '普通子', sensitive[10]!,
     '普通丑', sensitive[11]!, '普通午', sensitive[12]!, '普通未', sensitive[13]!, '普通申', sensitive[14]!,
     '普通寅', sensitive[15]!, '普通卯', sensitive[16]!, '普通辰', sensitive[17]!, '普通巳', cssImportRefresh,
-    '普通酉', sensitive[18]!, '普通戌', sensitive[19]!, '普通亥', sensitive[20]!,
+    '普通酉', restored[0]!, '普通戌', restored[1]!, '普通亥', restored[2]!,
   ]
   const executed: string[] = []
   const cases: Array<[string, () => Promise<void>]> = names.map((name) => [name, async () => { executed.push(name) }])
@@ -53,7 +55,7 @@ const fixture = vi.hoisted(() => {
   const store: Record<string, unknown> = {}
   const pdfWrite = vi.fn()
   const reset = { write: true, staleReads: 0, finishing: false }
-  return { cssImportRefresh, sensitive, names, cases, executed, modeReset, modeRead, overrides, cleanupReads, cleanupWrites, store, reset, pdfWrite }
+  return { cssImportRefresh, sensitive, restored, names, cases, executed, modeReset, modeRead, overrides, cleanupReads, cleanupWrites, store, reset, pdfWrite }
 })
 
 vi.mock('../integration/suite/cases', () => ({ cases: fixture.cases }))
@@ -190,7 +192,8 @@ it('真实套件入口的 core 组排除敏感用例，普通用例仍执行', a
   await runSuite()
   expect(fixture.executed).toEqual([
     '普通甲', '普通乙', '普通丙', '普通丁', '普通戊', '普通己', '普通庚', '普通辛', '普通壬', '普通癸', '普通子',
-    '普通丑', '普通午', '普通未', '普通申', '普通寅', '普通卯', '普通辰', '普通巳', fixture.cssImportRefresh, '普通酉', '普通戌', '普通亥',
+    '普通丑', '普通午', '普通未', '普通申', '普通寅', '普通卯', '普通辰', '普通巳', fixture.cssImportRefresh,
+    '普通酉', fixture.restored[0], '普通戌', fixture.restored[1], '普通亥', fixture.restored[2],
   ])
 })
 
@@ -208,17 +211,17 @@ it('分组不压缩切片位置，回流用例在原分片执行', async () => {
   vi.stubEnv('VSIDIAN_TEST_GROUP', 'core')
   vi.stubEnv('VSIDIAN_TEST_SHARD', '1/4')
   await runSuite()
-  // 1/4 仍取全量索引 0、4、…、40；回流用例在索引 37，由 2/4 执行。
+  // 1/4 仍取全量索引 0、4、…、40；CSS 和 T07 在索引 37、41，由 2/4 执行。
   expect(fixture.executed).toEqual(['普通甲', '普通丙', '普通戊', '普通庚', '普通壬', '普通子', '普通午', '普通申', '普通卯', '普通巳', '普通戌'])
   fixture.executed.length = 0
   vi.stubEnv('VSIDIAN_TEST_SHARD', '2/4')
   await runSuite()
-  expect(fixture.executed).toEqual([fixture.cssImportRefresh])
+  expect(fixture.executed).toEqual([fixture.cssImportRefresh, fixture.restored[1]])
 })
 
 it('明确指定的用例不属于当前组时拒绝空通过', async () => {
   vi.stubEnv('VSIDIAN_TEST_GROUP', 'core')
-  vi.stubEnv('VSIDIAN_TEST_CASES', '#202')
+  vi.stubEnv('VSIDIAN_TEST_CASES', fixture.sensitive[0])
   await expect(runSuite()).rejects.toThrow(/未命中.*core/)
   expect(fixture.executed).toEqual([])
 })
@@ -474,6 +477,9 @@ it('四个 core 分片与第五组无交集、无漏项，其他同领域用例�
   expect(selectIntegrationCases(all).selected).toEqual(all)
   expect(core).toContain('CSS 片段：@import 子目录依赖生效与共享依赖隔离（#129）')
   expect(core).toContain(fixture.cssImportRefresh)
+  for (const name of fixture.restored) {
+    expect(core.filter(entry => entry === name)).toHaveLength(1)
+  }
   expect(core).toContain('嵌入：限高设置持久化、回显与卡片热更（#222）')
   expect(core).toContain('Live 视口源锚点：Mermaid 围栏附近切标签页后中心行与光标保持')
   expect(core).toContain('搜索定位恢复（#318）：显式命令矩阵——首次/重复/多匹配/CRLF/剪贴板恢复')
