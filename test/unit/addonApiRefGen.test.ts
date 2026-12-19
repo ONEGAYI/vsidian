@@ -131,7 +131,7 @@ describe('addonApiCatalog 清单自洽与台账诚实性', () => {
       status: 'released', releasedAt: '2026-12-19', experimental: [],
     })
     expect(ADDON_API_EXPERIMENTS.find(row => row.entry === 'suggestionCell')).toMatchObject({
-      version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [],
+      version: '1.0.0', firstShipment: { kind: 'published', version: '1.25.0' }, decisions: [],
     })
     for (const record of ADDON_API_RELEASES) {
       if (['released', 'deprecated', 'removed'].includes(record.status)) {

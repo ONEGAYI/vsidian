@@ -53,5 +53,30 @@
         "hostSettings"
       ]
     }
+  },
+  {
+    "tagName": "v1.25.0",
+    "databaseId": 488741634,
+    "publishedAt": "2026-12-19T03:29:41Z",
+    "isDraft": false,
+    "isPrerelease": false,
+    "commit": "b502db1287aff9720bc039b2f3bf03bc33cff79f",
+    "asset": {
+      "id": 904234063,
+      "name": "vsidian-1.25.0.vsix",
+      "state": "uploaded",
+      "size": 5724503
+    },
+    "experimental": {
+      "cm6": "1.1.0",
+      "headingFold": "1.0.0",
+      "viewIdentity": "1.0.0",
+      "syntax": "1.0.0",
+      "hostSettings": "1.0.0",
+      "suggestionPreview": "1.0.0",
+      "suggestionLayout": "1.0.0",
+      "suggestionRender": "1.0.0",
+      "suggestionCell": "1.0.0"
+    }
   }
 ]

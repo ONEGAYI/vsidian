@@ -2030,7 +2030,7 @@ export const ADDON_API_EXPERIMENTS: readonly AddonApiExperiment[] = [
   },
   { entry: 'suggestionPreview', apiId: 'suggestion-preview-experimental', version: '1.0.0', firstShipment: { kind: 'published', version: '1.23.0' }, decisions: [] },
   { entry: 'suggestionRender', apiId: 'suggestion-render-experimental', version: '1.0.0', firstShipment: { kind: 'published', version: '1.23.0' }, decisions: [] },
-  { entry: 'suggestionCell', apiId: 'suggestion-cell-experimental', version: '1.0.0', firstShipment: { kind: 'pending' }, decisions: [] },
+  { entry: 'suggestionCell', apiId: 'suggestion-cell-experimental', version: '1.0.0', firstShipment: { kind: 'published', version: '1.25.0' }, decisions: [] },
   { entry: 'suggestionLayout', apiId: 'suggestion-layout-experimental', version: '1.0.0', firstShipment: { kind: 'published', version: '1.23.0' }, decisions: [] },
 ]
 
