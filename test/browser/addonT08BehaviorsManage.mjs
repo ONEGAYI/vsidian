@@ -242,6 +242,18 @@ try {
   assert.deepEqual(titles, ['空格整理', '破折填充', '波浪填充'], '回显后首两行为调序交换结果')
   assert.equal(await rows.nth(1).locator('button[draggable=true]').evaluate(el => el === document.activeElement), true)
 
+  // 同一任务内连按，保证两次按键之间没有宿主回显。首项应移动到末尾并保持焦点。
+  await grip.focus()
+  await grip.evaluate(el => {
+    for (const repeat of [false, true]) {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', repeat, bubbles: true }))
+    }
+  })
+  await rows.last().locator(`input[data-behavior-key="${KEY_SPACE}"]`).waitFor()
+  assert.equal(await rows.last().locator('button[draggable=true]').evaluate(el => el === document.activeElement), true)
+  assert.deepEqual(await page.evaluate(() => window.sentMessages.filter(m => m.kind === 'addons.behaviorsSetOrder')
+    .slice(-2).map(m => m.order)), [[KEY_DASH, KEY_SPACE, KEY_TILDE], [KEY_DASH, KEY_TILDE, KEY_SPACE]])
+
   // ---- 5. 键盘展开说明/例子（details summary 原生激活） ----
   const dashDetails = area.locator(`.vsidian-addons-behaviors-row[data-behavior-key="${KEY_DASH}"] details.vsidian-addons-behaviors-details`)
   const summary = dashDetails.locator('summary')

@@ -299,6 +299,36 @@ describe('输入行为管理分页：行为行呈现与交互（T08 契约延续
     })
   })
 
+  it('回显前连续按两次 ↓：同一项移动两位，中间推送不丢步，失败后从权威位置继续', () => {
+    const harness = makeView()
+    openBehaviorsPage(harness)
+    const behaviors = [INFO_DASH, INFO_SPACE, INFO_TILDE]
+    const [a, b, c] = behaviors.map(entry => `${entry.addonId}#${entry.id}`)
+    const reply = (order: string[], failed = false) => harness.dispatch(behaviorsPayload({
+      behaviors, state: { order }, notice: { kind: failed ? 'save-failed' : 'saved' },
+    }))
+    const key = (index: number, key: string) => behaviorRows(harness)[index]!
+      .querySelector('button[draggable=true]')!.dispatchEvent(new KeyboardEvent('keydown', { key }))
+    const orders = () => (harness.sent as { kind: string; order: string[] }[])
+      .filter(m => m.kind === 'addons.behaviorsSetOrder').map(m => m.order)
+    harness.dispatch(behaviorsPayload({ behaviors }))
+    key(0, 'ArrowDown')
+    harness.dispatch(addonsState([]))
+    key(0, 'ArrowDown')
+    key(0, 'ArrowDown') // 待确认位置已到底
+    expect(orders()).toEqual([[b, a, c]])
+    reply([b, a, c])
+    expect(orders()).toEqual([[b, a, c], [b, c, a]])
+    reply([b, c, a])
+    expect(behaviorRows(harness)[2]!.dataset.behaviorKey).toBe(a)
+    key(2, 'ArrowUp')
+    key(2, 'ArrowUp')
+    reply([b, c, a], true)
+    expect(orders()).toHaveLength(3)
+    key(2, 'ArrowUp')
+    expect(orders().slice(2)).toEqual([[b, a, c], [b, a, c]])
+  })
+
   it('状态一致性：单项关闭与整体停用徽章互相区分，配置行仍在', () => {
     const harness = makeView()
     openBehaviorsPage(harness)

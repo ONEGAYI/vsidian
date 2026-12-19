@@ -1376,9 +1376,16 @@ async function checkInputSuggestions(page, theme) {
   assert.equal(await first.locator('select').inputValue(), 'note.emoji#emoji')
   assert.equal(await first.locator('.vsidian-settings-item-title').textContent(), '表情符号')
   await first.locator('button').press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
   assert.deepEqual(await change(), { type: 'order', order: ['wikilink', 'emoji', 'callout', 'symbols'] })
+  await send({ sources, disabled, order: ['wikilink', 'emoji', 'callout', 'symbols'] })
+  const twice = ['wikilink', 'callout', 'emoji', 'symbols']
+  assert.deepEqual(await change(), { type: 'order', order: twice })
+  await send({ sources, disabled, order: twice })
+  assert.equal(await rows.nth(2).getAttribute('data-suggestion-purpose'), 'emoji')
+  assert.equal(await rows.nth(2).locator('button').evaluate(el => el === document.activeElement), true)
   await page.setViewportSize({ width: 360, height: 740 })
-  assert.ok(await rows.nth(1).evaluate(row => row.scrollWidth <= row.clientWidth + 1), '窄窗下来源选择不横向溢出')
+  assert.ok(await rows.nth(2).evaluate(row => row.scrollWidth <= row.clientWidth + 1), '窄窗下来源选择不横向溢出')
   await page.setViewportSize({ width: 1100, height: 720 })
   console.log('[设置页][PASS] ' + theme + '：联想按用途聚合、来源切换、启停、拖动和键盘调序')
 }

@@ -3,7 +3,7 @@ import { currentLocaleLang, t } from '../shared/i18n'
 import { isHostToWebview, type HostToWebview } from '../shared/protocol'
 import { suggestionRows, type SuggestionChange } from '../shared/suggestionPreferences'
 import { captureSectionRebuildAnchor, REBUILD_FOCUS_ATTR, restoreSectionRebuildAnchor } from './sectionRebuildGuard'
-import { createReorderHandle, groupIcon, type SettingsPageBridge, type SettingsPageSection } from './settingsPageView'
+import { createReorderHandle, groupIcon, SettingsReorder, type SettingsPageBridge, type SettingsPageSection } from './settingsPageView'
 
 /** 只提交用户本次变更。保存及失败回弹均以宿主的用途偏好为准。 */
 export class SuggestionSettingsSection implements SettingsPageSection {
@@ -17,6 +17,8 @@ export class SuggestionSettingsSection implements SettingsPageSection {
   private parent?: HTMLElement
   private snapshot?: Extract<HostToWebview, { kind: 'addons.suggestions' }>
   private labels = new Map<string, string>()
+  private readonly reorder = new SettingsReorder(order => this.send({ type: 'order', order }))
+  private rows: ReturnType<typeof suggestionRows> = []
 
   constructor(private readonly bridge: SettingsPageBridge) {}
 
@@ -28,8 +30,11 @@ export class SuggestionSettingsSection implements SettingsPageSection {
 
   handleHostMessage(message: unknown): void {
     if (!isHostToWebview(message)) return
-    if (message.kind === 'addons.suggestions') this.snapshot = message
-    else if (message.kind === 'addons.state') this.labels = new Map(message.addons.map(a => [a.id, a.label]))
+    if (message.kind === 'addons.suggestions') {
+      this.snapshot = message
+      this.rows = suggestionRows(message.entries, message.preferences)
+      this.reorder.reconcile(this.rows.map(row => row.purpose), !!message.failed)
+    } else if (message.kind === 'addons.state') this.labels = new Map(message.addons.map(a => [a.id, a.label]))
     else return
     this.render()
   }
@@ -42,8 +47,8 @@ export class SuggestionSettingsSection implements SettingsPageSection {
     const { parent, snapshot } = this
     if (!parent || !snapshot) return
     const anchor = captureSectionRebuildAnchor(parent)
-    const rows = suggestionRows(snapshot.entries, snapshot.preferences)
-    const handleFor = createReorderHandle(rows.map(row => row.purpose), order => this.send({ type: 'order', order }))
+    const rows = this.rows
+    const handleFor = createReorderHandle(rows.map(row => row.purpose), this.reorder)
     const group = document.createElement('div')
     group.className = 'vsidian-settings-group'
     const title = document.createElement('h3')

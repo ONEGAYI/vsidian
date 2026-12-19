@@ -37,7 +37,6 @@ import {
   orderedAddonBehaviorKeys,
   resolveAddonBehaviorName,
   type AddonBehaviorInfo,
-  type AddonBehaviorStateStore,
 } from '../shared/addonBehaviors'
 import {
   BEHAVIOR_LIST_PAGE_SIZE,
@@ -48,7 +47,7 @@ import {
   type BehaviorQueryFilter,
   type BehaviorQueryRowContext,
 } from '../shared/behaviorFilterQuery'
-import { createReorderHandle, groupIcon, type SettingsPageBridge, type SettingsPageSection } from './settingsPageView'
+import { createReorderHandle, groupIcon, SettingsReorder, type SettingsPageBridge, type SettingsPageSection } from './settingsPageView'
 import { captureSectionRebuildAnchor, restoreSectionRebuildAnchor, REBUILD_FOCUS_ATTR } from './sectionRebuildGuard'
 import { BehaviorQueryBuilder } from './behaviorQueryBuilder'
 
@@ -115,6 +114,11 @@ export class AddonBehaviorManageSection implements SettingsPageSection {
   /** 调序视图跟随（D10）：待跟随的移动行完整键（下一次 behaviors 推送
    *  渲染时消费——视图跳至该行所在页并保持可见） */
   private followKey: string | undefined
+  private fullOrder: readonly string[] = []
+  private readonly reorder = new SettingsReorder((order, moved) => {
+    this.followKey = moved
+    this.send({ kind: 'addons.behaviorsSetOrder', order })
+  })
   /** 定位行高亮（located 类；渲染当次应用） */
   private focusRowKey: string | undefined
   /** 积木查询构造器（跨渲染复用 DOM——编辑现场与焦点不因列表重渲染丢失） */
@@ -205,7 +209,9 @@ export class AddonBehaviorManageSection implements SettingsPageSection {
     // notice 为最近一次写操作结局（常规推送缺省不残留）
     if (message.kind === 'addons.behaviors') {
       this.behaviorsState = message
+      this.fullOrder = orderedAddonBehaviorKeys(message.behaviors.map(entry => `${entry.addonId}#${entry.id}`), message.state)
       this.render()
+      this.reorder.reconcile(this.fullOrder, message.notice?.kind === 'save-failed')
       return
     }
     // #474 视图状态应答（装载拉取一次）：null = 无存储默认态；会话内已恢复
@@ -419,8 +425,7 @@ export class AddonBehaviorManageSection implements SettingsPageSection {
     const list = document.createElement('div')
     list.className = 'vsidian-addons-behaviors-list'
     const disabledSet = new Set(payload.state === null ? [] : payload.state.disabled)
-    const store: AddonBehaviorStateStore | null = payload.state
-    const fullOrder = orderedAddonBehaviorKeys(payload.behaviors.map((entry) => `${entry.addonId}#${entry.id}`), store)
+    const fullOrder = this.fullOrder
     const byKey = new Map(payload.behaviors.map((entry) => [`${entry.addonId}#${entry.id}`, entry]))
     const rowInfo = new Map<string, BehaviorRowRenderInfo>()
     for (const key of fullOrder) {
@@ -487,10 +492,7 @@ export class AddonBehaviorManageSection implements SettingsPageSection {
 
     const pagination = paginateBehaviorList(visibleKeys, this.page)
     this.page = pagination.page
-    const handleFor = createReorderHandle(fullOrder, (order, moved) => {
-      this.followKey = moved
-      this.send({ kind: 'addons.behaviorsSetOrder', order })
-    })
+    const handleFor = createReorderHandle(fullOrder, this.reorder)
     pagination.pageItems.forEach((key) => {
       const behavior = byKey.get(key)
       if (behavior !== undefined) {

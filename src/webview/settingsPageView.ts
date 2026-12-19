@@ -319,24 +319,62 @@ export function groupIcon(kind: SettingsGroupIcon): SVGSVGElement | HTMLSpanElem
   return icon(kind)
 }
 
+type ReorderChange = { order: string[]; moved: string }
+
+/** 每个分页一份。宿主回显前按稳定键累积移动，只保留最新目标顺序。
+ *  视图始终画宿主顺序，不把其他状态推送或重复回显当成写入确认。 */
+export class SettingsReorder {
+  private inFlight?: ReorderChange
+  private queued?: ReorderChange
+
+  constructor(private readonly commit: (order: string[], moved: string) => void) {}
+
+  reconcile(keys: readonly string[], failed: boolean): void {
+    if (!this.inFlight) return
+    const expected = this.inFlight.order
+    const current = new Set(keys)
+    if (failed || expected.length !== keys.length || !expected.every(key => current.has(key))) {
+      // 保存失败或目录增删：不能继续提交旧全序。
+      this.inFlight = this.queued = undefined
+      return
+    }
+    if (!keys.every((key, i) => key === expected[i])) return
+    const next = this.queued
+    this.inFlight = this.queued = undefined
+    if (next && next.order.some((key, i) => key !== keys[i])) this.submit(next)
+  }
+
+  private submit(change: ReorderChange): void {
+    if (this.inFlight) {
+      this.queued = change
+      return
+    }
+    this.inFlight = change
+    this.commit(change.order, change.moved)
+  }
+
+  move(keys: readonly string[], moved: string, target: number | string): void {
+    const order = [...(this.queued?.order ?? this.inFlight?.order ?? keys)]
+    const from = order.indexOf(moved)
+    const to = typeof target === 'number' ? from + target : order.indexOf(target)
+    if (from < 0 || from === to || to < 0 || to >= order.length) return
+    order.splice(from, 1)
+    order.splice(to, 0, moved)
+    this.submit({ order, moved })
+  }
+}
+
 /** 每次渲染创建一份列表级拖动状态。行可以只挂载筛选/分页后的子集，
  *  但插入位置与方向键步进始终按完整顺序计算。 */
 export function createReorderHandle(
   keys: readonly string[],
-  commit: (order: string[], moved: string) => void,
+  reorder: SettingsReorder,
 ) {
   let dragging: number | undefined
   let indicator: HTMLElement | undefined
   const clear = () => {
     if (indicator) delete indicator.dataset.drop
     indicator = undefined
-  }
-  const move = (from: number, to: number) => {
-    if (from === to || to < 0 || to >= keys.length) return
-    const order = [...keys]
-    const [moved] = order.splice(from, 1)
-    order.splice(to, 0, moved)
-    commit(order, moved)
   }
   return (row: HTMLElement, key: string, name: string) => {
     const index = keys.indexOf(key)
@@ -350,7 +388,7 @@ export function createReorderHandle(
     handle.addEventListener('keydown', event => {
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
       event.preventDefault()
-      move(index, index + (event.key === 'ArrowDown' ? 1 : -1))
+      reorder.move(keys, key, event.key === 'ArrowDown' ? 1 : -1)
     })
     handle.addEventListener('dragstart', event => {
       dragging = index
@@ -376,7 +414,7 @@ export function createReorderHandle(
       if (dragging === undefined) return
       event.preventDefault()
       clear()
-      move(dragging, index)
+      reorder.move(keys, keys[dragging], key)
       dragging = undefined
     })
     return handle
