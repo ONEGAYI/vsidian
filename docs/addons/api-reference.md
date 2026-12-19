@@ -18,7 +18,7 @@
 | [`suggestionPreview`](#suggestion-preview-experimental) | 可用 | 1.0.0 | [Vsidian 1.23.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.23.0) · 2026-12-16 | 2026-12-30 | — | — |
 | [`suggestionLayout`](#suggestion-layout-experimental) | 可用 | 1.0.0 | [Vsidian 1.23.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.23.0) · 2026-12-16 | 2026-12-30 | — | — |
 | [`suggestionRender`](#suggestion-render-experimental) | 可用 | 1.0.0 | [Vsidian 1.23.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.23.0) · 2026-12-16 | 2026-12-30 | — | — |
-| [`suggestionCell`](#suggestion-cell-experimental) | 可用 | 1.0.0 | 待首次发布 | — | — | — |
+| [`suggestionCell`](#suggestion-cell-experimental) | 可用 | 1.0.0 | [Vsidian 1.25.0](https://github.com/ONEGAYI/vsidian/releases/tag/v1.25.0) · 2026-12-19 | 2027-01-02 | — | — |
 
 ## 状态、版本与发行台账
 
