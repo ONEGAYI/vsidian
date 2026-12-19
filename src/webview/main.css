@@ -284,6 +284,96 @@ body.vscode-light #app {
   outline: none;
 }
 
+/* 自定义值先于 editorThemes.css 和用户片段，作为主题排印变量的缺省值。
+   「自定义优先」再由下方重要层提升，配色沿用既有 Obsidian 别名。 */
+:where(html[data-vsidian-type-family]) { --vt-font: var(--_vsidian-type-family); }
+/* 标题默认继承正文；基础值只设在标题行/块，不挡片段对内部文字的规则。 */
+:where(html[data-vsidian-type-heading] #app :is(.vsidian-heading-line, .vsidian-reading-heading-1,
+  .vsidian-reading-heading-2, .vsidian-reading-heading-3, .vsidian-reading-heading-4,
+  .vsidian-reading-heading-5, .vsidian-reading-heading-6)) {
+  font-family: var(--_vsidian-type-heading);
+}
+:where(html[data-vsidian-type-size]) { --vt-size: var(--_vsidian-type-size); }
+:where(html[data-vsidian-type-height]) { --vt-leading: var(--_vsidian-type-height); }
+:where(html[data-vsidian-type-tracking] #app :is(.cm-scroller, .vsidian-view-reading)) {
+  letter-spacing: var(--_vsidian-type-tracking);
+}
+:where(html[data-vsidian-type-primary]) {
+  --h1-color: var(--_vsidian-type-primary);
+  --h2-color: var(--_vsidian-type-primary);
+}
+:where(html[data-vsidian-type-primary] body) {
+  --vscode-textLink-foreground: var(--_vsidian-type-primary);
+  --vscode-focusBorder: var(--_vsidian-type-primary);
+}
+:where(html[data-vsidian-type-secondary]) {
+  --h3-color: var(--_vsidian-type-secondary);
+  --h4-color: var(--_vsidian-type-secondary);
+  --h5-color: var(--_vsidian-type-secondary);
+  --h6-color: var(--_vsidian-type-secondary);
+}
+
+/* 「自定义优先」只提升已填写的属性。重要层先于普通片段的 !important；
+   在消费处同时处理局部覆盖和阅读专用别名，保留标题的相对字号与代码字体。 */
+@layer vsidian-typography {
+  [data-vsidian-type-family="override"] #app { --vsidian-content-font-family: var(--_vsidian-type-family) !important; }
+  [data-vsidian-type-size="override"] #app { --vsidian-content-font-size: var(--_vsidian-type-size) !important; }
+  [data-vsidian-type-height="override"] #app { --vsidian-content-line-height: var(--_vsidian-type-height) !important; }
+  [data-vsidian-type-family="override"] #app :is(.cm-scroller, .cm-content,
+    .cm-line:not(.vsidian-heading-line, .vsidian-code-line, .vsidian-code-card-line), .vsidian-view-reading, .vsidian-reading-block > p) {
+    font-family: var(--_vsidian-type-family) !important;
+  }
+  [data-vsidian-type-heading="override"] #app :is(.vsidian-heading-line,
+    .vsidian-header-1, .vsidian-header-2, .vsidian-header-3, .vsidian-header-4, .vsidian-header-5, .vsidian-header-6,
+    .vsidian-reading-heading-1, .vsidian-reading-heading-2, .vsidian-reading-heading-3,
+    .vsidian-reading-heading-4, .vsidian-reading-heading-5, .vsidian-reading-heading-6,
+    .vsidian-reading-block:not(.vsidian-reading-html) > :is(h1, h2, h3, h4, h5, h6)) {
+    font-family: var(--_vsidian-type-heading) !important;
+  }
+  [data-vsidian-type-code="override"] #app :is(.vsidian-code-line, .vsidian-inline-code,
+    .vsidian-reading-code-block pre, .vsidian-reading-block:not(.vsidian-reading-html) code,
+    .vsidian-reading-code-block pre > code, .vsidian-reading-code-line) {
+    font-family: var(--_vsidian-type-code) !important;
+  }
+  [data-vsidian-type-size="override"] #app :is(.cm-scroller, .cm-content,
+    .cm-line:not(.vsidian-heading-line, .vsidian-code-line, .vsidian-code-card-line), .vsidian-view-reading, .vsidian-reading-block > p) {
+    font-size: var(--_vsidian-type-size) !important;
+  }
+  [data-vsidian-type-height="override"] #app :is(.cm-scroller, .cm-content,
+    .cm-line:not(.vsidian-code-line, .vsidian-code-card-line), .vsidian-view-reading, .vsidian-reading-block > p) {
+    line-height: var(--_vsidian-type-height) !important;
+  }
+  [data-vsidian-type-tracking="override"] #app :is(.cm-scroller, .cm-content,
+    .cm-line:not(.vsidian-code-line, .vsidian-code-card-line), .vsidian-view-reading, .vsidian-reading-block > p) {
+    letter-spacing: var(--_vsidian-type-tracking) !important;
+  }
+  [data-vsidian-type-primary="override"] #app {
+    --h1-color: var(--_vsidian-type-primary) !important;
+    --h2-color: var(--_vsidian-type-primary) !important;
+    --vscode-textLink-foreground: var(--_vsidian-type-primary) !important;
+    --vscode-focusBorder: var(--_vsidian-type-primary) !important;
+  }
+  [data-vsidian-type-secondary="override"] #app {
+    --h3-color: var(--_vsidian-type-secondary) !important;
+    --h4-color: var(--_vsidian-type-secondary) !important;
+    --h5-color: var(--_vsidian-type-secondary) !important;
+    --h6-color: var(--_vsidian-type-secondary) !important;
+  }
+  [data-vsidian-type-primary="override"] #app :is(.vsidian-header-1, .vsidian-header-2,
+    .vsidian-outline-level-1, .vsidian-outline-level-2, .vsidian-heading-line-1, .vsidian-heading-line-2,
+    .vsidian-reading-heading-1, .vsidian-reading-heading-2, .vsidian-link, .vsidian-wikilink,
+    .vsidian-view-reading .vsidian-reading-block a) {
+    color: var(--_vsidian-type-primary) !important;
+  }
+  [data-vsidian-type-secondary="override"] #app :is(.vsidian-header-3, .vsidian-header-4,
+    .vsidian-outline-level-3, .vsidian-outline-level-4, .vsidian-outline-level-5, .vsidian-outline-level-6,
+    .vsidian-heading-line-3, .vsidian-heading-line-4, .vsidian-heading-line-5, .vsidian-heading-line-6,
+    .vsidian-header-5, .vsidian-header-6, .vsidian-reading-heading-3, .vsidian-reading-heading-4,
+    .vsidian-reading-heading-5, .vsidian-reading-heading-6) {
+    color: var(--_vsidian-type-secondary) !important;
+  }
+}
+
 /* ---- #237 多光标：drawSelection 绘制层接管选区背景与光标 ----
    选区背景以 VSCode 主题变量落色（聚焦取编辑器选区色、失焦取非活动选区
    色），覆盖 CM6 内建硬编码色（#d9d9d9 / #d7d4f0 / #222 / #233 一族）；
@@ -3216,7 +3306,6 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
    不改变行高（行高估算不因装饰失真；标题字号仍由 #5 的标题行类承担）。
    类名与 Obsidian 选择器映射见 docs/design/obsidian-selector-map.md */
 #app .cm-editor .cm-scroller .vsidian-code-line {
-  font-family: var(--vt-mono, var(--vscode-editor-font-family, monospace));
   background-color: var(--vsidian-live-code-background, rgba(128, 128, 128, 0.09));
 }
 
@@ -4260,7 +4349,6 @@ body.vscode-high-contrast .vsidian-context-menu [data-icon='callout'] { --vsidia
 }
 
 #app .cm-editor .cm-scroller .vsidian-inline-code {
-  font-family: var(--vt-mono, var(--vscode-editor-font-family, monospace));
   background-color: var(--vsidian-live-code-background, rgba(128, 128, 128, 0.14));
   border-radius: 3px;
   padding: 0 2px;
@@ -5416,7 +5504,6 @@ img[data-vsidian-access="required"] {
    不得改字号——行高不变式）无缩放，保留会造成模式切换的字号跳变。
    代码/表格的等宽字体（有意语义差异）保持不变 */
 #app .vsidian-view-reading .vsidian-reading-block pre {
-  font-family: var(--vt-mono, var(--vscode-editor-font-family, monospace));
   margin: 0;
   padding: 8px 12px;
   border-radius: 4px;
@@ -5425,16 +5512,33 @@ img[data-vsidian-access="required"] {
 }
 
 #app .vsidian-view-reading .vsidian-reading-block pre code {
-  font-family: inherit;
   background: none;
   padding: 0;
 }
 
 #app .vsidian-view-reading .vsidian-reading-block code {
-  font-family: var(--vt-mono, var(--vscode-editor-font-family, monospace));
   background-color: var(--vsidian-reading-code-background);
   border-radius: 3px;
   padding: 0 3px;
+}
+
+/* 未自定义时保留原有选择器权重。CSS 优先时仅把 Markdown 代码字体降到
+   零特异性；pre > code 继续继承 pre，不影响工具栏、表格字体和原生 HTML 块。 */
+:where(html:not([data-vsidian-type-code])) #app .cm-editor .cm-scroller :is(.vsidian-code-line, .vsidian-inline-code),
+:where(html:not([data-vsidian-type-code])) #app .vsidian-view-reading .vsidian-reading-block :is(pre, code),
+:where(html[data-vsidian-type-code]) #app .vsidian-view-reading .vsidian-reading-html :is(pre, code) {
+  font-family: var(--vt-mono, var(--vscode-editor-font-family, monospace));
+}
+:where(html:not([data-vsidian-type-code])) #app .vsidian-view-reading .vsidian-reading-block pre code,
+:where(html[data-vsidian-type-code]) #app .vsidian-view-reading .vsidian-reading-html pre code {
+  font-family: inherit;
+}
+:where(html[data-vsidian-type-code] #app :is(.vsidian-code-line, .vsidian-inline-code,
+  .vsidian-reading-block:not(.vsidian-reading-html) :is(pre, code))) {
+  font-family: var(--vt-mono, var(--_vsidian-type-code));
+}
+:where(html[data-vsidian-type-code] #app .vsidian-reading-block:not(.vsidian-reading-html) pre code) {
+  font-family: inherit;
 }
 
 /* #105 高亮 mark：重置浏览器默认黄底黑字，底色与 live 侧 .vsidian-highlight

@@ -265,8 +265,8 @@ export function installRenameRefUpdater(
           incomingFsPaths: c.incoming.map((g) => g.fsPath),
         }
       }),
-      vscode.commands.registerCommand('onegayi.vsidian._test.getRenameOverlay', (fsPath: string) =>
-        vaultIndex.overlayEdgesOf(fsPath)),
+      vscode.commands.registerCommand('onegayi.vsidian._test.getRenameOverlay', (fsPath: string, expectedVersion?: number) =>
+        vaultIndex.overlayEdgesOf(fsPath, expectedVersion)),
     )
   }
   return subs

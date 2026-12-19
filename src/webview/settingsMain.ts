@@ -4,7 +4,7 @@
 // #93 i18n：首帧从数据岛装配语言包（早于视图挂载，框架文案首帧即就绪）；
 // locale.changed 换包后视图经订阅重渲染常驻文本。
 import { SettingsPageView } from './settingsPageView'
-import { APPEARANCE_THEME_KEY, PRODUCTION_SETTING_DEFINITIONS } from '../shared/settings'
+import { APPEARANCE_THEME_KEY, PRODUCTION_SETTING_DEFINITIONS, settingsDefaults, TYPOGRAPHY_SETTINGS } from '../shared/settings'
 import { KeybindingSettingsSection } from './keybindingSettings'
 import { CssSnippetSettingsSection } from './cssSnippetSettings'
 import { StyleReferenceSection } from './styleReferenceSettings'
@@ -95,8 +95,8 @@ const themesStore = new AddonThemesStore()
 const themeSelection = new ThemeSelectionSection(themesStore, {
   postMessage: (message) => vscode.postMessage(message),
 })
-// 外观分页：主题（编辑器、图表）与 CSS 片段（片段管理、变量对照、样式查询）。
-const appearance = new AppearanceSection(editorThemeSelection, themeSelection, snippets, styleRef)
+const appearance = new AppearanceSection(editorThemeSelection, themeSelection, snippets, styleRef,
+  () => view.saveSettings(settingsDefaults(TYPOGRAPHY_SETTINGS)))
 // #198 索引维护：排除模式编辑与清理/重建操作（状态权威在宿主，index.state
 // 推送回显）。#332 起分页改名「文件与链接」并承接图片/引用视图两组标准行
 // （defsGroups），本分页自有内容降为页内「索引维护」二级组

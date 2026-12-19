@@ -53,6 +53,10 @@ const DOC = [
   '## 第二章',
   '### 第三节',
   '',
+  '```js',
+  'const sunrise = "06:30"',
+  '```',
+  '',
   '> [!tip] 排版提示',
   '> 左侧应绘制暖色 3px 杂志彩条与 12px 圆角。',
   '',
@@ -236,6 +240,114 @@ try {
   assert.equal(restored?.editorTheme?.backgroundColor, 'rgb(255, 255, 255)', '切回 default 后背景应恢复宿主白底')
   assert.equal(restored?.editorTheme?.heading1Color, 'rgb(31, 31, 31)', '切回 default 后 H1 应恢复宿主前景')
 
+  // 字体、间距、配色独立层叠：根变量、阅读别名、局部规则和主题分别冲突。
+  const customStyles = {
+    'appearance.font.family': 'Georgia, serif', 'appearance.font.size': 20,
+    'appearance.spacing.lineHeight': 1.8, 'appearance.spacing.letterSpacing': 1.2,
+    'appearance.colors.primary': '#126789', 'appearance.colors.secondary': '#854392',
+  }
+  const setStyles = async values => page.evaluate(v => window.pushSettings(v, true), values)
+  const typographyPaint = async mode => {
+    await page.evaluate(m => window.setThemeMode(m), mode)
+    await page.locator(mode === 'live' ? '.vsidian-header-3' : '.vsidian-reading-heading-3').first().waitFor()
+    return page.evaluate(m => {
+      const live = m === 'live'
+      const style = selector => getComputedStyle(document.querySelector(selector))
+      const body = style(live ? '.cm-scroller' : '.vsidian-view-reading')
+      return {
+        family: body.fontFamily, size: body.fontSize, height: body.lineHeight, tracking: body.letterSpacing,
+        h1: window.collectThemePaint().editorTheme.heading1Color,
+        h3: style(live ? '.vsidian-header-3' : '.vsidian-reading-heading-3').color,
+        link: style(live ? '.vsidian-link' : '.vsidian-view-reading a').color,
+      }
+    }, mode)
+  }
+  const chosen = {
+    family: 'Georgia, serif', size: '20px', height: '36px', tracking: '1.2px',
+    h1: 'rgb(18, 103, 137)', h3: 'rgb(133, 67, 146)', link: 'rgb(18, 103, 137)',
+  }
+  const fallback = {
+    ...customStyles, 'appearance.font.priority': 'fallback', 'appearance.spacing.priority': 'fallback',
+    'appearance.colors.priority': 'fallback',
+  }
+  await setStyles(fallback)
+  assert.deepEqual(await typographyPaint('live'), chosen, '主题与片段未指定时使用自定义值')
+  const conflict = await page.addStyleTag({ content: `
+    #app { --vsidian-content-font-family: monospace; --vsidian-content-font-size: 15px;
+      --vsidian-content-line-height: 2; --vsidian-heading-color-3: #112233; }
+    :root { --font-text-size: 18px; --line-height-normal: 2.5; }
+    #app .cm-editor .cm-scroller, #app .vsidian-view-reading { letter-spacing: 2px; }
+    #app .cm-editor .cm-scroller .vsidian-link, #app .vsidian-view-reading .vsidian-reading-block a { color: #abcdef; }
+  ` })
+  for (const mode of ['reading', 'live']) {
+    const theme = { 'appearance.editorTheme': 'refraction' }
+    await setStyles({ ...customStyles, ...theme })
+    assert.deepEqual(await typographyPaint(mode), chosen)
+    await setStyles({ ...customStyles, ...theme, 'appearance.spacing.priority': 'fallback' })
+    assert.deepEqual(await typographyPaint(mode), { ...chosen, height: mode === 'live' ? '40px' : '50px', tracking: '2px' })
+    await setStyles({ ...fallback, ...theme })
+    assert.deepEqual(await typographyPaint(mode), {
+      family: 'monospace', size: mode === 'live' ? '15px' : '18px',
+      height: mode === 'live' ? '30px' : '45px', tracking: '2px',
+      h1: 'rgb(58, 36, 22)', h3: 'rgb(17, 34, 51)', link: 'rgb(171, 205, 239)',
+    })
+  }
+  await conflict.evaluate(el => el.remove())
+  const localCss = await page.addStyleTag({ content: `
+    .cm-content, .cm-line, .markdown-preview-view p {
+      font-family: monospace !important; font-size: 12px !important;
+      line-height: 2 !important; letter-spacing: 3px !important;
+    }` })
+  for (const mode of ['live', 'reading']) {
+    const textPaint = async values => {
+      await setStyles(values)
+      await typographyPaint(mode)
+      return page.locator(mode === 'live' ? '.cm-line:has(.vsidian-link)' : '.vsidian-view-reading p:has(a)').first()
+        .evaluate(el => {
+          const style = getComputedStyle(el)
+          return [style.fontFamily, style.fontSize, style.lineHeight, style.letterSpacing]
+        })
+    }
+    assert.deepEqual(await textPaint(fallback), ['monospace', '12px', '24px', '3px'])
+    assert.deepEqual(await textPaint(customStyles), ['Georgia, serif', '20px', '36px', '1.2px'])
+  }
+  await localCss.evaluate(el => el.remove())
+  // 标题与代码不串色、不串字体；实测最终文字而非根变量。
+  const faceSettings = { 'appearance.font.family': 'Georgia, serif',
+    'appearance.font.headingFamily': 'Arial', 'appearance.font.codeFamily': 'Consolas, monospace' }
+  const fonts = async (mode, settings) => {
+    await setStyles(settings)
+    await typographyPaint(mode)
+    const selectors = mode === 'live'
+      ? ['.cm-line:has(.vsidian-link)', '.vsidian-header-1', '.vsidian-header-3', '.vsidian-inline-code', '.vsidian-code-line']
+      : ['.vsidian-reading-block p:has(a)', '.vsidian-reading-heading-1 h1', '.vsidian-reading-heading-3 h3',
+        '.vsidian-reading-block p code', '.vsidian-reading-code-block pre code']
+    return Promise.all(selectors.map(selector => page.locator(selector).first().evaluate(el => getComputedStyle(el).fontFamily)))
+  }
+  for (const mode of ['live', 'reading']) {
+    const original = await fonts(mode, { 'appearance.font.family': 'Georgia, serif' })
+    assert.deepEqual(original.slice(0, 3), ['Georgia, serif', 'Georgia, serif', 'Georgia, serif'])
+    const applied = ['Georgia, serif', 'Arial', 'Arial', 'Consolas, monospace', 'Consolas, monospace']
+    assert.deepEqual(await fonts(mode, faceSettings), applied)
+    const preferCss = { ...faceSettings, 'appearance.font.priority': 'fallback' }
+    assert.deepEqual(await fonts(mode, preferCss), applied)
+    const fontConflict = await page.addStyleTag({ content: `
+      .vsidian-header-1, .vsidian-reading-heading-1 h1 { font-family: Verdana !important }
+      .vsidian-inline-code, .vsidian-code-line, .vsidian-reading-block code { font-family: Courier !important }
+    ` })
+    assert.deepEqual(await fonts(mode, preferCss), ['Georgia, serif', 'Verdana', 'Arial', 'Courier', 'Courier'])
+    assert.deepEqual(await fonts(mode, faceSettings), applied)
+    await fontConflict.evaluate(el => el.remove())
+    assert.deepEqual(await fonts(mode, { ...faceSettings, 'appearance.font.headingFamily': '', 'appearance.font.codeFamily': '' }), original)
+  }
+  await setStyles({})
+  const reset = await typographyPaint('live')
+  assert.equal(reset.h1, restored.editorTheme.heading1Color)
+  assert.equal(reset.tracking, 'normal')
+  assert.notEqual(reset.family, chosen.family)
+
+  // ---- 6. 真实 YAML 属性浮层主按钮（保存 + 确认保存）WCAG 2.2 对比度回归（vsidianPR812-001）----
+  // 覆盖：暖纸 / 暗金 / 高对比浅色 / 高对比深色 / Default 控制组，实测普通态与悬停态 ≥ 4.5:1
   // color-mix(in srgb, …) 的计算色以 0–1 小数返回，计算前不取整。
   const parseRgb = (cssColor) => {
     const srgb = /^color\(srgb ([^ ]+) ([^ ]+) ([^ ]+)\)$/.exec(cssColor)
@@ -352,6 +464,28 @@ try {
     ricepaper: 18, gazette: 16, blueprint: 15, herbarium: 17, signal: 16,
     sonata: 18, carbon: 16, sorbet: 17, transit: 15, letterpress: 19,
   }
+  // 内置排版主题明确指定了三类字体、字号和行距。两种优先级都要测实际文字。
+  for (const mode of ['live', 'reading']) {
+    const blueprint = { 'appearance.editorTheme': 'blueprint' }
+    await setStyles(blueprint)
+    await typographyPaint(mode)
+    const themed = await readTypesetting(mode)
+    await setStyles({ ...fallback, ...faceSettings, ...blueprint })
+    assert.deepEqual(await readTypesetting(mode), themed, mode + ' CSS / 主题优先应保留蓝晒排版与配色')
+    await setStyles({ ...customStyles, ...faceSettings, ...blueprint })
+    const manual = await readTypesetting(mode)
+    assert.equal(manual.body.family, 'Georgia, serif')
+    assert.equal(manual.body.size, 20)
+    assert.equal(manual.body.line, 36)
+    assert.equal(manual.body.tracking, '1.2px')
+    assert.equal(manual.headings[0].family, 'Arial')
+    assert.equal(manual.headings[0].ink, chosen.h1)
+    assert.equal(manual.headings[2].ink, chosen.h3)
+    assert.equal(manual.mono, 'Consolas, monospace')
+    assert.equal(manual.link, chosen.link)
+  }
+  await setStyles({})
+  await typographyPaint('live')
   const baseline = await readTypesetting('live')
   const bodyStyles = new Set()
   const bodyFamilies = new Set()

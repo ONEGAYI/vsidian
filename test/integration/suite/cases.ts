@@ -22520,7 +22520,7 @@ export const cases: Array<[string, () => Promise<void>]> = [
   ['内置编辑器主题（折光）：设置热广播切换真实绘制色值并支持恢复默认', async () => {
     const file = 'editor-theme-refraction.md'
     const uri = wsUri(file)
-    await vscode.workspace.fs.writeFile(uri, Buffer.from('# 折光标题\n\n正文段落。\n', 'utf8'))
+    await vscode.workspace.fs.writeFile(uri, Buffer.from('# 折光标题\n\n正文段落含 `code`。\n', 'utf8'))
     try {
       await waitSettings({ [APPEARANCE_EDITOR_THEME_KEY]: 'default' })
       await openWithEditor(file)
@@ -22535,6 +22535,15 @@ export const cases: Array<[string, () => Promise<void>]> = [
         `折光背景色应匹配当前极性（期望 ${expectedBg}，实际 ${applied.paint?.editorTheme?.backgroundColor}）`)
       assert(applied.paint?.editorTheme?.heading1Color === expectedH1,
         `折光 H1 色应匹配当前极性（期望 ${expectedH1}，实际 ${applied.paint?.editorTheme?.heading1Color}）`)
+
+      await waitSettings({ 'appearance.colors.primary': '#126789', 'appearance.colors.priority': 'override',
+        'appearance.font.headingFamily': 'serif', 'appearance.font.codeFamily': 'Consolas, monospace' })
+      await waitViewState(file, v => v.paint?.editorTheme?.heading1Color === 'rgb(18, 103, 137)' &&
+        v.paint.editorTheme.headingFont === 'serif' && v.paint.editorTheme.inlineCodeFont === 'Consolas, monospace')
+      await waitSettings({ 'appearance.colors.priority': 'fallback' })
+      await waitViewState(file, v => v.paint?.editorTheme?.heading1Color === expectedH1)
+      await waitSettings({ 'appearance.colors.primary': '', 'appearance.colors.priority': 'override',
+        'appearance.font.headingFamily': '', 'appearance.font.codeFamily': '' })
 
       // 同一文档从紧凑的工图切到宽松的书信，不靠重开面板刷新字号与行高。
       await waitSettings({ [APPEARANCE_EDITOR_THEME_KEY]: 'blueprint' })
@@ -22558,7 +22567,9 @@ export const cases: Array<[string, () => Promise<void>]> = [
         restored.typography?.live?.lineHeightPx === baseline.typography?.live?.lineHeightPx,
         '切回 default 后正文应恢复宿主字体、字号与行高')
     } finally {
-      await waitSettings({ [APPEARANCE_EDITOR_THEME_KEY]: 'default' })
+      await waitSettings({ [APPEARANCE_EDITOR_THEME_KEY]: 'default',
+        'appearance.font.headingFamily': '', 'appearance.font.codeFamily': '',
+        'appearance.colors.primary': '', 'appearance.colors.priority': 'override' })
       await vscode.commands.executeCommand('workbench.action.closeAllEditors')
     }
   }],

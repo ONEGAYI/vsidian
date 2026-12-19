@@ -121,6 +121,7 @@ vsidian/
     │   ├── sourceControl.ts              # 多仓库源代码管理与图表状态
     │   ├── styleReferenceExport.ts       # 契约 JSON 导出宿主执行壳
     │   ├── styleReferenceExportPlan.ts   # 契约 JSON 导出纯规划逻辑
+    │   ├── systemFonts.ts                # 本机已安装字体族查询
     │   ├── textAppearance/               # 宿主文本外观服务目录
     │   │   ├── appearanceService.ts # 外观服务 vscode 装配
     │   │   ├── themeResolution.ts   # 主题链解析与颜色管线
@@ -293,7 +294,7 @@ vsidian/
         ├── addonViewIdentity.ts          # 编辑器实例身份状态字段
         ├── addonViews.ts                 # 页面级视图句柄注册表
         ├── anchorFlash.ts                # 跳转目标高亮装饰状态
-        ├── appearanceSettings.ts         # 外观分页两级选项卡与定位
+        ├── appearanceSettings.ts         # 外观分类、排版样张与搜索定位
         ├── backlinkGrouping.ts           # 反链面板分组排序过滤纯函数
         ├── backlinkPanel.ts              # 反链面板 DOM 与四态渲染（#197）
         ├── behaviorQueryBuilder.ts       # 行为筛选积木查询编辑器
@@ -321,7 +322,7 @@ vsidian/
         ├── diagramPopup.ts               # 图表弹窗全屏浮层
         ├── diagramPopupGeometry.ts       # 弹窗几何纯函数
         ├── docStyleLoader.ts             # 文档样式装载器（产物生命周期）
-        ├── editorThemeDom.ts             # 编辑器主题DOM根属性同步
+        ├── editorThemeDom.ts             # 编辑器主题与自定义排版同步
         ├── editorThemePreview.ts         # 主题灯牌的只读笔记预览
         ├── editorThemes.css              # 内置编辑器双态主题样式
         ├── editorThemeSettings.ts        # 编辑器主题单选视图
@@ -331,6 +332,7 @@ vsidian/
         ├── fenceEscape.ts                # 围栏 Tab 越界适配层（#125）
         ├── findSession.ts                # 查找匹配纯函数（#14）
         ├── fontArrival.ts                # 字体晚到监听（#130）
+        ├── fontFamilyPicker.ts           # 正文、标题与代码字体选择适配器
         ├── formatOperations.ts           # 格式文本变换规划
         ├── frontmatterDecorations.ts     # frontmatter 卡片装饰
         ├── frontmatterEditing.ts         # frontmatter 格导航键位组
@@ -447,6 +449,7 @@ vsidian/
         ├── richPasteDialog.css           # 粘贴询问主题与零特异性样式
         ├── richPasteDialog.ts            # 粘贴格式询问会话模态
         ├── richPastePlan.ts              # 富文本粘贴两阶段计划
+        ├── searchableInput.ts            # 设置页可搜索文本下拉框
         ├── sectionRebuildGuard.ts        # 分页重渲染滚动焦点守卫
         ├── settingsMain.ts               # 设置页 webview 入口
         ├── settingsPage.css              # 设置页样式

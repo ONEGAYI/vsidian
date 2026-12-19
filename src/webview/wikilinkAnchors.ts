@@ -42,6 +42,14 @@ export class WikilinkAnchors {
 
   constructor(private readonly deps: WikilinkQueryDeps) {}
 
+  /** 同一帧的块凭据共享目标版本。失效时旧行仍可见，但不能作为当前结果上报。 */
+  get blockResultVersion(): number | undefined {
+    const req = this.request
+    if (!req || req.rechecking || !this.valid(req)) return
+    const entry = req.entries.values().next().value?.entry
+    return entry?.stage === 'block' ? entry.version : undefined
+  }
+
   bind(
     field: WikilinkTargetField, target: string, query: string,
     { stage, signal, publish }: AddonSuggestionQuery, fault: (error: unknown) => void,

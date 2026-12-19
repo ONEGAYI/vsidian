@@ -62,6 +62,27 @@ describe('快照读取', () => {
     })
   })
 
+  it('外观：字体、间距与配色各自保存优先级，非法输入不能覆盖已保存的值', async () => {
+    const storage = makeStorage()
+    const open = () => new SettingsService(storage, PRODUCTION_SETTING_DEFINITIONS)
+    const svc = open()
+    const settings = {
+      'appearance.font.family': '"Microsoft YaHei", sans-serif', 'appearance.font.size': 16,
+      'appearance.font.headingFamily': 'Georgia, serif', 'appearance.font.codeFamily': 'Consolas, monospace',
+      'appearance.spacing.priority': 'fallback', 'appearance.spacing.lineHeight': 1.75,
+      'appearance.spacing.letterSpacing': 0.5, 'appearance.colors.primary': '#0055cc',
+      'appearance.colors.secondary': '#a04070',
+    }
+    expect((await svc.apply(settings)).ok).toBe(true)
+    for (const patch of [
+      { 'appearance.font.priority': 'bad' }, { 'appearance.colors.primary': 'red; color: blue' },
+      { 'appearance.spacing.lineHeight': 0 }, { 'appearance.font.size': 100 },
+      { 'appearance.font.family': 'Arial; } body { display: none' },
+      { 'appearance.font.headingFamily': 'bad; value' }, { 'appearance.font.codeFamily': 'url(x)' },
+    ]) expect((await svc.apply(patch)).ok).toBe(false)
+    expect(open().getSnapshot()).toMatchObject(settings)
+  })
+
   it('生产注册表：返回完整的默认设置快照', () => {
     const svc = new SettingsService(makeStorage(), PRODUCTION_SETTING_DEFINITIONS)
     expect(svc.getSnapshot()).toEqual({
@@ -76,6 +97,17 @@ describe('快照读取', () => {
       // 首选默认 default（新键唯一权威）
       'appearance.theme': 'default',
       'appearance.editorTheme': 'default',
+      'appearance.font.priority': 'override',
+      'appearance.font.family': '',
+      'appearance.font.headingFamily': '',
+      'appearance.font.codeFamily': '',
+      'appearance.font.size': 9,
+      'appearance.spacing.priority': 'override',
+      'appearance.spacing.lineHeight': 1,
+      'appearance.spacing.letterSpacing': -0.1,
+      'appearance.colors.priority': 'override',
+      'appearance.colors.primary': '',
+      'appearance.colors.secondary': '',
       'editor.symbolAutocomplete': true,
       'editor.symbolSelectionWrap': true,
       'editor.symbolTabEscape': true,

@@ -137,7 +137,7 @@ describe('isWebviewToHost', () => {
     expect(valid({ preview: 1 })).toBe(false)
   })
 
-  it('文件候选新鲜度探针接受布尔值与旧载荷，拒绝错误类型', () => {
+  it('候选探针兼容旧载荷，校验文件新鲜度和块候选版本', () => {
     const suggest = { visible: true, display: 'flex', itemCount: 1,
       activeIndex: 0, activeText: 'target.md', statusText: null, names: ['target.md'] }
     const state = { kind: 'view.state', text: '[[]]', docLength: 4, lineCount: 1, renderedLines: 1,
@@ -147,6 +147,10 @@ describe('isWebviewToHost', () => {
     for (const [fresh, accepted] of [[true, true], [false, true], ['true', false]] as const) {
       expect(isWebviewToHost({ ...state, paint: { ...state.paint,
         wikilinkSuggest: { ...suggest, fileResultFresh: fresh } } })).toBe(accepted)
+    }
+    for (const [version, accepted] of [[2, true], [-1, false], ['2', false]] as const) {
+      expect(isWebviewToHost({ ...state, paint: { ...state.paint,
+        wikilinkSuggest: { ...suggest, blockResultVersion: version } } })).toBe(accepted)
     }
   })
 
@@ -2007,6 +2011,20 @@ describe('设置消息协议（#33）', () => {
     expect(isHostToWebview({ kind: 'settings.open' })).toBe(false)
     expect(isHostToWebview({ kind: 'settings.get' })).toBe(false)
     expect(isHostToWebview({ kind: 'markdownExport.currentDocument' })).toBe(false)
+  })
+
+  it('设置页按需取字体族及别名：拒绝错向消息与空名，null 只表示由客户端查询', () => {
+    const request = { kind: 'settings.fonts.get' }
+    const response = { kind: 'settings.fonts', families: [['Microsoft YaHei', '微软雅黑'], ['Arial']] }
+    expect(isWebviewToHost(request)).toBe(true)
+    expect(isHostToWebview(request)).toBe(false)
+    expect(isWebviewToHost(response)).toBe(false)
+    expect(isHostToWebview(response)).toBe(true)
+    expect(isHostToWebview({ ...response, families: null })).toBe(true)
+    expect(isHostToWebview({ ...response, families: [] })).toBe(true)
+    for (const families of ['bad', [[]], [['']], [['Arial', 1]]]) {
+      expect(isHostToWebview({ ...response, families })).toBe(false)
+    }
   })
 
   it('接受合法 settings.set（标量键值对，含空对象），拒绝非对象 values 与非标量值', () => {
